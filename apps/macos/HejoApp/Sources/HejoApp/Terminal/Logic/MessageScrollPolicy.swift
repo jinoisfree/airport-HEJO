@@ -11,8 +11,49 @@
 // 고침: 기본 고정점을 쓰지 않고 `ScrollViewReader`로만 맨 아래로 내린다. 맨 아래 표식이 실제로 나타날 때까지 몇 번 다시 내리고,
 // 진행 중 답이 길어질 때의 따라가기(예전에 기본 고정점이 하던 일)는 맨 아래 표식이 보이는 동안에만 한다.
 import Foundation
+import HejoCore
 
 enum MessageScrollPolicy {
+    enum Destination: Equatable {
+        case latest
+        case row(ChatReadingPosition.Row)
+        case olderPage(firstID: String)
+        case reloadLatest
+    }
+
+    /// 명시적으로 누른 대기·최신 이동을 우선한다. 읽던 글이 이전 페이지에 있으면
+    /// 기존 로더로 그 페이지까지 읽고, 삭제되거나 숨겨진 글은 가장 가까운 순번으로 복원한다.
+    static func destination(
+        state: ListState<Message>, saved: ChatReadingPosition.Row?, pendingIDs: [String],
+        focusPending: Bool, latest: Bool
+    ) -> Destination {
+        if focusPending, let id = pendingIDs.first {
+            return .row(.init(id: id, seq: nil, fraction: 0))
+        }
+        if !latest, !focusPending, let saved {
+            if let seq = saved.seq {
+                if let first = state.items.first, state.hasMoreAbove && first.seq > seq {
+                    return .olderPage(firstID: first.id)
+                }
+                let visible = SilentReply.visibleMessages(state.items)
+                if visible.contains(where: { $0.id == saved.id }) { return .row(saved) }
+                if let nearest = visible.min(by: { abs($0.seq - seq) < abs($1.seq - seq) }) {
+                    return .row(.init(id: nearest.id, seq: nearest.seq, fraction: 0))
+                }
+            } else if pendingIDs.contains(saved.id) {
+                return .row(saved)
+            }
+        }
+        return state.hasMoreBelow ? .reloadLatest : .latest
+    }
+
+    /// LazyVStack이 미리 만든 행을 제외하고 실제 보이는 영역과 겹치는 행만 사용한다.
+    static func visibleFraction(height: CGFloat, viewport: CGRect?) -> CGFloat? {
+        guard let viewport, viewport.height > 0, height > 0,
+              viewport.minY < height, viewport.maxY > 0 else { return nil }
+        return max(0, viewport.minY / height)
+    }
+
     /// 이 주제의 목록이 맨 아래로 내려가 정착했는가(`settledTopicID`는 화면이 기억하는 마지막 정착 주제).
     static func isSettled(topicID: String, settledTopicID: String?) -> Bool { settledTopicID == topicID }
 

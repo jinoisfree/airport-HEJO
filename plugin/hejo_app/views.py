@@ -6,7 +6,7 @@ import json
 import sqlite3
 from typing import TYPE_CHECKING, Any, Callable
 
-from . import routing, status
+from . import attachments as attachments_mod, routing, status
 from .store import Store
 
 if TYPE_CHECKING:
@@ -64,18 +64,24 @@ class Views:
             attachments = self._message_attachments(row["topic_id"], json.loads(row["attachment_ids"]))
             if attachments:
                 message["attachments"] = attachments
+        elif row["author_kind"] == "agent" and row["state"] == "completed" and row["attachment_ids"]:
+            ids = json.loads(row["attachment_ids"])
+            if len(ids) == 1:
+                image = attachments_mod.find_live(self.store, row["topic_id"], ids[0])
+                if image and image["kind"] == "image" and image["mime"] == "image/jpeg":
+                    message["attachments"] = [{k: image[k] for k in ("id", "name", "mime", "size", "kind")}]
         if row["head_route"]:  # 헤드가 연결한 글에만(계약 5절 Message.route). 저장 값의 내부 표시(new_topic)는 내지 않는다
             route = json.loads(row["head_route"])
             message["route"] = {k: route[k] for k in ("head_profile", "origin_topic_id", "origin_message_id")}
             if route.get("authored") == "head":  # 헤드가 대신 쓴 지시(V7.7). 원문 그대로 넘긴 글에는 키가 없다
                 message["route"]["authored"] = "head"
         if row["author_kind"] == "agent" and row["delivery_id"] and self.head_links is not None:
-            delegations = self._delegations(row["delivery_id"])
+            delegations = self._delegations(row["delivery_id"], row["topic_id"])
             if delegations:
                 message["delegations"] = delegations
         return message
 
-    def _delegations(self, delivery_id: str) -> list[dict[str, Any]]:
+    def _delegations(self, delivery_id: str, topic_id: str | None = None) -> list[dict[str, Any]]:
         """헤드 답 하나의 위임 줄(계약 5절 `Message.delegations`). 주제가 지워진 줄은 뺀다. 읽기 실패는 줄 없음으로 본다."""
         try:
             links = list(self.head_links(delivery_id) or [])
@@ -86,11 +92,24 @@ class Views:
             topic = self.store.one("SELECT flight_no, title FROM topics WHERE id = ?", (link.topic_id,))
             if topic is None:
                 continue
-            out.append({
+            entry = {
                 "id": link.id, "role": link.role, "profile": link.profile, "project_id": link.project_id,
                 "topic_id": link.topic_id, "flight_code": topic_flight_code(topic), "title": topic["title"],
-            })
+            }
+            if link.role == "report" and topic_id:
+                screen = self._payment_screen(topic_id, link.id)
+                if screen:
+                    entry["screen_attachment_id"] = screen
+            out.append(entry)
         return out
+
+    def _payment_screen(self, topic_id: str, delegation_id: str) -> str | None:
+        """그 위임에서 카드 입력을 허용한 뒤 찍은 결제 후 화면(보관 기간 안의 첨부)."""
+        attachment_id = self.store.scalar("SELECT attachment_id FROM payment_screens WHERE delegation_id = ?",
+                                          (delegation_id,))
+        if attachment_id and attachments_mod.find_live(self.store, topic_id, attachment_id) is not None:
+            return attachment_id
+        return None
 
     def _message_attachments(self, topic_id: str, ids: list[str]) -> list[dict[str, Any]]:
         """같은 주제에 남은 메타데이터만 한 번에 읽고 전송 순서로 돌려준다."""

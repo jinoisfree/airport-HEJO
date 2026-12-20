@@ -148,6 +148,30 @@ struct SendAttachmentInterruptTests {
 
 @Suite("활동·첨부 모델(6단계)")
 struct ActivityModelTests {
+    @Test("검색 답 완료를 두 번 받아도 목록을 다시 열었을 때와 같은 사진 한 장만 남는다")
+    func searchAttachmentOnCompletion() async throws {
+        let example = try ExampleFiles.load("plugin", "event-message-completed-search.json")
+        let data = try JSONEncoder().encode(try #require(example.object["data"]))
+        let event = try HejoEvent.decode(name: "message.completed", data: data)
+        let list = try ExampleFiles.load("plugin", "messages-list-search.json")
+        let body = try JSONEncoder().encode(try #require(list.object["response"]))
+        let page = try JSONDecoder().decode(Page<Message>.self, from: body)
+        let reply = try #require(page.items.last)
+        #expect(reply.attachments == [
+            Attachment(id: "att_example_78", name: "검색 결과.jpg", mime: "image/jpeg", size: 32768, kind: .image)
+        ])
+        let loader = PageLoader<Message>(configuration: PageLoaderConfiguration(pageSize: 2)) { _ in
+            var streaming = reply
+            streaming.state = .streaming
+            streaming.attachments = nil
+            return Page(items: [streaming], page: page.page, counts: nil)
+        }
+        await loader.loadInitial()
+        await loader.apply(event, topicID: reply.topicID)
+        await loader.apply(event, topicID: reply.topicID)
+        #expect(await loader.state.items == [reply])
+    }
+
     @Test("Message는 첨부를 전송 순서대로 유지하고 빈 목록은 생략한다")
     func messageAttachments() throws {
         let files = [

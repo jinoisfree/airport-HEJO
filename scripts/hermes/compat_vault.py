@@ -291,7 +291,7 @@ def sandbox(root):
 
 
 @contextmanager
-def gateway(profile, binary, root, canary):
+def gateway(profile, binary, root, canary, *, browser_stub=None):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -301,6 +301,8 @@ def gateway(profile, binary, root, canary):
                PATH="/Library/Developer/CommandLineTools/usr/bin:/usr/bin:/bin",
                HERMES_RUNTIME_DIR=str(root / "h/.hermes/tools"),
                HERMES_GATEWAY_LOCK_DIR=str(profile / "locks"), PYTHON_KEYRING_BACKEND="keyring.backends.fail.Keyring")
+    if browser_stub:
+        env["BROWSER_CDP_URL"] = browser_stub
     (profile / "locks").mkdir()
     command = sandbox(root) + [str(binary), "gateway"]
     with tempfile.TemporaryFile(dir=root) as startup, subprocess.Popen(
@@ -431,7 +433,7 @@ def run(src, binary, *, rpc_only=False):
     profiles.parent.chmod(0o700)
     import shutil
     if not rpc_only:
-        config["toolsets"] = ["hejo_vault_request"]
+        config["toolsets"] = ["hejo_vault_request", "browser"]
         shutil.copytree(root / "h/.hermes/plugins/hejo_app", profiles.parent / "plugins/hejo_app")
     # 공개 런처가 프로필 루트에서 찾는 이 시험의 설치 기록만 연결한다.
     (profiles.parent / "installs").symlink_to(root / "h/.hermes/installs", target_is_directory=True)
@@ -451,8 +453,18 @@ def run(src, binary, *, rpc_only=False):
     if not rpc_only:
         from compat_vault_route import install_observer
         install_observer(profiles)
+        from compat_vault_guard import install_guard, probe_guard
+        install_guard(profiles)
     with ExitStack() as stack:
-        server = stack.enter_context(gateway(profiles.parent, binary, root, canary))
+        browser_stub = None
+        if not rpc_only:
+            # 브라우저 도구 중 목록만 호출한다. 수신하지 않는 임시 포트를 점유한다.
+            stub = stack.enter_context(socket.socket())
+            stub.bind(("127.0.0.1", 0))
+            port = stub.getsockname()[1]
+            require(port != 9119, "브라우저 대역 포트")
+            browser_stub = f"ws://127.0.0.1:{port}"
+        server = stack.enter_context(gateway(profiles.parent, binary, root, canary, browser_stub=browser_stub))
         for name in ("alpha", "beta"):
             home = profiles / name
             ws = stack.enter_context(connection(home, *server))
@@ -480,9 +492,17 @@ def run(src, binary, *, rpc_only=False):
             probe_list_fault(home, call, canary)
         print("PASS Vault 두 직원의 관리자별 목록 장애 5095·실패 CLI 재시도 없음·재조회 항목 보존", flush=True)
         if not rpc_only:
+            probe_guard(lambda name: connection(profiles / name, *server), profiles, doc, specs, canary)
             probe_plugin(server[2], canary, revisions=revisions)
+            def fresh(name):
+                return stack.enter_context(connection(profiles / name, *server))
+
             from compat_vault_route import probe_route
-            probe_route(sockets, canary, profiles)
+            require(probe_route(sockets, canary, profiles, fresh=fresh), "직원 금고 요청과 대기")
+            from compat_vault_unlock import probe_unlock
+            probe_unlock(sockets, dict(zip(sockets, calls)), canary, profiles, fresh=fresh)
+            from compat_vault_scope import probe_scope
+            probe_scope(lambda name: connection(profiles / name, *server), doc, specs, canary)
     markers = secret_markers(canary)
     for path in profiles.parent.rglob("*"):
         if path.is_file() and not path.is_symlink():
@@ -500,7 +520,9 @@ if __name__ == "__main__":
         # 외부 예외에는 요청·응답·주소가 포함될 수 있다. 실패 위치만 보고한다.
         import traceback
 
-        files = {Path(__file__), Path(__file__).with_name("compat_vault_route.py")}
+        files = {Path(__file__), Path(__file__).with_name("compat_vault_guard.py"),
+                 Path(__file__).with_name("compat_vault_route.py"),
+                 Path(__file__).with_name("compat_vault_unlock.py"), Path(__file__).with_name("compat_vault_scope.py")}
         lines = [f"{Path(f.filename).stem}:{f.lineno}" for f in traceback.extract_tb(exc.__traceback__)
                  if Path(f.filename) in files]
         reason = next((kind.__name__ for kind in (ImportError, FileNotFoundError, PermissionError,

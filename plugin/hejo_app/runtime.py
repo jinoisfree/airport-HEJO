@@ -7,8 +7,11 @@
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
+import re
+import stat
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -48,6 +51,9 @@ class Runtime:
     auto_poll: bool = False   # 참이면 이벤트 루프 안에서 처음 `get_runtime()`을 부를 때 고객 채널 주기 작업을 시작한다(실제 어댑터 경로)
     finance_task: asyncio.Task | None = None
     studio_task: asyncio.Task | None = None
+    vault_task: asyncio.Task | None = None
+    secure_listener: _SecureInputListener | None = None
+    secure_toolset_task: asyncio.Task | None = None  # 시작 때 헤드에 보안 입력 툴셋을 켜는 한 번짜리 작업(75차)
     receiver: object | None = None
     studio_listener: Any = None
     head: Any = None  # `head.Head`: 헤드 기억과 도구(작업기는 `ensure_background`에서 시작한다)
@@ -80,8 +86,12 @@ class Runtime:
             if self.head.external.sync:
                 self.head.external.sync.start()
             self.head_catch_up()
+            # 이 기능 전에 지정된 헤드에도 보안 입력 툴셋을 켠다(75차, 최선 노력).
+            self.secure_toolset_task = asyncio.create_task(self.service.head_desk.sync_secure_input())
         if self.studio_task is None and getattr(self.service, "studio_jobs", None) is not None:
             self.studio_task = asyncio.create_task(_studio_ticks(self.service))
+        if self.vault_task is None and getattr(self.service, "vault_staff", None) is not None:
+            self.vault_task = asyncio.create_task(_staff_ticks(self.service.vault_staff))
         if self.finance_task is None:
             from . import finance
             self.finance_task = asyncio.create_task(finance.scheduler(self.store, self.runner))
@@ -105,6 +115,10 @@ class Runtime:
             return 0
 
     async def shutdown(self) -> None:
+        if self.secure_listener is not None:
+            self.runner.secure_input_listener = None
+            await asyncio.to_thread(self.secure_listener.close)
+            self.secure_listener = None
         self.engine.devices.shutdown()
         studio = self.service.studio
         studio.verified = studio.consent = studio.execute = None
@@ -115,6 +129,10 @@ class Runtime:
             from .finance_ingress import stop
             await asyncio.to_thread(stop, self.receiver)
             self.receiver = None
+        if self.vault_task is not None:
+            self.vault_task.cancel()
+            await asyncio.gather(self.vault_task, return_exceptions=True)
+            self.vault_task = None
         if self.finance_task is not None:
             self.finance_task.cancel()
             await asyncio.gather(self.finance_task, return_exceptions=True)
@@ -125,6 +143,9 @@ class Runtime:
             self.studio_task = None
         if self.customers is not None:
             await self.customers.stop()
+        if self.secure_toolset_task is not None:
+            await asyncio.gather(self.secure_toolset_task, return_exceptions=True)
+            self.secure_toolset_task = None
         if self.head is not None:
             await self.head.worker.stop()
             if self.head.external.sync:
@@ -172,8 +193,12 @@ def build_runtime(
     )
     head = _build_head(store, runner, clock, service)
     engine.head = service.head = head
+    from .head.secure_input import SecureInputs
+    service.secure_inputs = SecureInputs()  # 75차 보안 입력 요청(메모리만)
     from .head.vault_requests import VaultRequests
     service.vault_requests = VaultRequests(service)
+    engine.vault_consent = service.vault_requests.consent_from_hermes
+    engine.vault_payment_finished = service.vault_requests.payment_finished
     workspace_mod.ensure_all(store)  # 작업 폴더가 없는 프로젝트(스키마 이행 직후 등)에 기본 폴더를 만든다
     service.reconcile_workspace_registrations()  # 6단계 이전 프로젝트도 Hermes 프로젝트로 등록(실패는 경고만, 시작을 막지 않는다)
     attachments_mod.sweep(store)  # 7일 지난 첨부 정리(시작 때)
@@ -181,6 +206,9 @@ def build_runtime(
         engine.recover()
     runtime = Runtime(store, bus, views, announcer, engine, service, runner, admin, clock, customers=sync,
                       keepalive_seconds=keepalive_seconds, auto_poll=poll and customers is not None, head=head)
+    if hasattr(runner, "secure_input_listener"):
+        runtime.secure_listener = _SecureInputListener(runtime, Path(home))
+        runner.secure_input_listener = runtime.secure_listener
     if studio_bridge is not None:
         from .errors import ApiError
         try:
@@ -291,9 +319,44 @@ def get_runtime() -> Runtime:
             _current = build_runtime(process_hermes_home(), GatewayRunner(pool), HermesAdminAdapter(pool),
                                      customers=PersistenceCustomerSessions(compat), poll=True, hermes_status=compat.report)
             _attach_local_studio(_current)
+            _attach_staff(_current)
         current = _current
     current.ensure_background()  # 처음 요청이 오는 순간(= 플러그인 시작) 고객 채널 발견·가져오기를 한 번 돌리고 주기 작업을 시작한다
     return current
+
+def _attach_staff(runtime):
+    from .head.vault_relay import VaultRelay
+    from .vault_staff_sync import VaultStaffSync
+
+    path = runtime.store.path.parent / "vault-staff-mode"
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as file:
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1):
+                return
+            mode = file.read(128).decode("ascii").removesuffix("\n")
+    except (OSError, UnicodeError):
+        return
+    pilot = re.fullmatch(r"pilot:([a-zA-Z0-9][a-zA-Z0-9_-]{0,63})", mode)
+    if not pilot and mode != "managed":
+        return
+    runtime.service.vault_staff = VaultStaffSync(runtime.service, pilot=pilot[1] if pilot else None,
+                                                all_managed=mode == "managed")
+    runtime.runner.vault_requests = runtime.service.vault_requests
+    runtime.runner.vault_relay = VaultRelay()
+
+
+async def _staff_ticks(sync):
+    while True:
+        try:
+            await sync.reconcile()
+        except Exception:
+            # 실패한 회차의 권한은 reconcile에서 폐기한다. 프로필 자료를 로그에 남기지 않는다.
+            pass
+        await asyncio.sleep(60)
+
 
 async def _studio_ticks(service, every: float = 5.0) -> None:
     """개발팀장 진행 알림(relay) 감시. JobService.tick은 일반 채팅 경로를 쓰므로 루프 밖 스레드에서 부른다."""
@@ -374,6 +437,62 @@ def dispatch_vault_request(profile: str, session_id: str, manager: str) -> bool:
     if current is None:
         return False
     return current.service.vault_requests.create(profile, session_id, manager)
+
+
+class _SecureInputListener:
+    """공개 호출 이벤트로 시작한 연결만 한 번 받는다. 대기 때문에 턴 처리를 막지 않는다."""
+
+    def __init__(self, runtime: Runtime, home: Path):
+        from .head.secure_input import MAX_PENDING
+
+        self.runtime = runtime
+        self.home = home
+        self.stopped = threading.Event()
+        self.slots = threading.BoundedSemaphore(MAX_PENDING)
+        self.workers = ThreadPoolExecutor(max_workers=MAX_PENDING, thread_name_prefix="hejo-secure")
+
+    def close(self):
+        self.stopped.set()
+        self.workers.shutdown(wait=True, cancel_futures=True)
+
+    def __call__(self, profile, session, delivery_id, args, binding, live):
+        from .head import secure_input_ipc, secure_input_tool
+
+        rt = self.runtime
+        if self.stopped.is_set() or rt.owner_pid != os.getpid() or not live():
+            return
+        mem = rt.head.mem
+        state = mem.state()
+        if state.profile != profile:
+            secure_input_tool.failed("head")
+            return
+        if not mem.secure_input_topic(profile, session, delivery_id):
+            secure_input_tool.failed("session")
+            return
+
+        def active():
+            return (not self.stopped.is_set() and live() and rt.owner_pid == os.getpid()
+                    and mem.state().revision == state.revision)
+
+        def perform(connected):
+            return secure_input_tool.handle(rt.service, profile, session, args, delivery_id=delivery_id,
+                                            binding=binding, live=connected)
+
+        def serve():
+            try:
+                secure_input_ipc.serve(self.home, profile, session, args, active, perform)
+            except Exception:
+                secure_input_tool.failed("listener")
+
+        if not self.slots.acquire(blocking=False):
+            secure_input_tool.failed("ipc_busy")
+            return
+        try:
+            work = self.workers.submit(serve)
+        except RuntimeError:
+            self.slots.release()
+            return
+        work.add_done_callback(lambda _: self.slots.release())
 
 
 def dispatch_head(profile: str, session_id: str, args: dict) -> str:

@@ -1,0 +1,231 @@
+"""보안 입력 권한은 현재 구독에서 관측한 한 호출의 수명에만 묶인다."""
+
+import json
+import re
+from threading import Lock
+
+from ..hermes_gateway import _unique_fields
+from .secure_input import ENTERED, validate_result
+from .secure_input_tool import TAB_PROBE, TOOLSET, _parse, failed
+from .vault_relay import VaultRelay, _identifier, _MAX_CALLS, _MAX_RECEIPTS
+
+
+def _clean(row):
+    return (row.get("is_error", False) is False and row.get("error") in (None, "")
+            and row.get("truncated", False) is False)
+
+
+def _tab_probe(payload):
+    return payload.get("name") == "browser_exec" and payload.get("args") == {"code": TAB_PROBE}
+
+
+def _document(raw):
+    if not isinstance(raw, str):
+        return None
+    try:
+        result = json.loads(raw, object_pairs_hook=_unique_fields)
+    except (ValueError, RecursionError):
+        return None
+    if (not isinstance(result, dict) or not _clean(result) or result.get("success") is not True
+            or type(result.get("exit_code")) is not int or result["exit_code"] != 0
+            or not isinstance(result.get("output"), str)):
+        return None
+    # Chromium의 최상위 프레임과 문서 토큰 두 개 외에는 어떤 출력도 받지 않는다.
+    line = re.fullmatch(r"HEJO_TAB ([A-Fa-f0-9]{32}) ([A-Fa-f0-9]{32})\n?", result["output"])
+    return line.groups() if line else None
+
+
+class SecureInputTurn:
+    """연결 루프가 관측하고 전달 루프가 인계하며 카드 스레드가 유효성을 읽는다."""
+
+    def __init__(self, profile, session, delivery, state):
+        self._lock = Lock()
+        self._profile = profile
+        self._session = session
+        self._delivery = delivery
+        self._state = state
+        self._epoch = state.replay_epoch
+        self._cursor = self._seq = state.last_seq
+        with state.generation_lock:
+            self._initial = state.generation
+            self._changes = state.generation_changes
+        self._admission = self._generation = self._authority = None
+        self._expected = None
+        self._confirmed = False
+        self._calls = set()
+        self._running = None
+        self._probe = False
+        self._binding = self._args = self._active = None
+        self._closed = not all(map(_identifier, (profile, session, delivery, self._epoch))) or not (
+            type(self._seq) is int and self._seq >= 0 and self._connected())
+
+    def _connected(self):
+        state = self._state
+        return (state.subscribed is True and state.vault_cursor is True
+                and state.effective_id == self._session and state.replay_epoch == self._epoch
+                and (self._generation is None or (state.generation == self._generation
+                     and type(state.generation) is int and state.generation_changes == self._changes)))
+
+    def _matches(self, data):
+        if "authority_epoch" in data:
+            authority = data["authority_epoch"]
+            if type(authority) is not int or self._authority not in (None, authority):
+                return False
+            self._authority = authority
+        return (data.get("submission_id", self._delivery) == self._delivery
+                and data.get("profile", self._profile) == self._profile
+                and data.get("session_id", self._session) == self._session
+                and data.get("replay_epoch", self._epoch) == self._epoch
+                and not data.get("replay") and not data.get("replayed"))
+
+    def confirm(self, receipt, admissions):
+        """호출자가 실행 환경의 접수 번호 집합을 잠근다. 응답보다 이벤트가 먼저 올 수 있다."""
+        with self._lock:
+            submission = VaultRelay.submission(self._session, self._epoch, self._cursor, receipt)
+            if (self._confirmed or not submission or not self._matches(receipt)
+                    or not self._matches(receipt.get("ref", {})) or receipt.get("status") != "queued"
+                    or submission[0] in admissions or len(admissions) >= _MAX_RECEIPTS):
+                self._invalidate()
+                return
+            admission, generation = submission
+            admissions.add(admission)
+            ref = receipt.get("ref", {})
+            ref_generation = ref.get("execution_generation")
+            if ref_generation is not None:
+                if (type(ref_generation) is not int or ref_generation <= 0
+                        or generation not in (None, ref_generation)):
+                    self._invalidate()
+                    return
+                generation = ref_generation
+            if (self._admission not in (None, admission)
+                    or ref.get("admission_id", admission) != admission
+                    or (generation is not None and self._generation not in (None, generation))):
+                self._invalidate()
+                return
+            self._admission = admission
+            self._expected = generation
+            self._confirmed = True
+
+    def _invalidate(self):
+        self._closed = True
+        self._binding = self._args = self._active = None
+
+    def close(self):
+        with self._lock:
+            self._invalidate()
+
+    def observe(self, params):
+        # 큐 소비가 지연되어도 종료·중복 이벤트가 도착한 순간부터 이전 호출은 무효다.
+        with self._lock:
+            if not self._closed and not self._accept(params):
+                self._invalidate()
+        # 조회 결과와 디버그 문맥은 여기에서만 소비하고 활동 큐에 넘기지 않는다.
+        payload = params.get("payload")
+        if isinstance(payload, dict) and _tab_probe(payload):
+            return dict(params, payload={k: v for k, v in payload.items() if k not in ("context", "result")})
+        return params
+
+    def _accept(self, params):
+        kind, seq, payload = params.get("type"), params.get("seq"), params.get("payload")
+        if (not _identifier(kind) or kind in ("_disconnected", "message.complete")
+                or not self._connected() or params.get("session_id") != self._session
+                or params.get("replay_epoch") != self._epoch or type(seq) is not int or seq != self._seq + 1
+                or not isinstance(payload, dict) or not self._matches(params) or not self._matches(payload)):
+            return False
+        self._seq = seq
+        generation, admission = params.get("execution_generation"), params.get("admission_id")
+        if kind not in ("message.start", "tool.start", "tool.complete"):
+            if kind not in ("session.info", "session.usage", "message.delta", "thinking.delta", "reasoning.available"):
+                if kind != "tool.generating" or payload.get("name") != TOOLSET or self._running:
+                    self._binding = None
+                    self._probe = False
+                    if self._active is not None:
+                        return False
+            return self._generation is None or (
+                all(a in (None, self._admission) for a in (admission, payload.get("admission_id")))
+                and all(g is None or (type(g) is int and g == self._generation)
+                        for g in (generation, payload.get("execution_generation"))))
+        if (not _identifier(admission) or self._admission not in (None, admission)
+                or type(generation) is not int or generation <= 0
+                or payload.get("admission_id", admission) != admission
+                or type(payload.get("execution_generation", generation)) is not int
+                or payload.get("execution_generation", generation) != generation):
+            return False
+        if kind == "message.start":
+            if self._generation is not None or self._expected not in (None, generation):
+                return False
+            self._admission = admission
+            self._generation = generation
+            self._changes += int(self._initial != generation)
+            return self._connected()
+        if (generation != self._generation or not _clean(params)
+                or params.get("tool_id", payload.get("tool_id")) != payload.get("tool_id")):
+            return False
+        return self._tool(kind, seq, payload)
+
+    def _tool(self, kind, seq, payload):
+        call, name = payload.get("tool_id"), payload.get("name")
+        if not _identifier(call) or not _identifier(name):
+            return False
+        if kind == "tool.complete":
+            return self._running == (call, name) and self._complete(name, payload)
+        if self._running or call in self._calls or len(self._calls) >= _MAX_CALLS:
+            return False
+        self._calls.add(call)
+        self._running = (call, name)
+        args = payload.get("args")
+        if name == TOOLSET:
+            if not self._binding or not _clean(payload) or _parse(args) is None:
+                return False
+            self._active = seq
+            self._args = dict(args)
+        else:
+            self._binding = None
+            self._probe = _tab_probe(payload) and _clean(payload)
+        return True
+
+    def _complete(self, name, payload):
+        self._running = None
+        if not self._probe and name != TOOLSET:
+            return True
+        if not _clean(payload) or payload.get("is_error") is not False:
+            return False
+        raw = payload.get("result")
+        if self._probe:
+            self._probe = False
+            if _tab_probe(payload):
+                self._binding = _document(raw)
+            return True
+        if self._args != payload.get("args"):
+            return False
+        try:
+            result = validate_result(raw, self._args["mode"])
+        except ValueError:
+            return False
+        self._binding = self._active = self._args = None
+        # 확인되지 않은 입력·취소·만료·실패 뒤에는 새 사용자 지시가 있어야 한다.
+        return result["status"] == ENTERED
+
+    def dispatch(self, params, listener):
+        seq = params.get("seq")
+
+        def live():
+            with self._lock, self._state.generation_lock:
+                return not self._closed and self._active == seq and self._connected()
+
+        with self._lock:
+            payload = params.get("payload")
+            if not isinstance(payload, dict) or payload.get("name") != TOOLSET:
+                return
+            if (self._closed or not self._confirmed or self._binding is None or seq != self._active
+                    or self._running != (payload.get("tool_id"), TOOLSET) or payload.get("args") != self._args):
+                failed("event")
+                return
+            binding, self._binding = self._binding, None
+            args = dict(self._args)
+        if live():
+            try:
+                listener(self._profile, self._session, self._delivery, args, binding, live)
+            except Exception:  # 중계 실패 시 호출 정보는 기록하지 않고 일반 응답은 계속 받는다.
+                failed("listener")
+                self.close()

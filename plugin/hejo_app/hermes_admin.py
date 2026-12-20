@@ -211,19 +211,28 @@ class HermesAdminAdapter:
 
     @staticmethod
     def _available_toolsets(_home: Path) -> dict[str, bool]:
-        """연결 여부(`configured`): 공개 `tools.registry.registry.get_available_toolsets()`의 `available`."""
+        """연결 여부(`configured`): 공개 `tools.registry.registry.get_available_toolsets()`의 `available`.
+
+        레지스트리 표에는 이 프로세스에서 도구 모듈을 이미 import한 툴셋만 있다(앱 서버에서는 file·memory·clarify·web 같은
+        기본 툴셋이 아예 빠진다). 그래서 표에 있는 툴셋만 `available`이 정확히 True일 때 True, 아니면 False로 돌려주고,
+        표에 없는 툴셋은 돌려주지 않는다. 표에 없거나 레지스트리를 읽지 못하면 이 프로세스에서는 모르는 것이므로 연결 필요로
+        단정하지 않고 연결된 것으로 본다(`list_toolsets`의 기본값 True, `hire.py`의 "Hermes 목록에 보이기만 하면 연결된 것"과 같다).
+        """
         try:
             from tools.registry import registry  # type: ignore[import-not-found]
 
             table = registry.get_available_toolsets()
-        except Exception:  # noqa: BLE001 - 보조 정보: 모르면 연결됐다고 보지 않는다
+        except Exception:  # noqa: BLE001 - 보조 정보: 모르면 연결 필요로 단정하지 않는다(빈 표 → 모두 연결됨)
             return {}
-        return {str(k): v.get("available") is True for k, v in table.items() if isinstance(v, dict)} if isinstance(table, dict) else {}
+        if not isinstance(table, dict):
+            return {}
+        return {str(k): isinstance(v, dict) and v.get("available") is True for k, v in table.items()}
 
     def list_toolsets(self, profile: str) -> list[Toolset]:
         states = self._toolset_states(profile)
         available = self._public(profile, self._available_toolsets)
-        return [Toolset(name=name, configured=available.get(name, False), enabled=enabled) for name, enabled in states.items()]
+        # 레지스트리 표에 없는 툴셋 = 이 프로세스에서 모름 → 연결된 것으로 본다(연결 필요로 보이지 않게).
+        return [Toolset(name=name, configured=available.get(name, True), enabled=enabled) for name, enabled in states.items()]
 
     def set_toolset(self, profile: str, name: str, enabled: bool) -> None:
         with self._writes:

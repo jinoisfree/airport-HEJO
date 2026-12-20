@@ -72,6 +72,8 @@ final class SettingsContext {
     let about: AboutModel
     let updater: AppUpdater?
     let notificationDispatcher: NotificationDispatcher
+    /// 설정 > 금고가 보이는 금고 세션. 터미널 모델이 소유하고 `App/`가 잇는다. 잇기 전(시험·연결 전)에는 로그인 안내를 보인다.
+    var vault: VaultSession?
 
     init(_ environment: SettingsEnvironment) {
         let store = environment.store

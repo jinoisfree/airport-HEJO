@@ -499,6 +499,7 @@ struct AgentsTabView: View {
                         if !toolset.configured { Text("연결 필요").font(.caption).foregroundStyle(.orange) }
                     }
                 }
+                .toolsetHelp(toolset.help)
             }
         }
         SettingsCard("스킬") {
@@ -516,6 +517,11 @@ extension View {
 }
 
 private extension View {
+    /// 도움말이 있을 때만 마우스오버 도움말(`.help`)을 단다.
+    @ViewBuilder func toolsetHelp(_ text: String?) -> some View {
+        if let text { help(text) } else { self }
+    }
+
     func studioPaneHidden(_ hidden: Bool) -> some View {
         frame(width: hidden ? 0 : nil)
             .clipped()

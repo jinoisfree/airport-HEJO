@@ -1,0 +1,43 @@
+"""직원 금고 요청 도구의 설치 상태를 확인하고 설치·갱신·제거한다."""
+
+import argparse
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "plugin"))
+from hejo_app.hermes_gateway import profile_home
+from hejo_app.vault_staff_install import StaffInstallError, inspect_staff, install_staff, uninstall_staff
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("inspect", "install", "remove"))
+    parser.add_argument("profile")
+    args = parser.parse_args()
+    try:
+        home = profile_home(args.profile)
+        if home.name != args.profile or args.profile == "default":
+            raise StaffInstallError("직원 프로필을 지정하세요.")
+        if args.action == "inspect":
+            state = inspect_staff(home)
+            print(state)
+            if state == "upgrade":
+                print("결과 대기 도구가 없습니다. install로 갱신하세요.", file=sys.stderr)
+            elif state == "installed":
+                print("설치만 확인했습니다. HEJO에서 요청 전달을 확인하고 미반영 시 직원 게이트웨이를 재시작하세요.",
+                      file=sys.stderr)
+        elif args.action == "install":
+            print("installed" if install_staff(home) else "unchanged")
+        else:
+            print("removed" if uninstall_staff(home) else "unchanged")
+    except StaffInstallError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    except Exception:
+        print("Hermes 환경과 직원 프로필을 확인하세요.", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

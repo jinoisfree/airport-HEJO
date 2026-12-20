@@ -1,0 +1,22 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/secure-inputs/sin_example_1",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "value": "000000"
+    }
+  },
+  "status": 409,
+  "response": {
+    "error": {
+      "code": "secure_input_unconfirmed",
+      "message": "입력됐는지 확인할 수 없습니다. 다시 보내지 마세요.",
+      "details": {}
+    }
+  }
+}

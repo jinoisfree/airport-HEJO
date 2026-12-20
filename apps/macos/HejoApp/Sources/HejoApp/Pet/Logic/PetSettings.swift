@@ -19,6 +19,9 @@ struct PetSettings {
         static let paused = "hejo.pet.paused"
         static let terminalWidth = "hejo.pet.terminalWidth"
         static let terminalHeight = "hejo.pet.terminalHeight"
+        static let lastTerminalMode = "hejo.pet.lastTerminalMode"
+        static let lightPinned = "hejo.pet.lightPinned"
+        static func terminalFrame(_ mode: TerminalMode) -> String { "hejo.pet.terminalFrame.\(mode.rawValue)" }
     }
 
     private let defaults: UserDefaults
@@ -71,12 +74,40 @@ struct PetSettings {
         get { defaults.object(forKey: Key.paused) as? Bool ?? false }
         nonmutating set { defaults.set(newValue, forKey: Key.paused) }
     }
-    /// 사용자가 맞춘 터미널 창 크기(없으면 창의 기본 크기). 위치는 저장하지 않는다. 열 때마다 펫 자리에서 다시 계산한다.
+    var lastTerminalMode: TerminalMode {
+        get {
+            guard let raw = defaults.object(forKey: Key.lastTerminalMode) as? String else { return .full }
+            return TerminalMode(rawValue: raw) ?? .full
+        }
+        nonmutating set { defaults.set(newValue.rawValue, forKey: Key.lastTerminalMode) }
+    }
+
+    var lightPinned: Bool {
+        get {
+            guard let value = defaults.object(forKey: Key.lightPinned) as? NSNumber,
+                  CFGetTypeID(value) == CFBooleanGetTypeID() else { return false }
+            return value.boolValue
+        }
+        nonmutating set { defaults.set(newValue, forKey: Key.lightPinned) }
+    }
+
+    func terminalFrame(for mode: TerminalMode) -> CGRect? {
+        TerminalFramePreferences(stored: defaults.object(forKey: Key.terminalFrame(mode)))?.frame
+    }
+
+    func setTerminalFrame(_ frame: CGRect, for mode: TerminalMode) {
+        guard let valid = TerminalFramePreferences(frame: frame) else { return }
+        defaults.set(valid.dictionary, forKey: Key.terminalFrame(mode))
+        if mode == .full { terminalSize = frame.size }
+    }
+
+    /// 기존 전체 창 크기. 저장된 전체 프레임이 없을 때 첫 배치에 쓰며 구버전도 읽는다.
     var terminalSize: CGSize? {
         get {
-            guard let w = defaults.object(forKey: Key.terminalWidth) as? Double, let h = defaults.object(forKey: Key.terminalHeight) as? Double,
-                  w.isFinite, h.isFinite, (200...16384).contains(w), (200...16384).contains(h) else { return nil }
-            return CGSize(width: w, height: h)
+            guard let w = defaults.object(forKey: Key.terminalWidth) as? Double,
+                  let h = defaults.object(forKey: Key.terminalHeight) as? Double else { return nil }
+            let size = CGSize(width: w, height: h)
+            return TerminalFramePreferences.validSize(size) ? size : nil
         }
         nonmutating set {
             if let newValue, newValue.width.isFinite, newValue.height.isFinite {

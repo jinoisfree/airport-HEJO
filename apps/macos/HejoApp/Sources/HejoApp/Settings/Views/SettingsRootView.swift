@@ -139,6 +139,7 @@ struct SettingsRootView: View {
         case .agents, .safety:
             AgentsTabView(model: context.agents, hire: context.hire, activity: context.employeeActivity,
                           controlRoom: context.controlRoom)
+        case .vault: VaultTabView(session: context.vault)
         case .projects: ProjectsTabView(model: context.projects)
         case .controlRoom: ControlRoomTabView(context: context)
         case .general: GeneralTabView(model: context.general, store: context.store)

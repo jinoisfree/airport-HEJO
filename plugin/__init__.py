@@ -3,7 +3,8 @@
 백엔드 API는 `dashboard/manifest.json`의 `api` 파일(`dashboard/plugin_api.py`)이 `router`를 내놓아 마운트된다.
 에이전트 쪽(Hermes 플러그인 로더가 이 파일의 `register(ctx)`를 부를 때)에는 공용 서식 스킬을 등록한다(10단계 추가 7):
 `ctx.register_skill("format", …)` → 직원은 `skill_view('hejo_app:format')`으로 읽는다. 개발실 도구(hejo_studio·hejo_devroom)와
-금융 총괄 도구(hejo_finance), 헤드 도구(hejo_head), 기기 도구(hejo_device), 금고 잠금 요청 도구(hejo_vault_request)는
+금융 총괄 도구(hejo_finance), 헤드 도구(hejo_head), 헤드 보안 입력 도구(hejo_secure_input), 기기 도구(hejo_device),
+금고 잠금 요청 도구(hejo_vault_request)는
 공개 문맥이 지원될 때만 등록한다.
 스킬은 플러그인 폴더 안에 그대로 두고 `~/.hermes/skills`로 복사하지 않는다.
 """
@@ -91,22 +92,43 @@ def register(ctx) -> None:
         _log.warning("금융 총괄 도구를 등록하지 못했습니다: %s", type(exc).__name__)
 
     try:
-        from .hejo_app.adapter import studio_home_profile
+        from .hejo_app.adapter import head_home_profile
         from .hejo_app.head.tool import TOOL_SCHEMA as HEAD_SCHEMA, make_handler as make_head_handler
         import sys
 
         def dispatch_head(profile, session, args):
+            # Hermes 공유 게이트웨이는 헤드 프로필에 복제된 이 사본의 도구를 루트 설치본의 런타임과 같은
+            # 프로세스에서 실행한다. 이 사본 또는 루트 설치본의 런타임만 중계 대상으로 받는다.
+            from .hejo_app.hermes_gateway import profile_home
+
             runtime = sys.modules.get("hejo_app.runtime")
-            expected = Path(__file__).resolve().parent / "hejo_app" / "runtime.py"
-            if runtime is None or Path(runtime.__file__).resolve() != expected:
+            own = Path(__file__).resolve().parent / "hejo_app" / "runtime.py"
+            root = profile_home("default").resolve(strict=True) / "plugins" / "hejo_app" / "hejo_app" / "runtime.py"
+            if runtime is None or Path(runtime.__file__).resolve() not in (own, root.resolve()):
                 raise RuntimeError("헤드 도구 중계가 연결되지 않았습니다.")
             return runtime.dispatch_head(profile, session, args)
 
         # 헤드 도구(계약 1.9.1 "헤드 도구 hejo_head"). 툴셋은 헤드로 지정된 직원에게만 켠다.
+        # 공유 게이트웨이에서는 프로세스 홈이 루트이므로 요청 범위 홈으로 프로필을 대조한다.
         ctx.register_tool(name=HEAD_SCHEMA["name"], toolset=HEAD_SCHEMA["name"],
-                          schema=HEAD_SCHEMA, handler=make_head_handler(ctx, studio_home_profile, dispatch_head))
+                          schema=HEAD_SCHEMA, handler=make_head_handler(ctx, head_home_profile, dispatch_head))
     except Exception as exc:
         _log.warning("헤드 도구를 등록하지 못했습니다: %s", type(exc).__name__)
+
+    try:
+        from .hejo_app.adapter import head_home_profile, process_hermes_home
+        from .hejo_app.head import secure_input_ipc
+        from .hejo_app.head.secure_input_tool import TOOL_SCHEMA as SECURE_SCHEMA, make_handler as make_secure_handler
+
+        def dispatch_secure_input(profile, session, args):
+            # 도구 프로세스에서는 웹 UI의 DB나 카드 저장소를 열지 않는다.
+            return secure_input_ipc.request(process_hermes_home(), profile, session, args)
+
+        # 보안 입력 도구(계약 6절 "보안 입력 카드", 75차). 툴셋은 헤드로 지정된 직원에게만 켠다. 300초까지 기다리는 동기 도구다.
+        ctx.register_tool(name=SECURE_SCHEMA["name"], toolset=SECURE_SCHEMA["name"],
+                          schema=SECURE_SCHEMA, handler=make_secure_handler(ctx, head_home_profile, dispatch_secure_input))
+    except Exception:
+        _log.warning("hejo_secure_input failed: registration")
 
     try:
         from .hejo_app.adapter import device_home_profile
@@ -121,6 +143,16 @@ def register(ctx) -> None:
         import sys
         from .hejo_app.adapter import studio_home_profile
         from .hejo_app.head.vault_request_tool import TOOL_SCHEMA as VAULT_SCHEMA, make_handler as vault_handler
+
+        location = Path(__file__).resolve().parent
+        if location.parents[2].name == "profiles" and location.parent.name == "plugins":
+            from .hejo_app.head.vault_request_tool import register_staff
+            from .hejo_app.hermes_gateway import profile_home
+
+            if (ctx.profile_name == location.parents[1].name
+                    and location == profile_home(ctx.profile_name).resolve(strict=True) / "plugins" / "hejo_app"):
+                register_staff(ctx)
+            return
 
         def request_lock(profile, session, manager):
             runtime = sys.modules.get("hejo_app.runtime")

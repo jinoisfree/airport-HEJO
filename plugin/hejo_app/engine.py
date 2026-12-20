@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from . import context_attach, document_guide, finance_guide, finance_space, format_guide, routing, settings as settings_mod, topic_title
+from . import attachments, context_attach, document_guide, finance_guide, finance_space, format_guide, routing, settings as settings_mod, topic_title
 from .announce import Announcer
 from .constants import ACTIVITIES_MAX, ACTIVITY_CONTEXT_MAX_CHARS
 from .events import EventBus
@@ -27,6 +27,7 @@ from .views import Views, topic_grant_offered
 log = logging.getLogger("hejo_app")
 
 THINKING_LABEL = "생각 중"
+SEARCH_PHOTO_TIMEOUT = 3.0
 
 
 def _turn_tokens(value: Any) -> int | None:
@@ -316,7 +317,13 @@ class Engine:
         # 표식 줄을 떼는 기준은 '이 전달을 시작할 때 안내를 붙였는가'다(그 뒤 표시가 지워져도 뗀다, 9.5절 5번 가).
         st = _ReplyStream(topic_id, reply["id"], mark=topic_title.MarkStream() if title_guide else None)
         self._streams[d["id"]] = st
+        assignment = None
+        if (self.head is not None and not relay_id and user_msg["author_kind"] == "user"
+                and not user_msg["head_route"] and not user_msg["card"] and not finance_topic):
+            assignment = self.head.mem.state()
         stream = self.runner.run_turn(request)
+        # 한 제출의 재생 이벤트에만 적용한다. 다른 직원·턴의 같은 prompt_id는 독립적이다.
+        approvals: dict[str, tuple[str, bool]] = {}
         try:
             async for ev in stream:
                 kind = ev.get("type")
@@ -343,7 +350,7 @@ class Engine:
                             continue
                     self._emit_delta(d, st, text)
                 elif kind == "approval":
-                    await self._on_approval(d, ref, ev)
+                    await self._on_approval(d, ref, ev, approvals)
                 elif kind == "question":
                     self._on_question(d, ev)
                 elif kind == "request_cancelled":
@@ -354,7 +361,16 @@ class Engine:
                     self._on_activity(d, reply["id"], ev)
                 elif kind == "completed":
                     ev = self._release_mark(d, st, ev)
-                    self._on_completed(d, reply, ev, "".join(st.chunks), plan)
+                    accumulated = "".join(st.chunks)
+                    digest = ev.get("search_url_sha256")
+                    photo = None
+                    if (assignment and assignment.profile == profile and digest and ev.get("status") == "complete"
+                            and (ev.get("text") or accumulated).strip() and not any(paid for _, paid in approvals.values())):
+                        photo = await self._search_photo(d, ref, assignment.revision, digest,
+                                                         ev.get("search_target_sha256"))
+                        if not self._is_open(d["id"]):
+                            return
+                    self._on_completed(d, reply, ev, accumulated, plan, photo)
                     return
                 # started 등은 직원 답 메시지가 이미 streaming이라 할 일이 없다.
         finally:
@@ -489,7 +505,8 @@ class Engine:
         st = self._acts.setdefault(d["id"], _ActivityState())
         key, kind, name = str(ev.get("key")), str(ev.get("kind")), str(ev.get("name") or "")
         state = ev.get("state") if ev.get("state") in ("running", "done", "failed") else "running"
-        context = clean_context(ev.get("context"))
+        from .head.vault_payment import requires_payment_confirmation
+        context = None if requires_payment_confirmation({"tool_name": name}) else clean_context(ev.get("context"))
         if kind == "thinking":
             if state == "running" and st.thinking is None:
                 st.thinking = self._create_activity(d, message_id, "thinking", "thinking", None, "running")
@@ -519,7 +536,8 @@ class Engine:
         self._acts.pop(d["id"], None)
 
     # -- 허락·질문 ----------------------------------------------------------------------------------------------
-    async def _on_approval(self, d: Any, ref: SessionRef, ev: dict[str, Any]) -> None:
+    async def _on_approval(self, d: Any, ref: SessionRef, ev: dict[str, Any],
+                           approvals: dict[str, tuple[str, bool]]) -> None:
         topic_id, profile = d["topic_id"], d["recipient_profile"]
         key = ev.get("pattern_key") or ev.get("tool_name")
         payload = {
@@ -527,8 +545,40 @@ class Engine:
             "pattern_key": ev.get("pattern_key"), "offers": ev.get("offers") or [],
         }
         # 한 번만 허락하게 한 요청(선택지에 `session` 없음)은 기록된 주제 허용이 있어도 사람에게 묻는다(REQ-HV15-09 AC-03).
-        granted = bool(key) and topic_grant_offered(payload) and self.store.one("SELECT 1 FROM topic_grants WHERE topic_id = ? AND pattern_key = ?", (topic_id, key)) is not None
+        from .head.vault_payment import requires_payment_confirmation
+
+        request_id = ev.get("request_id")
+        if not isinstance(request_id, str) or not request_id.strip():
+            raise HermesError("허락 요청을 식별할 수 없습니다.")
+        previous = approvals.get(request_id)
+        payment = requires_payment_confirmation(ev)
+        if previous and (previous[1] or not payment):
+            # 결제 단서가 사라지거나 이미 거절한 요청이 재생돼도 일반 허락으로 되돌리지 않는다.
+            return
+        if payment:
+            # 결제 표시 문자열은 제한에만 사용한다. 카드 별칭, 거래 원문은 대화·이벤트에 복제하지 않는다.
+            payload = {"tool_name": "browser_vault", "pattern_key": "vault-payment",
+                       "command": "", "description": "결제 정보 사용 요청 · 거래 검증 필요",
+                       "offers": ["once", "deny"]}
+            granted = False
+            if previous:
+                # 뒤늦게 확인된 제한은 기존 대기 행에 적용한다. 결정된 행은 다시 열지 않는다.
+                pending_id = previous[0]
+                approvals[request_id] = (pending_id, True)
+                # 응답 전송 중이라도 실패 복구에서 일반 허락을 되살리지 않도록 제한을 남긴다.
+                self.store.run(
+                    "UPDATE pending SET payload = ? WHERE id = ?",
+                    (json.dumps(payload), pending_id),
+                )
+                if self.store.scalar("SELECT state FROM pending WHERE id = ?", (pending_id,)) == "pending":
+                    self.bus.emit("approval.requested", {"pending": self.views.pending_by_id(pending_id)})
+                return
+        else:
+            granted = bool(key) and topic_grant_offered(payload) and self.store.one(
+                "SELECT 1 FROM topic_grants WHERE topic_id = ? AND pattern_key = ?", (topic_id, key)
+            ) is not None
         pending_id = new_id("pending")
+        approvals[request_id] = (pending_id, payment)
         now = self.store.now_ts()
         if granted:
             # 같은 주제에서 같은 종류를 이미 `allow_always_topic`으로 허락함 → 묻지 않고 자동 응답(한 주제 안의 다른 직원에게도 적용).
@@ -556,6 +606,13 @@ class Engine:
         self.bus.emit("approval.requested", {"pending": self.views.pending_by_id(pending_id)})
         self.announcer.agent(d["project_id"], profile, topic_id)
         self.announcer.topic(topic_id)
+        consent = getattr(self, "vault_consent", None)
+        if payment and consent is not None:
+            # 헤드 대화창의 카드 입력 허용 카드. 실패해도 직원 화면의 거절은 그대로 쓸 수 있다.
+            try:
+                await consent(pending_id, ref, request_id, topic_id, d["id"], ev.get("command"))
+            except Exception:  # noqa: BLE001
+                log.warning("카드 입력 허용 카드를 만들지 못했습니다.")
 
     def _on_question(self, d: Any, ev: dict[str, Any]) -> None:
         topic_id, profile = d["topic_id"], d["recipient_profile"]
@@ -616,7 +673,37 @@ class Engine:
         )
 
     # -- 끝내기 -------------------------------------------------------------------------------------------------
-    def _on_completed(self, d: Any, reply: Any, ev: dict[str, Any], accumulated: str, plan: context_attach.ContextPlan) -> None:
+    async def _search_photo(self, d: Any, ref: SessionRef, revision: int, digest: str,
+                            target_digest: str | None) -> bytes | None:
+        """다른 전달이 끝나거나 중단되는 동안에도 원래 답에만 사진을 붙인다."""
+        from .head import browser_cdp, search_screen
+
+        def current() -> bool:
+            mem = self.head.mem
+            state = mem.state()
+            return (state.profile == ref.profile and state.revision == revision
+                    and d["id"] not in self._interrupting and not self.secure_input_pending(d["topic_id"])
+                    and mem.secure_input_topic(ref.profile, ref.hermes_session_id, d["id"]) == d["topic_id"]
+                    and not mem.delegations_linked(d["id"])
+                    and not self.store.scalar("SELECT 1 FROM deliveries WHERE steer_of=? LIMIT 1", (d["id"],)))
+
+        try:
+            async with asyncio.timeout(SEARCH_PHOTO_TIMEOUT):
+                if not current():
+                    return None
+                endpoint = await asyncio.to_thread(browser_cdp.cdp_url_for, ref.profile)
+                if endpoint and current():
+                    photo = await search_screen.capture_search(endpoint, digest, target_digest)
+                    if (photo and endpoint == await asyncio.to_thread(browser_cdp.cdp_url_for, ref.profile)
+                            and current()):
+                        return photo
+        except Exception:
+            # 설정, 대상 검증 또는 촬영 실패는 답변 실패가 아니다. 주소와 예외 원문은 기록하지 않는다.
+            pass
+        return None
+
+    def _on_completed(self, d: Any, reply: Any, ev: dict[str, Any], accumulated: str, plan: context_attach.ContextPlan,
+                      photo: bytes | None = None) -> None:
         usage = ev.get("usage") or {}
         self._store_usage(d["topic_session"], usage.get("used"), usage.get("limit"))
         status = ev.get("status")
@@ -624,7 +711,7 @@ class Engine:
         tokens = _turn_tokens(ev.get("tokens"))
         if status == "complete":
             self._finish(d["id"], message_state="completed", delivery_state="done", error_code=None, error_message=None, text=text, plan=plan,
-                         tokens=tokens)
+                         tokens=tokens, photo=photo)
             if self.head is not None:  # 완료 처리가 끝난 뒤 헤드 기억 정리를 예약한다(헤드 쪽 실패는 완료에 영향이 없다)
                 self.head.completed(d["topic_id"])
         elif status == "interrupted":
@@ -649,6 +736,7 @@ class Engine:
         close_pending_steers: bool = False,
         tokens: int | None = None,
         notify_head: bool = True,
+        photo: bytes | None = None,
     ) -> None:
         """전달을 끝낸다: 활동을 닫고, 직원 답 메시지와 전달을 닫고 `message.completed` → `agent.status` → `topic.updated`를 낸다.
 
@@ -659,6 +747,12 @@ class Engine:
         d = self.store.one("SELECT * FROM deliveries WHERE id = ?", (delivery_id,))
         if d is None or d["state"] in ("done", "failed"):
             return
+        paid = getattr(self, "vault_payment_finished", None)
+        if paid is not None and not d["steer_of"]:
+            # 카드 입력을 허용한 직원 전달이 끝났다: 결제 후 화면을 한 번 찍어 위임 보고에 붙인다.
+            job = paid(delivery_id)
+            if job is not None:
+                self._spawn(job)
         if d["steer_of"]:  # 끼워 넣은 전달은 자기 답 메시지가 없다: 전달만 닫는다
             self._close_steered(d, delivery_state, error_code, error_message, emit=True)
             return
@@ -673,7 +767,7 @@ class Engine:
         self._close_activities(d, reply["id"], failed=message_state != "completed")
         self._plans.pop(delivery_id, None)
         now = self.store.now_ts()
-        with self.store.txn():
+        with attachments.reply_transaction(self.store, d["topic_id"], reply["id"], photo):
             ordinal = self.store.next_ord()
             final_text = reply["text"] if text is None else text
             self.store.run(

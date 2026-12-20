@@ -173,12 +173,49 @@ private func near(_ a: CGFloat, _ b: CGFloat, _ tolerance: CGFloat = 1) -> Bool 
         rig.open()
         let window = rig.window, panel = rig.panel, sprite = rig.sprite
         rig.resetCounts()
-        try rig.dragPet(dx: -27, dy: 0, steps: 6)
+        #expect(rig.settings.terminalFrame(for: .full) == nil)
+        try rig.dragPet(dx: -27, dy: 0, steps: 6) {
+            #expect(rig.settings.terminalFrame(for: .full) == nil)
+        }
+        #expect(rig.settings.terminalFrame(for: .full) == rig.window)
         #expect(near(rig.sprite.minX - sprite.minX, -27) && near(rig.sprite.minY, sprite.minY))
         #expect(near(rig.panel.minX - panel.minX, -27) && near(rig.panel.minY, panel.minY))
         #expect(near(rig.window.minX - window.minX, -27) && near(rig.window.minY, window.minY))
         #expect(rig.windowMoves == rig.frameNotices && rig.windowMoves >= 1 && rig.windowMoves <= 6)   // 끌기 이동마다 창 쓰기 1회
         #expect(rig.terminal.isVisible)                                                                 // 끌기는 클릭이 아니다
+    }
+
+    @Test func pet_reopeningKeepsSavedFramesAfterMovingTheWaitingPet() throws {
+        let candidate = try RealRig()
+        let rig = try #require(candidate)
+        defer { rig.cleanUp() }
+        rig.pet.reducedMotion = { true }
+        let full = CGRect(x: rig.visible.minX + 15, y: rig.visible.minY + 20, width: 1280, height: 768)
+        let light = CGRect(x: rig.visible.minX + 100, y: rig.visible.minY + 40, width: 420, height: 800)
+        rig.settings.setTerminalFrame(full, for: .full)
+        rig.settings.setTerminalFrame(light, for: .light)
+        rig.open()
+        #expect(rig.window == full)
+        rig.pet.closeTerminal()
+        let idle = CGPoint(x: rig.visible.midX, y: rig.visible.midY)
+        rig.pet.placePet(at: idle)
+        rig.open()
+        #expect(rig.window == full)
+        try #require(rig.terminal.model.switchTerminalMode())
+        #expect(rig.window == light && rig.pet.panel.ignoresMouseEvents)
+        rig.pet.closeTerminal()
+        rig.pet.placePet(at: idle)
+        let waiting = rig.sprite
+        rig.open()
+        #expect(rig.window == light && rig.sprite == waiting)
+        rig.terminal.panel.setFrameOrigin(CGPoint(x: light.minX + 40, y: light.minY))
+        rig.spin()
+        #expect(rig.sprite == waiting)
+        #expect(rig.settings.terminalFrame(for: .light) == light.offsetBy(dx: 40, dy: 0))
+        try #require(rig.terminal.model.switchTerminalMode())
+        #expect(rig.window == full && !rig.pet.panel.ignoresMouseEvents)
+        #expect(rig.settings.terminalFrame(for: .full) == full)
+        print("WIN pet-reopen full=\(rig.window) light=\(light) hiddenPetStayed=\(waiting)")
     }
 
     // 규칙: 스모크 순서(창 옮기기 → 펫 끌기 → 창 옮기기)를 벽에 닿지 않는 방향으로. 세 번 모두 펫 패널과 창 이동량이 같다.

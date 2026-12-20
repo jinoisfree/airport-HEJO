@@ -40,6 +40,108 @@ import Testing
 }
 
 @Suite(.serialized) @MainActor struct TerminalWindowMinimumTests {
+    @Test func lightSwitchAndPinPreservePanelFocusAndBothUserFrames() throws {
+        let visible = try #require(MinimumRig.visible)
+        let rig = MinimumRig(frame: MinimumRig.startFrame(in: visible))
+        defer { rig.cleanUp() }
+        let controller = rig.controller, panel = controller.panel
+        let full = CGRect(origin: visible.origin, size: MinimumRig.minimum)
+        let light = CGRect(x: visible.minX + 12, y: visible.minY + 8, width: 410, height: 625)
+        rig.settings.setTerminalFrame(full, for: .full)
+        rig.settings.setTerminalFrame(light, for: .light)
+        controller.show()
+        rig.layOut()
+        func check(_ name: String, floating: Bool, level: NSWindow.Level) {
+            print("WIN \(name) frame=\(panel.frame) floating=\(panel.isFloatingPanel) level=\(panel.level.rawValue)")
+            #expect(panel.isVisible && controller.panel === panel)
+            #expect(panel.isFloatingPanel == floating)
+            #expect(panel.level == level)
+        }
+        check("full", floating: true, level: .floating)
+        #expect(panel.frame == full)
+        try #require(controller.model.switchTerminalMode())
+        rig.layOut()
+        check("light", floating: false, level: .normal)
+        #expect(panel.frame == light)
+        #expect(panel.minSize == CGSize(width: 380, height: 600))
+        let active = NSApp.isActive, key = NSApp.keyWindow, responder = panel.firstResponder
+        for pinned in [true, false, true] {
+            controller.model.toggleLightPin()
+            check("pin=\(pinned)", floating: pinned, level: pinned ? .floating : .normal)
+            #expect(rig.settings.lightPinned == pinned)
+            #expect(NSApp.isActive == active && NSApp.keyWindow === key && panel.firstResponder === responder)
+        }
+        controller.maximize()
+        #expect(panel.frame == visible)
+        controller.restoreUserSize()
+        rig.layOut()
+        #expect(panel.frame == light)
+        #expect(rig.settings.terminalFrame(for: .light) == light)
+        try #require(controller.model.switchTerminalMode())
+        check("full-return", floating: true, level: .floating)
+        #expect(panel.frame == full && panel.minSize == MinimumRig.minimum)
+        #expect(rig.settings.lightPinned)
+        try #require(controller.model.switchTerminalMode())
+        check("light-return", floating: true, level: .floating)
+        let user = CGRect(x: visible.minX + 32, y: visible.minY + 10, width: 390, height: 610)
+        panel.setFrame(user, display: true)
+        rig.layOut()
+        #expect(rig.settings.terminalFrame(for: .light) == user)
+        #expect(rig.settings.terminalFrame(for: .full) == full && rig.settings.terminalSize == full.size)
+        controller.hide()
+        controller.frame = light
+        controller.show()
+        check("light-reopen", floating: true, level: .floating)
+        #expect(panel.frame == user)
+    }
+
+    @Test func switchRejectsMissingPanelRootAndInvalidOrInterruptedLayout() throws {
+        let visible = try #require(MinimumRig.visible)
+        let rig = MinimumRig(frame: MinimumRig.startFrame(in: visible))
+        defer { rig.cleanUp() }
+        let controller = rig.controller, panel = controller.panel
+        let model = controller.model
+        #expect(!model.switchTerminalMode())
+        #expect(!panel.isVisible && rig.settings.lastTerminalMode == .full)
+        controller.show()
+        let root = try #require(panel.contentView)
+        panel.contentView = NSView()
+        #expect(!model.switchTerminalMode())
+        #expect(rig.settings.lastTerminalMode == .full)
+        #expect(panel.contentView === root)
+        try #require(model.switchTerminalMode())
+        controller.maximize()
+        let prior = controller.frame, previous = controller.preMaximizeFrame
+        controller.fullDockFrame = { _, _ in .null }
+        #expect(!model.switchTerminalMode())
+        #expect(controller.frame == prior && controller.preMaximizeFrame == previous)
+        #expect(rig.settings.lastTerminalMode == .light && panel.level == .normal)
+        // 실제 배치 직전 루트가 바뀌면 프레임 적용 후 검증에서 실패하고 원래 루트를 다시 연결한다.
+        controller.fullDockFrame = { _, _ in
+            panel.contentView = NSView()
+            return CGRect(origin: visible.origin, size: MinimumRig.minimum)
+        }
+        #expect(!model.switchTerminalMode())
+        #expect(panel.contentView === root && panel.frame == prior)
+        #expect(panel.minSize == CGSize(width: 380, height: 600))
+        controller.fullDockFrame = nil
+        let apply = try #require(model.presentation.onSwitch)
+        model.presentation.onSwitch = { [weak controller] mode in
+            guard let controller else { return false }
+            #expect(!controller.model.switchTerminalMode())
+            let placed = apply(mode)
+            #expect(placed)
+            controller.hide()
+            return placed
+        }
+        #expect(!model.switchTerminalMode())
+        rig.layOut()
+        #expect(!panel.isVisible && model.presentation.mode == .light)
+        #expect(controller.frame == prior && controller.preMaximizeFrame == previous)
+        #expect(rig.settings.lastTerminalMode == .light && rig.settings.terminalFrame(for: .full) == nil)
+        #expect(rig.settings.terminalFrame(for: .light) == nil)
+    }
+
     // 규칙(순수): 최소보다 작으면 최소로 키우되 윗변·왼쪽 변은 그대로, 최소 이상이면 그대로.
     @Test func l1_clampedToMinimumKeepsTopLeftAndLeavesLargeFramesAlone() {
         let minimum = CGSize(width: 1228, height: 680)

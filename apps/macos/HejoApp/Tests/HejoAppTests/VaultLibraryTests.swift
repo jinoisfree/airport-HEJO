@@ -25,6 +25,18 @@ private struct LibraryTransport: HTTPTransport {
 }
 
 struct VaultLibraryTests {
+    @Test func exactDomainSearchKeepsDuplicatesAndIsolatesOwner() {
+        let origins = ["https://example.com/path", "example.com", "https://sub.example.com",
+                       "https://example.com.invalid", "https://example.com@localhost", "http://example.com"]
+        let items = origins.enumerated().map { index, origin in
+            VaultItem(id: "op:\(index)", backend: "onepassword", kind: "login", label: "example.com", origin: origin)
+        }
+        let filter = VaultFilter(query: "EXAMPLE.COM", exactDomain: true)
+        let rows = filter.rows(["atlas": items, "nova": items], profile: "atlas", favorites: [])
+        #expect(rows.map(\.profile) == ["atlas", "atlas"])
+        #expect(rows.map(\.item.id) == ["op:0", "op:1"])
+    }
+
     @MainActor @Test func testMixedSourcesAndTimeout() async throws {
         let client = PluginClient(baseURL: URL(string: "https://example.com")!,
                                   credential: .sessionCookie("sample"), transport: LibraryTransport())
@@ -52,6 +64,29 @@ struct VaultLibraryTests {
         #expect(filter.rows(items, profile: nil, favorites: [favorite]).map(\.profile) == ["atlas"])
         filter.query = "Home"
         #expect(filter.rows(items, profile: nil, favorites: [favorite]).isEmpty)
+    }
+
+    @Test func longLoginLinkStoresOnlyOrigin() {
+        var draft = VaultDraft()
+        draft.label = "Example"
+        draft.origin = " https://example.com:8443/login?next=" + String(repeating: "a", count: 40_000) + "#section "
+        #expect(draft.loginHint == "아이디 유형을 선택하세요.")
+        draft.values["identifier_type"] = "email"
+        #expect(draft.loginHint == "아이디를 입력하세요.")
+        draft.values["identifier"] = "user@example.com"
+        #expect(draft.loginHint == "비밀번호를 입력하세요.")
+        draft.values["password"] = "sample"
+        #expect(draft.readyToAdd)
+        #expect(draft.loginHint == nil)
+        #expect(draft.newOrigin == "https://example.com:8443")
+        draft.origin = "example.com/로그인?next=home"
+        #expect(draft.newOrigin == "https://example.com")
+        for site in ["", "https://", "ftp://example.com", "https://user@example.com",
+                     "https://example.com:65536", "잘못된 주소", "https://example.com\\@other"] {
+            draft.origin = site
+            #expect(!draft.readyToAdd)
+            #expect(draft.newOrigin == nil)
+        }
     }
 
     @Test func testBlankFieldsAndKindChange() {

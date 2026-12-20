@@ -258,4 +258,62 @@ import Testing
         #expect(!MessageScrollPolicy.keepsPositionOnPrepend(topicID: "t1", settledTopicID: "t1", previousFirstID: nil))
         #expect(MessageScrollPolicy.keepsPositionOnPrepend(topicID: "t1", settledTopicID: "t1", previousFirstID: "m6"))
     }
+
+    @Test func lightRestoresReadingAndFollowsOnlyAfterReturningToBottom() async throws {
+        let topic = ControlRoomScene.topicID
+        let h = await TerminalHarness.make { server in
+            ControlRoomScene.install(server)
+            let messages = (1...60).map { Fixture.message("m\($0)", topic: topic, seq: $0, user: true, text: "지난 대화 \($0)") }
+            server.plugin("GET", "/topics/\(topic)/messages", .ok(Fixture.page(messages)))
+        }
+        defer { h.cleanup() }
+        let model = h.model
+        model.installPresentation(settings: PetSettings(defaults: h.settings))
+        model.presentation.onSwitch = { _ in true }
+        try #require(await model.enterHead())
+        try #require(await waitUntil { model.messages.items.count == 60 })
+        let window = show(model)
+        defer { window.orderOut(nil); window.contentView = nil }
+        try #require(await waitUntil { (Self.scrollFraction(window) ?? 0) > 0.98 })
+        try await Task.sleep(for: .milliseconds(400)) // 최초 행 높이 보정이 끝난 뒤 직접 스크롤한다.
+
+        func scroll(to fraction: CGFloat) throws {
+            let list = try #require(Self.messageScrollView(window.contentView))
+            let document = try #require(list.documentView)
+            let distance = document.frame.height - list.contentView.bounds.height
+            list.contentView.scroll(to: NSPoint(x: 0, y: distance * (document.isFlipped ? fraction : 1 - fraction)))
+            list.reflectScrolledClipView(list.contentView)
+        }
+        func receive(_ seq: Int) {
+            let message = Fixture.message("m\(seq)", topic: topic, seq: seq, text: "새 메시지 \(seq)")
+            h.server.emit("message.created", id: "event-\(seq)", data:
+                #"{"topic_id":"\#(topic)","message":\#(message),"deliveries":[]}"#)
+        }
+        // 게으른 목록의 예상 높이가 바뀌면 AppKit이 첫 이동을 보정할 수 있다.
+        // 실제 스크롤처럼 여러 번 움직여 과거 글에 도착했는지 화면에서 확인한다.
+        for _ in 0..<8 where !(0.2...0.7).contains(Self.scrollFraction(window) ?? 0) {
+            try scroll(to: 0.45)
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        try #require((0.2...0.7).contains(Self.scrollFraction(window) ?? 0))
+        try #require(await waitUntil { model.readingPositions[topic] != nil })
+        let saved = try #require(model.readingPositions[topic])
+        try #require(model.switchTerminalMode())
+        try #require(await waitUntil { model.lightReady && model.selectedTopicID == topic })
+        window.setContentSize(NSSize(width: 380, height: 600))
+        try #require(await waitUntil { (0.2...0.7).contains(Self.scrollFraction(window) ?? 0) })
+        receive(61)
+        try #require(await waitUntil { model.messages.items.last?.seq == 61 })
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(model.readingPositions[topic]?.id == saved.id)
+        #expect((0.2...0.7).contains(Self.scrollFraction(window) ?? 0))
+        for _ in 0..<8 where (Self.scrollFraction(window) ?? 0) < 0.98 {
+            try scroll(to: 1)
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        try #require(await waitUntil { model.readingPositions[topic] == nil })
+        receive(62)
+        #expect(await waitUntil(timeout: .seconds(4)) { model.messages.items.last?.seq == 62 && (Self.scrollFraction(window) ?? 0) > 0.98 })
+        #expect(model.readingPositions[topic] == nil)
+    }
 }

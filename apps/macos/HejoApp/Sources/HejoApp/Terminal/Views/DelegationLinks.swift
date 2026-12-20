@@ -28,12 +28,22 @@ enum StaffNames {
 }
 
 /// 헤드의 답 아래 위임 줄(위임마다 한 줄). 누르면 그 위임의 주제로 간다(`TerminalModel.openTopic(id:)`).
+/// 보고 줄에 결제 후 화면(`screenAttachmentID`)이 있으면 줄 아래에 작은 사진을 보인다.
 struct DelegationLinksView: View {
     let links: [DelegationLink]
     let model: TerminalModel
+    /// 이 답이 속한 주제(결제 후 화면을 읽는 곳). 주지 않으면 지금 고른 주제로 읽는다.
+    var topicID: String? = nil
     @Environment(\.palette) private var palette
 
     static let accessibilityID = "chat.delegation.link"
+
+    /// 결제 후 화면을 읽을 첨부 열쇠. 보고 줄이 아니거나 첨부 id·주제가 없으면 nil.
+    static func screenKey(for link: DelegationLink, topicID: String?) -> AttachmentPhotoStore.Key? {
+        guard link.isReport, let attachment = link.screenAttachmentID, !attachment.isEmpty,
+              let topicID, !topicID.isEmpty else { return nil }
+        return AttachmentPhotoStore.Key(topicID: topicID, attachmentID: attachment)
+    }
 
     /// 줄 문구: 보고면 "자세히 보기 · <직원>의 <편명> <제목>", 그 밖(넘김)은 "넘긴 작업 · …". 제목이 비면 편명만.
     static func label(for link: DelegationLink, displayName: String) -> String {
@@ -63,7 +73,73 @@ struct DelegationLinksView: View {
                 .buttonStyle(.hejo)
                 .accessibilityLabel(text)
                 .accessibilityIdentifier(Self.accessibilityID)
+                if let key = Self.screenKey(for: link, topicID: topicID ?? model.selectedTopicID) {
+                    DelegationScreenTile(key: key, photos: model.attachmentPhotos)
+                }
             }
+        }
+    }
+}
+
+/// 보고 줄의 "결제 후 화면" 작은 사진. 그 답의 주제에서 보낸 사진 읽기 API로 읽고(`AttachmentPhotoStore`),
+/// 그림은 메모리에만 둔다. 누르면 말풍선 사진과 같은 방식으로 크게 본다. 결제 완료를 보증하지 않는다.
+struct DelegationScreenTile: View {
+    static let identifier = "chat.delegation.screen"
+    static let title = "결제 후 화면"
+    static let failedText = "화면을 불러오지 못했습니다"
+    static let tileMaxSize = CGSize(width: 200, height: 130)
+
+    let key: AttachmentPhotoStore.Key
+    let photos: AttachmentPhotoStore
+
+    static func label(failed: Bool) -> String { failed ? "\(title), \(failedText)" : title }
+
+    var body: some View {
+        let state = photos.state(for: key)
+        VStack(alignment: .leading, spacing: 3) {
+            Text(Self.title).font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+            Button { MessagePhotoTile.tap(photos, key) } label: {
+                tile(state)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.primary.opacity(0.15)))
+            }
+            .buttonStyle(.plain)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Self.label(failed: state == .failed))
+            .accessibilityIdentifier(Self.identifier)
+            .accessibilityAddTraits(.isButton)
+            .privacySensitive()
+            .task(id: photos.loadID(for: key)) { await photos.load(key) }
+            .popover(isPresented: MessagePhotoTile.presentation(photos, key)) {
+                if let image = photos.image(for: key) {
+                    let side = MessagePhotoTile.enlargedMaxSide
+                    let size = MessagePhotoTile.fit(image, max: CGSize(width: side, height: side))
+                    Image(decorative: image, scale: 1).resizable().interpolation(.high)
+                        .frame(width: size.width, height: size.height)
+                        .padding(8)
+                        .accessibilityLabel(Self.title)
+                        .privacySensitive()
+                }
+            }
+        }
+        .padding(.leading, 10)
+    }
+
+    @ViewBuilder private func tile(_ state: AttachmentPhotoStore.State) -> some View {
+        switch state {
+        case .loaded(let image):
+            let size = MessagePhotoTile.fit(image, max: Self.tileMaxSize)
+            Image(decorative: image, scale: 1).resizable().interpolation(.high)
+                .frame(width: size.width, height: size.height)
+        case .loading, .failed:
+            let failed = state == .failed
+            VStack(spacing: 4) {
+                Image(systemName: failed ? "exclamationmark.triangle" : "photo")
+                if failed { Text(Self.failedText).font(.caption2).lineLimit(2).multilineTextAlignment(.center) }
+            }
+            .padding(.horizontal, 8)
+            .frame(width: 150, height: 90)
+            .background(.primary.opacity(0.1))
         }
     }
 }

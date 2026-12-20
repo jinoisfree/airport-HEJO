@@ -14,6 +14,18 @@ import home_guard  # noqa: E402
 home_guard.install()  # 수집 단계부터 감시한다
 
 
+@pytest.fixture
+def payment_delegation():
+    def add(store, delegation, origin, target):
+        store.run(
+            "INSERT INTO head_delegations(id, head_profile, origin_topic_id, origin_message_id, "
+            "origin_delivery_id, origin_session_id, target_profile, target_topic_id, target_message_id, "
+            "target_delivery_id, digest, state, created_at) VALUES (?, 'head', ?, 'msg', 'orig', 's', "
+            "'staff', ?, 'target', 'd', 'test', 'reported', ?)",
+            (delegation, origin, target, store.now_ts()))
+    return add
+
+
 @pytest.fixture(autouse=True)
 def isolated_home(tmp_path, monkeypatch):
     """HOME·HERMES_HOME을 임시 폴더로 돌리고, 시험이 끝나면 실제 `.hermes` 접근 기록이 없음을 확인한다."""

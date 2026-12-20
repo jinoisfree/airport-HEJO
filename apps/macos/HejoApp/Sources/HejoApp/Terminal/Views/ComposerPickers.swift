@@ -197,6 +197,7 @@ final class ComposerPickerSession {
     static let reloadFailureText = "모델 목록을 새로 읽지 못했어요 · 앞 목록을 보여 줘요"
 
     @ObservationIgnored let model: TerminalModel
+    @ObservationIgnored private var target: (connection: UUID?, topic: String?, profile: String)?
     private(set) var openKind: ComposerPickerKind?
     var query = "" {
         didSet { if query != oldValue { highlightedID = nil } }
@@ -240,7 +241,8 @@ final class ComposerPickerSession {
     // MARK: 열고 닫기
 
     func open(_ kind: ComposerPickerKind) {
-        guard model.composer.profile != nil else { return }
+        guard let profile = model.composer.profile else { return }
+        target = (model.pluginClient?.connectionID, model.selectedTopicID, profile)
         openKind = kind
         query = ""
         highlightedID = nil
@@ -252,6 +254,7 @@ final class ComposerPickerSession {
     }
 
     func close() {
+        target = nil
         openKind = nil
         query = ""
         highlightedID = nil
@@ -303,6 +306,11 @@ final class ComposerPickerSession {
     /// 줄 하나를 누른 것과 같다: 값이면 보내고 닫고, `이전 모델 (N)`이면 펼치거나 접기만 한다.
     func activate(_ row: ComposerPickerRow) {
         guard openKind != nil else { return }
+        guard let target, target.connection == model.pluginClient?.connectionID,
+              target.topic == model.selectedTopicID, target.profile == model.composer.profile else {
+            close()
+            return
+        }
         switch row.kind {
         case .option(let option):
             close()

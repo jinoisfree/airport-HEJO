@@ -226,3 +226,58 @@ def test_pending_origin_absent_when_origin_topic_deleted(store, rows, kind):
     got = views.pending_by_id(pd)
     assert "origin" not in got
     assert got["topic_id"] == target and got["flight_code"] == "HJ003"
+
+
+def test_report_line_carries_payment_screen_of_its_own_topic(store, rows, payment_delegation):
+    """카드 입력을 허용한 위임의 결제 후 화면은 그 답 주제의 첨부로만 보고 줄에 붙는다(sent 줄·다른 위임에는 없다)."""
+    from hejo_app import attachments
+    from hejo_app.head.vault_requests import payment_screen_name
+
+    views = Views(store)
+    pid, other, _, _, did, answer, t_sent, t_report = _head_answer(rows)
+    head_topic = store.scalar("SELECT topic_id FROM messages WHERE id = ?", (answer,))
+    views.head_links = lambda d: [DelegationLink("dg_1", "sent", "atlas", other, t_sent),
+                                  DelegationLink("dg_2", "report", "mira", pid, t_report)]
+    assert all("screen_attachment_id" not in d for d in _message(views, store, answer)["delegations"])
+    # 다른 주제에 같은 이름이 있어도 붙지 않는다.
+    attachments.save(store, t_sent, payment_screen_name("dg_2"), "image/jpeg", b"\xff\xd8\xffother", "image")
+    assert all("screen_attachment_id" not in d for d in _message(views, store, answer)["delegations"])
+    payment_delegation(store, "dg_2", head_topic, t_report)
+    saved = attachments.save(store, head_topic, payment_screen_name("dg_2"), "image/jpeg", b"\xff\xd8\xffscreen", "image",
+                             payment_delegation_id="dg_2")
+    attachments.save(store, head_topic, payment_screen_name("dg_2"), "image/jpeg", b"other", "image")
+    store.run("UPDATE attachments SET created_at = ? WHERE id = ?", ("2099-01-01T00:00:00Z", saved["id"]))
+    store.run("UPDATE attachments SET created_at = ? WHERE id <> ?", ("2100-01-01T00:00:00Z", saved["id"]))
+    sent, report = _message(views, store, answer)["delegations"]
+    assert "screen_attachment_id" not in sent and report["screen_attachment_id"] == saved["id"]
+    store.run("DELETE FROM attachments WHERE id = ?", (saved["id"],))
+    assert all("screen_attachment_id" not in d for d in _message(views, store, answer)["delegations"])
+
+
+def test_sweep_during_screen_save(store, rows, monkeypatch, payment_delegation):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from hejo_app import attachments
+
+    _, _, _, _, _, answer, _, target = _head_answer(rows)
+    topic = store.scalar("SELECT topic_id FROM messages WHERE id = ?", (answer,))
+    payment_delegation(store, "dlg", topic, target)
+    written, sweeping = Event(), Event()
+    write = attachments.write_file
+
+    def pause_after_write(db, data):
+        aid = write(db, data)
+        written.set()
+        assert sweeping.wait(5)
+        return aid
+
+    monkeypatch.setattr(attachments, "write_file", pause_after_write)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        saving = pool.submit(attachments.save, store, topic, "screen.jpg", "image/jpeg", b"abc", "image",
+                             payment_delegation_id="dlg")
+        assert written.wait(5)
+        sweeping.set()
+        attachments.sweep(store)
+        aid = saving.result(timeout=5)["id"]
+    assert attachments.find_live(store, topic, aid)
+    assert attachments.read_bytes(store, aid, 3) == b"abc"

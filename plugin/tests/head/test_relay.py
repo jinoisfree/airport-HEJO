@@ -392,6 +392,7 @@ def test_text_done(env):
     assert lines[0].startswith(HEAD_RELAY_MARKER)
     assert lines[1] == f"직원: {WORKER} · 주제: HJ042 대상 주제 · 상태: 완료"
     assert "--- 직원 답 ---\n결과 본문\n--- 끝 ---" in t
+    assert "금고 도구 활동" not in t
     assert "링크는 쓰지 않습니다" in lines[-1]
 
 

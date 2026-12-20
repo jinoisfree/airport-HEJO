@@ -46,6 +46,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let pet = self.pet {
             activityPanel = DeviceActivityPanel(pet: pet.panel) { [weak pet, weak model] in
                 pet?.openTerminal()
+                guard model?.ensureFullMode() == true else { return }
                 if let topic = DeviceActivityModel.shared.request?.topicID {
                     Task { await model?.openTopic(id: topic) }
                 }
@@ -87,6 +88,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             "/private/var/db/hejo-studio/\(geteuid())/Targets/targets.json")))
         let context = SettingsContext(environment)
         settingsContext = context
+        // 설정 > 금고 탭은 터미널 모델의 금고 세션(연결·헤드·화면 잠금 상태)을 그대로 쓴다.
+        context.vault = model.vault
         terminal.bindSettings(context, open: { [weak pet] in pet?.openTerminal() })
         context.navigation.quit = { NSApp.terminate(nil) }
         pet?.onOpenSettings = { [weak model] tab in model?.navigation.openSettings(tab) }
@@ -100,7 +103,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         updater.attach(terminal: terminal, pet: pet, settingsVisible: { [weak terminal] in
             guard let terminal else { return false }
-            return terminal.model.navigation.settingsVisible(terminalVisible: terminal.isVisible)
+            return terminal.model.presentation.mode == .full && terminal.model.navigation.settingsVisible(terminalVisible: terminal.isVisible)
         })
         // 메뉴 막대 아이콘(보임/숨김), 전역 단축키, 로그인 항목, 테마 등 저장된 설정을 시작할 때 한 번 적용한다.
         context.general.applyAtLaunch()
@@ -130,7 +133,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for command in MenuBarCommand.allCases {
             if command == .quit {
                 updateMenu?.addItems(to: menu)
-                let vault = NSMenuItem(title: "HEJO Vault…", action: #selector(openVault), keyEquivalent: "")
+                let vault = NSMenuItem(title: Self.vaultMenuTitle, action: #selector(openVault), keyEquivalent: "")
                 vault.target = self
                 menu.addItem(vault)
                 let settings = NSMenuItem(title: "설정…", action: #selector(openSettings), keyEquivalent: "")
@@ -146,7 +149,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return menu
     }
 
-    @objc private func openVault() {
+    /// 메뉴 막대의 금고 항목. 별도 창 대신 설정 > 금고 탭을 연다.
+    static let vaultMenuTitle = "금고…"
+
+    @objc func openVault() {
         terminal?.model.openVault()
     }
 

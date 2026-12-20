@@ -10,6 +10,15 @@ _vault = VaultService()
 _LIMIT = 32 * 1024
 
 
+def _unique(pairs):
+    value = {}
+    for key, item in pairs:
+        if key in value:
+            raise ValueError
+        value[key] = item
+    return value
+
+
 async def dispatch(request: Request, svc) -> dict:
     headers = request.headers
     # Hermes가 검증한 세션에 앱이 보낸 쿠키 묶음을 결속한다. 게이트웨이별 이름과
@@ -31,7 +40,7 @@ async def dispatch(request: Request, svc) -> dict:
             if len(buf) + len(chunk) > _LIMIT:
                 raise errors.invalid_request("금고 요청을 확인해 주세요.")
             buf.extend(chunk)
-        body = json.loads(buf.decode("utf-8"))
+        body = json.loads(buf.decode("utf-8"), object_pairs_hook=_unique)
     except (ValueError, RecursionError):
         raise errors.invalid_request("금고 요청을 확인해 주세요.") from None
     finally:
@@ -42,7 +51,7 @@ async def dispatch(request: Request, svc) -> dict:
     revisions = version in ("1.0.6", "v1.0.6", "1.0.7", "v1.0.7")
     if not revisions and version not in ("1.0.2", "v1.0.2"):
         raise errors.hermes_error("이 Hermes 버전에서 금고 지원을 확인하지 못했습니다.")
-    if body.get("action") in ("approval.pending", "approval.decide"):
+    if body.get("action") in ("approval.pending", "approval.decide", "approval.pending.v2", "approval.decide.v2"):
         try:
             return await svc.vault_requests.handle(cookie, body)
         except errors.ApiError:

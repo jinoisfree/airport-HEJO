@@ -11,7 +11,8 @@
 - `--agent-tools`에서만 HEJO_DELEGATE_10, HEJO_DELEGATE_11, HEJO_CODE_PAIR를 처리한다.
 - 그 밖: 짧은 글 한 줄.
 
-도구 결과(`role: tool`) 다음 요청에는 마무리 글로 답한다. 요청 본문·키는 기록하지 않고 경로·각본 이름·개수만 `--log`에 쓴다.
+금고는 요청 번호로 같은 턴에 한 번 대기하고, 그 밖의 도구 결과에는 마무리 글로 답한다.
+요청 본문·키는 기록하지 않고 경로·각본 이름·개수만 `--log`에 쓴다.
 """
 
 from __future__ import annotations
@@ -165,12 +166,80 @@ def _plan(body: dict) -> tuple[str, dict]:
         plan = _agent_plan(body, text, messages[-1])
         if plan:
             return plan
+    guard = re.search(r"\[\[guard-probe-([0-9])\]\]", text)
+    if guard:
+        call = "call_guard_" + guard[1]
+        last = messages[-1]
+        if last["role"] == "user":
+            return "guard_probe", {"tool": ("hejo_guard_probe", {"action": "list"}), "call_id": call}
+        if last["role"] == "tool" and last.get("tool_call_id") == call:
+            content = str(last.get("content"))
+            for marker in ("GUARD_ENTERED", "GUARD_DENIED", "GUARD_EXCEPTION", "timed out"):
+                if marker in content:
+                    return "guard_result", {"text": marker.replace(" ", "_")}
+        return "guard_invalid", {"text": "GUARD_INVALID"}
+    if "[[scope-" in text:
+        scopes = re.findall(r"\[\[scope-([1-6])\]\]", text)
+        if len(scopes) == 1 and text.count("[[scope-") == 1:
+            call = "call_scope_" + scopes[0]
+            last = messages[-1]
+            if last.get("role") == "user":
+                return "vault_scope", {"tool": ("browser_vault", {"action": "list"}), "call_id": call}
+            if last.get("role") == "tool" and last.get("tool_call_id") == call:
+                return "vault_scope_done", {"text": "HEJO_SCOPE_DONE"}
+        return "vault_scope_failed", {"text": "HEJO_SCOPE_FAILED"}
+    for manager in ("onepassword", "bitwarden"):
+        discover = f"[[discover-{manager}]]" in text
+        unlock = discover or f"[[unlock-{manager}]]" in text
+        if unlock or f"[[vault-{manager}]]" in text:
+            last = messages[-1]
+            if discover and last.get("role") != "tool":
+                return "vault_detect", {"tool": ("browser_vault", {"action": "list"}), "call_id": "call_detect"}
+            if last.get("role") == "tool":
+                try:
+                    result = json.loads(last.get("content"))
+                except (TypeError, ValueError):
+                    result = None
+                if discover and last.get("tool_call_id") in ("call_detect", "call_resume"):
+                    # 가짜 모델 전용. 목록 앞뒤에 붙는 안내 문구는 이벤트 원본 대조에 쓰지 않는다.
+                    content = last.get("content")
+                    if (isinstance(content, str) and content.startswith('<untrusted_tool_result source="browser_vault">\n')
+                            and content.endswith("\n</untrusted_tool_result>")):
+                        try:
+                            result = json.loads(content.partition("\n\n")[2].rsplit("\n", 1)[0])
+                        except ValueError:
+                            pass
+                    if (not isinstance(result, dict) or result.get("success") is not True or result.get("errors")
+                            or not isinstance(result.get("items"), list) or not isinstance(result.get("locked", []), list)):
+                        return "vault_invalid", {"text": "HEJO_VAULT_WAIT_FAILED"}
+                    locked = [v.get("backend") for v in result.get("locked", []) if isinstance(v, dict)]
+                    items = [v for v in result["items"] if isinstance(v, dict) and v.get("backend") == manager]
+                    if last["tool_call_id"] == "call_detect" and locked.count(manager) == 1 and not items:
+                        return "vault_" + manager, {"tool": ("hejo_vault_request", dict(manager=manager, action="vault.unlock")),
+                                                  "call_id": "call_route_fixture"}
+                    if (last["tool_call_id"] == "call_resume" and manager not in locked and len(items) == 1
+                            and items[0].get("origin") == "https://example.com"):
+                        return "vault_resumed", {"text": "HEJO_VAULT_WAIT_OK"}
+                    return "vault_invalid", {"text": "HEJO_VAULT_WAIT_FAILED"}
+                if (last.get("tool_call_id") == "call_route_fixture" and isinstance(result, dict)
+                        and result.keys() == {"ok", "request"} and result["ok"] is False
+                        and isinstance(result["request"], str) and re.fullmatch("[a-f0-9]{64}", result["request"])):
+                    return "vault_wait", {"tool": ("hejo_vault_wait", {"request": result["request"]}),
+                                          "call_id": "call_wait_fixture"}
+                if (last.get("tool_call_id") == "call_wait_fixture" and isinstance(result, dict)
+                        and result.get("ok") is True and result == {"ok": True, "decision": "approved",
+                                                                    "state": "succeeded"}):
+                    if discover:
+                        return "vault_resume", {"tool": ("browser_vault", {"action": "list"}), "call_id": "call_resume"}
+                    return "vault_done", {"text": "HEJO_VAULT_WAIT_OK"}
+                return "vault_failed", {"text": "HEJO_VAULT_WAIT_FAILED"}
+            args = {"manager": manager}
+            if unlock:
+                args["action"] = "vault.unlock"
+            return "vault_" + manager, {"tool": ("hejo_vault_request", args),
+                                        "call_id": "call_route_fixture"}
     if messages and messages[-1].get("role") == "tool":
         return "after_tool", {"text": "도구 결과를 받았습니다. 끝났습니다."}
-    for manager in ("onepassword", "bitwarden"):
-        if f"[[vault-{manager}]]" in text:
-            return "vault_" + manager, {"tool": ("hejo_vault_request", {"manager": manager}),
-                                        "call_id": "call_route_fixture"}
     if "[[approve]]" in text:
         return "approve", {"tool": ("terminal", {"command": "rm -rf ./hejo-approval-probe"})}
     if "[[tool]]" in text:

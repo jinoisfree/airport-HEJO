@@ -1,0 +1,309 @@
+"""T05b. HEJO_TEST_BROWSER에 명시한 시험 전용 Chromium 계열 실행 파일만 사용한다."""
+
+import asyncio
+import os
+import signal
+import subprocess
+import threading
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import pytest
+from websockets.asyncio.client import connect
+
+from hejo_app.head import browser_cdp
+
+
+_EXCLUDED_PORTS = {9119, 9333, 9334}
+_TEST_BROWSERS = {
+    "chrome-headless-shell", "headless_shell", "headless-shell",
+    "Google Chrome for Testing", "Google Chrome", "Chromium", "chrome", "chromium", "chromium-browser",
+}
+
+
+def _executable():
+    configured = os.environ.get("HEJO_TEST_BROWSER")
+    if not configured:
+        pytest.skip("HEJO_TEST_BROWSER 미지정. T05b 수준 3 미도달")
+    path = Path(configured).resolve()
+    if path.name not in _TEST_BROWSERS or any(
+        part.casefold().startswith("ego") and part.casefold().endswith(".app") for part in path.parts
+    ):
+        pytest.fail("시험 전용 Chrome·Chromium 실행 파일만 허용합니다")
+    if not path.is_file() or not os.access(path, os.X_OK):
+        pytest.skip("시험용 브라우저 없음. T05b 수준 3 미도달")
+    return path
+
+
+def test_browser_requires_explicit_test_binary(monkeypatch, tmp_path):
+    monkeypatch.delenv("HEJO_TEST_BROWSER", raising=False)
+    with pytest.raises(pytest.skip.Exception):
+        _executable()
+    ego = tmp_path / "Ego Lite.app" / "Contents" / "MacOS" / "ego lite"
+    alias = tmp_path / "Chromium"
+    alias.symlink_to(ego)
+    for candidate in (ego, alias, ego.with_name("Chromium")):
+        monkeypatch.setenv("HEJO_TEST_BROWSER", str(candidate))
+        with pytest.raises(pytest.fail.Exception):
+            _executable()
+
+
+class _Page(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        if self.path == "/top":
+            fields = f'<input id="top"><iframe src="http://localhost:{self.server.server_port}/child"></iframe>'
+        elif self.path == "/child":
+            fields = '<input id="recipient"><input id="other">'
+        else:
+            self.send_error(404)
+            return
+        body = (f"<!doctype html>{fields}" + """
+            <script>
+              window.counts = {};
+              for (const field of document.querySelectorAll('input')) {
+                counts[field.id] = 0;
+                field.addEventListener('input', () => counts[field.id]++);
+              }
+            </script>
+        """).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+@contextmanager
+def _pages():
+    while True:
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _Page)
+        if server.server_port not in _EXCLUDED_PORTS:
+            break
+        server.server_close()
+    with server:
+        worker = threading.Thread(target=server.serve_forever)
+        worker.start()
+        try:
+            yield server.server_port
+        finally:
+            server.shutdown()
+            worker.join()
+
+
+@contextmanager
+def _browser(executable, profile):
+    # HOME과 HERMES_HOME은 conftest.isolated_home에서 시험별로 만든다.
+    env = {key: os.environ[key] for key in ("HOME", "HERMES_HOME", "PATH")}
+    env["TMPDIR"] = str(profile.parent)
+    args = [
+        str(executable), f"--user-data-dir={profile}", "--remote-debugging-port=0",
+        "--remote-debugging-address=127.0.0.1", "--headless=new", "--site-per-process",
+        "--enable-automation", "--no-first-run", "--no-default-browser-check",
+        "--disable-background-networking", "--disable-component-update", "--disable-sync",
+        "--disable-extensions", "--no-proxy-server", "--use-mock-keychain",
+        "--password-store=basic", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1",
+        "about:blank",
+    ]
+    with subprocess.Popen(args, env=env, start_new_session=True, stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL) as proc:
+        try:
+            yield proc
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                    proc.wait()
+
+
+async def _evaluate(conn, session, expression):
+    reply = await conn.call("Runtime.evaluate", {"expression": expression, "returnByValue": True}, session)
+    assert "exceptionDetails" not in reply
+    return reply["result"]["value"]
+
+
+async def _exercise(conn, endpoint, port):
+    top = f"http://127.0.0.1:{port}"
+    child = f"http://localhost:{port}"
+    page_id = (await conn.call("Target.createTarget", {"url": top + "/top"}))["targetId"]
+    await conn.call("Target.activateTarget", {"targetId": page_id})
+    # 별도 iframe 타깃이 실제로 생겨야 한다. 같은 프로세스 프레임으로 대체하지 않는다.
+    async with asyncio.timeout(10):
+        while True:
+            targets = (await conn.call("Target.getTargets"))["targetInfos"]
+            frames = [t for t in targets if t["type"] == "iframe" and t["url"] == child + "/child"]
+            if frames:
+                break
+            await asyncio.sleep(0.05)
+    frame, = frames
+    sessions = []
+    for target_id in (page_id, frame["targetId"]):
+        result = await conn.call("Target.attachToTarget", {"targetId": target_id, "flatten": True})
+        sessions.append(result["sessionId"])
+    main, nested = sessions
+    assert main and nested and main != nested
+    async with asyncio.timeout(5):
+        while not await _evaluate(conn, main, "document.readyState === 'complete'"):
+            await asyncio.sleep(0.05)
+    assert await _evaluate(conn, nested, "location.origin") == child
+    frame = (await conn.call("Page.getFrameTree", {}, main))["frameTree"]["frame"]
+    binding = page_id, frame["loaderId"]
+
+    for moved in (True, False):
+        assert await _evaluate(conn, nested, "recipient.focus(), document.activeElement.id") == "recipient"
+        assert await _evaluate(conn, main, "document.activeElement.tagName") == "IFRAME"
+        focus = await browser_cdp.focus_snapshot(endpoint, binding=binding)
+        assert focus is not None
+        assert focus.target_id == page_id
+        assert focus.top_origin == top
+        assert focus.origin == child
+        if moved:
+            assert await _evaluate(conn, nested, "other.focus(), document.activeElement.id") == "other"
+        entered = await browser_cdp.insert_text(focus, "synthetic")
+        assert await _evaluate(conn, main, "counts") == {"top": 0}
+        assert await _evaluate(conn, nested, "counts") == {"recipient": 0 if moved else 1, "other": 0}
+        assert entered == ("stale" if moved else "entered")
+
+    assert await _evaluate(conn, nested, """
+        document.body.innerHTML = '<button id=key>7</button>';
+        window.clicks = 0;
+        key.onclick = () => clicks++;
+        window.painted = false;
+        requestAnimationFrame(() => requestAnimationFrame(() => painted = true));
+        true
+    """)
+    # 별도 렌더러가 새 버튼을 그려 상위 화면에 합성한 뒤 숫자판이 열린 상태로 시험한다.
+    async with asyncio.timeout(5):
+        while not await _evaluate(conn, nested, "painted"):
+            await asyncio.sleep(0.01)
+    keypad = await browser_cdp.focus_snapshot(endpoint, binding=binding, element=False)
+    assert await browser_cdp.press_keypad(keypad, "7") == "entered"
+    assert await _evaluate(conn, nested, "clicks") == 1
+    assert await _evaluate(conn, main, """
+        window.cover = document.createElement('div');
+        cover.style.cssText = 'position:fixed;inset:0;z-index:10';
+        window.hits = 0;
+        cover.onclick = () => hits++;
+        document.body.appendChild(cover);
+        true
+    """)
+    assert await browser_cdp.press_keypad(keypad, "7") == "keypad_not_found"
+    assert await _evaluate(conn, main, "hits") == 0
+    assert await _evaluate(conn, nested, "clicks") == 1
+    await _exercise_text(conn, main, endpoint, binding)
+    await _exercise_keypad(conn, main, endpoint, binding)
+
+
+async def _exercise_text(conn, session, endpoint, binding):
+    for markup in ("<input type=password>", "<textarea></textarea>", "<div contenteditable></div>"):
+        assert await _evaluate(conn, session, f"""
+            document.body.innerHTML = '{markup}';
+            window.box = document.body.firstChild;
+            box.focus();
+            box === document.activeElement
+        """)
+        focus = await browser_cdp.focus_snapshot(endpoint, binding=binding)
+        assert focus is not None
+        assert await browser_cdp.insert_text(focus, "가😀") == "entered"
+        assert await _evaluate(conn, session, "(box.value ?? box.textContent).length === 3")
+    assert await _evaluate(conn, session, """
+        document.body.innerHTML = '<input maxlength=4>';
+        window.box = document.body.firstChild;
+        box.focus();
+        box.value = 'abcd';
+        box.setSelectionRange(1, 3);
+        window.changes = 0;
+        box.oninput = () => changes++;
+        true
+    """)
+    focus = await browser_cdp.focus_snapshot(endpoint, binding=binding)
+    assert await browser_cdp.insert_text(focus, "가😀") == "rejected"
+    assert await _evaluate(conn, session, "changes === 0")
+    assert await browser_cdp.insert_text(focus, "😀") == "entered"
+    assert await _evaluate(conn, session, "changes === 1 && box.value.length === 4")
+    for handler in ("box.oninput = () => box.value = 'xxx'",
+                    "box.oninput = () => box.value = box.value.slice(0,1)",
+                    "box.onbeforeinput = e => {e.preventDefault(); box.dispatchEvent(new InputEvent('input'))}"):
+        assert await _evaluate(conn, session, f"box.value = ''; {handler}; true")
+        assert await browser_cdp.insert_text(focus, "abc") == "unconfirmed"
+
+
+async def _exercise_keypad(conn, session, endpoint, binding):
+    focus = await browser_cdp.focus_snapshot(endpoint, binding=binding, element=False)
+    assert focus is not None
+    for handler, expected, count in [
+        ("", "entered", 3),
+        ("second.style.marginLeft = '20px'", "unconfirmed", 1),
+        ("second.outerHTML = second.outerHTML", "unconfirmed", 1),
+        ("second.remove()", "unconfirmed", 1),
+    ]:
+        assert await _evaluate(conn, session, f"""
+            document.body.innerHTML = '<button id=first>1</button><button id=second>2</button>';
+            window.clicks = 0;
+            first.onclick = () => {{ clicks++; {handler} }};
+            second.onclick = () => clicks++;
+            true
+        """)
+        assert await browser_cdp.press_keypad(focus, "121") == expected
+        assert await _evaluate(conn, session, "clicks") == count
+    assert await browser_cdp.press_keypad(focus, "12") == "keypad_not_found"
+    assert await _evaluate(conn, session, "clicks") == 1
+    assert await _evaluate(conn, session, "first.onclick = () => clicks++; true")
+    permission = iter([True, False])
+    assert await browser_cdp.press_keypad(focus, "11", live=lambda: next(permission)) == "unconfirmed"
+    assert await _evaluate(conn, session, "clicks") == 2
+    assert await _evaluate(conn, session, """
+        document.addEventListener('click', e => e.stopImmediatePropagation(), {capture:true, once:true});
+        true
+    """)
+    assert await browser_cdp.press_keypad(focus, "1") == "unconfirmed"
+    assert await _evaluate(conn, session, "clicks") == 2
+    # 탐색 한도를 넘은 뒤 같은 숫자가 숨어 있다면 첫 버튼도 누르지 않는다.
+    assert await _evaluate(conn, session, """
+        for (let i = 0; i < 256; i++) {
+            const host = document.body.appendChild(document.createElement("div"));
+            const root = host.attachShadow({mode:"open"});
+            if (i === 255) root.innerHTML = "<button>1</button>";
+        }
+        true
+    """)
+    assert await browser_cdp.press_keypad(focus, "1") == "keypad_not_found"
+    assert await _evaluate(conn, session, "clicks") == 2
+
+
+async def _run(proc, profile, port):
+    active = profile / "DevToolsActivePort"
+    async with asyncio.timeout(20):
+        while True:
+            assert proc.poll() is None, "새 브라우저 프로세스가 종료됨"
+            if active.exists() and len(lines := active.read_text().splitlines()) == 2:
+                break
+            await asyncio.sleep(0.05)
+    debug_port, path = lines
+    assert int(debug_port) not in _EXCLUDED_PORTS
+    assert path.startswith("/devtools/browser/")
+    address = f"127.0.0.1:{int(debug_port)}"
+    async with connect(f"ws://{address}{path}", proxy=None, close_timeout=1) as ws:
+        conn = browser_cdp._Conn(ws)
+        processes = (await conn.call("SystemInfo.getProcessInfo"))["processInfo"]
+        assert [p["id"] for p in processes if p["type"] == "browser"] == [proc.pid]
+        args = (await conn.call("Browser.getBrowserCommandLine"))["arguments"]
+        assert [a for a in args if a.startswith("--user-data-dir=")] == [f"--user-data-dir={profile}"]
+        await _exercise(conn, f"http://{address}", port)
+
+
+def test_secure_input_only_once_in_focused_cross_site_frame():
+    executable = _executable()
+    # Chromium의 임시 Unix 소켓 경로 길이 제한을 넘지 않도록 짧은 전용 경로를 쓴다.
+    with TemporaryDirectory(dir="/tmp") as directory, _pages() as port:
+        profile = Path(directory).resolve() / "profile"
+        with _browser(executable, profile) as proc:
+            asyncio.run(asyncio.wait_for(_run(proc, profile, port), timeout=50))

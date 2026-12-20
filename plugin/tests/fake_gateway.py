@@ -351,11 +351,11 @@ class FakeGateway:
             session = self._session(ws, profile, params.get("session_id"), subscribed=False)
             last = int(params.get("last_sequence") or 0)
             if params.get("replay_epoch") != session.epoch:
-                return {"events": [], "latest_seq": session.seq, "last_sequence": last, "epoch": session.epoch, "replay_epoch": session.epoch,
+                return {"events": [], "latest_seq": session.seq, "last_sequence": session.seq, "epoch": session.epoch, "replay_epoch": session.epoch,
                         "truncated": False, "snapshot_required": True, "count": 0}
             events = [e for e in session.ring if e["seq"] > last]
             self._cursors[(id(ws), session.id)] = last
-            return {"events": events, "latest_seq": session.seq, "last_sequence": last, "epoch": session.epoch, "replay_epoch": session.epoch,
+            return {"events": events, "latest_seq": session.seq, "last_sequence": session.seq, "epoch": session.epoch, "replay_epoch": session.epoch,
                     "truncated": False, "snapshot_required": False, "count": len(events)}
         if method == "prompt.submit":
             session = self._session(ws, profile, params.get("session_id"))

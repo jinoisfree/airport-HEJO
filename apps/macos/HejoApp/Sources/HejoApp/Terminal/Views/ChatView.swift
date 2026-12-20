@@ -9,6 +9,7 @@ struct ChatView: View {
     /// 다른 창(금융 창)이 이 채팅 화면을 쓸 때 입력창 위에 얹는 자리. 일반 채팅은 비워 둔다.
     var composerSlot = ChatComposerSlot()
     @Environment(\.palette) private var palette
+    @Environment(\.isLightTerminal) private var light
     @Environment(\.chatDropProbe) private var dropProbe
     /// 끌어다 놓은 것 중 받지 않은 폴더 안내(한 줄). 다음 놓기·주제 바꾸기·글 입력·모델의 새 안내가 오면 지운다.
     @Local private var dropNotice: String?
@@ -17,10 +18,13 @@ struct ChatView: View {
         VStack(spacing: 0) {
             if let topic = model.selectedTopic {
                 ChatBoardingPass(topic: topic, project: model.selectedProject, model: model)
-                if model.isHeadSelected, !model.isHeadSpaceReadOnly {
+                if !light, model.isHeadSelected, !model.isHeadSpaceReadOnly {
                     VaultApprovalEntry(model: model)
+                        .id(ObjectIdentifier(model.vaultApproval))
+                        .id(model.avatars.generation)
                 }
                 MessageList(model: model, topic: topic)
+                    .id(topic.id)
                     .environment(\.agentPhotoClient, model.pluginClient)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)   // 머리·입력창을 뺀 높이를 모두 쓴다
                     .overlay(alignment: .bottom) {
@@ -45,12 +49,20 @@ struct ChatView: View {
                 } else if let accessory = composerSlot.accessory {
                     accessory.padding(.horizontal, 20).padding(.bottom, 6)
                 }
-                if DeviceActivityModel.shared.request?.topicID == topic.id {
+                // 75차 보안 입력 카드: 헤드 주제를 보는 동안만 목록을 읽고 입력창 바로 위에 고정한다.
+                if !light, model.isHeadSelected, !model.isHeadSpaceReadOnly, let client = model.pluginClient {
+                    SecureInputCards(client: client, topicID: topic.id)
+                        .id(topic.id)
+                }
+                if !light, DeviceActivityModel.shared.request?.topicID == topic.id {
                     DeviceApprovalView()
                 }
                 ComposerView(model: model, topic: topic)
                     .disabled(composerSlot.lock != nil)
             } else {
+                if !light, model.isHeadSelected, !model.isHeadSpaceReadOnly {
+                    VaultApprovalEntry(model: model).id(ObjectIdentifier(model.vaultApproval))
+                }
                 emptyState
             }
         }
@@ -59,6 +71,9 @@ struct ChatView: View {
         // 카드(질문창 등)가 떠 있는 동안에는 채팅 칸이 놓기를 받지 않는다(질문창의 받는 곳이 따로 있다).
         .chatDrop(enabled: model.overlay == nil && (model.selectedTopic.map { !$0.archived } ?? false), cornerRadius: 16, onDropFiles: dropFiles)
         .onChange(of: model.selectedTopicID) { _, _ in dropNotice = nil }
+        .task(id: light) {
+            if !light { await model.resumeVaultPollingIfNeeded() }
+        }
         .onChange(of: model.draft.text) { _, _ in dropNotice = nil }
         .onChange(of: model.notice) { _, notice in if notice != nil { dropNotice = nil } }
         .foregroundStyle(palette.cardInk)
@@ -106,7 +121,53 @@ struct ChatBoardingPass: View {
     let project: Project?
     let model: TerminalModel
 
-    var body: some View { header }
+    @Environment(\.isLightTerminal) private var light
+    @Environment(\.palette) private var palette
+    @Local private var pendingDeletion: TopicDeleteConfirmation?
+    @Local private var showingVault = false
+
+    var body: some View {
+        if light {
+            // 상단 선택기에 있는 주제 제목을 반복하지 않고, 같은 탑승권의 편명·상태·조작을 한 줄에 둔다.
+            let pass = header
+            HStack(spacing: 10) {
+                Text(topic.flightCode)
+                    .font(.mono(12, .semibold)).foregroundStyle(palette.ticketNumber).lineLimit(1)
+                FlapTiles(cells: Array(topic.status.rawValue), ink: TerminalPalette.tileInk(StatusTone(topic.status)),
+                          size: BoardingPassMetrics.flapCellSize, fontSize: BoardingPassMetrics.flapFontSize)
+                Spacer(minLength: 0)
+                if model.isHeadSelected, !model.isHeadSpaceReadOnly {
+                    Button { showingVault = true } label: {
+                        Image(systemName: "lock.shield").frame(width: 24, height: 24)
+                    }
+                    .buttonStyle(.hejo)
+                    .help("금고 및 잠금 요청").accessibilityLabel("금고 및 잠금 요청")
+                    .popover(isPresented: $showingVault) {
+                        VaultApprovalEntry(model: model).padding(.top, 12).frame(width: 360)
+                    }
+                }
+                BoardingPassCopyButton(isCopying: pass.isCopying, action: pass.onCopy)
+                Menu {
+                    ForEach(Array(pass.menu.items(archived: topic.archived).enumerated()), id: \.offset) { _, item in
+                        Button(item.title, action: item.action).disabled(!item.enabled)
+                    }
+                    if let target = pass.menu.deletionTarget {
+                        Divider()
+                        TopicDeleteMenuItem(target: target, pending: $pendingDeletion)
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle").frame(width: 24, height: 24)
+                }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .help("주제 관리").accessibilityLabel("주제 관리")
+                .accessibilityIdentifier("chat.topic.menu")
+            }
+            .padding(.horizontal, 12).padding(.top, 10)
+            .topicDeleteAlert($pendingDeletion)
+        } else {
+            header
+        }
+    }
 
     /// 모델 값을 채운 탑승권 머리(시험이 같은 값을 본다).
     var header: BoardingPassHeader {
@@ -181,18 +242,37 @@ private struct ReplyVisibility: ViewModifier {
     }
 }
 
+/// 보이는 첫 행과 하단 표식을 같은 레이아웃에서 읽는다. 미리 만든 행은 포함하지 않는다.
+private struct ChatViewport: PreferenceKey, Equatable, Sendable {
+    var first: ChatReadingPosition.Row?
+    var bottom = false
+    static let defaultValue = ChatViewport()
+
+    static func reduce(value: inout Self, nextValue: () -> Self) {
+        let next = nextValue()
+        if value.first == nil { value.first = next.first }
+        value.bottom = value.bottom || next.bottom
+    }
+}
+
 struct MessageList: View {
     let model: TerminalModel
     let topic: Topic
     @Environment(\.palette) private var palette
-    /// 맨 아래로 내려 정착한 마지막 주제(10단계 보완 2, S16). 정착 전에는 행 나타남을 불러오기에 알리지 않는다(`MessageScrollPolicy`).
+    @Environment(\.isLightTerminal) private var light
+    /// 첫 페이지와 읽던 위치가 정착한 뒤에만 행의 나타남을 미리 받기에 알린다.
     @Local private var settledTopicID: String?
-    /// 맨 아래 표식이 지금 만들어져(보여) 있는가. 정착 확인·진행 중 답 따라가기에 쓴다(`MessageScrollPolicy`).
-    @Local private var bottomVisible = false
+    @Local private var viewport = ChatViewport()
+    @Local private var handledGrowth: String?
+    @Local private var latestRequested = false
 
     var body: some View {
         let state = model.messages
         let members = model.crew
+        let pending = model.pendingForSelectedTopic
+        let focus = model.presentation.pendingFocusTopicID == topic.id
+        let destination = destination(state, pending: pending, focus: focus)
+        let growth = growthSignature(state) + pending.map(\.id).joined(separator: "|")
         // 고객 카드 버튼은 주제의 마지막 메시지가 카드일 때 그 카드 아래에만 보인다.
         let activeButtons = CustomerCardRules.activeButtons(in: state.items, hasMoreBelow: state.hasMoreBelow)
         ScrollViewReader { proxy in
@@ -206,6 +286,7 @@ struct MessageList: View {
                             cardButtons: activeButtons?.messageID == message.id ? (activeButtons?.labels ?? []) : [],
                             isInstagram: topic.isCustomer && topic.origin?.source == CustomerSource.instagram)
                             .modifier(ReplyVisibility(model: model, message: message))
+                            .background { measure(id: message.id, seq: message.seq, destination: destination) }
                             .id(message.id)
                             .onAppear {
                                 if MessageScrollPolicy.forwardsRowAppearance(topicID: topic.id, settledTopicID: settledTopicID) {
@@ -213,13 +294,18 @@ struct MessageList: View {
                                 }
                             }
                     }
-                    ForEach(model.pendingForSelectedTopic) { item in
-                        PendingCard(item: item, members: members, model: model).id("pending-" + item.id)
+                    ForEach(pending) { item in
+                        PendingCard(item: item, members: members, model: model)
+                            .background { measure(id: "pending-" + item.id, seq: nil, destination: destination) }
+                            .id("pending-" + item.id)
+                    }
+                    if light, DeviceActivityModel.shared.request?.topicID == topic.id {
+                        DeviceApprovalView()
                     }
                     bottomState(state)
-                    Color.clear.frame(height: 1).id("bottom")
-                        .onAppear { bottomVisible = true }
-                        .onDisappear { bottomVisible = false }
+                    Color.clear.frame(height: 1)
+                        .background { measure(id: nil, seq: nil, destination: destination) }
+                        .id("bottom")
                 }
                 .padding(.horizontal, BubbleMetrics.listHorizontalPadding)   // 행 내용 폭 = 목록 폭 − 좌우 20씩(BubbleMetrics)
                 // 위 여백 = 탑승권과 목록 사이 간격(머리는 아래 여백 0). 목록 영역이 머리 바로 아래부터 시작한다.
@@ -227,28 +313,51 @@ struct MessageList: View {
             }
             // 기본 고정점(`.defaultScrollAnchor(.bottom)`)은 쓰지 않는다: 빈 목록에 첫 페이지가 들어올 때 게으른 목록이 내용 높이를 짧게 잡아
             // 마지막 행들(실패 답과 '다시 시도')이 끝내 만들어지지 않는 일이 실제 앱에서 있었다(S16, `MessageScrollPolicy` 원인 2).
-            // 주제를 열면 첫 페이지가 온 뒤 맨 아래(최신)로 내려 정착한다. 정착 전엔 과거 페이지를 부르지 않는다(S16: 실패 답의 '다시 시도'가 보이게).
-            .onAppear { settleAtBottom(proxy, loaded: state.hasLoadedInitialPage) }
-            .onChange(of: state.hasLoadedInitialPage) { _, loaded in settleAtBottom(proxy, loaded: loaded) }
-            // 위로 이어 받아 목록 앞에 항목이 붙어도 보던 자리를 지킨다(정착 뒤 사용자가 위로 올린 경우만).
-            .onChange(of: state.items.first?.id) { old, _ in
-                if MessageScrollPolicy.keepsPositionOnPrepend(topicID: topic.id, settledTopicID: settledTopicID, previousFirstID: old), let old {
-                    proxy.scrollTo(old, anchor: .top)
+            .onPreferenceChange(ChatViewport.self) { value in
+                // 새 행으로 하단 표식이 밀리면 위치 알림이 아래 onChange보다 먼저 온다.
+                // 사용자가 직접 올린 것과 구분하려고 직전 레이아웃의 하단 여부를 판정까지 유지한다.
+                if handledGrowth != growth && viewport.bottom && !value.bottom && !state.hasMoreBelow { return }
+                viewport = value
+                if settledTopicID == topic.id && !focus && !latestRequested { remember(value) }
+            }
+            .task(id: destination) {
+                if let destination { await settle(destination, proxy: proxy) }
+            }
+            .onChange(of: state.failure) { _, failure in
+                if failure != nil { latestRequested = false }
+            }
+            .overlay(alignment: .bottom) {
+                if settledTopicID == topic.id && (!viewport.bottom || state.hasMoreBelow) && !focus {
+                    Button {
+                        latestRequested = true
+                    } label: {
+                        Label("최신 메시지로 이동", systemImage: "arrow.down")
+                            .font(.system(size: 12, weight: .medium))
+                            .padding(.horizontal, 12).padding(.vertical, 7)
+                            .background(palette.cardBackground, in: Capsule())
+                            .overlay(Capsule().strokeBorder(palette.agentBubbleBorder, lineWidth: 1))
+                    }
+                    .buttonStyle(.hejo).padding(.bottom, 8)
+                    .disabled(latestRequested || state.phase != .idle)
+                    .accessibilityIdentifier("chat.latest")
                 }
             }
-            .onChange(of: state.items.last?.id) { _, _ in
-                guard MessageScrollPolicy.isSettled(topicID: topic.id, settledTopicID: settledTopicID) else { return }
-                withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }
+            // 위로 이어 받아 목록 앞에 항목이 붙어도 보던 자리를 지킨다(정착 뒤 사용자가 위로 올린 경우만).
+            .onChange(of: state.items.first?.id) { old, _ in
+                if !focus, !latestRequested,
+                   MessageScrollPolicy.keepsPositionOnPrepend(topicID: topic.id, settledTopicID: settledTopicID, previousFirstID: old),
+                   let old, state.items.contains(where: { $0.id == old }) {
+                    proxy.scrollTo(viewport.first?.id ?? old, anchor: .top)
+                }
             }
-            .onChange(of: model.pendingForSelectedTopic.count) { _, _ in
-                withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }
+            // 새 글·대기 카드·진행 중 답의 높이 변화 모두 사용자가 하단을 보고 있었을 때만 따라간다.
+            .onChange(of: growth, initial: true) { _, current in
+                handledGrowth = current
+                guard !focus, !latestRequested, !state.hasMoreBelow,
+                      MessageScrollPolicy.followsGrowth(topicID: topic.id, settledTopicID: settledTopicID, bottomVisible: viewport.bottom) else { return }
+                // 새 행이 실제 높이를 얻은 뒤에도 맨 아래를 맞춰야 한다. 최초 진입과 같은 보정을 거친다.
+                latestRequested = true
             }
-            // 진행 중 답이 길어지거나 상태가 바뀌어 마지막 행 높이가 변하면, 맨 아래를 보고 있을 때만 따라간다.
-            .onChange(of: growthSignature(state)) { _, _ in
-                guard MessageScrollPolicy.followsGrowth(topicID: topic.id, settledTopicID: settledTopicID, bottomVisible: bottomVisible) else { return }
-                proxy.scrollTo("bottom", anchor: .bottom)
-            }
-            .id(topic.id)
         }
     }
 
@@ -262,21 +371,73 @@ struct MessageList: View {
             lastID: last?.id, textLength: last?.text.count ?? 0, state: last.map { "\($0.state)" } ?? "", activityCount: last?.activities.count ?? 0)
     }
 
-    /// 첫 페이지를 받았으면 맨 아래로 내리고, 게으른 목록이 실제 행 높이를 잰 뒤 맨 아래 표식이 나타날 때까지(몇 번까지) 다시 내린 다음 정착으로 표시한다.
-    private func settleAtBottom(_ proxy: ScrollViewProxy, loaded: Bool) {
-        let topicID = topic.id
-        guard MessageScrollPolicy.shouldSettle(topicID: topicID, settledTopicID: settledTopicID, hasLoadedInitialPage: loaded) else { return }
-        proxy.scrollTo("bottom", anchor: .bottom)
-        Task { @MainActor in
-            var attempt = 0
-            repeat {
-                try? await Task.sleep(for: MessageScrollPolicy.settleCorrectionDelay)
-                guard model.selectedTopicID == topicID else { return }
-                proxy.scrollTo("bottom", anchor: .bottom)
-                attempt += 1
-            } while MessageScrollPolicy.shouldRetrySettle(attempt: attempt, bottomVisible: bottomVisible)
-            settledTopicID = topicID
+    private func measure(id: String?, seq: Int?, destination: MessageScrollPolicy.Destination?) -> some View {
+        GeometryReader { geometry in
+            let height = geometry.size.height
+            let fraction = MessageScrollPolicy.visibleFraction(height: height, viewport: geometry.bounds(of: .scrollView))
+            if let id, let fraction {
+                Color.clear.preference(key: ChatViewport.self, value: ChatViewport(first: .init(id: id, seq: seq, fraction: fraction)))
+            } else if id == nil, fraction != nil {
+                Color.clear.preference(key: ChatViewport.self, value: ChatViewport(bottom: true))
+            }
+            if case .row(let row) = destination, row.id == id, row.fraction > 0 {
+                Color.clear.frame(height: 1).id("reading-offset").padding(.top, row.fraction * height)
+            }
         }
+    }
+
+    private func remember(_ value: ChatViewport) {
+        guard model.selectedTopicID == topic.id, !model.presentation.switching else { return }
+        if value.bottom && !model.messages.hasMoreBelow {
+            model.readingPositions.remove(topicID: topic.id)
+        } else if let first = value.first {
+            model.readingPositions[topic.id] = first
+        }
+    }
+
+    private func destination(_ state: ListState<Message>, pending: [Pending], focus: Bool) -> MessageScrollPolicy.Destination? {
+        guard state.hasLoadedInitialPage, focus || latestRequested ||
+                MessageScrollPolicy.shouldSettle(topicID: topic.id, settledTopicID: settledTopicID, hasLoadedInitialPage: state.hasLoadedInitialPage)
+        else { return nil }
+        let target = MessageScrollPolicy.destination(
+            state: state, saved: model.readingPositions[topic.id], pendingIDs: pending.map { "pending-" + $0.id },
+            focusPending: focus, latest: latestRequested)
+        if case .olderPage = target, state.failure != nil { return nil }
+        return target
+    }
+
+    private func settle(_ destination: MessageScrollPolicy.Destination, proxy: ScrollViewProxy) async {
+        guard model.selectedTopicID == topic.id, !Task.isCancelled else { return }
+        switch destination {
+        case .olderPage:
+            await model.messagesLoader?.loadAbove()
+            return
+        case .reloadLatest:
+            await model.messagesLoader?.reload()
+            return
+        case .row(let row):
+            proxy.scrollTo(row.id, anchor: .top)
+        case .latest:
+            proxy.scrollTo("bottom", anchor: .bottom)
+        }
+        // 게으른 목록이 실측한 행 높이로 한 번 더 맞춘다. 창이나 선택이 바뀌면 뷰의 task가 취소된다.
+        var attempt = 0
+        repeat {
+            try? await Task.sleep(for: MessageScrollPolicy.settleCorrectionDelay)
+            guard !Task.isCancelled, model.selectedTopicID == topic.id else { return }
+            if case .row(let row) = destination {
+                proxy.scrollTo(row.fraction > 0 ? "reading-offset" : row.id, anchor: .top)
+                break
+            }
+            proxy.scrollTo("bottom", anchor: .bottom)
+            attempt += 1
+        } while MessageScrollPolicy.shouldRetrySettle(attempt: attempt, bottomVisible: viewport.bottom)
+        settledTopicID = topic.id
+        latestRequested = false
+        if model.presentation.pendingFocusTopicID == topic.id {
+            model.presentation.pendingFocusTopicID = nil
+        }
+        remember(viewport)
     }
 
     /// 위쪽(과거) 불러오기 상태: 실패하면 이미 보인 메시지를 두고 그 자리에 재시도.
@@ -324,6 +485,7 @@ struct MessageBodyText: View {
 }
 
 struct MessageRow: View {
+    @Environment(\.isLightTerminal) private var light
     let message: Message
     let members: [Member]
     let gate: String
@@ -349,7 +511,7 @@ struct MessageRow: View {
                 MessageBodyText(
                     source: message.text, isStreaming: false, scheme: palette.isDark ? nil : .dark, members: members, model: model)
                 if let attachments = message.attachments, !attachments.isEmpty {
-                    MessageAttachmentsView(attachments: attachments)
+                    MessageAttachmentsView(attachments: attachments, topicID: message.topicID, photos: model.attachmentPhotos)
                 }
             }
                 .foregroundStyle(palette.userBubbleInk)
@@ -384,21 +546,36 @@ struct MessageRow: View {
             } else if AgentRowRules.showsTextBubble(for: message) {
                 // 답 글이 오기 전(진행 중·빈 글)에는 빈 말풍선을 그리지 않는다(진행 상태는 작업 줄이 보여 준다).
                 textBubble
+                // 검색 사진은 완료 당시 헤드가 남긴 첨부다. 이후 헤드가 바뀌어도 그 답에 그대로 표시한다.
+                if message.state == .completed, message.card == nil,
+                   let attachments = message.attachments, attachments.count == 1,
+                   let photo = attachments.first, photo.kind == .image, photo.mime == "image/jpeg" {
+                    MessageAttachmentsView(
+                        attachments: attachments, topicID: message.topicID, photos: model.attachmentPhotos,
+                        isSearchResult: true)
+                        .bubbleWidth(.bubble)
+                }
             }
 
             // 헤드의 답이면 위임 줄(V7.7 `delegations`): 답 아래 위임마다 한 줄, 누르면 그 주제로 간다.
             if let links = message.delegations, !links.isEmpty {
-                DelegationLinksView(links: links, model: model)
+                // 라이트는 위임 링크만 표시한다. 빈 값은 현재 주제로 대체하지 않고 사진 읽기를 막는다.
+                DelegationLinksView(links: links, model: model, topicID: light ? "" : message.topicID)
                     .bubbleWidth(.bubble)
             }
 
             // H4 종료 연출까지 같은 메시지 뷰를 유지한 뒤 H5 사용 목록으로 접는다.
             VStack(alignment: .leading, spacing: 4) {
                 VStack(alignment: .leading, spacing: 0) {
-                    if message.state == .streaming, !profile.isEmpty, profile == model.head?.profile,
+                    if !light, BrowserPreview.showsPreview(
+                           for: message, in: model.messages.items, headProfile: model.head?.profile,
+                           dismissals: BrowserPreviewDismissals.shared),
                        message.topicID == model.selectedTopicID, let deliveryID = message.deliveryID,
                        let client = model.pluginClient {
-                        BrowserPreviewView(client: client, topicID: message.topicID, deliveryID: deliveryID)
+                        // 가장 최근 헤드 답 아래에 사용자가 닫을 때까지 둔다(답을 기다리는 동안에도 누르기·숫자 입력을 쓴다).
+                        // 위임받은 직원이 수행 중이면 서버가 같은 경로로 그 직원의 화면을 준다.
+                        BrowserPreviewView(client: client, topicID: message.topicID, deliveryID: deliveryID,
+                                           displayName: { StaffNames.displayName(of: $0, model: model) })
                             .id(deliveryID)
                     }
                     if message.topicID == model.selectedTopicID, let deliveryID = message.deliveryID,
@@ -443,6 +620,7 @@ struct MessageRow: View {
             Button("복사") { model.submit(.copyMessage(messageID: message.id)) }
             // 직원 글을 인용해 개발실 새 작업 초안으로 넘긴다(아이디어 10). 실제 발주는 개발실에서 사용자가 보낸다.
             Button("개발실에 맡기기") {
+                guard model.ensureFullMode() else { return }
                 let profile = message.authorProfile ?? ""
                 let name = members.first { $0.profile == profile }?.displayNameOrProfile ?? profile
                 StudioDevRoomInbox.shared.put(quote: message.text, from: name)
@@ -530,8 +708,12 @@ struct PendingCard: View {
     let members: [Member]
     let model: TerminalModel
     @Environment(\.palette) private var palette
+    @Environment(\.isLightTerminal) private var light
     @Local private var busy = false
-    @Local private var answers: [String: String] = [:]
+    private var answers: [String: String] {
+        get { model.answers(for: item) }
+        nonmutating set { model.updateAnswers(newValue, for: item) }
+    }
 
     /// "<직원> · <편명>에서 요청" 줄을 보이는가: 헤드가 넘긴 글에서 생긴 대기(`origin`)를, 그 대기의 주제가 아닌 곳
     /// (곧 원래 주제)에서 볼 때만(REQ-HDG-05 AC-02). 그 대기의 주제 자체에서는 보이지 않는다.
@@ -597,17 +779,21 @@ struct PendingCard: View {
 
     @ViewBuilder private func approvalBody(_ approval: ApprovalPending, name: String) -> some View {
         label("CLEARANCE REQUEST · \(name)")
-        Text(approval.description.isEmpty ? "명령을 실행해도 될까요?" : approval.description).font(.system(size: 13, weight: .bold))
-        Text(approval.command)
-            .font(.mono(12)).textSelection(.enabled)
-            .padding(.horizontal, 8).padding(.vertical, 6)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(palette.isDark ? Color(hex: 0x1B1D22) : Color(hex: 0xF2F2F3), in: RoundedRectangle(cornerRadius: 6))
-        HStack(spacing: 6) {
-            ForEach(approval.choices, id: \.self) { choice in
-                Button { send(choice) } label: {
+        if let notice = approval.restrictedVaultNotice {
+            Text(notice).font(.system(size: 13, weight: .bold))
+        } else {
+            Text(approval.description.isEmpty ? "명령을 실행해도 될까요?" : approval.description).font(.system(size: 13, weight: .bold))
+            Text(approval.command)
+                .font(.mono(12)).textSelection(.enabled)
+                .padding(.horizontal, 8).padding(.vertical, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(palette.isDark ? Color(hex: 0x1B1D22) : Color(hex: 0xF2F2F3), in: RoundedRectangle(cornerRadius: 6))
+        }
+        choiceButtons {
+            ForEach(approval.availableChoices, id: \.self) { choice in
+                Button { submit(.respondApproval(item, choice)) } label: {
                     Text(Self.title(choice, item: item, selectedTopicID: model.selectedTopicID)).font(.system(size: 12, weight: .medium))
-                        .padding(.horizontal, 10).frame(height: 28)
+                        .padding(.horizontal, 10).frame(minHeight: 28)
                         .foregroundStyle(choice == .allowOnce ? TerminalPalette.amberInk : (choice == .deny ? TerminalPalette.error : palette.cardInk))
                         .background(choice == .allowOnce ? Color(hex: 0xF2A900) : palette.cardBackground, in: RoundedRectangle(cornerRadius: 6))
                         .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(choice == .allowOnce ? .clear : palette.cardInk.opacity(0.14), lineWidth: 1))
@@ -627,9 +813,16 @@ struct PendingCard: View {
         }
     }
 
-    private func send(_ choice: ApprovalChoice) {
-        busy = true
-        Task { await model.perform(.respondApproval(item, choice)); busy = false }
+    @ViewBuilder private func choiceButtons(@ViewBuilder content: () -> some View) -> some View {
+        if light {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6, content: content).fixedSize()
+                VStack(alignment: .leading, spacing: 6, content: content)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        } else {
+            HStack(spacing: 6, content: content)
+        }
     }
 
     @ViewBuilder private func questionBody(_ question: QuestionPending, name: String) -> some View {
@@ -638,12 +831,12 @@ struct PendingCard: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text(entry.question).font(.system(size: 13, weight: .semibold))
                 if let choices = entry.choices, !choices.isEmpty {
-                    HStack(spacing: 6) {
+                    choiceButtons {
                         ForEach(choices, id: \.self) { choice in
                             let selected = isSelected(entry, choice)
                             Button { toggle(entry, choice) } label: {
                                 Text(choice).font(.system(size: 12))
-                                    .padding(.horizontal, 10).frame(height: 26)
+                                    .padding(.horizontal, 10).frame(minHeight: 26)
                                     .foregroundStyle(selected ? TerminalPalette.amberInk : palette.cardInk)
                                     .background(selected ? Color(hex: 0xF2A900) : palette.cardBackground, in: RoundedRectangle(cornerRadius: 6))
                                     .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(palette.cardInk.opacity(0.14), lineWidth: 1))
@@ -657,7 +850,7 @@ struct PendingCard: View {
                 }
             }
         }
-        Button { submitAnswers(question) } label: {
+        Button { submit(.respondQuestion(item, answers: QuestionAnswers.payload(for: question, answers: answers))) } label: {
             Text("답하기").font(.system(size: 12, weight: .medium)).padding(.horizontal, 12).frame(height: 28)
                 .foregroundStyle(TerminalPalette.amberInk).background(Color(hex: 0xF2A900), in: RoundedRectangle(cornerRadius: 6))
         }
@@ -672,10 +865,16 @@ struct PendingCard: View {
         answers[entry.qid] = QuestionAnswers.toggled(current: answers[entry.qid], choice: choice, multiSelect: entry.multiSelect)
     }
 
-    private func submitAnswers(_ question: QuestionPending) {
-        let payload = QuestionAnswers.payload(for: question, answers: answers)
+    private func submit(_ action: TerminalAction) {
+        guard !busy, let topicID = model.selectedTopicID else { return }
+        let generation = model.presentation.generation
         busy = true
-        Task { await model.perform(.respondQuestion(item, answers: payload)); busy = false }
+        Task {
+            defer { busy = false }
+            guard model.presentation.generation == generation, model.selectedTopicID == topicID,
+                  model.pendingForSelectedTopic.contains(item) else { return }
+            await model.perform(action)
+        }
     }
 }
 
@@ -785,5 +984,26 @@ struct RouteRibbon: View {
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(palette.accent.opacity(0.55), style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(caption)
+    }
+}
+
+extension BrowserPreview {
+    /// 주제 메시지 중 헤드의 가장 최근 전달(그 전달에 딸린 답 메시지의 전달 id). 대기(`queued`) 전달은 답 메시지가 없어 저절로 빠진다.
+    static func latestHeadDeliveryID(in items: [Message], headProfile: String?) -> String? {
+        guard let headProfile, !headProfile.isEmpty else { return nil }
+        return items
+            .filter { $0.authorKind == .agent && $0.authorProfile == headProfile && $0.deliveryID != nil }
+            .max { $0.seq < $1.seq }?
+            .deliveryID
+    }
+
+    /// 이 답 아래에 미리보기를 둘지(74차). 가장 최근 헤드 답이면 상태(진행·완료·실패·중단)와 관계없이 두고,
+    /// 사용자가 그 전달의 미리보기를 닫았으면 두지 않는다. 위임 직원 화면 우선은 서버가 같은 경로에서 처리한다.
+    static func showsPreview(
+        for message: Message, in items: [Message], headProfile: String?, dismissals: BrowserPreviewDismissals
+    ) -> Bool {
+        guard message.authorKind == .agent, let deliveryID = message.deliveryID,
+              deliveryID == latestHeadDeliveryID(in: items, headProfile: headProfile) else { return false }
+        return !dismissals.isDismissed(topicID: message.topicID, deliveryID: deliveryID)
     }
 }

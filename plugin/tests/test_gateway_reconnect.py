@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import threading
 import time
@@ -15,8 +16,11 @@ import pytest
 import websockets
 
 from fake_gateway import _SERVER_LOG, FakeGateway, Refusal
-from hejo_app.hermes_gateway import GatewayPool, HermesCompat
-from hejo_app.runner import HermesUnavailable
+from harness import async_test
+from hejo_app.adapter import GatewayRunner
+from hejo_app.hermes_gateway import GatewayPool, HermesCompat, RpcError
+from hejo_app.runner import HermesUnavailable, SessionRef, TurnRequest
+from test_secure_input_relay import probe
 
 LIST = ("profiles.list", {"include_sessions": False})
 
@@ -46,10 +50,16 @@ class RestartingGateway(FakeGateway):
             self.calls.append((profile, frame.get("method"), frame.get("params") or {}))
             return  # 답하지 않는다
         if id(ws) in self.retired:
+            self.calls.append((profile, frame.get("method"), frame.get("params") or {}))
             reply = {"jsonrpc": "2.0", "id": frame.get("id"), "error": Refusal(4001, "runtime_retired", message="runtime_retired").wire()}
             await ws.send(json.dumps(reply))
             return
         await super()._dispatch(ws, profile, frame)
+
+    async def _call(self, ws, profile, method, params):
+        if method == "vault.sources":
+            return {"sources": [{"name": "bitwarden", "installed": True, "enabled": True, "unlocked": False}]}
+        return await super()._call(ws, profile, method, params)
 
     def go_down(self) -> None:
         """게이트웨이 프로세스가 내려감: 연결을 닫고 듣기도 멈춘다(그 포트로 붙으면 연결 거부)."""
@@ -135,6 +145,29 @@ def test_retired_owner_refusal_reattaches_and_resends_sessionless_request(gatewa
     assert gateway.attach_count == 2
 
 
+@pytest.mark.parametrize("reason", ["rpc_timeout", "runtime_retired"])
+def test_vault_lock_is_not_replayed_when_fresh_read_reconnects(gateway, pool, reason):
+    pool.compat.note_version("1.0.7")
+    assert _list(pool)["profiles"]
+    if reason == "rpc_timeout":
+        gateway.stall_current()
+    else:
+        gateway.retire_current()
+    with pytest.raises(HermesUnavailable if reason == "rpc_timeout" else RpcError) as caught:
+        pool.call("mira", "vault.lock", {"name": "bitwarden"}, timeout=0.3)
+    assert caught.value.reason == reason
+    assert gateway.attach_count == 1
+
+    result = pool.call("mira", "vault.sources", {}, timeout=5)
+    assert result["sources"][0]["unlocked"] is False
+    assert gateway.attach_count == 2
+    assert [call for call in gateway.calls if call[1].startswith("vault.")] == [
+        ("mira", "vault.lock", {"name": "bitwarden"}),
+        ("mira", "vault.sources", {}),
+    ]
+    assert gateway.violations == []
+
+
 def test_callers_waiting_on_a_failed_open_share_that_failure(gateway, pool):
     gateway.attach_fail = True
     original = gateway.attach
@@ -170,3 +203,87 @@ def test_subscribed_session_is_told_to_reconnect_when_a_silent_connection_is_dro
     with pytest.raises(HermesUnavailable):
         _list(pool, timeout=0.3)
     assert got.wait(2)
+
+
+@async_test
+async def test_replay_after_disconnect_cannot_open_secure_input(gateway, pool, monkeypatch):
+    original = gateway._call
+    tool = dict(name="hejo_secure_input", tool_id="first", args={"mode": "keypad", "label": "인증"})
+
+    async def submit(ws, profile, method, params):
+        if method != "prompt.submit":
+            return await original(ws, profile, method, params)
+        session = gateway._session(ws, profile, params["session_id"])
+        session.generation += 1
+        await gateway._emit(session, "message.start", {})
+        start, done = probe()
+        await gateway._emit(session, "tool.start", start)
+        await gateway._emit(session, "tool.complete", done)
+        await gateway._emit(session, "tool.start", tool)
+        return {"admission_id": "adm", "status": "queued", "ref": {"session_id": session.id}}
+
+    async def missed(session):
+        # 성공과 새 탭 근거가 있어도 끊긴 뒤 재생된 호출에는 권한이 없다.
+        await gateway._emit(session, "tool.complete", dict(tool, is_error=False, result='{"status":"entered","length":1}'))
+        start, done = probe("again")
+        await gateway._emit(session, "tool.start", start)
+        await gateway._emit(session, "tool.complete", done)
+        await gateway._emit(session, "tool.start", dict(tool, tool_id="second"))
+        await gateway._emit(session, "message.complete", {"status": "complete", "text": "done"})
+
+    monkeypatch.setattr(gateway, "_call", submit)
+    runner = GatewayRunner(pool)
+    calls = []
+    runner.secure_input_listener = lambda *args: calls.append(args[-1])
+    stored, _ = await pool.wait(pool.create_session("mira", "request", None))
+    turn = runner.run_turn(TurnRequest(SessionRef("mira", stored), "delivery", "test"))
+    async with asyncio.timeout(5):
+        assert (await anext(turn))["type"] == "started"
+        for _ in range(3):
+            assert (await anext(turn))["type"] == "activity"
+        (live,) = calls
+        assert live()
+        gateway.drop_all()
+        asyncio.run_coroutine_threadsafe(missed(gateway.sessions[stored]), gateway._loop).result(2)
+        events = [item async for item in turn]
+    assert not live() and len(calls) == 1
+    assert events[-1]["text"] == "done" and gateway.attach_count == 2
+    assert any(item.get("key") == "second" for item in events)
+
+
+@pytest.mark.parametrize("disconnect", [False, True])
+@async_test
+async def test_search_evidence_requires_unbroken_live_subscription(gateway, pool, monkeypatch, disconnect):
+    url = "https://search.naver.com/search.naver?query=shoes"
+    tool = dict(name="browser_exec", tool_id="search", args={"code": f"new_tab('{url}')"})
+    result = json.dumps(dict(success=True, exit_code=0, output=""))
+    original = gateway._call
+
+    async def submit(ws, profile, method, params):
+        if method != "prompt.submit":
+            return await original(ws, profile, method, params)
+        session = gateway._session(ws, profile, params["session_id"])
+        session.generation += 1
+        await gateway._emit(session, "message.start", {})
+        await gateway._emit(session, "tool.start", tool)
+        return {"admission_id": "adm", "status": "queued", "ref": {"session_id": session.id}}
+
+    async def finish(session):
+        await gateway._emit(session, "tool.complete", dict(tool, is_error=False, result=result))
+        await gateway._emit(session, "message.complete", {"status": "complete", "text": "done"})
+
+    monkeypatch.setattr(gateway, "_call", submit)
+    stored, _ = await pool.wait(pool.create_session("mira", "request", None))
+    stream = GatewayRunner(pool).run_turn(TurnRequest(SessionRef("mira", stored), "delivery", "test"))
+    async with asyncio.timeout(5):
+        assert (await anext(stream))["type"] == "started"
+        assert (await anext(stream))["state"] == "running"
+        if disconnect:
+            gateway.drop_all()
+        asyncio.run_coroutine_threadsafe(finish(gateway.sessions[stored]), gateway._loop).result(2)
+        activity, done = [item async for item in stream]
+    assert activity["state"] == "done" and done["text"] == "done"
+    if disconnect:
+        assert gateway.attach_count == 2 and "search_url_sha256" not in done
+    else:
+        assert done["search_url_sha256"] == hashlib.sha256(url.encode()).hexdigest()

@@ -39,26 +39,30 @@ enum VaultManager: String, CaseIterable {
         case .unknown: "서버 연결과 금고 지원 여부를 확인한 뒤 출처를 다시 확인하세요."
         case .missing: "서버에서 \(title) CLI(\(self == .onepassword ? "op" : "bw")) 설치와 실행 경로를 확인하세요."
         case .disabled: "이 직원의 목록에 포함하려면 ‘사용 켜기’를 선택하세요."
-        case .locked: "이 직원의 \(title) 로그인 상태를 서버에서 확인한 뒤 잠금을 해제하세요."
+        case .locked: "이 직원의 \(title) 공식 로그인과 추가 인증을 확인한 뒤 잠금을 해제하세요. 잠김만으로 계정 인증 만료 여부는 알 수 없습니다."
         case .unlocked: "목록 조회에 동의하면 이 관리자의 항목을 읽기 전용으로 요청합니다."
         }
     }
 
     var accountGuidance: String {
         let command = self == .onepassword ? "op whoami" : "bw status"
-        return "계정 인증 미확인 · 진단 도구는 \(command) 상태만 읽습니다. 필요하면 소유자가 \(title) 공식 화면에서 직접 인증한 뒤 같은 명령으로 다시 확인하세요."
+        let field = self == .onepassword ? "user_uuid" : "userId"
+        return "계정 인증 미확인 · 소유자가 \(title) 공식 화면에서 직접 인증한 뒤 아래 대조 명령을 실행하세요. 서버의 로컬 터미널에서만 이 직원의 사용자 ID(\(field))를 숨김 입력하면 \(command) 결과와 대조합니다. 비밀번호나 토큰은 입력하지 마세요."
     }
 
-    func ownerCheck(profile: String) -> (environment: String, command: String)? {
+    func ownerCheck(profile: String) -> (environment: String, command: String, verify: String)? {
         guard profile.utf8.allSatisfy({ $0 < 128 }),
               profile.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9_-]{0,63}/) != nil else { return nil }
         let variable = self == .onepassword ? "OP_CONFIG_DIR" : "BITWARDENCLI_APPDATA_DIR"
+        let command = "python3 -I scripts/vault/managers/check_manager.py \(profile) \(rawValue)"
         return ("HERMES_HOME 끝 경로는 profiles/\(profile), \(variable)은 $HERMES_HOME/\(rawValue)여야 합니다.",
-                "python3 -I scripts/vault/managers/check_manager.py \(profile) \(rawValue)")
+                command, command + " --verify-owner")
     }
 
+    static let unlockDuration = "해제 기간은 관리자의 만료 정책을 따릅니다. 업무가 끝나거나 연결이 끊겨도 HEJO가 자동으로 다시 잠그지 않습니다."
+
     func unlockWarning(profile: String) -> String {
-        "\(profile) 프로필의 다른 세션도 \(title)을 이용할 수 있습니다. Hermes의 browser_vault 도구는 HEJO 승인 없이 로그인 목록을 조회하고 입력할 수 있습니다."
+        "\(profile) 프로필의 다른 세션도 \(title)을 이용할 수 있습니다. Hermes의 browser_vault 도구는 HEJO 승인 없이 로그인 목록을 조회하고 입력할 수 있습니다. \(Self.unlockDuration)"
     }
 }
 
@@ -93,7 +97,7 @@ enum VaultSecurityChange: Identifiable {
         switch self {
         case .configure(_, let enabled): return source.enabled == enabled
         case .unlock: return manager.status(in: sources) == .unlocked
-        case .lock: return !source.unlocked
+        case .lock: return source.installed && !source.unlocked
         }
     }
 
@@ -118,6 +122,7 @@ final class VaultSecurityState {
     private(set) var errorMessage: String?
     private var sourceProfile: String?
     private var checkedManager: VaultManager?
+    private var newlyLocked: Set<VaultManager> = []
     private var checkedRoster: Int?
     private var checkedSecurity: Int?
     private var previous: (manager: VaultManager, status: VaultManager.Status)?
@@ -135,7 +140,8 @@ final class VaultSecurityState {
     func recheckSummary(for manager: VaultManager, model: VaultCoordinator, profile: String) -> String? {
         guard current(model, profile: profile), checkedManager == manager,
               model.errors[profile] == nil else { return nil }
-        return "\(profile) · \(manager.title) · Hermes 재확인 결과 \(manager.status(in: sources).rawValue)"
+        let result = newlyLocked.contains(manager) ? "잠금 해제됨 → 잠김" : manager.status(in: sources).rawValue
+        return "\(profile) · \(manager.title) · Hermes 재확인 결과 \(result) · 계정 인증 미확인"
     }
 
     func employeeListSummary(model: VaultCoordinator, profile: String) -> String? {
@@ -164,6 +170,7 @@ final class VaultSecurityState {
         sources = []
         sourceProfile = nil
         checkedManager = nil
+        newlyLocked = []
         checkedRoster = nil
         checkedSecurity = nil
         previous = nil
@@ -196,9 +203,9 @@ final class VaultSecurityState {
             generation == current && model.profile == profile && model.securityRevision == revision &&
                 model.rosterRevision == roster && !Task.isCancelled
         }
-        var changeAcknowledged = false
-        do {
-            if let change {
+        var changeFailure: String?
+        if let change {
+            do {
                 let name = change.manager.rawValue
                 switch change {
                 case .configure(_, let enabled):
@@ -208,19 +215,41 @@ final class VaultSecurityState {
                 case .lock:
                     try await model.client.vaultLock(profile: profile, name: name)
                 }
-                changeAcknowledged = true
+            } catch {
+                if model.handleAccessDenied(error) { return }
+                guard active() else { return }
+                // 응답이 불확실해도 변경이나 보호 입력을 다시 보내지 않고 출처만 조회한다.
+                let message = "\(change.manager.title) ‘\(change.title)’ · \(VaultCoordinator.message(error))"
+                switch (change, error as? VaultClientError) {
+                case (.unlock(let manager), .failed):
+                    let command = manager == .onepassword ? "op" : "bw"
+                    changeFailure = "\(manager.title) 잠금 해제 결과를 확인할 수 없습니다. 서버에서 \(command) 실행 경로와 계정 로그인 상태를 점검하세요."
+                case (_, .failed), (_, .unavailable), (_, .timedOut):
+                    changeFailure = message
+                default:
+                    errorMessage = message
+                    return
+                }
             }
+        }
+        do {
             guard active() else { return }
             let result = try await model.client.vaultSources(profile: profile)
             guard active() else { return }
-            if let change, !change.confirmed(by: result) {
+            if let changeFailure {
+                errorMessage = changeFailure
+            } else if let change, !change.confirmed(by: result) {
                 errorMessage = change.mismatch(in: result)
             }
-            if change == nil && (VaultManager.allCases.contains(where: { $0.status(in: result) == .unknown }) ||
-                model.items[profile]?.contains(where: { item in
+            if change == nil {
+                newlyLocked = Set(VaultManager.allCases.filter {
+                    $0.status(in: priorSources) == .unlocked && $0.status(in: result) == .locked
+                })
+                let incomplete = VaultManager.allCases.contains { $0.status(in: result) == .unknown }
+                let staleItems = model.items[profile]?.contains { item in
                     item.backend != "local" && VaultManager(rawValue: item.backend)?.status(in: result) != .unlocked
-                }) == true) {
-                model.invalidate(profile)
+                } == true
+                if incomplete || staleItems || !newlyLocked.isEmpty { model.invalidate(profile) }
             }
             sources = result
             sourceProfile = profile
@@ -236,17 +265,10 @@ final class VaultSecurityState {
                     let status = manager.status(in: priorSources)
                     if status != .unknown { previous = (manager, status) }
                 }
+                let context = changeFailure ?? "\(change.manager.title) ‘\(change.title)’ 응답 후"
+                errorMessage = "\(context) 상태 조회에 실패했습니다. \(VaultCoordinator.message(error)) 변경을 반복하기 전에 ‘출처 다시 확인’을 선택하세요."
             } else {
                 model.invalidate(profile)
-            }
-            if let change, changeAcknowledged {
-                errorMessage = "\(change.manager.title) ‘\(change.title)’ 응답 후 상태 조회에 실패했습니다. \(VaultCoordinator.message(error)) 변경을 반복하기 전에 ‘출처 다시 확인’을 선택하세요."
-            } else if case .unlock(let manager) = change, error as? VaultClientError == .failed {
-                let command = manager == .onepassword ? "op" : "bw"
-                errorMessage = "\(manager.title) 잠금 해제 결과를 확인할 수 없습니다. 출처를 다시 확인한 뒤 서버에서 \(command) 실행 경로와 계정 로그인 상태를 점검하세요."
-            } else if let change {
-                errorMessage = "\(change.manager.title) ‘\(change.title)’ · \(VaultCoordinator.message(error))"
-            } else {
                 errorMessage = VaultCoordinator.message(error)
             }
         }
@@ -277,6 +299,7 @@ private struct SecurityPanel: View {
                     Text("출처").font(.title2.bold())
                     Text(profile).foregroundStyle(.secondary).lineLimit(1)
                     Spacer()
+                    VaultLockAllButton(model: model) { submit() }.disabled(state.busy)
                     if state.busy {
                         ProgressView().controlSize(.small).accessibilityLabel("출처 확인 중")
                     }
@@ -331,8 +354,15 @@ private struct SecurityPanel: View {
             state.discard()
         }
         .sheet(item: $confirmation) { change in
-            SecurityConfirmation(change: change, profile: profile) { password in
-                submit(change, password: password)
+            if change.needsPassword {
+                VaultUnlockPrompt(profile: profile, manager: change.manager.rawValue) { password in
+                    confirmation = nil
+                    submit(change, password: password)
+                } onCancel: {
+                    confirmation = nil
+                }
+            } else {
+                SecurityConfirmation(change: change, profile: profile) { submit(change) }
             }
         }
     }
@@ -373,6 +403,8 @@ private struct SecurityPanel: View {
                                 Text("HEJO 저장소 최상위 폴더에서 실행하세요. 앱은 이 명령을 실행하지 않습니다.")
                                 Text(verbatim: check.command).font(.body.monospaced()).textSelection(.enabled)
                                 Text(manager.accountGuidance)
+                                Text(verbatim: check.verify).font(.body.monospaced()).textSelection(.enabled)
+                                Text("owner_match는 CLI 사용자 ID가 일치한다는 뜻입니다. 다른 결과가 나오면 목록을 조회하기 전에 직원 설정과 계정을 확인하세요.")
                                 Text("마지막 결과만 확인하세요. 종료 코드 0도 로그인 성공을 보장하지 않습니다. 계정 정보와 진단 출력을 HEJO에 입력하지 마세요.")
                             } else {
                                 Text("직원 이름을 진단 도구에서 사용할 수 없습니다. 서버의 등록 이름을 확인하세요.")
@@ -383,7 +415,7 @@ private struct SecurityPanel: View {
                     }
                 }
                 if source?.installed == true {
-                    Text("다시 확인하면 이전 목록을 지우고 Hermes 잠금 상태만 읽습니다. 목록은 별도 동의 후 조회하세요.")
+                    Text("계정 인증이 만료됐다면 이 직원의 \(manager.title) 공식 화면에서 다시 인증하세요. 재연결 후 잠금 상태를 확인하면 이전 목록을 지웁니다. 목록은 별도 동의 후 조회하세요.")
                         .foregroundStyle(.secondary)
                     Button("\(manager.title) 인증 후 잠금 상태 확인") {
                         request = Task { await state.run(model, profile: profile, recheck: manager) }
@@ -414,36 +446,28 @@ private struct SecurityPanel: View {
 private struct SecurityConfirmation: View {
     let change: VaultSecurityChange
     let profile: String
-    let submit: (String) -> Void
+    let submit: () -> Void
     @Environment(\.dismiss) private var dismiss
-    @Local private var password = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("\(change.manager.title) · \(change.title)").font(.title2.bold())
-            switch change {
-            case .configure:
+            if case .configure = change {
                 Text("\(profile) 직원의 Hermes 설정에 저장됩니다. 변경하거나 삭제할 때까지 유지되며 HEJO를 제거해도 남습니다. 사용을 꺼도 잠금은 별도로 확인하세요.")
-            case .unlock:
-                Text(change.manager.unlockWarning(profile: profile))
-                SecureField("마스터 비밀번호", text: $password)
-                    .textFieldStyle(.roundedBorder).privacySensitive()
-            case .lock:
+            } else if case .lock = change {
                 Text("\(profile) 프로필의 다른 세션에도 잠금이 적용됩니다.")
             }
             HStack {
                 Spacer()
                 Button("취소") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button(change.title) {
-                    submit(password)
-                    password = ""
+                    submit()
                     dismiss()
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(change.needsPassword && password.isEmpty)
+                .disabled(change.needsPassword)
             }
         }
         .padding(24).frame(width: 420)
-        .onDisappear { password = "" }
     }
 }

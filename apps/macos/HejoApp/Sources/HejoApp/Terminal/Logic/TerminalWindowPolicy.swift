@@ -3,6 +3,8 @@ import AppKit
 
 /// 터미널 창의 높이 판단.
 enum TerminalWindowLevel: Equatable {
+    /// 라이트 고정 해제. 다른 일반 창과 같은 높이로 둔다.
+    case normal
     /// 보통: 다른 앱 창 위(`.floating`).
     case floating
     /// 창이 메뉴 막대 영역에 닿을 때: 메뉴 막대 위.
@@ -10,6 +12,7 @@ enum TerminalWindowLevel: Equatable {
 
     var nsLevel: NSWindow.Level {
         switch self {
+        case .normal: return .normal
         case .floating: return .floating
         case .aboveMenuBar: return NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
         }
@@ -63,9 +66,10 @@ enum TerminalWindowPolicy {
         return best?.screen
     }
 
-    /// 창 높이: 메뉴 막대 영역과 겹치면 메뉴 막대 위, 아니면 `.floating`.
+    /// 전체와 고정한 라이트만 메뉴 막대 영역과 겹치면 메뉴 막대 위, 아니면 `.floating`.
     /// 메뉴 막대 바로 아래에 딱 붙은(겹치지 않는) 창은 `.floating`이다.
-    static func level(windowFrame: CGRect, screens: [ScreenGeometry]) -> TerminalWindowLevel {
+    static func level(windowFrame: CGRect, screens: [ScreenGeometry], mode: TerminalMode = .full, pinned: Bool = false) -> TerminalWindowLevel {
+        guard mode == .full || pinned else { return .normal }
         guard let screen = screen(for: windowFrame, in: screens) else { return .floating }
         let overlap = menuBarRegion(screen: screen).intersection(windowFrame)
         return !overlap.isNull && overlap.width > 0 && overlap.height > 0 ? .aboveMenuBar : .floating

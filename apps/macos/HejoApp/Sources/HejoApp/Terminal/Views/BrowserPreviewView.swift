@@ -5,9 +5,36 @@ import SwiftUI
 @MainActor @Observable
 final class BrowserPreview {
     private(set) var frame: CGImage?
+    /// 지금 보이는 화면의 주인 프로필(헤드 또는 위임받은 직원). 서버가 알려 주지 않으면 nil.
+    private(set) var profile: String?
+    /// 지금 보이는 화면의 식별자와 페이지 보이는 영역 크기(73차). 구 서버면 nil이고 그때는 누르기·숫자 입력을 숨긴다.
+    private(set) var frameID: String?
+    private(set) var viewport: CGSize?
     private(set) var collapsed = false
+    /// 이 전달에서 화면을 한 번이라도 받았다(74차). 받은 뒤로는 화면이 없어도 상자를 "화면 없음"으로 남기고,
+    /// 받기 전에는 상자를 숨긴다(브라우저를 쓰지 않는 헤드 답마다 빈 상자가 생기지 않게).
+    private(set) var hasShownFrame = false
+    /// 누르기·숫자 입력 요청이 진행 중이다. 그동안 새 요청을 받지 않고 주기 읽기도 쉰다.
+    private(set) var busy = false
+    /// 누르기·숫자 입력 결과 안내. 숫자 값은 담지 않는다.
+    private(set) var notice: String?
     @ObservationIgnored private var generation = 0
     var paused = false
+    /// 큰 화면에서 이미지를 누르면 브라우저의 같은 자리를 누른다.
+    var directTouch = false
+    /// 숨김 칸에 넣은 숫자. 메모리에만 두며 보낼 때·닫을 때·화면이 사라질 때 지운다.
+    var digits = ""
+
+    nonisolated static let digitsMaxLength = 12
+    static let staleNotice = "화면이 바뀌었습니다. 새 화면을 보고 다시 누르세요."
+    static let keypadNotFoundNotice = "숫자 버튼을 찾지 못했습니다. 화면을 직접 눌러 입력하세요."
+    static let failedNotice = "보내지 못했습니다. 잠시 뒤 다시 시도하세요."
+    static let pressedNotice = "입력했습니다."
+
+    /// 서버가 누르기를 지원하는 화면인가(frame_id·width·height가 모두 있음).
+    var canInteract: Bool { frame != nil && frameID != nil && viewport != nil }
+    /// 지금 누르기·숫자 입력을 보낼 수 있는가. 일시정지 중에는 보이는 화면이 마지막 화면이 아니므로 막는다.
+    var actionsEnabled: Bool { canInteract && !paused && !busy }
 
     func toggleCollapse() {
         collapsed.toggle()
@@ -17,21 +44,113 @@ final class BrowserPreview {
     func clear() {
         generation += 1
         frame = nil
+        profile = nil
+        frameID = nil
+        viewport = nil
         paused = false
+        endInteraction()
+    }
+
+    /// 큰 화면을 닫을 때 입력값·직접 누르기·안내를 지운다.
+    func endInteraction() {
+        digits = ""
+        directTouch = false
+        notice = nil
     }
 
     func refresh(_ fetch: () async throws -> Data?) async {
+        await refreshFrame { try await fetch().map { BrowserPreviewFrame(jpeg: $0) } }
+    }
+
+    func refreshFrame(_ fetch: () async throws -> BrowserPreviewFrame?) async {
         guard !collapsed, !Task.isCancelled else { return }
         let started = generation
         // 통신 실패도 화면 없음과 같이 처리한다. 마지막 성공 화면을 대신 보여 주지 않는다.
-        let data = try? await fetch()
+        let result = try? await fetch()
         guard started == generation, !Task.isCancelled else { return }
         // 일시정지 중에도 전용 탭 종료나 권한 상실을 반영한다.
-        guard let data, let image = Self.decode(data) else {
+        guard let result, let image = Self.decode(result.jpeg) else {
             clear()
             return
         }
-        if !paused { frame = image }
+        // 화면 주인이 바뀌면(헤드 → 직원) 일시정지한 이전 주인의 화면을 계속 보이지 않는다.
+        if paused, result.profile != profile {
+            paused = false
+        }
+        hasShownFrame = true
+        if !paused {
+            frame = image
+            profile = result.profile
+            // 식별자는 보이는 화면과 늘 같은 장의 것이어야 한다(누른 자리가 그 화면 기준이다).
+            frameID = result.frameID
+            viewport = result.width.flatMap { w in result.height.map { CGSize(width: w, height: $0) } }
+        }
+    }
+
+    /// 보이는 화면의 비율 위치(0~1)를 누른다. 결과는 `notice`에 남긴다. 부른 쪽이 곧바로 화면을 새로 읽는다.
+    func press(at fraction: CGPoint, _ send: (_ frameID: String, _ x: Double, _ y: Double) async throws -> Void) async {
+        guard actionsEnabled, let frameID else { return }
+        busy = true
+        notice = nil
+        defer { busy = false }
+        do {
+            try await send(frameID, Double(fraction.x), Double(fraction.y))
+        } catch {
+            notice = Self.notice(for: error)
+        }
+    }
+
+    /// 숨김 칸의 숫자를 서버 키패드 찾기로 보낸다. 입력값은 보내기 전에 지운다(성공·실패 모두 남지 않는다).
+    func enterDigits(_ send: (_ frameID: String, _ digits: String) async throws -> Int) async {
+        let value = Self.sanitizedDigits(digits)
+        digits = ""
+        guard !value.isEmpty, actionsEnabled, let frameID else { return }
+        busy = true
+        notice = nil
+        defer { busy = false }
+        do {
+            _ = try await send(frameID, value)
+            notice = Self.pressedNotice
+        } catch {
+            notice = Self.notice(for: error)
+            // 그림 숫자 키패드면 바로 화면 직접 누르기로 넘어간다.
+            if (error as? HejoError)?.browserPreviewFailure == .keypadNotFound { directTouch = true }
+        }
+    }
+
+    /// 오류를 사용자 안내로 바꾼다. 오류 내용(서버 문구 포함)은 옮기지 않는다.
+    static func notice(for error: Error) -> String {
+        switch (error as? HejoError)?.browserPreviewFailure {
+        case .stale: staleNotice
+        case .keypadNotFound: keypadNotFoundNotice
+        case nil: failedNotice
+        }
+    }
+
+    /// 숫자(0~9)만 남기고 최대 12자로 자른다.
+    nonisolated static func sanitizedDigits(_ text: String) -> String {
+        String(String.UnicodeScalarView(text.unicodeScalars.filter { ("0"..."9").contains($0) }).prefix(digitsMaxLength))
+    }
+
+    /// 누른 점을 이미지 표시 영역 기준 0~1 비율로 바꾼다. 이미지는 `container` 안에 비율을 지켜 가운데 맞춤(aspect fit)으로 놓인다.
+    /// 위아래·좌우 여백을 누르면 nil이고, 표시 영역 가장자리의 소수점 오차는 0·1로 자른다.
+    nonisolated static func fraction(of point: CGPoint, in container: CGSize, imageSize: CGSize) -> CGPoint? {
+        guard container.width > 0, container.height > 0, imageSize.width > 0, imageSize.height > 0 else { return nil }
+        let scale = min(container.width / imageSize.width, container.height / imageSize.height)
+        let shown = CGSize(width: imageSize.width * scale, height: imageSize.height * scale)
+        let origin = CGPoint(x: (container.width - shown.width) / 2, y: (container.height - shown.height) / 2)
+        let x = (point.x - origin.x) / shown.width
+        let y = (point.y - origin.y) / shown.height
+        // 표시 영역 밖 0.5pt까지는 가장자리로 본다.
+        let slackX = 0.5 / shown.width, slackY = 0.5 / shown.height
+        guard x.isFinite, y.isFinite, x >= -slackX, x <= 1 + slackX, y >= -slackY, y <= 1 + slackY else { return nil }
+        return CGPoint(x: min(max(x, 0), 1), y: min(max(y, 0), 1))
+    }
+
+    /// 작은 화면 위 제목. 주인을 모르면 일반 제목을 쓴다.
+    static func title(profile: String?, name: @MainActor (String) -> String) -> String {
+        guard let profile else { return "브라우저" }
+        return "\(name(profile))의 브라우저"
     }
 
     private static func decode(_ data: Data) -> CGImage? {
@@ -46,17 +165,38 @@ final class BrowserPreview {
     }
 }
 
+/// 사용자가 닫은 미리보기(74차). 주제마다 닫은 헤드 전달 id 하나를 메모리에만 둔다.
+/// 그 주제의 가장 최근 헤드 전달이 바뀌면 id가 달라 다시 보인다.
+@MainActor @Observable
+final class BrowserPreviewDismissals {
+    static let shared = BrowserPreviewDismissals()
+    private var dismissed: [String: String] = [:]
+
+    func isDismissed(topicID: String, deliveryID: String) -> Bool {
+        dismissed[topicID] == deliveryID
+    }
+
+    func dismiss(topicID: String, deliveryID: String) {
+        dismissed[topicID] = deliveryID
+    }
+}
+
 struct BrowserPreviewView: View {
     let client: PluginClient
     let topicID: String
     let deliveryID: String
+    /// 프로필을 표시 이름으로 바꾼다. 호출하는 쪽이 넘기지 않으면 프로필 그대로 보인다.
+    var displayName: @MainActor (String) -> String = { $0 }
+    var dismissals: BrowserPreviewDismissals = .shared
     @Environment(\.palette) private var palette
     @Local private var preview = BrowserPreview()
     @Local private var enlarged = false
 
+    private static let largeSize = CGSize(width: 850, height: 480)
+
     var body: some View {
         VStack(spacing: 0) {
-            if preview.collapsed || preview.frame != nil {
+            if !dismissed, preview.collapsed || preview.hasShownFrame {
                 VStack(spacing: 0) {
                     toolbar(expanded: false)
                     if let frame = preview.frame {
@@ -64,6 +204,13 @@ struct BrowserPreviewView: View {
                             .resizable().scaledToFit()
                             .frame(maxHeight: 230)
                             .allowsHitTesting(false)
+                    } else if !preview.collapsed {
+                        // 화면이 잠시 없어도 상자는 남긴다(사용자가 닫을 때까지). 이전 화면으로 대신하지 않는다.
+                        Text("화면 없음")
+                            .font(.caption)
+                            .foregroundStyle(palette.cardSubtle)
+                            .frame(maxWidth: .infinity, minHeight: 48)
+                            .accessibilityIdentifier("chat.browserPreview.empty")
                     }
                 }
                 .frame(maxWidth: 408)
@@ -75,30 +222,124 @@ struct BrowserPreviewView: View {
                     VStack(spacing: 0) {
                         toolbar(expanded: true)
                         if let image = preview.frame {
-                            Image(decorative: image, scale: 1)
-                                .resizable().scaledToFit()
-                                .frame(width: 850, height: 480)
-                                .allowsHitTesting(false)
+                            largeImage(image)
+                        }
+                        if preview.canInteract {
+                            interactionBar
                         }
                     }
+                    .frame(width: Self.largeSize.width)
                     .background(palette.agentBubble)
                 }
             }
         }
-        .task(id: preview.collapsed) {
-            while !Task.isCancelled && !preview.collapsed {
-                await preview.refresh {
-                    try await client.browserPreview(topicID: topicID, deliveryID: deliveryID)
-                }
-                if preview.frame == nil { enlarged = false }
+        .task(id: polling) {
+            // 진행 여부와 관계없이 닫거나 접기 전까지 같은 간격으로 읽는다(74차).
+            while !Task.isCancelled && polling {
+                // 누르기 요청 중에는 화면을 바꾸지 않는다(요청이 끝나면 곧바로 새로 읽는다).
+                if !preview.busy { await reload() }
                 do { try await Task.sleep(for: .milliseconds(1500)) }
                 catch { return }
             }
+        }
+        .onChange(of: enlarged) { _, open in
+            if !open { preview.endInteraction() }
         }
         .onDisappear {
             enlarged = false
             preview.clear()
         }
+    }
+
+    private var dismissed: Bool { dismissals.isDismissed(topicID: topicID, deliveryID: deliveryID) }
+    /// 접거나 닫으면 화면 요청을 멈춘다.
+    private var polling: Bool { !preview.collapsed && !dismissed }
+
+    /// 닫기: 이 전달의 미리보기를 숨기고 폴링을 멈춘다. 새 헤드 전달이 시작되면 그 답 아래에 다시 보인다.
+    private func close() {
+        enlarged = false
+        preview.clear()
+        dismissals.dismiss(topicID: topicID, deliveryID: deliveryID)
+    }
+
+    private func reload() async {
+        guard !dismissed else { return }
+        await preview.refreshFrame {
+            try await client.browserPreviewFrame(topicID: topicID, deliveryID: deliveryID)
+        }
+        if preview.frame == nil { enlarged = false }
+    }
+
+    private func largeImage(_ image: CGImage) -> some View {
+        let touching = preview.directTouch && preview.actionsEnabled
+        return Image(decorative: image, scale: 1)
+            .resizable().scaledToFit()
+            .frame(width: Self.largeSize.width, height: Self.largeSize.height)
+            .contentShape(Rectangle())
+            .onTapGesture(coordinateSpace: .local) { location in
+                tap(location, imageSize: CGSize(width: image.width, height: image.height))
+            }
+            .allowsHitTesting(touching)
+            .overlay(RoundedRectangle(cornerRadius: 2).strokeBorder(palette.accent, lineWidth: touching ? 2 : 0))
+            .accessibilityIdentifier("chat.browserPreview.large")
+    }
+
+    private func tap(_ location: CGPoint, imageSize: CGSize) {
+        guard let fraction = BrowserPreview.fraction(of: location, in: Self.largeSize, imageSize: imageSize) else { return }
+        Task {
+            await preview.press(at: fraction) { frameID, x, y in
+                try await client.clickBrowserPreview(
+                    topicID: topicID, deliveryID: deliveryID, frameID: frameID, x: x, y: y)
+            }
+            await reload()
+        }
+    }
+
+    private func submitDigits() {
+        Task {
+            await preview.enterDigits { frameID, digits in
+                try await client.pressBrowserPreviewKeypad(
+                    topicID: topicID, deliveryID: deliveryID, frameID: frameID, digits: digits)
+            }
+            await reload()
+        }
+    }
+
+    private var interactionBar: some View {
+        let digits = Binding(
+            get: { preview.digits },
+            set: { preview.digits = BrowserPreview.sanitizedDigits($0) })
+        let directTouch = Binding(get: { preview.directTouch }, set: { preview.directTouch = $0 })
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Toggle("직접 누르기", isOn: directTouch)
+                    .toggleStyle(.switch).controlSize(.small)
+                    .help("켜면 위 화면을 누른 자리를 브라우저에서 대신 누릅니다")
+                    .accessibilityIdentifier("chat.browserPreview.directTouch")
+                Spacer(minLength: 8)
+                SecureField("비밀번호 숫자 입력", text: digits)
+                    .textFieldStyle(.roundedBorder)
+                    .textContentType(nil)
+                    .autocorrectionDisabled(true)
+                    .privacySensitive()
+                    .frame(width: 170)
+                    .onSubmit(submitDigits)
+                    .help("숫자는 헤드 AI와 대화 기록에 남지 않습니다. 화면의 숫자 버튼을 찾아 차례로 누릅니다")
+                    .accessibilityIdentifier("chat.browserPreview.digits")
+                Button("입력", action: submitDigits)
+                    .disabled(preview.digits.isEmpty || !preview.actionsEnabled)
+                    .accessibilityIdentifier("chat.browserPreview.digitsSubmit")
+            }
+            if preview.paused {
+                Text("일시정지 중에는 누를 수 없습니다.").font(.caption)
+            } else if let notice = preview.notice {
+                Text(notice).font(.caption)
+                    .accessibilityIdentifier("chat.browserPreview.notice")
+            }
+        }
+        .disabled(preview.paused)
+        .foregroundStyle(palette.cardInk)
+        .padding(8)
     }
 
     private func toolbar(expanded: Bool) -> some View {
@@ -109,18 +350,33 @@ struct BrowserPreviewView: View {
                     preview.toggleCollapse()
                 }
             }
-            Text("EGO Lite").font(.mono(12, .semibold))
-            Text(preview.paused ? "일시정지" : "읽기 전용").font(.caption)
+            Text(BrowserPreview.title(profile: preview.profile, name: displayName))
+                .font(.mono(12, .semibold))
+                .truncationMode(.tail)
+                .accessibilityIdentifier("chat.browserPreview.owner")
+            Text(preview.paused ? "일시정지" : (expanded && preview.canInteract ? "누르기 가능" : "읽기 전용")).font(.caption)
             Spacer(minLength: 0)
             if !preview.collapsed {
                 control(preview.paused ? "미리보기 재개" : "미리보기 일시정지",
                         preview.paused ? "play.fill" : "pause.fill") {
                     preview.paused.toggle()
                 }
-                control(expanded ? "축소" : "확대", expanded ? "arrow.down.right.and.arrow.up.left"
-                                                         : "arrow.up.left.and.arrow.down.right") {
-                    enlarged = !expanded
+                if expanded {
+                    control("작게 보기", "arrow.down.right.and.arrow.up.left") { enlarged = false }
+                } else {
+                    Button { enlarged = true } label: {
+                        Label("크게 보기", systemImage: "arrow.up.left.and.arrow.down.right")
+                            .font(.caption).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("크게 보기")
+                    .disabled(preview.frame == nil)
+                    .accessibilityIdentifier("chat.browserPreview.enlarge")
                 }
+            }
+            if !expanded {
+                control("미리보기 닫기", "xmark", action: close)
+                    .accessibilityIdentifier("chat.browserPreview.close")
             }
         }
         .lineLimit(1)

@@ -37,9 +37,39 @@ private struct SavedItem: Decodable { let id: String }
 private struct VaultProblem: Decodable { let code: String }
 
 extension PluginClient {
+    public func vaultPendingV2(head: String, device: String) async throws -> VaultPendingV2 {
+        let page: VaultPendingV2 = try await vault(head, "approval.pending.v2", .init(device: device))
+        guard page.registered || (page.items.isEmpty && page.results.isEmpty),
+              page.items.allSatisfy({ $0.head == head && $0.device == device }),
+              Set(page.items.map { $0.id }).count == page.items.count,
+              page.results.allSatisfy({ ($0.profile != head || $0.action == "vault.consent") && $0.at > 0 &&
+                  ["pending", "approved", "denied", "expired"].contains($0.decision) &&
+                  ["not_started", "running", "succeeded", "failed", "unknown"].contains($0.state)
+              }) else { throw VaultClientError.failed }
+        return page
+    }
+
+    public func vaultDecideV2(_ item: VaultChallengeV2, decision: String, signature: String,
+                              password: String? = nil) async throws -> VaultApprovalResult {
+        _ = try item.signingData(decision: decision)
+        guard item.expires > Int(Date().timeIntervalSince1970), !signature.isEmpty,
+              password == nil || (item.action == "vault.unlock" && decision == "approve") else {
+            throw VaultClientError.invalidRequest
+        }
+        let result: VaultApprovalResult = try await vault(item.head, "approval.decide.v2", .init(
+            id: item.id, password: password, device: item.device, decision: decision, signature: signature))
+        guard result.id == item.id, result.profile == item.profile, result.action == item.action,
+              result.decision == (decision == "approve" ? "approved" : "denied"),
+              ["not_started", "running", "succeeded", "failed", "unknown"].contains(result.state)
+        else { throw VaultClientError.failed }
+        return result
+    }
+
     public func vaultPending(head: String, device: String) async throws -> VaultPending {
         let result: VaultPending = try await vault(head, "approval.pending", .init(device: device))
-        guard result.registered || result.items.isEmpty,
+        guard result.registered || (result.items.isEmpty && result.staff == nil),
+              result.staff?.allSatisfy({ !$0.key.isEmpty && $0.key != head &&
+                  ["installed", "observed", "blocked"].contains($0.value) }) != false,
               Set(result.items.map(\.id)).count == result.items.count else { throw VaultClientError.failed }
         for item in result.items {
             guard item.head == head, item.device == device else { throw VaultClientError.failed }
@@ -132,7 +162,7 @@ extension PluginClient {
         guard case .sessionCookie(let cookie) = core.credential, !cookie.isEmpty else { throw VaultClientError.unauthorized }
         guard !profile.isEmpty, params.name.map(managers.contains) ?? true else { throw VaultClientError.invalidRequest }
 
-        if action == "approval.pending" || action == "approval.decide" {
+        if ["approval.pending", "approval.decide", "approval.pending.v2", "approval.decide.v2"].contains(action) {
             return try await postVault(.init(profile: profile, action: action, params: params, ticket: nil))
         }
         let prepared: Ticket = try await postVault(.init(profile: profile, action: "prepare", params: .init(action: action), ticket: nil))

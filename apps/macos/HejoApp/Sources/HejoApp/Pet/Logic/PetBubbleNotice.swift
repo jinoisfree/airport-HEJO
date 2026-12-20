@@ -144,8 +144,9 @@ struct PetNoticeEngine {
         case .approval(let item):
             let first = item.command.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
             let detail = first.isEmpty ? (item.description.isEmpty ? "확인할 요청이 있어요" : item.description) : first
-            let actions: [PetBubbleAction] = item.choices.map { .approve(pendingID: item.id, choice: $0) }
-            return PetNotice(kind: .approval, headline: "\(name) · 허락이 필요해요", detail: detail, id: item.id,
+            let actions: [PetBubbleAction] = item.availableChoices.map { .approve(pendingID: item.id, choice: $0) }
+            let title = item.restrictedVaultNotice == nil ? "허락이 필요해요" : "금고 요청"
+            return PetNotice(kind: .approval, headline: "\(name) · \(title)", detail: item.restrictedVaultNotice ?? detail, id: item.id,
                              topicID: item.topicID, profile: item.profile, sender: name, actions: Array(actions.prefix(maximumActions)))
         case .question(let item):
             let question = item.questions.first

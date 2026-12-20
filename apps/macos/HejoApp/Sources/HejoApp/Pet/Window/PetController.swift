@@ -37,6 +37,7 @@ final class PetController: NSObject {
     let threeTap: ThreeTapController
     let flow: PetTerminalFlow
     private let host: PetTerminalHost
+    private var terminal: TerminalWindowController? { host as? TerminalWindowController }
     private let source: PetStateSource
     /// 펫의 모든 버튼·클릭이 이 러너의 이름 있는 동작(`PetAction`)을 거친다.
     let runner: PetActionRunner
@@ -73,7 +74,6 @@ final class PetController: NSObject {
                      settings: PetSettings = PetSettings(), threeTap: ThreeTapController? = nil) throws {
         try self.init(host: terminal, source: terminal.model, actions: actions ?? TerminalModelPetActions(model: terminal.model),
                       settings: settings, atlas: SpriteAtlas(), threeTap: threeTap ?? ThreeTapController(settings: settings))
-        terminal.onCloseRequested = { [weak self] in self?.closeTerminal() }
         controlRoomVisible = { [weak terminal] in terminal?.model.controlRoomVisible ?? false }
     }
 
@@ -120,11 +120,31 @@ final class PetController: NSObject {
         }
         docking.persistPetPosition = { [weak self] in self?.endPetDrag() }
         docking.isOpen = { [weak self] in self?.flow.isOpenOrOpening ?? false }
+        docking.canDock = { [weak self] in
+            guard let self, self.panel.isVisible else { return false }
+            let presentation = self.terminal?.model.presentation
+            return presentation?.switching != true && presentation?.mode != .light && !self.controlRoomVisible()
+        }
+        docking.commitPetDrag = { [weak self] in self?.terminal?.commitPetDrag() }
         self.docking = docking
+        terminal?.petScreen = { [weak self] in
+            guard let self, self.panel.isVisible, let sprite = self.placementTarget?.globalSprite else { return nil }
+            return self.docking.visibleArea(forPet: sprite)
+        }
+        terminal?.fullDockFrame = { [weak self] preferred, minimum in
+            guard let self, self.panel.isVisible, !self.controlRoomVisible() else { return nil }
+            return self.docking.openingFrame(preferred: preferred, minimum: minimum)
+        }
     }
 
     private func wire() {
-        flow.onWillOpen = { [weak self] in self?.docking.placeForOpening() }
+        host.onCloseRequested = { [weak self] in self?.closeTerminal() }
+        terminal?.model.presentation.onModeChanged = { [weak self] in self?.updatePresence(reattach: true) }
+        flow.onWillClose = { [weak self] in
+            guard let self else { return }
+            self.terminal?.model.presentation.cancelSwitch()
+            if self.docking.isDocked { self.endPetDrag() }
+        }
         host.onFrameChanged = { [weak self] in self?.docking.hostFrameChanged($0) }
         flow.anchor = { [weak self] in
             guard let target = self?.placementTarget else { return nil }
@@ -135,14 +155,13 @@ final class PetController: NSObject {
             guard let self else { return }
             if on { self.clock.start(for: self.panel) } else { self.clock.stop() }
         }
-        flow.onShown = { [weak self] in self?.refreshPanelLevel() }
-        flow.onSettled = { [weak self] opened in
+        flow.onShown = { [weak self] in self?.updatePresence(reattach: true) }
+        flow.onSettled = { [weak self] _ in
             guard let self else { return }
             self.refresh()
             // 열리면 숨은 말풍선 자리를 빼고(펫은 그 자리 그대로), 닫히면 말풍선 자리를 되살린다.
             if let origin = self.placementTarget?.anchorOrigin {
                 self.placePet(at: origin)
-                if !opened { self.endPetDrag() }
             }
             self.refreshPanelLevel()
         }
@@ -192,6 +211,7 @@ final class PetController: NSObject {
     /// 펫 창을 띄우고 HejoCore 상태 관찰을 시작한다.
     func show() {
         panel.orderFrontRegardless()
+        if flow.isOpenOrOpening { updatePresence(reattach: true) }
         refresh()
         observeSource()
         if refreshTimer == nil {
@@ -217,6 +237,10 @@ final class PetController: NSObject {
         previewTimer?.invalidate(); refreshTimer?.invalidate(); refreshTimer = nil
         threeTap.stop(); clock.stop()
         host.onFrameChanged = nil
+        host.onCloseRequested = nil
+        terminal?.model.presentation.onModeChanged = nil
+        terminal?.petScreen = nil
+        terminal?.fullDockFrame = nil
         host.applyAppearance(.identity); panel.orderOut(nil)
         panel.alphaValue = 1; panel.ignoresMouseEvents = false
         presence = PetPresence.State()
@@ -227,6 +251,7 @@ final class PetController: NSObject {
     private func observeSource() {
         withObservationTracking {
             _ = source.petSnapshot
+            _ = controlRoomVisible()
         } onChange: { [weak self] in
             Task { @MainActor in
                 self?.refresh()
@@ -253,8 +278,13 @@ final class PetController: NSObject {
     }
 
     /// 바깥 펫 숨김·보임을 맞춘다. 목표가 바뀌었을 때만 페이드하고, 패널은 내리지 않는다(`panel.isVisible` 유지).
-    func updatePresence() {
-        let target = PetPresence.hidden(terminalOpen: flow.isOpenOrOpening, controlRoomVisible: controlRoomVisible())
+    func updatePresence(reattach: Bool = false) {
+        let target = PetPresence.hidden(terminalOpen: flow.isOpenOrOpening, controlRoomVisible: controlRoomVisible(),
+                                        mode: terminal?.model.presentation.mode ?? .full)
+        if reattach || target != presence.hidden {
+            docking.attachToWindow()
+            refreshPanelLevel()
+        }
         guard let fade = presence.update(hidden: target, reducedMotion: reducedMotion()) else { return }
         panel.ignoresMouseEvents = fade.ignoresMouseEvents
         if fade.duration > 0 {
@@ -272,7 +302,18 @@ final class PetController: NSObject {
     private func makeEffects() -> PetActionRunner.Effects {
         var effects = PetActionRunner.Effects()
         effects.toggleTerminal = { [weak self] in self?.toggleTerminal() }
-        effects.openTerminal = { [weak self] in self?.openTerminal() }
+        effects.openTerminal = { [weak self] in
+            guard let self else { return }
+            // 열면 말풍선이 사라지므로 해당 알림의 주제를 먼저 잡는다.
+            let topic = self.notices.notice.topicID
+            self.openTerminal()
+            guard let topic, let model = self.terminal?.model, model.ensureFullMode() else { return }
+            let generation = model.presentation.generation
+            Task { @MainActor [weak model] in
+                guard let model, model.presentation.generation == generation else { return }
+                await model.openTopic(id: topic)
+            }
+        }
         effects.applySettings = { [weak self] in self?.applySettings() }
         effects.previewMotion = { [weak self] in self?.preview() }
         effects.previewPointer = { [weak self] in self?.previewPointer() }
@@ -397,6 +438,7 @@ final class PetController: NSObject {
 
     /// 펫을 끄는 중 한 번 움직인다. 터미널이 붙어 있으면 창을 펫 이동량만큼 보이는 영역 안에서 옮기고(`PetTerminalDocking.drag`), 아니면 펫만 옮긴다.
     private func dragPet(to origin: CGPoint) {
+        guard !presence.hidden else { return }
         if !docking.drag(to: origin) { placePet(at: origin) }
     }
 

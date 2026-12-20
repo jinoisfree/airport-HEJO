@@ -15,29 +15,36 @@ struct SharedComposer<Header: View, Attachment: View, Context: View>: View {
     @ViewBuilder let context: () -> Context
     @Local private var showsContext = false
     @Environment(\.palette) private var palette
+    @Environment(\.isLightTerminal) private var isLight
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             header()
-            styledEditor.frame(minHeight: ComposerTextView.minimumHeight)
+            styledEditor.frame(minHeight: isLight ? nil : ComposerTextView.minimumHeight)
                 .overlay(alignment: .topLeading) {
                     if bindings.text.wrappedValue.isEmpty {
                         Text(bindings.placeholder)
                             .font(.system(size: 14)).foregroundStyle(palette.composerDim)
+                            .lineLimit(isLight ? 1 : nil)
                             .padding(.top, ComposerTextView.verticalInset)
                             .allowsHitTesting(false).accessibilityHidden(true)
                     }
                 }
+            if isLight { nextTurnNotice }
             HStack(spacing: 6) {
                 attachment()
-                chip(.model, pickers?.modelChip ?? ComposerChip(
-                    glyph: .otherModel, title: bindings.model, help: "모델"), action: bindings.chooseModel)
-                chip(.reasoning, pickers?.reasoningChip ?? ComposerChip(
-                    glyph: .reasoning, title: bindings.reasoning, help: "추론"), action: bindings.chooseReasoning)
-                chip(.permission, pickers?.permissionChip ?? ComposerChip(
-                    glyph: .permission(.ask), title: bindings.permission, help: "권한"), action: bindings.choosePermission)
-                if let notice {
-                    Text(notice).font(.system(size: 11)).foregroundStyle(palette.composerDim)
+                if isLight {
+                    // 첨부·사용량·보내기·정지를 배치하고 남은 실제 폭에만 맞춘다.
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 6) { pickerChips }.fixedSize()
+                        HStack(spacing: 6) {
+                            chip(.model, modelChip, action: bindings.chooseModel, compact: true)
+                            settingsMenu
+                        }
+                    }
+                } else {
+                    pickerChips
+                    nextTurnNotice
                 }
                 Spacer(minLength: 0)
                 contextButton
@@ -53,7 +60,54 @@ struct SharedComposer<Header: View, Attachment: View, Context: View>: View {
     private var styledEditor: ComposerTextView {
         var field = editor
         field.textColor = NSColor(palette.composerInk)
+        if isLight {
+            field.expandsFromSingleLine = true
+            field.maxLines = 6
+        }
         return field
+    }
+
+    @ViewBuilder private var nextTurnNotice: some View {
+        if let notice {
+            Text(notice).font(.system(size: 11)).foregroundStyle(palette.composerDim)
+        }
+    }
+
+    private var modelChip: ComposerChip {
+        pickers?.modelChip ?? ComposerChip(glyph: .otherModel, title: bindings.model, help: "모델")
+    }
+
+    @ViewBuilder private var pickerChips: some View {
+        chip(.model, modelChip, action: bindings.chooseModel)
+        chip(.reasoning, pickers?.reasoningChip ?? ComposerChip(
+            glyph: .reasoning, title: bindings.reasoning, help: "추론"), action: bindings.chooseReasoning)
+        chip(.permission, ComposerChip(
+            glyph: pickers?.permissionChip.glyph ?? .permission(.ask), title: bindings.permission,
+            help: pickers?.permissionChip.help ?? "권한"), action: bindings.choosePermission)
+    }
+
+    /// 메뉴에서는 설정을 바꾸지 않고, 각 칩과 같은 선택 창을 연다.
+    private var settingsMenu: some View {
+        let label = "추론 \(bindings.reasoning) · 권한 \(bindings.permission)"
+        return Menu {
+            Button("추론 능력 · \(bindings.reasoning)") { bindings.chooseReasoning?() }
+                .disabled(bindings.chooseReasoning == nil)
+            Button("허용 정도 · \(bindings.permission)") { bindings.choosePermission?() }
+                .disabled(bindings.choosePermission == nil)
+        } label: {
+            Image(systemName: "slider.horizontal.3").font(.system(size: 14))
+                .frame(width: 28, height: 28).contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .disabled(bindings.chooseReasoning == nil && bindings.choosePermission == nil)
+        .help(label).accessibilityLabel(label).accessibilityIdentifier("composer.settings")
+        .popover(isPresented: Binding(
+            get: { pickers?.openKind == .reasoning || pickers?.openKind == .permission },
+            set: { if !$0, pickers?.openKind != .model { pickers?.close() } }), arrowEdge: .top) {
+            if let pickers, let kind = pickers.openKind, kind != .model {
+                ComposerPickerView(session: pickers, kind: kind, palette: palette)
+            }
+        }
     }
 
     // MARK: 보내기·정지
@@ -62,7 +116,7 @@ struct SharedComposer<Header: View, Attachment: View, Context: View>: View {
     @ViewBuilder private var sendOrStop: some View {
         let canSend = bindings.canSend && (!bindings.running || allowsQueuedSend)
         if bindings.running {
-            if canSend { sendButton(enabled: true, size: 26) }
+            if canSend { sendButton(enabled: true, size: isLight ? 32 : 26) }
             Button { bindings.stop() } label: {
                 Image(systemName: "stop.fill").font(.system(size: 12, weight: .bold))
                     .foregroundStyle(TerminalPalette.amberInk)
@@ -86,8 +140,9 @@ struct SharedComposer<Header: View, Attachment: View, Context: View>: View {
         .accessibilityLabel("보내기").accessibilityIdentifier("composer.send")
     }
 
-    private func chip(_ kind: ComposerPickerKind, _ chip: ComposerChip, action: (() -> Void)?) -> some View {
+    private func chip(_ kind: ComposerPickerKind, _ chip: ComposerChip, action: (() -> Void)?, compact: Bool = false) -> some View {
         let palette = palette
+        let help = compact ? chip.title + " · " + chip.help : chip.help
         return Button { action?() } label: {
             HStack(spacing: 5) {
                 ComposerGlyphView(glyph: chip.glyph, size: 13)
@@ -97,10 +152,11 @@ struct SharedComposer<Header: View, Attachment: View, Context: View>: View {
             .padding(.horizontal, 6).frame(height: 28).frame(minWidth: 28)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.hejo).fixedSize(horizontal: pickers != nil, vertical: true)
+        .buttonStyle(.hejo).fixedSize(horizontal: pickers != nil && !compact, vertical: true)
         .disabled(action == nil)
-        .help(action == nil && !bindings.disabledReason.isEmpty ? bindings.disabledReason : chip.help)
+        .help(action == nil && !bindings.disabledReason.isEmpty ? bindings.disabledReason : help)
         .accessibilityLabel(chip.accessibilityLabel)
+        .accessibilityIdentifier("composer.\(kind)")
         .popover(isPresented: Binding(
             get: { pickers?.openKind == kind },
             set: { if !$0, pickers?.openKind == kind { pickers?.close() } }), arrowEdge: .top) {
@@ -121,6 +177,7 @@ struct SharedComposer<Header: View, Attachment: View, Context: View>: View {
         .buttonStyle(.hejo)
         .help(contextHelp)
         .accessibilityLabel("컨텍스트 " + bindings.usageLabel)
+        .accessibilityIdentifier("composer.context")
         .popover(isPresented: $showsContext, arrowEdge: .top, content: context)
     }
 }

@@ -648,6 +648,19 @@ class MemoryStore:
                 rows.append(dict(row))
         return rows
 
+    def secure_input_topic(self, profile: str, session: str, delivery_id: str) -> str | None:
+        """같은 세션이 여러 주제에 묶였거나 실행 중인 원 전달이 여럿이면 선택하지 않는다."""
+        rows = self.store.all(
+            "SELECT s.topic_id, d.id, m.id AS reply FROM topic_sessions s "
+            "LEFT JOIN deliveries d ON d.topic_session=s.id AND d.state='running' AND d.steer_of IS NULL "
+            "LEFT JOIN messages m ON m.id=d.reply_message_id AND m.topic_id=s.topic_id AND m.delivery_id=d.id "
+            "AND m.author_kind='agent' AND m.author_profile=s.profile AND m.state='streaming' "
+            "AND d.topic_id=s.topic_id AND d.recipient_profile=s.profile "
+            "WHERE s.profile=? AND s.hermes_session_id=? LIMIT 2", (profile, session))
+        if len(rows) != 1 or rows[0]["id"] != delivery_id or not rows[0]["reply"]:
+            return None
+        return rows[0]["topic_id"]
+
     def preview_running(self, topic_id: str, delivery_id: str, profile: str) -> bool:
         return bool(self.store.scalar(
             "SELECT 1 FROM deliveries d JOIN messages m ON m.id = d.reply_message_id "
@@ -656,6 +669,18 @@ class MemoryStore:
             "AND m.author_kind = 'agent' AND m.author_profile = d.recipient_profile AND m.state = 'streaming'",
             (topic_id, delivery_id, profile),
         ))
+
+    def preview_latest_head(self, topic_id: str, delivery_id: str, profile: str) -> bool:
+        """이 전달이 그 주제에서 `profile`(헤드)이 받은 가장 최근 전달인가. 상태는 묻지 않되 `queued`와 끼어들기(steer)는 뺀다.
+
+        가장 최근은 생성 순서(`deliveries.seq`)로 정한다. 다시 대기열로 돌아간 전달(`queued`)은 후보에서 빠진다.
+        """
+        latest = self.store.scalar(
+            "SELECT id FROM deliveries WHERE topic_id = ? AND recipient_profile = ? AND steer_of IS NULL "
+            "AND state != 'queued' ORDER BY seq DESC LIMIT 1",
+            (topic_id, profile),
+        )
+        return latest is not None and latest == delivery_id
 
     def answering_turn(self, topic_session_id: str) -> AnsweringTurn | None:
         row = self.store.one("SELECT id, message_id, topic_session, head_relay FROM deliveries WHERE topic_session = ? "
@@ -807,11 +832,16 @@ class MemoryStore:
         return (row["state"], row["error_code"]) if row else None
 
     def reply_of(self, delivery_id: str) -> ReplyInfo | None:
-        row = self.store.one("SELECT d.state, d.error_code, m.text FROM deliveries d "
-                             "LEFT JOIN messages m ON m.id = d.reply_message_id WHERE d.id = ?", (delivery_id,))
+        row = self.store.one(
+            "SELECT d.state, d.error_code, m.text, m.activities_truncated, "
+            "EXISTS (SELECT 1 FROM message_activities a WHERE a.message_id = m.id AND a.kind = 'tool' "
+            "AND a.name IN ('hejo_vault_request', 'hejo_vault_wait')) AS has_vault_activity "
+            "FROM deliveries d LEFT JOIN messages m ON m.id = d.reply_message_id WHERE d.id = ?", (delivery_id,))
         if row is None or row["state"] not in ("done", "failed"):
             return None
-        return ReplyInfo(state=row["state"], text=row["text"] or "", error_code=row["error_code"])
+        return ReplyInfo(state=row["state"], text=row["text"] or "", error_code=row["error_code"],
+                         has_vault_activity=bool(row["has_vault_activity"]),
+                         activities_truncated=bool(row["activities_truncated"]))
 
 
 # 승인된 대화 사본은 기존 HEJO DB 및 연결 기억과 수명·저장 위치가 다르다.

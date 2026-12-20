@@ -100,7 +100,7 @@
 
 - **직원 목록:** 게이트웨이 `profiles.list {include_sessions: false}` → `{profiles:[{name, path, is_default, model, provider, description, display_name, …}]}`. 프로필 이름 규칙은 `^[a-z0-9][a-z0-9_-]{0,63}$`(`default`는 만들 수 없음, 공개 `hermes_constants.PROFILE_ID_RE`).
 - **고용(프로필 생성):** `profiles.create {name, clone_from: <복제 원본 프로필>, description?}` → `{ok, name, path, model_set, mirrored, warnings}`. 복제 원본은 고용 템플릿(6절 **고용 템플릿**, V7.5)이 지정돼 있으면 그 프로필, 아니면 `"default"`다(`clone_from`은 Hermes `tui_gateway/methods_profiles.py`에 이미 있는 인자다). 이름 규칙 위반은 오류 `4062`(`data.type`), 이미 있는 이름은 같은 처리기의 거절이고 어댑터가 `HermesProfileExists`로 바꾼다.
-- **툴셋(선택 표면):** 켬 상태는 `profiles.describe {name}`의 `toolsets[{name, enabled}]`(Hermes `hermes tools` 체크리스트와 같은 목록), 켜기·끄기는 `profiles.configure {name, enabled_toolsets: [이름…]}`(그 프로필의 `platform_toolsets.cli`를 그 목록으로 바꾼다). 연결 여부 `configured`는 공개 `tools.registry.registry.get_available_toolsets()`의 `available`이다(키·요구 사항이 갖춰졌는지).
+- **툴셋(선택 표면):** 켬 상태는 `profiles.describe {name}`의 `toolsets[{name, enabled}]`(Hermes `hermes tools` 체크리스트와 같은 목록), 켜기·끄기는 `profiles.configure {name, enabled_toolsets: [이름…]}`(그 프로필의 `platform_toolsets.cli`를 그 목록으로 바꾼다). 연결 여부 `configured`는 공개 `tools.registry.registry.get_available_toolsets()` 표로 정한다(키·요구 사항이 갖춰졌는지). 그 표에 있는 툴셋의 `available`이 `true`가 아닐 때만 `configured: false`이고, 표에 없는 툴셋이나 레지스트리를 읽지 못한 경우는 `configured: true`로 본다. 그 표에는 지금 프로세스에서 모듈이 import된 툴셋만 실리므로, 표에 없다는 것만으로 연결이 필요하다고 볼 수 없기 때문이다(고용의 `configured`와 같은 원칙). 툴셋 설명 `description`은 Hermes의 툴셋 설명을 쓰지 않고 플러그인의 한국어 표(`plugin/hejo_app/toolset_guide.py`의 `TOOLSET_GUIDE`, `describe(name)`)에서만 온다(6절 **직원 정보**).
 - **스킬:** 목록은 공개 `tools.skills_tool.find_all_skills(skip_disabled=True)`(그 프로필 홈 범위에서), 켬 상태는 그 프로필 설정 `skills.disabled`에 없으면 켬. 켜기·끄기는 공개 `hermes_cli.config`로 `skills.disabled`를 고쳐 저장한다.
 - **모델 목록:** `model.options {}`(직원 프로필의 연결에서) → `{providers:[{slug, name, models:[id…], is_current, capabilities?, authenticated?, is_user_defined?, auth_type?, usage?}], model, provider}`. 모델별 컨텍스트 한도는 `capabilities[<id>].context_window`가 있을 때만 쓰고 없으면 `hejo_app /models`의 `context_window`는 `null`이다.
   - 구독 로그인 경로 판정은 기본 제공자 `anthropic`·`openai-codex` 중 `authenticated`가 참이고 사용자 정의가 아니며 현재 `usage.windows`에 유한한 숫자 `used_percent`가 있을 때만 참이다(0 포함, 불리언 제외). API 키 인증 표시, 상충하거나 잘못된 정보, 복수 계정(`accounts`), 과거 값(`last_known`), 사용 불가(`unavailable`), 주문형 안내만 있거나 근거가 없으면 거짓이다. 계정별 사용량 자료를 앱에 전달하거나 저장하지 않는다.
@@ -124,7 +124,7 @@
 - **중단:** `session.interrupt {session_id, execution_generation}`. `message.complete.status`는 `interrupted`가 된다.
 - **끼워 넣기:** `session.steer {session_id, execution_generation, text}` → `{status: "queued"|"redirected"|"rejected", delivered?}`. 진행 중인 턴이 없으면 `stale_generation`.
 - **첨부:** 이미지는 `image.attach_bytes {session_id, content_base64, filename}` → `{path, mime, …}`을 받아 다음 `prompt.submit`의 `attachments: [{path, mime}]`에 싣는다(이미지 형식만, 10개까지). 파일은 `file.attach {session_id, name, data_url}` → `{ref_text: "@file:…"}`이고 `ref_text`를 글 앞에 붙인다.
-- **재연결:** 끊기면 새 티켓으로 다시 붙어 세션마다 `session.events.since {session_id, last_sequence, replay_epoch}`(놓친 이벤트, `snapshot_required`면 비어 있음) 뒤 `session.resume`을 보낸다. 같은 `seq`의 이벤트는 한 번만 쓴다.
+- **재연결:** 끊기면 새 티켓으로 다시 붙어 세션마다 `session.events.since {session_id, last_sequence, replay_epoch}`(놓친 이벤트, `snapshot_required`면 비어 있음) 뒤 `session.resume`을 보낸다. 요청의 `last_sequence`는 클라이언트가 마지막으로 받은 순번이다. 응답의 `last_sequence`와 `latest_seq`는 모두 서버의 최신 순번이다. 같은 `seq`의 이벤트는 한 번만 쓴다.
 
 ### 1.6 HEJO 설정값과 Hermes의 대응 (소스·실행)
 
@@ -466,9 +466,10 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `/topics/{topic_id}` | DELETE | 주제 한 건과 대화·첨부 영구 삭제 | `plugin/topics-delete-ok.json` | `plugin/topics-delete-busy.json`, `plugin/topics-delete-not-found.json` |
 | `/topics/{topic_id}/archive` | POST | 주제 보관(멱등, 진행 중이면 409) | `plugin/topics-archive-ok.json` | `plugin/topics-archive-busy.json` |
 | `/topics/{topic_id}/unarchive` | POST | 주제 보관 해제(멱등, `topic.updated` `reason: "unarchived"`) → Topic | `plugin/topics-unarchive-ok.json` | `plugin/topics-unarchive-not-found.json` |
-| `/topics/{topic_id}/messages` | GET | 주제별 메시지 페이지(최신 쪽이 처음, before로 과거. 고객 카드 메시지·헤드가 연결한 글의 `route` 포함) | `plugin/messages-list-ok.json`, `plugin/messages-list-card.json`, `plugin/messages-list-card-unreadable.json`, `plugin/messages-list-route.json`, `plugin/messages-list-delegation.json` | `plugin/messages-list-cursor-expired.json` |
+| `/topics/{topic_id}/messages` | GET | 주제별 메시지 페이지(최신 쪽이 처음, before로 과거. 고객 카드 메시지·헤드가 연결한 글의 `route` 포함) | `plugin/messages-list-ok.json`, `plugin/messages-list-card.json`, `plugin/messages-list-card-unreadable.json`, `plugin/messages-list-route.json`, `plugin/messages-list-delegation.json`, `plugin/messages-list-search.json` | `plugin/messages-list-cursor-expired.json` |
 | `/topics/{topic_id}/messages` | POST | 메시지 전송 `{text, to?, client_message_id?, attachments?, mode?, finance_context?}` → 사용자 메시지 + deliveries[] | `plugin/messages-send-daily.json`, `plugin/messages-send-ok.json`, `plugin/messages-send-last-responder.json`, `plugin/messages-send-with-attachments.json`, `plugin/messages-send-steer.json`, `plugin/messages-send-replay.json`, `plugin/messages-send-customer-button.json`, `plugin/messages-send-finance-context.json` | `plugin/messages-send-no-recipient.json`, `plugin/messages-send-not-a-member.json`, `plugin/messages-send-topic-archived.json`, `plugin/messages-send-invalid.json`, `plugin/messages-send-finance-context-invalid.json`, `plugin/messages-send-invalid-mode.json`, `plugin/messages-send-attachment-not-found.json`, `plugin/messages-send-too-many-attachments.json` |
 | `/topics/{topic_id}/attachments` | POST | 첨부 올리기 `{name, mime, data_base64}` → Attachment | `plugin/attachments-upload-ok.json` | `plugin/attachments-upload-too-large.json`, `plugin/attachments-upload-invalid.json` |
+| `/topics/{topic_id}/attachments/{attachment_id}` | GET | 보낸 사진 읽기(읽기 전용) → `{id, name, mime, size, data_base64}` | `plugin/attachments-get-image-ok.json` | `plugin/attachments-get-not-found.json`, `plugin/attachments-get-not-image.json` |
 | `/topics/{topic_id}/interrupt` | POST | 진행 중인 전달 중단 `{profiles?}` → `{interrupted: [delivery_id]}` | `plugin/interrupt-ok.json`, `plugin/interrupt-none.json` | `plugin/interrupt-topic-not-found.json` |
 | `/pending` | GET | 허락·질문 대기 목록과 고객 카드 대기 주제 `card_topics`(필터: project_id, topic_id, kind) | `plugin/pending-list-ok.json`, `plugin/pending-list-once-only.json`, `plugin/pending-list-origin.json` | `plugin/pending-list-invalid.json` |
 | `/pending/{pending_id}/respond` | POST | 허락(`choice`) 또는 질문(`answers`) 응답 | `plugin/pending-respond-approval-ok.json`, `plugin/pending-respond-question-ok.json` | `plugin/pending-respond-already-resolved.json`, `plugin/pending-respond-not-found.json`, `plugin/pending-respond-invalid.json`, `plugin/pending-respond-always-not-offered.json` |
@@ -477,7 +478,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `/models` | GET | 직원이 고를 수 있는 모델 목록(`agent` 쿼리) | `plugin/models-ok.json` | `plugin/models-agent-not-found.json`, `plugin/models-invalid.json` |
 | `/topics/{topic_id}/agents/{profile}/context` | GET | (주제, 직원) 컨텍스트 사용 토큰/한도(모르면 null) | `plugin/context-ok.json`, `plugin/context-unknown.json` | `plugin/context-not-a-member.json` |
 | `/topics/{topic_id}/agents/{profile}/compress` | POST | (주제, 직원) 대화 압축 후 컨텍스트 사용량 갱신 | `plugin/agent-compress-ok.json` | `plugin/agent-compress-busy.json`, `plugin/agent-compress-not-a-member.json` |
-| `/vault` | POST | 직원 금고 직접 조작과 기기 승인(6절) | `plugin/vault-ok.json`, `plugin/vault-pending.json` | `plugin/vault-invalid.json`, `plugin/vault-update-conflict.json` |
+| `/vault` | POST | 직원 금고 직접 조작과 기기 승인(6절) | `plugin/vault-ok.json`, `plugin/vault-pending.json`, `plugin/vault-consent.json`, `plugin/vault-consent-head.json` | `plugin/vault-invalid.json`, `plugin/vault-update-conflict.json` |
 | `/agents` | GET | 직원(Hermes 프로필) 목록 `{items: [{profile, display_name, role, avatar_version}]}` | `plugin/agents-list-ok.json` | `plugin/agents-list-hermes-unavailable.json` |
 | `/agents/{profile}` | GET | 직원 정보(이름·역할·툴셋·스킬 켜짐/연결 여부) | `plugin/agents-get-ok.json` | `plugin/agents-get-not-found.json` |
 | `/agents/{profile}/avatar` | GET | 직원 사진 원본 바이트(`200 image/png`, `Cache-Control: private, no-store`. 본문이 JSON이 아님). 읽을 수 있는 사진이 없으면 `404 avatar_not_found` | `plugin/agents-avatar-ok.json` | `plugin/agents-avatar-profile-not-found.json`, `plugin/agents-avatar-not-found.json` |
@@ -495,10 +496,15 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `/agents/{profile}/studio/connections` | DELETE | 연결 철회 | `plugin/studio-connections-delete-ok.json` | `plugin/studio-connections-delete-error.json` |
 | `/studio/jobs` | POST | 개발 작업 명령 | `plugin/studio-jobs-post-ok.json`, `plugin/studio-jobs-post-list-chat.json`, `plugin/studio-jobs-post-create-chat.json`, `plugin/studio-jobs-post-approve-scope.json`, `plugin/studio-jobs-post-seed.json`, `plugin/studio-jobs-post-caller.json`, `plugin/studio-jobs-post-apply.json`, `plugin/studio-jobs-post-status-flow.json`, `plugin/studio-jobs-post-flow.json`, `plugin/studio-jobs-post-flow-options.json`, `plugin/studio-jobs-post-question.json`, `plugin/studio-jobs-post-lead.json`, `plugin/studio-jobs-post-lead-set.json`, `plugin/studio-jobs-post-status-lead.json`, `plugin/studio-jobs-post-proposal.json`, `plugin/studio-jobs-post-archive.json`, `plugin/studio-jobs-post-unarchive.json`, `plugin/studio-jobs-post-tab-create.json`, `plugin/studio-jobs-post-tab-stop.json`, `plugin/studio-jobs-post-status-tab.json`, `plugin/studio-jobs-post-message-images.json`, `plugin/studio-jobs-post-image.json`, `plugin/studio-jobs-post-delete.json` | `plugin/studio-jobs-post-error.json`, `plugin/studio-jobs-post-delete-conflict.json`, `plugin/studio-jobs-post-create-deleted.json`, `plugin/studio-jobs-post-not-ready.json`, `plugin/studio-jobs-post-archived-message.json`, `plugin/studio-jobs-post-tab-not-found.json`, `plugin/studio-jobs-post-image-not-found.json` |
 | `/studio/jobs/push` | POST | 확인된 푸시 실행 | `plugin/studio-jobs-push-post-ok.json` | `plugin/studio-jobs-push-post-error.json` |
-| `/agents/{profile}/toolsets/{name}` | PUT | 직원의 툴셋 켜기·끄기 `{enabled}` → `{name, enabled, configured}` | `plugin/agent-toolset-put-ok.json` | `plugin/agent-toolset-put-invalid.json` |
+| `/agents/{profile}/toolsets/{name}` | PUT | 직원의 툴셋 켜기·끄기 `{enabled}` → `{name, enabled, configured, description}` | `plugin/agent-toolset-put-ok.json` | `plugin/agent-toolset-put-invalid.json` |
 | `/agents/{profile}/skills/{name}` | PUT | 직원의 스킬 켜기·끄기 `{enabled}` → `{name, enabled}` | `plugin/agent-skill-put-ok.json` | `plugin/agent-skill-put-not-found.json` |
 | `/deliveries/{delivery_id}/retry` | POST | 실패한 전달 다시 시도(새 전달 한 건, `recipient_rule: "retry"`) | `plugin/deliveries-retry-ok.json` | `plugin/deliveries-retry-not-found.json`, `plugin/deliveries-retry-not-retryable.json` |
 | `/topics/{topic_id}/deliveries/{delivery_id}/browser-preview` | GET | 헤드 브라우저 미리보기 | `plugin/browser-preview-empty.json` | `plugin/browser-preview-invalid.json` |
+| `/topics/{topic_id}/deliveries/{delivery_id}/browser-preview/click` | POST | 미리보기 화면 직접 누르기 `{frame_id, x, y}` → `{clicked: true}` | `plugin/browser-preview-click.json` | `plugin/browser-preview-click-stale.json` |
+| `/topics/{topic_id}/deliveries/{delivery_id}/browser-preview/keypad` | POST | 미리보기 페이지의 숫자 키패드 누르기 `{frame_id, digits}` → `{pressed}` | `plugin/browser-preview-keypad.json` | `plugin/browser-preview-keypad-not-found.json` |
+| `/topics/{topic_id}/secure-inputs` | GET | 헤드 주제의 보안 입력 요청 목록 → `{items}` | `plugin/secure-inputs-list.json` | `plugin/secure-inputs-list-invalid.json` |
+| `/secure-inputs/{secure_input_id}` | POST | 보안 입력 값 넣기 `{value}` → `{state: "entered"}` | `plugin/secure-input-submit.json` | `plugin/secure-input-stale.json`, `plugin/secure-input-rejected.json`, `plugin/secure-input-unconfirmed.json`, `plugin/secure-input-not-found.json` |
+| `/secure-inputs/{secure_input_id}/cancel` | POST | 보안 입력 취소 → `{state: "cancelled"}` | `plugin/secure-input-cancel.json` | `plugin/secure-input-cancel-not-found.json` |
 | `/device` | POST | 기기 작업 교환 | `plugin/device-poll.json` | `plugin/device-invalid.json` |
 | `/fs/complete` | GET | 서버 폴더 이름 자동완성(`path` 쿼리, 홈 아래 폴더만) | `plugin/fs-complete-ok.json` | `plugin/fs-complete-invalid.json` |
 | `/settings` | GET | 앱 공통 설정 조회 `{workspace_root, format_guide}`(새 프로젝트 기본 폴더의 부모, 직원 답 서식 안내 켬) | `plugin/workspace-settings-get-ok.json` | `plugin/workspace-settings-get-db-unavailable.json` |
@@ -556,9 +562,11 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 
 **대신 쓴 글 표시 `route.authored` (V7.7)** — `route`의 선택 키 `authored?: "head"`. 헤드가 `connect`의 `instruction`으로 본문을 쓴 글에만 있고 값은 `"head"` 하나다. 원문 그대로 연결한 글에는 키가 없다. 클라이언트는 키가 없거나 모르는 값이면 원문 그대로 연결한 글로 본다.
 
-**헤드 답의 위임 줄 `delegations` (V7.7)** — 헤드의 직원 답에만 붙는 선택 필드 `delegations?: [{id str, role "sent" | "report", profile str, project_id str, topic_id str, flight_code str, title str}]`. `sent`는 그 답의 전달 중에 헤드가 `connect`로 넘긴 위임(만든 순서), `report`는 그 답이 보고하는 위임이다(6절 **위임과 자동 보고**). `profile`·`project_id`·`topic_id`·`flight_code`·`title`은 넘겨받은 직원과 그 주제(조회 시점의 편명·제목)다. 줄이 없으면 키를 생략한다(`null`·빈 배열로 보내지 않는다). 대상 주제가 지워진 줄은 빠진다. `Message`를 싣는 모든 응답·이벤트에서 같은 모양이고, 클라이언트는 모르는 `role`을 `sent`처럼 다룬다.
+**헤드 답의 위임 줄 `delegations` (V7.7)** — 헤드의 직원 답에만 붙는 선택 필드 `delegations?: [{id str, role "sent" | "report", profile str, project_id str, topic_id str, flight_code str, title str, screen_attachment_id? str}]`. `screen_attachment_id`는 `report` 줄에만, 그 위임에서 카드 입력을 허용한 뒤 찍은 결제 후 화면이 있을 때만 붙는다. 사진은 그 답의 주제에서 `GET /topics/{topic_id}/attachments/{attachment_id}`로 읽는다. `sent`는 그 답의 전달 중에 헤드가 `connect`로 넘긴 위임(만든 순서), `report`는 그 답이 보고하는 위임이다(6절 **위임과 자동 보고**). `profile`·`project_id`·`topic_id`·`flight_code`·`title`은 넘겨받은 직원과 그 주제(조회 시점의 편명·제목)다. 줄이 없으면 키를 생략한다(`null`·빈 배열로 보내지 않는다). 대상 주제가 지워진 줄은 빠진다. `Message`를 싣는 모든 응답·이벤트에서 같은 모양이고, 클라이언트는 모르는 `role`을 `sent`처럼 다룬다.
 
 **메시지의 첨부 표시** — 사용자 메시지의 선택 필드 `attachments?: Attachment[]`는 같은 주제에 보관 중인 첨부의 메타데이터(`id`, `name`, `mime`, `size`, `kind`)를 전송 순서대로 담는다. 파일 경로와 바이트는 포함하지 않는다. 전송·주제 시작 응답, 목록 조회, `message.created`에서 같은 형식을 사용한다. 정리된 첨부는 새 조회에서 제외하고 표시할 첨부가 없으면 필드를 생략한다. 이전 버전의 필드 없는 응답도 허용한다. 멱등 재생은 최초 응답을 유지한다. 이 목록은 메시지에 연결된 첨부를 나타내며 직원의 수신 성공 여부는 전달 상태로 확인한다.
+
+**헤드 검색 결과 사진** — 사용자의 글에 직접 답하는 헤드의 완료 메시지는 같은 `attachments`에 검색 결과 JPEG 한 장을 담을 수 있다. `kind`는 `image`, `mime`은 `image/jpeg`, 이름은 `검색 결과.jpg`다. `message.completed`와 메시지 목록은 같은 메타데이터를 제공한다. 기한이 지났거나 사진이 없으면 새 조회에서 필드를 생략한다. 위임 보고의 사진은 기존 `screen_attachment_id`를 유지한다.
 
 **Activity** (6단계)
 `id str`(플러그인이 만든 불투명 문자열, `act_` + 짧은 무작위 16진 문자열), `kind`(`tool`·`skill`·`thinking`), `name str`(도구 이름. `thinking`이면 `"thinking"`. 이름이 `skill`로 시작하면 `kind`는 `skill`), `label str`(화면용 짧은 문구. `tool`·`skill`은 `name`과 같고 `thinking`은 `"생각 중"`), `context str | null`(Hermes `context`를 공백 정리 뒤 최대 120자로 자른 값, 넘으면 119자와 `…`, 없으면 `null`), `state`(`running`·`done`·`failed`), `started_at ts`, `ended_at ts | null`. **도구 `args` 원문은 저장도 전송도 하지 않는다.** `thinking`의 내용은 저장하지 않는다.
@@ -578,7 +586,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 `profile str`, `display_name str`(Hermes `display_name`, 없으면 프로필 이름), `role str | null`, `avatar_version str | null`(그 직원의 사진 판. 프로필 홈의 `assets/avatar.png`가 읽을 수 있는 사진(6절 **직원 사진**)이 아니면 `null`. 읽을 수 있으면 파일이 바뀔 때마다 달라지는 짧은 불투명 문자열이다: 플러그인은 파일 크기와 수정 시각만으로 만들고(SHA-256 16진 앞 16자) 경로·내용은 담지 않는다. 클라이언트는 값을 해석하지 않고 같음·다름만 본다. `null`이면 색 이니셜을 그리고, 문자열이면 `GET /agents/{profile}/avatar`로 사진을 받아 이 값이 바뀔 때만 다시 받는다). `AgentSummary`를 돌려주는 응답은 `GET /agents`뿐이다(`GET /agents/{profile}`의 직원 정보와 고용 응답의 `profile`은 `AgentSummary`가 아니며 `avatar_version`이 없다).
 
 **AgentConfig** (7단계)
-`profile str`, `model {provider str, id str} | null`(그 프로필의 기본 모델. 지정이 없으면 `null`), `reasoning str | null`(그 프로필의 기본 추론 수준, 지정이 없으면 `null`, 추론이 꺼져 있으면 `"none"`. `PUT`은 `none`도 받는다), `approvals {mode, timeout}`(`mode`는 `manual`·`smart`·`off`, `timeout`은 초 단위 정수 1~3600. 설정이 없으면 Hermes 기본 `smart`·300), `toolsets [{name str, enabled bool, configured bool}]`(`configured: false`는 연결이 필요하다는 뜻), `skills [{name str, enabled bool}]`, `format_guide bool`(이 직원에게 서식 안내를 붙일지의 **실제 적용 값**, 9.4절. 직원별 값을 저장한 적이 없으면 앱 공통 설정 `format_guide`와 같다), `format_guide_set bool`(직원별 값을 저장해 두었는지. `false`면 앱 공통 설정을 따르는 중이다). 직원 정보(`GET /agents/{profile}`)의 툴셋·스킬과 같은 출처(`HermesAdmin.list_toolsets`·`list_skills`)이다.
+`profile str`, `model {provider str, id str} | null`(그 프로필의 기본 모델. 지정이 없으면 `null`), `reasoning str | null`(그 프로필의 기본 추론 수준, 지정이 없으면 `null`, 추론이 꺼져 있으면 `"none"`. `PUT`은 `none`도 받는다), `approvals {mode, timeout}`(`mode`는 `manual`·`smart`·`off`, `timeout`은 초 단위 정수 1~3600. 설정이 없으면 Hermes 기본 `smart`·300), `toolsets [{name str, enabled bool, configured bool, description str}]`(`configured: false`는 레지스트리 표에 있으면서 `available`이 `true`가 아니어서 연결이 필요하다는 뜻이고, 표에 없는 툴셋은 `true`다(1.4절 **툴셋**). `description`은 직원 정보와 같은 규칙의 한국어 설명이다), `skills [{name str, enabled bool}]`, `format_guide bool`(이 직원에게 서식 안내를 붙일지의 **실제 적용 값**, 9.4절. 직원별 값을 저장한 적이 없으면 앱 공통 설정 `format_guide`와 같다), `format_guide_set bool`(직원별 값을 저장해 두었는지. `false`면 앱 공통 설정을 따르는 중이다). 직원 정보(`GET /agents/{profile}`)의 툴셋·스킬과 같은 출처(`HermesAdmin.list_toolsets`·`list_skills`)이다.
 
 **WorkspaceSettings** (7단계, 10단계 추가 7에서 `format_guide` 추가)
 `workspace_root str`(새 프로젝트 기본 폴더의 부모. 서버 Mac의 절대 경로, `~`를 펼친 값. 저장한 적이 없으면 `~/HEJO`를 펼친 값), `format_guide bool`(직원 답 서식 안내를 첫 전달에 붙일지, 9.4절. 저장한 적이 없으면 `true`). 응답은 항상 두 키가 다 든다.
@@ -587,7 +595,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 `id`, `message_id`(사용자 메시지), `recipient_profile`, `topic_session_id str`((주제,직원) 세션 행의 id. Hermes 세션 id가 아니다), `state`(`queued`·`running`·`done`·`failed`), `reply_message_id str | null`(`running`이 되어 직원 답 메시지가 만들어지면 채워짐), `error {code, message} | null`(`failed`일 때: `hermes_unavailable`·`hermes_error`·`interrupted`).
 
 **BrowserPreview**
-`frame str | null`(JPEG 한 장을 base64로 인코딩한 문자열. 디코딩한 JPEG는 최대 512 KiB다. 표시할 화면이 없으면 `null`).
+`frame str | null`(JPEG 한 장을 base64로 인코딩한 문자열. 디코딩한 JPEG는 최대 512 KiB다. 표시할 화면이 없으면 `null`). 선택 필드 `profile str`(화면의 주인 프로필, 헤드 또는 위임받은 직원). 선택 필드 `frame_id str`(이 화면 한 장의 불투명 식별자, 누르기 요청에 쓴다), `width int`·`height int`(그 페이지의 보이는 영역 크기, CSS 픽셀). 셋은 화면이 있을 때 함께 붙는다.
 
 **Pending (허락)** `kind: "approval"`
 `id`, `kind`, `state`(`pending`), `project_id`, `topic_id`, `flight_code`, `profile`, `delivery_id`, `tool_name str | null`, `command str`(Hermes가 가려서 보낸 값), `description str`, `pattern_key str | null`, `choices`(Hermes 허락 요청의 선택지에 `session`이 있으면 `["allow_once","allow_always_topic","deny"]`, 없으면 `["allow_once","deny"]`: Hermes가 한 번만 허락하게 한 요청(검사 미완료·스마트 거부·수동 전용 명령)은 주제 허용으로 넘기지 않는다. 클라이언트는 이 목록에 있는 버튼만 보인다), `created_at`.
@@ -637,7 +645,31 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 - result는 action, channel, id, ok(불리언), output(최대 4096자), error(성공 시 빈 문자열, 실패 시 1.9.1의 값)를 보낸다. close는 action, channel만 보낸다. 응답은 {"accepted":true} 또는 거부 시 {"accepted":false}다. 다른 채널, 만료, 종료 및 중복 결과를 거부한다. poll 응답에 active_ids(해당 채널의 유효 실행 ID 배열)를 포함한다. 이미 전달한 실행을 다시 배포하지 않는다.
 - 승인과 실행을 합쳐 최대 60초다. 기한 도달 시 {"ok":false,"error":"timeout"}, session.interrupt·철회·채널 종료 시 {"ok":false,"error":"cancelled"}로 대기를 해제한다. 앱은 실행 직전 허락·세대·기한을 재검사하고 통신 실패·유효 목록 이탈·철회 시 실행을 중단한다. 실제 기기 화면 원본은 로컬 메모리에서만 미리보며 접기·종료·권한 상실 때 폐기한다. 허락한 작업의 제한된 텍스트 결과만 모델에 반환한다.
 
-**헤드 브라우저 미리보기** 인증된 `GET /topics/{topic_id}/deliveries/{delivery_id}/browser-preview` → `200 BrowserPreview`(JSON, `Cache-Control: no-store`). 탭 지정 등 쿼리 매개변수는 받지 않는다(`400 invalid_request`). 지정한 주제에서 헤드가 수행 중인 전달(`running`)에 한해 해당 작업 전용 EGO Lite 탭의 최신 화면을 요청마다 읽는다. 주제·전달·전용 탭이 없거나 서로 맞지 않으면 `200 {"frame":null}`을 반환한다. 헤드가 수행 중인 전달이 아니거나 화면 읽기 실패·크기 초과 때도 같다. 다른 탭이나 이전 화면으로 대체하지 않는다. 서버와 앱은 화면을 메모리에서만 처리하며 DB·디스크에 저장하지 않는다.
+**헤드 브라우저 미리보기** 인증된 `GET /topics/{topic_id}/deliveries/{delivery_id}/browser-preview` → `200 BrowserPreview`(JSON, `Cache-Control: no-store`). 탭 지정 등 쿼리 매개변수는 받지 않는다(`400 invalid_request`). 지정한 전달이 그 주제의 가장 최근 헤드 전달이면 상태(`queued` 제외)와 관계없이 헤드의 브라우저를(사용자 결정 2026-12-20: 헤드가 답을 기다리는 동안에도 미리보기·누르기·숫자 입력을 쓴다), 그 전달에서 `connect`로 넘긴 위임(`sent`·`reporting`)의 대상 직원 전달이 수행 중이면 그 직원의 브라우저를 요청마다 읽는다. 위임받은 직원 전달이 수행 중이면 그 직원 화면이 우선하고, 여럿이면 가장 최근에 시작한 직원 전달을 보인다. 화면은 해당 프로필의 Hermes 브라우저 설정이 가리키는 CDP 주소(`browser.cdp_url`)의 현재 페이지를 `Page.captureScreenshot`(JPEG)으로 읽는다. 특정 브라우저 제품에 묶이지 않으며 브라우저 교체는 그 주소 변경으로 한다. 루프백 CDP 주소만 쓴다. 응답 `BrowserPreview`에는 선택 필드 `profile`(화면의 주인 프로필)이 붙는다. 주제·전달·위임이 없거나 서로 맞지 않으면 `200 {"frame":null}`을 반환한다. 지정한 전달이 가장 최근 헤드 전달이 아니고 수행 중인 위임 직원 전달도 없거나 CDP 주소가 없거나 화면 읽기 실패·크기 초과 때도 같다. 다른 탭이나 이전 화면으로 대체하지 않는다. 서버와 앱은 화면을 메모리에서만 처리하며 DB·디스크에 저장하지 않는다.
+
+**미리보기 화면 직접 누르기(73차, 사용자 결정 2026-12-19)** 인증된 `POST /topics/{topic_id}/deliveries/{delivery_id}/browser-preview/click`, 본문 `{"frame_id": str, "x": number, "y": number}`(x·y는 화면 왼쪽 위 기준 0 이상 1 이하의 비율) → `200 {"clicked": true}`(`Cache-Control: no-store`). 서버는 화면을 내줄 때 `frame_id`와 그 화면을 찍은 CDP 대상 페이지·주인·시각을 (주제, 전달)마다 마지막 한 장만 메모리에 둔다. 그 `frame_id`가 같은 주제·전달에 마지막으로 내준 값이고, 내준 지 30초 이내이며, 같은 주인이 여전히 위 미리보기 규칙의 화면 주인이고, 같은 대상 페이지가 남아 있을 때만 그 페이지에 마우스 왼쪽 단추 누름·뗌 한 번(`Input.dispatchMouseEvent`, 좌표 x·width, y·height)을 보낸다. 조건이 하나라도 맞지 않으면 `409 preview_stale`이고 누르지 않는다. 본문 형식 오류(필드 누락·추가, 범위 밖 수, 쿼리)는 `400 invalid_request`. 같은 `frame_id`로 30초 안에 여러 번 누를 수 있다(무작위 숫자 키패드 입력). 키 입력·스크롤·끌기는 하지 않는다. 누른 위치는 사용자가 화면에서 누른 자리일 뿐 입력값의 의미를 서버·헤드 모델이 알지 못하며, 좌표와 화면은 메모리에서만 다루고 DB·디스크·로그에 쓰지 않는다. 화면을 찍은 뒤 누르기 전 같은 페이지 안에서 내용이 바뀌면 다른 곳이 눌릴 수 있다(한계).
+
+**미리보기 숫자 키패드 입력(73차, 사용자 결정 2026-12-19)** 인증된 `POST /topics/{topic_id}/deliveries/{delivery_id}/browser-preview/keypad`, 본문 `{"frame_id": str, "digits": str}`(`^[0-9]{1,12}$`) → `200 {"pressed": int}`(누른 수, `Cache-Control: no-store`). `frame_id`·30초·주인 수행 중·같은 대상 페이지 조건과 `409 preview_stale`, `400 invalid_request`는 화면 직접 누르기와 같다. 서버는 그 대상 페이지(하위 프레임 포함, 같은 출처가 아니어도 CDP로 읽는다)에서 보이는 글자가 정확히 숫자 한 자리인 보이는 누를 수 있는 요소를 숫자마다 찾는다. 입력에 쓰이는 모든 숫자가 각각 정확히 하나일 때만 차례로 그 요소의 가운데를 마우스로 누른다(`Input.dispatchMouseEvent`). 하나라도 없거나 둘 이상이면 아무것도 누르지 않고 `409 keypad_not_found`다(숫자가 그림인 키패드 등. 그때는 화면 직접 누르기를 쓴다). 숫자는 이 요청을 처리하는 동안 메모리에서만 쓰고 버리며 응답·오류·로그·DB·헤드 모델에 싣지 않는다. 결제 비밀번호를 채팅 메시지로 보내지 않는 것이 이 경로의 목적이다.
+
+**보안 입력 카드(사용자 결정 2026-12-20)** OTP·인증번호·결제 비밀번호는 사용자가 HEJO의 보호된 입력 칸에 한 번 입력한다. 카드는 작업 중인 문서에만 값을 넣는다. 입력 확인과 사이트의 인증·주문·결제 완료는 별개다.
+- **공유 게이트웨이 중계(77차)** 도구를 실행하는 게이트웨이와 카드를 보관하는 웹 UI가 달라도 요청은 웹 UI의 기존 메모리에서만 관리한다. 웹 UI는 현재 헤드의 실행 중인 전달 하나와 제출 접수·세션·실행 세대가 일치하는 실시간 `tool.start`의 도구 이름·호출 번호·인자를 검증한다. 등록 프로필·호출 프로필·홈과 세션을 확인한 도구의 로컬 요청을 그 이벤트와 한 번만 연결한다. 사용자 전용 Unix 소켓에서 상대 사용자와 새 연결을 확인하고, 세션·프로필·인자가 일치하지 않거나 중복·재생·불명확한 호출이면 거절한다. 단독 이벤트나 로컬 요청만으로 카드를 생성하지 않는다. 헤드 변경, 전달 종료, 연결 단절로 권한이 사라지면 남은 대기를 닫고 새 입력을 막는다. 입력값은 앱에서 웹 UI로 보내 기존 브라우저 입력 경로에서만 사용한다. 중계는 입력값·쿠키·화면을 받지 않고 도구에 아래 상태와 허용된 길이만 돌려준다. 실패하거나 응답이 끊긴 경우 재전송하지 않는다.
+- 도구 `hejo_secure_input`은 지정된 헤드 프로필의 세션에서만 작용하고 그 밖에서는 `{"status":"failed"}`다. 인자는 `mode`(`text` 글자 입력, `keypad` 화면 숫자 버튼)와 `label`(값이 없는 설명, 1~80자)뿐이다. 작업 탭을 도구 인자로 지정할 수 없다.
+- **작업 탭 확인.** 헤드가 입력 칸에 커서를 두거나 숫자판을 연 뒤, 같은 브라우저 세션의 `browser_exec`에서 아래 두 줄만 실행한다. 웹 UI가 직전 단독 도구의 실시간 시작과 완료를 같은 전달·프로필·세션·접수·실행 세대·호출 번호와 같은 인자로 대조한다. 오류가 없는 성공 결과에서 정수 종료값 0과 출력 한 줄 `HEJO_TAB <frameId> <loaderId>` 전체를 확인한다. 코드나 출력이 다르거나 잘렸을 때, 다른 도구의 개입·중복·재생·연결 변경·순서 불명 시 근거를 쓰지 않는다. 근거는 다음 보안 입력 한 건에만 사용하고 폐기한다.
+
+  ```python
+  f = cdp("Page.getFrameTree")["frameTree"]["frame"]
+  print("HEJO_TAB", f["id"], f["loaderId"])
+  ```
+
+- 서버는 설정된 CDP 주소에서 위 최상위 프레임과 문서가 일치하는 유일한 탭의 대상과 최상위 출처를 기억한다. 첫 연결 탭·화면 순서·출처만으로 대상을 대체하지 않는다. `text`는 교차 출처 하위 프레임을 포함해 초점이 있는 편집 요소(input·textarea·contenteditable), 프레임 경로와 각 문서·출처를 기억한다. 근거가 없거나 대상을 확인할 수 없으면 카드 없이 `failed`다. 같은 헤드 세션에 대기 요청은 하나다. 새 요청은 이전 대기를 `cancelled`로 닫되 이미 처리 중인 요청이 있으면 새 요청을 받지 않는다.
+- 도구는 사용자의 입력·취소·만료(300초)까지 기다린다. 결과는 `{"status": "entered" | "cancelled" | "expired" | "failed" | "unconfirmed", "length"?: int}`다. `entered`에만 확인한 문자 수 또는 버튼 수를 담는다. 전송했을 수 있지만 결과를 모르면 `unconfirmed`로 끝낸다. 같은 전달에서 결과 불명 이후 새 카드를 발급하지 않는다.
+- `GET /topics/{topic_id}/secure-inputs` → `200 {items: [{id, mode, label, origin, expires}]}`(`Cache-Control: no-store`). `origin`은 `text`일 때 실제 입력 요소가 속한 문서의 출처이고 `keypad`일 때 최상위 페이지 출처다. `expires`는 Unix 초다. 헤드 주제(그 요청을 만든 헤드 전달의 주제)에서만 대기 중인 항목이 나오고 그 밖은 빈 목록이다. 쿼리 매개변수는 받지 않는다(`400 invalid_request`). 앱은 헤드 주제를 보는 동안 이 목록을 읽어 카드로 보인다.
+- `POST /secure-inputs/{secure_input_id}` 본문 `{"value": str}`에서 `text`는 제어 문자 없는 1~64개 유니코드 스칼라, `keypad`는 `^[0-9]{1,12}$`다. 형식 오류는 선점 전 `400 invalid_request`다. 서버가 요청을 한 번 선점하며 처리 중·종료·없는 요청은 `404 secure_input_not_found`다. 전송 직전까지 권한·동일 탭·최상위 문서와 출처를 확인한다. 선점 후에는 성공·실패에 관계없이 닫는다.
+- `text`는 프레임 경로, 각 문서와 출처, 초점과 편집 가능 여부를 재확인한다. 선택 범위와 글자 제한을 고려해 잘릴 것이 확실하면 전송하지 않는다. 같은 요소에 `Input.insertText`를 한 번 보내고 브라우저 안에서 실제 입력 이벤트와 전체 반영을 확인한다. `keypad`는 누르기 전 필요한 각 숫자 버튼을 하나씩만 찾을 수 있어야 하며 문서와 버튼을 확인하면서 순서대로 한 번씩 누른다. 두 방식 모두 명령 수신만으로 성공 처리하지 않는다.
+- 입력 또는 모든 누름을 확인하면 `200 {"state":"entered"}`다. 전송 전에 중지한 경우 대상 변경은 `409 secure_input_stale`, 입력 제한은 `409 secure_input_rejected`, 숫자 버튼을 확정할 수 없으면 `409 keypad_not_found`이며 도구는 `failed`다. 전송을 시작한 뒤 차단·잘림·일부 누름·문서 변경·응답 유실 등으로 전체 결과를 확인하지 못하면 `409 secure_input_unconfirmed`이며 도구는 `unconfirmed`다. 처리 중 기다림이 끝나거나 중계가 실제 요청을 보냈을 수 있는 시점 이후 결과를 확인하지 못해도 도구는 `unconfirmed`다.
+- 앱은 제출 시 입력값을 지우고 제출한 카드를 닫는다. 중복 전송과 늦은 목록으로 같은 카드를 되살리지 않는다. 입력 확인·전송 전 미입력·결과 불명을 구분한다. 제출 뒤 404나 응답 유실·해석 불가로 이전 전송 결과를 알 수 없으면 결과 불명으로 안내한다. 자동 재전송이나 재입력 유도는 하지 않는다. 사용자의 취소 처리는 제출과 구별한다.
+- `POST /secure-inputs/{secure_input_id}/cancel` → `200 {"state": "cancelled"}`. 없는·끝난 요청은 `404 secure_input_not_found`.
+- 값은 요청을 처리하는 동안 메모리에서만 쓰고 버리며 응답·오류·로그·DB·SSE·헤드 모델·대화 기록에 싣지 않는다. 요청 목록과 작업 탭 근거도 메모리에만 있고 서버를 재시작하면 사라진다. 서버 재시작만으로 전송한 값의 미입력을 단정하지 않는다.
 
 **개발실.** 인증된 앱의 목록은 items 배열이다. packages는 kind(tool 또는 skill), name, version(숫자 세 부분), description, features(문자열 목록), dependencies(정확한 kind:name@version 문자열 목록), service(없으면 빈 문자열), scopes(문자열 목록), sha256(소문자 64자리), commit(소문자 40자리)을 사용한다. POST는 서버의 승인·검증 기록과 전 필드가 일치해야 한다. 동일 버전 불변, 동일 내용 재등록은 멱등이다. 패키지 소스나 자격을 본문에 보내지 않는다.
 
@@ -773,6 +805,14 @@ image(job_id, image_id, 선택 tab)는 읽기 전용이며 revision을 바꾸지
 - `size`는 디코드한 바이트 수이고 `ATTACHMENT_MAX_BYTES`(16 MiB)를 넘으면 `413 attachment_too_large`(아무것도 저장하지 않는다). base64가 깨졌거나 필드가 틀리면 `400 invalid_request`. 없는 주제는 `404 topic_not_found`, 보관된 주제는 `409 topic_archived`.
 - 파일은 `$HERMES_HOME/hejo_app/attachments/<attachment_id>`(개인 칸, 권한 600), 메타는 DB 표 `attachments`(10절). **7일(`ATTACHMENT_RETENTION_DAYS`)이 지난 첨부는 파일·행을 함께 정리한다**(플러그인 시작 때와 업로드 때). 첨부 바이트는 이벤트·로그·메시지에 넣지 않는다.
 
+**검색 결과 자동 첨부** — 현재 헤드의 같은 전달에서 성공한 브라우저 탐색과 공개 검색 결과 탭 하나를 대조한다. 대상·문서·결과 영역을 촬영 전후에 확인하고 보이는 결과만 한 번 찍는다. 계정·로그인·인증·주문·결제 화면과 민감한 영역은 제외한다. 불확실하거나 실패하면 사진 없이 답을 완료한다. 촬영 대기는 최대 3초다. 서버는 기존 첨부와 같은 개인 칸에 7일간 보관한다. 사진은 아래 읽기 경로에서만 제공하고 앱에서 답 아래에 표시하며 클릭하면 확대한다. 사용자가 이 사진의 id를 전송에 재사용하면 `404 attachment_not_found`로 거부한다. 사진은 추론 입력이나 헤드 저장소에 복사하지 않는다.
+
+**보낸 사진 읽기(사용자 결정 2026-12-18)** `GET /topics/{topic_id}/attachments/{attachment_id}` → `200 {id: str, name: str, mime: str, size: int, data_base64: str}`. 같은 주제에 보관 중인 `kind: image` 첨부 하나의 바이트를 표준 base64로 돌려준다. 앱은 말풍선의 사진을 이 응답으로 그리고 메모리에만 둔다(디스크·로그에 쓰지 않는다).
+- **읽기 전용.** DB·첨부 파일·이벤트를 바꾸지 않고 정리(`sweep`)도 하지 않는다. 보관된 주제의 첨부도 읽을 수 있다. 쿼리를 붙이면 `400 invalid_request`.
+- **찾을 수 없음.** 없는 주제는 `404 topic_not_found`. 없는 id, 다른 주제의 첨부, 보관 기간이 지난 첨부(`created_at`이 지금보다 `ATTACHMENT_RETENTION_DAYS`일 넘게 이전, 정리 조건과 같다), 행은 있는데 파일이 없거나 파일 자리가 링크·일반 파일이 아니거나 읽지 못한 첨부는 모두 `404 attachment_not_found`(`details.attachment_id`)다.
+- **사진이 아님.** `kind: file` 첨부는 `400 invalid_request`(`details.field: "attachment_id"`).
+- 첨부 바이트·디스크 경로는 이 응답 밖(로그·이벤트·다른 응답)에 넣지 않는다. 인증은 다른 플러그인 경로와 같다.
+
 **중단** `POST /topics/{topic_id}/interrupt` `{profiles?: [profile]}`(없거나 `null`이면 그 주제의 진행 중 전달 전부) → `200 {interrupted: [delivery_id]}`.
 - 대상은 그 주제의 `running` 전달 중 `profiles` 조건에 맞는 것이다. `queued` 전달은 **중단 대상이 아니다**(앞 전달이 끝나면 그대로 시작한다. 중단한 직원에게 대기 중이던 `queued`도 이어서 시작한다). 각 대상에 `HermesRunner.interrupt(session)`을 부르고 그 전달은 `failed`(`error.code: "interrupted"`), 답 메시지는 `cancelled`(`message.completed`로 끝남, 그때까지의 `text` 유지)가 된다. 대상이 없으면 `{interrupted: []}`(오류 아님). 없는 주제는 `404 topic_not_found`, `profiles`가 배열이 아니면 `400 invalid_request`.
 
@@ -799,7 +839,7 @@ image(job_id, image_id, 선택 tab)는 읽기 전용이며 revision을 바꾸지
 
 **압축** `POST /topics/{topic_id}/agents/{profile}/compress`(본문 없음 또는 `{}`) → `200 {topic_id, profile, compressed: bool, used, limit, percent, estimated, source, updated_at}`(컨텍스트 응답 모양에 `compressed`를 더한 것). 그 (주제, 직원) 세션이 없으면 `compressed: false`이고 나머지는 컨텍스트 조회와 같다. 그 세션에 `running` 전달이 있으면 `409 agent_busy`. 직원이 멤버가 아니면 `422 not_a_member`, 없는 주제는 `404 topic_not_found`. Hermes `session.mutate operation=compress`를 `HermesRunner.compress(session)`으로 부르고 돌려준 `{used, limit}`로 컨텍스트 값을 갱신해 응답한다(`None`이면 기존 값 그대로). Hermes 실패는 `502 hermes_error`·`503 hermes_unavailable`.
 
-**직원 정보** `GET /agents/{profile}` → `{profile, display_name, role: str | null, toolsets: [{name, configured: bool, enabled: bool}], skills: [{name, enabled: bool}]}`. 이름·표시 이름·역할은 `HermesRunner.list_profiles`, 툴셋·스킬은 `HermesAdmin.list_toolsets(profile)`·`list_skills(profile)`에서 온다. 툴셋 표면이 이 Hermes에 없으면(선택 표면의 `-32601`, 1.1절) `toolsets`는 `[]`이고, 툴셋을 켜고 끄는 `PUT`은 `502 hermes_error`다(이 경우 `GET /agents/{profile}/config`의 `toolsets`도 `[]`, 고용은 툴셋을 켜지 않고 템플릿의 툴셋을 모두 `toolsets_unavailable`로 돌려준다). Hermes에 없는 프로필은 `404 profile_not_found`, Hermes 연결 실패는 `503 hermes_unavailable`.
+**직원 정보** `GET /agents/{profile}` → `{profile, display_name, role: str | null, toolsets: [{name, configured: bool, enabled: bool, description: str}], skills: [{name, enabled: bool}]}`. 이름·표시 이름·역할은 `HermesRunner.list_profiles`, 툴셋·스킬은 `HermesAdmin.list_toolsets(profile)`·`list_skills(profile)`에서 온다. 툴셋 줄의 `description`은 늘 있는 문자열로, 그 툴셋이 하는 일을 한두 문장으로 적은 한국어 설명(1~120자)이거나 모르는 이름이면 `""`다. 출처는 플러그인의 한국어 표 `plugin/hejo_app/toolset_guide.py`(`TOOLSET_GUIDE`, `describe(name)`로 찾음) 하나이고 Hermes의 툴셋 설명은 쓰지 않는다. 같은 규칙이 `GET /agents/{profile}/config`의 `toolsets`와 `PUT /agents/{profile}/toolsets/{name}` 응답에도 적용된다. 앱은 이것을 툴셋 줄의 마우스오버 도움말로 보여 주고, `configured: false`면 "연결(키·로그인·기기 짝짓기)이 필요합니다." 한 줄을 덧붙인다. 고용 템플릿(`GET /hire/templates`의 `toolsets: [{name, configured}]`)은 바뀌지 않으며 `description`을 담지 않는다. 툴셋 표면이 이 Hermes에 없으면(선택 표면의 `-32601`, 1.1절) `toolsets`는 `[]`이고, 툴셋을 켜고 끄는 `PUT`은 `502 hermes_error`다(이 경우 `GET /agents/{profile}/config`의 `toolsets`도 `[]`, 고용은 툴셋을 켜지 않고 템플릿의 툴셋을 모두 `toolsets_unavailable`로 돌려준다). Hermes에 없는 프로필은 `404 profile_not_found`, Hermes 연결 실패는 `503 hermes_unavailable`.
 
 **직원 목록** `GET /agents` → `200 {items: [{profile, display_name, role: str | null, avatar_version: str | null}]}`(7단계, 5절 `AgentSummary`). 출처는 `HermesRunner.list_profiles`이고 Hermes가 주는 순서 그대로다(페이지 없음). `avatar_version`은 직원마다 `HermesAdmin.avatar_version(profile)`이다(아래 **직원 사진**. 사진 판정은 이 응답을 실패시키지 않는다). Hermes 연결 실패는 `503 hermes_unavailable`. 고용 템플릿·정리 담당으로 지정된 프로필(**내부 프로필**, V7.5, 아래 **고용 템플릿**·**헤드 에이전트**)은 이 목록에 나오지 않는다.
 
@@ -812,7 +852,7 @@ image(job_id, image_id, 선택 tab)는 읽기 전용이며 revision을 바꾸지
 - 적용: 모델은 `HermesAdmin.set_model`(Hermes `profiles.configure {name, model, provider}`, 프로필 범위, 선택 표면. **새 세션부터 적용**되고 이미 열린 (주제, 직원) 세션은 바뀌지 않는다. 이 Hermes에 그 표면이 없으면 `502 hermes_error`), 승인·추론은 `HermesAdmin.update_config`(그 프로필 `config.yaml`에 깊게 합쳐 저장, 2절)로 바꾼 뒤 `get_agent_config`로 **다시 읽어** 그 값을 응답한다(보낸 값이 아니라 읽은 값). 한 요청에서 모델과 나머지가 함께 오면 모델을 먼저 처리하고, 확인이 필요해 멈추면 **그 요청의 어떤 항목도 바꾸지 않는다**(모델 확인 여부를 먼저 판정한다).
 - **확인 요구.** Hermes가 확인을 요구하면(비싼 모델 등. Hermes는 `200 {ok: false, confirm_required: true, confirm_message}`로 알리고 플러그인이 이를 바꾼다) `409 confirmation_required`를 돌려주고 `error.message`에 Hermes가 준 확인 문구를 담는다(아무것도 바꾸지 않음). 클라이언트는 사용자 확인을 받은 뒤 **같은 본문에 `confirm: true`를 붙여** 다시 보내고, 그러면 적용한다. `confirm: true`는 확인이 필요 없는 요청에서도 무해하다. `approvals.mode`를 `off`로 바꾸는 확인은 **앱(화면)의 몫**이며 서버는 `409`를 내지 않는다.
 
-**직원 툴셋·스킬 켜기(7단계)** `PUT /agents/{profile}/toolsets/{name}` `{enabled: bool}` → `200 {name, enabled, configured}`, `PUT /agents/{profile}/skills/{name}` `{enabled: bool}` → `200 {name, enabled}`. 응답은 바꾼 뒤 다시 읽은 값이다. 그 프로필의 Hermes 목록(`HermesAdmin.list_toolsets`·`list_skills`)에 없는 `name`은 `400 invalid_value`(`details.field`: `name`)다(새 코드를 늘리지 않는다). `enabled`가 불리언이 아니거나 모르는 필드는 `400 invalid_request`. 없는 프로필은 `404 profile_not_found`, Hermes 연결 실패는 `503 hermes_unavailable`. `configured: false`인 툴셋도 켤 수 있고(고용과 달리 막지 않는다) 응답의 `configured`가 그 사실을 알려 준다.
+**직원 툴셋·스킬 켜기(7단계)** `PUT /agents/{profile}/toolsets/{name}` `{enabled: bool}` → `200 {name, enabled, configured, description}`(`description`은 **직원 정보**의 규칙), `PUT /agents/{profile}/skills/{name}` `{enabled: bool}` → `200 {name, enabled}`. 응답은 바꾼 뒤 다시 읽은 값이다. 그 프로필의 Hermes 목록(`HermesAdmin.list_toolsets`·`list_skills`)에 없는 `name`은 `400 invalid_value`(`details.field`: `name`)다(새 코드를 늘리지 않는다). `enabled`가 불리언이 아니거나 모르는 필드는 `400 invalid_request`. 없는 프로필은 `404 profile_not_found`, Hermes 연결 실패는 `503 hermes_unavailable`. `configured: false`인 툴셋도 켤 수 있고(고용과 달리 막지 않는다) 응답의 `configured`가 그 사실을 알려 준다.
 
 **앱 공통 설정(7단계, 10단계 추가 7에서 `format_guide` 추가)** `GET /settings` → `200 {workspace_root, format_guide}`(5절 `WorkspaceSettings`). `PUT /settings` `{workspace_root?: str, format_guide?: bool}` → `200 {workspace_root, format_guide}`(같은 모양, 저장된 값). **부분 저장이다**: 보낸 필드만 바꾸고 안 보낸 필드는 그대로 두며, 둘 다 없는 본문(`{}`·본문 없음)은 `400 invalid_request`다. 둘 다 보내면 검증을 모두 통과해야 둘 다 저장한다(하나라도 실패하면 아무것도 저장·생성하지 않는다). **`format_guide`**는 불리언이어야 하고, 아니면(`"no"`·`0`·`null` 포함) `400 invalid_value`(`details.field`: `format_guide`)다. 저장은 플러그인 DB `meta`의 `format_guide`(값 `"1"`·`"0"`, 키가 없으면 `true`, 10절)이고 **다음 전달부터** 반영된다(이미 안내를 붙인 세션을 되돌리지 않는다, 9.4절). `workspace_root`는 `~`를 펼치고 실제 경로(realpath)로 바꾼 값이 **홈 폴더 아래**여야 한다(홈은 6절 작업 폴더와 같은 뜻: 플러그인 프로세스의 `~`). 없는 폴더는 **만든다**(상위 폴더까지). 이미 있는데 폴더가 아니면 `400 invalid_workspace`(`details.reason`: `not_a_directory`), 홈 밖이면 `outside_home`, 만들 수 없으면 `not_found`. `workspace_root`가 문자열이 아니거나 비었거나 모르는 필드가 있으면 `400 invalid_request`. 저장은 플러그인 DB `meta`의 `workspace_root`(10절)이고 새 프로젝트 기본 폴더 계산(6절)에 바로 반영된다. 검증이 실패하면 아무것도 저장·생성하지 않는다.
 
@@ -974,11 +1014,29 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 
 앱의 직접 작업과 별도로 로그인한 사용자가 관리 직원의 외부 관리자 잠금 요청을 헤드 대화에서 결정한다. 모델은 승인할 수 없다. 사용자 확인을 거친 기기 서명만 허용한다. 등록과 폐기는 서버 소유자가 앱과 별개인 로컬 절차에서 공개키 지문을 대조하고 수행한다. 기기 식별자는 비압축 X9.63 P-256 공개키의 SHA-256 소문자 64자리 hex다. 등록 정보가 없으면 실행하지 않는다.
 
-- 선택 도구 `hejo_vault_request`의 인자는 `{manager}` 하나다. onepassword 또는 bitwarden만 허용한다. 등록 프로필·호출 프로필·홈 프로필·현재 HEJO 주제의 Hermes 세션이 일치하는 관리 직원만 자신의 잠금을 요청한다. 같은 실행 환경에서 검증할 수 없으면 거절한다. 모델에는 고정된 접수 또는 거절 결과만 돌려준다.
+- 선택 도구 `hejo_vault_request`의 인자는 `{manager}` 하나다. onepassword 또는 bitwarden만 허용한다. 등록 프로필·호출 프로필·홈 프로필·현재 HEJO 주제의 Hermes 세션이 일치하는 관리 직원만 자신의 잠금을 요청한다. 같은 실행 환경에서 직접 접수하면 `{"ok":true}`, 거절하면 `{"ok":false}`다.
+- 독립 직원의 요청 전용 도구는 호출 문맥을 확인한 뒤 `{"ok":false,"request":"<소문자 16진수 64자>"}`를 한 번 생성한다. 번호는 공개 식별자이며 접수 여부는 헤드에서 확인한다. 모델의 설명, 호출 ID, 요청 번호만으로는 접수하거나 실행할 수 없다. HEJO가 해당 직원 연결에서 직접 받은 현재 제출의 접수 식별자, 주제 세션, 실행 세대, 재생 구간, 증가하는 순번, 도구 시작과 완료의 관리자 및 일회 결과를 대조한다. 증거 부족·연결 끊김·재생·중복·관리 권한 변경 시 접수하지 않는다. 원문을 활동 기록에 복사하지 않는다.
+- 등록된 기기로 조회한 `approval.pending`은 선택 필드 `staff`에 현재 관리 직원별 요청 경로 상태를 담을 수 있다. 키는 직원 프로필이고 값은 설치 확인 `installed`, 현재 실행에서 전달 확인 `observed`, 연결 제한 `blocked` 중 하나다. 누락은 미확인이다. 설치만으로 접수 성공을 표시하지 않는다. 잠금 실행은 기존 기기 승인 절차만 사용한다.
 - `POST /vault`의 기존 전송·세션 보호를 사용한다. 다음 두 작업은 직접 조작용 ticket을 받지 않는다. profile은 헤드이며 params 이외의 임의 추가 필드는 거절한다.
 - `approval.pending`의 params는 `{device}`이며 응답은 `{registered:bool,items:[{server,device,session,head,profile,requester,action,manager,id,nonce,expires}]}`이다. 미등록 또는 폐기 기기는 빈 목록만 받는다. 등록된 기기에는 현재 헤드의 유효한 요청만 보인다. 각 항목의 profile은 요청 직원이다. session과 requester는 로그인 세션과 직원 요청 세션을 각각 구별하는 불투명 값이다. action은 lock이고 expires는 정수 Unix 초다. 유효기간은 생성 후 최대 60초이며 재조회로 연장하지 않는다.
 - `approval.decide`의 params는 `{device,id,decision,signature}`이다. decision은 approve 또는 deny다. 서명 원문은 순서대로 `HEJO-Vault-v1`, server, device, session, head, profile, requester, action, manager, id, decision, nonce, expires의 10진 표기다. 각 UTF-8 값 앞에 바이트 길이를 4바이트 부호 없는 빅엔디언 정수로 붙인다. 양쪽이 각각 구성하고 ECDSA P-256 SHA-256으로 검증한다. signature는 DER 서명의 표준 Base64다.
 - 결정 시 원래 요청·기기·권한·세션·만료를 재확인하고 한 번만 소비한다. approve는 해당 직원의 `vault.lock` 한 건만 호출한다. deny는 외부 동작이 없다. 응답은 `{decision,locked}`이며 승인 성공은 true, 거절은 false다. 거절 응답은 관리자의 현재 잠금 상태를 나타내지 않는다. 재사용·위조·만료는 400 invalid_request, 지원 불가나 확인할 수 없는 실행 결과는 502 hermes_error 또는 503 hermes_unavailable이다. 실패 원문과 서명은 기록하지 않는다. 대기 요청은 재시작 시 폐기한다.
+
+#### 기기 승인 v2와 공통 결과
+
+기존 잠금은 v1 전용이다. 이 절은 2절 설정과 6절 일반 허락 및 전달 실패 복구보다 우선한다. 기존 POST /vault 보호를 유지한다. 지원 여부를 검증한 동작만 발행하고 미지원 요청, 위조, 권한 상실과 만료는 실행하지 않는다. 모델에게 결정 권한이나 인증값을 전달하지 않는다.
+
+- 직원 요청 도구는 기존 manager 단독 형식 및 action이 vault.unlock인 {manager,action}을 받는다. 원 연결의 호출·직원·세션·세대·제출 일치가 필수다. 다른 유형은 검증한 원본 실행기에서만 접수한다. 보호 입력은 공식 인증 절차 또는 승인 후 해당 관리자 전용 경로에서만 소비한다.
+- 독립 직원의 hejo_vault_request가 {ok:false,request}를 반환하면 같은 턴에서 hejo_vault_wait({request})를 한 번 호출할 수 있다. request는 64자리 소문자 16진수 공개 참조다. 두 도구는 hejo_vault_request 툴셋에 속한다. 원 프로세스의 일회 증명과 직원·세션·제출·실행 세대·원 요청 및 후속 호출의 일치를 확인한 경우만 개인 영역의 로컬 소켓으로 결과를 한 번 전달한다. 대기는 요청 생성부터 최대 60초다. 재시작·만료·연결 교체·불일치·결과 불명은 재시도 없이 중단한다.
+- 후속 결과는 {ok,decision,state}로 제한한다. approved와 succeeded 조합에서만 ok가 true이며 원 업무를 이어갈 수 있다. denied/not_started, approved/failed, approved/unknown은 false다. 검증 실패 또는 시간 초과는 {ok:false}다. 후속 호출 자체는 허락이나 실행 권한이 없고 생략되면 별도 턴을 만들지 않는다. 가짜 모델의 후속 호출은 일반 모델의 자동 호출 보장이 아니다. 예시는 vault-staff.json의 staffTools에 있다.
+- 헤드의 approval.pending.v2는 params {device}로 registered, items와 results를 받는다. 등록되지 않았으면 두 목록이 비어 있다. items는 아래 서명 필드 중 접두어와 decision을 뺀 객체다. results는 현재 관리 직원의 결정과 현재 헤드 본인의 `vault.consent` 결정만 포함한 최근 목록으로 {id,profile,action,decision,state,at}를 제공한다. at은 Unix 초, decision은 pending/approved/denied/expired, state는 not_started/running/succeeded/failed/unknown이다. 감사 기록은 비밀과 거래 내용을 제외하고 30일 보관한다.
+- approval.decide.v2는 params {device,id,decision,signature}를 받는다. decision은 approve 또는 deny다. vault.unlock 승인 시에만 전용 보호 입력 password를 추가할 수 있다. 응답은 결과 한 건이다. 미지원은 502 hermes_error, 잘못된 필드·서명·재사용·만료는 400 invalid_request다. 요청 수명은 최대 60초(`vault.consent`는 3600초)이며 재시작 시 대기 권한을 폐기한다.
+- 서명 순서는 HEJO-Vault-v2, server, device, session, head, profile, requester, topicRef, deliveryRef, generation, sourceRef, action, manager, id, 아래 유형별 필드, decision, nonce, expires다. generation, expires, leaseSeconds는 JSON 정수이며 나머지는 문자열이다. 숫자는 십진수로 직렬화한다. 문자열은 NFC UTF-8로 1~1024바이트이며 제어 문자와 비정규 입력을 거절한다. 각 값의 바이트 길이와 서명 알고리즘은 v1과 같다. 중복·추가·누락 필드를 거절한다. v2에서도 profile과 head는 서로 달라야 한다. 유일한 예외는 현재 헤드 본인의 카드 입력 확인으로, action이 `vault.consent`이고 manager가 `local`일 때만 같은 값을 허용한다.
+- vault.unlock은 scope, leaseSeconds 순이다. profile 범위와 0초는 관리자 자체 만료 정책을 뜻하며 다른 세션의 영향도 표시한다. login.use는 origin, itemRef, purpose 순이고 password.fill은 origin, itemRef, targetDigest, fieldKind 순이다. manager.auth는 accountRef, scope이며 identity.verify는 challengeRef, purpose다.
+- payment.use는 origin, instrumentRef, last4, operation, targetDigest, pendingRef, payee, product, currency, amountMinor 순이다. fill은 pendingRef부터 끝까지 빈 문자열만 허용한다. execute는 전부 필수이며 금액은 최소 통화 단위의 양의 정수 문자열이다. HTTPS origin과 승인 대상의 직원·창·탭·문서·탐색 세대·전체 URL·필드에 결속한 길이 구분 SHA-256 해시를 실행 직전 재검증한다. 로그인 사용·입력·제출·결제는 서로 허락을 대신하지 않는다.
+- 검증된 결제 원본은 pending 한 행으로 결정한다. 일반 /pending/{id}/respond의 서명 없는 두 허락은 400 invalid_request와 “결제 승인은 HEJO를 업데이트한 뒤 헤드 대화창에서 진행해 주세요.”를 반환하고 대기를 유지한다. 거절은 허용한다. 결정된 건은 409 already_resolved다. 상시 허락과 off·smart·yolo를 적용하지 않는다. 거래 동일성이나 강제 승인을 보장할 수 없으면 실행하지 않는다. 전달 실패 시 자동 재개방·재실행을 금지한다.
+- 카드 입력 허용 `vault.consent`: Hermes `browser_vault`가 카드를 입력하기 전에 보내는 확인(`approval.request`의 surface가 vault-payment)은 위 pending 한 행이 원본이며, 헤드의 approval.pending.v2에 action `vault.consent`, manager `local` 항목으로 나온다. 현재 헤드 자신의 요청도 같은 경로로 처리한다. 기기 서명과 사용자 결정을 생략할 수 없으며 헤드가 바뀌면 이전 요청은 허용하지 않는다. 유형별 서명 필드는 origin, label, screenDigest 순이다. origin과 label은 Hermes 확인 문구의 출처와 카드 이름이다. screenDigest는 확인을 받은 순간 HEJO가 요청한 프로필의 브라우저(브라우저 미리보기와 같은 CDP 경로)에서 직접 찍은 JPEG의 SHA-256 소문자 hex이고, 찍지 못하면 `none`이다. 공통 필드 generation은 1, sourceRef는 Hermes 확인 식별자의 불투명 값이다. 항목은 서명 밖 필드 `screen`(`{mime:"image/jpeg", data}` 표준 Base64, 최대 512 KiB, 없으면 null)과 `capturedAt`(화면을 찍은 Unix 초, 정수)을 함께 싣는다. 이 항목의 수명(expires)은 생성 후 최대 3600초이며 사용자 결정(2026-12-19)이다. Hermes가 확인을 기다리는 시간은 그 직원 Hermes 설정 `approvals.timeout`(기본 300초)이며, 1시간을 쓰려면 운영 설정에서 3600으로 맞춘다. HEJO는 이 값을 자동으로 바꾸지 않는다. Hermes가 먼저 확인을 닫으면 카드도 사라진다. 화면은 메모리에서만 다루고 DB·디스크·로그에 쓰지 않는다. approve는 Hermes 확인에 once로, deny·만료·재시작은 deny로 한 번만 응답한다. 결과 state는 once 전달을 확인하면 succeeded, 전달하지 못하면 failed, 확인할 수 없으면 unknown이다. 허용 범위는 카드 입력 1회뿐이며 결제 실행은 별도다. 헤드 본인 요청은 헤드가 결과를 확인하며 위임 보고용 화면을 저장하지 않는다. 허용 순간의 화면과 실제 입력 사이의 변경은 막지 못한다(한계). 승인한 카드가 있었던 위임 직원 전달이 끝나면(done·failed) HEJO가 그 직원 브라우저를 같은 CDP 경로로 한 번 찍어 위임의 원래 헤드 주제에 `kind: image` 첨부(보관 7일)로 둔다. 이 사진은 헤드 모델에 보내지 않고, 위임 줄 `report`의 `screen_attachment_id`로만 알린다. 사진은 작업이 끝난 순간의 화면이며 결제 완료를 보증하지 않는다. 직원의 금고 사용 권한은 그 직원의 툴셋 `browser_vault` 켬/끔으로 정한다.
+- 원 호출·세션·세대·직원·주제·전달·동작별 실행 및 재개를 한 번만 선점한다. 살아 있는 승인 프롬프트는 원 응답으로만 이어간다. 그 밖에는 원 턴 종료와 성공을 검증해 동일 세션에서 한 번 재개한다. 확인 불가 시 중지하고 위임 보고는 최종 업무 결과에 한해 HeadDesk.report로만 생성한다.
 
 ## 7. 페이지 계약
 
@@ -1123,7 +1181,7 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 2. **목차**(첫 줄 `[HEJO 기억 목차]`, `HEAD_INDEX_MARKER`). 세션마다 처음 한 번은 전체를, 그 뒤로는 마지막으로 붙인 때 뒤에 바뀐 줄만(변경분, 바뀐 것이 없으면 붙이지 않는다) 붙인다. 목차는 관리 범위 안의 프로젝트 요약 줄과 주제 줄(보관 항목 제외)이다. `HEAD_INDEX_MAX_CHARS`를 넘으면 프로젝트 요약 줄과 최근 활동 순의 주제 줄부터 넣고 나머지는 도구 `index`로 보라고 적는다.
 3. **관련 기억**(첫 줄 `[HEJO 기억]`, `HEAD_RECALL_MARKER`). 이번 사용자 글로 6절 헤드 기억 검색을 해서 관련 항목 최대 `HEAD_RECALL_MAX_ITEMS`건, 블록 `HEAD_RECALL_MAX_CHARS`자까지 붙인다. 같은 세션에서 `HEAD_RECALL_REPEAT_TURNS` 턴 안에 붙인 항목은 다시 붙이지 않는다.
 4. **헤드 브리핑**(첫 줄 `[HEJO 헤드 브리핑]`, `HEAD_BRIEF_MARKER`). 헤드가 `connect`로 만든 글의 전달에만, 대상 직원의 `context_block`에 붙는다(최대 `HEAD_BRIEF_MAX_CHARS`자). 내용은 (V7.7, 대신 쓴 글일 때만 맨 앞에) "헤드가 사용자 요청을 대신 전달한 글"이라는 줄과 사용자 원문 인용(비밀 값 가림, `HEAD_ORIGIN_QUOTE_MAX_CHARS`자까지. 이 두 줄은 `HEAD_BRIEF_MAX_CHARS` 자르기에서 빠지지 않는다), 그리고 헤드가 고른 기억 항목(금융 표시 항목은 대상이 내장 금융 공간의 금융 총괄일 때만)과 헤드의 메모다. 브리핑은 그 글에 묶여 저장되며(10절 `messages.head_brief`) 전달 재시도는 같은 HEJO 부분을 다시 붙인다. 클로드 부분은 선택한 ID로 최초 전달과 재시도마다 최신 파일을 확인해 `[클로드 기억] description`과 가린 본문을 참고 자료로 덧붙인다. 수정된 내용은 달라질 수 있고 해제·삭제·읽기 실패 때는 해당 부분만 뺀다. 합계는 기존 한도를 지킨다. 헤드가 쓴 메모 문장의 금융 내용은 기계로 걸러지지 않는다(안내문 규칙, 한계).
-5. **자리.** 헤드의 전달: `context_block` = [서식 안내] + [공통 작업 안내] + [헤드 안내] + [목차] + [관련 기억] + [저장소 줄] + [자연어 처리 안내] + [제목 안내] + [금융 역할 안내] + [금융 화면 맥락] + [9.3절의 맥락 블록]. 연결된 글의 전달: [서식 안내] + [공통 작업 안내] + [헤드 브리핑] + [자연어 처리 안내] + [제목 안내] + [금융 역할 안내] + [금융 화면 맥락] + [9.3절의 맥락 블록]. 있는 것만 이 순서로 빈 줄 하나(`\n\n`)로 잇는다. 서식 안내가 맨 앞이라는 9.4절 규칙과 제목·금융 안내·맥락 블록 사이의 순서(9.5·9.6절)는 그대로다. `CONTEXT_ATTACH_MAX_CHARS`는 9.3절 맥락 블록 본문에만 적용되고 헤드 블록은 위 각자의 한도를 따른다.
+5. **자리.** 헤드의 전달: `context_block` = [서식 안내] + [공통 작업 안내] + [헤드 안내] + [목차] + [관련 기억] + [저장소 줄] + [브라우저 안내] + [자연어 처리 안내] + [제목 안내] + [금융 역할 안내] + [금융 화면 맥락] + [9.3절의 맥락 블록]. 연결된 글의 전달: [서식 안내] + [공통 작업 안내] + [헤드 브리핑] + [자연어 처리 안내] + [제목 안내] + [금융 역할 안내] + [금융 화면 맥락] + [9.3절의 맥락 블록]. 브라우저 안내는 헤드가 사용자 글에 답하는 턴에만 붙인다. OTP·인증번호·결제 비밀번호는 채팅으로 받지 않는다. 입력 칸에 커서를 두거나 숫자판을 열고 6절의 작업 탭 확인 직후 `hejo_secure_input`의 `text` 또는 `keypad`를 요청한다. `entered`일 때만 다음 단계로 진행한다. 나머지는 중지하며 특히 `unconfirmed`를 미입력으로 보고하지 않는다. 입력값을 다시 읽거나 자동으로 다시 요청하지 않는다. 비밀이 보이지 않는 로그인 상태나 해당 주문 접수·완료 표시를 별도로 확인해야만 성공을 보고한다. 사이트 결과가 불분명하면 중지하고 로그인·주문·결제를 반복하지 않는다. 있는 것만 이 순서로 빈 줄 하나(`\n\n`)로 잇는다. 서식 안내가 맨 앞이라는 9.4절 규칙과 제목·금융 안내·맥락 블록 사이의 순서(9.5·9.6절)는 그대로다. `CONTEXT_ATTACH_MAX_CHARS`는 9.3절 맥락 블록 본문에만 적용되고 헤드 블록은 위 각자의 한도를 따른다.
 6. **표시와 지우는 때.** 헤드 안내·목차 전체를 붙인 시각, 기억별 마지막으로 붙인 턴, 세션의 헤드 턴 번호를 그 (주제, 직원) 세션 행에 둔다(10절 `topic_sessions.head_*`). 표시는 9.4절처럼 러너가 턴 시작(`started`)을 알린 뒤 쓴다(그 전에 실패하면 다음 전달에 다시 붙는다). 새 Hermes 세션과 압축 성공(`compressed: true`)에는 금융 안내 표시와 같은 자리에서 지워져 다음 전달에 헤드 안내와 목차 전체가 다시 붙는다. Hermes가 턴 도중 스스로 압축한 것은 알 수 없으므로 지우지 않는다(한계). (V7.7) 헤드 안내문에는 판 번호(`HEAD_GUIDE_GEN`)가 있다. 플러그인은 시작할 때 `meta`의 `head_guide_gen`과 비교해, 다르면 모든 세션의 이 표시를 지우고 판 번호를 적는다(한 트랜잭션). 그래서 안내문이 바뀐 플러그인으로 올리면 이미 대화 중인 헤드 세션도 다음 전달에 새 헤드 안내와 목차 전체를 받는다. 값이 적힌 적 없는 DB(이 판 전)는 다른 것으로 본다.
 7. **저장소 줄 (V7.7)**(첫머리 `[HEJO 헤드 저장소]`, `HEAD_FILES_MARKER`). 헤드의 전달 가운데, 그 전달의 사용자 글에서 저장소에 들어간 첨부나 한도 때문에 못 들어간 첨부가 있을 때만 붙는다(6절 **헤드 저장소**). 파일마다 `file_id`·이름·크기를 적고 디스크 경로는 적지 않는다. 보고 전달에는 붙지 않는다.
 8. **보고 턴 (V7.7).** 보고 전달(6절 **위임과 자동 보고**)의 턴 글은 `context_block`이 아니라 글 본문 자체가 보고 글이다(첫 줄 `[HEJO 위임 결과]`, `HEAD_RELAY_MARKER`). `context_block`은 헤드의 다른 전달과 같은 규칙으로 붙고, 관련 기억 검색은 보고 글이 아니라 원래 사용자 글로 한다.
@@ -1295,7 +1353,7 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 | `project_not_found` / `topic_not_found` / `pending_not_found` / `template_not_found` | 404 | 없는 id | 없음(목록 새로 고침) |
 | `profile_not_found` | 404 | Hermes에 없는 프로필(멤버 추가·`/models`·직원 정보·직원 설정·툴셋·스킬·직원 사진·헤드 지정·헤드 관리 범위·고용 템플릿) | 요청 오류 |
 | `avatar_not_found` | 404 | 그 직원에게 읽을 수 있는 사진이 없음(`assets/avatar.png`가 없음·비었음·`AVATAR_MAX_BYTES` 초과·PNG 아님·`assets` 밖을 가리키는 링크·읽기 실패, `details.profile`). 아무것도 저장 안 함 | 사진 없음(색 이니셜로 그림) |
-| `attachment_not_found` | 404 | 전송의 `attachments`에 없는 id이거나 다른 주제의 첨부(`details.attachment_id`). 아무것도 저장 안 함 | 요청 오류(첨부 다시 올리기) |
+| `attachment_not_found` | 404 | 전송의 `attachments`에 없는 id이거나 다른 주제의 첨부(`details.attachment_id`). 아무것도 저장 안 함. 보낸 사진 읽기(`GET /topics/{topic_id}/attachments/{attachment_id}`)에서는 보관 기간이 지났거나 파일이 없거나 읽을 수 없는 첨부도 포함 | 전송: 요청 오류(첨부 다시 올리기). 사진 읽기: 말풍선에 "사진을 불러오지 못했어요" |
 | `attachment_too_large` | 413 | 첨부 디코드 크기가 16 MiB 초과. 아무것도 저장 안 함 | 요청 오류(더 작은 파일) |
 | `too_many_attachments` | 400 | 이미지 10개 초과 또는 첨부 총 20개 초과 | 요청 오류(개수 줄이기) |
 | `topic_archived` | 409 | 보관된 주제에 전송 | 충돌 |
@@ -1305,6 +1363,12 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 | `topic_deleted` | 409 | 삭제된 주제를 만든 시작 요청의 키를 24시간 안에 재사용 | 충돌(목록 다시 확인, 자동 재전송 금지) |
 | `delivery_not_found` | 404 | 없는 전달 id(재시도) | 없음(목록 새로 고침) |
 | `delivery_not_retryable` | 409 | `failed`가 아닌 전달을 다시 시도 | 충돌(상태 새로 읽기) |
+| `secure_input_not_found` | 404 | 없거나 처리 중이거나 이미 끝난 보안 입력 요청 | 목록 갱신, 제출 결과를 모르면 결과 불명 |
+| `secure_input_stale` | 409 | 작업 탭·문서·입력 요소 등이 바뀌어 보내지 않음 | 미입력, 중지 |
+| `secure_input_rejected` | 409 | 입력 제한으로 보내지 않음 | 미입력, 중지 |
+| `secure_input_unconfirmed` | 409 | 일부 또는 전부 입력됐을 수 있으나 확인 불가 | 결과 불명, 재전송 금지 |
+| `keypad_not_found` | 409 | 필요한 숫자 버튼을 각 하나씩 확인하지 못해 아무것도 누르지 않음 | 보안 입력은 미입력으로 중지, 미리보기는 화면 직접 누르기 |
+| `preview_stale` | 409 | 미리보기 누르기의 `frame_id`가 마지막 화면이 아니거나 30초가 지났거나 화면 주인·대상 페이지가 바뀜 | 충돌(미리보기 새로 읽기) |
 | `agent_busy` | 409 | 그 (주제, 직원) 세션에 `running` 전달이 있어 압축 불가 | 충돌 |
 | `invalid_workspace` | 400 | 작업 폴더 또는 기본 폴더 위치(`workspace_root`)가 홈 밖·없음·폴더 아님(`details.reason`: `outside_home`·`not_found`·`not_a_directory`) | 요청 오류(폴더 다시 고르기) |
 | `customer_channel_in_use` | 409 | 그 프로필이 이미 다른 프로젝트의 고객 채널에 연결돼 있음(`details.profile`, `details.project_id`=이미 연결된 프로젝트) | 충돌 |
@@ -1481,15 +1545,19 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 | `plugin/studio-jobs-push-post-ok.json` | http | false | 확인된 푸시 실행 성공 |
 | `plugin/studio-jobs-push-post-error.json` | http | false | 확인된 푸시 연동 불가 |
 | `plugin/agent-toolset-put-invalid.json` | http | false | Hermes 목록에 없는 툴셋 이름(400 invalid_value, details.field name) |
-| `plugin/agent-toolset-put-ok.json` | http | false | 툴셋 끄기(configured 함께 돌려줌) |
+| `plugin/agent-toolset-put-ok.json` | http | false | 툴셋 끄기(configured·description 함께 돌려줌) |
 | `plugin/agents-avatar-not-found.json` | http | false | 읽을 수 있는 사진이 없는 직원(404 avatar_not_found, details.profile) |
 | `plugin/agents-avatar-ok.json` | http | false | 직원 사진(200 image/png, Cache-Control private, no-store. 본문 바이트는 예시에 없음, `response: null`) |
 | `plugin/agents-avatar-profile-not-found.json` | http | false | Hermes에 없는 직원의 사진(404 profile_not_found) |
 | `plugin/agents-get-not-found.json` | http | false | Hermes에 없는 직원(404) |
-| `plugin/agents-get-ok.json` | http | false | 직원 정보: 이름·역할·툴셋(연결 여부)·스킬 |
+| `plugin/agents-get-ok.json` | http | false | 직원 정보: 이름·역할·툴셋(연결 여부·설명)·스킬 |
 | `plugin/agents-list-hermes-unavailable.json` | http | false | Hermes에 연결할 수 없음(503) |
 | `plugin/vault-ok.json` | http | false | 금고 출처 조회 |
+| `plugin/vault-v2-signing.json` | http | false | 가상 v2 조회와 서명 벡터(vector는 시험 전용) |
 | `plugin/vault-pending.json` | http | false | 미등록 기기의 잠금 요청 조회 |
+| `plugin/vault-consent.json` | http | false | 헤드의 카드 입력 허용 대기 조회(vault.consent, 화면 없음) |
+| `plugin/vault-consent-head.json` | http | false | 헤드 본인의 카드 입력 허용 대기와 이전 결정 조회 |
+| `plugin/vault-staff.json` | http | false | 등록 기기의 직원별 잠금 요청 경로 조회 |
 | `plugin/vault-invalid.json` | http | false | 금고 일회 티켓 누락 |
 | `plugin/vault-update-conflict.json` | http | false | 금고 수정 버전 충돌 |
 | `plugin/agents-list-ok.json` | http | false | 직원 목록(역할이 없으면 null, 사진이 있는 atlas만 avatar_version 문자열) |
@@ -1499,6 +1567,9 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 | `plugin/app-release-archive-ok.json` | http | false | 압축 파일 내려받기(이진 본문: `response: null`, `response_content_type`·`response_headers`만, 0.3절) |
 | `plugin/app-release-not-found.json` | http | false | 게시된 빌드가 없거나 게시 기록이 올바르지 않음(404 app_release_not_found) |
 | `plugin/app-release-ok.json` | http | false | 게시된 최신 앱 빌드 정보(AppRelease, 파일 이름·경로 없음) |
+| `plugin/attachments-get-image-ok.json` | http | false | 보낸 사진 읽기(200, data_base64) |
+| `plugin/attachments-get-not-found.json` | http | false | 보낸 사진 읽기: 없거나 다른 주제·만료 첨부(404) |
+| `plugin/attachments-get-not-image.json` | http | false | 보낸 사진 읽기: 사진이 아닌 첨부(400) |
 | `plugin/attachments-upload-invalid.json` | http | false | base64가 깨진 첨부(400) |
 | `plugin/attachments-upload-ok.json` | http | false | 이미지 첨부 올리기(Attachment 반환) |
 | `plugin/attachments-upload-too-large.json` | http | false | 디코드 16 MiB 초과(413, data_base64는 자리표시) |
@@ -1520,12 +1591,26 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 | `plugin/device-poll.json` | http | false | 기기 작업 대기 |
 | `plugin/device-invalid.json` | http | false | 기기 채널 누락 |
 | `plugin/browser-preview-invalid.json` | http | false | 브라우저 미리보기 탭 지정 거부 |
+| `plugin/browser-preview-click.json` | http | false | 미리보기 화면 직접 누르기 |
+| `plugin/browser-preview-click-stale.json` | http | false | 지난 화면 누르기 거부(409) |
+| `plugin/browser-preview-keypad.json` | http | false | 미리보기 숫자 키패드 입력 |
+| `plugin/browser-preview-keypad-not-found.json` | http | false | 숫자 버튼을 찾지 못함(409) |
+| `plugin/secure-inputs-list.json` | http | false | 보안 입력 요청 목록 |
+| `plugin/secure-input-submit.json` | http | false | 보안 입력 값 넣기 |
+| `plugin/secure-input-stale.json` | http | false | 바뀐 페이지라 넣지 않음(409) |
+| `plugin/secure-input-rejected.json` | http | false | 입력 제한으로 전송하지 않음(409) |
+| `plugin/secure-input-unconfirmed.json` | http | false | 전송 후 전체 입력을 확인할 수 없음(409) |
+| `plugin/secure-input-not-found.json` | http | false | 없는 보안 입력 요청(404) |
+| `plugin/secure-input-cancel.json` | http | false | 보안 입력 취소 |
+| `plugin/secure-inputs-list-invalid.json` | http | false | 보안 입력 목록 쿼리 거부 |
+| `plugin/secure-input-cancel-not-found.json` | http | false | 없는 보안 입력 취소(404) |
 | `plugin/event-agent-status.json` | event | false | 직원 상태가 바뀜 |
 | `plugin/event-approval-requested.json` | event | false | 허락 요청이 들어옴 |
 | `plugin/event-approval-requested-origin.json` | event | false | 헤드가 넘긴 글에서 생긴 허락 요청의 approval.requested(10종 표 밖의 변형 예시: `pending.origin` 있음, V7.7) |
 | `plugin/event-approval-resolved.json` | event | false | 허락 요청이 응답됨 |
 | `plugin/event-message-activity.json` | event | false | 직원 답의 도구 활동이 시작됨(message.activity) |
 | `plugin/event-message-completed.json` | event | false | 직원 답이 끝남(전체 본문 포함) |
+| `plugin/event-message-completed-search.json` | event | false | 검색 결과 사진 한 장이 있는 헤드의 완료 답변 |
 | `plugin/event-message-created-card.json` | event | false | 고객 채널에서 가져온 카드 메시지의 message.created(10종 표 밖의 변형 예시: state completed, deliveries 빈 배열, card 있음) |
 | `plugin/event-message-created.json` | event | false | 직원 답 메시지가 시작됨(스트리밍 상태, 본문 비어 있음) |
 | `plugin/event-message-delta.json` | event | false | 답변 조각(재생되지 않는 실시간 전용 이벤트) |
@@ -1622,6 +1707,7 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 | `plugin/messages-list-route.json` | http | false | 헤드가 연결한 주제의 메시지: `route`가 붙은 사용자 글(받는 직원 atlas 하나)과 atlas의 답(`route` 없음, V7.5) |
 | `plugin/messages-list-delegation.json` | http | false | 관제실 주제의 메시지(V7.7): 사용자 글, 헤드의 답 둘. 첫 답은 넘긴 위임의 `delegations`(`role: sent`), 둘째 답은 보고(`role: report`) |
 | `plugin/messages-list-ok.json` | http | false | 주제 채팅 최신 페이지(오래된 쪽 커서 있음, 사용자 1·직원 답 2·허락받은 일은 cleared, 마지막 직원 답에 활동 2개: 도구 1·스킬 1) |
+| `plugin/messages-list-search.json` | http | false | 헤드의 검색 결과 사진이 있는 주제의 재조회 |
 | `plugin/messages-send-attachment-not-found.json` | http | false | 없는 첨부 id(404) |
 | `plugin/messages-send-customer-button.json` | http | false | 카드 버튼 글자 `승인`을 그대로 사용자 메시지로 전송(recipient_rule last_responder) |
 | `plugin/messages-send-invalid-mode.json` | http | false | mode가 queue·steer가 아님(400) |
@@ -1757,6 +1843,7 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 - **V7.5(헤드 에이전트와 헤드 기억, 고용 템플릿).** 경로 13행(`GET·PUT /head`, `GET /head/scope`, `PUT /head/scope/{profile}`, `GET /head/memory`, `GET·PATCH·DELETE /head/memory/{memory_id}`, `POST /head/memory/rebuild`(202), `POST /head/memory/consolidations`, `POST /head/memory/consolidations/{run_id}/revert`, `GET·PUT /hire-template`, 경로 표 61행 → 74행), 1.9.1절 도구 hejo_head, 1.4절·2절 `profiles.create`의 `clone_from`과 `HermesAdmin.create_profile(…, clone_from="default")`, 1.12절 헤드 관리 요청 네 가지, 3절 id 접두(`mem_`·`hjob_`·`c_`)와 상수 41개, 5절 `Message.route`(연결된 글에만 있는 선택 필드)와 리소스 `Head`·`HeadMemoryStatus`·`HeadScopeAgent`·`Memory`·`MemoryDetail`·`HeadJob`, 6절 **고용 템플릿**·**헤드 에이전트**·**헤드 관리 범위**·**헤드 기억**과 내부 프로필(고용 템플릿·정리 담당)의 목록 거르기, 9.7절 헤드 기억 주입과 브리핑의 자리, 10절 스키마 3 안의 추가(표 7개·열 6개·FTS5 색인과 트리거·`meta` 키 2개), 12절 오류 코드 9개(`revision_conflict`·`role_conflict`·`head_scope_conflict`·`head_not_assigned`·`request_conflict`·`hire_template_missing` 409, `memory_not_found`·`consolidation_not_found` 404, `invalid_memory` 422)를 더했다. `Agent` 리소스·이벤트 10종·`/settings`는 그대로다(새 이벤트 종류 없음). `contract_version`은 추가 필드·경로라 `"1"` 그대로다. 예시 43개를 더해 예시 파일은 모두 327개(`hermes/` 48, `plugin/` 279)다: `head-*` 35개, `hire-template-*` 6개(GET·PUT `/hire-template`), `hire-template-missing`(POST `/hire`의 409), `messages-list-route`(Message.route). 기존 예시는 고치지 않았다.
 - **V7.6(관제실).** 5절 `Project.kind`에 `head`, 리소스 `Head`에 `project_id`(관제실 id, 없으면 `null`)를 더했고, 6절에 **관제실** 문단(헤드 전용 내장 프로젝트: 헤드 지정 때 하나 만들고 구성원·담당은 헤드 지정을 따르며 목록·일반 수정 경로에서 빠진다. 작업 폴더가 없어 `workspace_path`가 `""`이고, 5절 `Project.workspace_path`·6절 작업 폴더·10절 시작 때 채우기에 그 예외를 적었다)과 `GET·PUT /head`의 관제실 문장, `GET /projects`의 목록 제외를 더했다. 경로·이벤트·오류 코드 표의 행 수와 스키마는 그대로다(`projects.kind`의 값만 하나 늘었다). `contract_version`은 `"1"` 그대로다. 예시: Head가 든 5개(`head-get-ok`, `head-get-unassigned`, `head-put-ok`, `head-put-memory-profile`, `head-put-clear`)에 `project_id`를 더했고 2개(`projects-get-head`, `projects-delete-head`)를 더해 예시 파일은 모두 329개(`hermes/` 48, `plugin/` 281)다.
 - **V7.7(헤드 저장소와 위임 보고).** 경로·이벤트 종류·오류 코드는 늘지 않는다(경로 표 74행, 이벤트 10종 그대로). 1.9.1절 헤드 도구에 `files`·`file_save`·`file_delete`와 `connect`의 `instruction?`·`file_ids?`, 연결의 같음 판정 변경(같은 턴·모든 인자). 3절 상수 12개(`HEAD_FILES_*`·`HEAD_FILE_MAX_BYTES`·`HEAD_INSTRUCTION_MAX_CHARS`·`HEAD_ORIGIN_QUOTE_MAX_CHARS`·`HEAD_RELAY_*`·`HEAD_DELEGATE_MAX_ROUNDS`). 5절 선택 필드 `Message.route.authored`·`Message.delegations`·`Pending.origin`. 6절 **헤드 저장소**·**위임과 자동 보고**, **전달 다시 시도**의 보고 전달 규칙. 9.7절 저장소 줄·보고 턴·대신 쓴 글의 브리핑 줄. 10절 표 `head_files`·`head_delegations`, 열 `deliveries.head_relay`(스키마 번호 3 그대로). 예시 3개(`plugin/messages-list-delegation.json`, `plugin/pending-list-origin.json`, `plugin/event-approval-requested-origin.json`): http 270, event 13. 설계 근거와 수락 기준은 `docs/changes/head-delegation/handoff.md`.
+- **툴셋 설명과 연결 판정.** 경로·이벤트·오류 코드·예시 파일 수는 그대로다. `GET /agents/{profile}`·`GET·PUT /agents/{profile}/config`의 `toolsets` 원소와 `PUT /agents/{profile}/toolsets/{name}` 응답에 `description str`(플러그인 한국어 표 `toolset_guide.py`에서만 옴, 1~120자, 모르면 `""`)을 더했다(5절·6절 **직원 정보**). 고용 템플릿의 `toolsets [{name, configured}]`는 그대로다. 1.4절 `configured`는 레지스트리 표에 있고 `available`이 `true`가 아닐 때만 `false`이고 표에 없거나 읽지 못하면 `true`다. 툴셋이 든 예시 8개(`agents-get-ok`, `agent-config-get-ok`, `agent-config-put-*` 성공 5개, `agent-toolset-put-ok`)에 `description`을 더했다. `check-examples.py`는 툴셋 줄의 `description`(0~120자 문자열)을 검사하고 옛 모양도 받는다.
 
 ## 16. 구현 참고 (계약 본문이 아님)
 

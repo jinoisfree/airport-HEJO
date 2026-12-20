@@ -306,6 +306,8 @@ class ReplyInfo:
     state: str                       # "done" | "failed"
     text: str                        # 직원 답 본문("" 가능)
     error_code: str | None
+    has_vault_activity: bool = False  # 보고 안내용. 승인·실행 여부를 나타내지 않는다.
+    activities_truncated: bool = False
 
 
 @dataclass(frozen=True)

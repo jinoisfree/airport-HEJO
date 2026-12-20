@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import secrets
 import sqlite3
 import threading
@@ -336,7 +337,11 @@ CREATE TABLE IF NOT EXISTS head_delegations (
 );
 CREATE INDEX IF NOT EXISTS head_delegations_origin ON head_delegations(origin_delivery_id);
 CREATE INDEX IF NOT EXISTS head_delegations_report ON head_delegations(report_delivery_id);
-CREATE INDEX IF NOT EXISTS head_delegations_state ON head_delegations(state)
+CREATE INDEX IF NOT EXISTS head_delegations_state ON head_delegations(state);
+CREATE TABLE IF NOT EXISTS payment_screens (
+  delegation_id TEXT PRIMARY KEY NOT NULL REFERENCES head_delegations(id) ON DELETE CASCADE,
+  attachment_id TEXT UNIQUE NOT NULL REFERENCES attachments(id) ON DELETE CASCADE
+)
 """.strip()
 
 # (표, 열, 정의). `messages.head_route`는 연결된 글의 `route`(JSON), `messages.head_brief`는 그 글의 전달에만 붙는 브리핑이다.
@@ -439,6 +444,91 @@ class Store:
             "PRIMARY KEY (profile, access_hash))"
         )
         self._ensure_head()
+        self._ensure_vault()
+
+    def _ensure_vault(self) -> None:
+        # 버전 3의 기존 표는 변경하지 않는다. 이름이 같은 다른 구조는 사용하지 않는다.
+        schemas = {
+            "vault_audit": "id TEXT PRIMARY KEY, profile TEXT NOT NULL, action TEXT NOT NULL, "
+                           "decision TEXT NOT NULL, state TEXT NOT NULL, at INTEGER NOT NULL",
+            "vault_consumption": "digest BLOB PRIMARY KEY, at INTEGER NOT NULL",
+            "vault_backup_policy": "profile TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 0, "
+                                   "interval_days INTEGER NOT NULL DEFAULT 1, retention_days INTEGER NOT NULL DEFAULT 30, "
+                                   "last_run INTEGER, last_state TEXT",
+        }
+        with self.txn():
+            for table, columns in schemas.items():
+                definition = f"CREATE TABLE {table} ({columns})"
+                existing = self.one("SELECT sql FROM sqlite_master WHERE name=?", (table,))
+                if existing is None:
+                    self.run(definition)
+                elif existing["sql"] != definition:
+                    raise StoreError("금고 저장 구조가 일치하지 않습니다.")
+            self.run("CREATE INDEX IF NOT EXISTS vault_audit_at ON vault_audit(at)")
+            self.expire_vault_history()
+            # 이전 프로세스의 외부 요청은 완료 여부를 단정하거나 재전송할 수 없다.
+            self.run("UPDATE vault_audit SET state='unknown' WHERE state='running'")
+
+    def expire_vault_history(self) -> None:
+        # 미확정 실행의 중복 방지 기록은 감사 이력과 수명이 다르다.
+        with self.txn():
+            self.run("DELETE FROM vault_audit WHERE at <= ?", (int(self.clock.now().timestamp()) - 30 * 86400,))
+
+    def vault_claim(self, key: str) -> bool:
+        """외부 동작 전 원본을 한 번만 선점한다. 미확정 키는 자동 해제하지 않는다."""
+        if not key or not isinstance(key, str):
+            raise ValueError
+        digest = hashlib.sha256(key.encode()).digest()
+        with self.txn():
+            return self.run("INSERT OR IGNORE INTO vault_consumption(digest, at) VALUES (?, ?)",
+                            (digest, int(self.clock.now().timestamp()))).rowcount == 1
+
+    def vault_claimed(self, key: str) -> bool:
+        """선점 여부만 읽는다. 결제 카드를 만들기 전에 이미 실행된 거래를 거른다."""
+        if not key or not isinstance(key, str):
+            raise ValueError
+        digest = hashlib.sha256(key.encode()).digest()
+        return self.one("SELECT 1 FROM vault_consumption WHERE digest=?", (digest,)) is not None
+
+    def vault_settle(self, id: str, state: str) -> bool:
+        """결과 불명인 결제를 제공자 조회 결과로만 확정한다. 다른 상태는 바꾸지 않는다."""
+        if state not in ("succeeded", "failed"):
+            raise ValueError
+        with self.txn():
+            return self.run(
+                "UPDATE vault_audit SET state=?, at=? WHERE id=? AND action='payment.use' "
+                "AND decision='approved' AND state='unknown'",
+                (state, int(self.clock.now().timestamp()), id)).rowcount == 1
+
+    def vault_record(self, id: str, profile: str, action: str, decision: str, state: str) -> dict:
+        if action not in ("lock", "vault.unlock", "login.use", "password.fill", "payment.use",
+                          "manager.auth", "identity.verify", "vault.consent"):
+            raise ValueError
+        if not ((decision in ("denied", "expired") and state == "not_started")
+                or (decision == "approved" and state in ("not_started", "running", "succeeded", "failed", "unknown"))):
+            raise ValueError
+        at = int(self.clock.now().timestamp())
+        with self.txn():
+            self.expire_vault_history()
+            changed = self.run(
+                "INSERT INTO vault_audit(id,profile,action,decision,state,at) VALUES (?,?,?,?,?,?) "
+                "ON CONFLICT(id) DO UPDATE SET state=excluded.state, at=excluded.at "
+                "WHERE profile=excluded.profile AND action=excluded.action AND decision=excluded.decision "
+                "AND state IN ('running','not_started') AND decision='approved'",
+                (id, profile, action, decision, state, at))
+            if not changed.rowcount:
+                raise ValueError
+        return dict(id=id, profile=profile, action=action, decision=decision, state=state, at=at)
+
+    def vault_results(self, profiles, *, head: str | None = None) -> list[dict]:
+        allowed = sorted(set(profiles) - {head})
+        with self.txn():
+            self.expire_vault_history()
+            marks = ",".join("?" for _ in allowed) or "NULL"
+            rows = self.all("SELECT id,profile,action,decision,state,at FROM vault_audit "
+                            f"WHERE profile IN ({marks}) OR (profile=? AND action='vault.consent') "
+                            "ORDER BY at DESC, rowid DESC LIMIT 100", (*allowed, head))
+            return [dict(row) for row in rows]
 
     def _ensure_customer_connected_at(self) -> None:
         """10단계 보완 1(계약 10절): 번호를 올리지 않는 열 추가. 시작할 때마다 `projects.customer_connected_at`이 있는지 열 유무로 보고

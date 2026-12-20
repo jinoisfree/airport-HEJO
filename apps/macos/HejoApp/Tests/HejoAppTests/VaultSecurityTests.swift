@@ -9,6 +9,7 @@ private actor SecurityTransport: HTTPTransport {
     enum Scenario {
         case recovery, lockRejected, unlockFailed, lockMismatch, missing, staleSetting, queryFailure, delayed
         case delayedUnlock, disabledAfterUnlock, partialList, expired, emptyList, delayedList
+        case failedRecheck, unauthorized, delayedRecheck
     }
     private let failingManager: VaultManager?
     private let scenario: Scenario
@@ -27,6 +28,8 @@ private actor SecurityTransport: HTTPTransport {
         let data = try #require(request.httpBody)
         let body = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
         let action = try #require(body["action"] as? String)
+        let params = try #require(body["params"] as? [String: Any])
+        #expect((params["password"] != nil) == (action == "unlock"))
         #expect(body["profile"] as? String == "atlas")
         actions.append(action)
         let json: String
@@ -56,8 +59,16 @@ private actor SecurityTransport: HTTPTransport {
                 break
             }
             if let failingManager {
+                if scenario == .failedRecheck && actions.filter({ $0 == "sources" }).count == 2 {
+                    return HTTPResponse(status: 502)
+                }
+                if !firstQuery && scenario == .delayedRecheck {
+                    firstRequest.continuation.finish()
+                    for await _ in release.stream {}
+                }
                 let other = failingManager == .onepassword ? "bitwarden" : "onepassword"
-                json = #"{"sources":[{"name":"\#(failingManager.rawValue)","enabled":true,"installed":true,"unlocked":false},{"name":"\#(other)","enabled":true,"installed":true,"unlocked":\#(firstQuery)}]}"#
+                let peerOpen = firstQuery || scenario == .unlockFailed
+                json = #"{"sources":[{"name":"\#(failingManager.rawValue)","enabled":true,"installed":true,"unlocked":false},{"name":"\#(other)","enabled":true,"installed":true,"unlocked":\#(peerOpen)}]}"#
                 break
             }
             if scenario == .delayed && firstQuery {
@@ -79,7 +90,10 @@ private actor SecurityTransport: HTTPTransport {
                 firstRequest.continuation.finish()
                 for await _ in release.stream {}
             }
-            if scenario == .unlockFailed { return HTTPResponse(status: 502) }
+            if scenario == .unauthorized { return HTTPResponse(status: 401) }
+            if scenario == .unlockFailed || scenario == .failedRecheck || scenario == .delayedRecheck {
+                return HTTPResponse(status: 502)
+            }
             unlocked = true
             json = #"{"name":"bitwarden","unlocked":true}"#
         case "lock":
@@ -97,7 +111,66 @@ private actor SecurityTransport: HTTPTransport {
     func openStream(_ request: URLRequest) async throws -> HTTPStream { throw URLError(.unsupportedURL) }
 }
 
+private actor LockAllTransport: HTTPTransport {
+    private(set) var locks: [String] = []
+    func send(_ request: URLRequest) async throws -> HTTPResponse {
+        if request.url?.lastPathComponent == "agents" {
+            return HTTPResponse(status: 200, body: Data(#"{"items":[{"profile":"atlas","display_name":"Atlas"},{"profile":"nova","display_name":"Nova"}]}"#.utf8))
+        }
+        let data = try #require(request.httpBody)
+        let body = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let profile = try #require(body["profile"] as? String)
+        let json: String
+        switch body["action"] as? String {
+        case "prepare": json = #"{"ticket":"sample"}"#
+        case "lock":
+            let params = try #require(body["params"] as? [String: String])
+            let manager = try #require(params["name"])
+            locks.append(profile + "/" + manager)
+            if profile == "atlas", manager == "onepassword" { return HTTPResponse(status: 502) }
+            json = #"{"locked":true}"#
+        case "sources":
+            json = #"{"sources":[{"name":"onepassword","enabled":true,"installed":true,"unlocked":false},{"name":"bitwarden","enabled":true,"installed":true,"unlocked":\#(profile == "nova")}]}"#
+        default: throw URLError(.unsupportedURL)
+        }
+        return HTTPResponse(status: 200, body: Data(json.utf8))
+    }
+    func openStream(_ request: URLRequest) async throws -> HTTPStream { throw URLError(.unsupportedURL) }
+}
+
 @MainActor struct VaultSecurityTests {
+    @Test func lockAllRequiresAcknowledgementAndRecheckPerManager() async {
+        let server = LockAllTransport()
+        let client = PluginClient(baseURL: URL(string: "https://example.com")!,
+                                  credential: .sessionCookie("sample"), transport: server)
+        let model = VaultCoordinator(client: client, head: nil)
+        await model.loadAgents()
+        let batch = VaultLockAll(profiles: model.agents.map(\.profile))
+        await batch.run(model)
+        await batch.run(model)
+        #expect(await server.locks == ["atlas/onepassword", "atlas/bitwarden", "nova/onepassword", "nova/bitwarden"])
+        #expect(batch.results["atlas"] == "1Password · 잠금 확인 실패   Bitwarden · 잠김 확인")
+        #expect(batch.results["nova"] == "1Password · 잠김 확인   Bitwarden · 잠금 확인 실패")
+        #expect(!model.isChangingSecurity("atlas") && !model.isChangingSecurity("nova"))
+        let missing = VaultSource(name: "onepassword", enabled: true, installed: false, unlocked: false)
+        #expect(!VaultSecurityChange.lock(.onepassword).confirmed(by: [missing]))
+    }
+
+    @Test func protectedInputEndsOnCancellationOrConsumption() {
+        var input = VaultUnlockInput()
+        input.password = "  "
+        #expect(input.consume() == nil)
+        input.password = " sample "
+        input.discard()
+        #expect(input.password.isEmpty)
+        #expect(input.consume() == nil)
+        var submitted = VaultUnlockInput()
+        submitted.password = " sample "
+        #expect(submitted.consume() == " sample ")
+        #expect(submitted.password.isEmpty)
+        #expect(submitted.consume() == nil)
+    }
+
     @Test func consentAndCancellationKeepEmptyResponseDistinctFromNoLookup() async throws {
         for scenario in [SecurityTransport.Scenario.emptyList, .delayedList] {
             let server = SecurityTransport(scenario)
@@ -158,7 +231,9 @@ private actor SecurityTransport: HTTPTransport {
         #expect(state.employeeListSummary(model: model, profile: "atlas")?.contains("atlas · 목록 조회 실패") == true)
         #expect(state.recheckSummary(for: .bitwarden, model: model, profile: "atlas") == nil)
         await state.run(model, profile: "atlas", recheck: .bitwarden)
-        #expect(state.recheckSummary(for: .bitwarden, model: model, profile: "atlas")?.contains("잠김") == true)
+        let status = state.recheckSummary(for: .bitwarden, model: model, profile: "atlas")
+        #expect(status?.contains("잠금 해제됨 → 잠김") == true)
+        #expect(status?.contains("계정 인증 미확인") == true)
         #expect(state.listSummary(for: .bitwarden, model: model, profile: "atlas") == nil)
         #expect(VaultManager.onepassword.status(in: state.sources) == .unlocked)
         model.requestSecurity(for: "nova")
@@ -246,10 +321,10 @@ private actor SecurityTransport: HTTPTransport {
         }
     }
 
-    @Test func failedChangeKeepsOnlyHistoricalStatusUntilRecheck() async {
+    @Test func failedChangeAndFailedRecheckKeepOnlyHistoricalStatus() async {
         for manager in VaultManager.allCases {
             let other: VaultManager = manager == .onepassword ? .bitwarden : .onepassword
-            let server = SecurityTransport(.unlockFailed, failingManager: manager)
+            let server = SecurityTransport(.failedRecheck, failingManager: manager)
             let client = PluginClient(baseURL: URL(string: "https://example.com")!,
                                       credential: .sessionCookie("sample"), transport: server)
             let model = VaultCoordinator(client: client, head: nil)
@@ -263,12 +338,47 @@ private actor SecurityTransport: HTTPTransport {
             #expect(state.previousStatus(for: manager) == nil)
             #expect(state.previousStatus(for: other) == .unlocked)
             #expect(state.errorMessage?.contains("private-input") == false)
+            #expect(state.errorMessage?.contains("상태 조회에 실패") == true)
             await state.run(model, profile: "atlas")
             #expect(state.previousStatus(for: other) == nil)
             #expect(other.status(in: state.sources) == .locked)
             #expect(state.errorMessage == nil)
-            #expect(await server.actions == ["prepare", "sources", "prepare", "unlock", "prepare", "sources"])
+            #expect(await server.actions.filter { $0 != "prepare" } == ["sources", "unlock", "sources", "sources"])
         }
+    }
+
+    @Test func expiredAppSessionStopsFailureRecovery() async {
+        let server = SecurityTransport(.unauthorized)
+        let client = PluginClient(baseURL: URL(string: "https://example.com")!,
+                                  credential: .sessionCookie("sample"), transport: server)
+        let model = VaultCoordinator(client: client, head: nil)
+        model.profile = "atlas"
+        let state = VaultSecurityState()
+        await state.run(model, profile: "atlas", change: .unlock(.bitwarden), password: "sample")
+        #expect(model.profile == nil)
+        #expect(state.sources.isEmpty && state.errorMessage == nil)
+        #expect(await server.actions == ["prepare", "unlock"])
+    }
+
+    @Test func lateFailureRecoveryAfterHeadLockIsDiscarded() async {
+        let server = SecurityTransport(.delayedRecheck, failingManager: .bitwarden)
+        let client = PluginClient(baseURL: URL(string: "https://example.com")!,
+                                  credential: .sessionCookie("sample"), transport: server)
+        let model = VaultCoordinator(client: client, head: nil)
+        model.profile = "atlas"
+        let state = VaultSecurityState()
+        await state.run(model, profile: "atlas")
+        let request = Task {
+            await state.run(model, profile: "atlas", change: .unlock(.bitwarden), password: "sample")
+        }
+        for await _ in server.firstRequest.stream {}
+        model.headLockChanged("atlas")
+        server.release.continuation.finish()
+        await request.value
+        #expect(state.sources.isEmpty && state.errorMessage == nil)
+        #expect(state.previousStatus(for: .onepassword) == nil)
+        #expect(!model.isChangingSecurity("atlas"))
+        #expect(await server.actions == ["prepare", "sources", "prepare", "unlock", "prepare", "sources"])
     }
 
     @Test func testLateResponseAfterReturningToProfile() async {
@@ -292,27 +402,31 @@ private actor SecurityTransport: HTTPTransport {
 
     @Test func uncertainUnlockDoesNotRetryOrBlamePassword() async {
         for manager in VaultManager.allCases {
-            let server = SecurityTransport(.unlockFailed)
+            let other: VaultManager = manager == .onepassword ? .bitwarden : .onepassword
+            let server = SecurityTransport(.unlockFailed, failingManager: manager)
             let client = PluginClient(baseURL: URL(string: "https://example.com")!,
                                       credential: .sessionCookie("sample"), transport: server)
             let model = VaultCoordinator(client: client, head: nil)
             model.profile = "atlas"
             let state = VaultSecurityState()
             await state.run(model, profile: "atlas", change: .unlock(manager), password: "sample")
-            #expect(await server.actions == ["prepare", "unlock"])
+            #expect(await server.actions == ["prepare", "unlock", "prepare", "sources"])
             #expect(state.errorMessage?.contains(manager.title) == true)
             #expect(state.errorMessage?.contains("실행 경로") == true)
             #expect(state.errorMessage?.contains("sample") == false)
-            #expect(state.sources.isEmpty)
+            #expect(manager.status(in: state.sources) == .locked)
+            #expect(other.status(in: state.sources) == .unlocked)
         }
     }
 
     @Test func ownerCheckUsesOnlyTheSelectedEmployeeAndManager() {
         let op = VaultManager.onepassword.ownerCheck(profile: "atlas")
         #expect(op?.command == "python3 -I scripts/vault/managers/check_manager.py atlas onepassword")
+        #expect(op?.verify == "python3 -I scripts/vault/managers/check_manager.py atlas onepassword --verify-owner")
         #expect(op?.environment.contains("OP_CONFIG_DIR은 $HERMES_HOME/onepassword") == true)
         let bw = VaultManager.bitwarden.ownerCheck(profile: "nova-2")
         #expect(bw?.command == "python3 -I scripts/vault/managers/check_manager.py nova-2 bitwarden")
+        #expect(bw?.verify == "python3 -I scripts/vault/managers/check_manager.py nova-2 bitwarden --verify-owner")
         #expect(bw?.environment.contains("profiles/nova-2") == true)
         #expect(bw?.environment.contains("BITWARDENCLI_APPDATA_DIR은 $HERMES_HOME/bitwarden") == true)
         for name in ["", "-x", "../atlas", "atlas\n", "atlas nova", "$(id)", "atlas;id",
@@ -327,6 +441,8 @@ private actor SecurityTransport: HTTPTransport {
             #expect(text.contains("인증 미확인"))
             #expect(text.contains(manager.title))
             #expect(text.contains("직접 인증"))
+            #expect(text.contains("로컬 터미널"))
+            #expect(text.contains(manager == .onepassword ? "user_uuid" : "userId"))
             #expect(text.contains(manager == .onepassword ? "op whoami" : "bw status"))
         }
     }
@@ -371,7 +487,7 @@ private actor SecurityTransport: HTTPTransport {
                 #expect(state.sources.isEmpty)
             default:
                 await state.run(model, profile: "atlas", change: .lock(.bitwarden))
-                if scenario == .lockMismatch {
+                if scenario == .lockMismatch || scenario == .lockRejected {
                     #expect(state.sources.first?.unlocked == true)
                 } else {
                     #expect(state.sources.isEmpty)
@@ -395,6 +511,9 @@ private actor SecurityTransport: HTTPTransport {
             #expect(warning.contains("다른 세션"))
             #expect(warning.contains("browser_vault"))
             #expect(warning.contains("HEJO 승인 없이"))
+            #expect(warning.contains("업무가 끝나거나 연결이 끊겨도"))
+            #expect(warning.contains("자동으로 다시 잠그지 않습니다"))
+            #expect(warning.contains("관리자의 만료 정책"))
             #expect(VaultSecurityChange.unlock(manager).needsPassword)
         }
     }

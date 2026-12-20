@@ -1,4 +1,4 @@
-"""같은 실행 환경에서만 직원 잠금 요청을 한 번 접수한다."""
+"""같은 실행 환경의 직접 접수와 독립 직원의 요청 의사를 구분한다."""
 
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -40,6 +40,8 @@ def test_only_validated_manager_reaches_relay():
     relay = Mock(return_value=True)
     home = Mock(return_value="mira")
     tool = make_handler(SimpleNamespace(profile_name="mira"), home, relay)
+    assert tool(dict(args, action="vault.unlock"), session_id="session") == '{"ok":false}'
+    relay.assert_not_called()
 
     def switch_manager():
         args["manager"] = "bitwarden"
@@ -64,7 +66,7 @@ def _register_test_device(home):
     return key, device
 
 
-def _detached_calls(home, profile, session):
+def _detached_calls(home, profile, session, *, staff=False):
     import json
     import os
     import subprocess
@@ -74,11 +76,34 @@ def _detached_calls(home, profile, session):
     employee.mkdir(parents=True, exist_ok=True)
     script = Path(__file__).resolve().parents[2] / "scripts/vault/relay/detached.py"
     result = subprocess.run(
-        [sys.executable, "-IB", str(script)], close_fds=True, check=True, timeout=10,
+        [sys.executable, "-IB", str(script)] + (["--staff"] if staff else []),
+        close_fds=True, check=True, timeout=10,
         env={"HOME": os.environ["HOME"], "HERMES_HOME": str(employee)},
         input=json.dumps(session), text=True, stdout=subprocess.PIPE,
     )
     return json.loads(result.stdout)
+
+
+def test_detached_tool_needs_both_events_and_fresh_receipt(isolated_home):
+    from hejo_app.head.vault_relay import VaultRelay
+
+    relay = VaultRelay()
+    first, second, rejected = _detached_calls(isolated_home, "mira", "session", staff=True)
+
+    def collect(admission, result):
+        receipt = dict(admission_id=admission, status="queued", ref={"session_id": "session"})
+        turn = relay.begin("session", "epoch", 0, receipt)
+        context = dict(session_id="session", replay_epoch="epoch", admission_id=admission, execution_generation=1)
+        tool = dict(name="hejo_vault_request", tool_id="model", args={"manager": "bitwarden"})
+        assert turn.accept(dict(context, type="message.start", seq=1, payload={})) is None
+        assert turn.accept(dict(context, type="tool.start", seq=2, payload=tool)) is None
+        return turn.accept(dict(context, type="tool.complete", seq=3,
+                                payload=dict(tool, is_error=False, result=result)))
+
+    assert collect("first", first) == "bitwarden"
+    assert collect("again", first) is None
+    assert collect("second", second) == "bitwarden"
+    assert collect("bad", rejected) is None
 
 
 @async_test

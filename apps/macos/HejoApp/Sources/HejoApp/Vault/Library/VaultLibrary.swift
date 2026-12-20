@@ -50,6 +50,17 @@ struct VaultFilter {
     var query = ""
     var kind: VaultKind?
     var starred = false
+    var exactDomain = false
+
+    // 검색 결과는 승인 근거로 쓰지 않는다. 입력은 포트·경로가 없는 호스트만 받는다.
+    private func matchesDomain(_ query: String, origin: String) -> Bool {
+        guard !query.isEmpty, query.utf8.allSatisfy({ $0 < 128 }),
+              query.wholeMatch(of: /[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*/) != nil,
+              let url = URLComponents(string: origin.contains("://") ? origin : "https://" + origin),
+              url.scheme?.lowercased() == "https", url.user == nil, url.password == nil,
+              let host = url.percentEncodedHost, !host.contains("%") else { return false }
+        return host.lowercased() == query.lowercased()
+    }
 
     func rows(_ items: [String: [VaultItem]], profile: String?, favorites: Set<String>) -> [VaultRow] {
         let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -59,6 +70,7 @@ struct VaultFilter {
                 guard let row = VaultRow(profile: owner, item: item),
                       kind == nil || row.kind == kind,
                       !starred || favorites.contains(row.id) else { return nil }
+                if exactDomain { return matchesDomain(search, origin: item.origin) ? row : nil }
                 let fields = [owner, item.label, item.origin, row.source, row.kind.title]
                 return search.isEmpty || fields.contains { $0.localizedCaseInsensitiveContains(search) } ? row : nil
             }
@@ -95,6 +107,8 @@ struct VaultListConsentButton: View {
 
 struct VaultLibrary: View {
     let model: VaultCoordinator
+    /// 설정 탭이 좁을 때 검색 줄을 두 줄로 나누고 목록 열을 줄인다.
+    var compact = false
     @Local private var filter = VaultFilter()
     @Local private var selection: String? = nil
     @Local private var operation: VaultOperation? = nil
@@ -107,20 +121,11 @@ struct VaultLibrary: View {
         VStack(alignment: .leading, spacing: 14) {
             header
             status
-            HStack(spacing: 12) {
-                TextField("직원, 이름, 사이트 검색", text: $filter.query)
-                    .textFieldStyle(.roundedBorder)
-                Picker("유형", selection: $filter.kind) {
-                    Text("전체").tag(nil as VaultKind?)
-                    ForEach(VaultKind.allCases, id: \.self) { kind in
-                        Text(kind.title).tag(Optional(kind))
-                    }
-                }
-                .labelsHidden().pickerStyle(.segmented).frame(width: 260)
-                Toggle(isOn: $filter.starred) {
-                    Label("즐겨찾기", systemImage: filter.starred ? "star.fill" : "star")
-                }
-                .toggleStyle(.button)
+            if compact {
+                HStack(spacing: 12) { searchField; domainToggle }
+                HStack(spacing: 12) { kindPicker; starToggle; Spacer(minLength: 0) }
+            } else {
+                HStack(spacing: 12) { searchField; domainToggle; kindPicker; starToggle }
             }
             HStack(spacing: 0) {
                 VStack(alignment: .leading, spacing: 0) {
@@ -147,7 +152,8 @@ struct VaultLibrary: View {
                         .listStyle(.inset)
                     }
                 }
-                .frame(minWidth: 245, idealWidth: 295, maxWidth: 360, maxHeight: .infinity, alignment: .topLeading)
+                .frame(minWidth: compact ? 210 : 245, idealWidth: compact ? 250 : 295, maxWidth: compact ? 300 : 360,
+                       maxHeight: .infinity, alignment: .topLeading)
                 Divider()
                 if let row = rows.first(where: { $0.id == selection }) {
                     detail(row)
@@ -171,10 +177,37 @@ struct VaultLibrary: View {
         }
     }
 
+    private var searchField: some View {
+        TextField(filter.exactDomain ? "HTTPS 도메인" : "직원, 이름, 사이트 검색", text: $filter.query)
+            .textFieldStyle(.roundedBorder)
+    }
+
+    private var domainToggle: some View {
+        Toggle("도메인 일치", isOn: $filter.exactDomain).toggleStyle(.button)
+    }
+
+    private var kindPicker: some View {
+        Picker("유형", selection: $filter.kind) {
+            Text("전체").tag(nil as VaultKind?)
+            ForEach(VaultKind.allCases, id: \.self) { kind in
+                Text(kind.title).tag(Optional(kind))
+            }
+        }
+        .labelsHidden().pickerStyle(.segmented).frame(width: 260)
+    }
+
+    private var starToggle: some View {
+        Toggle(isOn: $filter.starred) {
+            Label("즐겨찾기", systemImage: filter.starred ? "star.fill" : "star")
+        }
+        .toggleStyle(.button)
+    }
+
     private var header: some View {
         HStack {
             Text(model.profile ?? "전체 직원").lineLimit(1).font(.title2.bold())
             Spacer()
+            if model.profile == nil { VaultLockAllButton(model: model) }
             if let profile = model.profile {
                 if model.isChangingSecurity(profile) {
                     ProgressView().controlSize(.small)

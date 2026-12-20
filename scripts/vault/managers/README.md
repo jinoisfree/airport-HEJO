@@ -1,5 +1,7 @@
 # 직원별 CLI 상태 확인
 
+**실행 전 주의**  [Bitwarden 공개 구현](https://github.com/bitwarden/clients/blob/3383e47dc0f51e4cd07218dc152f164ec6209db2/apps/cli/src/commands/status.command.ts#L48-L71)에서 `bw status`는 사용자 ID가 있으면 자동 해제 키로 잠금 해제를 시도한다. 설치 버전의 동작은 별도로 확인해야 한다. 상태 변경이 허용되지 않은 환경에서는 이 진단을 실행하지 않는다. 두 관리자 모두 `owner_match`만으로 항목 조회나 자동 입력을 허용하지 않는다.
+
 서버 소유자가 직원의 동의를 받은 뒤 해당 직원의 전용 실행 환경에서 한 관리자씩 확인한다. 이 도구는 Apple Silicon Mac의 기본 Homebrew 설치 경로를 사용한다. 먼저 공식 배포본과 설치 경로를 확인한다.
 
 직원 전용 환경이 이미 아래 조건을 만족할 때만 실행한다. 검사를 통과하려고 새 빈 설정 폴더를 만들거나 공용 계정 설정을 복사하지 않는다.
@@ -13,9 +15,22 @@
     python3 -I scripts/vault/managers/check_manager.py atlas bitwarden
 
 1. 인증 전에 선택한 직원과 관리자에 해당하는 명령을 한 번 실행한다.
-2. 인증이 필요하면 소유자가 공식 화면에서 직접 인증하고 같은 직원 환경에서 같은 명령을 다시 실행한다. 잠금 또는 만료 이후에는 마지막 결과만 사용한다.
+2. 인증이 필요하면 소유자가 공식 화면에서 직접 인증하고 같은 직원 환경에서 같은 명령을 다시 실행한다. 아래 사용자 ID 대조도 진행한다. 잠금 또는 만료 이후에는 처음부터 다시 확인한다.
 3. HEJO에서 직원명을 대조하고 해당 관리자의 ‘인증 후 잠금 상태 확인’을 누른다. 앱은 계정 정보를 받지 않는다. 직원의 이전 목록을 비우고 두 관리자의 Hermes 상태를 다시 읽는다. CLI 상태와 다르면 직원 설정과 세션부터 점검한다.
 4. 보관함에서 별도 동의 후 목록을 다시 조회한다. 실패하거나 항목이 없으면 계정 연결을 확인할 수 없다.
+
+## 사용자 ID 대조
+
+소유자가 서버 로컬 터미널에서 선택한 관리자 명령 하나만 실행한다.
+
+    python3 -I scripts/vault/managers/check_manager.py atlas onepassword --verify-owner
+    python3 -I scripts/vault/managers/check_manager.py atlas bitwarden --verify-owner
+
+숨김 입력 안내가 뜨면 해당 직원에게 배정한 계정에서 미리 독립적으로 확인한 사용자 ID를 정확히 입력한다. [1Password CLI](https://developer.1password.com/docs/cli/reference/commands/whoami/)는 `user_uuid`를 사용한다. 조직의 `account_uuid`와 구분한다. [Bitwarden CLI](https://bitwarden.com/help/cli/#status)는 `userId`를 사용한다. ID를 알 수 없으면 중단한다. 현재 검사 대상에서 막 읽은 값을 그대로 넣으면 잘못된 계정을 구별할 수 없다.
+
+명령 인자·환경 변수·채팅·앱에 ID를 넣지 않는다. 도구는 입력한 ID를 CLI에 전달하거나 출력·저장하지 않는다. 비밀번호와 세션 토큰은 입력하지 않는다. 표준 입출력과 오류 출력은 실행 사용자 소유의 같은 전경 터미널이어야 한다. SSH 환경 표시가 있으면 중단한다. 환경 표시가 제거된 원격 세션이나 터미널 녹화는 감지할 수 없으므로 직접 관리하는 로컬 터미널에서만 실행한다.
+
+## 결과
 
 | 출력 | 의미와 조치 |
 | --- | --- |
@@ -26,5 +41,22 @@
 | unauthenticated | Bitwarden CLI가 미인증을 보고함 |
 | locked / unlocked | Bitwarden CLI가 보고한 잠금 상태 |
 | cli_identity | 1Password CLI가 현재 사용자 계정 정보를 반환함 |
+| owner_match | 선택한 CLI의 사용자 ID 일치. 잠긴 Bitwarden에서도 일치할 수 있음 |
+| owner_mismatch | 사용자 ID 불일치. 목록 조회를 중단하고 직원 설정과 계정 확인 필요 |
+| tty_required | 로컬 터미널 조건 미충족. CLI 호출 없음 |
+| input_failed | 숨김 입력 실패·취소 또는 사용자 ID 형식 오류. CLI 호출 없음 |
 
-종료 코드 0은 상태 판독 성공을 뜻한다. `op whoami` 또는 `bw status` 한 번만 호출하며 CLI가 설정 파일을 초기화할 수 있다. 공용 데스크톱 연동과 셸의 세션 토큰을 전달하지 않으므로 기존 세션과 결과가 다를 수 있다. 직원의 Hermes 연결과 실제 항목 접근 권한은 별개다. 인증이 필요하면 사용자가 해당 관리자의 공식 화면에서 직접 인증한다. 계정 정보와 비밀값은 도구나 채팅에 입력하지 않는다. HEJO에서 해당 직원의 ‘출처 다시 확인’ 후 목록 조회에 별도 동의한다.
+기본 명령에서 종료 코드 0은 상태 판독 성공을 뜻한다. `--verify-owner`에서는 `owner_match`만 종료 코드 0이다. 다른 결과라면 계정을 확인할 때까지 목록을 조회하지 않는다. ID 일치만으로 로그인 세션의 유효성이나 Hermes의 실제 항목 접근 권한을 확인할 수 없다.
+
+실행할 때마다 `op whoami` 또는 `bw status`를 최대 한 번 호출하며 CLI가 설정 파일을 초기화할 수 있다. 공용 데스크톱 연동과 셸의 세션 토큰을 전달하지 않으므로 기존 세션과 결과가 다를 수 있다.
+
+## 계정과 공유 범위의 추가 확인 조건
+
+아래는 직원별 직접 연결을 위한 검증 조건이다. 현재 도구는 사용자 ID까지만 비교하며 다음 권한 조회를 실행하지 않는다.
+
+|관리자|직원별 계정 확인|공유 범위 확인|
+|---|---|---|
+|1Password|[설정 폴더](https://developer.1password.com/docs/cli/environment-variables/)와 [계정 선택](https://developer.1password.com/docs/cli/sign-in-manually/)은 별개다. 매 호출에 배정된 계정을 명시하고 `whoami`의 계정 ID와 사용자 ID를 모두 독립적인 배정 정보와 비교한다.|[금고 명령](https://developer.1password.com/docs/cli/reference/management-commands/vault/)의 `vault list`로 후보를 확인한다. 허용된 금고 ID별로 `vault user list`와 `vault group list`, 실제 그룹 소속과 유효 권한을 구분한다.|
+|Bitwarden|[직원별 데이터 폴더와 상태](https://bitwarden.com/help/cli/)에서 배정 서버와 사용자 ID, 인증·잠금 상태를 각각 확인한다. 서버 정보가 비어 있으면 임의로 기본 서버를 선택하지 않는다.|[조직 및 컬렉션 목록](https://bitwarden.com/help/cli/#list)에서 조직 ID와 컬렉션 ID를 함께 대조한다. 전체 컬렉션 목록은 여러 조직을 포함할 수 있다. [공유 권한](https://bitwarden.com/help/collection-permissions/)과 직원별 허용 범위가 모두 확인된 경우에만 해당 작업을 허용한다.|
+
+계정 정보, 서버, 권한이 누락되거나 바뀌면 이전 항목 선택과 승인을 폐기하고 재확인한다. 공유 목록을 볼 권한이 없으면 범위 미확인으로 처리한다. 항목 전체를 출력하거나 다른 관리자에서 같은 도메인의 항목을 대신 선택하지 않는다.

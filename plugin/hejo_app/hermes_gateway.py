@@ -53,6 +53,15 @@ _ws_log = logging.getLogger("hejo_app.gateway_ws")
 _ws_log.setLevel(logging.WARNING)
 
 
+def _unique_fields(pairs):
+    fields = {}
+    for key, value in pairs:
+        if key in fields:
+            raise ValueError("duplicate frame field")
+        fields[key] = value
+    return fields
+
+
 def load_surface() -> dict[str, Any]:
     """선언 파일(계약 1.7절). 플러그인 폴더 안의 파일이라 읽지 못하면 설치 결함이다(예외 그대로)."""
     return json.loads(SURFACE_PATH.read_text(encoding="utf-8"))
@@ -251,10 +260,22 @@ class SessionState:
     effective_id: str
     replay_epoch: str | None = None
     last_seq: int = 0
+    vault_cursor: bool = False
     revision: int | None = None
     generation: int | None = None
     subscribed: bool = False
     sinks: list[Callable[[dict[str, Any]], None]] = field(default_factory=list)
+    replay_idle: bool = False  # 재생 뒤 세션이 끝났으면 소비자는 큐를 비운 뒤 완료 누락을 판정한다.
+    generation_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False, compare=False)
+    generation_changes: int = field(default=0, init=False, compare=False)
+
+    def set_generation(self, generation: int) -> None:
+        # 직원 결과의 마지막 세대 확인·로컬 송신과 순서를 정한다.
+        with self.generation_lock:
+            if self.generation != generation:
+                # 지연 응답으로 이전 번호가 돌아와도 기존 대기를 되살리지 않는다.
+                self.generation_changes += 1
+                self.generation = generation
 
 
 def _int(value: Any) -> int | None:
@@ -347,12 +368,16 @@ class Connection:
                 state.last_seq = 0
             state.replay_epoch = epoch
         seq = _int(snapshot.get("last_sequence"))
+        state.vault_cursor = (snapshot.get("session_id") == stored_id
+                              and snapshot.get("stored_session_id") == stored_id
+                              and isinstance(epoch, str) and bool(epoch)
+                              and type(snapshot.get("last_sequence")) is int and snapshot["last_sequence"] >= 0)
         if seq is not None:
             state.last_seq = max(state.last_seq, seq)
         state.revision = _int(snapshot.get("revision")) if _int(snapshot.get("revision")) is not None else state.revision
         gen = _int(snapshot.get("execution_generation"))
         if gen is not None:
-            state.generation = gen
+            state.set_generation(gen)
         self._by_effective[effective] = state
         return state
 
@@ -364,7 +389,7 @@ class Connection:
         if _int(result.get("revision")) is not None:
             state.revision = result["revision"]
         if _int(result.get("execution_generation")) is not None:
-            state.generation = result["execution_generation"]
+            state.set_generation(result["execution_generation"])
 
     def accept_event(self, params: dict[str, Any]) -> None:
         """실시간·재생 이벤트를 같은 순번 기준으로 한 번만 반영하고 구독자에게 전달한다."""
@@ -374,6 +399,7 @@ class Connection:
         seq = _int(params.get("seq"))
         epoch = params.get("replay_epoch")
         if isinstance(epoch, str) and epoch != state.replay_epoch:
+            state.vault_cursor = False
             state.replay_epoch, state.last_seq = epoch, 0
         if seq is not None:
             if seq <= state.last_seq:
@@ -384,7 +410,7 @@ class Connection:
         if gen is None and params.get("type") == "session.info":
             gen = _int(payload.get("execution_generation"))
         if gen is not None:
-            state.generation = gen
+            state.set_generation(gen)
         if params.get("type") == "session.info" and _int(payload.get("revision")) is not None:
             state.revision = payload["revision"]
         for sink in list(state.sinks):
@@ -394,13 +420,13 @@ class Connection:
         try:
             async for raw in self.ws:
                 try:
-                    frame = json.loads(raw)
+                    frame = json.loads(raw, object_pairs_hook=_unique_fields)
                 except ValueError:
                     continue
                 if not isinstance(frame, dict):
                     continue
                 if "id" in frame and ("result" in frame or "error" in frame) and "method" not in frame:
-                    fut = self._pending.get(frame["id"]) if isinstance(frame["id"], int) else None
+                    fut = self._pending.get(frame["id"]) if type(frame["id"]) is int else None
                     if fut is not None and not fut.done():
                         fut.set_result(frame)
                     continue
@@ -554,11 +580,19 @@ class GatewayPool:
             raise unavailable("Hermes 게이트웨이가 HEJO가 쓰는 기능을 갖추지 않았습니다.", "hermes_incompatible")
         return conn
 
-    async def rpc(self, profile: str, method: str, params: dict[str, Any], timeout: float = RPC_TIMEOUT_SECONDS) -> Any:
+    async def rpc(self, profile: str, method: str, params: dict[str, Any], timeout: float = RPC_TIMEOUT_SECONDS,
+                  *, vault_guard: Callable[[Connection], bool] | None = None) -> Any:
         # 세션에 묶이지 않은 요청만 새 연결로 다시 보낼 수 있다(세션 요청은 그 연결의 구독이 있어야 하고, 다시 붙기는 호출한 쪽이 한다).
         resendable = "session_id" not in params and not method.startswith(("session.", "vault."))
         for attempt in range(2):
-            conn = await self.connection(profile)
+            if vault_guard is None:
+                conn = await self.connection(profile)
+            else:
+                # 승인한 원 연결만 사용한다. 확인과 송신 사이에 다시 연결하지 않는다.
+                conn = self._conns.get(profile)
+                if (method not in ("vault.unlock", "vault.sources") or conn is None
+                        or not conn.check_alive() or vault_guard(conn) is not True):
+                    raise unavailable("금고 요청 연결이 변경되었습니다.", "gateway_disconnected")
             if method.startswith("vault.") and not self.compat.vault_versions_consistent():
                 raise unavailable("Hermes 버전을 통일하고 웹앱과 게이트웨이를 재시작하세요.", "hermes_incompatible")
             try:
@@ -580,7 +614,10 @@ class GatewayPool:
                 raise
         raise HermesError(f"{method}: 다시 보내도 응답이 없습니다.")  # pragma: no cover - 위 루프가 돌려주거나 올린다
 
-    def call(self, profile: str, method: str, params: dict[str, Any], timeout: float = RPC_TIMEOUT_SECONDS) -> Any:
+    def call(self, profile: str, method: str, params: dict[str, Any], timeout: float = RPC_TIMEOUT_SECONDS,
+             *, vault_guard: Callable[[Connection], bool] | None = None) -> Any:
+        if vault_guard is not None:
+            return self.run(self.rpc(profile, method, params, timeout, vault_guard=vault_guard))
         return self.run(self.rpc(profile, method, params, timeout))
 
     def _required(self, method: str) -> bool:
@@ -636,6 +673,7 @@ class GatewayPool:
 
         구독 콜백을 먼저 붙이고 놓친 이벤트를 차례대로 그 콜백에 넘긴다. resume 중에 서버가 다시 쓰는 따라잡기 프레임은 같은 `seq`면 버리고
         그 사이에 생긴 이벤트만 넘긴다(순서·중복 없음). 놓친 이벤트를 받을 수 없으면(`snapshot_required`) 스냅숏을 돌려준다."""
+        state.replay_idle = False
         conn = await self.connection(profile)
         # 같은 프로필의 다른 세션이 먼저 연결을 교체했어도 이 턴이 구독한 위치부터 재생한다.
         conn.sessions[stored_id] = state
@@ -652,6 +690,7 @@ class GatewayPool:
         snapshot = await self.rpc(profile, "session.resume", {"session_id": stored_id, "omit_messages": not snapshot_needed})
         snapshot = snapshot if isinstance(snapshot, dict) else {}
         conn.bind(stored_id, snapshot)
+        state.replay_idle = not snapshot_needed and snapshot.get("running") is False
         return snapshot if snapshot_needed else None
 
     async def mutate(self, profile: str, stored_id: str, request_id: str, operation: str, payload: dict[str, Any]) -> dict[str, Any]:

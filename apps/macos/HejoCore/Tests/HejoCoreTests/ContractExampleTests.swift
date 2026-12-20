@@ -163,6 +163,90 @@ let pluginCases: [String: ExampleCase] = [
             query: [("tab", "other")])
         return .verified
     },
+    // 73차 미리보기 화면 직접 누르기·숫자 키패드 입력. 409는 `browserPreviewFailure`로 구별한다.
+    "browser-preview-click.json": .plugin {
+        try await $0.clickBrowserPreview(
+            topicID: "topic_example_1", deliveryID: "dlv_example_31", frameID: "frm_example_1", x: 0.5, y: 0.75)
+        return .verified
+    },
+    "browser-preview-click-stale.json": .plugin(.code(409, "preview_stale")) {
+        do {
+            try await $0.clickBrowserPreview(
+                topicID: "topic_example_1", deliveryID: "dlv_example_31", frameID: "frm_example_0", x: 0.5, y: 0.75)
+        } catch let error as HejoError {
+            #expect(error.browserPreviewFailure == .stale)
+            throw error
+        }
+        return .verified
+    },
+    "browser-preview-keypad.json": .plugin {
+        let pressed = try await $0.pressBrowserPreviewKeypad(
+            topicID: "topic_example_1", deliveryID: "dlv_example_31", frameID: "frm_example_1", digits: "000000")
+        #expect(pressed == 6)
+        return .verified
+    },
+    "browser-preview-keypad-not-found.json": .plugin(.code(409, "keypad_not_found")) {
+        do {
+            _ = try await $0.pressBrowserPreviewKeypad(
+                topicID: "topic_example_1", deliveryID: "dlv_example_31", frameID: "frm_example_1", digits: "000000")
+        } catch let error as HejoError {
+            #expect(error.browserPreviewFailure == .keypadNotFound)
+            throw error
+        }
+        return .verified
+    },
+    // 75차 보안 입력 카드. 409·404는 `secureInputFailure`로 구별한다.
+    "secure-inputs-list.json": .plugin {
+        .model(["items": try await $0.secureInputs(topicID: "topic_example_1")])
+    },
+    "secure-inputs-list-invalid.json": .plugin(.invalidRequest) {
+        _ = try await $0.core.execute(
+            method: "GET", path: "/topics/topic_example_1/secure-inputs", query: [("all", "1")])
+        return .verified
+    },
+    "secure-input-submit.json": .plugin {
+        try await $0.submitSecureInput(id: "sin_example_1", mode: .text, value: "000000")
+        return .verified
+    },
+    "secure-input-stale.json": .plugin(.code(409, "secure_input_stale")) {
+        do {
+            try await $0.submitSecureInput(id: "sin_example_1", mode: .text, value: "000000")
+        } catch let error as HejoError {
+            #expect(error.secureInputFailure == .stale)
+            throw error
+        }
+        return .verified
+    },
+    "secure-input-rejected.json": .plugin(.code(409, "secure_input_rejected")) {
+        try await $0.submitSecureInput(id: "sin_example_1", mode: .text, value: "000000")
+        return .verified
+    },
+    "secure-input-unconfirmed.json": .plugin(.code(409, "secure_input_unconfirmed")) {
+        try await $0.submitSecureInput(id: "sin_example_1", mode: .text, value: "000000")
+        return .verified
+    },
+    "secure-input-not-found.json": .plugin(.code(404, "secure_input_not_found")) {
+        do {
+            try await $0.submitSecureInput(id: "sin_example_0", mode: .keypad, value: "000000")
+        } catch let error as HejoError {
+            #expect(error.secureInputFailure == .notFound)
+            throw error
+        }
+        return .verified
+    },
+    "secure-input-cancel.json": .plugin {
+        try await $0.cancelSecureInput(id: "sin_example_1")
+        return .verified
+    },
+    "secure-input-cancel-not-found.json": .plugin(.code(404, "secure_input_not_found")) {
+        do {
+            try await $0.cancelSecureInput(id: "sin_example_0")
+        } catch let error as HejoError {
+            #expect(error.secureInputFailure == .notFound)
+            throw error
+        }
+        return .verified
+    },
     "health-ok.json": .plugin {
         let health = try await $0.health()
         #expect(health.hermes == HermesCompatibility(status: .ok, version: "1.0.2", missing: []), "health-ok: Hermes 호환 확인 ok")
@@ -388,6 +472,9 @@ let pluginCases: [String: ExampleCase] = [
         #expect(page.items.last?.delegations?.first?.isReport == true)
         return .model(page)
     },
+    "messages-list-search.json": .plugin {
+        .model(try await $0.messages(topicID: "topic_example_78", limit: 2))
+    },
     "messages-list-cursor-expired.json": .plugin(.cursorExpired(.epoch)) {
         .model(try await $0.messages(topicID: "topic_example_1", limit: 3, before: "cur_example_old"))
     },
@@ -466,6 +553,20 @@ let pluginCases: [String: ExampleCase] = [
             method: "POST", path: "/topics/topic_example_1/attachments",
             body: try exampleBody("attachments-upload-invalid.json"))
         return .verified
+    },
+    // 보낸 사진 읽기: 예시의 data_base64는 8바이트 PNG 머리말이다. 풀었다가 다시 담은 본문이 예시와 같아야 한다.
+    "attachments-get-image-ok.json": .plugin {
+        let image = try await $0.attachmentImage(topicID: "topic_example_1", attachmentID: "att_example_1")
+        guard image.data == Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) else {
+            throw HejoError.unexpected("사진 바이트가 예시와 다르다")
+        }
+        return .model(image)
+    },
+    "attachments-get-not-found.json": .plugin(.notFound(.attachment)) {
+        .model(try await $0.attachmentImage(topicID: "topic_example_1", attachmentID: "att_example_missing"))
+    },
+    "attachments-get-not-image.json": .plugin(.invalidRequest) {
+        .model(try await $0.attachmentImage(topicID: "topic_example_1", attachmentID: "att_example_2"))
     },
     "interrupt-ok.json": .plugin { .model(try await $0.interrupt(topicID: "topic_example_1", profiles: ["atlas"])) },
     "interrupt-none.json": .plugin { .model(try await $0.interrupt(topicID: "topic_example_1")) },
@@ -1209,10 +1310,11 @@ let excludedHermesExamples: Set<String> = [
     "ws-session-steer.json", "ws-unknown-method.json",
 ]
 
-/// 이벤트 10종 표 밖의 같은 이벤트 변형 예시 3개(10단계 2개, V7.7 1개. `events.sse`에는 들어가지 않는다).
+/// 이벤트 10종 표 밖의 같은 이벤트 변형 예시(events.sse에는 들어가지 않는다).
 let eventVariantExampleFiles: [(event: String, file: String)] = [
     ("topic.updated", "event-topic-updated-customer.json"),
     ("message.created", "event-message-created-card.json"),
+    ("message.completed", "event-message-completed-search.json"),
     ("approval.requested", "event-approval-requested-origin.json"),
 ]
 
@@ -1326,7 +1428,9 @@ private func replay(_ example: Example, _ testCase: ExampleCase) async -> [Strin
 
 @Suite("공용 예시 재생(계약 4·5·6·12절)", .serialized)
 struct ContractExampleTests {
-    private let vaultCases = ["vault-ok.json", "vault-invalid.json", "vault-update-conflict.json", "vault-pending.json"]
+    private let vaultCases = ["vault-ok.json", "vault-invalid.json", "vault-update-conflict.json",
+                              "vault-pending.json", "vault-staff.json", "vault-v2-signing.json",
+                              "vault-consent.json", "vault-consent-head.json"]
 
     @Test("금고 출처 조회와 티켓 누락 거절")
     func vaultExamples() async throws {
@@ -1342,9 +1446,34 @@ struct ContractExampleTests {
             }
             let client = PluginClient(credential: example.credential, transport: server.transport)
             if example.isSuccess {
-                if name == "vault-pending.json" {
+                if name == "vault-consent.json" || name == "vault-consent-head.json" {
+                    let page = try await client.vaultPendingV2(head: "atlas", device: String(repeating: "a", count: 64))
+                    #expect(page.registered && page.items.map { $0.action } == ["vault.consent"])
+                    let own = name == "vault-consent-head.json"
+                    #expect(page.items.first?.profile == (own ? "atlas" : "beta"))
+                    #expect(page.results.map(\.profile) == (own ? ["atlas"] : []))
+                    #expect(page.results.map(\.action) == (own ? ["vault.consent"] : []))
+                    #expect(page.items.first?.consentScreen == VaultConsentScreen.none)
+                    #expect(server.requests.last?.bodyJSON == example.body)
+                    continue
+                }
+                if name == "vault-v2-signing.json" {
+                    let page = try await client.vaultPendingV2(head: "atlas", device: String(repeating: "a", count: 64))
+                    #expect(page.registered && page.items.map { $0.action } == ["vault.unlock"])
+                    #expect(page.results.isEmpty)
+                    #expect(server.requests.count == 1)
+                    #expect(server.requests.last?.bodyJSON == example.body)
+                    continue
+                }
+                if name == "vault-pending.json" || name == "vault-staff.json" {
                     let pending = try await client.vaultPending(head: "atlas", device: String(repeating: "a", count: 64))
-                    #expect(!pending.registered && pending.items.isEmpty)
+                    if name == "vault-staff.json" {
+                        #expect(pending.registered && pending.items.isEmpty)
+                        #expect(pending.staff == ["mira": "installed"])
+                    } else {
+                        #expect(!pending.registered && pending.items.isEmpty)
+                        #expect(pending.staff == nil)
+                    }
                     #expect(server.requests.count == 1)
                     #expect(server.requests.last?.bodyJSON == example.body)
                     #expect(server.requests.last?.path == example.path)
@@ -1376,7 +1505,7 @@ struct ContractExampleTests {
         }
     }
 
-    @Test("plugin/ HTTP 예시 299개로 PluginClient 요청·응답 재인코드와 오류 타입 확인")
+    @Test("plugin/ HTTP 예시 316개로 PluginClient 요청·응답 재인코드와 오류 타입 확인")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -1386,7 +1515,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 299)
+        #expect(checked == 316)
     }
 
     @Test("hermes/ 예시 13개를 HermesClient·PluginClient로 재생")
@@ -1405,15 +1534,15 @@ struct ContractExampleTests {
         #expect(checked == 13)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 303 + 이벤트 13 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 324 + 이벤트 14 + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(vaultCases).union(events).union(["events.sse"])
-        #expect(onDisk.count == 317)
-        #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 13)
-        #expect(pluginCases.count == 299)
-        #expect(vaultCases.count == 4)
+        #expect(onDisk.count == 339)
+        #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 14)
+        #expect(pluginCases.count == 316)
+        #expect(vaultCases.count == 8)
         #expect(pluginCases.count + vaultCases.count + events.count + 1 == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")
         #expect(covered.subtracting(onDisk).isEmpty, "표에만 있고 파일이 없는 예시: \(covered.subtracting(onDisk).sorted())")
@@ -1445,7 +1574,7 @@ struct ContractExampleTests {
             guard cells.count >= 2, cells[0].hasPrefix("`/") else { continue }
             rows.append((cells[1], String(cells[0].dropFirst().dropLast())))
         }
-        #expect(rows.count == 84, "경로 표 행 수")
+        #expect(rows.count == 90, "경로 표 행 수")
 
         var examples: [(method: String, path: String)] = []
         for name in Array(pluginCases.keys) + vaultCases {
@@ -1518,10 +1647,10 @@ struct ContractExampleTests {
         #expect(gated.requests.map(\.path) == ["/api/auth/me"])
     }
 
-    @Test("이벤트 예시 13개(표 10 + 변형 3): 타입 있는 이벤트로 디코드하고 재인코드하면 예시 data와 같다")
+    @Test("이벤트 예시 14개(표 10 + 변형 4): 타입 있는 이벤트로 디코드하고 재인코드하면 예시 data와 같다")
     func eventExamplesDecodeAndReencode() throws {
         #expect(eventExampleFiles.count == 10)
-        #expect(eventVariantExampleFiles.count == 3)
+        #expect(eventVariantExampleFiles.count == 4)
         var checked = 0
         for (name, file) in eventExampleFiles + eventVariantExampleFiles {
             let example = try ExampleFiles.load("plugin", file)
@@ -1532,7 +1661,7 @@ struct ContractExampleTests {
             #expect(try encodedPayload(event) == example.object["data"], "\(file): 재인코드가 data와 다르다")
             checked += 1
         }
-        #expect(checked == 13)
+        #expect(checked == 14)
     }
 
     @Test("events.sse: 1·7·64바이트 조각과 한 번에 전체로 나눠 넣어도 10종이 같은 순서·같은 id로 나온다")

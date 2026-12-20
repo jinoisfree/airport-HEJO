@@ -60,4 +60,25 @@ struct AppAdaptersTests {
         #expect(mapped.toolsets == [ToolsetState(name: "web", enabled: true, configured: false)])
         #expect(mapped.skills == [SkillState(name: "s", enabled: false)])
     }
+
+    @Test("설정 값 변환: 툴셋 설명이 옮겨진다")
+    func toolsetDescriptionMapping() {
+        let core = AgentConfig(
+            profile: "mira", model: nil, reasoning: nil, approvals: ApprovalConfig(mode: .smart, timeout: 60),
+            toolsets: [AgentToolset(name: "web", configured: true, enabled: true, description: "웹 검색")])
+        #expect(PluginSettingsAPI.map(core).toolsets == [ToolsetState(name: "web", enabled: true, configured: true, description: "웹 검색")])
+    }
+
+    @Test("툴셋 도움말: 설명·연결 여부 네 경우와 공백만 있는 설명")
+    func toolsetHelp() {
+        let connect = "연결(키·로그인·기기 짝짓기)이 필요합니다."
+        #expect(ToolsetState.help(description: "웹 검색", configured: true) == "웹 검색")
+        #expect(ToolsetState.help(description: "웹 검색", configured: false) == "웹 검색\n" + connect)
+        #expect(ToolsetState.help(description: "", configured: false) == connect)
+        #expect(ToolsetState.help(description: "", configured: true) == nil)
+        #expect(ToolsetState.help(description: "  \n ", configured: true) == nil)
+        #expect(ToolsetState.help(description: "  \n ", configured: false) == connect)
+        #expect(ToolsetState.help(description: " 웹 검색 ", configured: true) == "웹 검색")
+        #expect(ToolsetState(name: "x", enabled: false, configured: false, description: "설명").help == "설명\n" + connect)
+    }
 }

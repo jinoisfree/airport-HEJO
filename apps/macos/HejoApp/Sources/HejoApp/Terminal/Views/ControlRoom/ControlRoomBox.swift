@@ -15,6 +15,7 @@ struct ControlRoomBox: View {
     static let reducedFrameInterval: TimeInterval = 1
 
     let model: TerminalModel
+    var collapsible = false
     @Environment(\.palette) private var palette
     @EffectiveReduceMotion private var reduceMotion
     @Local private var tracker = ControlRoomTracker()
@@ -26,10 +27,9 @@ struct ControlRoomBox: View {
         }
         .frame(maxWidth: .infinity)
         .frame(height: Self.height)
-        .background(ControlRoomScreenRectReader(tracker: tracker))
     }
 
-    private var isAssigned: Bool { model.head?.isAssigned == true }
+    private var isAssigned: Bool { collapsible ? model.lightReady : model.head?.isAssigned == true }
 
     @ViewBuilder
     private func content(_ frame: OfficeFrame, date: Date) -> some View {
@@ -48,22 +48,33 @@ struct ControlRoomBox: View {
                         .allowsHitTesting(false)
                 }
             }
+            .overlay {
+                if collapsible {
+                    LightRoomPointer(onClick: open).accessibilityHidden(true)
+                }
+            }
             .contextMenu {
-                ForEach(ControlRoomMenuItem.allCases, id: \.self) { item in
-                    if item == .settings { Divider() }
-                    Button(item.title) { Task { await model.perform(item) } }
+                if collapsible {
+                    Button("펫으로 접기", action: open)
+                    Button("전체에서 관제실 설정 열기") { model.openFullControlSettings() }
+                } else {
+                    ForEach(ControlRoomMenuItem.allCases, id: \.self) { item in
+                        if item == .settings { Divider() }
+                        Button(item.title) { Task { await model.perform(item) } }
+                    }
                 }
             }
             .help(helpText)
             // `Button`이라 접근성 `AXPress`로 눌린다. 라벨이 안쪽 글(TWR·상태 글)을 대신한다.
             .accessibilityLabel("관제실, \(frame.motion.statusText)")
-            .accessibilityHint(isAssigned ? "" : Self.unassignedText)
+            .accessibilityHint(collapsible ? helpText : (isAssigned ? "" : Self.unassignedText))
             .accessibilityIdentifier(Self.accessibilityIdentifier)
     }
 
     private func scene(_ frame: OfficeFrame, date: Date) -> some View {
         GeometryReader { proxy in
-            let width = proxy.size.width
+            // 좁은 라이트에서는 그림 양옆을 잘라 높이를 채운다. 시선도 자르기 전의 실제 그림 폭으로 계산한다.
+            let width = collapsible ? max(proxy.size.width, proxy.size.height * OfficeLayout.aspectRatio) : proxy.size.width
             ZStack(alignment: .bottom) {
                 if let image = OfficeAtlas.shared?.image(frame) {
                     // 폭에 맞춰 늘리고 아래쪽에 붙인다. 칸보다 높은 만큼 위쪽(하늘)만 잘린다.
@@ -76,10 +87,12 @@ struct ControlRoomBox: View {
                 }
             }
             .frame(width: width, height: proxy.size.height, alignment: .bottom)
+            .background(ControlRoomScreenRectReader(tracker: tracker))
+            .frame(width: proxy.size.width)
             .clipped()
             .overlay(alignment: .topLeading) { chip(frame.motion).padding(6) }
             .overlay {
-                if !isAssigned {
+                if collapsible ? model.lightHeadUnassigned : !isAssigned {
                     Text(Self.unassignedText)
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.white)
@@ -117,6 +130,7 @@ struct ControlRoomBox: View {
     }
 
     private var helpText: String {
+        if collapsible { return "누르면 펫으로 접고, 끌면 창을 옮겨요" }
         guard isAssigned else { return "누르면 관제실 설정에서 헤드를 지정해요" }
         switch model.controlRoomClickTarget {
         case .chat: return "누르면 관제탑(헤드)과 대화"
@@ -126,6 +140,7 @@ struct ControlRoomBox: View {
 
     /// 누르면: 헤드 미지정이면 관제실 설정, 아니면 설정(펫 탭)의 '누르면 갈 곳'(`TerminalModel.openControlRoom`).
     private func open() {
+        if collapsible { model.submit(.closeTerminal); return }
         Task { await model.openControlRoom() }
     }
 }

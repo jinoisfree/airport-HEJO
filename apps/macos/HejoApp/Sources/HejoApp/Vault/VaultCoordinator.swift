@@ -12,6 +12,7 @@ final class VaultCoordinator {
     private(set) var loading: Set<String> = []
     private var securityChanges: Set<String> = []
     private var headLocks: Set<String> = []
+    private var headLockRevisions: [String: Int] = [:]
     private(set) var errors: [String: String] = [:]
     private(set) var rosterError: String?
     private(set) var loadingAgents = false
@@ -106,19 +107,33 @@ final class VaultCoordinator {
         }
     }
 
+    private(set) var lockingAll = false
+
+    func beginLockAll() -> Bool {
+        guard !closed, !lockingAll else { return false }
+        lockingAll = true
+        return true
+    }
+
+    func endLockAll() { lockingAll = false }
+
     func isChangingSecurity(_ profile: String) -> Bool {
         securityChanges.contains(profile) || headLocks.contains(profile)
     }
 
+    func headLockRevision(for profile: String) -> Int { headLockRevisions[profile, default: 0] }
+
     func headLockChanged(_ profile: String, pending: Bool = false) {
         guard !closed else { return }
+        headLockRevisions[profile, default: 0] += 1
         if pending { headLocks.insert(profile) } else { headLocks.remove(profile) }
         invalidate(profile)
         if self.profile == profile { securityRevision += 1 }
     }
 
-    func beginSecurityChange(_ profile: String) -> Bool {
-        guard !closed, self.profile == profile, !headLocks.contains(profile),
+    func beginSecurityChange(_ profile: String, forLockAll: Bool = false) -> Bool {
+        let eligible = forLockAll ? (!loadingAgents && agents.filter { $0.profile == profile }.count == 1) : self.profile == profile
+        guard !closed, eligible, !headLocks.contains(profile),
               securityChanges.insert(profile).inserted else { return false }
         invalidate(profile)
         return true
@@ -221,6 +236,8 @@ final class VaultCoordinator {
         for task in requests.values { task.cancel() }
         requests.removeAll()
         securityChanges = []
+        headLocks = []
+        headLockRevisions = [:]
         agents = []
         items = [:]
         loading = []

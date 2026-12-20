@@ -77,9 +77,9 @@ async def test_agent_info_combines_profile_toolsets_and_skills(hermes_home):
         assert set(info) == {"profile", "display_name", "role", "toolsets", "skills"}
         assert (info["profile"], info["display_name"], info["role"]) == ("mira", "Mira", "writer")
         toolsets = {t["name"]: t for t in info["toolsets"]}
-        assert toolsets["web"] == {"name": "web", "configured": True, "enabled": True}
+        assert toolsets["web"] == {"name": "web", "configured": True, "enabled": True, "description": "웹 검색과 웹페이지 본문 가져오기"}
         assert toolsets["browser"]["configured"] is False and toolsets["browser"]["enabled"] is False  # 연결 필요
-        assert all(set(t) == {"name", "configured", "enabled"} for t in info["toolsets"])
+        assert all(set(t) == {"name", "configured", "enabled", "description"} for t in info["toolsets"])
         skills = {s["name"]: s["enabled"] for s in info["skills"]}
         assert skills["arxiv"] is True and any(not v for v in skills.values())
         assert all(set(s) == {"name", "enabled"} for s in info["skills"])

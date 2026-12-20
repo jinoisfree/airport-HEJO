@@ -318,6 +318,15 @@ public struct PluginClient: Sendable {
             body: Body(name: name, mime: mime, dataBase64: data.base64EncodedString()))
     }
 
+    /// 보낸 사진 읽기(읽기 전용). 같은 주제의 `kind: image` 첨부 바이트를 돌려준다.
+    /// 없는 주제는 `.notFound(.topic, _)`, 없거나 다른 주제·만료된 첨부는 `.notFound(.attachment, _)`,
+    /// 파일 첨부는 `.invalidRequest`. 바이트는 어디에도 기록하지 않는다(부르는 쪽이 메모리에만 둔다).
+    public func attachmentImage(topicID: String, attachmentID: String) async throws -> AttachmentImage {
+        try await core.getJSON(
+            AttachmentImage.self,
+            path: "/topics/\(pathSegment(topicID))/attachments/\(pathSegment(attachmentID))")
+    }
+
     /// 진행 중인 답 중단. `profiles`가 `nil`이면 그 주제의 진행 중 전달 전부(본문 `{}`).
     /// 대상이 없으면 오류가 아니라 `interrupted == []`다.
     public func interrupt(topicID: String, profiles: [String]? = nil) async throws -> InterruptResult {

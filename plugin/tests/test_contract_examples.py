@@ -35,9 +35,9 @@ CONTRACT = REPO_ROOT / "docs" / "api-contract.md"
 EXCLUDED_HTTP = {"events-subscribe.json", "app-release-archive-ok.json"}
 # plugin/ 폴더의 HTTP 예시 수(event-*.json과 events.sse 제외). 개발실 보관·탭 예시 7개(archive·unarchive·tab-create·
 # tab-stop·status-tab·archived-message 409·tab-not-found 404)와 금융 총괄 대화 V7.4의 순증 2개, 헤드·고용 템플릿 V7.5의 43개,
-# 개발실 사진 3개, Claude 앱 가져오기와 주제·개발실 작업 삭제 및 재전송 예시 7개를 포함한다.
-EXPECTED_HTTP_EXAMPLES = 303
-EXPECTED_EVENT_EXAMPLES = 13  # 10종 표의 대표 10개 + 변형 3개(event-topic-updated-customer·event-message-created-card·event-approval-requested-origin)
+# 개발실 사진 3개(message-images·image·image-not-found 404), 보낸 사진 읽기 3개(attachments-get-image-ok·not-found 404·not-image 400)를 더했다.
+EXPECTED_HTTP_EXAMPLES = 324  # 보안 입력 전송 전 제한과 결과 불명 포함
+EXPECTED_EVENT_EXAMPLES = 14  # 10종 표의 대표 10개 + 변형 4개(검색 사진 완료 포함)
 
 
 def http_examples() -> dict[str, dict[str, Any]]:
@@ -100,7 +100,7 @@ def test_registered_routes_equal_contract_route_table():
     """라우터가 실제로 등록한 (메서드, 경로)와 계약 4절 경로 표가 양방향으로 같다(1단계 C7이 못 잡는 행 삭제 보완)."""
     table = contract_route_table()
     registered = registered_routes()
-    assert len(table) == 84
+    assert len(table) == 90  # 보낸 사진 읽기 GET, 73차 미리보기 누르기·키패드 POST, 75차 보안 입력 3경로 포함
     assert registered - table == set(), f"계약 표에 없는 경로가 등록됨: {sorted(registered - table)}"
     assert table - registered == set(), f"등록되지 않은 계약 경로: {sorted(table - registered)}"
 
@@ -119,7 +119,33 @@ def _expired_cursor(env: Env, example_path: str, reason: str) -> str:
 
 async def _prepare(env: Env, name: str) -> None:
     store = env.runtime.store
-    if name in {"agent-photo-read-ok.json", "agent-photo-delete-ok.json"}:
+    if name in {"browser-preview-click.json", "browser-preview-keypad.json", "browser-preview-keypad-not-found.json"}:
+        # 73차: 예시의 `frm_example_1`을 (topic_example_1, dlv_example_31)에 마지막으로 내준 화면으로 둔다. 화면 주인 판정은 고정하고,
+        # 브라우저 누르기는 시험 함수가 바꿔 끼운 대역이 대상 id로 결과를 고른다. `click-stale`은 화면이 없는 상태다.
+        from hejo_app.head.browser_preview import _Shot
+
+        preview = env.runtime.service.head.browser_preview
+        owner = ("atlas", "topic_example_1", "dlv_example_31")
+        preview._owner = lambda _head, _topic, _delivery: owner
+        target = "not_found" if name.endswith("-not-found.json") else "page"
+        preview._shots[("topic_example_1", "dlv_example_31")] = _Shot(
+            "frm_example_1", owner, "http://127.0.0.1:9", target, "ws://127.0.0.1:9/devtools/page/x", 800, 600,
+            preview._clock())
+    elif name.startswith("secure-input"):
+        # atlas의 대기 카드 한 건만 만든다. 오류 사례마다 서로 다른 브라우저 상황을 재현한다.
+        from hejo_app.head.browser_cdp import Focus
+
+        env.runtime.service.head.scope.assign("atlas", "")
+        secure = env.runtime.service.secure_inputs
+        target = {"secure-input-stale.json": "changed", "secure-input-rejected.json": "too-short",
+                  "secure-input-unconfirmed.json": "reply-lost"}.get(name, "page")
+        focus = Focus("http://127.0.0.1:9", target, "ws://127.0.0.1:9/devtools/page/x", "https://example.com", 7)
+        pending = secure.create(profile="atlas", session="sess_example", topic_id="topic_example_1", mode="text",
+                                label="2단계 인증번호", focus=focus, live=lambda: True)
+        secure._items.pop(pending.id)
+        pending.id = "sin_example_1"
+        secure._items[pending.id] = pending
+    elif name in {"agent-photo-read-ok.json", "agent-photo-delete-ok.json"}:
         put = json.loads((PLUGIN_EXAMPLES / "agent-photo-put-ok.json").read_text())
         await env.ok(await env.put(put["path"], put["request"]["body"]))
     elif name.startswith("studio-"):
@@ -256,7 +282,8 @@ async def _prepare(env: Env, name: str) -> None:
         store.run("DELETE FROM deliveries WHERE topic_id = 'topic_example_11'")
         store.run("UPDATE topics SET last_message_at = '2026-01-01T00:01:00Z' WHERE id = 'topic_example_11'")
     elif name.startswith("head-") or name.startswith(("hire-template-get-", "hire-template-put-")) or name in (
-            "hire-template-missing.json", "messages-list-route.json", "messages-list-delegation.json", "pending-list-origin.json"):
+            "hire-template-missing.json", "messages-list-route.json", "messages-list-search.json",
+            "messages-list-delegation.json", "pending-list-origin.json"):
         await _prepare_head(env, name)
     elif name == "messages-send-replay.json":
         first = json.loads((PLUGIN_EXAMPLES / "messages-send-with-attachments.json").read_text(encoding="utf-8"))
@@ -305,6 +332,18 @@ async def _prepare_head(env: Env, name: str) -> None:
         hire_template.put(store, "blank")
     if name == "head-scope-get-hermes-unavailable.json":
         env.fake.unavailable = True
+    if name == "messages-list-search.json":
+        seed = Seeder(env.runtime)
+        tid = "topic_example_78"
+        seed.topic(tid, "proj_example_1", 178, "검색")
+        seed.session("tsess_example_78", tid, "default")
+        seed.user_message("msg_example_781", tid, 1, "검색 결과를 보여 줘", ["default"])
+        seed.agent_message("msg_example_782", tid, 2, "default", "dlv_example_78", "검색한 상품과 가격을 확인했어요.")
+        seed.delivery("dlv_example_78", "msg_example_781", tid, "proj_example_1", "default",
+                      "tsess_example_78", "done", "msg_example_782")
+        seed.attachment("att_example_78", tid, "검색 결과.jpg", "image/jpeg", bytes(32768))
+        store.run("UPDATE messages SET attachment_ids=? WHERE id='msg_example_782'", (json.dumps(["att_example_78"]),))
+        return
     if name == "messages-list-route.json":  # 헤드가 연결한 글(id는 다른 예시와 겹치지 않게 따로 둔다. 재생은 모양만 본다)
         seed = Seeder(env.runtime)
         seed.topic("topic_example_21", "proj_example_1", 121, "랜딩 페이지 2단 시안")
@@ -436,6 +475,50 @@ async def replay(name: str, ex: dict[str, Any], tmp_home: Path) -> list[str]:
                 return await call_next(request)
 
         if name.startswith("vault-"):
+            if name in ("vault-staff.json", "vault-v2-signing.json", "vault-consent.json", "vault-consent-head.json"):
+                import hashlib
+                from cryptography.hazmat.primitives import serialization
+                from cryptography.hazmat.primitives.asymmetric import ec
+                from hejo_app.vault_devices import VaultDevices
+                key = ec.generate_private_key(ec.SECP256R1()).public_key()
+                raw = key.public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+                device = hashlib.sha256(raw).hexdigest()
+                import base64
+                VaultDevices(env.runtime.store.path.parent).register(base64.b64encode(raw).decode(), device)
+                env.runtime.service.head.scope.assign("atlas", "")
+                env.runtime.service.vault_staff = Mock(status=Mock(return_value={"mira": "installed"}))
+                body = {**body, "params": {"device": device}}
+                if name == "vault-v2-signing.json":
+                    from hejo_app.head.vault_relay import UnlockCall
+                    env.runtime.service.vault_staff.allowed.return_value = True
+                    env.runtime.store.run("UPDATE deliveries SET state='running' WHERE id='dlv_example_1'")
+                    request = env.runtime.service.vault_requests.staff_turn("mira", "sess_example_mira", "dlv_example_1")
+                    assert request(UnlockCall("bitwarden", "sess_example_mira", 1, "call", "a" * 64), lambda: True)
+                if name in ("vault-consent.json", "vault-consent-head.json"):
+                    from unittest.mock import AsyncMock, patch
+                    from hejo_app.runner import SessionRef
+
+                    store = env.runtime.store
+                    own = name == "vault-consent-head.json"
+                    profile = "atlas" if own else "beta"
+                    delivery = "dlv_example_4" if own else "dlv_beta"
+                    if own:
+                        store.vault_record("e" * 64, profile, "vault.consent", "denied", "not_started")
+                    else:
+                        env.fake.add_profile(profile, "Beta", "developer")
+                        seed = Seeder(env.runtime)
+                        seed.project("proj_beta", "test", members=[(profile, "Beta", "developer")])
+                        seed.topic("topic_beta", "proj_beta", 1, "test")
+                        seed.session("tsess_beta", "topic_beta", profile, hermes_session_id="sess_example_beta")
+                        seed.user_message("msg_beta", "topic_beta", 1, "test", [profile])
+                        seed.delivery(delivery, "msg_beta", "topic_beta", "proj_beta", profile, "tsess_beta", "running")
+                    row = store.one("SELECT * FROM deliveries WHERE id=?", (delivery,))
+                    ref = SessionRef(profile, f"sess_example_{profile}")
+                    with patch("hejo_app.head.browser_cdp.capture_profile", AsyncMock(return_value=None)):
+                        await env.runtime.engine._on_approval(row, ref, {
+                            "request_id": "req", "surface": "vault-payment",
+                            "command": "Fill payment card '개인 카드' on https://example.com",
+                        }, {})
             conflict = name == "vault-update-conflict.json"
             env.fake.compat_report = Mock(return_value={"version": "1.0.6" if conflict else "1.0.2"})
             env.fake.pool = Mock()
@@ -458,6 +541,13 @@ async def replay(name: str, ex: dict[str, Any], tmp_home: Path) -> list[str]:
             if isinstance(value, str) and value.startswith("cur_example"):
                 query[key] = _expired_cursor(env, ex["path"], ex["response"]["error"]["details"]["reason"])
         response = await env.request(ex["method"], ex["path"], body=body, query=query or None, headers=req.get("headers"))
+        if name in ("vault-consent.json", "vault-consent-head.json"):
+            actual = response.json()
+            item, = actual["items"]
+            for field in ("head", "profile", "action", "manager", "origin", "label", "screenDigest"):
+                assert item[field] == ex["response"]["items"][0][field]
+            results = [dict(row, at=0) for row in actual["results"]]
+            assert results == [dict(row, at=0) for row in ex["response"]["results"]]
         if name.startswith("head-claude-memory-"):
             if response.status_code != ex["status"] or response.json() != ex["response"]:
                 return ["클로드 기억 응답과 예시가 다릅니다."]
@@ -465,6 +555,17 @@ async def replay(name: str, ex: dict[str, Any], tmp_home: Path) -> list[str]:
         if name.startswith(("agent-photo-", "browser-preview-", "device-")):
             assert response.headers.get("cache-control") == "no-store", name
             assert response.json() == ex["response"], name
+        if name.startswith("secure-input"):
+            assert response.headers.get("cache-control") == "no-store", name
+            if name == "secure-inputs-list.json":
+                items = response.json()["items"]
+                assert [{k: v for k, v in i.items() if k != "expires"} for i in items] == [
+                    {k: v for k, v in i.items() if k != "expires"} for i in ex["response"]["items"]], name
+            else:
+                assert response.json() == ex["response"], name
+        if name.startswith("attachments-get-"):  # 고정 자료: contract_world의 att_example_1(screenshot.png, 8바이트 PNG 머리)·att_example_2(파일)
+            if response.json() != ex["response"]:
+                problems.append("보낸 사진 읽기 응답이 예시 값과 다르다")
         if name in {"messages-send-with-attachments.json", "messages-send-replay.json"} and response.status_code == 201:
             if response.json()["message"].get("attachments") != ex["response"]["message"]["attachments"]:
                 problems.append("첨부 메타데이터의 값 또는 순서가 예시와 다르다")
@@ -518,6 +619,22 @@ def _compare(ex: dict[str, Any], response: Any) -> list[str]:
 async def test_every_http_example_replays_through_the_public_router(tmp_path, monkeypatch):
     """HTTP 예시마다 요청을 그대로 보내 (1) 상태 코드 (2) 응답의 키 집합·값 종류(재귀, 배열은 원소마다) (3) 오류의 `error.code`가 같다."""
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "isolated-claude"))
+    from hejo_app.head import browser_cdp
+
+    async def fake_click(_url, target_id, _ws, _x, _y):
+        return target_id == "page"
+
+    async def fake_press(_url, target_id, _ws, digits, _width, _height):
+        return browser_cdp.KEYPAD_NOT_FOUND if target_id == "not_found" else len(digits)
+
+    async def fake_insert(focus, _value, *, live):
+        assert live()
+        return {"page": "entered", "changed": "stale", "too-short": "rejected",
+                "reply-lost": "unconfirmed"}[focus.target_id]
+
+    monkeypatch.setattr(browser_cdp, "click", fake_click)  # 실제 브라우저는 부르지 않는다
+    monkeypatch.setattr(browser_cdp, "press_digits", fake_press)
+    monkeypatch.setattr(browser_cdp, "insert_text", fake_insert)
     examples = http_examples()
     assert len(examples) == EXPECTED_HTTP_EXAMPLES, f"plugin/ http 예시 수가 달라졌다: {len(examples)}"
     assert EXCLUDED_HTTP <= set(examples) and len(EXCLUDED_HTTP) == 2
@@ -577,6 +694,14 @@ async def test_app_release_archive_example_request(tmp_path):
 
 def _example_event(name: str) -> dict[str, Any]:
     return json.loads((PLUGIN_EXAMPLES / name).read_text(encoding="utf-8"))
+
+
+def test_search_message_matches_completed_event():
+    completed = _example_event("event-message-completed-search.json")["data"]
+    listed = http_examples()["messages-list-search.json"]["response"]["items"][-1]
+    assert completed["message"] == listed
+    assert completed["delivery"]["reply_message_id"] == listed["id"]
+    assert len(listed["attachments"]) == 1
 
 
 @async_test

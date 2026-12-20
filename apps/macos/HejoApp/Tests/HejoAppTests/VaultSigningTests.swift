@@ -58,7 +58,14 @@ struct VaultSigningTests {
         let result = try await signer.signRegistration(nonce: nonce, fingerprint: fingerprint)
         let signature = try P256.Signing.ECDSASignature(derRepresentation: #require(Data(base64Encoded: result)))
         let message = Data("HEJO-Vault-device-check-v1\n\(fingerprint)\n\(nonce)".utf8)
+        let enrollment = Data("HEJO-Vault-device-enroll-v1\n\(fingerprint)\n\(nonce)".utf8)
+        let proof = try await signer.signEnrollment(nonce: nonce, fingerprint: fingerprint)
+        let signed = try P256.Signing.ECDSASignature(derRepresentation: #require(Data(base64Encoded: proof)))
         let approval = try request(fingerprint).signingData(decision: "approve")
+        #expect(key.publicKey.isValidSignature(signed, for: enrollment))
+        #expect(!key.publicKey.isValidSignature(signed, for: message))
+        #expect(!key.publicKey.isValidSignature(signed, for: approval))
+        #expect(!key.publicKey.isValidSignature(signature, for: enrollment))
         #expect(key.publicKey.isValidSignature(signature, for: message))
         #expect(!key.publicKey.isValidSignature(signature, for: approval))
     }
@@ -105,6 +112,23 @@ struct VaultSigningTests {
         }
         await #expect(throws: CancellationError.self) {
             try await signer.signRegistration(nonce: nonce, fingerprint: fingerprint)
+        }
+        await #expect(throws: CancellationError.self) {
+            try await signer.signEnrollment(nonce: nonce, fingerprint: fingerprint)
+        }
+    }
+
+    @Test func bothDeviceActionsRejectMalformedCodesBeforeConfirmation() async throws {
+        let signer = VaultDeviceSigner(storage: MemoryKeys(confirm: { throw CancellationError() }))
+        let device = try await signer.createKey().fingerprint
+        for suffix in ["A", "g", " ", "\n", "０", "ab", ""] {
+            let nonce = String(repeating: "f", count: 63) + suffix
+            await #expect(throws: VaultSigningError.invalidChallenge) {
+                try await signer.signEnrollment(nonce: nonce, fingerprint: device)
+            }
+            await #expect(throws: VaultSigningError.invalidChallenge) {
+                try await signer.signRegistration(nonce: nonce, fingerprint: device)
+            }
         }
     }
 
@@ -157,5 +181,130 @@ struct VaultSigningTests {
             }
         }
         #expect(try await signer.currentKey() == key)
+    }
+}
+
+extension VaultSigningTests {
+    @Test func signedUnlockIsBoundToDeviceAndDecision() async throws {
+        let key = P256.Signing.PrivateKey()
+        let signer: any VaultSigner = VaultDeviceSigner(storage: MemoryKeys(key: key), now: { 100 })
+        let device = try await signer.createKey().fingerprint
+        func item(_ fingerprint: String, expires: Int, scope: String = "profile", lease: Double = 0) throws -> VaultChallengeV2 {
+            let request: [String: JSONValue] = [
+                "server": .string("example.com"), "device": .string(fingerprint), "session": .string("sample"),
+                "head": .string("atlas"), "profile": .string("worker"), "requester": .string("worker"),
+                "topicRef": .string("topic"), "deliveryRef": .string("delivery"), "generation": .number(1),
+                "sourceRef": .string("call"), "action": .string("vault.unlock"), "manager": .string("bitwarden"),
+                "id": .string("request"), "scope": .string(scope), "leaseSeconds": .number(lease),
+                "nonce": .string("sample"), "expires": .number(Double(expires))
+            ]
+            return try JSONDecoder().decode(VaultChallengeV2.self, from: JSONEncoder().encode(request))
+        }
+        let challenge = try item(device, expires: 160)
+        #expect(throws: (any Error).self) { try item(device, expires: 160, scope: "session") }
+        #expect(throws: (any Error).self) { try item(device, expires: 160, lease: 60) }
+        let signed = try await signer.signV2(challenge, decision: "approve")
+        let signature = try P256.Signing.ECDSASignature(derRepresentation: #require(Data(base64Encoded: signed)))
+        #expect(try key.publicKey.isValidSignature(signature, for: challenge.signingData(decision: "approve")))
+        #expect(try !key.publicKey.isValidSignature(signature, for: challenge.signingData(decision: "deny")))
+        for bad in try [item("other", expires: 160), item(device, expires: 100), item(device, expires: 161)] {
+            await #expect(throws: VaultSigningError.self) { try await signer.signV2(bad, decision: "approve") }
+        }
+    }
+
+    @Test(arguments: ["beta", "atlas"])
+    func consentIsSignedInContractOrderWithSiteAndCardReason(profile: String) async throws {
+        let key = P256.Signing.PrivateKey()
+        let reasons = OSAllocatedUnfairLock(initialState: [String]())
+        let messages = OSAllocatedUnfairLock(initialState: [Data]())
+        struct Recording: VaultSigningStorage {
+            var inner: P256.Signing.PrivateKey
+            let reasons: OSAllocatedUnfairLock<[String]>
+            let messages: OSAllocatedUnfairLock<[Data]>
+            func read() throws -> Data? { inner.publicKey.x963Representation }
+            mutating func insertNewKey() throws -> Data { inner.publicKey.x963Representation }
+            func publicKey(for reference: Data) throws -> P256.Signing.PublicKey {
+                try P256.Signing.PublicKey(x963Representation: reference)
+            }
+            func confirmAndSign(_ message: Data, using reference: Data, reason: String) throws -> P256.Signing.ECDSASignature {
+                reasons.withLock { $0.append(reason) }
+                messages.withLock { $0.append(message) }
+                return try inner.signature(for: message)
+            }
+        }
+        let signer: any VaultSigner = VaultDeviceSigner(
+            storage: Recording(inner: key, reasons: reasons, messages: messages), now: { 100 })
+        let device = try await signer.createKey().fingerprint
+        let digest = String(repeating: "ab", count: 32)
+        let fields: [String: Any] = [
+            "server": "s", "device": device, "session": "session", "head": "atlas", "profile": profile,
+            "requester": "직원", "topicRef": "topic", "deliveryRef": "delivery", "generation": 1, "sourceRef": "call",
+            "action": "vault.consent", "manager": "local", "id": String(repeating: "b", count: 64),
+            "origin": "https://example.com", "label": "개인 카드", "screenDigest": digest, "screen": NSNull(),
+            "nonce": String(repeating: "c", count: 64), "expires": 160,
+        ]
+        let challenge = try JSONDecoder().decode(VaultChallengeV2.self, from: JSONSerialization.data(withJSONObject: fields))
+        #expect(VaultDeviceSigner.approvable(challenge))
+        let signed = try await signer.signV2(challenge, decision: "approve")
+        let signature = try P256.Signing.ECDSASignature(derRepresentation: #require(Data(base64Encoded: signed)))
+        let message = try #require(messages.withLock { $0.last })
+        #expect(key.publicKey.isValidSignature(signature, for: message))
+        #expect(try !key.publicKey.isValidSignature(signature, for: challenge.signingData(decision: "deny")))
+        #expect(reasons.withLock { $0.last } == "https://example.com에 '개인 카드' 카드 입력 허용")
+        // 계약 순서: 공통 필드, 유형별 origin·label·screenDigest, decision·nonce·expires. 값마다 4바이트 빅엔디언 길이 접두.
+        var expected = Data()
+        for value in ["HEJO-Vault-v2", "s", device, "session", "atlas", profile, "직원", "topic", "delivery", "1", "call",
+                      "vault.consent", "local", String(repeating: "b", count: 64),
+                      "https://example.com", "개인 카드", digest,
+                      "approve", String(repeating: "c", count: 64), "160"] {
+            var length = UInt32(value.utf8.count).bigEndian
+            withUnsafeBytes(of: &length) { expected.append(contentsOf: $0) }
+            expected.append(contentsOf: value.utf8)
+        }
+        #expect(message == expected)
+        #expect(try challenge.signingData(decision: "approve") == expected)
+        // 거절도 같은 규칙으로 서명한다. 비밀 입력 단계는 없다.
+        _ = try await signer.signV2(challenge, decision: "deny")
+        #expect(reasons.withLock { $0.last }?.contains("거절") == true)
+        #expect(reasons.withLock { $0.allSatisfy { !$0.contains(digest) } })
+    }
+
+    @Test func consentAllowsAnHourButOtherActionsKeepSixtySeconds() async throws {
+        let key = P256.Signing.PrivateKey()
+        let signer: any VaultSigner = VaultDeviceSigner(storage: MemoryKeys(key: key), now: { 100 })
+        let device = try await signer.createKey().fingerprint
+        func item(_ action: String, expires: Int) throws -> VaultChallengeV2 {
+            var fields: [String: Any] = [
+                "server": "s", "device": device, "session": "session", "head": "atlas", "profile": "beta",
+                "requester": "worker", "topicRef": "topic", "deliveryRef": "delivery", "generation": 1, "sourceRef": "call",
+                "action": action, "id": String(repeating: "b", count: 64),
+                "nonce": String(repeating: "c", count: 64), "expires": expires,
+            ]
+            if action == "vault.consent" {
+                fields.merge(["manager": "local", "origin": "https://example.com", "label": "개인 카드",
+                              "screenDigest": "none", "screen": NSNull(), "capturedAt": 90]) { _, new in new }
+            } else {
+                fields.merge(["manager": "bitwarden", "scope": "profile", "leaseSeconds": 0]) { _, new in new }
+            }
+            return try JSONDecoder().decode(VaultChallengeV2.self, from: JSONSerialization.data(withJSONObject: fields))
+        }
+        // 카드 입력 허용: 생성 후 3600초까지 받고 3601초는 서명 전에 거절한다.
+        for decision in ["approve", "deny"] {
+            _ = try await signer.signV2(item("vault.consent", expires: 100 + 3600), decision: decision)
+            await #expect(throws: VaultSigningError.invalidChallenge) {
+                try await signer.signV2(item("vault.consent", expires: 100 + 3601), decision: decision)
+            }
+        }
+        // 잠금 해제 등 다른 동작은 60초 그대로: 60초는 받고 61초는 거절한다.
+        _ = try await signer.signV2(item("vault.unlock", expires: 160), decision: "approve")
+        for expires in [161, 100 + 3600] {
+            await #expect(throws: VaultSigningError.invalidChallenge) {
+                try await signer.signV2(item("vault.unlock", expires: expires), decision: "approve")
+            }
+        }
+        // v1 잠금 요청도 60초 그대로.
+        await #expect(throws: VaultSigningError.invalidChallenge) {
+            try await signer.sign(request(device, expires: 161), decision: "approve")
+        }
     }
 }

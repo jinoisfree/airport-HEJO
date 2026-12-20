@@ -91,11 +91,13 @@ class GatewayRunner:
         self.pool = pool or GatewayPool()
         self._lock = threading.Lock()
         self._verbose_warned = False
-        # 열린 허락·질문: prompt_id → (프로필, 저장 세션 id, 실행 세대). 답할 때 실행 세대가 필요하다.
-        self._prompts: dict[str, tuple[str, str, int]] = {}
-        self._answered: set[str] = set()
+        # 열린 허락·질문: (프로필, 저장 세션 id, prompt_id) → 실행 세대. 답할 때 실행 세대가 필요하다.
+        self._prompts: dict[tuple[str, str, str], int] = {}
+        self._answered: set[tuple[str, str, str]] = set()
         # 턴 토큰 측정(계약 2절): 저장 세션 id → 마지막으로 아는 누적 `total`(시작값). 키가 없으면 '모름'. 메모리에만 둔다.
         self._token_starts: dict[str, int] = {}
+        self._secure_admissions: set[str] = set()
+        self._search_admissions: set[str] = set()
 
     def compat_report(self) -> dict[str, Any]:
         return self.pool.compat.report()
@@ -133,6 +135,9 @@ class GatewayRunner:
             log.warning("Hermes 세션의 도구 진행 모드를 둘 수 없습니다(%s). 활동 이벤트가 오지 않을 수 있습니다.", type(exc).__name__)
 
     studio = None
+    vault_requests = None
+    vault_relay = None
+    secure_input_listener = None
 
     # -- 턴 토큰 측정(계약 2절) ------------------------------------------------------------------------------------
     def _start_from_create(self, stored: str, snapshot: dict[str, Any]) -> None:
@@ -196,24 +201,39 @@ class GatewayRunner:
                 refs.append(ref)
         return refs, images
 
-    async def _submit(self, profile: str, session_id: str, delivery_id: str, text: str, attachments: tuple[RunnerAttachment, ...]) -> None:
+    async def _submit(self, profile: str, session_id: str, delivery_id: str, text: str, attachments: tuple[RunnerAttachment, ...]) -> Any:
         refs, images = await self._upload(profile, session_id, attachments) if attachments else ([], [])
         params: dict[str, Any] = {"session_id": session_id, "text": "\n".join([*refs, text]) if refs else text, "submission_id": delivery_id}
         if images:
             params["attachments"] = images
-        await self.pool.rpc(profile, "prompt.submit", params)
+        return await self.pool.rpc(profile, "prompt.submit", params)
 
     # -- 턴 --------------------------------------------------------------------------------------------------------
     async def run_turn(self, request: TurnRequest) -> AsyncIterator[TurnEvent]:
         profile, stored = request.session.profile, request.session.hermes_session_id
         loop = asyncio.get_running_loop()
         queue: asyncio.Queue = asyncio.Queue()
+        disconnected = threading.Event()
+        finished = threading.Event()
+        receipts = {}
+        replay_end = object()
+        secure_turn = None
+        listener = self.secure_input_listener
+
+        def unconfirmed():
+            message = "연결이 끊겨 직원의 업무 결과를 확인할 수 없습니다. 금고 처리 결과는 헤드에서 확인하세요."
+            return {"type": "completed", "status": "error", "text": message,
+                    "error": message, "usage": None, "tokens": self._measure_turn(stored, None)}
 
         def sink(params: dict[str, Any]) -> None:  # 연결 계층 루프에서 불린다
+            if params.get("type") == "_disconnected":
+                disconnected.set()
+            if secure_turn is not None:
+                params = secure_turn.observe(params)
             loop.call_soon_threadsafe(queue.put_nowait, params)
 
         text = f"{request.context_block}\n\n{request.text}" if request.context_block else request.text
-        translator = FrameTranslator(answered=self._was_answered)
+        translator = FrameTranslator(answered=lambda prompt_id: self._was_answered(profile, stored, prompt_id))
         submitted = False  # 접수됐을 수 있는 턴이 있다(끝값을 못 받으면 시작값을 '모름'으로 되돌린다)
         measured = False
         token = None
@@ -225,41 +245,130 @@ class GatewayRunner:
                 await self.pool.wait(self._ensure_verbose_async(profile, state.effective_id))
             if self.studio is not None:
                 token = self.studio.bind(profile, stored, state.effective_id, request.delivery_id)
+            staff = turn = None
+            epoch, seq = getattr(state, "replay_epoch", None), getattr(state, "last_seq", None)
+            if (self.vault_requests is not None and self.vault_relay is not None and state.effective_id == stored
+                    and getattr(state, "vault_cursor", False) is True):
+                try:
+                    staff = self.vault_requests.staff_turn(profile, stored, request.delivery_id)
+                except Exception:
+                    staff = None  # 금고 확인 실패가 일반 대화를 막지 않게 한다.
+            if listener is not None and isinstance(state, SessionState) and not disconnected.is_set():
+                from .head.secure_input_relay import SecureInputTurn
+                secure_turn = SecureInputTurn(profile, stored, request.delivery_id, state)
+            search = None
+            if isinstance(state, SessionState) and not disconnected.is_set():
+                from .head.search_evidence import SearchEvidence
+                search = SearchEvidence(request, state)
             submitted = True
             try:
-                await self.pool.wait(self._submit(profile, state.effective_id, request.delivery_id, text, request.attachments))
+                receipt = await self.pool.wait(self._submit(profile, state.effective_id, request.delivery_id, text, request.attachments))
             except HermesError:
                 submitted = False
                 raise
+            from .head.vault_relay import VaultCompletion
+            completion = VaultCompletion(stored, epoch, seq, receipt)
+            if search is not None:
+                with self._lock:
+                    search.confirm(completion, receipt, self._search_admissions)
+            if secure_turn is not None:
+                with self._lock:
+                    secure_turn.confirm(receipt, self._secure_admissions)
+            if staff is not None:
+                turn = self.vault_relay.begin(stored, epoch, seq, receipt)
             while True:
                 params = await queue.get()
+                if params is replay_end:
+                    if completion.observed:
+                        measured = True
+                        yield unconfirmed()
+                        return
+                    continue
+                if disconnected.is_set():
+                    turn = None
+                elif secure_turn is not None and params.get("type") == "tool.start":
+                    secure_turn.dispatch(params, listener)
+                if turn is not None:
+                    try:
+                        manager = turn.accept(params)
+                        if manager:
+                            generation = getattr(manager, "generation", None)
+
+                            def live(conn=None, *, expected=generation, state=state):
+                                return (not disconnected.is_set() and state.effective_id == stored
+                                        and (conn is None or conn.sessions.get(stored) is state)
+                                        and state.vault_cursor and state.replay_epoch == epoch
+                                        and (expected is None or (state.subscribed and state.generation == expected)))
+
+                            def capture(req, reference=turn.issued_request):
+                                receipts[reference] = req
+
+                            staff(manager, live, capture=capture)
+                        ref = turn.wait_request
+                        if ref and ref in receipts:
+                            def active(original=turn, reference=ref, source=state, changes=state.generation_changes):
+                                return (not finished.is_set() and not disconnected.is_set()
+                                        and original.waiting(reference) and source.subscribed
+                                        and source.effective_id == stored and source.replay_epoch == epoch
+                                        and source.vault_cursor and source.generation == original.generation
+                                        and source.generation_changes == changes)
+
+                            self.vault_requests.wait_for_result(receipts.pop(ref), ref, active, state.generation_lock)
+                    except Exception:
+                        finished.set()
+                        turn = None
                 if params.get("type") == "_disconnected":
                     if token is not None:
                         self.studio.unbind(token)
                         token = None
                     reconnects += 1
                     if reconnects > GATEWAY_RECONNECT_ATTEMPTS:
-                        yield {"type": "completed", "status": "error", "text": "", "error": "Hermes 게이트웨이 연결이 끊겨 턴을 끝까지 받지 못했습니다.",
-                               "usage": None, "tokens": None}
-                        measured = True
-                        return
-                    done = await self._recover(profile, stored, state, sink, reconnects)
+                        done = {"type": "completed", "status": "error", "text": "", "usage": None,
+                                "error": "Hermes 게이트웨이 연결이 끊겨 턴을 끝까지 받지 못했습니다."}
+                    else:
+                        done = await self._recover(profile, stored, state, sink, reconnects)
                     if done is not None:
-                        yield {**done, "tokens": self._measure_turn(stored, None)}
+                        # 스냅숏의 마지막 답은 이전 턴일 수 있다. 빈 본문도 엔진이 중간 답으로 채운다.
+                        # 실제 완료 이벤트를 재생한 경우에는 아래의 일반 이벤트 경로를 따른다.
+                        yield unconfirmed() if completion.observed else {**done, "tokens": self._measure_turn(stored, None)}
                         measured = True
                         return
+                    if getattr(state, "replay_idle", False):
+                        # sink가 등록한 재생·따라잡기 이벤트보다 뒤에서 확인한다.
+                        loop.call_soon(queue.put_nowait, replay_end)
                     continue
+                if disconnected.is_set() and completion.other_completion(params):
+                    continue
+                verified = completion.observe(params)
+                if disconnected.is_set() or not verified:
+                    search = None
+                fingerprint = search.observe(params) if search is not None else None
+                if disconnected.is_set() and completion.observed and params.get("type") == "message.complete" and not verified:
+                    measured = True
+                    yield unconfirmed()
+                    return
                 frame = {"method": "event", "params": params}
                 self._remember_prompt(profile, stored, params)
                 end = usage_total_from_frame(frame)
                 for event in translator.translate(frame):
+                    if event["type"] == "approval" and isinstance(params.get("payload"), dict):
+                        from .head.vault_payment import requires_payment_confirmation
+                        if requires_payment_confirmation(params["payload"]):
+                            event["surface"] = "vault-payment"
                     if event["type"] == "completed":
                         event = {**event, "tokens": self._measure_turn(stored, end)}
+                        if fingerprint and not disconnected.is_set():
+                            event["search_url_sha256"], target_digest = fingerprint
+                            if target_digest:
+                                event["search_target_sha256"] = target_digest
                         measured = True
                     yield event
                     if event["type"] == "completed":
                         return
         finally:
+            finished.set()
+            if secure_turn is not None:
+                secure_turn.close()
             if token is not None:
                 self.studio.unbind(token)
             try:
@@ -302,21 +411,24 @@ class GatewayRunner:
         prompt_id, generation = payload.get("prompt_id"), payload.get("execution_generation")
         if isinstance(prompt_id, str) and isinstance(generation, int):
             with self._lock:
-                self._prompts[prompt_id] = (profile, stored, generation)
+                key = (profile, stored, prompt_id)
+                self._prompts[key] = generation if self._prompts.get(key, generation) == generation else -1
 
-    def _was_answered(self, prompt_id: str) -> bool:
+    def _was_answered(self, profile: str, stored: str, prompt_id: str) -> bool:
         with self._lock:
-            return prompt_id in self._answered
+            return (profile, stored, prompt_id) in self._answered
 
     def _prompt(self, session: SessionRef, prompt_id: str) -> tuple[str, int]:
         """(그 연결의 세션 id, 실행 세대). 이 프로세스가 본 적 없는 요청이면 `session.resume` 스냅숏의 `prompts`에서 찾는다."""
         with self._lock:
-            known = self._prompts.get(prompt_id)
+            known = self._prompts.get((session.profile, session.hermes_session_id, prompt_id))
 
         async def find() -> tuple[str, int]:
             _, state, snapshot = await self.pool.ensure_session(session.profile, session.hermes_session_id)
             if known is not None:
-                return state.effective_id, known[2]
+                if known < 0:
+                    raise HermesError("요청 실행 세대를 확인할 수 없습니다.")
+                return state.effective_id, known
             if snapshot is None:
                 snapshot = await self.pool.rpc(session.profile, "session.resume", {"session_id": session.hermes_session_id, "omit_messages": True}) or {}
             for item in snapshot.get("prompts") or []:
@@ -329,7 +441,7 @@ class GatewayRunner:
     def respond_approval(self, session: SessionRef, request_id: str, choice: str) -> None:
         session_id, generation = self._prompt(session, request_id)
         with self._lock:
-            self._answered.add(request_id)
+            self._answered.add((session.profile, session.hermes_session_id, request_id))
         self.pool.call(session.profile, "approval.respond", {"session_id": session_id, "execution_generation": generation,
                                                              "prompt_id": request_id, "choice": choice})
 
@@ -338,7 +450,7 @@ class GatewayRunner:
         session_id, generation = self._prompt(session, request_id)
         answer = next(iter(answers.values()), None) if answers else None
         with self._lock:
-            self._answered.add(request_id)
+            self._answered.add((session.profile, session.hermes_session_id, request_id))
         self.pool.call(session.profile, "clarify.respond", {"session_id": session_id, "execution_generation": generation,
                                                             "prompt_id": request_id, "answer": answer or ""})
 
@@ -451,6 +563,24 @@ def device_home_profile() -> str:
     from hermes_constants import get_hermes_home
 
     return _profile_at(Path(get_hermes_home()).resolve(strict=True))
+
+
+def head_home_profile() -> str:
+    """요청 범위 홈의 프로필. 프로세스 홈이 루트이거나 그 프로필 홈일 때만 인정한다(공유 게이트웨이 대응)."""
+    from hermes_constants import get_hermes_home
+
+    scoped = Path(get_hermes_home()).resolve(strict=True)
+    name = _profile_at(scoped)
+    process = process_hermes_home().resolve(strict=True)
+    if process not in (scoped, _profile_root()):
+        raise HermesUnavailable("헤드 프로필 문맥을 확인하지 못했습니다.")
+    return name
+
+
+def _profile_root() -> Path:
+    from .hermes_gateway import profile_home
+
+    return profile_home("default").resolve(strict=True)
 
 
 def studio_home_profile() -> str:

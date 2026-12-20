@@ -5,6 +5,18 @@ import Testing
 @testable import HejoApp
 
 @Suite struct PetBubbleNoticeTests {
+    @Test func restrictedPaymentOnlyOffersDenial() {
+        guard case .approval(var item) = PetFixtures.approval(command: "SAMPLE_ALIAS") else {
+            Issue.record("허락 요청이 필요합니다.")
+            return
+        }
+        item.patternKey = "vault-payment"
+        var engine = PetNoticeEngine()
+        engine.update(PetFixtures.snapshot(pending: [.approval(item)]), now: 0, paused: false, terminalOpen: false)
+        #expect(engine.notice.actions == [.approve(pendingID: item.id, choice: .deny)])
+        #expect(!engine.notice.detail.contains("SAMPLE_ALIAS"))
+    }
+
     private func settled(_ engine: inout PetNoticeEngine, at now: TimeInterval = 0) {
         // 처음 읽어 온 상태를 기준선으로 삼는다(시작 때 있던 답은 알리지 않는다).
         engine.update(PetFixtures.snapshot(last: PetFixtures.message("old")), now: now, paused: false, terminalOpen: false)

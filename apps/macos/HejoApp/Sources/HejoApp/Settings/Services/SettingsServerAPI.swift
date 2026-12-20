@@ -14,7 +14,24 @@ struct ToolsetState: Equatable, Sendable, Identifiable {
     var enabled: Bool
     /// 연결(키·로그인)이 아직 안 된 도구. 켜도 쓸 수 없다고 화면에 알린다.
     var configured: Bool
+    /// 서버가 준 한국어 한 줄 설명. 옛 서버거나 모르면 "".
+    var description: String = ""
     var id: String { name }
+
+    static let connectionHelp = "연결(키·로그인·기기 짝짓기)이 필요합니다."
+
+    /// 툴셋 행에 마우스를 올렸을 때 보일 도움말. 설명(앞뒤 공백 제거)과 연결 여부로 정하고, 보일 것이 없으면 `nil`.
+    static func help(description: String, configured: Bool) -> String? {
+        let text = description.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch (text.isEmpty, configured) {
+        case (false, true): return text
+        case (false, false): return text + "\n" + connectionHelp
+        case (true, false): return connectionHelp
+        case (true, true): return nil
+        }
+    }
+
+    var help: String? { Self.help(description: description, configured: configured) }
 }
 
 struct SkillState: Equatable, Sendable, Identifiable {

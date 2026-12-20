@@ -18,7 +18,9 @@ from hejo_app.head.scope import Scope
 from hejo_app.head.vault_request_tool import make_handler
 from hejo_app.store import Store
 from hejo_app.vault_devices import VaultDevices
+from hejo_app.vault_staff_sync import VaultStaffSync
 from hejo_app.vault_types import signing_data
+from test_vault_staff_sync import team
 
 
 @pytest.fixture
@@ -39,7 +41,7 @@ def env(hermes_home):
     pool = Mock()
     pool.call.return_value = {"locked": True}
     service = SimpleNamespace(store=store, head=SimpleNamespace(scope=scope), runner=SimpleNamespace(pool=pool),
-                              _known_profile=AsyncMock())
+                              _known_profile=AsyncMock(), _profiles=AsyncMock(return_value={"chief": None, "staff": None}))
     requests = vault_requests.VaultRequests(service)
     pending = dict(profile="chief", action="approval.pending", params=dict(device=device))
     yield SimpleNamespace(requests=requests, key=key, device=device, devices=devices, service=service,
@@ -64,6 +66,118 @@ def _reject(env, body, cookie="login-cookie"):
     with pytest.raises(errors.ApiError) as failure:
         asyncio.run(env.requests.handle(cookie, body))
     assert failure.value.status == 400 and failure.value.code == "invalid_request"
+
+
+@pytest.fixture
+def staff(env):
+    env.service.store.run("INSERT INTO messages(id,topic_id,seq,author_kind,state,created_at) "
+                          "VALUES ('m','t',1,'user','done','')")
+    env.service.store.run("INSERT INTO deliveries(id,message_id,topic_id,project_id,recipient_profile,"
+                          "topic_session,state,created_at) VALUES ('d','m','t','p','staff','s','running','')")
+    env.service.vault_staff = SimpleNamespace(
+        allowed=Mock(return_value=True), status=lambda: {"staff": "installed", "other": "blocked"})
+    return env.service.vault_staff
+
+
+@pytest.mark.parametrize("decision", ["approve", "deny"])
+def test_staff_turn_observed_only_after_receipt_and_decided_after_turn(env, staff, decision):
+    def pending():
+        return asyncio.run(env.requests.handle("login-cookie", env.pending))
+
+    assert env.requests.staff_turn("staff", "worker-session", "other") is None
+    accept = env.requests.staff_turn("staff", "worker-session", "d")
+    assert pending()["staff"] == {"staff": "installed", "other": "blocked"}
+    assert accept("bitwarden", lambda: True)
+    env.service.store.run("UPDATE deliveries SET state='done'")
+    response = pending()
+    assert response["staff"] == {"staff": "observed", "other": "blocked"}
+    item, = response["items"]
+    signed = _signed(env, item, decision)
+    assert asyncio.run(env.requests.handle("login-cookie", signed)) == {
+        "decision": decision, "locked": decision == "approve"}
+    _reject(env, signed)
+    assert pending()["staff"]["staff"] == "observed"
+    env.scope.approval_epoch += 1
+    assert pending()["staff"]["staff"] == "installed"
+    env.devices.revoke(env.device)
+    assert pending() == {"registered": False, "items": []}
+    assert env.pool.call.call_count == (1 if decision == "approve" else 0)
+
+
+def test_new_staff_needs_fresh_delivery_after_request_service_restart(env, staff, team):
+    service = env.service
+    service._internal_profiles = set
+    profiles = {"chief": SimpleNamespace(name="chief")}
+    service._profiles.return_value = profiles
+    service.vault_staff = VaultStaffSync(service, all_managed=True)
+    asyncio.run(service.vault_staff.reconcile())
+    assert service.vault_staff.status() == {}
+
+    home = team.root / "profiles" / "staff"
+    home.mkdir()
+    (home / "config.yaml").write_text('{"toolsets":["terminal"]}')
+    profiles["staff"] = SimpleNamespace(name="staff")
+    asyncio.run(service.vault_staff.reconcile())
+
+    def pending():
+        return asyncio.run(env.requests.handle("login-cookie", env.pending))
+
+    assert pending()["staff"] == {"staff": "installed"}
+    assert env.requests.staff_turn("staff", "worker-session", "d")("bitwarden", lambda: True)
+    assert pending()["staff"] == {"staff": "observed"}
+    service.store.run("UPDATE deliveries SET state='done' WHERE id='d'")
+
+    # 설치 파일과 등록 기기는 남아도 이전 실행의 전달 사실은 새 실행으로 넘기지 않는다.
+    service.vault_staff = VaultStaffSync(service, all_managed=True)
+    env.requests = vault_requests.VaultRequests(service)
+    asyncio.run(service.vault_staff.reconcile())
+    assert team.writes == ["staff"]
+    assert pending() == {"registered": True, "items": [], "staff": {"staff": "installed"}}
+    assert env.requests.staff_turn("staff", "worker-session", "d") is None
+    service.store.run("INSERT INTO deliveries(id,message_id,topic_id,project_id,recipient_profile,"
+                      "topic_session,state,created_at) VALUES ('fresh','m','t','p','staff','s','running','')")
+    assert env.requests.staff_turn("staff", "worker-session", "fresh")("bitwarden", lambda: True)
+    assert pending()["staff"] == {"staff": "observed"}
+    env.pool.call.assert_not_called()
+
+
+@pytest.mark.parametrize("change", ["finished", "steer", "scope", "binding", "disabled", "disconnect", "registry"])
+def test_staff_turn_rechecks_submission_before_receipt(env, staff, change):
+    turn = env.requests.staff_turn
+    accept = turn("staff", "worker-session", "d")
+    if change == "finished":
+        env.service.store.run("UPDATE deliveries SET state='done'")
+    elif change == "steer":
+        env.service.store.run("UPDATE deliveries SET steer_of='other'")
+    elif change == "scope":
+        env.scope.approval_epoch += 1
+    elif change == "binding":
+        env.service.store.run("UPDATE topic_sessions SET hermes_session_id='other'")
+        env.service.store.run("UPDATE topic_sessions SET hermes_session_id='worker-session'")
+    elif change == "disabled":
+        staff.allowed.return_value = False
+    elif change == "registry":
+        key = ec.generate_private_key(ec.SECP256R1())
+        raw = key.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+        env.devices.register(base64.b64encode(raw).decode(), hashlib.sha256(raw).hexdigest())
+    assert not accept("bitwarden", lambda: change != "disconnect")
+    if change in ("finished", "steer", "disabled"):
+        assert turn("staff", "worker-session", "d") is None
+    assert asyncio.run(env.requests.handle("login-cookie", env.pending)) == {
+        "registered": True, "items": [], "staff": staff.status()}
+    env.pool.call.assert_not_called()
+
+
+def test_staff_permission_rechecked_at_decision_only_for_independent_tool(env, staff):
+    accept = env.requests.staff_turn("staff", "worker-session", "d")
+    assert accept("onepassword", lambda: True)
+    item, = asyncio.run(env.requests.handle("login-cookie", env.pending))["items"]
+    staff.allowed.return_value = False
+    _reject(env, _signed(env, item))
+    env.pool.call.assert_not_called()
+    direct = _card(env)
+    assert asyncio.run(env.requests.handle("login-cookie", _signed(env, direct)))["locked"]
+    env.pool.call.assert_called_once()
 
 
 def test_tool_identity_and_fixed_response(env):
@@ -216,6 +330,20 @@ def test_topic_replaced_during_receipt_never_creates_a_card(env, monkeypatch):
     env.pool.call.assert_not_called()
 
 
+def test_revoke_during_final_staff_check_rejects_tool_receipt(env, monkeypatch):
+    current = env.requests._current
+
+    def revoke(req):
+        valid = current(req)
+        env.devices.revoke(env.device)
+        return valid
+
+    monkeypatch.setattr(env.requests, "_current", revoke)
+    handler = make_handler(SimpleNamespace(profile_name="staff"), lambda: "staff", env.requests.create)
+    assert handler({"manager": "bitwarden"}, session_id="worker-session") == '{"ok":false}'
+    env.pool.call.assert_not_called()
+
+
 def test_same_session_name_in_two_profiles_does_not_share_requester(env):
     first = _card(env)
     env.service.store.run("INSERT INTO project_members(project_id,profile,display_name,joined_at) "
@@ -242,6 +370,31 @@ def test_pending_drops_consumed_card_during_lookup(env, monkeypatch):
 
     monkeypatch.setattr(env.requests, "_current", consume)
     assert asyncio.run(env.requests.handle("login-cookie", env.pending))["items"] == []
+
+
+@pytest.mark.parametrize("change", ["rebind", "revoke"])
+def test_pending_rechecks_identity_after_waiting_for_queue(env, monkeypatch, change):
+    from contextlib import nullcontext
+    body = _signed(env, _card(env))
+
+    class QueueLock(nullcontext):
+        acquired = 0
+
+        def __enter__(self):
+            self.acquired += 1
+            if self.acquired == 2:
+                if change == "rebind":
+                    env.service.store.run("UPDATE topic_sessions SET hermes_session_id='other'")
+                    env.service.store.run("UPDATE topic_sessions SET hermes_session_id='worker-session'")
+                else:
+                    env.devices.revoke(env.device)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(env.requests, "_lock", QueueLock())
+        assert asyncio.run(env.requests.handle("login-cookie", env.pending)) == {
+            "registered": change != "revoke", "items": []}
+    _reject(env, body)
+    env.pool.call.assert_not_called()
 
 
 def test_concurrent_single_use(env):
@@ -376,6 +529,33 @@ def test_archive_during_registry_lock_wait_blocks_consumption(env, monkeypatch):
     env.pool.call.assert_not_called()
 
 
+def test_topic_deleted_after_signature_check_does_not_execute(env, monkeypatch):
+    from hejo_app.topic_delete import commit_delete
+
+    body = _signed(env, _card(env))
+    verify = VaultDevices.verify
+    store = env.service.store
+    env.service.vault_requests = env.requests
+    env.service.clear_topic_offers = Mock()
+
+    def delete(topic):
+        store.run("DELETE FROM topics WHERE id = ?", (topic,))
+        return []
+
+    env.service.delete_topic_in_transaction = delete
+
+    def delete_after_check(*args):
+        assert verify(*args)
+        commit_delete(env.service, topic_id="t")
+        return True
+
+    monkeypatch.setattr(VaultDevices, "verify", delete_after_check)
+    _reject(env, body)
+    assert not store.one("SELECT id FROM topics WHERE id = 't'")
+    assert not env.requests._pending
+    env.pool.call.assert_not_called()
+
+
 def test_topic_restored_while_waiting_to_consume_invalidates_signature(env, monkeypatch):
     from contextlib import nullcontext
     body = _signed(env, _card(env))
@@ -428,3 +608,15 @@ def test_unknown_result_consumes_once(env):
     assert failure.value.status == 502 and failure.value.__context__ is None
     _reject(env, body)
     env.pool.call.assert_called_once()
+
+
+def test_lock_only_v1_but_results_visible_to_managing_head(env):
+    v2 = dict(env.pending, action="approval.pending.v2")
+    item = _card(env)
+    assert asyncio.run(env.requests.handle("login-cookie", v2)) == {"registered": True, "items": [], "results": []}
+    body = _signed(env, item, "deny")
+    _reject(env, dict(body, action="approval.decide.v2"))
+    assert asyncio.run(env.requests.handle("login-cookie", body)) == {"decision": "deny", "locked": False}
+    row, = asyncio.run(env.requests.handle("login-cookie", v2))["results"]
+    assert row == dict(id=item["id"], action="lock", profile="staff", decision="denied", state="not_started", at=row["at"])
+    env.pool.call.assert_not_called()

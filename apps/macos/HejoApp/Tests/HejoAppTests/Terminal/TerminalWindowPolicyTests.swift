@@ -56,9 +56,30 @@ import Testing
 
     // 규칙: 높이 값은 `.floating`은 그대로, 메뉴 막대 위는 메뉴 막대·상태 막대보다 높다.
     @Test func levelsMapToAppKitLevels() {
+        #expect(TerminalWindowLevel.normal.nsLevel == .normal)
         #expect(TerminalWindowLevel.floating.nsLevel == .floating)
+        #expect(TerminalWindowLevel.aboveMenuBar.nsLevel.rawValue == NSWindow.Level.statusBar.rawValue + 1)
         #expect(TerminalWindowLevel.aboveMenuBar.nsLevel.rawValue > NSWindow.Level.mainMenu.rawValue)
         #expect(TerminalWindowLevel.aboveMenuBar.nsLevel.rawValue > NSWindow.Level.statusBar.rawValue)
+    }
+
+    @Test func pinAndMenuBarIntersectionDetermineTheLevelIndependently() {
+        let contact = CGRect(x: 120, y: 275, width: 380, height: 600)
+        for (mode, pinned, regular, overlapping) in [
+            (TerminalMode.full, false, TerminalWindowLevel.floating, TerminalWindowLevel.aboveMenuBar),
+            (.full, true, .floating, .aboveMenuBar),
+            (.light, false, .normal, .normal),
+            (.light, true, .floating, .aboveMenuBar)
+        ] {
+            func level(_ delta: CGFloat, _ screens: [ScreenGeometry]) -> TerminalWindowLevel {
+                TerminalWindowPolicy.level(windowFrame: contact.offsetBy(dx: 0, dy: delta), screens: screens, mode: mode, pinned: pinned)
+            }
+            #expect(level(-1, [screen]) == regular)
+            #expect(level(0, [screen]) == regular)
+            #expect(level(1, [screen]) == overlapping)
+            #expect(level(1, []) == regular)
+            #expect(level(1, [screen]) == overlapping)
+        }
     }
 
     // 규칙: 모든 Spaces와 다른 앱의 전체화면 위에 뜨려면 canJoinAllSpaces·fullScreenAuxiliary가 있어야 하고,

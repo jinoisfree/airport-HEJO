@@ -23,7 +23,7 @@ from typing import Any, AsyncIterator, Callable
 import logging
 
 from . import attachments as attachments_mod, errors, format_guide, pages, routing, settings as settings_mod, status, topic_title, workspace as workspace_mod
-from . import agent_photo, builtin_space, finance_guide, finance_lead, finance_space, hire_template
+from . import agent_photo, builtin_space, finance_guide, finance_lead, finance_space, hire_template, toolset_guide
 from .finance_store import state_for
 from .announce import Announcer
 from .customer_channel import mark_deleted_messages
@@ -236,6 +236,7 @@ class Service:
         self.daily_offers = {}
         engine.natural = self.natural
         engine.tick_daily = self.tick_daily
+        engine.secure_input_pending = lambda topic_id: bool(self.secure_inputs.list(topic_id))
         self.plugin_version, self.contract_version = plugin_version, contract_version
         self.app_releases = AppReleases(store.path.parent / APP_RELEASES_DIR_NAME)  # 게시 스크립트 소유 폴더, 읽기만
 
@@ -399,6 +400,8 @@ class Service:
                 message, deliveries = self._insert_user_message(
                     topic_id, topic["project_id"], prompt, [profile], [], "queue", format_ts(now))
             self.engine.schedule_after_send(message, deliveries)
+        # 승인 화면을 열지 않은 동안에도 기존 예약 점검 주기에 정리한다.
+        self.store.expire_vault_history()
 
     # -- 조회 보조 ------------------------------------------------------------------------------------------------
     def _project_row(self, project_id: str) -> Any:
@@ -994,7 +997,7 @@ class Service:
         rows = []
         for attachment_id in ids:
             row = self.store.one("SELECT * FROM attachments WHERE id = ? AND topic_id = ?", (attachment_id, topic_id))
-            if row is None:
+            if row is None or attachments_mod.belongs_to_reply(self.store, topic_id, attachment_id):
                 raise errors.attachment_not_found(attachment_id)
             rows.append(row)
         _check_attachment_counts([r["kind"] for r in rows])
@@ -1163,6 +1166,21 @@ class Service:
         attachments_mod.sweep(self.store)
         return attachments_mod.save(self.store, topic_id, name, mime, data, _attachment_kind(mime))
 
+    async def read_attachment_image(self, topic_id: str, attachment_id: str) -> dict[str, Any]:
+        """`GET /topics/{topic_id}/attachments/{attachment_id}`: 같은 주제의 보관 중인 사진 첨부 바이트(읽기 전용, 보관된 주제도).
+        정리(`sweep`)를 부르지 않고 DB·파일·이벤트를 바꾸지 않는다. 바이트·경로·id는 로그에 남기지 않는다."""
+        self._topic_row(topic_id)
+        row = attachments_mod.find_live(self.store, topic_id, attachment_id)
+        if row is None:
+            raise errors.attachment_not_found(attachment_id)
+        if row["kind"] != "image":
+            raise errors.invalid_request("사진이 아닌 첨부는 읽을 수 없습니다.", "attachment_id")
+        data = await asyncio.to_thread(attachments_mod.read_bytes, self.store, row["id"], int(row["size"]))
+        if data is None:
+            raise errors.attachment_not_found(attachment_id)
+        return {"id": row["id"], "name": row["name"], "mime": row["mime"], "size": len(data),
+                "data_base64": base64.b64encode(data).decode("ascii")}
+
     async def interrupt(self, topic_id: str, body: Any) -> dict[str, Any]:
         self._topic_row(topic_id)
         body = {} if body is None else _require_object(body)
@@ -1210,8 +1228,14 @@ class Service:
                 {"resolved_by": row["resolved_by"], "resolved_at": row["resolved_at"]},
             )
         payload = json.loads(row["payload"])
+        from .head.vault_payment import requires_payment_confirmation
+
+        payment = row["kind"] == "approval" and requires_payment_confirmation(payload)
+        payment_notice = "결제 승인은 HEJO를 업데이트한 뒤 헤드 대화창에서 진행해 주세요."
         if row["kind"] == "approval":
             _only_fields(body, {"choice"})
+            if payment and body.get("choice") in ("allow_once", "allow_always_topic"):
+                raise errors.invalid_request(payment_notice)
             choice = body.get("choice")
             if choice not in ("allow_once", "allow_always_topic", "deny"):
                 raise errors.invalid_request("choice는 allow_once, allow_always_topic, deny 중 하나여야 합니다.", "choice")
@@ -1235,12 +1259,21 @@ class Service:
         ref = SessionRef(profile=row["profile"], hermes_session_id=session["hermes_session_id"])
         now = self.store.now_ts()
         # 먼저 `resolved`로 선점해 같은 요청의 중복 응답을 막고(두 번째는 409), 그다음 Hermes로 전달한다.
+        # 조회 이후 결제 제한이 추가됐다면 이전 일반 허락으로 선점하지 않는다.
         claimed = self.store.run(
-            "UPDATE pending SET state = 'resolved', resolution = ?, resolved_by = 'user', resolved_at = ? WHERE id = ? AND state = 'pending'",
-            (json.dumps(resolution), now, pending_id),
+            "UPDATE pending SET state = 'resolved', resolution = ?, resolved_by = 'user', resolved_at = ? "
+            "WHERE id = ? AND state = 'pending' AND payload = ?",
+            (json.dumps(resolution), now, pending_id, row["payload"]),
         )
         if claimed.rowcount != 1:
             current = self.store.one("SELECT * FROM pending WHERE id = ?", (pending_id,))
+            if current is None:
+                raise errors.pending_not_found(pending_id)
+            if current["state"] == "pending":
+                if (current["kind"] == "approval" and resolution.get("choice") != "deny"
+                        and requires_payment_confirmation(json.loads(current["payload"]))):
+                    raise errors.invalid_request(payment_notice)
+                raise errors.invalid_request("요청이 변경되었습니다. 다시 확인해 주세요.")
             raise errors.ApiError(409, "already_resolved", "이미 응답된 요청입니다.",
                                   {"resolved_by": current["resolved_by"], "resolved_at": current["resolved_at"]})
         # 먼저 상태·이벤트를 확정한다: Hermes로 보내는 순간 직원의 턴이 이어질 수 있으므로 `resolved` 이벤트가 그 뒤 이벤트보다 앞서야 한다.
@@ -1257,6 +1290,15 @@ class Service:
         self.engine.emit_resolved(pending_id)
         self.announcer.agent(row["project_id"], row["profile"], row["topic_id"])
         self.announcer.topic(row["topic_id"])
+        if payment:
+            # 직원 화면에서 카드 입력 확인을 거절했다. 헤드 대화창의 같은 카드를 내린다.
+            requests = getattr(self, "vault_requests", None)
+            if requests is not None:
+                requests.staff_denied(pending_id)
+        if row["kind"] == "approval" and isinstance(payload.get("hejo_vault"), dict):
+            # 이전 판이 만든 HEJO 결제 결정 행이다. Hermes 프롬프트가 없으므로 거절만 기록하고 전달하지 않는다.
+            return {"id": pending_id, "kind": row["kind"], "state": "resolved", **resolution,
+                    "resolved_by": "user", "resolved_at": now}
         try:
             if row["kind"] == "approval":
                 if resolution["choice"] == "allow_once":
@@ -1269,11 +1311,17 @@ class Service:
             else:
                 await self._hermes(self.runner.answer_question, ref, row["hermes_request_id"], resolution["answers"])
         except errors.ApiError:
+            if payment:
+                # 이미 전달된 거절을 다시 열지 않는다.
+                raise
             # Hermes가 응답을 받지 못했다: 대기 항목을 되돌리고 다시 알려(requested 재방출) 사용자가 다시 답하게 한다.
-            self.store.run(
-                "UPDATE pending SET state = 'pending', resolution = NULL, resolved_by = NULL, resolved_at = NULL WHERE id = ?",
-                (pending_id,),
+            restored = self.store.run(
+                "UPDATE pending SET state = 'pending', resolution = NULL, resolved_by = NULL, resolved_at = NULL "
+                "WHERE id = ? AND state = 'resolved' AND payload = ?",
+                (pending_id, row["payload"]),
             )
+            if restored.rowcount != 1:
+                raise
             self.bus.emit("approval.requested" if row["kind"] == "approval" else "question.requested",
                           {"pending": self.views.pending_by_id(pending_id)})
             self.announcer.agent(row["project_id"], row["profile"], row["topic_id"])
@@ -1392,7 +1440,10 @@ class Service:
         return {
             "profile": profile,
             **self._identity(info),
-            "toolsets": [{"name": t.name, "configured": bool(t.configured), "enabled": bool(t.enabled)} for t in toolsets],
+            "toolsets": [
+                {"name": t.name, "configured": bool(t.configured), "enabled": bool(t.enabled), "description": toolset_guide.describe(t.name)}
+                for t in toolsets
+            ],
             "skills": [{"name": s.name, "enabled": bool(s.enabled)} for s in skills],
         }
 
@@ -1448,7 +1499,10 @@ class Service:
             "model": {"provider": config.model.provider, "id": config.model.id} if config.model else None,
             "reasoning": config.reasoning,
             "approvals": {"mode": config.approvals_mode, "timeout": config.approvals_timeout},
-            "toolsets": [{"name": t.name, "enabled": bool(t.enabled), "configured": bool(t.configured)} for t in toolsets],
+            "toolsets": [
+                {"name": t.name, "enabled": bool(t.enabled), "configured": bool(t.configured), "description": toolset_guide.describe(t.name)}
+                for t in toolsets
+            ],
             "skills": [{"name": s.name, "enabled": bool(s.enabled)} for s in skills],
             "format_guide": format_guide.effective(self.store, profile),
             "format_guide_set": format_guide.get_for_profile(self.store, profile) is not None,
@@ -1560,7 +1614,10 @@ class Service:
         after = next((t for t in await self._hermes(self.admin.list_toolsets, profile) if t.name == name), None)
         if after is None:  # 바꾸는 사이에 사라졌다
             raise errors.hermes_error("바꾼 뒤 툴셋 상태를 읽지 못했습니다.")
-        return {"name": after.name, "enabled": bool(after.enabled), "configured": bool(after.configured)}
+        return {
+            "name": after.name, "enabled": bool(after.enabled), "configured": bool(after.configured),
+            "description": toolset_guide.describe(after.name),
+        }
 
     async def put_agent_skill(self, profile: str, name: str, body: Any) -> dict[str, Any]:
         enabled = self._parse_enabled(body)

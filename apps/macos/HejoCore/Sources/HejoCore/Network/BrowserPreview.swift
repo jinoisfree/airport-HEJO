@@ -1,11 +1,84 @@
 import Foundation
 
+/// 브라우저 미리보기 한 장. `profile`은 화면의 주인(헤드 또는 위임받은 직원)이며 서버가 생략하면 nil이다.
+/// `frameID`·`width`·`height`(73차)는 누르기·숫자 입력에 쓰며 셋이 모두 올바를 때만 채워진다(구 서버면 모두 nil).
+public struct BrowserPreviewFrame: Sendable, Equatable {
+    public let jpeg: Data
+    public let profile: String?
+    /// 이 화면 한 장의 불투명 식별자(누르기 요청에 그대로 보낸다).
+    public let frameID: String?
+    /// 그 페이지의 보이는 영역 크기(CSS 픽셀).
+    public let width: Int?
+    public let height: Int?
+
+    public init(jpeg: Data, profile: String? = nil, frameID: String? = nil, width: Int? = nil, height: Int? = nil) {
+        self.jpeg = jpeg
+        self.profile = profile
+        // 셋 중 하나라도 없거나 틀리면 누르기를 쓰지 않는다(계약: 셋은 함께 붙는다).
+        if let frameID, let width, let height, width > 0, height > 0 {
+            self.frameID = frameID
+            self.width = width
+            self.height = height
+        } else {
+            self.frameID = nil
+            self.width = nil
+            self.height = nil
+        }
+    }
+
+    /// 화면 직접 누르기·숫자 입력을 쓸 수 있는 화면인가(73차 필드가 모두 있음).
+    public var isInteractive: Bool { frameID != nil }
+}
+
+/// 미리보기 누르기·숫자 입력의 409 이유(계약 12절 `preview_stale`·`keypad_not_found`).
+public enum BrowserPreviewActionFailure: Sendable, Equatable {
+    /// 보낸 `frame_id`가 마지막 화면이 아니거나 30초가 지났거나 화면 주인·대상 페이지가 바뀌었다. 미리보기를 새로 읽는다.
+    case stale
+    /// 숫자 버튼을 숫자마다 정확히 하나씩 찾지 못했다(아무것도 누르지 않음). 화면 직접 누르기를 쓴다.
+    case keypadNotFound
+}
+
+extension HejoError {
+    /// 미리보기 누르기·숫자 입력의 409 이유. 그 밖의 오류는 nil.
+    public var browserPreviewFailure: BrowserPreviewActionFailure? {
+        guard case .conflict(_, let message) = self else { return nil }
+        switch message.code {
+        case "preview_stale": return .stale
+        case "keypad_not_found": return .keypadNotFound
+        default: return nil
+        }
+    }
+}
+
 extension PluginClient {
     /// 수행 중인 헤드 전달의 현재 화면만 읽는다. 화면이 없으면 nil을 반환한다.
     public func browserPreview(topicID: String, deliveryID: String) async throws -> Data? {
-        struct Preview: Decodable { let frame: String? }
-        let path = "/topics/\(pathSegment(topicID))/deliveries/\(pathSegment(deliveryID))/browser-preview"
-        let preview = try await core.getJSON(Preview.self, path: path)
+        try await browserPreviewFrame(topicID: topicID, deliveryID: deliveryID)?.jpeg
+    }
+
+    /// 화면과 화면 주인 프로필을 함께 읽는다. 헤드 전달 또는 그 전달이 넘긴 위임의 직원 전달이 수행 중일 때만 화면이 있다.
+    public func browserPreviewFrame(topicID: String, deliveryID: String) async throws -> BrowserPreviewFrame? {
+        struct Preview: Decodable {
+            let frame: String?
+            let profile: String?
+            let frameID: String?
+            let width: Int?
+            let height: Int?
+            enum CodingKeys: String, CodingKey {
+                case frame, profile, width, height
+                case frameID = "frame_id"
+            }
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                frame = try c.decodeIfPresent(String.self, forKey: .frame)
+                // 선택 필드는 형식이 틀려도 화면 표시를 막지 않는다. 주인 표시·누르기만 생략한다.
+                profile = (try? c.decodeIfPresent(String.self, forKey: .profile)) ?? nil
+                frameID = (try? c.decodeIfPresent(String.self, forKey: .frameID)) ?? nil
+                width = (try? c.decodeIfPresent(Int.self, forKey: .width)) ?? nil
+                height = (try? c.decodeIfPresent(Int.self, forKey: .height)) ?? nil
+            }
+        }
+        let preview = try await core.getJSON(Preview.self, path: browserPreviewPath(topicID: topicID, deliveryID: deliveryID))
         guard let frame = preview.frame else { return nil }
 
         // 마지막 base64 묶음의 패딩에 따라 실제 크기가 달라지므로 디코딩 뒤에도 검사한다.
@@ -14,6 +87,74 @@ extension PluginClient {
               let jpeg = Data(base64Encoded: frame), jpeg.count <= limit,
               jpeg.starts(with: [0xff, 0xd8, 0xff]), jpeg.suffix(2).elementsEqual([0xff, 0xd9])
         else { throw HejoError.decoding("브라우저 미리보기 JPEG 형식 또는 크기 오류") }
-        return jpeg
+        let owner = preview.profile.flatMap { value -> String? in
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, trimmed.count <= 128, Self.isPrintable(trimmed) else { return nil }
+            return trimmed
+        }
+        let frameID = preview.frameID.flatMap { value -> String? in
+            guard !value.isEmpty, value.utf8.count <= 256, Self.isPrintable(value) else { return nil }
+            return value
+        }
+        // 보이는 영역 크기는 상식적인 범위만 받는다(틀리면 누르기만 숨긴다).
+        let size = 1...100_000
+        let width = preview.width.flatMap { size.contains($0) ? $0 : nil }
+        let height = preview.height.flatMap { size.contains($0) ? $0 : nil }
+        return BrowserPreviewFrame(jpeg: jpeg, profile: owner, frameID: frameID, width: width, height: height)
+    }
+
+    /// 미리보기 화면의 한 자리를 누른다(73차). `x`·`y`는 화면 왼쪽 위 기준 0 이상 1 이하의 비율.
+    /// 409 `preview_stale`은 `HejoError.browserPreviewFailure == .stale`로 구별한다.
+    public func clickBrowserPreview(
+        topicID: String, deliveryID: String, frameID: String, x: Double, y: Double
+    ) async throws {
+        struct Body: Encodable {
+            let frameID: String
+            let x: Double
+            let y: Double
+            enum CodingKeys: String, CodingKey { case x, y, frameID = "frame_id" }
+        }
+        struct Clicked: Decodable { let clicked: Bool }
+        guard x.isFinite, y.isFinite, (0...1).contains(x), (0...1).contains(y) else {
+            throw HejoError.invalidRequest(ServerMessage(message: "누를 위치가 화면 밖이다"))
+        }
+        guard !frameID.isEmpty else { throw HejoError.invalidRequest(ServerMessage(message: "화면 식별자가 없다")) }
+        let result = try await core.sendJSON(
+            Clicked.self, method: "POST",
+            path: browserPreviewPath(topicID: topicID, deliveryID: deliveryID) + "/click",
+            body: Body(frameID: frameID, x: x, y: y))
+        guard result.clicked else { throw HejoError.decoding("미리보기 누르기 응답 형식 오류") }
+    }
+
+    /// 미리보기 페이지의 숫자 키패드를 서버가 찾아 누른다(73차). 누른 수를 돌려준다.
+    /// `digits`는 숫자 1~12자. 값은 요청 본문에만 싣고 오류 설명·로그에 넣지 않는다.
+    /// 409 `keypad_not_found`·`preview_stale`은 `HejoError.browserPreviewFailure`로 구별한다.
+    public func pressBrowserPreviewKeypad(
+        topicID: String, deliveryID: String, frameID: String, digits: String
+    ) async throws -> Int {
+        struct Body: Encodable {
+            let frameID: String
+            let digits: String
+            enum CodingKeys: String, CodingKey { case digits, frameID = "frame_id" }
+        }
+        struct Pressed: Decodable { let pressed: Int }
+        guard (1...12).contains(digits.count), digits.unicodeScalars.allSatisfy({ ("0"..."9").contains($0) }) else {
+            throw HejoError.invalidRequest(ServerMessage(message: "숫자 1~12자만 입력할 수 있다"))
+        }
+        guard !frameID.isEmpty else { throw HejoError.invalidRequest(ServerMessage(message: "화면 식별자가 없다")) }
+        let result = try await core.sendJSON(
+            Pressed.self, method: "POST",
+            path: browserPreviewPath(topicID: topicID, deliveryID: deliveryID) + "/keypad",
+            body: Body(frameID: frameID, digits: digits))
+        guard (0...12).contains(result.pressed) else { throw HejoError.decoding("미리보기 숫자 입력 응답 형식 오류") }
+        return result.pressed
+    }
+
+    private func browserPreviewPath(topicID: String, deliveryID: String) -> String {
+        "/topics/\(pathSegment(topicID))/deliveries/\(pathSegment(deliveryID))/browser-preview"
+    }
+
+    private static func isPrintable(_ value: String) -> Bool {
+        value.unicodeScalars.allSatisfy { !CharacterSet.controlCharacters.contains($0) }
     }
 }
