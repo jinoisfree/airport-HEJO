@@ -786,11 +786,89 @@ _BUTTON_FN = r"""function (marker) {
   return button;
 }"""
 
-_CLICK_FN = "function (layout, marker) {" + r"""
+# 응답이 끊겨도 관찰만 끝난다. 변화가 없어도 두 번째 표본을 얻도록 관찰자를 새로 만든다.
+_VISIBILITY_FN = r"""function () {
+  const delay = 100; // trackVisibility 최소 간격(ms)
+  const limit = 1000;
+  const deadline = performance.now() + limit;
+  return new Promise(resolve => {
+    let observer, next, first, closed = false;
+    const timeout = setTimeout(() => finish(false), limit);
+    function finish(ok) {
+      if (closed) return;
+      closed = true;
+      clearTimeout(timeout);
+      clearTimeout(next);
+      observer?.disconnect();
+      resolve(ok);
+    }
+    const sample = () => {
+      if (closed || performance.now() >= deadline) return finish(false);
+      try {
+        observer = new IntersectionObserver((entries, source) => {
+          if (closed) return;
+          source.disconnect();
+          const entry = entries[0];
+          if (source !== observer || entries.length !== 1 || entry.target !== this || !this.isConnected ||
+              entry.isVisible !== true || !entry.isIntersecting || entry.intersectionRatio !== 1 ||
+              !Number.isFinite(entry.time) || performance.now() >= deadline) return finish(false);
+          if (first !== undefined) return finish(entry.time - first >= delay);
+          first = entry.time;
+          next = setTimeout(sample, delay);
+        }, {trackVisibility: true, threshold: 1, delay});
+        if (observer.trackVisibility !== true) return finish(false);
+        observer.observe(this);
+      } catch {
+        finish(false);
+      }
+    };
+    sample();
+  });
+}"""
+
+# 좌표에 단순히 원점을 더할 수 있는 프레임만 허용한다. 격리된 부모 세션과 동기 검사에서 공유한다.
+_FRAME_POINT_JS = r"""(frame, view, x, y) => {
+  if (!frame.isConnected || !frame.contentWindow || frame.getRootNode() !== view.document) return null;
+  for (let el = frame; el; el = el.parentElement) {
+    const style = view.getComputedStyle(el);
+    if (style.zoom !== '1' || style.transform !== 'none' || style.translate !== 'none' ||
+        style.rotate !== 'none' || style.scale !== 'none' || style.perspective !== 'none' ||
+        style.offsetPath !== 'none') return null;
+  }
+  const r = frame.getBoundingClientRect(), style = view.getComputedStyle(frame);
+  x += r.left + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft);
+  y += r.top + parseFloat(style.borderTopWidth) + parseFloat(style.paddingTop);
+  if (!(x >= 0 && y >= 0 && x < view.innerWidth && y < view.innerHeight) ||
+      view.document.elementFromPoint(x, y) !== frame) return null;
+  return [x, y];
+}"""
+_FRAME_POINT_FN = "function (x, y) { return (" + _FRAME_POINT_JS + ")(this, window, x, y); }"
+
+_CLICK_FN = "function (layout, marker, depth, external, expected) {" + r"""
   if (!this.isConnected || this.ownerDocument !== document || this.matches(':disabled') ||
       globalThis.hejoButtons.get(this)?.id !== marker) return 'stale';
   const current = """ + _SECURE_KEYPAD_JS + r""";
   if (JSON.stringify(current) !== JSON.stringify(layout)) return 'stale';
+  // 같은 출처 구간은 마지막 히트 검사와 누름 사이에 제어를 넘기지 않는다.
+  try {
+    const framePoint = """ + _FRAME_POINT_JS + r""";
+    let view = window;
+    const point = globalThis.hejoButtons.get(this);
+    let x = point.cx, y = point.cy;
+    if (this.getRootNode() !== document) return 'stale';
+    for (let i = 0; i < depth; i++) {
+      const frame = view.frameElement;
+      if (!frame || frame.contentWindow !== view || frame.contentDocument !== view.document) return 'stale';
+      view = view.parent;
+      const parentPoint = framePoint(frame, view, x, y);
+      if (!parentPoint) return 'stale';
+      [x, y] = parentPoint;
+    }
+    if (x !== expected[0] || y !== expected[1]) return 'stale';
+    if (external ? view === view.top || view.frameElement !== null : view !== view.top) return 'stale';
+  } catch {
+    return 'stale';
+  }
   let clicks = 0, event;
   const observe = e => {
     if (e.button === 0 && e.composedPath()[0] === this) {
@@ -907,10 +985,11 @@ class _Element:
     session: str | None
     obj: str
 
-    async def call(self, conn: _Conn, function: str, *args):
+    async def call(self, conn: _Conn, function: str, *args, await_promise: bool = False):
         result = await conn.call("Runtime.callFunctionOn", {
             "objectId": self.obj, "functionDeclaration": function, "returnByValue": True,
             "silent": True, "arguments": [{"value": v} for v in args],
+            **({"awaitPromise": True} if await_promise else {}),
         }, self.session)
         if "exceptionDetails" in result:
             raise _Refused("element script")
@@ -1108,6 +1187,35 @@ async def _keypad_snapshot(conn: _Conn, keypad: _Keypad, binding: tuple[str, str
     return tuple(path), tuple(keys), elements
 
 
+async def _frame_points(conn: _Conn, keypad: _Keypad, path: tuple[_Document, ...], key: _Key
+                        ) -> tuple[int, list[float]]:
+    """자식 중심을 부모 문서마다 대조하고 수신 세션에서 동기 검사할 깊이와 예상 중심을 돌려준다."""
+    depth = 0
+    point = [key.local_x, key.local_y]
+    expected = point
+    recipient = keypad.frames[path[-1].frame_id][0]
+    for child, parent in zip(reversed(path[1:]), reversed(path[:-1])):
+        session = keypad.frames[parent.frame_id][0]
+        same_session = session == keypad.frames[child.frame_id][0]
+        if same_session != (parent.origin == child.origin):
+            raise _Refused("unverifiable frame boundary")
+        owner = await conn.call("DOM.getFrameOwner", {"frameId": child.frame_id}, session)
+        resolved = await conn.call("DOM.resolveNode", {
+            "backendNodeId": owner["backendNodeId"],
+            "executionContextId": keypad._worlds[session, parent.frame_id],
+        }, session)
+        frame = _Element(session, resolved["object"]["objectId"])
+        point = await frame.call(conn, _FRAME_POINT_FN, *point)
+        if not isinstance(point, list) or len(point) != 2 or not _point(*point):
+            raise _Refused("unverified frame position")
+        if session == recipient:
+            depth += 1
+            expected = point
+    if point != [key.x, key.y]:
+        raise _Refused("changed frame position")
+    return depth, expected
+
+
 async def _press_keypad(conn: _Conn, focus: Focus, digits: str, attempt: _Attempt) -> str:
     top = focus.documents[0]
     keypad = _Keypad(conn)
@@ -1118,10 +1226,20 @@ async def _press_keypad(conn: _Conn, focus: Focus, digits: str, attempt: _Attemp
             return STALE
         if not set(digits) <= elements.keys():
             return SECURE_KEYPAD_NOT_FOUND
-        # 다른 버튼을 대조하는 동안 부모 프레임 위에 가림막이 생겼는지 마지막으로 확인한다.
+        recipient = elements[digit]
         button = keypad.buttons[digit]
+        if await recipient.call(conn, _VISIBILITY_FN, await_promise=True) is not True:
+            return STALE
+        if attempt.live is not None and not attempt.live():
+            return STALE
+        current, layout, _ = await _keypad_snapshot(conn, keypad, (top.frame_id, top.loader_id))
+        if current != path or layout != keys or keypad.buttons[digit] != button:
+            return STALE
+        key = next(k for k in keys if k.digit == digit)
+        depth, expected = await _frame_points(conn, keypad, path, key)
         await _hit_button(conn, keypad, button)
-        result = await attempt.deliver(conn, elements[digit], _CLICK_FN, keypad.layout, button.marker)
+        result = await attempt.deliver(conn, recipient, _CLICK_FN, keypad.layout, button.marker,
+                                       depth, button.session is not None, expected)
         if result != ENTERED:
             return result
         await _check_path(conn, keypad, path)

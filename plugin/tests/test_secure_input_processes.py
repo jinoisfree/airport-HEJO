@@ -114,7 +114,29 @@ async def test_registered_tool_without_web_runtime(tmp_path, monkeypatch, caplog
                 assert (await env.ok(await env.get("/topics/other/secure-inputs")))["items"] == []
                 path = "/secure-inputs/" + card["id"]
                 if outcome in ("entered", "unconfirmed", "rejected", "stale"):
-                    response = await env.post(path, {"value": marker})
+                    if mode == "keypad" and outcome == "stale":
+                        # 가시성 검사 중에도 카드가 목록에 다시 뜨거나 재전송되지 않아야 한다.
+                        checking, release = asyncio.Event(), asyncio.Event()
+
+                        async def covered(*args, live):
+                            checking.set()
+                            await release.wait()
+                            return browser_cdp.STALE if live() else browser_cdp.UNCONFIRMED
+
+                        insert.side_effect = covered
+                        async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+                            first = tasks.create_task(env.post(path, {"value": marker}))
+                            try:
+                                await asyncio.wait_for(checking.wait(), 2)
+                                assert (await env.ok(await env.get(listing)))["items"] == []
+                                assert (await env.post(path, {"value": marker})).status_code == 404
+                                assert (await env.post(path + "/cancel", {})).status_code == 404
+                                assert not rx.poll()
+                            finally:
+                                release.set()
+                        response = first.result()
+                    else:
+                        response = await env.post(path, {"value": marker})
                     result = response.json()
                     if outcome == "entered":
                         assert response.status_code == 200 and result == {"state": "entered"}

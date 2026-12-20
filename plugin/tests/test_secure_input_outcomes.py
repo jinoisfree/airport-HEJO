@@ -113,3 +113,76 @@ async def test_button_identity_and_delivery_boundary(monkeypatch, fault, expecte
         assert await cdp.press_keypad(focus, "12" if fault == "missing" else "11") == expected
     assert page.presses == [81] * count
     assert "Input.dispatchMouseEvent" not in page.methods()
+
+
+@pytest.mark.parametrize("fault", [
+    "unsupported", "hidden", "malformed", "exception", "disconnect", "timeout", "cancel",
+    "revoked", "revoked_late", "document", "replacement", "layout", "covered", "partial",
+])
+@async_test
+async def test_visibility_failure_never_schedules_a_click(monkeypatch, fault):
+    page = FakePage()
+    original = cdp._Conn.call
+    observations = 0
+    paused = asyncio.Event()
+    permitted = True
+
+    async def call(client, method, params=None, session=None):
+        nonlocal observations, permitted
+        result = await original(client, method, params, session)
+        if method == "Runtime.callFunctionOn" and params["functionDeclaration"] == cdp._VISIBILITY_FN:
+            observations += 1
+            if fault == "unsupported":
+                return {"result": {}}
+            if fault == "hidden" or (fault == "partial" and observations == 2):
+                return {"result": {"value": False}}
+            if fault == "malformed":
+                return {"result": {"value": 1}}
+            if fault == "exception":
+                result["exceptionDetails"] = {}
+            if fault == "disconnect":
+                raise ConnectionError()
+            if fault in ("timeout", "cancel"):
+                paused.set()
+                await asyncio.Future()
+            if fault == "revoked":
+                permitted = False
+            if fault == "replacement":
+                page.button_node += 1
+        elif observations:
+            if method == "Page.getFrameTree" and fault == "document":
+                result["frameTree"]["frame"]["loaderId"] = "changed"
+            if method == "Runtime.evaluate" and fault == "layout" and params["expression"] == cdp._SECURE_KEYPAD_JS:
+                result["result"]["value"]["2"] = [[40, 32, "added"]]
+            if method == "DOM.getNodeForLocation" and fault == "covered":
+                result["frameId"] = "other"
+            if fault == "revoked_late":
+                permitted = False
+        return result
+
+    async with page.running() as url:
+        focus = await cdp.focus_snapshot(url, binding=PAGE, element=False)
+        monkeypatch.setattr(cdp._Conn, "call", call)
+        task = asyncio.create_task(cdp.press_keypad(focus, "11", live=lambda: permitted, timeout=1))
+        if fault == "cancel":
+            await asyncio.wait_for(paused.wait(), 1)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            assert await task == ("unconfirmed" if fault == "partial" else "stale")
+    assert observations == (2 if fault == "partial" else 1)
+    assert page.presses == ([81] if fault == "partial" else [])
+    assert "Input.dispatchMouseEvent" not in page.methods()
+
+
+@async_test
+async def test_each_of_twelve_presses_requires_a_fresh_observation():
+    page = FakePage()
+    async with page.running() as url:
+        focus = await cdp.focus_snapshot(url, binding=PAGE, element=False)
+        assert await cdp.press_keypad(focus, "1" * 12) == "entered"
+    calls = [p["functionDeclaration"] for m, p in page.calls
+             if m == "Runtime.callFunctionOn" and p["objectId"] == "obj-button"]
+    assert calls == [cdp._VISIBILITY_FN, cdp._CLICK_FN] * 12
+    assert page.presses == [81] * 12

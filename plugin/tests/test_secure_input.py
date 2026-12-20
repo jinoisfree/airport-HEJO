@@ -101,6 +101,10 @@ class FakePage:
             if params["objectId"] == "obj-child":
                 return {"result": {"subtype": "node", "objectId": "obj-button"}}
             if params["objectId"] == "obj-button":
+                if params["functionDeclaration"] == browser_cdp._VISIBILITY_FN:
+                    assert params["awaitPromise"] is True and params["arguments"] == []
+                    return {"result": {"value": True}}
+                assert params["functionDeclaration"] == browser_cdp._CLICK_FN
                 self.presses.append(self.button_node)
                 return {"result": {"value": "entered"}}
             assert params["objectId"] == "obj-focus" and params["returnByValue"] is True

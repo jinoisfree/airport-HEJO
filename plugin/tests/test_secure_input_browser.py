@@ -59,6 +59,8 @@ class _Page(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/top":
             fields = f'<input id="top"><iframe src="http://localhost:{self.server.server_port}/child"></iframe>'
+        elif self.path == "/middle":
+            fields = '<iframe src="/child" style="margin-top:50px;border:7px solid"></iframe>'
         elif self.path == "/child":
             fields = '<input id="recipient"><input id="other">'
         else:
@@ -126,8 +128,8 @@ def _browser(executable, profile):
                     proc.wait()
 
 
-async def _evaluate(conn, session, expression):
-    reply = await conn.call("Runtime.evaluate", {"expression": expression, "returnByValue": True}, session)
+async def _evaluate(conn, session, expression, **options):
+    reply = await conn.call("Runtime.evaluate", {"expression": expression, "returnByValue": True, **options}, session)
     assert "exceptionDetails" not in reply
     return reply["result"]["value"]
 
@@ -217,6 +219,7 @@ async def _exercise(conn, endpoint, port):
         window.cover = document.createElement('div');
         cover.style.cssText = 'position:fixed;inset:0;z-index:10';
         window.hits = 0;
+        cover.onpointerdown = () => hits++;
         cover.onclick = () => hits++;
         document.body.appendChild(cover);
         true
@@ -236,8 +239,124 @@ async def _exercise(conn, endpoint, port):
     await _show_child_key(conn, nested)
     assert await browser_cdp.press_keypad(keypad, "7") == "stale"
     assert await _evaluate(conn, nested, "clicks") == 0
+    await _external_keypad(conn, main, nested, endpoint, binding, top)
+    await _other_port_keypad(conn, main, endpoint, binding)
+    await _nested_keypad(conn, main, endpoint, binding)
     await _exercise_text(conn, main, endpoint, binding)
     await _exercise_keypad(conn, main, endpoint, binding)
+
+
+async def _external_keypad(conn, main, nested, endpoint, binding, top):
+    # 변형된 상태에서 발급한다. 발급 뒤 위치 변경으로 인한 거절과 구별한다.
+    for selector in ("iframe", "body"):
+        for css in ("zoom:1.25", "transform:scale(1.25)"):
+            assert await _evaluate(conn, main, f"""
+                document.querySelector('{selector}').style.cssText = 'transform-origin:top left;{css}';
+                true
+            """)
+            card = await browser_cdp.focus_snapshot(endpoint, binding=binding, element=False)
+            assert card is not None
+            assert await browser_cdp.press_keypad(card, "7") == "stale", (selector, css)
+            assert await _evaluate(conn, nested, "clicks") == 0
+            assert await _evaluate(conn, main, f"document.querySelector('{selector}').removeAttribute('style'); true")
+
+    keypad = await browser_cdp.focus_snapshot(endpoint, binding=binding, element=False)
+    assert keypad is not None
+    assert await browser_cdp.press_keypad(keypad, "7") == "entered"
+    assert await _evaluate(conn, nested, "clicks") == 1
+    assert await _evaluate(conn, nested, "clicks = 0; true")
+    # 두 가시성 표본의 최소 간격보다 짧게 만료시킨다. 관측 제한 시간이 지나도 누르면 안 된다.
+    assert await browser_cdp.press_keypad(keypad, "7", timeout=0.08) == "stale"
+    await asyncio.sleep(1.1)
+    assert await _evaluate(conn, nested, "clicks") == 0
+
+    # 첫 누름 뒤 포인터는 통과시키되 다음 숫자를 가린다.
+    assert await _evaluate(conn, main, """
+        cover.style.cssText += ';background:black;pointer-events:none';
+        window.onmessage = e => {
+            if (e.source === frames[0] && e.data === 'cover') document.body.append(cover);
+        };
+        true
+    """)
+    assert await _evaluate(conn, nested, f"key.onclick = () => parent.postMessage('cover', '{top}'); true")
+    assert await browser_cdp.press_keypad(keypad, "77") == "unconfirmed"
+    assert await _evaluate(conn, main, """
+        const f = document.querySelector('iframe'), r = f.getBoundingClientRect();
+        cover.isConnected && document.elementFromPoint(r.x + 18, r.y + 18) === f
+    """)
+    assert await _evaluate(conn, main, "cover.remove(); window.onmessage = null; true")
+    await asyncio.sleep(0.3)
+    assert await _evaluate(conn, nested, "clicks") == 1
+    assert await _evaluate(conn, main, "hits") == 0
+
+
+async def _other_port_keypad(conn, main, endpoint, binding):
+    # 같은 렌더러에서 포트만 다르면 상위 문서에 동기 접근할 수 없고 별도 세션도 없다.
+    with _pages() as other:
+        origin = f"http://127.0.0.1:{other}"
+        url = origin + "/child"
+        assert await _evaluate(conn, main, f"""document.body.innerHTML = '<iframe src="{url}"></iframe>'; true""")
+        async with asyncio.timeout(5):
+            while True:
+                tree = (await conn.call("Page.getFrameTree", {}, main))["frameTree"]
+                children = tree.get("childFrames", [])
+                if len(children) == 1 and children[0]["frame"]["url"] == url:
+                    break
+                await asyncio.sleep(0.01)
+        frame = children[0]["frame"]["id"]
+        context = (await conn.call("Page.createIsolatedWorld", {"frameId": frame}, main))["executionContextId"]
+        async with asyncio.timeout(5):
+            while not await _evaluate(conn, main, "document.readyState === 'complete'", contextId=context):
+                await asyncio.sleep(0.01)
+        assert await _evaluate(conn, main, """
+            document.body.innerHTML = '<button>7</button>';
+            window.presses = 0;
+            document.onclick = () => presses++;
+            window.frameElement === null
+        """, contextId=context)
+        keypad = await browser_cdp.focus_snapshot(endpoint, binding=binding, element=False)
+        assert keypad is not None and keypad.origin == origin
+        assert await browser_cdp.press_keypad(keypad, "7") == "stale"
+        assert await _evaluate(conn, main, "presses", contextId=context) == 0
+
+
+async def _nested_keypad(conn, main, endpoint, binding):
+    assert await _evaluate(conn, main, """
+        document.body.innerHTML = '<iframe src="/middle" style="border:5px solid"></iframe>';
+        true
+    """)
+    async with asyncio.timeout(5):
+        while not await _evaluate(conn, main, "!!frames[0].frames[0]?.document.getElementById('recipient')"):
+            await asyncio.sleep(0.01)
+    assert await _evaluate(conn, main, """
+        window.middle = frames[0];
+        middle.scrollTo(0, 30);
+        window.pad = middle.frames[0].document;
+        pad.body.innerHTML = '<button>7</button><button>3</button>';
+        window.presses = '';
+        window.times = [performance.now()];
+        pad.onclick = e => {
+            times.push(performance.now());
+            presses += e.target.textContent;
+        };
+        cover.style.cssText = 'position:fixed;inset:0;opacity:0;z-index:10';
+        middle.scrollY === 30
+    """)
+    keypad = await browser_cdp.focus_snapshot(endpoint, binding=binding, element=False)
+    assert keypad is not None and len(keypad.documents) == 3
+    digits = "73" * 6
+    assert await browser_cdp.press_keypad(keypad, digits) == "entered"
+    assert await _evaluate(conn, main, "presses") == digits
+    assert await _evaluate(conn, main, "times.every((t,i) => !i || t - times[i-1] >= 100)")
+    # 가장 바깥 프레임과 버튼 자체는 그대로 두고 중간 문서에서만 포인터를 가로챈다.
+    assert await _evaluate(conn, main, """
+        presses = '';
+        pad.querySelector('button').onclick = () => middle.document.body.append(cover);
+        true
+    """)
+    assert await browser_cdp.press_keypad(keypad, "73") == "unconfirmed"
+    assert await _evaluate(conn, main, "middle.document.elementFromPoint(40, 50) === cover")
+    assert await _evaluate(conn, main, "presses === '7' && hits === 0")
 
 
 async def _exercise_text(conn, session, endpoint, binding):
@@ -336,7 +455,8 @@ async def _exercise_keypad(conn, session, endpoint, binding):
     assert await browser_cdp.press_keypad(focus, "12") == "keypad_not_found"
     assert await _evaluate(conn, session, "clicks") == 1
     assert await _evaluate(conn, session, "first.onclick = null; true")
-    permission = iter([True, False])
+    # 첫 누름의 관측 직후와 전송 직전에는 허용하고 다음 누름부터 취소한다.
+    permission = iter([True, True, False])
     assert await browser_cdp.press_keypad(focus, "11", live=lambda: next(permission)) == "unconfirmed"
     assert await _evaluate(conn, session, "clicks") == 2
     assert await _evaluate(conn, session, """
