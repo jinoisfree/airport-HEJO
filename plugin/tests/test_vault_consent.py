@@ -133,6 +133,7 @@ def test_hermes_delivery_failure_is_reported(consent):
     item, = _items(consent)
     consent.service.runner.respond_approval.side_effect = RuntimeError("closed")
     assert _run(consent, _decide(consent, item))["state"] == "failed"
+    assert consent.requests.payment_finished("d") is None
 
 
 def test_without_screen_card_still_shows_none(consent):
@@ -331,11 +332,41 @@ def test_no_payment_screen_without_approval(consent, decision):
     assert consent.requests.payment_finished("d") is None
 
 
-def test_payment_screen_skipped_without_capture_or_delegation(consent):
+@pytest.mark.parametrize("sent", [True, False])
+def test_delivery_ends_before_approval_response(consent, payment_delegation, monkeypatch, sent):
+    from types import SimpleNamespace
+    from hejo_app.head import browser_cdp
+
+    payment_delegation(consent.service.store, "dlg_1", "t", "t")
+    assert _create(consent)
+    item, = _items(consent)
+    link = SimpleNamespace(id="dlg_1", target_profile="staff", origin_topic_id="t")
+    consent.service.head.mem = SimpleNamespace(delegation_by_target=lambda delivery: link)
+    capture = AsyncMock(return_value=JPEG)
+    monkeypatch.setattr(browser_cdp, "capture_profile", capture)
+    jobs = []
+
+    async def finish_first(fn, *args):
+        jobs.append(asyncio.create_task(consent.requests.payment_finished("d")))
+        await asyncio.sleep(0)
+        if not sent:
+            raise RuntimeError("closed")
+
+    async def run():
+        consent.service._hermes = finish_first
+        result = await consent.requests.handle("login-cookie", _decide(consent, item))
+        assert result["state"] == ("succeeded" if sent else "failed")
+        assert bool(await jobs[0]) is sent
+        assert consent.requests.payment_finished("d") is None
+
+    asyncio.run(run())
+    assert capture.await_count == int(sent)
+
+
+@pytest.mark.parametrize("screen, delegation", [(None, True), (JPEG, False)])
+def test_payment_screen_skipped_without_capture_or_delegation(consent, screen, delegation):
     assert _create(consent)
     item, = _items(consent)
     _run(consent, _decide(consent, item))
-    assert _after(consent, screen=None) is None
-    consent.requests._paid.add("d")
-    assert _after(consent, delegation=False) is None
+    assert _after(consent, screen=screen, delegation=delegation) is None
     assert consent.service.store.one("SELECT 1 FROM attachments") is None

@@ -124,7 +124,7 @@ class VaultRequests:
         self._lock = Lock()
         self._key = secrets.token_bytes(32)
         self._consents: dict[str, _Consent] = {}
-        self._paid: set[str] = set()
+        self._payment_responses: dict[str, list[asyncio.Future[bool]]] = {}
         # 같은 초의 재가입은 가입 시각과 SQLite rowid까지 재사용할 수 있다.
         # 일반·내장 공간의 모든 가입을 같은 트랜잭션에서 구별한다. 연결 종료 시
         # 대기 요청과 함께 사라지며 기존 회원은 최초 교체 전까지 빈 표식을 쓴다.
@@ -728,32 +728,47 @@ class VaultRequests:
                 else:
                     result = store.vault_record(consent.id, consent.profile, CONSENT, "approved", "running")
         self._emit(consent.pending_id, resolved=True)
+        # Hermes 응답을 보내는 스레드가 돌아오기 전에 직원 전달이 끝날 수 있다.
+        response = None
+        if decision == "approve" and consent.profile != consent.head:
+            response = asyncio.get_running_loop().create_future()
+            self._payment_responses.setdefault(consent.delivery, []).append(response)
+        sent = False
         try:
             await self._service._hermes(self._service.runner.respond_approval, consent.ref, consent.request_id,
                                         "once" if decision == "approve" else "deny")
+            sent = True
         except Exception:
             if decision == "deny":
                 return result
             return store.vault_record(consent.id, consent.profile, CONSENT, "approved", "failed")
+        finally:
+            if response is not None:
+                response.set_result(sent)
+                if not sent and consent.delivery in self._payment_responses:
+                    pending = self._payment_responses[consent.delivery]
+                    pending.remove(response)
+                    if not pending:
+                        del self._payment_responses[consent.delivery]
         if decision == "deny":
             return result
-        # 카드 입력이 이어지는 직원 전달이다. 끝나면 결제 후 화면을 한 번 찍어 보고에 붙인다.
-        if consent.profile != consent.head:
-            self._paid.add(consent.delivery)
         return store.vault_record(consent.id, consent.profile, CONSENT, "approved", "succeeded")
 
     def payment_finished(self, delivery_id: str):
         """카드 입력을 허용한 직원 전달이 끝났으면 결제 후 화면 저장 작업(코루틴)을, 아니면 None을 돌려준다."""
-        if delivery_id not in self._paid:
-            return None
-        self._paid.discard(delivery_id)
-        return self._save_payment_screen(delivery_id)
+        responses = self._payment_responses.pop(delivery_id, None)
+        return self._save_payment_screen(delivery_id, responses) if responses else None
 
-    async def _save_payment_screen(self, delivery_id: str) -> str | None:
+    async def _save_payment_screen(self, delivery_id: str, responses: list[asyncio.Future[bool]]) -> str | None:
         """위임의 원래 헤드 주제에 화면을 저장하고 해당 위임에 첨부 ID를 연결한다."""
         from .. import attachments
         from .browser_cdp import capture_profile
 
+        for response in responses:
+            if await asyncio.shield(response):
+                break
+        else:
+            return None
         head = self._service.head
         delegation = head.mem.delegation_by_target(delivery_id) if head is not None else None
         if delegation is None:

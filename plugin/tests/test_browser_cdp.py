@@ -347,6 +347,8 @@ class FakeBrowser:
             await ws.send(json.dumps(reply))
 
     def _answer(self, session, method, params, events):
+        if method == "Target.getTargetInfo":
+            return {"targetInfo": {"type": "page", "targetId": self.pages[0]}}
         if method == "Page.getLayoutMetrics":
             return self.metrics
         if method == "Page.captureScreenshot":
@@ -510,6 +512,19 @@ async def test_keypad_ambiguity_presses_nothing(case):
     async with cdp.running() as url:
         assert await press(url, "1290") == browser_cdp.KEYPAD_NOT_FOUND
     assert cdp.mouse == []
+
+
+@async_test
+async def test_separate_digit_frames_cannot_issue_a_secure_keypad():
+    cdp = FakeBrowser()
+    cdp.trees = {None: {"frame": {"id": "P1", "loaderId": "L0", "securityOrigin": "https://example.com"},
+                        "childFrames": [{"frame": {"id": "F1", "parentId": "P1"}}]}}
+    cdp.owners = {(None, "F1"): (100, 100)}
+    cdp.scans = {(None, "P1"): {"1": [[10, 10, "first"]]}, (None, "F1"): {"2": [[10, 10, "second"]]}}
+    async with cdp.running() as url:
+        assert await browser_cdp.focus_snapshot(url, binding=("P1", "L0"), element=False) is None
+    assert cdp.page_methods().count("Runtime.evaluate") == 2
+    assert "DOM.getNodeForLocation" not in cdp.page_methods() and cdp.mouse == []
 
 
 @async_test

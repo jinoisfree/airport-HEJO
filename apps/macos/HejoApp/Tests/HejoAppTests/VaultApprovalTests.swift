@@ -6,6 +6,8 @@ import os
 import Testing
 @testable import HejoApp
 
+// 같은 메인 액터에서 동시에 수십 개의 연결을 시작해 승인 기한을 소모하지 않도록 한다.
+@Suite(.serialized)
 @MainActor
 struct VaultApprovalTests {
     private actor FakeSigner: VaultSigner {
@@ -499,19 +501,18 @@ struct VaultApprovalTests {
     }
 
     @Test func bannerCountsDownToNextLiveRequestWithoutReloading() async throws {
-        let now = Int(Date().timeIntervalSince1970)
-        let unlocks = Self.unlockRequest(expires: now + 30)
-        let locks = Self.lockRequest()
-        let harness = await TerminalHarness.make { server in
-            server.plugin("POST", "/vault") { request in
-                request.json["action"] == .string("approval.pending") ? .ok(locks) : .ok(unlocks)
-            }
-        }
+        let harness = await TerminalHarness.make()
         defer { harness.cleanup() }
         let client = try #require(harness.model.pluginClient)
         let signer = FakeSigner()
         _ = await signer.createKey()
         let state = VaultApprovalState(signer: signer)
+        let now = Int(Date().timeIntervalSince1970)
+        let unlocks = Self.unlockRequest(expires: now + 30)
+        let locks = Self.lockRequest()
+        harness.server.plugin("POST", "/vault") { request in
+            request.json["action"] == .string("approval.pending") ? .ok(locks) : .ok(unlocks)
+        }
         await state.refresh(client: client, head: "atlas")
         let last = try #require(state.items.last).expires
         #expect(state.pendingSummary(at: now)?.count == 2)
@@ -528,19 +529,18 @@ struct VaultApprovalTests {
     }
 
     @Test func cancelledUnlockNeedsNewSignatureAndExpiryPreservesOtherCards() async throws {
-        let deadline = Int(Date().timeIntervalSince1970) + 20
-        let locks = Self.lockRequest()
-        let unlock = Self.unlockRequest(expires: deadline)
-        let harness = await TerminalHarness.make { server in
-            server.plugin("POST", "/vault") { request in
-                request.json["action"] == .string("approval.pending") ? .ok(locks) : .ok(unlock)
-            }
-        }
+        let harness = await TerminalHarness.make()
         defer { harness.cleanup() }
         let client = try #require(harness.model.pluginClient)
         let signer = FakeSigner()
         _ = await signer.createKey()
         let state = VaultApprovalState(signer: signer)
+        let deadline = Int(Date().timeIntervalSince1970) + 20
+        let locks = Self.lockRequest()
+        let unlock = Self.unlockRequest(expires: deadline)
+        harness.server.plugin("POST", "/vault") { request in
+            request.json["action"] == .string("approval.pending") ? .ok(locks) : .ok(unlock)
+        }
         await state.refresh(client: client, head: "atlas")
         let item = try #require(state.items.first { $0.id == "unlock" })
         state.select(item, .approve)

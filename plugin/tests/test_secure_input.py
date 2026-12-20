@@ -42,7 +42,8 @@ class FakePage:
         self.focused = True          # 지금 초점이 글자 입력 요소인가
         self.alive = {42}            # 아직 살아 있는 backendNodeId
         self.usable = True           # 요소가 지금 문서에 붙은 입력 요소인가
-        self.focus_lands = True      # DOM.focus 뒤 탭의 초점이 그 요소인가
+        self.button_node = 81
+        self.presses = []
         self.pages = ["P1"]
         self.metrics = {"cssVisualViewport": {"clientWidth": 800, "clientHeight": 600}}
         self.calls: list[tuple[str, dict]] = []
@@ -72,30 +73,46 @@ class FakePage:
         if method == "Runtime.evaluate":
             if params["expression"] in ("self.origin", "location.origin"):
                 return {"result": {"type": "string", "value": self.origin}}
-            assert params["contextId"] == 9 and params["returnByValue"] is False
+            assert params["contextId"] == 9
+            if params["returnByValue"]:
+                return {"result": {"value": {"1": [[40, 32, "marker"]]}}}
             if self.focused:
                 return {"result": {"type": "object", "subtype": "node", "objectId": "obj-focus"}}
             return {"result": {"type": "object", "subtype": "null", "value": None}}
         if method == "Page.getFrameTree":
-            return {"frameTree": {"frame": {"id": "P1", "loaderId": "L0", "securityOrigin": self.origin},
-                                  "childFrames": [{"frame": {"id": "F1"}}]}}
+            return {"frameTree": {"frame": {"id": "P1", "loaderId": "L0", "securityOrigin": self.origin}}}
         if method == "Page.createIsolatedWorld":
             assert params["frameId"] == "P1"
             return {"executionContextId": 9}
+        if method == "DOM.getNodeForLocation":
+            assert params == {"x": 40, "y": 32}
+            return {"backendNodeId": 88, "frameId": "P1"}
+        if method == "DOM.resolveNode":
+            assert params == {"backendNodeId": 88, "executionContextId": 9}
+            return {"object": {"objectId": "obj-child"}}
         if method == "DOM.describeNode":
+            if params["objectId"] == "obj-button":
+                return {"node": {"backendNodeId": self.button_node, "nodeName": "BUTTON"}}
             assert params == {"objectId": "obj-focus", "depth": 0}
             if 42 not in self.alive:
                 return None
             return {"node": {"backendNodeId": 42, "nodeName": "INPUT"}}
         if method == "Runtime.callFunctionOn":
+            if params["objectId"] == "obj-child":
+                return {"result": {"subtype": "node", "objectId": "obj-button"}}
+            if params["objectId"] == "obj-button":
+                if params["functionDeclaration"] == browser_cdp._VISIBILITY_FN:
+                    assert params["awaitPromise"] is True and params["arguments"] == []
+                    return {"result": {"value": True}}
+                assert params["functionDeclaration"] == browser_cdp._CLICK_FN
+                self.presses.append(self.button_node)
+                return {"result": {"value": "entered"}}
             assert params["objectId"] == "obj-focus" and params["returnByValue"] is True
+            if params["arguments"]:
+                arg, = params["arguments"]
+                self.inserted.append(arg["value"])
+                return {"result": {"value": "entered"}}
             return {"result": {"type": "boolean", "value": self.usable}}
-        if method == "DOM.focus":
-            self.focused = self.focus_lands
-            return {}
-        if method == "Input.insertText":
-            self.inserted.append(params["text"])
-            return {}
         if method == "Page.getLayoutMetrics":
             return self.metrics
         return None
@@ -127,9 +144,9 @@ async def test_focus_snapshot_remembers_target_origin_and_focused_node():
         documents = (browser_cdp._Document("P1", "L0", origin),)
         assert focus == Focus(url, "P1", page.ws(), origin, 42, origin, documents)
         keypad = await browser_cdp.focus_snapshot(url, binding=PAGE, element=False)
-        assert keypad == Focus(url, "P1", page.ws(), origin, None, origin, documents)
-    # keypad는 초점 요소를 찾지 않는다
-    assert page.methods().count("DOM.describeNode") == 1
+        assert keypad.documents == documents and keypad.node is None
+        key, = keypad.keys
+        assert (key.digit, key.backend, key.x, key.y) == ("1", 81, 40, 32)
 
 
 @async_test
@@ -148,7 +165,7 @@ async def test_focus_snapshot_without_text_focus_or_http_origin_is_none():
 
 # -- browser_cdp: 글자 넣기 ---------------------------------------------------------------------------------------
 @async_test
-async def test_insert_text_focuses_same_element_then_inserts(caplog):
+async def test_insert_text_only_addresses_the_focused_element(caplog):
     caplog.set_level(logging.DEBUG)
     page = FakePage()
     async with page.running() as url:
@@ -156,11 +173,11 @@ async def test_insert_text_focuses_same_element_then_inserts(caplog):
         assert await browser_cdp.insert_text(focus, SECRET_TEXT) == "entered"
     assert page.inserted == [SECRET_TEXT]
     methods = page.methods()
-    assert methods.count("DOM.focus") == methods.count("Input.insertText") == 1
-    assert "DOM.describeNode" in methods[methods.index("DOM.focus"):methods.index("Input.insertText")]
-    assert "Runtime.callFunctionOn" in methods[methods.index("Input.insertText") + 1:]
-    assert ("DOM.focus", {"backendNodeId": 42}) in page.calls
-    assert SECRET_TEXT not in caplog.text
+    assert "DOM.focus" not in methods and "Input.insertText" not in methods
+    (method, payload), = [(m, p) for m, p in page.calls if SECRET_TEXT in str(p)]
+    assert method == "Runtime.callFunctionOn" and payload["objectId"] == "obj-focus"
+    assert payload["arguments"] == [{"value": SECRET_TEXT}]
+    assert SECRET_TEXT not in payload["functionDeclaration"] and SECRET_TEXT not in caplog.text
 
 
 @pytest.mark.parametrize("change", ["origin", "detached", "unusable", "focus_elsewhere", "target_gone"])
@@ -177,13 +194,12 @@ async def test_insert_text_refuses_when_page_changed_and_inserts_nothing(change,
         elif change == "unusable":
             page.usable = False
         elif change == "focus_elsewhere":
-            page.focus_lands = False
+            page.focused = False
         else:
             page.pages = ["P2"]
         assert await browser_cdp.insert_text(focus, SECRET_TEXT) == "stale"
     assert page.inserted == [] and "Input.insertText" not in page.methods()
-    if change in ("origin", "detached", "unusable", "target_gone"):
-        assert "DOM.focus" not in page.methods()
+    assert "DOM.focus" not in page.methods()
     assert SECRET_TEXT not in caplog.text
 
 

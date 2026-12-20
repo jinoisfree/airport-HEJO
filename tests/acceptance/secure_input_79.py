@@ -105,7 +105,8 @@ async def run_case(case, conn, endpoint, tabs, browser, folder):
 
                         async def drop_reply(client, method, *a, **kw):
                             response = await original(client, method, *a, **kw)
-                            if method == "Input.insertText":
+                            # 80차부터 요소에 직접 전달해도 실제 합성 값을 보낸 응답만 잃는다.
+                            if marker in json.dumps([a, kw]):
                                 raise ConnectionError("synthetic reply loss")
                             return response
 

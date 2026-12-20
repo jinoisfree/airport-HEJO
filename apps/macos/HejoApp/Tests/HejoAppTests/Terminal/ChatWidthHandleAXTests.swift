@@ -21,6 +21,7 @@ import Testing
         let window = NSWindow(
             contentRect: NSRect(x: 80, y: 80, width: 120, height: 420), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
+        window.title = UUID().uuidString
         window.contentView = NSHostingView(rootView: ChatWidthHandle(model: model, windowWidth: 1280).frame(width: 32, height: 400))
         window.orderFront(nil)
         window.contentView?.layoutSubtreeIfNeeded()
@@ -39,10 +40,15 @@ import Testing
         return AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success ? value : nil
     }
 
-    /// 이 프로세스 AX 트리에서 이름(AXDescription·AXTitle)이 `label`인 요소를 찾는다. AX를 쓸 수 없으면 nil.
-    private static func findAXElement(label: String) -> AXUIElement? {
+    /// 같은 프로세스에서 병렬로 띄운 다른 채팅 창의 손잡이는 제외한다.
+    private static func axWindows(for window: NSWindow) -> [AXUIElement]? {
         let app = AXUIElementCreateApplication(getpid())
         guard let windows = attribute(app, kAXWindowsAttribute as String) as? [AXUIElement] else { return nil }
+        return windows.filter { attribute($0, kAXTitleAttribute as String) as? String == window.title }
+    }
+
+    private static func findAXElement(label: String, in target: NSWindow) -> AXUIElement? {
+        guard let windows = axWindows(for: target) else { return nil }
         func search(_ element: AXUIElement, _ depth: Int) -> AXUIElement? {
             let names = [kAXDescriptionAttribute as String, kAXTitleAttribute as String].compactMap { attribute(element, $0) as? String }
             if names.contains(label) { return element }
@@ -85,7 +91,7 @@ import Testing
 
         // 2) 실제 AX 트리(이 프로세스): 역할 AXSlider, 값 448, 동작 AXIncrement·AXDecrement.
         //    손쉬운 사용 권한이 없는 실행 환경에서는 AX 트리를 읽을 수 없으므로 이 부분만 건너뛴다(그 사실을 기록한다).
-        let element = Self.findAXElement(label: ChatWidthHandle.accessibilityName)
+        let element = Self.findAXElement(label: ChatWidthHandle.accessibilityName, in: window)
         if let element {
             #expect(Self.attribute(element, kAXRoleAttribute as String) as? String == kAXSliderRole as String)
             #expect(Self.axValue(element) == "448")
@@ -130,8 +136,7 @@ import Testing
         let (window, handle) = show(h.model)
         defer { window.orderOut(nil); window.contentView = nil }
         #expect(handle != nil)
-        let app = AXUIElementCreateApplication(getpid())
-        guard let windows = Self.attribute(app, kAXWindowsAttribute as String) as? [AXUIElement] else { return }
+        guard let windows = Self.axWindows(for: window) else { return }
         var roles: [String] = []
         func walk(_ element: AXUIElement, _ depth: Int) {
             let names = [kAXDescriptionAttribute as String, kAXTitleAttribute as String].compactMap { Self.attribute(element, $0) as? String }

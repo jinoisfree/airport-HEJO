@@ -47,13 +47,12 @@ import Testing
     }
 
     /// 병렬 시험이 연 다른 창을 제외한다. 창이 아직 그려지지 않은 경우([])와 AX 접근 실패(nil)를 구분한다.
-    private static func axWindows(_ window: NSWindow?) -> [AXUIElement]? {
+    private static func axWindows(_ window: NSWindow) -> [AXUIElement]? {
         guard let windows = attribute(AXUIElementCreateApplication(getpid()), kAXWindowsAttribute as String) as? [AXUIElement] else { return nil }
-        guard let window else { return windows }
         return windows.filter { attribute($0, kAXTitleAttribute as String) as? String == window.title }
     }
 
-    private static func axHasText(_ text: String, in window: NSWindow? = nil) -> Bool? {
+    private static func axHasText(_ text: String, in window: NSWindow) -> Bool? {
         guard let windows = axWindows(window) else { return nil }
         func walk(_ element: AXUIElement, _ depth: Int) -> Bool {
             if attribute(element, kAXValueAttribute as String) as? String == text { return true }
@@ -68,6 +67,7 @@ import Testing
         let window = NSWindow(
             contentRect: NSRect(x: 60, y: 60, width: 1280, height: 768), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
+        window.title = UUID().uuidString
         window.contentView = NSHostingView(rootView: TerminalRootView(model: model))
         window.orderFront(nil)
         return window
@@ -92,7 +92,7 @@ import Testing
     }
 
     /// 이 프로세스 AX 트리에서 AXIdentifier 가 `id`인 요소 수. AX 를 쓸 수 없으면 nil.
-    private static func axCount(_ id: String, in window: NSWindow? = nil) -> Int? {
+    private static func axCount(_ id: String, in window: NSWindow) -> Int? {
         guard let windows = axWindows(window) else { return nil }
         var count = 0
         func walk(_ element: AXUIElement, _ depth: Int) {
@@ -127,7 +127,7 @@ import Testing
         // 정착 전 맨 위 행들이 과거 페이지를 부르지 않았다(맨 아래에 있으니 위쪽 페이지 요청 0).
         #expect(h.server.sent("GET", "/topics/topic_b/messages").filter { $0.query["before"] == "cur_old" }.isEmpty)
         #expect(h.model.messages.items.first?.seq == 6)
-        if let retries = Self.axCount("message.retry") {
+        if let retries = Self.axCount("message.retry", in: window) {
             // 화면에 보이는 정상 답(완료)들에는 버튼이 없고, 실패 답 하나에만 있다.
             #expect(retries == 1, "'다시 시도' 버튼 수 \(retries)")
         } else {
@@ -154,12 +154,12 @@ import Testing
         gate?.open()
         let m = h.model
         #expect(await waitUntil { m.messages.hasLoadedInitialPage && m.messages.items.count == 30 })
-        guard Self.axHasText("복사 시험 질문 105") != nil else {
+        guard Self.axHasText("복사 시험 질문 105", in: window) != nil else {
             print("MessageListScrollTests: AX 트리를 읽지 못해 건너뜀(AXIsProcessTrusted=\(AXIsProcessTrusted()))")
             return
         }
-        #expect(await waitUntil(timeout: .seconds(5)) { Self.axHasText("복사 시험 질문 105") == true }, "마지막 메시지(seq 105)가 AX 트리에 없다")
-        #expect(await waitUntil(timeout: .seconds(5)) { Self.axCount("message.retry") == 1 }, "'다시 시도' 버튼 수 \(Self.axCount("message.retry") ?? -1)")
+        #expect(await waitUntil(timeout: .seconds(5)) { Self.axHasText("복사 시험 질문 105", in: window) == true }, "마지막 메시지(seq 105)가 AX 트리에 없다")
+        #expect(await waitUntil(timeout: .seconds(5)) { Self.axCount("message.retry", in: window) == 1 }, "'다시 시도' 버튼 수 \(Self.axCount("message.retry", in: window) ?? -1)")
         #expect((Self.scrollFraction(window) ?? 0) > 0.98)
         // 맨 아래에 정착했으니 위쪽 페이지는 부르지 않았다.
         #expect(h.server.sent("GET", "/topics/topic_b/messages").filter { $0.query["before"] == "cur_old" }.isEmpty)
@@ -172,7 +172,6 @@ import Testing
         defer { h.cleanup() }
         gate?.open()
         let window = show(h.model)
-        window.title = UUID().uuidString
         defer { window.orderOut(nil); window.contentView = nil }
         try? await Task.sleep(for: .milliseconds(300))
         guard Self.axWindows(window) != nil else { print("MessageListScrollTests: AX 트리를 읽지 못해 건너뜀"); return }
@@ -218,12 +217,12 @@ import Testing
         let window = show(h.model)
         defer { window.orderOut(nil); window.contentView = nil }
         await openCopyTopic(h, window)
-        guard Self.axCount("message.retry") != nil else { print("MessageListScrollTests: AX 트리를 읽지 못해 건너뜀"); return }
-        #expect(await waitUntil(timeout: .seconds(5)) { Self.axCount("message.retry") == 1 })
+        guard Self.axCount("message.retry", in: window) != nil else { print("MessageListScrollTests: AX 트리를 읽지 못해 건너뜀"); return }
+        #expect(await waitUntil(timeout: .seconds(5)) { Self.axCount("message.retry", in: window) == 1 })
         h.change(ChatPreferences.Keys.messageButtons, to: false)
-        #expect(await waitUntil(timeout: .seconds(5)) { Self.axCount("message.retry") == 0 })
+        #expect(await waitUntil(timeout: .seconds(5)) { Self.axCount("message.retry", in: window) == 0 })
         h.change(ChatPreferences.Keys.messageButtons, to: true)
-        #expect(await waitUntil(timeout: .seconds(5)) { Self.axCount("message.retry") == 1 })
+        #expect(await waitUntil(timeout: .seconds(5)) { Self.axCount("message.retry", in: window) == 1 })
     }
 
     // H3 유지: 정착 뒤 사용자가 맨 위로 올리면 위쪽(과거) 페이지를 그때 불러 앞에 붙인다.
