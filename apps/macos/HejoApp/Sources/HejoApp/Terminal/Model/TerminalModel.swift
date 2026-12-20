@@ -36,6 +36,17 @@ enum TerminalOverlay: Equatable {
     case customerChannel(String)
 }
 
+/// DEPARTURES 선택 모드(C7)의 상태: 여러 주제를 골라 한 번에 보관한다. 체크 순서는 누른 순서다.
+/// 켠 프로젝트(`projectID`)를 벗어나면 꺼진 것으로 본다.
+struct TopicBulk: Equatable {
+    let projectID: String
+    var checked: [String] = []
+    /// 요청이 오가는 중(체크·끄기·다시 실행을 막는다).
+    var busy = false
+
+    func isChecked(_ id: String) -> Bool { checked.contains(id) }
+}
+
 /// 직원 입장·퇴장 팝오버(C1, 10단계 추가 4)의 내용과 불러오는 상태.
 struct CrewManagerState: Equatable {
     enum Phase: Equatable { case loading, loaded([AgentSummary]), failed(String) }
@@ -276,6 +287,12 @@ final class TerminalModel {
                 topicStartHead = nil
             }
         }
+    }
+    private var topicBulkState: TopicBulk?
+    /// DEPARTURES 선택 모드(C7). 켜지 않았거나 다른 프로젝트로 옮겼으면 `nil`.
+    var topicBulk: TopicBulk? {
+        guard let state = topicBulkState, state.projectID == selectedProjectID else { return nil }
+        return state
     }
     /// "무엇을 할까요?" 질문창 상태(`overlay == .newTopic`일 때만 있다). 첨부 바이트는 **메모리에만** 둔다.
     private(set) var topicStart: TopicStartCard?
@@ -2193,6 +2210,77 @@ final class TerminalModel {
             notice = describe(error)
             return false
         }
+    }
+
+    // MARK: 선택 모드(C7): 여러 주제를 골라 한 번에 보관
+
+    /// 선택 모드를 켠다. `id`가 지금 목록에 있으면 그 주제를 고른 채로 켠다.
+    func startTopicBulk(checking id: String? = nil) {
+        guard let project = selectedProjectID, topicBulk?.busy != true else { return }
+        var state = TopicBulk(projectID: project)
+        if let id, displayedTopics.contains(where: { $0.id == id }) { state.checked = [id] }
+        topicBulkState = state
+        notice = nil
+    }
+
+    /// 선택 모드를 끈다(요청이 오가는 중에는 끄지 않는다).
+    func endTopicBulk() {
+        guard topicBulkState?.busy != true else { return }
+        topicBulkState = nil
+    }
+
+    func toggleTopicChecked(_ id: String) {
+        guard var state = topicBulk, !state.busy else { return }
+        if let i = state.checked.firstIndex(of: id) { state.checked.remove(at: i) } else { state.checked.append(id) }
+        topicBulkState = state
+    }
+
+    /// 지금 필터에 보이는 주제를 모두 고른다. 이미 모두 골랐으면 모두 푼다.
+    func toggleAllTopicsChecked() {
+        guard var state = topicBulk, !state.busy else { return }
+        let visible = displayedTopics.map(\.id)
+        state.checked = !visible.isEmpty && Set(visible).isSubset(of: state.checked) ? [] : visible
+        topicBulkState = state
+    }
+
+    /// 고른 주제를 차례로 보관한다(주제마다 `POST /topics/{id}/archive`). 진행 중이라 거절된(409) 주제는 고른 채로 남기고
+    /// `notice`에 개수를 적는다. 모두 보관되면 선택 모드를 끈다.
+    func archiveCheckedTopics() async -> Bool {
+        await runTopicBulk(verb: "보관") { plugin, id in _ = try await plugin.archiveTopic(id: id) }
+    }
+
+    private func runTopicBulk(verb: String, _ call: (PluginClient, String) async throws -> Void) async -> Bool {
+        guard let plugin = clients?.plugin, var state = topicBulk, !state.busy, !state.checked.isEmpty else { return false }
+        notice = nil
+        state.busy = true
+        topicBulkState = state
+        var done: [String] = []
+        var busy = 0
+        var failure: String?
+        for id in state.checked {
+            do {
+                try await call(plugin, id)
+                done.append(id)
+            } catch {
+                if case .conflict(.topicBusy, _) = hejoError(error) { busy += 1 } else { failure = failure ?? describe(error) }
+            }
+        }
+        for id in done {
+            discardArrivalTopic(id)
+            _ = await topicsLoader?.remove(id: id)
+            if selectedTopicID == id { clearTopicSelection() }
+        }
+        if !done.isEmpty { await topicsLoader?.reload() }
+        let left = state.checked.filter { !done.contains($0) }
+        if left.isEmpty {
+            topicBulkState = nil
+        } else {
+            state.checked = left
+            state.busy = false
+            topicBulkState = state
+        }
+        notice = TopicBulkText.result(verb: verb, done: done.count, busy: busy, failed: left.count - busy, failure: failure)
+        return left.isEmpty
     }
 
     /// 주제 제목 바꾸기(C7). 보관된 주제는 409로 거절되고 문구가 `notice`에 남는다.

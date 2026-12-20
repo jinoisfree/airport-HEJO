@@ -226,6 +226,7 @@ struct DeparturesBoard: View {
             header
             columns
             list
+            if let bulk = model.topicBulk { bulkBar(bulk) }
         }
         .padding(EdgeInsets(top: 12, leading: CenterMetrics.boardPadding, bottom: 4, trailing: CenterMetrics.boardPadding))
         .frame(maxHeight: .infinity)
@@ -245,6 +246,7 @@ struct DeparturesBoard: View {
                 filterChip("ALL", counts?.all, .all)
                 filterChip("ACTIVE", counts?.active, .active)
                 filterChip("DONE", counts?.done, .done)
+                if model.topicBulk == nil { selectChip }
             }
         }
         .padding(.horizontal, 4).padding(.bottom, 10)
@@ -263,6 +265,56 @@ struct DeparturesBoard: View {
         }
         .buttonStyle(.hejo)
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+    }
+
+    /// 선택 모드를 켜는 칩(C7). 켜면 줄을 눌러 여러 주제를 고른다.
+    private var selectChip: some View {
+        Button { model.submit(.startTopicBulk(checking: nil)) } label: {
+            Text(TopicBulkText.startTitle)
+                .font(.system(size: 11, weight: .medium))
+                .lineLimit(1).fixedSize()
+                .foregroundStyle(Color(hex: 0x8A8F98))
+                .padding(.horizontal, 8).frame(height: 22)
+                .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.white.opacity(0.12), lineWidth: 1))
+        }
+        .buttonStyle(.hejo)
+        .disabled(model.displayedTopics.isEmpty)
+    }
+
+    /// 선택 모드의 아래 막대(C7): 고른 개수 · 전체 선택 · 보관 · 취소.
+    private func bulkBar(_ bulk: TopicBulk) -> some View {
+        let visible = model.displayedTopics.map(\.id)
+        let allChecked = !visible.isEmpty && Set(visible).isSubset(of: bulk.checked)
+        return HStack(spacing: 8) {
+            Text(TopicBulkText.count(bulk.checked.count))
+                .font(.system(size: 12, weight: .semibold)).foregroundStyle(TerminalPalette.boardAmber)
+                .lineLimit(1).fixedSize()
+            Spacer(minLength: 4)
+            bulkButton(TopicBulkText.allTitle(allChecked: allChecked), disabled: bulk.busy || visible.isEmpty) {
+                model.submit(.toggleAllTopicsChecked)
+            }
+            bulkButton(TopicBulkText.archiveTitle, disabled: bulk.busy || bulk.checked.isEmpty, filled: true) {
+                model.submit(.archiveCheckedTopics)
+            }
+            bulkButton(TopicBulkText.cancelTitle, disabled: bulk.busy) { model.submit(.endTopicBulk) }
+            if bulk.busy { ProgressView().controlSize(.small) }
+        }
+        .padding(.horizontal, 4).padding(.vertical, 8)
+        .overlay(alignment: .top) { Rectangle().fill(Color.white.opacity(0.07)).frame(height: 1) }
+    }
+
+    private func bulkButton(_ title: String, disabled: Bool, filled: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 12, weight: filled ? .semibold : .regular))
+                .lineLimit(1).fixedSize()
+                .foregroundStyle(filled ? Color.black : TerminalPalette.boardText)
+                .padding(.horizontal, 10).frame(height: 24)
+                .background(filled ? TerminalPalette.boardAmber : Color(hex: 0x1B2028), in: RoundedRectangle(cornerRadius: 6))
+                .opacity(disabled ? 0.4 : 1)
+        }
+        .buttonStyle(.hejo)
+        .disabled(disabled)
     }
 
     /// 열 이름 한 칸의 글자(한 줄로 다 보인다. 칸보다 넓어도 잘리지 않고 옆 간격으로 넘친다).
@@ -293,15 +345,33 @@ struct DeparturesBoard: View {
                     ForEach(topics) { topic in
                         let target = model.deletionTarget(for: topic)
                         // F2: `Button`이라 접근성 `AXPress`로 눌린다(좌표 클릭 불필요). 라벨·선택 표시는 DepartureRow가 단다.
-                        Button { model.submit(.selectTopic(topic.id)) } label: {
-                            DepartureRow(
-                                topic: topic, isSelected: topic.id == model.selectedTopicID,
-                                hasUnreadReply: model.hasUnreadReply(topic.id),
-                                isInstagramUnread: model.isInstagramUnread(topic.id)
-                            )
+                        let bulk = model.topicBulk
+                        // 선택 모드에서는 줄을 눌러도 대화를 열지 않고 고르기만 한다.
+                        Button {
+                            model.submit(bulk == nil ? .selectTopic(topic.id) : .toggleTopicChecked(topic.id))
+                        } label: {
+                            HStack(spacing: 6) {
+                                if let bulk {
+                                    Image(systemName: bulk.isChecked(topic.id) ? "checkmark.circle.fill" : "circle")
+                                        .font(.system(size: 15))
+                                        .foregroundStyle(bulk.isChecked(topic.id) ? TerminalPalette.boardAmber : TerminalPalette.boardDim)
+                                        .frame(width: 18)
+                                        .accessibilityHidden(true)
+                                }
+                                DepartureRow(
+                                    topic: topic, isSelected: bulk == nil ? topic.id == model.selectedTopicID : bulk!.isChecked(topic.id),
+                                    hasUnreadReply: model.hasUnreadReply(topic.id),
+                                    isInstagramUnread: model.isInstagramUnread(topic.id)
+                                )
+                            }
                         }
                         .buttonStyle(.hejo(.row))
-                        .contextMenu { TopicDeleteMenuItem(target: target, pending: $pendingDeletion) }
+                        .contextMenu {
+                            TopicDeleteMenuItem(target: target, pending: $pendingDeletion)
+                            if bulk == nil {
+                                Button(TopicBulkText.startMenuTitle) { model.submit(.startTopicBulk(checking: topic.id)) }
+                            }
+                        }
                         .onAppear { model.submit(.topicRowAppeared(topic.id)) }
                     }
                     footer(state)

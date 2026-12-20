@@ -655,6 +655,61 @@ enum RepositoryFiles {
         #expect(h.server.writes.first?.method == "DELETE")
     }
 
+    // C7 선택 모드: 여러 주제를 골라 한 번에 보관한다. 진행 중이라 거절된(409) 주제는 고른 채로 남고 개수가 안내된다.
+    @Test func c7_bulkSelectionArchivesCheckedTopicsAndKeepsBusyOnes() async {
+        let archived = LockedFlag()
+        let h = await TerminalHarness.make {
+            $0.plugin("POST", "/topics/topic_a/archive", .error(409, code: "topic_busy", message: "진행 중"))
+            $0.plugin("POST", "/topics/topic_b/archive", .ok(Fixture.topic("topic_b", title: "견적 정리", no: 2, archived: true)))
+            $0.plugin("GET", "/projects/proj_a/topics") { _ in
+                archived.value
+                    ? .ok(Fixture.page([Fixture.topic("topic_a", title: "헤드라인 후보", no: 1, status: "BOARDING")], counts: #"{"all":1,"active":1,"done":0}"#))
+                    : .ok(Fixture.page([Fixture.topic("topic_a", title: "헤드라인 후보", no: 1, status: "BOARDING"), Fixture.topic("topic_b", title: "견적 정리", no: 2)], counts: Fixture.counts))
+            }
+        }
+        let m = h.model
+        #expect(await waitUntil { m.displayedTopics.count == 2 })
+        let selected = m.selectedTopicID
+
+        // 켜기: 문맥 메뉴에서 켜면 그 줄이 골라진 채로, 선택 모드에서 줄을 누르면 대화를 열지 않고 고르기만 한다.
+        await m.perform(.startTopicBulk(checking: "topic_b"))
+        #expect(m.topicBulk?.checked == ["topic_b"])
+        await m.perform(.toggleTopicChecked("topic_b"))
+        #expect(m.topicBulk?.checked == [])
+        await m.perform(.toggleAllTopicsChecked)
+        #expect(m.topicBulk?.checked == ["topic_a", "topic_b"])
+        await m.perform(.toggleAllTopicsChecked)
+        #expect(m.topicBulk?.checked == [])
+        #expect(m.selectedTopicID == selected)
+        #expect(h.server.sent("POST", "/topics/topic_a/archive").isEmpty)
+
+        // 아무것도 고르지 않으면 요청이 없다.
+        #expect(await m.perform(.archiveCheckedTopics) != nil)
+        #expect(h.server.sent("POST", "/topics/topic_b/archive").isEmpty)
+
+        // 둘을 골라 보관: 하나는 보관되고, 진행 중인 하나는 남는다.
+        await m.perform(.toggleAllTopicsChecked)
+        archived.value = true
+        let partial = await m.perform(.archiveCheckedTopics)
+        #expect(partial?.contains("1개를 보관했어요") == true && partial?.contains("진행 중인 1개") == true)
+        #expect(h.server.sent("POST", "/topics/topic_a/archive").count == 1)
+        #expect(h.server.sent("POST", "/topics/topic_b/archive").count == 1)
+        #expect(await waitUntil { m.topics.items.map(\.id) == ["topic_a"] })
+        #expect(m.topicBulk?.checked == ["topic_a"] && m.topicBulk?.busy == false)
+
+        // 취소하면 꺼진다.
+        await m.perform(.endTopicBulk)
+        #expect(m.topicBulk == nil)
+    }
+
+    @Test func c7_bulkResultText() {
+        #expect(TopicBulkText.result(verb: "보관", done: 3, busy: 0, failed: 0, failure: nil) == "3개를 보관했어요.")
+        #expect(TopicBulkText.result(verb: "보관", done: 0, busy: 0, failed: 0, failure: nil) == nil)
+        #expect(TopicBulkText.result(verb: "보관", done: 1, busy: 2, failed: 1, failure: "연결 끊김")
+            == "1개를 보관했어요. 진행 중인 2개는 보관하지 않고 남겼어요. 1개는 보관하지 못했어요 · 연결 끊김")
+        #expect(TopicBulkText.count(0) == "주제를 골라 주세요" && TopicBulkText.count(2) == "2개 선택됨")
+    }
+
     // C8: 직원 카드 클릭 → 정보 팝오버: GET /agents/{profile}와 이 주제의 설정을 읽고, 이름·역할·상태·모델·추론·허용, 켜진 도구·스킬, 연결 필요 도구를 보인다.
     @Test func c8_crewCardClickShowsAgentInfo() async {
         let h = await TerminalHarness.make {

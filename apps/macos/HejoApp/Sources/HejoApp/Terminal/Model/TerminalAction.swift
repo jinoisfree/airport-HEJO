@@ -61,6 +61,12 @@ enum TerminalAction {
     case deleteProject(id: String)
     case archiveTopic(id: String)
     case deleteTopic(id: String)
+    // C7 선택 모드: 여러 주제를 골라 한 번에 보관.
+    case startTopicBulk(checking: String?)
+    case endTopicBulk
+    case toggleTopicChecked(String)
+    case toggleAllTopicsChecked
+    case archiveCheckedTopics
     case renameTopic(id: String, title: String)
     case showAgentInfo(profile: String)
     case dismissAgentInfo
@@ -111,6 +117,7 @@ enum TerminalAction {
         case setTopicStartText, applyTopicStartMention, attachToTopicStart, attachURLsToTopicStart, removeTopicStartAttachment
         case sendTopicStart, retryTopicStart, tapOverlayBackground
         case assignLead, clearLead, removeMember, renameProject, deleteProject, archiveTopic, deleteTopic
+        case startTopicBulk, endTopicBulk, toggleTopicChecked, toggleAllTopicsChecked, archiveCheckedTopics
         case renameTopic, showAgentInfo, dismissAgentInfo, copyMessage, copyConversation, retryDelivery, requestUndo, compressContext
         case respondApproval, respondQuestion, messageRowAppeared, retryMessages, toggleActivityList
         case setDraftText, applyMention, sendDraft, stopAll, attach, attachURLs, removeAttachment
@@ -171,6 +178,11 @@ enum TerminalAction {
         case .deleteProject: return .deleteProject
         case .archiveTopic: return .archiveTopic
         case .deleteTopic: return .deleteTopic
+        case .startTopicBulk: return .startTopicBulk
+        case .endTopicBulk: return .endTopicBulk
+        case .toggleTopicChecked: return .toggleTopicChecked
+        case .toggleAllTopicsChecked: return .toggleAllTopicsChecked
+        case .archiveCheckedTopics: return .archiveCheckedTopics
         case .renameTopic: return .renameTopic
         case .showAgentInfo: return .showAgentInfo
         case .dismissAgentInfo: return .dismissAgentInfo
@@ -245,7 +257,11 @@ enum TerminalControlMap {
         ],
         "C5": [.assignLead, .clearLead, .removeMember],
         "C6": [.showOverlay, .renameProject, .deleteProject],
-        "C7": [.archiveTopic, .renameTopic, .deleteTopic, .showOverlay],
+        // 선택 모드(DEPARTURES ＋ 문맥 메뉴): 여러 주제를 골라 한 번에 보관.
+        "C7": [
+            .archiveTopic, .renameTopic, .deleteTopic, .showOverlay,
+            .startTopicBulk, .endTopicBulk, .toggleTopicChecked, .toggleAllTopicsChecked, .archiveCheckedTopics,
+        ],
         "C8": [.showAgentInfo, .dismissAgentInfo],
         "H1": [.respondApproval],
         "H2": [.respondQuestion],
@@ -352,6 +368,11 @@ extension TerminalModel {
         case .deleteProject(let id): return await failureText(deleteProject(id: id))
         case .archiveTopic(let id): return await failureText(archiveTopic(id: id))
         case .deleteTopic(let id): return await failureText(deleteTopic(id: id))
+        case .startTopicBulk(let id): startTopicBulk(checking: id)
+        case .endTopicBulk: endTopicBulk()
+        case .toggleTopicChecked(let id): toggleTopicChecked(id)
+        case .toggleAllTopicsChecked: toggleAllTopicsChecked()
+        case .archiveCheckedTopics: return await failureText(archiveCheckedTopics())
         case .renameTopic(let id, let title): return await failureText(renameTopic(id: id, title: title))
         case .showAgentInfo(let profile): await showAgentInfo(profile: profile)
         case .dismissAgentInfo: dismissAgentInfo()
