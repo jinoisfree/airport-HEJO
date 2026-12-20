@@ -1,0 +1,40 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/topics/topic_example_1/secure-inputs",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1"
+    }
+  },
+  "status": 200,
+  "response_headers": {
+    "Cache-Control": "no-store"
+  },
+  "response": {
+    "items": [
+      {
+        "id": "sin_example_2",
+        "mode": "picture",
+        "label": "결제 비밀번호",
+        "origin": "https://example.com",
+        "expires": 1899996400
+      },
+      {
+        "id": "sin_example_3",
+        "mode": "wait",
+        "label": "휴대폰 앱에서 로그인 승인",
+        "origin": "https://example.com",
+        "expires": 1899996400
+      },
+      {
+        "id": "sin_example_4",
+        "mode": "wait",
+        "label": "QR 코드 로그인",
+        "origin": "https://example.com",
+        "expires": 1899996400,
+        "image": true
+      }
+    ]
+  }
+}
