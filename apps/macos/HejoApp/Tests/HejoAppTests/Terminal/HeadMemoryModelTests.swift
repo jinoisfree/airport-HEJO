@@ -25,6 +25,8 @@ private actor FakeHeadMemoryServer: HeadMemoryService {
         var line: String?
         var body: String?
         var keywords: [String]?
+        /// `.none`은 키를 보내지 않음, `.some(nil)`은 지움, `.some(값)`은 정함.
+        var remindAt: String?? = .none
     }
 
     struct RebuildCall: Equatable, Sendable {
@@ -89,8 +91,10 @@ private actor FakeHeadMemoryServer: HeadMemoryService {
         return detail(memory)
     }
 
-    func updateHeadMemory(id: String, line: String?, body: String?, keywords: [String]?) async throws -> MemoryDetail {
-        updateCalls.append(UpdateCall(id: id, line: line, body: body, keywords: keywords))
+    func updateHeadMemory(
+        id: String, line: String?, body: String?, keywords: [String]?, remindAt: String??
+    ) async throws -> MemoryDetail {
+        updateCalls.append(UpdateCall(id: id, line: line, body: body, keywords: keywords, remindAt: remindAt))
         if let error = failures["update"] { throw error }
         guard let index = memories.firstIndex(where: { $0.id == id }) else {
             throw HejoError.http(status: 404, ServerMessage(code: "memory_not_found"))
@@ -98,8 +102,13 @@ private actor FakeHeadMemoryServer: HeadMemoryService {
         if let line { memories[index].line = line }
         if let body { memories[index].body = body }
         if let keywords { memories[index].keywords = keywords }
-        memories[index].userConfirmed = true
-        memories[index].version += 1
+        if case .some(let value) = remindAt { memories[index].remindAt = value }
+        // 계약 6절: 날짜만 바꾸면 version은 그대로다. 날짜를 지워도 사용자 확인 표시는 그대로다.
+        if line != nil || body != nil || keywords != nil {
+            memories[index].version += 1
+            memories[index].userConfirmed = true
+        }
+        if case .some(.some) = remindAt { memories[index].userConfirmed = true }
         return detail(memories[index])
     }
 
@@ -169,13 +178,20 @@ private actor FakeHeadMemoryServer: HeadMemoryService {
 
 private func memory(
     _ id: String, kind: String, line: String, body: String = "", keywords: [String] = [], status: String = "active",
-    topic: String? = "topic_g2", sensitive: Bool = false, confirmed: Bool = false
+    topic: String? = "topic_g2", sensitive: Bool = false, confirmed: Bool = false, remindAt: String? = nil
 ) -> Memory {
     Memory(
         id: id, kind: kind, line: line, body: body, keywords: keywords, projectID: topic == nil ? nil : "proj_g2",
         topicID: topic, sensitive: sensitive, status: status, userConfirmed: confirmed,
-        createdAt: "2026-12-03T12:14:00Z", updatedAt: "2026-12-03T12:14:00Z")
+        createdAt: "2026-12-03T12:14:00Z", updatedAt: "2026-12-03T12:14:00Z", remindAt: remindAt)
 }
+
+/// 다시 볼 날 시험용: 날짜가 있는 결정, 날짜가 없는 기록, 요약.
+private let remindSample: [Memory] = [
+    memory("mem_due", kind: "decision", line: "카드 정산 확인", keywords: ["정산"], remindAt: "2026-12-25T00:00:00Z"),
+    memory("mem_rec", kind: "record", line: "12/20 가계부 정리를 마쳤다"),
+    memory("mem_sum", kind: "topic_summary", line: "가계부 자동화 진행 요약"),
+]
 
 private let sample: [Memory] = [
     memory("mem_a", kind: "decision", line: "카드 정산일은 매달 25일", body: "결제일 변경에 맞춰 25일로 옮겼다.",
@@ -588,5 +604,180 @@ private func makeModel(_ server: FakeHeadMemoryServer, log: HeadConsolidationLog
         #expect(HeadMemoryText.validity(from: "2026-12-01T00:00:00Z", to: "2026-12-03T00:00:00Z", timeZone: utc) == "12/01–12/03")
         #expect(HeadMemoryText.validity(from: nil, to: nil) == nil)
         #expect(HeadMemoryDraft.parseKeywords(" a, b ,, a\nc，d ") == ["a", "b", "c", "d"])
+    }
+
+    // MARK: 기록 종류·다시 볼 날(REQ-B6DB-07 AC-01·02)
+
+    // 종류 거르기에 `기록`이 있고 종류별 수 다시 읽기가 `record`에도 묻는다.
+    @Test func recordKindIsListedAndCounted() async {
+        #expect(HeadMemoryModel.kinds.contains("record"))
+        #expect(HeadMemoryText.kind("record") == "기록")
+        let server = FakeHeadMemoryServer(memories: remindSample)
+        let model = makeModel(server)
+        await model.start()
+        let calls = await server.listCalls
+        #expect(calls.contains(.init(kind: "record", query: nil, status: "current", limit: 1, offset: 0)))
+        #expect(model.kindCounts["record"] == 1)
+        await model.setKind("record")
+        #expect(model.items.map(\.id) == ["mem_rec"])
+    }
+
+    // 다시 볼 날 표시: 목록 둘째 줄 문구와 보낼 UTC 문자열(초 0).
+    @Test func remindText() {
+        let utc = TimeZone(secondsFromGMT: 0)!
+        let seoul = TimeZone(secondsFromGMT: 9 * 3600)!
+        #expect(HeadMemoryText.remind("2026-12-25T00:00:00Z", timeZone: utc) == "다시 볼 날 12/25 00:00")
+        #expect(HeadMemoryText.remind("2026-12-25T00:00:00Z", timeZone: seoul) == "다시 볼 날 12/25 09:00")
+        #expect(HeadMemoryText.remind(nil) == nil)
+        #expect(HeadMemoryText.remind("not-a-date") == nil)
+        #expect(HeadMemoryText.time("2026-12-25T00:00:00Z", timeZone: seoul) == "12/25 09:00")
+        let date = Timestamp.date(from: "2026-12-25T00:30:47Z")!
+        #expect(HeadMemoryText.utcMinute(date) == "2026-12-25T00:30:00Z")
+        // 새로 정할 때의 처음 값은 다음 날 오전 9:00(달력 시간대 기준).
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = seoul
+        let start = HeadMemoryModel.defaultRemindDate(now: Timestamp.date(from: "2026-12-21T05:10:00Z")!, calendar: calendar)
+        #expect(HeadMemoryText.utcMinute(start) == "2026-12-22T00:00:00Z")
+    }
+
+    // 초안은 항목의 다시 볼 날로 시작한다.
+    @Test func draftStartsFromRemindAt() async {
+        let server = FakeHeadMemoryServer(memories: remindSample)
+        let model = makeModel(server)
+        await model.start()
+        await model.select("mem_due")
+        model.beginEdit()
+        #expect(model.draft?.remindAt == Timestamp.date(from: "2026-12-25T00:00:00Z"))
+        #expect(model.canEditRemind)
+    }
+
+    // (가) 날짜를 안 바꾸고 다른 필드만 고치면 `remind_at` 키를 보내지 않는다.
+    @Test func saveWithoutRemindChangeOmitsKey() async {
+        let server = FakeHeadMemoryServer(memories: remindSample)
+        let model = makeModel(server)
+        await model.start()
+        await model.select("mem_due")
+        model.beginEdit()
+        model.draft?.line = "카드 정산 다시 확인"
+        await model.saveEdit()
+        let calls = await server.updateCalls
+        #expect(calls == [.init(id: "mem_due", line: "카드 정산 다시 확인", body: nil, keywords: nil, remindAt: .none)])
+        if case .some = calls.first?.remindAt { Issue.record("remind_at 키가 실렸다") }
+        #expect(model.detail?.memory.remindAt == "2026-12-25T00:00:00Z")
+    }
+
+    // (나)(라) 날짜만 바꿔도 저장이 나가고, 값은 초를 0으로 맞춘 UTC `…Z`다. 응답의 날짜가 화면에 반영된다.
+    @Test func saveNewRemindSendsUTCMinute() async {
+        let server = FakeHeadMemoryServer(memories: remindSample)
+        let model = makeModel(server)
+        await model.start()
+        await model.select("mem_rec")
+        model.beginEdit()
+        #expect(model.draft?.remindAt == nil)
+        model.draft?.remindAt = Timestamp.date(from: "2026-12-30T08:15:42Z")
+        await model.saveEdit()
+        let calls = await server.updateCalls
+        #expect(calls == [.init(id: "mem_rec", line: nil, body: nil, keywords: nil, remindAt: .some("2026-12-30T08:15:00Z"))])
+        #expect(model.draft == nil)
+        #expect(model.detail?.memory.remindAt == "2026-12-30T08:15:00Z")
+        #expect(model.items.first { $0.id == "mem_rec" }?.remindAt == "2026-12-30T08:15:00Z")
+        #expect(model.detail?.memory.version == 1)
+        #expect(model.notice?.contains("다시 볼 날을 정했어요") == true)
+    }
+
+    // `다시 볼 날 정하기`는 날짜가 없던 초안에 처음 값을 넣고, 저장하면 그 값이 나간다.
+    @Test func beginRemindSetsDefaultAndSaves() async {
+        let server = FakeHeadMemoryServer(memories: remindSample)
+        let model = makeModel(server)
+        model.now = { Timestamp.date(from: "2026-12-21T05:10:33Z")! }
+        await model.start()
+        await model.select("mem_rec")
+        model.beginEdit()
+        model.beginRemind()
+        let expected = HeadMemoryModel.defaultRemindDate(now: Timestamp.date(from: "2026-12-21T05:10:33Z")!)
+        #expect(model.draft?.remindAt == expected)
+        await model.saveEdit()
+        let sent = await server.updateCalls.first?.remindAt
+        #expect(sent == .some(HeadMemoryText.utcMinute(expected)))
+        #expect(sent??.hasSuffix(":00Z") == true)
+    }
+
+    // (다) 있던 날짜를 비우면 `remind_at: null`(`.some(nil)`)을 보낸다.
+    @Test func clearRemindSendsNull() async {
+        let server = FakeHeadMemoryServer(memories: remindSample)
+        let model = makeModel(server)
+        await model.start()
+        await model.select("mem_due")
+        model.beginEdit()
+        model.clearRemind()
+        await model.saveEdit()
+        let calls = await server.updateCalls
+        #expect(calls == [.init(id: "mem_due", line: nil, body: nil, keywords: nil, remindAt: .some(nil))])
+        #expect(model.detail?.memory.remindAt == nil)
+        #expect(model.notice == "다시 볼 날을 지웠어요.")
+    }
+
+    // (마) 아무것도 안 바꾸면(날짜가 있는 항목, 날짜를 바꿨다 되돌린 경우 포함) 요청이 없다.
+    @Test func saveWithNoChangeSendsNothing() async {
+        let server = FakeHeadMemoryServer(memories: remindSample)
+        let model = makeModel(server)
+        await model.start()
+        await model.select("mem_due")
+        model.beginEdit()
+        await model.saveEdit()
+        #expect(model.draft == nil)
+
+        model.beginEdit()
+        model.draft?.remindAt = Timestamp.date(from: "2027-01-01T00:00:00Z")
+        model.draft?.remindAt = Timestamp.date(from: "2026-12-25T00:00:00Z")
+        await model.saveEdit()
+
+        await model.select("mem_rec")
+        model.beginEdit()
+        model.clearRemind()
+        await model.saveEdit()
+        #expect(await server.updateCalls.isEmpty)
+    }
+
+    // 요약·모순 항목에서는 다시 볼 날 편집이 꺼져 있고, 정하기를 눌러도 초안이 바뀌지 않으며 키도 보내지 않는다.
+    @Test func summaryKindsCannotRemind() async {
+        #expect(HeadMemoryModel.canRemind(kind: "decision"))
+        #expect(HeadMemoryModel.canRemind(kind: "open_item"))
+        #expect(HeadMemoryModel.canRemind(kind: "user_fact"))
+        #expect(HeadMemoryModel.canRemind(kind: "record"))
+        #expect(!HeadMemoryModel.canRemind(kind: "topic_summary"))
+        #expect(!HeadMemoryModel.canRemind(kind: "project_summary"))
+        #expect(!HeadMemoryModel.canRemind(kind: "conflict"))
+        #expect(!HeadMemoryModel.canRemind(kind: "mystery_kind"))
+
+        let server = FakeHeadMemoryServer(memories: remindSample)
+        let model = makeModel(server)
+        await model.start()
+        await model.select("mem_sum")
+        #expect(!model.canEditRemind)
+        model.beginEdit()
+        model.beginRemind()
+        #expect(model.draft?.remindAt == nil)
+        model.draft?.line = "가계부 자동화 요약"
+        await model.saveEdit()
+        let calls = await server.updateCalls
+        #expect(calls == [.init(id: "mem_sum", line: "가계부 자동화 요약", body: nil, keywords: nil, remindAt: .none)])
+    }
+
+    // 날짜 저장 422(`details.field: "remind_at"`)는 안내하고 초안을 남긴다.
+    @Test func invalidRemindExplainsAndKeepsDraft() async {
+        let error = HejoError.http(status: 422, ServerMessage(code: "invalid_memory", details: ["field": .string("remind_at")]))
+        #expect(HeadMemoryModel.message(for: error) == "다시 볼 날을 저장하지 못했어요. 날짜를 다시 골라 주세요.")
+        let server = FakeHeadMemoryServer(memories: remindSample)
+        let model = makeModel(server)
+        await model.start()
+        await model.select("mem_rec")
+        model.beginEdit()
+        model.draft?.remindAt = Timestamp.date(from: "2026-12-30T08:15:00Z")
+        await server.fail("update", with: error)
+        await model.saveEdit()
+        #expect(model.error == "다시 볼 날을 저장하지 못했어요. 날짜를 다시 골라 주세요.")
+        #expect(model.draft?.remindAt == Timestamp.date(from: "2026-12-30T08:15:00Z"))
+        #expect(model.detail?.memory.remindAt == nil)
     }
 }

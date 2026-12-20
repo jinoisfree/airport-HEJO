@@ -12,6 +12,7 @@ from .types import (
     CURRENT_STATUSES,
     KIND_DECISION,
     KIND_OPEN_ITEM,
+    KIND_RECORD,
     KIND_TOPIC_SUMMARY,
     OLD_STATUSES,
     STATUS_ACTIVE,
@@ -32,8 +33,10 @@ OP_UPSERT_SUMMARY = "upsert_summary"
 OP_ADD_DECISION = "add_decision"
 OP_ADD_OPEN_ITEM = "add_open_item"
 OP_CLOSE_ITEM = "close_item"
+OP_ADD_RECORD = "add_record"  # V7.8: 있었던 일(구매·예약·방문) → `record` 항목
 OP_NOOP = "noop"
-OPS = (OP_UPSERT_SUMMARY, OP_ADD_DECISION, OP_ADD_OPEN_ITEM, OP_CLOSE_ITEM, OP_NOOP)
+OPS = (OP_UPSERT_SUMMARY, OP_ADD_DECISION, OP_ADD_OPEN_ITEM, OP_CLOSE_ITEM, OP_ADD_RECORD, OP_NOOP)
+_ADD_KINDS = {OP_ADD_DECISION: KIND_DECISION, OP_ADD_OPEN_ITEM: KIND_OPEN_ITEM, OP_ADD_RECORD: KIND_RECORD}
 
 # 앞뒤 ```json 울타리(울타리 밖에는 공백만 허용)
 _FENCE = re.compile(r"\A```(?:json|JSON)?[ \t]*\n?(.*?)\n?[ \t]*```\Z", re.DOTALL)
@@ -50,6 +53,8 @@ _RULES = """\
 - 요약은 덧붙이지 말고 전체를 고쳐 쓴다(upsert_summary 하나).
 - 새 결정이 옛 결정을 바꾸면 add_decision의 replaces에 옛 결정 id를 적는다.
 - 끝난 남은 일은 close_item으로 닫는다(target에 그 id).
+- 구매·예약·방문처럼 있었던 일은 add_record로 적는다. line에 무엇을 했는지 한 줄, body에 무엇·수량·가격·어디서·언제를 대화에 있는 그대로 적는다.
+- add_record에는 대화에 없는 내용을 추정해 적지 않는다. 이미 [현재 기록]에 있는 일은 다시 적지 않는다. 다시 볼 날짜나 알림은 적지 않는다.
 - 사용자가 지운 항목은 다시 만들지 않는다.
 - 바뀐 것이 없으면 {"ops": [{"op": "noop"}]}로 답한다.
 
@@ -59,6 +64,7 @@ _RULES = """\
   {"op": "add_decision", "line": "결정 한 줄", "body": "설명", "keywords": ["낱말"], "replaces": "옛 결정 id 또는 null"},
   {"op": "add_open_item", "line": "남은 일 한 줄", "body": "설명", "keywords": ["낱말"]},
   {"op": "close_item", "target": "남은 일 id"},
+  {"op": "add_record", "line": "있었던 일 한 줄", "body": "무엇·수량·가격·어디서·언제", "keywords": ["낱말"]},
   {"op": "noop"}
 ]}"""
 
@@ -79,6 +85,7 @@ class Summarizer:
         summaries = mem.items(topic_id=topic.id, kinds=(KIND_TOPIC_SUMMARY,))
         decisions = mem.items(topic_id=topic.id, kinds=(KIND_DECISION,))
         opens = mem.items(topic_id=topic.id, kinds=(KIND_OPEN_ITEM,))
+        records = mem.items(topic_id=topic.id, kinds=(KIND_RECORD,))
         removed = mem.items(topic_id=topic.id, statuses=(STATUS_REMOVED,))
 
         parts = [_RULES, "", f"[주제] {flight_code(topic.flight_no)} {topic.title}"]
@@ -96,6 +103,8 @@ class Summarizer:
         parts += [f"- {d.id}: {d.line}" for d in decisions] or ["(없음)"]
         parts += ["", "[현재 남은 일]"]
         parts += [f"- {o.id}: {o.line}" for o in opens] or ["(없음)"]
+        parts += ["", "[현재 기록]"]
+        parts += [f"- {r.id}: {r.line}" for r in records] or ["(없음)"]
         parts += ["", "[사용자가 지운 항목 — 다시 만들지 말 것]"]
         parts += [f"- {r.line}" for r in removed] or ["(없음)"]
 
@@ -135,7 +144,7 @@ class Summarizer:
             for op in ops:
                 if op.op == OP_UPSERT_SUMMARY:
                     ids = self._upsert_summary(topic, op, source, full, run_id, reason)
-                elif op.op in (OP_ADD_DECISION, OP_ADD_OPEN_ITEM):
+                elif op.op in _ADD_KINDS:
                     ids = self._add(topic, op, source, run_id, reason)
                 elif op.op == OP_CLOSE_ITEM:
                     ids = self._close(topic, op, run_id, reason)
@@ -183,7 +192,7 @@ class Summarizer:
 
     def _add(self, topic: TopicInfo, op: MemoryOp, source: MemorySource, run_id: str | None, reason: str) -> list[str]:
         mem = self.mem
-        kind = KIND_DECISION if op.op == OP_ADD_DECISION else KIND_OPEN_ITEM
+        kind = _ADD_KINDS[op.op]
         cleaned = self._cleaned(op)
         if cleaned is None:
             return []

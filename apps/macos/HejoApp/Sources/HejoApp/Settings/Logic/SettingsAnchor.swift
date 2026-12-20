@@ -10,6 +10,8 @@ enum SettingsAnchor: String, CaseIterable, Sendable {
     case servers, status, login
     case version, update, logs, diagnostics
     case head, headMemoryProfile, headScope, headMemory, hireTemplate, agentHeadManaged, controlRoomBox
+    // 검색 결과는 이 순서로 정렬되므로 새 항목은 기존 헤드·관제탑 항목 뒤에 둔다(기존 검색어의 첫 결과 보존).
+    case headProactive
 
     var tab: SettingsTab { entry.0 }
     var title: String { entry.1 }
@@ -65,6 +67,7 @@ enum SettingsAnchor: String, CaseIterable, Sendable {
         case .hireTemplate: (.agents, "고용 템플릿")
         case .agentHeadManaged: (.agents, "관제탑 관리")
         case .controlRoomBox: (.pet, "관제실 칸")
+        case .headProactive: (.controlRoom, "먼저 말 걸기")
         }
     }
 }

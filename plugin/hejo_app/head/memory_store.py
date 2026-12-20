@@ -41,6 +41,16 @@ from .types import (
     JOB_RUNNING,
     KINDS,
     RELATIONS,
+    REMIND_FAILED,
+    REMIND_PENDING,
+    REMIND_SENDING,
+    REMIND_SENT,
+    REMINDABLE_KINDS,
+    SETTLE_LIVE,
+    SETTLE_NONE,
+    SETTLE_RETRY,
+    SETTLE_SENT,
+    STATUS_REMOVED,
     STATUSES,
     AnsweringTurn,
     ConvMessage,
@@ -52,7 +62,9 @@ from .types import (
     MemoryItem,
     MemoryLink,
     MemorySource,
+    ProactiveSettings,
     ProjectInfo,
+    Reminder,
     ReplyInfo,
     SessionFlags,
     TopicInfo,
@@ -68,6 +80,9 @@ _UPDATABLE = tuple(n for n in _ITEM_FIELDS if n not in _FIXED_FIELDS)
 # 되돌리기가 사진에서 가져오지 않는 필드(사용 기록은 내용이 아니다)
 _RESTORE_SKIP = _FIXED_FIELDS + ("use_count", "last_used_at")
 _STATE_FIELDS = tuple(f.name for f in dc_fields(HeadState))
+_PROACTIVE_KEYS = ("enabled", "daily_limit", "quiet_start", "quiet_end")  # `save_proactive_settings`가 받는 키
+_REMIND_COLS = "r.memory_id, r.due_at, r.state, r.requested, r.attempts, r.wake_id, r.sent_at"
+_REMIND_KEY = "(CASE WHEN r.requested != 0 THEN 0 ELSE 1 END)"  # 정렬 키의 첫 자리(부탁한 것 먼저)
 
 # 끝난 대화 글: 사용자 글 또는 완료된 직원 답, 지워지지 않았고 비어 있지 않은 것
 _DONE_MSG = ("cleared = 0 AND text != '' AND (author_kind = 'user' OR (author_kind = 'agent' AND state = 'completed'))")
@@ -322,6 +337,9 @@ class MemoryStore:
             self.store.run(f"UPDATE head_memory SET {', '.join(sets)} WHERE id = ?", params)
             if sources is not None:
                 self._write_sources(memory_id, sources)
+            if fields.get("status") == STATUS_REMOVED:
+                # 지운 항목은 깨우기 대상이 아니다(행은 남는 소프트 삭제라 CASCADE가 닿지 않는다)
+                self.store.run("DELETE FROM head_reminders WHERE memory_id = ?", (memory_id,))
         item = self.get(memory_id)
         assert item is not None
         return item
@@ -658,7 +676,7 @@ class MemoryStore:
         ))
 
     def answering_turn(self, topic_session_id: str) -> AnsweringTurn | None:
-        row = self.store.one("SELECT id, message_id, topic_session, head_relay FROM deliveries WHERE topic_session = ? "
+        row = self.store.one("SELECT id, message_id, topic_session, head_relay, head_wake FROM deliveries WHERE topic_session = ? "
                              "AND state = 'running' AND steer_of IS NULL ORDER BY seq LIMIT 1", (topic_session_id,))
         if row is None:
             return None
@@ -666,7 +684,7 @@ class MemoryStore:
         if msg is None:
             return None
         return AnsweringTurn(delivery_id=row["id"], session_id=row["topic_session"], message=self._conv(msg),
-                             relay_id=row["head_relay"])
+                             relay_id=row["head_relay"], wake_id=row["head_wake"])
 
     # -- 헤드 저장소(`head_files`) ---------------------------------------------------------------------
     @staticmethod
@@ -812,6 +830,188 @@ class MemoryStore:
         if row is None or row["state"] not in ("done", "failed"):
             return None
         return ReplyInfo(state=row["state"], text=row["text"] or "", error_code=row["error_code"])
+
+    # -- 먼저 말 걸기(`head_reminders`, `meta.head_proactive`·`head_wake_*`, V7.8) ----------------------------------
+    # 다시 볼 날짜의 유일한 원본은 `head_reminders`다. 시각은 모두 UTC `…Z` 문자열이라 글자 비교가 시간 비교다.
+    def _meta(self, key: str) -> str | None:
+        return self.store.scalar("SELECT value FROM meta WHERE key = ?", (key,))
+
+    def _set_meta(self, key: str, value: str | None) -> None:
+        with self.store.txn():
+            if value is None:
+                self.store.run("DELETE FROM meta WHERE key = ?", (key,))
+            else:
+                self.store.run("INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                               (key, value))
+
+    def _meta_json(self, key: str) -> dict:
+        raw = self._meta(key)
+        try:
+            data = json.loads(raw) if raw else {}
+        except ValueError:
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    @staticmethod
+    def _reminder(row: Any, item: MemoryItem | None = None) -> Reminder:
+        return Reminder(memory_id=row["memory_id"], due_at=row["due_at"], state=row["state"], requested=bool(row["requested"]),
+                        attempts=int(row["attempts"]), wake_id=row["wake_id"], sent_at=row["sent_at"], item=item)
+
+    def _with_items(self, rows: list[Any]) -> list[Reminder]:
+        ids = [r["memory_id"] for r in rows]
+        items: dict[str, MemoryItem] = {}
+        for start in range(0, len(ids), 500):
+            chunk = ids[start:start + 500]
+            for r in self.store.all(f"SELECT * FROM head_memory WHERE id IN ({','.join('?' * len(chunk))})", chunk):
+                items[r["id"]] = self._item(r)
+        return [self._reminder(r, items.get(r["memory_id"])) for r in rows]
+
+    def proactive_settings(self) -> ProactiveSettings:
+        data = self._meta_json(constants.HEAD_PROACTIVE_META_KEY)
+        return ProactiveSettings(
+            revision=int(data.get("revision", 0)), enabled=bool(data.get("enabled", True)),
+            daily_limit=int(data.get("daily_limit", constants.HEAD_WAKE_DAILY_LIMIT_DEFAULT)),
+            quiet_start=str(data.get("quiet_start", constants.HEAD_QUIET_START_DEFAULT)),
+            quiet_end=str(data.get("quiet_end", constants.HEAD_QUIET_END_DEFAULT)))
+
+    def save_proactive_settings(self, revision: int, **changes: Any) -> ProactiveSettings:
+        unknown = [k for k in changes if k not in _PROACTIVE_KEYS]
+        if unknown:
+            raise ValueError(f"알 수 없는 설정: {', '.join(sorted(unknown))}")
+        with self.txn():
+            old = self.proactive_settings()
+            if revision != old.revision:
+                raise errors.revision_conflict(old.revision)
+            new = ProactiveSettings(**{**asdict(old), **changes, "revision": old.revision + 1})
+            self._set_meta(constants.HEAD_PROACTIVE_META_KEY, json.dumps(asdict(new), ensure_ascii=False))
+        return new
+
+    def reminder_set(self, memory_id: str, due_at: str, requested: bool) -> None:
+        with self.store.txn():
+            row = self.store.one("SELECT kind, status FROM head_memory WHERE id = ?", (memory_id,))
+            if row is None or row["status"] == STATUS_REMOVED:
+                raise ValueError(f"없는 기억 항목: {memory_id}")
+            if row["kind"] not in REMINDABLE_KINDS:
+                raise ValueError(f"다시 볼 날짜를 붙일 수 없는 종류: {row['kind']}")
+            now = self.now()
+            self.store.run(
+                "INSERT INTO head_reminders(memory_id, due_at, state, requested, attempts, wake_id, sent_at, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, 0, NULL, NULL, ?, ?) ON CONFLICT(memory_id) DO UPDATE SET due_at = excluded.due_at, "
+                "state = excluded.state, requested = excluded.requested, attempts = 0, wake_id = NULL, sent_at = NULL, "
+                "updated_at = excluded.updated_at",
+                (memory_id, due_at, REMIND_PENDING, int(bool(requested)), now, now))
+            # 날짜를 정한 항목은 사용자 확인 항목이 된다. 본문이 바뀐 것이 아니므로 판 번호·이력·updated_at은 그대로다
+            self.store.run("UPDATE head_memory SET user_confirmed = 1 WHERE id = ? AND user_confirmed = 0", (memory_id,))
+
+    def reminder_clear(self, memory_id: str) -> bool:
+        with self.store.txn():
+            return self.store.run("DELETE FROM head_reminders WHERE memory_id = ?", (memory_id,)).rowcount > 0
+
+    def reminder_of(self, memory_id: str) -> Reminder | None:
+        row = self.store.one(f"SELECT {_REMIND_COLS} FROM head_reminders r WHERE r.memory_id = ?", (memory_id,))
+        return self._reminder(row) if row else None
+
+    def remind_dates(self, memory_ids: list[str]) -> dict[str, str]:
+        ids = list(dict.fromkeys(memory_ids))
+        out: dict[str, str] = {}
+        for start in range(0, len(ids), 500):
+            chunk = ids[start:start + 500]
+            for r in self.store.all(f"SELECT memory_id, due_at FROM head_reminders WHERE state = ? "
+                                    f"AND memory_id IN ({','.join('?' * len(chunk))})", [REMIND_PENDING, *chunk]):
+                out[r["memory_id"]] = r["due_at"]
+        return out
+
+    def reminders_due(self, now: str, requested_only: bool, after: tuple | None, limit: int) -> list[Reminder]:
+        where = ["r.state = ?", "r.due_at <= ?", f"m.status IN ({','.join('?' * len(CURRENT_STATUSES))})"]
+        params: list[Any] = [REMIND_PENDING, now, *CURRENT_STATUSES]
+        if requested_only:
+            where.append("r.requested != 0")
+        if after is not None:
+            where.append(f"({_REMIND_KEY}, r.due_at, r.memory_id) > (?, ?, ?)")
+            params.extend([int(after[0]), after[1], after[2]])
+        rows = self.store.all(f"SELECT {_REMIND_COLS} FROM head_reminders r JOIN head_memory m ON m.id = r.memory_id "
+                              f"WHERE {' AND '.join(where)} ORDER BY {_REMIND_KEY}, r.due_at, r.memory_id LIMIT ?",
+                              [*params, max(0, int(limit))])
+        return self._with_items(rows)
+
+    def wake_claim(self, wake_id: str, memory_ids: list[str], counted: bool, day: str) -> None:
+        ids = list(dict.fromkeys(memory_ids))
+        with self.store.txn():
+            now = self.now()
+            for start in range(0, len(ids), 500):
+                chunk = ids[start:start + 500]
+                self.store.run(f"UPDATE head_reminders SET state = ?, wake_id = ?, updated_at = ? WHERE state = ? "
+                               f"AND memory_id IN ({','.join('?' * len(chunk))})",
+                               [REMIND_SENDING, wake_id, now, REMIND_PENDING, *chunk])
+            if counted:
+                data = self._meta_json(constants.HEAD_WAKE_DAY_META_KEY)
+                count = int(data.get("count", 0)) + 1 if data.get("date") == day else 1
+                self._set_meta(constants.HEAD_WAKE_DAY_META_KEY, json.dumps({"date": day, "count": count}))
+
+    def wake_items(self, wake_id: str) -> list[Reminder]:
+        rows = self.store.all(f"SELECT {_REMIND_COLS} FROM head_reminders r WHERE r.state = ? AND r.wake_id = ? "
+                              f"ORDER BY {_REMIND_KEY}, r.due_at, r.memory_id", (REMIND_SENDING, wake_id))
+        return self._with_items(rows)
+
+    def wakes_sending(self) -> list[str]:
+        return [r["wake_id"] for r in self.store.all(
+            "SELECT wake_id FROM head_reminders WHERE state = ? AND wake_id IS NOT NULL GROUP BY wake_id "
+            "ORDER BY MIN(updated_at), wake_id", (REMIND_SENDING,))]
+
+    def wake_settle(self, wake_id: str, now: str, max_attempts: int, retry_at: str) -> str:
+        with self.store.txn():
+            if not self.store.scalar("SELECT 1 FROM head_reminders WHERE state = ? AND wake_id = ? LIMIT 1",
+                                     (REMIND_SENDING, wake_id)):
+                return SETTLE_NONE
+            state = self.store.scalar("SELECT state FROM deliveries WHERE head_wake = ? ORDER BY seq DESC LIMIT 1", (wake_id,))
+            if state in ("queued", "running"):
+                return SETTLE_LIVE
+            if state == "done":
+                self.store.run("UPDATE head_reminders SET state = ?, sent_at = ?, updated_at = ? WHERE state = ? AND wake_id = ?",
+                               (REMIND_SENT, now, now, REMIND_SENDING, wake_id))
+                self._set_meta(constants.HEAD_WAKE_RETRY_META_KEY, None)
+                return SETTLE_SENT
+            # 실패했거나 전달이 없다. 오른쪽 식의 attempts는 바꾸기 전 값이다
+            self.store.run(
+                "UPDATE head_reminders SET attempts = attempts + 1, "
+                "state = CASE WHEN attempts + 1 >= ? THEN ? ELSE ? END, "
+                "wake_id = CASE WHEN attempts + 1 >= ? THEN wake_id ELSE NULL END, updated_at = ? "
+                "WHERE state = ? AND wake_id = ?",
+                (int(max_attempts), REMIND_FAILED, REMIND_PENDING, int(max_attempts), now, REMIND_SENDING, wake_id))
+            self._set_meta(constants.HEAD_WAKE_RETRY_META_KEY, retry_at)
+            return SETTLE_RETRY
+
+    def wake_active(self) -> bool:
+        return bool(self.store.scalar(
+            "SELECT 1 FROM deliveries WHERE head_wake IS NOT NULL AND state IN ('queued', 'running') LIMIT 1"))
+
+    def wake_turn(self, profile: str, hermes_session_id: str) -> bool:
+        if not profile or not hermes_session_id:
+            return False
+        return bool(self.store.scalar(
+            "SELECT 1 FROM deliveries d JOIN topic_sessions s ON s.id = d.topic_session "
+            "WHERE d.state = 'running' AND d.head_wake IS NOT NULL AND d.recipient_profile = ? "
+            "AND s.profile = d.recipient_profile AND d.topic_id = s.topic_id AND s.hermes_session_id = ? LIMIT 1",
+            (profile, hermes_session_id)))
+
+    def wake_day(self, day: str) -> int:
+        data = self._meta_json(constants.HEAD_WAKE_DAY_META_KEY)
+        try:
+            return int(data.get("count", 0)) if data.get("date") == day else 0
+        except (TypeError, ValueError):
+            return 0
+
+    def wake_retry_at(self) -> str | None:
+        return self._meta(constants.HEAD_WAKE_RETRY_META_KEY) or None
+
+    def set_wake_retry_at(self, value: str | None) -> None:
+        self._set_meta(constants.HEAD_WAKE_RETRY_META_KEY, value)
+
+    def wake_topic_id(self) -> str | None:
+        return self._meta(constants.HEAD_WAKE_TOPIC_META_KEY) or None
+
+    def set_wake_topic_id(self, topic_id: str) -> None:
+        self._set_meta(constants.HEAD_WAKE_TOPIC_META_KEY, topic_id)
 
 
 # 승인된 대화 사본은 기존 HEJO DB 및 연결 기억과 수명·저장 위치가 다르다.

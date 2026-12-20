@@ -12,6 +12,7 @@ import re
 from typing import Any, Callable
 
 from .. import errors
+from ..clock import normalize_ts
 from ..constants import (
     HEAD_BODY_MAX_CHARS,
     HEAD_KEYWORD_MAX_CHARS,
@@ -22,12 +23,14 @@ from ..constants import (
     HEAD_MEMORY_LIMIT_MAX,
     HEAD_REQUEST_ID_MAX_CHARS,
     HEAD_SEARCH_LIMIT_MAX,
+    HEAD_TIMEZONE,
     PROFILE_NAME_PATTERN,
 )
 from .types import (
     CURRENT_STATUSES,
     KINDS,
     OLD_STATUSES,
+    REMINDABLE_KINDS,
     STATUS_REMOVED,
     ConsolidatorP,
     Job,
@@ -47,15 +50,18 @@ Cleaner = Callable[[Any, Any, Any], "tuple[str, str, tuple[str, ...]] | None"]
 
 
 # -- 응답 모양 ---------------------------------------------------------------------------------------------------------
-def memory_json(item: MemoryItem) -> dict:
-    """types.py의 Memory 모양."""
-    return {
+def memory_json(item: MemoryItem, remind_at: str | None = None) -> dict:
+    """types.py의 Memory 모양. `remind_at`(대기 중인 다시 볼 날짜, V7.8)은 있을 때만 `updated_at` 다음에 넣고 없으면 키를 생략한다."""
+    out = {
         "id": item.id, "kind": item.kind, "line": item.line, "body": item.body, "keywords": list(item.keywords),
         "project_id": item.project_id, "topic_id": item.topic_id, "sensitive": bool(item.sensitive), "status": item.status,
         "valid_from": item.valid_from, "valid_to": item.valid_to, "superseded_by": item.superseded_by,
         "user_confirmed": bool(item.user_confirmed), "use_count": int(item.use_count), "last_used_at": item.last_used_at,
         "version": int(item.version), "gen": int(item.gen), "created_at": item.created_at, "updated_at": item.updated_at,
     }
+    if remind_at is not None:
+        out["remind_at"] = remind_at
+    return out
 
 
 def job_json(job: Job) -> dict:
@@ -202,11 +208,13 @@ class HeadApi:
             items = self.mem.items(kinds=(kind,) if kind is not None else None, statuses=statuses, topic_id=topic_id)
             sources = self.mem.sources_of([i.id for i in items])
             rows = [i for i in items if i.status != STATUS_REMOVED and self.scope.visible(i, sources.get(i.id, ()))]
-        return {"items": [memory_json(i) for i in rows[offset:offset + limit]], "total": len(rows), "limit": limit,
+        page = rows[offset:offset + limit]
+        dates = self.mem.remind_dates([i.id for i in page]) if page else {}
+        return {"items": [memory_json(i, dates.get(i.id)) for i in page], "total": len(rows), "limit": limit,
                 "offset": offset}
 
     def _detail(self, item: MemoryItem) -> dict:
-        out = memory_json(item)
+        out = memory_json(item, self.mem.remind_dates([item.id]).get(item.id))
         out["sources"] = [{"topic_id": s.topic_id, "seq_from": int(s.seq_from), "seq_to": int(s.seq_to),
                            "profiles": list(s.profiles)} for s in self.mem.sources(item.id)]
         out["links"] = [{"from_id": l.from_id, "to_id": l.to_id, "relation": l.relation, "note": l.note}
@@ -223,10 +231,44 @@ class HeadApi:
         if not isinstance(body, dict):
             raise errors.invalid_memory("요청 본문은 JSON 객체여야 합니다.", "")
         for key in body:
-            if key not in _PATCH_FIELDS:
+            if key not in _PATCH_FIELDS and key != "remind_at":
                 raise errors.invalid_memory("고칠 수 없는 필드입니다.", key)
         if not body:
-            raise errors.invalid_memory("line, body, keywords 중 하나 이상이 필요합니다.", "")
+            raise errors.invalid_memory("line, body, keywords, remind_at 중 하나 이상이 필요합니다.", "")
+        # 검증을 모두 끝낸 뒤 한 트랜잭션으로 적용한다(어느 필드가 틀려도 아무것도 바뀌지 않는다)
+        edit = self._content_edit(item, body) if any(k in body for k in _PATCH_FIELDS) else None
+        due = self._remind_value(item, body["remind_at"]) if "remind_at" in body else None
+        with self.mem.txn():
+            if edit is not None:
+                c_line, c_body, c_keywords = edit
+                self.mem.update(memory_id, line=c_line, body=c_body, keywords=tuple(c_keywords), user_confirmed=True,
+                                reason="user_edit")
+            if "remind_at" in body:
+                if due is None:
+                    self.mem.reminder_clear(memory_id)
+                else:
+                    try:  # 사용자가 직접 넣은 날짜는 부탁한 알림이다. 같은 트랜잭션에서 user_confirmed가 참이 된다(판 번호·이력은 그대로)
+                        self.mem.reminder_set(memory_id, due, True)
+                    except ValueError:
+                        raise errors.invalid_memory("이 항목에는 다시 볼 날짜를 붙일 수 없습니다.", "remind_at") from None
+        updated = self.mem.get(memory_id)
+        assert updated is not None
+        return self._detail(updated)
+
+    @staticmethod
+    def _remind_value(item: MemoryItem, value: Any) -> str | None:
+        """`remind_at` 값 → 저장할 UTC 시각(`null`이면 `None` = 지우기). 틀리면 `422 invalid_memory`(`remind_at`)."""
+        if value is None:
+            return None
+        due = normalize_ts(value, HEAD_TIMEZONE) if isinstance(value, str) else None
+        if due is None:
+            raise errors.invalid_memory("remind_at은 ISO-8601 시각 또는 null이어야 합니다.", "remind_at")
+        if item.kind not in REMINDABLE_KINDS:
+            raise errors.invalid_memory("이 종류의 항목에는 다시 볼 날짜를 붙일 수 없습니다.", "remind_at")
+        return due
+
+    def _content_edit(self, item: MemoryItem, body: dict[str, Any]) -> tuple[str, str, tuple[str, ...]]:
+        """`line`·`body`·`keywords` 검증과 정리. 틀리면 `422 invalid_memory`."""
         line, text, keywords = item.line, item.body, list(item.keywords)
         if "line" in body:
             line = body["line"]
@@ -252,9 +294,7 @@ class HeadApi:
         if cleaned is None:
             raise errors.invalid_memory("line은 비어 있지 않은 문자열이어야 합니다.", "line")
         c_line, c_body, c_keywords = cleaned
-        updated = self.mem.update(memory_id, line=c_line, body=c_body, keywords=tuple(c_keywords), user_confirmed=True,
-                                  reason="user_edit")
-        return self._detail(updated)
+        return c_line, c_body, tuple(c_keywords)
 
     def delete_memory(self, memory_id: str) -> dict:
         self._visible_item(memory_id)

@@ -1130,6 +1130,9 @@ class Service:
             raise errors.delivery_not_found(delivery_id)
         if old["state"] != "failed":
             raise errors.delivery_not_retryable(delivery_id, old["state"])
+        if old["head_wake"]:
+            # 깨우기 전달(V7.8)은 사용자가 다시 시도하지 않는다(주제·구성원과 무관하게 409). 플러그인이 실패 뒤 간격이 지나면 스스로 다시 깨운다
+            raise errors.delivery_not_retryable(delivery_id, old["state"])
         topic = self._topic_row(old["topic_id"])
         if topic["archived"]:
             raise errors.ApiError(409, "topic_archived", "보관된 주제의 전달은 다시 시도할 수 없습니다.")

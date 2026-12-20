@@ -109,6 +109,7 @@ Hermes 웹앱 ─ 표준 API(/api/status, /api/profiles …)
 | 헤드 채팅의 Claude 자료 (개인) | 관제실의 입력창과 새 주제 카드 메모리 | 승인 전 URL과 파일 판본, 의도와 확인 상태 | 승인 전 본문 읽기, 기억 요청의 일반 글·첨부 전송, 파일명·내용의 분류 모델 전달 | TerminalModel이 일반 업로드 전에 분기한다. RecallChatIntent가 용도를 판정하고 RecallChatImport가 승인한 판본만 기존 Recall API로 보낸다 | 취소·주제 전환·연결 초기화 시 해제. 반영 후 관제실에서 사본을 관리한다 |
 | 클로드 기억 (개인, Claude 소유) | 사용자가 연결한 Claude Code 프로젝트의 memory 폴더 | 사용자·작업 방식·프로젝트·참고 기억 | 원본 변경, HEJO DB·디스크에 내용 복제, 로그 출력 | Claude만 쓴다. HEJO는 `head/claude_memory.py`에서만 읽는다 | 원본 수명은 Claude가 정한다. HEJO 메모리 캐시는 설정을 저장하거나 프로세스가 끝나면 폐기한다 |
 | 헤드 저장소 (개인, 플러그인 소유, V7.7) | `$HERMES_HOME/hejo_app/head_files/<file_id>`(폴더 700, 파일 600)와 플러그인 DB의 `head_files` 표 | 헤드가 받은 글의 첨부 사본과 헤드가 넣은 파일. 암호화하지 않는다 | 인증 정보, 저장소로의 복사. 디스크 경로는 도구 결과·응답·이벤트·로그·직원의 전달 어디에도 내지 않는다 | 플러그인 `hejo_app`만(쓰기는 `head/files.py`). 다른 직원에게는 헤드가 고른 파일의 사본만 대상 주제의 첨부로 간다 | 헤드가 지울 때까지(자동 삭제 없음). 같은 OS 계정의 직접 접근은 막지 못한다(한계) |
+| 다시 볼 날짜와 먼저 말 걸기 (개인, 플러그인 소유, V7.8) | 플러그인 DB의 `head_reminders` 표(다시 볼 날짜의 유일한 원본), `deliveries.head_wake` 열, meta 키 `head_proactive`·`head_wake_topic_id`·`head_wake_day`·`head_wake_retry_at`. 도구 관문의 준비 상태와 깨우기 세션 표시는 프로세스 메모리 | 기억 항목별 다시 볼 날짜·알림 상태(대기·보내는 중·보냄·실패)·시도 횟수·부탁 여부, 먼저 말 걸기 설정(켬/끔·하루 한도·조용한 시간), 오늘 보낸 수, 실패 뒤 다시 시도할 수 있는 시각 | 기억 본문의 사본, 인증 정보, 알림 글(턴의 글은 저장하지 않고 헤드의 답만 `챙길 일` 주제의 메시지로 남는다) | 플러그인 `hejo_app`만. DB는 `head/memory_store.py`, 깨우기 판정은 `head/remind.py`, 깨우기 전달을 만드는 길은 `HeadDesk.wake` 하나. 날짜는 헤드 도구(`note`·`remind`)와 사용자(`PATCH /head/memory/<항목>`)만 정한다 | 기억 항목·주제·프로젝트가 지워지면 함께 지워진다(CASCADE). 설정은 사용자가 DB를 지울 때까지. 헤드를 해제하면 표와 설정은 남고 깨우기만 멈춘다 |
 | Hermes 세션·프로필 (개인, Hermes 소유) | `$HERMES_HOME/profiles/<name>/`, `$HERMES_HOME`의 `state.db` 등 | 직원의 추론 맥락(세션), 프로필 설정·SOUL·기술 | HEJO가 직접 쓰는 파일(표준 API·`HermesRunner`로만 접근) | Hermes | 사용자가 Hermes에서 지울 때까지 |
 | 플러그인 실행 기록 (개인, 서버, 플러그인 소유) | `$HERMES_HOME/hejo_app/running.json` (권한 600, 시작 프로필 기준) | 지금 올라온 플러그인 코드의 커밋(설치 기록 `.installed-commit`의 값 또는 null)·프로세스 번호·시작 시각 | 인증 정보, 경로, 대화 내용, 저장소로의 복사 | 플러그인 `hejo_app`만 쓴다(API를 마운트할 때 한 번). `scripts/package/publish-app.sh`는 읽기만 | 다음 마운트 때 덮어씀. 사용자가 지울 때까지 |
 | 앱 릴리스 폴더 (개인, 서버, 게시 스크립트 소유) | `$HERMES_HOME/hejo_app/app-releases/` (폴더 700, 파일 600) | 게시된 앱 압축 파일 하나와 `latest.json`(버전·빌드·커밋·크기·sha256·파일 이름) | 인증 정보, 이전 릴리스(게시할 때마다 지움), 저장소로의 복사 | `scripts/package/publish-app.sh`만(플러그인은 읽기만, 계약 6절·10절) | 다음 게시까지. 사용자가 지울 때까지 |
@@ -194,12 +195,13 @@ v1 범위에서는 실제 Hermes에 설치하지 않는다(설치 스크립트 �
 
 - 위임과 자동 보고(V7.7, 계약 6절 **위임과 자동 보고**): 헤드가 `connect`로 넘긴 글마다 위임 기록(`head_delegations`)이 한 건 생긴다. 대상 직원의 전달이 끝나면 `engine`이 `Head.finished`를 부르고, `relay`가 판정한 뒤 `HeadDesk.report`가 원래 주제의 헤드 세션에 보고 전달(`deliveries.head_relay`)을 만든다. 보고 전달 삽입과 위임 전환은 한 트랜잭션이고, 보고 전달을 만드는 길은 `HeadDesk.report` 하나다(자동 보고, 시작 복구, 사용자의 다시 시도가 모두 이 길을 지난다). 보고 턴의 글은 `engine`이 `Head.relay_text`로만 만든다. 새 글 종류(`author_kind`)와 새 이벤트 종류는 만들지 않는다.
 - 시작 순서(V7.7): `engine.recover()`(끝나지 못한 전달 닫기, 이벤트 루프 없음) → 이벤트 루프가 생긴 뒤 `Runtime.head_catch_up()`(빠진 보고 만들기, 한 번). 뒤의 것은 저장된 상태만 보므로 그 사이에 다시 꺼져도 다음 시작에서 같은 판단을 한다.
+- 먼저 말 걸기(V7.8, 계약 6절 **먼저 말 걸기**): 다시 볼 날짜가 붙은 기억 항목마다 알림 상태 한 행(`head_reminders`)이 있다. 헤드 작업 루프가 1분마다 `remind.Reminders.tick`을 부르고, 틱은 (1) 보내는 중인 깨우기를 저장된 전달 상태만 보고 정산하고 (2) 시작 조건(헤드 지정·설정 켬·조용한 시간 밖·도구 관문 준비·실패 뒤 간격·진행 중인 깨우기 없음)을 확인하고 (3) 후보를 쪽 나눠 읽으며 관리 범위 밖을 거른 뒤 (4) `HeadDesk.wake`로 관제실 `챙길 일` 주제에 깨우기 전달(`deliveries.head_wake`) 한 건을 만든다. 사용자 글은 만들지 않고, 턴의 글은 엔진이 `Head.wake_text`로 바꿔 넣는다(보고 전달과 같은 틀). 그 턴은 말만 한다: 엔진이 턴 직전에 자동 허락 끄기의 적용을 확인하지 못하면 턴을 시작하지 않고, 턴 중 허락 요청은 거절하며, 플러그인 도구는 헤드 도구의 읽기만 받고, 그 밖의 모든 도구는 훅 `pre_tool_call`의 판정(`runtime.tool_guard`)이 거부한다. 훅 등록이 안 된 프로필의 헤드는 먼저 말을 걸지 않는다. 정산은 완료 알림·시작 복구·매 틱에서 부르며 몇 번을 해도 결과가 같다.
 - 헤드는 활성 폴더의 클로드 기억을 참고 자료로 받는다. 직원에게는 헤드가 명시적으로 선택한 항목만 전달한다. 저장된 브리핑에는 클로드 기억 ID만 포함하며 매 전달 시 현재 허용된 원본을 읽는다. 클로드 기억은 HEJO 정리와 재구축 대상에서 제외한다.
 - 헤드 안내문은 세션마다 한 번만 붙는다. 안내문의 뜻을 바꿀 때는 판 번호(`HEAD_GUIDE_GEN`)를 올린다. 플러그인은 시작할 때 저장된 판 번호와 다르면 모든 세션의 주입 표시를 지워, 이미 대화 중인 헤드 세션도 다음 전달에 새 안내와 목차 전체를 받게 한다(계약 9.7절 6번, V7.7).
 
 ### 7.2 Hermes 경계
 
-헤드 기능도 3절의 경계 원칙을 따른다. 새 Hermes 표면을 쓰지 않으므로 `hermes_surface.json`은 바뀌지 않는다.
+헤드 기능도 3절의 경계 원칙을 따른다. V7.7까지는 새 Hermes 표면을 쓰지 않았다. V7.8(먼저 말 걸기)은 문서화된 공개 플러그인 훅 하나(`PluginContext.register_hook`의 `pre_tool_call`)를 새로 쓰며 `hermes_surface.json`의 `plugin_context.members`에 `register_hook`을 더했다.
 
 - 정리 턴: 기존 `HermesRunner`의 `open_session`·`run_turn`만 쓴다. 정리 전용 세션은 HEJO 주제와 연결되지 않고, 턴 중 허락 요청은 거절하고 질문은 건너뛴다.
 - 고용 복제 원본: 기존 `profiles.create`의 `clone_from` 인자로 넘긴다(`HermesAdmin.create_profile`의 키워드 인자, 기본값 `"default"`).

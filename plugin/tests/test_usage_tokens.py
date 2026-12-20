@@ -178,8 +178,9 @@ def test_schema_3_database_without_the_column_gains_it_keeping_version_and_rows(
     for _ in range(2):  # 두 번 열어도 같다
         store = Store(path, TestClock())
         cols = {r["name"]: r for r in store.all("PRAGMA table_info(deliveries)")}
-        # 이 기능이 더한 열은 `tokens` 하나다. `head_relay`는 같은 "번호를 올리지 않는 추가" 방식으로 V7.7(위임 보고)이 더한 열이다
-        assert set(cols) - before == {"tokens", "head_relay"}
+        # 이 기능이 더한 열은 `tokens` 하나다. `head_relay`(V7.7 위임 보고)와 `head_wake`(V7.8 먼저 말 걸기)는 같은
+        # "번호를 올리지 않는 추가" 방식으로 더한 열이다
+        assert set(cols) - before == {"tokens", "head_relay", "head_wake"}
         assert cols["tokens"]["type"] == "INTEGER" and cols["tokens"]["notnull"] == 0 and cols["tokens"]["dflt_value"] is None
         assert store.schema_version == 3
         assert [r["version"] for r in store.all("SELECT version FROM schema_version ORDER BY version")] == [1, 2, 3]

@@ -13,6 +13,7 @@ enum HeadMemoryKindStyle {
         case "decision": Color(hex: 0xF2B01E, opacity: 0.18)
         case "open_item": Color(hex: 0x4CC38A, opacity: 0.18)
         case "user_fact": Color(hex: 0xAA82DC, opacity: 0.2)
+        case "record": Color(hex: 0x3FB4C8, opacity: 0.18)
         case "conflict": Color(hex: 0xFF7B72, opacity: 0.18)
         default: nil
         }
@@ -25,6 +26,7 @@ enum HeadMemoryKindStyle {
         case "decision": Color(hex: dark ? 0xF2C45A : 0x8A5C00)
         case "open_item": Color(hex: dark ? 0x6FD6A3 : 0x1F8A5B)
         case "user_fact": Color(hex: dark ? 0xC3A6EC : 0x6B3FA8)
+        case "record": Color(hex: dark ? 0x6CCFE0 : 0x0E7490)
         case "conflict": Color(hex: dark ? 0xFF9A92 : 0xC2410C)
         default: nil
         }
@@ -307,6 +309,7 @@ struct HeadMemoryListColumn: View {
         } else {
             parts.append(HeadMemoryText.time(memory.updatedAt))
         }
+        if let remind = HeadMemoryText.remind(memory.remindAt) { parts.append(remind) }
         if !memory.isCurrent { parts.append(HeadMemoryText.status(memory.status)) }
         return parts.joined(separator: " · ")
     }

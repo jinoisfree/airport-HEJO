@@ -1,5 +1,6 @@
 // 설정 > 업무 관리 > 관제실의 서버 상태(헤드 지정·정리 담당·정리 상태·직원별 헤드 관리·기억 다시 만들기)와
 // 직원 탭의 '관제탑 관리'·'고용 템플릿', 펫 탭의 '관제실 칸'(이 Mac 설정). 작업 head-control-room, 계약 V7.5·V7.6.
+// 먼저 말 걸기(`GET`·`PUT /head/proactive`, V7.8)도 이 모델이 맡는다.
 // 서버 값은 바꾼 뒤 서버가 돌려준 값(또는 다시 읽은 값)으로만 화면을 정한다.
 import Foundation
 import HejoCore
@@ -74,6 +75,34 @@ enum ControlRoomSettingsText {
         }
     }
 
+    // MARK: 먼저 말 걸기 (V7.8)
+
+    static let proactiveExplain = "헤드가 다시 볼 날짜가 된 일을 관제실의 ‘챙길 일’ 주제에 먼저 알려 줘요."
+    static let proactiveToggle = "먼저 말 걸기"
+    static let proactiveDailyLimit = "하루 최대 횟수"
+    static func proactiveDailyLimitValue(_ limit: Int) -> String { "하루 최대 \(limit)번" }
+    static func proactiveSentToday(_ count: Int) -> String { "오늘 \(count)번 보냄" }
+    static let proactiveRequestedOnly = "0번이면 내가 부탁한 알림만 보내요."
+    static let proactiveRequestedNote = "내가 직접 부탁한 알림은 횟수에 세지 않아요."
+    static let proactiveQuiet = "조용히 할 시간"
+    static let proactiveQuietStart = "시작"
+    static let proactiveQuietEnd = "끝"
+    static let proactiveQuietNone = "시작과 끝이 같아 조용한 시간 없음이에요."
+    static let proactiveQuietNote = "조용한 시간에 때가 된 알림은 조용한 시간이 끝난 뒤 알려요."
+    static let proactiveTimeZone = "시간은 한국 시간 기준이에요."
+    static let proactiveHeadUnassigned = "헤드를 지정해야 먼저 말을 걸어요. 설정은 미리 바꿔 둘 수 있어요."
+    static let proactiveConflict = "다른 곳에서 먼저 말 걸기 설정이 바뀌어 지금 값을 다시 불러왔어요. 확인하고 다시 바꿔 주세요."
+
+    /// `HeadProactive.hold`(깨우기 보류 까닭). 보류가 아니면 `nil`, 모르는 값은 보류 중으로만 알린다.
+    static func proactiveHold(_ code: String?) -> String? {
+        switch code {
+        case nil: nil
+        case "guard_unavailable": "이 Hermes에서는 먼저 말 걸기를 쓸 수 없어요. Hermes를 업데이트한 뒤 다시 확인해 주세요."
+        case "retry_wait": "직전 알림을 보내지 못했어요. 잠시 뒤 다시 시도해요."
+        default: "지금은 먼저 말 걸기가 보류 중이에요."
+        }
+    }
+
     /// 서버 시각(ts)을 이 Mac 시간대의 짧은 글로. 없으면 '아직 없어요', 읽지 못하면 글자 그대로.
     static func time(_ value: String?, timeZone: TimeZone = .current) -> String {
         guard let value, !value.isEmpty else { return "아직 없어요" }
@@ -114,6 +143,44 @@ struct ControlRoomStatusRow: Equatable, Identifiable {
     var id: String { label }
 }
 
+/// 먼저 말 걸기의 조용한 시간 한 끝(`HH:MM`, 서버의 한국 시간 벽시계 값).
+/// 기기 시간대·달력과 무관하게 시·분만 다룬다(`Date`로 바꾸지 않는다).
+struct ProactiveClockTime: Equatable, Hashable, Sendable {
+    let hour: Int
+    let minute: Int
+
+    static let hours = Array(0...23)
+    static let minuteStep = 5
+
+    /// 00~23시, 00~59분만 받는다.
+    init?(hour: Int, minute: Int) {
+        guard (0...23).contains(hour), (0...59).contains(minute) else { return nil }
+        self.hour = hour
+        self.minute = minute
+    }
+
+    /// 정확히 두 자리 `HH:MM`만 읽는다(`9:00`·`24:00`·`12:60`·`12:00:00`은 `nil`).
+    init?(text: String) {
+        let parts = text.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 2, parts.allSatisfy({ $0.count == 2 && $0.allSatisfy { $0.isASCII && $0.isNumber } }),
+              let hour = Int(parts[0]), let minute = Int(parts[1]) else { return nil }
+        self.init(hour: hour, minute: minute)
+    }
+
+    /// 서버에 보내는 두 자리 `HH:MM`.
+    var text: String { String(format: "%02d:%02d", hour, minute) }
+
+    /// 분 고르기 목록: 5분 간격에, 지금 값이 간격에 없으면 그 값도 넣는다.
+    static func minuteChoices(including current: Int?) -> [Int] {
+        var list = Array(stride(from: 0, to: 60, by: minuteStep))
+        if let current, (0...59).contains(current), !list.contains(current) {
+            list.append(current)
+            list.sort()
+        }
+        return list
+    }
+}
+
 /// 고르기 목록의 한 줄. `profile`이 빈 값이면 '지정 안 함'·'헤드 자신' 같은 기본 자리다.
 struct ControlRoomCandidate: Equatable, Identifiable {
     var profile: String
@@ -151,6 +218,17 @@ final class ControlRoomSettingsModel: ObservableObject {
     @Published private var discovered: [ClaudeMemoryCandidate] = []
     private var claudeRequest = 0
     private var savingClaude = false
+
+    /// 먼저 말 걸기 설정(서버가 돌려준 값 또는 다시 읽은 값). 아직 못 읽었으면 `nil`.
+    @Published private(set) var proactive: HeadProactive?
+    @Published private(set) var proactiveMessage: String?
+    /// 읽거나 저장하는 중(카드 조작을 막는다).
+    @Published private(set) var proactiveBusy = false
+    /// 요청 세대 번호. 읽기·저장마다 올리고, 지난 세대의 응답은 화면에 쓰지 않는다.
+    private var proactiveRequest = 0
+    private var savingProactive = false
+    /// 하루 최대 횟수 범위(계약 3절 `HEAD_WAKE_DAILY_LIMIT_MAX` = 20).
+    static let proactiveDailyLimitRange = 0...20
 
     init(api: any SettingsServerAPI, confirmation: any ConfirmationPrompting) {
         self.api = api
@@ -298,6 +376,82 @@ final class ControlRoomSettingsModel: ObservableObject {
         } catch {
             guard request == claudeRequest else { return }
             claudeMessage = Self.text(error)
+        }
+    }
+
+    // MARK: 먼저 말 걸기 (헤드 지정과 독립, V7.8)
+
+    /// `GET /head/proactive`. `notice`는 읽은 뒤 카드에 보일 안내(판 충돌 뒤 다시 읽기).
+    func loadProactive(notice: String? = nil) async {
+        proactiveRequest += 1
+        let request = proactiveRequest
+        proactiveBusy = true
+        defer { if request == proactiveRequest { proactiveBusy = false } }
+        do {
+            let result = try await api.headProactive()
+            guard request == proactiveRequest else { return }
+            proactive = result
+            proactiveMessage = notice
+        } catch {
+            guard request == proactiveRequest else { return }
+            proactiveMessage = Self.text(error)
+        }
+    }
+
+    func setProactiveEnabled(_ on: Bool) async {
+        guard let current = proactive, on != current.enabled else { return }
+        await putProactive(enabled: on)
+    }
+
+    func setProactiveDailyLimit(_ limit: Int) async {
+        guard let current = proactive, limit != current.dailyLimit else { return }
+        guard Self.proactiveDailyLimitRange.contains(limit) else { objectWillChange.send(); return }
+        await putProactive(dailyLimit: limit)
+    }
+
+    func setProactiveQuietStart(_ time: ProactiveClockTime) async {
+        guard let current = proactive, time.text != current.quietStart else { return }
+        await putProactive(quietStart: time.text)
+    }
+
+    func setProactiveQuietEnd(_ time: ProactiveClockTime) async {
+        guard let current = proactive, time.text != current.quietEnd else { return }
+        await putProactive(quietEnd: time.text)
+    }
+
+    /// `PUT /head/proactive`. 바꾼 값 하나만 지금 아는 판(revision)과 함께 보낸다(낙관적 갱신 없음).
+    /// 성공하면 서버가 돌려준 값, `revision_conflict`면 다시 읽은 값, 그 밖의 오류면 마지막으로 읽은 값을 보인다.
+    private func putProactive(
+        enabled: Bool? = nil, dailyLimit: Int? = nil, quietStart: String? = nil, quietEnd: String? = nil
+    ) async {
+        guard let current = proactive, !savingProactive else { objectWillChange.send(); return }
+        proactiveRequest += 1
+        let request = proactiveRequest
+        proactiveBusy = true
+        savingProactive = true
+        proactiveMessage = nil
+        defer {
+            savingProactive = false
+            if request == proactiveRequest { proactiveBusy = false }
+        }
+        do {
+            let result = try await api.putHeadProactive(
+                revision: current.revision, enabled: enabled, dailyLimit: dailyLimit,
+                quietStart: quietStart, quietEnd: quietEnd)
+            guard request == proactiveRequest else {
+                // 저장 중에 다시 읽기가 시작됐다면 그 읽기가 저장 전 값을 볼 수 있으니 한 번 더 읽는다.
+                await loadProactive()
+                return
+            }
+            proactive = result
+        } catch SettingsAPIError.conflict("revision_conflict", _, _) {
+            guard request == proactiveRequest else { return }
+            await loadProactive(notice: ControlRoomSettingsText.proactiveConflict)
+        } catch {
+            guard request == proactiveRequest else { return }
+            proactiveMessage = Self.text(error)
+            // 화면 값(토글·스테퍼·시각)은 마지막으로 읽은 서버 값으로 되돌린다.
+            objectWillChange.send()
         }
     }
 

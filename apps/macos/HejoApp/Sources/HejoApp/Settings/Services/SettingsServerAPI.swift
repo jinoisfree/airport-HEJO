@@ -216,6 +216,13 @@ protocol SettingsServerAPI: Sendable {
     func hireTemplateProfile() async throws -> String
     /// `PUT /hire-template {profile}` → 서버가 저장한 값(빈 값은 해제).
     func setHireTemplateProfile(_ profile: String) async throws -> String
+    /// `GET /head/proactive`(V7.8). 먼저 말 걸기 설정과 오늘 보낸 수·보류 까닭.
+    func headProactive() async throws -> HeadProactive
+    /// `PUT /head/proactive {revision, enabled?, daily_limit?, quiet_start?, quiet_end?}`(V7.8). `nil`인 값은 키를 빼서 지금 값을 유지한다.
+    /// `revision`이 다르면 `SettingsAPIError.conflict(code: "revision_conflict", …)`.
+    func putHeadProactive(
+        revision: Int, enabled: Bool?, dailyLimit: Int?, quietStart: String?, quietEnd: String?
+    ) async throws -> HeadProactive
 }
 
 /// 관제실 호출의 기본 구현. 어댑터를 연결하기 전에도(그리고 이 기능을 모르는 시험용 모의 서버도) 빌드되도록 둔 안전판이다.
@@ -238,6 +245,12 @@ extension SettingsServerAPI {
     }
     func hireTemplateProfile() async throws -> String { throw Self.headUnavailable }
     func setHireTemplateProfile(_ profile: String) async throws -> String { throw Self.headUnavailable }
+    func headProactive() async throws -> HeadProactive { throw Self.headUnavailable }
+    func putHeadProactive(
+        revision: Int, enabled: Bool?, dailyLimit: Int?, quietStart: String?, quietEnd: String?
+    ) async throws -> HeadProactive {
+        throw Self.headUnavailable
+    }
 }
 
 /// S26 고용 호출의 기본 구현. `App/`의 어댑터(`PluginSettingsAPI`)가 `PluginClient.hireTemplates()`·`hire(template:name:displayName:projectID: nil)`로

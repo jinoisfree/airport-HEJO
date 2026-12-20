@@ -983,6 +983,26 @@ let pluginCases: [String: ExampleCase] = [
         return .verified
     },
 
+    // V7.8 먼저 말 걸기 설정. nil인 값은 본문에 키가 없다(지금 값 유지).
+    "head-proactive-get-ok.json": .plugin {
+        let settings = try await $0.headProactive()
+        #expect(settings.revision == 0 && settings.enabled && settings.dailyLimit == 3 && settings.hold == nil && !settings.isHeld,
+                "head-proactive-get-ok: 기본값")
+        return .model(settings)
+    },
+    "head-proactive-get-db-unavailable.json": .plugin(.databaseUnavailable) { .model(try await $0.headProactive()) },
+    "head-proactive-put-ok.json": .plugin {
+        let settings = try await $0.updateHeadProactive(revision: 0, dailyLimit: 5, quietStart: "23:00", quietEnd: "07:30")
+        #expect(settings.revision == 1 && settings.quietStart == "23:00" && settings.quietEnd == "07:30", "head-proactive-put-ok")
+        return .model(settings)
+    },
+    "head-proactive-put-conflict.json": .plugin(.code(409, "revision_conflict")) {
+        .model(try await $0.updateHeadProactive(revision: 0, enabled: false))
+    },
+    "head-proactive-put-invalid.json": .plugin(.invalidRequest) {
+        .model(try await $0.updateHeadProactive(revision: 0, dailyLimit: 21))
+    },
+
     // V7.5 헤드 관리 범위.
     "head-scope-get-ok.json": .plugin {
         let agents = try await $0.headScope()
@@ -1040,6 +1060,20 @@ let pluginCases: [String: ExampleCase] = [
     },
     "head-memory-patch-not-found.json": .plugin(.code(404, "memory_not_found")) {
         .model(try await $0.updateHeadMemory(id: "mem_example_404", body: "고친 본문"))
+    },
+    // V7.8 능동 헤드: 기록 종류와 다시 볼 날짜.
+    "head-memory-list-record.json": .plugin {
+        let list = try await $0.headMemories(kind: "record", limit: 2)
+        #expect(list.items.map(\.kind) == ["record"] && list.total == 1, "head-memory-list-record: 기록 한 건")
+        #expect(list.items[0].remindAt == nil && !list.items[0].userConfirmed, "head-memory-list-record: 날짜 없는 자동 기록")
+        return .model(list)
+    },
+    // 날짜만 정한다: 본문에는 `remind_at` 키 하나만 실리고 `version`은 그대로다.
+    "head-memory-patch-remind.json": .plugin {
+        let detail = try await $0.updateHeadMemory(id: "mem_example_2", remindAt: .some("2026-01-09T00:00:00Z"))
+        #expect(detail.memory.remindAt == "2026-01-09T00:00:00Z" && detail.memory.userConfirmed && detail.memory.version == 2,
+                "head-memory-patch-remind")
+        return .model(detail)
     },
     "head-memory-delete-ok.json": .plugin { .model(try await $0.deleteHeadMemory(id: "mem_example_3")) },
     "head-memory-delete-not-found.json": .plugin(.code(404, "memory_not_found")) {
@@ -1376,7 +1410,7 @@ struct ContractExampleTests {
         }
     }
 
-    @Test("plugin/ HTTP 예시 299개로 PluginClient 요청·응답 재인코드와 오류 타입 확인")
+    @Test("plugin/ HTTP 예시 306개로 PluginClient 요청·응답 재인코드와 오류 타입 확인")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -1386,7 +1420,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 299)
+        #expect(checked == 306)
     }
 
     @Test("hermes/ 예시 13개를 HermesClient·PluginClient로 재생")
@@ -1405,14 +1439,14 @@ struct ContractExampleTests {
         #expect(checked == 13)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 303 + 이벤트 13 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 310 + 이벤트 13 + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(vaultCases).union(events).union(["events.sse"])
-        #expect(onDisk.count == 317)
+        #expect(onDisk.count == 324)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 13)
-        #expect(pluginCases.count == 299)
+        #expect(pluginCases.count == 306)
         #expect(vaultCases.count == 4)
         #expect(pluginCases.count + vaultCases.count + events.count + 1 == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")
@@ -1445,7 +1479,7 @@ struct ContractExampleTests {
             guard cells.count >= 2, cells[0].hasPrefix("`/") else { continue }
             rows.append((cells[1], String(cells[0].dropFirst().dropLast())))
         }
-        #expect(rows.count == 84, "경로 표 행 수")
+        #expect(rows.count == 86, "경로 표 행 수")
 
         var examples: [(method: String, path: String)] = []
         for name in Array(pluginCases.keys) + vaultCases {

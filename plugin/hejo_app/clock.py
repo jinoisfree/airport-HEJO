@@ -29,4 +29,31 @@ def local_date(value: datetime, utc_offset_minutes: int) -> str:
     return (value.astimezone(timezone.utc) + timedelta(minutes=utc_offset_minutes)).strftime("%Y-%m-%d")
 
 
-__all__ = ["Clock", "SystemClock", "format_ts", "parse_ts", "local_date", "time"]
+def in_zone(value: datetime, name: str) -> datetime:
+    """`name` 시간대(IANA 이름)의 현지 시각. 시간대 자료가 없는 환경에서는 고정 +9시간(한국 시간)으로 대신한다."""
+    try:
+        from zoneinfo import ZoneInfo
+
+        return value.astimezone(ZoneInfo(name))
+    except Exception:  # noqa: BLE001 - tzdata가 없는 환경
+        return value.astimezone(timezone(timedelta(hours=9)))
+
+
+def normalize_ts(text: object, zone: str) -> str | None:
+    """사람이나 모델이 준 ISO-8601 시각을 API 시각(초 단위 UTC `...Z`)으로 맞춘다. 오프셋이 없으면 `zone`의 현지 시각으로 읽는다.
+    날짜만 준 값(`YYYY-MM-DD`)은 그 날 0시다. 시각으로 읽을 수 없으면 `None`."""
+    if not isinstance(text, str) or not text.strip():
+        return None
+    raw = text.strip()
+    if raw.endswith(("Z", "z")):
+        raw = raw[:-1] + "+00:00"
+    try:
+        value = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=in_zone(datetime.now(timezone.utc), zone).tzinfo)
+    return format_ts(value)
+
+
+__all__ = ["Clock", "SystemClock", "format_ts", "parse_ts", "local_date", "in_zone", "normalize_ts", "time"]

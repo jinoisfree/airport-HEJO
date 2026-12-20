@@ -20,7 +20,7 @@ from .announce import Announcer
 from .constants import ACTIVITIES_MAX, ACTIVITY_CONTEXT_MAX_CHARS
 from .events import EventBus
 from .ids import new_id
-from .runner import HermesError, HermesRunner, HermesUnavailable, RunnerAttachment, SessionRef, TurnRequest
+from .runner import HermesError, HermesRunner, HermesUnavailable, RunnerAttachment, RunnerSettings, SessionRef, TurnRequest
 from .store import Store
 from .views import Views, topic_grant_offered
 
@@ -226,11 +226,23 @@ class Engine:
         # 보고 글이다. 만들 수 없으면 실패로 닫는다(원래 글로 대신 보내지 않는다). 관리 요청 해석·첨부·브리핑·저장소 줄도 없다.
         relay_id = d["head_relay"]
         relay_text: str | None = None
+        # 깨우기 전달(헤드가 먼저 말을 거는 전달, 계약 6절 **먼저 말 걸기**): 보고 전달과 같은 틀이다. 턴의 글은 깨우기 글이고
+        # 기준 글(`message_id`, 직원 글일 수 있다)의 본문·브리핑·첨부는 쓰지 않는다. 보고 전달과 함께 쓰지 않는다.
+        wake_id = None if relay_id else d["head_wake"]
         if relay_id:
             relay_text = self.head.relay_text(relay_id) if self.head is not None else None
             if relay_text is None:
                 self._finish(d["id"], message_state="failed", delivery_state="failed", error_code="hermes_error",
                              error_message="보고 글을 만들 수 없습니다.", text=None)
+                return
+            result, guidance = None, None
+        elif wake_id:
+            # 그 사이 헤드가 바뀌었으면 옛 헤드에게 알리지 않는다(관리 범위의 주인이 바뀌었다)
+            if self.head is not None and self.head.scope.head() == profile:
+                relay_text = self.head.wake_text(wake_id)
+            if relay_text is None:
+                self._finish(d["id"], message_state="failed", delivery_state="failed", error_code="hermes_error",
+                             error_message="알릴 글을 만들 수 없습니다.", text=None)
                 return
             result, guidance = None, None
         else:
@@ -277,20 +289,57 @@ class Engine:
         if wanted.model is not None or wanted.reasoning is not None or wanted.yolo is not None:
             applied = await self._call(self.runner.apply_settings, ref, wanted)
             settings_mod.record_apply_result(self.store, topic_id, profile, applied)
+        # 깨우기 턴 직전 확인(6절 **먼저 말 걸기**의 턴): 도구 관문이 준비됐고 이 세션의 자동 허락 끄기가 적용됐을 때만 턴을 시작한다.
+        # 사용자 설정을 적용한 뒤에 끄므로 마지막 값이 꺼짐이다. 저장된 사용자 설정(`agent_settings`)은 바꾸지 않는다.
+        if wake_id and not await self._wake_ready(ref):
+            self._finish(d["id"], message_state="failed", delivery_state="failed", error_code="hermes_error",
+                         error_message="먼저 말을 걸 준비가 되지 않았습니다.", text=None)
+            return
 
         # 3) 턴
         if not self._is_open(d["id"]):
             return  # 세션을 여는 동안 사용자가 중단함: Hermes 턴을 시작하지 않는다
+        if not wake_id:
+            await self._turn(d, reply, ref, session, topic, user_msg, plan, guidance, relay_id, relay_text, None)
+            return
+        # 깨우기 세션 표시: 도구 관문과 다른 도구 진입점이 이 (프로필, 세션)을 깨우기 턴으로 본다. 끝나면(어떻게 끝나든) 지운다.
+        self.head.wake_enter(profile, hermes_session_id)
+        try:
+            await self._turn(d, reply, ref, session, topic, user_msg, plan, guidance, None, relay_text, wake_id)
+        finally:
+            try:
+                self.head.wake_exit(profile, hermes_session_id)
+            except Exception:  # noqa: BLE001
+                log.exception("깨우기 세션 표시를 지우지 못했습니다.")
+
+    async def _wake_ready(self, ref: SessionRef) -> bool:
+        """깨우기 턴을 시작해도 되는가: 관문 준비 다시 확인 + 그 세션에 `yolo=False` 적용이 `applied: true`. 예외는 거짓이다."""
+        try:
+            if self.head is None or not self.head.guard_ready(ref.profile):
+                return False
+            applied = await self._call(self.runner.apply_settings, ref, RunnerSettings(yolo=False))
+            return bool(applied is not None and applied.yolo is not None and applied.yolo.applied)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("깨우기 턴의 자동 허락 끄기를 적용하지 못했습니다: %s", type(exc).__name__)
+            return False
+
+    async def _turn(self, d: Any, reply: Any, ref: SessionRef, session: Any, topic: Any, user_msg: Any,
+                    plan: context_attach.ContextPlan, guidance: str | None, relay_id: str | None, relay_text: str | None,
+                    wake_id: str | None) -> None:
+        """턴 하나를 시작해 스트림 이벤트를 처리한다. 보고·깨우기 전달은 `relay_text`가 턴의 글이다."""
+        topic_id, profile = d["topic_id"], d["recipient_profile"]
+        special = bool(relay_id or wake_id)  # 사용자 글이 턴의 글이 아닌 전달(보고·깨우기)
         self._plans[d["id"]] = plan
         guide_pending = format_guide.needed(self.store, session)  # 첫 전달(또는 압축 뒤 첫 전달)이고 설정이 켜져 있을 때만
-        # 제목 대기 표시가 있는 주제의 첫 메시지(9.5절). 보고 전달은 사용자 글의 첫 전달이 아니므로 제목 안내를 붙이지 않는다
-        title_guide = not relay_id and topic_title.guide_needed(self.store, topic_id, user_msg)
+        # 제목 대기 표시가 있는 주제의 첫 메시지(9.5절). 보고·깨우기 전달은 사용자 글의 첫 전달이 아니므로 제목 안내를 붙이지 않는다
+        title_guide = not special and topic_title.guide_needed(self.store, topic_id, user_msg)
         # 금융 공간의 주제: 역할 안내(세션 첫 전달)와 이 사용자 글의 화면 맥락을 맥락 블록 앞에 둔다(9.6절 자리 규칙)
         finance_topic = finance_space.is_finance(self.store, topic["project_id"])
         finance_pending = finance_topic and finance_guide.needed(session)
         block = plan.block
         if finance_topic:
-            block = finance_guide.with_finance(block, guide=finance_pending, context_line=finance_guide.line(user_msg["finance_context"]))
+            context_line = None if wake_id else finance_guide.line(user_msg["finance_context"])
+            block = finance_guide.with_finance(block, guide=finance_pending, context_line=context_line)
         if title_guide:
             block = topic_title.with_guide(block)
         if guidance:
@@ -301,6 +350,8 @@ class Engine:
         if self.head is not None:
             if relay_id:  # 관련 기억 검색은 원래 사용자 글로 한다(9.7절 8번). 브리핑·저장소 줄은 붙이지 않는다
                 extra, head_plan = self.head.delivery_block(session["id"], profile, user_msg["text"], None)
+            elif wake_id:  # 관련 기억 검색어는 깨우기 항목들의 한 줄이다(9.7절 9번). 브리핑·저장소 줄은 붙이지 않는다
+                extra, head_plan = self.head.delivery_block(session["id"], profile, self.head.wake_query(wake_id), None)
             else:
                 extra, head_plan = self.head.delivery_block(session["id"], profile, user_msg["text"], user_msg["head_brief"],
                                                             message=user_msg)
@@ -309,9 +360,9 @@ class Engine:
         if not format_guide._customer_topic(self.store, topic_id):
             block = document_guide.with_guide(block)
         request = TurnRequest(
-            session=ref, delivery_id=d["id"], text=relay_text if relay_id else user_msg["text"],
+            session=ref, delivery_id=d["id"], text=relay_text if special else user_msg["text"],
             context_block=format_guide.with_guide(block) if guide_pending else block,
-            attachments=() if relay_id else self._runner_attachments(user_msg),
+            attachments=() if special else self._runner_attachments(user_msg),
         )
         # 표식 줄을 떼는 기준은 '이 전달을 시작할 때 안내를 붙였는가'다(그 뒤 표시가 지워져도 뗀다, 9.5절 5번 가).
         st = _ReplyStream(topic_id, reply["id"], mark=topic_title.MarkStream() if title_guide else None)
@@ -343,9 +394,16 @@ class Engine:
                             continue
                     self._emit_delta(d, st, text)
                 elif kind == "approval":
-                    await self._on_approval(d, ref, ev)
+                    if wake_id:  # 깨우기 턴: 거절로 답하고 사용자 카드를 만들지 않는다(정리 턴과 같다)
+                        await self._call(self.runner.respond_approval, ref, str(ev.get("request_id", "")), "deny")
+                    else:
+                        await self._on_approval(d, ref, ev)
                 elif kind == "question":
-                    self._on_question(d, ev)
+                    if wake_id:  # 깨우기 턴: 질문은 답 없이 건너뛴다(카드·이벤트 없음)
+                        answers = {str(q.get("qid")): None for q in ev.get("questions") or []}
+                        await self._call(self.runner.answer_question, ref, str(ev.get("request_id", "")), answers)
+                    else:
+                        self._on_question(d, ev)
                 elif kind == "request_cancelled":
                     self._on_cancelled(d, ev)
                 elif kind == "usage":

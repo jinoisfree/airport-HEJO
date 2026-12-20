@@ -124,6 +124,46 @@ struct HeadMemoryDetailColumn: View {
             TextField("정산, 결제일", text: draftBinding(\.keywords))
                 .textFieldStyle(.roundedBorder)
                 .accessibilityIdentifier("headMemory.edit.keywords")
+            if model.canEditRemind { remindEditor }
+        }
+    }
+
+    /// 다시 볼 날(V7.8): 날짜·시:분을 고르거나 비운다. 날짜를 붙일 수 없는 종류(요약·모순)에서는 보이지 않는다.
+    @ViewBuilder private var remindEditor: some View {
+        fieldTitle("다시 볼 날")
+        if let date = model.draft?.remindAt {
+            HStack(spacing: 8) {
+                DatePicker(
+                    "다시 볼 날",
+                    selection: Binding(
+                        get: { date },
+                        set: { value in
+                            guard model.draft != nil else { return }
+                            model.draft?.remindAt = value
+                        }),
+                    displayedComponents: [.date, .hourAndMinute])
+                    .labelsHidden()
+                    .datePickerStyle(.stepperField)
+                    .accessibilityLabel("다시 볼 날")
+                    .accessibilityIdentifier("headMemory.edit.remindAt")
+                Button { model.clearRemind() } label: { HeadMemoryButtonLabel(title: "비우기") }
+                    .buttonStyle(.hejo)
+                    .accessibilityLabel("다시 볼 날 비우기")
+                    .accessibilityIdentifier("headMemory.edit.remindClear")
+                Spacer(minLength: 0)
+            }
+        } else {
+            HStack(spacing: 8) {
+                Button { model.beginRemind() } label: { HeadMemoryButtonLabel(title: "다시 볼 날 정하기") }
+                    .buttonStyle(.hejo)
+                    .accessibilityIdentifier("headMemory.edit.remindSet")
+                if model.detail?.memory.remindAt != nil {
+                    Text("저장하면 다시 볼 날이 지워져요")
+                        .font(.system(size: 11))
+                        .foregroundStyle(palette.dim)
+                }
+                Spacer(minLength: 0)
+            }
         }
     }
 
@@ -159,6 +199,13 @@ struct HeadMemoryDetailColumn: View {
             if let validity = HeadMemoryText.validity(from: memory.validFrom, to: memory.validTo) {
                 GridRow { term("유효"); Text(validity) }
             }
+            if memory.remindAt != nil {
+                GridRow {
+                    term("다시 볼 날")
+                    Text(HeadMemoryText.time(memory.remindAt))
+                        .accessibilityIdentifier("headMemory.detail.remindAt")
+                }
+            }
             if let replacement = memory.supersededBy {
                 GridRow {
                     term("대체됨")
@@ -190,7 +237,8 @@ struct HeadMemoryDetailColumn: View {
     }
 
     private func term(_ text: String) -> some View {
-        Text(text).foregroundStyle(palette.dim).frame(width: 52, alignment: .leading)
+        // `다시 볼 날`처럼 긴 이름도 한 줄에 두도록 최소 폭만 정한다(열은 가장 긴 이름에 맞춰진다).
+        Text(text).foregroundStyle(palette.dim).lineLimit(1).fixedSize().frame(minWidth: 52, alignment: .leading)
     }
 
     private func sourceRow(_ source: MemorySource, index: Int) -> some View {

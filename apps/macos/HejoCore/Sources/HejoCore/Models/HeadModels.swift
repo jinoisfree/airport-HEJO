@@ -131,7 +131,8 @@ public struct HeadScopeList: Sendable, Equatable, Codable {
 /// 헤드 기억 항목 하나(`mem_…`).
 public struct Memory: Sendable, Equatable, Codable, Identifiable {
     public var id: String
-    /// `topic_summary`·`project_summary`·`decision`·`open_item`·`user_fact`·`conflict`(모르는 값은 글자 그대로).
+    /// `topic_summary`·`project_summary`·`decision`·`open_item`·`user_fact`·`conflict`·`record`(기록, 능동 헤드)
+    /// (모르는 값은 글자 그대로).
     public var kind: String
     /// 목차 한 줄.
     public var line: String
@@ -154,13 +155,15 @@ public struct Memory: Sendable, Equatable, Codable, Identifiable {
     public var gen: Int
     public var createdAt: String
     public var updatedAt: String
+    /// 다시 볼 날짜(능동 헤드). 대기 중일 때만 있고, 없으면 JSON에서 키가 빠진다(계약 5절 `remind_at?: ts`).
+    public var remindAt: String?
 
     public init(
         id: String, kind: String, line: String, body: String = "", keywords: [String] = [],
         projectID: String? = nil, topicID: String? = nil, sensitive: Bool = false, status: String,
         validFrom: String? = nil, validTo: String? = nil, supersededBy: String? = nil,
         userConfirmed: Bool = false, useCount: Int = 0, lastUsedAt: String? = nil,
-        version: Int = 1, gen: Int = 1, createdAt: String, updatedAt: String
+        version: Int = 1, gen: Int = 1, createdAt: String, updatedAt: String, remindAt: String? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -181,6 +184,7 @@ public struct Memory: Sendable, Equatable, Codable, Identifiable {
         self.gen = gen
         self.createdAt = createdAt
         self.updatedAt = updatedAt
+        self.remindAt = remindAt
     }
 
     /// 현재 항목(`active`·`stale`)인가.
@@ -198,6 +202,7 @@ public struct Memory: Sendable, Equatable, Codable, Identifiable {
         case lastUsedAt = "last_used_at"
         case createdAt = "created_at"
         case updatedAt = "updated_at"
+        case remindAt = "remind_at"
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -221,6 +226,7 @@ public struct Memory: Sendable, Equatable, Codable, Identifiable {
         try c.encode(gen, forKey: .gen)
         try c.encode(createdAt, forKey: .createdAt)
         try c.encode(updatedAt, forKey: .updatedAt)
+        try c.encodeIfPresent(remindAt, forKey: .remindAt)  // 대기일 때만 키가 있다(없으면 생략)
     }
 }
 
@@ -490,6 +496,60 @@ public struct ConsolidationRevert: Sendable, Equatable, Codable {
     enum CodingKeys: String, CodingKey {
         case reverted
         case runID = "run_id"
+    }
+}
+
+/// 먼저 말 걸기 설정과 상태(`GET`·`PUT /head/proactive`, 계약 5절 HeadProactive, V7.8).
+public struct HeadProactive: Sendable, Equatable, Codable {
+    /// 설정 판(처음 0, 바뀔 때마다 1씩). `PUT /head/proactive`에 그대로 보낸다.
+    public var revision: Int
+    /// 헤드가 먼저 말을 거는가.
+    public var enabled: Bool
+    /// 하루에 헤드가 먼저 거는 말의 최대 수(0이면 부탁한 알림만 나간다).
+    public var dailyLimit: Int
+    /// 조용한 시간 시작(`HH:MM`, 서버의 헤드 시간대).
+    public var quietStart: String
+    /// 조용한 시간 끝(`HH:MM`). 시작과 같으면 조용한 시간이 없고, 시작보다 이르면 자정을 넘는 구간이다.
+    public var quietEnd: String
+    /// 오늘 한도에 센 깨우기 수.
+    public var sentToday: Int
+    /// 깨우기를 보류 중인 까닭(`guard_unavailable`·`retry_wait`, 모르는 값은 글자 그대로). 보류가 아니면 `nil`.
+    /// 모르는 값은 보류 중으로만 다룬다(`isHeld`).
+    public var hold: String?
+
+    public init(
+        revision: Int, enabled: Bool, dailyLimit: Int, quietStart: String, quietEnd: String, sentToday: Int = 0,
+        hold: String? = nil
+    ) {
+        self.revision = revision
+        self.enabled = enabled
+        self.dailyLimit = dailyLimit
+        self.quietStart = quietStart
+        self.quietEnd = quietEnd
+        self.sentToday = sentToday
+        self.hold = hold
+    }
+
+    /// 깨우기가 보류 중인가(까닭이 모르는 값이어도 참).
+    public var isHeld: Bool { hold != nil }
+
+    enum CodingKeys: String, CodingKey {
+        case revision, enabled, hold
+        case dailyLimit = "daily_limit"
+        case quietStart = "quiet_start"
+        case quietEnd = "quiet_end"
+        case sentToday = "sent_today"
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(revision, forKey: .revision)
+        try c.encode(enabled, forKey: .enabled)
+        try c.encode(dailyLimit, forKey: .dailyLimit)
+        try c.encode(quietStart, forKey: .quietStart)
+        try c.encode(quietEnd, forKey: .quietEnd)
+        try c.encode(sentToday, forKey: .sentToday)
+        try c.encode(hold, forKey: .hold)  // 없으면 `null`(계약 5절: 항상 존재)
     }
 }
 

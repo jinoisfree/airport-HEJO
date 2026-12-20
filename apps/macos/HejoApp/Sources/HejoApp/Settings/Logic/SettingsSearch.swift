@@ -92,6 +92,8 @@ enum SettingsSearch {
         case .hireTemplate: ["템플릿", "고용 원본", "복제", "새 직원"]
         case .agentHeadManaged: ["헤드 관리", "관제탑", "독립 운영"]
         case .controlRoomBox: ["관제실 칸", "관제실 표시", "펫 공간"]
+        // '헤드'·'관제탑'처럼 기존 항목과 겹치는 넓은 말은 넣지 않는다.
+        case .headProactive: ["먼저 말 걸기", "조용한 시간", "조용히 할 시간", "방해 금지", "알림 한도", "하루 한도", "하루 최대 횟수", "챙길 일", "능동"]
         }
     }
 }

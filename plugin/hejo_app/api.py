@@ -457,6 +457,25 @@ async def get_claude_item(request: Request) -> Response:
     return _ok(await asyncio.to_thread(_desk().head.claude_api.item, _p(request, "id")))
 
 
+def _proactive():
+    """먼저 말 걸기 설정 창구(V7.8). 보류 까닭은 깨우기 담당(`Head.reminders.hold_reason`)이 있을 때만 읽는다."""
+    from .head.proactive_api import ProactiveApi
+
+    svc = _svc()
+    head = svc.head_desk.head
+    return ProactiveApi(head.mem, svc.clock, getattr(getattr(head, "reminders", None), "hold_reason", None))
+
+
+@router.get("/head/proactive", include_in_schema=False)
+async def get_head_proactive(request: Request) -> Response:
+    return _ok(_proactive().get())
+
+
+@router.put("/head/proactive", include_in_schema=False)
+async def put_head_proactive(request: Request) -> Response:
+    return _ok(_proactive().put(await _body(request)))
+
+
 @router.get("/head/memory", include_in_schema=False)
 async def list_head_memory(request: Request) -> Response:
     return _ok(_desk().head.api.list_memory(_query(request)))

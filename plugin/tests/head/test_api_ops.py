@@ -2,14 +2,20 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
-from harness import async_test
+from harness import REPO_ROOT, async_test
 from hejo_app.errors import ApiError
 from hejo_app.head.api_ops import HeadApi, job_json, memory_json, parse_head_put, parse_hire_template, parse_scope_put
 from hejo_app.head.types import (
     JOB_REBUILD,
+    KIND_CONFLICT,
     KIND_DECISION,
+    KIND_OPEN_ITEM,
+    KIND_PROJECT_SUMMARY,
+    KIND_RECORD,
     KIND_TOPIC_SUMMARY,
     KIND_USER_FACT,
     PAUSE_RATE_LIMIT,
@@ -328,6 +334,212 @@ def test_patch_memory_not_found(env):
         with pytest.raises(ApiError) as ei:
             env.api.patch_memory(mid, {"line": "x"})
         assert _err(ei)[:2] == (404, "memory_not_found")
+
+
+# -- 다시 볼 날짜(V7.8, REQ-B6DB-02 AC-03·04·05·08·09) ------------------------------------------------------------------
+def _reminder_row(env, memory_id):
+    return env.mem.store.one("SELECT due_at, state, requested, attempts FROM head_reminders WHERE memory_id = ?", (memory_id,))
+
+
+def _snapshot(env, memory_id):
+    """항목과 알림 행 전체(바뀌지 않았음을 비교할 때)."""
+    row = env.mem.store.one("SELECT * FROM head_memory WHERE id = ?", (memory_id,))
+    rem = env.mem.store.one("SELECT * FROM head_reminders WHERE memory_id = ?", (memory_id,))
+    return dict(row), dict(rem) if rem else None, list(env.mem.history(memory_id))
+
+
+def test_patch_remind_at_sets_date_without_version(env):
+    a = env.add("결정 A")  # 정리 담당이 만든 항목처럼 user_confirmed가 거짓이다
+    assert env.mem.get(a.id).user_confirmed is False
+    env.clock.advance(60)
+    r = env.api.patch_memory(a.id, {"remind_at": "2026-01-09T09:00:00+09:00"})
+    assert set(r) == DETAIL_KEYS | {"remind_at"}
+    keys = list(r)
+    assert keys.index("remind_at") == keys.index("updated_at") + 1 and keys.index("remind_at") + 1 == keys.index("sources")
+    assert (r["remind_at"], r["user_confirmed"], r["version"], r["updated_at"]) == ("2026-01-09T00:00:00Z", True, 1, a.updated_at)
+    assert [h["reason"] for h in r["history"]] == [""]  # 이력이 늘지 않는다
+    row = _reminder_row(env, a.id)
+    assert (row["due_at"], row["state"], bool(row["requested"]), row["attempts"]) == ("2026-01-09T00:00:00Z", "pending", True, 0)
+    # 오프셋이 없으면 HEAD_TIMEZONE(한국 시간)으로 읽는다. 날짜를 바꾸면 다시 대기·시도 0
+    env.mem.store.run("UPDATE head_reminders SET state = 'failed', attempts = 3 WHERE memory_id = ?", (a.id,))
+    r = env.api.patch_memory(a.id, {"remind_at": "2026-01-10T08:30"})
+    assert r["remind_at"] == "2026-01-09T23:30:00Z" and r["version"] == 1
+    row = _reminder_row(env, a.id)
+    assert (row["state"], row["attempts"]) == ("pending", 0)
+    assert env.api.get_memory(a.id)["remind_at"] == "2026-01-09T23:30:00Z"
+
+
+@pytest.mark.parametrize("kind", [KIND_DECISION, KIND_OPEN_ITEM, KIND_RECORD, KIND_USER_FACT])
+def test_patch_remind_at_confirms_unconfirmed_items(env, kind):
+    """REQ-02 AC-08: 정리 담당이 만든 user_confirmed: false 항목도 날짜를 정하면 같은 트랜잭션에서 확인 항목이 된다."""
+    a = env.add("정리 담당이 적은 항목", kind=kind, topic=None if kind == KIND_USER_FACT else env.t1)
+    r = env.api.patch_memory(a.id, {"remind_at": "2026-02-01"})
+    assert (r["user_confirmed"], r["version"], r["remind_at"]) == (True, 1, "2026-01-31T15:00:00Z")
+    assert env.mem.get(a.id).user_confirmed is True
+
+
+def test_patch_remind_at_null_clears(env):
+    a = env.add("결정 A")
+    env.api.patch_memory(a.id, {"remind_at": "2026-01-09T00:00:00Z"})
+    r = env.api.patch_memory(a.id, {"remind_at": None})
+    assert "remind_at" not in r and set(r) == DETAIL_KEYS
+    assert _reminder_row(env, a.id) is None
+    assert (r["user_confirmed"], r["version"]) == (True, 1)  # 지워도 확인 표시는 그대로
+    # 날짜가 없던 항목에 null만 보내도 유효하고, 확인 표시·판 번호를 바꾸지 않는다
+    b = env.add("결정 B")
+    r = env.api.patch_memory(b.id, {"remind_at": None})
+    assert (r["user_confirmed"], r["version"], "remind_at" in r) == (False, 1, False)
+    assert env.mem.history(b.id)[-1].version == 1
+
+
+def test_patch_remind_at_with_content_fields(env):
+    a = env.add("결정 A")
+    r = env.api.patch_memory(a.id, {"line": "고친 결정", "remind_at": "2026-01-09T00:00:00Z"})
+    assert (r["line"], r["version"], r["user_confirmed"], r["remind_at"]) == ("고친 결정", 2, True, "2026-01-09T00:00:00Z")
+    assert r["history"][-1]["reason"] == "user_edit"
+    r = env.api.patch_memory(a.id, {"body": "새 본문", "remind_at": None})
+    assert (r["body"], r["version"], "remind_at" in r) == ("새 본문", 3, False)
+
+
+@pytest.mark.parametrize("value", ["내일", "", "  ", "2026-13-01", "2026-01-09T25:00:00Z", 20260109, 1.5, True, [], {}])
+@pytest.mark.parametrize("extra", [{}, {"line": "같이 고칠 줄"}, {"keywords": ["새"]}])
+def test_patch_remind_at_invalid_changes_nothing(env, value, extra):
+    a = env.add("결정 A")
+    b = env.add("결정 B")
+    env.api.patch_memory(b.id, {"remind_at": "2026-01-09T00:00:00Z"})
+    for item in (a, b):
+        before = _snapshot(env, item.id)
+        with pytest.raises(ApiError) as ei:
+            env.api.patch_memory(item.id, {**extra, "remind_at": value})
+        assert _err(ei) == (422, "invalid_memory", {"field": "remind_at"})
+        assert _snapshot(env, item.id) == before
+    assert env.mem.get(a.id).user_confirmed is False and _reminder_row(env, a.id) is None
+
+
+@pytest.mark.parametrize("kind", [KIND_TOPIC_SUMMARY, KIND_PROJECT_SUMMARY, KIND_CONFLICT])
+@pytest.mark.parametrize("extra", [{}, {"line": "요약을 고침"}])
+def test_patch_remind_at_rejected_for_summary_kinds(env, kind, extra):
+    """REQ-02 AC-09: 요약·모순 표시는 날짜를 붙일 수 없고, 함께 온 다른 필드도 적용하지 않는다(요약이 확인 항목으로 굳지 않는다)."""
+    s = env.add("요약", kind=kind)
+    before = _snapshot(env, s.id)
+    with pytest.raises(ApiError) as ei:
+        env.api.patch_memory(s.id, {**extra, "remind_at": "2026-01-09T00:00:00Z"})
+    assert _err(ei) == (422, "invalid_memory", {"field": "remind_at"})
+    assert _snapshot(env, s.id) == before
+    assert env.mem.get(s.id).user_confirmed is False and _reminder_row(env, s.id) is None
+    # null(지우기)은 거절하지 않는다(지울 것이 없을 뿐)
+    assert "remind_at" not in env.api.patch_memory(s.id, {"remind_at": None})
+
+
+def test_patch_unknown_field_with_remind_at(env):
+    a = env.add("결정 A")
+    with pytest.raises(ApiError) as ei:
+        env.api.patch_memory(a.id, {"remind_at": "2026-01-09T00:00:00Z", "requested": True})
+    assert _err(ei) == (422, "invalid_memory", {"field": "requested"})
+    assert _reminder_row(env, a.id) is None
+
+
+def test_remind_at_key_only_for_pending(env):
+    """REQ-02 AC-05: 다시 볼 날짜가 없는(또는 대기가 아닌) 항목에는 키가 없고 모양은 지금과 같다."""
+    a = env.add("결정 A")
+    b = env.add("결정 B")
+    c = env.add("결정 C")
+    env.api.patch_memory(a.id, {"remind_at": "2026-01-09T00:00:00Z"})
+    env.api.patch_memory(b.id, {"remind_at": "2026-01-08T00:00:00Z"})
+    env.mem.store.run("UPDATE head_reminders SET state = 'sent' WHERE memory_id = ?", (b.id,))
+    items = {i["id"]: i for i in env.api.list_memory({})["items"]}
+    assert items[a.id]["remind_at"] == "2026-01-09T00:00:00Z" and list(items[a.id])[-1] == "remind_at"
+    for mid in (b.id, c.id):
+        assert set(items[mid]) == MEMORY_KEYS and list(items[mid]) == list(memory_json(env.mem.get(mid)))
+        detail = env.api.get_memory(mid)
+        assert set(detail) == DETAIL_KEYS
+    assert set(env.api.get_memory(a.id)) == DETAIL_KEYS | {"remind_at"}
+
+
+def test_list_reads_remind_dates_once(env, monkeypatch):
+    made = [env.add(f"결정 {n}") for n in range(4)]
+    env.api.patch_memory(made[0].id, {"remind_at": "2026-01-09T00:00:00Z"})
+    calls = []
+    real = env.mem.remind_dates
+    monkeypatch.setattr(env.mem, "remind_dates", lambda ids: calls.append(list(ids)) or real(ids))
+    monkeypatch.setattr(env.mem, "reminder_of", lambda mid: pytest.fail("항목마다 조회하지 않는다"))
+    r = env.api.list_memory({"limit": "3"})
+    assert len(calls) == 1 and calls[0] == [i["id"] for i in r["items"]]
+    r = env.api.list_memory({"q": "결정"})
+    assert len(calls) == 2 and [i["id"] for i in r["items"] if "remind_at" in i] == [made[0].id]
+
+
+def test_list_kind_record(env):
+    rec = env.add("냉동새우 1kg 구매", kind=KIND_RECORD)
+    env.add("결정 A")
+    r = env.api.list_memory({"kind": KIND_RECORD})
+    assert [i["id"] for i in r["items"]] == [rec.id] and r["total"] == 1
+    assert set(r["items"][0]) == MEMORY_KEYS and r["items"][0]["kind"] == "record"
+
+
+# -- 계약 예시와 같은 응답(통합 담당의 재생 준비와 같은 상태를 단위 층에서 만든다) -------------------------------------------
+EXAMPLES = REPO_ROOT / "docs" / "api-examples" / "plugin"
+
+
+def _example(name):
+    return json.loads((EXAMPLES / name).read_text(encoding="utf-8"))
+
+
+def _seed_example_item(store, item, *, user_confirmed=None, extra_ids=()):
+    """예시 응답의 항목 하나를 그대로 DB에 넣는다(프로젝트·주제·출처·연결·이력 포함)."""
+    now = "2026-01-01T00:00:00Z"
+    if store.one("SELECT 1 FROM projects WHERE id = ?", (item["project_id"],)) is None:
+        store.run("INSERT INTO projects(id, name, kind, created_at, updated_at) VALUES (?, '예시', 'general', ?, ?)",
+                  (item["project_id"], now, now))
+    if store.one("SELECT 1 FROM topics WHERE id = ?", (item["topic_id"],)) is None:
+        store.run("INSERT INTO topics(id, project_id, flight_no, title, archived, created_at, updated_at) VALUES (?, ?, 5, '예시', 0, ?, ?)",
+                  (item["topic_id"], item["project_id"], now, now))
+    confirmed = item["user_confirmed"] if user_confirmed is None else user_confirmed
+    store.run(
+        "INSERT INTO head_memory(id, kind, project_id, topic_id, line, body, keywords, sensitive, status, valid_from, valid_to, "
+        "superseded_by, user_confirmed, use_count, last_used_at, version, gen, created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (item["id"], item["kind"], item["project_id"], item["topic_id"], item["line"], item["body"], "\n".join(item["keywords"]),
+         int(item["sensitive"]), item["status"], item["valid_from"], item["valid_to"], item["superseded_by"], int(confirmed),
+         item["use_count"], item["last_used_at"], item["version"], item["gen"], item["created_at"], item["updated_at"]))
+    for other in extra_ids:
+        store.run("INSERT INTO head_memory(id, kind, project_id, topic_id, line, created_at, updated_at) "
+                  "VALUES (?, 'decision', ?, ?, '다른 항목', ?, ?)", (other, item["project_id"], item["topic_id"], now, now))
+    for s in item.get("sources", []):
+        store.run("INSERT INTO head_memory_sources(memory_id, topic_id, seq_from, seq_to, profiles) VALUES (?, ?, ?, ?, ?)",
+                  (item["id"], s["topic_id"], s["seq_from"], s["seq_to"], json.dumps(s["profiles"])))
+    for link in item.get("links", []):
+        store.run("INSERT INTO head_memory_links(from_id, to_id, relation, note) VALUES (?, ?, ?, ?)",
+                  (link["from_id"], link["to_id"], link["relation"], link["note"]))
+    for h in item.get("history", []):
+        store.run("INSERT INTO head_memory_history(memory_id, version, snapshot, run_id, reason, created_at) VALUES (?, ?, 'null', ?, ?, ?)",
+                  (item["id"], h["version"], h["run_id"], h["reason"], h["created_at"]))
+
+
+def test_patch_remind_matches_contract_example(env):
+    ex = _example("head-memory-patch-remind.json")
+    want = ex["response"]
+    item = {k: v for k, v in want.items() if k != "remind_at"}
+    # 앞 상태: version 2(사용자가 한 번 고친 결정), 다시 볼 날짜 없음. 시계는 어느 때든 응답이 같다(updated_at을 바꾸지 않는다)
+    _seed_example_item(env.mem.store, item, extra_ids=("mem_example_1", "mem_example_3"))
+    env.clock.advance(86400 * 3)
+    got = env.api.patch_memory("mem_example_2", ex["request"]["body"])
+    assert json.dumps(got, ensure_ascii=False) == json.dumps(want, ensure_ascii=False)  # 키 순서까지 같다
+    # 같은 항목의 날짜가 없는 상세는 head-memory-patch-ok 응답과 같은 모양이다
+    env.api.patch_memory("mem_example_2", {"remind_at": None})
+    same = _example("head-memory-patch-ok.json")["response"]
+    assert json.dumps(env.api.get_memory("mem_example_2"), ensure_ascii=False) == json.dumps(same, ensure_ascii=False)
+
+
+def test_list_record_matches_contract_example(env):
+    ex = _example("head-memory-list-record.json")
+    want = ex["response"]
+    item = dict(want["items"][0], sources=[{"topic_id": want["items"][0]["topic_id"], "seq_from": 1, "seq_to": 2,
+                                            "profiles": ["atlas", "mira"]}])
+    _seed_example_item(env.mem.store, item)
+    # 예시의 요청 쿼리에는 limit이 없지만 응답은 limit 2다(계약 예시 불일치, 보고). 응답 값을 맞추려고 limit 2로 부른다
+    got = env.api.list_memory({**ex["request"]["query"], "limit": str(want["limit"])})
+    assert json.dumps(got, ensure_ascii=False) == json.dumps(want, ensure_ascii=False)
 
 
 # -- 지우기 --------------------------------------------------------------------------------------------------------------

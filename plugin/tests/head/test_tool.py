@@ -205,11 +205,15 @@ def test_schema_is_one_command_object():
     assert params["required"] == ["command"] and set(params["properties"]) == {"command"}
     command = params["properties"]["command"]
     assert command["properties"]["action"]["enum"] == [
-        "index", "search", "read", "connect", "note", "forget", "files", "file_save", "file_delete"]
-    for field in ("instruction", "file_ids", "path", "name", "file_id"):
+        "index", "search", "read", "connect", "note", "remind", "forget", "files", "file_save", "file_delete"]
+    for field in ("instruction", "file_ids", "path", "name", "file_id", "remind_at", "requested"):
         assert field in command["properties"]
+    assert command["additionalProperties"] is False
     assert command["properties"]["file_ids"]["items"] == {"type": "string"}
-    for phrase in ("files", "file_save", "file_delete", "instruction", "file_ids", "[HEJO 위임 결과]", "헤드가 대신 쓴 글"):
+    assert command["properties"]["remind_at"]["type"] == ["string", "null"]
+    assert command["properties"]["requested"]["type"] == "boolean"
+    for phrase in ("files", "file_save", "file_delete", "instruction", "file_ids", "[HEJO 위임 결과]", "헤드가 대신 쓴 글",
+                   "record", "remind_at", "requested", "remind {memory_id, remind_at, requested?}"):
         assert phrase in TOOL_SCHEMA["description"]
     assert refuse("사유") == '{"ok":false,"error":"사유"}'
 
@@ -368,6 +372,18 @@ def test_identity_is_checked_before_arguments(w):
     {"command": {"action": "file_save", "path": "/tmp/a", "name": ["a"]}},
     {"command": {"action": "file_delete"}},
     {"command": {"action": "file_delete", "file_id": ["f"]}},
+    {"command": {"action": "note", "kind": "record", "line": "a"}},
+    {"command": {"action": "note", "kind": "decision", "line": "a", "topic_id": "t", "remind_at": 3}},
+    {"command": {"action": "note", "kind": "decision", "line": "a", "topic_id": "t", "requested": True}},
+    {"command": {"action": "note", "kind": "decision", "line": "a", "topic_id": "t", "remind_at": "2026-02-01",
+                 "requested": "yes"}},
+    {"command": {"action": "remind", "memory_id": "m"}},
+    {"command": {"action": "remind", "remind_at": "2026-02-01"}},
+    {"command": {"action": "remind", "memory_id": None, "remind_at": "2026-02-01"}},
+    {"command": {"action": "remind", "memory_id": "m", "remind_at": 3}},
+    {"command": {"action": "remind", "memory_id": "m", "remind_at": None, "requested": 1}},
+    {"command": {"action": "remind", "memory_id": "m", "remind_at": None, "topic_id": "t"}},
+    {"command": {"action": "search", "query": "a", "remind_at": "2026-02-01"}},
 ])
 def test_bad_arguments_are_invalid_args(w, args):
     assert json.loads(w.ops.handle("hera", "hs-1", args)) == {"ok": False, "error": INVALID_ARGS}
@@ -780,3 +796,256 @@ def test_store_internal_errors_hide_paths_in_result_and_log(fw, caplog):
     # 정상 결과에도 저장소 경로가 없다
     for command in ({"action": "files"}, {"action": "file_delete", "file_id": "head_file_2"}):
         assert ROOT not in fw.ops.handle("hera", "hs-1", {"command": command})
+
+
+# -- 기록과 다시 볼 날짜(능동 헤드 V7.8, REQ-B6DB-01 AC-05, REQ-B6DB-02) ------------------------------------------------------
+ALL_STATUSES = ("active", "stale", "archived", "superseded", "removed")
+
+
+def _reminder(w, memory_id):
+    row = w.store.one("SELECT due_at, state, requested, attempts, wake_id, sent_at FROM head_reminders WHERE memory_id = ?",
+                      (memory_id,))
+    return dict(row) if row is not None else None
+
+
+def _reminder_count(w) -> int:
+    return int(w.store.scalar("SELECT COUNT(*) FROM head_reminders"))
+
+
+def test_note_record_needs_a_topic_and_is_user_confirmed(w):
+    out = w.call({"action": "note", "kind": "record", "line": "우유 2개 3,000원 구매", "topic_id": w.t_work})
+    assert out["ok"] is True
+    (row,) = out["rows"]
+    assert row == {"memory_id": row["memory_id"], "kind": "record", "line": "우유 2개 3,000원 구매"}
+    got = w.mem.get(row["memory_id"])
+    assert (got.kind, got.topic_id, got.project_id, got.user_confirmed) == ("record", w.t_work, w.p1, True)
+    assert _reminder(w, got.id) is None
+
+    before = w.mem.count(statuses=ALL_STATUSES)
+    assert w.call({"action": "note", "kind": "record", "line": "주제 없는 기록"}) == {"ok": False, "error": INVALID_ARGS}
+    assert w.mem.count(statuses=ALL_STATUSES) == before
+
+
+@pytest.mark.parametrize("given,due", [
+    ("2026-03-02T09:00:00+09:00", "2026-03-02T00:00:00Z"),   # 오프셋 있는 값
+    ("2026-03-02T09:00:00Z", "2026-03-02T09:00:00Z"),        # UTC
+    ("2026-03-02T09:00", "2026-03-02T00:00:00Z"),            # 오프셋 없으면 한국 시간
+    ("2026-03-02", "2026-03-01T15:00:00Z"),                  # 날짜만이면 그날 0시(한국 시간)
+])
+def test_note_with_remind_at_creates_item_and_pending_reminder(w, given, due):
+    out = w.call({"action": "note", "kind": "open_item", "line": "치과 예약", "topic_id": w.t_work,
+                  "remind_at": given, "requested": True})
+    assert out["ok"] is True
+    (row,) = out["rows"]
+    assert row == {"memory_id": row["memory_id"], "kind": "open_item", "line": "치과 예약", "remind_at": due}
+    assert _reminder(w, row["memory_id"]) == {"due_at": due, "state": "pending", "requested": 1, "attempts": 0,
+                                              "wake_id": None, "sent_at": None}
+    assert w.mem.get(row["memory_id"]).user_confirmed is True
+
+
+def test_note_remind_at_without_requested_is_not_requested(w):
+    out = w.call({"action": "note", "kind": "user_fact", "line": "생일은 3월 2일", "remind_at": "2026-03-02T09:00:00+09:00"})
+    row = out["rows"][0]
+    assert row["remind_at"] == "2026-03-02T00:00:00Z"
+    assert _reminder(w, row["memory_id"])["requested"] == 0
+
+
+@pytest.mark.parametrize("command,error", [
+    ({"kind": "decision", "topic_id": "WORK", "remind_at": "다음 주 화요일"}, "BAD"),
+    ({"kind": "decision", "topic_id": "WORK", "remind_at": "2026-13-40T99:00"}, "BAD"),
+    ({"kind": "decision", "topic_id": "WORK", "remind_at": " "}, "BAD"),
+    ({"kind": "topic_summary", "topic_id": "WORK", "remind_at": "2026-03-02T09:00:00Z"}, "KIND"),
+    ({"kind": "topic_summary", "topic_id": "WORK", "remind_at": "2026-03-02T09:00:00Z", "requested": True}, "KIND"),
+])
+def test_note_with_bad_remind_at_creates_nothing(w, command, error):
+    from hejo_app.head.tool import BAD_REMIND_AT, NOT_REMINDABLE
+
+    old = w.item(KIND_TOPIC_SUMMARY, "옛 요약")
+    command = {"action": "note", "line": "줄", **command, "topic_id": w.t_work}
+    before = w.mem.count(statuses=ALL_STATUSES)
+    assert w.call(command) == {"ok": False, "error": BAD_REMIND_AT if error == "BAD" else NOT_REMINDABLE}
+    assert w.mem.count(statuses=ALL_STATUSES) == before and _reminder_count(w) == 0
+    assert w.mem.get(old.id).status == "active"  # 주제 요약 대체도 일어나지 않는다
+
+
+def test_note_item_and_reminder_are_one_transaction(w, monkeypatch):
+    def boom(*a, **kw):
+        raise RuntimeError("날짜 쓰기 실패")
+
+    monkeypatch.setattr(w.mem, "reminder_set", boom)
+    before = w.mem.count(statuses=ALL_STATUSES)
+    out = w.call({"action": "note", "kind": "decision", "line": "마감 금요일", "topic_id": w.t_work,
+                  "remind_at": "2026-03-02T09:00:00Z"})
+    assert out == {"ok": False, "error": UNAVAILABLE}
+    assert w.mem.count(statuses=ALL_STATUSES) == before and _reminder_count(w) == 0
+
+
+@pytest.mark.parametrize("kind", [KIND_OPEN_ITEM, KIND_DECISION, "record", "user_fact"])
+def test_remind_sets_pending_and_confirms_maintainer_items(w, kind):
+    # 정리 담당이 만든 것처럼 사용자 확인이 아닌 항목(REQ-02 AC-08)
+    if kind == "user_fact":
+        item = w.mem.add(kind=kind, line="사용자는 아침형", user_confirmed=False)
+    else:
+        item = w.item(kind, "정리 담당이 만든 항목", user_confirmed=False)
+    assert w.mem.get(item.id).user_confirmed is False
+    out = w.call({"action": "remind", "memory_id": item.id, "remind_at": "2026-03-02T09:00", "requested": True})
+    assert out == {"ok": True, "rows": [{"memory_id": item.id, "remind_at": "2026-03-02T00:00:00Z"}]}
+    assert _reminder(w, item.id) == {"due_at": "2026-03-02T00:00:00Z", "state": "pending", "requested": 1, "attempts": 0,
+                                     "wake_id": None, "sent_at": None}
+    assert w.mem.get(item.id).user_confirmed is True
+
+    # null이면 지운다. 결과에 remind_at 키가 없고 사용자 확인 표시는 그대로다
+    out = w.call({"action": "remind", "memory_id": item.id, "remind_at": None})
+    assert out == {"ok": True, "rows": [{"memory_id": item.id}]}
+    assert _reminder(w, item.id) is None
+    assert w.mem.get(item.id).user_confirmed is True
+    # 날짜가 없는 항목을 다시 지워도 같은 결과
+    assert w.call({"action": "remind", "memory_id": item.id, "remind_at": None}) == out
+
+
+@pytest.mark.parametrize("state", ["sent", "failed"])
+def test_remind_reopens_a_closed_reminder(w, state):
+    item = w.item(KIND_OPEN_ITEM, "닫힌 알림")
+    w.mem.reminder_set(item.id, "2026-01-02T00:00:00Z", False)
+    w.store.run("UPDATE head_reminders SET state = ?, attempts = 2, wake_id = 'wake_old', sent_at = ? WHERE memory_id = ?",
+                (state, NOW, item.id))
+    out = w.call({"action": "remind", "memory_id": item.id, "remind_at": "2026-02-01T00:00:00Z"})
+    assert out == {"ok": True, "rows": [{"memory_id": item.id, "remind_at": "2026-02-01T00:00:00Z"}]}
+    assert _reminder(w, item.id) == {"due_at": "2026-02-01T00:00:00Z", "state": "pending", "requested": 0, "attempts": 0,
+                                     "wake_id": None, "sent_at": None}
+
+
+def test_remind_refusals_change_nothing(w, tmp_path, clock):
+    from hejo_app.head.claude_memory import ClaudeMemoryReader
+    from hejo_app.head.tool import BAD_REMIND_AT, CLAUDE_READ_ONLY, NOT_REMINDABLE
+
+    root = tmp_path / "memory"
+    root.mkdir()
+    (root / "a.md").write_text("견적")
+    w.ops.claude = ClaudeMemoryReader(w.mem, clock, tmp_path / "hermes")
+    w.mem.save_claude_settings(0, [{"path": str(root), "enabled": True}])
+    cm = w.call({"action": "search", "query": "견적", "kind": "claude"})["rows"][0]["memory_id"]
+
+    target = w.item(KIND_OPEN_ITEM, "날짜 있는 일", user_confirmed=False)
+    w.mem.reminder_set(target.id, "2026-01-05T00:00:00Z", False)
+    w.store.run("UPDATE head_memory SET user_confirmed = 0 WHERE id = ?", (target.id,))  # 확인 표시 변화도 본다
+    summaries = [w.item(KIND_TOPIC_SUMMARY, "요약"), w.mem.add(kind=KIND_PROJECT_SUMMARY, line="프로젝트 요약", project_id=w.p1),
+                 w.item("conflict", "모순")]
+    hidden = w.item(KIND_OPEN_ITEM, "atlas의 일", profiles=("atlas",))
+    removed = w.item(KIND_OPEN_ITEM, "지운 일")
+    w.mem.update(removed.id, status=STATUS_REMOVED)
+
+    def snapshot():
+        return (w.store.all("SELECT * FROM head_reminders ORDER BY memory_id"),
+                w.store.all("SELECT id, user_confirmed, status, version FROM head_memory ORDER BY id"))
+
+    before = snapshot()
+    cases = [
+        ({"memory_id": target.id, "remind_at": "내일 아침"}, BAD_REMIND_AT),
+        ({"memory_id": target.id, "remind_at": ""}, BAD_REMIND_AT),
+        ({"memory_id": cm, "remind_at": "2026-02-01T00:00:00Z"}, CLAUDE_READ_ONLY),
+        ({"memory_id": cm, "remind_at": None}, CLAUDE_READ_ONLY),
+        ({"memory_id": "mem_none", "remind_at": "2026-02-01T00:00:00Z"}, NOT_FOUND),
+        ({"memory_id": hidden.id, "remind_at": "2026-02-01T00:00:00Z"}, NOT_FOUND),
+        ({"memory_id": removed.id, "remind_at": "2026-02-01T00:00:00Z"}, NOT_FOUND),
+        *[({"memory_id": s.id, "remind_at": "2026-02-01T00:00:00Z", "requested": True}, NOT_REMINDABLE) for s in summaries],
+        *[({"memory_id": s.id, "remind_at": None}, NOT_REMINDABLE) for s in summaries],
+    ]
+    for fields, error in cases:
+        assert w.call({"action": "remind", **fields}) == {"ok": False, "error": error}, fields
+    assert w.call({"action": "remind", "memory_id": target.id}) == {"ok": False, "error": INVALID_ARGS}
+    assert snapshot() == before
+
+
+def test_read_and_search_show_pending_remind_at_only(w):
+    dated = w.item(KIND_OPEN_ITEM, "견적 회신 받기")
+    plain = w.item(KIND_DECISION, "견적은 주 단위")
+    closed = w.item(KIND_OPEN_ITEM, "견적 보낸 일")
+    w.call({"action": "remind", "memory_id": dated.id, "remind_at": "2026-02-01T09:00:00+09:00"})
+    w.call({"action": "remind", "memory_id": closed.id, "remind_at": "2026-01-01T09:00:00+09:00"})
+    w.store.run("UPDATE head_reminders SET state = 'sent' WHERE memory_id = ?", (closed.id,))
+
+    rows = w.call({"action": "read", "memory_id": dated.id})["rows"]
+    assert rows[0]["remind_at"] == "2026-02-01T00:00:00Z"
+    assert set(rows[0]) == {"memory_id", "kind", "line", "body", "keywords", "status", "sources", "links", "remind_at"}
+    for mid in (plain.id, closed.id):
+        assert "remind_at" not in w.call({"action": "read", "memory_id": mid})["rows"][0]
+
+    w.search.result = [dated, plain, closed]
+    rows = w.call({"action": "search", "query": "견적"})["rows"]
+    assert [r.get("remind_at") for r in rows] == ["2026-02-01T00:00:00Z", None, None]
+    assert "remind_at" not in rows[1] and "remind_at" not in rows[2]
+    assert rows[0] == {"memory_id": dated.id, "kind": "open_item", "line": "견적 회신 받기", "topic_id": w.t_work,
+                       "project_id": w.p1, "status": "active", "updated_at": NOW, "remind_at": "2026-02-01T00:00:00Z"}
+
+
+# -- 깨우기 턴의 거절(REQ-B6DB-05 AC-01·04) ------------------------------------------------------------------------------
+WRITE_TABLES = ("topics", "messages", "deliveries", "head_memory", "head_memory_sources", "head_memory_links",
+                "head_memory_history", "head_reminders", "head_files", "head_delegations")
+
+
+def _db_snapshot(w):
+    return {t: w.store.all(f"SELECT * FROM {t}") for t in WRITE_TABLES}
+
+
+@pytest.fixture
+def wake(w):
+    """t_head 세션 hs-1에서 실행 중인 전달을 깨우기 전달로 바꾸고 실제 Connector와 저장소 대역을 붙인다."""
+    w.store.run("UPDATE deliveries SET head_wake = 'wake_0001' WHERE id = ?", (w.delivery,))
+    w.files = FakeFiles()
+    w.ops = HeadOps(w.mem, w.scope, w.search, w.connector, clean, files=w.files)
+    return w
+
+
+def test_wake_turn_refuses_every_write_action(wake):
+    from hejo_app.head.tool import WAKE_TURN
+
+    w = wake
+    target = w.item(KIND_OPEN_ITEM, "견적 회신 받기")
+    w.mem.reminder_set(target.id, "2026-01-02T00:00:00Z", True)
+    assert w.mem.answering_turn(w.flags().topic_session_id).wake_id == "wake_0001"
+    before = _db_snapshot(w)
+    refused = {"ok": False, "error": WAKE_TURN}
+    for command in (
+        {"action": "connect", "profile": "mira", "topic_id": w.t_work},
+        {"action": "connect", "profile": "mira", "project_id": w.p1, "title": "새 견적", "instruction": "해 주세요"},
+        {"action": "note", "kind": "decision", "line": "마감 금요일", "topic_id": w.t_work},
+        {"action": "note", "kind": "record", "line": "우유 구매", "topic_id": w.t_work, "remind_at": "2026-02-01"},
+        {"action": "remind", "memory_id": target.id, "remind_at": "2026-02-01T00:00:00Z"},
+        {"action": "remind", "memory_id": target.id, "remind_at": None},
+        {"action": "forget", "memory_id": target.id},
+        {"action": "file_save", "path": "/" + "work/a.txt"},
+        {"action": "file_delete", "file_id": "head_file_1"},
+    ):
+        assert w.call(command) == refused, command
+    assert _db_snapshot(w) == before
+    assert w.sent == [] and w.files.calls == [] and len(w.files.items) == 2
+    # 인자 형식이 틀리면 지금처럼 인자 오류다(신원·인자 검사가 먼저)
+    assert w.call({"action": "note", "kind": "decision"}) == {"ok": False, "error": INVALID_ARGS}
+
+
+def test_wake_turn_still_answers_read_actions(wake):
+    w = wake
+    item = w.item(KIND_OPEN_ITEM, "견적 회신 받기")
+    w.search.result = [item]
+    for command in ({"action": "index"}, {"action": "search", "query": "견적"},
+                    {"action": "read", "memory_id": item.id}, {"action": "read", "topic_id": w.t_head},
+                    {"action": "files"}):
+        out = w.call(command)
+        assert out["ok"] is True and out["rows"], command
+
+
+def test_ordinary_turn_still_writes(w):
+    # 깨우기 값이 없는 보통 running 전달에서는 note·remind가 그대로 동작한다(REQ-05 AC-04)
+    assert w.mem.answering_turn(w.flags().topic_session_id).wake_id is None
+    out = w.call({"action": "note", "kind": "decision", "line": "마감 금요일", "topic_id": w.t_work,
+                  "remind_at": "2026-02-01T00:00:00Z"})
+    assert out["ok"] is True
+    mid = out["rows"][0]["memory_id"]
+    assert w.call({"action": "remind", "memory_id": mid, "remind_at": None}) == {"ok": True, "rows": [{"memory_id": mid}]}
+    # 같은 프로필의 다른 주제 세션에서 깨우기 전달이 돌아도 이 세션의 턴은 막히지 않는다
+    other = w.seed.session(w.t_work, "hera", "hs-2")
+    did = w.seed.delivery(w.seed.user(w.t_work, "다른 글", ["hera"]), other)
+    w.store.run("UPDATE deliveries SET head_wake = 'wake_0009' WHERE id = ?", (did,))
+    assert w.call({"action": "forget", "memory_id": mid})["ok"] is True
+    assert w.call({"action": "note", "kind": "decision", "line": "x", "topic_id": w.t_work}, session="hs-2")["ok"] is False

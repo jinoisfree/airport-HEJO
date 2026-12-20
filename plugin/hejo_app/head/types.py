@@ -21,7 +21,21 @@ KIND_DECISION = "decision"                # 결정. 새 결정이 대체하면 �
 KIND_OPEN_ITEM = "open_item"              # 남은 일. 끝나면 닫힌다(`superseded`, `valid_to`만 있고 `superseded_by`는 없음)
 KIND_USER_FACT = "user_fact"              # 사용자에 대한 사실(주제·프로젝트 없음)
 KIND_CONFLICT = "conflict"                # 정리 시간이 찾은 모순 표시
-KINDS = (KIND_TOPIC_SUMMARY, KIND_PROJECT_SUMMARY, KIND_DECISION, KIND_OPEN_ITEM, KIND_USER_FACT, KIND_CONFLICT)
+KIND_RECORD = "record"                    # 기록(V7.8): 구매·예약·방문처럼 있었던 일. 주제에 딸리고 쌓이며 낡음·보관 전이를 받지 않는다
+KINDS = (KIND_TOPIC_SUMMARY, KIND_PROJECT_SUMMARY, KIND_DECISION, KIND_OPEN_ITEM, KIND_USER_FACT, KIND_CONFLICT, KIND_RECORD)
+# 다시 볼 날짜를 붙일 수 있는 종류(계약 1.9.1절 **다시 볼 날짜**). 요약과 모순 표시는 붙이지 않는다
+REMINDABLE_KINDS = (KIND_DECISION, KIND_OPEN_ITEM, KIND_USER_FACT, KIND_RECORD)
+
+# 알림 상태(`head_reminders.state`, 계약 6절 **먼저 말 걸기**)
+REMIND_PENDING = "pending"    # 대기. `Memory.remind_at`은 이 상태인 행의 날짜다
+REMIND_SENDING = "sending"    # 깨우기 전달에 묶임
+REMIND_SENT = "sent"          # 보냄
+REMIND_FAILED = "failed"      # 시도 한도에 닿아 닫힘
+# `wake_settle`의 결과
+SETTLE_SENT = "sent"          # 전달이 done: 행을 보냄으로 닫았다
+SETTLE_LIVE = "live"          # 전달이 queued·running: 그대로 뒀다
+SETTLE_RETRY = "retry"        # 전달이 실패했거나 없다: 행을 대기(또는 실패)로 되돌리고 시도를 한 번 올렸다
+SETTLE_NONE = "none"          # 바꿀 행이 없다(이미 정산됨)
 
 STATUS_ACTIVE = "active"
 STATUS_STALE = "stale"            # 오래 쓰이지 않음. 목차·검색에는 아직 나온다
@@ -297,6 +311,32 @@ class AnsweringTurn:
     session_id: str
     message: "ConvMessage"           # 그 전달이 답하는 사용자 글
     relay_id: str | None             # 보고 전달이면 그 위임 id(`deliveries.head_relay`)
+    wake_id: str | None = None       # 깨우기 전달이면 그 깨우기 id(`deliveries.head_wake`, V7.8). 이 턴에서는 읽기 action만 받는다
+
+
+@dataclass(frozen=True)
+class Reminder:
+    """다시 볼 날짜와 알림 상태 한 행(`head_reminders`)과 그 기억 항목."""
+
+    memory_id: str
+    due_at: str                      # UTC ISO-8601
+    state: str                       # REMIND_*
+    requested: bool                  # 사용자가 직접 부탁한 알림(하루 한도 예외)
+    attempts: int
+    wake_id: str | None
+    sent_at: str | None
+    item: "MemoryItem | None" = None  # 함께 읽은 기억 항목(`reminders_due`·`wake_items`가 채운다)
+
+
+@dataclass(frozen=True)
+class ProactiveSettings:
+    """먼저 말 걸기 설정(`meta.head_proactive`). 저장된 적 없으면 기본값과 revision 0."""
+
+    revision: int
+    enabled: bool
+    daily_limit: int
+    quiet_start: str                 # "HH:MM"(HEAD_TIMEZONE)
+    quiet_end: str
 
 
 @dataclass(frozen=True)
@@ -407,6 +447,50 @@ class MemoryStoreP(Protocol):
     def save_state(self, state: HeadState) -> None: ...
     def claude_settings(self) -> dict: ...
     def save_claude_settings(self, revision: int, folders: list[dict]) -> None: ...
+
+    # 먼저 말 걸기(V7.8, 계약 6절 **먼저 말 걸기**). 날짜의 유일한 원본은 `head_reminders`다
+    def proactive_settings(self) -> "ProactiveSettings": ...
+    def save_proactive_settings(self, revision: int, **changes: Any) -> "ProactiveSettings":
+        """`changes`의 키(enabled·daily_limit·quiet_start·quiet_end)만 바꾸고 revision을 1 올린다. 판이 다르면 `errors.revision_conflict`. 값 검증은 부르는 쪽이 한다."""
+        ...
+    def reminder_set(self, memory_id: str, due_at: str, requested: bool) -> None:
+        """날짜를 정하거나 바꾼다(상태 pending, 시도 0, wake_id·sent_at 비움). 같은 트랜잭션에서 그 항목의 `user_confirmed`를 1로 올린다.
+        항목이 없거나(`removed` 포함) 종류가 `REMINDABLE_KINDS`가 아니면 `ValueError`. 부르는 쪽 트랜잭션 안에서도 쓸 수 있다."""
+        ...
+    def reminder_clear(self, memory_id: str) -> bool:
+        """행을 지운다(있었으면 참). `user_confirmed`는 되돌리지 않는다."""
+        ...
+    def reminder_of(self, memory_id: str) -> "Reminder | None": ...
+    def remind_dates(self, memory_ids: list[str]) -> dict[str, str]:
+        """대기(pending)인 항목의 날짜만 `{memory_id: due_at}`로. 응답의 `remind_at`에 쓴다."""
+        ...
+    def reminders_due(self, now: str, requested_only: bool, after: tuple | None, limit: int) -> list["Reminder"]:
+        """pending·`due_at <= now`·현재 항목(active·stale)을 (부탁한 것 먼저, due_at, memory_id) 순으로 `limit`건, `item`을 채워 돌려준다.
+        `after`는 앞 쪽 마지막 행의 정렬 키 `(0 if requested else 1, due_at, memory_id)`(None이면 처음부터). 관리 범위는 거르지 않는다(부르는 쪽이 `Scope`로)."""
+        ...
+    def wake_claim(self, wake_id: str, memory_ids: list[str], counted: bool, day: str) -> None:
+        """고른 pending 행을 sending으로 바꾸고 wake_id를 적는다. `counted`면 `head_wake_day`를 그 날짜로 +1(날짜가 바뀌었으면 1부터). 부르는 쪽 트랜잭션 안에서 쓴다."""
+        ...
+    def wake_items(self, wake_id: str) -> list["Reminder"]:
+        """그 깨우기의 sending 행을 (부탁한 것 먼저, due_at, memory_id) 순으로, `item`을 채워."""
+        ...
+    def wakes_sending(self) -> list[str]: ...
+    def wake_settle(self, wake_id: str, now: str, max_attempts: int, retry_at: str) -> str:
+        """그 깨우기의 전달(`deliveries.head_wake`) 상태로 정산한다(한 트랜잭션, 멱등). done → 행을 sent(`sent_at = now`)로 하고 다시 시도 시각을 지운다(SETTLE_SENT).
+        queued·running → 그대로(SETTLE_LIVE). 그 밖(failed, 전달 없음) → pending으로 되돌리고 시도 +1(시도가 `max_attempts`에 닿으면 failed), 다시 시도 시각을 `retry_at`으로 적는다(SETTLE_RETRY).
+        `state = sending AND wake_id = ?`인 행만 바꾼다. 바꿀 행이 없으면 아무것도(다시 시도 시각도) 건드리지 않는다(SETTLE_NONE)."""
+        ...
+    def wake_active(self) -> bool:
+        """`head_wake`가 있는 queued·running 전달이 있는가."""
+        ...
+    def wake_turn(self, profile: str, hermes_session_id: str) -> bool:
+        """그 프로필·Hermes 세션에 `head_wake`가 있는 running 전달이 있는가(도구 관문·진입점 거절용)."""
+        ...
+    def wake_day(self, day: str) -> int: ...
+    def wake_retry_at(self) -> str | None: ...
+    def set_wake_retry_at(self, value: str | None) -> None: ...
+    def wake_topic_id(self) -> str | None: ...
+    def set_wake_topic_id(self, topic_id: str) -> None: ...
     def reset_indexes(self) -> None: ...
 
     # 관리 켬/끔(`head_scope`). 행이 없으면 켬이다

@@ -1,4 +1,4 @@
-// 설정 > 업무 관리 > 관제실(헤드 지정·정리 담당·정리 상태·직원별 헤드 관리·관제 기록부). 작업 head-control-room.
+// 설정 > 업무 관리 > 관제실(헤드 지정·정리 담당·정리 상태·직원별 헤드 관리·먼저 말 걸기·관제 기록부). 작업 head-control-room.
 // 관제실 칸의 화면 설정(보이기·누르면 갈 곳)은 펫 탭, 고용 템플릿과 직원 한 명의 '관제탑 관리'는 직원 탭에 있다.
 import HejoCore
 import SwiftUI
@@ -21,6 +21,7 @@ private struct ControlRoomSettingsPage: View {
             memoryProfileCard
             statusCard
             scopeCard
+            ProactiveSettingsView(model: model)
             memoryCard
             ClaudeMemorySettingsView(model: model)
         }
