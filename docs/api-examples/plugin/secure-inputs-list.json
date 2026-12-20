@@ -15,8 +15,8 @@
     "items": [
       {
         "id": "sin_example_1",
-        "mode": "text",
-        "label": "2단계 인증번호",
+        "mode": "keypad",
+        "label": "결제 비밀번호",
         "origin": "https://example.com",
         "expires": 1899996400
       }
