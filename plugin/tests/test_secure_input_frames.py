@@ -76,18 +76,22 @@ class Frames(FakePage):
                 else:
                     result = {"node": {"nodeName": "INPUT", "backendNodeId": self.node}}
             elif method == "Runtime.callFunctionOn":
-                result = {"result": {"value": True}}
+                assert params["objectId"] == "child"
+                if params["arguments"]:
+                    arg, = params["arguments"]
+                    self.inserted.append((session, arg["value"]))
+                    result = {"result": {"value": "entered"}}
+                    if self.reload_after:
+                        self.loaders["child"] = "replaced"
+                    if self.lose_reply:
+                        await ws.close()
+                        return
+                else:
+                    result = {"result": {"value": True}}
+                    if self.intercept:
+                        self.intercept()
             elif method == "DOM.focus":
                 self.focus_calls.append((session, params["backendNodeId"]))
-                if self.intercept:
-                    self.intercept()
-            elif method == "Input.insertText":
-                self.inserted.append((session, params["text"]))
-                if self.reload_after:
-                    self.loaders["child"] = "replaced"
-                if self.lose_reply:
-                    await ws.close()
-                    return
             else:
                 raise AssertionError(method)
             reply = {"id": msg["id"], "result": result}
@@ -123,7 +127,7 @@ async def test_recipient_origin_and_fresh_session(hermes_home, separate, same_or
         assert item["origin"] == expected and set(item) == {"id", "mode", "label", "origin", "expires"}
         assert await browser_cdp.insert_text(focus, "synthetic") == "entered"
     recipient = "session-2" if separate else None
-    assert page.focus_calls == [(recipient, 51)]
+    assert page.focus_calls == []
     assert page.inserted == [(recipient, "synthetic")]
     assert "sibling" not in page.worlds
 
@@ -165,7 +169,7 @@ async def test_stale_path_never_sends(change):
         elif change == "intercept-document":
             page.intercept = lambda: page.loaders.update(child="reloaded")
         assert await browser_cdp.insert_text(focus, "synthetic") == "stale"
-    assert page.focus_calls == ([("session-2", 51)] if change.startswith("intercept-") else [])
+    assert page.focus_calls == []
     assert page.inserted == []
 
 

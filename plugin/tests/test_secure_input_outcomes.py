@@ -47,9 +47,7 @@ async def test_incomplete_keypad_tree_cannot_establish_unique_buttons(children):
     page = Page()
     async with page.running() as url:
         focus = await cdp.focus_snapshot(url, binding=PAGE, element=False)
-        assert focus is not None
-        page.calls.clear()
-        assert await cdp.press_keypad(focus, "1") == "keypad_not_found"
+        assert focus is None
     assert "Runtime.evaluate" not in page.methods()
     assert "Input.dispatchMouseEvent" not in page.methods()
 
@@ -63,7 +61,7 @@ async def test_text_delivery_boundary(monkeypatch, fault, caplog):
 
     async def call(client, method, *args, **kwargs):
         result = await original(client, method, *args, **kwargs)
-        if method == "Input.insertText":
+        if page.inserted and method == "Runtime.callFunctionOn":
             if fault == "timeout":
                 await asyncio.Future()
             if fault == "reply":
@@ -83,7 +81,35 @@ async def test_text_delivery_boundary(monkeypatch, fault, caplog):
         outcome = await cdp.insert_text(focus, sample, live=lambda: fault != "denied", timeout=1)
     assert outcome == ("stale" if fault == "denied" else "unconfirmed")
     assert len(page.inserted) == (0 if fault == "denied" else 1)
-    assert all(sample not in str(params) for method, params in page.calls if method != "Input.insertText")
+    deliveries = [method for method, params in page.calls if sample in str(params)]
+    assert deliveries == ([] if fault == "denied" else ["Runtime.callFunctionOn"])
     assert sample not in caplog.text
-    assert any(method == "Runtime.callFunctionOn" and params.get("arguments", [])[-1:] ==
-               [{"value": fault not in ("timeout", "reply", "denied")}] for method, params in page.calls)
+
+
+@pytest.mark.parametrize("fault, expected, count", [
+    ("normal", "entered", 2), ("reply", "unconfirmed", 1), ("replacement", "stale", 0),
+    ("partial", "unconfirmed", 1), ("missing", "keypad_not_found", 0),
+])
+@async_test
+async def test_button_identity_and_delivery_boundary(monkeypatch, fault, expected, count):
+    page = FakePage()
+    original = cdp._Conn.call
+
+    async def call(client, method, *args, **kwargs):
+        result = await original(client, method, *args, **kwargs)
+        if len(page.presses) == 1 and method == "Runtime.callFunctionOn":
+            if fault == "reply":
+                raise ConnectionError()
+            if fault == "partial":
+                page.button_node = 82
+        return result
+
+    async with page.running() as url:
+        focus = await cdp.focus_snapshot(url, binding=PAGE, element=False)
+        assert focus is not None
+        if fault == "replacement":
+            page.button_node = 82
+        monkeypatch.setattr(cdp._Conn, "call", call)
+        assert await cdp.press_keypad(focus, "12" if fault == "missing" else "11") == expected
+    assert page.presses == [81] * count
+    assert "Input.dispatchMouseEvent" not in page.methods()

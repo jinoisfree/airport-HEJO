@@ -140,8 +140,10 @@ async def _prepare(env: Env, name: str) -> None:
         target = {"secure-input-stale.json": "changed", "secure-input-rejected.json": "too-short",
                   "secure-input-unconfirmed.json": "reply-lost"}.get(name, "page")
         focus = Focus("http://127.0.0.1:9", target, "ws://127.0.0.1:9/devtools/page/x", "https://example.com", 7)
-        pending = secure.create(profile="atlas", session="sess_example", topic_id="topic_example_1", mode="text",
-                                label="2단계 인증번호", focus=focus, live=lambda: True)
+        keypad = name == "secure-inputs-list.json"
+        pending = secure.create(profile="atlas", session="sess_example", topic_id="topic_example_1",
+                                mode="keypad" if keypad else "text",
+                                label="결제 비밀번호" if keypad else "2단계 인증번호", focus=focus, live=lambda: True)
         secure._items.pop(pending.id)
         pending.id = "sin_example_1"
         secure._items[pending.id] = pending

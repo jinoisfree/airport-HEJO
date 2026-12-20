@@ -13,7 +13,6 @@ import json
 import logging
 import math
 import os
-import secrets
 import ssl
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -388,9 +387,12 @@ _KEYPAD_SCAN = r"""(identify => {
   const vw = window.innerWidth, vh = window.innerHeight;
   const pressable = (el, style) => {
     const tag = el.tagName;
-    if (tag === 'BUTTON' || tag === 'A') return true;
+    if (tag === 'BUTTON') return true;
+    if (tag === 'A') return !identify;
     if (tag === 'INPUT') { const t = (el.getAttribute('type') || '').toLowerCase(); return t === 'button' || t === 'submit'; }
-    if ((el.getAttribute('role') || '').toLowerCase() === 'button' || el.hasAttribute('onclick')) return true;
+    if ((el.getAttribute('role') || '').toLowerCase() === 'button') return true;
+    if (identify) return false;
+    if (el.hasAttribute('onclick')) return true;
     return style.cursor === 'pointer';
   };
   const label = (el) => el.tagName === 'INPUT' ? (el.value || '') : (el.innerText || '');
@@ -399,6 +401,8 @@ _KEYPAD_SCAN = r"""(identify => {
     for (const el of roots[i].querySelectorAll('*')) {
       if (el.shadowRoot) roots.push(el.shadowRoot);
       if (el.tagName === 'INPUT' && !pressable(el)) continue;
+      if (identify && (!pressable(el) || el.matches(':disabled,[aria-disabled="true"]') ||
+                       !el.checkVisibility({checkOpacity:true, checkVisibilityCSS:true}))) continue;
       const raw = el.tagName === 'INPUT' ? (el.value || '') : (el.textContent || '');
       if (!/^\s*[0-9]\s*$/.test(raw)) continue;
       const text = label(el).trim();
@@ -418,10 +422,16 @@ _KEYPAD_SCAN = r"""(identify => {
   }
   if (identify && roots.length > 256) return null;
   const out = {};
+  let group;
   for (const [el, text, cx, cy] of found) {
     let up = el.parentElement, inner = false;
     while (up) { if (hits.has(up)) { inner = true; break; } up = up.parentElement; }
-    if (!inner) (out[text] = out[text] || []).push(identify ? [cx, cy, identify(el, text, cx, cy)] : [cx, cy]);
+    if (inner) continue;
+    if (identify) {
+      if (group && group !== el.parentNode) return null;
+      group = el.parentNode;
+    }
+    (out[text] = out[text] || []).push(identify ? [cx, cy, identify(el, text, cx, cy)] : [cx, cy]);
   }
   return out;
 })"""
@@ -437,8 +447,8 @@ _SECURE_KEYPAD_JS = _KEYPAD_SCAN + r"""((el, text, cx, cy) => {
 })"""
 
 
-def _frame_ids(tree: object, *, strict: bool = False) -> list[str]:
-    ids: list[str] = []
+def _frames(tree: object, *, strict: bool = False) -> dict[str, dict]:
+    ids: dict[str, dict] = {}
     stack = [tree]
     while stack and len(ids) < _MAX_FRAMES:
         node = stack.pop()
@@ -448,7 +458,7 @@ def _frame_ids(tree: object, *, strict: bool = False) -> list[str]:
         if strict and (not isinstance(fid, str) or not fid or fid in ids or not isinstance(children, list)):
             raise _Refused("invalid frame tree")
         if isinstance(fid, str):
-            ids.append(fid)
+            ids[fid] = frame
         if isinstance(children, list):
             stack.extend(reversed(children))
     if strict and (stack or not ids):
@@ -529,6 +539,8 @@ class _Keypad(_FrameSessions):
     def __init__(self, conn: _Conn):
         super().__init__(conn)
         self._worlds: dict[tuple[str | None, str], int] = {}
+        self.frames: dict[str, tuple[str | None, dict]] = {}
+        self.layout: dict = {}
         self.buttons: dict[str, _Button] | None = {} if conn.secure_input else None
 
     async def _origin(self, session: str | None) -> tuple[float, float] | None:
@@ -568,6 +580,7 @@ class _Keypad(_FrameSessions):
         found: dict[str, list[tuple[float, float]]] = {}
         if self.buttons is not None:
             self.buttons.clear()
+            self.frames.clear()
         oopif_frames = {root for _parent, root in self._sessions.values()}
         frames = 0
         for session in [None, *self._sessions]:
@@ -575,10 +588,14 @@ class _Keypad(_FrameSessions):
             if base is None:
                 continue
             tree = (await self._conn.call("Page.getFrameTree", None, session)).get("frameTree")
-            ids = _frame_ids(tree, strict=self.buttons is not None)
+            ids = _frames(tree, strict=self.buttons is not None)
             for index, frame_id in enumerate(ids):
                 if index and frame_id in oopif_frames:
                     continue  # 다른 프로세스 프레임은 자기 세션에서 읽는다(두 번 세지 않는다)
+                if self.buttons is not None:
+                    if frame_id in self.frames or index == 0 and session and self._sessions[session][1] != frame_id:
+                        raise _Refused("unexpected frame")
+                    self.frames[frame_id] = (session, ids[frame_id])
                 frames += 1
                 if frames > _MAX_FRAMES:
                     raise _Refused("too many frames")
@@ -586,9 +603,16 @@ class _Keypad(_FrameSessions):
                 if offset is None:
                     continue
                 left, top = base[0] + offset[0], base[1] + offset[1]
-                for digit, points in (await self._scan_frame(session, frame_id)).items():
+                layout = await self._scan_frame(session, frame_id)
+                if layout and self.buttons is not None:
+                    if self.buttons:
+                        raise _Refused("multiple keypad frames")
+                    self.layout = layout
+                for digit, points in layout.items():
                     if digit not in _DIGITS or not isinstance(points, list):
                         raise _Refused("keypad shape")
+                    if self.buttons is not None and len(points) != 1:
+                        raise _Refused("ambiguous digit")
                     for point in points:
                         count = 2 if self.buttons is None else 3
                         if not isinstance(point, list) or len(point) != count or not _point(*point[:2]):
@@ -676,84 +700,112 @@ _USABLE_JS = _ACTIVE_JS + r"""
 """
 _USABLE_FN = "function () {" + _USABLE_JS + "return usable(); }"
 
-# 브라우저 내부에서만 실제 이벤트와 변경 결과를 대조한다. 연결 유실 때도 감시를 해제한다.
-_WATCH_JS = r"""
-  const controller = new AbortController();
-  const options = {capture: true, signal: controller.signal};
-  const timer = setTimeout(() => this[key](false), 5000);
-  this[key] = check => {
-    controller.abort();
-    clearTimeout(timer);
-    delete this[key];
-    return check && confirmed();
-  };
-"""
-_WATCH_TEXT_FN = "function (key, units) {" + _USABLE_JS + r"""
-  if (!usable()) return null;
-  const rich = this.isContentEditable && !this.matches('input,textarea');
+# 값은 이 동기 호출의 인자 하나로만 넘긴다. beforeinput 핸들러가 상태를 바꿀 수 있어
+# 호출 전후에 같은 요소, 원래 값과 선택 범위를 검사한다.
+_INSERT_FN = "function (value) {" + _USABLE_JS + r"""
+  if (!usable()) return 'stale';
+  const focused = document.hasFocus();
+  const rich = !this.matches('input,textarea');
   const read = () => rich ? this.textContent : this.value;
   const original = read();
-  let start = this.selectionStart, end = this.selectionEnd;
-  if (rich) {
-    const selection = window.getSelection();
-    if (selection.rangeCount !== 1) return null;
-    const range = selection.getRangeAt(0);
-    if (!this.contains(range.commonAncestorContainer)) return null;
+  const type = this.type;
+  const whole = this.tagName === 'INPUT' && ['email','number'].includes(type);
+  // 선택 범위를 알 수 없는 칸은 비어 있을 때만 허용한다. 잘못된 숫자를 대입하면
+  // 브라우저 콘솔에 값이 출력될 수 있으므로 대입 전 문법과 유한성을 검사한다.
+  const multiple = this.multiple;
+  if (whole && (original !== '' || this.validity.badInput)) return 'rejected';
+  if (type === 'number' && (!/^-?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$/.test(value) ||
+                            !Number.isFinite(Number(value)))) return 'rejected';
+  if (type === 'email' && (multiple ? value.split(',') : [value]).some(v => v.trim() !== v)) return 'rejected';
+  const selection = () => {
+    if (!usable() || (focused && !document.hasFocus()) || this.type !== type ||
+        this.multiple !== multiple || read() !== original) return null;
+    if (whole) return this.validity.badInput ? null : {start:0, end:0};
+    if (!rich) {
+      const start = this.selectionStart, end = this.selectionEnd;
+      if (!Number.isInteger(start) || !Number.isInteger(end)) return null;
+      return {start, end};
+    }
+    const sel = window.getSelection();
+    if (sel.rangeCount !== 1) return null;
+    const range = sel.getRangeAt(0).cloneRange();
+    const node = range.startContainer;
+    // 여러 요소를 삭제하면 사용자 정의 요소의 콜백이 삽입 도중 실행될 수 있다.
+    if (!this.contains(node) || node !== range.endContainer ||
+        (node !== this && (!node.parentElement?.isContentEditable || node.nodeType !== Node.TEXT_NODE)) ||
+        (!range.collapsed && node === this)) return null;
     const prefix = document.createRange();
     prefix.selectNodeContents(this);
-    prefix.setEnd(range.startContainer, range.startOffset);
-    start = prefix.toString().length;
-    end = start + range.toString().length;
-  }
-  const known = Number.isInteger(start) && Number.isInteger(end);
-  if (!rich && this.maxLength >= 0 &&
-      (known ? original.length - (end - start) + units : units) > this.maxLength) return false;
-  let before = 0, after = 0, data, valid = false;
-  const matches = e => e.isTrusted && e.composedPath()[0] === this &&
-                       e.inputType === 'insertText' && typeof e.data === 'string' && e.data.length === units;
-  const confirmed = () => {
-    if (before !== 1 || after !== 1 || !valid || !usable()) return false;
-    const current = read();
-    if (known) return current === original.slice(0, start) + data + original.slice(end);
-    // number·email은 선택 범위를 공개하지 않는다. 한 번의 삽입·선택 교체로 설명되는지 확인한다.
-    const removed = original.length + units - current.length;
-    if (removed < 0 || removed > original.length || current === original) return false;
-    for (let i = current.indexOf(data); i >= 0; i = current.indexOf(data, i+1)) {
-      if (current.slice(0, i) === original.slice(0, i) &&
-          current.slice(i + units) === original.slice(i + removed)) return true;
-    }
-    return false;
+    prefix.setEnd(node, range.startOffset);
+    const start = prefix.toString().length;
+    return {start, end:start + range.toString().length, range, node, offset:range.startOffset};
   };
-""" + _WATCH_JS + r"""
-  this.addEventListener('beforeinput', e => {
-    before++;
-    if (matches(e) && read() === original) data = e.data;
-  }, options);
-  this.addEventListener('input', e => {
-    after++;
-    valid = matches(e) && e.data === data;
-  }, options);
-  return true;
+  const fits = ({start, end}) => rich || this.maxLength < 0 ||
+      original.length - (end - start) + value.length <= this.maxLength;
+  const first = selection();
+  if (!first) return 'stale';
+  if (!fits(first)) return 'rejected';
+  const options = {bubbles:true, composed:true, inputType:'insertText'};
+  const dispatch = event => {
+    let received = false;
+    const observe = e => { if (e === event) received = true; };
+    this.addEventListener(event.type, observe);
+    try {
+      return this.dispatchEvent(event) && received;
+    } finally {
+      this.removeEventListener(event.type, observe);
+    }
+  };
+  if (!dispatch(new InputEvent('beforeinput', {...options, cancelable:true}))) return 'unconfirmed';
+  const next = selection();
+  if (!next || first.start !== next.start || first.end !== next.end ||
+      first.node !== next.node || first.offset !== next.offset) return 'stale';
+  if (!fits(next)) return 'rejected';
+  const {start, end, range} = next;
+  const expected = original.slice(0, start) + value + original.slice(end);
+  if (rich) {
+    range.deleteContents();
+    const text = document.createTextNode(value);
+    range.insertNode(text);
+    window.getSelection().collapse(text, value.length);
+  } else if (whole) {
+    this.value = value;
+  } else {
+    this.setRangeText(value, start, end, 'end');
+  }
+  if (read() !== expected || !usable()) return 'unconfirmed';
+  return dispatch(new InputEvent('input', options)) && usable() && read() === expected
+      ? 'entered' : 'unconfirmed';
 }"""
 
-_WATCH_CLICK_FN = r"""function (key, marker) {
+# 중앙에 겹친 자식 노드에서 스캔 당시의 실제 버튼까지 올라간다.
+_BUTTON_FN = r"""function (marker) {
   let button = this;
   const ids = globalThis.hejoButtons;
   while (button && ids.get(button)?.id !== marker) button = button.parentElement;
-  if (!button || !button.isConnected || button.matches(':disabled')) return false;
-  const {text, cx, cy} = ids.get(button);
-  const r = button.getBoundingClientRect();
-  const label = button.tagName === 'INPUT' ? button.value : button.innerText;
-  if (label.trim() !== text || r.left + r.width/2 !== cx || r.top + r.height/2 !== cy) return false;
-  let clicks = 0;
-  const confirmed = () => clicks === 1;
-""" + _WATCH_JS + r"""
-  button.addEventListener('click', e => {
-    if (e.isTrusted && e.button === 0 && e.composedPath().includes(button)) clicks++;
-  }, options);
-  return true;
+  return button;
 }"""
-_FINISH_FN = "function (key, check) { return typeof this[key] === 'function' && this[key](check); }"
+
+_CLICK_FN = "function (layout, marker) {" + r"""
+  if (!this.isConnected || this.ownerDocument !== document || this.matches(':disabled') ||
+      globalThis.hejoButtons.get(this)?.id !== marker) return 'stale';
+  const current = """ + _SECURE_KEYPAD_JS + r""";
+  if (JSON.stringify(current) !== JSON.stringify(layout)) return 'stale';
+  let clicks = 0, event;
+  const observe = e => {
+    if (e.button === 0 && e.composedPath()[0] === this) {
+      clicks++;
+      event = e;
+    }
+  };
+  this.addEventListener('click', observe);
+  try {
+    HTMLElement.prototype.click.call(this);
+    return clicks === 1 && !event.defaultPrevented ? 'entered' : 'unconfirmed';
+  } finally {
+    this.removeEventListener('click', observe);
+  }
+}"""
 
 _MAX_ORIGIN = 2048
 
@@ -763,6 +815,16 @@ class _Document:
     frame_id: str
     loader_id: str
     origin: str
+
+
+@dataclass(frozen=True)
+class _Key:
+    digit: str
+    backend: int
+    x: float
+    y: float
+    local_x: float
+    local_y: float
 
 
 @dataclass(frozen=True)
@@ -776,6 +838,7 @@ class Focus:
     node: int | None = None
     top_origin: str | None = None
     documents: tuple[_Document, ...] = ()
+    keys: tuple[_Key, ...] = ()
 
 
 def _http_origin(value: object) -> str | None:
@@ -905,19 +968,22 @@ async def _focus_snapshot(cdp_url: str, binding: tuple[str, str], element: bool)
     ws_url = await _bound_url(cdp_url, target_id)
     async with _connect(ws_url, _quiet) as ws:
         conn = _Conn(ws, secure_input=True)
+        keys = ()
         if element:
             sessions = _FrameSessions(conn)
             await sessions.attach()
             path, node, _ = await _focus_path(conn, sessions, binding)
         else:
-            top, _ = await _document(conn, None, await _bound_tree(conn, binding))
-            path, node = (top,), None
-        return Focus(cdp_url, target_id, ws_url, path[-1].origin, node, path[0].origin, path)
+            keypad = _Keypad(conn)
+            await keypad.attach()
+            path, keys, _ = await _keypad_snapshot(conn, keypad, binding)
+            node = None
+        return Focus(cdp_url, target_id, ws_url, path[-1].origin, node, path[0].origin, path, keys)
 
 
 async def focus_snapshot(cdp_url: str, *, binding: tuple[str, str], element: bool = True,
                          timeout: float = 4.0) -> Focus | None:
-    """확인된 작업 문서의 수신 출처와 초점 요소를 기억한다. 숫자판은 최상위 문서만 기억한다."""
+    """확인된 작업 문서의 수신 출처와 초점 요소 또는 숫자판을 기억한다."""
     return await _guarded(_focus_snapshot(cdp_url, binding, element), timeout, "보안 입력 대상을 읽지 못했습니다", None)
 
 
@@ -926,36 +992,17 @@ class _Attempt:
     live: Callable[[], bool] | None
     sent: bool = False
 
-    async def deliver(self, conn: _Conn, element: _Element, *, text: str | None = None,
-                      button: _Button | None = None) -> str:
-        key = secrets.token_hex(16)
-        finished = False
-        try:
-            if button is None:
-                units = len(text.encode("utf-16-le")) // 2
-                ready = await element.call(conn, _WATCH_TEXT_FN, key, units)
-                if ready is False:
-                    return REJECTED
-            else:
-                ready = await element.call(conn, _WATCH_CLICK_FN, key, button.marker)
-                if ready is False:
-                    return SECURE_KEYPAD_NOT_FOUND
-            if ready is not True or (self.live is not None and not self.live()):
-                return STALE
-            # 송신 시작부터 응답·이벤트·문서를 모두 확인하기 전까지는 미입력으로 단정하지 않는다.
-            self.sent = True
-            if button is None:
-                await conn.call("Input.insertText", {"text": text}, element.session)
-            else:
-                await _press(conn, button.x, button.y)
-            confirmed = await element.call(conn, _FINISH_FN, key, True)
-            finished = True
-            return ENTERED if confirmed is True else UNCONFIRMED
-        finally:
-            if not finished:
-                # 끊긴 연결에서 이 정리도 실패하면 격리 세계의 타이머가 감시를 해제한다.
-                async with asyncio.timeout(0.25):
-                    await element.call(conn, _FINISH_FN, key, False)
+    async def deliver(self, conn: _Conn, element: _Element, function: str, *args) -> str:
+        if self.live is not None and not self.live():
+            return STALE
+        # 응답을 잃으면 미입력으로 단정하지 않는다. 쓰기 전 거절 응답만 예외다.
+        previous = self.sent
+        self.sent = True
+        result = await element.call(conn, function, *args)
+        if result in (STALE, REJECTED):
+            self.sent = previous
+            return result
+        return ENTERED if result == ENTERED else UNCONFIRMED
 
 
 async def _check_top(conn: _Conn, top: _Document) -> dict:
@@ -963,6 +1010,16 @@ async def _check_top(conn: _Conn, top: _Document) -> dict:
     if tree["frame"].get("securityOrigin") != top.origin:
         raise _Refused("changed origin")
     return tree
+
+
+async def _check_path(conn: _Conn, sessions: _FrameSessions, path: tuple[_Document, ...]) -> None:
+    tree = await _check_top(conn, path[0])
+    session = None
+    for doc in path[1:]:
+        tree, session = await _subtree(conn, sessions, tree, session, doc.frame_id)
+        frame = tree["frame"]
+        if (frame["id"], frame["loaderId"], frame["securityOrigin"]) != (doc.frame_id, doc.loader_id, doc.origin):
+            raise _Refused("changed document")
 
 
 async def _insert_text(conn: _Conn, focus: Focus, value: str, attempt: _Attempt) -> str:
@@ -973,20 +1030,13 @@ async def _insert_text(conn: _Conn, focus: Focus, value: str, attempt: _Attempt)
     path, node, element = await _focus_path(conn, sessions, binding)
     if path != focus.documents or node != focus.node:
         return STALE
-    await conn.call("DOM.focus", {"backendNodeId": node}, element.session)
-    path, node, current = await _focus_path(conn, sessions, binding)
-    if path != focus.documents or node != focus.node or current.session != element.session:
+    # 경로를 읽는 동안 상위 프레임의 초점이 바뀌었는지도 확인한다.
+    current, backend, recipient = await _focus_path(conn, sessions, binding)
+    if current != path or backend != node or recipient.session != element.session:
         return STALE
-    result = await attempt.deliver(conn, current, text=value)
+    result = await attempt.deliver(conn, recipient, _INSERT_FN, value)
     if result == ENTERED:
-        # 입력 후 DOM 속성을 다시 가져오지 않는다. 같은 문서의 객체에 설치한 감시에서만 확인한다.
-        tree = await _check_top(conn, top)
-        session = None
-        for doc in path[1:]:
-            tree, session = await _subtree(conn, sessions, tree, session, doc.frame_id)
-            frame = tree["frame"]
-            if (frame["id"], frame["loaderId"], frame["securityOrigin"]) != (doc.frame_id, doc.loader_id, doc.origin):
-                return UNCONFIRMED
+        await _check_path(conn, sessions, path)
     return result
 
 
@@ -1011,36 +1061,70 @@ async def _hit_button(conn: _Conn, keypad: _Keypad, button: _Button) -> _Element
         raise _Refused("wrong hit frame")
     resolved = await conn.call("DOM.resolveNode", {"backendNodeId": hit["backendNodeId"],
                                                   "executionContextId": button.context}, button.session)
-    return _Element(button.session, resolved["object"]["objectId"])
+    result = await conn.call("Runtime.callFunctionOn", {
+        "objectId": resolved["object"]["objectId"], "functionDeclaration": _BUTTON_FN,
+        "arguments": [{"value": button.marker}], "silent": True,
+    }, button.session)
+    obj = result["result"]
+    if "exceptionDetails" in result or obj.get("subtype") != "node" or not obj.get("objectId"):
+        raise _Refused("covered button")
+    return _Element(button.session, obj["objectId"])
+
+
+async def _keypad_snapshot(conn: _Conn, keypad: _Keypad, binding: tuple[str, str]
+                           ) -> tuple[tuple[_Document, ...], tuple[_Key, ...], dict[str, _Element]]:
+    await _bound_tree(conn, binding)
+    size = _viewport(await conn.call("Page.getLayoutMetrics"))
+    found = await keypad.scan()
+    if not size or not found or not keypad.buttons:
+        raise _Refused("missing keypad")
+    # 일반 미리보기와 달리 한 수신 문서까지의 전체 경로를 고정한다.
+    frame_id = next(iter(keypad.buttons.values())).frame
+    path = []
+    while frame_id:
+        session, frame = keypad.frames[frame_id]
+        doc, _ = await _document(conn, session, {"frame": frame})
+        if doc in path:
+            raise _Refused("cyclic frame path")
+        path.append(doc)
+        frame_id = frame.get("parentId")
+    path.reverse()
+    if (path[0].frame_id, path[0].loader_id) != binding:
+        raise _Refused("wrong keypad document")
+
+    keys, elements = [], {}
+    for digit, button in sorted(keypad.buttons.items()):
+        if _only(found, digit, *size) is None or not _point(button.x, button.y):
+            raise _Refused("invisible button")
+        element = await _hit_button(conn, keypad, button)
+        node = (await conn.call("DOM.describeNode", {"objectId": element.obj, "depth": 0}, element.session))["node"]
+        backend = node.get("backendNodeId")
+        if type(backend) is not int or backend <= 0 or any(k.backend == backend for k in keys):
+            raise _Refused("invalid button")
+        x, y, _ = keypad.layout[digit][0]
+        keys.append(_Key(digit, backend, button.x, button.y, x, y))
+        elements[digit] = element
+    await _check_path(conn, keypad, tuple(path))
+    return tuple(path), tuple(keys), elements
 
 
 async def _press_keypad(conn: _Conn, focus: Focus, digits: str, attempt: _Attempt) -> str:
-    top, = focus.documents
+    top = focus.documents[0]
     keypad = _Keypad(conn)
     await keypad.attach()
-    await _check_top(conn, top)
-    size = _viewport(await conn.call("Page.getLayoutMetrics"))
-    if size is None:
-        return STALE
-    initial = None
     for digit in digits:
-        try:
-            found = await keypad.scan()
-            if any(_only(found, needed, *size) is None for needed in set(digits)):
-                return SECURE_KEYPAD_NOT_FOUND
-            if initial is None:
-                initial = keypad.buttons.copy()
-            elif initial != keypad.buttons:
-                return SECURE_KEYPAD_NOT_FOUND
-            button = initial[digit]
-            element = await _hit_button(conn, keypad, button)
-        except _Refused:
+        path, keys, elements = await _keypad_snapshot(conn, keypad, (top.frame_id, top.loader_id))
+        if path != focus.documents or keys != focus.keys:
+            return STALE
+        if not set(digits) <= elements.keys():
             return SECURE_KEYPAD_NOT_FOUND
-        await _check_top(conn, top)
-        result = await attempt.deliver(conn, element, button=button)
+        # 다른 버튼을 대조하는 동안 부모 프레임 위에 가림막이 생겼는지 마지막으로 확인한다.
+        button = keypad.buttons[digit]
+        await _hit_button(conn, keypad, button)
+        result = await attempt.deliver(conn, elements[digit], _CLICK_FN, keypad.layout, button.marker)
         if result != ENTERED:
             return result
-        await _check_top(conn, top)
+        await _check_path(conn, keypad, path)
     return ENTERED
 
 

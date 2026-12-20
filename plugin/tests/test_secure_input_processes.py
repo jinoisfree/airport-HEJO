@@ -61,7 +61,7 @@ class _Pool:
 
 @pytest.mark.parametrize("mode, outcome", [
     ("text", "entered"), ("keypad", "cancelled"), ("text", "lost"), ("text", "unconfirmed"),
-    ("keypad", "unconfirmed"), ("text", "rejected"),
+    ("keypad", "unconfirmed"), ("text", "rejected"), ("text", "stale"), ("keypad", "stale"),
 ])
 @async_test
 async def test_registered_tool_without_web_runtime(tmp_path, monkeypatch, caplog, mode, outcome):
@@ -113,7 +113,7 @@ async def test_registered_tool_without_web_runtime(tmp_path, monkeypatch, caplog
                 assert capture.await_args.kwargs["binding"] == binding
                 assert (await env.ok(await env.get("/topics/other/secure-inputs")))["items"] == []
                 path = "/secure-inputs/" + card["id"]
-                if outcome in ("entered", "unconfirmed", "rejected"):
+                if outcome in ("entered", "unconfirmed", "rejected", "stale"):
                     response = await env.post(path, {"value": marker})
                     result = response.json()
                     if outcome == "entered":
@@ -138,7 +138,7 @@ async def test_registered_tool_without_web_runtime(tmp_path, monkeypatch, caplog
                 assert pid != os.getpid()
                 reply = json.loads(raw)
                 # 세대 변경으로 권한을 잃으면 중계는 결과를 보내지 않는다. 도구는 전송 여부를 단정할 수 없다.
-                expected = {"status": {"lost": "unconfirmed", "rejected": "failed"}.get(outcome, outcome)}
+                expected = {"status": {"lost": "unconfirmed", "rejected": "failed", "stale": "failed"}.get(outcome, outcome)}
                 if outcome == "entered":
                     expected["length"] = len(marker)
                 assert reply == expected
