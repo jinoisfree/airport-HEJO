@@ -12,6 +12,10 @@ from hejo_app.runner import HermesError
 
 from .test_acceptance_delegation import HEAD, delegate, stage, turns
 
+# 간접 호출(tool_call)에서 형식 확인이 탭 확인과 보안 입력 사이에 끼지 않게 하는 안내(AC-08).
+BRIDGE_ORDER = ("이 도구를 tool_call로 불러야 하면 형식 확인(tool_search·tool_describe)은 작업 탭 확인 전에 끝내고, "
+                "확인 성공 직후에는 tool_call로 이 도구 하나만 호출하세요.")
+
 
 @async_test
 async def test_secure_guidance_on_first_and_later_head_answers_only(hermes_home):
@@ -36,6 +40,7 @@ async def test_secure_guidance_on_first_and_later_head_answers_only(hermes_home)
             assert "entered일 때만 다음 단계로 진행" in text
             assert 'f = cdp("Page.getFrameTree")["frameTree"]["frame"]\nprint("HEJO_TAB", f["id"], f["loaderId"])' in text
             assert "browser_exec" in text and "성공 직후 다른 도구 없이" in text
+            assert BRIDGE_ORDER in secure_input_tool.INPUT_GUIDANCE and BRIDGE_ORDER in text
             assert "자동으로 재요청하지 마세요" in text and "unconfirmed" in text and "다시 보내지 마세요" in text
             assert "로그인 상태나 해당 주문 접수·완료 표시를 별도로 확인" in text
             assert "로그인·주문·결제를 반복하지 마세요" in text and "결제 승인을 대신하지 않습니다" in text

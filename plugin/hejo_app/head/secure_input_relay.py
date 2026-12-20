@@ -9,6 +9,8 @@ from .secure_input import ENTERED, validate_result
 from .secure_input_tool import TAB_PROBE, TOOLSET, _parse, failed
 from .vault_relay import VaultRelay, _identifier, _MAX_CALLS, _MAX_RECEIPTS
 
+BRIDGE = "tool_call"
+
 
 def _clean(row):
     return (row.get("is_error", False) is False and row.get("error") in (None, "")
@@ -136,7 +138,9 @@ class SecureInputTurn:
         generation, admission = params.get("execution_generation"), params.get("admission_id")
         if kind not in ("message.start", "tool.start", "tool.complete"):
             if kind not in ("session.info", "session.usage", "message.delta", "thinking.delta", "reasoning.available"):
-                if kind != "tool.generating" or payload.get("name") != TOOLSET or self._running:
+                # 모델 호출 차례 경계와 대행 작성 중은 도구 실행이 아니므로 미실행일 때만 근거를 유지한다.
+                if self._running or not (kind == "agent.step" or (
+                        kind == "tool.generating" and payload.get("name") in (TOOLSET, BRIDGE))):
                     self._binding = None
                     self._probe = False
                     if self._active is not None:

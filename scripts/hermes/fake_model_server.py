@@ -8,6 +8,8 @@
 - `[[multi]]`: `clarify` 도구로 다중 선택 질문 하나를 낸다.
 - `[[slow]]`: 글을 천천히 흘린다(끼워 넣기·중단 확인).
 - 전용 질문과 빨강·파랑 PNG가 함께 도착한 경우에만 이미지 확인 응답을 준다.
+- `[[bridge-probe]]`: 시험 도구 `hejo_bridge_probe`를 두 차례 스트리밍 호출한다(`--bridge-events`). 첫 응답은 직접 보이면 직접,
+  아니면 대행 도구 `tool_call`로, 그 결과를 받은 다음 응답은 항상 `tool_call` 대행으로 부른다.
 - `--agent-tools`에서만 HEJO_DELEGATE_10, HEJO_DELEGATE_11, HEJO_CODE_PAIR를 처리한다.
 - 그 밖: 짧은 글 한 줄.
 
@@ -144,6 +146,39 @@ def _agent_plan(body: dict, text: str, last: dict) -> tuple[str, dict] | None:
     return name, {"text": f"HEJO_{name.upper()}"}
 
 
+BRIDGE_MARKER = "[[bridge-probe]]"
+BRIDGE_TOOL = "hejo_bridge_probe"
+# 두 호출을 구분하는 고정 인자(compat_bridge.ARGS_FIRST·ARGS_SECOND와 같다).
+BRIDGE_ARGS = ({"action": "echo", "value": "hejo-bridge-first"}, {"action": "echo", "value": "hejo-bridge-second"})
+BRIDGE_CALLS = ("call_bridge_first", "call_bridge_second")
+
+
+def _bridge_plan(body: dict, messages: list) -> tuple[str, dict]:
+    """`--bridge-events` 각본. 첫 응답: 시험 도구가 직접 보이면 직접, 아니면 `tool_call` 대행으로 부른다.
+    첫 결과를 받은 다음 응답: `tool_call` 대행으로 다시 부른다(대행이 없으면 실패 글). 두 번째 결과 뒤 마무리 글.
+    각본 이름에 첫 호출 방식(direct/bridged)과 두 번째 요청에서 시험 도구가 직접 보였는지(_visible)를 남긴다."""
+    last = messages[-1] if messages else {}
+    names = {(item.get("function") or {}).get("name") for item in body.get("tools") or [] if isinstance(item, dict)}
+    visible = "_visible" if BRIDGE_TOOL in names else ""
+    if last.get("role") == "tool":
+        entered = "BRIDGE_ENTERED" in str(last.get("content"))
+        if entered and last.get("tool_call_id") == BRIDGE_CALLS[1]:
+            return "bridge_done", {"text": "HEJO_BRIDGE_DONE"}
+        if not (entered and last.get("tool_call_id") == BRIDGE_CALLS[0]):
+            return "bridge_failed", {"text": "HEJO_BRIDGE_FAILED"}
+        if "tool_call" not in names:
+            return "bridge_second_unavailable" + visible, {"text": "HEJO_BRIDGE_UNAVAILABLE"}
+        return "bridge_second_bridged" + visible, {
+            "tool": ("tool_call", {"calls": [{"name": BRIDGE_TOOL, "arguments": BRIDGE_ARGS[1]}]}),
+            "call_id": BRIDGE_CALLS[1], "split": True}
+    if BRIDGE_TOOL in names:
+        return "bridge_first_direct", {"tool": (BRIDGE_TOOL, BRIDGE_ARGS[0]), "call_id": BRIDGE_CALLS[0], "split": True}
+    if "tool_call" not in names:
+        return "bridge_unavailable", {"text": "HEJO_BRIDGE_UNAVAILABLE"}
+    return "bridge_first_bridged", {"tool": ("tool_call", {"calls": [{"name": BRIDGE_TOOL, "arguments": BRIDGE_ARGS[0]}]}),
+                                    "call_id": BRIDGE_CALLS[0], "split": True}
+
+
 def _plan(body: dict) -> tuple[str, dict]:
     """(각본 이름, 응답 계획). 계획은 `{"text": str}` 또는 `{"tool": (이름, 인자)}`."""
     messages = body.get("messages") or []
@@ -162,6 +197,8 @@ def _plan(body: dict) -> tuple[str, dict]:
                 result = {}
             return "device_result", {"text": result.get("output") or result.get("error") or "invalid_tool_result"}
         return "device", {"tool": ("hejo_device", {"op": "read", "payload": {"path": "example.txt"}})}
+    if BRIDGE_MARKER in text:
+        return _bridge_plan(body, messages)
     if _agent_tools and messages:
         plan = _agent_plan(body, text, messages[-1])
         if plan:
@@ -342,7 +379,16 @@ class Handler(BaseHTTPRequestHandler):
 
         try:
             chunk({"role": "assistant", "content": ""})
-            if "tool" in plan:
+            if "tool" in plan and plan.get("split"):
+                # 실제 제공자처럼 이름이 든 첫 조각 뒤에 인자를 여러 조각으로 흘린다.
+                tool_name, args = plan["tool"]
+                chunk({"tool_calls": [{"index": 0, "id": plan["call_id"], "type": "function",
+                                       "function": {"name": tool_name, "arguments": ""}}]})
+                encoded = json.dumps(args, ensure_ascii=False)
+                for start in range(0, len(encoded), 16):
+                    chunk({"tool_calls": [{"index": 0, "function": {"arguments": encoded[start:start + 16]}}]})
+                chunk({}, "tool_calls", _usage())
+            elif "tool" in plan:
                 tool_name, args = plan["tool"]
                 chunk({"tool_calls": [{"index": 0, "id": plan.get("call_id", f"call_{int(time.time() * 1000)}"), "type": "function",
                                        "function": {"name": tool_name, "arguments": json.dumps(args, ensure_ascii=False)}}]})

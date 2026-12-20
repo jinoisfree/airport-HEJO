@@ -7,6 +7,7 @@ import pytest
 
 from harness import async_test
 from hejo_app.adapter import GatewayRunner
+from hejo_app.head.secure_input import ENTERED, result_body
 from hejo_app.hermes_gateway import SessionState
 from hejo_app.runner import SessionRef, TurnRequest
 
@@ -280,3 +281,192 @@ async def test_only_confirmed_result_and_new_probe_allow_next_call(scenario):
     runner.pool.send(event(seq + 1, "message.complete", {"status": "complete", "text": "done"}))
     assert [item["text"] async for item in turn] == ["done"]
     assert not calls[-1][-1]()
+
+
+# 대행 호출(`tool_call`)과 모델 호출 차례 경계(`agent.step`) 수락 시험(handoff 9절 AC-01~07, AC-10~11).
+# 거부 시험은 모두 `bridged_frames`의 성공 경로에 방해 요소 하나만 더하거나 바꾼다. 대조는 T1이 맡는다.
+
+SECURE = "hejo_secure_input"
+BRIDGE = "tool_call"
+OTHER = dict(tool_id="other", name="browser_exec", args={"code": "pass"})
+
+
+def numbered(frames):
+    """기존 시험처럼 순번을 3부터 연속으로 다시 매긴다."""
+    for seq, frame in enumerate(frames, 3):
+        frame["seq"] = seq
+    return frames
+
+
+def bridged_frames(name=BRIDGE, step=True):
+    """실제 Hermes v1.0.7에서 관측한 순서의 성공 경로 프레임.
+
+    탐침 완료 → agent.step → session.usage → thinking.delta×2 → tool.generating(name) → thinking.delta
+    → 보안 입력 tool.start(벗긴 인자). `step=False`는 agent.step 이하 없이 작성 중 → 시작만 둔다(기존 직접 호출).
+    """
+    start, done = probe()
+    frames = [event(0, "message.start", {}), event(0, "tool.start", start), event(0, "tool.complete", done)]
+    if step:
+        thinking = event(0, "thinking.delta", {"text": "생각"})
+        frames += [event(0, "agent.step", {"iteration": 2}),
+                   event(0, "session.usage", {"usage": {"context_used": 5, "context_max": 10}}),
+                   thinking, dict(thinking), event(0, "tool.generating", {"name": name}), dict(thinking)]
+    else:
+        frames.append(event(0, "tool.generating", {"name": name}))
+    frames.append(event(0, "tool.start", dict(TOOL)))
+    return numbered(frames)
+
+
+def kind_index(frames, kind, nth=0):
+    return [i for i, frame in enumerate(frames) if frame["type"] == kind][nth]
+
+
+async def through(turn, call, started=True):
+    """`call`의 tool.start 활동이 나올 때까지 소비한다. 그 프레임 처리(dispatch) 뒤에야 활동이 나온다.
+
+    번역기가 agent.step 등을 버려 내보내는 항목 수가 프레임 수와 다르므로 개수 대신 마지막 프레임의 활동으로 끝을 안다.
+    """
+    items = []
+    while not (items and items[-1].get("key") == call and items[-1].get("state") == "running"):
+        items.append(await asyncio.wait_for(anext(turn), 5))
+    assert not started or items[0]["type"] == "started"
+    return items
+
+
+async def relay(frames):
+    """프레임 전부(마지막은 보안 입력 tool.start)를 실제로 소비한 뒤 턴과 연결 기록을 돌려준다."""
+    runner, calls = setup_turn()
+    runner.pool.frames = frames
+    turn = runner.run_turn(REQUEST)
+    await through(turn, frames[-1]["payload"]["tool_id"])
+    return runner, calls, turn
+
+
+async def rejected(frames):
+    runner, calls, turn = await relay(frames)
+    assert not calls
+    await turn.aclose()
+
+
+@async_test
+async def test_t1_bridged_call_after_agent_step_starts_listener_once(caplog):
+    """T1(AC-01): 실제 순서의 대행 호출은 탭 확인 근거로 연결 함수를 정확히 1회 부른다."""
+    runner, calls, turn = await relay(bridged_frames())
+    (call,) = calls
+    assert call[:5] == ("mira", "session", "delivery", ARGS, BINDING)
+    assert call[-1]()
+    assert "hejo_secure_input failed" not in caplog.text
+    await turn.aclose()
+
+
+@async_test
+async def test_t2_other_tool_after_bridge_generating_blocks_listener():
+    """T2(AC-02): 작성 중(tool_call) 뒤 보안 입력 전에 다른 도구가 실행되면 연결하지 않는다."""
+    frames = bridged_frames()
+    index = kind_index(frames, "tool.generating") + 1
+    frames[index:index] = [event(0, "tool.start", OTHER), event(0, "tool.complete", OTHER)]
+    await rejected(numbered(frames))
+
+
+@pytest.mark.parametrize("payload", [{"name": "browser_exec"}, {"name": "terminal"}, {}])
+@async_test
+async def test_t3_other_generating_name_blocks_listener(payload):
+    """T3(AC-03): 작성 중 이벤트의 이름이 hejo_secure_input도 tool_call도 아니면(이름 없음 포함) 연결하지 않는다."""
+    frames = bridged_frames()
+    frames[kind_index(frames, "tool.generating")]["payload"] = payload
+    await rejected(frames)
+
+
+@async_test
+async def test_t4_bridge_generating_while_tool_runs_blocks_listener():
+    """T4(AC-04): 도구 실행 중(탐침 시작과 완료 사이)의 tool_call 작성 중은 근거를 지운다."""
+    frames = bridged_frames()
+    index = kind_index(frames, "tool.complete")
+    frames.insert(index, event(0, "tool.generating", {"name": BRIDGE}))
+    await rejected(numbered(frames))
+
+
+@async_test
+async def test_t5_direct_call_without_agent_step_still_starts_listener():
+    """T5(AC-05): agent.step 없는 기존 직접 호출(hejo_secure_input 작성 중)은 그대로 1회 연결된다."""
+    runner, calls, turn = await relay(bridged_frames(name=SECURE, step=False))
+    (call,) = calls
+    assert call[:5] == ("mira", "session", "delivery", ARGS, BINDING)
+    assert call[-1]()
+    await turn.aclose()
+
+
+@pytest.mark.parametrize("reprobe", [False, True])
+@async_test
+async def test_t6_bridged_call_consumes_binding_once(reprobe):
+    """T6(AC-06): 대행 호출의 근거는 한 번만 쓰인다. 새 탐침이 있을 때만(대조) 다음 대행 호출이 연결된다."""
+    runner, calls, turn = await relay(bridged_frames())
+    (first,) = calls
+    assert first[:5] == ("mira", "session", "delivery", ARGS, BINDING)
+    pool = runner.pool
+    seq = pool.frames[-1]["seq"] + 1
+    result = json.dumps(result_body(ENTERED, 2, ARGS["mode"]), separators=(",", ":"))
+    pool.send(event(seq, "tool.complete", dict(TOOL, is_error=False, result=result)))
+    done = await asyncio.wait_for(anext(turn), 5)
+    assert done["key"] == "one" and done["state"] == "done"
+    assert not first[-1]()
+    seq += 1
+    again = []
+    if reprobe:
+        start, finish = probe("again")
+        again += [event(0, "tool.start", start), event(0, "tool.complete", finish)]
+    second_args = dict(ARGS, label="비밀번호")
+    again += [event(0, "agent.step", {"iteration": 3}), event(0, "tool.generating", {"name": BRIDGE}),
+              event(0, "tool.start", dict(TOOL, tool_id="two", args=second_args))]
+    for offset, frame in enumerate(again):
+        frame["seq"] = seq + offset
+        pool.send(frame)
+    await through(turn, "two", started=False)
+    if reprobe:
+        _, second = calls
+        assert second[:5] == ("mira", "session", "delivery", second_args, BINDING)
+        assert second[-1]()
+    else:
+        assert len(calls) == 1
+    await turn.aclose()
+
+
+@pytest.mark.parametrize("change", [{"replayed": True}, {"replay": True}, {"execution_generation": 2}, "repeated_seq"])
+@async_test
+async def test_t7_ambiguous_bridge_generating_blocks_listener(change):
+    """T7(AC-07): 대행 경로의 작성 중 이벤트가 재생 표시·세대 불일치·순번 중복이면 연결하지 않는다."""
+    frames = bridged_frames()
+    index = kind_index(frames, "tool.generating")
+    if change == "repeated_seq":
+        frames[index]["seq"] = frames[index - 1]["seq"]
+    else:
+        frames[index].update(change)
+    await rejected(frames)
+
+
+@async_test
+async def test_t8_direct_call_after_agent_step_starts_listener_once():
+    """T8(AC-10): 탐침 → agent.step → 직접 호출(hejo_secure_input 작성 중) → 보안 입력 시작은 1회 연결된다."""
+    runner, calls, turn = await relay(bridged_frames(name=SECURE))
+    (call,) = calls
+    assert call[:5] == ("mira", "session", "delivery", ARGS, BINDING)
+    assert call[-1]()
+    await turn.aclose()
+
+
+@pytest.mark.parametrize("change", [
+    "running", {"replayed": True}, {"replay": True}, {"execution_generation": 2}, "repeated_seq",
+])
+@async_test
+async def test_t9_ambiguous_agent_step_blocks_listener(change):
+    """T9(AC-11): 도구 실행 중이거나 재생 표시·세대 불일치·순번 중복인 agent.step은 근거를 남기지 않는다."""
+    frames = bridged_frames()
+    index = kind_index(frames, "agent.step")
+    if change == "running":
+        frames.insert(kind_index(frames, "tool.complete"), event(0, "agent.step", {"iteration": 1}))
+        numbered(frames)
+    elif change == "repeated_seq":
+        frames[index]["seq"] = frames[index - 1]["seq"]
+    else:
+        frames[index].update(change)
+    await rejected(frames)

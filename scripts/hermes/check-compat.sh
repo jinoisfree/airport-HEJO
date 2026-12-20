@@ -5,6 +5,7 @@
 #   --vault 는 공식 복제본의 격리 금고 시험만 실행한다. --hermes-src, --static-only, --log-dir와 함께 쓸 수 없다.
 #   --vault-rpc-only 는 제품 지원 추가 전에 같은 격리 조건으로 Gateway만 검증한다.
 #   --agent-tools 는 공식 복제본에서 직원 위임·코드 실행·훅을 추가 검사한다.
+#   --bridge-events 는 공식 복제본의 격리 직원에서 대행 도구 tool_call 호출의 게이트웨이 이벤트 순서만 관측한다.
 #   (--log-dir: 끝날 때 게이트웨이·모델 등 진단 기록의 요약을 남긴다. 저장소 밖 폴더를 준다)
 #
 # 1. 후보 받기: 태그를 임시 폴더에 얕게 복제한다(--hermes-src면 그 폴더를 읽기만 한다).
@@ -24,17 +25,19 @@ REPO_URL="https://github.com/NousResearch/hermes-agent.git"
 REF="" SRC="" STATIC_ONLY=0 REPORT="" LOGDIR="" VAULT=0
 VAULT_ARGS=()
 AGENT_TOOLS=0
+BRIDGE=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --hermes-ref) REF="${2:-}"; shift 2 ;;
     --vault) VAULT=1; shift ;;
     --vault-rpc-only) VAULT=1; VAULT_ARGS=(--rpc-only); shift ;;
     --agent-tools) AGENT_TOOLS=1; shift ;;
+    --bridge-events) BRIDGE=1; shift ;;
     --hermes-src) SRC="${2:-}"; shift 2 ;;
     --static-only) STATIC_ONLY=1; shift ;;
     --report) REPORT="${2:-}"; shift 2 ;;
     --log-dir) LOGDIR="${2:-}"; shift 2 ;;
-    -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
     *) echo "알 수 없는 인자: $1" >&2; exit 2 ;;
   esac
 done
@@ -42,6 +45,10 @@ done
 
 if [ "$AGENT_TOOLS" = 1 ] && { [ -n "$SRC" ] || [ "$STATIC_ONLY" = 1 ] || [ -n "$LOGDIR" ] || [ "$VAULT" = 1 ]; }; then
   echo "--agent-tools requires an isolated run with --hermes-ref" >&2
+  exit 2
+fi
+if [ "$BRIDGE" = 1 ] && { [ -n "$SRC" ] || [ "$STATIC_ONLY" = 1 ] || [ -n "$LOGDIR" ] || [ "$VAULT" = 1 ] || [ "$AGENT_TOOLS" = 1 ]; }; then
+  echo "--bridge-events requires an isolated run with --hermes-ref only" >&2
   exit 2
 fi
 if [ "$VAULT" = 1 ] && { [ -n "$SRC" ] || [ "$STATIC_ONLY" = 1 ] || [ -n "$LOGDIR" ]; }; then
@@ -133,9 +140,9 @@ if ! (cd "$SRC" && env HOME="$H" HERMES_HOME="$HH" "$PY314" -m pm.build_env --so
   note "FAIL 실제 시험 준비: 후보 가상 환경 설치 실패"; finish 1
 fi
 VPY="$T/venv/bin/python"   # 시험 도우미(씨앗·연속성)를 돌리는 후보 Hermes 파이썬
-if [ "$VAULT" = 1 ]; then
+if [ "$VAULT" = 1 ] || [ "$BRIDGE" = 1 ]; then
   HOME="$H" HERMES_HOME="$HH" uv pip install --python "$VPY" 'websockets>=14,<17' 'PyYAML>=6,<7' >>"$T/build.log" 2>&1 ||
-    { note "FAIL Vault 검사 도구 설치"; finish 1; }
+    { note "FAIL $([ "$BRIDGE" = 1 ] && echo Bridge || echo Vault) 검사 도구 설치"; finish 1; }
 elif [ "$AGENT_TOOLS" = 1 ]; then
   HOME="$H" HERMES_HOME="$HH" uv pip install --python "$VPY" 'PyYAML>=6,<7' >>"$T/build.log" 2>&1 ||
     { note "FAIL 직원 도구 검사 의존성 설치"; finish 1; }
@@ -231,6 +238,14 @@ if [ "$VAULT" = 1 ]; then
     grep -E '^(OBSERVED|PASS) Vault route ' "$T/items" | tee -a "$OUT" || finish 1
   fi
   finish 0
+fi
+
+if [ "$BRIDGE" = 1 ]; then
+  # 판정(PASS/FAIL)과 함께 관측한 이벤트 순서(OBSERVED, 이름·고정 시험값만)를 보고서에 남긴다.
+  BRIDGE_RC=0
+  run_check "Bridge" "${ENVV[@]}" "$VPY" "$ROOT/scripts/hermes/compat_bridge.py" "$SRC" "$HERMES_BIN" || BRIDGE_RC=1
+  grep -E '^OBSERVED Bridge ' "$T/items" | tee -a "$OUT" || true
+  finish "$BRIDGE_RC"
 fi
 
 # 1) 옛 경로 세션(공유 게이트웨이가 뜨기 전, 옛 HEJO가 쓰던 tui_gateway 처리기로)

@@ -51,6 +51,16 @@ bash scripts/hermes/check-compat.sh --hermes-ref <태그> --agent-tools      # �
   임시 직원과 가짜 모델로 동기 위임 10건의 요청이 시간상 겹치고 서로 다른 결과 10개가 돌아오는지, 11건은 자식 실행 없이 거절되는지 검사한다.
   코드 실행 한 번으로 두 자료를 읽어 합친 결과와 비활성 상태에서의 도구 노출 여부도 확인한다.
   시험 훅은 미승인 상태에서 실행되지 않아야 하며 개별 승인 뒤에는 실행 전·후 순서로 표식이 남아야 한다. 실제 직원 설정이나 실제 모델의 도구 선택은 검사하지 않는다.
+- **대행 호출 이벤트 순서 검사**는 `--bridge-events`를 지정한 경우에만 실행한다(`bash scripts/hermes/check-compat.sh --hermes-ref v1.0.7 --bridge-events --report <저장소 밖 파일>`).
+  `--hermes-ref`만 함께 쓸 수 있다. `compat_bridge.py`가 임시 직원 하나에 무해한 고정 도구 `hejo_bridge_probe`를 등록하고 그 프로필 설정에
+  `tools.tool_search.enabled: on`을 둔다. 가짜 모델(`[[bridge-probe]]`)은 한 턴에서 시험 도구를 두 차례 스트리밍 호출한다. 첫 응답은 시험 도구가 직접 보이면 직접,
+  아니면 대행 도구 `tool_call`로 부르고(어느 쪽인지 `OBSERVED Bridge first call=`), 그 결과를 받은 다음 응답은 `tool_call` 대행으로 서로 다른 고정 인자를 주어 다시 부른다.
+  각 대행 호출은 `tool.generating {name: tool_call}`이 먼저 오고 다른 도구 이벤트 없이 `tool.start {name: hejo_bridge_probe, args: <벗긴 고정 인자>}`가 이어져야 하며,
+  첫 `tool.complete`와 두 번째 `tool.start` 사이(양 끝 제외)의 이벤트가 모두 `agent.step`·`session.info`·`session.usage`·`message.delta`·`thinking.delta`·`reasoning.available`·
+  `tool.generating`(이름 `tool_call`만) 안에 있어야 `PASS`다. 목록 밖 이벤트가 끼면 `FAIL`이며 그 이벤트를 그대로 적는다(목록을 넓혀 통과시키지 않는다).
+  보고서의 `OBSERVED Bridge` 줄에 전체·구간의 `(type, name)` 순서, 시작 인자 모양, 구간의 `agent.step` 유무와 payload 키 이름,
+  구간·양 끝 이벤트의 최상위 필드(`seq`·`session_id`·`replay_epoch`·`execution_generation`·`admission_id`) 유무를 남긴다(고정 시험값과 이름만, 필드 값은 남기지 않는다).
+  판정 함수 자체 시험은 `python3 -I scripts/hermes/compat_bridge.py --self-test`.
 - **정적 검사**(`check_compat.py static`, 표준 라이브러리만): 선언 파일 `plugin/hejo_app/hermes_surface.json`의 공개 import가 후보의
   `hermes_cli/data/plugin_api.json`에 있고 정의가 있는지, 게이트웨이 메서드의 표본 파라미터가 후보 OpenRPC 명세(`apps/shared/src/gateway-contract.openrpc.json`)를
   통과하는지, 필수 메서드의 장부 결정(`tests/hermes_cli/serve_handler_ledger.json`)이 `authority`·`keep-host-wide`인지, 필수 기능·프로토콜·`gateway attach --json`·
