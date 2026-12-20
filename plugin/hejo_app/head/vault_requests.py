@@ -760,9 +760,12 @@ class VaultRequests:
         return self._save_payment_screen(delivery_id, responses) if responses else None
 
     async def _save_payment_screen(self, delivery_id: str, responses: list[asyncio.Future[bool]]) -> str | None:
-        """위임의 원래 헤드 주제에 화면을 저장하고 해당 위임에 첨부 ID를 연결한다."""
-        from .. import attachments
-        from .browser_cdp import capture_profile
+        """위임의 원래 헤드 주제에 화면을 저장하고 해당 위임에 첨부 ID를 연결한다.
+
+        인증 화면과 저장 사진의 분리(설계 4.6): 찍기 전에 발급 세대 표를 받고, 찍힌 문서와 함께 그림을 받아, 저장 직전에
+        `screen_allowed`를 확인한다. 저장은 다른 스레드에서 기다리므로 저장 뒤 세대·대기 카드를 다시 보고 달라졌으면 지운다."""
+        from . import browser_cdp
+        from .secure_input import browser_key
 
         for response in responses:
             if await asyncio.shield(response):
@@ -771,18 +774,47 @@ class VaultRequests:
             return None
         head = self._service.head
         delegation = head.mem.delegation_by_target(delivery_id) if head is not None else None
-        if delegation is None:
+        screens = getattr(self._service, "secure_inputs", None)
+        if delegation is None or screens is None:
             return None
         try:
-            screen = await capture_profile(delegation.target_profile)
+            url = await asyncio.to_thread(browser_cdp.cdp_url_for, delegation.target_profile)
+            ticket = await screens.screen_ticket(url) if url else None
+            if ticket is None:
+                return None
+            shot = await browser_cdp.capture_profile_document(delegation.target_profile)
         except Exception:
-            screen = None
-        if not screen or len(screen) > _SCREEN_MAX:
+            shot = None
+        if not (isinstance(shot, tuple) and len(shot) == 2):
             return None
-        saved = await asyncio.to_thread(attachments.save, self._service.store, delegation.origin_topic_id,
-                                        payment_screen_name(delegation.id), "image/jpeg", screen, "image",
-                                        payment_delegation_id=delegation.id)
+        screen, document = shot
+        if (not isinstance(screen, (bytes, bytearray)) or not screen or len(screen) > _SCREEN_MAX
+                or not isinstance(document, tuple) or not document
+                or browser_key(document[0]) is None or browser_key(document[0]) != browser_key(url)
+                or not screens.screen_allowed(ticket, document)):
+            return None
+        saved = await asyncio.to_thread(self._save_screen, delegation, bytes(screen))
+        if not screens.screen_allowed(ticket, document):
+            # 저장하는 사이 카드가 발급됐다(곧바로 닫혔어도). 방금 만든 첨부를 남기지 않는다.
+            await asyncio.to_thread(self._drop_screen, saved["id"])
+            return None
         return saved["id"]
+
+    def _save_screen(self, delegation, screen: bytes) -> dict:
+        from .. import attachments
+
+        return attachments.save(self._service.store, delegation.origin_topic_id, payment_screen_name(delegation.id),
+                                "image/jpeg", screen, "image", payment_delegation_id=delegation.id)
+
+    def _drop_screen(self, attachment_id: str) -> None:
+        """저장 뒤 보호 조건이 어긋난 결제 화면 첨부를 행·위임 연결·파일까지 지운다."""
+        from .. import attachments
+
+        store = self._service.store
+        with store.txn():
+            store.run("DELETE FROM payment_screens WHERE attachment_id=?", (attachment_id,))
+            store.run("DELETE FROM attachments WHERE id=?", (attachment_id,))
+        attachments.remove_files(store, [attachment_id])
 
     def _unlock(self, req, password, vault_guard):
         # 해제 응답과 재조회 결과가 일치해야 후속 호출에도 성공을 전달한다.

@@ -32,6 +32,7 @@ class FakeCdp:
         self.ws_host = ws_host
         self.delay = delay
         self.calls: list[dict] = []
+        self.loaders: list[str] = []  # `Page.getFrameTree`가 차례로 돌려줄 최상위 문서 loaderId(비면 L1)
         self.lists = 0
         self.port = 0
 
@@ -62,6 +63,10 @@ class FakeCdp:
             if self.delay:
                 await asyncio.sleep(self.delay)
             await ws.send(json.dumps({"method": "Page.frameNavigated", "params": {}}))  # 응답 앞의 이벤트는 건너뛴다
+            if message["method"] == "Page.getFrameTree":
+                tree = {"frame": {"id": "P1", "loaderId": self.loaders.pop(0) if self.loaders else "L1"}}
+                await ws.send(json.dumps({"id": message["id"], "result": {"frameTree": tree}}))
+                continue
             frame = self.frames.pop(0) if self.frames else JPEG
             await ws.send(json.dumps({"id": message["id"], "result": {"data": base64.b64encode(frame).decode()}}))
 
@@ -272,7 +277,41 @@ async def test_capture_profile_uses_profile_address(profiles):
         profiles("atlas", {"browser": {"cdp_url": url}})
         assert await browser_cdp.capture_profile("atlas") == JPEG
         assert await browser_cdp.capture_profile("mira") is None
-    assert len(cdp.calls) == 1
+    # 화면은 한 번만 찍고, 찍힌 문서를 직전과 직후에 읽는다(capture_profile_document와 같은 경로).
+    assert [c["method"] for c in cdp.calls] == ["Page.getFrameTree", "Page.captureScreenshot", "Page.getFrameTree"]
+
+
+@async_test
+async def test_capture_profile_document_returns_captured_document(profiles):
+    cdp = FakeCdp()
+    async with cdp.running() as url:
+        profiles("atlas", {"browser": {"cdp_url": url}})
+        assert await browser_cdp.capture_profile_document("atlas") == (JPEG, (url, "P1", "L1"))
+        assert await browser_cdp.capture_profile_document("mira") is None
+        # 스크린샷 사이에 문서가 바뀌면 그림을 버린다.
+        cdp.loaders = ["L1", "L2"]
+        assert await browser_cdp.capture_profile_document("atlas") is None
+        cdp.loaders = ["L1", "L2"]
+        assert await browser_cdp.capture_profile("atlas") is None
+    assert [c["method"] for c in cdp.calls].count("Page.captureScreenshot") == 3
+
+
+@async_test
+async def test_capture_profile_document_refuses_other_top_frame(profiles):
+    cdp = FakeCdp()
+
+    async def handle(ws):
+        async for raw in ws:
+            message = json.loads(raw)
+            cdp.calls.append(message)
+            tree = {"frame": {"id": "OTHER", "loaderId": "L1"}}
+            await ws.send(json.dumps({"id": message["id"], "result": {"frameTree": tree}}))
+
+    cdp.handle = handle
+    async with cdp.running() as url:
+        profiles("atlas", {"browser": {"cdp_url": url}})
+        assert await browser_cdp.capture_profile_document("atlas") is None
+    assert [c["method"] for c in cdp.calls] == ["Page.getFrameTree"]
 
 
 # -- 73차: AI가 붙은 탭 우선, 보이는 영역, 누르기, 숫자 키패드 ----------------------------------------------------------

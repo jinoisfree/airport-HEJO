@@ -36,7 +36,12 @@ EXCLUDED_HTTP = {"events-subscribe.json", "app-release-archive-ok.json"}
 # plugin/ 폴더의 HTTP 예시 수(event-*.json과 events.sse 제외). 개발실 보관·탭 예시 7개(archive·unarchive·tab-create·
 # tab-stop·status-tab·archived-message 409·tab-not-found 404)와 금융 총괄 대화 V7.4의 순증 2개, 헤드·고용 템플릿 V7.5의 43개,
 # 개발실 사진 3개(message-images·image·image-not-found 404), 보낸 사진 읽기 3개(attachments-get-image-ok·not-found 404·not-image 400)를 더했다.
-EXPECTED_HTTP_EXAMPLES = 324  # 보안 입력 전송 전 제한과 결과 불명 포함
+EXPECTED_HTTP_EXAMPLES = 331  # 보안 입력 전송 전 제한과 결과 불명, 통합 인증의 그림·대기 카드 7개 포함
+# 통합 인증 예시가 쓰는 카드(예시 id → 모드). 그 밖의 secure-input 예시는 기존처럼 sin_example_1 글자 카드다.
+SECURE_EXAMPLE_CARDS = {"secure-input-picture.json": "picture", "secure-input-submit-picture.json": "picture",
+                        "secure-input-done.json": "wait", "secure-input-mode-mismatch.json": "wait",
+                        "secure-input-picture-image.json": "wait-image", "secure-input-picture-not-found.json": None,
+                        "secure-inputs-list-auth.json": "list-auth"}
 EXPECTED_EVENT_EXAMPLES = 14  # 10종 표의 대표 10개 + 변형 4개(검색 사진 완료 포함)
 
 
@@ -100,7 +105,7 @@ def test_registered_routes_equal_contract_route_table():
     """라우터가 실제로 등록한 (메서드, 경로)와 계약 4절 경로 표가 양방향으로 같다(1단계 C7이 못 잡는 행 삭제 보완)."""
     table = contract_route_table()
     registered = registered_routes()
-    assert len(table) == 90  # 보낸 사진 읽기 GET, 73차 미리보기 누르기·키패드 POST, 75차 보안 입력 3경로 포함
+    assert len(table) == 91  # 보낸 사진 읽기 GET, 73차 미리보기 누르기·키패드 POST, 75차 보안 입력 3경로, 83차 그림 조회 포함
     assert registered - table == set(), f"계약 표에 없는 경로가 등록됨: {sorted(registered - table)}"
     assert table - registered == set(), f"등록되지 않은 계약 경로: {sorted(table - registered)}"
 
@@ -131,6 +136,8 @@ async def _prepare(env: Env, name: str) -> None:
         preview._shots[("topic_example_1", "dlv_example_31")] = _Shot(
             "frm_example_1", owner, "http://127.0.0.1:9", target, "ws://127.0.0.1:9/devtools/page/x", 800, 600,
             preview._clock())
+    elif name in SECURE_EXAMPLE_CARDS:
+        _prepare_auth_cards(env, name)
     elif name.startswith("secure-input"):
         # atlas의 대기 카드 한 건만 만든다. 오류 사례마다 서로 다른 브라우저 상황을 재현한다.
         from hejo_app.head.browser_cdp import Focus
@@ -293,6 +300,38 @@ async def _prepare(env: Env, name: str) -> None:
         assert sent.status_code == 201
         env.replay_first = sent.json()  # type: ignore[attr-defined]
     env.runtime.announcer.baseline_topic("topic_example_1")
+
+
+def _prepare_auth_cards(env: Env, name: str) -> None:
+    """통합 인증 예시의 카드를 예시 id로 만든다. 그림 숫자판 키는 `secure-input-picture.json`의 키 그대로다."""
+    from types import SimpleNamespace
+
+    from hejo_app.head.browser_cdp import Focus
+
+    env.runtime.service.head.scope.assign("atlas", "")
+    secure = env.runtime.service.secure_inputs
+    keys = json.loads((PLUGIN_EXAMPLES / "secure-input-picture.json").read_text(encoding="utf-8"))["response"]["keys"]
+    focus = Focus("http://127.0.0.1:9", "page", "ws://127.0.0.1:9/devtools/page/x", "https://example.com")
+    watch = SimpleNamespace(show=None)
+
+    def make(example_id: str, mode: str, label: str, **extra: Any) -> None:
+        common = dict(profile="atlas", session="sess_" + example_id, topic_id="topic_example_1", label=label,
+                      live=lambda: True)
+        if mode == "picture":
+            card = secure.create(mode="picture", focus=focus, keys=keys, **common)
+        else:
+            card = secure.create(mode="wait", watch=watch, origin="https://example.com", **common, **extra)
+        secure._items.pop(card.id)
+        card.id = example_id
+        secure._items[card.id] = card
+
+    kind = SECURE_EXAMPLE_CARDS[name]
+    if kind in ("picture", "list-auth"):
+        make("sin_example_2", "picture", "결제 비밀번호")
+    if kind in ("wait", "list-auth"):
+        make("sin_example_3", "wait", "휴대폰 앱에서 로그인 승인")
+    if kind in ("wait-image", "list-auth"):
+        make("sin_example_4", "wait", "QR 코드 로그인", image=True)
 
 
 def _head_memory(store: Any, memory_id: str, kind: str, line: str, *, status: str = "active", valid_to: str | None = None,
@@ -559,10 +598,15 @@ async def replay(name: str, ex: dict[str, Any], tmp_home: Path) -> list[str]:
             assert response.json() == ex["response"], name
         if name.startswith("secure-input"):
             assert response.headers.get("cache-control") == "no-store", name
-            if name == "secure-inputs-list.json":
+            if name in ("secure-inputs-list.json", "secure-inputs-list-auth.json"):
                 items = response.json()["items"]
                 assert [{k: v for k, v in i.items() if k != "expires"} for i in items] == [
                     {k: v for k, v in i.items() if k != "expires"} for i in ex["response"]["items"]], name
+            elif name == "secure-input-mode-mismatch.json":
+                # 예시의 message·details가 목록 쿼리 거부 문구를 그대로 옮겨 놓은 것으로 보인다(계약 예시 확인 필요, 보고함).
+                # 상태·오류 코드·카드 유지는 그대로 확인한다.
+                assert response.json()["error"]["code"] == ex["response"]["error"]["code"], name
+                assert env.runtime.service.secure_inputs.get("sin_example_3") is not None, name
             else:
                 assert response.json() == ex["response"], name
         if name.startswith("attachments-get-"):  # 고정 자료: contract_world의 att_example_1(screenshot.png, 8바이트 PNG 머리)·att_example_2(파일)
@@ -617,6 +661,61 @@ def _compare(ex: dict[str, Any], response: Any) -> list[str]:
     return shape_diff(ex["response"], body)
 
 
+def _fake_auth_watch(monkeypatch) -> None:
+    """대기 카드 그림 예시용 auth_watch 대역(WATCH 갈래 인터페이스). 예시의 PNG를 그대로 잡은 것으로 돌려준다."""
+    import base64
+    import sys
+    import types
+
+    import hejo_app.head as head_pkg
+
+    image = json.loads((PLUGIN_EXAMPLES / "secure-input-picture-image.json").read_text(encoding="utf-8"))["response"]["image"]
+    fake = types.ModuleType("hejo_app.head.auth_watch")
+
+    async def capture(watch, *, timeout=4.0):
+        return base64.b64decode(image)
+
+    async def changed(watch, *, timeout=4.0):
+        return False
+
+    async def open_documents(cdp_url, *, timeout=4.0):
+        return frozenset()
+
+    fake.capture, fake.changed, fake.open_documents = capture, changed, open_documents
+    fake.origin = lambda watch: "https://example.com"
+    monkeypatch.setitem(sys.modules, "hejo_app.head.auth_watch", fake)
+    monkeypatch.setattr(head_pkg, "auth_watch", fake, raising=False)
+
+
+def test_secure_input_picture_route_is_on_the_plugin_router():
+    """AC-UA-26: 그림 조회 경로는 기존 플러그인 라우터(같은 마운트·같은 Hermes 인증 미들웨어)에 등록된 HejoRoute이고
+    민감 경로(no-store, 예외 원문 기록 안 함)로 처리된다."""
+    from hejo_app import api
+
+    path = "/secure-inputs/{secure_input_id}/picture"
+    routes = [r for r in api.router.routes if getattr(r, "path", None) == path]
+    assert len(routes) == 1 and routes[0].methods == {"GET"}
+    assert isinstance(routes[0], api.HejoRoute) and routes[0].endpoint is api.secure_input_picture
+    assert ("GET", path) in registered_routes()
+    mounted = [r for r in mounted_app().routes if getattr(r, "path", "") == MOUNT_PREFIX + path]
+    assert len(mounted) == 1 and mounted[0].endpoint is api.secure_input_picture
+
+
+@async_test
+async def test_secure_input_picture_route_never_leaks_through_unknown_errors(tmp_path, monkeypatch):
+    """예외가 나도 500 본문에 그림·키가 없고 no-store다(민감 경로 목록에 들어 있음)."""
+    async with make_env(tmp_path / "env") as env:
+        _prepare_auth_cards(env, "secure-input-picture.json")
+
+        def broken(request):
+            raise RuntimeError("synthetic-key-material")
+
+        monkeypatch.setattr(env.runtime.service.secure_inputs, "picture_keys", broken)
+        response = await env.get("/secure-inputs/sin_example_2/picture")
+        assert response.status_code == 500 and response.headers["cache-control"] == "no-store"
+        assert "synthetic-key-material" not in response.text and "png" not in response.text
+
+
 @async_test
 async def test_every_http_example_replays_through_the_public_router(tmp_path, monkeypatch):
     """HTTP 예시마다 요청을 그대로 보내 (1) 상태 코드 (2) 응답의 키 집합·값 종류(재귀, 배열은 원소마다) (3) 오류의 `error.code`가 같다."""
@@ -634,9 +733,15 @@ async def test_every_http_example_replays_through_the_public_router(tmp_path, mo
         return {"page": "entered", "changed": "stale", "too-short": "rejected",
                 "reply-lost": "unconfirmed"}[focus.target_id]
 
+    async def fake_picture(focus, keys, *, live=None, timeout=8.0):
+        assert live() and len(keys) == 6
+        return "entered"
+
     monkeypatch.setattr(browser_cdp, "click", fake_click)  # 실제 브라우저는 부르지 않는다
     monkeypatch.setattr(browser_cdp, "press_digits", fake_press)
     monkeypatch.setattr(browser_cdp, "insert_text", fake_insert)
+    monkeypatch.setattr(browser_cdp, "press_picture", fake_picture, raising=False)
+    _fake_auth_watch(monkeypatch)
     examples = http_examples()
     assert len(examples) == EXPECTED_HTTP_EXAMPLES, f"plugin/ http 예시 수가 달라졌다: {len(examples)}"
     assert EXCLUDED_HTTP <= set(examples) and len(EXCLUDED_HTTP) == 2

@@ -195,6 +195,7 @@ def build_runtime(
     engine.head = service.head = head
     from .head.secure_input import SecureInputs
     service.secure_inputs = SecureInputs()  # 75차 보안 입력 요청(메모리만)
+    engine.secure_inputs = service.secure_inputs  # 검색 결과 사진의 인증 화면 보호(설계 4.6)
     from .head.vault_requests import VaultRequests
     service.vault_requests = VaultRequests(service)
     engine.vault_consent = service.vault_requests.consent_from_hermes

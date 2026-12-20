@@ -162,7 +162,7 @@ def _matches_size(frame: bytes, view: dict) -> bool:
     return False
 
 
-async def _capture(endpoint, digest, target_digest):
+async def _capture(cdp_url, endpoint, digest, target_digest):
     target = await _target(endpoint, digest)
     if not target:
         return None
@@ -180,7 +180,8 @@ async def _capture(endpoint, digest, target_digest):
         }))
         await conn.call("Page.enable")
         document = await _document(conn, target_id, url)
-        if not document:
+        # 최상위 프레임은 탭 대상과 같아야 찍힌 문서를 보호 표식 `(cdp_url, target_id, loaderId)`과 대조할 수 있다.
+        if not document or document[0] != target_id:
             return None
         world = await conn.call("Page.createIsolatedWorld", {"frameId": document[0]})
         context = world["executionContextId"]
@@ -201,13 +202,15 @@ async def _capture(endpoint, digest, target_digest):
     frame = cdp._jpeg(result.get("data"))
     if not frame or len(frame) > cdp.MAX_FRAME_BYTES or not _matches_size(frame, view):
         return None
-    return frame
+    return frame, (cdp_url, target_id, document[1])
 
 
-async def capture_search(cdp_url: str, search_url_sha256: str, target_digest: str | None = None) -> bytes | None:
-    """같은 대상·문서·결과에서 한 번만 촬영한다. 오류와 시간 초과는 답변을 막지 않는다."""
+async def capture_search(cdp_url: str, search_url_sha256: str,
+                         target_digest: str | None = None) -> tuple[bytes, tuple[str, str, str]] | None:
+    """같은 대상·문서·결과에서 한 번만 촬영한다. 그림과 함께 찍힌 문서 `(cdp_url, target_id, loaderId)`를 준다.
+    스크린샷 직전과 직후의 문서가 같을 때만 그림을 준다. 오류와 시간 초과는 답변을 막지 않는다."""
     endpoint = cdp._endpoint(cdp_url)
     if not endpoint or not isinstance(search_url_sha256, str) or not re.fullmatch("[a-f0-9]{64}", search_url_sha256):
         return None
-    return await cdp._guarded(_capture(endpoint, search_url_sha256, target_digest), 3.0,
+    return await cdp._guarded(_capture(cdp_url, endpoint, search_url_sha256, target_digest), 3.0,
                               "검색 화면을 확인하지 못했습니다", None)

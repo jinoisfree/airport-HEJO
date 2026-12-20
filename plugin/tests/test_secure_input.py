@@ -45,7 +45,9 @@ class FakePage:
         self.button_node = 81
         self.presses = []
         self.pages = ["P1"]
-        self.metrics = {"cssVisualViewport": {"clientWidth": 800, "clientHeight": 600}}
+        # 실제 프로토콜이 늘 주는 cssLayoutViewport(스크롤 위치)까지 흉내 낸다.
+        self.metrics = {"cssVisualViewport": {"clientWidth": 800, "clientHeight": 600},
+                        "cssLayoutViewport": {"pageX": 0, "pageY": 0, "clientWidth": 800, "clientHeight": 600}}
         self.calls: list[tuple[str, dict]] = []
         self.inserted: list[str] = []
         self.port = 0
@@ -397,7 +399,9 @@ def test_tool_handler_identity_matches_head_tool(monkeypatch):
     assert handler({"mode": "text", "label": "x"}, session_id="s") == '{"status":"failed"}'
     assert seen == [("atlas", "s", {"mode": "text", "label": "x"})]
     assert secure_input_tool.TOOL_SCHEMA["parameters"]["additionalProperties"] is False
-    assert secure_input_tool.TOOL_SCHEMA["parameters"]["properties"]["mode"]["enum"] == ["text", "keypad"]
+    # 계약 6절(통합 인증): 헤드가 요청하는 모드는 text·keypad·wait이고 picture는 서버가 정한다.
+    assert secure_input_tool.TOOL_SCHEMA["parameters"]["properties"]["mode"]["enum"] == ["text", "keypad", "wait"]
+    assert set(secure_input_tool.TOOL_SCHEMA["parameters"]["properties"]) == {"mode", "label", "show"}
 
 
 # -- 툴셋을 헤드에 따라 켜기 -------------------------------------------------------------------------------------------
@@ -775,3 +779,754 @@ def test_busy_request_waits_past_expiry_then_rejects_late_success():
     assert not store.can_send(stuck)
     assert store.finish(stuck, ENTERED, 4) == UNCONFIRMED
     assert stuck.result() == {"status": "unconfirmed"} and stuck.length is None
+
+
+# == 통합 인증(83~89차): 그림 숫자판·대기 카드·사진 보호 =================================================================
+# 합성 표식. 실제 값·그림이 아니며, 어디에도 남지 않아야 한다(AC-UA-19).
+KEY_MARK = "synthetic-key-png"
+IMAGE_MARK = b"synthetic-qr-image"
+URL = "http://127.0.0.1:9"
+
+
+def _keys(prefix="a"):
+    import base64
+    import secrets
+
+    return [{"id": secrets.token_hex(16), "row": i // 3 if i < 9 else 3, "column": i % 3 if i < 9 else 1,
+             "png": base64.b64encode(f"{KEY_MARK}-{prefix}-{i}".encode()).decode()} for i in range(10)]
+
+
+class _Picture:
+    def __init__(self, keys):
+        self.keys = keys
+        self.calls = 0
+
+    def public_keys(self):
+        self.calls += 1
+        return [dict(k) for k in self.keys]
+
+
+def _picture_focus(keys=None, target="P1", loader="L1"):
+    """그림 숫자판을 고정한 Focus 대역(CDP 갈래의 `Focus.picture`)."""
+    return SimpleNamespace(cdp_url=URL, target_id=target, ws_url=f"ws://127.0.0.1:9/devtools/page/{target}",
+                           origin="https://pay.example.com", node=None, top_origin="https://example.com",
+                           documents=(SimpleNamespace(frame_id=target, loader_id=loader, origin="https://example.com"),),
+                           keys=(), picture=_Picture(keys or _keys()))
+
+
+class _Watch:
+    """auth_watch.Watch 대역(불변, 값 없음)."""
+
+    def __init__(self, target="P1", loader="L1", show=None):
+        self.cdp_url, self.target_id, self.loader_id, self.show = URL, target, loader, show
+
+
+@pytest.fixture
+def watches(monkeypatch):
+    """WATCH 갈래 `head/auth_watch.py`의 고정 인터페이스 대역. 호출을 적고 결과를 바꿀 수 있다."""
+    import sys
+    import types
+
+    import hejo_app.head as head_pkg
+
+    state = SimpleNamespace(watch=_Watch(), snapshots=[], changed=False, captures=0, image=IMAGE_MARK,
+                            documents=frozenset(), opened=[])
+    fake = types.ModuleType("hejo_app.head.auth_watch")
+
+    async def snapshot(cdp_url, *, binding, show=None, timeout=10.0):
+        state.snapshots.append((cdp_url, binding, show))
+        if state.watch is not None:
+            state.watch.show = show
+        return state.watch
+
+    async def changed(watch, *, timeout=4.0):
+        if isinstance(state.changed, Exception):
+            raise state.changed
+        return state.changed
+
+    async def open_documents(cdp_url, *, timeout=4.0):
+        state.opened.append(cdp_url)
+        return state.documents
+
+    async def capture(watch, *, timeout=4.0):
+        state.captures += 1
+        hook = getattr(state, "during_capture", None)
+        if hook is not None:
+            hook()
+        image = state.image
+        return None if image is None else image + b"-%d" % state.captures
+
+    fake.snapshot, fake.changed, fake.open_documents, fake.capture = snapshot, changed, open_documents, capture
+    fake.origin = lambda watch: "https://example.com"
+    monkeypatch.setitem(sys.modules, "hejo_app.head.auth_watch", fake)
+    monkeypatch.setattr(head_pkg, "auth_watch", fake, raising=False)
+    return state
+
+
+def _card(env, mode, *, live=lambda: True, image=False, keys=None, target="P1", loader="L1", profile="atlas",
+          topic="topic_1"):
+    env.runtime.service.head.scope.assign("atlas", "")
+    store = env.runtime.service.secure_inputs
+    session = f"sess_{mode}_{len(store._items)}_{target}"
+    common = dict(profile=profile, session=session, topic_id=topic, live=live, document=(URL, target, loader))
+    if mode == "wait":
+        return store.create(mode="wait", label="휴대폰 앱에서 로그인 승인", watch=_Watch(target, loader),
+                            origin="https://example.com", image=image, **common)
+    if mode == "picture":
+        return store.create(mode="picture", label="결제 비밀번호", focus=_picture_focus(target=target, loader=loader),
+                            keys=keys or _keys(), **common)
+    return store.create(mode=mode, label="인증번호", focus=_focus(target=target), **common)
+
+
+@pytest.fixture
+def no_browser(monkeypatch):
+    """브라우저 전달 함수가 불리면 기록한다(입력 0회 확인)."""
+    calls = []
+
+    async def record(*args, **kwargs):
+        calls.append(args)
+        return "entered"
+
+    for name in ("insert_text", "press_keypad"):
+        monkeypatch.setattr(browser_cdp, name, record)
+    monkeypatch.setattr(browser_cdp, "press_picture", record, raising=False)
+    return calls
+
+
+# -- 저장소: 모드·목록 항목·종료 ----------------------------------------------------------------------------------
+def test_store_items_for_picture_and_wait_and_fixed_keys():
+    from hejo_app.head.secure_input import DONE
+
+    store = SecureInputs(Clock())
+    keys = _keys()
+    picture = store.create(profile="h", session="p", topic_id="t", mode="picture", label="결제", live=lambda: True,
+                           focus=_picture_focus(keys), keys=keys)
+    plain = store.create(profile="h", session="w", topic_id="t", mode="wait", label="승인", watch=_Watch(),
+                         origin="https://example.com", live=lambda: True)
+    shown = store.create(profile="h", session="q", topic_id="t", mode="wait", label="QR", watch=_Watch(show="#qr"),
+                         origin="https://example.com", image=True, live=lambda: True)
+    items = store.list("t")
+    assert [set(i) for i in items] == [{"id", "mode", "label", "origin", "expires"}] * 2 + [
+        {"id", "mode", "label", "origin", "expires", "image"}]
+    assert [i["mode"] for i in items] == ["picture", "wait", "wait"] and items[2]["image"] is True
+    assert items[0]["origin"] == "https://pay.example.com" and KEY_MARK not in json.dumps(items)
+    assert store.picture_keys(picture) == keys and store.picture_keys(plain) is None
+    keys[0]["id"] = "changed"  # 발급 뒤 바깥 목록이 바뀌어도 카드의 키는 그대로다
+    assert store.picture_keys(picture)[0]["id"] != "changed"
+    with pytest.raises(ValueError):
+        store.finish(plain, ENTERED, 1)
+    with pytest.raises(ValueError):
+        store.finish(picture, DONE)
+    assert store.claim(plain.id) is plain and store.finish(plain, DONE) == DONE
+    assert plain.result() == {"status": "done"} and plain.watch is None
+    assert store.cancel(picture.id) and picture.keys is None and picture.focus is None
+    assert store.cancel(shown.id) and shown.watch is None
+
+
+@pytest.mark.parametrize("args", [
+    dict(mode="wait", focus=_focus(), watch=_Watch(), origin="https://example.com"),
+    dict(mode="wait", watch=_Watch()),
+    dict(mode="wait", watch=None, origin="https://example.com"),
+    dict(mode="picture", focus=_focus()),
+    dict(mode="text", focus=_focus(), keys=_keys()),
+    dict(mode="text", focus=_focus(), watch=_Watch()),
+    dict(mode="keypad", focus=_focus(), image=True),
+    dict(mode="voice", focus=_focus()),
+])
+def test_store_refuses_inconsistent_cards(args):
+    store = SecureInputs(Clock())
+    before = store._generation
+    assert store.create(profile="h", session="s", topic_id="t", label="x", live=lambda: True, **args) is None
+    assert store.list("t") == [] and store._generation == before
+
+
+def test_wait_card_closes_done_on_page_change_and_ignores_cdp_errors():
+    clock = Clock()
+    seen = []
+    answers = iter([RuntimeError("cdp"), False, True])
+
+    def changed(watch):
+        seen.append(watch)
+        answer = next(answers)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    store = SecureInputs(clock, poll_seconds=0.01, changed=changed)
+    watch = _Watch()
+    card = store.create(profile="h", session="s", topic_id="t", mode="wait", label="승인", watch=watch,
+                        origin="https://example.com", live=lambda: True)
+    assert store.wait(card) == {"status": "done"}
+    assert seen == [watch] * 3 and card.watch is None and store.list("t") == []
+
+
+def test_wait_card_change_never_overrides_cancel_or_expiry():
+    clock = Clock()
+    store = SecureInputs(clock, poll_seconds=0.01, changed=lambda watch: True)
+    card = store.create(profile="h", session="s", topic_id="t", mode="wait", label="승인", watch=_Watch(),
+                        origin="https://example.com", live=lambda: True)
+    assert store.cancel(card.id)
+    assert store.wait(card) == {"status": "cancelled"}
+    late = store.create(profile="h", session="s", topic_id="t", mode="wait", label="승인", watch=_Watch(),
+                        origin="https://example.com", live=lambda: True)
+    clock.now += 300
+    assert store.wait(late) == {"status": "expired"}
+
+
+# -- 도구: 대기·그림 숫자판 ----------------------------------------------------------------------------------------
+@pytest.mark.parametrize("args", [
+    {"mode": "text", "label": "인증", "show": "#qr"}, {"mode": "keypad", "label": "결제", "show": "#qr"},
+    {"mode": "wait", "label": "승인", "show": ""}, {"mode": "wait", "label": "승인", "show": "x" * 201},
+    {"mode": "wait", "label": "승인", "show": 1}, {"mode": "wait", "label": "승인", "show": "#a\n#b"},
+    {"mode": "wait", "label": "승인", "target": "P1"}, {"mode": "picture", "label": "결제"},
+])
+def test_tool_rejects_show_outside_wait_and_other_arguments(snapshots, watches, args):
+    service = _service(Clock())
+    assert _call(service, args) == {"status": "failed"}
+    assert snapshots.calls == [] and watches.snapshots == [] and service.secure_inputs.list("topic_1") == []
+
+
+@pytest.mark.parametrize("show", [None, "#qr"])
+def test_tool_wait_mode_watches_tab_and_returns_done(snapshots, watches, show):
+    service = _service(Clock())
+    args = {"mode": "wait", "label": "휴대폰 앱에서 로그인 승인"} | ({"show": show} if show else {})
+    thread, box = _start(service, args)
+    [item] = _pending(service)
+    assert snapshots.calls == []  # 대기 카드는 입력 대상을 고정하지 않는다
+    assert watches.snapshots == [(URL, TOOL_BINDING, show)]
+    assert item["mode"] == "wait" and item["origin"] == "https://example.com"
+    assert item.get("image") is (True if show else None)
+    request = service.secure_inputs.claim(item["id"])
+    from hejo_app.head.secure_input import DONE
+    assert service.secure_inputs.finish(request, DONE) == DONE
+    thread.join(5)
+    assert box["result"] == {"status": "done"}
+
+
+def test_tool_wait_mode_page_change_finishes_done(snapshots, watches):
+    service = _service(Clock())
+    thread, box = _start(service, {"mode": "wait", "label": "승인"})
+    _pending(service)
+    watches.changed = True
+    thread.join(5)
+    assert box["result"] == {"status": "done"} and service.secure_inputs.list("topic_1") == []
+
+
+def test_tool_wait_without_unique_show_element_has_no_card(snapshots, watches):
+    service = _service(Clock())
+    watches.watch = None
+    assert _call(service, {"mode": "wait", "label": "QR", "show": "#qr"}) == {"status": "failed"}
+    assert service.secure_inputs.list("topic_1") == [] and service.secure_inputs._generation == 0
+
+
+def test_tool_keypad_request_becomes_picture_card(monkeypatch):
+    service = _service(Clock())
+    focus = _picture_focus()
+    seen = []
+
+    async def snapshot(url, *, binding, element=True, timeout=4.0):
+        seen.append(element)
+        return focus
+
+    monkeypatch.setattr(browser_cdp, "focus_snapshot", snapshot)
+    thread, box = _start(service, {"mode": "keypad", "label": "결제 비밀번호"})
+    [item] = _pending(service)
+    assert seen == [False] and item["mode"] == "picture" and "image" not in item
+    request = service.secure_inputs.get(item["id"])
+    assert service.secure_inputs.picture_keys(request) == focus.picture.keys and focus.picture.calls == 1
+    claimed = service.secure_inputs.claim(item["id"])
+    service.secure_inputs.finish(claimed, ENTERED, 6)
+    thread.join(5)
+    assert box["result"] == {"status": "entered", "length": 6}
+
+
+@pytest.mark.parametrize("damage", ["count", "duplicate", "field", "id", "type"])
+def test_tool_refuses_malformed_picture_keys(monkeypatch, damage):
+    service = _service(Clock())
+    keys = _keys()
+    if damage == "count":
+        keys = keys[:9]
+    elif damage == "duplicate":
+        keys[1]["id"] = keys[0]["id"]
+    elif damage == "field":
+        keys[0]["x"] = 1
+    elif damage == "id":
+        keys[0]["id"] = keys[0]["id"].upper()
+    else:
+        keys[0]["row"] = "0"
+    focus = _picture_focus(keys)
+
+    async def snapshot(url, *, binding, element=True, timeout=4.0):
+        return focus
+
+    monkeypatch.setattr(browser_cdp, "focus_snapshot", snapshot)
+    assert _call(service, {"mode": "keypad", "label": "결제"}) == {"status": "failed"}
+    assert service.secure_inputs.list("topic_1") == []
+
+
+def test_text_request_never_becomes_picture(monkeypatch):
+    service = _service(Clock())
+
+    focus = _picture_focus()
+
+    async def snapshot(url, *, binding, element=True, timeout=4.0):
+        return focus
+
+    monkeypatch.setattr(browser_cdp, "focus_snapshot", snapshot)
+    thread, _box = _start(service, {"mode": "text", "label": "인증"})
+    [item] = _pending(service)
+    assert item["mode"] == "text" and focus.picture.calls == 0
+    service.secure_inputs.cancel(item["id"])
+    thread.join(5)
+
+
+# -- API: 목록·제출·그림 조회 ---------------------------------------------------------------------------------------
+@async_test
+async def test_api_list_shows_new_modes_like_the_contract_example(hermes_home, watches):
+    """AC83d: 구버전 호환을 위한 헤더 없이 목록에 picture·wait가 그대로 실린다. image는 show가 있는 wait에만."""
+    async with make_env(hermes_home) as env:
+        cards = [_card(env, "picture"), _card(env, "wait"), _card(env, "wait", image=True, target="P2")]
+        response = await env.get("/topics/topic_1/secure-inputs")
+        assert response.headers["cache-control"] == "no-store"
+        items = response.json()["items"]
+        assert items == [c.item() for c in cards]
+        assert [sorted(i) for i in items] == [sorted(["id", "mode", "label", "origin", "expires"])] * 2 + [
+            sorted(["id", "mode", "label", "origin", "expires", "image"])]
+        assert KEY_MARK not in response.text
+
+
+_BAD_BODIES = {
+    "text": [{"keys": ["0" * 32] * 6}, {"action": "done"}, {"value": "x", "action": "done"}],
+    "keypad": [{"keys": ["0" * 32] * 6}, {"action": "done"}, {"value": 123456}],
+    "picture": [{"value": "123456"}, {"action": "done"}, "five", "seven", "foreign", "coords", "ints", "string",
+                "extra", "nested"],
+    "wait": [{"value": "000000"}, {"keys": ["0" * 32] * 6}, {"action": "cancel"}, {"action": "done", "value": "x"},
+             {"action": True}],
+}
+
+
+def _bad_body(card, body):
+    ids = [k["id"] for k in card.keys] if card.keys else []
+    return {
+        "five": {"keys": ids[:5]}, "seven": {"keys": ids[:7]}, "foreign": {"keys": [k["id"] for k in _keys()][:6]},
+        "coords": {"keys": [{"row": 0, "column": 0}] * 6}, "ints": {"keys": [1, 2, 3, 4, 5, 6]},
+        "string": {"keys": "".join(ids[:6])}, "extra": {"keys": ids[:6], "value": "1"},
+        "nested": {"keys": [ids[:6]]},
+    }.get(body, body) if isinstance(body, str) else body
+
+
+@pytest.mark.parametrize("mode", list(_BAD_BODIES))
+@async_test
+async def test_api_body_must_match_card_mode_before_claim(hermes_home, watches, no_browser, mode):
+    """AC-UA-04: 모드와 맞지 않거나 형식이 틀린 본문은 선점 전 400이고 카드는 그대로 남는다."""
+    async with make_env(hermes_home) as env:
+        card = _card(env, mode)
+        for body in _BAD_BODIES[mode]:
+            body = _bad_body(card, body)
+            response = await env.post(f"/secure-inputs/{card.id}", body)
+            assert response.status_code == 400, body
+            assert response.json()["error"]["code"] == "invalid_request"
+            assert card.state == WAITING
+            assert KEY_MARK not in response.text and all(k["id"] not in response.text for k in card.keys or ())
+        assert (await env.ok(await env.get("/topics/topic_1/secure-inputs")))["items"] == [card.item()]
+        assert no_browser == []
+
+
+@async_test
+async def test_api_picture_keys_with_repeats_are_pressed_once(hermes_home, monkeypatch):
+    pressed = []
+
+    async def press(focus, keys, *, live=None, timeout=8.0):
+        assert live()
+        pressed.append((focus, list(keys)))
+        return "entered"
+
+    monkeypatch.setattr(browser_cdp, "press_picture", press, raising=False)
+    async with make_env(hermes_home) as env:
+        card = _card(env, "picture")
+        focus = card.focus
+        ids = [k["id"] for k in card.keys]
+        chosen = [ids[9], ids[0], ids[0], ids[6], ids[5], ids[3]]
+        response = await env.post(f"/secure-inputs/{card.id}", {"keys": chosen})
+        assert response.status_code == 200 and response.json() == {"state": "entered"}
+        assert response.headers["cache-control"] == "no-store"
+        assert pressed == [(focus, chosen)]
+        assert card.result() == {"status": "entered", "length": 6} and card.keys is None
+        assert (await env.post(f"/secure-inputs/{card.id}", {"keys": chosen})).status_code == 404
+
+
+@pytest.mark.parametrize("outcome, code", [
+    ("stale", "secure_input_stale"), ("unconfirmed", "secure_input_unconfirmed"), ("rejected", "secure_input_rejected"),
+    ("keypad_not_found", "secure_input_unconfirmed"), ("error", "secure_input_unconfirmed"), (None, "secure_input_unconfirmed"),
+])
+@async_test
+async def test_api_picture_outcome_mapping(hermes_home, monkeypatch, outcome, code):
+    async def press(focus, keys, *, live=None, timeout=8.0):
+        if outcome == "error":
+            raise ConnectionError(" ".join(keys))
+        return outcome
+
+    monkeypatch.setattr(browser_cdp, "press_picture", press, raising=False)
+    async with make_env(hermes_home) as env:
+        card = _card(env, "picture")
+        ids = [k["id"] for k in card.keys][:6]
+        response = await env.post(f"/secure-inputs/{card.id}", {"keys": ids})
+        assert response.status_code == 409 and response.json()["error"]["code"] == code
+        assert card.result() == {"status": "failed" if outcome in ("stale", "rejected") else "unconfirmed"}
+        assert all(i not in response.text for i in ids)
+
+
+@async_test
+async def test_api_wait_done_enters_nothing(hermes_home, watches, no_browser, snapshots):
+    """AC-UA-01: 대기 카드의 완료 → 200 done, 도구 결과 done, 브라우저 입력 0회."""
+    async with make_env(hermes_home) as env, _running_head(env) as (topic, session, delivery, _):
+        service = env.runtime.service
+        service.secure_inputs.poll_seconds = 0.01
+        thread, box = _start(service, {"mode": "wait", "label": "휴대폰 앱에서 로그인 승인"}, session=session,
+                             delivery_id=delivery)
+        await wait_for(lambda: bool(service.secure_inputs.list(topic)))
+        [item] = (await env.ok(await env.get(f"/topics/{topic}/secure-inputs")))["items"]
+        response = await env.post(f"/secure-inputs/{item['id']}", {"action": "done"})
+        assert response.status_code == 200 and response.json() == {"state": "done"}
+        assert response.headers["cache-control"] == "no-store"
+        await asyncio.to_thread(thread.join, 5)
+        assert box["result"] == {"status": "done"}
+        assert no_browser == [] and snapshots.calls == []
+        assert (await env.post(f"/secure-inputs/{item['id']}", {"action": "done"})).status_code == 404
+
+
+@pytest.mark.parametrize("end", ["cancel", "expire"])
+@async_test
+async def test_wait_cancel_and_expiry_enter_nothing(hermes_home, watches, no_browser, snapshots, end):
+    """AC-UA-03: 대기 카드 취소는 cancelled, 300초 경과는 expired. 둘 다 브라우저 입력이 없다."""
+    async with make_env(hermes_home) as env, _running_head(env) as (topic, session, delivery, _):
+        service = env.runtime.service
+        clock = Clock()
+        service.secure_inputs._clock = clock
+        service.secure_inputs.poll_seconds = 0.01
+        thread, box = _start(service, {"mode": "wait", "label": "승인", "show": "#qr"}, session=session,
+                             delivery_id=delivery)
+        await wait_for(lambda: bool(service.secure_inputs.list(topic)))
+        [item] = service.secure_inputs.list(topic)
+        if end == "cancel":
+            assert (await env.ok(await env.post(f"/secure-inputs/{item['id']}/cancel", {}))) == {"state": "cancelled"}
+        else:
+            clock.now += 300
+        await asyncio.to_thread(thread.join, 5)
+        assert box["result"] == {"status": "cancelled" if end == "cancel" else "expired"}
+        assert no_browser == [] and watches.captures == 0
+        assert (await env.get(f"/secure-inputs/{item['id']}/picture")).status_code == 404
+
+
+@pytest.mark.parametrize("mode", ["text", "picture", "wait"])
+@async_test
+async def test_concurrent_submissions_enter_at_most_once(hermes_home, monkeypatch, watches, mode):
+    """AC-UA-05·21(서버): 같은 카드에 여러 요청이 동시에 오면 하나만 200, 나머지는 404이고 브라우저 입력은 한 번이다."""
+    started, release = asyncio.Event(), asyncio.Event()
+    writes = []
+
+    async def slow(focus, value, *, live=None, timeout=8.0):
+        assert live()
+        writes.append(value)
+        started.set()
+        await release.wait()
+        return "entered"
+
+    monkeypatch.setattr(browser_cdp, "insert_text", slow)
+    monkeypatch.setattr(browser_cdp, "press_picture", slow, raising=False)
+    async with make_env(hermes_home) as env:
+        card = _card(env, mode)
+        body = {"text": {"value": SECRET_TEXT}, "wait": {"action": "done"}}.get(mode) or {
+            "keys": [k["id"] for k in card.keys][:6]}
+        path = f"/secure-inputs/{card.id}"
+        tasks = [asyncio.create_task(env.post(path, body)) for _ in range(5)]
+        if mode != "wait":
+            await asyncio.wait_for(started.wait(), 2)
+            late = await env.post(path, body)  # 응답 유실 뒤 늦게 도착한 같은 요청
+            assert late.status_code == 404
+        release.set()
+        responses = await asyncio.gather(*tasks)
+        assert sorted(r.status_code for r in responses) == [200, 404, 404, 404, 404]
+        assert all(r.json()["error"]["code"] == "secure_input_not_found" for r in responses if r.status_code == 404)
+        assert len(writes) == (0 if mode == "wait" else 1)
+
+
+@async_test
+async def test_picture_route_gives_fixed_keys_only_while_waiting(hermes_home, watches):
+    """AC-UA-07·AC83d: 그림 키는 대기 중인 현재 헤드의 카드에만, 재조회로 갱신하지 않는다."""
+    async with make_env(hermes_home) as env:
+        card = _card(env, "picture")
+        keys = [dict(k) for k in card.keys]
+        first = await env.get(f"/secure-inputs/{card.id}/picture")
+        assert first.status_code == 200 and first.headers["cache-control"] == "no-store"
+        assert first.json() == {"keys": keys}
+        assert (await env.ok(await env.get(f"/secure-inputs/{card.id}/picture"))) == {"keys": keys}
+        bad = await env.get(f"/secure-inputs/{card.id}/picture", x="1")
+        assert bad.status_code == 400 and KEY_MARK not in bad.text
+
+
+@async_test
+async def test_picture_route_recaptures_wait_image_each_time(hermes_home, watches):
+    import base64
+
+    async with make_env(hermes_home) as env:
+        card = _card(env, "wait", image=True)
+        first = await env.ok(await env.get(f"/secure-inputs/{card.id}/picture"))
+        second = await env.ok(await env.get(f"/secure-inputs/{card.id}/picture"))
+        assert set(first) == {"image"} and base64.b64decode(first["image"]) == IMAGE_MARK + b"-1"
+        assert base64.b64decode(second["image"]) == IMAGE_MARK + b"-2" and watches.captures == 2
+
+
+async def _not_found_without_picture(env, request_id):
+    response = await env.get(f"/secure-inputs/{request_id}/picture")
+    assert response.status_code == 404 and response.json() == {"error": {
+        "code": "secure_input_not_found", "message": "보안 입력 요청이 없거나 이미 끝났습니다.", "details": {}}}
+    assert response.headers["cache-control"] == "no-store"
+    return response
+
+
+@pytest.mark.parametrize("case", ["unknown", "busy", "finished", "cancelled", "expired", "head_changed", "delivery_ended",
+                                  "text", "keypad", "wait_plain", "capture_none", "closed_during_capture",
+                                  "head_changed_during_capture", "oversize"])
+@async_test
+async def test_picture_route_refuses_everything_else(hermes_home, watches, case):
+    """AC-UA-07: 서버 확인 중 하나라도 어긋나면 404이고 본문에 그림·키가 없다."""
+    live = threading.Event()
+    live.set()
+    async with make_env(hermes_home) as env:
+        store = env.runtime.service.secure_inputs
+        mode = {"text": "text", "keypad": "keypad", "wait_plain": "wait", "busy": "picture", "finished": "picture",
+                "cancelled": "picture", "expired": "picture", "head_changed": "picture",
+                "delivery_ended": "picture"}.get(case, "wait")
+        card = _card(env, mode, image=mode == "wait" and case != "wait_plain", live=live.is_set)
+        request_id = "sin_unknown" if case == "unknown" else card.id
+        if case == "busy":
+            store.claim(card.id)
+        elif case == "finished":
+            store.finish(store.claim(card.id), ENTERED, 6)
+        elif case == "cancelled":
+            store.cancel(card.id)
+        elif case == "expired":
+            clock = Clock()
+            clock.now = card.expires
+            store._clock = clock
+        elif case == "head_changed":
+            env.runtime.service.head.scope.assign("mira", "")
+        elif case == "delivery_ended":
+            live.clear()
+        elif case == "capture_none":
+            watches.image = None
+        elif case == "oversize":
+            watches.image = b"x" * (512 * 1024)
+        elif case == "closed_during_capture":
+            watches.during_capture = lambda: store.cancel(card.id)
+        elif case == "head_changed_during_capture":
+            watches.during_capture = lambda: env.runtime.service.head.scope.assign("mira", "")
+        response = await _not_found_without_picture(env, request_id)
+        assert KEY_MARK not in response.text and b"synthetic" not in response.content
+
+
+# -- 사진 보호 표식(설계 4.6) ----------------------------------------------------------------------------------------
+class _Docs:
+    def __init__(self, documents=frozenset()):
+        self.documents = documents
+        self.calls = 0
+        self.hook = None
+
+    async def __call__(self, cdp_url):
+        self.calls += 1
+        if self.hook is not None:
+            self.hook()
+        return self.documents
+
+
+def _photo_allowed(store, document, url=URL):
+    ticket = asyncio.run(store.screen_ticket(url))
+    return ticket is not None and store.screen_allowed(ticket, document)
+
+
+def test_startup_marks_block_open_documents_until_they_change():
+    """AC-UA-27(저장소): 처음 다루는 CDP 주소의 열린 문서는 모두 보호되고, 목록을 못 읽으면 전부 막는다."""
+    docs = _Docs(None)
+    store = SecureInputs(Clock(), open_documents=docs)
+    fresh = (URL, "P3", "L3")
+    assert asyncio.run(store.screen_ticket(URL)) is None and not store.screen_allowed(0, fresh)
+    docs.documents = frozenset({("P1", "L1"), ("P2", "L2")})
+    assert not _photo_allowed(store, (URL, "P1", "L1")) and not _photo_allowed(store, (URL, "P2", "L2"))
+    assert _photo_allowed(store, fresh)
+    docs.documents = frozenset({("P1", "L9"), ("P2", "L2")})  # P1이 다른 문서로 이동했다
+    assert _photo_allowed(store, (URL, "P1", "L9")) and not _photo_allowed(store, (URL, "P2", "L2"))
+    docs.documents = None  # 시작 표식을 만든 뒤 읽기 실패는 표식을 지우지 않는다
+    assert not _photo_allowed(store, (URL, "P2", "L2")) and _photo_allowed(store, (URL, "P1", "L9"))
+    assert not _photo_allowed(store, ("http://127.0.0.1:8", "P1", "L9"))  # 시작 표식이 없는 다른 주소
+    docs.documents = frozenset({("P1", "L1"), "broken"})
+    assert asyncio.run(store.screen_ticket("http://127.0.0.1:7")) is None
+
+
+@pytest.mark.parametrize("mode, close", [
+    (mode, close) for mode in ("text", "keypad", "picture", "wait")
+    for close in ("done" if mode == "wait" else "entered", "cancel", "expire", "abandon", "delivery_end", "replaced")
+])
+def test_card_marks_survive_every_close_until_the_document_changes(mode, close):
+    """AC-UA-10(저장소): 카드가 어떤 결과로 닫혀도 그 문서는 이동·탭 종료 전까지 사진으로 저장하지 않는다."""
+    from hejo_app.head.secure_input import DONE
+
+    clock = Clock()
+    docs = _Docs(frozenset({("P1", "L1"), ("P2", "L2")}))
+    store = SecureInputs(clock, open_documents=docs)
+    assert asyncio.run(store.screen_ticket(URL)) is not None  # 시작 표식(이 시험의 두 문서)
+    docs.documents = frozenset({("P1", "L5"), ("P2", "L6")})
+    asyncio.run(store.screen_ticket(URL))  # 둘 다 이동해 시작 표식이 풀린 상태에서 시작
+    live = threading.Event()
+    live.set()
+    args = dict(profile="h", session="s", topic_id="t", label="x", live=live.is_set, document=(URL, "P1", "L5"))
+    if mode == "wait":
+        card = store.create(mode="wait", watch=_Watch(), origin="https://example.com", **args)
+    elif mode == "picture":
+        card = store.create(mode="picture", focus=_picture_focus(), keys=_keys(), **args)
+    else:
+        card = store.create(mode=mode, focus=_focus(), **args)
+    assert asyncio.run(store.screen_ticket(URL)) is None  # 대기 중인 카드가 있으면 찍지 않는다
+    if close in ("entered", "done"):
+        store.finish(store.claim(card.id), ENTERED if close == "entered" else DONE, 6 if close == "entered" else None)
+    elif close == "cancel":
+        store.cancel(card.id)
+    elif close == "expire":
+        clock.now += 300
+    elif close == "abandon":
+        store.abandon(card)
+    elif close == "delivery_end":
+        live.clear()
+    else:
+        store.create(mode="text", focus=_focus(), **dict(args, document=(URL, "P2", "L6"), live=lambda: True))
+        store.cancel(next(iter(store._items)))
+    store.list("t")
+    assert not _photo_allowed(store, (URL, "P1", "L5"))
+    assert _photo_allowed(store, (URL, "P2", "L6")) is (close != "replaced")  # 두 탭 연속 인증이면 둘 다 막힌다
+    docs.documents = frozenset({("P1", "L7"), ("P2", "L6")})  # 인증한 문서가 이동했다
+    assert _photo_allowed(store, (URL, "P1", "L7"))
+    docs.documents = frozenset({("P2", "L6")})  # 탭이 닫혔다
+    assert asyncio.run(store.screen_ticket(URL)) is not None
+
+
+@pytest.mark.parametrize("event", ["issued", "issued_and_closed"])
+def test_card_issued_between_ticket_and_save_discards_photo(event):
+    """AC-UA-28(저장소): 표를 받은 뒤 카드가 발급되면(곧바로 닫혀도) 세대가 달라져 저장하지 않는다."""
+    store = SecureInputs(Clock(), open_documents=_Docs(frozenset()))
+    ticket = asyncio.run(store.screen_ticket(URL))
+    card = store.create(profile="h", session="s", topic_id="t", mode="text", label="x", focus=_focus(target="P9"),
+                        live=lambda: True, document=(URL, "P9", "L9"))
+    if event == "issued_and_closed":
+        store.cancel(card.id)
+    assert not store.screen_allowed(ticket, (URL, "P1", "L1"))
+    if event == "issued_and_closed":
+        assert _photo_allowed(store, (URL, "P1", "L1"))
+
+
+def test_card_created_while_reading_documents_keeps_its_mark():
+    """시작 목록을 읽는 사이 카드가 생겨도(목록에는 그 문서가 없어도) 그 표식은 남는다."""
+    docs = _Docs(frozenset())
+    store = SecureInputs(Clock(), open_documents=docs)
+    docs.hook = lambda: store.cancel(store.create(
+        profile="h", session="s", topic_id="t", mode="text", label="x", focus=_focus(target="P2"),
+        live=lambda: True, document=(URL, "P2", "L2")).id)
+    ticket = asyncio.run(store.screen_ticket(URL))  # 이 목록(빈 목록)은 카드 발급 전에 읽은 것이다
+    docs.hook = None
+    assert ticket is not None and not store.screen_allowed(ticket, (URL, "P2", "L2"))
+    assert store.screen_allowed(ticket, (URL, "P1", "L1"))
+
+
+def test_old_document_stays_blocked_after_the_tab_moves():
+    """이동 직전에 찍기 시작한 옛 문서의 사진은, 이동 뒤 받은 표로도(다른 경로가 목록을 새로 읽었어도) 저장하지 않는다."""
+    docs = _Docs(frozenset({("P1", "L1")}))
+    store = SecureInputs(Clock(), open_documents=docs)
+    asyncio.run(store.screen_ticket(URL))  # P1/L1은 시작 표식
+    docs.documents = frozenset({("P1", "L2")})  # 새로 고침·이동
+    ticket = asyncio.run(store.screen_ticket(URL))
+    assert store.screen_allowed(ticket, (URL, "P1", "L2"))
+    assert not store.screen_allowed(ticket, (URL, "P1", "L1"))
+    assert not store.screen_allowed(ticket, ("http://localhost:9/", "P1", "L1"))
+
+
+# -- 비노출(AC-UA-19) --------------------------------------------------------------------------------------------
+@async_test
+async def test_values_keys_and_images_stay_out_of_every_record(hermes_home, monkeypatch, watches, caplog):
+    """합성 값·그림 키 ID·표시 그림이 입력 직후, 거부 뒤, 취소·만료·done 뒤 도구 결과·로그·SSE·DB·파일에 없다."""
+    import base64
+
+    caplog.set_level(logging.DEBUG)
+    outcomes = iter(["entered", "stale"])
+
+    async def press(focus, keys, *, live=None, timeout=8.0):
+        assert live()
+        return next(outcomes)
+
+    monkeypatch.setattr(browser_cdp, "press_picture", press, raising=False)
+    picture_keys = _keys("first")
+    focus = _picture_focus(picture_keys)
+
+    async def snapshot(url, *, binding, element=True, timeout=4.0):
+        focus.picture = _Picture(_keys("next") if focus.picture.calls else picture_keys)
+        return focus
+
+    monkeypatch.setattr(browser_cdp, "focus_snapshot", snapshot)
+    results, secrets_seen = [], []
+    async with make_env(hermes_home) as env, _running_head(env) as (topic, session, delivery, _):
+        service = env.runtime.service
+        store = service.secure_inputs
+        clock = Clock()
+        clock.now = time.time()
+        store._clock = clock
+        store.poll_seconds = 0.01
+
+        def check():
+            texts = [json.dumps(results), caplog.text, stream.text]
+            blobs = [p.read_bytes() for p in hermes_home.rglob("*") if p.is_file()]
+            for marker in secrets_seen:
+                assert all(marker not in t for t in texts), marker
+                assert all(marker.encode() not in b for b in blobs), marker
+            assert all(IMAGE_MARK not in b for b in blobs)
+            assert all(base64.b64encode(IMAGE_MARK).decode()[:16] not in t for t in texts)
+
+        async def run(args, act):
+            thread, box = _start(service, args, session=session, delivery_id=delivery)
+            await wait_for(lambda: bool(store.list(topic)))
+            [item] = store.list(topic)
+            await act(item)
+            await asyncio.to_thread(thread.join, 5)
+            results.append(box["result"])
+            check()
+
+        async def picture_entry(item):
+            keys = (await env.ok(await env.get(f"/secure-inputs/{item['id']}/picture")))["keys"]
+            ids = [k["id"] for k in keys]
+            secrets_seen.extend(ids + [k["png"] for k in keys])
+            response = await env.post(f"/secure-inputs/{item['id']}", {"keys": [ids[1], ids[1], *ids[2:6]]})
+            assert response.json() == {"state": "entered"}
+
+        async def picture_rejected(item):
+            keys = (await env.ok(await env.get(f"/secure-inputs/{item['id']}/picture")))["keys"]
+            secrets_seen.extend(k["id"] for k in keys)
+            assert (await env.post(f"/secure-inputs/{item['id']}", {"keys": [k["id"] for k in keys][:6]})).status_code == 409
+
+        async def wait_done(item):
+            image = await env.ok(await env.get(f"/secure-inputs/{item['id']}/picture"))
+            secrets_seen.append(image["image"])
+            assert (await env.post(f"/secure-inputs/{item['id']}", {"action": "done"})).json() == {"state": "done"}
+
+        async def cancel(item):
+            await env.ok(await env.post(f"/secure-inputs/{item['id']}/cancel", {}))
+
+        async def expire(item):
+            clock.now += 300
+
+        async with env.stream() as stream:
+            await run({"mode": "keypad", "label": "결제 비밀번호"}, picture_entry)
+            await run({"mode": "keypad", "label": "결제 비밀번호"}, picture_rejected)
+            await run({"mode": "wait", "label": "QR 로그인", "show": "#qr"}, wait_done)
+            await run({"mode": "wait", "label": "QR 로그인", "show": "#qr"}, cancel)
+            await run({"mode": "keypad", "label": "결제 비밀번호"}, expire)
+            await stream.close()
+        assert results == [{"status": "entered", "length": 6}, {"status": "failed"}, {"status": "done"},
+                           {"status": "cancelled"}, {"status": "expired"}]
+        check()

@@ -32,7 +32,9 @@ async def test_secure_guidance_on_first_and_later_head_answers_only(hermes_home)
         for turn in (first, later):
             block = turn["context_block"]
             assert "browser_vault" in block and "사용자가 헤드 대화창에서 허용" in block
-            assert block.count("hejo_secure_input") == 1
+            # 도구 호출 안내 한 번 + 계약 9.7절 5번의 글자 그대로 문장 두 개(text·wait 요청)
+            assert block.count("hejo_secure_input") == 3
+            assert block.count(secure_input_tool.INPUT_GUIDANCE) == 1
         for text in (first["context_block"], later["context_block"], secure_input_tool.TOOL_SCHEMA["description"]):
             assert "OTP·인증번호·결제 비밀번호를 채팅으로 묻거나 받지 마세요" in text
             assert "입력 칸을 눌러 커서를 둔 뒤 mode=text" in text and "화면 숫자판이 보이면 mode=keypad" in text
@@ -51,6 +53,41 @@ async def test_secure_guidance_on_first_and_later_head_answers_only(hermes_home)
             assert "hejo_secure_input" not in (turn["context_block"] or "")
             assert "mode=keypad" not in (turn["context_block"] or "")
             assert "HEJO_TAB" not in (turn["context_block"] or "")
+
+
+def _contract_auth_sentences():
+    """계약 9.7절 5번 단락의 '다음 문장을 글자 그대로 넣는다:' 뒤 큰따옴표 문장들."""
+    import re
+
+    from harness import REPO_ROOT
+
+    text = (REPO_ROOT / "docs" / "api-contract.md").read_text(encoding="utf-8")
+    line, = [row for row in text.splitlines() if "브라우저 안내에는 다음 문장을 글자 그대로 넣는다:" in row]
+    quoted = line.split("브라우저 안내에는 다음 문장을 글자 그대로 넣는다:", 1)[1].split("있는 것만 이 순서로", 1)[0]
+    return re.findall(r'"([^"]+)"', quoted)
+
+
+def test_auth_guidance_equals_contract_text_verbatim():
+    """AC-UA-17: 안내 문장 여덟 개가 계약 9.7절과 글자·순서 그대로이고 헤드 브라우저 안내와 도구 설명에 들어 있다."""
+    sentences = _contract_auth_sentences()
+    assert len(sentences) == 8
+    assert list(secure_input_tool.AUTH_GUIDANCE) == sentences
+    for sentence in sentences:
+        assert sentence in secure_input_tool.INPUT_GUIDANCE
+        assert sentence in secure_input_tool.TOOL_SCHEMA["description"]
+    joined = " ".join(sentences)
+    assert joined in secure_input_tool.INPUT_GUIDANCE
+
+
+@async_test
+async def test_auth_guidance_reaches_head_browser_block(hermes_home):
+    async with make_env(hermes_home) as env:
+        _, topic = await stage(env)
+        await send(env, topic, "로그인 준비", [HEAD])
+        await env.idle()
+        first, *_ = turns(env, HEAD)
+        for sentence in _contract_auth_sentences():
+            assert sentence in first["context_block"]
 
 
 def transitions(env, tool="hejo_secure_input"):

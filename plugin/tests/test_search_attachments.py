@@ -21,11 +21,16 @@ JPEG = b"\xff\xd8\xffsynthetic-pixels\xff\xd9"
 DIGEST = hashlib.sha256(URL.encode()).hexdigest()
 
 
+SHOT = (JPEG, (ENDPOINT, "P1", "L1"))  # capture_search는 그림과 찍힌 문서를 함께 준다(인증 화면 보호, 설계 4.6)
+
+
 def _runner(monkeypatch):
     pool = _Pool()
     fake = FakeHermes.with_team()
     fake.run_turn = GatewayRunner(pool).run_turn
     monkeypatch.setattr(browser_cdp, "cdp_url_for", lambda profile: ENDPOINT)
+    # 이 브라우저에는 인증 카드가 뜬 적 있는 문서가 없다(시작 표식이 비어 있다).
+    monkeypatch.setattr("hejo_app.head.auth_watch.open_documents", AsyncMock(return_value=frozenset()))
     return fake, pool
 
 
@@ -43,7 +48,7 @@ async def _answer(env, pool, topic, profile=HEAD, status="complete"):
 @async_test
 async def test_completed_search_attachment(hermes_home, monkeypatch, caplog):
     fake, pool = _runner(monkeypatch)
-    capture = AsyncMock(return_value=JPEG)
+    capture = AsyncMock(return_value=SHOT)
     monkeypatch.setattr(search_screen, "capture_search", capture)
     async with make_env(hermes_home, fake=fake) as env:
         _, tid = await stage(env)
@@ -109,7 +114,7 @@ async def test_omitted_or_failed_photo_does_not_break_delivery(hermes_home, monk
                 delivery = store.scalar("SELECT id FROM deliveries WHERE state='running'")
                 env.runtime.engine._finish(delivery, message_state="cancelled", delivery_state="failed",
                                            error_code="interrupted", error_message="중단", text=None)
-            return JPEG
+            return SHOT
 
         shot = AsyncMock(side_effect=capture)
         monkeypatch.setattr(search_screen, "capture_search", shot)
@@ -118,7 +123,10 @@ async def test_omitted_or_failed_photo_does_not_break_delivery(hermes_home, monk
         if case in ("storage", "row"):
             monkeypatch.setattr(attachments, "write_file" if case == "storage" else "insert_row", fail)
         if case == "pending":
-            monkeypatch.setattr(env.runtime.engine, "secure_input_pending", lambda _: True)
+            # 대기 중인 보안 입력 카드가 있으면 screen_ticket이 None이라 찍지 않는다(하나뿐인 판정).
+            env.runtime.service.secure_inputs.create(
+                profile="other", session="pending", topic_id="other", mode="text", label="인증", live=lambda: True,
+                focus=browser_cdp.Focus(ENDPOINT, "P9", "ws://127.0.0.1:9/devtools/page/P9", "https://example.com", 7))
         if case == "delegated":
             monkeypatch.setattr(env.runtime.head.mem, "delegations_linked", lambda _: [object()])
         await _answer(env, pool, tid, profile="atlas" if case == "other" else HEAD,

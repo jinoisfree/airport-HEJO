@@ -144,6 +144,71 @@ final class TerminalModel {
     func headVaultLockChanged(_ profile: String, pending: Bool) {
         vault.headLockChanged(profile, pending: pending)
     }
+
+    // MARK: 보안 입력 카드(83~86차)
+
+    /// 헤드 주제의 보안 입력 카드 상태. 채팅창 카드(전체·라이트)와 펫 말풍선이 이것 하나를 읽는다.
+    let secureInputs = SecureInputCenter()
+    /// 보안 입력 목록을 읽는 헤드 주제: 헤드 전달이 진행 중인 주제(가장 최근), 없으면 진행 중인 관제실 주제를 보고 있을 때 그 주제.
+    /// 채팅창이 보이는지와 무관하다. 읽지 않으면 nil.
+    private(set) var headSecureInputTopicID: String?
+    @ObservationIgnored private var headDeliveries = HeadDeliveryWatch()
+    /// 지금 보이는 채팅 주제가 보안 입력 목록 주제였는가(벗어나면 그림·키·선택을 지운다).
+    @ObservationIgnored private var secureInputTopicOnScreen = false
+
+    /// 헤드·선택·이벤트가 바뀔 때마다 부른다. 목록은 언제나 지금의 연결로 읽는다.
+    private func syncSecureInputs() {
+        let profile = head?.isAssigned == true ? head?.profile : nil
+        let projectID = profile == nil ? nil : head?.projectID
+        if headDeliveries.profile != profile || headDeliveries.projectID != projectID {
+            headDeliveries.reset(profile: profile, projectID: projectID)
+            secureInputs.stop()
+            if profile != nil { seedHeadDeliveries() }
+        }
+        var target: String?
+        if let plugin = pluginClient, profile != nil {
+            if let active = headDeliveries.activeTopicID {
+                target = active
+            } else if isHeadSelected, let topic = selectedTopic, HeadDeliveryWatch.isRunning(topic.status) {
+                target = topic.id
+            }
+            if let target { secureInputs.start(client: plugin, topicID: target) }
+        }
+        if target == nil { secureInputs.stop() }
+        if headSecureInputTopicID != target { headSecureInputTopicID = target }
+        // 카드가 보이던 주제를 떠나면 그림·키·선택 순서를 지운다(카드는 남고 다시 보면 그림을 새로 받는다).
+        let onScreen = target != nil && selectedTopicID == target
+        if secureInputTopicOnScreen && !onScreen { secureInputs.purgePictures() }
+        secureInputTopicOnScreen = onScreen
+    }
+
+    /// 연결 직후·헤드를 알게 된 직후: 헤드는 카드 대기 중(최대 300초) 이벤트를 내지 않으므로, 관제실 주제 상태로
+    /// 진행 중인 헤드 주제를 찾아 목록을 읽기 시작한다. 주제 상태를 못 읽으면 마지막 관제실 주제의 목록을 한 번 읽는다.
+    private func seedHeadDeliveries() {
+        guard let plugin = pluginClient, let head, head.isAssigned, let projectID = head.projectID else { return }
+        let profile = head.profile
+        let loaded = topics.items.filter { $0.projectID == projectID && HeadDeliveryWatch.isRunning($0.status) }.map(\.id)
+        if !loaded.isEmpty { headDeliveries.seed(topicIDs: loaded) }
+        let lastTopic = presentation.lastHeadTopic
+        Task { @MainActor [weak self] in
+            var found: [String] = []
+            if let page = try? await plugin.topics(projectID: projectID, filter: .active) {
+                found = page.items.filter { $0.projectID == projectID && HeadDeliveryWatch.isRunning($0.status) }.map(\.id)
+            } else if let lastTopic, let items = try? await plugin.secureInputs(topicID: lastTopic), !items.isEmpty {
+                found = [lastTopic]
+            }
+            guard let self, self.pluginClient?.connectionID == plugin.connectionID,
+                  self.headDeliveries.profile == profile, !found.isEmpty else { return }
+            self.headDeliveries.seed(topicIDs: found.filter { !self.deletedTopics.contains($0) })
+            self.syncSecureInputs()
+        }
+    }
+
+    private func observeSecureInputs(_ event: HejoEvent) {
+        let activity = headDeliveries.observe(event)
+        syncSecureInputs()
+        if activity, headSecureInputTopicID != nil { Task { await secureInputs.refreshNow() } }
+    }
     // MARK: 화면이 읽는 상태
 
     private(set) var phase: TerminalConnectionPhase = .connecting
@@ -172,8 +237,8 @@ final class TerminalModel {
     private var answerDrafts: [String: [String: String]] = [:]
     // 같은 대기 카드가 헤드와 직원 대화, 펫에 함께 보일 수 있다.
     @ObservationIgnored private var respondingIDs: Set<String> = []
-    private(set) var selectedProjectID: String?
-    private(set) var selectedTopicID: String?
+    private(set) var selectedProjectID: String? { didSet { if oldValue != selectedProjectID { syncSecureInputs() } } }
+    private(set) var selectedTopicID: String? { didSet { if oldValue != selectedTopicID { syncSecureInputs() } } }
     private(set) var topicFilter: TopicFilter = .all
     /// 이륙 관측(TODAY 숫자, 펫이 읽는 알림용 이륙).
     private(set) var takeoff = TakeoffTracker()
@@ -221,9 +286,9 @@ final class TerminalModel {
     /// 내장 금융 공간(`kind: finance`, V7.4). `GET /projects` 목록에 없어 따로 든다. 이 세션에서 금융 공간을 알기 전에는 `nil`.
     private(set) var financeProject: Project?
     /// 헤드 지정과 헤드 기억 상태(`GET /head`, V7.5). 연결한 뒤 읽고 관제실을 열 때·설정을 닫을 때 다시 읽는다. 모르면 `nil`.
-    private(set) var head: Head?
+    private(set) var head: Head? { didSet { if oldValue != head { syncSecureInputs() } } }
     /// 관제실(`kind: head`, 헤드 전용 내장 프로젝트, V7.6). `GET /projects` 목록에 없어 따로 든다. 아직 없거나 모르면 `nil`.
-    private(set) var headProject: Project?
+    private(set) var headProject: Project? { didSet { if oldValue?.id != headProject?.id { syncSecureInputs() } } }
     /// 관제 기록부(헤드 기억 화면)를 보는 중. 채팅 칸 대신 그린다.
     private(set) var showingHeadMemory = false
     /// 관제실 칸 화면 설정(설정 > 펫, `ControlRoomPreferences`). 설정이 바뀐다는 알림마다 다시 읽는다.
@@ -633,6 +698,10 @@ final class TerminalModel {
         observers.removeAll()
         vault.close(reason: VaultSession.connectionChanged)
         clients = nil
+        // 연결이 바뀌면 이전 연결의 카드·그림·전달 추적을 버린다.
+        headDeliveries.reset(profile: nil)
+        secureInputs.stop()
+        headSecureInputTopicID = nil
         avatars.reset()
         attachmentPhotos.reset()
         projectsLoader = nil
@@ -741,6 +810,7 @@ final class TerminalModel {
             }
         }
         selectFirstVisibleTopicIfNeeded()
+        syncSecureInputs()
     }
 
     private func selectFirstVisibleTopicIfNeeded() {
@@ -2455,6 +2525,7 @@ final class TerminalModel {
         if let id = event.affectedTopicID, deletedTopics.contains(id) { return }
         pending.apply(event)
         onEvent?(event)
+        observeSecureInputs(event)
         switch event {
         case .topicUpdated(let data):
             reconcileArrival(data.topic)

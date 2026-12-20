@@ -220,6 +220,7 @@ final class PetView: NSView {
         }
         foldedBubble.sender = notice.sender
         foldedBubble.kind = notice.kind; foldedBubble.unread = unreadCount; foldedBubble.actions = previewing ? [] : notice.actions
+        foldedBubble.actionsEnabled = notice.actionsEnabled
         foldedBubble.tick(paused: isPaused || !animationsAllowed)
         toolTip = "\(bubbleName) · 클릭: 터미널 열기 · 드래그: 이동 · 오른쪽 클릭: 메뉴"
         setAccessibilityLabel("hejo · \(bubbleName) · \(foldedBubble.headline) · 버튼: \(foldedBubble.actions.map(\.title).joined(separator: ", ")) · 내 답 필요 \(unreadCount)개")

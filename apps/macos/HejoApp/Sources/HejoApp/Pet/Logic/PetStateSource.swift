@@ -76,6 +76,13 @@ extension TerminalModel {
         // 이륙 알림: 활주로 장면과 별개로 이륙 이벤트마다 하나씩, 도착 순서대로 차례가 오는 알림용 이륙
         // (번호가 바뀌면 펫이 새 알림으로 본다).
         if let notice = takeoff.currentNotice { snapshot.takeoff = PetSnapshot.Takeoff(id: notice.id, flightCode: notice.flightCode) }
+        // 헤드 인증 요청(채팅창이 닫혀 있어도 모델이 읽는다). 목록·보내는 중·주제만 읽고 그림·키·선택은 읽지 않는다.
+        snapshot.secureInputs = secureInputs.items
+        if !snapshot.secureInputs.isEmpty {
+            let ids = Set(snapshot.secureInputs.map(\.id))
+            snapshot.secureInputSending = secureInputs.sending.intersection(ids)
+            snapshot.secureInputTopicID = headSecureInputTopicID ?? secureInputs.topicID
+        }
         return snapshot
     }
 }
@@ -94,11 +101,59 @@ protocol PetPluginSource: AnyObject {
 final class TerminalModelPetActions: PetActions {
     private let model: TerminalModel
     private let plugin: @MainActor () -> PluginClient?
+    private let secureInputs: SecureInputCenter
 
-    /// - Parameter plugin: 연결된 클라이언트를 주는 함수. 비우면 모델이 `PetPluginSource`를 따를 때 그것을 쓴다.
-    init(model: TerminalModel, plugin: (@MainActor () -> PluginClient?)? = nil) {
+    /// - Parameters:
+    ///   - plugin: 연결된 클라이언트를 주는 함수. 비우면 모델이 `PetPluginSource`를 따를 때 그것을 쓴다.
+    ///   - secureInputs: 인증 말풍선이 끝내는 보안 입력 상태. 비우면 모델의 것(채팅창 카드와 같은 것)을 쓴다.
+    init(model: TerminalModel, plugin: (@MainActor () -> PluginClient?)? = nil, secureInputs: SecureInputCenter? = nil) {
         self.model = model
         self.plugin = plugin ?? { [weak model] in (model as AnyObject?).flatMap { $0 as? PetPluginSource }?.pluginClient }
+        self.secureInputs = secureInputs ?? model.secureInputs
+    }
+
+    /// 그림 없는 인증 대기를 끝낸다. 전송 규칙(응답 뒤 닫기·중복 전송 막기·결과 안내)은 `SecureInputCenter`가 정하고,
+    /// 여기서는 말풍선에서 끝낼 수 있는 항목인지만 본다. 그림은 읽지 않는다.
+    func finishSecureInput(id: String) async -> String? {
+        let item: SecureInputRequest
+        switch bubbleItem(id) {
+        case .success(let found): item = found
+        case .failure(let reason): return reason.notice
+        }
+        await secureInputs.finish(item)
+        return secureInputs.notice
+    }
+
+    /// 그림 없는 인증 대기를 취소한다.
+    func cancelSecureInput(id: String) async -> String? {
+        let item: SecureInputRequest
+        switch bubbleItem(id) {
+        case .success(let found): item = found
+        case .failure(let reason): return reason.notice
+        }
+        await secureInputs.cancel(item)
+        return secureInputs.notice
+    }
+
+    private enum BubbleRefusal: Error {
+        /// 목록에 없다(다른 곳에서 답했거나 만료·연결 끊김).
+        case gone
+        /// 말풍선에서 끝낼 수 없는 방식(입력·그림 숫자판·그림 있는 대기). 채팅창 카드에서만 응답한다.
+        case notInBubble
+
+        @MainActor var notice: String {
+            switch self {
+            case .gone: return SecureInputCenter.replacedNotice
+            case .notInBubble: return SecureInputCenter.wrongActionNotice
+            }
+        }
+    }
+
+    /// 지금 목록에 있고 말풍선에서 끝낼 수 있는(그림 없는 대기) 항목. 아니면 서버에 아무것도 보내지 않는다.
+    private func bubbleItem(_ id: String) -> Result<SecureInputRequest, BubbleRefusal> {
+        guard let item = secureInputs.items.first(where: { $0.id == id }) else { return .failure(.gone) }
+        guard PetNoticeEngine.finishesInBubble(item) else { return .failure(.notInBubble) }
+        return .success(item)
     }
 
     func respond(pendingID: String, choice: ApprovalChoice) async -> Bool {

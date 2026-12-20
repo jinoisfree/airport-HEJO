@@ -136,7 +136,7 @@ async def consecutive(flow, tab, js, ctx):
             document.body.append(grid); return true;
         })()
     """)
-    with patch.object(cdp, "_picture_origin_allowed", lambda top, receiver: top == receiver == origin, create=True):
+    with patch.object(cdp, "_picture_origin_allowed", lambda top, receiver: top == receiver == origin):
         card = await flow.request(KEYPAD, tab)
         assert card and card["mode"] == "picture", "헤드는 keypad로 요청하고 서버가 그림 모드를 정한다"
         picture = await flow.picture(card["id"])
@@ -270,12 +270,24 @@ async def photo_guard(flow, tab, js, ctx):
     ticket = await settle(flow.store.screen_ticket(endpoint))
     assert ticket is not None
     assert await settle(flow.store.screen_allowed(ticket, marked)) is False, "카드와 전달이 끝나도 같은 문서는 저장하지 않는다"
-    await conn.call("Page.navigate", {"url": f"http://127.0.0.1:{ctx['port']}/child?after=1"}, tab)
-    async with asyncio.timeout(5):
-        while not await ctx["browser"]._evaluate(conn, tab, "document.readyState === 'complete' && !!window.counts"):
-            await asyncio.sleep(.05)
+    async def loaded():
+        async with asyncio.timeout(5):
+            while not await ctx["browser"]._evaluate(conn, tab, "document.readyState === 'complete' && !!window.counts"):
+                await asyncio.sleep(.05)
+
+    # 같은 출처에서 문서만 새로 받은 경우(새로 고침)도 다른 문서다.
+    await conn.call("Page.reload", {}, tab)
+    await loaded()
+    reloaded = await document()
+    assert reloaded != marked
+    ticket = await settle(flow.store.screen_ticket(endpoint))
+    assert ticket is not None and await settle(flow.store.screen_allowed(ticket, reloaded)) is True
+    assert await settle(flow.store.screen_allowed(ticket, marked)) is False, "옛 문서 표식으로는 저장할 수 없다"
+    # 시험 서버는 /child 경로만 정확히 받으므로 다른 호스트 이름의 같은 문서로 이동해 교차 출처 이동을 본다.
+    await conn.call("Page.navigate", {"url": f"http://localhost:{ctx['port']}/child"}, tab)
+    await loaded()
     moved = await document()
-    assert moved != marked
+    assert moved not in (marked, reloaded)
     ticket = await settle(flow.store.screen_ticket(endpoint))
     assert ticket is not None and await settle(flow.store.screen_allowed(ticket, moved)) is True
 

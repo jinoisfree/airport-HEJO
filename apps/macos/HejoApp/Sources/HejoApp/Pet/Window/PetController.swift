@@ -215,7 +215,7 @@ final class PetController: NSObject {
         refresh()
         observeSource()
         if refreshTimer == nil {
-            // 알림 유지 시간(12초) 만료를 반영한다.
+            // 알림 유지 시간(12초) 만료와 인증 말풍선의 남은 시간·만료를 반영한다.
             let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.refresh() } }
             RunLoop.main.add(t, forMode: .common); refreshTimer = t
         }
@@ -319,6 +319,10 @@ final class PetController: NSObject {
         effects.previewPointer = { [weak self] in self?.previewPointer() }
         effects.movePetToDefault = { [weak self] in self?.movePetToDefault() }
         effects.dismissBubble = { [weak self] in self?.notices.dismiss(); self?.refresh() }
+        effects.secureInputResult = { [weak self] id, text in
+            guard let self else { return }
+            self.notices.noteSecureInputResult(id: id, text: text, now: self.uptime())
+        }
         effects.openLink = { NSWorkspace.shared.open($0) }
         effects.refresh = { [weak self] in self?.refresh() }
         effects.gestureAllowed = { [weak self] in self.map { $0.panel.isVisible && !$0.pet.isPaused } ?? false }

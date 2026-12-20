@@ -26,8 +26,13 @@ from .test_acceptance_delegation import HEAD, delegate, delegations, reports, st
 @pytest.mark.parametrize("decision", ["approve", "deny"])
 @async_test
 async def test_card_input_only_answers_original_turn_once(hermes_home, monkeypatch, profile, decision):
-    capture = AsyncMock(return_value=b"\xff\xd8\xff\xe0screen")
+    capture = AsyncMock(return_value=b"\xff\xd8\xff\xe0screen")  # 카드 입력 허용 화면(확인 카드에 싣는다)
     monkeypatch.setattr("hejo_app.head.browser_cdp.capture_profile", capture)
+    # 결제 후 화면 사진(7일 보관)은 찍힌 문서와 함께 받고 인증 화면 보호(설계 4.6)를 거친다.
+    document = AsyncMock(return_value=(b"\xff\xd8\xff\xe0screen", ("http://127.0.0.1:9", "P1", "L1")))
+    monkeypatch.setattr("hejo_app.head.browser_cdp.capture_profile_document", document)
+    monkeypatch.setattr("hejo_app.head.browser_cdp.cdp_url_for", lambda _profile: "http://127.0.0.1:9")
+    monkeypatch.setattr("hejo_app.head.auth_watch.open_documents", AsyncMock(return_value=frozenset()))
     async with make_env(hermes_home) as env:
         project, topic = await stage(env)
         svc = env.runtime.service
@@ -74,8 +79,8 @@ async def test_card_input_only_answers_original_turn_once(hermes_home, monkeypat
         assert (reply["profile"], reply["session"], reply["request_id"], reply["choice"]) == (
             profile, turns(env, profile)[0]["session"], "card", "once" if decision == "approve" else "deny")
         photo = profile != HEAD and decision == "approve"
-        assert capture.await_count == (2 if photo else 1)
-        assert all(call.args == (profile,) for call in capture.await_args_list)
+        assert capture.await_count == 1 and document.await_count == int(photo)
+        assert all(call.args == (profile,) for call in capture.await_args_list + document.await_args_list)
         assert svc.store.scalar("SELECT COUNT(*) FROM attachments WHERE topic_id=? AND name LIKE 'vault-screen-%'",
                                 (topic,)) == int(photo)
         assert len(reports(env)) == int(profile != HEAD)

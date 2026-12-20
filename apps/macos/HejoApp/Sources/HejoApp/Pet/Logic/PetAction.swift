@@ -31,6 +31,9 @@ enum PetAction: Equatable {
     // 그 밖의 말풍선 버튼(controls.md에 번호 없음)
     case openLink(URL)
     case dismissBubble
+    /// 인증 말풍선의 완료·취소(그림 없는 대기만). 계약 6절 **보안 입력 카드**의 `{action:"done"}`·취소와 같은 길(`SecureInputCenter`).
+    case finishSecureInput(id: String)
+    case cancelSecureInput(id: String)
 
     /// 값을 뺀 종류. 대응표(`PetControls`)가 이 종류를 쓴다.
     enum Kind: String, CaseIterable, Equatable {
@@ -39,6 +42,7 @@ enum PetAction: Equatable {
         case reply
         case setBubbleAlwaysShown, setBubbleReplyEnabled, setThreeTapEnabled, previewMotion, previewPointer, resetPosition
         case openLink, dismissBubble
+        case finishSecureInput, cancelSecureInput
     }
 
     var kind: Kind {
@@ -57,13 +61,15 @@ enum PetAction: Equatable {
         case .resetPosition: return .resetPosition
         case .openLink: return .openLink
         case .dismissBubble: return .dismissBubble
+        case .finishSecureInput: return .finishSecureInput
+        case .cancelSecureInput: return .cancelSecureInput
         }
     }
 
     /// 네트워크를 거치는 동작(나머지는 그 자리에서 끝난다).
     var isRemote: Bool {
         switch self {
-        case .approve, .answer, .reply: return true
+        case .approve, .answer, .reply, .finishSecureInput, .cancelSecureInput: return true
         default: return false
         }
     }
@@ -73,6 +79,8 @@ enum PetAction: Equatable {
         switch bubble {
         case .approve(let id, let choice): self = .approve(pendingID: id, choice: choice)
         case .answer(let id, let qid, let choice): self = .answer(pendingID: id, qid: qid, choice: choice)
+        case .finishSecureInput(let id): self = .finishSecureInput(id: id)
+        case .cancelSecureInput(let id): self = .cancelSecureInput(id: id)
         case .link(let url): self = .openLink(url)
         case .openTerminal: self = .openTerminal
         case .dismiss: self = .dismissBubble
@@ -89,7 +97,7 @@ enum PetControls {
         "P4": [.setBubbleAlwaysShown, .setBubbleReplyEnabled, .setThreeTapEnabled, .previewMotion, .previewPointer, .resetPosition],
     ]
     /// controls.md에 번호가 없는 말풍선 버튼.
-    static let unnumbered: [PetAction.Kind] = [.openTerminal, .openLink, .dismissBubble]
+    static let unnumbered: [PetAction.Kind] = [.openTerminal, .openLink, .dismissBubble, .finishSecureInput, .cancelSecureInput]
     static var ids: [String] { actions.keys.sorted() }
 }
 

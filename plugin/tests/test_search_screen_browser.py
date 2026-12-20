@@ -114,15 +114,26 @@ async def _transient_changes(conn, session, endpoint, digest):
         assert await search_screen.capture_search(endpoint, digest)
 
 
+async def _document(conn, session):
+    """실제 Chromium의 그 탭 (대상 id, 최상위 문서 loaderId). 최상위 프레임 id가 대상 id와 같다는 전제도 확인한다."""
+    info = (await conn.call("Target.getTargetInfo", None, session))["targetInfo"]
+    frame = (await conn.call("Page.getFrameTree", None, session))["frameTree"]["frame"]
+    assert frame["id"] == info["targetId"]
+    return info["targetId"], frame["loaderId"]
+
+
 async def _exercise(conn, endpoint):
     for url in (_NAVER, _GOOGLE, _SHOP):
         session = await _page(conn, url)
         digest = hashlib.sha256(url.encode()).hexdigest()
-        jpeg = await search_screen.capture_search(endpoint, digest)
-        assert jpeg, url
+        shot = await search_screen.capture_search(endpoint, digest)
+        assert shot, url
+        jpeg, document = shot
+        # 설계 4.6 2단계: 찍힌 문서를 그림과 함께 준다.
+        assert document == (endpoint, *await _document(conn, session))
         await _pixels(conn, session, jpeg)
     await _evaluate(conn, session, "scrollTo(0,60), scrollY")
-    await _pixels(conn, session, await search_screen.capture_search(endpoint, digest))
+    await _pixels(conn, session, (await search_screen.capture_search(endpoint, digest))[0])
     assert await _evaluate(conn, session, "scrollY") == 60
     for marker in ('<input name="otp">', '<input placeholder="인증번호">'):
         await _evaluate(conn, session, "document.querySelector('header').insertAdjacentHTML("

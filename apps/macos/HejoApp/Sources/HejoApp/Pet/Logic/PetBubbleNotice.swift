@@ -1,6 +1,10 @@
 // 기존 hejo 저장소 @ 79eb75a 에서 이식 (원본: BubbleReveal.swift의 Kind·Notice·Action·알림 고르기 우선순위).
 // 변경: 대화 기록·달력·알림 예약·앱 갱신 알림은 가져오지 않았다. 입력을 HejoCore 상태(`PetSnapshot`)로 바꿨다.
 // 종류(허락·오류·작성 중·답장·쉬기), 12초 유지, 우선순위(질문·허락 > 오류 > 작성 중 > 답장 > 쉬기)와 문구 틀은 원본과 같다.
+// 통합 인증(갈래 PET): 헤드의 보안 입력 요청(`SecureInputCenter.items`의 첫 대기 항목)을 허락 종류 말풍선으로 붙들어 보인다.
+// 우선순위는 쉬기 > 연결 끊김 > 허락·질문 > 인증 > 오류 > 답 대기(작성 중) > 답장·인증 결과 > 도는 작업 > 쉬기다.
+// 허락·질문이 인증보다 앞서지만 인증은 버려지지 않는다: 숫자 배지('내 답 필요 N')에 헤드 주제로 세고, 허락을 풀면 바로 보인다.
+// 말풍선에는 인증 종류·목적·사이트·남은 시간만 싣고 값·그림·선택은 싣지 않는다.
 import Foundation
 import HejoCore
 
@@ -12,6 +16,10 @@ enum PetBubbleKind: String, Equatable {
 enum PetBubbleAction: Equatable {
     case approve(pendingID: String, choice: ApprovalChoice)
     case answer(pendingID: String, qid: String, choice: String)
+    /// 그림 없는 인증 대기를 끝낸다(인증 성공을 뜻하지 않는다).
+    case finishSecureInput(id: String)
+    /// 그림 없는 인증 대기를 취소한다.
+    case cancelSecureInput(id: String)
     case link(URL)
     case openTerminal
     case dismiss
@@ -25,6 +33,8 @@ enum PetBubbleAction: Equatable {
             case .deny: return "거절"
             }
         case .answer(_, _, let choice): return choice
+        case .finishSecureInput: return "완료"
+        case .cancelSecureInput: return "취소"
         case .link: return "링크 열기"
         case .openTerminal: return "대화 열기"
         case .dismiss: return "닫기"
@@ -44,7 +54,9 @@ struct PetNotice: Equatable {
     var until: TimeInterval?
     var workState: PetWorkState?
     var actions: [PetBubbleAction] = []
-    /// 눌러 풀 때까지 말풍선을 붙들어 둔다(허락·질문).
+    /// 버튼을 누를 수 있는지(인증 요청을 보내는 동안은 끈다).
+    var actionsEnabled = true
+    /// 눌러 풀 때까지 말풍선을 붙들어 둔다(허락·질문·인증).
     var held: Bool { kind == .approval && workState == nil }
 
     static let idle = PetNotice(kind: .idle, headline: "", detail: "")
@@ -60,14 +72,24 @@ struct PetNoticeEngine {
     private var seenTakeoff: Int?
     private var current: PetNotice?
     private var dismissed: Set<String> = []
+    /// 말풍선에서 누른 인증 동작의 마지막 결과 안내(값 없음). 그 요청이 남아 있으면 12초 동안 내용 줄에 보인다.
+    private var secureResult: SecureResult?
+    private var secureResultCount = 0
     private(set) var notice = PetNotice.idle
 
+    struct SecureResult: Equatable {
+        var id: String
+        var text: String
+        var until: TimeInterval
+    }
+
     /// 답장·이륙 알림이 새로 생겼으면 `true`(펫이 점프한다).
+    /// - Parameter date: 인증 요청의 남은 시간·만료를 재는 벽시계(시험에서 바꾼다). `now`는 알림 유지 시간용 단조 시계다.
     @discardableResult
-    mutating func update(_ snapshot: PetSnapshot, now: TimeInterval, paused: Bool, terminalOpen: Bool) -> Bool {
+    mutating func update(_ snapshot: PetSnapshot, now: TimeInterval, paused: Bool, terminalOpen: Bool, date: Date = Date()) -> Bool {
         guard snapshot.connected else {
             self = PetNoticeEngine()
-            notice = Self.pick(snapshot, current: nil, paused: paused)
+            notice = Self.pick(snapshot, current: nil, paused: paused, date: date, result: nil)
             return false
         }
         var fresh = false
@@ -89,8 +111,19 @@ struct PetNoticeEngine {
         }
         if terminalOpen || paused { current = nil }
         if let shown = current, (shown.until ?? 0) <= now || shown.id.map({ dismissed.contains($0) }) == true { current = nil }
-        notice = Self.pick(snapshot, current: current, paused: paused)
+        if let result = secureResult, result.until <= now { secureResult = nil }
+        notice = Self.pick(snapshot, current: current, paused: paused, date: date, result: secureResult)
         return fresh
+    }
+
+    /// 말풍선의 인증 완료·취소 결과(`SecureInputCenter`의 안내 문구, 값 없음)를 12초 동안 알린다.
+    /// 요청이 남아 있으면 인증 말풍선의 내용 줄에, 닫혔으면 답장 알림 종류로 보인다(눌렀는데 아무 안내도 없는 경우를 두지 않는다).
+    /// 화면 반영은 다음 `update`에서 한다.
+    mutating func noteSecureInputResult(id: String, text: String, now: TimeInterval) {
+        secureResultCount += 1
+        secureResult = SecureResult(id: id, text: text, until: now + Self.alertStay)
+        current = PetNotice(kind: .reply, headline: Self.secureInputResultHeadline, detail: text,
+                            id: "secure-input-result:\(id):\(secureResultCount)", until: now + Self.alertStay, actions: [.dismiss])
     }
 
     /// 밖에서 온 알림(설정 창의 알림 정책이 '펫 말풍선'으로 보낸 것)을 답장 알림 종류로 12초 동안 보인다.
@@ -112,10 +145,13 @@ struct PetNoticeEngine {
         notice = .idle
     }
 
-    private static func pick(_ snapshot: PetSnapshot, current: PetNotice?, paused: Bool) -> PetNotice {
+    private static func pick(_ snapshot: PetSnapshot, current: PetNotice?, paused: Bool, date: Date,
+                             result: SecureResult?) -> PetNotice {
         if paused { return PetNotice(kind: .idle, headline: "쉬고 있어요", detail: "메뉴에서 다시 깨울 수 있어요") }
         guard snapshot.connected else { return .idle }
         if let pending = snapshot.pending.first { return approvalNotice(pending, names: snapshot.names) }
+        // 인증은 허락·질문 바로 다음이다(만료 시각이 있고 헤드가 기다리는 중이라 오류·작성 중보다 앞선다).
+        if let secure = secureInputNotice(snapshot, date: date, result: result) { return secure }
         if let project = snapshot.projects.first(where: { $0.status == .delayed }) {
             return PetNotice(kind: .failure, headline: "\(project.name) · 오류", detail: "확인이 필요해요 · 클릭하면 터미널",
                              id: "failure:\(project.id)", workState: .failed, actions: [.openTerminal])
@@ -158,6 +194,52 @@ struct PetNoticeEngine {
             return PetNotice(kind: .approval, headline: "\(name) · 답변이 필요해요", detail: question?.question ?? "확인할 요청이 있어요",
                              id: item.id, topicID: item.topicID, profile: item.profile, sender: name, actions: actions)
         }
+    }
+
+    // MARK: 인증(보안 입력) 알림
+
+    static let secureInputResultHeadline = "인증 · 결과"
+    static let secureInputSendingDetail = "보내는 중이에요 · 결과를 기다려 주세요"
+
+    /// 인증 종류를 짧은 말로(말풍선 제목 앞부분).
+    static func secureInputKind(_ mode: SecureInputMode) -> String {
+        switch mode {
+        case .text: return "인증번호 입력"
+        case .keypad: return "숫자판 입력"
+        case .picture: return "그림 숫자판 입력"
+        case .wait: return "인증 대기"
+        }
+    }
+
+    /// 말풍선에 쓰는 사이트(출처의 호스트[:포트]). 읽지 못하면 출처 그대로.
+    static func secureInputSite(_ origin: String) -> String {
+        guard let url = URL(string: origin), let host = url.host, !host.isEmpty else { return origin }
+        return url.port.map { "\(host):\($0)" } ?? host
+    }
+
+    /// 말풍선에서 바로 끝낼 수 있는 인증인지(그림 없는 대기만). 나머지는 채팅창 카드에서만 응답한다.
+    static func finishesInBubble(_ item: SecureInputRequest) -> Bool { item.mode == .wait && !item.image }
+
+    /// 헤드 주제의 첫 대기 인증 요청(만료된 것은 뺀다)으로 붙드는 말풍선을 만든다. 값·그림·선택은 싣지 않는다.
+    /// 그림 없는 대기는 [완료, 취소], 그 밖(글자·숫자판·그림 숫자판·그림 있는 대기)은 헤드 채팅창을 여는 [대화 열기]만 둔다.
+    /// 보내는 중이면 버튼을 끈다.
+    private static func secureInputNotice(_ snapshot: PetSnapshot, date: Date, result: SecureResult?) -> PetNotice? {
+        guard let item = snapshot.secureInputs.first(where: { !SecureInputCenter.isExpired($0, now: date) }) else { return nil }
+        let sending = snapshot.secureInputSending.contains(item.id)
+        let site = secureInputSite(item.origin)
+        var detail = site.isEmpty ? item.label : item.label + " · " + site
+        if sending {
+            detail = secureInputSendingDetail
+        } else if let result, result.id == item.id {
+            detail = result.text
+        }
+        let actions: [PetBubbleAction] = finishesInBubble(item)
+            ? [.finishSecureInput(id: item.id), .cancelSecureInput(id: item.id)]
+            : [.openTerminal]
+        let headline = secureInputKind(item.mode) + " · "
+            + SecureInputCenter.remainingText(expires: item.expires, now: date)
+        return PetNotice(kind: .approval, headline: headline, detail: detail, id: "secure-input:\(item.id)",
+                         topicID: snapshot.secureInputTopicID, actions: actions, actionsEnabled: !sending)
     }
 
     /// 마지막 직원 답이 기준선과 다르면 새 답. 주제가 바뀌면 기준선만 다시 잡는다. 쓰는 중인 답은 완료될 때까지 기다린다.

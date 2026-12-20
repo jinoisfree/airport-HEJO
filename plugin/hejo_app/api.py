@@ -35,7 +35,7 @@ class HejoRoute(APIRoute):
         async def handler(request: Request) -> Response:
             sensitive = self.endpoint in (device_exchange, send_message, browser_preview, browser_preview_click,
                                           browser_preview_keypad, list_secure_inputs, submit_secure_input,
-                                          cancel_secure_input, agent_photo_request, finance, vault, recall_action, get_claude_memory, put_claude_memory,
+                                          secure_input_picture, cancel_secure_input, agent_photo_request, finance, vault, recall_action, get_claude_memory, put_claude_memory,
                                           discover_claude_memory, list_claude_items, get_claude_item, read_attachment_image)
             try:
                 response = await original(request)
@@ -358,6 +358,7 @@ async def browser_preview_keypad(request: Request) -> Response:
 
 # -- 보안 입력 카드(75차, 계약 6절) ----------------------------------------------------------------------------------
 _SECURE_TEXT_MAX = 64
+_SECURE_IMAGE_MAX = 512 * 1024  # 대기 카드 표시 그림(PNG) 상한(계약 6절 **대기 카드**)
 
 
 def _secure_not_found() -> errors.ApiError:
@@ -388,36 +389,80 @@ async def list_secure_inputs(request: Request) -> Response:
     return _ok({"items": store.list(_p(request, "topic_id"), profile)})
 
 
+def _secure_pending(store, head, request_id: str):
+    """제출·그림 조회가 같은 근거로 쓰는 대기 요청: 대기 중이고(권한 `live()` 포함) 그 요청의 프로필이 지금의 헤드다."""
+    pending = store.get(request_id) if store is not None else None
+    if pending is None or head is None or pending.profile != head.scope.head():
+        return None
+    return pending
+
+
+_SECURE_BODY_FIELDS = ({"value"}, {"keys"}, {"action"})
+_SECURE_BODY_MODE = {"value": ("text", "keypad"), "keys": ("picture",), "action": ("wait",)}
+
+
+def _secure_body(pending, body: dict) -> Any:
+    """카드 모드에 맞는 본문 하나만 받는다. 맞지 않으면 선점 전 400이다(값·키를 오류에 싣지 않는다)."""
+    from .head.secure_input import PICTURE_KEYS
+
+    field = next(iter(body))
+    if pending.mode not in _SECURE_BODY_MODE[field]:
+        raise errors.invalid_request("이 보안 입력 요청에 맞지 않는 본문입니다.", "body")
+    data = body[field]
+    if field == "action":
+        if data != "done":
+            raise errors.invalid_request("완료 동작은 done만 받습니다.", "action")
+        return data
+    if field == "keys":
+        ids = pending.key_ids()
+        if (not isinstance(data, list) or len(data) != PICTURE_KEYS
+                or not all(isinstance(key, str) and key in ids for key in data)):
+            raise errors.invalid_request("이 카드의 그림 키 여섯 개를 순서대로 보내야 합니다.", "keys")
+        return list(data)
+    if pending.mode == "keypad":
+        if not isinstance(data, str) or _DIGITS_RE.fullmatch(data) is None:
+            raise errors.invalid_request("숫자는 0~9로 1자리 이상 12자리 이하여야 합니다.", "value")
+    elif not isinstance(data, str) or not _secure_text(data):
+        raise errors.invalid_request("값은 줄바꿈 없이 1자 이상 64자 이하여야 합니다.", "value")
+    return data
+
+
 @router.post("/secure-inputs/{secure_input_id}", include_in_schema=False)
 async def submit_secure_input(request: Request) -> Response:
     from .head import browser_cdp
-    from .head.secure_input import ENTERED, FAILED, UNCONFIRMED
+    from .head.secure_input import DONE, ENTERED, FAILED, UNCONFIRMED
 
     if request.query_params:
         raise errors.invalid_request("보안 입력은 쿼리를 받지 않습니다.", "query")
     body = await _body(request)
-    if not isinstance(body, dict) or set(body) != {"value"}:
+    if not isinstance(body, dict) or set(body) not in _SECURE_BODY_FIELDS:
         raise errors.invalid_request("요청 본문의 항목을 확인하세요.", "body")
     store, head = _secure_store()
     request_id = _p(request, "secure_input_id")
-    pending = store.get(request_id) if store is not None else None
-    if pending is None or head is None or pending.profile != head.scope.head():
+    pending = _secure_pending(store, head, request_id)
+    if pending is None:
         raise _secure_not_found()
-    value = body.pop("value")
-    if pending.mode == "keypad":
-        if not isinstance(value, str) or _DIGITS_RE.fullmatch(value) is None:
-            raise errors.invalid_request("숫자는 0~9로 1자리 이상 12자리 이하여야 합니다.", "value")
-    elif not isinstance(value, str) or not _secure_text(value):
-        raise errors.invalid_request("값은 줄바꿈 없이 1자 이상 64자 이하여야 합니다.", "value")
+    value = _secure_body(pending, body)
+    body = None
     claimed = store.claim(request_id)
-    if claimed is None:
+    if claimed is None or claimed is not pending:
+        if claimed is not None:  # 확인한 요청과 다른 요청을 선점했으면(있을 수 없는 경우) 아무것도 하지 않고 닫는다
+            store.finish(claimed, FAILED)
+        raise _secure_not_found()
+    if claimed.mode == "wait":
+        # 대기 카드의 완료는 브라우저에 아무것도 넣지 않는다.
+        if store.finish(claimed, DONE) == DONE:
+            return _ok({"state": DONE})
         raise _secure_not_found()
     # 선점 이후에는 전송 전 거절을 확인한 경우에만 미입력이라고 알린다.
     # 태스크가 취소돼 HTTP 응답을 보낼 수 없어도 도구 대기는 반드시 닫는다.
     state, length = UNCONFIRMED, None
     refusal = None
     try:
-        send = browser_cdp.press_keypad if claimed.mode == "keypad" else browser_cdp.insert_text
+        if claimed.mode == "picture":
+            send = browser_cdp.press_picture
+        else:
+            send = browser_cdp.press_keypad if claimed.mode == "keypad" else browser_cdp.insert_text
         try:
             outcome = await send(claimed.focus, value, live=lambda: store.can_send(claimed))
         except Exception:  # 브라우저 예외에는 입력값이 들어 있을 수 있어 원문을 밖으로 내보내지 않는다.
@@ -426,20 +471,54 @@ async def submit_secure_input(request: Request) -> Response:
             state, length = ENTERED, len(value)
         elif outcome == browser_cdp.STALE:
             refusal = ("secure_input_stale", "입력 대상이 바뀌어 보내지 않았습니다.")
-        elif outcome == browser_cdp.REJECTED:
+        elif outcome == browser_cdp.REJECTED:  # 그림 숫자판도 아무것도 누르지 않은 거절이다
             refusal = ("secure_input_rejected", "입력칸의 제한 때문에 보내지 않았습니다.")
         elif outcome == browser_cdp.SECURE_KEYPAD_NOT_FOUND and claimed.mode == "keypad":
             refusal = ("keypad_not_found", "숫자 버튼을 확인할 수 없어 누르지 않았습니다.")
         if refusal:
             state = FAILED
     finally:
-        value = None  # 값은 이 요청 안에서 한 번만 쓰고 버린다
+        value = None  # 값·키는 이 요청 안에서 한 번만 쓰고 버린다
         result = store.finish(claimed, state, length)
     if result == ENTERED:
         return _ok({"state": ENTERED})
     if result == FAILED and refusal:
         raise errors.ApiError(409, *refusal, {})
     raise errors.ApiError(409, "secure_input_unconfirmed", "입력됐는지 확인할 수 없습니다. 다시 보내지 마세요.", {})
+
+
+@router.get("/secure-inputs/{secure_input_id}/picture", include_in_schema=False)
+async def secure_input_picture(request: Request) -> Response:
+    """그림 숫자판의 키 그림 `{keys}`(발급 때 고정, 재조회로 갱신하지 않음) 또는 `image: true` 대기 카드의 표시 그림 `{image}`
+    (조회 때마다 고정한 요소를 다시 잡음). 제출과 같은 근거(대기 중·현재 헤드·발급 때의 권한)를 모두 통과할 때만 준다."""
+    import base64
+
+    if request.query_params:
+        raise errors.invalid_request("그림 조회는 쿼리를 받지 않습니다.", "query")
+    store, head = _secure_store()
+    request_id = _p(request, "secure_input_id")
+    pending = _secure_pending(store, head, request_id)
+    if pending is None:
+        raise _secure_not_found()
+    if pending.mode == "picture":
+        keys = store.picture_keys(pending)
+        if not keys:
+            raise _secure_not_found()
+        return _ok({"keys": keys})
+    watch = pending.watch
+    if pending.mode != "wait" or not pending.image or watch is None:
+        raise _secure_not_found()
+    from .head import auth_watch
+
+    try:
+        image = await auth_watch.capture(watch)
+    except Exception:  # 캡처 오류는 그림 없음과 같다. 원문은 남기지 않는다.
+        image = None
+    # 캡처하는 동안 카드가 닫혔거나 헤드·권한이 바뀌었으면 그림을 주지 않는다.
+    if (not isinstance(image, (bytes, bytearray)) or not image or len(image) > _SECURE_IMAGE_MAX
+            or _secure_pending(store, head, request_id) is not pending or pending.watch is not watch):
+        raise _secure_not_found()
+    return _ok({"image": base64.b64encode(bytes(image)).decode("ascii")})
 
 
 @router.post("/secure-inputs/{secure_input_id}/cancel", include_in_schema=False)

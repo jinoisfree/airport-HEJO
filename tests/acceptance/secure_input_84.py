@@ -48,7 +48,10 @@ async def _auto(flow, tab, js, change):
     await asyncio.sleep(1.5)
     assert await flow.cards(), "변화가 없으면 대기를 유지해야 한다"
     await change()
+    started = asyncio.get_running_loop().time()
     assert (await flow.result(timeout=4)) == {"status": "done"}
+    elapsed = asyncio.get_running_loop().time() - started
+    assert elapsed <= 2.0, f"변화 뒤 2초 안에 끝나야 한다: {elapsed:.2f}s"
     assert (await flow.post(card, {"action": "done"})).status_code == 404
     await flow.finish()
 
