@@ -6,6 +6,12 @@ enum TopicBulkText {
     static let startMenuTitle = "여러 개 선택…"
     static let archiveTitle = "보관"
     static let cancelTitle = "취소"
+    static let deleteTitle = "삭제"
+    static let deleteConfirmTitle = "주제 영구 삭제"
+
+    static func deleteConfirmMessage(_ count: Int) -> String {
+        "고른 주제 \(count)개와 그 대화·첨부를 완전히 지워요. 되돌릴 수 없어요. 나중에 다시 볼 수도 있다면 보관을 쓰세요."
+    }
 
     static func count(_ checked: Int) -> String {
         checked == 0 ? "주제를 골라 주세요" : "\(checked)개 선택됨"

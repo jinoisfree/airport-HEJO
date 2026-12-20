@@ -702,6 +702,37 @@ enum RepositoryFiles {
         #expect(m.topicBulk == nil)
     }
 
+    // C7 선택 모드 삭제: 확인 카드를 거쳐 고른 주제마다 DELETE /topics/{id}. 모두 지워지면 선택 모드가 꺼진다.
+    @Test func c7_bulkSelectionDeletesCheckedTopicsAfterConfirmation() async {
+        let deleted = LockedFlag()
+        let h = await TerminalHarness.make {
+            $0.plugin("DELETE", "/topics/topic_a", .ok(#"{"id":"topic_a","deleted":true}"#))
+            $0.plugin("DELETE", "/topics/topic_b", .ok(#"{"id":"topic_b","deleted":true}"#))
+            $0.plugin("GET", "/projects/proj_a/topics") { _ in
+                deleted.value
+                    ? .ok(Fixture.page([], counts: #"{"all":0,"active":0,"done":0}"#))
+                    : .ok(Fixture.page([Fixture.topic("topic_a", title: "헤드라인 후보", no: 1), Fixture.topic("topic_b", title: "견적 정리", no: 2)], counts: Fixture.counts))
+            }
+        }
+        let m = h.model
+        #expect(await waitUntil { m.displayedTopics.count == 2 })
+        await m.perform(.startTopicBulk(checking: nil))
+        await m.perform(.toggleAllTopicsChecked)
+        // 삭제 버튼은 확인 카드만 연다(요청 없음).
+        await m.perform(.showOverlay(.confirmDeleteTopics(2)))
+        #expect(m.overlay == .confirmDeleteTopics(2))
+        #expect(h.server.sent("DELETE", "/topics/topic_a").isEmpty)
+
+        deleted.value = true
+        let result = await m.perform(.deleteCheckedTopics)
+        #expect(result == nil)
+        #expect(h.server.sent("DELETE", "/topics/topic_a").count == 1 && h.server.sent("DELETE", "/topics/topic_b").count == 1)
+        #expect(await waitUntil { m.topics.items.isEmpty })
+        #expect(m.topicBulk == nil)
+        #expect(m.selectedTopicID == nil)
+        #expect(TopicBulkText.deleteConfirmMessage(2).contains("2개") && TopicBulkText.deleteConfirmMessage(2).contains("되돌릴 수 없어요"))
+    }
+
     @Test func c7_bulkResultText() {
         #expect(TopicBulkText.result(verb: "보관", done: 3, busy: 0, failed: 0, failure: nil) == "3개를 보관했어요.")
         #expect(TopicBulkText.result(verb: "보관", done: 0, busy: 0, failed: 0, failure: nil) == nil)

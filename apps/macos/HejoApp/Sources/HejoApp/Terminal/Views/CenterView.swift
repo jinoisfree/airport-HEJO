@@ -281,7 +281,7 @@ struct DeparturesBoard: View {
         .disabled(model.displayedTopics.isEmpty)
     }
 
-    /// 선택 모드의 아래 막대(C7): 고른 개수 · 전체 선택 · 보관 · 취소.
+    /// 선택 모드의 아래 막대(C7): 고른 개수 · 전체 선택 · 보관 · 삭제 · 취소. 삭제는 확인 카드를 거친다.
     private func bulkBar(_ bulk: TopicBulk) -> some View {
         let visible = model.displayedTopics.map(\.id)
         let allChecked = !visible.isEmpty && Set(visible).isSubset(of: bulk.checked)
@@ -296,6 +296,9 @@ struct DeparturesBoard: View {
             bulkButton(TopicBulkText.archiveTitle, disabled: bulk.busy || bulk.checked.isEmpty, filled: true) {
                 model.submit(.archiveCheckedTopics)
             }
+            bulkButton(TopicBulkText.deleteTitle, disabled: bulk.busy || bulk.checked.isEmpty, danger: true) {
+                model.submit(.showOverlay(.confirmDeleteTopics(bulk.checked.count)))
+            }
             bulkButton(TopicBulkText.cancelTitle, disabled: bulk.busy) { model.submit(.endTopicBulk) }
             if bulk.busy { ProgressView().controlSize(.small) }
         }
@@ -303,12 +306,14 @@ struct DeparturesBoard: View {
         .overlay(alignment: .top) { Rectangle().fill(Color.white.opacity(0.07)).frame(height: 1) }
     }
 
-    private func bulkButton(_ title: String, disabled: Bool, filled: Bool = false, action: @escaping () -> Void) -> some View {
+    private func bulkButton(
+        _ title: String, disabled: Bool, filled: Bool = false, danger: Bool = false, action: @escaping () -> Void
+    ) -> some View {
         Button(action: action) {
             Text(title)
                 .font(.system(size: 12, weight: filled ? .semibold : .regular))
                 .lineLimit(1).fixedSize()
-                .foregroundStyle(filled ? Color.black : TerminalPalette.boardText)
+                .foregroundStyle(filled ? Color.black : danger ? TerminalPalette.error : TerminalPalette.boardText)
                 .padding(.horizontal, 10).frame(height: 24)
                 .background(filled ? TerminalPalette.boardAmber : Color(hex: 0x1B2028), in: RoundedRectangle(cornerRadius: 6))
                 .opacity(disabled ? 0.4 : 1)

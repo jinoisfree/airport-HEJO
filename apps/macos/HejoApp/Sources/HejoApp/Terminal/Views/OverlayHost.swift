@@ -38,6 +38,12 @@ struct OverlayHost: View {
                             message: "'\(model.projects.items.first { $0.id == id }?.name ?? "")' 프로젝트와 그 주제·대화를 지워요. 되돌릴 수 없어요.",
                             confirmTitle: "삭제", model: model
                         ) { await model.perform(.deleteProject(id: id)) }
+                    case .confirmDeleteTopics(let count):
+                        ConfirmCard(
+                            title: TopicBulkText.deleteConfirmTitle,
+                            message: TopicBulkText.deleteConfirmMessage(count),
+                            confirmTitle: "\(count)개 삭제", model: model
+                        ) { await model.perform(.deleteCheckedTopics) }
                     case .confirmRemoveMember(let profile):
                         ConfirmCard(
                             title: "프로젝트에서 빼기",

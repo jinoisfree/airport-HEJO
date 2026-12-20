@@ -67,6 +67,7 @@ enum TerminalAction {
     case toggleTopicChecked(String)
     case toggleAllTopicsChecked
     case archiveCheckedTopics
+    case deleteCheckedTopics
     case renameTopic(id: String, title: String)
     case showAgentInfo(profile: String)
     case dismissAgentInfo
@@ -117,7 +118,7 @@ enum TerminalAction {
         case setTopicStartText, applyTopicStartMention, attachToTopicStart, attachURLsToTopicStart, removeTopicStartAttachment
         case sendTopicStart, retryTopicStart, tapOverlayBackground
         case assignLead, clearLead, removeMember, renameProject, deleteProject, archiveTopic, deleteTopic
-        case startTopicBulk, endTopicBulk, toggleTopicChecked, toggleAllTopicsChecked, archiveCheckedTopics
+        case startTopicBulk, endTopicBulk, toggleTopicChecked, toggleAllTopicsChecked, archiveCheckedTopics, deleteCheckedTopics
         case renameTopic, showAgentInfo, dismissAgentInfo, copyMessage, copyConversation, retryDelivery, requestUndo, compressContext
         case respondApproval, respondQuestion, messageRowAppeared, retryMessages, toggleActivityList
         case setDraftText, applyMention, sendDraft, stopAll, attach, attachURLs, removeAttachment
@@ -183,6 +184,7 @@ enum TerminalAction {
         case .toggleTopicChecked: return .toggleTopicChecked
         case .toggleAllTopicsChecked: return .toggleAllTopicsChecked
         case .archiveCheckedTopics: return .archiveCheckedTopics
+        case .deleteCheckedTopics: return .deleteCheckedTopics
         case .renameTopic: return .renameTopic
         case .showAgentInfo: return .showAgentInfo
         case .dismissAgentInfo: return .dismissAgentInfo
@@ -260,7 +262,7 @@ enum TerminalControlMap {
         // 선택 모드(DEPARTURES ＋ 문맥 메뉴): 여러 주제를 골라 한 번에 보관.
         "C7": [
             .archiveTopic, .renameTopic, .deleteTopic, .showOverlay,
-            .startTopicBulk, .endTopicBulk, .toggleTopicChecked, .toggleAllTopicsChecked, .archiveCheckedTopics,
+            .startTopicBulk, .endTopicBulk, .toggleTopicChecked, .toggleAllTopicsChecked, .archiveCheckedTopics, .deleteCheckedTopics,
         ],
         "C8": [.showAgentInfo, .dismissAgentInfo],
         "H1": [.respondApproval],
@@ -373,6 +375,7 @@ extension TerminalModel {
         case .toggleTopicChecked(let id): toggleTopicChecked(id)
         case .toggleAllTopicsChecked: toggleAllTopicsChecked()
         case .archiveCheckedTopics: return await failureText(archiveCheckedTopics())
+        case .deleteCheckedTopics: return await failureText(deleteCheckedTopics())
         case .renameTopic(let id, let title): return await failureText(renameTopic(id: id, title: title))
         case .showAgentInfo(let profile): await showAgentInfo(profile: profile)
         case .dismissAgentInfo: dismissAgentInfo()

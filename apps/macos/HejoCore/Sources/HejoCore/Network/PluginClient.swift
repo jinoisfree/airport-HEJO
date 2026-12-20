@@ -232,6 +232,7 @@ public struct PluginClient: Sendable {
         try await core.getJSON(Topic.self, path: "/topics/\(pathSegment(id))")
     }
 
+    /// 주제 영구 삭제(대화·첨부·헤드 기억 포함, 되돌릴 수 없음). 진행 중인 일이 있으면 `HejoError.conflict(.topicBusy, _)`.
     public func deleteTopic(id: String) async throws -> DeletedResource {
         try await core.sendJSON(DeletedResource.self, method: "DELETE", path: "/topics/\(pathSegment(id))")
             .confirmedDeletion(of: id)

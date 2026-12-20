@@ -34,6 +34,8 @@ enum TerminalOverlay: Equatable {
     case changeWorkspace(String)
     /// 프로젝트 '고객 채널' 켜기·끄기(10단계). 값은 프로젝트 id.
     case customerChannel(String)
+    /// 선택 모드(C7)에서 고른 주제 영구 삭제 확인. 값은 고른 개수.
+    case confirmDeleteTopics(Int)
 }
 
 /// DEPARTURES 선택 모드(C7)의 상태: 여러 주제를 골라 한 번에 보관한다. 체크 순서는 누른 순서다.
@@ -2249,6 +2251,27 @@ final class TerminalModel {
         await runTopicBulk(verb: "보관") { plugin, id in _ = try await plugin.archiveTopic(id: id) }
     }
 
+    /// 고른 주제를 차례로 영구 삭제한다(주제마다 `DELETE /topics/{id}`). 거절 처리는 보관과 같다.
+    /// 한 주제 삭제와 같은 경로(`deleteTopic(id:)`: 삭제 가능 판정, 결과 불명일 때 재확인, 지운 주제의 로컬 기록 정리)를 주제마다 차례로 쓴다.
+    func deleteCheckedTopics() async -> Bool {
+        guard clients?.plugin != nil, var state = topicBulk, !state.busy, !state.checked.isEmpty else { return false }
+        state.busy = true
+        topicBulkState = state
+        var done: [String] = []
+        var busy = 0
+        var failure: String?
+        for id in state.checked {
+            if await deleteTopic(id: id) {
+                done.append(id)
+            } else if notice == Self.topicBusyDeletionNotice {
+                busy += 1
+            } else {
+                failure = failure ?? notice ?? "삭제할 수 없는 주제예요."
+            }
+        }
+        return await finishTopicBulk(state, verb: "삭제", done: done, busy: busy, failure: failure)
+    }
+
     private func runTopicBulk(verb: String, _ call: (PluginClient, String) async throws -> Void) async -> Bool {
         guard let plugin = clients?.plugin, var state = topicBulk, !state.busy, !state.checked.isEmpty else { return false }
         notice = nil
@@ -2270,6 +2293,12 @@ final class TerminalModel {
             _ = await topicsLoader?.remove(id: id)
             if selectedTopicID == id { clearTopicSelection() }
         }
+        return await finishTopicBulk(state, verb: verb, done: done, busy: busy, failure: failure)
+    }
+
+    /// 선택 모드 일괄 작업의 끝: 목록을 다시 읽고, 남은 주제만 고른 채로 두고, 결과를 안내한다.
+    private func finishTopicBulk(_ state: TopicBulk, verb: String, done: [String], busy: Int, failure: String?) async -> Bool {
+        var state = state
         if !done.isEmpty { await topicsLoader?.reload() }
         let left = state.checked.filter { !done.contains($0) }
         if left.isEmpty {
@@ -2816,6 +2845,8 @@ extension TerminalModel: TopicDeletionObserver {
         }
     }
 
+    static let topicBusyDeletionNotice = "진행 중이거나 응답을 기다리는 주제는 삭제할 수 없어요."
+
     func deleteTopic(id: String) async -> Bool {
         guard let plugin = pluginClient, let topic = deletionCandidate(id) else { return false }
         let request = TopicDeletionNotice(connectionID: plugin.connectionID, topicID: id, jobID: nil)
@@ -2830,7 +2861,7 @@ extension TerminalModel: TopicDeletionObserver {
             let failure = hejoError(error)
             switch failure {
             case .conflict(.topicBusy, _):
-                notice = "진행 중이거나 응답을 기다리는 주제는 삭제할 수 없어요."
+                notice = Self.topicBusyDeletionNotice
                 return false
             case .http(status: 405, _), .http(status: 404, _):
                 notice = "이 서버에서는 주제 삭제를 지원하지 않아요. 서버의 HEJO 플러그인을 확인하세요."
