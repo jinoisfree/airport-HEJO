@@ -1,0 +1,76 @@
+{
+  "method": "PATCH",
+  "path": "/api/plugins/hejo_app/head/memory/mem_example_2",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "remind_at": "2026-01-09T00:00:00Z"
+    }
+  },
+  "status": 200,
+  "response": {
+    "id": "mem_example_2",
+    "kind": "decision",
+    "line": "랜딩 페이지는 2단 레이아웃, 모바일은 1단",
+    "body": "3단 레이아웃은 모바일에서 읽기 어렵다는 이유로 2단으로 바꾸기로 했다.",
+    "keywords": [
+      "랜딩",
+      "레이아웃",
+      "2단",
+      "모바일",
+      "1단"
+    ],
+    "project_id": "proj_example_1",
+    "topic_id": "topic_example_5",
+    "sensitive": false,
+    "status": "active",
+    "valid_from": "2026-01-02T09:20:00Z",
+    "valid_to": null,
+    "superseded_by": null,
+    "user_confirmed": true,
+    "use_count": 0,
+    "last_used_at": null,
+    "version": 2,
+    "gen": 1,
+    "created_at": "2026-01-02T09:30:00Z",
+    "updated_at": "2026-01-02T10:00:00Z",
+    "remind_at": "2026-01-09T00:00:00Z",
+    "sources": [
+      {
+        "topic_id": "topic_example_5",
+        "seq_from": 7,
+        "seq_to": 8,
+        "profiles": [
+          "atlas",
+          "mira"
+        ]
+      }
+    ],
+    "links": [
+      {
+        "from_id": "mem_example_2",
+        "to_id": "mem_example_1",
+        "relation": "related",
+        "note": ""
+      },
+      {
+        "from_id": "mem_example_2",
+        "to_id": "mem_example_3",
+        "relation": "supersedes",
+        "note": ""
+      }
+    ],
+    "history": [
+      {
+        "version": 1,
+        "run_id": null,
+        "reason": "user_edit",
+        "created_at": "2026-01-02T10:00:00Z"
+      }
+    ]
+  }
+}
