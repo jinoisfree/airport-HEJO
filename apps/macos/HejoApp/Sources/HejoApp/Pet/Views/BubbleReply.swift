@@ -70,6 +70,9 @@ final class BubbleReplyCard: NSView, NSTextFieldDelegate {
     var now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     var focused: Bool { window?.firstResponder === field.currentEditor() && field.currentEditor() != nil }
     var visible: Bool { hover.open && target != nil }
+    private var holdsOpen: Bool { !field.stringValue.isEmpty || focused || submitting }
+    /// 접어 둔 초안은 보존하되 말풍선의 남은 표시 시간은 계속 흐른다.
+    var isInteracting: Bool { visible && !isHiddenOrHasHiddenAncestor && holdsOpen }
     var height: CGFloat { 46 + (problem.isEmpty ? 0 : 18) }
     override var isFlipped: Bool { true }
 
@@ -111,7 +114,7 @@ final class BubbleReplyCard: NSView, NSTextFieldDelegate {
     func update(_ surroundings: BubbleReply.Surroundings, pointerOver: Bool) {
         eligible = BubbleReply.canOpen(surroundings)
         let was = visible
-        hover.update(now: now(), eligible: eligible, pointerOver: pointerOver, holds: !field.stringValue.isEmpty || focused || submitting)
+        hover.update(now: now(), eligible: eligible, pointerOver: pointerOver, holds: holdsOpen)
         if !visible { releaseFocus() }
         isHidden = !visible
         if was != visible { onGeometry?() }

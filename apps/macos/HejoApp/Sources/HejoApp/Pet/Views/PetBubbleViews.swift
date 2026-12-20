@@ -36,6 +36,28 @@ final class FoldedBubbleView: NSView {
     var onOpen: (() -> Void)?
     var onHover: ((Bool) -> Void)?
     var onAction: ((PetBubbleAction) -> Void)?
+    var onScrollActivity: ((Bool) -> Void)?
+    let replyBody = PetReplyBody(frame: .zero)
+    var replyInputHeight: CGFloat = 0 { didSet { if oldValue != replyInputHeight { needsLayout = true } } }
+    private static let bodyTop: CGFloat = 30
+    private static let bodyInset: CGFloat = 16
+    private static let bottomPadding: CGFloat = 10
+    private static let actionRow: CGFloat = 34
+    private var fixedHeight: CGFloat {
+        Self.bodyTop + Self.bottomPadding + (actions.isEmpty ? 0 : Self.actionRow)
+    }
+    static let replyWidth: CGFloat = 400
+    var replySize: CGSize { preferredReplySize(forWidth: Self.replyWidth) }
+    func preferredReplySize(forWidth width: CGFloat) -> CGSize {
+        let height = replyBody.preferredHeight(forWidth: width - 2 * Self.bodyInset)
+        return CGSize(width: width, height: fixedHeight + height)
+    }
+    func setReplyBody(_ text: String?, id: String?) {
+        if replyBody.update(text, id: id) {
+            textSurface.needsDisplay = true
+            needsLayout = true
+        }
+    }
     var headline = "" { didSet { needsDisplay = true; textSurface.needsDisplay = true } }
     var detail = "" { didSet { needsDisplay = true; textSurface.needsDisplay = true; needsLayout = true } }
     var sender = ""
@@ -58,6 +80,9 @@ final class FoldedBubbleView: NSView {
         textSurface.wantsLayer = true
         textSurface.onDraw = { [weak self] in self?.drawText() }
         addSubview(textSurface)
+        replyBody.onOpen = { [weak self] in self?.onOpen?() }
+        replyBody.onActivity = { [weak self] in self?.onScrollActivity?($0) }
+        addSubview(replyBody)
         dot.cornerRadius = 3
         textSurface.layer?.addSublayer(dot)
     }
@@ -77,7 +102,15 @@ final class FoldedBubbleView: NSView {
         super.layout()
         glass.frame = bounds; textSurface.frame = bounds; glass.updateTint()
         let width = (bounds.width - 24 - CGFloat(max(0, buttons.count - 1)) * 6) / CGFloat(max(1, buttons.count))
-        for (i, button) in buttons.enumerated() { button.frame = CGRect(x: 12 + CGFloat(i) * (width + 6), y: 57, width: width, height: 24) }
+        var buttonTop: CGFloat = 57
+        if !replyBody.isHidden {
+            let available = max(0, bounds.height - replyInputHeight - fixedHeight)
+            let bodyWidth = max(0, bounds.width - 2 * Self.bodyInset)
+            let height = min(available, replyBody.preferredHeight(forWidth: bodyWidth))
+            replyBody.place(in: CGRect(x: Self.bodyInset, y: Self.bodyTop, width: bodyWidth, height: height))
+            buttonTop = replyBody.frame.maxY + Self.bottomPadding
+        }
+        for (i, button) in buttons.enumerated() { button.frame = CGRect(x: 12 + CGFloat(i) * (width + 6), y: buttonTop, width: width, height: 24) }
         dot.frame = CGRect(x: 16, y: 16, width: 6, height: 6)
     }
     /// 점 색과 '작성 중' 깜빡임을 갱신한다.
@@ -118,6 +151,7 @@ final class FoldedBubbleView: NSView {
         let paragraph = NSMutableParagraphStyle(); paragraph.lineBreakMode = .byTruncatingTail
         (headline as NSString).draw(in: CGRect(x: x, y: 9, width: max(0, bounds.width - x - 16), height: 19),
                                     withAttributes: [.font: NSFont.systemFont(ofSize: 14, weight: .semibold), .foregroundColor: NSColor.labelColor, .paragraphStyle: paragraph])
+        guard replyBody.isHidden else { return }
         (detail as NSString).draw(in: CGRect(x: 16, y: 30, width: max(0, bounds.width - 32), height: 16),
                                   withAttributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: paragraph])
     }

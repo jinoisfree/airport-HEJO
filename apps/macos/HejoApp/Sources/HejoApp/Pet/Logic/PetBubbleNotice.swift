@@ -1,6 +1,6 @@
 // 기존 hejo 저장소 @ 79eb75a 에서 이식 (원본: BubbleReveal.swift의 Kind·Notice·Action·알림 고르기 우선순위).
 // 변경: 대화 기록·달력·알림 예약·앱 갱신 알림은 가져오지 않았다. 입력을 HejoCore 상태(`PetSnapshot`)로 바꿨다.
-// 종류(허락·오류·작성 중·답장·쉬기), 12초 유지, 우선순위(질문·허락 > 오류 > 작성 중 > 답장 > 쉬기)와 문구 틀은 원본과 같다.
+// 종류(허락·오류·작성 중·답장·쉬기), 우선순위(질문·허락 > 오류 > 작성 중 > 답장 > 쉬기)와 문구 틀은 원본과 같다.
 import Foundation
 import HejoCore
 
@@ -41,11 +41,19 @@ struct PetNotice: Equatable {
     /// 답장 알림의 보낸 직원(말풍선 답하기가 받는 사람).
     var profile: String?
     var sender = ""
+    var replyBody: String?
+    /// 진행 중에는 단조 시계의 만료 시각, 읽는 동안에는 남은 초만 보관한다. 최초 선택 전에는 둘 다 없다.
     var until: TimeInterval?
+    var remaining: TimeInterval?
     var workState: PetWorkState?
     var actions: [PetBubbleAction] = []
     /// 눌러 풀 때까지 말풍선을 붙들어 둔다(허락·질문).
     var held: Bool { kind == .approval && workState == nil }
+
+    fileprivate func expired(at now: TimeInterval) -> Bool {
+        guard let until else { return false }
+        return now >= until
+    }
 
     static let idle = PetNotice(kind: .idle, headline: "", detail: "")
 }
@@ -53,6 +61,7 @@ struct PetNotice: Equatable {
 /// 알림 하나를 고른다. 시간은 호출자가 넘긴다(시계 주입).
 struct PetNoticeEngine {
     static let alertStay: TimeInterval = 12
+    private static let replyStay: TimeInterval = 8
     static let maximumActions = 3
 
     private var initialized = false
@@ -64,7 +73,8 @@ struct PetNoticeEngine {
 
     /// 답장·이륙 알림이 새로 생겼으면 `true`(펫이 점프한다).
     @discardableResult
-    mutating func update(_ snapshot: PetSnapshot, now: TimeInterval, paused: Bool, terminalOpen: Bool) -> Bool {
+    mutating func update(_ snapshot: PetSnapshot, now: TimeInterval, paused: Bool, terminalOpen: Bool,
+                         reading: Bool = false) -> Bool {
         guard snapshot.connected else {
             self = PetNoticeEngine()
             notice = Self.pick(snapshot, current: nil, paused: paused)
@@ -88,8 +98,25 @@ struct PetNoticeEngine {
             }
         }
         if terminalOpen || paused { current = nil }
-        if let shown = current, (shown.until ?? 0) <= now || shown.id.map({ dismissed.contains($0) }) == true { current = nil }
+        if let shown = current, shown.expired(at: now) || shown.id.map({ dismissed.contains($0) }) == true {
+            current = nil
+        }
         notice = Self.pick(snapshot, current: current, paused: paused)
+        if var reply = current, reply.replyBody != nil {
+            let selected = notice.replyBody != nil
+            if selected && reading {
+                if reply.remaining == nil {
+                    reply.remaining = reply.until.map { $0 - now } ?? Self.replyStay
+                    reply.until = nil
+                }
+            } else if reply.until == nil && (selected || reply.remaining != nil) {
+                // 가림은 읽기 정지를 해제하되, 한 번도 보이지 않은 답변은 시작하지 않는다.
+                reply.until = now + (reply.remaining ?? Self.replyStay)
+                reply.remaining = nil
+            }
+            current = reply
+            if selected { notice = reply }
+        }
         return fresh
     }
 
@@ -98,6 +125,8 @@ struct PetNoticeEngine {
     /// 쉬는 중이거나 터미널이 열려 있으면 다음 `update`에서 사라진다(호출자가 미리 거른다).
     @discardableResult
     mutating func post(id: String, headline: String, detail: String, now: TimeInterval) -> Bool {
+        if let reply = current, reply.replyBody != nil, let messageID = reply.id,
+           id == "completed:" + messageID, !reply.expired(at: now) { return false }
         let key = "notice:" + id
         guard !dismissed.contains(key) else { return false }
         current = PetNotice(kind: .reply, headline: headline, detail: Self.preview(detail), id: key,
@@ -174,8 +203,10 @@ struct PetNoticeEngine {
         var actions: [PetBubbleAction] = []
         if let url = firstLink(in: message.text) { actions.append(.link(url)) }
         actions += [.openTerminal, .dismiss]
+        let body = message.text.isEmpty ? nil : message.text
         return PetNotice(kind: .reply, headline: name + " · 새 메시지", detail: preview(message.text), id: message.id,
-                         topicID: message.topicID, profile: message.profile, sender: name, until: now + alertStay,
+                         topicID: message.topicID, profile: message.profile, sender: name, replyBody: body,
+                         until: body == nil ? now + alertStay : nil,
                          actions: Array(actions.prefix(maximumActions)))
     }
 
