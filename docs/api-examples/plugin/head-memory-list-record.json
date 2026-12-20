@@ -7,7 +7,8 @@
       "Cookie": "hermes_session_at=tok_example_1"
     },
     "query": {
-      "kind": "record"
+      "kind": "record",
+      "limit": 2
     }
   },
   "status": 200,

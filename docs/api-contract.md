@@ -1608,7 +1608,7 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 | `plugin/head-memory-get-ok.json` | http | false | 주제 요약 항목 상세(출처·연결·이력 3판) |
 | `plugin/head-memory-list-invalid.json` | http | false | `status`가 current·all이 아님(400 invalid_request) |
 | `plugin/head-memory-list-ok.json` | http | false | 기억 목록 첫 쪽(최근 갱신 순, limit 2, total 42) |
-| `plugin/head-memory-list-record.json` | http | false | `kind=record` 목록(구매 기록 한 건, 다시 볼 날짜 없음) |
+| `plugin/head-memory-list-record.json` | http | false | `kind=record` 목록(limit 2, 구매 기록 한 건, 다시 볼 날짜 없음) |
 | `plugin/head-memory-list-search.json` | http | false | 두 글자 검색어 `정산`, `status: all`(금융 표시 결정 1·닫힌 남은 일 1) |
 | `plugin/head-memory-patch-invalid.json` | http | false | 고칠 수 없는 필드 `status`(422 invalid_memory) |
 | `plugin/head-memory-patch-not-found.json` | http | false | 없는 기억 항목 고치기(404 memory_not_found) |
