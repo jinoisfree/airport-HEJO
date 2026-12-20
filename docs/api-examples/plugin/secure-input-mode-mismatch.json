@@ -15,9 +15,9 @@
   "response": {
     "error": {
       "code": "invalid_request",
-      "message": "보안 입력 목록은 쿼리를 받지 않습니다.",
+      "message": "이 보안 입력 요청에 맞지 않는 본문입니다.",
       "details": {
-        "field": "query"
+        "field": "body"
       }
     }
   }
