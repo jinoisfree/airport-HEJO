@@ -196,11 +196,11 @@ import Testing
         }
     }
 
-    // 진행 중 답 따라가기: 맨 아래를 보고 있으면 마지막 답이 길어질 때 맨 아래를 따라간다(기본 고정점을 뺀 대신).
-    @Test func followsGrowingLastReplyOnlyWhileBottomIsVisible() {
-        #expect(MessageScrollPolicy.followsGrowth(topicID: "t1", settledTopicID: "t1", bottomVisible: true))
-        #expect(!MessageScrollPolicy.followsGrowth(topicID: "t1", settledTopicID: "t1", bottomVisible: false))
-        #expect(!MessageScrollPolicy.followsGrowth(topicID: "t1", settledTopicID: nil, bottomVisible: true))
+    // 진행 중 답 따라가기: 맨 아래에 고정돼 있으면 마지막 답이 길어질 때 맨 아래를 따라간다(기본 고정점을 뺀 대신).
+    @Test func followsGrowingLastReplyOnlyWhilePinnedToBottom() {
+        #expect(MessageScrollPolicy.followsGrowth(topicID: "t1", settledTopicID: "t1", pinnedToBottom: true))
+        #expect(!MessageScrollPolicy.followsGrowth(topicID: "t1", settledTopicID: "t1", pinnedToBottom: false))
+        #expect(!MessageScrollPolicy.followsGrowth(topicID: "t1", settledTopicID: nil, pinnedToBottom: true))
         let a = MessageScrollPolicy.growthSignature(lastID: "m1", textLength: 10, state: "streaming", activityCount: 0)
         #expect(a != MessageScrollPolicy.growthSignature(lastID: "m1", textLength: 11, state: "streaming", activityCount: 0))
         #expect(a != MessageScrollPolicy.growthSignature(lastID: "m1", textLength: 10, state: "completed", activityCount: 0))
@@ -257,5 +257,44 @@ import Testing
         #expect(!MessageScrollPolicy.keepsPositionOnPrepend(topicID: "t1", settledTopicID: nil, previousFirstID: "m6"))
         #expect(!MessageScrollPolicy.keepsPositionOnPrepend(topicID: "t1", settledTopicID: "t1", previousFirstID: nil))
         #expect(MessageScrollPolicy.keepsPositionOnPrepend(topicID: "t1", settledTopicID: "t1", previousFirstID: "m6"))
+    }
+
+    // REQ-02.AC-03: 맨 아래 고정. 보이는 영역이 움직였으면 거리 ≤ 8pt로 다시 정하고, 움직이지 않으면(내용 높이만 변함) 직전 값을 유지한다.
+    @Test func pinnedToBottomFollowsViewportMovesOnly() {
+        #expect(MessageScrollPolicy.bottomTolerance == 8)
+        // 움직였고 8.0 이하 → 참(8.0 포함), 초과 → 거짓.
+        #expect(MessageScrollPolicy.pinnedToBottom(previous: false, viewportMoved: true, distance: 8.0))
+        #expect(MessageScrollPolicy.pinnedToBottom(previous: false, viewportMoved: true, distance: 0))
+        #expect(!MessageScrollPolicy.pinnedToBottom(previous: true, viewportMoved: true, distance: 8.01))
+        #expect(!MessageScrollPolicy.pinnedToBottom(previous: true, viewportMoved: true, distance: 400))
+        // 거리 음수(문서 끝 −12, 넘겨 튕기는 중) → 참.
+        #expect(MessageScrollPolicy.pinnedToBottom(previous: false, viewportMoved: true, distance: -12))
+        #expect(MessageScrollPolicy.pinnedToBottom(previous: false, viewportMoved: true, distance: -80))
+        // 움직이지 않음 → 직전 값 유지(내용이 길어져 거리가 커져도 고정이 풀리지 않고, 줄어도 다시 붙지 않는다).
+        #expect(MessageScrollPolicy.pinnedToBottom(previous: true, viewportMoved: false, distance: 500))
+        #expect(!MessageScrollPolicy.pinnedToBottom(previous: false, viewportMoved: false, distance: 0))
+    }
+
+    // REQ-05.AC-03: 애니메이션 없이 맨 아래로 내리는 호출의 생략 판정. 거리 1pt 이하(1.0·음수 포함)면 부르지 않고, 1pt 초과면 부른다.
+    @Test func scrollToBottomIsSkippedWhenAlreadyAtBottom() {
+        #expect(MessageScrollPolicy.alreadyAtBottomEpsilon == 1)
+        #expect(!MessageScrollPolicy.needsScrollToBottom(distance: 1.0))
+        #expect(!MessageScrollPolicy.needsScrollToBottom(distance: 0))
+        #expect(!MessageScrollPolicy.needsScrollToBottom(distance: -12))
+        #expect(MessageScrollPolicy.needsScrollToBottom(distance: 1.01))
+        #expect(MessageScrollPolicy.needsScrollToBottom(distance: 300))
+        // 거리를 아직 모르면(배치 전) 부른다.
+        #expect(MessageScrollPolicy.needsScrollToBottom(distance: nil))
+    }
+
+    // REQ-03: 새 마지막 메시지는 정착 뒤, 고정 중이거나 사용자 자신의 메시지일 때만 맨 아래로 간다.
+    @Test func newLastMessageScrollsOnlyWhenPinnedOrOwnMessage() {
+        #expect(MessageScrollPolicy.scrollsToNewLastMessage(topicID: "t1", settledTopicID: "t1", pinnedToBottom: true, author: .agent))
+        #expect(!MessageScrollPolicy.scrollsToNewLastMessage(topicID: "t1", settledTopicID: "t1", pinnedToBottom: false, author: .agent))
+        #expect(MessageScrollPolicy.scrollsToNewLastMessage(topicID: "t1", settledTopicID: "t1", pinnedToBottom: false, author: .user))
+        #expect(MessageScrollPolicy.scrollsToNewLastMessage(topicID: "t1", settledTopicID: "t1", pinnedToBottom: true, author: .user))
+        #expect(!MessageScrollPolicy.scrollsToNewLastMessage(topicID: "t1", settledTopicID: "t1", pinnedToBottom: false, author: nil))
+        // 정착 전에는 움직이지 않는다(정착 절차가 맡는다).
+        #expect(!MessageScrollPolicy.scrollsToNewLastMessage(topicID: "t1", settledTopicID: nil, pinnedToBottom: true, author: .user))
     }
 }

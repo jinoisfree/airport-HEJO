@@ -7,7 +7,12 @@ final class BrowserPreview {
     private(set) var frame: CGImage?
     private(set) var collapsed = false
     @ObservationIgnored private var generation = 0
+    @ObservationIgnored private let decode: @Sendable (Data) -> CGImage?
     var paused = false
+
+    init(decode: @escaping @Sendable (Data) -> CGImage? = BrowserPreview.decodeThumbnail) {
+        self.decode = decode
+    }
 
     func toggleCollapse() {
         collapsed.toggle()
@@ -26,15 +31,22 @@ final class BrowserPreview {
         // 통신 실패도 화면 없음과 같이 처리한다. 마지막 성공 화면을 대신 보여 주지 않는다.
         let data = try? await fetch()
         guard started == generation, !Task.isCancelled else { return }
+        // 그림 풀기는 메인 스레드 밖에서 하고, 그동안 사라짐·접기·취소가 있었으면 결과를 버린다.
+        var image: CGImage?
+        if let data {
+            let decode = self.decode
+            image = await Task.detached(priority: .userInitiated) { decode(data) }.value
+            guard started == generation, !Task.isCancelled else { return }
+        }
         // 일시정지 중에도 전용 탭 종료나 권한 상실을 반영한다.
-        guard let data, let image = Self.decode(data) else {
+        guard let image else {
             clear()
             return
         }
         if !paused { frame = image }
     }
 
-    private static func decode(_ data: Data) -> CGImage? {
+    nonisolated static func decodeThumbnail(_ data: Data) -> CGImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         // 압축 파일 크기와 별도로 표시용 비트맵도 제한한다.
         let options: [CFString: Any] = [

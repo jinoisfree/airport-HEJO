@@ -187,8 +187,13 @@ struct MessageList: View {
     @Environment(\.palette) private var palette
     /// 맨 아래로 내려 정착한 마지막 주제(10단계 보완 2, S16). 정착 전에는 행 나타남을 불러오기에 알리지 않는다(`MessageScrollPolicy`).
     @Local private var settledTopicID: String?
-    /// 맨 아래 표식이 지금 만들어져(보여) 있는가. 정착 확인·진행 중 답 따라가기에 쓴다(`MessageScrollPolicy`).
+    /// 맨 아래 표식이 지금 만들어져(보여) 있는가. 정착 보정(`shouldRetrySettle`)에만 쓴다.
     @Local private var bottomVisible = false
+    /// 실제 스크롤 위치로 정한 맨 아래 고정(`MessageScrollPolicy.pinnedToBottom`). 따라가기·새 마지막 메시지 이동의 조건이다.
+    /// 값이 실제로 바뀔 때만 대입한다(스크롤마다 다시 그리지 않게).
+    @Local private var pinnedToBottom = false
+    /// 마지막으로 읽은 보이는 영역(위쪽 좌표, 거리). 다시 그리기를 일으키지 않게 참조 상자에 둔다.
+    @Local private var viewport = ViewportReading()
 
     var body: some View {
         let state = model.messages
@@ -221,6 +226,13 @@ struct MessageList: View {
                         .onAppear { bottomVisible = true }
                         .onDisappear { bottomVisible = false }
                 }
+                // 패딩 전 스택의 높이 = 기준선(맨 아래 표식의 아래 끝). 거리 = 기준선 − 보이는 영역 아래 끝(하단 여백 제외).
+                .onGeometryChange(for: ViewportReading.Sample?.self) { proxy in
+                    guard let visible = proxy.bounds(of: .scrollView) else { return nil }
+                    return ViewportReading.Sample(top: visible.minY, distance: proxy.size.height - visible.maxY)
+                } action: { sample in
+                    if let sample { viewportChanged(sample) }
+                }
                 .padding(.horizontal, BubbleMetrics.listHorizontalPadding)   // 행 내용 폭 = 목록 폭 − 좌우 20씩(BubbleMetrics)
                 // 위 여백 = 탑승권과 목록 사이 간격(머리는 아래 여백 0). 목록 영역이 머리 바로 아래부터 시작한다.
                 .padding(.top, BoardingPassMetrics.listSpacing).padding(.bottom, 12)
@@ -236,17 +248,20 @@ struct MessageList: View {
                     proxy.scrollTo(old, anchor: .top)
                 }
             }
+            // 새 마지막 메시지: 맨 아래에 고정 중이거나 사용자 자신의 메시지일 때만 맨 아래로 간다(올려 읽는 중 직원 메시지엔 자리를 지킨다).
             .onChange(of: state.items.last?.id) { _, _ in
-                guard MessageScrollPolicy.isSettled(topicID: topic.id, settledTopicID: settledTopicID) else { return }
+                guard MessageScrollPolicy.scrollsToNewLastMessage(
+                    topicID: topic.id, settledTopicID: settledTopicID, pinnedToBottom: pinnedToBottom, author: state.items.last?.authorKind)
+                else { return }
                 withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }
             }
             .onChange(of: model.pendingForSelectedTopic.count) { _, _ in
                 withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }
             }
-            // 진행 중 답이 길어지거나 상태가 바뀌어 마지막 행 높이가 변하면, 맨 아래를 보고 있을 때만 따라간다.
+            // 진행 중 답이 길어지거나 상태가 바뀌어 마지막 행 높이가 변하면, 맨 아래에 고정된 동안만 따라간다.
             .onChange(of: growthSignature(state)) { _, _ in
-                guard MessageScrollPolicy.followsGrowth(topicID: topic.id, settledTopicID: settledTopicID, bottomVisible: bottomVisible) else { return }
-                proxy.scrollTo("bottom", anchor: .bottom)
+                guard MessageScrollPolicy.followsGrowth(topicID: topic.id, settledTopicID: settledTopicID, pinnedToBottom: pinnedToBottom) else { return }
+                scrollToBottomUnlessThere(proxy)
             }
             .id(topic.id)
         }
@@ -272,11 +287,45 @@ struct MessageList: View {
             repeat {
                 try? await Task.sleep(for: MessageScrollPolicy.settleCorrectionDelay)
                 guard model.selectedTopicID == topicID else { return }
-                proxy.scrollTo("bottom", anchor: .bottom)
+                scrollToBottomUnlessThere(proxy)
                 attempt += 1
             } while MessageScrollPolicy.shouldRetrySettle(attempt: attempt, bottomVisible: bottomVisible)
             settledTopicID = topicID
+            if !pinnedToBottom { pinnedToBottom = true }
         }
+    }
+
+    /// 애니메이션 없이 맨 아래로 내리는 유일한 자리(정착 보정, 따라가기). 이미 맨 아래에서 부른 `scrollTo`는 처리되지 않은 목표로 남아
+    /// 다음 갱신(사용자 스크롤 포함) 때 목록을 맨 아래로 되돌리므로, 다음 런루프에서 실제 거리를 읽어 이미 맨 아래면 부르지 않는다.
+    /// 바로 읽지 않는 이유: 높이가 바뀐 직후에는 배치 전 옛 거리가 읽혀 따라가기를 놓친다.
+    private func scrollToBottomUnlessThere(_ proxy: ScrollViewProxy) {
+        let viewport = viewport
+        DispatchQueue.main.async {
+            guard MessageScrollPolicy.needsScrollToBottom(distance: viewport.distance) else { return }
+            proxy.scrollTo("bottom", anchor: .bottom)
+        }
+    }
+
+    /// 목록이 스크롤되거나 내용 높이가 바뀌었다: 거리를 기억하고, 다음 런루프에서 맨 아래 고정을 다시 정한다.
+    private func viewportChanged(_ sample: ViewportReading.Sample) {
+        let viewport = viewport
+        viewport.top = sample.top
+        viewport.distance = sample.distance
+        guard !viewport.evaluationPending else { return }
+        viewport.evaluationPending = true
+        DispatchQueue.main.async { evaluatePinned() }
+    }
+
+    /// 한 런루프 동안 들어온 읽기를 모아 마지막 값으로 고정을 정한다. 게으른 목록은 `scrollTo`로 움직인 직후 위쪽 좌표만 먼저 바뀌고
+    /// 어림한 높이가 같은 갱신 안에서 실제 높이로 고쳐지므로, 중간 읽기(위쪽은 움직였는데 거리는 옛 어림)로 고정을 풀지 않는다.
+    private func evaluatePinned() {
+        let viewport = viewport
+        viewport.evaluationPending = false
+        guard let top = viewport.top, let distance = viewport.distance else { return }
+        let moved = viewport.evaluatedTop != top
+        viewport.evaluatedTop = top
+        let pinned = MessageScrollPolicy.pinnedToBottom(previous: pinnedToBottom, viewportMoved: moved, distance: distance)
+        if pinned != pinnedToBottom { pinnedToBottom = pinned }
     }
 
     /// 위쪽(과거) 불러오기 상태: 실패하면 이미 보인 메시지를 두고 그 자리에 재시도.
@@ -294,6 +343,22 @@ struct MessageList: View {
                 .font(.system(size: 12)).foregroundStyle(palette.cardSubtle).frame(maxWidth: .infinity).padding(.top, 24)
         }
     }
+}
+
+/// 메시지 목록의 마지막 보이는 영역 읽기. 관찰되지 않는 참조 상자라 값을 바꿔도 다시 그리지 않는다.
+@MainActor final class ViewportReading {
+    struct Sample: Equatable {
+        /// 보이는 영역 위쪽(목록 내용 좌표).
+        var top: CGFloat
+        /// 기준선 − 보이는 영역 아래 끝.
+        var distance: CGFloat
+    }
+
+    var top: CGFloat?
+    var distance: CGFloat?
+    /// 고정을 마지막으로 정할 때의 위쪽 좌표.
+    var evaluatedTop: CGFloat?
+    var evaluationPending = false
 }
 
 /// 메시지 본문(직원 답·사용자 메시지·고객 카드 markdown 대체 글)을 서식으로 그린다(10단계 추가 7).
