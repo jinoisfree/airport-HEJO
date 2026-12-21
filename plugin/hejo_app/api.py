@@ -396,6 +396,11 @@ def _secure_not_found() -> errors.ApiError:
     return errors.ApiError(404, "secure_input_not_found", "보안 입력 요청이 없거나 이미 끝났습니다.", {})
 
 
+def _screen_control(request: Request) -> str | None:
+    values = request.headers.getlist("x-hejo-control")
+    return values[0] if len(values) == 1 else None
+
+
 def _screen_stale() -> errors.ApiError:
     return errors.ApiError(409, "secure_input_stale", "입력 대상이 바뀌어 보내지 않았습니다.", {})
 
@@ -484,7 +489,7 @@ async def submit_secure_input(request: Request) -> Response:
     value = _secure_body(pending, body)
     body = None
     try:
-        claimed = store.claim(request_id)
+        claimed = store.claim(request_id, control=_screen_control(request)) if pending.mode == "screen" else store.claim(request_id)
     except ScreenStale:
         raise _screen_stale() from None
     if claimed is None or claimed is not pending:
@@ -566,7 +571,7 @@ async def secure_input_screen(request: Request) -> Response:
     if pending is None or pending.mode != "screen":
         raise _secure_not_found()
     try:
-        result = await asyncio.to_thread(store.screen_action, pending, body)
+        result = await asyncio.to_thread(store.screen_action, pending, body, control=_screen_control(request))
     except ScreenStale:
         raise _screen_stale() from None
     except ScreenUnconfirmed:

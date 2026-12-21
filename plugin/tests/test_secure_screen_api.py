@@ -36,10 +36,32 @@ class Screen:
 
 
 def card(env, screen, *, live=lambda: True, mode="screen"):
+    env.client.headers["X-Hejo-Control"] = "ab" * 32
     service = env.runtime.service
     service.head.scope.assign("atlas", "")
     return service.secure_inputs.create(profile="atlas", topic_id="topic_1", session="session_1", mode=mode,
                                         label="인증", focus=screen, live=live)
+
+
+@async_test
+async def test_only_first_controller_can_read_input_or_finish(hermes_home):
+    async with make_env(hermes_home) as env:
+        screen = Screen()
+        base = f"/secure-inputs/{card(env, screen).id}"
+        path = base + "/screen"
+        env.client.headers.pop("X-Hejo-Control")
+        assert (await env.get(path)).status_code == 409
+        owner = {"X-Hejo-Control": "ab" * 32}
+        other = {"X-Hejo-Control": "cd" * 32}
+        assert (await env.request("GET", path, headers=owner)).status_code == 200
+        body = {"frame_id": "frame_1", "scroll": 1}
+        for headers in (other, [*owner.items(), *other.items()], {}):
+            assert (await env.request("GET", path, headers=headers)).status_code == 409
+            assert (await env.request("POST", path, headers=headers, body=body)).status_code == 409
+            assert (await env.request("POST", base, headers=headers, body={"action": "done"})).status_code == 409
+        assert screen.count == 1 and not screen.calls
+        assert (await env.request("POST", path, headers=owner, body=body)).status_code == 200
+        assert (await env.request("POST", base, headers=owner, body={"action": "done"})).status_code == 200
 
 
 @async_test
@@ -153,8 +175,8 @@ def test_screen_disposal(reason, sent):
                        mode="screen", focus=screen, live=lambda: live)
     assert store.screen_live(req)
     if sent:
-        frame = store.screen_action(req, None)
-        store.screen_action(req, {"frame_id": frame["frame_id"], "text": "secret"})
+        frame = store.screen_action(req, None, control="ab" * 32)
+        store.screen_action(req, {"frame_id": frame["frame_id"], "text": "secret"}, control="ab" * 32)
     if reason == "cancel":
         assert store.cancel(req.id)
     elif reason == "expire":
@@ -203,6 +225,7 @@ async def test_close_failure_never_returns_done(hermes_home):
             assert env.runtime.service.secure_inputs.get(req.id) is None
             raise RuntimeError
 
+        assert (await env.get(base + "/screen")).status_code == 200
         screen.close = fail
         response = await env.post(base, {"action": "done"})
         assert response.status_code == 404

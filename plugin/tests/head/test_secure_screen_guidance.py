@@ -35,6 +35,8 @@ def test_screen_guidance_precedes_legacy_modes_and_limits_follow_up():
     assert "실패만 보고 원인이나 주문 여부를 단정하지 마세요" in guidance
     assert "실패·취소·만료·결과 불명 뒤에는 다른 방식으로 대체하거나 자동으로 재요청하지 마세요" in guidance
     assert "비밀이 없는 결과만 확인하고 결제나 인증을 반복하지 마세요" in guidance
+    assert "같은 탭에서 hejo_browser의 read" in guidance
+    assert "안전하게 복귀" in guidance and "자동 재시도" in guidance
     assert guidance in secure_input_tool.TOOL_SCHEMA["description"]
 
 
@@ -123,6 +125,8 @@ def test_screen_uses_only_current_browser_and_releases_unissued_screen(case, cap
     service.secure_screens.claim.assert_not_called()
     handoff.assert_called_once()
     assert handoff.call_args.args[:2] == (service.secure_browser_sessions, ("head", "session", "topic", 1))
+    service.head.browser_preview.revoke.assert_called_once_with("head", "topic")
+    resume_live = handoff.call_args.kwargs["resume_live"]
     current = handoff.call_args.args[2]
     authorized = store.create.call_args.kwargs["live"] if store.create.called else current
     if case == "issued":
@@ -130,8 +134,10 @@ def test_screen_uses_only_current_browser_and_releases_unissued_screen(case, cap
         assert not current()
         store.screen_live.assert_called_once_with(store.create.return_value)
     assert authorized()
+    assert resume_live()
     service.head.mem.state.return_value = Mock(profile="head", revision=2)
     assert not authorized()
+    assert not resume_live()
     if case in ("denied", "missing"):
         store.create.assert_not_called()
     else:

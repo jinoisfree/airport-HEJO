@@ -220,6 +220,66 @@ struct SecureScreenTests {
         }
     }
 
+    @Test("연속 갱신 중에는 보던 화면을 유지하고 동시 조회와 입력·완료를 막는다")
+    func serialRefresh() async throws {
+        defer { center.stop() }
+        let item = try await opened()
+        server.plugin("GET", screen, frame("next"))
+        let gate = server.gate("GET", screen)
+        let loop = Task { await center.followScreen(item, interval: .milliseconds(10)) }
+        defer { loop.cancel(); gate.open() }
+        try #require(await waitUntil { server.sent("GET", screen).count == 2 })
+        guard case .ready(let first, _) = center.screens[item.id] else {
+            Issue.record("갱신 중 화면 소실")
+            return
+        }
+        #expect(first.frameID == "first")
+        await center.loadScreen(item)
+        await center.applyScreen(item, frameID: "first", input: .text("example"))
+        await center.finish(item)
+        #expect(server.sent("GET", screen).count == 2)
+        #expect(server.writes.isEmpty)
+        gate.open()
+        try #require(await waitUntil { server.sent("GET", screen).count >= 3 })
+        server.plugin("GET", screen, .failure(.networkConnectionLost))
+        try #require(await waitUntil { center.screenDeadlines.isEmpty })
+        loop.cancel()
+        await loop.value
+        #expect(center.screenDeadlines.isEmpty && center.refreshingScreens.isEmpty)
+        await center.applyScreen(item, frameID: "next", input: .text("example"))
+        #expect(server.writes.isEmpty)
+    }
+
+    @Test("화면 전환 stale은 마지막 소유 기한만 유지하고 수동 재조회 전 입력을 막는다")
+    func staleRefresh() async throws {
+        defer { center.stop() }
+        let item = try await opened()
+        server.plugin("GET", screen, .error(409, code: "secure_input_stale"))
+        center.now = { [start] in start.addingTimeInterval(5) }
+        await center.loadScreen(item)
+        #expect(center.screenDeadlines[item.id] == start.addingTimeInterval(15))
+        await center.applyScreen(item, frameID: "first", input: .scroll(400))
+        #expect(server.writes.isEmpty)
+        server.plugin("GET", screen, frame("next"))
+        await center.loadScreen(item)
+        guard case .ready(let next, _) = center.screens[item.id] else {
+            Issue.record("재조회 화면 누락")
+            return
+        }
+        #expect(next.frameID == "next")
+    }
+
+    @Test("출처 확인도 15초 뒤에는 보내지 않는다")
+    func expiredApproval() async throws {
+        defer { center.stop() }
+        let body = #"{"state":"confirm","origin":"https://example.com","confirmation_id":"confirm1"}"#
+        let item = try await opened(initial: .jsonWithHeaders(200, body, ["Cache-Control": "no-store"]))
+        center.now = { [start] in start.addingTimeInterval(15) }
+        await center.approveScreen(item, origin: "https://example.com", confirmationID: "confirm1")
+        #expect(server.writes.isEmpty)
+        #expect(center.screenDeadlines.isEmpty)
+    }
+
     @Test("시트 닫기·카드 교체·목록 오류 후 도착한 화면을 버린다", arguments: ["dismiss", "replace", "error"])
     func lateFrame(_ action: String) async throws {
         defer { center.stop() }

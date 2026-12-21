@@ -25,6 +25,7 @@ async def test_exclusive_handoff(site, requested):
         paths = []
 
         async def authenticate(env, topic):
+            env.client.headers["X-Hejo-Control"] = "ab" * 32
             [item] = (await env.ok(await env.get(f"/topics/{topic}/secure-inputs")))["items"]
             assert item["mode"] == "screen" and item["origin"] == "격리 창"
             path = "/secure-inputs/" + item["id"]

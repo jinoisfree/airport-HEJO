@@ -4,12 +4,81 @@ import ipaddress
 import os
 import re
 import socket
+import stat
+import subprocess
 from pathlib import Path
+
+_APPLICATIONS = Path("/Applications")
+_CHROME = Path("Google Chrome.app/Contents/MacOS/Google Chrome")
+_GOOGLE_REQUIREMENT = (
+    '=anchor apple generic and identifier "com.google.Chrome" '
+    'and certificate leaf[subject.OU] = "EQHXZ8M8AV"'
+)
+
+
+def _trusted_path(binary: Path, root: Path, *, system=False) -> bool:
+    owners = {os.getuid(), 0} if system else {os.getuid()}
+    try:
+        if not binary.is_file() or not os.access(binary, os.X_OK):
+            return False
+        for item in (binary, *binary.parents):
+            status = item.lstat()
+            if stat.S_ISLNK(status.st_mode) or status.st_uid not in owners:
+                return False
+            # macOS의 시스템 Applications는 root:admin 그룹 쓰기를 허용한다.
+            if system and item == root:
+                return (status.st_uid == 0 and not status.st_mode & 0o002
+                        and (not status.st_mode & 0o020 or status.st_gid == 80))  # admin
+            if status.st_mode & 0o022:
+                return False
+            if item == root:
+                return True
+    except OSError:
+        return False
+    return False
+
+
+def _trusted_chrome(binary: Path) -> bool:
+    home = Path.home()
+    if binary == _APPLICATIONS / _CHROME:
+        if not _trusted_path(binary, _APPLICATIONS, system=True):
+            return False
+    elif binary != home / "Applications" / _CHROME or not _trusted_path(binary, home):
+        return False
+    try:
+        check = subprocess.run(
+            ["/usr/bin/codesign", "--verify", "--strict", "-R", _GOOGLE_REQUIREMENT,
+             str(binary.parents[2])],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=5,
+        )
+        return check.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def validate_executable(executable: str) -> Path:
+    """실행 직전에 설치본을 다시 확인한다. 시험용 번들은 자동 탐색하지 않는다."""
+    binary = Path(executable)
+    if binary.is_absolute():
+        if binary.name == "Google Chrome" and _trusted_chrome(binary):
+            return binary
+        if binary.name == "chrome-headless-shell" and _trusted_path(binary, binary.parent):
+            return binary
+        if (binary.name in {"Chromium", "Google Chrome for Testing", "Chrome for Testing"}
+                and binary.parts[-4:] == (binary.name + ".app", "Contents", "MacOS", binary.name)
+                and _trusted_path(binary, binary.parents[2])):
+            return binary
+    raise ValueError("격리 브라우저 실행 파일을 확인할 수 없습니다")
 
 
 def browser_executable() -> str:
-    """사용자 Playwright 캐시의 신뢰 가능한 최신 macOS headless shell만 사용한다."""
+    """정식 Chrome을 먼저 찾고 기존 Playwright 설치에서는 최신 shell을 쓴다."""
     home = Path.home()
+    for directory in (_APPLICATIONS, home / "Applications"):
+        binary = directory / _CHROME
+        if _trusted_chrome(binary):
+            return str(binary)
     root = home / "Library" / "Caches" / "ms-playwright"
     candidates = []
     for binary in root.glob("chromium_headless_shell-*/chrome-headless-shell-mac-*/chrome-headless-shell"):
@@ -18,18 +87,8 @@ def browser_executable() -> str:
             "chrome-headless-shell-mac-arm64", "chrome-headless-shell-mac-x64",
         ):
             continue
-        try:
-            if not binary.is_file() or not os.access(binary, os.X_OK):
-                continue
-            for item in (binary, *binary.parents):
-                status = item.lstat()
-                if item.is_symlink() or status.st_uid != os.getuid() or status.st_mode & 0o022:
-                    break
-                if item == home:
-                    candidates.append((int(revision[1]), str(binary)))
-                    break
-        except OSError:
-            continue
+        if _trusted_path(binary, home):
+            candidates.append((int(revision[1]), str(binary)))
     if not candidates:
         raise RuntimeError("격리 브라우저를 사용할 수 없습니다")
     return max(candidates)[1]

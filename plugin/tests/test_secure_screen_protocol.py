@@ -1,4 +1,4 @@
-"""격리 탭의 소유권을 한 번만 넘기고 카드와 함께 폐기한다."""
+"""격리 탭을 인계하고 카드 종료 사유에 따라 복귀하거나 폐기한다."""
 
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
@@ -13,6 +13,7 @@ from test_secure_browser_broker import Pipe
 
 KEY = ("atlas", "session", "topic", 1)
 URL = "https://example.com/cart"
+CONTROL = "ab" * 32
 
 
 @pytest.fixture
@@ -44,21 +45,72 @@ def test_transfer_existing_redirect_once_and_close_on_done(opened):
     req = store.create(profile=KEY[0], session=KEY[1], topic_id=KEY[2], label="인증",
                        mode="screen", focus=screen, live=lambda: True)
     assert req.item()["origin"] == "격리 창"
-    confirm = store.screen_action(req, None)
+    confirm = store.screen_action(req, None, control=CONTROL)
     assert confirm == {"state": "confirm", "origin": "https://login.example.com",
                        "confirmation_id": confirm["confirmation_id"]}
-    assert store.screen_action(req, {"confirmation_id": confirm["confirmation_id"]}) == {"applied": True}
+    assert store.screen_action(req, {"confirmation_id": confirm["confirmation_id"]},
+                               control=CONTROL) == {"applied": True}
     assert not req.screen_sent
     assert store.list(KEY[2])[0]["origin"] == "격리 창"
     with pytest.raises(ScreenStale):
         screen.apply({"start": URL})
     assert [args for method, args, _ in pipe.calls if method == "Target.createTarget"] == [{"url": URL}]
-    assert store.finish(store.claim(req.id), "done") == "done"
+    assert store.finish(store.claim(req.id, control=CONTROL), "done") == "done"
     assert not pipe.alive and not screens.blocks_preview("atlas", "topic")
     with pytest.raises(PermissionError):
         screen.capture()
     with pytest.raises(PermissionError):
         sessions.execute(KEY, {"action": "read"}, lambda: True)
+
+
+@pytest.mark.parametrize("revoke_at_resume", [False, True])
+def test_done_rechecks_delivery_and_returns_same_tab(opened, monkeypatch, revoke_at_resume):
+    sessions, screens, pipe = opened
+    store = SecureInputs()
+    req = None
+    revoked = Event()
+
+    def authorized():
+        return not revoked.is_set()
+
+    screen = screens.handoff(sessions, KEY, lambda: req is None or store.screen_live(req),
+                             resume_live=authorized)
+    req = store.create(profile=KEY[0], session=KEY[1], topic_id=KEY[2], label="인증",
+                       mode="screen", focus=screen, live=authorized)
+    call = pipe.call
+
+    def result_page(method, params=None, session_id=None):
+        if method == "Page.createIsolatedWorld" and params.get("worldName"):
+            return {"executionContextId": 9}
+        if method == "Runtime.evaluate":
+            return {"result": {"value": True if params.get("returnByValue") else None}}
+        if method == "Page.getLayoutMetrics":
+            return {"cssVisualViewport": {"clientWidth": 1, "clientHeight": 1}}
+        if method == "Page.captureScreenshot":
+            return {"data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB"}
+        if method == "Target.detachFromTarget" and revoke_at_resume:
+            revoked.set()
+        return call(method, params, session_id)
+
+    monkeypatch.setattr(pipe, "call", result_page)
+    pipe.frame.update(loaderId="result", url="https://example.com/result")
+    assert store.screen_action(req, None, control=CONTROL)["frame_id"]
+    for action in ({"action": "read"}, {"action": "open", "url": URL}):
+        with pytest.raises(PermissionError):
+            sessions.execute(KEY, action, authorized)
+    assert store.finish(store.claim(req.id, control=CONTROL), "done") == "done"
+    assert not screens.blocks_preview("atlas", "topic")
+    with pytest.raises(PermissionError):
+        screen.capture()
+    if revoke_at_resume:
+        assert revoked.is_set() and not pipe.alive
+        assert not sessions.blocks_preview("atlas", "topic")
+        with pytest.raises(PermissionError):
+            sessions.execute(KEY, {"action": "read"}, lambda: True)
+    else:
+        assert sessions.blocks_preview("atlas", "topic")
+        assert sessions.execute(KEY, {"action": "read"}, authorized)["text"] == "Next"
+        assert [m for m, _, _ in pipe.calls].count("Target.createTarget") == 1
 
 
 def test_shutdown_revokes_issued_card(opened):
@@ -93,6 +145,7 @@ def test_card_termination_discards_transferred_browser(opened, reason):
     assert store.get(req.id) is None
     assert store.wait(req) == {"status": reason}
     assert not pipe.alive and not screens.blocks_preview("atlas", "topic")
+    assert not sessions.blocks_preview("atlas", "topic")
 
 
 def test_revocation_after_take_discards_browser(opened, monkeypatch):
@@ -110,6 +163,7 @@ def test_revocation_after_take_discards_browser(opened, monkeypatch):
     with pytest.raises(PermissionError):
         screens.handoff(sessions, KEY, lambda: not revoked.is_set())
     assert not pipe.alive and not screens.blocks_preview("atlas", "topic")
+    assert not sessions.blocks_preview("atlas", "topic")
 
 
 @pytest.mark.parametrize("when", ["before", "after"])

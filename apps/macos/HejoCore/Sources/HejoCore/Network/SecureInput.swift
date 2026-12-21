@@ -327,9 +327,15 @@ extension PluginClient {
         try await postSecureInput(id: id, body: try HTTPCore.encodeBody(["keys": keys.map(\.id)]), expected: "entered")
     }
 
-    /// 대기 카드와 전용 인증 화면을 끝낸다. 성공은 정확히 `{"state":"done"}`뿐이다. 인증 성공을 뜻하지 않는다.
+    /// 대기 카드를 끝낸다. 성공은 정확히 `{"state":"done"}`뿐이다. 인증 성공을 뜻하지 않는다.
     public func finishSecureInput(id: String) async throws {
         try await postSecureInput(id: id, body: try HTTPCore.encodeBody(["action": "done"]), expected: "done")
+    }
+
+    /// 전용 인증 화면은 조회·입력과 같은 제어권으로만 끝낸다.
+    public func finishSecureInput(id: String, control: SecureScreenControl) async throws {
+        try await postSecureInput(id: id, body: HTTPCore.encodeBody(["action": "done"]), expected: "done",
+                                  proof: control.header(for: id))
     }
 
     /// 보안 입력 요청을 취소한다. 404는 `HejoError.secureInputFailure == .notFound`.
@@ -339,9 +345,11 @@ extension PluginClient {
     }
 
     /// 입력·완료·취소 모두 307·308을 따라 본문을 다시 보내지 않는다.
-    private func postSecureInput(id: String, body: Data, expected: String, suffix: String = "") async throws {
+    private func postSecureInput(id: String, body: Data, expected: String, suffix: String = "",
+                                 proof: String? = nil) async throws {
         guard !id.isEmpty else { throw HejoError.invalidRequest(ServerMessage(message: "보안 입력 식별자가 없다")) }
-        let response = try await sendSecureInput(method: "POST", path: "/secure-inputs/\(pathSegment(id))" + suffix, body: body)
+        let response = try await sendSecureInput(method: "POST", path: "/secure-inputs/\(pathSegment(id))" + suffix,
+                                                 body: body, proof: proof)
         guard response.status == 200 else {
             throw HejoError.classify(status: response.status, body: response.body)
         }
@@ -351,17 +359,22 @@ extension PluginClient {
     }
 
     /// `no-store`를 싣고 리디렉션을 따르지 않는 전송으로 보낸다.
-    func sendSecureInput(method: String, path: String, body: Data?) async throws -> HTTPResponse {
+    func sendSecureInput(method: String, path: String, body: Data?, proof: String? = nil) async throws -> HTTPResponse {
         var request = try core.makeRequest(method: method, path: path, body: body)
         request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+        request.setValue(proof, forHTTPHeaderField: "X-Hejo-Control")
         try Task.checkCancellation()
+        let response: HTTPResponse
         do {
             if let transport = core.transport as? URLSessionTransport {
-                return try await transport.sendVault(request)
+                response = try await transport.sendVault(request)
+            } else {
+                response = try await core.transport.send(request)
             }
-            return try await core.transport.send(request)
         } catch {
             throw HejoError.fromTransport(error)
         }
+        if proof != nil { try Self.checkScreenStatus(response) }
+        return response
     }
 }

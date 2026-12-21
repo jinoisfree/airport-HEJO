@@ -58,14 +58,40 @@ def test_transfer_current_document_once_across_deliveries(tabs):
     for action in [READ, {"action": "click", "ref": "item"}, {"action": "scroll", "delta": 90}]:
         assert store.execute(KEY, action, lambda: True) == {"status": "ok", "text": "cart"}
         client.act.assert_called_with("tab", action)
-    assert store.take(KEY, lambda: True) == (broker, ("tab", "current"))
-    assert not store.blocks_preview("head", "topic")
+    tab, binding = store.take(KEY, lambda: True)
+    assert tab.broker is broker and binding == ("tab", "current")
+    assert store.blocks_preview("head", "topic")
     with pytest.raises(PermissionError):
         store.take(KEY, live)
+    for action in (OPEN, READ):
+        with pytest.raises(PermissionError):
+            store.execute(KEY, action, live)
+    store.return_idle(KEY, tab)
+    assert not store.release(KEY, tab)
+    with pytest.raises(PermissionError):
+        store.return_idle(KEY, tab)
+    assert store.execute(KEY, READ, live)["text"] == "cart"
+    client.act.assert_called_with("tab", READ)
+    client.open.assert_called_once()
+    store.shutdown()
+    broker.shutdown.assert_called_once()
+
+
+def test_return_after_shutdown_or_during_a_new_handoff_is_rejected(tabs):
+    store, broker, _ = tabs
+    store.execute(KEY, OPEN, live)
+    old, _ = store.take(KEY, live)
+    store.return_idle(KEY, old)
+    current, _ = store.take(KEY, live)
+    assert not store.release(KEY, old)
+    with pytest.raises(PermissionError):
+        store.return_idle(KEY, old)
     with pytest.raises(PermissionError):
         store.execute(KEY, READ, live)
     store.shutdown()
-    broker.shutdown.assert_not_called()
+    with pytest.raises(PermissionError):
+        store.return_idle(KEY, current)
+    broker.shutdown.assert_called_once()
 
 
 @pytest.mark.parametrize("url", [
@@ -90,13 +116,19 @@ def test_revocation_during_dns_blocks_launch(tabs, monkeypatch):
     sessions.SecureBrowserRuntime.assert_not_called()
 
 
-def test_idle_reaps_without_another_request_and_caps_launches(tabs, monkeypatch):
+@pytest.mark.parametrize("resumed", [False, True])
+def test_idle_reaps_without_another_request_and_caps_launches(tabs, monkeypatch, resumed):
     store, broker, _ = tabs
     closed = Event()
     broker.shutdown.side_effect = closed.set
     monkeypatch.setattr(sessions, "_IDLE_SECONDS", 0.15)
     monkeypatch.setattr(sessions, "_MAX_SESSIONS", 1)
     store.execute(KEY, OPEN, live)
+    if resumed:
+        tab, _ = store.take(KEY, live)
+        with pytest.raises(PermissionError):
+            store.execute(("head", "session", "other", 1), OPEN, live)
+        store.return_idle(KEY, tab)
     with pytest.raises(PermissionError):
         store.execute(("head", "session", "other", 1), OPEN, live)
     assert closed.wait(2)

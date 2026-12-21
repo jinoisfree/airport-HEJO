@@ -252,38 +252,38 @@ let pluginCases: [String: ExampleCase] = [
         .model(["items": try await $0.secureInputs(topicID: "topic_example_1")])
     },
     "secure-screen-confirm.json": .plugin {
-        let state = try await $0.secureInputScreenState(id: "sin_example_5")
+        let state = try await $0.secureInputScreenState(id: "sin_example_5", control: .init(id: "sin_example_5"))
         #expect(state == .confirm(origin: "https://example.com", confirmationID: "confirm_example_1"))
         return .verified
     },
     "secure-screen-approve.json": .plugin {
-        try await $0.approveSecureScreen(id: "sin_example_5", confirmationID: "confirm_example_1")
+        try await $0.approveSecureScreen(id: "sin_example_5", confirmationID: "confirm_example_1", control: .init(id: "sin_example_5"))
         return .verified
     },
     "secure-screen-scroll.json": .plugin {
-        try await $0.submitSecureScreen(id: "sin_example_5", frameID: "frame_example_1", scroll: 400)
+        try await $0.submitSecureScreen(id: "sin_example_5", frameID: "frame_example_1", scroll: 400, control: .init(id: "sin_example_5"))
         return .verified
     },
     "secure-screen.json": .plugin {
-        let frame = try await $0.secureInputScreen(id: "sin_example_5")
+        let frame = try await $0.secureInputScreen(id: "sin_example_5", control: .init(id: "sin_example_5"))
         #expect(frame.origin == "https://example.com")
         #expect(frame.frameID == "frame_example_1" && frame.width == 1 && frame.height == 1)
         return .verified
     },
     "secure-screen-click.json": .plugin {
-        try await $0.submitSecureScreen(id: "sin_example_5", frameID: "frame_example_1", x: 0.5, y: 0.5)
+        try await $0.submitSecureScreen(id: "sin_example_5", frameID: "frame_example_1", x: 0.5, y: 0.5, control: .init(id: "sin_example_5"))
         return .verified
     },
     "secure-screen-text.json": .plugin {
-        try await $0.submitSecureScreen(id: "sin_example_5", frameID: "frame_example_2", text: "example")
+        try await $0.submitSecureScreen(id: "sin_example_5", frameID: "frame_example_2", text: "example", control: .init(id: "sin_example_5"))
         return .verified
     },
     "secure-screen-missing.json": .plugin(.code(404, "secure_input_not_found")) {
-        _ = try await $0.secureInputScreen(id: "sin_example_5")
+        _ = try await $0.secureInputScreen(id: "sin_example_5", control: .init(id: "sin_example_5"))
         return .verified
     },
     "secure-screen-stale.json": .plugin(.code(409, "secure_input_stale")) {
-        try await $0.submitSecureScreen(id: "sin_example_5", frameID: "frame_example_1", x: 0.5, y: 0.5)
+        try await $0.submitSecureScreen(id: "sin_example_5", frameID: "frame_example_1", x: 0.5, y: 0.5, control: .init(id: "sin_example_5"))
         return .verified
     },
     "secure-input-picture.json": .plugin {
@@ -1494,9 +1494,13 @@ private func replay(_ example: Example, _ testCase: ExampleCase) async -> [Strin
     case (nil, let actual?): problems.append("\(label): 예시에 없는 본문 \(actual.compactText)")
     }
     for (name, expected) in example.headers where request.header(name) != expected {
+        if name == "X-Hejo-Control", let actual = request.header(name),
+           actual.utf8.count == 64, actual.allSatisfy({ "0123456789abcdef".contains($0) }) {
+            continue  // 예시의 고정값 대신 매번 새로 발급한 32바이트 난수를 보낸다.
+        }
         problems.append("\(label): 헤더 \(name) 불일치")
     }
-    for authHeader in ["Cookie"] where example.headers[authHeader] == nil {
+    for authHeader in ["Cookie", "X-Hejo-Control"] where example.headers[authHeader] == nil {
         if request.header(authHeader) != nil { problems.append("\(label): 예시에 없는 인증 헤더 \(authHeader)") }
     }
 

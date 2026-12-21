@@ -16,6 +16,7 @@ import hmac
 import secrets
 import time
 from dataclasses import dataclass
+from threading import Lock
 from typing import Callable
 
 from . import browser_cdp
@@ -52,7 +53,21 @@ class BrowserPreview:
         self._capturing = asyncio.Lock()
         self._pressing = asyncio.Lock()
         self._clock = clock
+        self._lock = Lock()  # 도구 스레드가 인계할 때 촬영 중인 화면과 이전 권한을 함께 회수한다.
+        self._pending: tuple[str, tuple[str, str, str]] | None = None
         self._shots: dict[tuple[str, str], _Shot] = {}
+
+    def revoke(self, profile: str, topic: str) -> None:
+        """폴링 사이에 인증이 끝나도 원 주제와 위임 화면의 이전 권한은 돌아오지 않는다."""
+        def matches(origin, owner):
+            return origin == topic or owner[:2] == (profile, topic)
+
+        with self._lock:
+            if self._pending and matches(*self._pending):
+                self._pending = None
+            for key, shot in list(self._shots.items()):
+                if matches(key[0], shot.owner):
+                    del self._shots[key]
 
     def _owner(self, head, topic_id: str, delivery_id: str) -> tuple[str, str, str] | None:
         """화면의 주인 `(프로필, 주제, 전달)`. 위임받은 직원 전달이 수행 중이면 가장 최근 위임의 것을, 아니면 그 전달이
@@ -88,30 +103,38 @@ class BrowserPreview:
         if self._capturing.locked():
             return dict(_EMPTY)
         key = (topic_id, delivery_id)
-        self._prune()
-        owner = self._owner(head, topic_id, delivery_id)
-        if owner is None:
-            self._shots.pop(key, None)
-            return dict(_EMPTY)
         async with self._capturing:
-            view = await browser_cdp.capture_profile_view(owner[0])
-        # 화면을 기다리는 동안 전달이 끝나거나 헤드·위임 상태가 바뀌었을 수 있다.
-        if not view or not view.jpeg or self._owner(head, topic_id, delivery_id) != owner:
-            self._shots.pop(key, None)
-            return dict(_EMPTY)
-        frame_id = "frm_" + secrets.token_urlsafe(16)
-        self._shots[key] = _Shot(frame_id, owner, view.cdp_url, view.target_id, view.ws_url, view.width, view.height,
-                                 self._clock())
+            with self._lock:
+                self._prune()
+                owner = self._owner(head, topic_id, delivery_id)
+                if owner is None:
+                    self._shots.pop(key, None)
+                    return dict(_EMPTY)
+                self._pending = (topic_id, owner)
+            try:
+                view = await browser_cdp.capture_profile_view(owner[0])
+                with self._lock:
+                    if (not self._pending or not view or not view.jpeg
+                            or self._owner(head, topic_id, delivery_id) != owner):
+                        self._shots.pop(key, None)
+                        return dict(_EMPTY)
+                    frame_id = "frm_" + secrets.token_urlsafe(16)
+                    self._shots[key] = _Shot(frame_id, owner, view.cdp_url, view.target_id, view.ws_url,
+                                             view.width, view.height, self._clock())
+            finally:
+                with self._lock:
+                    self._pending = None
         return {"frame": base64.b64encode(view.jpeg).decode("ascii"), "profile": owner[0], "frame_id": frame_id,
                 "width": view.width, "height": view.height}
 
     def _current(self, head, topic_id: str, delivery_id: str, frame_id: str) -> _Shot:
-        shot = self._shots.get((topic_id, delivery_id))
-        if (shot is None or not isinstance(frame_id, str)
-                or not hmac.compare_digest(shot.frame_id.encode(), frame_id.encode("utf-8", "replace"))
-                or self._clock() - shot.at > FRAME_TTL or self._owner(head, topic_id, delivery_id) != shot.owner):
-            raise PreviewStale()
-        return shot
+        with self._lock:
+            shot = self._shots.get((topic_id, delivery_id))
+            if (shot is None or not isinstance(frame_id, str)
+                    or not hmac.compare_digest(shot.frame_id.encode(), frame_id.encode("utf-8", "replace"))
+                    or self._clock() - shot.at > FRAME_TTL or self._owner(head, topic_id, delivery_id) != shot.owner):
+                raise PreviewStale()
+            return shot
 
     async def click(self, head, topic_id: str, delivery_id: str, frame_id: str, x: float, y: float) -> dict:
         """마지막 화면의 비율 좌표 `(x, y)`를 그 대상 페이지에 한 번 누른다. 조건이 맞지 않으면 `PreviewStale`."""

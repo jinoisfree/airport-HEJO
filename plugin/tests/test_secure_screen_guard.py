@@ -122,3 +122,49 @@ def test_user_failure_invalidates_token():
     with pytest.raises(PermissionError), guard.user(token):
         pytest.fail()
     assert_blocked(guard)
+
+
+def test_resume_rotates_generation_and_consumes_token_once():
+    guard = ScreenGuard()
+    guard.open_ai()
+    with guard.ai() as first:
+        pass
+    token = guard.acquire(lambda: None)
+    guard.resume(token, lambda: None)
+    with pytest.raises(PermissionError), guard.ai(first):
+        pytest.fail()
+    with pytest.raises(PermissionError):
+        guard.resume(token, lambda: pytest.fail())
+    with guard.ai() as second:
+        assert first != second
+    token = guard.acquire(lambda: None)
+    guard.resume(token, lambda: None)
+    for generation in (first, second):
+        with pytest.raises(PermissionError), guard.ai(generation):
+            pytest.fail()
+    with guard.ai():
+        pass
+
+
+def test_cancel_during_resume_prevents_reopening():
+    guard = ScreenGuard()
+    guard.open_ai()
+    token = guard.acquire(lambda: None)
+    checking = threading.Event()
+    release = threading.Event()
+
+    def verify():
+        checking.set()
+        assert release.wait(2)
+
+    with ThreadPoolExecutor() as pool:
+        with guard.user(token):
+            future = pool.submit(guard.resume, token, verify)
+            assert not future.done()
+        assert checking.wait(2)
+        assert_blocked(guard)
+        guard.close(token)
+        release.set()
+        with pytest.raises(PermissionError):
+            future.result(2)
+    assert_blocked(guard)

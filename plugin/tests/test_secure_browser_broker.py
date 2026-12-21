@@ -90,6 +90,90 @@ def test_no_raw_commands_or_subscriptions_and_no_reentry():
         broker.connect_ai()
 
 
+def test_resume_grants_only_fresh_handles_and_controls():
+    pipe = Pipe()
+    broker = SecureBrowserBroker(pipe)
+    ai, other = broker.connect_ai(), broker.connect_ai()
+    page = ai.open(_ORIGIN)
+    old = ai.act(page, {"action": "read"})["controls"][0]["ref"]
+    token = broker.acquire(ai.binding(page))
+    broker.user_cdp(token, "Target.attachToTarget", {"targetId": page, "flatten": True})
+    pipe.frame["loaderId"] = "return"
+    before = len(pipe.calls)
+    broker.resume(token, (page, "return"))
+    assert pipe.calls[before][0] == "Target.detachFromTarget"
+    before = len(pipe.calls)
+    for action in (ai.tabs, other.tabs, lambda: ai.binding(page), lambda: ai.open(_ORIGIN),
+                   lambda: other.act(page, {"action": "read"}),
+                   lambda: broker.user_cdp(token, "Page.captureScreenshot"),
+                   lambda: broker.resume(token, (page, "return")), lambda: broker.close(token)):
+        with pytest.raises(PermissionError):
+            action()
+    assert len(pipe.calls) == before
+    fresh = broker.connect_ai()
+    assert fresh.binding(page) == (page, "return")
+    new = fresh.act(page, {"action": "read"})["controls"][0]["ref"]
+    assert new != old
+    before = len(pipe.calls)
+    with pytest.raises(PermissionError):
+        fresh.act(page, {"action": "click", "ref": old})
+    assert len(pipe.calls) == before
+
+
+@pytest.mark.parametrize("restored", ["doc", "other-auth"])
+def test_restored_authentication_document_is_never_read(restored):
+    pipe = Pipe()
+    broker = SecureBrowserBroker(pipe)
+    ai = broker.connect_ai()
+    page = ai.open(_ORIGIN)
+    token = broker.acquire(ai.binding(page))
+    for document in ("other-auth", "return"):
+        pipe.frame["loaderId"] = document
+        broker.user_cdp(token, "Page.getFrameTree", None, "session")
+    broker.resume(token, (page, "return"))
+    fresh = broker.connect_ai()
+    assert fresh.binding(page) == (page, "return")
+    pipe.frame["loaderId"] = restored
+    with pytest.raises(PermissionError):
+        fresh.act(page, {"action": "read"})
+    assert not any(method == "Runtime.callFunctionOn" for method, *_ in pipe.calls)
+
+
+@pytest.mark.parametrize("change", ["same", "wrong", "popup", "different_tab", "detach"])
+def test_resume_rejects_unverified_document_and_discards_browser(change, monkeypatch):
+    pipe = Pipe()
+    broker = SecureBrowserBroker(pipe)
+    ai = broker.connect_ai()
+    binding = ai.binding(ai.open(_ORIGIN))
+    token = broker.acquire(binding)
+    pipe.frame["loaderId"] = "return"
+    expected = ("page", "return")
+    if change == "same":
+        pipe.frame["loaderId"] = "doc"
+        expected = binding
+    elif change == "wrong":
+        pipe.frame["loaderId"] = "other"
+    elif change == "popup":
+        pipe.targets.append({"type": "page", "targetId": "popup"})
+    elif change == "different_tab":
+        expected = ("other", "return")
+    else:
+        broker.user_cdp(token, "Target.attachToTarget", {"targetId": "page", "flatten": True})
+
+        def fail_detach(method, *args):
+            assert method == "Target.detachFromTarget"
+            raise PermissionError
+
+        monkeypatch.setattr(pipe, "call", fail_detach)
+    with pytest.raises(PermissionError):
+        broker.resume(token, expected)
+    assert not pipe.alive
+    with pytest.raises(PermissionError):
+        broker.connect_ai()
+    with pytest.raises(PermissionError):
+        broker.user_cdp(token, "Page.captureScreenshot")
+
+
 @pytest.mark.parametrize("url", [
     "javascript:void(0)", "file://example.com", "http://example.com", "https://user@example.com",
     "https://example.com\\@example.com", "https://example.com\n", "http://127.0.0.1:12345",
@@ -309,6 +393,9 @@ def local_browser():
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
             self.end_headers()
+            if self.path == "/return":
+                self.wfile.write(b"<p>Returned</p><button>Continue</button>")
+                return
             self.wfile.write(b"""
                 <input value=private><textarea>private</textarea><div contenteditable>private</div>
                 <div hidden>private</div><pre>private</pre><p>OTP 123456</p>
@@ -373,3 +460,30 @@ def test_chromium_replaced_identical_button_denied(local_browser):
     runtime.call("Target.detachFromTarget", {"sessionId": session})
     with pytest.raises(PermissionError):
         ai.act(target, {"action": "click", "ref": ref})
+
+
+def test_chromium_resume_on_replaced_document(local_browser):
+    _, broker, ai, target = local_browser
+    ai.act(target, {"action": "read"})
+    token = broker.acquire(ai.binding(target))
+    session = broker.user_cdp(token, "Target.attachToTarget", {
+        "targetId": target, "flatten": True,
+    })["sessionId"]
+    loader = broker.user_cdp(token, "Page.navigate", {
+        "url": broker.requested_origin + "/return",
+    }, session)["loaderId"]
+    deadline = time.monotonic() + 5
+    while True:
+        frame = broker.user_cdp(token, "Page.getFrameTree", None, session)["frameTree"]["frame"]
+        if frame["loaderId"] == loader and broker.user_cdp(token, "Runtime.evaluate", {
+            "expression": "document.readyState",
+        }, session)["result"]["value"] == "complete":
+            break
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+    broker.resume(token, (target, loader))
+    with pytest.raises(PermissionError):
+        ai.act(target, {"action": "read"})
+    fresh = broker.connect_ai()
+    assert fresh.tabs() == [target]
+    assert "Returned" in fresh.act(target, {"action": "read"})["text"]

@@ -84,6 +84,7 @@ async def test_direct_input_hands_off_existing_tab(hermes_home, monkeypatch, cap
                 shared.assert_not_called()
                 [card] = (await env.ok(await env.get(f"/topics/{topic}/secure-inputs")))["items"]
                 assert card["mode"] == "screen" and card["origin"] == "격리 창"
+                env.client.headers["X-Hejo-Control"] = f"{index:064x}"
                 path = "/secure-inputs/" + card["id"]
                 assert len(pipes) == index and pipes[-1].alive
                 assert [m for m, _, _ in pipes[-1].calls].count("Target.createTarget") == 1

@@ -96,12 +96,18 @@ async def test_gateway_browser_cannot_read_after_user_handoff(tmp_path, monkeypa
         [item] = env.runtime.service.secure_inputs.list(topic)
         assert item["mode"] == "screen" and item["origin"] == "격리 창"
         path = "/secure-inputs/" + item["id"]
+        env.client.headers["X-Hejo-Control"] = "ab" * 32
+        assert (await env.post(path, {"action": "done"})).status_code == 409
+        confirmation = await env.ok(await env.get(path + "/screen"))
+        assert confirmation["state"] == "confirm" and confirmation["origin"] == "https://login.example.com"
         assert await env.ok(await env.post(path, {"action": "done"})) == {"state": "done"}
 
     async with gateway(root) as (call, env, topic):
         opened = await call("hejo_browser", {"action": "open", "url": "https://example.com"})
         assert opened == {"status": "ok"}
         assert (await call("hejo_browser", {"action": "read"}))["text"] == "Next"
+        pipe.frame.update(url="https://login.example.com/", securityOrigin="https://login.example.com",
+                          loaderId="login")
         args = {"mode": "screen", "label": "인증"}
         assert await call("hejo_secure_input", args, finish) == {"status": "done"}
         assert not pipe.alive

@@ -177,7 +177,7 @@ struct SecureInputCard: View {
                 case .screen:
                     SecureScreenCard(center: center, item: item, sending: sending, expired: expired)
                 }
-                if sending {
+                if sending && item.mode != .screen {
                     HStack(spacing: 6) {
                         ProgressView().controlSize(.small)
                         Text(SecureInputCardRules.sendingText).font(.mono(11)).foregroundStyle(palette.cardSubtle)
@@ -207,21 +207,52 @@ private struct SecureScreenCard: View {
     let sending: Bool
     let expired: Bool
     @Local private var presented = false
+    @Local private var enlarged = false
+    @Local private var value = ""
+    @Local private var refresh = 0
 
     var body: some View {
-        SecureInputActions {
-            SecureInputButton(title: "인증 화면 열기", primary: true, identifier: "chat.secureInput.openScreen") {
-                presented = true
+        Group {
+            if presented && !expired {
+                SecureScreenView(center: center, item: item, value: $value, enlarged: $enlarged,
+                                 expanded: false, refresh: { refresh += 1 })
+                    .task(id: refresh) { await center.followScreen(item) }
+                    .task(id: center.screenDeadlines[item.id]) {
+                        guard let deadline = center.screenDeadlines[item.id] else { return }
+                        do { try await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSince(center.now())))) }
+                        catch { return }
+                        center.expireScreen(item)
+                    }
+                    .onChange(of: editingOrigin) { _, _ in value = "" }
+                    .sheet(isPresented: $enlarged) {
+                        SecureScreenView(center: center, item: item, value: $value, enlarged: $enlarged,
+                                         expanded: true, refresh: { refresh += 1 })
+                            .padding(20)
+                            .frame(minWidth: 560, idealWidth: 960, minHeight: 420, idealHeight: 680)
+                    }
+                    .onDisappear {
+                        enlarged = false
+                        value = ""
+                        center.dismissScreen(item)
+                    }
+            } else {
+                SecureInputActions {
+                    SecureInputButton(title: "인증 화면 열기", primary: true, identifier: "chat.secureInput.openScreen") {
+                        presented = true
+                    }
+                    .disabled(sending || expired)
+                    .accessibilityHint("격리 창의 현재 화면과 사이트 주소를 표시합니다.")
+                    SecureInputButton(title: "취소", identifier: "chat.secureInput.cancel") { cancel(center, item) }
+                        .disabled(sending)
+                }
             }
-            .disabled(sending || expired)
-            .accessibilityHint("격리 창의 현재 화면과 사이트 주소를 표시합니다.")
-            SecureInputButton(title: "취소", identifier: "chat.secureInput.cancel") { cancel(center, item) }
-                .disabled(sending)
-        }
-        .sheet(isPresented: $presented) {
-            SecureScreenView(center: center, item: item)
         }
         .onChange(of: item) { _, _ in presented = false }
+    }
+
+    private var editingOrigin: String? {
+        guard case .ready(let frame, _) = center.screens[item.id] else { return nil }
+        return frame.origin
     }
 }
 

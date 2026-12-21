@@ -8,6 +8,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
@@ -138,6 +139,9 @@ class SecureBrowserBroker:
         self._revoked = threading.Event()
         self._serial = threading.Lock()
         self._snapshot: _Snapshot | None = None
+        self._user_sessions: set[str] = set()
+        self._protected: set[tuple[str, str]] = set()
+        self._observed: set[tuple[str, str]] = set()
         self._page: tuple[str, str] | None = None
         self._guard.open_ai()
 
@@ -146,12 +150,15 @@ class SecureBrowserBroker:
             raise PermissionError
 
     def connect_ai(self) -> SecureBrowserAI:
-        with self._guard.ai():
+        with self._guard.ai() as generation:
             self._check_ai()
-            return SecureBrowserAI(self._open, self._tabs, self._binding, self._act)
+            return SecureBrowserAI(
+                partial(self._open, generation), partial(self._tabs, generation),
+                partial(self._binding, generation), partial(self._act, generation),
+            )
 
-    def _open(self, url: str) -> str:
-        with self._serial, self._guard.ai():
+    def _open(self, generation: int, url: str) -> str:
+        with self._serial, self._guard.ai(generation):
             self._check_ai()
             if self._page is not None:
                 raise PermissionError
@@ -179,8 +186,8 @@ class SecureBrowserBroker:
         targets = self._runtime.call("Target.getTargets")["targetInfos"]
         return [info["targetId"] for info in targets if info["type"] == "page"]
 
-    def _tabs(self) -> list[str]:
-        with self._serial, self._guard.ai():
+    def _tabs(self, generation: int) -> list[str]:
+        with self._serial, self._guard.ai(generation):
             self._check_ai()
             return self._pages()
 
@@ -219,6 +226,9 @@ class SecureBrowserBroker:
                 or not isinstance(loader, str) or not loader):
             return None
         self.document_origin(frame)
+        # 탐색 기록에서 인증 문서가 복구돼도 AI가 다시 읽거나 조작할 수 없다.
+        if (target, loader) in self._protected:
+            raise PermissionError
         return target, loader
 
     def _document(self, target: str) -> tuple[str, str] | None:
@@ -228,8 +238,8 @@ class SecureBrowserBroker:
         finally:
             self._runtime.call("Target.detachFromTarget", {"sessionId": session})
 
-    def _binding(self, target_id: str) -> tuple[str, str]:
-        with self._serial, self._guard.ai():
+    def _binding(self, generation: int, target_id: str) -> tuple[str, str]:
+        with self._serial, self._guard.ai(generation):
             self._check_ai()
             binding = self._document(target_id)
         if binding is None:
@@ -256,8 +266,8 @@ class SecureBrowserBroker:
             self._runtime.call("Target.detachFromTarget", {"sessionId": session})
             raise
 
-    def _act(self, target: str, args: dict) -> dict:
-        with self._serial, self._guard.ai():
+    def _act(self, generation: int, target: str, args: dict) -> dict:
+        with self._serial, self._guard.ai(generation):
             self._check_ai()
             if type(args) is not dict:
                 raise PermissionError
@@ -317,6 +327,12 @@ class SecureBrowserBroker:
                 if not keep:
                     self._detach_snapshot()
 
+    def _verify_binding(self, binding: tuple[str, str]) -> None:
+        if (type(binding) is not tuple or len(binding) != 2
+                or any(type(item) is not str or not item for item in binding)
+                or not self._runtime.alive or self._document(binding[0]) != binding):
+            raise PermissionError
+
     def acquire(self, binding: tuple[str, str]) -> str:
         # 모든 AI 객체를 취소한 뒤 임시 세션의 detach 응답까지 기다린다.
         try:
@@ -327,10 +343,8 @@ class SecureBrowserBroker:
         try:
             with self._guard.user(token):
                 self._detach_snapshot()
-                if (type(binding) is not tuple or len(binding) != 2
-                        or any(type(item) is not str or not item for item in binding)
-                        or not self._runtime.alive or self._document(binding[0]) != binding):
-                    raise PermissionError
+                self._verify_binding(binding)
+                self._protected.add(binding)
             return token
         except Exception:
             self.shutdown()
@@ -341,7 +355,15 @@ class SecureBrowserBroker:
         with self._guard.user(token):
             try:
                 result = self._runtime.call(method, params, session_id)
-                if method == "Target.getTargets":
+                if method == "Target.attachToTarget":
+                    self._user_sessions.add(result["sessionId"])
+                elif method == "Target.detachFromTarget":
+                    self._user_sessions.discard(params["sessionId"])
+                elif method == "Page.getFrameTree":
+                    frame = result["frameTree"]["frame"]
+                    if frame["id"] == self._page[0]:
+                        self._observed.add((frame["id"], frame["loaderId"]))
+                elif method == "Target.getTargets":
                     pages = [item["targetId"] for item in result["targetInfos"] if item["type"] == "page"]
                     if pages != [self._page[0]]:
                         raise PermissionError
@@ -349,6 +371,25 @@ class SecureBrowserBroker:
             except Exception:
                 self.shutdown()
                 raise
+
+    def resume(self, token: str, binding: tuple[str, str]) -> None:
+        """화면 담당이 승인한 새 문서를 다시 확인하고 새 연결만 허용한다."""
+        def verify() -> None:
+            try:
+                for session in self._user_sessions:
+                    self._runtime.call("Target.detachFromTarget", {"sessionId": session})
+                self._user_sessions.clear()
+                self._verify_binding(binding)
+                self._require_page(binding[0])
+                self._observed.discard(binding)
+                self._protected.update(self._observed)
+                self._observed.clear()
+                self._revoked.clear()
+            except BaseException:
+                self.shutdown()
+                raise
+
+        self._guard.resume(token, verify)
 
     def close(self, token: str) -> None:
         self._guard.close(token)

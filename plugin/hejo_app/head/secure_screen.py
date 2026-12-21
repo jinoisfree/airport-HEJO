@@ -15,6 +15,19 @@ from .secure_screen_protocol import ScreenStale, ScreenUnconfirmed
 
 
 _FRAME_SECONDS = 15
+# 승인된 새 문서에서만 실행한다. 폼 값이나 본문은 중계기로 가져오지 않는다.
+_SAFE_RETURN = """(() => {
+    if (!document.hasFocus() || document.readyState !== 'complete' ||
+        document.contentType !== 'text/html' || !document.body ||
+        document.designMode !== 'off' || window.frames.length ||
+        document.querySelector('form,input,textarea,select,[contenteditable],[role=textbox],' +
+            'iframe,frame,object,embed,canvas,meta[http-equiv=refresh i]')) return false;
+    for (const node of document.querySelectorAll('*')) {
+        if (node.shadowRoot || node.isContentEditable) return false;
+    }
+    return true;
+})()"""
+
 _EDITABLE = """(() => {
     if (!document.hasFocus()) return false;
     const editable = function () {""" + _USABLE_JS + """
@@ -61,6 +74,9 @@ class SecureScreen:
         self._closing = threading.Lock()
         self._closed = threading.Event()
         self.on_closed: Callable[[], None] | None = None
+        self.resume_live: Callable[[], bool] | None = None
+        self.on_resume: Callable[[], None] | None = None
+        self._private_loaders = {binding[1]}
         self._last: _Frame | None = None
         self._pending: tuple[str, str, str] | None = None
         self._sessions: dict[str, str] = {}
@@ -69,7 +85,8 @@ class SecureScreen:
         try:
             self._session = self._attach(binding[0])
             self.origin = broker.requested_origin if approved_origin is None else approved_origin
-            self._read_top()
+            tree, _ = self._read_top()
+            self._private_loaders.add(tree["frame"]["loaderId"])
             self._check()
         except BaseException:
             self.close()
@@ -89,6 +106,41 @@ class SecureScreen:
                     self._broker.shutdown()
                 if self.on_closed is not None:
                     self.on_closed()
+
+    def complete(self) -> None:
+        # DONE 이후에는 카드가 이미 닫혀 있으므로 원 전달의 권한만 따로 확인한다.
+        with self._serial:
+            if self._closed.is_set():
+                return
+            last, self._last = self._last, None
+            try:
+                if (not last or self._pending or self.on_resume is None
+                        or self._binding[1] in self._private_loaders
+                        or time.monotonic() >= last.expires):
+                    raise ScreenStale
+                state, pixels, *_ = self._snapshot(resuming=True)
+                if state != last.state or pixels != last.pixels or time.monotonic() >= last.expires:
+                    raise ScreenStale
+                self._check_resume()
+            except Exception:
+                self.close()
+                return
+            with self._closing:
+                if self._closed.is_set():
+                    return
+                self._closed.set()
+                try:
+                    self._broker.resume(self._token, self._binding)
+                    self.on_resume()
+                except Exception:
+                    self._broker.shutdown()
+                finally:
+                    if self.on_closed is not None:
+                        self.on_closed()
+
+    def _check_resume(self) -> None:
+        if self._closed.is_set() or self.resume_live is None or not self.resume_live():
+            raise PermissionError
 
     def _check(self) -> None:
         if self._closed.is_set() or not self._live():
@@ -138,10 +190,19 @@ class SecureScreen:
         self._call("DOM.disable", session=session)
         self._steady_caret.add(frame["loaderId"])
 
-    def _focus(self, session, frame):
+    def _focus(self, session, frame, *, resuming=False):
         context = self._call("Page.createIsolatedWorld", {
             "frameId": frame["id"], "worldName": "hejo_secure_screen",
         }, session)["executionContextId"]
+        if frame["id"] == self._binding[0] and frame["loaderId"] not in self._private_loaders:
+            safe = self._call("Runtime.evaluate", {
+                "expression": _SAFE_RETURN, "contextId": context, "silent": True, "returnByValue": True,
+            }, session)
+            if "exceptionDetails" in safe or safe["result"].get("value") is not True:
+                # 인증 UI를 숨긴 같은 문서도 이후 재개하지 않는다.
+                self._private_loaders.add(frame["loaderId"])
+        if resuming and frame["loaderId"] in self._private_loaders:
+            raise ScreenStale
         result = self._call("Runtime.evaluate", {
             "expression": _EDITABLE, "contextId": context, "silent": True,
         }, session)
@@ -159,11 +220,18 @@ class SecureScreen:
         finally:
             self._call("Runtime.releaseObject", {"objectId": obj}, session)
 
-    def _state(self):
-        self._check()
+    def _state(self, *, resuming=False):
+        if resuming:
+            self._check_resume()
+        else:
+            self._check()
         # 별도 프로세스 iframe은 최상위 세션의 트리에 나타나지 않는다.
         top, targets = self._top()
         children = {t["targetId"] for t in targets if t["type"] == "iframe"}
+        if children or top.get("childFrames"):
+            self._private_loaders.add(self._binding[1])
+            if resuming:
+                raise ScreenStale
         if len(children) >= _MAX_FRAMES:
             raise PermissionError
         trees = [(self._session, top)]
@@ -184,7 +252,7 @@ class SecureScreen:
                 raise PermissionError
             frames.append((frame["id"], frame.get("parentId"), frame["loaderId"],
                            frame["securityOrigin"], frame["url"], frame.get("urlFragment")))
-            editable = self._focus(session, frame)
+            editable = self._focus(session, frame, resuming=resuming)
             if editable:
                 if focus:
                     raise ScreenStale
@@ -202,8 +270,8 @@ class SecureScreen:
         view = self._call("Page.getLayoutMetrics")["cssVisualViewport"]
         return frames, focus, view
 
-    def _snapshot(self):
-        state = self._state()
+    def _snapshot(self, *, resuming=False):
+        state = self._state(resuming=resuming)
         png = self._call("Page.captureScreenshot", {
             "format": "png", "captureBeyondViewport": False, "fromSurface": True,
         })["data"]
@@ -213,7 +281,7 @@ class SecureScreen:
         width, height = struct.unpack_from(">II", raw, 16)
         if not width or not height:
             raise RuntimeError
-        if state != self._state():
+        if state != self._state(resuming=resuming):
             raise ScreenStale
         return state, hashlib.sha256(raw).digest(), png, width, height
 
@@ -234,7 +302,7 @@ class SecureScreen:
                     self._pending = identifier, frame["loaderId"], origin
                 return {"state": "confirm", "origin": origin, "confirmation_id": identifier}
             # 같은 출처의 새 문서로 옮겨가는 것은 새 화면 조회 때만 허용한다.
-            self._binding = frame["id"], frame["loaderId"]
+            self._bind(frame)
             state, pixels, png, width, height = self._snapshot()
             self._top()
             self._check()
@@ -255,7 +323,13 @@ class SecureScreen:
             raise ScreenStale
         self._check()
         self.origin = frame["securityOrigin"]
-        self._binding = frame["id"], frame["loaderId"]
+        self._bind(frame)
+
+    def _bind(self, frame: dict) -> None:
+        # 뒤로 가기로 이전 인증 문서가 복원돼도 재개 대상으로 쓰지 않는다.
+        if frame["loaderId"] != self._binding[1]:
+            self._private_loaders.add(self._binding[1])
+            self._binding = frame["id"], frame["loaderId"]
 
     def apply(self, body: dict) -> None:
         with self._serial:
@@ -283,6 +357,7 @@ class SecureScreen:
             self._check()
             if time.monotonic() >= last.expires:
                 raise ScreenStale
+            self._private_loaders.add(self._binding[1])
             try:
                 if "text" in body:
                     result = self._call("Runtime.callFunctionOn", {

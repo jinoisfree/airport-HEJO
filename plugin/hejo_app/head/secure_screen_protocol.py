@@ -1,4 +1,4 @@
-"""서버가 소유한 격리 탭을 인증 화면에 한 번만 인계한다."""
+"""격리 탭을 인증 화면에 인계하고 검증을 마친 탭만 같은 세션에 돌려준다."""
 
 from contextlib import ExitStack
 from threading import Lock
@@ -22,10 +22,10 @@ class SecureScreens:
         with self._lock:
             return any(key[0] == profile and key[2] == topic_id for key in self._active)
 
-    def handoff(self, sessions, key, live):
+    def handoff(self, sessions, key, live, *, resume_live=None):
         from .secure_screen import SecureScreen
 
-        # 세션 표에서 빼기 전에 미리보기를 막는다. 종료 때는 파이프까지 닫은 뒤 푼다.
+        # 인증 중에는 세션 예약과 화면 등록을 함께 유지한다.
         with self._lock:
             if self._stopped or key in self._active:
                 raise PermissionError
@@ -37,13 +37,26 @@ class SecureScreens:
                     return False
             return live()
 
+        tab = None
+
         def release():
+            if tab is not None:
+                sessions.release(key, tab)
             with self._lock:
                 del self._active[key]
 
+        def resume():
+            if resume_live is None or not resume_live():
+                raise PermissionError
+            with self._lock:
+                if self._stopped:
+                    raise PermissionError
+                sessions.return_idle(key, tab)
+
         with ExitStack() as cleanup:
             cleanup.callback(release)
-            broker, binding = sessions.take(key, current)
+            tab, binding = sessions.take(key, current)
+            broker = tab.broker
             cleanup.callback(broker.shutdown)
             with self._lock:
                 if self._stopped:
@@ -54,6 +67,8 @@ class SecureScreens:
                 if self._stopped:
                     raise PermissionError
                 self._active[key] = screen.close
+                screen.resume_live = resume_live
+                screen.on_resume = resume
                 screen.on_closed = release
                 cleanup.pop_all()
             return screen

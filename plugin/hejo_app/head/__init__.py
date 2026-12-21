@@ -243,9 +243,10 @@ class HeadDesk:
         self.service, self.head = service, head
 
         def blocks_preview(profile: str, topic: str) -> bool:
-            # 인계 직전부터 두 곳에 등록된다. 넘기는 쪽부터 검사해야 전환 사이에 틈이 없다.
+            # 인계와 복귀 모두 받는 쪽을 먼저 등록한다. 화면 조회 중 복귀한 탭도 확인한다.
             return (service.secure_browser_sessions.blocks_preview(profile, topic)
-                    or service.secure_screens.blocks_preview(profile, topic))
+                    or service.secure_screens.blocks_preview(profile, topic)
+                    or service.secure_browser_sessions.blocks_preview(profile, topic))
 
         head.browser_preview = BrowserPreview(blocked=blocks_preview)
         self._assignment_lock = asyncio.Lock()

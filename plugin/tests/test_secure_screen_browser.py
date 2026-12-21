@@ -24,6 +24,9 @@ class Page(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
         self.end_headers()
+        if self.path == "/done":
+            self.wfile.write(b"<!doctype html><body>Finished</body>")
+            return
         if self.path == "/child":
             self.wfile.write(b"""<body style="margin:0"><input style="width:100px;height:80px"
                 oninput="parent.postMessage(event.data.length,'*')">""")
@@ -192,6 +195,85 @@ def test_latest_only_once_under_contention(page):
         results = [pool.submit(screen.apply, click(current)) for _ in range(2)]
     assert sum(isinstance(result.exception(), ScreenStale) for result in results) == 1
     assert evaluate("hits") == 1
+
+
+def _finished_page(page):
+    screen, evaluate, _, revoked = page
+    events = []
+    screen.resume_live = lambda: True
+    screen.on_resume = lambda: events.append("resume")
+    screen.on_closed = lambda: events.append("closed")
+    screen.apply(click(screen.capture(), 120))
+    screen.apply({"frame_id": screen.capture()["frame_id"], "text": "sample"})
+    evaluate("location.replace('/done')")
+    until = time.monotonic() + 5
+    while not evaluate("location.pathname === '/done' && document.readyState === 'complete'"):
+        assert time.monotonic() < until
+        time.sleep(0.01)
+    frame = screen.capture()
+    revoked.set()  # DONE은 카드만 종료하고 원 전달의 권한은 따로 검사한다.
+    return events, frame
+
+
+def test_complete_returns_only_current_document_once(page):
+    screen, _, broker, _ = page
+    events, frame = _finished_page(page)
+    screen.complete()
+    screen.complete()
+    screen.close()
+    assert events == ["resume", "closed"]
+    assert len(broker.connect_ai().tabs()) == 1
+    with pytest.raises(PermissionError):
+        screen.apply(click(frame))
+
+
+@pytest.mark.parametrize("change", [
+    "document.body.textContent = 'Different'",
+    "document.body.insertAdjacentHTML('beforeend','<form hidden></form>')",
+    "document.body.insertAdjacentHTML('beforeend','<input hidden type=password>')",
+    "document.body.insertAdjacentHTML('beforeend','<iframe hidden></iframe>')",
+    "history.pushState(null,'','/changed')",
+])
+def test_complete_rejects_changed_or_unsafe_document(page, change):
+    screen, evaluate, broker, _ = page
+    events, _ = _finished_page(page)
+    evaluate(change)
+    screen.complete()
+    screen.close()
+    assert events == ["closed"]
+    with pytest.raises(PermissionError):
+        broker.connect_ai()
+
+
+@pytest.mark.parametrize("failure", ["last_input", "removed_form", "revoked", "registration"])
+def test_complete_discards_unverified_session(page, failure):
+    screen, evaluate, broker, revoked = page
+    events, frame = _finished_page(page)
+    if failure == "last_input":
+        revoked.clear()
+        screen.apply(click(frame))
+        screen.capture()
+        revoked.set()
+    elif failure == "removed_form":
+        revoked.clear()
+        evaluate("document.body.insertAdjacentHTML('beforeend','<form hidden></form>')")
+        screen.capture()
+        evaluate("document.querySelector('form').remove()")
+        screen.capture()
+        revoked.set()
+    elif failure == "revoked":
+        screen.resume_live = lambda: False
+    else:
+        def fail():
+            events.append("attempt")
+            raise PermissionError
+
+        screen.on_resume = fail
+    screen.complete()
+    screen.close()
+    assert events == (["attempt", "closed"] if failure == "registration" else ["closed"])
+    with pytest.raises(PermissionError):
+        broker.connect_ai()
 
 
 @pytest.mark.parametrize("change", [

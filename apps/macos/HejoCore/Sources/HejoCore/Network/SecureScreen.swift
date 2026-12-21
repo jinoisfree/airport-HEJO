@@ -1,6 +1,30 @@
 import Foundation
 import ImageIO
 
+/// 한 기기에서 하나의 화면 요청을 조작하는 동안에만 보유한다.
+public struct SecureScreenControl: Sendable, CustomStringConvertible, CustomReflectable {
+    private let id: String
+    private let proof: String
+
+    public init(id: String) {
+        self.id = id
+        var random = SystemRandomNumberGenerator()
+        proof = (0..<32).map { _ in
+            String(format: "%02x", UInt8.random(in: .min ... .max, using: &random))
+        }.joined()
+    }
+
+    public var description: String { "SecureScreenControl" }
+    public var customMirror: Mirror { Mirror(self, children: [:]) }
+
+    func header(for requestID: String) throws -> String {
+        guard id.utf8.elementsEqual(requestID.utf8), SecureScreenFrame.validID(id), id != ".", id != ".." else {
+            throw HejoError.invalidRequest(ServerMessage(message: "보안 입력 식별자 형식 오류"))
+        }
+        return proof
+    }
+}
+
 /// 현재 탭의 화면을 받거나, 출처 변경 시 화면과 입력을 잠그고 확인을 기다린다.
 public enum SecureScreenState: Sendable, Equatable, CustomStringConvertible, CustomReflectable {
     case confirm(origin: String, confirmationID: String)
@@ -83,71 +107,76 @@ public struct SecureScreenFrame: Sendable, Equatable, CustomStringConvertible, C
 }
 
 extension PluginClient {
-    public func secureInputScreen(id: String) async throws -> SecureScreenFrame {
-        guard case .frame(let frame) = try await secureInputScreenState(id: id) else {
+    public func secureInputScreen(id: String, control: SecureScreenControl) async throws -> SecureScreenFrame {
+        guard case .frame(let frame) = try await secureInputScreenState(id: id, control: control) else {
             throw HejoError.decoding("전용 인증 화면이 준비되지 않았다")
         }
         return frame
     }
 
-    public func secureInputScreenState(id: String) async throws -> SecureScreenState {
-        let body = try await sendScreen(id: id, body: nil)
+    public func secureInputScreenState(id: String, control: SecureScreenControl) async throws -> SecureScreenState {
+        let body = try await sendScreen(id: id, body: nil, control: control)
         guard let state = SecureScreenState.decode(body) else {
             throw HejoError.decoding("전용 인증 화면 형식 오류")
         }
         return state
     }
 
-    public func approveSecureScreen(id: String, confirmationID: String) async throws {
+    public func approveSecureScreen(id: String, confirmationID: String, control: SecureScreenControl) async throws {
         guard SecureScreenFrame.validID(confirmationID) else {
             throw HejoError.invalidRequest(ServerMessage(message: "출처 확인 식별자 형식 오류"))
         }
-        try await postScreen(id: id, payload: ["confirmation_id": .string(confirmationID)])
+        try await postScreen(id: id, payload: ["confirmation_id": .string(confirmationID)], control: control)
     }
 
-    public func submitSecureScreen(id: String, frameID: String, scroll: Int) async throws {
+    public func submitSecureScreen(id: String, frameID: String, scroll: Int, control: SecureScreenControl) async throws {
         guard (-800...800).contains(scroll), scroll != 0 else {
             throw HejoError.invalidRequest(ServerMessage(message: "스크롤 거리가 범위를 벗어났다"))
         }
-        try await applyScreen(id: id, frameID: frameID, fields: ["scroll": .number(Double(scroll))])
+        try await applyScreen(id: id, frameID: frameID, fields: ["scroll": .number(Double(scroll))], control: control)
     }
 
-    public func submitSecureScreen(id: String, frameID: String, x: Double, y: Double) async throws {
+    public func submitSecureScreen(id: String, frameID: String, x: Double, y: Double, control: SecureScreenControl) async throws {
         guard (0..<1).contains(x), (0..<1).contains(y) else {
             throw HejoError.invalidRequest(ServerMessage(message: "화면 좌표가 범위를 벗어났다"))
         }
-        try await applyScreen(id: id, frameID: frameID, fields: ["x": .number(x), "y": .number(y)])
+        try await applyScreen(id: id, frameID: frameID, fields: ["x": .number(x), "y": .number(y)], control: control)
     }
 
-    public func submitSecureScreen(id: String, frameID: String, text: String) async throws {
+    public func submitSecureScreen(id: String, frameID: String, text: String, control: SecureScreenControl) async throws {
         guard SecureInputRequest.isValidValue(text, mode: .text) else {
             throw HejoError.invalidRequest(ServerMessage(message: "제어 문자 없는 1~64자만 입력할 수 있다"))
         }
-        try await applyScreen(id: id, frameID: frameID, fields: ["text": .string(text)])
+        try await applyScreen(id: id, frameID: frameID, fields: ["text": .string(text)], control: control)
     }
 
-    private func applyScreen(id: String, frameID: String, fields: [String: JSONValue]) async throws {
+    private func applyScreen(id: String, frameID: String, fields: [String: JSONValue], control: SecureScreenControl) async throws {
         guard SecureScreenFrame.validID(frameID) else {
             throw HejoError.invalidRequest(ServerMessage(message: "화면 식별자 형식 오류"))
         }
         var payload = fields
         payload["frame_id"] = .string(frameID)
-        try await postScreen(id: id, payload: payload)
+        try await postScreen(id: id, payload: payload, control: control)
     }
 
-    private func postScreen(id: String, payload: [String: JSONValue]) async throws {
-        let body = try await sendScreen(id: id, body: HTTPCore.encodeBody(payload))
+    private func postScreen(id: String, payload: [String: JSONValue], control: SecureScreenControl) async throws {
+        let body = try await sendScreen(id: id, body: HTTPCore.encodeBody(payload), control: control)
         guard (try? JSONDecoder().decode([String: Bool].self, from: body)) == ["applied": true] else {
             throw HejoError.decoding("전용 인증 화면 입력 응답 형식 오류")
         }
     }
 
-    private func sendScreen(id: String, body: Data?) async throws -> Data {
-        guard SecureScreenFrame.validID(id), id != ".", id != ".." else {
-            throw HejoError.invalidRequest(ServerMessage(message: "보안 입력 식별자 형식 오류"))
-        }
+    private func sendScreen(id: String, body: Data?, control: SecureScreenControl) async throws -> Data {
         let response = try await sendSecureInput(
-            method: body == nil ? "GET" : "POST", path: "/secure-inputs/\(pathSegment(id))/screen", body: body)
+            method: body == nil ? "GET" : "POST", path: "/secure-inputs/\(pathSegment(id))/screen", body: body,
+            proof: control.header(for: id))
+        guard response.header("Cache-Control")?.lowercased().split(separator: ",").contains(where: {
+            $0.trimmingCharacters(in: .whitespaces) == "no-store"
+        }) == true else { throw HejoError.decoding("전용 인증 화면 캐시 정책 오류") }
+        return response.body
+    }
+
+    static func checkScreenStatus(_ response: HTTPResponse) throws {
         guard response.status == 200 else {
             // 서버가 본문을 오류 메시지나 상세에 반사해도 앱 오류에는 계약 코드만 남긴다.
             let code = HejoError.parseMessage(from: response.body).code
@@ -162,9 +191,5 @@ extension PluginClient {
                 throw HejoError.classify(status: response.status, body: Data())
             }
         }
-        guard response.header("Cache-Control")?.lowercased().split(separator: ",").contains(where: {
-            $0.trimmingCharacters(in: .whitespaces) == "no-store"
-        }) == true else { throw HejoError.decoding("전용 인증 화면 캐시 정책 오류") }
-        return response.body
     }
 }

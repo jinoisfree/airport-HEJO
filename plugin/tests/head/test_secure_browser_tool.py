@@ -10,6 +10,14 @@ from hejo_app.head import secure_browser_tool as tool
 from hejo_app.head.secure_browser_relay import validate_result
 
 
+def test_same_tab_only_after_safe_resumption():
+    description = tool.TOOL_SCHEMA["description"]
+    assert "처음부터 hejo_browser" in description
+    assert "같은 탭에서 hejo_browser의 read" in description
+    assert "안전하게 복귀" in description and "자동 재시도" in description
+    assert "원인이나 주문 여부를 단정하지 마세요" in description
+
+
 @pytest.mark.parametrize("args", [
     {"action": "open", "url": "https://example.com"},
     {"action": "click", "ref": "a" * 32},

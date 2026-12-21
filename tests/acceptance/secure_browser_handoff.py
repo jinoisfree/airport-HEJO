@@ -26,20 +26,25 @@ def site(tmp_path, monkeypatch):
     root.mkdir(mode=0o700)
     monkeypatch.setenv("HERMES_HOME", str(root))
     monkeypatch.delenv("HERMES_DASHBOARD_SESSION_TOKEN", raising=False)
-    state = SimpleNamespace(root=root, visits=[], hits=[], brokers=[], runtimes=[])
+    state = SimpleNamespace(root=root, visits=[], hits=[], brokers=[], runtimes=[],
+                            result=None, navigate=threading.Event(), loaded=threading.Event())
 
     class Page(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
 
         def do_GET(self):
-            if self.path != "/":
+            if self.path not in ("/", "/done") or (self.path == "/done" and state.result is None):
                 self.send_error(404)
                 return
             state.visits.append(self.path)
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
             self.end_headers()
+            if self.path == "/done":
+                self.wfile.write(b'<!doctype html>' + state.result + b"""
+                    <script>onload = () => fetch('/loaded', {method:'POST'});</script>""")
+                return
             # 새 문서에서는 사라지는 상태다. AI가 버튼을 누르고 사용자만 입력해야 성공한다.
             self.wfile.write(b"""<!doctype html><style>
                 button,input {position:fixed; inset:0; width:100%; height:100%}
@@ -55,13 +60,20 @@ def site(tmp_path, monkeypatch):
                 };
                 field.oninput = event => {
                     if (ready && event.isTrusted && field.value === 'sample')
-                        fetch('/hit', {method:'POST'});
+                        fetch('/hit', {method:'POST'}).then(response => {
+                            if (response.status === 200) location.assign('/done');
+                        });
                 };
                 </script>""")
 
         def do_POST(self):
-            state.hits.append(self.path)
-            self.send_response(204)
+            if self.path == "/loaded":
+                state.loaded.set()
+                self.send_response(204)
+            else:
+                state.hits.append(self.path)
+                move = state.result is not None and state.navigate.wait(5)
+                self.send_response(200 if move else 204)
             self.end_headers()
 
     def local_url(url):
@@ -85,6 +97,7 @@ def site(tmp_path, monkeypatch):
         try:
             yield state
         finally:
+            state.navigate.set()
             server.shutdown()
             worker.join()
 

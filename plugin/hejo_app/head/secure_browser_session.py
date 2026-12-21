@@ -1,4 +1,4 @@
-"""전달 사이에는 서버가 소유한 격리 탭만 유지하고, 인증 화면에 한 번 인계한다."""
+"""격리 탭을 전달 사이에 유지하고 인증 화면에 인계한 동안에는 예약을 유지한다."""
 
 from contextlib import ExitStack
 from dataclasses import dataclass
@@ -106,13 +106,7 @@ class SecureBrowserSessions:
                 result = client.act(tab.target, args)
             if not live():
                 raise PermissionError
-            with self._lock:
-                if self._tabs.get(key) is not tab:
-                    raise PermissionError
-                tab.deadline = monotonic() + _IDLE_SECONDS
-                tab.timer = Timer(_IDLE_SECONDS, self._expire, (key, tab))
-                tab.timer.daemon = True
-                tab.timer.start()
+            self.return_idle(key, tab)
             return result
         except BaseException:
             self._discard(key, tab)
@@ -124,23 +118,32 @@ class SecureBrowserSessions:
         tab = self._reserve(key, False)
         try:
             binding = tab.broker.connect_ai().binding(tab.target)
-            if not live():
-                raise PermissionError
-            with self._lock:
-                if self._tabs.get(key) is not tab:
-                    raise PermissionError
-                del self._tabs[key]
-            return tab.broker, binding
+            self._check(key, tab, live)
+            return tab, binding
         except BaseException:
             self._discard(key, tab)
             raise
 
-    def _discard(self, key, tab):
+    def return_idle(self, key, tab):
+        # 예약 객체를 교체해 이전 만료 콜백과 화면 종료가 복귀한 탭에 닿지 않게 한다.
         with self._lock:
             if self._tabs.get(key) is not tab:
-                return
+                raise PermissionError
+            idle = _Tab(tab.broker, tab.target, deadline=monotonic() + _IDLE_SECONDS)
+            idle.timer = Timer(_IDLE_SECONDS, self._expire, (key, idle))
+            idle.timer.daemon = True
+            idle.timer.start()
+            self._tabs[key] = idle
+
+    def release(self, key, tab):
+        with self._lock:
+            if self._tabs.get(key) is not tab:
+                return False
             del self._tabs[key]
-        if tab.broker is not None:
+            return True
+
+    def _discard(self, key, tab):
+        if self.release(key, tab) and tab.broker is not None:
             tab.broker.shutdown()
 
     def shutdown(self):

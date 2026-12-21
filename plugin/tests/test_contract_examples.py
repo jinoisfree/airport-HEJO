@@ -168,6 +168,11 @@ async def _prepare(env: Env, name: str) -> None:
             secure._items.pop(card.id)
             card.id = "sin_example_5"
             secure._items[card.id] = card
+            if name.startswith("secure-screen"):
+                example = json.loads((PLUGIN_EXAMPLES / name).read_text())
+                if example["method"] == "POST":
+                    headers = example["request"]["headers"]
+                    assert (await env.request("GET", example["path"], headers=headers)).status_code == 200
     elif name in SECURE_EXAMPLE_CARDS:
         _prepare_auth_cards(env, name)
     elif name.startswith("secure-input"):

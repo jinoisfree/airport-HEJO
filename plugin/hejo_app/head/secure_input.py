@@ -24,6 +24,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
+from .browser_control import BrowserControl
+
 TTL_SECONDS = 300
 MAX_PENDING = 32
 FINISH_GRACE_SECONDS = 15.0   # 만료 직전에 시작한 입력이 끝나기를 더 기다리는 시간(넣었는데 만료로 알리지 않게)
@@ -145,6 +147,10 @@ class SecureRequest:
     keys: tuple[dict, ...] | None = field(default=None, repr=False)  # 그림 숫자판의 공개 키(발급 때 한 번 고정)
     screen_busy: bool = False
     screen_sent: bool = False
+    control: BrowserControl | None = field(default=None, repr=False)
+
+    def expired(self, now: float) -> bool:
+        return now >= self.expires or (self.control is not None and self.control.expired(now))
 
     def item(self) -> dict[str, Any]:
         body: dict[str, Any] = {"id": self.id, "mode": self.mode, "label": self.label, "origin": self.origin,
@@ -194,7 +200,11 @@ class SecureInputs:
         finally:
             for request, screen in closing:
                 try:
-                    screen.close()
+                    complete = getattr(screen, "complete", None) if request.state == DONE else None
+                    if complete is not None:
+                        complete()
+                    else:
+                        screen.close()
                 except Exception:
                     request.state = UNCONFIRMED if request.screen_sent else FAILED
                 finally:
@@ -237,7 +247,8 @@ class SecureInputs:
                 return None
             request = SecureRequest("sin_" + secrets.token_urlsafe(18), mode, label, origin, topic_id, profile,
                                     session, focus, self._clock() + TTL_SECONDS, live, watch=watch,
-                                    image=bool(image) and mode == "wait", keys=keys)
+                                    image=bool(image) and mode == "wait", keys=keys,
+                                    control=BrowserControl() if mode == "screen" else None)
             self._items[request.id] = request
             # 모드와 무관하게 그 탭의 문서를 표식으로 남기고 세대를 올린다(캡처 중 발급된 카드의 사진을 버리게).
             self._generation += 1
@@ -268,9 +279,9 @@ class SecureInputs:
         """중계기의 전송 직전 확인. 이 콜백에서 중계기 자신을 닫지는 않는다."""
         with self._lock:
             return (self._items.get(request.id) is request and request.state == WAITING
-                    and self._clock() < request.expires and self._live(request))
+                    and self._live(request) and not request.expired(self._clock()))
 
-    def screen_action(self, request: SecureRequest, body: dict | None) -> dict | None:
+    def screen_action(self, request: SecureRequest, body: dict | None, *, control: str | None = None) -> dict | None:
         """화면 하나를 읽거나 조작한다. 진행 중에도 만료·취소·권한 회수는 즉시 반영한다."""
         from .secure_screen_protocol import ScreenStale, ScreenUnconfirmed
 
@@ -278,9 +289,12 @@ class SecureInputs:
         with self._locked():
             if request.mode != "screen" or self._pending(request.id) is not request:
                 return None
+            started = self._clock()
+            request.control.verify(control, first_get=body is None, now=started)
             screen = request.focus
             if request.screen_busy:
                 return None
+            previous = request.control.renew(started)
             request.screen_busy = True
             sent = request.screen_sent
             if sending:
@@ -295,6 +309,7 @@ class SecureInputs:
             with self._locked():
                 if request.state == WAITING:
                     request.screen_sent = sent
+                    request.control.renew(previous)
                 if self._pending(request.id) is not request:
                     return None
                 request.screen_busy = False
@@ -314,11 +329,15 @@ class SecureInputs:
             request.screen_busy = False
             return result
 
-    def claim(self, request_id: str) -> SecureRequest | None:
+    def claim(self, request_id: str, *, control: str | None = None) -> SecureRequest | None:
         """입력을 시작한다(한 번만). 대기 중이 아니거나 만료됐으면 None."""
         with self._locked():
             request = self._pending(request_id)
-            if request is None or request.screen_busy:
+            if request is None:
+                return None
+            if request.mode == "screen":
+                request.control.verify(control, first_get=False, now=self._clock())
+            if request.screen_busy:
                 return None
             request.state = BUSY
             return request
@@ -437,10 +456,14 @@ class SecureInputs:
     def _waiting(self, request: SecureRequest) -> bool:
         if request.state != WAITING:
             return False
-        if self._clock() >= request.expires:
+        # 화면 권한 확인에는 DB 조회가 포함되므로 그 사이 지난 시간까지 반영한다.
+        if request.expired(self._clock()):
             self._close(request, EXPIRED)
             return False
         if self._live(request):
+            if request.control is not None and request.expired(self._clock()):
+                self._close(request, EXPIRED)
+                return False
             return True
         self._close(request, FAILED)
         return False
@@ -458,6 +481,7 @@ class SecureInputs:
             if request.screen_sent and state != DONE:
                 state = UNCONFIRMED
             self._closing.append((request, request.focus))
+            request.control = None
         request.state = state
         request.focus = None
         request.watch = None
@@ -469,5 +493,5 @@ class SecureInputs:
     def _prune(self) -> None:
         now = self._clock()
         for request in list(self._items.values()):
-            if request.state == WAITING and now >= request.expires:
+            if request.state == WAITING and request.expired(now):
                 self._close(request, EXPIRED)

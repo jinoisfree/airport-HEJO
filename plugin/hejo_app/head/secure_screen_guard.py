@@ -1,4 +1,4 @@
-"""격리 브라우저 한 개의 AI 접근을 끝내고 사용자에게 한 번만 넘긴다."""
+"""격리 브라우저의 사용자 권한과 세대별 AI 접근을 상호 배제한다."""
 
 import math
 import secrets
@@ -16,6 +16,7 @@ class ScreenGuard:
         self._user_lock = threading.Lock()
         self._phase = "new"
         self._active = 0
+        self._generation = 0
         self._token: str | None = None
 
     def open_ai(self) -> None:
@@ -25,13 +26,13 @@ class ScreenGuard:
             self._phase = "ai"
 
     @contextmanager
-    def ai(self) -> Iterator[None]:
+    def ai(self, generation: int | None = None) -> Iterator[int]:
         with self._condition:
-            if self._phase != "ai":
+            if self._phase != "ai" or (generation is not None and generation != self._generation):
                 raise PermissionError
             self._active += 1
         try:
-            yield
+            yield self._generation
         except BaseException:
             with self._condition:
                 self._phase = "blocked"
@@ -89,3 +90,14 @@ class ScreenGuard:
         with self._condition:
             self._require_token(token)
             self._token = None
+
+    def resume(self, token: str, verify: Callable[[], None]) -> None:
+        """사용자 작업 종료 후 검증한다. 동시 취소가 먼저 끝나면 다시 열지 않는다."""
+        with self.user(token):
+            if verify() is not None:
+                raise PermissionError
+            with self._condition:
+                self._require_token(token)
+                self._token = None
+                self._generation += 1
+                self._phase = "ai"

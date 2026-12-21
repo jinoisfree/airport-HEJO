@@ -12,10 +12,8 @@ import subprocess
 import tempfile
 import threading
 import time
-from contextlib import suppress
-from pathlib import Path
 
-from .secure_screen_launch import public_addresses
+from .secure_screen_launch import public_addresses, validate_executable
 
 
 _TIMEOUT = 5.0
@@ -97,10 +95,8 @@ class SecureBrowserRuntime:
     """호출을 하나씩 처리한다. 파이프 오류·기한 초과 후에는 절대 재연결하지 않는다."""
 
     def __init__(self, executable: str):
-        binary = Path(executable).resolve()
-        if (not Path(executable).is_absolute() or binary.name != "chrome-headless-shell"
-                or not binary.is_file() or not os.access(binary, os.X_OK)):
-            raise ValueError("Chromium headless shell이 필요합니다")
+        binary = validate_executable(executable)
+        headless = "--headless" if binary.name == "chrome-headless-shell" else "--headless=new"
         self._serial = threading.RLock()
         self._state = threading.Lock()
         self._closed = False
@@ -114,7 +110,7 @@ class SecureBrowserRuntime:
             # 자식에서만 stdin/stdout을 CDP fd 3/4로 옮긴다. 실행 경로는 셸 인자로만 준다.
             self._process = subprocess.Popen(
                 ["/bin/sh", "-c", 'exec 3<&0 4>&1 </dev/null >/dev/null; exec "$@"',
-                 "chromium", str(binary), "--remote-debugging-pipe", "--headless",
+                 "chromium", str(binary), "--remote-debugging-pipe", headless,
                  "--enable-automation", "--incognito", "--no-first-run", "--disable-sync",
                  "--disable-background-networking", "--disable-extensions", "--disable-breakpad",
                  f"--proxy-server=http://127.0.0.1:{self._proxy.server_address[1]}",
@@ -156,8 +152,14 @@ class SecureBrowserRuntime:
         with self._state:
             if not self._closed:
                 self._closed = True
-                with suppress(ProcessLookupError):
+                try:
                     os.killpg(self._process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                except PermissionError:
+                    # macOS에서는 기동 직후 이미 종료된 그룹도 EPERM을 반환할 수 있다.
+                    if self._process.poll() is None:
+                        raise
         with self._serial:
             if self._disposed:
                 return

@@ -11,7 +11,8 @@ from hejo_app.head.browser_preview import PreviewStale
 
 
 @pytest.mark.parametrize("isolated", [("chief", "topic"), ("atlas", "staff_topic")])
-@pytest.mark.parametrize("operation", ["read", "click", "keypad", "during_capture", "handoff"])
+@pytest.mark.parametrize("operation", ["read", "click", "keypad", "during_capture", "handoff",
+                                       "without_poll", "short_handoff", "resume"])
 @async_test
 async def test_isolated_topic_suppresses_shared_preview(hermes_home, monkeypatch, operation, isolated):
     async with make_env(hermes_home) as env:
@@ -35,8 +36,14 @@ async def test_isolated_topic_suppresses_shared_preview(hermes_home, monkeypatch
                 blocked.remove((profile, topic))
             return (profile, topic) in blocked
 
+        def has_card(profile, topic):
+            if operation == "resume" and (profile, topic) in cards:
+                blocked.add((profile, topic))
+                cards.remove((profile, topic))
+            return (profile, topic) in cards
+
         monkeypatch.setattr(service.secure_browser_sessions, "blocks_preview", has_tab)
-        monkeypatch.setattr(service.secure_screens, "blocks_preview", lambda p, t: (p, t) in cards)
+        monkeypatch.setattr(service.secure_screens, "blocks_preview", has_card)
         capture = AsyncMock(return_value=Mock(jpeg=b"frame", width=10, height=10))
         monkeypatch.setattr(browser_cdp, "capture_profile_view", capture)
         click, keypad = AsyncMock(), AsyncMock()
@@ -45,9 +52,18 @@ async def test_isolated_topic_suppresses_shared_preview(hermes_home, monkeypatch
         args = (head, "topic", "delivery")
         frame = (await preview.read(*args))["frame_id"]
         capture.assert_awaited_once_with(isolated[0])
-        if operation == "during_capture":
+        if operation == "without_poll":
+            preview.revoke(*isolated)
+        elif operation == "resume":
+            cards.add(isolated)
+            assert await preview.read(*args) == {"frame": None}
+            capture.assert_awaited_once()
+        elif operation in ("during_capture", "short_handoff"):
             async def start_isolation(profile):
-                blocked.add(isolated)
+                if operation == "short_handoff":
+                    preview.revoke(*isolated)
+                else:
+                    blocked.add(isolated)
                 return capture.return_value
 
             capture.side_effect = start_isolation
@@ -69,5 +85,7 @@ async def test_isolated_topic_suppresses_shared_preview(hermes_home, monkeypatch
         cards.clear()
         with pytest.raises(PreviewStale):
             await preview.click(*args, frame, 0.5, 0.5)
+        with pytest.raises(PreviewStale):
+            await preview.keypad(*args, frame, "1")
         click.assert_not_awaited()
         keypad.assert_not_awaited()
