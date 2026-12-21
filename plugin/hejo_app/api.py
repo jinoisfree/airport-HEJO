@@ -920,7 +920,7 @@ def _desk():
 
 @router.get("/head", include_in_schema=False)
 async def get_head(request: Request) -> Response:
-    return _ok(await _desk().get())
+    return _ok(await _desk().read())
 
 
 @router.put("/head", include_in_schema=False)

@@ -37,7 +37,7 @@ EXCLUDED_HTTP = {"events-subscribe.json", "app-release-archive-ok.json"}
 # tab-stop·status-tab·archived-message 409·tab-not-found 404)와 금융 총괄 대화 V7.4의 순증 2개, 헤드·고용 템플릿 V7.5의 43개,
 # 개발실 사진 3개(message-images·image·image-not-found 404), 보낸 사진 읽기 3개(attachments-get-image-ok·not-found 404·not-image 400)를 더했다.
 # Claude 앱 가져오기와 주제·개발실 작업 삭제 및 재전송 예시 7개, 능동 헤드 V7.8의 7개를 더했다(0.8.0 릴리스 통합).
-EXPECTED_HTTP_EXAMPLES = 357  # 기존 탭 연결 대기와 표시 전용 예시 포함
+EXPECTED_HTTP_EXAMPLES = 358  # 기존 탭 연결 대기와 표시 전용 예시 포함
 # 통합 인증 예시가 쓰는 카드(예시 id → 모드). 그 밖의 secure-input 예시는 기존처럼 sin_example_1 글자 카드다.
 SECURE_EXAMPLE_CARDS = {"secure-input-picture.json": "picture", "secure-input-submit-picture.json": "picture",
                         "secure-input-done.json": "wait", "secure-input-mode-mismatch.json": "wait",
@@ -279,6 +279,10 @@ async def _prepare(env: Env, name: str) -> None:
         if name == "agent-config-put-confirmation-required.json":  # 비싼 모델: Hermes가 확인을 요구한다
             env.fake.extra_models.append(("example-provider", "model-example-premium"))
             env.fake.expensive_models[("example-provider", "model-example-premium")] = "이 모델은 비용이 높습니다. 그래도 사용할까요?"
+    elif name == "agent-toolset-put-head-tool-required.json":  # 헤드 default의 hejo_head가 켜진 상태(계약 6절)
+        env.fake.toolset_configured["hejo_head"] = True
+        env.fake.profile_toolsets.setdefault("default", set()).add("hejo_head")
+        env.runtime.service.head.scope.assign("default", "")
     elif name == "agents-list-ok.json":  # 예시의 직원 셋(역할: 개발자·작가·없음)
         from hejo_app.runner import HermesProfile
         env.fake.profiles = {

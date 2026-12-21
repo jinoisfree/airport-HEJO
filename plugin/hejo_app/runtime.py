@@ -53,7 +53,7 @@ class Runtime:
     studio_task: asyncio.Task | None = None
     vault_task: asyncio.Task | None = None
     secure_listener: _SecureInputListener | None = None
-    secure_toolset_task: asyncio.Task | None = None  # 시작 때 헤드에 보안 입력 툴셋을 켜는 한 번짜리 작업(75차)
+    secure_toolset_task: asyncio.Task | None = None  # 시작 때 헤드의 hejo_head·보안 입력 툴셋을 맞추는 한 번짜리 작업
     receiver: object | None = None
     studio_listener: Any = None
     head: Any = None  # `head.Head`: 헤드 기억과 도구(작업기는 `ensure_background`에서 시작한다)
@@ -86,8 +86,8 @@ class Runtime:
             if self.head.external.sync:
                 self.head.external.sync.start()
             self.head_catch_up()
-            # 이 기능 전에 지정된 헤드에도 보안 입력 툴셋을 켠다(75차, 최선 노력).
-            self.secure_toolset_task = asyncio.create_task(self.service.head_desk.sync_secure_input())
+            # 지금 헤드의 꺼진 hejo_head를 다시 켜고(계약 6절 **헤드 툴셋 되살리기**) 보안 입력 툴셋도 맞춘다(75차). 둘 다 최선 노력.
+            self.secure_toolset_task = asyncio.create_task(self.service.head_desk.sync_head_toolsets())
         if self.studio_task is None and getattr(self.service, "studio_jobs", None) is not None:
             self.studio_task = asyncio.create_task(_studio_ticks(self.service))
         if self.vault_task is None and getattr(self.service, "vault_staff", None) is not None:

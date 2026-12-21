@@ -149,6 +149,10 @@ def head_scope_conflict(profile: str) -> ApiError:
     return ApiError(409, "head_scope_conflict", "헤드 자신은 헤드 관리에서 뺄 수 없습니다.", {"profile": profile})
 
 
+def head_tool_required(profile: str) -> ApiError:
+    return ApiError(409, "head_tool_required", "헤드 지정을 해제해야 이 도구를 끌 수 있습니다.", {"profile": profile})
+
+
 def head_not_assigned() -> ApiError:
     return ApiError(409, "head_not_assigned", "헤드가 지정되어 있지 않습니다.")
 

@@ -163,7 +163,7 @@ async def test_unregistered_then_failed_secure_switch_keeps_assignment(hermes_ho
         session = env.fake.calls_of("run_turn")[-1]["session"]
         assert env.runtime.head.mem.head_session("atlas", session) is not None
         env.fake.toolset_configured["hejo_secure_input"] = True
-        await env.runtime.service.head_desk.sync_secure_input()
+        await env.runtime.service.head_desk.sync_head_toolsets()
         change = env.fake.set_toolset
         attempts = []
 

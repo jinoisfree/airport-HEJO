@@ -13,7 +13,7 @@ import asyncio
 import concurrent.futures
 import json
 import logging
-from typing import Any, Callable
+from typing import Any, Awaitable, Callable
 
 from .. import attachments as attachments_mod, errors, head_space, hire_template, routing
 from ..constants import HEAD_FILES_DIR, HEAD_GUIDE_GEN, HEAD_TOOLSET, HEAD_WAKE_TOPIC_INTRO, HEAD_WAKE_TOPIC_TITLE
@@ -299,10 +299,42 @@ class HeadDesk:
             log.warning("관제실을 헤드 지정에 맞추지 못했습니다: %s", type(exc).__name__, exc_info=True)
             return head_space.project_id(svc.store)
 
-    async def sync_secure_input(self) -> None:
-        """시작 작업도 지정과 같은 순서로 처리한다. 잠금을 얻은 뒤에 읽어야 옛 헤드를 다시 켜지 않는다."""
+    async def _keep_tool(self) -> None:
+        """지금 헤드의 꺼진 hejo_head를 다시 켠다(계약 6절 **헤드 툴셋 되살리기**). `_assignment_lock` 안에서만 부른다.
+        목록에 없거나 툴셋 표면이 없거나 이미 켜져 있으면 쓰지 않는다. 실패는 기록만 하고 응답과 헤드 기능을 막지 않는다."""
+        try:
+            profile = self.head.scope.head()
+            if not profile:
+                return
+            listed = next((t for t in await self.service._toolsets(profile) if t.name == HEAD_TOOLSET), None)
+            if listed is not None and not listed.enabled:
+                await self.service._hermes(self.service.admin.set_toolset, profile, HEAD_TOOLSET, True)
+        except Exception as exc:  # noqa: BLE001 — 툴셋 켬 상태는 헤드 지정의 사본이다
+            log.warning("헤드 툴셋을 다시 켜지 못했습니다: %s", type(exc).__name__)
+
+    async def sync_head_toolsets(self) -> None:
+        """시작 작업. 지정과 같은 순서로 처리한다(잠금을 얻은 뒤에 읽어야 옛 헤드를 다시 켜지 않는다).
+        hejo_head 되살리기와 보안 입력 툴셋 맞추기는 서로의 실패와 무관하게 각각 한다."""
         async with self._assignment_lock:
+            await self._keep_tool()
             await secure_input_tool.follow_head(self.service, None, self.head.scope.head())
+
+    async def read(self) -> dict[str, Any]:
+        """`GET /head`. 꺼진 헤드 툴셋을 되살린 뒤 `get()`으로 답한다(`PUT /head` 응답과 채팅 상태 조회는 `get()`만 쓴다)."""
+        async with self._assignment_lock:
+            await self._keep_tool()
+        return await self.get()
+
+    async def put_tool(self, profile: str, enabled: bool, write: Callable[[], Awaitable[None]]) -> None:
+        """hejo_head 켜기·끄기를 헤드 지정과 같은 순서로 판정하고 쓴다. 지금 헤드의 끄기는 `409 head_tool_required`."""
+        async with self._assignment_lock:
+            if not enabled and profile == self.head.scope.head():
+                raise errors.head_tool_required(profile)
+            await write()
+
+    def turns_off_head_tool(self, profile: str, name: str, enabled: bool) -> bool:
+        """채팅 안내용 읽기 판정(잠금 없음): 지금 헤드의 hejo_head 끄기인가. 적용 단계의 판정은 `put_tool`이 한다."""
+        return name == HEAD_TOOLSET and not enabled and bool(profile) and profile == self.head.scope.head()
 
     async def put(self, body: Any) -> dict[str, Any]:
         profile, memory_profile, revision = parse_head_put(body)

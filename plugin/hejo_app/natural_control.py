@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from .constants import AGENT_REASONING_VALUES, REASONING_VALUES
+from . import errors
 from .errors import ApiError
 from .head import natural as head_natural
 
@@ -248,7 +249,12 @@ class NaturalControl:
                 current = await _prepare(service, topic_id, profile, pending.text)
                 if current != pending.change or time.monotonic() >= pending.deadline:
                     return "대상이나 현재 값이 바뀌었거나 시간이 지났습니다. 다시 요청해 주세요."
-                return await self._apply(service, key, pending)
+                try:
+                    return await self._apply(service, key, pending)
+                except ApiError as error:
+                    if error.code == "head_tool_required":  # 확인번호를 낸 뒤 그 프로필이 헤드가 됐다(계약 1.12절)
+                        return error.message
+                    raise
             text = text.rstrip("?!。.")
             # 요청 전체가 도구 변경일 때만 한글 이름을 공식 툴셋 이름으로 바꾼다.
             alias = re.fullmatch(r"(웹\s*검색|인터넷\s*검색|브라우저|터미널|파일|메모리|코드\s*실행)"
@@ -268,6 +274,9 @@ class NaturalControl:
                 change = await _prepare(service, topic_id, profile, text)
                 if not isinstance(change, _Change):
                     return change
+                if (change.field == "toolsets" and service.head_desk is not None
+                        and service.head_desk.turns_off_head_tool(profile, change.item, change.after)):
+                    return errors.head_tool_required(profile).message  # 이미 꺼져 있어도 확인번호 없이 거절(계약 1.12절)
                 if change.before == change.after:
                     return f"이미 요청한 값입니다.\n{change.describe(profile)}"
                 return self._offer(key, text, change)

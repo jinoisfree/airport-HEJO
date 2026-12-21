@@ -44,6 +44,7 @@ from .constants import (
     CLIENT_MESSAGE_TTL_SECONDS,
     CUSTOMER_CHANNEL_SOURCES,
     FINANCE_PROJECT_KIND,
+    HEAD_TOOLSET,
     HIRE_PROFILE,
     MEMBERS_ADD_MAX,
     MEMORY_PROFILE,
@@ -1632,7 +1633,14 @@ class Service:
         await self._known_profile(profile)
         if name not in {t.name for t in await self._hermes(self.admin.list_toolsets, profile)}:
             raise errors.invalid_value("Hermes에 없는 툴셋입니다.", "name")
-        await self._hermes(self.admin.set_toolset, profile, name, enabled)
+
+        async def write() -> None:
+            await self._hermes(self.admin.set_toolset, profile, name, enabled)
+
+        if name == HEAD_TOOLSET and self.head_desk is not None:
+            await self.head_desk.put_tool(profile, enabled, write)  # 지금 헤드의 끄기 거절, 헤드 지정과 같은 순서(계약 6절)
+        else:
+            await write()
         after = next((t for t in await self._hermes(self.admin.list_toolsets, profile) if t.name == name), None)
         if after is None:  # 바꾸는 사이에 사라졌다
             raise errors.hermes_error("바꾼 뒤 툴셋 상태를 읽지 못했습니다.")
