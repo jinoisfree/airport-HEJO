@@ -650,6 +650,10 @@ async def secure_input_screen(request: Request) -> Response:
     if body is None:
         if await asyncio.to_thread(_secure_pending, store, head, request_id) is not pending:
             raise _secure_not_found()
+        if result.get("state") == "waiting":
+            return _ok({"state": "waiting"})
+        if result.get("state") == "preview":
+            return _ok({key: result[key] for key in ("state", "png", "width", "height", "origin")})
         if result.get("state") == "confirm":
             return _ok({key: result[key] for key in ("state", "origin", "confirmation_id")})
         return _ok({key: result[key] for key in ("frame_id", "png", "width", "height", "origin")})

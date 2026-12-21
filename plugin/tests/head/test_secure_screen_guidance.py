@@ -48,6 +48,12 @@ def test_screen_guidance_precedes_legacy_modes_and_limits_follow_up():
     assert "사용자가 앱에서 사이트를 선택" not in guidance
     assert "screen·text·keypad·wait 모두 작업 탭 확인" in guidance
     assert "실패만 보고 원인이나 주문 여부를 단정하지 마세요" in guidance
+    assert "disconnected는 화면 연결이 끊겼고" in guidance
+    assert "expired는 첫 연결 전에 요청이 만료" in guidance
+    assert "15초" not in guidance and "300초" not in guidance
+    assert "권한을 돌려받은 뒤에만" in guidance
+    assert "연결이 끊겨도 자동으로 재요청하지 마세요" in guidance
+    assert "unconfirmed는 일부 또는 전부 입력됐을 수 있으므로 미입력으로 알리거나 다시 보내지 마세요" in guidance
     assert "실패·취소·만료·결과 불명 뒤에는 다른 방식으로 대체하거나 자동으로 재요청하지 마세요" in guidance
     assert "비밀이 없는 결과만 확인하고 결제나 인증을 반복하지 마세요" in guidance
     assert "hejo_browser의 read" not in guidance
@@ -57,6 +63,8 @@ def test_screen_guidance_precedes_legacy_modes_and_limits_follow_up():
 @pytest.mark.parametrize("extra,reply,expected", [
     ({}, '{"status":"done"}', "done"),
     ({}, '{"status":"failed"}', "failed"),
+    ({}, '{"status":"disconnected"}', "disconnected"),
+    ({}, '{"status":"disconnected","length":0}', "unconfirmed"),
     ({}, '{"status":"entered","length":1}', "unconfirmed"),
     ({}, '{"status":"done","png":"private"}', "unconfirmed"),
     ({"show": "#qr"}, '{"status":"done"}', "failed"),

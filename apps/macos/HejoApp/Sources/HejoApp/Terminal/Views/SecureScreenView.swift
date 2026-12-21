@@ -10,7 +10,13 @@ struct BrowserFrameImage: Sendable {
     private let origin: String
 
     nonisolated static func prepare(_ state: SecureScreenState, previous: Self?) async -> Self? {
-        guard case .frame(let frame) = state, !Task.isCancelled else { return nil }
+        guard !Task.isCancelled else { return nil }
+        let frame: SecureScreenPreview
+        switch state {
+        case .frame(let current): frame = current.preview
+        case .preview(let current): frame = current
+        case .waiting, .confirm: return nil
+        }
         if let previous, previous.origin == frame.origin, previous.png == frame.png { return previous }
         return decode(frame.png, origin: frame.origin, width: frame.width, height: frame.height)
     }
@@ -97,7 +103,8 @@ struct BrowserHelpPreview: View {
     var body: some View {
         let frame = center.displayFrame(item)
         let decoded = center.decodedScreens[item.id]
-        let interactive = ready && decoded != nil
+        let origin = frame?.origin ?? previewOrigin
+        let interactive = ready && frame != nil && decoded != nil
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Image(systemName: "airplane").foregroundStyle(palette.accent)
@@ -112,8 +119,8 @@ struct BrowserHelpPreview: View {
             .padding(.horizontal, 14).frame(height: 40)
             HStack(spacing: 6) {
                 Image(systemName: "globe").foregroundStyle(palette.cardSubtle)
-                Text(verbatim: frame?.origin ?? "브라우저").font(.mono(12, .semibold))
-                    .lineLimit(1).truncationMode(.middle).help(frame?.origin ?? "")
+                Text(verbatim: origin ?? "브라우저").font(.mono(12, .semibold))
+                    .lineLimit(1).truncationMode(.middle).help(origin ?? "")
                 Spacer()
                 Text("AI 대기 중").font(.system(size: 11)).foregroundStyle(palette.cardSubtle)
             }
@@ -121,9 +128,12 @@ struct BrowserHelpPreview: View {
             .background(palette.agentBubble)
             ZStack {
                 palette.background
-                if let frame, let decoded {
-                    BrowserPreviewCanvas(image: decoded.image, documentID: frame.origin, frameID: frame.frameID, enabled: interactive,
-                        send: { input in center.directInput(input, item: item, frameID: frame.frameID) },
+                if let origin, let decoded {
+                    BrowserPreviewCanvas(image: decoded.image, documentID: origin, frameID: frame?.frameID, enabled: interactive,
+                        send: { input in
+                            guard let frame else { return false }
+                            return center.directInput(input, item: item, frameID: frame.frameID)
+                        },
                         onBlur: { center.discardPending(item.id) })
                 } else {
                     placeholder
@@ -134,8 +144,10 @@ struct BrowserHelpPreview: View {
             HStack(spacing: 10) {
                 Button("취소", role: .destructive) { Task { await center.cancel(item) } }
                     .disabled(center.sending.contains(item.id))
-                Text("직접 처리한 뒤 권한을 넘겨주세요. 이어서 제가 진행할게요.")
-                    .font(.system(size: 12, weight: .medium)).lineLimit(2)
+                if interactive {
+                    Text("직접 처리한 뒤 권한을 넘겨주세요.")
+                        .font(.system(size: 12, weight: .medium)).lineLimit(2)
+                }
                 Spacer(minLength: 0)
                 Button { Task { await center.finish(item) } } label: {
                     Label("AI에게 권한 넘기기", systemImage: "arrow.right.circle.fill")
@@ -161,8 +173,16 @@ struct BrowserHelpPreview: View {
         .privacySensitive()
     }
 
+    private var previewOrigin: String? {
+        guard case .preview(let origin) = center.screens[item.id],
+              let deadline = center.screenDeadlines[item.id], center.now() < min(deadline, item.expiresAt)
+        else { return nil }
+        return origin
+    }
+
     private var status: String {
         switch center.screens[item.id] {
+        case .preview: return "입력 준비 중"
         case .confirm: return "주소 확인 필요"
         case .message, .ready: return "화면 확인 중"
         default: return "연결 중"
@@ -178,7 +198,7 @@ struct BrowserHelpPreview: View {
                 Button("이 주소에서 계속") {
                     Task { await center.approveScreen(item, origin: origin, confirmationID: id) }
                 }.disabled(busy)
-            case .loading, nil:
+            case .loading, .waiting, nil:
                 ProgressView("작업 중인 탭을 확인하고 있습니다")
             default:
                 if case .message(let message) = center.screens[item.id] {
@@ -186,7 +206,8 @@ struct BrowserHelpPreview: View {
                 } else {
                     Text(SecureInputCenter.screenUnavailable)
                 }
-                Button("화면 다시 확인") { Task { await center.loadScreen(item) } }.disabled(busy)
+                Button("화면 다시 확인") { Task { await center.loadScreen(item) } }
+                    .disabled(center.sending.contains(item.id))
             }
         }.padding(16).foregroundStyle(palette.ink)
     }

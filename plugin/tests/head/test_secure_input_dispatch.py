@@ -22,6 +22,8 @@ async def test_screen_connection_delay_keeps_one_call_bound_to_original_document
         _, session, gate = await ask_head(env, topic, "인증")
         service = env.runtime.service
         store = service.secure_inputs
+        now = store._clock()
+        monkeypatch.setattr(store, "_clock", lambda: now)
         binding = ("A" * 32, "B" * 32)
         url = "http://127.0.0.1:9"
         tab = Mock()
@@ -45,7 +47,11 @@ async def test_screen_connection_delay_keeps_one_call_bound_to_original_document
             assert service.secure_screens.blocks_preview(HEAD, topic)
             path = "/secure-inputs/" + item["id"]
             env.client.headers["X-Hejo-Control"] = "ab" * 32
-            assert (await env.get(path + "/screen")).status_code == 409
+            response = await env.get(path + "/screen")
+            if case == "delayed":
+                assert await env.ok(response) == {"state": "waiting"}
+            else:
+                assert response.status_code == 409
             assert (await env.get(path + "/screen")).status_code == 409
             assert (await env.post(path + "/screen", {"frame_id": "old", "key": "Enter"})).status_code == 409
             assert connect.call_count == 2 and not tab.apply.called and not changed.apply.called
@@ -56,6 +62,10 @@ async def test_screen_connection_delay_keeps_one_call_bound_to_original_document
             elif case in ("changed", "missing"):
                 if case == "changed":
                     changed.close.assert_called_once()
+                assert (await env.post(path, {"action": "done"})).status_code == 409
+                assert not call.done() and store.list(topic) == [item]
+                now += 15 if case == "changed" else 300
+                assert not store.list(topic)
                 assert (await env.post(path, {"action": "done"})).status_code == 404
             else:
                 assert (await env.get(path + "/screen")).status_code == 200
@@ -63,8 +73,8 @@ async def test_screen_connection_delay_keeps_one_call_bound_to_original_document
                 assert await env.ok(await env.post(path, {"action": "done"})) == {"state": "done"}
                 assert (await env.post(path, {"action": "done"})).status_code == 404
                 tab.close.assert_called_once()
-            assert json.loads(await asyncio.wait_for(call, 2)) == {
-                "status": "done" if case in ("delayed", "recover") else "failed"}
+            expected = {"changed": "disconnected", "missing": "disconnected", "revoked": "failed"}
+            assert json.loads(await asyncio.wait_for(call, 2)) == {"status": expected.get(case, "done")}
             assert not store.list(topic)
             assert all(c.args[:2] == (url, binding) for c in connect.call_args_list)
             assert not service.secure_screens.blocks_preview(HEAD, topic)
@@ -121,6 +131,7 @@ def test_tool_does_not_pass_through_an_unexpected_relay_reply(finance_tools, cap
     ({"mode": "wait", "label": "승인"}, '{"status":"done"}', {"status": "done"}),
     ({"mode": "wait", "label": "QR", "show": "#qr"}, '{"status":"done"}', {"status": "done"}),
     ({"mode": "wait", "label": "승인"}, '{"status":"cancelled"}', {"status": "cancelled"}),
+    ({"mode": "wait", "label": "승인"}, '{"status":"disconnected"}', {"status": "unconfirmed"}),
     ({"mode": "wait", "label": "승인"}, '{"status":"entered","length":1}', {"status": "unconfirmed"}),
     ({"mode": "wait", "label": "승인"}, '{"status":"done","length":1}', {"status": "unconfirmed"}),
     ({"mode": "text", "label": "인증"}, '{"status":"done"}', {"status": "unconfirmed"}),
@@ -137,6 +148,7 @@ def test_result_without_redirection_matches_requested_mode(finance_tools, monkey
 @pytest.mark.parametrize("mode", ["text", "keypad"])
 @pytest.mark.parametrize("reply, expected", [
     ('{"status":"done"}', "done"),
+    ('{"status":"disconnected"}', "disconnected"),
     ('{"status":"entered","length":1}', "unconfirmed"),
     ('{"status":"done","length":1}', "unconfirmed"),
 ])

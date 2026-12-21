@@ -346,6 +346,10 @@ struct SecureInputCenterTests {
         }
         if outcome == "stale" {
             guard case .message = center.screens[request.id] else { Issue.record("연결 실패 안내 누락"); return }
+            #expect(center.screenDeadlines.isEmpty)
+            #expect(!center.directInput(.key("Enter"), item: request, frameID: "first"))
+            await center.finish(request)
+            #expect(server.writes.isEmpty)
             return
         }
         server.plugin("POST", screen, stale)

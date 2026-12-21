@@ -71,8 +71,8 @@ struct SecureScreenTests {
                          ["Cache-Control": "no-store"])
     }
 
-    private func opened(initial: MockReply? = nil) async throws -> SecureInputRequest {
-        server.plugin("GET", list, .ok(response))
+    private func opened(initial: MockReply? = nil, unlimited: Bool = false) async throws -> SecureInputRequest {
+        server.plugin("GET", list, .ok(unlimited ? response.replacingOccurrences(of: "1899996400", with: "0") : response))
         server.plugin("GET", screen, initial ?? frame("first"))
         server.plugin("POST", screen, .jsonWithHeaders(200, #"{"applied":true}"#, ["Cache-Control": "no-store"]))
         let client = PluginClient(baseURL: URL(string: "https://example.com")!,
@@ -302,7 +302,7 @@ struct SecureScreenTests {
         #expect(server.writes.isEmpty)
     }
 
-    @Test("화면 전환 stale은 마지막 소유 기한만 유지하고 수동 재조회 전 입력을 막는다")
+    @Test("같은 기기의 화면 전환 stale은 연결만 갱신하고 이전 입력을 막는다")
     func staleRefresh() async throws {
         defer { center.stop() }
         let item = try await opened()
@@ -312,7 +312,11 @@ struct SecureScreenTests {
         #expect(server.sent("GET", screen).count == 3)
         #expect(center.displayFrame(item) == nil)
         #expect(center.decodedScreens.isEmpty)
-        #expect(center.screenDeadlines[item.id] == start.addingTimeInterval(15))
+        #expect(center.screenDeadlines[item.id] == start.addingTimeInterval(20))
+        center.now = { [start] in start.addingTimeInterval(16) }
+        await center.loadScreen(item)
+        #expect(center.screenDeadlines[item.id] == start.addingTimeInterval(31))
+        await center.finish(item)
         await center.applyScreen(item, frameID: "first", input: .scroll(400))
         #expect(server.writes.isEmpty)
         server.plugin("GET", screen, frame("next"))
@@ -322,6 +326,86 @@ struct SecureScreenTests {
             return
         }
         #expect(next.frameID == "next")
+    }
+
+    private let waiting = MockReply.jsonWithHeaders(200, #"{"state":"waiting"}"#, ["Cache-Control": "no-store"])
+    private let preview = MockReply.jsonWithHeaders(200, #"{"state":"preview","origin":"https://example.com","png":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==","width":1,"height":1}"#, ["Cache-Control": "no-store"])
+
+    @Test("대기와 미리보기 중에는 자동 조회만 이어가며 다음 화면을 받을 때까지 표시를 유지한다",
+          arguments: ["waiting", "preview", "stale"])
+    func followReadOnly(_ kind: String) async throws {
+        defer { center.stop() }
+        let item = try await opened()
+        let image = try #require(center.decodedScreens[item.id]?.image)
+        let reply = kind == "preview" ? preview : kind == "waiting" ? waiting : .error(409, code: "secure_input_stale")
+        server.plugin("GET", screen, reply)
+        await center.loadScreen(item)
+        let previous = server.sent("GET", screen).count
+        server.plugin("GET", screen, frame("next"))
+        let gate = server.gate("GET", screen)
+        let loop = Task { await center.followScreen(item, interval: .milliseconds(10)) }
+        defer { loop.cancel(); gate.open() }
+        try #require(await waitUntil { server.sent("GET", screen).count > previous })
+        switch center.screens[item.id] {
+        case .waiting: #expect(kind == "waiting")
+        case .preview(let origin):
+            #expect(kind == "preview")
+            #expect(origin == "https://example.com")
+            #expect(center.decodedScreens[item.id]?.image === image)
+        case .message(let text):
+            #expect(kind == "stale")
+            #expect(text == SecureInputCenter.screenChanged)
+        default: Issue.record("재조회 중 표시가 바뀌었습니다")
+        }
+        if kind != "preview" { #expect(center.decodedScreens.isEmpty) }
+        #expect(center.displayFrame(item) == nil)
+        #expect(!center.directInput(.key("Enter"), item: item, frameID: "first"))
+        gate.open()
+        try #require(await waitUntil { center.displayFrame(item)?.frameID == "next" })
+        #expect(server.writes.isEmpty)
+    }
+
+    @Test("입력 없이 10분 넘게 조회해도 사용자가 명시적으로 반환할 때까지 AI를 기다리게 한다")
+    func connectedWithoutInput() async throws {
+        defer { center.stop() }
+        let item = try await opened(unlimited: true)
+        #expect(center.claimAutoOpen(item))
+        for seconds in stride(from: 10, through: 610, by: 10) {
+            center.now = { [start] in start.addingTimeInterval(Double(seconds)) }
+            await center.refreshNow()
+            await center.loadScreen(item)
+        }
+        #expect(server.sent("GET", screen).count == 62)
+        #expect(!center.claimAutoOpen(item))
+        #expect(center.displayFrame(item) != nil)
+        #expect(center.items == [item])
+        #expect(server.writes.isEmpty)
+        server.plugin("POST", card, .ok(#"{"state":"done"}"#))
+        await center.finish(item)
+        await center.refreshNow()
+        #expect(server.writes.count == 1)
+        #expect(server.writes.first?.json == ["action": .string("done")])
+        #expect(center.items.isEmpty && !center.holdsPictureData)
+    }
+
+    @Test("구버전 서버가 지정한 양수 기한은 화면 준비 중에도 지킨다")
+    func waitingUntilExpiry() async throws {
+        defer { center.stop() }
+        let item = try await opened(initial: waiting)
+        for seconds in stride(from: 10, through: 290, by: 10) {
+            center.now = { [start] in start.addingTimeInterval(Double(seconds)) }
+            await center.loadScreen(item)
+        }
+        server.plugin("GET", screen, preview)
+        await center.loadScreen(item)
+        #expect(center.screenDeadlines[item.id] == item.expiresAt)
+        #expect(center.decodedScreens[item.id] != nil)
+        await center.finish(item)
+        #expect(server.writes.isEmpty)
+        center.now = { item.expiresAt }
+        #expect(center.expireScreen(item))
+        #expect(center.items.isEmpty && !center.holdsPictureData)
+        #expect(center.notice == SecureInputCenter.expiredNotice)
     }
 
     @Test("직접 입력이 거절되면 대기 입력도 버리고 새 화면을 받는 동안만 표시한다",

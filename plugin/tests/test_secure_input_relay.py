@@ -476,7 +476,9 @@ async def test_browser_and_screen_share_live_exclusive_authority(scenario):
 
 
 @pytest.mark.parametrize("mode", ["text", "keypad"])
-@pytest.mark.parametrize("status", ["done", "entered", "failed", "expired", "unconfirmed", "cancelled", "changed"])
+@pytest.mark.parametrize("status", [
+    "done", "entered", "failed", "expired", "disconnected", "unconfirmed", "cancelled", "changed",
+])
 @async_test
 async def test_redirect_requires_original_args_and_screen_completion(mode, status):
     runner, calls = setup_turn()

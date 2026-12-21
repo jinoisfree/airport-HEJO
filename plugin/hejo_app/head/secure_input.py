@@ -2,7 +2,7 @@
 
 - 요청은 헤드 도구 `hejo_secure_input`이 만들고(헤드 세션·주제·기억한 브라우저 대상), 앱이 헤드 주제를 보는 동안 목록으로 읽어 카드로
   보이며, 사용자가 넣은 값은 `submit` 경로가 이 요청 하나에 한 번만 쓰고 버린다. 값은 이 저장소에 두지 않는다.
-- 같은 헤드 세션의 대기 요청은 하나다(새 요청이 옛 요청을 `cancelled`로 닫는다). 만료는 300초.
+- 같은 헤드 세션의 대기 요청은 하나다(새 요청이 옛 요청을 `cancelled`로 닫는다). 연결된 화면 외에는 300초 후 만료한다.
 - 확인한 입력만 길이와 함께 알린다. 전송 도중 확인을 잃으면 `unconfirmed`로 닫는다.
 - `screen`은 여러 화면을 조작한 뒤 명시적으로 완료한다. `picture`는 헤드의 `keypad` 요청에서 서버가 정하고, `wait`는 입력 없이
   페이지 변화나 사용자 완료를 기다려 `done`으로 닫는다. 그림 키는 카드가 살아 있는 동안 이 저장소에만 있다.
@@ -36,16 +36,17 @@ BUSY = "busy"           # 입력을 넣는 중(목록·취소·두 번째 입력
 ENTERED = "entered"
 CANCELLED = "cancelled"
 EXPIRED = "expired"
+DISCONNECTED = "disconnected"
 FAILED = "failed"
 UNCONFIRMED = "unconfirmed"
 DONE = "done"           # 대기가 끝났다. 인증 성공을 뜻하지 않는다
 DONE_MODES = ("wait", "screen")
 MODES = ("text", "keypad", *DONE_MODES)
 CARD_MODES = (*MODES, "picture")
-# 로컬 중계에서 이 순서가 전송 번호다. 기존 다섯 상태의 번호는 바꾸지 않는다.
-RESULT_STATES = (FAILED, CANCELLED, EXPIRED, ENTERED, UNCONFIRMED, DONE)
+# 로컬 중계에서 이 순서가 전송 번호다. 기존 상태의 번호는 바꾸지 않는다.
+RESULT_STATES = (FAILED, CANCELLED, EXPIRED, ENTERED, UNCONFIRMED, DONE, DISCONNECTED)
 # 아무것도 입력하지 않은 것이 확정된 결과. 연결 상태와 무관하게 도구에 그대로 전달한다(계약 6절).
-NOT_ENTERED = frozenset((FAILED, CANCELLED, EXPIRED))
+NOT_ENTERED = frozenset((FAILED, CANCELLED, EXPIRED, DISCONNECTED))
 
 Document = tuple[str, str, str]  # (cdp_url, target_id, 최상위 문서 loaderId)
 
@@ -73,6 +74,8 @@ def result_body(status: str, length: int, mode: str) -> dict:
             raise ValueError
         return {"status": status, "length": length}
     if status == DONE and mode not in DONE_MODES:
+        raise ValueError
+    if status == DISCONNECTED and mode != "screen":
         raise ValueError
     if length:
         raise ValueError
@@ -149,12 +152,14 @@ class SecureRequest:
     screen_sent: bool = False
     control: BrowserControl | None = field(default=None, repr=False)
 
-    def expired(self, now: float) -> bool:
-        return now >= self.expires or (self.control is not None and self.control.expired(now))
+    def timeout_state(self, now: float) -> str | None:
+        if self.control is not None and self.control.claimed:
+            return DISCONNECTED if self.control.expired(now) else None
+        return EXPIRED if now >= self.expires else None
 
     def item(self) -> dict[str, Any]:
         body: dict[str, Any] = {"id": self.id, "mode": self.mode, "label": self.label, "origin": self.origin,
-                                "expires": int(self.expires)}
+                                "expires": 0 if self.mode == "screen" else int(self.expires)}
         if self.mode == "wait" and self.image:
             body["image"] = True
         return body
@@ -283,11 +288,11 @@ class SecureInputs:
         """중계기의 전송 직전 확인. 이 콜백에서 중계기 자신을 닫지는 않는다."""
         with self._lock:
             return (self._items.get(request.id) is request and request.state == WAITING
-                    and self._live(request) and not request.expired(self._clock()))
+                    and self._live(request) and request.timeout_state(self._clock()) is None)
 
     def screen_action(self, request: SecureRequest, body: dict | None, *, control: str | None = None) -> dict | None:
         """화면 하나를 읽거나 조작한다. 진행 중에도 만료·취소·권한 회수는 즉시 반영한다."""
-        from .secure_screen_protocol import ScreenStale, ScreenUnconfirmed
+        from .secure_screen_protocol import ScreenStale, ScreenUnavailable, ScreenUnconfirmed
 
         sending = body is not None and "frame_id" in body
         with self._locked():
@@ -298,6 +303,8 @@ class SecureInputs:
             screen = request.focus
             if request.screen_busy:
                 return None
+            if body is not None:
+                request.control.require_screen("frame_id" if sending else "confirmation_id")
             previous = request.control.renew(started)
             request.screen_busy = True
             sent = request.screen_sent
@@ -309,14 +316,18 @@ class SecureInputs:
             else:
                 screen.apply(body)
                 result = {"applied": True}
-        except ScreenStale:
+        except ScreenStale as error:
             with self._locked():
-                if request.state == WAITING:
+                if body is not None and request.state == WAITING:
                     request.screen_sent = sent
                     request.control.renew(previous)
                 if self._pending(request.id) is not request:
                     return None
                 request.screen_busy = False
+                if body is None:
+                    request.control.screen_received({})
+                    if isinstance(error, ScreenUnavailable):
+                        return {"state": WAITING}
             raise
         except Exception:
             with self._locked():
@@ -331,6 +342,8 @@ class SecureInputs:
                     raise ScreenUnconfirmed
                 return None
             request.screen_busy = False
+            if body is None:
+                request.control.screen_received(result)
             return result
 
     def claim(self, request_id: str, *, control: str | None = None) -> SecureRequest | None:
@@ -343,6 +356,10 @@ class SecureInputs:
                 request.control.verify(control, first_get=False, now=self._clock())
             if request.screen_busy:
                 return None
+            if request.mode == "screen":
+                request.control.require_screen("frame_id")
+                # 화면은 최초 연결 시한과 무관하게 완료를 선점한 시점부터 처리 유예 시간을 센다.
+                request.expires = self._clock()
             request.state = BUSY
             return request
 
@@ -471,12 +488,12 @@ class SecureInputs:
         if request.state != WAITING:
             return False
         # 화면 권한 확인에는 DB 조회가 포함되므로 그 사이 지난 시간까지 반영한다.
-        if request.expired(self._clock()):
-            self._close(request, EXPIRED)
+        if timeout := request.timeout_state(self._clock()):
+            self._close(request, timeout)
             return False
         if self._live(request):
-            if request.control is not None and request.expired(self._clock()):
-                self._close(request, EXPIRED)
+            if request.control is not None and (timeout := request.timeout_state(self._clock())):
+                self._close(request, timeout)
                 return False
             return True
         self._close(request, FAILED)
@@ -507,5 +524,5 @@ class SecureInputs:
     def _prune(self) -> None:
         now = self._clock()
         for request in list(self._items.values()):
-            if request.state == WAITING and request.expired(now):
-                self._close(request, EXPIRED)
+            if request.state == WAITING and (timeout := request.timeout_state(now)):
+                self._close(request, timeout)

@@ -22,7 +22,9 @@ from fake_hermes import Complete, Gate, Wait
 from harness import async_test, make_env, new_topic, send, wait_for
 from hejo_app.head import browser_cdp, secure_input_tool
 from hejo_app.head.browser_cdp import Focus
-from hejo_app.head.secure_input import CANCELLED, ENTERED, EXPIRED, FAILED, UNCONFIRMED, WAITING, SecureInputs
+from hejo_app.head.secure_input import (
+    CANCELLED, ENTERED, EXPIRED, FAILED, UNCONFIRMED, WAITING, SecureInputs, validate_result,
+)
 from hejo_app.runner import Toolset
 
 SECRET = "731905"
@@ -32,6 +34,16 @@ TOOL_BINDING = ("A" * 32, "B" * 32)
 _SERVER_LOG = logging.getLogger("test_secure_input.fake_cdp")
 _SERVER_LOG.setLevel(logging.CRITICAL + 1)
 _SERVER_LOG.propagate = False  # 가짜 서버가 받은 프레임을 기록하지 않게(값 검사는 플러그인 쪽 로그만 본다)
+
+
+def test_disconnected_is_only_valid_for_screen_without_length():
+    raw = '{"status":"disconnected"}'
+    assert validate_result(raw, "screen") == {"status": "disconnected"}
+    for mode in ("text", "keypad", "wait"):
+        with pytest.raises(ValueError):
+            validate_result(raw, mode)
+    with pytest.raises(ValueError):
+        validate_result('{"status":"disconnected","length":0}', "screen")
 
 
 class FakePage:

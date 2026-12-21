@@ -177,7 +177,46 @@ async def test_screen_refuses_start_and_requires_origin_confirmation(hermes_home
         assert (await env.post(path, confirm)).status_code == 409
         stale = await env.get(path)
         assert stale.status_code == 409 and stale.json()["error"]["code"] == "secure_input_stale"
+        assert (await env.post(base, {"action": "done"})).status_code == 409
+        assert (await env.post(base + "/cancel", {})).status_code == 200
+
+
+@async_test
+async def test_connected_before_first_input_frame(hermes_home):
+    class Loading(Screen):
+        state = "waiting"
+
+        def capture(self):
+            if self.state is None:
+                return super().capture()
+            return {"state": self.state, "frame_id": "hidden", "png": "image", "width": 2, "height": 3,
+                    "origin": self.origin, "private": "hidden"}
+
+    async with make_env(hermes_home) as env:
+        screen = Loading()
+        store = env.runtime.service.secure_inputs
+        start = store._clock()
+        request = card(env, screen)
+        base = f"/secure-inputs/{request.id}"
+        path = base + "/screen"
+        for elapsed in range(0, 41, 10):
+            store._clock = lambda: start + elapsed
+            if elapsed >= 20:
+                screen.state = "preview"
+            response = await env.get(path)
+            assert response.headers["cache-control"] == "no-store"
+            expected = {"state": screen.state}
+            if screen.state == "preview":
+                expected.update(png="image", width=2, height=3, origin=screen.origin)
+            assert response.json() == expected
+            assert (await env.post(path, {"frame_id": "hidden", "key": "Enter"})).status_code == 409
+            assert (await env.post(base, {"action": "done"})).status_code == 409
+            assert not screen.calls
+        screen.state = None
+        frame = (await env.get(path)).json()
+        assert frame["frame_id"] == "frame_1"
         assert (await env.post(base, {"action": "done"})).json() == {"state": "done"}
+        assert store.wait(request) == {"status": "done"}
 
 
 @async_test
@@ -215,7 +254,8 @@ async def test_screen_validation_before_apply(hermes_home):
 def test_screen_disposal(reason, sent):
     live = True
     screen = Screen()
-    store = SecureInputs(clock=lambda: 0)
+    now = 0
+    store = SecureInputs(clock=lambda: now)
     req = store.create(profile="atlas", session="s", topic_id="t", label="인증",
                        mode="screen", focus=screen, live=lambda: live)
     assert store.screen_live(req)
@@ -225,7 +265,7 @@ def test_screen_disposal(reason, sent):
     if reason == "cancel":
         assert store.cancel(req.id)
     elif reason == "expire":
-        req.expires = 0
+        now = req.expires
     elif reason == "lost":
         live = False
     else:

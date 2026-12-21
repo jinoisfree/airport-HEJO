@@ -23,35 +23,40 @@ class _PendingTab:
         self._connect = connect
         self._lock = Lock()
         self._tab = None
+        self._ready = False
         self.on_closed = None
 
     def capture(self):
         # SecureInputs가 조회와 입력을 직렬화한다. 연결을 기다리는 동안에도 취소할 수 있다.
+        self._ready = False
         if self._tab is not None:
-            return self._tab.capture()
+            frame = self._tab.capture()
+            self._ready = "frame_id" in frame
+            return frame
         with ExitStack() as cleanup:
             tab = self._connect()
             cleanup.callback(tab.close)
             # 연결 확인과 첫 화면 사이의 문서 전환도 허용하지 않는다.
             frame = tab.capture()
-            if "frame_id" not in frame:
+            if "frame_id" not in frame and frame.get("state") != "preview":
                 raise ScreenStale
             with self._lock:
                 if self.on_closed is None:
                     raise ScreenStale
                 tab.on_closed = self.on_closed
                 self._tab = tab
+                self._ready = "frame_id" in frame
                 cleanup.pop_all()
             return frame
 
     def apply(self, body):
-        if self._tab is None:
+        if self._tab is None or (not self._ready and "confirmation_id" not in body):
             raise ScreenStale
         self._tab.apply(body)
 
     def complete(self):
         self.close()
-        if self._tab is None:
+        if not self._ready:
             raise ScreenStale
 
     def close(self):

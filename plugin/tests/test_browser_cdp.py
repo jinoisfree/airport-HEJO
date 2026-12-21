@@ -481,6 +481,42 @@ class DirectBrowser(FakeBrowser):
 
 
 @async_test
+async def test_direct_preview_requires_same_visible_document_and_discards_prior_input():
+    class PopupBrowser(DirectBrowser):
+        popup = False
+        change = None
+
+        def _answer(self, session, method, params, events):
+            if self.popup and method == "DOM.describeNode":
+                return {"node": {"backendNodeId": 12, "nodeName": "IFRAME"}}
+            if method == "Page.captureScreenshot":
+                if self.change == "hide":
+                    self.active = False
+                if self.change == "navigate":
+                    self.trees[None]["frame"]["loaderId"] = "L2"
+            return super()._answer(session, method, params, events)
+
+    cdp = PopupBrowser()
+    async with cdp.running() as url:
+        tab = await asyncio.to_thread(browser_cdp.DirectTab, url, ("P1", "L1"), lambda: True)
+        frame = await asyncio.to_thread(tab.capture)
+        cdp.popup = True
+        preview = await asyncio.to_thread(tab.capture)
+        assert preview == {"state": "preview", "png": frame["png"], "width": 1, "height": 1,
+                           "origin": "https://example.com"}
+        cdp.popup = False
+        with pytest.raises(browser_cdp.ScreenStale):
+            await asyncio.to_thread(tab.apply, {"frame_id": frame["frame_id"], "key": "Enter"})
+        assert not cdp.actions
+        assert "frame_id" in await asyncio.to_thread(tab.capture)
+        cdp.popup = True
+        for cdp.change in ("hide", "navigate"):
+            cdp.active = True
+            with pytest.raises(browser_cdp.ScreenStale):
+                await asyncio.to_thread(tab.capture)
+
+
+@async_test
 async def test_visible_tab_without_window_focus_allows_input_until_hidden():
     cdp = DirectBrowser()
     cdp.window_focused = False

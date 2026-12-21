@@ -31,6 +31,8 @@ public struct SecureScreenControl: Sendable, CustomStringConvertible, CustomRefl
 
 /// 현재 탭의 화면을 받거나, 출처 변경 시 화면과 입력을 잠그고 확인을 기다린다.
 public enum SecureScreenState: Sendable, Equatable, CustomStringConvertible, CustomReflectable {
+    case waiting
+    case preview(SecureScreenPreview)
     case confirm(origin: String, confirmationID: String)
     case frame(SecureScreenFrame)
 
@@ -75,25 +77,40 @@ public enum SecureScreenState: Sendable, Equatable, CustomStringConvertible, Cus
         init(from decoder: Decoder) throws {
             let fields = try decoder.container(keyedBy: Key.self)
             let invalid = HejoError.decoding("전용 인증 화면 형식 오류")
+            let kind = fields.contains("state") ? try fields.decode(String.self, forKey: "state") : nil
+            if kind == "waiting" {
+                guard fields.allKeys.count == 1 else { throw invalid }
+                state = .waiting
+                return
+            }
             let origin = try fields.decode(String.self, forKey: "origin")
             guard validDocumentOrigin(origin) else { throw invalid }
-            if fields.contains("state") {
-                guard fields.allKeys.count == 3, try fields.decode(String.self, forKey: "state") == "confirm"
-                else { throw invalid }
+            if kind == "confirm" {
+                guard fields.allKeys.count == 3 else { throw invalid }
                 let id = try fields.decode(String.self, forKey: "confirmation_id")
                 guard SecureScreenFrame.validID(id) else { throw invalid }
                 state = .confirm(origin: origin, confirmationID: id)
                 return
             }
-            guard fields.allKeys.count == 5 else { throw invalid }
-            let id = try fields.decode(String.self, forKey: "frame_id")
-            guard SecureScreenFrame.validID(id) else { throw invalid }
+            guard fields.allKeys.count == 5, kind == nil || kind == "preview" else { throw invalid }
+            let id: String?
+            if kind == nil {
+                let frameID = try fields.decode(String.self, forKey: "frame_id")
+                guard SecureScreenFrame.validID(frameID) else { throw invalid }
+                id = frameID
+            } else {
+                id = nil
+            }
             let width = try fields.decode(Double.self, forKey: "width")
             let height = try fields.decode(Double.self, forKey: "height")
             let png = try fields.decode(Data.self, forKey: "png")
-            guard let frame = SecureScreenFrame.decode(png, id: id, width: width, height: height, origin: origin)
+            guard let preview = SecureScreenPreview.decode(png, width: width, height: height, origin: origin)
             else { throw invalid }
-            state = .frame(frame)
+            if let id {
+                state = .frame(SecureScreenFrame(frameID: id, preview: preview))
+            } else {
+                state = .preview(preview)
+            }
         }
     }
 
@@ -106,23 +123,35 @@ public enum SecureScreenState: Sendable, Equatable, CustomStringConvertible, Cus
 /// 전용 인증 화면 한 장. 식별자와 그림은 메모리에서만 다룬다.
 public struct SecureScreenFrame: Sendable, Equatable, CustomStringConvertible, CustomReflectable {
     public let frameID: String
-    public let png: Data
-    public let width: Int
-    public let height: Int
-    public let origin: String
+    public let preview: SecureScreenPreview
+    public var png: Data { preview.png }
+    public var width: Int { preview.width }
+    public var height: Int { preview.height }
+    public var origin: String { preview.origin }
 
     public var description: String { "SecureScreenFrame" }
     public var customMirror: Mirror { Mirror(self, children: [:]) }
-
-    // 디코딩 전에 앱이 다룰 이미지와 픽셀 메모리에 상한을 둔다.
-    private static let maxPixels = 8192 * 4320
 
     static func validID(_ id: String) -> Bool {
         !id.isEmpty && id.utf8.count <= 256 && SecureInputRequest.isPrintable(id)
             && !id.unicodeScalars.contains(where: { $0.properties.isWhitespace })
     }
+}
 
-    fileprivate static func decode(_ png: Data, id: String, width: Double, height: Double, origin: String) -> Self? {
+/// 입력 권한 없이 표시할 수 있는 검증된 인증 화면. 메모리에서만 다룬다.
+public struct SecureScreenPreview: Sendable, Equatable, CustomStringConvertible, CustomReflectable {
+    public let png: Data
+    public let width: Int
+    public let height: Int
+    public let origin: String
+
+    public var description: String { "SecureScreenPreview" }
+    public var customMirror: Mirror { Mirror(self, children: [:]) }
+
+    // 디코딩 전에 앱이 다룰 이미지와 픽셀 메모리에 상한을 둔다.
+    private static let maxPixels = 8192 * 4320
+
+    fileprivate static func decode(_ png: Data, width: Double, height: Double, origin: String) -> Self? {
         guard let size = SecureInputPNG.size(png),
               size.width <= maxPixels / size.height,
               width == Double(size.width), height == Double(size.height),
@@ -132,7 +161,7 @@ public struct SecureScreenFrame: Sendable, Equatable, CustomStringConvertible, C
               let image = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCache: false] as CFDictionary),
               CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete,
               image.width == size.width, image.height == size.height else { return nil }
-        return Self(frameID: id, png: png, width: size.width, height: size.height, origin: origin)
+        return Self(png: png, width: size.width, height: size.height, origin: origin)
     }
 }
 

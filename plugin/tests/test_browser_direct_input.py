@@ -87,6 +87,25 @@ def _exercise(ws, endpoint, pid):
     with pytest.raises(ScreenStale):
         DirectTab(endpoint, (target, "wrong"), lambda: True)
     tab = DirectTab(endpoint, binding, lambda: True)
+    # 팝업의 sandbox iframe은 초점을 받아도 입력 경로의 출처를 확인할 수 없다.
+    assert evaluate("""(() => {
+        const popup = document.createElement('iframe');
+        popup.id = 'popup';
+        popup.sandbox = '';
+        popup.srcdoc = '<input>';
+        popup.onload = () => {popup.focus(); window.ready = true};
+        document.body.append(popup);
+        return true;
+    })()""")
+    deadline = time.monotonic() + 5
+    while not evaluate("!!window.ready && document.activeElement===popup"):
+        assert time.monotonic() < deadline
+        time.sleep(.02)
+    for _ in range(2):
+        preview_frame = tab.capture()
+        assert set(preview_frame) == {"state", "origin", "png", "width", "height"}
+        assert preview_frame["state"] == "preview" and preview_frame["origin"] == "https://example.com"
+    assert evaluate("popup.remove(), true")
     frame = tab.capture()
     assert struct.unpack_from(">II", base64.b64decode(frame["png"]), 16) == (frame["width"], frame["height"])
     click = {"frame_id": frame["frame_id"], "x": 30 / frame["width"], "y": 30 / frame["height"]}

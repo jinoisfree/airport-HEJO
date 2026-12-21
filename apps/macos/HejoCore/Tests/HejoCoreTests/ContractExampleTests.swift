@@ -274,6 +274,21 @@ let pluginCases: [String: ExampleCase] = [
     "secure-inputs-list-auth.json": .plugin {
         .model(["items": try await $0.secureInputs(topicID: "topic_example_1")])
     },
+    "secure-screen-waiting.json": .plugin {
+        let state = try await $0.secureInputScreenState(id: "sin_example_5", control: .init(id: "sin_example_5"))
+        #expect(state == .waiting)
+        return .verified
+    },
+    "secure-screen-preview.json": .plugin {
+        let state = try await $0.secureInputScreenState(id: "sin_example_5", control: .init(id: "sin_example_5"))
+        guard case .preview(let preview) = state else {
+            Issue.record("표시 전용 화면이 필요하다")
+            return .verified
+        }
+        #expect(preview.origin == "https://example.com")
+        #expect(preview.width == 1 && preview.height == 1)
+        return .verified
+    },
     "secure-screen-confirm.json": .plugin {
         let state = try await $0.secureInputScreenState(id: "sin_example_5", control: .init(id: "sin_example_5"))
         #expect(state == .confirm(origin: "https://example.com", confirmationID: "confirm_example_1"))
@@ -1651,7 +1666,7 @@ struct ContractExampleTests {
         }
     }
 
-    @Test("plugin/ HTTP 예시 343개로 PluginClient 요청·응답 재인코드와 오류 타입 확인")
+    @Test("plugin/ HTTP 예시 345개로 PluginClient 요청·응답 재인코드와 오류 타입 확인")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -1661,7 +1676,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 343)
+        #expect(checked == 345)
     }
 
     @Test("hermes/ 예시 13개를 HermesClient·PluginClient로 재생")
@@ -1680,14 +1695,14 @@ struct ContractExampleTests {
         #expect(checked == 13)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 351 + 이벤트 14 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 353 + 이벤트 14 + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(vaultCases).union(events).union(["events.sse"])
-        #expect(onDisk.count == 366)
+        #expect(onDisk.count == 368)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 14)
-        #expect(pluginCases.count == 343)
+        #expect(pluginCases.count == 345)
         #expect(vaultCases.count == 8)
         #expect(pluginCases.count + vaultCases.count + events.count + 1 == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")

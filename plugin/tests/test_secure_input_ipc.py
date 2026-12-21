@@ -19,6 +19,7 @@ _CALL = ("sample-profile", "sample-session", {"mode": "text", "label": "sample-l
 _FAILED = '{"status":"failed"}'
 _DONE = '{"status":"entered","length":64}'
 _UNKNOWN = '{"status":"unconfirmed"}'
+_DISCONNECTED = '{"status":"disconnected"}'
 
 
 def _client(root, ready, output):
@@ -93,11 +94,38 @@ def _exchange(root, perform, caller=_CALL, event=_CALL, *, effective_mode=None):
 
 
 @pytest.mark.parametrize("mode", ["text", "keypad"])
-@pytest.mark.parametrize("raw", ['{"status":"done"}', _FAILED, _UNKNOWN, '{"status":"expired"}', '{"status":"cancelled"}'])
+@pytest.mark.parametrize("raw", [
+    '{"status":"done"}', _FAILED, _UNKNOWN, '{"status":"expired"}', '{"status":"cancelled"}', _DISCONNECTED,
+])
 def test_redirect_uses_original_call_and_authenticated_screen_result(hermes_home, mode, raw):
     call = (*_CALL[:2], dict(_CALL[2], mode=mode))
     result = _exchange(hermes_home, lambda _: raw, call, call, effective_mode="screen")
     assert isinstance(result, ScreenResult) and result == raw
+
+
+@pytest.mark.parametrize("requested", ["screen", "text", "keypad"])
+@pytest.mark.parametrize("revoked", [False, True])
+def test_screen_wait_outlives_card_timeout_but_still_checks_authority(
+        hermes_home, monkeypatch, requested, revoked):
+    monkeypatch.setattr(ipc, "_RESULT_SECONDS", 0.1)
+    call = (*_CALL[:2], dict(_CALL[2], mode=requested))
+    active = True
+    checks = []
+
+    def perform(connected):
+        nonlocal active
+        time.sleep(0.2)
+        checks.append(connected())
+        active = not revoked
+        return '{"status":"done"}'
+
+    with ThreadPoolExecutor(1) as pool:
+        job = pool.submit(ipc.serve, hermes_home, *call, lambda: active, perform, effective_mode="screen")
+        reply = ipc.request(hermes_home, *call)
+        job.result(timeout=5)
+    assert checks == [True]
+    assert reply == (_UNKNOWN if revoked else '{"status":"done"}')
+    assert isinstance(reply, ScreenResult) == (requested != "screen" and not revoked)
 
 
 def test_redirect_rejects_entered_and_does_not_authenticate_rewritten_args(hermes_home):
@@ -342,7 +370,7 @@ def test_show_is_part_of_the_matched_call(hermes_home, monkeypatch):
     assert not called
 
 
-@pytest.mark.parametrize("raw", [_FAILED, '{"status":"cancelled"}', '{"status":"expired"}'])
+@pytest.mark.parametrize("raw", [_FAILED, '{"status":"cancelled"}', '{"status":"expired"}', _DISCONNECTED])
 def test_not_entered_result_reaches_tool_even_after_authority_is_lost(hermes_home, raw):
     """AC-UA-11: 아무것도 넣지 않은 것이 확정된 결과는 권한·전달이 끝난 뒤에도 그대로 도구에 간다."""
     active = threading.Event()
@@ -355,8 +383,9 @@ def test_not_entered_result_reaches_tool_even_after_authority_is_lost(hermes_hom
         return raw
 
     with ThreadPoolExecutor(1) as pool:
-        job = pool.submit(ipc.serve, hermes_home, *_CALL, active.is_set, perform)
-        assert ipc.request(hermes_home, *_CALL) == raw
+        call = (*_CALL[:2], dict(_CALL[2], mode="screen")) if raw == _DISCONNECTED else _CALL
+        job = pool.submit(ipc.serve, hermes_home, *call, active.is_set, perform)
+        assert ipc.request(hermes_home, *call) == raw
         job.result(timeout=5)
 
 

@@ -2119,36 +2119,47 @@ class DirectTab:
             raise ScreenStale
         return doc
 
+    async def _capture_png(self, conn: _Conn):
+        self._check()
+        png = (await conn.call("Page.captureScreenshot", {
+            "format": "png", "captureBeyondViewport": False, "fromSurface": True,
+        }))["data"]
+        raw = base64.b64decode(png, validate=True)
+        if raw[:16] != _PNG_SIGNATURE + b"\0\0\0\rIHDR":
+            raise ScreenStale
+        width, height = struct.unpack_from(">II", raw, 16)
+        if not width or not height:
+            raise ScreenStale
+        return raw, png, width, height
+
     async def _snapshot(self, conn: _Conn, doc: _Document, expected: _DirectFrame | None = None):
         sessions = _FrameSessions(conn)
-        await sessions.attach()
-
         binding = doc.frame_id, doc.loader_id
 
-        async def state():
+        async def state(*, attach=False):
             self._check()
-            path, node, view = await _input_state(conn, sessions, binding, require_https=True)
+            try:
+                if attach:
+                    await sessions.attach()
+                path, node, view = await _input_state(conn, sessions, binding, require_https=True)
+            except _Refused:
+                if expected is not None:
+                    raise
+                return None
             if (path[0] != doc or (expected and (path, node, view) != expected.state)
                     or await _top_document(conn) != binding):
                 raise ScreenStale
             return path, node, view
 
         # 커서 반 주기 안에서만 픽셀 일치를 다시 본다. 입력 이벤트는 이 반복 밖에서 보낸다.
-        before = await state()
-        initial_focus = before[:2]
+        before = await state(attach=True)
+        initial_focus = before and before[:2]
         settle_until = time.monotonic() + 0.6
         for retry_delay in (0.1, 0.4, None):
-            self._check()
-            png = (await conn.call("Page.captureScreenshot", {
-                "format": "png", "captureBeyondViewport": False, "fromSurface": True,
-            }))["data"]
-            raw = base64.b64decode(png, validate=True)
-            if raw[:16] != _PNG_SIGNATURE + b"\0\0\0\rIHDR":
-                raise ScreenStale
-            width, height = struct.unpack_from(">II", raw, 16)
-            after = await state()
-            if not width or not height or after[:2] != initial_focus:
-                raise ScreenStale
+            raw, png, width, height = await self._capture_png(conn)
+            after = await state() if before else None
+            if not after or after[:2] != initial_focus:
+                break
             if before == after:
                 digest = hashlib.sha256(raw).digest()
                 if expected is None or digest == expected.digest:
@@ -2168,11 +2179,14 @@ class DirectTab:
                         break
                     view = current
                 else:
-                    raise ScreenStale
+                    break
             before = await state()
-            if before[:2] != initial_focus:
-                raise ScreenStale
-        raise ScreenStale
+            if not before or before[:2] != initial_focus:
+                break
+        # 초점 경로의 출처나 화면 위치가 불명확해도 같은 활성 문서의 그림은 표시할 수 있다.
+        if expected is not None or await self._active(conn) != doc:
+            raise ScreenStale
+        return None, None, png, width, height
 
     def capture(self) -> dict:
         async def read(conn):
@@ -2192,6 +2206,8 @@ class DirectTab:
                 self._document = doc
                 raise ScreenStale
             state, digest, png, width, height = await self._snapshot(conn, doc)
+            if state is None:
+                return {"state": "preview", "origin": doc.origin, "png": png, "width": width, "height": height}
             self._last = _DirectFrame(identifier, time.monotonic() + IDLE_SECONDS, doc, state, digest)
             return {"frame_id": identifier, "origin": doc.origin, "png": png, "width": width, "height": height}
 

@@ -12,7 +12,7 @@ import pytest
 
 from hejo_app.head.browser_control import take_browser, wait_for_browser
 from hejo_app.head.secure_input import DONE, EXPIRED, UNCONFIRMED, SecureInputs
-from hejo_app.head.secure_screen_protocol import ScreenStale
+from hejo_app.head.secure_screen_protocol import ScreenStale, ScreenUnavailable
 
 OWNER = "0a" * 32
 OTHER = "b1" * 32
@@ -133,7 +133,7 @@ def test_invalid_or_stale_actions_do_not_extend_control(card):
     now.return_value = 15
     assert not store.screen_live(req)
     assert store.screen_action(req, None, control=OTHER) is None
-    assert store.wait(req) == {"status": EXPIRED}
+    assert store.wait(req) == {"status": "disconnected"}
     assert screen.mock_calls == [call.capture(), call.apply(INPUT), call.close()]
 
 
@@ -147,8 +147,78 @@ def test_control_expiring_during_authorization_cannot_be_renewed(card):
 
     req.live = authorize
     assert store.screen_action(req, None, control=OWNER) is None
-    assert store.wait(req) == {"status": EXPIRED}
+    assert store.wait(req) == {"status": "disconnected"}
     assert screen.mock_calls == [call.capture(), call.close()]
+
+
+@pytest.mark.parametrize("delay", [ScreenStale, ScreenUnavailable, {
+    "state": "preview", "png": "picture", "width": 1, "height": 1, "origin": "https://example.com",
+}])
+def test_owner_get_keeps_control_without_granting_input_until_ready(card, delay):
+    store, req, screen, now = card
+    frame = {"frame_id": "frame"}
+    screen.capture.side_effect = [delay, frame, delay, delay, frame]
+    for instant in (0, 14, 28, 42, 56):
+        now.return_value = instant
+        if instant in (14, 56):
+            assert store.screen_action(req, None, control=OWNER) == frame
+            continue
+        if delay is ScreenStale:
+            with pytest.raises(ScreenStale):
+                store.screen_action(req, None, control=OWNER)
+        else:
+            expected = {"state": "waiting"} if delay is ScreenUnavailable else delay
+            assert store.screen_action(req, None, control=OWNER) == expected
+        with pytest.raises(ScreenStale):
+            store.screen_action(req, None, control=OTHER)
+        for body in (INPUT, {"confirmation_id": "old"}):
+            with pytest.raises(ScreenStale):
+                store.screen_action(req, body, control=OWNER)
+        with pytest.raises(ScreenStale):
+            store.claim(req.id, control=OWNER)
+        screen.apply.assert_not_called()
+    assert store.screen_action(req, INPUT, control=OWNER) == {"applied": True}
+    assert store.finish(store.claim(req.id, control=OWNER), DONE) == DONE
+
+
+def test_unclaimed_screen_expires_after_300_seconds(card):
+    store, req, screen, now = card
+    now.return_value = 299
+    assert store.get(req.id) is req
+    with pytest.raises(ScreenStale):
+        store.screen_action(req, None, control=None)
+    now.return_value = 300
+    assert store.screen_action(req, None, control=OWNER) is None
+    assert store.wait(req) == {"status": EXPIRED}
+    screen.capture.assert_not_called()
+
+
+@pytest.mark.parametrize("finish", ["done", "disconnected", "busy"])
+def test_connected_screen_has_no_input_deadline_but_completion_is_bounded(card, finish):
+    store, req, screen, now = card
+    assert store.list("topic")[0]["expires"] == 0
+    screen.capture.side_effect = ScreenUnavailable
+    for instant in range(0, 611, 10):
+        now.return_value = instant
+        assert store.screen_action(req, None, control=OWNER) == {"state": "waiting"}
+    assert store.list("topic")[0]["expires"] == 0
+    if finish == "disconnected":
+        now.return_value = 625
+        assert store.get(req.id) is None
+        assert store.wait(req) == {"status": "disconnected"}
+        return
+    screen.capture.side_effect = None
+    assert store.screen_action(req, None, control=OWNER) == {"frame_id": "frame"}
+    assert store.screen_action(req, INPUT, control=OWNER) == {"applied": True}
+    assert store.claim(req.id, control=OWNER) is req
+    assert store.can_send(req)
+    if finish == "done":
+        assert store.finish(req, DONE) == DONE
+    else:
+        now.return_value = 625
+        assert not store.can_send(req)
+        store.poll_seconds = 0
+        assert store.wait(req) == {"status": UNCONFIRMED}
 
 
 def test_successful_get_and_post_renew_until_idle_then_discard(card):

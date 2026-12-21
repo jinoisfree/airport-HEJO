@@ -19,9 +19,14 @@ IDLE_SECONDS = 15
 class BrowserControl:
     _owner: str | None = field(default=None, repr=False)
     _last: float = 0
+    _screen_key: str | None = None
+
+    @property
+    def claimed(self) -> bool:
+        return self._owner is not None
 
     def expired(self, now: float) -> bool:
-        return self._owner is not None and not self._last <= now < self._last + IDLE_SECONDS
+        return self.claimed and not self._last <= now < self._last + IDLE_SECONDS
 
     def remaining(self, now: float) -> float:
         return 0 if self.expired(now) else self._last + IDLE_SECONDS - now
@@ -36,9 +41,21 @@ class BrowserControl:
             raise ScreenStale
 
     def renew(self, started: float) -> float:
-        """전송 직전에도 이번 요청 시각을 검사한다. 거절되면 이전 시각으로 되돌린다."""
+        """전송 직전에도 이번 요청 시각을 검사한다. 거절된 입력만 이전 시각으로 되돌린다."""
         previous, self._last = self._last, started
         return previous
+
+    def screen_received(self, frame: dict) -> None:
+        """화면 카드의 최근 조회에서 허용한 조작 종류만 기억한다."""
+        self._screen_key = None
+        if frame.get("state") == "confirm" and frame.get("confirmation_id"):
+            self._screen_key = "confirmation_id"
+        elif "state" not in frame and frame.get("frame_id"):
+            self._screen_key = "frame_id"
+
+    def require_screen(self, key: str) -> None:
+        if self._screen_key != key:
+            raise ScreenStale
 
 
 def _lock_file(profile: str) -> BinaryIO:

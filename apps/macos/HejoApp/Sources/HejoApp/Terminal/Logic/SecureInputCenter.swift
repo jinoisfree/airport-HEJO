@@ -77,6 +77,8 @@ final class SecureInputCenter {
     /// 인증 카드와 확대 보기가 같은 화면을 읽는다. 일반 미리보기에는 넘기지 않는다.
     enum ScreenState: CustomStringConvertible, CustomReflectable {
         case loading
+        case waiting
+        case preview(origin: String)
         case confirm(origin: String, confirmationID: String)
         case ready(SecureScreenFrame, until: Date)
         case message(String)
@@ -113,7 +115,7 @@ final class SecureInputCenter {
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var refreshGeneration = 0
     @ObservationIgnored private var noticeGeneration = 0
-    /// 닫은 카드 id → 만료 시각. `stop()`으로 지우지 않는다(주제를 다시 열어도 늦은 목록이 되살리지 못한다).
+    /// 닫은 카드 id → 기록 정리 시각. `stop()`으로 지우지 않는다(주제를 다시 열어도 늦은 목록이 되살리지 못한다).
     @ObservationIgnored private var closed: [String: Date] = [:]
     /// 창을 닫거나 주제를 다시 열어도 같은 요청은 자동으로 열지 않는다.
     @ObservationIgnored private var autoOpened: [String: Date] = [:]
@@ -232,6 +234,12 @@ final class SecureInputCenter {
 
     private func apply(_ result: [SecureInputRequest]?) {
         let now = now()
+        // 입력 시한이 없는 요청은 목록에서 사라진 뒤 단절 유예 시간만큼만 이력을 보존한다.
+        for item in result ?? items where item.expiresAt == .distantFuture {
+            let until = historyDeadline(item)
+            if closed[item.id] != nil { closed[item.id] = until }
+            if autoOpened[item.id] != nil { autoOpened[item.id] = until }
+        }
         closed = closed.filter { $0.value > now }
         autoOpened = autoOpened.filter { $0.value > now }
         let known = Set(items.map(\.id))
@@ -410,7 +418,7 @@ final class SecureInputCenter {
 
     /// 카드를 닫는다. 닫은 기록은 세대와 무관하게 남긴다(늦은 목록이 되살리지 못하게).
     private func close(_ item: SecureInputRequest, generation: Int) {
-        closed[item.id] = item.expiresAt
+        closed[item.id] = historyDeadline(item)
         guard generation == self.generation else { return }
         setItems(items.filter { $0.id != item.id })
     }
@@ -433,8 +441,12 @@ final class SecureInputCenter {
         guard item.mode == .screen, items.contains(item), closed[item.id] == nil,
               !Self.isExpired(item, now: now()), !sending.contains(item.id),
               autoOpened[item.id] == nil else { return false }
-        autoOpened[item.id] = item.expiresAt
+        autoOpened[item.id] = historyDeadline(item)
         return true
+    }
+
+    private func historyDeadline(_ item: SecureInputRequest) -> Date {
+        item.expiresAt == .distantFuture ? now().addingTimeInterval(Self.screenTTL) : item.expiresAt
     }
 
     func dismissScreen(_ item: SecureInputRequest) {
@@ -481,10 +493,7 @@ final class SecureInputCenter {
             }
             do { try await Task.sleep(for: delay) } catch { return }
             guard !Task.isCancelled, controls[item.id] != nil else { return }
-            switch screens[item.id] {
-            case .ready, .confirm, .message, nil: await loadScreen(item)
-            default: continue
-            }
+            await loadScreen(item)
         }
     }
 
@@ -501,10 +510,7 @@ final class SecureInputCenter {
         nextLoadToken += 1
         let token = nextLoadToken
         loadTokens[id] = token
-        switch screens[id] {
-        case .ready, .confirm: break
-        default: screens[id] = .loading
-        }
+        if screens[id] == nil { screens[id] = .loading }
         // 네트워크 왕복 시간까지 포함해 전송 가능 시간을 보수적으로 제한한다.
         let deadline = min(item.expiresAt, now().addingTimeInterval(Self.screenTTL))
         do {
@@ -518,7 +524,9 @@ final class SecureInputCenter {
                 if case .ready = screens[id] { canRetry = true } else { canRetry = firstLoad }
                 discardPending(id)
                 clearPreview(id)
-                screens[id] = .message(Self.screenChanged)
+                if screenDeadlines[id] != nil {
+                    screens[id] = .message(Self.screenChanged)
+                }
                 guard canRetry else { throw error }
                 if firstLoad { try await Task.sleep(for: Self.activeInterval) }
                 guard loadTokens[id] == token else { return }
@@ -538,6 +546,14 @@ final class SecureInputCenter {
             screenDeadlines[id] = deadline
             if previews[id] != nil { clearPreview(id) }
             switch state {
+            case .waiting:
+                discardPending(id)
+                decodedScreens[id] = nil
+                screens[id] = .waiting
+            case .preview(let preview):
+                discardPending(id)
+                decodedScreens[id] = decoded
+                screens[id] = .preview(origin: preview.origin)
             case .confirm(let origin, let confirmationID):
                 discardPending(id)
                 decodedScreens[id] = nil
@@ -563,14 +579,6 @@ final class SecureInputCenter {
             } else {
                 clearPreview(id)
             }
-            // 첫 화면을 받은 기기만 전환 중의 stale 뒤 남은 시간 안에 재조회할 수 있다.
-            if failure == .stale, let previous = screenDeadlines[id], now() < previous {
-                discardPending(id)
-                loadTokens[id] = nil
-                refreshingScreens.remove(id)
-                screens[id] = .message(Self.screenChanged)
-                return
-            }
             switch error {
             case HejoError.unauthorized, HejoError.forbidden:
                 purgePicture(id)
@@ -587,14 +595,25 @@ final class SecureInputCenter {
                 discardPending(id)
                 loadTokens[id] = nil
                 refreshingScreens.remove(id)
-                screenDeadlines[id] = nil
-                screens[id] = .message(Self.screenUnavailable)
+                // 같은 증명으로 연결을 확인했던 기기만 GET 거절 중에도 연결 기한을 갱신한다.
+                if failure == .stale, screenDeadlines[id] != nil, !Task.isCancelled {
+                    screenDeadlines[id] = deadline
+                    screens[id] = .message(Self.screenChanged)
+                } else {
+                    screenDeadlines[id] = nil
+                    screens[id] = .message(Self.screenUnavailable)
+                }
             }
         }
     }
 
     @discardableResult
     func expireScreen(_ item: SecureInputRequest) -> Bool {
+        if Self.isExpired(item, now: now()), items.contains(item), !sending.contains(item.id) {
+            setItems(items.filter { $0.id != item.id })
+            notice = Self.expiredNotice
+            return true
+        }
         guard let deadline = screenDeadlines[item.id], now() >= deadline else { return false }
         purgePicture(item.id)
         screens[item.id] = .message(Self.screenExpired)

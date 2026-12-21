@@ -62,6 +62,26 @@ struct SecureScreenTests {
         #expect(requests[4].bodyJSON == .object(["action": .string("done")]))
     }
 
+    @Test("화면 요청만 만료값 0을 무기한으로 읽고 이전 서버의 양수 시각은 유지한다")
+    func screenExpiration() async throws {
+        server.stub(.json(200, """
+        {"items":[
+          {"id":"live","mode":"screen","label":"인증","origin":"현재 탭","expires":0},
+          {"id":"legacy","mode":"screen","label":"인증","origin":"격리 창","expires":1899996400},
+          {"id":"invalid","mode":"screen","label":"인증","origin":"현재 탭","expires":-1},
+          {"id":"text","mode":"text","label":"인증","origin":"https://example.com","expires":0},
+          {"id":"keypad","mode":"keypad","label":"인증","origin":"https://example.com","expires":0},
+          {"id":"picture","mode":"picture","label":"인증","origin":"https://example.com","expires":0},
+          {"id":"wait","mode":"wait","label":"인증","origin":"https://example.com","expires":0}
+        ]}
+        """))
+        let items = try await api.secureInputs(topicID: "t1")
+        try #require(items.map(\.id) == ["live", "legacy"])
+        #expect(items[0].expires == 0)
+        #expect(items[0].expiresAt == .distantFuture)
+        #expect(items[1].expiresAt == Date(timeIntervalSince1970: 1899996400))
+    }
+
     @Test("화면을 열 때마다 새 증명을 만들고 다른 요청에는 보내지 않는다")
     func isolation() async throws {
         success(frame)
@@ -114,6 +134,53 @@ struct SecureScreenTests {
         #expect(requests[1].bodyJSON == .object(["confirmation_id": .string("confirm_example_1")]))
         #expect(requests[2].bodyJSON == .object(["frame_id": .string("a"), "scroll": .number(-800)]))
         #expect(requests[3].bodyJSON == .object(["frame_id": .string("b"), "scroll": .number(800)]))
+    }
+
+    private var preview: String {
+        frame.replacingOccurrences(of: #""frame_id":"frame_example_1""#, with: #""state":"preview""#)
+    }
+
+    @Test("대기와 표시 전용 화면은 입력용 화면으로 사용할 수 없고 같은 증명으로 조회만 이어간다")
+    func readiness() async throws {
+        let control = SecureScreenControl(id: "s")
+        success(#"{"state":"waiting"}"#)
+        let waiting = try await api.secureInputScreenState(id: "s", control: control)
+        #expect(waiting == .waiting)
+        await #expect(throws: HejoError.self) { try await api.secureInputScreen(id: "s", control: control) }
+        success(preview)
+        guard case .preview(let image) = try await api.secureInputScreenState(id: "s", control: control) else {
+            Issue.record("표시 전용 화면이 필요하다")
+            return
+        }
+        #expect(String(reflecting: image) == "SecureScreenPreview")
+        #expect(Mirror(reflecting: image).children.isEmpty)
+        await #expect(throws: HejoError.self) { try await api.secureInputScreen(id: "s", control: control) }
+        success(frame)
+        let ready = try await api.secureInputScreen(id: "s", control: control)
+        #expect(ready.preview == image)
+        let proof = try #require(server.requests.first?.header("X-Hejo-Control"))
+        #expect(server.requests.count == 5)
+        #expect(server.requests.allSatisfy { $0.method == "GET" && $0.header("X-Hejo-Control") == proof })
+    }
+
+    @Test("대기와 표시 전용 화면에서 권한 혼합, 잘못된 그림, 캐시 허용을 거절한다")
+    func invalidPreviews() async {
+        for response in [
+            #"{"state":"waiting","frame_id":"f"}"#,
+            #"{"state":"waiting","origin":"https://example.com"}"#,
+            preview.replacingOccurrences(of: "}", with: #","frame_id":"f"}"#),
+            preview.replacingOccurrences(of: "preview", with: "unknown"),
+            preview.replacingOccurrences(of: "https:", with: "http:"),
+            preview.replacingOccurrences(of: "iVBOR", with: "ZZZZZ"),
+            preview.replacingOccurrences(of: #""width":1"#, with: #""width":2"#)
+        ] {
+            success(response)
+            await #expect(throws: HejoError.self) { try await api.secureInputScreenState(id: "s", control: .init(id: "s")) }
+        }
+        for response in [#"{"state":"waiting"}"#, preview] {
+            server.stub(.json(200, response))
+            await #expect(throws: HejoError.self) { try await api.secureInputScreenState(id: "s", control: .init(id: "s")) }
+        }
     }
 
     @Test("출처 없는 구형 화면·상태 혼합·잘못된 전환을 거부한다")

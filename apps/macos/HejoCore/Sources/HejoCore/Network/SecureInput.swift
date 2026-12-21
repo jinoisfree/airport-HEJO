@@ -20,7 +20,7 @@ public struct SecureInputRequest: Sendable, Equatable, Identifiable, Codable {
     public let label: String
     /// 전용 화면 목록에서는 "현재 탭"(이전 서버는 "격리 창")이며 실제 출처는 화면 조회 시 받는다. 다른 방식은 페이지 출처다.
     public let origin: String
-    /// 만료 시각(Unix 초).
+    /// 만료 시각(Unix 초). 화면 요청의 0은 연결 중 입력 시한이 없음을 뜻한다.
     public let expires: Int
     /// 카드에 보일 그림(QR·확인 숫자)이 있다. `wait`에서만 참일 수 있고 그 밖의 방식에서는 늘 거짓이다.
     public let image: Bool
@@ -59,7 +59,10 @@ public struct SecureInputRequest: Sendable, Equatable, Identifiable, Codable {
     }
 
     /// 만료 시각.
-    public var expiresAt: Date { Date(timeIntervalSince1970: TimeInterval(expires)) }
+    public var expiresAt: Date {
+        if mode == .screen && expires == 0 { return .distantFuture }
+        return Date(timeIntervalSince1970: TimeInterval(expires))
+    }
 
     /// 형식 검사를 통과한 값만 받는다. 값이 틀린 항목은 카드로 보이지 않는다.
     static func validated(
@@ -72,7 +75,7 @@ public struct SecureInputRequest: Sendable, Equatable, Identifiable, Codable {
         if mode == .screen {
             guard origin == "현재 탭" || origin == "격리 창", !image, SecureScreenFrame.validID(id), id != ".", id != ".." else { return nil }
         }
-        guard expires > 0 else { return nil }
+        guard expires > 0 || (mode == .screen && expires == 0) else { return nil }
         return SecureInputRequest(id: id, mode: mode, label: label, origin: origin, expires: expires, image: image)
     }
 

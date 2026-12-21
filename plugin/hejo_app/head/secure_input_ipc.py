@@ -169,21 +169,33 @@ def request(root, profile, session, args):
             nonce = secrets.token_bytes(_SIZE)
             channel.sendall(nonce)
             challenges = nonce + _read(channel, _SIZE, deadline)
-            _require(hmac.compare_digest(_read(channel, _SIZE, deadline), _tag(context, challenges, b"web")))
+            # 결과를 기다리기 전에 양쪽이 화면 전환을 대조한다. 일반 입력은 기존 기한을 유지한다.
+            proof = _read(channel, _SIZE, deadline)
+            redirected = hmac.compare_digest(proof, _tag(context, challenges, b"web-screen"))
+            mode = args["mode"]
+            if redirected:
+                mode = checked_mode(mode, "screen")
+                _require(mode != args["mode"])
+            else:
+                _require(hmac.compare_digest(proof, _tag(context, challenges, b"web")))
             # 마지막 대조값을 보내기 시작하면 상대가 이미 요청을 처리했을 수 있다.
             stage = "ipc_response"
-            channel.sendall(_tag(context, challenges, b"tool"))
-            deadline = monotonic() + _RESULT_SECONDS
+            channel.sendall(_tag(context, challenges, b"tool-screen" if redirected else b"tool"))
+            if mode == "screen":
+                # 화면 연결과 최초 연결 전 만료는 웹의 요청 저장소가 관리한다.
+                # 결과 시작 또는 EOF까지 기다리되, 부분 응답과 끝맺음은 기한 안에 검증한다.
+                select.select([channel], [], [])
+                deadline = monotonic() + _JOIN_SECONDS
+            else:
+                deadline = monotonic() + _RESULT_SECONDS
             payload = _read(channel, 2, deadline)
             _require(hmac.compare_digest(_read(channel, _SIZE, deadline), _tag(context, challenges, payload)))
             channel.settimeout(_remaining(deadline))
             _require(not channel.recv(1))
             code, length = payload
-            if code & _SCREEN_REDIRECT:
-                mode = checked_mode(args["mode"], "screen")
-                _require(mode != args["mode"])
-                return ScreenResult(_result(RESULT_STATES[code ^ _SCREEN_REDIRECT], length, mode))
-            return _result(RESULT_STATES[code], length, args["mode"])
+            _require(bool(code & _SCREEN_REDIRECT) == redirected)
+            result = _result(RESULT_STATES[code & ~_SCREEN_REDIRECT], length, mode)
+            return ScreenResult(result) if redirected else result
     except Exception:
         if stage == "ipc_response":
             return _result(UNCONFIRMED, 0, args["mode"])
@@ -219,15 +231,16 @@ def serve(root, profile, session, args, live, perform, *, effective_mode=None):
                 _require(_peer_uid(channel) == os.geteuid() and _unchanged(path, directories, bound))
                 challenges = _read(channel, _SIZE, deadline) + secrets.token_bytes(_SIZE)
                 _require(live() and not select.select([channel, listener], [], [], 0)[0])
-                channel.sendall(challenges[_SIZE:] + _tag(context, challenges, b"web"))
-                _require(hmac.compare_digest(_read(channel, _SIZE, deadline), _tag(context, challenges, b"tool")))
+                channel.sendall(challenges[_SIZE:] + _tag(context, challenges, b"web-screen" if redirect else b"web"))
+                proof = _tag(context, challenges, b"tool-screen" if redirect else b"tool")
+                _require(hmac.compare_digest(_read(channel, _SIZE, deadline), proof))
                 _remaining(deadline)
-                deadline = monotonic() + _RESULT_SECONDS
+                deadline = None if mode == "screen" else monotonic() + _RESULT_SECONDS
 
                 def intact():
                     """통로 자체가 그대로다(기한 안, 같은 소켓 파일, 추가 연결·데이터 없음)."""
                     try:
-                        return (monotonic() < deadline and _unchanged(path, directories, bound)
+                        return ((deadline is None or monotonic() < deadline) and _unchanged(path, directories, bound)
                                 and not select.select([channel, listener], [], [], 0)[0])
                     except (OSError, ValueError):
                         return False
@@ -245,7 +258,7 @@ def serve(root, profile, session, args, live, perform, *, effective_mode=None):
                 result = validate_result(raw, mode)
                 payload = bytes((redirect | RESULT_STATES.index(result["status"]), result.get("length", 0)))
                 stage = "ipc_send"
-                # 미입력이 확정된 결과(failed·cancelled·expired)는 권한·전달 상태와 무관하게 그대로 보낸다(통로 변조만 막는다).
+                # 화면 연결이 끊겨도 IPC가 온전하면 미입력이 확정된 결과는 권한·전달 상태와 무관하게 그대로 보낸다.
                 # 입력했을 수 있는 결과는 권한까지 다시 확인하고, 보내지 못하면 도구는 unconfirmed다.
                 _require(intact() if result["status"] in NOT_ENTERED else connected())
                 channel.setblocking(False)

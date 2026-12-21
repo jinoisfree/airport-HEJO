@@ -47,6 +47,33 @@ def test_delayed_document_check_rejects_new_loader_and_shutdown(monkeypatch, err
         screen.capture()
 
 
+@pytest.mark.parametrize("recover", [False, True])
+def test_delayed_tab_keeps_preview_connection_but_waits_for_input_frame(monkeypatch, recover):
+    screens = SecureScreens()
+    frames = iter([{"state": "preview"}, {"frame_id": "new"}])
+    connections = []
+
+    def connected(tab, operation):
+        connections.append(tab)
+        return active_document(tab, operation)
+
+    monkeypatch.setattr(browser_cdp.DirectTab, "_run", connected)
+    monkeypatch.setattr(browser_cdp.DirectTab, "capture", lambda tab: next(frames))
+    screen = screens.direct(KEY, CDP, BINDING, lambda: True, allow_delay=True)
+    assert screen.capture() == {"state": "preview"}
+    with pytest.raises(ScreenStale):
+        screen.apply({"frame_id": "old", "key": "Enter"})
+    assert screens.blocks_preview(OTHER[0], OTHER[2])
+    if recover:
+        assert screen.capture() == {"frame_id": "new"}
+        screen.complete()
+    else:
+        with pytest.raises(ScreenStale):
+            screen.complete()
+    assert len(connections) == 1
+    assert not screens.blocks_preview(OTHER[0], OTHER[2])
+
+
 def test_direct_blocks_all_profiles_and_only_releases_its_own_tab(monkeypatch):
     monkeypatch.setattr(browser_cdp.DirectTab, "_run", active_document)
     screens = SecureScreens()
@@ -126,7 +153,26 @@ def opened(monkeypatch):
         screens.shutdown()
 
 
-def test_transfer_existing_redirect_once_and_close_on_done(opened):
+def _screen_page(monkeypatch, pipe, *, revoke=None):
+    call = pipe.call
+
+    def result_page(method, params=None, session_id=None):
+        if method == "Page.createIsolatedWorld" and params.get("worldName"):
+            return {"executionContextId": 9}
+        if method == "Runtime.evaluate":
+            return {"result": {"value": True if params.get("returnByValue") else None}}
+        if method == "Page.getLayoutMetrics":
+            return {"cssVisualViewport": {"clientWidth": 1, "clientHeight": 1}}
+        if method == "Page.captureScreenshot":
+            return {"data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB"}
+        if method == "Target.detachFromTarget" and revoke is not None:
+            revoke.set()
+        return call(method, params, session_id)
+
+    monkeypatch.setattr(pipe, "call", result_page)
+
+
+def test_transfer_existing_redirect_once_and_close_on_done(opened, monkeypatch):
     sessions, screens, pipe = opened
     pipe.frame.update(url="https://login.example.com/", securityOrigin="https://login.example.com")
     screen = screens.handoff(sessions, KEY, lambda: True)
@@ -148,6 +194,10 @@ def test_transfer_existing_redirect_once_and_close_on_done(opened):
     with pytest.raises(ScreenStale):
         screen.apply({"start": URL})
     assert [args for method, args, _ in pipe.calls if method == "Target.createTarget"] == [{"url": URL}]
+    with pytest.raises(ScreenStale):
+        store.claim(req.id, control=CONTROL)
+    _screen_page(monkeypatch, pipe)
+    assert "frame_id" in store.screen_action(req, None, control=CONTROL)
     assert store.finish(store.claim(req.id, control=CONTROL), "done") == "done"
     assert not pipe.alive and not screens.blocks_preview("atlas", "topic")
     with pytest.raises(PermissionError):
@@ -170,22 +220,7 @@ def test_done_rechecks_delivery_and_returns_same_tab(opened, monkeypatch, revoke
                              resume_live=authorized)
     req = store.create(profile=KEY[0], session=KEY[1], topic_id=KEY[2], label="인증",
                        mode="screen", focus=screen, live=authorized)
-    call = pipe.call
-
-    def result_page(method, params=None, session_id=None):
-        if method == "Page.createIsolatedWorld" and params.get("worldName"):
-            return {"executionContextId": 9}
-        if method == "Runtime.evaluate":
-            return {"result": {"value": True if params.get("returnByValue") else None}}
-        if method == "Page.getLayoutMetrics":
-            return {"cssVisualViewport": {"clientWidth": 1, "clientHeight": 1}}
-        if method == "Page.captureScreenshot":
-            return {"data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB"}
-        if method == "Target.detachFromTarget" and revoke_at_resume:
-            revoked.set()
-        return call(method, params, session_id)
-
-    monkeypatch.setattr(pipe, "call", result_page)
+    _screen_page(monkeypatch, pipe, revoke=revoked if revoke_at_resume else None)
     pipe.frame.update(loaderId="result", url="https://example.com/result")
     assert store.screen_action(req, None, control=CONTROL)["frame_id"]
     for action in ({"action": "read"}, {"action": "open", "url": URL}):

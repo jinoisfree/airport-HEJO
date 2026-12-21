@@ -118,3 +118,52 @@ async def test_help_on_same_document_and_delivery(tmp_path, monkeypatch, caplog,
             (topic,),
         ).fetchall()
         assert rows == [(delivery, "done", reply["id"], "작업 재개")]
+
+
+@async_test
+async def test_preview_polling_keeps_help_alive_until_focus_returns(tmp_path, monkeypatch):
+    """표시 전용 첫 화면부터 15초 넘게 조회한 뒤 같은 요청에서 입력하고 도구에 반환한다."""
+    root = tmp_path / "hermes_root"
+    root.mkdir(mode=0o700)
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    monkeypatch.delenv("HERMES_DASHBOARD_SESSION_TOKEN", raising=False)
+    html = HTML + b'<iframe id=popup sandbox srcdoc="<input>"></iframe>'
+    async with existing_tab(html) as (conn, session, endpoint, binding):
+        monkeypatch.setattr(browser_cdp, "cdp_url_for", lambda _: endpoint)
+
+        async def help_user(env, topic):
+            [item] = (await env.ok(await env.get(f"/topics/{topic}/secure-inputs")))["items"]
+            path = "/secure-inputs/" + item["id"]
+            screen = path + "/screen"
+            env.client.headers["X-Hejo-Control"] = secrets.token_hex(32)
+            assert await _evaluate(conn, session, "popup.focus(), document.activeElement===popup")
+
+            # 실제 단절 한도(15초)를 넘기는 동안 소유자의 GET만으로 연결을 유지한다.
+            for index in range(5):
+                if index:
+                    await asyncio.sleep(4)
+                response = await env.get(screen)
+                assert response.headers["cache-control"] == "no-store"
+                frame = await env.ok(response)
+                assert set(frame) == {"state", "origin", "png", "width", "height"}
+                assert frame["state"] == "preview" and frame["origin"] == "https://example.com"
+                assert frame["png"] and frame["width"] > 0 and frame["height"] > 0
+
+            for rejected in (
+                await env.post(screen, {"frame_id": secrets.token_hex(16), "text": "blocked"}),
+                await env.post(path, {"action": "done"}),
+            ):
+                assert rejected.status_code == 409 and rejected.json()["error"]["code"] == "secure_input_stale"
+            assert await _evaluate(conn, session, "popup.remove(), field.focus(), field.value===''")
+            ready = await env.ok(await env.get(screen))
+            body = {"frame_id": ready["frame_id"], "text": "resumed"}
+            assert await env.ok(await env.post(screen, body)) == {"applied": True}
+            assert await _evaluate(conn, session, "field.value==='resumed'")
+            assert await env.ok(await env.post(path, {"action": "done"})) == {"state": "done"}
+            assert (await env.get(screen)).status_code == 404
+
+        async with gateway(root) as (call, env, topic):
+            args = {"mode": "screen", "label": "화면 도움"}
+            assert await call("hejo_secure_input", args, help_user, binding=binding) == {"status": "done"}
+        frame = (await conn.call("Page.getFrameTree", {}, session))["frameTree"]["frame"]
+        assert (frame["id"], frame["loaderId"]) == binding
