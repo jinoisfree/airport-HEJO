@@ -1,0 +1,24 @@
+{
+  "method": "PUT",
+  "path": "/api/plugins/hejo_app/agents/default/toolsets/hejo_head",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "enabled": false
+    }
+  },
+  "status": 409,
+  "response": {
+    "error": {
+      "code": "head_tool_required",
+      "message": "헤드 지정을 해제해야 이 도구를 끌 수 있습니다.",
+      "details": {
+        "profile": "default"
+      }
+    }
+  }
+}
