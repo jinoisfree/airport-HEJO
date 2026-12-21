@@ -109,16 +109,39 @@ OBSERVED learning control_has_soul=yes
 OBSERVED learning control_has_skill=yes
 OBSERVED learning fresh_config_keys=_config_version,model,voice
 PASS learning M1
-FAIL learning M2: 기본 설정에 skills.creation_nudge_interval 없음
-FAIL learning M3: 압축 미실행
-FAIL learning M4: 스킬 생성 미확인
+OBSERVED learning review_started=yes
+OBSERVED learning review_memory_scope=yes
+OBSERVED learning review_requests=3
+OBSERVED learning review_skill_scope=yes
+OBSERVED learning review_memory_tool_result=ok
+OBSERVED learning review_saw_marker=yes
+OBSERVED learning review_memory_written=yes
+OBSERVED learning review_chars=22270
+OBSERVED learning default_memory_interval=10
+OBSERVED learning default_skill_interval=unset
+PASS learning M2
+OBSERVED learning skill_tool_result=ok
+OBSERVED learning skill_event=yes
+OBSERVED learning skill_actions=created
+OBSERVED learning skill_has_name=yes
+OBSERVED learning skill_has_session=yes
+OBSERVED learning skill_listed=yes
+PASS learning M4
+OBSERVED learning compaction_turns=3
+OBSERVED learning compaction_event=yes
+OBSERVED learning compaction_kind=summarize
+OBSERVED learning compaction_keys=after_tokens,before_tokens,kind,messages_removed,old_session_id,reason,session_id,telemetry_schema_version
+OBSERVED learning compaction_session_changed=none
+OBSERVED learning compaction_session_known=yes
+PASS learning M3
+OBSERVED learning provider_memory_tool_result=ok
 OBSERVED learning provider_initialize=yes
 OBSERVED learning provider_prefetch=yes
 OBSERVED learning provider_sync_turn=yes
-OBSERVED learning provider_memory_write=no
+OBSERVED learning provider_memory_write=yes
 OBSERVED learning provider_has_session=yes
 OBSERVED learning provider_other_homes=0
 PASS learning M5
 PASS 외부 호출 0건(게이트웨이 프로세스의 루프백 밖 연결, lsof 2초 간격)
-INFO 가짜 모델 요청 25건
-RESULT FAIL (실패 3개)
+INFO 가짜 모델 요청 37건
+RESULT PASS (실패 0개)

@@ -163,6 +163,16 @@ def _message_text(message: dict) -> str:
     return content or ""
 
 
+def _learning_result(text: str) -> str:
+    try:
+        result = json.loads(text)
+    except json.JSONDecodeError:
+        return "ok" if text.strip().lower() == "ok" else "error"
+    if isinstance(result, dict) and result.get("success") is True and not result.get("error"):
+        return "ok"
+    return "error"
+
+
 def _learning_plan(body: dict, authorization: str) -> tuple[str, dict, str]:
     messages = body.get("messages") or []
     texts = [_message_text(message) for message in messages]
@@ -170,8 +180,6 @@ def _learning_plan(body: dict, authorization: str) -> tuple[str, dict, str]:
     text = texts[user_index] if user_index >= 0 else ""
     auth = "none" if not authorization else "match" if authorization == "Bearer fake-model-key" else "mismatch"
     fields = f"auth={auth} chars={sum(map(len, texts))}"
-    # 복습 직전 대화의 도구 결과는 이번 각본의 진행 단계에 포함하지 않는다.
-    results = sum(m.get("role") == "tool" for m in messages[user_index + 1:])
     functions = {tool["function"]["name"]: tool["function"] for tool in body.get("tools") or []
                  if "function" in tool}
     calls = []
@@ -191,12 +199,20 @@ def _learning_plan(body: dict, authorization: str) -> tuple[str, dict, str]:
         return "learn_other", {"text": "learn-default-ok"}, fields
     if note:
         calls.append(("memory", {"action": "add", "target": "memory", "content": note}))
-    if results >= len(calls):
+    # 각본은 한 번에 하나만 호출한다. 이전 턴의 결과와 요청에서 받은 이름은 기록하지 않는다.
+    results = [_learning_result(texts[i]) for i in range(user_index + 1, len(messages))
+               if messages[i].get("role") == "tool"]
+    fields += " results=" + (",".join(f"{name}:{state}" for (name, _), state in zip(calls, results)) or "none")
+    if len(results) >= len(calls):
         return scenario, {"text": done}, fields
-    name, args = calls[results]
+    name, args = calls[len(results)]
     properties = functions.get(name, {}).get("parameters", {}).get("properties")
-    if properties:
-        args = {key: value for key, value in args.items() if key in properties}
+    if properties and "operations" in properties:
+        # 기억의 target은 묶음 전체에 적용하고 스킬의 name은 각 작업에 넣는다.
+        target = args.pop("target", None)
+        args = {"operations": [args]}
+        if target:
+            args["target"] = target
     return scenario, {"tool": (name, args)}, fields
 
 

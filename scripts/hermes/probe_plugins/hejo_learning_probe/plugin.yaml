@@ -5,3 +5,4 @@ provides_hooks:
   - pre_background_review
   - post_compaction
   - on_skill_lifecycle
+  - post_llm_call

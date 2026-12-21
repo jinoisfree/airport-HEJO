@@ -53,12 +53,13 @@ class LearningTests(unittest.TestCase):
             with self.subTest(order=order):
                 messages = [{"role": "user", "content": [{"type": "text", "text": "[[learn:context-marker]]"}]},
                             {"role": "tool", "content": "previous"}, {"role": "user", "content": REVIEW}]
-                for expected in [*order, None]:
+                for step, expected in enumerate([*order, None]):
                     message, line = post(messages, tools)
                     self.assertIn("scenario=learn_review ", line)
+                    results = ",".join(f"{name}:ok" for name in order[:step]) or "none"
                     self.assertTrue(line.endswith("memory=" + ("yes" if MEMORY in tools else "no")
                                                   + " skill=" + ("yes" if SKILL in tools else "no")
-                                                  + " saw_marker=yes"))
+                                                  + " saw_marker=yes results=" + results))
                     if expected is None:
                         self.assertEqual(message["content"], "Nothing to save.")
                         break
@@ -74,16 +75,48 @@ class LearningTests(unittest.TestCase):
                                                 "content": "hejo-probe-review-note"})
                     messages.extend([message, {"role": "tool", "tool_call_id": call["id"], "content": "ok"}])
 
+    def test_review_operations_and_result_privacy(self):
+        tools = [tool("skill_manage", "operations"), tool("memory", "target", "operations")]
+        messages = [{"role": "user", "content": REVIEW}]
+        skill, _ = post(messages, tools)
+        call, = skill["tool_calls"]
+        args = json.loads(call["function"]["arguments"])
+        self.assertEqual(set(args), {"operations"})
+        create, = args["operations"]
+        self.assertEqual(create["action"], "create")
+        self.assertEqual(create["name"], "hejo-probe-skill")
+        self.assertRegex(create["content"], r"^---\nname: hejo-probe-skill\ndescription: .+\n---\n\s*\S")
+        messages.extend([skill, {"role": "tool", "tool_call_id": call["id"],
+                                 "content": '{"success":false,"error":"private-refusal"}'}])
+        memory, line = post(messages, tools)
+        self.assertTrue(line.endswith("results=skill_manage:error"))
+        self.assertNotIn("private-refusal", line)
+        call, = memory["tool_calls"]
+        self.assertEqual(json.loads(call["function"]["arguments"]), {
+            "target": "memory", "operations": [{"action": "add", "content": "hejo-probe-review-note"}]})
+        messages.extend([memory, {"role": "tool", "tool_call_id": call["id"],
+                                  "content": '{"success":true,"message":"private-note"}'}])
+        _, line = post(messages, tools)
+        self.assertTrue(line.endswith("results=skill_manage:error,memory:ok"))
+        self.assertNotIn("private-", line)
+
     def test_tool_once_and_stream_finish(self):
         messages = [{"role": "user", "content": "[[learn:tool]]"}]
         response, line = post(messages, [MEMORY])
         self.assertIn("scenario=learn_tool ", line)
+        self.assertTrue(line.endswith("results=none"))
         call, = response["tool_calls"]
         self.assertEqual(call["function"]["name"], "memory")
         self.assertEqual(json.loads(call["function"]["arguments"]),
                          {"action": "add", "target": "memory", "content": "hejo-probe-note"})
         messages.extend([response, {"role": "tool", "tool_call_id": call["id"], "content": "ok"}])
-        self.assertEqual(post(messages, [MEMORY], stream=True)[0], "learn-tool-ok")
+        text, line = post(messages, [MEMORY], stream=True)
+        self.assertEqual(text, "learn-tool-ok")
+        self.assertTrue(line.endswith("results=memory:ok"))
+        messages[-1]["content"] = "Denied: private-reason"
+        _, line = post(messages, [MEMORY])
+        self.assertTrue(line.endswith("results=memory:error"))
+        self.assertNotIn("private-reason", line)
 
     def test_log_only_metadata(self):
         messages = [{"role": "system", "content": "한글"},
@@ -94,7 +127,7 @@ class LearningTests(unittest.TestCase):
             self.assertEqual(line, "POST /v1/chat/completions scenario=learn_plain stream=False "
                              f"messages=2 auth={state} chars=17")
         _, line = post([{"role": "user", "content": REVIEW}])
-        self.assertTrue(line.endswith("memory=no skill=no saw_marker=no"))
+        self.assertTrue(line.endswith("memory=no skill=no saw_marker=no results=none"))
 
     def test_mode_isolation(self):
         message, line = post([{"role": "user", "content": "[[approve]]"}])
