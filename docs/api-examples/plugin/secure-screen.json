@@ -15,6 +15,7 @@
     "frame_id": "frame_example_1",
     "png": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
     "width": 1,
-    "height": 1
+    "height": 1,
+    "origin": "https://example.com"
   }
 }
