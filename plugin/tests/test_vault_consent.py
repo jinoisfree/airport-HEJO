@@ -24,8 +24,20 @@ JPEG = b"\xff\xd8\xff\xe0" + b"screen" * 10
 COMMAND = "Fill payment card '개인 카드' on https://example.com"
 
 
+DOCUMENT = ("http://127.0.0.1:9", "P1", "L1")  # 결제 후 화면을 찍은 문서(인증 카드가 뜬 적 없는 문서)
+
+
 @pytest.fixture
-def consent(env, staff):
+def consent(env, staff, monkeypatch):
+    from hejo_app.head import browser_cdp
+    from hejo_app.head.secure_input import SecureInputs
+
+    async def no_open_documents(cdp_url):
+        return frozenset()
+
+    # 결제 후 화면 사진(7일 보관)은 인증 화면 보호(설계 4.6)를 거친다. 이 시험의 브라우저에는 보호할 문서가 없다.
+    env.service.secure_inputs = SecureInputs(open_documents=no_open_documents)
+    monkeypatch.setattr(browser_cdp, "cdp_url_for", lambda _profile: DOCUMENT[0])
     env.service.store.run("INSERT INTO pending(id, kind, project_id, topic_id, delivery_id, profile, hermes_request_id, "
                           "payload, state, created_at) VALUES ('pnd', 'approval', 'p', 't', 'd', 'staff', 'req-1', "
                           "?, 'pending', '')", (json.dumps({"pattern_key": "vault-payment"}),))
@@ -301,13 +313,13 @@ def _after(env, screen=JPEG, delegation=True):
 
     async def run():
         from hejo_app.head import browser_cdp
-        original = browser_cdp.capture_profile
-        browser_cdp.capture_profile = AsyncMock(return_value=screen)
+        original = browser_cdp.capture_profile_document
+        browser_cdp.capture_profile_document = AsyncMock(return_value=None if screen is None else (screen, DOCUMENT))
         try:
             job = env.requests.payment_finished("d")
             return None if job is None else await job
         finally:
-            browser_cdp.capture_profile = original
+            browser_cdp.capture_profile_document = original
     return asyncio.run(run())
 
 
@@ -342,8 +354,8 @@ def test_delivery_ends_before_approval_response(consent, payment_delegation, mon
     item, = _items(consent)
     link = SimpleNamespace(id="dlg_1", target_profile="staff", origin_topic_id="t")
     consent.service.head.mem = SimpleNamespace(delegation_by_target=lambda delivery: link)
-    capture = AsyncMock(return_value=JPEG)
-    monkeypatch.setattr(browser_cdp, "capture_profile", capture)
+    capture = AsyncMock(return_value=(JPEG, DOCUMENT))
+    monkeypatch.setattr(browser_cdp, "capture_profile_document", capture)
     jobs = []
 
     async def finish_first(fn, *args):

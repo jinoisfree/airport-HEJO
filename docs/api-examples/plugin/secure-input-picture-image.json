@@ -1,0 +1,17 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/secure-inputs/sin_example_4/picture",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1"
+    }
+  },
+  "status": 200,
+  "response_headers": {
+    "Cache-Control": "no-store"
+  },
+  "response": {
+    "image": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+  }
+}

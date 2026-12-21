@@ -261,6 +261,117 @@ def test_replay_or_corrupt_channel(part, hermes_home, monkeypatch):
     assert called == ([True] if part in ("tool", "extra") else [True, True])
 
 
+_WAIT = ("sample-profile", "sample-session", {"mode": "wait", "label": "sample-label", "show": "#sample-qr"})
+
+
+def test_done_uses_new_wire_number_only_for_wait(hermes_home, monkeypatch):
+    """`done`은 기존 번호 뒤의 5번이고 길이가 없다. 글자·숫자판 호출에는 보낼 수 없다(결과 불명)."""
+    sent = []
+    original = socket.socket.sendall
+
+    def record(channel, data, *args):
+        if len(data) == 34:
+            sent.append(data[:2])
+        return original(channel, data, *args)
+
+    monkeypatch.setattr(socket.socket, "sendall", record)
+    assert _exchange(hermes_home, lambda _: '{"status":"done"}', _WAIT, _WAIT) == '{"status":"done"}'
+    assert sent == [bytes((5, 0))]
+    for raw in ('{"status":"entered","length":6}', '{"status":"done","length":1}'):
+        assert _exchange(hermes_home, lambda _: raw, _WAIT, _WAIT) == _UNKNOWN
+    assert _exchange(hermes_home, lambda _: '{"status":"done"}') == _UNKNOWN
+    assert sent == [bytes((5, 0))]
+
+
+def test_show_is_part_of_the_matched_call(hermes_home, monkeypatch):
+    monkeypatch.setattr(ipc, "_JOIN_SECONDS", 0.2)
+    called = []
+    other = (*_WAIT[:2], dict(_WAIT[2], show="#other"))
+    assert _exchange(hermes_home, called.append, other, _WAIT) == _FAILED
+    assert not called
+
+
+@pytest.mark.parametrize("raw", [_FAILED, '{"status":"cancelled"}', '{"status":"expired"}'])
+def test_not_entered_result_reaches_tool_even_after_authority_is_lost(hermes_home, raw):
+    """AC-UA-11: 아무것도 넣지 않은 것이 확정된 결과는 권한·전달이 끝난 뒤에도 그대로 도구에 간다."""
+    active = threading.Event()
+    active.set()
+
+    def perform(connected):
+        assert connected()
+        active.clear()  # 헤드 변경·전달 종료로 권한이 사라졌다
+        assert not connected()
+        return raw
+
+    with ThreadPoolExecutor(1) as pool:
+        job = pool.submit(ipc.serve, hermes_home, *_CALL, active.is_set, perform)
+        assert ipc.request(hermes_home, *_CALL) == raw
+        job.result(timeout=5)
+
+
+@pytest.mark.parametrize("raw", [_DONE, '{"status":"done"}', _UNKNOWN])
+def test_possibly_entered_result_after_authority_is_lost_is_unconfirmed(hermes_home, raw):
+    """입력이 시작됐을 수 있는 결과(그리고 done)는 권한을 잃은 뒤 보내지 않고 도구는 unconfirmed다."""
+    active = threading.Event()
+    active.set()
+    call = _WAIT if "done" in raw else _CALL
+
+    def perform(connected):
+        active.clear()
+        return raw
+
+    with ThreadPoolExecutor(1) as pool:
+        job = pool.submit(ipc.serve, hermes_home, *call, active.is_set, perform)
+        assert ipc.request(hermes_home, *call) == _UNKNOWN
+        job.result(timeout=5)
+
+
+def test_authority_lost_before_card_reports_failed_without_card(hermes_home, monkeypatch):
+    """카드를 만들기 전에 권한이 사라지면 카드 없이 failed가 도구에 간다(미입력 확정)."""
+    active = threading.Event()
+    active.set()
+    called = []
+    original = ipc._read
+
+    def read(channel, size, deadline):
+        data = original(channel, size, deadline)
+        if threading.current_thread() is not threading.main_thread() and size == ipc._SIZE and called == []:
+            called.append("challenge")
+        elif threading.current_thread() is not threading.main_thread() and called == ["challenge"]:
+            active.clear()  # 마지막 대조값을 받은 직후, 카드 전
+            called.append("revoked")
+        return data
+
+    monkeypatch.setattr(ipc, "_read", read)
+
+    def perform(connected):
+        called.append("perform")
+        return _DONE
+
+    with ThreadPoolExecutor(1) as pool:
+        job = pool.submit(ipc.serve, hermes_home, *_CALL, active.is_set, perform)
+        assert ipc.request(hermes_home, *_CALL) == _FAILED
+        job.result(timeout=5)
+    assert called == ["challenge", "revoked"]
+
+
+def test_damaged_channel_never_carries_even_a_not_entered_result(hermes_home):
+    """통로가 변조되면(추가 연결) 미입력 결과도 보내지 않는다(도구는 결과 불명). 추가 데이터는 기존 `extra` 시험이 본다."""
+
+    def perform(connected):
+        path = _listen(hermes_home)
+        extra = socket.socket(socket.AF_UNIX)
+        with ipc._address(path) as address:
+            extra.connect(address)
+        perform.extra = extra
+        return _FAILED
+
+    try:
+        assert _exchange(hermes_home, perform) == _UNKNOWN
+    finally:
+        perform.extra.close()
+
+
 @pytest.mark.parametrize("break_at, expected", [(1, _FAILED), (2, _FAILED), (3, _UNKNOWN), (4, _UNKNOWN)])
 def test_disconnection_before_or_after_authorization_is_never_retried(hermes_home, monkeypatch, break_at, expected):
     calls = []

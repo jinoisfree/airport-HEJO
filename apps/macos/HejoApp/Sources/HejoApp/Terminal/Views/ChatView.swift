@@ -49,9 +49,11 @@ struct ChatView: View {
                 } else if let accessory = composerSlot.accessory {
                     accessory.padding(.horizontal, 20).padding(.bottom, 6)
                 }
-                // 75차 보안 입력 카드: 헤드 주제를 보는 동안만 목록을 읽고 입력창 바로 위에 고정한다.
-                if !light, model.isHeadSelected, !model.isHeadSpaceReadOnly, let client = model.pluginClient {
-                    SecureInputCards(client: client, topicID: topic.id)
+                // 보안 입력 카드(75·83~86차): 목록은 모델이 읽고, 그 헤드 주제를 보는 동안 전체·라이트 모두 입력창 바로 위에 고정한다.
+                if SecureInputCardRules.isMounted(
+                    isHeadSelected: model.isHeadSelected, isHeadSpaceReadOnly: model.isHeadSpaceReadOnly,
+                    watchedTopicID: model.headSecureInputTopicID, topicID: topic.id) {
+                    SecureInputCards(center: model.secureInputs, topicID: topic.id)
                         .id(topic.id)
                 }
                 if !light, DeviceActivityModel.shared.request?.topicID == topic.id {

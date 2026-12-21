@@ -1,0 +1,28 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/secure-inputs/sin_example_2",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "keys": [
+        "0000000000000000000000000000000a",
+        "00000000000000000000000000000001",
+        "00000000000000000000000000000001",
+        "00000000000000000000000000000007",
+        "00000000000000000000000000000006",
+        "00000000000000000000000000000004"
+      ]
+    }
+  },
+  "status": 200,
+  "response_headers": {
+    "Cache-Control": "no-store"
+  },
+  "response": {
+    "state": "entered"
+  }
+}

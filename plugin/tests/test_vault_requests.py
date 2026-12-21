@@ -610,6 +610,153 @@ def test_unknown_result_consumes_once(env):
     env.pool.call.assert_called_once()
 
 
+# -- 결제 화면 사진과 인증 화면의 분리(통합 인증 설계 4.6, AC-UA-10·27·28) ------------------------------------------
+SCREEN = b"\xff\xd8\xffsynthetic-payment-screen\xff\xd9"
+CDP = "http://127.0.0.1:9"
+
+
+class _Docs:
+    """auth_watch.open_documents 대역."""
+
+    def __init__(self, documents=frozenset()):
+        self.documents = documents
+
+    async def __call__(self, cdp_url):
+        return self.documents
+
+
+@pytest.fixture
+def screens(env, monkeypatch, payment_delegation):
+    """위임 dlg_1(직원 staff → 원래 헤드 주제 t)의 결제 후 화면 저장 경로. 화면 캡처만 대역이다."""
+    from hejo_app.head import browser_cdp
+    from hejo_app.head.secure_input import SecureInputs
+
+    payment_delegation(env.service.store, "dlg_1", "t", "t")
+    link = SimpleNamespace(id="dlg_1", target_profile="staff", origin_topic_id="t")
+    env.service.head = SimpleNamespace(scope=env.scope, mem=SimpleNamespace(delegation_by_target=lambda d: link))
+    docs = _Docs()
+    store = env.service.secure_inputs = SecureInputs(open_documents=docs)
+    state = SimpleNamespace(store=store, docs=docs, document=(CDP, "P1", "L1"), captures=0, during=None)
+
+    async def capture(profile):
+        assert profile == "staff"
+        state.captures += 1
+        if state.during is not None:
+            state.during()
+        return None if state.document is None else (SCREEN, state.document)
+
+    monkeypatch.setattr(browser_cdp, "cdp_url_for", lambda profile: CDP)
+    monkeypatch.setattr(browser_cdp, "capture_profile_document", capture, raising=False)
+
+    def save():
+        async def run():
+            response = asyncio.get_running_loop().create_future()
+            response.set_result(True)
+            return await env.requests._save_payment_screen("d", [response])
+        return asyncio.run(run())
+
+    def saved():
+        db = env.service.store
+        files = list((db.path.parent / "attachments").glob("*"))
+        return (db.scalar("SELECT COUNT(*) FROM attachments"), db.scalar("SELECT COUNT(*) FROM payment_screens"),
+                len(files))
+
+    state.save, state.saved = save, saved
+    return state
+
+
+def _secure_card(store, document, *, close=True, session="s"):
+    from hejo_app.head.browser_cdp import Focus
+
+    focus = Focus(CDP, document[1], "ws://127.0.0.1:9/devtools/page/x", "https://example.com", 7)
+    card = store.create(profile="chief", session=session, topic_id="t", mode="text", label="인증", focus=focus,
+                        live=lambda: True, document=document)
+    if close:
+        store.cancel(card.id)
+    return card
+
+
+def test_payment_screen_saved_when_no_auth_document_is_shot(env, screens):
+    attachment = screens.save()
+    assert attachment and screens.saved() == (1, 1, 1)
+    row = env.service.store.one("SELECT attachment_id FROM payment_screens")
+    assert row["attachment_id"] == attachment
+
+
+def test_restart_marks_block_payment_screen_until_the_tab_moves(env, screens):
+    """AC-UA-27: 새 프로세스의 첫 목록에 있던 문서는 사진을 저장하지 않고, 그 탭이 이동한 뒤에는 저장한다."""
+    screens.docs.documents = None  # 열린 문서 목록을 읽지 못하는 동안은 찍지도 않는다
+    assert screens.save() is None and screens.captures == 0
+    screens.docs.documents = frozenset({("P1", "L1")})
+    assert screens.save() is None and screens.captures == 1 and screens.saved() == (0, 0, 0)
+    screens.docs.documents = frozenset({("P1", "L2")})
+    screens.document = (CDP, "P1", "L2")
+    assert screens.save() and screens.saved() == (1, 1, 1)
+
+
+@pytest.mark.parametrize("case", ["closed_card", "waiting_card", "other_tab"])
+def test_payment_screen_skips_auth_document(env, screens, case):
+    """AC-UA-10: 카드가 떴던 문서는 카드가 닫혀도 저장하지 않는다. 대기 중이면 찍지 않는다. 다른 탭은 저장한다."""
+    assert screens.store._generation == 0
+    asyncio.run(screens.store.screen_ticket(CDP))  # 시작 표식(빈 목록)
+    screens.docs.documents = frozenset({("P1", "L1"), ("P2", "L1")})  # 그 뒤 두 탭이 열려 있다
+    _secure_card(screens.store, (CDP, "P2" if case == "other_tab" else "P1", "L1"), close=case != "waiting_card")
+    result = screens.save()
+    if case == "other_tab":
+        assert result and screens.saved() == (1, 1, 1)
+    else:
+        assert result is None and screens.saved() == (0, 0, 0)
+        assert screens.captures == int(case == "closed_card")
+
+
+@pytest.mark.parametrize("case", ["issued", "issued_and_closed", "navigated", "other_browser"])
+def test_payment_screen_discarded_when_auth_starts_during_capture(env, screens, case):
+    """AC-UA-28: 캡처 도중 카드가 발급되거나(곧바로 닫혀도) 찍던 문서가 바뀌면 첨부가 없다."""
+    if case in ("issued", "issued_and_closed"):
+        screens.during = lambda: _secure_card(screens.store, (CDP, "P9", "L9"), close=case == "issued_and_closed")
+    elif case == "navigated":
+        screens.document = None  # 스크린샷 전후 문서가 다르면 캡처 함수가 그림을 주지 않는다
+    else:
+        screens.document = ("http://127.0.0.1:8", "P1", "L1")
+    assert screens.save() is None and screens.saved() == (0, 0, 0) and screens.captures == 1
+
+
+@pytest.mark.parametrize("spelling", ["http://localhost:9", "http://localhost:9/", "HTTP://127.0.0.1:9/",
+                                      "http://[::1]:9", "ws://127.0.0.1:9/devtools/browser/x"])
+def test_payment_screen_blocked_for_same_browser_spelled_differently(env, screens, spelling):
+    """F9: 헤드 프로필과 직원 프로필이 같은 브라우저를 다른 철자로 가리켜도 카드가 떴던 문서는 저장하지 않는다."""
+    asyncio.run(screens.store.screen_ticket(spelling))
+    screens.docs.documents = frozenset({("P1", "L1")})
+    _secure_card(screens.store, (spelling, "P1", "L1"))
+    assert screens.save() is None and screens.saved() == (0, 0, 0) and screens.captures == 1
+
+
+def test_browser_key_merges_loopback_spellings():
+    from hejo_app.head.secure_input import browser_key
+
+    same = {browser_key(u) for u in ("http://127.0.0.1:9", "http://localhost:9/", "ws://[::1]:9/x", "HTTP://LOCALHOST:9")}
+    assert same == {"loopback:9"}
+    assert browser_key("http://127.0.0.1:8") != "loopback:9"
+    assert browser_key("http://example.com:9") is None and browser_key(None) is None
+
+
+@pytest.mark.parametrize("close", [False, True])
+def test_payment_screen_deleted_when_card_issued_while_saving(env, screens, monkeypatch, close):
+    """AC-UA-28: 저장(다른 스레드)하는 사이 카드가 발급되면 방금 만든 첨부·위임 연결·파일을 지운다."""
+    from hejo_app import attachments
+
+    original = attachments.save
+
+    def save(*args, **kwargs):
+        saved = original(*args, **kwargs)
+        _secure_card(screens.store, (CDP, "P9", "L9"), close=close)
+        return saved
+
+    monkeypatch.setattr(attachments, "save", save)
+    assert screens.save() is None
+    assert screens.saved() == (0, 0, 0)
+
+
 def test_lock_only_v1_but_results_visible_to_managing_head(env):
     v2 = dict(env.pending, action="approval.pending.v2")
     item = _card(env)

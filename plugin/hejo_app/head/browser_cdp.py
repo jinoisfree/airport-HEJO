@@ -9,13 +9,19 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import hashlib
 import json
 import logging
 import math
 import os
+import re
+import secrets
 import ssl
+import struct
+import zlib
 from collections.abc import Callable
-from dataclasses import dataclass
+from contextlib import aclosing
+from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -38,6 +44,10 @@ _DIGITS = frozenset("0123456789")
 
 class _Refused(Exception):
     """조건이 맞지 않아 화면을 읽지·누르지 않는다(원인 문구는 로그에 쓰지 않는다)."""
+
+
+class _NoKeypad(_Refused):
+    """모든 보이는 프레임을 끝까지 읽었고 글자 숫자판이 하나도 없다(그림 숫자판을 찾아볼 수 있는 유일한 경우)."""
 
 
 @dataclass(frozen=True)
@@ -437,7 +447,7 @@ _KEYPAD_SCAN = r"""(identify => {
 })"""
 _KEYPAD_JS = _KEYPAD_SCAN + "()"
 # 버튼이 같은 자리에 새로 생기거나 문서가 바뀌어도 다른 표지가 붙는다. 노드를 붙잡아 두지 않는다.
-_SECURE_KEYPAD_JS = _KEYPAD_SCAN + r"""((el, text, cx, cy) => {
+_IDENTIFY_JS = r"""((el, text, cx, cy) => {
   const ids = globalThis.hejoButtons ??= new WeakMap();
   const old = ids.get(el);
   if (!old || old.text !== text || old.cx !== cx || old.cy !== cy) {
@@ -445,6 +455,78 @@ _SECURE_KEYPAD_JS = _KEYPAD_SCAN + r"""((el, text, cx, cy) => {
   }
   return ids.get(el).id;
 })"""
+_SECURE_KEYPAD_JS = _KEYPAD_SCAN + _IDENTIFY_JS
+
+# 그림 숫자판(`a.pad-key`) 찾기. 프레임마다 그림 키의 [가운데 x, y, 표지, 그림 지문, 내부 상자 x, y, 너비, 높이] 목록을 받는다.
+# 이동 링크·숨은 키·글자가 있는 기능 키·그림이 없는 빈 칸은 빼고, 겹친 키·가린 키·화면 밖 키·읽을 수 없는 그림이 하나라도
+# 있으면 null(거절)이다. 그림 지문은 같은 노드의 그림이 바뀌면 달라지고, 바뀌면 표지도 새로 붙는다.
+_PICTURE_SCAN = r"""(identify => {
+  const vw = window.innerWidth, vh = window.innerHeight;
+  const roots = [document], found = [];
+  for (let i = 0; i < roots.length && i < 256; i++) {
+    for (const el of roots[i].querySelectorAll('*')) {
+      if (el.shadowRoot) roots.push(el.shadowRoot);
+      if (el.matches('a.pad-key')) found.push(el);
+    }
+  }
+  if (roots.length > 256) return null;
+  const props = ['background-image', 'background-position', 'background-size', 'background-repeat',
+                 'background-origin', 'background-clip', 'background-color', 'mask-image', 'content', 'color',
+                 'opacity', 'filter', 'transform', 'visibility', 'display', 'object-fit', 'object-position',
+                 'clip-path'];
+  const picture = key => {
+    const parts = [key.innerHTML];
+    let drawn = false;
+    for (const el of [key, ...key.querySelectorAll('*')]) {
+      for (const pseudo of [null, '::before', '::after']) {
+        const s = getComputedStyle(el, pseudo);
+        if (pseudo && (s.content === 'none' || s.content === 'normal')) continue;
+        if (/url\(/.test(s.backgroundImage) || /url\(/.test(s.maskImage || '')) drawn = true;
+        parts.push(props.map(p => s.getPropertyValue(p)).join('\u0001'));
+      }
+      const tag = el.tagName.toUpperCase();
+      if (tag === 'IMG') {
+        if (!el.complete || !el.naturalWidth) return null;
+        parts.push(el.currentSrc);
+        drawn = true;
+      } else if (tag === 'CANVAS') {
+        try { parts.push(el.toDataURL()); } catch { return null; }
+        drawn = true;
+      } else if (tag === 'VIDEO' || tag === 'IFRAME' || tag === 'OBJECT' || tag === 'EMBED') {
+        return null;
+      } else if (el.namespaceURI === 'http://www.w3.org/2000/svg') {
+        drawn = true;
+      }
+    }
+    const text = parts.join('\u0002');
+    return !drawn ? '' : text.length > 262144 ? null : text;
+  };
+  const out = [];
+  for (const el of found) {
+    if (found.some(other => other !== el && other.contains(el))) return null;
+    const href = (el.getAttribute('href') ?? '').trim();
+    if (href && href !== '#' && !/^javascript:/i.test(href)) continue;
+    if (el.matches('[aria-disabled="true"]') ||
+        !el.checkVisibility({checkOpacity:true, checkVisibilityCSS:true})) continue;
+    if ((el.innerText || '').trim() || el.querySelector('input,select,textarea,button')) continue;
+    const image = picture(el);
+    if (image === null) return null;
+    if (!image) continue;
+    const r = el.getBoundingClientRect();
+    if (!(r.width > 0 && r.height > 0)) continue;
+    const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    if (!(cx >= 0 && cy >= 0 && cx < vw && cy < vh)) return null;
+    const root = el.getRootNode();
+    const hit = (typeof root.elementFromPoint === 'function' ? root : document).elementFromPoint(cx, cy);
+    if (!hit || !(hit === el || el.contains(hit))) return null;
+    const inner = el.clientWidth > 0 && el.clientHeight > 0
+      ? [r.left + el.clientLeft, r.top + el.clientTop, el.clientWidth, el.clientHeight]
+      : [r.left, r.top, r.width, r.height];
+    out.push([cx, cy, identify(el, image, cx, cy), image, ...inner]);
+  }
+  return out;
+})"""
+_PICTURE_JS = _PICTURE_SCAN + _IDENTIFY_JS
 
 
 def _frames(tree: object, *, strict: bool = False) -> dict[str, dict]:
@@ -536,6 +618,9 @@ class _Button:
 class _Keypad(_FrameSessions):
     """대상 페이지(교차 출처 하위 프레임 포함)의 숫자 버튼 좌표를 찾는다."""
 
+    _script = _SECURE_KEYPAD_JS   # 보안 입력에서 프레임마다 돌릴 식
+    _shape: type = dict           # 그 식이 돌려줄 값의 형태
+
     def __init__(self, conn: _Conn):
         super().__init__(conn)
         self._worlds: dict[tuple[str | None, str], int] = {}
@@ -567,17 +652,17 @@ class _Keypad(_FrameSessions):
             if isinstance(context, bool) or not isinstance(context, int):
                 raise _Refused("world")
             self._worlds[key] = context
-        script = _KEYPAD_JS if self.buttons is None else _SECURE_KEYPAD_JS
+        script = _KEYPAD_JS if self.buttons is None else self._script
+        shape = dict if self.buttons is None else self._shape
         result = await self._conn.call("Runtime.evaluate", {"expression": script, "contextId": self._worlds[key],
                                                             "returnByValue": True, "silent": True}, session)
         value = result.get("result")
-        if "exceptionDetails" in result or not isinstance(value, dict) or not isinstance(value.get("value"), dict):
+        if "exceptionDetails" in result or not isinstance(value, dict) or not isinstance(value.get("value"), shape):
             raise _Refused("keypad script")
         return value["value"]
 
-    async def scan(self) -> dict[str, list[tuple[float, float]]]:
-        """숫자 → 최상위 보이는 영역 기준 가운데 좌표 목록."""
-        found: dict[str, list[tuple[float, float]]] = {}
+    async def _layouts(self):
+        """보이는 프레임마다 `(프레임 id, 세션, 최상위 보이는 영역 기준 왼쪽, 위, 식 결과)`를 차례로 낸다."""
         if self.buttons is not None:
             self.buttons.clear()
             self.frames.clear()
@@ -603,7 +688,13 @@ class _Keypad(_FrameSessions):
                 if offset is None:
                     continue
                 left, top = base[0] + offset[0], base[1] + offset[1]
-                layout = await self._scan_frame(session, frame_id)
+                yield frame_id, session, left, top, await self._scan_frame(session, frame_id)
+
+    async def scan(self) -> dict[str, list[tuple[float, float]]]:
+        """숫자 → 최상위 보이는 영역 기준 가운데 좌표 목록."""
+        found: dict[str, list[tuple[float, float]]] = {}
+        async with aclosing(self._layouts()) as layouts:
+            async for frame_id, session, left, top, layout in layouts:
                 if layout and self.buttons is not None:
                     if self.buttons:
                         raise _Refused("multiple keypad frames")
@@ -625,6 +716,97 @@ class _Keypad(_FrameSessions):
                             self.buttons[digit] = _Button(frame_id, session, self._worlds[session, frame_id],
                                                           point[2], x, y)
         return found
+
+
+_PICTURE_KEYS = 10                    # 그림 숫자판의 키 수
+_PICTURE_CELLS = frozenset({(r, c) for r in range(3) for c in range(3)} | {(3, 1)})
+_MAX_PICTURE_SIDE = 256               # 키 그림 한 변(픽셀) 상한
+_MAX_PICTURE_BYTES = 64 * 1024        # 키 그림 하나(PNG) 상한
+_MAX_PICTURE_JSON = 1024 * 1024       # 키 목록 JSON 전체 상한
+_MAX_PICTURE_PRESSES = 64             # 한 번에 누를 수 있는 키 수 상한(서버는 여섯 개만 받는다)
+
+
+def _clusters(values: list[float], tolerance: float) -> list[int] | None:
+    """값마다 몇 번째 무리인지. 무리 안 폭이 `tolerance` 이하이고 무리 사이가 그 두 배 이상 떨어질 때만 구분한다."""
+    order = sorted(range(len(values)), key=values.__getitem__)
+    groups: list[list[int]] = []
+    for i in order:
+        if groups and values[i] - values[groups[-1][0]] <= tolerance:
+            groups[-1].append(i)
+        elif groups and values[i] - values[groups[-1][-1]] < 2 * tolerance:
+            return None
+        else:
+            groups.append([i])
+    labels = [0] * len(values)
+    for number, group in enumerate(groups):
+        for i in group:
+            labels[i] = number
+    return labels
+
+
+def _grid(boxes: list[tuple[float, float, float, float]]) -> list[tuple[int, int]] | None:
+    """키 가운데·크기 `(x, y, 너비, 높이)` → `(줄, 칸)`. 3열에 첫 세 줄이 가득하고 마지막 줄은 가운데만 있을 때만."""
+    if len(boxes) != _PICTURE_KEYS or not all(_finite(v) for box in boxes for v in box):
+        return None
+    size = min(min(w, h) for _x, _y, w, h in boxes)
+    if not size > 0:
+        return None
+    tolerance = size / 4
+    columns = _clusters([b[0] for b in boxes], tolerance)
+    rows = _clusters([b[1] for b in boxes], tolerance)
+    if columns is None or rows is None or max(columns) != 2 or max(rows) != 3:
+        return None
+    cells = list(zip(rows, columns))
+    if len(set(cells)) != _PICTURE_KEYS or set(cells) != _PICTURE_CELLS:
+        return None
+    return cells
+
+
+class _PictureKeypad(_Keypad):
+    """그림 숫자판(`a.pad-key` 그림 키 열 개)을 찾는다. 버튼 번호는 줄·칸 순서(0~9)다."""
+
+    _script = _PICTURE_JS
+    _shape = list
+
+    def __init__(self, conn: _Conn, sessions: _FrameSessions | None = None):
+        super().__init__(conn)
+        if sessions is not None:
+            self._sessions = sessions._sessions  # 같은 연결에서 이미 붙인 프레임 세션을 그대로 쓴다
+        self.layout: list = []
+        self.keys: dict[int, tuple] = {}   # 번호 → (줄, 칸, 지역 x, 지역 y, 그림 지문 요약, 최상위 기준 내부 상자)
+
+    async def scan(self) -> None:
+        self.keys = {}
+        entries = None
+        async with aclosing(self._layouts()) as layouts:
+            async for frame_id, session, left, top, layout in layouts:
+                if not layout:
+                    continue
+                if entries is not None:
+                    raise _Refused("multiple picture frames")
+                entries = (frame_id, session, left, top, layout)
+        if entries is None:
+            raise _Refused("missing picture keypad")
+        frame_id, session, left, top, layout = entries
+        if len(layout) != _PICTURE_KEYS:
+            raise _Refused("picture key count")
+        boxes, images = [], []
+        for entry in layout:
+            if (not isinstance(entry, list) or len(entry) != 8 or not _point(*entry[:2])
+                    or not isinstance(entry[2], str) or not entry[2] or not isinstance(entry[3], str) or not entry[3]
+                    or not all(_finite(v) for v in entry[4:]) or not (entry[6] > 0 and entry[7] > 0)):
+                raise _Refused("picture key shape")
+            boxes.append((entry[0], entry[1], entry[6], entry[7]))
+            images.append(hashlib.sha256(entry[3].encode("utf-8", "surrogatepass")).hexdigest())
+        cells = _grid(boxes)
+        if cells is None or len(set(images)) != _PICTURE_KEYS:
+            raise _Refused("ambiguous picture keypad")
+        self.layout = layout
+        context = self._worlds[session, frame_id]
+        for index, (entry, cell, image) in enumerate(sorted(zip(layout, cells, images), key=lambda item: item[1])):
+            self.buttons[index] = _Button(frame_id, session, context, entry[2], left + entry[0], top + entry[1])
+            box = (left + entry[4], top + entry[5], float(entry[6]), float(entry[7]))
+            self.keys[index] = (*cell, entry[0], entry[1], image, box)
 
 
 def _only(found: dict[str, list[tuple[float, float]]], digit: str, width: int, height: int) -> tuple[float, float] | None:
@@ -702,80 +884,123 @@ _USABLE_FN = "function () {" + _USABLE_JS + "return usable(); }"
 
 # 값은 이 동기 호출의 인자 하나로만 넘긴다. beforeinput 핸들러가 상태를 바꿀 수 있어
 # 호출 전후에 같은 요소, 원래 값과 선택 범위를 검사한다.
+# 고정한 요소가 `maxlength=1`이고 같은 폼에서 DOM 순서로 이어진 `maxlength=1` 칸이 N(2 이상)개면 값의 길이가
+# N일 때만 칸마다 한 글자씩 같은 검사로 넣는다. 길이가 다르면 아무것도 넣지 않는다(rejected).
+# 비밀번호 칸이 아니면 쓴 직후 그 요소에 `-webkit-text-security: disc`를 걸어 화면 캡처에 값이 보이지 않게 한다.
 _INSERT_FN = "function (value) {" + _USABLE_JS + r"""
+  const types = ['text', 'tel', 'number', 'email', 'password', 'search', 'url'];
+  // 초점과 무관한 편집 가능 여부(분리 입력칸의 나머지 칸).
+  const editable = el => {
+    if (!el.isConnected || el.ownerDocument !== document) return false;
+    if (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA') return el.isContentEditable === true;
+    return !el.matches(':disabled') && !el.readOnly && (el.tagName === 'TEXTAREA' || types.includes(el.type));
+  };
+  const mask = (el, type) => {
+    if (el.tagName === 'INPUT' && type === 'password') return;
+    el.style.setProperty('-webkit-text-security', 'disc', 'important');
+  };
+  // ok: 쓰기 전과 쓴 직후의 검사, after: input 이벤트 뒤의 검사(분리 입력칸은 사이트가 그 사이 초점을 옮길 수 있다).
+  const put = (el, value, ok, after = ok) => {
+    if (!ok()) return 'stale';
+    const focused = document.hasFocus();
+    const rich = !el.matches('input,textarea');
+    const read = () => rich ? el.textContent : el.value;
+    const original = read();
+    const type = el.type;
+    const whole = el.tagName === 'INPUT' && ['email','number'].includes(type);
+    // 선택 범위를 알 수 없는 칸은 비어 있을 때만 허용한다. 잘못된 숫자를 대입하면
+    // 브라우저 콘솔에 값이 출력될 수 있으므로 대입 전 문법과 유한성을 검사한다.
+    const multiple = el.multiple;
+    if (whole && (original !== '' || el.validity.badInput)) return 'rejected';
+    if (type === 'number' && (!/^-?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$/.test(value) ||
+                              !Number.isFinite(Number(value)))) return 'rejected';
+    if (type === 'email' && (multiple ? value.split(',') : [value]).some(v => v.trim() !== v)) return 'rejected';
+    const selection = () => {
+      if (!ok() || (focused && !document.hasFocus()) || el.type !== type ||
+          el.multiple !== multiple || read() !== original) return null;
+      if (whole) return el.validity.badInput ? null : {start:0, end:0};
+      if (!rich) {
+        const start = el.selectionStart, end = el.selectionEnd;
+        if (!Number.isInteger(start) || !Number.isInteger(end)) return null;
+        return {start, end};
+      }
+      const sel = window.getSelection();
+      if (sel.rangeCount !== 1) return null;
+      const range = sel.getRangeAt(0).cloneRange();
+      const node = range.startContainer;
+      // 여러 요소를 삭제하면 사용자 정의 요소의 콜백이 삽입 도중 실행될 수 있다.
+      if (!el.contains(node) || node !== range.endContainer ||
+          (node !== el && (!node.parentElement?.isContentEditable || node.nodeType !== Node.TEXT_NODE)) ||
+          (!range.collapsed && node === el)) return null;
+      const prefix = document.createRange();
+      prefix.selectNodeContents(el);
+      prefix.setEnd(node, range.startOffset);
+      const start = prefix.toString().length;
+      return {start, end:start + range.toString().length, range, node, offset:range.startOffset};
+    };
+    const fits = ({start, end}) => rich || el.maxLength < 0 ||
+        original.length - (end - start) + value.length <= el.maxLength;
+    const first = selection();
+    if (!first) return 'stale';
+    if (!fits(first)) return 'rejected';
+    const options = {bubbles:true, composed:true, inputType:'insertText'};
+    const dispatch = event => {
+      let received = false;
+      const observe = e => { if (e === event) received = true; };
+      el.addEventListener(event.type, observe);
+      try {
+        return el.dispatchEvent(event) && received;
+      } finally {
+        el.removeEventListener(event.type, observe);
+      }
+    };
+    if (!dispatch(new InputEvent('beforeinput', {...options, cancelable:true}))) return 'unconfirmed';
+    const next = selection();
+    if (!next || first.start !== next.start || first.end !== next.end ||
+        first.node !== next.node || first.offset !== next.offset) return 'stale';
+    if (!fits(next)) return 'rejected';
+    const {start, end, range} = next;
+    const expected = original.slice(0, start) + value + original.slice(end);
+    if (rich) {
+      range.deleteContents();
+      const text = document.createTextNode(value);
+      range.insertNode(text);
+      window.getSelection().collapse(text, value.length);
+    } else if (whole) {
+      el.value = value;
+    } else {
+      el.setRangeText(value, start, end, 'end');
+    }
+    mask(el, type);
+    if (read() !== expected || !ok()) return 'unconfirmed';
+    const done = dispatch(new InputEvent('input', options)) && after() && read() === expected;
+    if (el.isConnected) mask(el, type);
+    return done ? 'entered' : 'unconfirmed';
+  };
   if (!usable()) return 'stale';
-  const focused = document.hasFocus();
-  const rich = !this.matches('input,textarea');
-  const read = () => rich ? this.textContent : this.value;
-  const original = read();
-  const type = this.type;
-  const whole = this.tagName === 'INPUT' && ['email','number'].includes(type);
-  // 선택 범위를 알 수 없는 칸은 비어 있을 때만 허용한다. 잘못된 숫자를 대입하면
-  // 브라우저 콘솔에 값이 출력될 수 있으므로 대입 전 문법과 유한성을 검사한다.
-  const multiple = this.multiple;
-  if (whole && (original !== '' || this.validity.badInput)) return 'rejected';
-  if (type === 'number' && (!/^-?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$/.test(value) ||
-                            !Number.isFinite(Number(value)))) return 'rejected';
-  if (type === 'email' && (multiple ? value.split(',') : [value]).some(v => v.trim() !== v)) return 'rejected';
-  const selection = () => {
-    if (!usable() || (focused && !document.hasFocus()) || this.type !== type ||
-        this.multiple !== multiple || read() !== original) return null;
-    if (whole) return this.validity.badInput ? null : {start:0, end:0};
-    if (!rich) {
-      const start = this.selectionStart, end = this.selectionEnd;
-      if (!Number.isInteger(start) || !Number.isInteger(end)) return null;
-      return {start, end};
-    }
-    const sel = window.getSelection();
-    if (sel.rangeCount !== 1) return null;
-    const range = sel.getRangeAt(0).cloneRange();
-    const node = range.startContainer;
-    // 여러 요소를 삭제하면 사용자 정의 요소의 콜백이 삽입 도중 실행될 수 있다.
-    if (!this.contains(node) || node !== range.endContainer ||
-        (node !== this && (!node.parentElement?.isContentEditable || node.nodeType !== Node.TEXT_NODE)) ||
-        (!range.collapsed && node === this)) return null;
-    const prefix = document.createRange();
-    prefix.selectNodeContents(this);
-    prefix.setEnd(node, range.startOffset);
-    const start = prefix.toString().length;
-    return {start, end:start + range.toString().length, range, node, offset:range.startOffset};
-  };
-  const fits = ({start, end}) => rich || this.maxLength < 0 ||
-      original.length - (end - start) + value.length <= this.maxLength;
-  const first = selection();
-  if (!first) return 'stale';
-  if (!fits(first)) return 'rejected';
-  const options = {bubbles:true, composed:true, inputType:'insertText'};
-  const dispatch = event => {
-    let received = false;
-    const observe = e => { if (e === event) received = true; };
-    this.addEventListener(event.type, observe);
-    try {
-      return this.dispatchEvent(event) && received;
-    } finally {
-      this.removeEventListener(event.type, observe);
-    }
-  };
-  if (!dispatch(new InputEvent('beforeinput', {...options, cancelable:true}))) return 'unconfirmed';
-  const next = selection();
-  if (!next || first.start !== next.start || first.end !== next.end ||
-      first.node !== next.node || first.offset !== next.offset) return 'stale';
-  if (!fits(next)) return 'rejected';
-  const {start, end, range} = next;
-  const expected = original.slice(0, start) + value + original.slice(end);
-  if (rich) {
-    range.deleteContents();
-    const text = document.createTextNode(value);
-    range.insertNode(text);
-    window.getSelection().collapse(text, value.length);
-  } else if (whole) {
-    this.value = value;
-  } else {
-    this.setRangeText(value, start, end, 'end');
+  let boxes = [this];
+  if (this.tagName === 'INPUT' && this.maxLength === 1) {
+    const all = [...this.getRootNode().querySelectorAll('input')]
+      .filter(el => el.type !== 'hidden' && el.form === this.form);
+    let start = all.indexOf(this), end = start;
+    if (start < 0) return 'stale';
+    while (start > 0 && all[start - 1].maxLength === 1) start--;
+    while (end + 1 < all.length && all[end + 1].maxLength === 1) end++;
+    boxes = all.slice(start, end + 1);
   }
-  if (read() !== expected || !usable()) return 'unconfirmed';
-  return dispatch(new InputEvent('input', options)) && usable() && read() === expected
-      ? 'entered' : 'unconfirmed';
+  if (boxes.length === 1) return put(this, value, usable);
+  const chars = [...value];
+  if (chars.length !== boxes.length || chars.some(c => c.length !== 1) ||
+      boxes.some(el => !editable(el) || el.maxLength !== 1 || el.value !== '')) return 'rejected';
+  for (let i = 0; i < boxes.length; i++) {
+    const el = boxes[i];
+    // 첫 칸이 고정한 요소면 쓰기까지 초점을 확인한다. input 이벤트 뒤와 이후 칸은 사이트가 초점을 옮길 수 있어
+    // 편집 가능 여부만 본다.
+    const box = () => editable(el) && el.maxLength === 1;
+    const result = put(el, chars[i], el === this && i === 0 ? usable : box, box);
+    if (result !== 'entered') return i === 0 && (result === 'stale' || result === 'rejected') ? result : 'unconfirmed';
+  }
+  return boxes.every((el, i) => editable(el) && el.value === chars[i]) ? 'entered' : 'unconfirmed';
 }"""
 
 # 중앙에 겹친 자식 노드에서 스캔 당시의 실제 버튼까지 올라간다.
@@ -844,10 +1069,16 @@ _FRAME_POINT_JS = r"""(frame, view, x, y) => {
 }"""
 _FRAME_POINT_FN = "function (x, y) { return (" + _FRAME_POINT_JS + ")(this, window, x, y); }"
 
-_CLICK_FN = "function (layout, marker, depth, external, expected) {" + r"""
+
+def _click_fn(scan: str, *, prevented_ok: bool = False) -> str:
+    """누르기 직전에 같은 동기 호출 안에서 숫자판 전체(`scan`)·프레임 위치를 다시 확인하고 그 요소만 누르는 함수.
+    `prevented_ok`면 그 요소에서 클릭 이벤트가 관측된 것만으로 전달로 본다(그림 키 링크는 사이트가 기본 동작을
+    막는 것이 보통이라 `defaultPrevented`가 수락 여부를 말해 주지 않는다)."""
+    accepted = "clicks === 1" if prevented_ok else "clicks === 1 && !event.defaultPrevented"
+    return "function (layout, marker, depth, external, expected) {" + r"""
   if (!this.isConnected || this.ownerDocument !== document || this.matches(':disabled') ||
       globalThis.hejoButtons.get(this)?.id !== marker) return 'stale';
-  const current = """ + _SECURE_KEYPAD_JS + r""";
+  const current = """ + scan + r""";
   if (JSON.stringify(current) !== JSON.stringify(layout)) return 'stale';
   // 같은 출처 구간은 마지막 히트 검사와 누름 사이에 제어를 넘기지 않는다.
   try {
@@ -879,11 +1110,15 @@ _CLICK_FN = "function (layout, marker, depth, external, expected) {" + r"""
   this.addEventListener('click', observe);
   try {
     HTMLElement.prototype.click.call(this);
-    return clicks === 1 && !event.defaultPrevented ? 'entered' : 'unconfirmed';
+    return """ + accepted + r""" ? 'entered' : 'unconfirmed';
   } finally {
     this.removeEventListener('click', observe);
   }
 }"""
+
+
+_CLICK_FN = _click_fn(_SECURE_KEYPAD_JS)
+_PICTURE_CLICK_FN = _click_fn(_PICTURE_JS, prevented_ok=True)
 
 _MAX_ORIGIN = 2048
 
@@ -906,6 +1141,39 @@ class _Key:
 
 
 @dataclass(frozen=True)
+class _Slot:
+    """그림 키 하나의 자리와 동일성. 그림 자체와 키 ID는 담지 않는다(`image`는 그림 지문의 요약)."""
+
+    row: int
+    column: int
+    backend: int
+    x: float
+    y: float
+    local_x: float
+    local_y: float
+    image: str
+    box: tuple[float, float, float, float]
+
+
+@dataclass(frozen=True, repr=False)
+class _Picture:
+    """발급한 그림 숫자판. 키 ID는 카드마다 새로 만든 128비트 난수이고 그림은 버튼 내부만 자른 PNG(base64)다.
+    로그·예외에 그림과 키 ID가 섞이지 않게 표시 문자열을 감춘다."""
+
+    slots: tuple[_Slot, ...]
+    ids: tuple[str, ...]
+    pngs: tuple[str, ...]
+
+    def __repr__(self) -> str:
+        return "<picture keypad>"
+
+    def public_keys(self) -> list[dict]:
+        """앱에 보여 줄 키 목록 `[{id, row, column, png}]`(줄·칸은 0부터)."""
+        return [{"id": key_id, "row": slot.row, "column": slot.column, "png": png}
+                for slot, key_id, png in zip(self.slots, self.ids, self.pngs)]
+
+
+@dataclass(frozen=True)
 class Focus:
     """수신 출처와 초점 경로. 연결마다 달라지는 세션·객체 ID나 입력값을 보관하지 않는다."""
 
@@ -917,6 +1185,18 @@ class Focus:
     top_origin: str | None = None
     documents: tuple[_Document, ...] = ()
     keys: tuple[_Key, ...] = ()
+    picture: _Picture | None = field(default=None, repr=False)
+
+
+_PICTURE_TOP = re.compile(r"https://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*coupang\.com", re.ASCII)
+
+
+def _picture_origin_allowed(top: str, receiver: str) -> bool:
+    """그림 숫자판을 다룰 출처인가. 최상위 문서는 HTTPS 표준 포트의 `coupang.com` 또는 그 하위 도메인,
+    수신 문서는 정확히 `https://rocketpay.coupang.com`일 때만 참이다."""
+    # 문자열 전체를 엄격한 DNS 이름 형식과 대조한다(사용자 정보·포트·경로·공백·역슬래시·퍼센트 표기·대문자 거절).
+    return (type(top) is str and type(receiver) is str and receiver == "https://rocketpay.coupang.com"
+            and _PICTURE_TOP.fullmatch(top) is not None)
 
 
 def _http_origin(value: object) -> str | None:
@@ -1048,6 +1328,7 @@ async def _focus_snapshot(cdp_url: str, binding: tuple[str, str], element: bool)
     async with _connect(ws_url, _quiet) as ws:
         conn = _Conn(ws, secure_input=True)
         keys = ()
+        picture = None
         if element:
             sessions = _FrameSessions(conn)
             await sessions.attach()
@@ -1055,14 +1336,19 @@ async def _focus_snapshot(cdp_url: str, binding: tuple[str, str], element: bool)
         else:
             keypad = _Keypad(conn)
             await keypad.attach()
-            path, keys, _ = await _keypad_snapshot(conn, keypad, binding)
+            try:
+                path, keys, _ = await _keypad_snapshot(conn, keypad, binding)
+            except _NoKeypad:
+                # 글자 숫자판이 확실히 없을 때만 그림 숫자판을 찾는다. 다른 거절(모호·오류)에서는 찾지 않는다.
+                path, picture = await _picture_card(conn, keypad, binding)
             node = None
-        return Focus(cdp_url, target_id, ws_url, path[-1].origin, node, path[0].origin, path, keys)
+        return Focus(cdp_url, target_id, ws_url, path[-1].origin, node, path[0].origin, path, keys, picture)
 
 
 async def focus_snapshot(cdp_url: str, *, binding: tuple[str, str], element: bool = True,
                          timeout: float = 4.0) -> Focus | None:
-    """확인된 작업 문서의 수신 출처와 초점 요소 또는 숫자판을 기억한다."""
+    """확인된 작업 문서의 수신 출처와 초점 요소 또는 숫자판을 기억한다. `element=False`에서 글자 숫자판이 없고 허용된
+    출처의 그림 숫자판이 있으면 `Focus.picture`에 그 키 목록을 담는다."""
     return await _guarded(_focus_snapshot(cdp_url, binding, element), timeout, "보안 입력 대상을 읽지 못했습니다", None)
 
 
@@ -1119,14 +1405,26 @@ async def _insert_text(conn: _Conn, focus: Focus, value: str, attempt: _Attempt)
     return result
 
 
+async def _scroll(conn: _Conn, session: str | None) -> tuple[float, float]:
+    """그 세션 최상위 문서의 스크롤 위치(CSS 픽셀). 별도 프로세스 프레임은 자기 문서의 값을 준다. 모르면 거절한다."""
+    metrics = await conn.call("Page.getLayoutMetrics", None, session)
+    for key in ("cssLayoutViewport", "layoutViewport"):
+        box = metrics.get(key)
+        if isinstance(box, dict) and _finite(box.get("pageX")) and _finite(box.get("pageY")):
+            return float(box["pageX"]), float(box["pageY"])
+    raise _Refused("unknown scroll")
+
+
 async def _hit_button(conn: _Conn, keypad: _Keypad, button: _Button) -> _Element:
     # 프로세스 경계에서는 상위 세션이 iframe까지만 판별한다. 부모 화면에서 덮인 프레임도 거절한다.
+    # `DOM.getNodeForLocation`은 보이는 영역이 아니라 그 세션 문서 기준 좌표를 받으므로 스크롤 위치를 더한다.
     async def hit_in(session):
         base = await keypad._origin(session)
         if base is None:
             raise _Refused("hidden frame")
-        return await conn.call("DOM.getNodeForLocation",
-                               {"x": int(button.x - base[0]), "y": int(button.y - base[1])}, session)
+        scroll = await _scroll(conn, session)
+        return await conn.call("DOM.getNodeForLocation", {"x": int(button.x - base[0] + scroll[0]),
+                                                          "y": int(button.y - base[1] + scroll[1])}, session)
 
     session = button.session
     while session is not None:
@@ -1150,16 +1448,10 @@ async def _hit_button(conn: _Conn, keypad: _Keypad, button: _Button) -> _Element
     return _Element(button.session, obj["objectId"])
 
 
-async def _keypad_snapshot(conn: _Conn, keypad: _Keypad, binding: tuple[str, str]
-                           ) -> tuple[tuple[_Document, ...], tuple[_Key, ...], dict[str, _Element]]:
-    await _bound_tree(conn, binding)
-    size = _viewport(await conn.call("Page.getLayoutMetrics"))
-    found = await keypad.scan()
-    if not size or not found or not keypad.buttons:
-        raise _Refused("missing keypad")
-    # 일반 미리보기와 달리 한 수신 문서까지의 전체 경로를 고정한다.
-    frame_id = next(iter(keypad.buttons.values())).frame
-    path = []
+async def _receiver_path(conn: _Conn, keypad: _Keypad, frame_id: str, binding: tuple[str, str]
+                         ) -> tuple[_Document, ...]:
+    """일반 미리보기와 달리 최상위 문서부터 한 수신 문서까지의 전체 경로를 고정한다."""
+    path: list[_Document] = []
     while frame_id:
         session, frame = keypad.frames[frame_id]
         doc, _ = await _document(conn, session, {"frame": frame})
@@ -1170,6 +1462,21 @@ async def _keypad_snapshot(conn: _Conn, keypad: _Keypad, binding: tuple[str, str
     path.reverse()
     if (path[0].frame_id, path[0].loader_id) != binding:
         raise _Refused("wrong keypad document")
+    return tuple(path)
+
+
+async def _keypad_snapshot(conn: _Conn, keypad: _Keypad, binding: tuple[str, str]
+                           ) -> tuple[tuple[_Document, ...], tuple[_Key, ...], dict[str, _Element]]:
+    await _bound_tree(conn, binding)
+    size = _viewport(await conn.call("Page.getLayoutMetrics"))
+    found = await keypad.scan()
+    if not size:
+        raise _Refused("missing viewport")
+    if not found:
+        raise _NoKeypad("missing keypad")
+    if not keypad.buttons:
+        raise _Refused("missing keypad")
+    path = await _receiver_path(conn, keypad, next(iter(keypad.buttons.values())).frame, binding)
 
     keys, elements = [], {}
     for digit, button in sorted(keypad.buttons.items()):
@@ -1246,6 +1553,296 @@ async def _press_keypad(conn: _Conn, focus: Focus, digits: str, attempt: _Attemp
     return ENTERED
 
 
+# -- 그림 숫자판 ---------------------------------------------------------------------------------------------------
+# 그림 키 전부를 한 관찰자로 본다. 모든 키가 두 표본(100ms 이상 간격) 모두에서 가려지지 않고 전부 보여야 참이다.
+_VISIBLE_ALL_FN = r"""function (...others) {
+  const targets = [this, ...others];
+  const delay = 100; // trackVisibility 최소 간격(ms)
+  const limit = 1000;
+  const deadline = performance.now() + limit;
+  return new Promise(resolve => {
+    let observer, next, first, closed = false;
+    const timeout = setTimeout(() => finish(false), limit);
+    function finish(ok) {
+      if (closed) return;
+      closed = true;
+      clearTimeout(timeout);
+      clearTimeout(next);
+      observer?.disconnect();
+      resolve(ok);
+    }
+    if (new Set(targets).size !== targets.length) return finish(false);
+    const sample = () => {
+      if (closed || performance.now() >= deadline) return finish(false);
+      try {
+        const seen = new Map();
+        observer = new IntersectionObserver((entries, source) => {
+          if (closed || source !== observer) return;
+          for (const entry of entries) {
+            if (!targets.includes(entry.target) || seen.has(entry.target) || !entry.target.isConnected ||
+                entry.isVisible !== true || !entry.isIntersecting || entry.intersectionRatio !== 1 ||
+                !Number.isFinite(entry.time)) return finish(false);
+            seen.set(entry.target, entry.time);
+          }
+          if (seen.size < targets.length) return;
+          source.disconnect();
+          if (performance.now() >= deadline) return finish(false);
+          const times = [...seen.values()];
+          if (first !== undefined) return finish(Math.min(...times) - first >= delay);
+          first = Math.max(...times);
+          next = setTimeout(sample, delay);
+        }, {trackVisibility: true, threshold: 1, delay});
+        if (observer.trackVisibility !== true) return finish(false);
+        for (const target of targets) observer.observe(target);
+      } catch {
+        finish(false);
+      }
+    };
+    sample();
+  });
+}"""
+
+
+async def _all_visible(conn: _Conn, elements: list[_Element]) -> bool:
+    """같은 수신 문서의 그림 키 전부가 가려지지 않고 보이는가(브라우저 판정)."""
+    first = elements[0]
+    if any(element.session != first.session for element in elements):
+        return False
+    result = await conn.call("Runtime.callFunctionOn", {
+        "objectId": first.obj, "functionDeclaration": _VISIBLE_ALL_FN, "returnByValue": True, "silent": True,
+        "awaitPromise": True, "arguments": [{"objectId": element.obj} for element in elements[1:]],
+    }, first.session)
+    return "exceptionDetails" not in result and result.get("result", {}).get("value") is True
+
+
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+_MAX_SHOT_PIXELS = 4096 * 4096        # 숫자판 영역 화면 한 장의 화소 수 상한
+
+
+def _png_rows(data: object) -> tuple[int, int, int, list[bytes]] | None:
+    """base64 PNG(8비트 RGB·RGBA, 비월 없음) → (너비, 높이, 색 형식, 필터를 푼 줄 목록). 그 밖은 None."""
+    if not isinstance(data, str):
+        return None
+    try:
+        png = base64.b64decode(data, validate=True)
+    except (binascii.Error, ValueError):
+        return None
+    if not png.startswith(_PNG_SIGNATURE):
+        return None
+    pos, header, idat = len(_PNG_SIGNATURE), None, []
+    while pos + 12 <= len(png):
+        length, kind = struct.unpack(">I4s", png[pos:pos + 8])
+        body = png[pos + 8:pos + 8 + length]
+        if len(body) != length:
+            return None
+        if kind == b"IHDR":
+            header = body
+        elif kind == b"IDAT":
+            idat.append(body)
+        elif kind == b"IEND":
+            break
+        pos += 12 + length
+    if header is None or len(header) != 13 or not idat:
+        return None
+    width, height, depth, color, compression, filtering, interlace = struct.unpack(">IIBBBBB", header)
+    if (depth != 8 or color not in (2, 6) or compression or filtering or interlace
+            or not 0 < width * height <= _MAX_SHOT_PIXELS):
+        return None
+    bpp = 3 if color == 2 else 4
+    stride = width * bpp
+    expected = height * (stride + 1)
+    try:
+        raw = zlib.decompressobj().decompress(b"".join(idat), expected + 1)
+    except zlib.error:
+        return None
+    if len(raw) != expected:
+        return None
+    rows: list[bytes] = []
+    previous = bytearray(stride)
+    for y in range(height):
+        start = y * (stride + 1)
+        kind, line = raw[start], bytearray(raw[start + 1:start + 1 + stride])
+        if kind == 1:
+            for x in range(bpp, stride):
+                line[x] = (line[x] + line[x - bpp]) & 255
+        elif kind == 2:
+            for x in range(stride):
+                line[x] = (line[x] + previous[x]) & 255
+        elif kind == 3:
+            for x in range(stride):
+                line[x] = (line[x] + ((line[x - bpp] if x >= bpp else 0) + previous[x]) // 2) & 255
+        elif kind == 4:
+            for x in range(stride):
+                a = line[x - bpp] if x >= bpp else 0
+                b, c = previous[x], previous[x - bpp] if x >= bpp else 0
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                line[x] = (line[x] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
+        elif kind != 0:
+            return None
+        rows.append(bytes(line))
+        previous = line
+    return width, height, color, rows
+
+
+def _png_encode(width: int, height: int, color: int, rows: list[bytes]) -> bytes:
+    """필터 없는 8비트 PNG 한 장."""
+    def chunk(kind: bytes, body: bytes) -> bytes:
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+
+    header = struct.pack(">IIBBBBB", width, height, 8, color, 0, 0, 0)
+    raw = b"".join(b"\x00" + row for row in rows)
+    return _PNG_SIGNATURE + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b"")
+
+
+def _page_offset(metrics: dict) -> tuple[float, float] | None:
+    """화면 캡처 잘라내기 좌표를 문서 기준으로 바꿀 스크롤 위치. 확대(핀치)된 화면은 None."""
+    visual = metrics.get("cssVisualViewport")
+    if isinstance(visual, dict) and (visual.get("zoom", 1) != 1 or visual.get("offsetX", 0) or visual.get("offsetY", 0)):
+        return None
+    for key in ("cssLayoutViewport", "layoutViewport"):
+        box = metrics.get(key)
+        if isinstance(box, dict) and _finite(box.get("pageX")) and _finite(box.get("pageY")):
+            return float(box["pageX"]), float(box["pageY"])
+    return None
+
+
+async def _key_pngs(conn: _Conn, boxes: list[tuple[float, float, float, float]],
+                    offset: tuple[float, float]) -> list[bytes]:
+    """최상위 화면에서 숫자판 영역을 한 장 찍고 키마다 내부 상자만 PNG로 자른다(화면 캡처는 한 장에 수백 ms라
+    키마다 찍지 않는다). 키 그림 한 변이 상한을 넘으면 한 번 줄여 다시 찍는다."""
+    left, top = min(b[0] for b in boxes), min(b[1] for b in boxes)
+    right, bottom = max(b[0] + b[2] for b in boxes), max(b[1] + b[3] for b in boxes)
+    scale = 1.0
+    for _ in range(2):
+        clip = {"x": left + offset[0], "y": top + offset[1], "width": right - left, "height": bottom - top,
+                "scale": scale}
+        result = await conn.call("Page.captureScreenshot", {"format": "png", "clip": clip, "optimizeForSpeed": True,
+                                                            "captureBeyondViewport": False, "fromSurface": True})
+        shot = _png_rows(result.get("data"))
+        if shot is None:
+            raise _Refused("picture image")
+        width, height, color, rows = shot
+        bpp = 3 if color == 2 else 4
+        ratio_x, ratio_y = width / (right - left), height / (bottom - top)
+        crops = []
+        for x, y, w, h in boxes:
+            # 테두리 밖 화소가 섞이지 않도록 안쪽으로 반올림한다.
+            x0 = max(0, math.ceil((x - left) * ratio_x - 0.01))
+            y0 = max(0, math.ceil((y - top) * ratio_y - 0.01))
+            x1 = min(width, math.floor((x + w - left) * ratio_x + 0.01))
+            y1 = min(height, math.floor((y + h - top) * ratio_y + 0.01))
+            if x1 <= x0 or y1 <= y0:
+                raise _Refused("picture image")
+            crops.append((x0, y0, x1, y1))
+        largest = max(max(x1 - x0, y1 - y0) for x0, y0, x1, y1 in crops)
+        if largest > _MAX_PICTURE_SIDE:
+            scale *= _MAX_PICTURE_SIDE / largest * 0.98
+            continue
+        pngs = [_png_encode(x1 - x0, y1 - y0, color, [row[x0 * bpp:x1 * bpp] for row in rows[y0:y1]])
+                for x0, y0, x1, y1 in crops]
+        if any(len(png) > _MAX_PICTURE_BYTES for png in pngs):
+            raise _Refused("picture too large")
+        return pngs
+    raise _Refused("picture too large")
+
+
+async def _picture_snapshot(conn: _Conn, pad: _PictureKeypad, binding: tuple[str, str]
+                            ) -> tuple[tuple[_Document, ...], tuple[_Slot, ...], list[_Element], dict]:
+    """그림 키 열 개의 문서 경로·자리·그림 지문·노드를 읽고 각 키 가운데의 최상위 클릭 위치가 그 키인지 확인한다."""
+    await _bound_tree(conn, binding)
+    metrics = await conn.call("Page.getLayoutMetrics")
+    size = _viewport(metrics)
+    await pad.scan()
+    if not size or len(pad.buttons) != _PICTURE_KEYS:
+        raise _Refused("missing picture keypad")
+    path = await _receiver_path(conn, pad, pad.buttons[0].frame, binding)
+    if _picture_origin_allowed(path[0].origin, path[-1].origin) is not True:
+        raise _Refused("picture origin")
+    slots: list[_Slot] = []
+    elements: list[_Element] = []
+    for index in range(_PICTURE_KEYS):
+        button = pad.buttons[index]
+        row, column, local_x, local_y, image, box = pad.keys[index]
+        if not (_point(button.x, button.y) and button.x < size[0] and button.y < size[1] and box[0] >= 0
+                and box[1] >= 0 and box[0] + box[2] <= size[0] and box[1] + box[3] <= size[1]):
+            raise _Refused("picture key outside")
+        element = await _hit_button(conn, pad, button)
+        node = (await conn.call("DOM.describeNode", {"objectId": element.obj, "depth": 0}, element.session))["node"]
+        backend = node.get("backendNodeId")
+        if type(backend) is not int or backend <= 0 or any(slot.backend == backend for slot in slots):
+            raise _Refused("invalid picture key")
+        slots.append(_Slot(row, column, backend, button.x, button.y, local_x, local_y, image, box))
+        elements.append(element)
+    await _check_path(conn, pad, path)
+    return path, tuple(slots), elements, metrics
+
+
+async def _picture_card(conn: _Conn, sessions: _FrameSessions, binding: tuple[str, str]
+                        ) -> tuple[tuple[_Document, ...], _Picture]:
+    """그림 숫자판을 발급한다. 모든 키가 보이고 두 번 읽은 자리·그림이 같을 때만 키 그림과 새 키 ID를 만든다."""
+    pad = _PictureKeypad(conn, sessions)
+    path, slots, elements, metrics = await _picture_snapshot(conn, pad, binding)
+    offset = _page_offset(metrics)
+    if offset is None or await _all_visible(conn, elements) is not True:
+        raise _Refused("invisible picture keypad")
+    boxes = [slot.box for slot in slots]
+    first = await _key_pngs(conn, boxes, offset)
+    again, current, _, metrics = await _picture_snapshot(conn, pad, binding)
+    if again != path or current != slots or _page_offset(metrics) != offset:
+        raise _Refused("changed picture keypad")
+    second = await _key_pngs(conn, boxes, offset)
+    if first != second or len(set(first)) != _PICTURE_KEYS:
+        raise _Refused("unstable picture")
+    ids = tuple(secrets.token_hex(16) for _ in slots)
+    if len(set(ids)) != len(ids):
+        raise _Refused("duplicate key id")
+    picture = _Picture(slots, ids, tuple(base64.b64encode(png).decode("ascii") for png in first))
+    if len(json.dumps({"keys": picture.public_keys()})) > _MAX_PICTURE_JSON:
+        raise _Refused("picture keypad too large")
+    return path, picture
+
+
+async def _press_picture(conn: _Conn, focus: Focus, indexes: tuple[int, ...], attempt: _Attempt) -> str:
+    top = focus.documents[0]
+    binding = (top.frame_id, top.loader_id)
+    picture = focus.picture
+    pad = _PictureKeypad(conn)
+    await pad.attach()
+    pixels_checked = False
+    for index in indexes:
+        # 매 누름 전에 키 전체의 자리·그림·노드와 최상위 클릭 위치를 발급 때와 비교한다.
+        path, slots, elements, metrics = await _picture_snapshot(conn, pad, binding)
+        if path != focus.documents or slots != picture.slots:
+            return STALE
+        button = pad.buttons[index]
+        if await _all_visible(conn, elements) is not True:
+            return STALE
+        if not pixels_checked:
+            # 같은 주소·노드·양식인 채 화소만 바뀐 그림은 지문으로 알 수 없다. 첫 누름 전에 발급 때와 같은 방법으로
+            # 다시 찍어 사용자가 본 그림과 화소까지 같을 때만 누른다.
+            offset = _page_offset(metrics)
+            if offset is None:
+                return STALE
+            shots = await _key_pngs(conn, [slot.box for slot in slots], offset)
+            if [base64.b64encode(png).decode("ascii") for png in shots] != list(picture.pngs):
+                return STALE
+            pixels_checked = True
+        if attempt.live is not None and not attempt.live():
+            return STALE
+        current, layout, elements, _ = await _picture_snapshot(conn, pad, binding)
+        if current != path or layout != slots or pad.buttons[index] != button:
+            return STALE
+        depth, expected = await _frame_points(conn, pad, path, slots[index])
+        await _hit_button(conn, pad, button)
+        result = await attempt.deliver(conn, elements[index], _PICTURE_CLICK_FN, pad.layout, button.marker,
+                                       depth, button.session is not None, expected)
+        if result != ENTERED:
+            return result
+        await _check_path(conn, pad, path)
+    return ENTERED
+
+
 async def _submit(focus: Focus, value: str, operation, live: Callable[[], bool] | None, timeout: float) -> str:
     attempt = _Attempt(live)
     try:
@@ -1283,6 +1880,23 @@ async def press_keypad(focus: Focus, digits: str, *, live: Callable[[], bool] | 
     return await _submit(focus, digits, _press_keypad, live, timeout)
 
 
+async def press_picture(focus: Focus, keys: list[str], *, live: Callable[[], bool] | None = None,
+                        timeout: float = 8.0) -> str:
+    """발급한 그림 숫자판의 키를 `keys`(이 카드의 키 ID) 순서대로 한 번씩 누른다. 모두 확인하면 `entered`, 아무것도
+    누르지 않았으면 `stale`, 일부라도 눌렀을 수 있으면 `unconfirmed`다. 이 카드의 키가 아닌 값이 하나라도 있으면
+    아무것도 누르지 않고 `rejected`다. 키 ID·그림·순서는 로그와 결과에 싣지 않는다."""
+    picture = focus.picture
+    if picture is None or focus.node is not None:
+        return STALE
+    if (not isinstance(keys, (list, tuple)) or not 0 < len(keys) <= _MAX_PICTURE_PRESSES
+            or not all(type(key) is str for key in keys)):
+        return REJECTED
+    index = {key_id: number for number, key_id in enumerate(picture.ids)}
+    if any(key not in index for key in keys):
+        return REJECTED
+    return await _submit(focus, tuple(index[key] for key in keys), _press_picture, live, timeout)
+
+
 # -- 프로필 -----------------------------------------------------------------------------------------------------
 def cdp_url_for(profile: str) -> str | None:
     """그 프로필의 Hermes 설정 `browser.cdp_url`. 없으면 헤드 프로세스 공통 `BROWSER_CDP_URL`, 그것도 없으면 None."""
@@ -1305,10 +1919,48 @@ def cdp_url_for(profile: str) -> str | None:
     return url or None
 
 
-async def capture_profile(profile: str) -> bytes | None:
-    """그 프로필의 CDP 주소에서 화면 한 장(`cdp_url_for` + `capture`). 주소가 없으면 None."""
+async def _top_document(conn: _Conn) -> tuple[str, str] | None:
+    """연결한 페이지의 최상위 문서 `(프레임 id, loaderId)`. 읽지 못하면 None."""
+    frame = (await conn.call("Page.getFrameTree")).get("frameTree", {}).get("frame")
+    if not isinstance(frame, dict) or frame.get("parentId"):
+        return None
+    fid, loader = frame.get("id"), frame.get("loaderId")
+    if not isinstance(fid, str) or not fid or not isinstance(loader, str) or not loader:
+        return None
+    return fid, loader
+
+
+async def _capture_document(cdp_url: str) -> tuple[bytes, tuple[str, str, str]] | None:
+    chosen = await _choose(cdp_url)
+    if chosen is None or not chosen[1]:
+        return None
+    target_id, ws_url = chosen[1], chosen[2]
+    async with _connect(ws_url) as ws:
+        conn = _Conn(ws)
+        before = await _top_document(conn)
+        if before is None or before[0] != target_id:
+            return None
+        frame = await _shoot(conn)
+        after = await _top_document(conn)
+    # 스크린샷 직전과 직후의 문서가 같을 때만 그 문서의 화면으로 본다.
+    if frame is None or after != before:
+        return None
+    return frame, (cdp_url, target_id, before[1])
+
+
+async def capture_profile_document(profile: str) -> tuple[bytes, tuple[str, str, str]] | None:
+    """그 프로필의 CDP 주소에서 화면 한 장과 찍힌 문서 `(cdp_url, target_id, loader_id)`. 주소가 없거나, 스크린샷
+    직전·직후의 최상위 문서가 다르거나, 실패·시간 초과면 None."""
     url = await asyncio.to_thread(cdp_url_for, profile)
-    return await capture(url) if url else None
+    if not url:
+        return None
+    return await _guarded(_capture_document(url), 4.0, "브라우저 화면을 읽지 못했습니다", None)
+
+
+async def capture_profile(profile: str) -> bytes | None:
+    """그 프로필의 CDP 주소에서 화면 한 장(`capture_profile_document`의 그림만). 주소가 없으면 None."""
+    captured = await capture_profile_document(profile)
+    return captured[0] if captured else None
 
 
 async def capture_profile_view(profile: str) -> View | None:

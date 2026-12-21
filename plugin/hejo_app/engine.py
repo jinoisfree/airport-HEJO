@@ -81,6 +81,8 @@ class Engine:
         self._acts: dict[str, _ActivityState] = {}
         self._plans: dict[str, context_attach.ContextPlan] = {}
         self._streams: dict[str, _ReplyStream] = {}
+        # 보호 확인을 통과한 검색 사진의 (발급 세대 표, 찍힌 문서). `_finish`가 저장 뒤 다시 확인한다(설계 4.6).
+        self._photo_guards: dict[str, tuple[int, Any]] = {}
         self.daily_task: asyncio.Task | None = None
         self.head = None  # `head.Head`(runtime이 넣는다). 없으면 헤드 기억 주입·정리 알림이 없다
 
@@ -427,6 +429,7 @@ class Engine:
                         photo = await self._search_photo(d, ref, assignment.revision, digest,
                                                          ev.get("search_target_sha256"))
                         if not self._is_open(d["id"]):
+                            self._photo_guards.pop(d["id"], None)
                             return
                     self._on_completed(d, reply, ev, accumulated, plan, photo)
                     return
@@ -733,14 +736,24 @@ class Engine:
     # -- 끝내기 -------------------------------------------------------------------------------------------------
     async def _search_photo(self, d: Any, ref: SessionRef, revision: int, digest: str,
                             target_digest: str | None) -> bytes | None:
-        """다른 전달이 끝나거나 중단되는 동안에도 원래 답에만 사진을 붙인다."""
+        """다른 전달이 끝나거나 중단되는 동안에도 원래 답에만 사진을 붙인다.
+
+        인증 화면과 저장 사진의 분리(설계 4.6): (1) 찍기 전에 발급 세대 표(`screen_ticket`)를 받고, (2) 찍힌 문서와 함께 그림을
+        받고, (3) 돌려주기 직전에 `screen_allowed`를 확인한다. 카드는 다른 스레드에서 발급되므로 `_finish`가 첨부를 저장한 뒤
+        같은 확인을 한 번 더 하고 어긋나면 방금 만든 첨부를 지운다(결제 화면 사진과 같은 순서).
+        """
         from .head import browser_cdp, search_screen
+        from .head.secure_input import browser_key
+
+        screens = getattr(self, "secure_inputs", None)
+        if screens is None:  # 보호 표식을 확인할 수 없으면 찍지 않는다
+            return None
 
         def current() -> bool:
             mem = self.head.mem
             state = mem.state()
             return (state.profile == ref.profile and state.revision == revision
-                    and d["id"] not in self._interrupting and not self.secure_input_pending(d["topic_id"])
+                    and d["id"] not in self._interrupting
                     and mem.secure_input_topic(ref.profile, ref.hermes_session_id, d["id"]) == d["topic_id"]
                     and not mem.delegations_linked(d["id"])
                     and not self.store.scalar("SELECT 1 FROM deliveries WHERE steer_of=? LIMIT 1", (d["id"],)))
@@ -750,15 +763,45 @@ class Engine:
                 if not current():
                     return None
                 endpoint = await asyncio.to_thread(browser_cdp.cdp_url_for, ref.profile)
-                if endpoint and current():
-                    photo = await search_screen.capture_search(endpoint, digest, target_digest)
-                    if (photo and endpoint == await asyncio.to_thread(browser_cdp.cdp_url_for, ref.profile)
-                            and current()):
-                        return photo
+                if not endpoint or not current():
+                    return None
+                ticket = await screens.screen_ticket(endpoint)
+                if ticket is None or not current():
+                    return None
+                shot = await search_screen.capture_search(endpoint, digest, target_digest)
+                if not (isinstance(shot, tuple) and len(shot) == 2):
+                    return None
+                photo, document = shot
+                if (photo and endpoint == await asyncio.to_thread(browser_cdp.cdp_url_for, ref.profile)
+                        and current() and browser_key(document[0]) == browser_key(endpoint)
+                        and screens.screen_allowed(ticket, document)):
+                    self._photo_guards[d["id"]] = (ticket, document)  # `_finish`가 저장 뒤 다시 확인한다
+                    return photo
         except Exception:
             # 설정, 대상 검증 또는 촬영 실패는 답변 실패가 아니다. 주소와 예외 원문은 기록하지 않는다.
             pass
         return None
+
+    def _recheck_photo(self, topic_id: str, reply_id: str, guard: tuple[int, Any]) -> None:
+        """저장 뒤 보호 확인(설계 4.6). 그 사이 카드가 발급됐으면(곧바로 닫혔어도) 방금 붙인 검색 사진의 행·연결·파일을 지운다."""
+        screens = getattr(self, "secure_inputs", None)
+        if screens is not None and screens.screen_allowed(*guard):
+            return
+        raw = self.store.scalar("SELECT attachment_ids FROM messages WHERE id = ?", (reply_id,))
+        try:
+            ids = json.loads(raw) if raw else []
+        except ValueError:
+            ids = []
+        ids = [aid for aid in ids if isinstance(aid, str)
+               and self.store.scalar("SELECT 1 FROM attachments WHERE id = ? AND topic_id = ? AND name = '검색 결과.jpg'",
+                                     (aid, topic_id))]
+        if not ids:
+            return
+        with self.store.txn():
+            self.store.run("UPDATE messages SET attachment_ids = NULL WHERE id = ?", (reply_id,))
+            for aid in ids:
+                self.store.run("DELETE FROM attachments WHERE id = ?", (aid,))
+        attachments.remove_files(self.store, ids)
 
     def _on_completed(self, d: Any, reply: Any, ev: dict[str, Any], accumulated: str, plan: context_attach.ContextPlan,
                       photo: bytes | None = None) -> None:
@@ -802,6 +845,10 @@ class Engine:
         이 전달 행에만 저장한다(끼워 넣은 전달과 완료 이벤트 없이 닫힌 전달은 NULL, 계약 2절 '턴 토큰 측정').
         """
         self.devices.cancel(delivery_id)
+        # 검색 결과 사진은 `_search_photo`가 보호 확인을 마친 것만 받는다(확인 근거가 없으면 붙이지 않는다).
+        guard = self._photo_guards.pop(delivery_id, None)
+        if guard is None:
+            photo = None
         d = self.store.one("SELECT * FROM deliveries WHERE id = ?", (delivery_id,))
         if d is None or d["state"] in ("done", "failed"):
             return
@@ -842,6 +889,8 @@ class Engine:
                     self.store, d["topic_id"], d["recipient_profile"], session["last_seen_seq"], d["message_id"], reply["seq"], plan
                 )
                 self.store.run("UPDATE topic_sessions SET last_seen_seq = ? WHERE id = ?", (seen, session["id"]))
+        if photo and guard is not None:
+            self._recheck_photo(d["topic_id"], reply["id"], guard)
         self.bus.emit(
             "message.completed",
             {"topic_id": d["topic_id"], "message": self.views.message_by_id(reply["id"]),

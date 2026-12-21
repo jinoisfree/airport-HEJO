@@ -5,6 +5,8 @@
 - 호출하면 직전 작업 탭 확인과 일치하는 브라우저 탭·문서·출처와 `text`면 초점 입력 요소를
   기억해 요청을 만들고, 사용자의 입력·취소·만료(300초)까지 이 도구 스레드에서 기다린다(Hermes는 동기 도구를 도구 실행 스레드에서
   부른다. 대시보드 이벤트 루프는 막지 않는다). 결과는 `{"status", "length"?}`뿐이고 값은 없다.
+- `keypad` 요청에서 글자 숫자판이 없고 그림 숫자판이 하나로 확인되면 카드 모드를 `picture`로 정한다(헤드는 직접 요청하지 못한다).
+  `wait`는 입력 대상 없이 그 탭의 최상위 문서(그리고 `show`가 있으면 그 요소)를 고정하고 `done`을 기다린다.
 - 헤드 지정이 바뀌면 이 툴셋도 새 헤드에 켜고 옛 헤드에서 끈다(`follow_head`, 최선 노력).
 """
 
@@ -14,6 +16,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 from collections.abc import Callable
 from typing import Any
 
@@ -22,33 +25,54 @@ from .secure_input import FAILED, MODES, UNCONFIRMED, SecureInputs, validate_res
 
 TOOLSET = "hejo_secure_input"
 LABEL_MAX = 80
+SHOW_MAX = 200
 CDP_TIMEOUT = 10.0
+_KEY_ID = re.compile(r"[0-9a-f]{32}")   # 카드별 독립 난수 128비트의 소문자 hex
+PICTURE_KEY_COUNT = 10                   # 그림 버튼 열 개(계약 6절 **그림 숫자판**)
+PICTURE_MAX_BYTES = 1024 * 1024          # 그림 조회 응답 전체 상한
 
 TAB_PROBE = ('f = cdp("Page.getFrameTree")["frameTree"]["frame"]\n'
              'print("HEJO_TAB", f["id"], f["loaderId"])')
+# 계약 9.7절 5번이 글자 그대로 넣으라고 정한 브라우저 안내 문장(순서 그대로).
+AUTH_GUIDANCE = (
+    "인증번호 칸에 저장된 로그인의 OTP 키가 있으면 browser_vault의 코드 입력을 쓰고, 없으면 hejo_secure_input text를 요청한다.",
+    "휴대폰 승인, PASS, ARS, 메일 링크, QR, 숫자 매칭, CAPTCHA처럼 사용자가 다른 곳에서 해야 하는 인증은 "
+    "hejo_secure_input wait를 요청하고, QR·확인 숫자는 show에 그 요소의 선택자를 준다.",
+    "done은 대기가 끝났다는 뜻일 뿐이다. 페이지를 직접 읽어 인증이 됐는지 확인하고, 안 됐으면 한 번 더 wait를 요청하거나 사용자에게 알린다.",
+    "결제·주문은 인증 확인과 별도로 주문 완료 화면이나 주문 내역에서 완료를 확인한 뒤 보고한다. 확인하지 못하면 완료라고 하지 않는다.",
+    "인증번호 재발급, 선택 약관·마케팅 동의, 계정 연결, 추가 권한은 사용자에게 질문해 답을 받은 뒤에만 한다.",
+    "같은 인증이 두 번 실패하면 더 시도하지 말고 멈춘 뒤 사용자에게 알린다.",
+    "CAPTCHA와 사람 확인을 직접 풀지 않는다. 패스키·시스템 인증창·인증서는 다른 로그인 방법을 먼저 고르고, 없으면 서버에서 직접 해야 한다고 알린다.",
+    "비밀번호 재설정·계정 복구 링크는 로그인 인증과 구분해 사용자에게 먼저 묻는다.",
+)
 INPUT_GUIDANCE = (
     "OTP·인증번호·결제 비밀번호를 채팅으로 묻거나 받지 마세요. "
     "글자는 입력 칸을 눌러 커서를 둔 뒤 mode=text로, 화면 숫자판이 보이면 mode=keypad로 준비하세요. "
+    "사용자가 휴대폰·메일·QR 등 다른 곳에서 하는 인증은 mode=wait로 요청하고, 보여 줄 QR·확인 숫자 요소가 있으면 "
+    "show에 그 요소 하나의 CSS 선택자를 주세요. "
     "같은 기본 브라우저 세션에서 browser_exec의 code에 아래 두 줄만 넣어 단독 실행하세요.\n"
     f"{TAB_PROBE}\n"
     f"성공 직후 다른 도구 없이 {TOOLSET}(mode, label)로 보안 입력 카드를 한 번 요청하세요. "
     "이 도구를 tool_call로 불러야 하면 형식 확인(tool_search·tool_describe)은 작업 탭 확인 전에 끝내고, "
-    "확인 성공 직후에는 tool_call로 이 도구 하나만 호출하세요. "
+    "확인 성공 직후에는 tool_call로 이 도구 하나만 호출하세요. 카드마다 작업 탭 확인을 새로 하세요. "
     "작업 탭 식별자를 답변에 쓰지 말고 사용자에게 직접 입력을 맡기지 마세요. "
     "label에는 값 없이 짧은 설명만 쓰세요. 입력한 값은 화면이나 페이지에서 다시 읽지 마세요. "
     "entered일 때만 다음 단계로 진행하세요. 글자 입력 또는 버튼 누름만 확인된 상태이며 결제 승인을 대신하지 않습니다. "
+    "wait의 done도 대기가 끝났다는 뜻일 뿐이므로 페이지에서 결과를 직접 확인하세요. "
     "그 밖의 결과는 모두 중지하세요. unconfirmed는 일부 또는 전부 입력됐을 수 있으므로 미입력으로 알리거나 다시 보내지 마세요. "
-    "자동으로 재요청하지 마세요. 새 요청은 사용자가 새로 지시한 경우에만 하세요. "
+    "자동으로 재요청하지 마세요. entered·done 밖의 결과 뒤 새 요청은 사용자가 새로 지시한 경우에만 하세요. "
     "비밀이 보이지 않는 로그인 상태나 해당 주문 접수·완료 표시를 별도로 확인한 뒤에만 성공을 보고하세요. "
-    "사이트 결과가 불분명하면 확인되지 않아 중지했다고 알리고 로그인·주문·결제를 반복하지 마세요."
+    "사이트 결과가 불분명하면 확인되지 않아 중지했다고 알리고 로그인·주문·결제를 반복하지 마세요. "
+    + " ".join(AUTH_GUIDANCE)
 )
 
 TOOL_SCHEMA = {
     "name": TOOLSET,
     "description": (
-        "HEJO가 보안 입력 카드로 받은 값을 브라우저에 직접 입력합니다. "
-        "텍스트 입력 칸에 커서가 없으면 text 요청은 즉시 failed입니다. "
-        "사용자가 입력하거나 취소하거나 300초가 지날 때까지 기다린 뒤 status를 돌려줍니다. entered에만 length가 있습니다. "
+        "HEJO가 보안 입력 카드로 받은 값을 브라우저에 직접 입력하거나(text·keypad), 사용자가 다른 곳에서 하는 인증을 "
+        "기다립니다(wait). 텍스트 입력 칸에 커서가 없으면 text 요청은 즉시 failed입니다. show는 wait에만 씁니다. "
+        "사용자가 입력하거나 완료·취소하거나 300초가 지날 때까지 기다린 뒤 status를 돌려줍니다. entered에만 length가 있고, "
+        "done은 wait에서만 나오며 인증 성공을 뜻하지 않습니다. "
         f"{INPUT_GUIDANCE}"
     ),
     "parameters": {
@@ -58,6 +82,8 @@ TOOL_SCHEMA = {
         "properties": {
             "mode": {"type": "string", "enum": list(MODES)},
             "label": {"type": "string", "minLength": 1, "maxLength": LABEL_MAX},
+            "show": {"type": "string", "minLength": 1, "maxLength": SHOW_MAX,
+                     "description": "wait 전용. 카드에 보여 줄 QR·확인 숫자 요소 하나의 CSS 선택자"},
         },
     },
 }
@@ -77,15 +103,35 @@ def _dumps(body: dict[str, Any]) -> str:
     return json.dumps(body, ensure_ascii=False, separators=(",", ":"))
 
 
-def _parse(args: Any) -> tuple[str, str] | None:
-    if not isinstance(args, dict) or set(args) != {"mode", "label"}:
+def _parse(args: Any) -> tuple[str, str, str | None] | None:
+    """`mode`·`label`과 `wait`에만 허용하는 `show`. 그 밖의 인자는 거절한다."""
+    if not isinstance(args, dict) or set(args) not in ({"mode", "label"}, {"mode", "label", "show"}):
         return None
-    mode, label = args["mode"], args["label"]
+    mode, label, show = args["mode"], args["label"], args.get("show")
     if mode not in MODES or not isinstance(label, str):
         return None
     if not label.strip() or len(label) > LABEL_MAX or not label.isprintable():
         return None
-    return mode, label.strip()
+    if "show" in args and (mode != "wait" or not isinstance(show, str) or not 1 <= len(show) <= SHOW_MAX
+                           or not show.strip() or not show.isprintable()):
+        return None
+    return mode, label.strip(), show
+
+
+def _public_keys(picture: Any) -> list[dict] | None:
+    """그림 숫자판의 공개 키를 발급 때 한 번 읽어 모양을 확인한다(id·row·column·png만)."""
+    keys = picture.public_keys()
+    if not isinstance(keys, list) or len(keys) != PICTURE_KEY_COUNT:
+        return None
+    for key in keys:
+        if (not isinstance(key, dict) or set(key) != {"id", "row", "column", "png"}
+                or not isinstance(key["id"], str) or not _KEY_ID.fullmatch(key["id"])
+                or type(key["row"]) is not int or type(key["column"]) is not int
+                or not isinstance(key["png"], str) or not key["png"]):
+            return None
+    if len({key["id"] for key in keys}) != len(keys) or len(json.dumps(keys)) > PICTURE_MAX_BYTES:
+        return None
+    return keys
 
 
 def handle(service: Any, profile: str, session: str, args: Any, *, delivery_id: str, binding: tuple[str, str],
@@ -115,18 +161,39 @@ def handle(service: Any, profile: str, session: str, args: Any, *, delivery_id: 
 
         if not topic or not live():
             return failed(stage)
-        mode, label = parsed
+        mode, label, show = parsed
         stage = "cdp"
         url = (cdp_url_for or browser_cdp.cdp_url_for)(profile)
         if not url:
             return failed(stage)
-        stage = "focus"
-        focus = asyncio.run(browser_cdp.focus_snapshot(url, binding=binding, element=mode == "text", timeout=CDP_TIMEOUT))
-        if focus is None:
-            return failed(stage)
-        stage = "card"
-        request = store.create(profile=profile, session=session, topic_id=topic, mode=mode, label=label,
-                               focus=focus, live=authorized)
+        # 탭 증명의 최상위 프레임은 Chromium에서 탭 대상 id와 같다. 이 문서를 보호 표식으로 남긴다(설계 4.6).
+        document = (url, binding[0], binding[1])
+        card = dict(profile=profile, session=session, topic_id=topic, label=label, live=authorized, document=document)
+        if mode == "wait":
+            from . import auth_watch
+
+            stage = "watch"
+            watch = asyncio.run(auth_watch.snapshot(url, binding=binding, show=show, timeout=CDP_TIMEOUT))
+            if watch is None:
+                return failed(stage)
+            origin = auth_watch.origin(watch)
+            stage = "card"
+            request = store.create(mode="wait", watch=watch, origin=origin, image=show is not None, **card)
+        else:
+            stage = "focus"
+            focus = asyncio.run(browser_cdp.focus_snapshot(url, binding=binding, element=mode == "text",
+                                                           timeout=CDP_TIMEOUT))
+            if focus is None:
+                return failed(stage)
+            picture = getattr(focus, "picture", None) if mode == "keypad" else None
+            keys = None
+            if picture is not None:
+                stage = "picture"
+                keys = _public_keys(picture)
+                if keys is None:
+                    return failed(stage)
+            stage = "card"
+            request = store.create(mode="picture" if keys is not None else mode, focus=focus, keys=keys, **card)
         if request is None:
             return failed(stage)
         stage = "input"

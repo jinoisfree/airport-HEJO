@@ -52,6 +52,34 @@ def test_tool_does_not_pass_through_an_unexpected_relay_reply(finance_tools, cap
     assert not caplog.records
 
 
+@pytest.mark.parametrize("args, reply, expected", [
+    ({"mode": "wait", "label": "승인"}, '{"status":"done"}', {"status": "done"}),
+    ({"mode": "wait", "label": "QR", "show": "#qr"}, '{"status":"done"}', {"status": "done"}),
+    ({"mode": "wait", "label": "승인"}, '{"status":"cancelled"}', {"status": "cancelled"}),
+    ({"mode": "wait", "label": "승인"}, '{"status":"entered","length":1}', {"status": "unconfirmed"}),
+    ({"mode": "wait", "label": "승인"}, '{"status":"done","length":1}', {"status": "unconfirmed"}),
+    ({"mode": "text", "label": "인증"}, '{"status":"done"}', {"status": "unconfirmed"}),
+    ({"mode": "keypad", "label": "결제"}, '{"status":"done"}', {"status": "unconfirmed"}),
+])
+def test_done_passes_only_for_wait(finance_tools, monkeypatch, args, reply, expected):
+    """done은 wait에서만 도구 결과가 된다. 글자·숫자판 호출의 done이나 wait의 entered는 받지 않는다(결과 불명)."""
+    tool = finance_tools.context(HEAD).tools["hejo_secure_input"]
+    relay = Mock(return_value=reply)
+    monkeypatch.setattr(finance_tools.module.hejo_app.head.secure_input_ipc, "request", relay)
+    assert json.loads(tool["handler"](dict(args), session_id="session")) == expected
+    assert relay.call_args.args[-1] == args
+
+
+@pytest.mark.parametrize("args", [{"mode": "text", "label": "인증", "show": "#qr"}, {"mode": "wait", "label": "승인", "show": ""},
+                                  {"mode": "picture", "label": "결제"}])
+def test_registered_tool_refuses_show_outside_wait(finance_tools, monkeypatch, args):
+    tool = finance_tools.context(HEAD).tools["hejo_secure_input"]
+    relay = Mock(return_value='{"status":"done"}')
+    monkeypatch.setattr(finance_tools.module.hejo_app.head.secure_input_ipc, "request", relay)
+    assert json.loads(tool["handler"](args, session_id="session")) == {"status": "failed"}
+    assert not relay.called
+
+
 @pytest.mark.parametrize("failure, code", [
     ("unknown_session", "session"), ("delivery", "session"), ("no_cdp", "cdp"),
     ("no_focus", "focus"), ("focus_error", "focus"),

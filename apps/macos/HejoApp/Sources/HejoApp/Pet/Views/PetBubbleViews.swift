@@ -65,6 +65,8 @@ final class FoldedBubbleView: NSView {
     var unread = 0 { didSet { needsDisplay = true; textSurface.needsDisplay = true } }
     var kind: PetBubbleKind = .idle { didSet { needsDisplay = true; textSurface.needsDisplay = true } }
     var actions: [PetBubbleAction] = [] { didSet { if actions != oldValue { installButtons() } } }
+    /// 버튼을 누를 수 있는지(인증 요청을 보내는 동안 끈다).
+    var actionsEnabled = true { didSet { if actionsEnabled != oldValue { buttons.forEach { $0.isEnabled = actionsEnabled } } } }
     var reduceMotion: () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
     private let dot = CALayer()
     private let glass = BubbleGlassSurface(radius: 20)
@@ -92,7 +94,12 @@ final class FoldedBubbleView: NSView {
         buttons = actions.map { action in
             let button = BubbleActionButton(title: action.title)
             button.reduceMotion = { [weak self] in self?.reduceMotion() ?? true }
-            button.invoke = { [weak self] in self?.onAction?(action) }
+            button.disabledAlpha = 0.45
+            button.isEnabled = actionsEnabled
+            button.invoke = { [weak self] in
+                guard let self, self.actionsEnabled else { return }
+                self.onAction?(action)
+            }
             addSubview(button)
             return button
         }

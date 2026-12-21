@@ -283,6 +283,56 @@ async def test_only_confirmed_result_and_new_probe_allow_next_call(scenario):
     assert not calls[-1][-1]()
 
 
+WAIT = {"mode": "wait", "label": "휴대폰 앱에서 로그인 승인"}
+
+
+@pytest.mark.parametrize("scenario", ["done", "done_reused", "cancelled", "expired", "failed", "unconfirmed", "entered"])
+@async_test
+async def test_wait_done_keeps_turn_for_next_card_with_fresh_probe(scenario):
+    """연속 인증: 대기 카드의 done 뒤에는 새 작업 탭 확인을 거쳐 같은 전달에서 다음 카드를 받는다.
+    cancelled·expired·failed·unconfirmed(그리고 wait에서 나올 수 없는 entered) 뒤에는 기존처럼 받지 않는다."""
+    runner, calls = setup_turn()
+    first = dict(TOOL, args=dict(WAIT, show="#qr"))
+    runner.pool.frames[-1] = event(6, "tool.start", first)
+    turn = runner.run_turn(REQUEST)
+    for _ in runner.pool.frames:
+        await anext(turn)
+    status = "done" if scenario.startswith("done") else scenario
+    body = {"status": status, "length": 2} if status == "entered" else {"status": status}
+    runner.pool.send(event(7, "tool.complete", dict(first, is_error=False, result=json.dumps(body))))
+    seq = 8
+    if scenario != "done_reused":
+        start, done = probe("again")
+        runner.pool.send(event(seq, "tool.start", start))
+        runner.pool.send(event(seq + 1, "tool.complete", done))
+        seq += 2
+    runner.pool.send(event(seq, "tool.start", dict(TOOL, tool_id="two")))
+    for _ in range(7, seq + 1):
+        await anext(turn)
+    assert calls[0][3] == dict(WAIT, show="#qr") and not calls[0][-1]()
+    if scenario == "done":
+        _, second = calls
+        assert second[-1]() and second[3] == ARGS
+    else:
+        assert len(calls) == 1
+    runner.pool.send(event(seq + 1, "message.complete", {"status": "complete", "text": "done"}))
+    assert [item["text"] async for item in turn] == ["done"]
+    assert not calls[-1][-1]()
+
+
+@pytest.mark.parametrize("args", [dict(ARGS, show="#qr"), dict(WAIT, show=""), dict(WAIT, show="x" * 201),
+                                  dict(WAIT, show=7), dict(WAIT, extra="x"), dict(WAIT, mode="picture")])
+@async_test
+async def test_show_only_with_wait_and_no_other_arguments(args):
+    runner, calls = setup_turn()
+    runner.pool.frames[-1]["payload"] = dict(TOOL, args=args)
+    turn = runner.run_turn(REQUEST)
+    for _ in runner.pool.frames:
+        await anext(turn)
+    assert not calls
+    await turn.aclose()
+
+
 # 대행 호출(`tool_call`)과 모델 호출 차례 경계(`agent.step`) 수락 시험(handoff 9절 AC-01~07, AC-10~11).
 # 거부 시험은 모두 `bridged_frames`의 성공 경로에 방해 요소 하나만 더하거나 바꾼다. 대조는 T1이 맡는다.
 

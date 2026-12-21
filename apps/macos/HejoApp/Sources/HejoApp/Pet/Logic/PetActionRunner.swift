@@ -18,6 +18,8 @@ final class PetActionRunner {
         var openLink: (URL) -> Void = { _ in }
         /// 요청이 끝난 뒤 말풍선·자세를 새로 읽는다.
         var refresh: () -> Void = {}
+        /// 말풍선에서 누른 인증 완료·취소의 결과 안내(요청 id, 안내 문구. 값 없음)를 말풍선에 띄운다.
+        var secureInputResult: (_ id: String, _ text: String) -> Void = { _, _ in }
         /// 세 손가락 탭을 받아도 되는 때(펫이 보이고 쉬는 중이 아닐 때).
         var gestureAllowed: () -> Bool = { true }
     }
@@ -66,6 +68,10 @@ final class PetActionRunner {
             let done = await actions.sendReply(topicID: topicID, text: text, to: recipients, clientMessageID: clientMessageID)
             if done { replyAttempt.succeeded() }
             return done
+        case .finishSecureInput(let id):
+            return secureInputDone(id, await actions.finishSecureInput(id: id))
+        case .cancelSecureInput(let id):
+            return secureInputDone(id, await actions.cancelSecureInput(id: id))
         default:
             return performLocal(action)
         }
@@ -99,9 +105,16 @@ final class PetActionRunner {
             effects.openLink(url)
         case .dismissBubble:
             effects.dismissBubble()
-        case .approve, .answer, .reply:
+        case .approve, .answer, .reply, .finishSecureInput, .cancelSecureInput:
             return false
         }
         return true
+    }
+
+    /// 인증 완료·취소 결과: 안내가 있으면 말풍선에 띄우고 다시 읽는다. 안내가 있으면(무언가 했으면) `true`.
+    private func secureInputDone(_ id: String, _ text: String?) -> Bool {
+        if let text { effects.secureInputResult(id, text) }
+        effects.refresh()
+        return text != nil
     }
 }

@@ -21,6 +21,11 @@ def _gateway(folder, session, args, pipe):
     from hejo_app import runtime
 
     with pytest.MonkeyPatch.context() as patch, pipe:
+        # 같은 전달에서 도구를 다시 부르면(연속 인증) 같은 Hermes 루트로 새 게이트웨이를 띄운다. 헤드(default)는
+        # 루트 홈을 쓰므로 앞 호출이 남긴 빈 profiles 폴더만 치운다.
+        leftover = folder / "hermes_root" / "profiles"
+        if leftover.is_dir() and not any(leftover.iterdir()):
+            leftover.rmdir()
         tools = RegisteredTools(folder, patch)
         try:
             handler = tools.context(HEAD).tools["hejo_secure_input"]["handler"]
@@ -57,6 +62,72 @@ class _Pool:
     def event(self, seq, kind, payload):
         self.sink(dict(type=kind, payload=payload, replay_epoch="epoch", seq=seq, session_id=self.session,
                        execution_generation=1, admission_id="current"))
+
+
+_DYING = ("sample-profile", "sample-session")
+
+
+def _dying_web_ui(root, args, ready):
+    """웹 UI 프로세스 대역: 실제 중계(serve)와 실제 카드 저장소로 카드를 띄우고 기다린다. 브라우저 입력은 파일로 기록한다."""
+    import asyncio as aio
+    from pathlib import Path
+
+    from hejo_app.head import browser_cdp as cdp, secure_input_ipc as ipc
+    from hejo_app.head.secure_input import SecureInputs
+
+    async def record(*_args, **_kwargs):
+        (Path(root) / "browser-input").write_text("called")
+        return "entered"
+
+    cdp.insert_text = cdp.press_keypad = record
+    store = SecureInputs(poll_seconds=0.05, changed=lambda watch: False)
+
+    def perform(connected):
+        if args["mode"] == "wait":
+            card = store.create(profile=_DYING[0], session=_DYING[1], topic_id="topic", mode="wait", label="승인",
+                                watch=object(), origin="https://example.com", live=connected)
+        else:
+            focus = cdp.Focus("http://127.0.0.1:9", "page", "ws://127.0.0.1:9/target", "https://example.com", 7)
+            card = store.create(profile=_DYING[0], session=_DYING[1], topic_id="topic", mode=args["mode"],
+                                label="인증", focus=focus, live=connected)
+        ready.set()
+        return json.dumps(store.wait(card))
+
+    aio.set_event_loop(None)
+    ipc.serve(Path(root), *_DYING, args, lambda: True, perform)
+
+
+@pytest.mark.parametrize("args", [{"mode": "text", "label": "인증"}, {"mode": "wait", "label": "승인", "show": "#qr"}])
+def test_web_ui_dying_while_waiting_leaves_tool_unconfirmed(tmp_path, args):
+    """AC-UA-25: 대기 중 웹 UI 프로세스가 죽으면 도구는 unconfirmed를 받고, 브라우저 입력은 0회이며, 새 프로세스의 목록에 카드가 없다."""
+    import signal
+    import threading
+
+    from hejo_app.head import secure_input_ipc as ipc
+    from hejo_app.head.secure_input import SecureInputs
+
+    root = tmp_path / "web_root"
+    root.mkdir(mode=0o700)
+    ctx = multiprocessing.get_context("spawn")
+    ready = ctx.Event()
+    web = ctx.Process(target=_dying_web_ui, args=(str(root), args, ready))
+    web.start()
+    box = {}
+    tool = threading.Thread(target=lambda: box.setdefault("reply", ipc.request(root, *_DYING, args)), daemon=True)
+    try:
+        tool.start()
+        assert ready.wait(20), "카드가 만들어지지 않았다"
+        os.kill(web.pid, signal.SIGKILL)
+        web.join(5)
+        tool.join(10)
+        assert not tool.is_alive()
+        assert json.loads(box["reply"]) == {"status": "unconfirmed"}
+    finally:
+        if web.is_alive():
+            web.kill()
+            web.join(5)
+    assert not (root / "browser-input").exists()
+    assert SecureInputs().list("topic") == []  # 카드는 죽은 프로세스의 메모리에만 있었다
 
 
 @pytest.mark.parametrize("mode, outcome", [
@@ -159,8 +230,9 @@ async def test_registered_tool_without_web_runtime(tmp_path, monkeypatch, caplog
                 pid, raw = rx.recv()
                 assert pid != os.getpid()
                 reply = json.loads(raw)
-                # 세대 변경으로 권한을 잃으면 중계는 결과를 보내지 않는다. 도구는 전송 여부를 단정할 수 없다.
-                expected = {"status": {"lost": "unconfirmed", "rejected": "failed", "stale": "failed"}.get(outcome, outcome)}
+                # 세대 변경으로 권한을 잃은 대기 카드는 입력 없이 닫혔다. 미입력이 확정된 결과는 권한·연결 상태와 무관하게
+                # 그대로 도구에 간다(계약 6절, AC-UA-11). 입력이 시작된 뒤의 유실만 unconfirmed다.
+                expected = {"status": {"lost": "failed", "rejected": "failed", "stale": "failed"}.get(outcome, outcome)}
                 if outcome == "entered":
                     expected["length"] = len(marker)
                 assert reply == expected

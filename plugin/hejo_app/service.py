@@ -236,7 +236,6 @@ class Service:
         self.daily_offers = {}
         engine.natural = self.natural
         engine.tick_daily = self.tick_daily
-        engine.secure_input_pending = lambda topic_id: bool(self.secure_inputs.list(topic_id))
         self.plugin_version, self.contract_version = plugin_version, contract_version
         self.app_releases = AppReleases(store.path.parent / APP_RELEASES_DIR_NAME)  # 게시 스크립트 소유 폴더, 읽기만
 

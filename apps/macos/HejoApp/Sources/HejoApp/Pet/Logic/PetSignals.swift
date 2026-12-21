@@ -65,8 +65,18 @@ struct PetSnapshot: Equatable {
     /// 고객 카드 대기 주제 id(`PendingBoard.cardTopics` 순서). 자세·말풍선에는 쓰지 않고 숫자 배지에만 센다.
     var cardTopicIDs: [String] = []
 
-    /// 말풍선 배지에 쓰는 '내 답 필요 N'(대기 항목과 카드 대기를 합친 서로 다른 주제 수).
-    var attentionCount: Int { Set(pending.map(\.topicID) + cardTopicIDs).count }
+    /// 헤드 주제의 대기 중인 보안 입력 요청(`SecureInputCenter.items` 순서). 종류·목적·출처·만료·그림 유무만 있고 값·그림은 없다.
+    var secureInputs: [SecureInputRequest] = []
+    /// 서버 응답을 기다리는 보안 입력 요청 id(이 동안 말풍선 버튼을 끈다).
+    var secureInputSending: Set<String> = []
+    /// 보안 입력 목록을 읽는 헤드 주제(말풍선 '대화 열기'가 여는 주제).
+    var secureInputTopicID: String?
+
+    /// 말풍선 배지에 쓰는 '내 답 필요 N'(대기 항목·카드 대기·인증 대기를 합친 서로 다른 주제 수).
+    var attentionCount: Int {
+        let secure = secureInputs.isEmpty ? [] : [secureInputTopicID ?? "secure-input"]
+        return Set(pending.map(\.topicID) + cardTopicIDs + secure).count
+    }
 
     func displayName(_ profile: String?) -> String {
         guard let profile else { return "직원" }
@@ -76,7 +86,7 @@ struct PetSnapshot: Equatable {
 
 /// 자세 결정에 쓰는 네 신호. 연결이 안 되어 있으면 모두 꺼진다(쉬기).
 struct PetSignals: Equatable {
-    /// 허락·질문 대기가 있다 → 폰 흔들기.
+    /// 허락·질문·인증 대기가 있다 → 폰 흔들기.
     var asked = false
     /// 오류(DELAYED) 주제가 있는 프로젝트가 있다 → 오류 자세.
     var failed = false
@@ -91,7 +101,7 @@ struct PetSignals: Equatable {
 
     init(_ snapshot: PetSnapshot) {
         guard snapshot.connected else { return }
-        asked = !snapshot.pending.isEmpty
+        asked = !snapshot.pending.isEmpty || !snapshot.secureInputs.isEmpty
         failed = snapshot.projects.contains { $0.status == .delayed }
         working = snapshot.projects.contains { $0.status == .boarding }
         awaitingReply = snapshot.hasStreamingMessage

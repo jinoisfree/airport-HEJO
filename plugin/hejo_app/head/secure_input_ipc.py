@@ -21,7 +21,8 @@ from threading import BoundedSemaphore
 from time import monotonic, sleep
 
 from .secure_input import (
-    FINISH_GRACE_SECONDS, MAX_PENDING, RESULT_STATES, TTL_SECONDS, UNCONFIRMED, result_body, validate_result,
+    FAILED, FINISH_GRACE_SECONDS, MAX_PENDING, NOT_ENTERED, RESULT_STATES, TTL_SECONDS, UNCONFIRMED, result_body,
+    validate_result,
 )
 from .secure_input_tool import CDP_TIMEOUT, _parse, failed
 
@@ -49,8 +50,9 @@ def _endpoint(root, profile, session, args):
     _require(_parse(args) is not None)
     identity = json.dumps([profile, session], separators=(",", ":")).encode()
     name = hashlib.sha256(identity).hexdigest()[:32]
-    # strip 등 표시용 변환 전 원래 인자를 대조한다.
-    context = json.dumps([profile, session, args["mode"], args["label"]], separators=(",", ":")).encode()
+    # strip 등 표시용 변환 전 원래 인자를 대조한다. `show`(wait 전용)가 있으면 그것도 대조한다.
+    shown = [args["show"]] if "show" in args else []
+    context = json.dumps([profile, session, args["mode"], args["label"], *shown], separators=(",", ":")).encode()
     return root / "hejo_app" / "si" / name, context
 
 
@@ -214,19 +216,30 @@ def serve(root, profile, session, args, live, perform):
                 _remaining(deadline)
                 deadline = monotonic() + _RESULT_SECONDS
 
-                def connected():
+                def intact():
+                    """통로 자체가 그대로다(기한 안, 같은 소켓 파일, 추가 연결·데이터 없음)."""
                     try:
-                        return (monotonic() < deadline and live() and _unchanged(path, directories, bound)
+                        return (monotonic() < deadline and _unchanged(path, directories, bound)
                                 and not select.select([channel, listener], [], [], 0)[0])
                     except (OSError, ValueError):
                         return False
 
+                def connected():
+                    try:
+                        return intact() and live()
+                    except Exception:  # 권한을 알 수 없으면 끊긴 것으로 본다.
+                        return False
+
                 stage = "ipc_card"
-                _require(connected())
-                result = validate_result(perform(connected), args["mode"])
+                _require(intact())
+                # 권한이 카드를 만들기 전에 사라졌으면 아무것도 입력하지 않은 것이 확정이다(failed로 알린다).
+                raw = perform(connected) if connected() else _result(FAILED, 0, args["mode"])
+                result = validate_result(raw, args["mode"])
                 payload = bytes((RESULT_STATES.index(result["status"]), result.get("length", 0)))
                 stage = "ipc_send"
-                _require(connected())
+                # 미입력이 확정된 결과(failed·cancelled·expired)는 권한·전달 상태와 무관하게 그대로 보낸다(통로 변조만 막는다).
+                # 입력했을 수 있는 결과는 권한까지 다시 확인하고, 보내지 못하면 도구는 unconfirmed다.
+                _require(intact() if result["status"] in NOT_ENTERED else connected())
                 channel.setblocking(False)
                 channel.sendall(payload + _tag(context, challenges, payload))
     except Exception:
