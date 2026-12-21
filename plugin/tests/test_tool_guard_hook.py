@@ -143,6 +143,8 @@ def test_register_adds_the_guard_alongside_the_tools(plugin_root, monkeypatch):
     adapter = sys.modules.get(ROOT_NAME + ".hejo_app.adapter") or importlib.import_module(ROOT_NAME + ".hejo_app.adapter")
     monkeypatch.setattr(adapter, "studio_home_profile", lambda: "default")
     monkeypatch.setattr(adapter, "device_home_profile", lambda: "default")
+    # 0.8.0의 헤드 도구는 등록할 때 프로필 홈을 읽는다(시험에서는 Hermes를 불러오지 않게 대신 준다).
+    monkeypatch.setattr(adapter, "head_home_profile", lambda: "default")
     ctx = Mock(profile_name="default")
     plugin_root.register(ctx)
     assert [call.args[0] for call in ctx.register_hook.call_args_list] == ["pre_tool_call"]

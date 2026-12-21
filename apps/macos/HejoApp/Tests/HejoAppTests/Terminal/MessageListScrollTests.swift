@@ -314,6 +314,8 @@ import Testing
         receive(62)
         #expect(await waitUntil(timeout: .seconds(4)) { model.messages.items.last?.seq == 62 && (Self.scrollFraction(window) ?? 0) > 0.98 })
         #expect(model.readingPositions[topic] == nil)
+    }
+
     // REQ-02.AC-03: 맨 아래 고정. 보이는 영역이 움직였으면 거리 ≤ 8pt로 다시 정하고, 움직이지 않으면(내용 높이만 변함) 직전 값을 유지한다.
     @Test func pinnedToBottomFollowsViewportMovesOnly() {
         #expect(MessageScrollPolicy.bottomTolerance == 8)
