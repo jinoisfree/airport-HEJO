@@ -173,6 +173,9 @@ def _learning_result(text: str) -> str:
     return "error"
 
 
+AUTO_SUMMARY = "hejo-auto-checkpoint"
+
+
 def _learning_plan(body: dict, authorization: str) -> tuple[str, dict, str]:
     messages = body.get("messages") or []
     texts = [_message_text(message) for message in messages]
@@ -183,6 +186,9 @@ def _learning_plan(body: dict, authorization: str) -> tuple[str, dict, str]:
     functions = {tool["function"]["name"]: tool["function"] for tool in body.get("tools") or []
                  if "function" in tool}
     calls = []
+    if any(m.get("role") == "system" and "summarization agent creating a context checkpoint" in t
+           for m, t in zip(messages, texts)) and "[[learn:seed]]" in text:
+        return "learn_summary", {"text": "## Completed Actions\n" + AUTO_SUMMARY}, fields
     if text.startswith("Review the conversation above"):
         scenario, done = "learn_review", "Nothing to save."
         fields += " memory=" + ("yes" if "memory" in functions else "no")
@@ -191,6 +197,9 @@ def _learning_plan(body: dict, authorization: str) -> tuple[str, dict, str]:
         if "skill_manage" in functions:
             calls.append(("skill_manage", {"action": "create", "name": SKILL_NAME, "content": SKILL_CONTENT}))
         note = "hejo-probe-review-note" if "memory" in functions else None
+    elif "[[learn:auto]]" in text:
+        scenario, done, note = "learn_auto", "learn-auto-ok", "hejo-auto-note"
+        fields += " summary=" + ("yes" if any(AUTO_SUMMARY in t for t in texts) else "no")
     elif "[[learn:tool]]" in text:
         scenario, done, note = "learn_tool", "learn-tool-ok", "hejo-probe-note"
     elif "[[learn:plain]]" in text:
@@ -213,7 +222,11 @@ def _learning_plan(body: dict, authorization: str) -> tuple[str, dict, str]:
         args = {"operations": [args]}
         if target:
             args["target"] = target
-    return scenario, {"tool": (name, args)}, fields
+    plan = {"tool": (name, args)}
+    if scenario == "learn_auto":
+        # 65536 토큰 창의 자동 압축 기준을 넘긴 도구 호출 한 건만 모사한다.
+        plan["prompt_tokens"] = 60000
+    return scenario, plan, fields
 
 
 def _plan(body: dict) -> tuple[str, dict]:
@@ -258,8 +271,9 @@ def _plan(body: dict) -> tuple[str, dict]:
     return "text", {"text": "안녕하세요. 가짜 모델의 답입니다."}
 
 
-def _usage() -> dict:
-    return {"prompt_tokens": 120, "completion_tokens": 12, "total_tokens": 132}
+def _usage(plan: dict) -> dict:
+    prompt = plan.get("prompt_tokens", 120)
+    return {"prompt_tokens": prompt, "completion_tokens": 12, "total_tokens": prompt + 12}
 
 
 class _Server(ThreadingHTTPServer):
@@ -331,7 +345,7 @@ class Handler(BaseHTTPRequestHandler):
         else:
             message["content"] = plan["text"]
         self._json(200, {"id": "chatcmpl-hejo", "object": "chat.completion", "created": int(time.time()), "model": model,
-                         "choices": [{"index": 0, "message": message, "finish_reason": finish}], "usage": _usage()})
+                         "choices": [{"index": 0, "message": message, "finish_reason": finish}], "usage": _usage(plan)})
 
     def _stream(self, model: str, plan: dict) -> None:
         self.send_response(200)
@@ -355,19 +369,19 @@ class Handler(BaseHTTPRequestHandler):
                 tool_name, args = plan["tool"]
                 chunk({"tool_calls": [{"index": 0, "id": plan.get("call_id", f"call_{int(time.time() * 1000)}"), "type": "function",
                                        "function": {"name": tool_name, "arguments": json.dumps(args, ensure_ascii=False)}}]})
-                chunk({}, "tool_calls", _usage())
+                chunk({}, "tool_calls", _usage(plan))
             elif plan.get("slow"):
                 for _ in range(SLOW_CHUNKS):
                     chunk({"content": "천천히 "})
                     time.sleep(SLOW_DELAY_SECONDS)
-                chunk({}, "stop", _usage())
+                chunk({}, "stop", _usage(plan))
             elif _learning:
                 chunk({"content": plan["text"]})
-                chunk({}, "stop", _usage())
+                chunk({}, "stop", _usage(plan))
             else:
                 for piece in plan["text"].split(" "):
                     chunk({"content": piece + " "})
-                chunk({}, "stop", _usage())
+                chunk({}, "stop", _usage(plan))
             self.wfile.write(b"data: [DONE]\n\n")
             self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError):

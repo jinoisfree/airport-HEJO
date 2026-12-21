@@ -153,7 +153,7 @@ class H(BaseHTTPRequestHandler):
         if p == "/health":
             hermes = ({"status": "incompatible", "version": None, "missing": ["method:session.mutate"]} if sc == "gatemode-incompatible"
                       else {"status": "ok", "version": "1.0.2", "missing": []})
-            return self.send(200, {"plugin": "hejo_app", "version": "fake", "contract_version": "1", "schema_version": 3, "db_epoch": "e0",
+            return self.send(200, {"plugin": "hejo_app", "version": "fake", "contract_version": "1", "schema_version": 4, "db_epoch": "e0",
                                    "hermes": hermes})
         if p == "/projects":
             return self.send(200, {"items": [{"id": "proj_example_1", "name": "example", "customer_channel": None}], "page": page})

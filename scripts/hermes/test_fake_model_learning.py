@@ -45,6 +45,18 @@ REVIEW = "Review the conversation above."
 
 
 class LearningTests(unittest.TestCase):
+    def test_auto_summary_marker_is_only_returned_for_checkpoint_requests(self):
+        summary, line = post([{"role": "system", "content": "You are a summarization agent creating a context checkpoint."},
+                              {"role": "user", "content": "[[learn:plain]] [[learn:seed]]"}])
+        self.assertIn("scenario=learn_summary ", line)
+        messages = [{"role": "user", "content": "[[learn:auto]]"}]
+        call, line = post(messages, [MEMORY])
+        self.assertIn("summary=no results=none", line)
+        messages.extend([call, {"role": "tool", "content": "ok"}])
+        _, line = post([summary, *messages], [MEMORY])
+        self.assertIn("summary=yes results=memory:ok", line)
+        self.assertNotIn("hejo-auto-checkpoint", line)
+
     def test_review_sequence(self):
         for tools, order in (
             ([MEMORY, SKILL], ["skill_manage", "memory"]), ([MEMORY], ["memory"]),

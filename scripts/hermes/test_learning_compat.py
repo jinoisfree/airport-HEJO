@@ -1,6 +1,8 @@
 """실제 Hermes 없이 학습 실측 판정과 공개되는 줄만 검사한다."""
 import io
+import json
 import sys
+import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -9,6 +11,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from compat_learning import Learning, ProbeFailure, report
+from check_compat import Report, run_static
 
 
 OBSERVATIONS = {
@@ -17,6 +20,8 @@ OBSERVATIONS = {
                fresh_has_memory="no", fresh_has_soul="no", fresh_has_skill="no",
                fresh_clone_has_memory="yes", fresh_clone_has_soul="no", fresh_clone_has_skill="no",
                control_has_memory="yes", control_has_soul="yes", control_has_skill="yes",
+               fresh_toolsets="memory,web", fresh_enabled="memory", fresh_needs_connection="web",
+               control_toolsets="memory", control_enabled="memory", control_needs_connection="none",
                fresh_config_keys="_config_version,model"),
     "M2": dict(review_started="yes", review_memory_scope="no", review_requests=2,
                review_skill_scope="none", review_memory_tool_result="none",
@@ -31,10 +36,43 @@ OBSERVATIONS = {
     "M5": dict(provider_initialize="yes", provider_prefetch="no", provider_sync_turn="yes",
                provider_memory_tool_result="error",
                provider_memory_write="no", provider_has_session="none", provider_other_homes=0),
+    "M6": dict(auto_compaction="unobserved", auto_compaction_event="no", auto_compaction_session_known="none"),
 }
 
 
 class LearningTests(unittest.TestCase):
+    def test_optional_hooks_are_independent_of_each_other_and_required_members(self):
+        hooks = ["post_compaction", "on_skill_lifecycle"]
+        with tempfile.TemporaryDirectory() as directory, redirect_stdout(io.StringIO()):
+            root = Path(directory)
+            for file, value in (
+                ("surface.json", dict(imports=[], plugin_context=dict(required=True, members=["register_hook"],
+                                                                     optional_hooks=hooks),
+                                      gateway=dict(methods=[], required_capabilities=[], protocol="test"))),
+                ("hermes_cli/data/plugin_api.json", dict(groups=[dict(entries=["hermes_cli.plugins:PluginContext"])])),
+                ("apps/shared/src/gateway-contract.openrpc.json", {}),
+                ("tests/hermes_cli/serve_handler_ledger.json", []),
+            ):
+                path = root / file
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps(value))
+            (root / "gateway").mkdir()
+            (root / "gateway/contract.py").write_text("PROTOCOL = 'test'")
+            (root / "hermes_cli/subcommands").mkdir()
+            (root / "hermes_cli/subcommands/gateway.py").write_text('"attach", "--json"')
+            (root / "hermes_cli/chat_launch.py").write_text("hermes_command = None")
+            for supported in ([], hooks[:1], hooks[1:], hooks, None):
+                (root / "hermes_cli/plugins_context.py").write_text(
+                    "class PluginContext:\n    def register_hook(self): pass" if supported is not None else "")
+                (root / "hermes_cli/plugins.py").write_text(
+                    f"VALID_HOOKS: set[str] = {set(supported if supported is not None else hooks)!r}")
+                result = Report()
+                run_static(root, root / "surface.json", result)
+                self.assertEqual(result.failed(), int(supported is None))
+                for hook in hooks:
+                    expected = "선택 훅 확인" if hook in (supported or []) else "선택 훅 미확인"
+                    self.assertIn((True, "PluginContext.register_hook " + hook, expected), result.items)
+
     def check_failure(self, probe, measure):
         output = io.StringIO()
         with redirect_stdout(output):
@@ -62,6 +100,7 @@ class LearningTests(unittest.TestCase):
         for probe, key, invalid in (
             ("M1", "fresh_auth", "private"),
             ("M1", "fresh_config_keys", "model,/private"),
+            ("M1", "fresh_toolsets", "model,/private"),
             ("M2", "review_requests", -1),
             ("M2", "review_chars", False),
             ("M2", "default_skill_interval", 1.5),
@@ -76,6 +115,7 @@ class LearningTests(unittest.TestCase):
             ("M5", "provider_memory_tool_result", "yes"),
             ("M5", "provider_initialize", "none"),
             ("M5", "provider_other_homes", "0"),
+            ("M6", "auto_compaction", "no"),
         ):
             with self.subTest(probe=probe, key=key):
                 self.check_failure(probe, {**OBSERVATIONS[probe], key: invalid}.items)
@@ -116,6 +156,27 @@ class DriverTests(unittest.TestCase):
         self.driver.turns = 0
         self.driver.review_rows = []
         self.driver.skill_events = []
+
+    def test_toolsets_separate_connection_and_enabled(self):
+        self.driver.admin.list_toolsets.return_value = [
+            SimpleNamespace(name="web", configured=False, enabled=True),
+            SimpleNamespace(name="memory", configured=True, enabled=False)]
+        self.assertEqual(dict(self.driver.toolsets("fresh", "hejo-fresh")),
+                         dict(fresh_toolsets="memory,web", fresh_enabled="web", fresh_needs_connection="web"))
+
+    def test_auto_requires_same_turn_summary_reuse_independent_of_hook(self):
+        prior = dict(session_id="sample", extra=dict(old_session_id=""))
+        current = dict(session_id="other", extra=dict(old_session_id="sample"))
+        for summary in ("yes", "no"):
+            for received in (True, False):
+                self.driver.events.side_effect = [[prior], [prior, current] if received else [prior]]
+                rows = [dict(summary="no", results="none"), dict(summary=summary, results="memory:ok")]
+                with patch("compat_learning.model_rows", side_effect=[[], rows]):
+                    self.assertEqual(dict(self.driver.automatic_compression()), dict(
+                        auto_compaction="yes" if summary == "yes" else "unobserved",
+                        auto_compaction_event="yes" if received else "no",
+                        auto_compaction_session_known="yes" if received else "none"))
+        self.driver.runner.compress.assert_not_called()
 
     def test_review_stops_at_skill_signal_then_compresses_same_session(self):
         events = {"post_llm_call": [], "pre_background_review": [], "on_skill_lifecycle": []}

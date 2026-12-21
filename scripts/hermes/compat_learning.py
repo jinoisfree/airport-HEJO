@@ -28,6 +28,8 @@ RULES = {
         **{f"{p}_has_{m}": YES_NO for p in ("fresh", "fresh_clone", "control")
            for m in ("memory", "soul", "skill")},
         "fresh_config_keys": NAMES,
+        **{f"{p}_{field}": NAMES for p in ("fresh", "control")
+           for field in ("toolsets", "enabled", "needs_connection")},
     },
     "M2": {
         "review_started": YES_NO, "review_memory_scope": YES_NO, "review_requests": int,
@@ -49,6 +51,11 @@ RULES = {
         "provider_memory_tool_result": (*RESULTS, "none"),
         "provider_initialize": YES_NO, "provider_prefetch": YES_NO, "provider_sync_turn": YES_NO,
         "provider_memory_write": YES_NO, "provider_has_session": OPTIONAL, "provider_other_homes": int,
+    },
+    "M6": {
+        "auto_compaction": ("yes", "unobserved"),
+        "auto_compaction_event": YES_NO,
+        "auto_compaction_session_known": OPTIONAL,
     },
 }
 
@@ -135,6 +142,7 @@ MARKERS = {
 }
 LEARN = "hejo-learn"
 PROVIDER = "hejo-provider"
+AUTO = "hejo-auto"
 SKILL = "hejo-probe-skill"
 
 
@@ -153,13 +161,13 @@ class Learning:
         self.skill_events = None
         self.review_rows = []
 
-    def events(self, probe, event=None):
+    def events(self, probe, event=None, profile=LEARN):
         path = self.home / "hejo_probe/events.jsonl"
         if not path.exists():
             return []
         rows = (json.loads(line) for line in path.read_text(encoding="utf-8").splitlines())
         return [row for row in rows if row["probe"] == probe and (event is None or row["event"] == event)
-                and (probe != "hook" or row["home"] == LEARN)]
+                and (probe != "hook" or row["home"] == profile)]
 
     def profile(self, name):
         return self.home / "profiles" / name
@@ -208,6 +216,8 @@ class Learning:
                 raise ProbeFailure("프로필 누락")
             for field, (relative, marker) in MARKERS.items():
                 yield f"{key}_has_{field}", yes(contains(home / relative, marker))
+            if key in ("fresh", "control"):
+                yield from self.toolsets(key, name)
             if key == "control":
                 continue
             yield f"{key}_created", "yes"
@@ -223,6 +233,14 @@ class Learning:
                 raise ProbeFailure("인증 관측 불명")
             yield f"{key}_auth", auth.pop()
 
+    def toolsets(self, key, profile):
+        tools = self.admin.list_toolsets(profile)
+        if any(not NAMES.fullmatch(t.name) or "," in t.name for t in tools):
+            raise ProbeFailure("도구 이름 형식 오류")
+        yield f"{key}_toolsets", ",".join(sorted(t.name for t in tools)) or "none"
+        yield f"{key}_enabled", ",".join(sorted(t.name for t in tools if t.enabled)) or "none"
+        yield f"{key}_needs_connection", ",".join(sorted(t.name for t in tools if not t.configured)) or "none"
+
     def prepare(self, profile):
         import yaml
 
@@ -236,11 +254,14 @@ class Learning:
         if profile == LEARN:
             config.setdefault("memory", {})["nudge_interval"] = 1
             config.setdefault("skills", {})["creation_nudge_interval"] = 1
-        else:
+        elif profile == PROVIDER:
             config.setdefault("memory", {})["provider"] = "hejo_probe_memory"
             enabled = config.setdefault("plugins", {}).setdefault("enabled", [])
             if "hejo_probe_memory" not in enabled:
                 enabled.append("hejo_probe_memory")
+        elif profile == AUTO:
+            config.setdefault("memory", {})["nudge_interval"] = 0
+            config.setdefault("skills", {})["creation_nudge_interval"] = 0
         path.write_text(yaml.safe_dump(config), encoding="utf-8")
 
     def wait_review(self, before):
@@ -327,6 +348,27 @@ class Learning:
         yield "compaction_session_changed", yes(old != new) if old and new else "none"
         yield "compaction_session_known", yes(self.session.hermes_session_id in (old, new)) if old or new else "none"
 
+    def automatic_compression(self):
+        self.prepare(AUTO)
+        session = self.open_session(AUTO)
+        # 요약할 과거 대화를 마련하고 도구 응답을 기다리는 턴 하나에서만 사용량을 높인다.
+        for index in range(6):
+            if not self.turn(session, f"[[learn:plain]] [[learn:seed]] {index}" + " sample" * 2000):
+                raise ProbeFailure("자동 압축 준비 실패")
+        start = len(self.events("hook", "post_compaction", AUTO))
+        before = len(model_rows(self.log, "learn_auto"))
+        if not self.turn(session, "[[learn:auto]]"):
+            raise ProbeFailure("자동 압축 턴 실패")
+        rows = model_rows(self.log, "learn_auto")[before:]
+        if len(rows) < 2 or rows[0]["summary"] != "no" or tool_result(rows, "memory") != "ok":
+            raise ProbeFailure("자동 압축 도구 왕복 미확인")
+        # 요약 요청만으로는 압축을 확정하지 않는다. 같은 턴의 후속 입력에서 표식을 찾는다.
+        events = self.events("hook", "post_compaction", AUTO)[start:]
+        ids = {sid for row in events for sid in (row["session_id"], row["extra"]["old_session_id"]) if sid}
+        yield "auto_compaction", "yes" if any(r["summary"] == "yes" for r in rows[1:]) else "unobserved"
+        yield "auto_compaction_event", yes(events)
+        yield "auto_compaction_session_known", yes(session.hermes_session_id in ids) if ids else "none"
+
     def skill(self):
         if self.skill_events is None:
             raise ProbeFailure("스킬 복습 미확인")
@@ -384,7 +426,7 @@ def main():
     try:
         # M3의 추가 턴이 스킬 목록에 영향을 주기 전에 M2 결과를 관측한다.
         probes = {"M1": driver.fresh, "M2": driver.review, "M4": driver.skill,
-                  "M3": driver.compression, "M5": driver.provider}
+                  "M3": driver.compression, "M5": driver.provider, "M6": driver.automatic_compression}
         passed = [report(probe, run) for probe, run in probes.items()]
         return 0 if all(passed) else 1
     finally:

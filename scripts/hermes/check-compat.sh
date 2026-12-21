@@ -5,7 +5,7 @@
 #   --vault 는 공식 복제본의 격리 금고 시험만 실행한다. --hermes-src, --static-only, --log-dir와 함께 쓸 수 없다.
 #   --vault-rpc-only 는 제품 지원 추가 전에 같은 격리 조건으로 Gateway만 검증한다.
 #   --agent-tools 는 공식 복제본에서 직원 위임·코드 실행·훅을 추가 검사한다.
-#   --learning 은 공식 복제본에서 학습 동작 다섯 가지를 관측한다. --hermes-ref와 --report만 함께 쓸 수 있다.
+#   --learning 은 공식 복제본에서 학습 동작을 관측한다. --hermes-ref와 --report만 함께 쓸 수 있다.
 #   (--log-dir: 끝날 때 게이트웨이·모델 등 진단 기록의 요약을 남긴다. 저장소 밖 폴더를 준다)
 #
 # 1. 후보 받기: 태그를 임시 폴더에 얕게 복제한다(--hermes-src면 그 폴더를 읽기만 한다).
@@ -104,7 +104,7 @@ finish() {
 # 검사 프로세스가 결과를 쓰기 전에 중단돼도 실패로 처리한다.
 run_check() {
   local stage=$1 rc=0 rows='^(PASS|FAIL) '
-  if [ "$stage" = learning ]; then rows='^((PASS|FAIL) learning M[1-5](: |$)|OBSERVED learning )'; fi
+  if [ "$stage" = learning ]; then rows='^((PASS|FAIL) learning M[1-6](: |$)|OBSERVED learning )'; fi
   shift
   "$@" > "$T/items" 2>/dev/null || rc=$?
   if ! grep -E "$rows" "$T/items" >> "$OUT"; then
