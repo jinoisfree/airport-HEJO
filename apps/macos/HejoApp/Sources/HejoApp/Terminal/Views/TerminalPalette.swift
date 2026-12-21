@@ -101,6 +101,8 @@ struct TerminalPalette {
     static let boardFlightInk = Color(hex: 0xCFD3DA)
     static let boardAmber = Color(hex: 0xFFC53D)
     static let boardGreen = Color(hex: 0x5FE0A0)
+    /// 새 답 도착(ARRIVED) 표시: 안내판 주제 줄과 GATES 프로젝트 박스가 같이 쓴다.
+    static let boardBlue = Color(hex: 0x75BAFF)
     static let boardDim = Color(hex: 0x5D6470)
     static let boardText = Color(hex: 0xE9E4D4)
 

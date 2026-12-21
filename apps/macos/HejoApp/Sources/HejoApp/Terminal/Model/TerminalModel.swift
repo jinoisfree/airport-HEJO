@@ -574,6 +574,11 @@ final class TerminalModel {
         replyReads.hasUnreadReply(topicID)
     }
 
+    /// GATES 프로젝트 박스 표시: 그 프로젝트의 주제 중 안 읽은 직원 답이나 인스타 메시지가 있는가.
+    func hasUnread(projectID: String) -> Bool {
+        replyReads.hasUnreadReply(projectID: projectID) || instagram.hasUnread(projectID: projectID)
+    }
+
     func replyDisplayed(_ message: Message) {
         guard message.topicID == selectedTopicID, overlay == nil,
               message.authorKind == .agent, message.state == .completed,
@@ -845,6 +850,10 @@ final class TerminalModel {
         }
         state.items.removeAll { deletedTopics.contains($0.id) }
         topics = state
+        // 목록의 주제마다 프로젝트 사본을 갱신한다. 값이 같으면 다시 쓰지 않아 화면을 불필요하게 다시 그리지 않는다.
+        var reads = replyReads
+        for topic in state.items { reads.noteProject(topicID: topic.id, projectID: topic.projectID) }
+        if reads != replyReads { replyReads = reads }
         for topic in state.items where arrivalTopics[topic.id] != nil || awaitingTopic[topic.id] != nil {
             reconcileArrival(topic)
         }
@@ -2709,6 +2718,7 @@ final class TerminalModel {
         observeSecureInputs(event)
         switch event {
         case .topicUpdated(let data):
+            replyReads.noteProject(topicID: data.topic.id, projectID: data.topic.projectID)
             reconcileArrival(data.topic)
             // 같은 이벤트 id의 재생은 이륙·활주로에 다시 반영하지 않는다.
             if let observed = takeoff.observe(data, eventID: streamed.id) {
@@ -2731,7 +2741,14 @@ final class TerminalModel {
         case .messageDelta, .messageActivity:
             if let topicID = selectedTopicID { await messagesLoader?.apply(event, topicID: topicID) }
         case .messageCompleted(let data):
-            if data.topicID == data.message.topicID { replyReads.observe(data.message) }
+            if data.topicID == data.message.topicID {
+                // 프로젝트를 모르면 nil로 넘겨 안 읽음은 주제 기준으로만 남긴다(틀린 프로젝트에 표시하지 않는다).
+                let project = takeoff.knownProject[data.topicID]
+                    ?? topics.items.first { $0.id == data.topicID }?.projectID
+                    ?? arrivalTopics[data.topicID]?.projectID
+                    ?? pending.projectID(forTopic: data.topicID)
+                replyReads.observe(data.message, projectID: project)
+            }
             if let topicID = selectedTopicID { await messagesLoader?.apply(event, topicID: topicID) }
             if data.topicID == selectedTopicID {
                 if let profile = data.message.authorProfile { stopRequested.remove(profile) }

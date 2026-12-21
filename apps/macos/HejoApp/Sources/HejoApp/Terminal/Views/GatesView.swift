@@ -31,7 +31,9 @@ struct GatesView: View {
                         let pinned = model.isProjectPinned(project.id)
                         // F2: `Button`이라 접근성 `AXPress`로 눌린다(좌표 클릭 불필요). 라벨·선택 표시는 GateBox가 단다.
                         Button { model.submit(.selectProject(project.id)) } label: {
-                            GateBox(project: project, position: position, isCurrent: project.id == model.selectedProjectID, isPinned: pinned)
+                            GateBox(
+                                project: project, position: position, isCurrent: project.id == model.selectedProjectID, isPinned: pinned,
+                                hasUnread: model.hasUnread(projectID: project.id))
                         }
                         .buttonStyle(.hejo(.row))
                         .clipShape(RoundedRectangle(cornerRadius: 12))
@@ -117,10 +119,12 @@ struct GateBox: View {
     let position: Int
     let isCurrent: Bool
     var isPinned = false
+    /// 이 프로젝트의 주제 중 안 읽은 직원 답이나 인스타 메시지가 있는가.
+    var hasUnread = false
     @Environment(\.palette) private var palette
 
     var body: some View {
-        let tone = StatusTone(project.status)
+        let gate = GatePresentation(status: project.status, hasUnread: hasUnread)
         VStack(spacing: 8) {
             HStack(spacing: 8) {
                 Text(TerminalFormat.gateCode(position: position))
@@ -144,9 +148,15 @@ struct GateBox: View {
                 }
                 Text("주제 \(project.topicCount)").font(.system(size: 11)).foregroundStyle(palette.dim)
                 Spacer(minLength: 0)
-                FlapTiles(
-                    cells: BoardText.statusCells(project.status.rawValue), ink: TerminalPalette.tileInk(tone),
-                    size: CGSize(width: 10, height: 16), fontSize: 9)
+                HStack(spacing: 5) {
+                    // 급한 상태는 글자판을 그대로 두고, 새 답이 있음을 글자판 바로 왼쪽 점으로 알린다.
+                    if gate.showsUnreadDot {
+                        Circle().fill(GatePresentation.unreadInk).frame(width: 7, height: 7)
+                    }
+                    FlapTiles(
+                        cells: BoardText.statusCells(gate.word), ink: gate.ink,
+                        size: CGSize(width: 10, height: 16), fontSize: 9)
+                }
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 10)
@@ -155,9 +165,17 @@ struct GateBox: View {
         .roomBox(highlighted: isCurrent)
         .contentShape(RoundedRectangle(cornerRadius: 12))
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(project.name)" + (isPinned ? ", \(ProjectPins.pinnedHelp)" : "") + ", 주제 \(project.topicCount), \(project.status.rawValue)")
+        .accessibilityLabel("\(project.name)" + (isPinned ? ", \(ProjectPins.pinnedHelp)" : "") + ", 주제 \(project.topicCount), \(project.status.rawValue)"
+            + (gate.hasUnread ? ", 읽지 않은 답" : ""))
         .accessibilityAddTraits(isCurrent ? .isSelected : [])
     }
+}
+
+/// 프로젝트 박스 글자판·점의 색. ARRIVED와 안 읽음 점은 안내판의 ARRIVED와 같은 파랑이다.
+extension GatePresentation {
+    var ink: Color { isArrived ? TerminalPalette.boardBlue : TerminalPalette.tileInk(StatusTone(status)) }
+
+    static var unreadInk: Color { TerminalPalette.boardBlue }
 }
 
 /// 고정한 프로젝트끼리 끌어다 놓아 순서를 바꾼다. 고정되지 않은 박스는 끌 수도, 놓을 수도 없다(순서가 바뀌지 않는다).

@@ -10,10 +10,10 @@ enum CenterMetrics {
     static let boardRowPadding: CGFloat = 4
     /// 카드 아래 여백. GATES의 `+ New Project`도 같은 값을 아래에 두어 `+ New Topic`과 같은 높이에 놓인다.
     static let cardBottomPadding: CGFloat = 16
-    /// 편명 5칸과 상태 8칸, 알림은 고정하고 주제만 남는 너비를 쓴다.
+    /// 편명(일반 글자)과 상태 8칸 글자판은 고정하고 주제만 남는 너비를 쓴다.
+    /// 옛 ALERT 칸(64)과 그 간격(8)은 없애고 그 72를 주제 최소에 더했다(90 → 162). 줄 최소 360은 그대로다.
     static let flightColumn: CGFloat = 66
-    static let topicColumnMinimum: CGFloat = 90
-    static let alertColumn: CGFloat = 64
+    static let topicColumnMinimum: CGFloat = 162
     static let statusColumn: CGFloat = 108
     static let columnSpacing: CGFloat = 8
 
@@ -21,9 +21,9 @@ enum CenterMetrics {
     /// (3칸 폭, ＋는 흐름의 마지막 칸 44pt). 담당 카드는 역할 뒤에 ' · 담당'이 붙어 더 길다.
     static let crewCardMinimum: CGFloat = 104
 
-    /// 안내판 한 줄(FLIGHT·주제·ALERT·STATUS + 열 간격 3 + 줄 좌우 여백)의 최소 너비.
+    /// 안내판 한 줄(FLIGHT·주제·STATUS + 열 간격 2 + 줄 좌우 여백)의 최소 너비 = 66 + 162 + 108 + 8×2 + 4×2 = 360.
     static var boardRowMinimum: CGFloat {
-        flightColumn + topicColumnMinimum + alertColumn + statusColumn + columnSpacing * 3 + boardRowPadding * 2
+        flightColumn + topicColumnMinimum + statusColumn + columnSpacing * 2 + boardRowPadding * 2
     }
     /// 출발 안내판 최소 너비(줄 최소 + 안내판 좌우 여백).
     static var boardMinimum: CGFloat { boardRowMinimum + boardPadding * 2 }

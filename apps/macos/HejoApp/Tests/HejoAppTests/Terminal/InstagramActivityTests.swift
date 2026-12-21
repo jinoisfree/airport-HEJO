@@ -4,8 +4,8 @@ import Testing
 @testable import HejoApp
 
 @Suite struct InstagramActivityTests {
-    private func topic(_ id: String) -> Topic {
-        Topic(id: id, projectID: "p", title: id, flightNo: 1, flightCode: "HJ1",
+    private func topic(_ id: String, project: String = "p") -> Topic {
+        Topic(id: id, projectID: project, title: id, flightNo: 1, flightCode: "HJ1",
               status: .holding, createdAt: "", updatedAt: "",
               origin: TopicOrigin(kind: "customer", source: CustomerSource.instagram, hermesSessionID: id))
     }
@@ -73,5 +73,24 @@ import Testing
         #expect(activity.observe(topic: a, message: message("a", seq: 10)) == true)
         #expect(activity.isUnread(topicID: a.id))
         #expect(activity.ordered(topics) == [a, b, d, c])
+    }
+
+    @Test func arrivalMarksOnlyItsProjectUntilEveryTopicIsRead() {
+        var activity = InstagramActivity()
+        let a = topic("a", project: "p1"), b = topic("b", project: "p1"), c = topic("c", project: "p2")
+        #expect(!activity.hasUnread(projectID: "p1"))
+        #expect(activity.observe(topic: a, message: message("a", seq: 1)) == true)
+        #expect(activity.observe(topic: b, message: message("b", seq: 1)) == true)
+        #expect(activity.hasUnread(projectID: "p1"))
+        #expect(!activity.hasUnread(projectID: "p2"))
+        activity.markRead(topicID: a.id)
+        #expect(activity.hasUnread(projectID: "p1"))
+        activity.markRead(topicID: b.id)
+        #expect(!activity.hasUnread(projectID: "p1"))
+
+        #expect(activity.observe(topic: c, message: message("c", seq: 1)) == true)
+        #expect(activity.hasUnread(projectID: "p2"))
+        activity.remove(topicID: c.id)
+        #expect(!activity.hasUnread(projectID: "p2"))
     }
 }

@@ -3,19 +3,10 @@ import Testing
 @testable import HejoApp
 
 @Suite struct BoardMotionTests {
-    @Test func alertPulsesBetweenDimAndWhiteTintEveryTwoPointEightSeconds() {
-        let peak = BoardAlertPulse(at: 0)
-        let dim = BoardAlertPulse(at: 1.4)
-        #expect(peak.opacity == 1)
-        #expect(peak.whiteMix == 0.28)
-        #expect(dim.opacity == 0.44)
-        #expect(dim.whiteMix == 0)
-        #expect(BoardAlertPulse(at: 2.8).opacity == peak.opacity)
-    }
-
+    // 안내판 STATUS 색: BOARDING은 초록, ARRIVED는 파랑(기대값은 팔레트 이름이 아닌 독립 16진 값).
     @Test func statusInkIsOpaqueForEveryKind() {
-        for (kind, hex) in [(BoardDisplayKind.paging, 0xFFC53D as UInt32), (.arrived, 0x5FE0A0),
-                            (.boarding, 0x75BAFF), (.error, 0xFF716E), (.departed, 0x959FAD)] {
+        for (kind, hex) in [(BoardDisplayKind.paging, 0xFFC53D as UInt32), (.arrived, 0x75BAFF),
+                            (.boarding, 0x5FE0A0), (.error, 0xFF716E), (.departed, 0x959FAD)] {
             #expect(kind.boardInk == Color(hex: hex, opacity: 1))
         }
     }

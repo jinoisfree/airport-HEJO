@@ -11,6 +11,7 @@ enum BoardDisplayKind: String, CaseIterable, Sendable {
 
 struct BoardPresentation: Equatable {
     let kind: BoardDisplayKind
+    /// 상태 설명 문구. 안내판의 ALERT 칸은 없앴고 이제 줄의 접근성 라벨(`DepartureRow.rowLabel`)에만 쓴다.
     let alert: String
 
     init(status: TopicStatus, hasUnreadReply: Bool, isInstagramUnread: Bool) {

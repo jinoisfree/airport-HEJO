@@ -1,12 +1,12 @@
 import SwiftUI
 
 extension BoardDisplayKind {
-    /// 주제 행의 ALERT와 STATUS가 같은 색을 쓴다.
+    /// 주제 행 STATUS 글자판의 색. 작업 중(BOARDING)은 초록, 새 답 도착(ARRIVED)은 파랑이다.
     var boardInk: Color {
         switch self {
         case .paging: TerminalPalette.boardAmber
-        case .arrived: TerminalPalette.boardGreen
-        case .boarding: Color(hex: 0x75BAFF)
+        case .arrived: TerminalPalette.boardBlue
+        case .boarding: TerminalPalette.boardGreen
         case .error: Color(hex: 0xFF716E)
         case .departed: Color(hex: 0x959FAD)
         }
