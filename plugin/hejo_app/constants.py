@@ -199,3 +199,13 @@ HEAD_WAKE_RETRY_META_KEY = "head_wake_retry_at"  # `meta`의 실패 뒤 다시 �
 HEAD_GUARD_STATE_MODULE = "_hejo_app_tool_guard"  # 관문 준비 상태를 두는 프로세스 공용 자리(`sys.modules`의 이름). 플러그인 등록 쪽과 대시보드 런타임이 모듈 인스턴스가 달라도 같은 집합을 본다
 HEAD_HOLD_GUARD = "guard_unavailable"            # `HeadProactive.hold`: 도구 관문이 준비되지 않음
 HEAD_HOLD_RETRY = "retry_wait"                   # `HeadProactive.hold`: 실패 뒤 다시 시도까지 기다리는 중
+
+# 계약 6절 **헤드 브라우저 미리보기**: 전달이 브라우저 도구를 시작한 적이 있을 때만 화면을 준다(`deliveries.browser_used`).
+# 브라우저 도구는 이름이 `browser_`로 시작하거나 `hejo_secure_input`인 도구다. 이 정의는 여기 한 곳에만 둔다.
+BROWSER_TOOL_PREFIX = "browser_"
+BROWSER_TOOL_NAMES = ("hejo_secure_input",)
+
+
+def is_browser_tool(name: str) -> bool:
+    """도구 이름이 브라우저 도구인가(`browser_` 접두 또는 `hejo_secure_input`). `hejo_browser`·`browser`는 아니다."""
+    return name.startswith(BROWSER_TOOL_PREFIX) or name in BROWSER_TOOL_NAMES

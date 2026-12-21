@@ -11,7 +11,7 @@ import pytest
 
 from fake_hermes import FakeHermes
 from finance_agent_util import RegisteredTools
-from harness import async_test, make_env, send, wait_for
+from harness import async_test, make_env, messages, send, wait_for
 from head.test_acceptance_delegation import HEAD, stage
 from hejo_app.adapter import GatewayRunner
 from hejo_app.head import browser_cdp, secure_browser_session as sessions
@@ -63,6 +63,8 @@ def _gateway(folder, session, pipe):
 
 @asynccontextmanager
 async def gateway(root):
+    """헤드 전달이 먼저 브라우저 도구(`browser_exec`)를 한 번 시작·완료한 상태로 넘긴다. 일반 미리보기는 그 전달이 브라우저
+    도구를 시작했을 때만 화면을 내준다(계약 6절 헤드 브라우저 미리보기). 엔진이 그 사건을 기록한 뒤에 넘긴다."""
     fake, pool = FakeHermes.with_team(), _Pool()
     fake.secure_input_listener = None
     runner = GatewayRunner(pool)
@@ -78,6 +80,13 @@ async def gateway(root):
         process.start()
         server.close()
         seq = 5
+        use = dict(name="browser_exec", tool_id=f"browser{seq}", args={"code": "print(1)"})
+        output = json.dumps(dict(success=True, exit_code=0, output="1\n"))
+        pool.event(seq, "tool.start", use)
+        pool.event(seq + 1, "tool.complete", dict(use, result=output, is_error=False))
+        seq += 2
+        [delivery] = [m["delivery_id"] for m in await messages(env, topic) if m["author_kind"] == "agent"]
+        await wait_for(lambda: env.runtime.service.head.mem.preview_browser_used(topic, delivery, HEAD))
 
         async def call(name, args, interact=None, *, binding=None):
             nonlocal seq

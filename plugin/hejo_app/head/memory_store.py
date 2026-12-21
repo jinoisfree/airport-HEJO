@@ -718,6 +718,14 @@ class MemoryStore:
         )
         return latest is not None and latest == delivery_id
 
+    def preview_browser_used(self, topic_id: str, delivery_id: str, profile: str) -> bool:
+        """이 전달(주제·id·받는 프로필이 모두 맞는 행)이 브라우저 도구를 시작한 적이 있는가(`deliveries.browser_used = 1`).
+        행이 없으면 거짓이다. 기록은 엔진이 하고(`Engine._on_activity`), 여기서는 읽기만 한다(계약 6절 헤드 브라우저 미리보기)."""
+        return bool(self.store.scalar(
+            "SELECT 1 FROM deliveries WHERE topic_id = ? AND id = ? AND recipient_profile = ? AND browser_used = 1",
+            (topic_id, delivery_id, profile),
+        ))
+
     def answering_turn(self, topic_session_id: str) -> AnsweringTurn | None:
         row = self.store.one("SELECT id, message_id, topic_session, head_relay, head_wake FROM deliveries WHERE topic_session = ? "
                              "AND state = 'running' AND steer_of IS NULL ORDER BY seq LIMIT 1", (topic_session_id,))

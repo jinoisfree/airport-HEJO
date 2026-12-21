@@ -17,6 +17,8 @@ async def test_reserved_direct_tab_blocks_other_topics_before_card(hermes_home, 
         head = service.head
         monkeypatch.setattr(head.scope, "head", lambda: "chief")
         monkeypatch.setattr(head.mem, "preview_latest_head", lambda *_: True)
+        # 브라우저를 쓴 전달이어도 인증 탭 예약 때문에 화면을 내주지 않는다.
+        monkeypatch.setattr(head.mem, "preview_browser_used", lambda *_: True)
         monkeypatch.setattr(head.mem, "delegations_linked", lambda *_: [])
         capture = AsyncMock()
         monkeypatch.setattr(browser_cdp, "capture_profile_view", capture)
@@ -39,6 +41,7 @@ async def test_direct_target_stays_private_after_cancel(hermes_home, monkeypatch
         preview = head.browser_preview
         monkeypatch.setattr(head.scope, "head", lambda: "chief")
         monkeypatch.setattr(head.mem, "preview_latest_head", lambda *_: True)
+        monkeypatch.setattr(head.mem, "preview_browser_used", lambda *_: True)
         monkeypatch.setattr(head.mem, "delegations_linked", lambda *_: [])
         view = browser_cdp.View(b"frame", "http://localhost:9", "same", "ws://localhost:9", 10, 10,
                                 "loader", ("frame", "element", (10, 10)))
@@ -86,6 +89,7 @@ async def test_isolated_topic_suppresses_shared_preview(hermes_home, monkeypatch
         linked = [("sent", delegation)] if isolated[0] == "atlas" else []
         monkeypatch.setattr(head.mem, "delegations_linked", lambda *_: linked)
         monkeypatch.setattr(head.mem, "preview_running", lambda *_: True)
+        monkeypatch.setattr(head.mem, "preview_browser_used", lambda *_: True)
         blocked = set()
         cards = set()
 

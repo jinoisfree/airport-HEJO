@@ -37,12 +37,18 @@ class Dlg:
 
 
 class Mem:
-    """`running`은 위임 직원 전달의 수행 중(`preview_running`), `turns`는 헤드 전달 `[주제, 전달, 프로필, 상태]`의 생성 순서다."""
+    """`running`은 위임 직원 전달의 수행 중(`preview_running`), `turns`는 헤드 전달 `[주제, 전달, 프로필, 상태]`의 생성 순서다.
+    `unused`는 브라우저 도구를 시작한 적이 없는 전달 `(주제, 전달, 프로필)`이다. 기존 시험은 브라우저를 쓴 전달을 가정하므로
+    기본은 모두 썼음이다(`preview_browser_used`)."""
 
     def __init__(self):
         self.running: set[tuple[str, str, str]] = set()
         self.delegations: list[Dlg] = []
         self.turns: list[list[str]] = []
+        self.unused: set[tuple[str, str, str]] = set()
+
+    def preview_browser_used(self, topic_id, delivery_id, profile):
+        return (topic_id, delivery_id, profile) not in self.unused
 
     def turn(self, topic="topic", delivery="delivery", state="running", profile="chief"):
         self.turns.append([topic, delivery, profile, state])
@@ -667,6 +673,145 @@ def test_keypad_success_and_not_found(head, shots, presses):
     presses[1].return_value = browser_cdp.KEYPAD_NOT_FOUND
     with pytest.raises(KeypadNotFound):
         keypad(preview, head, frame_id, "123456")
+
+
+# -- 브라우저를 쓴 전달에서만 미리보기(handoff 8절 기대 주인 표, AC-1·AC-4) ---------------------------------------------
+H = ("chief", "topic", "delivery")
+S2 = ("s2", "t_s2", "d_s2")
+S1 = ("s1", "t_s1", "d_s1")
+
+
+def _staff(head, owner, spec, blocked):
+    """`spec`: 수행 여부(`run`·`idle`·`closed`), 브라우저 사용(`used`·`unused`), 차단(`blocked`)을 `_`로 잇는다."""
+    if not spec:
+        return
+    parts = spec.split("_")
+    profile, topic, delivery = owner
+    head.mem.delegations.append(Dlg(profile, topic, delivery, state="reported" if "closed" in parts else "sent"))
+    if "run" in parts or "closed" in parts:
+        head.mem.running.add((topic, delivery, profile))
+    if "unused" in parts:
+        head.mem.unused.add((topic, delivery, profile))
+    if "blocked" in parts:
+        blocked.add((profile, topic))
+
+
+# 열: 표 번호, 헤드 있음, 헤드 차단, S2, S1(먼저 위임), 최근 헤드 전달, 헤드 썼음, 새 주인(표에서 옮긴 값).
+OWNER_TABLE = [
+    (1, False, False, "run_used", "", True, True, None),
+    (2, True, True, "run_used", "", True, True, None),
+    (3, True, False, "", "", True, True, ("chief", "topic", "delivery")),
+    (4, True, False, "", "", True, False, None),
+    (5, True, False, "", "", False, True, None),
+    (6, True, False, "run_used", "", True, True, ("s2", "t_s2", "d_s2")),
+    (7, True, False, "run_unused", "", True, True, None),
+    (8, True, False, "run_used_blocked", "", True, True, None),
+    (9, True, False, "idle_used", "", True, True, ("chief", "topic", "delivery")),
+    (10, True, False, "idle_used", "", True, False, None),
+    (11, True, False, "run_unused", "run_used", True, True, None),
+    (12, True, False, "run_used", "run_used", True, True, ("s2", "t_s2", "d_s2")),
+    (13, True, False, "idle_used", "run_used", True, True, ("s1", "t_s1", "d_s1")),
+    (14, True, False, "idle_used", "run_unused", True, True, None),
+    (15, True, False, "idle_used", "run_used_blocked", True, True, None),
+    (16, True, False, "run_used", "", False, False, ("s2", "t_s2", "d_s2")),
+    (17, True, False, "run_used_blocked", "run_used", True, True, None),
+    (18, True, False, "closed_used", "", True, True, ("chief", "topic", "delivery")),
+    (19, True, False, "run_unused", "", False, False, None),
+]
+
+
+@pytest.mark.parametrize("row, has_head, head_blocked, s2, s1, latest, head_used, expected", OWNER_TABLE,
+                         ids=[f"row{r[0]}" for r in OWNER_TABLE])
+def test_owner_table(head, shots, row, has_head, head_blocked, s2, s1, latest, head_used, expected):
+    """AC-10: 새 주인은 지금 규칙의 주인이거나 없음이며, 브라우저를 쓰지 않은 후보 대신 다른 후보로 넘어가지 않는다."""
+    blocked: set[tuple[str, str]] = set()
+    if not has_head:
+        head.scope.head.return_value = None
+    if head_blocked:
+        blocked.add(("chief", "topic"))
+    head.mem.turn(state="done")
+    if not latest:
+        head.mem.turn(delivery="d_newer")
+    if not head_used:
+        head.mem.unused.add(("topic", "delivery", "chief"))
+    _staff(head, S1, s1, blocked)
+    _staff(head, S2, s2, blocked)
+    preview = BrowserPreview(blocked=lambda profile, topic: (profile, topic) in blocked)
+    assert preview._owner(head, "topic", "delivery") == expected
+    result = read(BrowserPreview(blocked=lambda profile, topic: (profile, topic) in blocked), head)
+    if expected is None:
+        assert result == EMPTY
+        shots.assert_not_awaited()
+    else:
+        assert shown(result, expected[0])
+        shots.assert_awaited_once_with(expected[0])
+
+
+@pytest.mark.parametrize("state", ["running", "done"])
+def test_latest_head_turn_without_browser_is_empty_and_never_captured(head, shots, state):
+    """AC-1: 가장 최근 헤드 전달이라도 브라우저 도구를 시작한 적이 없으면 화면을 찍지 않는다."""
+    head.mem.turn(state=state)
+    head.mem.unused.add(("topic", "delivery", "chief"))
+    assert read(BrowserPreview(), head) == EMPTY
+    shots.assert_not_awaited()
+
+
+@pytest.mark.parametrize("lost", [False, True], ids=["control", "lost"])
+@pytest.mark.parametrize("action", ["click", "keypad", "input", "take"])
+@async_test
+async def test_operation_after_browser_use_lost_is_stale_and_never_sent(head, shots, presses, monkeypatch, action,
+                                                                        lost):
+    """AC-4: 매개변수마다 새 준비(새 미리보기, 조회 한 번으로 받은 소비되지 않은 `frame_id`, 권한 없음, 30초 안, 같은
+    대상)를 쓴다. 대조군과 상실군의 차이는 화면 발급 뒤 사용 값 하나뿐이다."""
+    head.mem.turn()
+    clock = Clock()
+    preview = BrowserPreview(clock)
+    args = head, "topic", "delivery"
+    shots.return_value = replace(VIEW, loader_id="doc")
+    send = AsyncMock(return_value=True)
+    monkeypatch.setattr(browser_cdp, "preview_input", send)
+    frame = (await preview.read(*args))["frame_id"]
+    shots.assert_awaited_once_with("chief")
+    clock.now += 1
+    if lost:
+        head.mem.unused.add(("topic", "delivery", "chief"))
+    operations = {
+        "click": (lambda: preview.click(*args, frame, 0.5, 0.5), {"clicked": True}, presses[0]),
+        "keypad": (lambda: preview.keypad(*args, frame, "123456"), {"pressed": 6}, presses[1]),
+        "input": (lambda: preview.input(*args, {"frame_id": frame, "key": "Tab"}), {"applied": True}, send),
+    }
+    try:
+        if action == "take":
+            take = {"action": "take", "frame_id": frame}
+            if lost:
+                with pytest.raises(PreviewStale):
+                    preview.control(*args, take, control=CONTROL)
+                assert preview._manual is None
+                with browser_control.take_browser("chief"):
+                    pass  # 권한이 생기지 않았으므로 브라우저를 가져갈 수 있다
+            else:
+                assert preview.control(*args, take, control=CONTROL) == {"owner": "user"}
+                assert preview._manual is not None
+            sent = []
+        else:
+            call, success, fake = operations[action]
+            if lost:
+                with pytest.raises(PreviewStale):
+                    await call()
+                fake.assert_not_awaited()
+            else:
+                assert await call() == success
+                fake.assert_awaited_once()
+            sent = [fake]
+        for other in (presses[0], presses[1], send):
+            if other not in sent:
+                other.assert_not_awaited()
+        if lost:
+            assert preview._shots == {}
+            assert await preview.read(*args) == EMPTY
+            shots.assert_awaited_once()
+    finally:
+        preview.revoke("chief", "topic")
 
 
 # -- 74차: 실제 DB에서 가장 최근 헤드 전달 판정 ------------------------------------------------------------------------

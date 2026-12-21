@@ -1,5 +1,6 @@
-"""헤드 브라우저 미리보기: 그 주제의 가장 최근 헤드 전달이면(상태 무관, `queued` 제외) 헤드의, 그 전달의 위임을 받은
-직원 전달이 수행 중이면(우선) 그 직원의 화면을 요청마다 읽는다.
+"""헤드 브라우저 미리보기: 그 주제의 가장 최근 헤드 전달이면(상태 무관, `queued` 제외) 헤드를, 그 전달의 위임을 받은
+직원 전달이 수행 중이면(우선) 그 직원을 고르고, 고른 전달이 브라우저 도구를 시작한 적이 있을 때만 그 화면을 요청마다
+읽는다(판정은 `head.mem.preview_browser_used`). 시작한 적이 없으면 다른 후보로 대체하지 않고 화면이 없다.
 
 화면은 그 프로필의 Hermes 브라우저 설정이 가리키는 CDP 주소에서 읽고(`browser_cdp`), 메모리에서만 다룬다.
 (주제, 전달)마다 마지막으로 내준 화면 한 장의 `frame_id`와 그 화면을 찍은 대상 페이지를 메모리에 두고, 그 화면을 누르는 요청(73차
@@ -202,8 +203,21 @@ class BrowserPreview:
             self._release()
 
     def _owner(self, head, topic_id: str, delivery_id: str) -> tuple[str, str, str] | None:
-        """화면의 주인 `(프로필, 주제, 전달)`. 위임받은 직원 전달이 수행 중이면 가장 최근 위임의 것을, 아니면 그 전달이
-        주제의 가장 최근 헤드 전달(`queued` 제외)일 때 헤드."""
+        """화면의 주인 `(프로필, 주제, 전달)`. 선택 규칙(`_candidate`)이 고른 주인의 전달이 브라우저 도구를 시작한 적이
+        있을 때만 그 주인이고, 아니면 없음이다. 다른 후보(이전 직원·헤드)로 넘어가지 않는다."""
+        owner = self._candidate(head, topic_id, delivery_id)
+        if owner is None:
+            return None
+        profile, owner_topic, owner_delivery = owner
+        if not head.mem.preview_browser_used(owner_topic, owner_delivery, profile):
+            # 주인이 없을 때처럼 이 (주제, 전달)에 발급한 화면도 지워 그 `frame_id`의 조작을 받지 않는다.
+            self._shots.pop((topic_id, delivery_id), None)
+            return None
+        return owner
+
+    def _candidate(self, head, topic_id: str, delivery_id: str) -> tuple[str, str, str] | None:
+        """선택 규칙의 주인. 위임받은 직원 전달이 수행 중이면 가장 최근 위임의 것을, 아니면 그 전달이 주제의 가장 최근
+        헤드 전달(`queued` 제외)일 때 헤드. 브라우저 사용 여부는 `_owner`가 본다."""
         profile = head.scope.head()
         # 인증 중에는 위임 화면으로도 대체하지 않는다. 캡처 후와 입력 직전에도 검사한다.
         if not profile or self._blocked(profile, topic_id):
@@ -219,7 +233,7 @@ class BrowserPreview:
                     self._shots.pop((topic_id, delivery_id), None)
                     return None
                 return d.target_profile, d.target_topic_id, d.target_delivery_id
-        # 헤드 화면은 그 주제의 가장 최근 헤드 전달이면 상태와 관계없이 준다(74차: 답을 기다리는 동안에도 누른다).
+        # 헤드 화면은 그 주제의 가장 최근 헤드 전달이면 상태와 관계없이 고른다(74차: 답을 기다리는 동안에도 누른다).
         if head.mem.preview_latest_head(topic_id, delivery_id, profile):
             return profile, topic_id, delivery_id
         return None

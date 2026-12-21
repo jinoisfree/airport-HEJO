@@ -17,7 +17,7 @@ from typing import Any, Awaitable, Callable
 
 from . import attachments, context_attach, document_guide, finance_guide, finance_space, format_guide, ratings, routing, settings as settings_mod, topic_title
 from .announce import Announcer
-from .constants import ACTIVITIES_MAX, ACTIVITY_CONTEXT_MAX_CHARS
+from .constants import ACTIVITIES_MAX, ACTIVITY_CONTEXT_MAX_CHARS, is_browser_tool
 from .events import EventBus
 from .ids import new_id
 from .runner import HermesError, HermesRunner, HermesUnavailable, RunnerAttachment, RunnerSettings, SessionRef, TurnRequest
@@ -585,6 +585,11 @@ class Engine:
             return
         if kind not in ("tool", "skill"):
             return
+        if kind == "tool" and not key.startswith("gen:") and is_browser_tool(name):
+            # 계약 6절 헤드 브라우저 미리보기: `tool.start`(또는 시작 없이 온 `tool.complete`)만 근거다. `tool.generating`(`gen:`)은
+            # 시작이 아니다. 이 스트림의 `d`는 답 메시지가 속한 본 전달이다(끼워 넣은 전달은 스트림을 열지 않는다, `_run_steer`).
+            # 한번 1이면 0으로 돌리지 않는다. 활동 행 처리는 아래 그대로다.
+            self.store.run("UPDATE deliveries SET browser_used = 1 WHERE id = ? AND browser_used = 0", (d["id"],))
         if state == "running":
             self._close_thinking(d, message_id, st)
         activity_id = st.keys.get(key)
