@@ -19,6 +19,7 @@ from fastapi.routing import APIRoute
 from starlette.background import BackgroundTask
 
 from . import agent_photo, errors, runtime
+from .runner import HermesError, HermesUnavailable
 from .store import StoreError
 
 log = logging.getLogger("hejo_app")
@@ -32,7 +33,7 @@ class HejoRoute(APIRoute):
 
         async def handler(request: Request) -> Response:
             sensitive = self.endpoint in (device_exchange, send_message, browser_preview, agent_photo_request, finance, vault, recall_action, get_claude_memory, put_claude_memory,
-                                          discover_claude_memory, list_claude_items, get_claude_item, get_head_usage)
+                                          discover_claude_memory, list_claude_items, get_claude_item, get_head_skills, get_head_usage)
             try:
                 response = await original(request)
             except errors.ApiError as exc:
@@ -435,6 +436,22 @@ async def put_head_scope(request: Request) -> Response:
 @router.get("/head/usage", include_in_schema=False)
 async def get_head_usage(request: Request) -> Response:
     return _ok(_desk().head.api.usage())
+
+
+@router.get("/head/skills", include_in_schema=False)
+async def get_head_skills(request: Request) -> Response:
+    svc = _svc()
+    profile = svc.head.api.require_head()
+    # 목록 오류에는 스킬 경로나 본문이 섞일 수 있어 원문을 전달하지 않는다.
+    try:
+        result = await asyncio.to_thread(svc.head.learning.skills, svc.admin, profile)
+        if svc.head.scope.head() != profile:
+            raise errors.head_not_assigned()
+        return _ok(result)
+    except HermesUnavailable:
+        raise errors.hermes_unavailable() from None
+    except HermesError:
+        raise errors.hermes_error() from None
 
 
 @router.get("/head/claude-memory", include_in_schema=False)

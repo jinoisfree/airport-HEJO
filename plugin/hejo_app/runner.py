@@ -123,6 +123,7 @@ class Toolset:
 class Skill:
     name: str
     enabled: bool = True
+    description: str = ""
 
 
 @dataclass(frozen=True)

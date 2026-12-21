@@ -111,7 +111,7 @@ HIRE_PROFILE = "hejo-hire"
 MEMORY_PROFILE = "hejo-memory"
 HEAD_USAGE_DAYS = 30
 
-HEAD_GUIDE_GEN = 5                               # 헤드 안내문의 판 번호. 안내문 뜻을 바꿀 때 올린다(저장된 값과 다르면 다시 붙인다)
+HEAD_GUIDE_GEN = 6                               # 헤드 안내문의 판 번호. 안내문 뜻을 바꿀 때 올린다(저장된 값과 다르면 다시 붙인다)
 HEAD_GUIDE_GEN_META_KEY = "head_guide_gen"       # `meta`에 적어 두는, 마지막으로 맞춘 안내문 판 번호
 HEAD_INDEX_MARKER = "[HEJO 기억 목차]"           # 목차 블록의 첫 줄
 HEAD_RECALL_MARKER = "[HEJO 기억]"               # 턴별 관련 기억 블록의 첫 줄

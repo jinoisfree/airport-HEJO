@@ -373,6 +373,15 @@ def _attach_local_studio(runtime: Runtime) -> None:
     runtime.service.on_hired = lambda template, profile: jobs.adopt_hired_lead("local", profile)
 
 
+def current_learning():
+    """선택 훅에서는 런타임을 새로 만들지 않는다."""
+    with _lock:
+        current = _current
+    if current and current.owner_pid == os.getpid() and current.head:
+        return current.head.learning
+    return None
+
+
 def get_runtime() -> Runtime:
     """현재 실행 환경. 없으면 실제 Hermes 어댑터로 지연 생성한다(첫 요청). 실패하면 `StoreError`."""
     global _current

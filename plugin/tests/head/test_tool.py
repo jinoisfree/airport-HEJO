@@ -219,6 +219,15 @@ def test_schema_is_one_command_object():
     assert refuse("사유") == '{"ok":false,"error":"사유"}'
 
 
+def test_note_and_skill_guidance():
+    description = TOOL_SCHEMA["description"]
+    assert "사실·결정·기록은 hejo_head의 note로" in description
+    assert "반복하는 일의 요령은 Hermes 스킬로" in description
+    assert "비밀 값은 어디에도 적지 않습니다" in description
+    assert "스킬도 허락이 아닙니다" in description
+    assert "Hermes 기본 기억이 아니라" not in description
+
+
 def test_connect_mail_guidance():
     description = TOOL_SCHEMA["description"]
     assert "메일 읽기와 발송은 hejo_head의 connect로 담당 직원에게 위임합니다" in description

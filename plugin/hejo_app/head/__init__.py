@@ -26,6 +26,7 @@ from .claude_api import ClaudeMemoryApi
 from .connect import Connector
 from .consolidate import Consolidator
 from .files import HeadFiles
+from .learning import Learning
 from .memory_store import MemoryStore
 from .recall import Recall
 from .recall_service import RecallService
@@ -60,6 +61,7 @@ class Head:
         self.external = RecallService(private_root, self.mem, clock)
         self.scope.external = self.external
         self.search = Search(self.mem, self.scope)
+        self.learning = Learning(self)
         self.summarizer = Summarizer(self.mem, screen.clean_item)
         self.worker = Worker(self.mem, self.scope, runner, self.summarizer, clock=clock)
         self.consolidator = Consolidator(self.mem, self.scope, self.worker.call_model, self.summarizer, clock=clock,
@@ -99,6 +101,7 @@ class Head:
         try:
             if profile and self.scope.head() == profile:
                 is_head = True
+                self.learning.before_delivery(topic_session_id)
                 flags = self.mem.session_flags(topic_session_id)
                 if flags is not None:
                     plan = self.recall.plan(flags, text)

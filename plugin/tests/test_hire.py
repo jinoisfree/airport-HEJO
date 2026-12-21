@@ -7,13 +7,37 @@ Hermes 목록에 있으면 연결된 것으로 켜고 없으면 unavailable, dev
 from __future__ import annotations
 
 import json
+import sys
 
 from harness import REPO_ROOT
+from hejo_app.hermes_admin import HermesAdminAdapter
 from hejo_app.hire import (
     LEAD_TEMPLATE, TEMPLATE_IDS, ToolsetPlan, load_templates, notify_hired, plan_toolsets, plugin_toolsets,
     toolset_configured,
 )
-from hejo_app.runner import Toolset
+from hejo_app.runner import Skill, Toolset
+from test_hermes_admin import PublicModules
+
+
+def test_public_skill_fields_only(tmp_path, monkeypatch, gateway_pool, caplog):
+    public = PublicModules(tmp_path)
+    public.install(monkeypatch)
+    public.configs[str(tmp_path / "profiles" / "atlas" / "config.yaml")] = {"skills": {"disabled": ["PLAN"]}}
+
+    def skills(*, skip_disabled):
+        assert skip_disabled
+        return [
+            {"name": "plan", "description": "계획 정리", "path": "PRIVATE_PATH", "body": "PRIVATE_BODY"},
+            {"name": "archive"},
+            {"name": "review", "description": {"path": "PRIVATE_PATH"}},
+            {"name": ["PRIVATE_BODY"]},
+            {"name": "archive"},
+        ]
+
+    monkeypatch.setattr(sys.modules["tools.skills_tool"], "find_all_skills", skills)
+    listed = HermesAdminAdapter(gateway_pool).list_skills("atlas")
+    assert listed == [Skill("archive"), Skill("plan", False, "계획 정리"), Skill("review")]
+    assert "PRIVATE_" not in repr(listed) + caplog.text
 
 
 def test_six_templates_and_dev_lead_matches_contract_example():

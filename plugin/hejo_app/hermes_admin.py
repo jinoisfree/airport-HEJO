@@ -248,8 +248,17 @@ class HermesAdminAdapter:
 
             disabled = (load_config().get("skills") or {}).get("disabled") or []
             disabled = {str(s).lower() for s in disabled} if isinstance(disabled, list) else set()
-            names = sorted({str(s["name"]) for s in find_all_skills(skip_disabled=True) if isinstance(s, dict) and s.get("name")})
-            return [Skill(name=n, enabled=n.lower() not in disabled) for n in names]
+            descriptions: dict[str, str] = {}
+            for row in find_all_skills(skip_disabled=True):
+                name = row.get("name") if isinstance(row, dict) else None
+                if not isinstance(name, str) or not name.strip():
+                    continue
+                description = row.get("description")
+                descriptions.setdefault(name, description if isinstance(description, str) else "")
+            return [
+                Skill(name=name, enabled=name.lower() not in disabled, description=description)
+                for name, description in sorted(descriptions.items())
+            ]
 
         return self._public(profile, work)
 

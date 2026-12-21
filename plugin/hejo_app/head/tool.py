@@ -33,7 +33,7 @@ from ..constants import (
 from ..routing import flight_code
 from .claude_memory import is_claude_id
 from .connect import PRIVATE_SESSION
-from .recall import CONVERSATION_PREFIX, MAIL_DELEGATION_GUIDE, RECALL_BODY_MAX_CHARS
+from .recall import CONVERSATION_PREFIX, LEARNING_GUIDE, MAIL_DELEGATION_GUIDE, RECALL_BODY_MAX_CHARS
 from .types import (
     ClaudeMemoryP,
     CURRENT_STATUSES,
@@ -94,7 +94,7 @@ TOOL_SCHEMA = {
         "file_delete {file_id}: 저장소 파일을 지웁니다. "
         "note {kind, line, body?, topic_id?, replaces?, remind_at?, requested?}: 사용자가 적어 두라고 한 내용을 기억에 적습니다(kind는 "
         "decision·open_item·topic_summary·record면 topic_id 필수, user_fact면 topic_id 없음, replaces는 대체할 기존 항목 id). "
-        "구매·예약·방문처럼 있었던 일은 record로 적습니다. HEJO에서 알게 된 내용은 Hermes 기본 기억이 아니라 여기에 적으세요. "
+        f"구매·예약·방문처럼 있었던 일은 record로 적습니다. {LEARNING_GUIDE} "
         "remind_at은 다시 볼 날짜(ISO-8601, 오프셋이 없으면 한국 시간)이고 topic_summary에는 붙일 수 없습니다. "
         "requested는 사용자가 알려 달라고 직접 부탁했으면 true입니다. "
         "remind {memory_id, remind_at, requested?}: 그 항목의 다시 볼 날짜를 정하거나 바꾸고 remind_at이 null이면 지웁니다. "
