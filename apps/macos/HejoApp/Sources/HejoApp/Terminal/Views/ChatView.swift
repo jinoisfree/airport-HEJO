@@ -245,6 +245,7 @@ private struct ReplyVisibility: ViewModifier {
 }
 
 /// 보이는 첫 행과 하단 표식을 같은 레이아웃에서 읽는다. 미리 만든 행은 포함하지 않는다.
+/// 하단 표식(`bottom`)은 정착 보정에만 쓴다. '맨 아래에 붙어 있는가'는 실제 스크롤 위치(`ChatScrollReading`)로 정한다.
 private struct ChatViewport: PreferenceKey, Equatable, Sendable {
     var first: ChatReadingPosition.Row?
     var bottom = false
@@ -264,8 +265,16 @@ struct MessageList: View {
     @Environment(\.isLightTerminal) private var light
     /// 첫 페이지와 읽던 위치가 정착한 뒤에만 행의 나타남을 미리 받기에 알린다.
     @Local private var settledTopicID: String?
-    @Local private var viewport = ChatViewport()
-    @Local private var handledGrowth: String?
+    /// 마지막으로 읽은 보이는 영역(보이는 첫 행, 하단 표식, 위쪽 좌표, 거리)과 맨 아래 고정. 목록을 다시 그리지 않게 참조 상자에 둔다.
+    /// 스크롤하거나 고정이 바뀔 때마다 목록을 다시 그리면 게으른 목록이 보이지 않는 행 높이를 다시 어림해,
+    /// 긴 답 끝에서 문서 높이가 크게 튀고 문서 끝까지 내린 자리를 잃는다. 고정은 '최신 메시지로 이동' 단추만 관찰한다.
+    @Local private var scrollReading = ChatScrollReading()
+    private var viewport: ChatViewport { scrollReading.viewport }
+    /// 실제 스크롤 위치로 정한 맨 아래 고정(`MessageScrollPolicy.pinnedToBottom`). 따라가기·읽던 위치 지우기·최신 이동 단추의 조건이다.
+    private var pinnedToBottom: Bool {
+        get { scrollReading.pinnedToBottom }
+        nonmutating set { if scrollReading.pinnedToBottom != newValue { scrollReading.pinnedToBottom = newValue } }
+    }
     @Local private var latestRequested = false
 
     var body: some View {
@@ -309,6 +318,13 @@ struct MessageList: View {
                         .background { measure(id: nil, seq: nil, destination: destination) }
                         .id("bottom")
                 }
+                // 패딩 전 스택의 높이 = 기준선(맨 아래 표식의 아래 끝). 거리 = 기준선 − 보이는 영역 아래 끝(하단 여백 제외).
+                .onGeometryChange(for: ChatScrollReading.Sample?.self) { proxy in
+                    guard let visible = proxy.bounds(of: .scrollView) else { return nil }
+                    return ChatScrollReading.Sample(top: visible.minY, distance: proxy.size.height - visible.maxY)
+                } action: { sample in
+                    if let sample { scrollChanged(sample) }
+                }
                 .padding(.horizontal, BubbleMetrics.listHorizontalPadding)   // 행 내용 폭 = 목록 폭 − 좌우 20씩(BubbleMetrics)
                 // 위 여백 = 탑승권과 목록 사이 간격(머리는 아래 여백 0). 목록 영역이 머리 바로 아래부터 시작한다.
                 .padding(.top, BoardingPassMetrics.listSpacing).padding(.bottom, 12)
@@ -316,11 +332,8 @@ struct MessageList: View {
             // 기본 고정점(`.defaultScrollAnchor(.bottom)`)은 쓰지 않는다: 빈 목록에 첫 페이지가 들어올 때 게으른 목록이 내용 높이를 짧게 잡아
             // 마지막 행들(실패 답과 '다시 시도')이 끝내 만들어지지 않는 일이 실제 앱에서 있었다(S16, `MessageScrollPolicy` 원인 2).
             .onPreferenceChange(ChatViewport.self) { value in
-                // 새 행으로 하단 표식이 밀리면 위치 알림이 아래 onChange보다 먼저 온다.
-                // 사용자가 직접 올린 것과 구분하려고 직전 레이아웃의 하단 여부를 판정까지 유지한다.
-                if handledGrowth != growth && viewport.bottom && !value.bottom && !state.hasMoreBelow { return }
-                viewport = value
-                if settledTopicID == topic.id && !focus && !latestRequested { remember(value) }
+                scrollReading.viewport = value
+                rememberIfSettled()
             }
             .task(id: destination) {
                 if let destination { await settle(destination, proxy: proxy) }
@@ -329,19 +342,10 @@ struct MessageList: View {
                 if failure != nil { latestRequested = false }
             }
             .overlay(alignment: .bottom) {
-                if settledTopicID == topic.id && (!viewport.bottom || state.hasMoreBelow) && !focus {
-                    Button {
-                        latestRequested = true
-                    } label: {
-                        Label("최신 메시지로 이동", systemImage: "arrow.down")
-                            .font(.system(size: 12, weight: .medium))
-                            .padding(.horizontal, 12).padding(.vertical, 7)
-                            .background(palette.cardBackground, in: Capsule())
-                            .overlay(Capsule().strokeBorder(palette.agentBubbleBorder, lineWidth: 1))
-                    }
-                    .buttonStyle(.hejo).padding(.bottom, 8)
-                    .disabled(latestRequested || state.phase != .idle)
-                    .accessibilityIdentifier("chat.latest")
+                if settledTopicID == topic.id && !focus {
+                    LatestMessageButton(
+                        reading: scrollReading, hasMoreBelow: state.hasMoreBelow,
+                        disabled: latestRequested || state.phase != .idle) { latestRequested = true }
                 }
             }
             // 위로 이어 받아 목록 앞에 항목이 붙어도 보던 자리를 지킨다(정착 뒤 사용자가 위로 올린 경우만).
@@ -352,12 +356,25 @@ struct MessageList: View {
                     proxy.scrollTo(viewport.first?.id ?? old, anchor: .top)
                 }
             }
-            // 새 글·대기 카드·진행 중 답의 높이 변화 모두 사용자가 하단을 보고 있었을 때만 따라간다.
-            .onChange(of: growth, initial: true) { _, current in
-                handledGrowth = current
+            // 새 글·대기 카드·진행 중 답의 높이 변화는 맨 아래에 고정된 동안만 따라간다(올려 읽는 중 직원의 새 메시지엔 자리를 지킨다).
+            // 새 행이 실제 높이를 얻은 뒤에도 맨 아래를 맞춰야 하므로 모두 최초 진입과 같은 보정(`latestRequested`)을 거친다.
+            .onChange(of: growth, initial: true) { _, _ in
                 guard !focus, !latestRequested, !state.hasMoreBelow,
-                      MessageScrollPolicy.followsGrowth(topicID: topic.id, settledTopicID: settledTopicID, pinnedToBottom: viewport.bottom) else { return }
-                // 새 행이 실제 높이를 얻은 뒤에도 맨 아래를 맞춰야 한다. 최초 진입과 같은 보정을 거친다.
+                      MessageScrollPolicy.followsGrowth(topicID: topic.id, settledTopicID: settledTopicID, pinnedToBottom: pinnedToBottom) else { return }
+                latestRequested = true
+            }
+            // 사용자 자신의 새 메시지는 위로 올려 읽는 중이어도 맨 아래로 간다.
+            .onChange(of: state.items.last?.id) { _, _ in
+                guard !focus, !latestRequested, !state.hasMoreBelow,
+                      MessageScrollPolicy.scrollsToNewLastMessage(
+                        topicID: topic.id, settledTopicID: settledTopicID, pinnedToBottom: pinnedToBottom, author: state.items.last?.authorKind)
+                else { return }
+                latestRequested = true
+            }
+            // 새 대기 카드(허락·질문)는 사용자 결정이 필요하므로 위로 올려 읽는 중이어도 맨 아래로 간다.
+            .onChange(of: pending.count) { old, new in
+                guard new > old, !focus, !latestRequested, !state.hasMoreBelow,
+                      MessageScrollPolicy.isSettled(topicID: topic.id, settledTopicID: settledTopicID) else { return }
                 latestRequested = true
             }
         }
@@ -388,11 +405,18 @@ struct MessageList: View {
         }
     }
 
-    private func remember(_ value: ChatViewport) {
+    /// 정착 뒤 사용자가 움직인 자리만 기억한다(정착·대기 이동·최신 이동 중에는 기억하지 않는다).
+    private func rememberIfSettled() {
+        guard settledTopicID == topic.id, model.presentation.pendingFocusTopicID != topic.id, !latestRequested else { return }
+        remember()
+    }
+
+    /// 맨 아래에 고정돼 있으면 읽던 위치를 지우고(다시 열면 최신), 아니면 보이는 첫 행을 기억한다.
+    private func remember() {
         guard model.selectedTopicID == topic.id, !model.presentation.switching else { return }
-        if value.bottom && !model.messages.hasMoreBelow {
+        if pinnedToBottom && !model.messages.hasMoreBelow {
             model.readingPositions.remove(topicID: topic.id)
-        } else if let first = value.first {
+        } else if let first = viewport.first {
             model.readingPositions[topic.id] = first
         }
     }
@@ -420,7 +444,7 @@ struct MessageList: View {
         case .row(let row):
             proxy.scrollTo(row.id, anchor: .top)
         case .latest:
-            proxy.scrollTo("bottom", anchor: .bottom)
+            scrollToBottomUnlessThere(proxy)
         }
         // 게으른 목록이 실측한 행 높이로 한 번 더 맞춘다. 창이나 선택이 바뀌면 뷰의 task가 취소된다.
         var attempt = 0
@@ -431,15 +455,53 @@ struct MessageList: View {
                 proxy.scrollTo(row.fraction > 0 ? "reading-offset" : row.id, anchor: .top)
                 break
             }
-            proxy.scrollTo("bottom", anchor: .bottom)
+            scrollToBottomUnlessThere(proxy)
             attempt += 1
         } while MessageScrollPolicy.shouldRetrySettle(attempt: attempt, bottomVisible: viewport.bottom)
         settledTopicID = topic.id
         latestRequested = false
+        if destination == .latest { pinnedToBottom = true }
         if model.presentation.pendingFocusTopicID == topic.id {
             model.presentation.pendingFocusTopicID = nil
         }
-        remember(viewport)
+        remember()
+    }
+
+    /// 애니메이션 없이 맨 아래로 내리는 유일한 자리(정착 보정, 따라가기). 이미 맨 아래에서 부른 `scrollTo`는 처리되지 않은 목표로 남아
+    /// 다음 갱신(사용자 스크롤 포함) 때 목록을 맨 아래로 되돌리므로, 다음 런루프에서 실제 거리를 읽어 이미 맨 아래면 부르지 않는다.
+    /// 바로 읽지 않는 이유: 높이가 바뀐 직후에는 배치 전 옛 거리가 읽혀 따라가기를 놓친다.
+    /// 하단 표식이 아직 그려지지 않았으면(게으른 목록이 내용 높이를 짧게 잡은 경우) 거리와 상관없이 내린다.
+    private func scrollToBottomUnlessThere(_ proxy: ScrollViewProxy) {
+        let reading = scrollReading
+        DispatchQueue.main.async {
+            guard !viewport.bottom || MessageScrollPolicy.needsScrollToBottom(distance: reading.distance) else { return }
+            proxy.scrollTo("bottom", anchor: .bottom)
+        }
+    }
+
+    /// 목록이 스크롤되거나 내용 높이가 바뀌었다: 거리를 기억하고, 다음 런루프에서 맨 아래 고정을 다시 정한다.
+    private func scrollChanged(_ sample: ChatScrollReading.Sample) {
+        let reading = scrollReading
+        reading.top = sample.top
+        reading.distance = sample.distance
+        guard !reading.evaluationPending else { return }
+        reading.evaluationPending = true
+        DispatchQueue.main.async { evaluatePinned() }
+    }
+
+    /// 한 런루프 동안 들어온 읽기를 모아 마지막 값으로 고정을 정한다. 게으른 목록은 `scrollTo`로 움직인 직후 위쪽 좌표만 먼저 바뀌고
+    /// 어림한 높이가 같은 갱신 안에서 실제 높이로 고쳐지므로, 중간 읽기(위쪽은 움직였는데 거리는 옛 어림)로 고정을 풀지 않는다.
+    /// 고정이 바뀌면 읽던 위치도 다시 정한다(맨 아래로 돌아오면 지우고, 올리면 기억한다).
+    private func evaluatePinned() {
+        let reading = scrollReading
+        reading.evaluationPending = false
+        guard let top = reading.top, let distance = reading.distance else { return }
+        let moved = reading.evaluatedTop != top
+        reading.evaluatedTop = top
+        let pinned = MessageScrollPolicy.pinnedToBottom(previous: pinnedToBottom, viewportMoved: moved, distance: distance)
+        guard pinned != pinnedToBottom else { return }
+        pinnedToBottom = pinned
+        rememberIfSettled()
     }
 
     /// 위쪽(과거) 불러오기 상태: 실패하면 이미 보인 메시지를 두고 그 자리에 재시도.
@@ -457,6 +519,51 @@ struct MessageList: View {
                 .font(.system(size: 12)).foregroundStyle(palette.cardSubtle).frame(maxWidth: .infinity).padding(.top, 24)
         }
     }
+}
+
+/// 맨 아래에서 벗어났거나 아래에 더 받을 글이 있을 때 보이는 '최신 메시지로 이동' 단추.
+/// 맨 아래 고정을 관찰하는 유일한 뷰다(메시지 목록은 고정이 바뀌어도 다시 그리지 않는다).
+private struct LatestMessageButton: View {
+    @ObservedObject var reading: ChatScrollReading
+    let hasMoreBelow: Bool
+    let disabled: Bool
+    let action: () -> Void
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        if !reading.pinnedToBottom || hasMoreBelow {
+            Button(action: action) {
+                Label("최신 메시지로 이동", systemImage: "arrow.down")
+                    .font(.system(size: 12, weight: .medium))
+                    .padding(.horizontal, 12).padding(.vertical, 7)
+                    .background(palette.cardBackground, in: Capsule())
+                    .overlay(Capsule().strokeBorder(palette.agentBubbleBorder, lineWidth: 1))
+            }
+            .buttonStyle(.hejo).padding(.bottom, 8)
+            .disabled(disabled)
+            .accessibilityIdentifier("chat.latest")
+        }
+    }
+}
+
+/// 메시지 목록의 마지막 보이는 영역 읽기와 맨 아래 고정. 목록은 관찰하지 않는 참조 상자라 값을 바꿔도 목록을 다시 그리지 않는다.
+/// 고정(`pinnedToBottom`)만 발행하며, 그것을 관찰하는 뷰는 `LatestMessageButton`뿐이다.
+@MainActor private final class ChatScrollReading: ObservableObject {
+    struct Sample: Equatable {
+        /// 보이는 영역 위쪽(목록 내용 좌표).
+        var top: CGFloat
+        /// 기준선 − 보이는 영역 아래 끝.
+        var distance: CGFloat
+    }
+
+    @Published var pinnedToBottom = false
+    /// 보이는 첫 행(읽던 위치)과 하단 표식.
+    var viewport = ChatViewport()
+    var top: CGFloat?
+    var distance: CGFloat?
+    /// 고정을 마지막으로 정할 때의 위쪽 좌표.
+    var evaluatedTop: CGFloat?
+    var evaluationPending = false
 }
 
 /// 메시지 본문(직원 답·사용자 메시지·고객 카드 markdown 대체 글)을 서식으로 그린다(10단계 추가 7).

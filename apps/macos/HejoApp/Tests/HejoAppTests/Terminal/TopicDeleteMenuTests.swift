@@ -59,7 +59,8 @@ struct TopicDeleteMenuTests {
         let topic = try #require(model.displayedTopics.first)
         let selected = model.selectedTopicID
         try withMenu(DeparturesBoard(model: model), width: 500, height: 320, x: 160) { menu in
-            #expect(menu?.items.map(\.title) == ["주제 삭제…"])
+            // 줄 우클릭: 한 주제 삭제와 선택 모드 켜기(여러 주제 보관·삭제).
+            #expect(menu?.items.map(\.title) == ["주제 삭제…", TopicBulkText.startMenuTitle])
         }
         let header = ChatBoardingPass(topic: topic, project: nil, model: model)
         try withMenu(header, width: 448, height: 76, x: 80) { menu in
