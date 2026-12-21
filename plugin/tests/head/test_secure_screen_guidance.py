@@ -11,7 +11,10 @@ from hejo_app.head import secure_input_tool
 def test_screen_guidance_precedes_legacy_modes_and_limits_follow_up():
     guidance = secure_input_tool.INPUT_GUIDANCE
     assert guidance.index("공유 탭 확인 없이 mode=screen을 단독으로") < guidance.index("mode=text")
-    assert "사용자가 앱에서 사이트를 선택" in guidance
+    assert guidance.index("처음부터 hejo_browser") < guidance.index("mode=screen")
+    assert all(action in guidance for action in ("open", "read", "click", "scroll"))
+    assert "로그인" in guidance and "같은 탭" in guidance and "주소" in guidance
+    assert "사용자가 앱에서 사이트를 선택" not in guidance
     assert "text·keypad·wait에만 작업 탭 확인" in guidance
     assert "실패만 보고 원인이나 주문 여부를 단정하지 마세요" in guidance
     assert "실패·취소·만료·결과 불명 뒤에는 다른 방식으로 대체하거나 자동으로 재요청하지 마세요" in guidance
@@ -34,7 +37,7 @@ def test_screen_tool_never_accepts_target_or_passes_input_details(extra, reply, 
     assert relay.call_count == int(not extra)
 
 
-@pytest.mark.parametrize("mode, origin, binding, prepared", [
+@pytest.mark.parametrize("mode, origin, binding, handed_off", [
     ("text", ("topic", "기존 문자 카드 사용"), ("", ""), False),
     ("keypad", ("topic", "기존 숫자판 카드 사용"), ("", ""), False),
     ("wait", None, ("", ""), False),
@@ -43,13 +46,13 @@ def test_screen_tool_never_accepts_target_or_passes_input_details(extra, reply, 
     ("keypad", ("topic", "결제해"), ("A" * 32, "B" * 32), True),
     ("text", None, ("A" * 32, "B" * 32), False),
 ])
-def test_only_effective_screen_prepares_without_using_shared_tab(mode, origin, binding, prepared):
+def test_only_effective_screen_hands_off_without_using_shared_tab(mode, origin, binding, handed_off):
     service = Mock()
     service.head.mem.state.return_value = Mock(profile="head", revision=1)
     service.head.mem.secure_input_topic.return_value = "topic"
     service.head.mem.secure_input_origin.return_value = origin
     screens = service.secure_screens
-    screen = screens.prepare.return_value
+    screen = screens.handoff.return_value
     screen.origin = "격리 창"
     store = service.secure_inputs
     store.wait.return_value = {"status": "done"}
@@ -59,39 +62,40 @@ def test_only_effective_screen_prepares_without_using_shared_tab(mode, origin, b
         cdp_url_for=lambda _: pytest.fail("일반 브라우저 조회"),
     )
     screens.claim.assert_not_called()
-    if not prepared:
+    screens.prepare.assert_not_called()
+    if not handed_off:
         assert json.loads(result) == {"status": "failed"}
-        screens.prepare.assert_not_called()
+        screens.handoff.assert_not_called()
         store.create.assert_not_called()
         return
     assert json.loads(result) == {"status": "done"}
-    screens.prepare.assert_called_once()
-    assert screens.prepare.call_args.args[:3] == ("head", "session", "delivery")
+    screens.handoff.assert_called_once()
+    assert screens.handoff.call_args.args[:2] == (service.secure_browser_sessions, ("head", "session", "topic", 1))
     assert store.create.call_args.kwargs["mode"] == "screen"
     assert store.create.call_args.kwargs["focus"] is screen
     assert "document" not in store.create.call_args.kwargs
     store.screen_live.return_value = False
-    assert not screens.prepare.call_args.args[3]()
+    assert not screens.handoff.call_args.args[2]()
     store.screen_live.assert_called_once_with(store.create.return_value)
 
 
-@pytest.mark.parametrize("case", ["denied", "rejected", "exception", "issued"])
-def test_screen_uses_only_claimed_browser_and_releases_unissued_screen(case, caplog):
+@pytest.mark.parametrize("case", ["denied", "missing", "rejected", "exception", "issued"])
+def test_screen_uses_only_current_browser_and_releases_unissued_screen(case, caplog):
     service = Mock()
     service.head.mem.state.return_value = Mock(profile="head", revision=1)
     service.head.mem.secure_input_topic.return_value = "topic"
     store = service.secure_inputs
     screen = Mock()
-    claim = service.secure_screens.claim
-    claim.return_value = screen
+    handoff = service.secure_screens.handoff
+    handoff.return_value = None if case == "missing" else screen
     if case == "denied":
-        claim.side_effect = PermissionError("private")
+        handoff.side_effect = PermissionError("private")
     elif case == "rejected":
         store.create.return_value = None
     elif case == "exception":
         store.create.side_effect = RuntimeError("private")
     store.wait.return_value = {"status": "done"}
-    binding = ("A" * 32, "B" * 32)
+    binding = ("", "")
     result = secure_input_tool.handle(
         service, "head", "session", {"mode": "screen", "label": "인증"},
         delivery_id="delivery", binding=binding, live=lambda: True,
@@ -99,9 +103,11 @@ def test_screen_uses_only_claimed_browser_and_releases_unissued_screen(case, cap
     )
     assert json.loads(result) == {"status": "done" if case == "issued" else "failed"}
     assert "private" not in caplog.text
-    assert claim.call_count == 1
-    assert claim.call_args.args[:4] == ("head", "session", "delivery", binding)
-    current = claim.call_args.args[4]
+    service.secure_screens.prepare.assert_not_called()
+    service.secure_screens.claim.assert_not_called()
+    handoff.assert_called_once()
+    assert handoff.call_args.args[:2] == (service.secure_browser_sessions, ("head", "session", "topic", 1))
+    current = handoff.call_args.args[2]
     authorized = store.create.call_args.kwargs["live"] if store.create.called else current
     if case == "issued":
         store.screen_live.return_value = False
@@ -110,7 +116,7 @@ def test_screen_uses_only_claimed_browser_and_releases_unissued_screen(case, cap
     assert authorized()
     service.head.mem.state.return_value = Mock(profile="head", revision=2)
     assert not authorized()
-    if case == "denied":
+    if case in ("denied", "missing"):
         store.create.assert_not_called()
     else:
         store.create.assert_called_once_with(mode="screen", focus=screen, profile="head", session="session",

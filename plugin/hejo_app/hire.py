@@ -103,7 +103,8 @@ def plugin_toolsets(manifest: Path | None = None) -> frozenset[str]:
         if inside and item.startswith("- "):
             name = item[2:].strip().strip("\"'")
             if re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", name):
-                names.append("hejo_vault_request" if name == "hejo_vault_wait" else name)
+                aliases = {"hejo_vault_wait": "hejo_vault_request", "hejo_browser": "hejo_secure_input"}
+                names.append(aliases.get(name, name))
     return frozenset(names or _FALLBACK_PLUGIN_TOOLSETS)
 
 

@@ -216,7 +216,7 @@ class SecureInputs:
                 return None
             if (mode == "picture") != (keys is not None):
                 return None
-            origin = focus.origin
+            origin = "격리 창" if mode == "screen" else focus.origin
         if keys is not None:
             keys = tuple(dict(key) for key in keys)
             if len({key.get("id") for key in keys}) != len(keys) or not keys:
@@ -272,15 +272,13 @@ class SecureInputs:
 
     def screen_action(self, request: SecureRequest, body: dict | None) -> dict | None:
         """화면 하나를 읽거나 조작한다. 진행 중에도 만료·취소·권한 회수는 즉시 반영한다."""
-        from .secure_screen_protocol import ScreenInvalidOrigin, ScreenStale, ScreenUnconfirmed
+        from .secure_screen_protocol import ScreenStale, ScreenUnconfirmed
 
         sending = body is not None and "frame_id" in body
         with self._locked():
             if request.mode != "screen" or self._pending(request.id) is not request:
                 return None
             screen = request.focus
-            if body is not None and "start" in body and (request.screen_busy or getattr(screen, "started", True)):
-                raise ScreenStale
             if request.screen_busy:
                 return None
             request.screen_busy = True
@@ -293,7 +291,7 @@ class SecureInputs:
             else:
                 screen.apply(body)
                 result = {"applied": True}
-        except (ScreenStale, ScreenInvalidOrigin):
+        except ScreenStale:
             with self._locked():
                 if request.state == WAITING:
                     request.screen_sent = sent
@@ -320,10 +318,6 @@ class SecureInputs:
         """입력을 시작한다(한 번만). 대기 중이 아니거나 만료됐으면 None."""
         with self._locked():
             request = self._pending(request_id)
-            if request is not None and request.mode == "screen" and not getattr(request.focus, "started", True):
-                from .secure_screen_protocol import ScreenStale
-
-                raise ScreenStale
             if request is None or request.screen_busy:
                 return None
             request.state = BUSY

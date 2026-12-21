@@ -46,18 +46,21 @@ class _Shot:
 
 
 class BrowserPreview:
-    def __init__(self, clock: Callable[[], float] = time.monotonic):
+    def __init__(self, clock: Callable[[], float] = time.monotonic, *,
+                 blocked: Callable[[str, str], bool] = lambda profile, topic: False):
+        self._blocked = blocked
         self._capturing = asyncio.Lock()
         self._pressing = asyncio.Lock()
         self._clock = clock
         self._shots: dict[tuple[str, str], _Shot] = {}
 
-    @staticmethod
-    def _owner(head, topic_id: str, delivery_id: str) -> tuple[str, str, str] | None:
+    def _owner(self, head, topic_id: str, delivery_id: str) -> tuple[str, str, str] | None:
         """화면의 주인 `(프로필, 주제, 전달)`. 위임받은 직원 전달이 수행 중이면 가장 최근 위임의 것을, 아니면 그 전달이
         주제의 가장 최근 헤드 전달(`queued` 제외)일 때 헤드."""
         profile = head.scope.head()
-        if not profile:
+        # 격리 탭을 쓰는 주제는 위임 화면으로도 대체하지 않는다. 캡처 후와 입력 직전에도 검사한다.
+        if not profile or self._blocked(profile, topic_id):
+            self._shots.pop((topic_id, delivery_id), None)
             return None
         delegations = [d for kind, d in head.mem.delegations_linked(delivery_id)
                        if kind == "sent" and d.origin_delivery_id == delivery_id and d.origin_topic_id == topic_id

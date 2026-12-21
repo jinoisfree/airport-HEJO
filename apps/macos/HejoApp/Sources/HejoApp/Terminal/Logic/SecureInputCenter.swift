@@ -15,7 +15,6 @@ protocol SecureInputService: Sendable {
 
 protocol SecureScreenService: SecureInputService {
     func secureInputScreenState(id: String) async throws -> SecureScreenState
-    func startSecureScreen(id: String, origin: String) async throws
     func approveSecureScreen(id: String, confirmationID: String) async throws
     func submitSecureScreen(id: String, frameID: String, scroll: Int) async throws
     func submitSecureScreen(id: String, frameID: String, x: Double, y: Double) async throws
@@ -62,7 +61,6 @@ final class SecureInputCenter {
     /// 화면을 보던 시트가 닫히면 진행 중인 조회·입력의 후속 갱신도 무효화한다.
     enum ScreenState: CustomStringConvertible, CustomReflectable {
         case loading
-        case start(Int)
         case confirm(origin: String, confirmationID: String)
         case ready(SecureScreenFrame, until: Date)
         case message(String)
@@ -392,7 +390,6 @@ final class SecureInputCenter {
                 return
             }
             switch state {
-            case .start: screens[id] = .start(token)
             case .confirm(let origin, let confirmationID):
                 screens[id] = .confirm(origin: origin, confirmationID: confirmationID)
             case .frame(let frame): screens[id] = .ready(frame, until: deadline)
@@ -413,12 +410,6 @@ final class SecureInputCenter {
     func expireScreen(_ item: SecureInputRequest) {
         guard case .ready(_, let deadline) = screens[item.id], now() >= deadline else { return }
         screens[item.id] = .message(Self.screenExpired)
-    }
-
-    func startScreen(_ item: SecureInputRequest, token: Int, origin: String) async {
-        guard case .start(let current) = screens[item.id], current == token,
-              SecureScreenState.isValidOrigin(origin) else { return }
-        await sendScreen(item) { try await $0.startSecureScreen(id: item.id, origin: origin) }
     }
 
     func approveScreen(_ item: SecureInputRequest, origin: String, confirmationID: String) async {

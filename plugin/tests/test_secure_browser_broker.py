@@ -1,11 +1,15 @@
 """독점권 전환 전후에 실제 pipe에 전달될 호출을 검사한다."""
 
+import os
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
 from hejo_app.head.secure_browser_broker import SecureBrowserBroker
+from hejo_app.head.secure_browser_runtime import SecureBrowserRuntime
 from hejo_app.head.secure_screen import SecureScreen
 from hejo_app.head.secure_screen_protocol import ScreenStale
 
@@ -20,12 +24,13 @@ class Pipe:
         self.frame = {
             "id": "page", "loaderId": "doc", "url": _ORIGIN + "/login", "securityOrigin": _ORIGIN,
         }
-        self.targets = [{"type": "page", "targetId": "page", "url": _ORIGIN}]
+        self.targets = []
 
     def call(self, method, params=None, session_id=None):
         assert self.alive
         self.calls.append((method, params, session_id))
         if method == "Target.createTarget":
+            self.targets.append({"type": "page", "targetId": "page", "url": _ORIGIN})
             return {"targetId": "page"}
         if method == "Target.getTargets":
             return {"targetInfos": self.targets}
@@ -42,6 +47,13 @@ class Pipe:
             return {}
         if method == "Page.captureScreenshot":
             return {"data": "private"}
+        if method == "Page.createIsolatedWorld":
+            assert params == {"frameId": "page"}
+            return {"executionContextId": 7}
+        if method == "Runtime.callFunctionOn":
+            assert params["executionContextId"] == 7
+            value = True if params["arguments"] else {"text": "Next", "labels": ["Next"]}
+            return {"result": {"value": value}}
         raise RuntimeError
 
     def close(self):
@@ -55,13 +67,14 @@ def test_no_raw_commands_or_subscriptions_and_no_reentry():
     other = broker.connect_ai()
     page = ai.open(_ORIGIN)
     assert ai.tabs() == ["page"]
-    assert {name for name in dir(ai) if not name.startswith("_")} == {"open", "tabs", "binding"}
+    assert {name for name in dir(ai) if not name.startswith("_")} == {"open", "tabs", "binding", "act"}
     binding = ai.binding(page)
     assert binding == ("page", "doc")
     token = broker.acquire(binding)
     assert [method for method, _, _ in pipe.calls].count("Target.detachFromTarget") == 2
     before = len(pipe.calls)
     for action in (ai.tabs, other.tabs, broker.connect_ai, lambda: ai.binding(page),
+                   lambda: ai.act(page, {"action": "read"}),
                    lambda: ai.open(_ORIGIN), lambda: broker.acquire(binding),
                    lambda: broker.user_cdp("wrong", "Page.captureScreenshot"),
                    lambda: broker.close("wrong")):
@@ -206,3 +219,157 @@ def test_initial_redirect_locks_until_latest_document_is_confirmed():
     assert not any(method.startswith("Input.") or method == "Page.captureScreenshot"
                    for method, _, _ in pipe.calls)
     screen.close()
+
+
+@pytest.mark.parametrize("args", [
+    {"action": "read", "expression": "document.cookie"}, {"action": "click", "ref": "button"},
+    {"action": "Runtime.evaluate"}, {"action": "scroll", "delta": 801},
+    {"action": "scroll", "delta": True}, {"action": "scroll", "delta": 0},
+    {"action": "scroll", "delta": -1.5}, {"action": "scroll", "delta": 1, "x": 0},
+])
+def test_only_fixed_operations_reach_browser(args):
+    pipe = Pipe()
+    ai = SecureBrowserBroker(pipe).connect_ai()
+    page = ai.open(_ORIGIN)
+    before = len(pipe.calls)
+    with pytest.raises(PermissionError):
+        ai.act(page, args)
+    assert len(pipe.calls) == before
+
+
+@pytest.mark.parametrize("change", ["document", "popup", "read", "scroll", "click"])
+def test_click_requires_latest_unused_control_in_unique_document(change):
+    pipe = Pipe()
+    ai = SecureBrowserBroker(pipe).connect_ai()
+    page = ai.open(_ORIGIN)
+    ref = ai.act(page, {"action": "read"})["controls"][0]["ref"]
+    click = {"action": "click", "ref": ref}
+    if change == "document":
+        pipe.frame["loaderId"] = "replacement"
+    elif change == "popup":
+        pipe.targets.append({"type": "page", "targetId": "popup", "url": "about:blank"})
+    elif change == "read":
+        assert ai.act(page, {"action": "read"})["controls"][0]["ref"] != ref
+    elif change == "scroll":
+        assert ai.act(page, {"action": "scroll", "delta": -800}) == {"status": "ok"}
+    else:
+        assert ai.act(page, click) == {"status": "ok"}
+    before = len(pipe.calls)
+    with pytest.raises(PermissionError):
+        ai.act(page, click)
+    assert not any(method == "Runtime.callFunctionOn" for method, *_ in pipe.calls[before:])
+
+
+def test_snapshot_detach_required_before_handoff(monkeypatch):
+    pipe = Pipe()
+    broker = SecureBrowserBroker(pipe)
+    ai = broker.connect_ai()
+    page = ai.open(_ORIGIN)
+    binding = ai.binding(page)
+    ai.act(page, {"action": "read"})
+    call = pipe.call
+
+    def fail_detach(method, *args):
+        if method == "Target.detachFromTarget":
+            raise RuntimeError
+        assert method != "Target.attachToTarget"
+        return call(method, *args)
+
+    monkeypatch.setattr(pipe, "call", fail_detach)
+    with pytest.raises(RuntimeError):
+        broker.acquire(binding)
+    assert not pipe.alive
+
+
+@pytest.mark.parametrize("before", [True, False])
+def test_popup_prevents_handoff_or_screen_access(before):
+    pipe = Pipe()
+    broker = SecureBrowserBroker(pipe)
+    ai = broker.connect_ai()
+    binding = ai.binding(ai.open(_ORIGIN))
+    if not before:
+        token = broker.acquire(binding)
+    pipe.targets.append({"type": "page", "targetId": "popup", "url": "about:blank"})
+    with pytest.raises(PermissionError):
+        if before:
+            broker.acquire(binding)
+        else:
+            broker.user_cdp(token, "Target.getTargets")
+    assert not pipe.alive
+
+
+@pytest.fixture
+def local_browser():
+    executable = os.environ.get("HEJO_TEST_BROWSER")
+    if not executable:
+        pytest.skip("시험용 Chromium 미지정")
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(b"""
+                <input value=private><textarea>private</textarea><div contenteditable>private</div>
+                <div hidden>private</div><pre>private</pre><p>OTP 123456</p>
+                <form action="javascript:void(0)"><button>Bad</button></form>
+                <p>This is an ordinary line of visible text.</p>
+                <button onclick="this.textContent='Done'">Next</button>
+                <a href="javascript:void(0)">Bad</a><a href="/path?private">Link</a>
+                <div style="height:700px"></div><div>Bottom</div>
+            """)
+
+    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+        origin = f"http://127.0.0.1:{server.server_port}"
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        runtime = SecureBrowserRuntime(executable)
+        try:
+            broker = SecureBrowserBroker(runtime, test_origin=origin)
+            ai = broker.connect_ai()
+            target = ai.open(origin)
+            deadline = time.monotonic() + 5
+            while True:
+                try:
+                    ai.binding(target)
+                    break
+                except RuntimeError:
+                    if time.monotonic() > deadline:
+                        raise
+                    time.sleep(0.05)
+            yield runtime, broker, ai, target
+        finally:
+            runtime.close()
+            server.shutdown()
+            worker.join()
+
+
+def test_chromium_limited_read_click_scroll_and_revoke(local_browser):
+    _, broker, ai, target = local_browser
+    result = ai.act(target, {"action": "read"})
+    assert [control["label"] for control in result["controls"]] == ["Next", "Link"]
+    assert "ordinary line" in result["text"]
+    assert "private" not in str(result) and "123456" not in result["text"]
+    click = {"action": "click", "ref": result["controls"][0]["ref"]}
+    assert ai.act(target, click) == {"status": "ok"}
+    assert "Done" in ai.act(target, {"action": "read"})["text"]
+    assert ai.act(target, {"action": "scroll", "delta": 800}) == {"status": "ok"}
+    assert "Bottom" in ai.act(target, {"action": "read"})["text"]
+    assert ai.act(target, {"action": "scroll", "delta": -800}) == {"status": "ok"}
+    ai.act(target, {"action": "read"})
+    token = broker.acquire(ai.binding(target))
+    with pytest.raises(PermissionError):
+        ai.act(target, {"action": "read"})
+    broker.close(token)
+
+
+def test_chromium_replaced_identical_button_denied(local_browser):
+    runtime, _, ai, target = local_browser
+    ref = ai.act(target, {"action": "read"})["controls"][0]["ref"]
+    session = runtime.call("Target.attachToTarget", {"targetId": target, "flatten": True})["sessionId"]
+    runtime.call("Runtime.evaluate", {
+        "expression": "const b=document.querySelector('button[onclick]');b.replaceWith(b.cloneNode(true))",
+    }, session)
+    runtime.call("Target.detachFromTarget", {"sessionId": session})
+    with pytest.raises(PermissionError):
+        ai.act(target, {"action": "click", "ref": ref})

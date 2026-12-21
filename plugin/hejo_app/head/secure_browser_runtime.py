@@ -38,7 +38,7 @@ class _Tunnel(socketserver.BaseRequestHandler):
                 header.extend(data)
             line, rest = header.split(b"\r\n", 1)
             match = re.fullmatch(rb"CONNECT ([a-zA-Z0-9.-]+):443 HTTP/1\.[01]", line)
-            if match:
+            if match and not self.server.test_port:
                 addresses = public_addresses(match[1].decode().lower())
                 port = 443
             elif self.server.test_port:

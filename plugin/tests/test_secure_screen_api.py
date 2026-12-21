@@ -7,7 +7,7 @@ import pytest
 
 from harness import MOUNT_PREFIX, async_test, make_env
 from hejo_app.head.secure_input import SecureInputs, validate_result
-from hejo_app.head.secure_screen_protocol import ScreenInvalidOrigin, ScreenStale, ScreenUnconfirmed
+from hejo_app.head.secure_screen_protocol import ScreenStale, ScreenUnconfirmed
 
 
 class Screen:
@@ -75,26 +75,19 @@ async def test_screen_only_latest_once_and_explicit_done(hermes_home):
 
 
 @async_test
-async def test_screen_start_and_confirmation(hermes_home, caplog):
+async def test_screen_refuses_start_and_requires_origin_confirmation(hermes_home, caplog):
     class Prepared(Screen):
-        started = False
         origin = "격리 창"
         confirmed = False
 
         def capture(self):
-            if not self.started:
-                return {"state": "start", "png": "hidden"}
             if not self.confirmed:
                 return {"state": "confirm", "origin": "https://example.com",
                         "confirmation_id": "latest", "png": "hidden"}
             raise ScreenStale
 
         def apply(self, body):
-            if "start" in body:
-                if body["start"] != "https://example.com":
-                    raise ScreenInvalidOrigin(body)
-                self.started = True
-            elif self.started and not self.confirmed and body == {"confirmation_id": "latest"}:
+            if not self.confirmed and body == {"confirmation_id": "latest"}:
                 self.confirmed = True
             else:
                 raise ScreenStale
@@ -104,18 +97,13 @@ async def test_screen_start_and_confirmation(hermes_home, caplog):
         req = card(env, screen)
         base = f"/secure-inputs/{req.id}"
         path = base + "/screen"
-        initial = await env.get(path)
-        assert initial.headers["cache-control"] == "no-store" and initial.json() == {"state": "start"}
         confirm = {"confirmation_id": "latest"}
-        for route, body in [(base, {"action": "done"}), (path, {"frame_id": "f", "scroll": 1}), (path, confirm)]:
-            response = await env.post(route, body)
-            assert response.status_code == 409 and response.json()["error"]["code"] == "secure_input_stale"
+        assert (await env.post(path, {"frame_id": "f", "scroll": 1})).status_code == 409
         invalid = await env.post(path, {"start": "https://example.com/private-path"})
         assert invalid.status_code == 400 and invalid.json()["error"]["code"] == "invalid_request"
         assert "private-path" not in invalid.text + caplog.text
         start = {"start": "https://example.com"}
-        assert (await env.post(path, start)).json() == {"applied": True}
-        assert (await env.post(path, start)).status_code == 409
+        assert (await env.post(path, start)).status_code == 400
         prompt = await env.get(path)
         assert prompt.headers["cache-control"] == "no-store"
         assert prompt.json() == {"state": "confirm", "origin": "https://example.com", "confirmation_id": "latest"}

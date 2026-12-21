@@ -1,0 +1,109 @@
+"""등록된 게이트웨이 도구와 웹 UI 사이의 브라우저 인계를 IPC까지 검사한다."""
+
+import asyncio
+import json
+import multiprocessing
+import os
+from contextlib import asynccontextmanager
+
+import pytest
+
+from fake_hermes import FakeHermes
+from finance_agent_util import RegisteredTools
+from harness import async_test, make_env, send, wait_for
+from head.test_acceptance_delegation import HEAD, stage
+from hejo_app.adapter import GatewayRunner
+from hejo_app.head import secure_browser_session as sessions
+from test_secure_browser_broker import Pipe
+from test_secure_input_processes import _Pool
+
+
+def _gateway(folder, session, pipe):
+    from hejo_app import runtime
+
+    with pytest.MonkeyPatch.context() as patch, pipe:
+        tools = RegisteredTools(folder, patch)
+        try:
+            registered = tools.context(HEAD).tools
+            while (command := pipe.recv()) is not None:
+                name, args = command
+                assert runtime._current is None
+                result = registered[name]["handler"](args, session_id=session)
+                assert runtime._current is None
+                pipe.send((os.getpid(), result))
+        finally:
+            tools.close()
+
+
+@asynccontextmanager
+async def gateway(root):
+    fake, pool = FakeHermes.with_team(), _Pool()
+    fake.secure_input_listener = None
+    runner = GatewayRunner(pool)
+    fake.run_turn = runner.run_turn
+    async with make_env(root, fake=fake) as env:
+        runner.secure_input_listener = fake.secure_input_listener
+        _, topic = await stage(env)
+        await send(env, topic, "인증 준비", [HEAD])
+        await wait_for(lambda: pool.session is not None)
+        ctx = multiprocessing.get_context("spawn")
+        client, server = ctx.Pipe()
+        process = ctx.Process(target=_gateway, args=(root.parent, pool.session, server))
+        process.start()
+        server.close()
+        seq = 5
+
+        async def call(name, args, interact=None):
+            nonlocal seq
+            tool = dict(name=name, tool_id=f"call{seq}", args=args)
+            pool.event(seq, "tool.start", tool)
+            client.send((name, args))
+            if interact:
+                await wait_for(lambda: env.runtime.service.secure_inputs.list(topic) or client.poll(), timeout=10)
+                await interact(env, topic)
+            await wait_for(client.poll, timeout=15)
+            pid, raw = client.recv()
+            assert pid == process.pid and pid != os.getpid()
+            pool.event(seq + 1, "tool.complete", dict(tool, result=raw, is_error=False))
+            seq += 2
+            return json.loads(raw)
+
+        try:
+            yield call, env, topic
+            pool.event(seq, "message.complete", {"status": "complete", "text": "작업 재개"})
+            await env.idle()
+            client.send(None)
+        finally:
+            client.close()
+            await asyncio.to_thread(process.join, 2)
+            if process.is_alive():
+                process.terminate()
+                await asyncio.to_thread(process.join, 3)
+        assert process.exitcode == 0
+
+
+@async_test
+async def test_gateway_browser_cannot_read_after_user_handoff(tmp_path, monkeypatch):
+    root = tmp_path / "hermes_root"
+    root.mkdir(mode=0o700)
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    pipe = Pipe()
+    monkeypatch.setattr(sessions, "SecureBrowserRuntime", lambda executable: pipe)
+    monkeypatch.setattr(sessions.secure_screen_launch, "browser_executable", lambda: "isolated")
+    monkeypatch.setattr(sessions.secure_screen_launch, "public_addresses", lambda host: [])
+
+    async def finish(env, topic):
+        [item] = env.runtime.service.secure_inputs.list(topic)
+        assert item["mode"] == "screen" and item["origin"] == "격리 창"
+        path = "/secure-inputs/" + item["id"]
+        assert await env.ok(await env.post(path, {"action": "done"})) == {"state": "done"}
+
+    async with gateway(root) as (call, env, topic):
+        opened = await call("hejo_browser", {"action": "open", "url": "https://example.com"})
+        assert opened == {"status": "ok"}
+        assert (await call("hejo_browser", {"action": "read"}))["text"] == "Next"
+        args = {"mode": "screen", "label": "인증"}
+        assert await call("hejo_secure_input", args, finish) == {"status": "done"}
+        assert not pipe.alive
+        assert await call("hejo_browser", {"action": "read"}) == {"status": "failed"}
+        assert not env.runtime.service.secure_inputs.list(topic)

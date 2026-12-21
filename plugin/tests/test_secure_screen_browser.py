@@ -80,8 +80,9 @@ def click(frame, y=50):
 
 
 def test_pixels_trusted_iframe_canvas_click_and_text(page):
-    screen, evaluate, _, _ = page
+    screen, evaluate, broker, _ = page
     frame = screen.capture()
+    assert frame["origin"] == evaluate("location.origin")
     assert struct.unpack_from(">II", base64.b64decode(frame["png"]), 16) == (frame["width"], frame["height"])
     screen.apply(click(frame))
     assert evaluate("hits") == 1
@@ -92,6 +93,11 @@ def test_pixels_trusted_iframe_canvas_click_and_text(page):
     time.sleep(0.6)  # 커서가 한 번 깜박이는 동안에도 같은 화면이어야 한다.
     screen.apply({"frame_id": editable["frame_id"], "text": "가1"})
     assert evaluate("field.value") == "가1"
+    screen.close()
+    with pytest.raises(PermissionError):
+        broker.connect_ai()
+    with pytest.raises(PermissionError):
+        screen.capture()
 
 
 def test_changed_focus_never_receives_text(page):

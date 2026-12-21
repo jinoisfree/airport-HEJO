@@ -115,6 +115,7 @@ class Runtime:
             return 0
 
     async def shutdown(self) -> None:
+        await asyncio.to_thread(self.service.secure_browser_sessions.shutdown)
         await asyncio.to_thread(self.service.secure_screens.shutdown)
         if self.secure_listener is not None:
             self.runner.secure_input_listener = None
@@ -196,7 +197,9 @@ def build_runtime(
     engine.head = service.head = head
     from .head.secure_input import SecureInputs
     from .head.secure_screen_protocol import SecureScreens
+    from .head.secure_browser_session import SecureBrowserSessions
 
+    service.secure_browser_sessions = SecureBrowserSessions()
     service.secure_screens = SecureScreens()
     service.secure_inputs = SecureInputs()  # 75차 보안 입력 요청(메모리만)
     engine.secure_inputs = service.secure_inputs  # 검색 결과 사진의 인증 화면 보호(설계 4.6)
@@ -582,6 +585,44 @@ class _SecureInputListener:
         self.stopped.set()
         self.workers.shutdown(wait=True, cancel_futures=True)
 
+    def _submit(self, serve):
+        if not self.slots.acquire(blocking=False):
+            return False
+        try:
+            work = self.workers.submit(serve)
+        except RuntimeError:
+            self.slots.release()
+            return False
+        work.add_done_callback(lambda _: self.slots.release())
+        return True
+
+    def browser(self, profile, session, delivery_id, args, live):
+        from .head import secure_browser_ipc
+
+        rt = self.runtime
+        mem = rt.head.mem
+        assignment = mem.state()
+        if assignment.profile != profile or not live():
+            return False
+        origin = mem.secure_input_origin(profile, session, delivery_id)
+        if not origin or origin[1] is None:
+            return False
+        key = (profile, session, origin[0], assignment.revision)
+
+        def active():
+            return (not self.stopped.is_set() and rt.owner_pid == os.getpid() and live()
+                    and not rt.service.secure_screens.blocks_preview(profile, key[2])
+                    and mem.state().revision == assignment.revision
+                    and mem.secure_input_origin(profile, session, delivery_id) == origin)
+
+        def perform(connected):
+            return rt.service.secure_browser_sessions.execute(key, args, connected)
+
+        def serve():
+            secure_browser_ipc.serve(self.home, profile, session, args, active, perform)
+
+        return active() and self._submit(serve)
+
     def __call__(self, profile, session, delivery_id, args, binding, live):
         from .head import secure_input_ipc, secure_input_policy, secure_input_tool
 
@@ -593,7 +634,8 @@ class _SecureInputListener:
         if state.profile != profile:
             secure_input_tool.failed("head")
             return
-        if not mem.secure_input_topic(profile, session, delivery_id):
+        origin = mem.secure_input_origin(profile, session, delivery_id)
+        if not origin:
             secure_input_tool.failed("session")
             return
 
@@ -603,13 +645,17 @@ class _SecureInputListener:
         if mode is None or (mode != "screen" and binding == secure_input_tool.NO_TAB):
             secure_input_tool.failed("binding")
             return
-        if mode == "screen" and (requested != "screen" or binding == secure_input_tool.NO_TAB
-                                 or not rt.service.secure_screens.has_work_tab(profile, session, delivery_id)):
+        if mode == "screen":
+            if origin[1] is None:
+                secure_input_tool.failed("session")
+                return
+            # 같은 세션의 서버 소유 작업 탭만 인계한다. 공유 탭 증명은 폐기한다.
             binding = secure_input_tool.NO_TAB
 
         def active():
             return (not self.stopped.is_set() and live() and rt.owner_pid == os.getpid()
-                    and mem.state().revision == state.revision)
+                    and mem.state().revision == state.revision
+                    and mem.secure_input_origin(profile, session, delivery_id) == origin)
 
         def perform(connected):
             return secure_input_tool.handle(rt.service, profile, session, dict(args, mode=mode), delivery_id=delivery_id,
@@ -621,15 +667,9 @@ class _SecureInputListener:
             except Exception:
                 secure_input_tool.failed("listener")
 
-        if not self.slots.acquire(blocking=False):
+        if not self._submit(serve):
             secure_input_tool.failed("ipc_busy")
             return
-        try:
-            work = self.workers.submit(serve)
-        except RuntimeError:
-            self.slots.release()
-            return
-        work.add_done_callback(lambda _: self.slots.release())
         return mode
 
 

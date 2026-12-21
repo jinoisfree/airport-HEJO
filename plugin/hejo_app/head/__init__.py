@@ -45,6 +45,8 @@ CONNECT_TIMEOUT_SECONDS = 30  # 도구 스레드가 대시보드 이벤트 루�
 
 
 class Head:
+    browser_preview: BrowserPreview  # 서비스의 격리 탭 상태를 조회할 수 있는 HeadDesk에서 연결한다.
+
     def __init__(self, store, runner, clock, *, send: Callable[[ConnectRequest], ConnectResult], finance_lead: Callable[[], str],
                  post: Callable[[RelayRequest], "str | None"] = lambda request: None,
                  wake: Callable[[WakeRequest], "str | None"] = lambda request: None,
@@ -54,7 +56,6 @@ class Head:
         self.mem = MemoryStore(store)
         # 먼저 말 걸기(계약 6절): 도구 관문 준비 판정과 깨우기 세션 표시는 runtime(프로세스 메모리)이 갖고 조립 때 넣는다
         self.guard_ready, self.wake_enter, self.wake_exit = guard_ready, wake_enter, wake_exit
-        self.browser_preview = BrowserPreview()
         private_root = store.path.parent  # `$HERMES_HOME/hejo_app`
         self.files = HeadFiles(self.mem, private_root / HEAD_FILES_DIR, private_root)
         self.scope = Scope(self.mem)
@@ -116,7 +117,8 @@ class Head:
                 parts.append(note)
             if self.mem.answering_turn(topic_session_id) is not None:
                 parts.append(
-                    "웹 브라우저가 필요하면 Hermes 브라우저 도구를 사용하세요. 공유 탭은 HEJO 채팅에 표시됩니다. "
+                    "인증이 예상되는 작업은 hejo_secure_input 툴셋의 hejo_browser로 시작하세요. "
+                    "인증이 필요 없는 일반 탐색에는 Hermes 브라우저 도구를 사용하세요. 공유 탭은 HEJO 채팅에 표시됩니다. "
                     "저장된 로그인·카드는 browser_vault로만 입력하세요. 카드 입력은 사용자가 헤드 대화창에서 허용해야 하며 "
                     "이 허용은 결제 실행 승인을 대신하지 않습니다. "
                     f"{secure_input_tool.INPUT_GUIDANCE}"
@@ -237,6 +239,13 @@ class HeadDesk:
 
     def __init__(self, service, head: Head):
         self.service, self.head = service, head
+
+        def blocks_preview(profile: str, topic: str) -> bool:
+            # 인계 직전부터 두 곳에 등록된다. 넘기는 쪽부터 검사해야 전환 사이에 틈이 없다.
+            return (service.secure_browser_sessions.blocks_preview(profile, topic)
+                    or service.secure_screens.blocks_preview(profile, topic))
+
+        head.browser_preview = BrowserPreview(blocked=blocks_preview)
         self._assignment_lock = asyncio.Lock()
         self.loop: asyncio.AbstractEventLoop | None = None  # 대시보드 이벤트 루프(첫 요청 때 걸린다). 도구 스레드의 연결 전송에 쓴다
 

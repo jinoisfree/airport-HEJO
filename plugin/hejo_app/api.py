@@ -534,10 +534,7 @@ async def _screen_body(request: Request) -> dict:
     try:
         pairs = json.loads(await request.body(), object_pairs_hook=tuple)
         if isinstance(pairs, tuple) and len(body := dict(pairs)) == len(pairs):
-            # 공개 출처와 DNS 검사는 권한 확인 후 격리 실행 직전에 수행한다.
             fields = body.keys()
-            if fields == {"start"} and isinstance(body["start"], str) and body["start"]:
-                return body
             identifier = body.get("confirmation_id") if fields == {"confirmation_id"} else body.get("frame_id")
             if isinstance(identifier, str) and identifier and identifier.isprintable():
                 if fields == {"confirmation_id"}:
@@ -558,7 +555,7 @@ async def _screen_body(request: Request) -> dict:
 @router.get("/secure-inputs/{secure_input_id}/screen", include_in_schema=False)
 @router.post("/secure-inputs/{secure_input_id}/screen", include_in_schema=False)
 async def secure_input_screen(request: Request) -> Response:
-    from .head.secure_screen_protocol import ScreenInvalidOrigin, ScreenStale, ScreenUnconfirmed
+    from .head.secure_screen_protocol import ScreenStale, ScreenUnconfirmed
 
     if request.scope.get("query_string"):
         raise errors.invalid_request("화면 입력은 쿼리를 받지 않습니다.", "query")
@@ -570,8 +567,6 @@ async def secure_input_screen(request: Request) -> Response:
         raise _secure_not_found()
     try:
         result = await asyncio.to_thread(store.screen_action, pending, body)
-    except ScreenInvalidOrigin:
-        raise errors.invalid_request("공개 HTTPS 출처를 확인하세요.", "start") from None
     except ScreenStale:
         raise _screen_stale() from None
     except ScreenUnconfirmed:
@@ -581,8 +576,6 @@ async def secure_input_screen(request: Request) -> Response:
     if body is None:
         if await asyncio.to_thread(_secure_pending, store, head, request_id) is not pending:
             raise _secure_not_found()
-        if result.get("state") == "start":
-            return _ok({"state": "start"})
         if result.get("state") == "confirm":
             return _ok({key: result[key] for key in ("state", "origin", "confirmation_id")})
         return _ok({key: result[key] for key in ("frame_id", "png", "width", "height", "origin")})

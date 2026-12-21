@@ -37,7 +37,7 @@ EXCLUDED_HTTP = {"events-subscribe.json", "app-release-archive-ok.json"}
 # tab-stop·status-tab·archived-message 409·tab-not-found 404)와 금융 총괄 대화 V7.4의 순증 2개, 헤드·고용 템플릿 V7.5의 43개,
 # 개발실 사진 3개(message-images·image·image-not-found 404), 보낸 사진 읽기 3개(attachments-get-image-ok·not-found 404·not-image 400)를 더했다.
 # Claude 앱 가져오기와 주제·개발실 작업 삭제 및 재전송 예시 7개, 능동 헤드 V7.8의 7개를 더했다(0.8.0 릴리스 통합).
-EXPECTED_HTTP_EXAMPLES = 348  # 전용 인증 화면 5개 포함
+EXPECTED_HTTP_EXAMPLES = 346  # 주소 입력 관련 응답·요청 예시 2개 제거
 # 통합 인증 예시가 쓰는 카드(예시 id → 모드). 그 밖의 secure-input 예시는 기존처럼 sin_example_1 글자 카드다.
 SECURE_EXAMPLE_CARDS = {"secure-input-picture.json": "picture", "secure-input-submit-picture.json": "picture",
                         "secure-input-done.json": "wait", "secure-input-mode-mismatch.json": "wait",
@@ -148,10 +148,9 @@ async def _prepare(env: Env, name: str) -> None:
 
         class Screen:
             origin = "격리 창"
-            started = name not in {"secure-screen-start.json", "secure-screen-ready.json", "secure-inputs-list.json"}
 
             def capture(self):
-                fixture = name if name in {"secure-screen-ready.json", "secure-screen-confirm.json"} else "secure-screen.json"
+                fixture = name if name == "secure-screen-confirm.json" else "secure-screen.json"
                 return json.loads((PLUGIN_EXAMPLES / fixture).read_text())["response"]
 
             def apply(self, body):

@@ -1,9 +1,8 @@
 import Foundation
 import ImageIO
 
-/// 시작과 출처 확인 단계에는 화면이나 입력 권한이 없다.
+/// 현재 탭의 화면을 받거나, 출처 변경 시 화면과 입력을 잠그고 확인을 기다린다.
 public enum SecureScreenState: Sendable, Equatable, CustomStringConvertible, CustomReflectable {
-    case start
     case confirm(origin: String, confirmationID: String)
     case frame(SecureScreenFrame)
 
@@ -11,7 +10,7 @@ public enum SecureScreenState: Sendable, Equatable, CustomStringConvertible, Cus
     public var customMirror: Mirror { Mirror(self, children: [:]) }
 
     /// 출처만 허용한다. DNS 및 실제 연결 대상 검사는 중계기가 맡는다.
-    public static func isValidOrigin(_ origin: String) -> Bool {
+    private static func isValidOrigin(_ origin: String) -> Bool {
         let scheme = "https://"
         guard origin.hasPrefix(scheme), origin.utf8.count <= scheme.utf8.count + 253 else { return false }
         let labels = origin.dropFirst(scheme.count).split(separator: ".", omittingEmptySubsequences: false)
@@ -36,7 +35,6 @@ public enum SecureScreenState: Sendable, Equatable, CustomStringConvertible, Cus
     fileprivate static func decode(_ body: Data) -> Self? {
         guard body.count <= 32 * 1024 * 1024,
               case .object(let fields)? = try? JSONDecoder().decode(JSONValue.self, from: body) else { return nil }
-        if fields == ["state": .string("start")] { return .start }
         guard case .string(let origin)? = fields["origin"], validDocumentOrigin(origin) else { return nil }
         if fields["state"] == .string("confirm"), fields.count == 3,
            case .string(let id)? = fields["confirmation_id"], SecureScreenFrame.validID(id) {
@@ -98,13 +96,6 @@ extension PluginClient {
             throw HejoError.decoding("전용 인증 화면 형식 오류")
         }
         return state
-    }
-
-    public func startSecureScreen(id: String, origin: String) async throws {
-        guard SecureScreenState.isValidOrigin(origin) else {
-            throw HejoError.invalidRequest(ServerMessage(message: "공개 HTTPS 출처가 필요하다"))
-        }
-        try await postScreen(id: id, payload: ["start": .string(origin)])
     }
 
     public func approveSecureScreen(id: String, confirmationID: String) async throws {

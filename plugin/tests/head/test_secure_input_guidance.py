@@ -33,13 +33,14 @@ async def test_secure_guidance_on_first_and_later_head_answers_only(hermes_home)
             block = turn["context_block"]
             assert "browser_vault" in block and "사용자가 헤드 대화창에서 허용" in block
             assert "결제 실행 승인을 대신하지 않습니다" in block
-            # 도구 호출 안내 한 번 + 계약 9.7절 5번의 글자 그대로 문장 두 개(screen·wait 요청)
-            assert block.count("hejo_secure_input") == 3
+            assert "hejo_secure_input 툴셋의 hejo_browser" in block
+            assert "인증이 필요 없는 일반 탐색에는 Hermes 브라우저" in block
             assert block.count(secure_input_tool.INPUT_GUIDANCE) == 1
         for text in (first["context_block"], later["context_block"], secure_input_tool.TOOL_SCHEMA["description"]):
             assert "OTP·인증번호·결제 비밀번호를 채팅으로 묻거나 받지 마세요" in text
             assert "공유 탭 확인 없이 mode=screen을 단독으로 요청하세요" in text
-            assert "공유 탭에서 결제를 실행하기 전에 격리 창을 요청하세요" in text
+            assert "처음부터 hejo_browser" in text and "같은 탭" in text
+            assert "공유 탭에서 결제를 실행하기 전에" not in text
             assert "실패만 보고 원인이나 주문 여부를 단정하지 마세요" in text
             assert "현재 원 전달의 사용자 원문 전체가 앞뒤 공백을 제외하고 정확히" in text
             assert "‘기존 문자 카드 사용’일 때만 mode=text" in text
@@ -58,6 +59,7 @@ async def test_secure_guidance_on_first_and_later_head_answers_only(hermes_home)
         assert report["text"].startswith(HEAD_RELAY_MARKER)
         staff, = turns(env, "atlas")
         for turn in (staff, report):
+            assert "hejo_browser" not in (turn["context_block"] or "")
             assert "hejo_secure_input" not in (turn["context_block"] or "")
             assert "mode=keypad" not in (turn["context_block"] or "")
             assert "HEJO_TAB" not in (turn["context_block"] or "")

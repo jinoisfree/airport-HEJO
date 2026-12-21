@@ -214,6 +214,7 @@ private struct SecureScreenCard: View {
                 presented = true
             }
             .disabled(sending || expired)
+            .accessibilityHint("격리 창의 현재 화면과 사이트 주소를 표시합니다.")
             SecureInputButton(title: "취소", identifier: "chat.secureInput.cancel") { cancel(center, item) }
                 .disabled(sending)
         }

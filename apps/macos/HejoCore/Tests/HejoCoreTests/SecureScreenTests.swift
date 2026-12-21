@@ -47,27 +47,22 @@ struct SecureScreenTests {
         #expect(requests[4].bodyJSON == .object(["action": .string("done")]))
     }
 
-    @Test("시작과 승인은 사용자의 요청 한 번만 보내고 스크롤 양 끝값을 허용한다")
+    @Test("출처 변경 시 명시적 승인 한 번만 보내고 스크롤 양 끝값을 허용한다")
     func transitions() async throws {
-        success(#"{"state":"start"}"#)
-        let start = try await api.secureInputScreenState(id: "s")
-        #expect(start == .start)
-        success(#"{"applied":true}"#)
-        try await api.startSecureScreen(id: "s", origin: "https://example.com")
         success(#"{"state":"confirm","origin":"https://example.com","confirmation_id":"confirm_example_1"}"#)
         let confirm = try await api.secureInputScreenState(id: "s")
         #expect(confirm == .confirm(origin: "https://example.com", confirmationID: "confirm_example_1"))
         #expect(String(reflecting: confirm) == "SecureScreenState")
+        #expect(server.requests.map(\.method) == ["GET"])
         success(#"{"applied":true}"#)
         try await api.approveSecureScreen(id: "s", confirmationID: "confirm_example_1")
         try await api.submitSecureScreen(id: "s", frameID: "a", scroll: -800)
         try await api.submitSecureScreen(id: "s", frameID: "b", scroll: 800)
         let requests = server.requests
-        try #require(requests.count == 6)
-        #expect(requests[1].bodyJSON == .object(["start": .string("https://example.com")]))
-        #expect(requests[3].bodyJSON == .object(["confirmation_id": .string("confirm_example_1")]))
-        #expect(requests[4].bodyJSON == .object(["frame_id": .string("a"), "scroll": .number(-800)]))
-        #expect(requests[5].bodyJSON == .object(["frame_id": .string("b"), "scroll": .number(800)]))
+        try #require(requests.map(\.method) == ["GET", "POST", "POST", "POST"])
+        #expect(requests[1].bodyJSON == .object(["confirmation_id": .string("confirm_example_1")]))
+        #expect(requests[2].bodyJSON == .object(["frame_id": .string("a"), "scroll": .number(-800)]))
+        #expect(requests[3].bodyJSON == .object(["frame_id": .string("b"), "scroll": .number(800)]))
     }
 
     @Test("출처 없는 구형 화면·상태 혼합·잘못된 전환을 거부한다")
@@ -75,6 +70,7 @@ struct SecureScreenTests {
         for response in [
             frame.replacingOccurrences(of: #","origin":"https://example.com""#, with: ""),
             frame.replacingOccurrences(of: "https:", with: "http:"),
+            #"{"state":"start"}"#,
             #"{"state":"start","origin":"https://example.com"}"#,
             #"{"state":"confirm","origin":"https://example.com","confirmation_id":" "}"#,
             #"{"state":"confirm","origin":"http://example.com","confirmation_id":"c"}"#,
@@ -110,13 +106,20 @@ struct SecureScreenTests {
         }
     }
 
-    @Test("잘못된 값과 일반 값 제출은 한 번도 전송하지 않는다")
-    func noInvalidSubmission() async {
+    @Test("잘못된 출처의 화면은 표시하지 않고 추가 요청도 보내지 않는다")
+    func invalidOrigins() async throws {
         for origin in ["http://example.com", "https://example.com/", "https://example.com:443",
                        "https://example.com?", "https://example.com#", "https://user@example.com",
                        "https://localhost", "https://127.0.0.1", "https://example..com", "https://example.com\n"] {
-            await #expect(throws: HejoError.self) { try await api.startSecureScreen(id: "s", origin: origin) }
+            let encoded = String(decoding: try JSONEncoder().encode(origin), as: UTF8.self)
+            success(frame.replacingOccurrences(of: #""https://example.com""#, with: encoded))
+            await #expect(throws: HejoError.self) { try await api.secureInputScreenState(id: "s") }
         }
+        #expect(server.requests.allSatisfy { $0.method == "GET" })
+    }
+
+    @Test("잘못된 값과 일반 값 제출은 한 번도 전송하지 않는다")
+    func noInvalidSubmission() async {
         for scroll in [Int.min, -801, 0, 801, Int.max] {
             await #expect(throws: HejoError.self) { try await api.submitSecureScreen(id: "s", frameID: "f", scroll: scroll) }
         }

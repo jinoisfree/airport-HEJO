@@ -102,6 +102,22 @@ def test_concurrent_calls_skip_events_and_keep_responses_separate(browser):
     assert "Synthetic" not in str(refused.value)
 
 
+def test_local_fixture_blocks_external_tunnels(monkeypatch):
+    proxy = runtime._PublicProxy()
+    proxy.test_port = 12345
+    lookups = []
+    monkeypatch.setattr(runtime, "public_addresses", lambda host: lookups.append(host) or [])
+    try:
+        with socket.socket() as client:
+            client.settimeout(2)
+            client.connect(proxy.server_address)
+            client.sendall(b"CONNECT example.com:443 HTTP/1.1\r\n\r\n")
+            assert client.recv(1024) == b""
+        assert lookups == []
+    finally:
+        proxy.close()
+
+
 def test_unanswered_call_discards_browser(browser, monkeypatch):
     session = _session(browser)
     monkeypatch.setattr(runtime, "_TIMEOUT", 0.3)

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import re
+import secrets
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -22,6 +24,83 @@ class SecureBrowserAI:
     open: Callable[[str], str]
     tabs: Callable[[], list[str]]
     binding: Callable[[str], tuple[str, str]]
+    act: Callable[[str, dict], dict]
+
+
+# 최상위 격리 세계 안에만 노드와 클릭 함수를 둔다. 페이지 속성·URL·폼 값은 반환하지 않는다.
+_READ = r"""function () {
+    const excluded = 'input,textarea,select,option,[contenteditable],iframe,script,style,code,pre,' +
+                     'output,[role=textbox],[aria-hidden=true],[inert]';
+    const sensitive = /password|passcode|secret|cookie|token|otp|\bpin\b|verification\s*code|비밀|인증\s*(번호|코드)|쿠키|토큰|(?:\d[\s-]*){4}|[A-Za-z0-9_-]{24,}/i;
+    const visible = el => !el.closest(excluded) && !el.isContentEditable &&
+        el.checkVisibility({opacityProperty:true, visibilityProperty:true}) &&
+        getComputedStyle(el).webkitTextSecurity === 'none';
+    const inView = r => r.width && r.height && r.bottom > 0 && r.right > 0 &&
+                        r.top < innerHeight && r.left < innerWidth;
+    function text(root, limit) {
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        const range = document.createRange();
+        let result = '';
+        for (let node, i = 0; i < 5000 && (node = walker.nextNode()); i++) {
+            const value = node.data.trim();
+            if (!value || !visible(node.parentElement)) continue;
+            range.selectNodeContents(node);
+            const r = range.getBoundingClientRect();
+            if (!inView(r)) continue;
+            const hit = document.elementFromPoint(
+                (Math.max(0,r.left)+Math.min(innerWidth,r.right))/2,
+                (Math.max(0,r.top)+Math.min(innerHeight,r.bottom))/2);
+            if (hit !== node.parentElement) continue;
+            if (sensitive.test(value)) continue;
+            result += (result ? ' ' : '') + value;
+            if (result.length >= limit) break;
+        }
+        return sensitive.test(result) ? '' : result.slice(0, limit);
+    }
+    function destination(el) {
+        if (el instanceof HTMLAnchorElement) return el.href;
+        if (el.form && el.type === 'submit') return el.hasAttribute('formaction') ? el.formAction : el.form.action;
+        return location.href;
+    }
+    function label(el) {
+        if (!el.isConnected || el.ownerDocument !== document || !visible(el) ||
+            el.matches(':disabled,[aria-disabled=true]') || el.querySelector(excluded)) return '';
+        const url = destination(el);
+        const target = el.target || el.formTarget || el.form?.target ||
+                       document.querySelector('base[target]')?.target;
+        if (!url.startsWith(location.origin + '/') && !url.startsWith('https://') ||
+            target && target.toLowerCase() !== '_self' || el.hasAttribute('download')) return '';
+        const r = el.getBoundingClientRect();
+        if (!inView(r) || !el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))) return '';
+        return text(el, 100);
+    }
+    const nodes = [], labels = [];
+    for (const el of document.querySelectorAll('button,a[href]')) {
+        if (!(el instanceof HTMLElement)) continue;
+        const name = label(el);
+        if (!name) continue;
+        labels.push(name);
+        nodes.push({el, href:destination(el)});
+        if (labels.length === 40) break;
+    }
+    globalThis.clickSaved = index => {
+        const {el, href} = nodes[index];
+        if (label(el) !== labels[index] || href !== destination(el)) return false;
+        HTMLElement.prototype.click.call(el);
+        return true;
+    };
+    return {text:text(document.body, 4000), labels};
+}"""
+_CLICK = "function (index) { return globalThis.clickSaved(index); }"
+_SCROLL = "function (delta) { window.scrollBy({top:delta, behavior:'instant'}); return true; }"
+
+
+@dataclass
+class _Snapshot:
+    session: str
+    context: int
+    binding: tuple[str, str]
+    refs: dict[str, int]
 
 
 def _origin(url: str, test_origin: str | None) -> str:
@@ -57,7 +136,8 @@ class SecureBrowserBroker:
         self._runtime = runtime
         self._guard = ScreenGuard()
         self._revoked = threading.Event()
-        self._opening = threading.Lock()
+        self._serial = threading.Lock()
+        self._snapshot: _Snapshot | None = None
         self._page: tuple[str, str] | None = None
         self._guard.open_ai()
 
@@ -68,17 +148,30 @@ class SecureBrowserBroker:
     def connect_ai(self) -> SecureBrowserAI:
         with self._guard.ai():
             self._check_ai()
-            return SecureBrowserAI(self._open, self._tabs, self._binding)
+            return SecureBrowserAI(self._open, self._tabs, self._binding, self._act)
 
     def _open(self, url: str) -> str:
-        with self._opening, self._guard.ai():
+        with self._serial, self._guard.ai():
             self._check_ai()
             if self._page is not None:
                 raise PermissionError
             origin = _origin(url, self._test_origin)
+            # 새 런타임의 시작 탭만 닫는다. 사이트가 연 창은 빈 창도 모호한 대상으로 본다.
+            initial = self._runtime.call("Target.getTargets")["targetInfos"]
+            pages = [info for info in initial if info["type"] == "page"]
+            if len(pages) > 1 or (pages and pages[0]["url"] != "about:blank"):
+                raise PermissionError
             target = self._runtime.call("Target.createTarget", {"url": url})["targetId"]
             if not isinstance(target, str) or not target:
                 raise RuntimeError
+            if pages:
+                blank = pages[0]["targetId"]
+                self._runtime.call("Target.closeTarget", {"targetId": blank})
+                deadline = time.monotonic() + 2
+                while (remaining := self._pages()) != [target]:
+                    if sorted(remaining) != sorted([target, blank]) or time.monotonic() >= deadline:
+                        raise PermissionError
+                    time.sleep(0.01)
             self._page = target, origin
             return target
 
@@ -87,7 +180,7 @@ class SecureBrowserBroker:
         return [info["targetId"] for info in targets if info["type"] == "page"]
 
     def _tabs(self) -> list[str]:
-        with self._guard.ai():
+        with self._serial, self._guard.ai():
             self._check_ai()
             return self._pages()
 
@@ -104,35 +197,125 @@ class SecureBrowserBroker:
             raise PermissionError
         return origin
 
-    def _document(self, target: str) -> tuple[str, str] | None:
+    def _require_page(self, target: str) -> None:
         if (type(target) is not str or not self._page or self._page[0] != target
-                or self._pages().count(target) != 1):
+                or self._pages() != [target]):
             raise PermissionError
+
+    def _attach(self, target: str) -> str:
+        self._require_page(target)
         session = self._runtime.call(
             "Target.attachToTarget", {"targetId": target, "flatten": True},
         )["sessionId"]
         if not isinstance(session, str) or not session:
             raise RuntimeError
+        return session
+
+    def _frame(self, session: str, target: str) -> tuple[str, str] | None:
+        frame = self._runtime.call("Page.getFrameTree", None, session)["frameTree"]["frame"]
+        loader = frame.get("loaderId")
+        if (frame["id"] != target or "parentId" in frame or frame.get("unreachableUrl")
+                or frame["url"] in ("", ":", "about:blank")
+                or not isinstance(loader, str) or not loader):
+            return None
+        self.document_origin(frame)
+        return target, loader
+
+    def _document(self, target: str) -> tuple[str, str] | None:
+        session = self._attach(target)
         try:
-            frame = self._runtime.call("Page.getFrameTree", None, session)["frameTree"]["frame"]
-            loader = frame.get("loaderId")
-            if (frame["id"] != target or "parentId" in frame or frame.get("unreachableUrl")
-                    or frame["url"] in ("", ":", "about:blank")
-                    or not isinstance(loader, str) or not loader):
-                return None
-            self.document_origin(frame)
-            return target, loader
+            return self._frame(session, target)
         finally:
             self._runtime.call("Target.detachFromTarget", {"sessionId": session})
 
     def _binding(self, target_id: str) -> tuple[str, str]:
-        with self._guard.ai():
+        with self._serial, self._guard.ai():
             self._check_ai()
             binding = self._document(target_id)
         if binding is None:
             # createTarget 직후 빈 문서는 다시 확인할 수 있다.
             raise RuntimeError
         return binding
+
+    def _detach_snapshot(self) -> None:
+        if self._snapshot is not None:
+            snapshot, self._snapshot = self._snapshot, None
+            self._runtime.call("Target.detachFromTarget", {"sessionId": snapshot.session})
+
+    def _new_snapshot(self, target: str) -> _Snapshot:
+        session = self._attach(target)
+        try:
+            binding = self._frame(session, target)
+            if binding is None:
+                raise PermissionError
+            context = self._runtime.call("Page.createIsolatedWorld", {
+                "frameId": target,
+            }, session)["executionContextId"]
+            return _Snapshot(session, context, binding, {})
+        except BaseException:
+            self._runtime.call("Target.detachFromTarget", {"sessionId": session})
+            raise
+
+    def _act(self, target: str, args: dict) -> dict:
+        with self._serial, self._guard.ai():
+            self._check_ai()
+            if type(args) is not dict:
+                raise PermissionError
+            action = args.get("action")
+            if action == "click" and args.keys() == {"action", "ref"}:
+                snapshot = self._snapshot
+                ref = args["ref"]
+                if snapshot is None or type(ref) is not str or ref not in snapshot.refs:
+                    raise PermissionError
+                function, values = _CLICK, [snapshot.refs[ref]]
+            else:
+                self._detach_snapshot()
+                delta = args.get("delta")
+                if action == "read" and args.keys() == {"action"}:
+                    function, values = _READ, []
+                elif (action == "scroll" and args.keys() == {"action", "delta"}
+                      and type(delta) is int and 0 < abs(delta) <= 800):
+                    function, values = _SCROLL, [delta]
+                else:
+                    raise PermissionError
+                snapshot = self._snapshot = self._new_snapshot(target)
+            keep = False
+            try:
+                self._require_page(target)
+                if self._frame(snapshot.session, target) != snapshot.binding:
+                    raise PermissionError
+                self._check_ai()
+                result = self._runtime.call("Runtime.callFunctionOn", {
+                    "executionContextId": snapshot.context, "functionDeclaration": function,
+                    "arguments": [{"value": value} for value in values], "returnByValue": True,
+                }, snapshot.session)
+                self._require_page(target)
+                self._check_ai()
+                if "exceptionDetails" in result:
+                    raise PermissionError
+                value = result["result"]["value"]
+                if action != "read":
+                    if value is not True:
+                        raise PermissionError
+                    return {"status": "ok"}
+                if self._frame(snapshot.session, target) != snapshot.binding:
+                    raise PermissionError
+                if (type(value) is not dict or type(value.get("text")) is not str
+                        or len(value["text"]) > 4000 or type(value.get("labels")) is not list
+                        or len(value["labels"]) > 40
+                        or any(type(label) is not str or not 0 < len(label) <= 100
+                               for label in value["labels"])):
+                    raise PermissionError
+                controls = []
+                for index, label in enumerate(value["labels"]):
+                    ref = secrets.token_hex(16)
+                    snapshot.refs[ref] = index
+                    controls.append({"ref": ref, "label": label})
+                keep = bool(controls)
+                return {"status": "ok", "text": value["text"], "controls": controls}
+            finally:
+                if not keep:
+                    self._detach_snapshot()
 
     def acquire(self, binding: tuple[str, str]) -> str:
         # 모든 AI 객체를 취소한 뒤 임시 세션의 detach 응답까지 기다린다.
@@ -143,6 +326,7 @@ class SecureBrowserBroker:
             raise
         try:
             with self._guard.user(token):
+                self._detach_snapshot()
                 if (type(binding) is not tuple or len(binding) != 2
                         or any(type(item) is not str or not item for item in binding)
                         or not self._runtime.alive or self._document(binding[0]) != binding):
@@ -156,7 +340,12 @@ class SecureBrowserBroker:
                  session_id: str | None = None) -> dict:
         with self._guard.user(token):
             try:
-                return self._runtime.call(method, params, session_id)
+                result = self._runtime.call(method, params, session_id)
+                if method == "Target.getTargets":
+                    pages = [item["targetId"] for item in result["targetInfos"] if item["type"] == "page"]
+                    if pages != [self._page[0]]:
+                        raise PermissionError
+                return result
             except Exception:
                 self.shutdown()
                 raise

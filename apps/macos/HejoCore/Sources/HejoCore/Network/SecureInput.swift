@@ -18,7 +18,7 @@ public struct SecureInputRequest: Sendable, Equatable, Identifiable, Codable {
     public let mode: SecureInputMode
     /// 사용자에게 보일 설명(1~80자).
     public let label: String
-    /// 서버가 기억한 페이지 출처.
+    /// 전용 화면 목록에서는 "격리 창"이며 실제 출처는 화면 조회 시 받는다. 다른 방식은 페이지 출처다.
     public let origin: String
     /// 만료 시각(Unix 초).
     public let expires: Int

@@ -5,6 +5,8 @@ import re
 from threading import Lock
 
 from ..hermes_gateway import _unique_fields
+from . import secure_browser_relay
+from .secure_browser_tool import TOOLSET as BROWSER
 from .secure_input import DONE, ENTERED, checked_mode, validate_result
 from .secure_input_tool import NO_TAB, TAB_PROBE, TOOLSET, _parse, failed
 from .vault_relay import VaultRelay, _identifier, _MAX_CALLS, _MAX_RECEIPTS
@@ -123,7 +125,7 @@ class SecureInputTurn:
                 self._invalidate()
         # 조회 결과와 디버그 문맥은 여기에서만 소비하고 활동 큐에 넘기지 않는다.
         payload = params.get("payload")
-        if isinstance(payload, dict) and _tab_probe(payload):
+        if isinstance(payload, dict) and (_tab_probe(payload) or payload.get("name") in (BROWSER, TOOLSET)):
             return dict(params, payload={k: v for k, v in payload.items() if k not in ("context", "result")})
         return params
 
@@ -140,7 +142,7 @@ class SecureInputTurn:
             if kind not in ("session.info", "session.usage", "message.delta", "thinking.delta", "reasoning.available"):
                 # 모델 호출 차례 경계와 대행 작성 중은 도구 실행이 아니므로 미실행일 때만 근거를 유지한다.
                 if self._running or not (kind == "agent.step" or (
-                        kind == "tool.generating" and payload.get("name") in (TOOLSET, BRIDGE))):
+                        kind == "tool.generating" and payload.get("name") in (TOOLSET, BROWSER, BRIDGE))):
                     self._binding = None
                     self._probe = False
                     if self._active is not None:
@@ -178,10 +180,16 @@ class SecureInputTurn:
         self._calls.add(call)
         self._running = (call, name)
         args = payload.get("args")
-        if name == TOOLSET:
+        if name == BROWSER:
+            self._args = secure_browser_relay.parse(args)
+            if not _clean(payload) or self._args is None:
+                return False
+            self._binding = NO_TAB
+            self._active = seq
+        elif name == TOOLSET:
             if not _clean(payload) or _parse(args) is None:
                 return False
-            if self._binding is None:
+            if self._binding is None or args["mode"] == "screen":
                 # 기존 입력 요청도 서버가 격리 화면을 선택할 수 있다. 대기는 항상 탭 확인이 필요하다.
                 if args["mode"] == "wait":
                     return False
@@ -195,7 +203,7 @@ class SecureInputTurn:
 
     def _complete(self, name, payload):
         self._running = None
-        if not self._probe and name != TOOLSET:
+        if not self._probe and name not in (TOOLSET, BROWSER):
             return True
         if not _clean(payload) or payload.get("is_error") is not False:
             return False
@@ -205,13 +213,18 @@ class SecureInputTurn:
             if _tab_probe(payload):
                 self._binding = _document(raw)
             return True
-        if self._args != payload.get("args"):
+        if self._mode is None or self._args != payload.get("args"):
             return False
         try:
-            result = validate_result(raw, self._mode)
+            if name == BROWSER:
+                result = secure_browser_relay.validate_result(raw, payload["args"])
+            else:
+                result = validate_result(raw, self._mode)
         except ValueError:
             return False
         self._binding = self._active = self._args = self._mode = None
+        if name == BROWSER:
+            return result["status"] == "ok"
         # 확인되지 않은 입력·취소·만료·실패 뒤에는 새 사용자 지시가 있어야 한다. 입력 확인(entered)과 대기 종료(done) 뒤에는
         # 같은 전달에서 이어지는 인증 카드를 요청할 수 있다(기존 방식은 작업 탭 확인을 새로 한다).
         return result["status"] in (ENTERED, DONE)
@@ -225,16 +238,26 @@ class SecureInputTurn:
 
         with self._lock:
             payload = params.get("payload")
-            if not isinstance(payload, dict) or payload.get("name") != TOOLSET:
+            if not isinstance(payload, dict) or payload.get("name") not in (TOOLSET, BROWSER):
                 return
+            name = payload["name"]
             if (self._closed or not self._confirmed or self._binding is None or seq != self._active
-                    or self._running != (payload.get("tool_id"), TOOLSET) or payload.get("args") != self._args):
+                    or self._running != (payload.get("tool_id"), name) or payload.get("args") != self._args):
                 failed("event")
                 return
             binding, self._binding = self._binding, None
             args = dict(self._args)
         if live():
             try:
+                if name == BROWSER:
+                    accepted = listener.browser(self._profile, self._session, self._delivery, args, live)
+                    with self._lock:
+                        if self._active == seq:
+                            if accepted is True:
+                                self._mode = BROWSER
+                            else:
+                                self._invalidate()
+                    return
                 effective = listener(self._profile, self._session, self._delivery, args, binding, live)
                 with self._lock:
                     if self._active == seq:

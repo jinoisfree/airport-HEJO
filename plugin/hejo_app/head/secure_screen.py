@@ -60,6 +60,7 @@ class SecureScreen:
         self._serial = threading.Lock()
         self._closing = threading.Lock()
         self._closed = threading.Event()
+        self.on_closed: Callable[[], None] | None = None
         self._last: _Frame | None = None
         self._pending: tuple[str, str, str] | None = None
         self._sessions: dict[str, str] = {}
@@ -86,6 +87,8 @@ class SecureScreen:
                 except PermissionError:
                     # 파이프 호출이 실패하면 중계기가 이미 토큰을 회수한다.
                     self._broker.shutdown()
+                if self.on_closed is not None:
+                    self.on_closed()
 
     def _check(self) -> None:
         if self._closed.is_set() or not self._live():
@@ -100,7 +103,9 @@ class SecureScreen:
     def _call(self, method, params=None, session=None):
         return self._broker.user_cdp(self._token, method, params, session or self._session)
 
-    def _read_top(self) -> dict:
+    def _read_top(self) -> tuple[dict, list]:
+        # 중계기는 목록을 읽을 때마다 격리 탭이 정확히 하나인지 확인한다.
+        targets = self._broker.user_cdp(self._token, "Target.getTargets")["targetInfos"]
         target = self._call("Target.getTargetInfo")["targetInfo"]
         tree = self._call("Page.getFrameTree")["frameTree"]
         frame = tree["frame"]
@@ -109,14 +114,14 @@ class SecureScreen:
                 or "parentId" in frame or frame.get("unreachableUrl")):
             raise ScreenStale
         self._broker.document_origin(frame)
-        return tree
+        return tree, targets
 
-    def _top(self) -> dict:
-        tree = self._read_top()
+    def _top(self) -> tuple[dict, list]:
+        tree, targets = self._read_top()
         frame = tree["frame"]
         if frame["loaderId"] != self._binding[1] or frame["securityOrigin"] != self.origin:
             raise ScreenStale
-        return tree
+        return tree, targets
 
     def _stabilize_caret(self, session, frame):
         # 글자를 입력하는 동안 커서 깜박임만으로 모든 픽셀 비교가 달라지는 것을 막는다.
@@ -156,9 +161,8 @@ class SecureScreen:
 
     def _state(self):
         self._check()
-        top = self._top()
         # 별도 프로세스 iframe은 최상위 세션의 트리에 나타나지 않는다.
-        targets = self._broker.user_cdp(self._token, "Target.getTargets")["targetInfos"]
+        top, targets = self._top()
         children = {t["targetId"] for t in targets if t["type"] == "iframe"}
         if len(children) >= _MAX_FRAMES:
             raise PermissionError
@@ -218,7 +222,8 @@ class SecureScreen:
             self._check()
             self._last = None
             self._pending = None
-            frame = self._read_top()["frame"]
+            tree, _ = self._read_top()
+            frame = tree["frame"]
             origin = frame["securityOrigin"]
             identifier = secrets.token_hex(24)
             if origin != self.origin:
@@ -244,7 +249,8 @@ class SecureScreen:
         if self._pending is None or self._pending[0] != identifier:
             raise ScreenStale
         pending, self._pending = self._pending, None
-        frame = self._read_top()["frame"]
+        tree, _ = self._read_top()
+        frame = tree["frame"]
         if pending != (identifier, frame["loaderId"], frame["securityOrigin"]):
             raise ScreenStale
         self._check()

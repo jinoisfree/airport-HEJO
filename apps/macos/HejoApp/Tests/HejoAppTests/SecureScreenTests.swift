@@ -37,7 +37,7 @@ struct SecureScreenTests {
         return item
     }
 
-    @Test("라이트에서 지난 답을 평가해도 격리 창은 시작 대기를 유지한다")
+    @Test("라이트에서 지난 답을 평가해도 격리 창의 현재 화면을 유지한다")
     func lightAnswerRating() async throws {
         let topic = ControlRoomScene.topicID
         let project = ControlRoomScene.projectID
@@ -51,7 +51,7 @@ struct SecureScreenTests {
             let reply = Fixture.message("msg_past", topic: topic, seq: 1, profile: "default", text: "지난 답")
             server.plugin("GET", "/topics/\(topic)/messages", .ok(Fixture.page([reply])))
             server.plugin("GET", "/topics/\(topic)/secure-inputs", .ok(response))
-            server.plugin("GET", screen, .jsonWithHeaders(200, #"{"state":"start"}"#, ["Cache-Control": "no-store"]))
+            server.plugin("GET", screen, frame("first"))
             server.plugin("PUT", path, .ok(#"{"rating":"good"}"#))
         }
         let model = harness.model
@@ -67,45 +67,40 @@ struct SecureScreenTests {
         let answer = try #require(model.messages.items.first)
         let item = try #require(model.secureInputs.items.first)
         await model.secureInputs.loadScreen(item)
-        guard case .start(let token) = model.secureInputs.screens[item.id] else {
-            Issue.record("격리 창 시작 대기 누락")
+        guard case .ready(let first, _) = model.secureInputs.screens[item.id] else {
+            Issue.record("격리 창 화면 누락")
             return
         }
         await AnswerRatingModel().toggle(.good, for: answer, in: model)
         #expect(await waitUntil { model.messages.items.first?.rating == .good })
         #expect(harness.server.sent("PUT", path).count == 1)
         #expect(harness.server.writes.allSatisfy { !$0.pluginPath.hasPrefix("/secure-inputs/") })
-        guard case .start(let current) = model.secureInputs.screens[item.id] else {
+        guard case .ready(let current, _) = model.secureInputs.screens[item.id] else {
             Issue.record("평가 후 격리 창 상태 변경")
             return
         }
-        #expect(current == token)
+        #expect(current.frameID == first.frameID)
     }
 
-    @Test("주소는 공개 HTTPS 도메인만 허용하고 루트 슬래시만 제거한다")
-    func address() {
-        for value in ["example.com", "HTTPS://EXAMPLE.COM/", " example.com/ "] {
-            #expect(SecureScreenStart.origin(for: value) == "https://example.com")
-        }
-        for value in ["", "localhost", "127.0.0.1", "http://example.com", "example.com:443",
-                      "user@example.com", "example.com//", "example.com/path", "example.com?q", "example.com#x"] {
-            #expect(SecureScreenStart.origin(for: value) == nil)
-        }
-    }
-
-    @Test("시작과 출처 변경은 표시한 주소를 직접 확인해야 진행하며 입력과 완료는 잠근다")
-    func navigation() async throws {
+    @Test("구형 시작 응답을 받으면 주소나 입력을 보내지 않는다")
+    func unsupportedStart() async throws {
         defer { center.stop() }
         let initial = MockReply.jsonWithHeaders(200, #"{"state":"start"}"#, ["Cache-Control": "no-store"])
         let item = try await opened(initial: initial)
-        guard case .start(let token) = center.screens[item.id] else { Issue.record("시작 누락"); return }
+        guard case .message(let message) = center.screens[item.id] else { Issue.record("오류 안내 누락"); return }
+        #expect(message == SecureInputCenter.screenUnavailable)
         await center.finish(item)
-        await center.startScreen(item, token: token, origin: "https://localhost")
         await center.applyScreen(item, frameID: "first", input: .text("example"))
         #expect(server.writes.isEmpty)
-        server.plugin("GET", screen, frame("first"))
-        await center.startScreen(item, token: token, origin: "https://example.com")
-        #expect(server.writes.first?.json == ["start": .string("https://example.com")])
+    }
+
+    @Test("현재 화면과 실제 출처를 바로 받고 출처가 바뀌면 승인 전까지 입력과 완료를 잠근다")
+    func navigation() async throws {
+        defer { center.stop() }
+        let item = try await opened()
+        #expect(item.origin == "격리 창")
+        #expect(server.writes.isEmpty)
+        #expect(server.sent("GET", screen).count == 1)
         guard case .ready(let frame, _) = center.screens[item.id] else { Issue.record("첫 화면 누락"); return }
         #expect(frame.origin == "https://example.com")
         let redirect = #"{"state":"confirm","origin":"https://login.example.com","confirmation_id":"confirm1"}"#
@@ -120,13 +115,13 @@ struct SecureScreenTests {
         await center.applyScreen(item, frameID: "first", input: .text("example"))
         await center.approveScreen(item, origin: "https://example.com", confirmationID: confirmationID)
         await center.approveScreen(item, origin: origin, confirmationID: "old")
-        #expect(server.writes.count == 2)
+        #expect(server.writes.count == 1)
         server.plugin("GET", screen, self.frame("second", origin: origin))
         await center.approveScreen(item, origin: origin, confirmationID: confirmationID)
         await center.approveScreen(item, origin: origin, confirmationID: confirmationID)
-        #expect(server.writes.count == 3)
+        #expect(server.writes.count == 2)
         #expect(server.writes.last?.json == ["confirmation_id": .string("confirm1")])
-        #expect(server.sent("GET", screen).count == 4)
+        #expect(server.sent("GET", screen).count == 3)
         guard case .ready(let next, _) = center.screens[item.id] else { Issue.record("승인 후 화면 누락"); return }
         #expect(next.origin == "https://login.example.com")
     }

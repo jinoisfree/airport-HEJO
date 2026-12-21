@@ -416,10 +416,62 @@ async def test_screen_dispatch_is_bound_to_one_live_call(probe_first):
         del frames[1:3]
     runner, calls, turn = await relay(numbered(frames))
     (call,) = calls
-    assert call[:5] == ("mira", "session", "delivery", args, BINDING if probe_first else ("", ""))
+    assert call[:5] == ("mira", "session", "delivery", args, NO_TAB)
     assert call[5]()
     runner.pool.send(event(len(frames) + 3, "tool.start", dict(TOOL, args=args)))
     assert not call[5]()
+    await turn.aclose()
+
+
+@pytest.mark.parametrize("scenario", ["direct", "bridge", "denied", "failed", "malformed", "changed",
+                                      "parallel", "replayed", "invalid", "early_complete"])
+@async_test
+async def test_browser_and_screen_share_live_exclusive_authority(scenario):
+    runner, calls = setup_turn()
+    requests = []
+
+    def browser(*args):
+        requests.append(args)
+        return scenario != "denied"
+
+    runner.secure_input_listener.browser = browser
+    frames = bridged_frames(name=BRIDGE if scenario == "bridge" else "hejo_browser")
+    args = {"action": "read"}
+    if scenario == "invalid":
+        args["code"] = "private"
+    start = dict(name="hejo_browser", args=args, tool_id="browse", context="private")
+    frames[-1]["payload"] = start
+    if scenario == "replayed":
+        frames[-1]["replayed"] = True
+    runner.pool.frames = frames
+    seq = len(frames) + 3
+    result = dict(status="ok", text="private", controls=[])
+    if scenario == "failed":
+        result = dict(status="failed")
+    if scenario == "malformed":
+        result["extra"] = "private"
+    done = event(seq, "tool.complete", dict(start, is_error=False, result=json.dumps(result)))
+    if scenario == "changed":
+        done["payload"]["args"] = {"action": "scroll", "delta": 1}
+    if scenario == "early_complete":
+        frames.append(done)
+    turn = runner.run_turn(REQUEST)
+    items = await through(turn, "browse")
+    if scenario in ("invalid", "replayed", "early_complete"):
+        assert not requests
+    else:
+        (request,) = requests
+        assert request[:4] == ("mira", "session", "delivery", args)
+        assert request[-1]() == (scenario != "denied")
+    if scenario == "parallel":
+        runner.pool.send(event(seq, "tool.start", OTHER))
+    elif scenario != "early_complete":
+        runner.pool.send(done)
+    assert all(not entry[-1]() for entry in requests)
+    runner.pool.send(event(seq + 1, "tool.start", dict(TOOL, args=dict(ARGS, mode="screen"))))
+    items += await through(turn, "one", started=False)
+    assert "private" not in str(items)
+    assert len(calls) == int(scenario in ("direct", "bridge"))
     await turn.aclose()
 
 

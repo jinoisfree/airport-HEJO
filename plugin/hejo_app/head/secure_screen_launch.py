@@ -67,3 +67,13 @@ def validate_public_origin(origin: str) -> str:
     host = origin[8:].lower()
     public_addresses(host)
     return "https://" + host
+
+
+def validate_public_url(url: str) -> str:
+    """사이트 경로와 질의는 유지한다. 주소를 해석하기 전에 모호한 구분자를 거절한다."""
+    if type(url) is not str or re.search(r"[\\\x00-\x20\x7f\ud800-\udfff]", url):
+        raise ValueError
+    match = re.fullmatch(r"(https://[a-zA-Z0-9.-]{1,253})(?::443)?([/?#].*)?", url)
+    if not match:
+        raise ValueError
+    return validate_public_origin(match[1]) + (match[2] or "")
