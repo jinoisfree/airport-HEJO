@@ -210,13 +210,13 @@ struct CustomerModelTests {
         #expect(normal.customerChannel == nil)
     }
 
-    @Test("health 예시: schema_version 3")
+    @Test("health 예시: schema_version 4")
     func healthSchemaVersion() async throws {
         let example = try ExampleFiles.load("plugin", "health-ok.json")
         let server = MockServer()
         server.stub(example.mockOutcome())
         let client = PluginClient(credential: example.credential, transport: server.transport)
-        #expect(try await client.health().schemaVersion == 3)
+        #expect(try await client.health().schemaVersion == 4)
     }
 }
 

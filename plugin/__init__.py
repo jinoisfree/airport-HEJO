@@ -34,6 +34,7 @@ def register(ctx) -> None:
     except Exception as exc:  # noqa: BLE001 - 어떤 실패도 플러그인(대시보드 API) 시작을 막지 않는다
         _log.warning("hejo_app 서식 스킬을 등록하지 못했습니다: %s", type(exc).__name__)
 
+    _register_learning(ctx)
     if not callable(getattr(ctx, "register_tool", None)):
         return
     try:
@@ -167,6 +168,48 @@ def register(ctx) -> None:
         _log.warning("금고 잠금 요청 도구를 등록하지 못했습니다.")
 
     _register_tool_guard(ctx)
+
+
+def _register_learning(ctx) -> None:
+    """프로필별 등록 시점에는 대시보드가 아직 로드되지 않았을 수 있다."""
+    import sys
+
+    try:
+        register_hook = getattr(ctx, "register_hook", None)
+        if not callable(register_hook):
+            return
+        profile = ctx.profile_name
+        if not isinstance(profile, str) or not profile.strip():
+            return
+        from .hejo_app.adapter import device_home_profile
+        expected = Path(__file__).resolve().parent / "hejo_app" / "runtime.py"
+    except Exception:
+        _log.warning("학습 알림 등록 문맥을 확인하지 못했습니다.")
+        return
+
+    def callback(hook):
+        def observe(session_id=None, **kwargs):
+            try:
+                runtime = sys.modules.get("hejo_app.runtime")
+                if runtime is None or Path(runtime.__file__).resolve() != expected:
+                    return
+                learning = runtime.current_learning()
+                if learning is None or ctx.profile_name != profile or device_home_profile() != profile:
+                    return
+                if hook == "post_compaction":
+                    learning.on_compaction(profile, session_id, kwargs.get("old_session_id"))
+                else:
+                    learning.on_skill(profile, session_id, kwargs.get("action"), kwargs.get("skill_name"))
+            except Exception:
+                # 알림의 원문과 예외에는 스킬 본문이나 경로가 있을 수 있다.
+                _log.warning("학습 알림을 처리하지 못했습니다 (%s).", hook)
+        return observe
+
+    for hook in ("post_compaction", "on_skill_lifecycle"):
+        try:
+            register_hook(hook, callback(hook))
+        except Exception:
+            _log.warning("학습 알림을 등록하지 못했습니다 (%s).", hook)
 
 
 def _register_tool_guard(ctx) -> bool:

@@ -26,6 +26,7 @@ from .claude_api import ClaudeMemoryApi
 from .connect import Connector
 from .consolidate import Consolidator
 from .files import HeadFiles
+from .learning import Learning
 from .memory_store import MemoryStore
 from .recall import Recall
 from .recall_service import RecallService
@@ -60,6 +61,7 @@ class Head:
         self.external = RecallService(private_root, self.mem, clock)
         self.scope.external = self.external
         self.search = Search(self.mem, self.scope)
+        self.learning = Learning(self)
         self.summarizer = Summarizer(self.mem, screen.clean_item)
         self.worker = Worker(self.mem, self.scope, runner, self.summarizer, clock=clock)
         self.consolidator = Consolidator(self.mem, self.scope, self.worker.call_model, self.summarizer, clock=clock,
@@ -99,6 +101,7 @@ class Head:
         try:
             if profile and self.scope.head() == profile:
                 is_head = True
+                self.learning.before_delivery(topic_session_id)
                 flags = self.mem.session_flags(topic_session_id)
                 if flags is not None:
                     plan = self.recall.plan(flags, text)
@@ -122,6 +125,21 @@ class Head:
             if rendered:
                 parts.append(rendered)
         return "\n\n".join(parts), plan
+
+    @staticmethod
+    def recall_ids(plan: RecallPlan | None) -> tuple[str, ...]:
+        """해당 전달에서 실제로 주입한 HEJO 항목만 반환한다."""
+        return plan.memory_ids if plan is not None else ()
+
+    def visible_memories(self, ids) -> list[dict[str, str]]:
+        if not self.scope.head():
+            return []
+        result = []
+        for mid in dict.fromkeys(ids):
+            item = self.mem.get(mid)
+            if item is not None and self.scope.visible(item, self.mem.sources(mid)):
+                result.append({"id": mid, "line": item.line})
+        return result
 
     def delivered(self, topic_session_id: str, plan: RecallPlan | None) -> None:
         """Hermes가 그 턴을 받았다: 붙인 안내·목차·기억의 표시를 적는다."""
@@ -232,7 +250,10 @@ class HeadDesk:
     async def get(self) -> dict[str, Any]:
         """`Head`(계약 5절). 관제실을 지금 지정에 맞춘 뒤(지정돼 있는데 없으면 만든 뒤) 그 id를 싣는다(V7.6)."""
         project = await self._sync_space()
-        return {**self.head.api.head_view(await self._tool()), "project_id": project}
+        view = self.head.api.head_view(await self._tool())
+        if reason := self.head.worker.fallback_reason:
+            view["memory"]["fallback_reason"] = reason
+        return {**view, "project_id": project}
 
     async def _sync_space(self, known: dict | None = None) -> str | None:
         """관제실(계약 6절 **관제실**)의 구성원·담당을 **지금** 헤드 지정에 맞추고 관제실 id(없으면 `None`)를 돌려준다.
@@ -282,6 +303,8 @@ class HeadDesk:
             raise errors.revision_conflict(state.revision)
         previous = state.profile
         if profile:
+            if profile != previous and profile in svc._internal_profiles(known):
+                raise errors.role_conflict(profile, svc._role(profile) or "memory_profile")
             if profile == memory_profile:
                 raise errors.role_conflict(profile, "memory_profile")
             if profile == hire_template.get(svc.store):

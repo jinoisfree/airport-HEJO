@@ -182,8 +182,8 @@ def test_schema_3_database_without_the_column_gains_it_keeping_version_and_rows(
         # "번호를 올리지 않는 추가" 방식으로 더한 열이다
         assert set(cols) - before == {"tokens", "head_relay", "head_wake"}
         assert cols["tokens"]["type"] == "INTEGER" and cols["tokens"]["notnull"] == 0 and cols["tokens"]["dflt_value"] is None
-        assert store.schema_version == 3
-        assert [r["version"] for r in store.all("SELECT version FROM schema_version ORDER BY version")] == [1, 2, 3]
+        assert store.schema_version == 4
+        assert [r["version"] for r in store.all("SELECT version FROM schema_version ORDER BY version")] == [1, 2, 3, 4]
         assert store.epoch == "beef0003"
         row = store.one("SELECT * FROM deliveries WHERE id = 'dlv_v3'")
         assert (row["state"], row["finished_at"], row["tokens"]) == ("done", "2026-01-01T00:00:00Z", None)
@@ -194,14 +194,14 @@ def test_schema_3_database_without_the_column_gains_it_keeping_version_and_rows(
 def test_new_database_has_the_column_from_the_start(tmp_path):
     store = Store(tmp_path / "hejo_app" / "hejo.db", TestClock())
     assert "tokens" in {r["name"] for r in store.all("PRAGMA table_info(deliveries)")}
-    assert store.schema_version == 3
+    assert store.schema_version == 4
     store.close()
 
 
 @async_test
 async def test_health_still_reports_schema_3(hermes_home):
     async with make_env(hermes_home / "h") as env:
-        assert (await env.ok(await env.get("/health")))["schema_version"] == 3
+        assert (await env.ok(await env.get("/health")))["schema_version"] == 4
 
 
 # -- 19.AC-05 토큰 수 말고는 저장·기록하지 않는다 ---------------------------------------------------------------------

@@ -238,6 +238,8 @@ def _build_head(store: Store, runner: HermesRunner, clock: Clock, service: Servi
                 post=lambda request: service.head_desk.report(request),
                 wake=lambda request: service.head_desk.wake(request),
                 guard_ready=guard_ready, wake_enter=wake_enter, wake_exit=wake_exit)
+    head.worker.admin = service.admin
+    head.worker.internal_conflicts = service.internal_conflicts
     service.head_desk = HeadDesk(service, head)
     service.views.head_links = head.relay.links  # 헤드 답의 위임 줄(계약 5절 `Message.delegations`)
     try:
@@ -402,6 +404,15 @@ def _attach_local_studio(runtime: Runtime) -> None:
                                                     library=studio_library(runtime.service, chat))
     # dev_lead 고용 뒤 지정된 팀장이 없으면 새 팀장으로 삼는다(계약 '개발팀장과 외주').
     runtime.service.on_hired = lambda template, profile: jobs.adopt_hired_lead("local", profile)
+
+
+def current_learning():
+    """선택 훅에서는 런타임을 새로 만들지 않는다."""
+    with _lock:
+        current = _current
+    if current and current.owner_pid == os.getpid() and current.head:
+        return current.head.learning
+    return None
 
 
 def get_runtime() -> Runtime:

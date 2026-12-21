@@ -154,6 +154,16 @@ class HeadApi:
         self.worker, self.consolidator, self.clean = worker, consolidator, clean
 
     # 지정·범위
+    def require_head(self) -> str:
+        profile = self.scope.head()
+        if not profile:
+            raise errors.head_not_assigned()
+        return profile
+
+    def usage(self) -> dict[str, int]:
+        self.require_head()
+        return self.search.usage()
+
     def head_view(self, tool: str) -> dict:
         """Head 모양. 기억의 본문·이름은 넣지 않는다."""
         st = self.mem.state()
@@ -319,8 +329,7 @@ class HeadApi:
                 raise errors.invalid_request("scope가 topic이면 topic_id가 필요합니다.", "topic_id")
         elif "topic_id" in body:
             raise errors.invalid_request("topic_id는 scope가 topic일 때만 줄 수 있습니다.", "topic_id")
-        if not self.scope.head():
-            raise errors.head_not_assigned()
+        self.require_head()
         digest = _digest(scope, topic_id)
         existing = self.mem.job_by_request(request_id)
         if existing is not None:
@@ -339,8 +348,7 @@ class HeadApi:
         dry_run = body.get("dry_run", False)
         if not isinstance(dry_run, bool):
             raise errors.invalid_request("dry_run은 true 또는 false여야 합니다.", "dry_run")
-        if not self.scope.head():
-            raise errors.head_not_assigned()
+        self.require_head()
         return await self.consolidator.run(dry_run=dry_run)
 
     def revert(self, run_id: str) -> dict:

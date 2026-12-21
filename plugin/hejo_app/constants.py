@@ -107,7 +107,13 @@ HEAD_TOOLSET = "hejo_head"                       # 도구·툴셋 이름(헤드�
 HEAD_META_KEY = "head"                           # `meta`의 헤드 지정·정리 상태(JSON)
 HIRE_TEMPLATE_META_KEY = "hire_template"         # `meta`의 고용 템플릿 프로필 이름("" 또는 없음 = 기본 프로필 복제)
 HEAD_GUIDE_MARKER = "[HEJO 헤드 안내]"           # 헤드 안내의 첫 줄(9.7절)
-HEAD_GUIDE_GEN = 4                               # 헤드 안내문의 판 번호. 안내문 뜻을 바꿀 때 올린다(저장된 값과 다르면 다시 붙인다)
+HIRE_PROFILE = "hejo-hire"
+MEMORY_PROFILE = "hejo-memory"
+HEAD_USAGE_DAYS = 30
+RATING_DAYS = 90
+RATING_MIN_COUNT = 10
+
+HEAD_GUIDE_GEN = 6                               # 헤드 안내문의 판 번호. 안내문 뜻을 바꿀 때 올린다(저장된 값과 다르면 다시 붙인다)
 HEAD_GUIDE_GEN_META_KEY = "head_guide_gen"       # `meta`에 적어 두는, 마지막으로 맞춘 안내문 판 번호
 HEAD_INDEX_MARKER = "[HEJO 기억 목차]"           # 목차 블록의 첫 줄
 HEAD_RECALL_MARKER = "[HEJO 기억]"               # 턴별 관련 기억 블록의 첫 줄
@@ -154,7 +160,7 @@ HEAD_RESUMMARIZE_AFTER_REWRITES = 20             # 마지막 전체 재요약 �
 HEAD_JOBS_RETENTION_DAYS = 30
 HEAD_HISTORY_KEEP_VERSIONS = 10
 HEAD_REVERTIBLE_RUNS = 5
-HEAD_MEMORY_GEN = 1                              # 정리 방식 세대. 정리 물음이나 답 형식을 바꿀 때 올린다
+HEAD_MEMORY_GEN = 2                              # 정리 방식 세대. 정리 물음이나 답 형식을 바꿀 때 올린다
 HEAD_REQUEST_ID_MAX_CHARS = 64
 # 헤드 저장소와 위임 보고(V7.7, 계약 3절·6절 **헤드 저장소**·**위임과 자동 보고**)
 HEAD_FILES_DIR = "head_files"                    # `$HERMES_HOME/hejo_app/head_files/<file_id>`(폴더 700, 파일 600)

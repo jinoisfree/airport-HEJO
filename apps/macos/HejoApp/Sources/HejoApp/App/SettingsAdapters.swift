@@ -15,6 +15,14 @@ struct PluginSettingsAPI: SettingsServerAPI {
         return client
     }
 
+    func ratingFeedback() async throws -> Bool {
+        try await call { try await $0.ratingFeedback() }
+    }
+
+    func setRatingFeedback(enabled: Bool) async throws -> Bool {
+        try await call { try await $0.setRatingFeedback(enabled: enabled) }
+    }
+
     func agents() async throws -> [SettingsAgentSummary] {
         try await call { try await $0.agents().map { SettingsAgentSummary(profile: $0.profile, displayName: $0.displayName) } }
     }
@@ -68,7 +76,7 @@ struct PluginSettingsAPI: SettingsServerAPI {
             let result = try await client.hire(template: template, name: name, displayName: displayName, projectID: nil)
             return SettingsHireResult(
                 profile: result.profile.name, displayName: result.profile.displayName,
-                needsConnection: result.needsConnection.map(\.toolset))
+                needsConnection: result.needsConnection.map(\.toolset), fallbackReason: result.fallbackReason)
         }
     }
 

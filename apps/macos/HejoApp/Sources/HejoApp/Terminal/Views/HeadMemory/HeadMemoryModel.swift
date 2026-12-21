@@ -11,6 +11,9 @@ protocol HeadMemoryService: Sendable {
     /// 정리 시간 실행 기록을 서버별로 나눌 열쇠(주소·자격을 드러내지 않는 값).
     var memoryServerKey: String { get }
     func head() async throws -> Head
+    func headUsage() async throws -> HeadUsage
+    func headSkills() async throws -> [HeadSkill]
+    func ratingSummary() async throws -> RatingSummary
     func headMemories(
         kind: String?, topicID: String?, query: String?, status: String?, limit: Int?, offset: Int?
     ) async throws -> MemoryList

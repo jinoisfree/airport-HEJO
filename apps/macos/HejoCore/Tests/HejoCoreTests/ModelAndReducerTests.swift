@@ -222,6 +222,33 @@ struct EventReducerTests {
         #expect(await messages.state.items.count == 2)
     }
 
+    @Test(arguments: [AnswerRating.bad, nil])
+    func repeatedCompletionKeepsRating(_ rating: AnswerRating?) async {
+        let done = message("m2", seq: 2, state: .completed)
+        var rated = done
+        rated.rating = rating
+        let messages = await loader([rated])
+        let delivery = Delivery(id: "dlv_1", messageID: "m1", recipientProfile: "atlas",
+                                topicSessionID: "tsess_1", state: .done, replyMessageID: "m2")
+        let event = MessageCompletedData(topicID: "topic_1", message: done, delivery: delivery)
+        await messages.apply(.messageCompleted(event), topicID: "topic_1")
+        #expect(await messages.state.items == [rated])
+    }
+
+    @Test func internalProfileFallback() throws {
+        let reason = "internal_profile_unavailable"
+        let memory = HeadMemoryStatus(items: 0, queued: 0, failed: 0, gen: 1, paused: false, fallbackReason: reason)
+        let hire = HireResult(profile: HiredProfile(name: "mira", displayName: "미라"), fallbackReason: reason)
+        func check<T: Codable & Equatable>(_ value: T) throws {
+            let data = try JSONEncoder().encode(value)
+            let object = try JSONDecoder().decode([String: JSONValue].self, from: data)
+            #expect(object["fallback_reason"] == .string(reason))
+            #expect(try JSONDecoder().decode(T.self, from: data) == value)
+        }
+        try check(memory)
+        try check(hire)
+    }
+
     @Test("메시지: 아래쪽에 안 불러온 메시지가 남아 있으면 새 메시지를 끼워 넣지 않는다")
     func messageNotInsertedWhenTailUnloaded() async {
         let messages = await loader([message("m1", seq: 1, state: .completed)], after: "a1")

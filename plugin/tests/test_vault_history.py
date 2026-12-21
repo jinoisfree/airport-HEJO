@@ -81,7 +81,7 @@ def test_scope_retention_and_atomic_claim(tmp_path):
         store.vault_record("b", "beta", "vault.unlock", "approved", "succeeded")
     store.close()
     store = Store(path, clock)
-    assert store.schema_version == 3
+    assert store.schema_version == 4
     assert not store.vault_claim("call")
     assert store.vault_results(["atlas"]) == [result]
     assert not store.vault_results([])

@@ -45,7 +45,7 @@ async def test_finance_space_is_created_once_before_any_lead_and_hidden_from_the
         store = env.runtime.store
         assert store.scalar("SELECT COUNT(*) FROM projects WHERE kind = 'finance'") == 1
         assert store.scalar("SELECT value FROM meta WHERE key = 'finance_project_id'") == head["project_id"]
-        assert store.schema_version == 3
+        assert store.schema_version == 4
 
         space = await project(env, head["project_id"])
         assert (space["kind"], space["name"], space["members"], space["lead_profile"]) == ("finance", "금융", [], None)

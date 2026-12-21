@@ -20,7 +20,8 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.routing import APIRoute
 from starlette.background import BackgroundTask
 
-from . import agent_photo, errors, runtime
+from . import agent_photo, errors, ratings, runtime
+from .runner import HermesError, HermesUnavailable
 from .store import StoreError
 
 log = logging.getLogger("hejo_app")
@@ -37,7 +38,9 @@ class HejoRoute(APIRoute):
                                           browser_preview_keypad, list_secure_inputs, submit_secure_input,
                                           secure_input_picture, secure_input_screen, cancel_secure_input,
                                           agent_photo_request, finance, vault, recall_action, get_claude_memory, put_claude_memory,
-                                          discover_claude_memory, list_claude_items, get_claude_item, read_attachment_image)
+                                          discover_claude_memory, list_claude_items, get_claude_item, read_attachment_image,
+                                          get_head_skills, get_head_usage, list_messages, put_rating, get_rating_summary,
+                                          get_rating_feedback, put_rating_feedback)
             try:
                 response = await original(request)
             except errors.ApiError as exc:
@@ -243,6 +246,33 @@ async def unarchive_topic(request: Request) -> Response:
 @router.get("/topics/{topic_id}/messages", include_in_schema=False)
 async def list_messages(request: Request) -> Response:
     return _ok(_svc().list_messages(_p(request, "topic_id"), _query(request)))
+
+
+@router.put("/messages/{id}/rating", include_in_schema=False)
+async def put_rating(request: Request) -> Response:
+    body = await _body(request)
+    if not isinstance(body, dict) or body.keys() != {"rating"}:
+        raise errors.invalid_request("rating 필드 하나만 보내 주세요.", "rating")
+    return _ok(ratings.set_rating(_svc().store, _p(request, "id"), body["rating"]))
+
+
+@router.get("/ratings/summary", include_in_schema=False)
+async def get_rating_summary(request: Request) -> Response:
+    svc = _svc()
+    return _ok(ratings.summary(svc.store, svc.head))
+
+
+@router.get("/ratings/feedback", include_in_schema=False)
+async def get_rating_feedback(request: Request) -> Response:
+    return _ok({"enabled": ratings.feedback(_svc().store)})
+
+
+@router.put("/ratings/feedback", include_in_schema=False)
+async def put_rating_feedback(request: Request) -> Response:
+    svc = _svc()
+    enabled = svc._parse_enabled(await _body(request))
+    ratings.set_feedback(svc.store, enabled)
+    return _ok({"enabled": enabled})
 
 
 @router.post("/topics/{topic_id}/messages", include_in_schema=False)
@@ -753,6 +783,27 @@ async def get_head_scope(request: Request) -> Response:
 @router.put("/head/scope/{agent_profile}", include_in_schema=False)
 async def put_head_scope(request: Request) -> Response:
     return _ok(await _desk().put_scope(_p(request, "agent_profile"), await _body(request)))
+
+
+@router.get("/head/usage", include_in_schema=False)
+async def get_head_usage(request: Request) -> Response:
+    return _ok(_desk().head.api.usage())
+
+
+@router.get("/head/skills", include_in_schema=False)
+async def get_head_skills(request: Request) -> Response:
+    svc = _svc()
+    profile = svc.head.api.require_head()
+    # 목록 오류에는 스킬 경로나 본문이 섞일 수 있어 원문을 전달하지 않는다.
+    try:
+        result = await asyncio.to_thread(svc.head.learning.skills, svc.admin, profile)
+        if svc.head.scope.head() != profile:
+            raise errors.head_not_assigned()
+        return _ok(result)
+    except HermesUnavailable:
+        raise errors.hermes_unavailable() from None
+    except HermesError:
+        raise errors.hermes_error() from None
 
 
 @router.get("/head/claude-memory", include_in_schema=False)

@@ -78,6 +78,7 @@ self_test() {
   st_start gatemode
   run --username tester --password-file "$T/pw"
   [ "$RC" -eq 0 ] && pass "게이트 모드: 로그인 뒤 /health 읽기 종료 0" || fail "게이트 모드 종료 $RC"
+  echo "$OUT" | grep -q '^health: plugin=hejo_app version=fake contract=1 schema=4$' && pass "스키마 4 출력" || fail "스키마 표시 불일치"
   echo "$OUT" | grep -q '^hermes: status=ok version=1.0.2 missing=-$' && pass "hermes.status 출력(ok, v1.0.2)" || fail "hermes 줄 없음"
   echo "$OUT" | grep -q 'auth_required=True' && pass "/api/status 요약 출력" || fail "status 요약 없음"
   if grep -qF "$(head -n 1 "$T/pw")" <<<"$OUT" || { [ -s "$T/issued" ] && grep -qF "$(head -n 1 "$T/issued")" <<<"$OUT"; }; then fail "출력에 비밀번호나 쿠키 값이 있다"; else pass "출력에 비밀번호·쿠키 값 없음"; fi

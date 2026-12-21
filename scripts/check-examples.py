@@ -736,11 +736,11 @@ HERMES_STATUS_VALUES = ("ok", "incompatible", "unknown")
 
 
 def check_health_schema(where, d):
-    """/health 성공 예시: schema_version은 3(10단계 스키마 2→3 이행), hermes는 {status, version, missing}(hejo-v1-5, 계약 6절)."""
+    """/health 성공 예시: schema_version은 4(답 평가 이행), hermes는 {status, version, missing}(hejo-v1-5, 계약 6절)."""
     path, st, resp = d.get("path"), d.get("status"), d.get("response")
     if d.get("method") == "GET" and path == MOUNT_PREFIX + "/health" and is_int(st) and 200 <= st <= 299:
-        if not (isinstance(resp, dict) and resp.get("schema_version") == 3):
-            fail(where, "/health 성공 예시의 schema_version이 3이 아니다")
+        if not (isinstance(resp, dict) and resp.get("schema_version") == 4):
+            fail(where, "/health 성공 예시의 schema_version이 4가 아니다")
         hermes = resp.get("hermes") if isinstance(resp, dict) else None
         if not isinstance(hermes, dict) or set(hermes) != {"status", "version", "missing"}:
             fail(where, "/health 성공 예시의 hermes가 {status, version, missing} 객체가 아니다")

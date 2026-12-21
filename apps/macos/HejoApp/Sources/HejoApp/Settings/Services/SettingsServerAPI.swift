@@ -132,6 +132,7 @@ struct SettingsHireResult: Equatable, Sendable {
     var profile: String
     var displayName: String
     var needsConnection: [String]
+    var fallbackReason: String?
 }
 
 struct ArchivedTopic: Equatable, Sendable, Identifiable {
@@ -229,7 +230,9 @@ protocol SettingsServerAPI: Sendable {
     func claudeMemorySettings() async throws -> ClaudeMemorySettings
     func discoverClaudeMemory(root: String) async throws -> [ClaudeMemoryCandidate]
     func saveClaudeMemorySettings(revision: Int, folders: [ClaudeMemorySelection]) async throws -> ClaudeMemorySettings
-    /// `GET /hire-template` → `profile`(빈 값은 미지정: 기본 프로필 복제).
+    func ratingFeedback() async throws -> Bool
+    func setRatingFeedback(enabled: Bool) async throws -> Bool
+    /// `GET /hire-template` → `profile`(빈 값은 자동 선택).
     func hireTemplateProfile() async throws -> String
     /// `PUT /hire-template {profile}` → 서버가 저장한 값(빈 값은 해제).
     func setHireTemplateProfile(_ profile: String) async throws -> String
@@ -260,6 +263,8 @@ extension SettingsServerAPI {
     func saveClaudeMemorySettings(revision: Int, folders: [ClaudeMemorySelection]) async throws -> ClaudeMemorySettings {
         throw Self.headUnavailable
     }
+    func ratingFeedback() async throws -> Bool { throw Self.headUnavailable }
+    func setRatingFeedback(enabled: Bool) async throws -> Bool { throw Self.headUnavailable }
     func hireTemplateProfile() async throws -> String { throw Self.headUnavailable }
     func setHireTemplateProfile(_ profile: String) async throws -> String { throw Self.headUnavailable }
     func headProactive() async throws -> HeadProactive { throw Self.headUnavailable }

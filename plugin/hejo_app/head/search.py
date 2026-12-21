@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import re
+from datetime import timedelta
 
-from ..constants import HEAD_SEARCH_LIMIT_DEFAULT, HEAD_SEARCH_LIMIT_MAX
-from .types import CURRENT_STATUSES, OLD_STATUSES, STATUS_REMOVED, MemoryItem, MemoryStoreP, ScopeP
+from ..clock import format_ts, parse_ts
+from ..constants import HEAD_SEARCH_LIMIT_DEFAULT, HEAD_SEARCH_LIMIT_MAX, HEAD_USAGE_DAYS
+from .types import CURRENT_STATUSES, OLD_STATUSES, STATUS_ARCHIVED, MemoryItem, MemoryStoreP, ScopeP
 
 _MAX_TERMS = 12
+_USAGE_WINDOW = timedelta(days=HEAD_USAGE_DAYS)
 # 흔한 조사. 긴 것부터 맞춰 본다("에서"가 "서"보다 먼저)
 _PARTICLES = tuple(sorted(("은", "는", "이", "가", "을", "를", "의", "에", "에서", "으로", "로", "와", "과", "도", "만",
                            "까지", "부터", "에게", "한테"), key=len, reverse=True))
@@ -52,13 +55,27 @@ def tokenize(query: str) -> list[str]:
 
 
 class Search:
-    """`SearchP` 구현. 색인 유무(`mem.fts`)와 상관없이 같은 결과 규칙이다(찾는 방법은 `mem.match`가 고른다)."""
+    """`SearchP` 구현. 색인 지원 시 현재 대화의 범위와 BM25도 순위에 반영한다."""
 
     def __init__(self, mem: MemoryStoreP, scope: ScopeP):
         self._mem, self._scope = mem, scope
 
+    def _visible(self, items: list[MemoryItem]) -> list[MemoryItem]:
+        sources = self._mem.sources_of([i.id for i in items])
+        return [i for i in items if self._scope.visible(i, sources.get(i.id, ()))]
+
+    def usage(self) -> dict[str, int]:
+        now = self._mem.now()
+        since = format_ts(parse_ts(now) - _USAGE_WINDOW)
+        items = self._visible(self._mem.items(statuses=CURRENT_STATUSES + OLD_STATUSES))
+        return {
+            "recent": sum(i.last_used_at is not None and since <= i.last_used_at <= now for i in items),
+            "unused": sum(i.use_count == 0 for i in items),
+            "archived": sum(i.status == STATUS_ARCHIVED for i in items),
+        }
+
     def search(self, query: str, *, kind: str | None = None, include_old: bool = False, limit: int | None = None,
-               touch: bool = True, topic_id: str | None = None) -> list[MemoryItem]:
+               touch: bool = True, topic_id: str | None = None, recall_topic_id: str | None = None) -> list[MemoryItem]:
         groups = _groups(query)
         if not groups:
             return []
@@ -67,14 +84,18 @@ class Search:
 
         # 원래 낱말 단위로 센다(조사 뗀 꼴과 원래 꼴이 둘 다 맞아도 1)
         hits: dict[str, int] = {}
+        scores: dict[str, float] = {}
         for forms in groups:
-            for mid in self._mem.match(list(forms)):
+            group_scores: dict[str, float] = {}
+            for mid in self._mem.match(list(forms), scores=group_scores):
                 hits[mid] = hits.get(mid, 0) + 1
+                scores[mid] = scores.get(mid, 0.0) + group_scores.get(mid, 0.0)
         if not hits:
             return []
 
         statuses = set(CURRENT_STATUSES) | (set(OLD_STATUSES) if include_old else set())
-        statuses.discard(STATUS_REMOVED)
+        if recall_topic_id is not None:
+            statuses.add(STATUS_ARCHIVED)
         items: list[MemoryItem] = []
         for mid in hits:
             item = self._mem.get(mid)
@@ -85,14 +106,20 @@ class Search:
             if topic_id is not None and item.topic_id != topic_id:
                 continue
             items.append(item)
-        if not items:
-            return []
-        sources = self._mem.sources_of([i.id for i in items])
-        items = [i for i in items if self._scope.visible(i, sources.get(i.id, ()))]
+        items = self._visible(items)
+        if recall_topic_id is not None and not include_old:
+            items = [i for i in items if i.status in CURRENT_STATUSES] or items
 
-        # 순위: 맞은 낱말 수 → 최근 갱신 → 사용 횟수(모두 내림차순). 같으면 id 순으로 고정
+        topic = self._mem.topic(recall_topic_id) if self._mem.fts and recall_topic_id is not None else None
+        # 두 글자 LIKE 일치는 BM25 값이 없다. 섞인 질의에서는 조사를 포함한
+        # 세 글자만 과대평가하지 않도록 우선 서로 다른 낱말 수를 비교한다.
+        mixed = any(len(term) < 3 for group in groups for term in group)
         items.sort(key=lambda i: i.id)
-        items.sort(key=lambda i: (hits[i.id], i.updated_at, i.use_count), reverse=True)
+        items.sort(key=lambda i: (
+            topic is not None and i.topic_id == recall_topic_id,
+            topic is not None and i.project_id == topic.project_id,
+            hits[i.id] if mixed else 0, scores[i.id], hits[i.id], i.updated_at, i.use_count,
+        ), reverse=True)
         result = items[:n]
         if touch and result:
             self._mem.touch([i.id for i in result])

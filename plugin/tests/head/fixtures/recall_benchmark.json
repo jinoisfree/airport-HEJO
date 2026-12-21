@@ -1,0 +1,33 @@
+{
+  "memories": [
+    {"id":"place", "line":"달빛정원 정문에서 모인다"},
+    {"id":"score", "line":"백 점 만점으로 정한다", "keywords":["심사기준"]},
+    {"id":"context", "line":"관측 일정 논의", "kind":"topic_summary", "keywords":["별똥별"]},
+    {"id":"time", "line":"별똥별 촬영은 자정에 시작한다"},
+    {"id":"past", "line":"옛 망원경은 북쪽 창고에 둔다", "archived":true},
+    {"id":"travel", "line":"승합차 두 대를 빌린다", "kind":"topic_summary", "other":true,
+     "keywords":["승합차"], "synonyms":["미니밴"]},
+    {"id":"noise1", "line":"음악회 준비", "body":"심사기준 초안", "other":true},
+    {"id":"noise2", "line":"무용제 준비", "body":"심사기준 초안", "other":true},
+    {"id":"noise3", "line":"사진전 준비", "body":"심사기준 초안", "other":true},
+    {"id":"noise4", "line":"연극제 준비", "body":"심사기준 초안", "other":true},
+    {"id":"noise5", "line":"미술전 준비", "body":"심사기준 초안", "other":true},
+    {"id":"hidden", "line":"망원경 달빛정원 별똥별 심사기준 미니밴 승합차", "excluded":true}
+  ],
+  "questions": {
+    "일반": [
+      ["장소","달빛정원에서 어디로 모이지?",["place"]],
+      ["순위","이번 심사기준 다시 알려줘",["score"]],
+      ["보관","망원경 보관 위치가 어디였지?",["past"]]
+    ],
+    "짧은 후속": [
+      ["시각","몇 시였지?",["time"]],
+      ["직접","별똥별은?",["time"]]
+    ],
+    "다른 표현": [
+      ["수량","미니밴 몇 대를 예약했지?",["travel"]],
+      ["유의어","미니밴 예약 수량이 얼마였지?",["travel"]],
+      ["조사","승합차를 얼마나 빌렸지?",["travel"]]
+    ]
+  }
+}

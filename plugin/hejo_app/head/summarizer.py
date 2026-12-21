@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any, Callable, Iterable
+from collections.abc import Callable, Iterable
+from typing import Any
 
 from ..constants import HEAD_MEMORY_GEN
 from ..routing import flight_code
@@ -49,7 +50,8 @@ _RULES = """\
 - 도구를 쓰지 않는다.
 - JSON 객체 하나만 답한다. 설명·머리말·꼬리말을 붙이지 않는다.
 - 비밀번호·카드번호·계좌번호·키 값을 적지 않는다.
-- keywords에는 동의어·별명·관련어를 풀어 적는다.
+- keywords에는 대화의 핵심어를 먼저 적고, 사용자가 같은 뜻으로 검색할 만한 동의어·유의어와 별명도 각각 별도 낱말로 적는다.
+- 예를 들어 기차표 예매 대화라면 ["기차표", "승차권", "예매", "예약"]처럼 적는다. 관련된 다른 사실을 추측해 넣지 않는다.
 - 요약은 덧붙이지 말고 전체를 고쳐 쓴다(upsert_summary 하나).
 - 새 결정이 옛 결정을 바꾸면 add_decision의 replaces에 옛 결정 id를 적는다.
 - 끝난 남은 일은 close_item으로 닫는다(target에 그 id).

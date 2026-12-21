@@ -560,7 +560,7 @@ class MemoryStoreP(Protocol):
     def touch(self, memory_ids: list[str]) -> None:
         """사용 횟수 +1, 마지막 사용 시각 = 지금. 이력·version·updated_at은 바꾸지 않는다."""
         ...
-    def match(self, terms: list[str]) -> dict[str, int]:
+    def match(self, terms: list[str], *, scores: dict[str, float] | None = None) -> dict[str, int]:
         """낱말마다 line·body·keywords에서 찾아 {기억 id: 맞은 낱말 수}를 돌려준다(상태·범위는 거르지 않는다, 대소문자 무시).
         세 글자 이상 낱말은 색인(`MATCH`, 낱말을 따옴표로 감싼 구문)으로, 세 글자 미만과 색인이 없을 때는 `LIKE`(와일드카드 이스케이프)로 찾는다."""
         ...
@@ -702,7 +702,7 @@ class PurgePlan:
 
 
 class ScopeP(Protocol):
-    """`scope.Scope(mem)`가 구현한다. 값의 읽기·쓰기와 판정만 한다(Hermes를 부르지 않고 다른 역할과의 겹침을 보지 않는다)."""
+    """`scope.Scope(mem)`가 구현한다. 관리 범위와 정리 담당을 결정한다. 역할 충돌은 서비스에서 받는다."""
 
     @property
     def approval_epoch(self) -> int: ...
@@ -710,6 +710,7 @@ class ScopeP(Protocol):
     def head(self) -> str:
         """지금의 헤드 프로필("" = 미지정)."""
         ...
+    def resolve_maintenance(self, admin, known: set[str], conflicts: set[str]) -> tuple[str, str | None]: ...
     def memory_profile(self) -> str:
         """정리 턴이 돌 프로필: `state.memory_profile`이 있으면 그것, 없으면 헤드. 헤드가 없으면 ""."""
         ...
@@ -740,9 +741,11 @@ class ScopeP(Protocol):
 class SearchP(Protocol):
     """`search.Search(mem, scope)`."""
 
+    def usage(self) -> dict[str, int]: ...
+
     def search(self, query: str, *, kind: str | None = None, include_old: bool = False, limit: int | None = None,
-               touch: bool = True, topic_id: str | None = None) -> list[MemoryItem]:
-        """범위 안(`scope.visible`)의 항목을 맞은 낱말 수 → 최근 갱신 → 사용 횟수 순으로. 기본은 현재 항목만,
+               touch: bool = True, topic_id: str | None = None, recall_topic_id: str | None = None) -> list[MemoryItem]:
+        """범위 안(`scope.visible`)의 항목을 계약 6절 순위로. 자동 주입은 현재 결과가 없을 때만 보관까지,
         `include_old`면 보관·대체 항목도. `touch`면 결과 항목의 사용 횟수를 올린다. 빈 질의는 빈 결과."""
         ...
 

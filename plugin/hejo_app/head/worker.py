@@ -28,7 +28,7 @@ from ..constants import (
     HEAD_SUMMARY_INPUT_MAX_CHARS,
     HEAD_TURNS_PER_HOUR_MAX,
 )
-from ..runner import HermesError, HermesRunner, HermesUnavailable, SessionRef, TurnRequest
+from ..runner import HermesAdmin, HermesError, HermesRunner, HermesUnavailable, SessionRef, TurnRequest
 from .types import (
     JOB_BACKFILL,
     JOB_CONSOLIDATE,
@@ -81,6 +81,9 @@ class Worker:
         self.mem = mem
         self.scope = scope
         self.runner = runner
+        self.admin: HermesAdmin
+        self.internal_conflicts: Callable[[], set[str]]
+        self._fallback: tuple[int, str | None] | None = None
         self.summarizer = summarizer
         self.clock = clock
         self.consolidator = consolidator
@@ -88,7 +91,6 @@ class Worker:
         self._task: asyncio.Task | None = None
         self._stop: asyncio.Event | None = None
         self._consolidate_job: str | None = None
-        self._last_session = ""  # 마지막 물음을 보낸 정리 세션(형식 재질문이 같은 세션인지 본다)
         self._backfilled: set[str] = set()  # 이번 지난 대화 읽기에서 이미 등록한 주제(다시 시작하면 비고, 정리 위치로 이어 간다)
         # 먼저 말 걸기의 깨우기 틱(`remind.Reminders.tick`, 조립 때 넣는다). 정리 작업의 일시 정지·시간당 상한과 무관하다
         self.tick: Callable[[], Any] | None = None
@@ -115,6 +117,12 @@ class Worker:
         return self.mem.enqueue(JOB_BACKFILL, "")
 
     # -- 상태 ----------------------------------------------------------------------------------------------------------
+    @property
+    def fallback_reason(self) -> str | None:
+        if self._fallback and self._fallback[0] == self.mem.state().revision:
+            return self._fallback[1]
+        return None
+
     def _update_state(self, **fields: Any) -> None:
         with self.mem.txn():
             self.mem.save_state(replace(self.mem.state(), **fields))
@@ -208,7 +216,8 @@ class Worker:
         elif code == PAUSE_MEMORY_PROFILE_MISSING:
             with mem.txn():
                 mem.release(job.id)
-                mem.save_state(replace(mem.state(), paused_until=None, pause_reason=PAUSE_MEMORY_PROFILE_MISSING))
+                mem.save_state(replace(mem.state(), paused_until=None, pause_reason=PAUSE_MEMORY_PROFILE_MISSING,
+                                       maint_session_id=""))
         elif job.attempts >= HEAD_JOB_MAX_ATTEMPTS:
             mem.fail(job.id, code)
         else:
@@ -257,11 +266,8 @@ class Worker:
             if mem.topic(topic.id) is None:
                 mem.finish(job.id)
                 return
-            asked_in = self._last_session
-            retry = self.summarizer.RETRY_PROMPT
-            if self.mem.state().maint_session_id != asked_in:  # 세션이 바뀌었으면 앞의 물음을 함께 보낸다
-                retry = retry + "\n\n" + prompt
-            ops = self.summarizer.parse(await self.call_model(retry))  # 두 번째 FormatError는 실패("format")
+            retry = await self.call_model(self.summarizer.RETRY_PROMPT, previous_prompt=prompt)
+            ops = self.summarizer.parse(retry)  # 두 번째 FormatError는 실패("format")
 
         source = MemorySource(topic.id, batch[0].seq, batch[-1].seq, scope.source_profiles(batch))
         with mem.txn():
@@ -346,10 +352,9 @@ class Worker:
         self.mem.finish(job.id, {"run_id": report.get("run_id"), "changes": len(report.get("changes") or [])})
 
     # -- 모델 호출 -----------------------------------------------------------------------------------------------------
-    async def call_model(self, prompt: str) -> str:
+    async def call_model(self, prompt: str, *, previous_prompt: str | None = None) -> str:
         """정리 담당 프로필의 정리 전용 세션에 물음 한 건을 보내고 답 글자를 돌려준다. 실패는 `ModelError`."""
-        profile = self.scope.memory_profile()
-        if not profile:
+        if not self.scope.head():
             raise ModelError("memory_profile_missing")
         epoch = self.scope.approval_epoch
 
@@ -365,12 +370,21 @@ class Worker:
         except HermesError as exc:
             raise ModelError(_error_code(str(exc))) from None
         check_scope()
-        if profile not in names:  # 헤드 프로필로 대신 돌리지 않는다
+        profile, reason = await asyncio.to_thread(
+            self.scope.resolve_maintenance, self.admin, names, self.internal_conflicts())
+        check_scope()
+        state = self.mem.state()
+        self._fallback = (state.revision, reason)
+        if not profile:
             raise ModelError("memory_profile_missing")
 
-        state = self.mem.state()
-        session_id = state.maint_session_id if state.maint_profile == profile else ""
+        # 같은 이름으로 다시 만든 프로필에는 이전 세션이 없다.
+        session_id = state.maint_session_id if state.maint_profile == profile and profile in names else ""
         if not session_id:
+            if state.maint_session_id:
+                self._drop_session(state.maint_session_id)  # 새 세션을 못 열어도 이전 소유자의 세션은 폐기
+            if previous_prompt:
+                prompt += "\n\n" + previous_prompt
             try:
                 opened = await asyncio.to_thread(
                     lambda: self.runner.open_session(profile, idempotency_key="hejo-head-maint-" + secrets.token_hex(8),
@@ -382,7 +396,6 @@ class Worker:
             session_id = opened.hermes_session_id
             check_scope()
             self._update_state(maint_profile=profile, maint_session_id=session_id)
-        self._last_session = session_id
         self._count_turn()
 
         ref = SessionRef(profile, session_id)

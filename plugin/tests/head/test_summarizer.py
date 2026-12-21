@@ -2,10 +2,23 @@
 
 from __future__ import annotations
 
-import pytest
+import asyncio
 
+import pytest
+from fake_hermes import FakeHermes
+from harness import async_test
+from hejo_app.constants import HEAD_MEMORY_GEN
+from hejo_app.head.scope import Scope
 from hejo_app.head.summarizer import Summarizer
-from hejo_app.head.types import ConvMessage, FormatError, MemoryLink, MemoryOp, MemorySource, TopicInfo
+from hejo_app.head.types import (
+    ConvMessage,
+    FormatError,
+    MemoryLink,
+    MemoryOp,
+    MemorySource,
+    TopicInfo,
+)
+from hejo_app.head.worker import Worker
 
 NOW = "2026-01-01T00:00:00Z"
 LATER = "2026-01-01T00:01:40Z"
@@ -146,7 +159,7 @@ def test_new_items_fields(mem, topic):
     assert len(ids) == 2
     a, b = mem.get(ids[0]), mem.get(ids[1])
     assert (a.kind, a.line, a.body, a.keywords, a.project_id, a.topic_id, a.sensitive, a.gen, a.rewrites) == \
-        ("topic_summary", "요약", "처음", ("정산",), topic.project_id, topic.id, False, 1, 0)
+        ("topic_summary", "요약", "처음", ("정산",), topic.project_id, topic.id, False, HEAD_MEMORY_GEN, 0)
     assert (b.kind, b.line, b.valid_from, b.status) == ("open_item", "영수증", NOW, "active")
     assert mem.sources(a.id) == (MemorySource(topic.id, 1, 2, ("mira",)),)
     assert [(h.run_id, h.reason) for h in mem.history(a.id)] == [("r1", "summarize")]
@@ -236,12 +249,42 @@ def test_finance_topic_sensitive(mem, fin_topic):
     assert [mem.get(i).sensitive for i in ids] == [True, True]
 
 
-def test_user_confirmed_summary_only_widens_sources(mem, topic):
+def test_synonyms_from_summary_reply_are_stored_separately(mem, topic):
     s = Summarizer(mem, keep)
-    sid = s.apply(topic, [up("요약1", "자동 본문")], src(topic, 1, 2))[0]
+    text = s.prompt(topic, [msg(topic, 1, "차량 수리 예약했어")])
+    assert "유의어" in text and "별도 낱말" in text
+    ops = s.parse('{"ops":[{"op":"upsert_summary","line":"차량 수리","body":"예약 완료",'
+                  '"keywords":["차량","자동차","수리","정비"]}]}')
+    sid = s.apply(topic, ops, src(topic, 1, 1))[0]
+    assert mem.get(sid).keywords == ("차량", "자동차", "수리", "정비")
+
+
+@async_test
+async def test_generation_change_does_not_schedule_rebuild_on_start(mem, topic, clock):
+    scope = Scope(mem)
+    scope.assign("mira", "")
+    old = mem.add(kind="topic_summary", line="옛 요약", topic_id=topic.id, project_id=topic.project_id, gen=1)
+    assert old.gen < HEAD_MEMORY_GEN
+    worker = Worker(mem, scope, FakeHermes(), Summarizer(mem, keep), clock=clock)
+    worker.start()
+    try:
+        await asyncio.sleep(0)  # 시작 직후 작업기의 첫 주기를 실행한다.
+    finally:
+        await worker.stop()
+    assert mem.job_counts() == {"queued": 0, "running": 0, "failed": 0}
+    assert mem.get(old.id) == old
+
+
+@pytest.mark.parametrize("full", [False, True])
+def test_user_confirmed_summary_only_widens_sources(mem, topic, full):
+    s = Summarizer(mem, keep)
+    sid = mem.add(kind="topic_summary", line="요약1", body="자동 본문", topic_id=topic.id,
+                  project_id=topic.project_id, gen=1, sources=(src(topic, 1, 2),)).id
     mem.update(sid, line="사용자 요약", body="사용자 본문", keywords=("내말",), user_confirmed=True)
-    assert s.apply(topic, [up("모델 요약", "모델 본문", ["모델"])], src(topic, 3, 4, ["atlas"])) == [sid]
+    source = src(topic, 1, 4, ["atlas", "mira"]) if full else src(topic, 3, 4, ["atlas"])
+    assert s.apply(topic, [up("모델 요약", "모델 본문", ["모델"])], source, full=full) == [sid]
     it = mem.get(sid)
+    assert it.gen == 1
     assert (it.line, it.body, it.keywords, it.user_confirmed) == ("사용자 요약", "사용자 본문", ("내말",), True)
     assert mem.sources(sid) == (MemorySource(topic.id, 1, 4, ("atlas", "mira")),)
 
@@ -317,7 +360,7 @@ def test_add_record_creates_unconfirmed_record(mem, topic):
     it = mem.get(ids[0])
     assert (it.kind, it.line, it.body, it.keywords, it.user_confirmed, it.status, it.gen, it.topic_id,
             it.project_id, it.sensitive, it.valid_from) == \
-        ("record", "우유 2개 샀음", "우유 2개, 3,000원, 동네 마트, 12월 20일", ("장보기",), False, "active", 1,
+        ("record", "우유 2개 샀음", "우유 2개, 3,000원, 동네 마트, 12월 20일", ("장보기",), False, "active", HEAD_MEMORY_GEN,
          topic.id, topic.project_id, False, NOW)
     assert mem.sources(it.id) == (MemorySource(topic.id, 1, 2, ("mira",)),)
     assert [(h.run_id, h.reason) for h in mem.history(it.id)] == [("r1", "summarize")]

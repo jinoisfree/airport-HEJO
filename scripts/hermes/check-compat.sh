@@ -6,6 +6,7 @@
 #   --vault-rpc-only 는 제품 지원 추가 전에 같은 격리 조건으로 Gateway만 검증한다.
 #   --agent-tools 는 공식 복제본에서 직원 위임·코드 실행·훅을 추가 검사한다.
 #   --bridge-events 는 공식 복제본의 격리 직원에서 대행 도구 tool_call 호출의 게이트웨이 이벤트 순서만 관측한다.
+#   --learning 은 공식 복제본에서 학습 동작을 관측한다. --hermes-ref와 --report만 함께 쓸 수 있다.
 #   (--log-dir: 끝날 때 게이트웨이·모델 등 진단 기록의 요약을 남긴다. 저장소 밖 폴더를 준다)
 #
 # 1. 후보 받기: 태그를 임시 폴더에 얕게 복제한다(--hermes-src면 그 폴더를 읽기만 한다).
@@ -24,15 +25,19 @@ SURFACE="$ROOT/plugin/hejo_app/hermes_surface.json"
 REPO_URL="https://github.com/NousResearch/hermes-agent.git"
 REF="" SRC="" STATIC_ONLY=0 REPORT="" LOGDIR="" VAULT=0
 VAULT_ARGS=()
-AGENT_TOOLS=0
-BRIDGE=0
+AGENT_TOOLS=0 BRIDGE=0 LEARNING=0
 while [ $# -gt 0 ]; do
+  case "$1" in
+    --hermes-ref|--hermes-src|--report|--log-dir)
+      [ -n "${2:-}" ] && [[ "$2" != --* ]] || { echo "$1 값이 필요합니다" >&2; exit 2; } ;;
+  esac
   case "$1" in
     --hermes-ref) REF="${2:-}"; shift 2 ;;
     --vault) VAULT=1; shift ;;
     --vault-rpc-only) VAULT=1; VAULT_ARGS=(--rpc-only); shift ;;
     --agent-tools) AGENT_TOOLS=1; shift ;;
     --bridge-events) BRIDGE=1; shift ;;
+    --learning) LEARNING=1; shift ;;
     --hermes-src) SRC="${2:-}"; shift 2 ;;
     --static-only) STATIC_ONLY=1; shift ;;
     --report) REPORT="${2:-}"; shift 2 ;;
@@ -43,6 +48,10 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$REF" ] || [ -n "$SRC" ] || { echo "--hermes-ref 또는 --hermes-src가 필요합니다" >&2; exit 2; }
 
+if [ "$LEARNING" = 1 ] && { [ -n "$SRC" ] || [ "$STATIC_ONLY" = 1 ] || [ -n "$LOGDIR" ] || [ "$VAULT" = 1 ] || [ "$AGENT_TOOLS" = 1 ] || [ "$BRIDGE" = 1 ]; }; then
+  echo "--learning requires an isolated run with --hermes-ref" >&2
+  exit 2
+fi
 if [ "$AGENT_TOOLS" = 1 ] && { [ -n "$SRC" ] || [ "$STATIC_ONLY" = 1 ] || [ -n "$LOGDIR" ] || [ "$VAULT" = 1 ]; }; then
   echo "--agent-tools requires an isolated run with --hermes-ref" >&2
   exit 2
@@ -100,14 +109,15 @@ finish() {
 
 # 검사 프로세스가 결과를 쓰기 전에 중단돼도 실패로 처리한다.
 run_check() {
-  local stage=$1 rc=0
+  local stage=$1 rc=0 rows='^(PASS|FAIL) '
+  if [ "$stage" = learning ]; then rows='^((PASS|FAIL) learning M[1-6](: |$)|OBSERVED learning )'; fi
   shift
   "$@" > "$T/items" 2>/dev/null || rc=$?
-  if ! grep -E '^(PASS|FAIL) ' "$T/items" >> "$OUT"; then
+  if ! grep -E "$rows" "$T/items" >> "$OUT"; then
     note "FAIL $stage: 검사 결과 없음(종료 $rc)"
     return 1
   fi
-  if grep '^FAIL ' "$T/items"; then
+  if grep -E "$rows" "$T/items" | grep '^FAIL '; then
     return 1
   fi
   if [ "$rc" -ne 0 ]; then
@@ -140,9 +150,12 @@ if ! (cd "$SRC" && env HOME="$H" HERMES_HOME="$HH" "$PY314" -m pm.build_env --so
   note "FAIL 실제 시험 준비: 후보 가상 환경 설치 실패"; finish 1
 fi
 VPY="$T/venv/bin/python"   # 시험 도우미(씨앗·연속성)를 돌리는 후보 Hermes 파이썬
-if [ "$VAULT" = 1 ] || [ "$BRIDGE" = 1 ]; then
+if [ "$VAULT" = 1 ] || [ "$BRIDGE" = 1 ] || [ "$LEARNING" = 1 ]; then
+  TOOL=Vault
+  [ "$BRIDGE" = 1 ] && TOOL=Bridge
+  [ "$LEARNING" = 1 ] && TOOL=learning
   HOME="$H" HERMES_HOME="$HH" uv pip install --python "$VPY" 'websockets>=14,<17' 'PyYAML>=6,<7' >>"$T/build.log" 2>&1 ||
-    { note "FAIL $([ "$BRIDGE" = 1 ] && echo Bridge || echo Vault) 검사 도구 설치"; finish 1; }
+    { note "FAIL $TOOL 검사 도구 설치"; finish 1; }
 elif [ "$AGENT_TOOLS" = 1 ]; then
   HOME="$H" HERMES_HOME="$HH" uv pip install --python "$VPY" 'PyYAML>=6,<7' >>"$T/build.log" 2>&1 ||
     { note "FAIL 직원 도구 검사 의존성 설치"; finish 1; }
@@ -159,15 +172,24 @@ note "PASS 실제 시험 준비: 임시 가상 환경 설치"
 free_port() { python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])'; }
 MODEL_ARGS=(--port-file "$T/model.port" --log "$T/model.log")
 if [ "$AGENT_TOOLS" = 1 ]; then MODEL_ARGS+=(--agent-tools); fi
+if [ "$LEARNING" = 1 ]; then MODEL_ARGS+=(--learning); fi
 nohup python3 -I "$ROOT/scripts/hermes/fake_model_server.py" "${MODEL_ARGS[@]}" >/dev/null 2>&1 &
 PIDS+=($!)
 for _ in $(seq 1 50); do [ -s "$T/model.port" ] && break; sleep 0.1; done
 MP="$(cat "$T/model.port" 2>/dev/null)"; GP="$(free_port)"
-[ "$GP" = "9119" ] && GP="$(free_port)"
+while [ "$GP" = "9119" ]; do GP="$(free_port)"; done
+if [ "$LEARNING" = 1 ] && { [ -z "$MP" ] || [ -z "$GP" ]; }; then
+  note "FAIL 실제 시험 준비: 임의 포트 할당 실패"; finish 1
+fi
 CFGV="$(awk '/"_config_version": [0-9]+/ { sub(/^.*"_config_version": /, ""); print int($0); exit }' "$SRC/hermes_cli/config_defaults.py" 2>/dev/null)" &&
   [ -n "$CFGV" ] || { note "FAIL 실제 시험 준비: 설정 버전 조회 실패"; finish 1; }
 PW="$(python3 -c 'import secrets;print(secrets.token_urlsafe(18))')"
 printf '%s' "$PW" > "$T/pw"; chmod 600 "$T/pw"
+MODEL_KEY=fake-model-key
+if [ "$LEARNING" = 1 ]; then
+  printf 'HEJO_FAKE_KEY=%s\n' "$MODEL_KEY" > "$HH/.env" || { note "FAIL 학습 환경 파일 준비"; finish 1; }
+  MODEL_KEY='${HEJO_FAKE_KEY}'
+fi
 # 직접 첨부 모드와 별개로 전송 직전에도 모델의 이미지 지원 여부를 확인한다.
 cat > "$HH/config.yaml" <<EOF
 _config_version: $CFGV
@@ -178,7 +200,7 @@ model:
   base_url: http://127.0.0.1:$MP/v1
   default: hejo-fake
   supports_vision: true
-  api_key: fake-model-key
+  api_key: $MODEL_KEY
   context_length: 65536
 providers:
   hejo-alt:
@@ -196,6 +218,17 @@ plugins:
   auto_update_check_hours: 0
   enabled:
     - hejo_app
+EOF
+if [ "$LEARNING" = 1 ]; then
+  cat >> "$HH/config.yaml" <<EOF
+    - hejo_learning_probe
+memory:
+  nudge_interval: 1
+skills:
+  creation_nudge_interval: 1
+EOF
+fi
+cat >> "$HH/config.yaml" <<EOF
 security:
   allow_lazy_installs: false
 nous:
@@ -214,6 +247,10 @@ dashboard:
     username: hejo
 EOF
 mkdir -p "$HH/plugins"
+if [ "$LEARNING" = 1 ]; then
+  rsync -a --exclude __pycache__ "$ROOT/scripts/hermes/probe_plugins/"{hejo_learning_probe,hejo_probe_memory} "$HH/plugins/" ||
+    { note "FAIL 학습 관측 플러그인 복사"; finish 1; }
+fi
 rsync -a --exclude .venv --exclude tests --exclude __pycache__ --exclude uv.lock "$ROOT/plugin/" "$HH/plugins/hejo_app/"
 ENVV=(env -i PATH=/usr/bin:/bin HOME="$H" HERMES_HOME="$HH" HERMES_GATEWAY_LOCK_DIR="$T/locks" TMPDIR="$T/tmp"
       HERMES_DISABLE_LAZY_INSTALLS=1 HERMES_DASHBOARD_BASIC_AUTH_PASSWORD="$PW"
@@ -248,12 +285,14 @@ if [ "$BRIDGE" = 1 ]; then
   finish "$BRIDGE_RC"
 fi
 
-# 1) 옛 경로 세션(공유 게이트웨이가 뜨기 전, 옛 HEJO가 쓰던 tui_gateway 처리기로)
-LEGACY="$(cd "$H/work" && "${ENVV[@]}" "$VPY" "$ROOT/scripts/hermes/compat_continuity.py" legacy-create "$H/work" 2>"$T/legacy.err" | tail -1)" || LEGACY=""
-LEGACY_ID="$(printf '%s' "$LEGACY" | python3 -c 'import json,sys
+if [ "$LEARNING" = 0 ]; then
+  # 1) 옛 경로 세션(공유 게이트웨이가 뜨기 전, 옛 HEJO가 쓰던 tui_gateway 처리기로)
+  LEGACY="$(cd "$H/work" && "${ENVV[@]}" "$VPY" "$ROOT/scripts/hermes/compat_continuity.py" legacy-create "$H/work" 2>"$T/legacy.err" | tail -1)" || LEGACY=""
+  LEGACY_ID="$(printf '%s' "$LEGACY" | python3 -c 'import json,sys
 try: print(json.load(sys.stdin)["stored_session_id"])
 except Exception: print("")')" || LEGACY_ID=""
-if [ -n "$LEGACY_ID" ]; then note "PASS 옛 경로 세션 만들기(tui_gateway 처리기)"; else note "FAIL 옛 경로 세션 만들기: 저장 세션 ID 없음"; fi
+  if [ -n "$LEGACY_ID" ]; then note "PASS 옛 경로 세션 만들기(tui_gateway 처리기)"; else note "FAIL 옛 경로 세션 만들기: 저장 세션 ID 없음"; fi
+fi
 
 # 2) 공유 게이트웨이(직접 띄움: launchctl을 거치지 않는다). env·nohup은 자기를 그 명령으로 바꾸므로 $!가 게이트웨이 자신이다.
 cd "$H/work" || finish 1
@@ -285,31 +324,37 @@ else
   note "FAIL gateway attach --json(공개 hermes_command argv): 종료 $?"
 fi
 
-# 3) 세션 연속성: 옛 경로 세션을 새 경로가 이어 쓴다(AC-05)
-if [ -n "$LEGACY_ID" ]; then
-  RES="$(cd "$H/work" && "${ENVV[@]}" "$VPY" "$ROOT/scripts/hermes/compat_continuity.py" resume "$ROOT/plugin" "$LEGACY_ID" 2>"$T/resume.err" | tail -1)" || RES=""
-  if printf '%s' "$RES" | python3 -c 'import json,sys;d=json.load(sys.stdin);sys.exit(0 if d.get("status")=="complete" and d.get("old_turn_in_session") and d.get("new_turn_in_session") else 1)' 2>/dev/null; then
-    note "PASS 세션 연속성(session.resume 완료, 같은 세션에서 옛 턴과 새 턴 확인)"
-  else
-    note "FAIL 세션 연속성: session.resume 완료 또는 두 턴의 동일 세션 저장 미확인"
-  fi
-fi
-
-# 4) HEJO 시나리오(HEJO REST, 비밀번호 로그인)
 CHECK_RC=0
-SEED="[\"$VPY\", \"$ROOT/scripts/hermes/compat_seed.py\", \"$HH/profiles/hejo-compat\"]"
-run_check "HEJO 시나리오" python3 -I "$ROOT/scripts/hermes/check_compat.py" scenario --base "http://127.0.0.1:$GP" --username hejo --password-file "$T/pw" \
-  --workspace "$H/work/project" --employee hejo-compat --seed-cmd "$SEED" || CHECK_RC=1
-if [ "$AGENT_TOOLS" = 1 ]; then
-  run_check "직원 도구" "${ENVV[@]}" "$VPY" -I "$ROOT/scripts/hermes/check_compat.py" scenario \
-    --base "http://127.0.0.1:$GP" --username hejo --password-file "$T/pw" \
-    --workspace "$H/work/agent-tools" --employee hejo-tools --agent-tools "$HERMES_BIN" || CHECK_RC=1
-  grep -E '^PASS ' "$T/items" || true
-fi
+if [ "$LEARNING" = 1 ]; then
+  run_check learning "${ENVV[@]}" "$VPY" "$ROOT/scripts/hermes/compat_learning.py" \
+    --src "$SRC" --hermes-bin "$HERMES_BIN" --base "http://127.0.0.1:$GP" --password-file "$T/pw" \
+    --home "$HH" --work "$H/work" --model-log "$T/model.log" --plugin-root "$ROOT/plugin" || CHECK_RC=1
+  grep -E '^(PASS|OBSERVED) learning ' "$T/items" || true
+else
+  # 3) 세션 연속성: 옛 경로 세션을 새 경로가 이어 쓴다(AC-05)
+  if [ -n "$LEGACY_ID" ]; then
+    RES="$(cd "$H/work" && "${ENVV[@]}" "$VPY" "$ROOT/scripts/hermes/compat_continuity.py" resume "$ROOT/plugin" "$LEGACY_ID" 2>"$T/resume.err" | tail -1)" || RES=""
+    if printf '%s' "$RES" | python3 -c 'import json,sys;d=json.load(sys.stdin);sys.exit(0 if d.get("status")=="complete" and d.get("old_turn_in_session") and d.get("new_turn_in_session") else 1)' 2>/dev/null; then
+      note "PASS 세션 연속성(session.resume 완료, 같은 세션에서 옛 턴과 새 턴 확인)"
+    else
+      note "FAIL 세션 연속성: session.resume 완료 또는 두 턴의 동일 세션 저장 미확인"
+    fi
+  fi
 
-# 5) plugins validate
-if "${ENVV[@]}" "$HERMES_BIN" plugins validate "$HH/plugins/hejo_app" --json >"$T/validate.json" 2>"$T/validate.err"; then VRC=0; else VRC=$?; fi
-run_check "plugins validate" python3 -I - "$T/validate.json" "$VRC" <<'PY' || CHECK_RC=1
+  # 4) HEJO 시나리오(HEJO REST, 비밀번호 로그인)
+  SEED="[\"$VPY\", \"$ROOT/scripts/hermes/compat_seed.py\", \"$HH/profiles/hejo-compat\"]"
+  run_check "HEJO 시나리오" python3 -I "$ROOT/scripts/hermes/check_compat.py" scenario --base "http://127.0.0.1:$GP" --username hejo --password-file "$T/pw" \
+    --workspace "$H/work/project" --employee hejo-compat --seed-cmd "$SEED" || CHECK_RC=1
+  if [ "$AGENT_TOOLS" = 1 ]; then
+    run_check "직원 도구" "${ENVV[@]}" "$VPY" -I "$ROOT/scripts/hermes/check_compat.py" scenario \
+      --base "http://127.0.0.1:$GP" --username hejo --password-file "$T/pw" \
+      --workspace "$H/work/agent-tools" --employee hejo-tools --agent-tools "$HERMES_BIN" || CHECK_RC=1
+    grep -E '^PASS ' "$T/items" || true
+  fi
+
+  # 5) plugins validate
+  if "${ENVV[@]}" "$HERMES_BIN" plugins validate "$HH/plugins/hejo_app" --json >"$T/validate.json" 2>"$T/validate.err"; then VRC=0; else VRC=$?; fi
+  run_check "plugins validate" python3 -I - "$T/validate.json" "$VRC" <<'PY' || CHECK_RC=1
 import json, sys
 path, rc = sys.argv[1], int(sys.argv[2])
 try:
@@ -324,6 +369,7 @@ print(("PASS" if rc == 0 and data.get("ok") else "FAIL") + f" plugins validate �
 print(("PASS" if not private else "FAIL") + f" plugins validate 비공개 import 경고 {len(private)}건")
 print(("PASS" if core is None or core.get("ok") else "FAIL") + " plugins validate core override " + ("검사 없음" if core is None else ("0건" if core.get("ok") else "지적 있음")))
 PY
+fi
 
 # 6) 외부 호출 기록(루프백 밖 연결)
 if [ -f "$T/net.failed" ] || [ ! -s "$T/net.log" ] ||

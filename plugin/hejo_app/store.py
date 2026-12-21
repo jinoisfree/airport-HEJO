@@ -17,7 +17,7 @@ from typing import Any, Iterator
 
 from .clock import Clock, format_ts
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 _SCHEMA_V1 = """
 CREATE TABLE schema_version (version INTEGER NOT NULL, applied_at TEXT NOT NULL);
@@ -381,7 +381,19 @@ _HEAD_FTS_TRIGGERS = (
 )
 
 # (버전, SQL). 새 버전은 뒤에 더한다. 이행은 한 트랜잭션이고 실패하면 되돌린다.
-MIGRATIONS: list[tuple[int, str]] = [(1, _SCHEMA_V1), (2, _SCHEMA_V2), (3, _SCHEMA_V3)]
+_SCHEMA_V4 = """
+CREATE TABLE IF NOT EXISTS answer_ratings (
+  message_id TEXT PRIMARY KEY NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  is_head INTEGER NOT NULL DEFAULT 0 CHECK(is_head IN (0, 1)),
+  memory_ids TEXT NOT NULL DEFAULT '[]',
+  rating TEXT CHECK(rating IN ('good', 'neutral', 'bad')),
+  rated_at TEXT,
+  revision INTEGER NOT NULL DEFAULT 0,
+  notified_revision INTEGER NOT NULL DEFAULT 0
+);
+"""
+
+MIGRATIONS: list[tuple[int, str]] = [(1, _SCHEMA_V1), (2, _SCHEMA_V2), (3, _SCHEMA_V3), (4, _SCHEMA_V4)]
 
 
 class StoreError(Exception):

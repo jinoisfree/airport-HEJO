@@ -37,6 +37,51 @@ struct SecureScreenTests {
         return item
     }
 
+    @Test("라이트에서 지난 답을 평가해도 격리 창은 시작 대기를 유지한다")
+    func lightAnswerRating() async throws {
+        let topic = ControlRoomScene.topicID
+        let project = ControlRoomScene.projectID
+        let path = "/messages/msg_past/rating"
+        let harness = await TerminalHarness.make(ready: false) { server in
+            ControlRoomScene.install(server)
+            let running = Fixture.topic(topic, project: project, title: "인증", no: 1,
+                                        status: "BOARDING", recipient: "default")
+            server.plugin("GET", "/projects/\(project)/topics", .ok(Fixture.page([running])))
+            server.plugin("GET", "/topics/\(topic)", .ok(running))
+            let reply = Fixture.message("msg_past", topic: topic, seq: 1, profile: "default", text: "지난 답")
+            server.plugin("GET", "/topics/\(topic)/messages", .ok(Fixture.page([reply])))
+            server.plugin("GET", "/topics/\(topic)/secure-inputs", .ok(response))
+            server.plugin("GET", screen, .jsonWithHeaders(200, #"{"state":"start"}"#, ["Cache-Control": "no-store"]))
+            server.plugin("PUT", path, .ok(#"{"rating":"good"}"#))
+        }
+        let model = harness.model
+        defer { model.shutdown(); harness.cleanup() }
+        model.secureInputs.now = { [start] in start }
+        await harness.waitReady()
+        model.installPresentation(settings: PetSettings(defaults: harness.settings))
+        model.presentation.onSwitch = { _ in true }
+        try #require(model.switchTerminalMode())
+        try #require(await waitUntil {
+            model.lightReady && model.messages.items.first?.id == "msg_past" && !model.secureInputs.items.isEmpty
+        })
+        let answer = try #require(model.messages.items.first)
+        let item = try #require(model.secureInputs.items.first)
+        await model.secureInputs.loadScreen(item)
+        guard case .start(let token) = model.secureInputs.screens[item.id] else {
+            Issue.record("격리 창 시작 대기 누락")
+            return
+        }
+        await AnswerRatingModel().toggle(.good, for: answer, in: model)
+        #expect(await waitUntil { model.messages.items.first?.rating == .good })
+        #expect(harness.server.sent("PUT", path).count == 1)
+        #expect(harness.server.writes.allSatisfy { !$0.pluginPath.hasPrefix("/secure-inputs/") })
+        guard case .start(let current) = model.secureInputs.screens[item.id] else {
+            Issue.record("평가 후 격리 창 상태 변경")
+            return
+        }
+        #expect(current == token)
+    }
+
     @Test("주소는 공개 HTTPS 도메인만 허용하고 루트 슬래시만 제거한다")
     func address() {
         for value in ["example.com", "HTTPS://EXAMPLE.COM/", " example.com/ "] {

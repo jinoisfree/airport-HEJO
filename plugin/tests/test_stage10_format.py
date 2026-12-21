@@ -361,22 +361,22 @@ def test_schema_3_database_without_the_column_gets_it_without_a_new_version(tmp_
     path = tmp_path / "hejo_app" / "hejo.db"
     _make_v3_database_without_the_column(path)
     store = Store(path, TestClock())
-    assert store.schema_version == 3 == store_mod.SCHEMA_VERSION
-    assert sorted(r["version"] for r in store.all("SELECT version FROM schema_version")) == [1, 2, 3]  # 번호는 올리지 않는다
+    assert store.schema_version == 4 == store_mod.SCHEMA_VERSION
+    assert sorted(r["version"] for r in store.all("SELECT version FROM schema_version")) == [1, 2, 3, 4]  # 번호는 올리지 않는다
     assert "format_guide_sent_at" in {r["name"] for r in store.all("PRAGMA table_info(topic_sessions)")}
     row = store.one("SELECT * FROM topic_sessions WHERE id = 'tsess_v3'")
     assert row["format_guide_sent_at"] is None and row["hermes_session_id"] == "hs_v3"  # 기존 행은 보존, 표시는 NULL(미전송)
     assert store.epoch == "beef0003"
     store.conn.close()
     again = Store(path, TestClock())  # 두 번째 시작은 아무것도 바꾸지 않는다
-    assert again.scalar("SELECT COUNT(*) FROM schema_version") == 3
+    assert again.scalar("SELECT COUNT(*) FROM schema_version") == 4
     again.conn.close()
 
 
 def test_fresh_database_has_the_column_and_it_defaults_to_null(tmp_path):
     store = Store(tmp_path / "hejo_app" / "hejo.db", TestClock())
     assert "format_guide_sent_at" in {r["name"] for r in store.all("PRAGMA table_info(topic_sessions)")}
-    assert store.scalar("SELECT COUNT(*) FROM schema_version") == 3
+    assert store.scalar("SELECT COUNT(*) FROM schema_version") == 4
     store.conn.close()
 
 

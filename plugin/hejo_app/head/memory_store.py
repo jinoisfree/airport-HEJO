@@ -438,13 +438,19 @@ class MemoryStore:
                 self.store.run(f"UPDATE head_memory SET use_count = use_count + 1, last_used_at = ? "
                                f"WHERE id IN ({','.join('?' * len(chunk))})", [now, *chunk])
 
-    def match(self, terms: list[str]) -> dict[str, int]:
+    def match(self, terms: list[str], *, scores: dict[str, float] | None = None) -> dict[str, int]:
         words = list(dict.fromkeys(t.strip().lower() for t in terms if t and t.strip()))
         hits: dict[str, int] = {}
         for word in words:
             if self.fts and len(word) >= 3:
-                rows = self.store.all("SELECT m.id FROM head_memory_fts f JOIN head_memory m ON m.seq = f.rowid "
+                # FTS 열 순서는 한 줄·본문·키워드다. 같은 낱말의 조사 유무는 더 좋은 쪽만 센다.
+                rows = self.store.all("SELECT m.id, -bm25(head_memory_fts, 2, 1, 4) AS score "
+                                      "FROM head_memory_fts f JOIN head_memory m ON m.seq = f.rowid "
                                       "WHERE head_memory_fts MATCH ?", (_fts_phrase(word),))
+                if scores is not None:
+                    for row in rows:
+                        mid = row["id"]
+                        scores[mid] = max(scores.get(mid, 0.0), row["score"])
             else:
                 pattern = "%" + _escape_like(word) + "%"
                 rows = self.store.all("SELECT id FROM head_memory WHERE line LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\' "

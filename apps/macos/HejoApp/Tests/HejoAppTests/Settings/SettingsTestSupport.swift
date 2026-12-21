@@ -198,6 +198,23 @@ final class FakeSettingsAPI: SettingsServerAPI, @unchecked Sendable {
     /// 다시 만들기에서 차례로 던질 오류(비면 정상 처리).
     var rebuildFailures: [SettingsAPIError] = []
     var hireTemplateState = ""
+    var ratingFeedbackState = true
+    var ratingFeedbackFailure: SettingsAPIError?
+
+    func ratingFeedback() async throws -> Bool {
+        log("GET /ratings/feedback")
+        if let ratingFeedbackFailure { throw ratingFeedbackFailure }
+        return lock.withLock { ratingFeedbackState }
+    }
+
+    func setRatingFeedback(enabled: Bool) async throws -> Bool {
+        log("PUT /ratings/feedback {enabled=\(enabled)}")
+        if let ratingFeedbackFailure { throw ratingFeedbackFailure }
+        return lock.withLock {
+            ratingFeedbackState = enabled
+            return ratingFeedbackState
+        }
+    }
     /// 프로젝트 구성원(정리 담당·고용 템플릿이 될 수 없다).
     var members: Set<String> = []
     var headReadFailure: SettingsAPIError?

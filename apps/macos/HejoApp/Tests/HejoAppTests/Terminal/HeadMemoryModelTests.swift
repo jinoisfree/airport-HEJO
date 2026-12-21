@@ -8,7 +8,7 @@ import Testing
 
 // MARK: 가짜 서버
 
-private actor FakeHeadMemoryServer: HeadMemoryService {
+actor FakeHeadMemoryServer: HeadMemoryService {
     nonisolated let memoryServerKey = "fake-server"
 
     struct ListCall: Equatable, Sendable {
@@ -57,6 +57,23 @@ private actor FakeHeadMemoryServer: HeadMemoryService {
     }
 
     func fail(_ route: String, with error: HejoError?) { failures[route] = error }
+
+    func headUsage() throws -> HeadUsage {
+        if let error = failures["usage"] { throw error }
+        return HeadUsage(recent: 0, unused: 0, archived: 0)
+    }
+
+    func headSkills() throws -> [HeadSkill] {
+        if let error = failures["skills"] { throw error }
+        return []
+    }
+
+    func ratingSummary() throws -> RatingSummary {
+        if let error = failures["summary"] { throw error }
+        let empty = RatingAggregate(count: 0, score: nil)
+        return RatingSummary(overall: empty, employees: [], headWithMemory: empty,
+                             headWithoutMemory: empty, badMemories: [])
+    }
 
     func head() async throws -> Head {
         headCalls += 1

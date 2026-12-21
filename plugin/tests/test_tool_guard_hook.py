@@ -137,7 +137,7 @@ def test_real_guard_blocks_only_the_wake_session(plugin_root):
 
 
 def test_register_adds_the_guard_alongside_the_tools(plugin_root, monkeypatch):
-    """`register(ctx)` 전체를 돌려도 훅이 하나 등록되고 도구 등록은 그대로다."""
+    """`register(ctx)` 전체를 돌려도 필수 훅과 선택 훅이 등록되고 도구 등록은 그대로다."""
     from unittest.mock import Mock
 
     adapter = sys.modules.get(ROOT_NAME + ".hejo_app.adapter") or importlib.import_module(ROOT_NAME + ".hejo_app.adapter")
@@ -147,6 +147,7 @@ def test_register_adds_the_guard_alongside_the_tools(plugin_root, monkeypatch):
     monkeypatch.setattr(adapter, "head_home_profile", lambda: "default")
     ctx = Mock(profile_name="default")
     plugin_root.register(ctx)
-    assert [call.args[0] for call in ctx.register_hook.call_args_list] == ["pre_tool_call"]
+    assert sorted(call.args[0] for call in ctx.register_hook.call_args_list) == [
+        "on_skill_lifecycle", "post_compaction", "pre_tool_call"]
     assert HEAD_TOOLSET in [call.kwargs["name"] for call in ctx.register_tool.call_args_list]
     assert runtime.guard_ready("default") is True

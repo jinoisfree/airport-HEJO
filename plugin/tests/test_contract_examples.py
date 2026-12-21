@@ -1,7 +1,7 @@
 """공용 예시 시험(핸드오프 8절): `docs/api-examples/plugin/`을 읽는 것만으로 통과하지 못하게, 플러그인이 Hermes에 등록하는 공개
 라우터를 테스트용 앱에 붙여 ASGI 클라이언트로 요청 예시를 실제로 보낸다.
 
-보호하는 계약: 4절 경로 표(74행)와 라우터의 양방향 일치, 5–7절의 응답 모양(키 집합·값 종류)·상태 코드, 12절 오류 코드, 11절 이벤트 9종.
+보호하는 계약: 4절 경로 표·6절 확장 경로와 라우터의 양방향 일치, 5–7절의 응답 모양(키 집합·값 종류)·상태 코드, 12절 오류 코드, 11절 이벤트 10종.
 핸들러 함수는 직접 부르지 않는다. 확인한 예시 수가 시험 대상 수와 다르면 실패한다(조용한 건너뜀 금지).
 """
 
@@ -103,10 +103,16 @@ def test_no_route_parameter_is_named_profile():
 
 
 def test_registered_routes_equal_contract_route_table():
-    """라우터가 실제로 등록한 (메서드, 경로)와 계약 4절 경로 표가 양방향으로 같다(1단계 C7이 못 잡는 행 삭제 보완)."""
+    """라우터가 실제로 등록한 (메서드, 경로)와 계약 4절 경로 표 및 6절 확장 경로가 양방향으로 같다(1단계 C7이 못 잡는 행 삭제 보완)."""
     table = contract_route_table()
     registered = registered_routes()
     assert len(table) == 95  # 전용 인증 화면 GET·POST 포함
+    section = CONTRACT.read_text(encoding="utf-8").split("## 6. 경로별 규칙", 1)[1].split("## 7.", 1)[0]
+    extra = {(method, path) for methods, path in re.findall(
+        r"^- (GET·PUT|GET|PUT) (/(?:head/usage|head/skills|messages/\{id\}/rating|ratings/summary|ratings/feedback)) ",
+        section, re.MULTILINE) for method in methods.split("·")}
+    assert len(extra) == 6
+    table |= extra
     assert registered - table == set(), f"계약 표에 없는 경로가 등록됨: {sorted(registered - table)}"
     assert table - registered == set(), f"등록되지 않은 계약 경로: {sorted(table - registered)}"
 
@@ -181,6 +187,8 @@ async def _prepare(env: Env, name: str) -> None:
         secure._items.pop(pending.id)
         pending.id = "sin_example_1"
         secure._items[pending.id] = pending
+    elif name == "messages-list-ok.json":
+        assert await env.ok(await env.put("/messages/msg_example_12/rating", {"rating": "good"})) == {"rating": "good"}
     elif name in {"agent-photo-read-ok.json", "agent-photo-delete-ok.json"}:
         put = json.loads((PLUGIN_EXAMPLES / "agent-photo-put-ok.json").read_text())
         await env.ok(await env.put(put["path"], put["request"]["body"]))

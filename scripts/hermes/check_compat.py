@@ -127,6 +127,19 @@ def validate(value: Any, schema: dict[str, Any], root: dict[str, Any], where: st
     return errors
 
 
+def _valid_hooks(src: Path) -> set[str]:
+    """후보 코드를 실행하지 않고 정적 등록 목록만 읽는다."""
+    source = _module_file(src, "hermes_cli.plugins")
+    if source:
+        for node in ast.parse(source.read_text(encoding="utf-8")).body:
+            if isinstance(node, (ast.Assign, ast.AnnAssign)):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                if (any(isinstance(t, ast.Name) and t.id == "VALID_HOOKS" for t in targets)
+                        and isinstance(node.value, (ast.Set, ast.List, ast.Tuple))):
+                    return {v.value for v in node.value.elts if isinstance(v, ast.Constant) and isinstance(v.value, str)}
+    return set()
+
+
 def run_static(src: Path, surface_path: Path, report: Report) -> None:
     surface = json.loads(surface_path.read_text(encoding="utf-8"))
     modules, names = _public_entries(src)
@@ -155,6 +168,10 @@ def run_static(src: Path, surface_path: Path, report: Report) -> None:
                 ok = {"name", "toolset", "schema", "handler"} <= args
             report.add(ok or not context["required"], "PluginContext." + key,
                        "" if ok else "선택 표면 미확인. 개발실과 기기 도구 미지원", always=True)
+        hooks = _valid_hooks(src) if exposed and "register_hook" in members else set()
+        for hook in context.get("optional_hooks", []):
+            report.add(True, "PluginContext.register_hook " + hook,
+                       "선택 훅 확인" if hook in hooks else "선택 훅 미확인", always=True)
     openrpc = json.loads((src / "apps" / "shared" / "src" / "gateway-contract.openrpc.json").read_text(encoding="utf-8"))
     canonical = {m["name"]: m for m in openrpc.get("x-canonical-methods", [])}
     legacy = {m["name"]: m for m in openrpc.get("methods", [])}

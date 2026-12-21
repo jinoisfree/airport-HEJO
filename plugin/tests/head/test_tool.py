@@ -11,6 +11,7 @@ import json
 import pytest
 
 from harness import async_test, make_env, new_topic
+from hejo_app.constants import HEAD_MEMORY_GEN
 from hejo_app.head.connect import (
     ARCHIVED,
     BAD_TARGET,
@@ -216,6 +217,15 @@ def test_schema_is_one_command_object():
                    "record", "remind_at", "requested", "remind {memory_id, remind_at, requested?}"):
         assert phrase in TOOL_SCHEMA["description"]
     assert refuse("사유") == '{"ok":false,"error":"사유"}'
+
+
+def test_note_and_skill_guidance():
+    description = TOOL_SCHEMA["description"]
+    assert "사실·결정·기록은 hejo_head의 note로" in description
+    assert "반복하는 일의 요령은 Hermes 스킬로" in description
+    assert "비밀 값은 어디에도 적지 않습니다" in description
+    assert "스킬도 허락이 아닙니다" in description
+    assert "Hermes 기본 기억이 아니라" not in description
 
 
 def test_connect_mail_guidance():
@@ -486,7 +496,7 @@ def test_note_is_user_confirmed_and_replaces_an_old_item(w):
     assert row == {"memory_id": row["memory_id"], "kind": "decision", "line": "견적은 주 단위"}
     new = w.mem.get(row["memory_id"])
     assert (new.body, new.keywords, new.project_id, new.topic_id) == ("사용자 지시", ("정리됨",), w.p1, w.t_work)
-    assert (new.user_confirmed, new.sensitive, new.gen, new.valid_from) == (True, False, 1, NOW)
+    assert (new.user_confirmed, new.sensitive, new.gen, new.valid_from) == (True, False, HEAD_MEMORY_GEN, NOW)
     assert w.mem.sources(new.id) == (MemorySource(w.t_head, 1, 1, ("hera",)),)
     assert w.mem.history(new.id)[-1].reason == "note"
     replaced = w.mem.get(old.id)

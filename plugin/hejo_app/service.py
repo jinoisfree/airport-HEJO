@@ -44,7 +44,9 @@ from .constants import (
     CLIENT_MESSAGE_TTL_SECONDS,
     CUSTOMER_CHANNEL_SOURCES,
     FINANCE_PROJECT_KIND,
+    HIRE_PROFILE,
     MEMBERS_ADD_MAX,
+    MEMORY_PROFILE,
     MESSAGES_LIMIT_DEFAULT,
     MESSAGES_LIMIT_MAX,
     PENDING_MAX_ITEMS,
@@ -71,6 +73,7 @@ from .views import Views, approval_choices
 
 
 log = logging.getLogger("hejo_app")
+_INTERNAL_ROLES = {HIRE_PROFILE: "hire_template", MEMORY_PROFILE: "memory_profile"}
 
 
 def _parse_since(value: Any) -> datetime:
@@ -257,36 +260,53 @@ class Service:
         known = {p.name: p for p in await self._hermes(self.runner.list_profiles)}
         if internal:
             return known
-        hidden = self._internal_profiles()
+        hidden = self._internal_profiles(known)
         return {name: info for name, info in known.items() if name not in hidden}
 
-    def _internal_profiles(self) -> set[str]:
+    def _internal_profiles(self, known: dict[str, HermesProfile] | None = None) -> set[str]:
         names = {hire_template.get(self.store)}
         if self.head is not None:
             names.add(self.head.mem.state().memory_profile)
+        if known is None or _INTERNAL_ROLES.keys() & known.keys():
+            names.update(_INTERNAL_ROLES.keys() - self.internal_conflicts())
         return names - {""}
 
-    def _role(self, profile: str, *, skip: str = "") -> str | None:
-        """그 프로필이 이미 맡은 역할(내부 프로필 지정을 막는 것) 하나: head | memory_profile | hire_template | finance_lead |
-        dev_lead | member. 없으면 None. `skip`은 지금 지정하려는 역할이다. 헤드·정리 담당·고용 템플릿·금융 총괄·개발팀장·구성원의
-        겹침 판정은 이 한 곳에서 한다(`hire_template.py`와 `head/scope.py`는 자기 값만 안다)."""
+    def _assigned_roles(self) -> dict[str, str]:
         state = self.head.mem.state() if self.head is not None else None
         with state_for(self.store, read_only=True) as finance_state:
             finance = finance_lead.current(finance_state)[0]
         jobs = self.studio_jobs
-        roles = (
-            ("head", state.profile if state else ""),
-            ("memory_profile", state.memory_profile if state else ""),
-            ("hire_template", hire_template.get(self.store)),
-            ("finance_lead", finance),
-            ("dev_lead", (jobs._designated("local") if jobs is not None else None) or ""),
-        )
-        for role, holder in roles:
+        return {
+            "head": state.profile if state else "",
+            "memory_profile": state.memory_profile if state else "",
+            "hire_template": hire_template.get(self.store),
+            "finance_lead": finance,
+            "dev_lead": (jobs._designated("local") if jobs is not None else None) or "",
+        }
+
+    def internal_conflicts(self) -> set[str]:
+        """다른 역할을 맡은 전용 이름은 기존 배정을 유지하고 자동 확보에서 제외한다."""
+        conflicts = {holder for role, holder in self._assigned_roles().items()
+                     if holder in _INTERNAL_ROLES and _INTERNAL_ROLES[holder] != role}
+        # 프로젝트에 배치하지 않은 기존 고용 직원도 자동 원본이나 정리 담당으로 삼지 않는다.
+        conflicts.update(row["profile"] for row in self.store.all(
+            "SELECT profile FROM project_members WHERE profile IN (?, ?) "
+            "UNION SELECT name FROM hired_profiles WHERE name IN (?, ?)",
+            (HIRE_PROFILE, MEMORY_PROFILE, HIRE_PROFILE, MEMORY_PROFILE),
+        ))
+        return conflicts
+
+    def _role(self, profile: str, *, skip: str = "") -> str | None:
+        """명시한 역할과 기존 구성원이 자동 내부 역할보다 우선한다. `skip`은 지금 지정하려는 역할이다."""
+        for role, holder in self._assigned_roles().items():
             if role != skip and holder == profile:
                 return role
         if self.store.one("SELECT 1 FROM project_members WHERE profile = ? LIMIT 1", (profile,)):
             return "member"
-        return None
+        role = _INTERNAL_ROLES.get(profile)
+        if role and self.store.one("SELECT 1 FROM hired_profiles WHERE name = ?", (profile,)):
+            return None
+        return role if role != skip else None
 
     def _now_epoch(self) -> int:
         return int(self.clock.now().timestamp())
@@ -988,7 +1008,7 @@ class Service:
             pages.SqlSource(self.store, "messages", "seq", "topic_id = ?", (topic_id,)),
             pages.CursorScope("messages", topic_id),
             limit=limit, before=query.get("before"), after=query.get("after"),
-            default_to_end=True, render=self.views.message, now=self._now_epoch(),
+            default_to_end=True, render=self.views.rated_message, now=self._now_epoch(),
         )
 
     def _attachment_rows(self, topic_id: str, ids: list[str]) -> list[Any]:
@@ -1710,7 +1730,11 @@ class Service:
         known = await self._profiles(internal=True)
         if name in known:
             raise errors.ApiError(409, "profile_exists", "같은 이름의 Hermes 프로필이 이미 있습니다.", {"name": name})
-        clone_from = hire_template.clone_source(self.store, known)  # 지정된 템플릿이 사라졌으면 409(기본 프로필로 대신하지 않는다)
+        if name in _INTERNAL_ROLES:
+            raise errors.invalid_request("내부 프로필 이름으로 직원을 고용할 수 없습니다.", "name")
+        clone_from, fallback = await asyncio.to_thread(
+            hire_template.resolve_source, self.store, self.admin, known, self.internal_conflicts()
+        )
 
         try:
             await self._hermes_exists_aware(self.admin.create_profile, name, description=template.description, clone_from=clone_from)
@@ -1751,6 +1775,7 @@ class Service:
             "needs_connection": needs_connection,
             "skills_enabled": skills_enabled,
             "skills_unavailable": skills_unavailable,
+            **({"fallback_reason": fallback} if fallback else {}),
         }
 
     async def _hermes_exists_aware(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:

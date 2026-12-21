@@ -230,7 +230,7 @@ async def test_t01_4_memory_status_fields_without_content(tmp_path):
         status = view.json()["memory"]
         assert set(status) == STATUS_KEYS
         assert (status["items"], status["queued"], status["failed"], status["gen"], status["paused"], status["pause_reason"]) == (
-            1, 0, 0, 1, False, None)
+            1, 0, 0, 2, False, None)
         assert status["last_summary_at"] is not None and status["last_consolidated_at"] is None
         assert "표식비공개" not in view.text and "주제" not in view.text
 
@@ -849,7 +849,7 @@ async def test_t10_3_outdated_rebuilds_only_topics_with_older_generation(tmp_pat
         await talk(env, new_topic_id, "새표식 대화", ["atlas"])
         await digest(env)
         old = next(m for m in await memory(env) if m["line"] == "옛 요약")
-        assert old["gen"] == 1
+        assert old["gen"] == 2
         env.runtime.head.mem.update(old["id"], gen=0)  # 이전 정리 방식으로 만든 항목
         before = len(prompts(env))
         env.fake.script(SCRIBE, reply(summary("옛 요약 새 판")))
@@ -857,7 +857,7 @@ async def test_t10_3_outdated_rebuilds_only_topics_with_older_generation(tmp_pat
         await env.runtime.head.worker.drain()
         asked = prompts(env)[before:]
         assert len(asked) == 1 and "옛표식 대화" in asked[0] and "새표식 대화" not in asked[0]
-        assert sorted((m["line"], m["gen"]) for m in await memory(env)) == [("새 요약", 1), ("옛 요약 새 판", 1)]
+        assert sorted((m["line"], m["gen"]) for m in await memory(env)) == [("새 요약", 2), ("옛 요약 새 판", 2)]
 
 
 # -- REQ-HEAD-11 정리 시간 ----------------------------------------------------------------------------------------------
@@ -1059,8 +1059,8 @@ def test_t13_2_schema_version_is_unchanged(tmp_path):
     from hejo_app.store import Store
 
     store = Store(tmp_path / "hejo_app" / "hejo.db", TestClock())
-    assert store.schema_version == 3
-    assert store.scalar("SELECT COUNT(*) FROM schema_version") == 3
+    assert store.schema_version == 4
+    assert store.scalar("SELECT COUNT(*) FROM schema_version") == 4
     store.close()
 
 
@@ -1076,7 +1076,7 @@ async def test_t15_hire_template_clone_source_hidden_everywhere_and_errors(tmp_p
         template = await _template_id(env)
         assert await env.ok(await env.get("/hire-template")) == {"profile": ""}
         await env.ok(await env.post("/hire", {"template": template, "name": "luna"}), 201)
-        assert env.fake.calls_of("create_profile")[-1]["clone_from"] == "default"  # 미지정이면 기본 프로필 복제
+        assert env.fake.calls_of("create_profile")[-1]["clone_from"] == "hejo-hire"  # 미지정이면 고용 전용 프로필 복제
         assert await env.ok(await env.put("/hire-template", {"profile": "blank"})) == {"profile": "blank"}
         assert await env.ok(await env.get("/hire-template")) == {"profile": "blank"}
         await env.ok(await env.post("/hire", {"template": template, "name": "kai"}), 201)
@@ -1111,7 +1111,7 @@ async def test_t15_hire_template_clone_source_hidden_everywhere_and_errors(tmp_p
         assert len(env.fake.calls_of("create_profile")) == created and "zed" not in env.fake.profiles
         assert await env.ok(await env.put("/hire-template", {"profile": ""})) == {"profile": ""}
         await env.ok(await env.post("/hire", {"template": template, "name": "zed"}), 201)
-        assert env.fake.calls_of("create_profile")[-1]["clone_from"] == "default"
+        assert env.fake.calls_of("create_profile")[-1]["clone_from"] == "hejo-hire"
 
 
 # -- REQ-HEAD-16 정리 담당 프로필 ---------------------------------------------------------------------------------------
@@ -1146,8 +1146,8 @@ async def test_t16_memory_profile_runs_maintenance_is_hidden_and_pauses_when_mis
 
         cleared = await env.ok(await env.put("/head", {"profile": HEAD, "revision": revision, "memory_profile": ""}))
         assert cleared["memory_profile"] == "" and cleared["memory"]["paused"] is False
-        env.fake.script(HEAD, reply(summary("헤드 프로필이 쓴 요약")))
+        env.fake.script("hejo-memory", reply(summary("전용 프로필이 쓴 요약")))
         await env.runtime.head.worker.drain()
         maint = [c for c in env.fake.calls_of("open_session") if c["title"] == HEAD_MAINT_SESSION_TITLE]
-        assert [c["profile"] for c in maint] == [SCRIBE, HEAD]  # 미지정이면 헤드 프로필의 정리 전용 세션
-        assert "헤드 프로필이 쓴 요약" in [m["line"] for m in await memory(env)]
+        assert [c["profile"] for c in maint] == [SCRIBE, "hejo-memory"]  # 미지정이면 정리 전용 프로필
+        assert "전용 프로필이 쓴 요약" in [m["line"] for m in await memory(env)]

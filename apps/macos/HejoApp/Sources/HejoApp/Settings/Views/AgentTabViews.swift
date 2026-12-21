@@ -84,6 +84,10 @@ private struct HireSheet: View {
     private func hired(_ result: SettingsHireResult) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(HireText.hired(result.displayName)).font(.headline)
+            if result.fallbackReason == "internal_profile_unavailable" {
+                Text("고용 전용 프로필을 사용할 수 없어 기본 프로필을 복제했어요.")
+                    .font(.callout).foregroundStyle(.orange)
+            }
             if !result.needsConnection.isEmpty {
                 Text(HireText.needsConnection(result.needsConnection)).font(.callout).foregroundStyle(.secondary)
             }

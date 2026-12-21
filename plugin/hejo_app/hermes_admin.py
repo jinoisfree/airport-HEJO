@@ -167,10 +167,12 @@ class HermesAdminAdapter:
         return found[1] if found is not None else None
 
     # -- 고용 --------------------------------------------------------------------------------------------------
-    def create_profile(self, name: str, *, description: str | None, clone_from: str = "default") -> None:
+    def create_profile(self, name: str, *, description: str | None, clone_from: str | None = "default") -> None:
         if not valid_profile_name(name) or name != name.strip() or name == "default":
             raise HermesError("새 프로필 이름이 Hermes 규칙에 맞지 않습니다.")
-        params: dict[str, Any] = {"name": name, "clone_from": clone_from}
+        params: dict[str, Any] = {"name": name}
+        if clone_from is not None:
+            params["clone_from"] = clone_from
         if description:
             params["description"] = description
         try:
@@ -255,8 +257,17 @@ class HermesAdminAdapter:
 
             disabled = (load_config().get("skills") or {}).get("disabled") or []
             disabled = {str(s).lower() for s in disabled} if isinstance(disabled, list) else set()
-            names = sorted({str(s["name"]) for s in find_all_skills(skip_disabled=True) if isinstance(s, dict) and s.get("name")})
-            return [Skill(name=n, enabled=n.lower() not in disabled) for n in names]
+            descriptions: dict[str, str] = {}
+            for row in find_all_skills(skip_disabled=True):
+                name = row.get("name") if isinstance(row, dict) else None
+                if not isinstance(name, str) or not name.strip():
+                    continue
+                description = row.get("description")
+                descriptions.setdefault(name, description if isinstance(description, str) else "")
+            return [
+                Skill(name=name, enabled=name.lower() not in disabled, description=description)
+                for name, description in sorted(descriptions.items())
+            ]
 
         return self._public(profile, work)
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+from fake_hermes import FakeHermes
 from hejo_app.head.scope import Scope
 from hejo_app.head.types import (
     KIND_DECISION,
@@ -43,6 +44,19 @@ def test_assign_and_clear_bump_revision(mem):
     assert (st.profile, st.memory_profile, st.revision) == ("", "", 3)
     assert sc.head() == ""
     assert sc.memory_profile() == ""
+
+
+def test_maintenance_respects_explicit_names_and_existing_roles(mem):
+    sc = Scope(mem)
+    admin = FakeHermes()
+    sc.assign("hera", "hejo-memory")
+    assert sc.resolve_maintenance(admin, {"hera"}, set()) == ("", None)
+    sc.assign("hera", "")
+    known = {"hera", "hejo-memory"}
+    assert sc.resolve_maintenance(admin, known, {"hejo-memory"}) == ("hera", "internal_profile_unavailable")
+    assert sc.resolve_maintenance(admin, known, set()) == ("hejo-memory", None)
+    assert not admin.calls_of("create_profile")
+    assert mem.state().memory_profile == ""
 
 
 def test_assign_maint_owner_change_clears_session_and_profile_pause(mem):

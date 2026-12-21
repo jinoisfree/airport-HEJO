@@ -121,12 +121,12 @@ async def test_existing_v3_reopens_with_only_hash_and_ciphertext(hermes_home):
         store = env.runtime.store
         store.run("DROP TABLE agent_photos")
         store.run("INSERT INTO meta(key, value) VALUES ('example', 'kept')")
-        assert store.scalar("SELECT MAX(version) FROM schema_version") == 3
+        assert store.scalar("SELECT MAX(version) FROM schema_version") == 4
     async with make_env(hermes_home) as env:
         await env.ok(await env.put(PHOTO, {**DEVICE, "sealed": FIRST_IMAGE}))
     async with make_env(hermes_home) as env:
         store = env.runtime.store
-        assert store.scalar("SELECT MAX(version) FROM schema_version") == 3
+        assert store.scalar("SELECT MAX(version) FROM schema_version") == 4
         assert store.scalar("SELECT value FROM meta WHERE key = 'example'") == "kept"
         assert dict(store.one("SELECT * FROM agent_photos")) == {
             "profile": "atlas", "access_hash": hashlib.sha256(b"A" * 32).digest(), "sealed": b"B" * 29,

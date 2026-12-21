@@ -92,7 +92,54 @@ def test_rank_hits_then_updated_then_use_count(mem, scope, where, clock):
     clock.advance(60)
     newest = mem.add(kind="decision", line="사과나무 열매 따기", project_id=pid, topic_id=ta)
     s = Search(mem, scope)
+    if mem.fts:
+        # 같은 열에 한 번씩만 맞으면 BM25의 길이 보정으로 짧은 줄부터.
+        assert _ids(s.search("사과나무 배나무", touch=False)) == [two.id, old_high.id, old_low.id, newest.id]
+    mem.fts = False
     assert _ids(s.search("사과나무 배나무", touch=False)) == [two.id, newest.id, old_high.id, old_low.id]
+
+
+def test_bm25_column_weights_and_recall_context(mem, seed, scope, where, clock):
+    pid, ta, tb = where
+    other = seed.project("다른 프로젝트")
+    keyword = mem.add(kind="decision", line="준비물", keywords=("망원경",), project_id=pid, topic_id=ta)
+    clock.advance(1)
+    line = mem.add(kind="decision", line="망원경", body="준비물", project_id=pid, topic_id=ta)
+    clock.advance(1)
+    body = mem.add(kind="decision", line="준비물", body="망원경", project_id=pid, topic_id=ta)
+    clock.advance(1)
+    nearby = mem.add(kind="decision", line="준비물", keywords=("망원경",), project_id=pid, topic_id=tb)
+    clock.advance(1)
+    far = mem.add(kind="decision", line="준비물", keywords=("망원경",), project_id=other, topic_id=seed.topic(other))
+    s = Search(mem, scope)
+    if mem.fts:
+        assert _ids(s.search("망원경", touch=False, topic_id=ta)) == [keyword.id, line.id, body.id]
+        assert _ids(s.search("망원경", touch=False, recall_topic_id=ta)) == [
+            keyword.id, line.id, body.id, nearby.id, far.id,
+        ]
+    mem.fts = False
+    assert _ids(s.search("망원경", touch=False, recall_topic_id=ta)) == [
+        far.id, nearby.id, body.id, line.id, keyword.id,
+    ]
+
+
+def test_recall_archived_only_after_visible_current_miss(mem, scope, where):
+    pid, ta, tb = where
+    current = mem.add(kind="decision", line="망원경", project_id=pid, topic_id=tb)
+    mem.update(current.id, status="stale")
+    old = {}
+    for status in ("archived", "superseded", "removed"):
+        item = mem.add(kind="decision", line="망원경", project_id=pid, topic_id=ta)
+        mem.update(item.id, status=status)
+        old[status] = item.id
+    s = Search(mem, scope)
+    assert _ids(s.search("망원경", recall_topic_id=ta)) == [current.id]
+    assert mem.get(old["archived"]).use_count == 0
+    scope.hidden.add(current.id)
+    assert s.search("망원경", topic_id=ta) == []
+    assert _ids(s.search("망원경", recall_topic_id=ta)) == [old["archived"]]
+    scope.hidden.add(old["archived"])
+    assert s.search("망원경", recall_topic_id=ta) == []
 
 
 def test_particle_form_does_not_inflate_hits(mem, scope, where, clock):

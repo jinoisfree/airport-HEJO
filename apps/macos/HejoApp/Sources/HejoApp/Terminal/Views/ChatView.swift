@@ -666,6 +666,11 @@ struct MessageRow: View {
                 }
             }
 
+            if AnswerRatingModel.canRate(message) {
+                AnswerRatingView(message: message, model: model)
+                    .bubbleWidth(.bubble)
+            }
+
             // 헤드의 답이면 위임 줄(V7.7 `delegations`): 답 아래 위임마다 한 줄, 누르면 그 주제로 간다.
             if let links = message.delegations, !links.isEmpty {
                 // 라이트는 위임 링크만 표시한다. 빈 값은 현재 주제로 대체하지 않고 사진 읽기를 막는다.

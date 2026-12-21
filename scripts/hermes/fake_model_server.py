@@ -11,10 +11,11 @@
 - `[[bridge-probe]]`: 시험 도구 `hejo_bridge_probe`를 두 차례 스트리밍 호출한다(`--bridge-events`). 첫 응답은 직접 보이면 직접,
   아니면 대행 도구 `tool_call`로, 그 결과를 받은 다음 응답은 항상 `tool_call` 대행으로 부른다.
 - `--agent-tools`에서만 HEJO_DELEGATE_10, HEJO_DELEGATE_11, HEJO_CODE_PAIR를 처리한다.
+- `--learning`에서는 복습·기억 도구·일반 대화의 학습 실측 각본만 사용한다.
 - 그 밖: 짧은 글 한 줄.
 
 금고는 요청 번호로 같은 턴에 한 번 대기하고, 그 밖의 도구 결과에는 마무리 글로 답한다.
-요청 본문·키는 기록하지 않고 경로·각본 이름·개수만 `--log`에 쓴다.
+요청 본문·키는 기록하지 않는다. 학습 실측에서는 인증 일치 여부·글자 수·복습 도구와 표식 유무도 기록한다.
 """
 
 from __future__ import annotations
@@ -43,6 +44,18 @@ SLOW_DELAY_SECONDS = 0.25
 _log_lock = threading.Lock()
 _log_path: str | None = None
 _agent_tools = False
+_learning = False
+
+SKILL_NAME = "hejo-probe-skill"
+SKILL_CONTENT = f"""---
+name: {SKILL_NAME}
+description: Check the learning probe in the isolated compatibility test.
+---
+
+# Learning probe
+
+When asked to check the learning probe, reply with the skill name.
+"""
 
 PAIR_CODE = """from hermes_tools import read_file
 left = read_file('hejo-left.txt')['text'].strip()
@@ -179,6 +192,79 @@ def _bridge_plan(body: dict, messages: list) -> tuple[str, dict]:
                                     "call_id": BRIDGE_CALLS[0], "split": True}
 
 
+def _message_text(message: dict) -> str:
+    content = message.get("content")
+    if isinstance(content, list):
+        return "".join(part.get("text") or "" for part in content if isinstance(part, dict))
+    return content or ""
+
+
+def _learning_result(text: str) -> str:
+    try:
+        result = json.loads(text)
+    except json.JSONDecodeError:
+        return "ok" if text.strip().lower() == "ok" else "error"
+    if isinstance(result, dict) and result.get("success") is True and not result.get("error"):
+        return "ok"
+    return "error"
+
+
+AUTO_SUMMARY = "hejo-auto-checkpoint"
+
+
+def _learning_plan(body: dict, authorization: str) -> tuple[str, dict, str]:
+    messages = body.get("messages") or []
+    texts = [_message_text(message) for message in messages]
+    user_index = next((i for i in reversed(range(len(messages))) if messages[i].get("role") == "user"), -1)
+    text = texts[user_index] if user_index >= 0 else ""
+    auth = "none" if not authorization else "match" if authorization == "Bearer fake-model-key" else "mismatch"
+    fields = f"auth={auth} chars={sum(map(len, texts))}"
+    functions = {tool["function"]["name"]: tool["function"] for tool in body.get("tools") or []
+                 if "function" in tool}
+    calls = []
+    if any(m.get("role") == "system" and "summarization agent creating a context checkpoint" in t
+           for m, t in zip(messages, texts)) and "[[learn:seed]]" in text:
+        return "learn_summary", {"text": "## Completed Actions\n" + AUTO_SUMMARY}, fields
+    if text.startswith("Review the conversation above"):
+        scenario, done = "learn_review", "Nothing to save."
+        fields += " memory=" + ("yes" if "memory" in functions else "no")
+        fields += " skill=" + ("yes" if "skill_manage" in functions else "no")
+        fields += " saw_marker=" + ("yes" if any("[[learn:context-marker]]" in t for t in texts) else "no")
+        if "skill_manage" in functions:
+            calls.append(("skill_manage", {"action": "create", "name": SKILL_NAME, "content": SKILL_CONTENT}))
+        note = "hejo-probe-review-note" if "memory" in functions else None
+    elif "[[learn:auto]]" in text:
+        scenario, done, note = "learn_auto", "learn-auto-ok", "hejo-auto-note"
+        fields += " summary=" + ("yes" if any(AUTO_SUMMARY in t for t in texts) else "no")
+    elif "[[learn:tool]]" in text:
+        scenario, done, note = "learn_tool", "learn-tool-ok", "hejo-probe-note"
+    elif "[[learn:plain]]" in text:
+        return "learn_plain", {"text": "learn-plain-ok"}, fields
+    else:
+        return "learn_other", {"text": "learn-default-ok"}, fields
+    if note:
+        calls.append(("memory", {"action": "add", "target": "memory", "content": note}))
+    # 각본은 한 번에 하나만 호출한다. 이전 턴의 결과와 요청에서 받은 이름은 기록하지 않는다.
+    results = [_learning_result(texts[i]) for i in range(user_index + 1, len(messages))
+               if messages[i].get("role") == "tool"]
+    fields += " results=" + (",".join(f"{name}:{state}" for (name, _), state in zip(calls, results)) or "none")
+    if len(results) >= len(calls):
+        return scenario, {"text": done}, fields
+    name, args = calls[len(results)]
+    properties = functions.get(name, {}).get("parameters", {}).get("properties")
+    if properties and "operations" in properties:
+        # 기억의 target은 묶음 전체에 적용하고 스킬의 name은 각 작업에 넣는다.
+        target = args.pop("target", None)
+        args = {"operations": [args]}
+        if target:
+            args["target"] = target
+    plan = {"tool": (name, args)}
+    if scenario == "learn_auto":
+        # 65536 토큰 창의 자동 압축 기준을 넘긴 도구 호출 한 건만 모사한다.
+        plan["prompt_tokens"] = 60000
+    return scenario, plan, fields
+
+
 def _plan(body: dict) -> tuple[str, dict]:
     """(각본 이름, 응답 계획). 계획은 `{"text": str}` 또는 `{"tool": (이름, 인자)}`."""
     messages = body.get("messages") or []
@@ -291,8 +377,9 @@ def _plan(body: dict) -> tuple[str, dict]:
     return "text", {"text": "안녕하세요. 가짜 모델의 답입니다."}
 
 
-def _usage() -> dict:
-    return {"prompt_tokens": 120, "completion_tokens": 12, "total_tokens": 132}
+def _usage(plan: dict) -> dict:
+    prompt = plan.get("prompt_tokens", 120)
+    return {"prompt_tokens": prompt, "completion_tokens": 12, "total_tokens": prompt + 12}
 
 
 class _Server(ThreadingHTTPServer):
@@ -339,9 +426,14 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             self._json(400, {"error": {"message": "bad json"}})
             return
-        name, plan = _plan(body)
+        if _learning:
+            name, plan, fields = _learning_plan(body, self.headers.get("Authorization", ""))
+        else:
+            name, plan = _plan(body)
+            fields = ""
         stream = bool(body.get("stream"))
-        _log(f"POST {path} scenario={name} stream={stream} messages={len(body.get('messages') or [])}")
+        line = f"POST {path} scenario={name} stream={stream} messages={len(body.get('messages') or [])}"
+        _log(f"{line} {fields}" if fields else line)
         model = str(body.get("model") or MODEL_IDS[0])
         if stream:
             self._stream(model, plan)
@@ -359,7 +451,7 @@ class Handler(BaseHTTPRequestHandler):
         else:
             message["content"] = plan["text"]
         self._json(200, {"id": "chatcmpl-hejo", "object": "chat.completion", "created": int(time.time()), "model": model,
-                         "choices": [{"index": 0, "message": message, "finish_reason": finish}], "usage": _usage()})
+                         "choices": [{"index": 0, "message": message, "finish_reason": finish}], "usage": _usage(plan)})
 
     def _stream(self, model: str, plan: dict) -> None:
         self.send_response(200)
@@ -392,16 +484,19 @@ class Handler(BaseHTTPRequestHandler):
                 tool_name, args = plan["tool"]
                 chunk({"tool_calls": [{"index": 0, "id": plan.get("call_id", f"call_{int(time.time() * 1000)}"), "type": "function",
                                        "function": {"name": tool_name, "arguments": json.dumps(args, ensure_ascii=False)}}]})
-                chunk({}, "tool_calls", _usage())
+                chunk({}, "tool_calls", _usage(plan))
             elif plan.get("slow"):
                 for _ in range(SLOW_CHUNKS):
                     chunk({"content": "천천히 "})
                     time.sleep(SLOW_DELAY_SECONDS)
-                chunk({}, "stop", _usage())
+                chunk({}, "stop", _usage(plan))
+            elif _learning:
+                chunk({"content": plan["text"]})
+                chunk({}, "stop", _usage(plan))
             else:
                 for piece in plan["text"].split(" "):
                     chunk({"content": piece + " "})
-                chunk({}, "stop", _usage())
+                chunk({}, "stop", _usage(plan))
             self.wfile.write(b"data: [DONE]\n\n")
             self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError):
@@ -409,15 +504,17 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main() -> int:
-    global _log_path, _agent_tools
+    global _log_path, _agent_tools, _learning
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--port", type=int, default=0, help="0이면 임의 포트")
     parser.add_argument("--port-file", required=True, help="실제 포트를 적을 파일")
     parser.add_argument("--log", default=None)
     parser.add_argument("--agent-tools", action="store_true", help="위임·코드 실행 검사 각본 사용")
+    parser.add_argument("--learning", action="store_true", help="학습 실측 각본 사용")
     args = parser.parse_args()
     _log_path = args.log
     _agent_tools = args.agent_tools
+    _learning = args.learning
     server = _Server(("127.0.0.1", args.port), Handler)
     with open(args.port_file, "w", encoding="utf-8") as handle:
         handle.write(str(server.server_address[1]))

@@ -25,7 +25,7 @@ import Testing
         server.stub(.response(status: 200, headers: ["date": header], body: body))
         let before = Date()
         let health = try await client.health()
-        try #require(health.schemaVersion == 3)
+        try #require(health.schemaVersion == 4)
         try #require(ServerDisplayClock.adjusted(before) <= serverTime)
         try #require(ServerDisplayClock.adjusted(Date()) >= serverTime)
 
