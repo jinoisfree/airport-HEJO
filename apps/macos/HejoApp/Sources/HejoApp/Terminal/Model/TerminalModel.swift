@@ -224,7 +224,12 @@ final class TerminalModel {
     }
     // MARK: 화면이 읽는 상태
 
-    private(set) var phase: TerminalConnectionPhase = .connecting
+    private(set) var phase: TerminalConnectionPhase = .connecting {
+        didSet {
+            if case .connected = phase { return }
+            browserHistory.clear()
+        }
+    }
     private(set) var authProviders: [AuthProvider] = []
     private(set) var eventStream: EventStreamStatus = .idle
     private(set) var projects = ListState<Project>()
@@ -251,7 +256,17 @@ final class TerminalModel {
     // 같은 대기 카드가 헤드와 직원 대화, 펫에 함께 보일 수 있다.
     @ObservationIgnored private var respondingIDs: Set<String> = []
     private(set) var selectedProjectID: String? { didSet { if oldValue != selectedProjectID { syncSecureInputs() } } }
-    private(set) var selectedTopicID: String? { didSet { if oldValue != selectedTopicID { syncSecureInputs() } } }
+    let browserHistory = BrowserPreviewHistory()
+    private(set) var browserScrollTarget: String?
+    private(set) var browserScrollRevision = 0
+    private(set) var selectedTopicID: String? {
+        didSet {
+            guard selectedTopicID != oldValue else { return }
+            browserScrollTarget = nil
+            browserHistory.select(topicID: selectedTopicID)
+            syncSecureInputs()
+        }
+    }
     private(set) var topicFilter: TopicFilter = .all
     /// 이륙 관측(TODAY 숫자, 펫이 읽는 알림용 이륙).
     private(set) var takeoff = TakeoffTracker()
@@ -305,7 +320,17 @@ final class TerminalModel {
     /// 내장 금융 공간(`kind: finance`, V7.4). `GET /projects` 목록에 없어 따로 든다. 이 세션에서 금융 공간을 알기 전에는 `nil`.
     private(set) var financeProject: Project?
     /// 헤드 지정과 헤드 기억 상태(`GET /head`, V7.5). 연결한 뒤 읽고 관제실을 열 때·설정을 닫을 때 다시 읽는다. 모르면 `nil`.
-    private(set) var head: Head? { didSet { if oldValue != head { syncSecureInputs() } } }
+    private(set) var head: Head? {
+        didSet {
+            guard oldValue != head else { return }
+            if oldValue?.profile != head?.profile || oldValue?.revision != head?.revision ||
+                oldValue?.projectID != head?.projectID {
+                browserHistory.clear()
+            }
+            syncSecureInputs()
+            syncBrowserHistory()
+        }
+    }
     /// 관제실(`kind: head`, 헤드 전용 내장 프로젝트, V7.6). `GET /projects` 목록에 없어 따로 든다. 아직 없거나 모르면 `nil`.
     private(set) var headProject: Project? { didSet { if oldValue?.id != headProject?.id { syncSecureInputs() } } }
     /// 관제 기록부(헤드 기억 화면)를 보는 중. 채팅 칸 대신 그린다.
@@ -704,6 +729,7 @@ final class TerminalModel {
         for task in topicLookups.values { task.cancel() }
         topicLookups.removeAll()
         awaitingTopic.removeAll()
+        browserHistory.clear()
         deletedTopics.removeAll()
         refreshingProjects.removeAll()
         refreshAgain.removeAll()
@@ -1186,7 +1212,9 @@ final class TerminalModel {
                     self?.recordDeletion(id, projectID: self?.selectedProjectID, connectionID: clients.plugin.connectionID)
                     break
                 }
-                self?.messages = ListState(state)
+                guard let self, self.selectedTopicID == id else { break }
+                self.messages = ListState(state)
+                self.syncBrowserHistory()
             }
         }
         Task { await loader.loadInitial() }
@@ -1694,6 +1722,23 @@ final class TerminalModel {
         }
     }
 
+    private func syncBrowserHistory() {
+        guard case .connected = phase, let topicID = selectedTopicID else { return }
+        if let error = messages.failure?.error {
+            switch error {
+            case .unauthorized, .pluginNotEnabled: browserHistory.clear()
+            case .forbidden, .notAMember, .notFound: browserHistory.remove(topicID: topicID)
+            default: break
+            }
+            return
+        }
+        guard messages.hasLoadedInitialPage else { return }
+        let profile = head?.isAssigned == true ? head?.profile : nil
+        let latest = BrowserPreview.latestHeadDeliveryID(in: messages.items, headProfile: profile)
+        browserHistory.sync(topicID: topicID, messages: messages.items, headProfile: profile,
+                            latestLiveDeliveryID: latest)
+    }
+
     // MARK: 입력창(I1–I10)
 
     /// 지금 주제의 입력창 상태.
@@ -1771,6 +1816,19 @@ final class TerminalModel {
         let body = snapshot.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let recipients = composerRecipient.explicitRecipients
         let ids = snapshot.uploadedAttachmentIDs
+        if presentation.mode == .full, ids.isEmpty, recipients == nil, head?.isAssigned == true,
+           selectedTopic?.defaultRecipient?.profile == head?.profile,
+           let request = BrowserPreviewRequest(body) {
+            if let id = browserHistory.reopen(topicID: topicID, past: request.past) {
+                browserScrollTarget = id
+                browserScrollRevision += 1
+                notice = nil
+            } else {
+                notice = "이 대화에서 다시 볼 브라우저 화면이 없어요."
+            }
+            mutateDraft(topicID) { $0.didSend(snapshot) }
+            return true
+        }
         if ids.isEmpty, recipients?.isEmpty != false, let context = navigation.context,
            let response = NaturalControl.handle(body, context: context) {
             notice = response
@@ -2185,6 +2243,7 @@ final class TerminalModel {
         notice = nil
         do {
             _ = try await plugin.deleteProject(id: id)
+            browserHistory.clear()
             runway.projectDeleted(id)
             if selectedProjectID == id { deselectProject() }
             _ = await projectsLoader?.remove(id: id)
@@ -2928,6 +2987,7 @@ extension TerminalModel: TopicDeletionObserver {
 
     private func applyTopicDeletion(_ id: String, projectID: String?) {
         guard let plugin = pluginClient, deletedTopics.insert(id).inserted else { return }
+        browserHistory.remove(topicID: id)
         let topic = displayedTopics.first { $0.id == id } ?? arrivalTopics[id] ?? (selectedTopicID == id ? selectedTopic : nil)
         let project = projectID ?? topic?.projectID ?? takeoff.knownProject[id] ?? pending.projectID(forTopic: id)
         if presentation.lastHeadTopic == id { presentation.lastHeadTopic = nil }

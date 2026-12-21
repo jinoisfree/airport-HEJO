@@ -117,6 +117,8 @@ class Head:
                 parts.append(note)
             if self.mem.answering_turn(topic_session_id) is not None:
                 parts.append(
+                    "대화 내용만으로 충분한 이전 답변의 설명이나 요약에는 브라우저를 열지 마세요. "
+                    "이번 요청에 웹 탐색이 필요할 때만 브라우저를 사용하고 이전 전달의 공유 탭을 임의로 열지 마세요. "
                     "인증이 예상되는 작업은 hejo_secure_input 툴셋의 hejo_browser로 시작하세요. "
                     "인증이 필요 없는 일반 탐색에는 Hermes 브라우저 도구를 사용하세요. 공유 탭은 HEJO 채팅에 표시됩니다. "
                     "저장된 로그인·카드는 browser_vault로만 입력하세요. 카드 입력은 사용자가 헤드 대화창에서 허용해야 하며 "

@@ -338,6 +338,11 @@ struct MessageList: View {
             .task(id: destination) {
                 if let destination { await settle(destination, proxy: proxy) }
             }
+            .onChange(of: model.browserScrollRevision) { _, _ in
+                guard let target = model.browserScrollTarget, topic.id == model.selectedTopicID else { return }
+                pinnedToBottom = false
+                proxy.scrollTo(target, anchor: .bottom)
+            }
             .onChange(of: state.failure) { _, failure in
                 if failure != nil { latestRequested = false }
             }
@@ -594,6 +599,7 @@ struct MessageBodyText: View {
 }
 
 struct MessageRow: View {
+    @Local private var rating = AnswerRatingModel()
     @Environment(\.isLightTerminal) private var light
     let message: Message
     let members: [Member]
@@ -641,7 +647,17 @@ struct MessageRow: View {
         let profile = message.authorProfile ?? ""
         let name = members.first { $0.profile == profile }?.displayNameOrProfile ?? profile
         return VStack(alignment: .leading, spacing: 4) {
-            AgentMessageHeader(profile: profile, name: name, time: TerminalFormat.clock(iso: message.createdAt))
+            HStack(spacing: 6) {
+                                AgentMessageHeader(profile: profile, name: name, time: TerminalFormat.clock(iso: message.createdAt))
+                    .lineLimit(1)
+                if AnswerRatingModel.canRate(message) {
+                    AnswerRatingView(message: message, model: model, rating: rating)
+                        .fixedSize()
+                }
+            }
+            if rating.failed && AnswerRatingModel.canRate(message) {
+                Text("평가를 저장하지 못했어요.").font(.system(size: 11)).foregroundStyle(TerminalPalette.error)
+            }
 
             if let layout = CustomerCardRules.layout(for: message) {
                 // 고객 카드: 말풍선 대신 카드 모양(그릴 수 없는 모양이면 아래 글 말풍선으로 대신한다).
@@ -666,11 +682,6 @@ struct MessageRow: View {
                 }
             }
 
-            if AnswerRatingModel.canRate(message) {
-                AnswerRatingView(message: message, model: model)
-                    .bubbleWidth(.bubble)
-            }
-
             // 헤드의 답이면 위임 줄(V7.7 `delegations`): 답 아래 위임마다 한 줄, 누르면 그 주제로 간다.
             if let links = message.delegations, !links.isEmpty {
                 // 라이트는 위임 링크만 표시한다. 빈 값은 현재 주제로 대체하지 않고 사진 읽기를 막는다.
@@ -681,16 +692,16 @@ struct MessageRow: View {
             // H4 종료 연출까지 같은 메시지 뷰를 유지한 뒤 H5 사용 목록으로 접는다.
             VStack(alignment: .leading, spacing: 4) {
                 VStack(alignment: .leading, spacing: 0) {
-                    if !light, BrowserPreview.showsPreview(
+                    if !light, message.topicID == model.selectedTopicID,
+                       model.secureInputs.topicID != message.topicID || model.secureInputs.items.isEmpty,
+                       let deliveryID = message.deliveryID, let client = model.pluginClient,
+                       let preview = model.browserHistory.preview(for: message),
+                       preview.finished || BrowserPreview.showsPreview(
                            for: message, in: model.messages.items, headProfile: model.head?.profile,
-                           dismissals: BrowserPreviewDismissals.shared),
-                       message.topicID == model.selectedTopicID, let deliveryID = message.deliveryID,
-                       let client = model.pluginClient {
-                        // 가장 최근 헤드 답 아래에 사용자가 닫을 때까지 둔다(답을 기다리는 동안에도 누르기·숫자 입력을 쓴다).
-                        // 위임받은 직원이 수행 중이면 서버가 같은 경로로 그 직원의 화면을 준다.
+                           dismissals: BrowserPreviewDismissals.shared) {
                         BrowserPreviewView(client: client, topicID: message.topicID, deliveryID: deliveryID,
-                                           displayName: { StaffNames.displayName(of: $0, model: model) })
-                            .id(deliveryID)
+                                           preview: preview, displayName: { StaffNames.displayName(of: $0, model: model) })
+                            .id(ObjectIdentifier(preview))
                     }
                     if message.topicID == model.selectedTopicID, let deliveryID = message.deliveryID,
                        DeviceActivityModel.shared.request?.deliveryID == deliveryID {

@@ -4,36 +4,40 @@ import SwiftUI
 struct AnswerRatingView: View {
     let message: Message
     let model: TerminalModel
-    @Local private var rating = AnswerRatingModel()
+    let rating: AnswerRatingModel
     @Environment(\.palette) private var palette
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
-                ForEach(AnswerRating.allCases, id: \.self) { choice in
-                    let selected = message.rating == choice
-                    let title = Self.title(choice)
-                    Button {
-                        Task { await rating.toggle(choice, for: message, in: model) }
-                    } label: {
-                        Text(title).font(.system(size: 11, weight: selected ? .bold : .regular))
-                            .padding(.horizontal, 7).frame(height: 22)
-                            .foregroundStyle(selected ? TerminalPalette.amberInk : palette.cardInk)
-                            .background(selected ? palette.accent : palette.cardBackground, in: Capsule())
-                            .overlay(Capsule().strokeBorder(palette.cardInk.opacity(0.16), lineWidth: 1))
-                    }
-                    .buttonStyle(.hejo)
-                    .accessibilityLabel("답 평가 \(title)")
-                    .accessibilityAddTraits(selected ? .isSelected : [])
-                    .accessibilityIdentifier("message.rating.\(choice.rawValue)")
-                    .help(selected ? "평가 취소" : title)
+        HStack(spacing: 2) {
+            ForEach(AnswerRating.allCases, id: \.self) { choice in
+                let selected = message.rating == choice
+                let icon = Self.icon(choice, selected: selected)
+                Button {
+                    Task { await rating.toggle(choice, for: message, in: model) }
+                } label: {
+                    Image(systemName: icon.symbol)
+                        .font(.system(size: 12))
+                        .frame(width: 22, height: 22)
+                        .foregroundStyle(selected ? palette.ticketNumber : palette.cardSubtle)
                 }
-            }
-            .disabled(rating.saving)
-            if rating.failed {
-                Text("평가를 저장하지 못했어요.").font(.system(size: 11)).foregroundStyle(TerminalPalette.error)
+                .buttonStyle(.hejo)
+                .accessibilityLabel(icon.label)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .accessibilityIdentifier("message.rating.\(choice.rawValue)")
+                .help(icon.help)
             }
         }
+        .disabled(rating.saving)
+    }
+
+    static func icon(_ choice: AnswerRating, selected: Bool) -> (symbol: String, label: String, help: String) {
+        let symbol = switch choice {
+        case .good: "hand.thumbsup"
+        case .neutral: "minus.circle"
+        case .bad: "hand.thumbsdown"
+        }
+        let title = title(choice)
+        return (selected ? symbol + ".fill" : symbol, "답 평가 \(title)", selected ? "\(title) 평가 취소" : title)
     }
 
     static func title(_ choice: AnswerRating) -> String {

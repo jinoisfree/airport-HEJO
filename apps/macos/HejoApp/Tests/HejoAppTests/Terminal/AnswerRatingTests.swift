@@ -1,3 +1,4 @@
+import AppKit
 import HejoCore
 import Testing
 @testable import HejoApp
@@ -7,7 +8,25 @@ import Testing
 struct AnswerRatingTests {
     private let path = "/messages/msg_a1/rating"
 
-    @Test("직원 답 아래에만 세 선택지를 보이고 선택, 변경, 취소를 서버와 맞춘다")
+    @Test("평가 아이콘 세 개에 제목과 선택 취소 안내를 유지한다")
+    func ratingIconsAndLabels() {
+        let expected: [(AnswerRating, String, String)] = [
+            (.good, "hand.thumbsup", "좋았다"),
+            (.neutral, "minus.circle", "보통이다"),
+            (.bad, "hand.thumbsdown", "별로다")
+        ]
+        for (choice, symbol, title) in expected {
+            for selected in [false, true] {
+                let icon = AnswerRatingView.icon(choice, selected: selected)
+                #expect(icon.symbol == (selected ? symbol + ".fill" : symbol))
+                #expect(NSImage(systemSymbolName: icon.symbol, accessibilityDescription: nil) != nil)
+                #expect(icon.label == "답 평가 \(title)")
+                #expect(icon.help == (selected ? "\(title) 평가 취소" : title))
+            }
+        }
+    }
+
+    @Test("직원 답에만 세 선택지를 보이고 선택, 변경, 취소를 서버와 맞춘다")
     func choices() async throws {
         let harness = await TerminalHarness.make()
         defer { harness.cleanup() }
@@ -17,8 +36,15 @@ struct AnswerRatingTests {
         #expect(AnswerRatingModel.canRate(answer))
         #expect(!AnswerRatingModel.canRate(user))
         #expect(AnswerRating.allCases.map { AnswerRatingView.title($0) } == ["좋았다", "보통이다", "별로다"])
-        #expect(ViewProbe.fittingHeight(of: AnswerRatingView(message: answer, model: model), width: 240) > 0)
         let rating = AnswerRatingModel()
+        let view = AnswerRatingView(message: answer, model: model, rating: rating)
+        #expect(ViewProbe.fittingHeight(of: view, width: 240) > 0)
+        for dark in [false, true] {
+            let sink = SizeSink()
+            let host = ViewProbe.host(ReportLayout(sink: sink) { view }, width: 70, dark: dark)
+            #expect(host.fittingSize.height == 22)
+            #expect(sink.size.width == 70)
+        }
         await rating.toggle(.bad, for: user, in: model)
         answer.state = .streaming
         #expect(!AnswerRatingModel.canRate(answer))
@@ -58,7 +84,7 @@ struct AnswerRatingTests {
     }
 
     @Test("다시 불러온 평가를 유지하고 저장 실패 뒤 다시 누를 수 있다")
-    func reloadAndFailure() async throws {
+    func ratingSaveAndFailure() async throws {
         let harness = await TerminalHarness.make()
         defer { harness.cleanup() }
         let model = harness.model

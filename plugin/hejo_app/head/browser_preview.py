@@ -67,6 +67,10 @@ class BrowserPreview:
                        and d.head_profile == profile and d.state in DELEGATION_OPEN]
         for d in reversed(delegations):
             if head.mem.preview_running(d.target_topic_id, d.target_delivery_id, d.target_profile):
+                # 현재 직원이 인증 중이면 다른 직원이나 헤드의 공유 화면으로 대체하지 않는다.
+                if self._blocked(d.target_profile, d.target_topic_id):
+                    self._shots.pop((topic_id, delivery_id), None)
+                    return None
                 return d.target_profile, d.target_topic_id, d.target_delivery_id
         # 헤드 화면은 그 주제의 가장 최근 헤드 전달이면 상태와 관계없이 준다(74차: 답을 기다리는 동안에도 누른다).
         if head.mem.preview_latest_head(topic_id, delivery_id, profile):

@@ -5,7 +5,23 @@ from unittest.mock import Mock
 
 import pytest
 
+from harness import async_test, make_env, send
 from hejo_app.head import secure_input_tool
+
+from .test_acceptance_delegation import HEAD, stage, turns
+
+
+@async_test
+async def test_followup_guidance_limits_browsing_and_preserves_secure_handoff(hermes_home):
+    async with make_env(hermes_home) as env:
+        _, topic = await stage(env)
+        for request in ("웹에서 영화 찾아 줘", "이전 답변을 짧게 요약해 줘"):
+            await send(env, topic, request, [HEAD])
+            await env.idle()
+            block = turns(env, HEAD)[-1]["context_block"]
+            assert "이전 답변의 설명이나 요약에는 브라우저를 열지 마세요" in block
+            assert "이전 전달의 공유 탭" in block
+            assert secure_input_tool.INPUT_GUIDANCE in block
 
 
 def test_screen_guidance_precedes_legacy_modes_and_limits_follow_up():

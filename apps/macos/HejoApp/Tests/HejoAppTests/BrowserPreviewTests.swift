@@ -280,6 +280,58 @@ struct BrowserPreviewTests {
         #expect(preview.frame == nil)
     }
 
+    @Test func newestRequestWinsEvenIfEarlierResponseArrivesLast() async throws {
+        let preview = BrowserPreview()
+        let image = try jpeg()
+        await preview.refresh {
+            await preview.refresh { image }
+            return nil
+        }
+        #expect(preview.frame?.width == 4)
+    }
+
+    @Test func archivedScreenRetainsOwnerButCannotSendInput() async throws {
+        let preview = BrowserPreview()
+        await preview.refreshFrame { try interactiveFrame() }
+        preview.digits = "000"
+        preview.directTouch = true
+        _ = preview.finish()
+        preview.toggleCollapse()
+        #expect(preview.profile == "atlas" && preview.frame?.width == 4)
+        #expect(preview.frameID == nil && preview.viewport == nil && !preview.canInteract)
+        #expect(preview.digits.isEmpty && !preview.directTouch)
+        await preview.press(at: .zero) { _, _, _ in Issue.record("보관한 화면 누르기") }
+        preview.digits = "000"
+        await preview.enterDigits { _, _ in Issue.record("보관한 화면에 숫자 입력"); return 0 }
+        preview.resume()
+        #expect(preview.polling && preview.frame == nil && !preview.actionsEnabled)
+        _ = preview.finish()
+        preview.toggleCollapse()
+        #expect(preview.frame?.width == 4)
+        preview.discard()
+        #expect(!preview.hasShownFrame && preview.frame == nil)
+        #expect(preview.finish() == nil)
+    }
+
+    @Test func previousInteractionCannotAlterResumedFrame() async throws {
+        let preview = BrowserPreview()
+        await preview.refreshFrame { try interactiveFrame() }
+        preview.onAccessLost = { _ in Issue.record("지난 화면의 오류가 새 화면에 전달됨") }
+        await preview.press(at: .zero) { _, _, _ in
+            _ = preview.finish()
+            preview.resume()
+            await preview.refreshFrame { try interactiveFrame() }
+            throw HejoError.forbidden(ServerMessage())
+        }
+        #expect(preview.actionsEnabled && preview.notice == nil)
+        preview.digits = "000"
+        await preview.enterDigits { _, _ in
+            _ = preview.finish()
+            throw HejoError.conflict(.other, ServerMessage(code: "keypad_not_found", message: "m"))
+        }
+        #expect(preview.notice == nil && !preview.directTouch)
+    }
+
     // REQ-04.AC-01
     @Test func decodingRunsOffMainThreadAndFillsFrame() async throws {
         let (threads, report) = AsyncStream.makeStream(of: Bool.self)

@@ -231,6 +231,26 @@ def test_discard_if_owner_changes_during_capture(head, shots, change):
     shots.assert_awaited_once_with("chief")
 
 
+def test_staff_delivery_replaced_on_same_profile_during_capture(head, shots, presses):
+    head.mem.turn()
+    head.mem.delegations = [Dlg("atlas", "staff", "first")]
+    head.mem.running.add(("staff", "first", "atlas"))
+    preview = BrowserPreview()
+    old = read(preview, head)["frame_id"]
+
+    async def replace_delivery(profile):
+        head.mem.delegations.append(Dlg(profile, "staff", "second"))
+        head.mem.running.add(("staff", "second", profile))
+        return VIEW
+
+    shots.side_effect = replace_delivery
+    assert read(preview, head) == EMPTY
+    head.mem.running.remove(("staff", "second", "atlas"))
+    with pytest.raises(PreviewStale):
+        click(preview, head, old)
+    presses[0].assert_not_awaited()
+
+
 def test_busy_drops_poll_and_cancellation_releases_capture(head, shots):
     head.mem.turn()
     preview = BrowserPreview()

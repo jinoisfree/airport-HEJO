@@ -1,5 +1,6 @@
 """격리 탭을 쓰는 주제에서 공유 미리보기로 돌아가지 않는다."""
 
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -9,16 +10,22 @@ from hejo_app.head import browser_cdp
 from hejo_app.head.browser_preview import PreviewStale
 
 
+@pytest.mark.parametrize("isolated", [("chief", "topic"), ("atlas", "staff_topic")])
 @pytest.mark.parametrize("operation", ["read", "click", "keypad", "during_capture", "handoff"])
 @async_test
-async def test_isolated_topic_suppresses_shared_preview(hermes_home, monkeypatch, operation):
+async def test_isolated_topic_suppresses_shared_preview(hermes_home, monkeypatch, operation, isolated):
     async with make_env(hermes_home) as env:
         service = env.runtime.service
         head = service.head
         preview = head.browser_preview
         monkeypatch.setattr(head.scope, "head", lambda: "chief")
         monkeypatch.setattr(head.mem, "preview_latest_head", lambda *_: True)
-        monkeypatch.setattr(head.mem, "delegations_linked", lambda *_: [])
+        delegation = SimpleNamespace(origin_topic_id="topic", origin_delivery_id="delivery", head_profile="chief",
+                                     target_profile="atlas", target_topic_id="staff_topic",
+                                     target_delivery_id="staff_delivery", state="sent")
+        linked = [("sent", delegation)] if isolated[0] == "atlas" else []
+        monkeypatch.setattr(head.mem, "delegations_linked", lambda *_: linked)
+        monkeypatch.setattr(head.mem, "preview_running", lambda *_: True)
         blocked = set()
         cards = set()
 
@@ -37,16 +44,17 @@ async def test_isolated_topic_suppresses_shared_preview(hermes_home, monkeypatch
         monkeypatch.setattr(browser_cdp, "press_digits", keypad)
         args = (head, "topic", "delivery")
         frame = (await preview.read(*args))["frame_id"]
+        capture.assert_awaited_once_with(isolated[0])
         if operation == "during_capture":
             async def start_isolation(profile):
-                blocked.add((profile, "topic"))
+                blocked.add(isolated)
                 return capture.return_value
 
             capture.side_effect = start_isolation
             assert await preview.read(*args) == {"frame": None}
             capture.side_effect = None
         else:
-            blocked.add(("chief", "topic"))
+            blocked.add(isolated)
             if operation in ("read", "handoff"):
                 assert await preview.read(*args) == {"frame": None}
             elif operation == "click":
