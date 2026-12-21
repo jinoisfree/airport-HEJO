@@ -19,7 +19,7 @@
       "failed": 0,
       "last_summary_at": "2026-01-02T09:30:00Z",
       "last_consolidated_at": "2026-01-02T03:00:00Z",
-      "gen": 1,
+      "gen": 2,
       "paused": false,
       "pause_reason": null
     },
