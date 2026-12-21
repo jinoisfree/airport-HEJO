@@ -172,5 +172,25 @@ else
   fail "이미지 두 장과 질문 전달 판정"
 fi
 
+# 충돌은 작업 폴더를 만들기 전에 거절해야 한다. 그 뒤의 복제·설치·Hermes 실행도 차단한다.
+for option in --hermes-src --static-only --log-dir --vault --vault-rpc-only --agent-tools; do
+  args=("$option")
+  case "$option" in
+    --hermes-src) args+=("$T/cand") ;;
+    --log-dir) args+=("$T/learning-log") ;;
+  esac
+  (
+    mktemp() { echo unexpected-mktemp >&2; return 1; }
+    export -f mktemp
+    HERMES_HOME="$T/home" bash "$HERE/check-compat.sh" --hermes-ref v1.0.6 --learning "${args[@]}"
+  ) > "$T/conflict.out" 2>&1
+  RC=$?
+  if [ "$RC" -eq 2 ] && grep -q '^--learning ' "$T/conflict.out" && ! grep -q unexpected-mktemp "$T/conflict.out"; then
+    pass "--learning $option 충돌: 임시 폴더 생성과 Hermes 실행 전 종료 2"
+  else
+    fail "--learning $option 충돌 처리 실패(종료 $RC)"
+  fi
+done
+
 if [ "$FAILS" -eq 0 ]; then echo "check-compat self-test 통과"; exit 0; fi
 echo "check-compat self-test 실패 ${FAILS}건" >&2; exit 1

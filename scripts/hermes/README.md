@@ -43,8 +43,14 @@ HEJO 설정의 **직원**에서 대상 에이전트를 선택하고 **공유 라
 bash scripts/hermes/check-compat.sh --hermes-ref v1.0.2 --report <저장소 밖 보고서 파일> [--log-dir <저장소 밖 폴더>]
 bash scripts/hermes/check-compat.sh --hermes-ref <태그> --static-only      # 정적 검사만(Hermes를 실행하지 않는다)
 bash scripts/hermes/check-compat.sh --hermes-ref <태그> --agent-tools      # 직원 도구 추가 검사
+bash scripts/hermes/check-compat.sh --hermes-ref v1.0.6 --learning --report <저장소 밖 보고서 파일>
 ```
 
+- **학습 실측**은 `--learning`과 `--hermes-ref`를 함께 지정한다. 선택 인자는 `--report`만 지원한다.
+  정적 검사 뒤 임시 홈에 관측 플러그인 두 개를 복사하고 가짜 모델과 게이트웨이를 띄운다.
+  아래 실제 시험의 2번과 6번 사이에서 새 프로필과 복제본, 자동 복습, 압축 알림, 스킬 알림, 기억 제공자를 차례로 관측한다. 1번과 3~5번은 건너뛴다.
+  `PASS learning M1`부터 `M5`까지는 각 탐침이 관측값을 얻었다는 뜻이다. `OBSERVED learning` 줄에서 값을 확인한다.
+  값을 정할 수 없는 탐침은 `FAIL learning`으로 기록하며 후속 탐침과 외부 호출 검사를 계속한다. 실제 모델의 판단은 평가하지 않는다.
 - **직원 도구 검사**는 `--agent-tools`를 지정한 경우에만 실행한다. 공식 복제본을 받는 `--hermes-ref`가 필요하며 `--hermes-src`, `--static-only`, `--vault`, `--log-dir`와 함께 쓸 수 없다.
   임시 직원과 가짜 모델로 동기 위임 10건의 요청이 시간상 겹치고 서로 다른 결과 10개가 돌아오는지, 11건은 자식 실행 없이 거절되는지 검사한다.
   코드 실행 한 번으로 두 자료를 읽어 합친 결과와 비활성 상태에서의 도구 노출 여부도 확인한다.

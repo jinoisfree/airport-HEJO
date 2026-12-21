@@ -1,0 +1,7 @@
+name: hejo_learning_probe
+version: 1.0.0
+description: "학습 호환 검사 전용 훅 관측기"
+provides_hooks:
+  - pre_background_review
+  - post_compaction
+  - on_skill_lifecycle
