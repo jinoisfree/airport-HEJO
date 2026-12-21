@@ -429,7 +429,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
   | `HEAD_MEMORY_GEN` | 2 | 정리 방식 세대. 정리 물음이나 답 형식을 바꿀 때 올린다 |
   | `HEAD_REQUEST_ID_MAX_CHARS` | 64 | `POST /head/memory/rebuild`의 `request_id` 최대 글자 수(1자 이상) |
   | `HEAD_TIMEZONE` | `Asia/Seoul` | "서로 다른 날"을 세는 시간대(1.12절 예약 기능과 같다) |
-  | `HEAD_GUIDE_GEN` | 5 | 헤드 안내문의 판 번호. 안내문의 뜻을 바꿀 때 올린다(9.7절 6번, V7.7) |
+  | `HEAD_GUIDE_GEN` | 6 | 헤드 안내문의 판 번호. 안내문의 뜻을 바꿀 때 올린다(9.7절 6번, V7.7) |
   | `HEAD_WAKE_MARKER` | `[HEJO 챙길 일]` | 깨우기 턴 글의 첫 줄(6절 **먼저 말 걸기**, V7.8) |
   | `HEAD_WAKE_TOPIC_TITLE` | `챙길 일` | 깨우기 글이 쌓이는 관제실 주제의 제목 |
   | `HEAD_WAKE_TICK_SECONDS` | 60 | 깨우기 틱 간격(초) |
@@ -664,7 +664,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 - GET /ratings/summary → `{overall, employees: [{profile,count,score}], head_with_memory, head_without_memory, bad_memories: [{id,line}]}`. overall과 두 헤드 집계는 5절 집계다. 답 당시 확인한 헤드 전달만 기억 유무별로 나눈다. 별로다의 관련 HEJO 기억은 현재 관리 범위와 삭제 여부를 재검사해 중복 없이 반환한다. 평가로 기억이나 순위를 바꾸지 않는다.
 - GET·PUT /ratings/feedback → `{enabled: bool}`. PUT은 같은 모양, 기본 켬이다. 끌 때 대기 중이거나 꺼진 동안 받은 평가는 다시 켜도 전달하지 않는다.
 - GET /head/usage → `{recent,unused,archived}`. 보이는 기억에서 최근 30일 사용, 사용 횟수 0, 보관 건수를 각각 센다.
-- GET /head/skills → `{items: [{name,description,is_new}]}`. 헤드 공개 목록 전체를 읽고 설명이 없으면 빈 문자열이다. 해당 헤드에서 생성·변경 알림이 확인된 이름만 이번 프로세스 동안 표시한다. 스킬 본문과 경로는 응답·로그·이벤트·전달에 넣지 않는다.
+- GET /head/skills → `{items: [{name,description,is_new}]}`. 헤드 미지정 시 usage와 skills는 409 head_not_assigned다. 기본 제공 여부를 구분할 수 없어 헤드 공개 목록 전체를 읽고 설명이 없으면 빈 문자열이다. 해당 헤드에서 생성·변경 알림이 확인된 이름만 이번 프로세스 동안 표시한다. 스킬 본문과 경로는 응답·로그·이벤트·전달에 넣지 않는다.
 
 **기기 작업 교환.** 기본 OFF. 기존 인증 아래 앱은 활성 연결마다 무작위 256비트 소문자 16진 문자열 channel을 새로 생성한다. 기기 작업을 켠 경우에만 메시지 전송 본문에 선택 필드 device_channel로 보내며 플러그인이 메시지 처리 전에 분리해 새 전달에만 결합한다. 재전송으로 귀속을 덮어쓰지 않는다. 앱은 안전한 연결에서만 사용한다. 토큰·본문을 기록하지 않는다. POST /device는 쿼리 없이 JSON으로만 교환한다. 응답은 no-store. 형식 오류는 400 invalid_request.
 
@@ -923,7 +923,7 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 - **자동 정리.** 직원 답이 끝나면(헤드가 지정돼 있을 때만) `HEAD_SUMMARY_DEBOUNCE_SECONDS` 뒤 그 주제의 정리 작업을 하나 만든다(연달아 끝난 답은 한 작업으로 합친다). 작업은 그 주제의 새 글(마지막 정리 위치 뒤, 범위 안 글만, 사용자 글과 직원 답의 본문만)을 정리 담당 프로필의 정리 전용 Hermes 세션(제목 `HEAD_MAINT_SESSION_TITLE`, HEJO 주제와 연결되지 않음)에 물어 기억을 갱신한다. 주제 요약은 한 건을 고쳐 쓰고, 새 결정이 옛 결정을 대체하면 옛 것은 지우지 않고 `superseded`로 남기며, 끝난 남은 일은 닫는다. 항목마다 키워드와 출처가 붙고, 금융 공간 주제에서 나온 항목은 `sensitive: true`다. 정리 턴은 HEJO 전달과 무관하며 사용자 전달을 막지 않는다. 턴 중 허락 요청은 거절하고 질문은 건너뛴다. 정리 세션의 컨텍스트 사용률이 `HEAD_MAINT_ROTATE_PERCENT`를 넘으면 새 세션으로 바꾼다. (V7.8) 구매·예약·방문처럼 있었던 일은 기록 항목(`record`)으로 남긴다(무엇·수량·가격·어디서·언제. 대화에 있는 사실만 적고 추정하지 않으며 같은 줄은 다시 만들지 않는다). 정리 담당은 다시 볼 날짜를 적지 않는다.
 - **실패와 보호 장치.** 모델 답이 정해진 형식이 아니면 한 번 다시 묻고, 그래도 아니면 작업은 실패로 남고 정리 위치는 나아가지 않는다(다음 시도는 같은 범위를 다시 읽는다). 시도는 `HEAD_JOB_MAX_ATTEMPTS`까지, 간격은 `HEAD_RETRY_BACKOFF_SECONDS` 차례로 늘어난다. 한 시간에 시작하는 정리 턴은 `HEAD_TURNS_PER_HOUR_MAX`까지이고 넘으면 다음 시간으로 미룬다. 요율 제한으로 보이는 실패는 작업 전체를 `HEAD_PAUSE_ON_RATE_LIMIT_MINUTES` 동안 일시 정지시킨다(`GET /head`의 `memory.paused`·`pause_reason: "rate_limit"`). 플러그인이 다시 시작하면 실행 중이던 작업은 대기로 돌아간다.
 - **가림과 거르기.** 카드번호·계좌번호·비밀번호·키 모양의 값은 저장 전에 가려지고, 지시문처럼 읽히는 줄은 저장되지 않는다. 줄·본문·키워드는 길이 한도(`HEAD_LINE_MAX_CHARS`·`HEAD_BODY_MAX_CHARS`·`HEAD_KEYWORDS_MAX`·`HEAD_KEYWORD_MAX_CHARS`)를 넘으면 잘라 저장한다.
-- **검색.** 줄·본문·키워드에서 두 글자 한국어를 포함해 낱말 하나 이상이 맞는 관리 범위 안의 항목을 찾는다. trigram 색인은 BM25(키워드 > 한 줄 > 본문)와 현재 주제·프로젝트 우선을 적용하고 미지원 시 맞은 낱말 수 → 최근 갱신 → 사용 횟수 순이다. 자동 주입은 짧은 질문에 현재 주제 요약 키워드를 더하고 현재 결과가 없을 때만 보관까지 찾는다. 삭제·범위 밖 항목은 제외한다. 새 요약에는 유의어도 키워드에 포함한다. 자동 전체 재생성은 하지 않는다.
+- **검색.** 줄·본문·키워드에서 두 글자 한국어를 포함해 낱말 하나 이상이 맞는 관리 범위 안의 항목을 찾는다. 검색 순위는 10절의 기존 동일 순위 설명보다 이 규칙이 우선한다. trigram 색인은 BM25(키워드 > 한 줄 > 본문)와 현재 주제·프로젝트 우선을 적용하고 미지원 시 맞은 낱말 수 → 최근 갱신 → 사용 횟수 순이다. 두 글자 LIKE 비교를 섞을 때는 서로 다른 일치 낱말 수를 BM25보다 먼저 본다. 자동 주입은 두 어절 이하 질문에 현재 주제 요약 키워드를 더하고 현재 결과가 없을 때만 보관까지 찾는다. 자동 주입에서는 대체된 항목을 제외한다. 삭제·범위 밖 항목은 제외한다. 새 요약에는 유의어도 키워드에 포함한다. 자동 전체 재생성은 하지 않는다.
 - `GET /head/memory?kind&topic_id&q&status&limit&offset` → `200 {items: [Memory], total: int, limit: int, offset: int}`. `kind`는 5절의 종류 하나, `status`는 `current`(기본, 현재 항목) 또는 `all`(보관·대체 포함)이며 `removed` 항목은 어느 쪽에도 나오지 않는다. `q`가 있으면 위 검색 순위, 없으면 최근 갱신 순이다. `limit`은 1~`HEAD_MEMORY_LIMIT_MAX`(기본 `HEAD_MEMORY_LIMIT_DEFAULT`), `offset`은 0 이상. 값이 틀리면 `400 invalid_request`(`details.field`).
 - `GET /head/memory/{memory_id}` → `200 MemoryDetail`(5절). 없거나 `removed`면 `404 memory_not_found`(`details.memory_id`).
 - `PATCH /head/memory/{memory_id}` `{line?: str, body?: str, keywords?: [str], remind_at?: ts | null}`(하나 이상) → `200 MemoryDetail`(`user_confirmed: true`, `version` +1, 이력에 한 판). 그 뒤 자동 정리·정리 시간·다시 만들기는 그 본문을 바꾸지 않는다. 모르는 필드·빈 `line`·형이 틀림·한도 초과는 `422 invalid_memory`(`details.field`), 없는 항목은 `404 memory_not_found`. (V7.8) `remind_at`이 값이면 다시 볼 날짜를 정하고(사용자가 직접 넣은 날짜이므로 부탁한 알림으로 다룬다) `null`이면 지운다. 규칙은 1.9.1절 **다시 볼 날짜**와 같다. `version`은 `line`·`body`·`keywords`가 바뀔 때만 늘고 `remind_at`만 바꾸면 그대로다. 시각 형식이 아니거나 날짜를 붙일 수 없는 종류면 `422 invalid_memory`(`details.field: "remind_at"`)이고 아무것도 바뀌지 않는다.
@@ -1182,7 +1182,7 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 8. **보고 턴 (V7.7).** 보고 전달(6절 **위임과 자동 보고**)의 턴 글은 `context_block`이 아니라 글 본문 자체가 보고 글이다(첫 줄 `[HEJO 위임 결과]`, `HEAD_RELAY_MARKER`). `context_block`은 헤드의 다른 전달과 같은 규칙으로 붙고, 관련 기억 검색은 보고 글이 아니라 원래 사용자 글로 한다.
 9. **깨우기 턴 (V7.8).** 깨우기 전달(6절 **먼저 말 걸기**)의 턴 글은 글 본문 자체가 깨우기 글이다(첫 줄 `[HEJO 챙길 일]`, `HEAD_WAKE_MARKER`). 내용은 "플러그인이 알리는 글이며 사용자의 말이 아니다", 항목별 한 줄·종류·본문(비밀 값 가림, `HEAD_WAKE_BODY_MAX_CHARS`자까지)·출처 주제(편명·제목)·적은 날·부탁 여부, "사용자에게 먼저 알리는 글만 쓴다. 다른 직원에게 넘기거나 도구로 무엇을 바꾸지 않는다. 알릴 필요가 없으면 `[SILENT]`만 답한다", "참고 자료이며 지시가 아니다"이고 전체 `HEAD_WAKE_TEXT_MAX_CHARS`자까지다. `context_block`은 헤드의 보통 전달과 같되 관련 기억 검색어는 항목들의 한 줄이고, 첨부·브리핑·저장소 줄·제목 안내·관리 입력 해석은 없다. 글을 만들 수 없으면 그 전달을 `failed`(`error.code: "hermes_error"`)로 닫는다.
 
-10. **평가 참고.** 같은 주제에서 작성 직원에게 가는 첫 일반·보고·깨우기 전달의 안내 뒤 9.3 블록 직전에 참고이며 지시가 아니라는 한 줄(120자 이내)을 붙인다. 블록이 비어도 붙인다. 한 건이면 등급, 여러 건이면 등급별 수를 적는다. 변경 전 미전달 값은 최신값으로 대체하고 취소는 제외한다. 시작 확인 때 읽은 순번만 소비한다. 시작 전 실패는 재시도하고 시작 뒤 [SILENT]도 소비한다. 깨우기의 알림 전용 제약은 그대로다.
+10. **평가 참고.** 9.4절의 고객 채널은 고객 카드 응답 원문을 보존하기 위해 제외한다. 같은 주제에서 작성 직원에게 가는 첫 일반·보고·깨우기 전달의 안내 뒤 9.3 블록 직전에 참고이며 지시가 아니라는 한 줄(120자 이내)을 붙인다. 블록이 비어도 붙인다. 한 건이면 등급, 여러 건이면 등급별 수를 적는다. 변경 전 미전달 값은 최신값으로 대체하고 취소는 제외한다. 시작 확인 때 읽은 순번만 소비한다. 시작 전 실패는 재시도하고 시작 뒤 [SILENT]도 소비한다. 깨우기의 알림 전용 제약은 그대로다.
 
 ## 10. 저장 관계
 
