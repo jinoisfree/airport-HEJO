@@ -14,10 +14,10 @@
   "response": {
     "items": [
       {
-        "id": "sin_example_1",
-        "mode": "keypad",
-        "label": "결제 비밀번호",
-        "origin": "https://example.com",
+        "id": "sin_example_5",
+        "mode": "screen",
+        "label": "인증",
+        "origin": "격리 창",
         "expires": 1899996400
       }
     ]
