@@ -1,5 +1,8 @@
 // 첫 화면 GATES 열 맨 위의 관제실 칸(펫이 일하는 장면). 작업 head-control-room, 시안 hejo-chat-office-v6-1.html(높이 138, 위쪽만 자름).
 // 동작 결정·타임라인·시선은 `OfficePlayback`(순수 값), 그림은 `OfficeAtlas`가 맡는다. 이 뷰는 그리기와 누름만 한다.
+// 다시 그리기(작업 449b53df 11.2절): 시계(`TimelineView`)는 장면(`ControlRoomLiveScene`) 안에만 있다. 칸의 틀(단추·메뉴·도움말·
+// 접근성·테두리·표시 칩·안내 글)은 시계 밖에 있어, 장면이 올려 주는 논리 동작(`motion`)이나 모델 값이 바뀔 때만 다시 만들어진다.
+// 장면 안의 펫 그림과 낮밤 효과는 `OfficeScenery`가 입력이 같으면 다시 만들지 않는다.
 import AppKit
 import HejoCore
 import SwiftUI
@@ -17,90 +20,28 @@ struct ControlRoomBox: View {
     let model: TerminalModel
     var collapsible = false
     @Environment(\.palette) private var palette
-    @EffectiveReduceMotion private var reduceMotion
+    @Environment(\.officeRenderProbe) private var probe
     @Local private var tracker = ControlRoomTracker()
+    /// 장면이 올려 준 논리 동작. 장면의 동작이 보이는 동작(`shownMotion`)과 다를 때만 쓴다.
+    @Local private var motion: OfficeMotion?
+
+    /// 틀에 보이는 논리 동작(상태 글·강조 테두리·접근성 라벨). 장면이 아직 다른 동작을 올려 주지 않았으면
+    /// 신호로 정한 기본 동작(`OfficeMotion.base`)이다. 그래서 처음 띄울 때 장면의 동작이 기본 동작과 같으면 틀을 한 번만 만든다.
+    private var shownMotion: OfficeMotion {
+        motion ?? OfficeMotion.base(for: PetSignals(model.petSnapshot))
+    }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: reduceMotion ? Self.reducedFrameInterval : Self.frameInterval)) { tick in
-            let frame = tracker.frame(signals: PetSignals(model.petSnapshot), reduceMotion: reduceMotion)
-            content(frame, date: tick.date)
-        }
-        .frame(maxWidth: .infinity)
-        .frame(height: Self.height)
-    }
-
-    private var isAssigned: Bool { collapsible ? model.lightReady : model.head?.isAssigned == true }
-
-    /// 컷에 그릴 바탕 그림과 앞 층 그림(날파리 사냥 컷만, 다른 그림이면 `nil`). 저장소가 없으면 `nil`(칸은 바탕만).
-    /// 뷰(`scene`)가 이 함수를 그대로 쓴다.
-    @MainActor
-    static func sceneryLayers(for frame: OfficeFrame, atlas: OfficeAtlas?) -> (image: NSImage, foreground: NSImage?)? {
-        guard let atlas else { return nil }
-        return (atlas.image(frame), atlas.foreground(frame))
-    }
-
-    @ViewBuilder
-    private func content(_ frame: OfficeFrame, date: Date) -> some View {
+        let _ = probe?.record(.chrome)
+        let motion = shownMotion
         let shape = RoundedRectangle(cornerRadius: Self.cornerRadius)
-        let phone = frame.motion == .phone
-        Button(action: open) { scene(frame, date: date) }
-            .buttonStyle(.hejo(.row))
-            .clipShape(shape)
-            .roomBox(radius: Self.cornerRadius, highlighted: model.isHeadSelected || phone)
-            // 허락 대기면 강조색 테두리 바깥에 옅은 띠를 하나 더 두른다(시안 `.petbox.office[data-state=phone]`).
-            .overlay {
-                if phone {
-                    RoundedRectangle(cornerRadius: Self.cornerRadius + 3)
-                        .strokeBorder(palette.accent.opacity(0.18), lineWidth: 3)
-                        .padding(-3)
-                        .allowsHitTesting(false)
-                }
+        let phone = motion == .phone
+        Button(action: open) {
+            ControlRoomLiveScene(model: model, tracker: tracker, collapsible: collapsible, isAssigned: isAssigned) { next in
+                // 보이는 동작과 같으면 상태를 쓰지 않는다(틀을 다시 만들지 않는다).
+                if next != shownMotion { self.motion = next }
             }
-            .overlay {
-                if collapsible {
-                    LightRoomPointer(onClick: open).accessibilityHidden(true)
-                }
-            }
-            .contextMenu {
-                if collapsible {
-                    Button("펫으로 접기", action: open)
-                    Button("전체에서 관제실 설정 열기") { model.openFullControlSettings() }
-                } else {
-                    ForEach(ControlRoomMenuItem.allCases, id: \.self) { item in
-                        if item == .settings { Divider() }
-                        Button(item.title) { Task { await model.perform(item) } }
-                    }
-                }
-            }
-            .help(helpText)
-            // `Button`이라 접근성 `AXPress`로 눌린다. 라벨이 안쪽 글(TWR·상태 글)을 대신한다.
-            .accessibilityLabel("관제실, \(frame.motion.statusText)")
-            .accessibilityHint(collapsible ? helpText : (isAssigned ? "" : Self.unassignedText))
-            .accessibilityIdentifier(Self.accessibilityIdentifier)
-    }
-
-    private func scene(_ frame: OfficeFrame, date: Date) -> some View {
-        GeometryReader { proxy in
-            // 좁은 라이트에서는 그림 양옆을 잘라 높이를 채운다. 시선도 자르기 전의 실제 그림 폭으로 계산한다.
-            let width = collapsible ? max(proxy.size.width, proxy.size.height * OfficeLayout.aspectRatio) : proxy.size.width
-            ZStack(alignment: .bottom) {
-                if let layers = Self.sceneryLayers(for: frame, atlas: OfficeAtlas.shared) {
-                    // 폭에 맞춰 늘리고 아래쪽에 붙인다. 칸보다 높은 만큼 위쪽(하늘)만 잘린다.
-                    // 채도·투명도·흐림은 앞 층까지 포함한 장면 전체에 건다.
-                    OfficeScenery(image: layers.image, pose: frame.picture, date: date,
-                                  reduced: reduceMotion, visibleHeight: proxy.size.height,
-                                  foreground: layers.foreground)
-                        .frame(width: width, height: OfficeLayout.imageHeight(forWidth: width))
-                        .saturation(isAssigned ? 1 : 0.2)
-                        .opacity(isAssigned ? 1 : 0.45)
-                        .blur(radius: isAssigned ? 0 : 1.5)
-                }
-            }
-            .frame(width: width, height: proxy.size.height, alignment: .bottom)
-            .background(ControlRoomScreenRectReader(tracker: tracker))
-            .frame(width: proxy.size.width)
-            .clipped()
-            .overlay(alignment: .topLeading) { chip(frame.motion).padding(6) }
+            .overlay(alignment: .topLeading) { chip(motion).padding(6) }
             .overlay {
                 if collapsible ? model.lightHeadUnassigned : !isAssigned {
                     Text(Self.unassignedText)
@@ -111,8 +52,53 @@ struct ControlRoomBox: View {
                         .background(chipBackground, in: RoundedRectangle(cornerRadius: 8))
                 }
             }
+            .contentShape(Rectangle())
         }
-        .contentShape(Rectangle())
+        .buttonStyle(.hejo(.row))
+        .clipShape(shape)
+        .roomBox(radius: Self.cornerRadius, highlighted: model.isHeadSelected || phone)
+        // 허락 대기면 강조색 테두리 바깥에 옅은 띠를 하나 더 두른다(시안 `.petbox.office[data-state=phone]`).
+        .overlay {
+            if phone {
+                RoundedRectangle(cornerRadius: Self.cornerRadius + 3)
+                    .strokeBorder(palette.accent.opacity(0.18), lineWidth: 3)
+                    .padding(-3)
+                    .allowsHitTesting(false)
+            }
+        }
+        .overlay {
+            if collapsible {
+                LightRoomPointer(onClick: open).accessibilityHidden(true)
+            }
+        }
+        .contextMenu {
+            if collapsible {
+                Button("펫으로 접기", action: open)
+                Button("전체에서 관제실 설정 열기") { model.openFullControlSettings() }
+            } else {
+                ForEach(ControlRoomMenuItem.allCases, id: \.self) { item in
+                    if item == .settings { Divider() }
+                    Button(item.title) { Task { await model.perform(item) } }
+                }
+            }
+        }
+        .help(helpText)
+        // `Button`이라 접근성 `AXPress`로 눌린다. 라벨이 안쪽 글(TWR·상태 글)을 대신한다.
+        .accessibilityLabel("관제실, \(motion.statusText)")
+        .accessibilityHint(collapsible ? helpText : (isAssigned ? "" : Self.unassignedText))
+        .accessibilityIdentifier(Self.accessibilityIdentifier)
+        .frame(maxWidth: .infinity)
+        .frame(height: Self.height)
+    }
+
+    private var isAssigned: Bool { collapsible ? model.lightReady : model.head?.isAssigned == true }
+
+    /// 컷에 그릴 바탕 그림과 앞 층 그림(날파리 사냥 컷만, 다른 그림이면 `nil`). 저장소가 없으면 `nil`(칸은 바탕만).
+    /// 장면(`ControlRoomLiveScene`)이 이 함수를 그대로 쓴다.
+    @MainActor
+    static func sceneryLayers(for frame: OfficeFrame, atlas: OfficeAtlas?) -> (image: NSImage, foreground: NSImage?)? {
+        guard let atlas else { return nil }
+        return (atlas.image(frame), atlas.foreground(frame))
     }
 
     /// 왼쪽 위 표시: 노란 `TWR` 글자판 + 상태 글(시안 `.chip`).
@@ -155,6 +141,49 @@ struct ControlRoomBox: View {
     }
 }
 
+/// 칸 안의 움직이는 장면(펫 그림 + 낮밤 효과). 시계는 여기에만 있다. 시계가 뛸 때마다 컷을 계산해 `OfficeScenery`에 넘기고,
+/// 논리 동작이 바뀔 때만 `onMotion`으로 틀에 올려 준다(매 틱 상태를 바꾸지 않는다).
+private struct ControlRoomLiveScene: View {
+    let model: TerminalModel
+    let tracker: ControlRoomTracker
+    let collapsible: Bool
+    let isAssigned: Bool
+    let onMotion: (OfficeMotion) -> Void
+    @EffectiveReduceMotion private var reduceMotion
+    @Environment(\.officeRenderProbe) private var probe
+    @Environment(\.officeSceneClock) private var clock
+
+    var body: some View {
+        GeometryReader { proxy in
+            // 좁은 라이트에서는 그림 양옆을 잘라 높이를 채운다. 시선도 자르기 전의 실제 그림 폭으로 계산한다.
+            let width = collapsible ? max(proxy.size.width, proxy.size.height * OfficeLayout.aspectRatio) : proxy.size.width
+            let interval = reduceMotion ? ControlRoomBox.reducedFrameInterval : ControlRoomBox.frameInterval
+            TimelineView(.animation(minimumInterval: interval)) { tick in
+                let frame = tracker.frame(signals: PetSignals(model.petSnapshot), reduceMotion: reduceMotion)
+                let _ = probe?.record(.tick)
+                ZStack(alignment: .bottom) {
+                    if let layers = ControlRoomBox.sceneryLayers(for: frame, atlas: OfficeAtlas.shared) {
+                        // 폭에 맞춰 늘리고 아래쪽에 붙인다. 칸보다 높은 만큼 위쪽(하늘)만 잘린다.
+                        // 채도·투명도·흐림은 앞 층까지 포함한 장면 전체에 건다.
+                        OfficeScenery(image: layers.image, pose: frame.picture, date: clock.date(tick.date),
+                                      reduced: reduceMotion, visibleHeight: proxy.size.height,
+                                      foreground: layers.foreground)
+                            .frame(width: width, height: OfficeLayout.imageHeight(forWidth: width))
+                            .saturation(isAssigned ? 1 : 0.2)
+                            .opacity(isAssigned ? 1 : 0.45)
+                            .blur(radius: isAssigned ? 0 : 1.5)
+                    }
+                }
+                .frame(width: width, height: proxy.size.height, alignment: .bottom)
+                .onChange(of: frame.motion, initial: true) { _, motion in onMotion(motion) }
+            }
+            .background(ControlRoomScreenRectReader(tracker: tracker))
+            .frame(width: proxy.size.width)
+            .clipped()
+        }
+    }
+}
+
 /// 칸의 재생 상태와 화면 위치를 그리기 사이에 들고 있는 참조. 바꿔도 다시 그리기를 부르지 않는다(관찰 대상 아님).
 @MainActor
 final class ControlRoomTracker {
@@ -170,6 +199,24 @@ final class ControlRoomTracker {
     func frame(signals: PetSignals, reduceMotion: Bool) -> OfficeFrame {
         playback.update(now: ProcessInfo.processInfo.systemUptime, signals: signals, pointer: NSEvent.mouseLocation,
                         box: screenRect, reduceMotion: reduceMotion)
+    }
+}
+
+/// 장면의 낮밤을 정하는 시계. 기본은 실제 시계(시계가 뛴 시각 그대로)이고, 시험만 낮·야식 시간대를 골라 넣는다.
+struct OfficeSceneClock: Sendable {
+    let date: @Sendable (Date) -> Date
+
+    static let system = OfficeSceneClock { $0 }
+}
+
+private struct OfficeSceneClockKey: EnvironmentKey {
+    static let defaultValue = OfficeSceneClock.system
+}
+
+extension EnvironmentValues {
+    var officeSceneClock: OfficeSceneClock {
+        get { self[OfficeSceneClockKey.self] }
+        set { self[OfficeSceneClockKey.self] = newValue }
     }
 }
 

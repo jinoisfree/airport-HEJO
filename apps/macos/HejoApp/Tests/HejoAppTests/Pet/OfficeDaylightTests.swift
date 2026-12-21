@@ -59,6 +59,102 @@ import Testing
         }
     }
 
+    // MARK: 다시 그리는 시각 격자(작업 449b53df T-7)
+
+    /// `from` 이후 `length`초 동안(0.05초 간격으로 봐서) 비행체가 없는 첫 정수 초.
+    private func calmSecond(after from: Date, length: Double = 2) throws -> Date {
+        let second = try #require((0..<300).first { start in
+            stride(from: 0.0, through: length, by: 0.05).allSatisfy {
+                OfficeDaylight(date: from.addingTimeInterval(Double(start) + $0), reduced: false).flight == nil
+            }
+        })
+        return from.addingTimeInterval(Double(second))
+    }
+
+    private func grid(_ date: Date, plus seconds: Double = 0, reduced: Bool = false) -> TimeInterval {
+        OfficeDaylight.gridDate(date.addingTimeInterval(seconds), reduced: reduced).timeIntervalSince1970
+    }
+
+    private func close(_ a: TimeInterval, _ b: TimeInterval) -> Bool { abs(a - b) < 1e-6 }
+
+    @Test func redrawGridWithoutFlightOrSteam() throws {
+        // 낮 12시, 비행체 없음: 1/4초 격자.
+        let calm = try calmSecond(after: midnight.addingTimeInterval(12 * 3600))
+        let t = calm.timeIntervalSince1970
+        #expect(OfficeDaylight.redrawRate(at: calm, reduced: false) == 4)
+        #expect(grid(calm) == t, "격자 위 시각은 그대로")
+        for inside in [0.01, 0.1, 0.2, 0.249] { #expect(grid(calm, plus: inside) == t, "같은 칸(+\(inside))") }
+        #expect(grid(calm, plus: 0.1) == grid(calm, plus: 0.2))
+        #expect(close(grid(calm, plus: 0.26), t + 0.25) && close(grid(calm, plus: 0.6), t + 0.5) && close(grid(calm, plus: 1.9), t + 1.75))
+        #expect(!OfficeDaylight(date: calm, reduced: false).snack)
+    }
+
+    @Test func redrawGridDuringSteam() throws {
+        // 밤 22시(김 있음), 비행체 없음: 1/10초 격자.
+        let calm = try calmSecond(after: midnight.addingTimeInterval(22 * 3600))
+        let t = calm.timeIntervalSince1970
+        #expect(OfficeDaylight(date: calm, reduced: false).snack)
+        #expect(OfficeDaylight.redrawRate(at: calm, reduced: false) == 10)
+        #expect(grid(calm) == t)
+        for inside in [0.01, 0.05, 0.099] { #expect(grid(calm, plus: inside) == t, "같은 칸(+\(inside))") }
+        #expect(grid(calm, plus: 0.12) == grid(calm, plus: 0.19))
+        #expect(close(grid(calm, plus: 0.12), t + 0.1) && close(grid(calm, plus: 0.55), t + 0.5))
+        // 김 시간대 경계: 20시 직전은 1/4초, 20시부터 1/10초(그 시각에 비행체가 지나가면 1/20초).
+        let eight = midnight.addingTimeInterval(20 * 3600)
+        for (date, expected) in [(eight.addingTimeInterval(-0.01), 4.0), (eight, 10.0)] {
+            let flying = OfficeDaylight(date: date, reduced: false).flight != nil
+            #expect(OfficeDaylight.redrawRate(at: date, reduced: false) == (flying ? 20 : expected))
+        }
+        #expect(close(grid(eight, plus: -0.01), eight.timeIntervalSince1970 - (OfficeDaylight(
+            date: eight.addingTimeInterval(-0.01), reduced: false).flight != nil ? 0.05 : 0.25)), "20시 직전은 김 시간대로 넘어가지 않는다")
+    }
+
+    @Test func redrawGridDuringFlight() throws {
+        // 비행체 구간(씨앗이 프로세스마다 달라 시험 안에서 찾는다): 1/20초 격자, 구간 판정은 격자 맞추기 전 시각으로.
+        let noon = midnight.addingTimeInterval(12 * 3600)
+        let startSecond = try #require((1..<160).first {
+            OfficeDaylight(date: noon.addingTimeInterval(Double($0)), reduced: false).flight != nil
+                && OfficeDaylight(date: noon.addingTimeInterval(Double($0) - 1), reduced: false).flight == nil
+        })
+        let start = noon.addingTimeInterval(Double(startSecond))
+        let t = start.timeIntervalSince1970
+        #expect(OfficeDaylight.redrawRate(at: start, reduced: false) == 20, "구간 첫 시각부터 1/20초")
+        #expect(OfficeDaylight.redrawRate(at: start.addingTimeInterval(-0.01), reduced: false) == 4, "구간 직전은 1/4초")
+        #expect(close(grid(start, plus: -0.01), t - 0.25), "구간 직전 시각은 구간 안으로 넘어가지 않는다")
+        #expect(OfficeDaylight.redrawRate(at: start.addingTimeInterval(11.99), reduced: false) == 20)
+        #expect(OfficeDaylight.redrawRate(at: start.addingTimeInterval(12), reduced: false) == 4, "12초 뒤 구간이 끝난다")
+        let mid = start.addingTimeInterval(3)
+        #expect(grid(mid) == t + 3)
+        for inside in [0.01, 0.03, 0.049] { #expect(grid(mid, plus: inside) == t + 3, "같은 칸(+\(inside))") }
+        #expect(grid(mid, plus: 0.06) == grid(mid, plus: 0.09))
+        #expect(close(grid(mid, plus: 0.06), t + 3.05) && close(grid(mid, plus: 0.27), t + 3.25))
+        // 격자에 맞춘 시각도 같은 기체·진행도 근처를 그린다.
+        let snapped = OfficeDaylight(date: OfficeDaylight.gridDate(mid.addingTimeInterval(0.03), reduced: false), reduced: false)
+        let exact = try #require(OfficeDaylight(date: mid, reduced: false).flight)
+        #expect(snapped.flight?.name == exact.name && snapped.flight?.progress == exact.progress)
+    }
+
+    @Test func redrawGridReducedMotion() throws {
+        // 동작 줄이기: 초 단위 움직임이 없고(`seconds` 0, 비행체 없음) 1초 격자로 `hour`만 따라간다.
+        let noon = midnight.addingTimeInterval(12 * 3600)
+        for offset in stride(from: 0.0, to: 150, by: 0.35) {
+            let date = noon.addingTimeInterval(offset)
+            #expect(OfficeDaylight.redrawRate(at: date, reduced: true) == 1)
+            let state = OfficeDaylight(date: OfficeDaylight.gridDate(date, reduced: true), reduced: true)
+            #expect(state.seconds == 0 && state.flight == nil)
+            #expect(grid(date, reduced: true) == floor(date.timeIntervalSince1970))
+        }
+        for hour in [12.0, 22.0] {
+            let date = midnight.addingTimeInterval(hour * 3600)
+            #expect(grid(date, plus: 0.2, reduced: true) == grid(date, plus: 0.9, reduced: true))
+            #expect(OfficeDaylight(date: OfficeDaylight.gridDate(date.addingTimeInterval(0.9), reduced: true), reduced: true).hour
+                    == OfficeDaylight(date: date, reduced: true).hour)
+        }
+        // 시간이 지나면 낮밤(hour)은 바뀐다.
+        let later = OfficeDaylight(date: OfficeDaylight.gridDate(noon.addingTimeInterval(6 * 3600 + 0.5), reduced: true), reduced: true)
+        #expect(later.hour == 18 && later.darkness > 0)
+    }
+
     private func render(_ content: some View) throws -> CGImage {
         let view = content.frame(width: 216, height: OfficeLayout.imageHeight(forWidth: 216))
             .frame(width: 216, height: 138, alignment: .bottom).clipped()

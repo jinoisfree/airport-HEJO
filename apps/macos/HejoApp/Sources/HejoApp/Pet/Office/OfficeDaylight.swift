@@ -48,6 +48,61 @@ struct OfficeDaylight {
         let roll = value / 48 % 100
         return (Self.flightName(roll: roll), progress)
     }
+
+    // MARK: 다시 그리는 시각 격자(작업 449b53df 11.2절)
+
+    /// 낮밤 효과를 다시 그리는 초당 횟수. 시계는 초당 20번 뛰지만 효과는 이 격자 위의 시각으로만 그린다.
+    /// - 비행체가 지나가는 구간(`flight != nil`): 20(12초에 화면을 가로지르므로 지금과 같게).
+    /// - 김이 보이는 시간대(`snack`): 10(김은 진폭 약 1pt·초당 2라디안).
+    /// - 그 밖: 4(구름은 칸에서 초당 약 0.35pt, 별 반짝임은 초당 1라디안).
+    /// - 동작 줄이기: 1(초 단위 움직임은 없고 `hour`만 바뀐다. 동작 줄이기의 시계 간격 1초와 같다).
+    /// 구간 판정은 격자에 맞추기 전의 실제 시각으로 한다(구간 시작을 놓치지 않게).
+    static func redrawRate(at date: Date, reduced: Bool) -> Double {
+        if reduced { return 1 }
+        let state = OfficeDaylight(date: date, reduced: false)
+        if state.flight != nil { return 20 }
+        if state.snack { return 10 }
+        return 4
+    }
+
+    /// `date`를 `redrawRate` 격자로 내려 맞춘 시각. 같은 격자 칸 안의 두 시각은 같은 값이 된다.
+    /// 간격을 곱해서 내리므로(1/10을 나누지 않는다) 정수 초는 어느 격자에서도 그대로다.
+    static func gridDate(_ date: Date, reduced: Bool) -> Date {
+        let rate = redrawRate(at: date, reduced: reduced)
+        return Date(timeIntervalSince1970: (date.timeIntervalSince1970 * rate).rounded(.down) / rate)
+    }
+}
+
+/// 관제실 장면을 만든 횟수를 세는 상자(시험용, 기본은 없음). 화면 동작에는 영향이 없다.
+final class OfficeRenderProbe: @unchecked Sendable {
+    enum Part: Hashable, Sendable {
+        /// 시계(`TimelineView`)가 뛰어 컷을 계산한 횟수.
+        case tick
+        /// 칸의 틀(단추·메뉴·도움말·접근성·테두리·표시 칩·안내 글)을 만든 횟수.
+        case chrome
+        /// 펫 그림(바탕 그림)을 만든 횟수.
+        case picture
+        /// 낮밤 효과 `Canvas`의 그리기 클로저를 실행한 횟수.
+        case effects
+    }
+
+    private let lock = NSLock()
+    private var counts: [Part: Int] = [:]
+
+    func record(_ part: Part) { lock.withLock { counts[part, default: 0] += 1 } }
+
+    func count(_ part: Part) -> Int { lock.withLock { counts[part, default: 0] } }
+}
+
+private struct OfficeRenderProbeKey: EnvironmentKey {
+    static let defaultValue: OfficeRenderProbe? = nil
+}
+
+extension EnvironmentValues {
+    var officeRenderProbe: OfficeRenderProbe? {
+        get { self[OfficeRenderProbeKey.self] }
+        set { self[OfficeRenderProbeKey.self] = newValue }
+    }
 }
 
 @MainActor
@@ -76,18 +131,20 @@ struct OfficeScenery: View {
         return images
     }()
 
+    /// 펫 그림과 낮밤 효과를 따로 나눠, 각자 입력이 같으면 다시 만들지 않는다(`Equatable` 뷰).
+    /// 펫 그림의 입력은 바탕 그림(컷), 낮밤 효과의 입력은 격자에 맞춘 시각(`OfficeDaylight.gridDate`)·자세·보이는 높이·앞 층 그림이다.
     var body: some View {
-        let state = OfficeDaylight(date: ServerDisplayClock.adjusted(date), reduced: reduced)
         let sprites = self.sprites ?? Self.art
         let window = pose == .work || pose == .glasses ? "window-" + pose.rawValue : "window-idle"
-        let height = visibleHeight
-        Image(nsImage: image)
-            .resizable()
-            .interpolation(.high)
+        OfficeSceneryPicture(image: image)
+            .equatable()
             .overlay {
                 if Self.names.allSatisfy({ sprites[$0] != nil }),
                    let mask = sprites[window], let sky = sprites["sky"] {
-                    effects(state, sprites: sprites, mask: mask, sky: sky, height: height)
+                    OfficeSceneryEffects(date: OfficeDaylight.gridDate(ServerDisplayClock.adjusted(date), reduced: reduced),
+                                         reduced: reduced, window: window, visibleHeight: visibleHeight,
+                                         sprites: sprites, foreground: foreground, mask: mask, sky: sky)
+                        .equatable()
                         .allowsHitTesting(false)
                 } else if let foreground {
                     // 효과 스프라이트가 없으면 효과 없이 바탕 그림만 보인다. 앞 층은 바탕 그림에도 들어 있는 픽셀이라
@@ -104,13 +161,56 @@ struct OfficeScenery: View {
     static func roomTint(_ state: OfficeDaylight) -> Double {
         state.darkness * (0.30 - 0.22 * state.lights)
     }
+}
 
-    private func effects(_ state: OfficeDaylight, sprites: [String: Image], mask: Image, sky: Image,
-                         height: CGFloat) -> some View {
+/// 장면의 펫 그림(바탕 그림). 컷이 바뀌어 그림이 바뀔 때만 다시 만든다(`OfficeAtlas`는 컷마다 같은 그림 객체를 돌려준다).
+private struct OfficeSceneryPicture: View, Equatable {
+    let image: NSImage
+    @Environment(\.officeRenderProbe) private var probe
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.image === rhs.image }
+
+    var body: some View {
+        let _ = probe?.record(.picture)
+        Image(nsImage: image)
+            .resizable()
+            .interpolation(.high)
+    }
+}
+
+/// 장면의 낮밤 효과(하늘·창밖 색·해달별·구름·비행체·패널·컵·라면과 김·앞 층). 입력이 같으면 다시 그리지 않는다.
+/// `date`는 이미 격자에 맞춘 시각이라 시계가 초당 20번 뛰어도 격자 칸이 바뀔 때만 다시 그린다.
+private struct OfficeSceneryEffects: View, Equatable {
+    let date: Date
+    let reduced: Bool
+    /// 창 가림 그림 이름(자세에서 정한다).
+    let window: String
+    let visibleHeight: CGFloat
+    let sprites: [String: Image]
+    let foreground: NSImage?
+    /// `sprites[window]`·`sprites["sky"]`(부르는 쪽이 꺼내 넘긴다). `window`·`sprites`에서 정해지므로 비교에 넣지 않는다.
+    let mask: Image
+    let sky: Image
+    @Environment(\.officeRenderProbe) private var probe
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.date == rhs.date && lhs.reduced == rhs.reduced && lhs.window == rhs.window
+            && lhs.visibleHeight == rhs.visibleHeight && lhs.foreground === rhs.foreground && lhs.sprites == rhs.sprites
+    }
+
+    var body: some View {
+        let state = OfficeDaylight(date: date, reduced: reduced)
+        let sprites = self.sprites
+        let foreground = self.foreground
+        let height = visibleHeight
+        let mask = self.mask
+        let sky = self.sky
+        let probe = self.probe
         Canvas { context, size in
+            probe?.record(.effects)
             let bounds = CGRect(x: 0, y: 0, width: 432, height: 309)
             context.scaleBy(x: size.width / 432, y: size.height / 309)
-            let tint = Color.indigo.opacity(Self.roomTint(state))
+            let tint = Color.indigo.opacity(OfficeScenery.roomTint(state))
             context.fill(Path(bounds), with: .color(tint))
             let top = max(0, 309 - height * 309 / size.height)
             let dark = state.darkness

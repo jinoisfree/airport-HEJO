@@ -280,3 +280,12 @@ AC-7의 수치 근거: 구름은 432 폭 좌표에서 초당 0.7(칸 폭 216pt �
 
 - 금지 범위: 채팅 목록·스크롤 정책, `OfficePlayback`·`OfficeAtlas`의 동작, 펫 창(`PetView`), 계약 문서, 시안.
 - 기준 커밋: `79d0fceedc985a10b6736d172550b89ba39555aa`.
+
+## 12. 갈래 C 구현·통합 결과
+
+- 구현: 시계를 장면(`ControlRoomLiveScene`) 안으로 옮기고 틀(`ControlRoomBox.body`)은 시계 밖에 둔다. `OfficeScenery`는 펫 그림(`OfficeSceneryPicture`)과 낮밤 효과(`OfficeSceneryEffects`)로 나뉘며 입력이 같으면 다시 만들지 않는다. 시각 격자는 `OfficeDaylight.redrawRate`·`gridDate`다. 동작 줄이기에서는 1초 격자로 `hour`만 따라간다.
+- T-6(4초, 실제 창, 갈래 단독 실행): 낮 — 시계 85회 중 틀 85 → 2, 펫 그림 85 → 21, 낮밤 효과 84 → 17. 야식 — 82회 중 틀 82 → 1~2, 펫 그림 82 → 21, 낮밤 효과 82 → 41.
+- T-8: 고정 장면의 해시 9개가 변경 전과 같다. 비행체 장면은 프로세스마다 다른 무작위 씨앗에 걸려 변경 전 해시와 비교하지 못했고, 같은 격자 칸 안은 같은 그림·다음 칸은 다른 그림임을 확인했다.
+- 전체 `swift test`(통합본, 2,144개): 2회 모두 종료 1. 1회차 3개 시험(`BrowserInputReceiverTests`의 스크롤 버리기, `pasteImageAttachesOnce`, `pressZoomsInPlaceAndEveryWayBackRestores`), 2회차 1개(`pasteImageAttachesOnce`) 실패. 세 묶음만 따로 돌리면 2회 모두 통과(26개)한다. 변경 전 커밋 `86a573a`의 전체 실행에서도 같은 세 시험이 실패했다(벨트 시험은 실패한 단정문이 다르다). 이 변경과 무관한, 전체 병렬 실행에서 흔들리는 시험으로 본다.
+- `check-private.sh`·`check-examples.py`: 종료 0.
+- 미확인: 실제 앱에서의 메인 스레드 점유와 스크롤 체감(11.4절).
