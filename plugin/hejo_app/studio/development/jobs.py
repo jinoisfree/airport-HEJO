@@ -18,7 +18,7 @@ import sqlite3
 import threading
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
@@ -2309,7 +2309,11 @@ class JobService:
         return _call(fn, *args)
 
     def _lead_row(self, server_id) -> dict | None:
-        with self._txn() as db:
+        # 금고 직원 동기화가 같은 DB의 쓰기 트랜잭션 안에서 호출한다.
+        # 단일 조회는 읽기 연결로 처리해 두 번째 쓰기 잠금을 기다리지 않는다.
+        uri = self.db_path.absolute().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=30)) as db:
+            db.row_factory = sqlite3.Row
             row = db.execute("SELECT profile, display_name FROM studio_leads WHERE server_id=?",
                              (server_id,)).fetchone()
         return dict(row) if row is not None else None

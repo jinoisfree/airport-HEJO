@@ -12,6 +12,29 @@ from hejo_app.store import Store, StoreError
 from test_vault_approval import _payment
 
 
+@async_test
+async def test_staff_eligibility_with_local_studio_in_write_transaction(hermes_home, monkeypatch):
+    from hejo_app import runtime
+    from hejo_app.vault_staff_sync import VaultStaffSync
+
+    async with make_env(hermes_home) as env:
+        runtime._attach_local_studio(env.runtime)
+        service = env.runtime.service
+        staff = VaultStaffSync(service, all_managed=True)
+        scope = SimpleNamespace(head=lambda: "atlas", is_managed=lambda profile: True)
+        connect = sqlite3.connect
+
+        def immediate(*args, **kwargs):
+            kwargs["timeout"] = 0
+            return connect(*args, **kwargs)
+
+        monkeypatch.setattr(sqlite3, "connect", immediate)
+        with service.store.txn():
+            assert staff._eligible(scope, "beta")
+            assert not staff._eligible(scope, "atlas")
+            assert service.store.conn.in_transaction
+
+
 def test_payment_audit_projects_only_minimal_fields(tmp_path):
     clock = TestClock()
     path = tmp_path / "audit.db"
