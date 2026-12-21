@@ -69,6 +69,21 @@ def test_registered_callback_calls_the_guard_with_profile_session_and_tool(plugi
     assert seen[-1] == ("mira", "sess_9", "write_file")
 
 
+@pytest.mark.parametrize("tool", ["browser_click", "hejo_browser", "hejo_secure_input", "tool_call"])
+def test_manual_browser_wait_discards_stale_action(plugin_root, monkeypatch, tool):
+    from importlib import import_module
+
+    ctx = HookCtx("mira")
+    assert plugin_root._register_tool_guard(ctx)
+    controls = import_module(ROOT_NAME + ".hejo_app.head.browser_control")
+    seen = []
+    monkeypatch.setattr(controls, "wait_for_browser", lambda profile: seen.append(profile) or False)
+    callback = ctx.hooks[0][1]
+    assert callback(tool, {}, "task", session_id="s")["action"] == "block"
+    assert callback("read_file", {}, "task", session_id="s") is None
+    assert seen == ["mira"]
+
+
 def test_registration_marks_the_profile_ready_for_the_dashboard_runtime(plugin_root):
     assert runtime.guard_ready("mira") is False
     assert plugin_root._register_tool_guard(HookCtx("mira")) is True

@@ -13,7 +13,7 @@ from hejo_app.head.secure_screen_protocol import ScreenStale, ScreenUnavailable
 from .test_acceptance_delegation import HEAD, ask_head, stage
 
 
-@pytest.mark.parametrize("case", ["delayed", "changed", "missing", "revoked"])
+@pytest.mark.parametrize("case", ["delayed", "recover", "changed", "missing", "revoked"])
 @async_test
 async def test_screen_connection_delay_keeps_one_call_bound_to_original_document(
         hermes_home, monkeypatch, caplog, case):
@@ -26,8 +26,11 @@ async def test_screen_connection_delay_keeps_one_call_bound_to_original_document
         url = "http://127.0.0.1:9"
         tab = Mock()
         tab.capture.return_value = dict(frame_id="f", origin="https://example.com", width=1, height=1, png="image")
-        first = ScreenStale if case == "missing" else ScreenUnavailable
-        connect = Mock(side_effect=[first("private-marker"), ScreenStale(), tab])
+        first = ScreenUnavailable if case == "delayed" else ScreenStale
+        changed = Mock()
+        changed.capture.side_effect = ScreenStale
+        second = changed if case == "changed" else ScreenStale()
+        connect = Mock(side_effect=[first("private-marker"), second, tab])
         monkeypatch.setattr(browser_cdp, "DirectTab", connect)
         delivery = env.runtime.store.scalar("SELECT id FROM deliveries WHERE state='running'")
         live = True
@@ -36,23 +39,23 @@ async def test_screen_connection_delay_keeps_one_call_bound_to_original_document
             delivery_id=delivery, binding=binding, live=lambda: live, cdp_url_for=lambda _: url))
         try:
             await wait_for(lambda: store.list(topic) or call.done())
-            if case == "missing":
-                assert json.loads(await call) == {"status": "failed"}
-                assert "failed: screen_document" in caplog.text
-                assert not store.list(topic)
-                return
             [item] = store.list(topic)
-            assert not call.done() and "waiting: screen_connect" in caplog.text
+            assert not call.done()
+            connect.assert_not_called()
             assert service.secure_screens.blocks_preview(HEAD, topic)
             path = "/secure-inputs/" + item["id"]
             env.client.headers["X-Hejo-Control"] = "ab" * 32
             assert (await env.get(path + "/screen")).status_code == 409
+            assert (await env.get(path + "/screen")).status_code == 409
             assert (await env.post(path + "/screen", {"frame_id": "old", "key": "Enter"})).status_code == 409
-            assert connect.call_count == 2 and not tab.apply.called
+            assert connect.call_count == 2 and not tab.apply.called and not changed.apply.called
+            assert not call.done() and store.list(topic) == [item]
             if case == "revoked":
                 live = False
                 assert not store.list(topic)
-            elif case == "changed":
+            elif case in ("changed", "missing"):
+                if case == "changed":
+                    changed.close.assert_called_once()
                 assert (await env.post(path, {"action": "done"})).status_code == 404
             else:
                 assert (await env.get(path + "/screen")).status_code == 200
@@ -61,7 +64,8 @@ async def test_screen_connection_delay_keeps_one_call_bound_to_original_document
                 assert (await env.post(path, {"action": "done"})).status_code == 404
                 tab.close.assert_called_once()
             assert json.loads(await asyncio.wait_for(call, 2)) == {
-                "status": "done" if case == "delayed" else "failed"}
+                "status": "done" if case in ("delayed", "recover") else "failed"}
+            assert not store.list(topic)
             assert all(c.args[:2] == (url, binding) for c in connect.call_args_list)
             assert not service.secure_screens.blocks_preview(HEAD, topic)
         finally:

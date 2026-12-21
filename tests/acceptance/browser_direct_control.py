@@ -1,14 +1,14 @@
 """기존 HTTPS 탭 → 별도 프로세스 도구 → 웹 API → 같은 문서의 실제 입력."""
 
 import asyncio
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
 
-from harness import MOUNT_PREFIX, async_test
+from harness import MOUNT_PREFIX, async_test, messages
 from hejo_app.head import browser_cdp, secure_browser_session
-from test_browser_direct_handoff import existing_tab
+from test_browser_direct_handoff import existing_tab, release_preview, take_preview
 from test_secure_browser_handoff import gateway
 from test_secure_input_browser import _evaluate
 
@@ -19,6 +19,48 @@ body{height:3000px;margin:0}input{width:100%;height:90px;outline:none;caret-colo
 window.taps = 0;
 field.onclick = e => { if(e.isTrusted) taps++ };
 </script>"""
+
+
+@async_test
+async def test_manual_capture_failure_keeps_owner_and_discards_frame(tmp_path, monkeypatch):
+    root = tmp_path / "hermes_root"
+    root.mkdir(mode=0o700)
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    monkeypatch.delenv("HERMES_DASHBOARD_SESSION_TOKEN", raising=False)
+    async with existing_tab(HTML) as (conn, session, endpoint, _):
+        monkeypatch.setattr(browser_cdp, "cdp_url_for", lambda _: endpoint)
+        async with gateway(root) as (_, env, topic):
+            [reply] = [m for m in await messages(env, topic) if m["author_kind"] == "agent"]
+            preview = f"/topics/{topic}/deliveries/{reply['delivery_id']}/browser-preview"
+            await take_preview(env, preview)
+            frame = await env.ok(await env.get(preview))
+            click = {"frame_id": frame["frame_id"], "x": .1, "y": .03}
+            with monkeypatch.context() as patch:
+                failure = AsyncMock(side_effect=ConnectionResetError)
+                patch.setattr(browser_cdp, "_shoot", failure)
+                assert await env.ok(await env.get(preview)) == {"frame": None}
+                failure.assert_awaited_once()
+            stale = await env.post(preview + "/click", click)
+            assert stale.status_code == 409 and stale.json()["error"]["code"] == "preview_stale"
+
+            frame = await env.ok(await env.get(preview))
+            assert frame["frame_id"] != click["frame_id"]
+            click["frame_id"] = frame["frame_id"]
+            path = MOUNT_PREFIX + preview
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=env.app),
+                                         base_url=env.client.base_url) as other:
+                for headers in ({}, {"X-Hejo-Control": "cd" * 32}):
+                    for rejected in (
+                        await other.get(path, headers=headers),
+                        await other.post(path + "/click", headers=headers, json=click),
+                        await other.post(path + "/control", headers=headers, json={"action": "release"}),
+                    ):
+                        assert rejected.status_code == 409 and rejected.json()["error"]["code"] == "preview_stale"
+            assert await _evaluate(conn, session, "taps") == 0
+            assert await env.ok(await env.post(preview + "/click", click)) == {"clicked": True}
+            assert await _evaluate(conn, session, "taps") == 1
+            await release_preview(env, preview)
+            assert (await env.ok(await env.get(preview)))["frame"]
 
 
 @pytest.mark.parametrize("mode", ["screen", "keypad", "text"])

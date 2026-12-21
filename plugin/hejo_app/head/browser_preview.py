@@ -15,11 +15,14 @@ import base64
 import hmac
 import secrets
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
-from threading import Lock
-from typing import Callable
+from threading import Lock, Timer
+from typing import BinaryIO, Callable
 
 from . import browser_cdp
+from .browser_control import BrowserControl, take_browser
+from .secure_screen_protocol import ScreenStale
 from .types import DELEGATION_OPEN
 
 _EMPTY = {"frame": None}
@@ -48,6 +51,16 @@ class _Shot:
     focus: tuple | None = field(default=None, repr=False)
 
 
+@dataclass
+class _Manual:
+    key: tuple[str, str]
+    owner: tuple[str, str, str]
+    target: tuple[str, str, str]
+    proof: BrowserControl
+    stream: BinaryIO
+    timer: Timer | None = None
+
+
 class BrowserPreview:
     def __init__(self, clock: Callable[[], float] = time.monotonic, *,
                  blocked: Callable[[str, str], bool] = lambda profile, topic: False,
@@ -61,15 +74,90 @@ class BrowserPreview:
         self._lock = Lock()  # 도구 스레드가 인계할 때 촬영 중인 화면과 이전 권한을 함께 회수한다.
         self._pending = False
         self._shots: dict[tuple[str, str], _Shot] = {}
+        # 여러 주제가 같은 브라우저를 볼 수 있으므로 수동 조작 중인 화면은 다른 경로로도 내주지 않는다.
+        self._manual: _Manual | None = None
+
+    def _release(self) -> None:
+        manual, self._manual = self._manual, None
+        self._pending = False
+        self._shots.clear()
+        if manual:
+            if manual.timer:
+                manual.timer.cancel()
+                manual.timer = None
+            manual.stream.close()
+
+    def _schedule(self, manual: _Manual) -> None:
+        def check():
+            with self._lock:
+                if self._manual is manual:
+                    self._schedule(manual)
+
+        remaining = manual.proof.remaining(self._clock())
+        if remaining <= 0:
+            self._release()
+            return
+        manual.timer = Timer(remaining, check)
+        manual.timer.daemon = True
+        try:
+            manual.timer.start()
+        except RuntimeError:
+            self._release()
+            raise PreviewStale from None
+
+    def _access(self, key: tuple[str, str], control: str | None) -> _Manual | None:
+        manual = self._manual
+        now = self._clock()
+        if manual and manual.proof.expired(now):
+            self._release()
+            manual = None
+        if manual is None:
+            if control is not None:
+                raise PreviewStale
+            return None
+        if manual.key != key:
+            raise PreviewStale
+        try:
+            manual.proof.verify(control, first_get=False, now=now)
+        except ScreenStale:
+            raise PreviewStale from None
+        return manual
+
+    def control(self, head, topic_id: str, delivery_id: str, body: dict, *, control: str | None) -> dict:
+        key = (topic_id, delivery_id)
+        if body["action"] == "release":
+            with self._lock:
+                if not self._access(key, control) or self._pressing.locked():
+                    raise PreviewStale
+                self._release()
+            return {"owner": "ai"}
+        shot = self._current(head, topic_id, delivery_id, body["frame_id"])
+        with self._lock:
+            if self._shots.get(key) is not shot or self._manual or self._pressing.locked():
+                raise PreviewStale
+            proof = BrowserControl()
+            try:
+                proof.verify(control, first_get=True, now=self._clock())
+                stream = take_browser(shot.owner[0])
+            except ScreenStale:
+                raise PreviewStale from None
+            self._pending = False
+            self._shots = {key: shot}
+            self._manual = _Manual(key, shot.owner, (shot.cdp_url, shot.target_id, shot.ws_url), proof, stream)
+            self._schedule(self._manual)
+            if self._manual is None:
+                raise PreviewStale
+        return {"owner": "user"}
 
     def revoke(self, profile: str, topic: str) -> None:
         """다른 주제나 프로필도 같은 브라우저를 쓸 수 있어 인계 시 모든 기존 권한을 회수한다."""
         with self._lock:
-            self._pending = False
-            self._shots.clear()
             # 이미 전송 중인 조작은 회수할 수 없으므로 제어권을 넘기지 않는다.
             if self._pressing.locked():
+                self._pending = False
+                self._shots.clear()
                 raise PermissionError
+            self._release()
 
     def _owner(self, head, topic_id: str, delivery_id: str) -> tuple[str, str, str] | None:
         """화면의 주인 `(프로필, 주제, 전달)`. 위임받은 직원 전달이 수행 중이면 가장 최근 위임의 것을, 아니면 그 전달이
@@ -100,15 +188,23 @@ class BrowserPreview:
             if now - shot.at > FRAME_TTL:
                 del self._shots[key]
 
-    async def read(self, head, topic_id: str, delivery_id: str) -> dict:
+    async def read(self, head, topic_id: str, delivery_id: str, *, control: str | None = None) -> dict:
+        key = (topic_id, delivery_id)
         # 폴링이 겹치면 대기열에 쌓지 않고 다음 요청에서 다시 읽는다.
         if self._capturing.locked() or self._pressing.locked():
+            with self._lock:
+                self._access(key, control)
             return dict(_EMPTY)
-        key = (topic_id, delivery_id)
         async with self._capturing:
             with self._lock:
+                manual = self._access(key, control)
                 self._prune()
                 owner = self._owner(head, topic_id, delivery_id)
+                if manual:
+                    # 조회 중 단절되거나 취소돼도 이전 화면에 대기한 입력은 받지 않는다.
+                    self._shots.pop(key, None)
+                    if manual.owner != owner:
+                        raise PreviewStale
                 if owner is None:
                     self._shots.pop(key, None)
                     return dict(_EMPTY)
@@ -120,6 +216,11 @@ class BrowserPreview:
                 if view and view.jpeg and self._allowed((view.cdp_url, view.target_id)):
                     encoded = base64.b64encode(view.jpeg).decode("ascii")
                 with self._lock:
+                    if self._access(key, control) is not manual:
+                        raise PreviewStale
+                    if manual and view and manual.target != (view.cdp_url, view.target_id, view.ws_url):
+                        self._shots.pop(key, None)
+                        raise PreviewStale
                     if (not self._pending or not view or not encoded
                             or self._owner(head, topic_id, delivery_id) != owner):
                         self._shots.pop(key, None)
@@ -130,15 +231,19 @@ class BrowserPreview:
                     frame_id = f"frm_{document}." + secrets.token_urlsafe(16)
                     self._shots[key] = _Shot(frame_id, owner, view.cdp_url, view.target_id, view.ws_url,
                                              view.width, view.height, self._clock(), view.loader_id, view.focus)
+                    if manual:
+                        manual.proof.renew(self._clock())
             finally:
                 with self._lock:
                     self._pending = False
         return {"frame": encoded, "profile": owner[0], "frame_id": frame_id,
                 "width": view.width, "height": view.height}
 
-    def _current(self, head, topic_id: str, delivery_id: str, frame_id: str, *, consume: bool = False) -> _Shot:
+    def _current(self, head, topic_id: str, delivery_id: str, frame_id: str, *, consume: bool = False,
+                 control: str | None = None) -> _Shot:
         key = (topic_id, delivery_id)
         with self._lock:
+            manual = self._access(key, control)
             shot = self._shots.get(key)
             if (shot is None or not isinstance(frame_id, str)
                     or not hmac.compare_digest(shot.frame_id.encode(), frame_id.encode("utf-8", "replace"))):
@@ -146,7 +251,7 @@ class BrowserPreview:
         # 인증 저장소의 잠금을 기다리는 동안 revoke가 권한을 회수할 수 있다.
         allowed = self._allowed((shot.cdp_url, shot.target_id))
         with self._lock:
-            if self._shots.get(key) is not shot:
+            if self._access(key, control) is not manual or self._shots.get(key) is not shot:
                 raise PreviewStale()
             if consume:
                 del self._shots[key]
@@ -157,27 +262,55 @@ class BrowserPreview:
                 self._pending = False  # 입력 전에 촬영을 시작한 화면은 발급하지 않는다.
         return shot
 
-    async def input(self, head, topic_id: str, delivery_id: str, body: dict) -> dict:
+    @contextmanager
+    def _sending(self, key: tuple[str, str], control: str | None):
+        """전송 중에는 요청 시작 시점부터 잠금을 유지한다. 실패한 요청은 기한을 연장하지 않는다."""
+        if control is None:
+            yield
+            return
+        with self._lock:
+            manual = self._access(key, control)
+            previous = manual.proof.renew(self._clock())
+        try:
+            yield
+        except BaseException:
+            with self._lock:
+                if self._manual is manual:
+                    manual.proof.renew(previous)
+                    if manual.proof.expired(self._clock()):
+                        self._release()
+            raise
+
+    async def input(self, head, topic_id: str, delivery_id: str, body: dict, *, control: str | None = None) -> dict:
         """전송 전 화면을 소비한다. 응답이 끊기거나 문서가 바뀌더라도 재사용할 수 없다."""
         async with self._pressing:
-            shot = self._current(head, topic_id, delivery_id, body["frame_id"], consume=True)
-            if not shot.loader_id or not await browser_cdp.preview_input(
-                    shot.cdp_url, shot.target_id, shot.ws_url, shot.loader_id, body, focus=shot.focus):
-                raise PreviewStale()
+            shot = self._current(head, topic_id, delivery_id, body["frame_id"], consume=True, control=control)
+            with self._sending((topic_id, delivery_id), control):
+                if not shot.loader_id or not await browser_cdp.preview_input(
+                        shot.cdp_url, shot.target_id, shot.ws_url, shot.loader_id, body, focus=shot.focus):
+                    raise PreviewStale()
         return {"applied": True}
 
-    async def click(self, head, topic_id: str, delivery_id: str, frame_id: str, x: float, y: float) -> dict:
+    async def click(self, head, topic_id: str, delivery_id: str, frame_id: str, x: float, y: float, *,
+                    control: str | None = None) -> dict:
         """마지막 화면의 비율 좌표 `(x, y)`를 그 대상 페이지에 한 번 누른다. 조건이 맞지 않으면 `PreviewStale`."""
         async with self._pressing:
-            shot = self._current(head, topic_id, delivery_id, frame_id)
-            if not await browser_cdp.click(shot.cdp_url, shot.target_id, shot.ws_url, x * shot.width, y * shot.height,
-                                           **({"loader_id": shot.loader_id} if shot.loader_id else {})):
-                raise PreviewStale()
+            shot = self._current(head, topic_id, delivery_id, frame_id, consume=control is not None, control=control)
+            if control is not None and not shot.loader_id:
+                raise PreviewStale
+            with self._sending((topic_id, delivery_id), control):
+                if not await browser_cdp.click(shot.cdp_url, shot.target_id, shot.ws_url, x * shot.width, y * shot.height,
+                                               **({"loader_id": shot.loader_id} if shot.loader_id else {})):
+                    raise PreviewStale()
         return {"clicked": True}
 
-    async def keypad(self, head, topic_id: str, delivery_id: str, frame_id: str, digits: str) -> dict:
+    async def keypad(self, head, topic_id: str, delivery_id: str, frame_id: str, digits: str, *,
+                     control: str | None = None) -> dict:
         """마지막 화면의 대상 페이지에서 숫자 버튼을 차례로 누른다. 숫자는 이 호출 안에서만 쓰고 버린다."""
         async with self._pressing:
+            # 수동 제어 중에는 숫자판을 탐색하지 않고 활성 문서를 확인하는 직접 클릭만 사용한다.
+            if control is not None:
+                raise PreviewStale
             shot = self._current(head, topic_id, delivery_id, frame_id)
             pressed = await browser_cdp.press_digits(shot.cdp_url, shot.target_id, shot.ws_url, digits,
                                                      shot.width, shot.height)

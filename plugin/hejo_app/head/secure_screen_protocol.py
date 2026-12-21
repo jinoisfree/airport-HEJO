@@ -1,6 +1,5 @@
 """서버의 현재 탭 제어권과 격리 탭 인계의 수명을 관리한다."""
 
-import logging
 from contextlib import ExitStack
 from threading import Lock
 
@@ -18,7 +17,7 @@ class ScreenUnconfirmed(Exception):
 
 
 class _PendingTab:
-    """첫 연결이 지연된 동안 예약을 유지한다. GET에서만 같은 탭의 연결을 시도한다."""
+    """도움 요청을 먼저 알린다. 첫 화면이 올 때까지 GET마다 원래 탭 증명을 확인한다."""
 
     def __init__(self, connect):
         self._connect = connect
@@ -40,6 +39,7 @@ class _PendingTab:
             with self._lock:
                 if self.on_closed is None:
                     raise ScreenStale
+                tab.on_closed = self.on_closed
                 self._tab = tab
                 cleanup.pop_all()
             return frame
@@ -108,13 +108,8 @@ class SecureScreens:
 
         with ExitStack() as cleanup:
             cleanup.callback(release)
-            try:
-                tab = connect()
-            except (ScreenUnavailable, ConnectionError, TimeoutError):
-                if not allow_delay:
-                    raise
-                logging.getLogger("hejo_app").warning("hejo_secure_input waiting: screen_connect")
-                tab = _PendingTab(connect)
+            # 도움 요청은 첫 화면을 받기 전까지 입력과 완료를 모두 잠근다.
+            tab = _PendingTab(connect) if allow_delay else connect()
             cleanup.callback(tab.close)
             if not current():
                 raise PermissionError

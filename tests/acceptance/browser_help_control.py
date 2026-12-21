@@ -1,13 +1,16 @@
 """일반 미리보기에서 조작한 문서를 그대로 인계하고 원래 전달이 완료되는지 확인한다."""
 
 import asyncio
+import secrets
 import sqlite3
 from contextlib import closing
+
+import pytest
 
 from harness import async_test, messages
 from hejo_app.head import browser_cdp
 from hejo_app.runtime import db_path_for
-from test_browser_direct_handoff import existing_tab
+from test_browser_direct_handoff import existing_tab, release_preview, take_preview
 from test_secure_browser_handoff import gateway
 from test_secure_input_browser import _evaluate
 
@@ -24,8 +27,9 @@ field.onclick = e => { if(e.isTrusted) taps++ };
 </script>"""
 
 
+@pytest.mark.parametrize("manual", [False, True])
 @async_test
-async def test_help_on_same_document_and_delivery(tmp_path, monkeypatch, caplog):
+async def test_help_on_same_document_and_delivery(tmp_path, monkeypatch, caplog, manual):
     root = tmp_path / "hermes_root"
     root.mkdir(mode=0o700)
     monkeypatch.setenv("HERMES_HOME", str(root))
@@ -49,6 +53,7 @@ async def test_help_on_same_document_and_delivery(tmp_path, monkeypatch, caplog)
                         assert await env.ok(response) == {"clicked": True}
                     else:
                         assert await env.ok(response) == {"applied": True}
+                    if secure or manual or not click:
                         assert (await env.post(write, body)).status_code == 409
 
                 await apply(x=.3, y=.1)
@@ -67,18 +72,23 @@ async def test_help_on_same_document_and_delivery(tmp_path, monkeypatch, caplog)
                             break
                         await asyncio.sleep(.02)
 
+            if manual:
+                await take_preview(env, preview)
             await operate(preview, secure=False)
+            if manual:
+                await release_preview(env, preview)
 
             async def help_user(env, topic):
                 [item] = (await env.ok(await env.get(f"/topics/{topic}/secure-inputs")))["items"]
                 path = "/secure-inputs/" + item["id"]
-                env.client.headers["X-Hejo-Control"] = "ab" * 32
                 assert await env.ok(await env.get(preview)) == {"frame": None}
+                env.client.headers["X-Hejo-Control"] = secrets.token_hex(32)
                 await operate(path + "/screen", secure=True)
                 [current] = [m for m in await messages(env, topic) if m["author_kind"] == "agent"]
                 assert current["id"] == reply["id"] and current["completed_at"] is None
                 assert await env.ok(await env.post(path, {"action": "done"})) == {"state": "done"}
                 assert (await env.get(path + "/screen")).status_code == 404
+                del env.client.headers["X-Hejo-Control"]
 
             args = {"mode": "screen", "label": "화면 도움"}
             assert await call("hejo_secure_input", args, help_user, binding=binding) == {"status": "done"}

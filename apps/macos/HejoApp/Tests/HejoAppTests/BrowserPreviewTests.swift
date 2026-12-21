@@ -6,6 +6,84 @@ import Testing
 @MainActor
 @Suite("헤드 브라우저 미리보기 표시")
 struct BrowserPreviewTests {
+    private func manualPreview() async throws -> BrowserPreview {
+        let preview = BrowserPreview()
+        await preview.refreshFrame { try interactiveFrame(id: "frm_a.1") }
+        #expect(!preview.directTouch)
+        let proof = BrowserPreviewControl(topicID: "top_1", deliveryID: "dlv_1")
+        await preview.takeControl(proof) { id, _ in
+            #expect(id == "frm_a.1")
+            #expect(!preview.actionsEnabled && preview.control == nil)
+        }
+        #expect(preview.control != nil && !preview.directTouch && preview.frame == nil)
+        await preview.refreshFrame { try interactiveFrame(id: "frm_a.2") }
+        #expect(preview.directTouch && preview.actionsEnabled)
+        return preview
+    }
+
+    @Test func controlIsExplicitAndManualFramesAreNeverArchived() async throws {
+        let preview = try await manualPreview()
+        var releases = 0
+        await preview.releaseControl { _ in
+            #expect(!preview.directTouch && preview.frame == nil)
+            releases += 1
+        }
+        await preview.releaseControl { _ in releases += 1 }
+        #expect(releases == 1)
+        #expect(preview.control == nil && !preview.actionsEnabled)
+        await preview.refreshFrame { try interactiveFrame(id: "frm_a.3") }
+        #expect(!preview.directTouch)
+        #expect(preview.finish() == nil)
+    }
+
+    @Test func controlSurvivesTemporaryReadErrorsButNotStaleProof() async throws {
+        let preview = try await manualPreview()
+        await preview.refreshFrame { throw URLError(.timedOut) }
+        #expect(preview.control != nil && !preview.actionsEnabled && preview.polling)
+        await preview.refreshFrame { nil }
+        #expect(preview.control != nil && !preview.directTouch)
+        await preview.refreshFrame { try interactiveFrame(id: "frm_a.3") }
+        #expect(preview.directTouch && preview.actionsEnabled)
+        await preview.refreshFrame {
+            throw HejoError.conflict(.other, ServerMessage(code: "preview_stale", message: "m"))
+        }
+        #expect(preview.control == nil && !preview.directTouch && preview.frame == nil)
+        #expect(preview.finish() == nil)
+    }
+
+    @Test func failedInputIsNotReplayedAfterReconnecting() async throws {
+        let preview = try await manualPreview()
+        var sends = 0
+        let send: @MainActor (String, SecureInputCenter.ScreenInput) async throws -> Void = { _, _ in
+            sends += 1
+            throw URLError(.timedOut)
+        }
+        let refresh: @MainActor () async -> Void = {
+            #expect(preview.control != nil && !preview.actionsEnabled)
+            await preview.refreshFrame { try interactiveFrame(id: "frm_a.3") }
+        }
+        let first = preview.enqueue(.key("Tab"), frameID: "frm_a.2", send: send, refresh: refresh)
+        let second = preview.enqueue(.text("test"), frameID: "frm_a.2", send: send, refresh: refresh)
+        #expect(first && second)
+        while preview.draining { await Task.yield() }
+        #expect(sends == 1 && preview.control != nil && preview.directTouch)
+        #expect(preview.notice != nil)
+    }
+
+    @Test func closingDuringTakeOrReadCannotRestoreControl() async throws {
+        let preview = try await manualPreview()
+        await preview.refreshFrame {
+            preview.endInteraction()
+            return try interactiveFrame(id: "frm_a.3")
+        }
+        #expect(preview.control == nil && preview.frame == nil)
+        await preview.refreshFrame { try interactiveFrame(id: "frm_a.4") }
+        await preview.takeControl(BrowserPreviewControl(topicID: "top_1", deliveryID: "dlv_1")) { _, _ in
+            preview.endInteraction()
+        }
+        #expect(preview.control == nil && !preview.directTouch)
+    }
+
     @Test func queuedInputCannotFollowANewDocument() async throws {
         let preview = BrowserPreview()
         await preview.refreshFrame { try interactiveFrame(id: "frm_a.1") }

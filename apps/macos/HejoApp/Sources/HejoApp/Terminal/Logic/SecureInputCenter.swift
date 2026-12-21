@@ -92,8 +92,8 @@ final class SecureInputCenter {
     nonisolated static let screenInterval: Duration = .seconds(1)
     static let screenTTL: TimeInterval = 15
     static let screenExpired = "화면이 만료됐습니다. 새 화면을 받아 주세요."
-    static let screenChanged = "화면이 바뀌어 입력하지 않았습니다. 새 화면을 받아 주세요."
-    static let screenUnavailable = "인증 화면을 받지 못했습니다."
+    static let screenChanged = "화면이 바뀌어 입력을 멈췄습니다. 같은 탭을 다시 확인합니다."
+    static let screenUnavailable = "현재 탭을 확인할 수 없습니다. 작업하던 탭이 열려 있는지 확인하세요."
 
     @ObservationIgnored private var client: (any SecureInputService)?
     /// 진행 중인 그림 조회의 표식(카드 id → 조회 번호). 폐기 때 지워 늦은 결과를 버린다.
@@ -122,7 +122,7 @@ final class SecureInputCenter {
     static let enteredNotice = "입력을 확인했습니다. 사이트 처리 결과는 별도로 확인합니다."
     static let pressedNotice = "숫자 버튼 누름을 확인했습니다. 사이트 처리 결과는 별도로 확인합니다."
     static let doneNotice = "완료를 알렸습니다. 인증 결과는 헤드가 사이트에서 확인합니다."
-    static let screenDoneNotice = "인증 화면을 닫았습니다. 인증이나 결제의 성공 여부는 따로 확인해야 합니다."
+    static let screenDoneNotice = "AI에게 권한을 넘겼습니다. 같은 탭에서 결과를 확인합니다."
     static let cancelledNotice = "요청을 취소했습니다."
     static let notDeliveredNotice = "전달되지 않았습니다. 서버가 요청 형식을 받지 않아 아무것도 입력하지 않았습니다. 고쳐서 다시 보내거나 취소할 수 있습니다."
     static let staleNotice = "전달되지 않았습니다. 입력 대상이 바뀌어 보내지 않았습니다."
@@ -197,7 +197,14 @@ final class SecureInputCenter {
         let result = try? await client.secureInputs(topicID: topicID)
         guard started == refreshGeneration, generation == self.generation else { return }
         if result == nil {
-            for item in items where item.mode == .screen { purgePicture(item.id) }
+            for item in items where item.mode == .screen && !sending.contains(item.id) {
+                // 목록 조회 실패 시 화면과 대기 입력은 지우되 진행 중인 기기의 제어 증명은 바꾸지 않는다.
+                let id = item.id
+                discardPending(id)
+                screens[id] = nil
+                refreshingScreens.remove(id)
+                loadTokens[id] = nil
+            }
         }
         apply(result)
     }
@@ -419,7 +426,7 @@ final class SecureInputCenter {
             do { try await Task.sleep(for: interval) } catch { return }
             guard !Task.isCancelled, controls[item.id] != nil else { return }
             switch screens[item.id] {
-            case .ready, .confirm: await loadScreen(item)
+            case .ready, .confirm, .message, nil: await loadScreen(item)
             default: continue
             }
         }
@@ -488,11 +495,16 @@ final class SecureInputCenter {
                 screens[id] = .message(Self.screenChanged)
                 return
             }
-            purgePicture(id)
             if failure == .notFound || failure == .unconfirmed {
+                purgePicture(id)
                 close(item, generation: generation)
                 notice = failure == .notFound ? Self.alreadyClosedNotice : Self.unconfirmedNotice
             } else {
+                // 조회만 다시 시도한다. 새 소유권을 발급하거나 입력을 재전송하지 않는다.
+                discardPending(id)
+                loadTokens[id] = nil
+                refreshingScreens.remove(id)
+                screenDeadlines[id] = nil
                 screens[id] = .message(Self.screenUnavailable)
             }
         }

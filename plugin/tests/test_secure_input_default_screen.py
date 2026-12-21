@@ -82,11 +82,13 @@ async def test_direct_input_hands_off_existing_tab(hermes_home, monkeypatch, cap
                 assert card["mode"] == "screen" and card["origin"] == "현재 탭"
                 env.client.headers["X-Hejo-Control"] = f"{index:064x}"
                 path = "/secure-inputs/" + card["id"]
-                assert len(screens) == index and not screens[-1].closed
-                assert screens[-1].connection == (endpoint, binding)
+                assert len(screens) == index - 1
                 start = {"start": "https://example.com"}
                 assert (await env.post(path + "/screen", start)).status_code == 400
+                assert len(screens) == index - 1
                 frame = await env.ok(await env.get(path + "/screen"))
+                assert len(screens) == index and not screens[-1].closed
+                assert screens[-1].connection == (endpoint, binding)
                 assert frame["origin"] == "https://example.com"
                 if expected == "done":
                     body = {"frame_id": frame["frame_id"], "text": marker}

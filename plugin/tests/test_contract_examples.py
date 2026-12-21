@@ -37,7 +37,7 @@ EXCLUDED_HTTP = {"events-subscribe.json", "app-release-archive-ok.json"}
 # tab-stop·status-tab·archived-message 409·tab-not-found 404)와 금융 총괄 대화 V7.4의 순증 2개, 헤드·고용 템플릿 V7.5의 43개,
 # 개발실 사진 3개(message-images·image·image-not-found 404), 보낸 사진 읽기 3개(attachments-get-image-ok·not-found 404·not-image 400)를 더했다.
 # Claude 앱 가져오기와 주제·개발실 작업 삭제 및 재전송 예시 7개, 능동 헤드 V7.8의 7개를 더했다(0.8.0 릴리스 통합).
-EXPECTED_HTTP_EXAMPLES = 349  # 기존 탭 키 입력 예시 포함
+EXPECTED_HTTP_EXAMPLES = 351  # 기존 탭 키 입력 예시 포함
 # 통합 인증 예시가 쓰는 카드(예시 id → 모드). 그 밖의 secure-input 예시는 기존처럼 sin_example_1 글자 카드다.
 SECURE_EXAMPLE_CARDS = {"secure-input-picture.json": "picture", "secure-input-submit-picture.json": "picture",
                         "secure-input-done.json": "wait", "secure-input-mode-mismatch.json": "wait",
@@ -106,7 +106,7 @@ def test_registered_routes_equal_contract_route_table():
     """라우터가 실제로 등록한 (메서드, 경로)와 계약 4절 경로 표 및 6절 확장 경로가 양방향으로 같다(1단계 C7이 못 잡는 행 삭제 보완)."""
     table = contract_route_table()
     registered = registered_routes()
-    assert len(table) == 96  # 전용 인증 화면 GET·POST 포함
+    assert len(table) == 97  # 전용 인증 화면 GET·POST 포함
     section = CONTRACT.read_text(encoding="utf-8").split("## 6. 경로별 규칙", 1)[1].split("## 7.", 1)[0]
     extra = {(method, path) for methods, path in re.findall(
         r"^- (GET·PUT|GET|PUT) (/(?:head/usage|head/skills|messages/\{id\}/rating|ratings/summary|ratings/feedback)) ",
@@ -131,7 +131,7 @@ def _expired_cursor(env: Env, example_path: str, reason: str) -> str:
 
 async def _prepare(env: Env, name: str) -> None:
     store = env.runtime.store
-    if name in {"browser-preview-input.json", "browser-preview-click.json", "browser-preview-keypad.json", "browser-preview-keypad-not-found.json"}:
+    if name in {"browser-preview-control.json", "browser-preview-input.json", "browser-preview-click.json", "browser-preview-keypad.json", "browser-preview-keypad-not-found.json"}:
         # 73차: 예시의 `frm_example_1`을 (topic_example_1, dlv_example_31)에 마지막으로 내준 화면으로 둔다. 화면 주인 판정은 고정하고,
         # 브라우저 누르기는 시험 함수가 바꿔 끼운 대역이 대상 id로 결과를 고른다. `click-stale`은 화면이 없는 상태다.
         from hejo_app.head.browser_preview import _Shot
@@ -771,8 +771,8 @@ async def test_every_http_example_replays_through_the_public_router(tmp_path, mo
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "isolated-claude"))
     from hejo_app.head import browser_cdp
 
-    async def fake_click(_url, target_id, _ws, _x, _y):
-        return target_id == "page"
+    async def fake_click(_url, target_id, _ws, _x, _y, *, loader_id):
+        return target_id == "page" and loader_id == "loader"
 
     async def fake_press(_url, target_id, _ws, digits, _width, _height):
         return browser_cdp.KEYPAD_NOT_FOUND if target_id == "not_found" else len(digits)

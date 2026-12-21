@@ -6,6 +6,25 @@ import Testing
 @MainActor
 @Suite("전용 인증 화면 · 앱")
 struct SecureScreenTests {
+    @Test("일시적인 연결 끊김 뒤 이전 입력을 버리고 같은 요청에서 다시 조작한다")
+    func reconnectPreview() async throws {
+        defer { center.stop() }
+        let item = try await opened()
+        server.plugin("GET", screen, .failure(.networkConnectionLost))
+        await center.loadScreen(item)
+        #expect(center.screenDeadlines.isEmpty)
+        await center.applyScreen(item, frameID: "first", input: .text("example"))
+        #expect(server.writes.isEmpty)
+        server.plugin("GET", screen, frame("next"))
+        await center.loadScreen(item)
+        guard case .ready(let next, _) = center.screens[item.id] else {
+            Issue.record("미리보기 복구 실패")
+            return
+        }
+        #expect(next.frameID == "next")
+        #expect(server.writes.isEmpty)
+    }
+
     private let center = SecureInputCenter()
     private let server = MockHejoServer()
     private let list = "/topics/topic/secure-inputs"

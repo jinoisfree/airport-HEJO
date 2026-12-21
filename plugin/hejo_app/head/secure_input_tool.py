@@ -22,7 +22,6 @@ from typing import Any
 
 from . import browser_cdp, secure_input_policy
 from .secure_input import FAILED, MODES, UNCONFIRMED, ScreenResult, SecureInputs, validate_result
-from .secure_screen_protocol import ScreenStale
 
 TOOLSET = "hejo_secure_input"
 NO_TAB = ("", "")  # 공유 탭 증명 없음. None은 중계 권한이 없거나 이미 사용된 상태다.
@@ -51,7 +50,7 @@ INPUT_GUIDANCE = (
     "OTP·인증번호·결제 비밀번호를 채팅으로 묻거나 받지 마세요. "
     "인증이 예상되는 작업에는 hejo_browser를 사용하지 마세요. "
     "사용자가 직접 조작해야 하면 기존 브라우저의 활성 HTTPS 작업 탭을 확인한 직후 mode=screen을 단독으로 요청하세요. "
-    "같은 탭을 인계하고 사용자가 조작하는 동안 다른 조작 없이 기다리세요. "
+    "같은 탭의 기존 미리보기가 자동으로 확대됩니다. 사용자가 조작하는 동안 다른 조작 없이 기다리세요. "
     "인증을 위해 브라우저를 새로 실행하거나 새 탭을 열거나 주소를 다시 불러오지 마세요. "
     "작업 탭 확인이나 인계에 실패하면 중지하고 실패만 보고 원인이나 주문 여부를 단정하지 마세요. "
     "현재 원 전달의 사용자 원문 전체가 앞뒤 공백을 제외하고 정확히 ‘기존 문자 카드 사용’일 때만 mode=text를, "
@@ -65,10 +64,11 @@ INPUT_GUIDANCE = (
     f"성공 직후 다른 도구 없이 {TOOLSET}(mode, label)로 보안 입력 카드를 한 번 요청하세요. "
     "이 도구를 tool_call로 불러야 하면 형식 확인(tool_search·tool_describe)은 작업 탭 확인 전에 끝내고, "
     "확인 성공 직후에는 tool_call로 이 도구 하나만 호출하세요. 카드마다 작업 탭 확인을 새로 하세요. "
-    "작업 탭 식별자를 답변에 쓰지 말고 일반 미리보기에서 사용자에게 입력을 요청하지 마세요. "
+    "작업 탭 식별자를 답변에 쓰지 말고 도움 요청 없이 일반 미리보기에서 사용자에게 입력을 요청하지 마세요. "
     "label에는 값 없이 짧은 설명만 쓰세요. 입력한 값은 화면이나 페이지에서 다시 읽지 마세요. "
     "text·keypad는 entered일 때만 다음 단계로 진행하세요. 글자 입력 또는 버튼 누름만 확인된 상태이며 결제 승인을 대신하지 않습니다. "
-    "screen의 done은 사용자가 조작을 마쳤다는 뜻입니다. 비밀이 없는 결과만 확인하고 결제나 인증을 반복하지 마세요. "
+    "screen의 done은 사용자가 ‘AI에게 권한 넘기기’를 눌렀다는 뜻입니다. 같은 탭에서 원래 작업을 즉시 한 번만 재개하세요. "
+    "비밀이 없는 결과만 확인하고 결제나 인증을 반복하지 마세요. "
     "wait의 done도 대기가 끝났다는 뜻일 뿐이므로 페이지에서 결과를 직접 확인하세요. "
     "그 밖의 결과는 모두 중지하세요. unconfirmed는 일부 또는 전부 입력됐을 수 있으므로 미입력으로 알리거나 다시 보내지 마세요. "
     "실패·취소·만료·결과 불명 뒤에는 다른 방식으로 대체하거나 자동으로 재요청하지 마세요. 새 요청은 사용자가 새로 지시한 경우에만 하세요. "
@@ -80,7 +80,7 @@ INPUT_GUIDANCE = (
 TOOL_SCHEMA = {
     "name": TOOLSET,
     "description": (
-        "사용자가 전용 인증 화면을 직접 조작하거나(screen), HEJO가 카드로 받은 값을 입력하거나(text·keypad), 다른 곳에서 하는 인증을 "
+        "사용자가 확대된 미리보기를 직접 조작하거나(screen), HEJO가 카드로 받은 값을 입력하거나(text·keypad), 다른 곳에서 하는 인증을 "
         "기다립니다(wait). 기존 카드를 명시하지 않으면 text·keypad도 screen으로 처리됩니다. show는 wait에만 씁니다. "
         "사용자가 입력하거나 완료·취소하거나 300초가 지날 때까지 기다린 뒤 status를 돌려줍니다. entered에만 length가 있고, "
         "done은 screen·wait에서만 나오며 인증 성공을 뜻하지 않습니다. "
@@ -199,8 +199,6 @@ def handle(service: Any, profile: str, session: str, args: Any, *, delivery_id: 
                 screen = service.secure_screens.direct(key, url, binding, current, allow_delay=True)
             except PermissionError:
                 return failed("screen_access")
-            except ScreenStale:
-                return failed("screen_document")
             if screen is None:
                 return failed(stage)
             try:

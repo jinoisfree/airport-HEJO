@@ -126,7 +126,11 @@ struct SecureInputCards: View {
         VStack(alignment: .leading, spacing: 6) {
             Color.clear.frame(height: 0)
             ForEach(center.items) { item in
-                SecureInputCard(center: center, item: item)
+                if item.mode == .screen {
+                    BrowserHelpRequest(center: center, item: item)
+                } else {
+                    SecureInputCard(center: center, item: item)
+                }
             }
             if let notice = center.notice {
                 Text(notice)
@@ -175,7 +179,7 @@ struct SecureInputCard: View {
                 case .wait:
                     SecureInputWaitBody(center: center, item: item, sending: sending, expired: expired)
                 case .screen:
-                    SecureScreenCard(center: center, item: item, sending: sending, expired: expired)
+                    EmptyView() // 같은 미리보기에 표시한다.
                 }
                 if sending && item.mode != .screen {
                     HStack(spacing: 6) {
@@ -201,57 +205,45 @@ struct SecureInputCard: View {
 
 // MARK: 방식별 본문
 
-private struct SecureScreenCard: View {
+private struct BrowserHelpRequest: View {
     let center: SecureInputCenter
     let item: SecureInputRequest
-    let sending: Bool
-    let expired: Bool
-    @Local private var presented = false
     @Local private var enlarged = false
-    @Local private var refresh = 0
+    @Local private var started = false
 
     var body: some View {
-        Group {
-            if presented && !expired {
-                SecureScreenView(center: center, item: item, enlarged: $enlarged,
-                                 expanded: false, refresh: { refresh += 1 })
-                    .task(id: refresh) { await center.followScreen(item) }
-                    .task(id: center.screenDeadlines[item.id]) {
-                        guard let deadline = center.screenDeadlines[item.id] else { return }
-                        do { try await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSince(center.now())))) }
-                        catch { return }
-                        center.expireScreen(item)
-                    }
-                    .allowsHitTesting(!enlarged)
-                    .browserControlWindow(isPresented: $enlarged, title: "사용자 도움이 필요합니다") {
-                        SecureScreenView(center: center, item: item, enlarged: $enlarged,
-                                         expanded: true, refresh: { refresh += 1 })
-                            .padding(8)
-                    }
-                    .onDisappear {
-                        enlarged = false
-                        center.dismissScreen(item)
-                    }
-            } else {
-                SecureInputActions {
-                    SecureInputButton(title: "인증 화면 열기", primary: true, identifier: "chat.secureInput.openScreen") {
-                        presented = true
-                        enlarged = true
-                    }
-                    .disabled(sending || expired)
-                    .accessibilityHint("현재 탭의 화면과 사이트 주소를 표시합니다.")
-                    SecureInputButton(title: "취소", identifier: "chat.secureInput.cancel") { cancel(center, item) }
-                        .disabled(sending)
-                }
+        HStack {
+            Label(item.label, systemImage: "hand.tap").lineLimit(2)
+            Spacer()
+            Button(started ? "크게 보기" : "권한 가져오기") {
+                started = true
+                enlarged = true
             }
+            .disabled(enlarged || center.sending.contains(item.id))
+            Button("취소") { Task { await center.cancel(item) } }
+                .disabled(center.sending.contains(item.id))
+        }
+        .browserControlWindow(isPresented: $enlarged, title: "브라우저") {
+            BrowserHelpPreview(center: center, item: item, enlarged: $enlarged)
         }
         .onChange(of: item, initial: true) { _, request in
-            let open = !expired && center.claimAutoOpen(request)
-            presented = open
-            enlarged = open
+            started = center.claimAutoOpen(request)
+            enlarged = started
+        }
+        .task(id: started) {
+            if started { await center.followScreen(item) }
+        }
+        .task(id: center.screenDeadlines[item.id]) {
+            guard let deadline = center.screenDeadlines[item.id] else { return }
+            do { try await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSince(center.now())))) }
+            catch { return }
+            center.expireScreen(item)
+        }
+        .onDisappear {
+            enlarged = false
+            center.dismissScreen(item)
         }
     }
-
 }
 
 /// 카드 버튼 줄. 좁은 라이트 창에서는 세로로 접는다.

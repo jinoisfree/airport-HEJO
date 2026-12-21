@@ -1,5 +1,28 @@
 import Foundation
 
+/// 미리보기 제어권을 가져올 때마다 새로 만들고 반환할 때까지 같은 전달에만 쓴다.
+public struct BrowserPreviewControl: Sendable, CustomStringConvertible, CustomReflectable {
+    private let topicID: String
+    private let deliveryID: String
+    private let proof = SecureScreenControl.makeProof()
+
+    public init(topicID: String, deliveryID: String) {
+        self.topicID = topicID
+        self.deliveryID = deliveryID
+    }
+
+    public var description: String { "BrowserPreviewControl" }
+    public var customMirror: Mirror { Mirror(self, children: [:]) }
+
+    fileprivate func header(topicID: String, deliveryID: String) throws -> String {
+        guard self.topicID.utf8.elementsEqual(topicID.utf8), self.deliveryID.utf8.elementsEqual(deliveryID.utf8),
+              [topicID, deliveryID].allSatisfy({ SecureScreenFrame.validID($0) && $0 != "." && $0 != ".." }) else {
+            throw HejoError.invalidRequest(ServerMessage(message: "미리보기 제어 대상 오류"))
+        }
+        return proof
+    }
+}
+
 /// 브라우저 미리보기 한 장. `profile`은 화면의 주인(헤드 또는 위임받은 직원)이며 서버가 생략하면 nil이다.
 /// `frameID`·`width`·`height`(73차)는 누르기·숫자 입력에 쓰며 셋이 모두 올바를 때만 채워진다(구 서버면 모두 nil).
 public struct BrowserPreviewFrame: Sendable, Equatable {
@@ -96,13 +119,38 @@ extension HejoError {
 }
 
 extension PluginClient {
+    public func takeBrowserPreviewControl(
+        topicID: String, deliveryID: String, frameID: String, control: BrowserPreviewControl
+    ) async throws {
+        guard SecureScreenFrame.validID(frameID) else {
+            throw HejoError.invalidRequest(ServerMessage(message: "화면 식별자 형식 오류"))
+        }
+        let response = try await sendPreview(topicID: topicID, deliveryID: deliveryID, control: control,
+            suffix: "/control", body: HTTPCore.encodeBody(["action": "take", "frame_id": frameID]))
+        guard (try? JSONDecoder().decode([String: String].self, from: response)) == ["owner": "user"] else {
+            throw HejoError.decoding("미리보기 제어권 획득 응답 오류")
+        }
+    }
+
+    public func releaseBrowserPreviewControl(
+        topicID: String, deliveryID: String, control: BrowserPreviewControl
+    ) async throws {
+        let response = try await sendPreview(topicID: topicID, deliveryID: deliveryID, control: control,
+            suffix: "/control", body: HTTPCore.encodeBody(["action": "release"]))
+        guard (try? JSONDecoder().decode([String: String].self, from: response)) == ["owner": "ai"] else {
+            throw HejoError.decoding("미리보기 제어권 반환 응답 오류")
+        }
+    }
+
     /// 수행 중인 헤드 전달의 현재 화면만 읽는다. 화면이 없으면 nil을 반환한다.
-    public func browserPreview(topicID: String, deliveryID: String) async throws -> Data? {
-        try await browserPreviewFrame(topicID: topicID, deliveryID: deliveryID)?.jpeg
+    public func browserPreview(topicID: String, deliveryID: String, control: BrowserPreviewControl? = nil) async throws -> Data? {
+        try await browserPreviewFrame(topicID: topicID, deliveryID: deliveryID, control: control)?.jpeg
     }
 
     /// 화면과 화면 주인 프로필을 함께 읽는다. 헤드 전달 또는 그 전달이 넘긴 위임의 직원 전달이 수행 중일 때만 화면이 있다.
-    public func browserPreviewFrame(topicID: String, deliveryID: String) async throws -> BrowserPreviewFrame? {
+    public func browserPreviewFrame(
+        topicID: String, deliveryID: String, control: BrowserPreviewControl? = nil
+    ) async throws -> BrowserPreviewFrame? {
         struct Preview: Decodable {
             let frame: String?
             let profile: String?
@@ -123,7 +171,10 @@ extension PluginClient {
                 height = (try? c.decodeIfPresent(Int.self, forKey: .height)) ?? nil
             }
         }
-        let preview = try await core.getJSON(Preview.self, path: browserPreviewPath(topicID: topicID, deliveryID: deliveryID))
+        let response = try await sendPreview(topicID: topicID, deliveryID: deliveryID, control: control)
+        guard let preview = try? JSONDecoder().decode(Preview.self, from: response) else {
+            throw HejoError.decoding("미리보기 응답 형식 오류")
+        }
         guard let frame = preview.frame else { return nil }
 
         // 마지막 base64 묶음의 패딩에 따라 실제 크기가 달라지므로 디코딩 뒤에도 검사한다.
@@ -151,7 +202,7 @@ extension PluginClient {
     /// 미리보기 화면의 한 자리를 누른다(73차). `x`·`y`는 화면 왼쪽 위 기준 0 이상 1 이하의 비율.
     /// 409 `preview_stale`은 `HejoError.browserPreviewFailure == .stale`로 구별한다.
     public func clickBrowserPreview(
-        topicID: String, deliveryID: String, frameID: String, x: Double, y: Double
+        topicID: String, deliveryID: String, frameID: String, x: Double, y: Double, control: BrowserPreviewControl? = nil
     ) async throws {
         struct Body: Encodable {
             let frameID: String
@@ -159,23 +210,22 @@ extension PluginClient {
             let y: Double
             enum CodingKeys: String, CodingKey { case x, y, frameID = "frame_id" }
         }
-        struct Clicked: Decodable { let clicked: Bool }
         guard x.isFinite, y.isFinite, (0...1).contains(x), (0...1).contains(y) else {
             throw HejoError.invalidRequest(ServerMessage(message: "누를 위치가 화면 밖이다"))
         }
         guard !frameID.isEmpty else { throw HejoError.invalidRequest(ServerMessage(message: "화면 식별자가 없다")) }
-        let result = try await core.sendJSON(
-            Clicked.self, method: "POST",
-            path: browserPreviewPath(topicID: topicID, deliveryID: deliveryID) + "/click",
-            body: Body(frameID: frameID, x: x, y: y))
-        guard result.clicked else { throw HejoError.decoding("미리보기 누르기 응답 형식 오류") }
+        let response = try await sendPreview(topicID: topicID, deliveryID: deliveryID, control: control,
+            suffix: "/click", body: HTTPCore.encodeBody(Body(frameID: frameID, x: x, y: y)))
+        guard (try? JSONDecoder().decode([String: Bool].self, from: response)) == ["clicked": true] else {
+            throw HejoError.decoding("미리보기 누르기 응답 형식 오류")
+        }
     }
 
     /// 미리보기 페이지의 숫자 키패드를 서버가 찾아 누른다(73차). 누른 수를 돌려준다.
     /// `digits`는 숫자 1~12자. 값은 요청 본문에만 싣고 오류 설명·로그에 넣지 않는다.
     /// 409 `keypad_not_found`·`preview_stale`은 `HejoError.browserPreviewFailure`로 구별한다.
     public func pressBrowserPreviewKeypad(
-        topicID: String, deliveryID: String, frameID: String, digits: String
+        topicID: String, deliveryID: String, frameID: String, digits: String, control: BrowserPreviewControl? = nil
     ) async throws -> Int {
         struct Body: Encodable {
             let frameID: String
@@ -187,40 +237,36 @@ extension PluginClient {
             throw HejoError.invalidRequest(ServerMessage(message: "숫자 1~12자만 입력할 수 있다"))
         }
         guard !frameID.isEmpty else { throw HejoError.invalidRequest(ServerMessage(message: "화면 식별자가 없다")) }
-        let result = try await core.sendJSON(
-            Pressed.self, method: "POST",
-            path: browserPreviewPath(topicID: topicID, deliveryID: deliveryID) + "/keypad",
-            body: Body(frameID: frameID, digits: digits))
-        guard (0...12).contains(result.pressed) else { throw HejoError.decoding("미리보기 숫자 입력 응답 형식 오류") }
+        let response = try await sendPreview(topicID: topicID, deliveryID: deliveryID, control: control,
+            suffix: "/keypad", body: HTTPCore.encodeBody(Body(frameID: frameID, digits: digits)))
+        guard let result = try? JSONDecoder().decode(Pressed.self, from: response),
+              (0...12).contains(result.pressed) else { throw HejoError.decoding("미리보기 숫자 입력 응답 형식 오류") }
         return result.pressed
     }
 
     public func inputBrowserPreview(
-        topicID: String, deliveryID: String, frameID: String, input: BrowserPreviewInput
+        topicID: String, deliveryID: String, frameID: String, input: BrowserPreviewInput, control: BrowserPreviewControl? = nil
     ) async throws {
         guard SecureScreenFrame.validID(frameID) else {
             throw HejoError.invalidRequest(ServerMessage(message: "화면 식별자 형식 오류"))
         }
         var payload = try input.fields()
         payload["frame_id"] = .string(frameID)
-        let response = try await sendSecureInput(
-            method: "POST", path: browserPreviewPath(topicID: topicID, deliveryID: deliveryID) + "/input",
-            body: HTTPCore.encodeBody(payload))
-        guard response.status == 200 else {
-            // 서버 오류에 반사된 입력은 버리고 계약에 명시된 코드만 보존한다.
-            let code = HejoError.parseMessage(from: response.body).code
-            switch (response.status, code) {
-            case (409, "preview_stale"): throw HejoError.conflict(.other, ServerMessage(code: code))
-            case (400, "invalid_request"): throw HejoError.invalidRequest(ServerMessage(code: code))
-            default: throw HejoError.classify(status: response.status, body: Data())
-            }
-        }
-        try Self.requireScreenNoStore(response)
-        try Self.requireInputApplied(response.body)
+        let response = try await sendPreview(topicID: topicID, deliveryID: deliveryID, control: control,
+            suffix: "/input", body: HTTPCore.encodeBody(payload))
+        try Self.requireInputApplied(response)
     }
 
-    private func browserPreviewPath(topicID: String, deliveryID: String) -> String {
-        "/topics/\(pathSegment(topicID))/deliveries/\(pathSegment(deliveryID))/browser-preview"
+    private func sendPreview(
+        topicID: String, deliveryID: String, control: BrowserPreviewControl?, suffix: String = "", body: Data? = nil
+    ) async throws -> Data {
+        let path = "/topics/\(pathSegment(topicID))/deliveries/\(pathSegment(deliveryID))/browser-preview"
+        let response = try await sendSecureInput(method: body == nil ? "GET" : "POST", path: path + suffix,
+            body: body, proof: control?.header(topicID: topicID, deliveryID: deliveryID))
+        // 증명이 있는 요청은 sendSecureInput이 이미 상태를 검사한다.
+        if control == nil { try Self.checkScreenStatus(response) }
+        if control != nil || suffix == "/input" { try Self.requireScreenNoStore(response) }
+        return response.body
     }
 
     private static func isPrintable(_ value: String) -> Bool {

@@ -8,7 +8,7 @@ private final class KeypadRedirect: URLProtocol, @unchecked Sendable {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
-        guard let url = request.url, ["keypad", "input"].contains(url.lastPathComponent) else {
+        guard let url = request.url, ["keypad", "input", "control"].contains(url.lastPathComponent) else {
             Issue.record("입력 요청이 리디렉션 대상에 도착했다")
             client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
             return
@@ -48,6 +48,75 @@ struct BrowserPreviewTests {
 
     private func jpegEnvelope(size: Int) -> Data {
         Data([0xff, 0xd8, 0xff]) + Data(count: size - 5) + Data([0xff, 0xd9])
+    }
+
+    private func success(_ json: String) {
+        server.stub(.response(status: 200, headers: ["Cache-Control": "no-store"], body: Data(json.utf8)))
+    }
+
+    @Test("가져온 제어권은 해당 미리보기의 조회·조작·반환에만 쓴다")
+    func controlLifecycle() async throws {
+        let control = BrowserPreviewControl(topicID: "t", deliveryID: "d")
+        #expect(String(reflecting: control) == "BrowserPreviewControl")
+        #expect(Mirror(reflecting: control).children.isEmpty)
+        success(#"{"owner":"user"}"#)
+        try await api.takeBrowserPreviewControl(topicID: "t", deliveryID: "d", frameID: "a", control: control)
+        let jpeg = jpegEnvelope(size: 16)
+        success(#"{"frame":"\#(jpeg.base64EncodedString())"}"#)
+        let image = try await api.browserPreview(topicID: "t", deliveryID: "d", control: control)
+        #expect(image == jpeg)
+        success(#"{"clicked":true}"#)
+        try await api.clickBrowserPreview(topicID: "t", deliveryID: "d", frameID: "b", x: 0.5, y: 0, control: control)
+        success(#"{"applied":true}"#)
+        try await api.inputBrowserPreview(topicID: "t", deliveryID: "d", frameID: "c", input: .key("Tab"), control: control)
+        success(#"{"pressed":1}"#)
+        _ = try await api.pressBrowserPreviewKeypad(topicID: "t", deliveryID: "d", frameID: "e", digits: "0", control: control)
+        success(#"{"owner":"ai"}"#)
+        try await api.releaseBrowserPreviewControl(topicID: "t", deliveryID: "d", control: control)
+        let requests = server.requests
+        try #require(requests.count == 6)
+        let proof = try #require(requests[0].header("X-Hejo-Control"))
+        #expect(proof.utf8.count == 64 && proof.allSatisfy { "0123456789abcdef".contains($0) })
+        #expect(requests.allSatisfy { $0.header("X-Hejo-Control") == proof && $0.header("Cache-Control") == "no-store" })
+        #expect(requests[0].bodyJSON == .object(["action": .string("take"), "frame_id": .string("a")]))
+        #expect(requests[5].bodyJSON == .object(["action": .string("release")]))
+        #expect(requests[5].path == requests[0].path && requests[5].method == "POST")
+        success(#"{"owner":"user"}"#)
+        try await api.takeBrowserPreviewControl(topicID: "t", deliveryID: "d", frameID: "f",
+                                                control: .init(topicID: "t", deliveryID: "d"))
+        #expect(server.requests.last?.header("X-Hejo-Control") != proof)
+    }
+
+    @Test("다른 대상과 잘못된 프레임은 전송 전에 거부하고 응답 주인과 캐시 정책을 확인한다")
+    func controlFailures() async {
+        let control = BrowserPreviewControl(topicID: "t", deliveryID: "d")
+        await #expect(throws: HejoError.self) {
+            _ = try await api.browserPreviewFrame(topicID: "t", deliveryID: "other", control: control)
+        }
+        await #expect(throws: HejoError.self) {
+            try await api.releaseBrowserPreviewControl(topicID: "other", deliveryID: "d", control: control)
+        }
+        await #expect(throws: HejoError.self) {
+            try await api.takeBrowserPreviewControl(topicID: "t", deliveryID: "d", frameID: "", control: control)
+        }
+        #expect(server.requests.isEmpty)
+        success(#"{"owner":"ai"}"#)
+        await #expect(throws: HejoError.self) {
+            try await api.takeBrowserPreviewControl(topicID: "t", deliveryID: "d", frameID: "a", control: control)
+        }
+        success(#"{"owner":"user"}"#)
+        await #expect(throws: HejoError.self) {
+            try await api.releaseBrowserPreviewControl(topicID: "t", deliveryID: "d", control: control)
+        }
+        server.stub(.json(200, #"{"owner":"ai"}"#))
+        await #expect(throws: HejoError.self) {
+            try await api.releaseBrowserPreviewControl(topicID: "t", deliveryID: "d", control: control)
+        }
+        server.stub(.json(409, #"{"error":{"code":"preview_stale","message":"example","details":{}}}"#))
+        await #expect(throws: HejoError.conflict(.other, ServerMessage(code: "preview_stale"))) {
+            _ = try await api.browserPreviewFrame(topicID: "t", deliveryID: "d", control: control)
+        }
+        #expect(server.requests.count == 4)
     }
 
     @Test func authenticatedRequestAndEmptyFrame() async throws {
@@ -136,6 +205,11 @@ struct BrowserPreviewTests {
         defer { session.invalidateAndCancel() }
         let client = PluginClient(credential: .sessionCookie("hermes_session_at=sample"),
                                   transport: URLSessionTransport(session: session))
+        await #expect(throws: HejoError.http(status: status, ServerMessage())) {
+            try await client.takeBrowserPreviewControl(
+                topicID: "t\(status)", deliveryID: "d2", frameID: "frm_1",
+                control: .init(topicID: "t\(status)", deliveryID: "d2"))
+        }
         await #expect(throws: HejoError.http(status: status, ServerMessage())) {
             try await client.inputBrowserPreview(
                 topicID: "t\(status)", deliveryID: "d2", frameID: "frm_1", input: .text("example"))

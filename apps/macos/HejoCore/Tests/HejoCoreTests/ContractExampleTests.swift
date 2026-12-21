@@ -179,6 +179,18 @@ let pluginCases: [String: ExampleCase] = [
         }
         return .verified
     },
+    "browser-preview-control.json": .plugin {
+        try await $0.takeBrowserPreviewControl(
+            topicID: "topic_example_1", deliveryID: "dlv_example_31", frameID: "frm_example_1",
+            control: .init(topicID: "topic_example_1", deliveryID: "dlv_example_31"))
+        return .verified
+    },
+    "browser-preview-control-stale.json": .plugin(.code(409, "preview_stale")) {
+        try await $0.takeBrowserPreviewControl(
+            topicID: "topic_example_1", deliveryID: "dlv_example_31", frameID: "frm_example_0",
+            control: .init(topicID: "topic_example_1", deliveryID: "dlv_example_31"))
+        return .verified
+    },
     "browser-preview-input.json": .plugin {
         try await $0.inputBrowserPreview(
             topicID: "topic_example_1", deliveryID: "dlv_example_31", frameID: "frm_example_1",
@@ -1639,7 +1651,7 @@ struct ContractExampleTests {
         }
     }
 
-    @Test("plugin/ HTTP 예시 341개로 PluginClient 요청·응답 재인코드와 오류 타입 확인")
+    @Test("plugin/ HTTP 예시 343개로 PluginClient 요청·응답 재인코드와 오류 타입 확인")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -1649,7 +1661,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 341)
+        #expect(checked == 343)
     }
 
     @Test("hermes/ 예시 13개를 HermesClient·PluginClient로 재생")
@@ -1668,14 +1680,14 @@ struct ContractExampleTests {
         #expect(checked == 13)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 349 + 이벤트 14 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 351 + 이벤트 14 + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(vaultCases).union(events).union(["events.sse"])
-        #expect(onDisk.count == 364)
+        #expect(onDisk.count == 366)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 14)
-        #expect(pluginCases.count == 341)
+        #expect(pluginCases.count == 343)
         #expect(vaultCases.count == 8)
         #expect(pluginCases.count + vaultCases.count + events.count + 1 == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")
@@ -1708,7 +1720,7 @@ struct ContractExampleTests {
             guard cells.count >= 2, cells[0].hasPrefix("`/") else { continue }
             rows.append((cells[1], String(cells[0].dropFirst().dropLast())))
         }
-        #expect(rows.count == 96, "경로 표 행 수")
+        #expect(rows.count == 97, "경로 표 행 수")
 
         var examples: [(method: String, path: String)] = []
         for name in Array(pluginCases.keys) + vaultCases {

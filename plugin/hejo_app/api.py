@@ -35,7 +35,7 @@ class HejoRoute(APIRoute):
 
         async def handler(request: Request) -> Response:
             sensitive = self.endpoint in (device_exchange, send_message, browser_preview, browser_preview_click,
-                                          browser_preview_keypad, browser_preview_input, list_secure_inputs, submit_secure_input,
+                                          browser_preview_keypad, browser_preview_input, browser_preview_control, list_secure_inputs, submit_secure_input,
                                           secure_input_picture, secure_input_screen, cancel_secure_input,
                                           agent_photo_request, finance, vault, recall_action, get_claude_memory, put_claude_memory,
                                           discover_claude_memory, list_claude_items, get_claude_item, read_attachment_image,
@@ -318,7 +318,48 @@ async def browser_preview(request: Request) -> Response:
     head = _svc().head
     if head is None:
         return _ok({"frame": None})
-    return _ok(await head.browser_preview.read(head, _p(request, "topic_id"), _p(request, "delivery_id")))
+    from .head.browser_preview import PreviewStale
+
+    try:
+        return _ok(await head.browser_preview.read(head, _p(request, "topic_id"), _p(request, "delivery_id"),
+                                                   control=_preview_control_header(request)))
+    except PreviewStale:
+        raise _preview_stale() from None
+
+
+def _preview_control_header(request: Request) -> str | None:
+    control = _screen_control(request)
+    if "x-hejo-control" in request.headers and not re.fullmatch("[0-9a-f]{64}", control or ""):
+        raise _preview_stale()
+    return control
+
+
+@router.post("/topics/{topic_id}/deliveries/{delivery_id}/browser-preview/control", include_in_schema=False)
+async def browser_preview_control(request: Request) -> Response:
+    from .head.browser_preview import PreviewStale
+
+    try:
+        pairs = json.loads(await request.body(), object_pairs_hook=tuple)
+        if request.query_params or not isinstance(pairs, tuple) or len(body := dict(pairs)) != len(pairs):
+            raise ValueError
+        if body != {"action": "release"}:
+            if body.keys() != {"action", "frame_id"} or body["action"] != "take":
+                raise ValueError
+            frame = body["frame_id"]
+            if not isinstance(frame, str) or not 0 < len(frame) <= _FRAME_ID_MAX or not frame.isprintable():
+                raise ValueError
+    except (TypeError, ValueError, RecursionError):
+        raise errors.invalid_request("화면 권한 요청을 확인하세요.", "body") from None
+    head = _svc().head
+    control = _preview_control_header(request)
+    if not head or not control:
+        raise _preview_stale()
+    try:
+        result = head.browser_preview.control(head, _p(request, "topic_id"), _p(request, "delivery_id"),
+                                              body, control=control)
+    except PreviewStale:
+        raise _preview_stale() from None
+    return _ok(result)
 
 
 _FRAME_ID_MAX = 128
@@ -360,7 +401,8 @@ async def browser_preview_click(request: Request) -> Response:
         raise _preview_stale()
     try:
         result = await head.browser_preview.click(head, _p(request, "topic_id"), _p(request, "delivery_id"),
-                                                  body["frame_id"], float(body["x"]), float(body["y"]))
+                                                  body["frame_id"], float(body["x"]), float(body["y"]),
+                                                  control=_preview_control_header(request))
     except PreviewStale:
         raise _preview_stale() from None
     return _ok(result)
@@ -380,7 +422,8 @@ async def browser_preview_input(request: Request) -> Response:
     if head is None:
         raise _preview_stale()
     try:
-        result = await head.browser_preview.input(head, _p(request, "topic_id"), _p(request, "delivery_id"), body)
+        result = await head.browser_preview.input(head, _p(request, "topic_id"), _p(request, "delivery_id"),
+                                                  body, control=_preview_control_header(request))
     except PreviewStale:
         raise _preview_stale() from None
     return _ok(result)
@@ -399,7 +442,7 @@ async def browser_preview_keypad(request: Request) -> Response:
         raise _preview_stale()
     try:
         result = await head.browser_preview.keypad(head, _p(request, "topic_id"), _p(request, "delivery_id"),
-                                                   body["frame_id"], digits)
+                                                   body["frame_id"], digits, control=_preview_control_header(request))
     except PreviewStale:
         raise _preview_stale() from None
     except KeypadNotFound:

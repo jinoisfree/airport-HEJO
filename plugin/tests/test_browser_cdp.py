@@ -450,6 +450,7 @@ class DirectBrowser(FakeBrowser):
     def __init__(self):
         super().__init__(pages=("P1",))
         self.active = True
+        self.window_focused = True
         self.pixel = b"\0\0\0"
         self.node_id = 42
         self.reject = False
@@ -463,6 +464,8 @@ class DirectBrowser(FakeBrowser):
         if method == "Runtime.evaluate":
             if params["expression"] == "self.origin":
                 return {"result": {"value": "https://example.com"}}
+            if "document.hasFocus()" in params["expression"] and not self.window_focused:
+                return {"result": {"value": False}}
             if not params["returnByValue"] and self.active:
                 return {"result": {"objectId": "active", "subtype": "node"}}
             return {"result": {"value": self.active}}
@@ -475,6 +478,66 @@ class DirectBrowser(FakeBrowser):
             self.actions.append(method)
             return None if self.reject else {}
         return super()._answer(session, method, params, events)
+
+
+@async_test
+async def test_visible_tab_without_window_focus_allows_input_until_hidden():
+    cdp = DirectBrowser()
+    cdp.window_focused = False
+    async with cdp.running() as url:
+        tab = await asyncio.to_thread(browser_cdp.DirectTab, url, ("P1", "L1"), lambda: True)
+        frame = await asyncio.to_thread(tab.capture)
+        await asyncio.to_thread(tab.apply, {"frame_id": frame["frame_id"], "scroll": 20})
+        view = await browser_cdp.capture_view(url)
+        assert await browser_cdp.click(url, "P1", view.ws_url, 10, 10, loader_id="L1")
+        assert await browser_cdp.preview_input(url, "P1", view.ws_url, "L1", {"text": "x"}, focus=view.focus)
+        frame = await asyncio.to_thread(tab.capture)
+        cdp.active = False
+        with pytest.raises(browser_cdp.ScreenStale):
+            await asyncio.to_thread(tab.apply, {"frame_id": frame["frame_id"], "x": .5, "y": .5})
+        assert not await browser_cdp.click(url, "P1", view.ws_url, 10, 10, loader_id="L1")
+        assert cdp.actions == ["Input.dispatchMouseEvent"] * 3 + ["Input.insertText"]
+
+
+@async_test
+async def test_direct_input_waits_for_identical_screen_without_repeating_input():
+    class BlinkingBrowser(DirectBrowser):
+        def _answer(self, session, method, params, events):
+            reply = super()._answer(session, method, params, events)
+            if method == "Page.captureScreenshot":
+                self.pixel = b"\0\0\0"
+            return reply
+
+    cdp = BlinkingBrowser()
+    async with cdp.running() as url:
+        tab = await asyncio.to_thread(browser_cdp.DirectTab, url, ("P1", "L1"), lambda: True)
+        frame = await asyncio.to_thread(tab.capture)
+        cdp.pixel = b"\1\1\1"
+        await asyncio.to_thread(tab.apply, {"frame_id": frame["frame_id"], "x": .5, "y": .5})
+        assert cdp.actions == ["Input.dispatchMouseEvent"] * 2
+
+
+@async_test
+async def test_direct_capture_waits_for_scroll_to_stop_but_input_rejects_movement():
+    class ScrollingBrowser(DirectBrowser):
+        offset = 0
+
+        def _answer(self, session, method, params, events):
+            if method == "Page.getLayoutMetrics":
+                return {"cssVisualViewport": {"clientWidth": 800, "clientHeight": 600, "pageY": self.offset}}
+            if method == "Page.captureScreenshot" and self.offset == 0:
+                self.offset = 40
+            return super()._answer(session, method, params, events)
+
+    cdp = ScrollingBrowser()
+    async with cdp.running() as url:
+        tab = await asyncio.to_thread(browser_cdp.DirectTab, url, ("P1", "L1"), lambda: True)
+        frame = await asyncio.to_thread(tab.capture)
+        assert cdp.page_methods().count("Page.captureScreenshot") == 2
+        cdp.offset = 80
+        with pytest.raises(browser_cdp.ScreenStale):
+            await asyncio.to_thread(tab.apply, {"frame_id": frame["frame_id"], "scroll": 60})
+        assert not cdp.actions
 
 
 @async_test

@@ -243,6 +243,19 @@ def _register_tool_guard(ctx) -> bool:
         expected = Path(__file__).resolve().parent / "hejo_app" / "runtime.py"
 
         def guard(tool_name=None, args=None, task_id=None, **kwargs):
+            # 웹앱과 게이트웨이가 별도 프로세스여도 사용자 조작 중인 탭에 도구를 보내지 않는다.
+            if isinstance(tool_name, str) and (tool_name.startswith("browser_") or tool_name in (
+                    "hejo_browser", "hejo_secure_input", "tool_call")):
+                try:
+                    from .hejo_app.head.browser_control import wait_for_browser
+
+                    allowed = wait_for_browser(profile)
+                except Exception:
+                    allowed = False
+                if not allowed:
+                    return {"action": "block", "message": (
+                        "사용자 조작으로 이전 요청을 중단했습니다. 같은 탭의 현재 결과부터 확인하세요. "
+                        "주문·결제를 다시 시도하지 마세요.")}
             try:
                 # 도구 중계와 같은 규칙: 대시보드가 불러온 런타임만 쓴다(깨우기 세션 표시가 거기에 있다).
                 runtime = sys.modules.get("hejo_app.runtime")

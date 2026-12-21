@@ -11,8 +11,9 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from harness import async_test, make_env
-from hejo_app.head import browser_cdp
+from hejo_app.head import browser_cdp, browser_control
 from hejo_app.head.browser_preview import FRAME_TTL, BrowserPreview, KeypadNotFound, PreviewStale, _Shot
+from hejo_app.head.secure_screen_protocol import ScreenStale
 
 JPEG = b"\xff\xd8\xfftest\xff\xd9"
 FRAME = base64.b64encode(JPEG).decode()
@@ -20,6 +21,8 @@ EMPTY = {"frame": None}
 CDP = "http://127.0.0.1:9"
 WS = "ws://127.0.0.1:9/devtools/page/P1"
 VIEW = browser_cdp.View(JPEG, CDP, "P1", WS, 800, 600)
+CONTROL = "ab" * 32
+OTHER_CONTROL = "cd" * 32
 
 
 @dataclass
@@ -109,6 +112,146 @@ def test_head_running_shows_head_profile(head, shots):
     head.mem.turn()
     assert shown(read(BrowserPreview(), head), "chief")
     shots.assert_awaited_once_with("chief")
+
+
+@async_test
+async def test_manual_control_pins_owner_and_tab_and_discards_old_inputs(head, shots, presses, monkeypatch):
+    head.mem.turn(state="done")
+    preview = BrowserPreview()
+    args = (head, "topic", "delivery")
+    shots.return_value = view = replace(VIEW, loader_id="doc")
+    send = AsyncMock(return_value=True)
+    monkeypatch.setattr(browser_cdp, "preview_input", send)
+    old = (await preview.read(*args))["frame_id"]
+    frame = (await preview.read(*args))["frame_id"]
+    take = {"action": "take", "frame_id": frame}
+    with pytest.raises(PreviewStale):
+        preview.control(*args, dict(take, frame_id=old), control=CONTROL)
+    assert preview.control(*args, take, control=CONTROL) == {"owner": "user"}
+    try:
+        for wrong in (None, OTHER_CONTROL):
+            with pytest.raises(PreviewStale):
+                await preview.read(*args, control=wrong)
+            with pytest.raises(PreviewStale):
+                preview.control(*args, take, control=wrong)
+            with pytest.raises(PreviewStale):
+                preview.control(*args, {"action": "release"}, control=wrong)
+            with pytest.raises(PreviewStale):
+                await preview.click(*args, frame, 0, 0, control=wrong)
+            with pytest.raises(PreviewStale):
+                await preview.input(*args, {"frame_id": frame, "text": "x"}, control=wrong)
+            with pytest.raises(PreviewStale):
+                await preview.keypad(*args, frame, "1", control=wrong)
+        with pytest.raises(PreviewStale):
+            await preview.read(head, "other", "delivery", control=CONTROL)
+        with pytest.raises(PreviewStale):
+            await preview.keypad(*args, frame, "1", control=CONTROL)
+        presses[1].assert_not_awaited()
+        presses[0].assert_not_awaited()
+        send.assert_not_awaited()
+        assert shots.await_count == 2
+        assert await preview.click(*args, frame, 0, 0, control=CONTROL) == {"clicked": True}
+        presses[0].assert_awaited_once_with(CDP, "P1", WS, 0, 0, loader_id="doc")
+        with pytest.raises(PreviewStale):
+            await preview.click(*args, frame, 0, 0, control=CONTROL)
+        shots.return_value = None
+        assert await preview.read(*args, control=CONTROL) == EMPTY
+        shots.return_value = view
+        frame = (await preview.read(*args, control=CONTROL))["frame_id"]
+        shots.return_value = replace(view, target_id="other")
+        with pytest.raises(PreviewStale):
+            await preview.read(*args, control=CONTROL)
+        with pytest.raises(PreviewStale):
+            await preview.input(*args, {"frame_id": frame, "key": "Enter"}, control=CONTROL)
+        send.assert_not_awaited()
+        shots.return_value = replace(view, loader_id="next")
+        frame = (await preview.read(*args, control=CONTROL))["frame_id"]
+        assert await preview.input(*args, {"frame_id": frame, "key": "Enter"}, control=CONTROL) == {"applied": True}
+        send.assert_awaited_once()
+        frame = (await preview.read(*args, control=CONTROL))["frame_id"]
+        head.mem.delegations.append(Dlg("staff", "other", "task"))
+        head.mem.running.add(("other", "task", "staff"))
+        with pytest.raises(PreviewStale):
+            await preview.read(*args, control=CONTROL)
+    finally:
+        assert preview.control(*args, {"action": "release"}, control=CONTROL) == {"owner": "ai"}
+    head.mem.running.clear()
+    with pytest.raises(PreviewStale):
+        await preview.click(*args, frame, 0, 0)
+    with pytest.raises(PreviewStale):
+        await preview.read(*args, control=CONTROL)
+    assert shown(await preview.read(*args), "chief")
+
+
+@async_test
+async def test_control_expiry_renews_only_after_valid_request(head, shots):
+    head.mem.turn()
+    clock = Clock()
+    preview = BrowserPreview(clock)
+    args = (head, "topic", "delivery")
+    frame = (await preview.read(*args))["frame_id"]
+    preview.control(*args, {"action": "take", "frame_id": frame}, control=CONTROL)
+    clock.now += 14
+    await preview.read(*args, control=CONTROL)
+    clock.now += 14
+    with pytest.raises(PreviewStale):
+        await preview.read(*args, control=OTHER_CONTROL)
+    shots.return_value = None
+    assert await preview.read(*args, control=CONTROL) == EMPTY
+    clock.now += 1
+    with pytest.raises(PreviewStale):
+        await preview.read(*args, control=CONTROL)
+    shots.return_value = VIEW
+    assert shown(await preview.read(*args), "chief")
+
+
+@async_test
+async def test_manual_lock_expires_without_polling(head, shots, monkeypatch):
+    monkeypatch.setattr(browser_control, "IDLE_SECONDS", 0.2)
+    head.mem.turn()
+    preview = BrowserPreview()
+    args = (head, "topic", "delivery")
+    frame = (await preview.read(*args))["frame_id"]
+    preview.control(*args, {"action": "take", "frame_id": frame}, control=CONTROL)
+    try:
+        assert not await asyncio.wait_for(asyncio.to_thread(browser_control.wait_for_browser, "chief"), 3)
+        assert browser_control.wait_for_browser("chief")
+    finally:
+        preview.revoke("chief", "topic")
+
+
+@pytest.mark.parametrize("applied", [True, False])
+@async_test
+async def test_manual_click_crossing_expiry_holds_lock_until_result(head, shots, presses, applied):
+    head.mem.turn()
+    clock = Clock()
+    preview = BrowserPreview(clock)
+    args = (head, "topic", "delivery")
+    shots.return_value = replace(VIEW, loader_id="doc")
+    frame = (await preview.read(*args))["frame_id"]
+    preview.control(*args, {"action": "take", "frame_id": frame}, control=CONTROL)
+    clock.now += 14
+
+    async def click_in_flight(*_, **kwargs):
+        clock.now += 2
+        with pytest.raises(PreviewStale):
+            await preview.read(*args)
+        with pytest.raises(ScreenStale):
+            browser_control.take_browser("chief")
+        return applied
+
+    presses[0].side_effect = click_in_flight
+    try:
+        click_request = preview.click(*args, frame, 0, 0, control=CONTROL)
+        if applied:
+            assert await click_request == {"clicked": True}
+            assert preview.control(*args, {"action": "release"}, control=CONTROL) == {"owner": "ai"}
+        else:
+            with pytest.raises(PreviewStale):
+                await click_request
+            assert shown(await preview.read(*args), "chief")
+    finally:
+        preview.revoke("chief", "topic")
 
 
 @pytest.mark.parametrize("state", ["done", "failed", "cancelled"])
@@ -572,6 +715,46 @@ def test_memory_store_preview_latest_head(tmp_path):
 
 # -- 공개 경로: 본문 검사와 오류 모양 ------------------------------------------------------------------------------------
 BASE = "/topics/topic/deliveries/delivery/browser-preview"
+
+
+@async_test
+async def test_manual_http_control_requires_one_header_and_never_caches(hermes_home, shots, presses, caplog):
+    shots.return_value = replace(VIEW, loader_id="doc")
+    headers = {"X-Hejo-Control": CONTROL}
+    path = BASE + "/control"
+    async with make_env(hermes_home) as env:
+        preview = env.runtime.service.head.browser_preview
+        preview._owner = lambda *_: ("chief", "topic", "delivery")
+        frame = (await env.get(BASE)).json()["frame_id"]
+        take = {"action": "take", "frame_id": frame}
+        for body in ([], {"action": "take"}, dict(take, action="release"), dict(take, extra=1)):
+            response = await env.request("POST", path, body=body, headers=headers)
+            assert response.status_code == 400 and response.json()["error"]["code"] == "invalid_request"
+            assert response.headers["cache-control"] == "no-store"
+        for invalid in (None, {"X-Hejo-Control": CONTROL.upper()}, list(headers.items()) * 2):
+            response = await env.request("POST", path, body=take, headers=invalid)
+            assert response.status_code == 409 and response.json()["error"]["code"] == "preview_stale"
+        response = await env.request("POST", path, body=take, headers=headers)
+        assert response.status_code == 200 and response.json() == {"owner": "user"}
+        assert response.headers["cache-control"] == "no-store"
+        try:
+            for wrong in (None, {"X-Hejo-Control": OTHER_CONTROL}, list(headers.items()) * 2):
+                response = await env.request("GET", BASE, headers=wrong)
+                assert response.status_code == 409 and response.json()["error"]["code"] == "preview_stale"
+                assert response.headers["cache-control"] == "no-store"
+            frame = (await env.request("GET", BASE, headers=headers)).json()["frame_id"]
+            click_body = {"frame_id": frame, "x": 0.5, "y": 0.5}
+            assert (await env.post(BASE + "/click", click_body)).status_code == 409
+            response = await env.request("POST", BASE + "/click", headers=headers, body=click_body)
+            assert response.status_code == 200 and response.json() == {"clicked": True}
+            presses[0].assert_awaited_once()
+            response = await env.request("POST", path, body={"action": "release"}, headers=headers)
+            assert response.status_code == 200 and response.json() == {"owner": "ai"}
+            assert response.headers["cache-control"] == "no-store"
+            assert (await env.get(BASE)).json()["frame"]
+        finally:
+            preview.revoke("chief", "topic")
+    assert CONTROL not in caplog.text and OTHER_CONTROL not in caplog.text
 
 
 @async_test

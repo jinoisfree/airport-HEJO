@@ -401,12 +401,9 @@ async def _click(cdp_url: str, target_id: str, ws_url: str, x: float, y: float, 
     async with _connect(ws_url) as ws:
         conn = _Conn(ws, secure_input=bool(loader_id))
         if loader_id:
-            await _bound_tree(conn, (target_id, loader_id))
-            active = await conn.call("Runtime.evaluate", {
-                "expression": "document.hasFocus() && document.visibilityState === 'visible'",
-                "returnByValue": True,
-            })
-            if active.get("result", {}).get("value") is not True or await _top_document(conn) != (target_id, loader_id):
+            tree = await _bound_tree(conn, (target_id, loader_id))
+            _, context = await _document(conn, None, tree)
+            if not await _visible(conn, context) or await _top_document(conn) != (target_id, loader_id):
                 return False
         await _press(conn, x, y)
     return True
@@ -1323,6 +1320,18 @@ async def _subtree(conn: _Conn, sessions: _FrameSessions, tree: dict, session: s
     return matches[0], session
 
 
+# HEJO가 키 창이면 브라우저의 선택된 탭도 hasFocus()가 거짓이다.
+# 격리 세계에서 탭 표시 여부를 보고, 입력 초점은 activeElement 경로로 별도 확인한다.
+_VISIBLE_JS = "document.visibilityState === 'visible'"
+
+
+async def _visible(conn: _Conn, context: int) -> bool:
+    result = await conn.call("Runtime.evaluate", {
+        "expression": _VISIBLE_JS, "contextId": context, "silent": True, "returnByValue": True,
+    })
+    return "exceptionDetails" not in result and result.get("result", {}).get("value") is True
+
+
 async def _focus_path(conn: _Conn, sessions: _FrameSessions, binding: tuple[str, str], *, direct: bool = False
                       ) -> tuple[tuple[_Document, ...], int, _Element]:
     """최상위 문서부터 활성 iframe만 따라가며 문서 경로, 입력 노드와 해당 연결의 전송 세션을 구한다."""
@@ -1335,8 +1344,7 @@ async def _focus_path(conn: _Conn, sessions: _FrameSessions, binding: tuple[str,
                 or any(ancestor.frame_id == doc.frame_id for ancestor in path)):
             raise _Refused("unexpected frame")
         path.append(doc)
-        expression = ("document.hasFocus() && document.visibilityState === 'visible' && " + _FOCUS_JS
-                      if direct else _FOCUS_JS)
+        expression = _VISIBLE_JS + " && " + _FOCUS_JS if direct else _FOCUS_JS
         result = await conn.call("Runtime.evaluate", {"expression": expression, "contextId": context,
                                                        "returnByValue": False, "silent": True}, session)
         value = result.get("result", {})
@@ -2087,12 +2095,8 @@ class DirectTab:
                 or urlsplit(frame["url"]).scheme != "https"):
             raise ScreenStale
         doc, context = await _document(conn, None, tree)
-        result = await conn.call("Runtime.evaluate", {
-            "expression": "document.hasFocus() && document.visibilityState === 'visible'",
-            "contextId": context, "silent": True, "returnByValue": True,
-        })
         url, origin = urlsplit(frame["url"]), urlsplit(doc.origin)
-        if ("exceptionDetails" in result or result["result"].get("value") is not True
+        if (not await _visible(conn, context)
                 or origin.scheme != "https" or url.username is not None or url.password is not None
                 or url.hostname != origin.hostname
                 or (url.port if url.port is not None else 443) != (origin.port if origin.port is not None else 443)
@@ -2100,28 +2104,43 @@ class DirectTab:
             raise ScreenStale
         return doc
 
-    async def _snapshot(self, conn: _Conn, doc: _Document):
+    async def _snapshot(self, conn: _Conn, doc: _Document, expected: _DirectFrame | None = None):
         sessions = _FrameSessions(conn)
         await sessions.attach()
 
         async def state():
             path, node, view = await _input_state(conn, sessions, (doc.frame_id, doc.loader_id))
-            if path[0] != doc:
+            if path[0] != doc or (expected and (path, node, view) != expected.state):
                 raise ScreenStale
             return path, node, view
 
+        # 커서가 깜박이는 반 주기까지 100ms 간격으로 화면만 재관측한다.
+        # 새 화면은 스크롤이 멈춘 뒤에 발급하고 입력에는 기존 화면과 완전 일치를 요구한다.
         before = await state()
-        self._check()
-        png = (await conn.call("Page.captureScreenshot", {
-            "format": "png", "captureBeyondViewport": False, "fromSurface": True,
-        }))["data"]
-        raw = base64.b64decode(png, validate=True)
-        if raw[:16] != _PNG_SIGNATURE + b"\0\0\0\rIHDR":
-            raise ScreenStale
-        width, height = struct.unpack_from(">II", raw, 16)
-        if not width or not height or before != await state():
-            raise ScreenStale
-        return before, hashlib.sha256(raw).digest(), png, width, height
+        initial_focus = before[:2]
+        for attempt in range(7):
+            if attempt:
+                await asyncio.sleep(0.1)
+                before = await state()
+                if before[:2] != initial_focus:
+                    raise ScreenStale
+            self._check()
+            png = (await conn.call("Page.captureScreenshot", {
+                "format": "png", "captureBeyondViewport": False, "fromSurface": True,
+            }))["data"]
+            raw = base64.b64decode(png, validate=True)
+            if raw[:16] != _PNG_SIGNATURE + b"\0\0\0\rIHDR":
+                raise ScreenStale
+            width, height = struct.unpack_from(">II", raw, 16)
+            after = await state()
+            if not width or not height or after[:2] != initial_focus:
+                raise ScreenStale
+            if before != after:
+                continue
+            digest = hashlib.sha256(raw).digest()
+            if expected is None or digest == expected.digest:
+                return before, digest, png, width, height
+        raise ScreenStale
 
     def capture(self) -> dict:
         async def read(conn):
@@ -2158,10 +2177,8 @@ class DirectTab:
             self._last = None
             if time.monotonic() >= last.expires or await self._active(conn) != last.document:
                 raise ScreenStale
-            state, digest, *_ = await self._snapshot(conn, last.document)
-            if state != last.state or digest != last.digest:
-                raise ScreenStale
-            for method, params in _input_events(body, state[2]):
+            await self._snapshot(conn, last.document, last)
+            for method, params in _input_events(body, last.state[2]):
                 if await self._active(conn) != last.document:
                     raise ScreenStale
                 self._check()

@@ -3,10 +3,12 @@
 import asyncio
 import base64
 import json
+import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import pytest
 from websockets.asyncio.client import connect
 
 from harness import async_test, messages
@@ -64,7 +66,23 @@ async def existing_tab(html: bytes):
                 yield conn, session, f"http://{address}", binding
 
 
-async def _switch_tab_blocks_input(tmp_path, monkeypatch, *, secure):
+async def take_preview(env, preview):
+    frame = await env.ok(await env.get(preview))
+    env.client.headers["X-Hejo-Control"] = secrets.token_hex(32)
+    response = await env.post(preview + "/control", {"action": "take", "frame_id": frame["frame_id"]})
+    assert response.headers["cache-control"] == "no-store"
+    assert await env.ok(response) == {"owner": "user"}
+
+
+async def release_preview(env, preview):
+    response = await env.post(preview + "/control", {"action": "release"})
+    assert response.headers["cache-control"] == "no-store"
+    assert await env.ok(response) == {"owner": "ai"}
+    assert (await env.get(preview)).status_code == 409
+    del env.client.headers["X-Hejo-Control"]
+
+
+async def _switch_tab_blocks_input(tmp_path, monkeypatch, *, secure, manual=False):
     root = tmp_path / "hermes_root"
     root.mkdir(mode=0o700)
     monkeypatch.setenv("HERMES_HOME", str(root))
@@ -85,6 +103,8 @@ async def _switch_tab_blocks_input(tmp_path, monkeypatch, *, secure):
                 read = f"/topics/{topic}/deliveries/{delivery}/browser-preview"
                 write = read + "/input"
                 error = "preview_stale"
+                if manual:
+                    await take_preview(env, read)
             frame = await env.ok(await env.get(read))
             assert await _evaluate(conn, session, "document.hasFocus() && document.activeElement===field")
             async with asyncio.timeout(10):
@@ -114,6 +134,8 @@ async def _switch_tab_blocks_input(tmp_path, monkeypatch, *, secure):
                 assert await _evaluate(conn, tab, "field.value===''")
             if secure:
                 await env.ok(await env.post(path + "/cancel", {}))
+            elif manual:
+                await release_preview(env, read)
 
         async with gateway(root) as (call, env, topic):
             if secure:
@@ -130,6 +152,7 @@ async def test_switch_tab_blocks_input(tmp_path, monkeypatch):
     await _switch_tab_blocks_input(tmp_path, monkeypatch, secure=True)
 
 
+@pytest.mark.parametrize("manual", [False, True])
 @async_test
-async def test_switch_tab_blocks_preview_input(tmp_path, monkeypatch):
-    await _switch_tab_blocks_input(tmp_path, monkeypatch, secure=False)
+async def test_switch_tab_blocks_preview_input(tmp_path, monkeypatch, manual):
+    await _switch_tab_blocks_input(tmp_path, monkeypatch, secure=False, manual=manual)

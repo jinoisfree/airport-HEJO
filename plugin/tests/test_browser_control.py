@@ -1,17 +1,62 @@
 """화면 제어권은 첫 조회에서만 생기며 입력·완료·만료와 함께 검사한다."""
 
+import select
+import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from threading import Event
 from unittest.mock import Mock, call
 
 import pytest
 
+from hejo_app.head.browser_control import take_browser, wait_for_browser
 from hejo_app.head.secure_input import DONE, EXPIRED, UNCONFIRMED, SecureInputs
 from hejo_app.head.secure_screen_protocol import ScreenStale
 
 OWNER = "0a" * 32
 OTHER = "b1" * 32
 INPUT = {"frame_id": "frame", "text": "x"}
+
+
+def test_manual_lock_waits_across_processes_and_drops_interrupted_action(hermes_home):
+    code = """
+from hejo_app.head.browser_control import wait_for_browser
+import fcntl
+flock = fcntl.flock
+def observe(file, operation):
+    if operation == fcntl.LOCK_SH:
+        print("waiting", flush=True)
+    return flock(file, operation)
+fcntl.flock = observe
+print(wait_for_browser("head"))
+"""
+    with take_browser("head") as lock:
+        assert wait_for_browser("staff")
+        with pytest.raises(ScreenStale):
+            take_browser("head")
+        files = list((hermes_home / "hejo_app" / "browser-locks").iterdir())
+        assert len(files) == 2 and all(item.read_bytes() == b"" for item in files)
+        with subprocess.Popen([sys.executable, "-c", code], cwd=Path(__file__).resolve().parents[1],
+                              stdout=subprocess.PIPE, text=True) as child:
+            try:
+                assert select.select([child.stdout], [], [], 5)[0]
+                assert child.stdout.readline().strip() == "waiting"
+                assert child.poll() is None
+            finally:
+                lock.close()
+            assert child.wait(timeout=5) == 0
+            assert child.stdout.read().strip() == "False"
+    assert wait_for_browser("head")
+
+
+def test_unsafe_control_directory_blocks_both_sides(hermes_home, tmp_path):
+    private = hermes_home / "hejo_app"
+    private.mkdir()
+    (private / "browser-locks").symlink_to(tmp_path)
+    with pytest.raises(ScreenStale):
+        take_browser("head")
+    assert not wait_for_browser("head")
 
 
 @pytest.fixture

@@ -90,10 +90,19 @@ def _exercise(ws, endpoint, pid):
     frame = tab.capture()
     assert struct.unpack_from(">II", base64.b64decode(frame["png"]), 16) == (frame["width"], frame["height"])
     click = {"frame_id": frame["frame_id"], "x": 30 / frame["width"], "y": 30 / frame["height"]}
+    # 화면의 일시적인 변화가 사라지기 전에는 입력을 보내지 않는다.
+    assert evaluate("""(() => {
+        document.body.style.background = 'gray';
+        window.earlyClicks = 0;
+        document.addEventListener('mousedown', () => {if (document.body.style.background) earlyClicks++});
+        setTimeout(() => document.body.style.background = '', 250);
+        return true;
+    })()""")
     tab.apply(click)
     with pytest.raises(ScreenStale):
         tab.apply(click)
     assert evaluate("hits===1 && document.activeElement===a")
+    assert evaluate("earlyClicks===0")
     tab.apply({"frame_id": tab.capture()["frame_id"], "text": "abc"})
     tab.apply({"frame_id": tab.capture()["frame_id"], "key": "Backspace"})
     assert evaluate("a.value==='ab'")
@@ -120,6 +129,11 @@ def _exercise(ws, endpoint, pid):
         assert time.monotonic() < deadline
         time.sleep(0.02)
     assert evaluate("Math.abs(wheelPoint[0]-innerWidth/4)<1 && Math.abs(wheelPoint[1]-innerHeight*.75)<1")
+    stale = tab.capture()
+    assert evaluate("scrollTo(0, 150), scrollY===150")
+    with pytest.raises(ScreenStale):
+        tab.apply({"frame_id": stale["frame_id"], "scroll": 400})
+    assert evaluate("scrollTo(0, 0), scrollY===0")
     tab.apply({"frame_id": tab.capture()["frame_id"], "scroll": 400})
     deadline = time.monotonic() + 3
     while not evaluate("scrollY>0"):

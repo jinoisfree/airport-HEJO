@@ -8,8 +8,12 @@ public struct SecureScreenControl: Sendable, CustomStringConvertible, CustomRefl
 
     public init(id: String) {
         self.id = id
+        proof = Self.makeProof()
+    }
+
+    static func makeProof() -> String {
         var random = SystemRandomNumberGenerator()
-        proof = (0..<32).map { _ in
+        return (0..<32).map { _ in
             String(format: "%02x", UInt8.random(in: .min ... .max, using: &random))
         }.joined()
     }
@@ -193,7 +197,8 @@ extension PluginClient {
             switch (response.status, code) {
             case (400, "invalid_request"):
                 throw HejoError.invalidRequest(ServerMessage(code: code))
-            case (409, "secure_input_stale"), (409, "secure_input_unconfirmed"):
+            case (409, "secure_input_stale"), (409, "secure_input_unconfirmed"),
+                 (409, "preview_stale"), (409, "keypad_not_found"):
                 throw HejoError.conflict(.other, ServerMessage(code: code))
             case (404, "secure_input_not_found"):
                 throw HejoError.http(status: 404, ServerMessage(code: "secure_input_not_found"))

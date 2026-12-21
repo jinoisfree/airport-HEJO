@@ -18,7 +18,7 @@ final class BrowserPreview {
     /// 이 전달에서 화면을 한 번이라도 받았다(74차). 받은 뒤로는 화면이 없어도 상자를 "화면 없음"으로 남기고,
     /// 받기 전에는 상자를 숨긴다(브라우저를 쓰지 않는 헤드 답마다 빈 상자가 생기지 않게).
     private(set) var hasShownFrame = false
-    /// 누르기·숫자 입력 요청이 진행 중이다. 그동안 새 요청을 받지 않고 주기 읽기도 쉰다.
+    /// 권한 변경이나 단발성 입력 중에는 새 요청을 받지 않고 주기 읽기도 쉰다.
     private(set) var busy = false
     /// 누르기·숫자 입력 결과 안내. 숫자 값은 담지 않는다.
     private(set) var notice: String?
@@ -33,6 +33,10 @@ final class BrowserPreview {
         }
     }
     @ObservationIgnored private var privateInteraction = false
+    private(set) var control: BrowserPreviewControl?
+    private static let controlLifetime: Duration = .seconds(15)
+    private static let reconnectNotice = "화면 연결을 다시 확인하고 있습니다."
+    @ObservationIgnored private var validUntil: ContinuousClock.Instant?
     @ObservationIgnored private var pending: [SecureInputCenter.ScreenInput] = []
     private(set) var draining = false
     private(set) var refreshing = false
@@ -44,11 +48,72 @@ final class BrowserPreview {
 
     func discardKeys() { pending.removeAll() }
 
+    /// 증명은 서버가 인계를 확인한 뒤에만 사용한다. 인계 전의 화면은 입력에 쓰지 않는다.
+    func takeControl(_ proof: BrowserPreviewControl,
+                     send: (String, BrowserPreviewControl) async throws -> Void) async {
+        guard actionsEnabled, !refreshing, !draining, control == nil, let frameID else { return }
+        let started = interactionGeneration
+        busy = true
+        defer { busy = false }
+        do {
+            try await send(frameID, proof)
+            guard started == interactionGeneration else { return }
+            privateInteraction = true
+            lastValid = nil
+            control = proof
+            validUntil = .now + Self.controlLifetime
+            notice = nil
+            invalidateFrame()
+        } catch {
+            guard started == interactionGeneration, !lostAccess(error) else { return }
+            invalidateFrame()
+            notice = "권한을 가져오지 못했습니다. 새 화면을 확인하세요."
+        }
+    }
+
+    func releaseControl(_ send: (BrowserPreviewControl) async throws -> Void) async {
+        guard let control, !busy, !refreshing, !draining else { return }
+        guard controlValid else { handleReadFailure(); return }
+        let started = interactionGeneration
+        busy = true
+        defer { busy = false }
+        invalidateFrame()
+        do {
+            try await send(control)
+            guard started == interactionGeneration else { return }
+            endInteraction()
+        } catch {
+            guard started == interactionGeneration, !lostAccess(error) else { return }
+            handleReadFailure(error)
+            if self.control != nil { notice = "권한 반환을 확인할 수 없습니다. 현재 조작 상태를 확인하세요." }
+        }
+    }
+
+    private func invalidateFrame() {
+        directTouch = false
+        frame = nil
+        frameID = nil
+        viewport = nil
+        paused = false
+    }
+
+    private func handleReadFailure(_ error: Error? = nil) {
+        invalidateFrame()
+        if (error as? HejoError)?.browserPreviewFailure == .stale || !controlValid {
+            endInteraction()
+            notice = "조작 권한이 종료되었습니다."
+        } else {
+            notice = Self.reconnectNotice
+        }
+    }
+
+    private var controlValid: Bool { validUntil.map { $0 > .now } ?? (control == nil) }
+
     /// 이벤트를 한 번만 보낸 뒤 최신 화면을 받아 다음 입력에 사용한다.
     func enqueue(_ event: SecureInputCenter.ScreenInput, frameID: String,
                  send: @escaping @MainActor (String, SecureInputCenter.ScreenInput) async throws -> Void,
                  refresh: @escaping @MainActor () async -> Void) -> Bool {
-        guard directTouch, actionsEnabled, self.frameID == frameID, let documentID else { return false }
+        guard directTouch, controlValid, actionsEnabled, self.frameID == frameID, let documentID else { return false }
         if case .click = event, draining || refreshing {
             discardKeys()
             notice = "화면을 갱신 중입니다. 새 화면에서 클릭하세요."
@@ -72,7 +137,7 @@ final class BrowserPreview {
             defer { draining = false; discardKeys() }
             while !pending.isEmpty {
                 guard started == interactionGeneration, self.documentID == documentID,
-                      directTouch, actionsEnabled, let identifier = self.frameID else { return }
+                      directTouch, controlValid, actionsEnabled, let identifier = self.frameID else { return }
                 if refreshing {
                     try? await Task.sleep(for: .milliseconds(20))
                     continue
@@ -83,12 +148,13 @@ final class BrowserPreview {
                     try await send(identifier, next)
                 } catch {
                     guard started == interactionGeneration, !lostAccess(error) else { return }
-                    notice = Self.notice(for: error)
-                    directTouch = false
+                    invalidateFrame()
+                    notice = "입력 결과를 확인할 수 없습니다. 새 화면을 확인하세요."
                     await refresh()
                     return
                 }
                 guard started == interactionGeneration else { return }
+                if control != nil { validUntil = .now + Self.controlLifetime }
                 await refresh()
             }
         }
@@ -159,6 +225,13 @@ final class BrowserPreview {
 
     /// 큰 화면을 닫을 때 입력값·직접 누르기·안내를 지운다.
     func endInteraction() {
+        if control != nil {
+            generation += 1
+            refreshing = false
+            invalidateFrame()
+            control = nil
+            validUntil = nil
+        }
         interactionGeneration += 1
         digits = ""
         directTouch = false
@@ -171,6 +244,10 @@ final class BrowserPreview {
 
     func refreshFrame(_ fetch: () async throws -> BrowserPreviewFrame?) async {
         guard polling, !Task.isCancelled else { return }
+        if !controlValid {
+            handleReadFailure()
+            return
+        }
         generation += 1
         let started = generation
         refreshing = true
@@ -180,7 +257,9 @@ final class BrowserPreview {
             result = try await fetch()
         } catch {
             guard started == generation, !Task.isCancelled else { return }
-            if !lostAccess(error) { clear() }
+            if !lostAccess(error) {
+                if control != nil { handleReadFailure(error) } else { clear() }
+            }
             return
         }
         guard started == generation, !Task.isCancelled else { return }
@@ -193,8 +272,14 @@ final class BrowserPreview {
         }
         // 일시정지 중에도 전용 탭 종료나 권한 상실을 반영한다.
         guard let result, let image else {
-            clear()
+            if control != nil { handleReadFailure() } else { clear() }
             return
+        }
+        if control != nil {
+            guard controlValid, result.isInteractive else { handleReadFailure(); return }
+            validUntil = .now + Self.controlLifetime
+            directTouch = true
+            if notice == Self.reconnectNotice { notice = nil }
         }
         // 화면 주인이 바뀌면(헤드 → 직원) 일시정지한 이전 주인의 화면을 계속 보이지 않는다.
         if paused, result.profile != profile {
@@ -206,7 +291,9 @@ final class BrowserPreview {
             profile = result.profile
             if !privateInteraction && !directTouch { lastValid = (image, result.profile) }
             // 식별자는 보이는 화면과 늘 같은 장의 것이어야 한다(누른 자리가 그 화면 기준이다).
+            let previousDocument = documentID
             frameID = result.frameID
+            if previousDocument != documentID { discardKeys() }
             viewport = result.width.flatMap { w in result.height.map { CGSize(width: w, height: $0) } }
         }
     }
@@ -350,7 +437,9 @@ struct BrowserPreviewView: View {
                     } else {
                         toolbar(expanded: false)
                     }
-                    if let frame = preview.frame {
+                    if preview.control != nil {
+                        Text("확대 창에서 직접 조작 중입니다.").font(.caption).padding()
+                    } else if let frame = preview.frame {
                         Image(decorative: frame, scale: 1)
                             .resizable().scaledToFit()
                             .frame(maxHeight: 230)
@@ -374,13 +463,16 @@ struct BrowserPreviewView: View {
                         toolbar(expanded: true)
                         if let image = preview.frame {
                             largeImage(image)
+                        } else {
+                            Text("화면 없음").frame(maxWidth: .infinity, maxHeight: .infinity)
                         }
-                        if preview.canInteract {
+                        if preview.canInteract || preview.control != nil || preview.notice != nil {
                             interactionBar
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(palette.agentBubble)
+                    .privacySensitive()
                 }
             }
         }
@@ -393,10 +485,10 @@ struct BrowserPreviewView: View {
             }
         }
         .onChange(of: enlarged) { _, open in
-            if open { preview.directTouch = preview.canInteract } else { preview.endInteraction() }
+            if !open { preview.endInteraction() }
         }
-        .onChange(of: preview.frame == nil) { _, empty in
-            if empty { enlarged = false }
+        .onChange(of: preview.collapsed) { _, collapsed in
+            if collapsed { enlarged = false }
         }
         .onDisappear {
             enlarged = false
@@ -416,57 +508,73 @@ struct BrowserPreviewView: View {
     }
 
     private func reload() async {
-        guard polling else { return }
+        guard polling, !preview.refreshing, !preview.busy else { return }
         await preview.refreshFrame {
-            try await client.browserPreviewFrame(topicID: topicID, deliveryID: deliveryID)
+            try await client.browserPreviewFrame(topicID: topicID, deliveryID: deliveryID, control: preview.control)
         }
     }
 
     private func largeImage(_ image: CGImage) -> some View {
-        GeometryReader { proxy in
-            let pixels = CGSize(width: image.width, height: image.height)
-            let rect = SecureScreenLayout.fitted(pixels, in: proxy.size)
-            Image(decorative: image, scale: 1)
-                .resizable()
-                .frame(width: rect.width, height: rect.height)
-                .overlay {
-                    if preview.directTouch, preview.actionsEnabled, let id = preview.frameID {
-                        BrowserInputReceiver(send: { event in
-                            preview.enqueue(event, frameID: id, send: sendInput, refresh: reload)
-                        }, onBlur: { preview.discardKeys() })
-                        .id(preview.documentID)
-                    }
-                }
-                .position(x: rect.midX, y: rect.midY)
-                .accessibilityIdentifier("chat.browserPreview.large")
-        }
+        let id = preview.frameID
+        return BrowserPreviewCanvas(image: image, documentID: preview.documentID,
+            enabled: preview.control != nil && preview.directTouch && preview.actionsEnabled,
+            send: { event in
+                guard let id, preview.control != nil else { return false }
+                return preview.enqueue(event, frameID: id, send: sendInput, refresh: reload)
+            }, onBlur: { preview.discardKeys() })
     }
 
     private func sendInput(_ id: String, _ event: SecureInputCenter.ScreenInput) async throws {
+        guard let control = preview.control else { throw CancellationError() }
         let input: BrowserPreviewInput
         switch event {
         case .click(let p):
             return try await client.clickBrowserPreview(
-                topicID: topicID, deliveryID: deliveryID, frameID: id, x: Double(p.x), y: Double(p.y))
+                topicID: topicID, deliveryID: deliveryID, frameID: id, x: Double(p.x), y: Double(p.y), control: control)
         case let .wheel(delta, p): input = .scroll(delta, x: Double(p.x), y: Double(p.y))
         case .scroll(let delta): input = .scroll(delta, x: 0.5, y: 0.5)
         case .text(let text): input = .text(text)
         case .key(let key): input = .key(key)
         }
-        try await client.inputBrowserPreview(topicID: topicID, deliveryID: deliveryID, frameID: id, input: input)
+        try await client.inputBrowserPreview(topicID: topicID, deliveryID: deliveryID, frameID: id,
+                                             input: input, control: control)
     }
 
     private var interactionBar: some View {
-        let directTouch = Binding(get: { preview.directTouch }, set: { preview.directTouch = $0 })
-        return VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
-                Toggle("직접 조작", isOn: directTouch)
-                    .toggleStyle(.switch).controlSize(.small)
-                    .accessibilityIdentifier("chat.browserPreview.directTouch")
+                if preview.control != nil {
+                    Text("입력칸을 클릭하고 키보드로 입력하세요.").font(.caption)
+                }
                 Spacer(minLength: 8)
-                Text("입력칸을 클릭하고 키보드로 입력하세요. 스크롤할 곳에 포인터를 놓으세요.")
-                    .font(.caption)
+                if preview.control != nil {
+                    Button("AI에게 권한 넘기기") {
+                        Task {
+                            await preview.releaseControl { proof in
+                                try await client.releaseBrowserPreviewControl(
+                                    topicID: topicID, deliveryID: deliveryID, control: proof)
+                            }
+                            await reload()
+                        }
+                    }
+                    .accessibilityIdentifier("chat.browserPreview.release")
+                } else if let id = preview.frameID {
+                    Button("권한 가져오기") {
+                        Task {
+                            guard enlarged, preview.frameID == id else { return }
+                            let proof = BrowserPreviewControl(topicID: topicID, deliveryID: deliveryID)
+                            await preview.takeControl(proof) { frame, proof in
+                                try await client.takeBrowserPreviewControl(
+                                    topicID: topicID, deliveryID: deliveryID, frameID: frame, control: proof)
+                            }
+                            await reload()
+                        }
+                    }
+                    .accessibilityIdentifier("chat.browserPreview.take")
+                }
             }
+            .buttonStyle(.borderedProminent)
+            .disabled(preview.busy || preview.draining || preview.refreshing)
             if preview.paused {
                 Text("일시정지 중에는 누를 수 없습니다.").font(.caption)
             } else if let notice = preview.notice {
@@ -494,11 +602,11 @@ struct BrowserPreviewView: View {
             if preview.finished {
                 Text("마지막 화면").font(.caption)
             } else {
-                Text(preview.paused ? "일시정지" : (expanded && preview.canInteract ? "직접 조작 가능" : "읽기 전용")).font(.caption)
+                Text(preview.paused ? "일시정지" : (preview.control != nil ? "사용자 조작 중" : "읽기 전용")).font(.caption)
             }
             Spacer(minLength: 0)
             if !preview.collapsed {
-                if !preview.finished {
+                if !preview.finished && preview.control == nil && !preview.busy {
                     control(preview.paused ? "미리보기 재개" : "미리보기 일시정지",
                             preview.paused ? "play.fill" : "pause.fill") {
                         preview.discardKeys()
