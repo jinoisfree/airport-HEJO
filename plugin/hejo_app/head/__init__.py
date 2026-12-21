@@ -129,6 +129,21 @@ class Head:
                 parts.append(rendered)
         return "\n\n".join(parts), plan
 
+    @staticmethod
+    def recall_ids(plan: RecallPlan | None) -> tuple[str, ...]:
+        """해당 전달에서 실제로 주입한 HEJO 항목만 반환한다."""
+        return plan.memory_ids if plan is not None else ()
+
+    def visible_memories(self, ids) -> list[dict[str, str]]:
+        if not self.scope.head():
+            return []
+        result = []
+        for mid in dict.fromkeys(ids):
+            item = self.mem.get(mid)
+            if item is not None and self.scope.visible(item, self.mem.sources(mid)):
+                result.append({"id": mid, "line": item.line})
+        return result
+
     def delivered(self, topic_session_id: str, plan: RecallPlan | None) -> None:
         """Hermes가 그 턴을 받았다: 붙인 안내·목차·기억의 표시를 적는다."""
         if plan is None:

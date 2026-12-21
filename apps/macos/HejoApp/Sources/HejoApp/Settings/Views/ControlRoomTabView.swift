@@ -22,11 +22,35 @@ private struct ControlRoomSettingsPage: View {
             statusCard
             scopeCard
             ProactiveSettingsView(model: model)
+            ratingFeedbackCard
             memoryCard
             ClaudeMemorySettingsView(model: model)
         }
         .disabled(model.busy)
         .task { await model.load() }
+    }
+
+    private var ratingFeedbackCard: some View {
+        SettingsCard("답 평가 전달") {
+            if let enabled = model.ratingFeedback {
+                Toggle("답을 쓴 직원에게 평가 전달", isOn: Binding(
+                    get: { enabled },
+                    set: { value in Task { await model.setRatingFeedback(enabled: value) } }))
+                    .disabled(model.ratingFeedbackBusy)
+                    .accessibilityIdentifier("settings.controlRoom.ratingFeedback")
+            } else if model.ratingFeedbackBusy {
+                Text("불러오는 중이에요.").foregroundStyle(.secondary)
+            }
+            Text("같은 주제에서 해당 직원이 다음 답을 준비할 때 평가를 한 번만 알려 줘요. 끄면 대기 중이거나 꺼진 동안 받은 평가는 다시 켜도 전달하지 않아요.")
+                .font(.caption).foregroundStyle(.secondary)
+            if let message = model.ratingFeedbackMessage {
+                Text(message).font(.caption).foregroundStyle(.orange)
+                Button("다시 불러오기") { Task { await model.loadRatingFeedback() } }
+                    .disabled(model.ratingFeedbackBusy)
+            }
+        }
+        .settingsAnchor(.ratingFeedback)
+        .task { await model.loadRatingFeedback() }
     }
 
     // MARK: 헤드

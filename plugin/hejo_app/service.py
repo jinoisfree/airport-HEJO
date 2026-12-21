@@ -1006,7 +1006,7 @@ class Service:
             pages.SqlSource(self.store, "messages", "seq", "topic_id = ?", (topic_id,)),
             pages.CursorScope("messages", topic_id),
             limit=limit, before=query.get("before"), after=query.get("after"),
-            default_to_end=True, render=self.views.message, now=self._now_epoch(),
+            default_to_end=True, render=self.views.rated_message, now=self._now_epoch(),
         )
 
     def _attachment_rows(self, topic_id: str, ids: list[str]) -> list[Any]:

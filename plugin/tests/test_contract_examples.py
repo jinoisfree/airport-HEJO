@@ -98,10 +98,16 @@ def test_no_route_parameter_is_named_profile():
 
 
 def test_registered_routes_equal_contract_route_table():
-    """라우터가 실제로 등록한 (메서드, 경로)와 계약 4절 경로 표가 양방향으로 같다(1단계 C7이 못 잡는 행 삭제 보완)."""
+    """라우터가 실제로 등록한 (메서드, 경로)와 계약 4절 경로 표 및 6절 확장 경로가 양방향으로 같다(1단계 C7이 못 잡는 행 삭제 보완)."""
     table = contract_route_table()
     registered = registered_routes()
     assert len(table) == 86
+    section = CONTRACT.read_text(encoding="utf-8").split("## 6. 경로별 규칙", 1)[1].split("## 7.", 1)[0]
+    extra = {(method, path) for methods, path in re.findall(
+        r"^- (GET·PUT|GET|PUT) (/(?:head/usage|head/skills|messages/\{id\}/rating|ratings/summary|ratings/feedback)) ",
+        section, re.MULTILINE) for method in methods.split("·")}
+    assert len(extra) == 6
+    table |= extra
     assert registered - table == set(), f"계약 표에 없는 경로가 등록됨: {sorted(registered - table)}"
     assert table - registered == set(), f"등록되지 않은 계약 경로: {sorted(table - registered)}"
 
@@ -120,7 +126,9 @@ def _expired_cursor(env: Env, example_path: str, reason: str) -> str:
 
 async def _prepare(env: Env, name: str) -> None:
     store = env.runtime.store
-    if name in {"agent-photo-read-ok.json", "agent-photo-delete-ok.json"}:
+    if name == "messages-list-ok.json":
+        assert await env.ok(await env.put("/messages/msg_example_12/rating", {"rating": "good"})) == {"rating": "good"}
+    elif name in {"agent-photo-read-ok.json", "agent-photo-delete-ok.json"}:
         put = json.loads((PLUGIN_EXAMPLES / "agent-photo-put-ok.json").read_text())
         await env.ok(await env.put(put["path"], put["request"]["body"]))
     elif name.startswith("studio-"):

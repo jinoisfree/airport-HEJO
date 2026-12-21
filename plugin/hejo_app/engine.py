@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from . import context_attach, document_guide, finance_guide, finance_space, format_guide, routing, settings as settings_mod, topic_title
+from . import context_attach, document_guide, finance_guide, finance_space, format_guide, ratings, routing, settings as settings_mod, topic_title
 from .announce import Announcer
 from .constants import ACTIVITIES_MAX, ACTIVITY_CONTEXT_MAX_CHARS
 from .events import EventBus
@@ -336,7 +336,13 @@ class Engine:
         # 금융 공간의 주제: 역할 안내(세션 첫 전달)와 이 사용자 글의 화면 맥락을 맥락 블록 앞에 둔다(9.6절 자리 규칙)
         finance_topic = finance_space.is_finance(self.store, topic["project_id"])
         finance_pending = finance_topic and finance_guide.needed(session)
+        customer = format_guide._customer_topic(self.store, topic_id)
+        # 고객 카드의 버튼 글자는 그대로 보낸다. 평가는 9.3 본문의 길이와 읽음 범위에 포함하지 않는다.
+        feedback = () if customer else ratings.pending(self.store, topic_id, profile)
         block = plan.block
+        if feedback:
+            line = ratings.feedback_line(feedback)
+            block = line + "\n\n" + block if block else line
         if finance_topic:
             context_line = None if wake_id else finance_guide.line(user_msg["finance_context"])
             block = finance_guide.with_finance(block, guide=finance_pending, context_line=context_line)
@@ -357,8 +363,9 @@ class Engine:
                                                             message=user_msg)
             if extra:
                 block = extra + "\n\n" + block if block else extra
-        if not format_guide._customer_topic(self.store, topic_id):
+        if not customer:
             block = document_guide.with_guide(block)
+        is_head = self.head is not None and self.head.scope.head() == profile
         request = TurnRequest(
             session=ref, delivery_id=d["id"], text=relay_text if special else user_msg["text"],
             context_block=format_guide.with_guide(block) if guide_pending else block,
@@ -367,6 +374,7 @@ class Engine:
         # 표식 줄을 떼는 기준은 '이 전달을 시작할 때 안내를 붙였는가'다(그 뒤 표시가 지워져도 뗀다, 9.5절 5번 가).
         st = _ReplyStream(topic_id, reply["id"], mark=topic_title.MarkStream() if title_guide else None)
         self._streams[d["id"]] = st
+        live = self._live_event(d["id"])
         stream = self.runner.run_turn(request)
         try:
             async for ev in stream:
@@ -375,16 +383,19 @@ class Engine:
                     if kind == "completed":
                         return  # 사용자가 먼저 중단해 이미 닫힘
                     continue
-                self._live_event(d["id"]).set()  # 첫 이벤트가 왔다면 Hermes가 이 턴을 받았다(끼워 넣기 가능)
-                if guide_pending:  # Hermes가 턴을 받은 뒤에만 '붙였음'으로 적는다(받기 전에 실패하면 다음 전달에 다시 붙는다)
-                    format_guide.mark_sent(self.store, session["id"])
-                    guide_pending = False
-                if finance_pending:  # 금융 역할 안내도 같은 때에 적는다
-                    finance_guide.mark_sent(self.store, session["id"])
-                    finance_pending = False
-                if head_plan is not None:  # 헤드 안내·목차·기억의 표시도 같은 때에 적는다
-                    self.head.delivered(session["id"], head_plan)
-                    head_plan = None
+                if not live.is_set():  # 첫 이벤트가 왔다면 Hermes가 이 턴을 받았다(끼워 넣기 가능)
+                    live.set()
+                    ids = self.head.recall_ids(head_plan) if is_head else ()
+                    with self.store.txn():
+                        ratings.record_delivery(self.store, reply["id"], is_head, ids)
+                        if feedback:
+                            ratings.consume(self.store, feedback)
+                    if guide_pending:
+                        format_guide.mark_sent(self.store, session["id"])
+                    if finance_pending:
+                        finance_guide.mark_sent(self.store, session["id"])
+                    if head_plan is not None:
+                        self.head.delivered(session["id"], head_plan)
                 if kind == "delta":
                     text = str(ev.get("text", ""))
                     if st.mark is not None:  # 표식인지 정해질 때까지 앞부분을 붙잡아 둔다

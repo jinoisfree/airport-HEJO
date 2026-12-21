@@ -49,8 +49,8 @@ def test_schema_2_database_is_upgraded_to_3_preserving_data(tmp_path):
     path = tmp_path / "hejo_app" / "hejo.db"
     _make_v2_database(path)
     store = Store(path, TestClock())
-    assert store_mod.SCHEMA_VERSION == 3 and store.schema_version == 3
-    assert sorted(r["version"] for r in store.all("SELECT version FROM schema_version")) == [1, 2, 3]
+    assert store_mod.SCHEMA_VERSION == 4 and store.schema_version == 4
+    assert sorted(r["version"] for r in store.all("SELECT version FROM schema_version")) == [1, 2, 3, 4]
     assert store.epoch == "beef0002"  # db_epoch는 바뀌지 않는다
     assert store.scalar("SELECT value FROM meta WHERE key = 'ord'") == "4"
     assert {"customer_channel", "customer_connected_at"} <= _columns(store, "projects")  # 2→3 경로도 최종적으로 연결 시각 열을 가진다
@@ -75,16 +75,16 @@ def test_schema_2_database_is_upgraded_to_3_preserving_data(tmp_path):
     store.close()
 
     reopened = Store(path, TestClock())  # 다시 열어도 한 번만 올라간다
-    assert sorted(r["version"] for r in reopened.all("SELECT version FROM schema_version")) == [1, 2, 3]
+    assert sorted(r["version"] for r in reopened.all("SELECT version FROM schema_version")) == [1, 2, 3, 4]
     assert reopened.epoch == "beef0002"
     reopened.close()
 
 
 def test_new_database_is_created_directly_at_schema_3(tmp_path):
     store = Store(tmp_path / "new" / "hejo.db", TestClock())
-    assert store.schema_version == 3
+    assert store.schema_version == 4
     assert {"customer_channel", "customer_connected_at"} <= _columns(store, "projects")  # 새 DB는 열을 처음부터 가진다
-    assert [r["version"] for r in store.all("SELECT version FROM schema_version ORDER BY version")] == [1, 2, 3]
+    assert [r["version"] for r in store.all("SELECT version FROM schema_version ORDER BY version")] == [1, 2, 3, 4]
     assert {"origin", "origin_session_id"} <= _columns(store, "topics")
     assert {"card", "hermes_message_uid"} <= _columns(store, "messages")
     store.close()
@@ -115,7 +115,7 @@ async def test_upgraded_v2_database_serves_through_the_api_and_accepts_a_new_cus
     _make_v2_database(db_path_for(hermes_home))
     async with make_env(hermes_home, fake=FakeHermes.with_team()) as env:
         health = await env.ok(await env.get("/health"))
-        assert health["schema_version"] == 3 and health["db_epoch"] == "beef0002"
+        assert health["schema_version"] == 4 and health["db_epoch"] == "beef0002"
         project = await env.ok(await env.get("/projects/proj_v2"))
         assert project["customer_channel"] is None
         topic = await env.ok(await env.get("/topics/topic_v2"))
@@ -154,7 +154,7 @@ def test_schema_3_database_without_the_column_gets_it_and_connected_projects_are
     assert store.scalar("SELECT customer_connected_at FROM projects WHERE id = 'proj_conn'") == "2026-03-04T05:06:07Z"  # 이행 시각
     assert store.scalar("SELECT customer_connected_at FROM projects WHERE id = 'proj_none'") is None  # 연결이 없으면 NULL
     # 번호·표·메타는 그대로이고 데이터가 보존된다
-    assert store.schema_version == 3 and [r["version"] for r in store.all("SELECT version FROM schema_version ORDER BY version")] == [1, 2, 3]
+    assert store.schema_version == 4 and [r["version"] for r in store.all("SELECT version FROM schema_version ORDER BY version")] == [1, 2, 3, 4]
     assert store.epoch == "beef0003" and store.scalar("SELECT value FROM meta WHERE key = 'ord'") == "9"
     assert store.scalar("SELECT customer_channel FROM projects WHERE id = 'proj_conn'") == '{"profile": "mira", "sources": ["instagram"]}'
     assert store.scalar("SELECT workspace_path FROM projects WHERE id = 'proj_conn'") == "/tmp/ws1"
@@ -173,7 +173,7 @@ def test_schema_3_database_that_already_has_the_column_is_left_as_is(tmp_path):
     later = Store(path, TestClock("2027-01-01T00:00:00+00:00"))  # 훗날 다시 시작
     assert later.scalar("SELECT customer_connected_at FROM projects WHERE id = 'proj_conn'") == "2026-01-01T00:10:00Z"  # 값은 바뀌지 않는다
     assert later.scalar("SELECT customer_connected_at FROM projects WHERE id = 'proj_none'") is None
-    assert [r["version"] for r in later.all("SELECT version FROM schema_version ORDER BY version")] == [1, 2, 3]
+    assert [r["version"] for r in later.all("SELECT version FROM schema_version ORDER BY version")] == [1, 2, 3, 4]
     assert sorted(c for c in _columns(later, "projects") if c == "customer_connected_at") == ["customer_connected_at"]  # 열은 하나뿐
     later.close()
 
@@ -197,6 +197,6 @@ async def test_legacy_schema_3_database_serves_connected_at_through_the_api(herm
     _make_v3_database_without_connected_at(db_path_for(hermes_home))
     async with make_env(hermes_home, fake=FakeHermes.with_team()) as env:
         health = await env.ok(await env.get("/health"))
-        assert health["schema_version"] == 3 and health["db_epoch"] == "beef0003"
+        assert health["schema_version"] == 4 and health["db_epoch"] == "beef0003"
         project = await env.ok(await env.get("/projects/proj_conn"))
         assert project["customer_channel"] == {"profile": "mira", "sources": ["instagram"], "connected_at": "2026-01-01T00:00:00Z"}

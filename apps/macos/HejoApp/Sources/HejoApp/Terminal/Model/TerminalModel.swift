@@ -219,7 +219,7 @@ final class TerminalModel {
     @ObservationIgnored private var clients: HejoClients?
     @ObservationIgnored private var projectsLoader: PageLoader<Project>?
     @ObservationIgnored private var topicsLoader: PageLoader<Topic>?
-    @ObservationIgnored private var messagesLoader: PageLoader<Message>?
+    @ObservationIgnored private(set) var messagesLoader: PageLoader<Message>?
     @ObservationIgnored private var observers: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var eventTask: Task<Void, Never>?
     @ObservationIgnored private var composerTask: Task<Void, Never>?

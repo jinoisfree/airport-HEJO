@@ -37,6 +37,15 @@ class Views:
         self.head_links: Callable[[str], list[DelegationLink]] | None = None
 
     # -- 메시지·전달 ----------------------------------------------------------------------------------------
+    def rated_message(self, row: sqlite3.Row) -> dict[str, Any]:
+        """글 목록 전용. 이벤트에서도 쓰는 message에는 평가를 넣지 않는다."""
+        message = self.message(row)
+        if row["author_kind"] == "agent":
+            choice = self.store.one("SELECT rating FROM answer_ratings WHERE message_id=? AND revision>0", (row["id"],))
+            if choice is not None:
+                message["rating"] = choice["rating"]  # 취소는 명시적인 null
+        return message
+
     def message(self, row: sqlite3.Row) -> dict[str, Any]:
         error = None
         if row["error_code"]:

@@ -1059,8 +1059,8 @@ def test_t13_2_schema_version_is_unchanged(tmp_path):
     from hejo_app.store import Store
 
     store = Store(tmp_path / "hejo_app" / "hejo.db", TestClock())
-    assert store.schema_version == 3
-    assert store.scalar("SELECT COUNT(*) FROM schema_version") == 3
+    assert store.schema_version == 4
+    assert store.scalar("SELECT COUNT(*) FROM schema_version") == 4
     store.close()
 
 

@@ -451,6 +451,11 @@ struct MessageRow: View {
                 textBubble
             }
 
+            if AnswerRatingModel.canRate(message) {
+                AnswerRatingView(message: message, model: model)
+                    .bubbleWidth(.bubble)
+            }
+
             // 헤드의 답이면 위임 줄(V7.7 `delegations`): 답 아래 위임마다 한 줄, 누르면 그 주제로 간다.
             if let links = message.delegations, !links.isEmpty {
                 DelegationLinksView(links: links, model: model)

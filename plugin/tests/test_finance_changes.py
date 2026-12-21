@@ -341,7 +341,7 @@ def test_schema_3_database_without_the_finance_columns_gets_them_without_a_new_v
 
     store = Store(path, TestClock())
     try:
-        assert store.schema_version == 3 and store.scalar("SELECT COUNT(*) FROM schema_version") == 3
+        assert store.schema_version == 4 and store.scalar("SELECT COUNT(*) FROM schema_version") == 4
         assert store.scalar("SELECT kind FROM projects WHERE id = 'proj_v3'") == "general"
         assert store.scalar("SELECT finance_guide_sent_at FROM topic_sessions WHERE id = 'tsess_v3'") is None
         assert store.scalar("SELECT finance_context FROM messages WHERE id = 'msg_v3'") is None
@@ -350,5 +350,5 @@ def test_schema_3_database_without_the_finance_columns_gets_them_without_a_new_v
     finally:
         store.conn.close()
     with closing(Store(path, TestClock())) as again:  # 두 번째 시작은 아무것도 바꾸지 않는다
-        assert again.scalar("SELECT COUNT(*) FROM schema_version") == 3
+        assert again.scalar("SELECT COUNT(*) FROM schema_version") == 4
         assert {t: again.scalar(f"SELECT COUNT(*) FROM {t}") for t in counts} == counts

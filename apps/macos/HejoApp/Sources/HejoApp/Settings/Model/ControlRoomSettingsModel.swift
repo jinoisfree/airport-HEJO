@@ -216,6 +216,10 @@ final class ControlRoomSettingsModel: ObservableObject {
     @Published private(set) var hireTemplateMessage: String?
     @Published private(set) var busy = false
 
+    @Published private(set) var ratingFeedback: Bool?
+    @Published private(set) var ratingFeedbackMessage: String?
+    @Published private(set) var ratingFeedbackBusy = false
+
     @Published private(set) var claudeSettings: ClaudeMemorySettings?
     @Published private(set) var claudeMessage: String?
     @Published private(set) var claudeBusy = false
@@ -276,6 +280,33 @@ final class ControlRoomSettingsModel: ObservableObject {
             hireTemplateMessage = nil
         } catch {
             hireTemplateMessage = Self.text(error)
+        }
+    }
+
+    // MARK: 답 평가 전달 (모든 직원 공통, 기본값은 서버에서 결정)
+
+    func loadRatingFeedback() async {
+        guard !ratingFeedbackBusy else { return }
+        ratingFeedbackBusy = true
+        defer { ratingFeedbackBusy = false }
+        ratingFeedbackMessage = nil
+        do {
+            ratingFeedback = try await api.ratingFeedback()
+        } catch {
+            ratingFeedback = nil
+            ratingFeedbackMessage = Self.text(error)
+        }
+    }
+
+    func setRatingFeedback(enabled: Bool) async {
+        guard let current = ratingFeedback, current != enabled, !ratingFeedbackBusy else { return }
+        ratingFeedbackBusy = true
+        defer { ratingFeedbackBusy = false }
+        do {
+            ratingFeedback = try await api.setRatingFeedback(enabled: enabled)
+            ratingFeedbackMessage = nil
+        } catch {
+            ratingFeedbackMessage = Self.text(error)
         }
     }
 

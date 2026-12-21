@@ -17,6 +17,41 @@ import Testing
         return (api, confirmation, model)
     }
 
+    @Test func ratingFeedbackIsGlobalAndUsesTheServerValue() async {
+        let (api, _, model) = fixture()
+        await model.loadRatingFeedback()
+        #expect(model.ratingFeedback == true)
+        await model.setRatingFeedback(enabled: false)
+        #expect(model.ratingFeedback == false)
+        let reopened = ControlRoomSettingsModel(api: api, confirmation: MockConfirmation())
+        await reopened.loadRatingFeedback()
+        #expect(reopened.ratingFeedback == false)
+        await reopened.setRatingFeedback(enabled: false)
+        await reopened.setRatingFeedback(enabled: true)
+        #expect(reopened.ratingFeedback == true)
+        #expect(api.requests(containing: "/ratings/feedback") == [
+            "GET /ratings/feedback", "PUT /ratings/feedback {enabled=false}",
+            "GET /ratings/feedback", "PUT /ratings/feedback {enabled=true}"
+        ])
+    }
+
+    @Test func ratingFeedbackFailureDoesNotInventAServerValue() async {
+        let (api, _, model) = fixture()
+        api.ratingFeedbackFailure = .failed(message: "연결 실패")
+        await model.loadRatingFeedback()
+        #expect(model.ratingFeedback == nil)
+        #expect(model.ratingFeedbackMessage == "연결 실패")
+        api.ratingFeedbackFailure = nil
+        api.ratingFeedbackState = false
+        await model.loadRatingFeedback()
+        #expect(model.ratingFeedbackMessage == nil)
+        api.ratingFeedbackFailure = .failed(message: "저장 실패")
+        await model.setRatingFeedback(enabled: true)
+        #expect(model.ratingFeedback == false)
+        #expect(model.ratingFeedbackMessage == "저장 실패")
+        #expect(!model.ratingFeedbackBusy)
+    }
+
     // MARK: 헤드 지정·해제
 
     @Test func assignAndReleaseHeadSendsRevisionAndKeepsMemoryNote() async throws {

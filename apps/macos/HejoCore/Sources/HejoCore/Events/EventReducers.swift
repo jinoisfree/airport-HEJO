@@ -18,7 +18,13 @@ extension PageLoader where Item == Message {
         case .messageActivity(let data) where data.topicID == topicID:
             modify(id: data.messageID) { ActivityMerge.merging(data.activity, into: &$0) }
         case .messageCompleted(let data) where data.topicID == topicID:
-            insertAtEnd(data.message)
+            var completed = data.message
+            // 평가를 싣지 않는 완료 이벤트의 재전송으로 기존 선택·취소를 잃지 않는다.
+            if !completed.ratingProvided,
+               let previous = state.items.first(where: { $0.id == completed.id }), previous.ratingProvided {
+                completed.rating = previous.rating
+            }
+            insertAtEnd(completed)
         default:
             break
         }

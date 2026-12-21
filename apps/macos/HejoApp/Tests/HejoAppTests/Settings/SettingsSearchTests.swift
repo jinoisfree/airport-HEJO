@@ -27,6 +27,7 @@ import Testing
             ("헤드 지정", .controlRoom, .head),
             ("정리 담당", .controlRoom, .headMemoryProfile),
             ("관제 기록부", .controlRoom, .headMemory),
+            ("평가 전달", .controlRoom, .ratingFeedback),
             ("고용 템플릿", .agents, .hireTemplate),
             ("관제탑 관리", .controlRoom, .headScope),
             ("관제실 칸", .pet, .controlRoomBox),
