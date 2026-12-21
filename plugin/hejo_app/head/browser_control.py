@@ -47,6 +47,12 @@ class ScrollGrant:
             return {}
         return {"scroll_id": self._id, "scroll_seq": self._seq}
 
+    def ident(self, connection) -> str | None:
+        """표시 전용 그림에 붙일 증명 id. 순번은 화면에 반영이 확인된 것을 호출자가 붙인다."""
+        if connection is None or connection is not self.connection:
+            return None
+        return self._id
+
     def consume(self, body: dict) -> None:
         token, seq = body.get("scroll_id"), body.get("scroll_seq")
         if (self._id is None or not isinstance(token, str) or not token.isascii()

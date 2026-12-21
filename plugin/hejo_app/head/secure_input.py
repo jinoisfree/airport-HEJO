@@ -387,6 +387,9 @@ class SecureInputs:
                 if connection is not None and connection is not request.stream_connection:
                     request.control.screen_received({})
                     raise ScreenStale
+                if result is None:
+                    # 캡처 중 휠이 끼어들어 이번 화면은 발급하지 않았다. 입력 권한 없이 연결만 유지한다.
+                    result = {"state": WAITING}
                 request.control.screen_received(result)
                 if stream and result.get("frame_id") and "state" not in result:
                     grant = request.scroll.frame(connection, getattr(screen, "wheel_target", None))
@@ -394,6 +397,73 @@ class SecureInputs:
                 else:
                     request.scroll.clear()
             return result
+
+    # -- 연속 전송(계약 6절 **화면 연속 전송**) ----------------------------------------------------------------------
+    def stream_check(self, request: SecureRequest, connection: threading.Event, *, control: str | None) -> bool:
+        """연속 전송 중 주기 확인. 같은 기기의 연결이 살아 있으면 제어권을 갱신한다. 권한을 잃었으면 False."""
+        with self._locked():
+            if (connection.is_set() or request.stream_connection is not connection or request.mode != "screen"
+                    or self._pending(request.id) is not request):
+                return False
+            now = self._clock()
+            request.control.verify(control, first_get=False, now=now)
+            request.control.renew(now)
+            return True
+
+    def stream_refresh(self, request: SecureRequest, connection: threading.Event, *,
+                       control: str | None) -> dict | None:
+        """움직임이 멈춘 뒤의 입력 가능 화면(또는 상태). 휠을 막지 않도록 화면 처리 중 표시(`screen_busy`)를 쓰지 않는다.
+        입력 처리 중이거나 캡처 중 휠이 소비됐으면 None(이번에는 발급하지 않음). 권한을 잃었으면 ScreenStale."""
+        from .secure_screen_protocol import ScreenStale, ScreenUnavailable
+
+        with self._locked():
+            if (connection.is_set() or request.stream_connection is not connection or request.mode != "screen"
+                    or self._pending(request.id) is not request):
+                raise ScreenStale
+            request.control.verify(control, first_get=False, now=self._clock())
+            if request.screen_busy:
+                return None
+            seq = request.scroll.snapshot(connection)
+            screen = request.focus
+        try:
+            result = screen.stream_capture()
+        except ScreenStale as error:
+            with self._locked():
+                if self._pending(request.id) is request:
+                    request.scroll.clear()
+                    request.control.screen_received({})
+                    if isinstance(error, ScreenUnavailable):
+                        return {"state": WAITING}
+            raise
+        except Exception:
+            with self._locked():
+                if self._pending(request.id) is request and not request.screen_busy:
+                    self._close(request, FAILED)
+            raise ScreenStale from None
+        with self._locked():
+            if self._pending(request.id) is not request or request.stream_connection is not connection:
+                raise ScreenStale
+            if result is None or request.screen_busy or request.scroll.snapshot(connection) != seq:
+                return None
+            request.control.renew(self._clock())
+            request.control.screen_received(result)
+            if result.get("frame_id") and "state" not in result:
+                result = {**result, **request.scroll.frame(connection, getattr(screen, "wheel_target", None))}
+            else:
+                request.scroll.clear()
+            return result
+
+    def stream_scroll(self, request: SecureRequest, connection: threading.Event) -> str | None:
+        """표시 전용 그림에 붙일 연속 스크롤 증명 id(이 연결의 것만)."""
+        with self._lock:
+            if request.stream_connection is not connection:
+                return None
+            return request.scroll.ident(connection)
+
+    def drop_scroll(self, request: SecureRequest, connection: threading.Event) -> None:
+        """전송한 휠의 처리를 확인하지 못했다. 이 연결의 증명을 폐기한다(이후 같은 scroll_id는 409)."""
+        with self._lock:
+            request.scroll.clear(connection)
 
     def claim(self, request_id: str, *, control: str | None = None) -> SecureRequest | None:
         """입력을 시작한다(한 번만). 대기 중이 아니거나 만료됐으면 None."""

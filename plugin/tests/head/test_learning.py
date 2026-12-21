@@ -45,7 +45,8 @@ def register(plugin_root, monkeypatch):
 @pytest.mark.parametrize("unsupported", [None, (SKILL,), (COMPACT,), (SKILL, COMPACT)])
 def test_optional_hooks_fail_independently(register, unsupported, caplog):
     hooks = register(unsupported=unsupported)
-    assert set(hooks) == (set() if unsupported is None else {SKILL, COMPACT, "pre_tool_call"} - set(unsupported))
+    activity = {"post_tool_call", "pre_api_request", "pre_llm_call", "on_session_end", "agent_loop_stopped"}
+    assert set(hooks) == (set() if unsupported is None else ({SKILL, COMPACT, "pre_tool_call"} | activity) - set(unsupported))
     assert all(marker not in caplog.text for marker in PRIVATE.values())
 
 

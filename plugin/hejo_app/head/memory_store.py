@@ -657,6 +657,12 @@ class MemoryStore:
                            (flags.guide_sent_at, flags.index_sent_at, json.dumps(dict(flags.recall)) if flags.recall else None,
                             int(flags.turn_no), flags.topic_session_id))
 
+    def hermes_session(self, topic_id: str, profile: str) -> str | None:
+        """(주제, 직원) 세션의 Hermes 세션 id(읽기 전용). 아직 열지 않았으면 None."""
+        value = self.store.scalar("SELECT hermes_session_id FROM topic_sessions WHERE topic_id=? AND profile=?",
+                                  (topic_id, profile))
+        return value if isinstance(value, str) and value else None
+
     def head_session(self, profile: str, hermes_session_id: str) -> SessionFlags | None:
         row = self.store.one(f"SELECT {self._FLAG_COLS} FROM topic_sessions WHERE profile = ? AND hermes_session_id = ? "
                              "ORDER BY seq DESC LIMIT 1", (profile, hermes_session_id))

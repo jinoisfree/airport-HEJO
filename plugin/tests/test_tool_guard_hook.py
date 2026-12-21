@@ -58,8 +58,10 @@ def test_registered_callback_calls_the_guard_with_profile_session_and_tool(plugi
 
     assert plugin_root._register_tool_guard(ctx) is True
 
-    assert [name for name, _cb in ctx.hooks] == ["pre_tool_call"]  # 훅은 하나만 등록한다
-    callback = ctx.hooks[0][1]
+    # 판정 훅은 하나이고 나머지는 AI 도구 구간을 닫는 훅이다
+    assert sorted(name for name, _cb in ctx.hooks) == [
+        "agent_loop_stopped", "on_session_end", "post_tool_call", "pre_api_request", "pre_llm_call", "pre_tool_call"]
+    callback = dict(ctx.hooks)["pre_tool_call"]
     # Hermes가 넘기는 모양: 위치 인자 셋과 그 밖의 키워드 인자(문서 `pre_tool_call`)
     result = callback("terminal", {"command": "ls"}, "task_1", session_id="sess_9", tool_call_id="call_1", turn_id="turn_1")
     assert result is answer  # 판정 결과를 그대로 돌려준다
@@ -163,6 +165,7 @@ def test_register_adds_the_guard_alongside_the_tools(plugin_root, monkeypatch):
     ctx = Mock(profile_name="default")
     plugin_root.register(ctx)
     assert sorted(call.args[0] for call in ctx.register_hook.call_args_list) == [
-        "on_skill_lifecycle", "post_compaction", "pre_tool_call"]
+        "agent_loop_stopped", "on_session_end", "on_skill_lifecycle", "post_compaction", "post_tool_call", "pre_api_request",
+        "pre_llm_call", "pre_tool_call"]
     assert HEAD_TOOLSET in [call.kwargs["name"] for call in ctx.register_tool.call_args_list]
     assert runtime.guard_ready("default") is True

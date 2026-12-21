@@ -159,6 +159,8 @@ async def _prepare(env: Env, name: str) -> None:
                 } else "secure-screen.json"
                 if name == "secure-screen-approve.json":
                     fixture = "secure-screen-confirm.json"
+                if name == "secure-screen-stream.json":
+                    fixture = "secure-screen-waiting.json"  # 연속 전송 예시의 첫 레코드는 연결 대기 상태다
                 return json.loads((PLUGIN_EXAMPLES / fixture).read_text())["response"]
 
             def wheel(self, body):
@@ -540,6 +542,16 @@ async def _claude_example(env: Env, name: str, ex: dict) -> dict:
     return json.loads(raw)
 
 
+def _first_record(data: bytes) -> dict:
+    """화면 연속 전송 레코드 하나(u32be 머리 길이, JSON 머리, u32be 본문 길이, 본문)의 머리."""
+    import struct
+
+    size = struct.unpack(">I", data[:4])[0]
+    length = struct.unpack(">I", data[4 + size:8 + size])[0]
+    assert len(data) == 8 + size + length
+    return json.loads(data[4:4 + size])
+
+
 async def replay(name: str, ex: dict[str, Any], tmp_home: Path) -> list[str]:
     """예시 하나를 새 환경에서 재생해 문제 목록(비면 통과)을 돌려준다."""
     problems: list[str] = []
@@ -571,17 +583,28 @@ async def replay(name: str, ex: dict[str, Any], tmp_home: Path) -> list[str]:
             from harness import SseStream
             from hejo_app.head import browser_cdp, browser_control
 
+            from hejo_app.head.browser_stream import MEDIA_TYPE
+
             path = ex["path"].removesuffix("/input")
-            headers = dict(req["headers"], Accept="application/x-ndjson")
-            view = browser_cdp.View(b"jpeg", "http://127.0.0.1:9", "page", "ws://127.0.0.1:9/devtools/page/x",
-                                    800, 600, "loader", (("doc",), "node", {"clientWidth": 800, "clientHeight": 600}))
+            headers = dict(req["headers"], Accept=MEDIA_TYPE)
+            view = browser_cdp.View(b"\xff\xd8\xffjpeg\xff\xd9", "http://127.0.0.1:9", "page",
+                                    "ws://127.0.0.1:9/devtools/page/x", 800, 600, "loader",
+                                    (("doc",), "node", {"clientWidth": 800, "clientHeight": 600}))
+
+            async def verified(stream, profile, target=None):
+                stream.target = view.cdp_url, view.target_id, view.ws_url
+                return view
+
+            async def wheel(stream, target, binding, focus, body):
+                assert target == stream.target and binding == ("page", "loader") and focus == view.focus
+
             with (patch.object(browser_control, "secrets", wraps=browser_control.secrets) as tokens,
-                  patch.object(browser_cdp.PreviewStream, "read", AsyncMock(return_value=view)),
-                  patch.object(browser_cdp, "preview_wheel", AsyncMock(return_value=True))):
+                  patch.object(browser_cdp.PreviewStream, "verified", verified),
+                  patch.object(browser_cdp.PreviewStream, "wheel", wheel)):
                 tokens.token_hex.return_value = req["body"]["scroll_id"]
                 async with SseStream(env.app, path, headers=headers) as stream:
                     assert stream.status == 200
-                    first = json.loads((await stream._next_message())["body"])
+                    first = _first_record((await stream._next_message())["body"])
                     assert first["scroll_id"] == req["body"]["scroll_id"] and first["scroll_seq"] == 0
                     response = await env.request("POST", ex["path"], body=req["body"], headers=req["headers"])
                     if name == "browser-preview-wheel.json":
@@ -589,16 +612,18 @@ async def replay(name: str, ex: dict[str, Any], tmp_home: Path) -> list[str]:
                             env.runtime.service.head, "topic_example_1", "dlv_example_31", {"action": "release"},
                             control=headers["X-Hejo-Control"])
                     return _compare(ex, response)
-        if req["headers"].get("Accept") == "application/x-ndjson":
+        if "response_records" in ex:
             from harness import SseStream
 
+            assert req["headers"].get("Accept") == ex["response_content_type"] and ex["response"] is None
             async with SseStream(env.app, ex["path"], headers=req["headers"]) as stream:
                 assert stream.status == ex["status"]
                 for key, value in ex["response_headers"].items():
                     assert stream.response_headers[key.lower()] == value
-                line = (await stream._next_message())["body"]
-                assert line.endswith(b"\n") and json.loads(line) == ex["response"]
-            return []
+                record = _first_record((await stream._next_message())["body"])
+                if record != ex["response_records"][0]:
+                    problems.append(f"첫 레코드 머리가 다르다: {record} != {ex['response_records'][0]}")
+            return problems
         body = _with_home(req.get("body"))
         if name.startswith(("vault-", "head-recall-")):
             from unittest.mock import Mock

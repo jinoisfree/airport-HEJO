@@ -33,19 +33,34 @@ class _PendingTab:
         if self._tab is not None:
             self._tab.stop_stream()
 
+    @property
+    def live(self):
+        """연속 전송 중인 탭(표시 전용 그림을 받을 수 있음). 첫 화면 전이거나 연속 전송이 끝났으면 None."""
+        tab = self._tab
+        return tab if tab is not None and getattr(tab, "streaming", False) else None
+
     def capture(self, *, stream=False):
-        # SecureInputs가 조회와 입력을 직렬화한다. 연결을 기다리는 동안에도 취소할 수 있다.
-        self._ready = False
+        # 단건 조회와 입력은 SecureInputs가 직렬화한다. 연결을 기다리는 동안에도 취소할 수 있다.
+        # 연속 전송의 재확인(stream)은 휠과 겹칠 수 있어 확인이 끝날 때까지 이전 판정을 유지한다(탭이 휠을 다시 확인한다).
         if self._tab is not None:
-            frame = self._tab.stream_capture() if stream else self._tab.capture()
-            self._ready = "frame_id" in frame
+            if not stream:
+                self._ready = False
+            try:
+                frame = self._tab.stream_capture() if stream else self._tab.capture()
+            except BaseException:
+                self._ready = False
+                raise
+            if frame is not None:
+                # 연속 전송의 휠은 재확인과 겹칠 수 있다. 이번에 발급하지 않은 화면(None)은 이전 판정을 유지한다.
+                self._ready = "frame_id" in frame
             return frame
+        self._ready = False
         with ExitStack() as cleanup:
             tab = self._connect()
             cleanup.callback(tab.close)
             # 연결 확인과 첫 화면 사이의 문서 전환도 허용하지 않는다.
             frame = tab.stream_capture() if stream else tab.capture()
-            if "frame_id" not in frame and frame.get("state") != "preview":
+            if frame is None or ("frame_id" not in frame and frame.get("state") != "preview"):
                 raise ScreenStale
             with self._lock:
                 if self.on_closed is None:

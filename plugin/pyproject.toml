@@ -17,6 +17,7 @@ dev = [
   "pytest>=8",
   "httpx==0.28.1",
   "pyyaml>=6.0",  # 시험만 plugin.yaml을 읽어 검사한다
+  "pillow>=11.0",  # 수락 측정기(tests/acceptance/browser_stream.py)만 받은 JPEG·PNG를 메모리에서 푼다
 ]
 
 # 이 폴더는 라이브러리로 설치하지 않는다(Hermes가 폴더째 복사한 플러그인을 직접 읽는다).

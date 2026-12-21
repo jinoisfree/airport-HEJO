@@ -6,6 +6,9 @@
 화면 직접 누르기·숫자 키패드)은 그 화면이 30초 안의 마지막 화면이고 같은 주인이 여전히 화면 주인이며 대상 페이지가 남아 있을
 때만 받는다.
 확대 화면 입력은 문서와 초점도 대조하고 화면을 한 번만 쓴다. 좌표와 입력은 DB·디스크·로그에 쓰지 않는다.
+
+연속 전송(`records`)은 움직이는 동안 스크린캐스트 그림을 입력 불가 `display` 레코드로 바로 보내고, 움직임이 멈추면 단건 캡처
+한 장을 기존과 같은 검사로 `verified`(입력 가능, `frame_id`) 레코드로 발급한다. AI 포인터는 사용자 제어가 없을 때만 싣는다.
 """
 
 from __future__ import annotations
@@ -16,18 +19,26 @@ import hashlib
 import hmac
 import secrets
 import time
-from contextlib import contextmanager
+from collections.abc import AsyncIterator
+from contextlib import AsyncExitStack, contextmanager
 from dataclasses import dataclass, field, replace
 from threading import Lock, Timer
 from typing import BinaryIO, Callable, Literal
 
-from . import browser_cdp
+from . import browser_activity, browser_cdp
+from .browser_cast import CastClosed, CastFrame
 from .browser_control import BrowserControl, ScrollGrant, take_browser
+from .browser_stream import Record
 from .secure_screen_protocol import ScreenStale
 from .types import DELEGATION_OPEN
 
 _EMPTY = {"frame": None}
 FRAME_TTL = 30.0
+_CHECK = 1.0              # 연속 전송 중 권한·주인을 다시 확인하는 간격
+_REFRESH = 20.0           # 멈춘 화면도 `FRAME_TTL`이 지나기 전에 입력 가능 화면을 새로 발급한다
+_EMPTY_RETRY = 0.5        # 화면이 없을 때 다시 확인하는 간격
+_SKEW_LIMIT = 1.0         # 포인터 이벤트의 시계 어긋남 상한(초)
+_SKEW_MARGIN = 0.002      # `performance` 시각의 정밀도 낮춤·반올림 여유(초)
 
 
 class PreviewStale(Exception):
@@ -68,6 +79,20 @@ class _Manual:
     scroll: ScrollGrant = field(default_factory=ScrollGrant)
 
 
+@dataclass
+class _Pointer:
+    """연속 전송 하나의 AI 포인터 수집 상태. 좌표는 여기에 두지 않는다."""
+
+    owner: tuple[str, str, str] | None = None
+    session: str | None = None
+    epoch: int = -1
+    failed: bool = False
+
+    @property
+    def watching(self) -> bool:
+        return self.epoch >= 0
+
+
 class BrowserPreview:
     def __init__(self, clock: Callable[[], float] = time.monotonic, *,
                  blocked: Callable[[str, str], bool] = lambda profile, topic: False,
@@ -83,11 +108,15 @@ class BrowserPreview:
         self._shots: dict[tuple[str, str], _Shot] = {}
         # 여러 주제가 같은 브라우저를 볼 수 있으므로 수동 조작 중인 화면은 다른 경로로도 내주지 않는다.
         self._manual: _Manual | None = None
+        self._streams: dict[tuple[str, str], browser_cdp.PreviewStream] = {}
+        # 권한을 가져오거나 돌려주거나 회수할 때마다 올린다. 이전 세대의 포인터 이벤트는 버린다.
+        self._pointer_epoch = 0
 
     def _release(self) -> None:
         manual, self._manual = self._manual, None
         self._pending = None
         self._shots.clear()
+        self._pointer_epoch += 1
         if manual:
             manual.scroll.clear()
             if manual.timer:
@@ -99,6 +128,18 @@ class BrowserPreview:
         with self._lock:
             if self._manual:
                 self._manual.scroll.clear(stream)
+            for key, current in list(self._streams.items()):
+                if current is stream:
+                    del self._streams[key]
+
+    def _scroll_broken(self, key: tuple[str, str], stream: browser_cdp.PreviewStream) -> None:
+        """전송한 휠의 처리를 확인하지 못했다. 그 증명은 폐기하고(이후 같은 scroll_id는 409) 다시 보내지 않는다."""
+        with self._lock:
+            if self._manual:
+                self._manual.scroll.clear(stream)
+            shot = self._shots.get(key)
+            if shot and shot.frame_id:
+                self._shots[key] = replace(shot, frame_id="")
 
     def _schedule(self, manual: _Manual) -> None:
         def check():
@@ -144,10 +185,27 @@ class BrowserPreview:
     async def control_async(self, head, topic_id: str, delivery_id: str, body: dict, *, control: str | None) -> dict:
         """입력 종료 뒤에 반환한다. 가져올 때만 잠금을 먼저 잡고 원래 문서를 활성화한다."""
         async with self._pressing:
-            result = self._control(head, topic_id, delivery_id, body, control=control)
-            if body["action"] == "release":
-                return result
             key = (topic_id, delivery_id)
+            if body["action"] == "release":
+                # 연결별 입력 잠금을 잡고 반환한다. 잠금을 기다리던 휠은 반환 뒤 권한 확인에서 전송 없이 거절된다.
+                with self._lock:
+                    manual = self._manual
+                    streams = {s for s in (self._streams.get(key), manual and manual.scroll.connection) if s}
+                async with AsyncExitStack() as locks:
+                    for stream in streams:
+                        await locks.enter_async_context(stream.lock)
+                    # 이미 쓴 휠이 페이지에 도착한 뒤에 반환한다(반환 뒤에 늦은 스크롤이 일어나지 않게). 처리 응답이
+                    # 제한 시간 안에 오지 않으면 입력 연결을 닫는다.
+                    for stream in streams:
+                        await stream.settle()
+                    result = self._control(head, topic_id, delivery_id, body, control=control)
+                return result
+            result = self._control(head, topic_id, delivery_id, body, control=control)
+            # 사용자가 가져오면 AI 포인터 수집을 바로 멈춘다.
+            with self._lock:
+                streams = list(self._streams.values())
+            for stream in streams:
+                await stream.unwatch()
             with self._lock:
                 manual = self._access(key, control)
                 shot = self._shots.get(key)
@@ -183,6 +241,7 @@ class BrowserPreview:
                 raise PreviewStale from None
             self._pending = None
             self._shots = {key: shot}
+            self._pointer_epoch += 1
             self._manual = _Manual(key, shot.owner, shot.target, proof, stream)
             self._schedule(self._manual)
             if self._manual is None:
@@ -192,8 +251,8 @@ class BrowserPreview:
     def revoke(self, profile: str, topic: str) -> None:
         """다른 주제나 프로필도 같은 브라우저를 쓸 수 있어 인계 시 모든 기존 권한을 회수한다."""
         with self._lock:
-            # 이미 전송 중인 조작은 회수할 수 없으므로 제어권을 넘기지 않는다.
-            if self._pressing.locked():
+            # 이미 전송 중인 조작(처리 응답을 기다리는 휠 포함)은 회수할 수 없으므로 제어권을 넘기지 않는다.
+            if self._pressing.locked() or any(s.wheels.pending for s in self._streams.values()):
                 self._pending = None
                 self._shots.clear()
                 if self._manual:
@@ -230,20 +289,29 @@ class BrowserPreview:
             if now - shot.at > FRAME_TTL:
                 del self._shots[key]
 
-    async def read(self, head, topic_id: str, delivery_id: str, *, control: str | None = None,
-                   stream: browser_cdp.PreviewStream | None = None) -> dict:
+    async def read(self, head, topic_id: str, delivery_id: str, *, control: str | None = None) -> dict:
+        """JSON 단건 조회. 그림은 Base64다."""
         while True:
-            result = await self._read(head, topic_id, delivery_id, control, stream)
+            result = await self._read(head, topic_id, delivery_id, control)
             if result is not None:
-                return result
+                header, jpeg, _ = result
+                if jpeg is None:
+                    return header
+                return {"frame": base64.b64encode(jpeg).decode("ascii"), **header}
 
-    async def _read(self, head, topic_id, delivery_id, control, stream) -> dict | None:
+    async def _read(self, head, topic_id, delivery_id, control, stream: browser_cdp.PreviewStream | None = None,
+                    *, wait: bool = False):
+        """화면 한 장을 확인하고 (응답 머리, JPEG, 주인)을 돌려준다. 화면이 없으면 JPEG·주인이 None.
+        연속 전송에서 입력·휠·탭 알림과 겹쳐 이번에는 발급하지 않을 때는 None(다음 정지 때 다시)."""
         key = (topic_id, delivery_id)
+        busy = self._capturing.locked() or self._pressing.locked()
         # 폴링이 겹치면 대기열에 쌓지 않고 다음 요청에서 다시 읽는다.
-        if stream is None and (self._capturing.locked() or self._pressing.locked()):
+        if stream is None and busy:
             with self._lock:
                 self._access(key, control)
-            return dict(_EMPTY)
+            return dict(_EMPTY), None, None
+        if stream is not None and not wait and (busy or stream.wheels.pending):
+            return None
         async with self._capturing:
             if stream is not None and self._pressing.locked():
                 async with self._pressing:
@@ -260,38 +328,35 @@ class BrowserPreview:
                         raise PreviewStale
                 if owner is None:
                     self._shots.pop(key, None)
-                    return dict(_EMPTY)
-                before_scroll = manual.scroll.snapshot(stream) if manual else {}
+                    return dict(_EMPTY), None, None
                 self._pending = "capture"
             try:
                 target = manual.target if manual else None
                 if stream is None:
                     view = await browser_cdp.capture_profile_view(owner[0])
                 else:
-                    # 입력이 소비한 화면이나 다른 조회 이전의 그림을 다시 발급하지 않는다.
-                    if not previous or not previous.image_digest or previous.owner != owner:
-                        stream.invalidate()
                     if not manual and previous and previous.owner == owner:
                         target = previous.target
-                    view = await stream.read(owner[0], target=target)
+                    try:
+                        view = await stream.verified(owner[0], target=target)
+                    except browser_cdp.Unsettled:
+                        return None
                 # 인계가 끝난 뒤에도 인증 탭에 남은 화면을 일반 기록으로 보내지 않는다.
-                encoded = None
-                if view and view.jpeg and self._allowed((view.cdp_url, view.target_id)):
-                    encoded = base64.b64encode(view.jpeg).decode("ascii")
+                allowed = bool(view and view.jpeg and self._allowed((view.cdp_url, view.target_id)))
                 with self._lock:
                     if self._access(key, control) is not manual:
                         raise PreviewStale
-                    if self._pending == "retry" and stream is not None:
+                    if self._pending in ("retry", "scroll") and stream is not None:
                         return None
                     if target and view and target != (view.cdp_url, view.target_id, view.ws_url):
                         self._shots.pop(key, None)
                         raise PreviewStale
-                    if (self._pending not in ("capture", "scroll") or not view or not encoded
+                    if (self._pending not in ("capture", "scroll") or not view or not allowed
                             or self._owner(head, topic_id, delivery_id) != owner):
                         if manual:
                             manual.scroll.clear()
                         self._shots.pop(key, None)
-                        return dict(_EMPTY)
+                        return dict(_EMPTY), None, None
                     digest = hashlib.sha256(view.jpeg).digest() if stream is not None else b""
                     shot = _Shot("", owner, view.cdp_url, view.target_id, view.ws_url, view.width, view.height,
                                  self._clock(), view.loader_id, view.focus, digest)
@@ -310,14 +375,10 @@ class BrowserPreview:
                         binding = None
                         if stream is not None and shot.loader_id and view.scroll_target:
                             binding = shot.target, shot.loader_id, view.scroll_target, shot.width, shot.height
-                        if self._pending == "scroll":
-                            # 휠과 겹친 그림도 보여 주되 촬영 시작 순번만 붙이고 클릭·키 권한은 주지 않는다.
-                            if not before_scroll or not manual.scroll.matches(stream, binding):
-                                manual.scroll.clear()
-                                return None
-                            scroll = before_scroll
-                        else:
-                            scroll = manual.scroll.frame(stream, binding)
+                        scroll = manual.scroll.frame(stream, binding)
+                        if scroll:
+                            # 모든 휠의 처리 응답 뒤에 찍은 그림이므로 마지막으로 보낸 순번이 반영돼 있다.
+                            stream.wheels.reset(scroll["scroll_seq"])
                     if self._pending != "scroll":
                         self._shots[key] = replace(shot, frame_id=frame_id)
             except BaseException:
@@ -330,8 +391,231 @@ class BrowserPreview:
             finally:
                 with self._lock:
                     self._pending = None
-        return {"frame": encoded, "profile": owner[0], "frame_id": frame_id,
-                "width": view.width, "height": view.height, **scroll}
+        header = {"profile": owner[0], "frame_id": frame_id, "width": view.width, "height": view.height, **scroll}
+        return header, view.jpeg, owner
+
+    # -- 연속 전송 -----------------------------------------------------------------------------------------------
+    async def records(self, head, topic_id: str, delivery_id: str, *, control: str | None,
+                      stream: browser_cdp.PreviewStream) -> AsyncIterator[Record]:
+        """연속 전송 레코드 공급자. 첫 레코드는 단건 조회와 같은 검사를 거친 `verified` 또는 화면 없음이고, 그 전의 권한 오류는
+        응답 전에 올라온다. 이후 움직임은 `display`, 멈추면 `verified`, 사용자 제어가 없으면 AI 포인터를 보낸다."""
+        key = (topic_id, delivery_id)
+        with self._lock:
+            manual = self._access(key, control)
+            self._streams[key] = stream
+        stream.wheels.on_break = lambda: self._scroll_broken(key, stream)
+        pointer = _Pointer()
+        try:
+            async for record in self._feed(head, key, control, stream, manual, pointer):
+                yield record
+        finally:
+            with self._lock:
+                if self._streams.get(key) is stream:
+                    del self._streams[key]
+                if self._manual:
+                    self._manual.scroll.clear(stream)
+            if pointer.watching:
+                await asyncio.shield(stream.unwatch())
+
+    async def _issue(self, head, key, control, stream, *, wait: bool = False):
+        """입력 가능 화면 한 장(`verified`) 또는 화면 없음 레코드와 그 주인. 이번에 발급하지 않으면 None."""
+        result = await self._read(head, *key, control, stream, wait=wait)
+        if result is None:
+            return None
+        header, jpeg, owner = result
+        if jpeg is None:
+            return Record("state", dict(_EMPTY)), None
+        return Record("verified", header, jpeg, "jpeg"), owner
+
+    def _recheck(self, head, key, control, manual: _Manual | None) -> tuple[str, str, str] | None:
+        """연속 전송 중 주기적으로 기존 권한·주인 검사를 다시 한다. 권한을 잃거나 제어 중 주인이 바뀌면 PreviewStale."""
+        with self._lock:
+            if self._access(key, control) is not manual:
+                raise PreviewStale
+            owner = self._owner(head, *key)
+            if manual:
+                if manual.owner != owner:
+                    manual.scroll.clear()
+                    self._shots.pop(key, None)
+                    raise PreviewStale
+                manual.proof.renew(self._clock())
+            if owner is None:
+                self._shots.pop(key, None)
+            return owner
+
+    def _showable(self, owner, stream: browser_cdp.PreviewStream, manual: _Manual | None,
+                  head_profile: tuple[str | None, str]) -> bool:
+        """표시 전용 그림마다 하는 가벼운 확인(제어권 동일·인증 중 아님·인증 탭 아님). 주인 판정(DB)은 주기 확인이 한다."""
+        target = stream.target
+        return (owner is not None and target is not None and self._manual is manual
+                and not self._blocked(owner[0], owner[1])
+                and not (head_profile[0] and self._blocked(*head_profile))
+                and bool(self._allowed((target[0], target[1]))))
+
+    def _session(self, head, owner) -> str | None:
+        """화면 주인 (프로필, 주제)의 Hermes 세션. 구하지 못하면 None(포인터를 싣지 않는다)."""
+        try:
+            session = head.mem.hermes_session(owner[1], owner[0])
+        except Exception:  # noqa: BLE001 - 세션을 모르면 포인터만 없다
+            return None
+        return session if isinstance(session, str) and session else None
+
+    def _accept(self, owner: tuple[str, str, str], session: str, epoch: int):
+        profile = owner[0]
+
+        def accept(event) -> bool:
+            # 사용자 제어·회수 뒤의 이벤트, 인증 중인 화면의 이벤트는 버린다.
+            if self._manual is not None or self._pointer_epoch != epoch or self._blocked(profile, owner[1]):
+                return False
+            started = browser_activity.started(profile, session)
+            now = time.time()
+            return (started is not None and event.skew < _SKEW_LIMIT and event.created <= now
+                    and event.created - event.skew - _SKEW_MARGIN >= started)
+
+        return accept
+
+    async def _feed(self, head, key, control, stream: browser_cdp.PreviewStream, manual: _Manual | None,
+                    pointer: _Pointer) -> AsyncIterator[Record]:
+        first = None
+        deadline = time.monotonic() + 2.0
+        while first is None and time.monotonic() < deadline:
+            first = await self._issue(head, key, control, stream, wait=True)
+            if first is None:
+                await asyncio.sleep(0.05)
+        record, owner = first if first is not None else (Record("state", dict(_EMPTY)), None)
+        yield record
+        live = record.kind == "verified"
+        now = time.monotonic()
+        checked = verified_at = now
+        moved = 0.0                     # 마지막 움직임(새 그림·휠) 시각
+        dirty = False                   # 마지막 입력 가능 화면 뒤에 움직임이 있었다
+        after = stream.latest
+        shown: bytes | None = None      # 마지막으로 보낸 표시 전용 그림
+        wheels = stream.wheels.count
+        size = (record.header.get("width", 0), record.header.get("height", 0)) if live else (0, 0)
+        head_profile = (head.scope.head(), key[0])
+
+        async def stop_pointer():
+            if pointer.watching:
+                pointer.epoch = -1
+                await stream.unwatch()
+
+        while True:
+            if not live:
+                await asyncio.sleep(_EMPTY_RETRY)
+                issued = await self._issue(head, key, control, stream)
+                if issued is None:
+                    continue
+                record, owner = issued
+                if record.kind == "verified":
+                    live, verified_at, dirty, after = True, time.monotonic(), False, stream.latest
+                    size = (record.header["width"], record.header["height"])
+                    checked = time.monotonic()
+                yield record
+                continue
+
+            now = time.monotonic()
+            if self._manual is not manual or now - checked >= _CHECK:
+                current = self._recheck(head, key, control, manual)
+                head_profile = (head.scope.head(), key[0])
+                checked = now
+                if current != owner:
+                    await stop_pointer()
+                    pointer.owner = pointer.session = None
+                    if current is None or owner is None or current[0] != owner[0]:
+                        await stream.reset()
+                    owner, live = current, False
+                    yield Record("state", dict(_EMPTY))
+                    continue
+
+            if stream.alerted:
+                # 탭·문서 변경 알림: 표시를 멈추고 기존 전체 확인을 다시 통과해야 재개한다. 순번 증명도 폐기한다.
+                stream.wheels.fail()
+                await stop_pointer()
+                issued = await self._issue(head, key, control, stream)
+                if issued is None:
+                    await asyncio.sleep(0.05)
+                    continue
+                record, owner = issued
+                live = record.kind == "verified"
+                if live:
+                    verified_at, dirty, after = time.monotonic(), False, stream.latest
+                    size = (record.header["width"], record.header["height"])
+                yield record
+                continue
+
+            # AI 포인터: 사용자 제어가 없고 화면 주인의 세션을 알 때만 이 탭에 리스너를 둔다.
+            if manual is None and pointer.owner != owner:
+                await stop_pointer()
+                pointer.owner, pointer.session, pointer.failed = owner, self._session(head, owner), False
+            if (manual is None and self._manual is None and not pointer.watching and not pointer.failed
+                    and pointer.session and stream.valid):
+                epoch = self._pointer_epoch
+                if await stream.watch(epoch, self._accept(owner, pointer.session, epoch)):
+                    pointer.epoch = epoch
+                else:
+                    pointer.failed = True
+            elif pointer.watching and (self._manual is not None or self._pointer_epoch != pointer.epoch):
+                await stop_pointer()
+
+            if stream.wheels.count != wheels:
+                wheels, dirty = stream.wheels.count, True
+            # 정지 판정: 새 그림이 `_STILL` 동안 없고 처리 응답을 기다리는 휠이 없다. 그 뒤에만 단건 캡처를 한다.
+            now = time.monotonic()
+            quiet = now - max(moved, stream.wheels.last)
+            if stream.wheels.pending == 0 and quiet >= browser_cdp._STILL and (dirty or now - verified_at >= _REFRESH):
+                await stream.delivered()   # 늦게 도착하는 휠보다 먼저 입력 가능 화면을 찍지 않는다
+                issued = await self._issue(head, key, control, stream)
+                if issued is None:
+                    moved = time.monotonic()  # 입력·알림과 겹쳤다. 다음 정지 때 다시 찍는다.
+                    continue
+                record, owner = issued
+                checked = time.monotonic()
+                if record.kind == "verified":
+                    verified_at, dirty = time.monotonic(), False
+                    size = (record.header["width"], record.header["height"])
+                else:
+                    live = False
+                    await stop_pointer()
+                yield record
+                continue
+            if stream.wheels.pending:
+                wait = 0.02
+            elif dirty:
+                wait = browser_cdp._STILL - quiet
+            else:
+                wait = _REFRESH - (now - verified_at)
+            timeout = max(0.005, min(_CHECK - (now - checked), wait))
+            try:
+                events = await stream.next_events(after, timeout, pointer=pointer.watching)
+            except CastClosed:
+                await stop_pointer()
+                await stream.close()
+                live = False
+                yield Record("state", dict(_EMPTY))
+                continue
+            for event in events:
+                if isinstance(event, CastFrame):
+                    after = event.seq
+                    if event.image == shown:
+                        continue  # 같은 그림은 움직임이 아니다(단건 캡처가 만든 합성 등)
+                    shown, moved, dirty = event.image, time.monotonic(), True
+                    if not stream.valid or not self._showable(owner, stream, manual, head_profile):
+                        continue
+                    header = {"profile": owner[0], "width": event.width or size[0],
+                              "height": event.height or size[1]}
+                    with self._lock:
+                        # 앱이 보는 그림이 입력 가능 화면보다 새로우므로 이전 frame_id로는 누르거나 입력할 수 없다.
+                        shot = self._shots.get(key)
+                        if shot is not None and shot.frame_id:
+                            self._shots[key] = replace(shot, frame_id="")
+                        ident = manual.scroll.ident(stream) if manual is not None and self._manual is manual else None
+                    if ident is not None:
+                        header.update(scroll_id=ident, scroll_seq=stream.wheels.composed(event.stamp))
+                    yield Record("display", header, event.image, "jpeg")
+                elif pointer.watching and self._manual is None and self._pointer_epoch == pointer.epoch:
+                    # 좌표는 보내는 즉시 버린다. 생성 시각·어긋남은 싣지 않는다.
+                    yield Record("pointer", {"pointer": {"kind": event.kind, "x": event.x, "y": event.y}})
 
     def _current(self, head, topic_id: str, delivery_id: str, frame_id: str, *, consume: bool = False,
                  control: str | None = None) -> _Shot:
@@ -378,38 +662,42 @@ class BrowserPreview:
             raise
 
     async def _wheel(self, head, key, body, control):
+        """연속 스크롤 한 건. 연결별 입력 잠금 안에서 순번 소비 → 전송 직전 직접 확인 → 쓰기를 한 번에 한다."""
         with self._lock:
             manual = self._access(key, control)
             shot = self._shots.get(key)
-            if not manual or not shot:
+            stream = manual.scroll.connection if manual else None
+            if not manual or not shot or stream is None:
                 raise PreviewStale
         allowed = self._allowed((shot.cdp_url, shot.target_id))
-        with self._lock:
-            if (self._access(key, control) is not manual or self._shots.get(key) is not shot
-                    or not allowed or self._owner(head, *key) != shot.owner):
-                manual.scroll.clear()
-                raise PreviewStale
-            try:
-                manual.scroll.consume(body)
-            except ScreenStale:
-                raise PreviewStale from None
-            stream = manual.scroll.connection
-            # 문서 정보는 다음 휠에도 쓴다. 클릭과 키는 전송 뒤 새로 찍은 그림에서만 받는다.
-            self._shots[key] = replace(shot, frame_id="")
-            if self._pending == "capture":
-                self._pending = "scroll"
-        try:
-            with self._sending(key, control):
-                if not await browser_cdp.preview_wheel(*shot.target, shot.loader_id, body,
-                                                        focus=shot.focus, stream=stream):
-                    raise PreviewStale
-        except BaseException:
+        async with stream.lock:
             with self._lock:
-                manual.scroll.clear(stream)
-                self._shots.pop(key, None)
-                if self._pending == "scroll":
-                    self._pending = "retry"
-            raise
+                current = self._shots.get(key)
+                if (self._access(key, control) is not manual or current is None or current.target != shot.target
+                        or not allowed or self._owner(head, *key) != current.owner
+                        or manual.scroll.connection is not stream):
+                    manual.scroll.clear()
+                    raise PreviewStale
+                try:
+                    manual.scroll.consume(body)
+                except ScreenStale:
+                    raise PreviewStale from None
+                # 문서 정보는 다음 휠에도 쓴다. 클릭과 키는 전송 뒤 새로 찍은 그림에서만 받는다.
+                self._shots[key] = replace(current, frame_id="")
+                if self._pending == "capture":
+                    self._pending = "scroll"
+            try:
+                with self._sending(key, control):
+                    await stream.wheel(current.target, (current.target_id, current.loader_id), current.focus, body)
+            except BaseException as exc:
+                with self._lock:
+                    manual.scroll.clear(stream)
+                    self._shots.pop(key, None)
+                    if self._pending == "scroll":
+                        self._pending = "retry"
+                if isinstance(exc, Exception):
+                    raise PreviewStale from None
+                raise
 
     async def input(self, head, topic_id: str, delivery_id: str, body: dict, *, control: str | None = None) -> dict:
         """전송 전 화면을 소비한다. 응답이 끊기거나 문서가 바뀌더라도 재사용할 수 없다."""
