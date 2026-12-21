@@ -8,6 +8,7 @@ import pytest
 from harness import async_test
 from hejo_app.adapter import GatewayRunner
 from hejo_app.head.secure_input import ENTERED, result_body
+from hejo_app.head.secure_input_tool import NO_TAB
 from hejo_app.hermes_gateway import SessionState
 from hejo_app.runner import SessionRef, TurnRequest
 
@@ -61,7 +62,14 @@ class Pool:
 def setup_turn():
     runner = GatewayRunner(Pool())
     calls = []
-    runner.secure_input_listener = lambda *args: calls.append(args)
+
+    def legacy_listener(*args):
+        # 기존 카드가 명시된 경우의 런타임 대역. 탭 증명이 없는 요청은 승인하지 않는다.
+        if args[4] != NO_TAB or args[3]["mode"] == "screen":
+            calls.append(args)
+            return args[3]["mode"]
+
+    runner.secure_input_listener = legacy_listener
     return runner, calls
 
 
@@ -412,6 +420,64 @@ async def test_screen_dispatch_is_bound_to_one_live_call(probe_first):
     assert call[5]()
     runner.pool.send(event(len(frames) + 3, "tool.start", dict(TOOL, args=args)))
     assert not call[5]()
+    await turn.aclose()
+
+
+@pytest.mark.parametrize("mode", ["text", "keypad"])
+@pytest.mark.parametrize("status", ["done", "entered", "failed", "expired", "unconfirmed", "cancelled", "changed"])
+@async_test
+async def test_redirect_requires_original_args_and_screen_completion(mode, status):
+    runner, calls = setup_turn()
+
+    def redirect(*args):
+        calls.append(args)
+        return "screen"
+
+    runner.secure_input_listener = redirect
+    args = dict(ARGS, mode=mode)
+    first = dict(TOOL, args=args)
+    pool = runner.pool
+    pool.frames = [event(3, "message.start", {}), event(4, "tool.start", first)]
+    turn = runner.run_turn(REQUEST)
+    await through(turn, "one")
+    (call,) = calls
+    assert call[3:5] == (args, NO_TAB) and call[-1]()
+    body = {"status": status}
+    if status == "entered":
+        body["length"] = 2
+    if status == "changed":
+        first = dict(first, args=dict(args, mode="screen"))
+        body["status"] = "done"
+    pool.send(event(5, "tool.complete", dict(first, is_error=False, result=json.dumps(body))))
+    pool.send(event(6, "tool.start", dict(TOOL, tool_id="two", args=dict(ARGS, mode="screen"))))
+    await through(turn, "two", started=False)
+    assert not call[-1]()
+    assert len(calls) == (2 if status == "done" else 1)
+    await turn.aclose()
+
+
+@pytest.mark.parametrize("original,effective,probe_first", [
+    ("text", "text", False), ("keypad", None, False), ("keypad", None, True), ("wait", "screen", True),
+    ("screen", "text", False), ("text", "keypad", True), ("keypad", "wait", True),
+])
+@async_test
+async def test_invalid_mode_or_missing_required_proof_revokes_call(original, effective, probe_first):
+    runner, calls = setup_turn()
+
+    def listener(*args):
+        calls.append(args)
+        return effective
+
+    runner.secure_input_listener = listener
+    frames = runner.pool.frames
+    frames[-1]["payload"] = dict(TOOL, args=dict(ARGS, mode=original))
+    if not probe_first:
+        del frames[1:3]
+        numbered(frames)
+    turn = runner.run_turn(REQUEST)
+    await through(turn, "one")
+    (call,) = calls
+    assert not call[-1]()
     await turn.aclose()
 
 

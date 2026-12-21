@@ -56,12 +56,13 @@ class _Pool:
     async def rpc(self, profile, method, params):
         assert method == "prompt.submit"
         self.session = params["session_id"]
+        self.admission = params["submission_id"]
         self.event(4, "message.start", {})
-        return dict(admission_id="current", status="queued", ref=dict(session_id=self.session))
+        return dict(admission_id=self.admission, status="queued", ref=dict(session_id=self.session))
 
     def event(self, seq, kind, payload):
         self.sink(dict(type=kind, payload=payload, replay_epoch="epoch", seq=seq, session_id=self.session,
-                       execution_generation=1, admission_id="current"))
+                       execution_generation=1, admission_id=self.admission))
 
 
 _DYING = ("sample-profile", "sample-session")
@@ -165,7 +166,7 @@ async def test_registered_tool_without_web_runtime(tmp_path, monkeypatch, caplog
         args = {"mode": mode, "label": "인증"}
         tool = dict(name="hejo_secure_input", tool_id="call", args=args)
         async with env.stream() as stream:
-            await send(env, topic, "시험", [HEAD])
+            await send(env, topic, "기존 문자 카드 사용" if mode == "text" else "기존 숫자판 카드 사용", [HEAD])
             await wait_for(lambda: pool.session is not None)
             pool.event(5, "tool.start", dict(probe, context="private-probe"))
             pool.event(6, "tool.complete", dict(probe, result=proof, is_error=False))

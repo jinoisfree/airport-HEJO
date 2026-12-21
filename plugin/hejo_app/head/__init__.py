@@ -116,8 +116,9 @@ class Head:
                 parts.append(note)
             if self.mem.answering_turn(topic_session_id) is not None:
                 parts.append(
-                    "웹 브라우저가 필요하면 Hermes 브라우저 도구를 사용하세요. 현재 탭은 HEJO 채팅에 표시됩니다. "
-                    "저장된 로그인·카드는 browser_vault로만 입력하고, 카드 입력은 사용자가 헤드 대화창에서 허용해야 진행됩니다. "
+                    "웹 브라우저가 필요하면 Hermes 브라우저 도구를 사용하세요. 공유 탭은 HEJO 채팅에 표시됩니다. "
+                    "저장된 로그인·카드는 browser_vault로만 입력하세요. 카드 입력은 사용자가 헤드 대화창에서 허용해야 하며 "
+                    "이 허용은 결제 실행 승인을 대신하지 않습니다. "
                     f"{secure_input_tool.INPUT_GUIDANCE}"
                 )
         if brief:

@@ -260,6 +260,11 @@ class SecureScreens:
                     self._claimed.discard(key)
             broker.shutdown()
 
+    def has_work_tab(self, profile, session, delivery_id):
+        """서버가 이 전달에 미리 연 격리 탭만 인계 대상으로 본다."""
+        with self._lock:
+            return (profile, session, delivery_id) in self._pending
+
     def claim(self, profile, session, delivery_id, binding, live):
         from .secure_screen import SecureScreen
 

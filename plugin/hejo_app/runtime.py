@@ -583,7 +583,7 @@ class _SecureInputListener:
         self.workers.shutdown(wait=True, cancel_futures=True)
 
     def __call__(self, profile, session, delivery_id, args, binding, live):
-        from .head import secure_input_ipc, secure_input_tool
+        from .head import secure_input_ipc, secure_input_policy, secure_input_tool
 
         rt = self.runtime
         if self.stopped.is_set() or rt.owner_pid != os.getpid() or not live():
@@ -597,17 +597,27 @@ class _SecureInputListener:
             secure_input_tool.failed("session")
             return
 
+        # 호출 인자는 IPC 대조에 그대로 쓰고, 실제 권한은 서버에서 원 전달로 결정한다.
+        requested = args["mode"]
+        mode = secure_input_policy.effective_mode(mem, profile, session, delivery_id, requested)
+        if mode is None or (mode != "screen" and binding == secure_input_tool.NO_TAB):
+            secure_input_tool.failed("binding")
+            return
+        if mode == "screen" and (requested != "screen" or binding == secure_input_tool.NO_TAB
+                                 or not rt.service.secure_screens.has_work_tab(profile, session, delivery_id)):
+            binding = secure_input_tool.NO_TAB
+
         def active():
             return (not self.stopped.is_set() and live() and rt.owner_pid == os.getpid()
                     and mem.state().revision == state.revision)
 
         def perform(connected):
-            return secure_input_tool.handle(rt.service, profile, session, args, delivery_id=delivery_id,
+            return secure_input_tool.handle(rt.service, profile, session, dict(args, mode=mode), delivery_id=delivery_id,
                                             binding=binding, live=connected)
 
         def serve():
             try:
-                secure_input_ipc.serve(self.home, profile, session, args, active, perform)
+                secure_input_ipc.serve(self.home, profile, session, args, active, perform, effective_mode=mode)
             except Exception:
                 secure_input_tool.failed("listener")
 
@@ -620,6 +630,7 @@ class _SecureInputListener:
             self.slots.release()
             return
         work.add_done_callback(lambda _: self.slots.release())
+        return mode
 
 
 def dispatch_head(profile: str, session_id: str, args: dict) -> str:

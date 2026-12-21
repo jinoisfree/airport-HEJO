@@ -22,7 +22,7 @@ from time import monotonic, sleep
 
 from .secure_input import (
     FAILED, FINISH_GRACE_SECONDS, MAX_PENDING, NOT_ENTERED, RESULT_STATES, TTL_SECONDS, UNCONFIRMED, result_body,
-    validate_result,
+    ScreenResult, checked_mode, validate_result,
 )
 from .secure_input_tool import CDP_TIMEOUT, _parse, failed
 
@@ -31,6 +31,7 @@ _JOIN_SECONDS = 3.0
 _RESULT_SECONDS = TTL_SECONDS + FINISH_GRACE_SECONDS + CDP_TIMEOUT + 5
 _POLL = 0.025
 _SIZE = 32  # 난수와 SHA-256 대조값
+_SCREEN_REDIRECT = 0x80  # 대조값에 포함되는 상태 바이트의 상위 비트. 기존 응답은 그대로 둔다.
 
 
 def _require(ok):
@@ -177,7 +178,12 @@ def request(root, profile, session, args):
             _require(hmac.compare_digest(_read(channel, _SIZE, deadline), _tag(context, challenges, payload)))
             channel.settimeout(_remaining(deadline))
             _require(not channel.recv(1))
-            return _result(RESULT_STATES[payload[0]], payload[1], args["mode"])
+            code, length = payload
+            if code & _SCREEN_REDIRECT:
+                mode = checked_mode(args["mode"], "screen")
+                _require(mode != args["mode"])
+                return ScreenResult(_result(RESULT_STATES[code ^ _SCREEN_REDIRECT], length, mode))
+            return _result(RESULT_STATES[code], length, args["mode"])
     except Exception:
         if stage == "ipc_response":
             return _result(UNCONFIRMED, 0, args["mode"])
@@ -186,7 +192,7 @@ def request(root, profile, session, args):
         _CLIENTS.release()
 
 
-def serve(root, profile, session, args, live, perform):
+def serve(root, profile, session, args, live, perform, *, effective_mode=None):
     """검증된 tool.start 작업 스레드 전용. 추가 연결·데이터·EOF는 대기를 무효화한다."""
     bound = None
     stage = "ipc_bind"
@@ -194,6 +200,8 @@ def serve(root, profile, session, args, live, perform):
         deadline = monotonic() + _JOIN_SECONDS
         _require(live())
         path, context = _endpoint(root, profile, session, args)
+        mode = checked_mode(args["mode"], effective_mode)
+        redirect = _SCREEN_REDIRECT if mode != args["mode"] else 0
         directories = _directories(path, create=True)
         with socket.socket(socket.AF_UNIX) as listener:
             with _address(path) as address:
@@ -233,9 +241,9 @@ def serve(root, profile, session, args, live, perform):
                 stage = "ipc_card"
                 _require(intact())
                 # 권한이 카드를 만들기 전에 사라졌으면 아무것도 입력하지 않은 것이 확정이다(failed로 알린다).
-                raw = perform(connected) if connected() else _result(FAILED, 0, args["mode"])
-                result = validate_result(raw, args["mode"])
-                payload = bytes((RESULT_STATES.index(result["status"]), result.get("length", 0)))
+                raw = perform(connected) if connected() else _result(FAILED, 0, mode)
+                result = validate_result(raw, mode)
+                payload = bytes((redirect | RESULT_STATES.index(result["status"]), result.get("length", 0)))
                 stage = "ipc_send"
                 # 미입력이 확정된 결과(failed·cancelled·expired)는 권한·전달 상태와 무관하게 그대로 보낸다(통로 변조만 막는다).
                 # 입력했을 수 있는 결과는 권한까지 다시 확인하고, 보내지 못하면 도구는 unconfirmed다.

@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from hejo_app.head import secure_input_ipc as ipc
+from hejo_app.head.secure_input import ScreenResult
 
 _CALL = ("sample-profile", "sample-session", {"mode": "text", "label": "sample-label"})
 _FAILED = '{"status":"failed"}'
@@ -83,12 +84,54 @@ def test_two_processes(client_first, hermes_home):
             writer.close()
 
 
-def _exchange(root, perform, caller=_CALL, event=_CALL):
+def _exchange(root, perform, caller=_CALL, event=_CALL, *, effective_mode=None):
     with ThreadPoolExecutor(1) as pool:
-        job = pool.submit(ipc.serve, root, *event, lambda: True, perform)
+        job = pool.submit(ipc.serve, root, *event, lambda: True, perform, effective_mode=effective_mode)
         reply = ipc.request(root, *caller)
         job.result(timeout=5)
         return reply
+
+
+@pytest.mark.parametrize("mode", ["text", "keypad"])
+@pytest.mark.parametrize("raw", ['{"status":"done"}', _FAILED, _UNKNOWN, '{"status":"expired"}', '{"status":"cancelled"}'])
+def test_redirect_uses_original_call_and_authenticated_screen_result(hermes_home, mode, raw):
+    call = (*_CALL[:2], dict(_CALL[2], mode=mode))
+    result = _exchange(hermes_home, lambda _: raw, call, call, effective_mode="screen")
+    assert isinstance(result, ScreenResult) and result == raw
+
+
+def test_redirect_rejects_entered_and_does_not_authenticate_rewritten_args(hermes_home):
+    result = _exchange(hermes_home, lambda _: '{"status":"entered","length":1}', effective_mode="screen")
+    assert type(result) is str and result == _UNKNOWN
+    screen = (*_CALL[:2], dict(_CALL[2], mode="screen"))
+    called = []
+    assert _exchange(hermes_home, called.append, screen, effective_mode="screen") == _FAILED
+    assert not called
+
+
+@pytest.mark.parametrize("mode", ["screen", "text"])
+def test_redirect_marker_is_authenticated(hermes_home, monkeypatch, mode):
+    original = socket.socket.sendall
+
+    def corrupt(channel, data, *args):
+        if len(data) == 34:
+            data = bytes([data[0] ^ ipc._SCREEN_REDIRECT]) + data[1:]
+        return original(channel, data, *args)
+
+    monkeypatch.setattr(socket.socket, "sendall", corrupt)
+    result = _exchange(hermes_home, lambda _: _FAILED, effective_mode=mode)
+    assert type(result) is str and result == _UNKNOWN
+
+
+@pytest.mark.parametrize("original,effective", [
+    ("text", "keypad"), ("keypad", "wait"), ("screen", "text"), ("wait", "screen"), ("text", ""),
+])
+def test_invalid_transition_never_opens_socket(hermes_home, original, effective, monkeypatch):
+    called = []
+    monkeypatch.setattr(ipc, "_directories", lambda *a, **kw: called.append("directories"))
+    call = (*_CALL[:2], dict(_CALL[2], mode=original))
+    ipc.serve(hermes_home, *call, lambda: True, called.append, effective_mode=effective)
+    assert not called
 
 
 @pytest.mark.parametrize("raw, wire", [

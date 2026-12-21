@@ -108,7 +108,7 @@ async def stack(folder, endpoint, conn):
         async with make_env(root, fake=fake) as env:
             runner.secure_input_listener = fake.secure_input_listener
             _, topic = await stage(env)
-            await send(env, topic, "시험", [HEAD])
+            await send(env, topic, "기존 문자 카드 사용", [HEAD])
             await wait_for(lambda: pool.session is not None)
             flow = Flow(env, pool, topic, folder, conn)
             flow.root = root

@@ -32,18 +32,26 @@ async def test_secure_guidance_on_first_and_later_head_answers_only(hermes_home)
         for turn in (first, later):
             block = turn["context_block"]
             assert "browser_vault" in block and "사용자가 헤드 대화창에서 허용" in block
-            # 도구 호출 안내 한 번 + 계약 9.7절 5번의 글자 그대로 문장 두 개(text·wait 요청)
+            assert "결제 실행 승인을 대신하지 않습니다" in block
+            # 도구 호출 안내 한 번 + 계약 9.7절 5번의 글자 그대로 문장 두 개(screen·wait 요청)
             assert block.count("hejo_secure_input") == 3
             assert block.count(secure_input_tool.INPUT_GUIDANCE) == 1
         for text in (first["context_block"], later["context_block"], secure_input_tool.TOOL_SCHEMA["description"]):
             assert "OTP·인증번호·결제 비밀번호를 채팅으로 묻거나 받지 마세요" in text
-            assert "입력 칸을 눌러 커서를 둔 뒤 mode=text" in text and "화면 숫자판이 보이면 mode=keypad" in text
+            assert "공유 탭 확인 없이 mode=screen을 단독으로 요청하세요" in text
+            assert "공유 탭에서 결제를 실행하기 전에 격리 창을 요청하세요" in text
+            assert "실패만 보고 원인이나 주문 여부를 단정하지 마세요" in text
+            assert "현재 원 전달의 사용자 원문 전체가 앞뒤 공백을 제외하고 정확히" in text
+            assert "‘기존 문자 카드 사용’일 때만 mode=text" in text
+            assert "‘기존 숫자판 카드 사용’일 때만 mode=keypad" in text
+            assert "입력 칸을 눌러 커서를" in text and "화면 숫자판을 여세요" in text
             assert "label에는 값 없이" in text and "다시 읽지 마세요" in text
             assert "entered일 때만 다음 단계로 진행" in text
             assert 'f = cdp("Page.getFrameTree")["frameTree"]["frame"]\nprint("HEJO_TAB", f["id"], f["loaderId"])' in text
             assert "browser_exec" in text and "성공 직후 다른 도구 없이" in text
             assert BRIDGE_ORDER in secure_input_tool.INPUT_GUIDANCE and BRIDGE_ORDER in text
-            assert "자동으로 재요청하지 마세요" in text and "unconfirmed" in text and "다시 보내지 마세요" in text
+            assert "실패·취소·만료·결과 불명 뒤에는 다른 방식으로 대체하거나 자동으로 재요청하지 마세요" in text
+            assert "unconfirmed" in text and "다시 보내지 마세요" in text
             assert "로그인 상태나 해당 주문 접수·완료 표시를 별도로 확인" in text
             assert "로그인·주문·결제를 반복하지 마세요" in text and "결제 승인을 대신하지 않습니다" in text
             assert "사용자가 새로 지시한 경우에만" in text and "한 번 더 요청" not in text

@@ -66,9 +66,9 @@ def test_tab_channel_never_forwards_browser_commands(method):
         probe.close()
 
 
-@pytest.mark.parametrize("direct", [True, False])
+@pytest.mark.parametrize("direct,requested", [(True, "screen"), (False, "screen"), (True, "keypad"), (True, "text")])
 @async_test
-async def test_exclusive_handoff(tmp_path, monkeypatch, direct):
+async def test_exclusive_handoff(tmp_path, monkeypatch, direct, requested):
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
@@ -107,12 +107,12 @@ async def test_exclusive_handoff(tmp_path, monkeypatch, direct):
             async with make_env(root, fake=fake) as env:
                 runner.secure_input_listener = fake.secure_input_listener
                 _, topic = await stage(env)
-                sent = await send(env, topic, "인증 준비", [HEAD])
+                sent = await send(env, topic, "결제해" if requested != "screen" else "인증 준비", [HEAD])
                 delivery = sent["deliveries"][0]["id"]
                 await wait_for(lambda: pool.session is not None)
                 session = pool.session
                 svc = env.runtime.service
-                args = {"mode": "screen", "label": "인증"}
+                args = {"mode": requested, "label": "인증"}
                 if direct:
                     # 운영 도구와 웹 UI 사이에 탭 증명이나 별도 브라우저 등록이 없다.
                     # 시험용 사이트와 실행 파일만 로컬 대역으로 바꾼다.

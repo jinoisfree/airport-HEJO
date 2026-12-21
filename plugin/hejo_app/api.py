@@ -450,6 +450,9 @@ def _secure_body(pending, body: dict) -> Any:
         return data
     if field == "keys":
         ids = pending.key_ids()
+        # 대기 요청 조회 뒤 다른 제출이 끝나면 종료 처리에서 그림 키를 폐기한다.
+        if not ids and pending.keys is None:
+            raise _secure_not_found()
         if (not isinstance(data, list) or len(data) != PICTURE_KEYS
                 or not all(isinstance(key, str) and key in ids for key in data)):
             raise errors.invalid_request("이 카드의 그림 키 여섯 개를 순서대로 보내야 합니다.", "keys")

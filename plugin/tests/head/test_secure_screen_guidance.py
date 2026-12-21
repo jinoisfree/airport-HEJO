@@ -10,11 +10,11 @@ from hejo_app.head import secure_input_tool
 
 def test_screen_guidance_precedes_legacy_modes_and_limits_follow_up():
     guidance = secure_input_tool.INPUT_GUIDANCE
-    assert guidance.index("mode=screen을 우선") < guidance.index("mode=text")
-    assert "공유 탭 확인 없이 mode=screen" in guidance
+    assert guidance.index("공유 탭 확인 없이 mode=screen을 단독으로") < guidance.index("mode=text")
     assert "사용자가 앱에서 사이트를 선택" in guidance
     assert "text·keypad·wait에만 작업 탭 확인" in guidance
-    assert "실패 원인을 단정하거나 일반 미리보기·기존 카드로 자동 전환하지 마세요" in guidance
+    assert "실패만 보고 원인이나 주문 여부를 단정하지 마세요" in guidance
+    assert "실패·취소·만료·결과 불명 뒤에는 다른 방식으로 대체하거나 자동으로 재요청하지 마세요" in guidance
     assert "비밀이 없는 결과만 확인하고 결제나 인증을 반복하지 마세요" in guidance
     assert guidance in secure_input_tool.TOOL_SCHEMA["description"]
 
@@ -34,11 +34,20 @@ def test_screen_tool_never_accepts_target_or_passes_input_details(extra, reply, 
     assert relay.call_count == int(not extra)
 
 
-@pytest.mark.parametrize("mode", ["text", "keypad", "wait", "screen"])
-def test_only_direct_screen_can_prepare_without_a_tab(mode):
+@pytest.mark.parametrize("mode, origin, binding, prepared", [
+    ("text", ("topic", "기존 문자 카드 사용"), ("", ""), False),
+    ("keypad", ("topic", "기존 숫자판 카드 사용"), ("", ""), False),
+    ("wait", None, ("", ""), False),
+    ("screen", None, ("", ""), True),
+    ("text", ("topic", "인증 준비"), ("", ""), True),
+    ("keypad", ("topic", "결제해"), ("A" * 32, "B" * 32), True),
+    ("text", None, ("A" * 32, "B" * 32), False),
+])
+def test_only_effective_screen_prepares_without_using_shared_tab(mode, origin, binding, prepared):
     service = Mock()
     service.head.mem.state.return_value = Mock(profile="head", revision=1)
     service.head.mem.secure_input_topic.return_value = "topic"
+    service.head.mem.secure_input_origin.return_value = origin
     screens = service.secure_screens
     screen = screens.prepare.return_value
     screen.origin = "격리 창"
@@ -46,11 +55,11 @@ def test_only_direct_screen_can_prepare_without_a_tab(mode):
     store.wait.return_value = {"status": "done"}
     result = secure_input_tool.handle(
         service, "head", "session", {"mode": mode, "label": "인증"},
-        delivery_id="delivery", binding=("", ""), live=lambda: True,
+        delivery_id="delivery", binding=binding, live=lambda: True,
         cdp_url_for=lambda _: pytest.fail("일반 브라우저 조회"),
     )
     screens.claim.assert_not_called()
-    if mode != "screen":
+    if not prepared:
         assert json.loads(result) == {"status": "failed"}
         screens.prepare.assert_not_called()
         store.create.assert_not_called()
@@ -58,6 +67,7 @@ def test_only_direct_screen_can_prepare_without_a_tab(mode):
     assert json.loads(result) == {"status": "done"}
     screens.prepare.assert_called_once()
     assert screens.prepare.call_args.args[:3] == ("head", "session", "delivery")
+    assert store.create.call_args.kwargs["mode"] == "screen"
     assert store.create.call_args.kwargs["focus"] is screen
     assert "document" not in store.create.call_args.kwargs
     store.screen_live.return_value = False

@@ -234,7 +234,11 @@ async def test_replay_after_disconnect_cannot_open_secure_input(gateway, pool, m
     monkeypatch.setattr(gateway, "_call", submit)
     runner = GatewayRunner(pool)
     calls = []
-    runner.secure_input_listener = lambda *args: calls.append(args[-1])
+    def listener(profile, session, delivery, args, binding, live):
+        calls.append(live)
+        return args["mode"]
+
+    runner.secure_input_listener = listener
     stored, _ = await pool.wait(pool.create_session("mira", "request", None))
     turn = runner.run_turn(TurnRequest(SessionRef("mira", stored), "delivery", "test"))
     async with asyncio.timeout(5):

@@ -48,8 +48,22 @@ NOT_ENTERED = frozenset((FAILED, CANCELLED, EXPIRED))
 Document = tuple[str, str, str]  # (cdp_url, target_id, 최상위 문서 loaderId)
 
 
+class ScreenResult(str):
+    """IPC 클라이언트가 격리 화면 전환을 확인한 결과. 공개 JSON에는 표시를 넣지 않는다."""
+
+
+def checked_mode(requested: str, effective: str | None) -> str:
+    """원래 방식 유지 또는 기존 입력에서 격리 화면으로의 전환만 허용한다."""
+    if requested in MODES:
+        if effective is None or effective == requested:
+            return requested
+        if requested in ("text", "keypad") and effective == "screen":
+            return effective
+    raise ValueError
+
+
 def result_body(status: str, length: int, mode: str) -> dict:
-    """프로세스 경계에서는 허용한 상태와 검증된 길이만 새로 구성한다. `mode`는 도구 인자의 모드다."""
+    """프로세스 경계에서는 실제 발급 방식에 맞는 상태와 검증된 길이만 새로 구성한다."""
     if status not in RESULT_STATES or mode not in MODES or type(length) is not int:
         raise ValueError
     if status == ENTERED:

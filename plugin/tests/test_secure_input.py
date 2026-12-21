@@ -276,8 +276,9 @@ def test_store_new_request_cancels_old_one_of_same_session_and_claims_once():
 
 
 # -- 도구 --------------------------------------------------------------------------------------------------------
-def _service(clock):
+def _service(clock, message="기존 문자 카드 사용"):
     mem = SimpleNamespace(state=lambda: SimpleNamespace(profile="atlas", revision=1),
+                          secure_input_origin=lambda p, s, d: ("topic_1", message),
                           secure_input_topic=lambda p, s, d: "topic_1" if (s, d) == ("sess", "delivery") else None)
     return SimpleNamespace(head=SimpleNamespace(mem=mem),
                            secure_inputs=SecureInputs(clock, poll_seconds=0.01))
@@ -355,7 +356,7 @@ def test_tool_waits_for_entry_and_returns_only_status_and_length(snapshots):
 
 def test_tool_cancelled_and_expired(snapshots):
     clock = Clock()
-    service = _service(clock)
+    service = _service(clock, "기존 숫자판 카드 사용")
     thread, box = _start(service, {"mode": "keypad", "label": "결제 비밀번호"})
     [item] = _pending(service)
     assert snapshots.calls[-1][1] is False  # keypad는 초점 요소를 기억하지 않는다
@@ -363,6 +364,7 @@ def test_tool_cancelled_and_expired(snapshots):
     thread.join(5)
     assert box["result"] == {"status": "cancelled"}
 
+    service = _service(clock)
     thread, box = _start(service, {"mode": "text", "label": "인증번호"})
     _pending(service)
     clock.now += 301
@@ -491,7 +493,7 @@ async def test_api_submit_body_query_and_not_found(hermes_home):
 
 
 @asynccontextmanager
-async def _running_head(env):
+async def _running_head(env, message="기존 문자 카드 사용"):
     service = env.runtime.service
     service.head.scope.assign("atlas", "")
     _, topic = await new_topic(env, lead="mira")
@@ -499,7 +501,7 @@ async def _running_head(env):
     env.fake.script("atlas", Wait(gate), Complete(text="종료"))
     count = len(env.fake.calls_of("run_turn"))
     try:
-        await send(env, topic, "인증 준비", ["atlas"])
+        await send(env, topic, message, ["atlas"])
         await wait_for(lambda: len(env.fake.calls_of("run_turn")) > count)
         turn = env.fake.calls_of("run_turn")[-1]
         yield topic, turn["session"], turn["delivery_id"], gate
@@ -1020,7 +1022,7 @@ def test_tool_wait_without_unique_show_element_has_no_card(snapshots, watches):
 
 
 def test_tool_keypad_request_becomes_picture_card(monkeypatch):
-    service = _service(Clock())
+    service = _service(Clock(), "기존 숫자판 카드 사용")
     focus = _picture_focus()
     seen = []
 
@@ -1042,7 +1044,7 @@ def test_tool_keypad_request_becomes_picture_card(monkeypatch):
 
 @pytest.mark.parametrize("damage", ["count", "duplicate", "field", "id", "type"])
 def test_tool_refuses_malformed_picture_keys(monkeypatch, damage):
-    service = _service(Clock())
+    service = _service(Clock(), "기존 숫자판 카드 사용")
     keys = _keys()
     if damage == "count":
         keys = keys[:9]
@@ -1216,6 +1218,26 @@ async def test_wait_cancel_and_expiry_enter_nothing(hermes_home, watches, no_bro
         assert box["result"] == {"status": "cancelled" if end == "cancel" else "expired"}
         assert no_browser == [] and watches.captures == 0
         assert (await env.get(f"/secure-inputs/{item['id']}/picture")).status_code == 404
+
+
+@async_test
+async def test_picture_closed_between_lookup_and_body_check_is_not_found(hermes_home, monkeypatch):
+    from hejo_app import api
+
+    async with make_env(hermes_home) as env:
+        card = _card(env, "picture")
+        body = {"keys": [key["id"] for key in card.keys][:6]}
+        lookup = api._secure_pending
+
+        def close_after_lookup(store, head, request_id):
+            pending = lookup(store, head, request_id)
+            assert pending is card and store.cancel(request_id)
+            return pending
+
+        monkeypatch.setattr(api, "_secure_pending", close_after_lookup)
+        response = await env.post(f"/secure-inputs/{card.id}", body)
+        assert response.status_code == 404
+        assert response.json()["error"]["code"] == "secure_input_not_found"
 
 
 @pytest.mark.parametrize("mode", ["text", "picture", "wait"])
@@ -1471,7 +1493,7 @@ async def test_values_keys_and_images_stay_out_of_every_record(hermes_home, monk
 
     monkeypatch.setattr(browser_cdp, "focus_snapshot", snapshot)
     results, secrets_seen = [], []
-    async with make_env(hermes_home) as env, _running_head(env) as (topic, session, delivery, _):
+    async with make_env(hermes_home) as env, _running_head(env, "기존 숫자판 카드 사용") as (topic, session, delivery, _):
         service = env.runtime.service
         store = service.secure_inputs
         clock = Clock()

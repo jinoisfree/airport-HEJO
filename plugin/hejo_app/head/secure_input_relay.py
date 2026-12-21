@@ -5,7 +5,7 @@ import re
 from threading import Lock
 
 from ..hermes_gateway import _unique_fields
-from .secure_input import DONE, ENTERED, validate_result
+from .secure_input import DONE, ENTERED, checked_mode, validate_result
 from .secure_input_tool import NO_TAB, TAB_PROBE, TOOLSET, _parse, failed
 from .vault_relay import VaultRelay, _identifier, _MAX_CALLS, _MAX_RECEIPTS
 
@@ -57,7 +57,7 @@ class SecureInputTurn:
         self._calls = set()
         self._running = None
         self._probe = False
-        self._binding = self._args = self._active = None
+        self._binding = self._args = self._active = self._mode = None
         self._closed = not all(map(_identifier, (profile, session, delivery, self._epoch))) or not (
             type(self._seq) is int and self._seq >= 0 and self._connected())
 
@@ -110,7 +110,7 @@ class SecureInputTurn:
 
     def _invalidate(self):
         self._closed = True
-        self._binding = self._args = self._active = None
+        self._binding = self._args = self._active = self._mode = None
 
     def close(self):
         with self._lock:
@@ -182,7 +182,8 @@ class SecureInputTurn:
             if not _clean(payload) or _parse(args) is None:
                 return False
             if self._binding is None:
-                if args["mode"] != "screen":
+                # 기존 입력 요청도 서버가 격리 화면을 선택할 수 있다. 대기는 항상 탭 확인이 필요하다.
+                if args["mode"] == "wait":
                     return False
                 self._binding = NO_TAB
             self._active = seq
@@ -207,10 +208,10 @@ class SecureInputTurn:
         if self._args != payload.get("args"):
             return False
         try:
-            result = validate_result(raw, self._args["mode"])
+            result = validate_result(raw, self._mode)
         except ValueError:
             return False
-        self._binding = self._active = self._args = None
+        self._binding = self._active = self._args = self._mode = None
         # 확인되지 않은 입력·취소·만료·실패 뒤에는 새 사용자 지시가 있어야 한다. 입력 확인(entered)과 대기 종료(done) 뒤에는
         # 같은 전달에서 이어지는 인증 카드를 요청할 수 있다(기존 방식은 작업 탭 확인을 새로 한다).
         return result["status"] in (ENTERED, DONE)
@@ -234,7 +235,15 @@ class SecureInputTurn:
             args = dict(self._args)
         if live():
             try:
-                listener(self._profile, self._session, self._delivery, args, binding, live)
+                effective = listener(self._profile, self._session, self._delivery, args, binding, live)
+                with self._lock:
+                    if self._active == seq:
+                        if effective is None:
+                            self._invalidate()
+                            return
+                        self._mode = checked_mode(self._args["mode"], effective)
+                        if binding == NO_TAB and self._mode != "screen":
+                            self._invalidate()
             except Exception:  # 중계 실패 시 호출 정보는 기록하지 않고 일반 응답은 계속 받는다.
                 failed("listener")
                 self.close()

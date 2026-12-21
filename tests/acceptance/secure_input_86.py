@@ -93,7 +93,7 @@ async def unrelated_change(flow, tab, js, ctx):
 
 
 async def consecutive(flow, tab, js, ctx):
-    """한 전달에서 글자 → 대기 → 숫자판 → 그림 숫자판이 차례로 발급되고 끝난다."""
+    """문자 선택 전달에서 글자와 대기, 숫자판 선택 전달에서 글자·그림 숫자판을 연속 검증한다."""
     from hejo_app.head import browser_cdp as cdp
 
     origin = f"http://127.0.0.1:{ctx['port']}"
@@ -106,6 +106,15 @@ async def consecutive(flow, tab, js, ctx):
     card = await flow.request(WAIT, tab)
     assert card["mode"] == "wait" and (await flow.post(card, {"action": "done"})).status_code == 200
     assert (await flow.result()) == {"status": "done"}
+
+    from harness import send, wait_for
+    from test_secure_input_processes import HEAD
+
+    await flow.finish()
+    flow.pool.session = None
+    flow.seq = 5
+    await send(flow.env, flow.topic, "기존 숫자판 카드 사용", [HEAD])
+    await wait_for(lambda: flow.pool.session is not None)
 
     assert await js(PAD)
     card = await flow.request(KEYPAD, tab)

@@ -7,6 +7,7 @@ import pytest
 
 from harness import async_test, make_env
 from hejo_app.head import browser_cdp, secure_input_tool
+from hejo_app.head.secure_input import ScreenResult
 
 from .test_acceptance_delegation import HEAD, ask_head, stage
 
@@ -61,13 +62,26 @@ def test_tool_does_not_pass_through_an_unexpected_relay_reply(finance_tools, cap
     ({"mode": "text", "label": "인증"}, '{"status":"done"}', {"status": "unconfirmed"}),
     ({"mode": "keypad", "label": "결제"}, '{"status":"done"}', {"status": "unconfirmed"}),
 ])
-def test_done_passes_only_for_wait(finance_tools, monkeypatch, args, reply, expected):
-    """done은 wait에서만 도구 결과가 된다. 글자·숫자판 호출의 done이나 wait의 entered는 받지 않는다(결과 불명)."""
+def test_result_without_redirection_matches_requested_mode(finance_tools, monkeypatch, args, reply, expected):
     tool = finance_tools.context(HEAD).tools["hejo_secure_input"]
     relay = Mock(return_value=reply)
     monkeypatch.setattr(finance_tools.module.hejo_app.head.secure_input_ipc, "request", relay)
     assert json.loads(tool["handler"](dict(args), session_id="session")) == expected
     assert relay.call_args.args[-1] == args
+
+
+@pytest.mark.parametrize("mode", ["text", "keypad"])
+@pytest.mark.parametrize("reply, expected", [
+    ('{"status":"done"}', "done"),
+    ('{"status":"entered","length":1}', "unconfirmed"),
+    ('{"status":"done","length":1}', "unconfirmed"),
+])
+def test_redirected_reply_uses_screen_rules(mode, reply, expected):
+    relay = Mock(return_value=ScreenResult(reply))
+    handler = secure_input_tool.make_handler(Mock(profile_name=HEAD), lambda: HEAD, relay)
+    args = {"mode": mode, "label": "결제"}
+    assert json.loads(handler(args, session_id="session")) == {"status": expected}
+    relay.assert_called_once_with(HEAD, "session", args)
 
 
 @pytest.mark.parametrize("args", [{"mode": "text", "label": "인증", "show": "#qr"}, {"mode": "wait", "label": "승인", "show": ""},
@@ -88,7 +102,7 @@ def test_registered_tool_refuses_show_outside_wait(finance_tools, monkeypatch, a
 async def test_dashboard_failure_boundary(hermes_home, monkeypatch, caplog, failure, code):
     async with make_env(hermes_home) as env:
         _, topic = await stage(env)
-        _, session, gate = await ask_head(env, topic, "인증 준비")
+        _, session, gate = await ask_head(env, topic, "기존 문자 카드 사용")
         try:
             delivery = env.runtime.store.scalar("SELECT id FROM deliveries WHERE state='running'")
             url = Mock(return_value=None if failure == "no_cdp" else "http://127.0.0.1:9")
@@ -125,7 +139,7 @@ async def test_wait_failure_closes_card_without_rewriting_finished_result(
         hermes_home, monkeypatch, caplog, phase, expected):
     async with make_env(hermes_home) as env:
         _, topic = await stage(env)
-        _, session, gate = await ask_head(env, topic, "인증 준비")
+        _, session, gate = await ask_head(env, topic, "기존 문자 카드 사용")
         service = env.runtime.service
         store = service.secure_inputs
         requests = []

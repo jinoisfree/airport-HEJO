@@ -143,12 +143,12 @@ async def _prepare(env: Env, name: str) -> None:
         preview._shots[("topic_example_1", "dlv_example_31")] = _Shot(
             "frm_example_1", owner, "http://127.0.0.1:9", target, "ws://127.0.0.1:9/devtools/page/x", 800, 600,
             preview._clock())
-    elif name.startswith("secure-screen"):
+    elif name.startswith("secure-screen") or name == "secure-inputs-list.json":
         from hejo_app.head.secure_screen_protocol import ScreenStale
 
         class Screen:
             origin = "격리 창"
-            started = name not in {"secure-screen-start.json", "secure-screen-ready.json"}
+            started = name not in {"secure-screen-start.json", "secure-screen-ready.json", "secure-inputs-list.json"}
 
             def capture(self):
                 fixture = name if name in {"secure-screen-ready.json", "secure-screen-confirm.json"} else "secure-screen.json"
@@ -180,10 +180,8 @@ async def _prepare(env: Env, name: str) -> None:
         target = {"secure-input-stale.json": "changed", "secure-input-rejected.json": "too-short",
                   "secure-input-unconfirmed.json": "reply-lost"}.get(name, "page")
         focus = Focus("http://127.0.0.1:9", target, "ws://127.0.0.1:9/devtools/page/x", "https://example.com", 7)
-        keypad = name == "secure-inputs-list.json"
         pending = secure.create(profile="atlas", session="sess_example", topic_id="topic_example_1",
-                                mode="keypad" if keypad else "text",
-                                label="결제 비밀번호" if keypad else "2단계 인증번호", focus=focus, live=lambda: True)
+                                mode="text", label="2단계 인증번호", focus=focus, live=lambda: True)
         secure._items.pop(pending.id)
         pending.id = "sin_example_1"
         secure._items[pending.id] = pending
