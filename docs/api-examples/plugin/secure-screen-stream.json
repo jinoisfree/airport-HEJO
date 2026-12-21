@@ -4,16 +4,21 @@
   "request": {
     "headers": {
       "X-Hejo-Control": "0101010101010101010101010101010101010101010101010101010101010101",
-      "Accept": "application/x-ndjson",
+      "Accept": "application/vnd.hejo.screen-frames",
       "Cookie": "hermes_session_at=tok_example_1"
     }
   },
   "status": 200,
   "response_headers": {
     "Cache-Control": "no-store",
-    "Content-Type": "application/x-ndjson"
+    "Content-Type": "application/vnd.hejo.screen-frames"
   },
-  "response": {
-    "state": "waiting"
-  }
+  "response": null,
+  "response_content_type": "application/vnd.hejo.screen-frames",
+  "response_records": [
+    {
+      "kind": "state",
+      "state": "waiting"
+    }
+  ]
 }
