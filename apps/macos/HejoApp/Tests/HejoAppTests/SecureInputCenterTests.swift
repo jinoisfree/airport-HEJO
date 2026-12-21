@@ -313,7 +313,7 @@ struct SecureInputCenterTests {
         #expect(center.claimAutoOpen(other))
     }
 
-    @Test("첫 조회 stale만 한 번 재조회하고 휠 위치를 보존하며 대기 입력과 완료를 직렬화한다",
+    @Test("첫 조회와 직접 입력의 stale 뒤 화면만 한 번 재조회하고 휠 위치를 보존하며 완료를 직렬화한다",
           arguments: ["ready", "stale", "dismiss"])
     func screenConnection(_ outcome: String) async throws {
         let center = SecureInputCenter(), server = MockHejoServer()
@@ -357,8 +357,8 @@ struct SecureInputCenterTests {
         #expect(server.writes.count == 1)
         #expect(server.writes.first?.json == ["frame_id": .string("first"), "scroll": .number(-40),
                                              "x": .number(0.75), "y": .number(0.25)])
-        #expect(server.sent("GET", screen).count == 2)
-        await center.loadScreen(request)
+        #expect(server.sent("GET", screen).count == 3)
+        #expect(center.displayFrame(request)?.frameID == "first")
         let gate = server.gate("POST", card)
         defer { gate.open() }
         let finish = Task { await center.finish(request) }

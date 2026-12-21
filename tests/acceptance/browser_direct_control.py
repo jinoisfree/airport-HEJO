@@ -58,6 +58,8 @@ async def test_manual_capture_failure_keeps_owner_and_discards_frame(tmp_path, m
                         assert rejected.status_code == 409 and rejected.json()["error"]["code"] == "preview_stale"
             assert await _evaluate(conn, session, "taps") == 0
             assert await env.ok(await env.post(preview + "/click", click)) == {"clicked": True}
+            replay = await env.post(preview + "/click", click)
+            assert replay.status_code == 409 and replay.json()["error"]["code"] == "preview_stale"
             assert await _evaluate(conn, session, "taps") == 1
             await release_preview(env, preview)
             assert (await env.ok(await env.get(preview)))["frame"]

@@ -81,4 +81,60 @@ struct BrowserInputReceiverTests {
         #expect(points == [CGPoint(x: 0.75, y: 0.25), .zero])
         #expect(pixels == [12, -40])
     }
+
+    @Test("연속 정밀 스크롤은 소수 이동량을 합쳐 한글 확정과 특수키 앞에 보낸다")
+    func scrollOrder() throws {
+        _ = NSApplication.shared
+        let view = BrowserInputEventView(frame: CGRect(x: 0, y: 0, width: 200, height: 100))
+        let window = NSWindow(contentRect: view.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = view
+        defer { window.contentView = nil }
+        let click = try #require(NSEvent.mouseEvent(
+            with: .leftMouseDown, location: CGPoint(x: 50, y: 75), modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        var events: [String] = []
+        view.send = {
+            switch $0 {
+            case .wheel(let delta, _): events.append(String(delta))
+            case .click: events.append("click")
+            case .text(let text): events.append(text)
+            case .key(let key): events.append(key)
+            default: Issue.record("예상하지 않은 입력")
+            }
+            return true
+        }
+        view.scroll(at: .zero, deltaY: -2, precise: true)
+        view.mouseDown(with: click)
+        view.setMarkedText("한", selectedRange: NSRange(), replacementRange: NSRange())
+        for _ in 0..<40 { view.scroll(at: .zero, deltaY: -0.25, precise: true) }
+        view.unmarkText()
+        view.scroll(at: .zero, deltaY: 700, precise: true)
+        view.scroll(at: .zero, deltaY: 200, precise: true)
+        view.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        #expect(events == ["2", "click", "10", "한", "-700", "-200", "Enter"])
+    }
+
+    @Test("대상 교체와 포커스 해제 시 남은 스크롤을 버리고 거절된 묶음은 다시 보내지 않는다")
+    func discardScroll() async throws {
+        let view = BrowserInputEventView(frame: CGRect(x: 0, y: 0, width: 200, height: 100))
+        var pixels: [Int] = []
+        view.send = { _ in Issue.record("이전 화면 입력"); return true }
+        view.scroll(at: .zero, deltaY: 10, precise: true)
+        view.bind(frameID: "current") {
+            if case .wheel(let delta, _) = $0 { pixels.append(delta) }
+            return false
+        }
+        view.scroll(at: CGPoint(x: 25, y: 50), deltaY: 20, precise: true)
+        view.resetInput()
+        for _ in 0..<20 { view.scroll(at: .zero, deltaY: -2, precise: true) }
+        view.bind(frameID: "current") { _ in Issue.record("같은 화면의 대기 입력이 바뀜"); return false }
+        // 다른 앱 시험이 메인 스레드를 점유하는 시간까지 허용한다.
+        let deadline = ContinuousClock.now + .seconds(8)
+        while pixels.isEmpty && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(pixels == [40])
+        view.scroll(at: .zero, deltaY: 1, precise: false)
+        #expect(pixels == [40, -40])
+    }
 }

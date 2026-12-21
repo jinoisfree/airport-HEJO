@@ -26,15 +26,25 @@ window.taps = 0;
 field.onclick = e => { if(e.isTrusted) taps++ };
 </script>"""
 
+# 연속 휠 시험에서는 맞춤법 밑줄 변동을 없애고 스크롤마다 다른 픽셀이 보이게 한다.
+SCROLL_HTML = HTML.replace(b"</script>", b"""
+field.spellcheck = false;
+pane.firstElementChild.style.background = 'linear-gradient(white, navy)';
+window.wheels = [];
+pane.addEventListener('wheel', e => { if(e.isTrusted) wheels.push(e.deltaY) }, {passive:true});
+</script>""")
 
+
+@pytest.mark.parametrize("html,deltas", [(HTML, [120]), (SCROLL_HTML, [120, 160, -80])],
+                         ids=["single", "continuous"])
 @pytest.mark.parametrize("manual", [False, True])
 @async_test
-async def test_help_on_same_document_and_delivery(tmp_path, monkeypatch, caplog, manual):
+async def test_help_on_same_document_and_delivery(tmp_path, monkeypatch, caplog, manual, html, deltas):
     root = tmp_path / "hermes_root"
     root.mkdir(mode=0o700)
     monkeypatch.setenv("HERMES_HOME", str(root))
     monkeypatch.delenv("HERMES_DASHBOARD_SESSION_TOKEN", raising=False)
-    async with existing_tab(HTML) as (conn, session, endpoint, binding):
+    async with existing_tab(html) as (conn, session, endpoint, binding):
         monkeypatch.setattr(browser_cdp, "cdp_url_for", lambda _: endpoint)
         async with gateway(root) as (call, env, topic):
             [reply] = [m for m in await messages(env, topic) if m["author_kind"] == "agent"]
@@ -63,14 +73,17 @@ async def test_help_on_same_document_and_delivery(tmp_path, monkeypatch, caplog,
                 assert await _evaluate(conn, session, "[taps,field.value]") == (
                     [2, "previewsample"] if secure else [1, "preview"])
                 before = await _evaluate(conn, session, "pane.scrollTop")
-                await apply(scroll=120, x=.8, y=.67)
+                for delta in deltas:
+                    await apply(scroll=delta, x=.8, y=.67)
                 async with asyncio.timeout(3):
                     while True:
                         pane, page = await _evaluate(conn, session, "[pane.scrollTop, scrollY]")
                         assert page == 0
-                        if pane == before + 120:
+                        if pane == before + sum(deltas):
                             break
                         await asyncio.sleep(.02)
+                if len(deltas) > 1:
+                    assert await _evaluate(conn, session, "wheels") == deltas * (2 if secure else 1)
 
             if manual:
                 await take_preview(env, preview)

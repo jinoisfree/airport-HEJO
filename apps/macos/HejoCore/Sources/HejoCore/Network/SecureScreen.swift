@@ -60,16 +60,46 @@ public enum SecureScreenState: Sendable, Equatable, CustomStringConvertible, Cus
         return String(port) == raw
     }
 
-    fileprivate static func decode(_ body: Data) -> Self? {
-        guard body.count <= 32 * 1024 * 1024,
-              case .object(let fields)? = try? JSONDecoder().decode(JSONValue.self, from: body) else { return nil }
-        guard case .string(let origin)? = fields["origin"], validDocumentOrigin(origin) else { return nil }
-        if fields["state"] == .string("confirm"), fields.count == 3,
-           case .string(let id)? = fields["confirmation_id"], SecureScreenFrame.validID(id) {
-            return .confirm(origin: origin, confirmationID: id)
+    // 모르는 필드도 allKeys에 포함해 확인 응답과 화면 응답이 섞이면 거부한다.
+    private struct Key: CodingKey, ExpressibleByStringLiteral {
+        let stringValue: String
+        var intValue: Int? { nil }
+        init?(intValue: Int) { return nil }
+        init(stringValue: String) { self.stringValue = stringValue }
+        init(stringLiteral value: String) { self.stringValue = value }
+    }
+
+    private struct Response: Decodable {
+        let state: SecureScreenState
+
+        init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: Key.self)
+            let invalid = HejoError.decoding("전용 인증 화면 형식 오류")
+            let origin = try fields.decode(String.self, forKey: "origin")
+            guard validDocumentOrigin(origin) else { throw invalid }
+            if fields.contains("state") {
+                guard fields.allKeys.count == 3, try fields.decode(String.self, forKey: "state") == "confirm"
+                else { throw invalid }
+                let id = try fields.decode(String.self, forKey: "confirmation_id")
+                guard SecureScreenFrame.validID(id) else { throw invalid }
+                state = .confirm(origin: origin, confirmationID: id)
+                return
+            }
+            guard fields.allKeys.count == 5 else { throw invalid }
+            let id = try fields.decode(String.self, forKey: "frame_id")
+            guard SecureScreenFrame.validID(id) else { throw invalid }
+            let width = try fields.decode(Double.self, forKey: "width")
+            let height = try fields.decode(Double.self, forKey: "height")
+            let png = try fields.decode(Data.self, forKey: "png")
+            guard let frame = SecureScreenFrame.decode(png, id: id, width: width, height: height, origin: origin)
+            else { throw invalid }
+            state = .frame(frame)
         }
-        guard let frame = SecureScreenFrame.decode(fields, origin: origin) else { return nil }
-        return .frame(frame)
+    }
+
+    fileprivate static func decode(_ body: Data) -> Self? {
+        guard body.count <= 32 * 1024 * 1024 else { return nil }
+        return try? JSONDecoder().decode(Response.self, from: body).state
     }
 }
 
@@ -92,14 +122,10 @@ public struct SecureScreenFrame: Sendable, Equatable, CustomStringConvertible, C
             && !id.unicodeScalars.contains(where: { $0.properties.isWhitespace })
     }
 
-    fileprivate static func decode(_ fields: [String: JSONValue], origin: String) -> Self? {
-        guard fields.count == 5,
-              case .string(let id)? = fields["frame_id"], validID(id),
-              case .string(let encoded)? = fields["png"],
-              let png = Data(base64Encoded: encoded), let size = SecureInputPNG.size(png),
+    fileprivate static func decode(_ png: Data, id: String, width: Double, height: Double, origin: String) -> Self? {
+        guard let size = SecureInputPNG.size(png),
               size.width <= maxPixels / size.height,
-              fields["width"] == .number(Double(size.width)),
-              fields["height"] == .number(Double(size.height)),
+              width == Double(size.width), height == Double(size.height),
               png.suffix(12).elementsEqual([0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130]),
               let source = CGImageSourceCreateWithData(png as CFData, nil),
               CGImageSourceGetCount(source) == 1,
@@ -120,6 +146,7 @@ extension PluginClient {
 
     public func secureInputScreenState(id: String, control: SecureScreenControl) async throws -> SecureScreenState {
         let body = try await sendScreen(id: id, body: nil, control: control)
+        try Task.checkCancellation()
         guard let state = SecureScreenState.decode(body) else {
             throw HejoError.decoding("전용 인증 화면 형식 오류")
         }

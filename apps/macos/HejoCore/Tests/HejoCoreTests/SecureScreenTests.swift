@@ -15,6 +15,13 @@ struct SecureScreenTests {
         server.stub(.response(status: 200, headers: ["Cache-Control": "private, no-store"], body: Data(json.utf8)))
     }
 
+    @Test("취소된 화면 조회는 뒤늦게 도착한 응답을 디코딩하지 않는다")
+    func cancelledRead() async {
+        let client = PluginClient(credential: .sessionCookie("hermes_session_at=sample"), transport: CancelledScreenTransport())
+        let read = Task { try await client.secureInputScreenState(id: "s", control: .init(id: "s")) }
+        await #expect(throws: CancellationError.self) { try await read.value }
+    }
+
     @Test("전용 화면 조회와 두 입력 형식은 쿼리·캐시 없이 전송하고 완료는 기존 경로로 보낸다")
     func lifecycle() async throws {
         let control = SecureScreenControl(id: "sin_1")
@@ -136,7 +143,8 @@ struct SecureScreenTests {
     func invalidResponses() async {
         for (old, new) in [("frame_example_1", ""), ("frame_example_1", "a\\nb"), ("iVBOR", "ZZZZZ"),
                            ("rkJggg==", ""), (#""width":1"#, #""width":2"#), (#""height":1"#, #""height":true"#),
-                           ("}", #","extra":0}"#)] {
+                           (#""width":1"#, #""width":"1""#), ("rkJggg==", "rkJggg!!"),
+                           ("}", #","extra":0}"#), ("}", #","state":null}"#)] {
             success(frame.replacingOccurrences(of: old, with: new))
             await #expect(throws: HejoError.self) { try await api.secureInputScreen(id: "sin_1", control: .init(id: "sin_1")) }
         }

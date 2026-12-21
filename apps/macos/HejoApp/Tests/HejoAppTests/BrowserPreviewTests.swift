@@ -16,6 +16,7 @@ struct BrowserPreviewTests {
             #expect(!preview.actionsEnabled && preview.control == nil)
         }
         #expect(preview.control != nil && !preview.directTouch && preview.frame == nil)
+        #expect(preview.displayedImage != nil && preview.frameID == nil && !preview.actionsEnabled)
         await preview.refreshFrame { try interactiveFrame(id: "frm_a.2") }
         #expect(preview.directTouch && preview.actionsEnabled)
         return preview
@@ -60,6 +61,7 @@ struct BrowserPreviewTests {
         }
         let refresh: @MainActor () async -> Void = {
             #expect(preview.control != nil && !preview.actionsEnabled)
+            #expect(preview.displayedImage != nil && preview.frameID == nil)
             await preview.refreshFrame { try interactiveFrame(id: "frm_a.3") }
         }
         let first = preview.enqueue(.key("Tab"), frameID: "frm_a.2", send: send, refresh: refresh)
@@ -68,6 +70,44 @@ struct BrowserPreviewTests {
         while preview.draining { await Task.yield() }
         #expect(sends == 1 && preview.control != nil && preview.directTouch)
         #expect(preview.notice != nil)
+    }
+
+    @Test func transientReadFreezesOnlyUntilNextRead() async throws {
+        let preview = BrowserPreview()
+        let idle = preview.pollDelay(enlarged: false)
+        await preview.refreshFrame { try interactiveFrame() }
+        let first = try #require(preview.frame)
+        let active = preview.pollDelay(enlarged: false)
+        #expect(preview.pollDelay(enlarged: true) < active && active < idle)
+        preview.paused = true
+        #expect(preview.pollDelay(enlarged: true) == idle)
+        preview.paused = false
+        await preview.refreshFrame { throw HejoError.connectionFailed(.timeout) }
+        #expect(preview.displayedImage === first && preview.reconnecting)
+        #expect(preview.frameID == nil && preview.viewport == nil && !preview.actionsEnabled)
+        #expect(preview.pollDelay(enlarged: false) < active)
+        await preview.refreshFrame { try interactiveFrame(id: "frm_2") }
+        #expect(!preview.reconnecting && preview.actionsEnabled && preview.frameID == "frm_2")
+        for _ in 0..<2 { await preview.refreshFrame { throw URLError(.timedOut) } }
+        #expect(preview.displayedImage == nil && preview.pollDelay(enlarged: true) == idle)
+    }
+
+    @Test func frozenImageIsDiscardedOnEmptyStaleOrForbiddenRead() async throws {
+        let preview = try await manualPreview()
+        await preview.refreshFrame { throw URLError(.timedOut) }
+        #expect(preview.reconnecting && !preview.directTouch)
+        await preview.refreshFrame { nil }
+        #expect(preview.displayedImage == nil)
+        await preview.refreshFrame { try interactiveFrame() }
+        await preview.refreshFrame { throw URLError(.networkConnectionLost) }
+        await preview.refreshFrame {
+            throw HejoError.conflict(.other, ServerMessage(code: "preview_stale"))
+        }
+        #expect(preview.displayedImage == nil && preview.control == nil)
+        await preview.refreshFrame { try interactiveFrame() }
+        await preview.refreshFrame { throw URLError(.timedOut) }
+        await preview.refreshFrame { throw HejoError.forbidden(ServerMessage()) }
+        #expect(preview.displayedImage == nil && !preview.polling)
     }
 
     @Test func closingDuringTakeOrReadCannotRestoreControl() async throws {

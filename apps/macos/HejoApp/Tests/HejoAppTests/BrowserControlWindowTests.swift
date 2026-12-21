@@ -5,6 +5,14 @@ import Testing
 
 @MainActor
 struct BrowserControlWindowTests {
+    @Test func decodedPreviewRequiresTheAdvertisedPixelSize() throws {
+        let png = try #require(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="))
+        let origin = "https://example.com"
+        #expect(BrowserFrameImage.decode(png, origin: origin, width: 1, height: 1) != nil)
+        #expect(BrowserFrameImage.decode(png, origin: origin, width: 2, height: 1) == nil)
+        #expect(BrowserFrameImage.decode(Data(), origin: origin, width: 1, height: 1) == nil)
+    }
+
     private struct Page: View {
         let number: Int
         var body: some View { Text(String(number)) }

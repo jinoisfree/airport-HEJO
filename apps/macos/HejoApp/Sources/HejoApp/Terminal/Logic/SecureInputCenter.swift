@@ -84,12 +84,21 @@ final class SecureInputCenter {
         var customMirror: Mirror { Mirror(self, children: [:]) }
     }
     private(set) var screens: [String: ScreenState] = [:]
+    private(set) var decodedScreens: [String: BrowserFrameImage] = [:]
     private(set) var refreshingScreens: Set<String> = []
     private(set) var screenDeadlines: [String: Date] = [:]
+    // 전송·완료에는 screens의 ready만 사용한다. 일시 오류 때 보이는 그림은 기한을 연장하지 않는다.
+    private var previews: [String: (frame: SecureScreenFrame, until: Date)] = [:]
+    @ObservationIgnored private var previewTimers: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var activeUntil: [String: Date] = [:]
     @ObservationIgnored private var controls: [String: SecureScreenControl] = [:]
     @ObservationIgnored private var pendingInputs: [String: [ScreenInput]] = [:]
     private(set) var controlling: Set<String> = []
     nonisolated static let screenInterval: Duration = .seconds(1)
+    private static let idleInterval: Duration = .milliseconds(600)
+    private static let activeInterval: Duration = .milliseconds(180)
+    private static let activeWindow: TimeInterval = 1.5
+    private static let previewTTL: TimeInterval = 1
     static let screenTTL: TimeInterval = 15
     static let screenExpired = "화면이 만료됐습니다. 새 화면을 받아 주세요."
     static let screenChanged = "화면이 바뀌어 입력을 멈췄습니다. 같은 탭을 다시 확인합니다."
@@ -194,13 +203,25 @@ final class SecureInputCenter {
         guard let client, let topicID else { return }
         refreshGeneration += 1
         let started = refreshGeneration, generation = generation
-        let result = try? await client.secureInputs(topicID: topicID)
+        let result: [SecureInputRequest]?
+        do {
+            result = try await client.secureInputs(topicID: topicID)
+        } catch {
+            guard started == refreshGeneration, generation == self.generation else { return }
+            switch error {
+            case HejoError.unauthorized, HejoError.forbidden:
+                for item in items where item.mode == .screen { purgePicture(item.id) }
+            default: break
+            }
+            result = nil
+        }
         guard started == refreshGeneration, generation == self.generation else { return }
         if result == nil {
             for item in items where item.mode == .screen && !sending.contains(item.id) {
                 // 목록 조회 실패 시 화면과 대기 입력은 지우되 진행 중인 기기의 제어 증명은 바꾸지 않는다.
                 let id = item.id
                 discardPending(id)
+                clearPreview(id)
                 screens[id] = nil
                 refreshingScreens.remove(id)
                 loadTokens[id] = nil
@@ -327,8 +348,10 @@ final class SecureInputCenter {
         noticeGeneration += 1
         notice = nil
         if keepFrame { return noticeGeneration }
-        if keepingControl { screens[item.id] = nil }
-        else { purgePicture(item.id) }
+        if keepingControl {
+            clearPreview(item.id)
+            screens[item.id] = nil
+        } else { purgePicture(item.id) }
         return noticeGeneration
     }
 
@@ -419,11 +442,44 @@ final class SecureInputCenter {
         purgePicture(item.id)
     }
 
+    func displayFrame(_ item: SecureInputRequest) -> SecureScreenFrame? {
+        let time = now()
+        guard items.contains(item), time < item.expiresAt else { return nil }
+        if case .ready(let frame, let until) = screens[item.id], time < until { return frame }
+        guard let preview = previews[item.id], time < preview.until else { return nil }
+        return preview.frame
+    }
+
+    private func holdPreview(_ id: String) {
+        let time = now()
+        guard case .ready(let frame, let until) = screens[id], time < until else { return }
+        let duration = min(Self.previewTTL, until.timeIntervalSince(time))
+        previews[id] = (frame, time.addingTimeInterval(duration))
+        previewTimers[id] = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(duration)) } catch { return }
+            guard !Task.isCancelled else { return }
+            self?.clearPreview(id)
+        }
+    }
+
+    private func clearPreview(_ id: String) {
+        previewTimers.removeValue(forKey: id)?.cancel()
+        if previews[id] != nil { previews[id] = nil }
+        if decodedScreens[id] != nil { decodedScreens[id] = nil }
+    }
+
     /// 카드 한 장에서만 반복한다. 승인 대기 중에도 최신 확인 번호를 받는다.
     func followScreen(_ item: SecureInputRequest, interval: Duration = screenInterval) async {
         await loadScreen(item)
         while !Task.isCancelled, controls[item.id] != nil {
-            do { try await Task.sleep(for: interval) } catch { return }
+            let delay: Duration
+            if case .ready = screens[item.id] {
+                let active = (activeUntil[item.id] ?? .distantPast) > now()
+                delay = min(interval, active ? Self.activeInterval : Self.idleInterval)
+            } else {
+                delay = interval
+            }
+            do { try await Task.sleep(for: delay) } catch { return }
             guard !Task.isCancelled, controls[item.id] != nil else { return }
             switch screens[item.id] {
             case .ready, .confirm, .message, nil: await loadScreen(item)
@@ -455,15 +511,23 @@ final class SecureInputCenter {
             let state: SecureScreenState
             do {
                 state = try await client.secureInputScreenState(id: id, control: control)
-            } catch let error as HejoError where firstLoad && error.secureInputFailure == .stale {
-                // 최초 연결 중 탭이 준비되지 않은 경우에만 같은 제어권으로 한 번 더 조회한다.
+            } catch let error as HejoError where error.secureInputFailure == .stale {
+                // 탭 전환과 제어권 상실을 구별할 수 없다. 그림과 입력을 먼저 지우고 같은 증명으로만 한 번 재조회한다.
                 guard loadTokens[id] == token else { return }
-                try await Task.sleep(for: Self.screenInterval)
+                let canRetry: Bool
+                if case .ready = screens[id] { canRetry = true } else { canRetry = firstLoad }
+                discardPending(id)
+                clearPreview(id)
+                screens[id] = .message(Self.screenChanged)
+                guard canRetry else { throw error }
+                if firstLoad { try await Task.sleep(for: Self.activeInterval) }
                 guard loadTokens[id] == token else { return }
-                guard !Task.isCancelled, now() < deadline else { throw error }
+                guard !Task.isCancelled, now() < deadline, !expireScreen(item) else { throw error }
                 state = try await client.secureInputScreenState(id: id, control: control)
             }
-            guard loadTokens[id] == token else { return }
+            guard loadTokens[id] == token, !expireScreen(item) else { return }
+            let decoded = await BrowserFrameImage.prepare(state, previous: decodedScreens[id])
+            guard loadTokens[id] == token, !expireScreen(item) else { return }
             loadTokens[id] = nil
             refreshingScreens.remove(id)
             guard !Task.isCancelled, now() < deadline else {
@@ -472,28 +536,47 @@ final class SecureInputCenter {
                 return
             }
             screenDeadlines[id] = deadline
+            if previews[id] != nil { clearPreview(id) }
             switch state {
             case .confirm(let origin, let confirmationID):
                 discardPending(id)
+                decodedScreens[id] = nil
                 screens[id] = .confirm(origin: origin, confirmationID: confirmationID)
             case .frame(let frame):
-                if case .ready(let previous, _) = screens[id],
-                   previous.origin != frame.origin || (!afterInput && previous.png != frame.png) {
-                    discardPending(id)
+                if case .ready(let previous, _) = screens[id] {
+                    let changed = previous.png != frame.png
+                    if previous.origin != frame.origin || (!afterInput && changed) { discardPending(id) }
+                    if afterInput || changed { activeUntil[id] = now().addingTimeInterval(Self.activeWindow) }
+                } else {
+                    activeUntil[id] = now().addingTimeInterval(Self.activeWindow)
                 }
+                decodedScreens[id] = decoded
                 screens[id] = .ready(frame, until: deadline)
                 if !afterInput { drainInputs(item) }
             }
         } catch {
             guard loadTokens[id] == token else { return }
             let failure = (error as? HejoError)?.secureInputFailure
-            // 첫 화면을 받은 기기만 전환 중의 stale 뒤 남은 시간 안에 수동으로 재조회할 수 있다.
+            if expireScreen(item) { return }
+            if case HejoError.connectionFailed = error, !Task.isCancelled {
+                holdPreview(id)
+            } else {
+                clearPreview(id)
+            }
+            // 첫 화면을 받은 기기만 전환 중의 stale 뒤 남은 시간 안에 재조회할 수 있다.
             if failure == .stale, let previous = screenDeadlines[id], now() < previous {
                 discardPending(id)
                 loadTokens[id] = nil
                 refreshingScreens.remove(id)
                 screens[id] = .message(Self.screenChanged)
                 return
+            }
+            switch error {
+            case HejoError.unauthorized, HejoError.forbidden:
+                purgePicture(id)
+                screens[id] = .message(Self.screenUnavailable)
+                return
+            default: break
             }
             if failure == .notFound || failure == .unconfirmed {
                 purgePicture(id)
@@ -598,7 +681,7 @@ final class SecureInputCenter {
         }
     }
 
-    /// 시작·승인·입력을 모두 전송 전에 소비한다. 성공 시에만 한 번 새로 읽는다.
+    /// 승인·입력을 전송 전에 소비한다. 직접 입력의 stale은 입력을 버리고 화면만 다시 읽는다.
     private func sendScreen(
         _ item: SecureInputRequest, keepFrame: Bool = false,
         call: @MainActor (any SecureScreenService, SecureScreenControl) async throws -> Void
@@ -619,6 +702,15 @@ final class SecureInputCenter {
             if failure == .stale || (error as? HejoError)?.isSecureInputNotDelivered == true {
                 guard loadTokens[id] == token else { return }
                 loadTokens[id] = nil
+                discardPending(id)
+                if expireScreen(item) { return }
+                if keepFrame && failure == .stale {
+                    holdPreview(id)
+                    screens[id] = .message(Self.screenChanged)
+                    await loadScreen(item, afterInput: true)
+                    return
+                }
+                clearPreview(id)
                 screens[id] = .message(failure == .stale ? Self.screenChanged : Self.invalidValueNotice)
             } else {
                 close(item, generation: generation)
@@ -716,6 +808,11 @@ final class SecureInputCenter {
     /// 카드 화면을 떠날 때(뷰가 사라짐·보이는 주제가 바뀜) 화면과 `TerminalModel`이 부른다.
     func purgePictures() {
         pendingInputs.removeAll()
+        previewTimers.values.forEach { $0.cancel() }
+        previewTimers.removeAll()
+        previews.removeAll()
+        decodedScreens.removeAll()
+        activeUntil.removeAll()
         controls.removeAll()
         screenDeadlines.removeAll()
         refreshingScreens.removeAll()
@@ -731,6 +828,8 @@ final class SecureInputCenter {
 
     private func purgePicture(_ id: String) {
         discardPending(id)
+        clearPreview(id)
+        activeUntil[id] = nil
         controls[id] = nil
         screenDeadlines[id] = nil
         refreshingScreens.remove(id)
@@ -744,7 +843,10 @@ final class SecureInputCenter {
     }
 
     /// 시험이 메모리에 그림 자료가 남았는지 본다.
-    var holdsPictureData: Bool { !pictureKeys.isEmpty || !selections.isEmpty || !images.isEmpty || !screens.isEmpty }
+    var holdsPictureData: Bool {
+        !pictureKeys.isEmpty || !selections.isEmpty || !images.isEmpty || !screens.isEmpty
+            || !previews.isEmpty || !decodedScreens.isEmpty
+    }
 
     // MARK: 표시 도우미
 

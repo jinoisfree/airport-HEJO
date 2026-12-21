@@ -208,12 +208,17 @@ struct SecureInputCard: View {
 private struct BrowserHelpRequest: View {
     let center: SecureInputCenter
     let item: SecureInputRequest
+    @Environment(\.palette) private var palette
     @Local private var enlarged = false
     @Local private var started = false
 
     var body: some View {
         HStack {
-            Label(item.label, systemImage: "hand.tap").lineLimit(2)
+            Image(systemName: "hand.tap.fill").foregroundStyle(palette.accent)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("도움이 필요해요 · AI 대기 중").font(.system(size: 12, weight: .semibold))
+                Text(verbatim: item.label).font(.caption).foregroundStyle(palette.cardSubtle).lineLimit(2)
+            }
             Spacer()
             Button(started ? "크게 보기" : "권한 가져오기") {
                 started = true
@@ -223,7 +228,11 @@ private struct BrowserHelpRequest: View {
             Button("취소") { Task { await center.cancel(item) } }
                 .disabled(center.sending.contains(item.id))
         }
-        .browserControlWindow(isPresented: $enlarged, title: "브라우저") {
+        .padding(10)
+        .foregroundStyle(palette.cardInk)
+        .background(palette.cardBackground, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(palette.accent.opacity(0.6)))
+        .browserControlWindow(isPresented: $enlarged, title: "HEJO · 브라우저") {
             BrowserHelpPreview(center: center, item: item, enlarged: $enlarged)
         }
         .onChange(of: item, initial: true) { _, request in

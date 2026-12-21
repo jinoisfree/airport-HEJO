@@ -2,6 +2,19 @@ import Foundation
 import Testing
 @testable import HejoCore
 
+/// 조회를 취소한 직후 전송 계층이 이미 받은 응답을 돌려주는 경우.
+struct CancelledScreenTransport: HTTPTransport {
+    func send(_ request: URLRequest) async throws -> HTTPResponse {
+        #expect(request.httpMethod == "GET")
+        withUnsafeCurrentTask { $0?.cancel() }
+        return HTTPResponse(status: 200, headers: ["Cache-Control": "no-store"], body: Data("{}".utf8))
+    }
+
+    func openStream(_ request: URLRequest) async throws -> HTTPStream {
+        throw URLError(.unsupportedURL)
+    }
+}
+
 /// URLSession이 리디렉션을 따라가면 두 번째 요청도 이 대역에 도착한다.
 private final class KeypadRedirect: URLProtocol, @unchecked Sendable {
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -142,6 +155,13 @@ struct BrowserPreviewTests {
                 Issue.record(error)
             }
         }
+    }
+
+    @Test("취소된 미리보기 조회는 뒤늦게 도착한 빈 응답을 표시하지 않는다")
+    func cancelledRead() async {
+        let client = PluginClient(credential: .sessionCookie("hermes_session_at=sample"), transport: CancelledScreenTransport())
+        let read = Task { try await client.browserPreviewFrame(topicID: "t", deliveryID: "d") }
+        await #expect(throws: CancellationError.self) { try await read.value }
     }
 
     @Test("73차 선택 필드 frame_id·width·height 디코드")

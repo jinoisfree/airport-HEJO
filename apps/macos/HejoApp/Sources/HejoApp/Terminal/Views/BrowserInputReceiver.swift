@@ -6,11 +6,12 @@ import SwiftUI
 struct BrowserInputReceiver: NSViewRepresentable {
     let send: @MainActor (SecureInputCenter.ScreenInput) -> Bool
     let onBlur: @MainActor () -> Void
+    var frameID: String?
 
     func makeNSView(context: Context) -> BrowserInputEventView { BrowserInputEventView() }
 
     func updateNSView(_ view: BrowserInputEventView, context: Context) {
-        view.send = send
+        view.bind(frameID: frameID, send: send)
         view.onBlur = onBlur
     }
 
@@ -23,12 +24,26 @@ struct BrowserInputReceiver: NSViewRepresentable {
 
 /// 현재 화면을 클릭한 동안만 키보드를 받는다. 편집기나 실행 취소 기록 없이 조합 중인 글자만 둔다.
 final class BrowserInputEventView: NSView, @MainActor NSTextInputClient {
-    var send: (@MainActor (SecureInputCenter.ScreenInput) -> Bool)?
+    private var boundFrame: String?
+
+    // SwiftUI가 같은 화면을 다시 그릴 때 처리 중인 트랙패드 이동량을 잃지 않는다.
+    func bind(frameID: String?, send: @escaping @MainActor (SecureInputCenter.ScreenInput) -> Bool) {
+        guard frameID == nil || frameID != boundFrame || self.send == nil else { return }
+        boundFrame = frameID
+        self.send = send
+    }
+    var send: (@MainActor (SecureInputCenter.ScreenInput) -> Bool)? {
+        willSet { discardScroll() }
+    }
     var onBlur: (@MainActor () -> Void)?
     private var marked = ""
     private var selection = NSRange()
     private var anchor = CGPoint.zero
     private var keyboardActive = false
+    private var scrollPoint: CGPoint?
+    private var pendingPixels: CGFloat = 0
+    private var scrollTask: Task<Void, Never>?
+    private static let scrollLimit: CGFloat = 800
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
@@ -53,6 +68,7 @@ final class BrowserInputEventView: NSView, @MainActor NSTextInputClient {
         let local = convert(event.locationInWindow, from: nil)
         guard let point = SecureScreenLayout.normalized(local, in: bounds),
               window?.makeFirstResponder(self) == true else { return }
+        finishScroll()
         keyboardActive = false
         anchor = local
         discardComposition()
@@ -60,20 +76,67 @@ final class BrowserInputEventView: NSView, @MainActor NSTextInputClient {
     }
 
     override func scrollWheel(with event: NSEvent) {
+        if event.phase.contains(.cancelled) || event.momentumPhase.contains(.cancelled) {
+            discardScroll()
+            return
+        }
+        if event.phase.contains(.began) { finishScroll() }
         scroll(at: convert(event.locationInWindow, from: nil), deltaY: event.scrollingDeltaY,
                precise: event.hasPreciseScrollingDeltas)
+        if event.phase.contains(.ended) || event.momentumPhase.contains(.ended) { finishScroll() }
     }
 
     func scroll(at local: CGPoint, deltaY: CGFloat, precise: Bool) {
-        guard let point = SecureScreenLayout.normalized(local, in: bounds) else { return }
-        let delta = Self.scrollPixels(deltaY, precise: precise)
-        if delta != 0 { _ = send?(.wheel(delta, point)) }
+        guard deltaY.isFinite, deltaY != 0, let point = SecureScreenLayout.normalized(local, in: bounds) else { return }
+        if !precise || point != scrollPoint { finishScroll() }
+        guard precise else {
+            let delta = Self.scrollPixels(deltaY, precise: false)
+            if delta != 0 { _ = send?(.wheel(delta, point)) }
+            return
+        }
+        let pixels = Self.clampedPixels(deltaY, precise: true)
+        if abs(pendingPixels + pixels) > Self.scrollLimit { flushScroll() }
+        scrollPoint = point
+        pendingPixels += pixels
+        guard scrollTask == nil else { return }
+        // 첫 이벤트부터 한 프레임만 모아 연속 입력 중에도 주기적으로 보낸다.
+        scrollTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(16))
+            guard !Task.isCancelled else { return }
+            self?.scrollTask = nil
+            self?.flushScroll()
+        }
+    }
+
+    private func flushScroll() {
+        scrollTask?.cancel()
+        scrollTask = nil
+        let delta = Int(pendingPixels.rounded(.toNearestOrEven))
+        guard delta != 0, let point = scrollPoint else { return }
+        pendingPixels -= CGFloat(delta)
+        if send?(.wheel(delta, point)) != true { discardScroll() }
+    }
+
+    private func finishScroll() {
+        flushScroll()
+        discardScroll()
+    }
+
+    private func discardScroll() {
+        scrollTask?.cancel()
+        scrollTask = nil
+        scrollPoint = nil
+        pendingPixels = 0
     }
 
     static func scrollPixels(_ delta: CGFloat, precise: Bool) -> Int {
+        Int(clampedPixels(delta, precise: precise).rounded())
+    }
+
+    private static func clampedPixels(_ delta: CGFloat, precise: Bool) -> CGFloat {
         guard delta.isFinite else { return 0 }
         let pixelsPerLine: CGFloat = 40
-        return Int(min(800, max(-800, -delta * (precise ? 1 : pixelsPerLine))).rounded())
+        return min(scrollLimit, max(-scrollLimit, -delta * (precise ? 1 : pixelsPerLine)))
     }
 
     override func resignFirstResponder() -> Bool {
@@ -82,6 +145,7 @@ final class BrowserInputEventView: NSView, @MainActor NSTextInputClient {
     }
 
     func resetInput() {
+        discardScroll()
         keyboardActive = false
         onBlur?()
         discardComposition()
@@ -113,6 +177,7 @@ final class BrowserInputEventView: NSView, @MainActor NSTextInputClient {
         case #selector(moveDown(_:)): key = "ArrowDown"
         default: return
         }
+        finishScroll()
         _ = send?(.key(key))
     }
 
@@ -121,7 +186,10 @@ final class BrowserInputEventView: NSView, @MainActor NSTextInputClient {
         marked = ""
         selection = NSRange()
         let text = (string as? NSAttributedString)?.string ?? string as? String ?? ""
-        if SecureInputRequest.isValidValue(text, mode: .text) { _ = send?(.text(text)) }
+        if SecureInputRequest.isValidValue(text, mode: .text) {
+            finishScroll()
+            _ = send?(.text(text))
+        }
     }
 
     func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {

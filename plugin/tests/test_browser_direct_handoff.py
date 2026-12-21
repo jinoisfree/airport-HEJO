@@ -148,6 +148,46 @@ async def _switch_tab_blocks_input(tmp_path, monkeypatch, *, secure, manual=Fals
 
 
 @async_test
+async def test_changed_pixels_require_new_click_on_same_tab(tmp_path, monkeypatch):
+    root = tmp_path / "hermes_root"
+    root.mkdir(mode=0o700)
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    html = b"""<!doctype html><body><script>
+    window.events = [];
+    for (const type of ['mousedown', 'mouseup', 'click'])
+        document.addEventListener(type, e => { if (e.isTrusted) events.push(type) });
+    </script>"""
+    async with existing_tab(html) as (conn, session, endpoint, binding):
+        monkeypatch.setattr(browser_cdp, "cdp_url_for", lambda _: endpoint)
+
+        async def operate(env, topic):
+            [item] = env.runtime.service.secure_inputs.list(topic)
+            path = "/secure-inputs/" + item["id"]
+            screen = path + "/screen"
+            env.client.headers["X-Hejo-Control"] = secrets.token_hex(32)
+            first = await env.ok(await env.get(screen))
+            click = {"frame_id": first["frame_id"], "x": .5, "y": .5}
+            # 같은 문서, 초점, 위치에서 픽셀만 바뀌어도 이전 입력은 폐기한다.
+            await _evaluate(conn, session, "document.body.style.background = 'navy'")
+            stale = await env.post(screen, click)
+            assert stale.status_code == 409 and stale.json()["error"]["code"] == "secure_input_stale"
+            fresh = await env.ok(await env.get(screen))
+            assert fresh["frame_id"] != first["frame_id"] and fresh["png"] != first["png"]
+            assert await _evaluate(conn, session, "events") == []
+            click["frame_id"] = fresh["frame_id"]
+            assert await env.ok(await env.post(screen, click)) == {"applied": True}
+            assert (await env.post(screen, click)).status_code == 409
+            assert await _evaluate(conn, session, "events") == ["mousedown", "mouseup", "click"]
+            assert await env.ok(await env.post(path, {"action": "done"})) == {"state": "done"}
+
+        async with gateway(root) as (call, env, topic):
+            args = {"mode": "screen", "label": "화면 도움"}
+            assert await call("hejo_secure_input", args, operate, binding=binding) == {"status": "done"}
+        frame = (await conn.call("Page.getFrameTree", {}, session))["frameTree"]["frame"]
+        assert (frame["id"], frame["loaderId"]) == binding
+
+
+@async_test
 async def test_switch_tab_blocks_input(tmp_path, monkeypatch):
     await _switch_tab_blocks_input(tmp_path, monkeypatch, secure=True)
 

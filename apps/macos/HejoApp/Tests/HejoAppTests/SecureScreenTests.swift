@@ -1,11 +1,42 @@
 import AppKit
 import HejoCore
+import SwiftUI
 import Testing
 @testable import HejoApp
 
 @MainActor
 @Suite("전용 인증 화면 · 앱")
 struct SecureScreenTests {
+    @Test("같은 그림을 갱신할 때 입력 뷰와 그림을 그대로 쓰고 이전 식별자는 거절한다")
+    func continuousDisplay() async throws {
+        let item = try await opened()
+        defer { center.stop() }
+        let image = try #require(center.decodedScreens[item.id]?.image)
+        let controller = BrowserControlWindow()
+        defer { controller.dismiss() }
+        let content = BrowserHelpPreview(center: center, item: item, enlarged: .constant(true))
+        controller.update(title: "HEJO", isPresented: .constant(true), content: content)
+        let host = try #require(controller.window?.contentView)
+        func receiver(_ node: NSView) -> BrowserInputEventView? {
+            if let input = node as? BrowserInputEventView { return input }
+            for child in node.subviews {
+                if let input = receiver(child) { return input }
+            }
+            return nil
+        }
+        host.layoutSubtreeIfNeeded()
+        let original = try #require(receiver(host))
+        server.plugin("GET", screen, frame("second"))
+        await center.loadScreen(item)
+        controller.update(title: "HEJO", isPresented: .constant(true), content: content)
+        host.layoutSubtreeIfNeeded()
+        #expect(receiver(host) === original)
+        #expect(center.decodedScreens[item.id]?.image === image)
+        #expect(center.displayFrame(item)?.frameID == "second")
+        #expect(!center.directInput(.click(.zero), item: item, frameID: "first"))
+        #expect(server.writes.isEmpty)
+    }
+
     @Test("일시적인 연결 끊김 뒤 이전 입력을 버리고 같은 요청에서 다시 조작한다")
     func reconnectPreview() async throws {
         defer { center.stop() }
@@ -13,6 +44,8 @@ struct SecureScreenTests {
         server.plugin("GET", screen, .failure(.networkConnectionLost))
         await center.loadScreen(item)
         #expect(center.screenDeadlines.isEmpty)
+        #expect(center.displayFrame(item)?.frameID == "first")
+        #expect(!center.directInput(.key("Enter"), item: item, frameID: "first"))
         await center.applyScreen(item, frameID: "first", input: .text("example"))
         #expect(server.writes.isEmpty)
         server.plugin("GET", screen, frame("next"))
@@ -276,6 +309,9 @@ struct SecureScreenTests {
         server.plugin("GET", screen, .error(409, code: "secure_input_stale"))
         center.now = { [start] in start.addingTimeInterval(5) }
         await center.loadScreen(item)
+        #expect(server.sent("GET", screen).count == 3)
+        #expect(center.displayFrame(item) == nil)
+        #expect(center.decodedScreens.isEmpty)
         #expect(center.screenDeadlines[item.id] == start.addingTimeInterval(15))
         await center.applyScreen(item, frameID: "first", input: .scroll(400))
         #expect(server.writes.isEmpty)
@@ -286,6 +322,51 @@ struct SecureScreenTests {
             return
         }
         #expect(next.frameID == "next")
+    }
+
+    @Test("직접 입력이 거절되면 대기 입력도 버리고 새 화면을 받는 동안만 표시한다",
+          arguments: ["ready", "dismiss", "stale", "confirm", "forbidden", "expired", "timeout"])
+    func recoverDirectInput(_ outcome: String) async throws {
+        defer { center.stop() }
+        let item = try await opened()
+        let stale = MockReply.error(409, code: "secure_input_stale")
+        server.plugin("POST", screen, stale)
+        switch outcome {
+        case "stale": server.plugin("GET", screen, stale)
+        case "forbidden": server.plugin("GET", screen, .error(403, code: "forbidden"))
+        case "confirm":
+            let body = #"{"state":"confirm","origin":"https://login.example.com","confirmation_id":"confirm1"}"#
+            server.plugin("GET", screen, .jsonWithHeaders(200, body, ["Cache-Control": "no-store"]))
+        default: server.plugin("GET", screen, frame("next"))
+        }
+        let gate = server.gate("GET", screen)
+        defer { gate.open() }
+        try #require(center.directInput(.text("예"), item: item, frameID: "first"))
+        try #require(center.directInput(.key("Backspace"), item: item, frameID: "first"))
+        try #require(await waitUntil { server.sent("GET", screen).count == 2 })
+        #expect(center.displayFrame(item)?.frameID == "first")
+        #expect(!center.directInput(.key("Enter"), item: item, frameID: "first"))
+        await center.finish(item)
+        switch outcome {
+        case "dismiss": center.dismissScreen(item)
+        case "expired":
+            center.now = { [start] in start.addingTimeInterval(15) }
+            #expect(center.expireScreen(item))
+        case "timeout":
+            #expect(await waitUntil(timeout: .seconds(3)) { center.displayFrame(item) == nil })
+            #expect(center.decodedScreens.isEmpty)
+        default: break
+        }
+        gate.open()
+        try #require(await waitUntil { center.controlling.isEmpty })
+        #expect(server.writes.count == 1)
+        #expect(server.sent("GET", screen).count == 2)
+        if outcome == "ready" || outcome == "timeout" {
+            #expect(center.displayFrame(item)?.frameID == "next")
+        } else {
+            #expect(center.displayFrame(item) == nil)
+            #expect(center.decodedScreens.isEmpty)
+        }
     }
 
     @Test("미리보기 차단은 카드가 생길 때와 닫힐 때 한 번씩만 바뀐다")

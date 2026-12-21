@@ -1,6 +1,47 @@
 import AppKit
 import HejoCore
+import ImageIO
 import SwiftUI
+
+/// 현재 화면에만 속한다. 동일한 PNG의 식별자가 갱신돼도 다시 디코딩하지 않는다.
+struct BrowserFrameImage: Sendable {
+    let image: CGImage
+    private let png: Data
+    private let origin: String
+
+    nonisolated static func prepare(_ state: SecureScreenState, previous: Self?) async -> Self? {
+        guard case .frame(let frame) = state, !Task.isCancelled else { return nil }
+        if let previous, previous.origin == frame.origin, previous.png == frame.png { return previous }
+        return decode(frame.png, origin: frame.origin, width: frame.width, height: frame.height)
+    }
+
+    nonisolated static func decode(_ data: Data, origin: String, width: Int, height: Int) -> Self? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              CGImageSourceGetCount(source) == 1,
+              let image = CGImageSourceCreateImageAtIndex(source, 0, [
+                  kCGImageSourceShouldCacheImmediately: true
+              ] as CFDictionary),
+              image.width == width, image.height == height else { return nil }
+        return Self(image: image, png: data, origin: origin)
+    }
+}
+
+struct BrowserOwnerBadge: View {
+    let text: String
+    let active: Bool
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Circle().fill(active ? palette.ok : palette.accent).frame(width: 6, height: 6)
+            Text(verbatim: text).font(.system(size: 11, weight: .semibold)).lineLimit(1)
+        }
+        .foregroundStyle(palette.cardInk)
+        .padding(.horizontal, 9).padding(.vertical, 4)
+        .background(palette.agentBubble, in: Capsule())
+        .overlay(Capsule().strokeBorder(palette.agentBubbleBorder))
+    }
+}
 
 /// 표시와 클릭에 같은 사각형을 쓴다. 원점은 좌상단이고 오른쪽·아래 경계는 포함하지 않는다.
 enum SecureScreenLayout {
@@ -23,6 +64,7 @@ enum SecureScreenLayout {
 struct BrowserPreviewCanvas: View {
     let image: CGImage
     let documentID: String?
+    let frameID: String?
     let enabled: Bool
     let send: @MainActor (SecureInputCenter.ScreenInput) -> Bool
     let onBlur: @MainActor () -> Void
@@ -36,7 +78,7 @@ struct BrowserPreviewCanvas: View {
                 .frame(width: rect.width, height: rect.height)
                 .overlay {
                     if enabled {
-                        BrowserInputReceiver(send: send, onBlur: onBlur).id(documentID)
+                        BrowserInputReceiver(send: send, onBlur: onBlur, frameID: frameID).id(documentID)
                     }
                 }
                 .position(x: rect.midX, y: rect.midY)
@@ -53,57 +95,100 @@ struct BrowserHelpPreview: View {
     @Environment(\.palette) private var palette
 
     var body: some View {
-        VStack(spacing: 8) {
-            HStack {
-                Label("도움이 필요해요", systemImage: "hand.tap").font(.headline)
-                Text(verbatim: item.label).lineLimit(2)
-                Spacer()
-                Button("작게 보기") { enlarged = false }
+        let frame = center.displayFrame(item)
+        let decoded = center.decodedScreens[item.id]
+        let interactive = ready && decoded != nil
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Image(systemName: "airplane").foregroundStyle(palette.accent)
+                Text(verbatim: item.label).font(.system(size: 13, weight: .semibold))
+                    .lineLimit(1).help(item.label)
+                Spacer(minLength: 4)
+                BrowserOwnerBadge(text: interactive ? "사용자 조작 중" : status, active: interactive)
+                Button { enlarged = false } label: {
+                    Image(systemName: "arrow.down.right.and.arrow.up.left")
+                }.buttonStyle(.plain).help("작게 보기").accessibilityLabel("작게 보기")
             }
-            Text("지금은 직접 조작이 필요해요. 처리한 뒤 ‘AI에게 권한 넘기기’를 눌러 주세요. 이어서 제가 진행할게요.")
-                .fixedSize(horizontal: false, vertical: true)
-            Group {
-                switch center.screens[item.id] {
-                case .confirm(let origin, let id):
-                    VStack(spacing: 12) {
-                        Text("사이트 주소가 바뀌었습니다. 주소를 확인하세요.")
-                        Text(verbatim: origin).font(.body.monospaced().bold())
-                        Button("이 주소에서 계속") {
-                            Task { await center.approveScreen(item, origin: origin, confirmationID: id) }
-                        }.disabled(busy)
-                    }
-                case .ready(let frame, _):
-                    Text(verbatim: frame.origin).font(.body.monospaced().bold())
-                    if let image = NSImage(data: frame.png)?.cgImage(forProposedRect: nil, context: nil, hints: nil) {
-                        BrowserPreviewCanvas(image: image, documentID: frame.origin, enabled: true,
-                            send: { input in center.directInput(input, item: item, frameID: frame.frameID) },
-                            onBlur: { center.discardPending(item.id) })
-                    } else {
-                        Text(SecureInputCenter.screenUnavailable)
-                    }
-                case .message(let message):
-                    Text(message)
-                    Button("화면 다시 확인") { Task { await center.loadScreen(item) } }.disabled(busy)
-                case .loading, nil:
-                    ProgressView("작업 중인 탭을 확인하고 있습니다")
+            .padding(.horizontal, 14).frame(height: 40)
+            HStack(spacing: 6) {
+                Image(systemName: "globe").foregroundStyle(palette.cardSubtle)
+                Text(verbatim: frame?.origin ?? "브라우저").font(.mono(12, .semibold))
+                    .lineLimit(1).truncationMode(.middle).help(frame?.origin ?? "")
+                Spacer()
+                Text("AI 대기 중").font(.system(size: 11)).foregroundStyle(palette.cardSubtle)
+            }
+            .padding(.horizontal, 14).frame(height: 28)
+            .background(palette.agentBubble)
+            ZStack {
+                palette.background
+                if let frame, let decoded {
+                    BrowserPreviewCanvas(image: decoded.image, documentID: frame.origin, frameID: frame.frameID, enabled: interactive,
+                        send: { input in center.directInput(input, item: item, frameID: frame.frameID) },
+                        onBlur: { center.discardPending(item.id) })
+                } else {
+                    placeholder
                 }
             }
-            Spacer(minLength: 0).frame(maxHeight: ready ? 0 : .infinity)
-            Text(SecureInputCenter.screenPrivacyNote).font(.caption).foregroundStyle(.secondary)
-            HStack {
-                Button("요청 취소", role: .destructive) { Task { await center.cancel(item) } }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .transaction { $0.animation = nil }
+            HStack(spacing: 10) {
+                Button("취소", role: .destructive) { Task { await center.cancel(item) } }
                     .disabled(center.sending.contains(item.id))
-                Spacer()
-                Button("AI에게 권한 넘기기") { Task { await center.finish(item) } }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(!ready || busy)
-                    .accessibilityIdentifier("chat.secureInput.screen.done")
+                Text("직접 처리한 뒤 권한을 넘겨주세요. 이어서 제가 진행할게요.")
+                    .font(.system(size: 12, weight: .medium)).lineLimit(2)
+                Spacer(minLength: 0)
+                Button { Task { await center.finish(item) } } label: {
+                    Label("AI에게 권한 넘기기", systemImage: "arrow.right.circle.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(TerminalPalette.amberInk)
+                        .padding(.horizontal, 12).frame(height: 30)
+                        .background(palette.accent, in: RoundedRectangle(cornerRadius: 8))
+                }
+                .buttonStyle(.plain)
+                .disabled(!interactive || busy)
+                .opacity(interactive ? 1 : 0.55)
+                .accessibilityIdentifier("chat.secureInput.screen.done")
             }
+            .padding(.horizontal, 14).frame(height: 46)
+            Text(SecureInputCenter.screenPrivacyNote)
+                .font(.system(size: 11)).foregroundStyle(palette.cardSubtle)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 14).padding(.bottom, 8)
         }
-        .padding(10)
         .foregroundStyle(palette.cardInk)
-        .background(palette.agentBubble)
+        .background(palette.cardBackground)
         .privacySensitive()
+    }
+
+    private var status: String {
+        switch center.screens[item.id] {
+        case .confirm: return "주소 확인 필요"
+        case .message, .ready: return "화면 확인 중"
+        default: return "연결 중"
+        }
+    }
+
+    @ViewBuilder private var placeholder: some View {
+        VStack(spacing: 12) {
+            switch center.screens[item.id] {
+            case .confirm(let origin, let id):
+                Text("사이트 주소가 바뀌었습니다. 주소를 확인하세요.")
+                Text(verbatim: origin).font(.body.monospaced().bold()).textSelection(.enabled)
+                Button("이 주소에서 계속") {
+                    Task { await center.approveScreen(item, origin: origin, confirmationID: id) }
+                }.disabled(busy)
+            case .loading, nil:
+                ProgressView("작업 중인 탭을 확인하고 있습니다")
+            default:
+                if case .message(let message) = center.screens[item.id] {
+                    Text(message)
+                } else {
+                    Text(SecureInputCenter.screenUnavailable)
+                }
+                Button("화면 다시 확인") { Task { await center.loadScreen(item) } }.disabled(busy)
+            }
+        }.padding(16).foregroundStyle(palette.ink)
     }
 
     private var ready: Bool {

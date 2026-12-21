@@ -541,6 +541,50 @@ async def test_direct_capture_waits_for_scroll_to_stop_but_input_rejects_movemen
 
 
 @async_test
+async def test_direct_scroll_settles_without_capturing_each_intermediate_position():
+    class MovingBrowser(DirectBrowser):
+        positions = iter((0, 20, 40, 60, 80))
+        offset = 0
+
+        def _answer(self, session, method, params, events):
+            if method == "Page.getLayoutMetrics":
+                self.offset = next(self.positions, 80)
+                return {"cssVisualViewport": {"clientWidth": 800, "clientHeight": 600, "pageY": self.offset}}
+            return super()._answer(session, method, params, events)
+
+    cdp = MovingBrowser()
+    async with cdp.running() as url:
+        tab = await asyncio.to_thread(browser_cdp.DirectTab, url, ("P1", "L1"), lambda: True)
+        frame = await asyncio.to_thread(tab.capture)
+        assert cdp.offset == 80 and cdp.page_methods().count("Page.captureScreenshot") == 2
+        body = {"frame_id": frame["frame_id"], "scroll": 60}
+        await asyncio.to_thread(tab.apply, body)
+        with pytest.raises(browser_cdp.ScreenStale):
+            await asyncio.to_thread(tab.apply, body)
+        assert cdp.actions == ["Input.dispatchMouseEvent"]
+
+
+@async_test
+async def test_direct_input_rejects_focus_change_during_pixel_retry():
+    class ChangingBrowser(DirectBrowser):
+        def _answer(self, session, method, params, events):
+            reply = super()._answer(session, method, params, events)
+            if method == "Page.captureScreenshot" and self.pixel == b"abc":
+                self.node_id += 1
+                self.pixel = b"\0\0\0"
+            return reply
+
+    cdp = ChangingBrowser()
+    async with cdp.running() as url:
+        tab = await asyncio.to_thread(browser_cdp.DirectTab, url, ("P1", "L1"), lambda: True)
+        frame = await asyncio.to_thread(tab.capture)
+        cdp.pixel = b"abc"
+        with pytest.raises(browser_cdp.ScreenStale):
+            await asyncio.to_thread(tab.apply, {"frame_id": frame["frame_id"], "scroll": 60})
+        assert not cdp.actions
+
+
+@async_test
 async def test_direct_tab_rejects_background_ambiguous_and_changed_pixels():
     cdp = DirectBrowser()
     async with cdp.running() as url:

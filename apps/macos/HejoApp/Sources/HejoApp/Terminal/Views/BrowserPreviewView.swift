@@ -5,6 +5,17 @@ import SwiftUI
 @MainActor @Observable
 final class BrowserPreview {
     private(set) var frame: CGImage?
+    /// 통신이 끊긴 첫 조회에 한해 표시만 유지한다. 입력과 보관에는 쓰지 않는다.
+    private var frozenImage: CGImage?
+    @ObservationIgnored private var freezeTimer: Task<Void, Never>?
+    var displayedImage: CGImage? { frame ?? frozenImage }
+    var reconnecting: Bool { frozenImage != nil }
+
+    func pollDelay(enlarged: Bool) -> Duration {
+        if reconnecting { return .milliseconds(300) }
+        guard !paused, frame != nil else { return .milliseconds(1500) }
+        return enlarged ? .milliseconds(300) : .milliseconds(650)
+    }
     /// 지금 보이는 화면의 주인 프로필(헤드 또는 위임받은 직원). 서버가 알려 주지 않으면 nil.
     private(set) var profile: String?
     /// 지금 보이는 화면의 식별자와 페이지 보이는 영역 크기(73차). 구 서버면 nil이고 그때는 누르기·숫자 입력을 숨긴다.
@@ -63,7 +74,7 @@ final class BrowserPreview {
             control = proof
             validUntil = .now + Self.controlLifetime
             notice = nil
-            invalidateFrame()
+            invalidateFrame(freeze: true)
         } catch {
             guard started == interactionGeneration, !lostAccess(error) else { return }
             invalidateFrame()
@@ -89,21 +100,45 @@ final class BrowserPreview {
         }
     }
 
-    private func invalidateFrame() {
+    private func invalidateFrame(freeze: Bool = false) {
         directTouch = false
+        freezeTimer?.cancel()
+        frozenImage = freeze ? frame : nil
+        if frozenImage != nil {
+            let limit = min(Duration.seconds(1), validUntil.map { ContinuousClock.now.duration(to: $0) } ?? .seconds(1))
+            freezeTimer = Task { @MainActor [weak self] in
+                do { try await Task.sleep(for: max(.zero, limit)) } catch { return }
+                self?.frozenImage = nil
+            }
+        }
         frame = nil
         frameID = nil
         viewport = nil
+        digits = ""
         paused = false
     }
 
     private func handleReadFailure(_ error: Error? = nil) {
-        invalidateFrame()
+        invalidateFrame(freeze: controlValid && Self.isTransient(error))
         if (error as? HejoError)?.browserPreviewFailure == .stale || !controlValid {
+            lastValid = nil
             endInteraction()
             notice = "조작 권한이 종료되었습니다."
+        } else if control == nil {
+            if !reconnecting { clear() }
         } else {
             notice = Self.reconnectNotice
+        }
+    }
+
+    private static func isTransient(_ error: Error?) -> Bool {
+        if let urlError = error as? URLError {
+            return [.timedOut, .networkConnectionLost, .notConnectedToInternet].contains(urlError.code)
+        }
+        switch error as? HejoError {
+        case .connectionFailed, .hermesUnavailable, .databaseUnavailable: return true
+        case .http(let status, _): return [502, 503, 504].contains(status)
+        default: return false
         }
     }
 
@@ -148,7 +183,9 @@ final class BrowserPreview {
                     try await send(identifier, next)
                 } catch {
                     guard started == interactionGeneration, !lostAccess(error) else { return }
-                    invalidateFrame()
+                    // 입력의 stale은 한 장의 만료일 수 있어 화면만 버리고 조회로 권한을 확인한다.
+                    let stale = (error as? HejoError)?.browserPreviewFailure == .stale
+                    invalidateFrame(freeze: controlValid && (stale || Self.isTransient(error)))
                     notice = "입력 결과를 확인할 수 없습니다. 새 화면을 확인하세요."
                     await refresh()
                     return
@@ -215,11 +252,8 @@ final class BrowserPreview {
     func clear() {
         generation += 1
         refreshing = false
-        frame = nil
+        invalidateFrame()
         profile = nil
-        frameID = nil
-        viewport = nil
-        paused = false
         endInteraction()
     }
 
@@ -257,9 +291,7 @@ final class BrowserPreview {
             result = try await fetch()
         } catch {
             guard started == generation, !Task.isCancelled else { return }
-            if !lostAccess(error) {
-                if control != nil { handleReadFailure(error) } else { clear() }
-            }
+            if !lostAccess(error) { handleReadFailure(error) }
             return
         }
         guard started == generation, !Task.isCancelled else { return }
@@ -272,7 +304,7 @@ final class BrowserPreview {
         }
         // 일시정지 중에도 전용 탭 종료나 권한 상실을 반영한다.
         guard let result, let image else {
-            if control != nil { handleReadFailure() } else { clear() }
+            handleReadFailure()
             return
         }
         if control != nil {
@@ -287,6 +319,8 @@ final class BrowserPreview {
         }
         hasShownFrame = true
         if !paused {
+            freezeTimer?.cancel()
+            frozenImage = nil
             frame = image
             profile = result.profile
             if !privateInteraction && !directTouch { lastValid = (image, result.profile) }
@@ -439,7 +473,7 @@ struct BrowserPreviewView: View {
                     }
                     if preview.control != nil {
                         Text("확대 창에서 직접 조작 중입니다.").font(.caption).padding()
-                    } else if let frame = preview.frame {
+                    } else if let frame = preview.displayedImage {
                         Image(decorative: frame, scale: 1)
                             .resizable().scaledToFit()
                             .frame(maxHeight: 230)
@@ -461,12 +495,12 @@ struct BrowserPreviewView: View {
                 .browserControlWindow(isPresented: $enlarged, title: "브라우저 직접 조작") {
                     VStack(spacing: 0) {
                         toolbar(expanded: true)
-                        if let image = preview.frame {
+                        if let image = preview.displayedImage {
                             largeImage(image)
                         } else {
                             Text("화면 없음").frame(maxWidth: .infinity, maxHeight: .infinity)
                         }
-                        if preview.canInteract || preview.control != nil || preview.notice != nil {
+                        if preview.canInteract || preview.control != nil || preview.notice != nil || preview.reconnecting {
                             interactionBar
                         }
                     }
@@ -480,7 +514,7 @@ struct BrowserPreviewView: View {
             while !Task.isCancelled && polling {
                 // 누르기 요청 중에는 화면을 바꾸지 않는다(요청이 끝나면 곧바로 새로 읽는다).
                 if !preview.busy && !preview.draining { await reload() }
-                do { try await Task.sleep(for: .milliseconds(1500)) }
+                do { try await Task.sleep(for: preview.pollDelay(enlarged: enlarged)) }
                 catch { return }
             }
         }
@@ -516,7 +550,7 @@ struct BrowserPreviewView: View {
 
     private func largeImage(_ image: CGImage) -> some View {
         let id = preview.frameID
-        return BrowserPreviewCanvas(image: image, documentID: preview.documentID,
+        return BrowserPreviewCanvas(image: image, documentID: preview.documentID, frameID: id,
             enabled: preview.control != nil && preview.directTouch && preview.actionsEnabled,
             send: { event in
                 guard let id, preview.control != nil else { return false }
@@ -574,17 +608,25 @@ struct BrowserPreviewView: View {
                 }
             }
             .buttonStyle(.borderedProminent)
+            .tint(palette.accent)
+            .controlSize(.regular)
+            .frame(minHeight: 32)
             .disabled(preview.busy || preview.draining || preview.refreshing)
-            if preview.paused {
-                Text("일시정지 중에는 누를 수 없습니다.").font(.caption)
-            } else if let notice = preview.notice {
-                Text(notice).font(.caption)
-                    .accessibilityIdentifier("chat.browserPreview.notice")
-            }
+            Text(preview.paused ? "일시정지 중에는 누를 수 없습니다." : (preview.notice ?? " "))
+                .font(.caption)
+                .lineLimit(1)
+                .accessibilityIdentifier("chat.browserPreview.notice")
         }
         .disabled(preview.paused)
         .foregroundStyle(palette.cardInk)
         .padding(8)
+    }
+
+    private var statusText: String {
+        if preview.finished { return "마지막 화면" }
+        if preview.reconnecting { return "화면 갱신 중" }
+        if preview.paused { return "일시정지" }
+        return preview.control != nil ? "사용자 조작 중" : "읽기 전용"
     }
 
     private func toolbar(expanded: Bool) -> some View {
@@ -599,14 +641,10 @@ struct BrowserPreviewView: View {
                 .font(.mono(12, .semibold))
                 .truncationMode(.tail)
                 .accessibilityIdentifier("chat.browserPreview.owner")
-            if preview.finished {
-                Text("마지막 화면").font(.caption)
-            } else {
-                Text(preview.paused ? "일시정지" : (preview.control != nil ? "사용자 조작 중" : "읽기 전용")).font(.caption)
-            }
+            BrowserOwnerBadge(text: statusText, active: preview.control != nil && preview.directTouch)
             Spacer(minLength: 0)
             if !preview.collapsed {
-                if !preview.finished && preview.control == nil && !preview.busy {
+                if !preview.finished && preview.control == nil && !preview.busy && !preview.reconnecting {
                     control(preview.paused ? "미리보기 재개" : "미리보기 일시정지",
                             preview.paused ? "play.fill" : "pause.fill") {
                         preview.discardKeys()
@@ -633,6 +671,7 @@ struct BrowserPreviewView: View {
         }
         .lineLimit(1)
         .foregroundStyle(palette.cardInk)
+        .frame(minHeight: 26)
         .padding(6)
     }
 

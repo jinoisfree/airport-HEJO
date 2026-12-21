@@ -1332,7 +1332,16 @@ async def _visible(conn: _Conn, context: int) -> bool:
     return "exceptionDetails" not in result and result.get("result", {}).get("value") is True
 
 
-async def _focus_path(conn: _Conn, sessions: _FrameSessions, binding: tuple[str, str], *, direct: bool = False
+def _require_https(frame: dict, doc: _Document) -> None:
+    url, origin = urlsplit(frame["url"]), urlsplit(doc.origin)
+    if ("parentId" in frame or url.scheme != "https" or origin.scheme != "https"
+            or url.username is not None or url.password is not None or url.hostname != origin.hostname
+            or (url.port if url.port is not None else 443) != (origin.port if origin.port is not None else 443)):
+        raise ScreenStale
+
+
+async def _focus_path(conn: _Conn, sessions: _FrameSessions, binding: tuple[str, str], *, direct: bool = False,
+                      require_https: bool = False
                       ) -> tuple[tuple[_Document, ...], int, _Element]:
     """최상위 문서부터 활성 iframe만 따라가며 문서 경로, 입력 노드와 해당 연결의 전송 세션을 구한다."""
     path: list[_Document] = []
@@ -1340,6 +1349,8 @@ async def _focus_path(conn: _Conn, sessions: _FrameSessions, binding: tuple[str,
     tree = await _bound_tree(conn, binding)
     while len(path) < _MAX_FRAMES:
         doc, context = await _document(conn, session, tree)
+        if require_https and not path:
+            _require_https(tree["frame"], doc)
         if ((expected is not None and doc.frame_id != expected)
                 or any(ancestor.frame_id == doc.frame_id for ancestor in path)):
             raise _Refused("unexpected frame")
@@ -1980,12 +1991,18 @@ def _input_events(body: dict, view: dict):
         yield "Input.dispatchMouseEvent", {**point, "type": "mouseReleased"}
 
 
-async def _input_state(conn: _Conn, sessions: _FrameSessions, binding: tuple[str, str]) -> tuple:
+async def _input_view(conn: _Conn) -> dict:
     metrics = await conn.call("Page.getLayoutMetrics")
     view = metrics.get("cssVisualViewport")
     if not _viewport({"cssVisualViewport": view}):
         raise _Refused("missing viewport")
-    path, node, _ = await _focus_path(conn, sessions, binding, direct=True)
+    return view
+
+
+async def _input_state(conn: _Conn, sessions: _FrameSessions, binding: tuple[str, str], *,
+                       require_https: bool = False) -> tuple:
+    view = await _input_view(conn)
+    path, node, _ = await _focus_path(conn, sessions, binding, direct=True, require_https=require_https)
     return path, node, view
 
 
@@ -2033,6 +2050,7 @@ class DirectTab:
         self._closed = threading.Event()
         self._ws_url = None
         self._last: _DirectFrame | None = None
+        self._wheel_ready = 0.0
         self._pending: tuple[str, _Document] | None = None
         doc = self._run(self._active)
         if doc.loader_id != loader:
@@ -2095,11 +2113,8 @@ class DirectTab:
                 or urlsplit(frame["url"]).scheme != "https"):
             raise ScreenStale
         doc, context = await _document(conn, None, tree)
-        url, origin = urlsplit(frame["url"]), urlsplit(doc.origin)
+        _require_https(frame, doc)
         if (not await _visible(conn, context)
-                or origin.scheme != "https" or url.username is not None or url.password is not None
-                or url.hostname != origin.hostname
-                or (url.port if url.port is not None else 443) != (origin.port if origin.port is not None else 443)
                 or await _top_document(conn) != (doc.frame_id, doc.loader_id)):
             raise ScreenStale
         return doc
@@ -2108,22 +2123,21 @@ class DirectTab:
         sessions = _FrameSessions(conn)
         await sessions.attach()
 
+        binding = doc.frame_id, doc.loader_id
+
         async def state():
-            path, node, view = await _input_state(conn, sessions, (doc.frame_id, doc.loader_id))
-            if path[0] != doc or (expected and (path, node, view) != expected.state):
+            self._check()
+            path, node, view = await _input_state(conn, sessions, binding, require_https=True)
+            if (path[0] != doc or (expected and (path, node, view) != expected.state)
+                    or await _top_document(conn) != binding):
                 raise ScreenStale
             return path, node, view
 
-        # 커서가 깜박이는 반 주기까지 100ms 간격으로 화면만 재관측한다.
-        # 새 화면은 스크롤이 멈춘 뒤에 발급하고 입력에는 기존 화면과 완전 일치를 요구한다.
+        # 커서 반 주기 안에서만 픽셀 일치를 다시 본다. 입력 이벤트는 이 반복 밖에서 보낸다.
         before = await state()
         initial_focus = before[:2]
-        for attempt in range(7):
-            if attempt:
-                await asyncio.sleep(0.1)
-                before = await state()
-                if before[:2] != initial_focus:
-                    raise ScreenStale
+        settle_until = time.monotonic() + 0.6
+        for retry_delay in (0.1, 0.4, None):
             self._check()
             png = (await conn.call("Page.captureScreenshot", {
                 "format": "png", "captureBeyondViewport": False, "fromSurface": True,
@@ -2135,16 +2149,39 @@ class DirectTab:
             after = await state()
             if not width or not height or after[:2] != initial_focus:
                 raise ScreenStale
-            if before != after:
-                continue
-            digest = hashlib.sha256(raw).digest()
-            if expected is None or digest == expected.digest:
-                return before, digest, png, width, height
+            if before == after:
+                digest = hashlib.sha256(raw).digest()
+                if expected is None or digest == expected.digest:
+                    return before, digest, png, width, height
+            if retry_delay is None:
+                break
+            if expected:
+                await asyncio.sleep(retry_delay)
+            else:
+                # 새 화면을 읽을 때만 스크롤이 멎기를 기다린다. 이동 중에는 PNG를 만들지 않는다.
+                view = after[2]
+                while time.monotonic() < settle_until:
+                    await asyncio.sleep(0.04)
+                    self._check()
+                    current = await _input_view(conn)
+                    if current == view:
+                        break
+                    view = current
+                else:
+                    raise ScreenStale
+            before = await state()
+            if before[:2] != initial_focus:
+                raise ScreenStale
         raise ScreenStale
 
     def capture(self) -> dict:
         async def read(conn):
             self._last = self._pending = None
+            # 내부 스크롤은 최상위 뷰포트 좌표가 그대로다. 휠 ACK 직후 이전 합성 화면을
+            # 발급하지 않도록 다음 조회에서만 두 화면 주기 정도를 확보한다.
+            remaining = self._wheel_ready - time.monotonic()
+            if remaining > 0:
+                await asyncio.sleep(remaining)
             doc = await self._active(conn)
             identifier = secrets.token_hex(24)
             if doc.origin != self.origin:
@@ -2175,8 +2212,9 @@ class DirectTab:
             if not last or body.get("frame_id") != last.identifier:
                 raise ScreenStale
             self._last = None
-            if time.monotonic() >= last.expires or await self._active(conn) != last.document:
+            if time.monotonic() >= last.expires:
                 raise ScreenStale
+            # 캡처 전후의 초점 경로에서 활성 HTTPS 탭과 문서도 함께 확인한다.
             await self._snapshot(conn, last.document, last)
             for method, params in _input_events(body, last.state[2]):
                 if await self._active(conn) != last.document:
@@ -2186,6 +2224,8 @@ class DirectTab:
                     raise ScreenStale
                 self._sent = True
                 await conn.call(method, params)
+                if params.get("type") == "mouseWheel":
+                    self._wheel_ready = time.monotonic() + 0.04
 
         self._run(send)
 

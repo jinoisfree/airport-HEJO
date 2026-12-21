@@ -153,10 +153,10 @@ extension PluginClient {
     ) async throws -> BrowserPreviewFrame? {
         struct Preview: Decodable {
             let frame: String?
-            let profile: String?
-            let frameID: String?
-            let width: Int?
-            let height: Int?
+            var profile: String?
+            var frameID: String?
+            var width: Int?
+            var height: Int?
             enum CodingKeys: String, CodingKey {
                 case frame, profile, width, height
                 case frameID = "frame_id"
@@ -164,18 +164,21 @@ extension PluginClient {
             init(from decoder: Decoder) throws {
                 let c = try decoder.container(keyedBy: CodingKeys.self)
                 frame = try c.decodeIfPresent(String.self, forKey: .frame)
+                guard frame != nil else { return }
                 // 선택 필드는 형식이 틀려도 화면 표시를 막지 않는다. 주인 표시·누르기만 생략한다.
-                profile = (try? c.decodeIfPresent(String.self, forKey: .profile)) ?? nil
-                frameID = (try? c.decodeIfPresent(String.self, forKey: .frameID)) ?? nil
-                width = (try? c.decodeIfPresent(Int.self, forKey: .width)) ?? nil
-                height = (try? c.decodeIfPresent(Int.self, forKey: .height)) ?? nil
+                profile = try? c.decodeIfPresent(String.self, forKey: .profile)
+                frameID = try? c.decodeIfPresent(String.self, forKey: .frameID)
+                width = try? c.decodeIfPresent(Int.self, forKey: .width)
+                height = try? c.decodeIfPresent(Int.self, forKey: .height)
             }
         }
         let response = try await sendPreview(topicID: topicID, deliveryID: deliveryID, control: control)
+        try Task.checkCancellation()
         guard let preview = try? JSONDecoder().decode(Preview.self, from: response) else {
             throw HejoError.decoding("미리보기 응답 형식 오류")
         }
         guard let frame = preview.frame else { return nil }
+        try Task.checkCancellation()
 
         // 마지막 base64 묶음의 패딩에 따라 실제 크기가 달라지므로 디코딩 뒤에도 검사한다.
         let limit = 512 * 1024
