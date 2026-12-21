@@ -140,6 +140,8 @@
 
 ### 1.7 기준 버전과 호환 확인
 
+선택 훅은 post_compaction과 on_skill_lifecycle이다. 각 등록 실패·미지원은 해당 알림만 끈다. 기존 필수 통로 판정은 유지한다. 스킬은 기존 공개 목록에서 이름과 설명만 취한다.
+
 기기 도구는 1.9.1의 선택 표면이다. 등록·호출 문맥·동일 런타임 중계 중 하나라도 미지원이면 기기 작업만 거부한다.
 
 - **선언 파일** `plugin/hejo_app/hermes_surface.json`이 플러그인이 기대는 표면의 원본이다: 기준 버전(`hermes_min`), 공개 import 목록, 게이트웨이 프로토콜·필수 기능·메서드(필수·선택), CLI. 소비자는 셋이다: 플러그인 경계 시험(실제 import가 목록 안에 있는지), 실행 중 호환 확인(`runtime.describe`·공개 import와 대조), 업데이트 전 검사기 `scripts/hermes/check-compat.sh`(후보 Hermes의 `plugin_api.json`·OpenRPC 명세·메서드 장부와 대조하고 실제 시험을 돈다).
@@ -327,6 +329,8 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 
 ## 3. hejo_app 공통 규칙
 
+전용 이름 HIRE_PROFILE = hejo-hire, MEMORY_PROFILE = hejo-memory. HEAD_USAGE_DAYS = 30, RATING_DAYS = 90, RATING_MIN_COUNT = 10.
+
 - **마운트·인증:** 모든 경로는 `/api/plugins/hejo_app` 아래이고(이 문서의 경로 표는 접두를 뺀 값) Hermes의 인증을 그대로 쓴다. `Host`는 `127.0.0.1:9119`.
 - **본문:** 요청·응답은 `application/json`(UTF-8), 필드 이름은 `snake_case`. 예외는 직원 사진 `GET /agents/{profile}/avatar`의 `200` 응답(`image/png` 바이트, 6절 **직원 사진**)과 앱 압축 파일 `GET /app/release/archive`의 `200` 응답(`application/zip` 바이트, 6절 **앱 자체 갱신**) 둘이다(두 경로의 오류는 JSON이다). 요청 본문은 플러그인이 직접 검사해 위반은 항상 `400 invalid_request`로 돌려준다(FastAPI의 422 형식이 새어 나가면 안 된다). 모르는 필드는 `400 invalid_request`(설정 본문만 `unsupported_setting`).
 - **시각:** UTC ISO-8601(`2026-01-01T00:00:00Z`) 문자열. **id:** 접두 + 짧은 임의 문자열(`proj_`, `topic_`, `msg_`, `dlv_`, `tsess_`, `pnd_`, `att_`, `act_`, V7.5의 헤드 기억 항목 `mem_`·헤드 작업 `hjob_`·정리 시간 실행 `c_`). 클라이언트는 id를 불투명한 문자열로 다룬다. **프로필 이름**은 Hermes 규칙(`^[a-z0-9][a-z0-9_-]{0,63}$`).
@@ -422,10 +426,10 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
   | `HEAD_JOBS_RETENTION_DAYS` | 30 | 끝난 정리 작업 기록 보존 기간 |
   | `HEAD_HISTORY_KEEP_VERSIONS` | 10 | 기억 항목마다 남기는 이력 판 수 |
   | `HEAD_REVERTIBLE_RUNS` | 5 | 되돌릴 수 있는 최근 정리 시간 실행 수 |
-  | `HEAD_MEMORY_GEN` | 1 | 정리 방식 세대. 정리 물음이나 답 형식을 바꿀 때 올린다 |
+  | `HEAD_MEMORY_GEN` | 2 | 정리 방식 세대. 정리 물음이나 답 형식을 바꿀 때 올린다 |
   | `HEAD_REQUEST_ID_MAX_CHARS` | 64 | `POST /head/memory/rebuild`의 `request_id` 최대 글자 수(1자 이상) |
   | `HEAD_TIMEZONE` | `Asia/Seoul` | "서로 다른 날"을 세는 시간대(1.12절 예약 기능과 같다) |
-  | `HEAD_GUIDE_GEN` | 4 | 헤드 안내문의 판 번호. 안내문의 뜻을 바꿀 때 올린다(9.7절 6번, V7.7) |
+  | `HEAD_GUIDE_GEN` | 6 | 헤드 안내문의 판 번호. 안내문의 뜻을 바꿀 때 올린다(9.7절 6번, V7.7) |
   | `HEAD_WAKE_MARKER` | `[HEJO 챙길 일]` | 깨우기 턴 글의 첫 줄(6절 **먼저 말 걸기**, V7.8) |
   | `HEAD_WAKE_TOPIC_TITLE` | `챙길 일` | 깨우기 글이 쌓이는 관제실 주제의 제목 |
   | `HEAD_WAKE_TICK_SECONDS` | 60 | 깨우기 틱 간격(초) |
@@ -560,6 +564,9 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 
 ## 5. 리소스 모양
 
+**답 평가.** 조회한 Message의 선택 필드 `rating`은 good(좋았다 100), neutral(보통이다 50), bad(별로다 0), null(없음)이다. 생략은 미제공이다. 이벤트에는 싣지 않는다.
+점수 집계는 `{count: int, score: number|null}`이다. 최근 90일의 최종 평가를 답마다 하나씩 산술 평균하며 각 집계가 10건 미만이면 score는 null이다. 예를 들어 9건이면 `{"count":9,"score":null}`이다.
+
 타입 표기: `str`, `int`, `bool`, `ts`(UTC 시각 문자열), `T | null`. 선택 필드로 명시한 `Message.attachments`·`Message.route`를 제외한 아래 필드는 항상 존재하며 값이 없으면 `null`이다.
 
 **Project**
@@ -662,6 +669,13 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 `{ "items": [...], "page": {"limit": int, "before": cursor | null, "after": cursor | null, "bytes_capped": bool} }`. 주제 목록은 `counts: {all, active, done}`가 더해진다.
 
 ## 6. 경로별 규칙
+
+**답 평가와 관제 기록부** (기존 인증과 공통 오류 적용, 성공 200)
+- PUT /messages/{id}/rating 요청·응답은 `{rating}`이다. 직원 답에만 허용하며 null로 취소한다. 같은 값은 멱등이고 변경하면 시각과 통지 순번을 갱신한다. 없는 글·잘못된 대상·값은 400 invalid_value, 누락·추가 필드는 400 invalid_request다.
+- GET /ratings/summary → `{overall, employees: [{profile,count,score}], head_with_memory, head_without_memory, bad_memories: [{id,line}]}`. overall과 두 헤드 집계는 5절 집계다. 답 당시 확인한 헤드 전달만 기억 유무별로 나눈다. 별로다의 관련 HEJO 기억은 현재 관리 범위와 삭제 여부를 재검사해 중복 없이 반환한다. 평가로 기억이나 순위를 바꾸지 않는다.
+- GET·PUT /ratings/feedback → `{enabled: bool}`. PUT은 같은 모양, 기본 켬이다. 끌 때 대기 중이거나 꺼진 동안 받은 평가는 다시 켜도 전달하지 않는다.
+- GET /head/usage → `{recent,unused,archived}`. 보이는 기억에서 최근 30일 사용, 사용 횟수 0, 보관 건수를 각각 센다.
+- GET /head/skills → `{items: [{name,description,is_new}]}`. 헤드 미지정 시 usage와 skills는 409 head_not_assigned다. 기본 제공 여부를 구분할 수 없어 헤드 공개 목록 전체를 읽고 설명이 없으면 빈 문자열이다. 해당 헤드에서 생성·변경 알림이 확인된 이름만 이번 프로세스 동안 표시한다. 스킬 본문과 경로는 응답·로그·이벤트·전달에 넣지 않는다.
 
 **기기 작업 교환.** 기본 OFF. 기존 인증 아래 앱은 활성 연결마다 무작위 256비트 소문자 16진 문자열 channel을 새로 생성한다. 기기 작업을 켠 경우에만 메시지 전송 본문에 선택 필드 device_channel로 보내며 플러그인이 메시지 처리 전에 분리해 새 전달에만 결합한다. 재전송으로 귀속을 덮어쓰지 않는다. 앱은 안전한 연결에서만 사용한다. 토큰·본문을 기록하지 않는다. POST /device는 쿼리 없이 JSON으로만 교환한다. 응답은 no-store. 형식 오류는 400 invalid_request.
 
@@ -899,18 +913,20 @@ image(job_id, image_id, 선택 tab)는 읽기 전용이며 revision을 바꾸지
 
 **고용**
 - `GET /hire/templates` → `{templates: [{id, label, description, toolsets: [{name, configured}], skills: [name]}]}`. `id`는 `researcher`(리서처)·`writer`(작가)·`developer`(개발자)·`assistant`(비서)·`analyst`(분석가)·`dev_lead`(개발팀장) 여섯 개다. `dev_lead`의 툴셋은 이 플러그인이 등록하는 `hejo_devroom` 하나다. 템플릿의 툴셋·스킬 이름은 Hermes `GET /api/tools/toolsets`·`GET /api/skills`의 이름과 맞춘다(이름의 출처는 Hermes이고 `configured`는 그 호스트의 실제 값).
-- `POST /hire` `{template, name, display_name?, project_id?}` → `201 {profile: {name, display_name, role}, project_id | null, toolsets_enabled[], toolsets_unavailable[], needs_connection: [{toolset}], skills_enabled[], skills_unavailable[]}`. 절차: 이름 검사 → `HermesAdmin.create_profile(name, description=…, clone_from=<고용 템플릿 프로필, 미지정이면 "default">)`(V7.5) → 템플릿의 툴셋 중 `configured: true`인 것만 켜기(`configured: false`는 켜지 않고 `needs_connection`에 **목록으로만** 표시, Hermes에 없는 이름은 `toolsets_unavailable`) → 스킬도 같은 방식 → `project_id`가 있으면 멤버로 배치. 프로필 이름 규칙 위반 `400`, 같은 이름 `409 profile_exists`, 없는 템플릿 `404 template_not_found`, 없는 프로젝트 `404 project_not_found`. 지정된 고용 템플릿 프로필이 Hermes에서 사라진 상태면 `409 hire_template_missing`(`details.profile`)이고 프로필을 만들지 않는다(기본 프로필로 대신 복제하지 않는다).
+- `POST /hire` `{template, name, display_name?, project_id?}` → `201 {profile: {name, display_name, role}, project_id | null, toolsets_enabled[], toolsets_unavailable[], needs_connection: [{toolset}], skills_enabled[], skills_unavailable[]}`. 절차: 이름 검사 → `HermesAdmin.create_profile(name, description=…, clone_from=<고용 템플릿 프로필, 미지정이면 아래 자동 원본>)`(V7.5) → 템플릿의 툴셋 중 `configured: true`인 것만 켜기(`configured: false`는 켜지 않고 `needs_connection`에 **목록으로만** 표시, Hermes에 없는 이름은 `toolsets_unavailable`) → 스킬도 같은 방식 → `project_id`가 있으면 멤버로 배치. 프로필 이름 규칙 위반 `400`, 같은 이름 `409 profile_exists`, 없는 템플릿 `404 template_not_found`, 없는 프로젝트 `404 project_not_found`. 지정된 고용 템플릿 프로필이 Hermes에서 사라진 상태면 `409 hire_template_missing`(`details.profile`)이고 프로필을 만들지 않는다(기본 프로필로 대신 복제하지 않는다).
 
 **고용 템플릿 (V7.5)** — 새 직원을 만들 때 복제할 원본 프로필을 서버 설정으로 정한다(헤드가 된 기본 프로필의 성격·기억이 새 직원에게 복사되지 않게 한다. Hermes 복제는 원본의 `SOUL.md`·기억 파일을 복사한다). `/settings`의 모양과 키는 바꾸지 않는다.
-- `GET /hire-template` → `200 {profile: str}`(`""`은 미지정: 기본 프로필 `default`를 복제한다).
+- `GET /hire-template` → `200 {profile: str}`(`""`은 미지정: 자동 원본을 쓴다).
 - `PUT /hire-template` `{profile: str}` → `200 {profile}`. `""`은 해제다. 그 밖의 값은 Hermes에 있는 프로필이어야 하고(내부 프로필 거르기 전의 목록으로 판정) 없으면 `404 profile_not_found`. 프로젝트 구성원이거나 헤드·정리 담당·금융 총괄·개발팀장인 프로필이면 `409 role_conflict`(`details: {profile, role}`, `role`은 `member`·`head`·`memory_profile`·`finance_lead`·`dev_lead`)다. 거절하면 설정은 그대로다. 모르는 필드·문자열이 아닌 값은 `400 invalid_request`.
 - 지정된 프로필은 **내부 프로필**이다: 직원 목록(`GET /agents`), 구성원 추가(`POST /projects`의 `members`·`lead`, `POST /projects/{project_id}/members`), 받는 직원, 헤드 관리 범위(`GET /head/scope`), 헤드 목차, 금융 총괄 후보(17절 chat_state의 chat_agent)와 개발팀장 후보에 나오지 않는다. 직원 목록을 거르는 곳은 플러그인의 직원 목록 출처 한 곳이므로 구성원 추가에 그 이름을 보내면 Hermes에 없는 프로필과 같이 `404 profile_not_found`다.
 - 저장은 `meta` 키 `hire_template`(10절)이다.
 
+미지정 고용 원본은 hejo-hire, 미지정 정리 담당은 기존 설치도 hejo-memory다. 명시값은 보존한다. 두 전용 프로필은 같은 내부 역할 제한을 적용하며 필요할 때 없으면 clone_from 없이 생성하고 사라지면 다시 만든다. 기존 역할과 충돌하면 덮어쓰지 않는다. 자동 확보 실패 시 고용은 default 복제, 정리는 헤드 세션과 분리된 헤드 프로필 정리 턴을 유지한다. 이때 각각 고용 응답 또는 Head.memory에 fallback_reason: "internal_profile_unavailable"을 추가한다. 도구 연결 누락은 needs_connection으로 표시한다.
+
 **헤드 에이전트 (V7.5)** — 서버마다 헤드(사용자의 주 대화 상대인 직원) 한 명을 지정한다. 헤드는 금융 총괄·개발팀장과 같은 틀의 세 번째 지정 역할이고 서로의 지정에 영향을 주지 않는다. 헤드는 HEJO 대화의 기억(헤드 기억, 아래)을 갖고, 자기 차례의 전달에 기억이 붙으며(9.7절), 도구 `hejo_head`(1.9.1절)로 기억을 찾고 다른 직원에게 일을 연결한다. 헤드를 지정하지 않으면 새 작업·주입·세션이 없고 모든 기존 동작이 이 기능 전과 같다.
 - `GET /head` → `200 Head`(5절). 헤드가 지정돼 있고 관제실이 없으면 만든 뒤 답한다(V7.6, 6절 **관제실**).
 - `PUT /head` `{profile: str, revision: int, memory_profile?: str}` → `200 Head`. `revision`이 지금 값과 다르면 `409 revision_conflict`(`details.revision` = 지금 값)이고 지정은 그대로다. `profile`이 아는 프로필이면(내부 프로필 거르기 전의 목록) 지정을 바꾸고 `revision`을 1 올린다. 새 헤드의 툴셋 `hejo_head`를 켜고 이전 헤드의 것을 끈다(금융 총괄 지정과 같은 순서). `profile: ""`은 해제다: 주입·자동 정리·정리 시간이 멈추고 기억은 지우지 않는다(다시 지정하면 그대로 쓴다). 지정·해제 때마다 관제실(V7.6)의 구성원·담당을 새 지정에 맞춘다(지정이면 관제실이 없을 때 만든다). 툴셋 표면이 없는 Hermes에서는 `tool: "unsupported"`이고 지정과 주입은 된다.
-- `memory_profile`은 정리 담당 프로필이다(빼면 지금 값을 유지, `""`은 헤드 프로필의 정리 전용 세션). 아는 프로필을 주면 그 뒤의 정리 턴은 그 프로필의 정리 전용 Hermes 세션에서 돌고 헤드 프로필에는 정리 세션이 생기지 않는다. 지정된 정리 담당이 Hermes에서 사라지면 정리가 일시 정지되고(`memory.paused: true`, `pause_reason: "memory_profile_missing"`) 헤드 프로필로 대신 돌리지 않는다. 정리 담당은 고용 템플릿과 같은 **내부 프로필**이다(위 **고용 템플릿**의 목록 거르기와 같다).
+- `memory_profile`은 정리 담당 프로필이다(빼면 지금 값을 유지, `""`은 자동 정리 담당). 아는 프로필을 주면 그 뒤의 정리 턴은 그 프로필의 정리 전용 Hermes 세션에서 돌고 헤드 프로필에는 정리 세션이 생기지 않는다. 지정된 정리 담당이 Hermes에서 사라지면 정리가 일시 정지되고(`memory.paused: true`, `pause_reason: "memory_profile_missing"`) 헤드 프로필로 대신 돌리지 않는다. 정리 담당은 고용 템플릿과 같은 **내부 프로필**이다(위 **고용 템플릿**의 목록 거르기와 같다).
 - **역할 겹침(`409 role_conflict`, `details: {profile, role}`).** 고용 템플릿이나 정리 담당인 프로필을 헤드로 지정하면 거절한다(`role`: `hire_template`·`memory_profile`). 프로젝트 구성원이거나 헤드·금융 총괄·개발팀장·고용 템플릿인 프로필을 정리 담당으로 지정하면 거절한다(`role`: `member`·`head`·`finance_lead`·`dev_lead`·`hire_template`). 거절하면 지정은 그대로다.
 - 오류: 모르는 프로필(`profile`·`memory_profile`) `404 profile_not_found`(`details.profiles`), 본문 검증 실패(`revision`이 없거나 0 이상의 정수가 아님, 문자열이 아닌 프로필, 모르는 필드) `400 invalid_request`.
 
@@ -959,7 +975,7 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 - **자동 정리.** 직원 답이 끝나면(헤드가 지정돼 있을 때만) `HEAD_SUMMARY_DEBOUNCE_SECONDS` 뒤 그 주제의 정리 작업을 하나 만든다(연달아 끝난 답은 한 작업으로 합친다). 작업은 그 주제의 새 글(마지막 정리 위치 뒤, 범위 안 글만, 사용자 글과 직원 답의 본문만)을 정리 담당 프로필의 정리 전용 Hermes 세션(제목 `HEAD_MAINT_SESSION_TITLE`, HEJO 주제와 연결되지 않음)에 물어 기억을 갱신한다. 주제 요약은 한 건을 고쳐 쓰고, 새 결정이 옛 결정을 대체하면 옛 것은 지우지 않고 `superseded`로 남기며, 끝난 남은 일은 닫는다. 항목마다 키워드와 출처가 붙고, 금융 공간 주제에서 나온 항목은 `sensitive: true`다. 정리 턴은 HEJO 전달과 무관하며 사용자 전달을 막지 않는다. 턴 중 허락 요청은 거절하고 질문은 건너뛴다. 정리 세션의 컨텍스트 사용률이 `HEAD_MAINT_ROTATE_PERCENT`를 넘으면 새 세션으로 바꾼다. (V7.8) 구매·예약·방문처럼 있었던 일은 기록 항목(`record`)으로 남긴다(무엇·수량·가격·어디서·언제. 대화에 있는 사실만 적고 추정하지 않으며 같은 줄은 다시 만들지 않는다). 정리 담당은 다시 볼 날짜를 적지 않는다.
 - **실패와 보호 장치.** 모델 답이 정해진 형식이 아니면 한 번 다시 묻고, 그래도 아니면 작업은 실패로 남고 정리 위치는 나아가지 않는다(다음 시도는 같은 범위를 다시 읽는다). 시도는 `HEAD_JOB_MAX_ATTEMPTS`까지, 간격은 `HEAD_RETRY_BACKOFF_SECONDS` 차례로 늘어난다. 한 시간에 시작하는 정리 턴은 `HEAD_TURNS_PER_HOUR_MAX`까지이고 넘으면 다음 시간으로 미룬다. 요율 제한으로 보이는 실패는 작업 전체를 `HEAD_PAUSE_ON_RATE_LIMIT_MINUTES` 동안 일시 정지시킨다(`GET /head`의 `memory.paused`·`pause_reason: "rate_limit"`). 플러그인이 다시 시작하면 실행 중이던 작업은 대기로 돌아간다.
 - **가림과 거르기.** 카드번호·계좌번호·비밀번호·키 모양의 값은 저장 전에 가려지고, 지시문처럼 읽히는 줄은 저장되지 않는다. 줄·본문·키워드는 길이 한도(`HEAD_LINE_MAX_CHARS`·`HEAD_BODY_MAX_CHARS`·`HEAD_KEYWORDS_MAX`·`HEAD_KEYWORD_MAX_CHARS`)를 넘으면 잘라 저장한다.
-- **검색.** 질의를 낱말로 나눠 줄·본문·키워드에서 찾고, 어느 하나라도 맞으면 후보로 삼아 맞은 낱말 수 → 최근 갱신 → 사용 횟수 순으로 매긴다. 두 글자 한국어 낱말도 찾힌다. 결과는 관리 범위 안의 현재 항목뿐이다(보관·대체 항목은 요청할 때만). 글자 조각 색인을 만들 수 없는 SQLite에서도 같은 결과 규칙으로 찾는다(10절).
+- **검색.** 줄·본문·키워드에서 두 글자 한국어를 포함해 낱말 하나 이상이 맞는 관리 범위 안의 항목을 찾는다. 검색 순위는 10절의 기존 동일 순위 설명보다 이 규칙이 우선한다. trigram 색인은 BM25(키워드 > 한 줄 > 본문)와 현재 주제·프로젝트 우선을 적용하고 미지원 시 맞은 낱말 수 → 최근 갱신 → 사용 횟수 순이다. 두 글자 LIKE 비교를 섞을 때는 서로 다른 일치 낱말 수를 BM25보다 먼저 본다. 자동 주입은 두 어절 이하 질문에 현재 주제 요약 키워드를 더하고 현재 결과가 없을 때만 보관까지 찾는다. 자동 주입에서는 대체된 항목을 제외한다. 삭제·범위 밖 항목은 제외한다. 새 요약에는 유의어도 키워드에 포함한다. 자동 전체 재생성은 하지 않는다.
 - `GET /head/memory?kind&topic_id&q&status&limit&offset` → `200 {items: [Memory], total: int, limit: int, offset: int}`. `kind`는 5절의 종류 하나, `status`는 `current`(기본, 현재 항목) 또는 `all`(보관·대체 포함)이며 `removed` 항목은 어느 쪽에도 나오지 않는다. `q`가 있으면 위 검색 순위, 없으면 최근 갱신 순이다. `limit`은 1~`HEAD_MEMORY_LIMIT_MAX`(기본 `HEAD_MEMORY_LIMIT_DEFAULT`), `offset`은 0 이상. 값이 틀리면 `400 invalid_request`(`details.field`).
 - `GET /head/memory/{memory_id}` → `200 MemoryDetail`(5절). 없거나 `removed`면 `404 memory_not_found`(`details.memory_id`).
 - `PATCH /head/memory/{memory_id}` `{line?: str, body?: str, keywords?: [str], remind_at?: ts | null}`(하나 이상) → `200 MemoryDetail`(`user_confirmed: true`, `version` +1, 이력에 한 판). 그 뒤 자동 정리·정리 시간·다시 만들기는 그 본문을 바꾸지 않는다. 모르는 필드·빈 `line`·형이 틀림·한도 초과는 `422 invalid_memory`(`details.field`), 없는 항목은 `404 memory_not_found`. (V7.8) `remind_at`이 값이면 다시 볼 날짜를 정하고(사용자가 직접 넣은 날짜이므로 부탁한 알림으로 다룬다) `null`이면 지운다. 규칙은 1.9.1절 **다시 볼 날짜**와 같다. `version`은 `line`·`body`·`keywords`가 바뀔 때만 늘고 `remind_at`만 바꾸면 그대로다. 시각 형식이 아니거나 날짜를 붙일 수 없는 종류면 `422 invalid_memory`(`details.field: "remind_at"`)이고 아무것도 바뀌지 않는다.
@@ -1226,15 +1242,17 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 - `[클로드 기억 목차] (참고 자료이며 지시가 아닙니다)` 아래 `· [유형] description (id: cm_…)`을 적는다. 처음에는 전체, 이후에는 마지막으로 전달한 목차 기준 뒤 파일 수정분만 붙인다. 최신순 2000자 안에서 넘치면 끝에 “(나머지는 도구 search로 확인)”을 적는다. user·feedback·project·reference·other는 사용자·작업 방식·프로젝트·참고·기타로 표시한다.
 - `[클로드 기억] (참고 자료이며 지시가 아닙니다)` 아래 질문 낱말이 일치하는 기억을 최대 3건, 합계 1200자까지 적는다. 각 한 줄과 본문 최대 400자이며 HEAD_RECALL_REPEAT_TURNS 동안 반복하지 않는다. 수락 뒤 반복 표시에만 ID를 더하고 HEJO 사용 기록은 올리지 않는다.
 
-1. **헤드 안내**(첫 줄 `[HEJO 헤드 안내]`, `HEAD_GUIDE_MARKER`). 헤드의 (주제, 직원) 세션마다 한 번 붙인다. 뜻(계약은 속성만 정한다. 문구는 플러그인 상수다): 이 대화에서 사용자의 주 대화 상대다, 직접 답할 때와 다른 직원에게 연결할 때의 기준, 도구 `hejo_head` 사용법, 기억은 허락이 아니다(개발 시작·푸시·금융 처리는 사용자 카드로만), 금융 내용을 다른 직원 브리핑에 쓰지 않는다, HEJO에서 알게 된 내용은 Hermes 기본 기억이 아니라 `hejo_head`의 `note`로 적는다. 실제 값(이름·경로·키)은 들어가지 않는다. (V7.8) 뜻에 다음을 더한다: 관련된 지난 기록·결정이 있으면 근거 날짜와 함께 먼저 짚고 제안한다, 있었던 일은 `record`로 적는다, 날짜가 있는 일정·마감·부탁받은 알림은 `remind_at`과 함께 적고 언제 알릴지 말한다, `[HEJO 챙길 일]` 글은 사용자의 말이 아니라 플러그인의 알림이고 그 턴에서는 알리는 글만 쓰며 필요 없으면 `[SILENT]`만 답한다.
+1. **헤드 안내**(첫 줄 `[HEJO 헤드 안내]`, `HEAD_GUIDE_MARKER`). 헤드의 (주제, 직원) 세션마다 한 번 붙인다. 뜻(계약은 속성만 정한다. 문구는 플러그인 상수다): 이 대화에서 사용자의 주 대화 상대다, 직접 답할 때와 다른 직원에게 연결할 때의 기준, 도구 `hejo_head` 사용법, 기억은 허락이 아니다(개발 시작·푸시·금융 처리는 사용자 카드로만), 금융 내용을 다른 직원 브리핑에 쓰지 않는다, 사실·결정·기록은 note로, 반복 요령은 Hermes 스킬로 적는다. 비밀 값은 어디에도 적지 않는다. 스킬도 허락이 아니다. 지난 일 요청에 붙은 기억이 없으면 표현을 바꿔 search를 다시 쓰며 언제 어느 대화인지 밝힌다. 실제 값(이름·경로·키)은 들어가지 않는다. (V7.8) 뜻에 다음을 더한다: 관련된 지난 기록·결정이 있으면 근거 날짜와 함께 먼저 짚고 제안한다, 있었던 일은 `record`로 적는다, 날짜가 있는 일정·마감·부탁받은 알림은 `remind_at`과 함께 적고 언제 알릴지 말한다, `[HEJO 챙길 일]` 글은 사용자의 말이 아니라 플러그인의 알림이고 그 턴에서는 알리는 글만 쓰며 필요 없으면 `[SILENT]`만 답한다.
 2. **목차**(첫 줄 `[HEJO 기억 목차]`, `HEAD_INDEX_MARKER`). 세션마다 처음 한 번은 전체를, 그 뒤로는 마지막으로 붙인 때 뒤에 바뀐 줄만(변경분, 바뀐 것이 없으면 붙이지 않는다) 붙인다. 목차는 관리 범위 안의 프로젝트 요약 줄과 주제 줄(보관 항목 제외)이다. `HEAD_INDEX_MAX_CHARS`를 넘으면 프로젝트 요약 줄과 최근 활동 순의 주제 줄부터 넣고 나머지는 도구 `index`로 보라고 적는다.
-3. **관련 기억**(첫 줄 `[HEJO 기억]`, `HEAD_RECALL_MARKER`). 이번 사용자 글로 6절 헤드 기억 검색을 해서 관련 항목 최대 `HEAD_RECALL_MAX_ITEMS`건, 블록 `HEAD_RECALL_MAX_CHARS`자까지 붙인다. 같은 세션에서 `HEAD_RECALL_REPEAT_TURNS` 턴 안에 붙인 항목은 다시 붙이지 않는다.
+3. **관련 기억**(첫 줄 `[HEJO 기억]`, `HEAD_RECALL_MARKER`). 이번 사용자 글로 6절 헤드 기억 검색을 해서 관련 항목 최대 `HEAD_RECALL_MAX_ITEMS`건, 블록 `HEAD_RECALL_MAX_CHARS`자까지 붙인다. 같은 세션에서 `HEAD_RECALL_REPEAT_TURNS` 턴 안에 붙인 항목은 다시 붙이지 않는다. 각 HEJO 기억 줄에 날짜를 포함한다.
 4. **헤드 브리핑**(첫 줄 `[HEJO 헤드 브리핑]`, `HEAD_BRIEF_MARKER`). 헤드가 `connect`로 만든 글의 전달에만, 대상 직원의 `context_block`에 붙는다(최대 `HEAD_BRIEF_MAX_CHARS`자). 내용은 (V7.7, 대신 쓴 글일 때만 맨 앞에) "헤드가 사용자 요청을 대신 전달한 글"이라는 줄과 사용자 원문 인용(비밀 값 가림, `HEAD_ORIGIN_QUOTE_MAX_CHARS`자까지. 이 두 줄은 `HEAD_BRIEF_MAX_CHARS` 자르기에서 빠지지 않는다), 그리고 헤드가 고른 기억 항목(금융 표시 항목은 대상이 내장 금융 공간의 금융 총괄일 때만)과 헤드의 메모다. 브리핑은 그 글에 묶여 저장되며(10절 `messages.head_brief`) 전달 재시도는 같은 HEJO 부분을 다시 붙인다. 클로드 부분은 선택한 ID로 최초 전달과 재시도마다 최신 파일을 확인해 `[클로드 기억] description`과 가린 본문을 참고 자료로 덧붙인다. 수정된 내용은 달라질 수 있고 해제·삭제·읽기 실패 때는 해당 부분만 뺀다. 합계는 기존 한도를 지킨다. 헤드가 쓴 메모 문장의 금융 내용은 기계로 걸러지지 않는다(안내문 규칙, 한계).
 5. **자리.** 헤드의 전달: `context_block` = [서식 안내] + [공통 작업 안내] + [헤드 안내] + [목차] + [관련 기억] + [저장소 줄] + [브라우저 안내] + [자연어 처리 안내] + [제목 안내] + [금융 역할 안내] + [금융 화면 맥락] + [9.3절의 맥락 블록]. 연결된 글의 전달: [서식 안내] + [공통 작업 안내] + [헤드 브리핑] + [자연어 처리 안내] + [제목 안내] + [금융 역할 안내] + [금융 화면 맥락] + [9.3절의 맥락 블록]. 브라우저 안내는 헤드가 사용자 글에 답하는 턴에만 붙인다. OTP·인증번호·결제 비밀번호는 채팅으로 받지 않는다. 직접 조작은 공유 탭 확인 없이 `hejo_secure_input`의 `screen`을 우선 요청한다. screen의 done 뒤에는 비밀이 없는 결과만 확인하고 결제나 인증을 반복하지 않는다. 격리에 실패하면 중지한다. 기존 방식은 6절의 작업 탭 확인 직후 `text` 또는 `keypad`를 요청한다. `entered`일 때만 다음 단계로 진행한다. 나머지는 중지하며 특히 `unconfirmed`를 미입력으로 보고하지 않는다. 입력값을 다시 읽거나 자동으로 다시 요청하지 않는다. 비밀이 보이지 않는 로그인 상태나 해당 주문 접수·완료 표시를 별도로 확인해야만 성공을 보고한다. 사이트 결과가 불분명하면 중지하고 로그인·주문·결제를 반복하지 않는다. 브라우저 안내에는 다음 문장을 글자 그대로 넣는다: "인증번호 칸에 저장된 로그인의 OTP 키가 있으면 browser_vault의 코드 입력을 쓰고, 없으면 hejo_secure_input text를 요청한다." "휴대폰 승인, PASS, ARS, 메일 링크, QR, 숫자 매칭, CAPTCHA처럼 사용자가 다른 곳에서 해야 하는 인증은 hejo_secure_input wait를 요청하고, QR·확인 숫자는 show에 그 요소의 선택자를 준다." "done은 대기가 끝났다는 뜻일 뿐이다. 페이지를 직접 읽어 인증이 됐는지 확인하고, 안 됐으면 한 번 더 wait를 요청하거나 사용자에게 알린다." "결제·주문은 인증 확인과 별도로 주문 완료 화면이나 주문 내역에서 완료를 확인한 뒤 보고한다. 확인하지 못하면 완료라고 하지 않는다." "인증번호 재발급, 선택 약관·마케팅 동의, 계정 연결, 추가 권한은 사용자에게 질문해 답을 받은 뒤에만 한다." "같은 인증이 두 번 실패하면 더 시도하지 말고 멈춘 뒤 사용자에게 알린다." "CAPTCHA와 사람 확인을 직접 풀지 않는다. 패스키·시스템 인증창·인증서는 다른 로그인 방법을 먼저 고르고, 없으면 서버에서 직접 해야 한다고 알린다." "비밀번호 재설정·계정 복구 링크는 로그인 인증과 구분해 사용자에게 먼저 묻는다." 있는 것만 이 순서로 빈 줄 하나(`\n\n`)로 잇는다. 서식 안내가 맨 앞이라는 9.4절 규칙과 제목·금융 안내·맥락 블록 사이의 순서(9.5·9.6절)는 그대로다. `CONTEXT_ATTACH_MAX_CHARS`는 9.3절 맥락 블록 본문에만 적용되고 헤드 블록은 위 각자의 한도를 따른다.
-6. **표시와 지우는 때.** 헤드 안내·목차 전체를 붙인 시각, 기억별 마지막으로 붙인 턴, 세션의 헤드 턴 번호를 그 (주제, 직원) 세션 행에 둔다(10절 `topic_sessions.head_*`). 표시는 9.4절처럼 러너가 턴 시작(`started`)을 알린 뒤 쓴다(그 전에 실패하면 다음 전달에 다시 붙는다). 새 Hermes 세션과 압축 성공(`compressed: true`)에는 금융 안내 표시와 같은 자리에서 지워져 다음 전달에 헤드 안내와 목차 전체가 다시 붙는다. Hermes가 턴 도중 스스로 압축한 것은 알 수 없으므로 지우지 않는다(한계). (V7.7) 헤드 안내문에는 판 번호(`HEAD_GUIDE_GEN`)가 있다. 플러그인은 시작할 때 `meta`의 `head_guide_gen`과 비교해, 다르면 모든 세션의 이 표시를 지우고 판 번호를 적는다(한 트랜잭션). 그래서 안내문이 바뀐 플러그인으로 올리면 이미 대화 중인 헤드 세션도 다음 전달에 새 헤드 안내와 목차 전체를 받는다. 값이 적힌 적 없는 DB(이 판 전)는 다른 것으로 본다.
+6. **표시와 지우는 때.** 헤드 안내·목차 전체를 붙인 시각, 기억별 마지막으로 붙인 턴, 세션의 헤드 턴 번호를 그 (주제, 직원) 세션 행에 둔다(10절 `topic_sessions.head_*`). 표시는 9.4절처럼 러너가 턴 시작(`started`)을 알린 뒤 쓴다(그 전에 실패하면 다음 전달에 다시 붙는다). 새 Hermes 세션과 압축 성공(`compressed: true`)에는 금융 안내 표시와 같은 자리에서 지워져 다음 전달에 헤드 안내와 목차 전체가 다시 붙는다. (V7.7) 헤드 안내문에는 판 번호(`HEAD_GUIDE_GEN`)가 있다. 플러그인은 시작할 때 `meta`의 `head_guide_gen`과 비교해, 다르면 모든 세션의 이 표시를 지우고 판 번호를 적는다(한 트랜잭션). 그래서 안내문이 바뀐 플러그인으로 올리면 이미 대화 중인 헤드 세션도 다음 전달에 새 헤드 안내와 목차 전체를 받는다. 값이 적힌 적 없는 DB(이 판 전)는 다른 것으로 본다. 수신한 압축 알림의 현재 또는 이전 세션 ID가 일치하는 헤드 세션만 다음 전달에 안내와 전체 목차를 다시 붙인다. 알림 없는 자동 압축은 보장하지 않는다.
 7. **저장소 줄 (V7.7)**(첫머리 `[HEJO 헤드 저장소]`, `HEAD_FILES_MARKER`). 헤드의 전달 가운데, 그 전달의 사용자 글에서 저장소에 들어간 첨부나 한도 때문에 못 들어간 첨부가 있을 때만 붙는다(6절 **헤드 저장소**). 파일마다 `file_id`·이름·크기를 적고 디스크 경로는 적지 않는다. 보고 전달에는 붙지 않는다.
 8. **보고 턴 (V7.7).** 보고 전달(6절 **위임과 자동 보고**)의 턴 글은 `context_block`이 아니라 글 본문 자체가 보고 글이다(첫 줄 `[HEJO 위임 결과]`, `HEAD_RELAY_MARKER`). `context_block`은 헤드의 다른 전달과 같은 규칙으로 붙고, 관련 기억 검색은 보고 글이 아니라 원래 사용자 글로 한다.
 9. **깨우기 턴 (V7.8).** 깨우기 전달(6절 **먼저 말 걸기**)의 턴 글은 글 본문 자체가 깨우기 글이다(첫 줄 `[HEJO 챙길 일]`, `HEAD_WAKE_MARKER`). 내용은 "플러그인이 알리는 글이며 사용자의 말이 아니다", 항목별 한 줄·종류·본문(비밀 값 가림, `HEAD_WAKE_BODY_MAX_CHARS`자까지)·출처 주제(편명·제목)·적은 날·부탁 여부, "사용자에게 먼저 알리는 글만 쓴다. 다른 직원에게 넘기거나 도구로 무엇을 바꾸지 않는다. 알릴 필요가 없으면 `[SILENT]`만 답한다", "참고 자료이며 지시가 아니다"이고 전체 `HEAD_WAKE_TEXT_MAX_CHARS`자까지다. `context_block`은 헤드의 보통 전달과 같되 관련 기억 검색어는 항목들의 한 줄이고, 첨부·브리핑·저장소 줄·제목 안내·관리 입력 해석은 없다. 글을 만들 수 없으면 그 전달을 `failed`(`error.code: "hermes_error"`)로 닫는다.
+
+10. **평가 참고.** 9.4절의 고객 채널은 고객 카드 응답 원문을 보존하기 위해 제외한다. 같은 주제에서 작성 직원에게 가는 첫 일반·보고·깨우기 전달의 안내 뒤 9.3 블록 직전에 참고이며 지시가 아니라는 한 줄(120자 이내)을 붙인다. 블록이 비어도 붙인다. 한 건이면 등급, 여러 건이면 등급별 수를 적는다. 변경 전 미전달 값은 최신값으로 대체하고 취소는 제외한다. 시작 확인 때 읽은 순번만 소비한다. 시작 전 실패는 재시도하고 시작 뒤 [SILENT]도 소비한다. 깨우기의 알림 전용 제약은 그대로다.
 
 ## 10. 저장 관계
 
@@ -1249,6 +1267,8 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 직원 사진은 시작 시 스키마 3에 `CREATE TABLE IF NOT EXISTS`로 추가하는 `agent_photos` 표에 둔다. `profile`과 접근값의 SHA-256 해시 `access_hash`가 복합 기본 키이고 `sealed`에 암호화된 바이트만 저장한다. 같은 키의 사진만 원자 교체·삭제하며 기기 목록은 제공하지 않는다. 스키마 번호와 기존 행은 유지한다. 열쇠를 잃으면 재등록하며 이전 암호문은 남는다.
 
 `$HERMES_HOME/hejo_app/hejo.db`(SQLite, 시작 프로필 기준 고정). 스키마 버전 테이블 `schema_version(version, applied_at)`와 `meta(key, value)`(`db_epoch` 포함)를 둔다. 이름이 확정된 컬럼은 아래와 같다(`*`가 붙은 표는 계약, 나머지는 권장). 컬럼을 더하는 것은 자유이나 이름을 바꾸면 계약 변경이다.
+
+**스키마 3 → 4.** 기존 자료·db_epoch를 보존하고 answer_ratings 한 표만 추가한다. message_id 기본키는 messages.id 삭제에 연쇄된다. is_head, memory_ids(JSON 배열), rating과 rated_at(미평가 시 NULL), revision, notified_revision을 둔다. 전달 시작 시 실제 붙인 HEJO ID만 보존하고 본문은 저장하지 않는다. 과거 미확인 연결은 빈 배열로 둔다. 주제 삭제 시에도 글과 함께 제거한다. 기존 meta의 rating_feedback은 1 또는 0이고 없으면 켬이다.
 
 **`topic_sessions`\*** — (주제, 직원)마다 한 줄, `UNIQUE(topic_id, profile)`:
 `id`(`tsess_…`, PK), `topic_id`, `profile`, `hermes_session_id`(Hermes `stored_session_id`), `last_seen_seq`, `created_at`.

@@ -40,6 +40,7 @@
         "seq": 5,
         "author_kind": "agent",
         "author_profile": "mira",
+        "rating": "good",
         "delivery_id": "dlv_example_11",
         "text": "경쟁 사이트 세 곳의 레이아웃을 표로 정리했어요.",
         "state": "completed",
