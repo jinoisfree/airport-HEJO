@@ -10,7 +10,9 @@
     },
     "body": {
       "frame_id": "frame_example_1",
-      "scroll": 400
+      "scroll": 400,
+      "x": 0.25,
+      "y": 0.75
     }
   },
   "status": 200,

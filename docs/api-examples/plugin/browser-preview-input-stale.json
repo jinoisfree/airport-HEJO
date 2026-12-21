@@ -1,0 +1,23 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/topics/topic_example_1/deliveries/dlv_example_31/browser-preview/input",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "frame_id": "frm_example_0",
+      "key": "Tab"
+    }
+  },
+  "status": 409,
+  "response": {
+    "error": {
+      "code": "preview_stale",
+      "message": "화면이 바뀌었습니다. 미리보기를 새로 읽은 뒤 다시 누르세요.",
+      "details": {}
+    }
+  }
+}
