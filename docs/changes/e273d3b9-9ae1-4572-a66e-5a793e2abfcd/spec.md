@@ -1,7 +1,7 @@
 # 학습 실측 — 명세와 설계
 
 - 작업 ID: e273d3b9-9ae1-4572-a66e-5a793e2abfcd
-- 작성일: 2026-12-21 · 상태: 승인 · 버전 1
+- 작성일: 2026-12-21 · 상태: 승인 · 버전 2(1회 실측 뒤 5.2·5.3·6절 보완, 9절 참고)
 - 결정 요약: [brainstorm.md](brainstorm.md)
 
 ## 1. 문제와 목표
@@ -80,10 +80,11 @@ check-compat.sh --learning
 | hook | `pre_background_review` | `review_memory: bool` |
 | hook | `post_compaction` | `kind: str`, `reason: str`, `old_session_id: str` |
 | hook | `on_skill_lifecycle` | `action: str`, `skill_name: str` |
+| hook | `post_llm_call` | `memory_review_due: bool \| null`, `skill_review_due: bool \| null`(인자 `review_signals`에서 읽는다. 없으면 `null`) |
 | memory | `initialize`·`prefetch`·`sync_turn`·`on_pre_compress` | 없음(`{}`) |
 | memory | `on_memory_write` | `action: str`, `target: str`, `content_len: int` |
 
-- `hejo_learning_probe`는 위 세 훅만 등록하고 관측만 한다(반환값 없음, 실패해도 예외를 밖으로 내지 않음).
+- `hejo_learning_probe`는 위 네 훅만 등록하고 관측만 한다(반환값 없음, 실패해도 예외를 밖으로 내지 않음).
 - `hejo_probe_memory`는 이름이 `hejo_probe_memory`인 기억 제공자이고 도구를 내놓지 않으며 `prefetch`는 빈 문자열을 돌려준다.
 
 ### 5.3 가짜 모델 각본 (`--learning`일 때만)
@@ -97,7 +98,8 @@ check-compat.sh --learning
 
 - 기록 줄에는 기존 필드에 더해 `auth=match|mismatch|none`(받은 인증 값이 `fake-model-key`와 같은가. 값은 적지 않는다), `chars=<요청 글자 수 합>`이 있다.
 - `learn_review` 줄에는 `memory=yes|no`, `skill=yes|no`(도구 목록에 있었는가), `saw_marker=yes|no`(요청 글 어딘가에 `[[learn:context-marker]]`가 있었는가)가 더 있다.
-- 도구 호출의 인자 모양은 후보 Hermes의 도구 스키마를 따른다(요청에 실린 스키마 기준).
+- `learn_review`와 `learn_tool` 줄에는 `results=<도구 이름>:ok|error`를 쉼표로 이은 값이 더 있다(그 각본의 사용자 글 뒤에 온 도구 결과마다 하나, 없으면 `results=none`). 도구 결과가 성공을 나타내면 `ok`, 오류·거절이면 `error`다. 결과의 내용은 적지 않는다.
+- 도구 호출의 인자 모양은 후보 Hermes의 도구 스키마와 검증 규칙을 따른다. 스킬 생성 호출은 후보가 받아들이는 올바른 호출이어야 한다.
 
 ### 5.4 판정 줄
 
@@ -125,24 +127,27 @@ check-compat.sh --learning
 
 ### M2 자동 복습
 
-`hejo-learn`의 복습 간격을 1로 두고 `[[learn:context-marker]] [[learn:tool]]` 한 턴을 돌린 뒤 복습이 끝나기를 기다린다.
+`hejo-learn`의 복습 간격을 1로 두고 `[[learn:context-marker]] [[learn:tool]]` 턴을 돌린 뒤 복습이 끝나기를 기다린다. 스킬 복습이 포함되지 않았으면(`post_llm_call`의 `skill_review_due`가 참인 턴이 없으면) 같은 턴을 세 번까지 더 돌린다.
 
 | 키 | 허용 값 |
 | --- | --- |
 | `review_started` | `yes`·`no` (`pre_background_review` 관측) |
 | `review_memory_scope` | `yes`·`no` (기억 복습이 포함됐는가) |
+| `review_skill_scope` | `yes`·`no`·`none` (스킬 복습이 포함됐는가. 신호를 받지 못했으면 `none`) |
+| `review_memory_tool_result` | `ok`·`error`·`none` (복습 중 기억 도구 호출의 결과) |
 | `review_requests` | 0 이상의 정수 (`learn_review` 기록 수) |
 | `review_saw_marker` | `yes`·`no`·`none`(복습 요청이 없음) |
 | `review_memory_written` | `yes`·`no` (그 프로필의 기억 파일에 `hejo-probe-review-note`가 있는가) |
 | `review_chars` | 0 이상의 정수 (복습 요청 글자 수의 최댓값) |
-| `default_memory_interval`, `default_skill_interval` | 정수 (후보의 기본 설정 값) |
+| `default_memory_interval`, `default_skill_interval` | 정수 또는 `unset` (후보의 기본 설정 사전에 그 값이 없으면 `unset`) |
 
 ### M3 압축 알림
 
-`hejo-learn` 세션에서 HEJO의 압축 요청과 같은 게이트웨이 메서드로 압축을 한 번 시킨다.
+`hejo-learn` 세션에서 HEJO의 압축 요청과 같은 게이트웨이 메서드로 압축을 시킨다. 압축이 무동작으로 끝나면 `[[learn:plain]]` 턴을 더 돌리고 다시 시킨다(더하는 턴은 12개까지). 그래도 무동작이면 FAIL이다.
 
 | 키 | 허용 값 |
 | --- | --- |
+| `compaction_turns` | 압축이 실제로 이뤄지기 전에 그 세션에서 돌린 턴 수(정수) |
 | `compaction_event` | `yes`·`no` |
 | `compaction_kind` | 받은 값(없으면 `none`) |
 | `compaction_keys` | 받은 인자 이름을 쉼표로 이은 것(없으면 `none`) |
@@ -151,10 +156,11 @@ check-compat.sh --learning
 
 ### M4 스킬 알림
 
-M2의 복습이 만든 스킬로 관측한다.
+M2의 복습이 만든 스킬로 관측한다. 복습에 스킬 도구가 한 번도 제공되지 않았거나 도구 결과를 알 수 없으면 FAIL이다. 도구 결과를 알면(성공이든 오류든) 아래 키를 모두 낸다.
 
 | 키 | 허용 값 |
 | --- | --- |
+| `skill_tool_result` | `ok`·`error` (복습 중 스킬 생성 호출의 결과) |
 | `skill_event` | `yes`·`no` |
 | `skill_actions` | 받은 동작 이름을 쉼표로 이은 것(없으면 `none`) |
 | `skill_has_name`, `skill_has_session` | `yes`·`no`·`none` |
@@ -162,11 +168,12 @@ M2의 복습이 만든 스킬로 관측한다.
 
 ### M5 기억 제공자
 
-`hejo-provider`의 설정에 기억 제공자 `hejo_probe_memory`를 켜고 `[[learn:tool]]` 한 턴을 돌린다.
+`hejo-provider`의 설정에 기억 제공자 `hejo_probe_memory`를 켜고 `[[learn:tool]]` 한 턴을 돌린다. 기억 쓰기 알림은 턴이 끝난 뒤 5초까지 기다려 읽는다.
 
 | 키 | 허용 값 |
 | --- | --- |
 | `provider_initialize`, `provider_prefetch`, `provider_sync_turn`, `provider_memory_write` | `yes`·`no` |
+| `provider_memory_tool_result` | `ok`·`error`·`none` (그 턴의 기억 도구 호출 결과) |
 | `provider_has_session` | `yes`·`no`·`none` |
 | `provider_other_homes` | 0 이상의 정수 (`hejo-provider`가 아닌 프로필에서 온 제공자 기록 수) |
 
@@ -187,3 +194,11 @@ M2의 복습이 만든 스킬로 관측한다.
 | 실제 실행 | `check-compat.sh --hermes-ref v1.0.6 --learning` | 3절 REQ-E273-02·03 | 미실행 |
 
 기대값과 합격 기준의 소유권은 기획설계에 있다. 구현 담당은 이 표의 기준을 바꾸지 않고, 바꿔야 하면 멈추고 보고한다.
+
+## 9. 변경 기록
+
+- 버전 2(2026-12-21, 1회 실측 뒤). 근거는 [verdict.md](verdict.md) 2회차.
+  - M2: 후보의 기본 설정 사전에 스킬 복습 간격이 없다(코드의 기본값을 쓴다). `default_*` 키에 `unset`을 허용했다. 스킬 복습 포함 여부와 기억 도구 결과 키를 더했다.
+  - M3: 한 턴짜리 대화는 압축이 무동작으로 끝난다. 대화를 늘려 다시 시키도록 하고 `compaction_turns`를 더했다.
+  - M4: 스킬 생성이 실패했는지 알림이 없었는지 구분할 수 없었다. 가짜 모델 기록에 도구 결과(`results=`)를, 관측 훅에 `post_llm_call`을, 키에 `skill_tool_result`를 더했다.
+  - M5: 기억 쓰기 알림이 없었던 까닭을 가리도록 도구 결과 키와 대기 시간을 더했다.

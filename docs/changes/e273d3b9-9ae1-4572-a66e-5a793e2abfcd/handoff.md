@@ -1,6 +1,6 @@
 [설계 인계: TASK-E273-01 / 학습 실측 옵션]
 
-0. 기준: base_commit 6917061990169c8989965770618d0f0b099bf030(이 문서들을 더한 커밋이 그 위에 있다) / spec 버전 1 / 2026-12-21 / 승인 / 교차개발 · 병렬모델구현
+0. 기준: base_commit fb7bd4d3d98743336d3e2deae40a90e5b1f2b103(1회 구현과 실측 보고가 들어 있고, 명세 2판과 판정 2회차를 더한 문서 커밋이 그 위에 있다) / spec 버전 2 / 2026-12-21 / 승인 / 교차개발 · 병렬모델구현
 
 1. 공식 문서: [spec.md](spec.md)(명세와 설계), [brainstorm.md](brainstorm.md)(결정 요약), 저장소 `AGENTS.md`(Hermes 실행 예외), `scripts/hermes/README.md`.
 
@@ -40,3 +40,18 @@
 [인계 전 점검]
 - 현재 코드가 base_commit과 호환되는가: 예. 작업 폴더가 깨끗하고 `scripts/hermes/`에 진행 중 변경이 없다.
 - G1–G4: 요구·범위·AC 확정(spec 3절), 현황 근거(`check-compat.sh`의 단계와 `--agent-tools` 선례), AC와 시험 연결(spec 8절), 위험 통제와 갈래·기준 커밋 기록(이 문서).
+
+[2회차 보완 인계]
+
+- 바뀐 것은 spec 5.2절(관측 훅 하나 추가), 5.3절(도구 결과 기록), 6절(M2~M5의 절차와 키), 9절(변경 기록)이다. 판정 근거는 verdict.md 2회차다.
+- 갈래(서로의 결과물을 쓰지 않는다. 한도 안에서 가능한 만큼 함께 돌린다)
+
+  | 갈래 | 담당 파일 | 할 일 |
+  | --- | --- | --- |
+  | FAKE | `scripts/hermes/fake_model_server.py`, `scripts/hermes/test_fake_model_learning.py` | `results=` 기록, 후보가 받아들이는 스킬 생성 호출 |
+  | PROBE | `scripts/hermes/probe_plugins/` | `post_llm_call` 관측 추가 |
+  | DRIVER | `scripts/hermes/compat_learning.py`, `scripts/hermes/test_learning_compat.py` | M2~M5를 spec 6절 2판대로, 새 키와 허용 값의 판정 시험 |
+  | SHELL | `scripts/hermes/check-compat.sh`, `scripts/hermes/test-check-compat.sh`, `scripts/hermes/README.md` | 위 변경으로 필요해질 때만 |
+
+- 통합: 재실측 뒤 `measure-report-v1.0.6.txt`를 새 원문으로 바꾸고 `impl-report.md`에 2회차를 더한다.
+- 스킬 생성 호출이 거절되는 까닭을 찾을 때 임시 홈의 기록을 읽어도 된다. 그 내용을 보고서나 저장소에 옮기지 않는다. 후보가 복습 중 스킬 생성을 원래 막는 것으로 드러나면 `skill_tool_result=error`로 관측값을 내고 까닭을 `impl-report.md`에 말로 적는다(복제본을 고쳐 통과시키지 않는다).
