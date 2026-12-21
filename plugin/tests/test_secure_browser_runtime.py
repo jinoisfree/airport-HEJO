@@ -1,6 +1,7 @@
 """시험용 Chromium을 포트 없이 실행해 전용 중계기와의 경계를 검사한다."""
 
 import os
+import socket
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -38,6 +39,8 @@ def test_requires_explicit_headless_shell():
 def test_private_pipe_lifetime(browser):
     args = browser.call("Browser.getBrowserCommandLine")["arguments"]
     assert "--remote-debugging-pipe" in args
+    assert "--proxy-bypass-list=<-loopback>" in args
+    assert any(flag.startswith("--proxy-server=http://127.0.0.1:") for flag in args)
     assert not any(arg.startswith("--remote-debugging-port") for arg in args)
     assert "--use-mock-keychain" in args and "--password-store=basic" in args
     profile = Path(next(arg.split("=", 1)[1] for arg in args if arg.startswith("--user-data-dir=")))
@@ -47,6 +50,40 @@ def test_private_pipe_lifetime(browser):
     assert not browser.alive and not profile.parent.exists()
     with pytest.raises(RuntimeError):
         browser.call("Browser.getVersion")
+
+
+def test_proxy_rechecks_dns_before_each_tunnel(monkeypatch):
+    proxy = runtime._PublicProxy()
+    answers = iter(("93.184.216.34", "127.0.0.1"))
+    connected = []
+    upstream, peer = socket.socketpair()
+
+    def resolve(*args, **kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 0, "", (next(answers), 443))]
+
+    def dial(address, timeout):
+        connected.append(address)
+        return upstream
+
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)
+    monkeypatch.setattr(socket, "create_connection", dial)
+    try:
+        for allowed in (True, False):
+            with socket.socket() as client:
+                client.settimeout(2)
+                client.connect(proxy.server_address)
+                client.sendall(b"CONNECT example.com:443 HTTP/1.1\r\n\r\n")
+                if allowed:
+                    assert client.recv(1024).startswith(b"HTTP/1.1 200")
+                    peer.sendall(b"payload")
+                    assert client.recv(1024) == b"payload"
+                else:
+                    assert client.recv(1024) == b""
+        assert connected == [("93.184.216.34", 443)]
+    finally:
+        proxy.close()
+        peer.close()
+        upstream.close()
 
 
 def test_concurrent_calls_skip_events_and_keep_responses_separate(browser):

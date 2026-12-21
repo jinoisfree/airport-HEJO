@@ -264,7 +264,8 @@ def test_replay_or_corrupt_channel(part, hermes_home, monkeypatch):
 _WAIT = ("sample-profile", "sample-session", {"mode": "wait", "label": "sample-label", "show": "#sample-qr"})
 
 
-def test_done_uses_new_wire_number_only_for_wait(hermes_home, monkeypatch):
+@pytest.mark.parametrize("call", [_WAIT, (*_CALL[:2], dict(_CALL[2], mode="screen"))])
+def test_done_wire_number_only_for_wait_and_screen(hermes_home, monkeypatch, call):
     """`done`은 기존 번호 뒤의 5번이고 길이가 없다. 글자·숫자판 호출에는 보낼 수 없다(결과 불명)."""
     sent = []
     original = socket.socket.sendall
@@ -275,12 +276,19 @@ def test_done_uses_new_wire_number_only_for_wait(hermes_home, monkeypatch):
         return original(channel, data, *args)
 
     monkeypatch.setattr(socket.socket, "sendall", record)
-    assert _exchange(hermes_home, lambda _: '{"status":"done"}', _WAIT, _WAIT) == '{"status":"done"}'
+    assert _exchange(hermes_home, lambda _: '{"status":"done"}', call, call) == '{"status":"done"}'
     assert sent == [bytes((5, 0))]
     for raw in ('{"status":"entered","length":6}', '{"status":"done","length":1}'):
-        assert _exchange(hermes_home, lambda _: raw, _WAIT, _WAIT) == _UNKNOWN
+        assert _exchange(hermes_home, lambda _: raw, call, call) == _UNKNOWN
     assert _exchange(hermes_home, lambda _: '{"status":"done"}') == _UNKNOWN
     assert sent == [bytes((5, 0))]
+
+
+def test_screen_cannot_use_same_label_text_channel(hermes_home):
+    screen = (*_CALL[:2], dict(_CALL[2], mode="screen"))
+    called = []
+    assert _exchange(hermes_home, called.append, screen, _CALL) == _FAILED
+    assert not called
 
 
 def test_show_is_part_of_the_matched_call(hermes_home, monkeypatch):

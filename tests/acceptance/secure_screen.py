@@ -1,6 +1,7 @@
 """실제 pipe 브라우저와 웹 UI 라우터를 연결한다. Hermes 모델과 세션은 시험 대역이다."""
 
 import asyncio
+from contextlib import nullcontext
 import json
 import os
 import multiprocessing
@@ -65,8 +66,9 @@ def test_tab_channel_never_forwards_browser_commands(method):
         probe.close()
 
 
+@pytest.mark.parametrize("direct", [True, False])
 @async_test
-async def test_exclusive_handoff(tmp_path, monkeypatch):
+async def test_exclusive_handoff(tmp_path, monkeypatch, direct):
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
@@ -111,23 +113,40 @@ async def test_exclusive_handoff(tmp_path, monkeypatch):
                 session = pool.session
                 svc = env.runtime.service
                 args = {"mode": "screen", "label": "인증"}
-                with svc.secure_screens.work_tab(
+                if direct:
+                    # 운영 도구와 웹 UI 사이에 탭 증명이나 별도 브라우저 등록이 없다.
+                    # 시험용 사이트와 실행 파일만 로컬 대역으로 바꾼다.
+                    from hejo_app.head import secure_screen_launch as launch
+                    monkeypatch.setattr(launch, "browser_executable", lambda: os.environ["HEJO_TEST_BROWSER"])
+                    monkeypatch.setattr(launch, "validate_public_origin", lambda address: origin)
+                    original = svc.secure_screens._launch
+
+                    def local(*args, **kwargs):
+                        assert kwargs["url"] == origin
+                        return original(*args, **dict(kwargs, test_origin=origin))
+
+                    monkeypatch.setattr(svc.secure_screens, "_launch", local)
+                context = nullcontext() if direct else svc.secure_screens.work_tab(
                     HEAD, session, delivery, executable=os.environ["HEJO_TEST_BROWSER"],
                     url=origin, test_origin=origin,
-                ) as endpoint:
-                    with connect(endpoint, proxy=None, open_timeout=3) as channel:
-                        channel.send(json.dumps({"id": 1, "method": "Page.getFrameTree", "params": {}}))
-                        answer = json.loads(channel.recv(timeout=3))
-                        frame = answer["result"]["frameTree"]["frame"]
-                        assert set(frame) == {"id", "loaderId"}
-                        binding = frame["id"], frame["loaderId"]
-                    # 공개 게이트웨이의 이벤트만 대체한다. 등록된 도구는 별도 프로세스에서 호출한다.
-                    probe = dict(name="browser_exec", tool_id="probe", args={"code": TAB_PROBE})
-                    proof = json.dumps(dict(success=True, exit_code=0, output="HEJO_TAB %s %s" % binding))
+                )
+                with context as endpoint:
+                    seq = 5
+                    if endpoint:
+                        with connect(endpoint, proxy=None, open_timeout=3) as channel:
+                            channel.send(json.dumps({"id": 1, "method": "Page.getFrameTree", "params": {}}))
+                            answer = json.loads(channel.recv(timeout=3))
+                            frame = answer["result"]["frameTree"]["frame"]
+                            assert set(frame) == {"id", "loaderId"}
+                            binding = frame["id"], frame["loaderId"]
+                        # 공개 게이트웨이의 이벤트만 대체한다. 등록된 도구는 별도 프로세스에서 호출한다.
+                        probe = dict(name="browser_exec", tool_id="probe", args={"code": TAB_PROBE})
+                        proof = json.dumps(dict(success=True, exit_code=0, output="HEJO_TAB %s %s" % binding))
+                        pool.event(5, "tool.start", probe)
+                        pool.event(6, "tool.complete", dict(probe, result=proof, is_error=False))
+                        seq += 2
                     tool = dict(name="hejo_secure_input", tool_id="screen", args=args)
-                    pool.event(5, "tool.start", probe)
-                    pool.event(6, "tool.complete", dict(probe, result=proof, is_error=False))
-                    pool.event(7, "tool.start", tool)
+                    pool.event(seq, "tool.start", tool)
                     ctx = multiprocessing.get_context("spawn")
                     rx, tx = ctx.Pipe(duplex=False)
                     process = ctx.Process(target=_gateway, args=(tmp_path, session, args, tx))
@@ -137,13 +156,22 @@ async def test_exclusive_handoff(tmp_path, monkeypatch):
                         await wait_for(lambda: svc.secure_inputs.list(topic) or rx.poll(), timeout=10)
                         [item] = (await env.ok(await env.get(f"/topics/{topic}/secure-inputs")))["items"]
                         path = "/secure-inputs/" + item["id"]
-                        assert item["mode"] == "screen" and item["origin"] == origin
-                        with pytest.raises(ConnectionRefusedError):
-                            connect(endpoint, proxy=None, open_timeout=2)
+                        assert item["mode"] == "screen"
+                        if direct:
+                            assert item["origin"] == "격리 창"
+                            assert await env.ok(await env.get(path + "/screen")) == {"state": "start"}
+                            start = {"start": "https://example.com"}
+                            assert await env.ok(await env.post(path + "/screen", start)) == {"applied": True}
+                            assert (await env.post(path + "/screen", start)).status_code == 409
+                        else:
+                            assert item["origin"] == origin
+                            with pytest.raises(ConnectionRefusedError):
+                                connect(endpoint, proxy=None, open_timeout=2)
                         response = await env.get(path + "/screen")
                         assert response.headers["cache-control"] == "no-store"
                         frame = await env.ok(response)
-                        assert set(frame) == {"png", "width", "height", "frame_id"}
+                        assert set(frame) == {"png", "width", "height", "frame_id", "origin"}
+                        assert frame["origin"] == origin
                         click = dict(frame_id=frame["frame_id"], x=0.5, y=0.5)
                         sent = await env.post(path + "/screen", click)
                         assert await env.ok(sent) == {"applied": True}
@@ -155,12 +183,13 @@ async def test_exclusive_handoff(tmp_path, monkeypatch):
                         await wait_for(rx.poll, timeout=6)
                         pid, raw = rx.recv()
                         assert pid != os.getpid() and json.loads(raw) == {"status": "done"}
-                        pool.event(8, "tool.complete", dict(tool, result=raw, is_error=False))
-                        pool.event(9, "message.complete", {"status": "complete", "text": "작업 재개"})
+                        pool.event(seq + 1, "tool.complete", dict(tool, result=raw, is_error=False))
+                        pool.event(seq + 2, "message.complete", {"status": "complete", "text": "작업 재개"})
                         await env.idle()
                         assert (await env.get(path + "/screen")).status_code == 404
-                        with pytest.raises(ConnectionRefusedError):
-                            connect(endpoint, proxy=None, open_timeout=2)
+                        if endpoint:
+                            with pytest.raises(ConnectionRefusedError):
+                                connect(endpoint, proxy=None, open_timeout=2)
                         assert hits == ["/hit"]
                     finally:
                         rx.close()

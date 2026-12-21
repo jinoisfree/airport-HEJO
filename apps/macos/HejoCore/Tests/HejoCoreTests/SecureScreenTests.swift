@@ -9,7 +9,7 @@ struct SecureScreenTests {
         PluginClient(credential: .sessionCookie("hermes_session_at=sample"), transport: server.transport)
     }
 
-    private let frame = #"{"frame_id":"frame_example_1","png":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==","width":1,"height":1}"#
+    private let frame = #"{"frame_id":"frame_example_1","png":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==","width":1,"height":1,"origin":"https://example.com"}"#
 
     private func success(_ json: String) {
         server.stub(.response(status: 200, headers: ["Cache-Control": "private, no-store"], body: Data(json.utf8)))
@@ -17,9 +17,10 @@ struct SecureScreenTests {
 
     @Test("전용 화면 조회와 두 입력 형식은 쿼리·캐시 없이 전송하고 완료는 기존 경로로 보낸다")
     func lifecycle() async throws {
-        server.stub(.json(200, #"{"items":[{"id":"sin_1","mode":"screen","label":"인증","origin":"https://example.com","expires":1899996400}]}"#))
+        server.stub(.json(200, #"{"items":[{"id":"sin_1","mode":"screen","label":"인증","origin":"격리 창","expires":1899996400},{"id":"sin_2","mode":"screen","label":"인증","origin":"https://example.com","expires":1899996400}]}"#))
         let items = try await api.secureInputs(topicID: "t1")
         #expect(items.map(\.mode) == [.screen])
+        #expect(items.first?.origin == "격리 창")
         success(frame)
         let first = try await api.secureInputScreen(id: "sin_1")
         #expect(first.frameID == "frame_example_1")
@@ -46,6 +47,51 @@ struct SecureScreenTests {
         #expect(requests[4].bodyJSON == .object(["action": .string("done")]))
     }
 
+    @Test("시작과 승인은 사용자의 요청 한 번만 보내고 스크롤 양 끝값을 허용한다")
+    func transitions() async throws {
+        success(#"{"state":"start"}"#)
+        let start = try await api.secureInputScreenState(id: "s")
+        #expect(start == .start)
+        success(#"{"applied":true}"#)
+        try await api.startSecureScreen(id: "s", origin: "https://example.com")
+        success(#"{"state":"confirm","origin":"https://example.com","confirmation_id":"confirm_example_1"}"#)
+        let confirm = try await api.secureInputScreenState(id: "s")
+        #expect(confirm == .confirm(origin: "https://example.com", confirmationID: "confirm_example_1"))
+        #expect(String(reflecting: confirm) == "SecureScreenState")
+        success(#"{"applied":true}"#)
+        try await api.approveSecureScreen(id: "s", confirmationID: "confirm_example_1")
+        try await api.submitSecureScreen(id: "s", frameID: "a", scroll: -800)
+        try await api.submitSecureScreen(id: "s", frameID: "b", scroll: 800)
+        let requests = server.requests
+        try #require(requests.count == 6)
+        #expect(requests[1].bodyJSON == .object(["start": .string("https://example.com")]))
+        #expect(requests[3].bodyJSON == .object(["confirmation_id": .string("confirm_example_1")]))
+        #expect(requests[4].bodyJSON == .object(["frame_id": .string("a"), "scroll": .number(-800)]))
+        #expect(requests[5].bodyJSON == .object(["frame_id": .string("b"), "scroll": .number(800)]))
+    }
+
+    @Test("출처 없는 구형 화면·상태 혼합·잘못된 전환을 거부한다")
+    func invalidStates() async {
+        for response in [
+            frame.replacingOccurrences(of: #","origin":"https://example.com""#, with: ""),
+            frame.replacingOccurrences(of: "https:", with: "http:"),
+            #"{"state":"start","origin":"https://example.com"}"#,
+            #"{"state":"confirm","origin":"https://example.com","confirmation_id":" "}"#,
+            #"{"state":"confirm","origin":"http://example.com","confirmation_id":"c"}"#,
+            #"{"state":"confirm","origin":"https://example.com","confirmation_id":"c","png":""}"#
+        ] {
+            success(response)
+            await #expect(throws: HejoError.self) { try await api.secureInputScreenState(id: "s") }
+        }
+    }
+
+    @Test("이동 후 새 출처에는 기본 포트가 아닌 명시적 포트를 표시한다")
+    func documentPort() async throws {
+        success(#"{"state":"confirm","origin":"https://example.com:8443","confirmation_id":"c"}"#)
+        let state = try await api.secureInputScreenState(id: "s")
+        #expect(state == .confirm(origin: "https://example.com:8443", confirmationID: "c"))
+    }
+
     @Test("화면 식별자·화면 크기·PNG·캐시 정책·입력 성공 응답을 엄격하게 검사한다")
     func invalidResponses() async {
         for (old, new) in [("frame_example_1", ""), ("frame_example_1", "a\\nb"), ("iVBOR", "ZZZZZ"),
@@ -66,6 +112,15 @@ struct SecureScreenTests {
 
     @Test("잘못된 값과 일반 값 제출은 한 번도 전송하지 않는다")
     func noInvalidSubmission() async {
+        for origin in ["http://example.com", "https://example.com/", "https://example.com:443",
+                       "https://example.com?", "https://example.com#", "https://user@example.com",
+                       "https://localhost", "https://127.0.0.1", "https://example..com", "https://example.com\n"] {
+            await #expect(throws: HejoError.self) { try await api.startSecureScreen(id: "s", origin: origin) }
+        }
+        for scroll in [Int.min, -801, 0, 801, Int.max] {
+            await #expect(throws: HejoError.self) { try await api.submitSecureScreen(id: "s", frameID: "f", scroll: scroll) }
+        }
+        await #expect(throws: HejoError.self) { try await api.approveSecureScreen(id: "s", confirmationID: "x y") }
         for bad in [-0.01, 1, Double.infinity, Double.nan] {
             await #expect(throws: HejoError.self) { try await api.submitSecureScreen(id: "s", frameID: "f", x: bad, y: 0) }
             await #expect(throws: HejoError.self) { try await api.submitSecureScreen(id: "s", frameID: "f", x: 0, y: bad) }

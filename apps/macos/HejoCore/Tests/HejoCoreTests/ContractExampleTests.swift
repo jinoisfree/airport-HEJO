@@ -251,8 +251,31 @@ let pluginCases: [String: ExampleCase] = [
     "secure-inputs-list-auth.json": .plugin {
         .model(["items": try await $0.secureInputs(topicID: "topic_example_1")])
     },
+    "secure-screen-ready.json": .plugin {
+        let state = try await $0.secureInputScreenState(id: "sin_example_5")
+        #expect(state == .start)
+        return .verified
+    },
+    "secure-screen-start.json": .plugin {
+        try await $0.startSecureScreen(id: "sin_example_5", origin: "https://example.com")
+        return .verified
+    },
+    "secure-screen-confirm.json": .plugin {
+        let state = try await $0.secureInputScreenState(id: "sin_example_5")
+        #expect(state == .confirm(origin: "https://example.com", confirmationID: "confirm_example_1"))
+        return .verified
+    },
+    "secure-screen-approve.json": .plugin {
+        try await $0.approveSecureScreen(id: "sin_example_5", confirmationID: "confirm_example_1")
+        return .verified
+    },
+    "secure-screen-scroll.json": .plugin {
+        try await $0.submitSecureScreen(id: "sin_example_5", frameID: "frame_example_1", scroll: 400)
+        return .verified
+    },
     "secure-screen.json": .plugin {
         let frame = try await $0.secureInputScreen(id: "sin_example_5")
+        #expect(frame.origin == "https://example.com")
         #expect(frame.frameID == "frame_example_1" && frame.width == 1 && frame.height == 1)
         return .verified
     },
@@ -1605,7 +1628,7 @@ struct ContractExampleTests {
         }
     }
 
-    @Test("plugin/ HTTP 예시 335개로 PluginClient 요청·응답 재인코드와 오류 타입 확인")
+    @Test("plugin/ HTTP 예시 340개로 PluginClient 요청·응답 재인코드와 오류 타입 확인")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -1615,7 +1638,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 335)
+        #expect(checked == 340)
     }
 
     @Test("hermes/ 예시 13개를 HermesClient·PluginClient로 재생")
@@ -1634,14 +1657,14 @@ struct ContractExampleTests {
         #expect(checked == 13)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 343 + 이벤트 14 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 348 + 이벤트 14 + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(vaultCases).union(events).union(["events.sse"])
-        #expect(onDisk.count == 358)
+        #expect(onDisk.count == 363)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 14)
-        #expect(pluginCases.count == 335)
+        #expect(pluginCases.count == 340)
         #expect(vaultCases.count == 8)
         #expect(pluginCases.count + vaultCases.count + events.count + 1 == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")

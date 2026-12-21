@@ -366,6 +366,10 @@ def _secure_not_found() -> errors.ApiError:
     return errors.ApiError(404, "secure_input_not_found", "보안 입력 요청이 없거나 이미 끝났습니다.", {})
 
 
+def _screen_stale() -> errors.ApiError:
+    return errors.ApiError(409, "secure_input_stale", "입력 대상이 바뀌어 보내지 않았습니다.", {})
+
+
 def _secure_store():
     svc = _svc()
     return getattr(svc, "secure_inputs", None), svc.head
@@ -432,6 +436,7 @@ def _secure_body(pending, body: dict) -> Any:
 async def submit_secure_input(request: Request) -> Response:
     from .head import browser_cdp
     from .head.secure_input import DONE, ENTERED, FAILED, UNCONFIRMED
+    from .head.secure_screen_protocol import ScreenStale
 
     if request.query_params:
         raise errors.invalid_request("보안 입력은 쿼리를 받지 않습니다.", "query")
@@ -445,7 +450,10 @@ async def submit_secure_input(request: Request) -> Response:
         raise _secure_not_found()
     value = _secure_body(pending, body)
     body = None
-    claimed = store.claim(request_id)
+    try:
+        claimed = store.claim(request_id)
+    except ScreenStale:
+        raise _screen_stale() from None
     if claimed is None or claimed is not pending:
         if claimed is not None:  # 확인한 요청과 다른 요청을 선점했으면(있을 수 없는 경우) 아무것도 하지 않고 닫는다
             store.finish(claimed, FAILED)
@@ -492,13 +500,21 @@ async def _screen_body(request: Request) -> dict:
     """값·좌표를 오류에 싣지 않고 중복 키도 거부한다."""
     try:
         pairs = json.loads(await request.body(), object_pairs_hook=tuple)
-        if isinstance(pairs, tuple):
-            body = dict(pairs)
-            frame = body.get("frame_id")
-            if len(body) == len(pairs) and isinstance(frame, str) and frame and frame.isprintable():
-                if set(body) == {"frame_id", "text"} and isinstance(body["text"], str) and _secure_text(body["text"]):
+        if isinstance(pairs, tuple) and len(body := dict(pairs)) == len(pairs):
+            # 공개 출처와 DNS 검사는 권한 확인 후 격리 실행 직전에 수행한다.
+            fields = body.keys()
+            if fields == {"start"} and isinstance(body["start"], str) and body["start"]:
+                return body
+            identifier = body.get("confirmation_id") if fields == {"confirmation_id"} else body.get("frame_id")
+            if isinstance(identifier, str) and identifier and identifier.isprintable():
+                if fields == {"confirmation_id"}:
                     return body
-                if set(body) == {"frame_id", "x", "y"} and all(
+                if (fields == {"frame_id", "scroll"} and type(body["scroll"]) is int
+                        and 0 < abs(body["scroll"]) <= 800):
+                    return body
+                if fields == {"frame_id", "text"} and isinstance(body["text"], str) and _secure_text(body["text"]):
+                    return body
+                if fields == {"frame_id", "x", "y"} and all(
                         type(v) in (int, float) and 0 <= v < 1 for v in (body["x"], body["y"])):
                     return body
     except (ValueError, RecursionError):
@@ -509,7 +525,7 @@ async def _screen_body(request: Request) -> dict:
 @router.get("/secure-inputs/{secure_input_id}/screen", include_in_schema=False)
 @router.post("/secure-inputs/{secure_input_id}/screen", include_in_schema=False)
 async def secure_input_screen(request: Request) -> Response:
-    from .head.secure_screen_protocol import ScreenStale, ScreenUnconfirmed
+    from .head.secure_screen_protocol import ScreenInvalidOrigin, ScreenStale, ScreenUnconfirmed
 
     if request.scope.get("query_string"):
         raise errors.invalid_request("화면 입력은 쿼리를 받지 않습니다.", "query")
@@ -521,10 +537,10 @@ async def secure_input_screen(request: Request) -> Response:
         raise _secure_not_found()
     try:
         result = await asyncio.to_thread(store.screen_action, pending, body)
+    except ScreenInvalidOrigin:
+        raise errors.invalid_request("공개 HTTPS 출처를 확인하세요.", "start") from None
     except ScreenStale:
-        if body is None:
-            raise _secure_not_found() from None
-        raise errors.ApiError(409, "secure_input_stale", "입력 대상이 바뀌어 보내지 않았습니다.", {}) from None
+        raise _screen_stale() from None
     except ScreenUnconfirmed:
         raise errors.ApiError(409, "secure_input_unconfirmed", "입력됐는지 확인할 수 없습니다. 다시 보내지 마세요.", {}) from None
     if result is None:
@@ -532,7 +548,11 @@ async def secure_input_screen(request: Request) -> Response:
     if body is None:
         if await asyncio.to_thread(_secure_pending, store, head, request_id) is not pending:
             raise _secure_not_found()
-        return _ok({key: result[key] for key in ("frame_id", "png", "width", "height")})
+        if result.get("state") == "start":
+            return _ok({"state": "start"})
+        if result.get("state") == "confirm":
+            return _ok({key: result[key] for key in ("state", "origin", "confirmation_id")})
+        return _ok({key: result[key] for key in ("frame_id", "png", "width", "height", "origin")})
     return _ok(result)
 
 

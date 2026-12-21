@@ -35,15 +35,23 @@ struct SecureScreenView: View {
                         .monospacedDigit()
                 }
             }
-            Text(verbatim: item.origin).font(.body.monospaced())
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("chat.secureInput.screen.origin")
-            Text("출처를 확인한 뒤 화면에서 직접 누르세요. 문자는 사이트 입력칸을 먼저 누른 뒤 아래에서 보내세요.")
             Group {
                 if sending {
                     ProgressView("보내는 중")
                 } else {
                     switch center.screens[item.id] {
+                    case .start(let token):
+                        SecureScreenStart(center: center, item: item, token: token).id(token)
+                    case .confirm(let origin, let confirmationID):
+                        VStack(spacing: 12) {
+                            Label("사이트 주소가 바뀌었습니다", systemImage: "lock.fill").font(.headline)
+                            SecureScreenOrigin(origin: origin)
+                            Text("확인할 때까지 화면과 입력이 잠깁니다. 모르는 주소라면 요청을 취소하세요.")
+                            Button("이 주소에서 계속") {
+                                Task { await center.approveScreen(item, origin: origin, confirmationID: confirmationID) }
+                            }
+                            .accessibilityIdentifier("chat.secureInput.screen.approve")
+                        }
                     case .ready(let frame, let deadline):
                         SecureScreenContent(center: center, item: item, frame: frame, deadline: deadline)
                             .id(frame.frameID)
@@ -71,7 +79,7 @@ struct SecureScreenView: View {
                     .accessibilityIdentifier("chat.secureInput.screen.cancel")
                 Button("완료") { Task { await center.finish(item) } }
                     .buttonStyle(.borderedProminent)
-                    .disabled(loading)
+                    .disabled(!hasFrame)
                     .accessibilityIdentifier("chat.secureInput.screen.done")
             }
             .disabled(sending)
@@ -87,6 +95,66 @@ struct SecureScreenView: View {
         if case .loading = center.screens[item.id] { return true }
         return false
     }
+
+    private var hasFrame: Bool {
+        if case .ready = center.screens[item.id] { return true }
+        return false
+    }
+}
+
+private struct SecureScreenOrigin: View {
+    let origin: String
+
+    var body: some View {
+        Text(verbatim: origin).font(.body.monospaced().bold())
+            .lineLimit(nil)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("chat.secureInput.screen.origin")
+    }
+}
+
+struct SecureScreenStart: View {
+    let center: SecureInputCenter
+    let item: SecureInputRequest
+    let token: Int
+    @Local private var address = ""
+
+    static func origin(for address: String) -> String? {
+        var value = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        if value.hasSuffix("/") { value.removeLast() }
+        if !value.lowercased().hasPrefix("https://") { value = "https://" + value }
+        guard value.utf8.allSatisfy({ $0 < 128 }) else { return nil }
+        let origin = value.lowercased()
+        return SecureScreenState.isValidOrigin(origin) ? origin : nil
+    }
+
+    var body: some View {
+        let origin = Self.origin(for: address)
+        VStack(alignment: .leading, spacing: 12) {
+            Text("격리 창에서 시작").font(.headline)
+            Text("기존 탭의 로그인 정보는 가져오지 않습니다. 사이트를 열어 직접 로그인하고 인증할 페이지로 이동하세요.")
+            TextField("사이트 도메인 또는 HTTPS 주소", text: $address)
+                .textContentType(nil)
+                .autocorrectionDisabled()
+                .accessibilityIdentifier("chat.secureInput.screen.address")
+            if let origin {
+                SecureScreenOrigin(origin: origin)
+            } else {
+                Text("공개 HTTPS 사이트의 도메인만 입력하세요. 경로, 포트, 계정 정보는 제외하세요.")
+                    .foregroundStyle(.secondary)
+            }
+            Button("주소 확인 후 열기") {
+                guard let origin else { return }
+                address = ""
+                Task { [center, item, token] in await center.startScreen(item, token: token, origin: origin) }
+            }
+            .disabled(origin == nil)
+            .buttonStyle(.borderedProminent)
+            .accessibilityIdentifier("chat.secureInput.screen.start")
+        }
+        .frame(maxWidth: 480)
+        .onDisappear { address = "" }
+    }
 }
 
 private struct SecureScreenContent: View {
@@ -98,6 +166,8 @@ private struct SecureScreenContent: View {
 
     var body: some View {
         VStack(spacing: 10) {
+            SecureScreenOrigin(origin: frame.origin)
+            Text("주소를 확인하고 화면에서 직접 이동하세요. 문자는 사이트 입력칸을 먼저 누른 뒤 아래에서 보내세요.")
             if let image = NSImage(data: frame.png) {
                 GeometryReader { proxy in
                     let pixels = CGSize(width: frame.width, height: frame.height)
@@ -118,6 +188,10 @@ private struct SecureScreenContent: View {
                         .accessibilityIdentifier("chat.secureInput.screen.image")
                 }
                 HStack {
+                    Button("위로", systemImage: "arrow.up") { send(.scroll(-400)) }
+                        .accessibilityIdentifier("chat.secureInput.screen.up")
+                    Button("아래로", systemImage: "arrow.down") { send(.scroll(400)) }
+                        .accessibilityIdentifier("chat.secureInput.screen.down")
                     SecureField("선택한 사이트 입력칸에 보낼 문자", text: $value)
                         .textContentType(nil)
                         .autocorrectionDisabled()

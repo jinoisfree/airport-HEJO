@@ -11,6 +11,9 @@ from hejo_app.head import secure_input_tool
 def test_screen_guidance_precedes_legacy_modes_and_limits_follow_up():
     guidance = secure_input_tool.INPUT_GUIDANCE
     assert guidance.index("mode=screen을 우선") < guidance.index("mode=text")
+    assert "공유 탭 확인 없이 mode=screen" in guidance
+    assert "사용자가 앱에서 사이트를 선택" in guidance
+    assert "text·keypad·wait에만 작업 탭 확인" in guidance
     assert "실패 원인을 단정하거나 일반 미리보기·기존 카드로 자동 전환하지 마세요" in guidance
     assert "비밀이 없는 결과만 확인하고 결제나 인증을 반복하지 마세요" in guidance
     assert guidance in secure_input_tool.TOOL_SCHEMA["description"]
@@ -29,6 +32,37 @@ def test_screen_tool_never_accepts_target_or_passes_input_details(extra, reply, 
     response = handler({"mode": "screen", "label": "인증", **extra}, session_id="session")
     assert json.loads(response) == {"status": expected}
     assert relay.call_count == int(not extra)
+
+
+@pytest.mark.parametrize("mode", ["text", "keypad", "wait", "screen"])
+def test_only_direct_screen_can_prepare_without_a_tab(mode):
+    service = Mock()
+    service.head.mem.state.return_value = Mock(profile="head", revision=1)
+    service.head.mem.secure_input_topic.return_value = "topic"
+    screens = service.secure_screens
+    screen = screens.prepare.return_value
+    screen.origin = "격리 창"
+    store = service.secure_inputs
+    store.wait.return_value = {"status": "done"}
+    result = secure_input_tool.handle(
+        service, "head", "session", {"mode": mode, "label": "인증"},
+        delivery_id="delivery", binding=("", ""), live=lambda: True,
+        cdp_url_for=lambda _: pytest.fail("일반 브라우저 조회"),
+    )
+    screens.claim.assert_not_called()
+    if mode != "screen":
+        assert json.loads(result) == {"status": "failed"}
+        screens.prepare.assert_not_called()
+        store.create.assert_not_called()
+        return
+    assert json.loads(result) == {"status": "done"}
+    screens.prepare.assert_called_once()
+    assert screens.prepare.call_args.args[:3] == ("head", "session", "delivery")
+    assert store.create.call_args.kwargs["focus"] is screen
+    assert "document" not in store.create.call_args.kwargs
+    store.screen_live.return_value = False
+    assert not screens.prepare.call_args.args[3]()
+    store.screen_live.assert_called_once_with(store.create.return_value)
 
 
 @pytest.mark.parametrize("case", ["denied", "rejected", "exception", "issued"])

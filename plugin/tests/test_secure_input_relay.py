@@ -398,6 +398,37 @@ async def rejected(frames):
     await turn.aclose()
 
 
+@pytest.mark.parametrize("probe_first", [False, True])
+@async_test
+async def test_screen_dispatch_is_bound_to_one_live_call(probe_first):
+    args = dict(ARGS, mode="screen")
+    frames = bridged_frames()
+    frames[-1]["payload"]["args"] = args
+    if not probe_first:
+        del frames[1:3]
+    runner, calls, turn = await relay(numbered(frames))
+    (call,) = calls
+    assert call[:5] == ("mira", "session", "delivery", args, BINDING if probe_first else ("", ""))
+    assert call[5]()
+    runner.pool.send(event(len(frames) + 3, "tool.start", dict(TOOL, args=args)))
+    assert not call[5]()
+    await turn.aclose()
+
+
+@pytest.mark.parametrize("fault", ["text", "keypad", "wait", "replay", "receipt", "concurrent", "target"])
+@async_test
+async def test_no_probe_never_bypasses_delivery_or_legacy_requirements(fault):
+    args = dict(ARGS, mode=fault if fault in ("text", "keypad", "wait") else "screen")
+    if fault == "target":
+        args["start"] = "https://example.com"
+    frames = [event(0, "message.start", {})]
+    if fault == "concurrent":
+        frames.append(event(0, "tool.start", OTHER))
+    frames.append(event(0, "tool.start", dict(TOOL, args=args), replay=fault == "replay",
+                        admission_id="other" if fault == "receipt" else "receipt"))
+    await rejected(numbered(frames))
+
+
 @async_test
 async def test_t1_bridged_call_after_agent_step_starts_listener_once(caplog):
     """T1(AC-01): 실제 순서의 대행 호출은 탭 확인 근거로 연결 함수를 정확히 1회 부른다."""

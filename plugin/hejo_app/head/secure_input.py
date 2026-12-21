@@ -258,15 +258,20 @@ class SecureInputs:
 
     def screen_action(self, request: SecureRequest, body: dict | None) -> dict | None:
         """화면 하나를 읽거나 조작한다. 진행 중에도 만료·취소·권한 회수는 즉시 반영한다."""
-        from .secure_screen_protocol import ScreenStale, ScreenUnconfirmed
+        from .secure_screen_protocol import ScreenInvalidOrigin, ScreenStale, ScreenUnconfirmed
 
+        sending = body is not None and "frame_id" in body
         with self._locked():
-            if request.mode != "screen" or self._pending(request.id) is not request or request.screen_busy:
+            if request.mode != "screen" or self._pending(request.id) is not request:
                 return None
             screen = request.focus
+            if body is not None and "start" in body and (request.screen_busy or getattr(screen, "started", True)):
+                raise ScreenStale
+            if request.screen_busy:
+                return None
             request.screen_busy = True
             sent = request.screen_sent
-            if body is not None:
+            if sending:
                 request.screen_sent = True  # 처리 도중 닫히면 미입력을 보증할 수 없다.
         try:
             if body is None:
@@ -274,7 +279,7 @@ class SecureInputs:
             else:
                 screen.apply(body)
                 result = {"applied": True}
-        except ScreenStale:
+        except (ScreenStale, ScreenInvalidOrigin):
             with self._locked():
                 if request.state == WAITING:
                     request.screen_sent = sent
@@ -286,12 +291,12 @@ class SecureInputs:
             with self._locked():
                 if self._pending(request.id) is request:
                     self._close(request, FAILED)
-            if body is not None:
+            if sending:
                 raise ScreenUnconfirmed from None
             return None
         with self._locked():
             if self._pending(request.id) is not request:
-                if body is not None:
+                if sending:
                     raise ScreenUnconfirmed
                 return None
             request.screen_busy = False
@@ -301,6 +306,10 @@ class SecureInputs:
         """입력을 시작한다(한 번만). 대기 중이 아니거나 만료됐으면 None."""
         with self._locked():
             request = self._pending(request_id)
+            if request is not None and request.mode == "screen" and not getattr(request.focus, "started", True):
+                from .secure_screen_protocol import ScreenStale
+
+                raise ScreenStale
             if request is None or request.screen_busy:
                 return None
             request.state = BUSY

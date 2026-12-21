@@ -6,7 +6,7 @@ from threading import Lock
 
 from ..hermes_gateway import _unique_fields
 from .secure_input import DONE, ENTERED, validate_result
-from .secure_input_tool import TAB_PROBE, TOOLSET, _parse, failed
+from .secure_input_tool import NO_TAB, TAB_PROBE, TOOLSET, _parse, failed
 from .vault_relay import VaultRelay, _identifier, _MAX_CALLS, _MAX_RECEIPTS
 
 BRIDGE = "tool_call"
@@ -179,8 +179,12 @@ class SecureInputTurn:
         self._running = (call, name)
         args = payload.get("args")
         if name == TOOLSET:
-            if not self._binding or not _clean(payload) or _parse(args) is None:
+            if not _clean(payload) or _parse(args) is None:
                 return False
+            if self._binding is None:
+                if args["mode"] != "screen":
+                    return False
+                self._binding = NO_TAB
             self._active = seq
             self._args = dict(args)
         else:
@@ -208,7 +212,7 @@ class SecureInputTurn:
             return False
         self._binding = self._active = self._args = None
         # 확인되지 않은 입력·취소·만료·실패 뒤에는 새 사용자 지시가 있어야 한다. 입력 확인(entered)과 대기 종료(done) 뒤에는
-        # 같은 전달에서 이어지는 인증 카드를 요청할 수 있다(카드마다 작업 탭 확인은 새로 한다).
+        # 같은 전달에서 이어지는 인증 카드를 요청할 수 있다(기존 방식은 작업 탭 확인을 새로 한다).
         return result["status"] in (ENTERED, DONE)
 
     def dispatch(self, params, listener):

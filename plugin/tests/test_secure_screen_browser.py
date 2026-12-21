@@ -39,7 +39,7 @@ class Page(BaseHTTPRequestHandler):
 
 
 @pytest.fixture
-def page():
+def page(request):
     executable = os.environ.get("HEJO_TEST_BROWSER")
     if not executable:
         pytest.skip("시험용 Chromium 미지정. 실제 화면 시험 미실행")
@@ -64,8 +64,10 @@ def page():
                 assert time.monotonic() < until
                 time.sleep(0.01)
             revoked = threading.Event()
-            screen = secure_screen.SecureScreen(broker, ai.binding(target), lambda: not revoked.is_set())
-            assert screen.origin == origin
+            approved = getattr(request, "param", origin)
+            screen = secure_screen.SecureScreen(broker, ai.binding(target), lambda: not revoked.is_set(),
+                                                approved_origin=approved)
+            assert screen.origin == approved
             yield screen, evaluate, broker, revoked
         finally:
             browser.close()
@@ -100,6 +102,57 @@ def test_changed_focus_never_receives_text(page):
     with pytest.raises(ScreenStale):
         screen.apply({"frame_id": frame["frame_id"], "text": "ignored"})
     assert evaluate("field.value") == ""
+
+
+@pytest.mark.parametrize("page", ["https://example.com"], indirect=True)
+def test_confirmation_unlocks_only_a_new_frame(page):
+    screen, evaluate, _, _ = page
+    prompt = screen.capture()
+    assert prompt["state"] == "confirm" and "png" not in prompt
+    screen.apply({"confirmation_id": prompt["confirmation_id"]})
+    with pytest.raises(ScreenStale):
+        screen.apply({"frame_id": prompt["confirmation_id"], "scroll": 100})
+    frame = screen.capture()
+    assert frame["origin"] == prompt["origin"] == evaluate("location.origin")
+    screen.apply(click(frame))
+    assert evaluate("hits") == 1
+
+
+def test_same_origin_navigation_requires_fresh_frame(page):
+    screen, evaluate, _, _ = page
+    old = screen.capture()
+    evaluate("location.replace('/next')")
+    until = time.monotonic() + 5
+    while not evaluate("location.pathname === '/next' && document.readyState === 'complete'"):
+        assert time.monotonic() < until
+        time.sleep(0.01)
+    with pytest.raises(ScreenStale):
+        screen.apply(click(old))
+    assert evaluate("hits") == 0
+    current = screen.capture()
+    assert current["origin"] == old["origin"] == evaluate("location.origin")
+    screen.apply(click(current))
+    assert evaluate("hits") == 1
+
+
+def test_scroll_once_per_frame(page):
+    screen, evaluate, _, _ = page
+    # 스크롤 막대의 표시 애니메이션과 직전 레이아웃의 미완료 페인트를 제외한다.
+    evaluate("document.documentElement.style.scrollbarWidth = 'none'; document.body.style.height = '3000px'")
+    for delta, expected in ((800, 800), (-800, 0)):
+        evaluate("window.painted = false; requestAnimationFrame(() => requestAnimationFrame(() => window.painted = true))")
+        until = time.monotonic() + 3
+        while not evaluate("window.painted"):
+            assert time.monotonic() < until
+            time.sleep(0.01)
+        request = {"frame_id": screen.capture()["frame_id"], "scroll": delta}
+        screen.apply(request)
+        with pytest.raises(ScreenStale):
+            screen.apply(request)
+        until = time.monotonic() + 3
+        while evaluate("window.scrollY") != expected:
+            assert time.monotonic() < until
+            time.sleep(0.01)
 
 
 def test_other_origin_focused_child(page):

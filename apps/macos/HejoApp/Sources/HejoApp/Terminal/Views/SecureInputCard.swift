@@ -213,7 +213,7 @@ private struct SecureScreenCard: View {
             SecureInputButton(title: "인증 화면 열기", primary: true, identifier: "chat.secureInput.openScreen") {
                 presented = true
             }
-            .disabled(sending || expired || item.origin.isEmpty)
+            .disabled(sending || expired)
             SecureInputButton(title: "취소", identifier: "chat.secureInput.cancel") { cancel(center, item) }
                 .disabled(sending)
         }

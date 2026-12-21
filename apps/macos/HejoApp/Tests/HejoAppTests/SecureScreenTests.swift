@@ -11,17 +11,17 @@ struct SecureScreenTests {
     private let list = "/topics/topic/secure-inputs"
     private let card = "/secure-inputs/sin_example"
     private var screen: String { card + "/screen" }
-    private let response = #"{"items":[{"id":"sin_example","mode":"screen","label":"인증","origin":"https://example.com","expires":1899996400}]}"#
+    private let response = #"{"items":[{"id":"sin_example","mode":"screen","label":"인증","origin":"격리 창","expires":1899996400}]}"#
     private let start = Date(timeIntervalSince1970: 1_899_996_100)
 
-    private func frame(_ id: String) -> MockReply {
-        .jsonWithHeaders(200, #"{"frame_id":"\#(id)","png":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==","width":1,"height":1}"#,
+    private func frame(_ id: String, origin: String = "https://example.com") -> MockReply {
+        .jsonWithHeaders(200, #"{"frame_id":"\#(id)","origin":"\#(origin)","png":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==","width":1,"height":1}"#,
                          ["Cache-Control": "no-store"])
     }
 
-    private func opened() async throws -> SecureInputRequest {
+    private func opened(initial: MockReply? = nil) async throws -> SecureInputRequest {
         server.plugin("GET", list, .ok(response))
-        server.plugin("GET", screen, frame("first"))
+        server.plugin("GET", screen, initial ?? frame("first"))
         server.plugin("POST", screen, .jsonWithHeaders(200, #"{"applied":true}"#, ["Cache-Control": "no-store"]))
         let client = PluginClient(baseURL: URL(string: "https://example.com")!,
                                   credential: .sessionCookie("sample"), transport: server)
@@ -31,8 +31,76 @@ struct SecureScreenTests {
         try #require(await waitUntil { center.items.count == 1 })
         let item = try #require(center.items.first)
         await center.loadScreen(item)
-        guard case .ready = center.screens[item.id] else { throw HejoError.decoding("첫 화면 없음") }
+        if initial == nil {
+            guard case .ready = center.screens[item.id] else { throw HejoError.decoding("첫 화면 없음") }
+        }
         return item
+    }
+
+    @Test("주소는 공개 HTTPS 도메인만 허용하고 루트 슬래시만 제거한다")
+    func address() {
+        for value in ["example.com", "HTTPS://EXAMPLE.COM/", " example.com/ "] {
+            #expect(SecureScreenStart.origin(for: value) == "https://example.com")
+        }
+        for value in ["", "localhost", "127.0.0.1", "http://example.com", "example.com:443",
+                      "user@example.com", "example.com//", "example.com/path", "example.com?q", "example.com#x"] {
+            #expect(SecureScreenStart.origin(for: value) == nil)
+        }
+    }
+
+    @Test("시작과 출처 변경은 표시한 주소를 직접 확인해야 진행하며 입력과 완료는 잠근다")
+    func navigation() async throws {
+        defer { center.stop() }
+        let initial = MockReply.jsonWithHeaders(200, #"{"state":"start"}"#, ["Cache-Control": "no-store"])
+        let item = try await opened(initial: initial)
+        guard case .start(let token) = center.screens[item.id] else { Issue.record("시작 누락"); return }
+        await center.finish(item)
+        await center.startScreen(item, token: token, origin: "https://localhost")
+        await center.applyScreen(item, frameID: "first", input: .text("example"))
+        #expect(server.writes.isEmpty)
+        server.plugin("GET", screen, frame("first"))
+        await center.startScreen(item, token: token, origin: "https://example.com")
+        #expect(server.writes.first?.json == ["start": .string("https://example.com")])
+        guard case .ready(let frame, _) = center.screens[item.id] else { Issue.record("첫 화면 누락"); return }
+        #expect(frame.origin == "https://example.com")
+        let redirect = #"{"state":"confirm","origin":"https://login.example.com","confirmation_id":"confirm1"}"#
+        server.plugin("GET", screen, .jsonWithHeaders(200, redirect, ["Cache-Control": "no-store"]))
+        await center.applyScreen(item, frameID: "first", input: .scroll(400))
+        #expect(server.writes.last?.json == ["frame_id": .string("first"), "scroll": .number(400)])
+        guard case .confirm(let origin, let confirmationID) = center.screens[item.id] else {
+            Issue.record("주소 변경 확인 누락"); return
+        }
+        #expect(origin == "https://login.example.com")
+        await center.finish(item)
+        await center.applyScreen(item, frameID: "first", input: .text("example"))
+        await center.approveScreen(item, origin: "https://example.com", confirmationID: confirmationID)
+        await center.approveScreen(item, origin: origin, confirmationID: "old")
+        #expect(server.writes.count == 2)
+        server.plugin("GET", screen, self.frame("second", origin: origin))
+        await center.approveScreen(item, origin: origin, confirmationID: confirmationID)
+        await center.approveScreen(item, origin: origin, confirmationID: confirmationID)
+        #expect(server.writes.count == 3)
+        #expect(server.writes.last?.json == ["confirmation_id": .string("confirm1")])
+        #expect(server.sent("GET", screen).count == 4)
+        guard case .ready(let next, _) = center.screens[item.id] else { Issue.record("승인 후 화면 누락"); return }
+        #expect(next.origin == "https://login.example.com")
+    }
+
+    @Test("낡은 출처 승인은 재전송하지 않고 수동 조회 뒤 시트를 닫으면 확인 번호를 버린다")
+    func staleApproval() async throws {
+        defer { center.stop() }
+        let body = #"{"state":"confirm","origin":"https://example.com","confirmation_id":"confirm1"}"#
+        let item = try await opened(initial: .jsonWithHeaders(200, body, ["Cache-Control": "no-store"]))
+        server.plugin("POST", screen, .error(409, code: "secure_input_stale"))
+        await center.approveScreen(item, origin: "https://example.com", confirmationID: "confirm1")
+        guard case .message(let text) = center.screens[item.id] else { Issue.record("새 화면 안내 누락"); return }
+        #expect(text == SecureInputCenter.screenChanged)
+        #expect(server.sent("GET", screen).count == 1)
+        await center.loadScreen(item)
+        center.dismissScreen(item)
+        await center.approveScreen(item, origin: "https://example.com", confirmationID: "confirm1")
+        #expect(!center.holdsPictureData)
+        #expect(server.writes.count == 1)
     }
 
     @Test("가로·세로 여백과 우하단 경계는 무시하고 좌상단을 기준으로 변환한다")

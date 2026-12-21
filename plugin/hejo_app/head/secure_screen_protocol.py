@@ -3,7 +3,7 @@
 import json
 import logging
 import secrets
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from threading import Lock, Thread
 from time import monotonic, sleep
 
@@ -14,6 +14,86 @@ class ScreenStale(Exception):
 
 class ScreenUnconfirmed(Exception):
     """입력을 보냈을 수 있다. 재전송하지 않는다."""
+
+
+class ScreenInvalidOrigin(ValueError):
+    """격리 실행 전에 출처 검사를 통과하지 못했다."""
+
+
+class _PreparedScreen:
+    """카드만 먼저 발급하고 사용자가 출처를 정하면 종료까지 실행 문맥을 보유한다."""
+
+    origin = "격리 창"
+
+    def __init__(self, owner, key, current):
+        self._owner = owner
+        self._key = key
+        self._current = current
+        self._starting = Lock()
+        self._resources = ExitStack()
+        self._screen = None
+
+    @property
+    def started(self):
+        return self._screen is not None
+
+    def _active(self):
+        with self._owner._lock:
+            registered = self._owner._prepared.get(self._key) is self
+        return registered and self._current()
+
+    def capture(self):
+        if not self._active():
+            raise PermissionError
+        if not self.started:
+            return {"state": "start"}
+        return self._screen.capture()
+
+    def apply(self, body):
+        if not self._active():
+            raise PermissionError
+        if "start" not in body:
+            if not self.started:
+                raise ScreenStale
+            return self._screen.apply(body)
+        if body.keys() != {"start"} or self.started:
+            raise ScreenStale
+        from . import secure_screen_launch
+        from .secure_screen import SecureScreen
+
+        try:
+            url = secure_screen_launch.validate_public_origin(body["start"])
+        except ValueError:
+            raise ScreenInvalidOrigin from None
+        executable = secure_screen_launch.browser_executable()
+        with self._starting, ExitStack() as resources:
+            if self.started:
+                raise ScreenStale
+            if not self._active():
+                raise PermissionError
+            launch = self._owner._launch(*self._key, executable=executable, url=url)
+            _, binding = resources.enter_context(launch)
+            with self._owner._lock:
+                broker = self._owner._pending.get(self._key)
+            if broker is None or not self._active():
+                raise PermissionError
+            screen = SecureScreen(broker, binding, self._active)
+            resources.callback(screen.close)
+            self._resources = resources.pop_all()
+            self._screen = screen
+
+    def close(self):
+        opening = None
+        with self._owner._lock:
+            if self._owner._prepared.get(self._key) is self:
+                del self._owner._prepared[self._key]
+                if self._starting.locked() and not self.started:
+                    opening = self._owner._pending.get(self._key)
+        # 첫 문서의 로딩을 기다리는 동안에도 취소하면 파이프부터 끊는다.
+        if opening is not None:
+            opening.shutdown()
+        with self._starting:
+            self._resources.close()
 
 
 class _TabProbe:
@@ -90,20 +170,36 @@ class SecureScreens:
     def __init__(self):
         self._lock = Lock()
         self._pending = {}
+        self._prepared = {}
         self._claimed = set()
         self._probes = {}
         self._stopped = False
+
+    def prepare(self, profile, session, delivery_id, current):
+        key = (profile, session, delivery_id)
+        if not all(key) or not current():
+            raise PermissionError
+        with self._lock:
+            if self._stopped or key in self._pending or key in self._prepared:
+                raise PermissionError
+            screen = _PreparedScreen(self, key, current)
+            self._prepared[key] = screen
+            return screen
 
     def shutdown(self):
         with self._lock:
             self._stopped = True
             active = tuple(self._pending.values())
+            prepared = tuple(self._prepared.values())
+            self._prepared.clear()
             probes = tuple(self._probes.values())
             self._probes.clear()
             self._pending.clear()
             self._claimed.clear()
         for broker in active:
             broker.shutdown()
+        for screen in prepared:
+            screen.close()
         for probe in probes:
             probe.close()
 
@@ -126,7 +222,7 @@ class SecureScreens:
 
     @contextmanager
     def _launch(self, profile, session, delivery_id, *, executable, url, test_origin=None):
-        """신뢰한 호스트가 작업 시작 전에 선택한 사이트를 연다. 기존 브라우저 상태는 복사하지 않는다."""
+        """확인한 사이트를 격리 창에 연다. 기존 브라우저 상태는 복사하지 않는다."""
         from .secure_browser_broker import SecureBrowserBroker
         from .secure_browser_runtime import SecureBrowserRuntime
 
@@ -172,7 +268,7 @@ class SecureScreens:
             raise PermissionError
         with self._lock:
             broker = self._pending.get(key)
-            if broker is None or key in self._claimed:
+            if broker is None or key in self._claimed or key in self._prepared:
                 raise PermissionError
             self._claimed.add(key)
             probe = self._probes.pop(key, None)

@@ -52,7 +52,8 @@ class _Frame:
 
 
 class SecureScreen:
-    def __init__(self, broker: SecureBrowserBroker, binding: tuple[str, str], live: Callable[[], bool]):
+    def __init__(self, broker: SecureBrowserBroker, binding: tuple[str, str], live: Callable[[], bool],
+                 *, approved_origin: str | None = None):
         self._broker = broker
         self._binding = binding
         self._live = live
@@ -60,12 +61,14 @@ class SecureScreen:
         self._closing = threading.Lock()
         self._closed = threading.Event()
         self._last: _Frame | None = None
+        self._pending: tuple[str, str, str] | None = None
         self._sessions: dict[str, str] = {}
         self._steady_caret: set[str] = set()
         self._token = broker.acquire(binding)
         try:
             self._session = self._attach(binding[0])
-            self.origin = self._top()["frame"]["securityOrigin"]
+            self.origin = broker.requested_origin if approved_origin is None else approved_origin
+            self._read_top()
             self._check()
         except BaseException:
             self.close()
@@ -77,6 +80,7 @@ class SecureScreen:
             if not self._closed.is_set():
                 self._closed.set()
                 self._last = None
+                self._pending = None
                 try:
                     self._broker.close(self._token)
                 except PermissionError:
@@ -96,13 +100,21 @@ class SecureScreen:
     def _call(self, method, params=None, session=None):
         return self._broker.user_cdp(self._token, method, params, session or self._session)
 
-    def _top(self) -> dict:
+    def _read_top(self) -> dict:
         target = self._call("Target.getTargetInfo")["targetInfo"]
         tree = self._call("Page.getFrameTree")["frameTree"]
         frame = tree["frame"]
         if (target["type"] != "page" or target["targetId"] != self._binding[0]
-                or (frame["id"], frame["loaderId"]) != self._binding
+                or frame["id"] != self._binding[0] or not frame["loaderId"]
                 or "parentId" in frame or frame.get("unreachableUrl")):
+            raise ScreenStale
+        self._broker.document_origin(frame)
+        return tree
+
+    def _top(self) -> dict:
+        tree = self._read_top()
+        frame = tree["frame"]
+        if frame["loaderId"] != self._binding[1] or frame["securityOrigin"] != self.origin:
             raise ScreenStale
         return tree
 
@@ -145,8 +157,6 @@ class SecureScreen:
     def _state(self):
         self._check()
         top = self._top()
-        if top["frame"]["securityOrigin"] != self.origin:
-            raise ScreenStale
         # 별도 프로세스 iframe은 최상위 세션의 트리에 나타나지 않는다.
         targets = self._broker.user_cdp(self._token, "Target.getTargets")["targetInfos"]
         children = {t["targetId"] for t in targets if t["type"] == "iframe"}
@@ -205,21 +215,49 @@ class SecureScreen:
 
     def capture(self) -> dict:
         with self._serial:
+            self._check()
             self._last = None
-            state, pixels, png, width, height = self._snapshot()
+            self._pending = None
+            frame = self._read_top()["frame"]
+            origin = frame["securityOrigin"]
             identifier = secrets.token_hex(24)
+            if origin != self.origin:
+                self._check()
+                with self._closing:
+                    if self._closed.is_set():
+                        raise PermissionError
+                    self._pending = identifier, frame["loaderId"], origin
+                return {"state": "confirm", "origin": origin, "confirmation_id": identifier}
+            # 같은 출처의 새 문서로 옮겨가는 것은 새 화면 조회 때만 허용한다.
+            self._binding = frame["id"], frame["loaderId"]
+            state, pixels, png, width, height = self._snapshot()
+            self._top()
             self._check()
             with self._closing:
                 if self._closed.is_set():
                     raise PermissionError
                 self._last = _Frame(identifier, time.monotonic() + _FRAME_SECONDS, state, pixels)
-            return {"frame_id": identifier, "png": png, "width": width, "height": height}
+            return {"frame_id": identifier, "png": png, "width": width, "height": height,
+                    "origin": origin}
+
+    def _confirm(self, identifier: str) -> None:
+        if self._pending is None or self._pending[0] != identifier:
+            raise ScreenStale
+        pending, self._pending = self._pending, None
+        frame = self._read_top()["frame"]
+        if pending != (identifier, frame["loaderId"], frame["securityOrigin"]):
+            raise ScreenStale
+        self._check()
+        self.origin = frame["securityOrigin"]
+        self._binding = frame["id"], frame["loaderId"]
 
     def apply(self, body: dict) -> None:
         with self._serial:
             self._check()
+            if "confirmation_id" in body:
+                return self._confirm(body["confirmation_id"])
             last = self._last
-            if not last or body["frame_id"] != last.identifier:
+            if not last or body.get("frame_id") != last.identifier:
                 raise ScreenStale
             self._last = None
             if time.monotonic() >= last.expires:
@@ -235,6 +273,7 @@ class SecureScreen:
                 obj = self._call("DOM.resolveNode", {
                     "backendNodeId": node, "executionContextId": context,
                 }, session)["object"]["objectId"]
+            self._top()
             self._check()
             if time.monotonic() >= last.expires:
                 raise ScreenStale
@@ -250,6 +289,11 @@ class SecureScreen:
                         raise ScreenStale
                     if status != "applied":
                         raise ScreenUnconfirmed
+                elif "scroll" in body:
+                    self._call("Input.dispatchMouseEvent", {
+                        "type": "mouseWheel", "x": view["clientWidth"] / 2,
+                        "y": view["clientHeight"] / 2, "deltaX": 0, "deltaY": body["scroll"],
+                    })
                 else:
                     point = {"x": view["clientWidth"] * body["x"], "y": view["clientHeight"] * body["y"],
                              "button": "left", "clickCount": 1}

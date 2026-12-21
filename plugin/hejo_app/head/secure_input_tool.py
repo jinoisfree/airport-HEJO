@@ -2,7 +2,7 @@
 
 - 헤드로 지정된 프로필의 HEJO 주제 세션에서만 작용하고 그 밖에서는 `{"status":"failed"}`다. 신원 대조는 hejo_head와 같다(등록 프로필 ==
   호출 프로필 == 요청 범위 홈 프로필, session_id 필수 → 런타임에서 지금의 헤드인지와 그 세션의 헤드 주제를 확인).
-- 호출하면 직전 작업 탭 확인과 일치하는 브라우저 탭·문서·출처와 `text`면 초점 입력 요소를
+- `screen`은 사용자가 직접 사이트를 정하는 격리 창을 준비한다. 기존 방식은 직전 작업 탭 확인과 일치하는 브라우저 탭·문서·출처와 `text`면 초점 입력 요소를
   기억해 요청을 만들고, 사용자의 입력·취소·만료(300초)까지 이 도구 스레드에서 기다린다(Hermes는 동기 도구를 도구 실행 스레드에서
   부른다. 대시보드 이벤트 루프는 막지 않는다). 결과는 `{"status", "length"?}`뿐이고 값은 없다.
 - `keypad` 요청에서 글자 숫자판이 없고 그림 숫자판이 하나로 확인되면 카드 모드를 `picture`로 정한다(헤드는 직접 요청하지 못한다).
@@ -24,6 +24,7 @@ from . import browser_cdp
 from .secure_input import FAILED, MODES, UNCONFIRMED, SecureInputs, validate_result
 
 TOOLSET = "hejo_secure_input"
+NO_TAB = ("", "")  # screen 전용. None은 중계 권한이 없거나 이미 사용된 상태다.
 LABEL_MAX = 80
 SHOW_MAX = 200
 CDP_TIMEOUT = 10.0
@@ -47,16 +48,17 @@ AUTH_GUIDANCE = (
 )
 INPUT_GUIDANCE = (
     "OTP·인증번호·결제 비밀번호를 채팅으로 묻거나 받지 마세요. "
-    "사용자가 사이트에서 직접 조작해야 하면 입력 칸에 커서를 두거나 숫자판을 열고 작업 탭 확인 직후 mode=screen을 우선 요청하세요. "
+    "사용자가 직접 조작해야 하면 공유 탭 확인 없이 mode=screen을 우선 단독으로 요청하세요. "
+    "사용자가 앱에서 사이트를 선택하고 격리 창에서 새로 로그인합니다. 기존 탭의 주소나 로그인 정보는 옮기지 마세요. "
     "전용 인증 화면을 열 수 없거나 격리에 실패하면 중지하세요. 실패 원인을 단정하거나 일반 미리보기·기존 카드로 자동 전환하지 마세요. "
     "기존 카드 방식에서는 글자는 입력 칸을 눌러 커서를 둔 뒤 mode=text로, 화면 숫자판이 보이면 mode=keypad로 준비하세요. "
     "사용자가 휴대폰·메일·QR 등 다른 곳에서 하는 인증은 mode=wait로 요청하고, 보여 줄 QR·확인 숫자 요소가 있으면 "
     "show에 그 요소 하나의 CSS 선택자를 주세요. "
-    "같은 기본 브라우저 세션에서 browser_exec의 code에 아래 두 줄만 넣어 단독 실행하세요.\n"
+    "text·keypad·wait에만 작업 탭 확인이 필요합니다. 같은 기본 브라우저 세션에서 browser_exec의 code에 아래 두 줄만 넣어 단독 실행하세요.\n"
     f"{TAB_PROBE}\n"
     f"성공 직후 다른 도구 없이 {TOOLSET}(mode, label)로 보안 입력 카드를 한 번 요청하세요. "
     "이 도구를 tool_call로 불러야 하면 형식 확인(tool_search·tool_describe)은 작업 탭 확인 전에 끝내고, "
-    "확인 성공 직후에는 tool_call로 이 도구 하나만 호출하세요. 카드마다 작업 탭 확인을 새로 하세요. "
+    "확인 성공 직후에는 tool_call로 이 도구 하나만 호출하세요. 기존 방식은 카드마다 작업 탭 확인을 새로 하세요. "
     "작업 탭 식별자를 답변에 쓰지 말고 일반 미리보기에서 사용자에게 입력을 요청하지 마세요. "
     "label에는 값 없이 짧은 설명만 쓰세요. 입력한 값은 화면이나 페이지에서 다시 읽지 마세요. "
     "text·keypad는 entered일 때만 다음 단계로 진행하세요. 글자 입력 또는 버튼 누름만 확인된 상태이며 결제 승인을 대신하지 않습니다. "
@@ -167,6 +169,8 @@ def handle(service: Any, profile: str, session: str, args: Any, *, delivery_id: 
         mode, label, show = parsed
         card = dict(profile=profile, session=session, topic_id=topic, label=label, live=authorized)
         if mode != "screen":
+            if binding == NO_TAB:
+                return failed("binding")
             stage = "cdp"
             url = (cdp_url_for or browser_cdp.cdp_url_for)(profile)
             if not url:
@@ -180,7 +184,10 @@ def handle(service: Any, profile: str, session: str, args: Any, *, delivery_id: 
             def current():
                 return authorized() if request is None else store.screen_live(request)
 
-            screen = service.secure_screens.claim(profile, session, delivery_id, binding, current)
+            if binding == NO_TAB:
+                screen = service.secure_screens.prepare(profile, session, delivery_id, current)
+            else:
+                screen = service.secure_screens.claim(profile, session, delivery_id, binding, current)
             if screen is None:
                 return failed(stage)
             stage = "card"

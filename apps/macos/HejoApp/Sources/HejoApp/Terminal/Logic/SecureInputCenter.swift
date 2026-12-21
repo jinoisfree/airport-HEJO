@@ -14,7 +14,10 @@ protocol SecureInputService: Sendable {
 }
 
 protocol SecureScreenService: SecureInputService {
-    func secureInputScreen(id: String) async throws -> SecureScreenFrame
+    func secureInputScreenState(id: String) async throws -> SecureScreenState
+    func startSecureScreen(id: String, origin: String) async throws
+    func approveSecureScreen(id: String, confirmationID: String) async throws
+    func submitSecureScreen(id: String, frameID: String, scroll: Int) async throws
     func submitSecureScreen(id: String, frameID: String, x: Double, y: Double) async throws
     func submitSecureScreen(id: String, frameID: String, text: String) async throws
 }
@@ -57,10 +60,14 @@ final class SecureInputCenter {
     private var images: [String: Data] = [:]
 
     /// 화면을 보던 시트가 닫히면 진행 중인 조회·입력의 후속 갱신도 무효화한다.
-    enum ScreenState {
+    enum ScreenState: CustomStringConvertible, CustomReflectable {
         case loading
+        case start(Int)
+        case confirm(origin: String, confirmationID: String)
         case ready(SecureScreenFrame, until: Date)
         case message(String)
+        var description: String { "ScreenState" }
+        var customMirror: Mirror { Mirror(self, children: [:]) }
     }
     private(set) var screens: [String: ScreenState] = [:]
     static let screenTTL: TimeInterval = 15
@@ -226,6 +233,10 @@ final class SecureInputCenter {
     func finish(_ item: SecureInputRequest) async {
         guard item.mode == .wait || item.mode == .screen else { notice = Self.wrongActionNotice; return }
         guard ready(item) else { return }
+        if item.mode == .screen {
+            expireScreen(item)
+            guard case .ready = screens[item.id] else { return }
+        }
         let message = item.mode == .screen ? Self.screenDoneNotice : Self.doneNotice
         await send(item, success: message) { try await $0.finishSecureInput(id: item.id) }
     }
@@ -363,7 +374,7 @@ final class SecureInputCenter {
 
     func loadScreen(_ item: SecureInputRequest) async {
         let id = item.id
-        guard item.mode == .screen, ready(item), !item.origin.isEmpty,
+        guard item.mode == .screen, ready(item),
               let client = client as? any SecureScreenService else { return }
         if case .loading = screens[id] { return }
         nextLoadToken += 1
@@ -373,14 +384,19 @@ final class SecureInputCenter {
         // 네트워크 왕복 시간까지 포함해 전송 가능 시간을 보수적으로 제한한다.
         let deadline = min(item.expiresAt, now().addingTimeInterval(Self.screenTTL))
         do {
-            let frame = try await client.secureInputScreen(id: id)
+            let state = try await client.secureInputScreenState(id: id)
             guard loadTokens[id] == token else { return }
             loadTokens[id] = nil
             guard !Task.isCancelled, now() < deadline else {
                 screens[id] = .message(Self.screenExpired)
                 return
             }
-            screens[id] = .ready(frame, until: deadline)
+            switch state {
+            case .start: screens[id] = .start(token)
+            case .confirm(let origin, let confirmationID):
+                screens[id] = .confirm(origin: origin, confirmationID: confirmationID)
+            case .frame(let frame): screens[id] = .ready(frame, until: deadline)
+            }
         } catch {
             guard loadTokens[id] == token else { return }
             loadTokens[id] = nil
@@ -399,24 +415,47 @@ final class SecureInputCenter {
         screens[item.id] = .message(Self.screenExpired)
     }
 
-    /// 탭 당시 화면과 같은 경우에만 전송한다. await 전에 소비하고 성공 시에만 한 번 새로 읽는다.
+    func startScreen(_ item: SecureInputRequest, token: Int, origin: String) async {
+        guard case .start(let current) = screens[item.id], current == token,
+              SecureScreenState.isValidOrigin(origin) else { return }
+        await sendScreen(item) { try await $0.startSecureScreen(id: item.id, origin: origin) }
+    }
+
+    func approveScreen(_ item: SecureInputRequest, origin: String, confirmationID: String) async {
+        guard case .confirm(let current, let id) = screens[item.id],
+              current == origin, id == confirmationID else { return }
+        await sendScreen(item) { try await $0.approveSecureScreen(id: item.id, confirmationID: confirmationID) }
+    }
+
     func applyScreen(_ item: SecureInputRequest, frameID: String, input: ScreenInput) async {
         let id = item.id
-        guard item.mode == .screen, ready(item), let client = client as? any SecureScreenService else { return }
         expireScreen(item)
         guard case .ready(let current, _) = screens[id], current.frameID == frameID else { return }
+        await sendScreen(item) { client in
+            switch input {
+            case .click(let point):
+                try await client.submitSecureScreen(id: id, frameID: frameID, x: point.x, y: point.y)
+            case .text(let text):
+                try await client.submitSecureScreen(id: id, frameID: frameID, text: text)
+            case .scroll(let distance):
+                try await client.submitSecureScreen(id: id, frameID: frameID, scroll: distance)
+            }
+        }
+    }
+
+    /// 시작·승인·입력을 모두 전송 전에 소비한다. 성공 시에만 한 번 새로 읽는다.
+    private func sendScreen(
+        _ item: SecureInputRequest, call: @MainActor (any SecureScreenService) async throws -> Void
+    ) async {
+        guard item.mode == .screen, ready(item), let client = client as? any SecureScreenService else { return }
+        let id = item.id
         let generation = generation
         let started = begin(item)
         nextLoadToken += 1
         let token = nextLoadToken
         loadTokens[id] = token
         do {
-            switch input {
-            case .click(let point):
-                try await client.submitSecureScreen(id: id, frameID: frameID, x: point.x, y: point.y)
-            case .text(let text):
-                try await client.submitSecureScreen(id: id, frameID: frameID, text: text)
-            }
+            try await call(client)
         } catch {
             sending.remove(id)
             let failure = (error as? HejoError)?.secureInputFailure
@@ -441,6 +480,7 @@ final class SecureInputCenter {
 
     enum ScreenInput: CustomReflectable, CustomStringConvertible {
         case click(CGPoint)
+        case scroll(Int)
         case text(String)
         var description: String { "ScreenInput" }
         var customMirror: Mirror { Mirror(self, children: [:]) }

@@ -69,6 +69,9 @@ public struct SecureInputRequest: Sendable, Equatable, Identifiable, Codable {
         let label = label.trimmingCharacters(in: .whitespacesAndNewlines)
         guard (1...80).contains(label.count), isPrintable(label) else { return nil }
         guard origin.utf8.count <= 2048, isPrintable(origin) else { return nil }
+        if mode == .screen {
+            guard origin == "격리 창", !image, SecureScreenFrame.validID(id), id != ".", id != ".." else { return nil }
+        }
         guard expires > 0 else { return nil }
         return SecureInputRequest(id: id, mode: mode, label: label, origin: origin, expires: expires, image: image)
     }

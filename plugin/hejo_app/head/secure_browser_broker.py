@@ -51,6 +51,8 @@ class SecureBrowserBroker:
                 raise ValueError
             if urlsplit(test_origin).port == 9119:
                 raise ValueError
+            if hasattr(runtime, "allow_test_origin"):
+                runtime.allow_test_origin(test_origin)
         self._test_origin = test_origin
         self._runtime = runtime
         self._guard = ScreenGuard()
@@ -89,6 +91,19 @@ class SecureBrowserBroker:
             self._check_ai()
             return self._pages()
 
+    @property
+    def requested_origin(self) -> str:
+        if self._page is None:
+            raise PermissionError
+        return self._page[1]
+
+    def document_origin(self, frame: dict) -> str:
+        # 시작 직후 리디렉션도 문서 출처만 검증한다. 사용자 승인은 화면에서 따로 확인한다.
+        origin = _origin(frame["url"], self._test_origin)
+        if frame["securityOrigin"] != origin:
+            raise PermissionError
+        return origin
+
     def _document(self, target: str) -> tuple[str, str] | None:
         if (type(target) is not str or not self._page or self._page[0] != target
                 or self._pages().count(target) != 1):
@@ -105,10 +120,7 @@ class SecureBrowserBroker:
                     or frame["url"] in ("", ":", "about:blank")
                     or not isinstance(loader, str) or not loader):
                 return None
-            expected = self._page[1]
-            if (_origin(frame["url"], self._test_origin) != expected
-                    or frame["securityOrigin"] != expected):
-                raise PermissionError
+            self.document_origin(frame)
             return target, loader
         finally:
             self._runtime.call("Target.detachFromTarget", {"sessionId": session})

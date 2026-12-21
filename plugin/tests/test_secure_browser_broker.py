@@ -6,6 +6,8 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from hejo_app.head.secure_browser_broker import SecureBrowserBroker
+from hejo_app.head.secure_screen import SecureScreen
+from hejo_app.head.secure_screen_protocol import ScreenStale
 
 
 _ORIGIN = "https://example.com"
@@ -27,6 +29,8 @@ class Pipe:
             return {"targetId": "page"}
         if method == "Target.getTargets":
             return {"targetInfos": self.targets}
+        if method == "Target.getTargetInfo":
+            return {"targetInfo": self.targets[0]}
         if method == "Target.attachToTarget":
             assert params == {"targetId": "page", "flatten": True}
             return {"sessionId": "session"}
@@ -168,3 +172,37 @@ def test_failed_user_call_is_terminal():
     assert not pipe.alive
     with pytest.raises(PermissionError):
         broker.user_cdp(token, "Page.captureScreenshot")
+
+
+def test_initial_redirect_locks_until_latest_document_is_confirmed():
+    pipe = Pipe()
+    broker = SecureBrowserBroker(pipe)
+    ai = broker.connect_ai()
+    page = ai.open(_ORIGIN)
+    other = "https://other.example.com"
+    pipe.frame.update(url=other + "/login?private", securityOrigin=other)
+    screen = SecureScreen(broker, ai.binding(page), lambda: True, approved_origin=_ORIGIN)
+    first = screen.capture()
+    assert first == {"state": "confirm", "origin": other, "confirmation_id": first["confirmation_id"]}
+    with pytest.raises(ScreenStale):
+        screen.apply({"frame_id": first["confirmation_id"], "scroll": 100})
+    current = screen.capture()
+    with pytest.raises(ScreenStale):
+        screen.apply({"confirmation_id": first["confirmation_id"]})
+    pipe.frame["loaderId"] = "reload"
+    with pytest.raises(ScreenStale):
+        screen.apply({"confirmation_id": current["confirmation_id"]})
+    assert screen.origin == _ORIGIN
+    confirmation = {"confirmation_id": screen.capture()["confirmation_id"]}
+    screen.apply(confirmation)
+    assert screen.origin == other
+    with pytest.raises(ScreenStale):
+        screen.apply(confirmation)
+    pipe.frame.update(url=_ORIGIN, securityOrigin=_ORIGIN, loaderId="return")
+    assert screen.capture()["state"] == "confirm"
+    pipe.frame.update(url="http://example.com/", securityOrigin="http://example.com")
+    with pytest.raises(PermissionError):
+        screen.capture()
+    assert not any(method.startswith("Input.") or method == "Page.captureScreenshot"
+                   for method, _, _ in pipe.calls)
+    screen.close()

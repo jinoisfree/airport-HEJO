@@ -7,7 +7,7 @@ import pytest
 
 from harness import MOUNT_PREFIX, async_test, make_env
 from hejo_app.head.secure_input import SecureInputs, validate_result
-from hejo_app.head.secure_screen_protocol import ScreenStale, ScreenUnconfirmed
+from hejo_app.head.secure_screen_protocol import ScreenInvalidOrigin, ScreenStale, ScreenUnconfirmed
 
 
 class Screen:
@@ -22,7 +22,8 @@ class Screen:
     def capture(self):
         self.count += 1
         self.latest = f"frame_{self.count}"
-        return {"frame_id": self.latest, "png": "image", "width": 2, "height": 3, "private": "hidden"}
+        return {"frame_id": self.latest, "png": "image", "width": 2, "height": 3,
+                "origin": self.origin, "private": "hidden"}
 
     def apply(self, body):
         if body["frame_id"] != self.latest:
@@ -51,7 +52,8 @@ async def test_screen_only_latest_once_and_explicit_done(hermes_home):
         assert (await env.get(base + "/picture")).status_code == 404
         assert (await env.post(base, {"value": "secret"})).status_code == 400
         assert (await env.get(path)).headers["cache-control"] == "no-store"
-        assert (await env.get(path)).json() == {"frame_id": "frame_2", "png": "image", "width": 2, "height": 3}
+        assert (await env.get(path)).json() == {"frame_id": "frame_2", "png": "image", "width": 2, "height": 3,
+                                                "origin": "https://example.com"}
         click = {"frame_id": "frame_2", "x": 0, "y": .99}
         old = await env.post(path, dict(click, frame_id="frame_1"))
         assert old.status_code == 409 and old.json()["error"]["code"] == "secure_input_stale"
@@ -60,11 +62,69 @@ async def test_screen_only_latest_once_and_explicit_done(hermes_home):
         text = {"frame_id": (await env.get(path)).json()["frame_id"], "text": "가🛫" * 32}
         assert (await env.post(path, text)).json() == {"applied": True}
         assert screen.calls == [click, text]
+        for delta in (-800, 800):
+            scroll = {"frame_id": (await env.get(path)).json()["frame_id"], "scroll": delta}
+            assert (await env.post(path, scroll)).json() == {"applied": True}
+            assert screen.calls[-1] == scroll
+            assert (await env.post(path, scroll)).status_code == 409
         assert (await env.get("/topics/topic_1/secure-inputs")).json()["items"] == [req.item()]
         assert (await env.post(base, {"action": "done"})).json() == {"state": "done"}
         assert req.result() == validate_result('{"status":"done"}', "screen")
         assert screen.closed == 1 and req.focus is None
         assert (await env.get(path)).status_code == (await env.post(path, text)).status_code == 404
+
+
+@async_test
+async def test_screen_start_and_confirmation(hermes_home, caplog):
+    class Prepared(Screen):
+        started = False
+        origin = "격리 창"
+        confirmed = False
+
+        def capture(self):
+            if not self.started:
+                return {"state": "start", "png": "hidden"}
+            if not self.confirmed:
+                return {"state": "confirm", "origin": "https://example.com",
+                        "confirmation_id": "latest", "png": "hidden"}
+            raise ScreenStale
+
+        def apply(self, body):
+            if "start" in body:
+                if body["start"] != "https://example.com":
+                    raise ScreenInvalidOrigin(body)
+                self.started = True
+            elif self.started and not self.confirmed and body == {"confirmation_id": "latest"}:
+                self.confirmed = True
+            else:
+                raise ScreenStale
+
+    async with make_env(hermes_home) as env:
+        screen = Prepared()
+        req = card(env, screen)
+        base = f"/secure-inputs/{req.id}"
+        path = base + "/screen"
+        initial = await env.get(path)
+        assert initial.headers["cache-control"] == "no-store" and initial.json() == {"state": "start"}
+        confirm = {"confirmation_id": "latest"}
+        for route, body in [(base, {"action": "done"}), (path, {"frame_id": "f", "scroll": 1}), (path, confirm)]:
+            response = await env.post(route, body)
+            assert response.status_code == 409 and response.json()["error"]["code"] == "secure_input_stale"
+        invalid = await env.post(path, {"start": "https://example.com/private-path"})
+        assert invalid.status_code == 400 and invalid.json()["error"]["code"] == "invalid_request"
+        assert "private-path" not in invalid.text + caplog.text
+        start = {"start": "https://example.com"}
+        assert (await env.post(path, start)).json() == {"applied": True}
+        assert (await env.post(path, start)).status_code == 409
+        prompt = await env.get(path)
+        assert prompt.headers["cache-control"] == "no-store"
+        assert prompt.json() == {"state": "confirm", "origin": "https://example.com", "confirmation_id": "latest"}
+        assert (await env.post(path, {"confirmation_id": "old"})).status_code == 409
+        assert (await env.post(path, confirm)).json() == {"applied": True}
+        assert (await env.post(path, confirm)).status_code == 409
+        stale = await env.get(path)
+        assert stale.status_code == 409 and stale.json()["error"]["code"] == "secure_input_stale"
+        assert (await env.post(base, {"action": "done"})).json() == {"state": "done"}
 
 
 @async_test
@@ -77,13 +137,18 @@ async def test_screen_validation_before_apply(hermes_home):
         good = {"frame_id": frame, "text": "secret"}
         assert (await env.request("POST", path, body=good, query={"extra": "1"})).status_code == 400
         for body in [[], {}, dict(good, frame_id=""), dict(good, x=0, y=0), dict(good, extra=0),
+                     {"start": ""}, {"start": True}, {"start": "https://example.com", "extra": 0},
+                     {"confirmation_id": ""}, {"confirmation_id": 1}, {"confirmation_id": "a\n"},
+                     dict(good, confirmation_id="a"), dict(good, scroll=1),
+                     *[{"frame_id": frame, "scroll": v} for v in (0, 801, -801, True, "1", 1.0, None)],
                      *[dict(good, text=t) for t in ("", True, "a\n", "a" * 65, "\x7f")],
                      *[{"frame_id": frame, "x": x, "y": 0} for x in (1, -.01, True, "0", None)]]:
             response = await env.post(path, body)
             assert response.status_code == 400 and response.json()["error"]["code"] == "invalid_request"
             assert response.headers["cache-control"] == "no-store" and "secret" not in response.text
         for raw in [r'{"frame_id":"f","text":"\ud800"}', '{"frame_id":"f","x":NaN,"y":0}',
-                    '{"frame_id":"f","text":"a","text":"b"}']:
+                    '{"frame_id":"f","text":"a","text":"b"}', '{"confirmation_id":"a","confirmation_id":"b"}',
+                    '{"start":"a","start":"b"}']:
             assert (await env.client.post(MOUNT_PREFIX + path, content=raw)).status_code == 400
         assert screen.calls == []
         assert (await env.post(path, good)).status_code == 200
