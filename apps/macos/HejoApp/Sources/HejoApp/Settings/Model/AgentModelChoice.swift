@@ -26,7 +26,7 @@ struct AgentModelChoice: Equatable {
     enum Mode: Equatable {
         /// Hermes가 모델을 하나도 주지 않았다: 기존 직접 입력 칸(제공자·모델 id·적용)을 그대로 둔다.
         case directEntry
-        /// 구독 경로를 확인한 모델이 없으면 안내한다.
+        /// 보일 모델이 없으면(구독 경로를 확인한 모델도, 직원의 현재 제공자 모델도 없음) 안내한다.
         case notice(String)
         /// 시스템 선택 상자.
         case picker

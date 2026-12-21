@@ -183,8 +183,49 @@ struct ModelChoiceTests {
         let pinned = AgentModelChoice(options: options, current: version)
         #expect(pinned.reference(for: .model(current)) == current)
         #expect(choice.reference(for: .model(api)) == nil)
-        let outside = AgentModelChoice(options: options, current: api)
-        #expect(outside.selection == .outside(api))
-        #expect(outside.reference(for: .model(api)) == nil)
+        // 거짓인 직원별 제공자가 현재이면 현재 제공자 예외로 그 구역이 뽑히고 현재 모델이 선택된 줄이 된다.
+        let employee = AgentModelChoice(options: options, current: api)
+        #expect(employee.selection == .model(api) && employee.outsideLine == nil)
+        #expect(Set(employee.groups.flatMap(\.entries).map(\.agentRef.provider)) == ["claude-example", "openai-codex"])
+        #expect(employee.reference(for: .model(api)) == nil)   // 이미 선택된 줄
+        #expect(employee.reference(for: .model(version)) == nil)   // 구역마다 제공자 하나: `anthropic` 줄은 없다
+    }
+
+    // MARK: 현재 제공자 예외
+    // `subscriptionRoute: false`는 API 키 로그인과 근거 부족 둘 다 같은 입력이다.
+
+    private static func unconfirmed(_ provider: String, _ id: String) -> ModelOptions.ModelOption {
+        ModelOptions.ModelOption(ref: AgentModelRef(provider: provider, id: id), label: id, subscriptionRoute: false)
+    }
+
+    private static let allUnconfirmed = ModelOptions(current: nil, models: [
+        unconfirmed("openai-codex", "gpt-7.2-codex"),
+        unconfirmed("anthropic", "claude-opus-8-1"),
+        unconfirmed("anthropic", "claude-opus-7-9"),
+        unconfirmed("anthropic", "claude-haiku-6-0"),
+    ])
+
+    @Test func unconfirmedCurrentProviderStillShowsPicker() {
+        let current = AgentModelRef(provider: "anthropic", id: "claude-opus-8-1")
+        let choice = AgentModelChoice(options: Self.allUnconfirmed, current: current)
+        #expect(choice.mode == .picker)
+        #expect(choice.groups.map(\.title) == ["최신", "이전 모델"])
+        #expect(Self.ids(choice.groups[0].entries) == ["claude-opus-8-1", "claude-haiku-6-0"])   // 다른 제공자(Codex)의 거짓 모델은 숨김
+        #expect(Self.ids(choice.groups[1].entries) == ["claude-opus-7-9"])
+        #expect(choice.selection == .model(current) && choice.outsideLine == nil && choice.outsideTag == nil)
+        let other = AgentModelRef(provider: "anthropic", id: "claude-opus-7-9")
+        #expect(choice.reference(for: .model(other)) == other)
+        #expect(choice.reference(for: .model(current)) == nil)
+        #expect(choice.reference(for: .model(AgentModelRef(provider: "openai-codex", id: "gpt-7.2-codex"))) == nil)
+    }
+
+    @Test func unconfirmedWithoutCurrentShowsNotice() {
+        let choice = AgentModelChoice(options: Self.allUnconfirmed, current: nil)
+        #expect(choice.mode == .notice(AgentModelChoiceText.noSubscription))
+        #expect(AgentModelChoiceText.noSubscription == "구독 로그인을 확인할 수 있는 모델이 없습니다.")
+        #expect(choice.groups.isEmpty && choice.selection == nil)
+        // 후보 응답의 current(지정 여부 아님)는 예외의 근거가 되지 않는다.
+        let hinted = ModelOptions(current: AgentModelRef(provider: "anthropic", id: "claude-opus-8-1"), models: Self.allUnconfirmed.models)
+        #expect(AgentModelChoice(options: hinted, current: nil).mode == .notice(AgentModelChoiceText.noSubscription))
     }
 }

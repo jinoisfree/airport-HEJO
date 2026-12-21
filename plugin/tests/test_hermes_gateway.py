@@ -289,7 +289,6 @@ def test_subscription_route_is_scoped_to_each_provider():
     {"authenticated": False}, {"authenticated": 1}, {"is_user_defined": True}, {"is_user_defined": None},
     {"auth_type": "api_key"}, {"auth_type": "unknown"}, {"usage": None}, {"usage": "invalid"},
     {"usage": {"on_demand": True}}, {"usage": {"windows": []}},
-    {"usage": {"windows": [], "last_known": {"windows": [{"used_percent": 1}]}}},
     *[{"usage": {"windows": [{"used_percent": 0}], **conflict}} for conflict in (
         {"unavailable": True}, {"last_known": True}, {"accounts": [{}, {}]}, {"provider": "openai-codex"},
     )],
@@ -302,6 +301,77 @@ def test_subscription_route_rejects_ambiguous_signals(fields):
     pool.call.return_value = {"providers": [model_provider("anthropic", **fields)]}
     models = GatewayRunner(pool).list_models("mira")
     assert [m.subscription_route for m in models] == [False, False]
+
+
+_LAST_KNOWN = {"windows": [], "last_known": {
+    "windows": [{"label": "5h", "used_percent": 0, "scope": "session", "resets_at": None}],
+    "as_of": None, "expires_at": None, "reason": "rate_limited", "retry_at": None,
+}}
+_ACCOUNTS = {"accounts": [
+    {"id": "a1", "label": "A", "windows": [{"used_percent": 40.5}], "state": "ready", "resets_at": None},
+    {"id": "a2", "label": "B", "windows": [], "state": "unknown", "resets_at": None},
+]}
+
+
+@pytest.mark.parametrize("slug", ["anthropic", "openai-codex"])
+@pytest.mark.parametrize("usage", [
+    _LAST_KNOWN, {"last_known": _LAST_KNOWN["last_known"]}, _ACCOUNTS, {"windows": [], **_ACCOUNTS},
+], ids=["last_known", "last_known_without_windows", "accounts", "accounts_with_empty_windows"])
+def test_subscription_route_accepts_last_known_and_accounts(slug, usage):
+    pool = Mock(spec=GatewayPool)
+    pool.call.return_value = {"providers": [model_provider(slug, auth_type="oauth", usage=usage)]}
+    models = GatewayRunner(pool).list_models("mira")
+    assert [m.subscription_route for m in models] == [True, True]
+
+
+@pytest.mark.parametrize("fields", [
+    {"usage": {**_LAST_KNOWN, **_ACCOUNTS}},
+    {"usage": {"last_known": _LAST_KNOWN["last_known"], **_ACCOUNTS}},
+    *[{"usage": {"windows": [], "last_known": value}} for value in (
+        True, [{"used_percent": 1}], "windows", None,
+    )],
+    {"usage": {"windows": [], "last_known": {"windows": []}}},
+    {"usage": {"windows": [], "last_known": {}}},
+    *[{"usage": {"windows": [], "last_known": {"windows": [{"used_percent": value}]}}} for value in (
+        True, "1", float("inf"), float("nan"),
+    )],
+    {"usage": {**_LAST_KNOWN, "windows": None}},
+    {"usage": {**_LAST_KNOWN, "windows": [{"used_percent": 0}]}}, {"usage": {**_ACCOUNTS, "windows": [{"used_percent": 0}]}},
+    {"usage": {"accounts": []}}, {"usage": {"accounts": {}}},
+    {"usage": {"accounts": [*_ACCOUNTS["accounts"], "a3"]}},
+    {"usage": {"accounts": [{"state": "unknown", "windows": []}, {"state": "ready"}]}},
+    {"usage": {"accounts": [{"state": "unavailable", "windows": [{"used_percent": 5}]}, {"state": "unknown", "windows": []}]}},
+    {"usage": {"accounts": [{"state": "ready", "windows": [{"used_percent": float("nan")}]}]}},
+    {"usage": {"on_demand": True, "windows": []}},
+    *[{"usage": usage, **conflict} for usage in (_LAST_KNOWN, _ACCOUNTS) for conflict in (
+        {"auth_type": "api_key"}, {"authenticated": False}, {"is_user_defined": True},
+    )],
+    {"usage": {**_LAST_KNOWN, "unavailable": True}}, {"usage": {**_ACCOUNTS, "unavailable": True}},
+    {"usage": {**_LAST_KNOWN, "provider": "openai-codex"}},
+    {"slug": "example-provider", "usage": _LAST_KNOWN}, {"slug": "example-provider", "usage": _ACCOUNTS},
+])
+def test_subscription_route_rejects_mixed_or_invalid_usage_shapes(fields):
+    pool = Mock(spec=GatewayPool)
+    pool.call.return_value = {"providers": [model_provider(**{"slug": "anthropic", **fields})]}
+    models = GatewayRunner(pool).list_models("mira")
+    assert [m.subscription_route for m in models] == [False, False]
+
+
+def test_subscription_route_ignores_is_current_and_exposes_only_a_bool():
+    pool = Mock(spec=GatewayPool)
+    pool.call.return_value = {"providers": [
+        model_provider("anthropic", is_current=True, auth_type="api_key", usage=_ACCOUNTS),
+        model_provider("openai-codex", is_current=False, usage=_ACCOUNTS),
+    ], "model": "model-example-1", "provider": "anthropic"}
+    models = GatewayRunner(pool).list_models("mira")
+    assert [(m.provider, m.current, m.subscription_route) for m in models] == [
+        ("anthropic", True, False), ("anthropic", False, False),
+        ("openai-codex", False, True), ("openai-codex", False, True),
+    ]
+    assert all(type(m.subscription_route) is bool for m in models)
+    assert {f for m in models for f in vars(m)} == {
+        "provider", "id", "label", "context_window", "provider_name", "current", "subscription_route",
+    }
 
 
 @pytest.mark.parametrize("slug", ["anthropic", "openai-codex"])

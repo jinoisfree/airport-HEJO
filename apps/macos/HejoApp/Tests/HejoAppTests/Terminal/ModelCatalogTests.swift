@@ -1,4 +1,4 @@
-// 모델 목록 계산 시험: 제공자 계열·구역마다 제공자 하나·구역 순서, 최신·이전 분류, 표시 이름, 다른 제공자의 현재 모델, ⌘/ 순환.
+// 모델 목록 계산 시험: 후보 규칙(구독 판정 + 현재 제공자 예외), 제공자 계열·구역마다 제공자 하나·구역 순서, 최신·이전 분류, 표시 이름, 다른 제공자의 현재 모델, ⌘/ 순환.
 // 모델 이름은 모두 가상의 시험 입력이다.
 import Foundation
 import HejoCore
@@ -324,36 +324,119 @@ private func ref(_ id: String, _ provider: String = "anthropic") -> ModelRef { M
         #expect(ModelCatalog.subtitle(id: "sonnet[1m]", contextWindow: 200_000).isEmpty)
     }
 
-    @Test func subscriptionOnly() {
-        let hidden = ModelCatalog.Source(provider: "anthropic", id: "claude-opus-9-9", subscriptionRoute: false)
-        let models = [hidden] + claude("claude-opus-5-10[1m]", "claude-opus-5-9") + codex("gpt-5.6")
-        let catalog = ModelCatalog(sources: models, current: ref(hidden.id))
-        #expect(catalog.latestEntries.map(\.modelID) == ["claude-opus-5-10[1m]", "gpt-5.6"])
-        #expect(catalog.sections.first?.previous.map(\.modelID) == ["claude-opus-5-9"])
-        #expect(catalog.search("9.9").isEmpty)
-        #expect(catalog.nextForCycle() == ref("claude-opus-5-10[1m]"))
-        #expect(catalog.outsideCurrent == ref(hidden.id))
+    // MARK: 후보 규칙(구독 판정 + 현재 제공자 예외)
+    // `subscriptionRoute: false`는 API 키 로그인과 근거 부족 둘 다 같은 입력이다(앱은 둘을 구별하지 않으므로 한 사례가 두 경우를 덮는다).
+
+    private static func unconfirmed(_ id: String, _ provider: String = "anthropic") -> ModelCatalog.Source {
+        ModelCatalog.Source(provider: provider, id: id, subscriptionRoute: false)
     }
 
-    @Test func mixedProvidersReordered() {
-        let hidden = ModelCatalog.Source(provider: Self.subscription, id: "opus")
-        let models = [hidden] + claude("opus") + codex("gpt-5.6")
+    // 우선순위 표: 현재 제공자 참·거짓 보임, 다른 제공자 참 보임, 다른 제공자 거짓(API 키·근거 부족) 숨김.
+    @Test(arguments: [(true, true, true), (true, false, true), (false, true, true), (false, false, false)])
+    func priorityTable(isCurrentProvider: Bool, route: Bool, visible: Bool) {
+        let candidate = ModelCatalog.Source(provider: "openai-codex", id: "gpt-5.6", subscriptionRoute: route)
+        let current = isCurrentProvider ? ref("gpt-5.5", "openai-codex") : ref("claude-opus-5-5")
+        let catalog = ModelCatalog(sources: claude("claude-opus-5-5") + [candidate], current: current)
+        #expect((catalog.entry(for: ref("gpt-5.6", "openai-codex")) != nil) == visible)
+        #expect(catalog.sections.contains { $0.provider == .codex } == visible)
+    }
+
+    // 같은 slug에 참·거짓이 섞여도 현재 제공자이면 거짓 모델까지 모두 후보다. 현재가 다른 제공자면 거짓 모델만 빠진다.
+    @Test func currentProviderShowsUnconfirmedAlongsideConfirmed() {
+        let hidden = Self.unconfirmed("claude-opus-9-9")
+        let models = [hidden] + claude("claude-opus-5-10[1m]", "claude-opus-5-9") + codex("gpt-5.6")
+        let catalog = ModelCatalog(sources: models, current: ref(hidden.id))
+        #expect(catalog.latestEntries.map(\.modelID) == ["claude-opus-9-9", "gpt-5.6"])
+        #expect(catalog.sections.first?.previous.map(\.modelID) == ["claude-opus-5-10[1m]", "claude-opus-5-9"])
+        #expect(catalog.search("9.9").flatMap(\.entries).map(\.modelID) == ["claude-opus-9-9"])
+        #expect(catalog.currentEntry?.ref == ref(hidden.id) && catalog.outsideCurrent == nil && catalog.outsideCurrentLine == nil)
+        #expect(catalog.nextForCycle() == ref("gpt-5.6", "openai-codex"))
+
+        let other = ModelCatalog(sources: models, current: ref("gpt-5.6", "openai-codex"))
+        #expect(other.latestEntries.map(\.modelID) == ["claude-opus-5-10[1m]", "gpt-5.6"])
+        #expect(other.search("9.9").isEmpty)
+    }
+
+    // 직원별 slug가 현재이고 거짓, `anthropic`은 참: 현재 제공자 예외로 직원별 slug 구역이 뽑힌다(Hermes 순서와 무관).
+    // 현재가 없으면 예외가 없어 `anthropic`만 보인다.
+    @Test func unconfirmedEmployeeSlugIsChosenWhenCurrent() {
+        let employee = Self.unconfirmed("opus", Self.subscription)
+        let models = [employee] + claude("opus") + codex("gpt-5.6")
         for sources in [models, Array(models.reversed())] {
             let catalog = ModelCatalog(sources: sources, current: ref("opus", Self.subscription))
-            #expect(catalog.entries.map(\.ref) == [ref("opus"), ref("gpt-5.6", "openai-codex")])
-            #expect(catalog.outsideCurrent == ref("opus", Self.subscription))
+            #expect(catalog.sections.map(\.slug) == [Self.subscription, "openai-codex"])
+            #expect(catalog.entries.map(\.ref) == [ref("opus", Self.subscription), ref("gpt-5.6", "openai-codex")])
+            #expect(catalog.currentEntry?.ref == ref("opus", Self.subscription) && catalog.outsideCurrent == nil)
+
+            let none = ModelCatalog(sources: sources, current: nil)
+            #expect(none.entries.map(\.ref) == [ref("opus"), ref("gpt-5.6", "openai-codex")])
         }
     }
 
-    @Test func noEligibleModels() {
+    // 거짓뿐인 현재 제공자 단독: 구역이 보이고 현재 모델이 체크된 줄이 된다.
+    @Test func unconfirmedCurrentProviderAlone() {
         let current = ref("opus[1m]")
-        let models = [ModelCatalog.Source(provider: current.provider, id: current.id)]
+        let models = [Self.unconfirmed(current.id)]
         let catalog = ModelCatalog(sources: models, current: current)
-        #expect(catalog.sourceCount == 1 && catalog.isEmpty)
-        #expect(catalog.search("opus").isEmpty && catalog.nextForCycle() == nil)
-        #expect(catalog.outsideCurrent == current && catalog.currentTitle == "Opus")
-        let restored = ModelCatalog(sources: claude(current.id), current: current)
-        #expect(restored.currentEntry?.ref == current)
+        #expect(catalog.sourceCount == 1 && !catalog.isEmpty)
+        #expect(catalog.sections.map(\.slug) == ["anthropic"])
+        #expect(catalog.currentEntry?.ref == current && catalog.outsideCurrent == nil && catalog.currentTitle == "Opus")
+        #expect(catalog.search("opus").flatMap(\.entries).map(\.ref) == [current])
+        #expect(catalog.nextForCycle() == nil)   // 최신 모델이 하나뿐
+    }
+
+    // 현재가 없거나 두 계열 밖이면 예외가 없다: 거짓뿐이면 빈 목록. 다른 제공자의 거짓 모델은 숨긴다.
+    @Test func noExceptionWithoutFamilyCurrent() {
+        let models = [Self.unconfirmed("claude-opus-5-5"), Self.unconfirmed("gpt-5.6", "openai-codex"),
+                      Self.unconfirmed("model-example-1", "example-provider")]
+        for current in [nil, ref("model-example-1", "example-provider"), ref("claude-opus-5-5", "example-provider")] {
+            let catalog = ModelCatalog(sources: models, current: current)
+            #expect(catalog.isEmpty && catalog.sourceCount == 3)
+            #expect(catalog.search("").isEmpty && catalog.nextForCycle() == nil)
+            #expect(catalog.outsideCurrent == current)
+        }
+        let codexCurrent = ModelCatalog(sources: models, current: ref("gpt-5.6", "openai-codex"))
+        #expect(codexCurrent.sections.map(\.slug) == ["openai-codex"])
+        #expect(codexCurrent.entry(for: ref("claude-opus-5-5")) == nil)
+    }
+
+    // 현재 Claude(거짓) + 비현재 Codex(거짓): Claude 구역만.
+    @Test func unconfirmedCurrentClaudeHidesUnconfirmedCodex() {
+        let models = [Self.unconfirmed("gpt-5.6", "openai-codex"), Self.unconfirmed("claude-opus-5-5"), Self.unconfirmed("claude-sonnet-5-5")]
+        let catalog = ModelCatalog(sources: models, current: ref("claude-sonnet-5-5"))
+        #expect(catalog.sections.map(\.title) == ["Claude"])
+        #expect(catalog.entries.map(\.modelID) == ["claude-opus-5-5", "claude-sonnet-5-5"])
+        #expect(catalog.search("gpt").isEmpty)
+        #expect(catalog.nextForCycle() == ref("claude-opus-5-5"))
+    }
+
+    // 별칭 현재(목록에 없는 ID): 현재 제공자 구역은 보이고 고를 수 없는 `현재:` 줄도 남는다.
+    @Test func aliasCurrentMissingFromUnconfirmedProviderKeepsOutsideLine() {
+        let current = ref("sonnet", Self.subscription)
+        let models = [Self.unconfirmed("claude-sonnet-5-5", Self.subscription), Self.unconfirmed("claude-opus-5-5", Self.subscription)]
+        let catalog = ModelCatalog(sources: models, current: current)
+        #expect(catalog.sections.map(\.slug) == [Self.subscription])
+        #expect(catalog.entries.map(\.modelID) == ["claude-sonnet-5-5", "claude-opus-5-5"])
+        #expect(catalog.currentEntry == nil && catalog.outsideCurrent == current)
+        #expect(catalog.outsideCurrentLine == "현재: Sonnet")
+    }
+
+    // 거짓인 현재 제공자의 최신·이전 모델이 순환·검색에 나온다.
+    @Test func unconfirmedCurrentProviderJoinsCycleAndSearch() {
+        let models = [Self.unconfirmed("claude-opus-5-5"), Self.unconfirmed("claude-sonnet-5-5"), Self.unconfirmed("claude-opus-5-1")]
+            + codex("gpt-5.6-codex")
+        func catalog(_ current: ModelRef) -> ModelCatalog { ModelCatalog(sources: models, current: current) }
+        let opus = catalog(ref("claude-opus-5-5"))
+        #expect(opus.latestEntries.map(\.modelID) == ["claude-opus-5-5", "claude-sonnet-5-5", "gpt-5.6-codex"])
+        #expect(opus.sections.first?.previousToggleTitle == "이전 모델 (1)")
+        #expect(opus.nextForCycle() == ref("claude-sonnet-5-5"))
+        #expect(catalog(ref("claude-sonnet-5-5")).nextForCycle() == ref("gpt-5.6-codex", "openai-codex"))
+        #expect(opus.search("SONNET").flatMap(\.entries).map(\.modelID) == ["claude-sonnet-5-5"])
+        #expect(opus.search("5.1").flatMap(\.entries).map(\.modelID) == ["claude-opus-5-1"])
+        #expect(catalog(ref("claude-opus-5-1")).expandedProviderForCurrent == .claude)
+        // 현재가 Codex로 옮겨 가면 Claude 거짓 모델은 순환·검색에서 빠진다.
+        let moved = catalog(ref("gpt-5.6-codex", "openai-codex"))
+        #expect(moved.latestEntries.map(\.modelID) == ["gpt-5.6-codex"] && moved.search("opus").isEmpty)
     }
 
     @Test func datedVersionsKeepNumericOrder() {

@@ -217,12 +217,14 @@ private func expectPuts(_ h: TerminalHarness, _ count: Int, sourceLocation: Sour
 
     // MARK: 다시 읽기(AC-07)
 
+    // 현재 제공자가 아닌 제공자의 구독 판정이 거짓이면 숨고, 다시 열 때 참으로 바뀌면 나타난다. 현재 모델의 원본 ID(`[1m]`)는 그대로다.
+    // (현재 제공자 모델은 판정과 무관하게 보이므로 숨는 쪽은 다른 제공자로 둔다.)
     @Test func subscriptionRecoversOnReopenKeepingOriginalID() async throws {
         let id = "claude-sonnet-5-5[1m]"
         let current = ("anthropic", id)
-        let models: [(String, String, Int?)] = [("anthropic", id, 1_000_000)]
+        let models: [(String, String, Int?)] = [("openai-codex", "gpt-5.6-codex", nil)]
         let h = await scene(current: current, models: models) {
-            $0.plugin("GET", "/models", .ok(modelsJSON(current: current, models, unconfirmed: [id])))
+            $0.plugin("GET", "/models", .ok(modelsJSON(current: current, models, unconfirmed: ["gpt-5.6-codex"])))
         }
         defer { h.cleanup() }
         let session = ComposerPickerSession(model: h.model)
@@ -237,33 +239,55 @@ private func expectPuts(_ h: TerminalHarness, _ count: Int, sourceLocation: Sour
         await h.model.perform(.cycleModel)
         h.server.plugin("GET", "/models", .ok(modelsJSON(current: current, models)))
         await openModelPicker(h, session)
-        #expect(describe(session.rows) == ["[Claude]", "Sonnet 5.5 ✓"])
+        #expect(describe(session.rows) == ["현재: Sonnet 5.5", "[Codex]", "GPT-5.6 Codex"])
         let option = try #require(session.rows.compactMap(\.option).first)
-        #expect(option.accessibilityLabel == "Sonnet 5.5")
-        #expect(option.choice == .model(ModelRef(provider: "anthropic", id: id)))
+        #expect(option.accessibilityLabel == "GPT-5.6 Codex")
+        #expect(option.choice == .model(ModelRef(provider: "openai-codex", id: "gpt-5.6-codex")))
+        #expect(session.modelChip.title == "Sonnet 5.5")
         #expect(h.model.composer.settings?.model.value?.id == id)
         _ = await expectPuts(h, 0)
     }
 
+    // 다른 제공자(Codex)의 거짓 모델은 줄·검색·⌘/ 순환에서 빠진다.
     @Test func filteredSearchAndCycle() async {
-        let current = ("anthropic", "claude-opus-5-5")
+        let current = ("anthropic", "claude-haiku-5-5")
         let h = await scene(current: current) {
             $0.plugin("GET", "/models", .ok(modelsJSON(current: current, standardModels,
-                unconfirmed: ["claude-sonnet-5-5", "claude-opus-5-1"])))
+                unconfirmed: ["gpt-5.6-codex", "gpt-5.5-codex"])))
         }
         defer { h.cleanup() }
         let session = ComposerPickerSession(model: h.model)
         await openModelPicker(h, session)
-        #expect(!describe(session.rows).contains("Sonnet 5.5"))
-        #expect(!session.rows.contains { $0.id == "previous:anthropic" })
-        for query in ["Sonnet", "claude-opus-5-1"] {
+        #expect(!describe(session.rows).contains("[Codex]"))
+        #expect(!session.rows.contains { $0.id == "previous:openai-codex" })
+        for query in ["GPT", "gpt-5.5-codex"] {
             session.query = query
             #expect(describe(session.rows) == ["! 맞는 모델이 없습니다"])
         }
         session.close()
-        await h.model.perform(.cycleModel)
+        await h.model.perform(.cycleModel)                                   // Haiku 5.5 다음은 숨은 Codex가 아니라 처음(Opus 5.5)
         let puts = await expectPuts(h, 1)
-        #expect(puts.first?.json == ["model": .object(["provider": .string("anthropic"), "id": .string("claude-haiku-5-5")])])
+        #expect(puts.first?.json == ["model": .object(["provider": .string("anthropic"), "id": .string("claude-opus-5-5")])])
+    }
+
+    // 현재 모델의 제공자가 거짓(API 키 로그인과 근거 부족은 같은 입력)이어도 그 구역이 나오고, 그 구역의 다른 모델을 고르면 PUT 한 번.
+    // 현재 제공자가 아닌 Codex의 거짓 모델은 숨는다.
+    @Test func unconfirmedCurrentProviderSectionIsSelectable() async {
+        let current = ("anthropic", "claude-opus-5-5")
+        let h = await scene(current: current) {
+            $0.plugin("GET", "/models", .ok(modelsJSON(current: current, standardModels,
+                unconfirmed: Set(standardModels.map(\.1)))))
+        }
+        defer { h.cleanup() }
+        let session = ComposerPickerSession(model: h.model)
+        await openModelPicker(h, session)
+        #expect(describe(session.rows) == ["[Claude]", "Opus 5.5 ✓", "Sonnet 5.5", "Haiku 5.5", "> 이전 모델 (1)"])
+        #expect(session.highlightedRowID == "model:anthropic/claude-opus-5-5")
+        session.press(.down)
+        #expect(session.press(.select))
+        #expect(session.openKind == nil)
+        let puts = await expectPuts(h, 1)
+        #expect(puts.first?.json == ["model": .object(["provider": .string("anthropic"), "id": .string("claude-sonnet-5-5")])])
     }
 
     // 열 때마다 다시 읽는다. 읽는 동안은 앞 목록, 새 목록이 오면 최신·이전을 다시 계산하고, 실패하면 앞 목록을 둔 채 한 줄로 알린다.

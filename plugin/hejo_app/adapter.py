@@ -41,8 +41,22 @@ VERBOSE_ALL = "all"  # HEJO 세션의 도구 진행 모드(계약 2절 '도구 �
 log = logging.getLogger("hejo_app")
 
 
+def _valid_windows(windows: Any) -> bool:
+    """비어 있지 않은 창 목록이고 모든 창의 `used_percent`가 유한한 숫자(불리언 제외)다."""
+    if not isinstance(windows, list) or not windows:
+        return False
+    for window in windows:
+        value = window.get("used_percent") if isinstance(window, dict) else None
+        if type(value) is not int and not (isinstance(value, float) and math.isfinite(value)):
+            return False
+    return True
+
+
 def _subscription_route(provider: dict[str, Any]) -> bool:
-    """계약 1.4절. 현재 제공자의 사용량 창만 확인하고 계정 자료는 넘기지 않는다."""
+    """계약 1.4절. 현재 창·과거 값(`last_known`)·복수 계정(`accounts`) 중 정확히 한 모양의 사용량 수치만 근거로 삼는다.
+
+    `is_current`와 무관하게 판정하고, 계정 자료는 넘기지 않고 불리언 하나만 돌려준다.
+    """
     if (provider.get("slug") not in ("anthropic", "openai-codex")
             or provider.get("authenticated") is not True
             or provider.get("is_user_defined", False) is not False
@@ -51,16 +65,20 @@ def _subscription_route(provider: dict[str, Any]) -> bool:
     usage = provider.get("usage")
     if not isinstance(usage, dict) or usage.get("provider", provider["slug"]) != provider["slug"]:
         return False
-    if ("accounts" in usage or "last_known" in usage or usage.get("unavailable", False) is not False):
+    if usage.get("unavailable", False) is not False:
         return False
-    windows = usage.get("windows")
-    if not isinstance(windows, list) or not windows:
+    has_accounts, has_last_known = "accounts" in usage, "last_known" in usage
+    if not has_accounts and not has_last_known:
+        return _valid_windows(usage.get("windows"))  # (a) 현재 창
+    if (has_accounts and has_last_known) or usage.get("windows", []) != []:
+        return False  # 모양이 섞임
+    if has_last_known:  # (b) 과거 값
+        last_known = usage["last_known"]
+        return isinstance(last_known, dict) and _valid_windows(last_known.get("windows"))
+    accounts = usage["accounts"]  # (c) 복수 계정
+    if not isinstance(accounts, list) or not accounts or not all(isinstance(a, dict) for a in accounts):
         return False
-    for window in windows:
-        value = window.get("used_percent") if isinstance(window, dict) else None
-        if type(value) is not int and not (isinstance(value, float) and math.isfinite(value)):
-            return False
-    return True
+    return any(a.get("state") != "unavailable" and _valid_windows(a.get("windows")) for a in accounts)
 
 
 def process_hermes_home() -> Path:

@@ -4,7 +4,9 @@ import HejoCore
 
 /// Hermes가 준 모델 목록을 입력창·설정 창이 보여 줄 모양으로 바꾼 것(순수 계산).
 ///
-/// - 구독 로그인 경로가 확인된 모델만 추천한다. 현재 선택은 그와 무관하게 유지한다.
+/// - 후보: 구독 로그인 경로가 확인된 모델(`subscriptionRoute` 참)과, 현재 모델의 제공자 slug와 같은 제공자의 모델(판정과 무관)이다.
+///   - 판정이 거짓인 이유(API 키 로그인, 근거 부족)는 구별하지 않는다. 현재 제공자가 아닌 제공자의 거짓 모델은 숨긴다.
+///   - 현재 모델이 없으면 예외도 없다. 현재 선택은 목록에 없어도 유지한다(`outsideCurrent`).
 /// - 제공자 계열: Hermes 제공자 식별자(slug)만 보고 정한다(`Provider.family(of:)` 한 곳).
 ///   - 직원별 Claude·Codex 제공자도 포함한다. 모델 ID로 제공자를 추정하지 않는다.
 /// - 구역마다 제공자는 하나: 한 계열의 제공자가 여럿이면 그중 하나의 모델만 보인다. 고르면 그 제공자 slug가 모델 ID와 함께 간다.
@@ -114,7 +116,8 @@ struct ModelCatalog: Equatable, Sendable {
         self.current = current
         self.sourceCount = sources.count
         currentTitle = current.map { Self.displayName(for: $0.id) }
-        let eligible = sources.filter(\.subscriptionRoute)
+        // 현재 제공자 예외가 거짓 판정보다 앞선다(규칙은 타입 설명의 "후보").
+        let eligible = sources.filter { $0.subscriptionRoute || $0.provider == current?.provider }
         sections = Provider.allCases.compactMap { provider in
             guard let slug = ModelCatalog.chosenSlug(for: provider, sources: eligible, current: current) else { return nil }
             let mine = Self.representatives(eligible.filter { $0.provider == slug }, currentID: current?.provider == slug ? current?.id : nil)
