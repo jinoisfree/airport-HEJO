@@ -51,6 +51,7 @@ final class BrowserPreview {
     @ObservationIgnored private var pending: [SecureInputCenter.ScreenInput] = []
     @ObservationIgnored private var inputTask: Task<Void, Never>?
     @ObservationIgnored private var consumedFrameID: String?
+    @ObservationIgnored private var wheel: ScreenWheel?
     @ObservationIgnored private var waitingForFrame: CheckedContinuation<Void, Never>?
     @ObservationIgnored private var reader: Task<Void, Never>?
     private(set) var readVersion = 0
@@ -131,6 +132,7 @@ final class BrowserPreview {
     }
 
     private func invalidateFrame(freeze: Bool = false) {
+        wheel = nil
         directTouch = false
         freezeTimer?.cancel()
         frozenImage = freeze ? frame : nil
@@ -174,18 +176,22 @@ final class BrowserPreview {
 
     private var controlValid: Bool { validUntil.map { $0 > .now } ?? (control == nil) }
 
-    /// 입력에 쓴 식별자는 연결 확인용으로 반복될 수 있어 다음 식별자가 올 때까지 기다린다.
+    typealias SendWheel = @MainActor (String, Int, Int, CGPoint) async throws -> Void
+
+    /// 휠만 연속 전송한다. 나머지는 처리 순번이 반영된 새 일회 식별자를 기다린다.
     func enqueue(_ event: SecureInputCenter.ScreenInput, frameID: String,
+                 sendWheel: SendWheel? = nil,
                  send: @escaping @MainActor (String, SecureInputCenter.ScreenInput) async throws -> Void) -> Bool {
         guard directTouch, controlValid, actionsEnabled, self.frameID == frameID, let documentID else { return false }
-        if case .click = event, draining || frameID == consumedFrameID {
+        if case .click = event, draining || frameID == consumedFrameID || wheel?.awaitingFrame == true {
             notice = "화면을 갱신 중입니다. 새 화면에서 클릭하세요."
             return false
         }
         privateInteraction = true
         lastValid = nil
         switch (pending.last, event) {
-        case let (.wheel(old, point), .wheel(delta, next)) where point == next && abs(old + delta) <= 800 && old + delta != 0:
+        case let (.wheel(old, point), .wheel(delta, next))
+            where point == next && old.signum() == delta.signum() && abs(old + delta) <= 800:
             pending[pending.count - 1] = .wheel(old + delta, point)
         case (.text(let old), .text(let new)) where SecureInputRequest.isValidValue(old + new, mode: .text):
             pending[pending.count - 1] = .text(old + new)
@@ -201,24 +207,36 @@ final class BrowserPreview {
             while !pending.isEmpty {
                 guard started == interactionGeneration, self.documentID == documentID,
                       directTouch, controlValid, actionsEnabled, let identifier = self.frameID else { return }
-                if identifier == consumedFrameID {
+                let currentWheel = wheel
+                let continuous = pending.first?.isWheel == true && currentWheel != nil
+                if identifier == consumedFrameID || (!continuous && currentWheel?.awaitingFrame == true) {
                     await withCheckedContinuation { waitingForFrame = $0 }
                     continue
                 }
                 let next = pending.removeFirst()
-                consumedFrameID = identifier
                 notice = nil
                 do {
-                    try await send(identifier, next)
+                    if case .wheel(let distance, let point) = next, let currentWheel {
+                        guard let sendWheel, let seq = currentWheel.reserve(frameID: identifier) else {
+                            invalidateFrame()
+                            return
+                        }
+                        try await sendWheel(currentWheel.id, seq, distance, point)
+                    } else {
+                        if case .click = next, frameID != identifier { return }
+                        consumedFrameID = identifier
+                        try await send(identifier, next)
+                    }
                 } catch {
-                    guard started == interactionGeneration, !lostAccess(error) else { return }
+                    guard started == interactionGeneration, !continuous || currentWheel === wheel,
+                          !lostAccess(error) else { return }
                     // 입력의 stale은 한 장의 만료일 수 있어 화면만 버리고 조회로 권한을 확인한다.
                     let stale = (error as? HejoError)?.browserPreviewFailure == .stale
                     invalidateFrame(freeze: controlValid && (stale || Self.isTransient(error)))
                     notice = "입력 결과를 확인할 수 없습니다. 새 화면을 확인하세요."
                     return
                 }
-                guard started == interactionGeneration else { return }
+                guard started == interactionGeneration, !continuous || currentWheel === wheel else { return }
                 if control != nil { validUntil = .now + Self.controlLifetime }
             }
         }
@@ -334,6 +352,9 @@ final class BrowserPreview {
     private func receive(_ open: @MainActor (BrowserPreviewControl?) async throws
                          -> AsyncThrowingStream<BrowserPreviewFrame?, Error>) async {
         let manual = control != nil
+        defer {
+            if manual, wheel != nil { invalidateFrame(freeze: controlValid) }
+        }
         do {
             let stream = try await open(control)
             var count = 0
@@ -403,12 +424,25 @@ final class BrowserPreview {
             // 식별자는 보이는 화면과 늘 같은 장의 것이어야 한다(누른 자리가 그 화면 기준이다).
             let previousDocument = documentID
             frameID = result.frameID
-            if previousDocument != documentID { discardKeys() }
+            let size = result.width.flatMap { w in result.height.map { CGSize(width: w, height: $0) } }
+            if previousDocument != documentID || viewport != size {
+                discardKeys()
+                wheel = nil
+            } else if wheel?.id != result.scrollID {
+                if consumedFrameID != nil {
+                    pending.removeAll { !$0.isTyping }
+                } else { discardKeys() }
+                wheel = nil
+            }
+            if control != nil, let id = result.scrollID, let sequence = result.scrollSeq, let frameID {
+                if wheel == nil { wheel = ScreenWheel(id: id, sequence: sequence) }
+                wheel?.receive(sequence: sequence, frameID: frameID)
+            }
             if consumedFrameID != frameID {
                 consumedFrameID = nil
                 wakeInput()
             }
-            viewport = result.width.flatMap { w in result.height.map { CGSize(width: w, height: $0) } }
+            viewport = size
         }
     }
 
@@ -630,7 +664,11 @@ struct BrowserPreviewView: View {
             enabled: preview.control != nil && preview.directTouch && preview.actionsEnabled,
             send: { event in
                 guard let id, preview.control != nil else { return false }
-                return preview.enqueue(event, frameID: id, send: sendInput)
+                return preview.enqueue(event, frameID: id, sendWheel: { proof, seq, distance, point in
+                    guard let control = preview.control else { throw CancellationError() }
+                    try await client.inputBrowserPreview(topicID: topicID, deliveryID: deliveryID,
+                        scrollID: proof, scrollSeq: seq, scroll: distance, x: point.x, y: point.y, control: control)
+                }, send: sendInput)
             }, onBlur: { preview.discardKeys() })
     }
 

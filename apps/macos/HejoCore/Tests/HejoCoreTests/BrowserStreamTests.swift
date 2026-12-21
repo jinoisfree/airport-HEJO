@@ -54,7 +54,7 @@ struct BrowserStreamTests {
         let client = PluginClient(credential: .sessionCookie("hermes_session_at=sample"),
                                   transport: ScreenTransport(chunks: chunks))
         let (decoded, signal) = AsyncStream<Void>.makeStream()
-        let stream = try await client.screenStream(path: "/test", proof: nil, maxBytes: 10) { data in
+        let stream = try await client.screenStream(path: "/test", proof: nil, maxBytes: 10) { data, _ in
             if data == Data("3".utf8) { signal.finish() }
             return String(decoding: data, as: UTF8.self)
         }
@@ -65,6 +65,15 @@ struct BrowserStreamTests {
         for try await value in stream { received.append(value) }
         // 세 번째 디코딩을 시작한 시점에 첫 번째 값은 이미 버려져야 한다.
         #expect(received == ["3"] || received == ["2", "3"])
+    }
+
+    @Test("화면 헤더를 받기 전 연결 실패도 재시도 없이 전달한다")
+    func failedStream() async {
+        server.stub(.failure(.cannotConnectToHost))
+        await #expect(throws: HejoError.self) {
+            try await api.browserPreviewStream(topicID: "t", deliveryID: "d")
+        }
+        #expect(server.requests.count == 1)
     }
 
     @Test("제어권 오류에서 계약 코드만 전달한다")

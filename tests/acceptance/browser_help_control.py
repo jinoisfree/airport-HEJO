@@ -31,7 +31,13 @@ SCROLL_HTML = HTML.replace(b"</script>", b"""
 field.spellcheck = false;
 pane.firstElementChild.style.background = 'linear-gradient(white, navy)';
 window.wheels = [];
-pane.addEventListener('wheel', e => { if(e.isTrusted) wheels.push(e.deltaY) }, {passive:true});
+window.points = [];
+pane.addEventListener('wheel', e => {
+    if(e.isTrusted) {
+        wheels.push(e.deltaY);
+        points.push([e.clientX, e.clientY, innerWidth, innerHeight]);
+    }
+}, {passive:true});
 </script>""")
 
 

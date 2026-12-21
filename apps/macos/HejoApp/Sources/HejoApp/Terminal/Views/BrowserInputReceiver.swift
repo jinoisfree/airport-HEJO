@@ -41,6 +41,7 @@ final class BrowserInputEventView: NSView, @MainActor NSTextInputClient {
     private var anchor = CGPoint.zero
     private var keyboardActive = false
     private var scrollPoint: CGPoint?
+    private var scrollDirection: FloatingPointSign?
     private var pendingPixels: CGFloat = 0
     private var scrollTask: Task<Void, Never>?
     private static let scrollLimit: CGFloat = 800
@@ -76,20 +77,28 @@ final class BrowserInputEventView: NSView, @MainActor NSTextInputClient {
     }
 
     override func scrollWheel(with event: NSEvent) {
-        if event.phase.contains(.cancelled) || event.momentumPhase.contains(.cancelled) {
+        scroll(at: convert(event.locationInWindow, from: nil), deltaY: event.scrollingDeltaY,
+               precise: event.hasPreciseScrollingDeltas, phase: event.phase, momentum: event.momentumPhase)
+    }
+
+    func scroll(at local: CGPoint, deltaY: CGFloat, precise: Bool,
+                phase: NSEvent.Phase = [], momentum: NSEvent.Phase = []) {
+        if phase.contains(.cancelled) || momentum.contains(.cancelled) {
             discardScroll()
             return
         }
-        if event.phase.contains(.began) { finishScroll() }
-        scroll(at: convert(event.locationInWindow, from: nil), deltaY: event.scrollingDeltaY,
-               precise: event.hasPreciseScrollingDeltas)
-        if event.phase.contains(.ended) || event.momentumPhase.contains(.ended) { finishScroll() }
-    }
-
-    func scroll(at local: CGPoint, deltaY: CGFloat, precise: Bool) {
+        if phase.contains(.began) { finishScroll() }
+        // 클릭·키 입력이나 포커스 해제 뒤에 늦게 도착한 관성은 이어 받지 않는다.
+        guard momentum.isEmpty || scrollPoint != nil else { return }
+        defer {
+            if momentum.contains(.ended) { finishScroll() }
+            // 손을 뗄 때 정수 픽셀만 보내고 나머지는 이어지는 관성에 합친다.
+            else if phase.contains(.ended) { flushScroll() }
+        }
         guard send != nil, deltaY.isFinite, deltaY != 0,
               let point = SecureScreenLayout.normalized(local, in: bounds) else { return }
-        if !precise || point != scrollPoint { finishScroll() }
+        // 반올림하고 남은 값의 부호는 실제 이동 방향과 다를 수 있다.
+        if !precise || point != scrollPoint || deltaY.sign != scrollDirection { finishScroll() }
         guard precise else {
             let delta = Self.scrollPixels(deltaY, precise: false)
             if delta != 0 { _ = send?(.wheel(delta, point)) }
@@ -98,6 +107,7 @@ final class BrowserInputEventView: NSView, @MainActor NSTextInputClient {
         let pixels = Self.clampedPixels(deltaY, precise: true)
         if abs(pendingPixels + pixels) > Self.scrollLimit { flushScroll() }
         scrollPoint = point
+        scrollDirection = deltaY.sign
         pendingPixels += pixels
         guard scrollTask == nil else { return }
         // 첫 이벤트부터 한 프레임만 모아 연속 입력 중에도 주기적으로 보낸다.
@@ -128,6 +138,7 @@ final class BrowserInputEventView: NSView, @MainActor NSTextInputClient {
         scrollTask?.cancel()
         scrollTask = nil
         scrollPoint = nil
+        scrollDirection = nil
         pendingPixels = 0
     }
 

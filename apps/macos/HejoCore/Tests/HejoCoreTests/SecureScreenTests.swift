@@ -15,6 +15,39 @@ struct SecureScreenTests {
         server.stub(.response(status: 200, headers: ["Cache-Control": "private, no-store"], body: Data(json.utf8)))
     }
 
+    @Test("연속 도움 화면의 스크롤 쌍은 입력 가능한 그림에서만 받는다")
+    func wheel() async throws {
+        let control = SecureScreenControl(id: "s")
+        let id = String(repeating: "01", count: 16)
+        let headers = ["Cache-Control": "no-store", "Content-Type": "application/x-ndjson"]
+        let fields = #""scroll_id":"\#(id)","scroll_seq":2147483646"#
+        let body = frame.dropLast() + "," + fields + "}\n"
+        server.stub(.response(status: 200, headers: headers, body: Data(body.utf8)))
+        let stream = try await api.secureScreenStream(id: "s", control: control)
+        var reader = stream.makeAsyncIterator()
+        guard case .frame(let picture) = try await reader.next() else {
+            Issue.record("도움 화면 누락")
+            return
+        }
+        #expect(picture.scrollID == id && picture.scrollSeq == 2147483646)
+        success(#"{"applied":true}"#)
+        try await api.submitSecureScreen(id: "s", scrollID: id, scrollSeq: 2147483647,
+                                         scroll: 800, x: 0, y: 0, control: control)
+        #expect(server.requests.last?.header("X-Hejo-Control") == (try control.header(for: "s")))
+        success(String(body))
+        await #expect(throws: HejoError.self) { try await api.secureInputScreenState(id: "s", control: control) }
+        for invalid in [#""scroll_id":"\#(id)""#, #""scroll_seq":0"#, fields + #","extra":0"#,
+                        #""scroll_id":"\#(id)","scroll_seq":-1"#, #""scroll_id":"\#(id)","scroll_seq":true"#] {
+            let line = frame.dropLast() + "," + invalid + "}\n"
+            server.stub(.response(status: 200, headers: headers, body: Data(line.utf8)))
+            await #expect(throws: HejoError.self) {
+                for try await _ in try await api.secureScreenStream(id: "s", control: control) {
+                    Issue.record("잘못된 스크롤 쌍")
+                }
+            }
+        }
+    }
+
     @Test("취소된 화면 조회는 뒤늦게 도착한 응답을 디코딩하지 않는다")
     func cancelledRead() async {
         let client = PluginClient(credential: .sessionCookie("hermes_session_at=sample"), transport: CancelledScreenTransport())

@@ -101,7 +101,20 @@ def _exercise(ws, endpoint, pid):
     assert tab.stream_capture()["frame_id"] != first["frame_id"]
     with pytest.raises(ScreenStale):
         tab.apply(action)
+    # 새 그림을 읽지 않아도 같은 문서에 연속 휠을 전달하고 이전 클릭 권한은 폐기한다.
+    old = tab.stream_capture()
+    assert evaluate("window.deltas=[]; window.onwheel=e=>{if(e.isTrusted)deltas.push(e.deltaY)}; true")
+    for seq in (1, 2, 3):
+        tab.wheel({"scroll_id": "ab" * 16, "scroll_seq": seq, "scroll": 80, "x": .5, "y": .5})
+    deadline = time.monotonic() + 3
+    while not evaluate("scrollY>0 && deltas.reduce((a,b)=>a+b,0)>=240"):
+        assert time.monotonic() < deadline
+        time.sleep(.02)
+    with pytest.raises(ScreenStale):
+        tab.apply({"frame_id": old["frame_id"], "x": .5, "y": .5})
+    assert evaluate("hits===0")
     tab.stop_stream()
+    assert evaluate("scrollTo(0, 0), scrollY===0")
     # 팝업의 sandbox iframe은 초점을 받아도 입력 경로의 출처를 확인할 수 없다.
     assert evaluate("""(() => {
         const popup = document.createElement('iframe');

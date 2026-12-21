@@ -82,6 +82,53 @@ struct BrowserInputReceiverTests {
         #expect(pixels == [12, -40])
     }
 
+    @Test("한 프레임 안의 방향 전환과 포인터 이동은 앞선 휠의 위치와 이동량을 보존한다")
+    func reverseAndMove() {
+        let view = BrowserInputEventView(frame: CGRect(x: 0, y: 0, width: 200, height: 100))
+        var points: [CGPoint] = []
+        var pixels: [Int] = []
+        view.send = {
+            guard case .wheel(let delta, let point) = $0 else { return false }
+            points.append(point)
+            pixels.append(delta)
+            return true
+        }
+        let start = CGPoint(x: 100, y: 50)
+        view.scroll(at: start, deltaY: -14, precise: true)
+        view.scroll(at: start, deltaY: 14, precise: true)
+        view.scroll(at: .zero, deltaY: 3, precise: true)
+        view.scroll(at: .zero, deltaY: -1, precise: false)
+        #expect(pixels == [14, -14, -3, 40])
+        #expect(points == [CGPoint(x: 0.5, y: 0.5), CGPoint(x: 0.5, y: 0.5), .zero, .zero])
+    }
+
+    @Test("같은 문서의 다음 화면에서도 관성에 소수 이동량을 합치고 취소 후에는 멈춘다")
+    func momentum() {
+        let view = BrowserInputEventView(frame: CGRect(x: 0, y: 0, width: 200, height: 100))
+        var pixels: [Int] = []
+        view.bind(frameID: "a") { _ in Issue.record("이전 화면 입력"); return false }
+        view.scroll(at: .zero, deltaY: -0.375, precise: true, phase: .began)
+        view.scroll(at: .zero, deltaY: 0, precise: true, phase: .ended)
+        view.bind(frameID: "b") {
+            if case .wheel(let delta, _) = $0 { pixels.append(delta) }
+            return true
+        }
+        view.scroll(at: .zero, deltaY: -0.375, precise: true, momentum: .began)
+        view.scroll(at: .zero, deltaY: 0, precise: true, momentum: .ended)
+        #expect(pixels == [1])
+
+        view.scroll(at: .zero, deltaY: -0.75, precise: true, phase: .began)
+        view.scroll(at: .zero, deltaY: 0, precise: true, phase: .ended)
+        view.scroll(at: .zero, deltaY: -0.625, precise: true, momentum: .began)
+        view.scroll(at: .zero, deltaY: 0, precise: true, momentum: .ended)
+        #expect(pixels == [1, 1])
+
+        view.scroll(at: .zero, deltaY: -10, precise: true, phase: .began)
+        view.scroll(at: .zero, deltaY: 0, precise: true, phase: .cancelled)
+        view.scroll(at: .zero, deltaY: -5, precise: true, momentum: .ended)
+        #expect(pixels == [1, 1])
+    }
+
     @Test("연속 정밀 스크롤은 소수 이동량을 합쳐 한글 확정과 특수키 앞에 보낸다")
     func scrollOrder() throws {
         _ = NSApplication.shared
@@ -105,6 +152,7 @@ struct BrowserInputReceiverTests {
         }
         view.scroll(at: .zero, deltaY: -2, precise: true)
         view.mouseDown(with: click)
+        view.scroll(at: .zero, deltaY: -3, precise: true, momentum: .changed)
         view.setMarkedText("한", selectedRange: NSRange(), replacementRange: NSRange())
         for _ in 0..<40 { view.scroll(at: .zero, deltaY: -0.25, precise: true) }
         view.unmarkText()

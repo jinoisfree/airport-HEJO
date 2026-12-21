@@ -12,12 +12,21 @@ from starlette.requests import Request
 from starlette.responses import StreamingResponse
 from starlette.types import Receive, Scope, Send
 
-_FRAME_INTERVAL = 1 / 24
+_FRAME_INTERVAL = 1 / 60
+_MOTION_TAIL = 0.20
 _STILL_INTERVAL = 0.1
 _WAIT_INTERVAL = 0.25
 _HEARTBEAT = 2.0
-_active: set[tuple[str, ...]] = set()
+_active: dict[tuple[str, ...], asyncio.Event] = {}
 _lock = threading.Lock()
+
+
+def wake_stream(key: tuple[str, ...]) -> None:
+    """같은 API 루프에서 휠 전달 직후 정지 화면의 저속 조회를 깨운다."""
+    with _lock:
+        wake = _active.get(key)
+    if wake is not None:
+        wake.set()
 
 
 class StreamBusy(Exception):
@@ -63,39 +72,53 @@ async def stream_response(request: Request, key: tuple[str, ...],
     with _lock:
         if key in _active:
             raise StreamBusy
-        _active.add(key)
+        wake = _active[key] = asyncio.Event()
 
     async def release():
         try:
             await close()
         finally:
             with _lock:
-                _active.remove(key)
+                del _active[key]
 
     # 인증·소유권 오류는 기존 GET과 같은 상태로 API에서 처리한다.
     try:
         capture_started = monotonic()
         first = await read()
     except BaseException:
-        with _lock:
-            _active.remove(key)
+        with anyio.CancelScope(shield=True):
+            await release()
         raise
 
     async def frames(current, captured_at):
         previous = None
-        sent_at = 0.0
+        sent_at = moving_until = 0.0
         while True:
             started = monotonic()
             changed = current != previous
-            if changed or started - sent_at >= _HEARTBEAT:
+            if changed or started >= sent_at + _HEARTBEAT:
                 previous, sent_at = current, started
                 yield (json.dumps(current, ensure_ascii=False, allow_nan=False,
                                   separators=(",", ":")) + "\n").encode()
-            interval = _FRAME_INTERVAL if changed else _STILL_INTERVAL
+            # 합성 프레임이 한 번 반복됐다고 스크롤 도중 100ms씩 멈추지 않는다.
+            if changed or wake.is_set():
+                moving_until = started + _MOTION_TAIL
+            interval = _FRAME_INTERVAL if started < moving_until else _STILL_INTERVAL
             if not current.get("frame") and not current.get("png"):
                 interval = _WAIT_INTERVAL
             # 캡처와 전송에 든 시간을 뺀다. 지연된 주기는 건너뛰고 밀린 장면을 따라잡지 않는다.
-            await sleep(max(0, captured_at + interval - monotonic()))
+            delay = max(0, captured_at + interval - monotonic())
+            if delay and interval == _STILL_INTERVAL and "scroll_id" in current:
+                try:
+                    async with asyncio.timeout(delay):
+                        await wake.wait()
+                except TimeoutError:
+                    pass
+            else:
+                await sleep(delay)
+            if wake.is_set():
+                moving_until = monotonic() + _MOTION_TAIL
+                wake.clear()
             captured_at = monotonic()
             try:
                 current = await read()

@@ -92,7 +92,9 @@ public enum SecureScreenState: Sendable, Equatable, CustomStringConvertible, Cus
                 state = .confirm(origin: origin, confirmationID: id)
                 return
             }
-            guard fields.allKeys.count == 5, kind == nil || kind == "preview" else { throw invalid }
+            let scroll = try ScreenScroll.decode(decoder)
+            guard fields.allKeys.count == (scroll == nil ? 5 : 7),
+                  kind == nil || (kind == "preview" && scroll == nil) else { throw invalid }
             let id: String?
             if kind == nil {
                 let frameID = try fields.decode(String.self, forKey: "frame_id")
@@ -107,7 +109,7 @@ public enum SecureScreenState: Sendable, Equatable, CustomStringConvertible, Cus
             guard let preview = SecureScreenPreview.decode(png, width: width, height: height, origin: origin)
             else { throw invalid }
             if let id {
-                state = .frame(SecureScreenFrame(frameID: id, preview: preview))
+                state = .frame(SecureScreenFrame(frameID: id, preview: preview, scroll: scroll))
             } else {
                 state = .preview(preview)
             }
@@ -116,9 +118,12 @@ public enum SecureScreenState: Sendable, Equatable, CustomStringConvertible, Cus
 
     fileprivate static let maxBytes = 32 * 1024 * 1024
 
-    fileprivate static func decode(_ body: Data) throws -> Self {
+    fileprivate static func decode(_ body: Data, allowsScroll: Bool) throws -> Self {
         guard body.count <= maxBytes, let response = try? JSONDecoder().decode(Response.self, from: body) else {
             throw HejoError.decoding("전용 인증 화면 형식 오류")
+        }
+        if !allowsScroll, case .frame(let frame) = response.state, frame.scrollID != nil {
+            throw HejoError.decoding("스크롤이 허용되지 않은 화면")
         }
         return response.state
     }
@@ -128,6 +133,9 @@ public enum SecureScreenState: Sendable, Equatable, CustomStringConvertible, Cus
 public struct SecureScreenFrame: Sendable, Equatable, CustomStringConvertible, CustomReflectable {
     public let frameID: String
     public let preview: SecureScreenPreview
+    let scroll: ScreenScroll?
+    public var scrollID: String? { scroll?.id }
+    public var scrollSeq: Int? { scroll?.seq }
     public var png: Data { preview.png }
     public var width: Int { preview.width }
     public var height: Int { preview.height }
@@ -180,7 +188,7 @@ extension PluginClient {
     public func secureInputScreenState(id: String, control: SecureScreenControl) async throws -> SecureScreenState {
         let body = try await sendScreen(id: id, body: nil, control: control)
         try Task.checkCancellation()
-        return try SecureScreenState.decode(body)
+        return try SecureScreenState.decode(body, allowsScroll: false)
     }
 
     public func secureScreenStream(
@@ -195,6 +203,13 @@ extension PluginClient {
             throw HejoError.invalidRequest(ServerMessage(message: "출처 확인 식별자 형식 오류"))
         }
         try await postScreen(id: id, payload: ["confirmation_id": .string(confirmationID)], control: control)
+    }
+
+    public func submitSecureScreen(
+        id: String, scrollID: String, scrollSeq: Int, scroll: Int, x: Double, y: Double, control: SecureScreenControl
+    ) async throws {
+        let payload = try ScreenScroll.payload(id: scrollID, seq: scrollSeq, scroll: scroll, x: x, y: y)
+        try await postScreen(id: id, payload: payload, control: control)
     }
 
     public func submitSecureScreen(id: String, frameID: String, scroll: Int, control: SecureScreenControl) async throws {

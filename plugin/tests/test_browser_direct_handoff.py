@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 import pytest
 from websockets.asyncio.client import connect
 
-from harness import async_test, messages
+from harness import MOUNT_PREFIX, SseStream, async_test, messages
 from hejo_app.head import browser_cdp
 from test_secure_browser_handoff import gateway
 from test_secure_input_browser import _EXCLUDED_PORTS, _browser, _evaluate, _executable
@@ -83,6 +83,16 @@ async def release_preview(env, preview):
     del env.client.headers["X-Hejo-Control"]
 
 
+async def _switch_away(conn, session, html):
+    async with asyncio.timeout(10):
+        other, _ = await _tab(conn, html)
+    if _executable().name in {"chrome-headless-shell", "headless_shell", "headless-shell"}:
+        # 셸은 각 탭을 독립 창으로 취급해 자동으로 숨기지 않는다.
+        await conn.call("Page.setWebLifecycleState", {"state": "frozen"}, session)
+    assert await _evaluate(conn, session, "document.hidden || !document.hasFocus()")
+    return other
+
+
 async def _switch_tab_blocks_input(tmp_path, monkeypatch, *, secure, manual=False):
     root = tmp_path / "hermes_root"
     root.mkdir(mode=0o700)
@@ -108,13 +118,8 @@ async def _switch_tab_blocks_input(tmp_path, monkeypatch, *, secure, manual=Fals
                     await take_preview(env, read)
             frame = await env.ok(await env.get(read))
             assert await _evaluate(conn, session, "document.hasFocus() && document.activeElement===field")
-            async with asyncio.timeout(10):
-                other, _ = await _tab(conn, html)
+            other = await _switch_away(conn, session, html)
             assert await _evaluate(conn, other, "document.hasFocus() && document.activeElement===field")
-            if _executable().name in {"chrome-headless-shell", "headless_shell", "headless-shell"}:
-                # 셸은 각 탭을 독립 창으로 취급해 자동으로 숨기지 않는다.
-                await conn.call("Page.setWebLifecycleState", {"state": "frozen"}, session)
-            assert await _evaluate(conn, session, "document.hidden || !document.hasFocus()")
             sent = []
             original = browser_cdp._Conn.call
 
@@ -149,6 +154,69 @@ async def _switch_tab_blocks_input(tmp_path, monkeypatch, *, secure, manual=Fals
                 await switch(env, topic)
             assert not env.runtime.service.secure_inputs.list(topic)
         assert await _evaluate(conn, session, "field.value===''")
+
+
+@pytest.mark.parametrize("secure", [True, False])
+@async_test
+async def test_wheel_after_tab_switch_or_return(tmp_path, monkeypatch, secure):
+    root = tmp_path / "hermes_root"
+    root.mkdir(mode=0o700)
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    html = b'<!doctype html><body style="height:300vh"><script>window.count=0; onwheel=()=>count++</script>'
+    async with existing_tab(html) as (conn, session, endpoint, binding):
+        monkeypatch.setattr(browser_cdp, "cdp_url_for", lambda _: endpoint)
+
+        async def check(env, read):
+            write = read if secure else read + "/input"
+            error = "secure_input_stale" if secure else "preview_stale"
+            headers = {"Accept": "application/x-ndjson", "X-Hejo-Control": env.client.headers["X-Hejo-Control"]}
+            async with SseStream(env.app, MOUNT_PREFIX + read, headers=headers) as stream:
+                assert stream.status == 200
+                async with asyncio.timeout(10):
+                    while True:
+                        message = await stream._next_message()
+                        assert message["type"] == "http.response.body" and message["more_body"]
+                        frame = json.loads(message["body"])
+                        if secure and frame == {"state": "waiting"}:
+                            continue
+                        if secure and frame.get("state") == "preview":
+                            assert set(frame) == {"state", "png", "width", "height", "origin"}
+                            assert frame["png"] and frame["width"] > 0 and frame["height"] > 0
+                            continue
+                        assert "state" not in frame and frame.get("frame_id")
+                        assert frame.get("png" if secure else "frame")
+                        assert frame.get("scroll_id") and frame.get("scroll_seq") == 0
+                        break
+                wheel = dict(scroll_id=frame["scroll_id"], scroll_seq=1, scroll=80, x=.5, y=.5)
+                other = await _switch_away(conn, session, html)
+                rejected = await env.post(write, wheel)
+                assert rejected.status_code == 409 and rejected.json()["error"]["code"] == error
+                assert await _evaluate(conn, other, "document.hasFocus()")
+                if secure:
+                    await env.ok(await env.post(read.removesuffix("/screen") + "/cancel", {}))
+                    assert (await env.post(write, wheel)).status_code == 404
+                else:
+                    await release_preview(env, read)
+                    env.client.headers["X-Hejo-Control"] = headers["X-Hejo-Control"]
+                    assert (await env.post(write, wheel)).status_code == 409
+            for tab in (session, other):
+                assert await _evaluate(conn, tab, "[count,scrollY]") == [0, 0]
+
+        async with gateway(root) as (call, env, topic):
+            if not secure:
+                [delivery] = [m["delivery_id"] for m in await messages(env, topic) if m["author_kind"] == "agent"]
+                preview = f"/topics/{topic}/deliveries/{delivery}/browser-preview"
+                await take_preview(env, preview)
+                await check(env, preview)
+                return
+
+            async def help_user(env, topic):
+                [item] = env.runtime.service.secure_inputs.list(topic)
+                env.client.headers["X-Hejo-Control"] = secrets.token_hex(32)
+                await check(env, "/secure-inputs/" + item["id"] + "/screen")
+
+            args = {"mode": "screen", "label": "화면 도움"}
+            assert await call("hejo_secure_input", args, help_user, binding=binding) == {"status": "cancelled"}
 
 
 @async_test

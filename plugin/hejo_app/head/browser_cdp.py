@@ -43,6 +43,7 @@ _HTTP_SCHEMES = {"http": False, "https": True, "ws": False, "wss": True}
 _MAX_VIEWPORT = 100_000               # 보이는 영역 한 변의 상한(CSS 픽셀)
 _MAX_FRAMES = 64                      # 키패드를 찾을 프레임 수 상한
 _MAX_EVENTS = 256                     # 연결 하나에 쌓아 둘 하위 프레임 붙음 알림 상한
+_WHEEL_CAST_WAIT = 2 / 60             # 60Hz 기준 두 화면 주기까지만 새 합성 화면을 기다린다.
 _DIGITS = frozenset("0123456789")
 
 
@@ -70,6 +71,10 @@ class View:
     height: int
     loader_id: str = ""
     focus: tuple | None = field(default=None, repr=False)
+
+    @property
+    def scroll_target(self):
+        return _wheel_target(self.focus) if self.focus else None
 
 
 def _endpoint(cdp_url: str) -> tuple[str, int, bool] | None:
@@ -235,11 +240,26 @@ class _Conn:
         if session:
             message["sessionId"] = session
         await self._ws.send(json.dumps(message))
+        return await self._receive(method, session, call_id)
+
+    async def _receive(self, method=None, session=None, call_id=None):
+        # 휠 직후에는 새 명령 없이 같은 수신 경로로 합성 화면과 탭 변경 알림을 처리한다.
+        deadline = asyncio.get_running_loop().time() + _WHEEL_CAST_WAIT if call_id is None else None
         while True:
-            reply = json.loads(await self._ws.recv())
+            if deadline is not None:
+                if asyncio.get_running_loop().time() >= deadline:
+                    return
+                try:
+                    async with asyncio.timeout_at(deadline):
+                        raw = await self._ws.recv()
+                except TimeoutError:
+                    return
+            else:
+                raw = await self._ws.recv()
+            reply = json.loads(raw)
             if not isinstance(reply, dict):
                 continue
-            if reply.get("id") == call_id:
+            if call_id is not None and reply.get("id") == call_id:
                 if self.secure_input and (type(reply["id"]) is not int or reply.get("sessionId") != session):
                     raise _Refused("wrong response session")
                 result = reply.get("result")
@@ -257,7 +277,13 @@ class _Conn:
                 self._next += 1
                 await self._ws.send(json.dumps({"id": self._next, "method": "Page.screencastFrameAck",
                                                 "params": {"sessionId": number}}))
-                self.cast.latest = params.get("data")
+                # 입력 연결과 별도로 도착한 휠 전 합성 화면은 새 그림으로 쓰지 않는다.
+                stamp = params.get("metadata", {}).get("timestamp", 0)
+                if not self.cast.after_wheel or stamp >= self.cast.after_wheel:
+                    self.cast.latest = params.get("data")
+                    self.cast.latest_stamp = stamp
+                    if call_id is None:
+                        return
                 continue
             if self._refuse_events and reply.get("method") in self._refuse_events:
                 raise _Refused("cdp event")
@@ -282,18 +308,30 @@ class _Cast:
     def __init__(self, binding: tuple[str, str]):
         self.binding = binding
         self.latest = None
+        self.latest_stamp = 0.0
+        self.supported = True
         self.cached = None
         self.state = None
         self.refresh = 0.0
         self.invalid = False
+        self.after_wheel = 0.0
+
+    def scrolled(self, started: float):
+        self.cached = None
+        if self.latest_stamp < started:
+            self.latest = None
+        self.after_wheel = started
 
     def invalidate(self):
         self.latest = self.cached = None
         self.invalid = True
 
-    def take(self, state):
+    async def take(self, conn, state):
+        if self.supported and self.after_wheel and not self.invalid and self.latest is None and self.cached is None:
+            await conn._receive()
         picture, self.latest = self.latest, None
-        if self.invalid or (self.cached is not None and self.state != state):
+        if self.invalid or (self.cached is not None and self.state != state
+                            and not _same_wheel_target(self.state, state)):
             self.invalid = False
             return None
         if picture is not None:
@@ -319,6 +357,7 @@ async def _start_cast(conn: _Conn, binding: tuple[str, str], image_format: str):
             await conn.call("Page.startScreencast", options)
         except _CommandError:
             # CDP 구현에 따라 스크린캐스트가 없을 수 있다.
+            conn.cast.supported = False
             log.debug("브라우저 연속 캡처를 지원하지 않아 단건 캡처를 사용합니다")
     if conn.cast.binding != binding:
         raise _Refused("changed cast document")
@@ -408,32 +447,39 @@ async def _view(conn: _Conn, cdp_url: str, target_id: str, ws_url: str, *, strea
     before = await _top_document(conn)
     if not before or before[0] != target_id:
         return None
-    if streaming:
-        await _bound_tree(conn, before)
-    size = _viewport(await conn.call("Page.getLayoutMetrics"))
-    if size is None:
+    size = None if streaming else _viewport(await conn.call("Page.getLayoutMetrics"))
+    if not streaming and size is None:
         return None
     focus = None
     try:
         sessions = await conn.frames()
         initial = await _input_state(conn, sessions, before)
+        if streaming:
+            size = _viewport({"cssVisualViewport": initial[2]})
     except _Refused:
         # 비활성 화면은 기존 조회·클릭 경로에서만 쓸 수 있다.
+        if streaming:
+            await _bound_tree(conn, before)
+            size = _viewport(await conn.call("Page.getLayoutMetrics"))
         initial = None
+    if size is None:
+        return None
     cast = await _start_cast(conn, before, "jpeg") if streaming else None
-    data = cast.take(initial) if cast else None
+    data = await cast.take(conn, initial) if cast else None
     frame = _jpeg(data)
     if frame is None or len(frame) > MAX_FRAME_BYTES:
+        wheel = cast.after_wheel if cast else None
         frame = await _shoot(conn)
-        if cast and frame:
+        if cast and frame and wheel == cast.after_wheel:
             cast.save(initial, base64.b64encode(frame).decode())
     elif cast:
         cast.save(initial, data)
     if initial is not None:
         try:
-            if initial == await _input_state(conn, sessions, before) and _viewport(
-                    {"cssVisualViewport": initial[2]}) == size:
-                focus = initial
+            current = await _input_state(conn, sessions, before)
+            if ((initial == current or streaming and _same_wheel_target(initial, current))
+                    and _viewport({"cssVisualViewport": initial[2]}) == size):
+                focus = current
         except _Refused:
             pass
     if frame is None or await _top_document(conn) != before:
@@ -448,6 +494,8 @@ class PreviewStream:
         self._profile = None
         self._target = None
         self._conn = None
+        self._wheel_conn = None
+        self._wheel_lock = asyncio.Lock()
 
     async def read(self, profile: str, target: tuple[str, str, str] | None = None) -> View | None:
         async def read_bound():
@@ -483,8 +531,9 @@ class PreviewStream:
 
     async def close(self):
         conn, self._conn = self._conn, None
-        if conn:
-            await conn._ws.close()
+        async with self._wheel_lock:
+            wheel, self._wheel_conn = self._wheel_conn, None
+            await asyncio.gather(*(c._ws.close() for c in (conn, wheel) if c))
 
 
 async def activate_view(cdp_url: str, target_id: str, ws_url: str, loader_id: str) -> bool:
@@ -1515,7 +1564,7 @@ async def _focus_path(conn: _Conn, sessions: _FrameSessions, binding: tuple[str,
         if "exceptionDetails" in result or value.get("subtype") != "node" or not isinstance(obj, str) or not obj:
             raise _Refused("missing focus")
         node = (await conn.call("DOM.describeNode", {"objectId": obj, "depth": 0}, session)).get("node", {})
-        if direct and conn.cast:
+        if direct and (conn.cast or conn.sessions):
             # 지속 연결에서 읽은 초점 노드가 브라우저에 쌓이지 않게 한다.
             await conn.call("Runtime.releaseObject", {"objectId": obj}, session)
         backend = node.get("backendNodeId")
@@ -2162,6 +2211,57 @@ async def _input_state(conn: _Conn, sessions: _FrameSessions, binding: tuple[str
     return path, node, view
 
 
+def _wheel_target(state: tuple):
+    path, _, view = state
+    return path, view["clientWidth"], view["clientHeight"]
+
+
+def _same_wheel_target(before, after):
+    return (before is not None and after is not None and before[1] == after[1]
+            and _wheel_target(before) == _wheel_target(after))
+
+
+async def _wheel_event(conn: _Conn, binding: tuple[str, str], focus: tuple, body: dict, *,
+                       require_https=False):
+    if set(body) - {"scroll_id", "scroll_seq"} != {"scroll", "x", "y"}:
+        raise _Refused("invalid wheel")
+    current = await _input_state(conn, await conn.frames(), binding, require_https=require_https)
+    if _wheel_target(current) != _wheel_target(focus) or await _top_document(conn) != binding:
+        raise _Refused("changed wheel target")
+    return next(_input_events(body, current[2]))
+
+
+async def preview_wheel(cdp_url: str, target_id: str, ws_url: str, loader_id: str, body: dict,
+                        *, focus: tuple, stream: PreviewStream | None = None) -> bool:
+    """휠 전용 연결에서 전송 직전 대상만 확인한다. 순번·기기 권한은 호출자가 소비한다."""
+    async def send():
+        if not focus or not loader_id or await _bound_url(cdp_url, target_id) != ws_url:
+            return False
+        binding = target_id, loader_id
+        if stream is None:
+            async with _connect(ws_url, _quiet) as ws:
+                conn = _Conn(ws, secure_input=True)
+                await conn.call(*await _wheel_event(conn, binding, focus, body))
+                return True
+        async with stream._wheel_lock:
+            capture = stream._conn
+            if (stream._target != (cdp_url, target_id, ws_url) or not capture
+                    or not capture.cast or capture.cast.binding != binding):
+                return False
+            if not stream._wheel_conn:
+                stream._wheel_conn = _Conn(await _connect(ws_url, _quiet), secure_input=True)
+            conn = stream._wheel_conn
+            event = await _wheel_event(conn, binding, focus, body)
+            if stream._conn is not capture:
+                return False
+            started = time.time()
+            await conn.call(*event)
+            capture.cast.scrolled(started)
+            return True
+
+    return await _guarded(send(), 4.0, "미리보기 휠 입력 중단", False)
+
+
 async def preview_input(cdp_url: str, target_id: str, ws_url: str, loader_id: str, body: dict,
                         *, focus: tuple | None = None) -> bool:
     """최신 화면의 문서와 초점이 유지된 경우에만 한 번 전송한다."""
@@ -2207,6 +2307,8 @@ class DirectTab:
         self._closed = threading.Event()
         self._ws_url = None
         self._last: _DirectFrame | None = None
+        self._wheel_frame: _DirectFrame | None = None
+        self._wheel_conn = None
         self._wheel_ready = 0.0
         self._pending: tuple[str, _Document] | None = None
         self._runner = None
@@ -2243,7 +2345,7 @@ class DirectTab:
             if self._closed.is_set():
                 return
             self._closed.set()
-            self._last = self._pending = None
+            self._last = self._wheel_frame = self._pending = None
             release, self.on_closed = self.on_closed, None
         # 취소가 진행 중인 호출의 권한 검사와 교착되지 않도록 기다리지 않는다.
         if self._runner is not None:
@@ -2258,10 +2360,13 @@ class DirectTab:
     def _disconnect(self):
         runner, self._runner = self._runner, None
         conn, self._conn = self._conn, None
+        wheel, self._wheel_conn = self._wheel_conn, None
+        self._wheel_frame = None
         if runner:
             try:
-                if conn:
-                    runner.run(conn._ws.close())
+                for channel in (wheel, conn):
+                    if channel:
+                        runner.run(channel._ws.close())
             finally:
                 runner.close()
 
@@ -2329,7 +2434,7 @@ class DirectTab:
     async def _capture_png(self, conn: _Conn, cast: _Cast | None, state, *, fast: bool):
         self._check()
         if cast:
-            picture = cast.take(state)
+            picture = await cast.take(conn, state)
             if isinstance(picture, str):
                 try:
                     return self._decode_png(picture)
@@ -2380,13 +2485,13 @@ class DirectTab:
             after = await state() if before else None
             if not after or after[:2] != initial_focus:
                 break
-            if before == after:
+            if before == after or streaming and _same_wheel_target(before, after):
                 digest = hashlib.sha256(raw).digest()
                 if expected is None or digest == expected.digest:
                     if cast:
-                        cast.save(before, png)
-                    return before, digest, png, width, height
-            if retry_delay is None:
+                        cast.save(after, png)
+                    return after, digest, png, width, height
+            if streaming or retry_delay is None:
                 break
             if expected:
                 await asyncio.sleep(retry_delay)
@@ -2419,7 +2524,7 @@ class DirectTab:
     def _read(self, *, streaming: bool) -> dict:
         async def read(conn):
             last, pending = self._last, self._pending
-            self._last = self._pending = None
+            self._last = self._wheel_frame = self._pending = None
             # 내부 스크롤은 최상위 뷰포트 좌표가 그대로다. 휠 ACK 직후 이전 합성 화면을
             # 발급하지 않도록 다음 조회에서만 두 화면 주기 정도를 확보한다.
             remaining = self._wheel_ready - time.monotonic()
@@ -2444,12 +2549,39 @@ class DirectTab:
                     and time.monotonic() < last.expires):
                 identifier = last.identifier
             self._last = _DirectFrame(identifier, time.monotonic() + IDLE_SECONDS, doc, state, digest, streaming)
+            if streaming:
+                self._wheel_frame = self._last
             return {"frame_id": identifier, "origin": doc.origin, "png": png, "width": width, "height": height}
 
         return self._run(read, streaming=True) if streaming else self._run(read)
 
+    @property
+    def wheel_target(self):
+        frame = self._wheel_frame
+        return _wheel_target(frame.state) if frame else None
+
+    def wheel(self, body: dict) -> None:
+        async def send(capture):
+            frame = self._wheel_frame
+            self._last = None
+            if not frame or not capture.cast or time.monotonic() >= frame.expires:
+                raise ScreenStale
+            if self._wheel_conn is None:
+                self._wheel_conn = _Conn(await _connect(self._ws_url, _quiet), secure_input=True)
+            event = await _wheel_event(self._wheel_conn, capture.cast.binding, frame.state, body, require_https=True)
+            self._check()
+            if time.monotonic() >= frame.expires:
+                raise ScreenStale
+            started = time.time()
+            self._sent = True
+            await self._wheel_conn.call(*event)
+            capture.cast.scrolled(started)
+
+        self._run(send)
+
     def apply(self, body: dict) -> None:
         async def send(conn):
+            self._wheel_frame = None
             if "confirmation_id" in body:
                 if not self._pending or self._pending[0] != body["confirmation_id"]:
                     raise ScreenStale

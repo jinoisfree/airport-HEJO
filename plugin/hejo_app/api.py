@@ -13,6 +13,7 @@ import logging
 import math
 import re
 import sqlite3
+import threading
 from typing import Any, Awaitable, Callable
 
 from fastapi import APIRouter, Request, Response
@@ -337,11 +338,11 @@ async def browser_preview(request: Request) -> Response:
             async def read():
                 return await head.browser_preview.read(head, topic, delivery, control=proof, stream=stream)
 
-            try:
-                return await stream_response(request, ("preview", topic, delivery), read, stream.close)
-            except BaseException:
+            async def close():
+                head.browser_preview.close_stream(stream)
                 await stream.close()
-                raise
+
+            return await stream_response(request, ("preview", topic, delivery), read, close)
         return _ok(await head.browser_preview.read(head, topic, delivery, control=proof))
     except (PreviewStale, StreamBusy):
         raise _preview_stale() from None
@@ -435,7 +436,8 @@ async def browser_preview_input(request: Request) -> Response:
     if request.query_params:
         raise errors.invalid_request("화면 입력은 쿼리를 받지 않습니다.", "query")
     body = await _screen_body(request)
-    if (body.keys() not in ({"frame_id", "text"}, {"frame_id", "key"}, {"frame_id", "scroll", "x", "y"})
+    if "scroll_id" not in body and (
+            body.keys() not in ({"frame_id", "text"}, {"frame_id", "key"}, {"frame_id", "scroll", "x", "y"})
             or len(body["frame_id"]) > _FRAME_ID_MAX):
         raise errors.invalid_request("화면 입력 형식을 확인하세요.", "body")
     head = _svc().head
@@ -446,6 +448,9 @@ async def browser_preview_input(request: Request) -> Response:
                                                   body, control=_preview_control_header(request))
     except PreviewStale:
         raise _preview_stale() from None
+    if "scroll_id" in body:
+        from .head.browser_stream import wake_stream
+        wake_stream(("preview", _p(request, "topic_id"), _p(request, "delivery_id")))
     return _ok(result)
 
 
@@ -629,6 +634,12 @@ async def _screen_body(request: Request) -> dict:
         pairs = json.loads(await request.body(), object_pairs_hook=tuple)
         if isinstance(pairs, tuple) and len(body := dict(pairs)) == len(pairs):
             fields = body.keys()
+            if fields == {"scroll_id", "scroll_seq", "scroll", "x", "y"}:
+                if (isinstance(body["scroll_id"], str) and re.fullmatch("[0-9a-f]{32}", body["scroll_id"])
+                        and type(body["scroll_seq"]) is int and 1 <= body["scroll_seq"] <= 2147483647
+                        and type(body["scroll"]) is int and 0 < abs(body["scroll"]) <= 800
+                        and all(type(body[k]) in (int, float) and 0 <= body[k] < 1 for k in ("x", "y"))):
+                    return body
             identifier = body.get("confirmation_id") if fields == {"confirmation_id"} else body.get("frame_id")
             if isinstance(identifier, str) and identifier and identifier.isprintable():
                 if fields == {"confirmation_id"}:
@@ -669,6 +680,7 @@ async def secure_input_screen(request: Request) -> Response:
         from .head.browser_stream import StreamBusy, stream_response
 
         proof = _screen_control(request)
+        connection = threading.Event()
 
         async def read():
             async with pending.stream_lock:
@@ -676,18 +688,19 @@ async def secure_input_screen(request: Request) -> Response:
                 try:
                     if await asyncio.to_thread(_secure_pending, store, head, request_id) is not pending:
                         raise _secure_not_found()
-                    result = await asyncio.to_thread(store.screen_action, pending, None, control=proof, stream=True)
+                    result = await asyncio.to_thread(store.screen_action, pending, None, control=proof,
+                                                     stream=True, connection=connection)
                     if not result or await asyncio.to_thread(_secure_pending, store, head, request_id) is not pending:
                         raise _secure_not_found()
-                    return _screen_payload(result)
+                    return _screen_payload(result, streaming=True)
                 finally:
                     pending.stream_reading = False
 
         stop = getattr(pending.focus, "stop_stream", None)
 
         async def close():
-            if stop:
-                async with pending.stream_lock:
+            async with pending.stream_lock:
+                if store.close_stream(pending, connection) and stop:
                     await asyncio.to_thread(stop)
 
         try:
@@ -709,15 +722,20 @@ async def secure_input_screen(request: Request) -> Response:
         if await asyncio.to_thread(_secure_pending, store, head, request_id) is not pending:
             raise _secure_not_found()
         return _ok(_screen_payload(result))
+    if "scroll_id" in body:
+        from .head.browser_stream import wake_stream
+        wake_stream(("screen", request_id))
     return _ok(result)
 
 
-def _screen_payload(result: dict) -> dict:
+def _screen_payload(result: dict, *, streaming=False) -> dict:
     fields = {
         "waiting": ("state",),
         "preview": ("state", "png", "width", "height", "origin"),
         "confirm": ("state", "origin", "confirmation_id"),
     }.get(result.get("state"), ("frame_id", "png", "width", "height", "origin"))
+    if streaming and "frame_id" in fields and "scroll_id" in result:
+        fields += ("scroll_id", "scroll_seq")
     return {key: result[key] for key in fields}
 
 

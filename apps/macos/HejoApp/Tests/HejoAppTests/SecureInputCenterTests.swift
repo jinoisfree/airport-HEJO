@@ -28,9 +28,12 @@ private final class HelpStreamServer: HTTPTransport {
                           chunks: stream.stream)
     }
 
-    func emit(_ id: String) {
+    func emit(_ id: String, sequence: Int? = nil, proof: String = String(repeating: "a", count: 32)) {
         let frame = #"{"frame_id":"\#(id)","origin":"https://example.com","png":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==","width":1,"height":1}"#
-        stream.continuation.yield(Data((frame + "\n").utf8))
+        let line = sequence.map {
+            String(frame.dropLast()) + #","scroll_id":"\#(proof)","scroll_seq":\#($0)}"#
+        } ?? frame
+        stream.continuation.yield(Data((line + "\n").utf8))
     }
 }
 
@@ -100,6 +103,72 @@ final class ScriptedSecureInputs: SecureInputService {
 @MainActor
 @Suite("보안 입력 상태(83~86차, SecureInputCenter)", .serialized)
 struct SecureInputCenterTests {
+    @Test("도움 화면 휠은 연속으로 보내고 클릭·키·권한 반환은 처리 순번이 반영된 새 그림에서만 보낸다",
+          arguments: ["typing", "finishDuringSend", "finishAfterSend"])
+    func continuousWheel(_ action: String) async throws {
+        let center = SecureInputCenter()
+        let transport = HelpStreamServer()
+        let server = transport.server
+        let card = "/secure-inputs/sin_example"
+        let screen = card + "/screen"
+        server.plugin("POST", card, .ok(#"{"state":"done"}"#))
+        server.plugin("GET", "/topics/topic/secure-inputs",
+                      .ok(#"{"items":[{"id":"sin_example","mode":"screen","label":"인증","origin":"현재 탭","expires":0}]}"#))
+        server.plugin("POST", screen, .jsonWithHeaders(200, #"{"applied":true}"#, ["Cache-Control": "no-store"]))
+        let gate = server.gate("POST", screen)
+        defer { gate.open(); center.stop() }
+        center.start(client: PluginClient(baseURL: URL(string: "https://example.com")!,
+                                          credential: .sessionCookie("sample"), transport: transport), topicID: "topic")
+        try #require(await waitUntil { center.items.count == 1 })
+        let item = try #require(center.items.first)
+        let loop = Task { await center.followScreen(item) }
+        defer { loop.cancel() }
+        transport.emit("first", sequence: 0)
+        try #require(await waitUntil { center.displayFrame(item)?.frameID == "first" })
+        let point = CGPoint(x: 0.5, y: 0.25)
+        try #require(center.directInput(.wheel(60, point), item: item, frameID: "first"))
+        try #require(await waitUntil { server.writes.count == 1 })
+        #expect(center.sending.isEmpty && center.canFinishScreen(item))
+        #expect(center.displayFrame(item)?.frameID == "first")
+        try #require(center.directInput(.wheel(-30, point), item: item, frameID: "first"))
+        if action == "finishDuringSend" { await center.finish(item) }
+        #expect(server.writes.count == 1)
+        gate.open()
+        try #require(await waitUntil { server.writes.count == 2 && center.controlling.isEmpty })
+        #expect(server.writes.last?.json == ["scroll_id": .string(String(repeating: "a", count: 32)),
+            "scroll_seq": .number(2), "scroll": .number(-30), "x": .number(0.5), "y": .number(0.25)])
+        if action == "finishAfterSend" {
+            #expect(center.canFinishScreen(item))
+            await center.finish(item)
+        }
+        transport.emit("second", sequence: 1)
+        try #require(await waitUntil { center.displayFrame(item)?.frameID == "second" })
+        if action != "typing" {
+            #expect(center.finishing.contains(item.id))
+            await center.finish(item)
+            #expect(server.writes.count == 2)
+            transport.emit("third", sequence: 2)
+            transport.emit("third", sequence: 2)
+            try #require(await waitUntil { center.items.isEmpty })
+            #expect(server.writes.map(\.pluginPath) == [screen, screen, card])
+            #expect(server.writes.last?.json == ["action": .string("done")])
+            return
+        }
+        #expect(!center.directInput(.click(point), item: item, frameID: "second"))
+        try #require(center.directInput(.key("Tab"), item: item, frameID: "second"))
+        try #require(await waitUntil { center.controlling.isEmpty })
+        #expect(server.writes.count == 2)
+        transport.emit("third", sequence: 2)
+        try #require(await waitUntil { server.writes.count == 3 })
+        #expect(server.writes.last?.json == ["frame_id": .string("third"), "key": .string("Tab")])
+        try #require(center.directInput(.wheel(-10, point), item: item, frameID: "third"))
+        try #require(center.directInput(.text("a"), item: item, frameID: "third"))
+        transport.emit("fourth", sequence: 0, proof: String(repeating: "b", count: 32))
+        try #require(await waitUntil { server.writes.count == 4 })
+        #expect(server.writes.last?.json == ["frame_id": .string("fourth"), "text": .string("a")])
+        #expect(transport.opened == 1)
+    }
+
     private static let now = Date(timeIntervalSince1970: 1_899_996_100)
 
     @Test("연속 화면에서 일회 권한마다 입력 하나를 보내고 마지막 입력 뒤 한 번만 반환한다",

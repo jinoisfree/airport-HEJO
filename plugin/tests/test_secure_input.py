@@ -25,6 +25,7 @@ from hejo_app.head.browser_cdp import Focus
 from hejo_app.head.secure_input import (
     CANCELLED, ENTERED, EXPIRED, FAILED, UNCONFIRMED, WAITING, SecureInputs, validate_result,
 )
+from hejo_app.head.secure_screen_protocol import ScreenStale, ScreenUnconfirmed
 from hejo_app.runner import Toolset
 
 SECRET = "731905"
@@ -44,6 +45,98 @@ def test_disconnected_is_only_valid_for_screen_without_length():
             validate_result(raw, mode)
     with pytest.raises(ValueError):
         validate_result('{"status":"disconnected","length":0}', "screen")
+
+
+def test_stream_wheel_grant_follows_connection_and_target():
+    store = SecureInputs()
+    sent = []
+    screen = SimpleNamespace(capture=lambda: {"frame_id": "frame"}, wheel_target=("doc", 800, 600),
+                             wheel=sent.append, apply=sent.append, close=lambda: None)
+    revoked = threading.Event()
+    req = store.create(profile="atlas", session="session", topic_id="topic", mode="screen",
+                       label="확인", focus=screen, live=lambda: not revoked.is_set())
+    control = "ab" * 32
+    connection = threading.Event()
+
+    def read():
+        return store.screen_action(req, None, control=control, stream=True, connection=connection)
+
+    assert "scroll_id" not in store.screen_action(req, None, control=control)
+    first = read()
+    assert first["scroll_seq"] == 0
+    wheel = dict(scroll_id=first["scroll_id"], scroll_seq=1, x=.25, y=.5, scroll=80)
+    with pytest.raises(ScreenStale):
+        store.screen_action(req, wheel, control="cd" * 32)
+    assert store.screen_action(req, wheel, control=control) == {"applied": True}
+    for stale in (wheel, dict(wheel, scroll_seq=3), {"frame_id": "frame", "key": "Enter"}):
+        with pytest.raises(ScreenStale):
+            store.screen_action(req, stale, control=control)
+    second = dict(wheel, scroll_seq=2)
+    assert store.screen_action(req, second, control=control) == {"applied": True}
+    assert read() == dict(first, scroll_seq=2)
+    screen.wheel_target = ("doc", 900, 600)
+    resized = read()
+    assert resized["scroll_seq"] == 0 and resized["scroll_id"] != first["scroll_id"]
+    with pytest.raises(ScreenStale):
+        store.screen_action(req, dict(wheel, scroll_seq=3), control=control)
+    old = connection
+    assert store.close_stream(req, old)
+    with pytest.raises(ScreenStale):
+        read()
+    connection = threading.Event()
+    fresh = read()
+    assert fresh["scroll_id"] != resized["scroll_id"]
+    assert not store.close_stream(req, old)
+    assert read() == fresh
+    revoked.set()
+    assert store.screen_action(req, dict(wheel, scroll_id=fresh["scroll_id"]), control=control) is None
+    assert sent == [wheel, second]
+    assert req.result() == {"status": UNCONFIRMED}
+
+
+def test_closing_stream_during_capture_disallows_late_frame():
+    store = SecureInputs()
+    connection = threading.Event()
+
+    def capture():
+        assert store.close_stream(req, connection)
+        return {"frame_id": "late"}
+
+    screen = SimpleNamespace(capture=capture, wheel_target=("doc", 800, 600), close=lambda: None)
+    req = store.create(profile="atlas", session="session", topic_id="topic", mode="screen",
+                       label="확인", focus=screen, live=lambda: True)
+    with pytest.raises(ScreenStale):
+        store.screen_action(req, None, control="ab" * 32, stream=True, connection=connection)
+    with pytest.raises(ScreenStale):
+        store.claim(req.id, control="ab" * 32)
+
+
+@pytest.mark.parametrize("stale", [True, False])
+def test_wheel_failure_discards_grant_and_never_retries(stale):
+    store = SecureInputs()
+    calls = []
+
+    def fail(body):
+        calls.append(body)
+        raise ScreenStale if stale else ScreenUnconfirmed
+
+    screen = SimpleNamespace(capture=lambda: {"frame_id": "frame"}, wheel_target=("doc", 800, 600),
+                             wheel=fail, close=lambda: None)
+    req = store.create(profile="atlas", session="session", topic_id="topic", mode="screen",
+                       label="확인", focus=screen, live=lambda: True)
+    control = "ab" * 32
+    frame = store.screen_action(req, None, control=control, stream=True, connection=threading.Event())
+    wheel = dict(scroll_id=frame["scroll_id"], scroll_seq=1, x=.25, y=.5, scroll=80)
+    with pytest.raises(ScreenStale if stale else ScreenUnconfirmed):
+        store.screen_action(req, wheel, control=control)
+    if stale:
+        with pytest.raises(ScreenStale):
+            store.screen_action(req, dict(wheel, scroll_seq=2), control=control)
+        assert store.cancel(req.id) and req.state == CANCELLED
+    else:
+        assert store.screen_action(req, wheel, control=control) is None
+        assert req.state == UNCONFIRMED
+    assert calls == [wheel]
 
 
 class FakePage:

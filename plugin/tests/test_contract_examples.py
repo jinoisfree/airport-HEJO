@@ -37,7 +37,7 @@ EXCLUDED_HTTP = {"events-subscribe.json", "app-release-archive-ok.json"}
 # tab-stop·status-tab·archived-message 409·tab-not-found 404)와 금융 총괄 대화 V7.4의 순증 2개, 헤드·고용 템플릿 V7.5의 43개,
 # 개발실 사진 3개(message-images·image·image-not-found 404), 보낸 사진 읽기 3개(attachments-get-image-ok·not-found 404·not-image 400)를 더했다.
 # Claude 앱 가져오기와 주제·개발실 작업 삭제 및 재전송 예시 7개, 능동 헤드 V7.8의 7개를 더했다(0.8.0 릴리스 통합).
-EXPECTED_HTTP_EXAMPLES = 355  # 기존 탭 연결 대기와 표시 전용 예시 포함
+EXPECTED_HTTP_EXAMPLES = 357  # 기존 탭 연결 대기와 표시 전용 예시 포함
 # 통합 인증 예시가 쓰는 카드(예시 id → 모드). 그 밖의 secure-input 예시는 기존처럼 sin_example_1 글자 카드다.
 SECURE_EXAMPLE_CARDS = {"secure-input-picture.json": "picture", "secure-input-submit-picture.json": "picture",
                         "secure-input-done.json": "wait", "secure-input-mode-mismatch.json": "wait",
@@ -131,7 +131,7 @@ def _expired_cursor(env: Env, example_path: str, reason: str) -> str:
 
 async def _prepare(env: Env, name: str) -> None:
     store = env.runtime.store
-    if name in {"browser-preview-control.json", "browser-preview-input.json", "browser-preview-click.json", "browser-preview-keypad.json", "browser-preview-keypad-not-found.json"}:
+    if name in {"browser-preview-wheel.json", "browser-preview-control.json", "browser-preview-input.json", "browser-preview-click.json", "browser-preview-keypad.json", "browser-preview-keypad-not-found.json"}:
         # 73차: 예시의 `frm_example_1`을 (topic_example_1, dlv_example_31)에 마지막으로 내준 화면으로 둔다. 화면 주인 판정은 고정하고,
         # 브라우저 누르기는 시험 함수가 바꿔 끼운 대역이 대상 id로 결과를 고른다. `click-stale`은 화면이 없는 상태다.
         from hejo_app.head.browser_preview import _Shot
@@ -143,11 +143,15 @@ async def _prepare(env: Env, name: str) -> None:
         preview._shots[("topic_example_1", "dlv_example_31")] = _Shot(
             "frm_example_1", owner, "http://127.0.0.1:9", target, "ws://127.0.0.1:9/devtools/page/x", 800, 600,
             preview._clock(), loader_id="loader")
+        if name == "browser-preview-wheel.json":
+            preview.control(env.runtime.service.head, *owner[1:], {"action": "take", "frame_id": "frm_example_1"},
+                            control="01" * 32)
     elif name.startswith("secure-screen") or name == "secure-inputs-list.json":
         from hejo_app.head.secure_screen_protocol import ScreenStale
 
         class Screen:
             origin = "현재 탭"
+            wheel_target = ("loader", 800, 600)
 
             def capture(self):
                 fixture = name if name in {
@@ -156,6 +160,9 @@ async def _prepare(env: Env, name: str) -> None:
                 if name == "secure-screen-approve.json":
                     fixture = "secure-screen-confirm.json"
                 return json.loads((PLUGIN_EXAMPLES / fixture).read_text())["response"]
+
+            def wheel(self, body):
+                assert body == json.loads((PLUGIN_EXAMPLES / name).read_text())["request"]["body"]
 
             def apply(self, body):
                 if name == "secure-screen-stale.json":
@@ -559,6 +566,29 @@ async def replay(name: str, ex: dict[str, Any], tmp_home: Path) -> list[str]:
         else:
             await _prepare(env, name)
         req = ex["request"]
+        if name in {"secure-screen-wheel.json", "browser-preview-wheel.json"}:
+            from unittest.mock import AsyncMock, patch
+            from harness import SseStream
+            from hejo_app.head import browser_cdp, browser_control
+
+            path = ex["path"].removesuffix("/input")
+            headers = dict(req["headers"], Accept="application/x-ndjson")
+            view = browser_cdp.View(b"jpeg", "http://127.0.0.1:9", "page", "ws://127.0.0.1:9/devtools/page/x",
+                                    800, 600, "loader", (("doc",), "node", {"clientWidth": 800, "clientHeight": 600}))
+            with (patch.object(browser_control, "secrets", wraps=browser_control.secrets) as tokens,
+                  patch.object(browser_cdp.PreviewStream, "read", AsyncMock(return_value=view)),
+                  patch.object(browser_cdp, "preview_wheel", AsyncMock(return_value=True))):
+                tokens.token_hex.return_value = req["body"]["scroll_id"]
+                async with SseStream(env.app, path, headers=headers) as stream:
+                    assert stream.status == 200
+                    first = json.loads((await stream._next_message())["body"])
+                    assert first["scroll_id"] == req["body"]["scroll_id"] and first["scroll_seq"] == 0
+                    response = await env.request("POST", ex["path"], body=req["body"], headers=req["headers"])
+                    if name == "browser-preview-wheel.json":
+                        env.runtime.service.head.browser_preview.control(
+                            env.runtime.service.head, "topic_example_1", "dlv_example_31", {"action": "release"},
+                            control=headers["X-Hejo-Control"])
+                    return _compare(ex, response)
         if req["headers"].get("Accept") == "application/x-ndjson":
             from harness import SseStream
 
@@ -645,6 +675,10 @@ async def replay(name: str, ex: dict[str, Any], tmp_home: Path) -> list[str]:
             if isinstance(value, str) and value.startswith("cur_example"):
                 query[key] = _expired_cursor(env, ex["path"], ex["response"]["error"]["details"]["reason"])
         response = await env.request(ex["method"], ex["path"], body=body, query=query or None, headers=req.get("headers"))
+        if name == "browser-preview-control.json" and response.status_code == 200:
+            env.runtime.service.head.browser_preview.control(
+                env.runtime.service.head, "topic_example_1", "dlv_example_31", {"action": "release"},
+                control=req["headers"]["X-Hejo-Control"])
         if name in ("vault-consent.json", "vault-consent-head.json"):
             actual = response.json()
             item, = actual["items"]

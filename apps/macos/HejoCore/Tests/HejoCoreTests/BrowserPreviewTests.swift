@@ -67,6 +67,39 @@ struct BrowserPreviewTests {
         server.stub(.response(status: 200, headers: ["Cache-Control": "no-store"], body: Data(json.utf8)))
     }
 
+    @Test("제어 중인 연속 미리보기 그림에서만 스크롤 순번을 받고 같은 증명을 보낸다")
+    func wheel() async throws {
+        let control = BrowserPreviewControl(topicID: "t", deliveryID: "d")
+        let id = String(repeating: "ab", count: 16)
+        let jpeg = jpegEnvelope(size: 512 * 1024)
+        let body = #"{"frame":"\#(jpeg.base64EncodedString())","frame_id":"f","width":2,"height":4,"scroll_id":"\#(id)","scroll_seq":0}"#
+        server.stub(.response(status: 200, headers: ["Cache-Control": "no-store", "Content-Type": "application/x-ndjson"],
+                              body: Data((body + "\n").utf8), chunkSize: 16001))
+        await #expect(throws: HejoError.self) {
+            for try await _ in try await api.browserPreviewStream(topicID: "t", deliveryID: "d") {
+                Issue.record("제어권 없이 스크롤을 받았다")
+            }
+        }
+        let stream = try await api.browserPreviewStream(topicID: "t", deliveryID: "d", control: control)
+        var reader = stream.makeAsyncIterator()
+        let frame = try #require(try await reader.next() ?? nil)
+        #expect(frame.jpeg == jpeg)
+        #expect(frame.scrollID == id && frame.scrollSeq == 0)
+        #expect(!String(reflecting: frame).contains(id))
+        success(#"{"applied":true}"#)
+        try await api.inputBrowserPreview(topicID: "t", deliveryID: "d", scrollID: id, scrollSeq: 1,
+                                          scroll: -800, x: 0.5, y: 0, control: control)
+        let proof = try #require(server.requests[1].header("X-Hejo-Control"))
+        #expect(server.requests.last?.header("X-Hejo-Control") == proof)
+        for (badID, seq) in [(id, 0), (id, 2147483648), (id.uppercased(), 1), ("abcd", 1)] {
+            await #expect(throws: HejoError.self) {
+                try await api.inputBrowserPreview(topicID: "t", deliveryID: "d", scrollID: badID, scrollSeq: seq,
+                                                  scroll: 10, x: 0, y: 0, control: control)
+            }
+        }
+        #expect(server.requests.count == 3)
+    }
+
     @Test("가져온 제어권은 해당 미리보기의 조회·조작·반환에만 쓴다")
     func controlLifecycle() async throws {
         let control = BrowserPreviewControl(topicID: "t", deliveryID: "d")

@@ -24,7 +24,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
-from .browser_control import BrowserControl
+from .browser_control import BrowserControl, ScrollGrant
 
 TTL_SECONDS = 300
 MAX_PENDING = 32
@@ -151,6 +151,9 @@ class SecureRequest:
     # 연속 조회와 입력·반환이 같은 순간에 도착해도 조회가 입력을 밀어내지 않는다.
     stream_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
     stream_reading: bool = False
+    stream_connection: threading.Event | None = field(default=None, repr=False)
+    scroll: ScrollGrant = field(default_factory=ScrollGrant, repr=False)
+    wheeling: bool = False
     screen_busy: bool = False
     screen_sent: bool = False
     control: BrowserControl | None = field(default=None, repr=False)
@@ -291,24 +294,51 @@ class SecureInputs:
         """중계기의 전송 직전 확인. 이 콜백에서 중계기 자신을 닫지는 않는다."""
         with self._lock:
             return (self._items.get(request.id) is request and request.state == WAITING
+                    and (not request.wheeling or request.scroll.connection is not None)
                     and self._live(request) and request.timeout_state(self._clock()) is None)
 
+    def close_stream(self, request: SecureRequest, connection: threading.Event) -> bool:
+        """취소된 조회 스레드가 늦게 시작하거나 끝나도 연결을 되살리지 않는다."""
+        with self._lock:
+            connection.set()
+            if request.stream_connection is not connection:
+                return False
+            request.stream_connection = None
+            request.scroll.clear()
+            return True
+
     def screen_action(self, request: SecureRequest, body: dict | None, *, control: str | None = None,
-                      stream: bool = False) -> dict | None:
+                      stream: bool = False, connection: threading.Event | None = None) -> dict | None:
         """화면 하나를 읽거나 조작한다. 진행 중에도 만료·취소·권한 회수는 즉시 반영한다."""
         from .secure_screen_protocol import ScreenStale, ScreenUnavailable, ScreenUnconfirmed
 
-        sending = body is not None and "frame_id" in body
+        wheel = body is not None and "scroll_id" in body
+        sending = body is not None and ("frame_id" in body or wheel)
         with self._locked():
+            if connection is not None and connection.is_set():
+                raise ScreenStale
             if request.mode != "screen" or self._pending(request.id) is not request:
                 return None
             started = self._clock()
             request.control.verify(control, first_get=body is None, now=started)
             screen = request.focus
             if request.screen_busy:
+                if wheel:
+                    raise ScreenStale
                 return None
-            if body is not None:
+            if wheel:
+                request.scroll.consume(body)
+                request.wheeling = True
+                request.control.screen_received({})
+            elif body is not None:
                 request.control.require_screen("frame_id" if sending else "confirmation_id")
+                request.scroll.clear()
+            elif stream and connection is not None:
+                if request.stream_connection is not connection:
+                    request.scroll.clear()
+                    request.stream_connection = connection
+            else:
+                request.scroll.clear()
             previous = request.control.renew(started)
             request.screen_busy = True
             sent = request.screen_sent
@@ -319,7 +349,10 @@ class SecureInputs:
                 capture = getattr(screen, "stream_capture", screen.capture) if stream else screen.capture
                 result = capture()
             else:
-                screen.apply(body)
+                if wheel:
+                    screen.wheel(body)
+                else:
+                    screen.apply(body)
                 result = {"applied": True}
         except ScreenStale as error:
             with self._locked():
@@ -329,6 +362,8 @@ class SecureInputs:
                 if self._pending(request.id) is not request:
                     return None
                 request.screen_busy = False
+                request.wheeling = False
+                request.scroll.clear()
                 if body is None:
                     request.control.screen_received({})
                     if isinstance(error, ScreenUnavailable):
@@ -347,8 +382,17 @@ class SecureInputs:
                     raise ScreenUnconfirmed
                 return None
             request.screen_busy = False
+            request.wheeling = False
             if body is None:
+                if connection is not None and connection is not request.stream_connection:
+                    request.control.screen_received({})
+                    raise ScreenStale
                 request.control.screen_received(result)
+                if stream and result.get("frame_id") and "state" not in result:
+                    grant = request.scroll.frame(connection, getattr(screen, "wheel_target", None))
+                    result = {**result, **grant}
+                else:
+                    request.scroll.clear()
             return result
 
     def claim(self, request_id: str, *, control: str | None = None) -> SecureRequest | None:
@@ -514,6 +558,8 @@ class SecureInputs:
     def _close(self, request: SecureRequest, state: str) -> None:
         """카드를 닫는 유일한 곳. 고정한 대상·그림 키를 버린다. 보호 표식은 지우지 않는다."""
         if request.mode == "screen":
+            # 연결 표식은 스트림 정리 콜백이 회수해야 해당 캡처도 종료한다.
+            request.scroll.clear()
             if request.screen_sent and state != DONE:
                 state = UNCONFIRMED
             self._closing.append((request, request.focus))

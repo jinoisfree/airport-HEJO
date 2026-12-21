@@ -208,6 +208,13 @@ let pluginCases: [String: ExampleCase] = [
             control: .init(topicID: "topic_example_1", deliveryID: "dlv_example_31"))
         return .verified
     },
+    "browser-preview-wheel.json": .plugin {
+        try await $0.inputBrowserPreview(
+            topicID: "topic_example_1", deliveryID: "dlv_example_31", scrollID: String(repeating: "ab", count: 16),
+            scrollSeq: 1, scroll: 300, x: 0.5, y: 0.75,
+            control: .init(topicID: "topic_example_1", deliveryID: "dlv_example_31"))
+        return .verified
+    },
     "browser-preview-input.json": .plugin {
         try await $0.inputBrowserPreview(
             topicID: "topic_example_1", deliveryID: "dlv_example_31", frameID: "frm_example_1",
@@ -313,6 +320,11 @@ let pluginCases: [String: ExampleCase] = [
     },
     "secure-screen-approve.json": .plugin {
         try await $0.approveSecureScreen(id: "sin_example_5", confirmationID: "confirm_example_1", control: .init(id: "sin_example_5"))
+        return .verified
+    },
+    "secure-screen-wheel.json": .plugin {
+        try await $0.submitSecureScreen(id: "sin_example_5", scrollID: String(repeating: "ab", count: 16),
+                                        scrollSeq: 1, scroll: 400, x: 0.25, y: 0.75, control: .init(id: "sin_example_5"))
         return .verified
     },
     "secure-screen-scroll.json": .plugin {
@@ -1700,7 +1712,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 347)
+        #expect(checked == 349)
     }
 
     @Test("hermes/ 예시 13개를 HermesClient·PluginClient로 재생")
@@ -1724,9 +1736,9 @@ struct ContractExampleTests {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(vaultCases).union(events).union(["events.sse"])
-        #expect(onDisk.count == 370)
+        #expect(onDisk.count == 372)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 14)
-        #expect(pluginCases.count == 347)
+        #expect(pluginCases.count == 349)
         #expect(vaultCases.count == 8)
         #expect(pluginCases.count + vaultCases.count + events.count + 1 == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")

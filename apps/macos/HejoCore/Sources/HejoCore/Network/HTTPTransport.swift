@@ -82,10 +82,80 @@ extension HTTPTransport {
 public struct URLSessionTransport: HTTPTransport {
     private let session: URLSession
 
-    private final class VaultDelegate: NSObject, URLSessionTaskDelegate {
+    private class VaultDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
         func urlSession(_ session: URLSession, task: URLSessionTask,
                         willPerformHTTPRedirection response: HTTPURLResponse,
                         newRequest request: URLRequest) async -> URLRequest? { nil }
+    }
+
+    /// 화면은 큰 base64 줄이 계속 오므로 바이트 단위로 순회하지 않는다.
+    /// 세션 하나에 작업 하나만 두며 chunks는 기본 직렬 대리자 큐에서만 읽고 쓴다.
+    private final class ScreenDelegate: VaultDelegate, URLSessionDataDelegate, @unchecked Sendable {
+        let response: AsyncThrowingStream<HTTPStream, Error>.Continuation
+        private var chunks: AsyncThrowingStream<Data, Error>.Continuation?
+
+        init(response: AsyncThrowingStream<HTTPStream, Error>.Continuation) {
+            self.response = response
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                        completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void) {
+            guard let http = response as? HTTPURLResponse, chunks == nil else {
+                self.response.finish(throwing: HejoError.decoding("HTTP 응답 형식 오류"))
+                completionHandler(.cancel)
+                return
+            }
+            let (stream, output) = AsyncThrowingStream<Data, Error>.makeStream(bufferingPolicy: .bufferingOldest(512))
+            output.onTermination = { [weak dataTask] _ in dataTask?.cancel() }
+            chunks = output
+            self.response.yield(HTTPStream(status: http.statusCode, headers: URLSessionTransport.headers(of: http),
+                                           chunks: stream))
+            self.response.finish()
+            completionHandler(.allow)
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+            guard let chunks else { return }
+            // 수신 대기열은 최대 2 MiB. 일부만 버리고 다음 그림과 합치지 않는다.
+            var rest = data
+            while !rest.isEmpty {
+                let part = rest.prefix(4096)
+                guard case .enqueued = chunks.yield(Data(part)) else {
+                    chunks.finish(throwing: URLError(.dataLengthExceedsMaximum))
+                    dataTask.cancel()
+                    return
+                }
+                rest = rest.dropFirst(part.count)
+            }
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            if let chunks {
+                chunks.finish(throwing: error)
+            } else {
+                response.finish(throwing: error ?? URLError(.badServerResponse))
+            }
+        }
+    }
+
+    private func openScreenStream(_ request: URLRequest) async throws -> HTTPStream {
+        try Task.checkCancellation()
+        let (stream, output) = AsyncThrowingStream<HTTPStream, Error>.makeStream()
+        let configuration = session.configuration
+        configuration.urlCache = nil
+        let screen = URLSession(configuration: configuration, delegate: ScreenDelegate(response: output), delegateQueue: nil)
+        let task = screen.dataTask(with: request)
+        defer { screen.finishTasksAndInvalidate() }
+        return try await withTaskCancellationHandler {
+            task.resume()
+            var iterator = stream.makeAsyncIterator()
+            let response = try await iterator.next()
+            try Task.checkCancellation()
+            guard let response else { throw URLError(.badServerResponse) }
+            return response
+        } onCancel: {
+            task.cancel()
+        }
     }
 
     func sendVault(_ request: URLRequest) async throws -> HTTPResponse {
@@ -126,14 +196,14 @@ public struct URLSessionTransport: HTTPTransport {
 
     public func openStream(_ request: URLRequest) async throws -> HTTPStream {
         do {
-            let browser = request.value(forHTTPHeaderField: "Accept") == "application/x-ndjson"
-            let (bytes, response) = try await session.bytes(for: request, delegate: browser ? VaultDelegate() : nil)
+            if request.value(forHTTPHeaderField: "Accept") == "application/x-ndjson" {
+                return try await openScreenStream(request)
+            }
+            let (bytes, response) = try await session.bytes(for: request)
             guard let http = response as? HTTPURLResponse else {
                 throw HejoError.decoding("HTTP 응답이 아니다")
             }
-            let chunks = AsyncThrowingStream<Data, Error>(
-                bufferingPolicy: browser ? .bufferingOldest(512) : .unbounded
-            ) { continuation in
+            let chunks = AsyncThrowingStream<Data, Error> { continuation in
                 let task = Task {
                     do {
                         var buffer = Data()

@@ -10,13 +10,36 @@ from unittest.mock import Mock, call
 
 import pytest
 
-from hejo_app.head.browser_control import take_browser, wait_for_browser
+from hejo_app.head.browser_control import ScrollGrant, take_browser, wait_for_browser
 from hejo_app.head.secure_input import DONE, EXPIRED, UNCONFIRMED, SecureInputs
 from hejo_app.head.secure_screen_protocol import ScreenStale, ScreenUnavailable
 
 OWNER = "0a" * 32
 OTHER = "b1" * 32
 INPUT = {"frame_id": "frame", "text": "x"}
+
+
+def test_scroll_sequence_is_bound_to_connection_and_document():
+    grant = ScrollGrant()
+    first, second = object(), object()
+    frame = grant.frame(first, "document")
+    assert len(frame["scroll_id"]) == 32 and bytes.fromhex(frame["scroll_id"]).hex() == frame["scroll_id"]
+    assert frame["scroll_seq"] == 0
+    for invalid in (0, True, 1.0, 2, 2147483648):
+        with pytest.raises(ScreenStale):
+            grant.consume(dict(frame, scroll_seq=invalid))
+    grant.consume(dict(frame, scroll_seq=1))
+    assert grant.frame(first, "document") == dict(frame, scroll_seq=1)
+    changed = grant.frame(first, "other")
+    reconnected = grant.frame(second, "other")
+    assert len({item["scroll_id"] for item in (frame, changed, reconnected)}) == 3
+    grant.clear(first)
+    with pytest.raises(ScreenStale):
+        grant.consume(dict(changed, scroll_seq=1))
+    grant.consume(dict(reconnected, scroll_seq=1))
+    grant.clear(second)
+    with pytest.raises(ScreenStale):
+        grant.consume(dict(reconnected, scroll_seq=2))
 
 
 def test_manual_lock_waits_across_processes_and_drops_interrupted_action(hermes_home):

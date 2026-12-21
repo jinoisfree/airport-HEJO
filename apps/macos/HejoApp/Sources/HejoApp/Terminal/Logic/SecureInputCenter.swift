@@ -14,6 +14,8 @@ protocol SecureInputService: Sendable {
 }
 
 protocol SecureScreenService: SecureInputService {
+    func submitSecureScreen(id: String, scrollID: String, scrollSeq: Int, scroll: Int,
+                            x: Double, y: Double, control: SecureScreenControl) async throws
     func secureScreenStream(id: String, control: SecureScreenControl) async throws -> AsyncThrowingStream<SecureScreenState, Error>
     func secureInputScreenState(id: String, control: SecureScreenControl) async throws -> SecureScreenState
     func approveSecureScreen(id: String, confirmationID: String, control: SecureScreenControl) async throws
@@ -33,6 +35,33 @@ extension SecureScreenService {
 }
 
 extension PluginClient: SecureScreenService {}
+
+/// 두 조작 화면이 공유한다. POST 응답보다 스트림 그림이 먼저 도착할 수도 있어 전송 전에 순번을 예약한다.
+@MainActor
+final class ScreenWheel {
+    let id: String
+    private(set) var sent: Int
+    private var previousFrame: String?
+    private(set) var awaitingFrame = false
+
+    init(id: String, sequence: Int) {
+        self.id = id
+        sent = sequence
+    }
+
+    func receive(sequence: Int, frameID: String) {
+        sent = max(sequence, sent)
+        awaitingFrame = sequence < sent || previousFrame == frameID
+    }
+
+    func reserve(frameID: String) -> Int? {
+        guard sent < Int(Int32.max) else { return nil }
+        sent += 1
+        previousFrame = frameID
+        awaitingFrame = true
+        return sent
+    }
+}
 
 /// 헤드 주제의 보안 입력 카드 상태 하나(83~86차). 채팅창 카드(전체·라이트)와 펫 말풍선이 같은 상태를 읽는다.
 ///
@@ -98,6 +127,7 @@ final class SecureInputCenter {
     @ObservationIgnored private var pendingInputs: [String: [ScreenInput]] = [:]
     @ObservationIgnored private var streams: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var consumedFrames: [String: String] = [:]
+    @ObservationIgnored private var wheels: [String: ScreenWheel] = [:]
     @ObservationIgnored private var sendTokens: [String: Int] = [:]
     private(set) var finishing: Set<String> = []
     private(set) var controlling: Set<String> = []
@@ -319,7 +349,9 @@ final class SecureInputCenter {
 
     private func returnControl(_ item: SecureInputRequest) async {
         let id = item.id
+        // 마지막 휠이 소비한 그림은 반환에도 쓸 수 없다. 처리 순번이 반영되면 drainInputs가 이어서 반환한다.
         guard finishing.contains(id), !expireScreen(item), case .ready = screens[id],
+              wheels[id]?.awaitingFrame != true,
               ready(item), let control = controls[id], let service = client as? any SecureScreenService else { return }
         await send(item, success: Self.screenDoneNotice) { _ in
             try await service.finishSecureInput(id: id, control: control)
@@ -512,6 +544,11 @@ final class SecureInputCenter {
             } onCancel: { stream.cancel() }
             guard streams[id] == stream else { return }
             streams[id] = nil
+            if wheels[id] != nil {
+                resetQueue(id)
+                holdPreview(id)
+                screens[id] = .message(Self.screenChanged)
+            }
             if Task.isCancelled {
                 resetQueue(id)
                 return
@@ -666,10 +703,25 @@ final class SecureInputCenter {
                 let before = Self.documentKey(origin: previous.origin, frameID: previous.frameID)
                 let current = Self.documentKey(origin: frame.origin, frameID: frame.frameID)
                 // 문서 표식이 없는 구형 서버에서는 외부에서 그림이 바뀌면 입력을 폐기한다.
-                if before != current || (current == frame.origin && changed && !afterInput) { resetQueue(id) }
+                if before != current || previous.width != frame.width || previous.height != frame.height ||
+                    (frame.scrollID == nil && current == frame.origin && changed && !afterInput) {
+                    resetQueue(id)
+                } else if previous.scrollID != frame.scrollID {
+                    if consumedFrames[id] != nil {
+                        // 단건 입력도 휠 증명을 교체한다. 같은 문서에서 기다리던 타자는 유지한다.
+                        wheels[id] = nil
+                        pendingInputs[id]?.removeAll { !$0.isTyping }
+                    } else {
+                        resetQueue(id)
+                    }
+                }
                 if afterInput || changed { activeUntil[id] = now().addingTimeInterval(Self.activeWindow) }
             } else {
                 activeUntil[id] = now().addingTimeInterval(Self.activeWindow)
+            }
+            if let proof = frame.scrollID, let sequence = frame.scrollSeq {
+                if wheels[id] == nil { wheels[id] = ScreenWheel(id: proof, sequence: sequence) }
+                wheels[id]?.receive(sequence: sequence, frameID: frame.frameID)
             }
             decodedScreens[id] = decoded
             screens[id] = .ready(frame, until: deadline)
@@ -708,7 +760,8 @@ final class SecureInputCenter {
             guard (-800...800).contains(delta), delta != 0,
                   (0..<1).contains(point.x), (0..<1).contains(point.y) else { return false }
         }
-        if case .click = input, controlling.contains(id) || refreshingScreens.contains(id) || consumedFrames[id] != nil {
+        if case .click = input, controlling.contains(id) || refreshingScreens.contains(id) ||
+            consumedFrames[id] != nil || wheels[id]?.awaitingFrame == true || pendingInputs[id]?.isEmpty == false {
             notice = "화면 갱신 중이라 클릭하지 않았습니다. 갱신 후 화면을 확인하세요."
             return false
         }
@@ -738,6 +791,7 @@ final class SecureInputCenter {
     }
 
     private func resetQueue(_ id: String) {
+        wheels[id] = nil
         finishing.remove(id)
         consumedFrames[id] = nil
         pendingInputs[id] = nil
@@ -746,7 +800,8 @@ final class SecureInputCenter {
     private func drainInputs(_ item: SecureInputRequest, clickFrame: String? = nil) {
         let id = item.id
         guard !refreshingScreens.contains(id), !controlling.contains(id), consumedFrames[id] == nil,
-              pendingInputs[id]?.isEmpty == false else { return }
+              pendingInputs[id]?.isEmpty == false ||
+                (finishing.contains(id) && wheels[id]?.awaitingFrame != true) else { return }
         controlling.insert(id)
         Task { @MainActor in
             defer { controlling.remove(id) }
@@ -756,8 +811,9 @@ final class SecureInputCenter {
                 return
             }
             while case .ready(let frame, _) = screens[id], consumedFrames[id] == nil,
-                  pendingInputs[id]?.isEmpty == false,
-                  let input = pendingInputs[id]?.removeFirst() {
+                  let input = pendingInputs[id]?.first {
+                if !input.isWheel && wheels[id]?.awaitingFrame == true { return }
+                pendingInputs[id]?.removeFirst()
                 await applyScreen(item, frameID: frame.frameID, input: input, keepFrame: true)
             }
             if pendingInputs[id]?.isEmpty != false { await returnControl(item) }
@@ -769,6 +825,19 @@ final class SecureInputCenter {
         expireScreen(item)
         guard case .ready(let current, _) = screens[id], current.frameID == frameID,
               consumedFrames[id] != frameID else { return }
+        if case .wheel(let distance, let point) = input, let wheel = wheels[id] {
+            guard let sequence = wheel.reserve(frameID: frameID) else {
+                resetQueue(id)
+                screens[id] = .message(Self.screenChanged)
+                return
+            }
+            await sendScreen(item, keepFrame: true, wheel: wheel) { client, control in
+                try await client.submitSecureScreen(id: id, scrollID: wheel.id, scrollSeq: sequence,
+                                                    scroll: distance, x: point.x, y: point.y, control: control)
+            }
+            return
+        }
+        guard wheels[id]?.awaitingFrame != true else { return }
         if keepFrame { consumedFrames[id] = frameID }
         await sendScreen(item, keepFrame: keepFrame) { client, control in
             switch input {
@@ -789,21 +858,24 @@ final class SecureInputCenter {
 
     /// 승인·입력을 전송 전에 소비한다. 직접 입력의 stale은 입력을 버리고 화면만 다시 읽는다.
     private func sendScreen(
-        _ item: SecureInputRequest, keepFrame: Bool = false,
+        _ item: SecureInputRequest, keepFrame: Bool = false, wheel: ScreenWheel? = nil,
         call: @MainActor (any SecureScreenService, SecureScreenControl) async throws -> Void
     ) async {
         let id = item.id
         guard item.mode == .screen, !refreshingScreens.contains(id), !expireScreen(item),
               ready(item), let control = controls[id], let client = client as? any SecureScreenService else { return }
         let generation = generation
-        let started = begin(item, keepingControl: true, keepFrame: keepFrame)
+        // 연속 휠은 controlling이 직렬화한다. 취소 버튼과 그림을 POST마다 바꾸지 않는다.
+        let started = wheel == nil ? begin(item, keepingControl: true, keepFrame: keepFrame) : noticeGeneration
         nextLoadToken += 1
         let token = nextLoadToken
         sendTokens[id] = token
         do {
             try await call(client, control)
         } catch {
-            sending.remove(id)
+            if let wheel {
+                guard wheels[id] === wheel else { return }
+            } else { sending.remove(id) }
             guard sendTokens[id] == token else { return }
             sendTokens[id] = nil
             let failure = (error as? HejoError)?.secureInputFailure
@@ -826,9 +898,10 @@ final class SecureInputCenter {
             }
             return
         }
-        sending.remove(id)
+        if wheel == nil { sending.remove(id) }
         guard sendTokens[id] == token else { return }
         sendTokens[id] = nil
+        if wheel != nil { return }
         if started == noticeGeneration { notice = nil }
         if finishing.contains(id), pendingInputs[id]?.isEmpty != false { return }
         await loadScreen(item, afterInput: keepFrame)
@@ -840,6 +913,16 @@ final class SecureInputCenter {
         case wheel(Int, CGPoint)
         case text(String)
         case key(String)
+        var isWheel: Bool {
+            if case .wheel = self { return true }
+            return false
+        }
+        var isTyping: Bool {
+            switch self {
+            case .key, .text: return true
+            default: return false
+            }
+        }
         var description: String { "ScreenInput" }
         var customMirror: Mirror { Mirror(self, children: [:]) }
     }
@@ -918,6 +1001,7 @@ final class SecureInputCenter {
         streams.removeAll()
         sendTokens.removeAll()
         consumedFrames.removeAll()
+        wheels.removeAll()
         finishing.removeAll()
         pendingInputs.removeAll()
         previewTimers.values.forEach { $0.cancel() }

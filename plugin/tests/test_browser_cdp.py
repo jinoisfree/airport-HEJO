@@ -532,6 +532,39 @@ async def test_activation_requires_verified_binding_and_is_spent_even_if_user_sw
 
 
 @async_test
+async def test_wheel_waits_for_fresh_cast_and_drops_old_picture_when_frame_is_missing():
+    class DelayedFrames:
+        def __init__(self):
+            self.frames = asyncio.Queue()
+            self.acks = []
+
+        async def send(self, raw):
+            message = json.loads(raw)
+            assert message["method"] == "Page.screencastFrameAck"
+            self.acks.append(message["params"]["sessionId"])
+
+        async def recv(self):
+            stamp, picture = await self.frames.get()
+            return json.dumps({"method": "Page.screencastFrame", "params": {
+                "sessionId": stamp, "metadata": {"timestamp": stamp}, "data": picture}})
+
+    ws = DelayedFrames()
+    conn = browser_cdp._Conn(ws, secure_input=True)
+    cast = conn.cast = browser_cdp._Cast(("P1", "L1"))
+    cast.save(None, "cached")
+    cast.scrolled(20)
+    ws.frames.put_nowait((19, "late"))
+    asyncio.get_running_loop().call_soon(ws.frames.put_nowait, (21, "fresh"))
+    assert await cast.take(conn, None) == "fresh"
+    assert ws.acks == [19, 21]
+    cast.save(None, "fresh")
+    cast.scrolled(30)
+    ws.frames.put_nowait((29, "old"))
+    assert await cast.take(conn, None) is None
+    assert ws.acks == [19, 21, 29]
+
+
+@async_test
 async def test_preview_stream_pins_tab_acks_all_frames_and_drops_cached_picture_after_input(profiles):
     cdp = CastBrowser()
     async with cdp.running() as url:
@@ -580,6 +613,76 @@ async def test_direct_stream_reuses_only_unchanged_unspent_frame_and_checks_pixe
             with pytest.raises(browser_cdp.ScreenStale):
                 await asyncio.to_thread(tab.apply, body)
             assert cdp.actions == ["Input.insertText"]
+        finally:
+            await asyncio.to_thread(tab.stop_stream)
+            tab.close()
+
+
+@pytest.mark.parametrize("direct", [False, True])
+@async_test
+async def test_wheel_reuses_separate_connection_and_checks_live_target(profiles, direct):
+    cdp = CastBrowser()
+    async with cdp.running() as url:
+        profiles("atlas", {"browser": {"cdp_url": url}})
+        stream = browser_cdp.PreviewStream()
+        tab = await asyncio.to_thread(browser_cdp.DirectTab, url, ("P1", "L1"), lambda: True)
+        if direct:
+            first = await asyncio.to_thread(tab.stream_capture)
+        else:
+            view = await stream.read("atlas")
+
+        async def wheel(seq):
+            body = {"scroll_id": "ab" * 16, "scroll_seq": seq, "scroll": 50, "x": .25, "y": .75}
+            if direct:
+                await asyncio.to_thread(tab.wheel, body)
+            elif not await browser_cdp.preview_wheel(url, "P1", view.ws_url, "L1", body,
+                                                    focus=view.focus, stream=stream):
+                raise browser_cdp.ScreenStale
+
+        try:
+            await wheel(1)
+            cdp.pixel = b"abc"
+            cdp.metrics = {"cssVisualViewport": {"clientWidth": 800.4, "clientHeight": 600, "pageY": 50}}
+            await wheel(2)
+            assert cdp.page_methods().count("Target.setAutoAttach") == 2
+            assert "Page.captureScreenshot" not in cdp.page_methods()
+            events = [params for _, name, params, _ in cdp.calls if name == "Input.dispatchMouseEvent"]
+            assert events == [{"type": "mouseWheel", "x": 200.1, "y": 450, "deltaX": 0, "deltaY": 50}] * 2
+            cdp.metrics["cssVisualViewport"]["clientWidth"] = 800
+            with pytest.raises(browser_cdp.ScreenStale):
+                await wheel(3)
+            if direct:
+                with pytest.raises(browser_cdp.ScreenStale):
+                    await asyncio.to_thread(tab.apply, {"frame_id": first["frame_id"], "text": "x"})
+            assert cdp.actions == ["Input.dispatchMouseEvent"] * 2
+        finally:
+            await stream.close()
+            await asyncio.to_thread(tab.stop_stream)
+            tab.close()
+
+
+@pytest.mark.parametrize("change", ["hidden", "loader", "origin", "revoked", "stop"])
+@async_test
+async def test_direct_wheel_refuses_lost_binding_before_dispatch(change):
+    cdp = CastBrowser()
+    live = True
+    async with cdp.running() as url:
+        tab = await asyncio.to_thread(browser_cdp.DirectTab, url, ("P1", "L1"), lambda: live)
+        try:
+            await asyncio.to_thread(tab.stream_capture)
+            if change == "hidden":
+                cdp.active = False
+            elif change == "loader":
+                cdp.trees[None]["frame"]["loaderId"] = "L2"
+            elif change == "origin":
+                cdp.trees[None]["frame"]["securityOrigin"] = "https://localhost"
+            elif change == "revoked":
+                live = False
+            else:
+                await asyncio.to_thread(tab.stop_stream)
+            with pytest.raises(browser_cdp.ScreenStale):
+                await asyncio.to_thread(tab.wheel, {"scroll": 50, "x": .5, "y": .5})
+            assert not cdp.actions
         finally:
             await asyncio.to_thread(tab.stop_stream)
             tab.close()
@@ -671,6 +774,31 @@ async def test_direct_input_waits_for_identical_screen_without_repeating_input()
         cdp.pixel = b"\1\1\1"
         await asyncio.to_thread(tab.apply, {"frame_id": frame["frame_id"], "x": .5, "y": .5})
         assert cdp.actions == ["Input.dispatchMouseEvent"] * 2
+
+
+@async_test
+async def test_direct_stream_does_not_wait_for_moving_viewport_or_authorize_old_click():
+    class MovingBrowser(DirectBrowser):
+        offset = 0
+
+        def _answer(self, session, method, params, events):
+            if method == "Page.getLayoutMetrics":
+                self.offset += 10
+                return {"cssVisualViewport": {"clientWidth": 800, "clientHeight": 600, "pageY": self.offset}}
+            return super()._answer(session, method, params, events)
+
+    cdp = MovingBrowser()
+    async with cdp.running() as url:
+        tab = await asyncio.to_thread(browser_cdp.DirectTab, url, ("P1", "L1"), lambda: True)
+        try:
+            frame = await asyncio.to_thread(tab.stream_capture)
+            assert cdp.offset == 20
+            with pytest.raises(browser_cdp.ScreenStale):
+                await asyncio.to_thread(tab.apply, {"frame_id": frame["frame_id"], "x": .5, "y": .5})
+            assert not cdp.actions
+        finally:
+            await asyncio.to_thread(tab.stop_stream)
+            tab.close()
 
 
 @async_test

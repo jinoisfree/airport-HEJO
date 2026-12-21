@@ -6,6 +6,57 @@ import Testing
 @MainActor
 @Suite("헤드 브라우저 미리보기 표시")
 struct BrowserPreviewTests {
+    @Test("연속 휠은 같은 위치·방향만 합치고 새 그림 전에 순차로 보낸다", arguments: ["apply", "rotate"])
+    func continuousWheel(_ action: String) async throws {
+        let preview = try await manualPreview()
+        defer { preview.clear() }
+        let proof = String(repeating: "c", count: 32)
+        func show(_ id: String, _ seq: Int, rotate: Bool = false) async {
+            await preview.refreshFrame {
+                BrowserPreviewFrame(jpeg: try jpeg(), profile: "atlas", frameID: id, width: 1280, height: 720,
+                                    scrollID: rotate ? String(repeating: "d", count: 32) : proof, scrollSeq: seq)
+            }
+        }
+        await show("frm_a.3", 0)
+        let point = CGPoint(x: 0.25, y: 0.75)
+        var distances: [Int] = []
+        var frames: [String] = []
+        let gate = SecureInputGate()
+        defer { gate.open() }
+        func input(_ event: SecureInputCenter.ScreenInput) -> Bool {
+            preview.enqueue(event, frameID: "frm_a.3", sendWheel: { id, seq, distance, location in
+                distances.append(distance)
+                #expect(id == proof && seq == distances.count && location == point)
+                await gate.wait()
+            }, send: { id, _ in frames.append(id) })
+        }
+        try #require(input(.wheel(20, point)))
+        try #require(await waitUntil { distances == [20] })
+        try #require(input(.wheel(30, point)))
+        try #require(input(.wheel(40, point)))
+        try #require(input(.wheel(-10, point)))
+        try #require(input(.key("Enter")))
+        #expect(preview.actionsEnabled && preview.displayedImage != nil)
+        if action == "rotate" { await show("frm_a.4", 0, rotate: true) }
+        gate.open()
+        if action == "rotate" {
+            try #require(await waitUntil { !preview.draining })
+            #expect(distances == [20] && frames.isEmpty)
+            return
+        }
+        try #require(await waitUntil { distances == [20, 70, -10] })
+        await show("frm_a.4", 2)
+        #expect(frames.isEmpty)
+        await show("frm_a.5", 3)
+        try #require(await waitUntil { !preview.draining })
+        #expect(frames == ["frm_a.5"])
+        let accepted = preview.enqueue(.text("a"), frameID: "frm_a.5", send: { id, _ in frames.append(id) })
+        #expect(accepted)
+        await show("frm_a.6", 0, rotate: true)
+        try #require(await waitUntil { !preview.draining })
+        #expect(frames == ["frm_a.5", "frm_a.6"])
+    }
+
     @Test func enlargedReadersCloseBeforeControlChangesAndNeverPoll() async throws {
         let preview = BrowserPreview()
         #expect(preview.takeUnavailableReason != nil)

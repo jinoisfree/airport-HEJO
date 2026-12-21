@@ -45,6 +45,52 @@ def card(env, screen, *, live=lambda: True, mode="screen"):
 
 
 @async_test
+async def test_wheel_sequence_without_another_client_frame(hermes_home):
+    from harness import SseStream
+
+    async with make_env(hermes_home) as env:
+        screen = Screen()
+        screen.wheel_target = ("loader", 800, 600)
+        screen.wheel = screen.calls.append
+        screen.stream_capture = screen.capture
+        path = f"/secure-inputs/{card(env, screen).id}/screen"
+        headers = {"Accept": "application/x-ndjson", "X-Hejo-Control": "ab" * 32}
+        async with SseStream(env.app, MOUNT_PREFIX + path, headers=headers) as stream:
+            frame = json.loads((await stream._next_message())["body"])
+            assert frame["scroll_seq"] == 0
+            wheel = dict(scroll_id=frame["scroll_id"], scroll=12, x=0.3, y=0.6)
+            other = {"X-Hejo-Control": "cd" * 32}
+            assert (await env.request("POST", path, headers=other, body=dict(wheel, scroll_seq=1))).status_code == 409
+            for seq, status in [(1, 200), (1, 409), (3, 409), (2, 200)]:
+                assert (await env.post(path, dict(wheel, scroll_seq=seq))).status_code == status
+        assert (await env.post(path, dict(wheel, scroll_seq=3))).status_code == 409
+        assert [event["scroll_seq"] for event in screen.calls] == [1, 2]
+
+
+@async_test
+async def test_scroll_requires_exclusive_fields_and_live_stream(hermes_home, caplog):
+    async with make_env(hermes_home) as env:
+        screen = Screen()
+        path = f"/secure-inputs/{card(env, screen).id}/screen"
+        regular = "/topics/topic_1/deliveries/dlv_1/browser-preview/input"
+        frame = await env.ok(await env.get(path))
+        assert "scroll_id" not in frame and "scroll_seq" not in frame
+        wheel = dict(scroll_id="ab" * 16, scroll_seq=1, scroll=800, x=0, y=0.9)
+        for endpoint in (regular, path):
+            for edits in (dict(scroll_seq=True), dict(scroll_seq=0), dict(scroll_seq=2**31),
+                          dict(scroll_id="A" * 32), dict(scroll_id=None), dict(scroll=0),
+                          dict(scroll=-801), dict(frame_id="a"), dict(key="Tab"), dict(text="x"),
+                          dict(x=True), dict(y=1)):
+                denied = await env.post(endpoint, {**wheel, **edits})
+                assert denied.status_code == 400
+                assert wheel["scroll_id"] not in denied.text
+            denied = await env.post(endpoint, wheel)
+            assert denied.status_code == 409
+            assert wheel["scroll_id"] not in denied.text
+        assert screen.calls == [] and wheel["scroll_id"] not in caplog.text
+
+
+@async_test
 async def test_help_stream_keeps_ownership_and_filters_frames(hermes_home):
     from harness import SseStream
 

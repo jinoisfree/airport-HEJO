@@ -437,7 +437,8 @@ def test_direct_handoff_refused_during_preview_input(head, shots, presses):
 
 @pytest.fixture
 def send_input(shots, monkeypatch):
-    shots.return_value = replace(VIEW, loader_id="document", focus=("frame", "element", (800, 600)))
+    shots.return_value = replace(VIEW, loader_id="document",
+                                 focus=(("frame",), "element", {"clientWidth": 800, "clientHeight": 600}))
     send = AsyncMock(return_value=True)
     monkeypatch.setattr(browser_cdp, "preview_input", send)
     return send
@@ -766,6 +767,88 @@ async def test_manual_http_control_requires_one_header_and_never_caches(hermes_h
 
 
 @async_test
+async def test_manual_stream_wheel_reuses_document_but_consumes_picture(head, shots, send_input, monkeypatch):
+    head.mem.turn()
+    preview = BrowserPreview()
+    args = head, "topic", "delivery"
+    stream = Mock(read=AsyncMock(return_value=shots.return_value))
+    wheel = AsyncMock(return_value=True)
+    monkeypatch.setattr(browser_cdp, "preview_wheel", wheel)
+    initial = await preview.read(*args, stream=stream)
+    assert "scroll_id" not in initial
+    preview.control(*args, {"action": "take", "frame_id": initial["frame_id"]}, control=CONTROL)
+    try:
+        assert "scroll_id" not in await preview.read(*args, control=CONTROL)
+        opts = dict(stream=stream, control=CONTROL)
+        frame = await preview.read(*args, **opts)
+        assert frame["scroll_seq"] == 0
+        stream.invalidate.reset_mock()
+        body = dict(scroll_id=frame["scroll_id"], scroll_seq=1, scroll=80, x=0.2, y=0.8)
+        with pytest.raises(PreviewStale):
+            await preview.input(*args, body, control=OTHER_CONTROL)
+        assert await preview.input(*args, body, control=CONTROL) == {"applied": True}
+        for seq in (1, 3):
+            with pytest.raises(PreviewStale):
+                await preview.input(*args, dict(body, scroll_seq=seq), control=CONTROL)
+        assert await preview.input(*args, dict(body, scroll_seq=2), control=CONTROL) == {"applied": True}
+        with pytest.raises(PreviewStale):
+            await preview.click(*args, frame["frame_id"], 0.2, 0.8, control=CONTROL)
+        fresh = await preview.read(*args, **opts)
+        assert fresh["scroll_id"] == frame["scroll_id"] and fresh["scroll_seq"] == 2
+        assert fresh["frame_id"] != frame["frame_id"]
+        stream.invalidate.assert_not_called()
+        with pytest.raises(PreviewStale):
+            await preview.input(*args, dict(frame_id=frame["frame_id"], key="Tab"), control=CONTROL)
+        assert await preview.input(*args, dict(frame_id=fresh["frame_id"], key="Tab"), control=CONTROL)
+        send_input.assert_awaited_once()
+        frame = await preview.read(*args, **opts)
+        preview.close_stream(stream)
+        with pytest.raises(PreviewStale):
+            await preview.input(*args, dict(body, scroll_id=frame["scroll_id"]), control=CONTROL)
+        assert wheel.await_count == 2
+    finally:
+        preview.control(*args, {"action": "release"}, control=CONTROL)
+
+
+@async_test
+async def test_overlapping_wheels_keep_sending_pictures_without_click_rights(head, shots, send_input, monkeypatch):
+    head.mem.turn()
+    preview = BrowserPreview()
+    args = head, "topic", "delivery"
+    stream = Mock(read=AsyncMock(return_value=shots.return_value))
+    wheel = AsyncMock(return_value=True)
+    monkeypatch.setattr(browser_cdp, "preview_wheel", wheel)
+    initial = await preview.read(*args, stream=stream)
+    preview.control(*args, {"action": "take", "frame_id": initial["frame_id"]}, control=CONTROL)
+    try:
+        opts = dict(stream=stream, control=CONTROL)
+        frame = await preview.read(*args, **opts)
+        body = dict(scroll_id=frame["scroll_id"], scroll=80, x=0.2, y=0.8)
+
+        async def overlap(profile, target):
+            await preview.input(*args, dict(body, scroll_seq=seq), control=CONTROL)
+            return replace(shots.return_value, jpeg=bytes([seq]))
+
+        stream.read.side_effect = overlap
+        for seq in range(1, 5):
+            moving = await preview.read(*args, **opts)
+            assert base64.b64decode(moving["frame"]) == bytes([seq])
+            assert moving["scroll_seq"] == seq - 1 and moving["scroll_id"] == frame["scroll_id"]
+            with pytest.raises(PreviewStale):
+                await preview.input(*args, dict(frame_id=moving["frame_id"], key="Tab"), control=CONTROL)
+        stream.read.side_effect = None
+        assert (await preview.read(*args, **opts))["scroll_seq"] == 4
+        wheel.return_value = False
+        for seq in (5, 6):
+            with pytest.raises(PreviewStale):
+                await preview.input(*args, dict(body, scroll_seq=seq), control=CONTROL)
+        assert wheel.await_count == 5
+        assert (await preview.read(*args, **opts))["scroll_id"] != frame["scroll_id"]
+    finally:
+        preview.control(*args, {"action": "release"}, control=CONTROL)
+
+
+@async_test
 async def test_stream_same_frame_reusable_until_consumed_and_pinned_on_take(head, shots, send_input, activate):
     head.mem.turn()
     preview = BrowserPreview()
@@ -797,7 +880,8 @@ async def test_stream_same_frame_reusable_until_consumed_and_pinned_on_take(head
         with pytest.raises(PreviewStale):
             await preview.input(*args, body, control=CONTROL)
         send_input.assert_awaited_once()
-        for changes in (dict(focus=("other",)), dict(loader_id="next"), dict(jpeg=b"changed"), dict(width=500)):
+        for changes in (dict(focus=(("other",), *shots.return_value.focus[1:])), dict(loader_id="next"),
+                        dict(jpeg=b"changed"), dict(width=500)):
             stream.read.return_value = replace(stream.read.return_value, **changes)
             previous = next_frame
             next_frame = await preview.read(*args, **opts)

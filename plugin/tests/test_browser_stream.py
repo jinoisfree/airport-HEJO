@@ -1,5 +1,25 @@
 """ASGI 경계에서 화면별 단일 연결, 전송 속도와 종료 처리를 확인한다."""
 
+def test_wheel_wakes_its_idle_stream(monkeypatch):
+    monkeypatch.setattr(stream, "_MOTION_TAIL", 0)
+    monkeypatch.setattr(stream, "_STILL_INTERVAL", 20)
+
+    async def run():
+        req = request()
+        key = ("screen", "idle")
+        read = AsyncMock(side_effect=[{"png": "image", "scroll_id": "ab" * 16}, PermissionError])
+        response = await stream.stream_response(req, key, read, AsyncMock())
+
+        async def send(message):
+            if message.get("body"):
+                asyncio.get_running_loop().call_soon(stream.wake_stream, key)
+
+        await response(req.scope, asyncio.Event().wait, send)
+        assert read.await_count == 2
+
+    asyncio.run(asyncio.wait_for(run(), 2))
+
+
 import asyncio
 import json
 from unittest.mock import AsyncMock
@@ -40,7 +60,7 @@ def test_capture_cost_is_included_without_catchup_burst(monkeypatch):
     monkeypatch.setattr(stream, "monotonic", lambda: now)
     monkeypatch.setattr(stream, "sleep", sleep)
     asyncio.run(asyncio.wait_for(run(), 2))
-    assert delays == pytest.approx([0, 1 / 24 - 0.015])
+    assert delays == pytest.approx([0, 1 / 60 - 0.015])
 
 
 def test_denied_and_competing_reads_cannot_close_another_stream():
@@ -51,7 +71,9 @@ def test_denied_and_competing_reads_cannot_close_another_stream():
         denied = AsyncMock(side_effect=PermissionError)
         with pytest.raises(PermissionError):
             await stream.stream_response(req, key, denied, close)
-        close.assert_not_awaited()
+        # 첫 조회 중 취소된 작업이 나중에 권한을 발급하지 않도록 자기 연결만 정리한다.
+        close.assert_awaited_once()
+        close.reset_mock()
 
         read = AsyncMock(return_value={"state": "waiting"})
         response = await stream.stream_response(req, key, read, close)
@@ -100,7 +122,7 @@ def test_lines_and_heartbeat_stop_at_revocation(monkeypatch):
         assert all(chunk.endswith(b"\n") and chunk.count(b"\n") == 1 for chunk in chunks)
         assert [json.loads(chunk.decode()) for chunk in chunks] == [first, second, waiting, waiting]
         assert [b - a for a, b in zip(times, times[1:])] == pytest.approx(
-            [1 / 24, 0.1, 1 / 24] + [0.25] * 9
+            [1 / 60] * 3 + [0.25] * 9
         )
         close.assert_awaited_once()
 

@@ -61,6 +61,15 @@ class _PendingTab:
             raise ScreenStale
         self._tab.apply(body)
 
+    @property
+    def wheel_target(self):
+        return self._tab.wheel_target if self._ready else None
+
+    def wheel(self, body):
+        if not self._ready:
+            raise ScreenStale
+        self._tab.wheel(body)
+
     def complete(self):
         self.close()
         if not self._ready:

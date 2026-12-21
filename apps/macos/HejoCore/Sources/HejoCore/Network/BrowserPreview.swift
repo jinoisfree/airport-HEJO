@@ -33,8 +33,12 @@ public struct BrowserPreviewFrame: Sendable, Equatable {
     /// 그 페이지의 보이는 영역 크기(CSS 픽셀).
     public let width: Int?
     public let height: Int?
+    private let scroll: ScreenScroll?
+    public var scrollID: String? { scroll?.id }
+    public var scrollSeq: Int? { scroll?.seq }
 
-    public init(jpeg: Data, profile: String? = nil, frameID: String? = nil, width: Int? = nil, height: Int? = nil) {
+    public init(jpeg: Data, profile: String? = nil, frameID: String? = nil, width: Int? = nil, height: Int? = nil,
+                scrollID: String? = nil, scrollSeq: Int? = nil) {
         self.jpeg = jpeg
         self.profile = profile
         // 셋 중 하나라도 없거나 틀리면 누르기를 쓰지 않는다(계약: 셋은 함께 붙는다).
@@ -42,10 +46,12 @@ public struct BrowserPreviewFrame: Sendable, Equatable {
             self.frameID = frameID
             self.width = width
             self.height = height
+            self.scroll = scrollID.flatMap { id in scrollSeq.flatMap { ScreenScroll(id: id, seq: $0) } }
         } else {
             self.frameID = nil
             self.width = nil
             self.height = nil
+            self.scroll = nil
         }
     }
 
@@ -152,7 +158,7 @@ extension PluginClient {
         topicID: String, deliveryID: String, control: BrowserPreviewControl? = nil
     ) async throws -> BrowserPreviewFrame? {
         let response = try await sendPreview(topicID: topicID, deliveryID: deliveryID, control: control)
-        return try Self.decodeBrowserPreview(response)
+        return try Self.decodeBrowserPreview(response, allowsScroll: false)
     }
 
     public func browserPreviewStream(
@@ -163,13 +169,14 @@ extension PluginClient {
                                maxBytes: 1024 * 1024, decode: Self.decodeBrowserPreview)
     }
 
-    private static func decodeBrowserPreview(_ response: Data) throws -> BrowserPreviewFrame? {
+    private static func decodeBrowserPreview(_ response: Data, allowsScroll: Bool) throws -> BrowserPreviewFrame? {
         struct Preview: Decodable {
             let frame: String?
             var profile: String?
             var frameID: String?
             var width: Int?
             var height: Int?
+            let scroll: ScreenScroll?
             enum CodingKeys: String, CodingKey {
                 case frame, profile, width, height
                 case frameID = "frame_id"
@@ -177,6 +184,7 @@ extension PluginClient {
             init(from decoder: Decoder) throws {
                 let c = try decoder.container(keyedBy: CodingKeys.self)
                 frame = try c.decode(String?.self, forKey: .frame)
+                scroll = try ScreenScroll.decode(decoder)
                 guard frame != nil else { return }
                 // 선택 필드는 형식이 틀려도 화면 표시를 막지 않는다. 주인 표시·누르기만 생략한다.
                 profile = try? c.decodeIfPresent(String.self, forKey: .profile)
@@ -188,6 +196,9 @@ extension PluginClient {
         try Task.checkCancellation()
         guard let preview = try? JSONDecoder().decode(Preview.self, from: response) else {
             throw HejoError.decoding("미리보기 응답 형식 오류")
+        }
+        guard preview.scroll == nil || (allowsScroll && preview.frame != nil) else {
+            throw HejoError.decoding("스크롤이 허용되지 않은 화면")
         }
         guard let frame = preview.frame else { return nil }
         try Task.checkCancellation()
@@ -211,7 +222,8 @@ extension PluginClient {
         let size = 1...100_000
         let width = preview.width.flatMap { size.contains($0) ? $0 : nil }
         let height = preview.height.flatMap { size.contains($0) ? $0 : nil }
-        return BrowserPreviewFrame(jpeg: jpeg, profile: owner, frameID: frameID, width: width, height: height)
+        return BrowserPreviewFrame(jpeg: jpeg, profile: owner, frameID: frameID, width: width, height: height,
+                                   scrollID: preview.scroll?.id, scrollSeq: preview.scroll?.seq)
     }
 
     /// 미리보기 화면의 한 자리를 누른다(73차). `x`·`y`는 화면 왼쪽 위 기준 0 이상 1 이하의 비율.
@@ -267,6 +279,16 @@ extension PluginClient {
         }
         var payload = try input.fields()
         payload["frame_id"] = .string(frameID)
+        let response = try await sendPreview(topicID: topicID, deliveryID: deliveryID, control: control,
+            suffix: "/input", body: HTTPCore.encodeBody(payload))
+        try Self.requireInputApplied(response)
+    }
+
+    public func inputBrowserPreview(
+        topicID: String, deliveryID: String, scrollID: String, scrollSeq: Int,
+        scroll: Int, x: Double, y: Double, control: BrowserPreviewControl
+    ) async throws {
+        let payload = try ScreenScroll.payload(id: scrollID, seq: scrollSeq, scroll: scroll, x: x, y: y)
         let response = try await sendPreview(topicID: topicID, deliveryID: deliveryID, control: control,
             suffix: "/input", body: HTTPCore.encodeBody(payload))
         try Self.requireInputApplied(response)

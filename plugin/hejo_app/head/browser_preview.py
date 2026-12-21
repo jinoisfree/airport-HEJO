@@ -22,7 +22,7 @@ from threading import Lock, Timer
 from typing import BinaryIO, Callable, Literal
 
 from . import browser_cdp
-from .browser_control import BrowserControl, take_browser
+from .browser_control import BrowserControl, ScrollGrant, take_browser
 from .secure_screen_protocol import ScreenStale
 from .types import DELEGATION_OPEN
 
@@ -65,6 +65,7 @@ class _Manual:
     proof: BrowserControl
     stream: BinaryIO
     timer: Timer | None = None
+    scroll: ScrollGrant = field(default_factory=ScrollGrant)
 
 
 class BrowserPreview:
@@ -78,7 +79,7 @@ class BrowserPreview:
         self._clock = clock
         self._document_key = secrets.token_bytes(32)
         self._lock = Lock()  # 도구 스레드가 인계할 때 촬영 중인 화면과 이전 권한을 함께 회수한다.
-        self._pending: Literal["capture", "retry"] | None = None
+        self._pending: Literal["capture", "scroll", "retry"] | None = None
         self._shots: dict[tuple[str, str], _Shot] = {}
         # 여러 주제가 같은 브라우저를 볼 수 있으므로 수동 조작 중인 화면은 다른 경로로도 내주지 않는다.
         self._manual: _Manual | None = None
@@ -88,10 +89,16 @@ class BrowserPreview:
         self._pending = None
         self._shots.clear()
         if manual:
+            manual.scroll.clear()
             if manual.timer:
                 manual.timer.cancel()
                 manual.timer = None
             manual.stream.close()
+
+    def close_stream(self, stream: browser_cdp.PreviewStream) -> None:
+        with self._lock:
+            if self._manual:
+                self._manual.scroll.clear(stream)
 
     def _schedule(self, manual: _Manual) -> None:
         def check():
@@ -189,6 +196,8 @@ class BrowserPreview:
             if self._pressing.locked():
                 self._pending = None
                 self._shots.clear()
+                if self._manual:
+                    self._manual.scroll.clear()
                 raise PermissionError
             self._release()
 
@@ -245,12 +254,14 @@ class BrowserPreview:
                 owner = self._owner(head, topic_id, delivery_id)
                 previous = self._shots.get(key)
                 if manual and (stream is None or manual.owner != owner):
+                    manual.scroll.clear()
                     self._shots.pop(key, None)
                     if manual.owner != owner:
                         raise PreviewStale
                 if owner is None:
                     self._shots.pop(key, None)
                     return dict(_EMPTY)
+                before_scroll = manual.scroll.snapshot(stream) if manual else {}
                 self._pending = "capture"
             try:
                 target = manual.target if manual else None
@@ -275,14 +286,16 @@ class BrowserPreview:
                     if target and view and target != (view.cdp_url, view.target_id, view.ws_url):
                         self._shots.pop(key, None)
                         raise PreviewStale
-                    if (self._pending != "capture" or not view or not encoded
+                    if (self._pending not in ("capture", "scroll") or not view or not encoded
                             or self._owner(head, topic_id, delivery_id) != owner):
+                        if manual:
+                            manual.scroll.clear()
                         self._shots.pop(key, None)
                         return dict(_EMPTY)
                     digest = hashlib.sha256(view.jpeg).digest() if stream is not None else b""
                     shot = _Shot("", owner, view.cdp_url, view.target_id, view.ws_url, view.width, view.height,
                                  self._clock(), view.loader_id, view.focus, digest)
-                    if (stream is not None and previous and self._shots.get(key) is previous
+                    if (stream is not None and previous and previous.frame_id and self._shots.get(key) is previous
                             and shot.at - previous.at <= FRAME_TTL
                             and shot == replace(previous, frame_id="", at=shot.at)):
                         frame_id = previous.frame_id
@@ -291,20 +304,34 @@ class BrowserPreview:
                         identity = repr((key, owner, shot.target, shot.loader_id)).encode()
                         document = hmac.digest(self._document_key, identity, "sha256")[:16].hex()
                         frame_id = f"frm_{document}." + secrets.token_urlsafe(16)
-                    self._shots[key] = replace(shot, frame_id=frame_id)
+                    scroll = {}
                     if manual:
                         manual.proof.renew(self._clock())
+                        binding = None
+                        if stream is not None and shot.loader_id and view.scroll_target:
+                            binding = shot.target, shot.loader_id, view.scroll_target, shot.width, shot.height
+                        if self._pending == "scroll":
+                            # 휠과 겹친 그림도 보여 주되 촬영 시작 순번만 붙이고 클릭·키 권한은 주지 않는다.
+                            if not before_scroll or not manual.scroll.matches(stream, binding):
+                                manual.scroll.clear()
+                                return None
+                            scroll = before_scroll
+                        else:
+                            scroll = manual.scroll.frame(stream, binding)
+                    if self._pending != "scroll":
+                        self._shots[key] = replace(shot, frame_id=frame_id)
             except BaseException:
                 with self._lock:
                     # 권한 가져오기 직전에 일반 수신을 끝내도 마지막으로 받은 화면은 유효하다.
-                    if manual and self._manual is manual and self._shots.get(key) is previous:
+                    if manual and self._manual is manual:
+                        manual.scroll.clear()
                         self._shots.pop(key, None)
                 raise
             finally:
                 with self._lock:
                     self._pending = None
         return {"frame": encoded, "profile": owner[0], "frame_id": frame_id,
-                "width": view.width, "height": view.height}
+                "width": view.width, "height": view.height, **scroll}
 
     def _current(self, head, topic_id: str, delivery_id: str, frame_id: str, *, consume: bool = False,
                  control: str | None = None) -> _Shot:
@@ -312,7 +339,7 @@ class BrowserPreview:
         with self._lock:
             manual = self._access(key, control)
             shot = self._shots.get(key)
-            if (shot is None or not isinstance(frame_id, str)
+            if (shot is None or not shot.frame_id or not isinstance(frame_id, str)
                     or not hmac.compare_digest(shot.frame_id.encode(), frame_id.encode("utf-8", "replace"))):
                 raise PreviewStale()
         # 인증 저장소의 잠금을 기다리는 동안 revoke가 권한을 회수할 수 있다.
@@ -321,6 +348,8 @@ class BrowserPreview:
             if self._access(key, control) is not manual or self._shots.get(key) is not shot:
                 raise PreviewStale()
             if consume:
+                if manual:
+                    manual.scroll.clear()
                 del self._shots[key]
             if (not allowed or self._clock() - shot.at > FRAME_TTL
                     or self._owner(head, topic_id, delivery_id) != shot.owner):
@@ -348,9 +377,46 @@ class BrowserPreview:
                         self._release()
             raise
 
+    async def _wheel(self, head, key, body, control):
+        with self._lock:
+            manual = self._access(key, control)
+            shot = self._shots.get(key)
+            if not manual or not shot:
+                raise PreviewStale
+        allowed = self._allowed((shot.cdp_url, shot.target_id))
+        with self._lock:
+            if (self._access(key, control) is not manual or self._shots.get(key) is not shot
+                    or not allowed or self._owner(head, *key) != shot.owner):
+                manual.scroll.clear()
+                raise PreviewStale
+            try:
+                manual.scroll.consume(body)
+            except ScreenStale:
+                raise PreviewStale from None
+            stream = manual.scroll.connection
+            # 문서 정보는 다음 휠에도 쓴다. 클릭과 키는 전송 뒤 새로 찍은 그림에서만 받는다.
+            self._shots[key] = replace(shot, frame_id="")
+            if self._pending == "capture":
+                self._pending = "scroll"
+        try:
+            with self._sending(key, control):
+                if not await browser_cdp.preview_wheel(*shot.target, shot.loader_id, body,
+                                                        focus=shot.focus, stream=stream):
+                    raise PreviewStale
+        except BaseException:
+            with self._lock:
+                manual.scroll.clear(stream)
+                self._shots.pop(key, None)
+                if self._pending == "scroll":
+                    self._pending = "retry"
+            raise
+
     async def input(self, head, topic_id: str, delivery_id: str, body: dict, *, control: str | None = None) -> dict:
         """전송 전 화면을 소비한다. 응답이 끊기거나 문서가 바뀌더라도 재사용할 수 없다."""
         async with self._pressing:
+            if "scroll_id" in body:
+                await self._wheel(head, (topic_id, delivery_id), body, control)
+                return {"applied": True}
             shot = self._current(head, topic_id, delivery_id, body["frame_id"], consume=True, control=control)
             with self._sending((topic_id, delivery_id), control):
                 if not shot.loader_id or not await browser_cdp.preview_input(

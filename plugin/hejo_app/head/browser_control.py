@@ -15,6 +15,47 @@ from .secure_screen_protocol import ScreenStale
 IDLE_SECONDS = 15
 
 
+class ScrollGrant:
+    """호출 측이 제어권과 같은 잠금 안에서 연결·문서별 순번을 관리한다."""
+
+    def __init__(self):
+        self.connection = None
+        self._target = None
+        self._id = None
+        self._seq = 0
+
+    def clear(self, connection=None) -> None:
+        if connection is None or connection is self.connection:
+            self.connection = self._target = self._id = None
+            self._seq = 0
+
+    def frame(self, connection, target) -> dict:
+        if connection is None or target is None:
+            self.clear()
+            return {}
+        if not self.matches(connection, target):
+            self.connection, self._target = connection, target
+            self._id = secrets.token_hex(16)
+            self._seq = 0
+        return self.snapshot(connection)
+
+    def matches(self, connection, target) -> bool:
+        return self._id is not None and connection is self.connection and target == self._target
+
+    def snapshot(self, connection) -> dict:
+        if connection is None or connection is not self.connection:
+            return {}
+        return {"scroll_id": self._id, "scroll_seq": self._seq}
+
+    def consume(self, body: dict) -> None:
+        token, seq = body.get("scroll_id"), body.get("scroll_seq")
+        if (self._id is None or not isinstance(token, str) or not token.isascii()
+                or not secrets.compare_digest(token, self._id)
+                or type(seq) is not int or seq != self._seq + 1 or seq > 2147483647):
+            raise ScreenStale
+        self._seq = seq
+
+
 @dataclass
 class BrowserControl:
     _owner: str | None = field(default=None, repr=False)

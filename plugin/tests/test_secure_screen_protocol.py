@@ -74,6 +74,29 @@ def test_delayed_tab_keeps_preview_connection_but_waits_for_input_frame(monkeypa
     assert not screens.blocks_preview(OTHER[0], OTHER[2])
 
 
+def test_delayed_wheel_requires_an_interactive_frame(monkeypatch):
+    screens = SecureScreens()
+    frames = iter([{"state": "preview"}, {"frame_id": "first"}, {"state": "preview"}])
+    calls = []
+    monkeypatch.setattr(browser_cdp.DirectTab, "_run", active_document)
+    monkeypatch.setattr(browser_cdp.DirectTab, "stream_capture", lambda tab: next(frames))
+    monkeypatch.setattr(browser_cdp.DirectTab, "wheel_target", property(lambda tab: BINDING))
+    monkeypatch.setattr(browser_cdp.DirectTab, "wheel", lambda tab, body: calls.append(body))
+    screen = screens.direct(KEY, CDP, BINDING, lambda: True, allow_delay=True)
+    body = {"scroll": 20, "x": .2, "y": .4}
+    for ready in (False, True, False):
+        screen.stream_capture()
+        if ready:
+            assert screen.wheel_target == BINDING
+            screen.wheel(body)
+        else:
+            assert screen.wheel_target is None
+            with pytest.raises(ScreenStale):
+                screen.wheel(body)
+    assert calls == [body]
+    screen.close()
+
+
 def test_direct_blocks_all_profiles_and_only_releases_its_own_tab(monkeypatch):
     monkeypatch.setattr(browser_cdp.DirectTab, "_run", active_document)
     screens = SecureScreens()
