@@ -142,7 +142,8 @@ final class MockHejoServer: HTTPTransport, @unchecked Sendable {
     }
 
     func openStream(_ request: URLRequest) async throws -> HTTPStream {
-        if request.value(forHTTPHeaderField: "Accept") == "application/x-ndjson" {
+        // 화면 연속 전송 요청에는 이 형식을 모르는 구 서버처럼 기존 JSON 단건으로 답한다.
+        if request.value(forHTTPHeaderField: "Accept") == "application/vnd.hejo.screen-frames" {
             let response = try await send(request)
             return HTTPStream(status: response.status, headers: response.headers, chunks: AsyncThrowingStream { sink in
                 sink.yield(response.body)

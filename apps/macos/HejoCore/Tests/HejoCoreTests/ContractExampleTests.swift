@@ -153,10 +153,10 @@ let pluginCases: [String: ExampleCase] = [
         return .verified
     },
     "browser-preview-stream.json": .plugin {
-        let frames = try await $0.browserPreviewStream(topicID: "topic_example_1", deliveryID: "dlv_example_31")
+        let events = try await $0.browserPreviewEvents(topicID: "topic_example_1", deliveryID: "dlv_example_31")
         var count = 0
-        for try await frame in frames {
-            #expect(frame == nil)
+        for try await event in events {
+            #expect(event == .frame(nil))
             count += 1
         }
         #expect(count == 1)
@@ -1534,10 +1534,17 @@ private func replay(_ example: Example, _ testCase: ExampleCase) async -> [Strin
         try? ExampleFiles.data("plugin", String($0.split(separator: "/").last ?? ""))
     }
     let outcome: MockOutcome
-    if example.headers["Accept"] == "application/x-ndjson" {
-        let data = (try? JSONEncoder().encode(example.response)) ?? Data()
+    if case .array(let records)? = example.object["response_records"] {
+        // 화면 연속 전송 예시(계약 0.3절): 헤더 목록을 본문 없는 이진 레코드로 이어 붙인다.
+        var data = Data()
+        for record in records {
+            let header = (try? JSONEncoder().encode(record)) ?? Data()
+            data.append(contentsOf: withUnsafeBytes(of: UInt32(header.count).bigEndian) { Array($0) })
+            data.append(header)
+            data.append(contentsOf: [0, 0, 0, 0])
+        }
         outcome = .response(status: example.status, headers: example.responseHeaders.compactMapValues(\.stringValue),
-                            body: data + Data([10]), chunkSize: 7)
+                            body: data, chunkSize: 7)
     } else {
         outcome = example.mockOutcome(streamBody: streamBody, chunkSize: streamBody == nil ? nil : 7)
     }

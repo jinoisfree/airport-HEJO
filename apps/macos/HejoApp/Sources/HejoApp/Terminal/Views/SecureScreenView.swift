@@ -3,22 +3,26 @@ import HejoCore
 import ImageIO
 import SwiftUI
 
-/// 현재 화면에만 속한다. 동일한 PNG의 식별자가 갱신돼도 다시 디코딩하지 않는다.
+/// 도움 화면의 PNG 그림(입력 가능한 화면과 읽기 전용 미리보기) 한 장을 푼 것. 현재 화면에만 속한다.
+/// 동일한 PNG의 식별자가 갱신돼도 다시 디코딩하지 않는다. 움직이는 동안의 표시 전용 JPEG는 파이프라인이 직접 푼다.
 struct BrowserFrameImage: Sendable {
     let image: CGImage
     private let png: Data
     private let origin: String
 
-    nonisolated static func prepare(_ state: SecureScreenState, previous: Self?) async -> Self? {
+    nonisolated static func prepare(_ frame: SecureScreenPreview, previous: Self?) async -> Self? {
         guard !Task.isCancelled else { return nil }
-        let frame: SecureScreenPreview
-        switch state {
-        case .frame(let current): frame = current.preview
-        case .preview(let current): frame = current
-        case .waiting, .confirm: return nil
-        }
-        if let previous, previous.origin == frame.origin, previous.png == frame.png { return previous }
-        return decode(frame.png, origin: frame.origin, width: frame.width, height: frame.height)
+        if let previous, previous.origin == frame.origin, previous.png == frame.image { return previous }
+        let data = frame.image, origin = frame.origin, width = frame.width, height = frame.height
+        return await Task.detached(priority: .userInitiated) {
+            decode(data, origin: origin, width: width, height: height)
+        }.value
+    }
+
+    /// 같은 PNG에서 푼 그림인가(다시 그릴 필요가 없다).
+    func same(as other: Self?) -> Bool {
+        guard let other else { return false }
+        return other.image === image
     }
 
     nonisolated static func decode(_ data: Data, origin: String, width: Int, height: Int) -> Self? {
@@ -67,24 +71,26 @@ enum SecureScreenLayout {
 }
 
 /// 일반 확대와 도움 요청은 같은 창과 입력 뷰를 쓴다. 화면 바깥 여백에는 이벤트를 붙이지 않는다.
+/// 그림은 레이어가 직접 바꾸므로 이 뷰는 그림 크기·문서·조작 가능 여부가 바뀔 때만 다시 그려진다.
+/// 입력 뷰는 그림과 같은 사각형(`SecureScreenLayout.fitted`, 그림 픽셀 크기 기준)에 겹친다.
 struct BrowserPreviewCanvas: View {
-    let image: CGImage
+    let pipeline: BrowserFramePipeline
+    /// 그림의 픽셀 크기.
+    let imageSize: CGSize
     let documentID: String?
-    let frameID: String?
     let enabled: Bool
+    /// 보낼 때 모델에서 현재 식별자를 읽는다(그림마다 이 뷰를 다시 그리지 않는다).
     let send: @MainActor (SecureInputCenter.ScreenInput) -> Bool
     let onBlur: @MainActor () -> Void
 
     var body: some View {
         GeometryReader { proxy in
-            let pixels = CGSize(width: image.width, height: image.height)
-            let rect = SecureScreenLayout.fitted(pixels, in: proxy.size)
-            Image(decorative: image, scale: 1)
-                .resizable()
+            let rect = SecureScreenLayout.fitted(imageSize, in: proxy.size)
+            BrowserFrameLayerView(pipeline: pipeline)
                 .frame(width: rect.width, height: rect.height)
                 .overlay {
                     if enabled {
-                        BrowserInputReceiver(send: send, onBlur: onBlur, frameID: frameID).id(documentID)
+                        BrowserInputReceiver(send: send, onBlur: onBlur).id(documentID)
                     }
                 }
                 .position(x: rect.midX, y: rect.midY)
@@ -102,9 +108,10 @@ struct BrowserHelpPreview: View {
 
     var body: some View {
         let frame = center.displayFrame(item)
-        let decoded = center.decodedScreens[item.id]
+        // 그림 크기만 관측한다. 그림 교체는 요청별 파이프라인이 레이어에서 한다.
+        let size = center.screenSizes[item.id]
         let origin = frame?.origin ?? previewOrigin
-        let interactive = ready && frame != nil && decoded != nil && !center.finishing.contains(item.id)
+        let interactive = ready && frame != nil && size != nil && !center.finishing.contains(item.id)
         let document = frame.map { SecureInputCenter.documentKey(origin: $0.origin, frameID: $0.frameID) }
         VStack(spacing: 0) {
             HStack(spacing: 10) {
@@ -129,8 +136,10 @@ struct BrowserHelpPreview: View {
             .background(palette.agentBubble)
             ZStack {
                 palette.background
-                if let origin, let decoded {
-                    BrowserPreviewCanvas(image: decoded.image, documentID: document ?? origin, frameID: frame?.frameID, enabled: interactive,
+                if let origin, let size, let pipeline = center.screenPipeline(item.id) {
+                    // 입력 가능한 화면(.frame)이 바뀌면 상태가 바뀌어 이 뷰가 다시 그려진다. 움직이는 동안의
+                    // 표시 전용 그림은 상태를 바꾸지 않으므로 사용자가 본 마지막 입력 가능 화면에 묶어 보낸다.
+                    BrowserPreviewCanvas(pipeline: pipeline, imageSize: size, documentID: document ?? origin, enabled: interactive,
                         send: { input in
                             guard let frame else { return false }
                             return center.directInput(input, item: item, frameID: frame.frameID)

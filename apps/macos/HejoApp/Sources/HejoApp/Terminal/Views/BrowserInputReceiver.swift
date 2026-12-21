@@ -2,16 +2,16 @@ import AppKit
 import HejoCore
 import SwiftUI
 
-/// 이미지와 같은 크기로 겹쳐 두고, 화면이 갱신될 때 입력 대상만 교체한다.
+/// 이미지와 같은 크기로 겹쳐 둔다. 그림이 바뀌어도 SwiftUI 갱신 없이 그대로 두고, 보낼 대상(식별자)은
+/// `send`가 호출 시점에 모델에서 읽는다. 문서가 바뀌면 화면 쪽이 `.id(documentID)`로 이 뷰를 갈아 끼운다.
 struct BrowserInputReceiver: NSViewRepresentable {
     let send: @MainActor (SecureInputCenter.ScreenInput) -> Bool
     let onBlur: @MainActor () -> Void
-    var frameID: String?
 
     func makeNSView(context: Context) -> BrowserInputEventView { BrowserInputEventView() }
 
     func updateNSView(_ view: BrowserInputEventView, context: Context) {
-        view.bind(frameID: frameID, send: send)
+        view.bind(send)
         view.onBlur = onBlur
     }
 
@@ -24,15 +24,11 @@ struct BrowserInputReceiver: NSViewRepresentable {
 
 /// 현재 화면을 클릭한 동안만 키보드를 받는다. 편집기나 실행 취소 기록 없이 조합 중인 글자만 둔다.
 final class BrowserInputEventView: NSView, @MainActor NSTextInputClient {
-    private var boundFrame: String?
-
     // BrowserPreviewCanvas가 .id(documentID)로 문서마다 뷰를 분리한다.
-    // 같은 문서의 새 프레임에는 전송 대상만 갱신하고 조합·스크롤 타이머는 유지한다.
-    func bind(frameID: String?, send: @escaping @MainActor (SecureInputCenter.ScreenInput) -> Bool) {
-        guard frameID == nil || frameID != boundFrame || self.send == nil else { return }
-        if self.send != nil && (frameID == nil || boundFrame == nil) { resetInput() }
-        boundFrame = frameID
-        self.send = frameID == nil ? nil : send
+    // 같은 문서에서는 전송 함수만 바꾸고 조합·스크롤 타이머는 유지한다. 보낼 곳이 없어지면(nil) 입력을 버린다.
+    func bind(_ send: (@MainActor (SecureInputCenter.ScreenInput) -> Bool)?) {
+        if send == nil && self.send != nil { resetInput() }
+        self.send = send
     }
     var send: (@MainActor (SecureInputCenter.ScreenInput) -> Bool)?
     var onBlur: (@MainActor () -> Void)?

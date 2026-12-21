@@ -25,8 +25,11 @@ public struct BrowserPreviewControl: Sendable, CustomStringConvertible, CustomRe
 
 /// 브라우저 미리보기 한 장. `profile`은 화면의 주인(헤드 또는 위임받은 직원)이며 서버가 생략하면 nil이다.
 /// `frameID`·`width`·`height`(73차)는 누르기·숫자 입력에 쓰며 셋이 모두 올바를 때만 채워진다(구 서버면 모두 nil).
+/// 연속 전송의 표시 전용 그림(`display`)은 `frameID` 없이 `width`·`height`·스크롤 순번만 가질 수 있다(`init(display:)`).
 public struct BrowserPreviewFrame: Sendable, Equatable {
     public let jpeg: Data
+    /// 그림 형식. 일반 미리보기는 JPEG만 받으므로 늘 `.jpeg`다(도움 화면과 같은 이름의 형식 필드).
+    public let imageFormat: ScreenImageFormat
     public let profile: String?
     /// 이 화면 한 장의 불투명 식별자(누르기 요청에 그대로 보낸다).
     public let frameID: String?
@@ -40,6 +43,7 @@ public struct BrowserPreviewFrame: Sendable, Equatable {
     public init(jpeg: Data, profile: String? = nil, frameID: String? = nil, width: Int? = nil, height: Int? = nil,
                 scrollID: String? = nil, scrollSeq: Int? = nil) {
         self.jpeg = jpeg
+        imageFormat = .jpeg
         self.profile = profile
         // 셋 중 하나라도 없거나 틀리면 누르기를 쓰지 않는다(계약: 셋은 함께 붙는다).
         if let frameID, let width, let height, width > 0, height > 0 {
@@ -55,8 +59,37 @@ public struct BrowserPreviewFrame: Sendable, Equatable {
         }
     }
 
+    /// 입력 없이 표시만 하는 그림(연속 전송의 `display`). 크기는 둘 다 올바를 때만 두고 누르기는 쓰지 않는다.
+    public init(display jpeg: Data, profile: String? = nil, width: Int? = nil, height: Int? = nil,
+                scrollID: String? = nil, scrollSeq: Int? = nil) {
+        self.jpeg = jpeg
+        imageFormat = .jpeg
+        self.profile = profile
+        frameID = nil
+        if let width, let height, width > 0, height > 0 {
+            self.width = width
+            self.height = height
+        } else {
+            self.width = nil
+            self.height = nil
+        }
+        scroll = scrollID.flatMap { id in scrollSeq.flatMap { ScreenScroll(id: id, seq: $0) } }
+    }
+
     /// 화면 직접 누르기·숫자 입력을 쓸 수 있는 화면인가(73차 필드가 모두 있음).
     public var isInteractive: Bool { frameID != nil }
+
+    /// 입력 가능한 확인된 그림(연속 전송의 `verified`, 단건 조회의 `frame_id` 있는 그림)인가. `isInteractive`와 같다.
+    public var isVerified: Bool { frameID != nil }
+}
+
+/// 일반 미리보기 연속 전송에서 받는 것. 그림·화면 없음은 `.frame`, AI 포인터는 `.pointer`, 내용 없는 연결 확인은 `.alive`.
+public enum BrowserPreviewEvent: Sendable, Equatable {
+    /// nil은 화면 없음(`state`의 `frame: null`, 구 서버 단건의 `frame: null`).
+    case frame(BrowserPreviewFrame?)
+    /// 사용자가 제어권을 갖지 않은 동안의 AI 포인터. 제어권 증명이 있는 연결에서는 오지 않는다.
+    case pointer(ScreenPointer)
+    case alive
 }
 
 /// 확대 화면에서 사용자가 한 번 보낸 입력. 보안 화면과 같은 제약을 적용한다.
@@ -161,67 +194,123 @@ extension PluginClient {
         return try Self.decodeBrowserPreview(response, allowsScroll: false)
     }
 
-    public func browserPreviewStream(
-        topicID: String, deliveryID: String, control: BrowserPreviewControl? = nil
-    ) async throws -> AsyncThrowingStream<BrowserPreviewFrame?, Error> {
+    /// 화면 연속 전송(계약 6절 **화면 연속 전송**). 구 서버가 JSON 단건을 주면 `.frame` 하나 뒤 정상 종료한다.
+    /// 느린 수신자에게는 표시 전용 그림을 최신 한 장만 남기고 확인된 그림·화면 상태·누름 포인터는 보존한다.
+    /// `small`이면 작은 화면용 해상도·절반 빈도를 요청한다(`X-Hejo-Screen-Size: small`).
+    public func browserPreviewEvents(
+        topicID: String, deliveryID: String, control: BrowserPreviewControl? = nil, small: Bool = false
+    ) async throws -> AsyncThrowingStream<BrowserPreviewEvent, Error> {
         try await screenStream(path: previewPath(topicID, deliveryID),
                                proof: control?.header(topicID: topicID, deliveryID: deliveryID),
-                               maxBytes: 1024 * 1024, decode: Self.decodeBrowserPreview)
+                               maxBytes: 1024 * 1024, maxBody: Self.previewLimit, small: small,
+                               decode: Self.previewItem)
     }
 
-    private static func decodeBrowserPreview(_ response: Data, allowsScroll: Bool) throws -> BrowserPreviewFrame? {
-        struct Preview: Decodable {
-            let frame: String?
-            var profile: String?
-            var frameID: String?
-            var width: Int?
-            var height: Int?
-            let scroll: ScreenScroll?
-            enum CodingKeys: String, CodingKey {
-                case frame, profile, width, height
-                case frameID = "frame_id"
-            }
-            init(from decoder: Decoder) throws {
-                let c = try decoder.container(keyedBy: CodingKeys.self)
-                frame = try c.decode(String?.self, forKey: .frame)
-                scroll = try ScreenScroll.decode(decoder)
-                guard frame != nil else { return }
-                // 선택 필드는 형식이 틀려도 화면 표시를 막지 않는다. 주인 표시·누르기만 생략한다.
-                profile = try? c.decodeIfPresent(String.self, forKey: .profile)
-                frameID = try? c.decodeIfPresent(String.self, forKey: .frameID)
-                width = try? c.decodeIfPresent(Int.self, forKey: .width)
-                height = try? c.decodeIfPresent(Int.self, forKey: .height)
-            }
+    private static let previewLimit = 512 * 1024
+
+    private struct PreviewHeader: Decodable {
+        var kind: String?
+        var hasFrame = false
+        var frame: String?
+        var image: String?
+        var profile: String?
+        var frameID: String?
+        var width: Int?
+        var height: Int?
+        var scroll: ScreenScroll?
+        var pointer: ScreenPointer?
+        enum CodingKeys: String, CodingKey {
+            case kind, frame, image, profile, width, height
+            case frameID = "frame_id"
         }
-        try Task.checkCancellation()
-        guard let preview = try? JSONDecoder().decode(Preview.self, from: response) else {
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            kind = try c.decodeIfPresent(String.self, forKey: .kind)
+            // 모르는 종류는 다른 필드를 읽지 않고 버린다.
+            if let kind, !["state", "display", "verified", "pointer"].contains(kind) { return }
+            hasFrame = c.contains(.frame)
+            frame = try c.decodeIfPresent(String.self, forKey: .frame)
+            image = try c.decodeIfPresent(String.self, forKey: .image)
+            scroll = try ScreenScroll.decode(decoder)
+            pointer = kind == "pointer" ? ScreenPointer.decode(decoder) : nil
+            // 선택 필드는 형식이 틀려도 화면 표시를 막지 않는다. 주인 표시·누르기만 생략한다.
+            profile = try? c.decodeIfPresent(String.self, forKey: .profile)
+            frameID = try? c.decodeIfPresent(String.self, forKey: .frameID)
+            width = try? c.decodeIfPresent(Int.self, forKey: .width)
+            height = try? c.decodeIfPresent(Int.self, forKey: .height)
+        }
+    }
+
+    /// 단건 조회의 JSON(그림은 Base64)을 읽는다.
+    static func decodeBrowserPreview(_ response: Data, allowsScroll: Bool) throws -> BrowserPreviewFrame? {
+        guard case .ready(.frame(let frame), _) = try previewItem(response, nil, allowsScroll: allowsScroll) else {
             throw HejoError.decoding("미리보기 응답 형식 오류")
         }
-        guard preview.scroll == nil || (allowsScroll && preview.frame != nil) else {
+        return frame
+    }
+
+    /// 레코드 하나(또는 구 서버의 JSON 단건)를 해석한다. 표시 전용 그림은 꺼낼 때 그림을 검사한다.
+    static func previewItem(_ header: Data, _ body: Data?, allowsScroll: Bool) throws -> ScreenItem<BrowserPreviewEvent> {
+        let invalid = HejoError.decoding("미리보기 응답 형식 오류")
+        try Task.checkCancellation()
+        guard let preview = try? JSONDecoder().decode(PreviewHeader.self, from: header) else { throw invalid }
+        let picture = preview.kind == "display" || preview.kind == "verified" || (preview.kind == nil && preview.frame != nil)
+        guard preview.scroll == nil || (allowsScroll && picture) else {
             throw HejoError.decoding("스크롤이 허용되지 않은 화면")
         }
-        guard let frame = preview.frame else { return nil }
-        try Task.checkCancellation()
+        switch preview.kind {
+        case nil:
+            // 구 서버의 JSON 단건.
+            guard body == nil, preview.hasFrame else { throw invalid }
+            guard let frame = preview.frame else { return .ready(.frame(nil), .state) }
+            try Task.checkCancellation()
+            // 마지막 base64 묶음의 패딩에 따라 실제 크기가 달라지므로 디코딩 뒤에도 검사한다.
+            guard frame.utf8.count <= ((previewLimit + 2) / 3) * 4, let jpeg = Data(base64Encoded: frame) else {
+                throw HejoError.decoding("브라우저 미리보기 JPEG 형식 또는 크기 오류")
+            }
+            let result = try previewFrame(jpeg, preview, display: false)
+            return .ready(.frame(result), result.isVerified ? .verified : .display)
+        case "state":
+            guard body?.isEmpty == true, preview.image == nil, preview.frame == nil else { throw invalid }
+            return preview.hasFrame ? .ready(.frame(nil), .state) : .ready(.alive, .alive)
+        case "display", "verified":
+            guard let body, !body.isEmpty, !preview.hasFrame, preview.image == ScreenImageFormat.jpeg.rawValue
+            else { throw invalid }
+            if preview.kind == "display" {
+                return .display { .frame(try previewFrame(body, preview, display: true)) }
+            }
+            let result = try previewFrame(body, preview, display: false)
+            return .ready(.frame(result), result.isVerified ? .verified : .display)
+        case "pointer":
+            // 사용자가 제어하는 동안의 포인터는 서버도 보내지 않지만 와도 표시하지 않는다.
+            guard !allowsScroll, body?.isEmpty == true, let pointer = preview.pointer else { return .skip }
+            return .ready(.pointer(pointer), pointer.kind == .click ? .click : .move)
+        default:
+            return .skip
+        }
+    }
 
-        // 마지막 base64 묶음의 패딩에 따라 실제 크기가 달라지므로 디코딩 뒤에도 검사한다.
-        let limit = 512 * 1024
-        guard frame.utf8.count <= ((limit + 2) / 3) * 4,
-              let jpeg = Data(base64Encoded: frame), jpeg.count <= limit,
-              jpeg.starts(with: [0xff, 0xd8, 0xff]), jpeg.suffix(2).elementsEqual([0xff, 0xd9])
+    private static func previewFrame(_ jpeg: Data, _ preview: PreviewHeader, display: Bool) throws -> BrowserPreviewFrame {
+        guard jpeg.count <= previewLimit, jpeg.starts(with: [0xff, 0xd8, 0xff]), jpeg.suffix(2).elementsEqual([0xff, 0xd9])
         else { throw HejoError.decoding("브라우저 미리보기 JPEG 형식 또는 크기 오류") }
         let owner = preview.profile.flatMap { value -> String? in
             let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty, trimmed.count <= 128, Self.isPrintable(trimmed) else { return nil }
             return trimmed
         }
-        let frameID = preview.frameID.flatMap { value -> String? in
-            guard !value.isEmpty, value.utf8.count <= 256, Self.isPrintable(value) else { return nil }
-            return value
-        }
         // 보이는 영역 크기는 상식적인 범위만 받는다(틀리면 누르기만 숨긴다).
         let size = 1...100_000
         let width = preview.width.flatMap { size.contains($0) ? $0 : nil }
         let height = preview.height.flatMap { size.contains($0) ? $0 : nil }
+        if display {
+            // 표시 전용 그림은 서버가 frame_id를 붙이지 않는다. 붙어 와도 입력에 쓰지 않는다.
+            return BrowserPreviewFrame(display: jpeg, profile: owner, width: width, height: height,
+                                       scrollID: preview.scroll?.id, scrollSeq: preview.scroll?.seq)
+        }
+        let frameID = preview.frameID.flatMap { value -> String? in
+            guard !value.isEmpty, value.utf8.count <= 256, Self.isPrintable(value) else { return nil }
+            return value
+        }
         return BrowserPreviewFrame(jpeg: jpeg, profile: owner, frameID: frameID, width: width, height: height,
                                    scrollID: preview.scroll?.id, scrollSeq: preview.scroll?.seq)
     }

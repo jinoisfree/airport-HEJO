@@ -1,4 +1,6 @@
+import CoreGraphics
 import Foundation
+import ImageIO
 import Testing
 @testable import HejoCore
 
@@ -15,14 +17,120 @@ struct SecureScreenTests {
         server.stub(.response(status: 200, headers: ["Cache-Control": "private, no-store"], body: Data(json.utf8)))
     }
 
-    @Test("연속 도움 화면의 스크롤 쌍은 입력 가능한 그림에서만 받는다")
+    private static let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==")!
+    private let verifiedHeader = #"{"kind":"verified","image":"png","frame_id":"frame_example_1","width":1,"height":1,"origin":"https://example.com"}"#
+    private let displayHeader = #"{"kind":"display","image":"png","state":"preview","width":1,"height":1,"origin":"https://example.com"}"#
+
+    /// 시험용 JPEG(가로·세로 픽셀).
+    private static func jpeg(width: Int, height: Int) throws -> Data {
+        let context = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                             space: CGColorSpaceCreateDeviceRGB(),
+                                             bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        context.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        let image = try #require(context.makeImage())
+        let data = NSMutableData()
+        let destination = try #require(CGImageDestinationCreateWithData(data, "public.jpeg" as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, image, nil)
+        try #require(CGImageDestinationFinalize(destination))
+        return data as Data
+    }
+
+    private func states(_ records: Data...) async throws -> [SecureScreenState] {
+        server.stub(.response(status: 200, headers: ScreenWire.headers, body: records.reduce(Data(), +), chunkSize: 5))
+        var received: [SecureScreenState] = []
+        for try await state in try await api.secureScreenStream(id: "s", control: .init(id: "s")) { received.append(state) }
+        return received
+    }
+
+    @Test("연속 도움 화면: 표시 그림은 PNG·JPEG 모두 미리보기로, 확인 그림은 입력용 화면으로, 상태는 그대로 읽는다")
+    func streamStates() async throws {
+        #expect(try await states(ScreenWire.record(#"{"kind":"state","state":"waiting"}"#)) == [.waiting])
+        #expect(try await states(ScreenWire.record(
+            #"{"kind":"state","state":"confirm","origin":"https://example.com","confirmation_id":"c"}"#))
+            == [.confirm(origin: "https://example.com", confirmationID: "c")])
+        // 포인터와 내용 없는 연결 확인은 전달하지 않는다.
+        #expect(try await states(ScreenWire.record(#"{"kind":"pointer","pointer":{"kind":"click","x":0.5,"y":0.5}}"#),
+                                 ScreenWire.record(#"{"kind":"state"}"#)).isEmpty)
+
+        guard case .preview(let png) = try await states(ScreenWire.record(displayHeader, Self.png)).first else {
+            Issue.record("표시 전용 그림이 필요하다")
+            return
+        }
+        #expect(png.imageFormat == .png && png.image == Self.png && png.png == Self.png && png.scrollID == nil)
+        success(frame)
+        let single = try await api.secureInputScreen(id: "s", control: .init(id: "s"))
+        #expect(single.preview == png && single.imageFormat == .png)
+
+        let jpeg = try Self.jpeg(width: 3, height: 2)
+        let id = String(repeating: "ef", count: 16)
+        let display = #"{"kind":"display","image":"jpeg","width":3,"height":2,"origin":"https://example.com","scroll_id":"\#(id)","scroll_seq":5}"#
+        guard case .preview(let picture) = try await states(ScreenWire.record(display, jpeg)).first else {
+            Issue.record("JPEG 표시 그림이 필요하다")
+            return
+        }
+        #expect(picture.imageFormat == .jpeg && picture.image == jpeg && picture.width == 3 && picture.height == 2)
+        #expect(picture.scrollID == id && picture.scrollSeq == 5)
+        #expect(!String(reflecting: picture).contains(id))
+
+        guard case .frame(let verified) = try await states(ScreenWire.record(verifiedHeader, Self.png)).first else {
+            Issue.record("확인된 그림이 필요하다")
+            return
+        }
+        #expect(verified.frameID == "frame_example_1" && verified.preview == png && verified.scrollID == nil)
+    }
+
+    @Test("연속 도움 화면: 종류와 필드가 섞이거나 그림이 틀린 레코드를 거부한다")
+    func streamRejects() async throws {
+        let jpeg = try Self.jpeg(width: 3, height: 2)
+        let png = Self.png
+        let cases: [(String, Data?)] = [
+            (displayHeader.replacingOccurrences(of: "}", with: #","frame_id":"f"}"#), png),
+            (verifiedHeader.replacingOccurrences(of: #""frame_id":"frame_example_1","#, with: ""), png),
+            (verifiedHeader.replacingOccurrences(of: #""frame_id""#, with: #""state":"preview","frame_id""#), png),
+            (displayHeader.replacingOccurrences(of: #""state":"preview""#, with: #""state":"waiting""#), png),
+            (displayHeader, nil),
+            (displayHeader.replacingOccurrences(of: "}", with: #","png":""}"#), png),
+            (displayHeader.replacingOccurrences(of: #""png""#, with: #""gif""#), png),
+            (displayHeader.replacingOccurrences(of: #""image":"png""#, with: #""image":"jpeg""#), png),
+            (displayHeader.replacingOccurrences(of: #""width":1"#, with: #""width":2"#), png),
+            (displayHeader.replacingOccurrences(of: "https:", with: "http:"), png),
+            (#"{"kind":"state","state":"waiting"}"#, png),
+            (#"{"kind":"state","state":"waiting","origin":"https://example.com"}"#, nil),
+            (#"{"kind":"state","frame_id":"f","width":1,"height":1,"origin":"https://example.com"}"#, nil),
+            (#"{"state":"waiting"}"#, nil),
+        ]
+        for (header, body) in cases {
+            await #expect(throws: HejoError.self, "\(header)") { _ = try await states(ScreenWire.record(header, body)) }
+        }        // 표시 전용 JPEG는 헤더의 CSS 크기가 픽셀 크기와 달라도 받고 그림 자체의 크기를 쓴다(화면 배율).
+        let scaled = try await states(ScreenWire.record(
+            #"{"kind":"display","image":"jpeg","width":2,"height":2,"origin":"https://example.com"}"#, jpeg))
+        guard case .preview(let preview)? = scaled.first else { Issue.record("표시 그림이 아니다"); return }
+        #expect(preview.width == 3 && preview.height == 2 && preview.imageFormat == .jpeg)
+    }
+
+    @Test("연속 도움 화면: 잘린 레코드는 받은 상태 뒤에 오류로 끝나고 다시 요청하지 않는다(AC-12)")
+    func truncated() async throws {
+        let waiting = ScreenWire.record(#"{"kind":"state","state":"waiting"}"#)
+        server.stub(.response(status: 200, headers: ScreenWire.headers,
+                              body: waiting + ScreenWire.record(verifiedHeader, Self.png).dropLast(1), chunkSize: 5))
+        var received: [SecureScreenState] = []
+        await #expect(throws: HejoError.decoding("화면 응답이 도중에 끊겼다")) {
+            for try await state in try await api.secureScreenStream(id: "s", control: .init(id: "s")) { received.append(state) }
+        }
+        #expect(received == [.waiting])
+        #expect(server.requests.count == 1)
+        #expect(server.requests.allSatisfy { $0.method == "GET" })
+    }
+
+    @Test("연속 도움 화면의 스크롤 쌍은 그림 레코드에서만 받는다")
     func wheel() async throws {
         let control = SecureScreenControl(id: "s")
         let id = String(repeating: "01", count: 16)
-        let headers = ["Cache-Control": "no-store", "Content-Type": "application/x-ndjson"]
         let fields = #""scroll_id":"\#(id)","scroll_seq":2147483646"#
-        let body = frame.dropLast() + "," + fields + "}\n"
-        server.stub(.response(status: 200, headers: headers, body: Data(body.utf8)))
+        let body = frame.dropLast() + "," + fields + "}"
+        server.stub(.response(status: 200, headers: ScreenWire.headers,
+                              body: ScreenWire.record(verifiedHeader.dropLast() + "," + fields + "}", Self.png)))
         let stream = try await api.secureScreenStream(id: "s", control: control)
         var reader = stream.makeAsyncIterator()
         guard case .frame(let picture) = try await reader.next() else {
@@ -38,13 +146,22 @@ struct SecureScreenTests {
         await #expect(throws: HejoError.self) { try await api.secureInputScreenState(id: "s", control: control) }
         for invalid in [#""scroll_id":"\#(id)""#, #""scroll_seq":0"#, fields + #","extra":0"#,
                         #""scroll_id":"\#(id)","scroll_seq":-1"#, #""scroll_id":"\#(id)","scroll_seq":true"#] {
-            let line = frame.dropLast() + "," + invalid + "}\n"
-            server.stub(.response(status: 200, headers: headers, body: Data(line.utf8)))
+            server.stub(.response(status: 200, headers: ScreenWire.headers,
+                                  body: ScreenWire.record(verifiedHeader.dropLast() + "," + invalid + "}", Self.png)))
             await #expect(throws: HejoError.self) {
                 for try await _ in try await api.secureScreenStream(id: "s", control: control) {
                     Issue.record("잘못된 스크롤 쌍")
                 }
             }
+        }
+        // 상태 레코드와 구 서버 단건의 표시 전용 화면은 스크롤 쌍을 받지 않는다.
+        for (header, body) in [(#"{"kind":"state","state":"waiting","# + fields + "}", nil as Data?)] {
+            await #expect(throws: HejoError.self) { _ = try await states(ScreenWire.record(header, body)) }
+        }
+        server.stub(.response(status: 200, headers: ["Cache-Control": "no-store", "Content-Type": "application/json"],
+                              body: Data((preview.dropLast() + "," + fields + "}").utf8)))
+        await #expect(throws: HejoError.self) {
+            for try await _ in try await api.secureScreenStream(id: "s", control: control) { Issue.record("단건 스크롤") }
         }
     }
 

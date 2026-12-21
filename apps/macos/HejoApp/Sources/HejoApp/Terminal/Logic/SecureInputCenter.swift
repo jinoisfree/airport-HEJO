@@ -1,4 +1,5 @@
 // v23 기준, 최종 UI 확정본 (design-drafts/hejo-mockup-v23.html)
+import CoreGraphics
 import Foundation
 import HejoCore
 import Observation
@@ -37,11 +38,12 @@ extension SecureScreenService {
 extension PluginClient: SecureScreenService {}
 
 /// 두 조작 화면이 공유한다. POST 응답보다 스트림 그림이 먼저 도착할 수도 있어 전송 전에 순번을 예약한다.
+/// 스크롤 반영 순번은 표시 전용 그림과 입력 가능한 그림 어느 쪽에도 실려 올 수 있다. 휠을 보낸 뒤에는
+/// 그 순번까지 반영된 **입력 가능한** 그림이 와야 클릭·키를 다시 받는다(서버는 휠이 모두 처리된 뒤에만 발급한다).
 @MainActor
 final class ScreenWheel {
     let id: String
     private(set) var sent: Int
-    private var previousFrame: String?
     private(set) var awaitingFrame = false
 
     init(id: String, sequence: Int) {
@@ -49,15 +51,14 @@ final class ScreenWheel {
         sent = sequence
     }
 
-    func receive(sequence: Int, frameID: String) {
+    func receive(sequence: Int, verified: Bool) {
         sent = max(sequence, sent)
-        awaitingFrame = sequence < sent || previousFrame == frameID
+        if verified { awaitingFrame = sequence < sent }
     }
 
-    func reserve(frameID: String) -> Int? {
+    func reserve() -> Int? {
         guard sent < Int(Int32.max) else { return nil }
         sent += 1
-        previousFrame = frameID
         awaitingFrame = true
         return sent
     }
@@ -116,7 +117,15 @@ final class SecureInputCenter {
         var customMirror: Mirror { Mirror(self, children: [:]) }
     }
     private(set) var screens: [String: ScreenState] = [:]
-    private(set) var decodedScreens: [String: BrowserFrameImage] = [:]
+    /// 요청별로 보이는 그림의 픽셀 크기. 그림이 생기거나 사라지거나 크기가 바뀔 때만 바뀐다(그림 교체는 관측하지 않는다).
+    private(set) var screenSizes: [String: CGSize] = [:]
+    /// 요청별 그림 표시. 그림은 SwiftUI 관측 밖에서 레이어로 바뀐다.
+    @ObservationIgnored private var pipelines: [String: BrowserFramePipeline] = [:]
+    /// 지금 보이는 PNG 그림(입력 가능한 화면·읽기 전용 미리보기). 같은 PNG는 다시 풀지 않는다.
+    @ObservationIgnored private var shownImages: [String: BrowserFrameImage] = [:]
+    /// 마지막으로 받은 그림이 움직이는 동안의 표시 전용 그림인 요청. 클릭·키는 다음 입력 가능한 화면을 기다린다.
+    @ObservationIgnored private var moving: Set<String> = []
+    @ObservationIgnored private var pictureSequence = 0
     private(set) var refreshingScreens: Set<String> = []
     private(set) var screenDeadlines: [String: Date] = [:]
     // 전송·완료에는 screens의 ready만 사용한다. 일시 오류 때 보이는 그림은 기한을 연장하지 않는다.
@@ -526,10 +535,66 @@ final class SecureInputCenter {
         }
     }
 
-    private func clearPreview(_ id: String) {
+    /// 유지하던 화면을 버린다. `keepImage`면 곧 새 상태가 그림을 정하므로 그림은 그대로 둔다(빈 화면 없이 교체).
+    private func clearPreview(_ id: String, keepImage: Bool = false) {
         previewTimers.removeValue(forKey: id)?.cancel()
         if previews[id] != nil { previews[id] = nil }
-        if decodedScreens[id] != nil { decodedScreens[id] = nil }
+        if !keepImage { dropImage(id) }
+    }
+
+    /// 그림을 메모리에서 지운다(제출·취소·만료·권한 상실과 같은 비밀 유지 규칙).
+    private func dropImage(_ id: String) {
+        shownImages[id] = nil
+        moving.remove(id)
+        pipelines[id]?.reset(keepImage: false)
+        if screenSizes[id] != nil { screenSizes[id] = nil }
+    }
+
+    /// 요청의 그림 표시. 그림을 받은 적이 없으면 nil이다.
+    func screenPipeline(_ id: String) -> BrowserFramePipeline? { pipelines[id] }
+
+    /// 시험·보관 확인용: 지금 보이는 그림(관측하지 않는다).
+    func screenImage(_ id: String) -> CGImage? { pipelines[id]?.image }
+
+    private func pipeline(for id: String) -> BrowserFramePipeline {
+        if let pipeline = pipelines[id] { return pipeline }
+        let pipeline = BrowserFramePipeline()
+        let sync: @MainActor () -> Void = { [weak self] in self?.syncSize(id) }
+        pipeline.onFirstImage = sync
+        pipeline.onImageSizeChange = sync
+        pipelines[id] = pipeline
+        return pipeline
+    }
+
+    private func syncSize(_ id: String) {
+        let size = pipelines[id]?.imageSize
+        if screenSizes[id] != size { screenSizes[id] = size }
+    }
+
+    /// 입력 가능한 화면·읽기 전용 미리보기의 PNG를 보인다. 같은 그림이면 아무것도 바꾸지 않는다.
+    private func show(_ id: String, _ decoded: BrowserFrameImage?) {
+        moving.remove(id)
+        guard let decoded else {
+            dropImage(id)
+            return
+        }
+        guard !decoded.same(as: shownImages[id]) || pipelines[id]?.image == nil else { return }
+        shownImages[id] = decoded
+        pictureSequence += 1
+        pipeline(for: id).show(decoded.image, seq: pictureSequence)
+    }
+
+    /// 움직이는 동안의 표시 전용 그림(JPEG일 수 있음). 파이프라인이 메인 밖에서 풀고 최신 한 장만 그린다.
+    private func showMoving(_ id: String, _ preview: SecureScreenPreview) {
+        moving.insert(id)
+        shownImages[id] = nil
+        pictureSequence += 1
+        pipeline(for: id).submit(preview.image, seq: pictureSequence)
+    }
+
+    /// 움직이는 동안의 표시 전용 그림인가. 기존 읽기 전용 미리보기(`state: preview`)는 PNG이고 스크롤 순번이 없다.
+    private static func isMoving(_ preview: SecureScreenPreview) -> Bool {
+        preview.imageFormat == .jpeg || preview.scrollID != nil
     }
 
     /// 카드 한 장에서만 반복한다. 승인 대기 중에도 최신 확인 번호를 받는다.
@@ -674,7 +739,18 @@ final class SecureInputCenter {
                          deadline: Date, afterInput: Bool) async {
         let id = item.id
         guard loadTokens[id] == token, !expireScreen(item) else { return }
-        let decoded = await BrowserFrameImage.prepare(state, previous: decodedScreens[id])
+        if case .preview(let preview) = state, Self.isMoving(preview),
+           case .ready(let frame, _) = screens[id], frame.origin == preview.origin {
+            receiveMoving(preview, item: item, deadline: deadline)
+            return
+        }
+        var decoded: BrowserFrameImage?
+        switch state {
+        case .frame(let frame): decoded = await BrowserFrameImage.prepare(frame.preview, previous: shownImages[id])
+        case .preview(let preview) where !Self.isMoving(preview):
+            decoded = await BrowserFrameImage.prepare(preview, previous: shownImages[id])
+        default: break
+        }
         guard loadTokens[id] == token, !expireScreen(item) else { return }
         if refreshingScreens.contains(id) { refreshingScreens.remove(id) }
         guard !Task.isCancelled, now() < deadline else {
@@ -682,20 +758,22 @@ final class SecureInputCenter {
             screens[id] = .message(Self.screenExpired)
             return
         }
-        screenDeadlines[id] = deadline
-        if previews[id] != nil { clearPreview(id) }
+        if screenDeadlines[id] != deadline { screenDeadlines[id] = deadline }
+        if previews[id] != nil { clearPreview(id, keepImage: true) }
         switch state {
         case .waiting:
             resetQueue(id)
-            decodedScreens[id] = nil
-            screens[id] = .waiting
+            dropImage(id)
+            if case .waiting = screens[id] {} else { screens[id] = .waiting }
         case .preview(let preview):
             resetQueue(id)
-            decodedScreens[id] = decoded
-            screens[id] = .preview(origin: preview.origin)
+            if Self.isMoving(preview) { showMoving(id, preview) } else { show(id, decoded) }
+            if case .preview(let origin) = screens[id], origin == preview.origin {} else {
+                screens[id] = .preview(origin: preview.origin)
+            }
         case .confirm(let origin, let confirmationID):
             resetQueue(id)
-            decodedScreens[id] = nil
+            dropImage(id)
             screens[id] = .confirm(origin: origin, confirmationID: confirmationID)
         case .frame(let frame):
             if case .ready(let previous, _) = screens[id] {
@@ -721,13 +799,40 @@ final class SecureInputCenter {
             }
             if let proof = frame.scrollID, let sequence = frame.scrollSeq {
                 if wheels[id] == nil { wheels[id] = ScreenWheel(id: proof, sequence: sequence) }
-                wheels[id]?.receive(sequence: sequence, frameID: frame.frameID)
+                wheels[id]?.receive(sequence: sequence, verified: true)
             }
-            decodedScreens[id] = decoded
-            screens[id] = .ready(frame, until: deadline)
+            show(id, decoded)
+            // 같은 화면·같은 기한이면 다시 쓰지 않는다.
+            if case .ready(let current, let until) = screens[id], current == frame, until == deadline {} else {
+                screens[id] = .ready(frame, until: deadline)
+            }
             if consumedFrames[id] != frame.frameID { consumedFrames[id] = nil }
             drainInputs(item)
         }
+    }
+
+    /// 입력 가능한 화면을 보던 중 움직이는 동안의 표시 전용 그림이 왔다. 상태(`screens`)와 배지·버튼은 그대로 두고
+    /// 그림과 스크롤 반영 순번만 받는다. 휠은 계속 보낼 수 있고 클릭·키는 다음 입력 가능한 화면을 기다린다.
+    private func receiveMoving(_ preview: SecureScreenPreview, item: SecureInputRequest, deadline: Date) {
+        let id = item.id
+        if refreshingScreens.contains(id) { refreshingScreens.remove(id) }
+        if previews[id] != nil { clearPreview(id, keepImage: true) }
+        // 연결 기한은 그림마다 다시 쓰지 않고 1초 이상 늘어날 때만 갱신한다(화면을 그림마다 다시 그리지 않게).
+        if case .ready(let frame, let until) = screens[id], deadline.timeIntervalSince(until) >= 1 {
+            screens[id] = .ready(frame, until: deadline)
+            screenDeadlines[id] = deadline
+        }
+        showMoving(id, preview)
+        if let proof = preview.scrollID, let sequence = preview.scrollSeq {
+            if let wheel = wheels[id], wheel.id != proof {
+                // 증명이 바뀌었다. 같은 문서에서 기다리던 타자만 남긴다.
+                wheels[id] = nil
+                pendingInputs[id]?.removeAll { !$0.isTyping }
+            }
+            if wheels[id] == nil { wheels[id] = ScreenWheel(id: proof, sequence: sequence) }
+            wheels[id]?.receive(sequence: sequence, verified: false)
+        }
+        drainInputs(item)
     }
 
     @discardableResult
@@ -760,7 +865,8 @@ final class SecureInputCenter {
             guard (-800...800).contains(delta), delta != 0,
                   (0..<1).contains(point.x), (0..<1).contains(point.y) else { return false }
         }
-        if case .click = input, controlling.contains(id) || refreshingScreens.contains(id) ||
+        // 움직이는 동안의 그림(표시 전용)으로는 클릭하지 않는다.
+        if case .click = input, controlling.contains(id) || refreshingScreens.contains(id) || moving.contains(id) ||
             consumedFrames[id] != nil || wheels[id]?.awaitingFrame == true || pendingInputs[id]?.isEmpty == false {
             notice = "화면 갱신 중이라 클릭하지 않았습니다. 갱신 후 화면을 확인하세요."
             return false
@@ -812,7 +918,8 @@ final class SecureInputCenter {
             }
             while case .ready(let frame, _) = screens[id], consumedFrames[id] == nil,
                   let input = pendingInputs[id]?.first {
-                if !input.isWheel && wheels[id]?.awaitingFrame == true { return }
+                // 클릭·키는 처리 순번이 반영된 입력 가능한 화면에서만 보낸다. 휠은 이어서 보낸다.
+                if !input.isWheel && (wheels[id]?.awaitingFrame == true || moving.contains(id)) { return }
                 pendingInputs[id]?.removeFirst()
                 await applyScreen(item, frameID: frame.frameID, input: input, keepFrame: true)
             }
@@ -826,7 +933,7 @@ final class SecureInputCenter {
         guard case .ready(let current, _) = screens[id], current.frameID == frameID,
               consumedFrames[id] != frameID else { return }
         if case .wheel(let distance, let point) = input, let wheel = wheels[id] {
-            guard let sequence = wheel.reserve(frameID: frameID) else {
+            guard let sequence = wheel.reserve() else {
                 resetQueue(id)
                 screens[id] = .message(Self.screenChanged)
                 return
@@ -837,7 +944,7 @@ final class SecureInputCenter {
             }
             return
         }
-        guard wheels[id]?.awaitingFrame != true else { return }
+        guard wheels[id]?.awaitingFrame != true, !moving.contains(id) else { return }
         if keepFrame { consumedFrames[id] = frameID }
         await sendScreen(item, keepFrame: keepFrame) { client, control in
             switch input {
@@ -1007,7 +1114,13 @@ final class SecureInputCenter {
         previewTimers.values.forEach { $0.cancel() }
         previewTimers.removeAll()
         previews.removeAll()
-        decodedScreens.removeAll()
+        // 그림 표시도 지운다(보이던 레이어의 그림까지 비운다).
+        let shown = pipelines
+        pipelines.removeAll()
+        shown.values.forEach { $0.reset(keepImage: false) }
+        shownImages.removeAll()
+        moving.removeAll()
+        if !screenSizes.isEmpty { screenSizes = [:] }
         activeUntil.removeAll()
         controls.removeAll()
         screenDeadlines.removeAll()
@@ -1027,6 +1140,7 @@ final class SecureInputCenter {
         sendTokens[id] = nil
         resetQueue(id)
         clearPreview(id)
+        pipelines.removeValue(forKey: id)?.reset(keepImage: false)
         activeUntil[id] = nil
         controls[id] = nil
         screenDeadlines[id] = nil
@@ -1043,7 +1157,12 @@ final class SecureInputCenter {
     /// 시험이 메모리에 그림 자료가 남았는지 본다.
     var holdsPictureData: Bool {
         !pictureKeys.isEmpty || !selections.isEmpty || !images.isEmpty || !screens.isEmpty
-            || !previews.isEmpty || !decodedScreens.isEmpty
+            || !previews.isEmpty || hasScreenImages
+    }
+
+    /// 요청별 그림 표시에 그림이 남았는가.
+    var hasScreenImages: Bool {
+        !screenSizes.isEmpty || !shownImages.isEmpty || pipelines.values.contains { $0.image != nil }
     }
 
     // MARK: 표시 도우미
