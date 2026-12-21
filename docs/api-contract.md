@@ -103,7 +103,11 @@
 - **툴셋(선택 표면):** 켬 상태는 `profiles.describe {name}`의 `toolsets[{name, enabled}]`(Hermes `hermes tools` 체크리스트와 같은 목록), 켜기·끄기는 `profiles.configure {name, enabled_toolsets: [이름…]}`(그 프로필의 `platform_toolsets.cli`를 그 목록으로 바꾼다). 연결 여부 `configured`는 공개 `tools.registry.registry.get_available_toolsets()` 표로 정한다(키·요구 사항이 갖춰졌는지). 그 표에 있는 툴셋의 `available`이 `true`가 아닐 때만 `configured: false`이고, 표에 없는 툴셋이나 레지스트리를 읽지 못한 경우는 `configured: true`로 본다. 그 표에는 지금 프로세스에서 모듈이 import된 툴셋만 실리므로, 표에 없다는 것만으로 연결이 필요하다고 볼 수 없기 때문이다(고용의 `configured`와 같은 원칙). 툴셋 설명 `description`은 Hermes의 툴셋 설명을 쓰지 않고 플러그인의 한국어 표(`plugin/hejo_app/toolset_guide.py`의 `TOOLSET_GUIDE`, `describe(name)`)에서만 온다(6절 **직원 정보**).
 - **스킬:** 목록은 공개 `tools.skills_tool.find_all_skills(skip_disabled=True)`(그 프로필 홈 범위에서), 켬 상태는 그 프로필 설정 `skills.disabled`에 없으면 켬. 켜기·끄기는 공개 `hermes_cli.config`로 `skills.disabled`를 고쳐 저장한다.
 - **모델 목록:** `model.options {}`(직원 프로필의 연결에서) → `{providers:[{slug, name, models:[id…], is_current, capabilities?, authenticated?, is_user_defined?, auth_type?, usage?}], model, provider}`. 모델별 컨텍스트 한도는 `capabilities[<id>].context_window`가 있을 때만 쓰고 없으면 `hejo_app /models`의 `context_window`는 `null`이다.
-  - 구독 로그인 경로 판정은 기본 제공자 `anthropic`·`openai-codex` 중 `authenticated`가 참이고 사용자 정의가 아니며 현재 `usage.windows`에 유한한 숫자 `used_percent`가 있을 때만 참이다(0 포함, 불리언 제외). API 키 인증 표시, 상충하거나 잘못된 정보, 복수 계정(`accounts`), 과거 값(`last_known`), 사용 불가(`unavailable`), 주문형 안내만 있거나 근거가 없으면 거짓이다. 계정별 사용량 자료를 앱에 전달하거나 저장하지 않는다.
+  - 구독 로그인 경로 판정은 기본 제공자 `anthropic`·`openai-codex` 중 `authenticated`가 참이고 사용자 정의가 아니며 `usage`에 사용량 근거가 아래 셋 중 정확히 한 모양으로 있을 때만 참이다. 유효한 창 목록은 비어 있지 않고 모든 창의 `used_percent`가 유한한 숫자인 목록이다(0 포함, 불리언 제외).
+    - 현재 값: `usage.windows`가 유효한 창 목록이고 `last_known`·`accounts`가 없다.
+    - 과거 값: `usage.windows`가 없거나 비었고 `usage.last_known.windows`가 유효한 창 목록이며 `accounts`가 없다(사용량 새로고침이 실패하거나 제한된 동안 Hermes가 보내는 모양).
+    - 복수 계정: `usage.windows`가 없거나 비었고 `last_known`이 없으며 `usage.accounts`가 비어 있지 않은 객체 목록이고, 그중 하나 이상이 `state`가 `unavailable`이 아니면서 `windows`가 유효한 창 목록이다(나머지 계정은 수치가 없어도 된다).
+  - API 키 인증 표시, 세 모양이 섞이거나 잘못된 정보, 사용 불가(`unavailable`), 주문형 안내만 있거나 근거가 없으면 거짓이다. 판정은 `is_current`와 무관하다. 계정별 사용량 자료를 앱에 전달하거나 저장하지 않는다.
 
 ### 1.5 세션·턴·스트림·허락·질문 (소스·실행, `hermes-gateway-v1`)
 
@@ -901,7 +905,7 @@ image(job_id, image_id, 선택 tab)는 읽기 전용이며 revision을 바꾸지
 
 **모델** `GET /models?agent=<profile>` → `{agent, current: {provider, id} | null, models: [{provider, provider_name, id, label, context_window: int | null, subscription_route?: bool}]}`. 출처는 직원별 Hermes `model.options`(1.4절)이다. `agent`가 없으면 `400`, Hermes에 없는 프로필이면 `404 profile_not_found`.
 
-서버는 원본 목록과 현재 선택을 유지하고 각 모델에 조회 당시 제공자의 구독 로그인 경로 판정을 넣는다. 앱은 `subscription_route`가 참인 모델만 추천한다. 거짓, 누락(이전 서버), null은 추천에서 제외한다. 사용량 정보가 늦게 도착하면 재조회로 갱신한다. 이 값은 모델별 추가 요금이나 실행 시 결제 방식을 보장하지 않는다.
+서버는 원본 목록과 현재 선택을 유지하고 각 모델에 조회 당시 제공자의 구독 로그인 경로 판정을 넣는다. 앱은 `subscription_route`가 참인 모델과, 그 화면이 현재 모델로 보이는 값과 제공자가 같은 모델을 추천한다(입력창은 주제에 지정한 모델, 없으면 직원 기본 모델, 없으면 `current`. 직원 설정은 직원 기본 모델). 현재 제공자의 모델은 판정이 거짓이어도(API 키 로그인 포함) 추천한다. 그 밖의 거짓, 누락(이전 서버), null은 추천에서 제외한다. 사용량 정보가 늦게 도착하면 재조회로 갱신한다. 이 값은 모델별 추가 요금이나 실행 시 결제 방식을 보장하지 않는다.
 
 **컨텍스트** `GET /topics/{topic_id}/agents/{profile}/context` → `{topic_id, profile, used int | null, limit int | null, percent int | null, estimated bool | null, source: "hermes_usage" | "model_info" | null, updated_at | null}`. `used`는 그 세션이 마지막으로 보고한 `context_used`, `limit`은 `context_max`, 없으면 `GET /api/model/info`의 `effective_context_length`(0이면 모름). 모르면 해당 값이 `null`이고 오류가 아니다(`200`). 첫 턴 전에는 `used`가 `null`이다.
 
