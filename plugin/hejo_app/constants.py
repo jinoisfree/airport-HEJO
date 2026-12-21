@@ -107,6 +107,8 @@ HEAD_TOOLSET = "hejo_head"                       # 도구·툴셋 이름(헤드�
 HEAD_META_KEY = "head"                           # `meta`의 헤드 지정·정리 상태(JSON)
 HIRE_TEMPLATE_META_KEY = "hire_template"         # `meta`의 고용 템플릿 프로필 이름("" 또는 없음 = 기본 프로필 복제)
 HEAD_GUIDE_MARKER = "[HEJO 헤드 안내]"           # 헤드 안내의 첫 줄(9.7절)
+HIRE_PROFILE = "hejo-hire"
+MEMORY_PROFILE = "hejo-memory"
 HEAD_USAGE_DAYS = 30
 
 HEAD_GUIDE_GEN = 5                               # 헤드 안내문의 판 번호. 안내문 뜻을 바꿀 때 올린다(저장된 값과 다르면 다시 붙인다)

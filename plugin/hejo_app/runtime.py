@@ -205,6 +205,8 @@ def _build_head(store: Store, runner: HermesRunner, clock: Clock, service: Servi
                 post=lambda request: service.head_desk.report(request),
                 wake=lambda request: service.head_desk.wake(request),
                 guard_ready=guard_ready, wake_enter=wake_enter, wake_exit=wake_exit)
+    head.worker.admin = service.admin
+    head.worker.internal_conflicts = service.internal_conflicts
     service.head_desk = HeadDesk(service, head)
     service.views.head_links = head.relay.links  # 헤드 답의 위임 줄(계약 5절 `Message.delegations`)
     try:

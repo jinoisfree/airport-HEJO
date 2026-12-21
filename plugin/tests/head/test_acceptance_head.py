@@ -1076,7 +1076,7 @@ async def test_t15_hire_template_clone_source_hidden_everywhere_and_errors(tmp_p
         template = await _template_id(env)
         assert await env.ok(await env.get("/hire-template")) == {"profile": ""}
         await env.ok(await env.post("/hire", {"template": template, "name": "luna"}), 201)
-        assert env.fake.calls_of("create_profile")[-1]["clone_from"] == "default"  # 미지정이면 기본 프로필 복제
+        assert env.fake.calls_of("create_profile")[-1]["clone_from"] == "hejo-hire"  # 미지정이면 고용 전용 프로필 복제
         assert await env.ok(await env.put("/hire-template", {"profile": "blank"})) == {"profile": "blank"}
         assert await env.ok(await env.get("/hire-template")) == {"profile": "blank"}
         await env.ok(await env.post("/hire", {"template": template, "name": "kai"}), 201)
@@ -1111,7 +1111,7 @@ async def test_t15_hire_template_clone_source_hidden_everywhere_and_errors(tmp_p
         assert len(env.fake.calls_of("create_profile")) == created and "zed" not in env.fake.profiles
         assert await env.ok(await env.put("/hire-template", {"profile": ""})) == {"profile": ""}
         await env.ok(await env.post("/hire", {"template": template, "name": "zed"}), 201)
-        assert env.fake.calls_of("create_profile")[-1]["clone_from"] == "default"
+        assert env.fake.calls_of("create_profile")[-1]["clone_from"] == "hejo-hire"
 
 
 # -- REQ-HEAD-16 정리 담당 프로필 ---------------------------------------------------------------------------------------
@@ -1146,8 +1146,8 @@ async def test_t16_memory_profile_runs_maintenance_is_hidden_and_pauses_when_mis
 
         cleared = await env.ok(await env.put("/head", {"profile": HEAD, "revision": revision, "memory_profile": ""}))
         assert cleared["memory_profile"] == "" and cleared["memory"]["paused"] is False
-        env.fake.script(HEAD, reply(summary("헤드 프로필이 쓴 요약")))
+        env.fake.script("hejo-memory", reply(summary("전용 프로필이 쓴 요약")))
         await env.runtime.head.worker.drain()
         maint = [c for c in env.fake.calls_of("open_session") if c["title"] == HEAD_MAINT_SESSION_TITLE]
-        assert [c["profile"] for c in maint] == [SCRIBE, HEAD]  # 미지정이면 헤드 프로필의 정리 전용 세션
-        assert "헤드 프로필이 쓴 요약" in [m["line"] for m in await memory(env)]
+        assert [c["profile"] for c in maint] == [SCRIBE, "hejo-memory"]  # 미지정이면 정리 전용 프로필
+        assert "전용 프로필이 쓴 요약" in [m["line"] for m in await memory(env)]

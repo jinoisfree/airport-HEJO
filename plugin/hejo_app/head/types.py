@@ -700,7 +700,7 @@ class PurgePlan:
 
 
 class ScopeP(Protocol):
-    """`scope.Scope(mem)`가 구현한다. 값의 읽기·쓰기와 판정만 한다(Hermes를 부르지 않고 다른 역할과의 겹침을 보지 않는다)."""
+    """`scope.Scope(mem)`가 구현한다. 관리 범위와 정리 담당을 결정한다. 역할 충돌은 서비스에서 받는다."""
 
     @property
     def approval_epoch(self) -> int: ...
@@ -708,6 +708,7 @@ class ScopeP(Protocol):
     def head(self) -> str:
         """지금의 헤드 프로필("" = 미지정)."""
         ...
+    def resolve_maintenance(self, admin, known: set[str], conflicts: set[str]) -> tuple[str, str | None]: ...
     def memory_profile(self) -> str:
         """정리 턴이 돌 프로필: `state.memory_profile`이 있으면 그것, 없으면 헤드. 헤드가 없으면 ""."""
         ...

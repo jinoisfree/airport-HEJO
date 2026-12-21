@@ -176,7 +176,7 @@ class HermesRunner(Protocol):
 
 
 class HermesAdmin(Protocol):
-    def create_profile(self, name: str, *, description: str | None, clone_from: str = "default") -> None:
+    def create_profile(self, name: str, *, description: str | None, clone_from: str | None = "default") -> None:
         """새 프로필을 만든다. `clone_from`은 복제 원본 프로필(고용 템플릿, 기본은 default)."""
         ...
 

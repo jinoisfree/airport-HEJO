@@ -56,7 +56,7 @@ async def test_hire_creates_profile_enables_configured_tools_lists_unconfigured_
             "toolsets_enabled": ["terminal", "file"], "toolsets_unavailable": [], "needs_connection": [{"toolset": "code_execution"}],
             "skills_enabled": [], "skills_unavailable": [],
         }
-        assert fake.calls_of("create_profile") == [{"name": "atlas2", "description": "코드를 읽고 고칩니다.", "clone_from": "default"}]
+        assert fake.calls_of("create_profile")[-1] == {"name": "atlas2", "description": "코드를 읽고 고칩니다.", "clone_from": "hejo-hire"}
         enabled = {c["name"] for c in fake.calls_of("set_toolset") if c["enabled"] and c["profile"] == "atlas2"}
         assert enabled == {"terminal", "file"}  # 연결이 필요한 도구는 켜지 않고 목록으로만 알린다
         member = (await env.ok(await env.get(f"/projects/{project['id']}")))["members"][0]

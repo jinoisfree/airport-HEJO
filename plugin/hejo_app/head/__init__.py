@@ -234,7 +234,10 @@ class HeadDesk:
     async def get(self) -> dict[str, Any]:
         """`Head`(계약 5절). 관제실을 지금 지정에 맞춘 뒤(지정돼 있는데 없으면 만든 뒤) 그 id를 싣는다(V7.6)."""
         project = await self._sync_space()
-        return {**self.head.api.head_view(await self._tool()), "project_id": project}
+        view = self.head.api.head_view(await self._tool())
+        if reason := self.head.worker.fallback_reason:
+            view["memory"]["fallback_reason"] = reason
+        return {**view, "project_id": project}
 
     async def _sync_space(self, known: dict | None = None) -> str | None:
         """관제실(계약 6절 **관제실**)의 구성원·담당을 **지금** 헤드 지정에 맞추고 관제실 id(없으면 `None`)를 돌려준다.
@@ -272,6 +275,8 @@ class HeadDesk:
             raise errors.revision_conflict(state.revision)
         previous = state.profile
         if profile:
+            if profile != previous and profile in svc._internal_profiles(known):
+                raise errors.role_conflict(profile, svc._role(profile) or "memory_profile")
             if profile == memory_profile:
                 raise errors.role_conflict(profile, "memory_profile")
             if profile == hire_template.get(svc.store):

@@ -68,7 +68,7 @@ struct PluginSettingsAPI: SettingsServerAPI {
             let result = try await client.hire(template: template, name: name, displayName: displayName, projectID: nil)
             return SettingsHireResult(
                 profile: result.profile.name, displayName: result.profile.displayName,
-                needsConnection: result.needsConnection.map(\.toolset))
+                needsConnection: result.needsConnection.map(\.toolset), fallbackReason: result.fallbackReason)
         }
     }
 

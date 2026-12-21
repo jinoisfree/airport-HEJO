@@ -88,6 +88,9 @@ import Testing
         #expect(rows[6].value == ControlRoomSettingsText.pauseReason("rate_limit"))
         let running = ControlRoomSettingsText.statusRows(HeadMemoryStatus(items: 0, queued: 0, failed: 0, gen: 1, paused: false))
         #expect(running.last?.value == "아니요")
+        let fallback = HeadMemoryStatus(items: 0, queued: 0, failed: 0, gen: 1, paused: false,
+                                        fallbackReason: "internal_profile_unavailable")
+        #expect(ControlRoomSettingsText.statusRows(fallback).last?.value.contains("헤드가 별도 세션") == true)
     }
 
     // MARK: 정리 담당
@@ -97,7 +100,7 @@ import Testing
         api.headState.profile = "default"
         api.members = ["writer"]
         await model.load()
-        #expect(model.memoryProfileCandidates.first == ControlRoomCandidate(profile: "", title: ControlRoomSettingsText.headSelfMemory))
+        #expect(model.memoryProfileCandidates.first == ControlRoomCandidate(profile: "", title: "자동 (hejo-memory)"))
         #expect(!model.memoryProfileCandidates.contains { $0.profile == "default" }, "헤드는 정리 담당 후보가 아니다")
 
         // 프로젝트 구성원을 고르면 409 role_conflict → 한국어 안내, 지정은 그대로.
@@ -120,7 +123,7 @@ import Testing
         #expect(!model.agents.contains { $0.profile == "keeper" })
         #expect(model.memoryProfileCandidates.contains { $0.profile == "keeper" })
 
-        // 헤드 자신(기본)으로 돌리기는 확인 없이 빈 값으로 보낸다.
+        // 자동으로 돌리기는 확인 없이 빈 값으로 보낸다.
         let asked = confirmation.asked.count
         await model.setMemoryProfile("")
         #expect(confirmation.asked.count == asked)
@@ -260,7 +263,7 @@ import Testing
         await model.loadHireTemplate()
         #expect(model.hireTemplate == "")
         let candidates = model.hireTemplateCandidates(agents: model.agents)
-        #expect(candidates.first == ControlRoomCandidate(profile: "", title: ControlRoomSettingsText.hireTemplateNone))
+        #expect(candidates.first == ControlRoomCandidate(profile: "", title: "자동 (hejo-hire)"))
         #expect(!candidates.contains { $0.profile == "default" }, "헤드는 고용 템플릿 후보가 아니다")
 
         // 구성원 → 409 role_conflict 안내, 값은 그대로.

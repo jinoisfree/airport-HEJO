@@ -9,8 +9,8 @@ enum ControlRoomSettingsText {
     static let releaseTitle = "헤드를 해제할까요?"
     static let releaseNote = "해제해도 헤드 기억과 관제실의 지난 대화는 남아요. 기억 주입·자동 정리만 멈추고, 다시 지정하면 그대로 이어 써요."
     static let unassigned = "지정 안 함"
-    static let headSelfMemory = "헤드 자신(기본)"
-    static let memoryProfileHint = "다른 프로필을 고르면 정리 턴이 그 프로필의 정리 전용 세션에서 돌아요. 프로젝트에 들지 않은 프로필만 정리 담당이 될 수 있어요."
+    static let automaticMemory = "자동 (hejo-memory)"
+    static let memoryProfileHint = "자동으로 두면 기억 정리 전용 프로필을 필요할 때 만들어요. 사용할 수 없으면 헤드가 별도 세션에서 정리해요. 직접 지정할 때는 프로젝트에 속하지 않은 프로필을 골라 주세요."
     static let hiddenRolesNote = "정리 담당과 고용 템플릿으로 정한 프로필은 직원 목록과 구성원 후보에 나오지 않아요."
     static let revisionConflict = "다른 곳(채팅 등)에서 헤드 지정이 먼저 바뀌었어요. 지금 값을 다시 불러왔으니 확인하고 다시 골라 주세요."
     static let scopeExplain = "켬 = 관제탑이 이 직원의 대화를 기억하고 이 직원에게 일을 연결해요. 기본은 켬이에요."
@@ -27,9 +27,9 @@ enum ControlRoomSettingsText {
     static let rebuildStarted = "기억 다시 만들기를 시작했어요. 정리 상태에서 진행을 볼 수 있어요."
     static let headNotAssigned = "헤드를 먼저 지정해 주세요."
     static let requestConflict = "같은 요청이 다른 내용으로 이미 있어요. 잠시 뒤 다시 눌러 주세요."
-    static let hireTemplateNone = "지정 안 함(기본 프로필 복제)"
-    static let hireTemplateNote = "새 직원은 이 프로필을 복제해 만들어요. 헤드의 성격·기억이 새 직원에게 복사되지 않게 해요. 비우면 기본 프로필을 복제해요."
-    static let hireTemplateMissing = "지정된 고용 템플릿 프로필이 Hermes에 없어요. 다른 프로필을 고르거나 비워 주세요."
+    static let hireTemplateNone = "자동 (hejo-hire)"
+    static let hireTemplateNote = "새 직원을 만들 때 선택한 프로필을 복제해요. 자동으로 두면 고용 전용 프로필을 필요할 때 만들고, 사용할 수 없으면 기본 프로필을 복제해요."
+    static let hireTemplateMissing = "지정된 고용 템플릿 프로필이 Hermes에 없어요. 다른 프로필을 고르거나 자동을 선택해 주세요."
     static let profileMissing = "Hermes에 없는 프로필이에요. 목록을 다시 불러왔어요."
     static let hireTemplateLink = "고용 템플릿은 직원 탭에서 정해요"
     static func internalRoleTitle(_ role: String) -> String { "\(role)으로 정할까요?" }
@@ -121,7 +121,7 @@ enum ControlRoomSettingsText {
         return formatter.string(from: date)
     }
 
-    /// 정리 상태 표의 줄(숫자와 시각만).
+    /// 정리 상태 표의 줄.
     static func statusRows(_ memory: HeadMemoryStatus) -> [ControlRoomStatusRow] {
         var rows = [
             ControlRoomStatusRow(label: "기억", value: "\(memory.items)건"),
@@ -133,6 +133,10 @@ enum ControlRoomSettingsText {
         ]
         rows.append(ControlRoomStatusRow(
             label: "일시 정지", value: memory.paused ? pauseReason(memory.pauseReason) : "아니요"))
+        if memory.fallbackReason == "internal_profile_unavailable" {
+            rows.append(ControlRoomStatusRow(
+                label: "정리 담당", value: "전용 프로필을 사용할 수 없어 헤드가 별도 세션에서 정리해요."))
+        }
         return rows
     }
 }
@@ -181,7 +185,7 @@ struct ProactiveClockTime: Equatable, Hashable, Sendable {
     }
 }
 
-/// 고르기 목록의 한 줄. `profile`이 빈 값이면 '지정 안 함'·'헤드 자신' 같은 기본 자리다.
+/// 고르기 목록의 한 줄. `profile`이 빈 값이면 '지정 안 함'·'자동' 같은 기본 자리다.
 struct ControlRoomCandidate: Equatable, Identifiable {
     var profile: String
     var title: String
@@ -480,9 +484,9 @@ final class ControlRoomSettingsModel: ObservableObject {
         return list
     }
 
-    /// 정리 담당 후보: 헤드 자신(기본) + 헤드가 아닌 직원 + (목록에 없으면) 지금 정리 담당.
+    /// 정리 담당 후보: 자동 + 헤드가 아닌 직원 + (목록에 없으면) 지금 정리 담당.
     var memoryProfileCandidates: [ControlRoomCandidate] {
-        var list = [ControlRoomCandidate(profile: "", title: ControlRoomSettingsText.headSelfMemory)]
+        var list = [ControlRoomCandidate(profile: "", title: ControlRoomSettingsText.automaticMemory)]
         list += agents.filter { $0.profile != headProfile }.map { ControlRoomCandidate(profile: $0.profile, title: $0.displayName) }
         if let current = head?.memoryProfile, !current.isEmpty, !list.contains(where: { $0.profile == current }) {
             list.insert(ControlRoomCandidate(profile: current, title: current), at: 1)
@@ -490,7 +494,7 @@ final class ControlRoomSettingsModel: ObservableObject {
         return list
     }
 
-    /// 고용 템플릿 후보: 지정 안 함 + 헤드가 아닌 직원 + (목록에 없으면) 지금 템플릿. 직원 탭은 자기 직원 목록을 넘긴다.
+    /// 고용 템플릿 후보: 자동 + 헤드가 아닌 직원 + (목록에 없으면) 지금 템플릿. 직원 탭은 자기 직원 목록을 넘긴다.
     func hireTemplateCandidates(agents source: [SettingsAgentSummary]) -> [ControlRoomCandidate] {
         var list = [ControlRoomCandidate(profile: "", title: ControlRoomSettingsText.hireTemplateNone)]
         list += source.filter { $0.profile != headProfile }.map { ControlRoomCandidate(profile: $0.profile, title: $0.displayName) }
@@ -515,7 +519,7 @@ final class ControlRoomSettingsModel: ObservableObject {
 
     func releaseHead() async { await assignHead("") }
 
-    /// 정리 담당을 고른다(빈 값은 헤드 자신의 정리 전용 세션). 다른 프로필은 내부 프로필이 되므로 먼저 확인한다.
+    /// 정리 담당을 고른다(빈 값은 자동). 다른 프로필은 내부 프로필이 되므로 먼저 확인한다.
     func setMemoryProfile(_ profile: String) async {
         guard let current = head, profile != current.memoryProfile else { return }
         if !profile.isEmpty {

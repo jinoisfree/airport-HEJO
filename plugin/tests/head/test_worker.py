@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 
 from fake_hermes import Approval, Complete, Delta, FakeHermes, Question, ToolStart, Usage
 from harness import async_test
+from hejo_app.head.scope import Scope
 from hejo_app.head.types import (
     JOB_SUMMARIZE,
     KIND_DECISION,
@@ -35,6 +37,10 @@ class StubScope:
 
     def memory_profile(self) -> str:
         return self._mp or self._head
+
+    def resolve_maintenance(self, admin, known, conflicts):
+        name = self.memory_profile()
+        return (name if name in known else ""), None
 
     def in_scope(self, m) -> bool:
         if m.author_kind == "agent":
@@ -92,11 +98,13 @@ class StubConsolidator:
         return {"run_id": "c_1", "dry_run": dry_run, "changes": []}
 
 
-def make(mem, clock, scope: StubScope | None = None, fake: FakeHermes | None = None, **kw):
+def make(mem, clock, scope: StubScope | Scope | None = None, fake: FakeHermes | None = None, **kw):
     fake = fake or FakeHermes()  # 예시 프로필 목록에 default가 있지만 시험이 직접 넣어 둔다
     fake.add_profile("default", "Default")
     summ = StubSummarizer()
     w = Worker(mem, scope or StubScope(), fake, summ, clock=clock, **kw)
+    w.admin = fake
+    w.internal_conflicts = set
     return w, fake, summ
 
 
@@ -395,7 +403,9 @@ async def test_interrupted_turn_releases_job(mem, seed, clock):
 async def test_memory_profile_runs_turns_there_and_pauses_when_missing(mem, seed, clock):
     fake = FakeHermes()
     fake.add_profile("keeper", "Keeper")
-    w, fake, _ = make(mem, clock, StubScope(memory_profile="keeper"), fake)
+    scope = Scope(mem)
+    scope.assign("default", "keeper")
+    w, fake, _ = make(mem, clock, scope, fake)
     tid = conversation(seed)
     fake.script("keeper", *OK)
     mem.enqueue(JOB_SUMMARIZE, tid)
@@ -420,6 +430,70 @@ async def test_memory_profile_runs_turns_there_and_pauses_when_missing(mem, seed
     assert await w.run_once() is True
     assert mem.state().pause_reason is None
     assert mem.cursor(tid) == 3
+    assert len(fake.calls_of("open_session")) == 2
+    assert not fake.calls_of("create_profile")
+    assert mem.state().memory_profile == "keeper"
+
+
+@async_test
+async def test_auto_maintenance_migrates_then_recreates_with_new_session(mem, clock):
+    scope = Scope(mem)
+    scope.assign("default", "")
+    mem.save_state(replace(mem.state(), maint_profile="default", maint_session_id="old"))
+    w, fake, _ = make(mem, clock, scope)
+    for text in ("이전", "재사용", "다시 만들기"):
+        if text == "다시 만들기":
+            del fake.profiles["hejo-memory"]
+        fake.script("hejo-memory", *OK)
+        assert await w.call_model(text) == "OK"
+    assert [(c["name"], c["clone_from"]) for c in fake.calls_of("create_profile")] == [
+        ("hejo-memory", None), ("hejo-memory", None)]
+    assert [c["profile"] for c in fake.calls_of("open_session")] == ["hejo-memory", "hejo-memory"]
+    first, second, third = [c["session"] for c in fake.calls_of("run_turn")]
+    assert first == second != third and first != "old"
+    assert mem.state().memory_profile == ""
+    assert w.fallback_reason is None
+
+
+@async_test
+async def test_auto_maintenance_falls_back_to_own_session_until_recovery(mem, clock, monkeypatch):
+    scope = Scope(mem)
+    scope.assign("default", "")
+    w, fake, _ = make(mem, clock, scope)
+
+    def unavailable(*args, **kwargs):
+        raise HermesError("비공개 오류")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(fake, "create_profile", unavailable)
+        fake.script("default", *OK)
+        assert await w.call_model("대체") == "OK"
+        assert w.fallback_reason == "internal_profile_unavailable"
+        assert fake.calls_of("open_session")[0]["title"] == "HEJO 기억 정리"
+    fake.script("hejo-memory", *OK)
+    assert await w.call_model("복구") == "OK"
+    assert w.fallback_reason is None
+    first, second = fake.calls_of("run_turn")
+    assert (first["profile"], second["profile"]) == ("default", "hejo-memory")
+    assert first["session"] != second["session"]
+
+
+@async_test
+async def test_retry_after_automatic_profile_recovery_includes_original_question(mem, clock, seed):
+    scope = Scope(mem)
+    scope.assign("default", "")
+    w, fake, _ = make(mem, clock, scope)
+    conflicts = iter([{"hejo-memory"}, set()])
+    w.internal_conflicts = lambda: next(conflicts)
+    fake.script("default", *BAD)
+    fake.script("hejo-memory", *OK)
+    tid = conversation(seed)
+    mem.enqueue(JOB_SUMMARIZE, tid)
+    assert await w.run_once()
+    first, second = fake.calls_of("run_turn")
+    assert (first["profile"], second["profile"]) == ("default", "hejo-memory")
+    assert second["text"] == "RETRY\n\n" + first["text"]
+    assert mem.cursor(tid) == 2
 
 
 @async_test
@@ -542,8 +616,8 @@ async def test_rebuild_topic_touches_only_that_topic(mem, seed, clock):
 async def test_rebuild_outdated_only_topics_with_old_generation(mem, seed, clock):
     w, _, _ = make(mem, clock)
     t1, t2 = conversation(seed), conversation(seed)
-    k1, g1, _ = _items(mem, t1, gen=0)
-    k2, g2, _ = _items(mem, t2, gen=1)
+    k1, g1, _ = _items(mem, t1, gen=1)
+    k2, g2, _ = _items(mem, t2, gen=2)
     mem.set_cursor(t1, 2)
     mem.set_cursor(t2, 2)
     job = w.request_rebuild("outdated", None, "req-3", "d")

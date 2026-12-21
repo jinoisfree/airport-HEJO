@@ -60,10 +60,11 @@ public struct HeadMemoryStatus: Sendable, Equatable, Codable {
     public var paused: Bool
     /// `paused`일 때 사유 코드(`rate_limit`·`memory_profile_missing`, 모르는 코드는 글자 그대로).
     public var pauseReason: String?
+    public var fallbackReason: String?
 
     public init(
         items: Int, queued: Int, failed: Int, lastSummaryAt: String? = nil, lastConsolidatedAt: String? = nil,
-        gen: Int, paused: Bool, pauseReason: String? = nil
+        gen: Int, paused: Bool, pauseReason: String? = nil, fallbackReason: String? = nil
     ) {
         self.items = items
         self.queued = queued
@@ -73,6 +74,7 @@ public struct HeadMemoryStatus: Sendable, Equatable, Codable {
         self.gen = gen
         self.paused = paused
         self.pauseReason = pauseReason
+        self.fallbackReason = fallbackReason
     }
 
     enum CodingKeys: String, CodingKey {
@@ -80,6 +82,7 @@ public struct HeadMemoryStatus: Sendable, Equatable, Codable {
         case lastSummaryAt = "last_summary_at"
         case lastConsolidatedAt = "last_consolidated_at"
         case pauseReason = "pause_reason"
+        case fallbackReason = "fallback_reason"
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -92,6 +95,7 @@ public struct HeadMemoryStatus: Sendable, Equatable, Codable {
         try c.encode(gen, forKey: .gen)
         try c.encode(paused, forKey: .paused)
         try c.encode(pauseReason, forKey: .pauseReason)
+        try c.encodeIfPresent(fallbackReason, forKey: .fallbackReason)
     }
 }
 

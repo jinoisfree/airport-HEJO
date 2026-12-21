@@ -1,6 +1,6 @@
 """헤드 지정 값과 헤드 관리 범위 판정(`ScopeP` 구현). 범위 판정은 이 모듈 한 곳에서만 한다.
 
-값의 읽기·쓰기와 판정만 한다. Hermes를 부르지 않고 다른 역할과의 겹침도 보지 않는다(검증은 부르는 쪽).
+명시 지정 검증은 부르는 쪽에서 한다. 자동 정리 담당 확보는 hire_template과 공유한다.
 저장은 생성자로 받은 `MemoryStoreP`로만 한다.
 """
 
@@ -8,6 +8,9 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+from .. import hire_template
+from ..constants import MEMORY_PROFILE
+from ..runner import HermesAdmin
 from .types import (
     PAUSE_MEMORY_PROFILE_MISSING,
     STATUS_REMOVED,
@@ -43,11 +46,23 @@ class Scope:
     def memory_profile(self) -> str:
         return _maint_owner(self._mem.state())
 
+    def resolve_maintenance(self, admin: HermesAdmin, known: set[str], conflicts: set[str]) -> tuple[str, str | None]:
+        """실제 정리 담당과 대체 사유를 정한다. 빈 결과는 정리 일시 정지다."""
+        state = self._mem.state()
+        if not state.profile:
+            return "", None
+        if state.memory_profile:
+            return (state.memory_profile if state.memory_profile in known else ""), None
+        available, reason = hire_template.ensure_internal(admin, MEMORY_PROFILE, known, conflicts)
+        if available:
+            return MEMORY_PROFILE, None
+        return (state.profile if state.profile in known else ""), reason
+
     def assign(self, profile: str, memory_profile: str) -> HeadState:
         with self._mem.txn():
             old = self._mem.state()
             new = replace(old, profile=profile, memory_profile=memory_profile, revision=old.revision + 1)
-            if _maint_owner(new) != _maint_owner(old):
+            if new.memory_profile != old.memory_profile or _maint_owner(new) != _maint_owner(old):
                 # 정리 담당이 바뀌면 정리 세션을 새로 열고, 정리 담당 때문에 멈춘 것은 푼다
                 new = replace(new, maint_profile="", maint_session_id="")
                 if new.pause_reason == PAUSE_MEMORY_PROFILE_MISSING:
@@ -143,5 +158,5 @@ class Scope:
 
 
 def _maint_owner(state: HeadState) -> str:
-    """정리 턴이 실제로 도는 프로필."""
+    """명시 담당 또는 자동 확보 실패 시 정리할 헤드."""
     return state.memory_profile or state.profile

@@ -1,17 +1,16 @@
-"""고용 템플릿(REQ-HEAD-15): 새 직원을 만들 때 복제할 원본 프로필 이름을 `meta`에 두고, 고용 때 쓸 복제 원본을 정한다.
-
-이 모듈은 자기 값의 읽기·쓰기와 복제 원본 결정만 한다. Hermes를 부르지 않고, 다른 역할과의 겹침 판정은 `service`가 한다.
-"""
+"""고용 템플릿 설정과 복제 원본 결정, 미지정 내부 역할의 전용 프로필 확보."""
 
 from __future__ import annotations
 
 from collections.abc import Collection
 
 from . import errors
-from .constants import HIRE_TEMPLATE_META_KEY
+from .constants import HIRE_PROFILE, HIRE_TEMPLATE_META_KEY, MEMORY_PROFILE
+from .runner import HermesAdmin, HermesError, HermesUnavailable
 from .store import Store
 
 DEFAULT_SOURCE = "default"
+_UNAVAILABLE = "internal_profile_unavailable"
 
 
 def get(store: Store) -> str:
@@ -32,11 +31,28 @@ def put(store: Store, profile: str) -> None:
             store.run("DELETE FROM meta WHERE key = ?", (HIRE_TEMPLATE_META_KEY,))
 
 
-def clone_source(store: Store, known: Collection[str]) -> str:
-    """고용 때 쓸 복제 원본. 미지정이면 기본 프로필, 지정됐는데 Hermes에 없으면 409(기본 프로필로 대신 복제하지 않는다)."""
+def ensure_internal(
+    admin: HermesAdmin, name: str, known: Collection[str], conflicts: Collection[str],
+) -> tuple[bool, str | None]:
+    """다른 역할과 겹치지 않는 전용 이름만 재사용하거나 원본 없이 만든다."""
+    if name not in (HIRE_PROFILE, MEMORY_PROFILE) or name in conflicts:
+        return False, _UNAVAILABLE
+    if name not in known:
+        try:
+            admin.create_profile(name, description=None, clone_from=None)
+        except (HermesError, HermesUnavailable):
+            return False, _UNAVAILABLE
+    return True, None
+
+
+def resolve_source(
+    store: Store, admin: HermesAdmin, known: Collection[str], conflicts: Collection[str],
+) -> tuple[str, str | None]:
+    """명시한 원본 소실은 409다. 자동 확보에 실패한 경우에만 기본 프로필을 쓴다."""
     profile = get(store)
-    if not profile:
-        return DEFAULT_SOURCE
-    if profile not in known:
-        raise errors.hire_template_missing(profile)
-    return profile
+    if profile:
+        if profile not in known:
+            raise errors.hire_template_missing(profile)
+        return profile, None
+    available, reason = ensure_internal(admin, HIRE_PROFILE, known, conflicts)
+    return (HIRE_PROFILE if available else DEFAULT_SOURCE), reason
