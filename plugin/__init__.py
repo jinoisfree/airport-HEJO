@@ -165,3 +165,47 @@ def register(ctx) -> None:
                           schema=VAULT_SCHEMA, handler=vault_handler(ctx, studio_home_profile, request_lock))
     except Exception:
         _log.warning("금고 잠금 요청 도구를 등록하지 못했습니다.")
+
+    _register_tool_guard(ctx)
+
+
+def _register_tool_guard(ctx) -> bool:
+    """먼저 말 걸기의 도구 관문(계약 1.9.1절 **도구 관문**): Hermes 공개 훅 `pre_tool_call` 하나를 등록한다.
+    등록에 성공한 프로필만 관문 준비 상태가 되고, 준비되지 않은 프로필의 헤드는 먼저 말을 걸지 않는다(6절 **먼저 말 걸기**의 시작 조건).
+    훅을 지원하지 않거나 등록이 실패하면 건너뛰고 기존 기능은 그대로다. 콜백은 예외를 밖으로 내지 않는다(Hermes는 훅의 예외를 거부로 보지 않는다)."""
+    register_hook = getattr(ctx, "register_hook", None)
+    if not callable(register_hook):
+        return False
+    try:
+        import sys
+        import types
+
+        from .hejo_app.constants import HEAD_GUARD_STATE_MODULE
+
+        profile = ctx.profile_name
+        if not (isinstance(profile, str) and profile):
+            return False
+        expected = Path(__file__).resolve().parent / "hejo_app" / "runtime.py"
+
+        def guard(tool_name=None, args=None, task_id=None, **kwargs):
+            try:
+                # 도구 중계와 같은 규칙: 대시보드가 불러온 런타임만 쓴다(깨우기 세션 표시가 거기에 있다).
+                runtime = sys.modules.get("hejo_app.runtime")
+                if runtime is None or Path(runtime.__file__).resolve() != expected:
+                    return None
+                return runtime.tool_guard(profile, kwargs.get("session_id"), tool_name)
+            except Exception:  # noqa: BLE001
+                return None
+
+        register_hook("pre_tool_call", guard)
+        # 준비 상태는 프로세스 공용 자리에 적는다(런타임이 아직 불러와지지 않았어도 된다. `runtime._guard_profiles`와 같은 자리).
+        state = sys.modules.get(HEAD_GUARD_STATE_MODULE)
+        if state is None or not isinstance(getattr(state, "profiles", None), set):
+            state = types.ModuleType(HEAD_GUARD_STATE_MODULE)
+            state.profiles = set()
+            sys.modules[HEAD_GUARD_STATE_MODULE] = state
+        state.profiles.add(profile)
+        return True
+    except Exception as exc:  # noqa: BLE001
+        _log.warning("도구 관문을 등록하지 못했습니다: %s", type(exc).__name__)
+        return False

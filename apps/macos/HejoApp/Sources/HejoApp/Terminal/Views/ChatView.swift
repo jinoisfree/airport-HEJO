@@ -354,7 +354,7 @@ struct MessageList: View {
             .onChange(of: growth, initial: true) { _, current in
                 handledGrowth = current
                 guard !focus, !latestRequested, !state.hasMoreBelow,
-                      MessageScrollPolicy.followsGrowth(topicID: topic.id, settledTopicID: settledTopicID, bottomVisible: viewport.bottom) else { return }
+                      MessageScrollPolicy.followsGrowth(topicID: topic.id, settledTopicID: settledTopicID, pinnedToBottom: viewport.bottom) else { return }
                 // 새 행이 실제 높이를 얻은 뒤에도 맨 아래를 맞춰야 한다. 최초 진입과 같은 보정을 거친다.
                 latestRequested = true
             }

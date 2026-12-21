@@ -10,6 +10,8 @@
 - 형제 구현은 생성자로 받는다: mem(`memory_store.MemoryStore`), scope, search, connector(`connect.Connector`), clean(지시문 거르기),
   files(`files.HeadFiles`, 헤드 저장소. 없으면 저장소 동작은 UNAVAILABLE).
 - 저장소 파일 행은 `{file_id, name, mime, size, source, created_at}`이고 디스크 경로를 넣지 않는다(handoff 4.5절).
+- (V7.8) `note`의 `record`·`remind_at`·`requested`와 `remind`로 다시 볼 날짜를 적는다. 깨우기 전달이 실행 중인 턴에서는
+  `WAKE_ACTIONS`(읽기)만 받는다(계약 1.9.1절 **다시 볼 날짜**·**깨우기 턴의 거절**).
 """
 
 from __future__ import annotations
@@ -19,11 +21,13 @@ import logging
 from itertools import zip_longest
 from typing import Any, Callable, Iterable
 
+from ..clock import normalize_ts
 from ..constants import (
     HEAD_MEMORY_GEN,
     HEAD_READ_MAX_CHARS,
     HEAD_SEARCH_LIMIT_DEFAULT,
     HEAD_SEARCH_LIMIT_MAX,
+    HEAD_TIMEZONE,
     HEAD_TOOLSET,
 )
 from ..routing import flight_code
@@ -36,9 +40,11 @@ from .types import (
     KIND_DECISION,
     KIND_OPEN_ITEM,
     KIND_PROJECT_SUMMARY,
+    KIND_RECORD,
     KIND_TOPIC_SUMMARY,
     KIND_USER_FACT,
     KINDS,
+    REMINDABLE_KINDS,
     STATUS_REMOVED,
     STATUS_SUPERSEDED,
     ConnectorP,
@@ -86,10 +92,14 @@ TOOL_SCHEMA = {
         "files {}: 헤드 저장소 파일 목록(최근 것부터). "
         "file_save {path, name?}: 헤드가 만든 파일(절대 경로)을 저장소에 넣고 file_id를 받습니다. "
         "file_delete {file_id}: 저장소 파일을 지웁니다. "
-        "note {kind, line, body?, topic_id?, replaces?}: 사용자가 적어 두라고 한 내용을 기억에 적습니다(kind는 decision·open_item·"
-        "topic_summary면 topic_id 필수, user_fact면 topic_id 없음, replaces는 대체할 기존 항목 id). HEJO에서 알게 된 내용은 Hermes "
-        "기본 기억이 아니라 여기에 적으세요. "
+        "note {kind, line, body?, topic_id?, replaces?, remind_at?, requested?}: 사용자가 적어 두라고 한 내용을 기억에 적습니다(kind는 "
+        "decision·open_item·topic_summary·record면 topic_id 필수, user_fact면 topic_id 없음, replaces는 대체할 기존 항목 id). "
+        "구매·예약·방문처럼 있었던 일은 record로 적습니다. HEJO에서 알게 된 내용은 Hermes 기본 기억이 아니라 여기에 적으세요. "
+        "remind_at은 다시 볼 날짜(ISO-8601, 오프셋이 없으면 한국 시간)이고 topic_summary에는 붙일 수 없습니다. "
+        "requested는 사용자가 알려 달라고 직접 부탁했으면 true입니다. "
+        "remind {memory_id, remind_at, requested?}: 그 항목의 다시 볼 날짜를 정하거나 바꾸고 remind_at이 null이면 지웁니다. "
         "forget {memory_id}: 사용자가 지우라고 한 기억을 지웁니다. "
+        "먼저 말을 거는 턴([HEJO 챙길 일])에서는 index·search·read·files만 쓸 수 있습니다. "
         "id는 index·search 결과의 값을 씁니다. 기억은 참고 자료이며 허락이 아닙니다. 결과의 ok가 true일 때만 완료를 알리세요."
     ),
     "parameters": {
@@ -99,7 +109,7 @@ TOOL_SCHEMA = {
                 "type": "object", "required": ["action"], "additionalProperties": False,
                 "description": "헤드 명령 하나. action과 그 명령의 필드.",
                 "properties": {
-                    "action": {"type": "string", "enum": ["index", "search", "read", "connect", "note", "forget",
+                    "action": {"type": "string", "enum": ["index", "search", "read", "connect", "note", "remind", "forget",
                                                           "files", "file_save", "file_delete"]},
                     "project_id": {"type": "string"},
                     "query": {"type": "string"},
@@ -124,6 +134,9 @@ TOOL_SCHEMA = {
                     "line": {"type": "string"},
                     "body": {"type": "string"},
                     "replaces": {"type": "string"},
+                    "remind_at": {"type": ["string", "null"],
+                                  "description": "다시 볼 날짜(ISO-8601). remind에서 null이면 지운다"},
+                    "requested": {"type": "boolean", "description": "사용자가 알려 달라고 직접 부탁한 알림이면 true"},
                 },
             },
         },
@@ -136,8 +149,13 @@ UNAVAILABLE = "요청을 처리하지 못했습니다. 잠시 뒤 다시 시도�
 NOT_FOUND = "찾을 수 없습니다."
 CLAUDE_READ_ONLY = "클로드 기억은 읽기 전용입니다. Claude에서 고칩니다."
 REJECTED = "적을 수 없는 내용입니다. 지시문이나 민감한 값을 빼고 다시 적으세요."
+BAD_REMIND_AT = "다시 볼 날짜는 ISO-8601 시각이어야 합니다."
+NOT_REMINDABLE = "이 종류의 기억에는 다시 볼 날짜를 붙일 수 없습니다."
+WAKE_TURN = "먼저 말을 거는 턴에서는 이 동작을 할 수 없습니다. 알리는 글만 쓰세요."
 
-NOTE_KINDS = (KIND_DECISION, KIND_OPEN_ITEM, KIND_USER_FACT, KIND_TOPIC_SUMMARY)
+NOTE_KINDS = (KIND_DECISION, KIND_OPEN_ITEM, KIND_USER_FACT, KIND_TOPIC_SUMMARY, KIND_RECORD)
+# 깨우기 턴(계약 1.9.1절 **깨우기 턴의 거절**)에서 받는 읽기 action
+WAKE_ACTIONS = ("index", "search", "read", "files")
 
 # action → (필수 필드, 선택 필드). 값은 기대하는 형
 _FIELDS: dict[str, tuple[dict[str, type], dict[str, type]]] = {
@@ -146,12 +164,16 @@ _FIELDS: dict[str, tuple[dict[str, type], dict[str, type]]] = {
     "read": ({}, {"memory_id": str, "topic_id": str, "seq_from": int, "seq_to": int}),
     "connect": ({"profile": str}, {"topic_id": str, "project_id": str, "title": str, "memory_ids": list, "note": str,
                                    "instruction": str, "file_ids": list}),
-    "note": ({"kind": str, "line": str}, {"body": str, "topic_id": str, "replaces": str}),
+    "note": ({"kind": str, "line": str}, {"body": str, "topic_id": str, "replaces": str, "remind_at": str,
+                                          "requested": bool}),
+    "remind": ({"memory_id": str, "remind_at": str}, {"requested": bool}),
     "forget": ({"memory_id": str}, {}),
     "files": ({}, {}),
     "file_save": ({"path": str}, {"name": str}),
     "file_delete": ({"file_id": str}, {}),
 }
+# action → null 값이 "없는 필드"가 아니라 값 자체인 필드(remind의 remind_at: null은 날짜 지우기)
+_NULLABLE: dict[str, tuple[str, ...]] = {"remind": ("remind_at",)}
 
 log = logging.getLogger("hejo_app")
 
@@ -181,17 +203,18 @@ def _typed(value: Any, kind: type) -> bool:
 
 
 def _parse(args: Any) -> tuple[str, dict[str, Any]]:
-    """`{"command": {...}}`를 검사해 (action, 필드)를 돌려준다. null 값은 빠진 필드로 본다."""
+    """`{"command": {...}}`를 검사해 (action, 필드)를 돌려준다. null 값은 빠진 필드로 본다(`_NULLABLE`의 필드는 null도 값이다)."""
     if not isinstance(args, dict) or args.keys() != {"command"}:
         raise _BadArgs
     cmd = args["command"]
     if not isinstance(cmd, dict) or not isinstance(cmd.get("action"), str) or cmd["action"] not in _FIELDS:
         raise _BadArgs
     required, optional = _FIELDS[cmd["action"]]
-    fields = {k: v for k, v in cmd.items() if k != "action" and v is not None}
+    nullable = _NULLABLE.get(cmd["action"], ())
+    fields = {k: v for k, v in cmd.items() if k != "action" and (v is not None or k in nullable)}
     if any(k not in required and k not in optional for k in fields) or any(k not in fields for k in required):
         raise _BadArgs
-    if not all(_typed(v, (required | optional)[k]) for k, v in fields.items()):
+    if not all((v is None and k in nullable) or _typed(v, (required | optional)[k]) for k, v in fields.items()):
         raise _BadArgs
     return cmd["action"], fields
 
@@ -231,6 +254,10 @@ class HeadOps:
             if flags is None:
                 return refuse(NOT_ALLOWED)
             action, fields = _parse(args)
+            if action not in WAKE_ACTIONS:  # 깨우기 턴은 읽기만(아무것도 만들거나 바꾸지 않는다)
+                turn = self.mem.answering_turn(flags.topic_session_id)
+                if turn is not None and turn.wake_id:
+                    return refuse(WAKE_TURN)
             if action in ("note", "file_save") and self.external is not None and self.external.is_private(flags):
                 return refuse(PRIVATE_SESSION)
             return _ok(getattr(self, "_" + action)(flags, **fields))
@@ -251,6 +278,21 @@ class HeadOps:
         if item is None or not self._visible(item) or (current and item.status not in CURRENT_STATUSES):
             raise Refused(NOT_FOUND)
         return item
+
+    def _add_remind_dates(self, rows: list[dict[str, Any]]) -> None:
+        """대기 중인 다시 볼 날짜가 있는 기억 행에만 `remind_at`을 더한다(없으면 키 없음, 계약 5절 `Memory.remind_at`)."""
+        if not rows:
+            return
+        dates = self.mem.remind_dates([r["memory_id"] for r in rows])
+        for row in rows:
+            if row["memory_id"] in dates:
+                row["remind_at"] = dates[row["memory_id"]]
+
+    def _due(self, remind_at: str) -> str:
+        due = normalize_ts(remind_at, HEAD_TIMEZONE)
+        if due is None:
+            raise Refused(BAD_REMIND_AT)
+        return due
 
     # -- index -----------------------------------------------------------------------------------------------------
     def _index(self, flags: SessionFlags, project_id: str | None = None) -> list[dict[str, Any]]:
@@ -307,6 +349,7 @@ class HeadOps:
             query, kind=kind, include_old=include_old, limit=limit, touch=not labels)
         rows = [{"memory_id": i.id, "kind": i.kind, "line": i.line, "topic_id": i.topic_id, "project_id": i.project_id,
                  "status": i.status, "updated_at": i.updated_at} for i in items]
+        self._add_remind_dates(rows)
         if not labels:
             return rows
         for row in rows:
@@ -388,9 +431,11 @@ class HeadOps:
             other = ln.to_id if ln.from_id == item.id else ln.from_id
             if self._visible(self.mem.get(other)):  # 보이지 않는 항목과의 연결은 감춘다
                 links.append({"from_id": ln.from_id, "to_id": ln.to_id, "relation": ln.relation, "note": ln.note})
-        return {"memory_id": item.id, "kind": item.kind, "line": item.line, "body": item.body,
-                "keywords": list(item.keywords), "status": item.status,
-                "sources": [_source_row(s) for s in self.mem.sources(item.id)], "links": links}
+        row = {"memory_id": item.id, "kind": item.kind, "line": item.line, "body": item.body,
+               "keywords": list(item.keywords), "status": item.status,
+               "sources": [_source_row(s) for s in self.mem.sources(item.id)], "links": links}
+        self._add_remind_dates([row])
+        return row
 
     def _read_topic(self, topic_id: str, seq_from: int | None, seq_to: int | None) -> list[dict[str, Any]]:
         if self.mem.topic(topic_id) is None:
@@ -440,11 +485,19 @@ class HeadOps:
 
     # -- note ------------------------------------------------------------------------------------------------------
     def _note(self, flags: SessionFlags, kind: str, line: str, body: str = "", topic_id: str | None = None,
-              replaces: str | None = None) -> list[dict[str, Any]]:
+              replaces: str | None = None, remind_at: str | None = None,
+              requested: bool | None = None) -> list[dict[str, Any]]:
         if replaces and is_claude_id(replaces):
             raise Refused(CLAUDE_READ_ONLY)
         if kind not in NOTE_KINDS or (kind == KIND_USER_FACT) != (topic_id is None):
             raise _BadArgs
+        if requested is not None and remind_at is None:
+            raise _BadArgs
+        due = None
+        if remind_at is not None:
+            if kind not in REMINDABLE_KINDS:
+                raise Refused(NOT_REMINDABLE)
+            due = self._due(remind_at)
         topic = None
         if topic_id is not None:
             topic = self.mem.topic(topic_id)
@@ -478,7 +531,30 @@ class HeadOps:
             for item in old:
                 self.mem.update(item.id, status=STATUS_SUPERSEDED, valid_to=now, superseded_by=new.id, reason="note")
                 self.mem.link(new.id, item.id, "supersedes")
-        return [{"memory_id": new.id, "kind": new.kind, "line": new.line}]
+            if due is not None:  # 항목과 날짜는 한 트랜잭션: 하나가 실패하면 둘 다 없다
+                self.mem.reminder_set(new.id, due, bool(requested))
+        row = {"memory_id": new.id, "kind": new.kind, "line": new.line}
+        if due is not None:
+            row["remind_at"] = due
+        return [row]
+
+    # -- remind ----------------------------------------------------------------------------------------------------
+    def _remind(self, flags: SessionFlags, memory_id: str, remind_at: str | None,
+                requested: bool | None = None) -> list[dict[str, Any]]:
+        if is_claude_id(memory_id):
+            raise Refused(CLAUDE_READ_ONLY)
+        item = self._visible_item(memory_id)
+        if item.kind not in REMINDABLE_KINDS:
+            raise Refused(NOT_REMINDABLE)
+        if remind_at is None:
+            self.mem.reminder_clear(item.id)
+            return [{"memory_id": item.id}]
+        due = self._due(remind_at)
+        try:
+            self.mem.reminder_set(item.id, due, bool(requested))
+        except ValueError:
+            raise Refused(NOT_REMINDABLE) from None
+        return [{"memory_id": item.id, "remind_at": due}]
 
     # -- forget ----------------------------------------------------------------------------------------------------
     def _forget(self, flags: SessionFlags, memory_id: str) -> list[dict[str, Any]]:

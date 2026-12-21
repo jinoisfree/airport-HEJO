@@ -9,7 +9,14 @@
 // 스크롤은 그 짧은 끝(스크롤 막대 값 1)에 머물고, 마지막 세 행(seq 103 사용자, 104 실패 답, 105 사용자)과 맨 아래 표식은
 // 끝내 만들어지지 않아 실패 답 아래 '다시 시도'(message.retry)가 AX 트리에 없었다(화면에도 'seq 102'가 마지막으로 보임).
 // 고침: 기본 고정점을 쓰지 않고 `ScrollViewReader`로만 맨 아래로 내린다. 맨 아래 표식이 실제로 나타날 때까지 몇 번 다시 내리고,
-// 진행 중 답이 길어질 때의 따라가기(예전에 기본 고정점이 하던 일)는 맨 아래 표식이 보이는 동안에만 한다.
+// 진행 중 답이 길어질 때의 따라가기(예전에 기본 고정점이 하던 일)는 맨 아래에 붙어 있는 동안에만 한다.
+//
+// 되돌아감(작업 cf0ac8ba, REQ-05): 이미 맨 아래인데 애니메이션 없이 부른 `scrollTo("bottom")`은 처리되지 않은 목표로 남았다가,
+// 목록이 다음에 갱신될 때(사용자 스크롤 포함) 한 번 적용돼 위로 올린 목록을 맨 아래로 되돌렸다(정착 재시도, 높이 변화 없는 따라가기).
+// 고침: 애니메이션 없이 맨 아래로 내리는 호출은 다음 런루프에서 실제 거리를 읽어 이미 맨 아래(거리 ≤ 1pt)면 부르지 않는다.
+// 거리 = 기준선(맨 아래 표식의 아래 끝) − 보이는 영역 아래 끝. 목록 하단 여백은 넣지 않는다(코드가 내린 직후 0, 문서 끝 −12).
+//
+// 맨 아래 고정(REQ-01~03): '맨 아래에 붙어 있는가'는 표식 가시성이 아니라 실제 스크롤 위치로 정하고, 내용이 길어진 것만으로는 풀리지 않는다.
 import Foundation
 import HejoCore
 
@@ -78,11 +85,35 @@ enum MessageScrollPolicy {
         !bottomVisible && attempt < settleAttempts
     }
 
-    /// 마지막 메시지가 길어지거나(진행 중 답) 상태가 바뀌었을 때 맨 아래를 따라갈까: 정착 뒤 맨 아래 표식이 보이는 동안만.
-    /// 사용자가 위로 올려 읽는 중(표식이 안 보임)이면 자리를 빼앗지 않는다.
-    static func followsGrowth(topicID: String, settledTopicID: String?, bottomVisible: Bool) -> Bool {
-        isSettled(topicID: topicID, settledTopicID: settledTopicID) && bottomVisible
+    /// 마지막 메시지가 길어지거나(진행 중 답) 상태가 바뀌었을 때 맨 아래를 따라갈까: 정착 뒤 맨 아래에 고정된 동안만.
+    /// 사용자가 위로 올려 읽는 중(고정 풀림)이면 자리를 빼앗지 않는다.
+    static func followsGrowth(topicID: String, settledTopicID: String?, pinnedToBottom: Bool) -> Bool {
+        isSettled(topicID: topicID, settledTopicID: settledTopicID) && pinnedToBottom
     }
+
+    /// 목록 끝에 새 마지막 메시지가 붙었을 때 맨 아래로 갈까: 정착 뒤, 맨 아래에 고정 중이거나 사용자 자신이 보낸 메시지일 때만.
+    /// 위로 올려 읽는 중 직원의 새 메시지가 와도 자리를 지킨다(REQ-03).
+    static func scrollsToNewLastMessage(topicID: String, settledTopicID: String?, pinnedToBottom: Bool, author: AuthorKind?) -> Bool {
+        isSettled(topicID: topicID, settledTopicID: settledTopicID) && (pinnedToBottom || author == .user)
+    }
+
+    /// 맨 아래 고정을 새로 정한다(REQ-02.AC-03). 보이는 영역 위쪽이 움직였으면(사용자 스크롤이든 코드 스크롤이든) `거리 ≤ bottomTolerance`로
+    /// 다시 정하고(음수 = 문서 끝·넘겨 튕기는 중도 참), 움직이지 않고 내용 높이만 바뀌었으면 직전 값을 유지한다.
+    static func pinnedToBottom(previous: Bool, viewportMoved: Bool, distance: CGFloat) -> Bool {
+        viewportMoved ? distance <= bottomTolerance : previous
+    }
+
+    /// 애니메이션 없이 맨 아래로 내리는 `scrollTo`를 실제로 부를까(REQ-05.AC-03): 이미 맨 아래(거리 ≤ 1pt, 음수 포함)면 부르지 않는다.
+    /// 거리를 아직 모르면(목록이 배치 전) 부른다.
+    static func needsScrollToBottom(distance: CGFloat?) -> Bool {
+        guard let distance else { return true }
+        return distance > alreadyAtBottomEpsilon
+    }
+
+    /// 맨 아래에 붙어 있다고 보는 거리(pt). 목록 행 간격(`LazyVStack(spacing: 8)`)과 같다: 행 하나도 올리지 않은 범위.
+    static let bottomTolerance: CGFloat = 8
+    /// 이미 맨 아래라고 보는 거리(pt). 화면 반올림 오차.
+    static let alreadyAtBottomEpsilon: CGFloat = 1
 
     /// 마지막 메시지 높이를 바꿀 수 있는 값을 묶은 표식(바뀌면 따라가기 판단).
     static func growthSignature(lastID: String?, textLength: Int, state: String, activityCount: Int) -> String {

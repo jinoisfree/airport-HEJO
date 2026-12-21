@@ -12,10 +12,11 @@ import logging
 import secrets
 from dataclasses import replace
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Callable
 
 from ..clock import Clock, format_ts, parse_ts
 from ..constants import (
+    HEAD_WAKE_TICK_SECONDS,
     HEAD_BACKFILL_TOPICS_PER_RUN,
     HEAD_JOB_MAX_ATTEMPTS,
     HEAD_MAINT_ROTATE_PERCENT,
@@ -89,6 +90,9 @@ class Worker:
         self._consolidate_job: str | None = None
         self._last_session = ""  # 마지막 물음을 보낸 정리 세션(형식 재질문이 같은 세션인지 본다)
         self._backfilled: set[str] = set()  # 이번 지난 대화 읽기에서 이미 등록한 주제(다시 시작하면 비고, 정리 위치로 이어 간다)
+        # 먼저 말 걸기의 깨우기 틱(`remind.Reminders.tick`, 조립 때 넣는다). 정리 작업의 일시 정지·시간당 상한과 무관하다
+        self.tick: Callable[[], Any] | None = None
+        self._last_tick: datetime | None = None
 
     # -- 작업 등록 -----------------------------------------------------------------------------------------------------
     def notify(self, topic_id: str) -> None:
@@ -448,9 +452,23 @@ class Worker:
                 return
         self._consolidate_job = self.mem.enqueue(JOB_CONSOLIDATE, "").id
 
+    def maybe_tick(self) -> None:
+        """마지막 틱에서 `HEAD_WAKE_TICK_SECONDS`가 지났으면 깨우기 틱을 한 번 돈다. 틱의 실패는 기록만 한다(루프를 죽이지 않는다)."""
+        if self.tick is None:
+            return
+        now = self.clock.now()
+        if self._last_tick is not None and (now - self._last_tick).total_seconds() < HEAD_WAKE_TICK_SECONDS:
+            return
+        self._last_tick = now
+        try:
+            self.tick()
+        except Exception as exc:  # noqa: BLE001 - 본문·설정을 로그에 남기지 않는다
+            log.warning("먼저 말 걸기 틱 실패: %s", type(exc).__name__)
+
     async def _loop(self) -> None:
         assert self._stop is not None
         while not self._stop.is_set():
+            self.maybe_tick()
             try:
                 self._maybe_consolidate()
                 await self.drain()

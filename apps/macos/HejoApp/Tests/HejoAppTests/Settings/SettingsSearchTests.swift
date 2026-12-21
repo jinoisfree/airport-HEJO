@@ -73,6 +73,26 @@ import Testing
         }
     }
 
+    /// 먼저 말 걸기(V7.8, REQ-B6DB-07 AC-05): 새 항목이 찾아지고, 기존 헤드·관제탑 검색어의 첫 결과는 그대로다.
+    @Test func proactiveAnchorIsFoundWithoutChangingExistingFirstResults() {
+        #expect(SettingsAnchor.headProactive.tab == .controlRoom)
+        #expect(SettingsAnchor.headProactive.title == "먼저 말 걸기")
+        for term in ["먼저 말 걸기", "먼저말걸기", "조용한 시간", "방해 금지", "알림 한도", "하루 한도", "챙길 일", "능동"] {
+            #expect(SettingsSearch.results(for: term).first == .headProactive, "\(term)")
+        }
+        let fixed: [(String, SettingsAnchor)] = [
+            ("헤드", .head), ("헤드 지정", .head), ("관제탑", .head), ("관제탑 관리", .headScope), ("헤드 관리", .headScope),
+            ("정리 담당", .headMemoryProfile), ("관제 기록부", .headMemory), ("기억", .headMemoryProfile),
+            ("관제실 칸", .controlRoomBox), ("관제실", .controlRoomBox), ("알림", .permission), ("시간", .timeout),
+        ]
+        for (term, expected) in fixed {
+            #expect(SettingsSearch.results(for: term).first == expected, "\(term)")
+        }
+        // 넓은 말(헤드·관제탑)로는 새 항목이 직접 일치하지 않는다.
+        #expect(!SettingsSearch.results(for: "관제탑").contains(.headProactive))
+        #expect(SettingsSearch.results(for: "관제실").contains(.headProactive), "관제실 탭 항목으로는 함께 보인다")
+    }
+
     @Test func synonymsAndSpacing() {
         #expect(SettingsSearch.results(for: "  글 꼴 ").first == .bodySize)
         #expect(SettingsSearch.results(for: "SHORTCUT").first == .hotKey)

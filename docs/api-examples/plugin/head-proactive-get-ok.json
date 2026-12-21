@@ -1,0 +1,20 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/head/proactive",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1"
+    }
+  },
+  "status": 200,
+  "response": {
+    "revision": 0,
+    "enabled": true,
+    "daily_limit": 3,
+    "quiet_start": "22:00",
+    "quiet_end": "08:00",
+    "sent_today": 0,
+    "hold": null
+  }
+}

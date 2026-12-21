@@ -1,4 +1,4 @@
-// 원본 PetNotificationTests(AT-HF-81)의 기대값(12초 유지, 첫 줄 미리보기, 링크 버튼, 우선순위, 문구)을 HejoCore 상태 입력으로 옮긴 시험.
+// 원본 PetNotificationTests(AT-HF-81)의 첫 줄 미리보기, 링크 버튼, 우선순위, 문구를 HejoCore 상태 입력으로 옮긴 시험.
 import Foundation
 import HejoCore
 import Testing
@@ -29,7 +29,7 @@ import Testing
         #expect(!fresh && engine.notice.kind == .idle)
     }
 
-    // 규칙: 새 직원 답은 답장 알림이고, 12초 동안 보이고, 첫 줄만 보여 주며, 12초가 되면 사라진다.
+    // 연결 해제로 현재 답과 기준선을 초기화한다.
     @Test func reconnectDoesNotRestorePreviousReply() {
         var engine = PetNoticeEngine()
         settled(&engine)
@@ -44,23 +44,112 @@ import Testing
         #expect(engine.notice == .idle)
     }
 
-    @Test func replyLivesTwelveSeconds() {
+    @Test(arguments: ["새 답 첫 줄\nhttps://example.com/answer", "새 답 첫 줄\n\n" + String(repeating: "긴 답변\n", count: 50)])
+    func replyLivesEightSeconds(text: String) {
         var engine = PetNoticeEngine()
         settled(&engine)
-        let reply = PetFixtures.message("new", seq: 2, text: "새 답 첫 줄\nhttps://example.com/answer")
+        let reply = PetFixtures.message("new", seq: 2, text: text)
         let fired1 = engine.update(PetFixtures.snapshot(last: reply), now: 100, paused: false, terminalOpen: false)
         #expect(fired1)
         #expect(engine.notice.kind == .reply)
         #expect(engine.notice.headline == "직원 A · 새 메시지")
         #expect(engine.notice.detail == "새 답 첫 줄")
-        #expect(engine.notice.until == 112)
-        engine.update(PetFixtures.snapshot(last: reply), now: 111.99, paused: false, terminalOpen: false)
+        #expect(engine.notice.replyBody == text)
+        #expect(engine.notice.until == 108)
+        engine.update(PetFixtures.snapshot(last: reply), now: 107.99, paused: false, terminalOpen: false)
         #expect(engine.notice.kind == .reply)
-        engine.update(PetFixtures.snapshot(last: reply), now: 112, paused: false, terminalOpen: false)
+        engine.update(PetFixtures.snapshot(last: reply), now: 108, paused: false, terminalOpen: false)
         #expect(engine.notice.kind == .idle)
         // 만료된 답은 되살아나지 않는다.
         engine.update(PetFixtures.snapshot(last: reply), now: 113, paused: false, terminalOpen: false)
         #expect(engine.notice.kind == .idle)
+    }
+
+    @Test func readingPreservesOnlyUnspentTime() {
+        var engine = PetNoticeEngine()
+        settled(&engine)
+        let reply = PetFixtures.snapshot(last: PetFixtures.message("new"))
+        engine.update(reply, now: 0, paused: false, terminalOpen: false)
+        for now: TimeInterval in [3, 8, 20] {
+            engine.update(reply, now: now, paused: false, terminalOpen: false, reading: true)
+            #expect(engine.notice.until == nil && engine.notice.id == "new")
+        }
+        engine.update(reply, now: 20, paused: false, terminalOpen: false)
+        #expect(engine.notice.until == 25)
+        engine.update(reply, now: 24.99, paused: false, terminalOpen: false)
+        #expect(engine.notice.id == "new")
+        engine.update(reply, now: 25, paused: false, terminalOpen: false, reading: true)
+        #expect(engine.notice == .idle)
+    }
+
+    @Test func approvalDelaysFirstDisplay() {
+        var engine = PetNoticeEngine()
+        settled(&engine)
+        let reply = PetFixtures.message("new")
+        engine.update(PetFixtures.snapshot(pending: [PetFixtures.approval()], last: reply), now: 0, paused: false, terminalOpen: false)
+        #expect(engine.notice.kind == .approval)
+        let clear = PetFixtures.snapshot(last: reply)
+        engine.update(clear, now: 20, paused: false, terminalOpen: false)
+        #expect(engine.notice.id == "new" && engine.notice.until == 28)
+        engine.update(clear, now: 28, paused: false, terminalOpen: false)
+        #expect(engine.notice == .idle)
+    }
+
+    @Test func higherPriorityNoticesReleaseReadingWithoutRestartingReply() {
+        let reply = PetFixtures.message("new")
+        let clear = PetFixtures.snapshot(last: reply)
+        let covers: [(PetSnapshot, PetBubbleKind)] = [
+            (PetFixtures.snapshot(pending: [PetFixtures.approval()], last: reply), .approval),
+            (PetFixtures.snapshot(pending: [PetFixtures.question()], last: reply), .approval),
+            (PetFixtures.snapshot(projects: [PetFixtures.project(.delayed)], last: reply), .failure),
+            (PetFixtures.snapshot(last: reply, streaming: true), .writing)
+        ]
+        for (cover, kind) in covers {
+            var engine = PetNoticeEngine()
+            settled(&engine)
+            engine.update(clear, now: 0, paused: false, terminalOpen: false)
+            engine.update(clear, now: 3, paused: false, terminalOpen: false, reading: true)
+            engine.update(cover, now: 3, paused: false, terminalOpen: false, reading: true)
+            #expect(engine.notice.kind == kind)
+            var prolonged = engine
+            engine.update(clear, now: 5, paused: false, terminalOpen: false)
+            #expect(engine.notice.id == "new" && engine.notice.until == 8)
+            prolonged.update(clear, now: 8, paused: false, terminalOpen: false)
+            #expect(prolonged.notice == .idle)
+        }
+    }
+
+    @Test func completionAndFullReplyInEitherOrder() {
+        var engine = PetNoticeEngine()
+        settled(&engine)
+        let reply = PetFixtures.snapshot(last: PetFixtures.message("m1", text: "전문"))
+        let first = engine.post(id: "completed:m1", headline: "끝", detail: "", now: 0)
+        #expect(first)
+        engine.update(PetFixtures.snapshot(last: PetFixtures.message("old")), now: 0, paused: false, terminalOpen: false)
+        #expect(engine.notice.replyBody == nil && engine.notice.until == 12)
+        engine.update(reply, now: 2, paused: false, terminalOpen: false)
+        #expect(engine.notice.replyBody == "전문" && engine.notice.until == 10)
+
+        var bodyFirst = PetNoticeEngine()
+        settled(&bodyFirst)
+        bodyFirst.update(reply, now: 0, paused: false, terminalOpen: false)
+        let duplicate = bodyFirst.post(id: "completed:m1", headline: "끝", detail: "", now: 3)
+        #expect(!duplicate)
+        bodyFirst.update(reply, now: 3, paused: false, terminalOpen: false)
+        #expect(bodyFirst.notice.replyBody == "전문" && bodyFirst.notice.until == 8)
+        var other = bodyFirst
+        let different = other.post(id: "completed:m10", headline: "끝", detail: "", now: 3)
+        #expect(different)
+        other.update(reply, now: 3, paused: false, terminalOpen: false)
+        #expect(other.notice.id == "notice:completed:m10" && other.notice.until == 15)
+        var closed = bodyFirst
+        closed.dismiss()
+        let afterClose = closed.post(id: "completed:m1", headline: "끝", detail: "", now: 4)
+        #expect(afterClose)
+        bodyFirst.update(reply, now: 8, paused: false, terminalOpen: false)
+        #expect(bodyFirst.notice == .idle)
+        let afterExpiry = bodyFirst.post(id: "completed:m1", headline: "끝", detail: "", now: 9)
+        #expect(afterExpiry)
     }
 
     // 규칙: 답장 알림 버튼 순서는 [링크 열기, 대화 열기, 닫기]이고 링크가 없으면 [대화 열기, 닫기]. file·mailto 링크는 쓰지 않는다.
@@ -166,7 +255,7 @@ import Testing
         engine.update(PetFixtures.snapshot(projects: boardingOnly, last: PetFixtures.message("u", seq: 3, fromUser: true), topicStatus: .boarding), now: 2, paused: false, terminalOpen: false)
         #expect(engine.notice.kind == .writing && engine.notice.headline == "답변을 생각하고 있어요" && engine.notice.detail == "직원 B 작성 중…")
         engine.update(PetFixtures.snapshot(projects: boardingOnly, last: reply), now: 3, paused: false, terminalOpen: false)
-        #expect(engine.notice.kind == .reply)   // 아직 12초 안의 답장 알림이 도는 작업보다 앞
+        #expect(engine.notice.kind == .reply)   // 답장 알림이 도는 작업보다 앞
     }
 
     // 규칙: 알림이 없고 도는 작업만 있으면 '프로젝트 · 작업 중'(작성 중 종류), 아무것도 없으면 쉬기.

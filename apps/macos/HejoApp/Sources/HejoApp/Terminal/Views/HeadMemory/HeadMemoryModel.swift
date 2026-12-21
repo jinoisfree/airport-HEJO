@@ -20,7 +20,11 @@ protocol HeadMemoryService: Sendable {
         folderID: String?, query: String?, limit: Int?, cursor: String?
     ) async throws -> ClaudeMemoryPage
     func claudeMemoryItem(id: String) async throws -> ClaudeMemoryItem
-    func updateHeadMemory(id: String, line: String?, body: String?, keywords: [String]?) async throws -> MemoryDetail
+    /// 고치기(`PATCH /head/memory/{memory_id}`). `nil` 필드는 보내지 않는다. `remindAt`은 겹 옵셔널이다:
+    /// `.none`이면 키를 보내지 않고, `.some(nil)`이면 다시 볼 날짜를 지우고(`null`), `.some(값)`이면 그 UTC 시각으로 정한다(V7.8).
+    func updateHeadMemory(
+        id: String, line: String?, body: String?, keywords: [String]?, remindAt: String??
+    ) async throws -> MemoryDetail
     func deleteHeadMemory(id: String) async throws -> MemoryRemoval
     func rebuildHeadMemory(scope: HeadRebuildScope, requestID: String) async throws -> HeadJob
     func runHeadConsolidation(dryRun: Bool?) async throws -> ConsolidationReport
@@ -104,20 +108,25 @@ final class HeadConsolidationLog {
 
 // MARK: 고치기 초안
 
-/// 고치는 중인 줄·본문·키워드. 키워드는 쉼표(또는 줄바꿈)로 나눈 한 줄 글자로 고친다.
+/// 고치는 중인 줄·본문·키워드·다시 볼 날. 키워드는 쉼표(또는 줄바꿈)로 나눈 한 줄 글자로 고친다.
+/// 다시 볼 날은 고른 시각이거나(`Date`) 없음(`nil`)이다. 처음 값은 항목의 `remind_at`이다(V7.8).
 struct HeadMemoryDraft: Equatable, Sendable {
     var line: String
     var body: String
     var keywords: String
+    var remindAt: Date?
 
-    init(line: String, body: String, keywords: String) {
+    init(line: String, body: String, keywords: String, remindAt: Date? = nil) {
         self.line = line
         self.body = body
         self.keywords = keywords
+        self.remindAt = remindAt
     }
 
     init(_ memory: Memory) {
-        self.init(line: memory.line, body: memory.body, keywords: memory.keywords.joined(separator: ", "))
+        self.init(
+            line: memory.line, body: memory.body, keywords: memory.keywords.joined(separator: ", "),
+            remindAt: memory.remindAt.flatMap(Timestamp.date(from:)))
     }
 
     /// 키워드 글자를 낱개로(앞뒤 공백 빼기, 빈 것·겹친 것 빼기, 순서 유지).
@@ -146,7 +155,12 @@ final class HeadMemoryModel {
     }
 
     /// 계약 5절 종류(거르기 순서).
-    static let kinds = ["topic_summary", "project_summary", "decision", "open_item", "user_fact", "conflict"]
+    static let kinds = ["topic_summary", "project_summary", "decision", "open_item", "user_fact", "record", "conflict"]
+    /// 다시 볼 날짜를 붙일 수 있는 종류(계약 1.9.1절 **다시 볼 날짜**). 요약·모순·모르는 종류는 안 된다.
+    static let remindableKinds: Set<String> = ["decision", "open_item", "user_fact", "record"]
+
+    /// 그 종류에 다시 볼 날 편집을 보이는가.
+    static func canRemind(kind: String) -> Bool { remindableKinds.contains(kind) }
     /// 한 번에 읽는 수(계약 `HEAD_MEMORY_LIMIT_DEFAULT`).
     static let pageSize = 30
 
@@ -363,6 +377,34 @@ final class HeadMemoryModel {
 
     func cancelEdit() { draft = nil }
 
+    /// 고르는 항목에 다시 볼 날 편집을 보이는가(요약·모순은 안 된다).
+    var canEditRemind: Bool { detail.map { Self.canRemind(kind: $0.memory.kind) } ?? false }
+
+    /// `다시 볼 날 정하기`: 날짜가 없던 초안에 내일 오전 9시(현지)를 넣는다.
+    func beginRemind() {
+        guard draft != nil, draft?.remindAt == nil, canEditRemind else { return }
+        draft?.remindAt = Self.defaultRemindDate(now: now())
+    }
+
+    /// `비우기`: 초안의 다시 볼 날을 없음으로.
+    func clearRemind() { draft?.remindAt = nil }
+
+    /// 새 다시 볼 날의 처음 값: 다음 날 오전 9:00(그 달력의 시간대).
+    static func defaultRemindDate(now: Date, calendar: Calendar = .current) -> Date {
+        let start = calendar.startOfDay(for: now)
+        let tomorrow = calendar.date(byAdding: .day, value: 1, to: start) ?? now
+        return calendar.date(bySettingHour: 9, minute: 0, second: 0, of: tomorrow) ?? tomorrow
+    }
+
+    /// 초안의 다시 볼 날을 보낼 값으로. 처음 값과 같으면 `.none`(키를 보내지 않음), 비웠으면 `.some(nil)`,
+    /// 정하거나 바꿨으면 초를 0으로 맞춘 UTC 문자열.
+    static func remindChange(draft: Date?, original: String?) -> String?? {
+        let before = original.flatMap(Timestamp.date(from:))
+        if draft == before { return .none }
+        guard let draft else { return .some(nil) }
+        return .some(HeadMemoryText.utcMinute(draft))
+    }
+
     /// 초안에서 바뀐 것만 보낸다. 고친 항목에는 사용자 확인 표시가 붙는다.
     func saveEdit() async {
         guard let draft, let memory = detail?.memory, !busy else { return }
@@ -376,7 +418,11 @@ final class HeadMemoryModel {
         let lineChange = line == memory.line ? nil : line
         let bodyChange = body == memory.body ? nil : body
         let keywordChange = keywords == memory.keywords ? nil : keywords
-        guard lineChange != nil || bodyChange != nil || keywordChange != nil else {
+        let remindChange: String?? = Self.canRemind(kind: memory.kind)
+            ? Self.remindChange(draft: draft.remindAt, original: memory.remindAt) : .none
+        let remindChanged: Bool = if case .some = remindChange { true } else { false }
+        let fieldsChanged = lineChange != nil || bodyChange != nil || keywordChange != nil
+        guard fieldsChanged || remindChanged else {
             self.draft = nil
             return
         }
@@ -384,12 +430,18 @@ final class HeadMemoryModel {
         defer { busy = false }
         do {
             let fresh = try await service.updateHeadMemory(
-                id: memory.id, line: lineChange, body: bodyChange, keywords: keywordChange)
+                id: memory.id, line: lineChange, body: bodyChange, keywords: keywordChange, remindAt: remindChange)
             if selectedID == memory.id { detail = fresh }
             replace(fresh.memory)
             self.draft = nil
             error = nil
-            notice = "고쳤어요. '내가 확인' 표시가 붙어 자동 정리가 이 항목을 바꾸지 않아요."
+            if !fieldsChanged, case .some(nil) = remindChange {
+                notice = "다시 볼 날을 지웠어요."
+            } else if !fieldsChanged {
+                notice = "다시 볼 날을 정했어요. '내가 확인' 표시가 붙어 자동 정리가 이 항목을 바꾸지 않아요."
+            } else {
+                notice = "고쳤어요. '내가 확인' 표시가 붙어 자동 정리가 이 항목을 바꾸지 않아요."
+            }
         } catch {
             self.error = Self.message(for: error)
             if Self.code(of: error) == "memory_not_found" { forget(memory.id) }
@@ -577,6 +629,7 @@ final class HeadMemoryModel {
             case "line": return "목차 줄을 확인해 주세요. 비울 수 없고 길이 한도가 있어요."
             case "body": return "본문이 너무 길어요."
             case "keywords": return "키워드가 너무 많거나 너무 길어요."
+            case "remind_at": return "다시 볼 날을 저장하지 못했어요. 날짜를 다시 골라 주세요."
             default: return "고친 내용을 저장하지 못했어요. 내용을 확인해 주세요."
             }
         default:
@@ -601,6 +654,7 @@ enum HeadMemoryText {
         case "decision": "결정"
         case "open_item": "남은 일"
         case "user_fact": "사용자 사실"
+        case "record": "기록"
         case "conflict": "모순"
         default: value
         }
@@ -718,6 +772,23 @@ enum HeadMemoryText {
         formatter.timeZone = timeZone
         formatter.dateFormat = "MM/dd"
         return formatter.string(from: date)
+    }
+
+    /// 목록 둘째 줄의 다시 볼 날 `다시 볼 날 12/25 09:00`(현지). 없거나 읽지 못하면 `nil`.
+    static func remind(_ iso: String?, timeZone: TimeZone = .current) -> String? {
+        guard let iso, Timestamp.date(from: iso) != nil else { return nil }
+        return "다시 볼 날 \(time(iso, timeZone: timeZone))"
+    }
+
+    /// 보낼 다시 볼 날: 초를 0으로 버린 UTC ISO-8601(`2026-12-25T00:00:00Z`).
+    static func utcMinute(_ date: Date) -> String {
+        let seconds = (date.timeIntervalSince1970 / 60).rounded(.down) * 60
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss'Z'"
+        return formatter.string(from: Date(timeIntervalSince1970: seconds))
     }
 
     /// 유효 기간 `12/03부터`·`12/01–12/03`. 둘 다 없으면 `nil`.

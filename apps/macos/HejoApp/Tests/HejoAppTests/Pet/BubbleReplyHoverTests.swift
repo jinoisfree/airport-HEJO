@@ -1,9 +1,60 @@
 // 원본 BubbleReplyTests(AT-HF-82)의 머무름·접힘 시간과 열림 조건 기대값을 옮긴 시험.
-import Foundation
+import AppKit
 import Testing
 @testable import HejoApp
 
 @Suite struct BubbleReplyHoverTests {
+    @MainActor private func openedCard() -> BubbleReplyCard {
+        let card = BubbleReplyCard(frame: CGRect(x: 0, y: 0, width: 400, height: 46))
+        card.aim(BubbleReplyTarget(topicID: "t", profile: nil, speaker: "직원"))
+        card.update(.init(), pointerOver: false)
+        card.openNow()
+        return card
+    }
+
+    @Test @MainActor func onlyVisibleDraftPausesExpiry() {
+        let card = openedCard()
+        #expect(!card.isInteracting)
+        card.field.stringValue = "초안"
+        #expect(card.isInteracting)
+        #expect(card.escape())
+        #expect(!card.isInteracting)
+        card.openNow()
+        #expect(card.field.stringValue == "초안")
+        #expect(card.isInteracting)
+        let bubble = NSView()
+        bubble.addSubview(card)
+        bubble.isHidden = true
+        #expect(!card.isInteracting)
+        bubble.isHidden = false
+        card.update(.init(terminalOpen: true), pointerOver: false)
+        #expect(!card.isInteracting)
+    }
+
+    @Test @MainActor func emptyFocusedFieldPausesExpiry() {
+        let card = openedCard()
+        let window = NSWindow(contentRect: card.frame, styleMask: .titled, backing: .buffered, defer: false)
+        window.contentView = card
+        card.layoutSubtreeIfNeeded()
+        #expect(window.makeFirstResponder(card.field))
+        #expect(card.isInteracting)
+        #expect(window.makeFirstResponder(nil))
+        #expect(!card.isInteracting)
+    }
+
+    @Test @MainActor func submittingPausesExpiryEvenIfDraftIsCleared() async throws {
+        let card = openedCard()
+        card.field.stringValue = "보낼 글"
+        card.onSubmit = { _, _ in true }
+        var finished = false
+        card.onGeometry = { finished = true }
+        card.submit()
+        card.field.stringValue = ""
+        #expect(card.isInteracting)
+        try await petWait("답장 전송 완료") { finished }
+        #expect(!card.isInteracting)
+    }
+
     // 규칙: 포인터가 말풍선에 0.3초 머물러야 입력줄이 열린다(0.29초는 아직).
     @Test func opensAfterDwell() {
         var hover = BubbleReplyHover()

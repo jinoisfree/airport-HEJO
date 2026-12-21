@@ -17,13 +17,15 @@ import Testing
     /// 칸 216×138(화면 좌표, y 위로 +). 그림 높이는 216 / (1482/1062).
     private let box = CGRect(x: 100, y: 200, width: 216, height: 138)
 
-    // 규칙(K1·8차): 컷 수·한 바퀴 길이가 원본 timing-ms.json과 같다(200장).
+    // 규칙(K1·8차·T-1): 컷 수·한 바퀴 길이가 원본 timing-ms.json(phone-hunt는 원본 렌더 실측)과 같다(바탕 413장).
     @Test func framesAndTimingMatchSource() {
-        #expect(OfficeMotion.allCases.count == 8)
-        #expect(OfficeMotion.allCases.map(\.frameCount).reduce(0, +) == 200)
+        #expect(OfficeMotion.allCases.count == 9)
+        #expect(OfficeMotion.allCases.last == .phoneHunt)
+        #expect(OfficeMotion.allCases.map(\.frameCount).reduce(0, +) == 413)
         let table: [(OfficeMotion, Int, Int)] = [
             (.work, 16, 1150), (.glasses, 16, 1300), (.phone, 20, 3960), (.look, 32, 3990),
             (.scrollMusic, 10, 1440), (.scrollHeart, 10, 1440), (.sleep, 24, 6580), (.phoneDrop, 72, 7520),
+            (.phoneHunt, 213, 9680),
         ]
         #expect(table.count == OfficeMotion.allCases.count)
         for (motion, frames, cycle) in table {
@@ -55,6 +57,50 @@ import Testing
         #expect(OfficeMotion.look.resourceName(frame: 31) == "look-32")
         #expect(OfficeMotion.look.resourceName(frame: 32) == "look-01")
         #expect(OfficeMotion.phone.resourceName(frame: 19) == "phone-20")
+        #expect(OfficeMotion.work.resourceName(frame: 0) == "work-01" && OfficeMotion.glasses.resourceName(frame: 15) == "glasses-16")
+    }
+
+    // 규칙(T-1): phone-hunt 213컷·9680ms. 1번 컷 400ms, 144번·213번 컷 440ms, 나머지 40ms. 이름은 세 자리 번호이고
+    // 앞 층 그림(`-fx-`)은 phone-hunt에만 있다. 글자는 '쉬는 중'.
+    @Test func phoneHuntTimingAndNames() {
+        let hunt = OfficeMotion.phoneHunt
+        #expect(hunt.rawValue == "phone-hunt")
+        #expect(hunt.frameCount == 213 && hunt.cycleMilliseconds == 9680)
+        let durations = hunt.durationsMilliseconds
+        #expect(durations[0] == 400 && durations[143] == 440 && durations[212] == 440)
+        for (index, duration) in durations.enumerated() where ![0, 143, 212].contains(index) {
+            #expect(duration == 40, "\(index + 1)번 컷")
+        }
+        #expect(hunt.statusText == "쉬는 중")
+        // 이름: 세 자리 번호, 컷 수로 나눈 나머지.
+        #expect(hunt.resourceName(frame: 0) == "phone-hunt-001")
+        #expect(hunt.resourceName(frame: 9) == "phone-hunt-010")
+        #expect(hunt.resourceName(frame: 99) == "phone-hunt-100")
+        #expect(hunt.resourceName(frame: 212) == "phone-hunt-213")
+        #expect(hunt.resourceName(frame: 213) == "phone-hunt-001")
+        #expect(hunt.resourceName(frame: -1) == "phone-hunt-213")
+        #expect(OfficeFrame(motion: .look, index: 143, picture: .phoneHunt).resourceName == "phone-hunt-144")
+        // 앞 층 이름.
+        #expect(hunt.foregroundResourceName(frame: 0) == "phone-hunt-fx-001")
+        #expect(hunt.foregroundResourceName(frame: 212) == "phone-hunt-fx-213")
+        #expect(hunt.foregroundResourceName(frame: 213) == "phone-hunt-fx-001")
+        #expect(OfficeMotion.allCases.filter(\.hasForeground) == [.phoneHunt])
+        // 기존 이름은 그대로 두 자리다(컷 100개 미만).
+        for motion in OfficeMotion.allCases where motion != .phoneHunt {
+            #expect(motion.frameCount < 100, "\(motion)")
+            #expect(motion.resourceName(frame: 0) == motion.rawValue + "-01", "\(motion)")
+        }
+        // 타임라인: 1번 컷 0~0.4초, 144번 컷 6.08~6.52초, 213번 컷 9.24~9.68초, 9.68초에 처음으로.
+        #expect(hunt.frame(at: 0.399) == 0)
+        #expect(hunt.frame(at: 0.4) == 1)
+        #expect(hunt.frame(at: 6.079) == 142)
+        #expect(hunt.frame(at: 6.08) == 143)
+        #expect(hunt.frame(at: 6.519) == 143)
+        #expect(hunt.frame(at: 6.52) == 144)
+        #expect(hunt.frame(at: 9.239) == 211)
+        #expect(hunt.frame(at: 9.24) == 212)
+        #expect(hunt.frame(at: 9.68) == 0)
+        #expect(OfficeIdle.huntDuration == 9.68)
     }
 
     // 규칙: 바탕화면 펫과 같은 우선순위(허락 대기 → 답 대기 → 작업 중 → 쉬기). 오류는 무시한다.
@@ -143,15 +189,19 @@ import Testing
         }
     }
 
-    // 규칙(9차): 행동 비율은 고르는 그 시각의 조용한 시간으로 정한다. 60초 미만 0.65/0.85, 60초 이상 0.40/0.75(누적 경계).
+    // 규칙(9차·T-2, 사용자 확정): 행동 비율은 고르는 그 시각의 조용한 시간으로 정한다.
+    // 60초 미만 0.20/0.30/0.85, 60초 이상 0.10/0.18/0.75(누적 경계: 스크롤 / 날파리 / 보통 졸기, 나머지 놓치기).
     @Test func choiceRatioDependsOnQuiet() {
-        #expect(OfficeIdle.choiceEdges(quiet: 0) == OfficeIdle.ChoiceEdges(scroll: 0.65, doze: 0.85))
-        #expect(OfficeIdle.choiceEdges(quiet: 59.9) == OfficeIdle.ChoiceEdges(scroll: 0.65, doze: 0.85))
-        #expect(OfficeIdle.choiceEdges(quiet: 60) == OfficeIdle.ChoiceEdges(scroll: 0.40, doze: 0.75))
-        #expect(OfficeIdle.choiceEdges(quiet: 600) == OfficeIdle.ChoiceEdges(scroll: 0.40, doze: 0.75))
+        let short = OfficeIdle.ChoiceEdges(scroll: 0.20, hunt: 0.30, doze: 0.85)
+        let long = OfficeIdle.ChoiceEdges(scroll: 0.10, hunt: 0.18, doze: 0.75)
+        #expect(OfficeIdle.shortQuietEdges == short && OfficeIdle.longQuietEdges == long)
+        #expect(OfficeIdle.choiceEdges(quiet: 0) == short)
+        #expect(OfficeIdle.choiceEdges(quiet: 59.9) == short)
+        #expect(OfficeIdle.choiceEdges(quiet: 60) == long)
+        #expect(OfficeIdle.choiceEdges(quiet: 600) == long)
 
         /// 휴대폰 1바퀴(첫 수 0) 뒤 3.96초에 `draw`로 고른다. 그때 조용한 시간이 `quiet`이 되게 `quietSince`를 둔다.
-        /// 4.5초 컷(스크롤이면 음표)과 10.0초 컷(보통 졸기면 sleep 22번, 놓치기면 phone-drop 01번)을 돌려준다.
+        /// 4.5초 컷(스크롤이면 음표, 날파리면 phone-hunt 5번)과 10.0초 컷(보통 졸기면 sleep 22번, 놓치기면 phone-drop 01번)을 돌려준다.
         func pick(_ draw: Double, quiet: TimeInterval) -> (OfficeFrame, OfficeFrame) {
             let random = ScriptedRandom([0, draw, 0])
             var idle = OfficeIdle(start: 0, random: random.next)
@@ -161,51 +211,190 @@ import Testing
             return (early, late)
         }
         let scroll = OfficeFrame(motion: .look, index: OfficeMotion.scrollMusic.frame(at: 0.54), picture: .scrollMusic)
+        let hunt = OfficeFrame(motion: .look, index: OfficeMotion.phoneHunt.frame(at: 0.54), picture: .phoneHunt)
+        #expect(hunt.index == 4)
         let doze = OfficeFrame(motion: .sleep, index: 21)
         let drop = OfficeFrame(motion: .look, index: 0, picture: .phoneDrop)
-        // 59.9초: 스크롤 0.65, 보통 졸기 0.20, 놓치기 0.15.
+        // 59.9초: 스크롤 0.20, 날파리 0.10, 보통 졸기 0.55, 놓치기 0.15.
         #expect(pick(0, quiet: 59.9).0 == scroll)
-        #expect(pick(0.6499, quiet: 59.9).0 == scroll)
-        #expect(pick(0.65, quiet: 59.9).1 == doze)
-        #expect(pick(0.8499, quiet: 59.9).1 == doze)
+        #expect(pick(0.199, quiet: 59.9).0 == scroll)
+        #expect(pick(0.20, quiet: 59.9).0 == hunt)
+        #expect(pick(0.299, quiet: 59.9).0 == hunt)
+        #expect(pick(0.30, quiet: 59.9).1 == doze)
+        #expect(pick(0.849, quiet: 59.9).1 == doze)
         #expect(pick(0.85, quiet: 59.9).1 == drop)
         #expect(pick(0.99, quiet: 59.9).1 == drop)
-        // 60초: 스크롤 0.40, 보통 졸기 0.35, 놓치기 0.25.
-        #expect(pick(0.3999, quiet: 60).0 == scroll)
-        #expect(pick(0.40, quiet: 60).1 == doze)
-        #expect(pick(0.6499, quiet: 60).1 == doze)
-        #expect(pick(0.7499, quiet: 60).1 == doze)
+        // 60초: 스크롤 0.10, 날파리 0.08, 보통 졸기 0.57, 놓치기 0.25.
+        #expect(pick(0.099, quiet: 60).0 == scroll)
+        #expect(pick(0.10, quiet: 60).0 == hunt)
+        #expect(pick(0.179, quiet: 60).0 == hunt)
+        #expect(pick(0.18, quiet: 60).1 == doze)
+        #expect(pick(0.25, quiet: 60).1 == doze)
+        #expect(pick(0.749, quiet: 60).1 == doze)
         #expect(pick(0.75, quiet: 60).1 == drop)
-        #expect(pick(0.8499, quiet: 60).1 == drop)
+        #expect(pick(0.849, quiet: 60).1 == drop)
         // 3분 넘게 조용해도 1분 이상과 같다.
-        #expect(pick(0.3999, quiet: 300).0 == scroll)
-        #expect(pick(0.7499, quiet: 300).1 == doze)
+        #expect(pick(0.099, quiet: 300).0 == scroll)
+        #expect(pick(0.10, quiet: 300).0 == hunt)
+        #expect(pick(0.749, quiet: 300).1 == doze)
         #expect(pick(0.75, quiet: 300).1 == drop)
         // 조용함이 고르는 시각보다 뒤에 시작했으면(음수) 0초로 본다.
-        #expect(pick(0.6499, quiet: -5).0 == scroll)
+        #expect(pick(0.199, quiet: -5).0 == scroll)
+        #expect(pick(0.25, quiet: -5).0 == hunt)
+    }
+
+    // 규칙(T-2): 날파리 사냥은 phone-hunt 213컷 한 바퀴(9.68초)이고 컷은 motion .look, picture .phoneHunt('쉬는 중', 강조 없음)다.
+    // 끝나면 phone 02부터 휴대폰 구간이다(phone 01 길이 0.62초만큼 앞당겨 시작, 바퀴 수 고르기는 같다).
+    // 날파리는 수를 더 꺼내지 않는다: 순서는 바퀴 수 → 고르기 → 다음 바퀴 수 → 고르기 → (스크롤이면) 종류.
+    @Test func huntShowsOneCycleThenPhoneFromSecondFrame() {
+        // 수열: 1바퀴(0) → 날파리(0.25) → 2바퀴(0.5) → 스크롤(0.1) → 음표(0.3) → 1바퀴(0) → 보통 졸기(0.7).
+        // 휴대폰 0~3.96, 날파리 3.96~13.64, 휴대폰 13.02~20.94(13.64부터 보임), 음표 20.94~25.26, 휴대폰 25.26~29.22, 졸기 29.22~.
+        let random = ScriptedRandom([0, 0.25, 0.5, 0.1, 0.3, 0, 0.7])
+        var idle = OfficeIdle(start: 0, random: random.next)
+        #expect(random.drawn == 1)
+        #expect(idle.frame(at: 3.95, quietSince: 0, random: random.next) == idlePhone(19))
+        #expect(idle.lastHuntEnd == nil)
+        let first = idle.frame(at: 3.96, quietSince: 0, random: random.next)
+        #expect(first == OfficeFrame(motion: .look, index: 0, picture: .phoneHunt))
+        #expect(first.resourceName == "phone-hunt-001" && first.motion.statusText == "쉬는 중" && !first.gazing)
+        #expect(idle.activity == .hunt)
+        #expect(random.drawn == 2)   // 날파리는 고르기 수 하나만
+        #expect(abs((idle.lastHuntEnd ?? 0) - 13.64) < 1e-9)
+        // 날파리 구간 전체에서 컷은 phone-hunt 타임라인 그대로이고 213컷이 모두 나온다.
+        var seen = Set<Int>()
+        for step in 0..<968 {
+            let inHunt = Double(step) * 0.01
+            let frame = idle.frame(at: 3.96 + inHunt, quietSince: 0, random: random.next)
+            #expect(frame == OfficeFrame(motion: .look, index: OfficeMotion.phoneHunt.frame(at: inHunt), picture: .phoneHunt),
+                    "\(3.96 + inHunt)초")
+            seen.insert(frame.index)
+        }
+        #expect(seen == Set(0..<213))
+        #expect(random.drawn == 2)
+        #expect(idle.frame(at: 13.635, quietSince: 0, random: random.next)
+                == OfficeFrame(motion: .look, index: 212, picture: .phoneHunt))
+        // 끝나면 phone 02부터(phone 01 없음). 바퀴 수(0.5 → 2바퀴)는 그다음 수다.
+        let firstPhone = idle.frame(at: 13.645, quietSince: 0, random: random.next)
+        #expect(firstPhone == idlePhone(1) && firstPhone.resourceName == "phone-02")
+        #expect(random.drawn == 3)
+        #expect(idle.frame(at: 13.95, quietSince: 0, random: random.next) == idlePhone(1))   // phone 02는 13.64~13.96
+        #expect(idle.frame(at: 13.97, quietSince: 0, random: random.next) == idlePhone(2))
+        #expect(idle.frame(at: 16.99, quietSince: 0, random: random.next) == idlePhone(0))   // 둘째 바퀴(13.02 + 3.96)
+        #expect(idle.frame(at: 20.93, quietSince: 0, random: random.next) == idlePhone(19))
+        // 2바퀴 끝(13.02 + 7.92 = 20.94초)에 스크롤(0.1)·음표(0.3).
+        #expect(idle.frame(at: 20.95, quietSince: 20, random: random.next)
+                == OfficeFrame(motion: .look, index: 0, picture: .scrollMusic))
+        #expect(random.drawn == 5)
+        #expect(idle.frame(at: 25.3, quietSince: 20, random: random.next) == idlePhone(0))
+        #expect(idle.frame(at: 29.25, quietSince: 20, random: random.next) == OfficeFrame(motion: .sleep, index: 0))
+        #expect(random.drawn == 7)
+
+        // 재생 상태에서도 같다(쉬기, 포인터 없음).
+        var playback = OfficePlayback(random: ScriptedRandom([0, 0.25, 0]).next)
+        #expect(idleFrame(&playback, 0) == idlePhone(0))
+        #expect(idleFrame(&playback, 4.5) == OfficeFrame(motion: .look, index: 4, picture: .phoneHunt))
+        #expect(playback.motion == .look)
+        #expect(idleFrame(&playback, 13.7) == idlePhone(1))
+    }
+
+    /// 휴대폰 1바퀴(수 0)로 다시 시작해 그 구간이 `end`에서 정확히 `offset`초 뒤에 끝나게 하고(그 시각에 행동을 고른다)
+    /// 고르는 시각을 돌려준다. 구현은 끝 시각을 `시작 + phoneCycle`로, 금지 판정을 `고르는 시각 − end`로 계산하므로
+    /// 같은 부동소수 계산에서 차가 `offset` 이상이 되는 가장 작은 시작을 쓴다(소수 오차로 경계가 어긋나지 않게).
+    private func restart(_ idle: inout OfficeIdle, choosingAt offset: TimeInterval, after end: TimeInterval,
+                         random: ScriptedRandom) -> TimeInterval {
+        let cycle = OfficeIdle.phoneCycle
+        var start = end + offset - cycle
+        while (start + cycle) - end < offset { start = start.nextUp }
+        while (start.nextDown + cycle) - end >= offset { start = start.nextDown }
+        idle.restart(at: start, random: random.next)
+        return start + cycle
+    }
+
+    // 규칙(AC-1.3·T-2a): 날파리가 끝난 뒤(예정 끝 시각 E) 180초 안에는 날파리를 고르지 않고 그 몫이 스크롤이 된다(종류 수 하나를
+    // 꺼낸다). 고르는 시각 − E < 180이면 금지, = 180이면 허용. 두 번째 날파리 뒤에는 새 끝 시각 E'로 다시 금지한다.
+    @Test func huntCooldownBoundary() {
+        #expect(OfficeIdle.huntCooldown == 180)
+        // 수열: 1바퀴(0) → 날파리(0.25) → [다시 시작 1바퀴(0) → 고르기 0.25 → 종류(0.3)] → [1바퀴(0) → 0.25] → [1바퀴(0) → 0.25 → 종류(0.6)].
+        let random = ScriptedRandom([0, 0.25, 0, 0.25, 0.3, 0, 0.25, 0, 0.25, 0.6])
+        var idle = OfficeIdle(start: 0, random: random.next)
+        #expect(idle.frame(at: 4, quietSince: 3.9, random: random.next).picture == .phoneHunt)
+        guard let end = idle.lastHuntEnd else {
+            Issue.record("날파리 끝 시각이 없다")
+            return
+        }
+        #expect(random.drawn == 2)
+
+        // (1) E + 179.99: 금지 → 스크롤(종류 수 0.3 → 첫 스크롤 음표). 수 3개(바퀴·고르기·종류).
+        let blocked = restart(&idle, choosingAt: 179.99, after: end, random: random)
+        #expect(blocked - end < 180 && blocked - end >= 179.99)
+        let scroll = idle.frame(at: blocked, quietSince: blocked - 1, random: random.next)
+        #expect(scroll == OfficeFrame(motion: .look, index: 0, picture: .scrollMusic))
+        #expect(idle.activity == .scroll(.scrollMusic) && idle.lastScroll == .scrollMusic)
+        #expect(random.drawn == 5)
+        #expect(idle.lastHuntEnd == end)   // 금지는 끝 시각을 바꾸지 않는다
+
+        // (2) E + 180 정확히: 허용 → 날파리. 수 2개(바퀴·고르기).
+        let allowed = restart(&idle, choosingAt: 180, after: end, random: random)
+        #expect(allowed - end == 180)
+        let hunt = idle.frame(at: allowed, quietSince: allowed - 1, random: random.next)
+        #expect(hunt == OfficeFrame(motion: .look, index: 0, picture: .phoneHunt))
+        #expect(random.drawn == 7)
+        guard let secondEnd = idle.lastHuntEnd else {
+            Issue.record("두 번째 날파리 끝 시각이 없다")
+            return
+        }
+        #expect(abs(secondEnd - (allowed + OfficeIdle.huntDuration)) < 1e-9)
+
+        // (3) 새 끝 시각 E' + 100: 첫 금지(E 기준)로는 280초 뒤라 허용이지만 E' 기준으로 다시 금지 → 스크롤(직전 음표, 0.6 → 다른 쪽 하트).
+        let again = restart(&idle, choosingAt: 100, after: secondEnd, random: random)
+        #expect(again - end > 180)
+        let blockedAgain = idle.frame(at: again, quietSince: again - 1, random: random.next)
+        #expect(blockedAgain == OfficeFrame(motion: .look, index: 0, picture: .scrollHeart))
+        #expect(random.drawn == 10)
+        #expect(idle.lastHuntEnd == secondEnd)
+    }
+
+    // 규칙(AC-1.3): 날파리 금지 중의 날파리 몫은 오래 조용할 때(60초 이상 경계 0.10/0.18)도 스크롤이다. 놓치기 금지(120초, 몫은 보통 졸기)는 그대로다.
+    @Test func huntCooldownLongQuietAndDropCooldownUnchanged() {
+        // 수열: 1바퀴(0) → 날파리(0.15, 60초 이상) → 1바퀴(0) → 0.15(금지 → 스크롤) → 종류(0.9, 하트).
+        let random = ScriptedRandom([0, 0.15, 0, 0.15, 0.9])
+        var idle = OfficeIdle(start: 0, random: random.next)
+        #expect(idle.frame(at: 4, quietSince: -100, random: random.next).picture == .phoneHunt)
+        // 날파리 끝(13.64) → phone 02부터 1바퀴(13.02~16.98) → 16.98초 고르기는 금지 중.
+        #expect(idle.frame(at: 13.8, quietSince: -100, random: random.next) == idlePhone(1))
+        #expect(idle.frame(at: 17, quietSince: -100, random: random.next).picture == .scrollHeart)
+        #expect(random.drawn == 5)
+
+        // 놓치기 금지 중에도 날파리 몫은 날파리다(두 금지는 서로 독립). 수열: 1바퀴(0) → 놓치기(0.9) → 1바퀴(0) → 날파리(0.25).
+        let mixed = ScriptedRandom([0, 0.9, 0, 0.25, 0])
+        var dropThenHunt = OfficeIdle(start: 0, random: mixed.next)
+        #expect(dropThenHunt.frame(at: 12, quietSince: 11, random: mixed.next).picture == .phoneDrop)
+        // 놓치기 끝 17.43 → 휴대폰 16.81~20.77 → 20.77초 고르기 0.25는 날파리.
+        #expect(dropThenHunt.frame(at: 20.8, quietSince: 20, random: mixed.next).picture == .phoneHunt)
+        #expect(dropThenHunt.lastDropEnd != nil)
     }
 
     // 규칙(9차): 신호가 바뀌거나 포인터가 움직이면 조용한 시간을 처음부터 센다. 작업 중에는 졸지 않는다.
     @Test func signalChangeOrPointerResetsQuiet() {
-        // 수열 0.5 반복: 휴대폰 2바퀴, 고르기 0.5(60초 미만 스크롤, 60초 이상 보통 졸기), 스크롤 종류 0.5.
-        // 휴대폰 7.92초 + 스크롤 4.32초 = 12.24초씩 돌아 다섯째 고르기가 69.12초다.
-        var quiet = OfficePlayback(random: { 0.5 })
+        // 수열 0.19 반복: 휴대폰 1바퀴, 고르기 0.19(60초 미만 스크롤, 60초 이상 보통 졸기), 스크롤 종류 0.19(음표).
+        // 휴대폰 3.96초 + 스크롤 4.32초 = 8.28초씩 돌아 여덟째 고르기가 61.92초다(보통 졸기면 61.92~68.5초).
+        var quiet = OfficePlayback(random: { 0.19 })
         _ = quiet.update(now: 0, signals: signals(), pointer: nil, box: box, reduceMotion: false)
         _ = quiet.update(now: 30, signals: signals(), pointer: nil, box: box, reduceMotion: false)
-        let dozing = quiet.update(now: 70, signals: signals(), pointer: nil, box: box, reduceMotion: false)
+        let dozing = quiet.update(now: 65, signals: signals(), pointer: nil, box: box, reduceMotion: false)
         #expect(dozing.motion == .sleep && dozing.picture == .sleep)
         #expect(quiet.motion == .look)
-        // 30초에 신호가 바뀌면(쉬기 그대로) 69.12초의 조용한 시간은 39초라 스크롤이다.
-        var changed = OfficePlayback(random: { 0.5 })
+        // 30초에 신호가 바뀌면(쉬기 그대로) 61.92초의 조용한 시간은 31.92초라 스크롤이다.
+        var changed = OfficePlayback(random: { 0.19 })
         _ = changed.update(now: 0, signals: signals(), pointer: nil, box: box, reduceMotion: false)
         _ = changed.update(now: 30, signals: signals(failed: true), pointer: nil, box: box, reduceMotion: false)
-        let scrolling = changed.update(now: 70, signals: signals(failed: true), pointer: nil, box: box, reduceMotion: false)
+        let scrolling = changed.update(now: 65, signals: signals(failed: true), pointer: nil, box: box, reduceMotion: false)
         #expect(scrolling.motion == .look && (scrolling.picture == .scrollMusic || scrolling.picture == .scrollHeart))
         // 칸에서 먼 포인터가 움직여도 같다(따라보지는 않는다).
-        var moved = OfficePlayback(random: { 0.5 })
+        var moved = OfficePlayback(random: { 0.19 })
         _ = moved.update(now: 0, signals: signals(), pointer: CGPoint(x: 500, y: 500), box: box, reduceMotion: false)
         _ = moved.update(now: 30, signals: signals(), pointer: CGPoint(x: 520, y: 500), box: box, reduceMotion: false)
-        let movedFrame = moved.update(now: 70, signals: signals(), pointer: CGPoint(x: 520, y: 500), box: box, reduceMotion: false)
+        let movedFrame = moved.update(now: 65, signals: signals(), pointer: CGPoint(x: 520, y: 500), box: box, reduceMotion: false)
         #expect(!movedFrame.gazing && (movedFrame.picture == .scrollMusic || movedFrame.picture == .scrollHeart))
         // 작업 중에는 졸지 않는다.
         #expect(quiet.update(now: 71, signals: signals(working: true), pointer: nil, box: box, reduceMotion: false).motion == .work)
@@ -679,6 +868,8 @@ import Testing
     private final class ScriptedRandom {
         private let values: [Double]
         private var position = 0
+        /// 지금까지 꺼낸 수의 개수(무작위 수 순서 확인용).
+        var drawn: Int { position }
         init(_ values: [Double]) { self.values = values }
         func next() -> Double {
             defer { position += 1 }
@@ -775,15 +966,15 @@ import Testing
         #expect(idleFrame(&playback, 14.45) == OfficeFrame(motion: .sleep, index: 23))
         #expect(playback.motion == .look)
         #expect(idleFrame(&playback, 14.6) == idlePhone(0))
-        // 0.65 정확히도 보통 졸기다(수열 0, 0.65, 0.49: 휴대폰 1바퀴 0~3.96, 보통 졸기 3.96~10.54, 휴대폰 10.54~).
-        var edge = OfficePlayback(random: ScriptedRandom([0, 0.65, 0.49]).next)
+        // 0.30 정확히도 보통 졸기다(수열 0, 0.30, 0.49: 휴대폰 1바퀴 0~3.96, 보통 졸기 3.96~10.54, 휴대폰 10.54~).
+        var edge = OfficePlayback(random: ScriptedRandom([0, 0.30, 0.49]).next)
         _ = idleFrame(&edge, 0)
         #expect(idleFrame(&edge, 3.959) == idlePhone(19))
         #expect(idleFrame(&edge, 3.96) == OfficeFrame(motion: .sleep, index: 0))
         #expect(idleFrame(&edge, 10.53).motion == .sleep)
         #expect(idleFrame(&edge, 10.545) == idlePhone(0))
         // 띄엄띄엄 갱신해도(한 번에 건너뛰어도) 같은 결과다.
-        var sparse = OfficePlayback(random: ScriptedRandom([0, 0.65, 0.49]).next)
+        var sparse = OfficePlayback(random: ScriptedRandom([0, 0.30, 0.49]).next)
         _ = idleFrame(&sparse, 0)
         #expect(idleFrame(&sparse, 4.5) == OfficeFrame(motion: .sleep, index: 0))
         #expect(idleFrame(&sparse, 10.6) == idlePhone(0))
@@ -792,9 +983,9 @@ import Testing
     // 규칙(8차): 휴대폰 놓치기 — sleep 01~21(motion .sleep) → phone-drop 01~72
     // (motion .look, picture .phoneDrop) → phone 02번부터 휴대폰 구간(phone 01 길이 0.62초만큼 앞당겨 시작).
     @Test func idlePhoneDropSequence() {
-        // 수열: 1바퀴(0) → 놓치기(0.9) → 1바퀴(0) → 스크롤(0.2) → 음표(0.3, 첫 스크롤).
+        // 수열: 1바퀴(0) → 놓치기(0.9) → 1바퀴(0) → 스크롤(0.1) → 음표(0.3, 첫 스크롤).
         // 휴대폰 0~3.96, 놓치기 3.96~17.43(sleep 3.96~9.91, phone-drop 9.91~17.43), 휴대폰 16.81~20.77(17.43부터 보임), 음표 20.77~.
-        var playback = OfficePlayback(random: ScriptedRandom([0, 0.9, 0, 0.2, 0.3]).next)
+        var playback = OfficePlayback(random: ScriptedRandom([0, 0.9, 0, 0.1, 0.3]).next)
         #expect(idleFrame(&playback, 0) == idlePhone(0))
         #expect(idleFrame(&playback, 3.95) == idlePhone(19))
         var seenSleep = Set<Int>()
@@ -821,7 +1012,7 @@ import Testing
         #expect(seenSleep == Set(0..<21))   // sleep 01~21만(22~24 없음)
         #expect(seenDrop == Set(0..<72))
         // 경계: sleep 21번(인덱스 20) → phone-drop 01번.
-        var edge = OfficePlayback(random: ScriptedRandom([0, 0.9, 0, 0.2, 0.3]).next)
+        var edge = OfficePlayback(random: ScriptedRandom([0, 0.9, 0, 0.1, 0.3]).next)
         _ = idleFrame(&edge, 0)
         let lastSleep = idleFrame(&edge, 9.90)
         #expect(lastSleep == OfficeFrame(motion: .sleep, index: 20))
@@ -842,12 +1033,12 @@ import Testing
         #expect(idleFrame(&edge, 20.76) == idlePhone(19))
         #expect(idleFrame(&edge, 20.78) == OfficeFrame(motion: .look, index: 0, picture: .scrollMusic))
         // 한 번에 건너뛰어도 같다.
-        var sparse = OfficePlayback(random: ScriptedRandom([0, 0.9, 0, 0.2, 0.3]).next)
+        var sparse = OfficePlayback(random: ScriptedRandom([0, 0.9, 0, 0.1, 0.3]).next)
         _ = idleFrame(&sparse, 0)
         #expect(idleFrame(&sparse, 12).picture == .phoneDrop)
         #expect(idleFrame(&sparse, 17.5) == idlePhone(1))
         // 2바퀴도 phone 02부터 시작해 2바퀴 끝(16.81 + 7.92 = 24.73초)에 다음 행동으로 간다.
-        var twice = OfficePlayback(random: ScriptedRandom([0, 0.9, 0.5, 0.2, 0.3]).next)
+        var twice = OfficePlayback(random: ScriptedRandom([0, 0.9, 0.5, 0.1, 0.3]).next)
         _ = idleFrame(&twice, 0)
         #expect(idleFrame(&twice, 17.435) == idlePhone(1))
         #expect(idleFrame(&twice, 20.78) == idlePhone(0))
@@ -857,9 +1048,9 @@ import Testing
 
     // 규칙(J3): 휴대폰 구간 뒤에 스크롤 3바퀴 또는 졸기가 나오고, 다시 휴대폰 구간으로 돌아간다.
     @Test func idleCyclesPhoneThenScrollOrDoze() {
-        // 수열: 1바퀴(0) → 보통 졸기(0.7) → 2바퀴(0.5) → 스크롤(0.2) → 음표(0.3) → (처음부터) 1바퀴(0) → 보통 졸기(0.7) …
+        // 수열: 1바퀴(0) → 보통 졸기(0.7) → 2바퀴(0.5) → 스크롤(0.1) → 음표(0.3) → (처음부터) 1바퀴(0) → 보통 졸기(0.7) …
         // 휴대폰 0~3.96, 졸기 3.96~10.54, 휴대폰 10.54~18.46, 음표 18.46~22.78, 휴대폰 22.78~26.74, 졸기 26.74~.
-        var playback = OfficePlayback(random: ScriptedRandom([0, 0.7, 0.5, 0.2, 0.3]).next)
+        var playback = OfficePlayback(random: ScriptedRandom([0, 0.7, 0.5, 0.1, 0.3]).next)
         #expect(idleFrame(&playback, 0) == idlePhone(0))
         #expect(idleFrame(&playback, 3.9) == idlePhone(19))
         #expect(idleFrame(&playback, 4.0) == OfficeFrame(motion: .sleep, index: 0))
@@ -876,13 +1067,15 @@ import Testing
     }
 
     // 규칙(I4·J4·K6·8차): 쉬기 중 따라보기 없이는 look 그림이 하나도 나오지 않고(고개 돌리기·고개 숙인 컷·노트북 컷 없음),
-    // picture .phone·스크롤·phone-drop인 컷의 motion은 늘 .look이다. 휴대폰·음표·하트 스크롤·보통 졸기·놓치기가 모두 나온다.
+    // picture .phone·스크롤·phone-hunt·phone-drop인 컷의 motion은 늘 .look이다.
+    // 휴대폰·음표·하트 스크롤·날파리 사냥·보통 졸기·놓치기가 모두 나온다.
     @Test func idleNeverTurnsHeadWithoutGaze() {
         for seed: UInt64 in [1, 42, 2026] {
             var playback = OfficePlayback(random: SeededRandom(seed: seed).next)
             var sawPhone = false
             var sawMusic = false
             var sawHeart = false
+            var sawHunt = false
             var sawNormalDoze = false
             var sawDrop = false
             var previous: OfficeMotion?
@@ -899,8 +1092,8 @@ import Testing
                 case .phone:
                     #expect(frame.motion == .look, "seed \(seed), \(now)초: 휴대폰 컷의 motion \(frame.motion)")
                     #expect((0..<20).contains(frame.index))
-                    // 놓치기 바로 뒤 휴대폰은 phone 02부터다.
-                    if previous == .phoneDrop { #expect(frame.index == 1, "seed \(seed), \(now)초") }
+                    // 놓치기·날파리 바로 뒤 휴대폰은 phone 02부터다.
+                    if previous == .phoneDrop || previous == .phoneHunt { #expect(frame.index == 1, "seed \(seed), \(now)초") }
                     sawPhone = true
                 case .scrollMusic, .scrollHeart:
                     #expect(frame.motion == .look, "seed \(seed), \(now)초: 스크롤 컷의 motion \(frame.motion)")
@@ -917,12 +1110,18 @@ import Testing
                         #expect(previous == .sleep, "seed \(seed), \(now)초")
                     }
                     sawDrop = true
+                case .phoneHunt:
+                    #expect(frame.motion == .look, "seed \(seed), \(now)초: 날파리 컷의 motion \(frame.motion)")
+                    #expect((0..<213).contains(frame.index))
+                    // 날파리는 휴대폰 구간 뒤에만 시작한다.
+                    if previous != .phoneHunt { #expect(previous == .phone, "seed \(seed), \(now)초") }
+                    sawHunt = true
                 case .work, .glasses:
                     Issue.record("seed \(seed), \(now)초: 쉬기에 \(frame.picture) 그림")
                 }
                 previous = frame.picture
             }
-            #expect(sawPhone && sawMusic && sawHeart && sawNormalDoze && sawDrop, "seed \(seed)")
+            #expect(sawPhone && sawMusic && sawHeart && sawHunt && sawNormalDoze && sawDrop, "seed \(seed)")
         }
     }
 
@@ -1025,9 +1224,9 @@ import Testing
     // 규칙(K3·K5): 휴대폰 뒤 스크롤이면 스크롤 그림 3바퀴(4.32초) → 휴대폰이다(앞뒤 고개 숙인 컷 없음).
     // 모든 컷의 motion은 .look('쉬는 중', 강조 없음)이다.
     @Test func idleScrollWithoutBowedFrames() {
-        // 수열: 1바퀴(0) → 스크롤(0.2) → 음표(0.3, 첫 스크롤) → 1바퀴(0) → 스크롤(0.6499) → 다른 쪽 하트(0.6) → (처음부터) 1바퀴(0) …
+        // 수열: 1바퀴(0) → 스크롤(0.1) → 음표(0.3, 첫 스크롤) → 1바퀴(0) → 스크롤(0.1999) → 다른 쪽 하트(0.6) → (처음부터) 1바퀴(0) …
         // 휴대폰 0~3.96, 음표 3.96~8.28, 휴대폰 8.28~12.24, 하트 12.24~16.56, 휴대폰 16.56~.
-        var playback = OfficePlayback(random: ScriptedRandom([0, 0.2, 0.3, 0, 0.6499, 0.6]).next)
+        var playback = OfficePlayback(random: ScriptedRandom([0, 0.1, 0.3, 0, 0.1999, 0.6]).next)
         #expect(idleFrame(&playback, 0) == idlePhone(0))
         #expect(idleFrame(&playback, 3.95) == idlePhone(19))
         // 시작부터 스크롤 컷이다.
@@ -1054,7 +1253,7 @@ import Testing
         // 4.32초 뒤 바로 휴대폰으로 돌아간다(고개 숙인 컷 없음).
         #expect(idleFrame(&playback, 8.285) == idlePhone(0))
         #expect(idleFrame(&playback, 12.23) == idlePhone(19))
-        // 둘째 스크롤은 하트(0.6499도 스크롤, 0.6은 직전과 다른 쪽).
+        // 둘째 스크롤은 하트(0.1999도 스크롤, 0.6은 직전과 다른 쪽).
         let heart = idleFrame(&playback, 12.25)
         #expect(heart == OfficeFrame(motion: .look, index: 0, picture: .scrollHeart))
         #expect(heart.resourceName == "scroll-heart-01" && heart.motion.statusText == "쉬는 중")
@@ -1063,8 +1262,9 @@ import Testing
         #expect(playback.motion == .look)
     }
 
-    // 규칙(9차): 구간 끝 고르기는 수 하나로 누적 구간에서 고른다(조용한 시간 60초 미만: 0.65 미만 스크롤, 0.85 미만 보통 졸기,
-    // 나머지 놓치기). 스크롤일 때만 다음 수로 종류를 고르고(첫 스크롤 0.5 미만 음표), 졸기·놓치기는 수를 더 꺼내지 않는다.
+    // 규칙(9차·T-2): 구간 끝 고르기는 수 하나로 누적 구간에서 고른다(조용한 시간 60초 미만: 0.20 미만 스크롤, 0.30 미만 날파리,
+    // 0.85 미만 보통 졸기, 나머지 놓치기). 스크롤일 때만 다음 수로 종류를 고르고(첫 스크롤 0.5 미만 음표),
+    // 날파리·졸기·놓치기는 수를 더 꺼내지 않는다.
     @Test func idleChoiceBoundaries() {
         func frame(_ values: [Double], at now: TimeInterval) -> OfficeFrame {
             var playback = OfficePlayback(random: ScriptedRandom(values).next)
@@ -1073,12 +1273,16 @@ import Testing
         }
         // 휴대폰 1바퀴(3.96초) 뒤 0.54초.
         #expect(frame([0, 0, 0], at: 4.5).picture == .scrollMusic)
-        #expect(frame([0, 0.6499, 0.49], at: 4.5).picture == .scrollMusic)
-        #expect(frame([0, 0.6499, 0.5], at: 4.5).picture == .scrollHeart)
-        #expect(frame([0, 0.2, 0.99], at: 4.5).picture == .scrollHeart)
+        #expect(frame([0, 0.1999, 0.49], at: 4.5).picture == .scrollMusic)
+        #expect(frame([0, 0.1999, 0.5], at: 4.5).picture == .scrollHeart)
+        #expect(frame([0, 0.1, 0.99], at: 4.5).picture == .scrollHeart)
+        #expect(frame([0, 0.2], at: 4.5) == OfficeFrame(motion: .look, index: 4, picture: .phoneHunt))
+        #expect(frame([0, 0.2999], at: 4.5) == OfficeFrame(motion: .look, index: 4, picture: .phoneHunt))
+        #expect(frame([0, 0.3], at: 4.5) == OfficeFrame(motion: .sleep, index: 0))
         #expect(frame([0, 0.65], at: 4.5) == OfficeFrame(motion: .sleep, index: 0))
         #expect(frame([0, 0.99], at: 4.5) == OfficeFrame(motion: .sleep, index: 0))
         // 졸기 종류 경계: 졸기 시작 6.04초 뒤(10.0초)는 보통 졸기면 sleep 22번, 놓치기면 phone-drop 01번이다.
+        #expect(frame([0, 0.3], at: 10.0) == OfficeFrame(motion: .sleep, index: 21))
         #expect(frame([0, 0.65], at: 10.0) == OfficeFrame(motion: .sleep, index: 21))
         #expect(frame([0, 0.8499], at: 10.0) == OfficeFrame(motion: .sleep, index: 21))
         #expect(frame([0, 0.85], at: 10.0) == OfficeFrame(motion: .look, index: 0, picture: .phoneDrop))
@@ -1092,20 +1296,28 @@ import Testing
         #expect(idleFrame(&dozing, 14.45) == idlePhone(19))
         #expect(idleFrame(&dozing, 14.6) == OfficeFrame(motion: .sleep, index: 0))
         #expect(idleFrame(&dozing, 14.5 + 6.04) == OfficeFrame(motion: .look, index: 0, picture: .phoneDrop))
-        // 스크롤은 종류 수를 하나 꺼낸다: 스크롤(0.2) → 음표(0.3) 뒤 다음 수(0)는 휴대폰 1바퀴, 그다음 수(0.7)로 보통 졸기다.
+        // 스크롤은 종류 수를 하나 꺼낸다: 스크롤(0.1) → 음표(0.3) 뒤 다음 수(0)는 휴대폰 1바퀴, 그다음 수(0.7)로 보통 졸기다.
         // 휴대폰 0~3.96, 음표 3.96~8.28, 휴대폰 8.28~12.24, 보통 졸기 12.24~.
-        var scrolling = OfficePlayback(random: ScriptedRandom([0, 0.2, 0.3, 0, 0.7]).next)
+        var scrolling = OfficePlayback(random: ScriptedRandom([0, 0.1, 0.3, 0, 0.7]).next)
         _ = idleFrame(&scrolling, 0)
         #expect(idleFrame(&scrolling, 5).picture == .scrollMusic)
         #expect(idleFrame(&scrolling, 12.3) == OfficeFrame(motion: .sleep, index: 0))
         #expect(idleFrame(&scrolling, 12.24 + 6.04) == OfficeFrame(motion: .sleep, index: 21))
+        // 날파리는 수를 더 꺼내지 않는다: 날파리(0.25) 뒤 다음 수(0)는 휴대폰 1바퀴, 그다음 수(0.7)로 보통 졸기다.
+        // 휴대폰 0~3.96, 날파리 3.96~13.64, 휴대폰 13.02~16.98(phone 02부터), 보통 졸기 16.98~.
+        var hunting = OfficePlayback(random: ScriptedRandom([0, 0.25, 0, 0.7]).next)
+        _ = idleFrame(&hunting, 0)
+        #expect(idleFrame(&hunting, 5).picture == .phoneHunt)
+        #expect(idleFrame(&hunting, 13.7) == idlePhone(1))
+        #expect(idleFrame(&hunting, 16.95) == idlePhone(19))
+        #expect(idleFrame(&hunting, 17.0) == OfficeFrame(motion: .sleep, index: 0))
     }
 
     // 규칙(9차): 허락 대기는 그림을 따로 쓰지 않는다. picture·index는 평소 모습 그대로이고 motion만 .phone이다
     // (칸이 '허락 대기' 글자와 강조 테두리를 그린다). 쉬기와 허락 대기를 오가도 평소 모습을 새로 시작하지 않고 이어 간다.
     @Test func askedShowsIdlePictureWithPhoneMotion() {
-        // 무작위 수 0.5: 휴대폰 2바퀴 0~7.92초 → 스크롤(0.5) 하트(0.5, 첫 스크롤) 7.92~12.24초.
-        var playback = OfficePlayback(random: { 0.5 })
+        // 수열 0.5, 0.1, 0.5: 휴대폰 2바퀴 0~7.92초 → 스크롤(0.1) 하트(0.5, 첫 스크롤) 7.92~12.24초.
+        var playback = OfficePlayback(random: ScriptedRandom([0.5, 0.1, 0.5]).next)
         let resting = idleFrame(&playback, 0)
         #expect(resting == idlePhone(0) && resting.motion.statusText == "쉬는 중")
         for now in stride(from: 1.0, through: 7.75, by: 0.25) {
@@ -1167,6 +1379,130 @@ import Testing
         #expect(OfficeFrame(motion: .look, index: 3, gazing: true).resourceName == "look-04")
         #expect(OfficeFrame(motion: .look, index: 31, gazing: true).resourceName == "look-32")
         #expect(OfficeFrame(motion: .look, index: 5, picture: .phoneDrop).resourceName == "phone-drop-06")
+    }
+
+    /// 날파리 구간(3.96~13.64초)의 `now` 컷. 수열 0, 0.25, …(휴대폰 1바퀴 → 날파리)일 때의 쉬기 컷이다.
+    private func huntFrame(at now: TimeInterval, motion: OfficeMotion = .look) -> OfficeFrame {
+        OfficeFrame(motion: motion, index: OfficeMotion.phoneHunt.frame(at: now - 3.96), picture: .phoneHunt)
+    }
+
+    // 규칙(AC-1.6·T-2b): 날파리 컷에도 허락 대기·따라보기·동작 줄이기·작업/안경 규칙이 그대로 걸린다.
+    // 수열 0, 0.25, 0, 0.7: 휴대폰 1바퀴 0~3.96 → 날파리 3.96~13.64 → (끊기지 않으면) 휴대폰 phone 02부터.
+    @Test func huntFollowsPlaybackRules() {
+        let values: [Double] = [0, 0.25, 0, 0.7]
+        // ① 허락 대기: 같은 시각의 picture·index는 쉬기와 같고 motion만 .phone. 쉬기로 돌아와도 날파리가 이어진다.
+        var reference = OfficePlayback(random: ScriptedRandom(values).next)
+        var asked = OfficePlayback(random: ScriptedRandom(values).next)
+        for now in [0.0, 5.0] {
+            _ = idleFrame(&reference, now)
+            #expect(idleFrame(&asked, now) == idleFrame(&reference, now))
+        }
+        #expect(idleFrame(&asked, 5) == huntFrame(at: 5))
+        for now in stride(from: 6.0, through: 9.0, by: 0.5) {
+            let frame = asked.update(now: now, signals: signals(asked: true), pointer: nil, box: box, reduceMotion: false)
+            let idle = idleFrame(&reference, now)
+            #expect(frame.motion == .phone && frame.picture == idle.picture && frame.index == idle.index && !frame.gazing, "\(now)초")
+            #expect(frame == huntFrame(at: now, motion: .phone), "\(now)초")
+            #expect(frame.motion.statusText == "허락 대기")
+        }
+        #expect(idleFrame(&asked, 10) == huntFrame(at: 10))
+        #expect(idleFrame(&asked, 13.7) == idlePhone(1))
+
+        // ② 따라보기: 칸 근처 움직임 → look 방향 컷. 범위를 벗어나거나 2.5초가 지나면 흐른 시간 기준 날파리 컷으로 이어진다.
+        var gaze = OfficePlayback(random: ScriptedRandom(values).next)
+        _ = step(&gaze, 0, outside)
+        #expect(step(&gaze, 5, outside) == huntFrame(at: 5))
+        let looking = step(&gaze, 5.5, pointer(toward: 8))
+        #expect(looking == look(7) && looking.picture == .look && looking.gazing)
+        #expect(step(&gaze, 6, outside) == huntFrame(at: 6))   // 범위 이탈 → 바로 날파리
+        #expect(step(&gaze, 6.5, pointer(toward: 24)) == look(24))
+        #expect(step(&gaze, 8.9, pointer(toward: 24)) == look(24))
+        #expect(step(&gaze, 9.0, pointer(toward: 24)) == huntFrame(at: 9.0))   // 2.5초 뒤
+        // 허락 대기의 따라보기도 같다(motion .phone).
+        let askedLook = gaze.update(now: 9.5, signals: signals(asked: true), pointer: pointer(toward: 0), box: box, reduceMotion: false)
+        #expect(askedLook == OfficeFrame(motion: .phone, index: 0, gazing: true, picture: .look))
+        #expect(gaze.update(now: 12, signals: signals(asked: true), pointer: pointer(toward: 0), box: box, reduceMotion: false)
+                == huntFrame(at: 12, motion: .phone))
+
+        // ③ 동작 줄이기: 날파리 중이어도 휴대폰 첫 컷(picture .phone, index 0). 풀면 흐른 시간 기준 날파리 컷이다.
+        var reduced = OfficePlayback(random: ScriptedRandom(values).next)
+        _ = idleFrame(&reduced, 0)
+        #expect(idleFrame(&reduced, 5) == huntFrame(at: 5))
+        #expect(reduced.update(now: 5.5, signals: signals(), pointer: nil, box: box, reduceMotion: true)
+                == OfficeFrame(motion: .look, index: 0, picture: .phone))
+        #expect(reduced.update(now: 6, signals: signals(asked: true), pointer: nil, box: box, reduceMotion: true)
+                == OfficeFrame(motion: .phone, index: 0, picture: .phone))
+        #expect(idleFrame(&reduced, 7) == huntFrame(at: 7))
+
+        // ④ 작업·안경: 그 동작 컷. 쉬기로 돌아오면 날파리는 끊기고 phone 01부터 다시 시작한다(다음 수 0 → 1바퀴).
+        for busy in [signals(working: true), signals(awaiting: true)] {
+            var working = OfficePlayback(random: ScriptedRandom(values).next)
+            _ = idleFrame(&working, 0)
+            #expect(idleFrame(&working, 5) == huntFrame(at: 5))
+            let base = OfficeMotion.base(for: busy)
+            #expect(working.update(now: 6, signals: busy, pointer: nil, box: box, reduceMotion: false) == OfficeFrame(motion: base, index: 0))
+            #expect(working.update(now: 6.25, signals: busy, pointer: nil, box: box, reduceMotion: false)
+                    == OfficeFrame(motion: base, index: base.frame(at: 0.25)))
+            #expect(idleFrame(&working, 7) == idlePhone(0))
+            #expect(idleFrame(&working, 7.7) == idlePhone(1))
+            #expect(idleFrame(&working, 10.9) == idlePhone(19))
+            // 다시 시작한 휴대폰 1바퀴(7~10.96) 뒤 고르기 0.7은 보통 졸기.
+            #expect(idleFrame(&working, 11) == OfficeFrame(motion: .sleep, index: 0))
+        }
+    }
+
+    // 규칙(T-2·AC-1.3): 여러 씨앗으로 오래 돌려도 날파리는 직전 날파리의 예정 끝 시각 뒤 180초 안에 다시 나오지 않고,
+    // 한 번에 한 바퀴(9.68초)만 보인 뒤 phone 02로 이어진다. 날파리는 나오고, 졸기는 sleep 한 바퀴를 넘겨 이어지지 않는다.
+    @Test func huntNeverRepeatsWithinCooldown() {
+        for seed: UInt64 in [1, 8, 42, 99, 2026, 4242, 31337, 777_777] {
+            let random = SeededRandom(seed: seed)
+            var idle = OfficeIdle(start: 0, random: random.next)
+            var previousEnd: TimeInterval?
+            var hunts = 0
+            var huntStartSeen: TimeInterval?
+            var lastHuntSeen: TimeInterval?
+            var sleepStart: TimeInterval?
+            var longestSleep: TimeInterval = 0
+            var previous: OfficeMotion?
+            for step in 0..<60_000 {
+                let now = Double(step) * 0.05
+                // 75초마다 조용함을 깨서 60초 미만·이상 비율을 모두 쓴다.
+                let quietSince = (now / 75).rounded(.down) * 75
+                let frame = idle.frame(at: now, quietSince: quietSince, random: random.next)
+                if let end = idle.lastHuntEnd, end != previousEnd {
+                    let start = end - OfficeIdle.huntDuration
+                    if let previousEnd {
+                        #expect(start - previousEnd >= OfficeIdle.huntCooldown, "seed \(seed): \(start)초 시작, 직전 끝 \(previousEnd)초")
+                    }
+                    previousEnd = end
+                    hunts += 1
+                }
+                if frame.picture == .phoneHunt {
+                    #expect(frame.motion == .look)
+                    if previous != .phoneHunt {
+                        #expect(previous == .phone, "seed \(seed), \(now)초")
+                        if let lastHuntSeen {
+                            // 관찰한 간격은 실제 간격(끝 → 다음 시작) 이상이다.
+                            #expect(now - lastHuntSeen >= OfficeIdle.huntCooldown, "seed \(seed), \(now)초")
+                        }
+                        huntStartSeen = now
+                    }
+                    #expect(now - (huntStartSeen ?? now) < OfficeIdle.huntDuration, "seed \(seed), \(now)초")
+                    lastHuntSeen = now
+                } else if previous == .phoneHunt {
+                    #expect(frame == idlePhone(1), "seed \(seed), \(now)초: 날파리 뒤 \(frame)")
+                }
+                if frame.motion == .sleep {
+                    if sleepStart == nil { sleepStart = now }
+                    longestSleep = max(longestSleep, now - (sleepStart ?? now))
+                } else {
+                    sleepStart = nil
+                }
+                previous = frame.picture
+            }
+            #expect(hunts >= 3, "seed \(seed): 날파리 \(hunts)번")
+            #expect(longestSleep < OfficeIdle.dozeDuration, "seed \(seed): \(longestSleep)초")
+        }
     }
 
     /// 쉬기의 휴대폰 컷(논리 동작 look, 그림 phone).

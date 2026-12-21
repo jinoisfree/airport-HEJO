@@ -164,6 +164,21 @@ struct PluginSettingsAPI: SettingsServerAPI {
         try await call { try await $0.setHireTemplateProfile(profile).profile }
     }
 
+    // MARK: 먼저 말 걸기(V7.8)
+
+    func headProactive() async throws -> HeadProactive {
+        try await call { try await $0.headProactive() }
+    }
+
+    func putHeadProactive(
+        revision: Int, enabled: Bool?, dailyLimit: Int?, quietStart: String?, quietEnd: String?
+    ) async throws -> HeadProactive {
+        try await call {
+            try await $0.updateHeadProactive(
+                revision: revision, enabled: enabled, dailyLimit: dailyLimit, quietStart: quietStart, quietEnd: quietEnd)
+        }
+    }
+
     func serverStatus() async throws -> ServerStatusInfo {
         guard let status = await hermesStatus() else { throw SettingsAPIError.failed(message: "서버에 연결되어 있지 않아요.") }
         let health = try? await client().health()

@@ -58,6 +58,9 @@ struct OfficeScenery: View {
     let reduced: Bool
     let visibleHeight: CGFloat
     var sprites: [String: Image]? = nil
+    /// 앞 층 그림(`OfficeAtlas.foreground`, 432×309 투명). 창 영역 위 펫 행동(날파리·짜증 풍선)이라
+    /// 배경 효과를 모두 그린 뒤 맨 마지막에 그리고, 방 전체 남색만 같은 양으로 입힌다(창밖 노을·밤 색·하늘은 입히지 않는다).
+    var foreground: NSImage? = nil
 
     static let names = ["sky", "window-work", "window-idle", "window-glasses",
                         "cloud", "sun", "panel0", "panel1", "ramen", "take", "land", "side", "ship", "ufo"]
@@ -86,8 +89,20 @@ struct OfficeScenery: View {
                    let mask = sprites[window], let sky = sprites["sky"] {
                     effects(state, sprites: sprites, mask: mask, sky: sky, height: height)
                         .allowsHitTesting(false)
+                } else if let foreground {
+                    // 효과 스프라이트가 없으면 효과 없이 바탕 그림만 보인다. 앞 층은 바탕 그림에도 들어 있는 픽셀이라
+                    // 그 위에 그대로 얹어도 결과가 같다(남색도 바탕에 입히지 않았으니 앞 층에도 입히지 않는다).
+                    Image(nsImage: foreground)
+                        .resizable()
+                        .interpolation(.high)
+                        .allowsHitTesting(false)
                 }
             }
+    }
+
+    /// 방 전체 남색의 양. 방(바탕 그림 전체)과 앞 층에 같은 양으로 입힌다.
+    static func roomTint(_ state: OfficeDaylight) -> Double {
+        state.darkness * (0.30 - 0.22 * state.lights)
     }
 
     private func effects(_ state: OfficeDaylight, sprites: [String: Image], mask: Image, sky: Image,
@@ -95,7 +110,8 @@ struct OfficeScenery: View {
         Canvas { context, size in
             let bounds = CGRect(x: 0, y: 0, width: 432, height: 309)
             context.scaleBy(x: size.width / 432, y: size.height / 309)
-            context.fill(Path(bounds), with: .color(.indigo.opacity(state.darkness * (0.30 - 0.22 * state.lights))))
+            let tint = Color.indigo.opacity(Self.roomTint(state))
+            context.fill(Path(bounds), with: .color(tint))
             let top = max(0, 309 - height * 309 / size.height)
             let dark = state.darkness
             let h = state.hour
@@ -188,6 +204,14 @@ struct OfficeScenery: View {
                     }
                     context.stroke(steam, with: .color(.white.opacity(0.78)), lineWidth: 1.6)
                 }
+            }
+            // 앞 층은 맨 마지막: 하늘·창밖 색·구름·비행기·해달·별에 덮이지 않고, 방 남색만 앞 층 알파 안에 같은 양으로 입힌다.
+            if let foreground {
+                let layer = Image(nsImage: foreground).interpolation(.high)
+                context.draw(layer, in: bounds)
+                var room = context
+                room.clipToLayer { $0.draw(layer, in: bounds) }
+                room.fill(Path(bounds), with: .color(tint))
             }
         }
     }

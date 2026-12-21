@@ -36,6 +36,7 @@ struct PetLayout {
     /// 접힌 말풍선이 줄어들 수 있는 최소 크기(원본 값). 펼친 창은 호출자가 최소 크기를 넘긴다.
     static let minimumBubbleSize = CGSize(width: 360, height: 180)
     static let bubbleSize = CGSize(width: 231, height: 56)
+    static let bubbleMargin: CGFloat = 12
     static let cornerRadius: CGFloat = 20
 
     static func sprite(foot: CGPoint, scale: CGFloat) -> CGRect {
@@ -63,7 +64,7 @@ struct PetLayout {
     /// `headerOverlap`은 펼친 창의 머리가 펫 몸통 아래쪽을 덮을 수 있는 높이(최대 `headerPerch`).
     static func constrainedBubble(_ bubble: CGRect, screen: CGRect, avoiding sprite: CGRect, headerOverlap: CGFloat = 0,
                                   minimumSize: CGSize = minimumBubbleSize) -> CGRect {
-        let safe = screen.insetBy(dx: min(12, screen.width / 2), dy: min(12, screen.height / 2))
+        let safe = screen.insetBy(dx: min(bubbleMargin, screen.width / 2), dy: min(bubbleMargin, screen.height / 2))
         let obstacle = placementSprite(in: sprite)
         let lowerEdge = obstacle.minY + min(headerPerch, max(0, headerOverlap))
         func fit(_ region: CGRect) -> CGRect {
@@ -149,7 +150,7 @@ struct PetPlacement: Equatable {
          bubbleSize: CGSize = PetLayout.bubbleSize, expanded: Bool = false, preferredSize: CGSize = PetLayout.bubbleSize,
          below: Bool? = nil, minimumSize: CGSize = PetLayout.minimumBubbleSize) {
         let full = screenFrame ?? visibleFrame
-        let safe = visibleFrame.insetBy(dx: 12, dy: 12)
+        let safe = visibleFrame.insetBy(dx: PetLayout.bubbleMargin, dy: PetLayout.bubbleMargin)
         let requested = CGRect(origin: spriteOrigin, size: PetLayout(scale: scale).spriteSize)
         let sprite = PetLayout.constrainedSprite(requested, screen: visibleFrame, screenFrame: full)
         let foot = PetLayout.visibleSprite(in: sprite)

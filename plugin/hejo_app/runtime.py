@@ -230,7 +230,9 @@ def _build_head(store: Store, runner: HermesRunner, clock: Clock, service: Servi
             return current(state)[0]
 
     head = Head(store, runner, clock, send=lambda request: service.head_desk.send(request), finance_lead=finance_lead,
-                post=lambda request: service.head_desk.report(request))
+                post=lambda request: service.head_desk.report(request),
+                wake=lambda request: service.head_desk.wake(request),
+                guard_ready=guard_ready, wake_enter=wake_enter, wake_exit=wake_exit)
     service.head_desk = HeadDesk(service, head)
     service.views.head_links = head.relay.links  # 헤드 답의 위임 줄(계약 5절 `Message.delegations`)
     try:
@@ -269,6 +271,104 @@ def reset() -> None:
     with _lock:
         _current = None
         _factory = None
+    with _guard_lock:
+        _guard_profiles().clear()
+        _waking.clear()
+
+
+# -- 먼저 말 걸기의 도구 관문(계약 1.9.1절 **도구 관문**, 6절 **먼저 말 걸기**) ---------------------------------------------
+# 관문 준비 상태(훅 등록이 성공한 프로필)와 깨우기 세션 표시((프로필, Hermes 세션))는 프로세스 메모리에만 둔다.
+# 준비 상태는 `sys.modules`의 공용 자리에 둔다: 훅을 등록하는 플러그인 루트(`plugin/__init__.py`)는 이 모듈과 다른 모듈 인스턴스로
+# 올라올 수 있고, 대시보드가 이 런타임을 불러오기 전에 등록이 끝날 수도 있다. 같은 프로세스면 불러온 순서와 무관하게 같은 집합을 본다.
+_guard_lock = threading.Lock()
+
+
+def _guard_profiles() -> set:
+    import sys
+    import types
+
+    from .constants import HEAD_GUARD_STATE_MODULE
+
+    state = sys.modules.get(HEAD_GUARD_STATE_MODULE)
+    if state is None or not isinstance(getattr(state, "profiles", None), set):
+        state = types.ModuleType(HEAD_GUARD_STATE_MODULE)
+        state.profiles = set()
+        sys.modules[HEAD_GUARD_STATE_MODULE] = state
+    return state.profiles
+
+
+_waking: set[tuple[str, str]] = set()
+WAKE_TOOL_BLOCKED = "먼저 말을 거는 턴에서는 도구를 쓸 수 없습니다. 알리는 글만 써 주세요."
+
+
+def mark_guard(profile: str) -> None:
+    """그 프로필의 `pre_tool_call` 훅 등록이 성공했다(플러그인 `register`가 부른다)."""
+    if isinstance(profile, str) and profile:
+        with _guard_lock:
+            _guard_profiles().add(profile)
+
+
+def guard_ready(profile: str) -> bool:
+    """그 프로필의 도구 관문이 준비됐는가. 준비되지 않으면 깨우기 턴을 시작하지 않는다."""
+    if not isinstance(profile, str) or not profile:
+        return False
+    with _guard_lock:
+        return profile in _guard_profiles()
+
+
+def wake_enter(profile: str, session_id: str) -> None:
+    """엔진이 깨우기 턴을 시작하기 직전에 적는다."""
+    with _guard_lock:
+        _waking.add((profile, session_id))
+
+
+def wake_exit(profile: str, session_id: str) -> None:
+    """엔진이 깨우기 턴이 끝나면(어떻게 끝나든) 지운다."""
+    with _guard_lock:
+        _waking.discard((profile, session_id))
+
+
+def _wake_turn(profile: Any, session_id: Any) -> bool:
+    """그 (프로필, Hermes 세션)에서 깨우기 턴이 도는 중인가. 1차 근거는 메모리의 깨우기 세션 표시(DB를 읽지 않는다)이고,
+    표시가 없으면 지금 실행 환경의 DB(`wake_turn`)를 본다. DB 확인이 실패하면 표시 확인 결과(거짓)만으로 판정한다.
+    예외를 내지 않는다."""
+    try:
+        if not (isinstance(profile, str) and profile and isinstance(session_id, str) and session_id):
+            return False
+        with _guard_lock:
+            if (profile, session_id) in _waking:
+                return True
+    except Exception:  # noqa: BLE001
+        return False
+    try:
+        with _lock:
+            current = _current
+        if current is None or current.head is None:
+            return False
+        return bool(current.head.mem.wake_turn(profile, session_id))
+    except Exception:  # noqa: BLE001 - 보통 턴을 깨뜨리지 않는다(막지 않는다)
+        return False
+
+
+def tool_guard(profile: str, session_id: str, tool_name: str) -> dict | None:
+    """`pre_tool_call` 훅의 판정 함수. 깨우기 턴에서 `hejo_head`가 아닌 도구 호출은 거부하고, 그 밖에는 아무것도 막지 않는다.
+    Hermes는 훅의 예외를 거부로 보지 않으므로 어떤 경우에도 예외를 밖으로 내지 않는다."""
+    try:
+        from .constants import HEAD_TOOLSET
+
+        if tool_name == HEAD_TOOLSET:
+            return None  # action별 거절은 헤드 도구가 한다
+        if _wake_turn(profile, session_id):
+            return {"action": "block", "message": WAKE_TOOL_BLOCKED}
+        return None
+    except Exception:  # noqa: BLE001
+        try:
+            with _guard_lock:
+                if (profile, session_id) in _waking:
+                    return {"action": "block", "message": WAKE_TOOL_BLOCKED}
+        except Exception:  # noqa: BLE001
+            pass
+        return None
 
 
 def _local_studio_consent(profile, operation, body):
@@ -380,6 +480,9 @@ def dispatch_studio(profile: str, session_id: str, args: dict) -> dict:
     """같은 프로세스에 이미 있는 실행 환경만 사용한다. 부재 시 별도 DB를 열지 않는다."""
     from . import errors
 
+    if _wake_turn(profile, session_id):  # 깨우기 턴: 신원 확인 실패와 같은 거절(요청·작업을 만들지 않는다)
+        from .studio.guard import require
+        require(False, 403)
     with _lock:
         current = _current
     if current is None:
@@ -389,8 +492,10 @@ def dispatch_studio(profile: str, session_id: str, args: dict) -> dict:
 
 def dispatch_finance(profile: str, session_id: str, args: dict) -> str:
     """금융 총괄 도구 hejo_finance. 같은 프로세스의 실행 환경(같은 저장소·장부)만 쓴다(별도 DB를 열지 않는다)."""
-    from .finance_tool import UNAVAILABLE, FinanceOps, refuse
+    from .finance_tool import NOT_ALLOWED, UNAVAILABLE, FinanceOps, refuse
 
+    if _wake_turn(profile, session_id):  # 깨우기 턴: 장부를 바꾸지 않는다
+        return refuse(NOT_ALLOWED)
     with _lock:
         current = _current
     if current is None:
@@ -401,8 +506,10 @@ def dispatch_finance(profile: str, session_id: str, args: dict) -> str:
 def dispatch_devroom(profile: str, session_id: str, args: dict) -> str:
     """개발팀장 도구 hejo_devroom. 같은 프로세스의 실행 환경과 개발 작업 서비스만 쓴다(별도 DB를 열지 않는다)."""
     from . import errors
-    from .studio.devroom import DevroomOps
+    from .studio.devroom import DevroomOps, refuse
 
+    if _wake_turn(profile, session_id):  # 깨우기 턴: 신원 확인 실패와 같은 거절(작업을 만들거나 바꾸지 않는다)
+        return refuse("이 대화에서는 이 도구를 쓸 수 없습니다.")
     with _lock:
         current = _current
     jobs = getattr(current.service, "studio_jobs", None) if current is not None else None
@@ -417,6 +524,8 @@ def dispatch_device(profile: str, session_id: str, args: dict) -> str:
     with _lock:
         current = _current
     unavailable = '{"ok":false,"error":"unavailable"}'
+    if _wake_turn(profile, session_id):  # 깨우기 턴: 기기에 요청을 보내지 않는다
+        return unavailable
     if (not current or current.owner_pid != os.getpid() or not valid(args)
             or not profile or not session_id or os.getenv("HEJO_DISABLE_DEVICE") == "1"):
         return unavailable
@@ -431,7 +540,9 @@ def dispatch_device(profile: str, session_id: str, args: dict) -> str:
 
 
 def dispatch_vault_request(profile: str, session_id: str, manager: str) -> bool:
-    """현재 프로세스의 검증된 HEJO 세션만 요청할 수 있다."""
+    """현재 프로세스의 검증된 HEJO 세션만 요청할 수 있다. 깨우기 턴에서는 요청을 만들지 않는다."""
+    if _wake_turn(profile, session_id):
+        return False
     with _lock:
         current = _current
     if current is None:

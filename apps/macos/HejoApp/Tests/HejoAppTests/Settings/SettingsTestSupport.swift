@@ -305,6 +305,60 @@ final class FakeSettingsAPI: SettingsServerAPI, @unchecked Sendable {
         }
     }
 
+    // MARK: 먼저 말 걸기(V7.8)
+
+    /// 먼저 말 걸기 설정. 저장된 적 없는 서버의 기본값(계약 REQ-B6DB-06 AC-01)에서 시작한다.
+    var proactiveState = HeadProactive(revision: 0, enabled: true, dailyLimit: 3, quietStart: "22:00", quietEnd: "08:00")
+    var proactiveReadFailure: SettingsAPIError?
+    /// `PUT /head/proactive`에서 차례로 던질 오류(비면 정상 처리). 요청은 기록되고 값은 그대로다.
+    var proactiveWriteFailures: [SettingsAPIError] = []
+    /// 다음 `PUT /head/proactive` 직전에 다른 곳이 설정을 바꾼 것처럼 값을 넣고 판을 올린다.
+    var proactiveChangeBeforeNextPut: HeadProactive?
+    /// 읽기 응답을 돌려주기 전에 기다린다(늦게 온 응답 시험). 값은 기다리기 전에 정해진다.
+    var proactiveReadPause: (@Sendable () async -> Void)?
+
+    func headProactive() async throws -> HeadProactive {
+        log("GET /head/proactive")
+        if let proactiveReadFailure { throw proactiveReadFailure }
+        let snapshot = lock.withLock { proactiveState }
+        if let proactiveReadPause { await proactiveReadPause() }
+        return snapshot
+    }
+
+    func putHeadProactive(
+        revision: Int, enabled: Bool?, dailyLimit: Int?, quietStart: String?, quietEnd: String?
+    ) async throws -> HeadProactive {
+        let parts = [
+            "revision=\(revision)", enabled.map { "enabled=\($0)" }, dailyLimit.map { "daily_limit=\($0)" },
+            quietStart.map { "quiet_start=\($0)" }, quietEnd.map { "quiet_end=\($0)" },
+        ].compactMap { $0 }
+        log("PUT /head/proactive {\(parts.joined(separator: ", "))}")
+        return try lock.withLock {
+            if let changed = proactiveChangeBeforeNextPut {
+                proactiveChangeBeforeNextPut = nil
+                proactiveState = changed
+                proactiveState.revision += 1
+            }
+            if !proactiveWriteFailures.isEmpty { throw proactiveWriteFailures.removeFirst() }
+            guard revision == proactiveState.revision else {
+                throw SettingsAPIError.conflict(code: "revision_conflict", message: "설정 판이 다릅니다.")
+            }
+            guard enabled != nil || dailyLimit != nil || quietStart != nil || quietEnd != nil else {
+                throw SettingsAPIError.failed(message: "바꿀 값이 없어요.")
+            }
+            if let dailyLimit, !(0...20).contains(dailyLimit) { throw SettingsAPIError.failed(message: "daily_limit 범위 밖") }
+            for value in [quietStart, quietEnd].compactMap({ $0 }) where ProactiveClockTime(text: value) == nil {
+                throw SettingsAPIError.failed(message: "HH:MM이 아니에요.")
+            }
+            if let dailyLimit { proactiveState.dailyLimit = dailyLimit }
+            if let enabled { proactiveState.enabled = enabled }
+            if let quietStart { proactiveState.quietStart = quietStart }
+            if let quietEnd { proactiveState.quietEnd = quietEnd }
+            proactiveState.revision += 1
+            return proactiveState
+        }
+    }
+
     func agentConfig(profile: String) async throws -> SettingsAgentConfig {
         log("GET /agents/\(profile)/config")
         if let agentConfigReadFailure { throw agentConfigReadFailure }

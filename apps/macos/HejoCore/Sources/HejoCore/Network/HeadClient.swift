@@ -4,6 +4,8 @@ import Foundation
 // 새 오류 코드는 기존 분류의 "모르는 코드" 경로로 읽힌다(코드는 `serverMessage.code`에 글자 그대로 남는다):
 // 409(`revision_conflict`·`role_conflict`·`head_scope_conflict`·`head_not_assigned`·`request_conflict`·`hire_template_missing`)는
 // `.conflict(.other, _)`, 404(`memory_not_found`·`consolidation_not_found`)와 422(`invalid_memory`)는 `.http(status:_, _)`.
+// "먼저 말 걸기"(V7.8)의 `PUT /head/proactive`도 같은 분류를 탄다: 409 `revision_conflict`는 `.conflict(.other, _)`,
+// 400 `invalid_request`는 `.invalidRequest`.
 extension PluginClient {
     // MARK: 고용 템플릿
 
@@ -82,17 +84,25 @@ extension PluginClient {
 
     /// 기억 항목 고치기(`PATCH /head/memory/{memory_id} {line?, body?, keywords?}`, 하나 이상). `nil`인 키는 본문에서 뺀다.
     /// 고친 항목은 사용자 확인 표시가 붙는다. 본문이 틀리면 `.http(status: 422, _)`(코드 `invalid_memory`, `details.field`).
+    /// 다시 볼 날짜는 보내지 않는다(앱의 `HeadMemoryService` 요구 시그니처를 그대로 지키려고 따로 둔다).
     public func updateHeadMemory(
         id: String, line: String? = nil, body: String? = nil, keywords: [String]? = nil
     ) async throws -> MemoryDetail {
-        struct Body: Encodable {
-            let line: String?
-            let body: String?
-            let keywords: [String]?
-        }
-        return try await core.sendJSON(
+        try await core.sendJSON(
             MemoryDetail.self, method: "PATCH", path: "/head/memory/\(pathSegment(id))",
-            body: Body(line: line, body: body, keywords: keywords))
+            body: HeadMemoryUpdateBody(line: line, body: body, keywords: keywords, remindAt: .none))
+    }
+
+    /// 기억 항목 고치기에 다시 볼 날짜(V7.8)를 함께 싣는다(`PATCH /head/memory/{memory_id} {…, remind_at}`).
+    /// `remindAt`은 겹 옵셔널이다: `.none`이면 키를 보내지 않고(위 함수와 같다), `.some(nil)`이면 `"remind_at": null`로
+    /// 날짜를 지우며, `.some(값)`이면 그 ISO-8601 시각으로 정한다. 날짜만 바꾸면 `version`은 그대로다.
+    /// 시각 형식이 아니거나 날짜를 붙일 수 없는 종류면 `.http(status: 422, _)`(코드 `invalid_memory`, `details.field: "remind_at"`).
+    public func updateHeadMemory(
+        id: String, line: String? = nil, body: String? = nil, keywords: [String]? = nil, remindAt: String??
+    ) async throws -> MemoryDetail {
+        try await core.sendJSON(
+            MemoryDetail.self, method: "PATCH", path: "/head/memory/\(pathSegment(id))",
+            body: HeadMemoryUpdateBody(line: line, body: body, keywords: keywords, remindAt: remindAt))
     }
 
     /// 기억 항목 지우기(`DELETE /head/memory/{memory_id}`). 지운 항목은 다시 만들어지지 않는다.
@@ -140,5 +150,73 @@ extension PluginClient {
         try await core.sendJSON(
             ConsolidationRevert.self, method: "POST",
             path: "/head/memory/consolidations/\(pathSegment(runID))/revert")
+    }
+
+    // MARK: 먼저 말 걸기 (V7.8)
+
+    /// 먼저 말 걸기 설정과 상태(`GET /head/proactive`). 저장된 적이 없으면 `revision` 0과 서버 기본값.
+    public func headProactive() async throws -> HeadProactive {
+        try await core.getJSON(HeadProactive.self, path: "/head/proactive")
+    }
+
+    /// 먼저 말 걸기 설정 고치기(`PUT /head/proactive {revision, enabled?, daily_limit?, quiet_start?, quiet_end?}` → `revision` +1).
+    /// `nil`인 값은 본문에서 키를 빼서 지금 값을 유지한다(값은 하나 이상 보내야 한다).
+    /// `revision`이 지금 값과 다르면 `.conflict(.other, _)`(코드 `revision_conflict`, `details.revision` = 지금 값),
+    /// 모르는 키·값 없음·범위 밖(`daily_limit`)·`HH:MM`이 아닌 시각은 `.invalidRequest`(`details.field`). 어느 경우도 저장값은 그대로다.
+    public func updateHeadProactive(
+        revision: Int, enabled: Bool? = nil, dailyLimit: Int? = nil, quietStart: String? = nil, quietEnd: String? = nil
+    ) async throws -> HeadProactive {
+        try await core.sendJSON(
+            HeadProactive.self, method: "PUT", path: "/head/proactive",
+            body: HeadProactiveUpdateBody(
+                revision: revision, enabled: enabled, dailyLimit: dailyLimit, quietStart: quietStart, quietEnd: quietEnd))
+    }
+}
+
+/// `PATCH /head/memory/{memory_id}`의 본문. `nil` 키는 빼고, `remindAt`은 `.some(nil)`일 때만 `null`을 쓴다.
+struct HeadMemoryUpdateBody: Encodable {
+    let line: String?
+    let body: String?
+    let keywords: [String]?
+    let remindAt: String??
+
+    enum CodingKeys: String, CodingKey {
+        case line, body, keywords
+        case remindAt = "remind_at"
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(line, forKey: .line)
+        try c.encodeIfPresent(body, forKey: .body)
+        try c.encodeIfPresent(keywords, forKey: .keywords)
+        if let remindAt {
+            if let value = remindAt { try c.encode(value, forKey: .remindAt) } else { try c.encodeNil(forKey: .remindAt) }
+        }
+    }
+}
+
+/// `PUT /head/proactive`의 본문. `revision`은 늘 싣고 `nil`인 값은 키를 뺀다.
+struct HeadProactiveUpdateBody: Encodable {
+    let revision: Int
+    let enabled: Bool?
+    let dailyLimit: Int?
+    let quietStart: String?
+    let quietEnd: String?
+
+    enum CodingKeys: String, CodingKey {
+        case revision, enabled
+        case dailyLimit = "daily_limit"
+        case quietStart = "quiet_start"
+        case quietEnd = "quiet_end"
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(revision, forKey: .revision)
+        try c.encodeIfPresent(enabled, forKey: .enabled)
+        try c.encodeIfPresent(dailyLimit, forKey: .dailyLimit)
+        try c.encodeIfPresent(quietStart, forKey: .quietStart)
+        try c.encodeIfPresent(quietEnd, forKey: .quietEnd)
     }
 }

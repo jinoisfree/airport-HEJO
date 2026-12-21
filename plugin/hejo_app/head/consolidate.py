@@ -35,6 +35,7 @@ from .types import (
     KIND_DECISION,
     KIND_OPEN_ITEM,
     KIND_PROJECT_SUMMARY,
+    KIND_RECORD,
     KIND_TOPIC_SUMMARY,
     KIND_USER_FACT,
     STATUS_ACTIVE,
@@ -69,7 +70,8 @@ ACT_MERGE, ACT_CONFLICT, ACT_USER_FACT, ACT_PROJECT_SUMMARY, ACT_LINK = (
     "merge", "conflict", "promote", "project_summary", "link")  # 계약 6절 정리 시간의 action 값
 OP_USER_FACT = "user_fact"  # 모델 답의 연산 이름(보고의 action은 `promote`)
 
-_MODEL_KINDS = (KIND_DECISION, KIND_OPEN_ITEM, KIND_USER_FACT, KIND_TOPIC_SUMMARY)
+_MODEL_KINDS = (KIND_DECISION, KIND_OPEN_ITEM, KIND_USER_FACT, KIND_TOPIC_SUMMARY)  # `record`는 넣지 않는다(V7.8)
+_NO_DECAY_KINDS = (KIND_RECORD,)  # 낡음·보관 전이를 받지 않는 종류(V7.8, 기록은 쌓인다)
 _ITEMS_MAX_CHARS = HEAD_SUMMARY_INPUT_MAX_CHARS // 2   # 물음에 넣는 기억 목록 글자 수
 _MSGS_MAX_CHARS = HEAD_SUMMARY_INPUT_MAX_CHARS // 2    # 물음에 넣는 사용자 글 글자 수
 _BODY_PREVIEW_CHARS = 300                               # 항목 본문 요약 길이
@@ -195,7 +197,7 @@ class Consolidator:
         archived: set[str] = set()
         plans: list[tuple[MemoryItem, str]] = []
         for item in self.mem.items(statuses=CURRENT_STATUSES):
-            if item.user_confirmed:
+            if item.user_confirmed or item.kind in _NO_DECAY_KINDS:
                 continue
             last = self._last_activity(item)
             if last is None:
@@ -246,7 +248,8 @@ class Consolidator:
                     changes.append(_change(ACT_RESUMMARIZE, item.id, item.kind, item.line))
 
     def _topic_visible(self, topic_id: str) -> bool:
-        items = self.mem.items(topic_id=topic_id, kinds=(KIND_TOPIC_SUMMARY, KIND_DECISION, KIND_OPEN_ITEM))
+        # 정리 물음(summarizer.prompt)에 들어가는 종류 전부(V7.8 `[현재 기록]` 포함)
+        items = self.mem.items(topic_id=topic_id, kinds=(KIND_TOPIC_SUMMARY, KIND_DECISION, KIND_OPEN_ITEM, KIND_RECORD))
         srcs = self.mem.sources_of([i.id for i in items])
         return all(self.scope.visible(i, srcs.get(i.id, ())) for i in items)
 

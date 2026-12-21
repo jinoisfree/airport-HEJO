@@ -35,8 +35,10 @@ CONTRACT = REPO_ROOT / "docs" / "api-contract.md"
 EXCLUDED_HTTP = {"events-subscribe.json", "app-release-archive-ok.json"}
 # plugin/ 폴더의 HTTP 예시 수(event-*.json과 events.sse 제외). 개발실 보관·탭 예시 7개(archive·unarchive·tab-create·
 # tab-stop·status-tab·archived-message 409·tab-not-found 404)와 금융 총괄 대화 V7.4의 순증 2개, 헤드·고용 템플릿 V7.5의 43개,
-# 개발실 사진 3개(message-images·image·image-not-found 404), 보낸 사진 읽기 3개(attachments-get-image-ok·not-found 404·not-image 400)를 더했다.
-EXPECTED_HTTP_EXAMPLES = 324  # 보안 입력 전송 전 제한과 결과 불명 포함
+# 개발실 사진 3개(message-images·image·image-not-found 404), 보낸 사진 읽기 3개(attachments-get-image-ok·not-found 404·not-image 400),
+# Claude 앱 가져오기와 주제·개발실 작업 삭제 및 재전송 예시 7개, 능동 헤드 V7.8의 7개(`head-proactive-*` 5개,
+# `head-memory-list-record`, `head-memory-patch-remind`)를 더했다(0.8.0 릴리스 통합).
+EXPECTED_HTTP_EXAMPLES = 331  # 보안 입력 전송 전 제한과 결과 불명 포함
 EXPECTED_EVENT_EXAMPLES = 14  # 10종 표의 대표 10개 + 변형 4개(검색 사진 완료 포함)
 
 
@@ -100,7 +102,7 @@ def test_registered_routes_equal_contract_route_table():
     """라우터가 실제로 등록한 (메서드, 경로)와 계약 4절 경로 표가 양방향으로 같다(1단계 C7이 못 잡는 행 삭제 보완)."""
     table = contract_route_table()
     registered = registered_routes()
-    assert len(table) == 90  # 보낸 사진 읽기 GET, 73차 미리보기 누르기·키패드 POST, 75차 보안 입력 3경로 포함
+    assert len(table) == 92  # 보낸 사진 읽기 GET, 73차 미리보기 누르기·키패드 POST, 75차 보안 입력 3경로, 주제 삭제·능동 헤드 경로 포함
     assert registered - table == set(), f"계약 표에 없는 경로가 등록됨: {sorted(registered - table)}"
     assert table - registered == set(), f"등록되지 않은 계약 경로: {sorted(table - registered)}"
 
@@ -410,6 +412,17 @@ async def _prepare_head(env: Env, name: str) -> None:
         _head_memory(store, "mem_example_1", "topic_summary", "HJ005 경쟁 사이트 분석", updated_at="2026-01-02T09:30:00Z", versions=4)
         store.run("INSERT INTO head_memory_links(from_id, to_id, relation) VALUES ('mem_example_2', 'mem_example_1', 'related'), "
                   "('mem_example_2', 'mem_example_3', 'related')")
+    if name == "head-memory-list-record.json":  # 정리 담당이 남긴 구매 기록 한 건(V7.8). 다시 볼 날짜는 없다
+        _head_memory(store, "mem_example_9", "record", "냉동새우 1kg 구매(온라인 마트, 18,900원)", updated_at="2026-01-02T09:40:00Z",
+                     word="냉동새우")
+    if name == "head-memory-patch-remind.json":  # 사용자가 한 번 고친 항목(version 2, 이력 한 판)에 날짜만 정한다(V7.8)
+        first = json.loads((PLUGIN_EXAMPLES / "head-memory-patch-ok.json").read_text(encoding="utf-8"))
+        await env.ok(await env.request("PATCH", first["path"], body=first["request"]["body"]), 200)
+    if name.startswith("head-proactive-"):  # 헤드 프로필의 도구 관문이 준비된 상태(V7.8). 보류 까닭이 없다(`hold: null`)
+        from hejo_app import runtime as runtime_mod
+        runtime_mod.mark_guard("default")
+    if name == "head-proactive-put-conflict.json":  # 그 사이 다른 곳에서 한 번 고쳐 판이 1이 됐다
+        await env.ok(await env.put("/head/proactive", {"revision": 0, "daily_limit": 4}), 200)
     if name == "head-memory-rebuild-request-conflict.json":  # 같은 request_id로 먼저 받은 다른 본문(scope: all)
         first = json.loads((PLUGIN_EXAMPLES / "head-memory-rebuild-ok.json").read_text(encoding="utf-8"))
         await env.ok(await env.post(first["path"], first["request"]["body"]), 202)
@@ -447,7 +460,8 @@ async def replay(name: str, ex: dict[str, Any], tmp_home: Path) -> list[str]:
     problems: list[str] = []
     proj4 = "hj1000" if name == "topics-create-hj1000.json" else "list"
     if name in ("health-db-unavailable.json", "workspace-settings-get-db-unavailable.json", "head-get-db-unavailable.json",
-                "hire-template-get-db-unavailable.json", "head-claude-memory-get-db-unavailable.json"):
+                "hire-template-get-db-unavailable.json", "head-claude-memory-get-db-unavailable.json",
+                "head-proactive-get-db-unavailable.json"):
         blocked = tmp_home / f"blocked_home_{name}"
         blocked.mkdir()
         (blocked / "hejo_app").write_text("디렉터리가 있어야 할 자리에 파일이 있어 DB를 만들 수 없다")

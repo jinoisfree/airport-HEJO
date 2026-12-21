@@ -341,7 +341,19 @@ CREATE INDEX IF NOT EXISTS head_delegations_state ON head_delegations(state);
 CREATE TABLE IF NOT EXISTS payment_screens (
   delegation_id TEXT PRIMARY KEY NOT NULL REFERENCES head_delegations(id) ON DELETE CASCADE,
   attachment_id TEXT UNIQUE NOT NULL REFERENCES attachments(id) ON DELETE CASCADE
-)
+);
+CREATE TABLE IF NOT EXISTS head_reminders (
+  memory_id TEXT PRIMARY KEY REFERENCES head_memory(id) ON DELETE CASCADE,
+  due_at TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'pending',
+  requested INTEGER NOT NULL DEFAULT 0,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  wake_id TEXT,
+  sent_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS head_reminders_due ON head_reminders(state, due_at)
 """.strip()
 
 # (표, 열, 정의). `messages.head_route`는 연결된 글의 `route`(JSON), `messages.head_brief`는 그 글의 전달에만 붙는 브리핑이다.
@@ -354,6 +366,7 @@ _HEAD_COLUMNS = (
     ("topic_sessions", "head_recall", "TEXT"),
     ("topic_sessions", "head_turn_no", "INTEGER NOT NULL DEFAULT 0"),
     ("deliveries", "head_relay", "TEXT"),  # 보고 전달에만: 위임 기록 id(V7.7). 그 턴의 글은 `Relay.text`로 만든다
+    ("deliveries", "head_wake", "TEXT"),   # 깨우기 전달에만: 깨우기 id(V7.8). 그 턴의 글은 `Head.wake_text`로 만든다
 )
 
 # 글자 조각 색인. FTS5 가상 표는 CASCADE로 지워지지 않으므로 `head_memory` 행의 추가·수정·삭제에 맞춰 트리거가 고친다.

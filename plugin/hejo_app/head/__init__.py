@@ -16,7 +16,7 @@ import logging
 from typing import Any, Callable
 
 from .. import attachments as attachments_mod, errors, head_space, hire_template, routing
-from ..constants import HEAD_FILES_DIR, HEAD_GUIDE_GEN, HEAD_TOOLSET
+from ..constants import HEAD_FILES_DIR, HEAD_GUIDE_GEN, HEAD_TOOLSET, HEAD_WAKE_TOPIC_INTRO, HEAD_WAKE_TOPIC_TITLE
 from ..ids import new_id
 from . import natural as head_natural, screen, secure_input_tool
 from .api_ops import HeadApi, parse_head_put, parse_hire_template, parse_scope_put
@@ -30,6 +30,7 @@ from .memory_store import MemoryStore
 from .recall import Recall
 from .recall_service import RecallService
 from .relay import Relay
+from .remind import Reminders, WakeRequest
 from .scope import Scope
 from .search import Search
 from .summarizer import Summarizer
@@ -44,8 +45,14 @@ CONNECT_TIMEOUT_SECONDS = 30  # 도구 스레드가 대시보드 이벤트 루�
 
 class Head:
     def __init__(self, store, runner, clock, *, send: Callable[[ConnectRequest], ConnectResult], finance_lead: Callable[[], str],
-                 post: Callable[[RelayRequest], "str | None"] = lambda request: None):
+                 post: Callable[[RelayRequest], "str | None"] = lambda request: None,
+                 wake: Callable[[WakeRequest], "str | None"] = lambda request: None,
+                 guard_ready: Callable[[str], bool] = lambda profile: False,
+                 wake_enter: Callable[[str, str], None] = lambda profile, session_id: None,
+                 wake_exit: Callable[[str, str], None] = lambda profile, session_id: None):
         self.mem = MemoryStore(store)
+        # 먼저 말 걸기(계약 6절): 도구 관문 준비 판정과 깨우기 세션 표시는 runtime(프로세스 메모리)이 갖고 조립 때 넣는다
+        self.guard_ready, self.wake_enter, self.wake_exit = guard_ready, wake_enter, wake_exit
         self.browser_preview = BrowserPreview()
         private_root = store.path.parent  # `$HERMES_HOME/hejo_app`
         self.files = HeadFiles(self.mem, private_root / HEAD_FILES_DIR, private_root)
@@ -67,6 +74,8 @@ class Head:
         self.ops = HeadOps(self.mem, self.scope, self.search, self.connector, screen.clean_item,
                            files=self.files, claude=self.claude, external=self.external)
         self.api = HeadApi(self.mem, self.scope, self.search, self.worker, self.consolidator, screen.clean_item)
+        self.reminders = Reminders(self.mem, self.scope, clock, wake, lambda profile: self.guard_ready(profile), screen.mask)
+        self.worker.tick = self.reminders.tick  # 작업 루프가 HEAD_WAKE_TICK_SECONDS마다 부른다
         self._refresh_guides()
 
     def _refresh_guides(self) -> None:
@@ -141,8 +150,32 @@ class Head:
             return ""
 
     def finished(self, delivery_id: str) -> None:
-        """전달 하나가 끝났다(done·failed): 위임의 대상 전달이면 보고를 만들고, 보고 전달이면 닫는다(6절 **위임과 자동 보고**)."""
-        self.relay.completed(delivery_id)  # 예외를 내지 않는다
+        """전달 하나가 끝났다(done·failed): 위임의 대상 전달이면 보고를 만들고, 보고 전달이면 닫는다(6절 **위임과 자동 보고**).
+        깨우기 전달이면 그 알림 상태를 정산한다(6절 **먼저 말 걸기**). 한쪽의 실패가 다른 쪽을 막지 않는다."""
+        try:
+            self.relay.completed(delivery_id)  # 예외를 내지 않는다
+        except Exception:  # noqa: BLE001
+            log.exception("위임 보고를 처리하지 못했습니다.")
+        try:
+            self.reminders.completed(delivery_id)  # 예외를 내지 않는다
+        except Exception:  # noqa: BLE001
+            log.exception("먼저 말 걸기 정산을 하지 못했습니다.")
+
+    def wake_text(self, wake_id: str) -> str | None:
+        """깨우기 전달의 턴 글. 만들 수 없으면 `None`(엔진은 그 전달을 실패로 닫는다)."""
+        try:
+            return self.reminders.text(wake_id)
+        except Exception as exc:  # noqa: BLE001 - 본문을 로그에 남기지 않는다
+            log.warning("깨우기 글을 만들지 못했습니다: %s", type(exc).__name__)
+            return None
+
+    def wake_query(self, wake_id: str) -> str:
+        """깨우기 전달의 관련 기억 검색어(항목들의 한 줄). 실패하면 ""."""
+        try:
+            return self.reminders.query(wake_id)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("깨우기 검색어를 만들지 못했습니다: %s", type(exc).__name__)
+            return ""
 
     def relay_text(self, delegation_id: str) -> str | None:
         """보고 전달의 턴 글. 만들 수 없으면 `None`(엔진은 그 전달을 실패로 닫는다. 원래 글로 대신 보내지 않는다)."""
@@ -157,8 +190,11 @@ class Head:
         self.relay.stopped(delivery_id, stopped)
 
     def catch_up(self) -> int:
-        """시작 복구(`engine.recover` 뒤, 이벤트 루프 안): 저장된 상태만 보고 빠진 보고를 만든다."""
-        return self.relay.catch_up()
+        """시작 복구(`engine.recover` 뒤, 이벤트 루프 안): 저장된 상태만 보고 빠진 보고를 만들고, 보내는 중인 깨우기를 정산한다
+        (엔진이 끊긴 깨우기 전달을 `failed`로 닫은 뒤라 실패 정산이 된다)."""
+        made = self.relay.catch_up()
+        self.reminders.recover()  # 예외를 내지 않는다
+        return made
 
     def completed(self, topic_id: str) -> None:
         """직원 답이 끝났다: 그 주제의 정리 작업을 예약한다(헤드가 없으면 아무것도 하지 않는다)."""
@@ -439,6 +475,64 @@ class HeadDesk:
                     raise _NotClaimed()
         except _NotClaimed:
             return None
+        svc.engine.schedule_retry(new_delivery)  # 사용자 글 이벤트 없이 상태만 알리고 `queue` 규칙대로 시작한다
+        return new_delivery
+
+    # -- 깨우기 전달(`remind.Reminders.tick`이 부른다. 이벤트 루프 안에서만) -------------------------------------------------
+    def wake(self, request: WakeRequest) -> str | None:
+        """깨우기 전달 한 건을 만든다(계약 6절 **먼저 말 걸기**의 전달). **한 트랜잭션**으로 (1) 관제실의 `챙길 일` 주제를 맞추고
+        (없거나 지워졌거나 보관됐으면 새로 만들고 헤드가 쓴 안내 글 한 건을 넣는다) (2) 헤드의 (주제, 직원) 세션 행을 맞추고
+        (3) 헤드에게 가는 `queued` 전달(`message_id` = 그 주제의 가장 최근 글, `head_wake` = 깨우기 id)을 넣고 (4) 고른 알림 상태를
+        보내는 중으로 바꾼다(`counted`면 오늘 수 +1). 헤드 미지정·관제실 없음·고른 항목이 더는 대기가 아님이면 아무것도 만들지 않고
+        `None`. 새 사용자 메시지와 사용자 `message.created`는 만들지 않는다. 그 턴의 글은 엔진이 `Head.wake_text`로 만든다."""
+        svc = self.service
+        store = svc.store
+        mem = self.head.mem
+        head = self.head.scope.head()
+        if not head or not request.memory_ids:
+            return None
+        project_id = head_space.project_id(store)
+        if project_id is None:
+            return None
+        new_delivery = new_id("delivery")
+
+        class _NotClaimed(Exception):
+            pass
+
+        created = False
+        try:
+            with store.txn():
+                now = store.now_ts()
+                topic_id = mem.wake_topic_id()
+                topic = store.one("SELECT project_id, archived FROM topics WHERE id = ?", (topic_id,)) if topic_id else None
+                if topic is None or topic["archived"] or topic["project_id"] != project_id:
+                    topic_id = new_id("topic")
+                    svc._insert_topic(topic_id, project_id, HEAD_WAKE_TOPIC_TITLE, now)
+                    mem.set_wake_topic_id(topic_id)
+                    created = True
+                anchor = store.scalar("SELECT id FROM messages WHERE topic_id = ? ORDER BY seq DESC LIMIT 1", (topic_id,))
+                if anchor is None:  # 새 주제(또는 글이 하나도 없는 주제): 헤드가 쓴 안내 글이 첫 기준 글이다
+                    anchor = new_id("message")
+                    seq = int(store.scalar("SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE topic_id = ?", (topic_id,)))
+                    store.run(
+                        "INSERT INTO messages(id, topic_id, seq, author_kind, author_profile, delivery_id, text, state, created_at, "
+                        "completed_at, completed_ord) VALUES (?, ?, ?, 'agent', ?, NULL, ?, 'completed', ?, ?, ?)",
+                        (anchor, topic_id, seq, head, HEAD_WAKE_TOPIC_INTRO, now, now, store.next_ord()))
+                    store.run("UPDATE topics SET last_message_at = ? WHERE id = ?", (now, topic_id))
+                store.run("INSERT OR IGNORE INTO topic_sessions(id, topic_id, profile, created_at) VALUES (?, ?, ?, ?)",
+                          (new_id("topic_session"), topic_id, head, now))
+                session = store.scalar("SELECT id FROM topic_sessions WHERE topic_id = ? AND profile = ?", (topic_id, head))
+                store.run(
+                    "INSERT INTO deliveries(id, message_id, topic_id, project_id, recipient_profile, topic_session, state, "
+                    "created_at, head_wake) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?)",
+                    (new_delivery, anchor, topic_id, project_id, head, session, now, request.wake_id))
+                mem.wake_claim(request.wake_id, list(request.memory_ids), request.counted, request.day)
+                if not mem.wake_items(request.wake_id):
+                    raise _NotClaimed()  # 그 사이 항목이 대기가 아니게 됐다: 전달·주제를 남기지 않는다
+        except _NotClaimed:
+            return None
+        if created:
+            svc.announcer.topic(topic_id)
         svc.engine.schedule_retry(new_delivery)  # 사용자 글 이벤트 없이 상태만 알리고 `queue` 규칙대로 시작한다
         return new_delivery
 

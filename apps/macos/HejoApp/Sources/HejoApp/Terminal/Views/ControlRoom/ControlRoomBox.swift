@@ -31,6 +31,14 @@ struct ControlRoomBox: View {
 
     private var isAssigned: Bool { collapsible ? model.lightReady : model.head?.isAssigned == true }
 
+    /// 컷에 그릴 바탕 그림과 앞 층 그림(날파리 사냥 컷만, 다른 그림이면 `nil`). 저장소가 없으면 `nil`(칸은 바탕만).
+    /// 뷰(`scene`)가 이 함수를 그대로 쓴다.
+    @MainActor
+    static func sceneryLayers(for frame: OfficeFrame, atlas: OfficeAtlas?) -> (image: NSImage, foreground: NSImage?)? {
+        guard let atlas else { return nil }
+        return (atlas.image(frame), atlas.foreground(frame))
+    }
+
     @ViewBuilder
     private func content(_ frame: OfficeFrame, date: Date) -> some View {
         let shape = RoundedRectangle(cornerRadius: Self.cornerRadius)
@@ -76,10 +84,12 @@ struct ControlRoomBox: View {
             // 좁은 라이트에서는 그림 양옆을 잘라 높이를 채운다. 시선도 자르기 전의 실제 그림 폭으로 계산한다.
             let width = collapsible ? max(proxy.size.width, proxy.size.height * OfficeLayout.aspectRatio) : proxy.size.width
             ZStack(alignment: .bottom) {
-                if let image = OfficeAtlas.shared?.image(frame) {
+                if let layers = Self.sceneryLayers(for: frame, atlas: OfficeAtlas.shared) {
                     // 폭에 맞춰 늘리고 아래쪽에 붙인다. 칸보다 높은 만큼 위쪽(하늘)만 잘린다.
-                    OfficeScenery(image: image, pose: frame.picture, date: date,
-                                  reduced: reduceMotion, visibleHeight: proxy.size.height)
+                    // 채도·투명도·흐림은 앞 층까지 포함한 장면 전체에 건다.
+                    OfficeScenery(image: layers.image, pose: frame.picture, date: date,
+                                  reduced: reduceMotion, visibleHeight: proxy.size.height,
+                                  foreground: layers.foreground)
                         .frame(width: width, height: OfficeLayout.imageHeight(forWidth: width))
                         .saturation(isAssigned ? 1 : 0.2)
                         .opacity(isAssigned ? 1 : 0.45)

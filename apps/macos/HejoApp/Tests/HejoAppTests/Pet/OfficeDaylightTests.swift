@@ -1,3 +1,4 @@
+import HejoCore
 import SwiftUI
 import Testing
 @testable import HejoApp
@@ -101,6 +102,190 @@ import Testing
         let actual = try #require(fallback.dataProvider?.data) as Data
         #expect(actual == expected)
         try capture(fallback, name: "missing-sky")
+    }
+
+    // MARK: 날파리 사냥 앞 층(T-4·T-4a, handoff 6.1, 고정점 asset.md)
+
+    /// 고정점 한 개(432×309 좌표, 위에서부터 y, 컷은 0부터).
+    private struct Probe {
+        let name: String
+        let index: Int
+        let x: Int
+        let y: Int
+    }
+    // 날파리 몸통(앞 층 RGBA 30,17,31,255, 3×3 불투명). window-idle 안, sky 밖.
+    private let fly = Probe(name: "F", index: 29, x: 209, y: 161)
+    // 짜증 풍선 안쪽(앞 층 RGBA 255,255,255,255, 3×3 불투명). window-idle 안, sky 밖.
+    private let bubble = Probe(name: "F2", index: 184, x: 88, y: 137)
+    // 창밖 땅(window-idle 안, sky 밖)과 하늘(sky 안). 둘 다 앞 층 알파 0인 배경 전용 픽셀.
+    private let ground = Probe(name: "B", index: 29, x: 330, y: 180)
+    private let skyPoint = Probe(name: "Bsky", index: 29, x: 150, y: 100)
+
+    /// 8비트 반올림과 색 공간 변환(앞 층 PNG sRGB → 렌더 → sRGB 읽기) 1~2단계의 오차를 덮는 채널당 허용 오차.
+    private let tolerance = 4.0 / 255
+
+    /// 한국 시각 `hour`시 정각. `reduced: true`로 그리므로 `seconds`가 0이라 구름은 고정 위치이고 비행기는 없다.
+    /// 고정 구름(크기 73×36, 중심 x = -54·81·216·351, y = 33·58·25·49, `top` 0)은 x 44~118·180~253·314~388,
+    /// y 7~76에만 있어 Bsky(150,100)·B(330,180)·F(209,161)·F2(88,137)에 닿지 않는다. 18시 해(281, 90, 62×62)도
+    /// x 250~312라 닿지 않고, 22시 별 46개(반지름 0.95)·달(344, 34)·활주로 불빛도 고정점 3px 안에 없다(좌표 계산으로 확인).
+    private func kst(_ hour: Int) -> Date { midnight.addingTimeInterval(Double(hour) * 3600) }
+
+    /// 432×309, 배율 1로 그린다(픽셀 좌표가 자원 좌표와 1:1, `visibleHeight` 309라 `top` 0).
+    private func renderFull(index: Int, hour: Int, foreground: Bool, atlas: OfficeAtlas) throws -> Pixels {
+        let frame = OfficeFrame(motion: .look, index: index, picture: .phoneHunt)
+        let scenery = OfficeScenery(image: atlas.image(frame), pose: .phoneHunt, date: kst(hour), reduced: true,
+                                    visibleHeight: 309, foreground: foreground ? atlas.foreground(frame) : nil)
+        let renderer = ImageRenderer(content: scenery.frame(width: 432, height: 309).environment(\.colorScheme, .light))
+        renderer.scale = 1
+        let image = try #require(renderer.cgImage)
+        #expect(image.width == 432 && image.height == 309)
+        if let directory = captureDirectory, let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) {
+            try data.write(to: URL(fileURLWithPath: directory)
+                .appendingPathComponent("hunt-\(index)-\(hour)-\(foreground ? "fg" : "nofg").png"))
+        }
+        return try Pixels(image)
+    }
+
+    /// 그림을 sRGB 8비트 RGBA 판에 그려 읽은 픽셀. 그림에 붙은 색 공간에서 sRGB로 한 번만 바꾼다
+    /// (`NSBitmapImageRep.colorAt`은 장치 색 공간을 거쳐 어두운 색이 수 단계 밀려 쓰지 않는다).
+    private struct Pixels {
+        let width: Int
+        let height: Int
+        let bytes: [UInt8]
+
+        init(_ image: CGImage) throws {
+            width = image.width
+            height = image.height
+            var data = [UInt8](repeating: 0, count: width * height * 4)
+            let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+            let drawn = data.withUnsafeMutableBytes { buffer -> Bool in
+                guard let context = CGContext(data: buffer.baseAddress, width: image.width, height: image.height,
+                                              bitsPerComponent: 8, bytesPerRow: image.width * 4, space: space,
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+                context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+                return true
+            }
+            try #require(drawn)
+            bytes = data
+        }
+
+        /// sRGB 채널 값(0~1, RGBA, 알파 곱한 값). 비트맵 판의 메모리 첫 줄이 그림 맨 위라 y는 위에서부터다.
+        func rgba(_ x: Int, _ y: Int) -> [Double] {
+            let offset = (y * width + x) * 4
+            return (0..<4).map { Double(bytes[offset + $0]) / 255 }
+        }
+    }
+
+    private func rgba(_ pixels: Pixels, _ x: Int, _ y: Int) -> [Double] { pixels.rgba(x, y) }
+
+    private func foregroundBitmap(_ index: Int, atlas: OfficeAtlas) throws -> Pixels {
+        let layer = try #require(atlas.foreground(OfficeFrame(motion: .look, index: index, picture: .phoneHunt)))
+        return try Pixels(try #require(layer.cgImage(forProposedRect: nil, context: nil, hints: nil)))
+    }
+
+    private func maxDifference(_ a: [Double], _ b: [Double]) -> Double {
+        zip(a.prefix(3), b.prefix(3)).map { abs($0 - $1) }.max() ?? 0
+    }
+
+    // 규칙(AC-2.1·2.2·2.3, T-4): 앞 층 픽셀(F·F2)은 배경 효과 뒤에 그려져 방 남색만 입는다.
+    // 기대값 = 앞 층 RGB × (1−a) + indigo × a, a = darkness × (0.30 − 0.22 × lights)를 `OfficeDaylight` 공개 값으로
+    // 따로 계산한다. 창밖 노을 주황·밤 남색·하늘 그라데이션이 섞이면 이 값에서 벗어난다.
+    @Test func foregroundGetsRoomTintOnly() throws {
+        let atlas = try #require(OfficeAtlas.shared)
+        // indigo는 SwiftUI 기본(밝은 모양) 값을 sRGB로 바꾼 것. 렌더도 밝은 모양으로 고정한다.
+        var indigoColor: NSColor?
+        NSAppearance(named: .aqua)?.performAsCurrentDrawingAppearance {
+            indigoColor = NSColor(Color.indigo).usingColorSpace(.sRGB)
+        }
+        let indigo = try #require(indigoColor)
+        let indigoRGB = [indigo.redComponent, indigo.greenComponent, indigo.blueComponent].map { Double($0) }
+
+        // 고정점의 앞 층 색은 번들 그림에서 직접 읽고, asset.md의 값과 1/255 안에서 같은지 확인한다.
+        let fixtures: [(Probe, [Double])] = [(fly, [30, 17, 31, 255]), (bubble, [255, 255, 255, 255])]
+        var layerColors: [String: [Double]] = [:]
+        for (probe, fixture) in fixtures {
+            let layer = try foregroundBitmap(probe.index, atlas: atlas)
+            for dy in -1...1 {
+                for dx in -1...1 {
+                    #expect(layer.rgba(probe.x + dx, probe.y + dy)[3] == 1, "\(probe.name) 3×3 알파")
+                }
+            }
+            let color = layer.rgba(probe.x, probe.y)
+            #expect(maxDifference(color, fixture.map { $0 / 255 }) <= 1.0 / 255, "\(probe.name) 앞 층 색 \(color)")
+            layerColors[probe.name] = color
+        }
+        for probe in [ground, skyPoint] {
+            #expect(try rgba(foregroundBitmap(probe.index, atlas: atlas), probe.x, probe.y)[3] == 0, "\(probe.name) 알파")
+        }
+
+        for hour in [12, 18, 22] {
+            // 뷰 안에서도 같은 보정(`ServerDisplayClock.adjusted`)을 거친 시각으로 상태를 만든다(시험에서는 보정 0).
+            let state = OfficeDaylight(date: ServerDisplayClock.adjusted(kst(hour)), reduced: true)
+            let a = state.darkness * (0.30 - 0.22 * state.lights)
+            switch hour {
+            case 12: #expect(state.darkness == 0)
+            case 18: #expect(abs(state.darkness - 0.5) < 0.01 && state.lights > 0 && state.lights < 1)
+            default: #expect(state.darkness == 1 && state.lights == 1)
+            }
+            for probe in [fly, bubble] {
+                let layer = try #require(layerColors[probe.name])
+                let expected = (0..<3).map { layer[$0] * (1 - a) + indigoRGB[$0] * a }
+                let with = try rgba(renderFull(index: probe.index, hour: hour, foreground: true, atlas: atlas), probe.x, probe.y)
+                #expect(maxDifference(with, expected) <= tolerance,
+                        "\(probe.name) \(hour)시 앞 층 있음: 실제 \(with) 기대 \(expected)")
+                // 대조: 앞 층 없이 그리면 창밖 색에 물들어 기대값에서 벗어난다(시험이 실제로 앞 층을 보고 있다).
+                if hour != 12 {
+                    let without = try rgba(renderFull(index: probe.index, hour: hour, foreground: false, atlas: atlas),
+                                           probe.x, probe.y)
+                    #expect(maxDifference(without, expected) > tolerance,
+                            "\(probe.name) \(hour)시 앞 층 없음: 실제 \(without) 기대 \(expected)")
+                }
+            }
+        }
+    }
+
+    // 규칙(AC-2.4, T-4): 배경 전용 픽셀(B·Bsky)은 앞 층을 넘겨도 정확히 같고, 배경은 시간에 따라 계속 변한다.
+    @Test func backgroundUnaffectedByForeground() throws {
+        let atlas = try #require(OfficeAtlas.shared)
+        var colors: [Int: [String: [Double]]] = [:]
+        for hour in [12, 18, 22] {
+            let with = try renderFull(index: 29, hour: hour, foreground: true, atlas: atlas)
+            let without = try renderFull(index: 29, hour: hour, foreground: false, atlas: atlas)
+            for probe in [ground, skyPoint] {
+                let a = with.rgba(probe.x, probe.y)
+                let b = without.rgba(probe.x, probe.y)
+                #expect(a == b, "\(probe.name) \(hour)시: 앞 층 있음 \(a) 없음 \(b)")
+                colors[hour, default: [:]][probe.name] = a
+            }
+        }
+        for probe in [ground, skyPoint] {
+            let noon = try #require(colors[12]?[probe.name])
+            let night = try #require(colors[22]?[probe.name])
+            let change = zip(noon.prefix(3), night.prefix(3)).map { abs($0 - $1) }.reduce(0, +)
+            #expect(change > 30.0 / 255, "\(probe.name) 12시 \(noon) 22시 \(night)")
+        }
+    }
+
+    // 규칙(T-4a): 관제실 칸이 실제로 쓰는 경로(`ControlRoomBox.sceneryLayers`)가 날파리 컷이면 그 컷의 앞 층을,
+    // 다른 그림이면 앞 층 없이 바탕만, 저장소가 없으면 `nil`을 돌려준다.
+    @Test func controlRoomPicksForeground() throws {
+        let atlas = try #require(OfficeAtlas.shared)
+        let hunt = OfficeFrame(motion: .look, index: 29, picture: .phoneHunt)
+        let layers = try #require(ControlRoomBox.sceneryLayers(for: hunt, atlas: atlas))
+        #expect(layers.image === atlas.image(hunt))
+        let foreground = try #require(layers.foreground)
+        #expect(foreground === atlas.foreground(hunt))
+        // 허락 대기 중이어도 그림이 날파리 컷이면 앞 층이 있다.
+        let waiting = OfficeFrame(motion: .phone, index: 184, picture: .phoneHunt)
+        #expect(ControlRoomBox.sceneryLayers(for: waiting, atlas: atlas)?.foreground === atlas.foreground(waiting))
+        #expect(ControlRoomBox.sceneryLayers(for: waiting, atlas: atlas)?.foreground != nil)
+        for frame in [OfficeFrame(motion: .look, index: 0, picture: .phone), OfficeFrame(motion: .work, index: 3),
+                      OfficeFrame(motion: .look, index: 10, picture: .phoneDrop)] {
+            let other = try #require(ControlRoomBox.sceneryLayers(for: frame, atlas: atlas))
+            #expect(other.image === atlas.image(frame))
+            #expect(other.foreground == nil)
+        }
+        #expect(ControlRoomBox.sceneryLayers(for: hunt, atlas: nil) == nil)
     }
 
     @Test func frameBudget() throws {

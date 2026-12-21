@@ -9,8 +9,10 @@ import pytest
 
 from harness import async_test
 from hejo_app.clock import format_ts
-from hejo_app.head.consolidate import Consolidator
+from hejo_app.constants import HEAD_ARCHIVE_AFTER_DAYS, HEAD_RESUMMARIZE_AFTER_REWRITES, HEAD_STALE_AFTER_DAYS
+from hejo_app.head.consolidate import _MODEL_KINDS, Consolidator
 from hejo_app.head.types import (
+    KIND_RECORD,
     STATUSES,
     FormatError,
     HeadState,
@@ -163,6 +165,59 @@ async def test_stale_and_archive_boundaries(mem, clock):
     await cons.run()
     assert mem.get(c.id).status == "active"         # 사용자 확인 항목은 바뀌지 않는다
     assert mem.get(c.id).version == 1
+
+
+@async_test
+async def test_record_never_stale_or_archived(mem, clock, conv):
+    """V7.8: 기록은 낡음·보관 전이를 받지 않는다. 같은 조건의 결정은 기존대로 내려간다."""
+    pid, tid = conv
+    r = mem.add(kind="record", line="우유 2개 샀음", project_id=pid, topic_id=tid, sources=(src(tid, 1, 2),))
+    d = mem.add(kind="decision", line="오래된 결정", project_id=pid, topic_id=tid, sources=(src(tid, 1, 2),))
+    cons, _, _ = make(mem, clock=clock)
+    clock.advance(HEAD_STALE_AFTER_DAYS * DAY)
+    await cons.run()
+    assert (mem.get(r.id).status, mem.get(d.id).status) == ("active", "stale")
+    clock.advance((HEAD_ARCHIVE_AFTER_DAYS - HEAD_STALE_AFTER_DAYS) * DAY + 1)
+    res = await cons.run()
+    assert (mem.get(r.id).status, mem.get(d.id).status) == ("active", "archived")
+    assert all(c["memory_id"] != r.id for c in res["changes"])
+    assert mem.get(r.id).version == 1
+
+
+@async_test
+async def test_record_not_in_model_stage(mem, clock, conv):
+    pid, tid = conv
+    r = mem.add(kind="record", line="우유 2개 샀음", project_id=pid, topic_id=tid, sources=(src(tid, 1, 2),))
+    r2 = mem.add(kind="record", line="우유 두 개 구매", project_id=pid, topic_id=tid, sources=(src(tid, 1, 2),))
+    d = mem.add(kind="decision", line="보고는 금요일", project_id=pid, topic_id=tid, sources=(src(tid, 1, 2),))
+    model = FakeModel(ops({"op": "merge", "keep": r.id, "drop": [r2.id], "line": "우유", "body": ""},
+                          {"op": "link", "from": d.id, "to": r.id, "note": "n"},
+                          {"op": "conflict", "ids": [r.id, d.id], "line": "모순", "body": ""}))
+    cons, _, _ = make(mem, model=model, clock=clock)
+    assert KIND_RECORD not in _MODEL_KINDS
+    r_ = await cons.run()
+    assert r_["changes"] == []
+    assert r.id not in model.prompts[0] and "우유 2개 샀음" not in model.prompts[0]
+    assert d.id in model.prompts[0]
+    assert (mem.get(r.id).status, mem.get(r2.id).status, mem.get(r.id).line) == ("active", "active", "우유 2개 샀음")
+    assert all(r.id not in (l.from_id, l.to_id) for l in mem.links(d.id))
+
+
+@async_test
+async def test_resummarize_skips_topic_with_invisible_record(mem, clock, seed):
+    pid = seed.project("살림")
+    tid = seed.topic(pid, "장보기")
+    seed.user(tid, "우유 샀어", ["atlas"])
+    s = mem.add(kind="topic_summary", line="요약", project_id=pid, topic_id=tid, sources=(src(tid, 1, 1),))
+    mem.update(s.id, rewrites=HEAD_RESUMMARIZE_AFTER_REWRITES + 1)
+    mem.add(kind="record", line="숨은 기록", project_id=pid, topic_id=tid, sources=(src(tid, 1, 1, ("ghost",)),))
+    cons, _, summ = make(mem, FakeScope(off=("ghost",)), FakeModel(by=lambda p: "ok" if p.startswith("SUMMARIZE") else None),
+                         clock=clock)
+    assert all(c["action"] != "resummarize" for c in (await cons.run(dry_run=True))["changes"])
+    await cons.run()
+    assert summ.prompts == []                              # 보이지 않는 기록이 있는 주제는 정리 물음에 넣지 않는다
+    cons2, _, _ = make(mem, FakeScope(), clock=clock)       # 같은 기록이 보이면 재요약 대상이다
+    assert any(c["action"] == "resummarize" for c in (await cons2.run(dry_run=True))["changes"])
 
 
 # -- 모델 단계 ----------------------------------------------------------------------------------------------------

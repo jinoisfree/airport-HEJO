@@ -19,6 +19,7 @@ final class BrowserPreview {
     /// 누르기·숫자 입력 결과 안내. 숫자 값은 담지 않는다.
     private(set) var notice: String?
     @ObservationIgnored private var generation = 0
+    @ObservationIgnored private let decode: @Sendable (Data) -> CGImage?
     var paused = false
     /// 큰 화면에서 이미지를 누르면 브라우저의 같은 자리를 누른다.
     var directTouch = false
@@ -35,6 +36,10 @@ final class BrowserPreview {
     var canInteract: Bool { frame != nil && frameID != nil && viewport != nil }
     /// 지금 누르기·숫자 입력을 보낼 수 있는가. 일시정지 중에는 보이는 화면이 마지막 화면이 아니므로 막는다.
     var actionsEnabled: Bool { canInteract && !paused && !busy }
+
+    init(decode: @escaping @Sendable (Data) -> CGImage? = BrowserPreview.decodeThumbnail) {
+        self.decode = decode
+    }
 
     func toggleCollapse() {
         collapsed.toggle()
@@ -68,8 +73,15 @@ final class BrowserPreview {
         // 통신 실패도 화면 없음과 같이 처리한다. 마지막 성공 화면을 대신 보여 주지 않는다.
         let result = try? await fetch()
         guard started == generation, !Task.isCancelled else { return }
+        // 그림 풀기는 메인 스레드 밖에서 하고, 그동안 사라짐·접기·취소가 있었으면 결과를 버린다.
+        var image: CGImage?
+        if let data = result?.jpeg {
+            let decode = self.decode
+            image = await Task.detached(priority: .userInitiated) { decode(data) }.value
+            guard started == generation, !Task.isCancelled else { return }
+        }
         // 일시정지 중에도 전용 탭 종료나 권한 상실을 반영한다.
-        guard let result, let image = Self.decode(result.jpeg) else {
+        guard let result, let image else {
             clear()
             return
         }
@@ -153,7 +165,7 @@ final class BrowserPreview {
         return "\(name(profile))의 브라우저"
     }
 
-    private static func decode(_ data: Data) -> CGImage? {
+    nonisolated static func decodeThumbnail(_ data: Data) -> CGImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         // 압축 파일 크기와 별도로 표시용 비트맵도 제한한다.
         let options: [CFString: Any] = [

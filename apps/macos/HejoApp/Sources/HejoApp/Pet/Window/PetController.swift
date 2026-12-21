@@ -52,6 +52,8 @@ final class PetController: NSObject {
     private(set) var presence = PetPresence.State()
     private var previewTimer: Timer?
     private var refreshTimer: Timer?
+    private var replyTimer: Timer?
+    private var refreshing = false
     private var observers: [(center: NotificationCenter, token: NSObjectProtocol)] = []
     /// 설정 창의 탭을 연다(펫 우클릭 메뉴·메뉴 막대 '펫 설정…'). 앱 진입점이 터미널 내부 설정에 잇는다.
     var onOpenSettings: (SettingsTab) -> Void = { _ in }
@@ -173,6 +175,7 @@ final class PetController: NSObject {
         runner.bindThreeTap()
         pet.onClick = { [weak self] in self?.runner.dispatch(.toggleTerminal(.click)) }
         pet.onBubbleOpen = { [weak self] in self?.runner.dispatch(.openTerminal) }
+        pet.onReadingChange = { [weak self] in self?.refresh() }
         pet.onBubbleAction = { [weak self] in self?.runner.dispatch(PetAction($0)) }
         pet.onDragMove = { [weak self] in self?.dragPet(to: $0) }
         // 놓으면 먼저 펫이 창 머리의 가장 가까운 자리로 돌아가 앉고(`endDrag`), 그 자리를 저장한다.
@@ -215,7 +218,7 @@ final class PetController: NSObject {
         refresh()
         observeSource()
         if refreshTimer == nil {
-            // 알림 유지 시간(12초) 만료를 반영한다.
+            // 일반 알림 만료와 펫 설정을 갱신한다.
             let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.refresh() } }
             RunLoop.main.add(t, forMode: .common); refreshTimer = t
         }
@@ -235,6 +238,7 @@ final class PetController: NSObject {
         for item in observers { item.center.removeObserver(item.token) }
         observers = []
         previewTimer?.invalidate(); refreshTimer?.invalidate(); refreshTimer = nil
+        replyTimer?.invalidate(); replyTimer = nil
         threeTap.stop(); clock.stop()
         host.onFrameChanged = nil
         host.onCloseRequested = nil
@@ -262,10 +266,20 @@ final class PetController: NSObject {
 
     /// 터미널 모델의 지금 상태를 읽어 자세 신호·말풍선·배지에 반영한다.
     func refresh() {
+        // 본문 교체 중에는 이전 스크롤 예약과 입력 포커스도 해제될 수 있다.
+        guard !refreshing else { return }
+        refreshing = true
+        let reading = pet.reading
+        defer {
+            refreshing = false
+            if reading != pet.reading && notices.notice.replyBody != nil { refresh() }
+        }
         snapshot = source.petSnapshot
         let signals = PetSignals(snapshot)
         if sendDetector.update(snapshot) { pet.noteSend() }
-        if notices.update(snapshot, now: uptime(), paused: pet.isPaused, terminalOpen: flow.isOpenOrOpening) { pet.requestReplyJump() }
+        let now = uptime()
+        if notices.update(snapshot, now: now, paused: pet.isPaused, terminalOpen: flow.isOpenOrOpening,
+                          reading: reading) { pet.requestReplyJump() }
         pet.signals = signals
         pet.bubbleNotice = notices.notice
         pet.unreadCount = snapshot.attentionCount
@@ -273,6 +287,15 @@ final class PetController: NSObject {
         let notice = notices.notice
         let target = notice.kind == .reply ? notice.topicID.map { BubbleReplyTarget(topicID: $0, profile: notice.profile, speaker: notice.sender) } : nil
         pet.bubbleReply?.aim(target)
+        replyTimer?.invalidate()
+        replyTimer = nil
+        if notice.replyBody != nil, let end = notice.until {
+            let timer = Timer(timeInterval: max(0, end - uptime()), repeats: false) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refresh() }
+            }
+            replyTimer = timer
+            RunLoop.main.add(timer, forMode: .common)
+        }
         // 1초마다 돌므로 관제실 칸 설정 변경도 따라간다. 여닫기가 끝날 때(`flow.onSettled`)도 여기를 거친다.
         updatePresence()
     }
@@ -427,7 +450,7 @@ final class PetController: NSObject {
         let target = flow.isOpenOrOpening
             ? PetPlacement(dockedSprite: PetLayout.constrainedSprite(sprite, screen: screen.visible, screenFrame: screen.frame))
             : PetPlacement(spriteOrigin: origin, scale: pet.petScale, visibleFrame: screen.visible, screenFrame: screen.frame,
-                           bubbleSize: pet.foldedSize)
+                           bubbleSize: pet.foldedSize(maxWidth: max(0, screen.visible.width - 2 * PetLayout.bubbleMargin)))
         placementTarget = target
         CATransaction.begin(); CATransaction.setDisableActions(true)
         panel.setFrame(target.windowFrame, display: false)

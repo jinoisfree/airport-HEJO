@@ -1,6 +1,6 @@
 // 기존 hejo 저장소 @ 79eb75a 에서 이식 (원본: PetView.swift).
 // 변경: 대화창·웹 칸·크기 조절·너비 덮개·원본 대화 상태를 뺐다(터미널은 별도 창). 자세 결정은 `PetPoseEngine`으로 뽑았고,
-// 말풍선은 `PetNotice`를 그린다. 스프라이트 그리기·눌림 판정·드래그·말풍선 보이기 규칙(3초 알림, 호버 다리, 항상 보이기)은 원본과 같다.
+// 새 답변은 PetNoticeEngine이 만료시킨다. 나머지 알림의 자동 표시와 호버는 뷰에서 처리한다.
 import AppKit
 
 final class PetPanel: NSPanel {
@@ -50,11 +50,15 @@ final class PetView: NSView {
     var bubbleName = PetIdentity.defaultName { didSet { updateFoldedBubble() } }
     var bubbleNotice = PetNotice.idle {
         didSet {
-            if bubbleNotice.id != oldValue.id,
+            let bodyChanged = (bubbleNotice.replyBody != nil || oldValue.replyBody != nil)
+                && (bubbleNotice.id != oldValue.id || bubbleNotice.replyBody != oldValue.replyBody)
+            if bodyChanged { alertUntil = -.infinity }
+            if bubbleNotice.replyBody == nil, bubbleNotice.id != oldValue.id,
                bubbleNotice.kind == .reply || bubbleNotice.workState == .waiting || bubbleNotice.workState == .failed,
                window?.isVisible == true { alertUntil = bubbleNow() + 3 }
             updateFoldedBubble()
-            if bubbleNotice.actions.count != oldValue.actions.count { onBubbleSize?() }
+            if bubbleNotice.actions.count != oldValue.actions.count || bodyChanged { onBubbleSize?() }
+            updateReading()
         }
     }
     var bubbleReply: BubbleReplyCard?
@@ -64,21 +68,51 @@ final class PetView: NSView {
     var terminalOpen = false { didSet { if terminalOpen != oldValue { updateFoldedBubble() } } }
     /// 매 컷 터미널이 열려 있는지 묻는 곳(다른 경로로 닫혀도 따라간다).
     var terminalOpenProvider: () -> Bool = { false }
-    var foldedSize: CGSize {
-        CGSize(width: 231, height: (previewing || bubbleNotice.actions.isEmpty ? 56 : 90) + (bubbleReply?.visible == true ? bubbleReply!.height : 0))
+    private var showsReplyBody: Bool { !previewing && bubbleNotice.replyBody != nil }
+    private var inputHeight: CGFloat {
+        guard let card = bubbleReply, card.visible else { return 0 }
+        return card.height
+    }
+    func foldedSize(maxWidth: CGFloat) -> CGSize {
+        var size = CGSize(width: PetLayout.bubbleSize.width, height: previewing || bubbleNotice.actions.isEmpty ? 56 : 90)
+        if showsReplyBody {
+            size = foldedBubble.preferredReplySize(forWidth: min(maxWidth, FoldedBubbleView.replyWidth))
+        }
+        size.height += inputHeight
+        return size
+    }
+    private func layoutInput(_ card: BubbleReplyCard) {
+        foldedBubble.replyInputHeight = inputHeight
+        card.frame = CGRect(x: 0, y: max(0, foldedBubble.bounds.height - inputHeight),
+                            width: foldedBubble.bounds.width, height: card.height)
+    }
+
+    var onReadingChange: (() -> Void)?
+    private var scrolling = false
+    private var overBubble = false
+    private(set) var reading = false
+    private func updateReading() {
+        let active = showsReplyBody && !terminalOpen && !isPaused && window?.isVisible == true
+            && (overBubble || scrolling || bubbleReply?.isInteracting == true)
+        guard active != reading else { return }
+        reading = active
+        onReadingChange?()
     }
     func installBubbleReply(_ card: BubbleReplyCard) {
         bubbleReply = card; foldedBubble.addSubview(card)
         card.send.reduceMotion = { [weak self] in self?.reduceMotion() ?? true }
-        card.onGeometry = { [weak self] in self?.onBubbleSize?(); self?.updateFoldedBubble() }
+        card.onGeometry = { [weak self] in self?.onBubbleSize?(); self?.updateFoldedBubble(); self?.updateReading() }
     }
     func updateBubbleReply(pointerOver: Bool) {
         guard let card = bubbleReply else { return }
+        overBubble = pointerOver
         card.update(.init(enabled: bubbleReplyAllowed, connected: bubbleReplyConnected, paused: isPaused, resting: activityPose == .doze,
-                          terminalOpen: terminalOpen, bubbleShown: !foldedBubble.isHidden, hasTarget: card.target != nil), pointerOver: pointerOver)
+                          terminalOpen: terminalOpen, bubbleShown: !foldedBubble.isHidden, hasTarget: card.target != nil),
+                    pointerOver: pointerOver && (!scrolling || card.visible))
+        updateReading()
         (window as? PetPanel)?.bubbleReplyPresented = card.visible
         let wasVisible = card.visible
-        card.frame = CGRect(x: 0, y: bubbleNotice.actions.isEmpty ? 56 : 90, width: foldedBubble.bounds.width, height: card.height)
+        layoutInput(card)
         if wasVisible { card.layoutSubtreeIfNeeded() }
     }
     var onBubbleSize: (() -> Void)?
@@ -91,8 +125,8 @@ final class PetView: NSView {
     var onBubbleAction: ((PetBubbleAction) -> Void)?
 
     // 자세
-    var previewRow: Int? { didSet { engine.restartAnimation(now: activityNow()); onBubbleSize?() } }
-    var previewLook = false { didSet { onBubbleSize?() } }
+    var previewRow: Int? { didSet { engine.restartAnimation(now: activityNow()); updateFoldedBubble(); onBubbleSize?() } }
+    var previewLook = false { didSet { updateFoldedBubble(); onBubbleSize?() } }
     var previewing: Bool { previewRow != nil || previewLook }
     var activityNow: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     private var engine = PetPoseEngine(now: ProcessInfo.processInfo.systemUptime)
@@ -133,9 +167,15 @@ final class PetView: NSView {
         addSubview(foldedBubble); addSubview(sprite); addSubview(unreadBadge)
         unreadBadge.isHidden = true; foldedBubble.isHidden = true
         foldedBubble.onHover = { [weak self] hovering in
+            self?.overBubble = hovering
+            self?.updateReading()
             if hovering { self?.bubbleHover = true }
             self?.updateFoldedBubble()
             if hovering { self?.noteActivity() }
+        }
+        foldedBubble.onScrollActivity = { [weak self] active in
+            self?.scrolling = active
+            self?.updateReading()
         }
         foldedBubble.reduceMotion = { [weak self] in self?.reduceMotion() ?? true }
         foldedBubble.onAction = { [weak self] in self?.onBubbleAction?($0) }
@@ -195,7 +235,7 @@ final class PetView: NSView {
     func updateFoldedBubble() {
         let notice = bubbleNotice
         let shown = window?.isVisible == true && !terminalOpen
-            && (previewing || notice.held || bubbleNow() < alertUntil || bubbleHover || bubbleAlwaysShown || bubbleReply?.visible == true)
+            && (previewing || showsReplyBody || notice.held || bubbleNow() < alertUntil || bubbleHover || bubbleAlwaysShown || bubbleReply?.visible == true)
         if shown != bubbleShown {
             bubbleShown = shown
             if shown { foldedBubble.isHidden = false }
@@ -220,13 +260,14 @@ final class PetView: NSView {
         }
         foldedBubble.sender = notice.sender
         foldedBubble.kind = notice.kind; foldedBubble.unread = unreadCount; foldedBubble.actions = previewing ? [] : notice.actions
+        foldedBubble.setReplyBody(showsReplyBody ? notice.replyBody : nil, id: showsReplyBody ? notice.id : nil)
         foldedBubble.tick(paused: isPaused || !animationsAllowed)
         toolTip = "\(bubbleName) · 클릭: 터미널 열기 · 드래그: 이동 · 오른쪽 클릭: 메뉴"
         setAccessibilityLabel("hejo · \(bubbleName) · \(foldedBubble.headline) · 버튼: \(foldedBubble.actions.map(\.title).joined(separator: ", ")) · 내 답 필요 \(unreadCount)개")
         foldedBubble.setAccessibilityLabel(foldedBubble.headline + " · " + foldedBubble.detail + " · 터미널 열기")
         if let card = bubbleReply {
             card.isHidden = !card.visible || terminalOpen
-            card.frame = CGRect(x: 0, y: notice.actions.isEmpty ? 56 : 90, width: foldedBubble.bounds.width, height: card.height)
+            layoutInput(card)
             (window as? PetPanel)?.bubbleReplyPresented = card.visible && !terminalOpen
         }
         updateUnreadBadge(); layoutThoughtDots()

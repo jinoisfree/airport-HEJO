@@ -273,6 +273,77 @@ def test_clean_result_is_stored(mem, topic):
     assert (it.line, it.body, it.keywords) == ("카드 ****", "번호 ****", ("a",))
 
 
+def rec(line: str, body: str = "우유 2개, 3,000원, 동네 마트, 12월 20일", keywords=("장보기",)) -> MemoryOp:
+    return MemoryOp(op="add_record", line=line, body=body, keywords=tuple(keywords))
+
+
+# -- 기록(V7.8, REQ-B6DB-01) ------------------------------------------------------------------------------------------
+def test_prompt_has_record_rule_and_current_records(mem, topic):
+    s = Summarizer(mem, keep)
+    r = mem.add(kind="record", line="우유 2개 샀음", project_id=topic.project_id, topic_id=topic.id)
+    text = s.prompt(topic, [msg(topic, 1, "우유 샀어")])
+    assert "add_record" in text and "구매·예약·방문" in text
+    assert "추정해 적지 않는다" in text and "다시 볼 날짜나 알림은 적지 않는다" in text
+    assert "[현재 기록]" in text and f"- {r.id}: 우유 2개 샀음" in text
+    assert text.index("\n[현재 남은 일]\n") < text.index("\n[현재 기록]\n") < text.index("\n[사용자가 지운 항목")
+    empty = Summarizer(mem, keep).prompt(topic_info(topic.project_id, "t_none"), [])
+    assert "[현재 기록]\n(없음)" in empty
+
+
+def test_parse_add_record(mem):
+    text = ('{"ops": [{"op": "add_record", "line": " 우유 샀음 ", "body": "2개", "keywords": ["우유"],'
+            ' "replaces": "mem_1"}]}')
+    assert Summarizer(mem, keep).parse(text) == [MemoryOp(op="add_record", line="우유 샀음", body="2개", keywords=("우유",))]
+
+
+@pytest.mark.parametrize("text", [
+    '{"ops": [{"op": "add_record", "body": "b"}]}',
+    '{"ops": [{"op": "add_record", "line": null, "body": "b"}]}',
+    '{"ops": [{"op": "add_record", "line": 3, "body": "b"}]}',
+    '{"ops": [{"op": "add_record", "line": ["x"], "body": "b"}]}',
+    '{"ops": [{"op": "add_record", "line": "  ", "body": "b"}]}',
+    '{"ops": [{"op": "add_record", "line": "x"}]}',
+    '{"ops": [{"op": "add_record", "line": "x", "body": "b", "keywords": "우유"}]}',
+])
+def test_parse_add_record_rejects(mem, text):
+    with pytest.raises(FormatError):
+        Summarizer(mem, keep).parse(text)
+
+
+def test_add_record_creates_unconfirmed_record(mem, topic):
+    s = Summarizer(mem, keep)
+    ids = s.apply(topic, [rec("우유 2개 샀음")], src(topic, 1, 2), run_id="r1")
+    assert len(ids) == 1
+    it = mem.get(ids[0])
+    assert (it.kind, it.line, it.body, it.keywords, it.user_confirmed, it.status, it.gen, it.topic_id,
+            it.project_id, it.sensitive, it.valid_from) == \
+        ("record", "우유 2개 샀음", "우유 2개, 3,000원, 동네 마트, 12월 20일", ("장보기",), False, "active", 1,
+         topic.id, topic.project_id, False, NOW)
+    assert mem.sources(it.id) == (MemorySource(topic.id, 1, 2, ("mira",)),)
+    assert [(h.run_id, h.reason) for h in mem.history(it.id)] == [("r1", "summarize")]
+
+
+def test_add_record_same_line_once(mem, topic):
+    s = Summarizer(mem, keep)
+    first = s.apply(topic, [rec("우유 2개 샀음"), rec("우유 2개 샀음", "다른 본문")], src(topic, 1, 1))
+    again = s.apply(topic, [rec("우유 2개 샀음")], src(topic, 2, 2))
+    assert len(first) == 1 and again == []
+    assert len(mem.items(topic_id=topic.id, kinds=("record",))) == 1
+
+
+def test_add_record_removed_not_recreated(mem, topic):
+    s = Summarizer(mem, keep)
+    rid = s.apply(topic, [rec("우유 2개 샀음")], src(topic, 1, 1))[0]
+    mem.update(rid, status="removed")
+    assert s.apply(topic, [rec("우유 2개 샀음")], src(topic, 2, 2)) == []
+    assert mem.items(topic_id=topic.id, kinds=("record",)) == []
+
+
+def test_add_record_finance_sensitive(mem, fin_topic):
+    ids = Summarizer(mem, keep).apply(fin_topic, [rec("카드 결제")], src(fin_topic, 1, 1))
+    assert mem.get(ids[0]).sensitive is True
+
+
 def test_duplicate_line_skipped(mem, topic):
     s = Summarizer(mem, keep)
     first = s.apply(topic, [MemoryOp(op="add_open_item", line="영수증", body="")], src(topic, 1, 1))

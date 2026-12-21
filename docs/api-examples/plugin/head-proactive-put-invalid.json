@@ -1,0 +1,25 @@
+{
+  "method": "PUT",
+  "path": "/api/plugins/hejo_app/head/proactive",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "revision": 0,
+      "daily_limit": 21
+    }
+  },
+  "status": 400,
+  "response": {
+    "error": {
+      "code": "invalid_request",
+      "message": "daily_limit은 0~20의 정수여야 합니다.",
+      "details": {
+        "field": "daily_limit"
+      }
+    }
+  }
+}

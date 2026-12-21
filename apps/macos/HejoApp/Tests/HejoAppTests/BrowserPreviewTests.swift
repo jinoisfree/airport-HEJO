@@ -279,4 +279,43 @@ struct BrowserPreviewTests {
         }
         #expect(preview.frame == nil)
     }
+
+    // REQ-04.AC-01
+    @Test func decodingRunsOffMainThreadAndFillsFrame() async throws {
+        let (threads, report) = AsyncStream.makeStream(of: Bool.self)
+        let preview = BrowserPreview { data in
+            report.yield(Thread.isMainThread)
+            return BrowserPreview.decodeThumbnail(data)
+        }
+        let image = try jpeg()
+        await preview.refresh { image }
+        report.finish()
+        var recorded: [Bool] = []
+        for await onMain in threads { recorded.append(onMain) }
+        #expect(recorded == [false])
+        #expect(preview.frame?.width == 4)
+    }
+
+    // REQ-04.AC-02
+    @Test func clearDuringDecodingKeepsFrameEmpty() async throws {
+        let (started, signalStart) = AsyncStream.makeStream(of: Void.self)
+        let release = DispatchSemaphore(value: 0)
+        let preview = BrowserPreview { data in
+            signalStart.yield()
+            release.wait()
+            return BrowserPreview.decodeThumbnail(data)
+        }
+        let image = try jpeg()
+        let request = Task { await preview.refresh { image } }
+        var iterator = started.makeAsyncIterator()
+        await iterator.next()
+        preview.clear()
+        release.signal()
+        await request.value
+        #expect(preview.frame == nil)
+        // 같은 풀기 함수로 다음 요청은 정상 표시돼, 비어 있는 이유가 풀기 실패가 아님을 확인한다.
+        release.signal()
+        await preview.refresh { image }
+        #expect(preview.frame?.width == 4)
+    }
 }

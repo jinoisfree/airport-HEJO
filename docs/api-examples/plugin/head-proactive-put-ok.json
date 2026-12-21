@@ -1,0 +1,27 @@
+{
+  "method": "PUT",
+  "path": "/api/plugins/hejo_app/head/proactive",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "revision": 0,
+      "daily_limit": 5,
+      "quiet_start": "23:00",
+      "quiet_end": "07:30"
+    }
+  },
+  "status": 200,
+  "response": {
+    "revision": 1,
+    "enabled": true,
+    "daily_limit": 5,
+    "quiet_start": "23:00",
+    "quiet_end": "07:30",
+    "sent_today": 0,
+    "hold": null
+  }
+}

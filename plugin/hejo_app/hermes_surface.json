@@ -30,7 +30,7 @@
   ],
   "plugin_context": {
     "required": false,
-    "members": ["register_tool", "profile_name"],
+    "members": ["register_tool", "profile_name", "register_hook"],
     "handler_kwargs": ["session_id"],
     "device_toolset": "hejo_device"
   },

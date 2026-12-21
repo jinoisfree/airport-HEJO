@@ -3,10 +3,11 @@
 import CoreGraphics
 import Foundation
 
-/// 관제실 그림의 동작 여덟 가지(그림 200장). 그림 이름은 `<rawValue>-NN`(NN은 01부터).
+/// 관제실 그림의 동작 아홉 가지(바탕 그림 413장). 그림 이름은 `<rawValue>-NN`(NN은 01부터, 컷이 100개 이상이면
+/// `NNN` 세 자리). 날파리 사냥(`phoneHunt`)은 창 영역 위 펫 행동만 담은 앞 층 그림 213장(`<rawValue>-fx-NNN`)이 더 있다.
 enum OfficeMotion: String, CaseIterable, Sendable {
     /// 쉬기. 그림은 32방향 고개 컷이지만 타임라인을 그대로 돌리지 않는다. 평소에는 `OfficeIdle`이 고른 컷
-    /// (기본은 `phone` 그림 20컷 반복, 그 사이에 음표·하트 스크롤·졸기·휴대폰 놓치기)을 보이고, 포인터가 칸 근처(사방 24pt)에서
+    /// (기본은 `phone` 그림 20컷 반복, 그 사이에 음표·하트 스크롤·날파리 사냥·졸기·휴대폰 놓치기)을 보이고, 포인터가 칸 근처(사방 24pt)에서
     /// 움직일 때만 방향 컷으로 포인터를 본다. 휴대폰·스크롤 그림을 써도 논리 동작은 `look`이라 글자는 '쉬는 중'이다.
     case look
     /// 작업 중(직원이 BOARDING).
@@ -25,8 +26,11 @@ enum OfficeMotion: String, CaseIterable, Sendable {
     /// 졸다가 휴대폰을 얼굴에 떨어뜨리고 다시 기대어 휴대폰을 보는 72컷(쉬기 무작위 행동의 그림 전용, 신호로는 나오지 않는다).
     /// 첫 컷은 sleep 22번, 마지막 컷은 phone 01번과 같은 자세다.
     case phoneDrop = "phone-drop"
+    /// 휴대폰을 보다 코에 앉은 날파리를 고개를 흔들어 쫓는 213컷(쉬기 무작위 행동의 그림 전용, 신호로는 나오지 않는다).
+    /// 첫 컷과 마지막 컷은 phone 01번과 같은 자세다. 날파리·짜증 풍선은 앞 층 그림(`hasForeground`)에도 있다.
+    case phoneHunt = "phone-hunt"
 
-    /// 컷별 표시 시간(밀리초). 원본 `timing-ms.json`.
+    /// 컷별 표시 시간(밀리초). 원본 `timing-ms.json`(phone-hunt는 원본 렌더의 연속 동일 컷을 합친 값).
     var durationsMilliseconds: [Int] {
         switch self {
         case .scrollMusic, .scrollHeart: [320, 120, 100, 80, 90, 170, 120, 130, 130, 180]
@@ -45,6 +49,9 @@ enum OfficeMotion: String, CaseIterable, Sendable {
              40, 40, 120, 120, 120, 120, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 90, 90, 90, 90, 280, 90,
              90, 90, 90, 90, 90, 90, 90, 90, 90, 90, 100, 100, 100, 150, 150, 150, 150, 150, 150, 150, 150, 150,
              150, 150, 150, 220]
+        case .phoneHunt:
+            // 1번 컷 400ms(원본 1–10), 144번 컷 440ms(원본 153–163), 213번 컷 440ms(원본 232–242), 나머지 40ms. 합 9680ms.
+            [400] + Array(repeating: 40, count: 142) + [440] + Array(repeating: 40, count: 68) + [440]
         }
     }
 
@@ -56,7 +63,7 @@ enum OfficeMotion: String, CaseIterable, Sendable {
     /// 칸 왼쪽 위 글자판 옆에 쓰는 상태 글.
     var statusText: String {
         switch self {
-        case .look, .scrollMusic, .scrollHeart, .phoneDrop: "쉬는 중"
+        case .look, .scrollMusic, .scrollHeart, .phoneDrop, .phoneHunt: "쉬는 중"
         case .work: "작업 중"
         case .glasses: "답 기다리는 중"
         case .phone: "허락 대기"
@@ -65,10 +72,25 @@ enum OfficeMotion: String, CaseIterable, Sendable {
     }
 
     /// 번들 그림 이름(확장자 없음). `index`는 0부터이며 컷 수로 나눈 나머지를 쓴다.
+    /// 번호는 컷이 100개 미만이면 두 자리(`phone-drop-01`), 이상이면 세 자리(`phone-hunt-001`)다.
     func resourceName(frame index: Int) -> String {
+        rawValue + "-" + frameNumber(index)
+    }
+
+    /// 창 영역 위 펫 행동(날파리·짜증 풍선)을 배경 효과 뒤에 그리는 앞 층 그림 `<rawValue>-fx-NNN.png`이 있는 동작.
+    var hasForeground: Bool { self == .phoneHunt }
+
+    /// 앞 층 그림 이름(확장자 없음, 예 `phone-hunt-fx-001`). 번호는 `resourceName(frame:)`과 같다(컷 수로 나눈 나머지).
+    /// 앞 층이 있는지는 `hasForeground`로 따로 확인한다.
+    func foregroundResourceName(frame index: Int) -> String {
+        rawValue + "-fx-" + frameNumber(index)
+    }
+
+    /// 컷 번호(0부터, 컷 수로 나눈 나머지) → 1부터인 그림 번호 글자. 컷이 100개 이상이면 세 자리다.
+    private func frameNumber(_ index: Int) -> String {
         let count = frameCount
         let wrapped = ((index % count) + count) % count
-        return rawValue + "-" + String(format: "%02d", wrapped + 1)
+        return String(format: count >= 100 ? "%03d" : "%02d", wrapped + 1)
     }
 
     /// 동작이 시작된 뒤 흐른 시간 → 컷 번호(0부터). 마지막 컷 뒤에는 처음으로 돌아간다.
@@ -100,7 +122,8 @@ enum OfficeMotion: String, CaseIterable, Sendable {
 /// 지금 그릴 한 컷.
 /// - `motion`은 논리 동작(상태 글·강조 테두리·접근성), `picture`는 실제로 그릴 그림 동작이다. 보통 둘은 같고,
 ///   쉬기의 휴대폰 구간은 `motion: .look, picture: .phone`, 스크롤 구간은 `motion: .look, picture: .scrollMusic`·`.scrollHeart`,
-///   휴대폰 놓치기의 떨어뜨리는 컷은 `motion: .look, picture: .phoneDrop`이다(글자 '쉬는 중', 강조 테두리 없음).
+///   휴대폰 놓치기의 떨어뜨리는 컷은 `motion: .look, picture: .phoneDrop`, 날파리 사냥 컷은 `motion: .look, picture: .phoneHunt`이다
+///   (글자 '쉬는 중', 강조 테두리 없음).
 ///   허락 대기는 평소 모습·따라보기의 `picture`를 그대로 두고 `motion`만 `.phone`이다(글자 '허락 대기', 강조 테두리).
 struct OfficeFrame: Equatable, Sendable {
     var motion: OfficeMotion
@@ -212,29 +235,38 @@ enum OfficeLayout {
 /// - 휴대폰 구간(쉬기의 기본): 기대어 휴대폰을 보는 `phone` 그림 20컷(한 바퀴 3.96초)을 1바퀴 또는 2바퀴 돌린다
 ///   (무작위 수 0.5 미만이면 1바퀴). 컷은 `motion: .look, picture: .phone`이라 글자는 '쉬는 중'이고
 ///   허락 대기 강조 테두리는 생기지 않는다.
-/// - 휴대폰 구간이 끝나면 무작위 수 하나로 스크롤 → 보통 졸기 → 놓치기 순서의 누적 구간에서 하나를 고른다.
-///   비율은 고르는 그 시각의 조용한 시간(포인터 움직임·신호 변화가 없는 시간, `quietSince`부터)으로 정한다.
-///   - 60초 미만: 스크롤 0.65, 보통 졸기 0.20, 놓치기 0.15(경계 0.65·0.85).
-///   - 60초 이상: 스크롤 0.40, 보통 졸기 0.35, 놓치기 0.25(경계 0.40·0.75). 더 오래 조용해도 같다(계속 졸기 없음).
+/// - 휴대폰 구간이 끝나면 무작위 수 하나로 스크롤 → 날파리 사냥 → 보통 졸기 → 놓치기 순서의 누적 구간에서 하나를 고른다.
+///   비율은 고르는 그 시각의 조용한 시간(포인터 움직임·신호 변화가 없는 시간, `quietSince`부터)으로 정한다(사용자 확정).
+///   - 60초 미만: 스크롤 0.20, 날파리 0.10, 보통 졸기 0.55, 놓치기 0.15(경계 0.20·0.30·0.85).
+///   - 60초 이상: 스크롤 0.10, 날파리 0.08, 보통 졸기 0.57, 놓치기 0.25(경계 0.10·0.18·0.75). 더 오래 조용해도 같다(계속 졸기 없음).
 ///   - 스크롤: 음표(`scrollMusic`) 또는 하트(`scrollHeart`) 그림 3바퀴(4.32초)만 보인다(앞뒤 고개 숙인 컷 없음).
 ///     첫 스크롤은 다음 무작위 수가 0.5 미만이면 음표, 아니면 하트다. 그 뒤로는 다음 무작위 수가 0.75 미만이면
 ///     직전 스크롤과 다른 쪽, 아니면 같은 쪽이다. 컷은 모두 `motion: .look`('쉬는 중', 강조 테두리 없음)이다.
+///   - 날파리 사냥: `phoneHunt` 그림 213컷 한 바퀴(9.68초) 뒤 휴대폰 구간. 컷은 `motion: .look, picture: .phoneHunt`
+///     ('쉬는 중', 강조 테두리 없음)다. phone-hunt의 마지막 컷이 phone 01과 같은 자세라 뒤 휴대폰 구간은 phone 02번부터다
+///     (놓치기와 같다). 직전 날파리 구간의 예정 끝 시각에서 180초 안(고르는 시각 − 끝 시각 < 180, 정확히 180초는 허용)에는
+///     날파리를 고르지 않고 그 몫을 스크롤로 돌린다(스크롤이므로 종류 고르기 수 하나를 꺼낸다). 180초는 사용자 결정이 아닌
+///     계획 결정(반복 줄이기)이고, 위 비율은 날파리를 고를 수 있을 때의 확률이다. 금지 중에는 실제로 날파리 0,
+///     스크롤 0.30(60초 미만)·0.18(60초 이상)이다.
 ///   - 보통 졸기: `sleep` 그림 한 바퀴(6.58초) 뒤 휴대폰 구간.
 ///   - 휴대폰 놓치기: `sleep` 01~21(5.95초) → `phoneDrop` 01~72(7.52초) → 휴대폰 구간.
 ///     이 휴대폰 구간은 phone 02번부터 시작한다(phone 01 시간 0.62초만큼 앞당겨 시작, 바퀴 수 고르기는 같다).
 ///     phone-drop의 첫 컷이 sleep 22, 마지막 컷이 phone 01과 같은 자세라 이어 붙인다.
 ///     직전 놓치기가 끝난 뒤 120초 안에는 놓치기를 고르지 않고 그 몫을 보통 졸기로 돌린다(무작위 수를 더 꺼내지 않는다).
 ///   졸기 컷은 `motion: .sleep`('조는 중'), phone-drop 컷은 `motion: .look, picture: .phoneDrop`('쉬는 중')이다.
-///   끝나면 다시 휴대폰 구간으로 돌아간다. 따라보기 없이는 look 그림이 나오지 않는다(phone·스크롤·sleep·phone-drop 그림만).
+///   끝나면 다시 휴대폰 구간으로 돌아간다. 따라보기 없이는 look 그림이 나오지 않는다(phone·스크롤·phone-hunt·sleep·phone-drop 그림만).
 /// - 무작위 수(0..<1)는 필요할 때마다 `random`에서 하나씩 꺼낸다. 순서: 휴대폰 바퀴 수 → 구간 끝의 행동 고르기(하나)
-///   → (스크롤일 때만) 음표·하트 고르기 → 다음 휴대폰 바퀴 수 → … 졸기·놓치기는 수를 더 꺼내지 않는다.
-///   범위 밖·NaN 수는 0..<1로 맞춘다(NaN은 0).
-/// - 반복 줄이기의 기억(직전 스크롤 종류, 직전 놓치기 끝 시각)은 `restart(at:random:)`로 휴대폰 구간부터 다시 시작해도 남는다.
+///   → (스크롤이거나 날파리 금지로 스크롤이 될 때만) 음표·하트 고르기 → 다음 휴대폰 바퀴 수 → …
+///   날파리·졸기·놓치기는 수를 더 꺼내지 않는다. 범위 밖·NaN 수는 0..<1로 맞춘다(NaN은 0).
+/// - 반복 줄이기의 기억(직전 스크롤 종류, 직전 놓치기 끝 시각, 직전 날파리 끝 시각)은 `restart(at:random:)`로
+///   휴대폰 구간부터 다시 시작해도 남는다. 새 값을 만들 때만 처음으로 돌아간다(저장하지 않는다).
 struct OfficeIdle {
     enum Activity: Equatable, Sendable {
         case phone
         /// 스크롤 구간. 값은 스크롤 그림(`scrollMusic`·`scrollHeart`).
         case scroll(OfficeMotion)
+        /// 날파리 사냥(phone-hunt 한 바퀴).
+        case hunt
         /// 보통 졸기(sleep 한 바퀴).
         case doze
         /// 휴대폰 놓치기(sleep 01~21 → phone-drop 01~72).
@@ -247,21 +279,27 @@ struct OfficeIdle {
     static let singlePhoneChance = 0.5
     /// 조용한 시간이 이 값 이상이면 '오래 조용함' 비율을 쓴다.
     static let longQuiet: TimeInterval = 60
-    /// 행동 고르기의 누적 경계. 무작위 수가 `scroll` 미만이면 스크롤, `doze` 미만이면 보통 졸기, 나머지는 놓치기.
+    /// 행동 고르기의 누적 경계(`scroll` < `hunt` < `doze`). 무작위 수가 `scroll` 미만이면 스크롤, `hunt` 미만이면 날파리 사냥,
+    /// `doze` 미만이면 보통 졸기, 나머지는 놓치기.
     struct ChoiceEdges: Equatable, Sendable {
         var scroll: Double
+        var hunt: Double
         var doze: Double
     }
-    /// 조용한 시간 60초 미만: 스크롤 0.65, 보통 졸기 0.20, 놓치기 0.15.
-    static let shortQuietEdges = ChoiceEdges(scroll: 0.65, doze: 0.85)
-    /// 조용한 시간 60초 이상: 스크롤 0.40, 보통 졸기 0.35, 놓치기 0.25.
-    static let longQuietEdges = ChoiceEdges(scroll: 0.40, doze: 0.75)
+    /// 조용한 시간 60초 미만: 스크롤 0.20, 날파리 0.10, 보통 졸기 0.55, 놓치기 0.15(사용자 확정).
+    static let shortQuietEdges = ChoiceEdges(scroll: 0.20, hunt: 0.30, doze: 0.85)
+    /// 조용한 시간 60초 이상: 스크롤 0.10, 날파리 0.08, 보통 졸기 0.57, 놓치기 0.25(사용자 확정).
+    static let longQuietEdges = ChoiceEdges(scroll: 0.10, hunt: 0.18, doze: 0.75)
     /// 조용한 시간(초) → 누적 경계.
     static func choiceEdges(quiet: TimeInterval) -> ChoiceEdges {
         quiet >= longQuiet ? longQuietEdges : shortQuietEdges
     }
     /// 직전 놓치기가 끝난 뒤 이 시간 안에는 놓치기 대신 보통 졸기다.
     static let dropCooldown: TimeInterval = 120
+    /// 직전 날파리 사냥의 예정 끝 시각 뒤 이 시간 안에는 날파리 대신 스크롤이다(계획 결정, 반복 줄이기).
+    static let huntCooldown: TimeInterval = 180
+    /// 날파리 사냥 길이(초, phone-hunt 한 바퀴 9.68초).
+    static var huntDuration: TimeInterval { TimeInterval(OfficeMotion.phoneHunt.cycleMilliseconds) / 1000 }
     /// 첫 스크롤: 이 값 미만이면 음표, 이상이면 하트.
     static let firstMusicChance = 0.5
     /// 둘째 스크롤부터: 이 값 미만이면 직전과 다른 쪽, 이상이면 같은 쪽.
@@ -294,6 +332,8 @@ struct OfficeIdle {
     private(set) var lastScroll: OfficeMotion?
     /// 직전 놓치기가 끝나는 시각(반복 줄이기). 아직 없으면 `nil`.
     private(set) var lastDropEnd: TimeInterval?
+    /// 직전 날파리 사냥의 예정 끝 시각(시작 + 9.68초, 반복 줄이기). 도중에 끊겨도 예정 끝 시각을 쓴다. 아직 없으면 `nil`.
+    private(set) var lastHuntEnd: TimeInterval?
 
     /// `start` 시각부터 휴대폰 구간으로 시작한다.
     init(start: TimeInterval, random: () -> Double) {
@@ -308,7 +348,8 @@ struct OfficeIdle {
     }
 
     /// `now`까지 행동을 진행하고 그 시각에 그릴 컷을 돌려준다. 휴대폰 구간은 `phone` 그림 컷, 스크롤 구간은 스크롤 그림 컷
-    /// (논리 동작 `look`), 졸기는 `sleep` 그림 컷, 놓치기는 `sleep` 컷 뒤 `phoneDrop` 그림 컷(논리 동작 `look`)이다.
+    /// (논리 동작 `look`), 날파리 사냥은 `phoneHunt` 그림 컷(논리 동작 `look`), 졸기는 `sleep` 그림 컷,
+    /// 놓치기는 `sleep` 컷 뒤 `phoneDrop` 그림 컷(논리 동작 `look`)이다.
     /// - Parameter quietSince: 조용함이 시작된 시각. 행동을 고르는 시각과의 차(음수면 0)가 조용한 시간이다.
     mutating func frame(at now: TimeInterval, quietSince: TimeInterval, random: () -> Double) -> OfficeFrame {
         advance(to: now, quietSince: quietSince, random: random)
@@ -318,6 +359,8 @@ struct OfficeIdle {
             return OfficeFrame(motion: .look, index: OfficeMotion.phone.frame(at: elapsed), picture: .phone)
         case .scroll(let picture):
             return OfficeFrame(motion: .look, index: picture.frame(at: elapsed), picture: picture)
+        case .hunt:
+            return OfficeFrame(motion: .look, index: OfficeMotion.phoneHunt.frame(at: elapsed), picture: .phoneHunt)
         case .doze: return OfficeFrame(motion: .sleep, index: OfficeMotion.sleep.frame(at: elapsed))
         case .drop:
             // 밀리초로 맞춰 나눈다(OfficeMotion.frame(at:)과 같은 반올림).
@@ -344,9 +387,14 @@ struct OfficeIdle {
                 let quiet = quietSince.isFinite ? max(0, start - quietSince) : 0
                 let edges = Self.choiceEdges(quiet: quiet)
                 let choice = Self.unit(random)
-                if choice < edges.scroll {
+                // 날파리 금지 중이면 날파리 몫도 스크롤이다(종류 고르기 수를 꺼낸다).
+                if choice < edges.scroll || (choice < edges.hunt && huntCoolingDown(at: start)) {
                     let picture = chooseScroll(random: random)
                     begin(.scroll(picture), at: start, duration: TimeInterval(Self.scrollTotalMilliseconds) / 1000)
+                } else if choice < edges.hunt {
+                    let duration = Self.huntDuration
+                    begin(.hunt, at: start, duration: duration)
+                    lastHuntEnd = start + duration
                 } else if choice < edges.doze || dropCoolingDown(at: start) {
                     begin(.doze, at: start, duration: Self.dozeDuration)
                 } else {
@@ -356,8 +404,8 @@ struct OfficeIdle {
                 }
             case .scroll, .doze:
                 beginPhone(at: start, random: random)
-            case .drop:
-                // phone-drop 마지막 컷이 phone 01과 같으므로 phone 02부터 잇는다.
+            case .drop, .hunt:
+                // phone-drop·phone-hunt 마지막 컷이 phone 01과 같으므로 phone 02부터 잇는다.
                 beginPhone(at: start, random: random, skipFirstFrame: true)
             }
         }
@@ -381,6 +429,12 @@ struct OfficeIdle {
     private func dropCoolingDown(at time: TimeInterval) -> Bool {
         guard let lastDropEnd else { return false }
         return time - lastDropEnd < Self.dropCooldown
+    }
+
+    /// 직전 날파리 사냥의 예정 끝 시각 뒤 180초가 아직 안 지났으면 참(정확히 180초면 거짓).
+    private func huntCoolingDown(at time: TimeInterval) -> Bool {
+        guard let lastHuntEnd else { return false }
+        return time - lastHuntEnd < Self.huntCooldown
     }
 
     /// - Parameter skipFirstFrame: 참이면 phone 01 길이만큼 앞당겨 시작해 phone 02부터 보인다(구간 끝 시각도 그만큼 당겨진다).
@@ -409,11 +463,12 @@ struct OfficeIdle {
 ///   (`look`·`phone`·`glasses`·`work`, `sleep`은 없다).
 /// - 작업 중(`work`)·답 기다림(`glasses`)은 그 그림 타임라인을 처음부터 반복한다.
 /// - 쉬기(`look`)와 허락 대기(`phone`)는 `look` 타임라인(32방향 고개 컷)을 돌리지 않고 `OfficeIdle`의 평소 모습
-///   (휴대폰 그림 20컷 반복이 기본, 그 사이에 음표·하트 스크롤·보통 졸기·휴대폰 놓치기)과 따라보기를 보인다.
-///   - 쉬기 컷은 `OfficeIdle`이 준 그대로다(휴대폰·스크롤·놓치기 컷은 `motion: .look`, 졸기 컷은 `motion: .sleep`).
+///   (휴대폰 그림 20컷 반복이 기본, 그 사이에 음표·하트 스크롤·날파리 사냥·보통 졸기·휴대폰 놓치기)과 따라보기를 보인다.
+///   - 쉬기 컷은 `OfficeIdle`이 준 그대로다(휴대폰·스크롤·날파리·놓치기 컷은 `motion: .look`, 졸기 컷은 `motion: .sleep`).
 ///   - 허락 대기 컷은 `picture`·`index`·`gazing`은 같고 `motion`만 `.phone`이다(칸이 글자 '허락 대기'와 강조 테두리를 그린다).
+///     날파리 컷도 같다(`picture: .phoneHunt` 그대로).
 ///   - 쉬기와 허락 대기 사이를 오가면 `OfficeIdle`을 이어 간다. 처음이거나 작업·안경에서 돌아오면 휴대폰 구간(phone 01)부터
-///     다시 시작한다(반복 줄이기 기억은 남는다).
+///     다시 시작한다(하던 날파리·놓치기는 끊긴다. 반복 줄이기 기억은 남는다).
 /// - 조용한 시간: 포인터 움직임(화면 어디든)·신호 변화가 없는 시간(`quietSince`부터). 작업·안경 동안에도 매번 새로 센다.
 ///   평소 모습의 행동 비율에만 쓴다(오래 조용해도 계속 졸지 않는다).
 /// - 따라보기: 쉬기·허락 대기에서 포인터가 최근 2.5초 안에 칸 근처 범위 안에서 움직였으면 평소 모습 대신 look 그림의
