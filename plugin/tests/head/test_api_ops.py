@@ -53,6 +53,10 @@ class FakeSearch:
     def __init__(self, mem):
         self.mem, self.calls = mem, []
 
+    def usage(self):
+        self.calls.append("usage")
+        return {"recent": 2, "unused": 4, "archived": 1}
+
     def search(self, query, *, kind=None, include_old=False, limit=None, touch=True, topic_id=None):
         self.calls.append({"query": query, "kind": kind, "include_old": include_old, "limit": limit, "touch": touch,
                            "topic_id": topic_id})
@@ -120,6 +124,15 @@ def _err(exc_info) -> tuple[int, str, dict | None]:
     return e.status, e.code, e.details
 
 
+def test_usage_requires_assigned_head_before_search(env):
+    assert env.api.usage() == {"recent": 2, "unused": 4, "archived": 1}
+    env.scope._head = ""
+    with pytest.raises(ApiError) as ei:
+        env.api.usage()
+    assert _err(ei) == (409, "head_not_assigned", None)
+    assert env.api.search.calls == ["usage"]
+
+
 # -- 응답 모양 -----------------------------------------------------------------------------------------------------------
 def test_memory_and_job_json_keys(env):
     item = env.add("결정 하나")
@@ -147,7 +160,7 @@ def test_head_view_keys_counts_and_no_content(env):
                                    "pause_reason"}
     assert (view["profile"], view["memory_profile"], view["revision"], view["tool"]) == ("mira", "atlas", 3, "ready")
     assert view["memory"] == {"items": 3, "queued": 2, "failed": 1, "last_summary_at": "2026-01-01T00:00:05Z",
-                              "last_consolidated_at": None, "gen": 1, "paused": False, "pause_reason": None}
+                              "last_consolidated_at": None, "gen": 2, "paused": False, "pause_reason": None}
     assert "비밀스러운" not in repr(view)
 
 

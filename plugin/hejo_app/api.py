@@ -32,7 +32,7 @@ class HejoRoute(APIRoute):
 
         async def handler(request: Request) -> Response:
             sensitive = self.endpoint in (device_exchange, send_message, browser_preview, agent_photo_request, finance, vault, recall_action, get_claude_memory, put_claude_memory,
-                                          discover_claude_memory, list_claude_items, get_claude_item)
+                                          discover_claude_memory, list_claude_items, get_claude_item, get_head_usage)
             try:
                 response = await original(request)
             except errors.ApiError as exc:
@@ -430,6 +430,11 @@ async def get_head_scope(request: Request) -> Response:
 @router.put("/head/scope/{agent_profile}", include_in_schema=False)
 async def put_head_scope(request: Request) -> Response:
     return _ok(await _desk().put_scope(_p(request, "agent_profile"), await _body(request)))
+
+
+@router.get("/head/usage", include_in_schema=False)
+async def get_head_usage(request: Request) -> Response:
+    return _ok(_desk().head.api.usage())
 
 
 @router.get("/head/claude-memory", include_in_schema=False)

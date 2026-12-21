@@ -11,6 +11,7 @@ import json
 import pytest
 
 from harness import async_test, make_env, new_topic
+from hejo_app.constants import HEAD_MEMORY_GEN
 from hejo_app.head.connect import (
     ARCHIVED,
     BAD_TARGET,
@@ -486,7 +487,7 @@ def test_note_is_user_confirmed_and_replaces_an_old_item(w):
     assert row == {"memory_id": row["memory_id"], "kind": "decision", "line": "견적은 주 단위"}
     new = w.mem.get(row["memory_id"])
     assert (new.body, new.keywords, new.project_id, new.topic_id) == ("사용자 지시", ("정리됨",), w.p1, w.t_work)
-    assert (new.user_confirmed, new.sensitive, new.gen, new.valid_from) == (True, False, 1, NOW)
+    assert (new.user_confirmed, new.sensitive, new.gen, new.valid_from) == (True, False, HEAD_MEMORY_GEN, NOW)
     assert w.mem.sources(new.id) == (MemorySource(w.t_head, 1, 1, ("hera",)),)
     assert w.mem.history(new.id)[-1].reason == "note"
     replaced = w.mem.get(old.id)

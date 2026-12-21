@@ -7,6 +7,8 @@ import sqlite3
 import pytest
 
 from hejo_app.head.memory_store import MemoryStore
+from hejo_app.head.scope import Scope
+from hejo_app.head.search import Search
 from hejo_app.head.types import HeadState, MemorySource, MemoryLink, ReplyInfo
 
 
@@ -37,6 +39,32 @@ def test_scope_rows(ms):
     ms.set_scope("mira", True)
     ms.set_scope("atlas", True)
     assert ms.scope_rows() == {"atlas": True, "mira": True}
+
+
+def test_usage_window_scope_and_deletion(ms, topic, clock):
+    pid, tid = topic
+    scope = Scope(ms)
+    scope.assign("mira", "")
+    search = Search(ms, scope)
+    empty = {"recent": 0, "unused": 0, "archived": 0}
+    assert search.usage() == empty
+    used = ms.add(kind="decision", line="정산 일정", project_id=pid, topic_id=tid,
+                  sources=(MemorySource(tid, 1, 1, ("atlas",)),))
+    unused = ms.add(kind="decision", line="별도 일정", project_id=pid, topic_id=tid)
+    ms.touch([used.id])
+    ms.touch([used.id])
+    ms.update(used.id, status="archived")
+    ms.update(unused.id, status="archived")
+    clock.advance(30 * 86400)
+    assert search.usage() == {"recent": 1, "unused": 1, "archived": 2}
+    scope.set_managed("atlas", False)
+    assert search.usage() == {"recent": 0, "unused": 1, "archived": 1}
+    scope.set_managed("atlas", True)
+    clock.advance(1)
+    assert search.usage() == {"recent": 0, "unused": 1, "archived": 2}
+    ms.update(unused.id, status="removed")
+    ms.delete(used.id)
+    assert search.usage() == empty
 
 
 def test_fts_attribute_follows_store_and_can_be_overridden(store):

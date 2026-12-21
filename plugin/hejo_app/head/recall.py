@@ -10,12 +10,13 @@ from __future__ import annotations
 from dataclasses import replace
 from itertools import zip_longest
 
+from ..clock import in_zone, parse_ts
 from ..errors import ApiError
 from ..constants import (
     HEAD_CLAUDE_INDEX_MARKER, HEAD_CLAUDE_INDEX_MAX_CHARS, HEAD_CLAUDE_RECALL_MARKER,
     HEAD_CLAUDE_RECALL_MAX_CHARS, HEAD_CLAUDE_RECALL_MAX_ITEMS,
     HEAD_FILES_MARKER, HEAD_GUIDE_MARKER, HEAD_INDEX_MARKER, HEAD_INDEX_MAX_CHARS, HEAD_RECALL_MARKER, HEAD_RECALL_MAX_CHARS,
-    HEAD_RECALL_MAX_ITEMS, HEAD_RECALL_REPEAT_TURNS, HEAD_RELAY_MARKER, HEAD_TOOLSET, HEAD_WAKE_MARKER,
+    HEAD_RECALL_MAX_ITEMS, HEAD_RECALL_REPEAT_TURNS, HEAD_RELAY_MARKER, HEAD_TIMEZONE, HEAD_TOOLSET, HEAD_WAKE_MARKER,
 )
 from ..routing import flight_code
 from .types import (
@@ -32,7 +33,9 @@ MAIL_DELEGATION_GUIDE = (
 
 GUIDE_TEXT = "\n".join([
     f"{HEAD_GUIDE_MARKER} 이 대화에서 당신은 사용자의 주 대화 상대인 HEJO 헤드입니다. 여러 프로젝트의 기억을 엮어 직접 답합니다.",
-    "- 기억으로 답할 수 있으면 직접 답합니다.",
+    ("- 기억으로 답할 수 있으면 언제 어느 대화에서 나온 일인지 밝히며 직접 답합니다."
+     " 지난 일에 관한 요청에 관련 기억이 붙지 않았으면 답하기 전에 같은 뜻의 다른 표현이나 관련 물건·사람·장소 이름으로"
+     " search를 다시 씁니다."),
     "- 사용자의 말과 관련된 지난 기록·결정·남은 일이 기억에 있으면, 묻지 않아도 언제 어떤 일이었는지 근거를 먼저 짚고"
     " 제안합니다. 기억이 오래됐거나 가격·재고·일정 같은 지금 값이 달라졌을 수 있으면 그렇다고 밝히거나 확인합니다.",
     f"- 그 직원의 작업·도구·이어지는 대화가 필요하면 도구 {HEAD_TOOLSET}의 connect로 맞는 직원·주제에 넘깁니다.",
@@ -81,6 +84,7 @@ CLAUDE_TYPES = {"user": "사용자", "feedback": "작업 방식", "project": "�
 INDEX_DIFF_LINE = "변경분: 지난번 목차 뒤 바뀐 줄만 적었습니다."
 INDEX_MORE_LINE = "(나머지는 도구 index로 확인)"
 RECALL_BODY_MAX_CHARS = 400  # 관련 기억 한 건의 본문 글자 수(넘으면 자른다)
+SHORT_QUERY_MAX_WORDS = 2
 CONVERSATION_PREFIX = "recall:"
 
 KIND_NAMES = {
@@ -277,11 +281,24 @@ class Recall:
         return render(keep_topics, keep_facts, True)
 
     # -- 관련 기억 ------------------------------------------------------------------------------------------------
+    def _recall_query(self, flags: SessionFlags, user_text: str) -> str:
+        """짧은 후속 질문에 현재 주제의 최신 요약 키워드만 더한다."""
+        if len(user_text.split(maxsplit=SHORT_QUERY_MAX_WORDS)) > SHORT_QUERY_MAX_WORDS:
+            return user_text
+        summaries = self._mem.items(kinds=(KIND_TOPIC_SUMMARY,), topic_id=flags.topic_id, limit=1)
+        if not summaries or not summaries[0].keywords:
+            return user_text
+        summary = summaries[0]
+        if not self._scope.visible(summary, self._mem.sources(summary.id)):
+            return user_text
+        return " ".join((user_text, *summary.keywords))
+
     def _recall(self, flags: SessionFlags, user_text: str) -> tuple[str, tuple[str, ...]]:
         if not user_text.strip():
             return "", ()
         turn = flags.turn_no + 1
-        found = self._search.search(user_text, limit=HEAD_RECALL_MAX_ITEMS * 3, touch=False)
+        query = self._recall_query(flags, user_text)
+        found = self._search.search(query, limit=HEAD_RECALL_MAX_ITEMS * 3, touch=False, recall_topic_id=flags.topic_id)
         lines = [HEAD_RECALL_MARKER + REFERENCE_NOTE]
         ids: list[str] = []
         codes: dict[str, str] = {}
@@ -303,7 +320,8 @@ class Recall:
         return "\n".join(lines), tuple(ids)
 
     def _entry(self, item: MemoryItem, codes: dict[str, str]) -> list[str]:
-        where = f"id: {item.id}"
+        written = in_zone(parse_ts(item.created_at), HEAD_TIMEZONE).date()
+        where = f"id: {item.id}, 적은 날 {written}"
         if item.topic_id:
             if item.topic_id not in codes:
                 t = self._mem.topic(item.topic_id)

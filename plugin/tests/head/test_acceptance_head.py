@@ -230,7 +230,7 @@ async def test_t01_4_memory_status_fields_without_content(tmp_path):
         status = view.json()["memory"]
         assert set(status) == STATUS_KEYS
         assert (status["items"], status["queued"], status["failed"], status["gen"], status["paused"], status["pause_reason"]) == (
-            1, 0, 0, 1, False, None)
+            1, 0, 0, 2, False, None)
         assert status["last_summary_at"] is not None and status["last_consolidated_at"] is None
         assert "표식비공개" not in view.text and "주제" not in view.text
 
@@ -849,7 +849,7 @@ async def test_t10_3_outdated_rebuilds_only_topics_with_older_generation(tmp_pat
         await talk(env, new_topic_id, "새표식 대화", ["atlas"])
         await digest(env)
         old = next(m for m in await memory(env) if m["line"] == "옛 요약")
-        assert old["gen"] == 1
+        assert old["gen"] == 2
         env.runtime.head.mem.update(old["id"], gen=0)  # 이전 정리 방식으로 만든 항목
         before = len(prompts(env))
         env.fake.script(SCRIBE, reply(summary("옛 요약 새 판")))
@@ -857,7 +857,7 @@ async def test_t10_3_outdated_rebuilds_only_topics_with_older_generation(tmp_pat
         await env.runtime.head.worker.drain()
         asked = prompts(env)[before:]
         assert len(asked) == 1 and "옛표식 대화" in asked[0] and "새표식 대화" not in asked[0]
-        assert sorted((m["line"], m["gen"]) for m in await memory(env)) == [("새 요약", 1), ("옛 요약 새 판", 1)]
+        assert sorted((m["line"], m["gen"]) for m in await memory(env)) == [("새 요약", 2), ("옛 요약 새 판", 2)]
 
 
 # -- REQ-HEAD-11 정리 시간 ----------------------------------------------------------------------------------------------
