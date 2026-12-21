@@ -1,5 +1,6 @@
 """서버의 현재 탭 제어권과 격리 탭 인계의 수명을 관리한다."""
 
+import logging
 from contextlib import ExitStack
 from threading import Lock
 
@@ -8,8 +9,60 @@ class ScreenStale(Exception):
     """입력을 보내지 않았다. 새 화면이 필요하다."""
 
 
+class ScreenUnavailable(ScreenStale):
+    """문서를 확인하기 전에 브라우저 연결이 끊기거나 지연됐다."""
+
+
 class ScreenUnconfirmed(Exception):
     """입력을 보냈을 수 있다. 재전송하지 않는다."""
+
+
+class _PendingTab:
+    """첫 연결이 지연된 동안 예약을 유지한다. GET에서만 같은 탭의 연결을 시도한다."""
+
+    def __init__(self, connect):
+        self._connect = connect
+        self._lock = Lock()
+        self._tab = None
+        self.on_closed = None
+
+    def capture(self):
+        # SecureInputs가 조회와 입력을 직렬화한다. 연결을 기다리는 동안에도 취소할 수 있다.
+        if self._tab is not None:
+            return self._tab.capture()
+        with ExitStack() as cleanup:
+            tab = self._connect()
+            cleanup.callback(tab.close)
+            # 연결 확인과 첫 화면 사이의 문서 전환도 허용하지 않는다.
+            frame = tab.capture()
+            if "frame_id" not in frame:
+                raise ScreenStale
+            with self._lock:
+                if self.on_closed is None:
+                    raise ScreenStale
+                self._tab = tab
+                cleanup.pop_all()
+            return frame
+
+    def apply(self, body):
+        if self._tab is None:
+            raise ScreenStale
+        self._tab.apply(body)
+
+    def complete(self):
+        self.close()
+        if self._tab is None:
+            raise ScreenStale
+
+    def close(self):
+        with self._lock:
+            release, self.on_closed = self.on_closed, None
+        if release is not None:
+            try:
+                if self._tab is not None:
+                    self._tab.close()
+            finally:
+                release()
 
 
 class SecureScreens:
@@ -25,7 +78,7 @@ class SecureScreens:
             return self._direct is not None or any(
                 key[0] == profile and key[2] == topic_id for key in self._active)
 
-    def direct(self, key, cdp_url, binding, live):
+    def direct(self, key, cdp_url, binding, live, *, allow_delay=False):
         from .browser_cdp import DirectTab
 
         # CDP 연결 중에도 다른 요청이나 일반 미리보기가 끼어들지 못하게 한다.
@@ -48,11 +101,20 @@ class SecureScreens:
                     self._direct = None
                     del self._active[key]
 
-        with ExitStack() as cleanup:
-            cleanup.callback(release)
+        def connect():
             if not current():
                 raise PermissionError
-            tab = DirectTab(cdp_url, binding, current)
+            return DirectTab(cdp_url, binding, current)
+
+        with ExitStack() as cleanup:
+            cleanup.callback(release)
+            try:
+                tab = connect()
+            except (ScreenUnavailable, ConnectionError, TimeoutError):
+                if not allow_delay:
+                    raise
+                logging.getLogger("hejo_app").warning("hejo_secure_input waiting: screen_connect")
+                tab = _PendingTab(connect)
             cleanup.callback(tab.close)
             if not current():
                 raise PermissionError

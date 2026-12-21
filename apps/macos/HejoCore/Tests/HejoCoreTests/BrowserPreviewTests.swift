@@ -8,8 +8,8 @@ private final class KeypadRedirect: URLProtocol, @unchecked Sendable {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
-        guard let url = request.url, url.lastPathComponent == "keypad" else {
-            Issue.record("키패드 요청이 리디렉션 대상에 도착했다")
+        guard let url = request.url, ["keypad", "input"].contains(url.lastPathComponent) else {
+            Issue.record("입력 요청이 리디렉션 대상에 도착했다")
             client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
             return
         }
@@ -128,7 +128,7 @@ struct BrowserPreviewTests {
         #expect(request.bodyJSON == .object(["frame_id": .string("frm_1"), "digits": .string("000000")]))
     }
 
-    @Test("숫자 입력은 리디렉션을 따라 재전송하지 않는다", arguments: [307, 308])
+    @Test("확대 화면과 숫자 입력은 리디렉션을 따라 재전송하지 않는다", arguments: [307, 308])
     func keypadRefusesRedirect(status: Int) async {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [KeypadRedirect.self]
@@ -137,9 +137,64 @@ struct BrowserPreviewTests {
         let client = PluginClient(credential: .sessionCookie("hermes_session_at=sample"),
                                   transport: URLSessionTransport(session: session))
         await #expect(throws: HejoError.http(status: status, ServerMessage())) {
+            try await client.inputBrowserPreview(
+                topicID: "t\(status)", deliveryID: "d2", frameID: "frm_1", input: .text("example"))
+        }
+        await #expect(throws: HejoError.http(status: status, ServerMessage())) {
             _ = try await client.pressBrowserPreviewKeypad(
                 topicID: "t\(status)", deliveryID: "d2", frameID: "frm_1", digits: "000000")
         }
+    }
+
+    @Test("확대 화면은 각 프레임에 입력 한 종류만 보내며 값은 설명에 담지 않는다")
+    func previewInputs() async throws {
+        server.stub(.response(status: 200, headers: ["Cache-Control": "no-store"], body: Data(#"{"applied":true}"#.utf8)))
+        let text = BrowserPreviewInput.text("입력")
+        #expect(String(reflecting: text) == "BrowserPreviewInput")
+        #expect(Mirror(reflecting: text).children.isEmpty)
+        try await api.inputBrowserPreview(topicID: "t", deliveryID: "d", frameID: "a", input: text)
+        try await api.inputBrowserPreview(topicID: "t", deliveryID: "d", frameID: "b", input: .key("Backspace"))
+        try await api.inputBrowserPreview(topicID: "t", deliveryID: "d", frameID: "c", input: .scroll(-800, x: 0, y: 0.25))
+        let requests = server.requests
+        try #require(requests.count == 3)
+        #expect(requests.allSatisfy { $0.header("Cache-Control") == "no-store" && $0.header("X-Hejo-Control") == nil })
+        #expect(requests[0].bodyJSON == .object(["frame_id": .string("a"), "text": .string("입력")]))
+        #expect(requests[1].bodyJSON == .object(["frame_id": .string("b"), "key": .string("Backspace")]))
+        #expect(requests[2].bodyJSON == .object(["frame_id": .string("c"), "scroll": .number(-800),
+                                                "x": .number(0), "y": .number(0.25)]))
+    }
+
+    @Test("확대 화면은 잘못된 요청을 전송하지 않는다")
+    func invalidInputs() async {
+        let inputs: [BrowserPreviewInput] = [
+            .text(""), .text("a\n"), .text(String(repeating: "가", count: 65)), .key("F5"),
+            .scroll(0, x: 0, y: 0), .scroll(801, x: 0, y: 0), .scroll(1, x: 1, y: 0), .scroll(1, x: 0, y: .nan)
+        ]
+        for input in inputs {
+            await #expect(throws: HejoError.self) {
+                try await api.inputBrowserPreview(topicID: "t", deliveryID: "d", frameID: "f", input: input)
+            }
+        }
+        await #expect(throws: HejoError.self) {
+            try await api.inputBrowserPreview(topicID: "t", deliveryID: "d", frameID: "", input: .key("Enter"))
+        }
+        #expect(server.requests.isEmpty)
+    }
+
+    @Test("확대 화면 입력은 실패 시 값을 노출하거나 재전송하지 않고 성공 응답을 엄격히 검사한다")
+    func inputFailures() async {
+        func submit() async throws {
+            try await api.inputBrowserPreview(topicID: "t", deliveryID: "d", frameID: "f", input: .text("example"))
+        }
+        server.stub(.json(409, #"{"error":{"code":"preview_stale","message":"example","details":{"text":"example"}}}"#))
+        await #expect(throws: HejoError.conflict(.other, ServerMessage(code: "preview_stale"))) { try await submit() }
+        server.stub(.failure(.timedOut))
+        await #expect(throws: HejoError.connectionFailed(.timeout)) { try await submit() }
+        server.stub(.json(200, #"{"applied":true}"#))
+        await #expect(throws: HejoError.self) { try await submit() }
+        server.stub(.response(status: 200, headers: ["Cache-Control": "no-store"], body: Data(#"{"applied":false}"#.utf8)))
+        await #expect(throws: HejoError.self) { try await submit() }
+        #expect(server.requests.count == 4)
     }
 
     @Test("숫자 입력: 형식이 틀리면 보내지 않고 오류 설명에 값이 없다")

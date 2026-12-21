@@ -1,5 +1,6 @@
 """시험 전용 Chromium과 로컬에서 가로챈 합성 HTTPS 응답으로 기존 탭 조작을 검증한다."""
 
+import asyncio
 import base64
 import json
 import struct
@@ -10,7 +11,7 @@ from tempfile import TemporaryDirectory
 import pytest
 from websockets.sync.client import connect
 
-from hejo_app.head.browser_cdp import DirectTab
+from hejo_app.head.browser_cdp import DirectTab, capture_view, preview_input
 from hejo_app.head.secure_screen_protocol import ScreenStale
 from test_secure_input_browser import _EXCLUDED_PORTS, _browser, _executable
 
@@ -103,6 +104,22 @@ def _exercise(ws, endpoint, pid):
     with pytest.raises(ScreenStale):
         tab.apply({"frame_id": frame["frame_id"], "text": "x"})
     assert evaluate("a.value==='ab' && b.value===''")
+    def preview(view, **body):
+        return asyncio.run(preview_input(endpoint, target, view.ws_url, view.loader_id, body, focus=view.focus))
+
+    view = asyncio.run(capture_view(endpoint))
+    assert preview(view, key="Tab")
+    assert evaluate("document.activeElement===b")
+    assert not preview(view, text="x")
+    assert preview(asyncio.run(capture_view(endpoint)), text="가")
+    assert evaluate("a.value==='ab' && b.value==='가'")
+    evaluate("window.onwheel=e=>window.wheelPoint=[e.clientX,e.clientY]; true")
+    tab.apply({"frame_id": tab.capture()["frame_id"], "scroll": -40, "x": .25, "y": .75})
+    deadline = time.monotonic() + 3
+    while not evaluate("!!window.wheelPoint"):
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+    assert evaluate("Math.abs(wheelPoint[0]-innerWidth/4)<1 && Math.abs(wheelPoint[1]-innerHeight*.75)<1")
     tab.apply({"frame_id": tab.capture()["frame_id"], "scroll": 400})
     deadline = time.monotonic() + 3
     while not evaluate("scrollY>0"):

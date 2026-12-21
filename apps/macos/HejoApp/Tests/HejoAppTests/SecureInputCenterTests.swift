@@ -296,6 +296,80 @@ struct SecureInputCenterTests {
         #expect(center.notice == SecureInputCenter.enteredNotice, "첫 요청의 결과가 안내된다")
     }
 
+    @Test("화면 요청만 한 번 자동으로 열고 창을 닫거나 목록을 다시 받아도 반복하지 않는다")
+    func autoOpenOnce() async {
+        let request = item(mode: .screen), other = item("sin_next", mode: .screen), wait = item("sin_wait", mode: .wait)
+        let (center, client) = await loaded([request, wait])
+        defer { center.stop() }
+        #expect(!center.claimAutoOpen(wait))
+        #expect(!center.claimAutoOpen(other))
+        #expect(center.claimAutoOpen(request))
+        center.dismissScreen(request)
+        client.list = { [] }
+        await center.refreshNow()
+        client.list = { [request, other] }
+        await center.refreshNow()
+        #expect(!center.claimAutoOpen(request))
+        #expect(center.claimAutoOpen(other))
+    }
+
+    @Test("첫 조회 stale만 한 번 재조회하고 휠 위치를 보존하며 대기 입력과 완료를 직렬화한다",
+          arguments: ["ready", "stale", "dismiss"])
+    func screenConnection(_ outcome: String) async throws {
+        let center = SecureInputCenter(), server = MockHejoServer()
+        defer { center.stop() }
+        let card = "/secure-inputs/sin_example", screen = card + "/screen"
+        let list = #"{"items":[{"id":"sin_example","mode":"screen","label":"인증","origin":"현재 탭","expires":1899996400}]}"#
+        server.plugin("GET", "/topics/topic/secure-inputs", .ok(list))
+        let frame = MockReply.jsonWithHeaders(200, #"{"frame_id":"first","origin":"https://example.com","png":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==","width":1,"height":1}"#,
+                                             ["Cache-Control": "no-store"])
+        let stale = MockReply.error(409, code: "secure_input_stale")
+        server.plugin("GET", screen) { [weak server] _ in
+            if outcome == "stale" || server?.sent("GET", screen).count == 1 { return stale }
+            return frame
+        }
+        center.now = { Self.now }
+        center.pollInterval = .seconds(3600)
+        center.start(client: PluginClient(baseURL: URL(string: "https://example.com")!,
+                                          credential: .sessionCookie("sample"), transport: server), topicID: "topic")
+        try #require(await waitUntil { !center.items.isEmpty })
+        let request = try #require(center.items.first)
+        let loading = Task { await center.loadScreen(request) }
+        try #require(await waitUntil { !server.sent("GET", screen).isEmpty })
+        if outcome == "dismiss" { center.dismissScreen(request) }
+        await loading.value
+        #expect(server.writes.isEmpty)
+        #expect(server.sent("GET", screen).count == (outcome == "dismiss" ? 1 : 2))
+        if outcome == "dismiss" {
+            #expect(!center.holdsPictureData)
+            return
+        }
+        if outcome == "stale" {
+            guard case .message = center.screens[request.id] else { Issue.record("연결 실패 안내 누락"); return }
+            return
+        }
+        server.plugin("POST", screen, stale)
+        server.plugin("POST", card, .ok(#"{"state":"done"}"#))
+        #expect(!center.directInput(.wheel(20, CGPoint(x: 1, y: 0)), item: request, frameID: "first"))
+        try #require(center.directInput(.wheel(-40, CGPoint(x: 0.75, y: 0.25)), item: request, frameID: "first"))
+        await center.finish(request)
+        try #require(await waitUntil { center.controlling.isEmpty })
+        #expect(server.writes.count == 1)
+        #expect(server.writes.first?.json == ["frame_id": .string("first"), "scroll": .number(-40),
+                                             "x": .number(0.75), "y": .number(0.25)])
+        #expect(server.sent("GET", screen).count == 2)
+        await center.loadScreen(request)
+        let gate = server.gate("POST", card)
+        defer { gate.open() }
+        let finish = Task { await center.finish(request) }
+        try #require(await waitUntil { !server.sent("POST", card).isEmpty })
+        await center.finish(request)
+        gate.open()
+        await finish.value
+        #expect(server.sent("POST", card).count == 1)
+        #expect(center.items.isEmpty)
+    }
+
     @Test("대기 카드 완료 연타도 요청 1건")
     func doubleFinishSendsOnce() async {
         let request = item(mode: .wait)

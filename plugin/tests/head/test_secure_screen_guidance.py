@@ -6,6 +6,7 @@ from unittest.mock import Mock
 import pytest
 
 from harness import async_test, make_env, send
+from hejo_app import toolset_guide
 from hejo_app.head import secure_input_tool
 
 from .test_acceptance_delegation import HEAD, stage, turns
@@ -22,6 +23,17 @@ async def test_followup_guidance_limits_browsing_and_preserves_secure_handoff(he
             assert "이전 답변의 설명이나 요약에는 브라우저를 열지 마세요" in block
             assert "이전 전달의 공유 탭" in block
             assert secure_input_tool.INPUT_GUIDANCE in block
+            assert "작업 탭 확인 직후 hejo_secure_input으로 도움을 요청" in block
+            assert "로그인 화면에서 인증번호를 입력하고 확인을 누르세요" in block
+            assert "‘입력 완료’를 눌러 done이 오면 채팅 답변을 기다리지 말고 즉시 같은 탭에서" in block
+            assert "비밀이 없는 결과 확인부터 재개" in block
+            assert "결제는 다시 시도하지 마세요" in block
+
+
+def test_toolset_explains_when_ai_resumes():
+    guide = toolset_guide.describe("hejo_secure_input")
+    assert "같은 화면에서 도움을 요청" in guide
+    assert "‘입력 완료’를 누르면 AI가 즉시 결과 확인을 재개" in guide
 
 
 def test_screen_guidance_precedes_legacy_modes_and_limits_follow_up():
@@ -42,6 +54,7 @@ def test_screen_guidance_precedes_legacy_modes_and_limits_follow_up():
 
 @pytest.mark.parametrize("extra,reply,expected", [
     ({}, '{"status":"done"}', "done"),
+    ({}, '{"status":"failed"}', "failed"),
     ({}, '{"status":"entered","length":1}', "unconfirmed"),
     ({}, '{"status":"done","png":"private"}', "unconfirmed"),
     ({"show": "#qr"}, '{"status":"done"}', "failed"),

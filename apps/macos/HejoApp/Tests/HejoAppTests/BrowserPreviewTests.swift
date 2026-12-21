@@ -6,6 +6,40 @@ import Testing
 @MainActor
 @Suite("헤드 브라우저 미리보기 표시")
 struct BrowserPreviewTests {
+    @Test func queuedInputCannotFollowANewDocument() async throws {
+        let preview = BrowserPreview()
+        await preview.refreshFrame { try interactiveFrame(id: "frm_a.1") }
+        preview.directTouch = true
+        var sent: [String] = []
+        let send: @MainActor (String, SecureInputCenter.ScreenInput) async throws -> Void = { id, _ in
+            sent.append(id)
+        }
+        let refresh: @MainActor () async -> Void = {
+            await preview.refreshFrame { try interactiveFrame(id: "frm_b.2") }
+        }
+        let tabQueued = preview.enqueue(.key("Tab"), frameID: "frm_a.1", send: send, refresh: refresh)
+        #expect(tabQueued)
+        let textQueued = preview.enqueue(.text("test"), frameID: "frm_a.1", send: send, refresh: refresh)
+        #expect(textQueued)
+        while preview.draining { await Task.yield() }
+        #expect(sent == ["frm_a.1"])
+        let staleRejected = !preview.enqueue(.key("Tab"), frameID: "frm_a.1", send: send, refresh: refresh)
+        #expect(staleRejected)
+        #expect(preview.finish() == nil)
+    }
+
+    @Test func blurDiscardsQueuedPreviewKeys() async throws {
+        let preview = BrowserPreview()
+        await preview.refreshFrame { try interactiveFrame() }
+        preview.directTouch = true
+        let queued = preview.enqueue(.text("test"), frameID: "frm_1", send: { _, _ in
+            Issue.record("초점 이탈 후 입력")
+        }, refresh: {})
+        #expect(queued)
+        preview.discardKeys()
+        while preview.draining { await Task.yield() }
+    }
+
     private func jpeg() throws -> Data {
         let bitmap = try #require(NSBitmapImageRep(
             bitmapDataPlanes: nil, pixelsWide: 4, pixelsHigh: 2, bitsPerSample: 8,

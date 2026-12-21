@@ -185,10 +185,19 @@ struct SecureScreenTests {
             await #expect(throws: HejoError.self) { try await api.submitSecureScreen(id: "s", frameID: "f", key: key, control: .init(id: "s")) }
         }
         for scroll in [Int.min, -801, 0, 801, Int.max] {
+            await #expect(throws: HejoError.self) {
+                try await api.submitSecureScreen(id: "s", frameID: "f", scroll: scroll, x: 0, y: 0, control: .init(id: "s"))
+            }
             await #expect(throws: HejoError.self) { try await api.submitSecureScreen(id: "s", frameID: "f", scroll: scroll, control: .init(id: "s")) }
         }
         await #expect(throws: HejoError.self) { try await api.approveSecureScreen(id: "s", confirmationID: "x y", control: .init(id: "s")) }
         for bad in [-0.01, 1, Double.infinity, Double.nan] {
+            await #expect(throws: HejoError.self) {
+                try await api.submitSecureScreen(id: "s", frameID: "f", scroll: 1, x: bad, y: 0, control: .init(id: "s"))
+            }
+            await #expect(throws: HejoError.self) {
+                try await api.submitSecureScreen(id: "s", frameID: "f", scroll: -1, x: 0, y: bad, control: .init(id: "s"))
+            }
             await #expect(throws: HejoError.self) { try await api.submitSecureScreen(id: "s", frameID: "f", x: bad, y: 0, control: .init(id: "s")) }
             await #expect(throws: HejoError.self) { try await api.submitSecureScreen(id: "s", frameID: "f", x: 0, y: bad, control: .init(id: "s")) }
         }

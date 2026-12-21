@@ -35,7 +35,7 @@ class HejoRoute(APIRoute):
 
         async def handler(request: Request) -> Response:
             sensitive = self.endpoint in (device_exchange, send_message, browser_preview, browser_preview_click,
-                                          browser_preview_keypad, list_secure_inputs, submit_secure_input,
+                                          browser_preview_keypad, browser_preview_input, list_secure_inputs, submit_secure_input,
                                           secure_input_picture, secure_input_screen, cancel_secure_input,
                                           agent_photo_request, finance, vault, recall_action, get_claude_memory, put_claude_memory,
                                           discover_claude_memory, list_claude_items, get_claude_item, read_attachment_image,
@@ -366,6 +366,26 @@ async def browser_preview_click(request: Request) -> Response:
     return _ok(result)
 
 
+@router.post("/topics/{topic_id}/deliveries/{delivery_id}/browser-preview/input", include_in_schema=False)
+async def browser_preview_input(request: Request) -> Response:
+    from .head.browser_preview import PreviewStale
+
+    if request.query_params:
+        raise errors.invalid_request("화면 입력은 쿼리를 받지 않습니다.", "query")
+    body = await _screen_body(request)
+    if (body.keys() not in ({"frame_id", "text"}, {"frame_id", "key"}, {"frame_id", "scroll", "x", "y"})
+            or len(body["frame_id"]) > _FRAME_ID_MAX):
+        raise errors.invalid_request("화면 입력 형식을 확인하세요.", "body")
+    head = _svc().head
+    if head is None:
+        raise _preview_stale()
+    try:
+        result = await head.browser_preview.input(head, _p(request, "topic_id"), _p(request, "delivery_id"), body)
+    except PreviewStale:
+        raise _preview_stale() from None
+    return _ok(result)
+
+
 @router.post("/topics/{topic_id}/deliveries/{delivery_id}/browser-preview/keypad", include_in_schema=False)
 async def browser_preview_keypad(request: Request) -> Response:
     from .head.browser_preview import KeypadNotFound, PreviewStale
@@ -548,7 +568,9 @@ async def _screen_body(request: Request) -> dict:
                         and body["key"] in ("Enter", "Backspace", "Delete", "Tab", "Escape",
                                             "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown")):
                     return body
-                if (fields == {"frame_id", "scroll"} and type(body["scroll"]) is int
+                if (fields in ({"frame_id", "scroll"}, {"frame_id", "scroll", "x", "y"})
+                        and all(type(body[k]) in (int, float) and 0 <= body[k] < 1 for k in ("x", "y") if k in body)
+                        and type(body["scroll"]) is int
                         and 0 < abs(body["scroll"]) <= 800):
                     return body
                 if fields == {"frame_id", "text"} and isinstance(body["text"], str) and _secure_text(body["text"]):

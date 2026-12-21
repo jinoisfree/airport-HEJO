@@ -5,11 +5,71 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from harness import async_test, make_env
+from harness import async_test, make_env, wait_for
 from hejo_app.head import browser_cdp, secure_input_tool
 from hejo_app.head.secure_input import ScreenResult
+from hejo_app.head.secure_screen_protocol import ScreenStale, ScreenUnavailable
 
 from .test_acceptance_delegation import HEAD, ask_head, stage
+
+
+@pytest.mark.parametrize("case", ["delayed", "changed", "missing", "revoked"])
+@async_test
+async def test_screen_connection_delay_keeps_one_call_bound_to_original_document(
+        hermes_home, monkeypatch, caplog, case):
+    async with make_env(hermes_home) as env:
+        _, topic = await stage(env)
+        _, session, gate = await ask_head(env, topic, "인증")
+        service = env.runtime.service
+        store = service.secure_inputs
+        binding = ("A" * 32, "B" * 32)
+        url = "http://127.0.0.1:9"
+        tab = Mock()
+        tab.capture.return_value = dict(frame_id="f", origin="https://example.com", width=1, height=1, png="image")
+        first = ScreenStale if case == "missing" else ScreenUnavailable
+        connect = Mock(side_effect=[first("private-marker"), ScreenStale(), tab])
+        monkeypatch.setattr(browser_cdp, "DirectTab", connect)
+        delivery = env.runtime.store.scalar("SELECT id FROM deliveries WHERE state='running'")
+        live = True
+        call = asyncio.create_task(asyncio.to_thread(
+            secure_input_tool.handle, service, HEAD, session, {"mode": "screen", "label": "인증"},
+            delivery_id=delivery, binding=binding, live=lambda: live, cdp_url_for=lambda _: url))
+        try:
+            await wait_for(lambda: store.list(topic) or call.done())
+            if case == "missing":
+                assert json.loads(await call) == {"status": "failed"}
+                assert "failed: screen_document" in caplog.text
+                assert not store.list(topic)
+                return
+            [item] = store.list(topic)
+            assert not call.done() and "waiting: screen_connect" in caplog.text
+            assert service.secure_screens.blocks_preview(HEAD, topic)
+            path = "/secure-inputs/" + item["id"]
+            env.client.headers["X-Hejo-Control"] = "ab" * 32
+            assert (await env.get(path + "/screen")).status_code == 409
+            assert (await env.post(path + "/screen", {"frame_id": "old", "key": "Enter"})).status_code == 409
+            assert connect.call_count == 2 and not tab.apply.called
+            if case == "revoked":
+                live = False
+                assert not store.list(topic)
+            elif case == "changed":
+                assert (await env.post(path, {"action": "done"})).status_code == 404
+            else:
+                assert (await env.get(path + "/screen")).status_code == 200
+                assert not call.done()
+                assert await env.ok(await env.post(path, {"action": "done"})) == {"state": "done"}
+                assert (await env.post(path, {"action": "done"})).status_code == 404
+                tab.close.assert_called_once()
+            assert json.loads(await asyncio.wait_for(call, 2)) == {
+                "status": "done" if case == "delayed" else "failed"}
+            assert all(c.args[:2] == (url, binding) for c in connect.call_args_list)
+            assert not service.secure_screens.blocks_preview(HEAD, topic)
+        finally:
+            live = False
+            store.list(topic)
+            gate.open()
+            await env.idle()
+            assert "private-marker" not in caplog.text
 
 
 @pytest.mark.parametrize("failure, code", [

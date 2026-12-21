@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -283,6 +283,86 @@ def test_direct_handoff_refused_during_preview_input(head, shots, presses):
     with pytest.raises(PreviewStale):
         click(preview, head, frame)
     presses[0].assert_awaited_once()
+
+
+@pytest.fixture
+def send_input(shots, monkeypatch):
+    shots.return_value = replace(VIEW, loader_id="document", focus=("frame", "element", (800, 600)))
+    send = AsyncMock(return_value=True)
+    monkeypatch.setattr(browser_cdp, "preview_input", send)
+    return send
+
+
+@pytest.mark.parametrize("applied", [True, False])
+@async_test
+async def test_input_consumes_document_even_when_dispatch_fails(head, shots, send_input, applied):
+    head.mem.turn()
+    preview = BrowserPreview()
+    args = head, "topic", "delivery"
+    body = {"frame_id": (await preview.read(*args))["frame_id"], "text": "가"}
+    send_input.return_value = applied
+    results = await asyncio.gather(preview.input(*args, body), preview.input(*args, body), return_exceptions=True)
+    if applied:
+        assert results[0] == {"applied": True}
+    else:
+        assert isinstance(results[0], PreviewStale)
+    assert isinstance(results[1], PreviewStale)
+    send_input.assert_awaited_once_with(CDP, "P1", WS, "document", body, focus=shots.return_value.focus)
+
+
+@pytest.mark.parametrize("cause", ["missing_document", "owner", "expired", "replaced", "revoke"])
+@async_test
+async def test_input_rechecks_frame_before_dispatch(head, shots, send_input, cause):
+    head.mem.turn()
+    clock = Clock()
+    preview = BrowserPreview(clock)
+    args = head, "topic", "delivery"
+    if cause == "missing_document":
+        shots.return_value = VIEW
+    body = {"frame_id": (await preview.read(*args))["frame_id"], "key": "Tab"}
+    if cause == "owner":
+        head.mem.delegations = [Dlg("atlas", "staff", "first")]
+        head.mem.running.add(("staff", "first", "atlas"))
+    elif cause == "expired":
+        clock.now += FRAME_TTL + 1
+    elif cause == "replaced":
+        await preview.read(*args)
+    elif cause == "revoke":
+        def handoff(_target):
+            with pytest.raises(PermissionError):
+                preview.revoke("chief", "topic")
+            return True
+
+        preview._allowed = handoff
+    with pytest.raises(PreviewStale):
+        await preview.input(*args, body)
+    send_input.assert_not_awaited()
+
+
+@async_test
+async def test_input_blocks_handoff_and_discards_overlapping_capture(head, shots, send_input):
+    head.mem.turn()
+    preview = BrowserPreview()
+    args = head, "topic", "delivery"
+    body = {"frame_id": (await preview.read(*args))["frame_id"], "scroll": 80, "x": 0.2, "y": 0.8}
+
+    async def during_capture(_profile):
+        assert await preview.input(*args, body) == {"applied": True}
+        return shots.return_value
+
+    shots.side_effect = during_capture
+    assert await preview.read(*args) == EMPTY
+    shots.side_effect = None
+    body["frame_id"] = (await preview.read(*args))["frame_id"]
+
+    async def handoff(*args_cdp, **kwargs):
+        with pytest.raises(PermissionError):
+            preview.revoke("atlas", "other")
+        assert await preview.read(*args) == EMPTY
+        return True
+
+    send_input.side_effect = handoff
+    assert await preview.input(*args, body) == {"applied": True}
 
 
 def test_busy_drops_poll_and_cancellation_releases_capture(head, shots):

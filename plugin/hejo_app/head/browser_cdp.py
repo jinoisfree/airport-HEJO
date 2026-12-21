@@ -29,7 +29,7 @@ from urllib.parse import urlsplit
 
 from .browser_control import IDLE_SECONDS
 from .secure_input import ENTERED, UNCONFIRMED
-from .secure_screen_protocol import ScreenStale, ScreenUnconfirmed
+from .secure_screen_protocol import ScreenStale, ScreenUnavailable, ScreenUnconfirmed
 
 log = logging.getLogger(__name__)
 
@@ -64,6 +64,8 @@ class View:
     ws_url: str
     width: int
     height: int
+    loader_id: str = ""
+    focus: tuple | None = field(default=None, repr=False)
 
 
 def _endpoint(cdp_url: str) -> tuple[str, int, bool] | None:
@@ -324,14 +326,34 @@ async def _capture_view(cdp_url: str) -> View | None:
         return None
     target_id, ws_url = chosen[1], chosen[2]
     async with _connect(ws_url) as ws:
-        conn = _Conn(ws)
+        conn = _Conn(ws, secure_input=True)
+        before = await _top_document(conn)
+        if not before or before[0] != target_id:
+            return None
         size = _viewport(await conn.call("Page.getLayoutMetrics"))
         if size is None:
             return None
+        sessions = _FrameSessions(conn)
+        focus = None
+        try:
+            await sessions.attach()
+            initial = await _input_state(conn, sessions, before)
+        except _Refused:
+            # 비활성 화면은 기존 조회·클릭 경로에서만 쓸 수 있다.
+            initial = None
         frame = await _shoot(conn)
+        if initial is not None:
+            try:
+                if initial == await _input_state(conn, sessions, before) and _viewport(
+                        {"cssVisualViewport": initial[2]}) == size:
+                    focus = initial
+            except _Refused:
+                pass
+        if await _top_document(conn) != before:
+            return None
     if frame is None:
         return None
-    return View(frame, cdp_url, target_id, ws_url, size[0], size[1])
+    return View(frame, cdp_url, target_id, ws_url, *size, before[1], focus)
 
 
 async def _guarded(work, timeout: float, what: str, default):
@@ -373,11 +395,20 @@ async def _press(conn: _Conn, x: float, y: float) -> None:
                                                      "buttons": buttons, "clickCount": 1})
 
 
-async def _click(cdp_url: str, target_id: str, ws_url: str, x: float, y: float) -> bool:
+async def _click(cdp_url: str, target_id: str, ws_url: str, x: float, y: float, loader_id: str) -> bool:
     if not await _same_target(cdp_url, target_id, ws_url):
         return False
     async with _connect(ws_url) as ws:
-        await _press(_Conn(ws), x, y)
+        conn = _Conn(ws, secure_input=bool(loader_id))
+        if loader_id:
+            await _bound_tree(conn, (target_id, loader_id))
+            active = await conn.call("Runtime.evaluate", {
+                "expression": "document.hasFocus() && document.visibilityState === 'visible'",
+                "returnByValue": True,
+            })
+            if active.get("result", {}).get("value") is not True or await _top_document(conn) != (target_id, loader_id):
+                return False
+        await _press(conn, x, y)
     return True
 
 
@@ -389,11 +420,12 @@ def _point(x: object, y: object) -> bool:
     return all(_finite(v) and v >= 0 for v in (x, y))
 
 
-async def click(cdp_url: str, target_id: str, ws_url: str, x: float, y: float, *, timeout: float = 4.0) -> bool:
+async def click(cdp_url: str, target_id: str, ws_url: str, x: float, y: float, *, loader_id: str = "",
+                timeout: float = 4.0) -> bool:
     """대상 페이지가 남아 있으면 CSS 픽셀 `(x, y)`에 왼쪽 단추 누름·뗌 한 번. 대상 없음·실패·시간 초과는 False."""
     if not _point(x, y):
         return False
-    return await _guarded(_click(cdp_url, target_id, ws_url, x, y), timeout, "브라우저를 누르지 못했습니다", False)
+    return await _guarded(_click(cdp_url, target_id, ws_url, x, y, loader_id), timeout, "브라우저를 누르지 못했습니다", False)
 
 
 # 숫자 키패드 찾기. 숫자 값은 식에 넣지 않고, 프레임마다 숫자별 가운데 좌표 표만 받아 서버가 고른다.
@@ -1237,11 +1269,11 @@ async def _bound_url(cdp_url: str, frame_id: str) -> str:
 async def _bound_tree(conn: _Conn, binding: tuple[str, str]) -> dict:
     # 대상 ID와 프레임 ID가 대응하는 브라우저만 허용한다. 목록과 다른 소켓도 거절한다.
     target = (await conn.call("Target.getTargetInfo")).get("targetInfo", {})
-    if target.get("type") != "page" or target.get("targetId") != binding[0]:
+    if target.get("type") != "page" or target.get("targetId") != binding[0] or target.get("subtype"):
         raise _Refused("wrong target")
     tree = (await conn.call("Page.getFrameTree"))["frameTree"]
     frame = tree["frame"]
-    if frame.get("parentId") or (frame.get("id"), frame.get("loaderId")) != binding:
+    if frame.get("parentId") or frame.get("unreachableUrl") or (frame.get("id"), frame.get("loaderId")) != binding:
         raise _Refused("wrong document")
     return tree
 
@@ -1930,13 +1962,54 @@ def _input_events(body: dict, view: dict):
             yield "Input.dispatchKeyEvent", {**params, "type": "rawKeyDown"}
         yield "Input.dispatchKeyEvent", {**params, "type": "keyUp"}
     elif "scroll" in body:
-        yield "Input.dispatchMouseEvent", {"type": "mouseWheel", "x": view["clientWidth"] / 2,
-                                          "y": view["clientHeight"] / 2, "deltaX": 0, "deltaY": body["scroll"]}
+        yield "Input.dispatchMouseEvent", {"type": "mouseWheel", "x": view["clientWidth"] * body.get("x", 0.5),
+                                          "y": view["clientHeight"] * body.get("y", 0.5),
+                                          "deltaX": 0, "deltaY": body["scroll"]}
     else:
         point = {"x": view["clientWidth"] * body["x"], "y": view["clientHeight"] * body["y"],
                  "button": "left", "clickCount": 1}
         yield "Input.dispatchMouseEvent", {**point, "type": "mousePressed", "buttons": 1}
         yield "Input.dispatchMouseEvent", {**point, "type": "mouseReleased"}
+
+
+async def _input_state(conn: _Conn, sessions: _FrameSessions, binding: tuple[str, str]) -> tuple:
+    metrics = await conn.call("Page.getLayoutMetrics")
+    view = metrics.get("cssVisualViewport")
+    if not _viewport({"cssVisualViewport": view}):
+        raise _Refused("missing viewport")
+    path, node, _ = await _focus_path(conn, sessions, binding, direct=True)
+    return path, node, view
+
+
+async def preview_input(cdp_url: str, target_id: str, ws_url: str, loader_id: str, body: dict,
+                        *, focus: tuple | None = None) -> bool:
+    """최신 화면의 문서와 초점이 유지된 경우에만 한 번 전송한다."""
+    if not focus or not loader_id or set(body) - {"frame_id"} not in (
+            {"text"}, {"key"}, {"scroll", "x", "y"}):
+        return False
+
+    async def send():
+        if await _bound_url(cdp_url, target_id) != ws_url:
+            return False
+        binding = target_id, loader_id
+        async with _connect(ws_url, _quiet) as ws:
+            conn = _Conn(ws, secure_input=True)
+            sessions = _FrameSessions(conn)
+            await sessions.attach()
+            for method, params in _input_events(body, focus[2]):
+                current = await _input_state(conn, sessions, binding)
+                # Tab 자체가 초점을 옮긴다. 뗄 때도 같은 활성 최상위 문서임을 확인한다.
+                if params.get("type") == "keyUp" and body.get("key") == "Tab":
+                    if current[0][0] != focus[0][0]:
+                        return False
+                elif current != focus:
+                    return False
+                if await _top_document(conn) != binding:
+                    return False
+                await conn.call(method, params)
+        return True
+
+    return await _guarded(send(), 4.0, "미리보기 입력 중단", False)
 
 
 class DirectTab:
@@ -2000,6 +2073,8 @@ class DirectTab:
                     self._last = self._pending = None
                 if self._sent:
                     raise ScreenUnconfirmed from None
+                if isinstance(exc, (ConnectionError, TimeoutError)):
+                    raise ScreenUnavailable from None
                 raise ScreenStale from None
 
     async def _active(self, conn: _Conn) -> _Document:
@@ -2016,8 +2091,11 @@ class DirectTab:
             "expression": "document.hasFocus() && document.visibilityState === 'visible'",
             "contextId": context, "silent": True, "returnByValue": True,
         })
+        url, origin = urlsplit(frame["url"]), urlsplit(doc.origin)
         if ("exceptionDetails" in result or result["result"].get("value") is not True
-                or not doc.origin.startswith("https://") or urlsplit(frame["url"]).netloc != urlsplit(doc.origin).netloc
+                or origin.scheme != "https" or url.username is not None or url.password is not None
+                or url.hostname != origin.hostname
+                or (url.port if url.port is not None else 443) != (origin.port if origin.port is not None else 443)
                 or await _top_document(conn) != (doc.frame_id, doc.loader_id)):
             raise ScreenStale
         return doc
@@ -2027,11 +2105,7 @@ class DirectTab:
         await sessions.attach()
 
         async def state():
-            metrics = await conn.call("Page.getLayoutMetrics")
-            view = metrics["cssVisualViewport"]
-            if not _viewport({"cssVisualViewport": view}):
-                raise ScreenStale
-            path, node, _ = await _focus_path(conn, sessions, (doc.frame_id, doc.loader_id), direct=True)
+            path, node, view = await _input_state(conn, sessions, (doc.frame_id, doc.loader_id))
             if path[0] != doc:
                 raise ScreenStale
             return path, node, view
@@ -2088,7 +2162,7 @@ class DirectTab:
             if state != last.state or digest != last.digest:
                 raise ScreenStale
             for method, params in _input_events(body, state[2]):
-                if self._sent and await self._active(conn) != last.document:
+                if await self._active(conn) != last.document:
                     raise ScreenStale
                 self._check()
                 if time.monotonic() >= last.expires:

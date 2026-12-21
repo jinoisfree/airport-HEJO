@@ -282,35 +282,16 @@ struct SecureScreenTests {
         #expect(changes == [true, false])
     }
 
-    @Test("한글은 조합 확정 후 한 번만 보내고 특수키와 휠은 사이트 입력으로 변환한다")
-    func keyboard() {
-        let view = SecureScreenEventView()
-        var text: [String] = [], keys: [String] = []
-        view.send = {
-            switch $0 {
-            case .text(let value): text.append(value)
-            case .key(let key): keys.append(key)
-            default: Issue.record("예상하지 않은 입력")
-            }
-            return true
-        }
-        let range = NSRange(location: NSNotFound, length: 0)
-        view.setMarkedText("ㅎ", selectedRange: NSRange(), replacementRange: range)
-        view.setMarkedText("한", selectedRange: NSRange(), replacementRange: range)
-        #expect(view.hasMarkedText() && text.isEmpty)
-        view.insertText(NSAttributedString(string: "한"), replacementRange: range)
-        view.unmarkText()
-        view.insertText("\n", replacementRange: range)
-        view.setMarkedText("ㄱ", selectedRange: NSRange(), replacementRange: range)
-        view.resetInput()
-        view.unmarkText()
-        #expect(text == ["한"])
-        view.doCommand(by: #selector(NSResponder.deleteBackward(_:)))
-        view.doCommand(by: #selector(NSResponder.insertNewline(_:)))
-        view.doCommand(by: #selector(NSResponder.moveLeft(_:)))
-        #expect(keys == ["Backspace", "Enter", "ArrowLeft"])
-        #expect(SecureScreenEventView.scrollPixels(-1, precise: false) == 40)
-        #expect(SecureScreenEventView.scrollPixels(900, precise: true) == -800)
+    @Test("직접 휠 입력은 최신 화면과 포인터 좌표를 함께 전송한다")
+    func pointerScroll() async throws {
+        defer { center.stop() }
+        let item = try await opened()
+        server.plugin("GET", screen, frame("next"))
+        #expect(center.directInput(.wheel(-120, CGPoint(x: 0.25, y: 0.75)), item: item, frameID: "first"))
+        try #require(await waitUntil { center.controlling.isEmpty })
+        #expect(server.writes.count == 1)
+        #expect(server.writes.first?.json == ["frame_id": .string("first"), "scroll": .number(-120),
+                                             "x": .number(0.25), "y": .number(0.75)])
     }
 
     @Test("직접 타자는 입력마다 새 화면을 쓰고 문서 변경과 창 닫기는 대기 입력을 폐기한다",

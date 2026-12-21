@@ -1,0 +1,97 @@
+"""일반 미리보기에서 조작한 문서를 그대로 인계하고 원래 전달이 완료되는지 확인한다."""
+
+import asyncio
+import sqlite3
+from contextlib import closing
+
+from harness import async_test, messages
+from hejo_app.head import browser_cdp
+from hejo_app.runtime import db_path_for
+from test_browser_direct_handoff import existing_tab
+from test_secure_browser_handoff import gateway
+from test_secure_input_browser import _evaluate
+
+
+HTML = b"""<!doctype html><style>
+body {height:300vh; margin:0}
+input {position:absolute; left:5vw; top:5vh; width:35vw; height:10vh; caret-color:transparent}
+/* Prevent fading scrollbars from changing the secure frame. */
+#pane {position:absolute; left:70vw; top:60vh; width:20vw; height:25vh; overflow:auto; scrollbar-width:none}
+</style><input id=field><div id=pane><div style="height:300vh">scroll</div></div>
+<script>
+window.taps = 0;
+field.onclick = e => { if(e.isTrusted) taps++ };
+</script>"""
+
+
+@async_test
+async def test_help_on_same_document_and_delivery(tmp_path, monkeypatch, caplog):
+    root = tmp_path / "hermes_root"
+    root.mkdir(mode=0o700)
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    monkeypatch.delenv("HERMES_DASHBOARD_SESSION_TOKEN", raising=False)
+    async with existing_tab(HTML) as (conn, session, endpoint, binding):
+        monkeypatch.setattr(browser_cdp, "cdp_url_for", lambda _: endpoint)
+        async with gateway(root) as (call, env, topic):
+            [reply] = [m for m in await messages(env, topic) if m["author_kind"] == "agent"]
+            delivery = reply["delivery_id"]
+            preview = f"/topics/{topic}/deliveries/{delivery}/browser-preview"
+
+            async def operate(read, *, secure):
+                async def apply(**action):
+                    frame = await env.ok(await env.get(read))
+                    body = dict(frame_id=frame["frame_id"], **action)
+                    click = set(action) == {"x", "y"}
+                    write = read if secure else read + ("/click" if click else "/input")
+                    response = await env.post(write, body)
+                    assert response.headers["cache-control"] == "no-store"
+                    if click and not secure:
+                        assert await env.ok(response) == {"clicked": True}
+                    else:
+                        assert await env.ok(response) == {"applied": True}
+                        assert (await env.post(write, body)).status_code == 409
+
+                await apply(x=.3, y=.1)
+                assert await _evaluate(conn, session, "document.activeElement===field")
+                await apply(text="sample!" if secure else "preview!")
+                await apply(key="Backspace")
+                assert await _evaluate(conn, session, "[taps,field.value]") == (
+                    [2, "previewsample"] if secure else [1, "preview"])
+                before = await _evaluate(conn, session, "pane.scrollTop")
+                await apply(scroll=120, x=.8, y=.67)
+                async with asyncio.timeout(3):
+                    while True:
+                        pane, page = await _evaluate(conn, session, "[pane.scrollTop, scrollY]")
+                        assert page == 0
+                        if pane == before + 120:
+                            break
+                        await asyncio.sleep(.02)
+
+            await operate(preview, secure=False)
+
+            async def help_user(env, topic):
+                [item] = (await env.ok(await env.get(f"/topics/{topic}/secure-inputs")))["items"]
+                path = "/secure-inputs/" + item["id"]
+                env.client.headers["X-Hejo-Control"] = "ab" * 32
+                assert await env.ok(await env.get(preview)) == {"frame": None}
+                await operate(path + "/screen", secure=True)
+                [current] = [m for m in await messages(env, topic) if m["author_kind"] == "agent"]
+                assert current["id"] == reply["id"] and current["completed_at"] is None
+                assert await env.ok(await env.post(path, {"action": "done"})) == {"state": "done"}
+                assert (await env.get(path + "/screen")).status_code == 404
+
+            args = {"mode": "screen", "label": "화면 도움"}
+            assert await call("hejo_secure_input", args, help_user, binding=binding) == {"status": "done"}
+            assert await env.ok(await env.get(preview)) == {"frame": None}
+        frame = (await conn.call("Page.getFrameTree", {}, session))["frameTree"]["frame"]
+        assert (frame["id"], frame["loaderId"]) == binding
+        assert "sample!" not in caplog.text
+
+    # gateway가 도구 반환 뒤 보낸 완료 이벤트가 원래 답에 반영돼야 한다.
+    with closing(sqlite3.connect(db_path_for(root).as_uri() + "?mode=ro", uri=True)) as db:
+        rows = db.execute(
+            "SELECT d.id, d.state, m.id, m.text FROM deliveries d "
+            "JOIN messages m ON m.id=d.reply_message_id AND m.delivery_id=d.id WHERE d.topic_id=?",
+            (topic,),
+        ).fetchall()
+        assert rows == [(delivery, "done", reply["id"], "작업 재개")]

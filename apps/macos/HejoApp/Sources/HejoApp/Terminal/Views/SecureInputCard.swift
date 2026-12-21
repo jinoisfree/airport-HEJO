@@ -222,11 +222,11 @@ private struct SecureScreenCard: View {
                         catch { return }
                         center.expireScreen(item)
                     }
-                    .sheet(isPresented: $enlarged) {
+                    .allowsHitTesting(!enlarged)
+                    .browserControlWindow(isPresented: $enlarged, title: "사용자 도움이 필요합니다") {
                         SecureScreenView(center: center, item: item, enlarged: $enlarged,
                                          expanded: true, refresh: { refresh += 1 })
-                            .padding(20)
-                            .frame(minWidth: 560, idealWidth: 960, minHeight: 420, idealHeight: 680)
+                            .padding(8)
                     }
                     .onDisappear {
                         enlarged = false
@@ -236,6 +236,7 @@ private struct SecureScreenCard: View {
                 SecureInputActions {
                     SecureInputButton(title: "인증 화면 열기", primary: true, identifier: "chat.secureInput.openScreen") {
                         presented = true
+                        enlarged = true
                     }
                     .disabled(sending || expired)
                     .accessibilityHint("현재 탭의 화면과 사이트 주소를 표시합니다.")
@@ -244,7 +245,11 @@ private struct SecureScreenCard: View {
                 }
             }
         }
-        .onChange(of: item) { _, _ in presented = false }
+        .onChange(of: item, initial: true) { _, request in
+            let open = !expired && center.claimAutoOpen(request)
+            presented = open
+            enlarged = open
+        }
     }
 
 }

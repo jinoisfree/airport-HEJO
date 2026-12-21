@@ -22,6 +22,7 @@ from typing import Any
 
 from . import browser_cdp, secure_input_policy
 from .secure_input import FAILED, MODES, UNCONFIRMED, ScreenResult, SecureInputs, validate_result
+from .secure_screen_protocol import ScreenStale
 
 TOOLSET = "hejo_secure_input"
 NO_TAB = ("", "")  # 공유 탭 증명 없음. None은 중계 권한이 없거나 이미 사용된 상태다.
@@ -176,7 +177,8 @@ def handle(service: Any, profile: str, session: str, args: Any, *, delivery_id: 
         mode = secure_input_policy.effective_mode(head.mem, profile, session, delivery_id, requested)
         if mode is None:
             return failed(stage)
-        if binding == NO_TAB:
+        if (not isinstance(binding, tuple) or len(binding) != 2 or
+                not all(isinstance(part, str) and re.fullmatch(r"[A-Fa-f0-9]{32}", part) for part in binding)):
             return failed("binding")
         stage = "cdp"
         url = (cdp_url_for or browser_cdp.cdp_url_for)(profile)
@@ -186,17 +188,23 @@ def handle(service: Any, profile: str, session: str, args: Any, *, delivery_id: 
         card = dict(profile=profile, session=session, topic_id=topic, label=label, live=authorized,
                     document=(url, binding[0], binding[1]))
         if mode == "screen":
-            stage = "screen"
+            stage = "screen_connect"
             request = None
 
             def current():
                 return authorized() if request is None else store.screen_live(request)
 
             key = (profile, session, topic, assignment.revision)
-            screen = service.secure_screens.direct(key, url, binding, current)
+            try:
+                screen = service.secure_screens.direct(key, url, binding, current, allow_delay=True)
+            except PermissionError:
+                return failed("screen_access")
+            except ScreenStale:
+                return failed("screen_document")
             if screen is None:
                 return failed(stage)
             try:
+                stage = "screen_preview"
                 head.browser_preview.revoke(profile, topic)
                 stage = "card"
                 request = store.create(mode="screen", focus=screen, **card)

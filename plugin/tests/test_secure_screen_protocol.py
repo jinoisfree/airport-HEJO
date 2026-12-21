@@ -25,6 +25,28 @@ def active_document(tab, operation):
     return SimpleNamespace(loader_id=BINDING[1], origin="https://example.com")
 
 
+@pytest.mark.parametrize("error", [ConnectionRefusedError, TimeoutError])
+def test_delayed_document_check_rejects_new_loader_and_shutdown(monkeypatch, error):
+    screens = SecureScreens()
+    binding = ("A" * 32, "B" * 32)
+
+    async def unavailable(endpoint, target):
+        raise error
+
+    monkeypatch.setattr(browser_cdp, "_bound_url", unavailable)
+    screen = screens.direct(KEY, CDP, binding, lambda: True, allow_delay=True)
+    assert screens.blocks_preview(OTHER[0], OTHER[2])
+    monkeypatch.setattr(browser_cdp.DirectTab, "_run", active_document)
+    with pytest.raises(ScreenStale):
+        screen.capture()
+    with pytest.raises(ScreenStale):
+        screen.apply({"frame_id": "old", "key": "Enter"})
+    screens.shutdown()
+    assert not screens.blocks_preview(OTHER[0], OTHER[2])
+    with pytest.raises(PermissionError):
+        screen.capture()
+
+
 def test_direct_blocks_all_profiles_and_only_releases_its_own_tab(monkeypatch):
     monkeypatch.setattr(browser_cdp.DirectTab, "_run", active_document)
     screens = SecureScreens()

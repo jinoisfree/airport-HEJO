@@ -30,7 +30,14 @@ struct SecureScreenView: View {
         let sending = center.sending.contains(item.id)
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Label("현재 탭 직접 조작", systemImage: "lock.shield").font(.headline)
+                if expanded {
+                    VStack(alignment: .leading) {
+                        Label("사용자 도움 필요", systemImage: "lock.shield").font(.headline)
+                        Text(verbatim: item.label).fixedSize(horizontal: false, vertical: true)
+                    }
+                } else {
+                    Label("현재 탭 직접 조작", systemImage: "lock.shield").font(.headline)
+                }
                 Spacer()
                 if expanded {
                     TimelineView(.periodic(from: .now, by: 1)) { tick in
@@ -64,7 +71,7 @@ struct SecureScreenView: View {
                                             expanded: expanded, loading: loading)
                             .id(frame.origin)
                     case .loading:
-                        ProgressView("인증 화면을 불러오는 중")
+                        ProgressView("같은 탭의 인증 화면에 연결 중")
                     case .message(let message):
                         Text(message).accessibilityIdentifier("chat.secureInput.screen.status")
                     case nil:
@@ -81,7 +88,7 @@ struct SecureScreenView: View {
                 Spacer()
                 Button("요청 취소", role: .destructive) { Task { await center.cancel(item) } }
                     .accessibilityIdentifier("chat.secureInput.screen.cancel")
-                Button("완료") { Task { await center.finish(item) } }
+                Button("입력 완료") { Task { await center.finish(item) } }
                     .buttonStyle(.borderedProminent)
                     .disabled(!hasFrame || loading)
                     .accessibilityIdentifier("chat.secureInput.screen.done")
@@ -132,7 +139,9 @@ private struct SecureScreenContent: View {
                         .resizable()
                         .frame(width: rect.width, height: rect.height)
                         .overlay {
-                            SecureScreenReceiver(center: center, item: item, frameID: frame.frameID)
+                            BrowserInputReceiver(send: { [center, item, frameID = frame.frameID] input in
+                                center.directInput(input, item: item, frameID: frameID)
+                            }, onBlur: { [center, id = item.id] in center.discardPending(id) })
                         }
                         .position(x: rect.midX, y: rect.midY)
                         .frame(width: proxy.size.width, height: proxy.size.height)
@@ -147,131 +156,5 @@ private struct SecureScreenContent: View {
                 Text(SecureInputCenter.screenUnavailable)
             }
         }
-    }
-}
-
-private struct SecureScreenReceiver: NSViewRepresentable {
-    let center: SecureInputCenter
-    let item: SecureInputRequest
-    let frameID: String
-
-    func makeNSView(context: Context) -> SecureScreenEventView { SecureScreenEventView() }
-
-    func updateNSView(_ view: SecureScreenEventView, context: Context) {
-        view.send = { [center, item, frameID] input in
-            center.directInput(input, item: item, frameID: frameID)
-        }
-        view.onBlur = { [center, id = item.id] in center.discardPending(id) }
-    }
-
-    static func dismantleNSView(_ view: SecureScreenEventView, coordinator: ()) {
-        view.resetInput()
-        view.send = nil
-        view.onBlur = nil
-    }
-}
-
-/// 현재 화면을 클릭한 동안만 키보드를 받는다. 편집기나 실행 취소 기록 없이 조합 중인 글자만 둔다.
-final class SecureScreenEventView: NSView, @MainActor NSTextInputClient {
-    var send: ((SecureInputCenter.ScreenInput) -> Bool)?
-    var onBlur: (() -> Void)?
-    private var marked = ""
-    private var selection = NSRange()
-    private var anchor = CGPoint.zero
-    private var keyboardActive = false
-
-    override var isFlipped: Bool { true }
-    override var acceptsFirstResponder: Bool { true }
-
-    override func mouseDown(with event: NSEvent) {
-        let local = convert(event.locationInWindow, from: nil)
-        guard let point = SecureScreenLayout.normalized(local, in: bounds),
-              window?.makeFirstResponder(self) == true else { return }
-        anchor = local
-        discardComposition()
-        keyboardActive = send?(.click(point)) == true
-    }
-
-    override func scrollWheel(with event: NSEvent) {
-        let delta = Self.scrollPixels(event.scrollingDeltaY, precise: event.hasPreciseScrollingDeltas)
-        if delta != 0 { _ = send?(.scroll(delta)) }
-    }
-
-    static func scrollPixels(_ delta: CGFloat, precise: Bool) -> Int {
-        guard delta.isFinite else { return 0 }
-        let pixelsPerLine: CGFloat = 40
-        return Int(min(800, max(-800, -delta * (precise ? 1 : pixelsPerLine))).rounded())
-    }
-
-    override func resignFirstResponder() -> Bool {
-        resetInput()
-        return super.resignFirstResponder()
-    }
-
-    func resetInput() {
-        keyboardActive = false
-        onBlur?()
-        discardComposition()
-    }
-
-    private func discardComposition() {
-        marked = ""
-        selection = NSRange()
-        inputContext?.discardMarkedText()
-    }
-
-    override func keyDown(with event: NSEvent) {
-        guard keyboardActive, event.modifierFlags.intersection([.command, .control]).isEmpty else { return }
-        interpretKeyEvents([event])
-    }
-
-    override func doCommand(by selector: Selector) {
-        let key: String
-        switch selector {
-        case #selector(insertNewline(_:)), #selector(insertLineBreak(_:)): key = "Enter"
-        case #selector(deleteBackward(_:)): key = "Backspace"
-        case #selector(deleteForward(_:)): key = "Delete"
-        case #selector(insertTab(_:)): key = "Tab"
-        case #selector(cancelOperation(_:)): key = "Escape"
-        case #selector(moveLeft(_:)): key = "ArrowLeft"
-        case #selector(moveRight(_:)): key = "ArrowRight"
-        case #selector(moveUp(_:)): key = "ArrowUp"
-        case #selector(moveDown(_:)): key = "ArrowDown"
-        default: return
-        }
-        _ = send?(.key(key))
-    }
-
-    func insertText(_ string: Any, replacementRange: NSRange) {
-        marked = ""
-        selection = NSRange()
-        let text = (string as? NSAttributedString)?.string ?? string as? String ?? ""
-        if SecureInputRequest.isValidValue(text, mode: .text) { _ = send?(.text(text)) }
-    }
-
-    func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
-        marked = (string as? NSAttributedString)?.string ?? string as? String ?? ""
-        selection = selectedRange
-    }
-
-    func unmarkText() {
-        if hasMarkedText() { insertText(marked, replacementRange: markedRange()) }
-    }
-
-    func hasMarkedText() -> Bool { !marked.isEmpty }
-    func markedRange() -> NSRange { NSRange(location: marked.isEmpty ? NSNotFound : 0, length: marked.utf16.count) }
-    func selectedRange() -> NSRange { selection }
-    func validAttributesForMarkedText() -> [NSAttributedString.Key] { [] }
-    func characterIndex(for point: NSPoint) -> Int { NSNotFound }
-
-    func attributedSubstring(forProposedRange range: NSRange, actualRange: NSRangePointer?) -> NSAttributedString? {
-        guard let part = Range(range, in: marked) else { return nil }
-        actualRange?.pointee = range
-        return NSAttributedString(string: String(marked[part]))
-    }
-
-    func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
-        let rect = NSRect(origin: anchor, size: CGSize(width: 1, height: 16))
-        return window?.convertToScreen(convert(rect, to: nil)) ?? .zero
     }
 }

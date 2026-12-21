@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 
 from websockets.asyncio.client import connect
 
-from harness import async_test
+from harness import async_test, messages
 from hejo_app.head import browser_cdp
 from test_secure_browser_handoff import gateway
 from test_secure_input_browser import _EXCLUDED_PORTS, _browser, _evaluate, _executable
@@ -64,8 +64,7 @@ async def existing_tab(html: bytes):
                 yield conn, session, f"http://{address}", binding
 
 
-@async_test
-async def test_switch_tab_blocks_input(tmp_path, monkeypatch):
+async def _switch_tab_blocks_input(tmp_path, monkeypatch, *, secure):
     root = tmp_path / "hermes_root"
     root.mkdir(mode=0o700)
     monkeypatch.setenv("HERMES_HOME", str(root))
@@ -74,11 +73,19 @@ async def test_switch_tab_blocks_input(tmp_path, monkeypatch):
         monkeypatch.setattr(browser_cdp, "cdp_url_for", lambda _: endpoint)
 
         async def switch(env, topic):
-            [item] = env.runtime.service.secure_inputs.list(topic)
-            assert item["mode"] == "screen" and item["origin"] == "현재 탭"
-            path = "/secure-inputs/" + item["id"]
-            env.client.headers["X-Hejo-Control"] = "ab" * 32
-            frame = await env.ok(await env.get(path + "/screen"))
+            if secure:
+                [item] = env.runtime.service.secure_inputs.list(topic)
+                assert item["mode"] == "screen" and item["origin"] == "현재 탭"
+                path = "/secure-inputs/" + item["id"]
+                env.client.headers["X-Hejo-Control"] = "ab" * 32
+                read = write = path + "/screen"
+                error = "secure_input_stale"
+            else:
+                [delivery] = [m["delivery_id"] for m in await messages(env, topic) if m["author_kind"] == "agent"]
+                read = f"/topics/{topic}/deliveries/{delivery}/browser-preview"
+                write = read + "/input"
+                error = "preview_stale"
+            frame = await env.ok(await env.get(read))
             assert await _evaluate(conn, session, "document.hasFocus() && document.activeElement===field")
             async with asyncio.timeout(10):
                 other, _ = await _tab(conn, html)
@@ -96,16 +103,33 @@ async def test_switch_tab_blocks_input(tmp_path, monkeypatch):
                 return await original(client, method, *args, **kwargs)
 
             monkeypatch.setattr(browser_cdp._Conn, "call", observe)
+            if not secure:
+                click = await env.post(read + "/click", {"frame_id": frame["frame_id"], "x": .3, "y": .1})
+                assert click.status_code == 409 and click.json()["error"]["code"] == error
             body = {"frame_id": frame["frame_id"], "text": "synthetic"}
-            response = await env.post(path + "/screen", body)
-            assert response.status_code == 409 and "secure_input_stale" in response.text
+            response = await env.post(write, body)
+            assert response.status_code == 409 and response.json()["error"]["code"] == error
             assert not sent
             for tab in (session, other):
                 assert await _evaluate(conn, tab, "field.value===''")
-            await env.ok(await env.post(path + "/cancel", {}))
+            if secure:
+                await env.ok(await env.post(path + "/cancel", {}))
 
         async with gateway(root) as (call, env, topic):
-            args = {"mode": "keypad", "label": "인증"}
-            assert await call("hejo_secure_input", args, switch, binding=binding) == {"status": "cancelled"}
+            if secure:
+                args = {"mode": "keypad", "label": "인증"}
+                assert await call("hejo_secure_input", args, switch, binding=binding) == {"status": "cancelled"}
+            else:
+                await switch(env, topic)
             assert not env.runtime.service.secure_inputs.list(topic)
         assert await _evaluate(conn, session, "field.value===''")
+
+
+@async_test
+async def test_switch_tab_blocks_input(tmp_path, monkeypatch):
+    await _switch_tab_blocks_input(tmp_path, monkeypatch, secure=True)
+
+
+@async_test
+async def test_switch_tab_blocks_preview_input(tmp_path, monkeypatch):
+    await _switch_tab_blocks_input(tmp_path, monkeypatch, secure=False)

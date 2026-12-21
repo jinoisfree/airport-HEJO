@@ -130,33 +130,26 @@ extension PluginClient {
     }
 
     public func submitSecureScreen(id: String, frameID: String, scroll: Int, control: SecureScreenControl) async throws {
-        guard (-800...800).contains(scroll), scroll != 0 else {
-            throw HejoError.invalidRequest(ServerMessage(message: "스크롤 거리가 범위를 벗어났다"))
-        }
-        try await applyScreen(id: id, frameID: frameID, fields: ["scroll": .number(Double(scroll))], control: control)
+        try await applyScreen(id: id, frameID: frameID, fields: ["scroll": BrowserPreviewInput.scrollValue(scroll)], control: control)
+    }
+
+    public func submitSecureScreen(
+        id: String, frameID: String, scroll: Int, x: Double, y: Double, control: SecureScreenControl
+    ) async throws {
+        try await applyScreen(id: id, frameID: frameID,
+                              fields: BrowserPreviewInput.scroll(scroll, x: x, y: y).fields(), control: control)
     }
 
     public func submitSecureScreen(id: String, frameID: String, x: Double, y: Double, control: SecureScreenControl) async throws {
-        guard (0..<1).contains(x), (0..<1).contains(y) else {
-            throw HejoError.invalidRequest(ServerMessage(message: "화면 좌표가 범위를 벗어났다"))
-        }
-        try await applyScreen(id: id, frameID: frameID, fields: ["x": .number(x), "y": .number(y)], control: control)
+        try await applyScreen(id: id, frameID: frameID, fields: BrowserPreviewInput.position(x: x, y: y), control: control)
     }
 
     public func submitSecureScreen(id: String, frameID: String, text: String, control: SecureScreenControl) async throws {
-        guard SecureInputRequest.isValidValue(text, mode: .text) else {
-            throw HejoError.invalidRequest(ServerMessage(message: "제어 문자 없는 1~64자만 입력할 수 있다"))
-        }
-        try await applyScreen(id: id, frameID: frameID, fields: ["text": .string(text)], control: control)
+        try await applyScreen(id: id, frameID: frameID, fields: BrowserPreviewInput.text(text).fields(), control: control)
     }
 
     public func submitSecureScreen(id: String, frameID: String, key: String, control: SecureScreenControl) async throws {
-        switch key {
-        case "Enter", "Backspace", "Delete", "Tab", "Escape", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown":
-            try await applyScreen(id: id, frameID: frameID, fields: ["key": .string(key)], control: control)
-        default:
-            throw HejoError.invalidRequest(ServerMessage(message: "지원하지 않는 특수키입니다"))
-        }
+        try await applyScreen(id: id, frameID: frameID, fields: BrowserPreviewInput.key(key).fields(), control: control)
     }
 
     private func applyScreen(id: String, frameID: String, fields: [String: JSONValue], control: SecureScreenControl) async throws {
@@ -170,8 +163,12 @@ extension PluginClient {
 
     private func postScreen(id: String, payload: [String: JSONValue], control: SecureScreenControl) async throws {
         let body = try await sendScreen(id: id, body: HTTPCore.encodeBody(payload), control: control)
+        try Self.requireInputApplied(body)
+    }
+
+    static func requireInputApplied(_ body: Data) throws {
         guard (try? JSONDecoder().decode([String: Bool].self, from: body)) == ["applied": true] else {
-            throw HejoError.decoding("전용 인증 화면 입력 응답 형식 오류")
+            throw HejoError.decoding("화면 입력 응답 형식 오류")
         }
     }
 
@@ -179,10 +176,14 @@ extension PluginClient {
         let response = try await sendSecureInput(
             method: body == nil ? "GET" : "POST", path: "/secure-inputs/\(pathSegment(id))/screen", body: body,
             proof: control.header(for: id))
+        try Self.requireScreenNoStore(response)
+        return response.body
+    }
+
+    static func requireScreenNoStore(_ response: HTTPResponse) throws {
         guard response.header("Cache-Control")?.lowercased().split(separator: ",").contains(where: {
             $0.trimmingCharacters(in: .whitespaces) == "no-store"
-        }) == true else { throw HejoError.decoding("전용 인증 화면 캐시 정책 오류") }
-        return response.body
+        }) == true else { throw HejoError.decoding("화면 캐시 정책 오류") }
     }
 
     static func checkScreenStatus(_ response: HTTPResponse) throws {

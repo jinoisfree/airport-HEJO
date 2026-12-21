@@ -5,7 +5,7 @@
 (주제, 전달)마다 마지막으로 내준 화면 한 장의 `frame_id`와 그 화면을 찍은 대상 페이지를 메모리에 두고, 그 화면을 누르는 요청(73차
 화면 직접 누르기·숫자 키패드)은 그 화면이 30초 안의 마지막 화면이고 같은 주인이 여전히 화면 주인이며 대상 페이지가 남아 있을
 때만 받는다.
-좌표·숫자는 DB·디스크·로그에 쓰지 않는다.
+확대 화면 입력은 문서와 초점도 대조하고 화면을 한 번만 쓴다. 좌표와 입력은 DB·디스크·로그에 쓰지 않는다.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ import base64
 import hmac
 import secrets
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from threading import Lock
 from typing import Callable
 
@@ -27,7 +27,7 @@ FRAME_TTL = 30.0
 
 
 class PreviewStale(Exception):
-    """누르려는 화면이 마지막 화면이 아니거나 30초가 지났거나 화면 주인·대상 페이지가 바뀌었다(아무것도 누르지 않았다)."""
+    """화면의 유효성 또는 입력 결과를 확인할 수 없다. 자동으로 다시 보내지 않는다."""
 
 
 class KeypadNotFound(Exception):
@@ -44,6 +44,8 @@ class _Shot:
     width: int
     height: int
     at: float
+    loader_id: str = ""
+    focus: tuple | None = field(default=None, repr=False)
 
 
 class BrowserPreview:
@@ -55,6 +57,7 @@ class BrowserPreview:
         self._capturing = asyncio.Lock()
         self._pressing = asyncio.Lock()
         self._clock = clock
+        self._document_key = secrets.token_bytes(32)
         self._lock = Lock()  # 도구 스레드가 인계할 때 촬영 중인 화면과 이전 권한을 함께 회수한다.
         self._pending = False
         self._shots: dict[tuple[str, str], _Shot] = {}
@@ -99,7 +102,7 @@ class BrowserPreview:
 
     async def read(self, head, topic_id: str, delivery_id: str) -> dict:
         # 폴링이 겹치면 대기열에 쌓지 않고 다음 요청에서 다시 읽는다.
-        if self._capturing.locked():
+        if self._capturing.locked() or self._pressing.locked():
             return dict(_EMPTY)
         key = (topic_id, delivery_id)
         async with self._capturing:
@@ -121,31 +124,54 @@ class BrowserPreview:
                             or self._owner(head, topic_id, delivery_id) != owner):
                         self._shots.pop(key, None)
                         return dict(_EMPTY)
-                    frame_id = "frm_" + secrets.token_urlsafe(16)
+                    # 창에서 대기하던 키가 다음 탭에 넘어가지 않도록 문서별 불투명 표식을 붙인다.
+                    identity = repr((key, owner, view.cdp_url, view.target_id, view.loader_id)).encode()
+                    document = hmac.digest(self._document_key, identity, "sha256")[:16].hex()
+                    frame_id = f"frm_{document}." + secrets.token_urlsafe(16)
                     self._shots[key] = _Shot(frame_id, owner, view.cdp_url, view.target_id, view.ws_url,
-                                             view.width, view.height, self._clock())
+                                             view.width, view.height, self._clock(), view.loader_id, view.focus)
             finally:
                 with self._lock:
                     self._pending = False
         return {"frame": encoded, "profile": owner[0], "frame_id": frame_id,
                 "width": view.width, "height": view.height}
 
-    def _current(self, head, topic_id: str, delivery_id: str, frame_id: str) -> _Shot:
+    def _current(self, head, topic_id: str, delivery_id: str, frame_id: str, *, consume: bool = False) -> _Shot:
+        key = (topic_id, delivery_id)
         with self._lock:
-            shot = self._shots.get((topic_id, delivery_id))
+            shot = self._shots.get(key)
             if (shot is None or not isinstance(frame_id, str)
-                    or not hmac.compare_digest(shot.frame_id.encode(), frame_id.encode("utf-8", "replace"))
-                    or self._clock() - shot.at > FRAME_TTL or self._owner(head, topic_id, delivery_id) != shot.owner):
+                    or not hmac.compare_digest(shot.frame_id.encode(), frame_id.encode("utf-8", "replace"))):
                 raise PreviewStale()
-        if not self._allowed((shot.cdp_url, shot.target_id)):
-            raise PreviewStale()
+        # 인증 저장소의 잠금을 기다리는 동안 revoke가 권한을 회수할 수 있다.
+        allowed = self._allowed((shot.cdp_url, shot.target_id))
+        with self._lock:
+            if self._shots.get(key) is not shot:
+                raise PreviewStale()
+            if consume:
+                del self._shots[key]
+            if (not allowed or self._clock() - shot.at > FRAME_TTL
+                    or self._owner(head, topic_id, delivery_id) != shot.owner):
+                raise PreviewStale()
+            if consume:
+                self._pending = False  # 입력 전에 촬영을 시작한 화면은 발급하지 않는다.
         return shot
+
+    async def input(self, head, topic_id: str, delivery_id: str, body: dict) -> dict:
+        """전송 전 화면을 소비한다. 응답이 끊기거나 문서가 바뀌더라도 재사용할 수 없다."""
+        async with self._pressing:
+            shot = self._current(head, topic_id, delivery_id, body["frame_id"], consume=True)
+            if not shot.loader_id or not await browser_cdp.preview_input(
+                    shot.cdp_url, shot.target_id, shot.ws_url, shot.loader_id, body, focus=shot.focus):
+                raise PreviewStale()
+        return {"applied": True}
 
     async def click(self, head, topic_id: str, delivery_id: str, frame_id: str, x: float, y: float) -> dict:
         """마지막 화면의 비율 좌표 `(x, y)`를 그 대상 페이지에 한 번 누른다. 조건이 맞지 않으면 `PreviewStale`."""
         async with self._pressing:
             shot = self._current(head, topic_id, delivery_id, frame_id)
-            if not await browser_cdp.click(shot.cdp_url, shot.target_id, shot.ws_url, x * shot.width, y * shot.height):
+            if not await browser_cdp.click(shot.cdp_url, shot.target_id, shot.ws_url, x * shot.width, y * shot.height,
+                                           **({"loader_id": shot.loader_id} if shot.loader_id else {})):
                 raise PreviewStale()
         return {"clicked": True}
 

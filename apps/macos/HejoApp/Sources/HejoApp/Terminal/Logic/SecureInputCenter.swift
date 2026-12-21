@@ -17,10 +17,18 @@ protocol SecureScreenService: SecureInputService {
     func secureInputScreenState(id: String, control: SecureScreenControl) async throws -> SecureScreenState
     func approveSecureScreen(id: String, confirmationID: String, control: SecureScreenControl) async throws
     func submitSecureScreen(id: String, frameID: String, scroll: Int, control: SecureScreenControl) async throws
+    func submitSecureScreen(id: String, frameID: String, scroll: Int, x: Double, y: Double, control: SecureScreenControl) async throws
     func submitSecureScreen(id: String, frameID: String, x: Double, y: Double, control: SecureScreenControl) async throws
     func submitSecureScreen(id: String, frameID: String, text: String, control: SecureScreenControl) async throws
     func submitSecureScreen(id: String, frameID: String, key: String, control: SecureScreenControl) async throws
     func finishSecureInput(id: String, control: SecureScreenControl) async throws
+}
+
+extension SecureScreenService {
+    // 위치를 지원하지 않는 서비스에서 화면 중앙으로 대신 보내지 않는다.
+    func submitSecureScreen(id: String, frameID: String, scroll: Int, x: Double, y: Double, control: SecureScreenControl) async throws {
+        throw HejoError.invalidRequest(ServerMessage(message: "지정한 위치에서 스크롤할 수 없습니다."))
+    }
 }
 
 extension PluginClient: SecureScreenService {}
@@ -98,6 +106,8 @@ final class SecureInputCenter {
     @ObservationIgnored private var noticeGeneration = 0
     /// 닫은 카드 id → 만료 시각. `stop()`으로 지우지 않는다(주제를 다시 열어도 늦은 목록이 되살리지 못한다).
     @ObservationIgnored private var closed: [String: Date] = [:]
+    /// 창을 닫거나 주제를 다시 열어도 같은 요청은 자동으로 열지 않는다.
+    @ObservationIgnored private var autoOpened: [String: Date] = [:]
     /// 시계(시험에서 바꾼다).
     @ObservationIgnored var now: () -> Date = { Date() }
     /// 목록을 읽는 간격(시험에서 줄인다).
@@ -195,6 +205,7 @@ final class SecureInputCenter {
     private func apply(_ result: [SecureInputRequest]?) {
         let now = now()
         closed = closed.filter { $0.value > now }
+        autoOpened = autoOpened.filter { $0.value > now }
         let known = Set(items.map(\.id))
         var next = (result ?? items).filter { !Self.isExpired($0, now: now) && closed[$0.id] == nil }
         // 서버 응답을 기다리는 카드는 서버가 선점해 목록에서 빠져도 응답을 받을 때까지 둔다.
@@ -249,6 +260,7 @@ final class SecureInputCenter {
         if item.mode == .screen {
             expireScreen(item)
             guard case .ready = screens[item.id], !refreshingScreens.contains(item.id),
+                  !controlling.contains(item.id), pendingInputs[item.id]?.isEmpty != false,
                   let control = controls[item.id], let service = client as? any SecureScreenService else { return }
             await send(item, success: Self.screenDoneNotice) { _ in
                 try await service.finishSecureInput(id: item.id, control: control)
@@ -387,6 +399,14 @@ final class SecureInputCenter {
 
     // MARK: 전용 인증 화면
 
+    func claimAutoOpen(_ item: SecureInputRequest) -> Bool {
+        guard item.mode == .screen, items.contains(item), closed[item.id] == nil,
+              !Self.isExpired(item, now: now()), !sending.contains(item.id),
+              autoOpened[item.id] == nil else { return false }
+        autoOpened[item.id] = item.expiresAt
+        return true
+    }
+
     func dismissScreen(_ item: SecureInputRequest) {
         guard item.mode == .screen, items.contains(item) else { return }
         purgePicture(item.id)
@@ -411,6 +431,7 @@ final class SecureInputCenter {
               (afterInput || !controlling.contains(id)), item.mode == .screen, ready(item),
               let client = client as? any SecureScreenService else { return }
         if expireScreen(item) { return }
+        let firstLoad = screens[id] == nil && controls[id] == nil
         let control = controls[id] ?? SecureScreenControl(id: id)
         controls[id] = control
         refreshingScreens.insert(id)
@@ -424,7 +445,17 @@ final class SecureInputCenter {
         // 네트워크 왕복 시간까지 포함해 전송 가능 시간을 보수적으로 제한한다.
         let deadline = min(item.expiresAt, now().addingTimeInterval(Self.screenTTL))
         do {
-            let state = try await client.secureInputScreenState(id: id, control: control)
+            let state: SecureScreenState
+            do {
+                state = try await client.secureInputScreenState(id: id, control: control)
+            } catch let error as HejoError where firstLoad && error.secureInputFailure == .stale {
+                // 최초 연결 중 탭이 준비되지 않은 경우에만 같은 제어권으로 한 번 더 조회한다.
+                guard loadTokens[id] == token else { return }
+                try await Task.sleep(for: Self.screenInterval)
+                guard loadTokens[id] == token else { return }
+                guard !Task.isCancelled, now() < deadline else { throw error }
+                state = try await client.secureInputScreenState(id: id, control: control)
+            }
             guard loadTokens[id] == token else { return }
             loadTokens[id] = nil
             refreshingScreens.remove(id)
@@ -487,6 +518,10 @@ final class SecureInputCenter {
         let id = item.id
         guard case .ready(let frame, _) = screens[id], frame.frameID == frameID,
               !expireScreen(item), !sending.contains(id) || controlling.contains(id) else { return false }
+        if case .wheel(let delta, let point) = input {
+            guard (-800...800).contains(delta), delta != 0,
+                  (0..<1).contains(point.x), (0..<1).contains(point.y) else { return false }
+        }
         if case .click = input, controlling.contains(id) || refreshingScreens.contains(id) {
             notice = "화면 갱신 중이라 클릭하지 않았습니다. 갱신 후 화면을 확인하세요."
             return false
@@ -499,6 +534,10 @@ final class SecureInputCenter {
             let sum = min(800, max(-800, previous + delta))
             queue.removeLast()
             if sum != 0 { queue.append(.scroll(sum)) }
+        case (.wheel(let previous, let point), .wheel(let delta, let next)) where point == next:
+            let sum = min(800, max(-800, previous + delta))
+            queue.removeLast()
+            if sum != 0 { queue.append(.wheel(sum, point)) }
         default:
             guard queue.count < 64 else { notice = Self.sendingNotice; return false }
             queue.append(input)
@@ -540,6 +579,9 @@ final class SecureInputCenter {
                 try await client.submitSecureScreen(id: id, frameID: frameID, key: key, control: control)
             case .scroll(let distance):
                 try await client.submitSecureScreen(id: id, frameID: frameID, scroll: distance, control: control)
+            case .wheel(let distance, let point):
+                try await client.submitSecureScreen(id: id, frameID: frameID, scroll: distance,
+                                                    x: point.x, y: point.y, control: control)
             }
         }
     }
@@ -584,6 +626,7 @@ final class SecureInputCenter {
     enum ScreenInput: CustomReflectable, CustomStringConvertible {
         case click(CGPoint)
         case scroll(Int)
+        case wheel(Int, CGPoint)
         case text(String)
         case key(String)
         var description: String { "ScreenInput" }

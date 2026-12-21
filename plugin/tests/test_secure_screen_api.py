@@ -44,6 +44,21 @@ def card(env, screen, *, live=lambda: True, mode="screen"):
 
 
 @async_test
+async def test_preview_input_rejects_ambiguous_or_stale_events(hermes_home, caplog):
+    async with make_env(hermes_home) as env:
+        path = "/topics/topic_1/deliveries/dlv_1/browser-preview/input"
+        for extra in ({"confirmation_id": "x"}, {"x": .1, "y": .3}, {"scroll": 40},
+                      {"key": "F12"}, {"scroll": 2, "x": 1, "y": .5}, {"text": "private-marker", "key": "Tab"}):
+            response = await env.post(path, dict(frame_id="sample", **extra))
+            assert response.status_code == 400
+            assert response.headers["cache-control"] == "no-store"
+            assert "private-marker" not in response.text
+        stale = await env.post(path, {"frame_id": "sample", "text": "private-marker"})
+        assert stale.status_code == 409 and stale.json()["error"]["code"] == "preview_stale"
+        assert "private-marker" not in stale.text + caplog.text
+
+
+@async_test
 async def test_direct_keys_and_preview_retention(hermes_home):
     async with make_env(hermes_home) as env:
         store = env.runtime.service.secure_inputs
@@ -110,8 +125,10 @@ async def test_screen_only_latest_once_and_explicit_done(hermes_home):
         text = {"frame_id": (await env.get(path)).json()["frame_id"], "text": "가🛫" * 32}
         assert (await env.post(path, text)).json() == {"applied": True}
         assert screen.calls == [click, text]
-        for delta in (-800, 800):
+        for delta in (-800, 800, 250):
             scroll = {"frame_id": (await env.get(path)).json()["frame_id"], "scroll": delta}
+            if delta == 250:
+                scroll.update(x=.125, y=.75)
             assert (await env.post(path, scroll)).json() == {"applied": True}
             assert screen.calls[-1] == scroll
             assert (await env.post(path, scroll)).status_code == 409
@@ -176,6 +193,8 @@ async def test_screen_validation_before_apply(hermes_home):
                      {"start": ""}, {"start": True}, {"start": "https://example.com", "extra": 0},
                      {"confirmation_id": ""}, {"confirmation_id": 1}, {"confirmation_id": "a\n"},
                      dict(good, confirmation_id="a"), dict(good, scroll=1),
+                     {"frame_id": frame, "scroll": 40, "x": 0},
+                     *[{"frame_id": frame, "scroll": 20, "x": 0, "y": v} for v in (True, -1, 1, None)],
                      *[{"frame_id": frame, "scroll": v} for v in (0, 801, -801, True, "1", 1.0, None)],
                      *[dict(good, text=t) for t in ("", True, "a\n", "a" * 65, "\x7f")],
                      *[{"frame_id": frame, "x": x, "y": 0} for x in (1, -.01, True, "0", None)]]:

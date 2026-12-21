@@ -34,6 +34,8 @@ async def test_secure_guidance_on_first_and_later_head_answers_only(hermes_home)
             assert "browser_vault" in block and "사용자가 헤드 대화창에서 허용" in block
             assert "결제 실행 승인을 대신하지 않습니다" in block
             assert "Hermes 브라우저 도구로 작업하세요" in block
+            assert "failed가 오면 내부 코드를 노출하지 말고 필요한 도움과 화면을 연결하지 못한 사실을 알린 뒤 중지" in block
+            assert "입력 결과 불명(unconfirmed)으로 바꾸지 마세요" in block
             assert block.count(secure_input_tool.INPUT_GUIDANCE) == 1
         for text in (first["context_block"], later["context_block"], secure_input_tool.TOOL_SCHEMA["description"]):
             assert "OTP·인증번호·결제 비밀번호를 채팅으로 묻거나 받지 마세요" in text

@@ -40,12 +40,15 @@ async def test_direct_target_stays_private_after_cancel(hermes_home, monkeypatch
         monkeypatch.setattr(head.scope, "head", lambda: "chief")
         monkeypatch.setattr(head.mem, "preview_latest_head", lambda *_: True)
         monkeypatch.setattr(head.mem, "delegations_linked", lambda *_: [])
-        view = browser_cdp.View(b"frame", "http://localhost:9", "same", "ws://localhost:9", 10, 10)
+        view = browser_cdp.View(b"frame", "http://localhost:9", "same", "ws://localhost:9", 10, 10,
+                                "loader", ("frame", "element", (10, 10)))
         capture = AsyncMock(return_value=view)
         monkeypatch.setattr(browser_cdp, "capture_profile_view", capture)
         click, keypad = AsyncMock(), AsyncMock()
         monkeypatch.setattr(browser_cdp, "click", click)
         monkeypatch.setattr(browser_cdp, "press_digits", keypad)
+        send_input = AsyncMock(return_value=True)
+        monkeypatch.setattr(browser_cdp, "preview_input", send_input)
         args = (head, "other", "another")
         frame = (await preview.read(*args))["frame_id"]
         request = service.secure_inputs.create(
@@ -56,6 +59,9 @@ async def test_direct_target_stays_private_after_cancel(hermes_home, monkeypatch
         assert service.secure_inputs.cancel(request.id)
         with pytest.raises(PreviewStale):
             await preview.keypad(*args, frame, "1")
+        with pytest.raises(PreviewStale):
+            await preview.input(*args, {"frame_id": frame, "key": "Enter"})
+        send_input.assert_not_awaited()
         click.assert_not_awaited()
         keypad.assert_not_awaited()
         assert await preview.read(*args) == {"frame": None}

@@ -27,7 +27,73 @@ final class BrowserPreview {
     @ObservationIgnored private let decode: @Sendable (Data) -> CGImage?
     var paused = false
     /// 큰 화면에서 이미지를 누르면 브라우저의 같은 자리를 누른다.
-    var directTouch = false
+    var directTouch = false {
+        didSet {
+            if !directTouch { discardKeys() }
+        }
+    }
+    @ObservationIgnored private var privateInteraction = false
+    @ObservationIgnored private var pending: [SecureInputCenter.ScreenInput] = []
+    private(set) var draining = false
+    private(set) var refreshing = false
+
+    var documentID: String? {
+        guard let frameID else { return nil }
+        return String(frameID.prefix(while: { $0 != "." }))
+    }
+
+    func discardKeys() { pending.removeAll() }
+
+    /// 이벤트를 한 번만 보낸 뒤 최신 화면을 받아 다음 입력에 사용한다.
+    func enqueue(_ event: SecureInputCenter.ScreenInput, frameID: String,
+                 send: @escaping @MainActor (String, SecureInputCenter.ScreenInput) async throws -> Void,
+                 refresh: @escaping @MainActor () async -> Void) -> Bool {
+        guard directTouch, actionsEnabled, self.frameID == frameID, let documentID else { return false }
+        if case .click = event, draining || refreshing {
+            discardKeys()
+            notice = "화면을 갱신 중입니다. 새 화면에서 클릭하세요."
+            return false
+        }
+        privateInteraction = true
+        lastValid = nil
+        switch (pending.last, event) {
+        case let (.wheel(old, point), .wheel(delta, next)) where point == next && abs(old + delta) <= 800 && old + delta != 0:
+            pending[pending.count - 1] = .wheel(old + delta, point)
+        case (.text(let old), .text(let new)) where SecureInputRequest.isValidValue(old + new, mode: .text):
+            pending[pending.count - 1] = .text(old + new)
+        default:
+            guard pending.count < 64 else { notice = "입력 처리를 기다려 주세요."; return false }
+            pending.append(event)
+        }
+        guard !draining else { return true }
+        draining = true
+        let started = interactionGeneration
+        Task { @MainActor in
+            defer { draining = false; discardKeys() }
+            while !pending.isEmpty {
+                guard started == interactionGeneration, self.documentID == documentID,
+                      directTouch, actionsEnabled, let identifier = self.frameID else { return }
+                if refreshing {
+                    try? await Task.sleep(for: .milliseconds(20))
+                    continue
+                }
+                let next = pending.removeFirst()
+                notice = nil
+                do {
+                    try await send(identifier, next)
+                } catch {
+                    guard started == interactionGeneration, !lostAccess(error) else { return }
+                    notice = Self.notice(for: error)
+                    directTouch = false
+                    await refresh()
+                    return
+                }
+                guard started == interactionGeneration else { return }
+                await refresh()
+            }
+        }
+        return true
+    }
     /// 숨김 칸에 넣은 숫자. 메모리에만 두며 보낼 때·닫을 때·화면이 사라질 때 지운다.
     var digits = ""
 
@@ -82,6 +148,7 @@ final class BrowserPreview {
 
     func clear() {
         generation += 1
+        refreshing = false
         frame = nil
         profile = nil
         frameID = nil
@@ -106,6 +173,8 @@ final class BrowserPreview {
         guard polling, !Task.isCancelled else { return }
         generation += 1
         let started = generation
+        refreshing = true
+        defer { if started == generation { refreshing = false } }
         let result: BrowserPreviewFrame?
         do {
             result = try await fetch()
@@ -135,7 +204,7 @@ final class BrowserPreview {
         if !paused {
             frame = image
             profile = result.profile
-            lastValid = (image, result.profile)
+            if !privateInteraction && !directTouch { lastValid = (image, result.profile) }
             // 식별자는 보이는 화면과 늘 같은 장의 것이어야 한다(누른 자리가 그 화면 기준이다).
             frameID = result.frameID
             viewport = result.width.flatMap { w in result.height.map { CGSize(width: w, height: $0) } }
@@ -263,7 +332,6 @@ struct BrowserPreviewView: View {
     @Environment(\.palette) private var palette
     @Local private var enlarged = false
 
-    private static let largeSize = CGSize(width: 850, height: 480)
 
     var body: some View {
         VStack(spacing: 0) {
@@ -301,7 +369,7 @@ struct BrowserPreviewView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 10))
                 .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(palette.agentBubbleBorder))
                 .padding(.bottom, 4)
-                .popover(isPresented: $enlarged) {
+                .browserControlWindow(isPresented: $enlarged, title: "브라우저 직접 조작") {
                     VStack(spacing: 0) {
                         toolbar(expanded: true)
                         if let image = preview.frame {
@@ -311,7 +379,7 @@ struct BrowserPreviewView: View {
                             interactionBar
                         }
                     }
-                    .frame(width: Self.largeSize.width)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(palette.agentBubble)
                 }
             }
@@ -319,13 +387,13 @@ struct BrowserPreviewView: View {
         .task(id: polling) {
             while !Task.isCancelled && polling {
                 // 누르기 요청 중에는 화면을 바꾸지 않는다(요청이 끝나면 곧바로 새로 읽는다).
-                if !preview.busy { await reload() }
+                if !preview.busy && !preview.draining { await reload() }
                 do { try await Task.sleep(for: .milliseconds(1500)) }
                 catch { return }
             }
         }
         .onChange(of: enlarged) { _, open in
-            if !open { preview.endInteraction() }
+            if open { preview.directTouch = preview.canInteract } else { preview.endInteraction() }
         }
         .onChange(of: preview.frame == nil) { _, empty in
             if empty { enlarged = false }
@@ -355,73 +423,49 @@ struct BrowserPreviewView: View {
     }
 
     private func largeImage(_ image: CGImage) -> some View {
-        let touching = preview.directTouch && preview.actionsEnabled
-        return Image(decorative: image, scale: 1)
-            .resizable().scaledToFit()
-            .frame(width: Self.largeSize.width, height: Self.largeSize.height)
-            .contentShape(Rectangle())
-            .onTapGesture(coordinateSpace: .local) { location in
-                tap(location, imageSize: CGSize(width: image.width, height: image.height))
-            }
-            .allowsHitTesting(touching)
-            .overlay(RoundedRectangle(cornerRadius: 2).strokeBorder(palette.accent, lineWidth: touching ? 2 : 0))
-            .accessibilityIdentifier("chat.browserPreview.large")
-    }
-
-    private func tap(_ location: CGPoint, imageSize: CGSize) {
-        guard let fraction = BrowserPreview.fraction(of: location, in: Self.largeSize, imageSize: imageSize) else { return }
-        interact {
-            await preview.press(at: fraction) { frameID, x, y in
-                try await client.clickBrowserPreview(
-                    topicID: topicID, deliveryID: deliveryID, frameID: frameID, x: x, y: y)
-            }
+        GeometryReader { proxy in
+            let pixels = CGSize(width: image.width, height: image.height)
+            let rect = SecureScreenLayout.fitted(pixels, in: proxy.size)
+            Image(decorative: image, scale: 1)
+                .resizable()
+                .frame(width: rect.width, height: rect.height)
+                .overlay {
+                    if preview.directTouch, preview.actionsEnabled, let id = preview.frameID {
+                        BrowserInputReceiver(send: { event in
+                            preview.enqueue(event, frameID: id, send: sendInput, refresh: reload)
+                        }, onBlur: { preview.discardKeys() })
+                        .id(preview.documentID)
+                    }
+                }
+                .position(x: rect.midX, y: rect.midY)
+                .accessibilityIdentifier("chat.browserPreview.large")
         }
     }
 
-    private func submitDigits() {
-        interact {
-            await preview.enterDigits { frameID, digits in
-                try await client.pressBrowserPreviewKeypad(
-                    topicID: topicID, deliveryID: deliveryID, frameID: frameID, digits: digits)
-            }
+    private func sendInput(_ id: String, _ event: SecureInputCenter.ScreenInput) async throws {
+        let input: BrowserPreviewInput
+        switch event {
+        case .click(let p):
+            return try await client.clickBrowserPreview(
+                topicID: topicID, deliveryID: deliveryID, frameID: id, x: Double(p.x), y: Double(p.y))
+        case let .wheel(delta, p): input = .scroll(delta, x: Double(p.x), y: Double(p.y))
+        case .scroll(let delta): input = .scroll(delta, x: 0.5, y: 0.5)
+        case .text(let text): input = .text(text)
+        case .key(let key): input = .key(key)
         }
-    }
-
-    private func interact(_ action: @escaping @MainActor () async -> Void) {
-        let started = preview.interactionGeneration
-        let frameID = preview.frameID
-        Task {
-            guard started == preview.interactionGeneration, preview.frameID == frameID, preview.actionsEnabled else { return }
-            await action()
-            guard started == preview.interactionGeneration else { return }
-            await reload()
-        }
+        try await client.inputBrowserPreview(topicID: topicID, deliveryID: deliveryID, frameID: id, input: input)
     }
 
     private var interactionBar: some View {
-        let digits = Binding(
-            get: { preview.digits },
-            set: { preview.digits = BrowserPreview.sanitizedDigits($0) })
         let directTouch = Binding(get: { preview.directTouch }, set: { preview.directTouch = $0 })
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
-                Toggle("직접 누르기", isOn: directTouch)
+                Toggle("직접 조작", isOn: directTouch)
                     .toggleStyle(.switch).controlSize(.small)
-                    .help("켜면 위 화면을 누른 자리를 브라우저에서 대신 누릅니다")
                     .accessibilityIdentifier("chat.browserPreview.directTouch")
                 Spacer(minLength: 8)
-                SecureField("비밀번호 숫자 입력", text: digits)
-                    .textFieldStyle(.roundedBorder)
-                    .textContentType(nil)
-                    .autocorrectionDisabled(true)
-                    .privacySensitive()
-                    .frame(width: 170)
-                    .onSubmit(submitDigits)
-                    .help("숫자는 헤드 AI와 대화 기록에 남지 않습니다. 화면의 숫자 버튼을 찾아 차례로 누릅니다")
-                    .accessibilityIdentifier("chat.browserPreview.digits")
-                Button("입력", action: submitDigits)
-                    .disabled(preview.digits.isEmpty || !preview.actionsEnabled)
-                    .accessibilityIdentifier("chat.browserPreview.digitsSubmit")
+                Text("입력칸을 클릭하고 키보드로 입력하세요. 스크롤할 곳에 포인터를 놓으세요.")
+                    .font(.caption)
             }
             if preview.paused {
                 Text("일시정지 중에는 누를 수 없습니다.").font(.caption)
@@ -450,13 +494,14 @@ struct BrowserPreviewView: View {
             if preview.finished {
                 Text("마지막 화면").font(.caption)
             } else {
-                Text(preview.paused ? "일시정지" : (expanded && preview.canInteract ? "누르기 가능" : "읽기 전용")).font(.caption)
+                Text(preview.paused ? "일시정지" : (expanded && preview.canInteract ? "직접 조작 가능" : "읽기 전용")).font(.caption)
             }
             Spacer(minLength: 0)
             if !preview.collapsed {
                 if !preview.finished {
                     control(preview.paused ? "미리보기 재개" : "미리보기 일시정지",
                             preview.paused ? "play.fill" : "pause.fill") {
+                        preview.discardKeys()
                         preview.paused.toggle()
                     }
                 }

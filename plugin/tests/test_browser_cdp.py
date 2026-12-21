@@ -331,7 +331,7 @@ class FakeBrowser:
         self.version_ws = version_ws
         self.metrics = metrics
         self.pages = list(pages)
-        self.trees: dict = {None: {"frame": {"id": "F0"}}}
+        self.trees: dict = {}
         self.scans: dict = {(None, "F0"): {}}
         self.owners: dict = {}
         self.oopifs: dict = {}
@@ -377,7 +377,10 @@ class FakeBrowser:
             session, method, params = message.get("sessionId"), message["method"], message.get("params") or {}
             self.calls.append((target, method, params, session))
             events: list[dict] = []
-            result = self._answer(session, method, params, events)
+            if method == "Page.getFrameTree" and not self.trees and not session:
+                result = {"frameTree": {"frame": {"id": target, "loaderId": "L1"}}}
+            else:
+                result = self._answer(session, method, params, events)
             for event in events:
                 await ws.send(json.dumps(event))
             reply = {"id": message["id"], **({"error": {"code": -32000, "message": "no"}} if result is None else {"result": result})}
@@ -408,6 +411,8 @@ class FakeBrowser:
         if method == "Page.getFrameTree":
             return {"frameTree": self.trees[session]}
         if method == "Page.createIsolatedWorld":
+            if not self.trees:
+                return None
             key = (session, params["frameId"])
             assert key in self.scans, f"읽지 말아야 할 프레임을 읽었다: {key}"
             context = len(self._worlds) + 1
@@ -446,6 +451,7 @@ class DirectBrowser(FakeBrowser):
         super().__init__(pages=("P1",))
         self.active = True
         self.pixel = b"\0\0\0"
+        self.node_id = 42
         self.reject = False
         self.actions = []
         self.trees[None] = {"frame": {"id": "P1", "loaderId": "L1", "url": "https://example.com/",
@@ -461,8 +467,8 @@ class DirectBrowser(FakeBrowser):
                 return {"result": {"objectId": "active", "subtype": "node"}}
             return {"result": {"value": self.active}}
         if method == "DOM.describeNode":
-            return {"node": {"backendNodeId": 42, "nodeName": "INPUT"}}
-        if method == "Page.captureScreenshot":
+            return {"node": {"backendNodeId": self.node_id, "nodeName": "INPUT"}}
+        if method == "Page.captureScreenshot" and params["format"] == "png":
             png = browser_cdp._png_encode(1, 1, 2, [self.pixel])
             return {"data": base64.b64encode(png).decode()}
         if method.startswith("Input."):
@@ -524,13 +530,71 @@ async def test_direct_tab_revocation_stops_between_events():
 
 
 @async_test
+async def test_direct_tab_normalizes_https_authority_without_changing_origin():
+    cdp = DirectBrowser()
+    async with cdp.running() as url:
+        frame = cdp.trees[None]["frame"]
+        frame["url"] = "https://EXAMPLE.com:443/pay"
+        tab = await asyncio.to_thread(browser_cdp.DirectTab, url, ("P1", "L1"), lambda: True)
+        assert tab.origin == "https://example.com"
+        tab.close()
+        for frame["url"] in ("https://example.com:444/", "https://example.com:0/", "https://localhost/"):
+            with pytest.raises(browser_cdp.ScreenStale):
+                await asyncio.to_thread(browser_cdp.DirectTab, url, ("P1", "L1"), lambda: True)
+
+
+@async_test
+async def test_preview_rejects_navigation_during_capture():
+    class NavigatingBrowser(DirectBrowser):
+        def _answer(self, session, method, params, events):
+            if method == "Page.captureScreenshot":
+                self.trees[None]["frame"]["loaderId"] = "L2"
+            return super()._answer(session, method, params, events)
+
+    cdp = NavigatingBrowser()
+    async with cdp.running() as url:
+        assert await browser_cdp.capture_view(url) is None
+        assert not cdp.actions
+
+
+@async_test
+async def test_preview_checks_document_focus_and_scroll_position():
+    cdp = DirectBrowser()
+    async with cdp.running() as url:
+        view = await browser_cdp.capture_view(url)
+        assert view.loader_id == "L1" and view.focus
+
+        async def send(**body):
+            return await browser_cdp.preview_input(url, view.target_id, view.ws_url, view.loader_id,
+                                                   body, focus=view.focus)
+
+        assert await send(scroll=-80, x=.25, y=.75)
+        assert cdp.calls[-1][2] == {"type": "mouseWheel", "x": 200.1, "y": 450, "deltaX": 0, "deltaY": -80}
+        assert await send(key="Backspace")
+        assert await send(text="가")
+        assert not await send(x=.25, y=.75)
+        cdp.active = False
+        assert not await send(text="abc")
+        cdp.active = True
+        cdp.node_id += 1
+        assert not await send(text="abc")
+        cdp.node_id -= 1
+        cdp.trees[None]["frame"]["loaderId"] = "L2"
+        assert not await send(key="Enter")
+        assert cdp.actions == ["Input.dispatchMouseEvent", "Input.dispatchKeyEvent", "Input.dispatchKeyEvent",
+                               "Input.insertText"]
+
+
+@async_test
 async def test_attached_page_is_preferred_with_viewport_size():
     cdp = FakeBrowser(attached={"P2"})
     async with cdp.running() as url:
         view = await browser_cdp.capture_view(url)
-        assert view == browser_cdp.View(JPEG, url, "P2", cdp.ws("P2"), 800, 600)
+        assert view == browser_cdp.View(JPEG, url, "P2", cdp.ws("P2"), 800, 600, "L1")
         assert await browser_cdp.capture(url) == JPEG  # 기존 화면 읽기도 같은 탭을 고른다
-    assert cdp.page_methods("P2") == ["Page.getLayoutMetrics", "Page.captureScreenshot", "Page.captureScreenshot"]
+    assert cdp.page_methods("P2") == ["Page.getFrameTree", "Page.getLayoutMetrics", "Target.setAutoAttach",
+                                      "Page.getLayoutMetrics", "Target.getTargetInfo", "Page.captureScreenshot",
+                                      "Page.getFrameTree", "Page.captureScreenshot"]
     assert cdp.page_methods("P1") == [] and [c[1] for c in cdp.calls if c[0] == "B"] == ["Target.getTargets"] * 2
 
 
@@ -666,11 +730,13 @@ async def test_keypad_skips_frames_without_box():
 @async_test
 async def test_keypad_rescans_each_press_and_stops_if_layout_changes():
     cdp = FakeBrowser()
+    cdp.trees[None] = {"frame": {"id": "F0"}}
     cdp.scans[(None, "F0")] = lambda pressed: {"1": [[10 + pressed, 10]], "2": [[20, 10]]}
     async with cdp.running() as url:
         assert await press(url, "112") == 3
     assert [(x, y) for kind, x, y, *_ in cdp.mouse if kind == "mousePressed"] == [(10, 10), (11, 10), (20, 10)]
     cdp = FakeBrowser()
+    cdp.trees[None] = {"frame": {"id": "F0"}}
     cdp.scans[(None, "F0")] = lambda pressed: {"1": [[10, 10]], "2": [[20, 10]]} if pressed == 0 else {"2": [[20, 10]]}
     async with cdp.running() as url:
         assert await press(url, "121") is None  # 첫 숫자 뒤 1이 사라졌다

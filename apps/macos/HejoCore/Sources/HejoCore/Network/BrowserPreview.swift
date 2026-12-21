@@ -30,7 +30,52 @@ public struct BrowserPreviewFrame: Sendable, Equatable {
     public var isInteractive: Bool { frameID != nil }
 }
 
-/// 미리보기 누르기·숫자 입력의 409 이유(계약 12절 `preview_stale`·`keypad_not_found`).
+/// 확대 화면에서 사용자가 한 번 보낸 입력. 보안 화면과 같은 제약을 적용한다.
+public enum BrowserPreviewInput: Sendable, Equatable, CustomStringConvertible, CustomReflectable {
+    case key(String)
+    case text(String)
+    case scroll(Int, x: Double, y: Double)
+
+    public var description: String { "BrowserPreviewInput" }
+    public var customMirror: Mirror { Mirror(self, children: [:]) }
+
+    func fields() throws -> [String: JSONValue] {
+        switch self {
+        case .key(let key):
+            switch key {
+            case "Enter", "Backspace", "Delete", "Tab", "Escape", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown":
+                return ["key": .string(key)]
+            default:
+                throw HejoError.invalidRequest(ServerMessage(message: "지원하지 않는 특수키입니다"))
+            }
+        case .text(let text):
+            guard SecureInputRequest.isValidValue(text, mode: .text) else {
+                throw HejoError.invalidRequest(ServerMessage(message: "제어 문자 없는 1~64자만 입력할 수 있다"))
+            }
+            return ["text": .string(text)]
+        case let .scroll(distance, x, y):
+            var fields = try Self.position(x: x, y: y)
+            fields["scroll"] = try Self.scrollValue(distance)
+            return fields
+        }
+    }
+
+    static func position(x: Double, y: Double) throws -> [String: JSONValue] {
+        guard (0..<1).contains(x), (0..<1).contains(y) else {
+            throw HejoError.invalidRequest(ServerMessage(message: "화면 좌표가 범위를 벗어났다"))
+        }
+        return ["x": .number(x), "y": .number(y)]
+    }
+
+    static func scrollValue(_ distance: Int) throws -> JSONValue {
+        guard (-800...800).contains(distance), distance != 0 else {
+            throw HejoError.invalidRequest(ServerMessage(message: "스크롤 거리가 범위를 벗어났다"))
+        }
+        return .number(Double(distance))
+    }
+}
+
+/// 미리보기 조작의 409 이유(계약 12절 `preview_stale`·`keypad_not_found`).
 public enum BrowserPreviewActionFailure: Sendable, Equatable {
     /// 보낸 `frame_id`가 마지막 화면이 아니거나 30초가 지났거나 화면 주인·대상 페이지가 바뀌었다. 미리보기를 새로 읽는다.
     case stale
@@ -148,6 +193,30 @@ extension PluginClient {
             body: Body(frameID: frameID, digits: digits))
         guard (0...12).contains(result.pressed) else { throw HejoError.decoding("미리보기 숫자 입력 응답 형식 오류") }
         return result.pressed
+    }
+
+    public func inputBrowserPreview(
+        topicID: String, deliveryID: String, frameID: String, input: BrowserPreviewInput
+    ) async throws {
+        guard SecureScreenFrame.validID(frameID) else {
+            throw HejoError.invalidRequest(ServerMessage(message: "화면 식별자 형식 오류"))
+        }
+        var payload = try input.fields()
+        payload["frame_id"] = .string(frameID)
+        let response = try await sendSecureInput(
+            method: "POST", path: browserPreviewPath(topicID: topicID, deliveryID: deliveryID) + "/input",
+            body: HTTPCore.encodeBody(payload))
+        guard response.status == 200 else {
+            // 서버 오류에 반사된 입력은 버리고 계약에 명시된 코드만 보존한다.
+            let code = HejoError.parseMessage(from: response.body).code
+            switch (response.status, code) {
+            case (409, "preview_stale"): throw HejoError.conflict(.other, ServerMessage(code: code))
+            case (400, "invalid_request"): throw HejoError.invalidRequest(ServerMessage(code: code))
+            default: throw HejoError.classify(status: response.status, body: Data())
+            }
+        }
+        try Self.requireScreenNoStore(response)
+        try Self.requireInputApplied(response.body)
     }
 
     private func browserPreviewPath(topicID: String, deliveryID: String) -> String {
