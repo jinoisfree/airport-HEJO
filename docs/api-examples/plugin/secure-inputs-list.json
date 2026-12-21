@@ -18,7 +18,7 @@
         "mode": "screen",
         "label": "인증",
         "origin": "현재 탭",
-        "expires": 1899996400
+        "expires": 0
       }
     ]
   }
