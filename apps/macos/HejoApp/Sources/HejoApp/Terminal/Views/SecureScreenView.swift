@@ -1,0 +1,163 @@
+import AppKit
+import HejoCore
+import SwiftUI
+
+/// 표시와 클릭에 같은 사각형을 쓴다. 원점은 좌상단이고 오른쪽·아래 경계는 포함하지 않는다.
+enum SecureScreenLayout {
+    static func fitted(_ pixels: CGSize, in container: CGSize) -> CGRect {
+        let scale = min(container.width / pixels.width, container.height / pixels.height)
+        let width = pixels.width * scale, height = pixels.height * scale
+        return CGRect(x: (container.width - width) / 2, y: (container.height - height) / 2,
+                      width: width, height: height)
+    }
+
+    static func normalized(_ point: CGPoint, in rect: CGRect) -> CGPoint? {
+        guard rect.width > 0, rect.height > 0,
+              point.x >= rect.minX, point.x < rect.maxX,
+              point.y >= rect.minY, point.y < rect.maxY else { return nil }
+        return CGPoint(x: (point.x - rect.minX) / rect.width, y: (point.y - rect.minY) / rect.height)
+    }
+}
+
+struct SecureScreenView: View {
+    let center: SecureInputCenter
+    let item: SecureInputRequest
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let sending = center.sending.contains(item.id)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("전용 인증 화면", systemImage: "lock.shield").font(.headline)
+                Spacer()
+                TimelineView(.periodic(from: .now, by: 1)) { tick in
+                    Text(SecureInputCenter.remainingText(expires: item.expires, now: tick.date))
+                        .monospacedDigit()
+                }
+            }
+            Text(verbatim: item.origin).font(.body.monospaced())
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("chat.secureInput.screen.origin")
+            Text("출처를 확인한 뒤 화면에서 직접 누르세요. 문자는 사이트 입력칸을 먼저 누른 뒤 아래에서 보내세요.")
+            Group {
+                if sending {
+                    ProgressView("보내는 중")
+                } else {
+                    switch center.screens[item.id] {
+                    case .ready(let frame, let deadline):
+                        SecureScreenContent(center: center, item: item, frame: frame, deadline: deadline)
+                            .id(frame.frameID)
+                    case .loading:
+                        ProgressView("인증 화면을 불러오는 중")
+                    case .message(let message):
+                        Text(message).accessibilityIdentifier("chat.secureInput.screen.status")
+                    case nil:
+                        Text(center.notice ?? "새 화면을 받아 주세요.")
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Text(SecureInputCenter.privacyNote).font(.callout).foregroundStyle(.secondary)
+            HStack {
+                Button("새 화면", systemImage: "arrow.clockwise") {
+                    Task { await center.loadScreen(item) }
+                }
+                .disabled(loading)
+                .accessibilityIdentifier("chat.secureInput.screen.refresh")
+                Spacer()
+                Button("닫기") { dismiss() }
+                    .help("인증 요청을 남겨 두고 화면만 닫습니다.")
+                Button("요청 취소", role: .destructive) { Task { await center.cancel(item) } }
+                    .accessibilityIdentifier("chat.secureInput.screen.cancel")
+                Button("완료") { Task { await center.finish(item) } }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(loading)
+                    .accessibilityIdentifier("chat.secureInput.screen.done")
+            }
+            .disabled(sending)
+        }
+        .padding(20)
+        .frame(minWidth: 560, idealWidth: 960, minHeight: 420, idealHeight: 680)
+        .privacySensitive()
+        .task { await center.loadScreen(item) }
+        .onDisappear { center.dismissScreen(item) }
+    }
+
+    private var loading: Bool {
+        if case .loading = center.screens[item.id] { return true }
+        return false
+    }
+}
+
+private struct SecureScreenContent: View {
+    let center: SecureInputCenter
+    let item: SecureInputRequest
+    let frame: SecureScreenFrame
+    let deadline: Date
+    @Local private var value = ""
+
+    var body: some View {
+        VStack(spacing: 10) {
+            if let image = NSImage(data: frame.png) {
+                GeometryReader { proxy in
+                    let pixels = CGSize(width: frame.width, height: frame.height)
+                    let rect = SecureScreenLayout.fitted(pixels, in: proxy.size)
+                    Image(nsImage: image)
+                        .resizable()
+                        .frame(width: rect.width, height: rect.height)
+                        .position(x: rect.midX, y: rect.midY)
+                        .frame(width: proxy.size.width, height: proxy.size.height)
+                        .background(.black.opacity(0.08))
+                        .contentShape(Rectangle())
+                        .onTapGesture { location in
+                            guard let point = SecureScreenLayout.normalized(location, in: rect) else { return }
+                            send(.click(point))
+                        }
+                        .accessibilityLabel("사이트 인증 화면")
+                        .accessibilityHint("화면에서 누른 위치에 한 번 클릭을 보냅니다.")
+                        .accessibilityIdentifier("chat.secureInput.screen.image")
+                }
+                HStack {
+                    SecureField("선택한 사이트 입력칸에 보낼 문자", text: $value)
+                        .textContentType(nil)
+                        .autocorrectionDisabled()
+                        .privacySensitive()
+                        .onSubmit(submit)
+                        .accessibilityIdentifier("chat.secureInput.screen.field")
+                    Button("문자 보내기", action: submit)
+                        .disabled(!valid)
+                        .accessibilityIdentifier("chat.secureInput.screen.send")
+                    TimelineView(.periodic(from: .now, by: 1)) { tick in
+                        Text("화면 유효 시간 \(max(0, Int(ceil(deadline.timeIntervalSince(tick.date)))))초")
+                            .font(.caption.monospacedDigit())
+                    }
+                }
+                if !value.isEmpty && !valid {
+                    Text(SecureInputCardRules.formatHint(.text)).font(.caption)
+                }
+            } else {
+                Text(SecureInputCenter.screenUnavailable)
+            }
+        }
+        .task(id: deadline) { [center, item, deadline] in
+            do { try await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSince(center.now())))) }
+            catch { return }
+            center.expireScreen(item)
+        }
+        .onDisappear { value = "" }
+    }
+
+    private var valid: Bool { SecureInputRequest.isValidValue(value, mode: .text) }
+
+    private func submit() {
+        guard valid else { return }
+        send(.text(value))
+    }
+
+    private func send(_ input: SecureInputCenter.ScreenInput) {
+        value = ""
+        Task { [center, item, frameID = frame.frameID] in
+            await center.applyScreen(item, frameID: frameID, input: input)
+        }
+    }
+}

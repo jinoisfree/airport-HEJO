@@ -4,7 +4,7 @@
   보이며, 사용자가 넣은 값은 `submit` 경로가 이 요청 하나에 한 번만 쓰고 버린다. 값은 이 저장소에 두지 않는다.
 - 같은 헤드 세션의 대기 요청은 하나다(새 요청이 옛 요청을 `cancelled`로 닫는다). 만료는 300초.
 - 확인한 입력만 길이와 함께 알린다. 전송 도중 확인을 잃으면 `unconfirmed`로 닫는다.
-- 카드 모드는 `text`·`keypad`·`picture`·`wait`다(통합 인증). `picture`는 헤드의 `keypad` 요청에서 서버가 정하고, `wait`는 입력 없이
+- `screen`은 여러 화면을 조작한 뒤 명시적으로 완료한다. `picture`는 헤드의 `keypad` 요청에서 서버가 정하고, `wait`는 입력 없이
   페이지 변화나 사용자 완료를 기다려 `done`으로 닫는다. 그림 키는 카드가 살아 있는 동안 이 저장소에만 있다.
 - 카드의 생성과 종료는 `create`와 `_close` 두 곳뿐이다(설계 4.3).
 - 인증 화면과 저장 사진의 분리(설계 4.6): 보호 표식 `(cdp_url, target_id, 최상위 loaderId)`과 카드 발급 세대를 이 저장소가 갖는다.
@@ -20,6 +20,7 @@ import json
 import secrets
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
@@ -35,9 +36,10 @@ CANCELLED = "cancelled"
 EXPIRED = "expired"
 FAILED = "failed"
 UNCONFIRMED = "unconfirmed"
-DONE = "done"           # 대기 카드(`wait`)가 끝났다. 인증 성공을 뜻하지 않는다
-MODES = ("text", "keypad", "wait")                  # 헤드가 도구로 요청하는 모드
-CARD_MODES = ("text", "keypad", "picture", "wait")  # 목록에 싣는 카드 모드
+DONE = "done"           # 대기가 끝났다. 인증 성공을 뜻하지 않는다
+DONE_MODES = ("wait", "screen")
+MODES = ("text", "keypad", *DONE_MODES)
+CARD_MODES = (*MODES, "picture")
 # 로컬 중계에서 이 순서가 전송 번호다. 기존 다섯 상태의 번호는 바꾸지 않는다.
 RESULT_STATES = (FAILED, CANCELLED, EXPIRED, ENTERED, UNCONFIRMED, DONE)
 # 아무것도 입력하지 않은 것이 확정된 결과. 연결 상태와 무관하게 도구에 그대로 전달한다(계약 6절).
@@ -51,10 +53,10 @@ def result_body(status: str, length: int, mode: str) -> dict:
     if status not in RESULT_STATES or mode not in MODES or type(length) is not int:
         raise ValueError
     if status == ENTERED:
-        if mode == "wait" or not 1 <= length <= (12 if mode == "keypad" else 64):
+        if mode in DONE_MODES or not 1 <= length <= (12 if mode == "keypad" else 64):
             raise ValueError
         return {"status": status, "length": length}
-    if status == DONE and mode != "wait":
+    if status == DONE and mode not in DONE_MODES:
         raise ValueError
     if length:
         raise ValueError
@@ -118,7 +120,7 @@ class SecureRequest:
     topic_id: str
     profile: str
     session: str
-    focus: Any                      # browser_cdp.Focus(값 없음). `wait`는 None
+    focus: Any = field(repr=False)  # browser_cdp.Focus 또는 SecureScreen. `wait`는 None
     expires: float                  # Unix 초
     live: Callable[[], bool] = field(repr=False)
     state: str = WAITING
@@ -127,6 +129,8 @@ class SecureRequest:
     watch: Any = field(default=None, repr=False)          # auth_watch.Watch(`wait`만)
     image: bool = False                                   # `wait`에 `show`가 있었다
     keys: tuple[dict, ...] | None = field(default=None, repr=False)  # 그림 숫자판의 공개 키(발급 때 한 번 고정)
+    screen_busy: bool = False
+    screen_sent: bool = False
 
     def item(self) -> dict[str, Any]:
         body: dict[str, Any] = {"id": self.id, "mode": self.mode, "label": self.label, "origin": self.origin,
@@ -154,6 +158,7 @@ class SecureInputs:
         self._clock = clock
         self._lock = threading.Lock()
         self._items: dict[str, SecureRequest] = {}
+        self._closing: list[tuple[SecureRequest, Any]] = []
         self.poll_seconds = poll_seconds
         self._changed = changed or _default_changed
         self._open_documents = open_documents or _default_open_documents
@@ -161,6 +166,25 @@ class SecureInputs:
         self._marks: set[Document] = set()
         self._started: set[str] = set()   # 시작 표식을 만든 CDP 주소
         self._generation = 0              # 카드 발급 세대(카드를 만들 때마다 1 증가)
+
+    @contextmanager
+    def _locked(self):
+        """표에서 먼저 제거한 뒤 브라우저 종료는 잠금 밖에서 수행한다. 도구는 폐기가 끝나야 깨어난다."""
+        closing = []
+        try:
+            with self._lock:
+                try:
+                    yield
+                finally:
+                    closing, self._closing = self._closing, []
+        finally:
+            for request, screen in closing:
+                try:
+                    screen.close()
+                except Exception:
+                    request.state = UNCONFIRMED if request.screen_sent else FAILED
+                finally:
+                    request.done.set()
 
     # -- 만들기·읽기 -------------------------------------------------------------------------------------------------
     def create(self, *, profile: str, session: str, topic_id: str, mode: str, label: str, focus: Any = None,
@@ -187,11 +211,11 @@ class SecureInputs:
             top = focus.documents[0]
             document = (focus.cdp_url, focus.target_id, top.loader_id)
         document = _document(document)
-        with self._lock:
+        with self._locked():
             self._prune()
             old = next((r for r in self._items.values() if r.profile == profile and r.session == session), None)
             # 선점 이후에는 이전 입력이 끝날 때까지 같은 세션에 새 카드를 열지 않는다.
-            if (old is not None and old.state == BUSY) or not live():
+            if (old is not None and (old.state == BUSY or old.screen_busy or old.screen_sent)) or not live():
                 return None
             if old is not None:
                 self._close(old, CANCELLED)
@@ -209,28 +233,75 @@ class SecureInputs:
 
     def list(self, topic_id: str, head_profile: str | None = None) -> list[dict[str, Any]]:
         """그 주제에서 대기 중인 요청(만든 순서). `head_profile`이 주어지면 그 헤드가 만든 것만."""
-        with self._lock:
+        with self._locked():
             return [r.item() for r in list(self._items.values())
                     if r.topic_id == topic_id and self._waiting(r) and (head_profile is None or r.profile == head_profile)]
 
     def get(self, request_id: str) -> SecureRequest | None:
         """대기 중이고 만료 전이며 권한이 살아 있는 요청."""
-        with self._lock:
+        with self._locked():
             return self._pending(request_id)
 
     def picture_keys(self, request: SecureRequest) -> list[dict] | None:
         """그림 숫자판의 공개 키(발급 때 고정한 그대로). 대기 중이 아니면 None."""
-        with self._lock:
+        with self._locked():
             if self._pending(request.id) is not request or request.mode != "picture" or not request.keys:
                 return None
             return [dict(key) for key in request.keys]
 
     # -- 입력·취소 ---------------------------------------------------------------------------------------------------
+    def screen_live(self, request: SecureRequest) -> bool:
+        """중계기의 전송 직전 확인. 이 콜백에서 중계기 자신을 닫지는 않는다."""
+        with self._lock:
+            return (self._items.get(request.id) is request and request.state == WAITING
+                    and self._clock() < request.expires and self._live(request))
+
+    def screen_action(self, request: SecureRequest, body: dict | None) -> dict | None:
+        """화면 하나를 읽거나 조작한다. 진행 중에도 만료·취소·권한 회수는 즉시 반영한다."""
+        from .secure_screen_protocol import ScreenStale, ScreenUnconfirmed
+
+        with self._locked():
+            if request.mode != "screen" or self._pending(request.id) is not request or request.screen_busy:
+                return None
+            screen = request.focus
+            request.screen_busy = True
+            sent = request.screen_sent
+            if body is not None:
+                request.screen_sent = True  # 처리 도중 닫히면 미입력을 보증할 수 없다.
+        try:
+            if body is None:
+                result = screen.capture()
+            else:
+                screen.apply(body)
+                result = {"applied": True}
+        except ScreenStale:
+            with self._locked():
+                if request.state == WAITING:
+                    request.screen_sent = sent
+                if self._pending(request.id) is not request:
+                    return None
+                request.screen_busy = False
+            raise
+        except Exception:
+            with self._locked():
+                if self._pending(request.id) is request:
+                    self._close(request, FAILED)
+            if body is not None:
+                raise ScreenUnconfirmed from None
+            return None
+        with self._locked():
+            if self._pending(request.id) is not request:
+                if body is not None:
+                    raise ScreenUnconfirmed
+                return None
+            request.screen_busy = False
+            return result
+
     def claim(self, request_id: str) -> SecureRequest | None:
         """입력을 시작한다(한 번만). 대기 중이 아니거나 만료됐으면 None."""
-        with self._lock:
+        with self._locked():
             request = self._pending(request_id)
-            if request is None:
+            if request is None or request.screen_busy:
                 return None
             request.state = BUSY
             return request
@@ -245,16 +316,16 @@ class SecureInputs:
         """먼저 닫힌 결과가 우선이다. 늦은 성공이 도구와 앱의 결과를 갈라놓지 않는다."""
         if state not in (ENTERED, FAILED, UNCONFIRMED, DONE):
             raise ValueError("state")
-        if (state == DONE) != (request.mode == "wait") and state in (ENTERED, DONE):
+        if (state == DONE) != (request.mode in DONE_MODES) and state in (ENTERED, DONE):
             raise ValueError("state")
-        with self._lock:
+        with self._locked():
             if request.state == BUSY:
                 request.length = length if state == ENTERED else None
                 self._close(request, state)
-            return request.state
+        return request.state
 
     def cancel(self, request_id: str) -> bool:
-        with self._lock:
+        with self._locked():
             request = self._pending(request_id)
             if request is None:
                 return False
@@ -263,12 +334,12 @@ class SecureInputs:
 
     def abandon(self, request: SecureRequest) -> dict[str, Any]:
         """도구의 대기가 중단됐다. 사용자 취소와 구별하고, 제출·종료와 한 잠금에서 대조한다."""
-        with self._lock:
+        with self._locked():
             if request.state == WAITING:
                 self._close(request, FAILED)
             elif request.state == BUSY:
                 self._close(request, UNCONFIRMED)
-            return request.result()
+        return request.result()
 
     # -- 도구 대기 ---------------------------------------------------------------------------------------------------
     def wait(self, request: SecureRequest) -> dict[str, Any]:
@@ -278,7 +349,7 @@ class SecureInputs:
             if request.done.wait(self.poll_seconds):
                 return request.result()
             watch = None
-            with self._lock:
+            with self._locked():
                 if request.state == WAITING:
                     if self._waiting(request):
                         watch = request.watch
@@ -290,7 +361,7 @@ class SecureInputs:
                 except Exception:  # noqa: BLE001 - 확인 실패는 변화가 아니다(계속 기다린다)
                     moved = False
                 if moved:
-                    with self._lock:
+                    with self._locked():
                         if request.state == WAITING and self._waiting(request):
                             self._close(request, DONE)
             if request.done.is_set():
@@ -303,7 +374,7 @@ class SecureInputs:
         key = browser_key(cdp_url)
         if key is None:
             return None
-        with self._lock:
+        with self._locked():
             self._prune()
             if self._items:
                 return None
@@ -319,7 +390,7 @@ class SecureInputs:
                          if isinstance(pair, tuple) and len(pair) == 2 and all(isinstance(p, str) and p for p in pair)}
             if len(documents) != len(opened):
                 documents = None  # 모양이 다른 항목이 하나라도 있으면 읽지 못한 것으로 본다
-        with self._lock:
+        with self._locked():
             if documents is not None:
                 if key not in self._started:
                     # 재시작 전에 어느 문서에 카드가 떴는지 모르므로 처음 볼 때 열린 문서를 모두 보호한다.
@@ -336,7 +407,7 @@ class SecureInputs:
     def screen_allowed(self, ticket: int | None, document: Any) -> bool:
         """저장 직전에 부른다. 대기 중인 카드가 없고, 발급 세대가 ticket과 같고, 찍힌 문서가 표식에 없을 때만 참."""
         doc = _document(document)
-        with self._lock:
+        with self._locked():
             self._prune()
             return (type(ticket) is int and doc is not None and not self._items and self._generation == ticket
                     and doc[0] in self._started and doc not in self._marks)
@@ -366,12 +437,17 @@ class SecureInputs:
 
     def _close(self, request: SecureRequest, state: str) -> None:
         """카드를 닫는 유일한 곳. 고정한 대상·그림 키를 버린다. 보호 표식은 지우지 않는다."""
+        if request.mode == "screen":
+            if request.screen_sent and state != DONE:
+                state = UNCONFIRMED
+            self._closing.append((request, request.focus))
         request.state = state
         request.focus = None
         request.watch = None
         request.keys = None
         self._items.pop(request.id, None)
-        request.done.set()
+        if request.mode != "screen":
+            request.done.set()
 
     def _prune(self) -> None:
         now = self._clock()

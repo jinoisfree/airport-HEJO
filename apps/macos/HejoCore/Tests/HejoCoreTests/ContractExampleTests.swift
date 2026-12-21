@@ -251,6 +251,27 @@ let pluginCases: [String: ExampleCase] = [
     "secure-inputs-list-auth.json": .plugin {
         .model(["items": try await $0.secureInputs(topicID: "topic_example_1")])
     },
+    "secure-screen.json": .plugin {
+        let frame = try await $0.secureInputScreen(id: "sin_example_5")
+        #expect(frame.frameID == "frame_example_1" && frame.width == 1 && frame.height == 1)
+        return .verified
+    },
+    "secure-screen-click.json": .plugin {
+        try await $0.submitSecureScreen(id: "sin_example_5", frameID: "frame_example_1", x: 0.5, y: 0.5)
+        return .verified
+    },
+    "secure-screen-text.json": .plugin {
+        try await $0.submitSecureScreen(id: "sin_example_5", frameID: "frame_example_2", text: "example")
+        return .verified
+    },
+    "secure-screen-missing.json": .plugin(.code(404, "secure_input_not_found")) {
+        _ = try await $0.secureInputScreen(id: "sin_example_5")
+        return .verified
+    },
+    "secure-screen-stale.json": .plugin(.code(409, "secure_input_stale")) {
+        try await $0.submitSecureScreen(id: "sin_example_5", frameID: "frame_example_1", x: 0.5, y: 0.5)
+        return .verified
+    },
     "secure-input-picture.json": .plugin {
         let picture = try await $0.secureInputPicture(id: "sin_example_2")
         guard case .keys(let keys) = picture else { throw HejoError.decoding("키가 아니다") }
@@ -1584,7 +1605,7 @@ struct ContractExampleTests {
         }
     }
 
-    @Test("plugin/ HTTP 예시 330개로 PluginClient 요청·응답 재인코드와 오류 타입 확인")
+    @Test("plugin/ HTTP 예시 335개로 PluginClient 요청·응답 재인코드와 오류 타입 확인")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -1594,7 +1615,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 330)
+        #expect(checked == 335)
     }
 
     @Test("hermes/ 예시 13개를 HermesClient·PluginClient로 재생")
@@ -1613,14 +1634,14 @@ struct ContractExampleTests {
         #expect(checked == 13)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 338 + 이벤트 14 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 343 + 이벤트 14 + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(vaultCases).union(events).union(["events.sse"])
-        #expect(onDisk.count == 353)
+        #expect(onDisk.count == 358)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 14)
-        #expect(pluginCases.count == 330)
+        #expect(pluginCases.count == 335)
         #expect(vaultCases.count == 8)
         #expect(pluginCases.count + vaultCases.count + events.count + 1 == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")
@@ -1653,7 +1674,7 @@ struct ContractExampleTests {
             guard cells.count >= 2, cells[0].hasPrefix("`/") else { continue }
             rows.append((cells[1], String(cells[0].dropFirst().dropLast())))
         }
-        #expect(rows.count == 93, "경로 표 행 수")
+        #expect(rows.count == 95, "경로 표 행 수")
 
         var examples: [(method: String, path: String)] = []
         for name in Array(pluginCases.keys) + vaultCases {

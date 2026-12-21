@@ -174,6 +174,8 @@ struct SecureInputCard: View {
                     SecureInputPictureBody(center: center, item: item, sending: sending, expired: expired)
                 case .wait:
                     SecureInputWaitBody(center: center, item: item, sending: sending, expired: expired)
+                case .screen:
+                    SecureScreenCard(center: center, item: item, sending: sending, expired: expired)
                 }
                 if sending {
                     HStack(spacing: 6) {
@@ -198,6 +200,29 @@ struct SecureInputCard: View {
 }
 
 // MARK: 방식별 본문
+
+private struct SecureScreenCard: View {
+    let center: SecureInputCenter
+    let item: SecureInputRequest
+    let sending: Bool
+    let expired: Bool
+    @Local private var presented = false
+
+    var body: some View {
+        SecureInputActions {
+            SecureInputButton(title: "인증 화면 열기", primary: true, identifier: "chat.secureInput.openScreen") {
+                presented = true
+            }
+            .disabled(sending || expired || item.origin.isEmpty)
+            SecureInputButton(title: "취소", identifier: "chat.secureInput.cancel") { cancel(center, item) }
+                .disabled(sending)
+        }
+        .sheet(isPresented: $presented) {
+            SecureScreenView(center: center, item: item)
+        }
+        .onChange(of: item) { _, _ in presented = false }
+    }
+}
 
 /// 카드 버튼 줄. 좁은 라이트 창에서는 세로로 접는다.
 private struct SecureInputActions<Content: View>: View {

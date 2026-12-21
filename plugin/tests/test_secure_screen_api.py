@@ -1,0 +1,193 @@
+"""전용 인증 화면의 HTTP 경계와 카드 수명. 브라우저는 메모리 대역만 사용한다."""
+
+import asyncio
+import threading
+
+import pytest
+
+from harness import MOUNT_PREFIX, async_test, make_env
+from hejo_app.head.secure_input import SecureInputs, validate_result
+from hejo_app.head.secure_screen_protocol import ScreenStale, ScreenUnconfirmed
+
+
+class Screen:
+    origin = "https://example.com"
+
+    def __init__(self):
+        self.closed = 0
+        self.calls = []
+        self.latest = None
+        self.count = 0
+
+    def capture(self):
+        self.count += 1
+        self.latest = f"frame_{self.count}"
+        return {"frame_id": self.latest, "png": "image", "width": 2, "height": 3, "private": "hidden"}
+
+    def apply(self, body):
+        if body["frame_id"] != self.latest:
+            raise ScreenStale
+        self.latest = None
+        self.calls.append(body)
+
+    def close(self):
+        self.closed += 1
+
+
+def card(env, screen, *, live=lambda: True, mode="screen"):
+    service = env.runtime.service
+    service.head.scope.assign("atlas", "")
+    return service.secure_inputs.create(profile="atlas", topic_id="topic_1", session="session_1", mode=mode,
+                                        label="인증", focus=screen, live=live)
+
+
+@async_test
+async def test_screen_only_latest_once_and_explicit_done(hermes_home):
+    async with make_env(hermes_home) as env:
+        screen = Screen()
+        req = card(env, screen)
+        base = f"/secure-inputs/{req.id}"
+        path = base + "/screen"
+        assert (await env.get(base + "/picture")).status_code == 404
+        assert (await env.post(base, {"value": "secret"})).status_code == 400
+        assert (await env.get(path)).headers["cache-control"] == "no-store"
+        assert (await env.get(path)).json() == {"frame_id": "frame_2", "png": "image", "width": 2, "height": 3}
+        click = {"frame_id": "frame_2", "x": 0, "y": .99}
+        old = await env.post(path, dict(click, frame_id="frame_1"))
+        assert old.status_code == 409 and old.json()["error"]["code"] == "secure_input_stale"
+        assert (await env.post(path, click)).json() == {"applied": True}
+        assert (await env.post(path, click)).status_code == 409
+        text = {"frame_id": (await env.get(path)).json()["frame_id"], "text": "가🛫" * 32}
+        assert (await env.post(path, text)).json() == {"applied": True}
+        assert screen.calls == [click, text]
+        assert (await env.get("/topics/topic_1/secure-inputs")).json()["items"] == [req.item()]
+        assert (await env.post(base, {"action": "done"})).json() == {"state": "done"}
+        assert req.result() == validate_result('{"status":"done"}', "screen")
+        assert screen.closed == 1 and req.focus is None
+        assert (await env.get(path)).status_code == (await env.post(path, text)).status_code == 404
+
+
+@async_test
+async def test_screen_validation_before_apply(hermes_home):
+    async with make_env(hermes_home) as env:
+        screen = Screen()
+        path = f"/secure-inputs/{card(env, screen).id}/screen"
+        assert (await env.get(path, extra="1")).status_code == 400
+        frame = (await env.get(path)).json()["frame_id"]
+        good = {"frame_id": frame, "text": "secret"}
+        assert (await env.request("POST", path, body=good, query={"extra": "1"})).status_code == 400
+        for body in [[], {}, dict(good, frame_id=""), dict(good, x=0, y=0), dict(good, extra=0),
+                     *[dict(good, text=t) for t in ("", True, "a\n", "a" * 65, "\x7f")],
+                     *[{"frame_id": frame, "x": x, "y": 0} for x in (1, -.01, True, "0", None)]]:
+            response = await env.post(path, body)
+            assert response.status_code == 400 and response.json()["error"]["code"] == "invalid_request"
+            assert response.headers["cache-control"] == "no-store" and "secret" not in response.text
+        for raw in [r'{"frame_id":"f","text":"\ud800"}', '{"frame_id":"f","x":NaN,"y":0}',
+                    '{"frame_id":"f","text":"a","text":"b"}']:
+            assert (await env.client.post(MOUNT_PREFIX + path, content=raw)).status_code == 400
+        assert screen.calls == []
+        assert (await env.post(path, good)).status_code == 200
+        assert (await env.post(path.removesuffix("/screen") + "/cancel", {})).status_code == 200
+
+
+@pytest.mark.parametrize("reason", ["cancel", "expire", "lost", "abandon"])
+@pytest.mark.parametrize("sent", [False, True])
+def test_screen_disposal(reason, sent):
+    live = True
+    screen = Screen()
+    store = SecureInputs(clock=lambda: 0)
+    req = store.create(profile="atlas", session="s", topic_id="t", label="인증",
+                       mode="screen", focus=screen, live=lambda: live)
+    assert store.screen_live(req)
+    if sent:
+        frame = store.screen_action(req, None)
+        store.screen_action(req, {"frame_id": frame["frame_id"], "text": "secret"})
+    if reason == "cancel":
+        assert store.cancel(req.id)
+    elif reason == "expire":
+        req.expires = 0
+    elif reason == "lost":
+        live = False
+    else:
+        store.abandon(req)
+    assert not store.screen_live(req)
+    assert store.get(req.id) is None and screen.closed == 1 and req.done.is_set()
+    expected = {"cancel": "cancelled", "expire": "expired"}.get(reason, "failed")
+    assert store.wait(req) == {"status": "unconfirmed" if sent else expected}
+
+
+@async_test
+async def test_other_mode_and_lost_rights_during_capture(hermes_home):
+    async with make_env(hermes_home) as env:
+        screen = Screen()
+        path = f"/secure-inputs/{card(env, screen, mode='text').id}/screen"
+        assert (await env.get(path)).status_code == 404
+        assert (await env.post(path, {"frame_id": "f", "text": "secret"})).status_code == 404
+        live = threading.Event()
+        live.set()
+        req = card(env, screen, live=live.is_set)
+        capture = screen.capture
+
+        def revoke():
+            live.clear()
+            return capture()
+
+        screen.capture = revoke
+        response = await env.get(f"/secure-inputs/{req.id}/screen")
+        assert response.status_code == 404 and "image" not in response.text
+        assert screen.closed == 1 and not screen.calls
+
+
+@async_test
+async def test_close_failure_never_returns_done(hermes_home):
+    async with make_env(hermes_home) as env:
+        screen = Screen()
+        req = card(env, screen)
+        base = f"/secure-inputs/{req.id}"
+
+        def fail():
+            # 폐기 작업이 다른 요청의 잠금을 막지 않는다.
+            assert env.runtime.service.secure_inputs.get(req.id) is None
+            raise RuntimeError
+
+        screen.close = fail
+        response = await env.post(base, {"action": "done"})
+        assert response.status_code == 404
+        assert req.done.is_set() and req.result() == {"status": "failed"}
+
+
+@pytest.mark.parametrize("reason", ["cancel", "unknown", "error"])
+@async_test
+async def test_screen_concurrent_input_and_late_result(hermes_home, caplog, reason):
+    async with make_env(hermes_home) as env:
+        screen = Screen()
+        req = card(env, screen)
+        base = f"/secure-inputs/{req.id}"
+        path = base + "/screen"
+        body = {"frame_id": (await env.get(path)).json()["frame_id"], "text": "sensitive-value"}
+        started, release = threading.Event(), threading.Event()
+
+        def slow_apply(data):
+            screen.calls.append(data)
+            started.set()
+            assert release.wait(3)
+            if reason == "unknown":
+                raise ScreenUnconfirmed(data)
+            if reason == "error":
+                raise RuntimeError(data)
+
+        screen.apply = slow_apply
+        task = asyncio.create_task(env.post(path, body))
+        try:
+            assert await asyncio.to_thread(started.wait, 2)
+            assert (await env.post(path, body)).status_code == 404
+            assert (await env.post(base, {"action": "done"})).status_code == 404
+            if reason == "cancel":
+                assert (await env.post(base + "/cancel", {})).status_code == 200
+        finally:
+            release.set()
+        response = await task
+        assert response.status_code == 409 and response.json()["error"]["code"] == "secure_input_unconfirmed"
+        assert body["text"] not in response.text + caplog.text
+        assert (await env.post(path, body)).status_code == 404
+        assert screen.calls == [body] and screen.closed == 1 and req.result() == {"status": "unconfirmed"}

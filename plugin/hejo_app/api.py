@@ -35,7 +35,8 @@ class HejoRoute(APIRoute):
         async def handler(request: Request) -> Response:
             sensitive = self.endpoint in (device_exchange, send_message, browser_preview, browser_preview_click,
                                           browser_preview_keypad, list_secure_inputs, submit_secure_input,
-                                          secure_input_picture, cancel_secure_input, agent_photo_request, finance, vault, recall_action, get_claude_memory, put_claude_memory,
+                                          secure_input_picture, secure_input_screen, cancel_secure_input,
+                                          agent_photo_request, finance, vault, recall_action, get_claude_memory, put_claude_memory,
                                           discover_claude_memory, list_claude_items, get_claude_item, read_attachment_image)
             try:
                 response = await original(request)
@@ -386,7 +387,7 @@ async def list_secure_inputs(request: Request) -> Response:
     profile = head.scope.head() if head is not None else None
     if store is None or not profile:
         return _ok({"items": []})
-    return _ok({"items": store.list(_p(request, "topic_id"), profile)})
+    return _ok({"items": await asyncio.to_thread(store.list, _p(request, "topic_id"), profile)})
 
 
 def _secure_pending(store, head, request_id: str):
@@ -398,7 +399,7 @@ def _secure_pending(store, head, request_id: str):
 
 
 _SECURE_BODY_FIELDS = ({"value"}, {"keys"}, {"action"})
-_SECURE_BODY_MODE = {"value": ("text", "keypad"), "keys": ("picture",), "action": ("wait",)}
+_SECURE_BODY_MODE = {"value": ("text", "keypad"), "keys": ("picture",), "action": ("wait", "screen")}
 
 
 def _secure_body(pending, body: dict) -> Any:
@@ -439,7 +440,7 @@ async def submit_secure_input(request: Request) -> Response:
         raise errors.invalid_request("요청 본문의 항목을 확인하세요.", "body")
     store, head = _secure_store()
     request_id = _p(request, "secure_input_id")
-    pending = _secure_pending(store, head, request_id)
+    pending = await asyncio.to_thread(_secure_pending, store, head, request_id)
     if pending is None:
         raise _secure_not_found()
     value = _secure_body(pending, body)
@@ -449,9 +450,9 @@ async def submit_secure_input(request: Request) -> Response:
         if claimed is not None:  # 확인한 요청과 다른 요청을 선점했으면(있을 수 없는 경우) 아무것도 하지 않고 닫는다
             store.finish(claimed, FAILED)
         raise _secure_not_found()
-    if claimed.mode == "wait":
+    if claimed.mode in ("wait", "screen"):
         # 대기 카드의 완료는 브라우저에 아무것도 넣지 않는다.
-        if store.finish(claimed, DONE) == DONE:
+        if await asyncio.to_thread(store.finish, claimed, DONE) == DONE:
             return _ok({"state": DONE})
         raise _secure_not_found()
     # 선점 이후에는 전송 전 거절을 확인한 경우에만 미입력이라고 알린다.
@@ -487,6 +488,54 @@ async def submit_secure_input(request: Request) -> Response:
     raise errors.ApiError(409, "secure_input_unconfirmed", "입력됐는지 확인할 수 없습니다. 다시 보내지 마세요.", {})
 
 
+async def _screen_body(request: Request) -> dict:
+    """값·좌표를 오류에 싣지 않고 중복 키도 거부한다."""
+    try:
+        pairs = json.loads(await request.body(), object_pairs_hook=tuple)
+        if isinstance(pairs, tuple):
+            body = dict(pairs)
+            frame = body.get("frame_id")
+            if len(body) == len(pairs) and isinstance(frame, str) and frame and frame.isprintable():
+                if set(body) == {"frame_id", "text"} and isinstance(body["text"], str) and _secure_text(body["text"]):
+                    return body
+                if set(body) == {"frame_id", "x", "y"} and all(
+                        type(v) in (int, float) and 0 <= v < 1 for v in (body["x"], body["y"])):
+                    return body
+    except (ValueError, RecursionError):
+        pass
+    raise errors.invalid_request("화면 입력 형식을 확인하세요.", "body")
+
+
+@router.get("/secure-inputs/{secure_input_id}/screen", include_in_schema=False)
+@router.post("/secure-inputs/{secure_input_id}/screen", include_in_schema=False)
+async def secure_input_screen(request: Request) -> Response:
+    from .head.secure_screen_protocol import ScreenStale, ScreenUnconfirmed
+
+    if request.scope.get("query_string"):
+        raise errors.invalid_request("화면 입력은 쿼리를 받지 않습니다.", "query")
+    body = await _screen_body(request) if request.method == "POST" else None
+    store, head = _secure_store()
+    request_id = _p(request, "secure_input_id")
+    pending = await asyncio.to_thread(_secure_pending, store, head, request_id)
+    if pending is None or pending.mode != "screen":
+        raise _secure_not_found()
+    try:
+        result = await asyncio.to_thread(store.screen_action, pending, body)
+    except ScreenStale:
+        if body is None:
+            raise _secure_not_found() from None
+        raise errors.ApiError(409, "secure_input_stale", "입력 대상이 바뀌어 보내지 않았습니다.", {}) from None
+    except ScreenUnconfirmed:
+        raise errors.ApiError(409, "secure_input_unconfirmed", "입력됐는지 확인할 수 없습니다. 다시 보내지 마세요.", {}) from None
+    if result is None:
+        raise _secure_not_found()
+    if body is None:
+        if await asyncio.to_thread(_secure_pending, store, head, request_id) is not pending:
+            raise _secure_not_found()
+        return _ok({key: result[key] for key in ("frame_id", "png", "width", "height")})
+    return _ok(result)
+
+
 @router.get("/secure-inputs/{secure_input_id}/picture", include_in_schema=False)
 async def secure_input_picture(request: Request) -> Response:
     """그림 숫자판의 키 그림 `{keys}`(발급 때 고정, 재조회로 갱신하지 않음) 또는 `image: true` 대기 카드의 표시 그림 `{image}`
@@ -497,7 +546,7 @@ async def secure_input_picture(request: Request) -> Response:
         raise errors.invalid_request("그림 조회는 쿼리를 받지 않습니다.", "query")
     store, head = _secure_store()
     request_id = _p(request, "secure_input_id")
-    pending = _secure_pending(store, head, request_id)
+    pending = await asyncio.to_thread(_secure_pending, store, head, request_id)
     if pending is None:
         raise _secure_not_found()
     if pending.mode == "picture":
@@ -528,7 +577,7 @@ async def cancel_secure_input(request: Request) -> Response:
     if await _optional_body(request) not in (None, {}):
         raise errors.invalid_request("보안 입력 취소는 본문 항목을 받지 않습니다.", "body")
     store, _head = _secure_store()
-    if store is None or not store.cancel(_p(request, "secure_input_id")):
+    if store is None or not await asyncio.to_thread(store.cancel, _p(request, "secure_input_id")):
         raise _secure_not_found()
     return _ok({"state": "cancelled"})
 

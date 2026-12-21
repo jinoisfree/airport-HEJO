@@ -37,7 +37,7 @@ EXCLUDED_HTTP = {"events-subscribe.json", "app-release-archive-ok.json"}
 # tab-stop·status-tab·archived-message 409·tab-not-found 404)와 금융 총괄 대화 V7.4의 순증 2개, 헤드·고용 템플릿 V7.5의 43개,
 # 개발실 사진 3개(message-images·image·image-not-found 404), 보낸 사진 읽기 3개(attachments-get-image-ok·not-found 404·not-image 400)를 더했다.
 # Claude 앱 가져오기와 주제·개발실 작업 삭제 및 재전송 예시 7개, 능동 헤드 V7.8의 7개를 더했다(0.8.0 릴리스 통합).
-EXPECTED_HTTP_EXAMPLES = 338  # 보안 입력 전송 전 제한과 결과 불명, 통합 인증의 그림·대기 카드 7개, 능동 헤드 7개 포함
+EXPECTED_HTTP_EXAMPLES = 343  # 전용 인증 화면 5개 포함
 # 통합 인증 예시가 쓰는 카드(예시 id → 모드). 그 밖의 secure-input 예시는 기존처럼 sin_example_1 글자 카드다.
 SECURE_EXAMPLE_CARDS = {"secure-input-picture.json": "picture", "secure-input-submit-picture.json": "picture",
                         "secure-input-done.json": "wait", "secure-input-mode-mismatch.json": "wait",
@@ -106,7 +106,7 @@ def test_registered_routes_equal_contract_route_table():
     """라우터가 실제로 등록한 (메서드, 경로)와 계약 4절 경로 표가 양방향으로 같다(1단계 C7이 못 잡는 행 삭제 보완)."""
     table = contract_route_table()
     registered = registered_routes()
-    assert len(table) == 93  # 보낸 사진 읽기 GET, 73차 미리보기 누르기·키패드 POST, 75차 보안 입력 3경로, 83차 그림 조회, 능동 헤드 2경로 포함
+    assert len(table) == 95  # 전용 인증 화면 GET·POST 포함
     assert registered - table == set(), f"계약 표에 없는 경로가 등록됨: {sorted(registered - table)}"
     assert table - registered == set(), f"등록되지 않은 계약 경로: {sorted(table - registered)}"
 
@@ -137,6 +137,30 @@ async def _prepare(env: Env, name: str) -> None:
         preview._shots[("topic_example_1", "dlv_example_31")] = _Shot(
             "frm_example_1", owner, "http://127.0.0.1:9", target, "ws://127.0.0.1:9/devtools/page/x", 800, 600,
             preview._clock())
+    elif name.startswith("secure-screen"):
+        from hejo_app.head.secure_screen_protocol import ScreenStale
+
+        class Screen:
+            origin = "https://example.com"
+
+            def capture(self):
+                return json.loads((PLUGIN_EXAMPLES / "secure-screen.json").read_text())["response"]
+
+            def apply(self, body):
+                if name == "secure-screen-stale.json":
+                    raise ScreenStale
+
+            def close(self):
+                pass
+
+        env.runtime.service.head.scope.assign("atlas", "")
+        if name != "secure-screen-missing.json":
+            secure = env.runtime.service.secure_inputs
+            card = secure.create(profile="atlas", session="sess_example", topic_id="topic_example_1",
+                                 mode="screen", label="인증", focus=Screen(), live=lambda: True)
+            secure._items.pop(card.id)
+            card.id = "sin_example_5"
+            secure._items[card.id] = card
     elif name in SECURE_EXAMPLE_CARDS:
         _prepare_auth_cards(env, name)
     elif name.startswith("secure-input"):
@@ -609,7 +633,7 @@ async def replay(name: str, ex: dict[str, Any], tmp_home: Path) -> list[str]:
         if name.startswith(("agent-photo-", "browser-preview-", "device-")):
             assert response.headers.get("cache-control") == "no-store", name
             assert response.json() == ex["response"], name
-        if name.startswith("secure-input"):
+        if name.startswith(("secure-input", "secure-screen")):
             assert response.headers.get("cache-control") == "no-store", name
             if name in ("secure-inputs-list.json", "secure-inputs-list-auth.json"):
                 items = response.json()["items"]

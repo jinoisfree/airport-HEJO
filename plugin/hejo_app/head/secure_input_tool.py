@@ -47,7 +47,9 @@ AUTH_GUIDANCE = (
 )
 INPUT_GUIDANCE = (
     "OTP·인증번호·결제 비밀번호를 채팅으로 묻거나 받지 마세요. "
-    "글자는 입력 칸을 눌러 커서를 둔 뒤 mode=text로, 화면 숫자판이 보이면 mode=keypad로 준비하세요. "
+    "사용자가 사이트에서 직접 조작해야 하면 입력 칸에 커서를 두거나 숫자판을 열고 작업 탭 확인 직후 mode=screen을 우선 요청하세요. "
+    "전용 인증 화면을 열 수 없거나 격리에 실패하면 중지하세요. 실패 원인을 단정하거나 일반 미리보기·기존 카드로 자동 전환하지 마세요. "
+    "기존 카드 방식에서는 글자는 입력 칸을 눌러 커서를 둔 뒤 mode=text로, 화면 숫자판이 보이면 mode=keypad로 준비하세요. "
     "사용자가 휴대폰·메일·QR 등 다른 곳에서 하는 인증은 mode=wait로 요청하고, 보여 줄 QR·확인 숫자 요소가 있으면 "
     "show에 그 요소 하나의 CSS 선택자를 주세요. "
     "같은 기본 브라우저 세션에서 browser_exec의 code에 아래 두 줄만 넣어 단독 실행하세요.\n"
@@ -55,9 +57,10 @@ INPUT_GUIDANCE = (
     f"성공 직후 다른 도구 없이 {TOOLSET}(mode, label)로 보안 입력 카드를 한 번 요청하세요. "
     "이 도구를 tool_call로 불러야 하면 형식 확인(tool_search·tool_describe)은 작업 탭 확인 전에 끝내고, "
     "확인 성공 직후에는 tool_call로 이 도구 하나만 호출하세요. 카드마다 작업 탭 확인을 새로 하세요. "
-    "작업 탭 식별자를 답변에 쓰지 말고 사용자에게 직접 입력을 맡기지 마세요. "
+    "작업 탭 식별자를 답변에 쓰지 말고 일반 미리보기에서 사용자에게 입력을 요청하지 마세요. "
     "label에는 값 없이 짧은 설명만 쓰세요. 입력한 값은 화면이나 페이지에서 다시 읽지 마세요. "
-    "entered일 때만 다음 단계로 진행하세요. 글자 입력 또는 버튼 누름만 확인된 상태이며 결제 승인을 대신하지 않습니다. "
+    "text·keypad는 entered일 때만 다음 단계로 진행하세요. 글자 입력 또는 버튼 누름만 확인된 상태이며 결제 승인을 대신하지 않습니다. "
+    "screen의 done은 사용자가 조작을 마쳤다는 뜻입니다. 비밀이 없는 결과만 확인하고 결제나 인증을 반복하지 마세요. "
     "wait의 done도 대기가 끝났다는 뜻일 뿐이므로 페이지에서 결과를 직접 확인하세요. "
     "그 밖의 결과는 모두 중지하세요. unconfirmed는 일부 또는 전부 입력됐을 수 있으므로 미입력으로 알리거나 다시 보내지 마세요. "
     "자동으로 재요청하지 마세요. entered·done 밖의 결과 뒤 새 요청은 사용자가 새로 지시한 경우에만 하세요. "
@@ -69,10 +72,10 @@ INPUT_GUIDANCE = (
 TOOL_SCHEMA = {
     "name": TOOLSET,
     "description": (
-        "HEJO가 보안 입력 카드로 받은 값을 브라우저에 직접 입력하거나(text·keypad), 사용자가 다른 곳에서 하는 인증을 "
+        "사용자가 전용 인증 화면을 직접 조작하거나(screen), HEJO가 카드로 받은 값을 입력하거나(text·keypad), 다른 곳에서 하는 인증을 "
         "기다립니다(wait). 텍스트 입력 칸에 커서가 없으면 text 요청은 즉시 failed입니다. show는 wait에만 씁니다. "
         "사용자가 입력하거나 완료·취소하거나 300초가 지날 때까지 기다린 뒤 status를 돌려줍니다. entered에만 length가 있고, "
-        "done은 wait에서만 나오며 인증 성공을 뜻하지 않습니다. "
+        "done은 screen·wait에서만 나오며 인증 성공을 뜻하지 않습니다. "
         f"{INPUT_GUIDANCE}"
     ),
     "parameters": {
@@ -162,14 +165,31 @@ def handle(service: Any, profile: str, session: str, args: Any, *, delivery_id: 
         if not topic or not live():
             return failed(stage)
         mode, label, show = parsed
-        stage = "cdp"
-        url = (cdp_url_for or browser_cdp.cdp_url_for)(profile)
-        if not url:
-            return failed(stage)
-        # 탭 증명의 최상위 프레임은 Chromium에서 탭 대상 id와 같다. 이 문서를 보호 표식으로 남긴다(설계 4.6).
-        document = (url, binding[0], binding[1])
-        card = dict(profile=profile, session=session, topic_id=topic, label=label, live=authorized, document=document)
-        if mode == "wait":
+        card = dict(profile=profile, session=session, topic_id=topic, label=label, live=authorized)
+        if mode != "screen":
+            stage = "cdp"
+            url = (cdp_url_for or browser_cdp.cdp_url_for)(profile)
+            if not url:
+                return failed(stage)
+            # 탭 증명의 최상위 프레임은 Chromium에서 탭 대상 id와 같다. 이 문서를 보호 표식으로 남긴다(설계 4.6).
+            card["document"] = (url, binding[0], binding[1])
+        if mode == "screen":
+            stage = "screen"
+            request = None
+
+            def current():
+                return authorized() if request is None else store.screen_live(request)
+
+            screen = service.secure_screens.claim(profile, session, delivery_id, binding, current)
+            if screen is None:
+                return failed(stage)
+            stage = "card"
+            try:
+                request = store.create(mode="screen", focus=screen, **card)
+            finally:
+                if request is None:
+                    screen.close()
+        elif mode == "wait":
             from . import auth_watch
 
             stage = "watch"

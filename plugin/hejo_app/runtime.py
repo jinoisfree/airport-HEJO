@@ -115,6 +115,7 @@ class Runtime:
             return 0
 
     async def shutdown(self) -> None:
+        await asyncio.to_thread(self.service.secure_screens.shutdown)
         if self.secure_listener is not None:
             self.runner.secure_input_listener = None
             await asyncio.to_thread(self.secure_listener.close)
@@ -194,6 +195,9 @@ def build_runtime(
     head = _build_head(store, runner, clock, service)
     engine.head = service.head = head
     from .head.secure_input import SecureInputs
+    from .head.secure_screen_protocol import SecureScreens
+
+    service.secure_screens = SecureScreens()
     service.secure_inputs = SecureInputs()  # 75차 보안 입력 요청(메모리만)
     engine.secure_inputs = service.secure_inputs  # 검색 결과 사진의 인증 화면 보호(설계 4.6)
     from .head.vault_requests import VaultRequests

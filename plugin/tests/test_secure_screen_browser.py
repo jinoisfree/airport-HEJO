@@ -1,0 +1,195 @@
+"""로컬 시험 페이지와 전용 Chromium 파이프로 실제 화면과 전송 여부를 확인한다."""
+
+import base64
+import os
+import struct
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+from hejo_app.head import secure_screen
+from hejo_app.head.secure_browser_broker import SecureBrowserBroker
+from hejo_app.head.secure_browser_runtime import SecureBrowserRuntime
+from hejo_app.head.secure_screen_protocol import ScreenStale, ScreenUnconfirmed
+
+
+class Page(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        if self.path == "/child":
+            self.wfile.write(b"""<body style="margin:0"><input style="width:100px;height:80px"
+                oninput="parent.postMessage(event.data.length,'*')">""")
+            return
+        self.wfile.write(b"""<!doctype html><style>
+            body {margin:0} iframe {border:0;display:block;width:200px;height:100px}
+            input {width:180px;height:40px}
+        </style>
+        <script>var hits=0;</script>
+        <iframe srcdoc="<body style='margin:0'><canvas width=200 height=100
+            onclick='if(event.isTrusted)parent.hits++' style='background:red'></canvas>"></iframe>
+        <input id=field>""")
+
+
+@pytest.fixture
+def page():
+    executable = os.environ.get("HEJO_TEST_BROWSER")
+    if not executable:
+        pytest.skip("시험용 Chromium 미지정. 실제 화면 시험 미실행")
+    with ThreadingHTTPServer(("127.0.0.1", 0), Page) as server:
+        origin = f"http://127.0.0.1:{server.server_port}"
+        worker = threading.Thread(target=server.serve_forever, args=(0.05,))
+        browser = SecureBrowserRuntime(executable)
+        worker.start()
+        try:
+            broker = SecureBrowserBroker(browser, test_origin=origin)
+            ai = broker.connect_ai()
+            target = ai.open(origin + "/login")
+            session = browser.call("Target.attachToTarget", {"targetId": target, "flatten": True})["sessionId"]
+
+            def evaluate(expression):
+                return browser.call("Runtime.evaluate", {
+                    "expression": expression, "returnByValue": True,
+                }, session)["result"].get("value")
+
+            until = time.monotonic() + 5
+            while not evaluate("document.readyState==='complete' && !!document.getElementById('field')"):
+                assert time.monotonic() < until
+                time.sleep(0.01)
+            revoked = threading.Event()
+            screen = secure_screen.SecureScreen(broker, ai.binding(target), lambda: not revoked.is_set())
+            assert screen.origin == origin
+            yield screen, evaluate, broker, revoked
+        finally:
+            browser.close()
+            server.shutdown()
+            worker.join()
+
+
+def click(frame, y=50):
+    return {"frame_id": frame["frame_id"], "x": 50 / frame["width"], "y": y / frame["height"]}
+
+
+def test_pixels_trusted_iframe_canvas_click_and_text(page):
+    screen, evaluate, _, _ = page
+    frame = screen.capture()
+    assert struct.unpack_from(">II", base64.b64decode(frame["png"]), 16) == (frame["width"], frame["height"])
+    screen.apply(click(frame))
+    assert evaluate("hits") == 1
+    with pytest.raises(ScreenStale):
+        screen.apply({"frame_id": screen.capture()["frame_id"], "text": "ignored"})
+    screen.apply(click(screen.capture(), 120))
+    editable = screen.capture()
+    time.sleep(0.6)  # 커서가 한 번 깜박이는 동안에도 같은 화면이어야 한다.
+    screen.apply({"frame_id": editable["frame_id"], "text": "가1"})
+    assert evaluate("field.value") == "가1"
+
+
+def test_changed_focus_never_receives_text(page):
+    screen, evaluate, _, _ = page
+    screen.apply(click(screen.capture(), 120))
+    frame = screen.capture()
+    evaluate("field.replaceWith(field.cloneNode()); field.focus()")
+    with pytest.raises(ScreenStale):
+        screen.apply({"frame_id": frame["frame_id"], "text": "ignored"})
+    assert evaluate("field.value") == ""
+
+
+def test_other_origin_focused_child(page):
+    screen, evaluate, _, _ = page
+    evaluate("""
+        window.onmessage = event => { window.received = event.data; };
+        const child = document.querySelector('iframe');
+        child.onload = () => { window.loaded = true; };
+        child.src = location.origin.replace('127.0.0.1', 'localhost') + '/child';
+        child.removeAttribute('srcdoc');
+    """)
+    until = time.monotonic() + 5
+    while not evaluate("window.loaded"):
+        assert time.monotonic() < until
+        time.sleep(0.01)
+    screen.apply(click(screen.capture()))
+    screen.apply({"frame_id": screen.capture()["frame_id"], "text": "가1"})
+    until = time.monotonic() + 3
+    while evaluate("window.received") is None:
+        assert time.monotonic() < until
+        time.sleep(0.01)
+    assert evaluate("window.received") == 2
+
+
+def test_latest_only_once_under_contention(page):
+    screen, evaluate, _, _ = page
+    old, current = screen.capture(), screen.capture()
+    with pytest.raises(ScreenStale):
+        screen.apply(click(old))
+    with ThreadPoolExecutor(2) as pool:
+        results = [pool.submit(screen.apply, click(current)) for _ in range(2)]
+    assert sum(isinstance(result.exception(), ScreenStale) for result in results) == 1
+    assert evaluate("hits") == 1
+
+
+@pytest.mark.parametrize("change", [
+    "document.body.style.background='green'",
+    "history.pushState(null,'','/other')",
+    "frames[0].location.reload()",
+])
+def test_stale_never_sends(page, change):
+    screen, evaluate, _, _ = page
+    frame = screen.capture()
+    evaluate(change)
+    with pytest.raises(ScreenStale):
+        screen.apply(click(frame))
+    assert evaluate("hits") == 0
+
+
+def test_expired_or_revoked(page, monkeypatch):
+    screen, evaluate, _, revoked = page
+    with monkeypatch.context() as patch:
+        patch.setattr(secure_screen, "_FRAME_SECONDS", 0)
+        frame = screen.capture()
+        with pytest.raises(ScreenStale):
+            screen.apply(click(frame))
+    frame = screen.capture()
+    revoked.set()
+    with pytest.raises(PermissionError):
+        screen.apply(click(frame))
+    assert evaluate("hits") == 0
+
+
+def test_close_interrupts_press_without_retry(page, monkeypatch):
+    screen, _, broker, _ = page
+    frame = screen.capture()
+    pressed = threading.Event()
+    resume = threading.Event()
+    sent = []
+    call = broker.user_cdp
+
+    def pause(token, method, params=None, session_id=None):
+        response = call(token, method, params, session_id)
+        if method == "Input.dispatchMouseEvent":
+            sent.append(params["type"])
+            pressed.set()
+            assert resume.wait(3)
+        return response
+
+    monkeypatch.setattr(broker, "user_cdp", pause)
+    with ThreadPoolExecutor(1) as pool:
+        future = pool.submit(screen.apply, click(frame))
+        try:
+            assert pressed.wait(3)
+            screen.close()
+            screen.close()
+        finally:
+            resume.set()
+        with pytest.raises(ScreenUnconfirmed):
+            future.result()
+    assert sent == ["mousePressed"]
+    with pytest.raises(PermissionError):
+        screen.capture()

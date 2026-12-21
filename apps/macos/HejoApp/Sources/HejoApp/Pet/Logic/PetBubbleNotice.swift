@@ -235,6 +235,7 @@ struct PetNoticeEngine {
         switch mode {
         case .text: return "인증번호 입력"
         case .keypad: return "숫자판 입력"
+        case .screen: return "인증 화면 열기"
         case .picture: return "그림 숫자판 입력"
         case .wait: return "인증 대기"
         }

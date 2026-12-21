@@ -8,6 +8,8 @@ public enum SecureInputMode: String, Sendable, Equatable, Codable {
     case keypad
     case picture
     case wait
+    /// 전용 화면에서 사용자가 직접 조작하고 명시적으로 끝낸다.
+    case screen
 }
 
 /// 헤드가 요청한 보안 입력 한 건(계약 6절 **보안 입력 카드**). 값은 담지 않는다.
@@ -72,7 +74,7 @@ public struct SecureInputRequest: Sendable, Equatable, Identifiable, Codable {
     }
 
     /// 보내기 전 값 형식 검사(계약: `text`는 제어 문자 없는 1~64자, `keypad`는 `^[0-9]{1,12}$`).
-    /// `picture`·`wait`는 값을 받지 않으므로 늘 거짓이다. 값 자체는 어디에도 남기지 않는다.
+    /// `picture`·`wait`·`screen`은 일반 값 제출을 받지 않는다.
     public static func isValidValue(_ value: String, mode: SecureInputMode) -> Bool {
         let scalars = value.unicodeScalars
         switch mode {
@@ -80,7 +82,7 @@ public struct SecureInputRequest: Sendable, Equatable, Identifiable, Codable {
             return (1...64).contains(scalars.count) && isPrintable(value)
         case .keypad:
             return (1...12).contains(scalars.count) && scalars.allSatisfy { ("0"..."9").contains($0) }
-        case .picture, .wait:
+        case .picture, .wait, .screen:
             return false
         }
     }
@@ -322,7 +324,7 @@ extension PluginClient {
         try await postSecureInput(id: id, body: try HTTPCore.encodeBody(["keys": keys.map(\.id)]), expected: "entered")
     }
 
-    /// 대기 카드(`wait`)를 끝낸다. 성공은 정확히 `{"state":"done"}`뿐이다. 인증 성공을 뜻하지 않는다.
+    /// 대기 카드와 전용 인증 화면을 끝낸다. 성공은 정확히 `{"state":"done"}`뿐이다. 인증 성공을 뜻하지 않는다.
     public func finishSecureInput(id: String) async throws {
         try await postSecureInput(id: id, body: try HTTPCore.encodeBody(["action": "done"]), expected: "done")
     }
@@ -346,7 +348,7 @@ extension PluginClient {
     }
 
     /// `no-store`를 싣고 리디렉션을 따르지 않는 전송으로 보낸다.
-    private func sendSecureInput(method: String, path: String, body: Data?) async throws -> HTTPResponse {
+    func sendSecureInput(method: String, path: String, body: Data?) async throws -> HTTPResponse {
         var request = try core.makeRequest(method: method, path: path, body: body)
         request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
         try Task.checkCancellation()

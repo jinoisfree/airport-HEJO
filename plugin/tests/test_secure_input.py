@@ -399,8 +399,8 @@ def test_tool_handler_identity_matches_head_tool(monkeypatch):
     assert handler({"mode": "text", "label": "x"}, session_id="s") == '{"status":"failed"}'
     assert seen == [("atlas", "s", {"mode": "text", "label": "x"})]
     assert secure_input_tool.TOOL_SCHEMA["parameters"]["additionalProperties"] is False
-    # 계약 6절(통합 인증): 헤드가 요청하는 모드는 text·keypad·wait이고 picture는 서버가 정한다.
-    assert secure_input_tool.TOOL_SCHEMA["parameters"]["properties"]["mode"]["enum"] == ["text", "keypad", "wait"]
+    # picture는 계속 서버만 정한다. screen은 별도 격리 작업에 한해 요청할 수 있다.
+    assert secure_input_tool.TOOL_SCHEMA["parameters"]["properties"]["mode"]["enum"] == ["text", "keypad", "wait", "screen"]
     assert set(secure_input_tool.TOOL_SCHEMA["parameters"]["properties"]) == {"mode", "label", "show"}
 
 
