@@ -1,0 +1,18 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/secure-inputs/sin_example_5/screen",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1"
+    }
+  },
+  "status": 404,
+  "response": {
+    "error": {
+      "code": "secure_input_not_found",
+      "message": "보안 입력 요청이 없거나 이미 끝났습니다.",
+      "details": {}
+    }
+  }
+}
