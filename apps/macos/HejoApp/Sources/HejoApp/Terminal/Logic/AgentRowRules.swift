@@ -1,5 +1,6 @@
 // 채팅 직원 메시지 행의 순수 규칙(hejo-v1-3): 머리줄 치수, 글 말풍선을 그릴지, 말풍선 안 상태 글.
 import CoreGraphics
+import Foundation
 import HejoCore
 
 enum AgentRowRules {
@@ -14,6 +15,11 @@ enum AgentRowRules {
     /// 끝난·실패한·중단된 답은 글이 비어도 그린다(상태 글이 말풍선 안에 보인다).
     static func showsTextBubble(for message: Message) -> Bool {
         !(message.state == .streaming && CustomerCardRules.fallbackText(for: message).isEmpty)
+    }
+
+    /// 머리줄에 답 복사 아이콘을 보일지. 직원 답이고 본문 글이 공백·줄바꿈만이 아닐 때만 보인다(상태·평가 가능 여부와 무관).
+    static func showsCopyButton(for message: Message) -> Bool {
+        message.authorKind == .agent && !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     /// 말풍선 안 상태 글. 진행 중에는 작업 줄(WorkLine)이 진행 상태를 보여 주므로 없다.

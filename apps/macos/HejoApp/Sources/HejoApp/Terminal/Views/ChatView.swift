@@ -600,6 +600,7 @@ struct MessageBodyText: View {
 
 struct MessageRow: View {
     @Local private var rating = AnswerRatingModel()
+    @Local private var copyFeedback = MessageCopyFeedback()
     @Environment(\.isLightTerminal) private var light
     let message: Message
     let members: [Member]
@@ -652,6 +653,10 @@ struct MessageRow: View {
                     .lineLimit(1)
                 if AnswerRatingModel.canRate(message) {
                     AnswerRatingView(message: message, model: model, rating: rating)
+                        .fixedSize()
+                }
+                if AgentRowRules.showsCopyButton(for: message) {
+                    MessageCopyButton(message: message, model: model, feedback: copyFeedback)
                         .fixedSize()
                 }
             }
