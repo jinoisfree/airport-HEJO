@@ -114,9 +114,13 @@ public enum SecureScreenState: Sendable, Equatable, CustomStringConvertible, Cus
         }
     }
 
-    fileprivate static func decode(_ body: Data) -> Self? {
-        guard body.count <= 32 * 1024 * 1024 else { return nil }
-        return try? JSONDecoder().decode(Response.self, from: body).state
+    fileprivate static let maxBytes = 32 * 1024 * 1024
+
+    fileprivate static func decode(_ body: Data) throws -> Self {
+        guard body.count <= maxBytes, let response = try? JSONDecoder().decode(Response.self, from: body) else {
+            throw HejoError.decoding("전용 인증 화면 형식 오류")
+        }
+        return response.state
     }
 }
 
@@ -176,10 +180,14 @@ extension PluginClient {
     public func secureInputScreenState(id: String, control: SecureScreenControl) async throws -> SecureScreenState {
         let body = try await sendScreen(id: id, body: nil, control: control)
         try Task.checkCancellation()
-        guard let state = SecureScreenState.decode(body) else {
-            throw HejoError.decoding("전용 인증 화면 형식 오류")
-        }
-        return state
+        return try SecureScreenState.decode(body)
+    }
+
+    public func secureScreenStream(
+        id: String, control: SecureScreenControl
+    ) async throws -> AsyncThrowingStream<SecureScreenState, Error> {
+        try await screenStream(path: screenPath(id), proof: control.header(for: id),
+                               maxBytes: SecureScreenState.maxBytes, decode: SecureScreenState.decode)
     }
 
     public func approveSecureScreen(id: String, confirmationID: String, control: SecureScreenControl) async throws {
@@ -232,9 +240,13 @@ extension PluginClient {
         }
     }
 
+    private func screenPath(_ id: String) -> String {
+        "/secure-inputs/\(pathSegment(id))/screen"
+    }
+
     private func sendScreen(id: String, body: Data?, control: SecureScreenControl) async throws -> Data {
         let response = try await sendSecureInput(
-            method: body == nil ? "GET" : "POST", path: "/secure-inputs/\(pathSegment(id))/screen", body: body,
+            method: body == nil ? "GET" : "POST", path: screenPath(id), body: body,
             proof: control.header(for: id))
         try Self.requireScreenNoStore(response)
         return response.body

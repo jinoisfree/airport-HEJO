@@ -7,6 +7,33 @@ import Testing
 
 @testable import HejoApp
 
+@MainActor
+private final class HelpStreamServer: HTTPTransport {
+    let server = MockHejoServer()
+    private let stream = AsyncThrowingStream<Data, Error>.makeStream()
+    private(set) var opened = 0
+
+    func disconnect() {
+        stream.continuation.finish(throwing: URLError(.networkConnectionLost))
+    }
+
+    func send(_ request: URLRequest) async throws -> HTTPResponse {
+        try await server.send(request)
+    }
+
+    func openStream(_ request: URLRequest) async throws -> HTTPStream {
+        #expect(request.value(forHTTPHeaderField: "Accept") == "application/x-ndjson")
+        opened += 1
+        return HTTPStream(status: 200, headers: ["Content-Type": "application/x-ndjson", "Cache-Control": "no-store"],
+                          chunks: stream.stream)
+    }
+
+    func emit(_ id: String) {
+        let frame = #"{"frame_id":"\#(id)","origin":"https://example.com","png":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==","width":1,"height":1}"#
+        stream.continuation.yield(Data((frame + "\n").utf8))
+    }
+}
+
 /// 응답을 사람이 열 때까지 붙잡는 문.
 @MainActor
 final class SecureInputGate {
@@ -74,6 +101,68 @@ final class ScriptedSecureInputs: SecureInputService {
 @Suite("보안 입력 상태(83~86차, SecureInputCenter)", .serialized)
 struct SecureInputCenterTests {
     private static let now = Date(timeIntervalSince1970: 1_899_996_100)
+
+    @Test("연속 화면에서 일회 권한마다 입력 하나를 보내고 마지막 입력 뒤 한 번만 반환한다",
+          arguments: ["finish", "navigate", "dismiss", "disconnect"])
+    func streamQueue(_ action: String) async throws {
+        let center = SecureInputCenter()
+        let transport = HelpStreamServer()
+        let server = transport.server
+        let card = "/secure-inputs/sin_example"
+        let screen = card + "/screen"
+        server.plugin("GET", "/topics/topic/secure-inputs",
+                      .ok(#"{"items":[{"id":"sin_example","mode":"screen","label":"인증","origin":"현재 탭","expires":0}]}"#))
+        server.plugin("POST", screen, .jsonWithHeaders(200, #"{"applied":true}"#, ["Cache-Control": "no-store"]))
+        server.plugin("POST", card, .ok(#"{"state":"done"}"#))
+        let gate = server.gate("POST", screen)
+        defer { gate.open(); center.stop() }
+        center.start(client: PluginClient(baseURL: URL(string: "https://example.com")!,
+                                          credential: .sessionCookie("sample"), transport: transport), topicID: "topic")
+        try #require(await waitUntil { center.items.count == 1 })
+        let item = try #require(center.items.first)
+        let loop = Task { await center.followScreen(item) }
+        defer { loop.cancel() }
+        let first = String(repeating: "a", count: 48)
+        let second = String(repeating: action == "navigate" ? "b" : "a", count: 16) + String(repeating: "c", count: 32)
+        transport.emit(first)
+        try #require(await waitUntil { center.displayFrame(item)?.frameID == first })
+        await center.loadScreen(item)
+        try #require(center.directInput(.text("예"), item: item, frameID: first))
+        try #require(await waitUntil { server.writes.count == 1 })
+        try #require(center.directInput(.key("Backspace"), item: item, frameID: first))
+        #expect(center.canFinishScreen(item))
+        await center.finish(item)
+        await center.finish(item)
+        center.discardPending(item.id)
+        #expect(!center.directInput(.key("Enter"), item: item, frameID: first))
+        if action == "dismiss" { center.dismissScreen(item) }
+        transport.emit(first)
+        gate.open()
+        try #require(await waitUntil { center.controlling.isEmpty })
+        #expect(server.writes.count == 1)
+        if action == "disconnect" {
+            transport.disconnect()
+            try #require(await waitUntil { center.screenDeadlines.isEmpty })
+            loop.cancel()
+            await loop.value
+            #expect(!center.canFinishScreen(item))
+            #expect(!center.directInput(.key("Enter"), item: item, frameID: first))
+        } else { transport.emit(second) }
+        if action == "finish" {
+            try #require(await waitUntil { center.items.isEmpty })
+            #expect(server.writes.map(\.pluginPath) == [screen, screen, card])
+            #expect(server.writes.dropFirst().first?.json == ["frame_id": .string(second), "key": .string("Backspace")])
+            #expect(server.writes.last?.json == ["action": .string("done")])
+        } else {
+            if action == "navigate" {
+                try #require(await waitUntil { center.displayFrame(item)?.frameID == second })
+            } else if action == "dismiss" { #expect(center.displayFrame(item) == nil) }
+            #expect(server.writes.count == 1)
+        }
+        #expect(center.finishing.isEmpty)
+        #expect(transport.opened == 1)
+        #expect(server.sent("GET", screen).isEmpty)
+    }
 
     private func item(_ id: String = "sin_1", mode: SecureInputMode = .text, expires: Int = 1_899_996_400,
                       image: Bool = false) -> SecureInputRequest {

@@ -104,7 +104,8 @@ struct BrowserHelpPreview: View {
         let frame = center.displayFrame(item)
         let decoded = center.decodedScreens[item.id]
         let origin = frame?.origin ?? previewOrigin
-        let interactive = ready && frame != nil && decoded != nil
+        let interactive = ready && frame != nil && decoded != nil && !center.finishing.contains(item.id)
+        let document = frame.map { SecureInputCenter.documentKey(origin: $0.origin, frameID: $0.frameID) }
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Image(systemName: "airplane").foregroundStyle(palette.accent)
@@ -129,7 +130,7 @@ struct BrowserHelpPreview: View {
             ZStack {
                 palette.background
                 if let origin, let decoded {
-                    BrowserPreviewCanvas(image: decoded.image, documentID: origin, frameID: frame?.frameID, enabled: interactive,
+                    BrowserPreviewCanvas(image: decoded.image, documentID: document ?? origin, frameID: frame?.frameID, enabled: interactive,
                         send: { input in
                             guard let frame else { return false }
                             return center.directInput(input, item: item, frameID: frame.frameID)
@@ -157,8 +158,8 @@ struct BrowserHelpPreview: View {
                         .background(palette.accent, in: RoundedRectangle(cornerRadius: 8))
                 }
                 .buttonStyle(.plain)
-                .disabled(!interactive || busy)
-                .opacity(interactive ? 1 : 0.55)
+                .disabled(!center.canFinishScreen(item))
+                .transaction { $0.animation = nil }
                 .accessibilityIdentifier("chat.secureInput.screen.done")
             }
             .padding(.horizontal, 14).frame(height: 46)

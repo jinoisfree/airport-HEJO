@@ -8,6 +8,7 @@ import builtins
 import json
 import os
 import sys
+import threading
 import types
 from contextlib import asynccontextmanager
 from http import HTTPStatus
@@ -459,6 +460,8 @@ class DirectBrowser(FakeBrowser):
                                       "securityOrigin": "https://example.com"}}
 
     def _answer(self, session, method, params, events):
+        if method == "Runtime.releaseObject":
+            return {}
         if method == "Page.createIsolatedWorld":
             return {"executionContextId": 1}
         if method == "Runtime.evaluate":
@@ -478,6 +481,123 @@ class DirectBrowser(FakeBrowser):
             self.actions.append(method)
             return None if self.reject else {}
         return super()._answer(session, method, params, events)
+
+
+class CastBrowser(DirectBrowser):
+    def _answer(self, session, method, params, events):
+        if method == "Page.bringToFront":
+            self.active = True
+            return {}
+        if method == "Page.startScreencast":
+            for number in (1, 2):
+                if params["format"] == "jpeg":
+                    frame = JPEG.replace(b"small", bytes([number]))
+                else:
+                    frame = browser_cdp._png_encode(1, 1, 2, [bytes([number] * 3)])
+                events.append({"method": "Page.screencastFrame",
+                               "params": {"data": base64.b64encode(frame).decode(), "sessionId": number}})
+            return {}
+        if method == "Page.screencastFrameAck":
+            return {}
+        return super()._answer(session, method, params, events)
+
+
+@async_test
+async def test_activation_requires_verified_binding_and_is_spent_even_if_user_switches():
+    cdp = CastBrowser()
+    cdp.active = False
+    activation = threading.Event()
+    async with cdp.running() as url:
+        async def open_tab(loader):
+            return await asyncio.to_thread(browser_cdp.DirectTab, url, ("P1", loader), lambda: True,
+                                           activation=activation)
+
+        with pytest.raises(browser_cdp.ScreenStale):
+            await open_tab("L2")
+        assert not activation.is_set() and not cdp.active
+        tab = await open_tab("L1")
+        assert cdp.active
+        cdp.active = False
+        with pytest.raises(browser_cdp.ScreenStale):
+            await asyncio.to_thread(tab.stream_capture)
+        tab.close()
+        with pytest.raises(browser_cdp.ScreenStale):
+            await open_tab("L1")
+        assert not cdp.active and cdp.page_methods().count("Page.bringToFront") == 1
+        assert not await browser_cdp.activate_view(url, "P1", cdp.ws("P1"), "L2")
+        assert not await browser_cdp.activate_view(url, "P1", cdp.ws("P2"), "L1")
+        assert not cdp.active
+        assert await browser_cdp.activate_view(url, "P1", cdp.ws("P1"), "L1")
+        assert cdp.active
+
+
+@async_test
+async def test_preview_stream_pins_tab_acks_all_frames_and_drops_cached_picture_after_input(profiles):
+    cdp = CastBrowser()
+    async with cdp.running() as url:
+        profiles("atlas", {"browser": {"cdp_url": url}})
+        stream = browser_cdp.PreviewStream()
+        try:
+            first = await stream.read("atlas")
+            assert first.jpeg == JPEG.replace(b"small", b"\2") and first.focus
+            assert await stream.read("atlas", target=(url, "P1", cdp.ws("P1"))) == first
+            assert cdp.page_methods().count("Page.startScreencast") == 1
+            assert [p["sessionId"] for _, m, p, _ in cdp.calls if m == "Page.screencastFrameAck"] == [1, 2]
+            assert "Page.captureScreenshot" not in cdp.page_methods()
+            stream.invalidate()
+            assert (await stream.read("atlas")).jpeg == JPEG
+            cdp.pages = ["P2"]
+            assert await stream.read("atlas") is None
+            assert not cdp.page_methods("P2")
+        finally:
+            await stream.close()
+
+
+@async_test
+async def test_direct_stream_reuses_only_unchanged_unspent_frame_and_checks_pixels_before_input():
+    cdp = CastBrowser()
+    async with cdp.running() as url:
+        tab = await asyncio.to_thread(browser_cdp.DirectTab, url, ("P1", "L1"), lambda: True)
+        try:
+            first = await asyncio.to_thread(tab.stream_capture)
+            assert browser_cdp._png_rows(first["png"])[3] == [b"\2\2\2"]
+            assert await asyncio.to_thread(tab.stream_capture) == first
+            assert "Page.captureScreenshot" not in cdp.page_methods()
+            assert cdp.page_methods().count("Page.startScreencast") == 1
+            assert cdp.page_methods().count("Page.screencastFrameAck") == 2
+            cdp.node_id += 1
+            changed = await asyncio.to_thread(tab.stream_capture)
+            assert changed["frame_id"] != first["frame_id"]
+            cdp.pixel = b"abc"
+            with pytest.raises(browser_cdp.ScreenStale):
+                await asyncio.to_thread(tab.apply, {"frame_id": changed["frame_id"], "text": "a"})
+            assert not cdp.actions
+            cdp.pixel = b"\2\2\2"
+            current = await asyncio.to_thread(tab.stream_capture)
+            body = {"frame_id": current["frame_id"], "text": "a"}
+            await asyncio.to_thread(tab.apply, body)
+            assert (await asyncio.to_thread(tab.stream_capture))["frame_id"] != current["frame_id"]
+            with pytest.raises(browser_cdp.ScreenStale):
+                await asyncio.to_thread(tab.apply, body)
+            assert cdp.actions == ["Input.insertText"]
+        finally:
+            await asyncio.to_thread(tab.stop_stream)
+            tab.close()
+
+
+@async_test
+async def test_stream_falls_back_to_capture_when_screencast_unsupported():
+    cdp = DirectBrowser()
+    async with cdp.running() as url:
+        tab = await asyncio.to_thread(browser_cdp.DirectTab, url, ("P1", "L1"), lambda: True)
+        try:
+            first = await asyncio.to_thread(tab.stream_capture)
+            assert await asyncio.to_thread(tab.stream_capture) == first
+            assert cdp.page_methods().count("Page.captureScreenshot") == 1
+            await asyncio.to_thread(tab.stop_stream)
+            assert (await asyncio.to_thread(tab.capture))["frame_id"] != first["frame_id"]
+        finally:
+            tab.close()
 
 
 @async_test

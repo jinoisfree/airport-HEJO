@@ -26,15 +26,15 @@ struct BrowserInputReceiver: NSViewRepresentable {
 final class BrowserInputEventView: NSView, @MainActor NSTextInputClient {
     private var boundFrame: String?
 
-    // SwiftUI가 같은 화면을 다시 그릴 때 처리 중인 트랙패드 이동량을 잃지 않는다.
+    // BrowserPreviewCanvas가 .id(documentID)로 문서마다 뷰를 분리한다.
+    // 같은 문서의 새 프레임에는 전송 대상만 갱신하고 조합·스크롤 타이머는 유지한다.
     func bind(frameID: String?, send: @escaping @MainActor (SecureInputCenter.ScreenInput) -> Bool) {
         guard frameID == nil || frameID != boundFrame || self.send == nil else { return }
+        if self.send != nil && (frameID == nil || boundFrame == nil) { resetInput() }
         boundFrame = frameID
-        self.send = send
+        self.send = frameID == nil ? nil : send
     }
-    var send: (@MainActor (SecureInputCenter.ScreenInput) -> Bool)? {
-        willSet { discardScroll() }
-    }
+    var send: (@MainActor (SecureInputCenter.ScreenInput) -> Bool)?
     var onBlur: (@MainActor () -> Void)?
     private var marked = ""
     private var selection = NSRange()
@@ -87,7 +87,8 @@ final class BrowserInputEventView: NSView, @MainActor NSTextInputClient {
     }
 
     func scroll(at local: CGPoint, deltaY: CGFloat, precise: Bool) {
-        guard deltaY.isFinite, deltaY != 0, let point = SecureScreenLayout.normalized(local, in: bounds) else { return }
+        guard send != nil, deltaY.isFinite, deltaY != 0,
+              let point = SecureScreenLayout.normalized(local, in: bounds) else { return }
         if !precise || point != scrollPoint { finishScroll() }
         guard precise else {
             let delta = Self.scrollPixels(deltaY, precise: false)
@@ -100,8 +101,9 @@ final class BrowserInputEventView: NSView, @MainActor NSTextInputClient {
         pendingPixels += pixels
         guard scrollTask == nil else { return }
         // 첫 이벤트부터 한 프레임만 모아 연속 입력 중에도 주기적으로 보낸다.
+        let deadline = ContinuousClock.now + .milliseconds(16)
         scrollTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(16))
+            try? await Task.sleep(until: deadline, clock: .continuous)
             guard !Task.isCancelled else { return }
             self?.scrollTask = nil
             self?.flushScroll()

@@ -17,6 +17,8 @@ from test_secure_input_browser import _EXCLUDED_PORTS, _browser, _executable
 
 
 _HTML = b"""<!doctype html><style>
+    /* Keep overlay scrollbar fades out of the unchanged-pixel fixture. */
+    html {scrollbar-width:none}
     body {margin:0; height:3000px}
     input {height:80px; width:120px; caret-color:transparent; outline:none}
     </style><input id=a><input id=b>
@@ -87,6 +89,19 @@ def _exercise(ws, endpoint, pid):
     with pytest.raises(ScreenStale):
         DirectTab(endpoint, (target, "wrong"), lambda: True)
     tab = DirectTab(endpoint, binding, lambda: True)
+    # 합성 페이지를 실제 연속 캡처로 읽고 정지 화면의 권한을 한 번만 쓴다.
+    single = tab.capture()
+    first = tab.stream_capture()
+    assert single["frame_id"][:16] == first["frame_id"][:16]
+    time.sleep(.12)
+    second = tab.stream_capture()
+    assert first == second
+    action = {"frame_id": first["frame_id"], "scroll": -20}
+    tab.apply(action)
+    assert tab.stream_capture()["frame_id"] != first["frame_id"]
+    with pytest.raises(ScreenStale):
+        tab.apply(action)
+    tab.stop_stream()
     # 팝업의 sandbox iframe은 초점을 받아도 입력 경로의 출처를 확인할 수 없다.
     assert evaluate("""(() => {
         const popup = document.createElement('iframe');

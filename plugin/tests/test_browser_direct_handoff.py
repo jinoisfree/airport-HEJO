@@ -66,8 +66,9 @@ async def existing_tab(html: bytes):
                 yield conn, session, f"http://{address}", binding
 
 
-async def take_preview(env, preview):
-    frame = await env.ok(await env.get(preview))
+async def take_preview(env, preview, *, frame=None):
+    if frame is None:
+        frame = await env.ok(await env.get(preview))
     env.client.headers["X-Hejo-Control"] = secrets.token_hex(32)
     response = await env.post(preview + "/control", {"action": "take", "frame_id": frame["frame_id"]})
     assert response.headers["cache-control"] == "no-store"
@@ -118,7 +119,7 @@ async def _switch_tab_blocks_input(tmp_path, monkeypatch, *, secure, manual=Fals
             original = browser_cdp._Conn.call
 
             async def observe(client, method, *args, **kwargs):
-                if method.startswith("Input."):
+                if method.startswith("Input.") or method in {"Page.bringToFront", "Target.activateTarget"}:
                     sent.append(method)
                 return await original(client, method, *args, **kwargs)
 
@@ -129,6 +130,9 @@ async def _switch_tab_blocks_input(tmp_path, monkeypatch, *, secure, manual=Fals
             body = {"frame_id": frame["frame_id"], "text": "synthetic"}
             response = await env.post(write, body)
             assert response.status_code == 409 and response.json()["error"]["code"] == error
+            if secure:
+                assert (await env.get(read)).status_code == 409
+            assert await _evaluate(conn, other, "document.hasFocus()")
             assert not sent
             for tab in (session, other):
                 assert await _evaluate(conn, tab, "field.value===''")

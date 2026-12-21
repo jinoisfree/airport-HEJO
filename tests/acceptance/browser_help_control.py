@@ -10,7 +10,7 @@ import pytest
 from harness import async_test, messages
 from hejo_app.head import browser_cdp
 from hejo_app.runtime import db_path_for
-from test_browser_direct_handoff import existing_tab, release_preview, take_preview
+from test_browser_direct_handoff import _tab, existing_tab, release_preview, take_preview
 from test_secure_browser_handoff import gateway
 from test_secure_input_browser import _evaluate
 
@@ -86,10 +86,28 @@ async def test_help_on_same_document_and_delivery(tmp_path, monkeypatch, caplog,
                     assert await _evaluate(conn, session, "wheels") == deltas * (2 if secure else 1)
 
             if manual:
-                await take_preview(env, preview)
+                # 같은 URL과 제목의 복제 탭을 앞에 둬도 마지막으로 본 작업 문서를 가져온다.
+                frame = await env.ok(await env.get(preview))
+                async with asyncio.timeout(10):
+                    other, (other_id, _) = await _tab(conn, html)
+                assert await _evaluate(conn, session, "document.hidden")
+                fronts = []
+                original = browser_cdp._Conn.call
+
+                async def observe(client, method, *args, **kwargs):
+                    if method == "Page.bringToFront":
+                        fronts.append(method)
+                    return await original(client, method, *args, **kwargs)
+
+                monkeypatch.setattr(browser_cdp._Conn, "call", observe)
+                await take_preview(env, preview, frame=frame)
+                assert await _evaluate(conn, session, "document.hasFocus()")
             await operate(preview, secure=False)
             if manual:
                 await release_preview(env, preview)
+                assert len(fronts) == 1
+                await conn.call("Target.activateTarget", {"targetId": other_id})
+                assert await _evaluate(conn, session, "document.hidden")
 
             async def help_user(env, topic):
                 [item] = (await env.ok(await env.get(f"/topics/{topic}/secure-inputs")))["items"]
@@ -97,6 +115,10 @@ async def test_help_on_same_document_and_delivery(tmp_path, monkeypatch, caplog,
                 assert await env.ok(await env.get(preview)) == {"frame": None}
                 env.client.headers["X-Hejo-Control"] = secrets.token_hex(32)
                 await operate(path + "/screen", secure=True)
+                if manual:
+                    assert len(fronts) == 2
+                    assert await _evaluate(conn, session, "document.hasFocus()")
+                    assert await _evaluate(conn, other, "[taps, field.value, pane.scrollTop]") == [0, "", 0]
                 [current] = [m for m in await messages(env, topic) if m["author_kind"] == "agent"]
                 assert current["id"] == reply["id"] and current["completed_at"] is None
                 assert await env.ok(await env.post(path, {"action": "done"})) == {"state": "done"}

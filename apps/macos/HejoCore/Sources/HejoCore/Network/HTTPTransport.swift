@@ -126,11 +126,14 @@ public struct URLSessionTransport: HTTPTransport {
 
     public func openStream(_ request: URLRequest) async throws -> HTTPStream {
         do {
-            let (bytes, response) = try await session.bytes(for: request)
+            let browser = request.value(forHTTPHeaderField: "Accept") == "application/x-ndjson"
+            let (bytes, response) = try await session.bytes(for: request, delegate: browser ? VaultDelegate() : nil)
             guard let http = response as? HTTPURLResponse else {
                 throw HejoError.decoding("HTTP 응답이 아니다")
             }
-            let chunks = AsyncThrowingStream<Data, Error> { continuation in
+            let chunks = AsyncThrowingStream<Data, Error>(
+                bufferingPolicy: browser ? .bufferingOldest(512) : .unbounded
+            ) { continuation in
                 let task = Task {
                     do {
                         var buffer = Data()
@@ -138,11 +141,18 @@ public struct URLSessionTransport: HTTPTransport {
                             buffer.append(byte)
                             // 바이트마다 yield하면 비싸다. 줄 끝이나 일정 크기마다 넘긴다.
                             if byte == 0x0A || buffer.count >= 4096 {
-                                continuation.yield(buffer)
+                                // 일부 바이트를 버린 채 다음 그림과 합치지 않는다.
+                                switch continuation.yield(buffer) {
+                                case .enqueued: break
+                                case .terminated: return
+                                default: throw URLError(.dataLengthExceedsMaximum)
+                                }
                                 buffer.removeAll(keepingCapacity: true)
                             }
                         }
-                        if !buffer.isEmpty { continuation.yield(buffer) }
+                        if !buffer.isEmpty, case .dropped = continuation.yield(buffer) {
+                            throw URLError(.dataLengthExceedsMaximum)
+                        }
                         continuation.finish()
                     } catch {
                         continuation.finish(throwing: HejoError.fromTransport(error))

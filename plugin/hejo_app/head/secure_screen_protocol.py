@@ -1,7 +1,7 @@
 """서버의 현재 탭 제어권과 격리 탭 인계의 수명을 관리한다."""
 
 from contextlib import ExitStack
-from threading import Lock
+from threading import Event, Lock
 
 
 class ScreenStale(Exception):
@@ -26,18 +26,25 @@ class _PendingTab:
         self._ready = False
         self.on_closed = None
 
-    def capture(self):
+    def stream_capture(self):
+        return self.capture(stream=True)
+
+    def stop_stream(self):
+        if self._tab is not None:
+            self._tab.stop_stream()
+
+    def capture(self, *, stream=False):
         # SecureInputs가 조회와 입력을 직렬화한다. 연결을 기다리는 동안에도 취소할 수 있다.
         self._ready = False
         if self._tab is not None:
-            frame = self._tab.capture()
+            frame = self._tab.stream_capture() if stream else self._tab.capture()
             self._ready = "frame_id" in frame
             return frame
         with ExitStack() as cleanup:
             tab = self._connect()
             cleanup.callback(tab.close)
             # 연결 확인과 첫 화면 사이의 문서 전환도 허용하지 않는다.
-            frame = tab.capture()
+            frame = tab.stream_capture() if stream else tab.capture()
             if "frame_id" not in frame and frame.get("state") != "preview":
                 raise ScreenStale
             with self._lock:
@@ -106,10 +113,12 @@ class SecureScreens:
                     self._direct = None
                     del self._active[key]
 
+        activation = Event()
+
         def connect():
             if not current():
                 raise PermissionError
-            return DirectTab(cdp_url, binding, current)
+            return DirectTab(cdp_url, binding, current, activation=activation)
 
         with ExitStack() as cleanup:
             cleanup.callback(release)

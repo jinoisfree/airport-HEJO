@@ -35,7 +35,8 @@ class ExistingTab(Screen):
 def record_tabs(monkeypatch):
     screens = []
 
-    def open_tab(*args):
+    def open_tab(*args, activation):
+        assert not activation.is_set()
         screens.append(ExistingTab(*args))
         return screens[-1]
 

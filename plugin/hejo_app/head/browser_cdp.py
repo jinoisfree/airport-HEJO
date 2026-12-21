@@ -54,6 +54,10 @@ class _NoKeypad(_Refused):
     """모든 보이는 프레임을 끝까지 읽었고 글자 숫자판이 하나도 없다(그림 숫자판을 찾아볼 수 있는 유일한 경우)."""
 
 
+class _CommandError(_Refused):
+    """브라우저가 명령을 지원하지 않거나 실행을 거절했다."""
+
+
 @dataclass(frozen=True)
 class View:
     """화면 한 장과 그 화면을 찍은 CDP 대상 페이지. `width`·`height`는 보이는 영역(CSS 픽셀)."""
@@ -214,6 +218,15 @@ class _Conn:
         self.secure_input = secure_input
         self._next = 0
         self.attached: list[dict] = []
+        self.cast: _Cast | None = None
+        self.sessions: _FrameSessions | None = None
+
+    async def frames(self) -> _FrameSessions:
+        if self.sessions is None:
+            sessions = _FrameSessions(self)
+            await sessions.attach()
+            self.sessions = sessions
+        return self.sessions
 
     async def call(self, method: str, params: dict | None = None, session: str | None = None) -> dict:
         self._next += 1
@@ -230,9 +243,22 @@ class _Conn:
                 if self.secure_input and (type(reply["id"]) is not int or reply.get("sessionId") != session):
                     raise _Refused("wrong response session")
                 result = reply.get("result")
-                if "error" in reply or not isinstance(result, dict):
+                if "error" in reply:
+                    raise _CommandError("cdp error")
+                if not isinstance(result, dict):
                     raise _Refused("cdp error")
                 return result
+            if reply.get("method") == "Page.screencastFrame" and self.cast and "sessionId" not in reply:
+                params = reply["params"]
+                number = params["sessionId"]
+                if type(number) is not int:
+                    raise _Refused("invalid cast session")
+                # 같은 수신 루프에서 ACK 응답을 기다리면 다음 프레임이 재귀적으로 쌓인다.
+                self._next += 1
+                await self._ws.send(json.dumps({"id": self._next, "method": "Page.screencastFrameAck",
+                                                "params": {"sessionId": number}}))
+                self.cast.latest = params.get("data")
+                continue
             if self._refuse_events and reply.get("method") in self._refuse_events:
                 raise _Refused("cdp event")
             if reply.get("method") == "Target.attachedToTarget":
@@ -248,6 +274,55 @@ class _Conn:
             elif self.secure_input and reply.get("method") == "Target.detachedFromTarget":
                 if any(event["params"]["sessionId"] == reply["params"]["sessionId"] for event in self.attached):
                     raise _Refused("detached frame")
+
+
+class _Cast:
+    """화면 연결의 마지막 한 장만 보관한다. 정지·미지원 브라우저는 단건 캡처로 확인한다."""
+
+    def __init__(self, binding: tuple[str, str]):
+        self.binding = binding
+        self.latest = None
+        self.cached = None
+        self.state = None
+        self.refresh = 0.0
+        self.invalid = False
+
+    def invalidate(self):
+        self.latest = self.cached = None
+        self.invalid = True
+
+    def take(self, state):
+        picture, self.latest = self.latest, None
+        if self.invalid or (self.cached is not None and self.state != state):
+            self.invalid = False
+            return None
+        if picture is not None:
+            return picture
+        if self.state == state and time.monotonic() < self.refresh:
+            return self.cached
+        return None
+
+    def save(self, state, picture):
+        if self.cached is not picture:
+            self.refresh = time.monotonic() + 0.5
+        self.cached = picture
+        self.state = state
+
+
+async def _start_cast(conn: _Conn, binding: tuple[str, str], image_format: str):
+    if conn.cast is None:
+        conn.cast = _Cast(binding)
+        options = {"format": image_format, "everyNthFrame": 1}
+        if image_format == "jpeg":
+            options["quality"] = _QUALITY
+        try:
+            await conn.call("Page.startScreencast", options)
+        except _CommandError:
+            # CDP 구현에 따라 스크린캐스트가 없을 수 있다.
+            log.debug("브라우저 연속 캡처를 지원하지 않아 단건 캡처를 사용합니다")
+    if conn.cast.binding != binding:
+        raise _Refused("changed cast document")
+    return conn.cast
 
 
 async def _attached_pages(host: str, port: int, secure: bool) -> frozenset[str]:
@@ -326,34 +401,108 @@ async def _capture_view(cdp_url: str) -> View | None:
         return None
     target_id, ws_url = chosen[1], chosen[2]
     async with _connect(ws_url) as ws:
-        conn = _Conn(ws, secure_input=True)
-        before = await _top_document(conn)
-        if not before or before[0] != target_id:
-            return None
-        size = _viewport(await conn.call("Page.getLayoutMetrics"))
-        if size is None:
-            return None
-        sessions = _FrameSessions(conn)
-        focus = None
-        try:
-            await sessions.attach()
-            initial = await _input_state(conn, sessions, before)
-        except _Refused:
-            # 비활성 화면은 기존 조회·클릭 경로에서만 쓸 수 있다.
-            initial = None
+        return await _view(_Conn(ws, secure_input=True), cdp_url, target_id, ws_url)
+
+
+async def _view(conn: _Conn, cdp_url: str, target_id: str, ws_url: str, *, streaming=False) -> View | None:
+    before = await _top_document(conn)
+    if not before or before[0] != target_id:
+        return None
+    if streaming:
+        await _bound_tree(conn, before)
+    size = _viewport(await conn.call("Page.getLayoutMetrics"))
+    if size is None:
+        return None
+    focus = None
+    try:
+        sessions = await conn.frames()
+        initial = await _input_state(conn, sessions, before)
+    except _Refused:
+        # 비활성 화면은 기존 조회·클릭 경로에서만 쓸 수 있다.
+        initial = None
+    cast = await _start_cast(conn, before, "jpeg") if streaming else None
+    data = cast.take(initial) if cast else None
+    frame = _jpeg(data)
+    if frame is None or len(frame) > MAX_FRAME_BYTES:
         frame = await _shoot(conn)
-        if initial is not None:
-            try:
-                if initial == await _input_state(conn, sessions, before) and _viewport(
-                        {"cssVisualViewport": initial[2]}) == size:
-                    focus = initial
-            except _Refused:
-                pass
-        if await _top_document(conn) != before:
-            return None
-    if frame is None:
+        if cast and frame:
+            cast.save(initial, base64.b64encode(frame).decode())
+    elif cast:
+        cast.save(initial, data)
+    if initial is not None:
+        try:
+            if initial == await _input_state(conn, sessions, before) and _viewport(
+                    {"cssVisualViewport": initial[2]}) == size:
+                focus = initial
+        except _Refused:
+            pass
+    if frame is None or await _top_document(conn) != before:
         return None
     return View(frame, cdp_url, target_id, ws_url, *size, before[1], focus)
+
+
+class PreviewStream:
+    """최초 확인한 프로필·탭에만 연결한다. 다른 탭을 대신 선택하지 않는다."""
+
+    def __init__(self):
+        self._profile = None
+        self._target = None
+        self._conn = None
+
+    async def read(self, profile: str, target: tuple[str, str, str] | None = None) -> View | None:
+        async def read_bound():
+            cdp_url = cdp_url_for(profile)
+            if not cdp_url:
+                return None
+            if self._target is None:
+                if target is None:
+                    chosen = await _choose(cdp_url)
+                    if not chosen:
+                        return None
+                    self._target = cdp_url, chosen[1], chosen[2]
+                else:
+                    self._target = target
+                self._profile = profile
+            if profile != self._profile or (target is not None and target != self._target):
+                return None
+            address, tab, ws_url = self._target
+            if address != cdp_url or await _bound_url(cdp_url, tab) != ws_url:
+                return None
+            if self._conn is None:
+                self._conn = _Conn(await _connect(ws_url), secure_input=True)
+            return await _view(self._conn, *self._target, streaming=True)
+
+        view = await _guarded(read_bound(), 4.0, "브라우저 연속 화면을 읽지 못했습니다", None)
+        if view is None:
+            await self.close()
+        return view
+
+    def invalidate(self):
+        if self._conn and self._conn.cast:
+            self._conn.cast.invalidate()
+
+    async def close(self):
+        conn, self._conn = self._conn, None
+        if conn:
+            await conn._ws.close()
+
+
+async def activate_view(cdp_url: str, target_id: str, ws_url: str, loader_id: str) -> bool:
+    async def activate():
+        if not loader_id or await _bound_url(cdp_url, target_id) != ws_url:
+            return False
+        binding = target_id, loader_id
+        async with _connect(ws_url) as ws:
+            conn = _Conn(ws, secure_input=True)
+            tree = await _bound_tree(conn, binding)
+            doc, context = await _document(conn, None, tree)
+            if not await _visible(conn, context):
+                await _bound_tree(conn, binding)
+                await conn.call("Page.bringToFront")
+            current, context = await _document(conn, None, await _bound_tree(conn, binding))
+            return current == doc and await _visible(conn, context) and await _top_document(conn) == binding
+
+    return await _guarded(activate(), 4.0, "작업 탭 활성화 중단", False)
 
 
 async def _guarded(work, timeout: float, what: str, default):
@@ -1329,7 +1478,10 @@ async def _visible(conn: _Conn, context: int) -> bool:
     result = await conn.call("Runtime.evaluate", {
         "expression": _VISIBLE_JS, "contextId": context, "silent": True, "returnByValue": True,
     })
-    return "exceptionDetails" not in result and result.get("result", {}).get("value") is True
+    visible = result.get("result", {}).get("value")
+    if "exceptionDetails" in result or type(visible) is not bool:
+        raise _Refused("missing visibility")
+    return visible
 
 
 def _require_https(frame: dict, doc: _Document) -> None:
@@ -1363,6 +1515,9 @@ async def _focus_path(conn: _Conn, sessions: _FrameSessions, binding: tuple[str,
         if "exceptionDetails" in result or value.get("subtype") != "node" or not isinstance(obj, str) or not obj:
             raise _Refused("missing focus")
         node = (await conn.call("DOM.describeNode", {"objectId": obj, "depth": 0}, session)).get("node", {})
+        if direct and conn.cast:
+            # 지속 연결에서 읽은 초점 노드가 브라우저에 쌓이지 않게 한다.
+            await conn.call("Runtime.releaseObject", {"objectId": obj}, session)
         backend = node.get("backendNodeId")
         if type(backend) is not int or backend <= 0:
             raise _Refused("missing node")
@@ -1966,6 +2121,7 @@ class _DirectFrame:
     document: _Document
     state: tuple
     digest: bytes
+    streaming: bool
 
 
 def _input_events(body: dict, view: dict):
@@ -2038,11 +2194,12 @@ async def preview_input(cdp_url: str, target_id: str, ws_url: str, loader_id: st
 
 
 class DirectTab:
-    """확인된 탭 한 개에만 잠깐씩 연결한다. 화면과 입력은 호출을 넘겨 보관하지 않는다."""
+    """연속 조회 중에만 확인된 탭의 연결과 마지막 화면을 유지한다."""
 
-    def __init__(self, cdp_url: str, binding: tuple[str, str], live: Callable[[], bool]):
+    def __init__(self, cdp_url: str, binding: tuple[str, str], live: Callable[[], bool], *,
+                 activation: threading.Event | None = None):
         self._cdp_url = cdp_url
-        self._target, loader = binding
+        self._target = binding[0]
         self._live = live
         self._serial = threading.Lock()
         self._closing = threading.Lock()
@@ -2052,10 +2209,29 @@ class DirectTab:
         self._last: _DirectFrame | None = None
         self._wheel_ready = 0.0
         self._pending: tuple[str, _Document] | None = None
-        doc = self._run(self._active)
-        if doc.loader_id != loader:
+        self._runner = None
+        self._conn = None
+        self._prefix = secrets.token_hex(8)
+
+        async def begin(conn):
+            tree = await _bound_tree(conn, binding)
+            doc, context = await _document(conn, None, tree)
+            _require_https(tree["frame"], doc)
+            visible = await _visible(conn, context)
+            if activation is None or not activation.is_set():
+                if activation is not None:
+                    activation.set()
+                if not visible:
+                    await _bound_tree(conn, binding)
+                    self._check()
+                    await conn.call("Page.bringToFront")
+            if await self._active(conn) != doc:
+                raise ScreenStale
+            return doc
+
+        self._document = self._run(begin)
+        if self._document.loader_id != binding[1]:
             raise ScreenStale
-        self._document = doc
 
     @property
     def origin(self) -> str:
@@ -2069,14 +2245,31 @@ class DirectTab:
             self._closed.set()
             self._last = self._pending = None
             release, self.on_closed = self.on_closed, None
+        # 취소가 진행 중인 호출의 권한 검사와 교착되지 않도록 기다리지 않는다.
+        if self._runner is not None:
+            threading.Thread(target=self.stop_stream, daemon=True).start()
         if release is not None:
             release()
+
+    def stop_stream(self):
+        with self._serial:
+            self._disconnect()
+
+    def _disconnect(self):
+        runner, self._runner = self._runner, None
+        conn, self._conn = self._conn, None
+        if runner:
+            try:
+                if conn:
+                    runner.run(conn._ws.close())
+            finally:
+                runner.close()
 
     def _check(self):
         if self._closed.is_set() or not self._live():
             raise ScreenStale
 
-    def _run(self, operation):
+    def _run(self, operation, *, streaming=False):
         async def execute():
             async with asyncio.timeout(5):
                 self._check()
@@ -2084,16 +2277,30 @@ class DirectTab:
                 if self._ws_url is not None and url != self._ws_url:
                     raise ScreenStale
                 self._ws_url = url
-                async with _connect(url, _quiet) as ws:
-                    result = await operation(_Conn(ws, secure_input=True))
+                if self._runner:
+                    if self._conn is None:
+                        self._conn = _Conn(await _connect(url, _quiet), secure_input=True)
+                    result = await operation(self._conn)
+                else:
+                    async with _connect(url, _quiet) as ws:
+                        result = await operation(_Conn(ws, secure_input=True))
                 self._check()
                 return result
 
         with self._serial:
             self._sent = False
             try:
+                if streaming and self._runner is None:
+                    self._runner = asyncio.Runner(loop_factory=asyncio.new_event_loop)
+                if self._runner:
+                    result = self._runner.run(execute())
+                    # 출처가 바뀐 뒤에는 확인이 끝날 때까지 새 문서의 그림을 받지 않는다.
+                    if self._pending:
+                        self._disconnect()
+                    return result
                 return asyncio.run(execute())
             except Exception as exc:
+                self._disconnect()
                 # 전송을 시작했다면 중간 단절·권한 소실을 미전송으로 보고하지 않는다.
                 if not isinstance(exc, ScreenStale) or self._closed.is_set():
                     self._last = self._pending = None
@@ -2119,11 +2326,24 @@ class DirectTab:
             raise ScreenStale
         return doc
 
-    async def _capture_png(self, conn: _Conn):
+    async def _capture_png(self, conn: _Conn, cast: _Cast | None, state, *, fast: bool):
         self._check()
+        if cast:
+            picture = cast.take(state)
+            if isinstance(picture, str):
+                try:
+                    return self._decode_png(picture)
+                except (ScreenStale, ValueError, struct.error):
+                    pass
         png = (await conn.call("Page.captureScreenshot", {
             "format": "png", "captureBeyondViewport": False, "fromSurface": True,
+            # Chromium 스크린캐스트와 같은 PNG 압축으로 입력 직전 바이트를 대조한다.
+            "optimizeForSpeed": fast,
         }))["data"]
+        return self._decode_png(png)
+
+    @staticmethod
+    def _decode_png(png):
         raw = base64.b64decode(png, validate=True)
         if raw[:16] != _PNG_SIGNATURE + b"\0\0\0\rIHDR":
             raise ScreenStale
@@ -2132,15 +2352,13 @@ class DirectTab:
             raise ScreenStale
         return raw, png, width, height
 
-    async def _snapshot(self, conn: _Conn, doc: _Document, expected: _DirectFrame | None = None):
-        sessions = _FrameSessions(conn)
+    async def _snapshot(self, conn: _Conn, doc: _Document, expected: _DirectFrame | None = None, *, streaming=False):
         binding = doc.frame_id, doc.loader_id
 
-        async def state(*, attach=False):
+        async def state():
             self._check()
             try:
-                if attach:
-                    await sessions.attach()
+                sessions = await conn.frames()
                 path, node, view = await _input_state(conn, sessions, binding, require_https=True)
             except _Refused:
                 if expected is not None:
@@ -2152,17 +2370,21 @@ class DirectTab:
             return path, node, view
 
         # 커서 반 주기 안에서만 픽셀 일치를 다시 본다. 입력 이벤트는 이 반복 밖에서 보낸다.
-        before = await state(attach=True)
+        before = await state()
+        cast = await _start_cast(conn, binding, "png") if streaming else None
         initial_focus = before and before[:2]
         settle_until = time.monotonic() + 0.6
         for retry_delay in (0.1, 0.4, None):
-            raw, png, width, height = await self._capture_png(conn)
+            raw, png, width, height = await self._capture_png(
+                conn, cast, before, fast=expected.streaming if expected else streaming)
             after = await state() if before else None
             if not after or after[:2] != initial_focus:
                 break
             if before == after:
                 digest = hashlib.sha256(raw).digest()
                 if expected is None or digest == expected.digest:
+                    if cast:
+                        cast.save(before, png)
                     return before, digest, png, width, height
             if retry_delay is None:
                 break
@@ -2189,7 +2411,14 @@ class DirectTab:
         return None, None, png, width, height
 
     def capture(self) -> dict:
+        return self._read(streaming=False)
+
+    def stream_capture(self) -> dict:
+        return self._read(streaming=True)
+
+    def _read(self, *, streaming: bool) -> dict:
         async def read(conn):
+            last, pending = self._last, self._pending
             self._last = self._pending = None
             # 내부 스크롤은 최상위 뷰포트 좌표가 그대로다. 휠 ACK 직후 이전 합성 화면을
             # 발급하지 않도록 다음 조회에서만 두 화면 주기 정도를 확보한다.
@@ -2197,21 +2426,27 @@ class DirectTab:
             if remaining > 0:
                 await asyncio.sleep(remaining)
             doc = await self._active(conn)
-            identifier = secrets.token_hex(24)
+            identifier = self._prefix + secrets.token_hex(16)
             if doc.origin != self.origin:
+                if streaming and pending and pending[1] == doc:
+                    identifier = pending[0]
                 self._pending = identifier, doc
                 return {"state": "confirm", "origin": doc.origin, "confirmation_id": identifier}
             if doc != self._document:
                 # 앱이 이전 문서에서 쓰던 글을 새 화면에 전송하지 않도록 문서 전환을 한 번 알린다.
                 self._document = doc
+                self._prefix = secrets.token_hex(8)
                 raise ScreenStale
-            state, digest, png, width, height = await self._snapshot(conn, doc)
+            state, digest, png, width, height = await self._snapshot(conn, doc, streaming=streaming)
             if state is None:
                 return {"state": "preview", "origin": doc.origin, "png": png, "width": width, "height": height}
-            self._last = _DirectFrame(identifier, time.monotonic() + IDLE_SECONDS, doc, state, digest)
+            if (streaming and last and last.document == doc and last.state == state and last.digest == digest
+                    and time.monotonic() < last.expires):
+                identifier = last.identifier
+            self._last = _DirectFrame(identifier, time.monotonic() + IDLE_SECONDS, doc, state, digest, streaming)
             return {"frame_id": identifier, "origin": doc.origin, "png": png, "width": width, "height": height}
 
-        return self._run(read)
+        return self._run(read, streaming=True) if streaming else self._run(read)
 
     def apply(self, body: dict) -> None:
         async def send(conn):
@@ -2223,6 +2458,7 @@ class DirectTab:
                     raise ScreenStale
                 self._check()
                 self._document = doc
+                self._prefix = secrets.token_hex(8)
                 return
             last = self._last
             if not last or body.get("frame_id") != last.identifier:
@@ -2232,6 +2468,8 @@ class DirectTab:
                 raise ScreenStale
             # 캡처 전후의 초점 경로에서 활성 HTTPS 탭과 문서도 함께 확인한다.
             await self._snapshot(conn, last.document, last)
+            if conn.cast:
+                conn.cast.invalidate()
             for method, params in _input_events(body, last.state[2]):
                 if await self._active(conn) != last.document:
                     raise ScreenStale

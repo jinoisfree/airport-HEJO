@@ -21,7 +21,7 @@ private final class KeypadRedirect: URLProtocol, @unchecked Sendable {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
-        guard let url = request.url, ["keypad", "input", "control"].contains(url.lastPathComponent) else {
+        guard let url = request.url, ["keypad", "input", "control", "browser-preview", "screen"].contains(url.lastPathComponent) else {
             Issue.record("입력 요청이 리디렉션 대상에 도착했다")
             client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
             return
@@ -225,6 +225,13 @@ struct BrowserPreviewTests {
         defer { session.invalidateAndCancel() }
         let client = PluginClient(credential: .sessionCookie("hermes_session_at=sample"),
                                   transport: URLSessionTransport(session: session))
+        await #expect(throws: HejoError.http(status: status, ServerMessage())) {
+            _ = try await client.browserPreviewStream(
+                topicID: "t\(status)", deliveryID: "d2", control: .init(topicID: "t\(status)", deliveryID: "d2"))
+        }
+        await #expect(throws: HejoError.http(status: status, ServerMessage())) {
+            _ = try await client.secureScreenStream(id: "t\(status)", control: .init(id: "t\(status)"))
+        }
         await #expect(throws: HejoError.http(status: status, ServerMessage())) {
             try await client.takeBrowserPreviewControl(
                 topicID: "t\(status)", deliveryID: "d2", frameID: "frm_1",

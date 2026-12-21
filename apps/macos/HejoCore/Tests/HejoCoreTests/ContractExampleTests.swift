@@ -152,6 +152,23 @@ let pluginCases: [String: ExampleCase] = [
         _ = try await $0.core.sendJSON([String: Bool].self, method: "POST", path: "/device", body: ["action": "close"])
         return .verified
     },
+    "browser-preview-stream.json": .plugin {
+        let frames = try await $0.browserPreviewStream(topicID: "topic_example_1", deliveryID: "dlv_example_31")
+        var count = 0
+        for try await frame in frames {
+            #expect(frame == nil)
+            count += 1
+        }
+        #expect(count == 1)
+        return .verified
+    },
+    "secure-screen-stream.json": .plugin {
+        let frames = try await $0.secureScreenStream(id: "sin_example_5", control: .init(id: "sin_example_5"))
+        var states: [SecureScreenState] = []
+        for try await state in frames { states.append(state) }
+        #expect(states == [.waiting])
+        return .verified
+    },
     "browser-preview-empty.json": .plugin {
         let frame = try await $0.browserPreview(topicID: "topic_example_1", deliveryID: "dlv_example_31")
         #expect(frame == nil)
@@ -1504,7 +1521,14 @@ private func replay(_ example: Example, _ testCase: ExampleCase) async -> [Strin
     let streamBody: Data? = example.object["response_stream"]?.stringValue.flatMap {
         try? ExampleFiles.data("plugin", String($0.split(separator: "/").last ?? ""))
     }
-    let outcome = example.mockOutcome(streamBody: streamBody, chunkSize: streamBody == nil ? nil : 7)
+    let outcome: MockOutcome
+    if example.headers["Accept"] == "application/x-ndjson" {
+        let data = (try? JSONEncoder().encode(example.response)) ?? Data()
+        outcome = .response(status: example.status, headers: example.responseHeaders.compactMapValues(\.stringValue),
+                            body: data + Data([10]), chunkSize: 7)
+    } else {
+        outcome = example.mockOutcome(streamBody: streamBody, chunkSize: streamBody == nil ? nil : 7)
+    }
     server.stub(outcome)
 
     let transport = server.transport
@@ -1666,7 +1690,7 @@ struct ContractExampleTests {
         }
     }
 
-    @Test("plugin/ HTTP 예시 345개로 PluginClient 요청·응답 재인코드와 오류 타입 확인")
+    @Test("plugin/ HTTP 예시 347개로 PluginClient 요청·응답 재인코드와 오류 타입 확인")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -1676,7 +1700,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 345)
+        #expect(checked == 347)
     }
 
     @Test("hermes/ 예시 13개를 HermesClient·PluginClient로 재생")
@@ -1695,14 +1719,14 @@ struct ContractExampleTests {
         #expect(checked == 13)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 353 + 이벤트 14 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 355 + 이벤트 14 + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(vaultCases).union(events).union(["events.sse"])
-        #expect(onDisk.count == 368)
+        #expect(onDisk.count == 370)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 14)
-        #expect(pluginCases.count == 345)
+        #expect(pluginCases.count == 347)
         #expect(vaultCases.count == 8)
         #expect(pluginCases.count + vaultCases.count + events.count + 1 == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")

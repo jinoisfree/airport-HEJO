@@ -148,6 +148,9 @@ class SecureRequest:
     watch: Any = field(default=None, repr=False)          # auth_watch.Watch(`wait`만)
     image: bool = False                                   # `wait`에 `show`가 있었다
     keys: tuple[dict, ...] | None = field(default=None, repr=False)  # 그림 숫자판의 공개 키(발급 때 한 번 고정)
+    # 연속 조회와 입력·반환이 같은 순간에 도착해도 조회가 입력을 밀어내지 않는다.
+    stream_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
+    stream_reading: bool = False
     screen_busy: bool = False
     screen_sent: bool = False
     control: BrowserControl | None = field(default=None, repr=False)
@@ -290,7 +293,8 @@ class SecureInputs:
             return (self._items.get(request.id) is request and request.state == WAITING
                     and self._live(request) and request.timeout_state(self._clock()) is None)
 
-    def screen_action(self, request: SecureRequest, body: dict | None, *, control: str | None = None) -> dict | None:
+    def screen_action(self, request: SecureRequest, body: dict | None, *, control: str | None = None,
+                      stream: bool = False) -> dict | None:
         """화면 하나를 읽거나 조작한다. 진행 중에도 만료·취소·권한 회수는 즉시 반영한다."""
         from .secure_screen_protocol import ScreenStale, ScreenUnavailable, ScreenUnconfirmed
 
@@ -312,7 +316,8 @@ class SecureInputs:
                 request.screen_sent = True  # 처리 도중 닫히면 미입력을 보증할 수 없다.
         try:
             if body is None:
-                result = screen.capture()
+                capture = getattr(screen, "stream_capture", screen.capture) if stream else screen.capture
+                result = capture()
             else:
                 screen.apply(body)
                 result = {"applied": True}

@@ -2,6 +2,7 @@
 
 import asyncio
 import threading
+import json
 
 import pytest
 
@@ -41,6 +42,38 @@ def card(env, screen, *, live=lambda: True, mode="screen"):
     service.head.scope.assign("atlas", "")
     return service.secure_inputs.create(profile="atlas", topic_id="topic_1", session="session_1", mode=mode,
                                         label="인증", focus=screen, live=live)
+
+
+@async_test
+async def test_help_stream_keeps_ownership_and_filters_frames(hermes_home):
+    from harness import SseStream
+
+    async with make_env(hermes_home) as env:
+        screen = Screen()
+        stopped = threading.Event()
+        screen.stop_stream = stopped.set
+        screen.stream_capture = screen.capture
+        req = card(env, screen)
+        base = f"/secure-inputs/{req.id}"
+        path = MOUNT_PREFIX + base + "/screen"
+        headers = {"Accept": "application/x-ndjson", "X-Hejo-Control": "ab" * 32}
+        async with SseStream(env.app, path, headers=headers) as stream:
+            assert stream.status == 200
+            assert stream.response_headers["cache-control"] == "no-store"
+            assert stream.response_headers["content-type"] == "application/x-ndjson"
+            for number in (1, 2):
+                frame = json.loads((await stream._next_message())["body"])
+                assert frame["frame_id"] == f"frame_{number}" and "private" not in frame
+            other = dict(headers, **{"X-Hejo-Control": "cd" * 32})
+            async with SseStream(env.app, path, headers=other) as duplicate:
+                assert duplicate.status == 409
+            assert not stopped.is_set()
+            assert (await env.post(base, {"action": "done"})).status_code == 200
+            while (message := await stream._next_message())["body"]:
+                last = json.loads(message["body"])
+            assert last == {"state": "waiting"}
+        assert stopped.is_set()
+        assert screen.closed == 1 and req.result() == {"status": "done"}
 
 
 @async_test

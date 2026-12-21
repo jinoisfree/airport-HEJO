@@ -87,6 +87,13 @@ def shots(monkeypatch):
 
 
 @pytest.fixture
+def activate(monkeypatch):
+    activate = AsyncMock(return_value=True)
+    monkeypatch.setattr(browser_cdp, "activate_view", activate)
+    return activate
+
+
+@pytest.fixture
 def presses(monkeypatch):
     click = AsyncMock(return_value=True)
     digits = AsyncMock(return_value=6)
@@ -718,7 +725,7 @@ BASE = "/topics/topic/deliveries/delivery/browser-preview"
 
 
 @async_test
-async def test_manual_http_control_requires_one_header_and_never_caches(hermes_home, shots, presses, caplog):
+async def test_manual_http_control_requires_one_header_and_never_caches(hermes_home, shots, presses, caplog, activate):
     shots.return_value = replace(VIEW, loader_id="doc")
     headers = {"X-Hejo-Control": CONTROL}
     path = BASE + "/control"
@@ -755,6 +762,133 @@ async def test_manual_http_control_requires_one_header_and_never_caches(hermes_h
         finally:
             preview.revoke("chief", "topic")
     assert CONTROL not in caplog.text and OTHER_CONTROL not in caplog.text
+    activate.assert_awaited_once_with(CDP, "P1", WS, "doc")
+
+
+@async_test
+async def test_stream_same_frame_reusable_until_consumed_and_pinned_on_take(head, shots, send_input, activate):
+    head.mem.turn()
+    preview = BrowserPreview()
+    args = head, "topic", "delivery"
+    stream = Mock(read=AsyncMock(return_value=shots.return_value))
+    frame = (await preview.read(*args, stream=stream))["frame_id"]
+    stream.read.side_effect = asyncio.CancelledError
+    with pytest.raises(asyncio.CancelledError):
+        await preview.read(*args, stream=stream)
+    stream.read.side_effect = None
+    take = {"action": "take", "frame_id": frame}
+    assert await preview.control_async(*args, take, control=CONTROL) == {"owner": "user"}
+    try:
+        opts = dict(stream=stream, control=CONTROL)
+        assert (await preview.read(*args, **opts))["frame_id"] == frame
+        stream.read.assert_awaited_with("chief", target=(CDP, "P1", WS))
+        stream.invalidate.reset_mock()
+        body = {"frame_id": frame, "key": "Tab"}
+
+        async def overlap(profile, target):
+            await preview.input(*args, body, control=CONTROL)
+            stream.read.side_effect = None
+            return replace(VIEW, jpeg=b"superseded")
+
+        stream.read.side_effect = overlap
+        next_frame = await preview.read(*args, **opts)
+        assert next_frame["frame"] == FRAME and next_frame["frame_id"] != frame
+        stream.invalidate.assert_called_once_with()
+        with pytest.raises(PreviewStale):
+            await preview.input(*args, body, control=CONTROL)
+        send_input.assert_awaited_once()
+        for changes in (dict(focus=("other",)), dict(loader_id="next"), dict(jpeg=b"changed"), dict(width=500)):
+            stream.read.return_value = replace(stream.read.return_value, **changes)
+            previous = next_frame
+            next_frame = await preview.read(*args, **opts)
+            assert next_frame["frame_id"] != previous["frame_id"]
+        stream.read.return_value = replace(VIEW, target_id="other")
+        with pytest.raises(PreviewStale):
+            await preview.read(*args, **opts)
+        with pytest.raises(PreviewStale):
+            await preview.click(*args, next_frame["frame_id"], 0, 0, control=CONTROL)
+        activate.assert_awaited_once_with(CDP, "P1", WS, "document")
+    finally:
+        await preview.control_async(*args, {"action": "release"}, control=CONTROL)
+
+
+@pytest.mark.parametrize("failure", ["activation", "owner", "cancel"])
+@async_test
+async def test_failed_activation_rolls_back_exclusive_control(head, shots, activate, failure):
+    head.mem.turn()
+    preview = BrowserPreview()
+    args = head, "topic", "delivery"
+    shots.return_value = replace(VIEW, loader_id="doc")
+    frame = (await preview.read(*args))["frame_id"]
+
+    async def change(*_):
+        with pytest.raises(ScreenStale):
+            browser_control.take_browser("chief")
+        if failure == "cancel":
+            raise asyncio.CancelledError
+        if failure == "owner":
+            head.mem.turn(delivery="other")
+            return True
+        return False
+
+    activate.side_effect = change
+    with pytest.raises(asyncio.CancelledError if failure == "cancel" else PreviewStale):
+        await preview.control_async(*args, {"action": "take", "frame_id": frame}, control=CONTROL)
+    with browser_control.take_browser("chief"):
+        with pytest.raises(PreviewStale):
+            await preview.read(*args, control=CONTROL)
+
+
+@async_test
+async def test_release_during_stream_capture_discards_pending_picture(head, shots, send_input, activate):
+    head.mem.turn()
+    preview = BrowserPreview()
+    args = head, "topic", "delivery"
+    frame = (await preview.read(*args))["frame_id"]
+    await preview.control_async(*args, {"action": "take", "frame_id": frame}, control=CONTROL)
+
+    async def release(profile, target):
+        assert target == (CDP, "P1", WS)
+        assert await preview.control_async(*args, {"action": "release"}, control=CONTROL) == {"owner": "ai"}
+        return shots.return_value
+
+    stream = Mock(read=AsyncMock(side_effect=release))
+    with pytest.raises(PreviewStale):
+        await preview.read(*args, stream=stream, control=CONTROL)
+    with pytest.raises(PreviewStale):
+        await preview.input(*args, {"frame_id": frame, "key": "Tab"})
+    send_input.assert_not_awaited()
+
+
+@async_test
+async def test_release_waits_for_input(head, shots, send_input, activate):
+    head.mem.turn()
+    preview = BrowserPreview()
+    args = head, "topic", "delivery"
+    frame = (await preview.read(*args))["frame_id"]
+    await preview.control_async(*args, {"action": "take", "frame_id": frame}, control=CONTROL)
+    entered, finish = asyncio.Event(), asyncio.Event()
+
+    async def pause(*_, **kwargs):
+        entered.set()
+        await finish.wait()
+        return True
+
+    send_input.side_effect = pause
+    body = {"frame_id": frame, "key": "Tab"}
+    action = asyncio.create_task(preview.input(*args, body, control=CONTROL))
+    await entered.wait()
+    release = asyncio.create_task(preview.control_async(*args, {"action": "release"}, control=CONTROL))
+    await asyncio.sleep(0)
+    try:
+        assert not release.done()
+        with pytest.raises(ScreenStale):
+            browser_control.take_browser("chief")
+    finally:
+        finish.set()
+    assert await action == {"applied": True}
+    assert await release == {"owner": "ai"}
+    assert browser_control.wait_for_browser("chief")
 
 
 @async_test

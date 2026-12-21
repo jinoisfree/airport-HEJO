@@ -37,7 +37,7 @@ EXCLUDED_HTTP = {"events-subscribe.json", "app-release-archive-ok.json"}
 # tab-stop·status-tab·archived-message 409·tab-not-found 404)와 금융 총괄 대화 V7.4의 순증 2개, 헤드·고용 템플릿 V7.5의 43개,
 # 개발실 사진 3개(message-images·image·image-not-found 404), 보낸 사진 읽기 3개(attachments-get-image-ok·not-found 404·not-image 400)를 더했다.
 # Claude 앱 가져오기와 주제·개발실 작업 삭제 및 재전송 예시 7개, 능동 헤드 V7.8의 7개를 더했다(0.8.0 릴리스 통합).
-EXPECTED_HTTP_EXAMPLES = 353  # 기존 탭 연결 대기와 표시 전용 예시 포함
+EXPECTED_HTTP_EXAMPLES = 355  # 기존 탭 연결 대기와 표시 전용 예시 포함
 # 통합 인증 예시가 쓰는 카드(예시 id → 모드). 그 밖의 secure-input 예시는 기존처럼 sin_example_1 글자 카드다.
 SECURE_EXAMPLE_CARDS = {"secure-input-picture.json": "picture", "secure-input-submit-picture.json": "picture",
                         "secure-input-done.json": "wait", "secure-input-mode-mismatch.json": "wait",
@@ -151,7 +151,7 @@ async def _prepare(env: Env, name: str) -> None:
 
             def capture(self):
                 fixture = name if name in {
-                    "secure-screen-confirm.json", "secure-screen-preview.json", "secure-screen-waiting.json",
+                    "secure-screen-confirm.json", "secure-screen-preview.json", "secure-screen-waiting.json", "secure-screen-stream.json",
                 } else "secure-screen.json"
                 if name == "secure-screen-approve.json":
                     fixture = "secure-screen-confirm.json"
@@ -559,6 +559,16 @@ async def replay(name: str, ex: dict[str, Any], tmp_home: Path) -> list[str]:
         else:
             await _prepare(env, name)
         req = ex["request"]
+        if req["headers"].get("Accept") == "application/x-ndjson":
+            from harness import SseStream
+
+            async with SseStream(env.app, ex["path"], headers=req["headers"]) as stream:
+                assert stream.status == ex["status"]
+                for key, value in ex["response_headers"].items():
+                    assert stream.response_headers[key.lower()] == value
+                line = (await stream._next_message())["body"]
+                assert line.endswith(b"\n") and json.loads(line) == ex["response"]
+            return []
         body = _with_home(req.get("body"))
         if name.startswith(("vault-", "head-recall-")):
             from unittest.mock import Mock
@@ -792,6 +802,10 @@ async def test_every_http_example_replays_through_the_public_router(tmp_path, mo
         assert live() and len(keys) == 6
         return "entered"
 
+    async def fake_activate(_url, target_id, _ws, loader_id):
+        return target_id == "page" and loader_id == "loader"
+
+    monkeypatch.setattr(browser_cdp, "activate_view", fake_activate)
     monkeypatch.setattr(browser_cdp, "click", fake_click)  # 실제 브라우저는 부르지 않는다
     async def fake_preview_input(_url, target, _ws, loader, body, *, focus):
         return target == "page" and loader == "loader" and body == {

@@ -114,6 +114,63 @@ struct BrowserInputReceiverTests {
         #expect(events == ["2", "click", "10", "한", "-700", "-200", "Enter"])
     }
 
+    @Test("같은 문서의 연속 프레임에서 스크롤과 한글 조합을 보존하고 입력 순서대로 한 번만 보낸다")
+    func frameUpdates() throws {
+        _ = NSApplication.shared
+        let view = BrowserInputEventView(frame: CGRect(x: 0, y: 0, width: 200, height: 100))
+        let window = NSWindow(contentRect: view.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = view
+        defer { window.contentView = nil }
+        let click = try #require(NSEvent.mouseEvent(
+            with: .leftMouseDown, location: CGPoint(x: 50, y: 75), modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        var events: [String] = []
+        func frame(_ id: String) {
+            view.bind(frameID: id) { event in
+                switch event {
+                case .wheel(let delta, _): events.append(id + String(delta))
+                case .click: events.append(id + "click")
+                case .text(let text): events.append(id + text)
+                case .key(let key): events.append(id + key)
+                default: Issue.record("예상하지 않은 입력")
+                }
+                return true
+            }
+        }
+        frame("a")
+        view.scroll(at: .zero, deltaY: -5, precise: true)
+        frame("b")
+        view.mouseDown(with: click)
+        view.setMarkedText("한", selectedRange: NSRange(), replacementRange: NSRange())
+        for index in 0..<30 {
+            view.scroll(at: .zero, deltaY: -0.2, precise: true)
+            frame(String(index))
+        }
+        frame("c")
+        view.unmarkText()
+        view.scroll(at: .zero, deltaY: 3, precise: true)
+        frame("d")
+        view.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        let expected = ["b5", "bclick", "c6", "c한", "d-3", "dEnter"]
+        #expect(events == expected)
+
+        view.setMarkedText("ㄱ", selectedRange: NSRange(), replacementRange: NSRange())
+        view.scroll(at: .zero, deltaY: 20, precise: true)
+        view.bind(frameID: nil) { _ in Issue.record("프레임 없는 입력"); return false }
+        #expect(!view.hasMarkedText())
+        view.mouseDown(with: click)
+        view.scroll(at: .zero, deltaY: 8, precise: true)
+        frame("e")
+        view.insertText("x", replacementRange: NSRange())
+        view.mouseDown(with: click)
+        view.setMarkedText("ㄱ", selectedRange: NSRange(), replacementRange: NSRange())
+        view.scroll(at: .zero, deltaY: 9, precise: true)
+        BrowserInputReceiver.dismantleNSView(view, coordinator: ())
+        view.unmarkText()
+        #expect(!view.hasMarkedText())
+        #expect(events == expected + ["eclick"])
+    }
+
     @Test("대상 교체와 포커스 해제 시 남은 스크롤을 버리고 거절된 묶음은 다시 보내지 않는다")
     func discardScroll() async throws {
         let view = BrowserInputEventView(frame: CGRect(x: 0, y: 0, width: 200, height: 100))

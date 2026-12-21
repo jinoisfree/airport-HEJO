@@ -311,6 +311,11 @@ async def retry_delivery(request: Request) -> Response:
     return _ok(_svc().retry_delivery(_p(request, "delivery_id"), await _optional_body(request)), 201)
 
 
+def _wants_frames(request: Request) -> bool:
+    return any(part.strip().lower() == "application/x-ndjson"
+               for header in request.headers.getlist("accept") for part in header.split(","))
+
+
 @router.get("/topics/{topic_id}/deliveries/{delivery_id}/browser-preview", include_in_schema=False)
 async def browser_preview(request: Request) -> Response:
     if request.query_params:
@@ -319,11 +324,26 @@ async def browser_preview(request: Request) -> Response:
     if head is None:
         return _ok({"frame": None})
     from .head.browser_preview import PreviewStale
+    from .head.browser_stream import StreamBusy, stream_response
 
+    topic, delivery = _p(request, "topic_id"), _p(request, "delivery_id")
     try:
-        return _ok(await head.browser_preview.read(head, _p(request, "topic_id"), _p(request, "delivery_id"),
-                                                   control=_preview_control_header(request)))
-    except PreviewStale:
+        proof = _preview_control_header(request)
+        if _wants_frames(request):
+            from .head.browser_cdp import PreviewStream
+
+            stream = PreviewStream()
+
+            async def read():
+                return await head.browser_preview.read(head, topic, delivery, control=proof, stream=stream)
+
+            try:
+                return await stream_response(request, ("preview", topic, delivery), read, stream.close)
+            except BaseException:
+                await stream.close()
+                raise
+        return _ok(await head.browser_preview.read(head, topic, delivery, control=proof))
+    except (PreviewStale, StreamBusy):
         raise _preview_stale() from None
 
 
@@ -355,7 +375,7 @@ async def browser_preview_control(request: Request) -> Response:
     if not head or not control:
         raise _preview_stale()
     try:
-        result = head.browser_preview.control(head, _p(request, "topic_id"), _p(request, "delivery_id"),
+        result = await head.browser_preview.control_async(head, _p(request, "topic_id"), _p(request, "delivery_id"),
                                               body, control=control)
     except PreviewStale:
         raise _preview_stale() from None
@@ -552,7 +572,13 @@ async def submit_secure_input(request: Request) -> Response:
     value = _secure_body(pending, body)
     body = None
     try:
-        claimed = store.claim(request_id, control=_screen_control(request)) if pending.mode == "screen" else store.claim(request_id)
+        if pending.mode == "screen":
+            if pending.stream_lock.locked() and not pending.stream_reading:
+                raise _secure_not_found()
+            async with pending.stream_lock:
+                claimed = store.claim(request_id, control=_screen_control(request))
+        else:
+            claimed = store.claim(request_id)
     except ScreenStale:
         raise _screen_stale() from None
     if claimed is None or claimed is not pending:
@@ -639,8 +665,40 @@ async def secure_input_screen(request: Request) -> Response:
     pending = await asyncio.to_thread(_secure_pending, store, head, request_id)
     if pending is None or pending.mode != "screen":
         raise _secure_not_found()
+    if body is None and _wants_frames(request):
+        from .head.browser_stream import StreamBusy, stream_response
+
+        proof = _screen_control(request)
+
+        async def read():
+            async with pending.stream_lock:
+                pending.stream_reading = True
+                try:
+                    if await asyncio.to_thread(_secure_pending, store, head, request_id) is not pending:
+                        raise _secure_not_found()
+                    result = await asyncio.to_thread(store.screen_action, pending, None, control=proof, stream=True)
+                    if not result or await asyncio.to_thread(_secure_pending, store, head, request_id) is not pending:
+                        raise _secure_not_found()
+                    return _screen_payload(result)
+                finally:
+                    pending.stream_reading = False
+
+        stop = getattr(pending.focus, "stop_stream", None)
+
+        async def close():
+            if stop:
+                async with pending.stream_lock:
+                    await asyncio.to_thread(stop)
+
+        try:
+            return await stream_response(request, ("screen", request_id), read, close)
+        except (StreamBusy, ScreenStale):
+            raise _screen_stale() from None
+    if pending.stream_lock.locked() and not pending.stream_reading:
+        raise _secure_not_found()
     try:
-        result = await asyncio.to_thread(store.screen_action, pending, body, control=_screen_control(request))
+        async with pending.stream_lock:
+            result = await asyncio.to_thread(store.screen_action, pending, body, control=_screen_control(request))
     except ScreenStale:
         raise _screen_stale() from None
     except ScreenUnconfirmed:
@@ -650,14 +708,17 @@ async def secure_input_screen(request: Request) -> Response:
     if body is None:
         if await asyncio.to_thread(_secure_pending, store, head, request_id) is not pending:
             raise _secure_not_found()
-        if result.get("state") == "waiting":
-            return _ok({"state": "waiting"})
-        if result.get("state") == "preview":
-            return _ok({key: result[key] for key in ("state", "png", "width", "height", "origin")})
-        if result.get("state") == "confirm":
-            return _ok({key: result[key] for key in ("state", "origin", "confirmation_id")})
-        return _ok({key: result[key] for key in ("frame_id", "png", "width", "height", "origin")})
+        return _ok(_screen_payload(result))
     return _ok(result)
+
+
+def _screen_payload(result: dict) -> dict:
+    fields = {
+        "waiting": ("state",),
+        "preview": ("state", "png", "width", "height", "origin"),
+        "confirm": ("state", "origin", "confirmation_id"),
+    }.get(result.get("state"), ("frame_id", "png", "width", "height", "origin"))
+    return {key: result[key] for key in fields}
 
 
 @router.get("/secure-inputs/{secure_input_id}/picture", include_in_schema=False)

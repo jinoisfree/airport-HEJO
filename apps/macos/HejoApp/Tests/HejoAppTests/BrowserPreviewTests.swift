@@ -6,6 +6,124 @@ import Testing
 @MainActor
 @Suite("헤드 브라우저 미리보기 표시")
 struct BrowserPreviewTests {
+    @Test func enlargedReadersCloseBeforeControlChangesAndNeverPoll() async throws {
+        let preview = BrowserPreview()
+        #expect(preview.takeUnavailableReason != nil)
+        let first = AsyncThrowingStream<BrowserPreviewFrame?, Error>.makeStream()
+        let second = AsyncThrowingStream<BrowserPreviewFrame?, Error>.makeStream()
+        var connections: [Bool] = []
+        func watch() async {
+            await preview.watch(enlarged: true) {
+                Issue.record("확대 창에서 단건 조회")
+                return nil
+            } open: { proof in
+                connections.append(proof != nil)
+                return proof == nil ? first.stream : second.stream
+            }
+        }
+        let read = Task { await watch() }
+        defer { read.cancel() }
+        first.continuation.yield(try interactiveFrame(id: "frm_a.1"))
+        try #require(await waitUntil { preview.frameID == "frm_a.1" })
+        #expect(preview.takeUnavailableReason == nil)
+        preview.paused = true
+        #expect(preview.takeUnavailableReason != nil)
+        preview.paused = false
+        var takes = 0
+        let proof = BrowserPreviewControl(topicID: "top_1", deliveryID: "dlv_1")
+        await preview.takeControl(proof) { id, _ in
+            guard case .terminated = first.continuation.yield(nil) else {
+                Issue.record("권한 인계 전에 이전 연결이 열려 있음")
+                return
+            }
+            takes += 1
+            #expect(id == "frm_a.1")
+        }
+        await read.value
+        let manual = Task { await watch() }
+        defer { manual.cancel() }
+        second.continuation.yield(try interactiveFrame(id: "frm_a.2"))
+        try #require(await waitUntil { preview.directTouch })
+        await preview.takeControl(proof) { _, _ in takes += 1 }
+        #expect(takes == 1)
+        second.continuation.yield(try interactiveFrame(id: "frm_a.3"))
+        try #require(await waitUntil { preview.frameID == "frm_a.3" })
+        await preview.releaseControl { _ in
+            guard case .terminated = second.continuation.yield(nil) else {
+                Issue.record("권한 반환 전에 조작 연결이 열려 있음")
+                return
+            }
+        }
+        await manual.value
+        #expect(connections == [false, true])
+        #expect(preview.control == nil && !preview.actionsEnabled)
+    }
+
+    @Test func queuedInputWaitsForUnusedFrameAndReleaseWaitsForInFlightInput() async throws {
+        let preview = try await manualPreview()
+        let gate = AsyncStream<Void>.makeStream()
+        defer { gate.continuation.finish() }
+        var events: [String] = []
+        let send: @MainActor (String, SecureInputCenter.ScreenInput) async throws -> Void = { id, event in
+            switch event {
+            case .key(let key): events.append(key + id)
+            case .text(let text):
+                events.append(text + id)
+                for await _ in gate.stream { break }
+                events.append("sent")
+            default: Issue.record("다른 입력이 전달됨")
+            }
+        }
+        let tab = preview.enqueue(.key("Tab"), frameID: "frm_a.2", send: send)
+        let text = preview.enqueue(.text("test"), frameID: "frm_a.2", send: send)
+        #expect(tab && text)
+        try #require(await waitUntil { !events.isEmpty })
+        await preview.refreshFrame { try interactiveFrame(id: "frm_a.2") }
+        #expect(events == ["Tabfrm_a.2"])
+        await preview.refreshFrame { try interactiveFrame(id: "frm_a.3") }
+        try #require(await waitUntil { events.count == 2 })
+        let release = Task { await preview.releaseControl { _ in events.append("released") } }
+        try #require(await waitUntil { preview.busy || events.contains("released") })
+        #expect(events == ["Tabfrm_a.2", "testfrm_a.3"])
+        gate.continuation.finish()
+        await release.value
+        #expect(events == ["Tabfrm_a.2", "testfrm_a.3", "sent", "released"])
+    }
+
+    @Test func reconnectKeepsProofAndDropsPendingInput() async throws {
+        let preview = try await manualPreview()
+        let initial = AsyncThrowingStream<BrowserPreviewFrame?, Error>.makeStream()
+        let retry = AsyncThrowingStream<BrowserPreviewFrame?, Error>.makeStream()
+        var attempts = 0
+        let watcher = Task {
+            await preview.watch(enlarged: true) {
+                Issue.record("재연결 중 단건 조회")
+                return nil
+            } open: { proof in
+                #expect(proof != nil)
+                attempts += 1
+                return attempts == 1 ? initial.stream : retry.stream
+            }
+        }
+        defer { watcher.cancel() }
+        initial.continuation.yield(try interactiveFrame(id: "frm_a.3"))
+        try #require(await waitUntil { preview.frameID == "frm_a.3" })
+        var sends = 0
+        let send: @MainActor (String, SecureInputCenter.ScreenInput) async throws -> Void = { _, _ in sends += 1 }
+        let first = preview.enqueue(.key("Tab"), frameID: "frm_a.3", send: send)
+        let second = preview.enqueue(.text("test"), frameID: "frm_a.3", send: send)
+        #expect(first && second)
+        try #require(await waitUntil { sends > 0 })
+        initial.continuation.finish(throwing: URLError(.networkConnectionLost))
+        try #require(await waitUntil { !preview.draining && !preview.directTouch })
+        retry.continuation.yield(try interactiveFrame(id: "frm_a.4"))
+        try #require(await waitUntil { preview.frameID == "frm_a.4" })
+        #expect(attempts == 2 && sends == 1 && preview.directTouch)
+        watcher.cancel()
+        await watcher.value
+    }
+
+
     private func manualPreview() async throws -> BrowserPreview {
         let preview = BrowserPreview()
         await preview.refreshFrame { try interactiveFrame(id: "frm_a.1") }
@@ -59,15 +177,13 @@ struct BrowserPreviewTests {
             sends += 1
             throw URLError(.timedOut)
         }
-        let refresh: @MainActor () async -> Void = {
-            #expect(preview.control != nil && !preview.actionsEnabled)
-            #expect(preview.displayedImage != nil && preview.frameID == nil)
-            await preview.refreshFrame { try interactiveFrame(id: "frm_a.3") }
-        }
-        let first = preview.enqueue(.key("Tab"), frameID: "frm_a.2", send: send, refresh: refresh)
-        let second = preview.enqueue(.text("test"), frameID: "frm_a.2", send: send, refresh: refresh)
+        let first = preview.enqueue(.key("Tab"), frameID: "frm_a.2", send: send)
+        let second = preview.enqueue(.text("test"), frameID: "frm_a.2", send: send)
         #expect(first && second)
         while preview.draining { await Task.yield() }
+        #expect(preview.control != nil && !preview.actionsEnabled)
+        #expect(preview.displayedImage != nil && preview.frameID == nil)
+        await preview.refreshFrame { try interactiveFrame(id: "frm_a.3") }
         #expect(sends == 1 && preview.control != nil && preview.directTouch)
         #expect(preview.notice != nil)
     }
@@ -132,16 +248,15 @@ struct BrowserPreviewTests {
         let send: @MainActor (String, SecureInputCenter.ScreenInput) async throws -> Void = { id, _ in
             sent.append(id)
         }
-        let refresh: @MainActor () async -> Void = {
-            await preview.refreshFrame { try interactiveFrame(id: "frm_b.2") }
-        }
-        let tabQueued = preview.enqueue(.key("Tab"), frameID: "frm_a.1", send: send, refresh: refresh)
+        let tabQueued = preview.enqueue(.key("Tab"), frameID: "frm_a.1", send: send)
         #expect(tabQueued)
-        let textQueued = preview.enqueue(.text("test"), frameID: "frm_a.1", send: send, refresh: refresh)
+        let textQueued = preview.enqueue(.text("test"), frameID: "frm_a.1", send: send)
         #expect(textQueued)
+        try #require(await waitUntil { sent.count == 1 })
+        await preview.refreshFrame { try interactiveFrame(id: "frm_b.2") }
         while preview.draining { await Task.yield() }
         #expect(sent == ["frm_a.1"])
-        let staleRejected = !preview.enqueue(.key("Tab"), frameID: "frm_a.1", send: send, refresh: refresh)
+        let staleRejected = !preview.enqueue(.key("Tab"), frameID: "frm_a.1", send: send)
         #expect(staleRejected)
         #expect(preview.finish() == nil)
     }
@@ -152,7 +267,7 @@ struct BrowserPreviewTests {
         preview.directTouch = true
         let queued = preview.enqueue(.text("test"), frameID: "frm_1", send: { _, _ in
             Issue.record("초점 이탈 후 입력")
-        }, refresh: {})
+        })
         #expect(queued)
         preview.discardKeys()
         while preview.draining { await Task.yield() }

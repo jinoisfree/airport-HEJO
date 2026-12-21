@@ -272,7 +272,34 @@ struct SecureScreenTests {
         }
     }
 
-    @Test("연속 갱신 중에는 보던 화면을 유지하고 동시 조회와 입력·완료를 막는다")
+    @Test("같은 문서의 프레임 갱신은 입력 포커스를 유지하고 같은 출처의 새 문서는 구분한다")
+    func documentIdentity() {
+        let origin = "https://example.com"
+        let prefix = String(repeating: "1", count: 16)
+        let suffix = String(repeating: "2", count: 32)
+        let first = SecureInputCenter.documentKey(origin: origin, frameID: prefix + suffix)
+        #expect(first == SecureInputCenter.documentKey(origin: origin, frameID: prefix + prefix + prefix))
+        #expect(first != SecureInputCenter.documentKey(origin: origin, frameID: suffix + prefix))
+    }
+
+    @Test("화면을 갱신하는 동안에도 권한 반환 버튼이 유지되고 한 번만 반환한다")
+    func releaseDuringRefresh() async throws {
+        defer { center.stop() }
+        let item = try await opened()
+        let gate = server.gate("GET", screen)
+        let loop = Task { await center.followScreen(item, interval: .milliseconds(10)) }
+        defer { loop.cancel(); gate.open() }
+        try #require(await waitUntil { server.sent("GET", screen).count == 2 })
+        #expect(center.canFinishScreen(item))
+        server.plugin("POST", card, .ok(#"{"state":"done"}"#))
+        let finish = Task { await center.finish(item) }
+        gate.open()
+        await finish.value
+        await center.finish(item)
+        #expect(server.sent("POST", card).count == 1)
+    }
+
+    @Test("연속 갱신 중에는 보던 화면을 유지하고 동시 조회와 이전 화면 입력을 막는다")
     func serialRefresh() async throws {
         defer { center.stop() }
         let item = try await opened()
@@ -288,7 +315,6 @@ struct SecureScreenTests {
         #expect(first.frameID == "first")
         await center.loadScreen(item)
         await center.applyScreen(item, frameID: "first", input: .text("example"))
-        await center.finish(item)
         #expect(server.sent("GET", screen).count == 2)
         #expect(server.writes.isEmpty)
         gate.open()

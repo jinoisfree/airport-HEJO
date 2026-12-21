@@ -21,7 +21,7 @@ async def test_reserved_direct_tab_blocks_other_topics_before_card(hermes_home, 
         capture = AsyncMock()
         monkeypatch.setattr(browser_cdp, "capture_profile_view", capture)
         tab = Mock()
-        monkeypatch.setattr(browser_cdp, "DirectTab", lambda *_: tab)
+        monkeypatch.setattr(browser_cdp, "DirectTab", lambda *_, activation: tab)
         service.secure_screens.direct(("atlas", "session", "staff", 1), "http://localhost:9",
                                       ("same", "loader"), lambda: True)
         try:

@@ -151,6 +151,19 @@ extension PluginClient {
     public func browserPreviewFrame(
         topicID: String, deliveryID: String, control: BrowserPreviewControl? = nil
     ) async throws -> BrowserPreviewFrame? {
+        let response = try await sendPreview(topicID: topicID, deliveryID: deliveryID, control: control)
+        return try Self.decodeBrowserPreview(response)
+    }
+
+    public func browserPreviewStream(
+        topicID: String, deliveryID: String, control: BrowserPreviewControl? = nil
+    ) async throws -> AsyncThrowingStream<BrowserPreviewFrame?, Error> {
+        try await screenStream(path: previewPath(topicID, deliveryID),
+                               proof: control?.header(topicID: topicID, deliveryID: deliveryID),
+                               maxBytes: 1024 * 1024, decode: Self.decodeBrowserPreview)
+    }
+
+    private static func decodeBrowserPreview(_ response: Data) throws -> BrowserPreviewFrame? {
         struct Preview: Decodable {
             let frame: String?
             var profile: String?
@@ -163,7 +176,7 @@ extension PluginClient {
             }
             init(from decoder: Decoder) throws {
                 let c = try decoder.container(keyedBy: CodingKeys.self)
-                frame = try c.decodeIfPresent(String.self, forKey: .frame)
+                frame = try c.decode(String?.self, forKey: .frame)
                 guard frame != nil else { return }
                 // 선택 필드는 형식이 틀려도 화면 표시를 막지 않는다. 주인 표시·누르기만 생략한다.
                 profile = try? c.decodeIfPresent(String.self, forKey: .profile)
@@ -172,7 +185,6 @@ extension PluginClient {
                 height = try? c.decodeIfPresent(Int.self, forKey: .height)
             }
         }
-        let response = try await sendPreview(topicID: topicID, deliveryID: deliveryID, control: control)
         try Task.checkCancellation()
         guard let preview = try? JSONDecoder().decode(Preview.self, from: response) else {
             throw HejoError.decoding("미리보기 응답 형식 오류")
@@ -260,10 +272,14 @@ extension PluginClient {
         try Self.requireInputApplied(response)
     }
 
+    private func previewPath(_ topicID: String, _ deliveryID: String) -> String {
+        "/topics/\(pathSegment(topicID))/deliveries/\(pathSegment(deliveryID))/browser-preview"
+    }
+
     private func sendPreview(
         topicID: String, deliveryID: String, control: BrowserPreviewControl?, suffix: String = "", body: Data? = nil
     ) async throws -> Data {
-        let path = "/topics/\(pathSegment(topicID))/deliveries/\(pathSegment(deliveryID))/browser-preview"
+        let path = previewPath(topicID, deliveryID)
         let response = try await sendSecureInput(method: body == nil ? "GET" : "POST", path: path + suffix,
             body: body, proof: control?.header(topicID: topicID, deliveryID: deliveryID))
         // 증명이 있는 요청은 sendSecureInput이 이미 상태를 검사한다.

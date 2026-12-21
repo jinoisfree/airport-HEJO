@@ -142,6 +142,13 @@ final class MockHejoServer: HTTPTransport, @unchecked Sendable {
     }
 
     func openStream(_ request: URLRequest) async throws -> HTTPStream {
+        if request.value(forHTTPHeaderField: "Accept") == "application/x-ndjson" {
+            let response = try await send(request)
+            return HTTPStream(status: response.status, headers: response.headers, chunks: AsyncThrowingStream { sink in
+                sink.yield(response.body)
+                sink.finish()
+            })
+        }
         let item = Self.record(request, method: "STREAM")
         let stream = AsyncThrowingStream<Data, Error> { continuation in
             lock.withLock { eventSink = continuation }
