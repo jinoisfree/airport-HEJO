@@ -1,5 +1,12 @@
 # AGENTS.md
 
+## 작업 시작과 종료
+
+1. 새 대화에서는 저장소 루트에서 `git status --short --branch`와 `bash scripts/release.sh status`로 브랜치·기존 변경·HEAD와 출처별 버전을 확인한다. 조회할 수 없는 값은 미확인으로 남기고 그 값이 필요한 작업은 보류한다.
+2. 작업마다 별도 브랜치를 쓴다. 동시 작업은 worktree를 분리하고 다른 작업자의 변경을 보존한다. 일반 개발에서는 [VERSION](VERSION)을 올리지 않는다. 공개할 변경은 [CHANGELOG.md](CHANGELOG.md)의 `[Unreleased]`에 적는다.
+3. 종료 전 아래 작업 규칙에 따라 검사하고 담당 변경만 커밋한다. 브랜치·커밋·검사 결과와 미확인 항목을 보고한다. 푸시는 사용자가 대상 브랜치와 커밋을 승인한 뒤에만 진행한다. Paseo에서는 플러그인 화면에서 승인하며 에이전트가 직접 푸시하지 않는다.
+4. 릴리스마다 담당자 한 명만 [패키징 안내](scripts/package/README.md)에 따라 버전을 준비하고 게시를 조율한다. 태그 생성·GitHub Release 공개·서버 게시는 각각 사용자 승인 범위를 확인한다. 푸시 승인만으로 배포하지 않는다.
+
 ## 구조 요약 (원본: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), 계약: [docs/api-contract.md](docs/api-contract.md))
 
 - **공용 칸**(저장소에 들어간다): 앱 코드, 플러그인 코드, 문서·시안, 펫 그림과 그 LICENSE, 검사 도구와 픽스처. 개인 경로·계정·키·사설 주소·실제 토큰이 한 글자도 있으면 안 된다.

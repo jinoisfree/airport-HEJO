@@ -352,12 +352,15 @@ def test_only_build_app_writes_the_image_pin_and_only_from_the_approved_value():
     assert 'APPROVED_IMAGE_SHA="$(studio_image_check)"' in text
 
 
-# -- build-app.sh 세 경우(가짜 swift, ad-hoc 서명, 임시 폴더) ---------------------------------------------------------
+# -- build-app.sh와 make-zip.sh(가짜 swift, ad-hoc 서명, 임시 폴더) ---------------------------------------------------
 
 
 @pytest.fixture
 def fake_build(tmp_path, env):
     source = tmp_path / "src"
+    source.mkdir()
+    (source / "VERSION").write_text(V + "\n")
+    (source / "CHANGELOG.md").write_text(f"## [Unreleased]\n\n## [{V}]\n\n- 시험용 릴리스\n")
     (source / "apps" / "macos" / "HejoApp").mkdir(parents=True)
     (source / "apps" / "macos" / "HejoApp" / "Package.swift").write_text("// 가짜 패키지\n")
     fakebin = tmp_path / "fakebin"
@@ -368,7 +371,16 @@ def fake_build(tmp_path, env):
                      "cp /usr/bin/true \"$bin/HejoStudioHelper\"\necho r > \"$bin/HejoApp_HejoApp.bundle/r.txt\"\n")
     os.chmod(swift, 0o755)
     e = dict(env, PATH="%s:%s" % (fakebin, env["PATH"]), FAKE_SWIFT_BIN=str(tmp_path / "swiftbin"), HEJO_BUILD=B1,
-             HEJO_VERSION=V)
+             GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_AUTHOR_NAME="test", GIT_COMMITTER_NAME="test",
+             GIT_AUTHOR_EMAIL="user@example.com", GIT_COMMITTER_EMAIL="user@example.com")
+
+    def git(*args):
+        result = run(["git", "-C", source, *args], e)
+        assert result.returncode == 0, result.stderr
+
+    git("init", "-q")
+    git("add", ".")
+    git("commit", "-qm", "fixture")
 
     def build(*extra, **envs):
         return run(["bash", BUILD_APP, "--source", source, "--out", tmp_path / "out", *extra], e, **envs)
@@ -376,6 +388,7 @@ def fake_build(tmp_path, env):
     def make_zip_sh(**envs):
         return run(["bash", HERE / "make-zip.sh", "--source", source, "--out", tmp_path / "out"], e, **envs)
     build.make_zip = make_zip_sh
+    build.git = git
     return build, tmp_path / "out" / "HEJO.app"
 
 
@@ -397,6 +410,43 @@ def test_general_build_is_unchanged(fake_build):
     assert r.returncode == 0, r.stderr
     assert "서명: ad-hoc(개발용)" in r.stdout and "개발실" not in r.stdout
     assert not (app / "Contents" / "Resources" / "StudioImage.sha256").exists()
+
+
+def test_version_from_separate_source_and_conflicting_environment(fake_build, tmp_path):
+    import plistlib
+    build, app = fake_build
+    source = tmp_path / "src"
+    (source / "VERSION").write_text("2.4.6\n")
+    (source / "CHANGELOG.md").write_text("## [Unreleased]\n\n## [2.4.6]\n\n- 별도 소스\n")
+    build.git("commit", "-qam", "version")
+    rejected_build = build(HEJO_VERSION=V)
+    assert rejected_build.returncode != 0 and not app.exists()
+    assert "release 빌드" not in rejected_build.stdout
+    result = build()
+    assert result.returncode == 0, result.stderr
+    assert plistlib.loads((app / "Contents" / "Info.plist").read_bytes())["CFBundleShortVersionString"] == "2.4.6"
+    assert build.make_zip(HEJO_VERSION=V).returncode != 0
+    assert not list(app.parent.glob("*.zip"))
+    result = build.make_zip(HEJO_VERSION="2.4.6")
+    assert result.returncode == 0, result.stderr
+    assert (app.parent / f"HEJO-2.4.6-{B1}.zip").exists()
+
+
+def test_make_zip_refuses_previous_commit_with_same_version(fake_build):
+    build, app = fake_build
+    result = build()
+    assert result.returncode == 0, result.stderr
+    build.git("commit", "--allow-empty", "-qm", "next")
+    result = build.make_zip()
+    assert result.returncode != 0 and not list(app.parent.glob("*.zip"))
+
+
+def test_missing_changelog_stops_build_before_swift(fake_build, tmp_path):
+    build, app = fake_build
+    (tmp_path / "src" / "CHANGELOG.md").unlink()
+    result = build()
+    assert result.returncode != 0 and not app.exists()
+    assert "release 빌드" not in result.stdout
 
 
 def test_studio_build_with_valid_approval_embeds_the_approved_hash_before_signing(fake_build, world):

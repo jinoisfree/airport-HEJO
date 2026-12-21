@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
 # HEJO.app 압축 파일을 서버의 현재 릴리스로 게시한다(앱 자체 갱신, 계약 6절·10절). 사용법:
-#   publish-app.sh [--home <HERMES_HOME>] [--out <출력 폴더>] [--source <저장소 사본 경로>] [--zip <압축 파일>] [--force] [--allow-adhoc]
+#   publish-app.sh --zip <공개한 원본 ZIP> [--home <HERMES_HOME>] [--source <저장소 사본 경로>] [--force] [--allow-adhoc]
 #   publish-app.sh --self-test     임시 홈과 가짜 압축 파일로 이 스크립트 자체를 시험한다(swift 빌드 없음, 서명은 임시 키체인만)
 # 하는 일:
 #   0. 압축 파일 안의 HEJO.app이 고정 인증서로 서명되어 있지 않으면(ad-hoc·서명 없음·서명 깨짐) 거부한다. 고정 서명으로 설치된
 #      앱은 자기와 같은 인증서로 서명된 업데이트만 받으므로 그런 빌드를 게시하면 그 앱들은 받지 않는다. 개발·시험용으로 일부러
 #      게시할 때만 --allow-adhoc을 준다. 서명한 인증서에 대해서는 latest.json에 아무것도 적지 않는다.
-#   1. --zip이 없으면 make-zip.sh --out <출력 폴더>(기본 <저장소>/dist)로 압축 파일을 만들거나(HEJO.app이 이미 있으면 그것을 묶음)
-#      그 결과 HEJO-<버전>-<빌드>.zip을 쓴다.
+#   1. --zip으로 받은 원본을 임시 폴더에 복사해 서명 검사부터 게시까지 같은 사본을 쓴다.
 #   2. 버전·빌드·커밋은 압축 파일 안의 HEJO.app/Contents/Info.plist에서 읽는다(CFBundleShortVersionString·CFBundleVersion·
 #      HejoBuildCommit). 그래서 게시 기록은 언제나 압축 파일의 내용과 맞는다.
 #   3. 빌드 번호는 release_rules.py의 규칙(연도 2024~2099의 실제 있는 UTC 시각 12자리)에 맞아야 하고 지금 UTC 시각 + 10분보다
@@ -27,6 +26,7 @@
 #      출력에는 앱의 짧은 해시와 사유 종류만 쓴다(기록의 값·경로·pid·시각은 쓰지 않는다).
 #      남는 한계: 옛 프로세스가 도는 채 다른 프로세스가 새 코드를 올려 실행 기록을 덮어쓰면 통과할 수 있고, 게시를 거치지 않은
 #      직접 빌드 앱은 이 확인을 지나지 않는다.
+#      이어서 소스 HEAD와 GitHub 태그, 정식 릴리스의 압축 파일을 대조한다. 확인하지 못하면 게시하지 않는다.
 #   5. <HERMES_HOME>/hejo_app/app-releases/(폴더 700, 파일 600)의 잠금 파일 .publish.lock에 배타 잠금(flock)을 걸고(기본 60초,
 #      HEJO_PUBLISH_LOCK_WAIT초까지 기다림) 게시가 끝날 때까지 쥔다. 홈·hejo_app·app-releases가 심볼릭 링크이거나 지금 사용자
 #      소유의 폴더가 아니면 거부한다(홈 폴더 확인은 4보다 먼저 한다).
@@ -47,7 +47,8 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 die() { echo "publish-app.sh: 오류: $*" >&2; exit 1; }
 usage() {
-  echo "사용법: publish-app.sh [--home <HERMES_HOME>] [--out <출력 폴더>] [--source <저장소 사본 경로>] [--zip <압축 파일>] [--force] [--allow-adhoc] | --self-test" >&2
+  echo "사용법: publish-app.sh --zip <공개한 원본 ZIP> [--home <HERMES_HOME>] [--source <저장소 사본 경로>] [--force] [--allow-adhoc] | --self-test" >&2
+  echo "  gh로 GitHub 태그와 정식 릴리스의 원본 ZIP을 대조한다. --force와 --allow-adhoc도 이 확인을 거친다." >&2
   echo "  게시 전에 앱(HejoBuildCommit)이 서버 플러그인 설치 기록(plugins/hejo_app/.installed-commit), 그리고 지금 도는 플러그인의" >&2
   echo "  실행 기록(hejo_app/running.json)과 같은 커밋인지 확인한다(아니면 종료 6, 건너뛰는 옵션 없음)." >&2
   echo "  실행 기록이 다르거나 없으면 bash scripts/hermes/service.sh restart 뒤 다시 게시한다." >&2
@@ -325,6 +326,20 @@ def require_same_commit(home_fd, commit):
     if read_running_commit(home_fd, commit) != app_full:
         reject_running("running-mismatch", commit)
     print("확인: 서버 플러그인 설치 기록과 지금 도는 플러그인(실행 기록)이 모두 이 앱과 같은 커밋(%s)이다" % commit)
+    return app_full
+
+
+def require_public_release(version, build, full, size):
+    checker = os.path.join(os.path.dirname(rules_path), "release_check.py")
+    result = subprocess.run([sys.executable, "-I", checker, "github", "--source", repo, "--zip", source],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            env={k: v for k, v in os.environ.items() if k not in GIT_REPO_ENV})
+    if result.returncode:
+        fail("소스와 GitHub 정식 릴리스의 일치를 확인할 수 없다")
+    checked = json.loads(result.stdout)
+    if (checked["version"], checked["build"], checked["commit"], checked["size"]) != (version, build, full, size):
+        fail("대조한 압축 파일의 정보가 게시 입력과 다르다")
+    return checked["sha256"]
 
 
 def take_lock(folder_fd):
@@ -444,7 +459,8 @@ def main():
     os.umask(0o077)
     home_path = home.rstrip("/") or "/"
     home_fd = open_dir(None, home_path, "Hermes 홈 폴더(--home)", False)
-    require_same_commit(home_fd, commit)  # 여기까지 아무것도 쓰지 않았다. 거부되면 이미 게시된 릴리스는 그대로다
+    full = require_same_commit(home_fd, commit)
+    expected_sha256 = require_public_release(version, build, full, size)
     app_fd = open_dir(home_fd, "hejo_app", "hejo_app 폴더", True)
     folder_fd = open_dir(app_fd, FOLDER_NAME, FOLDER_NAME + " 폴더", True)
     os.fchmod(folder_fd, 0o700)
@@ -468,9 +484,9 @@ def main():
         return digest.hexdigest(), copied
 
     tmp_zip, (sha256, copied) = write_new(folder_fd, "zip", copy)
-    if copied != size:
+    if copied != size or sha256 != expected_sha256:
         os.unlink(tmp_zip, dir_fd=folder_fd)
-        fail("복사하는 동안 압축 파일 크기가 바뀌었다")
+        fail("검사한 압축 파일과 복사한 내용이 다르다")
 
     same_build = prev is not None and prev["build"] == build
     if same_build and prev["sha256"] == sha256 and serves(folder_fd, prev):
@@ -520,7 +536,17 @@ self_test() {
   t=$(mktemp -d "${TMPDIR:-/tmp}/hejo-publish-app.XXXXXX")
   trap 'rm -rf "$t"' EXIT
   local home="$t/home" fails=0 out rc keep="" rel repo="$t/repo" ca ca_full cb cb_full
-  mkdir -p "$home"
+  export HOME="$t/user" HERMES_HOME="$home" GH_CONFIG_DIR="$t/gh-config" GH_FIXTURE_DIR="$t/fixture"
+  unset GH_TOKEN GITHUB_TOKEN HEJO_VERSION HEJO_SIGNING_IDENTITY HEJO_SIGNING_KEYCHAIN
+  mkdir -p "$home" "$HOME" "$t/bin" "$GH_CONFIG_DIR"
+  cp "$SCRIPT_DIR/fake_github.py" "$t/bin/gh"
+  chmod 700 "$t/bin/gh"
+  export PATH="$t/bin:$PATH"
+  seed() { python3 -I "$SCRIPT_DIR/fake_github.py" seed "${2:-$GH_FIXTURE_DIR}" "${3:-$repo}" "$1"; }
+  version_files() {
+    printf '%s\n' "$2" > "$1/VERSION"
+    printf '# HEJO\n\n## [Unreleased]\n\n## [%s]\n\n- 시험용 변경\n' "$2" > "$1/CHANGELOG.md"
+  }
   rel="$home/hejo_app/app-releases"
 
   # 임시 git 저장소: 실제 저장소·사용자 git 설정을 읽거나 쓰지 않는다(전역·시스템 설정 끔, 서명 끔, 훅 없음, 상위 폴더 탐색 막음).
@@ -530,16 +556,19 @@ self_test() {
   g() { git -C "$repo" -c user.name=test -c user.email=user@example.com -c commit.gpgsign=false -c tag.gpgsign=false \
           -c core.hooksPath=/dev/null "$@"; }
   git init -q --template= "$repo" || { echo "임시 git 저장소를 만들지 못했다" >&2; exit 1; }
+  g remote add origin https://github.com/example/fixture.git
+  version_files "$repo" 0.1.0
   mkdir -p "$repo/plugin"
   printf 'name: hejo_app\n' > "$repo/plugin/plugin.yaml"
   printf 'one\n' > "$repo/notes.txt"
   g add -A && g commit -q -m one || { echo "임시 커밋 A를 만들지 못했다" >&2; exit 1; }
+  release_commit() {
+    version_files "$repo" "$1"
+    g add VERSION CHANGELOG.md
+    g commit -q -m "release: HEJO $1"
+    ca_full=$(g rev-parse HEAD); ca=$(g rev-parse --short HEAD)
+  }
   ca_full=$(g rev-parse HEAD); ca=$(g rev-parse --short HEAD)
-  printf 'two\n' > "$repo/notes.txt"
-  g add -A && g commit -q -m two || { echo "임시 커밋 B를 만들지 못했다" >&2; exit 1; }
-  cb_full=$(g rev-parse HEAD); cb=$(g rev-parse --short HEAD)
-  local same_tree=0
-  if [ "$(g rev-parse HEAD~1:plugin)" = "$(g rev-parse HEAD:plugin)" ] && [ "$ca_full" != "$cb_full" ]; then same_tree=1; fi
   # record <홈> <내용> : install.sh가 남기는 설치 기록(<홈>/plugins/hejo_app/.installed-commit)을 둔다
   record() { mkdir -p "$1/plugins/hejo_app"; rm -rf "$1/plugins/hejo_app/.installed-commit"; printf '%s\n' "$2" > "$1/plugins/hejo_app/.installed-commit"; }
   # running_raw <홈> <내용> : 플러그인이 마운트될 때 남기는 실행 기록(<홈>/hejo_app/running.json)을 그 내용 그대로 둔다
@@ -646,11 +675,11 @@ time.sleep(float(sys.argv[2]))' "$1" "$2" "$t/ready" &
   fake_zip "$t/a2.zip" 0.1.0 202601010000 "$ca" 70
   fake_zip "$t/a3.zip" 0.1.0 202601010000 "$ca" 80
   fake_zip "$t/b.zip" 0.1.0 202601020000 "$ca" 100
-  fake_zip "$t/c.zip" 0.2.0 202601030000 "$ca" 10
   fake_zip "$t/bad-build.zip" 0.1.0 2026010100001 "$ca"
   fake_zip "$t/text-build.zip" 0.1.0 "$ca" "$ca"
   printf 'not a zip' > "$t/not.zip"
 
+  seed "$t/a.zip"
   run --home "$home" --zip "$t/a.zip"
   expect_rc 0 "첫 게시"; no_path "첫 게시"; state "$home" 202601010000 "$ca"
   expect_out "설치 기록과 지금 도는 플러그인(실행 기록)이 모두 이 앱과 같은 커밋" "같은 커밋이면 통과하고 설치·실행 기록 모두 같다고 알림"
@@ -669,6 +698,7 @@ time.sleep(float(sys.argv[2]))' "$1" "$2" "$t/ready" &
   printf 'n' > "$rel/HEJO-0.1.0-1.zip"
   printf 'n' > "$rel/readme.txt"
   keep="HEJO-0.0.8-202512300000.zip,HEJO-0.0.7-202512300000.zip,notes.zip,HEJO-0.1.0-1.zip,readme.txt"
+  seed "$t/b.zip"
   run --home "$home" --zip "$t/b.zip"
   expect_rc 0 "더 새 빌드 게시"; no_path "더 새 빌드 게시"; state "$home" 202601020000 "$ca"
   expect_out "이전 압축 파일 3개 지움, 관계없는 항목 5개는 그대로 둠" "규칙에 맞는 압축 파일 3개만 지우고 관계없는 5개는 두었다고 알림"
@@ -676,6 +706,7 @@ time.sleep(float(sys.argv[2]))' "$1" "$2" "$t/ready" &
   if [ "$(cat "$t/outside/victim.zip")" = victim ] && [ "$(stat -f %Lp "$t/outside/victim.zip")" = 644 ] && [ -L "$rel/HEJO-0.0.8-202512300000.zip" ]; then
     pass "폴더 밖을 가리키는 링크와 그 대상은 그대로"; else bad "링크 또는 그 대상이 바뀌었다"; fi
 
+  seed "$t/a.zip"
   run --home "$home" --zip "$t/a.zip"
   expect_rc 3 "더 오래된 빌드는 거부"; no_path "거부"; state "$home" 202601020000 "$ca"
 
@@ -686,6 +717,7 @@ time.sleep(float(sys.argv[2]))' "$1" "$2" "$t/ready" &
   run --home "$home" --zip "$t/a.zip"
   expect_rc 0 "같은 빌드 같은 바이트 다시 게시"; expect_out "바꾸지 않았다" "같은 바이트는 바꾸지 않았다고 알림"
   state "$home" 202601010000 "$ca"
+  seed "$t/a2.zip"
   run --home "$home" --zip "$t/a2.zip"
   expect_rc 4 "같은 빌드 다른 바이트는 --force 없이 거부"; no_path "같은 빌드 거부"; state "$home" 202601010000 "$ca"
   expect_out "다른 내용으로 이미 게시되어 있다" "같은 빌드 거부 이유"
@@ -694,6 +726,7 @@ time.sleep(float(sys.argv[2]))' "$1" "$2" "$t/ready" &
   expect_rc 0 "--force로 같은 빌드 다른 바이트 게시"; state "$home" 202601010000 "$ca"
   if [ -f "$rel/HEJO-0.1.0-202601010000-$a2_sha8.zip" ] && [ ! -e "$rel/HEJO-0.1.0-202601010000.zip" ]; then
     pass "새 바이트는 해시를 붙인 다른 이름, 이전 파일은 기록을 바꾼 뒤 지움"; else bad "같은 빌드 다시 게시의 파일 이름이 다르다"; fi
+  seed "$t/a3.zip"
   run --home "$home" --zip "$t/a3.zip" --force
   expect_rc 0 "--force로 같은 빌드를 한 번 더"; state "$home" 202601010000 "$ca"
 
@@ -720,6 +753,13 @@ time.sleep(float(sys.argv[2]))' "$1" "$2" "$t/ready" &
   run --home "$home" --zip "$t/missing.zip"
   expect_rc 1 "없는 압축 파일 거부"
 
+  cb_full=$ca_full; cb=$ca
+  release_commit 0.2.0
+  local same_tree=0
+  if [ "$(g rev-parse HEAD~1:plugin)" = "$(g rev-parse HEAD:plugin)" ] && [ "$ca_full" != "$cb_full" ]; then same_tree=1; fi
+  record "$home" "$ca_full"; running "$home" "\"$ca_full\""
+  fake_zip "$t/c.zip" 0.2.0 202601030000 "$ca" 10
+  seed "$t/c.zip"
   run --home "$home" --zip "$t/c.zip"
   expect_rc 0 "새 버전 게시"; state "$home" 202601030000 "$ca"
 
@@ -837,10 +877,12 @@ time.sleep(float(sys.argv[2]))' "$1" "$2" "$t/ready" &
   run --home "$home" --zip "$t/m-a.zip"
   run6 "실행 기록이 UTF-8 아님" running-invalid
   running "$home" "\"$ca_full\""
+  seed "$t/m-a.zip"
   run --home "$home" --zip "$t/m-a.zip"
   expect_rc 0 "실행 기록을 맞춘 뒤 다시 게시"
   expect_out "설치 기록과 지금 도는 플러그인(실행 기록)이 모두 이 앱과 같은 커밋($ca)이다" "통과 때 설치·실행 기록 모두 같다고 알림"
   state "$home" 202601031200 "$ca"
+  seed "$t/c.zip"
   run --home "$home" --zip "$t/c.zip" --force
   expect_rc 0 "--force로 앞의 빌드로 되돌림"; state "$home" 202601030000 "$ca"
   before="$(snap)"
@@ -883,14 +925,17 @@ sys.stdout.write("".join(out))' "$amb_n" "$amb_batch" | git -C "$amb" fast-impor
   # --source 없이: 스크립트가 든 저장소에서 앱 커밋을 푼다. 임시 저장소의 scripts/package/에 실행에 필요한 사본만 두고 커밋한다.
   local self="$t/self" self_home="$t/self-home" s_full s_short s_before
   mkdir -p "$self/scripts/package" "$self_home"
-  cp "$SCRIPT_DIR/publish-app.sh" "$SCRIPT_DIR/release_rules.py" "$self/scripts/package/"
+  cp "$SCRIPT_DIR/publish-app.sh" "$SCRIPT_DIR"/release_*.py "$self/scripts/package/"
+  version_files "$self" 0.2.0
   git init -q --template= "$self" \
+    && git -C "$self" remote add origin https://github.com/example/fixture.git \
     && git -C "$self" -c user.name=test -c user.email=user@example.com -c commit.gpgsign=false -c core.hooksPath=/dev/null add -A \
     && git -C "$self" -c user.name=test -c user.email=user@example.com -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -q -m self \
     || bad "스크립트 사본 저장소를 만들지 못했다"
   s_full=$(git -C "$self" rev-parse HEAD); s_short=$(git -C "$self" rev-parse --short HEAD)
   record "$self_home" "$s_full"; running "$self_home" "\"$s_full\""
   fake_zip "$t/self.zip" 0.2.0 202601031200 "$s_short" 10
+  seed "$t/self.zip" "$GH_FIXTURE_DIR" "$self"
   rc=0; out=$(bash "$self/scripts/package/publish-app.sh" --allow-adhoc --home "$self_home" --zip "$t/self.zip" 2>&1) || rc=$?
   expect_rc 0 "--source 없이 스크립트가 든 저장소의 커밋으로 풀어 게시"; no_path "--source 없음 게시"
   keep="" state "$self_home" 202601031200 "$s_short"  # 이 홈에는 그대로 둘 항목이 없다($keep은 이 줄에서만 비운다)
@@ -903,11 +948,14 @@ sys.stdout.write("".join(out))' "$amb_n" "$amb_batch" | git -C "$amb" fast-impor
     pass "--source 없음 거부: 기존 릴리스 그대로"; else bad "--source 없음 거부: 기존 릴리스가 바뀌었다"; fi
 
   # 잠금: 다른 게시가 잠금을 쥐고 있으면 정해진 시간만 기다린 뒤 거부하고 아무것도 바꾸지 않는다
+  fake_zip "$t/b.zip" 0.2.0 202601020000 "$ca" 100
+  seed "$t/b.zip"
   hold_lock "$rel" 30
   rc=0; out=$(HEJO_PUBLISH_LOCK_WAIT=1 bash "$SCRIPT_DIR/publish-app.sh" --allow-adhoc --source "$repo" --home "$home" --zip "$t/b.zip" --force 2>&1) || rc=$?
   kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null || true
   expect_rc 5 "잠금을 얻지 못하면 거부"; no_path "잠금 거부"; expect_out "잠금을 얻지 못했다" "잠금 거부 이유"
   state "$home" 202601030000 "$ca"
+  seed "$t/c.zip"
   hold_lock "$rel" 1
   rc=0; out=$(HEJO_PUBLISH_LOCK_WAIT=20 bash "$SCRIPT_DIR/publish-app.sh" --allow-adhoc --source "$repo" --home "$home" --zip "$t/c.zip" 2>&1) || rc=$?
   wait "$holder" 2>/dev/null || true
@@ -916,8 +964,10 @@ sys.stdout.write("".join(out))' "$amb_n" "$amb_batch" | git -C "$amb" fast-impor
   # 동시에 둘: 하나씩 차례로 돌아 기록은 언제나 남은 압축 파일 하나를 가리킨다
   fake_zip "$t/d.zip" 0.2.0 202601040000 "$ca" 20
   fake_zip "$t/e.zip" 0.2.0 202601050000 "$ca" 30
-  bash "$SCRIPT_DIR/publish-app.sh" --allow-adhoc --source "$repo" --home "$home" --zip "$t/d.zip" >/dev/null 2>&1 & p1=$!
-  bash "$SCRIPT_DIR/publish-app.sh" --allow-adhoc --source "$repo" --home "$home" --zip "$t/e.zip" >/dev/null 2>&1 & p2=$!
+  seed "$t/d.zip" "$t/fixture-d"
+  seed "$t/e.zip" "$t/fixture-e"
+  GH_FIXTURE_DIR="$t/fixture-d" bash "$SCRIPT_DIR/publish-app.sh" --allow-adhoc --source "$repo" --home "$home" --zip "$t/d.zip" >/dev/null 2>&1 & p1=$!
+  GH_FIXTURE_DIR="$t/fixture-e" bash "$SCRIPT_DIR/publish-app.sh" --allow-adhoc --source "$repo" --home "$home" --zip "$t/e.zip" >/dev/null 2>&1 & p2=$!
   r1=0; wait "$p1" || r1=$?; r2=0; wait "$p2" || r2=$?
   if [ "$r2" -eq 0 ] && { [ "$r1" -eq 0 ] || [ "$r1" -eq 3 ]; }; then pass "동시 게시 둘(종료 코드 $r1, $r2)"; else bad "동시 게시 종료 코드 $r1, $r2"; fi
   state "$home" 202601050000 "$ca"
@@ -936,6 +986,8 @@ sys.stdout.write("".join(out))' "$amb_n" "$amb_batch" | git -C "$amb" fast-impor
   ln -s "$t/target" "$t/l2/hejo_app"
   ln -s "$t/target" "$t/l4"
   printf 'f' > "$t/l3/hejo_app/app-releases"
+  fake_zip "$t/a.zip" 0.2.0 202601010000 "$ca"
+  seed "$t/a.zip"
   for case_home in l1 l4 l3; do
     run --home "$t/$case_home" --zip "$t/a.zip"
     expect_rc 1 "$case_home: 링크이거나 폴더가 아닌 곳은 거부"; no_path "$case_home 거부"
@@ -956,13 +1008,15 @@ sys.stdout.write("".join(out))' "$amb_n" "$amb_batch" | git -C "$amb" fast-impor
   expect_rc 0 "--home 없이 \$HERMES_HOME에 게시"; no_path "\$HERMES_HOME"; state "$t/env-home" 202601010000 "$ca"
 
   # 지금 시각 + 9분까지는 받는다(여유 10분)
-  fake_zip "$t/soon.zip" 0.1.0 "$(stamp 9)" "$ca"
+  fake_zip "$t/soon.zip" 0.2.0 "$(stamp 9)" "$ca"
+  seed "$t/soon.zip"
   run --home "$t/env-home" --zip "$t/soon.zip"
   expect_rc 0 "지금 + 9분 빌드는 게시"
 
   # 고정 인증서 서명: 없으면(서명 없음·ad-hoc) --allow-adhoc 없이는 거부하고 아무것도 바꾸지 않는다. 있으면 그대로 게시한다.
   # 고정 인증서는 이 시험이 만든 임시 키체인에만 만들고(검색 목록에 넣지 않는다) 끝나면 지운다.
   local sig_home="$t/sig-home" before_list kc pw
+  release_commit 0.3.0
   mkdir -p "$sig_home"
   record "$sig_home" "$ca_full"; running "$sig_home" "\"$ca_full\""
   # signed_zip <파일> <빌드> [서명 인증서 이름] : 진짜 실행 파일이 든 HEJO.app을 sign-app.sh로 서명해 묶는다(이름이 없으면 ad-hoc).
@@ -987,6 +1041,7 @@ sys.stdout.write("".join(out))' "$amb_n" "$amb_batch" | git -C "$amb" fast-impor
   if [ ! -e "$sig_home/hejo_app/app-releases/latest.json" ]; then pass "거부하면 아무것도 게시하지 않는다"; else bad "거부했는데 기록이 생겼다"; fi
   if command -v codesign >/dev/null 2>&1 && command -v security >/dev/null 2>&1 && [ -x /usr/bin/openssl ]; then
     signed_zip "$t/adhoc.zip" 202601060000
+    seed "$t/adhoc.zip"
     run_strict --home "$sig_home" --zip "$t/adhoc.zip"
     expect_rc 1 "ad-hoc 서명 압축 파일은 --allow-adhoc 없이 거부"; expect_out "설치된 앱은 같은 인증서로 서명된 업데이트만 받으므로" "ad-hoc 거부 이유"
     run_strict --home "$sig_home" --zip "$t/adhoc.zip" --allow-adhoc
@@ -1002,6 +1057,7 @@ sys.stdout.write("".join(out))' "$amb_n" "$amb_batch" | git -C "$amb" fast-impor
       local signer="HEJO Publish Test $(/usr/bin/openssl rand -hex 4)"
       if bash "$SCRIPT_DIR/make-signing-identity.sh" --name "$signer" --keychain "$kc" --days 2 >/dev/null 2>&1; then
         signed_zip "$t/identity.zip" 202601070000 "$signer"
+        seed "$t/identity.zip"
         run_strict --home "$sig_home" --zip "$t/identity.zip"
         expect_rc 0 "고정 인증서로 서명한 압축 파일은 옵션 없이 게시"; no_path "고정 서명 게시"
         case "$out" in *"$signer"*|*"주의"*) bad "고정 서명 게시 출력에 인증서 이름이나 주의가 있다" ;; *) pass "고정 서명 게시 출력에 인증서 이름·주의 없음" ;; esac
@@ -1029,8 +1085,6 @@ sys.stdout.write("".join(out))' "$amb_n" "$amb_batch" | git -C "$amb" fast-impor
 
 # -- 인자 ----------------------------------------------------------------------------------------------------------
 HOME_DIR="${HERMES_HOME:-$HOME/.hermes}"
-OUT=""
-SOURCE_ARGS=()
 SOURCE_REPO="$REPO_ROOT"
 ZIP=""
 FORCE=0
@@ -1040,9 +1094,8 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --self-test) self_test; exit $? ;;
     --home)   [ $# -ge 2 ] || { usage; exit 2; }; HOME_DIR="$2"; shift 2 ;;
-    --out)    [ $# -ge 2 ] || { usage; exit 2; }; OUT="$2"; shift 2 ;;
-    --source) [ $# -ge 2 ] || { usage; exit 2; }; SOURCE_ARGS=(--source "$2"); SOURCE_REPO="$2"; shift 2 ;;
-    --zip)    [ $# -ge 2 ] || { usage; exit 2; }; ZIP="$2"; shift 2 ;;
+    --source) [ $# -ge 2 ] || { usage; exit 2; }; SOURCE_REPO="$2"; shift 2 ;;
+    --zip)    [[ -n "${2:-}" && "$2" != --* ]] || { usage; exit 2; }; ZIP="$2"; shift 2 ;;
     --force)  FORCE=1; shift ;;
     --allow-adhoc) ALLOW_ADHOC=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -1050,19 +1103,12 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+[ -n "$ZIP" ] || { usage; exit 2; }
 [ -d "$HOME_DIR" ] || die "Hermes 홈 폴더가 없다(--home 또는 \$HERMES_HOME 확인)"
-
-if [ -z "$ZIP" ]; then
-  [ -n "$OUT" ] || OUT="$REPO_ROOT/dist"
-  bash "$SCRIPT_DIR/make-zip.sh" --out "$OUT" ${SOURCE_ARGS[@]+"${SOURCE_ARGS[@]}"} || die "압축 파일을 만들지 못했다"
-  OUT="$(cd "$OUT" && pwd)"
-  PLIST="$OUT/HEJO.app/Contents/Info.plist"
-  VERSION="$(plutil -extract CFBundleShortVersionString raw -o - "$PLIST")" || die "Info.plist에서 버전을 읽지 못했다"
-  BUILD="$(plutil -extract CFBundleVersion raw -o - "$PLIST")" || die "Info.plist에서 빌드 번호를 읽지 못했다"
-  ZIP="$OUT/HEJO-$VERSION-$BUILD.zip"
-  [ -f "$ZIP" ] || die "만든 압축 파일을 찾지 못했다: HEJO-$VERSION-$BUILD.zip"
-fi
-
 [ -f "$ZIP" ] || die "압축 파일이 없다"
-require_identity_signature "$ZIP" "$ALLOW_ADHOC"
-publish_zip "$HOME_DIR" "$ZIP" "$FORCE" "$SOURCE_REPO"
+umask 077
+STAGE="$(mktemp -d "${TMPDIR:-/tmp}/hejo-publish-input.XXXXXX")" || die "임시 폴더를 만들지 못했다"
+trap 'rm -rf "$STAGE"' EXIT
+cat 2>/dev/null < "$ZIP" > "$STAGE/input.zip" || die "게시할 압축 파일을 복사하지 못했다"
+require_identity_signature "$STAGE/input.zip" "$ALLOW_ADHOC"
+publish_zip "$HOME_DIR" "$STAGE/input.zip" "$FORCE" "$SOURCE_REPO"

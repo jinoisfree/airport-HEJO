@@ -19,7 +19,6 @@ set -euo pipefail
 APP_NAME="HEJO"
 EXEC_NAME="HejoApp"
 BUNDLE_ID="app.hejo.HEJO"          # 개인 식별자 없는 상수
-APP_VERSION="${HEJO_VERSION:-0.1.0}"
 MIN_MACOS="14.0"
 
 die() { echo "build-app.sh: 오류: $*" >&2; exit 1; }
@@ -72,6 +71,10 @@ elif [ "$BUILD_NUMBER" != "0" ]; then
   python3 -I "$SCRIPT_DIR/release_rules.py" check-build "$BUILD_NUMBER" \
     || die "소스 HEAD의 커밋 시각으로 만든 빌드 번호가 올바르지 않다(HEJO_BUILD로 정할 수 있다)"
 fi
+
+# 선택한 소스의 VERSION을 쓴다. HEJO_VERSION이 있으면 공통 검사기가 일치 여부를 확인한다.
+APP_VERSION="$(python3 -I "$SCRIPT_DIR/release_check.py" check --source "$SOURCE")" \
+  || die "소스 버전 검사 실패"
 
 # 개발실 지원 릴리스: 빌드 전에 한 번(빠른 실패), 서명 직전에 한 번 더(그 사이 바뀐 파일 차단) 검사한다.
 STUDIO_IMAGE_DIR="${STUDIO_IMAGE_DIR:-}"

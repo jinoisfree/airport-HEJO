@@ -18,7 +18,19 @@ bash scripts/package/make-zip.sh        # 결과: dist/HEJO.app, dist/HEJO-<버�
 
 앱만 필요하면 `bash scripts/package/build-app.sh`. 출력 폴더는 `--out <폴더>`로 바꾼다(기본 `dist/`, git 무시 폴더).
 
-빌드 번호: `CFBundleShortVersionString`은 버전(`HEJO_VERSION`, 기본 `0.1.0`), `CFBundleVersion`은 소스 HEAD의 커밋 시각(UTC)을 적은 12자리 `YYYYMMDDHHMM`이다(커밋 순서대로 커지고 같은 커밋이면 같다. git 저장소가 아니면 개발용 `0`, `HEJO_BUILD`로 덮어씀). `0`이 아닌 값은 연도 2024~2099의 실제 있는 UTC 날짜·시각이어야 하고 아니면 빌드하지 않는다(규칙은 `release_rules.py` 한 곳). `HejoBuildCommit`은 짧은 git 해시(모르면 빈 값)다.
+`CFBundleShortVersionString`은 소스 사본의 [VERSION](../../VERSION)을 따른다. `HEJO_VERSION`을 지정하면 그 값이 일치해야 한다. `CFBundleVersion`은 소스 HEAD의 커밋 시각(UTC)을 적은 12자리 `YYYYMMDDHHMM`이다. 같은 분에 만든 커밋은 번호가 같을 수 있다. Git 저장소가 아니면 개발용 `0`을 사용하며 `HEJO_BUILD`로 지정할 수 있다. `0`이 아닌 값은 연도 2024~2099의 실제 UTC 날짜·시각이어야 한다. `HejoBuildCommit`은 짧은 Git 해시다.
+
+### 릴리스 준비와 확인
+
+저장소 루트에서 실행한다. [공통 개발 규칙](../../AGENTS.md)에 따라 담당자 한 명이 준비한다. GitHub 조회에는 `origin`에 해당하는 저장소를 읽을 수 있도록 인증된 GitHub CLI(`gh`)가 필요하다.
+
+1. `bash scripts/release.sh status`로 소스 기준, HEAD, 원격 main, 태그와 공개 릴리스를 비교한다. 서버 응답이 없으면 게시 버전은 미확인이다. 태그 이후 커밋이나 설치본만으로 서버 버전을 정하지 않는다.
+2. [CHANGELOG.md](../../CHANGELOG.md)의 `## [Unreleased]`에 변경 내역을 적고 먼저 커밋한다. 전체 이력과 최신 main을 포함한 작업 사본에서 `bash scripts/release.sh prepare X.Y.Z`를 실행한다. 실제 번호는 소스와 기록, 로컬·원격 태그와 `release: HEJO X.Y.Z` 커밋 제목에 등장한 번호보다 커야 한다. 별도로 알려진 설치본과 서버 버전도 확인해 이미 쓴 번호를 피한다.
+3. `bash scripts/release.sh check`로 두 파일을 검사하고 결과를 검토한다. 프로젝트 검사 후 `release: HEJO X.Y.Z` 제목으로 커밋한다. 깨끗한 작업 사본에서 아래 서명 설정을 갖추고 `bash scripts/release.sh package`로 새 ZIP을 만든다.
+4. 승인된 절차로 해당 커밋을 원격에 반영하고 같은 커밋에 `vX.Y.Z` 태그와 정식 GitHub Release를 게시한다. 자산 이름은 `HEJO-<버전>-<빌드>.zip`으로 유지한다. 도구는 원격을 직접 변경하지 않는다.
+5. 서버에 아래 절차로 동일 파일을 게시한다. 권한이 있는 운영자가 받은 `GET /api/plugins/hejo_app/app/release`의 응답 본문만 저장소 밖 JSON 파일로 준비한다. 인증 헤더는 넣지 않는다. `bash scripts/release.sh verify --zip "$ZIP" --server "$SERVER_JSON"`으로 버전·빌드·커밋·크기·SHA256을 대조한다. 입력 파일은 그 응답 시점만 증명하므로 최신 상태를 확인할 때 다시 받는다.
+
+개별 검사 명령 `python3 -I scripts/package/release_check.py check --source .`은 버전 한 줄을 출력한다. `--zip "$ZIP" --json`을 더하면 검사한 다섯 필드를 JSON 한 줄로 출력한다. `ZIP`과 `SERVER_JSON`은 각각 원본 압축 파일과 서버 응답 파일 경로를 담은 셸 변수다.
 
 ### 서명(고정 인증서)
 
@@ -33,7 +45,9 @@ bash scripts/package/make-zip.sh        # 결과: dist/HEJO.app, dist/HEJO-<버�
 
 ### 서버에 게시(앱 자체 갱신)
 
-서버 Mac에서 `bash scripts/package/publish-app.sh`를 돌리면 zip을 만들고(또는 `--zip <파일>`로 받은 zip을) `$HERMES_HOME/hejo_app/app-releases/`에 현재 릴리스로 게시한다. 앱은 같은 로그인으로 `/api/plugins/hejo_app/app/release`를 물어 더 큰 빌드가 있으면 받아 스스로 바꾼다. 옵션: `--home <HERMES_HOME>`(기본 `$HERMES_HOME`, 없으면 `~/.hermes`), `--out`, `--source`, `--force`, `--allow-adhoc`(위 서명 절). 자체 시험은 `bash scripts/package/publish-app.sh --self-test`.
+서버 Mac에도 인증된 `gh`와 릴리스 커밋을 체크아웃한 저장소가 필요하다. GitHub 정식 릴리스가 먼저 공개된 뒤 `bash scripts/package/publish-app.sh --zip "$ZIP"`으로 그 **원본 ZIP**을 게시한다. 게시 단계의 자동 압축과 `--out`은 폐지했다. 다시 압축하면 바이트가 달라질 수 있다. 태그·커밋·자산 이름·크기·SHA256이 다르거나 GitHub가 digest를 제공하지 않으면 중단한다. 이때 원본과 공개 자산을 다시 확인한다. `--force`와 `--allow-adhoc`으로 이 검사를 생략할 수 없다.
+
+게시 위치는 `$HERMES_HOME/hejo_app/app-releases/`이다. `--home`으로 홈을, `--source`로 소스 사본을 지정할 수 있다. 앱은 같은 로그인으로 `/api/plugins/hejo_app/app/release`를 조회해 더 큰 빌드가 있으면 받아 갱신한다. 자체 시험은 `bash scripts/package/publish-app.sh --self-test`로 실행한다.
 
 **게시 전 같은 커밋 확인.** 게시는 릴리스 폴더에 잠금을 걸거나 무엇이든 쓰기 전에 앱과 서버 플러그인이 **같은 커밋**인지 확인한다. 앱 쪽은 압축 파일의 `HejoBuildCommit`(짧은 해시)을 저장소(`--source`가 있으면 그 사본, 없으면 스크립트의 저장소)에서 `git rev-parse`로 푼 전체 해시 하나, 서버 쪽은 두 기록이다. (1) 설치 기록: `install.sh`가 남기는 `$HERMES_HOME/plugins/hejo_app/.installed-commit`의 첫 줄(40자리 16진수, 일반 파일). (2) 실행 기록: 플러그인이 마운트될 때(그 프로세스가 코드를 올릴 때) 적는 `$HERMES_HOME/hejo_app/running.json`, 정확히 `{"commit": 40자리 소문자 16진수 | null, "pid": 정수, "started_at": 문자열}`. 둘 다 읽기만 하고 링크를 따라가지 않으며, 확인 단계에서는 `hejo_app` 폴더를 만들지 않는다. 앱의 전체 해시가 설치 기록과, 이어서 실행 기록의 `commit`과 글자 그대로 같을 때만 게시하고 "설치 기록과 지금 도는 플러그인이 모두 이 앱과 같은 커밋"이라고 한 줄 알린다(`pid`가 살아 있는지는 보지 않는다). 그 밖에는 모두 거부한다(종료 6). 출력에는 앱의 짧은 해시와 사유 종류만 쓰고 기록의 값·경로·pid·시각은 쓰지 않는다. 거부는 쓰기 전이라 이미 게시된 `latest.json`과 zip은 그대로 남는다. 확인을 건너뛰는 옵션·환경 변수는 없다.
 
