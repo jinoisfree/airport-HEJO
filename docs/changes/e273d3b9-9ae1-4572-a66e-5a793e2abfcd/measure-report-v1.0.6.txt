@@ -1,0 +1,124 @@
+check-compat: static_only=0
+PASS 후보 받기: bfc3c81caa28
+PASS import hermes_cli.chat_launch:hermes_command
+PASS import hermes_constants:get_default_hermes_root
+PASS import hermes_constants:get_process_hermes_home
+PASS import hermes_constants:get_hermes_home
+PASS import hermes_constants:set_hermes_home_override
+PASS import hermes_constants:reset_hermes_home_override
+PASS import hermes_constants:PROFILE_ID_RE
+PASS import hermes_cli.config:load_config
+PASS import hermes_cli.config:read_user_config_raw
+PASS import hermes_cli.config:atomic_config_write
+PASS import hermes_cli.version_info:hermes_user_agent
+PASS import tools.skills_tool:find_all_skills
+PASS import tools.registry:registry
+PASS import persistence_assembly:open_persistence_reader
+PASS import persistence_assembly:profile_scope
+PASS import persistence_assembly:store_exists
+PASS import persistence.conversation.sessions:SessionQuery
+PASS import persistence.conversation.sessions:SessionWindow
+PASS import persistence.conversation.messages:TranscriptRead
+PASS import persistence.conversation.messages:TranscriptView
+PASS import persistence:PersistenceError
+PASS PluginContext.register_tool
+PASS PluginContext.profile_name
+PASS PluginContext.register_hook
+PASS method runtime.describe 표본 파라미터
+PASS method runtime.describe 장부
+PASS method client.capabilities 표본 파라미터
+PASS method client.capabilities 장부: 선택 표면, 미결정
+PASS method session.create 표본 파라미터
+PASS method session.create 장부
+PASS method session.resume 표본 파라미터
+PASS method session.resume 장부
+PASS method session.info 표본 파라미터
+PASS method session.info 장부
+PASS method session.events.since 표본 파라미터
+PASS method session.events.since 장부
+PASS method prompt.submit 표본 파라미터
+PASS method prompt.submit 장부
+PASS method approval.respond 표본 파라미터
+PASS method approval.respond 장부
+PASS method clarify.respond 표본 파라미터
+PASS method clarify.respond 장부
+PASS method config.set 표본 파라미터
+PASS method config.set 장부
+PASS method session.mutate 표본 파라미터
+PASS method session.mutate 장부
+PASS method session.interrupt 표본 파라미터
+PASS method session.interrupt 장부
+PASS method session.steer 표본 파라미터
+PASS method session.steer 장부
+PASS method image.attach_bytes 표본 파라미터
+PASS method image.attach_bytes 장부
+PASS method file.attach 표본 파라미터
+PASS method file.attach 장부
+PASS method profiles.list 표본 파라미터
+PASS method profiles.list 장부
+PASS method profiles.create 표본 파라미터
+PASS method profiles.create 장부
+PASS method model.options 표본 파라미터
+PASS method model.options 장부
+PASS method vault.list 표본 파라미터
+PASS method vault.list 장부: 선택 표면, 미결정
+PASS method vault.add 표본 파라미터
+PASS method vault.add 장부: 선택 표면, 미결정
+PASS method vault.update 표본 파라미터
+PASS method vault.update 장부: 선택 표면, 미결정
+PASS method vault.remove 표본 파라미터
+PASS method vault.remove 장부: 선택 표면, 미결정
+PASS method vault.sources 표본 파라미터
+PASS method vault.sources 장부: 선택 표면, 미결정
+PASS method vault.source.set 표본 파라미터
+PASS method vault.source.set 장부: 선택 표면, 미결정
+PASS method vault.lock 표본 파라미터
+PASS method vault.lock 장부: 선택 표면, 미결정
+PASS method vault.unlock 표본 파라미터
+PASS method vault.unlock 장부: 선택 표면, 미결정
+PASS method profiles.describe 표본 파라미터
+PASS method profiles.describe 장부: 선택 표면, 미결정
+PASS method profiles.configure 표본 파라미터
+PASS method profiles.configure 장부: 선택 표면, 미결정
+PASS method projects.for_cwd 표본 파라미터
+PASS method projects.for_cwd 장부: 선택 표면, 미결정
+PASS method projects.create 표본 파라미터
+PASS method projects.create 장부: 선택 표면, 미결정
+PASS capability durable-admission-v1
+PASS capability event-replay-v1
+PASS protocol hermes-gateway-v1
+PASS cli gateway attach --json
+PASS cli hermes_command(argv)
+PASS 실제 시험 준비: 임시 가상 환경 설치
+PASS 게이트웨이 기동(비밀번호 로그인, auth_required: true)
+PASS gateway attach --json(공개 hermes_command argv)
+OBSERVED learning fresh_created=yes
+OBSERVED learning fresh_clone_created=yes
+OBSERVED learning fresh_turn=complete
+OBSERVED learning fresh_clone_turn=complete
+OBSERVED learning fresh_auth=match
+OBSERVED learning fresh_clone_auth=match
+OBSERVED learning fresh_has_memory=no
+OBSERVED learning fresh_has_soul=no
+OBSERVED learning fresh_has_skill=no
+OBSERVED learning fresh_clone_has_memory=no
+OBSERVED learning fresh_clone_has_soul=no
+OBSERVED learning fresh_clone_has_skill=no
+OBSERVED learning control_has_memory=yes
+OBSERVED learning control_has_soul=yes
+OBSERVED learning control_has_skill=yes
+OBSERVED learning fresh_config_keys=_config_version,model,voice
+PASS learning M1
+FAIL learning M2: 기본 설정에 skills.creation_nudge_interval 없음
+FAIL learning M3: 압축 미실행
+FAIL learning M4: 스킬 생성 미확인
+OBSERVED learning provider_initialize=yes
+OBSERVED learning provider_prefetch=yes
+OBSERVED learning provider_sync_turn=yes
+OBSERVED learning provider_memory_write=no
+OBSERVED learning provider_has_session=yes
+OBSERVED learning provider_other_homes=0
+PASS learning M5
+PASS 외부 호출 0건(게이트웨이 프로세스의 루프백 밖 연결, lsof 2초 간격)
+INFO 가짜 모델 요청 25건
+RESULT FAIL (실패 3개)
