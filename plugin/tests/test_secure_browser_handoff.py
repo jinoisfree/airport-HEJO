@@ -4,6 +4,7 @@ import asyncio
 import json
 import multiprocessing
 import os
+import secrets
 from contextlib import asynccontextmanager
 
 import pytest
@@ -13,9 +14,33 @@ from finance_agent_util import RegisteredTools
 from harness import async_test, make_env, send, wait_for
 from head.test_acceptance_delegation import HEAD, stage
 from hejo_app.adapter import GatewayRunner
-from hejo_app.head import secure_browser_session as sessions
+from hejo_app.head import browser_cdp, secure_browser_session as sessions
+from hejo_app.head.secure_input_tool import TAB_PROBE
 from test_secure_browser_broker import Pipe
 from test_secure_input_processes import _Pool
+from test_secure_screen_api import Screen
+
+
+class ExistingTab(Screen):
+    def __init__(self, url, document, live):
+        super().__init__()
+        self.connection = (url, document)
+        assert live()
+
+    def close(self):
+        super().close()
+        self.on_closed()
+
+
+def record_tabs(monkeypatch):
+    screens = []
+
+    def open_tab(*args):
+        screens.append(ExistingTab(*args))
+        return screens[-1]
+
+    monkeypatch.setattr(browser_cdp, "DirectTab", open_tab)
+    return screens
 
 
 def _gateway(folder, session, pipe):
@@ -53,8 +78,14 @@ async def gateway(root):
         server.close()
         seq = 5
 
-        async def call(name, args, interact=None):
+        async def call(name, args, interact=None, *, binding=None):
             nonlocal seq
+            if binding is not None:
+                probe = dict(name="browser_exec", tool_id=f"probe{seq}", args={"code": TAB_PROBE})
+                output = json.dumps(dict(success=True, exit_code=0, output="HEJO_TAB %s %s\n" % binding))
+                pool.event(seq, "tool.start", probe)
+                pool.event(seq + 1, "tool.complete", dict(probe, result=output, is_error=False))
+                seq += 2
             tool = dict(name=name, tool_id=f"call{seq}", args=args)
             pool.event(seq, "tool.start", tool)
             client.send((name, args))
@@ -83,7 +114,40 @@ async def gateway(root):
 
 
 @async_test
-async def test_gateway_browser_cannot_read_after_user_handoff(tmp_path, monkeypatch):
+async def test_gateway_hands_off_only_proven_document(tmp_path, monkeypatch):
+    root = tmp_path / "hermes_root"
+    root.mkdir(mode=0o700)
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    binding = (secrets.token_hex(16), secrets.token_hex(16))
+    endpoint = "http://127.0.0.1:9"
+    screens = record_tabs(monkeypatch)
+    monkeypatch.setattr(browser_cdp, "cdp_url_for", lambda _: endpoint)
+
+    async def finish(env, topic):
+        [item] = env.runtime.service.secure_inputs.list(topic)
+        assert item["mode"] == "screen" and item["origin"] == "현재 탭"
+        path = "/secure-inputs/" + item["id"]
+        env.client.headers["X-Hejo-Control"] = "ab" * 32
+        assert (await env.post(path, {"action": "done"})).status_code == 409
+        frame = await env.ok(await env.get(path + "/screen"))
+        assert frame["origin"] == "https://example.com"
+        assert await env.ok(await env.post(path, {"action": "done"})) == {"state": "done"}
+
+    async with gateway(root) as (call, env, topic):
+        args = {"mode": "screen", "label": "인증"}
+        assert await call("hejo_secure_input", args, finish, binding=binding) == {"status": "done"}
+        [screen] = screens
+        assert screen.connection == (endpoint, binding)
+        assert screen.closed == 1
+        assert not env.runtime.service.secure_inputs.list(topic)
+        # 직전 탭 증명은 이미 소모됐다.
+        assert await call("hejo_secure_input", args) == {"status": "failed"}
+        assert screens == [screen]
+        assert not env.runtime.service.secure_inputs.list(topic)
+
+
+@async_test
+async def test_gateway_isolated_browser_cannot_replace_tab_proof(tmp_path, monkeypatch):
     root = tmp_path / "hermes_root"
     root.mkdir(mode=0o700)
     monkeypatch.setenv("HERMES_HOME", str(root))
@@ -91,25 +155,12 @@ async def test_gateway_browser_cannot_read_after_user_handoff(tmp_path, monkeypa
     monkeypatch.setattr(sessions, "SecureBrowserRuntime", lambda executable: pipe)
     monkeypatch.setattr(sessions.secure_screen_launch, "browser_executable", lambda: "isolated")
     monkeypatch.setattr(sessions.secure_screen_launch, "public_addresses", lambda host: [])
-
-    async def finish(env, topic):
-        [item] = env.runtime.service.secure_inputs.list(topic)
-        assert item["mode"] == "screen" and item["origin"] == "격리 창"
-        path = "/secure-inputs/" + item["id"]
-        env.client.headers["X-Hejo-Control"] = "ab" * 32
-        assert (await env.post(path, {"action": "done"})).status_code == 409
-        confirmation = await env.ok(await env.get(path + "/screen"))
-        assert confirmation["state"] == "confirm" and confirmation["origin"] == "https://login.example.com"
-        assert await env.ok(await env.post(path, {"action": "done"})) == {"state": "done"}
-
     async with gateway(root) as (call, env, topic):
         opened = await call("hejo_browser", {"action": "open", "url": "https://example.com"})
         assert opened == {"status": "ok"}
         assert (await call("hejo_browser", {"action": "read"}))["text"] == "Next"
-        pipe.frame.update(url="https://login.example.com/", securityOrigin="https://login.example.com",
-                          loaderId="login")
         args = {"mode": "screen", "label": "인증"}
-        assert await call("hejo_secure_input", args, finish) == {"status": "done"}
-        assert not pipe.alive
+        assert await call("hejo_secure_input", args) == {"status": "failed"}
         assert await call("hejo_browser", {"action": "read"}) == {"status": "failed"}
         assert not env.runtime.service.secure_inputs.list(topic)
+    assert not pipe.alive

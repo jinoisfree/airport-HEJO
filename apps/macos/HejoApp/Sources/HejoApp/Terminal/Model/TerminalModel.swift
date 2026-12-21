@@ -463,6 +463,11 @@ final class TerminalModel {
             guard let plugin = await self?.pluginClient else { throw HejoError.unexpected("not connected") }
             return try await plugin.projectUsage(projectID: projectID, since: since).totalTokens
         })
+        secureInputs.onScreenActivity = { [weak self] active in
+            guard let self else { return }
+            self.browserHistory.setScreenActive(active)
+            if !active { self.syncBrowserHistory() }
+        }
         vault.protectionChanged = { [weak self] protected in
             guard let self else { return }
             if protected {

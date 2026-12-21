@@ -1,4 +1,4 @@
-"""격리 탭을 쓰는 주제에서 공유 미리보기로 돌아가지 않는다."""
+"""인증 탭의 화면과 조작 권한이 일반 미리보기로 넘어가지 않는다."""
 
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -8,6 +8,59 @@ import pytest
 from harness import async_test, make_env
 from hejo_app.head import browser_cdp
 from hejo_app.head.browser_preview import PreviewStale
+
+
+@async_test
+async def test_reserved_direct_tab_blocks_other_topics_before_card(hermes_home, monkeypatch):
+    async with make_env(hermes_home) as env:
+        service = env.runtime.service
+        head = service.head
+        monkeypatch.setattr(head.scope, "head", lambda: "chief")
+        monkeypatch.setattr(head.mem, "preview_latest_head", lambda *_: True)
+        monkeypatch.setattr(head.mem, "delegations_linked", lambda *_: [])
+        capture = AsyncMock()
+        monkeypatch.setattr(browser_cdp, "capture_profile_view", capture)
+        tab = Mock()
+        monkeypatch.setattr(browser_cdp, "DirectTab", lambda *_: tab)
+        service.secure_screens.direct(("atlas", "session", "staff", 1), "http://localhost:9",
+                                      ("same", "loader"), lambda: True)
+        try:
+            assert await head.browser_preview.read(head, "other", "another") == {"frame": None}
+            capture.assert_not_awaited()
+        finally:
+            tab.on_closed()
+
+
+@async_test
+async def test_direct_target_stays_private_after_cancel(hermes_home, monkeypatch):
+    async with make_env(hermes_home) as env:
+        service = env.runtime.service
+        head = service.head
+        preview = head.browser_preview
+        monkeypatch.setattr(head.scope, "head", lambda: "chief")
+        monkeypatch.setattr(head.mem, "preview_latest_head", lambda *_: True)
+        monkeypatch.setattr(head.mem, "delegations_linked", lambda *_: [])
+        view = browser_cdp.View(b"frame", "http://localhost:9", "same", "ws://localhost:9", 10, 10)
+        capture = AsyncMock(return_value=view)
+        monkeypatch.setattr(browser_cdp, "capture_profile_view", capture)
+        click, keypad = AsyncMock(), AsyncMock()
+        monkeypatch.setattr(browser_cdp, "click", click)
+        monkeypatch.setattr(browser_cdp, "press_digits", keypad)
+        args = (head, "other", "another")
+        frame = (await preview.read(*args))["frame_id"]
+        request = service.secure_inputs.create(
+            profile="chief", topic_id="topic", session="session", mode="screen", label="인증",
+            focus=Mock(), live=lambda: True, document=("http://127.0.0.1:9", "same", "loader"))
+        with pytest.raises(PreviewStale):
+            await preview.click(*args, frame, 0.5, 0.5)
+        assert service.secure_inputs.cancel(request.id)
+        with pytest.raises(PreviewStale):
+            await preview.keypad(*args, frame, "1")
+        click.assert_not_awaited()
+        keypad.assert_not_awaited()
+        assert await preview.read(*args) == {"frame": None}
+        capture.return_value = browser_cdp.View(b"frame", view.cdp_url, "new", view.ws_url, 10, 10)
+        assert (await preview.read(*args))["frame"]
 
 
 @pytest.mark.parametrize("isolated", [("chief", "topic"), ("atlas", "staff_topic")])
@@ -44,7 +97,8 @@ async def test_isolated_topic_suppresses_shared_preview(hermes_home, monkeypatch
 
         monkeypatch.setattr(service.secure_browser_sessions, "blocks_preview", has_tab)
         monkeypatch.setattr(service.secure_screens, "blocks_preview", has_card)
-        capture = AsyncMock(return_value=Mock(jpeg=b"frame", width=10, height=10))
+        capture = AsyncMock(return_value=browser_cdp.View(
+            b"frame", "http://localhost:9", "tab", "ws://localhost:9", 10, 10))
         monkeypatch.setattr(browser_cdp, "capture_profile_view", capture)
         click, keypad = AsyncMock(), AsyncMock()
         monkeypatch.setattr(browser_cdp, "click", click)

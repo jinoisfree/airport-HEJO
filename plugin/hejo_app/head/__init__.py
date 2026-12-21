@@ -45,7 +45,7 @@ CONNECT_TIMEOUT_SECONDS = 30  # 도구 스레드가 대시보드 이벤트 루�
 
 
 class Head:
-    browser_preview: BrowserPreview  # 서비스의 격리 탭 상태를 조회할 수 있는 HeadDesk에서 연결한다.
+    browser_preview: BrowserPreview  # 서비스의 인증 화면 상태를 조회할 수 있는 HeadDesk에서 연결한다.
 
     def __init__(self, store, runner, clock, *, send: Callable[[ConnectRequest], ConnectResult], finance_lead: Callable[[], str],
                  post: Callable[[RelayRequest], "str | None"] = lambda request: None,
@@ -119,8 +119,7 @@ class Head:
                 parts.append(
                     "대화 내용만으로 충분한 이전 답변의 설명이나 요약에는 브라우저를 열지 마세요. "
                     "이번 요청에 웹 탐색이 필요할 때만 브라우저를 사용하고 이전 전달의 공유 탭을 임의로 열지 마세요. "
-                    "인증이 예상되는 작업은 hejo_secure_input 툴셋의 hejo_browser로 시작하세요. "
-                    "인증이 필요 없는 일반 탐색에는 Hermes 브라우저 도구를 사용하세요. 공유 탭은 HEJO 채팅에 표시됩니다. "
+                    "Hermes 브라우저 도구로 작업하세요. 일반 미리보기는 HEJO 채팅에 표시됩니다. "
                     "저장된 로그인·카드는 browser_vault로만 입력하세요. 카드 입력은 사용자가 헤드 대화창에서 허용해야 하며 "
                     "이 허용은 결제 실행 승인을 대신하지 않습니다. "
                     f"{secure_input_tool.INPUT_GUIDANCE}"
@@ -248,7 +247,10 @@ class HeadDesk:
                     or service.secure_screens.blocks_preview(profile, topic)
                     or service.secure_browser_sessions.blocks_preview(profile, topic))
 
-        head.browser_preview = BrowserPreview(blocked=blocks_preview)
+        # 요청 저장소는 HeadDesk 다음에 초기화되므로 촬영·조작 시점에 조회한다.
+        head.browser_preview = BrowserPreview(
+            blocked=blocks_preview, allowed=lambda target: service.secure_inputs.preview_allowed(target)
+        )
         self._assignment_lock = asyncio.Lock()
         self.loop: asyncio.AbstractEventLoop | None = None  # 대시보드 이벤트 루프(첫 요청 때 걸린다). 도구 스레드의 연결 전송에 쓴다
 

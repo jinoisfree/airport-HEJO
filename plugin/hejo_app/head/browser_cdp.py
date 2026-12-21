@@ -18,6 +18,8 @@ import re
 import secrets
 import ssl
 import struct
+import threading
+import time
 import zlib
 from collections.abc import Callable
 from contextlib import aclosing
@@ -25,7 +27,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from .browser_control import IDLE_SECONDS
 from .secure_input import ENTERED, UNCONFIRMED
+from .secure_screen_protocol import ScreenStale, ScreenUnconfirmed
 
 log = logging.getLogger(__name__)
 
@@ -190,7 +194,7 @@ def _connect(ws_url: str, logger: logging.Logger | None = None):
 
     # Origin을 보내지 않고 프록시 환경 변수를 따르지 않는다(루프백 직접 연결).
     return connect(ws_url, proxy=None, compression=None, max_size=_MAX_MESSAGE_BYTES, open_timeout=None,
-                   ping_interval=None, close_timeout=1, logger=logger or log)
+                   ping_interval=None, close_timeout=1, logger=logger or _quiet)
 
 
 # 보안 입력 값을 싣는 연결의 로거. websockets는 로거가 DEBUG를 받으면 보낸 프레임 앞부분을 기록하므로, 이 로거는 늘 꺼 둔다.
@@ -1287,7 +1291,7 @@ async def _subtree(conn: _Conn, sessions: _FrameSessions, tree: dict, session: s
     return matches[0], session
 
 
-async def _focus_path(conn: _Conn, sessions: _FrameSessions, binding: tuple[str, str]
+async def _focus_path(conn: _Conn, sessions: _FrameSessions, binding: tuple[str, str], *, direct: bool = False
                       ) -> tuple[tuple[_Document, ...], int, _Element]:
     """최상위 문서부터 활성 iframe만 따라가며 문서 경로, 입력 노드와 해당 연결의 전송 세션을 구한다."""
     path: list[_Document] = []
@@ -1299,7 +1303,9 @@ async def _focus_path(conn: _Conn, sessions: _FrameSessions, binding: tuple[str,
                 or any(ancestor.frame_id == doc.frame_id for ancestor in path)):
             raise _Refused("unexpected frame")
         path.append(doc)
-        result = await conn.call("Runtime.evaluate", {"expression": _FOCUS_JS, "contextId": context,
+        expression = ("document.hasFocus() && document.visibilityState === 'visible' && " + _FOCUS_JS
+                      if direct else _FOCUS_JS)
+        result = await conn.call("Runtime.evaluate", {"expression": expression, "contextId": context,
                                                        "returnByValue": False, "silent": True}, session)
         value = result.get("result", {})
         obj = value.get("objectId")
@@ -1311,7 +1317,7 @@ async def _focus_path(conn: _Conn, sessions: _FrameSessions, binding: tuple[str,
             raise _Refused("missing node")
         if node.get("nodeName") not in ("IFRAME", "FRAME"):
             element = _Element(session, obj)
-            if await element.call(conn, _USABLE_FN) is not True:
+            if not direct and await element.call(conn, _USABLE_FN) is not True:
                 raise _Refused("not focused or editable")
             return tuple(path), backend, element
 
@@ -1895,6 +1901,202 @@ async def press_picture(focus: Focus, keys: list[str], *, live: Callable[[], boo
     if any(key not in index for key in keys):
         return REJECTED
     return await _submit(focus, tuple(index[key] for key in keys), _press_picture, live, timeout)
+
+
+# -- 현재 작업 탭의 직접 조작 --------------------------------------------------------------------------------------
+_KEY_CODES = {"Backspace": 8, "Tab": 9, "Enter": 13, "Escape": 27, "ArrowLeft": 37,
+              "ArrowUp": 38, "ArrowRight": 39, "ArrowDown": 40, "Delete": 46}
+
+
+@dataclass(frozen=True, repr=False)
+class _DirectFrame:
+    identifier: str
+    expires: float
+    document: _Document
+    state: tuple
+    digest: bytes
+
+
+def _input_events(body: dict, view: dict):
+    """형식 검증을 마친 조작 하나를 보이는 영역의 CSS 좌표와 CDP 이벤트로 바꾼다."""
+    if "text" in body:
+        yield "Input.insertText", {"text": body["text"]}
+    elif "key" in body:
+        key = body["key"]
+        params = {"key": key, "code": key, "windowsVirtualKeyCode": _KEY_CODES[key]}
+        if key == "Enter":
+            yield "Input.dispatchKeyEvent", {**params, "type": "keyDown", "text": "\r"}
+        else:
+            yield "Input.dispatchKeyEvent", {**params, "type": "rawKeyDown"}
+        yield "Input.dispatchKeyEvent", {**params, "type": "keyUp"}
+    elif "scroll" in body:
+        yield "Input.dispatchMouseEvent", {"type": "mouseWheel", "x": view["clientWidth"] / 2,
+                                          "y": view["clientHeight"] / 2, "deltaX": 0, "deltaY": body["scroll"]}
+    else:
+        point = {"x": view["clientWidth"] * body["x"], "y": view["clientHeight"] * body["y"],
+                 "button": "left", "clickCount": 1}
+        yield "Input.dispatchMouseEvent", {**point, "type": "mousePressed", "buttons": 1}
+        yield "Input.dispatchMouseEvent", {**point, "type": "mouseReleased"}
+
+
+class DirectTab:
+    """확인된 탭 한 개에만 잠깐씩 연결한다. 화면과 입력은 호출을 넘겨 보관하지 않는다."""
+
+    def __init__(self, cdp_url: str, binding: tuple[str, str], live: Callable[[], bool]):
+        self._cdp_url = cdp_url
+        self._target, loader = binding
+        self._live = live
+        self._serial = threading.Lock()
+        self._closing = threading.Lock()
+        self.on_closed: Callable[[], None] | None = None
+        self._closed = threading.Event()
+        self._ws_url = None
+        self._last: _DirectFrame | None = None
+        self._pending: tuple[str, _Document] | None = None
+        doc = self._run(self._active)
+        if doc.loader_id != loader:
+            raise ScreenStale
+        self._document = doc
+
+    @property
+    def origin(self) -> str:
+        return self._document.origin
+
+    def close(self) -> None:
+        # 진행 중인 요청도 다음 전송 전에 중지한다. 작업 탭과 다른 연결은 그대로 둔다.
+        with self._closing:
+            if self._closed.is_set():
+                return
+            self._closed.set()
+            self._last = self._pending = None
+            release, self.on_closed = self.on_closed, None
+        if release is not None:
+            release()
+
+    def _check(self):
+        if self._closed.is_set() or not self._live():
+            raise ScreenStale
+
+    def _run(self, operation):
+        async def execute():
+            async with asyncio.timeout(5):
+                self._check()
+                url = await _bound_url(self._cdp_url, self._target)
+                if self._ws_url is not None and url != self._ws_url:
+                    raise ScreenStale
+                self._ws_url = url
+                async with _connect(url, _quiet) as ws:
+                    result = await operation(_Conn(ws, secure_input=True))
+                self._check()
+                return result
+
+        with self._serial:
+            self._sent = False
+            try:
+                return asyncio.run(execute())
+            except Exception as exc:
+                # 전송을 시작했다면 중간 단절·권한 소실을 미전송으로 보고하지 않는다.
+                if not isinstance(exc, ScreenStale) or self._closed.is_set():
+                    self._last = self._pending = None
+                if self._sent:
+                    raise ScreenUnconfirmed from None
+                raise ScreenStale from None
+
+    async def _active(self, conn: _Conn) -> _Document:
+        self._check()
+        target = (await conn.call("Target.getTargetInfo"))["targetInfo"]
+        tree = (await conn.call("Page.getFrameTree"))["frameTree"]
+        frame = tree["frame"]
+        if (target["type"] != "page" or target["targetId"] != self._target or target.get("subtype")
+                or frame["id"] != self._target or "parentId" in frame or frame.get("unreachableUrl")
+                or urlsplit(frame["url"]).scheme != "https"):
+            raise ScreenStale
+        doc, context = await _document(conn, None, tree)
+        result = await conn.call("Runtime.evaluate", {
+            "expression": "document.hasFocus() && document.visibilityState === 'visible'",
+            "contextId": context, "silent": True, "returnByValue": True,
+        })
+        if ("exceptionDetails" in result or result["result"].get("value") is not True
+                or not doc.origin.startswith("https://") or urlsplit(frame["url"]).netloc != urlsplit(doc.origin).netloc
+                or await _top_document(conn) != (doc.frame_id, doc.loader_id)):
+            raise ScreenStale
+        return doc
+
+    async def _snapshot(self, conn: _Conn, doc: _Document):
+        sessions = _FrameSessions(conn)
+        await sessions.attach()
+
+        async def state():
+            metrics = await conn.call("Page.getLayoutMetrics")
+            view = metrics["cssVisualViewport"]
+            if not _viewport({"cssVisualViewport": view}):
+                raise ScreenStale
+            path, node, _ = await _focus_path(conn, sessions, (doc.frame_id, doc.loader_id), direct=True)
+            if path[0] != doc:
+                raise ScreenStale
+            return path, node, view
+
+        before = await state()
+        self._check()
+        png = (await conn.call("Page.captureScreenshot", {
+            "format": "png", "captureBeyondViewport": False, "fromSurface": True,
+        }))["data"]
+        raw = base64.b64decode(png, validate=True)
+        if raw[:16] != _PNG_SIGNATURE + b"\0\0\0\rIHDR":
+            raise ScreenStale
+        width, height = struct.unpack_from(">II", raw, 16)
+        if not width or not height or before != await state():
+            raise ScreenStale
+        return before, hashlib.sha256(raw).digest(), png, width, height
+
+    def capture(self) -> dict:
+        async def read(conn):
+            self._last = self._pending = None
+            doc = await self._active(conn)
+            identifier = secrets.token_hex(24)
+            if doc.origin != self.origin:
+                self._pending = identifier, doc
+                return {"state": "confirm", "origin": doc.origin, "confirmation_id": identifier}
+            if doc != self._document:
+                # 앱이 이전 문서에서 쓰던 글을 새 화면에 전송하지 않도록 문서 전환을 한 번 알린다.
+                self._document = doc
+                raise ScreenStale
+            state, digest, png, width, height = await self._snapshot(conn, doc)
+            self._last = _DirectFrame(identifier, time.monotonic() + IDLE_SECONDS, doc, state, digest)
+            return {"frame_id": identifier, "origin": doc.origin, "png": png, "width": width, "height": height}
+
+        return self._run(read)
+
+    def apply(self, body: dict) -> None:
+        async def send(conn):
+            if "confirmation_id" in body:
+                if not self._pending or self._pending[0] != body["confirmation_id"]:
+                    raise ScreenStale
+                (_, doc), self._pending = self._pending, None
+                if await self._active(conn) != doc:
+                    raise ScreenStale
+                self._check()
+                self._document = doc
+                return
+            last = self._last
+            if not last or body.get("frame_id") != last.identifier:
+                raise ScreenStale
+            self._last = None
+            if time.monotonic() >= last.expires or await self._active(conn) != last.document:
+                raise ScreenStale
+            state, digest, *_ = await self._snapshot(conn, last.document)
+            if state != last.state or digest != last.digest:
+                raise ScreenStale
+            for method, params in _input_events(body, state[2]):
+                if self._sent and await self._active(conn) != last.document:
+                    raise ScreenStale
+                self._check()
+                if time.monotonic() >= last.expires:
+                    raise ScreenStale
+                self._sent = True
+                await conn.call(method, params)
+
+        self._run(send)
 
 
 # -- 프로필 -----------------------------------------------------------------------------------------------------

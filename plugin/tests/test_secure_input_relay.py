@@ -416,7 +416,7 @@ async def test_screen_dispatch_is_bound_to_one_live_call(probe_first):
         del frames[1:3]
     runner, calls, turn = await relay(numbered(frames))
     (call,) = calls
-    assert call[:5] == ("mira", "session", "delivery", args, NO_TAB)
+    assert call[:5] == ("mira", "session", "delivery", args, BINDING if probe_first else NO_TAB)
     assert call[5]()
     runner.pool.send(event(len(frames) + 3, "tool.start", dict(TOOL, args=args)))
     assert not call[5]()

@@ -137,6 +137,45 @@ struct BrowserPreviewHistoryTests {
         #expect(fresh !== old && fresh.frame == nil)
     }
 
+    @Test mutating func screenHandoffDiscardsLiveAndLateFramesOnly() async throws {
+        _ = try await start()
+        let past = finish()
+        let row = try await start(height: 2)
+        let preview = try #require(history.preview(for: row))
+        preview.paused = true
+        preview.digits = "1"
+        await preview.refresh {
+            history.setScreenActive(true)
+            sync("a")
+            #expect(history.preview(for: row) == nil)
+            #expect(history.reopen(topicID: "a", past: true) == nil)
+            history.setScreenActive(false)
+            sync("a")
+            return Data(count: 3)
+        }
+        #expect(preview.finished && preview.frame == nil && preview.digits.isEmpty)
+        preview.toggleCollapse()
+        preview.toggleCollapse()
+        #expect(preview.frame == nil)
+        let fresh = try #require(history.preview(for: row))
+        #expect(fresh !== preview && fresh.frame == nil)
+        #expect(history.preview(for: finish()) == nil)
+        #expect(history.reopen(topicID: "a", past: true) == past.id)
+    }
+
+    @Test mutating func screenHandoffPurgesLatestSavedOnTopicChange() async throws {
+        let row = try await start()
+        rows[0].state = .completed
+        history.sync(topicID: "a", messages: rows, headProfile: "head", latestLiveDeliveryID: row.deliveryID)
+        let saved = try #require(history.preview(for: row))
+        sync("b")
+        history.setScreenActive(true)
+        history.setScreenActive(false)
+        sync("a")
+        #expect(history.reopen(topicID: "a", past: true) == nil)
+        #expect(!saved.hasShownFrame && saved.frame == nil)
+    }
+
     @Test mutating func enforceLimitsAndPurge() async throws {
         for _ in 0..<3 {
             _ = try await start()

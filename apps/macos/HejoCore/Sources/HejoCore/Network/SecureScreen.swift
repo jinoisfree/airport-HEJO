@@ -150,6 +150,15 @@ extension PluginClient {
         try await applyScreen(id: id, frameID: frameID, fields: ["text": .string(text)], control: control)
     }
 
+    public func submitSecureScreen(id: String, frameID: String, key: String, control: SecureScreenControl) async throws {
+        switch key {
+        case "Enter", "Backspace", "Delete", "Tab", "Escape", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown":
+            try await applyScreen(id: id, frameID: frameID, fields: ["key": .string(key)], control: control)
+        default:
+            throw HejoError.invalidRequest(ServerMessage(message: "지원하지 않는 특수키입니다"))
+        }
+    }
+
     private func applyScreen(id: String, frameID: String, fields: [String: JSONValue], control: SecureScreenControl) async throws {
         guard SecureScreenFrame.validID(frameID) else {
             throw HejoError.invalidRequest(ServerMessage(message: "화면 식별자 형식 오류"))

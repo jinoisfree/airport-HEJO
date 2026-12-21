@@ -642,15 +642,13 @@ class _SecureInputListener:
         # 호출 인자는 IPC 대조에 그대로 쓰고, 실제 권한은 서버에서 원 전달로 결정한다.
         requested = args["mode"]
         mode = secure_input_policy.effective_mode(mem, profile, session, delivery_id, requested)
-        if mode is None or (mode != "screen" and binding == secure_input_tool.NO_TAB):
+        if mode is None or binding == secure_input_tool.NO_TAB:
             secure_input_tool.failed("binding")
             return
         if mode == "screen":
             if origin[1] is None:
                 secure_input_tool.failed("session")
                 return
-            # 같은 세션의 서버 소유 작업 탭만 인계한다. 공유 탭 증명은 폐기한다.
-            binding = secure_input_tool.NO_TAB
 
         def active():
             return (not self.stopped.is_set() and live() and rt.owner_pid == os.getpid()

@@ -189,8 +189,8 @@ class SecureInputTurn:
         elif name == TOOLSET:
             if not _clean(payload) or _parse(args) is None:
                 return False
-            if self._binding is None or args["mode"] == "screen":
-                # 기존 입력 요청도 서버가 격리 화면을 선택할 수 있다. 대기는 항상 탭 확인이 필요하다.
+            if self._binding is None:
+                # 미확인 호출은 NO_TAB으로 표시한다. 운영 리스너는 모든 방식에서 거절한다.
                 if args["mode"] == "wait":
                     return False
                 self._binding = NO_TAB

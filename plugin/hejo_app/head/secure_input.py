@@ -51,11 +51,11 @@ Document = tuple[str, str, str]  # (cdp_url, target_id, 최상위 문서 loaderI
 
 
 class ScreenResult(str):
-    """IPC 클라이언트가 격리 화면 전환을 확인한 결과. 공개 JSON에는 표시를 넣지 않는다."""
+    """IPC 클라이언트가 직접 조작 화면 전환을 확인한 결과. 공개 JSON에는 표시를 넣지 않는다."""
 
 
 def checked_mode(requested: str, effective: str | None) -> str:
-    """원래 방식 유지 또는 기존 입력에서 격리 화면으로의 전환만 허용한다."""
+    """원래 방식 유지 또는 기존 입력에서 직접 조작 화면으로의 전환만 허용한다."""
     if requested in MODES:
         if effective is None or effective == requested:
             return requested
@@ -184,6 +184,8 @@ class SecureInputs:
         self._open_documents = open_documents or _default_open_documents
         # 인증 화면 보호(설계 4.6). 메모리에만 있고 재시작하면 사라진다(그래서 시작 표식을 다시 만든다).
         self._marks: set[Document] = set()
+        # 직접 조작 중 다른 문서로 이동할 수 있어 같은 대상의 후속 화면도 기록에서 제외한다.
+        self._direct_targets: set[tuple[str, str]] = set()
         self._started: set[str] = set()   # 시작 표식을 만든 CDP 주소
         self._generation = 0              # 카드 발급 세대(카드를 만들 때마다 1 증가)
 
@@ -226,7 +228,7 @@ class SecureInputs:
                 return None
             if (mode == "picture") != (keys is not None):
                 return None
-            origin = "격리 창" if mode == "screen" else focus.origin
+            origin = "현재 탭" if mode == "screen" else focus.origin
         if keys is not None:
             keys = tuple(dict(key) for key in keys)
             if len({key.get("id") for key in keys}) != len(keys) or not keys:
@@ -254,6 +256,8 @@ class SecureInputs:
             self._generation += 1
             if document is not None:
                 self._marks.add(document)
+                if mode == "screen":
+                    self._direct_targets.add(document[:2])
         return request
 
     def list(self, topic_id: str, head_profile: str | None = None) -> list[dict[str, Any]]:
@@ -404,6 +408,16 @@ class SecureInputs:
                 return request.result()
 
     # -- 인증 화면과 저장 사진의 분리(설계 4.6) -------------------------------------------------------------------------
+    def preview_allowed(self, document: Any) -> bool:
+        if not isinstance(document, tuple) or len(document) not in (2, 3):
+            return False
+        key = browser_key(document[0])
+        target = document[1]
+        with self._lock:
+            return (key is not None and isinstance(target, str) and bool(target)
+                    and (key, target) not in self._direct_targets
+                    and not any(r.mode == "screen" for r in self._items.values()))
+
     async def screen_ticket(self, cdp_url: str) -> int | None:
         """사진을 찍기 전에 부른다. 대기 중인 카드가 있거나 그 CDP 주소의 시작 표식을 아직 만들지 못했으면 None.
         처음 다루는 주소면 열린 문서 목록을 읽어 모두 표식으로 넣는다(읽지 못하면 읽을 때까지 None)."""
@@ -446,7 +460,7 @@ class SecureInputs:
         with self._locked():
             self._prune()
             return (type(ticket) is int and doc is not None and not self._items and self._generation == ticket
-                    and doc[0] in self._started and doc not in self._marks)
+                    and doc[0] in self._started and doc not in self._marks and doc[:2] not in self._direct_targets)
 
     # -- 내부 --------------------------------------------------------------------------------------------------------
     def _pending(self, request_id: str) -> SecureRequest | None:

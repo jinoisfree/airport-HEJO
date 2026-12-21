@@ -1,0 +1,111 @@
+"""시험 브라우저의 기존 HTTPS 탭에 화면을 발급하고 탭 전환 뒤 입력을 차단한다."""
+
+import asyncio
+import base64
+import json
+from contextlib import asynccontextmanager
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from websockets.asyncio.client import connect
+
+from harness import async_test
+from hejo_app.head import browser_cdp
+from test_secure_browser_handoff import gateway
+from test_secure_input_browser import _EXCLUDED_PORTS, _browser, _evaluate, _executable
+
+
+async def _tab(conn, html):
+    target = (await conn.call("Target.createTarget", {"url": "about:blank"}))["targetId"]
+    await conn.call("Target.activateTarget", {"targetId": target})
+    session = (await conn.call("Target.attachToTarget", {"targetId": target, "flatten": True}))["sessionId"]
+    await conn.call("Fetch.enable", {}, session)
+    url = "https://example.com/"
+    await conn._ws.send(json.dumps({"id": -1, "method": "Page.navigate", "sessionId": session,
+                                    "params": {"url": url}}))
+    while True:
+        event = json.loads(await conn._ws.recv())
+        if event.get("method") == "Fetch.requestPaused" and event["sessionId"] == session:
+            break
+    assert event["params"]["request"]["url"] == url
+    await conn.call("Fetch.fulfillRequest", {
+        "requestId": event["params"]["requestId"], "responseCode": 200,
+        "responseHeaders": [{"name": "Content-Type", "value": "text/html; charset=utf-8"}],
+        "body": base64.b64encode(html).decode(),
+    }, session)
+    while not await _evaluate(conn, session, "location.href==='https://example.com/' && document.readyState==='complete'"):
+        await asyncio.sleep(0.02)
+    frame = (await conn.call("Page.getFrameTree", None, session))["frameTree"]["frame"]
+    assert frame["id"] == target
+    return session, (target, frame["loaderId"])
+
+
+@asynccontextmanager
+async def existing_tab(html: bytes):
+    """외부 통신을 막은 새 시험 프로필에 합성 페이지를 먼저 열어 둔다."""
+    executable = _executable()
+    with TemporaryDirectory(dir="/tmp") as directory:
+        profile = Path(directory).resolve() / "profile"
+        with _browser(executable, profile) as proc:
+            path = profile / "DevToolsActivePort"
+            async with asyncio.timeout(15):
+                while not path.exists() or len(lines := path.read_text().splitlines()) != 2:
+                    assert proc.poll() is None
+                    await asyncio.sleep(0.02)
+            port, path = lines
+            assert int(port) not in _EXCLUDED_PORTS and path.startswith("/devtools/browser/")
+            address = f"127.0.0.1:{int(port)}"
+            async with connect(f"ws://{address}{path}", proxy=None) as ws:
+                conn = browser_cdp._Conn(ws)
+                async with asyncio.timeout(10):
+                    processes = (await conn.call("SystemInfo.getProcessInfo"))["processInfo"]
+                    assert [p["id"] for p in processes if p["type"] == "browser"] == [proc.pid]
+                    session, binding = await _tab(conn, html)
+                yield conn, session, f"http://{address}", binding
+
+
+@async_test
+async def test_switch_tab_blocks_input(tmp_path, monkeypatch):
+    root = tmp_path / "hermes_root"
+    root.mkdir(mode=0o700)
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    html = b'<!doctype html><input id=field style="caret-color:transparent"><script>field.focus()</script>'
+    async with existing_tab(html) as (conn, session, endpoint, binding):
+        monkeypatch.setattr(browser_cdp, "cdp_url_for", lambda _: endpoint)
+
+        async def switch(env, topic):
+            [item] = env.runtime.service.secure_inputs.list(topic)
+            assert item["mode"] == "screen" and item["origin"] == "현재 탭"
+            path = "/secure-inputs/" + item["id"]
+            env.client.headers["X-Hejo-Control"] = "ab" * 32
+            frame = await env.ok(await env.get(path + "/screen"))
+            assert await _evaluate(conn, session, "document.hasFocus() && document.activeElement===field")
+            async with asyncio.timeout(10):
+                other, _ = await _tab(conn, html)
+            assert await _evaluate(conn, other, "document.hasFocus() && document.activeElement===field")
+            if _executable().name in {"chrome-headless-shell", "headless_shell", "headless-shell"}:
+                # 셸은 각 탭을 독립 창으로 취급해 자동으로 숨기지 않는다.
+                await conn.call("Page.setWebLifecycleState", {"state": "frozen"}, session)
+            assert await _evaluate(conn, session, "document.hidden || !document.hasFocus()")
+            sent = []
+            original = browser_cdp._Conn.call
+
+            async def observe(client, method, *args, **kwargs):
+                if method.startswith("Input."):
+                    sent.append(method)
+                return await original(client, method, *args, **kwargs)
+
+            monkeypatch.setattr(browser_cdp._Conn, "call", observe)
+            body = {"frame_id": frame["frame_id"], "text": "synthetic"}
+            response = await env.post(path + "/screen", body)
+            assert response.status_code == 409 and "secure_input_stale" in response.text
+            assert not sent
+            for tab in (session, other):
+                assert await _evaluate(conn, tab, "field.value===''")
+            await env.ok(await env.post(path + "/cancel", {}))
+
+        async with gateway(root) as (call, env, topic):
+            args = {"mode": "keypad", "label": "인증"}
+            assert await call("hejo_secure_input", args, switch, binding=binding) == {"status": "cancelled"}
+            assert not env.runtime.service.secure_inputs.list(topic)
+        assert await _evaluate(conn, session, "field.value===''")

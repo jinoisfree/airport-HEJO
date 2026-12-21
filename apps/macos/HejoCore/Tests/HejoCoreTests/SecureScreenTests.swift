@@ -162,8 +162,28 @@ struct SecureScreenTests {
         #expect(server.requests.allSatisfy { $0.method == "GET" })
     }
 
+    @Test("특수키는 한 화면에 하나씩 제어권 증명과 함께 보낸다")
+    func specialKeys() async throws {
+        let control = SecureScreenControl(id: "s")
+        let keys = ["Enter", "Backspace", "Delete", "Tab", "Escape", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"]
+        success(#"{"applied":true}"#)
+        for (index, key) in keys.enumerated() {
+            try await api.submitSecureScreen(id: "s", frameID: "f\(index)", key: key, control: control)
+        }
+        let requests = server.requests
+        try #require(requests.count == keys.count)
+        let proof = try #require(requests.first?.header("X-Hejo-Control"))
+        for (index, request) in requests.enumerated() {
+            #expect(request.header("X-Hejo-Control") == proof)
+            #expect(request.bodyJSON == .object(["frame_id": .string("f\(index)"), "key": .string(keys[index])]))
+        }
+    }
+
     @Test("잘못된 값과 일반 값 제출은 한 번도 전송하지 않는다")
     func noInvalidSubmission() async {
+        for key in ["", "enter", "Enter\n", "a", "Control+A", "F5"] {
+            await #expect(throws: HejoError.self) { try await api.submitSecureScreen(id: "s", frameID: "f", key: key, control: .init(id: "s")) }
+        }
         for scroll in [Int.min, -801, 0, 801, Int.max] {
             await #expect(throws: HejoError.self) { try await api.submitSecureScreen(id: "s", frameID: "f", scroll: scroll, control: .init(id: "s")) }
         }

@@ -3,13 +3,12 @@
 import pytest
 
 from harness import async_test, wait_for
-from secure_browser_handoff import OPEN, READ, site
+from secure_browser_handoff import OPEN, READ, exercise_isolated_card, site
 from test_secure_browser_handoff import gateway
 
 
-@pytest.mark.parametrize("requested", ["screen", "keypad", "text"])
 @async_test
-async def test_exclusive_handoff(site, requested):
+async def test_isolated_broker_exclusive_handoff(site):
     async with gateway(site.root) as (call, env, topic):
         assert await call("hejo_browser", OPEN) == {"status": "ok"}
         assert await call("hejo_browser", {"action": "scroll", "delta": 100}) == {"status": "ok"}
@@ -27,7 +26,7 @@ async def test_exclusive_handoff(site, requested):
         async def authenticate(env, topic):
             env.client.headers["X-Hejo-Control"] = "ab" * 32
             [item] = (await env.ok(await env.get(f"/topics/{topic}/secure-inputs")))["items"]
-            assert item["mode"] == "screen" and item["origin"] == "격리 창"
+            assert item["mode"] == "screen" and item["origin"] == "현재 탭"
             path = "/secure-inputs/" + item["id"]
             screen = path + "/screen"
             paths.append(screen)
@@ -52,8 +51,7 @@ async def test_exclusive_handoff(site, requested):
                 broker.connect_ai()
             assert await env.ok(await env.post(path, {"action": "done"})) == {"state": "done"}
 
-        args = {"mode": requested, "label": "인증"}
-        assert await call("hejo_secure_input", args, authenticate) == {"status": "done"}
+        await exercise_isolated_card(env, topic, authenticate)
         assert (await env.get(paths[0])).status_code == 404
         with pytest.raises(PermissionError):
             broker.connect_ai()

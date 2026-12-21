@@ -1,11 +1,12 @@
-"""격리 탭을 인계하고 카드 종료 사유에 따라 복귀하거나 폐기한다."""
+"""현재 탭 제어권의 수명과 격리 탭 인계·복귀를 확인한다."""
 
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
+from types import SimpleNamespace
 
 import pytest
 
-from hejo_app.head import secure_browser_session
+from hejo_app.head import browser_cdp, secure_browser_session
 from hejo_app.head.secure_input import SecureInputs
 from hejo_app.head.secure_screen_protocol import ScreenStale, SecureScreens
 from test_secure_browser_broker import Pipe
@@ -14,6 +15,76 @@ from test_secure_browser_broker import Pipe
 KEY = ("atlas", "session", "topic", 1)
 URL = "https://example.com/cart"
 CONTROL = "ab" * 32
+CDP = "http://127.0.0.1:9222"
+BINDING = ("target", "loader")
+OTHER = ("other", "another", "different", 2)
+
+
+def active_document(tab, operation):
+    tab._check()
+    return SimpleNamespace(loader_id=BINDING[1], origin="https://example.com")
+
+
+def test_direct_blocks_all_profiles_and_only_releases_its_own_tab(monkeypatch):
+    monkeypatch.setattr(browser_cdp.DirectTab, "_run", active_document)
+    screens = SecureScreens()
+    first = screens.direct(KEY, CDP, BINDING, lambda: True)
+    assert first.origin == "https://example.com" and screens.blocks_preview(OTHER[0], OTHER[2])
+    for key in (KEY, OTHER):
+        with pytest.raises(PermissionError):
+            screens.direct(key, CDP, BINDING, lambda: True)
+        with pytest.raises(PermissionError):
+            screens.handoff(None, key, lambda: True)
+    first.close()
+    assert not screens.blocks_preview(KEY[0], KEY[2])
+    second = screens.direct(KEY, CDP, BINDING, lambda: True)
+    with pytest.raises(ScreenStale):
+        first.capture()
+    first.close()
+    assert screens.blocks_preview(OTHER[0], OTHER[2])
+    screens.shutdown()
+    with pytest.raises(ScreenStale):
+        second.capture()
+    assert not screens.blocks_preview(KEY[0], KEY[2])
+    with pytest.raises(PermissionError):
+        screens.direct(KEY, CDP, BINDING, lambda: True)
+
+
+@pytest.mark.parametrize("failure", ["connect", "revoked", "shutdown"])
+def test_direct_reserves_before_connect_and_discards_late_tab(monkeypatch, failure):
+    screens = SecureScreens()
+    attaching, proceed, revoked = Event(), Event(), Event()
+    tabs = []
+
+    def connect(tab, operation):
+        doc = active_document(tab, operation)
+        attaching.set()
+        assert proceed.wait(3)
+        if failure == "connect":
+            raise ConnectionError
+        tabs.append(tab)
+        return doc
+
+    monkeypatch.setattr(browser_cdp.DirectTab, "_run", connect)
+    with ThreadPoolExecutor() as pool:
+        pending = pool.submit(screens.direct, KEY, CDP, BINDING, lambda: not revoked.is_set())
+        try:
+            assert attaching.wait(3)
+            assert screens.blocks_preview(OTHER[0], OTHER[2])
+            with pytest.raises(PermissionError):
+                screens.direct(OTHER, CDP, BINDING, lambda: True)
+            if failure == "shutdown":
+                screens.shutdown()
+            elif failure == "revoked":
+                revoked.set()
+        finally:
+            proceed.set()
+        with pytest.raises(ConnectionError if failure == "connect" else PermissionError):
+            pending.result(3)
+    assert not screens.blocks_preview(KEY[0], KEY[2])
+    if failure != "connect":
+        with pytest.raises(ScreenStale):
+            tabs[0].capture()
 
 
 @pytest.fixture
@@ -44,14 +115,14 @@ def test_transfer_existing_redirect_once_and_close_on_done(opened):
     store = SecureInputs()
     req = store.create(profile=KEY[0], session=KEY[1], topic_id=KEY[2], label="인증",
                        mode="screen", focus=screen, live=lambda: True)
-    assert req.item()["origin"] == "격리 창"
+    assert req.item()["origin"] == "현재 탭"
     confirm = store.screen_action(req, None, control=CONTROL)
     assert confirm == {"state": "confirm", "origin": "https://login.example.com",
                        "confirmation_id": confirm["confirmation_id"]}
     assert store.screen_action(req, {"confirmation_id": confirm["confirmation_id"]},
                                control=CONTROL) == {"applied": True}
     assert not req.screen_sent
-    assert store.list(KEY[2])[0]["origin"] == "격리 창"
+    assert store.list(KEY[2])[0]["origin"] == "현재 탭"
     with pytest.raises(ScreenStale):
         screen.apply({"start": URL})
     assert [args for method, args, _ in pipe.calls if method == "Target.createTarget"] == [{"url": URL}]

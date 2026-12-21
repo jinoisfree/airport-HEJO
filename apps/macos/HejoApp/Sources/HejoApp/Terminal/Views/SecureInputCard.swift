@@ -185,7 +185,7 @@ struct SecureInputCard: View {
                     .accessibilityIdentifier("chat.secureInput.sending")
                 }
                 if item.mode != .wait {
-                    Text(SecureInputCenter.privacyNote)
+                    Text(item.mode == .screen ? SecureInputCenter.screenPrivacyNote : SecureInputCenter.privacyNote)
                         .font(.caption).foregroundStyle(palette.cardSubtle)
                 }
             }
@@ -208,13 +208,12 @@ private struct SecureScreenCard: View {
     let expired: Bool
     @Local private var presented = false
     @Local private var enlarged = false
-    @Local private var value = ""
     @Local private var refresh = 0
 
     var body: some View {
         Group {
             if presented && !expired {
-                SecureScreenView(center: center, item: item, value: $value, enlarged: $enlarged,
+                SecureScreenView(center: center, item: item, enlarged: $enlarged,
                                  expanded: false, refresh: { refresh += 1 })
                     .task(id: refresh) { await center.followScreen(item) }
                     .task(id: center.screenDeadlines[item.id]) {
@@ -223,16 +222,14 @@ private struct SecureScreenCard: View {
                         catch { return }
                         center.expireScreen(item)
                     }
-                    .onChange(of: editingOrigin) { _, _ in value = "" }
                     .sheet(isPresented: $enlarged) {
-                        SecureScreenView(center: center, item: item, value: $value, enlarged: $enlarged,
+                        SecureScreenView(center: center, item: item, enlarged: $enlarged,
                                          expanded: true, refresh: { refresh += 1 })
                             .padding(20)
                             .frame(minWidth: 560, idealWidth: 960, minHeight: 420, idealHeight: 680)
                     }
                     .onDisappear {
                         enlarged = false
-                        value = ""
                         center.dismissScreen(item)
                     }
             } else {
@@ -241,7 +238,7 @@ private struct SecureScreenCard: View {
                         presented = true
                     }
                     .disabled(sending || expired)
-                    .accessibilityHint("격리 창의 현재 화면과 사이트 주소를 표시합니다.")
+                    .accessibilityHint("현재 탭의 화면과 사이트 주소를 표시합니다.")
                     SecureInputButton(title: "취소", identifier: "chat.secureInput.cancel") { cancel(center, item) }
                         .disabled(sending)
                 }
@@ -250,10 +247,6 @@ private struct SecureScreenCard: View {
         .onChange(of: item) { _, _ in presented = false }
     }
 
-    private var editingOrigin: String? {
-        guard case .ready(let frame, _) = center.screens[item.id] else { return nil }
-        return frame.origin
-    }
 }
 
 /// 카드 버튼 줄. 좁은 라이트 창에서는 세로로 접는다.

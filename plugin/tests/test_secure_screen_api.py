@@ -44,6 +44,32 @@ def card(env, screen, *, live=lambda: True, mode="screen"):
 
 
 @async_test
+async def test_direct_keys_and_preview_retention(hermes_home):
+    async with make_env(hermes_home) as env:
+        store = env.runtime.service.secure_inputs
+        env.runtime.service.head.scope.assign("atlas", "")
+        env.client.headers["X-Hejo-Control"] = "ab" * 32
+        tab = ("http://localhost:8123", "selected", "document")
+        screen = Screen()
+        request = store.create(profile="atlas", topic_id="topic_1", session="session_1",
+                               mode="screen", label="인증", focus=screen, live=lambda: True, document=tab)
+        assert request.item()["origin"] == "현재 탭"
+        base = f"/secure-inputs/{request.id}"
+        path = base + "/screen"
+        assert not store.preview_allowed(tab)
+        frame = await env.ok(await env.get(path))
+        for invalid in ("Control", "F12", "", ["Enter"], 1, None):
+            assert (await env.post(path, {"frame_id": frame["frame_id"], "key": invalid})).status_code == 400
+        body = {"frame_id": frame["frame_id"], "key": "Backspace"}
+        assert (await env.post(path, body)).status_code == 200
+        assert (await env.post(path, body)).status_code == 409
+        assert screen.calls == [body]
+        assert (await env.post(base, {"action": "done"})).status_code == 200
+        assert not store.preview_allowed(("http://127.0.0.1:8123", "selected", "later"))
+        assert store.preview_allowed((tab[0], "other", None))
+
+
+@async_test
 async def test_only_first_controller_can_read_input_or_finish(hermes_home):
     async with make_env(hermes_home) as env:
         screen = Screen()

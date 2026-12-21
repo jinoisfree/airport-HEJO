@@ -10,11 +10,11 @@ from hejo_app.head import secure_browser_tool as tool
 from hejo_app.head.secure_browser_relay import validate_result
 
 
-def test_same_tab_only_after_safe_resumption():
+def test_standalone_browser_stops_before_authentication():
     description = tool.TOOL_SCHEMA["description"]
-    assert "처음부터 hejo_browser" in description
-    assert "같은 탭에서 hejo_browser의 read" in description
-    assert "안전하게 복귀" in description and "자동 재시도" in description
+    assert "인증이 예상되는 작업에는 hejo_browser를 사용하지 마세요" in description
+    assert "인증이 필요하면 중지하세요" in description
+    assert "자동 재시도 없이" in description
     assert "원인이나 주문 여부를 단정하지 마세요" in description
 
 

@@ -251,6 +251,40 @@ def test_staff_delivery_replaced_on_same_profile_during_capture(head, shots, pre
     presses[0].assert_not_awaited()
 
 
+def test_direct_handoff_revokes_other_topics_and_inflight_capture(head, shots, presses):
+    head.mem.turn()
+    head.mem.turn(topic="other", delivery="d2")
+    preview = BrowserPreview()
+    frame = read(preview, head)["frame_id"]
+
+    async def handoff(_profile):
+        preview.revoke("atlas", "staff")
+        return VIEW
+
+    shots.side_effect = handoff
+    assert read(preview, head, "other", "d2") == EMPTY
+    with pytest.raises(PreviewStale):
+        click(preview, head, frame)
+    presses[0].assert_not_awaited()
+
+
+def test_direct_handoff_refused_during_preview_input(head, shots, presses):
+    head.mem.turn()
+    preview = BrowserPreview()
+    frame = read(preview, head)["frame_id"]
+
+    async def handoff(*_args):
+        with pytest.raises(PermissionError):
+            preview.revoke("chief", "topic")
+        return True
+
+    presses[0].side_effect = handoff
+    assert click(preview, head, frame) == {"clicked": True}
+    with pytest.raises(PreviewStale):
+        click(preview, head, frame)
+    presses[0].assert_awaited_once()
+
+
 def test_busy_drops_poll_and_cancellation_releases_capture(head, shots):
     head.mem.turn()
     preview = BrowserPreview()

@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import HejoCore
 import Testing
 @testable import HejoApp
@@ -11,7 +11,7 @@ struct SecureScreenTests {
     private let list = "/topics/topic/secure-inputs"
     private let card = "/secure-inputs/sin_example"
     private var screen: String { card + "/screen" }
-    private let response = #"{"items":[{"id":"sin_example","mode":"screen","label":"인증","origin":"격리 창","expires":1899996400}]}"#
+    private let response = #"{"items":[{"id":"sin_example","mode":"screen","label":"인증","origin":"현재 탭","expires":1899996400}]}"#
     private let start = Date(timeIntervalSince1970: 1_899_996_100)
 
     private func frame(_ id: String, origin: String = "https://example.com") -> MockReply {
@@ -37,7 +37,7 @@ struct SecureScreenTests {
         return item
     }
 
-    @Test("라이트에서 지난 답을 평가해도 격리 창의 현재 화면을 유지한다")
+    @Test("라이트에서 지난 답을 평가해도 현재 탭의 현재 화면을 유지한다")
     func lightAnswerRating() async throws {
         let topic = ControlRoomScene.topicID
         let project = ControlRoomScene.projectID
@@ -68,7 +68,7 @@ struct SecureScreenTests {
         let item = try #require(model.secureInputs.items.first)
         await model.secureInputs.loadScreen(item)
         guard case .ready(let first, _) = model.secureInputs.screens[item.id] else {
-            Issue.record("격리 창 화면 누락")
+            Issue.record("현재 탭 화면 누락")
             return
         }
         await AnswerRatingModel().toggle(.good, for: answer, in: model)
@@ -76,7 +76,7 @@ struct SecureScreenTests {
         #expect(harness.server.sent("PUT", path).count == 1)
         #expect(harness.server.writes.allSatisfy { !$0.pluginPath.hasPrefix("/secure-inputs/") })
         guard case .ready(let current, _) = model.secureInputs.screens[item.id] else {
-            Issue.record("평가 후 격리 창 상태 변경")
+            Issue.record("평가 후 현재 탭 상태 변경")
             return
         }
         #expect(current.frameID == first.frameID)
@@ -98,7 +98,7 @@ struct SecureScreenTests {
     func navigation() async throws {
         defer { center.stop() }
         let item = try await opened()
-        #expect(item.origin == "격리 창")
+        #expect(item.origin == "현재 탭")
         #expect(server.writes.isEmpty)
         #expect(server.sent("GET", screen).count == 1)
         guard case .ready(let frame, _) = center.screens[item.id] else { Issue.record("첫 화면 누락"); return }
@@ -267,6 +267,79 @@ struct SecureScreenTests {
             return
         }
         #expect(next.frameID == "next")
+    }
+
+    @Test("미리보기 차단은 카드가 생길 때와 닫힐 때 한 번씩만 바뀐다")
+    func activity() async throws {
+        defer { center.stop() }
+        var changes: [Bool] = []
+        center.onScreenActivity = { changes.append($0) }
+        _ = try await opened()
+        await center.refreshNow()
+        #expect(changes == [true])
+        server.plugin("GET", list, .ok(#"{"items":[]}"#))
+        await center.refreshNow()
+        #expect(changes == [true, false])
+    }
+
+    @Test("한글은 조합 확정 후 한 번만 보내고 특수키와 휠은 사이트 입력으로 변환한다")
+    func keyboard() {
+        let view = SecureScreenEventView()
+        var text: [String] = [], keys: [String] = []
+        view.send = {
+            switch $0 {
+            case .text(let value): text.append(value)
+            case .key(let key): keys.append(key)
+            default: Issue.record("예상하지 않은 입력")
+            }
+            return true
+        }
+        let range = NSRange(location: NSNotFound, length: 0)
+        view.setMarkedText("ㅎ", selectedRange: NSRange(), replacementRange: range)
+        view.setMarkedText("한", selectedRange: NSRange(), replacementRange: range)
+        #expect(view.hasMarkedText() && text.isEmpty)
+        view.insertText(NSAttributedString(string: "한"), replacementRange: range)
+        view.unmarkText()
+        view.insertText("\n", replacementRange: range)
+        view.setMarkedText("ㄱ", selectedRange: NSRange(), replacementRange: range)
+        view.resetInput()
+        view.unmarkText()
+        #expect(text == ["한"])
+        view.doCommand(by: #selector(NSResponder.deleteBackward(_:)))
+        view.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        view.doCommand(by: #selector(NSResponder.moveLeft(_:)))
+        #expect(keys == ["Backspace", "Enter", "ArrowLeft"])
+        #expect(SecureScreenEventView.scrollPixels(-1, precise: false) == 40)
+        #expect(SecureScreenEventView.scrollPixels(900, precise: true) == -800)
+    }
+
+    @Test("직접 타자는 입력마다 새 화면을 쓰고 문서 변경과 창 닫기는 대기 입력을 폐기한다",
+          arguments: ["ready", "stale", "dismiss", "redirect", "blur"])
+    func directTyping(_ action: String) async throws {
+        defer { center.stop() }
+        let item = try await opened()
+        let gate = server.gate("POST", screen)
+        defer { gate.open() }
+        switch action {
+        case "stale": server.plugin("GET", screen, .error(409, code: "secure_input_stale"))
+        case "redirect":
+            let body = #"{"state":"confirm","origin":"https://login.example.com","confirmation_id":"confirm1"}"#
+            server.plugin("GET", screen, .jsonWithHeaders(200, body, ["Cache-Control": "no-store"]))
+        default: server.plugin("GET", screen, frame("next"))
+        }
+        center.directInput(.text("예"), item: item, frameID: "first")
+        try #require(await waitUntil { server.writes.count == 1 })
+        center.directInput(.key("Backspace"), item: item, frameID: "first")
+        await center.loadScreen(item)
+        #expect(server.sent("GET", screen).count == 1)
+        if action == "dismiss" { center.dismissScreen(item) }
+        if action == "blur" { center.discardPending(item.id) }
+        gate.open()
+        try #require(await waitUntil { center.controlling.isEmpty })
+        #expect(server.writes.count == (action == "ready" ? 2 : 1))
+        if action == "ready" {
+            #expect(server.writes.last?.json == ["frame_id": .string("next"), "key": .string("Backspace")])
+        }
     }
 
     @Test("출처 확인도 15초 뒤에는 보내지 않는다")

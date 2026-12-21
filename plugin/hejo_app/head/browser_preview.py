@@ -48,32 +48,31 @@ class _Shot:
 
 class BrowserPreview:
     def __init__(self, clock: Callable[[], float] = time.monotonic, *,
-                 blocked: Callable[[str, str], bool] = lambda profile, topic: False):
+                 blocked: Callable[[str, str], bool] = lambda profile, topic: False,
+                 allowed: Callable[[tuple[str, str]], bool] = lambda target: True):
         self._blocked = blocked
+        self._allowed = allowed
         self._capturing = asyncio.Lock()
         self._pressing = asyncio.Lock()
         self._clock = clock
         self._lock = Lock()  # 도구 스레드가 인계할 때 촬영 중인 화면과 이전 권한을 함께 회수한다.
-        self._pending: tuple[str, tuple[str, str, str]] | None = None
+        self._pending = False
         self._shots: dict[tuple[str, str], _Shot] = {}
 
     def revoke(self, profile: str, topic: str) -> None:
-        """폴링 사이에 인증이 끝나도 원 주제와 위임 화면의 이전 권한은 돌아오지 않는다."""
-        def matches(origin, owner):
-            return origin == topic or owner[:2] == (profile, topic)
-
+        """다른 주제나 프로필도 같은 브라우저를 쓸 수 있어 인계 시 모든 기존 권한을 회수한다."""
         with self._lock:
-            if self._pending and matches(*self._pending):
-                self._pending = None
-            for key, shot in list(self._shots.items()):
-                if matches(key[0], shot.owner):
-                    del self._shots[key]
+            self._pending = False
+            self._shots.clear()
+            # 이미 전송 중인 조작은 회수할 수 없으므로 제어권을 넘기지 않는다.
+            if self._pressing.locked():
+                raise PermissionError
 
     def _owner(self, head, topic_id: str, delivery_id: str) -> tuple[str, str, str] | None:
         """화면의 주인 `(프로필, 주제, 전달)`. 위임받은 직원 전달이 수행 중이면 가장 최근 위임의 것을, 아니면 그 전달이
         주제의 가장 최근 헤드 전달(`queued` 제외)일 때 헤드."""
         profile = head.scope.head()
-        # 격리 탭을 쓰는 주제는 위임 화면으로도 대체하지 않는다. 캡처 후와 입력 직전에도 검사한다.
+        # 인증 중에는 위임 화면으로도 대체하지 않는다. 캡처 후와 입력 직전에도 검사한다.
         if not profile or self._blocked(profile, topic_id):
             self._shots.pop((topic_id, delivery_id), None)
             return None
@@ -110,11 +109,15 @@ class BrowserPreview:
                 if owner is None:
                     self._shots.pop(key, None)
                     return dict(_EMPTY)
-                self._pending = (topic_id, owner)
+                self._pending = True
             try:
                 view = await browser_cdp.capture_profile_view(owner[0])
+                # 인계가 끝난 뒤에도 인증 탭에 남은 화면을 일반 기록으로 보내지 않는다.
+                encoded = None
+                if view and view.jpeg and self._allowed((view.cdp_url, view.target_id)):
+                    encoded = base64.b64encode(view.jpeg).decode("ascii")
                 with self._lock:
-                    if (not self._pending or not view or not view.jpeg
+                    if (not self._pending or not view or not encoded
                             or self._owner(head, topic_id, delivery_id) != owner):
                         self._shots.pop(key, None)
                         return dict(_EMPTY)
@@ -123,8 +126,8 @@ class BrowserPreview:
                                              view.width, view.height, self._clock())
             finally:
                 with self._lock:
-                    self._pending = None
-        return {"frame": base64.b64encode(view.jpeg).decode("ascii"), "profile": owner[0], "frame_id": frame_id,
+                    self._pending = False
+        return {"frame": encoded, "profile": owner[0], "frame_id": frame_id,
                 "width": view.width, "height": view.height}
 
     def _current(self, head, topic_id: str, delivery_id: str, frame_id: str) -> _Shot:
@@ -134,7 +137,9 @@ class BrowserPreview:
                     or not hmac.compare_digest(shot.frame_id.encode(), frame_id.encode("utf-8", "replace"))
                     or self._clock() - shot.at > FRAME_TTL or self._owner(head, topic_id, delivery_id) != shot.owner):
                 raise PreviewStale()
-            return shot
+        if not self._allowed((shot.cdp_url, shot.target_id)):
+            raise PreviewStale()
+        return shot
 
     async def click(self, head, topic_id: str, delivery_id: str, frame_id: str, x: float, y: float) -> dict:
         """마지막 화면의 비율 좌표 `(x, y)`를 그 대상 페이지에 한 번 누른다. 조건이 맞지 않으면 `PreviewStale`."""

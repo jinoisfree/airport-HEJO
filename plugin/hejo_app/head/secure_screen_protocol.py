@@ -1,4 +1,4 @@
-"""격리 탭을 인증 화면에 인계하고 검증을 마친 탭만 같은 세션에 돌려준다."""
+"""서버의 현재 탭 제어권과 격리 탭 인계의 수명을 관리한다."""
 
 from contextlib import ExitStack
 from threading import Lock
@@ -16,18 +16,60 @@ class SecureScreens:
     def __init__(self):
         self._lock = Lock()
         self._active = {}
+        self._direct = None
         self._stopped = False
 
     def blocks_preview(self, profile, topic_id):
         with self._lock:
-            return any(key[0] == profile and key[2] == topic_id for key in self._active)
+            # 서로 다른 프로필도 같은 브라우저에 연결될 수 있다.
+            return self._direct is not None or any(
+                key[0] == profile and key[2] == topic_id for key in self._active)
+
+    def direct(self, key, cdp_url, binding, live):
+        from .browser_cdp import DirectTab
+
+        # CDP 연결 중에도 다른 요청이나 일반 미리보기가 끼어들지 못하게 한다.
+        reservation = object()
+        with self._lock:
+            if self._stopped or self._active:
+                raise PermissionError
+            self._direct = reservation
+            self._active[key] = None
+
+        def current():
+            if not live():
+                return False
+            with self._lock:
+                return not self._stopped and self._direct is reservation
+
+        def release():
+            with self._lock:
+                if self._direct is reservation:
+                    self._direct = None
+                    del self._active[key]
+
+        with ExitStack() as cleanup:
+            cleanup.callback(release)
+            if not current():
+                raise PermissionError
+            tab = DirectTab(cdp_url, binding, current)
+            cleanup.callback(tab.close)
+            if not current():
+                raise PermissionError
+            with self._lock:
+                if self._stopped:
+                    raise PermissionError
+                tab.on_closed = release
+                self._active[key] = tab.close
+                cleanup.pop_all()
+            return tab
 
     def handoff(self, sessions, key, live, *, resume_live=None):
         from .secure_screen import SecureScreen
 
         # 인증 중에는 세션 예약과 화면 등록을 함께 유지한다.
         with self._lock:
-            if self._stopped or key in self._active:
+            if self._stopped or self._direct is not None or key in self._active:
                 raise PermissionError
             self._active[key] = None
 

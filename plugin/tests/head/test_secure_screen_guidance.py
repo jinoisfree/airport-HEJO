@@ -26,17 +26,17 @@ async def test_followup_guidance_limits_browsing_and_preserves_secure_handoff(he
 
 def test_screen_guidance_precedes_legacy_modes_and_limits_follow_up():
     guidance = secure_input_tool.INPUT_GUIDANCE
-    assert guidance.index("공유 탭 확인 없이 mode=screen을 단독으로") < guidance.index("mode=text")
-    assert guidance.index("처음부터 hejo_browser") < guidance.index("mode=screen")
-    assert all(action in guidance for action in ("open", "read", "click", "scroll"))
+    assert guidance.index("작업 탭을 확인한 직후 mode=screen을 단독으로") < guidance.index("mode=text")
+    assert "인증이 예상되는 작업에는 hejo_browser를 사용하지 마세요" in guidance
+    assert "사용자가 조작하는 동안 다른 조작 없이 기다리세요" in guidance
+    assert "브라우저를 새로 실행하거나 새 탭을 열거나 주소를 다시 불러오지 마세요" in guidance
     assert "로그인" in guidance and "같은 탭" in guidance and "주소" in guidance
     assert "사용자가 앱에서 사이트를 선택" not in guidance
-    assert "text·keypad·wait에만 작업 탭 확인" in guidance
+    assert "screen·text·keypad·wait 모두 작업 탭 확인" in guidance
     assert "실패만 보고 원인이나 주문 여부를 단정하지 마세요" in guidance
     assert "실패·취소·만료·결과 불명 뒤에는 다른 방식으로 대체하거나 자동으로 재요청하지 마세요" in guidance
     assert "비밀이 없는 결과만 확인하고 결제나 인증을 반복하지 마세요" in guidance
-    assert "같은 탭에서 hejo_browser의 read" in guidance
-    assert "안전하게 복귀" in guidance and "자동 재시도" in guidance
+    assert "hejo_browser의 read" not in guidance
     assert guidance in secure_input_tool.TOOL_SCHEMA["description"]
 
 
@@ -59,89 +59,100 @@ def test_screen_tool_never_accepts_target_or_passes_input_details(extra, reply, 
     ("text", ("topic", "기존 문자 카드 사용"), ("", ""), False),
     ("keypad", ("topic", "기존 숫자판 카드 사용"), ("", ""), False),
     ("wait", None, ("", ""), False),
-    ("screen", None, ("", ""), True),
-    ("text", ("topic", "인증 준비"), ("", ""), True),
+    ("screen", None, ("", ""), False),
+    ("text", ("topic", "인증 준비"), ("", ""), False),
+    ("keypad", ("topic", "결제해"), ("", ""), False),
+    ("screen", None, ("A" * 32, "B" * 32), True),
+    ("text", ("topic", "인증 준비"), ("A" * 32, "B" * 32), True),
     ("keypad", ("topic", "결제해"), ("A" * 32, "B" * 32), True),
     ("text", None, ("A" * 32, "B" * 32), False),
 ])
-def test_only_effective_screen_hands_off_without_using_shared_tab(mode, origin, binding, handed_off):
+def test_effective_screen_requires_work_tab_without_inspecting_inputs(mode, origin, binding, handed_off, monkeypatch):
     service = Mock()
     service.head.mem.state.return_value = Mock(profile="head", revision=1)
     service.head.mem.secure_input_topic.return_value = "topic"
     service.head.mem.secure_input_origin.return_value = origin
     screens = service.secure_screens
-    screen = screens.handoff.return_value
-    screen.origin = "격리 창"
+    screen = screens.direct.return_value
+    url = Mock(return_value="http://127.0.0.1:9")
+    monkeypatch.setattr(secure_input_tool.browser_cdp, "focus_snapshot", lambda *a, **kw: pytest.fail("입력 요소 조회"))
     store = service.secure_inputs
     store.wait.return_value = {"status": "done"}
     result = secure_input_tool.handle(
         service, "head", "session", {"mode": mode, "label": "인증"},
         delivery_id="delivery", binding=binding, live=lambda: True,
-        cdp_url_for=lambda _: pytest.fail("일반 브라우저 조회"),
+        cdp_url_for=url,
     )
     screens.claim.assert_not_called()
     screens.prepare.assert_not_called()
+    screens.handoff.assert_not_called()
     if not handed_off:
         assert json.loads(result) == {"status": "failed"}
-        screens.handoff.assert_not_called()
+        screens.direct.assert_not_called()
+        url.assert_not_called()
         store.create.assert_not_called()
         return
     assert json.loads(result) == {"status": "done"}
-    screens.handoff.assert_called_once()
-    assert screens.handoff.call_args.args[:2] == (service.secure_browser_sessions, ("head", "session", "topic", 1))
+    url.assert_called_once_with("head")
+    screens.direct.assert_called_once()
+    assert screens.direct.call_args.args[:3] == (("head", "session", "topic", 1), url.return_value, binding)
     assert store.create.call_args.kwargs["mode"] == "screen"
     assert store.create.call_args.kwargs["focus"] is screen
-    assert "document" not in store.create.call_args.kwargs
+    assert store.create.call_args.kwargs["document"] == (url.return_value, *binding)
     store.screen_live.return_value = False
-    assert not screens.handoff.call_args.args[2]()
+    assert not screens.direct.call_args.args[3]()
     store.screen_live.assert_called_once_with(store.create.return_value)
 
 
-@pytest.mark.parametrize("case", ["denied", "missing", "rejected", "exception", "issued"])
+@pytest.mark.parametrize("case", ["denied", "missing", "revocation", "rejected", "exception", "issued"])
 def test_screen_uses_only_current_browser_and_releases_unissued_screen(case, caplog):
     service = Mock()
     service.head.mem.state.return_value = Mock(profile="head", revision=1)
     service.head.mem.secure_input_topic.return_value = "topic"
     store = service.secure_inputs
     screen = Mock()
-    handoff = service.secure_screens.handoff
+    handoff = service.secure_screens.direct
+    revoke = service.head.browser_preview.revoke
     handoff.return_value = None if case == "missing" else screen
     if case == "denied":
         handoff.side_effect = PermissionError("private")
+    elif case == "revocation":
+        revoke.side_effect = PermissionError("private")
     elif case == "rejected":
         store.create.return_value = None
     elif case == "exception":
         store.create.side_effect = RuntimeError("private")
     store.wait.return_value = {"status": "done"}
-    binding = ("", "")
+    binding = ("A" * 32, "B" * 32)
+    url = "http://127.0.0.1:9"
     result = secure_input_tool.handle(
         service, "head", "session", {"mode": "screen", "label": "인증"},
         delivery_id="delivery", binding=binding, live=lambda: True,
-        cdp_url_for=lambda _: pytest.fail("일반 브라우저 조회"),
+        cdp_url_for=lambda _: url,
     )
     assert json.loads(result) == {"status": "done" if case == "issued" else "failed"}
     assert "private" not in caplog.text
     service.secure_screens.prepare.assert_not_called()
     service.secure_screens.claim.assert_not_called()
     handoff.assert_called_once()
-    assert handoff.call_args.args[:2] == (service.secure_browser_sessions, ("head", "session", "topic", 1))
-    service.head.browser_preview.revoke.assert_called_once_with("head", "topic")
-    resume_live = handoff.call_args.kwargs["resume_live"]
-    current = handoff.call_args.args[2]
+    assert handoff.call_args.args[:3] == (("head", "session", "topic", 1), url, binding)
+    if case in ("denied", "missing"):
+        revoke.assert_not_called()
+    else:
+        revoke.assert_called_once_with("head", "topic")
+    current = handoff.call_args.args[3]
     authorized = store.create.call_args.kwargs["live"] if store.create.called else current
     if case == "issued":
         store.screen_live.return_value = False
         assert not current()
         store.screen_live.assert_called_once_with(store.create.return_value)
     assert authorized()
-    assert resume_live()
     service.head.mem.state.return_value = Mock(profile="head", revision=2)
     assert not authorized()
-    assert not resume_live()
-    if case in ("denied", "missing"):
+    if case in ("denied", "missing", "revocation"):
         store.create.assert_not_called()
     else:
         store.create.assert_called_once_with(mode="screen", focus=screen, profile="head", session="session",
-                                             topic_id="topic", label="인증", live=authorized)
-    assert screen.close.call_count == int(case in ("rejected", "exception"))
+                                             topic_id="topic", label="인증", live=authorized, document=(url, *binding))
+    assert screen.close.call_count == int(case in ("revocation", "rejected", "exception"))
     assert store.wait.call_count == int(case == "issued")

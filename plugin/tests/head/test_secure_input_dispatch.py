@@ -96,7 +96,7 @@ def test_registered_tool_refuses_show_outside_wait(finance_tools, monkeypatch, a
 
 @pytest.mark.parametrize("failure, code", [
     ("unknown_session", "session"), ("delivery", "session"), ("no_cdp", "cdp"),
-    ("no_focus", "focus"), ("focus_error", "focus"),
+    ("no_focus", "focus"), ("focus_error", "focus"), ("screen_no_cdp", "cdp"), ("screen_no_tab", "binding"),
 ])
 @async_test
 async def test_dashboard_failure_boundary(hermes_home, monkeypatch, caplog, failure, code):
@@ -105,7 +105,8 @@ async def test_dashboard_failure_boundary(hermes_home, monkeypatch, caplog, fail
         _, session, gate = await ask_head(env, topic, "기존 문자 카드 사용")
         try:
             delivery = env.runtime.store.scalar("SELECT id FROM deliveries WHERE state='running'")
-            url = Mock(return_value=None if failure == "no_cdp" else "http://127.0.0.1:9")
+            url = Mock(return_value=None if code == "cdp" else "http://127.0.0.1:9")
+            mode = "screen" if failure.startswith("screen_") else "text"
             snapshot = AsyncMock(return_value=None)
             if failure == "focus_error":
                 snapshot.side_effect = ValueError("민감한 예외 표식")
@@ -113,14 +114,14 @@ async def test_dashboard_failure_boundary(hermes_home, monkeypatch, caplog, fail
             caplog.clear()
             result = await asyncio.to_thread(
                 secure_input_tool.handle, env.runtime.service, HEAD,
-                session + "-other" if failure == "unknown_session" else session, {"mode": "text", "label": "인증"},
+                session + "-other" if failure == "unknown_session" else session, {"mode": mode, "label": "인증"},
                 delivery_id="other" if failure == "delivery" else delivery, live=lambda: True, cdp_url_for=url,
-                binding=("A" * 32, "B" * 32))
+                binding=("", "") if code == "binding" else ("A" * 32, "B" * 32))
             assert json.loads(result) == {"status": "failed"}
             records = [record for record in caplog.records if record.name == "hejo_app"]
             assert [(r.getMessage(), r.exc_info) for r in records] == [(f"hejo_secure_input failed: {code}", None)]
             assert env.runtime.service.secure_inputs.list(topic) == []
-            assert url.call_count == int(code != "session")
+            assert url.call_count == int(code not in ("session", "binding"))
             assert snapshot.await_count == int(code == "focus")
             if code == "focus":
                 assert snapshot.await_args.kwargs["binding"] == ("A" * 32, "B" * 32)

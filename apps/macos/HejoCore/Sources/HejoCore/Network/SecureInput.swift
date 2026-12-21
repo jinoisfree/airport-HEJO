@@ -18,7 +18,7 @@ public struct SecureInputRequest: Sendable, Equatable, Identifiable, Codable {
     public let mode: SecureInputMode
     /// 사용자에게 보일 설명(1~80자).
     public let label: String
-    /// 전용 화면 목록에서는 "격리 창"이며 실제 출처는 화면 조회 시 받는다. 다른 방식은 페이지 출처다.
+    /// 전용 화면 목록에서는 "현재 탭"(이전 서버는 "격리 창")이며 실제 출처는 화면 조회 시 받는다. 다른 방식은 페이지 출처다.
     public let origin: String
     /// 만료 시각(Unix 초).
     public let expires: Int
@@ -70,7 +70,7 @@ public struct SecureInputRequest: Sendable, Equatable, Identifiable, Codable {
         guard (1...80).contains(label.count), isPrintable(label) else { return nil }
         guard origin.utf8.count <= 2048, isPrintable(origin) else { return nil }
         if mode == .screen {
-            guard origin == "격리 창", !image, SecureScreenFrame.validID(id), id != ".", id != ".." else { return nil }
+            guard origin == "현재 탭" || origin == "격리 창", !image, SecureScreenFrame.validID(id), id != ".", id != ".." else { return nil }
         }
         guard expires > 0 else { return nil }
         return SecureInputRequest(id: id, mode: mode, label: label, origin: origin, expires: expires, image: image)

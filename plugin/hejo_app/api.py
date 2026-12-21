@@ -544,6 +544,10 @@ async def _screen_body(request: Request) -> dict:
             if isinstance(identifier, str) and identifier and identifier.isprintable():
                 if fields == {"confirmation_id"}:
                     return body
+                if (fields == {"frame_id", "key"} and isinstance(body["key"], str)
+                        and body["key"] in ("Enter", "Backspace", "Delete", "Tab", "Escape",
+                                            "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown")):
+                    return body
                 if (fields == {"frame_id", "scroll"} and type(body["scroll"]) is int
                         and 0 < abs(body["scroll"]) <= 800):
                     return body

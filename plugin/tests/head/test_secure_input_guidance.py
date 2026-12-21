@@ -33,13 +33,12 @@ async def test_secure_guidance_on_first_and_later_head_answers_only(hermes_home)
             block = turn["context_block"]
             assert "browser_vault" in block and "사용자가 헤드 대화창에서 허용" in block
             assert "결제 실행 승인을 대신하지 않습니다" in block
-            assert "hejo_secure_input 툴셋의 hejo_browser" in block
-            assert "인증이 필요 없는 일반 탐색에는 Hermes 브라우저" in block
+            assert "Hermes 브라우저 도구로 작업하세요" in block
             assert block.count(secure_input_tool.INPUT_GUIDANCE) == 1
         for text in (first["context_block"], later["context_block"], secure_input_tool.TOOL_SCHEMA["description"]):
             assert "OTP·인증번호·결제 비밀번호를 채팅으로 묻거나 받지 마세요" in text
-            assert "공유 탭 확인 없이 mode=screen을 단독으로 요청하세요" in text
-            assert "처음부터 hejo_browser" in text and "같은 탭" in text
+            assert "작업 탭을 확인한 직후 mode=screen을 단독으로 요청하세요" in text
+            assert "hejo_browser를 사용하지 마세요" in text and "같은 탭" in text
             assert "공유 탭에서 결제를 실행하기 전에" not in text
             assert "실패만 보고 원인이나 주문 여부를 단정하지 마세요" in text
             assert "현재 원 전달의 사용자 원문 전체가 앞뒤 공백을 제외하고 정확히" in text

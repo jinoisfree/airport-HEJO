@@ -1,0 +1,130 @@
+"""시험 전용 Chromium과 로컬에서 가로챈 합성 HTTPS 응답으로 기존 탭 조작을 검증한다."""
+
+import base64
+import json
+import struct
+import time
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import pytest
+from websockets.sync.client import connect
+
+from hejo_app.head.browser_cdp import DirectTab
+from hejo_app.head.secure_screen_protocol import ScreenStale
+from test_secure_input_browser import _EXCLUDED_PORTS, _browser, _executable
+
+
+_HTML = b"""<!doctype html><style>
+    body {margin:0; height:3000px}
+    input {height:80px; width:120px; caret-color:transparent; outline:none}
+    </style><input id=a><input id=b>
+    <script>
+        window.hits=0;
+        document.onclick=e=>{if(e.isTrusted)hits++};
+    </script>"""
+
+
+def test_direct_tab_uses_existing_document_and_leaves_it_open():
+    executable = _executable()
+    with TemporaryDirectory(dir="/tmp") as directory:
+        profile = Path(directory).resolve() / "profile"
+        with _browser(executable, profile) as proc:
+            path = profile / "DevToolsActivePort"
+            deadline = time.monotonic() + 15
+            while not path.exists() or len(lines := path.read_text().splitlines()) != 2:
+                assert proc.poll() is None and time.monotonic() < deadline
+                time.sleep(0.02)
+            assert int(lines[0]) not in _EXCLUDED_PORTS
+            address = "127.0.0.1:" + lines[0]
+            with connect("ws://" + address + lines[1], proxy=None) as ws:
+                _exercise(ws, "http://" + address, proc.pid)
+
+
+def _exercise(ws, endpoint, pid):
+    serial = 0
+    session = None
+
+    def send(method, **params):
+        nonlocal serial
+        serial += 1
+        message = {"id": serial, "method": method, "params": params}
+        if session:
+            message["sessionId"] = session
+        ws.send(json.dumps(message))
+        return serial
+
+    def call(method, **params):
+        number = send(method, **params)
+        while True:
+            reply = json.loads(ws.recv(timeout=5))
+            if reply.get("method") == "Fetch.requestPaused":
+                send("Fetch.fulfillRequest", requestId=reply["params"]["requestId"], responseCode=200,
+                     responseHeaders=[{"name": "Content-Type", "value": "text/html"}],
+                     body=base64.b64encode(_HTML).decode())
+            elif reply.get("id") == number:
+                return reply["result"]
+
+    def evaluate(expression):
+        return call("Runtime.evaluate", expression=expression, returnByValue=True)["result"]["value"]
+
+    def navigate(url):
+        loader = call("Page.navigate", url=url)["loaderId"]
+        deadline = time.monotonic() + 5
+        while not evaluate("document.readyState==='complete' && !!document.getElementById('a')"):
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+        return target, loader
+
+    processes = call("SystemInfo.getProcessInfo")["processInfo"]
+    assert [p["id"] for p in processes if p["type"] == "browser"] == [pid]
+    target = call("Target.createTarget", url="about:blank")["targetId"]
+    call("Target.activateTarget", targetId=target)
+    session = call("Target.attachToTarget", targetId=target, flatten=True)["sessionId"]
+    call("Fetch.enable")
+    binding = navigate("https://example.com/")
+    with pytest.raises(ScreenStale):
+        DirectTab(endpoint, (target, "wrong"), lambda: True)
+    tab = DirectTab(endpoint, binding, lambda: True)
+    frame = tab.capture()
+    assert struct.unpack_from(">II", base64.b64decode(frame["png"]), 16) == (frame["width"], frame["height"])
+    click = {"frame_id": frame["frame_id"], "x": 30 / frame["width"], "y": 30 / frame["height"]}
+    tab.apply(click)
+    with pytest.raises(ScreenStale):
+        tab.apply(click)
+    assert evaluate("hits===1 && document.activeElement===a")
+    tab.apply({"frame_id": tab.capture()["frame_id"], "text": "abc"})
+    tab.apply({"frame_id": tab.capture()["frame_id"], "key": "Backspace"})
+    assert evaluate("a.value==='ab'")
+    tab.apply({"frame_id": tab.capture()["frame_id"], "key": "Tab"})
+    assert evaluate("document.activeElement===b")
+    frame = tab.capture()
+    evaluate("a.focus(), true")
+    with pytest.raises(ScreenStale):
+        tab.apply({"frame_id": frame["frame_id"], "text": "x"})
+    assert evaluate("a.value==='ab' && b.value===''")
+    tab.apply({"frame_id": tab.capture()["frame_id"], "scroll": 400})
+    deadline = time.monotonic() + 3
+    while not evaluate("scrollY>0"):
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+    old = tab.capture()
+    navigate("https://example.com/next")
+    with pytest.raises(ScreenStale):
+        tab.apply({"frame_id": old["frame_id"], "key": "Enter"})
+    with pytest.raises(ScreenStale):
+        tab.capture()
+    assert tab.capture()["origin"] == "https://example.com"
+    navigate("https://localhost/")
+    first = tab.capture()
+    second = tab.capture()
+    assert first == {"state": "confirm", "origin": "https://localhost", "confirmation_id": first["confirmation_id"]}
+    with pytest.raises(ScreenStale):
+        tab.apply({"confirmation_id": first["confirmation_id"]})
+    tab.apply({"confirmation_id": second["confirmation_id"]})
+    assert tab.capture()["origin"] == "https://localhost"
+    navigate("http://localhost/")
+    with pytest.raises(ScreenStale):
+        tab.capture()
+    tab.close()
+    assert evaluate("location.origin") == "http://localhost"

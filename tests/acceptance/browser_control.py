@@ -4,7 +4,7 @@ import httpx
 import pytest
 
 from harness import MOUNT_PREFIX, async_test, wait_for
-from secure_browser_handoff import OPEN, READ, site
+from secure_browser_handoff import OPEN, READ, exercise_isolated_card, site
 from test_secure_browser_handoff import gateway
 
 
@@ -61,8 +61,7 @@ async def test_same_tab_only_returns_after_safe_result(site, result, allowed):
             assert await env.ok(await env.post(path, {"action": "done"})) == {"state": "done"}
             assert (await env.get(screen)).status_code == 404
 
-        args = {"mode": "screen", "label": "인증"}
-        assert await call("hejo_secure_input", args, authenticate) == {"status": "done"}
+        await exercise_isolated_card(env, topic, authenticate)
         with pytest.raises(PermissionError):
             previous.act(target, READ)
         if allowed:

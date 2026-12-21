@@ -441,6 +441,88 @@ class FakeBrowser:
             yield f"http://127.0.0.1:{self.port}"
 
 
+class DirectBrowser(FakeBrowser):
+    def __init__(self):
+        super().__init__(pages=("P1",))
+        self.active = True
+        self.pixel = b"\0\0\0"
+        self.reject = False
+        self.actions = []
+        self.trees[None] = {"frame": {"id": "P1", "loaderId": "L1", "url": "https://example.com/",
+                                      "securityOrigin": "https://example.com"}}
+
+    def _answer(self, session, method, params, events):
+        if method == "Page.createIsolatedWorld":
+            return {"executionContextId": 1}
+        if method == "Runtime.evaluate":
+            if params["expression"] == "self.origin":
+                return {"result": {"value": "https://example.com"}}
+            if not params["returnByValue"] and self.active:
+                return {"result": {"objectId": "active", "subtype": "node"}}
+            return {"result": {"value": self.active}}
+        if method == "DOM.describeNode":
+            return {"node": {"backendNodeId": 42, "nodeName": "INPUT"}}
+        if method == "Page.captureScreenshot":
+            png = browser_cdp._png_encode(1, 1, 2, [self.pixel])
+            return {"data": base64.b64encode(png).decode()}
+        if method.startswith("Input."):
+            self.actions.append(method)
+            return None if self.reject else {}
+        return super()._answer(session, method, params, events)
+
+
+@async_test
+async def test_direct_tab_rejects_background_ambiguous_and_changed_pixels():
+    cdp = DirectBrowser()
+    async with cdp.running() as url:
+        def open_tab():
+            return browser_cdp.DirectTab(url, ("P1", "L1"), lambda: True)
+
+        cdp.pages.append("P1")
+        with pytest.raises(browser_cdp.ScreenStale):
+            await asyncio.to_thread(open_tab)
+        cdp.pages.pop()
+        cdp.active = False
+        with pytest.raises(browser_cdp.ScreenStale):
+            await asyncio.to_thread(open_tab)
+        cdp.active = True
+        tab = await asyncio.to_thread(open_tab)
+        frame = await asyncio.to_thread(tab.capture)
+        body = {"frame_id": frame["frame_id"], "text": "test"}
+        cdp.pixel = b"\1\1\1"
+        with pytest.raises(browser_cdp.ScreenStale):
+            await asyncio.to_thread(tab.apply, body)
+        cdp.pixel = b"\0\0\0"
+        with pytest.raises(browser_cdp.ScreenStale):
+            await asyncio.to_thread(tab.apply, body)
+        assert cdp.actions == []
+        cdp.reject = True
+        body["frame_id"] = (await asyncio.to_thread(tab.capture))["frame_id"]
+        with pytest.raises(browser_cdp.ScreenUnconfirmed):
+            await asyncio.to_thread(tab.apply, body)
+        assert cdp.actions == ["Input.insertText"]
+        released = []
+        tab.on_closed = lambda: released.append(True)
+        tab.close()
+        tab.close()
+        assert released == [True]
+        with pytest.raises(browser_cdp.ScreenStale):
+            await asyncio.to_thread(tab.capture)
+
+
+@async_test
+async def test_direct_tab_revocation_stops_between_events():
+    cdp = DirectBrowser()
+    async with cdp.running() as url:
+        tab = await asyncio.to_thread(browser_cdp.DirectTab, url, ("P1", "L1"), lambda: not cdp.actions)
+        frame = await asyncio.to_thread(tab.capture)
+        with pytest.raises(browser_cdp.ScreenUnconfirmed):
+            await asyncio.to_thread(tab.apply, {"frame_id": frame["frame_id"], "key": "Enter"})
+        assert cdp.actions == ["Input.dispatchKeyEvent"]
+        with pytest.raises(browser_cdp.ScreenStale):
+            await asyncio.to_thread(tab.capture)
+
+
 @async_test
 async def test_attached_page_is_preferred_with_viewport_size():
     cdp = FakeBrowser(attached={"P2"})

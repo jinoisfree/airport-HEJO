@@ -1,5 +1,6 @@
 """로컬 페이지 한 곳에만 연결한 실제 격리 브라우저에서 소유권 전환을 검사한다."""
 
+import asyncio
 import os
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -100,6 +101,26 @@ def site(tmp_path, monkeypatch):
             state.navigate.set()
             server.shutdown()
             worker.join()
+
+
+async def exercise_isolated_card(env, topic, authenticate):
+    """전용 브라우저의 내부 인계·복귀 회귀 시험. 실제 도구 인계는 browser_direct_control.py에서 검사한다."""
+    service = env.runtime.service
+    sessions = service.secure_browser_sessions
+    [key] = sessions._tabs
+    profile, session, owner, revision = key
+    assert owner == topic
+
+    def live():
+        state = service.head.mem.state()
+        return state.profile == profile and state.revision == revision
+
+    screen = await asyncio.to_thread(service.secure_screens.handoff, sessions, key, live, resume_live=live)
+    request = service.secure_inputs.create(profile=profile, session=session, topic_id=topic, mode="screen",
+                                           label="인증", live=live, focus=screen)
+    assert request is not None
+    await authenticate(env, topic)
+    assert request.done.is_set() and request.state == "done"
 
 
 def test_only_one_live_delivery_can_take_the_browser(site):
