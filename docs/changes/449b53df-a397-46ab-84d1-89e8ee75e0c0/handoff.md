@@ -190,3 +190,93 @@ T-2의 배치 크기 기대값은 변경 전 구현을 같은 시험에서 먼�
 
 - 현재 코드가 base_commit과 같다(작업 트리의 변경은 다른 작업의 미추적 문서 폴더뿐).
 - G1 요구·범위·AC 확정, G2 현황 측정과 대안 판정, G3 AC ↔ 시험 연결, G4 위험도·갈래·기준 커밋 기록.
+
+---
+
+# 2차 재계획 · 관제실 장면 비용 (2026-12-22)
+
+위 1~8절의 갈래 M·R 계획은 여기서 닫는다. 이 절이 현재 유효한 계획이다.
+
+## 9. 갈래 M·R의 결과와 닫는 이유 [확인]
+
+- 두 갈래를 각자 worktree에서 구현했고 통합 담당이 기준(B)·갈래 M·갈래 R을 번갈아 3회 쟀다(`swift test --skip-build --filter ChatScrollPerformanceTests`, 모두 종료 0).
+
+| 회차 | B 합계 / 최대 | M 합계 / 최대 | R 합계 / 최대 |
+| --- | --- | --- | --- |
+| 1 | 3302.4 / 45.9ms | 2113.8 / 33.9ms | 3282.7 / 43.8ms |
+| 2 | 2839.4 / 39.9ms | 2907.8 / 45.5ms | 3348.7 / 44.4ms |
+| 3 | 2510.9 / 40.0ms | 2638.0 / 40.8ms | 3387.7 / 44.8ms |
+
+- 최솟값 비교: M 합계 84%·최대 85%, R 합계 131%·최대 110%. AC-1(합계 70%·최대 65%) 미달이고, 같은 조건의 기준끼리도 30% 벌어져 개선이라고 말할 수 없다.
+- 갈래 R은 평가 단추를 `Button`이 아닌 손으로 만든 누름 처리로 바꿔 키보드 초점 이동이 사라지는 부작용이 있다. 갈래 M은 목록 표식과 코드 언어 표시의 글자 선택을 껐다. 둘 다 AC-2(기능 그대로)와 어긋난다.
+- 처분: **두 갈래 모두 합치지 않는다**(사용자 결정, 2026-12-22 질문 응답 "관제실 장면 비용부터"). worktree `.claude/worktrees/agent-a327c1fa0e77d02b3`(M), `agent-ab65185ce6c15c8ec`(R)에 변경이 미커밋으로 남아 있다.
+
+## 10. 새로 확인한 원인 [확인]
+
+- 실행 중인 실제 앱(`HEJO.app`)의 메인 스레드를 5초 표본 추출했다(`sample`, 읽기 전용). 가만히 있는 상태에서 표본 1,307개 중 620개(47%)가 화면 반영(`CA::Transaction::flush`)이었다: 배치 갱신 246, 레이어 그리기 236, 공유 면 갱신 61.
+- 그 안에서 본문을 실행한 앱 코드는 관제실 칸뿐이다: `TimelineView.UpdateFilter` → `ControlRoomBox.body`의 클로저, `CanvasDisplayList.updateValue`(하늘·구름 등 낮밤 효과 `Canvas`), `OfficeScenery.body`.
+- `ControlRoomBox`는 `TimelineView(.animation(minimumInterval: 1/20))` 안에서 초당 20번 칸 전체를 다시 만든다: `Button`·컨텍스트 메뉴·도움말·겹침들·`GeometryReader`·바탕 그림·낮밤 효과 `Canvas`(`OfficeDaylight.swift`의 `OfficeScenery.effects`). `Canvas`는 넘겨받는 `date`가 매번 달라 매번 전부 다시 그린다.
+- 메인 스레드가 평소에도 절반 가까이 차 있으면 스크롤의 매 프레임이 이 일과 겹친다. 채팅 스크롤 끊김의 유력한 원인이다. [가정] 이 칸을 가볍게 하면 실제 앱의 스크롤이 눈에 띄게 나아진다. 시험 환경에서는 직접 확인할 수 없다(아래 11.4).
+- 계측의 한계 [확인]: `ChatScrollPerformanceTests`의 시계는 화면 반영 단계(실행 루프의 잠들기 직전 관찰자에서 도는 커밋)를 세지 못한다. 그 단계까지 세면 시험 창에서는 그리기 면 할당을 기다리는 시간(`RB::SharedSurfaceGroup::wait_for_allocations`, 표본의 66%)이 지배하는데, 실제 앱 표본에는 이 대기가 없다. 즉 이 시험은 실제 앱의 부드러움을 대신하지 못한다. 그래서 이 시험 파일은 지운다.
+
+## 11. 계획
+
+### 11.1 목표와 수락 기준
+
+관제실 칸이 평소에 메인 스레드를 쓰는 양을 줄인다. 장면의 모양과 동작(펫 동작, 낮밤, 구름·별·비행체·김, 누름·메뉴·도움말·접근성)은 그대로다.
+
+| AC | 내용 | 검사 |
+| --- | --- | --- |
+| AC-5 | 칸의 틀(단추·메뉴·도움말·표시 칩·안내 글·테두리)은 시계가 뛸 때마다 다시 만들어지지 않고, 그 입력(동작 상태, 헤드 지정 여부, 강조, 폭)이 바뀔 때만 다시 만들어진다 | T-6 |
+| AC-6 | 펫 그림은 컷(`OfficeFrame`)이 바뀔 때만 다시 그린다 | T-6 |
+| AC-7 | 낮밤 효과 `Canvas`를 다시 그리는 횟수: 비행체가 지나갈 때 초당 20회(지금과 같음), 김이 보일 때(야식 시간) 초당 10회, 그 밖에는 초당 4회 이하 | T-6, T-7 |
+| AC-8 | 같은 시각에 그린 장면은 변경 전과 화소가 같다(다시 그리는 시각 격자 위의 시각 기준) | T-8 |
+| AC-9 | 기존 관제실·펫 시험과 T-5(채팅 행 조작 보존)가 통과하고 개인정보·계약 검사가 통과한다 | T-9 |
+
+AC-7의 수치 근거: 구름은 432 폭 좌표에서 초당 0.7(칸 폭 216pt 기준 초당 약 0.35pt), 별 반짝임은 초당 1라디안의 사인이라 초당 4회로 그려도 한 번에 0.1pt·불투명도 0.07 이하로 변한다. 김은 진폭 2(약 1pt)·초당 2라디안이라 초당 10회면 한 번에 0.2pt 이하다. 비행체는 12초에 화면을 가로지르므로 지금과 같은 초당 20회를 유지한다.
+
+### 11.2 설계
+
+- 시계(`TimelineView`)는 지금처럼 초당 20번 뛰며 `OfficeFrame`을 계산한다(계산은 가볍다). 달라지는 것은 그 결과를 받는 뷰를 셋으로 나누고, 각자 입력이 같으면 다시 만들지 않게 하는 것이다(`Equatable` 뷰).
+  1. 틀: 단추·컨텍스트 메뉴·도움말·접근성·테두리·표시 칩·안내 글. 입력은 동작 상태·지정 여부·강조·접힘 여부.
+  2. 펫 그림: 입력은 `OfficeFrame`과 크기.
+  3. 낮밤 효과: 입력은 **격자에 맞춘 시각**·자세·보이는 높이·앞 층 그림. 격자는 `OfficeDaylight`가 정한다(비행체 있으면 1/20초, 김이 있으면 1/10초, 아니면 1/4초). 동작 줄이기에서는 지금처럼 `seconds = 0`.
+- 책임: 시각 격자 계산은 `OfficeDaylight`(순수 값), 나눠 그리기는 `ControlRoomBox`·`OfficeScenery`. `OfficePlayback`·`OfficeAtlas`·`ControlRoomTracker`의 역할은 그대로다.
+- `OfficeScenery`의 생성자와 다른 호출부(설정 화면 등)는 그대로 둔다.
+
+대안과 선택:
+
+| 대안 | 판단 |
+| --- | --- |
+| (가) 입력이 같으면 다시 그리지 않게 나누고 낮밤 효과만 시각 격자로 그린다 | **선택.** 모양·동작 유지, 횟수로 검증 가능 |
+| (나) 채팅을 스크롤하는 동안 장면을 멈춘다 | 기각(사용자가 고르지 않음). 스크롤하지 않을 때의 부하는 그대로 남는다 |
+| (다) 시계 간격 자체를 늘린다(초당 20 → 4) | 기각. 펫 동작 컷과 시선 따라보기가 끊겨 보인다 |
+| (라) 낮밤 효과를 정적인 층과 움직이는 층의 `Canvas` 둘로 나눈다 | 보류. (가)로 부족하면 다음 단계 |
+
+기존 경로 판정: `ControlRoomBox.body`·`content`·`scene`과 `OfficeScenery.body`는 **교체**(같은 변경에서 옛 구조를 지운다). `OfficeDaylight`의 낮밤 계산은 **유지**하고 격자 계산만 더한다.
+
+### 11.3 수락 시험
+
+| ID | 내용 | 위치 | 상태 |
+| --- | --- | --- | --- |
+| T-6 | 다시 그리기 횟수: 시험이 넣은 계수기(환경값, 기본 없음)로 틀·펫 그림·낮밤 효과가 만들어진 횟수를 센다. 실제 창에 칸을 띄워 4초 두면(시험 창에서도 시계가 초당 약 20번 뛰는 것을 확인했다) 틀은 2회 이하, 낮밤 효과는 비행체·김이 없는 시각에서 20회 이하(4초 × 초당 4회 + 여유 4), 김이 있는 시각에서 46회 이하다. 변경 전에는 시계가 뛴 횟수(약 80)만큼이다 | 새 파일 `Tests/HejoAppTests/Terminal/ControlRoomRenderTests.swift` | 갈래 C가 작성 |
+| T-7 | 시각 격자(순수 값): 비행체 구간의 시각은 1/20초, 김 시간대는 1/10초, 그 밖은 1/4초 격자로 내려 맞춰지고, 같은 격자 칸 안의 두 시각은 같은 값이 된다. 동작 줄이기면 항상 같은 값 | `Tests/HejoAppTests/Pet/OfficeDaylightTests.swift`에 추가 | 갈래 C가 작성 |
+| T-8 | 화소 보존: 변경 전에 격자 위 시각 6개(낮·노을·밤·야식·비행체 구간·동작 줄이기)에서 `OfficeScenery`를 432×309로 그린 그림의 해시를 기록해 두고, 변경 뒤 같은 시각의 그림 해시가 같다 | `ControlRoomRenderTests.swift` | 갈래 C가 변경 전에 기록 |
+| T-9 | 기존 시험: `ControlRoomLayoutTests`, `OfficeDaylightTests`, `OfficeMotionTests`, `ControlRoomSettingsTests`, `Tests/HejoAppTests/Pet/` 전체, `ChatRowInteractionTests`, 전체 `swift test`, `bash scripts/check-private.sh`, `python3 -I scripts/check-examples.py` | 기존 | 통합 때 실행 |
+
+### 11.4 확인하지 못하는 것
+
+- 실제 앱에서 메인 스레드 점유가 얼마나 줄고 스크롤이 얼마나 부드러워지는지는 새 빌드를 설치해야 알 수 있다. 푸시 승인 요청 때 사용자 확인 항목으로 보고하고, 설치 뒤 같은 표본 추출로 다시 잴 수 있다고 안내한다.
+- 야식 시간대(20시~03시)에는 낮밤 효과가 초당 10회로 남아 개선 폭이 작다.
+
+### 11.5 작업 분할
+
+- 공유 파일(통합 담당): `Tests/HejoAppTests/Terminal/ChatScrollPerformanceTests.swift` 삭제(10절의 이유), 이 작업 문서 폴더. `ChatRowInteractionTests.swift`는 그대로 둔다.
+- 갈래 C(1개): 틀·펫 그림·낮밤 효과가 같은 화면 흐름과 같은 두 파일(`ControlRoomBox.swift`, `OfficeDaylight.swift`)을 함께 바꿔야 해 나눌 수 없다. 동시에 시작하는 묶음 없음, 선행 사슬 0.
+
+| 갈래 | 담당 파일 | 난이도 | 완료 조건 |
+| --- | --- | --- | --- |
+| C | `Sources/HejoApp/Terminal/Views/ControlRoom/ControlRoomBox.swift`, `Sources/HejoApp/Pet/Office/OfficeDaylight.swift`, `Tests/HejoAppTests/Terminal/ControlRoomRenderTests.swift`, `Tests/HejoAppTests/Pet/OfficeDaylightTests.swift`, `Tests/HejoAppTests/Terminal/ControlRoomLayoutTests.swift` | 어려움 | 11.2 구현, T-6·T-7·T-8과 T-9의 관제실·펫 시험 통과 |
+
+- 금지 범위: 채팅 목록·스크롤 정책, `OfficePlayback`·`OfficeAtlas`의 동작, 펫 창(`PetView`), 계약 문서, 시안.
+- 기준 커밋: `79d0fceedc985a10b6736d172550b89ba39555aa`.
