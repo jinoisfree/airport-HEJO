@@ -17,7 +17,7 @@
         "id": "sin_example_5",
         "mode": "screen",
         "label": "인증",
-        "origin": "격리 창",
+        "origin": "현재 탭",
         "expires": 1899996400
       }
     ]

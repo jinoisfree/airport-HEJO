@@ -1,0 +1,23 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/secure-inputs/sin_example_5/screen",
+  "request": {
+    "headers": {
+      "X-Hejo-Control": "0101010101010101010101010101010101010101010101010101010101010101",
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "frame_id": "frame_example_2",
+      "key": "Backspace"
+    }
+  },
+  "status": 200,
+  "response_headers": {
+    "Cache-Control": "no-store"
+  },
+  "response": {
+    "applied": true
+  }
+}
