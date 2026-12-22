@@ -119,6 +119,17 @@ import Testing
         return try #require(metrics(window))
     }
 
+    /// 맨 아래에 닿을 때까지 기다린 뒤 다시 잰다. `base`를 주면 문서 높이가 그보다 `minimumGrowth` 이상 늘 때까지 먼저 기다린다
+    /// (늘기 전에는 처음부터 맨 아래라 거리만 보면 바로 참이 된다). 스크롤은 옮기지 않는다.
+    /// 한도 안에 닿지 못해도 여기서 실패시키지 않는다: 부른 쪽의 단언이 측정값과 함께 실패한다.
+    private static func metricsAtBottom(_ window: NSWindow, grownFrom base: Metrics? = nil) async throws -> Metrics {
+        if let base {
+            _ = await waitUntil { (metrics(window)?.documentHeight ?? 0) - base.documentHeight >= minimumGrowth }
+        }
+        _ = await waitUntil { (metrics(window)?.distance ?? .infinity) <= tolerance }
+        return try await settledMetrics(window)
+    }
+
     /// 주제 B를 열고 맨 아래에 정착할 때까지(정착 보정이 끝날 만큼) 기다린다. 거리 ≤ 8pt를 확인한다.
     private func openRunningTopic(_ h: TerminalHarness, _ window: NSWindow, lastID: String = "msg_run") async throws -> Metrics {
         try await Task.sleep(for: .milliseconds(300))
@@ -145,12 +156,13 @@ import Testing
         return moved
     }
 
-    /// 문서 끝까지 내린다(거리 −12).
+    /// 배치가 끝난 문서의 끝까지 한 번 내린다(거리 −12). 내린 뒤 게으른 목록이 높이를 다시 어림해 잠시 끝에서 멀어질 수 있어
+    /// 거리가 돌아올 때까지 기다린다. 다시 내리지는 않는다: 끝까지 내린 자리를 잃는 결함을 가리지 않기 위해서다.
     private func scrollToEnd(_ window: NSWindow) async throws -> Metrics {
-        let now = try #require(Self.metrics(window))
+        let now = try await Self.settledMetrics(window)
         try Self.scroll(window, toTop: now.documentHeight - now.visibleHeight)
         try await Task.sleep(for: .milliseconds(200))
-        return try #require(Self.metrics(window))
+        return try await Self.metricsAtBottom(window)
     }
 
     // MARK: 이벤트
@@ -272,10 +284,24 @@ import Testing
         try await withScene { h, window, start in
             try await emitActivities(h, count: 3)
             try await emitLongDeltas(h, count: 3)
-            let after = try await Self.settledMetrics(window)
+            let after = try await Self.metricsAtBottom(window, grownFrom: start)
             try requireGrowth(start, after, "REQ-02.AC-01")
             #expect(after.distance <= Self.tolerance, "맨 아래를 따라가지 않았다: \(after)")
         }
+    }
+
+    /// 목록이 스크롤된 직후(그 이동의 읽기가 처리되기 전) 메인 스레드를 `milliseconds` 동안 막는다. 최신으로 맞추기의 보정 간격(60ms)이
+    /// 그 사이 지나, 게으른 목록의 어림 높이가 실제 높이로 고쳐지기 전에 맞추기가 깨어난다.
+    private func blockingMainThreadAfterEachScroll<T>(
+        _ window: NSWindow, milliseconds: Int, _ body: () async throws -> T
+    ) async throws -> T {
+        let clip = try #require(Self.messageScrollView(window.contentView)).contentView
+        clip.postsBoundsChangedNotifications = true
+        let token = NotificationCenter.default.addObserver(
+            forName: NSView.boundsDidChangeNotification, object: clip, queue: nil
+        ) { _ in Thread.sleep(forTimeInterval: Double(milliseconds) / 1000) }
+        defer { NotificationCenter.default.removeObserver(token) }
+        return try await body()
     }
 
     // REQ-02.AC-02(재개): 올리면 고정이 풀리고(③), 문서 끝까지 내리면 다시 따라간다(⑤).
@@ -293,9 +319,88 @@ import Testing
             try #require(end.distance <= Self.tolerance, "④ 문서 끝까지 내리지 못했다: \(end)")
             // ⑤ 긴 조각 2회 더 → 다시 따라간다.
             try await emitLongDeltas(h, count: 2)
-            let after = try await Self.settledMetrics(window)
+            let after = try await Self.metricsAtBottom(window, grownFrom: end)
             try requireGrowth(end, after, "REQ-02.AC-02 ⑤")
             #expect(after.distance <= Self.tolerance, "⑤ 맨 아래로 돌아왔는데 따라가기가 다시 켜지지 않았다: \(after)")
+        }
+    }
+
+    // AC-7(재현): 스크롤 직후 앱이 바빠 어림 거리에서 맞추기가 깨어나도 고정을 잃지 않고 이후 조각을 모두 따라간다.
+    // 고치기 전에는 첫 증가를 따라간 뒤 고정이 풀려, 다음 증가부터 답의 끝이 화면 밖에 남았다.
+    @Test(arguments: [80, 150])
+    func ac7_followsEveryGrowthWhenMainThreadStallsRightAfterScroll(stallMs: Int) async throws {
+        try await withScene { h, window, start in
+            try await blockingMainThreadAfterEachScroll(window, milliseconds: stallMs) {
+                var before = start
+                for round in 0..<3 {
+                    if round == 0 { try await emitActivities(h, count: 3) } else { try await emitLongDeltas(h, count: 1) }
+                    let after = try await Self.metricsAtBottom(window, grownFrom: before)
+                    try requireGrowth(before, after, "AC-7 \(round)번째")
+                    try #require(after.distance <= Self.tolerance, "\(round)번째 증가를 따라가지 않았다: \(before) → \(after)")
+                    // 맞추기가 끝난 뒤 다음 증가가 오게 한다(맞추는 도중 온 증가는 아래 시험이 본다).
+                    try await Task.sleep(for: .milliseconds(500))
+                    before = after
+                }
+            }
+        }
+    }
+
+    // AC-7: 맞추기가 끝나기 전에 다음 조각이 이어서 와도 마지막 조각까지 따라간다.
+    @Test(arguments: [0, 30, 60, 90])
+    func ac7_followsGrowthArrivingWhileSettling(gapMs: Int) async throws {
+        try await withScene { h, window, start in
+            try await blockingMainThreadAfterEachScroll(window, milliseconds: 80) {
+                for _ in 0..<5 {
+                    try await emitLongDeltas(h, count: 1)
+                    try await Task.sleep(for: .milliseconds(gapMs))
+                }
+                let after = try await Self.metricsAtBottom(window, grownFrom: start)
+                try requireGrowth(start, after, "AC-7 간격 \(gapMs)ms")
+                #expect(after.distance <= Self.tolerance, "맞추는 도중 온 조각을 따라가지 않았다: \(after)")
+            }
+        }
+    }
+
+    // AC-8: 따라가는 도중 사용자가 위로 올리면 맞추기를 그만두고, 조각이 더 와도 그 자리를 지킨다.
+    @Test func ac8_scrollingUpWhileFollowingStopsFollowing() async throws {
+        try await withScene { h, window, start in
+            try await emitLongDeltas(h, count: 1)
+            try #require(await waitUntil { (Self.metrics(window)?.visibleTop ?? 0) - start.visibleTop >= Self.minimumGrowth }, "따라가기가 시작되지 않았다")
+            let watched = try await scrollUpAndWatch(window, by: 400)
+            #expect(abs(watched.worst.visibleTop - watched.moved.visibleTop) <= 1,
+                    "따라가는 도중 위로 올린 자리를 빼앗겼다: 옮긴 직후 \(watched.moved) → \(watched.worst)")
+            try await emitLongDeltas(h, count: 2)
+            let after = try await Self.settledMetrics(window)
+            try requireGrowth(watched.moved, after, "AC-8")
+            #expect(abs(after.visibleTop - watched.moved.visibleTop) <= 1, "올린 뒤 온 조각에 끌려갔다: \(watched.moved) → \(after)")
+        }
+    }
+
+    // AC-8: 맨 아래에 고정된 채 답이 끝난 뒤 활동 단계를 펼치면 높이가 늘지만 목록을 끌어내리지 않는다.
+    // 끝나기 직전 높이를 바꾸지 않는 1자 조각을 보내, 그 증가의 '따라갈 것 남음'이 남지 않는지도 함께 본다.
+    @Test func ac8_expandingActivitiesAfterReplyEndsKeepsPosition() async throws {
+        try await withScene(install: { Self.installRunningTopic($0, shortTail: true) }) { h, window, _ in
+            let m = h.model
+            try await emitActivities(h, count: 3)
+            try await emitOneCharDelta(h)
+            let text = try #require(m.messages.items.last?.text)
+            let activities = (0..<3).map { Fixture.activity("act_done_\($0)", name: "web_search", context: "자료 찾기 \($0)") }
+            let done = Fixture.message(
+                "msg_run", topic: "topic_b", seq: 41, text: Self.jsonEscaped(text), delivery: "dlv_run", activities: activities)
+            h.server.emit("message.completed", id: nextID(), data: EventJSON.completed(
+                topic: "topic_b", message: done, delivery: Fixture.delivery("dlv_run", message: "m40", state: "done", reply: "msg_run")))
+            try #require(await waitUntil { m.messages.items.last?.state == .completed }, "완료가 모델에 반영되지 않았다")
+            // 이륙 연출이 끝나 접힌 '도구 N개 사용' 줄로 바뀔 때까지.
+            try await Task.sleep(for: .seconds(3))
+            let folded = try await Self.settledMetrics(window)
+            try #require(folded.distance <= Self.tolerance, "답이 끝난 뒤 맨 아래가 아니다(장면 불성립): \(folded)")
+            m.submit(.toggleActivityList(messageID: "msg_run"))
+            try #require(await waitUntil { (Self.metrics(window)?.documentHeight ?? 0) - folded.documentHeight >= Self.minimumGrowth },
+                         "단계를 펼쳤는데 높이가 늘지 않았다")
+            // 맞추기가 다시 시작됐다면 끌어내렸을 만큼(보정 60ms × 최대 6회) 기다린다.
+            try await Task.sleep(for: .milliseconds(700))
+            let opened = try await Self.settledMetrics(window)
+            #expect(abs(opened.visibleTop - folded.visibleTop) <= 1, "단계를 펼치자 목록을 끌어내렸다: \(folded) → \(opened)")
         }
     }
 

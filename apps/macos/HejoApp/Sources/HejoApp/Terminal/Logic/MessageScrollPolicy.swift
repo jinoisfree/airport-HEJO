@@ -17,6 +17,10 @@
 // 거리 = 기준선(맨 아래 표식의 아래 끝) − 보이는 영역 아래 끝. 목록 하단 여백은 넣지 않는다(코드가 내린 직후 0, 문서 끝 −12).
 //
 // 맨 아래 고정(REQ-01~03): '맨 아래에 붙어 있는가'는 표식 가시성이 아니라 실제 스크롤 위치로 정하고, 내용이 길어진 것만으로는 풀리지 않는다.
+//
+// 따라가기 멈춤(작업 30166788, 7절): 맨 아래로 내린 직후에는 게으른 목록의 어림 높이 때문에 거리가 잠시 수백 pt로 읽힌다. 앱이 바빠
+// 맞추기가 그때 깨어나면 하단 표식만 보고 끝났고, 바로 뒤의 고정 판정이 그 거리로 고정을 풀어 이후 조각을 모두 놓쳤다.
+// 고침: 따라갈 증가가 남았음을 기억하고, 실제 거리가 허용값 안에 들어온 뒤에만 맞추기를 끝낸다.
 import Foundation
 import HejoCore
 
@@ -91,6 +95,49 @@ enum MessageScrollPolicy {
         isSettled(topicID: topicID, settledTopicID: settledTopicID) && pinnedToBottom
     }
 
+    /// 이번 증가를 '따라갈 것 남음'으로 기억할까: 고정된 동안이거나, 이미 최신으로 맞추는 도중일 때. 맞추는 도중에는 고정이 어림 거리로
+    /// 잠시 풀려 있을 수 있어 고정을 보지 않는다.
+    static func remembersGrowth(topicID: String, settledTopicID: String?, pinnedToBottom: Bool, latestRequested: Bool) -> Bool {
+        followsGrowth(topicID: topicID, settledTopicID: settledTopicID, pinnedToBottom: pinnedToBottom || latestRequested)
+    }
+
+    /// 최신으로 맞추기를 끝내지 않고 이어서 맞출까: 따라갈 증가가 남았는데 실제 거리가 아직 `bottomTolerance`를 넘을 때만.
+    /// `attempt`는 마지막 증가 뒤의 보정 횟수다. 새 증가가 없으면 `settleAttempts`에서 멈춰 끝없이 되풀이하지 않는다.
+    static func continuesFollowing(followPending: Bool, attempt: Int, distance: CGFloat?) -> Bool {
+        staysPending(followPending: followPending, distance: distance) && attempt < settleAttempts
+    }
+
+    /// 맞추기를 끝낼 때 '따라갈 것 남음'을 그대로 둘까: 아직 맨 아래에 닿지 않았을 때만. 높이가 그대로인 증가(1자 조각 등)도 여기서 지워져,
+    /// 나중에 사용자가 활동 단계를 펼칠 때 목록을 끌어내리지 않는다.
+    static func staysPending(followPending: Bool, distance: CGFloat?) -> Bool {
+        guard followPending, let distance else { return false }
+        return distance > bottomTolerance
+    }
+
+    /// '따라갈 것 남음'이 켜진 동안 스크롤 위치나 내용 높이가 바뀌었을 때 할 일.
+    enum FollowStep: Equatable {
+        /// 그대로 둔다(맞추기가 진행 중이면 그쪽이 끝낸다).
+        case wait
+        /// 표시를 지우고 진행 중인 맞추기도 그만둔다.
+        case stop
+        /// 맞추기를 다시 시작한다.
+        case resume
+    }
+
+    /// 따라가는 동안 사용자가 위로 올렸는가: 위쪽 좌표가 줄고 맨 아래에서 벗어났다. 코드 스크롤은 아래로만 움직이고,
+    /// 내용이 줄어 당겨질 때는 거리가 허용값 안이다.
+    static func userScrolledUp(previousTop: CGFloat?, top: CGFloat?, distance: CGFloat?) -> Bool {
+        guard let previousTop, let top, let distance else { return false }
+        return top < previousTop && distance > bottomTolerance
+    }
+
+    /// 사용자가 위로 올렸거나 이미 맨 아래에 닿았으면 그만두고, 맞추기가 끝난 뒤 위쪽은 그대로인데 늦은 배치로 높이만 늘었으면 다시 맞춘다.
+    static func followStep(latestRequested: Bool, pinnedToBottom: Bool, previousTop: CGFloat?, top: CGFloat, distance: CGFloat) -> FollowStep {
+        if distance <= bottomTolerance { return latestRequested ? .wait : .stop }
+        if userScrolledUp(previousTop: previousTop, top: top, distance: distance) { return .stop }
+        return !latestRequested && pinnedToBottom && previousTop == top ? .resume : .wait
+    }
+
     /// 목록 끝에 새 마지막 메시지가 붙었을 때 맨 아래로 갈까: 정착 뒤, 맨 아래에 고정 중이거나 사용자 자신이 보낸 메시지일 때만.
     /// 위로 올려 읽는 중 직원의 새 메시지가 와도 자리를 지킨다(REQ-03).
     static func scrollsToNewLastMessage(topicID: String, settledTopicID: String?, pinnedToBottom: Bool, author: AuthorKind?) -> Bool {
@@ -110,6 +157,13 @@ enum MessageScrollPolicy {
         return distance > alreadyAtBottomEpsilon
     }
 
+    /// 하단 표식까지 함께 보고 정한다. 표식이 없으면(게으른 목록이 내용 높이를 짧게 잡은 경우) 거리와 상관없이 부른다. 증가를 따라가는 중에
+    /// 표식이 보이면 부르지 않는다: 이미 맨 아래이고 큰 거리는 어림이라, 부르면 처리되지 않은 목표로 남아 사용자가 올린 목록을 되돌린다.
+    static func needsScrollToBottom(bottomVisible: Bool, followPending: Bool, distance: CGFloat?) -> Bool {
+        guard bottomVisible else { return true }
+        return !followPending && needsScrollToBottom(distance: distance)
+    }
+
     /// 맨 아래에 붙어 있다고 보는 거리(pt). 목록 행 간격(`LazyVStack(spacing: 8)`)과 같다: 행 하나도 올리지 않은 범위.
     static let bottomTolerance: CGFloat = 8
     /// 이미 맨 아래라고 보는 거리(pt). 화면 반올림 오차.
@@ -122,6 +176,6 @@ enum MessageScrollPolicy {
 
     /// 게으른 목록은 처음엔 행 높이를 어림하므로, 맨 아래로 내린 뒤 행이 실제로 그려지면 다시 내린다(그 사이 간격).
     static let settleCorrectionDelay: Duration = .milliseconds(60)
-    /// 정착 때 맨 아래로 내리는 최대 횟수(첫 번 포함).
+    /// 정착 때 맨 아래로 내리는 최대 횟수(첫 번 포함). 이어 맞추기는 마지막 증가부터 다시 센다.
     static let settleAttempts = 6
 }
