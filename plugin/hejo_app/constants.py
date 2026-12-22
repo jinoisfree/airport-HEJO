@@ -200,6 +200,26 @@ HEAD_GUARD_STATE_MODULE = "_hejo_app_tool_guard"  # 관문 준비 상태를 두�
 HEAD_HOLD_GUARD = "guard_unavailable"            # `HeadProactive.hold`: 도구 관문이 준비되지 않음
 HEAD_HOLD_RETRY = "retry_wait"                   # `HeadProactive.hold`: 실패 뒤 다시 시도까지 기다리는 중
 
+# 계약 6절 **아티팩트**
+ARTIFACT_KINDS = ("document", "table", "web", "image", "file")
+ARTIFACT_MAX_CHARS = 100_000                     # 한 판의 내용 최대 글자 수
+ARTIFACT_PER_REPLY_MAX = 10                      # 답 하나에서 저장하는 아티팩트 수
+ARTIFACT_FILES_PER_REPLY_MAX = 3                 # 답 하나에서 사본을 만드는 파일 수
+ARTIFACT_FILE_MAX_BYTES = 16 * 1024 * 1024       # 파일 사본 하나의 크기 상한
+ARTIFACT_TITLE_MAX_CHARS = 120
+ARTIFACT_NOTE_MAX_CHARS = 120
+ARTIFACT_QUOTE_MAX_CHARS = 4000
+ARTIFACT_PREVIEW_CHARS = 600                     # 목록의 내용 앞부분
+ARTIFACT_SEARCH_MAX_CHARS = 200
+ARTIFACT_COLLECTION_NAME_MAX_CHARS = 60
+ARTIFACT_BATCH_MAX = 100
+ARTIFACTS_LIMIT_DEFAULT = 24
+ARTIFACTS_LIMIT_MAX = 40
+ARTIFACT_TRASH_DAYS = 30                         # 지운 것을 되살릴 수 있는 날 수
+ARTIFACT_DAILY_TIME = "08:00"                    # 매일 새로 만들기 시각(서울)
+ARTIFACT_GUIDE_MARKER = "[HEJO 아티팩트 안내]"
+ARTIFACT_GUIDE_MAX_LINES = 8
+
 # 계약 6절 **헤드 브라우저 미리보기**: 전달이 브라우저 도구를 시작한 적이 있을 때만 화면을 준다(`deliveries.browser_used`).
 # 브라우저 도구는 이름이 `browser_`로 시작하거나 `hejo_secure_input`인 도구다. 이 정의는 여기 한 곳에만 둔다.
 BROWSER_TOOL_PREFIX = "browser_"

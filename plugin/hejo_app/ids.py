@@ -15,6 +15,8 @@ PREFIXES = {
     "activity": "act_",
     "head_file": "hfile_",
     "delegation": "dlg_",
+    "artifact": "art_",
+    "artifact_collection": "acol_",
 }
 
 

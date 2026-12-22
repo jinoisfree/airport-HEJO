@@ -175,3 +175,29 @@ def request_conflict(request_id: str) -> ApiError:
 
 def hire_template_missing(profile: str) -> ApiError:
     return ApiError(409, "hire_template_missing", "지정된 고용 템플릿 프로필이 Hermes에 없습니다.", {"profile": profile})
+
+
+def artifact_not_found(artifact_id: str) -> ApiError:
+    return ApiError(404, "artifact_not_found", "아티팩트를 찾을 수 없습니다.", {"artifact_id": artifact_id})
+
+
+def artifact_version_not_found(artifact_id: str, version: int) -> ApiError:
+    return ApiError(404, "artifact_version_not_found", "그 판을 찾을 수 없습니다.", {"artifact_id": artifact_id, "version": version})
+
+
+def collection_not_found(collection_id: str) -> ApiError:
+    return ApiError(404, "collection_not_found", "묶음을 찾을 수 없습니다.", {"collection_id": collection_id})
+
+
+def artifact_version_conflict(latest: int) -> ApiError:
+    return ApiError(409, "artifact_version_conflict", "그 사이 새 판이 생겼습니다.", {"version": latest})
+
+
+def artifact_busy(artifact_id: str) -> ApiError:
+    return ApiError(409, "artifact_busy", "직원이 고치고 있어 지금은 바꿀 수 없습니다.", {"artifact_id": artifact_id})
+
+
+def artifact_unavailable(reason: str) -> ApiError:
+    """`reason`: `trashed`(지움) 또는 `topic_deleted`(대화가 사라짐)."""
+    message = "지운 아티팩트는 고칠 수 없습니다." if reason == "trashed" else "대화가 지워져 고치기를 부탁할 수 없습니다."
+    return ApiError(409, "artifact_unavailable", message, {"reason": reason})

@@ -393,6 +393,94 @@ CREATE TABLE IF NOT EXISTS answer_ratings (
 );
 """
 
+# 계약 10절 '스키마 4 안의 추가(아티팩트)'. 번호는 올리지 않는다. 이 표에 닿는 모듈은 `artifacts/repo.py`뿐이다.
+_ARTIFACT_TABLES = """
+CREATE TABLE IF NOT EXISTS artifacts (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  topic_id TEXT REFERENCES topics(id) ON DELETE SET NULL,
+  project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+  project_name TEXT NOT NULL DEFAULT '',
+  flight_code TEXT NOT NULL DEFAULT '',
+  profile TEXT NOT NULL,
+  slug TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK(kind IN ('document', 'table', 'web', 'image', 'file')),
+  title TEXT NOT NULL,
+  title_by_user INTEGER NOT NULL DEFAULT 0,
+  version INTEGER NOT NULL DEFAULT 1,
+  opened_version INTEGER NOT NULL DEFAULT 0,
+  told_version INTEGER NOT NULL DEFAULT 1,
+  pinned INTEGER NOT NULL DEFAULT 0,
+  protected INTEGER NOT NULL DEFAULT 0,
+  trashed_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  updated_ord INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS artifacts_slug ON artifacts(topic_id, slug) WHERE trashed_at IS NULL;
+CREATE INDEX IF NOT EXISTS artifacts_recent ON artifacts(updated_ord);
+CREATE INDEX IF NOT EXISTS artifacts_project ON artifacts(project_id);
+CREATE TABLE IF NOT EXISTS artifact_versions (
+  artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+  version INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  content TEXT NOT NULL DEFAULT '',
+  origin TEXT NOT NULL CHECK(origin IN ('agent', 'user', 'revert')),
+  note TEXT NOT NULL DEFAULT '',
+  message_id TEXT REFERENCES messages(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (artifact_id, version)
+);
+CREATE INDEX IF NOT EXISTS artifact_versions_message ON artifact_versions(message_id);
+CREATE TABLE IF NOT EXISTS artifact_blobs (
+  artifact_id TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  mime TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  bytes BLOB NOT NULL,
+  PRIMARY KEY (artifact_id, version),
+  FOREIGN KEY (artifact_id, version) REFERENCES artifact_versions(artifact_id, version) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS artifact_collections (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS artifact_collection_items (
+  collection_id TEXT NOT NULL REFERENCES artifact_collections(id) ON DELETE CASCADE,
+  artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+  PRIMARY KEY (collection_id, artifact_id)
+);
+CREATE INDEX IF NOT EXISTS artifact_items_artifact ON artifact_collection_items(artifact_id);
+CREATE TABLE IF NOT EXISTS artifact_requests (
+  message_id TEXT PRIMARY KEY NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  topic_id TEXT NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+  mode TEXT NOT NULL CHECK(mode IN ('create', 'revise')),
+  artifact_id TEXT REFERENCES artifacts(id) ON DELETE CASCADE,
+  version INTEGER,
+  quote TEXT,
+  dismissed_at TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS artifact_requests_artifact ON artifact_requests(artifact_id);
+"""
+
+_ARTIFACT_COLUMNS = (
+    ("topic_sessions", "artifact_guide_sent_at", "TEXT"),
+    ("daily_jobs", "artifact_id", "TEXT REFERENCES artifacts(id) ON DELETE CASCADE"),
+)
+
+# 삭제 규칙의 유일한 판정: 주제가 지워질 때(프로젝트 연쇄 삭제 포함) 고정하지 않은 것과 지운 것은 함께 사라지고 고정한 것만 남는다.
+# 남는 것에는 그 주제의 개인 기억 보호 표시를 옮긴다. 트리거라서 옛 플러그인으로 되돌려도 지켜진다.
+_ARTIFACT_TRIGGER = (
+    "CREATE TRIGGER IF NOT EXISTS artifacts_topic_delete BEFORE DELETE ON topics BEGIN "
+    "DELETE FROM artifacts WHERE topic_id = OLD.id AND (pinned = 0 OR trashed_at IS NOT NULL); "
+    "UPDATE artifacts SET protected = 1 WHERE topic_id = OLD.id "
+    "AND EXISTS (SELECT 1 FROM meta WHERE key = 'recall.topic.' || OLD.id); END"
+)
+
 MIGRATIONS: list[tuple[int, str]] = [(1, _SCHEMA_V1), (2, _SCHEMA_V2), (3, _SCHEMA_V3), (4, _SCHEMA_V4)]
 
 
@@ -470,6 +558,7 @@ class Store:
             "PRIMARY KEY (profile, access_hash))"
         )
         self._ensure_head()
+        self._ensure_artifacts()
         self._ensure_vault()
 
     def _ensure_vault(self) -> None:
@@ -631,6 +720,22 @@ class Store:
         except sqlite3.Error as exc:
             self.conn.execute("ROLLBACK")
             raise StoreError(f"스키마 이행 실패(금융 총괄 대화 열): {type(exc).__name__}") from exc
+
+    def _ensure_artifacts(self) -> None:
+        """계약 10절 '스키마 4 안의 추가(아티팩트)': 번호를 올리지 않는 표·열·색인·트리거 추가. 있는 것은 건드리지 않는다."""
+        try:
+            self.conn.execute("BEGIN IMMEDIATE")
+            for statement in _split_statements(_ARTIFACT_TABLES):
+                self.conn.execute(statement)
+            for table, column, definition in _ARTIFACT_COLUMNS:
+                columns = {r["name"] for r in self.conn.execute(f"PRAGMA table_info({table})").fetchall()}
+                if column not in columns:
+                    self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+            self.conn.execute(_ARTIFACT_TRIGGER)
+            self.conn.execute("COMMIT")
+        except sqlite3.Error as exc:
+            self.conn.execute("ROLLBACK")
+            raise StoreError(f"스키마 이행 실패(아티팩트 표): {type(exc).__name__}") from exc
 
     def _ensure_head(self) -> None:
         """계약 10절 '스키마 3 안의 추가(헤드 기억)': 번호를 올리지 않는 표·열 추가. 표는 없을 때만 만들고 열은 유무를 보고 더한다.

@@ -22,6 +22,7 @@ from fastapi.routing import APIRoute
 from starlette.background import BackgroundTask
 
 from . import agent_photo, errors, ratings, runtime
+from .artifacts import api as artifacts_api
 from .runner import HermesError, HermesUnavailable
 from .store import StoreError
 
@@ -41,7 +42,10 @@ class HejoRoute(APIRoute):
                                           agent_photo_request, finance, vault, recall_action, get_claude_memory, put_claude_memory,
                                           discover_claude_memory, list_claude_items, get_claude_item, read_attachment_image,
                                           get_head_skills, get_head_usage, list_messages, put_rating, get_rating_summary,
-                                          get_rating_feedback, put_rating_feedback)
+                                          get_rating_feedback, put_rating_feedback,
+                                          list_artifacts, batch_artifacts, create_artifact_collection, rename_artifact_collection,
+                                          delete_artifact_collection, get_artifact, patch_artifact,
+                                          add_artifact_version, get_artifact_version, get_artifact_file)
             try:
                 response = await original(request)
             except errors.ApiError as exc:
@@ -1291,3 +1295,54 @@ async def post_studio_jobs_push(request: Request) -> Response:
     svc = _svc()
     jobs, caller = _studio_jobs(svc), await _studio_caller(svc)
     return JSONResponse(await asyncio.to_thread(jobs.push, caller, await _body(request)), headers={"Cache-Control": "no-store"})
+
+
+# -- 아티팩트(계약 6절 **아티팩트**). 처리는 `artifacts/api.py`가 한다 --------------------------------------------------
+@router.get("/artifacts", include_in_schema=False)
+async def list_artifacts(request: Request) -> Response:
+    return await artifacts_api.list_artifacts(request, _svc())
+
+
+@router.post("/artifacts/batch", include_in_schema=False)
+async def batch_artifacts(request: Request) -> Response:
+    return await artifacts_api.batch(request, _svc())
+
+
+@router.post("/artifacts/collections", include_in_schema=False)
+async def create_artifact_collection(request: Request) -> Response:
+    return await artifacts_api.create_collection(request, _svc())
+
+
+@router.patch("/artifacts/collections/{collection_id}", include_in_schema=False)
+async def rename_artifact_collection(request: Request) -> Response:
+    return await artifacts_api.rename_collection(request, _svc())
+
+
+@router.delete("/artifacts/collections/{collection_id}", include_in_schema=False)
+async def delete_artifact_collection(request: Request) -> Response:
+    return await artifacts_api.delete_collection(request, _svc())
+
+
+@router.get("/artifacts/{artifact_id}", include_in_schema=False)
+async def get_artifact(request: Request) -> Response:
+    return await artifacts_api.get_artifact(request, _svc())
+
+
+@router.patch("/artifacts/{artifact_id}", include_in_schema=False)
+async def patch_artifact(request: Request) -> Response:
+    return await artifacts_api.patch_artifact(request, _svc())
+
+
+@router.post("/artifacts/{artifact_id}/versions", include_in_schema=False)
+async def add_artifact_version(request: Request) -> Response:
+    return await artifacts_api.add_version(request, _svc())
+
+
+@router.get("/artifacts/{artifact_id}/versions/{version}", include_in_schema=False)
+async def get_artifact_version(request: Request) -> Response:
+    return await artifacts_api.get_version(request, _svc())
+
+
+@router.get("/artifacts/{artifact_id}/versions/{version}/file", include_in_schema=False)
+async def get_artifact_file(request: Request) -> Response:
+    return await artifacts_api.get_file(request, _svc())

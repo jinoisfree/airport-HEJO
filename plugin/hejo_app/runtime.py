@@ -20,6 +20,7 @@ from typing import Any, Callable
 from . import CONTRACT_VERSION, PLUGIN_VERSION
 from . import attachments as attachments_mod, workspace as workspace_mod
 from .announce import Announcer
+from .artifacts.repo import ArtifactRepo
 from .clock import Clock, SystemClock
 from .customer_channel import CustomerChannelSync
 from .constants import EVENT_RETENTION_COUNT, SSE_KEEPALIVE_SECONDS, SSE_RETRY_MS
@@ -193,6 +194,7 @@ def build_runtime(
         templates=load_templates(), clock=clock, plugin_version=PLUGIN_VERSION, contract_version=CONTRACT_VERSION, customers=sync,
         hermes_status=hermes_status or getattr(runner, "compat_report", None) or _unknown_hermes,
     )
+    engine.artifacts = service.artifacts = views.artifacts = ArtifactRepo(store)
     head = _build_head(store, runner, clock, service)
     engine.head = service.head = head
     from .head.secure_input import SecureInputs

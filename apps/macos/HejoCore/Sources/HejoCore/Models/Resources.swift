@@ -328,6 +328,8 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
     public var route: MessageRoute?
     /// 헤드의 답에 붙는 위임 줄(V7.7). 그 밖의 메시지와 키가 없는 옛 응답은 `nil`.
     public var delegations: [DelegationLink]?
+    /// 그 답에서 저장된 아티팩트(답에 나온 순서). 없거나 키가 없는 옛 응답은 `nil`.
+    public var artifacts: [MessageArtifact]?
     public var rating: AnswerRating? {
         didSet { ratingProvided = true }
     }
@@ -341,7 +343,8 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
         error: ItemError? = nil, createdAt: String, completedAt: String? = nil,
         activities: [Activity] = [], activitiesTruncated: Bool = false,
         card: CustomerCard? = nil, attachments: [Attachment]? = nil,
-        route: MessageRoute? = nil, delegations: [DelegationLink]? = nil, rating: AnswerRating? = nil
+        route: MessageRoute? = nil, delegations: [DelegationLink]? = nil, rating: AnswerRating? = nil,
+        artifacts: [MessageArtifact]? = nil
     ) {
         self.id = id
         self.topicID = topicID
@@ -362,13 +365,14 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
         self.attachments = attachments
         self.route = route
         self.delegations = delegations
+        self.artifacts = artifacts
         self.rating = rating
         self.ratingProvided = rating != nil
     }
 
     enum CodingKeys: String, CodingKey {
         case id, seq, text, state, recipients, cleared, error, activities, card, attachments, route, delegations
-        case rating
+        case rating, artifacts
         case topicID = "topic_id"
         case authorKind = "author_kind"
         case authorProfile = "author_profile"
@@ -401,6 +405,7 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
         attachments = try c.decodeIfPresent([Attachment].self, forKey: .attachments)
         route = try c.decodeIfPresent(MessageRoute.self, forKey: .route)
         delegations = try c.decodeIfPresent([DelegationLink].self, forKey: .delegations)
+        artifacts = try c.decodeIfPresent([MessageArtifact].self, forKey: .artifacts)
         rating = try c.decodeIfPresent(AnswerRating.self, forKey: .rating)
         ratingProvided = c.contains(.rating)
     }
@@ -431,6 +436,9 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
         if ratingProvided { try c.encode(rating, forKey: .rating) }
         if let delegations, !delegations.isEmpty {
             try c.encode(delegations, forKey: .delegations)
+        }
+        if let artifacts, !artifacts.isEmpty {
+            try c.encode(artifacts, forKey: .artifacts)
         }
     }
 }
