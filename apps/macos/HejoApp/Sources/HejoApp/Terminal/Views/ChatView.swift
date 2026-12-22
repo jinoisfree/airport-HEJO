@@ -278,12 +278,21 @@ struct MessageList: View {
     @Local private var latestRequested = false
     /// 이어 맞춘 횟수. 값은 쓰지 않고, 바꿔서 목록을 다시 그리는 데만 쓴다(`settle`).
     @Local private var followPass = 0
+    /// 새 말풍선의 등장 움직임. `scrollReading`처럼 관찰하지 않는 참조 상자라 목록을 다시 그리지 않는다.
+    @Local private var entrance = BubbleEntranceTracker()
+    @EffectiveReduceMotion private var reduceMotion
 
     var body: some View {
         let _ = followPass
         let state = model.messages
         let members = model.crew
         let pending = model.pendingForSelectedTopic
+        // 행을 만들기 전에 판정해야 새 말풍선의 첫 장면이 움직임의 시작 모양으로 그려진다.
+        // 글 아래에 대기 카드가 있으면 밀어 올리는 글이 카드와 겹치므로 밀지 않는다.
+        let _ = entrance.observe(
+            BubbleEntrance.snapshot(of: state),
+            settled: MessageScrollPolicy.isSettled(topicID: topic.id, settledTopicID: settledTopicID), reduceMotion: reduceMotion,
+            canPush: (pinnedToBottom || latestRequested) && pending.isEmpty && !(light && DeviceActivityModel.shared.request?.topicID == topic.id))
         let focus = model.presentation.pendingFocusTopicID == topic.id
         let destination = destination(state, pending: pending, focus: focus)
         let growth = growthSignature(state) + pending.map(\.id).joined(separator: "|")
@@ -291,14 +300,14 @@ struct MessageList: View {
         let activeButtons = CustomerCardRules.activeButtons(in: state.items, hasMoreBelow: state.hasMoreBelow)
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 8) {
+                LazyVStack(alignment: .leading, spacing: BubbleEntrance.rowSpacing) {
                     topFooter(state)
                     // 조용한 답은 행을 만들지 않는다(카드 버튼 판정은 위처럼 전체 목록 기준 그대로).
                     ForEach(SilentReply.visibleMessages(state.items)) { message in
                         MessageRow(
                             message: message, members: members, gate: gateCode, model: model,
                             cardButtons: activeButtons?.messageID == message.id ? (activeButtons?.labels ?? []) : [],
-                            isInstagram: topic.isCustomer && topic.origin?.source == CustomerSource.instagram)
+                            isInstagram: topic.isCustomer && topic.origin?.source == CustomerSource.instagram, entrance: entrance)
                             .modifier(ReplyVisibility(model: model, message: message))
                             .background { measure(id: message.id, seq: message.seq, destination: destination) }
                             .id(message.id)
@@ -480,6 +489,14 @@ struct MessageList: View {
             // 사용자가 위로 올려 그만둔 직후에는 task 취소가 아직 닿지 않았을 수 있다. 요청이 꺼졌으면 여기서 끝낸다.
             guard !requested || latestRequested else { return }
             if case .row(let row) = destination {
+                // 행 중간을 읽던 자리로 돌아갈 때, 첫 이동이 먹지 않아 그 행이 아직 보이지 않으면 읽던 자리 표식도 그려지지 않아
+                // 아래 이동이 아무 일도 하지 않는다. 그 행이 맨 위에 올 때까지 행으로 먼저 다시 간다(횟수 한도 안에서).
+                if row.fraction > 0, viewport.first?.id != row.id, attempt < MessageScrollPolicy.settleAttempts {
+                    proxy.scrollTo(row.id, anchor: .top)
+                    attempt += 1
+                    continues = true
+                    continue
+                }
                 proxy.scrollTo(row.fraction > 0 ? "reading-offset" : row.id, anchor: .top)
                 break
             }
@@ -521,6 +538,7 @@ struct MessageList: View {
 
     /// 목록이 스크롤되거나 내용 높이가 바뀌었다: 거리를 기억하고, 다음 런루프에서 맨 아래 고정을 다시 정한다.
     private func scrollChanged(_ sample: ChatScrollReading.Sample) {
+        entrance.scrolled(top: sample.top)
         let reading = scrollReading
         reading.top = sample.top
         reading.distance = sample.distance
@@ -658,14 +676,20 @@ struct MessageRow: View {
     /// 이 메시지가 마지막 카드일 때 카드 아래 보일 `next` 버튼 글자(아니면 빈 배열).
     var cardButtons: [String] = []
     var isInstagram = false
+    /// 목록이 가진 등장 움직임 상자. 목록 밖에서 그리면 `nil`이고 움직이지 않는다.
+    var entrance: BubbleEntranceTracker?
     @Environment(\.palette) private var palette
     @Environment(\.bubbleWidthProbe) private var probe
 
     var body: some View {
-        switch message.authorKind {
-        case .user: userRow
-        case .agent: agentRow
+        // 움직임은 이 안쪽에만 건다. 목록이 이 행에 붙이는 측정 배경과 `onGeometryChange`는 변환 밖에 남는다.
+        Group {
+            switch message.authorKind {
+            case .user: userRow
+            case .agent: agentRow
+            }
         }
+        .pushedByNewBubble(id: message.id, tracker: entrance)
     }
 
     private var userRow: some View {
@@ -686,10 +710,11 @@ struct MessageRow: View {
                         .fill(palette.userBubble))
                 .contextMenu { Button("복사") { model.submit(.copyMessage(messageID: message.id)) } }
                 .bubbleWidth(.bubble, trailing: true, probe: probe)
-            if let receipt = RecipientResolver.receiptText(recipients: message.recipients, members: members) {
-                Text(receipt).font(.system(size: 11)).foregroundStyle(palette.cardSubtle)
-            }
+            ReadReceiptLine(
+                messageID: message.id, delivered: RecipientResolver.receiptText(recipients: message.recipients, members: members),
+                model: model)
         }
+        .bubbleEntrance(id: message.id, mine: true, tracker: entrance)
         .frame(maxWidth: .infinity, alignment: .trailing)
     }
 
@@ -807,6 +832,7 @@ struct MessageRow: View {
             }
         }
         .bubbleWidth(.bubble, probe: probe)
+        .bubbleEntrance(id: message.id, mine: false, tracker: entrance)
     }
 
     /// 설정 창 '메시지 버튼 표시'(S16)를 입힌, 이 메시지 아래 보일 버튼(다시 시도만. 복사 버튼은 10단계에서 없앴다).
@@ -846,6 +872,53 @@ struct MessageRow: View {
 
     private var stateColor: Color {
         message.state == .failed ? TerminalPalette.error : palette.cardSubtle
+    }
+}
+
+/// 내 말풍선 아래 줄: "○○에게 전달됨"과 '읽음'. 장부는 이 줄만 관찰해, 전달이 바뀌어도 말풍선을 다시 그리지 않는다.
+/// 아직 읽지 않은 글도 '읽음' 자리를 비워 둔다: 나중에 나타나도 행 높이가 그대로라 스크롤 위치가 흔들리지 않는다.
+struct ReadReceiptLine: View {
+    let messageID: String
+    let delivered: String?
+    let model: TerminalModel
+    @Environment(\.palette) private var palette
+    @EffectiveReduceMotion private var reduceMotion
+
+    var body: some View {
+        let read = ReadReceipt.isRead(model.readReceipts.isRead(messageID: messageID))
+        HStack(alignment: .lastTextBaseline, spacing: 0) {
+            if let delivered { Text(delivered) }
+            Text(ReadReceipt.suffix(delivered: delivered))
+                .fixedSize()
+                .modifier(ReadFade(read: read, reduceMotion: reduceMotion))
+                .accessibilityLabel(ReadReceipt.label)
+                .accessibilityIdentifier("chat.message.read")
+                .accessibilityHidden(!read)
+        }
+        .font(.system(size: 11)).foregroundStyle(palette.cardSubtle)
+    }
+}
+
+/// 읽음의 투명도. 화면에 있는 동안 읽음으로 바뀔 때만 서서히 나타난다(처음부터 읽음이면 그대로 보인다).
+private struct ReadFade: ViewModifier {
+    let read: Bool
+    let reduceMotion: Bool
+    /// 처음 값은 만들 때 정한다(행이 나타날 때마다 상태를 바꿔 다시 그리지 않게).
+    @Local private var shown: (read: Bool, fades: Bool)
+
+    init(read: Bool, reduceMotion: Bool) {
+        self.read = read
+        self.reduceMotion = reduceMotion
+        _shown = Local(wrappedValue: (read, ReadReceipt.fadesIn(previous: nil, current: read, reduceMotion: reduceMotion)))
+    }
+
+    func body(content: Content) -> some View {
+        let shown = shown
+        content
+            .animation(shown.fades ? .easeOut(duration: ReadReceipt.fadeDuration) : nil) { $0.opacity(shown.read ? 1 : 0) }
+            .onChange(of: read) { old, new in
+                self.shown = (new, ReadReceipt.fadesIn(previous: old, current: new, reduceMotion: reduceMotion))
+            }
     }
 }
 
