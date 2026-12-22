@@ -13,73 +13,156 @@ struct ChatView: View {
     @Environment(\.chatDropProbe) private var dropProbe
     /// 끌어다 놓은 것 중 받지 않은 폴더 안내(한 줄). 다음 놓기·주제 바꾸기·글 입력·모델의 새 안내가 오면 지운다.
     @Local private var dropNotice: String?
+    @Environment(\.isEnabled) private var enabled
+    @EffectiveReduceMotion private var reduceMotion
+    @Local private var flip = DevFlipModel()
+    /// 짝이 있는 주제가 열려 있는 동안만 사는 개발실 연결. 앞면의 개발실 창과 뒷면이 함께 쓴다.
+    @Local private var devRoom: DevRoom? = nil
+    /// 창이 가려지면 거짓(개발실 갱신을 멈춘다).
+    @Local private var windowVisible = true
 
     var body: some View {
-        VStack(spacing: 0) {
-            if let topic = model.selectedTopic {
-                ChatBoardingPass(topic: topic, project: model.selectedProject, model: model)
-                if !light, model.isHeadSelected, !model.isHeadSpaceReadOnly {
-                    VaultApprovalEntry(model: model)
-                        .id(ObjectIdentifier(model.vaultApproval))
-                        .id(model.avatars.generation)
-                }
-                MessageList(model: model, topic: topic)
-                    .id(topic.id)
-                    .environment(\.agentPhotoClient, model.pluginClient)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)   // 머리·입력창을 뺀 높이를 모두 쓴다
-                    .overlay(alignment: .bottom) {
-                        if let status = model.conversationCopyStatus, status.topicID == topic.id {
-                            ConversationCopiedToast(text: status.text)
-                        }
+        let session = devSession
+        let side = flip.state.mounted(topicID: devPair?.topicID, paired: session != nil)
+        // 뒷면이거나 도는 동안에는 놓기를 받지 않는다(놓은 파일이 보이지 않는 앞면 초안에 붙는다).
+        let showsTower = side == .tower && !flip.state.blocksInput
+        DevFlipCard(flip: flip, active: session != nil, onWindowVisible: { windowVisible = $0 }) {
+            VStack(spacing: 0) {
+                if let topic = model.selectedTopic {
+                    ChatBoardingPass(topic: topic, project: model.selectedProject, model: model, side: side) {
+                        flip.flip(reduceMotion: reduceMotion) { model.navigation.clearFocus() }
                     }
-                if let notice = dropNotice ?? model.notice {
-                    Text(notice)
-                        .font(.system(size: 12)).foregroundStyle(TerminalPalette.error)
-                        .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.bottom, 6)
-                } else if !topic.archived, let hint = model.draft.attachmentTextHint {
-                    Text(hint)
-                        .font(.system(size: 12)).foregroundStyle(palette.cardSubtle)
-                        .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.bottom, 6)
+                    if side == .dev, let session, let link = devLink {
+                        DevRoomBackView(session: session, link: link, model: model)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .overlay(alignment: .bottom) { copiedToast(topic) }
+                    } else {
+                        towerSide(topic, session: session)
+                    }
+                } else {
+                    if !light, model.isHeadSelected, !model.isHeadSpaceReadOnly {
+                        VaultApprovalEntry(model: model).id(ObjectIdentifier(model.vaultApproval))
+                    }
+                    emptyState
                 }
-                if let lock = composerSlot.lock {
-                    Text(lock)
-                        .font(.system(size: 12, weight: .medium)).foregroundStyle(palette.cardSubtle)
-                        .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.bottom, 6)
-                        .accessibilityIdentifier("chat.composer.lock")
-                } else if let accessory = composerSlot.accessory {
-                    accessory.padding(.horizontal, 20).padding(.bottom, 6)
-                }
-                // 보안 입력 카드(75·83~86차): 목록은 모델이 읽고, 그 헤드 주제를 보는 동안 전체·라이트 모두 입력창 바로 위에 고정한다.
-                if SecureInputCardRules.isMounted(
-                    isHeadSelected: model.isHeadSelected, isHeadSpaceReadOnly: model.isHeadSpaceReadOnly,
-                    watchedTopicID: model.headSecureInputTopicID, topicID: topic.id) {
-                    SecureInputCards(center: model.secureInputs, topicID: topic.id)
-                        .id(topic.id)
-                }
-                if !light, DeviceActivityModel.shared.request?.topicID == topic.id {
-                    DeviceApprovalView()
-                }
-                ComposerView(model: model, topic: topic)
-                    .disabled(composerSlot.lock != nil)
-            } else {
-                if !light, model.isHeadSelected, !model.isHeadSpaceReadOnly {
-                    VaultApprovalEntry(model: model).id(ObjectIdentifier(model.vaultApproval))
-                }
-                emptyState
             }
         }
-        .background(palette.cardBackground, in: RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(palette.cardBorder, lineWidth: 1))
         // 카드(질문창 등)가 떠 있는 동안에는 채팅 칸이 놓기를 받지 않는다(질문창의 받는 곳이 따로 있다).
-        .chatDrop(enabled: model.overlay == nil && (model.selectedTopic.map { !$0.archived } ?? false), cornerRadius: 16, onDropFiles: dropFiles)
+        .chatDrop(enabled: showsTower && model.overlay == nil && (model.selectedTopic.map { !$0.archived } ?? false), cornerRadius: 16, onDropFiles: dropFiles)
         .onChange(of: model.selectedTopicID) { _, _ in dropNotice = nil }
         .task(id: light) {
             if !light { await model.resumeVaultPollingIfNeeded() }
         }
         .onChange(of: model.draft.text) { _, _ in dropNotice = nil }
         .onChange(of: model.notice) { _, notice in if notice != nil { dropNotice = nil } }
+        .onChange(of: DevFlipScope(topicID: devPair?.topicID, paired: session != nil), initial: true) { _, scope in
+            flip.sync(topicID: scope.topicID, paired: scope.paired)
+        }
+        // 채팅 카드는 설정·금융 화면에 가려져도 내려가지 않고 막히기만 하므로(`TerminalRootView`), 막혔거나 창이 가려졌으면 갱신을 멈춘다.
+        .task(id: DevWatch(pair: devPair, watching: enabled && windowVisible)) { await watchDevRoom() }
+        .onDisappear { closeDevRoom() }
         .foregroundStyle(palette.cardInk)
         .shadow(color: .black.opacity(palette.isDark ? 0.45 : 0.18), radius: 24, y: 12)
+    }
+
+    /// 앞면(관제실 대화): 머리 아래의 대화 목록·안내·입력창.
+    @ViewBuilder private func towerSide(_ topic: Topic, session: HeadDevSession?) -> some View {
+        if !light, model.isHeadSelected, !model.isHeadSpaceReadOnly {
+            VaultApprovalEntry(model: model)
+                .id(ObjectIdentifier(model.vaultApproval))
+                .id(model.avatars.generation)
+        }
+        MessageList(model: model, topic: topic, devRoom: devRoomSlot(session))
+            .id(topic.id)
+            .environment(\.agentPhotoClient, model.pluginClient)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)   // 머리·입력창을 뺀 높이를 모두 쓴다
+            .overlay(alignment: .bottom) { copiedToast(topic) }
+        if let notice = dropNotice ?? model.notice {
+            Text(notice)
+                .font(.system(size: 12)).foregroundStyle(TerminalPalette.error)
+                .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.bottom, 6)
+        } else if !topic.archived, let hint = model.draft.attachmentTextHint {
+            Text(hint)
+                .font(.system(size: 12)).foregroundStyle(palette.cardSubtle)
+                .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.bottom, 6)
+        }
+        if let lock = composerSlot.lock {
+            Text(lock)
+                .font(.system(size: 12, weight: .medium)).foregroundStyle(palette.cardSubtle)
+                .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.bottom, 6)
+                .accessibilityIdentifier("chat.composer.lock")
+        } else if let accessory = composerSlot.accessory {
+            accessory.padding(.horizontal, 20).padding(.bottom, 6)
+        }
+        // 보안 입력 카드(75·83~86차): 목록은 모델이 읽고, 그 헤드 주제를 보는 동안 전체·라이트 모두 입력창 바로 위에 고정한다.
+        if SecureInputCardRules.isMounted(
+            isHeadSelected: model.isHeadSelected, isHeadSpaceReadOnly: model.isHeadSpaceReadOnly,
+            watchedTopicID: model.headSecureInputTopicID, topicID: topic.id) {
+            SecureInputCards(center: model.secureInputs, topicID: topic.id)
+                .id(topic.id)
+        }
+        if !light, DeviceActivityModel.shared.request?.topicID == topic.id {
+            DeviceApprovalView()
+        }
+        ComposerView(model: model, topic: topic)
+            .disabled(composerSlot.lock != nil)
+    }
+
+    @ViewBuilder private func copiedToast(_ topic: Topic) -> some View {
+        if let status = model.conversationCopyStatus, status.topicID == topic.id {
+            ConversationCopiedToast(text: status.text)
+        }
+    }
+
+    // MARK: 짝인 개발실
+
+    /// 보는 주제의 짝. 라이트 화면에는 개발 모양이 없다.
+    private var devLink: DevLink? { light ? nil : model.selectedTopic?.devLink }
+
+    /// 짝의 신원(단계·상태가 바뀌어도 같다).
+    private var devPair: DevPair? {
+        guard let topic = model.selectedTopic, let link = devLink else { return nil }
+        return DevPair(topicID: topic.id, jobID: link.jobID)
+    }
+
+    /// 지금 보는 짝의 개발실 연결. 이전 주제의 것은 쓰지 않는다.
+    private var devSession: HeadDevSession? {
+        guard let devRoom, devRoom.pair == devPair else { return nil }
+        return devRoom.session
+    }
+
+    private func devRoomSlot(_ session: HeadDevSession?) -> DevRoomSlot? {
+        guard let session, let link = devLink else { return nil }
+        return DevRoomSlot(link: link, session: session, flip: flip)
+    }
+
+    /// 짝에 맞는 연결을 열고, 보이는 동안 갱신한다. 주제를 떠나거나 뷰가 사라지면 `.task`가 취소돼 끝난다.
+    private func watchDevRoom() async {
+        guard let pair = devPair, let link = devLink else {
+            closeDevRoom()
+            return
+        }
+        var session = devSession
+        if session == nil {
+            closeDevRoom()
+            session = HeadDevSession.make(for: model)
+            devRoom = session.map { DevRoom(pair: pair, session: $0) }
+        }
+        guard let session else { return }
+        guard enabled, windowVisible else {
+            session.detach()
+            return
+        }
+        await session.attach(link)
+        guard !Task.isCancelled else { return }
+        await session.run()
+    }
+
+    private func closeDevRoom() {
+        guard let devRoom else { return }
+        devRoom.session.detach()
+        self.devRoom = nil
+        windowVisible = true
     }
 
     /// 놓은 것 중 폴더는 받지 않고 한 줄로 알리며, 나머지 파일은 `attachURLs` 한 번으로 넘긴다(크기·개수 검사는 기존 첨부 규칙).
@@ -114,6 +197,30 @@ struct ChatComposerSlot {
     var accessory: AnyView?
 }
 
+/// 짝의 신원: 헤드 주제와 개발 작업.
+private struct DevPair: Equatable {
+    let topicID: String
+    let jobID: String
+}
+
+/// 짝에 맞춰 연 개발실 연결.
+private struct DevRoom {
+    let pair: DevPair
+    let session: HeadDevSession
+}
+
+/// 뒤집기 상태를 맞출 때: 주제가 바뀌거나 짝이 생기고 사라질 때.
+private struct DevFlipScope: Equatable {
+    let topicID: String?
+    let paired: Bool
+}
+
+/// 개발실 갱신을 새로 걸 때: 짝이 바뀌거나 채팅이 가려지고 다시 보일 때.
+private struct DevWatch: Equatable {
+    let pair: DevPair?
+    let watching: Bool
+}
+
 // MARK: 탑승권 머리
 
 /// 채팅 머리: 모델 값을 갈래 B의 `BoardingPassHeader`(바깥 여백 포함 76pt 고정, 한도 `BoardingPassMetrics.maxHeaderHeight` 80)에 잇는다.
@@ -122,6 +229,9 @@ struct ChatBoardingPass: View {
     let topic: Topic
     let project: Project?
     let model: TerminalModel
+    /// 짝이 있는 주제의 DEV PASS가 보일 지금 면과, 오른쪽 칸을 눌렀을 때 할 일.
+    var side = DevSide.tower
+    var onFlip: () -> Void = {}
 
     @Environment(\.isLightTerminal) private var light
     @Environment(\.palette) private var palette
@@ -166,9 +276,29 @@ struct ChatBoardingPass: View {
             }
             .padding(.horizontal, 12).padding(.top, 10)
             .topicDeleteAlert($pendingDeletion)
+        } else if let link = topic.devLink {
+            DevPassHeader(link: link, side: side, onFlip: onFlip)
+                .contextMenu {
+                    ForEach(Array(devMenuItems.enumerated()), id: \.offset) { _, item in
+                        Button(item.title, action: item.action).disabled(!item.enabled)
+                    }
+                    if let target = header.menu.deletionTarget {
+                        Divider()
+                        TopicDeleteMenuItem(target: target, pending: $pendingDeletion)
+                    }
+                }
+                .topicDeleteAlert($pendingDeletion)
         } else {
             header
         }
+    }
+
+    /// DEV PASS 우클릭 메뉴(삭제 제외). 기본 탑승권의 메뉴에, DEV PASS에 버튼이 없는 '대화 복사'를 더한다.
+    var devMenuItems: [BoardingPassMenu.Item] {
+        let pass = header
+        return pass.menu.items(archived: topic.archived) + [
+            BoardingPassMenu.Item(title: BoardingPassHeader.copyTitle, enabled: !pass.isCopying, action: pass.onCopy),
+        ]
     }
 
     /// 모델 값을 채운 탑승권 머리(시험이 같은 값을 본다).
@@ -258,9 +388,38 @@ private struct ChatViewport: PreferenceKey, Equatable, Sendable {
     }
 }
 
+/// 대화 목록 끝의 개발실 창이 쓰는 값. 클로저를 두지 않아 채팅 카드가 다시 그려져도(글자 입력 등) 값이 같으면 목록은 그대로다.
+struct DevRoomSlot: Equatable {
+    let link: DevLink
+    let session: HeadDevSession
+    let flip: DevFlipModel
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.link == rhs.link && lhs.session === rhs.session && lhs.flip === rhs.flip
+    }
+
+    /// 창이 생기고 사라지거나 아래 띠가 바뀌면 달라지는 표식. 본문 높이는 고정이라 새 기록에는 바뀌지 않는다.
+    var growthMark: String { "|dev|" + (DevRoomWindow.notice(for: link) ?? "") }
+}
+
+/// 개발실 창 한 줄. 팀장 이름을 여기서 읽어, 개발실 갱신이 대화 목록을 다시 그리지 않게 한다.
+private struct DevRoomRow: View {
+    let slot: DevRoomSlot
+    let model: TerminalModel
+    @EffectiveReduceMotion private var reduceMotion
+
+    var body: some View {
+        DevRoomWindowView(
+            link: slot.link, leadName: slot.session.leadName, workspace: slot.session.workspace,
+            onOpen: { slot.flip.flip(reduceMotion: reduceMotion) { model.navigation.clearFocus() } })
+    }
+}
+
 struct MessageList: View {
     let model: TerminalModel
     let topic: Topic
+    /// 짝인 개발실. 없으면 목록 끝에 아무것도 두지 않는다.
+    var devRoom: DevRoomSlot? = nil
     @Environment(\.palette) private var palette
     @Environment(\.isLightTerminal) private var light
     /// 첫 페이지와 읽던 위치가 정착한 뒤에만 행의 나타남을 미리 받기에 알린다.
@@ -286,7 +445,7 @@ struct MessageList: View {
         let pending = model.pendingForSelectedTopic
         let focus = model.presentation.pendingFocusTopicID == topic.id
         let destination = destination(state, pending: pending, focus: focus)
-        let growth = growthSignature(state) + pending.map(\.id).joined(separator: "|")
+        let growth = growthSignature(state) + pending.map(\.id).joined(separator: "|") + (devRoom?.growthMark ?? "")
         // 고객 카드 버튼은 주제의 마지막 메시지가 카드일 때 그 카드 아래에만 보인다.
         let activeButtons = CustomerCardRules.activeButtons(in: state.items, hasMoreBelow: state.hasMoreBelow)
         ScrollViewReader { proxy in
@@ -317,6 +476,8 @@ struct MessageList: View {
                         DeviceApprovalView()
                     }
                     bottomState(state)
+                    // 읽던 위치 후보(`measure(id:)`)에는 넣지 않는다.
+                    if let devRoom { DevRoomRow(slot: devRoom, model: model) }
                     Color.clear.frame(height: 1)
                         .background { measure(id: nil, seq: nil, destination: destination) }
                         .id("bottom")

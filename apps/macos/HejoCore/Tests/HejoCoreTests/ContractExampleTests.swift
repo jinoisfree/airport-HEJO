@@ -582,6 +582,7 @@ let pluginCases: [String: ExampleCase] = [
         .model(try await $0.createTopic(projectID: "proj_missing", title: "첫 주제"))
     },
     "topics-get-ok.json": .plugin { .model(try await $0.topic(id: "topic_example_1")) },
+    "topics-get-dev.json": .plugin { .model(try await $0.topic(id: "topic_example_30")) },
     "topics-get-not-found.json": .plugin(.notFound(.topic)) { .model(try await $0.topic(id: "topic_missing")) },
     "topics-delete-ok.json": .plugin { .model(try await $0.deleteTopic(id: "topic_example_2")) },
     "topics-delete-busy.json": .plugin(.conflict(.topicBusy)) { .model(try await $0.deleteTopic(id: "topic_example_1")) },
@@ -1502,6 +1503,7 @@ let excludedHermesExamples: Set<String> = [
 /// 이벤트 10종 표 밖의 같은 이벤트 변형 예시(events.sse에는 들어가지 않는다).
 let eventVariantExampleFiles: [(event: String, file: String)] = [
     ("topic.updated", "event-topic-updated-customer.json"),
+    ("topic.updated", "event-topic-updated-dev.json"),
     ("message.created", "event-message-created-card.json"),
     ("message.completed", "event-message-completed-search.json"),
     ("approval.requested", "event-approval-requested-origin.json"),
@@ -1712,7 +1714,7 @@ struct ContractExampleTests {
         }
     }
 
-    @Test("plugin/ HTTP 예시 350개로 PluginClient 요청·응답 재인코드와 오류 타입 확인")
+    @Test("plugin/ HTTP 예시 351개로 PluginClient 요청·응답 재인코드와 오류 타입 확인")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -1722,7 +1724,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 350)
+        #expect(checked == 351)
     }
 
     @Test("hermes/ 예시 13개를 HermesClient·PluginClient로 재생")
@@ -1741,14 +1743,14 @@ struct ContractExampleTests {
         #expect(checked == 13)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 358 + 이벤트 14 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 359 + 이벤트 15 + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(vaultCases).union(events).union(["events.sse"])
-        #expect(onDisk.count == 373)
-        #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 14)
-        #expect(pluginCases.count == 350)
+        #expect(onDisk.count == 375)
+        #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 15)
+        #expect(pluginCases.count == 351)
         #expect(vaultCases.count == 8)
         #expect(pluginCases.count + vaultCases.count + events.count + 1 == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")
@@ -1854,10 +1856,10 @@ struct ContractExampleTests {
         #expect(gated.requests.map(\.path) == ["/api/auth/me"])
     }
 
-    @Test("이벤트 예시 14개(표 10 + 변형 4): 타입 있는 이벤트로 디코드하고 재인코드하면 예시 data와 같다")
+    @Test("이벤트 예시 15개(표 10 + 변형 5):타입 있는 이벤트로 디코드하고 재인코드하면 예시 data와 같다")
     func eventExamplesDecodeAndReencode() throws {
         #expect(eventExampleFiles.count == 10)
-        #expect(eventVariantExampleFiles.count == 4)
+        #expect(eventVariantExampleFiles.count == 5)
         var checked = 0
         for (name, file) in eventExampleFiles + eventVariantExampleFiles {
             let example = try ExampleFiles.load("plugin", file)
@@ -1868,7 +1870,7 @@ struct ContractExampleTests {
             #expect(try encodedPayload(event) == example.object["data"], "\(file): 재인코드가 data와 다르다")
             checked += 1
         }
-        #expect(checked == 14)
+        #expect(checked == 15)
     }
 
     @Test("events.sse: 1·7·64바이트 조각과 한 번에 전체로 나눠 넣어도 10종이 같은 순서·같은 id로 나온다")

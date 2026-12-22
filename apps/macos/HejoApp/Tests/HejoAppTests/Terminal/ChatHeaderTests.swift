@@ -26,7 +26,12 @@ import Testing
         let customer = try topic(Fixture.customerTopic("topic_c", title: "고객 문의 · 긴 제목이 이어지는 경우 " + String(repeating: "문의 ", count: 10), no: 7, source: "naver_talk"))
         var delayed = base
         delayed.status = .delayed
+        var dev = long
+        dev.devLink = DevLink(
+            jobID: "job_1", topicID: "topic_dev", flight: "HJ042", title: String(repeating: "아주 긴 개발 제목 ", count: 12), lead: "atlas",
+            attention: .push, stage: .push, status: .paging)
         return [
+            ("DEV PASS(긴 제목)", dev, project, true),
             ("짧은 제목", base, project, true),
             ("긴 제목", long, project, true),
             ("긴 제목+긴 프로젝트", long, longProject, true),
@@ -126,7 +131,7 @@ import Testing
         #expect(chat.contains(".padding(.top, BoardingPassMetrics.listSpacing)"))   // 목록 안쪽 위 여백 = 표와 목록 간격
         let passEnd = try #require(chat.range(of: "// MARK: 메시지 목록")).lowerBound
         let pass = String(chat[ticket..<passEnd])
-        #expect(pass.contains("BoardingPassHeader("))
+        #expect(pass.contains("BoardingPassHeader(") && pass.contains("DevPassHeader("))
         for old in ["struct BoardingPass:", "struct CopyConversationButton", "ViewThatFits", "maxHeight: .infinity"] {
             #expect(!pass.contains(old), "옛 머리 요소가 남았다: \(old)")
         }

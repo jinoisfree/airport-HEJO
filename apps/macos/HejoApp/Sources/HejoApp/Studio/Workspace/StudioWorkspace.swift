@@ -150,25 +150,33 @@ struct StudioWorkspaceChat: View {
     var hire: AgentHireModel? = nil
     /// 이 서버의 개발팀장. 담당이 팀장이면 이름 옆에 고정 표시가 선다.
     var leadProfile: String? = nil
+    /// 헤드 채팅 카드 안에 들어간 화면인가. 담당은 leadProfile로 고정이고 `model.studioAssignment`를 읽지도 쓰지도 않는다.
+    /// 담당 바꾸기·팀장 고정·고용·새 주제 조작·보관과 자체 카드 바탕이 없고, 나머지는 개발실과 같다.
+    var hosted: Bool = false
     @Local private var pendingDeveloper: String? = nil
     @Local private var requestedHire = false
     @Environment(\.palette) private var palette
 
     var body: some View {
         VStack(spacing: 0) {
-            header.padding(12)
-            Divider()
-            // 주제(작업 공간)의 세션 탭. 이전 서버이거나 탭이 하나뿐이고 새 탭을 만들 수 없으면 없다.
-            if workspace.showsTabs {
-                StudioTabBar(workspace: workspace)
+            if hosted {
+                hostedHeader
                 Divider()
+            } else {
+                header.padding(12)
+                Divider()
+                // 주제(작업 공간)의 세션 탭. 이전 서버이거나 탭이 하나뿐이고 새 탭을 만들 수 없으면 없다.
+                if workspace.showsTabs {
+                    StudioTabBar(workspace: workspace)
+                    Divider()
+                }
             }
             if workspace.readinessNotice != nil {
                 StudioReadinessNotice(workspace: workspace)
                 Divider()
             }
             // 팀장이 없으면 고용을 권하는 작은 안내(그동안은 Paseo 직접으로 동작한다).
-            if workspace.leadSetup != .hidden {
+            if !hosted, workspace.leadSetup != .hidden {
                 StudioLeadSetupNotice(workspace: workspace,
                                       hire: hire == nil ? nil : { beginHire() },
                                       designated: { talk(to: $0) })
@@ -184,11 +192,7 @@ struct StudioWorkspaceChat: View {
             controls.padding(12)
         }
         .foregroundStyle(palette.cardInk)
-        .background(palette.cardBackground)
-        .clipShape(RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(palette.cardBorder))
-        .padding(.vertical, 10)
-        .padding(.trailing, 10)
+        .modifier(StudioChatCard(hosted: hosted))
         .sheet(item: Binding(get: { workspace.reviewing }, set: { workspace.reviewing = $0 })) { job in
             VStack(alignment: .trailing, spacing: 0) {
                 StudioPushReviewView(job: job, client: push, onDone: { _ in
@@ -204,7 +208,7 @@ struct StudioWorkspaceChat: View {
             }
         }
         .background {
-            if let hire {
+            if !hosted, let hire {
                 HireSheetPresenter(hire: hire, requested: $requestedHire) {
                     // 팀장이 없을 때 처음 고용된 dev_lead 직원은 서버가 팀장으로 정한다. 목록을 다시 받아 확인한다.
                     Task {
@@ -224,8 +228,8 @@ struct StudioWorkspaceChat: View {
         } message: {
             Text("보내지 않은 초안은 사라져요. 서버의 작업은 그대로 남아요.")
         }
-        .modifier(StudioPinAlert(workspace: workspace, hasLead: leadProfile != nil))
-        .modifier(StudioArchiveAlert(workspace: workspace))
+        .modifier(StudioPinAlert(workspace: workspace, hasLead: leadProfile != nil, hosted: hosted))
+        .modifier(StudioArchiveAlert(workspace: workspace, hosted: hosted))
         // 팀장 고정이 성공하면 담당도 새 팀장으로 바꾼다(보내지 않은 글이 있으면 위 확인을 거친다).
         .onChange(of: workspace.pinned) { _, pin in
             if let pin { talk(to: pin.lead) }
@@ -277,30 +281,63 @@ struct StudioWorkspaceChat: View {
             .disabled(model.agents.isEmpty)
             .accessibilityLabel("개발 담당")
             .accessibilityIdentifier("studio.developer")
-            if pinned {
-                Image(systemName: "pin.fill")
-                    .font(.caption).foregroundStyle(palette.accent)
-                    .help("개발팀장으로 고정된 담당이에요")
-                    .accessibilityLabel("개발팀장 고정")
-                    .accessibilityIdentifier("studio.developer.pinned")
-            }
+            if pinned { pinMark }
             Spacer(minLength: 4)
-            // 푸시는 주 탭에만 있다.
-            if workspace.otherTab == nil {
-                Button {
-                    workspace.openPushReview()
-                } label: {
-                    Label("Push", systemImage: "arrow.up.circle")
-                }
-                .disabled(workspace.pushBlocker != nil)
-                .help(workspace.pushBlocker ?? "변경 내용을 검토한 뒤 푸시해요")
-                .accessibilityIdentifier("studio.push")
-            }
+            pushButton
         }
     }
 
+    private var pinMark: some View {
+        Image(systemName: "pin.fill")
+            .font(.caption).foregroundStyle(palette.accent)
+            .help("개발팀장으로 고정된 담당이에요")
+            .accessibilityLabel("개발팀장 고정")
+            .accessibilityIdentifier("studio.developer.pinned")
+    }
+
+    /// 푸시는 주 탭에만 있다.
+    @ViewBuilder private var pushButton: some View {
+        if workspace.otherTab == nil {
+            Button {
+                workspace.openPushReview()
+            } label: {
+                Label("Push", systemImage: "arrow.up.circle")
+            }
+            .disabled(workspace.pushBlocker != nil)
+            .help(workspace.pushBlocker ?? "변경 내용을 검토한 뒤 푸시해요")
+            .accessibilityIdentifier("studio.push")
+        }
+    }
+
+    /// 헤드 채팅 안의 머리: 팀장 이름 줄과 그 아래 탭 줄(오른쪽 끝 Push). 탭이 없으면 Push는 이름 줄에 선다.
+    /// 좁은 칸에서도 이름·탭·Push가 한 줄에서 자리를 다투지 않게 두 줄로 쌓는다.
+    private var hostedHeader: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                if let leadProfile {
+                    let name = workspace.leadName(leadProfile)
+                    AvatarView(profile: leadProfile, name: name, size: 20)
+                    Text(verbatim: name).font(.callout).lineLimit(1).truncationMode(.tail)
+                        .accessibilityIdentifier("studio.developer")
+                    pinMark
+                }
+                Spacer(minLength: 4)
+                if !workspace.showsTabs { pushButton.fixedSize() }
+            }
+            .padding(.horizontal, 12).padding(.top, 8).padding(.bottom, workspace.showsTabs ? 0 : 8)
+            if workspace.showsTabs {
+                HStack(spacing: 0) {
+                    StudioTabBar(workspace: workspace)
+                    pushButton.fixedSize().padding(.trailing, 12)
+                }
+            }
+        }
+        .controlSize(.small)
+    }
+
+    /// 헤드 채팅 안에서는 담당을 바꾸지 않는다. 팀장 고정·고용·팀장 안내가 모두 이 길로 담당을 쓴다.
     private func chooseDeveloper(_ profile: String) {
-        guard profile != model.studioAssignment.profile else { return }
+        guard !hosted, profile != model.studioAssignment.profile else { return }
         if workspace.hasUnsentWork { pendingDeveloper = profile } else { model.studioAssignment.assign(profile) }
     }
 
@@ -338,14 +375,14 @@ struct StudioWorkspaceChat: View {
                 Text(notice).font(.caption).foregroundStyle(palette.dim)
             }
             HStack(spacing: 8) {
-                if let draft = workspace.selectedDraft { draftControls(draft) }
+                if !hosted, let draft = workspace.selectedDraft { draftControls(draft) }
                 Spacer(minLength: 0)
                 if workspace.canResume {
                     Button("재개", systemImage: "play.fill") { Task { await workspace.resume() } }
                         .accessibilityIdentifier("studio.topic.resume")
                 }
                 completion
-                archive
+                if !hosted { archive }
             }
             .font(.caption).controlSize(.small)
             Group {
@@ -370,6 +407,8 @@ struct StudioWorkspaceChat: View {
                 workspace.granting = nil
                 Task { await workspace.refreshStatus() }
             }
+            // 설정 화면을 연 적이 없으면 직원 목록이 비어 받는 직원을 찾지 못한다.
+            .task { if hosted, model.agents.isEmpty { await model.loadAgents() } }
         }
     }
 
@@ -413,15 +452,44 @@ struct StudioWorkspaceChat: View {
     }
 }
 
+extension StudioWorkspaceModel {
+    /// 팀장의 표시 이름: 직원 목록, 고른 작업의 팀장, 목록 응답의 팀장 순서로 찾고 없으면 프로필이다.
+    func leadName(_ profile: String) -> String {
+        let listed = agents.filter { $0.profile == profile }.map(\.displayName)
+        let served = [selectedJob?.lead, lead].compactMap { $0 }.filter { $0.profile == profile }.map(\.displayName)
+        return (listed + served).first { !$0.isEmpty } ?? profile
+    }
+}
+
+/// 채팅 칸의 자체 카드 바탕·모서리·바깥 여백. 헤드 채팅 카드 안에서는 그리지 않는다.
+private struct StudioChatCard: ViewModifier {
+    let hosted: Bool
+    @Environment(\.palette) private var palette
+
+    func body(content: Content) -> some View {
+        if hosted {
+            content
+        } else {
+            content
+                .background(palette.cardBackground)
+                .clipShape(RoundedRectangle(cornerRadius: 16))
+                .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(palette.cardBorder))
+                .padding(.vertical, 10)
+                .padding(.trailing, 10)
+        }
+    }
+}
+
 /// "개발팀장으로 고정" 확인 알림. 팀장이 이미 있으면 이전 팀장 대화의 도구가 꺼진다고 알린다.
 private struct StudioPinAlert: ViewModifier {
     let workspace: StudioWorkspaceModel
     let hasLead: Bool
+    let hosted: Bool
 
     func body(content: Content) -> some View {
         let candidate = workspace.pinCandidate
         content.alert(StudioWorkspaceModel.pinTitle(candidate?.displayName ?? ""), isPresented: Binding(
-            get: { workspace.pinCandidate != nil }, set: { if !$0 { workspace.pinCandidate = nil } })) {
+            get: { !hosted && workspace.pinCandidate != nil }, set: { if !$0 { workspace.pinCandidate = nil } })) {
             Button("바꾸기") {
                 if let profile = candidate?.profile { Task { await workspace.confirmPin(profile) } }
             }
@@ -436,11 +504,12 @@ private struct StudioPinAlert: ViewModifier {
 /// 진행 중인 주제의 보관 확인 알림. 취소하면 아무것도 보내지 않는다.
 private struct StudioArchiveAlert: ViewModifier {
     let workspace: StudioWorkspaceModel
+    let hosted: Bool
 
     func body(content: Content) -> some View {
         let pending = workspace.archiveConfirmation
         content.alert("진행 중인 작업을 멈추고 보관할까요?", isPresented: Binding(
-            get: { workspace.archiveConfirmation != nil }, set: { if !$0 { workspace.cancelArchive() } })) {
+            get: { !hosted && workspace.archiveConfirmation != nil }, set: { if !$0 { workspace.cancelArchive() } })) {
             Button("멈추고 보관", role: .destructive) {
                 if let pending { Task { await workspace.confirmArchive(pending) } }
             }

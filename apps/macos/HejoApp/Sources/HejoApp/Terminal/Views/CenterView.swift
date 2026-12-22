@@ -409,7 +409,7 @@ struct DepartureRow: View {
     var isInstagramUnread = false
 
     private var presentation: BoardPresentation {
-        BoardPresentation(status: topic.status, hasUnreadReply: hasUnreadReply, isInstagramUnread: isInstagramUnread)
+        BoardPresentation(status: topic.boardStatus, hasUnreadReply: hasUnreadReply, isInstagramUnread: isInstagramUnread)
     }
 
     /// 접근성 라벨. 화면에서 ALERT 칸은 없앴지만 상태 설명(`display.alert`)은 읽어 준다.

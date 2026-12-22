@@ -1,13 +1,13 @@
 import Foundation
 
-/// 허락·질문 대기 목록, 고객 카드 대기 주제 목록과 '내 답 필요 N' 집계. `GET /pending`으로 채우고 이벤트로 이어 간다.
+/// 허락·질문 대기 목록, 카드 대기 주제 목록(고객 카드·개발 결정)과 '내 답 필요 N' 집계. `GET /pending`으로 채우고 이벤트로 이어 간다.
 /// '내 답 필요'의 주제 목록은 이 타입 한 곳에서만 만든다(계약 6절 `GET /pending`, 8절 파생 규칙).
 public struct PendingBoard: Sendable, Equatable {
     /// 오래된 것부터.
     public private(set) var items: [Pending]
     /// 서버가 `PENDING_MAX_ITEMS`로 잘랐는가.
     public private(set) var truncated: Bool
-    /// 고객 카드 대기 주제. 항상 (`createdAt`, `topicID`) 오름차순이고 주제마다 하나다.
+    /// 카드 대기 주제(고객 카드 승인 대기, 개발 결정 대기). 항상 (`createdAt`, `topicID`) 오름차순이고 주제마다 하나다.
     public private(set) var cardTopics: [CardTopic]
 
     public init(items: [Pending] = [], truncated: Bool = false, cardTopics: [CardTopic] = []) {
@@ -50,7 +50,8 @@ public struct PendingBoard: Sendable, Equatable {
 
     /// 이벤트를 반영한다. `approval.requested`·`question.requested`는 추가(같은 id는 무시),
     /// `approval.resolved`·`question.resolved`는 제거한다. `topic.updated`는 카드 대기 목록을 이어 간다:
-    /// 보관되지 않았고 `HOLDING`이고 `pending_count == 0`이면 순서 자리에 넣고(이미 있으면 그대로), 그 밖이면 뺀다.
+    /// 보관되지 않은 주제가 "`HOLDING`이고 `pending_count == 0`"이거나 "`dev_link.attention`이 있음"(개발 결정 대기)이면
+    /// 순서 자리에 넣고(이미 있으면 그대로), 그 밖이면(보관된 주제 포함) 뺀다.
     public mutating func apply(_ event: HejoEvent) {
         switch event {
         case .approvalRequested(let data): add(.approval(data.pending))
@@ -59,7 +60,8 @@ public struct PendingBoard: Sendable, Equatable {
         case .questionResolved(let data): items.removeAll { $0.id == data.pendingID }
         case .topicUpdated(let data):
             let topic = data.topic
-            if !topic.archived && topic.status == .holding && topic.pendingCount == 0 {
+            let cardWaits = topic.status == .holding && topic.pendingCount == 0
+            if !topic.archived && (cardWaits || topic.devLink?.attention != nil) {
                 insertCardTopic(CardTopic(projectID: topic.projectID, topicID: topic.id, createdAt: topic.createdAt))
             } else {
                 cardTopics.removeAll { $0.topicID == topic.id }

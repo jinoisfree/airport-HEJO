@@ -27,7 +27,7 @@ HEJO 앱(HejoApp)이 쓰는 Swift 패키지다. Hermes 연결·인증·HTTP·SSE
 | 편명 5칸 | `FlightNumber(number:)?.boardText` / `.fullCode`, `Topic.flightBoardText` |
 | 오류 | `HejoError`(401 `.unauthorized` / 403 `.forbidden` / `.connectionFailed(.refused|.timeout)` / `.conflict(reason)` / `.cursorExpired` / `.noRecipient` / `.notAMember` / `.unsupportedSetting` …) |
 
-모델은 계약 5절 그대로다: `Project`, `Member`, `Topic`, `Message`, `Delivery`, `Pending`(`.approval`/`.question`), `AgentSettings`(항목별 `applied`),
+모델은 계약 5절 그대로다: `Project`, `Member`, `Topic`(+짝인 개발 작업 `DevLink`), `Message`, `Delivery`, `Pending`(`.approval`/`.question`), `AgentSettings`(항목별 `applied`),
 `ModelList`, `AgentContext`(`used`/`limit` null 허용), `HireTemplate`, `Summary`, `Page<Item>`(+`PageInfo`, 주제 목록의 `TopicCounts`).
 상태 열거형은 `TopicStatus`·`MemberStatus`·`ProjectStatus`(+`ProjectStatus.summarize`)이고 단어는 시안 v23과 같다.
 계약 상수 이름은 `ContractConstants`(페이지 한도, 글자 수 상한 등)에 있다.

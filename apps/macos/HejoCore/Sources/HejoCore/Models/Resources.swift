@@ -204,13 +204,15 @@ public struct Topic: Sendable, Equatable, Codable, Identifiable {
     public var lastMessageAt: String?
     /// 고객 채널에서 만든 주제의 출처(10단계). 그 밖의 주제는 `nil`.
     public var origin: TopicOrigin?
+    /// 이 헤드 주제와 짝인 AI 개발실 작업. 짝이 없거나, 키가 없는 응답(이전 서버)이거나, 읽지 못하면 `nil`.
+    public var devLink: DevLink?
 
     public init(
         id: String, projectID: String, title: String, flightNo: Int, flightCode: String,
         status: TopicStatus, archived: Bool = false, agents: [String] = [],
         defaultRecipient: DefaultRecipient? = nil, pendingCount: Int = 0,
         createdAt: String, updatedAt: String, lastMessageAt: String? = nil,
-        origin: TopicOrigin? = nil
+        origin: TopicOrigin? = nil, devLink: DevLink? = nil
     ) {
         self.id = id
         self.projectID = projectID
@@ -226,6 +228,7 @@ public struct Topic: Sendable, Equatable, Codable, Identifiable {
         self.updatedAt = updatedAt
         self.lastMessageAt = lastMessageAt
         self.origin = origin
+        self.devLink = devLink
     }
 
     /// 글자판 5칸 표시 문자열. `flightNo`가 1보다 작은 비정상 값이면 `FlightNumber.invalidBoardText`.
@@ -244,9 +247,10 @@ public struct Topic: Sendable, Equatable, Codable, Identifiable {
         case updatedAt = "updated_at"
         case lastMessageAt = "last_message_at"
         case origin
+        case devLink = "dev_link"
     }
 
-    /// `origin` 키가 없는 응답(이전 서버)은 `nil`로 읽는다.
+    /// `origin`·`dev_link` 키가 없는 응답(이전 서버)은 `nil`로 읽는다.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
@@ -263,6 +267,8 @@ public struct Topic: Sendable, Equatable, Codable, Identifiable {
         updatedAt = try c.decode(String.self, forKey: .updatedAt)
         lastMessageAt = try c.decodeIfPresent(String.self, forKey: .lastMessageAt)
         origin = try c.decodeIfPresent(TopicOrigin.self, forKey: .origin)
+        // 관대하게 읽는다: 객체를 읽지 못해도 `nil`이고 주제 읽기는 실패하지 않는다.
+        devLink = (try? c.decodeIfPresent(DevLink.self, forKey: .devLink)).flatMap { $0 }
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -281,6 +287,7 @@ public struct Topic: Sendable, Equatable, Codable, Identifiable {
         try c.encode(updatedAt, forKey: .updatedAt)
         try c.encode(lastMessageAt, forKey: .lastMessageAt)
         try c.encode(origin, forKey: .origin)
+        try c.encode(devLink, forKey: .devLink)
     }
 }
 
@@ -936,7 +943,7 @@ public enum Pending: Sendable, Equatable, Codable, Identifiable {
     }
 }
 
-/// `GET /pending`의 `card_topics` 한 줄: 보관되지 않은 고객 카드 대기 주제(계약 6절, hejo-v1-4).
+/// `GET /pending`의 `card_topics` 한 줄: 보관되지 않은 고객 카드 대기 주제(계약 6절, hejo-v1-4) 또는 개발 결정 대기 주제.
 public struct CardTopic: Sendable, Equatable, Codable {
     public var projectID: String
     public var topicID: String
@@ -961,7 +968,7 @@ public struct PendingList: Sendable, Equatable, Codable {
     public var items: [Pending]
     public var count: Int
     public var truncated: Bool
-    /// 고객 카드 대기 주제(주제 `created_at`, `topic_id` 오름차순). 키가 없는 응답(옛 플러그인)은 `[]`.
+    /// 고객 카드·개발 결정 대기 주제(주제 `created_at`, `topic_id` 오름차순). 키가 없는 응답(옛 플러그인)은 `[]`.
     public var cardTopics: [CardTopic]
 
     public init(items: [Pending], count: Int? = nil, truncated: Bool = false, cardTopics: [CardTopic] = []) {
