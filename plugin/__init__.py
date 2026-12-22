@@ -57,20 +57,19 @@ def register(ctx) -> None:
         _log.warning("개발실 도구를 등록하지 못했습니다: %s", type(exc).__name__)
 
     try:
-        from .hejo_app.adapter import studio_home_profile
+        from .hejo_app.adapter import head_home_profile
         from .hejo_app.studio.devroom import TOOL_SCHEMA as DEVROOM_SCHEMA, make_handler as make_devroom_handler
-        import sys
 
         def dispatch_devroom(profile, session, args):
-            runtime = sys.modules.get("hejo_app.runtime")
-            expected = Path(__file__).resolve().parent / "hejo_app" / "runtime.py"
-            if runtime is None or Path(runtime.__file__).resolve() != expected:
+            runtime = _shared_runtime()
+            if runtime is None:
                 raise RuntimeError("개발실 중계가 연결되지 않았습니다.")
             return runtime.dispatch_devroom(profile, session, args)
 
         # 개발팀장 도구(계약 1.9.1 "개발팀장 도구 hejo_devroom"). 툴셋은 팀장으로 지정된 직원에게만 켠다.
+        # 헤드 도구와 같이 공유 게이트웨이를 위해 요청 범위 홈으로 프로필을 대조한다.
         ctx.register_tool(name=DEVROOM_SCHEMA["name"], toolset="hejo_devroom",
-                          schema=DEVROOM_SCHEMA, handler=make_devroom_handler(ctx, studio_home_profile, dispatch_devroom))
+                          schema=DEVROOM_SCHEMA, handler=make_devroom_handler(ctx, head_home_profile, dispatch_devroom))
     except Exception as exc:
         _log.warning("개발팀장 도구를 등록하지 못했습니다: %s", type(exc).__name__)
 
@@ -95,17 +94,10 @@ def register(ctx) -> None:
     try:
         from .hejo_app.adapter import head_home_profile
         from .hejo_app.head.tool import TOOL_SCHEMA as HEAD_SCHEMA, make_handler as make_head_handler
-        import sys
 
         def dispatch_head(profile, session, args):
-            # Hermes 공유 게이트웨이는 헤드 프로필에 복제된 이 사본의 도구를 루트 설치본의 런타임과 같은
-            # 프로세스에서 실행한다. 이 사본 또는 루트 설치본의 런타임만 중계 대상으로 받는다.
-            from .hejo_app.hermes_gateway import profile_home
-
-            runtime = sys.modules.get("hejo_app.runtime")
-            own = Path(__file__).resolve().parent / "hejo_app" / "runtime.py"
-            root = profile_home("default").resolve(strict=True) / "plugins" / "hejo_app" / "hejo_app" / "runtime.py"
-            if runtime is None or Path(runtime.__file__).resolve() not in (own, root.resolve()):
+            runtime = _shared_runtime()
+            if runtime is None:
                 raise RuntimeError("헤드 도구 중계가 연결되지 않았습니다.")
             return runtime.dispatch_head(profile, session, args)
 
@@ -180,6 +172,22 @@ def register(ctx) -> None:
         _log.warning("금고 잠금 요청 도구를 등록하지 못했습니다.")
 
     _register_tool_guard(ctx)
+
+
+def _shared_runtime():
+    """헤드·개발팀장 도구의 중계 대상 런타임. 이 사본 또는 루트 설치본의 런타임만 받고, 그 밖은 None.
+
+    Hermes 공유 게이트웨이는 직원 프로필에 복제된 이 사본의 도구를 루트 설치본의 런타임과 같은 프로세스에서 실행한다."""
+    import sys
+
+    from .hejo_app.hermes_gateway import profile_home
+
+    runtime = sys.modules.get("hejo_app.runtime")
+    own = Path(__file__).resolve().parent / "hejo_app" / "runtime.py"
+    root = profile_home("default").resolve(strict=True) / "plugins" / "hejo_app" / "hejo_app" / "runtime.py"
+    if runtime is None or Path(runtime.__file__).resolve() not in (own, root.resolve()):
+        return None
+    return runtime
 
 
 def _register_learning(ctx) -> None:
