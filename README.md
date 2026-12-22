@@ -1,5 +1,9 @@
 # HEJO.
 
+**버전 확인** · [소스 버전](VERSION) · [변경 기록](CHANGELOG.md) · [개발 규칙](AGENTS.md) · [Duet MCP 안내](docs/duet-mcp.md)
+
+`bash scripts/release.sh status`로 현재 소스와 GitHub 공개 상태를 비교한다. 설치한 앱은 정보 화면에서 확인한다. 서버 게시본을 확인하려면 [릴리스 절차](scripts/package/README.md#릴리스-준비와-확인)에 따라 서버 응답을 별도로 대조한다.
+
 HEJO.(헤조)는 이미 설치된 Hermes Agent에 연결해, 사용자가 프로젝트에 배치한 직원(에이전트)에게 지시하고 답을 받는 macOS 앱이다. 화면은 공항 터미널에 빗댄다: 프로젝트는 게이트, 주제(대화 하나)는 출발편, 직원의 일이 끝나면 비행기가 이륙한다.
 
 **v1 범위**

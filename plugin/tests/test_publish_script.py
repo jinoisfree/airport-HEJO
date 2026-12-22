@@ -31,8 +31,23 @@ pytestmark = pytest.mark.skipif(shutil.which("bash") is None or shutil.which("py
 
 
 def _env(home: Path) -> dict[str, str]:
-    env = dict(os.environ)
-    env["HERMES_HOME"] = str(home)
+    env = dict(os.environ, HOME=str(home.parent), HERMES_HOME=str(home),
+               GH_CONFIG_DIR=str(home.parent / "gh-config"), GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    for key in ("GH_TOKEN", "GITHUB_TOKEN", "HEJO_VERSION"):
+        env.pop(key, None)
+    return env
+
+
+def _publish_env(home: Path, repo: Path, archive: Path) -> dict[str, str]:
+    env = _env(home)
+    fixtures = repo.parent / "fixtures"
+    fake = SCRIPT.with_name("fake_github.py")
+    binary = repo.parent / "bin" / "gh"
+    binary.parent.mkdir(exist_ok=True)
+    shutil.copyfile(fake, binary)
+    binary.chmod(0o700)
+    env.update(GH_FIXTURE_DIR=str(fixtures), PATH=str(binary.parent) + os.pathsep + env["PATH"])
+    subprocess.run(["python3", "-I", fake, "seed", fixtures, repo, archive], env=env, check=True)
     return env
 
 
@@ -41,7 +56,8 @@ def _same_commit(root: Path, home: Path) -> tuple[Path, str]:
     repo = root / "repo"
     repo.mkdir()
     env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CEILING_DIRECTORIES": str(root)}
-    (repo / "f").write_text("x")
+    (repo / "VERSION").write_text("0.1.0\n")
+    (repo / "CHANGELOG.md").write_text("## [Unreleased]\n\n## [0.1.0]\n\n- 시험용 변경\n")
 
     def git(*args: str) -> str:
         return subprocess.run(["git", "-C", str(repo), "-c", "user.name=test", "-c", "user.email=user@example.com",
@@ -49,6 +65,7 @@ def _same_commit(root: Path, home: Path) -> tuple[Path, str]:
 
     for args in (("init", "-q"), ("add", "."), ("commit", "-q", "-m", "x")):
         git(*args)
+    git("remote", "add", "origin", "https://github.com/example/fixture.git")
     full, short = git("rev-parse", "HEAD"), git("rev-parse", "--short", "HEAD")
     installed = home / "plugins" / "hejo_app"
     installed.mkdir(parents=True, exist_ok=True)
@@ -78,9 +95,10 @@ async def test_two_publishes_keep_one_archive_and_the_plugin_serves_the_newest(t
     async with make_env(tmp_path / "h") as env:
         repo, commit = _same_commit(tmp_path, env.home)
         for build in ("202601010000", "202601020000"):
+            archive = _fake_zip(tmp_path / f"{build}.zip", build, commit)
             result = subprocess.run(["bash", str(SCRIPT), "--home", str(env.home), "--allow-adhoc", "--source", str(repo),
-                                     "--zip", str(_fake_zip(tmp_path / f"{build}.zip", build, commit))],
-                                    capture_output=True, text=True, timeout=60, env=_env(env.home))
+                                     "--zip", str(archive)],
+                                    capture_output=True, text=True, timeout=60, env=_publish_env(env.home, repo, archive))
             assert result.returncode == 0, result.stderr
             assert str(env.home) not in result.stdout + result.stderr
             assert [p.name for p in releases_dir(env.home).glob("*.zip")] == [f"HEJO-0.1.0-{build}.zip"]
@@ -105,7 +123,7 @@ async def test_same_build_republished_with_force_gets_a_new_name_and_the_plugin_
         def publish(path: Path, *extra: str) -> subprocess.CompletedProcess:
             return subprocess.run(["bash", str(SCRIPT), "--home", str(env.home), "--allow-adhoc", "--source", str(repo),
                                    "--zip", str(path), *extra],
-                                  capture_output=True, text=True, timeout=60, env=_env(env.home))
+                                  capture_output=True, text=True, timeout=60, env=_publish_env(env.home, repo, path))
         assert publish(first).returncode == 0
         refused = publish(second)
         assert refused.returncode == 4 and "다른 내용으로 이미 게시되어 있다" in refused.stderr
