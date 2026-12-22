@@ -207,7 +207,7 @@ private let testLoopKeeper: Void = {
 }()
 
 /// 창을 눌러 보는 시험을 묶음이 달라도 한 번에 하나만 돌린다.
-/// 두 창이 함께 떠 있으면 한쪽의 누름과 뗌 사이에 다른 쪽이 키 창을 가져가 누르기가 사라진다.
+/// 어느 창이든 단추를 누르고 있는 동안에는 macOS가 다른 창의 ⌘ 단축키를 버리고, 키 창이 바뀌면 누르기가 사라진다.
 struct OneWindowTrait: SuiteTrait, TestTrait, TestScoping {
     var isRecursive: Bool { true }
 
