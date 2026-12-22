@@ -9,7 +9,7 @@ import Testing
 
 @testable import HejoApp
 
-@Suite(.serialized) @MainActor struct MovingBeltWindowTests {
+@Suite(.serialized, .oneWindow) @MainActor struct MovingBeltWindowTests {
     private static let windowSize = NSSize(width: 1280, height: 800)
 
     @MainActor private struct Scene {

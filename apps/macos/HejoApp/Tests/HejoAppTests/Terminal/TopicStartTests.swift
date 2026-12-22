@@ -183,7 +183,7 @@ final class TopicStartWindow {
 
 // MARK: 시험
 
-@Suite(.serialized) @MainActor struct TopicStartTests {
+@Suite(.serialized, .oneWindow) @MainActor struct TopicStartTests {
     // T-03-02 [창]: 여는 모습 — 머리글 "무엇을 할까요?", "주제 제목" 자리표시와 `/ 120`이 없고, 단추 `취소`·`보내기`, 입력칸이 첫 응답자.
     @Test func t03_02_cardOpensWithQuestionHeaderButtonsAndFocusedInput() async throws {
         let h = await TerminalHarness.make()

@@ -161,6 +161,15 @@ import Testing
         if case .code(let none, _, _) = firstBlock("```\nx\n```") { #expect(none == nil) } else { Issue.record("코드 블록이 아님") }
     }
 
+    // 서식 9: 연 백틱 수 이상의 백틱만 있는 줄에서 닫힌다. 더 긴 펜스 안의 ``` 줄은 내용이다.
+    @Test func f9_codeBlockClosesOnlyWithEnoughBackticks() {
+        #expect(MarkdownParser.parse("````md\n```bash\nls\n```\n끝\n````\n뒤") == [
+            .code(language: "md", text: "```bash\nls\n```\n끝", closed: true), .paragraph([MarkdownInline(text: "뒤")]),
+        ])
+        #expect(MarkdownParser.parse("```\n코드\n`````") == [.code(language: nil, text: "코드", closed: true)])
+        #expect(MarkdownParser.parse("````\n코드\n```", streaming: true) == [.code(language: nil, text: "코드\n```", closed: false)])
+    }
+
     // 서식 10. 안내 상자.
     @Test func f10_calloutsRecognizeThreeKinds() {
         for (tag, kind) in [("주의", MarkdownCalloutKind.caution), ("참고", .note), ("완료", .done)] {

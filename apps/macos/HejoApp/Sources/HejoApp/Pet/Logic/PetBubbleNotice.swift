@@ -284,14 +284,26 @@ struct PetNoticeEngine {
 
     private static func replyNotice(_ message: PetSnapshot.Message, names: [String: String], now: TimeInterval) -> PetNotice {
         let name = message.profile.flatMap { names[$0] } ?? message.profile ?? "직원"
+        let text = replyText(message.text)
         var actions: [PetBubbleAction] = []
-        if let url = firstLink(in: message.text) { actions.append(.link(url)) }
+        if let url = firstLink(in: text) { actions.append(.link(url)) }
         actions += [.openTerminal, .dismiss]
-        let body = message.text.isEmpty ? nil : message.text
-        return PetNotice(kind: .reply, headline: name + " · 새 메시지", detail: preview(message.text), id: message.id,
+        let body = text.isEmpty ? nil : text
+        return PetNotice(kind: .reply, headline: name + " · 새 메시지", detail: preview(text), id: message.id,
                          topicID: message.topicID, profile: message.profile, sender: name, replyBody: body,
                          until: body == nil ? now + alertStay : nil,
                          actions: Array(actions.prefix(maximumActions)))
+    }
+
+    /// 답에 결과물이 있으면 펜스 원문을 뺀 글, 글이 없으면 결과물 제목. 결과물이 없으면 그대로다.
+    static func replyText(_ text: String) -> String {
+        let titles = ArtifactFence.segments(text).compactMap { segment -> String? in
+            if case .artifact(let block) = segment { block.title } else { nil }
+        }
+        guard let first = titles.first else { return text }
+        let plain = ArtifactFence.plainText(text).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard plain.isEmpty else { return plain }
+        return "새 결과물: \(first)" + (titles.count > 1 ? " 외 \(titles.count - 1)개" : "")
     }
 
     /// 첫 줄만, 목록 기호·제목 기호를 떼고.

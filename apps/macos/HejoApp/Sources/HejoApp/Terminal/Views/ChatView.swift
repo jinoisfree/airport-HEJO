@@ -630,13 +630,32 @@ struct MessageBodyText: View {
     let scheme: MarkdownScheme?
     let members: [Member]
     let model: TerminalModel
+    /// 직원 답에서 저장된 결과물. 값이 있으면 본문의 결과물을 칩으로 바꾼다(내 글은 `nil`).
+    var artifacts: [MessageArtifact]?
 
     var body: some View {
+        let pieces = artifacts.map { ArtifactFence.pieces(source, artifacts: $0, streaming: isStreaming) } ?? [.markdown(source)]
+        if case .markdown(let text)? = pieces.first, pieces.count == 1 {
+            formatted(text)
+        } else {
+            let isLong = ArtifactFence.isLong(pieces)
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(Array(pieces.enumerated()), id: \.offset) { _, piece in
+                    switch piece {
+                    case .markdown(let text): formatted(text, isPlain: isLong)
+                    case .chip(let chip): ArtifactChip(chip: chip) { id, version in model.openArtifact(id, version: version) }
+                    }
+                }
+            }
+        }
+    }
+
+    private func formatted(_ source: String, isPlain: Bool = false) -> some View {
         // 렌더러는 폭을 끝까지 채우므로, 짧은 말풍선이 늘어나지 않게 글이 원하는 폭까지만 쓰도록 감싼다.
         ShrinkWrapLayout {
             FormattedMessageText(
                 source: source,
-                style: MessageTextStyle(scheme: scheme, isStreaming: isStreaming),
+                style: MessageTextStyle(scheme: scheme, isStreaming: isStreaming, isPlain: isPlain),
                 onMention: { name in
                     if let action = MarkdownChipRouting.action(forMention: name, members: members) { model.submit(action) }
                 },
@@ -779,7 +798,7 @@ struct MessageRow: View {
             // 스트리밍 표시(▍)는 글에 붙이면 열린 서식·표를 깨므로 두지 않는다(진행 상태는 작업 줄 H4가 보여 준다).
             MessageBodyText(
                 source: CustomerCardRules.fallbackText(for: message), isStreaming: message.state == .streaming,
-                scheme: nil, members: model.crew, model: model)
+                scheme: nil, members: model.crew, model: model, artifacts: message.artifacts ?? [])
             if let line = stateLine { Text(line).font(.system(size: 11)).foregroundStyle(stateColor) }
         }
         .padding(.horizontal, 12).padding(.vertical, 8)

@@ -1,0 +1,205 @@
+import Foundation
+import HejoCore
+
+/// 아티팩트 화면과 대화의 연결. 오른쪽 대화 칸은 금융 창처럼 일반 채팅 모델이 그 주제를 고른 상태다.
+extension TerminalModel {
+    // MARK: 화면 드나들기
+
+    /// 아티팩트 화면을 연다. 보던 대화는 나갈 때 되돌린다.
+    func openArtifacts() {
+        guard ensureFullMode(), !navigation.showingArtifacts else { return }
+        artifactReturn = (selectedProjectID, selectedTopicID)
+        closeHeadMemory()
+        navigation.showArtifacts()
+        Task {
+            await artifacts.refresh()
+            // 나갔다 온 사이 다른 대화를 골랐을 수 있다. 열려 있던 결과물의 대화로 다시 맞춘다.
+            if navigation.showingArtifacts, let topicID = artifacts.opened?.artifact.topicID { _ = await showArtifactTopic(topicID) }
+        }
+    }
+
+    /// 아티팩트 화면을 나가며 들어오기 전에 보던 대화로 되돌린다.
+    func leaveArtifacts() {
+        guard navigation.showingArtifacts else { return }
+        let back = artifactReturn
+        artifactReturn = nil
+        navigation.showChat()
+        guard let projectID = back?.projectID,
+              projectID == headProject?.id || projects.items.contains(where: { $0.id == projectID }) else { return }
+        selectProject(projectID, topic: back?.topicID)
+    }
+
+    /// 채팅의 결과물 칩을 눌렀다.
+    func openArtifact(_ id: String, version: Int) {
+        guard overlay == nil else { return }
+        openArtifacts()
+        guard navigation.showingArtifacts else { return }
+        Task { await artifacts.open(id, version: version) }
+    }
+
+    func syncArtifactConnection() {
+        Task { await artifacts.connectionChanged() }
+    }
+
+    // MARK: 삭제 확인창
+
+    static let keptArtifactsUnknown = "고정한 아티팩트는 남아요. 개수는 확인하지 못했어요."
+
+    /// 주제들을 지워도 남는 고정 아티팩트 안내. 없거나 서버가 이 기능을 모르면 `nil`.
+    func keptArtifactsText(topicIDs: [String]) async -> String? {
+        let chunks = stride(from: 0, to: topicIDs.count, by: 100).map { Array(topicIDs[$0..<min($0 + 100, topicIDs.count)]) }
+        return await keptArtifactsText(chunks.map { ArtifactQuery(topicIDs: $0, scope: .pinned) })
+    }
+
+    func keptArtifactsText(projectID: String) async -> String? {
+        await keptArtifactsText([ArtifactQuery(projectID: projectID, scope: .pinned)])
+    }
+
+    private func keptArtifactsText(_ queries: [ArtifactQuery]) async -> String? {
+        guard let plugin = pluginClient else { return Self.keptArtifactsUnknown }
+        // 답이 늦거나 취소가 먹지 않아도 확인창은 2초 넘게 기다리지 않는다.
+        let (answers, answer) = AsyncStream.makeStream(of: Result<Int, HejoError>?.self)
+        let work = Task {
+            do {
+                var total = 0
+                for query in queries { total += try await plugin.artifacts(query, limit: 1).total }
+                answer.yield(.success(total))
+            } catch {
+                answer.yield(.failure((error as? HejoError) ?? .unexpected(String(describing: type(of: error)))))
+            }
+        }
+        let timer = Task {
+            try? await Task.sleep(for: .seconds(2))
+            answer.yield(nil)
+        }
+        var first = answers.makeAsyncIterator()
+        let count = await first.next() ?? nil
+        work.cancel()
+        timer.cancel()
+        switch count {
+        case .success(0): return nil
+        case .success(let count): return "고정한 아티팩트 \(count)개는 남아요."
+        case .failure(let error) where error.isUnsupportedByServer: return nil
+        case .failure, nil: return Self.keptArtifactsUnknown
+        }
+    }
+}
+
+extension TerminalModel: ArtifactHost {
+    var artifactServer: (any ArtifactServing)? { pluginClient }
+    /// 주소가 바뀔 때만 다른 서버로 본다. 로그인이 풀리거나 끊겼다 이어져도 고치던 글이 남는다.
+    var artifactServerKey: String? { currentAddress }
+
+    var isArtifactOnline: Bool {
+        guard phase.isConnected else { return false }
+        switch eventStream {
+        case .idle, .live: return true
+        default: return false
+        }
+    }
+
+    var artifactGates: [ArtifactGate] {
+        let general = projects.items.filter { !$0.kind.isBuiltIn }
+        return ([headProject].compactMap { $0 } + general).map { ArtifactGate(id: $0.id, code: gateLabel(of: $0.id), name: $0.name) }
+    }
+
+    func artifactPeople(in projectID: String) -> [ArtifactPerson] {
+        artifactProject(projectID)?.members.map { ArtifactPerson(profile: $0.profile, name: $0.displayNameOrProfile) } ?? []
+    }
+
+    func artifactPersonName(_ profile: String) -> String {
+        for project in [headProject].compactMap({ $0 }) + projects.items {
+            if let member = project.members.first(where: { $0.profile == profile }) { return member.displayNameOrProfile }
+        }
+        return profile
+    }
+
+    private func artifactProject(_ id: String) -> Project? {
+        headProject?.id == id ? headProject : projects.items.first { $0.id == id }
+    }
+
+    /// 게이트마다 최근 대화 몇 개를 읽어 새 순서로 섞는다. 읽지 못한 게이트는 빠진다.
+    func artifactTopicChoices() async -> [ArtifactTopicChoice] {
+        guard let plugin = pluginClient else { return [] }
+        let gates = artifactGates.prefix(12)
+        let topics = await withTaskGroup(of: [Topic].self) { group in
+            for gate in gates {
+                group.addTask { (try? await plugin.topics(projectID: gate.id, limit: 8).items) ?? [] }
+            }
+            var all: [Topic] = []
+            for await page in group { all += page }
+            return all
+        }
+        return topics.filter { !$0.archived && $0.origin == nil }
+            .sorted { ($0.lastMessageAt ?? $0.createdAt) > ($1.lastMessageAt ?? $1.createdAt) }
+            .prefix(20)
+            .map { topic in
+                ArtifactTopicChoice(id: topic.id, projectID: topic.projectID, flightCode: topic.flightCode, title: topic.title,
+                                    projectName: gates.first { $0.id == topic.projectID }?.name ?? "")
+            }
+    }
+
+    func showArtifactTopic(_ topicID: String) async -> Bool {
+        guard navigation.showingArtifacts, let plugin = pluginClient else { return false }
+        if selectedTopicID == topicID { return true }
+        guard let topic = try? await plugin.topic(id: topicID), pluginClient?.connectionID == plugin.connectionID,
+              navigation.showingArtifacts else { return false }
+        selectProject(topic.projectID)
+        selectTopic(topic.id, known: topic, markRead: false)
+        return selectedTopicID == topicID
+    }
+
+    func leaveToTopic(_ topicID: String) async -> Bool {
+        guard await openTopic(id: topicID) else { return false }
+        artifactReturn = nil
+        return true
+    }
+
+    func startArtifactTopic(projectID: String, profile: String, text: String) async -> String? {
+        guard let plugin = pluginClient else { return "연결되면 만들 수 있어요" }
+        // 결과를 모른 채 같은 내용을 다시 누르면 같은 요청으로 본다(대화가 두 개 생기지 않는다).
+        let key = [projectID, profile, text].joined(separator: "\u{0}")
+        let clientID = artifactStart?.key == key ? artifactStart!.clientMessageID : makeClientMessageID()
+        artifactStart = (key, clientID)
+        do {
+            _ = try await plugin.startTopic(
+                projectID: projectID, text: text, to: [profile], clientMessageID: clientID, artifactContext: .create)
+            if artifactStart?.key == key { artifactStart = nil }
+            return nil
+        } catch TopicStartFailure.rejected(let error) {
+            artifactStart = nil
+            return TerminalErrorText.text(error)
+        } catch {
+            return "만들기를 부탁했는지 확인하지 못했어요. 다시 누르면 같은 부탁으로 이어져요."
+        }
+    }
+
+    func attachArtifact(_ file: PendingFile, to target: ArtifactUseTarget) async -> Bool {
+        switch target {
+        case .topic(let topic):
+            guard await leaveToTopic(topic.id), selectedTopicID == topic.id else { return false }
+            let before = draft.attachments.count
+            await attachGenerated(file)
+            return draft.attachments.count > before
+        case .newTopic(let projectID):
+            guard pluginClient != nil else { return false }
+            artifactReturn = nil
+            navigation.showChat()
+            selectProject(projectID)
+            guard selectedProjectID == projectID else { return false }
+            overlay = .newTopic
+            attachGeneratedToTopicStart(file)
+            return topicStart?.hasContent == true
+        }
+    }
+
+    func retryArtifactDelivery(_ deliveryID: String) async -> Bool {
+        guard let plugin = pluginClient else { return false }
+        return (try? await plugin.retryDelivery(id: deliveryID)) != nil
+    }
+
+    func stopArtifactReply(topicID: String, profile: String) async -> Bool {
+        guard let plugin = pluginClient else { return false }
+        return (try? await plugin.interrupt(topicID: topicID, profiles: [profile])) != nil
+    }
+}

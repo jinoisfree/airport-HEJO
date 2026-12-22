@@ -44,7 +44,8 @@ struct TerminalRootView: View {
             let windowWidth = proxy.size.width
             let settings = model.navigation.showingSettings
             let memory = model.showingHeadMemory && model.phase.isConnected
-            let hidden = settings || finance != nil || memory
+            let showArtifacts = model.navigation.showingArtifacts && finance == nil
+            let hidden = settings || finance != nil || memory || showArtifacts
             let blocked = model.phase.isConnected && model.overlay != nil
             ZStack(alignment: .top) {
                 GridBackground()
@@ -69,7 +70,8 @@ struct TerminalRootView: View {
                         }
                     }
                     HStack(alignment: .top, spacing: 0) {
-                        TerminalNavigationRail(selection: finance != nil ? .finance : settings ? .settings : .chat, select: select)
+                        TerminalNavigationRail(selection: finance != nil ? .finance : settings ? .settings : showArtifacts ? .artifacts : .chat,
+                                               unreadArtifacts: model.artifacts.counts.unread, select: select)
                             .disabled(blocked)
                             .padding(.vertical, 16)
                         ZStack {
@@ -89,6 +91,8 @@ struct TerminalRootView: View {
                                     .padding(.top, 16)
                                     .padding(.trailing, TerminalColumnLayout.rightInset)
                                     .padding(.bottom, 24)
+                            } else if showArtifacts, model.phase.isConnected || model.artifacts.phase == .offline {
+                                ArtifactsPanel(terminal: model)
                             } else if memory {
                                 // 관제 기록부(헤드 기억 화면): 채팅 칸 자리를 덮는다. 닫으면 보던 채팅으로 돌아온다.
                                 HeadMemoryPanel(terminal: model)
@@ -124,10 +128,12 @@ struct TerminalRootView: View {
 
     private func select(_ item: TerminalNavigationRail.Item) {
         switch item {
-        case .chat: closeFinance(); model.closeHeadMemory(); model.navigation.showChat()
-        case .settings: closeFinance(); model.navigation.openSettings()
+        case .chat: closeFinance(); model.leaveArtifacts(); model.closeHeadMemory(); model.navigation.showChat()
+        case .artifacts: closeFinance(); model.openArtifacts()
+        case .settings: closeFinance(); model.leaveArtifacts(); model.navigation.openSettings()
         case .finance:
             guard finance == nil else { return }
+            model.leaveArtifacts()
             model.closeHeadMemory()
             model.navigation.showChat()
             finance = TerminalFinanceSheet(model)
@@ -247,6 +253,8 @@ struct TopBarView: View {
             } else {
                 if showingFinance {
                     Text("금융").foregroundStyle(palette.accent)
+                } else if model.navigation.showingArtifacts {
+                    ArtifactsCrumb(title: model.artifacts.opened?.artifact.title)
                 } else if model.navigation.showingSettings, let context = model.navigation.context {
                     SettingsCrumb(navigation: context.navigation)
                 } else {
@@ -345,6 +353,22 @@ struct TopBarView: View {
         .buttonStyle(.hejo)
         .disabled(count == 0 || model.overlay != nil || !model.phase.isConnected)
         .help("답이 필요한 주제로 차례로 이동")
+    }
+}
+
+private struct ArtifactsCrumb: View {
+    let title: String?
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text("아티팩트").fontWeight(.semibold).foregroundStyle(title == nil ? palette.ink : palette.dim)
+            if let title {
+                Text("›").foregroundStyle(palette.dim)
+                Text(title).fontWeight(.semibold).foregroundStyle(palette.ink)
+            }
+        }
+        .lineLimit(1)
     }
 }
 

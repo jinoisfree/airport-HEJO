@@ -166,6 +166,26 @@ import Testing
         #expect(plain.notice.actions.map(\.title) == ["대화 열기", "닫기"])
     }
 
+    // 규칙: 답에 결과물이 있으면 펜스 원문 대신 글을, 글이 없으면 결과물 제목을 보인다. 결과물 안의 주소는 링크 버튼이 되지 않는다.
+    @Test func artifactReplyShowsTextOrTitle() {
+        func notice(_ text: String) -> PetNotice {
+            var engine = PetNoticeEngine()
+            settled(&engine)
+            engine.update(PetFixtures.snapshot(last: PetFixtures.message("n", seq: 2, text: text)), now: 1, paused: false, terminalOpen: false)
+            return engine.notice
+        }
+        func fence(_ id: String, _ title: String) -> String {
+            "````hejo-artifact id=\"\(id)\" type=\"document\" title=\"\(title)\"\nhttps://example.com/inside\n````"
+        }
+        let mixed = notice(fence("a", "여행 일정") + "\n\n일정을 정리했어요.\n더 필요하면 말해 주세요.")
+        #expect(mixed.detail == "일정을 정리했어요.")
+        #expect(mixed.replyBody == "일정을 정리했어요.\n더 필요하면 말해 주세요.")
+        #expect(mixed.actions == [.openTerminal, .dismiss])
+        let one = notice(fence("a", "여행 일정"))
+        #expect(one.detail == "새 결과물: 여행 일정" && one.replyBody == "새 결과물: 여행 일정")
+        #expect(notice(fence("a", "여행 일정") + "\n" + fence("b", "예산") + "\n" + fence("c", "준비물")).detail == "새 결과물: 여행 일정 외 2개")
+    }
+
     // 규칙: 쓰는 중이던 답은 완료될 때 한 번만 알림이 된다(쓰는 동안은 기준선을 바꾸지 않는다).
     @Test func streamingReplyAlertsOnceWhenCompleted() {
         var engine = PetNoticeEngine()

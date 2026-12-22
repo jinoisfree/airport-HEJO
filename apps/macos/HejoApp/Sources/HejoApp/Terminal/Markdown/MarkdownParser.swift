@@ -21,13 +21,15 @@ enum MarkdownParser {
             if trimmed.isEmpty { i += 1; continue }
 
             if trimmed.hasPrefix("```") {
-                let language = trimmed.drop(while: { $0 == "`" }).trimmingCharacters(in: .whitespaces)
+                // 여는 백틱 수 이상이어야 닫힌다(더 긴 펜스 안의 ``` 줄은 내용이다).
+                let ticks = String(trimmed.prefix(while: { $0 == "`" }))
+                let language = trimmed.dropFirst(ticks.count).trimmingCharacters(in: .whitespaces)
                 var body: [String] = []
                 var j = i + 1
                 var closed = false
                 while j < lines.count {
                     let t = lines[j].trimmingCharacters(in: .whitespaces)
-                    if t.hasPrefix("```"), t.drop(while: { $0 == "`" }).isEmpty { closed = true; break }
+                    if t.hasPrefix(ticks), t.drop(while: { $0 == "`" }).isEmpty { closed = true; break }
                     body.append(lines[j]); j += 1
                 }
                 if closed || streaming {

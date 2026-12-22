@@ -8,7 +8,7 @@ import Testing
 
 @testable import HejoApp
 
-@Suite(.serialized) @MainActor struct MessageListScrollTests {
+@Suite(.serialized, .oneWindow) @MainActor struct MessageListScrollTests {
     static let failedSeq = 104
 
     /// 스모크 seed_copy 와 같은 모양: 첫 페이지(최신 100개, seq 6…105, 위로 더 있음) + 위쪽 페이지(seq 1…5).

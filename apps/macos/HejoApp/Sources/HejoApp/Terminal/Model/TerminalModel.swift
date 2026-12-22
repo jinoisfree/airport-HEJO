@@ -226,12 +226,18 @@ final class TerminalModel {
 
     private(set) var phase: TerminalConnectionPhase = .connecting {
         didSet {
+            syncArtifactConnection()
             if case .connected = phase { return }
             browserHistory.clear()
         }
     }
     private(set) var authProviders: [AuthProvider] = []
-    private(set) var eventStream: EventStreamStatus = .idle
+    private(set) var eventStream: EventStreamStatus = .idle { didSet { if eventStream != oldValue { syncArtifactConnection() } } }
+    /// 아티팩트 화면의 상태와 보기 방식. 메뉴를 오가도 남고 연결이 바뀌면 비운다(`ArtifactDesk.swift`).
+    let artifacts = ArtifactLibrary(host: nil)
+    let artifactScreen = ArtifactScreenState()
+    @ObservationIgnored var artifactReturn: (projectID: String?, topicID: String?)?
+    @ObservationIgnored var artifactStart: (key: String, clientMessageID: String)?
     private(set) var projects = ListState<Project>()
     private(set) var topics = ListState<Topic>()
     private var instagram = InstagramActivity()
@@ -437,6 +443,7 @@ final class TerminalModel {
         self.dependencies = dependencies
         self.settingsDefaults = settingsDefaults
         self.settingsCenter = settingsCenter
+        artifacts.host = self
         TopicDeletionNotice.observe(self)
         chatWidthPreference = TerminalLayoutPreferences(defaults: settingsDefaults).chatWidth
         pinnedProjectIDs = ProjectPinsStore(defaults: settingsDefaults).load()
@@ -1373,7 +1380,7 @@ final class TerminalModel {
 
     private func submit(
         text: String, to recipients: [String]?, topicID explicitTopicID: String?, mode: SendMode?,
-        attachments: [String]?, clientMessageID: String
+        attachments: [String]?, clientMessageID: String, artifactContext: ArtifactContext? = nil
     ) async -> SendResult? {
         guard let clients, let topicID = explicitTopicID ?? selectedTopicID else { return nil }
         notice = nil
@@ -1381,7 +1388,7 @@ final class TerminalModel {
         do {
             let result = try await clients.plugin.sendMessage(
                 topicID: topicID, text: text, to: recipients, clientMessageID: clientMessageID,
-                attachments: attachments, mode: mode, financeContext: context)
+                attachments: attachments, mode: mode, financeContext: context, artifactContext: artifactContext)
             guard pluginClient?.connectionID == clients.plugin.connectionID, !deletedTopics.contains(topicID) else { return nil }
             financeContextSent(context)
             if selectedTopicID == topicID { await messagesLoader?.insertAtEnd(result.message) }
@@ -1828,9 +1835,11 @@ final class TerminalModel {
         let requested = explicit ?? chatPreferences.defaultSendMode   // S14: 방식을 정하지 않으면 설정의 기본(대기·끼워 넣기)
         let snapshot = draft
         let body = snapshot.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let recipients = composerRecipient.explicitRecipients
+        // 아티팩트 화면에서 보내는 글은 그 결과물을 만든 직원에게 고치기 맥락과 함께 간다. 앱 안의 명령으로 해석하지 않는다.
+        let artifact = navigation.showingArtifacts ? artifacts.outgoing(topicID: topicID) : nil
+        let recipients = artifact.map { [$0.profile] } ?? composerRecipient.explicitRecipients
         let ids = snapshot.uploadedAttachmentIDs
-        if presentation.mode == .full, ids.isEmpty, recipients == nil, head?.isAssigned == true,
+        if artifact == nil, presentation.mode == .full, ids.isEmpty, recipients == nil, head?.isAssigned == true,
            selectedTopic?.defaultRecipient?.profile == head?.profile,
            let request = BrowserPreviewRequest(body) {
             if let id = browserHistory.reopen(topicID: topicID, past: request.past) {
@@ -1843,14 +1852,14 @@ final class TerminalModel {
             mutateDraft(topicID) { $0.didSend(snapshot) }
             return true
         }
-        if ids.isEmpty, recipients?.isEmpty != false, let context = navigation.context,
+        if artifact == nil, ids.isEmpty, recipients?.isEmpty != false, let context = navigation.context,
            let response = NaturalControl.handle(body, context: context) {
             notice = response
             mutateDraft(topicID) { $0.didSend(snapshot) }
             return true
         }
         let attachments = ids.isEmpty ? nil : ids
-        let mode: SendMode? = isRunning ? requested : nil
+        let mode: SendMode? = artifact == nil && isRunning ? requested : nil
         let fingerprint = SubmissionTracker.fingerprint(text: body, to: recipients, attachments: attachments, mode: mode)
         let make = makeClientMessageID
         var clientID = ""
@@ -1859,8 +1868,10 @@ final class TerminalModel {
         isSending = true
         defer { if generation == avatars.generation { isSending = false } }
         guard let result = await submit(
-            text: body, to: recipients, topicID: topicID, mode: mode, attachments: attachments, clientMessageID: clientID)
+            text: body, to: recipients, topicID: topicID, mode: mode, attachments: attachments, clientMessageID: clientID,
+            artifactContext: artifact?.context)
         else { return false }
+        if artifact != nil { artifacts.sent(topicID: topicID) }
         mutateDraft(topicID) { draft in
             draft.didSend(snapshot)
             draft.deliveries = result.deliveries
@@ -1916,6 +1927,14 @@ final class TerminalModel {
     func attach(_ files: [PendingFile]) async {
         if holdRecall(files, start: false) { return }
         await uploadOrdinary(files)
+    }
+
+    /// 앱이 만든 파일(아티팩트)을 붙인다. 사용자가 고른 파일이 아니므로 기억 가져오기로 해석하지 않는다.
+    func attachGenerated(_ file: PendingFile) async { await uploadOrdinary([file]) }
+
+    func attachGeneratedToTopicStart(_ file: PendingFile) {
+        guard topicStart?.isEditable == true else { return }
+        topicStart?.add([file], makeID: { UUID().uuidString })
     }
 
     private func uploadOrdinary(_ files: [PendingFile], target: String? = nil) async {
@@ -2262,6 +2281,7 @@ final class TerminalModel {
             if selectedProjectID == id { deselectProject() }
             _ = await projectsLoader?.remove(id: id)
             if pinnedProjectIDs.contains(id) { storePinnedProjects(ProjectPins.unpinning(id, in: pinnedProjectIDs)) }
+            Task { await artifacts.refresh() }
             return true
         } catch {
             notice = describe(error)
@@ -2716,6 +2736,7 @@ final class TerminalModel {
         pending.apply(event)
         onEvent?(event)
         observeSecureInputs(event)
+        artifacts.handle(event)
         switch event {
         case .topicUpdated(let data):
             replyReads.noteProject(topicID: data.topic.id, projectID: data.topic.projectID)
@@ -2910,7 +2931,10 @@ extension TerminalModel: TopicDeletionObserver {
         let generation = avatars.generation
         let address = currentAddress
         var confirming = false
-        return TopicDeletionTarget(id: topic.id, title: topic.title, detail: topic.flightCode) { [weak self] in
+        return TopicDeletionTarget(
+            id: topic.id, title: topic.title, detail: topic.flightCode,
+            note: { [weak self] in await self?.keptArtifactsText(topicIDs: [topic.id]) }
+        ) { [weak self] in
             guard !confirming else { return }
             confirming = true
             Task { @MainActor [weak self] in
@@ -3009,6 +3033,7 @@ extension TerminalModel: TopicDeletionObserver {
 
     private func applyTopicDeletion(_ id: String, projectID: String?) {
         guard let plugin = pluginClient, deletedTopics.insert(id).inserted else { return }
+        Task { await artifacts.refresh() }
         browserHistory.remove(topicID: id)
         let topic = displayedTopics.first { $0.id == id } ?? arrivalTopics[id] ?? (selectedTopicID == id ? selectedTopic : nil)
         let project = projectID ?? topic?.projectID ?? takeoff.knownProject[id] ?? pending.projectID(forTopic: id)

@@ -5,6 +5,7 @@ import Observation
 final class TerminalNavigation {
     weak var context: SettingsContext?
     private(set) var showingSettings = false
+    private(set) var showingArtifacts = false
     @ObservationIgnored var prepareSettings: () -> Bool = { true }
     @ObservationIgnored var clearFocus: () -> Void = {}
 
@@ -12,6 +13,7 @@ final class TerminalNavigation {
         guard let context, prepareSettings() else { return }
         clearFocus()
         context.navigation.select(tab ?? context.navigation.selected, target: target)
+        showingArtifacts = false
         showingSettings = true
         Task { await context.refreshAll() }
     }
@@ -21,6 +23,7 @@ final class TerminalNavigation {
         guard let context, prepareSettings() else { return }
         clearFocus()
         context.navigation.select(.agents, target: .studioDevelopment)
+        showingArtifacts = false
         showingSettings = true
         Task { await context.refreshAll() }
     }
@@ -28,6 +31,13 @@ final class TerminalNavigation {
     func showChat() {
         clearFocus()
         showingSettings = false
+        showingArtifacts = false
+    }
+
+    func showArtifacts() {
+        clearFocus()
+        showingSettings = false
+        showingArtifacts = true
     }
 
     func settingsVisible(terminalVisible: Bool) -> Bool {

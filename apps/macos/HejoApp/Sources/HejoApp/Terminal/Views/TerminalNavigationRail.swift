@@ -3,11 +3,12 @@ import SwiftUI
 
 struct TerminalNavigationRail: View {
     enum Item: String {
-        case chat, finance, settings
+        case chat, artifacts, finance, settings
 
         var label: String {
             switch self {
             case .chat: "채팅"
+            case .artifacts: "아티팩트"
             case .finance: "가계부"
             case .settings: "설정"
             }
@@ -16,6 +17,7 @@ struct TerminalNavigationRail: View {
         var symbol: String {
             switch self {
             case .chat: "bubble.left.and.bubble.right"
+            case .artifacts: "suitcase"
             case .finance: "creditcard"
             case .settings: "gearshape"
             }
@@ -23,6 +25,8 @@ struct TerminalNavigationRail: View {
     }
 
     let selection: Item
+    /// 아직 안 열어 본 결과물 수. 0이면 배지가 없다.
+    var unreadArtifacts = 0
     let select: (Item) -> Void
     @Environment(\.palette) private var palette
     @Environment(\.displayScale) private var displayScale
@@ -30,6 +34,7 @@ struct TerminalNavigationRail: View {
     var body: some View {
         VStack(spacing: 8) {
             button(.chat)
+            button(.artifacts, badge: unreadArtifacts)
             button(.finance)
             Spacer(minLength: 8)
             button(.settings)
@@ -43,14 +48,29 @@ struct TerminalNavigationRail: View {
         .padding(.trailing, TerminalColumnLayout.railGap)
     }
 
-    private func button(_ item: Item) -> some View {
-        RailButton(item: item, selected: selection == item) { select(item) }
+    private func button(_ item: Item, badge: Int = 0) -> some View {
+        RailButton(item: item, selected: selection == item, badge: badge) { select(item) }
+            .overlay(alignment: .topTrailing) {
+                if badge > 0 {
+                    Text(badge > 99 ? "99+" : "\(badge)")
+                        .font(.mono(10, .bold))
+                        .foregroundStyle(Color(hex: 0x071525))
+                        .padding(.horizontal, 4)
+                        .frame(minWidth: 16, minHeight: 16)
+                        .background(TerminalPalette.boardBlue, in: Capsule())
+                        .overlay(Capsule().inset(by: -1).stroke(palette.background, lineWidth: 2))
+                        .offset(x: 4, y: -4)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
     }
 }
 
 private struct RailButton: NSViewRepresentable {
     let item: TerminalNavigationRail.Item
     let selected: Bool
+    let badge: Int
     let activate: () -> Void
     @Environment(\.palette) private var palette
 
@@ -78,6 +98,7 @@ private struct RailButton: NSViewRepresentable {
         button.activate = activate
         button.isEnabled = context.environment.isEnabled
         button.setAccessibilitySelected(selected)
+        button.setAccessibilityValue(badge > 0 ? "새 결과물 \(badge)개" : nil)
         button.image = NSImage(systemSymbolName: item.symbol + (selected ? ".fill" : ""), accessibilityDescription: item.label)?
             .withSymbolConfiguration(.init(pointSize: 16, weight: .medium))
         button.contentTintColor = NSColor(selected ? TerminalPalette.amberInk : palette.ink)

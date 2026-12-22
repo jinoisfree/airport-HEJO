@@ -104,7 +104,7 @@ enum RowInteraction {
 }
 
 @MainActor
-@Suite("채팅 행 실제 조작 보존", .serialized)
+@Suite("채팅 행 실제 조작 보존", .serialized, .oneWindow)
 struct ChatRowInteractionTests {
     private static let ratingPath = "/messages/msg_a1/rating"
 

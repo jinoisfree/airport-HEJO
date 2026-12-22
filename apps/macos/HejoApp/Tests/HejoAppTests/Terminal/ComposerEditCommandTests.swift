@@ -135,7 +135,7 @@ enum KeyCode {
     static let returnKey: UInt16 = 36, slash: UInt16 = 44
 }
 
-@Suite(.serialized) @MainActor struct ComposerEditCommandTests {
+@Suite(.serialized, .oneWindow) @MainActor struct ComposerEditCommandTests {
     @Test func windowIsKeyAndComposerIsFirstResponder() {
         let rig = ComposerEditRig()
         defer { rig.tearDown() }

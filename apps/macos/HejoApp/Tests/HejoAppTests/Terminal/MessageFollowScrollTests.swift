@@ -10,7 +10,7 @@ import Testing
 
 @testable import HejoApp
 
-@Suite(.serialized) @MainActor struct MessageFollowScrollTests {
+@Suite(.serialized, .oneWindow) @MainActor struct MessageFollowScrollTests {
     /// `ChatView` 목록의 하단 여백(기준선 아래). 거리에 넣지 않는다.
     nonisolated static let bottomPadding: CGFloat = 12
     static let tolerance: CGFloat = 8

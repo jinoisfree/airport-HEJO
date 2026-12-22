@@ -1,6 +1,7 @@
 import Foundation
 import HejoCore
 import Observation
+import Testing
 @testable import HejoApp
 
 /// 화면 시험용 모델. 고정 자료를 돌려주고 불린 동작을 `calls`에 적는다. 값은 시험이 마음대로 바꾼다.
@@ -177,4 +178,65 @@ final class ArtifactFixtureModel: ArtifactScreenModel {
     func retry(_ request: ArtifactRequest) async { calls.append("retry \(request.deliveryID)") }
     func stopRevising() async { calls.append("stopRevising") }
     func goToTopic(_ topicID: String) async { calls.append("goToTopic \(topicID)") }
+}
+
+/// 이벤트를 줄에 넣는 일(`postEvent`, `AXUIElementPerformAction`)은 돌고 있는 실행 루프를 멈춘다.
+/// 시험의 주 실행 루프가 멈추면 시험 프로세스가 조용히 0으로 끝나므로, 안쪽 루프에서 불러 그 루프만 멈추게 한다.
+@MainActor
+func inNestedRunLoop<T>(_ body: @escaping @MainActor () -> T) -> T {
+    let box = LoopResult<T>()
+    RunLoop.main.perform { MainActor.assumeIsolated { box.value = body() } }
+    while box.value == nil { RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 1)) }
+    return box.value!
+}
+
+@MainActor
+private final class LoopResult<T> { var value: T? }
+
+/// 창을 띄우는 시험이 맨 처음 부른다. 창이 받은 이벤트(키보드 종류 바뀜, 마우스 등)는 주 실행 루프를 멈추고,
+/// 그러면 시험 프로세스가 남은 시험을 돌리지 않은 채 0으로 끝난다. 그렇게 끝나려 할 때만 루프를 다시 돌린다.
+/// 시험이 다 끝나 부르는 종료는 비동기 작업 안에서 오므로 구별된다.
+@MainActor
+func keepTestLoopRunning() { _ = testLoopKeeper }
+
+@MainActor
+private let testLoopKeeper: Void = {
+    atexit {
+        while Thread.isMainThread, withUnsafeCurrentTask(body: { $0 == nil }) { CFRunLoopRun() }
+    }
+}()
+
+/// 창을 눌러 보는 시험을 묶음이 달라도 한 번에 하나만 돌린다.
+/// 두 창이 함께 떠 있으면 한쪽의 누름과 뗌 사이에 다른 쪽이 키 창을 가져가 누르기가 사라진다.
+struct OneWindowTrait: SuiteTrait, TestTrait, TestScoping {
+    var isRecursive: Bool { true }
+
+    func scopeProvider(for test: Test, testCase: Test.Case?) -> Self? { testCase == nil ? nil : self }
+
+    func provideScope(for test: Test, testCase: Test.Case?, performing function: @Sendable () async throws -> Void) async throws {
+        await OneWindowLock.shared.take()
+        do { try await function() } catch {
+            await OneWindowLock.shared.release()
+            throw error
+        }
+        await OneWindowLock.shared.release()
+    }
+}
+
+extension Trait where Self == OneWindowTrait {
+    static var oneWindow: Self { OneWindowTrait() }
+}
+
+private actor OneWindowLock {
+    static let shared = OneWindowLock()
+    private var taken = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    func take() async {
+        if !taken { taken = true } else { await withCheckedContinuation { waiting.append($0) } }
+    }
+
+    func release() {
+        if waiting.isEmpty { taken = false } else { waiting.removeFirst().resume() }
+    }
 }

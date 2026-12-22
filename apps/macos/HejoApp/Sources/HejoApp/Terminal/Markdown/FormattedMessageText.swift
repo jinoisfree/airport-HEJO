@@ -12,15 +12,19 @@ struct MessageTextStyle {
     var scheme: MarkdownScheme?
     /// 스트리밍 중이면 닫히지 않은 코드 블록을 끝까지 코드로 본다.
     var isStreaming = false
+    /// 길이와 상관없이 서식 없이 그린다(여러 조각으로 나뉜 긴 답. `ArtifactFence.isLong`).
+    var isPlain = false
     /// 링크 열기. 기본은 기본 브라우저(`NSWorkspace`). 시험이 대역을 넣는다.
     var openURL: @MainActor (URL) -> Void = { NSWorkspace.shared.open($0) }
 
     init(bodySize: CGFloat = MarkdownMetrics.referenceBodySize, isUser: Bool = false, scheme: MarkdownScheme? = nil,
-         isStreaming: Bool = false, openURL: @escaping @MainActor (URL) -> Void = { NSWorkspace.shared.open($0) }) {
+         isStreaming: Bool = false, isPlain: Bool = false,
+         openURL: @escaping @MainActor (URL) -> Void = { NSWorkspace.shared.open($0) }) {
         self.bodySize = bodySize
         self.isUser = isUser
         self.scheme = scheme
         self.isStreaming = isStreaming
+        self.isPlain = isPlain
         self.openURL = openURL
     }
 
@@ -55,7 +59,7 @@ struct FormattedMessageText: View {
         self.onMention = onMention
         self.onFlight = onFlight
         self._sizeSource = ObservedObject(wrappedValue: sizeSource ?? .shared)
-        self.blocks = MarkdownParser.parse(source, streaming: style.isStreaming)
+        self.blocks = style.isPlain ? [.plain(source)] : MarkdownParser.parse(source, streaming: style.isStreaming)
     }
 
     /// 실제로 쓰는 본문 크기: `style.bodySize` × (저장된 크기 / 기준 13.5). 기본 설정이면 `style.bodySize` 그대로.
