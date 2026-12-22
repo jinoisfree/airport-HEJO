@@ -66,7 +66,14 @@ plugin/                       ← 설치 때 이 폴더 전체를 $HERMES_HOME/p
 저장소 최상위에서:
 
 ```
-uv run --directory plugin --with pytest python -m pytest -q -rs tests
+bash scripts/test-plugin.sh
+```
+
+전체 시험을 파일 단위로 나눠 동시에 돌리고, 빠진 시험이 있으면 실패로 끝낸다. 시험용 컴퓨터 설정과 다른 인자는 스크립트 첫머리에 있다.
+일부만 돌릴 때는 파일을 지정한다.
+
+```
+uv run --directory plugin --with pytest python -m pytest -q -rs tests/test_contract_examples.py
 ```
 
 - 모든 시험은 임시 `HOME`·`HERMES_HOME`에서만 돈다. 실제 홈의 `.hermes`를 열거나(`open`·`os.stat`·`os.listdir`·`sqlite3.connect` 등)

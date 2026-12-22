@@ -36,6 +36,11 @@
 - 계약 정합 검사: `python3 -I scripts/check-examples.py`(표준 라이브러리만).
 - 계약 변경 절차: (1) 계약에 걸린 작업을 멈추고 진행 중 변경을 커밋하지 않은 채 보고한다(계약 위치, 문제, 제안 수정). (2) 계획 담당이 사용자 승인을 받는다. (3) 승인되면 `docs/api-contract.md`와 `docs/api-examples/`만 고친 `contract:` 커밋을 만들고 `check-private.sh`·`check-examples.py`를 통과시킨 뒤 영향 갈래의 시험을 다시 통과시킨다.
 - HejoApp 전체 시험은 `bash scripts/test-app.sh`로 돌린다. 동시 실행 수를 제한하지 않으면 메인 스레드가 밀려 시간 초과로 실패할 수 있다.
+- 플러그인 전체 시험은 `bash scripts/test-plugin.sh`로 돌린다. 시험용 컴퓨터(맥북 등)를 정해 두었고 쓸 수 있으면 거기서, 아니면 이 컴퓨터에서 돌린다. 보고할 때 마지막 줄에 나온 실행 위치를 함께 적는다. HejoApp 시험과 앱 실행은 시험용 컴퓨터로 보내지 않는다(그 화면은 사용자가 쓰고 있다).
+- 시험용 컴퓨터에 대한 사용자의 말은 이렇게 따른다. 시험을 건너뛰라는 뜻이 아니라 어디서 돌릴지를 정하는 말이다.
+  - "맥북 쓰지 마", "맥북 검사는 하지 않는다": `bash scripts/test-plugin.sh --remote-off`. 다시 켤 때까지 이 저장소의 모든 worktree에 적용된다.
+  - "맥북 다시 써": `bash scripts/test-plugin.sh --remote-on`
+  - "이번만 맥북 쓰지 마": 설정은 그대로 두고 그 작업의 시험만 `--local`을 붙여 돌린다.
 - 테스트는 임시 `HERMES_HOME`에서만 돈다. 실제 `~/.hermes`, 실제 키체인, 실제 트랙패드에 의존하지 않는다.
 - `~/.hermes` 접근 허용 범위: 계약 조사 때는 `~/.hermes/hermes-agent/` 아래 소스 읽기만 허용한다. 그 밖의 `~/.hermes` 접근, 호스트의 `hermes` 명령 실행, 호스트 Hermes 웹앱 실행은 금지다. 구현·시험 단계에서는 임시 `HERMES_HOME`만 쓴다.
 - Hermes 실행 예외(업데이트 전 호환 검사, 2026-12-12 사용자 승인): `bash scripts/hermes/check-compat.sh`만 Hermes를 실행할 수 있다. 조건은 셋이다. (1) 공식 저장소에서 새로 내려받은 복제본을 임시 폴더의 가상 환경에 설치해 쓴다. (2) 임시 `HOME`·`HERMES_HOME`에서 가짜 모델 서버(`scripts/hermes/fake_model_server.py`)로만 돌린다. (3) 임의 루프백 포트를 쓰고 9119는 쓰지 않는다. 실제 `~/.hermes`·실제 키체인·호스트 서비스(`launchctl`)·호스트 게이트웨이는 건드리지 않고, 외부 네트워크 호출은 막거나 보고서에 적으며, 임시 폴더는 `trap`으로 지운다.
