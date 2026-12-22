@@ -6,7 +6,7 @@ import asyncio
 import logging
 from uuid import uuid4
 
-from . import attachments, errors
+from . import attachments, dev_announce, errors
 from .studio.development import JobService
 from .studio.guard import require
 
@@ -59,6 +59,7 @@ def commit_delete(service, *, topic_id: str | None, job_guard=None) -> dict:
             expected = (job_guard["server_id"], job_guard["job_id"]) if job_guard is not None else None
             require(link == expected, 409)
             sessions = {row["id"] for row in store.all("SELECT id FROM topic_sessions WHERE topic_id=?", (topic_id,))}
+            JobService.unlink_head(store.conn, topic_id)  # 이 주제가 헤드 주제면 짝인 개발 작업을 푼다(작업은 남는다)
             files = service.delete_topic_in_transaction(topic_id)
         if job_guard is not None:
             require(job_guard["topic_id"] == topic_id, 409)
@@ -67,6 +68,9 @@ def commit_delete(service, *, topic_id: str | None, job_guard=None) -> dict:
             require(topic_id is not None, 409)
             JobService.unlink_trial(store.conn, topic_id)
 
+    head_topic_id = job_guard.get("head_topic_id") if job_guard is not None else None
+    if head_topic_id is not None:
+        dev_announce.emit_dev(service.bus, service.views, head_topic_id)  # 짝이던 헤드 주제의 `dev_link`가 사라졌다
     vault = getattr(service, "vault_requests", None)
     if vault is not None and sessions:
         vault.invalidate_sessions(sessions)

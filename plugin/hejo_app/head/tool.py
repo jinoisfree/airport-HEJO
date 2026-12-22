@@ -12,6 +12,9 @@
 - 저장소 파일 행은 `{file_id, name, mime, size, source, created_at}`이고 디스크 경로를 넣지 않는다(handoff 4.5절).
 - (V7.8) `note`의 `record`·`remind_at`·`requested`와 `remind`로 다시 볼 날짜를 적는다. 깨우기 전달이 실행 중인 턴에서는
   `WAKE_ACTIONS`(읽기)만 받는다(계약 1.9.1절 **다시 볼 날짜**·**깨우기 턴의 거절**).
+- `dev_list`·`dev_start`·`dev_tell`은 AI 개발실의 개발팀장 작업을 보고 맡기고 잇는다. 여기서는 인자·신원·턴 조건만 보고 작업과
+  짝은 주입받은 어댑터(`dev()`, `types.DevP`)가 맡는다. 쓰기는 사용자 글에 답하는 턴에서만 받고, 어댑터가 올린 오류의
+  문장·상세는 옮기지 않는다. 시작 선택·질문 답·검토·푸시와 저장소 선택은 여기에 없다(사용자가 카드로 한다).
 """
 
 from __future__ import annotations
@@ -30,13 +33,22 @@ from ..constants import (
     HEAD_TIMEZONE,
     HEAD_TOOLSET,
 )
+from ..errors import ApiError
 from ..routing import flight_code
 from .claude_memory import is_claude_id
-from .connect import PRIVATE_SESSION
-from .recall import CONVERSATION_PREFIX, LEARNING_GUIDE, MAIL_DELEGATION_GUIDE, RECALL_BODY_MAX_CHARS
+from .connect import EMPTY_INSTRUCTION, PRIVATE_SESSION
+from .recall import (
+    CONVERSATION_PREFIX,
+    DEV_DECISION_GUIDE,
+    DEV_GUIDE,
+    LEARNING_GUIDE,
+    MAIL_DELEGATION_GUIDE,
+    RECALL_BODY_MAX_CHARS,
+)
 from .types import (
     ClaudeMemoryP,
     CURRENT_STATUSES,
+    DevP,
     KIND_DECISION,
     KIND_OPEN_ITEM,
     KIND_PROJECT_SUMMARY,
@@ -58,6 +70,9 @@ from .types import (
     SearchP,
     SessionFlags,
 )
+
+DEV_TITLE_MAX_CHARS = 120
+DEV_INSTRUCTION_MAX_CHARS = 8000
 
 TOOL_SCHEMA = {
     "name": HEAD_TOOLSET,
@@ -89,6 +104,13 @@ TOOL_SCHEMA = {
         "직원 작업 실패 시 결과와 반영 여부를 알리고 사용자가 재시도를 요청한 경우에만 기존 지시로 다시 connect하세요. "
         "반영 여부가 불명확하면 먼저 읽기만 요청하세요. "
         f"{MAIL_DELEGATION_GUIDE} "
+        "dev_list {}: 이 헤드 주제와 짝인 개발 하나(linked가 true), 짝이 없으면 이어 갈 수 있는 기존 개발 목록. status와 hold(멈춤 사유)로 "
+        "지금 상태를 봅니다. "
+        f"dev_start {{title, instruction}}: 개발팀장에게 새 개발을 맡깁니다(title {DEV_TITLE_MAX_CHARS}자, instruction "
+        f"{DEV_INSTRUCTION_MAX_CHARS}자 이하). "
+        "dev_tell {instruction, topic_id?}: 짝인 개발의 팀장에게 이어서 지시합니다. topic_id는 짝이 없는 주제에서 dev_list의 기존 개발을 "
+        "골라 짝으로 삼을 때만 줍니다. dev_start와 dev_tell은 사용자 글에 답하는 턴에서만, 글 하나에 한 번만 됩니다. "
+        f"{DEV_GUIDE} {DEV_DECISION_GUIDE} "
         "files {}: 헤드 저장소 파일 목록(최근 것부터). "
         "file_save {path, name?}: 헤드가 만든 파일(절대 경로)을 저장소에 넣고 file_id를 받습니다. "
         "file_delete {file_id}: 저장소 파일을 지웁니다. "
@@ -110,7 +132,8 @@ TOOL_SCHEMA = {
                 "description": "헤드 명령 하나. action과 그 명령의 필드.",
                 "properties": {
                     "action": {"type": "string", "enum": ["index", "search", "read", "connect", "note", "remind", "forget",
-                                                          "files", "file_save", "file_delete"]},
+                                                          "files", "file_save", "file_delete",
+                                                          "dev_list", "dev_start", "dev_tell"]},
                     "project_id": {"type": "string"},
                     "query": {"type": "string"},
                     "refresh": {"type": "boolean"},
@@ -122,10 +145,11 @@ TOOL_SCHEMA = {
                     "seq_from": {"type": "integer", "minimum": 0},
                     "seq_to": {"type": "integer", "minimum": 0},
                     "profile": {"type": "string", "description": "connect 대상 직원 프로필"},
-                    "title": {"type": "string", "description": "connect로 새 주제를 만들 때의 제목"},
+                    "title": {"type": "string", "description": "connect로 새 주제를 만들 때 또는 dev_start의 제목"},
                     "memory_ids": {"type": "array", "items": {"type": "string"}},
                     "note": {"type": "string", "description": "connect 브리핑에 붙일 헤드 메모"},
-                    "instruction": {"type": "string", "description": "connect로 보낼 헤드의 지시문(없으면 사용자 원문)"},
+                    "instruction": {"type": "string", "description": "connect로 보낼 헤드의 지시문(없으면 사용자 원문). "
+                                                                     "dev_start·dev_tell에서는 개발팀장에게 보낼 지시문(필수)"},
                     "file_ids": {"type": "array", "items": {"type": "string"},
                                  "description": "connect로 함께 보낼 헤드 저장소 file_id"},
                     "path": {"type": "string", "description": "file_save로 넣을 파일의 절대 경로"},
@@ -153,6 +177,33 @@ BAD_REMIND_AT = "다시 볼 날짜는 ISO-8601 시각이어야 합니다."
 NOT_REMINDABLE = "이 종류의 기억에는 다시 볼 날짜를 붙일 수 없습니다."
 WAKE_TURN = "먼저 말을 거는 턴에서는 이 동작을 할 수 없습니다. 알리는 글만 쓰세요."
 
+# 개발(dev_*)의 거절 사유. 어댑터가 올린 오류의 문장·상세는 옮기지 않고 여기의 문장만 쓴다
+DEV_UNAVAILABLE = "AI 개발실이 준비되지 않았습니다."
+DEV_NO_ORIGIN = "지금 답하고 있는 사용자 글이 없어 개발을 맡길 수 없습니다."
+DEV_RELAY_TURN = "직원 보고에 답하는 턴에서는 개발을 맡길 수 없습니다. 사용자의 글을 받은 뒤에 하세요."
+DEV_BAD_TITLE = f"개발 제목은 1~{DEV_TITLE_MAX_CHARS}자여야 합니다."
+DEV_LONG_INSTRUCTION = f"개발 지시문은 {DEV_INSTRUCTION_MAX_CHARS}자를 넘을 수 없습니다."
+DEV_PAIRED = ("이 헤드 주제는 이미 개발 '{name}'의 짝입니다. 같은 개발이면 dev_tell로 잇고, 다른 개발이면 새 헤드 주제에서 "
+              "시작하라고 사용자에게 알리세요.")
+DEV_OTHER_JOB = ("이 헤드 주제는 개발 '{name}'의 짝이라 다른 개발에는 지시할 수 없습니다. 같은 개발이면 topic_id 없이 dev_tell을 "
+                 "쓰고, 다른 개발이면 새 헤드 주제에서 시작하라고 사용자에게 알리세요.")
+DEV_SECOND_WRITE = ("사용자 글 하나로는 개발 지시를 한 번만 보낼 수 있습니다. 이미 보냈으면 사용자의 다음 글에서 잇고, 아니면 "
+                    "dev_list로 상태를 확인하세요.")
+DEV_NOT_LINKABLE = "이 헤드 주제에서 이어 갈 수 없는 개발입니다. dev_list의 후보에서 고르거나 dev_start로 새로 시작하세요."
+DEV_NO_PAIR = "이 헤드 주제와 짝인 개발이 없습니다. dev_list의 후보를 topic_id로 고르거나 dev_start로 새로 시작하세요."
+DEV_NOT_FOUND = "그 개발을 찾을 수 없습니다. dev_list로 다시 확인하세요."
+DEV_NOT_READY = "개발 준비가 끝나지 않았습니다. AI 개발실의 연결 상태를 확인하라고 사용자에게 알리세요."
+DEV_NO_LEAD = "개발팀장이나 개발 저장소가 지정되지 않아 맡길 수 없습니다. AI 개발실의 설정을 확인하라고 사용자에게 알리세요."
+DEV_UNCONFIRMED = ("AI 개발실의 응답을 확인하지 못했습니다. 지시가 이미 전달됐을 수 있으니 dev_list로 확인하고, 다시 보낼 때는 같은 "
+                   "내용으로 보내세요.")
+DEV_LIST_FAILED = "지금 AI 개발실의 상태를 읽지 못했습니다. 잠시 뒤 다시 확인하세요."
+DEV_REJECTED = "AI 개발실이 이 지시를 받지 않았습니다. dev_list로 상태를 확인하세요."
+
+# 헤드에게 보이는 개발 행의 필드. 그 밖의 값(작업 id 등)은 어댑터가 주어도 내보내지 않는다
+DEV_LIST_ROW = ("topic_id", "flight", "title", "state", "attention", "stage", "status", "hold", "updated_at", "linked")
+DEV_START_ROW = ("topic_id", "flight", "title", "created")
+DEV_TELL_ROW = ("topic_id", "flight", "title", "reopened")
+
 NOTE_KINDS = (KIND_DECISION, KIND_OPEN_ITEM, KIND_USER_FACT, KIND_TOPIC_SUMMARY, KIND_RECORD)
 # 깨우기 턴(계약 1.9.1절 **깨우기 턴의 거절**)에서 받는 읽기 action
 WAKE_ACTIONS = ("index", "search", "read", "files")
@@ -171,6 +222,9 @@ _FIELDS: dict[str, tuple[dict[str, type], dict[str, type]]] = {
     "files": ({}, {}),
     "file_save": ({"path": str}, {"name": str}),
     "file_delete": ({"file_id": str}, {}),
+    "dev_list": ({}, {}),
+    "dev_start": ({"title": str, "instruction": str}, {}),
+    "dev_tell": ({"instruction": str}, {"topic_id": str}),
 }
 # action → null 값이 "없는 필드"가 아니라 값 자체인 필드(remind의 remind_at: null은 날짜 지우기)
 _NULLABLE: dict[str, tuple[str, ...]] = {"remind": ("remind_at",)}
@@ -229,13 +283,26 @@ def _file_row(f: HeadFile) -> dict[str, Any]:
             "created_at": f.created_at}
 
 
+def _dev_instruction(instruction: str) -> str:
+    text = instruction.strip()
+    if "\x00" in text:
+        raise _BadArgs
+    if not text:
+        raise Refused(EMPTY_INSTRUCTION)
+    if len(text) > DEV_INSTRUCTION_MAX_CHARS:
+        raise Refused(DEV_LONG_INSTRUCTION)
+    return text
+
+
 class HeadOps:
     """같은 프로세스의 헤드 모듈로 도구 호출 하나를 처리한다."""
 
     def __init__(self, mem: MemoryStoreP, scope: ScopeP, search: SearchP, connector: ConnectorP,  # connect.Connector
                  clean: Callable[[str, str, Iterable[str]], tuple[str, str, tuple[str, ...]] | None], *,
-                 files: FileStoreP | None = None, claude: ClaudeMemoryP | None = None, external=None):
+                 files: FileStoreP | None = None, claude: ClaudeMemoryP | None = None, external=None,
+                 dev: Callable[[], DevP | None] | None = None):
         self.mem, self.scope, self.search, self.connector, self.clean = mem, scope, search, connector, clean
+        self.dev = dev  # 부를 때마다 찾는다(헤드가 개발 작업 서비스보다 먼저 만들어진다)
         self.files = files
         self.claude = claude
         self.external = external
@@ -482,6 +549,112 @@ class HeadOps:
         if not self._store().delete(file_id):
             raise Refused(NOT_FOUND)
         return [{"file_id": file_id, "status": "deleted"}]
+
+    # -- 개발(AI 개발실의 개발팀장 작업) -----------------------------------------------------------------------------------
+    def _dev(self) -> DevP:
+        dev = self.dev() if self.dev is not None else None
+        if dev is None:
+            raise Refused(DEV_UNAVAILABLE)
+        return dev
+
+    def _dev_origin(self, flags: SessionFlags) -> str:
+        """개발 쓰기의 턴 조건을 보고, 헤드가 답하고 있는 사용자 글의 메시지 id를 돌려준다(깨우기 턴은 `handle`이 막는다)."""
+        if self.external is not None and self.external.is_private(flags):
+            raise Refused(PRIVATE_SESSION)
+        turn = self.mem.answering_turn(flags.topic_session_id)
+        if turn is None:
+            raise Refused(DEV_NO_ORIGIN)
+        if turn.relay_id is not None:
+            raise Refused(DEV_RELAY_TURN)
+        if turn.message.author_kind != "user":
+            raise Refused(DEV_NO_ORIGIN)
+        return turn.message.id
+
+    def _dev_list(self, flags: SessionFlags) -> list[dict[str, Any]]:
+        try:
+            rows = self._dev().jobs(flags.topic_id)
+        except ApiError:
+            raise Refused(DEV_LIST_FAILED) from None
+        return [{k: row[k] for k in DEV_LIST_ROW} for row in rows]
+
+    def _dev_start(self, flags: SessionFlags, title: str, instruction: str) -> list[dict[str, Any]]:
+        origin = self._dev_origin(flags)
+        title = " ".join(title.split())
+        if "\x00" in title:
+            raise _BadArgs
+        if not 1 <= len(title) <= DEV_TITLE_MAX_CHARS:
+            raise Refused(DEV_BAD_TITLE)
+        text = _dev_instruction(instruction)
+        dev = self._dev()
+        try:
+            row = dev.start(head_profile=flags.profile, head_topic_id=flags.topic_id, origin_key=origin, title=title,
+                            instruction=text)
+        except ApiError as exc:
+            raise Refused(self._dev_start_refusal(dev, flags, exc)) from None
+        return [{k: row[k] for k in DEV_START_ROW}]
+
+    def _dev_tell(self, flags: SessionFlags, instruction: str, topic_id: str | None = None) -> list[dict[str, Any]]:
+        if topic_id is not None and not topic_id.strip():
+            raise _BadArgs
+        origin = self._dev_origin(flags)
+        text = _dev_instruction(instruction)
+        dev = self._dev()
+        try:
+            row = dev.tell(head_profile=flags.profile, head_topic_id=flags.topic_id, origin_key=origin, instruction=text,
+                           topic_id=topic_id)
+        except ApiError as exc:
+            raise Refused(self._dev_tell_refusal(dev, flags, exc, topic_id)) from None
+        return [{k: row[k] for k in DEV_TELL_ROW}]
+
+    # 409의 종류는 오류에 정해진 표시가 없어 `dev.jobs`(이 헤드 주제의 짝과 후보)로 가른다.
+    @staticmethod
+    def _dev_rows(dev: DevP, flags: SessionFlags) -> tuple[dict[str, Any] | None, list[dict[str, Any]]] | None:
+        """(짝, 모든 행). 읽지 못하면 None."""
+        try:
+            rows = dev.jobs(flags.topic_id)
+        except Exception:  # noqa: BLE001 - 사유를 고르는 읽기일 뿐이라 실패하면 일반 사유로 닫는다
+            return None
+        return next((r for r in rows if r["linked"]), None), rows
+
+    @staticmethod
+    def _dev_name(row: dict[str, Any]) -> str:
+        return " ".join(f"{row['flight']} {row['title']}".split())
+
+    @staticmethod
+    def _dev_unavailable(exc: ApiError) -> str:
+        """503: 준비 상태가 상세에 실렸으면(`reason`, 또는 `hold`가 not_ready) 준비 미충족, 아니면 결과를 모르는 것이다."""
+        details = exc.details if isinstance(exc.details, dict) else {}
+        return DEV_NOT_READY if details.get("reason") or details.get("hold") == "not_ready" else DEV_UNCONFIRMED
+
+    def _dev_start_refusal(self, dev: DevP, flags: SessionFlags, exc: ApiError) -> str:
+        if exc.status == 503:
+            return self._dev_unavailable(exc)
+        if exc.status == 409:
+            found = self._dev_rows(dev, flags)
+            if found is None:
+                return DEV_REJECTED
+            return DEV_PAIRED.format(name=self._dev_name(found[0])) if found[0] else DEV_SECOND_WRITE
+        # 제목·지시문은 이미 검사했으므로 남는 거절은 팀장 지정이나 대상 정책이다
+        return DEV_NO_LEAD if exc.status in (403, 404, 422) else DEV_REJECTED
+
+    def _dev_tell_refusal(self, dev: DevP, flags: SessionFlags, exc: ApiError, topic_id: str | None) -> str:
+        if exc.status == 503:
+            return self._dev_unavailable(exc)
+        if exc.status not in (403, 404, 409, 422):
+            return DEV_REJECTED
+        found = self._dev_rows(dev, flags)
+        if found is None:
+            return DEV_NOT_FOUND if exc.status == 404 else DEV_REJECTED
+        pair, rows = found
+        if pair is not None and topic_id not in (None, pair["topic_id"]):
+            return DEV_OTHER_JOB.format(name=self._dev_name(pair))
+        if pair is None and topic_id is None:
+            return DEV_NO_PAIR
+        if exc.status == 404:
+            return DEV_NOT_FOUND
+        if exc.status == 409 and (pair is not None or any(r["topic_id"] == topic_id for r in rows)):
+            return DEV_SECOND_WRITE  # 이을 수 있는 개발인데 거절됐다
+        return DEV_NOT_LINKABLE if pair is None else DEV_REJECTED
 
     # -- note ------------------------------------------------------------------------------------------------------
     def _note(self, flags: SessionFlags, kind: str, line: str, body: str = "", topic_id: str | None = None,

@@ -35,6 +35,10 @@ class Views:
         self.store = store
         # 헤드 답의 위임 줄(계약 5절 `Message.delegations`). 통합 코드가 `relay.links`를 넣는다. 이 파일은 head 표를 읽지 않는다
         self.head_links: Callable[[str], list[DelegationLink]] | None = None
+        # 헤드 주제와 짝인 개발 작업(계약 5절 `Topic.dev_link`)과 개발 결정 대기가 있는 헤드 주제들(계약 6절 `card_topics`).
+        # 조립 코드가 개발 작업 서비스의 읽기를 넣는다. 둘 다 저장된 작업 행만 읽고 외부를 부르지 않는다
+        self.dev_links: Callable[[str], dict[str, Any] | None] | None = None
+        self.dev_waits: Callable[[], list[str]] | None = None
 
     # -- 메시지·전달 ----------------------------------------------------------------------------------------
     def rated_message(self, row: sqlite3.Row) -> dict[str, Any]:
@@ -243,7 +247,26 @@ class Views:
             "updated_at": row["updated_at"],
             "last_message_at": row["last_message_at"],
             "origin": json.loads(row["origin"]) if row["origin"] else None,
+            "dev_link": self._dev_link(row["id"]),
         }
+
+    def _dev_link(self, head_topic_id: str) -> dict[str, Any] | None:
+        """이 헤드 주제와 짝인 개발 작업(계약 5절 `Topic.dev_link`). 짝이 없거나 팀장 대화 주제가 지워졌으면 None. 읽기 실패도 짝 없음으로 본다."""
+        if self.dev_links is None:
+            return None
+        try:
+            link = self.dev_links(head_topic_id)
+            if link is None:
+                return None
+            lead_topic = self.store.one("SELECT flight_no FROM topics WHERE id = ?", (link["topic_id"],))
+            if lead_topic is None:
+                return None
+            return {
+                "job_id": link["job_id"], "topic_id": link["topic_id"], "flight": topic_flight_code(lead_topic), "title": link["title"],
+                "lead": link["lead"], "attention": link["attention"], "stage": link["stage"], "status": link["status"], "hold": link["hold"],
+            }
+        except Exception:  # 짝은 덧붙임이다. 실패해도 주제 자체는 그대로 낸다
+            return None
 
     def topic_by_id(self, topic_id: str) -> dict[str, Any]:
         return self.topic(self.store.one("SELECT * FROM topics WHERE id = ?", (topic_id,)))

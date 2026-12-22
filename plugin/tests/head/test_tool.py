@@ -206,7 +206,8 @@ def test_schema_is_one_command_object():
     assert params["required"] == ["command"] and set(params["properties"]) == {"command"}
     command = params["properties"]["command"]
     assert command["properties"]["action"]["enum"] == [
-        "index", "search", "read", "connect", "note", "remind", "forget", "files", "file_save", "file_delete"]
+        "index", "search", "read", "connect", "note", "remind", "forget", "files", "file_save", "file_delete",
+        "dev_list", "dev_start", "dev_tell"]
     for field in ("instruction", "file_ids", "path", "name", "file_id", "remind_at", "requested"):
         assert field in command["properties"]
     assert command["additionalProperties"] is False

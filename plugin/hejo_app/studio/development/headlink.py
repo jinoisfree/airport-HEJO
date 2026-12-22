@@ -1,0 +1,90 @@
+"""헤드 주제와 짝인 개발 작업의 화면 값(계약 5절 **DevLink**·**멈춤 사유**)의 순수 함수.
+
+저장·연결부 호출은 jobs.JobService가 한다. 여기서는 작업 행의 값만 바꾼다.
+"""
+
+from __future__ import annotations
+
+import json
+
+from . import lead as leads
+from .basesync import REASONS
+
+# 멈춤 사유 코드 → 문장. 헤드의 dev_list, 팀장 도구 결과, 앱이 같은 문장을 쓴다(경로·저장소 주소 없음).
+HOLD_TEXT: dict[str, str] = {
+    **REASONS,
+    "not_ready": "AI 개발실 연결이 준비되지 않았습니다.",
+    "order_failed": "개발 세션을 열지 못했습니다.",
+}
+_STORED_STAGES = ("intake", "plan", "build", "review", "push")
+_PUSHING = ("prepared", "running", "checking", "unknown")
+_ASKING_STAGE = {"start": "plan", "review": "review", "push": "push"}
+
+
+def stored(row: dict) -> dict:
+    """주기 감시가 적어 둔 값 {attention, stage, failed}. 아직 없거나 모르는 값이면 처음 값(intake)이다."""
+    found = row.get("head_view")
+    if isinstance(found, str):
+        found = json.loads(found)
+    found = found if isinstance(found, dict) else {}
+    return {"attention": found.get("attention") if found.get("attention") in leads.DECISION_ATTENTIONS else None,
+            "stage": found.get("stage") if found.get("stage") in _STORED_STAGES else "intake",
+            "failed": found.get("failed") is True}
+
+
+def values(row: dict) -> dict:
+    """작업 행 → {attention, stage, status, hold(코드)}. 반영은 작업 행의 state·push_state로만 정한다.
+
+    끝난 작업에 적어 둔 결정 대기·실패는 끝나기 전 값이라 쓰지 않는다.
+    """
+    found, hold = stored(row), row.get("head_hold")
+    ended = row["state"] in ("completed", "cancelled")
+    landed = row["state"] == "completed" and row["push_state"] == "pushed"
+    attention = None if ended else found["attention"]
+    if attention is not None:
+        status = "paging"
+    elif hold is not None or (found["failed"] and not ended):
+        status = "delayed"
+    else:
+        status = "departed" if landed else "boarding"
+    return {"attention": attention, "stage": "landed" if landed else found["stage"], "status": status, "hold": hold}
+
+
+def view(row: dict | None) -> dict | None:
+    """화면에 보이는 작업의 값(values). 보관·취소됐거나 푸시 없이 완료 처리된 작업은 보이지 않는다(None)."""
+    if row is None or row["archived"] or row["state"] == "cancelled" \
+            or (row["state"] == "completed" and row["push_state"] != "pushed"):
+        return None
+    return values(row)
+
+
+def progress(shown: dict, state: str) -> dict:
+    """주기 감시가 작업 행에 적을 {attention, stage, failed}. shown은 계약 job, state는 화면 상태다.
+
+    landed는 적지 않는다. 다시 연 작업의 흐름에는 옛 pushed가 남으므로 그때는 build다.
+    """
+    flow = shown["flow"]
+    attention = shown["attention"] if shown["attention"] in leads.DECISION_ATTENTIONS else None
+    if not shown["session"]:
+        stage = "intake"
+    elif attention in _ASKING_STAGE:
+        stage = _ASKING_STAGE[attention]
+    elif flow is None or "pushed" in (flow["push_state"], flow["progress"]):
+        stage = "build"
+    elif flow["start"]["choice"] is None and flow["phase"] == "plan":
+        stage = "plan"
+    elif leads.review_pending(flow):
+        stage = "review"                               # 질문이 함께 있어 attention은 question이다
+    else:
+        stage = "push" if flow["push_state"] in _PUSHING else "build"
+    return {"attention": attention, "stage": stage, "failed": state == "failed"}
+
+
+def reopened(row: dict) -> dict | None:
+    """다시 연 작업에 남길 값. 끝나기 전에 적은 결정 대기·실패·푸시 단계는 지난 일이다(다음 주기가 새로 적는다).
+    푸시까지 간 작업은 적어 둔 단계가 늦었더라도 build다."""
+    if row.get("head_view") is None:
+        return None
+    stage = stored(row)["stage"]
+    return {"attention": None, "stage": "build" if stage == "push" or row["push_state"] == "pushed" else stage,
+            "failed": False}

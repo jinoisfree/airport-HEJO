@@ -18,7 +18,7 @@ import sqlite3
 import threading
 import time
 import uuid
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
@@ -31,7 +31,7 @@ from ..paseo.connector import HEJO_MESSAGE_PREFIX, LEAD_MESSAGE_PREFIX
 from ..paseo.discovery import STATES as READINESS_STATES
 from ..paseo.discovery import status as readiness_status
 from . import flow as flows
-from . import git, gitwrite
+from . import git, gitwrite, headlink
 from . import lead as leads
 from . import scope as scopes
 from .chat import notice as chat_notice
@@ -106,7 +106,20 @@ _COLUMNS = (("mode", "TEXT NOT NULL DEFAULT 'develop'"), ("topic_id", "TEXT"), (
             ("relays", "TEXT NOT NULL DEFAULT '{}'"), ("order_digest", "TEXT"),
             ("seqmap", "TEXT NOT NULL DEFAULT '{}'"), ("decisions", "TEXT NOT NULL DEFAULT '{}'"),
             ("archived", "INTEGER NOT NULL DEFAULT 0"), ("workspace", "TEXT"),
-            ("tabmaps", "TEXT NOT NULL DEFAULT '{}'"))
+            ("tabmaps", "TEXT NOT NULL DEFAULT '{}'"), ("head_topic_id", "TEXT"), ("head_origin", "TEXT"),
+            ("head_view", "TEXT"), ("head_hold", "TEXT"))
+# head_*는 헤드 주제와의 짝(계약 6절)이다. head_topic_id는 짝인 헤드 주제, head_origin은 헤드의 마지막 개발 쓰기가 답하던 사용자
+# 글 id, head_view는 주기 감시가 적는 표시 값(headlink.progress), head_hold는 발주 멈춤 사유 코드(headlink.HOLD_TEXT)다.
+# 짝의 규칙은 1:1이고 아래 색인이 저장소에서도 막는다(주제로 찾는 조회가 많아 주제를 앞에 둔다).
+_HEAD_INDEX = """CREATE UNIQUE INDEX IF NOT EXISTS studio_jobs_head ON studio_jobs (head_topic_id, server_id)
+    WHERE archived=0 AND state<>'cancelled'"""
+HEAD_TARGET = "public"         # 헤드와 짝인 작업의 대상(HEJO 저장소). 헤드도 팀장도 바꾸지 못한다
+HEAD_CANDIDATES = 30
+HEAD_START_WAIT = 120          # 첫 전달의 결과를 모를 때, 뒤늦은 저장을 기다리는 시간(초)
+HEAD_START_LOST = "개발 시작이 전달되지 않았습니다. 다시 시작하세요"
+_UNPAIRED = dict(head_topic_id=None, head_view=None, head_hold=None)
+# 바뀌면 그 헤드 주제로 notify를 부르는 열(주제 응답의 dev_link를 만드는 값).
+_HEAD_WATCHED = ("head_topic_id", "state", "push_state", "archived", "head_hold", "head_view", "topic_id", "title")
 # archived는 보관 여부(1이면 보관)다. 원본은 소유 작업 공간이 있으면 그 작업 공간, 이전 작업은 세션, 세션이 없으면 이
 # 열이고, 조회·주기 처리가 손대기 전에 Paseo에서 읽어 맞춘다(_sync_archive). workspace는 이 작업을 위해 새로 만든 Paseo
 # 작업 공간(소유 작업 공간) id이고 이전 작업은 NULL이다(응답에 싣지 않는다). tabmaps는 주 세션이 아닌 탭의 순번표
@@ -123,7 +136,7 @@ _LEAD_SCHEMA = ("""CREATE TABLE IF NOT EXISTS studio_leads (
     server_id TEXT NOT NULL, request_id TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY (server_id, request_id))""")
 _JSON = (("paths", []), ("approval", None), ("consumed", []), ("last_push", None), ("commands", {}), ("applies", {}),
          ("recommendation", None), ("proposals", []), ("relays", {}), ("seqmap", {}), ("decisions", {}),
-         ("tabmaps", {}))
+         ("tabmaps", {}), ("head_view", None))
 _RELAY_KEEP = 500
 _DIRECT_RECENT = 3        # Paseo 앱 직접 지시 알림은 아직 보내지 않은 최근 몇 개만(한꺼번에 몰아 보내지 않는다)
 _ABSORB_PER_TICK = 3      # tick 한 번에 바깥 푸시 반영을 확인하는 lead 아닌 runtime paseo 작업 수
@@ -189,6 +202,19 @@ def _iso(seconds: float) -> str:
 
 def _unavailable() -> ApiError:
     return ApiError(503, "studio_unavailable", "개발실 연결을 확인하세요.", {})
+
+
+def _held(code: str, **details) -> ApiError:
+    """발주가 멈춤 사유로 끝난 503. 사유 코드(headlink.HOLD_TEXT)를 상세 hold에 싣는다."""
+    return ApiError(503, "studio_unavailable", "개발실 연결을 확인하세요.", dict(details, hold=code))
+
+
+class _Db(sqlite3.Connection):
+    """_txn의 연결. 커밋 뒤 알릴 헤드 주제를 모은다(_update)."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.heads: dict[str, None] = {}
 
 
 class _ChatUnavailable(ApiError):
@@ -276,7 +302,8 @@ class JobService:
                  consent: Callable[[str, str, dict], bool], pusher: Callable[[dict], dict],
                  guest_tool: Callable[[dict], dict], clock: Callable[[], float] = time.time,
                  readiness: Callable[[], dict] | None = None, chat=None, admin=None,
-                 library: Callable[[], dict] | None = None):
+                 library: Callable[[], dict] | None = None, base_sync: Callable[..., str] | None = None,
+                 notify: Callable[[str], None] | None = None):
         self.db_path = Path(db_path)
         self.connector = connector
         self.targets = targets
@@ -292,6 +319,11 @@ class JobService:
         # library()는 팀장 도구 library op에 싣는 라이브러리·부여 현황(dict)이다. 둘 다 없으면 그 기능만 빠진다.
         self.admin = admin
         self.library = library
+        # base_sync(target, busy)는 대상 public 발주 전에 작업 사본을 원격과 맞춘다(basesync.sync). notify(head_topic_id)는
+        # 짝인 작업의 표시 값이 바뀐 커밋 뒤에 잠금 밖에서 부른다. 둘 다 없으면 그 일만 빠진다.
+        self._base_sync = base_sync
+        self._notify = notify
+        self._thread = threading.local()              # 이 스레드가 쥔 잠금 수(depth)와 알릴 헤드 주제(heads)
         # 작업 사본 읽기(시험에서 바꿀 수 있다). 쓰기·네트워크는 하지 않는다.
         self.read_head = git.head
         self.read_changes = git.changes
@@ -317,6 +349,7 @@ class JobService:
             for name, kind in _COLUMNS:
                 if name not in present:
                     db.execute(f"ALTER TABLE studio_jobs ADD COLUMN {name} {kind}")
+            db.execute(_HEAD_INDEX)
             # 새 행은 언제나 runtime을 정해 넣으므로 비어 있는 develop 행은 이 열 이전의 격리 실행 작업이다.
             db.execute("UPDATE studio_jobs SET runtime='isolated' WHERE runtime IS NULL AND mode<>'chat'")
             for statement in _LEAD_SCHEMA:
@@ -403,7 +436,7 @@ class JobService:
 
     @contextmanager
     def _txn(self):
-        db = sqlite3.connect(self.db_path, timeout=30, isolation_level=None, check_same_thread=False)
+        db = sqlite3.connect(self.db_path, timeout=30, isolation_level=None, check_same_thread=False, factory=_Db)
         db.row_factory = sqlite3.Row
         try:
             db.execute("BEGIN IMMEDIATE")
@@ -415,6 +448,29 @@ class JobService:
             db.execute("COMMIT")
         finally:
             db.close()
+        self._announce(db.heads)
+
+    def _announce(self, heads=()) -> None:
+        """커밋된 변화를 그 헤드 주제로 알린다. 이 스레드가 작업 잠금을 쥐고 있으면 모아 두었다가 모두 놓은 뒤 주제마다 한 번
+        부른다. 알림 실패는 작업 처리를 막지 않는다."""
+        held = self._thread
+        held.heads = {**getattr(held, "heads", {}), **dict.fromkeys(heads)}
+        if getattr(held, "depth", 0) or not held.heads:
+            return
+        waiting, held.heads = held.heads, {}
+        for head_topic_id in waiting if self._notify is not None else ():
+            try:
+                self._notify(head_topic_id)
+            except Exception:
+                pass
+
+    @contextmanager
+    def _holding(self):
+        self._thread.depth = getattr(self._thread, "depth", 0) + 1
+        try:
+            yield
+        finally:
+            self._thread.depth -= 1
 
     @contextmanager
     def _lock(self, *key):
@@ -422,10 +478,11 @@ class JobService:
         쓰는 쪽이 없어지면 표에서 지운다(없는 job_id 요청이 표에 영구히 남지 않게)."""
         entry = self._enter(key)
         try:
-            with entry[0]:
+            with entry[0], self._holding():
                 yield
         finally:
             self._leave(key, entry)
+            self._announce()
 
     @contextmanager
     def _try_lock(self, *key):
@@ -433,11 +490,13 @@ class JobService:
         entry = self._enter(key)
         got = entry[0].acquire(blocking=False)
         try:
-            yield got
+            with self._holding() if got else nullcontext():
+                yield got
         finally:
             if got:
                 entry[0].release()
             self._leave(key, entry)
+            self._announce()
 
     def _enter(self, key: tuple) -> list:
         require(all(isinstance(part, str) for part in key))
@@ -471,14 +530,23 @@ class JobService:
         return job
 
     def _update(self, db, job, **values):
+        if "archived" in values or values.get("state") == "cancelled":
+            values = dict(values, **_UNPAIRED)        # 보관·취소하면 헤드 주제와의 짝이 풀린다(보관을 풀어도 돌아오지 않는다)
         values.setdefault("updated_at", _iso(self.clock()))
         for key in ("paths", "approval", "consumed", "last_push", "commands", "scope", "applies", "recommendation",
-                    "proposals", "relays", "seqmap", "decisions", "tabmaps"):
+                    "proposals", "relays", "seqmap", "decisions", "tabmaps", "head_view"):
             if key in values and values[key] is not None:
                 values[key] = json.dumps(values[key], sort_keys=True)
+        watched = [k for k in _HEAD_WATCHED if k in values]
+        before = db.execute(f"SELECT {','.join(_HEAD_WATCHED)} FROM studio_jobs WHERE server_id=? AND job_id=?",
+                            (job["server_id"], job["job_id"])).fetchone() if watched else None
         sets = ",".join(f"{k}=?" for k in values)
         db.execute(f"UPDATE studio_jobs SET {sets} WHERE server_id=? AND job_id=?",
                    (*values.values(), job["server_id"], job["job_id"]))
+        if before is not None and any(before[k] != values[k] for k in watched):
+            # 짝이 풀리면 풀리기 전의 헤드 주제로 알린다.
+            heads = (before["head_topic_id"], values.get("head_topic_id"))
+            db.heads.update(dict.fromkeys(h for h in heads if h is not None))
 
     def _by_request(self, server_id, request_id):
         with self._txn() as db:
@@ -517,6 +585,56 @@ class JobService:
         if keys:
             require(JobService.linked_job(db, topic_id) is None, 409)
             db.execute("DELETE FROM studio_chat_topics WHERE topic_id=?", (topic_id,))
+
+    # 아래 넷은 linked_job처럼 채팅 저장소의 연결로 이벤트 루프 스레드에서 돈다. 작업 행만 읽고 쓰며 _txn·연결부를 쓰지 않는다.
+
+    @staticmethod
+    def _heads_ready(db) -> bool:
+        """표와 head_topic_id 열이 있는지. 개발 작업 서비스를 붙인 적이 없는 DB에는 없다."""
+        return any(row[1] == "head_topic_id" for row in db.execute("PRAGMA table_info(studio_jobs)"))
+
+    @staticmethod
+    def _head_views(db, where: str, params=()) -> list[dict]:
+        if not JobService._heads_ready(db):
+            return []
+        columns = ("job_id", "topic_id", "title", "lead", "state", "push_state", "archived", "head_view", "head_hold",
+                   "head_topic_id")
+        # 조건은 짝 색인(_HEAD_INDEX)과 같아야 색인으로 찾는다.
+        rows = [dict(zip(columns, row)) for row in db.execute(
+            f"SELECT {','.join(columns)} FROM studio_jobs WHERE {where} AND archived=0 AND state<>'cancelled'", params)]
+        return [dict(row, **shown) for row in rows if (shown := headlink.view(row)) is not None]
+
+    @staticmethod
+    def head_view(db, head_topic_id: str) -> dict | None:
+        """이 헤드 주제와 짝인 작업의 화면 값. 짝이 없거나 화면에 보이지 않는 작업(headlink.view)이면 None."""
+        found = JobService._head_views(db, "head_topic_id=?", (head_topic_id,))
+        return {k: found[0][k] for k in ("job_id", "topic_id", "title", "lead", "attention", "stage", "status",
+                                         "hold")} if found else None
+
+    @staticmethod
+    def head_waits(db) -> list[str]:
+        """짝인 작업이 사용자 결정을 기다리는 헤드 주제들. 팀장 대화 주제가 지워진 짝은 주제 응답에 보이지 않으므로(dev_link가
+        null) 여기서도 세지 않는다."""
+        rows = [row for row in JobService._head_views(db, "head_topic_id IS NOT NULL") if row["attention"] is not None]
+        if rows and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='topics'").fetchone():
+            rows = [row for row in rows if db.execute("SELECT 1 FROM topics WHERE id=?", (row["topic_id"],)).fetchone()]
+        return [row["head_topic_id"] for row in rows]
+
+    @staticmethod
+    def _unpair_topics(db, where: str, params) -> None:
+        if JobService._heads_ready(db):
+            db.execute(f"UPDATE studio_jobs SET {','.join(f'{k}=NULL' for k in _UNPAIRED)} WHERE {where}", params)
+
+    @staticmethod
+    def unlink_head(db, head_topic_id: str) -> None:
+        """헤드 주제를 지우는 트랜잭션 안에서 짝을 푼다. 작업과 팀장 대화는 남는다."""
+        JobService._unpair_topics(db, "head_topic_id=?", (head_topic_id,))
+
+    @staticmethod
+    def unlink_head_project(db, project_id: str) -> None:
+        """프로젝트를 지우는 트랜잭션 안에서, 주제가 지워지기 전에 그 프로젝트의 주제와 맺은 짝을 모두 푼다."""
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='topics'").fetchone():
+            JobService._unpair_topics(db, "head_topic_id IN (SELECT id FROM topics WHERE project_id=?)", (project_id,))
 
     def _check_delete_snapshot(self, session, snapshot=None):
         snap = snapshot if snapshot is not None else self._port("snapshot", session)
@@ -987,10 +1105,11 @@ class JobService:
             return self._create_as(job["mode"], caller, body, job)
         return {"job": self._job(job)}
 
-    def _create_lead(self, caller, body, existing):
+    def _create_lead(self, caller, body, existing, head=None):
         """개발팀장 작업: 행 → 팀장과의 주제 하나(open) → 역할 안내를 붙인 첫 요청 한 번(send).
 
         Paseo 세션은 팀장이 hejo_devroom order로 발주할 때 만든다. 끊긴 단계부터만 다시 한다.
+        head(헤드 주제 id, 사용자 글 id)가 있으면 행을 만드는 트랜잭션에서 그 주제와 짝짓는다(head_start).
         """
         targets = self._targets()
         authorize(caller, None, "create", body, targets, mode="lead")
@@ -1024,11 +1143,13 @@ class JobService:
                                     body["prompt"].strip()[:PREVIEW], body.get("model"), body.get("reasoning"),
                                     json.dumps(list(paths)), base, _iso(self.clock()), body["developer"]))
                         job = self._row(db, caller.server_id, job_id=job_id)
+                        if head is not None:
+                            job = self._pair(db, job, *head)
             require(job["digest"] == digest, 409)
             if job["mode"] != "lead":
                 redirect = True
             elif job["state"] == "active" and not job["started"]:
-                job = self._start_lead(job, body)
+                job = self._start_lead(job, body) if head is None else self._start_head(job, body, *head)
         if redirect:
             return self._create_as(job["mode"], caller, body, job)
         return {"job": self._job(job)}
@@ -1049,6 +1170,196 @@ class JobService:
         with self._txn() as db:
             self._update(db, job, started=1)
             return self._row(db, job["server_id"], job_id=job["job_id"])
+
+    # ---- 헤드 주제와의 짝(계약 6절 **헤드 주제와의 짝**) ----
+    # 헤드 도구의 dev_list·dev_start·dev_tell이 조립부를 거쳐 부른다. 생성·전달·다시 열기는 개발실 명령과 같은 경로이고,
+    # 시작 선택·질문 답·검토 선택·푸시·부여는 여기에 없다(사용자가 카드로만 한다).
+
+    @staticmethod
+    def _head_key(server_id, head_topic_id, origin_key, *more) -> str:
+        """헤드가 답하는 사용자 글 하나의 요청 id. 같은 글의 재시도는 같은 값이다."""
+        require(all(isinstance(v, str) and v for v in (server_id, head_topic_id, origin_key)))
+        return "head_" + _sha([server_id, head_topic_id, origin_key, *more])[:40]
+
+    def _paired(self, db, server_id, head_topic_id) -> dict | None:
+        row = db.execute("""SELECT job_id FROM studio_jobs WHERE head_topic_id=? AND server_id=? AND archived=0
+            AND state<>'cancelled'""", (head_topic_id, server_id)).fetchone()
+        return self._row(db, server_id, job_id=row["job_id"]) if row is not None else None
+
+    def _pair(self, db, job, head_topic_id, origin_key) -> dict:
+        """1:1 확인과 기록(부르는 쪽의 트랜잭션 안). 어느 한쪽이라도 다른 짝이 있으면 409다. 이미 이 짝이면 이번 글만 적는다."""
+        other = self._paired(db, job["server_id"], head_topic_id)
+        require(job["head_topic_id"] in (None, head_topic_id)
+                and (other is None or other["job_id"] == job["job_id"]), 409)
+        self._update(db, job, head_topic_id=head_topic_id, head_origin=origin_key)
+        return self._row(db, job["server_id"], job_id=job["job_id"])
+
+    def _start_head(self, job, body, head_topic_id, origin_key):
+        """헤드가 맡긴 작업의 첫 전달. 확실히 실패했으면 짝을 풀고, 결과를 모르면 짝을 남겨 다음 요청이 바로잡게 한다."""
+        with self._lock("job", job["server_id"], job["job_id"]):
+            with self._txn() as db:
+                current = self._row(db, job["server_id"], job_id=job["job_id"])
+                require(current is not None and current["state"] == "active" and not current["archived"], 409)
+                job = self._pair(db, current, head_topic_id, origin_key)
+        try:
+            return self._start_lead(job, body)
+        except Exception as exc:
+            with self._txn() as db:
+                job = self._row(db, job["server_id"], job_id=job["job_id"])
+            require(job is not None, 409)
+            if job["topic_id"] is not None:
+                if self._delivered(job):               # 확인하지 못하면 503이고 짝은 남는다
+                    return self._mark_started(job)
+                if not isinstance(exc, ApiError) or isinstance(exc, _ChatUnavailable):
+                    raise _ChatUnavailable() from None  # 시간 초과 등: 글이 뒤늦게 저장될 수 있다
+            self._unpair_unstarted(job)
+            raise exc if isinstance(exc, ApiError) else _ChatUnavailable() from None
+
+    def _delivered(self, job) -> bool:
+        found = self._chat("delivered", job["topic_id"], self._message_id(job["server_id"], "create", job["request_id"]))
+        if not isinstance(found, bool):
+            raise _ChatUnavailable()
+        return found
+
+    def _mark_started(self, job) -> dict:
+        with self._txn() as db:
+            self._update(db, job, started=1)
+            job = self._row(db, job["server_id"], job_id=job["job_id"])
+        require(job is not None, 409)
+        return job
+
+    def _unpair_unstarted(self, job) -> dict | None:
+        """첫 전달이 실패한 작업의 짝을 푼다. 읽은 뒤 바뀌었으면(다시 보내는 중 등) 풀지 않고 지금 행을 돌려준다."""
+        with self._lock("job", job["server_id"], job["job_id"]):
+            with self._txn() as db:
+                current = self._row(db, job["server_id"], job_id=job["job_id"])
+                if current is None:
+                    return None
+                if current["started"] or current["updated_at"] != job["updated_at"]:
+                    return current
+                self._update(db, current, **_UNPAIRED)
+        return None
+
+    def _settle_start(self, job) -> dict | None:
+        """첫 전달의 결과를 모르는 짝을 확인한다. 갔으면 시작된 새 행, 기다릴 시간이 지나도록 안 갔으면 짝을 풀고 None,
+        아직 모르면 그대로 돌려준다. 확인하지 못하면 503이다."""
+        if job["started"]:
+            return job
+        if job["topic_id"] is not None and self._delivered(job):
+            return self._mark_started(job)
+        # 짝을 적거나 다시 보낼 때마다 updated_at이 새로워지므로 마지막 시도부터 기다린다.
+        if self.clock() - (flows.instant(job["updated_at"]) or 0) < HEAD_START_WAIT:
+            return job
+        return self._unpair_unstarted(job)
+
+    def head_jobs(self, server_id: str, head_topic_id: str) -> list[dict]:
+        """이 헤드 주제의 짝 하나, 없으면 짝으로 삼을 수 있는 작업들(최근 것부터)."""
+        with self._txn() as db:
+            job = self._paired(db, server_id, head_topic_id)
+        job = self._settle_start(job) if job is not None else None
+        if job is not None:
+            return [self._head_row(job, True)]
+        with self._txn() as db:
+            rows = db.execute("""SELECT job_id FROM studio_jobs WHERE server_id=? AND mode='lead' AND target=?
+                AND head_topic_id IS NULL AND archived=0 AND state<>'cancelled' AND started=1
+                ORDER BY updated_at DESC, job_id LIMIT ?""", (server_id, HEAD_TARGET, HEAD_CANDIDATES)).fetchall()
+            jobs = [self._row(db, server_id, job_id=r["job_id"]) for r in rows]
+        return [self._head_row(job, False) for job in jobs]
+
+    def _head_row(self, job, linked: bool) -> dict:
+        shown = headlink.values(job)
+        return dict(topic_id=job["topic_id"], title=job["title"], state=self._live(job)["state"],
+                    attention=shown["attention"], stage=shown["stage"], status=shown["status"],
+                    hold=headlink.HOLD_TEXT.get(shown["hold"]), updated_at=job["updated_at"], linked=linked)
+
+    def head_start(self, server_id: str, *, head_profile: str, head_topic_id: str, origin_key: str, title: str,
+                   instruction: str) -> dict:
+        """짝이 없는 헤드 주제에서 지정된 팀장의 작업 하나를 만들어 짝짓는다. 같은 글의 같은 요청은 처음 결과를 돌려준다."""
+        key = self._head_key(server_id, head_topic_id, origin_key)
+        prompt = leads.from_head(instruction)
+        require(prompt is not None)
+        with self._txn() as db:
+            existing = self._row(db, server_id, request_id=key)
+            if existing is None:
+                require(self._paired(db, server_id, head_topic_id) is None, 409)
+                # 같은 글로 이미 다른 작업에 지시했다.
+                require(db.execute("SELECT 1 FROM studio_jobs WHERE server_id=? AND (head_origin=? OR instr(commands, ?))",
+                                   (server_id, origin_key, key)).fetchone() is None, 409)
+        if existing is None:
+            found = self._lead_info(server_id, refresh=True)
+            require(found is not None, 403)
+            developer, state = found["profile"], self.readiness()["state"]
+            if state != "ready":
+                raise ApiError(503, "studio_unavailable", "개발실 연결을 확인하세요.", {"reason": state})
+        else:
+            developer = existing["lead"]
+        body = dict(command="create", request_id=key, developer=developer, beneficiary=head_profile, target=HEAD_TARGET,
+                    title=title, prompt=prompt)
+        check_shape("create", body)
+        require(existing is None or existing["digest"] == self._digest(body), 409)
+        if existing is None or not existing["started"]:
+            self._create_lead(Caller(server_id, frozenset({developer})), body, existing, head=(head_topic_id, origin_key))
+            existing = self._by_request(server_id, key)
+            require(existing is not None and existing["started"], 409)
+        return {"topic_id": existing["topic_id"], "title": title.strip(), "created": True}
+
+    def head_tell(self, server_id: str, *, head_profile: str, head_topic_id: str, origin_key: str, instruction: str,
+                  topic_id: str | None = None) -> dict:
+        """짝인 작업(짝이 없으면 topic_id로 고른 작업을 짝으로 삼아)의 팀장에게 지시를 보낸다. 완료된 작업은 다시 연다."""
+        key = self._head_key(server_id, head_topic_id, origin_key)
+        reopen = self._head_key(server_id, head_topic_id, origin_key, "reopen")
+        text = leads.from_head(instruction)
+        require(text is not None and (topic_id is None or isinstance(topic_id, str)))
+        with self._txn() as db:
+            require(self._row(db, server_id, request_id=key) is None, 409)      # 같은 글로 이미 새 작업을 맡겼다
+            row = db.execute("SELECT job_id FROM studio_jobs WHERE server_id=? AND instr(commands, ?)",
+                             (server_id, key)).fetchone()
+            job = self._row(db, server_id, job_id=row["job_id"]) if row is not None else None
+        sent = False
+        if job is not None:
+            # 같은 글의 재시도다. 내용이 다르면 다시 열기 전에 거절한다(지문은 _cmd_message가 남긴 것과 같다).
+            digest = _sha(dict(command="message", job_id=job["job_id"], text=text, model=None, reasoning=None))
+            require(topic_id in (None, job["topic_id"]) and job["commands"][key]["digest"] == digest, 409)
+            sent = job["commands"][key]["status"] == "done"
+        if not sent:
+            job = self._head_target(server_id, head_topic_id, origin_key, topic_id)
+            caller = Caller(server_id, frozenset({job["developer"]}))
+            if job["state"] == "completed":
+                self.command(caller, dict(command="reopen", request_id=reopen, job_id=job["job_id"],
+                                          revision=job["revision"]))
+                job = self._load(caller, job["job_id"])
+            # 끝나지 않은 같은 요청은 그때의 revision으로만 다시 받는다(_replay).
+            revision = job["commands"].get(key, job)["revision"]
+            self.command(caller, dict(command="message", request_id=key, job_id=job["job_id"], revision=revision,
+                                      text=text))
+        return {"topic_id": job["topic_id"], "title": job["title"], "reopened": reopen in job["commands"]}
+
+    def _head_target(self, server_id, head_topic_id, origin_key, topic_id) -> dict:
+        """지시를 보낼 작업을 정하고 짝을 확인·기록한다."""
+        with self._txn() as db:
+            job = self._paired(db, server_id, head_topic_id)
+            paired = job is not None
+            if not paired:
+                require(topic_id is not None, 409)
+                row = db.execute("SELECT job_id FROM studio_jobs WHERE server_id=? AND mode='lead' AND topic_id=?",
+                                 (server_id, topic_id)).fetchone()
+                job = self._row(db, server_id, job_id=row["job_id"]) if row is not None else None
+        if paired:
+            require(topic_id in (None, job["topic_id"]), 409)
+            job = self._settle_start(job)
+            if job is None:
+                raise ApiError(409, "conflict", HEAD_START_LOST, {})
+            if not job["started"]:
+                raise _ChatUnavailable()
+        # 다른 헤드 주제의 짝은 시작 여부와 상관없이 409, 첫 전달이 실패한 작업은 없는 것과 같다.
+        require(job is not None and (job["started"] or job["head_topic_id"] is not None), 404)
+        with self._lock("job", server_id, job["job_id"]):
+            with self._txn() as db:
+                current = self._row(db, server_id, job_id=job["job_id"])
+                require(current is not None, 404)
+                require(not current["archived"] and current["state"] != "cancelled" and current["target"] == HEAD_TARGET,
+                        409)
+                return self._pair(db, current, head_topic_id, origin_key)
 
     def _check_model(self, models, model, reasoning):
         if model is None:
@@ -1396,8 +1707,7 @@ class JobService:
                     return current                    # 읽은 뒤 바뀐 행: 오래된 읽기 값은 버린다
                 if bool(current["archived"]) != value:
                     # updated_at은 그대로 둔다(목록 순서는 사용자의 명령으로만 바뀐다).
-                    db.execute("UPDATE studio_jobs SET archived=? WHERE server_id=? AND job_id=?",
-                               (int(value), job["server_id"], job["job_id"]))
+                    self._update(db, current, archived=int(value), updated_at=current["updated_at"])
                 return self._row(db, job["server_id"], job_id=job["job_id"])
 
     # ---- 상태를 바꾸는 명령 ----
@@ -1605,6 +1915,7 @@ class JobService:
             count = current["decisions"].get("reopened")
             count = count if type(count) is int else 0
             return dict(state="active", completed=0, push_state=None, approval=None,
+                        head_view=headlink.reopened(current),
                         decisions=dict(current["decisions"], reopened=count + 1))
 
         return self._mutate(caller, body, "reopen", None, values=values)
@@ -2051,12 +2362,13 @@ class JobService:
 
     # ---- 푸시 준비·재확인·실행 ----
 
-    def _others(self, db, job, checkout, targets):
-        rows = db.execute("""SELECT job_id, target FROM studio_jobs WHERE server_id=? AND job_id<>?
+    def _others(self, db, job, checkout, targets, *, live: bool = False):
+        rows = db.execute(f"""SELECT job_id, target FROM studio_jobs WHERE server_id=? AND job_id<>?
             AND state NOT IN ('completed','cancelled') AND archived=0 AND mode<>'chat'
-            AND NOT (mode='lead' AND session IS NULL)""",
+            AND NOT (mode='lead' AND session IS NULL){' AND session IS NOT NULL' if live else ''}""",
                           (job["server_id"], job["job_id"])).fetchall()
         # 대화 모드 작업과 발주 전 팀장 작업은 작업 사본을 쓰지 않으므로 같은 사본을 쓰는 다른 작업으로 세지 않는다.
+        # live면 세션이 있는 작업만 센다(발주 전 확인의 busy).
         result = []
         for row in rows:
             other = targets.get(row["target"])
@@ -2493,6 +2805,8 @@ class JobService:
 
         model은 Paseo 모델 id 문자열 또는 {provider, model, thinking}이다(thinking은 reasoning이 없을 때 쓴다).
         같은 값으로 다시 부르면(연결이 끊겨 세션이 아직 없을 때) 같은 키로만 다시 보낸다.
+        헤드 주제와 짝인 작업의 대상은 public뿐이다(403). 요청이 아니라 사정 때문에 멈추면 오류 상세의 hold에 사유 코드를
+        싣고 짝인 작업에는 적어 둔다.
         """
         job = self._lead_job(job_id, live=True)
         title = leads.title_of(title)
@@ -2512,67 +2826,15 @@ class JobService:
                            reasoning=reasoning))
         with self._lock("job", job["server_id"], job["job_id"]):
             job = self._lead_job(job_id, live=True)
+            require(job["head_topic_id"] is None or target == HEAD_TARGET, 403)
             require(job["state"] != "paused", 409)
             require(job["session"] is None and job["order_digest"] in (None, digest), 409)
-            readiness = self.readiness()
-            if readiness["state"] != "ready":
-                raise ApiError(503, "studio_unavailable", "개발실 연결을 확인하세요.", {"reason": readiness["state"]})
-            targets = self._targets()
-            require(target in targets, 403)
-            checkout, branch, paths = self._target(targets, target)
-            require(os.path.isdir(checkout), 503)
-            models = self._catalog()
-            require(models, 503)
-            self._check_model(models, model, reasoning)
-            base = self.read_head(checkout, branch)
-            restore = None
-            with self._txn() as db:
-                current = self._row(db, job["server_id"], job_id=job["job_id"])
-                values = dict(order_digest=digest)
-                if "ordered_at" not in current["decisions"]:
-                    # 발주 시각. 이보다 이른 Paseo 기록은 팀장에게 Paseo 앱 직접 지시로 알리지 않는다.
-                    values["decisions"] = dict(current["decisions"], ordered_at=self.clock())
-                if current["order_digest"] is None:
-                    # 세션 생성이 실패하면 이 값으로 되돌려 고친 요청서로 다시 발주할 수 있게 한다.
-                    restore = {k: current[k] for k in ("title", "target", "beneficiary", "paths", "base", "model",
-                                                       "reasoning")}
-                    values.update(title=title, target=target, beneficiary=beneficiary, paths=list(paths),
-                                  base=base, model=model, reasoning=reasoning)
-                self._update(db, current, **values)
-                job = self._row(db, job["server_id"], job_id=job["job_id"])
-            # 작업 공간·세션 생성 키는 작업의 request_id라 몇 번을 다시 불러도 작업 공간·세션은 하나다(응답이 끊겨 이미
-            # 만들어졌으면 같은 키로 그것을 찾는다. 그때 첫 요청은 처음 보낸 것 그대로다). 발주마다 새 작업 공간이다.
-            definite = False
             try:
-                fn = getattr(self.connector, "ensure_workspace_session", None)
-                require(fn is not None, 503)
-                result = fn(job["request_id"], cwd=checkout, title=job["title"], model=job["model"],
-                            reasoning=job["reasoning"], prompt=brief,
-                            message_id=self._lead_message_id(job["server_id"], "order", job["job_id"]))
-            except ApiError:
+                result = self._order(job, digest, title=title, target=target, beneficiary=beneficiary, brief=brief,
+                                     model=model, reasoning=reasoning)
+            except ApiError as exc:
+                self._hold(job, exc.details)
                 raise
-            except PaseoUnavailable as exc:
-                definite = _creation_failed(exc)
-                raise _unavailable() from None
-            except (ValueError, TypeError):
-                definite = True                       # 연결 전 입력 검사에서 막혔다
-                raise _unavailable() from None
-            except Exception:
-                raise _unavailable() from None
-            finally:
-                if definite and restore is not None:
-                    # 세션이 만들어지지 않았음이 확실할 때만 되돌린다: 고친 요청서·대상으로 다시 발주할 수 있다.
-                    # 결과 불명(응답 유실·시간 초과·연결 끊김)이면 지문을 남겨 같은 본문 재시도만 받는다(다른 본문 409).
-                    with self._txn() as db:
-                        current = self._row(db, job["server_id"], job_id=job["job_id"])
-                        if current is not None and current["session"] is None and current["order_digest"] == digest:
-                            self._update(db, current, order_digest=None, **restore)
-            require(_created(result), 503)
-            with self._txn() as db:
-                current = self._row(db, job["server_id"], job_id=job["job_id"])
-                require(current["session"] in (None, result["session"])
-                        and current["workspace"] in (None, result["workspace"]), 503)
-                self._update(db, current, session=result["session"], workspace=result["workspace"])
         out = dict(self.lead_status(job_id), ordered_now=True)
         if result.get("created") is False:
             # 같은 생성 키의 세션이 이미 있었다: 그 세션의 첫 요청은 처음 보낸 요청서다(이번 요청서는 보내지 않았다).
@@ -2580,6 +2842,96 @@ class JobService:
                        note="이 작업의 Paseo 세션이 이미 있어 처음 보낸 요청서로 발주된 상태예요. 이번 요청서는 보내지 "
                             "않았어요. 더 알릴 것은 tell로 보내세요.")
         return out
+
+    def _order(self, job, digest, *, target, **values) -> dict:
+        """발주 준비를 확인하고 작업 공간·세션을 연다(작업 잠금 안). 연결부의 생성 결과를 돌려준다."""
+        readiness = self.readiness()
+        if readiness["state"] != "ready":
+            raise _held("not_ready", reason=readiness["state"])
+        targets = self._targets()
+        require(target in targets, 403)
+        checkout, branch, paths = self._target(targets, target)
+        if not os.path.isdir(checkout):
+            raise _held("not_ready")
+        models = self._catalog()
+        if not models:
+            raise _held("not_ready")
+        self._check_model(models, values["model"], values["reasoning"])
+        if target != HEAD_TARGET:
+            return self._open_order(job, digest, checkout, branch, paths, target=target, **values)
+        # 확인부터 작업 공간을 여는 데까지 대상 사본마다 하나만 돈다. 잠금 순서는 작업 → 대상 사본이고 여기서만 잡는다.
+        with self._lock("checkout", job["server_id"], checkout):
+            if self._base_sync is not None:
+                with self._txn() as db:
+                    busy = bool(self._others(db, job, checkout, targets, live=True))
+                _call(self._base_sync, targets[target], busy)
+            return self._open_order(job, digest, checkout, branch, paths, target=target, **values)
+
+    def _open_order(self, job, digest, checkout, branch, paths, *, title, target, beneficiary, brief, model,
+                    reasoning) -> dict:
+        base = self.read_head(checkout, branch)
+        restore = None
+        with self._txn() as db:
+            current = self._row(db, job["server_id"], job_id=job["job_id"])
+            values = dict(order_digest=digest)
+            if "ordered_at" not in current["decisions"]:
+                # 발주 시각. 이보다 이른 Paseo 기록은 팀장에게 Paseo 앱 직접 지시로 알리지 않는다.
+                values["decisions"] = dict(current["decisions"], ordered_at=self.clock())
+            if current["order_digest"] is None:
+                # 세션 생성이 실패하면 이 값으로 되돌려 고친 요청서로 다시 발주할 수 있게 한다.
+                restore = {k: current[k] for k in ("title", "target", "beneficiary", "paths", "base", "model",
+                                                   "reasoning")}
+                values.update(title=title, target=target, beneficiary=beneficiary, paths=list(paths),
+                              base=base, model=model, reasoning=reasoning)
+            self._update(db, current, **values)
+            job = self._row(db, job["server_id"], job_id=job["job_id"])
+        # 작업 공간·세션 생성 키는 작업의 request_id라 몇 번을 다시 불러도 작업 공간·세션은 하나다(응답이 끊겨 이미
+        # 만들어졌으면 같은 키로 그것을 찾는다. 그때 첫 요청은 처음 보낸 것 그대로다). 발주마다 새 작업 공간이다.
+        definite = False
+        try:
+            fn = getattr(self.connector, "ensure_workspace_session", None)
+            require(fn is not None, 503)
+            result = fn(job["request_id"], cwd=checkout, title=job["title"], model=job["model"],
+                        reasoning=job["reasoning"], prompt=brief,
+                        message_id=self._lead_message_id(job["server_id"], "order", job["job_id"]))
+        except ApiError:
+            raise
+        except PaseoUnavailable as exc:
+            definite = _creation_failed(exc)
+            raise (_held("order_failed") if definite else _unavailable()) from None
+        except (ValueError, TypeError):
+            definite = True                           # 연결 전 입력 검사에서 막혔다
+            raise _held("order_failed") from None
+        except Exception:
+            raise _unavailable() from None
+        finally:
+            if definite and restore is not None:
+                # 세션이 만들어지지 않았음이 확실할 때만 되돌린다: 고친 요청서·대상으로 다시 발주할 수 있다.
+                # 결과 불명(응답 유실·시간 초과·연결 끊김)이면 지문을 남겨 같은 본문 재시도만 받는다(다른 본문 409).
+                with self._txn() as db:
+                    current = self._row(db, job["server_id"], job_id=job["job_id"])
+                    if current is not None and current["session"] is None and current["order_digest"] == digest:
+                        self._update(db, current, order_digest=None, **restore)
+        require(_created(result), 503)
+        with self._txn() as db:
+            current = self._row(db, job["server_id"], job_id=job["job_id"])
+            require(current["session"] in (None, result["session"])
+                    and current["workspace"] in (None, result["workspace"]), 503)
+            self._update(db, current, session=result["session"], workspace=result["workspace"], head_hold=None)
+        return result
+
+    def _hold(self, job, details) -> None:
+        """발주가 멈춘 사유를 짝인 작업에 적는다(revision·updated_at은 그대로). 적지 못해도 원래 오류를 막지 않는다."""
+        code = details.get("hold") if isinstance(details, dict) else None
+        if code not in headlink.HOLD_TEXT:
+            return
+        try:
+            with self._txn() as db:
+                current = self._row(db, job["server_id"], job_id=job["job_id"])
+                if current is not None and current["head_topic_id"] is not None:
+                    self._update(db, current, head_hold=code, updated_at=current["updated_at"])
+        except Exception:
+            pass
 
     def lead_status(self, job_id: str) -> dict:
         """상태·흐름 요약·주의 필요·대기 질문·마지막 보고·변경 파일·푸시 준비·추천·제안. 경로 값은 싣지 않는다."""
@@ -2609,7 +2961,8 @@ class JobService:
             changes={"files": list(changes["files"])[:100], "commits": len(changes["commits"])},
             push={"ready": shown["attention"] == "push", "can_prepare": "prepare_push" in shown["capabilities"],
                   "state": job["push_state"] or (flow or {}).get("push_state")},
-            recommendation=shown["recommendation"], proposals=shown["proposals"])
+            recommendation=shown["recommendation"], proposals=shown["proposals"],
+            hold=headlink.HOLD_TEXT.get(job["head_hold"]))
         return self._clean(job, result)
 
     def lead_read(self, job_id: str, limit: int = 20) -> dict:
@@ -2794,6 +3147,8 @@ class JobService:
             if "ordered_at" not in job["decisions"]:
                 job = self._prime(job)
         notes = {"calls": {}, "reviews": {}, "failed": None, "silent": []}
+        if job["head_topic_id"] is not None and job["state"] != "completed":
+            self._watch_head(job, notes)
         found = self._events(job, notes)
         self._remember(job, notes)
         events = [(k, t) for k, t in found if k not in job["relays"]]
@@ -2818,6 +3173,28 @@ class JobService:
                                (json.dumps(relays, sort_keys=True), server_id, job_id))
             sent += 1
         return sent
+
+    def _watch_head(self, job, notes: dict) -> None:
+        """짝인 작업의 표시 값을 다시 계산해 바뀌었을 때만 행에 적는다(updated_at·revision은 그대로, head_hold는 건드리지 않는다).
+        연결부를 읽지 못했으면 적어 둔 값을 둔다. 읽은 화면은 notes["seen"]에 남겨 이번 주기의 사건 판정이 함께 쓴다."""
+        view = self._live(job)
+        shown = self._render(view, [])
+        if job["session"]:
+            notes["seen"] = (view, shown)
+            if view["state"] == "unknown" or not all(view["read_ok"].values()):
+                return
+        found = headlink.progress(shown, view["state"])
+        with self._try_lock("job", job["server_id"], job["job_id"]) as got:
+            if not got:
+                return                                 # 명령이 작업을 쥐고 있다: 다음 주기에 다시 본다
+            with self._txn() as db:
+                current = self._row(db, job["server_id"], job_id=job["job_id"])
+                # 읽은 뒤 바뀐 행에는 옛 값을 적지 않는다.
+                if current is None or any(current[k] != job[k] for k in ("revision", "state", "session",
+                                                                        "head_topic_id")):
+                    return
+                if headlink.stored(current) != found:
+                    self._update(db, current, head_view=found, updated_at=current["updated_at"])
 
     def _events(self, job, notes: dict | None = None) -> list[tuple[str, str]]:
         """이 작업의 지금 사건들(사건 키, 알림 글). 키가 같으면 같은 사건이다.
@@ -2849,8 +3226,11 @@ class JobService:
         return events
 
     def _session_events(self, job, notes: dict | None = None) -> list[tuple[str, str]]:
-        view = self._live(job)
-        shown = self._render(view, [])
+        if notes is not None and "seen" in notes:
+            view, shown = notes["seen"]
+        else:
+            view = self._live(job)
+            shown = self._render(view, [])
         events = []
         flow = shown["flow"]
         try:

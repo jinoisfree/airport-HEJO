@@ -795,6 +795,16 @@ class ConnectorP(Protocol):
         ...
 
 
+class DevP(Protocol):
+    """개발 작업 서비스의 헤드 쪽 어댑터(조립이 만든다). 행에는 `flight`가 붙어 있다. 거절은 `errors.ApiError`."""
+
+    def jobs(self, head_topic_id: str) -> list[dict[str, Any]]: ...
+    def start(self, *, head_profile: str, head_topic_id: str, origin_key: str, title: str,
+              instruction: str) -> dict[str, Any]: ...
+    def tell(self, *, head_profile: str, head_topic_id: str, origin_key: str, instruction: str,
+             topic_id: str | None = None) -> dict[str, Any]: ...
+
+
 class FileStoreP(Protocol):
     """`files.HeadFiles(mem, root, private_root)`: 헤드 저장소의 디스크 쪽. `root`는 저장소 폴더, `private_root`는 플러그인 개인
     폴더(`$HERMES_HOME/hejo_app`, 이 안의 경로는 `save`가 거절한다)."""
@@ -887,5 +897,8 @@ class RelayP(Protocol):
 #   files       → rows: [{"file_id","name","mime","size","source":"upload"|"head","created_at"}] (경로 없음)
 #   file_save   → {path, name?}  rows: [파일 행 하나]
 #   file_delete → {file_id}      rows: [{"file_id","status":"deleted"}]
+#   dev_list  → {}  rows: [{"topic_id","flight","title","state","attention","stage","status","hold":문장|null,"updated_at","linked":bool}]
+#   dev_start → {title, instruction}      rows: [{"topic_id","flight","title","created":bool}]
+#   dev_tell  → {instruction, topic_id?}  rows: [{"topic_id","flight","title","reopened":bool}] (topic_id는 팀장 대화 주제)
 #   note    → rows: [{"memory_id","kind","line"}]
 #   forget  → rows: [{"memory_id","status":"removed"}]

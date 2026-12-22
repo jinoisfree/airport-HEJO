@@ -19,6 +19,8 @@ RELAY_PREFIX = "[개발 진행 알림]"
 # 첫 전달의 역할 안내와 사용자 요청 사이 구분. 타임라인에서는 안내를 떼고 요청만 보인다.
 GUIDE_HEAD = "[개발팀장 안내]"
 REQUEST_HEAD = "[사용자 요청]"
+# 헤드가 사용자 대신 쓴 지시의 첫 줄. 이 줄이 있으면 채팅 관리 입력(설정 확인·예약 확인 등 한 줄 문구)으로 읽히지 않는다.
+HEAD_MARK = "[헤드가 대신 쓴 지시]"
 METHODS = ("solo", "parallel", "cross")
 BUILDS = ("single", "parallel")
 PROVIDERS = ("claude", "codex")
@@ -42,6 +44,7 @@ def lead_guide() -> str:
         "1. 요청을 이해하고 필요한 것만 짧게 되물은 뒤 요청서(brief)를 씁니다.",
         "2. 발주 전에 hejo_devroom의 library·history로 이미 있거나 진행 중인 비슷한 작업이 없는지 확인합니다.",
         "3. hejo_devroom의 order로 이 작업의 Paseo 세션에 한 번 발주합니다(제목, 대상 tool·skill·public, 결과를 쓸 직원, 요청서).",
+        "   HEJO 자체(앱·서버 플러그인)를 바꾸는 일은 대상 public으로 발주합니다.",
         "4. 진행은 status·read로 확인하고 사용자에게 쉬운 한국어로 짧게 설명합니다. 원문 대신 요약을 전합니다.",
         "5. 진행 방식(단독·병렬·교차)과 모델은 recommend로 이유와 함께 추천합니다. 추천은 카드에 미리 표시될 뿐입니다.",
         "6. 끝나면 라이브러리 등록·부여(grant)나 결과를 쓸 직원의 시험 과제(trial)를 propose로 제안합니다.",
@@ -54,6 +57,12 @@ def lead_guide() -> str:
 def first_delivery(prompt: str) -> str:
     """팀장에게 가는 첫 메시지: 역할 안내 + 사용자 요청."""
     return f"{lead_guide()}\n\n{REQUEST_HEAD}\n{prompt}"
+
+
+def from_head(instruction) -> str | None:
+    """헤드가 대신 쓴 지시를 팀장에게 보낼 글로. 비었거나 길이 한도를 넘으면 None."""
+    text = _text(instruction, TASK_CHARS)
+    return None if text is None else f"{HEAD_MARK}\n{text}"
 
 
 def strip_guide(text: str) -> str:
@@ -380,8 +389,9 @@ def lead_items(history, limit: int) -> list[tuple[str, dict]]:
                         at=at, origin=None)
         else:
             body = strip_guide(text) if user else text
-            item = dict(kind="lead_message", actor="user" if user else "lead", summary=headline(body, limit),
-                        call_id=None, status=None, text=body[:flows.TEXT_CHARS], card=None, at=at, origin=None)
+            item = dict(kind="lead_message", actor="user" if user else "lead",
+                        summary=headline(body.removeprefix(HEAD_MARK), limit), call_id=None, status=None,
+                        text=body[:flows.TEXT_CHARS], card=None, at=at, origin=None)
         result.append((f"m:{message['seq']}", item))
     return result
 

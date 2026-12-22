@@ -70,6 +70,7 @@ from .runner import (
     SessionRef,
 )
 from .store import Store
+from .studio.development import JobService
 from .views import Views, approval_choices
 
 
@@ -674,6 +675,7 @@ class Service:
         files = [r["id"] for r in self.store.all(
             "SELECT a.id FROM attachments a JOIN topics t ON a.topic_id = t.id WHERE t.project_id = ?", (project_id,))]
         with self.store.txn():
+            JobService.unlink_head_project(self.store.conn, project_id)  # 주제들과 짝인 개발 작업을 푼다(주제 행이 지워지기 전에)
             topic_title.clear_project(self.store, project_id)  # 주제들의 제목 대기 표시(주제 행이 지워지기 전에)
             prefix = _start_key(project_id, "")
             self.store.run("DELETE FROM meta WHERE substr(key, 1, ?) = ?", (len(prefix), prefix))  # 시작 멱등 기록
@@ -1234,11 +1236,28 @@ class Service:
         rows = self.store.all(
             f"SELECT * FROM pending WHERE {' AND '.join(where)} ORDER BY created_at, seq LIMIT ?", (*params, PENDING_MAX_ITEMS + 1)
         )
-        # 고객 카드 대기 주제(계약 6절 `card_topics`): 허락·질문만 묻는 조회(`kind`)면 비운다
-        card_topics = [] if kind else status.pending_card_topics(self.store, query.get("project_id") or None, query.get("topic_id") or None)
+        # 고객 카드 대기·개발 결정 대기 주제(계약 6절 `card_topics`): 허락·질문만 묻는 조회(`kind`)면 비운다
+        card_topics = [] if kind else self._card_topics(query.get("project_id") or None, query.get("topic_id") or None)
         truncated = len(rows) > PENDING_MAX_ITEMS or len(card_topics) > PENDING_MAX_ITEMS
         items = [self.views.pending(r) for r in rows[:PENDING_MAX_ITEMS]]
         return {"items": items, "count": len(items), "truncated": truncated, "card_topics": card_topics[:PENDING_MAX_ITEMS]}
+
+    def _card_topics(self, project_id: str | None, topic_id: str | None) -> list[dict[str, str]]:
+        """고객 카드 대기 주제에 개발 결정 대기가 있는 헤드 주제를 합친다(보관 제외, 주제당 한 번, created_at·topic_id 오름차순, 자르기 전)."""
+        found = status.pending_card_topics(self.store, project_id, topic_id)
+        if self.views.dev_waits is None:
+            return found
+        try:
+            waiting = set(self.views.dev_waits())
+        except Exception as exc:  # 개발 쪽 읽기 실패가 기존 대기 목록을 막지 않는다
+            log.warning("개발 결정 대기 읽기 실패: %s", type(exc).__name__)
+            return found
+        for waiting_id in waiting - {c["topic_id"] for c in found}:
+            row = self.store.one("SELECT id, project_id, created_at FROM topics WHERE id = ? AND archived = 0", (waiting_id,))
+            if row is None or (project_id and row["project_id"] != project_id) or (topic_id and row["id"] != topic_id):
+                continue
+            found.append({"project_id": row["project_id"], "topic_id": row["id"], "created_at": row["created_at"]})
+        return sorted(found, key=lambda c: (c["created_at"], c["topic_id"]))
 
     async def respond_pending(self, pending_id: str, body: Any) -> dict[str, Any]:
         body = _require_object(body)

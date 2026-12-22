@@ -308,6 +308,37 @@ def test_service_errors_become_short_refusals_without_paths(status, code):
     assert "/private" not in out and JOB not in out
 
 
+HOLDS = {
+    "base_dirty": "작업 사본이 원격 main보다 뒤처졌는데 정리되지 않은 변경이 있습니다.",
+    "base_diverged": "작업 사본이 원격 main과 갈라졌습니다.",
+    "base_busy": "작업 사본이 원격 main보다 뒤처졌는데 다른 개발이 쓰는 중입니다.",
+    "base_branch": "작업 사본이 다른 브랜치에 있어 원격 main에 맞출 수 없습니다.",
+    "base_unreachable": "원격 main을 읽지 못했습니다.",
+    "not_ready": "AI 개발실 연결이 준비되지 않았습니다.",
+    "order_failed": "개발 세션을 열지 못했습니다.",
+}
+
+
+@pytest.mark.parametrize("hold", HOLDS)
+@pytest.mark.parametrize("status,code", [(409, "conflict"), (503, "studio_unavailable")])
+def test_order_hold_returns_the_table_sentence_and_code_only(hold, status, code):
+    """AC-24: 멈춤 사유 문장은 표에서 꺼낸다. 오류의 문장·상세에 든 경로와 작업 id는 나오지 않는다."""
+    error = ApiError(status, code, f"/private/example/{JOB} 뒤처짐", {"hold": hold, "path": "/private/example", "job_id": JOB})
+    out = DevroomOps(FakeJobs(error=error)).handle("lead1", SESSION, ORDER)
+    assert json.loads(out) == {"ok": False, "error": HOLDS[hold], "code": code, "hold": hold}
+    assert "/private" not in out and JOB not in out
+
+
+@pytest.mark.parametrize("details", [
+    None, {}, {"reason": "daemon_stopped"}, {"hold": None}, {"hold": "/private/example"}, {"hold": ["base_dirty"]},
+    {"hold": {"base_dirty": 1}}, {"hold": "BASE_DIRTY"}, "base_dirty",
+])
+def test_unknown_hold_keeps_the_existing_refusal(details):
+    plain = json.loads(DevroomOps(FakeJobs(error=ApiError(409, "conflict", "x", {}))).handle("lead1", SESSION, ORDER))
+    out = DevroomOps(FakeJobs(error=ApiError(409, "conflict", "/private/example", details))).handle("lead1", SESSION, ORDER)
+    assert json.loads(out) == plain and set(plain) == {"ok", "error", "code"}
+
+
 def test_unexpected_errors_are_hidden():
     out = DevroomOps(FakeJobs(error=OSError("/private/example/secret"))).handle("lead1", SESSION, {"op": "library"})
     assert json.loads(out)["ok"] is False and "/private" not in out

@@ -16,6 +16,7 @@ from typing import Any
 
 from ...constants import PROFILE_NAME_PATTERN
 from ...errors import ApiError
+from ..development.headlink import HOLD_TEXT
 
 # 로컬 개발실 호출자의 서버 id(api.py의 Caller(server_id="local")와 같다).
 LOCAL_SERVER_ID = "local"
@@ -286,10 +287,15 @@ _CODE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 
 
 def refuse_api(exc: ApiError) -> str:
-    """ApiError는 상태별 고정 문구와 오류 코드만 알린다(메시지·details에는 경로가 섞일 수 있다)."""
+    """ApiError는 상태별 고정 문구와 오류 코드만 알린다(메시지·details에는 경로가 섞일 수 있다).
+
+    예외 하나: details의 hold가 정해진 멈춤 사유 코드면 그 표의 문장과 코드를 알린다(오류의 문장은 옮기지 않는다)."""
     body: dict[str, Any] = {"ok": False, "error": _STATUS_MESSAGES.get(exc.status, "요청을 처리하지 못했습니다.")}
     if isinstance(exc.code, str) and _CODE.match(exc.code):
         body["code"] = exc.code
+    hold = exc.details.get("hold") if isinstance(exc.details, dict) else None
+    if isinstance(hold, str) and hold in HOLD_TEXT:
+        body.update(error=HOLD_TEXT[hold], hold=hold)
     return _dumps(body)
 
 

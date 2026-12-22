@@ -240,7 +240,8 @@ def _build_head(store: Store, runner: HermesRunner, clock: Clock, service: Servi
     head = Head(store, runner, clock, send=lambda request: service.head_desk.send(request), finance_lead=finance_lead,
                 post=lambda request: service.head_desk.report(request),
                 wake=lambda request: service.head_desk.wake(request),
-                guard_ready=guard_ready, wake_enter=wake_enter, wake_exit=wake_exit)
+                guard_ready=guard_ready, wake_enter=wake_enter, wake_exit=wake_exit,
+                dev=lambda: getattr(service, "head_dev", None))  # 개발 작업 서비스는 헤드보다 늦게 붙는다
     head.worker.admin = service.admin
     head.worker.internal_conflicts = service.internal_conflicts
     service.head_desk = HeadDesk(service, head)
@@ -401,10 +402,21 @@ def _attach_local_studio(runtime: Runtime) -> None:
     studio.execute = packages.execute
     from .studio.service import ServiceChat, StudioAdmin, build_jobs, studio_library
 
-    chat = runtime.service.studio_chat = ServiceChat(runtime.service)
-    jobs = runtime.service.studio_jobs = build_jobs(runtime.service.store.path, _local_studio_consent, chat=chat,
-                                                    admin=StudioAdmin(runtime.service, chat),
-                                                    library=studio_library(runtime.service, chat))
+    from .dev_announce import DevNotifier
+    from .head_dev import HeadDev
+    from .studio.development import JobService
+
+    service = runtime.service
+    store, views = service.store, service.views
+    chat = service.studio_chat = ServiceChat(service)
+    # 짝인 작업의 표시 값이 바뀌면 그 헤드 주제의 `topic.updated`를 서버의 이벤트 루프에서 낸다(계약 11.3절).
+    jobs = service.studio_jobs = build_jobs(store.path, _local_studio_consent, chat=chat,
+                                            admin=StudioAdmin(service, chat), library=studio_library(service, chat),
+                                            notify=DevNotifier(service.bus, views, lambda: chat.loop))
+    # 헤드 주제와 개발 작업의 짝(계약 5절 `Topic.dev_link`, 6절 `card_topics`): 주제 응답은 저장된 작업 행만 읽는다.
+    views.dev_links = lambda head_topic_id: JobService.head_view(store.conn, head_topic_id)
+    views.dev_waits = lambda: JobService.head_waits(store.conn)
+    service.head_dev = HeadDev(service)  # 헤드 도구의 dev_list·dev_start·dev_tell이 쓰는 창구
     # dev_lead 고용 뒤 지정된 팀장이 없으면 새 팀장으로 삼는다(계약 '개발팀장과 외주').
     runtime.service.on_hired = lambda template, profile: jobs.adopt_hired_lead("local", profile)
 

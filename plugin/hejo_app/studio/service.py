@@ -294,6 +294,15 @@ class ServiceChat:
         self._run(self.service.send_message, topic_id,
                   dict(text=text, to=[developer], client_message_id=client_message_id))
 
+    def _delivered(self, topic_id, client_message_id):
+        # 보낸 쪽 id는 글과 같은 트랜잭션에서 적힌다(`Service.send_message`). 있으면 그 글은 저장된 것이다.
+        return self.service.store.one("SELECT 1 FROM client_messages WHERE topic_id = ? AND client_message_id = ?",
+                                      (topic_id, client_message_id)) is not None
+
+    def delivered(self, topic_id: str, client_message_id: str) -> bool:
+        """그 주제에 그 보낸 쪽 id의 글이 저장됐는가. 전달이 시간 초과로 끊겼을 때 실제로 갔는지 확인한다. 읽지 못하면 예외다."""
+        return bool(self._run(self._delivered, topic_id, client_message_id))
+
     def interrupt(self, topic_id: str, developer: str) -> None:
         self._run(self.service.interrupt, topic_id, dict(profiles=[developer]))
 
@@ -371,7 +380,8 @@ def studio_library(service, chat):
     return read
 
 
-def build_jobs(db_path, consent, environ=None, *, chat=None, user_home=None, discovery=None, admin=None, library=None):
+def build_jobs(db_path, consent, environ=None, *, chat=None, user_home=None, discovery=None, admin=None, library=None,
+               notify=None):
     """개발 작업 서비스. 개발 세션 위치는 운영자 환경 값, 없으면 이 계정의 Paseo 홈에서 찾는다(설정은 고치지 않는다).
 
     준비가 안 됐으면 새 작업은 chat 모드로 일반 채팅 서비스(chat)에 보낸다. Paseo를 설치하거나 시작하지 않는다.
@@ -380,7 +390,7 @@ def build_jobs(db_path, consent, environ=None, *, chat=None, user_home=None, dis
     from pathlib import Path
 
     from . import conflicts, evidence
-    from .development import JobService
+    from .development import JobService, basesync
     from .paseo import PaseoUnavailable
     from .paseo.discovery import Discovery
 
@@ -409,4 +419,4 @@ def build_jobs(db_path, consent, environ=None, *, chat=None, user_home=None, dis
 
     return JobService(Path(db_path), connector=_Lazy(), targets=evidence.load_targets, inspect=conflicts.inspect,
                       consent=consent, pusher=git_push, guest_tool=guest_tool, readiness=discovery.readiness, chat=chat,
-                      admin=admin, library=library)
+                      admin=admin, library=library, base_sync=basesync.sync, notify=notify)

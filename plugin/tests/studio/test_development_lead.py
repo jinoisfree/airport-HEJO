@@ -397,7 +397,7 @@ def test_lead_order_once_and_validation(env):
     denied(422, order, env, job, model="nope")
     denied(422, order, env, job, model={"provider": "claude", "model": "model-example", "thinking": "ultra"})
     env.ready[0] = "daemon_stopped"
-    assert denied(503, order, env, job).details == {"reason": "daemon_stopped"}
+    assert denied(503, order, env, job).details == {"reason": "daemon_stopped", "hold": "not_ready"}
     env.ready[0] = "ready"
     assert env.connector.native == []
     result = order(env, job, model={"provider": "claude", "model": "model-example", "thinking": "medium"})

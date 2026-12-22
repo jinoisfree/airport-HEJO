@@ -37,13 +37,14 @@ EXCLUDED_HTTP = {"events-subscribe.json", "app-release-archive-ok.json"}
 # tab-stop·status-tab·archived-message 409·tab-not-found 404)와 금융 총괄 대화 V7.4의 순증 2개, 헤드·고용 템플릿 V7.5의 43개,
 # 개발실 사진 3개(message-images·image·image-not-found 404), 보낸 사진 읽기 3개(attachments-get-image-ok·not-found 404·not-image 400)를 더했다.
 # Claude 앱 가져오기와 주제·개발실 작업 삭제 및 재전송 예시 7개, 능동 헤드 V7.8의 7개를 더했다(0.8.0 릴리스 통합).
-EXPECTED_HTTP_EXAMPLES = 358  # 기존 탭 연결 대기와 표시 전용 예시 포함
+# 개발 작업과 짝인 헤드 주제 1개(topics-get-dev)를 더했다.
+EXPECTED_HTTP_EXAMPLES = 359  # 기존 탭 연결 대기와 표시 전용 예시 포함
 # 통합 인증 예시가 쓰는 카드(예시 id → 모드). 그 밖의 secure-input 예시는 기존처럼 sin_example_1 글자 카드다.
 SECURE_EXAMPLE_CARDS = {"secure-input-picture.json": "picture", "secure-input-submit-picture.json": "picture",
                         "secure-input-done.json": "wait", "secure-input-mode-mismatch.json": "wait",
                         "secure-input-picture-image.json": "wait-image", "secure-input-picture-not-found.json": None,
                         "secure-inputs-list-auth.json": "list-auth"}
-EXPECTED_EVENT_EXAMPLES = 14  # 10종 표의 대표 10개 + 변형 4개(검색 사진 완료 포함)
+EXPECTED_EVENT_EXAMPLES = 15  # 10종 표의 대표 10개 + 변형 5개(검색 사진 완료, 개발 작업과 짝인 주제 갱신 포함)
 
 
 def http_examples() -> dict[str, dict[str, Any]]:
@@ -336,6 +337,8 @@ async def _prepare(env: Env, name: str) -> None:
         store.run("INSERT INTO meta(key, value) VALUES (?, 'proj_example_head')", (HEAD_PROJECT_META_KEY,))
         seed.topic("topic_example_head", "proj_example_head", 1, "오늘 할 일 정리")
         seed.baseline()
+    elif name == "topics-get-dev.json":
+        _prepare_dev_topic(env, json.loads((PLUGIN_EXAMPLES / name).read_text(encoding="utf-8"))["response"])
     elif name == "agents-list-hermes-unavailable.json":
         env.fake.unavailable = True
     elif name in ("app-release-ok.json", "app-release-archive-changed.json"):  # 게시된 빌드 202601010000
@@ -354,6 +357,26 @@ async def _prepare(env: Env, name: str) -> None:
         assert sent.status_code == 201
         env.replay_first = sent.json()  # type: ignore[attr-defined]
     env.runtime.announcer.baseline_topic("topic_example_1")
+
+
+def _prepare_dev_topic(env: Env, topic: dict[str, Any]) -> None:
+    """개발 작업과 짝인 헤드 주제 예시의 앞 상태: 관제실 주제(헤드의 끝난 답 하나), 그 작업의 팀장 대화 주제, 짝을 돌려주는 가짜 `dev_links`.
+    가짜는 개발 작업 서비스처럼 편명 없이 돌려준다(편명은 서버가 팀장 대화 주제 행에서 만든다)."""
+    link = topic["dev_link"]
+    seed = Seeder(env.runtime)
+    seed.project(topic["project_id"], "관제실", lead="default", members=[("default", "Hermes", None)])
+    env.runtime.store.run("UPDATE projects SET kind = 'head' WHERE id = ?", (topic["project_id"],))
+    seed.topic(topic["id"], topic["project_id"], topic["flight_no"], topic["title"], last_message_at=topic["last_message_at"])
+    seed.session("tsess_example_dev", topic["id"], "default")
+    seed.user_message("msg_example_dev1", topic["id"], 1, "설정 창 글자 크기를 고쳐 줘", ["default"])
+    seed.agent_message("msg_example_dev2", topic["id"], 2, "default", "dlv_example_dev", "개발팀장에게 맡겼어요.")
+    seed.delivery("dlv_example_dev", "msg_example_dev1", topic["id"], topic["project_id"], "default", "tsess_example_dev", "done",
+                  "msg_example_dev2")
+    seed.project("proj_example_dev", "AI 개발실", lead=link["lead"], members=[(link["lead"], "Devlead", None)])
+    seed.topic(link["topic_id"], "proj_example_dev", int(link["flight"].removeprefix("HJ")), link["title"])
+    seed.baseline()
+    stored = {key: value for key, value in link.items() if key != "flight"}
+    env.runtime.views.dev_links = lambda head_topic_id: stored if head_topic_id == topic["id"] else None
 
 
 def _prepare_auth_cards(env: Env, name: str) -> None:
@@ -737,6 +760,8 @@ async def replay(name: str, ex: dict[str, Any], tmp_home: Path) -> list[str]:
                 assert env.runtime.service.secure_inputs.get("sin_example_3") is not None, name
             else:
                 assert response.json() == ex["response"], name
+        if name == "topics-get-dev.json" and response.json()["dev_link"] != ex["response"]["dev_link"]:
+            problems.append("dev_link 값이 예시와 다르다")
         if name.startswith("attachments-get-"):  # 고정 자료: contract_world의 att_example_1(screenshot.png, 8바이트 PNG 머리)·att_example_2(파일)
             if response.json() != ex["response"]:
                 problems.append("보낸 사진 읽기 응답이 예시 값과 다르다")
@@ -947,6 +972,32 @@ def test_search_message_matches_completed_event():
     assert completed["message"] == listed
     assert completed["delivery"]["reply_message_id"] == listed["id"]
     assert len(listed["attachments"]) == 1
+
+
+@async_test
+async def test_dev_topic_example_replays_with_its_dev_link(tmp_path):
+    """`topics-get-dev.json`: 짝이 있는 헤드 주제의 응답이 예시와 같은 모양이고 `dev_link`는 값까지 같다."""
+    ex = http_examples()["topics-get-dev.json"]
+    link = ex["response"]["dev_link"]
+    assert (link["attention"], link["stage"], link["status"], link["hold"]) == ("start", "plan", "paging", None)
+    assert await replay("topics-get-dev.json", ex, tmp_path) == []
+
+
+@async_test
+async def test_dev_topic_updated_event_matches_example(tmp_path):
+    """`event-topic-updated-dev.json`: 짝의 값이 바뀔 때 내는 `topic.updated`가 예시와 같은 모양이고 `dev_link`는 값까지 같다."""
+    from hejo_app.dev_announce import emit_dev
+
+    ex = _example_event("event-topic-updated-dev.json")
+    async with make_env(tmp_path / "h") as env:
+        _prepare_dev_topic(env, ex["data"]["topic"])
+        async with env.stream() as stream:
+            emit_dev(env.runtime.bus, env.runtime.views, ex["data"]["topic"]["id"])
+            (event,) = await stream.events(1)
+    assert event.event == ex["event"] == "topic.updated"
+    assert shape_diff(ex["data"], event.data) == []
+    assert event.data["topic"]["dev_link"] == ex["data"]["topic"]["dev_link"]
+    assert {k: v for k, v in event.data.items() if k != "topic"} == {k: v for k, v in ex["data"].items() if k != "topic"}
 
 
 @async_test
