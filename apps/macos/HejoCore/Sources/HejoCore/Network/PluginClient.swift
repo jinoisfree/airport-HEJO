@@ -271,9 +271,11 @@ public struct PluginClient: Sendable {
     /// `clientMessageID`(1~64자)가 같은 재전송은 24시간 동안 처음 응답을 그대로 돌려받는다(멱등).
     /// `attachments`는 `uploadAttachment`가 돌려준 id들이다. `mode` 기본은 서버의 `queue`.
     /// `financeContext`(V7.4)는 내장 금융 공간의 주제에만 싣는다(일반 주제에 보내면 `.invalidRequest`). `nil`이면 키가 없다.
+    /// `voice`는 관제실 주제에서 헤드 한 명에게 말로 보낼 때만 싣는다(아니면 `.invalidRequest`).
     public func sendMessage(
         topicID: String, text: String, to: [String]? = nil, clientMessageID: String? = nil,
-        attachments: [String]? = nil, mode: SendMode? = nil, financeContext: FinanceContext? = nil
+        attachments: [String]? = nil, mode: SendMode? = nil, financeContext: FinanceContext? = nil,
+        voice: VoiceSend? = nil
     ) async throws -> SendResult {
         struct Body: Encodable {
             let text: String
@@ -282,11 +284,12 @@ public struct PluginClient: Sendable {
             let attachments: [String]?
             let mode: SendMode?
             let financeContext: FinanceContext?
+            let voice: VoiceSend?
             let deviceChannel: String?
             let deviceVersion: Int?
             let deviceWorkspace: String?
             enum CodingKeys: String, CodingKey {
-                case text, to, attachments, mode
+                case text, to, attachments, mode, voice
                 case deviceChannel = "device_channel"
                 case deviceVersion = "device_version", deviceWorkspace = "device_workspace"
                 case clientMessageID = "client_message_id"
@@ -298,7 +301,7 @@ public struct PluginClient: Sendable {
             SendResult.self, method: "POST", path: "/topics/\(pathSegment(topicID))/messages",
             body: Body(
                 text: text, to: to, clientMessageID: clientMessageID, attachments: attachments, mode: mode,
-                financeContext: financeContext,
+                financeContext: financeContext, voice: voice,
                 deviceChannel: device?.token, deviceVersion: device?.version, deviceWorkspace: device?.workspace))
     }
 

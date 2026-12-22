@@ -1,0 +1,45 @@
+이 폴더의 *.js는 Hermes Agent 데스크톱 앱의 GPT-Live 통화 코드를 옮긴 것이다.
+
+원본: https://github.com/NousResearch/hermes-agent
+태그: v1.0.6 (커밋 bfc3c81caa2837c53baa6930c3c9a458b1c0acc0)
+원본 위치: apps/desktop/src/lib/*.ts, apps/desktop/src/app/chat/composer/hooks/live-voice-*.ts
+
+바꾼 점
+- TypeScript 타입 표기를 지워 JavaScript 모듈로 만들었다(Node.js의 stripTypeScriptTypes).
+- voice-live-commentary, live-voice-captions, live-voice-finished-note, live-voice-asked-card의 생성자 매개변수 속성을 필드와 대입으로 풀어 썼다.
+- import 경로를 같은 폴더의 파일과 ../shim/의 대역으로 바꿨다.
+- voice-live-promise와 voice-stop-word의 영어 판정에 ../shim/language.js의 판정을 더했다.
+그 밖의 동작은 고치지 않는다. 앱에 맞춘 동작은 상위 폴더의 controller.js에 있다.
+
+MIT License
+
+Copyright (c) 2025 Nous Research
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+---
+
+Third-Party Credentials and Fork Notice
+
+Open-source forks and redistributions of Hermes Agent need their own Google
+Cloud OAuth client and must not reuse Nous Research's Google Cloud OAuth Client
+ID. A fork's or redistribution's own OAuth client will not get Connect with
+Gemini access unless it is approved by Google. The MIT License above applies to
+the software source code and does not grant permission to reuse Nous Research's
+registered client credentials.

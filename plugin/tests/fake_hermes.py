@@ -40,6 +40,7 @@ from hejo_app.runner import (
     Toolset,
     TurnEvent,
     TurnRequest,
+    voice_config_values,
 )
 
 EXAMPLES = Path(__file__).resolve().parents[2] / "docs" / "api-examples"
@@ -640,6 +641,13 @@ class FakeHermes:
     def read_avatar(self, profile: str) -> bytes | None:
         self._record("read_avatar", profile=profile)
         return self.avatars.get(profile)
+
+    def read_voice_config(self, profile: str) -> dict[str, Any]:
+        self._check_up()
+        if self.config_error is not None:
+            raise self.config_error
+        self._record("read_voice_config", profile=profile)
+        return voice_config_values(copy.deepcopy(self.profile_config.get(profile, {})))
 
     def update_config(self, profile: str, patch: dict[str, Any]) -> None:
         """실제 어댑터처럼 깊게 합친다. 값 `None`은 그 키를 지운다. `model` 키는 받지 않는다(어댑터도 거절한다)."""

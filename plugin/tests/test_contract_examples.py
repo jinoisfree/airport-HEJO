@@ -37,7 +37,7 @@ EXCLUDED_HTTP = {"events-subscribe.json", "app-release-archive-ok.json"}
 # tab-stop·status-tab·archived-message 409·tab-not-found 404)와 금융 총괄 대화 V7.4의 순증 2개, 헤드·고용 템플릿 V7.5의 43개,
 # 개발실 사진 3개(message-images·image·image-not-found 404), 보낸 사진 읽기 3개(attachments-get-image-ok·not-found 404·not-image 400)를 더했다.
 # Claude 앱 가져오기와 주제·개발실 작업 삭제 및 재전송 예시 7개, 능동 헤드 V7.8의 7개를 더했다(0.8.0 릴리스 통합).
-EXPECTED_HTTP_EXAMPLES = 358  # 기존 탭 연결 대기와 표시 전용 예시 포함
+EXPECTED_HTTP_EXAMPLES = 366  # 기존 탭 연결 대기와 표시 전용 예시, 헤드 음성대화 8개 포함
 # 통합 인증 예시가 쓰는 카드(예시 id → 모드). 그 밖의 secure-input 예시는 기존처럼 sin_example_1 글자 카드다.
 SECURE_EXAMPLE_CARDS = {"secure-input-picture.json": "picture", "secure-input-submit-picture.json": "picture",
                         "secure-input-done.json": "wait", "secure-input-mode-mismatch.json": "wait",
@@ -106,7 +106,7 @@ def test_registered_routes_equal_contract_route_table():
     """라우터가 실제로 등록한 (메서드, 경로)와 계약 4절 경로 표 및 6절 확장 경로가 양방향으로 같다(1단계 C7이 못 잡는 행 삭제 보완)."""
     table = contract_route_table()
     registered = registered_routes()
-    assert len(table) == 97  # 전용 인증 화면 GET·POST 포함
+    assert len(table) == 100  # 전용 인증 화면 GET·POST, 헤드 음성대화 3행 포함
     section = CONTRACT.read_text(encoding="utf-8").split("## 6. 경로별 규칙", 1)[1].split("## 7.", 1)[0]
     extra = {(method, path) for methods, path in re.findall(
         r"^- (GET·PUT|GET|PUT) (/(?:head/usage|head/skills|messages/\{id\}/rating|ratings/summary|ratings/feedback)) ",
@@ -336,6 +336,18 @@ async def _prepare(env: Env, name: str) -> None:
         store.run("INSERT INTO meta(key, value) VALUES (?, 'proj_example_head')", (HEAD_PROJECT_META_KEY,))
         seed.topic("topic_example_head", "proj_example_head", 1, "오늘 할 일 정리")
         seed.baseline()
+    elif name == "messages-send-voice.json":
+        from hejo_app.constants import HEAD_PROJECT_META_KEY
+        from hejo_app.head.types import HeadState
+
+        # 관제실의 음성대화 주제. 헤드 default가 유일한 구성원·담당이다
+        seed = Seeder(env.runtime)
+        seed.project("proj_example_head", "관제실", lead="default", members=[("default", "Hermes", None)])
+        store.run("UPDATE projects SET kind = 'head' WHERE id = 'proj_example_head'")
+        store.run("INSERT INTO meta(key, value) VALUES (?, 'proj_example_head')", (HEAD_PROJECT_META_KEY,))
+        seed.topic("topic_example_voice", "proj_example_head", 1, "음성대화 1월 2일")
+        env.runtime.head.mem.save_state(HeadState(profile="default", revision=3))
+        seed.baseline()
     elif name == "agents-list-hermes-unavailable.json":
         env.fake.unavailable = True
     elif name in ("app-release-ok.json", "app-release-archive-changed.json"):  # 게시된 빌드 202601010000
@@ -486,7 +498,8 @@ async def _prepare_head(env: Env, name: str) -> None:
         store.run("UPDATE deliveries SET head_relay = ? WHERE id = 'dlv_example_42_d'", (delegation.id,))
         assert head.mem.delegation_claim(delegation.id, "dlv_example_42_d") and head.mem.delegation_reported(delegation.id)
         return
-    if not name.startswith("head-") or name in ("head-get-unassigned.json", "head-memory-rebuild-not-assigned.json"):
+    if not name.startswith("head-") or name in ("head-get-unassigned.json", "head-memory-rebuild-not-assigned.json",
+                                             "head-voice-get-not-assigned.json"):
         return
     if name == "head-put-clear.json":  # 해제 전에 지정돼 있던 헤드의 관제실이 있다(해제해도 남는다, V7.6)
         from hejo_app import head_space
@@ -512,6 +525,9 @@ async def _prepare_head(env: Env, name: str) -> None:
     if name.startswith("head-proactive-"):  # 헤드 프로필의 도구 관문이 준비된 상태(V7.8). 보류 까닭이 없다(`hold: null`)
         from hejo_app import runtime as runtime_mod
         runtime_mod.mark_guard("default")
+    if name == "head-voice-delete-ok.json":  # 켜 둔 음성대화를 끈다. 응답은 켜기 전 모습이다
+        on = json.loads((PLUGIN_EXAMPLES / "head-voice-put-ok.json").read_text(encoding="utf-8"))
+        await env.ok(await env.put("/head/voice", on["request"]["body"]), 200)
     if name == "head-proactive-put-conflict.json":  # 그 사이 다른 곳에서 한 번 고쳐 판이 1이 됐다
         await env.ok(await env.put("/head/proactive", {"revision": 0, "daily_limit": 4}), 200)
     if name == "head-memory-rebuild-request-conflict.json":  # 같은 request_id로 먼저 받은 다른 본문(scope: all)
@@ -562,7 +578,7 @@ async def replay(name: str, ex: dict[str, Any], tmp_home: Path) -> list[str]:
     proj4 = "hj1000" if name == "topics-create-hj1000.json" else "list"
     if name in ("health-db-unavailable.json", "workspace-settings-get-db-unavailable.json", "head-get-db-unavailable.json",
                 "hire-template-get-db-unavailable.json", "head-claude-memory-get-db-unavailable.json",
-                "head-proactive-get-db-unavailable.json"):
+                "head-proactive-get-db-unavailable.json", "head-voice-delete-db-unavailable.json"):
         blocked = tmp_home / f"blocked_home_{name}"
         blocked.mkdir()
         (blocked / "hejo_app").write_text("디렉터리가 있어야 할 자리에 파일이 있어 DB를 만들 수 없다")

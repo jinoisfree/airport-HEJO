@@ -134,6 +134,12 @@ HEAD_MEMORY_LIMIT_DEFAULT = 30                   # `GET /head/memory` 한 쪽 �
 HEAD_MEMORY_LIMIT_MAX = 100
 HEAD_LINE_MAX_CHARS = 200                        # 기억 항목 목차 한 줄
 HEAD_CLAUDE_META_KEY = "head_claude_memory"
+# 헤드 음성대화(계약 3절·6절·9.8절)
+VOICE_CONTEXT_MAX_CHARS = 6000                   # 메시지 전송 `voice.context`
+VOICE_GUIDE_MARKER = "[HEJO 음성대화]"           # 음성 전달에 붙는 블록의 첫 줄
+HEAD_VOICE_INSTRUCTIONS_MAX_CHARS = 500
+HEAD_VOICES = ("sol", "arbor", "breeze", "cove", "ember", "juniper", "maple", "spruce", "vale")  # Hermes의 ChatGPT 계정용 목록
+HEAD_VOICE_PRIOR_META_KEY = "head_voice_prior"   # 켜기 전 값(되돌리기용)의 `meta` 키
 HEAD_CLAUDE_MAX_FOLDERS = 8
 HEAD_CLAUDE_PATH_MAX_CHARS = 1024
 HEAD_CLAUDE_FILE_MAX_BYTES = 64 * 1024

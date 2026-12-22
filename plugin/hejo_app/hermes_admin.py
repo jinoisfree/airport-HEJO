@@ -33,6 +33,7 @@ from .runner import (
     ModelRef,
     Skill,
     Toolset,
+    voice_config_values,
 )
 
 APPROVAL_MODES = ("manual", "smart", "off")
@@ -331,6 +332,15 @@ class HermesAdminAdapter:
         with self._writes:
             if self.get_agent_config(profile).model != ModelRef(provider, model):
                 self._configure(params, "model")
+
+    def read_voice_config(self, profile: str) -> dict[str, Any]:
+        """기본값을 섞지 않은 `config.yaml`의 음성 값 다섯 개(되돌리기에 쓰므로 적히지 않은 값과 빈 값을 구분한다)."""
+        def work(home: Path) -> dict[str, Any]:
+            from hermes_cli.config import read_user_config_raw  # type: ignore[import-not-found]
+
+            return voice_config_values(read_user_config_raw(home / "config.yaml"))
+
+        return self._public(profile, work)
 
     def update_config(self, profile: str, patch: dict[str, Any]) -> None:
         """그 프로필 `config.yaml`을 있는 그대로 읽어 `patch`를 깊게 합쳐 저장한다(공개 `atomic_config_write`, 주석 보존).

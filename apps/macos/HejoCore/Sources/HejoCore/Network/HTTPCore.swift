@@ -48,9 +48,9 @@ struct HTTPCore: Sendable {
     /// 요청을 보내고 상태와 상관없이 응답을 그대로 돌려준다. HTTP 응답이 없는 실패만 `HejoError.fromTransport`로 바꿔 던진다.
     func sendRaw(
         method: String, path: String, query: Query = [], body: Data? = nil,
-        accept: String = "application/json"
+        accept: String = "application/json", timeout: TimeInterval = HTTPCore.requestTimeout
     ) async throws -> HTTPResponse {
-        let request = try makeRequest(method: method, path: path, query: query, body: body, accept: accept)
+        let request = try makeRequest(method: method, path: path, query: query, body: body, accept: accept, timeout: timeout)
         do {
             return try await transport.send(request)
         } catch {
@@ -61,9 +61,9 @@ struct HTTPCore: Sendable {
     /// 요청을 보내고 2xx가 아니면 계약대로 분류한 `HejoError`를 던진다.
     func execute(
         method: String, path: String, query: Query = [], body: Data? = nil,
-        accept: String = "application/json"
+        accept: String = "application/json", timeout: TimeInterval = HTTPCore.requestTimeout
     ) async throws -> HTTPResponse {
-        let response = try await sendRaw(method: method, path: path, query: query, body: body, accept: accept)
+        let response = try await sendRaw(method: method, path: path, query: query, body: body, accept: accept, timeout: timeout)
         guard (200..<300).contains(response.status) else {
             throw HejoError.classify(status: response.status, body: response.body)
         }

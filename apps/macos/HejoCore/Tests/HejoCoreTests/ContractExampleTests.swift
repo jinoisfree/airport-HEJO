@@ -44,6 +44,8 @@ enum ExpectedFailure {
     case answeredAsValue
     /// 닫힌 분류 표에 없는 코드(V7.5 헤드 등): 409는 `.conflict(.other, _)`, 그 밖은 `.http(status:_, _)`로 읽히고 코드가 그대로 남는다.
     case code(Int, String)
+    /// 통화 세션 502 중 ChatGPT 한도 초과(429 표시).
+    case voiceQuota
 
     func matches(_ error: HejoError) -> Bool {
         switch (self, error) {
@@ -55,6 +57,7 @@ enum ExpectedFailure {
              (.hermesUnavailable, .hermesUnavailable), (.databaseUnavailable, .databaseUnavailable),
              (.pluginNotEnabled, .pluginNotEnabled), (.noAuthProviders, .noAuthProviders):
             return true
+        case (.voiceQuota, let failure): return VoiceSessionGate.block(for: failure) == .quota
         case (.studioUnavailable, .http(status: 503, let detail)): return detail.code == "studio_unavailable"
         case (.studioNotFound, .http(status: 404, let detail)): return detail.code == "not_found"
         case (.conflict(let a), .conflict(let b, _)): return a == b
@@ -1247,6 +1250,32 @@ let pluginCases: [String: ExampleCase] = [
         return .model(settings)
     },
     "head-proactive-get-db-unavailable.json": .plugin(.databaseUnavailable) { .model(try await $0.headProactive()) },
+    "head-voice-get-ok.json": .plugin {
+        let voice = try await $0.headVoice()
+        #expect(!voice.ready && voice.auth == "auto" && voice.model == nil, "head-voice-get-ok: 켜지 않은 상태")
+        return .model(voice)
+    },
+    "head-voice-get-not-assigned.json": .plugin(.code(409, "head_not_assigned")) { .model(try await $0.headVoice()) },
+    "head-voice-put-ok.json": .plugin {
+        let voice = try await $0.setHeadVoice(HeadVoiceChange(
+            model: .set(ModelRef(provider: "example-provider", id: "model-example-fast")), voice: "maple",
+            instructions: "편하고 짧게 말해 주세요."))
+        #expect(voice.ready && voice.restorable, "head-voice-put-ok")
+        return .model(voice)
+    },
+    "head-voice-put-invalid.json": .plugin(.invalidRequest) { .model(try await $0.setHeadVoice(HeadVoiceChange(voice: "unknown"))) },
+    "head-voice-delete-ok.json": .plugin { .model(try await $0.resetHeadVoice()) },
+    "head-voice-delete-db-unavailable.json": .plugin(.databaseUnavailable) { .model(try await $0.resetHeadVoice()) },
+    "messages-send-voice.json": .plugin {
+        let sent = try await $0.sendMessage(
+            topicID: "topic_example_voice", text: "오늘 뭐부터 하면 좋을까?", to: ["default"], clientMessageID: "voice-example-1",
+            voice: VoiceSend(route: .fast, context: "사용자: 좋은 아침\n음성: 좋은 아침이에요."))
+        #expect(sent.message.voice?.route == .fast, "messages-send-voice")
+        return .model(sent)
+    },
+    "messages-send-voice-invalid.json": .plugin(.invalidRequest) {
+        .model(try await $0.sendMessage(topicID: "topic_example_1", text: "안녕", voice: VoiceSend(route: .fast)))
+    },
     "head-proactive-put-ok.json": .plugin {
         let settings = try await $0.updateHeadProactive(revision: 0, dailyLimit: 5, quietStart: "23:00", quietEnd: "07:30")
         #expect(settings.revision == 1 && settings.quietStart == "23:00" && settings.quietEnd == "07:30", "head-proactive-put-ok")
@@ -1443,7 +1472,7 @@ let pluginCases: [String: ExampleCase] = [
     },
 ]
 
-/// `hermes/` 안에서 HermesClient·PluginClient가 호출하는 예시(13개: 이 표 11 + 아래 특수 2).
+/// `hermes/` 안에서 HermesClient·PluginClient가 호출하는 예시(16개: 이 표 14 + 아래 특수 2).
 let hermesCases: [String: ExampleCase] = [
     "status-ok.json": .hermes { .model(try await $0.status()) },
     "status-gated.json": .hermes {
@@ -1469,6 +1498,23 @@ let hermesCases: [String: ExampleCase] = [
     "auth-me-gated-401.json": .hermes(.unauthorized) { .model(try await $0.currentUser()) },
     "profiles-list-ok.json": .hermes { .model(["profiles": try await $0.profiles()]) },
     "profiles-list-unauthorized-401.json": .hermes(.unauthorized) { .model(["profiles": try await $0.profiles()]) },
+    // 통화 경로의 답은 판정 전 값이라 모델로 다시 내지 않는다(판정은 `VoiceClientTests`).
+    "voice-live-status-ok.json": .hermes {
+        let engine = try await $0.voiceLiveStatus(profile: "default").gptLive
+        #expect(engine == .init(available: true, auth: "subscription"), "voice-live-status-ok")
+        return .verified
+    },
+    "voice-live-session-ok.json": .hermes {
+        let sdp = "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n"
+        let reply = try await $0.openVoiceLiveSession(profile: "default", sdp: sdp, history: [])
+        #expect(reply.protocol == "frameless_bidi" && !reply.movedAccount && reply.transport?.sdp == sdp, "voice-live-session-ok")
+        return .verified
+    },
+    "voice-live-session-quota-502.json": .hermes(.voiceQuota) {
+        let sdp = "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n"
+        _ = try await $0.openVoiceLiveSession(profile: "default", sdp: sdp, history: [])
+        return .verified
+    },
     // 403은 HEJO 정상 경로에서 나오지 않는 분류용 예시다. 같은 전송·분류 계층에 예시 요청을 그대로 보낸다.
     "forbidden-403.json": .hermes(.forbidden) {
         _ = try await $0.core.execute(method: "GET", path: "/api/files/read", query: [("path", "/example/outside")])
@@ -1712,7 +1758,7 @@ struct ContractExampleTests {
         }
     }
 
-    @Test("plugin/ HTTP 예시 350개로 PluginClient 요청·응답 재인코드와 오류 타입 확인")
+    @Test("plugin/ HTTP 예시 358개로 PluginClient 요청·응답 재인코드와 오류 타입 확인")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -1722,10 +1768,10 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 350)
+        #expect(checked == 358)
     }
 
-    @Test("hermes/ 예시 13개를 HermesClient·PluginClient로 재생")
+    @Test("hermes/ 예시 16개를 HermesClient·PluginClient로 재생")
     func hermesHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -1738,29 +1784,29 @@ struct ContractExampleTests {
         problems += await replay(try ExampleFiles.load("hermes", "gated-session-expired-401.json"), hermesGatedSessionExpiredCase)
         checked += 1
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 13)
+        #expect(checked == 16)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 358 + 이벤트 14 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 366 + 이벤트 14 + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(vaultCases).union(events).union(["events.sse"])
-        #expect(onDisk.count == 373)
+        #expect(onDisk.count == 381)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 14)
-        #expect(pluginCases.count == 350)
+        #expect(pluginCases.count == 358)
         #expect(vaultCases.count == 8)
         #expect(pluginCases.count + vaultCases.count + events.count + 1 == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")
         #expect(covered.subtracting(onDisk).isEmpty, "표에만 있고 파일이 없는 예시: \(covered.subtracting(onDisk).sorted())")
     }
 
-    @Test("확인한 예시 수 + 이름으로 제외한 수 = hermes 폴더 파일 수(48 = 13 + 제외 35)")
+    @Test("확인한 예시 수 + 이름으로 제외한 수 = hermes 폴더 파일 수(51 = 16 + 제외 35)")
     func hermesFolderIsFullyAccountedFor() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "hermes"))
         let tested = Set(hermesCases.keys).union(["plugin-not-enabled-404.json", "gated-session-expired-401.json"])
-        #expect(onDisk.count == 48)
-        #expect(tested.count == 13)
+        #expect(onDisk.count == 51)
+        #expect(tested.count == 16)
         #expect(excludedHermesExamples.count == 35)
         #expect(tested.isDisjoint(with: excludedHermesExamples))
         #expect(tested.union(excludedHermesExamples) == onDisk,
@@ -1781,7 +1827,7 @@ struct ContractExampleTests {
             guard cells.count >= 2, cells[0].hasPrefix("`/") else { continue }
             rows.append((cells[1], String(cells[0].dropFirst().dropLast())))
         }
-        #expect(rows.count == 97, "경로 표 행 수")
+        #expect(rows.count == 100, "경로 표 행 수")
 
         var examples: [(method: String, path: String)] = []
         for name in Array(pluginCases.keys) + vaultCases {
