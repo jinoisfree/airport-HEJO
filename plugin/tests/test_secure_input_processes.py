@@ -17,7 +17,7 @@ from hejo_app.head import browser_cdp
 from hejo_app.hermes_gateway import SessionState
 
 
-def _gateway(folder, session, args, pipe):
+def _gateway(folder, session, args, pipe, ready):
     from hejo_app import runtime
 
     with pytest.MonkeyPatch.context() as patch, pipe:
@@ -30,6 +30,7 @@ def _gateway(folder, session, args, pipe):
         try:
             handler = tools.context(HEAD).tools["hejo_secure_input"]["handler"]
             assert runtime._current is None
+            ready.set()
             result = handler(args, session_id=session)
             assert runtime._current is None
             pipe.send((os.getpid(), result))
@@ -68,7 +69,7 @@ class _Pool:
 _DYING = ("sample-profile", "sample-session")
 
 
-def _dying_web_ui(root, args, ready):
+def _dying_web_ui(root, args, started, ready):
     """웹 UI 프로세스 대역: 실제 중계(serve)와 실제 카드 저장소로 카드를 띄우고 기다린다. 브라우저 입력은 파일로 기록한다."""
     import asyncio as aio
     from pathlib import Path
@@ -95,6 +96,7 @@ def _dying_web_ui(root, args, ready):
         return json.dumps(store.wait(card))
 
     aio.set_event_loop(None)
+    started.set()
     ipc.serve(Path(root), *_DYING, args, lambda: True, perform)
 
 
@@ -110,12 +112,13 @@ def test_web_ui_dying_while_waiting_leaves_tool_unconfirmed(tmp_path, args):
     root = tmp_path / "web_root"
     root.mkdir(mode=0o700)
     ctx = multiprocessing.get_context("spawn")
-    ready = ctx.Event()
-    web = ctx.Process(target=_dying_web_ui, args=(str(root), args, ready))
+    started, ready = ctx.Event(), ctx.Event()
+    web = ctx.Process(target=_dying_web_ui, args=(str(root), args, started, ready))
     web.start()
     box = {}
     tool = threading.Thread(target=lambda: box.setdefault("reply", ipc.request(root, *_DYING, args)), daemon=True)
     try:
+        assert started.wait(30)  # 프로세스가 뜨는 시간은 도구가 연결을 기다리는 3초에 넣지 않는다.
         tool.start()
         assert ready.wait(20), "카드가 만들어지지 않았다"
         os.kill(web.pid, signal.SIGKILL)
@@ -170,13 +173,16 @@ async def test_registered_tool_without_web_runtime(tmp_path, monkeypatch, caplog
             await wait_for(lambda: pool.session is not None)
             pool.event(5, "tool.start", dict(probe, context="private-probe"))
             pool.event(6, "tool.complete", dict(probe, result=proof, is_error=False))
-            pool.event(7, "tool.start", dict(tool, context="private-context"))
             ctx = multiprocessing.get_context("spawn")
             rx, tx = ctx.Pipe(duplex=False)
-            child = ctx.Process(target=_gateway, args=(tmp_path, pool.session, args, tx))
+            ready = ctx.Event()
+            child = ctx.Process(target=_gateway, args=(tmp_path, pool.session, args, tx, ready))
             child.start()
             tx.close()
             try:
+                # 프로세스가 뜨는 시간은 웹이 도구를 기다리는 3초에 넣지 않는다.
+                await wait_for(ready.is_set, timeout=30)
+                pool.event(7, "tool.start", dict(tool, context="private-context"))
                 store = env.runtime.service.secure_inputs
                 await wait_for(lambda: store.list(topic) or rx.poll(), timeout=9)
                 [card] = (await env.ok(await env.get(listing)))["items"]

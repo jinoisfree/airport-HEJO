@@ -22,7 +22,7 @@ _UNKNOWN = '{"status":"unconfirmed"}'
 _DISCONNECTED = '{"status":"disconnected"}'
 
 
-def _client(root, ready, output):
+def _client(root, started, go, ready, output):
     check = ipc._directories
 
     def observing(*args):
@@ -33,6 +33,8 @@ def _client(root, ready, output):
 
     with pytest.MonkeyPatch.context() as patch, output:
         patch.setattr(ipc, "_directories", observing)
+        started.set()
+        assert go.wait(30)
         output.send(ipc.request(root, *_CALL))
 
 
@@ -51,7 +53,7 @@ def _listen(root):
 @pytest.mark.parametrize("client_first", [True, False])
 def test_two_processes(client_first, hermes_home):
     ctx = multiprocessing.get_context("spawn")
-    ready = ctx.Event()
+    started, go, ready = ctx.Event(), ctx.Event(), ctx.Event()
     reader, writer = ctx.Pipe(duplex=False)
     with tempfile.TemporaryDirectory(dir="/tmp") as short, ThreadPoolExecutor(1) as pool:
         root = hermes_home / ("x" * 110) if client_first else Path(short)
@@ -62,12 +64,14 @@ def test_two_processes(client_first, hermes_home):
             executed.append(connected())
             return _DONE
 
-        proc = ctx.Process(target=_client, args=(root, ready, writer))
-        if not client_first:
-            job = pool.submit(ipc.serve, root, *_CALL, lambda: True, perform)
-            _listen(root)
+        proc = ctx.Process(target=_client, args=(root, started, go, ready, writer))
         proc.start()
         try:
+            assert started.wait(30)  # 프로세스가 뜨는 시간은 서로를 기다리는 3초에 넣지 않는다.
+            if not client_first:
+                job = pool.submit(ipc.serve, root, *_CALL, lambda: True, perform)
+                _listen(root)
+            go.set()
             assert ready.wait(5)
             if client_first:
                 job = pool.submit(ipc.serve, root, *_CALL, lambda: True, perform)
