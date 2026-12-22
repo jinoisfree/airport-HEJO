@@ -1,10 +1,16 @@
-"""소스와 공개 릴리스, 제공받은 AppRelease를 읽기 전용으로 대조한다."""
+"""공개 상태 대조. 직접 실행한 publish 명령만 운영자 확인 후 게시한다."""
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from release_local import CheckError, changelog_sections, resolve_commit, source_version, valid_version
 from release_rules import archive_name
@@ -104,10 +110,14 @@ def release(repo, path):
     return data
 
 
-def check_github(source, archive):
+def local_record(source, archive):
     checker = Path(__file__).with_name("release_check.py")
-    local = parse_json(run([sys.executable, "-I", checker, "check", "--source", source,
-                            "--zip", archive, "--json"], "소스와 ZIP 검사 실패"))
+    return parse_json(run([sys.executable, "-I", checker, "check", "--source", source,
+                           "--zip", archive, "--json"], "소스와 ZIP 검사 실패"))
+
+
+def check_github(source, archive):
+    local = local_record(source, archive)
     repo = github_path(source)
     version = local["version"]
     obj = tags(repo).get(version)
@@ -221,3 +231,93 @@ def main(argv):
     except CheckError as error:
         print(error, file=sys.stderr)
         return 1
+
+
+def confirm(target, repo, info):
+    require(sys.stdin.isatty(), "운영자 터미널에서만 게시할 수 있습니다.")
+    tag = "v" + info["version"]
+    print(f"{target}  github.com/{repo}  {tag}  빌드 {info['build']}")
+    print(f"커밋 {info['commit']}\nSHA256 {info['sha256']}")
+    action = "태그와 GitHub 정식 릴리스 공개" if target == "github" else "서버의 현재 게시본 교체"
+    answer = input(f"{action} 승인 시 {target} {tag} 입력 > ")
+    require(answer == f"{target} {tag}", "게시 승인을 받지 못했습니다.")
+
+
+def check_signature(archive):
+    unpack = archive.parent / "unpacked"
+    unpack.mkdir()
+    app = unpack / "HEJO.app"
+    run(["/usr/bin/ditto", "-x", "-k", archive, unpack], "서명 확인용 압축 해제 실패")
+    require(app.is_dir() and not app.is_symlink(), "앱 디렉터리 오류")
+    run(["/usr/bin/codesign", "--verify", "--deep", "--strict", app], "앱 서명 검증 실패")
+    result = subprocess.run(["/usr/bin/codesign", "-d", "--verbose=2", app],
+                            capture_output=True, timeout=30)
+    require(result.returncode == 0 and b"Authority=" in result.stderr
+            and b"Signature=adhoc" not in result.stderr, "고정 인증서 서명이 필요합니다.")
+
+
+def publish(root, target, archive, server):
+    from release_observation import observe
+
+    expected = {"github": "await_release", "server": "await_server"}[target]
+    repo = github_path(root).removeprefix("repos/")
+    require(not git(root, "status", "--porcelain"), "깨끗한 릴리스 커밋에서 게시하세요.")
+    with tempfile.TemporaryDirectory() as tmp:
+        # 승인 대상과 전송 대상이 달라지지 않도록 같은 사본을 검사하고 보낸다.
+        staged = Path(tmp) / "original.zip"
+        shutil.copyfile(archive, staged)
+        info = local_record(root, staged)
+        version = info["version"]
+        tag = "v" + version
+        receipt = root / git(root, "rev-parse", "--git-path", "hejo-release-auto.json")
+        if receipt.is_file():
+            saved = parse_json(receipt.read_bytes())
+            require(isinstance(saved, dict), "준비 기록 형식 오류")
+            if saved.get("version") == version:
+                require(saved.get("commit") == info["commit"] and saved.get("sha256") == info["sha256"],
+                        "자동 준비한 커밋 또는 ZIP과 다릅니다.")
+        require(git(root, "log", "-1", "--format=%s").split()[:3] == ["release:", "HEJO", version],
+                "릴리스 커밋 제목을 확인하세요.")
+        original = staged.rename(Path(tmp) / archive_name(version, info["build"]))
+        require(observe(root, original, server) == expected, "게시 순서 또는 기존 게시물을 확인하세요.")
+        if target == "github":
+            check_signature(original)
+        confirm(target, repo, info)
+        require(not git(root, "status", "--porcelain") and github_path(root) == "repos/" + repo
+                and observe(root, original, server) == expected,
+                "승인 중 게시 상태가 바뀌었습니다.")
+        with original.open("rb") as stream:
+            digest = hashlib.sha256()
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+        require(digest.hexdigest() == info["sha256"], "승인 대상 ZIP이 변경되었습니다.")
+        if target == "github":
+            notes = changelog_sections(git(root, "show", info["commit"] + ":CHANGELOG.md"))[version]
+            command = ["gh", "release", "create", tag, original, "--repo", "github.com/" + repo,
+                       "--target", info["commit"], "--title", "HEJO " + version, "--notes-file", "-"]
+            refs = tags("repos/" + repo)
+            require(not any(number(v) > number(version) for v in refs), "더 높은 공개 번호가 있습니다.")
+            if version in refs:
+                require(tag_commit("repos/" + repo, refs[version]) == info["commit"], "태그 대상 불일치")
+                command.append("--verify-tag")
+            subprocess.run(command, cwd=root, input=notes, text=True, check=True)
+            check_github(root, original)
+            print("GitHub 원본 대조 완료. 서버 게시는 별도 승인이 필요합니다.")
+        else:
+            subprocess.run(["bash", Path(__file__).with_name("publish-app.sh"), "--zip", original,
+                            "--source", root], cwd=root, check=True)
+            print("서버 게시 명령 성공. 최신 AppRelease 응답으로 대조하세요.")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(prog="release.sh publish", allow_abbrev=False)
+    parser.add_argument("target", choices=("github", "server"))
+    parser.add_argument("--zip", type=Path, required=True)
+    parser.add_argument("--server", type=Path)
+    args = parser.parse_args()
+    try:
+        publish(Path(__file__).resolve().parents[2], args.target, args.zip, args.server)
+    except CheckError as error:
+        sys.exit(str(error))
+    except (EOFError, OSError, ValueError, KeyError, subprocess.SubprocessError):
+        sys.exit("게시 또는 검증 중단. 재시도 전에 auto --resume으로 실제 상태를 확인하세요.")

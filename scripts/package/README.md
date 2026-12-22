@@ -20,6 +20,33 @@ bash scripts/package/make-zip.sh        # 결과: dist/HEJO.app, dist/HEJO-<버�
 
 `CFBundleShortVersionString`은 소스 사본의 [VERSION](../../VERSION)을 따른다. `HEJO_VERSION`을 지정하면 그 값이 일치해야 한다. `CFBundleVersion`은 소스 HEAD의 커밋 시각(UTC)을 적은 12자리 `YYYYMMDDHHMM`이다. 같은 분에 만든 커밋은 번호가 같을 수 있다. Git 저장소가 아니면 개발용 `0`을 사용하며 `HEJO_BUILD`로 지정할 수 있다. `0`이 아닌 값은 연도 2024~2099의 실제 UTC 날짜·시각이어야 한다. `HejoBuildCommit`은 짧은 Git 해시다.
 
+### 자동 준비와 게시
+
+Paseo와 [Duet](../../docs/duet-mcp.md)은 같은 [릴리스 지침](../../AGENTS.md)을 따른다. GitHub CLI가 인증되어 있고 전체 이력과 최신 원격 main이 포함된 작업 사본을 사용한다. 담당자 한 명이 같은 작업 폴더에서 진행한다.
+
+|단계|실행 방법과 확인할 결과|
+|---|---|
+|조회|`bash scripts/release.sh auto`로 다음 후보를 확인한다. 버전을 지정하려면 `--version X.Y.Z`, 서버의 AppRelease 응답 본문 파일이 있으면 `--server "$SERVER_JSON"`을 붙인다. 후보는 소스와 변경 이력, 커밋 제목, 태그, 제공된 서버 버전 중 가장 높은 번호의 마지막 숫자를 1 올린 값이다. 서버를 생략하면 그곳에서만 사용한 번호는 알 수 없다.|
+|로컬 준비|아래 고정 인증서 설정과 프로젝트 시험을 마친 뒤 `bash scripts/release.sh auto --prepare`를 실행한다. 조회에 쓴 선택 인자도 함께 준다. 커밋한 미출시 항목을 새 버전으로 옮긴다. 비어 있으면 이전 릴리스 이후의 기능 추가와 오류 수정 커밋을 종류별로 집계한다. 공개할 변경이 없으면 중단한다.|
+|원격 반영|검사 결과와 릴리스 커밋을 확인한다. Paseo에서 해당 커밋의 푸시 승인을 받고, 별도 승인 절차에 따라 원격 main에 같은 커밋이 포함되도록 한다. 커밋 해시를 바꾸는 스쿼시 병합은 이 확인을 통과할 수 없다.|
+|재개|`bash scripts/release.sh auto --resume`으로 현재 단계를 다시 확인한다. ZIP과 로컬 진행 기록을 유지한다. 실패 시 같은 버전을 새로 만들거나 공개한 ZIP을 다시 압축하지 않는다.|
+|GitHub 공개|태그 생성과 정식 공개를 승인받은 운영자가 `bash scripts/release.sh publish github --zip "$ZIP"`을 터미널에서 실행한다. 대상과 서명을 확인하고 화면에 표시된 승인 문구를 입력한다. 공개 후 자산 대조 실패 시 기존 자산을 덮어쓰지 말고 GitHub의 태그·초안·자산 상태부터 확인한다.|
+|서버 게시|서버 Mac에서 같은 릴리스 커밋을 체크아웃하고 해당 플러그인의 설치·실행 기록을 확인한다. 서버 게시를 승인받은 운영자가 `bash scripts/release.sh publish server --zip "$ZIP"`을 실행해 별도로 확인한다. 기존 게시 스크립트가 동일 ZIP만 게시한다. 두 publish 명령에도 현재 서버 응답을 `--server "$SERVER_JSON"`으로 전달할 수 있다.|
+|최종 확인|게시 후 새 응답을 받아 원래 작업 폴더에서 `bash scripts/release.sh auto --resume --server "$SERVER_JSON"`을 실행한다. `verified`는 해당 응답과 공개 자산이 일치함을 뜻한다. 설치 완료는 각 기기의 앱 정보에서 따로 확인한다.|
+
+`ZIP`은 준비한 압축 파일의 경로, `SERVER_JSON`은 저장소 밖에서 받은 응답 본문 경로다. 인증 정보나 응답 파일을 커밋하지 않는다. 승인 입력은 운영자 터미널에서만 받는다. 자동 준비와 재개는 원격 게시를 실행하지 않는다.
+
+재개에 필요한 로컬 기록은 `git rev-parse --git-path hejo-release-auto.json`으로 찾는다. GitHub와 공유되지 않으므로 다른 기기에서는 같은 소스 커밋과 원본 ZIP을 사용해 아래 개별 검증 명령을 실행한다. 서버 게시 후에는 원래 준비한 작업 폴더에서 최신 응답을 대조한다.
+
+|출력|다음 단계|
+|---|---|
+|`await_push`|푸시 승인과 main 반영 여부를 확인한다.|
+|`await_release`|태그 대상과 GitHub 정식 릴리스 공개를 확인한다.|
+|`await_server`|공개 ZIP은 확인됐다. 서버가 이미 갱신됐을 수 있으므로 최신 응답을 먼저 대조한다.|
+|`verified`|제공된 응답 시점의 버전·빌드·커밋·크기·SHA256이 모두 일치한다.|
+
+원격 main 커밋을 로컬에서 찾을 수 없으면 최신 이력을 가져와 릴리스 커밋을 유지한 채 재개한다. 자동 준비가 실행하는 개인정보·계약 검사는 앱의 기능 시험과 별도다. 커밋이나 ZIP 생성 직후 진행 기록을 저장하기 전에 강제 종료됐다면 재시도 전에 HEAD와 출력 폴더를 점검한다.
+
 ### 릴리스 준비와 확인
 
 저장소 루트에서 실행한다. [공통 개발 규칙](../../AGENTS.md)에 따라 담당자 한 명이 준비한다. GitHub 조회에는 `origin`에 해당하는 저장소를 읽을 수 있도록 인증된 GitHub CLI(`gh`)가 필요하다.
@@ -27,7 +54,7 @@ bash scripts/package/make-zip.sh        # 결과: dist/HEJO.app, dist/HEJO-<버�
 1. `bash scripts/release.sh status`로 소스 기준, HEAD, 원격 main, 태그와 공개 릴리스를 비교한다. 서버 응답이 없으면 게시 버전은 미확인이다. 태그 이후 커밋이나 설치본만으로 서버 버전을 정하지 않는다.
 2. [CHANGELOG.md](../../CHANGELOG.md)의 `## [Unreleased]`에 변경 내역을 적고 먼저 커밋한다. 전체 이력과 최신 main을 포함한 작업 사본에서 `bash scripts/release.sh prepare X.Y.Z`를 실행한다. 실제 번호는 소스와 기록, 로컬·원격 태그와 `release: HEJO X.Y.Z` 커밋 제목에 등장한 번호보다 커야 한다. 별도로 알려진 설치본과 서버 버전도 확인해 이미 쓴 번호를 피한다.
 3. `bash scripts/release.sh check`로 두 파일을 검사하고 결과를 검토한다. 프로젝트 검사 후 `release: HEJO X.Y.Z` 제목으로 커밋한다. 깨끗한 작업 사본에서 아래 서명 설정을 갖추고 `bash scripts/release.sh package`로 새 ZIP을 만든다.
-4. 승인된 절차로 해당 커밋을 원격에 반영하고 같은 커밋에 `vX.Y.Z` 태그와 정식 GitHub Release를 게시한다. 자산 이름은 `HEJO-<버전>-<빌드>.zip`으로 유지한다. 도구는 원격을 직접 변경하지 않는다.
+4. 승인된 절차로 해당 커밋을 원격에 반영하고 같은 커밋에 `vX.Y.Z` 태그와 정식 GitHub Release를 게시한다. 자산 이름은 `HEJO-<버전>-<빌드>.zip`으로 유지한다. 위의 운영자용 게시 명령을 사용할 수 있다.
 5. 서버에 아래 절차로 동일 파일을 게시한다. 권한이 있는 운영자가 받은 `GET /api/plugins/hejo_app/app/release`의 응답 본문만 저장소 밖 JSON 파일로 준비한다. 인증 헤더는 넣지 않는다. `bash scripts/release.sh verify --zip "$ZIP" --server "$SERVER_JSON"`으로 버전·빌드·커밋·크기·SHA256을 대조한다. 입력 파일은 그 응답 시점만 증명하므로 최신 상태를 확인할 때 다시 받는다.
 
 개별 검사 명령 `python3 -I scripts/package/release_check.py check --source .`은 버전 한 줄을 출력한다. `--zip "$ZIP" --json`을 더하면 검사한 다섯 필드를 JSON 한 줄로 출력한다. `ZIP`과 `SERVER_JSON`은 각각 원본 압축 파일과 서버 응답 파일 경로를 담은 셸 변수다.
