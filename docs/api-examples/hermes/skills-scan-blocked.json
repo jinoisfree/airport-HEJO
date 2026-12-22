@@ -1,0 +1,41 @@
+{
+  "method": "GET",
+  "path": "/api/skills/hub/scan",
+  "request": {
+    "headers": {
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Accept": "application/json"
+    },
+    "query": {
+      "identifier": "example/skills/inbox-helper",
+      "profile": "atlas"
+    }
+  },
+  "status": 200,
+  "response": {
+    "name": "inbox-helper",
+    "identifier": "example/skills/inbox-helper",
+    "source": "example/skills",
+    "trust_level": "community",
+    "verdict": "caution",
+    "summary": "1 finding",
+    "policy": "block",
+    "policy_reason": "Blocked (community source + caution verdict, 1 findings)",
+    "findings": [
+      {
+        "severity": "high",
+        "category": "network",
+        "file": "scripts/run.sh",
+        "line": 12,
+        "description": "Runs a downloaded script"
+      }
+    ],
+    "severity_counts": {
+      "critical": 0,
+      "high": 1,
+      "medium": 0,
+      "low": 0
+    },
+    "tier1": null
+  }
+}

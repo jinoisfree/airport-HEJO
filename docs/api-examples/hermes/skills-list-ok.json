@@ -1,0 +1,25 @@
+{
+  "method": "GET",
+  "path": "/api/skills",
+  "request": {
+    "headers": {
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Accept": "application/json"
+    },
+    "query": {
+      "profile": "atlas"
+    }
+  },
+  "status": 200,
+  "response": [
+    {
+      "name": "stocks",
+      "description": "Look up stock prices.",
+      "category": "finance",
+      "locked": false,
+      "enabled": true,
+      "usage": 0,
+      "provenance": "hub"
+    }
+  ]
+}

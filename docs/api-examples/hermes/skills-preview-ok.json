@@ -1,0 +1,31 @@
+{
+  "method": "GET",
+  "path": "/api/skills/hub/preview",
+  "request": {
+    "headers": {
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Accept": "application/json"
+    },
+    "query": {
+      "identifier": "official/finance/stocks",
+      "profile": "atlas"
+    }
+  },
+  "status": 200,
+  "response": {
+    "name": "stocks",
+    "description": "Look up stock prices.",
+    "source": "official",
+    "identifier": "official/finance/stocks",
+    "trust_level": "builtin",
+    "repo": null,
+    "tags": [
+      "Finance"
+    ],
+    "skill_md": "---\nname: stocks\ndescription: Look up stock prices.\n---\n\n# Stocks\n",
+    "files": [
+      "SKILL.md",
+      "scripts/quote.py"
+    ]
+  }
+}

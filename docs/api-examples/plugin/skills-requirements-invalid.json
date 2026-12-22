@@ -1,0 +1,25 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/skills/requirements",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "agent": "atlas",
+      "skill_md": 3
+    }
+  },
+  "status": 400,
+  "response": {
+    "error": {
+      "code": "invalid_request",
+      "message": "스킬 본문은 글이어야 합니다.",
+      "details": {
+        "field": "skill_md"
+      }
+    }
+  }
+}

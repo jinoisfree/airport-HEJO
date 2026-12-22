@@ -1,0 +1,38 @@
+{
+  "method": "GET",
+  "path": "/api/skills/hub/sources",
+  "request": {
+    "headers": {
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Accept": "application/json"
+    },
+    "query": {
+      "profile": "atlas"
+    }
+  },
+  "status": 200,
+  "response": {
+    "sources": [
+      {
+        "id": "official",
+        "label": "Official catalog",
+        "searchable": true
+      },
+      {
+        "id": "github",
+        "label": "GitHub",
+        "rate_limited": false,
+        "searchable": false
+      }
+    ],
+    "index_available": true,
+    "featured": [],
+    "installed": {
+      "official/finance/stocks": {
+        "name": "stocks",
+        "trust_level": "builtin",
+        "scan_verdict": "safe"
+      }
+    }
+  }
+}

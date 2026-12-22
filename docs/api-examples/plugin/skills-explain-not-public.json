@@ -1,0 +1,22 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/skills/explain",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "identifier": "clawhub/meeting-notes",
+      "name": "meeting-notes",
+      "generate": true
+    }
+  },
+  "status": 200,
+  "response": {
+    "explanation": null,
+    "origin": null,
+    "reason": "not_public"
+  }
+}

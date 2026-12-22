@@ -1,0 +1,37 @@
+{
+  "method": "GET",
+  "path": "/api/skills/hub/search",
+  "request": {
+    "headers": {
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Accept": "application/json"
+    },
+    "query": {
+      "q": "meeting",
+      "source": "all",
+      "limit": "50",
+      "profile": "atlas"
+    }
+  },
+  "status": 200,
+  "response": {
+    "results": [
+      {
+        "name": "meeting-notes",
+        "description": "Turn a transcript into notes.",
+        "source": "skills-sh",
+        "identifier": "skills-sh/example/skills/meeting-notes",
+        "trust_level": "community",
+        "repo": "example/skills",
+        "tags": []
+      }
+    ],
+    "source_counts": {
+      "skills-sh": 1
+    },
+    "timed_out": [
+      "lobehub"
+    ],
+    "installed": {}
+  }
+}

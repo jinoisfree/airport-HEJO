@@ -1,0 +1,23 @@
+{
+  "method": "GET",
+  "path": "/api/actions/skills-install-official-finance-stocks-0a1b2c3d/status",
+  "request": {
+    "headers": {
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Accept": "application/json"
+    },
+    "query": {
+      "lines": "50"
+    }
+  },
+  "status": 200,
+  "response": {
+    "name": "skills-install-official-finance-stocks-0a1b2c3d",
+    "running": false,
+    "exit_code": 0,
+    "pid": 4242,
+    "lines": [
+      "Installed: finance/stocks"
+    ]
+  }
+}

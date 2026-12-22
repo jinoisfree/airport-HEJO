@@ -1,0 +1,31 @@
+{
+  "method": "GET",
+  "path": "/api/skills/hub/official",
+  "request": {
+    "headers": {
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Accept": "application/json"
+    },
+    "query": {
+      "profile": "atlas"
+    }
+  },
+  "status": 200,
+  "response": {
+    "skills": [
+      {
+        "name": "stocks",
+        "description": "Look up stock prices.",
+        "source": "official",
+        "identifier": "official/finance/stocks",
+        "trust_level": "builtin",
+        "repo": null,
+        "tags": [
+          "Finance"
+        ],
+        "category": "finance",
+        "installed": false
+      }
+    ]
+  }
+}
