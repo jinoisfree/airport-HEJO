@@ -25,7 +25,8 @@
         "kind": "customer",
         "source": "instagram",
         "hermes_session_id": "instagram_0000000000000000000000000000a001"
-      }
+      },
+      "dev_link": null
     },
     "previous_status": null,
     "reason": "created",

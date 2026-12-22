@@ -36,7 +36,8 @@
           "kind": "customer",
           "source": "naver_talk",
           "hermes_session_id": "naver_talk_0000000000000000000000000000b001"
-        }
+        },
+        "dev_link": null
       },
       {
         "id": "topic_example_11",
@@ -61,7 +62,8 @@
           "kind": "customer",
           "source": "instagram",
           "hermes_session_id": "instagram_0000000000000000000000000000a001"
-        }
+        },
+        "dev_link": null
       }
     ],
     "page": {

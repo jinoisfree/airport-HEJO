@@ -520,6 +520,40 @@ def check_topic_origin_value(where, origin, topic_id):
         fail(where, "Topic(id=%r).origin.hermes_session_id가 비어 있지 않은 문자열이 아니다" % topic_id)
 
 
+DEV_LINK_KEYS = {"job_id", "topic_id", "flight", "title", "lead", "attention", "stage", "status", "hold"}
+DEV_ATTENTIONS = ("start", "question", "review", "push")
+DEV_STAGES = ("intake", "plan", "build", "review", "push", "landed")
+DEV_STATUSES = ("boarding", "paging", "departed", "delayed")
+DEV_HOLDS = ("base_dirty", "base_diverged", "base_busy", "base_branch", "base_unreachable", "not_ready", "order_failed")
+
+
+def check_topic_dev_link_value(where, link, topic_id):
+    """5절 DevLink: null 또는 {job_id, topic_id, flight, title, lead, attention, stage, status, hold}. 값은 화면 값 규칙과 맞는다."""
+    if link is None:
+        return
+    tag = "Topic(id=%r).dev_link" % topic_id
+    if not (isinstance(link, dict) and set(link) == DEV_LINK_KEYS):
+        fail(where, "%s이 null 또는 {%s}가 아니다" % (tag, ", ".join(sorted(DEV_LINK_KEYS))))
+        return
+    for key in ("job_id", "topic_id", "flight", "title", "lead"):
+        if not (isinstance(link[key], str) and link[key]):
+            fail(where, "%s.%s가 비어 있지 않은 문자열이 아니다" % (tag, key))
+    if link["topic_id"] == topic_id:
+        fail(where, "%s.topic_id가 헤드 주제 자신이다(팀장 대화 주제여야 한다)" % tag)
+    if link["attention"] is not None and link["attention"] not in DEV_ATTENTIONS:
+        fail(where, "%s.attention이 null 또는 %s가 아니다" % (tag, "·".join(DEV_ATTENTIONS)))
+    if link["stage"] not in DEV_STAGES:
+        fail(where, "%s.stage가 %s 중 하나가 아니다" % (tag, "·".join(DEV_STAGES)))
+    if link["status"] not in DEV_STATUSES:
+        fail(where, "%s.status가 %s 중 하나가 아니다" % (tag, "·".join(DEV_STATUSES)))
+    if link["hold"] is not None and link["hold"] not in DEV_HOLDS:
+        fail(where, "%s.hold가 null 또는 멈춤 사유 코드가 아니다" % tag)
+    if (link["attention"] is not None) != (link["status"] == "paging"):
+        fail(where, "%s: attention이 있을 때만 status가 paging이어야 한다" % tag)
+    if link["hold"] is not None and link["attention"] is None and link["status"] != "delayed":
+        fail(where, "%s: 결정 대기 없이 hold가 있으면 status가 delayed여야 한다" % tag)
+
+
 def check_card_board(where, mid, card):
     """5절 CustomerCard: {cards, next, markdown}. 예시는 소스로 확인한 부분집합(composed·text·badge·divider)만 쓴다."""
     tag = "Message(id=%r).card" % mid
@@ -577,7 +611,7 @@ def check_card_item(where, tag, it):
 
 
 def check_customer_shapes(where, node):
-    """10단계: Project.customer_channel·Topic.origin·Message.card 모양(5절). Project·Topic·Message로 보이는 객체마다 검사한다."""
+    """10단계: Project.customer_channel·Topic.origin·Message.card 모양과 Topic.dev_link 모양(5절). Project·Topic·Message로 보이는 객체마다 검사한다."""
     if isinstance(node, dict):
         if "workspace_path" in node and "lead_profile" in node and "members" in node:
             if "customer_channel" not in node:
@@ -596,6 +630,10 @@ def check_customer_shapes(where, node):
                 fail(where, "Topic(id=%r)에 origin 키가 없다" % node.get("id"))
             else:
                 check_topic_origin_value(where, node["origin"], node.get("id"))
+            if "dev_link" not in node:
+                fail(where, "Topic(id=%r)에 dev_link 키가 없다" % node.get("id"))
+            else:
+                check_topic_dev_link_value(where, node["dev_link"], node.get("id"))
         if "seq" in node and "author_kind" in node:
             if "card" not in node:
                 fail(where, "Message(id=%r)에 card 키가 없다" % node.get("id"))
