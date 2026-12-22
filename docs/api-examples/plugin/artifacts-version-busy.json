@@ -16,7 +16,7 @@
   "response": {
     "error": {
       "code": "artifact_busy",
-      "message": "직원이 고치고 있어 지금은 바꿀 수 없습니다.",
+      "message": "직원이 고치거나 답하고 있어 지금은 바꿀 수 없습니다.",
       "details": {
         "artifact_id": "art_example_1"
       }

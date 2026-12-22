@@ -630,7 +630,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 
 **헤드 답의 위임 줄 `delegations` (V7.7)** — 헤드의 직원 답에만 붙는 선택 필드 `delegations?: [{id str, role "sent" | "report", profile str, project_id str, topic_id str, flight_code str, title str, screen_attachment_id? str}]`. `screen_attachment_id`는 `report` 줄에만, 그 위임에서 카드 입력을 허용한 뒤 찍은 결제 후 화면이 있을 때만 붙는다. 사진은 그 답의 주제에서 `GET /topics/{topic_id}/attachments/{attachment_id}`로 읽는다. `sent`는 그 답의 전달 중에 헤드가 `connect`로 넘긴 위임(만든 순서), `report`는 그 답이 보고하는 위임이다(6절 **위임과 자동 보고**). `profile`·`project_id`·`topic_id`·`flight_code`·`title`은 넘겨받은 직원과 그 주제(조회 시점의 편명·제목)다. 줄이 없으면 키를 생략한다(`null`·빈 배열로 보내지 않는다). 대상 주제가 지워진 줄은 빠진다. `Message`를 싣는 모든 응답·이벤트에서 같은 모양이고, 클라이언트는 모르는 `role`을 `sent`처럼 다룬다.
 
-**메시지의 아티팩트 `artifacts`.** 직원 답의 선택 필드 `artifacts?: [{artifact_id str, version int, slug str, kind str, title str}]`. 그 답에서 저장된 판을 답에 나온 순서대로 담는다. 없으면 키를 생략한다. 지운 아티팩트도 완전히 사라지기 전까지 담는다. `Message`를 싣는 모든 응답·이벤트에서 같은 모양이고 `message.completed`를 낼 때 이미 채워져 있다. `slug`는 펜스의 `id`이며 앱이 펜스와 아티팩트를 잇는 열쇠다.
+**메시지의 아티팩트 `artifacts`.** 직원 답의 선택 필드 `artifacts?: [{artifact_id str, version int, slug str, kind str, title str}]`. 그 답에서 저장된 판을 답에 나온 순서대로 담고, 직전 판과 내용이 같아 새로 저장하지 않은 것은 그 판을 뒤에 이어 담는다. 없으면 키를 생략한다. 지운 아티팩트도 완전히 사라지기 전까지 담는다. `Message`를 싣는 모든 응답·이벤트에서 같은 모양이고 `message.completed`를 낼 때 이미 채워져 있다. `slug`는 펜스의 `id`이며 앱이 펜스와 아티팩트를 잇는 열쇠다.
 
 **메시지의 첨부 표시** — 사용자 메시지의 선택 필드 `attachments?: Attachment[]`는 같은 주제에 보관 중인 첨부의 메타데이터(`id`, `name`, `mime`, `size`, `kind`)를 전송 순서대로 담는다. 파일 경로와 바이트는 포함하지 않는다. 전송·주제 시작 응답, 목록 조회, `message.created`에서 같은 형식을 사용한다. 정리된 첨부는 새 조회에서 제외하고 표시할 첨부가 없으면 필드를 생략한다. 이전 버전의 필드 없는 응답도 허용한다. 멱등 재생은 최초 응답을 유지한다. 이 목록은 메시지에 연결된 첨부를 나타내며 직원의 수신 성공 여부는 전달 상태로 확인한다.
 
@@ -1151,10 +1151,10 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 - 여는 줄은 줄 첫머리의 백틱 4개 이상 뒤에 `hejo-artifact`와 `이름="값"`들이 온다. 닫는 줄은 같은 수 이상의 백틱만 있는 줄이다. 값에는 큰따옴표와 줄바꿈이 없다. `id`는 `[a-z0-9-]{1,64}`, `title`은 앞뒤 공백을 뗀 1~`ARTIFACT_TITLE_MAX_CHARS`자, `note`는 없거나 0~`ARTIFACT_NOTE_MAX_CHARS`자다. 모르는 이름은 무시하고 같은 이름이 두 번이면 잘못된 펜스다.
 - 내용은 `document` 마크다운, `table` CSV(첫 줄이 머리), `web` HTML 문서, `image` SVG이고 공백이 아닌 글자가 있으며 최대 `ARTIFACT_MAX_CHARS`자다. `file`은 `path="상대/경로"`가 필수이고 안쪽 글은 쓰지 않는다. CRLF는 LF로 읽는다. 글자 수는 유니코드 코드포인트로 센다.
 - 한 답에서 같은 `id`가 다시 나오면 뒤의 것은 잘못된 펜스다. 앞에서부터 `ARTIFACT_PER_REPLY_MAX`개까지만 본다. 닫히지 않은 펜스와 잘못된 펜스는 저장하지 않고 원문으로 남는다.
-- **표시 없는 결과물.** 언어가 `html`인 닫힌 코드 블록의 내용이 앞 공백을 빼고 `<!doctype html` 또는 `<html`(대소문자 무시)로 시작하면 `web`, 언어가 `svg`이고 `<svg`로 시작하면 `image`로 본다. 제목은 첫 `<title>`의 글(공백을 하나로 줄이고 앞 `ARTIFACT_TITLE_MAX_CHARS`자), 없으면 `웹페이지`·`그림`이다. `id`는 `<kind>-`와 제목 UTF-8의 SHA-256 앞 8자리 16진수이고, 그 답에 이미 있으면 `-2`, `-3`을 붙인다. 아티팩트 펜스 안쪽은 보지 않는다. 아티팩트 펜스가 먼저 자리를 차지하고 남은 수만큼 앞에서부터 본다.
+- **표시 없는 결과물.** 언어가 `html`인 닫힌 코드 블록의 내용이 앞 공백을 빼고 `<!doctype html` 또는 `<html`(대소문자 무시)로 시작하면 `web`, 언어가 `svg`이고 `<svg`로 시작하면 `image`로 본다. 제목은 첫 `<title>`의 글(공백을 하나로 줄이고 앞 `ARTIFACT_TITLE_MAX_CHARS`자), 없으면 `웹페이지`·`그림`이다. `id`는 `<kind>-`와 제목(없으면 그 코드 블록의 내용) UTF-8의 SHA-256 앞 8자리 16진수이고, 그 답에 이미 있으면 `-2`, `-3`을 붙인다. 그래서 제목이 같으면 다음 판이 되고, 제목이 없으면 내용이 다를 때 다른 아티팩트가 된다. 아티팩트 펜스 안쪽은 보지 않는다. 아티팩트 펜스가 먼저 자리를 차지하고 남은 수만큼 앞에서부터 본다.
 - 일반 코드 블록(줄 첫머리 공백 3칸까지, 백틱 3개 이상)의 안쪽은 아티팩트 펜스로 보지 않는다. 잘못된 아티팩트 펜스도 일반 코드 블록으로 건너뛴다.
 
-**저장.** 답이 `completed`로 끝날 때만 한다. 실패·중단된 답, 헤드의 보고·깨우기 전달, 고객 채널, 금융 공간에서는 하지 않는다. 답을 완료 저장한 뒤 `message.completed`를 내기 전에 별도 트랜잭션으로 저장하고, 저장에 실패해도 답은 그대로 완료다. 같은 주제의 지우지 않은 아티팩트에 같은 `id`가 있으면 다음 판, 없으면 새 아티팩트 1판이다. 내용(파일은 바이트)이 직전 판과 같으면 판을 만들지 않고 그 답을 그 판에 잇지도 않는다. 종류가 다르면 새 판이 그 종류를 따른다. 사용자가 이름을 바꾼 아티팩트의 제목은 직원의 새 판이 바꾸지 않는다.
+**저장.** 답이 `completed`로 끝날 때만 한다. 실패·중단된 답, 헤드의 보고·깨우기 전달, 고객 채널, 금융 공간에서는 하지 않는다. 답을 완료 저장한 뒤 `message.completed`를 내기 전에 별도 트랜잭션으로 저장하고, 저장에 실패해도 답은 그대로 완료다. 같은 주제의 지우지 않은 아티팩트에 같은 `id`가 있으면 다음 판, 없으면 새 아티팩트 1판이다. 내용(파일은 바이트)이 직전 판과 같으면 판을 만들지 않고 그 답을 그 판에 잇기만 한다(`Message.artifacts`에 그 판이 나온다. **요청 상태**의 '저장된 판'으로는 치지 않는다). 종류가 다르면 새 판이 그 종류를 따른다. 사용자가 이름을 바꾼 아티팩트의 제목은 직원의 새 판이 바꾸지 않는다.
 
 **파일 사본.** `file`은 아래를 모두 지키는 파일만 그 판의 사본으로 DB에 둔다. 하나라도 어기면 만들지 않는다. HEJO는 원본 파일을 고치거나 지우지 않고, 원본이 바뀌거나 사라져도 사본은 그대로다.
 - 기준은 그 전달이 쓴 세션 작업 폴더이며 그 프로젝트의 `workspace_path`와 실제 경로가 같아야 한다. 작업 폴더가 없으면(관제실) 만들지 않는다.
@@ -1173,7 +1173,7 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 
 **한 건.** `GET /artifacts/{artifact_id}`는 지운 것도 돌려주고 열어 본 표시를 바꾸지 않는다(열어 본 표시는 `batch`의 `open`).
 - `PATCH`의 `title`은 앞뒤 공백을 뗀 1~`ARTIFACT_TITLE_MAX_CHARS`자, `daily`는 불리언이고 하나 이상이 필요하다. `daily: true`는 `revise_block`이 `null`일 때만 된다. 아니면 **고치기 맥락**과 같은 오류다. 지운 것은 `409 artifact_unavailable`.
-- `POST …/versions`는 `{base_version, content}` 또는 `{base_version, revert_to}` 중 하나다. `base_version`이 최신 판이 아니면 `409 artifact_version_conflict`(`details.version` = 최신 판), 직원이 고치는 중이면 `409 artifact_busy`, 지운 것이면 `409 artifact_unavailable`, 없는 `revert_to`는 `404 artifact_version_not_found`다. 파일 종류에는 `content`를 보낼 수 없다(`400`). 새 판을 만들면 `201`, 내용이 최신 판과 같으면 판을 만들지 않고 `200`이다. 되돌리기는 그 판의 내용·종류로 새 판을 만들고 기존 판은 그대로 둔다. 만든 판은 열어 본 것으로 친다. 대화가 지워져도 직접 고치기와 되돌리기는 된다.
+- `POST …/versions`는 `{base_version, content}` 또는 `{base_version, revert_to}` 중 하나다. `base_version`이 최신 판이 아니면 `409 artifact_version_conflict`(`details.version` = 최신 판), 그 직원이 고치는 중이거나 그 대화에서 답하는 중(전달이 `running`)이면 `409 artifact_busy`(직원이 모르는 사이 고친 내용이 직원의 새 판에 묻히지 않게 한다), 지운 것이면 `409 artifact_unavailable`, 없는 `revert_to`는 `404 artifact_version_not_found`다. 파일 종류에는 `content`를 보낼 수 없다(`400`). 새 판을 만들면 `201`, 내용이 최신 판과 같으면 판을 만들지 않고 `200`이다. 되돌리기는 그 판의 내용·종류로 새 판을 만들고 기존 판은 그대로 둔다. 만든 판은 열어 본 것으로 친다. 대화가 지워져도 직접 고치기와 되돌리기는 된다.
 - `GET …/versions/{version}/file`은 파일 종류의 판에만 있다. 다른 종류는 `400 invalid_request`.
 
 **여러 개 처리** `POST /artifacts/batch`. `action`은 `open`(열어 봄)·`pin`·`unpin`·`trash`·`restore`·`collect`·`uncollect`·`dismiss`다. `ids`는 1~`ARTIFACT_BATCH_MAX`개의 아티팩트 id이고 `dismiss`만 요청의 `message_id`다. `collect`·`uncollect`에만 `collection_id`가 필수이며 없는 묶음은 `404 collection_not_found`. 응답 `ids`는 있어서 처리한 것이고(없는 id는 건너뛴다) 같은 처리를 다시 해도 결과가 같다. 한 트랜잭션이다. 지운 것을 되살릴 때 같은 주제에 같은 `slug`가 있으면 `-2`, `-3`을 붙인다. `dismiss`는 `working`인 요청을 건너뛴다.
@@ -1478,6 +1478,7 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 | --- | --- | --- |
 | `artifacts` | `seq`(INTEGER PK AUTOINCREMENT), `id`(UNIQUE), `topic_id`(→ `topics`, ON DELETE SET NULL), `project_id`(→ `projects`, ON DELETE SET NULL), `project_name`, `flight_code`, `profile`, `slug`, `kind`, `title`, `title_by_user`, `version`, `opened_version`, `told_version`, `pinned`, `protected`, `trashed_at`, `created_at`, `updated_at`, `updated_ord` | 아티팩트. `(topic_id, slug)`는 지우지 않은 것 안에서 유일 |
 | `artifact_versions` | `artifact_id`(→ `artifacts.id`, CASCADE), `version`, `kind`, `content`, `origin`, `note`, `message_id`(→ `messages`, SET NULL), `created_at`, PK(`artifact_id`, `version`) | 판 |
+| `artifact_repeats` | `message_id`(→ `messages`, CASCADE)·`artifact_id`(PK), `version`(`artifact_id`와 함께 → `artifact_versions`, CASCADE) | 같은 내용을 다시 낸 답과 이미 있던 판 |
 | `artifact_blobs` | `artifact_id`·`version`(→ `artifact_versions`, CASCADE), `name`, `mime`, `size`, `bytes` | 파일 종류의 사본 |
 | `artifact_collections` | `seq`(INTEGER PK AUTOINCREMENT), `id`(UNIQUE), `name`, `created_at` | 묶음 |
 | `artifact_collection_items` | `collection_id`(→ `artifact_collections.id`, CASCADE), `artifact_id`(→ `artifacts.id`, CASCADE), PK 둘 | 묶음에 든 것 |
@@ -1587,7 +1588,7 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 | `artifact_version_not_found` | 404 | 그 아티팩트에 없는 판(`details.artifact_id`, `details.version`) | 없음(다시 열기) |
 | `collection_not_found` | 404 | 없는 아티팩트 묶음(`details.collection_id`) | 없음(목록 새로 고침) |
 | `artifact_version_conflict` | 409 | 기준 판이 최신이 아님(`details.version` = 최신 판). 아무것도 바꾸지 않음 | 충돌(쓰던 글은 두고 새 판 알림) |
-| `artifact_busy` | 409 | 직원이 고치는 중이라 직접 고치기·되돌리기 불가 | 충돌(끝난 뒤 다시) |
+| `artifact_busy` | 409 | 직원이 고치거나 그 대화에서 답하는 중이라 직접 고치기·되돌리기 불가 | 충돌(끝난 뒤 다시) |
 | `artifact_unavailable` | 409 | 지웠거나 대화가 사라져 그 일을 할 수 없음(`details.reason`: `trashed`·`topic_deleted`) | 충돌(상태 새로 읽기) |
 | `attachment_too_large` | 413 | 첨부 디코드 크기가 16 MiB 초과. 아무것도 저장 안 함 | 요청 오류(더 작은 파일) |
 | `too_many_attachments` | 400 | 이미지 10개 초과 또는 첨부 총 20개 초과 | 요청 오류(개수 줄이기) |
@@ -2147,6 +2148,7 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 - **V7.8(능동 헤드: 기록과 먼저 말 걸기).** 경로 2행(`GET·PUT /head/proactive`, 경로 표 84행 → 86행). 1.9.1절 헤드 도구에 `note`의 `record`·`remind_at`·`requested`, 새 action `remind`, **다시 볼 날짜**·**깨우기 턴의 거절**·**도구 관문**(새로 쓰는 Hermes 공개 표면 `PluginContext.register_hook`의 `pre_tool_call`). 3절 상수 13개(`HEAD_WAKE_*`·`HEAD_QUIET_*`)와 `HEAD_GUIDE_GEN` 3 → 4. `HEAD_MEMORY_GEN`은 1 그대로다(기록 연산은 더하기만 하고 기존 연산의 뜻과 기존 항목의 모양을 바꾸지 않는다. 이 판 전 대화의 기록은 `POST /head/memory/rebuild`의 `scope: "all"` 또는 `"topic"`으로 만든다). 5절 `Memory.kind`의 `record`, 선택 필드 `Memory.remind_at`, 리소스 `HeadProactive`, `챙길 일` 주제의 안내 글. 6절 **먼저 말 걸기**, `PATCH /head/memory/{memory_id}`의 `remind_at`, 정리 담당의 기록, **깨우기 전달의 다시 시도**. 9.7절 안내문의 뜻 추가와 9번 깨우기 턴. 10절 표 `head_reminders`, 열 `deliveries.head_wake`, `meta` 키 4개(스키마 번호 3 그대로). 이벤트 종류·오류 코드는 늘지 않는다. 예시 7개(`head-proactive-*` 5개, `head-memory-list-record`, `head-memory-patch-remind`). 기존 예시는 고치지 않았다. 설계 근거와 수락 기준은 `docs/changes/b6db1974-0bd1-4eb5-89af-adf1af887bda/`.
 - **헤드 툴셋 유지(2026-12-21 승인).** 6절 **헤드 에이전트**에 **헤드 툴셋 되살리기**(헤드가 지정돼 있고 목록에 있는 `hejo_head`가 꺼져 있으면 서버 시작 때와 `GET /head` 때만 다시 켠다. `PUT /head` 응답의 읽기와 채팅의 헤드 상태 조회는 켜지 않는다. 실패는 기록만, 툴셋 표면이 없으면 건너뜀. 헤드 지정이 원본이고 툴셋 켬 상태는 사본), 6절 **직원 툴셋·스킬 켜기**에 지금 헤드의 `hejo_head` 끄기 거절(`409 head_tool_required`, `details: {profile}`, 상태 그대로, 헤드 지정과 같은 순서로 직렬화), 1.12절 채팅 관리의 같은 요청(확인번호 없이 거절 문구, 적용 단계 거절도 같은 문구), 1.9.1절 참조 한 구절, 12절 오류 코드 `head_tool_required` 409(사용자 문구 "헤드 지정을 해제해야 이 도구를 끌 수 있습니다.")를 더했다. `Head.tool` 값, 경로 표 행 수(97행), 이벤트 종류, 스키마는 그대로다. `contract_version`은 추가 오류 코드·동작이라 `"1"` 그대로다. 예시 1개(`plugin/agent-toolset-put-head-tool-required.json`, 경로 표 `PUT /agents/{profile}/toolsets/{name}` 행의 오류 예시)를 더해 예시 파일은 모두 421개(`hermes/` 48, `plugin/` 373, 그중 `plugin/`의 http 예시 358개)다. 기존 예시는 고치지 않았다.
 - **아티팩트(2026-12-22 승인).** 경로 10행(경로 표 97행 → 107행), 리소스 7개와 `Message.artifacts`, 6절 **아티팩트**(펜스·저장·파일 사본·목록·판·묶음·고치기 맥락·수명·웹 격리), 1.11절의 웹 보기 예외, 1.12절의 매일 새로 만들기, 9.8절 안내와 요청 블록, 10절 표 6개·열 2개·삭제 트리거(스키마 번호 4 그대로), 상수 17개, 오류 코드 6개, 예시 30개. 이벤트 10종과 `contract_version`은 그대로다.
+- **아티팩트 보완(2026-12-23 승인).** 같은 내용을 다시 낸 답을 이미 있던 판에 잇기(10절 표 `artifact_repeats` 추가), 제목 없는 `html`·`svg`의 `id`를 내용으로 만들기, 직원이 그 대화에서 답하는 동안의 직접 고치기·되돌리기는 `409 artifact_busy`.
 
 ## 16. 구현 참고 (계약 본문이 아님)
 
