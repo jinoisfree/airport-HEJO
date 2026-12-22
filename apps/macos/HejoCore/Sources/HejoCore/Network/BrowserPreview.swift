@@ -196,7 +196,7 @@ extension PluginClient {
 
     /// 화면 연속 전송(계약 6절 **화면 연속 전송**). 구 서버가 JSON 단건을 주면 `.frame` 하나 뒤 정상 종료한다.
     /// 느린 수신자에게는 표시 전용 그림을 최신 한 장만 남기고 확인된 그림·화면 상태·누름 포인터는 보존한다.
-    /// `small`이면 작은 화면용 해상도·절반 빈도를 요청한다(`X-Hejo-Screen-Size: small`).
+    /// `small`이면 작은 화면용 해상도를 요청한다(`X-Hejo-Screen-Size: small`).
     public func browserPreviewEvents(
         topicID: String, deliveryID: String, control: BrowserPreviewControl? = nil, small: Bool = false
     ) async throws -> AsyncThrowingStream<BrowserPreviewEvent, Error> {

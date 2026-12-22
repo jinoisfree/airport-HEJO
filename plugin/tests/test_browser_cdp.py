@@ -623,7 +623,7 @@ async def test_preview_stream_pins_tab_and_streams_display_frames(profiles):
             first = await stream.verified("atlas")
             assert first.jpeg == JPEG and first.focus and stream.target == (url, "P1", cdp.ws("P1"))
             [start] = [p for _, m, p, _ in cdp.calls if m == "Page.startScreencast"]
-            assert start["maxWidth"] == start["maxHeight"] == 816 and start["everyNthFrame"] == 2
+            assert start["maxWidth"] == start["maxHeight"] == 816 and start["everyNthFrame"] == 1
             [frame] = await stream.next_events(0, 1.0, pointer=False)
             assert frame.image == JPEG.replace(b"small", b"\2") and (frame.width, frame.height) == (800, 600)
             assert stream.valid and stream.latest == frame.seq

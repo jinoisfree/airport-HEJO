@@ -200,7 +200,7 @@ async def test_start_retries_without_options_then_marks_unsupported():
         assert session.supported and not session.last_frame_option
         first, second = fake.methods("Page.startScreencast")
         assert first["params"]["maxFramesInFlight"] and first["params"]["sendLastFrame"] is True
-        assert second["params"] == {"format": "jpeg", "everyNthFrame": 2, "quality": 60,
+        assert second["params"] == {"format": "jpeg", "everyNthFrame": 1, "quality": 60,
                                     "maxWidth": 816, "maxHeight": 816}
 
     async def refuse(message):

@@ -222,7 +222,7 @@ class CastSession:
     async def start(self, *, small: bool, image_format: str = "jpeg") -> None:
         """스크린캐스트를 시작한다. 추가 옵션이 거절되면 빼고 다시, 그래도 거절되면 `supported=False`."""
         self.image_format = image_format
-        options: dict = {"format": image_format, "everyNthFrame": 2 if small else 1}
+        options: dict = {"format": image_format, "everyNthFrame": 1}
         if image_format == "jpeg":
             options["quality"] = _QUALITY
         if small:
