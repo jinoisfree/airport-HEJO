@@ -34,7 +34,7 @@ import Testing
         defer { pet.tearDown(); window.hide() }
         pet.threeTap.tapped()
         #expect(window.isVisible && window.model.presentation.mode == .full)
-        #expect(pet.docking.isDocked && !pet.panel.ignoresMouseEvents)
+        #expect(pet.docking.isDocked && pet.panel.alphaValue == 1 && !pet.pet.concealed)
         window.model.closeHandler?()
         #expect(!window.isVisible && pet.panel.isVisible)
         pet.pet.onClick?()
@@ -43,14 +43,14 @@ import Testing
         #expect(settings.lastTerminalMode == .light)
         for _ in 0..<2 {
             #expect(window.isVisible && window.model.presentation.mode == .light)
-            #expect(pet.panel.isVisible && pet.panel.alphaValue == 0 && pet.panel.ignoresMouseEvents)
+            #expect(pet.panel.isVisible && pet.panel.alphaValue == 0 && pet.pet.concealed)
             #expect(!pet.docking.isDocked)
             pet.threeTap.tapped()
-            #expect(!window.isVisible && pet.panel.alphaValue == 1 && !pet.panel.ignoresMouseEvents)
+            #expect(!window.isVisible && pet.panel.alphaValue == 1 && !pet.pet.concealed)
             pet.threeTap.tapped()
         }
         #expect(window.isVisible && window.model.presentation.mode == .light)
-        print("[pet-light] frame=\(window.frame) alpha=\(pet.panel.alphaValue) ignoresMouseEvents=\(pet.panel.ignoresMouseEvents)")
+        print("[pet-light] frame=\(window.frame) alpha=\(pet.panel.alphaValue) concealed=\(pet.pet.concealed)")
         window.model.closeHandler?()
         pet.threeTap.setEnabled(false)
         pet.threeTap.tapped()
@@ -63,14 +63,14 @@ import Testing
         pet.pet.onClick?()
         #expect(window.isVisible && window.model.presentation.mode == .light)
         try #require(window.model.switchTerminalMode())
-        #expect(pet.docking.isDocked && pet.panel.alphaValue == 1 && !pet.panel.ignoresMouseEvents)
+        #expect(pet.docking.isDocked && pet.panel.alphaValue == 1 && !pet.pet.concealed)
         pet.controlRoomVisible = { true }
         pet.refresh()
-        #expect(!pet.docking.isDocked && pet.panel.ignoresMouseEvents)
+        #expect(!pet.docking.isDocked && pet.panel.alphaValue == 0 && pet.pet.concealed)
         let frame = window.frame
         pet.controlRoomVisible = { false }
         pet.refresh()
-        #expect(window.frame == frame && pet.docking.isDocked && !pet.panel.ignoresMouseEvents)
+        #expect(window.frame == frame && pet.docking.isDocked && pet.panel.alphaValue == 1 && !pet.pet.concealed)
     }
 
     // 12. 창별 저장 프레임을 복원하고, 라이트에서는 대기 펫의 위치를 유지한다.

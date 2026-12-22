@@ -1,5 +1,5 @@
 // 바깥 펫 숨김 시험(갈래 P, 수락 기준 B1–B4). 순수 규칙(`PetPresence`)은 값으로, 컨트롤러 반영은 가짜 터미널 창으로 확인한다.
-// 터미널을 열고 관제실 칸이 보이면 펫 패널이 투명해지고 누름을 통과시키되 패널은 계속 떠 있어야 한다(세 손가락 탭 허용 판정이 `panel.isVisible`을 쓴다).
+// 터미널을 열고 관제실 칸이 보이면 펫 패널이 투명해지고 펫 뷰가 누름을 받지 않되(`PetView.concealed`) 패널은 계속 떠 있어야 한다(세 손가락 탭 허용 판정이 `panel.isVisible`을 쓴다).
 // 임시 UserDefaults 도메인과 가짜 창만 쓴다.
 import AppKit
 import Foundation
@@ -38,16 +38,16 @@ import Testing
         #expect(!PetPresence.hidden(terminalOpen: false, controlRoomVisible: false))
     }
 
-    // 규칙(B1·B2): 목표가 바뀌면 0.25초 페이드, 숨김 동안 누름 통과. 같은 목표를 반복하면 다시 페이드하지 않는다.
+    // 규칙(B1·B2): 목표가 바뀌면 0.25초 페이드로 숨김은 불투명도 0, 보임은 1. 같은 목표를 반복하면 다시 페이드하지 않는다.
     @Test func fadesOnlyWhenTargetChanges() {
         var state = PetPresence.State()
         #expect(state.update(hidden: false, reducedMotion: false) == nil)       // 처음은 보임
         let hide = state.update(hidden: true, reducedMotion: false)
-        #expect(hide == PetPresence.Fade(hidden: true, alpha: 0, ignoresMouseEvents: true, duration: 0.25))
+        #expect(hide == PetPresence.Fade(hidden: true, alpha: 0, duration: 0.25))
         #expect(state.hidden)
         #expect(state.update(hidden: true, reducedMotion: false) == nil)        // 같은 목표: 재페이드 없음
         let show = state.update(hidden: false, reducedMotion: false)
-        #expect(show == PetPresence.Fade(hidden: false, alpha: 1, ignoresMouseEvents: false, duration: 0.25))
+        #expect(show == PetPresence.Fade(hidden: false, alpha: 1, duration: 0.25))
         #expect(state.update(hidden: false, reducedMotion: false) == nil)
     }
 
@@ -72,7 +72,7 @@ import Testing
         return controller
     }
 
-    // 규칙(B1·B2·B4): 관제실 칸이 보일 때 열면 펫이 투명해지고 누름을 통과시키며 패널은 그대로 떠 있다(세 손가락 탭 허용 유지).
+    // 규칙(B1·B2·B4): 관제실 칸이 보일 때 열면 펫이 투명해지고 누름을 받지 않으며 패널은 그대로 떠 있다(세 손가락 탭 허용 유지).
     // 닫으면 다시 불투명해지고 누름을 받는다.
     @Test func openHidesAndCloseShowsWithPanelStillVisible() throws {
         let (defaults, _, cleanup) = TestDefaults.make("pet-presence")
@@ -81,20 +81,20 @@ import Testing
         let controller = try makeController(host: host, defaults: defaults, controlRoom: { true })
         defer { controller.tearDown() }
         controller.show()
-        #expect(controller.panel.alphaValue == 1 && !controller.panel.ignoresMouseEvents)
+        #expect(controller.panel.alphaValue == 1 && !controller.pet.concealed)
 
         controller.openTerminal()
         #expect(host.isVisible)
         #expect(controller.presence.hidden)
-        #expect(controller.panel.alphaValue == 0 && controller.panel.ignoresMouseEvents)
+        #expect(controller.panel.alphaValue == 0 && controller.pet.concealed)
         #expect(controller.panel.isVisible)                                   // 내리지 않는다
         controller.refresh()                                                  // 1초 갱신이 돌아도 같은 목표
-        #expect(controller.presence.hidden && controller.panel.alphaValue == 0)
+        #expect(controller.presence.hidden && controller.panel.alphaValue == 0 && controller.pet.concealed)
 
         controller.closeTerminal()
         #expect(!host.isVisible)
         #expect(!controller.presence.hidden)
-        #expect(controller.panel.alphaValue == 1 && !controller.panel.ignoresMouseEvents)
+        #expect(controller.panel.alphaValue == 1 && !controller.pet.concealed)
         #expect(controller.panel.isVisible)
     }
 
@@ -110,14 +110,14 @@ import Testing
         controller.toggleTerminal()
         #expect(host.isVisible)
         #expect(!controller.presence.hidden)
-        #expect(controller.panel.alphaValue == 1 && !controller.panel.ignoresMouseEvents)
+        #expect(controller.panel.alphaValue == 1 && !controller.pet.concealed)
 
         controlRoom = true
         controller.refresh()
-        #expect(controller.presence.hidden && controller.panel.alphaValue == 0 && controller.panel.ignoresMouseEvents)
+        #expect(controller.presence.hidden && controller.panel.alphaValue == 0 && controller.pet.concealed)
     }
 
-    // 규칙: 정리하면 패널 투명도와 누름을 되돌린다.
+    // 규칙: 정리하면 패널 투명도와 펫의 누름 받기를 되돌린다.
     @Test func tearDownRestoresPanel() throws {
         let (defaults, _, cleanup) = TestDefaults.make("pet-presence-teardown")
         defer { cleanup() }
@@ -125,8 +125,8 @@ import Testing
         let controller = try makeController(host: host, defaults: defaults, controlRoom: { true })
         controller.show()
         controller.openTerminal()
-        #expect(controller.panel.alphaValue == 0)
+        #expect(controller.panel.alphaValue == 0 && controller.pet.concealed)
         controller.tearDown()
-        #expect(controller.panel.alphaValue == 1 && !controller.panel.ignoresMouseEvents)
+        #expect(controller.panel.alphaValue == 1 && !controller.pet.concealed)
     }
 }

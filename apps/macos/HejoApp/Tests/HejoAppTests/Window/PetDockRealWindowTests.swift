@@ -202,7 +202,7 @@ private func near(_ a: CGFloat, _ b: CGFloat, _ tolerance: CGFloat = 1) -> Bool 
         rig.open()
         #expect(rig.window == full)
         try #require(rig.terminal.model.switchTerminalMode())
-        #expect(rig.window == light && rig.pet.panel.ignoresMouseEvents)
+        #expect(rig.window == light && rig.pet.panel.alphaValue == 0 && rig.pet.pet.concealed)
         rig.pet.closeTerminal()
         rig.pet.placePet(at: idle)
         let waiting = rig.sprite
@@ -213,7 +213,7 @@ private func near(_ a: CGFloat, _ b: CGFloat, _ tolerance: CGFloat = 1) -> Bool 
         #expect(rig.sprite == waiting)
         #expect(rig.settings.terminalFrame(for: .light) == light.offsetBy(dx: 40, dy: 0))
         try #require(rig.terminal.model.switchTerminalMode())
-        #expect(rig.window == full && !rig.pet.panel.ignoresMouseEvents)
+        #expect(rig.window == full && rig.pet.panel.alphaValue == 1 && !rig.pet.pet.concealed)
         #expect(rig.settings.terminalFrame(for: .full) == full)
         print("WIN pet-reopen full=\(rig.window) light=\(light) hiddenPetStayed=\(waiting)")
     }

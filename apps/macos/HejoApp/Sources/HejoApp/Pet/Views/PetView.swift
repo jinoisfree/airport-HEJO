@@ -148,6 +148,8 @@ final class PetView: NSView {
     var placement: PetPlacement?
     var spriteRect: CGRect { placement?.spriteRect ?? .zero }
     var petScale: CGFloat = 1
+    /// 바깥 펫이 숨는 중이거나 숨었다. 페이드 중에도 펫·말풍선 누름을 무시한다(불투명도 0이 되면 창 서버가 클릭을 통과시킨다).
+    var concealed = false
     var pointerLocation: () -> CGPoint = { NSEvent.mouseLocation }
     var onClick: (() -> Void)?
     var onMenu: ((NSEvent) -> Void)?
@@ -306,7 +308,7 @@ final class PetView: NSView {
 
     func spriteContains(_ point: CGPoint) -> Bool { atlas.opaque(at: point, in: spriteRect, row: pose.row, frame: pose.column) }
     override func hitTest(_ point: NSPoint) -> NSView? {
-        guard let p = placement else { return nil }
+        guard !concealed, let p = placement else { return nil }
         if spriteContains(point) { return self }
         if !foldedBubble.isHidden, p.bubbleRect.contains(point) { return foldedBubble.hitTest(point) }
         return nil

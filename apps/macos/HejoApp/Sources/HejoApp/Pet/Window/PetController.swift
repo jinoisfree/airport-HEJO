@@ -9,7 +9,7 @@
 // 1:1로 움직인다). 여닫기가 끝나면 말풍선 자리를 다시 맞춘다. 펫은 언제나 화면 안으로 제한해 놓고, 창은 `PetTerminalDocking`이 보이는 영역 안에 둔다.
 // 여닫기는 실제 터미널 창 자체가 펫 몸통 쪽을 기준으로 0.16초 동안 나타나고 사라진다(`PetTerminalFlow`·`PetWindowMotion`).
 // 창이 보이는 순간 펫 높이를 다시 정해 펫이 창 위에 걸터앉은 채로 보인다.
-// 갈래 P: 터미널이 열려 있거나 열리는 중이고 창 안 관제실 칸이 보이면 바깥 펫 패널을 0.25초 페이드로 감추고 누름을 통과시킨다(`PetPresence`).
+// 갈래 P: 터미널이 열려 있거나 열리는 중이고 창 안 관제실 칸이 보이면 바깥 펫 패널을 0.25초 페이드로 감추고 그동안 누름을 받지 않는다(`PetPresence`).
 // 닫으면 다시 나타난다. 패널은 내리지 않는다(세 손가락 탭 허용 판정이 `panel.isVisible`을 쓴다). 동작 줄이기에서는 바로 바꾼다.
 import AppKit
 import Observation
@@ -246,7 +246,7 @@ final class PetController: NSObject {
         terminal?.petScreen = nil
         terminal?.fullDockFrame = nil
         host.applyAppearance(.identity); panel.orderOut(nil)
-        panel.alphaValue = 1; panel.ignoresMouseEvents = false
+        panel.alphaValue = 1; pet.concealed = false
         presence = PetPresence.State()
     }
 
@@ -309,7 +309,8 @@ final class PetController: NSObject {
             refreshPanelLevel()
         }
         guard let fade = presence.update(hidden: target, reducedMotion: reducedMotion()) else { return }
-        panel.ignoresMouseEvents = fade.ignoresMouseEvents
+        // `panel.ignoresMouseEvents`는 쓰지 않는다. 한 번이라도 대입하면(`false` 포함) macOS가 투명 부분의 자동 클릭 통과를 끈다.
+        pet.concealed = fade.hidden
         if fade.duration > 0 {
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = fade.duration
