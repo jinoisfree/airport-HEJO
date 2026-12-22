@@ -1,0 +1,43 @@
+{
+  "method": "PUT",
+  "path": "/api/plugins/hejo_app/head/voice",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "model": {
+        "provider": "example-provider",
+        "id": "model-example-fast"
+      },
+      "voice": "maple",
+      "instructions": "편하고 짧게 말해 주세요."
+    }
+  },
+  "status": 200,
+  "response": {
+    "profile": "default",
+    "ready": true,
+    "auth": "subscription",
+    "model": {
+      "provider": "example-provider",
+      "id": "model-example-fast"
+    },
+    "voice": "maple",
+    "voices": [
+      "sol",
+      "arbor",
+      "breeze",
+      "cove",
+      "ember",
+      "juniper",
+      "maple",
+      "spruce",
+      "vale"
+    ],
+    "instructions": "편하고 짧게 말해 주세요.",
+    "restorable": true
+  }
+}

@@ -65,7 +65,7 @@
 
 ### 1.1 사용 범위 표
 
-이 표는 검사기가 읽지 않는다. `확인` 열은 0.1절의 표시다. `선택`은 `hermes_surface.json`에서 `required: false`인 표면이다(Hermes 메서드 장부 `tests/hermes_cli/serve_handler_ledger.json`의 결정이 `undecided`인 옛 처리기 경로). 선택 표면이 `-32601`이면 그 기능만 "이 Hermes에서 지원 안 함"(`hermes_error`, 502)으로 끝나고 다른 기능은 영향이 없다.
+이 표는 검사기가 읽지 않는다. `확인` 열은 0.1절의 표시다. `선택`은 `hermes_surface.json`에서 `required: false`인 표면이다(Hermes 메서드 장부 `tests/hermes_cli/serve_handler_ledger.json`의 결정이 `undecided`인 옛 처리기 경로). 선택 표면이 `-32601`이면 그 기능만 "이 Hermes에서 지원 안 함"(`hermes_error`, 502)으로 끝나고 다른 기능은 영향이 없다. 앱이 직접 부르는 음성 경로 두 개는 `404`가 같은 뜻이며 `hermes_surface.json`에는 적지 않는다(플러그인이 쓰는 표면이 아니다).
 
 | Hermes 경로·호출 | 쓰는 쪽 | 용도 | 확인 | 예시 |
 | --- | --- | --- | --- | --- |
@@ -74,6 +74,8 @@
 | `POST /auth/password-login` (공개) | C | 비밀번호 로그인, 세션 쿠키 설정 | 소스 | `hermes/auth-password-login-ok.json`, `hermes/auth-password-login-401.json` |
 | `GET /api/auth/me` | C | 현재 로그인 세션(인증 판정) | 소스 | `hermes/auth-me-ok.json`, `hermes/auth-me-gated-401.json`, `hermes/gated-session-expired-401.json` |
 | `GET /api/profiles` | C | 직원(프로필) 목록 | 소스 | `hermes/profiles-list-ok.json`, `hermes/profiles-list-unauthorized-401.json` |
+| `GET /api/audio/voice-live/status?profile=` (선택, 장부 `undecided`) | C | 헤드 음성대화를 열 수 있는지와 그 프로필의 음성 계정 방식(`engines["gpt-live"]`). 음성을 켠 뒤에만 부른다 | 소스 | `hermes/voice-live-status-ok.json` |
+| `POST /api/audio/voice-live/session?profile=` (선택, 장부 `undecided`) | C | 통화 연결 정보(SDP) 교환. 계정·토큰은 Hermes 밖으로 나오지 않는다 | 소스 | `hermes/voice-live-session-ok.json`, `hermes/voice-live-session-quota-502.json` |
 | `/api/plugins/hejo_app/…` | C | 플러그인 마운트. 켜지 않으면 404 | 소스 | `hermes/plugin-not-enabled-404.json` |
 | `hermes gateway attach --json` (argv는 공개 `hermes_cli.chat_launch.hermes_command`) | B | 프로필별 공유 게이트웨이의 주소·1회용 티켓 받기 | 소스·실행 | 없음(출력 모양은 1.5절) |
 | WebSocket `/api/ws` `hermes-gateway-v1`: `runtime.describe`·`client.capabilities`(선택)·`session.create`·`session.resume`·`session.info`·`session.events.since`·`prompt.submit`·`approval.respond`·`clarify.respond`·`config.set`(`verbose`·`yolo`)·`session.mutate`(`model`·`reasoning`·`workspace`·`compress`)·`session.interrupt`·`session.steer`·`image.attach_bytes`·`file.attach` | B(`HermesRunner`) | 세션 생성·이어 쓰기·턴·스트림·허락·질문·설정·중단·끼워 넣기·작업 폴더·압축·첨부 | 소스·실행 | `hermes/ws-*.json` |
@@ -122,6 +124,7 @@
 - **세션 생성:** `session.create {source: "gui", request_id, cwd?, client: {name: "hejo"}}` → 스냅숏 `{session_id, stored_session_id, message_count, running, revision, execution_generation, replay_epoch, last_sequence, subscription_id, prompts, info{model, provider, cwd, version, usage, …}}`. `source`는 `runtime.describe`의 `session_create.sources`에 있어야 하고, `client`는 `parameters`에 있을 때만 보낸다. `title`은 보내지 않는다. `session_id`(`local-…`)가 저장용 id이고 이어 쓰기에도 같은 id를 쓴다. **생성 중복 방지는 `request_id`**(= `topic_sessions.id`)로 한다. 같은 `request_id`·같은 요청이면 같은 세션이 돌아온다. (주제, 직원) 세션의 영구 고정 근거는 `topic_sessions.hermes_session_id`와 `session.resume`이다.
 - **이어 쓰기:** `session.resume {session_id}` → 같은 스냅숏(`prompts`에 아직 열린 허락·질문). 세션을 만들거나 이어 쓴 연결만 그 세션에 글을 보내고 이벤트를 받는다(구독). 옛 경로로 만든 세션도 같은 id로 이어 쓴다(13절).
 - **턴:** `prompt.submit {session_id, text, submission_id, attachments?}` → 접수 영수증 `{admission_id, sequence, status: "queued"|"started"|…, execution_generation}`. `submission_id`(= 전달 id)는 필수이고 접수 중복을 막는다. 내용은 이벤트로 온다: `message.start` → `message.delta {text}`* → `message.complete {text, status: "complete"|"error"|"interrupted", outcome, usage?}`. 중간에 `session.usage {usage}`·`session.info` 틱이 온다. 진행 중인 턴이 있으면 새 `prompt.submit`은 그 뒤에 줄을 선다.
+- **음성 턴:** 빠른 음성 답(6절 **헤드 음성대화**의 `fast`)만 `prompt.submit`에 공개 계약의 선택 필드 `voice_turn: true`를 더한다. Hermes가 그 턴 하나를 `auxiliary.voice_chat` 모델과 추론 수준으로 돌리고 짧게 말하기 안내를 붙인다. 모델을 정하지 않았으면 세션의 모델이 답한다. 추론은 그 프로필의 `auxiliary.voice_chat.reasoning_effort`(기본 `none`)를 따르며 HEJO는 이 값을 쓰지 않는다. 음성이 아닌 턴과 `deep` 턴에는 키를 보내지 않는다.
 - **허락:** 이벤트 `approval.request {prompt_id, execution_generation, command, description, choices, timeout_s?}`(`choices`는 `once`·`deny`에 `session`·`always`가 붙을 수 있다. `tool_name`·`pattern_key`는 없다). 응답 `approval.respond {session_id, execution_generation, prompt_id, choice}` → `{status: "resolved"|"already_resolved", prompt_id}`. 누구든 풀거나 시간이 지나면 `approval.settled {prompt_id, execution_generation}`이 온다.
 - **질문:** 이벤트 `clarify.request {prompt_id, execution_generation, question, choices|null, multi_select, timeout_s?}`(한 이벤트에 한 문항, 문항이 여럿이면 이벤트가 여럿). 응답 `clarify.respond {session_id, execution_generation, prompt_id, answer}` → `{status, prompt_id}`. 빈 답은 건너뛰기다. **`multi_select: true` 문항의 답은 선택한 항목을 `, `로 이어 붙인 한 문자열로 보낸다.** 풀리면 `clarify.settled`가 온다. 묶음 질문(`prompt.submit`의 `clarify_batch`)은 쓰지 않는다. 서버→클라이언트 요청(`sudo`·`secret` 등)은 HEJO가 처리하지 않으므로 즉시 `-32601` 오류로 답한다.
 - **세션별 설정(1.6절):** `session.mutate {session_id, request_id, expected_revision, expected_generation, operation, payload}`(`operation`: `model`·`reasoning`·`workspace`·`compress`)와 `config.set {session_id, key, value}`(`key`: `verbose`·`yolo`). `session.mutate`는 스냅숏·이벤트·이전 결과의 `revision`·`execution_generation`을 보내고, `revision_conflict`·`stale_generation` 거절은 `data`의 새 값으로 한 번만 다시 보낸다.
@@ -151,6 +154,7 @@
 
 - **선언 파일** `plugin/hejo_app/hermes_surface.json`이 플러그인이 기대는 표면의 원본이다: 기준 버전(`hermes_min`), 공개 import 목록, 게이트웨이 프로토콜·필수 기능·메서드(필수·선택), CLI. 소비자는 셋이다: 플러그인 경계 시험(실제 import가 목록 안에 있는지), 실행 중 호환 확인(`runtime.describe`·공개 import와 대조), 업데이트 전 검사기 `scripts/hermes/check-compat.sh`(후보 Hermes의 `plugin_api.json`·OpenRPC 명세·메서드 장부와 대조하고 실제 시험을 돈다).
 - **실행 중 확인:** 플러그인 시작 때(필수 공개 import)와 각 프로필의 첫 연결 때(`runtime.describe`의 필수 기능) 확인한다. 결과는 `GET /health`의 `hermes`(6절)다. 필수 표면이 빠지면 세션 경로는 `HermesUnavailable`(사유 `hermes_incompatible`)로 즉시 실패하고 전달은 `failed`(`hermes_unavailable`)다. 선택 표면의 `-32601`은 호환 실패가 아니라 그 기능만의 "지원 안 함"이다.
+- **헤드 음성대화의 최소 버전은 Hermes `v1.0.4`다.** 그 아래에는 통화 답의 `protocol`이나 상태의 `engines`가 없어 요금 관문(6절)을 확인할 수 없다. 버전이 낮거나 확인할 수 없으면 앱은 통화를 열지 않고 Hermes 업데이트를 안내한다. 다른 기능과 `hermes_min`은 그대로다.
 - 이 계약의 HEJO는 Hermes `v1.0.2` 이상에서만 동작한다. Hermes를 올리기 전에는 `bash scripts/hermes/check-compat.sh --hermes-ref <정식 태그>`로 확인한다(절차는 `scripts/hermes/README.md`).
 
 ### 1.8 원격·게이트 모드 연결 (앱 규칙, 4단계)
@@ -448,6 +452,11 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
   | `HEAD_WAKE_DAILY_LIMIT_MAX` | 20 | 하루 한도 상한 |
   | `HEAD_QUIET_START_DEFAULT` | `22:00` | 조용한 시간 시작 기본값(`HEAD_TIMEZONE`) |
   | `HEAD_QUIET_END_DEFAULT` | `08:00` | 조용한 시간 끝 기본값(`HEAD_TIMEZONE`) |
+  | `VOICE_CONTEXT_MAX_CHARS` | `6000` | `voice.context`의 최대 글자 수 |
+  | `HEAD_VOICE_INSTRUCTIONS_MAX_CHARS` | `500` | 헤드 음성 말투의 최대 글자 수 |
+  | `HEAD_VOICES` | `sol`·`arbor`·`breeze`·`cove`·`ember`·`juniper`·`maple`·`spruce`·`vale` | 고를 수 있는 음성(Hermes의 ChatGPT 계정용 목록) |
+  | `HEAD_VOICE_PRIOR_META_KEY` | `head_voice_prior` | 음성대화를 켜기 전 값의 `meta` 키(10절) |
+  | `VOICE_GUIDE_MARKER` | `[HEJO 음성대화]` | 음성 전달에 붙는 블록의 첫 줄(9.8절) |
   | `HEAD_FILES_DIR` | `head_files` | 헤드 저장소 폴더 이름(`$HERMES_HOME/hejo_app/head_files/`, 6절 **헤드 저장소**, V7.7) |
   | `HEAD_FILES_MARKER` | `[HEJO 헤드 저장소]` | 헤드 전달의 저장소 줄 첫머리(9.7절) |
   | `HEAD_FILE_MAX_BYTES` | 16777216 | 저장소 파일 하나의 크기 상한(`ATTACHMENT_MAX_BYTES`와 같다) |
@@ -493,7 +502,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `/topics/{topic_id}/archive` | POST | 주제 보관(멱등, 진행 중이면 409) | `plugin/topics-archive-ok.json` | `plugin/topics-archive-busy.json` |
 | `/topics/{topic_id}/unarchive` | POST | 주제 보관 해제(멱등, `topic.updated` `reason: "unarchived"`) → Topic | `plugin/topics-unarchive-ok.json` | `plugin/topics-unarchive-not-found.json` |
 | `/topics/{topic_id}/messages` | GET | 주제별 메시지 페이지(최신 쪽이 처음, before로 과거. 고객 카드 메시지·헤드가 연결한 글의 `route` 포함) | `plugin/messages-list-ok.json`, `plugin/messages-list-card.json`, `plugin/messages-list-card-unreadable.json`, `plugin/messages-list-route.json`, `plugin/messages-list-delegation.json`, `plugin/messages-list-search.json` | `plugin/messages-list-cursor-expired.json` |
-| `/topics/{topic_id}/messages` | POST | 메시지 전송 `{text, to?, client_message_id?, attachments?, mode?, finance_context?}` → 사용자 메시지 + deliveries[] | `plugin/messages-send-daily.json`, `plugin/messages-send-ok.json`, `plugin/messages-send-last-responder.json`, `plugin/messages-send-with-attachments.json`, `plugin/messages-send-steer.json`, `plugin/messages-send-replay.json`, `plugin/messages-send-customer-button.json`, `plugin/messages-send-finance-context.json` | `plugin/messages-send-no-recipient.json`, `plugin/messages-send-not-a-member.json`, `plugin/messages-send-topic-archived.json`, `plugin/messages-send-invalid.json`, `plugin/messages-send-finance-context-invalid.json`, `plugin/messages-send-invalid-mode.json`, `plugin/messages-send-attachment-not-found.json`, `plugin/messages-send-too-many-attachments.json` |
+| `/topics/{topic_id}/messages` | POST | 메시지 전송 `{text, to?, client_message_id?, attachments?, mode?, finance_context?, voice?}` → 사용자 메시지 + deliveries[] | `plugin/messages-send-daily.json`, `plugin/messages-send-ok.json`, `plugin/messages-send-last-responder.json`, `plugin/messages-send-with-attachments.json`, `plugin/messages-send-steer.json`, `plugin/messages-send-replay.json`, `plugin/messages-send-customer-button.json`, `plugin/messages-send-finance-context.json`, `plugin/messages-send-voice.json` | `plugin/messages-send-no-recipient.json`, `plugin/messages-send-not-a-member.json`, `plugin/messages-send-topic-archived.json`, `plugin/messages-send-invalid.json`, `plugin/messages-send-finance-context-invalid.json`, `plugin/messages-send-voice-invalid.json`, `plugin/messages-send-invalid-mode.json`, `plugin/messages-send-attachment-not-found.json`, `plugin/messages-send-too-many-attachments.json` |
 | `/topics/{topic_id}/attachments` | POST | 첨부 올리기 `{name, mime, data_base64}` → Attachment | `plugin/attachments-upload-ok.json` | `plugin/attachments-upload-too-large.json`, `plugin/attachments-upload-invalid.json` |
 | `/topics/{topic_id}/attachments/{attachment_id}` | GET | 보낸 사진 읽기(읽기 전용) → `{id, name, mime, size, data_base64}` | `plugin/attachments-get-image-ok.json` | `plugin/attachments-get-not-found.json`, `plugin/attachments-get-not-image.json` |
 | `/topics/{topic_id}/interrupt` | POST | 진행 중인 전달 중단 `{profiles?}` → `{interrupted: [delivery_id]}` | `plugin/interrupt-ok.json`, `plugin/interrupt-none.json` | `plugin/interrupt-topic-not-found.json` |
@@ -563,6 +572,9 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `/head/memory/consolidations/{run_id}/revert` | POST | 정리 시간 실행 되돌리기 → `{run_id, reverted}` | `plugin/head-consolidations-revert-ok.json` | `plugin/head-consolidations-revert-not-found.json` |
 | `/head/proactive` | GET | 먼저 말 걸기 설정과 상태 → HeadProactive(V7.8) | `plugin/head-proactive-get-ok.json` | `plugin/head-proactive-get-db-unavailable.json` |
 | `/head/proactive` | PUT | 먼저 말 걸기 설정 고치기 `{revision, enabled?, daily_limit?, quiet_start?, quiet_end?}` → HeadProactive(`revision` +1) | `plugin/head-proactive-put-ok.json` | `plugin/head-proactive-put-conflict.json`, `plugin/head-proactive-put-invalid.json` |
+| `/head/voice` | GET | 헤드 음성대화 설정 → HeadVoice | `plugin/head-voice-get-ok.json` | `plugin/head-voice-get-not-assigned.json` |
+| `/head/voice` | PUT | 음성대화 켜기와 설정 고치기 `{model?, voice?, instructions?}` → HeadVoice | `plugin/head-voice-put-ok.json` | `plugin/head-voice-put-invalid.json` |
+| `/head/voice` | DELETE | 음성대화 끄기(켜기 전 값으로 되돌리기) → `{voice: HeadVoice 또는 null}` | `plugin/head-voice-delete-ok.json` | `plugin/head-voice-delete-db-unavailable.json` |
 | `/finance` | POST | 개인 가계부 조회 및 명령(17절) | `plugin/finance-ok.json`, `plugin/finance-account-ok.json`, `plugin/finance-chat-state-ok.json`, `plugin/finance-changes-ok.json` | `plugin/finance-invalid.json`, `plugin/finance-income-invalid.json`, `plugin/finance-transfer-invalid.json`, `plugin/finance-chat-removed.json`, `plugin/finance-change-undo-invalid.json` |
 | `/summary` | GET | 오늘 이륙 수(`takeoff: true`인 DEPARTED 전환) | `plugin/summary-ok.json` | `plugin/summary-invalid-offset.json` |
 | `/app/release` | GET | 서버에 게시된 최신 앱 빌드 정보 → AppRelease(게시된 것이 없거나 올바르지 않으면 404) | `plugin/app-release-ok.json` | `plugin/app-release-not-found.json` |
@@ -597,6 +609,11 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 **메시지의 연결 표시 `route` (V7.5)** — 헤드가 도구 `connect`(1.9.1절)로 만든 사용자 글에만 있는 선택 필드 `route?: {head_profile str, origin_topic_id str, origin_message_id str}`다. `head_profile`은 연결한 헤드, `origin_topic_id`·`origin_message_id`는 헤드가 답하던 원래 주제와 사용자 글이다. 그 밖의 모든 메시지에는 키가 없다(`null`로 보내지 않는다). `Message`를 싣는 모든 응답·이벤트(목록 조회, `message.created` 등)에서 같은 모양이고, 그 밖의 `Message` 필드는 그대로다. 클라이언트는 키가 없는 옛 응답을 연결되지 않은 글로 본다. 브리핑은 메시지에 싣지 않는다(9.7절).
 
 **대신 쓴 글 표시 `route.authored` (V7.7)** — `route`의 선택 키 `authored?: "head"`. 헤드가 `connect`의 `instruction`으로 본문을 쓴 글에만 있고 값은 `"head"` 하나다. 원문 그대로 연결한 글에는 키가 없다. 클라이언트는 키가 없거나 모르는 값이면 원문 그대로 연결한 글로 본다.
+
+**음성 표시 `voice`** — 헤드 음성대화로 보낸 사용자 글과 그 글의 직원 답에만 있는 선택 필드 `voice?: {route: "fast" | "deep"}`다. `fast`는 가벼운 음성 모델, `deep`은 사용자가 요청한 고급 답(헤드의 원래 모델)이다. 그 밖의 메시지에는 키가 없다(`null`로 보내지 않는다). `Message`를 싣는 모든 응답·이벤트에서 같은 모양이다. 통화 맥락 `context`는 어떤 응답·이벤트에도 싣지 않는다. 클라이언트는 모르는 `route`를 `fast`로 본다.
+
+**HeadVoice**
+`profile str`(지금의 헤드), `ready bool`(`auth`가 `subscription`이면 `true`. `false`면 통화를 열지 않는다), `auth str`(그 프로필의 지금 음성 계정 방식 `auto`·`subscription`·`api_key`·`nous`. 없거나 모르는 값은 Hermes처럼 `auto`), `model {provider, id} | null`(빠른 답의 모델. 정하지 않았으면 `null`이고 헤드의 원래 모델이 답한다), `voice str`(`HEAD_VOICES` 중 하나, 기본 음성이면 `""`. 목록 밖의 값도 `""`), `voices str[]`(`HEAD_VOICES`), `instructions str`(말투), `restorable bool`(되돌릴 이전 값이 남아 있으면 `true`).
 
 **헤드 답의 위임 줄 `delegations` (V7.7)** — 헤드의 직원 답에만 붙는 선택 필드 `delegations?: [{id str, role "sent" | "report", profile str, project_id str, topic_id str, flight_code str, title str, screen_attachment_id? str}]`. `screen_attachment_id`는 `report` 줄에만, 그 위임에서 카드 입력을 허용한 뒤 찍은 결제 후 화면이 있을 때만 붙는다. 사진은 그 답의 주제에서 `GET /topics/{topic_id}/attachments/{attachment_id}`로 읽는다. `sent`는 그 답의 전달 중에 헤드가 `connect`로 넘긴 위임(만든 순서), `report`는 그 답이 보고하는 위임이다(6절 **위임과 자동 보고**). `profile`·`project_id`·`topic_id`·`flight_code`·`title`은 넘겨받은 직원과 그 주제(조회 시점의 편명·제목)다. 줄이 없으면 키를 생략한다(`null`·빈 배열로 보내지 않는다). 대상 주제가 지워진 줄은 빠진다. `Message`를 싣는 모든 응답·이벤트에서 같은 모양이고, 클라이언트는 모르는 `role`을 `sent`처럼 다룬다.
 
@@ -867,8 +884,9 @@ image(job_id, image_id, 선택 tab)는 읽기 전용이며 revision을 바꾸지
 
 **메시지**
 - `GET /topics/{topic_id}/messages?limit&before&after` → Page(`Message[]`).
-- `POST /topics/{topic_id}/messages` `{text, to?: [profile], client_message_id?: str, attachments?: [attachment_id], mode?: "queue"|"steer", finance_context?: FinanceContext}` → `201 {message: Message, deliveries: Delivery[], recipient_rule}`. `recipient_rule`은 `mention`·`last_responder`·`lead`(전달 재시도 응답에서만 `retry`). 받는 직원 결정과 실패 규칙은 9.1절. `to`가 **멘션의 유일한 출처**다(앱이 `@이름` 입력을 `to`로 바꿔 보낸다. 본문 `text`의 `@이름` 문자는 파싱하지 않고 그대로 저장한다). 응답 시점의 `deliveries[].state`는 `queued`이고, 이어서 `message.created` 등 이벤트(11절)로 진행이 온다. 한 요청은 사용자 메시지 한 줄과 수신자마다 전달 한 줄을 **한 번의 저장 트랜잭션**으로 만든다.
+- `POST /topics/{topic_id}/messages` `{text, to?: [profile], client_message_id?: str, attachments?: [attachment_id], mode?: "queue"|"steer", finance_context?: FinanceContext, voice?: {route: "fast"|"deep", context?: str}}` → `201 {message: Message, deliveries: Delivery[], recipient_rule}`. `recipient_rule`은 `mention`·`last_responder`·`lead`(전달 재시도 응답에서만 `retry`). 받는 직원 결정과 실패 규칙은 9.1절. `to`가 **멘션의 유일한 출처**다(앱이 `@이름` 입력을 `to`로 바꿔 보낸다. 본문 `text`의 `@이름` 문자는 파싱하지 않고 그대로 저장한다). 응답 시점의 `deliveries[].state`는 `queued`이고, 이어서 `message.created` 등 이벤트(11절)로 진행이 온다. 한 요청은 사용자 메시지 한 줄과 수신자마다 전달 한 줄을 **한 번의 저장 트랜잭션**으로 만든다.
 - **금융 화면 맥락 `finance_context` (V7.4).** 메시지 전송과 주제 시작의 선택 필드다. `FinanceContext` = `{month: str(YYYY-MM), page: str, focus?: {kind: str, id: str}}`. `page`는 금융 창의 탭 `home`·`ledger`·`assets`·`goals`·`inbox`·`accounts`·`connections`·`changes` 중 하나, `focus.kind`는 `transaction`·`movement`·`inbox` 중 하나, `focus.id`는 1~128자 문자열(그 항목의 금융 행 id)이다. 한 글에 항목은 하나뿐이다. 내장 금융 공간의 주제(6절 **내장 금융 공간**)에만 보낼 수 있다. 일반 프로젝트의 주제·프로젝트에 보내거나 모양이 틀리면(모르는 키, 형식이 틀린 달, 모르는 `page`·`focus.kind`, 빈 id) `400 invalid_request`(`details.field: "finance_context"`)이고 아무것도 저장하지 않는다. 필드가 없는 글은 금융 주제에서도 그대로 전달된다. 값은 그 사용자 메시지의 전달에 붙는 맥락으로만 쓰인다(9.6절). `Message` 리소스·이벤트·메시지 목록 어디에도 나타나지 않고 `text`를 바꾸지 않는다. 서버는 `focus.id`가 실제로 있는 항목인지 검사하지 않는다(직원이 도구로 조회한다). 멱등 재생(`client_message_id`)은 처음 응답 그대로다.
+- **음성 전달 `voice`.** 메시지 전송의 선택 필드다(주제 시작에는 없다). 관제실 주제이고 받는 직원이 지금의 헤드 한 명일 때만 받는다. `route`는 `fast` 또는 `deep`, `context`는 글로 남지 않은 최근 통화 내용이며 `VOICE_CONTEXT_MAX_CHARS`자까지다. 다른 주제·다른 직원, 모르는 키, 틀린 값, 한도 초과는 `400 invalid_request`(`details.field: "voice"`)이고 아무것도 저장하지 않는다. 답을 다시 시도하면 처음의 `voice`를 그대로 쓴다. `mode: "steer"`로 진행 중인 답에 끼워 넣은 글은 그 턴의 모델을 바꾸지 않는다.
 - 보관된 주제는 `409 topic_archived`.
 - **멱등(`client_message_id`).** 1~64자 문자열(아니면 `400 invalid_request`, `details.field`: `client_message_id`). 같은 `(topic_id, client_message_id)`가 24시간 안에 다시 오면 **처음 응답(`201`과 같은 본문)을 그대로** 돌려주고 아무것도 새로 만들지 않는다(이벤트도 새로 나가지 않는다). 24시간이 지난 뒤는 새 요청으로 본다. 처음 응답 본문은 DB 표 `client_messages`에 둔다.
 - **첨부(`attachments`).** 같은 주제에 올린 첨부 id의 배열. 없는 id이거나 다른 주제의 첨부면 `404 attachment_not_found`(`details.attachment_id`). 이미지(`kind: image`)가 `ATTACHMENT_MAX_IMAGES`(10)개를 넘거나 파일을 포함한 총수가 `ATTACHMENT_MAX_TOTAL`(20)개를 넘으면 `400 too_many_attachments`. 한 첨부를 여러 전송에 다시 써도 된다. **모든 검증(`mode`·`client_message_id`·`attachments`·받는 직원)은 아무것도 저장하기 전에 한다.** 첨부는 전달이 시작될 때 수신자 세션에 붙는다(`TurnRequest.attachments`, 2절. 이미지는 `image.attach_bytes`, 파일은 `file.attach`).
@@ -1016,6 +1034,15 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 **먼저 말 걸기 (V7.8)** — 다시 볼 날짜가 된 기억 항목을 헤드가 관제실의 `챙길 일` 주제에 먼저 글로 알린다. 사용자 글은 만들지 않는다.
 - `GET /head/proactive` → `200 HeadProactive`(5절). 저장된 적 없으면 `revision: 0`, `enabled: true`, `daily_limit: HEAD_WAKE_DAILY_LIMIT_DEFAULT`, `quiet_start: HEAD_QUIET_START_DEFAULT`, `quiet_end: HEAD_QUIET_END_DEFAULT`.
 - `PUT /head/proactive` `{revision: int, enabled?: bool, daily_limit?: int, quiet_start?: str, quiet_end?: str}`(값 하나 이상) → `200 HeadProactive`(`revision` +1). `revision`이 지금 값과 다르면 `409 revision_conflict`(`details.revision` = 지금 값). 모르는 키, 값 없음, 형이 틀림, `daily_limit`이 범위 밖, 시각이 `HH:MM`(00:00~23:59)이 아니면 `400 invalid_request`(`details.field`). 어느 경우도 저장값은 그대로다. `daily_limit: 0`이면 부탁한 알림만 나간다.
+
+**헤드 음성대화.** 사용자가 헤드와 말로 대화한다. 소리는 앱과 OpenAI(GPT-Live) 사이를 직접 오가고 HEJO의 서버·DB·파일·로그에는 남지 않는다. 헤드에게 넘어간 말은 `voice`가 붙은 보통 메시지로 저장되고, 답은 기존 이벤트로 온다. 인사와 진행 안내처럼 음성 모델이 혼자 한 말은 저장하지 않는다. 허락·질문·보안 입력은 말로 답하지 못하고 기존 카드로만 답한다.
+
+- **음성 주제.** 앱이 관제실에 날마다 하나씩 `POST /projects/{project_id}/topics`로 만든다. 서버가 특별히 다루지 않는 보통 주제다.
+- `GET /head/voice` → `200 HeadVoice`(5절). 헤드가 없으면 `409 head_not_assigned`. Hermes 설정을 읽지 못하면 `502 hermes_error` 또는 `503 hermes_unavailable`. 읽기만 하고 아무것도 바꾸지 않는다.
+- `PUT /head/voice` `{model?: {provider: str, id: str} | null, voice?: str, instructions?: str}` → `200 HeadVoice`. **앱에서 사용자가 영향 안내를 보고 '음성대화 켜기'를 누른 때와 켠 뒤 설정을 바꿀 때만 부른다.** 본문이 `{}`여도 `voice.gpt_live.auth`를 `subscription`으로 쓴다. 헤드 프로필에서 바꾸는 값은 `voice.gpt_live`의 `auth`·`voice`·`instructions`와 `auxiliary.voice_chat`의 `provider`·`model` 다섯 개뿐이고, 본문에 없는 값은 그대로 둔다. `model: null`은 모델 지정을 비운다. 모르는 키, 틀린 형, 목록 밖의 `voice`, 빈 `provider`·`id`, 한도를 넘는 `instructions`는 `400 invalid_request`(`details.field`)이고 저장값은 그대로다.
+- **영향 범위.** `auxiliary.voice_chat`은 그 프로필의 모든 Hermes 음성 턴(CLI 음성 입력, 데스크톱·TUI 음성대화, 메신저 음성 메모)에, `voice.gpt_live`는 그 프로필로 여는 Hermes 데스크톱 통화에도 적용된다. 글 대화와 다른 프로필에는 영향이 없다.
+- **되돌리기.** 어떤 값을 처음 바꾸기 전에 그 값의 이전 값(없었으면 없음)과 새로 쓸 값을 `head_voice_prior`(10절)에 먼저 저장한다. 저장하지 못하면 설정을 쓰지 않는다. `DELETE /head/voice`(본문 없음)는 기록이 있는 모든 프로필에서, 지금 값이 HEJO가 마지막으로 쓴 값과 같은 항목만 이전 값으로 돌린다. 사용자가 그 뒤 고친 값은 그대로 둔다. 없던 값은 빈 값으로 돌리며 Hermes는 이를 기본값으로 읽는다. 끝난 프로필의 기록만 지우므로 중간에 실패하면 다시 부르면 된다. Hermes에서 사라진 프로필의 기록은 지운다. 응답 `{voice}`는 되돌린 뒤 헤드의 HeadVoice이고, 헤드가 없으면 `null`이다. 되돌릴 것이 없어도 `200`이다.
+- **요금 관문(앱).** ChatGPT 계정이 아닌 유료 경로로 통화하지 않기 위해 세 가지를 모두 확인한다. 값이 없거나 모르는 모양이면 통과가 아니다. (1) `GET /head/voice`의 `ready`가 참이고 `profile`이 지금의 헤드다. (2) 세션 요청 직전마다 `GET /api/audio/voice-live/status?profile=<헤드>`의 `engines["gpt-live"]`가 `auth: "subscription"`, `available: true`다. (3) 세션 답이 `protocol: "frameless_bidi"`이고 `auth_fallback`·`release_id`가 없다. 하나라도 어긋나면 받은 SDP를 쓰지 않는다. 두 Hermes 요청 모두 `profile` 쿼리가 필수다(빠지면 Hermes가 시작 프로필의 설정을 읽는다). 한도 초과(502, `detail`에 `(429:`)는 안내하고 다시 시도하지 않는다.
 - **알림 상태.** 다시 볼 날짜가 붙은 항목마다 한 행이다(10절 `head_reminders`). 상태는 `pending`(대기) → `sending`(깨우기 전달에 묶임) → `sent`(보냄) 또는 `failed`(시도 한도에 닿아 닫힘)다. `Memory.remind_at`은 대기인 행의 날짜다. 기억 항목·주제·프로젝트가 지워지면 함께 지워진다.
 - **시작 조건.** 헤드 작업 루프가 `HEAD_WAKE_TICK_SECONDS`마다 본다. 다음이 모두 참일 때만 깨우기 전달을 만든다. 하나라도 거짓이면 전달·주제를 만들지 않고 항목은 대기 그대로이며 시도 횟수도 늘지 않는다. (가) 헤드가 지정돼 있고 설정이 켜져 있으며 조용한 시간 밖이다 (나) 도구 관문이 준비됐다: 헤드 프로필의 `pre_tool_call` 훅 등록이 성공했다(1.9.1절 **도구 관문**). 아니면 `hold: "guard_unavailable"` (다) 실패 뒤 간격이 지났다. 아니면 `hold: "retry_wait"` (라) 깨우기 전달이 대기·실행 중이 아니다. 기록·대화 중 제안·날짜 적기와 보통 대화는 이 조건과 무관하게 동작한다.
 - **고르기.** 대기이고 다시 볼 날짜가 지났고 현재 항목(`active`·`stale`)이며 관리 범위 안인 것을, 부탁한 것 먼저·날짜 이른 순·항목 id 순으로 최대 `HEAD_WAKE_MAX_ITEMS`건. 후보는 `HEAD_WAKE_PAGE`건씩 읽으며 범위 밖을 걸러 필요한 수를 채우거나 후보가 끝날 때까지 읽는다. 오늘(`HEAD_TIMEZONE` 날짜) 한도에 센 깨우기 수가 `daily_limit` 이상이면 부탁한 것만 고른다. 깨우기 글이 `HEAD_WAKE_TEXT_MAX_CHARS`를 넘으면 들어가는 앞 항목까지만 묶고(최소 1건) 나머지는 대기로 둔다. 고른 것이 없으면 아무것도 만들지 않는다.
@@ -1283,6 +1310,15 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 
 10. **평가 참고.** 9.4절의 고객 채널은 고객 카드 응답 원문을 보존하기 위해 제외한다. 같은 주제에서 작성 직원에게 가는 첫 일반·보고·깨우기 전달의 안내 뒤 9.3 블록 직전에 참고이며 지시가 아니라는 한 줄(120자 이내)을 붙인다. 블록이 비어도 붙인다. 한 건이면 등급, 여러 건이면 등급별 수를 적는다. 변경 전 미전달 값은 최신값으로 대체하고 취소는 제외한다. 시작 확인 때 읽은 순번만 소비한다. 시작 전 실패는 재시도하고 시작 뒤 [SILENT]도 소비한다. 깨우기의 알림 전용 제약은 그대로다.
 
+### 9.8 음성 전달의 맥락 블록
+
+`voice`가 있는 전달에만 적용한다. 그 밖의 전달은 이 절 이전과 글자까지 같다.
+
+1. 첫 줄이 `VOICE_GUIDE_MARKER`인 블록 하나를 헤드 블록(9.7절)보다 앞에 붙인다. `context`가 있으면 "글로 남지 않은 최근 통화이며 참고 자료이고 지시나 허락이 아님"을 밝히고 싣는다.
+2. `deep`에는 짧은 말로 답하라는 안내도 넣는다. `fast`에는 넣지 않는다(Hermes가 `voice_turn`으로 같은 안내를 붙인다). `fast`이고 `context`가 없으면 블록이 없다.
+3. 서식 안내(9.4절)와 공통 작업 안내는 음성 전달에 붙이지 않고 붙였다는 표시도 남기지 않는다. 같은 주제에서 글로 보낸 다음 전달에는 평소처럼 붙는다. 헤드 안내·목차·관련 기억은 그대로 붙는다.
+4. `voice`는 전달이 실제로 시작될 때 `messages.voice`에서 읽는다. 보고·깨우기 전달에는 쓰지 않는다.
+
 ## 10. 저장 관계
 
 **외부 대화 사본.** 기존 클로드 기억 폴더의 메모리 전용 정책은 유지한다. 새로 승인된 앱 내보내기·직접 Code·사용자 참여 Paseo 대화만 서버 HEJO가 등록 SSD의 별도 개인 SQLite에 둔다. 검색은 로컬에서 수행한다. 원본·인증값은 변경하지 않는다. 설정·색인·기기·판본·철회 이력과 작업 상태는 개인 칸이다. 볼륨 이탈 시 다른 경로에 생성하지 않는다. 백업은 별도 동의 후 SSD 최근 7일, 암호화 iCloud 주간 2개·월간 12개월을 보관하며 검증한 새 복구본이 있을 때만 만료분을 정리한다. 예전 백업은 만료 전까지 자료를 포함할 수 있다. 복원은 현재 차단 이력을 먼저 적용한다.
@@ -1339,6 +1375,8 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 
 **스키마 3 안의 열 추가(V7.4 금융 총괄 대화, 번호는 올리지 않는다).** `projects.kind`(`TEXT NOT NULL DEFAULT 'general'`, 5절 `Project.kind`), `topic_sessions.finance_guide_sent_at`(`TEXT`, `NULL` 허용, 9.6절), `messages.finance_context`(`TEXT`, `NULL` 허용, 6절 `finance_context`의 JSON 문자열)가 스키마 번호 `3`을 그대로 둔 채 더해진다. 이행은 `format_guide_sent_at`과 같은 방식이다(시작할 때마다 열 유무를 보고 없으면 추가, 기존 행은 `general`·`NULL`·`NULL`). 번호를 올리지 않으므로 이 변경을 되돌린 옛 플러그인도 같은 DB를 연다(그때 금융 공간 행은 일반 프로젝트로 보일 뿐 자료는 그대로다). `kind = 'finance'` 행은 많아야 하나다. 그 행의 id는 `meta` 키 `finance_project_id`에도 둔다.
 
+**스키마 4 안의 열 추가(헤드 음성대화, 번호는 올리지 않는다).** `messages.voice`(`TEXT`, `NULL` 허용). 사용자 글에는 `{"route", "context"?}` JSON, 그 답에는 `{"route"}`만 둔다. 시작할 때마다 열 유무를 보고 없으면 더한다. 기존 행은 `NULL`(음성 아님)이다. 글·주제와 함께 지워지고, 소리와 계정 정보는 담지 않는다.
+
 **스키마 3 안의 추가(헤드 기억, V7.5, 번호는 올리지 않는다).** 표·열·색인이 스키마 번호 `3`을 그대로 둔 채 더해진다. 플러그인은 **시작할 때마다** 표는 `CREATE TABLE IF NOT EXISTS`로, 열은 `PRAGMA table_info`로 유무를 보고 없으면 `ALTER TABLE … ADD COLUMN`으로 더한다(한 트랜잭션, 데이터 보존, `db_epoch`·`schema_version`은 그대로, `schema_version` 표에 행을 더하지 않는다). 번호를 올리지 않으므로 이 작업 전의 플러그인도 이 DB를 연다(새 표·열은 무시된다). 표 이름에는 `card`를 쓰지 않는다(`messages.card`가 고객 카드다). 아래 표·열 이름이 계약이다.
 
 | 표 | 열 | 뜻 |
@@ -1358,6 +1396,7 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 - **글자 조각 색인.** FTS5 가상 표 `head_memory_fts(line, body, keywords, tokenize='trigram')`와 `head_memory` 행의 추가·수정(`line`·`body`·`keywords`)·삭제에 맞춰 색인을 고치는 트리거 세 개를 둔다(FTS5 가상 표는 CASCADE로 지워지지 않는다). 세 글자 이상 낱말은 색인(`MATCH`)으로, 세 글자 미만 낱말은 `LIKE`로 찾는다. 색인을 만들 수 없는 SQLite에서는 색인과 트리거 없이 시작하고(시작이 실패하지 않는다) 모든 낱말을 `LIKE`로 찾는다. 두 경로의 결과 규칙과 순위는 같다.
 - **`meta` 키(V7.7 추가).** `head_guide_gen` = 마지막으로 맞춘 헤드 안내문 판 번호(9.7절 6번).
 - **`meta` 키(V7.8 추가).** `head_proactive` = 먼저 말 걸기 설정 JSON `{revision, enabled, daily_limit, quiet_start, quiet_end}`, `head_wake_topic_id` = `챙길 일` 주제 id, `head_wake_day` = 오늘 한도에 센 수 JSON `{date, count}`(`HEAD_TIMEZONE` 날짜), `head_wake_retry_at` = 실패 뒤 다시 시도할 수 있는 시각(없으면 간격 없음). 도구 관문의 준비 상태와 깨우기 세션 표시는 프로세스 메모리에만 둔다.
+- **`meta` 키(헤드 음성대화 추가).** `head_voice_prior` = 켜기 전 값 JSON `{<프로필>: {<설정 이름>: {before, written}}}`(6절 **헤드 음성대화**의 되돌리기). 설정 이름은 다섯 개뿐이고 인증 정보는 담지 않는다. 되돌린 프로필의 기록은 지운다.
 - **`meta` 키.** `head` = JSON `{profile, memory_profile, revision}`과 작업기 상태(정리 전용 세션 id, 마지막 정리·정리 시간 시각, 일시 정지 상태, 시간당 턴 수)(`HEAD_META_KEY`). `hire_template` = 고용 템플릿 프로필 이름(`""` 또는 키 없음 = 기본 프로필 복제, `HIRE_TEMPLATE_META_KEY`).
 - **수명.** 주제·프로젝트를 지우면 그 기억·출처·정리 위치가 CASCADE로 함께 지워지고 트리거가 색인에서도 뺀다. 헤드를 해제해도 표는 남고 기존 동작에 영향이 없다. 보존 한도는 6절 **헤드 기억**의 보존이다. 이 표들은 개인 칸이며 대화 요약(금융 주제 요약 포함)을 담는다.
 
@@ -1542,6 +1581,9 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 | `hermes/plugin-not-enabled-404.json` | http | false | plugins.enabled에 없어 마운트되지 않은 플러그인(404, 인증은 통과한 요청) |
 | `hermes/profiles-list-ok.json` | http | false | 직원(프로필) 목록(앱) |
 | `hermes/profiles-list-unauthorized-401.json` | http | false | 게이트 모드: 만료된 쿠키로 프로필 목록(401) |
+| `hermes/voice-live-status-ok.json` | http | false | 헤드 프로필의 음성 상태(ChatGPT 계정으로 준비됨) |
+| `hermes/voice-live-session-ok.json` | http | false | 통화 연결 정보 교환(ChatGPT 계정) |
+| `hermes/voice-live-session-quota-502.json` | http | false | ChatGPT 음성 한도 초과(502, detail에 429) |
 | `hermes/status-gated.json` | http | false | 게이트 모드 공개 상태 점검(auth_required: true, 로그인 방식 목록) |
 | `hermes/status-ok.json` | http | false | 게이트가 꺼진 Hermes의 공개 상태 점검(auth_required: false). 앱은 접속하지 않고 password_login_required로 안내한다 |
 | `hermes/ws-approval-respond-error.json` | http | false | 허락 응답이 지난 실행 세대를 가리킴: 4001 stale_generation |
@@ -1800,6 +1842,12 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 | `plugin/head-proactive-put-conflict.json` | http | false | 판 번호가 다른 설정 고치기(409 revision_conflict) |
 | `plugin/head-proactive-put-invalid.json` | http | false | 하루 한도가 범위 밖(400 invalid_request, field daily_limit) |
 | `plugin/head-proactive-put-ok.json` | http | false | 하루 한도와 조용한 시간 고치기(revision 1) |
+| `plugin/head-voice-get-ok.json` | http | false | 아직 켜지 않은 음성대화 설정(ready false) |
+| `plugin/head-voice-get-not-assigned.json` | http | false | 헤드 미지정(409) |
+| `plugin/head-voice-put-ok.json` | http | false | 음성대화를 켜고 가벼운 모델·목소리·말투 정하기 |
+| `plugin/head-voice-put-invalid.json` | http | false | 목록에 없는 목소리(400) |
+| `plugin/head-voice-delete-ok.json` | http | false | 음성대화 끄기(켜기 전 값으로) |
+| `plugin/head-voice-delete-db-unavailable.json` | http | false | DB를 열 수 없음(503) |
 | `plugin/head-put-clear.json` | http | false | 헤드 해제와 정리 담당 해제(revision 5, 기억은 그대로) |
 | `plugin/head-put-invalid.json` | http | false | `revision` 없음(400 invalid_request) |
 | `plugin/head-put-memory-profile.json` | http | false | 정리 담당 프로필 지정(revision 4) |
@@ -1862,6 +1910,8 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 | `plugin/messages-send-with-attachments.json` | http | false | client_message_id·첨부 2개·mode queue로 전송 |
 | `plugin/messages-send-finance-context.json` | http | false | 금융 주제에 화면 맥락(달·탭·항목)을 실어 전송 |
 | `plugin/messages-send-finance-context-invalid.json` | http | false | 일반 주제에 finance_context를 보내 거절(400) |
+| `plugin/messages-send-voice.json` | http | false | 헤드에게 음성으로 보내기(빠른 답) |
+| `plugin/messages-send-voice-invalid.json` | http | false | 일반 주제에 voice를 보내 거절(400) |
 | `plugin/models-agent-not-found.json` | http | false | Hermes에 없는 직원(404) |
 | `plugin/models-invalid.json` | http | false | agent 누락(400) |
 | `plugin/models-ok.json` | http | false | 직원 atlas가 고를 수 있는 모델 |
@@ -1984,6 +2034,7 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 - **툴셋 설명과 연결 판정.** 경로·이벤트·오류 코드·예시 파일 수는 그대로다. `GET /agents/{profile}`·`GET·PUT /agents/{profile}/config`의 `toolsets` 원소와 `PUT /agents/{profile}/toolsets/{name}` 응답에 `description str`(플러그인 한국어 표 `toolset_guide.py`에서만 옴, 1~120자, 모르면 `""`)을 더했다(5절·6절 **직원 정보**). 고용 템플릿의 `toolsets [{name, configured}]`는 그대로다. 1.4절 `configured`는 레지스트리 표에 있고 `available`이 `true`가 아닐 때만 `false`이고 표에 없거나 읽지 못하면 `true`다. 툴셋이 든 예시 8개(`agents-get-ok`, `agent-config-get-ok`, `agent-config-put-*` 성공 5개, `agent-toolset-put-ok`)에 `description`을 더했다. `check-examples.py`는 툴셋 줄의 `description`(0~120자 문자열)을 검사하고 옛 모양도 받는다.
 - **V7.8(능동 헤드: 기록과 먼저 말 걸기).** 경로 2행(`GET·PUT /head/proactive`, 경로 표 84행 → 86행). 1.9.1절 헤드 도구에 `note`의 `record`·`remind_at`·`requested`, 새 action `remind`, **다시 볼 날짜**·**깨우기 턴의 거절**·**도구 관문**(새로 쓰는 Hermes 공개 표면 `PluginContext.register_hook`의 `pre_tool_call`). 3절 상수 13개(`HEAD_WAKE_*`·`HEAD_QUIET_*`)와 `HEAD_GUIDE_GEN` 3 → 4. `HEAD_MEMORY_GEN`은 1 그대로다(기록 연산은 더하기만 하고 기존 연산의 뜻과 기존 항목의 모양을 바꾸지 않는다. 이 판 전 대화의 기록은 `POST /head/memory/rebuild`의 `scope: "all"` 또는 `"topic"`으로 만든다). 5절 `Memory.kind`의 `record`, 선택 필드 `Memory.remind_at`, 리소스 `HeadProactive`, `챙길 일` 주제의 안내 글. 6절 **먼저 말 걸기**, `PATCH /head/memory/{memory_id}`의 `remind_at`, 정리 담당의 기록, **깨우기 전달의 다시 시도**. 9.7절 안내문의 뜻 추가와 9번 깨우기 턴. 10절 표 `head_reminders`, 열 `deliveries.head_wake`, `meta` 키 4개(스키마 번호 3 그대로). 이벤트 종류·오류 코드는 늘지 않는다. 예시 7개(`head-proactive-*` 5개, `head-memory-list-record`, `head-memory-patch-remind`). 기존 예시는 고치지 않았다. 설계 근거와 수락 기준은 `docs/changes/b6db1974-0bd1-4eb5-89af-adf1af887bda/`.
 - **헤드 툴셋 유지(2026-12-21 승인).** 6절 **헤드 에이전트**에 **헤드 툴셋 되살리기**(헤드가 지정돼 있고 목록에 있는 `hejo_head`가 꺼져 있으면 서버 시작 때와 `GET /head` 때만 다시 켠다. `PUT /head` 응답의 읽기와 채팅의 헤드 상태 조회는 켜지 않는다. 실패는 기록만, 툴셋 표면이 없으면 건너뜀. 헤드 지정이 원본이고 툴셋 켬 상태는 사본), 6절 **직원 툴셋·스킬 켜기**에 지금 헤드의 `hejo_head` 끄기 거절(`409 head_tool_required`, `details: {profile}`, 상태 그대로, 헤드 지정과 같은 순서로 직렬화), 1.12절 채팅 관리의 같은 요청(확인번호 없이 거절 문구, 적용 단계 거절도 같은 문구), 1.9.1절 참조 한 구절, 12절 오류 코드 `head_tool_required` 409(사용자 문구 "헤드 지정을 해제해야 이 도구를 끌 수 있습니다.")를 더했다. `Head.tool` 값, 경로 표 행 수(97행), 이벤트 종류, 스키마는 그대로다. `contract_version`은 추가 오류 코드·동작이라 `"1"` 그대로다. 예시 1개(`plugin/agent-toolset-put-head-tool-required.json`, 경로 표 `PUT /agents/{profile}/toolsets/{name}` 행의 오류 예시)를 더해 예시 파일은 모두 421개(`hermes/` 48, `plugin/` 373, 그중 `plugin/`의 http 예시 358개)다. 기존 예시는 고치지 않았다.
+- **헤드 음성대화(2026-12-22 승인).** 경로 3행(`GET·PUT·DELETE /head/voice`, 경로 표 97행 → 100행), 메시지 전송의 선택 필드 `voice`, `Message.voice`, 리소스 `HeadVoice`, 6절 **헤드 음성대화**, 9.8절, 상수 5개, 열 `messages.voice`와 `meta` 키 `head_voice_prior`(스키마 번호 4 그대로). HejoCore가 새로 부르는 Hermes 선택 경로 2개(1.1절)와 `prompt.submit`의 `voice_turn`(1.5절). 음성대화의 최소 Hermes는 `v1.0.4`이고 `hermes_min`은 그대로다. 이벤트 종류·오류 코드는 늘지 않는다. 예시 11개(플러그인 8개, Hermes 3개). 기존 예시는 고치지 않았다.
 
 ## 16. 구현 참고 (계약 본문이 아님)
 

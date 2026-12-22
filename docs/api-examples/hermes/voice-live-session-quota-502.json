@@ -1,0 +1,23 @@
+{
+  "method": "POST",
+  "path": "/api/audio/voice-live/session",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "query": {
+      "profile": "default"
+    },
+    "body": {
+      "engine": "gpt-live",
+      "history": [],
+      "sdp": "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n"
+    }
+  },
+  "status": 502,
+  "response": {
+    "detail": "GPT-Live: your ChatGPT plan's voice allowance is used up (429: Voice is unavailable until usage resets in 6 hours.)."
+  }
+}
