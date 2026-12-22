@@ -176,7 +176,10 @@ final class TerminalModelPetActions: PetActions {
             return await model.send(text: text, to: recipients)
         }
         do {
-            _ = try await client.sendMessage(topicID: topicID, text: text, to: recipients, clientMessageID: clientMessageID)
+            let questions = QuestionAnswers.answeredByReply(model.pending.items, topicID: topicID, recipients: recipients ?? [])
+            let result = try await client.sendMessage(
+                topicID: topicID, text: text, to: recipients, clientMessageID: clientMessageID, mode: questions.isEmpty ? nil : .steer)
+            await model.closeQuestions(questions, text: text, after: result.deliveries)
             return true     // 목록 반영은 서버가 내는 `message.created` 이벤트가 한다
         } catch {
             return false

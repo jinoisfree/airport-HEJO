@@ -85,6 +85,20 @@ enum QuestionAnswers {
         (current ?? "").components(separatedBy: ", ").contains(choice)
     }
 
+    /// 카드 대신 대화창에 직접 답했을 때 카드에 넣는 답. 끼워 넣은 글이 늦게 닿아도 답을 잃지 않게 글을 그대로 담고,
+    /// 같은 글이 대화에도 전달되므로 두 번 처리하지 않게 알린다.
+    static func directReply(_ text: String) -> String {
+        "사용자가 선택지를 고르지 않고 대화창에 직접 답했습니다. 선택지보다 이 글을 우선하세요. 같은 글이 대화에도 전달되니 한 번만 처리하세요.\n\n\(text)"
+    }
+
+    /// 대화창에 쓴 글이 답이 되는 질문: 이 주제에서 바로 그 글을 받는 직원이 연 것만(헤드가 넘긴 다른 주제의 질문은 아니다).
+    static func answeredByReply(_ items: [Pending], topicID: String, recipients: [String]) -> [QuestionPending] {
+        items.compactMap { item in
+            guard case .question(let question) = item, question.topicID == topicID, recipients.contains(question.profile) else { return nil }
+            return question
+        }
+    }
+
     /// 제출 본문: 모든 `qid`를 담고, 답하지 않은 것은 `nil`(건너뜀).
     static func payload(for question: QuestionPending, answers: [String: String]) -> [String: String?] {
         Dictionary(uniqueKeysWithValues: question.questions.map { entry in
