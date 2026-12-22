@@ -46,6 +46,7 @@ bash scripts/hermes/check-compat.sh --hermes-ref v1.0.2 --report <저장소 밖 
 bash scripts/hermes/check-compat.sh --hermes-ref <태그> --static-only      # 정적 검사만(Hermes를 실행하지 않는다)
 bash scripts/hermes/check-compat.sh --hermes-ref <태그> --agent-tools      # 직원 도구 추가 검사
 bash scripts/hermes/check-compat.sh --hermes-ref v1.0.6 --learning --report <저장소 밖 보고서 파일>
+bash scripts/hermes/check-compat.sh --hermes-ref <태그> --devroom-profile  # 개발팀장 도구 프로필 대조만 관측
 ```
 
 - **학습 실측**은 `--learning`과 `--hermes-ref`를 함께 지정한다. 선택 인자는 `--report`만 지원한다.
@@ -70,6 +71,21 @@ bash scripts/hermes/check-compat.sh --hermes-ref v1.0.6 --learning --report <저
   보고서의 `OBSERVED Bridge` 줄에 전체·구간의 `(type, name)` 순서, 시작 인자 모양, 구간의 `agent.step` 유무와 payload 키 이름,
   구간·양 끝 이벤트의 최상위 필드(`seq`·`session_id`·`replay_epoch`·`execution_generation`·`admission_id`) 유무를 남긴다(고정 시험값과 이름만, 필드 값은 남기지 않는다).
   판정 함수 자체 시험은 `python3 -I scripts/hermes/compat_bridge.py --self-test`.
+- **개발팀장 도구 프로필 대조 검사**는 `--devroom-profile`을 지정한 경우에만 실행한다(`bash scripts/hermes/check-compat.sh --hermes-ref v1.0.7 --devroom-profile --report <저장소 밖 파일>`).
+  `--hermes-ref`가 필요하고 `--report`만 더할 수 있다. 공식 복제본과 의존성을 내려받으므로 네트워크와 `python3.14`·`uv`가 필요하다.
+  공유 게이트웨이(`gateway.multiplex_profiles: true`)에서 지정된 개발팀장 프로필의 턴이 `hejo_devroom`을 부를 때 프로필 대조에서 거절되는지 관측한다.
+  - 고용 원본: 원본을 지정하지 않은 고용은 플러그인이 없는 `hejo-hire`를 복제하므로 새 팀장에게 `hejo_devroom` 툴셋이 없다.
+    그래서 `PUT /hire-template`으로 플러그인이 설치된 기본 프로필을 원본에 지정한 뒤 고용한다. 프로필 설정이나 파일은 직접 쓰지 않는다. 운영 서버가 같은 방법으로 팀장을 준비했는지는 확인하지 않는다.
+    `OBSERVED Devroom hired lead toolset=`은 이 고용의 결과, `hire without source`는 원본을 지정하지 않은 고용의 결과다.
+  - 순서: `compat_devroom.py`가 `dev_lead` 직원을 고용해 툴셋과 팀장 지정을 확인한다. 그 프로필의 `gateway attach`가 이 시험의 게이트웨이를 가리키는지도 본다.
+    이어 임시 DB에 팀장 작업 행 하나를 넣고(Paseo 대신 쓰는 대역) 팀장에게 글을 보낸다. 가짜 모델(`[[devroom-profile]]`)은 도구를 두 번 부른다. 도구가 직접 보이면 직접, 아니면 `tool_call` 대행으로 부른다.
+  - 판정: 첫 호출은 `status`에 없는 필드 `limit`을 넣는다. 도구 처리기는 프로필 대조, 인자 검사, 중계 순서로 보므로 인자 거절이 돌아오면 대조를 통과한 것이라 `PASS`다.
+    “이 직원은 이 도구를 쓸 수 없습니다.”(대조 불일치)와 코드 없는 “개발실 연결을 확인하세요.”(프로필 확인 중 예외)는 `FAIL`이다.
+    도구가 보이지 않거나 결과를 분류할 수 없는 경우, 준비 단계가 실패한 경우도 `FAIL`이며 이유에 대조 거절이 아님을 적는다.
+  - 둘째 호출은 정상 `status`다. 결과는 `OBSERVED Devroom second call` 줄에만 남고, 프로필 대조 거절이 아니면 판정을 바꾸지 않는다. `result=ok`이면 중계와 팀장 작업 확인까지 통과했다.
+    `주의`가 붙으면 `RESULT PASS`여도 팀장이 도구를 쓰지 못하는 상태일 수 있다. 특히 `unavailable`은 프로필에 복제된 플러그인 사본이 루트 설치본의 런타임을 받지 않는 중계 거절일 수 있다.
+  - 증명하지 못하는 것: 실제 Paseo 발주, 실제 모델의 도구 선택, 운영 서버의 프로필·플러그인 설치 상태, 다른 Hermes 판의 동작.
+  - 분류와 판정의 자체 시험은 `python3 -IB scripts/hermes/test_devroom_compat.py`(제품의 실제 처리기를 쓰며 Hermes와 네트워크가 필요 없다).
 - **정적 검사**(`check_compat.py static`, 표준 라이브러리만): 선언 파일 `plugin/hejo_app/hermes_surface.json`의 공개 import가 후보의
   `hermes_cli/data/plugin_api.json`에 있고 정의가 있는지, 게이트웨이 메서드의 표본 파라미터가 후보 OpenRPC 명세(`apps/shared/src/gateway-contract.openrpc.json`)를
   통과하는지, 필수 메서드의 장부 결정(`tests/hermes_cli/serve_handler_ledger.json`)이 `authority`·`keep-host-wide`인지, 필수 기능·프로토콜·`gateway attach --json`·

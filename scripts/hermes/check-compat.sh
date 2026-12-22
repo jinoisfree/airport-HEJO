@@ -6,6 +6,7 @@
 #   --vault-rpc-only 는 제품 지원 추가 전에 같은 격리 조건으로 Gateway만 검증한다.
 #   --agent-tools 는 공식 복제본에서 직원 위임·코드 실행·훅을 추가 검사한다.
 #   --bridge-events 는 공식 복제본의 격리 직원에서 대행 도구 tool_call 호출의 게이트웨이 이벤트 순서만 관측한다.
+#   --devroom-profile 은 공식 복제본의 공유 게이트웨이에서 개발팀장의 hejo_devroom 호출이 프로필 대조로 거절되는지만 관측한다.
 #   --learning 은 공식 복제본에서 학습 동작을 관측한다. --hermes-ref와 --report만 함께 쓸 수 있다.
 #   (--log-dir: 끝날 때 게이트웨이·모델 등 진단 기록의 요약을 남긴다. 저장소 밖 폴더를 준다)
 #
@@ -25,7 +26,7 @@ SURFACE="$ROOT/plugin/hejo_app/hermes_surface.json"
 REPO_URL="https://github.com/NousResearch/hermes-agent.git"
 REF="" SRC="" STATIC_ONLY=0 REPORT="" LOGDIR="" VAULT=0
 VAULT_ARGS=()
-AGENT_TOOLS=0 BRIDGE=0 LEARNING=0
+AGENT_TOOLS=0 BRIDGE=0 DEVROOM=0 LEARNING=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --hermes-ref|--hermes-src|--report|--log-dir)
@@ -37,17 +38,22 @@ while [ $# -gt 0 ]; do
     --vault-rpc-only) VAULT=1; VAULT_ARGS=(--rpc-only); shift ;;
     --agent-tools) AGENT_TOOLS=1; shift ;;
     --bridge-events) BRIDGE=1; shift ;;
+    --devroom-profile) DEVROOM=1; shift ;;
     --learning) LEARNING=1; shift ;;
     --hermes-src) SRC="${2:-}"; shift 2 ;;
     --static-only) STATIC_ONLY=1; shift ;;
     --report) REPORT="${2:-}"; shift 2 ;;
     --log-dir) LOGDIR="${2:-}"; shift 2 ;;
-    -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
     *) echo "알 수 없는 인자: $1" >&2; exit 2 ;;
   esac
 done
 [ -n "$REF" ] || [ -n "$SRC" ] || { echo "--hermes-ref 또는 --hermes-src가 필요합니다" >&2; exit 2; }
 
+if [ "$DEVROOM" = 1 ] && { [ -n "$SRC" ] || [ "$STATIC_ONLY" = 1 ] || [ -n "$LOGDIR" ] || [ "$VAULT" = 1 ] || [ "$AGENT_TOOLS" = 1 ] || [ "$BRIDGE" = 1 ] || [ "$LEARNING" = 1 ]; }; then
+  echo "--devroom-profile requires an isolated run with --hermes-ref only" >&2
+  exit 2
+fi
 if [ "$LEARNING" = 1 ] && { [ -n "$SRC" ] || [ "$STATIC_ONLY" = 1 ] || [ -n "$LOGDIR" ] || [ "$VAULT" = 1 ] || [ "$AGENT_TOOLS" = 1 ] || [ "$BRIDGE" = 1 ]; }; then
   echo "--learning requires an isolated run with --hermes-ref" >&2
   exit 2
@@ -65,6 +71,11 @@ if [ "$VAULT" = 1 ] && { [ -n "$SRC" ] || [ "$STATIC_ONLY" = 1 ] || [ -n "$LOGDI
   exit 2
 fi
 T="$(mktemp -d /tmp/hcc.XXXXXX)" || exit 1
+if [ "$DEVROOM" = 1 ]; then
+  # macOS의 /tmp는 링크다. 제품의 프로필 확인(adapter.py _profile_at)은 푼 경로와 HERMES_HOME을 그대로 비교하므로 실제 경로를 쓴다.
+  REAL_T="$(cd "$T" && pwd -P)" && [ -n "$REAL_T" ] || { rm -rf "$T"; exit 1; }
+  T="$REAL_T"
+fi
 PIDS=()
 cleanup() {
   for pid in "${PIDS[@]:-}"; do [ -n "$pid" ] && kill "$pid" 2>/dev/null; done
@@ -178,7 +189,7 @@ PIDS+=($!)
 for _ in $(seq 1 50); do [ -s "$T/model.port" ] && break; sleep 0.1; done
 MP="$(cat "$T/model.port" 2>/dev/null)"; GP="$(free_port)"
 while [ "$GP" = "9119" ]; do GP="$(free_port)"; done
-if [ "$LEARNING" = 1 ] && { [ -z "$MP" ] || [ -z "$GP" ]; }; then
+if { [ "$LEARNING" = 1 ] || [ "$DEVROOM" = 1 ]; } && { [ -z "$MP" ] || [ -z "$GP" ]; }; then
   note "FAIL 실제 시험 준비: 임의 포트 할당 실패"; finish 1
 fi
 CFGV="$(awk '/"_config_version": [0-9]+/ { sub(/^.*"_config_version": /, ""); print int($0); exit }' "$SRC/hermes_cli/config_defaults.py" 2>/dev/null)" &&
@@ -246,6 +257,13 @@ dashboard:
   basic_auth:
     username: hejo
 EOF
+if [ "$DEVROOM" = 1 ]; then
+  # 한 프로세스가 여러 프로필을 서빙하는 구성을 판에 따른 기본값에 맡기지 않고 명시한다(compat_bridge.py와 같다).
+  cat >> "$HH/config.yaml" <<EOF
+gateway:
+  multiplex_profiles: true
+EOF
+fi
 mkdir -p "$HH/plugins"
 if [ "$LEARNING" = 1 ]; then
   rsync -a --exclude __pycache__ "$ROOT/scripts/hermes/probe_plugins/"{hejo_learning_probe,hejo_probe_memory} "$HH/plugins/" ||
@@ -285,7 +303,7 @@ if [ "$BRIDGE" = 1 ]; then
   finish "$BRIDGE_RC"
 fi
 
-if [ "$LEARNING" = 0 ]; then
+if [ "$LEARNING" = 0 ] && [ "$DEVROOM" = 0 ]; then
   # 1) 옛 경로 세션(공유 게이트웨이가 뜨기 전, 옛 HEJO가 쓰던 tui_gateway 처리기로)
   LEGACY="$(cd "$H/work" && "${ENVV[@]}" "$VPY" "$ROOT/scripts/hermes/compat_continuity.py" legacy-create "$H/work" 2>"$T/legacy.err" | tail -1)" || LEGACY=""
   LEGACY_ID="$(printf '%s' "$LEGACY" | python3 -c 'import json,sys
@@ -330,6 +348,13 @@ if [ "$LEARNING" = 1 ]; then
     --src "$SRC" --hermes-bin "$HERMES_BIN" --base "http://127.0.0.1:$GP" --password-file "$T/pw" \
     --home "$HH" --work "$H/work" --model-log "$T/model.log" --plugin-root "$ROOT/plugin" || CHECK_RC=1
   grep -E '^(PASS|OBSERVED) learning ' "$T/items" || true
+elif [ "$DEVROOM" = 1 ]; then
+  # 판정(PASS/FAIL)은 프로필 대조만 본다. 대조를 지난 뒤의 결과와 주의(OBSERVED)도 보고서에 남긴다.
+  run_check "Devroom" "${ENVV[@]}" "$VPY" -I "$ROOT/scripts/hermes/compat_devroom.py" \
+    --base "http://127.0.0.1:$GP" --password-file "$T/pw" --home "$HH" --work "$H/work" \
+    --hermes-bin "$HERMES_BIN" --model-log "$T/model.log" || CHECK_RC=1
+  grep -E '^PASS Devroom ' "$T/items" || true
+  grep -E '^OBSERVED Devroom ' "$T/items" | tee -a "$OUT" || true
 else
   # 3) 세션 연속성: 옛 경로 세션을 새 경로가 이어 쓴다(AC-05)
   if [ -n "$LEGACY_ID" ]; then

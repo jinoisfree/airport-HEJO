@@ -192,5 +192,30 @@ for option in --hermes-src --static-only --log-dir --vault --vault-rpc-only --ag
   fi
 done
 
+if HERMES_HOME="$T/home" python3 -IB "$HERE/test_devroom_compat.py"; then
+  pass "개발팀장 도구 결과 분류와 프로필 대조 판정"
+else
+  fail "개발팀장 도구 결과 분류와 프로필 대조 판정"
+fi
+
+for option in --hermes-src --static-only --log-dir --vault --vault-rpc-only --agent-tools --bridge-events --learning; do
+  args=("$option")
+  case "$option" in
+    --hermes-src) args+=("$T/cand") ;;
+    --log-dir) args+=("$T/devroom-log") ;;
+  esac
+  (
+    mktemp() { echo unexpected-mktemp >&2; return 1; }
+    export -f mktemp
+    HERMES_HOME="$T/home" bash "$HERE/check-compat.sh" --hermes-ref v1.0.7 --devroom-profile "${args[@]}"
+  ) > "$T/conflict.out" 2>&1
+  RC=$?
+  if [ "$RC" -eq 2 ] && grep -q '^--devroom-profile ' "$T/conflict.out" && ! grep -q unexpected-mktemp "$T/conflict.out"; then
+    pass "--devroom-profile $option 충돌: 임시 폴더 생성과 Hermes 실행 전 종료 2"
+  else
+    fail "--devroom-profile $option 충돌 처리 실패(종료 $RC)"
+  fi
+done
+
 if [ "$FAILS" -eq 0 ]; then echo "check-compat self-test 통과"; exit 0; fi
 echo "check-compat self-test 실패 ${FAILS}건" >&2; exit 1

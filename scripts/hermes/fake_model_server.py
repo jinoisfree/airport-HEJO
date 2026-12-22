@@ -10,6 +10,7 @@
 - 전용 질문과 빨강·파랑 PNG가 함께 도착한 경우에만 이미지 확인 응답을 준다.
 - `[[bridge-probe]]`: 시험 도구 `hejo_bridge_probe`를 두 차례 스트리밍 호출한다(`--bridge-events`). 첫 응답은 직접 보이면 직접,
   아니면 대행 도구 `tool_call`로, 그 결과를 받은 다음 응답은 항상 `tool_call` 대행으로 부른다.
+- `[[devroom-profile]]`: 개발팀장 도구 `hejo_devroom`을 두 번 부르고 두 결과의 분류 이름만 답한다(`--devroom-profile`).
 - `--agent-tools`에서만 HEJO_DELEGATE_10, HEJO_DELEGATE_11, HEJO_CODE_PAIR를 처리한다.
 - `--learning`에서는 복습·기억 도구·일반 대화의 학습 실측 각본만 사용한다.
 - 그 밖: 짧은 글 한 줄.
@@ -199,6 +200,82 @@ def _message_text(message: dict) -> str:
     return content or ""
 
 
+DEVROOM_MARKER = "[[devroom-profile]]"
+DEVROOM_TOOL = "hejo_devroom"
+DEVROOM_REPLY = "HEJO_DEVROOM"
+# 첫 호출은 status가 받지 않는 필드(limit)를 일부러 넣는다. 도구 처리기는 프로필 대조 → 인자 검사 → 중계 순서로 보므로
+# 인자 거절이 돌아오면 대조를 통과한 것이다. 둘째 호출은 정상 status로, 중계와 작업 서비스까지 간 결과를 본다.
+DEVROOM_CALLS = ({"op": "status", "limit": 1}, {"op": "status"})
+# 제품(plugin/hejo_app/studio/devroom/__init__.py)의 고정 문구. test_devroom_compat.py가 실제 처리기의 결과와 대조한다.
+DEVROOM_ERRORS = (
+    ("profile_refused", "이 직원은 이 도구를 쓸 수 없습니다."),
+    ("session_refused", "이 대화에서는 이 도구를 쓸 수 없습니다."),
+    ("args_refused", "status에 쓸 수 없는 필드입니다"),
+    ("no_lead_job", "이 대화는 진행 중인 개발팀장 작업과 연결되어 있지 않습니다"),
+    ("unavailable", "개발실 연결을 확인하세요."),
+)
+DEVROOM_GUARD = "사용자 조작으로 이전 요청을 중단했습니다."  # plugin/__init__.py의 pre_tool_call 관문
+
+
+def _devroom_body(value: object, depth: int = 0) -> dict | None:
+    """도구 결과에서 `{"ok": ...}` 객체를 찾는다. 대행 호출이나 안내 문구가 결과를 감싸도 찾는다."""
+    if depth > 6:
+        return None
+    if isinstance(value, dict):
+        if isinstance(value.get("ok"), bool):
+            return value
+        inner = list(value.values())
+    elif isinstance(value, list):
+        inner = value
+    elif isinstance(value, str):
+        start = value.find("{")
+        while start >= 0:
+            try:
+                parsed, _ = json.JSONDecoder().raw_decode(value, start)
+            except ValueError:
+                parsed = None
+            found = _devroom_body(parsed, depth + 1)
+            if found is not None:
+                return found
+            start = value.find("{", start + 1)
+        return None
+    else:
+        return None
+    return next((found for item in inner if (found := _devroom_body(item, depth + 1)) is not None), None)
+
+
+def devroom_class(content: str) -> str:
+    """hejo_devroom 결과의 분류 이름. 결과 원문은 돌려주지 않는다."""
+    if DEVROOM_GUARD in content:
+        return "guard_blocked"
+    body = _devroom_body(content)
+    if body is None:
+        return "unreadable"
+    if body["ok"]:
+        return "ok" if body.get("op") == "status" else "other"
+    if "code" in body:  # ApiError에서 온 거절만 코드가 있다. 처리기의 대조·예외 거절에는 없다.
+        return "api_refused"
+    error = str(body.get("error") or "")
+    return next((name for name, text in DEVROOM_ERRORS if error.startswith(text)), "other")
+
+
+def _devroom_plan(body: dict, messages: list) -> tuple[str, dict]:
+    """`--devroom-profile` 각본. 도구가 직접 보이면 직접, 아니면 `tool_call` 대행으로 두 번 차례로 부른다."""
+    names = {(item.get("function") or {}).get("name") for item in body.get("tools") or [] if isinstance(item, dict)}
+    user = next(i for i in reversed(range(len(messages))) if messages[i].get("role") == "user")
+    results = [devroom_class(_message_text(m)) for m in messages[user + 1:] if m.get("role") == "tool"]
+    if len(results) >= len(DEVROOM_CALLS):
+        return "devroom_done", {"text": ":".join([DEVROOM_REPLY, *results[:2]])}
+    step, args = len(results) + 1, DEVROOM_CALLS[len(results)]
+    plan = {"call_id": f"call_devroom_{step}", "split": True}
+    if DEVROOM_TOOL in names:
+        return f"devroom_{step}_direct", {**plan, "tool": (DEVROOM_TOOL, args)}
+    if "tool_call" in names:
+        return f"devroom_{step}_bridged", {**plan, "tool": ("tool_call", {"calls": [
+            {"name": DEVROOM_TOOL, "arguments": args}]})}
+    return "devroom_hidden", {"text": DEVROOM_REPLY + ":hidden:hidden"}
+
+
 def _learning_result(text: str) -> str:
     try:
         result = json.loads(text)
@@ -285,6 +362,8 @@ def _plan(body: dict) -> tuple[str, dict]:
         return "device", {"tool": ("hejo_device", {"op": "read", "payload": {"path": "example.txt"}})}
     if BRIDGE_MARKER in text:
         return _bridge_plan(body, messages)
+    if DEVROOM_MARKER in text:
+        return _devroom_plan(body, messages)
     if _agent_tools and messages:
         plan = _agent_plan(body, text, messages[-1])
         if plan:
