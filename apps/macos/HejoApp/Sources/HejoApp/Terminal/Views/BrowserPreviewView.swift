@@ -1,42 +1,64 @@
 import HejoCore
-import ImageIO
 import SwiftUI
 
+/// 헤드 브라우저 화면 한 전달의 상태. 그림은 `pipeline`이 SwiftUI 관측 밖에서 그리고(계획 5.6),
+/// 이 모델의 관측 속성은 그림 유무·크기, 주인, 권한, 안내, 입력 가능 여부가 **바뀔 때만** 다시 쓴다.
+/// 프레임마다 바뀌는 값(`frameID`·스크롤 순번)은 관측하지 않고 입력 순간에 읽는다.
 @MainActor @Observable
 final class BrowserPreview {
-    private(set) var frame: CGImage?
-    /// 통신이 끊긴 첫 조회에 한해 표시만 유지한다. 입력과 보관에는 쓰지 않는다.
-    private var frozenImage: CGImage?
+    /// 작은 화면과 확대 창이 함께 보는 그림. 연결은 하나이고 그림 교체는 SwiftUI 갱신을 일으키지 않는다.
+    let pipeline: BrowserFramePipeline
+    /// 보이는 그림의 픽셀 크기. 그림이 생기거나 사라지거나 크기가 바뀔 때만 바뀐다.
+    private(set) var imageSize: CGSize?
+    var hasImage: Bool { imageSize != nil }
+    /// 통신이 끊긴 첫 조회에 한해 표시만 유지하는 중이다. 입력과 보관에는 쓰지 않는다.
+    private(set) var reconnecting = false
     @ObservationIgnored private var freezeTimer: Task<Void, Never>?
-    var displayedImage: CGImage? { frame ?? frozenImage }
-    var reconnecting: Bool { frozenImage != nil }
+    /// 지금 보이는 그림(유지 중인 그림 포함). 관측하지 않는다.
+    var displayedImage: CGImage? { pipeline.image }
+    /// 입력에 쓸 수 있는 연결의 그림. 연결을 다시 확인하는 동안 유지만 하는 그림은 nil이다.
+    var frame: CGImage? { reconnecting ? nil : pipeline.image }
 
     func pollDelay(enlarged: Bool) -> Duration {
         if reconnecting { return .milliseconds(300) }
-        guard !paused, frame != nil else { return .milliseconds(1500) }
+        guard !paused, hasImage else { return .milliseconds(1500) }
         return enlarged ? .milliseconds(300) : .milliseconds(650)
     }
     /// 지금 보이는 화면의 주인 프로필(헤드 또는 위임받은 직원). 서버가 알려 주지 않으면 nil.
     private(set) var profile: String?
-    /// 지금 보이는 화면의 식별자와 페이지 보이는 영역 크기(73차). 구 서버면 nil이고 그때는 누르기·숫자 입력을 숨긴다.
-    private(set) var frameID: String?
+    /// 마지막으로 받은 입력 가능한 그림(`verified`)의 일회 식별자. 표시 전용 그림이 오면 nil이다.
+    /// 매 그림마다 바뀌므로 관측하지 않고 입력 순간에 읽는다.
+    @ObservationIgnored private(set) var frameID: String?
+    /// 입력 가능한 그림을 지금 가졌는가. 표시 전용 그림과 입력 가능한 그림이 번갈아 올 때만 바뀐다.
+    private(set) var verified = false
+    /// 마지막 입력 가능한 그림의 문서 표식과 페이지 보이는 영역 크기. 같은 문서의 표시 전용 그림에서는 유지한다.
+    private(set) var documentID: String?
     private(set) var viewport: CGSize?
     private(set) var collapsed = false
     private(set) var finished = false
     @ObservationIgnored private var lastValid: (image: CGImage, profile: String?)?
     @ObservationIgnored var onAccessLost: ((HejoError) -> Void)?
     var polling: Bool { !finished && !collapsed }
+    /// 화면 연결을 열어 둘 때. 일시정지 중에는 마지막 그림만 보이고 연결을 닫는다.
+    var streaming: Bool { polling && !paused }
     /// 이 전달에서 화면을 한 번이라도 받았다(74차). 받은 뒤로는 화면이 없어도 상자를 "화면 없음"으로 남기고,
     /// 받기 전에는 상자를 숨긴다(브라우저를 쓰지 않는 헤드 답마다 빈 상자가 생기지 않게).
     private(set) var hasShownFrame = false
-    /// 권한 변경이나 단발성 입력 중에는 새 요청을 받지 않고 주기 읽기도 쉰다.
+    /// 권한 변경이나 단발성 입력 중에는 새 요청을 받지 않고 화면 연결도 쉰다.
     private(set) var busy = false
     /// 누르기·숫자 입력 결과 안내. 숫자 값은 담지 않는다.
     private(set) var notice: String?
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private(set) var interactionGeneration = 0
     @ObservationIgnored private let decode: @Sendable (Data) -> CGImage?
-    var paused = false
+    @ObservationIgnored private var sequence = 0
+    @ObservationIgnored private var archiveSink: ArchiveSink?
+    var paused = false {
+        didSet {
+            // 일시정지하면 화면 연결을 바로 닫는다(화면을 떠나는 것과 같다). 재개하면 화면이 새 연결을 연다.
+            if paused && !oldValue { reader?.cancel() }
+        }
+    }
     /// 큰 화면에서 이미지를 누르면 브라우저의 같은 자리를 누른다.
     var directTouch = false {
         didSet {
@@ -47,6 +69,9 @@ final class BrowserPreview {
     private(set) var control: BrowserPreviewControl?
     private static let controlLifetime: Duration = .seconds(15)
     private static let reconnectNotice = "화면 연결을 다시 확인하고 있습니다."
+    /// AI 포인터를 새 이벤트 없이 보여 두는 시간. 요구 "AI가 동작하지 않을 때 불필요하게 … 움직이지 않는다"에 대한
+    /// 제안값이다(계획 5.5에는 수치가 없다). 도구 구간이 끝나면 서버가 포인터를 보내지 않으므로 이 시간 뒤에 숨는다.
+    static let pointerLifetime: Duration = .seconds(3)
     @ObservationIgnored private var validUntil: ContinuousClock.Instant?
     @ObservationIgnored private var pending: [SecureInputCenter.ScreenInput] = []
     @ObservationIgnored private var inputTask: Task<Void, Never>?
@@ -54,12 +79,20 @@ final class BrowserPreview {
     @ObservationIgnored private var wheel: ScreenWheel?
     @ObservationIgnored private var waitingForFrame: CheckedContinuation<Void, Never>?
     @ObservationIgnored private var reader: Task<Void, Never>?
+    @ObservationIgnored private var pointerTimer: Task<Void, Never>?
+    /// 다시 연결하기 전 쉬는 시간(시험에서 바꾼다).
+    @ObservationIgnored var wait: @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    /// 포인터를 숨기기 전 기다리는 시간(시험에서 바꾼다).
+    @ObservationIgnored var pointerWait: @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     private(set) var readVersion = 0
     private(set) var draining = false
 
-    var documentID: String? {
-        guard let frameID else { return nil }
-        return String(frameID.prefix(while: { $0 != "." }))
+    /// 화면 연결 하나를 연다. `small`이면 작은 화면용 해상도·빈도를 요청한다.
+    typealias OpenStream = @MainActor (BrowserPreviewControl?, _ small: Bool) async throws
+        -> AsyncThrowingStream<BrowserPreviewEvent, Error>
+
+    nonisolated static func document(of frameID: String) -> String {
+        String(frameID.prefix(while: { $0 != "." }))
     }
 
     func discardKeys() {
@@ -76,8 +109,9 @@ final class BrowserPreview {
         if finished { return "보관된 화면은 조작할 수 없습니다." }
         if paused { return "미리보기를 재개한 뒤 권한을 가져오세요." }
         if busy || draining { return "요청을 처리하고 있습니다." }
-        if frame == nil { return "작업 탭의 화면을 기다리고 있습니다." }
+        if !hasImage || reconnecting { return "작업 탭의 화면을 기다리고 있습니다." }
         if !canInteract { return "이 화면에서는 작업 탭을 확인할 수 없습니다." }
+        if !verified { return "작업 탭의 화면을 기다리고 있습니다." }
         return nil
     }
 
@@ -85,6 +119,8 @@ final class BrowserPreview {
     func takeControl(_ proof: BrowserPreviewControl,
                      send: (String, BrowserPreviewControl) async throws -> Void) async {
         guard takeUnavailableReason == nil, control == nil, let frameID else { return }
+        // 권한을 가져오는 순간 AI 포인터를 숨긴다(사용자 조작 중에는 표시하지 않는다).
+        hidePointer()
         let started = interactionGeneration
         busy = true
         defer { busy = false; readVersion += 1 }
@@ -98,7 +134,7 @@ final class BrowserPreview {
             lastValid = nil
             control = proof
             validUntil = .now + Self.controlLifetime
-            notice = nil
+            if notice != nil { notice = nil }
             invalidateFrame(freeze: true)
         } catch {
             guard started == interactionGeneration, !lostAccess(error) else { return }
@@ -131,23 +167,31 @@ final class BrowserPreview {
         }
     }
 
+    /// 입력 상태를 버린다. `freeze`면 마지막 그림을 잠깐(최대 1초) 표시만 하고, 이미 유지 중이면 그것도 버린다.
     private func invalidateFrame(freeze: Bool = false) {
         wheel = nil
-        directTouch = false
+        if directTouch { directTouch = false }
         freezeTimer?.cancel()
-        frozenImage = freeze ? frame : nil
-        if frozenImage != nil {
+        freezeTimer = nil
+        hidePointer()
+        let keep = freeze && !reconnecting && pipeline.image != nil
+        pipeline.reset(keepImage: keep)
+        if reconnecting != keep { reconnecting = keep }
+        if keep {
             let limit = min(Duration.seconds(1), validUntil.map { ContinuousClock.now.duration(to: $0) } ?? .seconds(1))
             freezeTimer = Task { @MainActor [weak self] in
                 do { try await Task.sleep(for: max(.zero, limit)) } catch { return }
-                self?.frozenImage = nil
+                guard let self, self.reconnecting else { return }
+                self.pipeline.reset(keepImage: false)
+                self.reconnecting = false
             }
         }
-        frame = nil
         frameID = nil
-        viewport = nil
-        digits = ""
-        paused = false
+        if verified { verified = false }
+        if documentID != nil { documentID = nil }
+        if viewport != nil { viewport = nil }
+        if !digits.isEmpty { digits = "" }
+        if paused { paused = false }
     }
 
     private func handleReadFailure(_ error: Error? = nil) {
@@ -158,7 +202,7 @@ final class BrowserPreview {
             notice = "조작 권한이 종료되었습니다."
         } else if control == nil {
             if !reconnecting { clear() }
-        } else {
+        } else if notice != Self.reconnectNotice {
             notice = Self.reconnectNotice
         }
     }
@@ -178,12 +222,15 @@ final class BrowserPreview {
 
     typealias SendWheel = @MainActor (String, Int, Int, CGPoint) async throws -> Void
 
-    /// 휠만 연속 전송한다. 나머지는 처리 순번이 반영된 새 일회 식별자를 기다린다.
-    func enqueue(_ event: SecureInputCenter.ScreenInput, frameID: String,
+    /// 휠만 연속 전송한다. 나머지는 처리 순번이 반영된 새 일회 식별자(입력 가능한 그림)를 기다린다.
+    /// `documentID`는 입력 뷰가 묶인 문서다. 식별자는 보낼 때 모델에서 읽는다.
+    func enqueue(_ event: SecureInputCenter.ScreenInput, documentID: String?,
                  sendWheel: SendWheel? = nil,
                  send: @escaping @MainActor (String, SecureInputCenter.ScreenInput) async throws -> Void) -> Bool {
-        guard directTouch, controlValid, actionsEnabled, self.frameID == frameID, let documentID else { return false }
-        if case .click = event, draining || frameID == consumedFrameID || wheel?.awaitingFrame == true {
+        guard directTouch, controlValid, actionsEnabled, let documentID, self.documentID == documentID else { return false }
+        // 클릭은 사용자가 본 화면에만 보낸다. 입력 처리 중·이미 쓴 화면·스크롤 반영 전에는 받지 않는다.
+        if case .click = event,
+           draining || (frameID != nil && frameID == consumedFrameID) || wheel?.awaitingFrame == true {
             notice = "화면을 갱신 중입니다. 새 화면에서 클릭하세요."
             return false
         }
@@ -202,28 +249,34 @@ final class BrowserPreview {
         guard !draining else { return true }
         draining = true
         let started = interactionGeneration
+        // 클릭은 새 묶음의 첫 입력으로만 들어온다. 입력 가능한 그림에서 눌렀으면 그 그림에만 보낸다.
+        // 표시 전용 그림에서 눌렀으면(nil) 다음 입력 가능한 그림의 식별자로 한 번 보낸다.
+        let clickedFrame: String? = if case .click = event { frameID } else { nil }
         inputTask = Task { @MainActor in
             defer { draining = false; inputTask = nil; discardKeys() }
             while !pending.isEmpty {
                 guard started == interactionGeneration, self.documentID == documentID,
-                      directTouch, controlValid, actionsEnabled, let identifier = self.frameID else { return }
+                      directTouch, controlValid, actionsEnabled else { return }
                 let currentWheel = wheel
                 let continuous = pending.first?.isWheel == true && currentWheel != nil
-                if identifier == consumedFrameID || (!continuous && currentWheel?.awaitingFrame == true) {
+                let identifier = frameID
+                let used = identifier != nil && identifier == consumedFrameID
+                if used || (!continuous && (identifier == nil || currentWheel?.awaitingFrame == true)) {
                     await withCheckedContinuation { waitingForFrame = $0 }
                     continue
                 }
                 let next = pending.removeFirst()
-                notice = nil
+                if notice != nil { notice = nil }
                 do {
-                    if case .wheel(let distance, let point) = next, let currentWheel {
-                        guard let sendWheel, let seq = currentWheel.reserve(frameID: identifier) else {
+                    if continuous, case .wheel(let distance, let point) = next, let currentWheel {
+                        guard let sendWheel, let seq = currentWheel.reserve() else {
                             invalidateFrame()
                             return
                         }
                         try await sendWheel(currentWheel.id, seq, distance, point)
                     } else {
-                        if case .click = next, frameID != identifier { return }
+                        guard let identifier else { return }
+                        if case .click = next, let clickedFrame, clickedFrame != identifier { return }
                         consumedFrameID = identifier
                         try await send(identifier, next)
                     }
@@ -251,21 +304,42 @@ final class BrowserPreview {
     static let failedNotice = "보내지 못했습니다. 잠시 뒤 다시 시도하세요."
     static let pressedNotice = "입력했습니다."
 
-    /// 서버가 누르기를 지원하는 화면인가(frame_id·width·height가 모두 있음).
-    var canInteract: Bool { polling && frame != nil && frameID != nil && viewport != nil }
+    /// 서버가 누르기를 지원하는 문서인가(입력 가능한 그림의 frame_id·width·height가 있었음). 같은 문서의 표시 전용
+    /// 그림이 와도 유지한다(입력 뷰가 스크롤 중에 사라지지 않게). 지금 보낼 식별자가 있는지는 `verified`가 알려 준다.
+    var canInteract: Bool { polling && hasImage && !reconnecting && documentID != nil && viewport != nil }
     /// 지금 누르기·숫자 입력을 보낼 수 있는가. 일시정지 중에는 보이는 화면이 마지막 화면이 아니므로 막는다.
     var actionsEnabled: Bool { canInteract && !paused && !busy }
 
-    init(decode: @escaping @Sendable (Data) -> CGImage? = BrowserPreview.decodeThumbnail) {
+    init(decode: @escaping @Sendable (Data) -> CGImage? = BrowserFramePipeline.decodeImage) {
         self.decode = decode
+        pipeline = BrowserFramePipeline(decode: decode)
+        pipeline.onFirstImage = { [weak self] in self?.syncImageSize() }
+        pipeline.onImageSizeChange = { [weak self] in self?.syncImageSize() }
+        let sink = ArchiveSink()
+        sink.owner = self
+        archiveSink = sink
+        pipeline.addSink(sink)
+    }
+
+    private func syncImageSize() {
+        let size = pipeline.imageSize
+        if imageSize != size { imageSize = size }
+    }
+
+    /// 실제로 표시된 그림만 답변 보관 후보가 된다. 조작 중(권한 보유·직접 누르기) 화면은 보관하지 않는다.
+    fileprivate func archive(_ image: CGImage) {
+        guard !privateInteraction, !directTouch, control == nil, !finished else { return }
+        lastValid = (image, profile)
     }
 
     func toggleCollapse() {
         collapsed.toggle()
+        if collapsed { reader?.cancel() }
         clear()
-        if finished && !collapsed {
-            frame = lastValid?.image
-            profile = lastValid?.profile
+        if finished && !collapsed, let saved = lastValid {
+            sequence += 1
+            pipeline.show(saved.image, seq: sequence)
+            profile = saved.profile
         }
     }
 
@@ -273,6 +347,7 @@ final class BrowserPreview {
     func finish() -> Int? {
         finished = true
         collapsed = true
+        reader?.cancel()
         clear()
         guard let image = lastValid?.image else { return nil }
         let cost = image.bytesPerRow.multipliedReportingOverflow(by: image.height)
@@ -291,13 +366,14 @@ final class BrowserPreview {
         collapsed = false
         lastValid = nil
         hasShownFrame = false
+        reader?.cancel()
         clear()
     }
 
     func clear() {
         generation += 1
         invalidateFrame()
-        profile = nil
+        if profile != nil { profile = nil }
         endInteraction()
     }
 
@@ -311,33 +387,24 @@ final class BrowserPreview {
         }
         interactionGeneration += 1
         consumedFrameID = nil
-        digits = ""
-        directTouch = false
-        notice = nil
+        if !digits.isEmpty { digits = "" }
+        if directTouch { directTouch = false }
+        if notice != nil { notice = nil }
     }
 
-    func refresh(_ fetch: () async throws -> Data?) async {
-        await refreshFrame { try await fetch().map { BrowserPreviewFrame(jpeg: $0) } }
-    }
-
-    /// 창 크기·권한이 바뀌면 이전 GET의 소비가 끝난 뒤 다음 GET을 시작한다.
-    func watch(enlarged: Bool,
-               fetch: @escaping @MainActor () async throws -> BrowserPreviewFrame?,
-               open: @escaping @MainActor (BrowserPreviewControl?) async throws
-                   -> AsyncThrowingStream<BrowserPreviewFrame?, Error>) async {
+    /// 화면 연결 하나를 유지한다. 창 크기·권한·일시정지가 바뀌면 이전 연결을 닫은 뒤에 새 연결을 연다
+    /// (서버는 같은 (주제, 전달)에 연결 하나만 둔다). 그동안 마지막 그림은 그대로 둔다.
+    func watch(enlarged: Bool, open: @escaping OpenStream) async {
         guard !busy, !Task.isCancelled else { return }
         let previous = reader
         previous?.cancel()
         let task = Task { @MainActor in
             await previous?.value
-            while polling && !Task.isCancelled && !busy {
-                if enlarged {
-                    await receive(open)
-                } else {
-                    await refreshFrame(fetch)
-                }
-                do { try await Task.sleep(for: pollDelay(enlarged: enlarged)) }
-                catch { return }
+            while streaming && !Task.isCancelled && !busy {
+                await receive(open, small: !enlarged)
+                guard !Task.isCancelled else { return }
+                // 오류·종료 뒤 재연결과 구 서버(단건 응답)의 다음 조회는 기존 간격을 쓴다.
+                do { try await wait(pollDelay(enlarged: enlarged)) } catch { return }
             }
         }
         reader = task
@@ -349,29 +416,72 @@ final class BrowserPreview {
         if reader == task { reader = nil }
     }
 
-    private func receive(_ open: @MainActor (BrowserPreviewControl?) async throws
-                         -> AsyncThrowingStream<BrowserPreviewFrame?, Error>) async {
+    private func receive(_ open: OpenStream, small: Bool) async {
         let manual = control != nil
         defer {
+            hidePointer()
             if manual, wheel != nil { invalidateFrame(freeze: controlValid) }
         }
         do {
-            let stream = try await open(control)
+            let stream = try await open(control, small)
             var count = 0
-            for try await result in stream {
-                guard !Task.isCancelled, polling, manual == (control != nil) else { return }
+            var single = false
+            for try await event in stream {
+                guard !Task.isCancelled, streaming, manual == (control != nil) else { return }
                 count += 1
-                await refreshFrame { result }
+                switch event {
+                case .frame(let result):
+                    single = count == 1
+                    await refreshFrame { result }
+                case .pointer(let pointer):
+                    single = false
+                    showPointer(pointer)
+                case .alive:
+                    single = false
+                    keepAlive()
+                }
                 guard manual == (control != nil) else { return }
             }
-            // 구 서버는 한 장의 JSON을 보낸 뒤 정상 종료한다.
-            if count != 1 && !Task.isCancelled { handleReadFailure(URLError(.networkConnectionLost)) }
+            // 구 서버는 한 장의 JSON을 보낸 뒤 정상 종료한다. 그 밖의 종료는 끊김이다.
+            if !(count == 1 && single) && !Task.isCancelled { handleReadFailure(URLError(.networkConnectionLost)) }
         } catch {
             guard !Task.isCancelled, polling, !lostAccess(error) else { return }
             handleReadFailure(error)
         }
     }
 
+    /// 내용 없는 연결 확인. 조작 중이면 권한 유효 시간만 늘린다.
+    private func keepAlive() {
+        guard polling, control != nil else { return }
+        if controlValid {
+            validUntil = .now + Self.controlLifetime
+        } else {
+            handleReadFailure()
+        }
+    }
+
+    /// AI 포인터를 그림 위에 겹친다. 사용자가 권한을 가졌거나 바꾸는 중이거나 그림이 없으면 무시한다.
+    /// 좌표는 파이프라인(표시)에만 넘기고 관측 속성·로그에 두지 않는다.
+    private func showPointer(_ pointer: ScreenPointer) {
+        guard control == nil, !busy, !paused, !reconnecting, hasImage else { return }
+        pipeline.setPointer(BrowserPointerMark(kind: pointer.kind == .click ? .click : .move, x: pointer.x, y: pointer.y))
+        pointerTimer?.cancel()
+        let wait = pointerWait
+        pointerTimer = Task { @MainActor [weak self] in
+            do { try await wait(Self.pointerLifetime) } catch { return }
+            guard !Task.isCancelled, let self else { return }
+            self.pointerTimer = nil
+            self.pipeline.setPointer(nil)
+        }
+    }
+
+    private func hidePointer() {
+        pointerTimer?.cancel()
+        pointerTimer = nil
+        if pipeline.pointer != nil { pipeline.setPointer(nil) }
+    }
+
+    /// 화면 한 장(또는 화면 없음)을 반영한다. 연속 전송의 그림과 구 서버의 단건이 모두 여기를 지난다.
     func refreshFrame(_ fetch: () async throws -> BrowserPreviewFrame?) async {
         guard polling, !Task.isCancelled else { return }
         if !controlValid {
@@ -380,70 +490,94 @@ final class BrowserPreview {
         }
         generation += 1
         let started = generation
-        let result: BrowserPreviewFrame?
+        let fetched: BrowserPreviewFrame?
         do {
-            result = try await fetch()
+            fetched = try await fetch()
         } catch {
             guard started == generation, !Task.isCancelled else { return }
             if !lostAccess(error) { handleReadFailure(error) }
             return
         }
         guard started == generation, !Task.isCancelled else { return }
-        // 그림 풀기는 메인 스레드 밖에서 하고, 그동안 사라짐·접기·취소가 있었으면 결과를 버린다.
-        var image: CGImage?
-        if let id = result?.frameID, id == frameID, let frame {
-            // 같은 일회 권한은 동일한 그림의 연결 확인에도 쓰인다.
-            image = frame
-        } else if let data = result?.jpeg {
-            let decode = self.decode
-            image = await Task.detached(priority: .userInitiated) { decode(data) }.value
-            guard started == generation, !Task.isCancelled else { return }
-        }
         // 일시정지 중에도 전용 탭 종료나 권한 상실을 반영한다.
-        guard let result, let image else {
+        guard let result = fetched else {
             handleReadFailure()
             return
         }
+        // 같은 일회 권한은 동일한 그림의 연결 확인에도 쓰인다(다시 풀지 않는다).
+        let same = result.isVerified && frameID != nil && result.frameID == frameID && pipeline.image != nil
+        var image: CGImage?
+        if result.isVerified && !same && !paused {
+            // 입력 가능한 그림은 식별자와 보이는 그림이 같은 장이어야 하므로 직접 풀어 바로 바꾼다(메인 스레드 밖).
+            let decode = self.decode, data = result.jpeg
+            image = await Task.detached(priority: .userInitiated) { decode(data) }.value
+            guard started == generation, !Task.isCancelled else { return }
+            guard image != nil else {
+                handleReadFailure()
+                return
+            }
+        }
         if control != nil {
-            guard controlValid, result.isInteractive else { handleReadFailure(); return }
+            guard controlValid else { handleReadFailure(); return }
             validUntil = .now + Self.controlLifetime
-            directTouch = true
+            if result.isVerified && !directTouch { directTouch = true }
             if notice == Self.reconnectNotice { notice = nil }
         }
         // 화면 주인이 바뀌면(헤드 → 직원) 일시정지한 이전 주인의 화면을 계속 보이지 않는다.
         if paused, result.profile != profile {
             paused = false
         }
-        hasShownFrame = true
-        if !paused {
-            freezeTimer?.cancel()
-            frozenImage = nil
-            frame = image
+        if !hasShownFrame { hasShownFrame = true }
+        guard !paused else { return }
+        freezeTimer?.cancel()
+        freezeTimer = nil
+        if reconnecting { reconnecting = false }
+        if result.profile != profile {
             profile = result.profile
-            if !privateInteraction && !directTouch { lastValid = (image, result.profile) }
+            hidePointer()
+        }
+        if let image {
+            sequence += 1
+            pipeline.show(image, seq: sequence)
+        } else if !same {
+            // 표시 전용 그림은 파이프라인이 메인 밖에서 풀고 최신 한 장만 그린다.
+            sequence += 1
+            pipeline.submit(result.jpeg, seq: sequence)
+        }
+        if result.isVerified, let identifier = result.frameID, let width = result.width, let height = result.height {
             // 식별자는 보이는 화면과 늘 같은 장의 것이어야 한다(누른 자리가 그 화면 기준이다).
-            let previousDocument = documentID
-            frameID = result.frameID
-            let size = result.width.flatMap { w in result.height.map { CGSize(width: w, height: $0) } }
-            if previousDocument != documentID || viewport != size {
+            let document = Self.document(of: identifier)
+            let size = CGSize(width: width, height: height)
+            frameID = identifier
+            if documentID != document || viewport != size {
                 discardKeys()
                 wheel = nil
             } else if wheel?.id != result.scrollID {
-                if consumedFrameID != nil {
-                    pending.removeAll { !$0.isTyping }
-                } else { discardKeys() }
-                wheel = nil
+                dropWheel()
             }
-            if control != nil, let id = result.scrollID, let sequence = result.scrollSeq, let frameID {
-                if wheel == nil { wheel = ScreenWheel(id: id, sequence: sequence) }
-                wheel?.receive(sequence: sequence, frameID: frameID)
-            }
-            if consumedFrameID != frameID {
-                consumedFrameID = nil
-                wakeInput()
-            }
-            viewport = size
+            if documentID != document { documentID = document }
+            if viewport != size { viewport = size }
+            if !verified { verified = true }
+        } else {
+            // 표시 전용 그림으로는 클릭·키를 보내지 않는다. 스크롤 증명은 계속 받는다.
+            frameID = nil
+            if wheel != nil, wheel?.id != result.scrollID { dropWheel() }
+            if verified { verified = false }
         }
+        if control != nil, let id = result.scrollID, let seq = result.scrollSeq {
+            if wheel == nil { wheel = ScreenWheel(id: id, sequence: seq) }
+            wheel?.receive(sequence: seq, verified: result.isVerified)
+        }
+        if let frameID, consumedFrameID != frameID { consumedFrameID = nil }
+        wakeInput()
+    }
+
+    /// 스크롤 증명이 바뀌었다. 단건 입력 뒤라면 같은 문서에서 기다리던 타자는 남긴다.
+    private func dropWheel() {
+        if consumedFrameID != nil {
+            pending.removeAll { !$0.isTyping }
+        } else { discardKeys() }
+        wheel = nil
     }
 
     private func lostAccess(_ error: Error) -> Bool {
@@ -462,7 +596,7 @@ final class BrowserPreview {
         guard actionsEnabled, let frameID else { return }
         let started = interactionGeneration
         busy = true
-        notice = nil
+        if notice != nil { notice = nil }
         defer { busy = false }
         do {
             try await send(frameID, Double(fraction.x), Double(fraction.y))
@@ -479,7 +613,7 @@ final class BrowserPreview {
         guard !value.isEmpty, actionsEnabled, let frameID else { return }
         let started = interactionGeneration
         busy = true
-        notice = nil
+        if notice != nil { notice = nil }
         defer { busy = false }
         do {
             _ = try await send(frameID, value)
@@ -527,18 +661,15 @@ final class BrowserPreview {
         guard let profile else { return "브라우저" }
         return "\(name(profile))의 브라우저"
     }
+}
 
-    nonisolated static func decodeThumbnail(_ data: Data) -> CGImage? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-        // 압축 파일 크기와 별도로 표시용 비트맵도 제한한다.
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceThumbnailMaxPixelSize: 1700,
-            kCGImageSourceCreateThumbnailWithTransform: true
-        ]
-        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
-    }
+/// 파이프라인이 실제로 표시한 그림을 답변 보관 후보로 넘긴다. 그림을 따로 그리지 않는다.
+@MainActor
+private final class ArchiveSink: BrowserFrameSink {
+    weak var owner: BrowserPreview?
+    func present(_ image: CGImage) { owner?.archive(image) }
+    func setPointer(_ mark: BrowserPointerMark?) {}
+    func clear() {}
 }
 
 /// 사용자가 닫은 미리보기(74차). 주제마다 닫은 헤드 전달 id 하나를 메모리에만 둔다.
@@ -568,7 +699,7 @@ struct BrowserPreviewView: View {
     @Environment(\.palette) private var palette
     @Local private var enlarged = false
     private struct ReadID: Equatable {
-        let polling: Bool
+        let streaming: Bool
         let enlarged: Bool
         let version: Int
     }
@@ -592,9 +723,10 @@ struct BrowserPreviewView: View {
                     }
                     if preview.control != nil {
                         Text("확대 창에서 직접 조작 중입니다.").font(.caption).padding()
-                    } else if let frame = preview.displayedImage {
-                        Image(decorative: frame, scale: 1)
-                            .resizable().scaledToFit()
+                    } else if let size = preview.imageSize {
+                        // 그림은 레이어가 직접 바꾼다. 이 뷰는 그림 유무·크기가 바뀔 때만 다시 그려진다.
+                        BrowserFrameLayerView(pipeline: preview.pipeline)
+                            .aspectRatio(size, contentMode: .fit)
                             .frame(maxHeight: 230)
                             .allowsHitTesting(false)
                     } else if !preview.collapsed {
@@ -614,8 +746,8 @@ struct BrowserPreviewView: View {
                 .browserControlWindow(isPresented: $enlarged, title: "브라우저 직접 조작") {
                     VStack(spacing: 0) {
                         toolbar(expanded: true)
-                        if let image = preview.displayedImage {
-                            largeImage(image)
+                        if let size = preview.imageSize {
+                            largeImage(size)
                         } else {
                             Text("화면 없음").frame(maxWidth: .infinity, maxHeight: .infinity)
                         }
@@ -627,12 +759,12 @@ struct BrowserPreviewView: View {
                 }
             }
         }
-        .task(id: ReadID(polling: polling, enlarged: enlarged, version: preview.readVersion)) {
-            guard polling else { return }
-            await preview.watch(enlarged: enlarged) {
-                try await client.browserPreviewFrame(topicID: topicID, deliveryID: deliveryID)
-            } open: { proof in
-                try await client.browserPreviewStream(topicID: topicID, deliveryID: deliveryID, control: proof)
+        // 작은 화면과 확대 창은 연결 하나를 같이 쓴다. 크기 전환 때는 이전 연결을 닫고 새로 연다.
+        .task(id: ReadID(streaming: streaming, enlarged: enlarged, version: preview.readVersion)) {
+            guard streaming else { return }
+            await preview.watch(enlarged: enlarged) { proof, small in
+                try await client.browserPreviewEvents(topicID: topicID, deliveryID: deliveryID,
+                                                      control: proof, small: small)
             }
         }
         .onChange(of: enlarged) { _, open in
@@ -648,23 +780,23 @@ struct BrowserPreviewView: View {
     }
 
     private var dismissed: Bool { dismissals.isDismissed(topicID: topicID, deliveryID: deliveryID) }
-    /// 접거나 닫으면 화면 요청을 멈춘다.
-    private var polling: Bool { preview.polling && !dismissed }
+    /// 접거나 닫거나 일시정지하면 화면 연결을 닫는다.
+    private var streaming: Bool { preview.streaming && !dismissed }
 
-    /// 닫기: 이 전달의 미리보기를 숨기고 폴링을 멈춘다. 새 헤드 전달이 시작되면 그 답 아래에 다시 보인다.
+    /// 닫기: 이 전달의 미리보기를 숨기고 화면 연결을 닫는다. 새 헤드 전달이 시작되면 그 답 아래에 다시 보인다.
     private func close() {
         enlarged = false
         preview.discard()
         dismissals.dismiss(topicID: topicID, deliveryID: deliveryID)
     }
 
-    private func largeImage(_ image: CGImage) -> some View {
-        let id = preview.frameID
-        return BrowserPreviewCanvas(image: image, documentID: preview.documentID, frameID: id,
+    private func largeImage(_ size: CGSize) -> some View {
+        let document = preview.documentID
+        return BrowserPreviewCanvas(pipeline: preview.pipeline, imageSize: size, documentID: document,
             enabled: preview.control != nil && preview.directTouch && preview.actionsEnabled,
             send: { event in
-                guard let id, preview.control != nil else { return false }
-                return preview.enqueue(event, frameID: id, sendWheel: { proof, seq, distance, point in
+                guard preview.control != nil else { return false }
+                return preview.enqueue(event, documentID: document, sendWheel: { proof, seq, distance, point in
                     guard let control = preview.control else { throw CancellationError() }
                     try await client.inputBrowserPreview(topicID: topicID, deliveryID: deliveryID,
                         scrollID: proof, scrollSeq: seq, scroll: distance, x: point.x, y: point.y, control: control)

@@ -7,8 +7,20 @@ import json
 import pytest
 
 from harness import MOUNT_PREFIX, async_test, make_env
+from hejo_app.head.browser_stream import MEDIA_TYPE
 from hejo_app.head.secure_input import SecureInputs, validate_result
 from hejo_app.head.secure_screen_protocol import ScreenStale, ScreenUnconfirmed
+
+PNG = "aW1hZ2U="  # 그림 대역(Base64)
+
+
+def decode(data: bytes):
+    import struct
+
+    size = struct.unpack(">I", data[:4])[0]
+    header = json.loads(data[4:4 + size])
+    length = struct.unpack(">I", data[4 + size:8 + size])[0]
+    return header, data[8 + size:8 + size + length]
 
 
 class Screen:
@@ -23,7 +35,7 @@ class Screen:
     def capture(self):
         self.count += 1
         self.latest = f"frame_{self.count}"
-        return {"frame_id": self.latest, "png": "image", "width": 2, "height": 3,
+        return {"frame_id": self.latest, "png": PNG, "width": 2, "height": 3,
                 "origin": self.origin, "private": "hidden"}
 
     def apply(self, body):
@@ -54,10 +66,11 @@ async def test_wheel_sequence_without_another_client_frame(hermes_home):
         screen.wheel = screen.calls.append
         screen.stream_capture = screen.capture
         path = f"/secure-inputs/{card(env, screen).id}/screen"
-        headers = {"Accept": "application/x-ndjson", "X-Hejo-Control": "ab" * 32}
+        headers = {"Accept": MEDIA_TYPE, "X-Hejo-Control": "ab" * 32}
         async with SseStream(env.app, MOUNT_PREFIX + path, headers=headers) as stream:
-            frame = json.loads((await stream._next_message())["body"])
-            assert frame["scroll_seq"] == 0
+            frame, body = decode((await stream._next_message())["body"])
+            assert frame["kind"] == "verified" and frame["image"] == "png" and body == b"image"
+            assert frame["scroll_seq"] == 0 and "png" not in frame
             wheel = dict(scroll_id=frame["scroll_id"], scroll=12, x=0.3, y=0.6)
             other = {"X-Hejo-Control": "cd" * 32}
             assert (await env.request("POST", path, headers=other, body=dict(wheel, scroll_seq=1))).status_code == 409
@@ -102,22 +115,30 @@ async def test_help_stream_keeps_ownership_and_filters_frames(hermes_home):
         req = card(env, screen)
         base = f"/secure-inputs/{req.id}"
         path = MOUNT_PREFIX + base + "/screen"
-        headers = {"Accept": "application/x-ndjson", "X-Hejo-Control": "ab" * 32}
+        headers = {"Accept": MEDIA_TYPE, "X-Hejo-Control": "ab" * 32}
         async with SseStream(env.app, path, headers=headers) as stream:
             assert stream.status == 200
             assert stream.response_headers["cache-control"] == "no-store"
-            assert stream.response_headers["content-type"] == "application/x-ndjson"
+            assert stream.response_headers["content-type"] == MEDIA_TYPE
+            # 연속 전송을 지원하지 않는 화면은 기존처럼 다시 조회해 입력 가능 화면을 보낸다.
             for number in (1, 2):
-                frame = json.loads((await stream._next_message())["body"])
+                frame, _ = decode((await stream._next_message())["body"])
                 assert frame["frame_id"] == f"frame_{number}" and "private" not in frame
+                assert frame["kind"] == "verified"
             other = dict(headers, **{"X-Hejo-Control": "cd" * 32})
             async with SseStream(env.app, path, headers=other) as duplicate:
                 assert duplicate.status == 409
             assert not stopped.is_set()
             assert (await env.post(base, {"action": "done"})).status_code == 200
+            kinds = set()
             while (message := await stream._next_message())["body"]:
-                last = json.loads(message["body"])
-            assert last == {"state": "waiting"}
+                last, _ = decode(message["body"])
+                kinds.add(last["kind"])
+            assert last == {"kind": "state", "state": "waiting"}
+            assert "pointer" not in kinds  # 도움 화면에는 포인터를 싣지 않는다
+        for accept in ("application/x-ndjson", "application/json"):
+            response = await env.request("GET", base + "/screen", headers={"Accept": accept})
+            assert response.status_code == 404  # 끝난 요청. 옛 Accept도 JSON 단건 경로다
         assert stopped.is_set()
         assert screen.closed == 1 and req.result() == {"status": "done"}
 
@@ -194,7 +215,7 @@ async def test_screen_only_latest_once_and_explicit_done(hermes_home):
         assert (await env.get(base + "/picture")).status_code == 404
         assert (await env.post(base, {"value": "secret"})).status_code == 400
         assert (await env.get(path)).headers["cache-control"] == "no-store"
-        assert (await env.get(path)).json() == {"frame_id": "frame_2", "png": "image", "width": 2, "height": 3,
+        assert (await env.get(path)).json() == {"frame_id": "frame_2", "png": PNG, "width": 2, "height": 3,
                                                 "origin": "https://example.com"}
         click = {"frame_id": "frame_2", "x": 0, "y": .99}
         old = await env.post(path, dict(click, frame_id="frame_1"))
@@ -268,7 +289,7 @@ async def test_connected_before_first_input_frame(hermes_home):
         def capture(self):
             if self.state is None:
                 return super().capture()
-            return {"state": self.state, "frame_id": "hidden", "png": "image", "width": 2, "height": 3,
+            return {"state": self.state, "frame_id": "hidden", "png": PNG, "width": 2, "height": 3,
                     "origin": self.origin, "private": "hidden"}
 
     async with make_env(hermes_home) as env:
@@ -286,7 +307,7 @@ async def test_connected_before_first_input_frame(hermes_home):
             assert response.headers["cache-control"] == "no-store"
             expected = {"state": screen.state}
             if screen.state == "preview":
-                expected.update(png="image", width=2, height=3, origin=screen.origin)
+                expected.update(png=PNG, width=2, height=3, origin=screen.origin)
             assert response.json() == expected
             assert (await env.post(path, {"frame_id": "hidden", "key": "Enter"})).status_code == 409
             assert (await env.post(base, {"action": "done"})).status_code == 409
@@ -373,7 +394,7 @@ async def test_other_mode_and_lost_rights_during_capture(hermes_home):
 
         screen.capture = revoke
         response = await env.get(f"/secure-inputs/{req.id}/screen")
-        assert response.status_code == 404 and "image" not in response.text
+        assert response.status_code == 404 and PNG not in response.text
         assert screen.closed == 1 and not screen.calls
 
 

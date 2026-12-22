@@ -1,41 +1,157 @@
-"""일반 확대·도움 화면 공통 NDJSON 전송. 화면은 수신자가 받을 때 한 장씩 읽는다."""
+"""일반 확대·도움 화면 공통 이진 레코드 전송. 공급자가 밀어 주고 전송은 종류별 한 칸만 둔다."""
 
 import asyncio
 import json
+import struct
 import threading
-from asyncio import sleep
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import dataclass
 from time import monotonic
+from typing import Literal
 
 import anyio
 from starlette.requests import Request
 from starlette.responses import StreamingResponse
 from starlette.types import Receive, Scope, Send
 
-_FRAME_INTERVAL = 1 / 60
-_MOTION_TAIL = 0.20
-_STILL_INTERVAL = 0.1
-_WAIT_INTERVAL = 0.25
-_HEARTBEAT = 2.0
-_active: dict[tuple[str, ...], asyncio.Event] = {}
+MEDIA_TYPE = "application/vnd.hejo.screen-frames"
+HEADER_MAX = 65536
+HEARTBEAT = 2.0
+
+_KINDS = ("display", "verified", "pointer", "state")
+_IMAGES = ("jpeg", "png")
+# 한 바퀴에 칸마다 최대 한 번, 이 순서로 보낸다. 포인터는 누름이 이동에 덮어쓰이지 않게 칸을 나눈다.
+_ORDER = ("state", "verified", "display", "click", "move")
+_LENGTH = struct.Struct(">I")
+_active: set[tuple[str, ...]] = set()
 _lock = threading.Lock()
 
 
-def wake_stream(key: tuple[str, ...]) -> None:
-    """같은 API 루프에서 휠 전달 직후 정지 화면의 저속 조회를 깨운다."""
-    with _lock:
-        wake = _active.get(key)
-    if wake is not None:
-        wake.set()
+@dataclass(frozen=True)
+class Record:
+    kind: Literal["display", "verified", "pointer", "state"]
+    header: dict  # 그림 필드를 뺀 기존 성공 객체(+선택 필드). kind·image는 encode가 넣는다
+    body: bytes = b""
+    image: Literal["jpeg", "png"] | None = None
+
+
+def encode(record: Record) -> bytes:
+    """u32be 헤더 길이, UTF-8 JSON 헤더, u32be 본문 길이, 본문 순서로 한 레코드를 만든다."""
+    if record.kind not in _KINDS:
+        raise ValueError("unknown record kind")
+    if bool(record.body) != (record.image is not None):
+        raise ValueError("image must be given exactly when the record has a body")
+    if record.image is not None and record.image not in _IMAGES:
+        raise ValueError("unknown image type")
+    header = dict(record.header, kind=record.kind)
+    if record.body:
+        header["image"] = record.image
+    head = json.dumps(header, ensure_ascii=False, allow_nan=False,
+                      separators=(",", ":")).encode()
+    if len(head) > HEADER_MAX:
+        raise ValueError("record header too large")
+    body = bytes(record.body)
+    return b"".join((_LENGTH.pack(len(head)), head, _LENGTH.pack(len(body)), body))
 
 
 class StreamBusy(Exception):
     """같은 화면을 이미 전송 중이다."""
 
 
+def _slot(record: Record) -> str:
+    if record.kind != "pointer":
+        return record.kind
+    pointer = record.header.get("pointer")
+    return "click" if isinstance(pointer, dict) and pointer.get("kind") == "click" else "move"
+
+
+_ALIVE = encode(Record("state", {}))
+
+
+class _Slots:
+    """종류별 최신 한 칸. 느린 수신자에게 중간 그림을 쌓지 않는다(그림은 칸마다 최대 한 장)."""
+
+    def __init__(self):
+        self._slots: dict[str, bytes | None] = dict.fromkeys(_ORDER)
+        self._round: set[str] = set()
+        self._changed = asyncio.Event()
+        self._state = _ALIVE
+        self._last: bytes | None = None
+        self._sent_at = monotonic()
+        self._done = False
+
+    def put(self, record: Record) -> None:
+        data = encode(record)
+        name = _slot(record)
+        if name == "verified":
+            # 확인된 그림보다 먼저 온 표시 전용 그림은 더 오래된 화면이다.
+            self._slots["display"] = None
+        elif name == "state":
+            self._state = data
+        self._slots[name] = data
+        self._changed.set()
+
+    def fail(self, record: Record) -> None:
+        # 전송 중 권한 상실은 응답 코드를 바꿀 수 없다. 남은 그림을 버리고 무효화 상태만 보낸다.
+        self._slots = dict.fromkeys(_ORDER)
+        self._slots["state"] = self._state = encode(record)
+        self.finish()
+
+    def finish(self) -> None:
+        self._done = True
+        self._changed.set()
+
+    @property
+    def finished(self) -> bool:
+        return self._done
+
+    def _pop(self) -> bytes | None:
+        for _ in range(2):
+            for name in _ORDER:
+                data = self._slots[name]
+                if data is not None and name not in self._round:
+                    self._round.add(name)
+                    self._slots[name] = None
+                    if name in ("display", "verified"):
+                        # 그림을 보낸 뒤의 연결 확인이 그 전의 화면 없음·대기 상태를 되살리지 않게 한다.
+                        self._state = _ALIVE
+                    return data
+            self._round.clear()
+        return None
+
+    async def take(self) -> bytes | None:
+        """보낼 다음 레코드. 공급이 끝나고 칸이 비면 None이다."""
+        while True:
+            data = self._pop()
+            # 직전에 보낸 것과 같은 레코드는 다시 보내지 않는다.
+            while data is not None and data == self._last:
+                data = self._pop()
+            if data is None and self._done:
+                return None
+            if data is None:
+                # 칸이 모두 비면 바퀴를 새로 시작한다(다음 레코드는 다시 순서대로).
+                self._round.clear()
+                self._changed.clear()
+                wait = self._sent_at + HEARTBEAT - monotonic()
+                if wait > 0:
+                    try:
+                        async with asyncio.timeout(wait):
+                            await self._changed.wait()
+                    except TimeoutError:
+                        pass
+                    continue
+                # 화면이 멈춰도 연결을 확인한다. 마지막으로 보낸 것이 상태면 그 상태를, 그림이면 내용 없는 상태를 보낸다.
+                data = self._state
+            self._last = data
+            return data
+
+    def sent(self) -> None:
+        self._sent_at = monotonic()
+
+
 class _Frames(StreamingResponse):
     def __init__(self, frames, release):
-        super().__init__(frames, media_type="application/x-ndjson",
+        super().__init__(frames, media_type=MEDIA_TYPE,
                          headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
         self._release = release
 
@@ -66,67 +182,58 @@ class _Frames(StreamingResponse):
                     raise
 
 
-async def stream_response(request: Request, key: tuple[str, ...],
-                          read: Callable[[], Awaitable[dict]],
+async def stream_response(request: Request, key: tuple[str, ...], records: AsyncIterator[Record],
                           close: Callable[[], Awaitable[None]]) -> StreamingResponse:
     with _lock:
         if key in _active:
             raise StreamBusy
-        wake = _active[key] = asyncio.Event()
+        _active.add(key)
+
+    pump: list[asyncio.Task] = []
 
     async def release():
         try:
-            await close()
+            for task in pump:
+                task.cancel()
+                await asyncio.wait([task])
+            aclose = getattr(records, "aclose", None)
+            if aclose is not None:
+                await aclose()
         finally:
-            with _lock:
-                del _active[key]
+            try:
+                await close()
+            finally:
+                with _lock:
+                    _active.discard(key)
 
+    slots = _Slots()
     # 인증·소유권 오류는 기존 GET과 같은 상태로 API에서 처리한다.
     try:
-        capture_started = monotonic()
-        first = await read()
+        try:
+            slots.put(await records.__anext__())
+        except StopAsyncIteration:
+            slots.finish()
     except BaseException:
         with anyio.CancelScope(shield=True):
             await release()
         raise
 
-    async def frames(current, captured_at):
-        previous = None
-        sent_at = moving_until = 0.0
-        while True:
-            started = monotonic()
-            changed = current != previous
-            if changed or started >= sent_at + _HEARTBEAT:
-                previous, sent_at = current, started
-                yield (json.dumps(current, ensure_ascii=False, allow_nan=False,
-                                  separators=(",", ":")) + "\n").encode()
-            # 합성 프레임이 한 번 반복됐다고 스크롤 도중 100ms씩 멈추지 않는다.
-            if changed or wake.is_set():
-                moving_until = started + _MOTION_TAIL
-            interval = _FRAME_INTERVAL if started < moving_until else _STILL_INTERVAL
-            if not current.get("frame") and not current.get("png"):
-                interval = _WAIT_INTERVAL
-            # 캡처와 전송에 든 시간을 뺀다. 지연된 주기는 건너뛰고 밀린 장면을 따라잡지 않는다.
-            delay = max(0, captured_at + interval - monotonic())
-            if delay and interval == _STILL_INTERVAL and "scroll_id" in current:
-                try:
-                    async with asyncio.timeout(delay):
-                        await wake.wait()
-                except TimeoutError:
-                    pass
-            else:
-                await sleep(delay)
-            if wake.is_set():
-                moving_until = monotonic() + _MOTION_TAIL
-                wake.clear()
-            captured_at = monotonic()
-            try:
-                current = await read()
-            except Exception:
-                # 전송 중 권한 상실은 응답 코드를 바꿀 수 없다. 조작 가능한 그림을 즉시 무효화한다.
-                clear = {"frame": None} if key[0] == "preview" else {"state": "waiting"}
-                if current != clear:
-                    yield (json.dumps(clear, separators=(",", ":")) + "\n").encode()
-                return
+    clear = Record("state", {"frame": None} if key[0] == "preview" else {"state": "waiting"})
 
-    return _Frames(frames(first, capture_started), release)
+    async def supply():
+        try:
+            async for record in records:
+                slots.put(record)
+        except Exception:
+            slots.fail(clear)
+        else:
+            slots.finish()
+
+    async def frames():
+        if not slots.finished:
+            pump.append(asyncio.create_task(supply()))
+        while (data := await slots.take()) is not None:
+            yield data
+            slots.sent()
+
+    return _Frames(frames(), release)

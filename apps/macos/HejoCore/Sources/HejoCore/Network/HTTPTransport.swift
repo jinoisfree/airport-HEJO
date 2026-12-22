@@ -88,7 +88,7 @@ public struct URLSessionTransport: HTTPTransport {
                         newRequest request: URLRequest) async -> URLRequest? { nil }
     }
 
-    /// 화면은 큰 base64 줄이 계속 오므로 바이트 단위로 순회하지 않는다.
+    /// 화면은 큰 그림 레코드가 계속 오므로 바이트 단위로 순회하지 않는다.
     /// 세션 하나에 작업 하나만 두며 chunks는 기본 직렬 대리자 큐에서만 읽고 쓴다.
     private final class ScreenDelegate: VaultDelegate, URLSessionDataDelegate, @unchecked Sendable {
         let response: AsyncThrowingStream<HTTPStream, Error>.Continuation
@@ -196,7 +196,7 @@ public struct URLSessionTransport: HTTPTransport {
 
     public func openStream(_ request: URLRequest) async throws -> HTTPStream {
         do {
-            if request.value(forHTTPHeaderField: "Accept") == "application/x-ndjson" {
+            if request.value(forHTTPHeaderField: "Accept") == ScreenRecordParser.mediaType {
                 return try await openScreenStream(request)
             }
             let (bytes, response) = try await session.bytes(for: request)

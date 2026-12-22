@@ -34,7 +34,7 @@ struct BrowserPreviewRequestTests {
             samplesPerPixel: 3, hasAlpha: false, isPlanar: false, colorSpaceName: .deviceRGB,
             bytesPerRow: 0, bitsPerPixel: 0))
         let jpeg = try #require(bitmap.representation(using: .jpeg, properties: [:]))
-        await preview.refresh { jpeg }
+        await preview.refreshFrame { BrowserPreviewFrame(jpeg: jpeg, frameID: "frm_r.1", width: 4, height: 2) }
         row.state = .completed
         history.sync(topicID: topic, messages: [row], headProfile: "default")
         return preview

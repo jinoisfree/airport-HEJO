@@ -67,23 +67,41 @@ struct BrowserPreviewTests {
         server.stub(.response(status: 200, headers: ["Cache-Control": "no-store"], body: Data(json.utf8)))
     }
 
+    private func events(_ records: Data..., control: BrowserPreviewControl? = nil) async throws -> [BrowserPreviewEvent] {
+        let body = records.reduce(Data(), +)
+        // 작은 레코드는 길이 필드 중간에서도 나뉘게 하고 큰 그림은 조각 수를 줄인다.
+        server.stub(.response(status: 200, headers: ScreenWire.headers, body: body, chunkSize: body.count > 4096 ? 4099 : 9))
+        var received: [BrowserPreviewEvent] = []
+        for try await event in try await api.browserPreviewEvents(topicID: "t", deliveryID: "d", control: control) {
+            received.append(event)
+        }
+        return received
+    }
+
+    private func frames(_ events: [BrowserPreviewEvent]) -> [BrowserPreviewFrame] {
+        events.compactMap { if case .frame(let frame?) = $0 { frame } else { nil } }
+    }
+
     @Test("제어 중인 연속 미리보기 그림에서만 스크롤 순번을 받고 같은 증명을 보낸다")
     func wheel() async throws {
         let control = BrowserPreviewControl(topicID: "t", deliveryID: "d")
         let id = String(repeating: "ab", count: 16)
         let jpeg = jpegEnvelope(size: 512 * 1024)
-        let body = #"{"frame":"\#(jpeg.base64EncodedString())","frame_id":"f","width":2,"height":4,"scroll_id":"\#(id)","scroll_seq":0}"#
-        server.stub(.response(status: 200, headers: ["Cache-Control": "no-store", "Content-Type": "application/x-ndjson"],
-                              body: Data((body + "\n").utf8), chunkSize: 16001))
-        await #expect(throws: HejoError.self) {
-            for try await _ in try await api.browserPreviewStream(topicID: "t", deliveryID: "d") {
+        let record = ScreenWire.record(
+            #"{"kind":"verified","image":"jpeg","frame_id":"f","width":2,"height":4,"scroll_id":"\#(id)","scroll_seq":0}"#, jpeg)
+        server.stub(.response(status: 200, headers: ScreenWire.headers, body: record, chunkSize: 16001))
+        await #expect(throws: HejoError.decoding("스크롤이 허용되지 않은 화면")) {
+            for try await _ in try await api.browserPreviewEvents(topicID: "t", deliveryID: "d") {
                 Issue.record("제어권 없이 스크롤을 받았다")
             }
         }
-        let stream = try await api.browserPreviewStream(topicID: "t", deliveryID: "d", control: control)
+        let stream = try await api.browserPreviewEvents(topicID: "t", deliveryID: "d", control: control)
         var reader = stream.makeAsyncIterator()
-        let frame = try #require(try await reader.next() ?? nil)
-        #expect(frame.jpeg == jpeg)
+        guard case .frame(let frame?) = try await reader.next() else {
+            Issue.record("확인된 그림이 필요하다")
+            return
+        }
+        #expect(frame.jpeg == jpeg && frame.isVerified)
         #expect(frame.scrollID == id && frame.scrollSeq == 0)
         #expect(!String(reflecting: frame).contains(id))
         success(#"{"applied":true}"#)
@@ -259,7 +277,7 @@ struct BrowserPreviewTests {
         let client = PluginClient(credential: .sessionCookie("hermes_session_at=sample"),
                                   transport: URLSessionTransport(session: session))
         await #expect(throws: HejoError.http(status: status, ServerMessage())) {
-            _ = try await client.browserPreviewStream(
+            _ = try await client.browserPreviewEvents(
                 topicID: "t\(status)", deliveryID: "d2", control: .init(topicID: "t\(status)", deliveryID: "d2"))
         }
         await #expect(throws: HejoError.http(status: status, ServerMessage())) {
@@ -384,5 +402,123 @@ struct BrowserPreviewTests {
         await #expect(throws: HejoError.self) {
             _ = try await api.pressBrowserPreviewKeypad(topicID: "t1", deliveryID: "d2", frameID: "frm_1", digits: "000000")
         }
+    }
+
+    @Test("연속 전송: 화면 없음·확인 그림·표시 그림·포인터·연결 확인을 해석하고 잘못된 포인터와 모르는 종류는 버린다")
+    func streamEvents() async throws {
+        let verified = jpegEnvelope(size: 16)
+        let display = jpegEnvelope(size: 32)
+        let received = try await events(
+            ScreenWire.record(#"{"kind":"state","frame":null}"#),
+            ScreenWire.record(#"{"kind":"verified","image":"jpeg","profile":"atlas","frame_id":"frm_1","width":1280,"height":720}"#, verified),
+            ScreenWire.record(#"{"kind":"display","image":"jpeg","profile":"atlas","width":1280,"height":720}"#, display),
+            ScreenWire.record(#"{"kind":"pointer","pointer":{"kind":"move","x":1,"y":0.5}}"#),
+            ScreenWire.record(#"{"kind":"pointer","pointer":{"kind":"move","x":-0.1,"y":0.5}}"#),
+            ScreenWire.record(#"{"kind":"pointer","pointer":{"kind":"drag","x":0.1,"y":0.5}}"#),
+            ScreenWire.record(#"{"kind":"pointer","pointer":{"kind":"move","x":"0.1","y":0.5}}"#),
+            ScreenWire.record(#"{"kind":"pointer","pointer":{"kind":"move","x":1e400,"y":0.5}}"#),
+            ScreenWire.record(#"{"kind":"pointer"}"#),
+            ScreenWire.record(#"{"kind":"pointer","pointer":{"kind":"move","x":0.25,"y":0.5}}"#),
+            ScreenWire.record(#"{"kind":"pointer","pointer":{"kind":"click","x":0,"y":0.999}}"#),
+            ScreenWire.record(#"{"kind":"future","frame":7}"#),
+            ScreenWire.record(#"{"kind":"state"}"#))
+        let move = try #require(ScreenPointer(kind: .move, x: 0.25, y: 0.5))
+        let click = try #require(ScreenPointer(kind: .click, x: 0, y: 0.999))
+        try #require(received.count == 6)
+        #expect(received[0] == .frame(nil))
+        #expect(received[3...] == [.pointer(move), .pointer(click), .alive])
+        let pictures = frames(received)
+        try #require(pictures.count == 2)
+        #expect(pictures[0].isVerified && pictures[0].isInteractive && pictures[0].frameID == "frm_1")
+        #expect(pictures[0].jpeg == verified && pictures[0].imageFormat == .jpeg && pictures[0].profile == "atlas")
+        #expect(!pictures[1].isVerified && pictures[1].frameID == nil && pictures[1].jpeg == display)
+        #expect(pictures[1].width == 1280 && pictures[1].height == 720 && pictures[1].profile == "atlas")
+        #expect(String(reflecting: move) == "ScreenPointer" && Mirror(reflecting: move).children.isEmpty)
+        for (x, y) in [(Double.nan, 0.5), (0.5, .infinity), (1, 0), (0, -0.0001)] {
+            #expect(ScreenPointer(kind: .click, x: x, y: y) == nil)
+        }
+    }
+
+    @Test("연속 전송: 표시 그림의 frame_id는 쓰지 않고 사용자 제어 연결에서는 포인터를 무시한다")
+    func streamControl() async throws {
+        let control = BrowserPreviewControl(topicID: "t", deliveryID: "d")
+        let id = String(repeating: "cd", count: 16)
+        let received = try await events(
+            ScreenWire.record(#"{"kind":"pointer","pointer":{"kind":"click","x":0.5,"y":0.5}}"#),
+            ScreenWire.record(#"{"kind":"display","image":"jpeg","frame_id":"frm_9","width":2,"height":4,"scroll_id":"\#(id)","scroll_seq":3}"#,
+                              jpegEnvelope(size: 16)),
+            control: control)
+        try #require(received.count == 1)
+        let frame = try #require(frames(received).first)
+        #expect(!frame.isVerified && frame.frameID == nil)
+        #expect(frame.scrollID == id && frame.scrollSeq == 3 && frame.width == 2 && frame.height == 4)
+    }
+
+    @Test("연속 전송: 스크롤 쌍은 제어 중인 그림 레코드에만, JPEG 서명·크기·종류를 검사한다")
+    func streamRejects() async throws {
+        let control = BrowserPreviewControl(topicID: "t", deliveryID: "d")
+        let scroll = #","scroll_id":"\#(String(repeating: "ab", count: 16))","scroll_seq":1"#
+        let picture = jpegEnvelope(size: 16)
+        let cases: [(Data, BrowserPreviewControl?, HejoError)] = [
+            (ScreenWire.record(#"{"kind":"display","image":"jpeg"\#(scroll)}"#, picture), nil,
+             .decoding("스크롤이 허용되지 않은 화면")),
+            (ScreenWire.record(#"{"kind":"state","frame":null\#(scroll)}"#), control, .decoding("스크롤이 허용되지 않은 화면")),
+            (ScreenWire.record(#"{"kind":"display","image":"jpeg","scroll_id":"abc","scroll_seq":1}"#, picture), control,
+             .decoding("미리보기 응답 형식 오류")),
+            (ScreenWire.record(#"{"kind":"display","image":"jpeg"}"#, Data([0xff, 0xd8, 0xfe, 0xff, 0xd9])), nil,
+             .decoding("브라우저 미리보기 JPEG 형식 또는 크기 오류")),
+            (ScreenWire.record(#"{"kind":"verified","image":"jpeg","frame_id":"f"}"#, Data([0xff, 0xd8, 0xff, 0x00])), nil,
+             .decoding("브라우저 미리보기 JPEG 형식 또는 크기 오류")),
+            (ScreenWire.record(#"{"kind":"display","image":"jpeg"}"#, jpegEnvelope(size: 512 * 1024 + 1)), nil,
+             .decoding("화면 응답 크기 초과")),
+            (ScreenWire.record(#"{"kind":"display","image":"png"}"#, picture), nil, .decoding("미리보기 응답 형식 오류")),
+            (ScreenWire.record(#"{"kind":"display"}"#, picture), nil, .decoding("미리보기 응답 형식 오류")),
+            (ScreenWire.record(#"{"kind":"display","image":"jpeg"}"#), nil, .decoding("미리보기 응답 형식 오류")),
+            (ScreenWire.record(#"{"kind":"display","image":"jpeg","frame":"x"}"#, picture), nil, .decoding("미리보기 응답 형식 오류")),
+            (ScreenWire.record(#"{"kind":"state","frame":"x"}"#), nil, .decoding("미리보기 응답 형식 오류")),
+            (ScreenWire.record(#"{"kind":"state","frame":null}"#, picture), nil, .decoding("미리보기 응답 형식 오류")),
+            (ScreenWire.record("not json"), nil, .decoding("미리보기 응답 형식 오류")),
+        ]
+        for (record, control, error) in cases {
+            await #expect(throws: error) { _ = try await events(record, control: control) }
+        }
+        let largest = try await events(ScreenWire.record(#"{"kind":"display","image":"jpeg"}"#, jpegEnvelope(size: 512 * 1024)))
+        #expect(frames(largest).first?.jpeg.count == 512 * 1024)
+    }
+
+    @Test("성능 기록: 120KB JPEG의 옛 JSON+Base64 해석과 새 레코드 해석(합격선 없음)")
+    func decodeTiming() throws {
+        let jpeg = jpegEnvelope(size: 120 * 1024)
+        let fields = #""frame_id":"frm_1","width":1280,"height":720"#
+        let line = Data(#"{"frame":"\#(jpeg.base64EncodedString())",\#(fields)}"#.utf8) + Data([0x0A])
+        let record = ScreenWire.record(#"{"kind":"verified","image":"jpeg",\#(fields)}"#, jpeg)
+        let runs = 500
+        let clock = ContinuousClock()
+        var decoded = 0
+        let old = try clock.measure {
+            for _ in 0..<runs {
+                // 옛 방식: 줄 끝을 찾아 한 줄을 모은 뒤 JSON과 Base64를 푼다.
+                let end = try #require(line.firstIndex(of: 0x0A))
+                var buffer = Data()
+                buffer.append(line[..<end])
+                if try PluginClient.decodeBrowserPreview(buffer, allowsScroll: false) != nil { decoded += 1 }
+            }
+        }
+        let new = try clock.measure {
+            for _ in 0..<runs {
+                var parser = ScreenRecordParser(maxBody: 512 * 1024)
+                for item in parser.append(record) {
+                    if case .ready(.frame(_?), _) = try PluginClient.previewItem(item.header, item.body, allowsScroll: false) {
+                        decoded += 1
+                    }
+                }
+            }
+        }
+        #expect(decoded == runs * 2)
+        func average(_ duration: Duration) -> String {
+            String(format: "%.1fµs", Double(duration.components.attoseconds) / 1e12 / Double(runs)
+                + Double(duration.components.seconds) * 1e6 / Double(runs))
+        }
+        print("화면 해석 평균(\(runs)회, 120KB): JSON+Base64 \(average(old)), 이진 레코드 \(average(new))")
     }
 }

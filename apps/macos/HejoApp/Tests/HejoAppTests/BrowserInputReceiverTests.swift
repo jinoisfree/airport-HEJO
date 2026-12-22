@@ -106,10 +106,11 @@ struct BrowserInputReceiverTests {
     func momentum() {
         let view = BrowserInputEventView(frame: CGRect(x: 0, y: 0, width: 200, height: 100))
         var pixels: [Int] = []
-        view.bind(frameID: "a") { _ in Issue.record("이전 화면 입력"); return false }
+        view.bind { _ in Issue.record("이전 화면 입력"); return false }
         view.scroll(at: .zero, deltaY: -0.375, precise: true, phase: .began)
         view.scroll(at: .zero, deltaY: 0, precise: true, phase: .ended)
-        view.bind(frameID: "b") {
+        // 같은 문서의 다음 화면: 전송 함수만 바뀌고 남은 소수 이동량은 유지한다.
+        view.bind {
             if case .wheel(let delta, _) = $0 { pixels.append(delta) }
             return true
         }
@@ -174,7 +175,7 @@ struct BrowserInputReceiverTests {
             windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
         var events: [String] = []
         func frame(_ id: String) {
-            view.bind(frameID: id) { event in
+            view.bind { event in
                 switch event {
                 case .wheel(let delta, _): events.append(id + String(delta))
                 case .click: events.append(id + "click")
@@ -204,7 +205,8 @@ struct BrowserInputReceiverTests {
 
         view.setMarkedText("ㄱ", selectedRange: NSRange(), replacementRange: NSRange())
         view.scroll(at: .zero, deltaY: 20, precise: true)
-        view.bind(frameID: nil) { _ in Issue.record("프레임 없는 입력"); return false }
+        // 보낼 곳이 없어지면 조합과 남은 스크롤을 버리고 입력을 받지 않는다.
+        view.bind(nil)
         #expect(!view.hasMarkedText())
         view.mouseDown(with: click)
         view.scroll(at: .zero, deltaY: 8, precise: true)
@@ -225,18 +227,25 @@ struct BrowserInputReceiverTests {
         var pixels: [Int] = []
         view.send = { _ in Issue.record("이전 화면 입력"); return true }
         view.scroll(at: .zero, deltaY: 10, precise: true)
-        view.bind(frameID: "current") {
+        // 대상이 바뀌면(보낼 곳이 없어졌다가 새로 묶임) 이전 대상의 남은 스크롤을 버린다.
+        view.bind(nil)
+        view.bind {
             if case .wheel(let delta, _) = $0 { pixels.append(delta) }
             return false
         }
         view.scroll(at: CGPoint(x: 25, y: 50), deltaY: 20, precise: true)
         view.resetInput()
         for _ in 0..<20 { view.scroll(at: .zero, deltaY: -2, precise: true) }
-        view.bind(frameID: "current") { _ in Issue.record("같은 화면의 대기 입력이 바뀜"); return false }
-        // 다른 앱 시험이 메인 스레드를 점유하는 시간까지 허용한다.
-        let deadline = ContinuousClock.now + .seconds(8)
-        while pixels.isEmpty && ContinuousClock.now < deadline {
+        // 같은 문서에서 다시 그려져 전송 함수만 바뀌어도 모으던 스크롤은 그대로 한 번 보낸다.
+        view.bind {
+            if case .wheel(let delta, _) = $0 { pixels.append(delta) }
+            return false
+        }
+        // 다른 앱 시험이 메인 스레드를 오래 점유해도 되도록 시계가 아니라 양보 횟수로 기다린다.
+        var waits = 0
+        while pixels.isEmpty && waits < 800 {
             try await Task.sleep(for: .milliseconds(10))
+            waits += 1
         }
         #expect(pixels == [40])
         view.scroll(at: .zero, deltaY: 1, precise: false)

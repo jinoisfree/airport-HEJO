@@ -3,6 +3,15 @@ import HejoCore
 import Testing
 @testable import HejoApp
 
+private extension BrowserPreview {
+    /// 화면 한 장(입력 가능한 그림)을 받는다. 그림 바이트는 시험의 풀기 함수가 크기로 바꾼다.
+    func refresh(_ fetch: () async throws -> Data?) async {
+        await refreshFrame {
+            try await fetch().map { BrowserPreviewFrame(jpeg: $0, frameID: "frm_h." + UUID().uuidString, width: 1, height: 1) }
+        }
+    }
+}
+
 @MainActor
 @Suite("헤드 브라우저 화면 다시 보기")
 struct BrowserPreviewHistoryTests {

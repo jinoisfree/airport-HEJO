@@ -11,7 +11,7 @@ struct SecureScreenTests {
     func continuousDisplay() async throws {
         let item = try await opened()
         defer { center.stop() }
-        let image = try #require(center.decodedScreens[item.id]?.image)
+        let image = try #require(center.screenImage(item.id))
         let controller = BrowserControlWindow()
         defer { controller.dismiss() }
         let content = BrowserHelpPreview(center: center, item: item, enlarged: .constant(true))
@@ -31,7 +31,7 @@ struct SecureScreenTests {
         controller.update(title: "HEJO", isPresented: .constant(true), content: content)
         host.layoutSubtreeIfNeeded()
         #expect(receiver(host) === original)
-        #expect(center.decodedScreens[item.id]?.image === image)
+        #expect(center.screenImage(item.id) === image)
         #expect(center.displayFrame(item)?.frameID == "second")
         #expect(!center.directInput(.click(.zero), item: item, frameID: "first"))
         #expect(server.writes.isEmpty)
@@ -337,7 +337,7 @@ struct SecureScreenTests {
         await center.loadScreen(item)
         #expect(server.sent("GET", screen).count == 3)
         #expect(center.displayFrame(item) == nil)
-        #expect(center.decodedScreens.isEmpty)
+        #expect(!center.hasScreenImages)
         #expect(center.screenDeadlines[item.id] == start.addingTimeInterval(20))
         center.now = { [start] in start.addingTimeInterval(16) }
         await center.loadScreen(item)
@@ -362,7 +362,7 @@ struct SecureScreenTests {
     func followReadOnly(_ kind: String) async throws {
         defer { center.stop() }
         let item = try await opened()
-        let image = try #require(center.decodedScreens[item.id]?.image)
+        let image = try #require(center.screenImage(item.id))
         let reply = kind == "preview" ? preview : kind == "waiting" ? waiting : .error(409, code: "secure_input_stale")
         server.plugin("GET", screen, reply)
         await center.loadScreen(item)
@@ -377,13 +377,13 @@ struct SecureScreenTests {
         case .preview(let origin):
             #expect(kind == "preview")
             #expect(origin == "https://example.com")
-            #expect(center.decodedScreens[item.id]?.image === image)
+            #expect(center.screenImage(item.id) === image)
         case .message(let text):
             #expect(kind == "stale")
             #expect(text == SecureInputCenter.screenChanged)
         default: Issue.record("재조회 중 표시가 바뀌었습니다")
         }
-        if kind != "preview" { #expect(center.decodedScreens.isEmpty) }
+        if kind != "preview" { #expect(!center.hasScreenImages) }
         #expect(center.displayFrame(item) == nil)
         #expect(!center.directInput(.key("Enter"), item: item, frameID: "first"))
         gate.open()
@@ -425,7 +425,7 @@ struct SecureScreenTests {
         server.plugin("GET", screen, preview)
         await center.loadScreen(item)
         #expect(center.screenDeadlines[item.id] == item.expiresAt)
-        #expect(center.decodedScreens[item.id] != nil)
+        #expect(center.screenImage(item.id) != nil)
         await center.finish(item)
         #expect(server.writes.isEmpty)
         center.now = { item.expiresAt }
@@ -464,7 +464,7 @@ struct SecureScreenTests {
             #expect(center.expireScreen(item))
         case "timeout":
             #expect(await waitUntil(timeout: .seconds(3)) { center.displayFrame(item) == nil })
-            #expect(center.decodedScreens.isEmpty)
+            #expect(!center.hasScreenImages)
         default: break
         }
         gate.open()
@@ -475,7 +475,7 @@ struct SecureScreenTests {
             #expect(center.displayFrame(item)?.frameID == "next")
         } else {
             #expect(center.displayFrame(item) == nil)
-            #expect(center.decodedScreens.isEmpty)
+            #expect(!center.hasScreenImages)
         }
     }
 

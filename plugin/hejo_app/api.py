@@ -313,14 +313,29 @@ async def retry_delivery(request: Request) -> Response:
 
 
 def _wants_frames(request: Request) -> bool:
-    return any(part.strip().lower() == "application/x-ndjson"
+    """`Accept`에 화면 연속 전송 형식이 있는가. 그 밖(옛 `application/x-ndjson` 포함)은 JSON 단건이다."""
+    from .head.browser_stream import MEDIA_TYPE
+
+    return any(part.split(";", 1)[0].strip().lower() == MEDIA_TYPE
                for header in request.headers.getlist("accept") for part in header.split(","))
+
+
+def _small_screen(request: Request) -> bool:
+    """연속 전송의 선택 헤더 `X-Hejo-Screen-Size`. 없거나 `small` 하나만 받는다."""
+    values = request.headers.getlist("x-hejo-screen-size")
+    if not values:
+        return False
+    if values == ["small"]:
+        return True
+    raise errors.invalid_request("화면 크기 헤더를 확인하세요.", "x-hejo-screen-size")
 
 
 @router.get("/topics/{topic_id}/deliveries/{delivery_id}/browser-preview", include_in_schema=False)
 async def browser_preview(request: Request) -> Response:
     if request.query_params:
         raise errors.invalid_request("미리보기는 쿼리를 받지 않습니다.", "query")
+    frames = _wants_frames(request)
+    small = _small_screen(request) if frames else False
     head = _svc().head
     if head is None:
         return _ok({"frame": None})
@@ -330,19 +345,17 @@ async def browser_preview(request: Request) -> Response:
     topic, delivery = _p(request, "topic_id"), _p(request, "delivery_id")
     try:
         proof = _preview_control_header(request)
-        if _wants_frames(request):
+        if frames:
             from .head.browser_cdp import PreviewStream
 
-            stream = PreviewStream()
-
-            async def read():
-                return await head.browser_preview.read(head, topic, delivery, control=proof, stream=stream)
+            stream = PreviewStream(small=small)
+            records = head.browser_preview.records(head, topic, delivery, control=proof, stream=stream)
 
             async def close():
                 head.browser_preview.close_stream(stream)
                 await stream.close()
 
-            return await stream_response(request, ("preview", topic, delivery), read, close)
+            return await stream_response(request, ("preview", topic, delivery), records, close)
         return _ok(await head.browser_preview.read(head, topic, delivery, control=proof))
     except (PreviewStale, StreamBusy):
         raise _preview_stale() from None
@@ -448,9 +461,6 @@ async def browser_preview_input(request: Request) -> Response:
                                                   body, control=_preview_control_header(request))
     except PreviewStale:
         raise _preview_stale() from None
-    if "scroll_id" in body:
-        from .head.browser_stream import wake_stream
-        wake_stream(("preview", _p(request, "topic_id"), _p(request, "delivery_id")))
     return _ok(result)
 
 
@@ -681,21 +691,7 @@ async def secure_input_screen(request: Request) -> Response:
 
         proof = _screen_control(request)
         connection = threading.Event()
-
-        async def read():
-            async with pending.stream_lock:
-                pending.stream_reading = True
-                try:
-                    if await asyncio.to_thread(_secure_pending, store, head, request_id) is not pending:
-                        raise _secure_not_found()
-                    result = await asyncio.to_thread(store.screen_action, pending, None, control=proof,
-                                                     stream=True, connection=connection)
-                    if not result or await asyncio.to_thread(_secure_pending, store, head, request_id) is not pending:
-                        raise _secure_not_found()
-                    return _screen_payload(result, streaming=True)
-                finally:
-                    pending.stream_reading = False
-
+        records = _screen_records(store, head, request_id, pending, proof, connection)
         stop = getattr(pending.focus, "stop_stream", None)
 
         async def close():
@@ -704,7 +700,7 @@ async def secure_input_screen(request: Request) -> Response:
                     await asyncio.to_thread(stop)
 
         try:
-            return await stream_response(request, ("screen", request_id), read, close)
+            return await stream_response(request, ("screen", request_id), records, close)
         except (StreamBusy, ScreenStale):
             raise _screen_stale() from None
     if pending.stream_lock.locked() and not pending.stream_reading:
@@ -722,9 +718,6 @@ async def secure_input_screen(request: Request) -> Response:
         if await asyncio.to_thread(_secure_pending, store, head, request_id) is not pending:
             raise _secure_not_found()
         return _ok(_screen_payload(result))
-    if "scroll_id" in body:
-        from .head.browser_stream import wake_stream
-        wake_stream(("screen", request_id))
     return _ok(result)
 
 
@@ -737,6 +730,119 @@ def _screen_payload(result: dict, *, streaming=False) -> dict:
     if streaming and "frame_id" in fields and "scroll_id" in result:
         fields += ("scroll_id", "scroll_seq")
     return {key: result[key] for key in fields}
+
+
+_SCREEN_STILL = 0.15      # 새 그림·휠이 이 시간 동안 없으면 입력 가능 화면을 다시 찍는다
+_SCREEN_CHECK = 1.0       # 연속 전송 중 권한·연결 확인 간격
+_SCREEN_REFRESH = 10.0    # 멈춘 화면의 입력 가능 화면도 입력 시한(15초) 전에 새로 확인한다
+_SCREEN_POLL = 0.25       # 연결 대기·주소 확인 중 다시 조회하는 간격
+
+
+def _screen_record(result: dict):
+    """기존 GET 성공 객체 → 연속 전송 레코드. 그림 필드(`png`)는 본문 원본 바이트로 옮긴다."""
+    import base64
+
+    from .head.browser_stream import Record
+
+    payload = _screen_payload(result, streaming=True)
+    if payload.get("state") in ("waiting", "confirm"):
+        return Record("state", payload)
+    png = base64.b64decode(payload.pop("png"), validate=True)
+    return Record("display" if payload.get("state") == "preview" else "verified", payload, png, "png")
+
+
+async def _screen_records(store, head, request_id: str, pending, proof: str | None, connection: threading.Event):
+    """도움 화면 연속 전송 공급자. 첫 레코드는 기존 GET과 같은 조회이고, 연속 전송 중인 탭이면 움직이는 동안 표시 전용 JPEG를
+    보내고 멈추면 기존 PNG 단건 캡처로 입력 가능 화면을 발급한다. 포인터는 싣지 않는다."""
+    import time
+
+    from .head.browser_cdp import _STILL
+    from .head.browser_stream import Record
+    from .head.secure_screen_protocol import ScreenStale
+
+    async def full() -> dict:
+        async with pending.stream_lock:
+            pending.stream_reading = True
+            try:
+                if await asyncio.to_thread(_secure_pending, store, head, request_id) is not pending:
+                    raise _secure_not_found()
+                result = await asyncio.to_thread(store.screen_action, pending, None, control=proof,
+                                                 stream=True, connection=connection)
+                if not result or await asyncio.to_thread(_secure_pending, store, head, request_id) is not pending:
+                    raise _secure_not_found()
+                return result
+            finally:
+                pending.stream_reading = False
+
+    result = await full()
+    yield _screen_record(result)
+    now = time.monotonic()
+    checked = verified_at = now
+    moved, dirty, after, shown, wheels = 0.0, False, 0, None, 0
+    size = (result.get("width", 0), result.get("height", 0))
+    while True:
+        screen = pending.focus
+        tab = getattr(screen, "live", None) if screen is not None else None
+        if tab is None or result.get("state") in ("waiting", "confirm"):
+            # 연결 대기·주소 확인 중이거나 연속 전송을 지원하지 않는 화면은 기존처럼 다시 조회한다.
+            await asyncio.sleep(_SCREEN_POLL)
+            result = await full()
+            yield _screen_record(result)
+            checked = verified_at = time.monotonic()
+            dirty, size = False, (result.get("width", size[0]), result.get("height", size[1]))
+            continue
+        if tab.on_wheel_break is None:
+            tab.on_wheel_break = lambda: store.drop_scroll(pending, connection)
+        now = time.monotonic()
+        if now - checked >= _SCREEN_CHECK:
+            if (not await asyncio.to_thread(store.stream_check, pending, connection, control=proof)
+                    or await asyncio.to_thread(_secure_pending, store, head, request_id) is not pending):
+                raise _secure_not_found()
+            checked = now
+        if tab.wheel_count != wheels:
+            wheels, dirty = tab.wheel_count, True
+        quiet = now - max(moved, tab.wheel_last)
+        alerted = tab.alerted
+        if alerted or (tab.wheel_pending == 0 and quiet >= _STILL and (dirty or now - verified_at >= _SCREEN_REFRESH)):
+            if alerted:
+                # 탭·문서 변경 알림: 순번 증명을 폐기하고 기존 전체 확인을 다시 통과해야 표시를 재개한다.
+                store.drop_scroll(pending, connection)
+            refreshed = await asyncio.to_thread(store.stream_refresh, pending, connection, control=proof)
+            if refreshed is None:
+                moved = time.monotonic()
+                if alerted:
+                    await asyncio.sleep(0.05)
+                continue
+            result = refreshed
+            yield _screen_record(result)
+            checked = verified_at = time.monotonic()
+            dirty, size = False, (result.get("width", size[0]), result.get("height", size[1]))
+            continue
+        if tab.wheel_pending:
+            wait = 0.02
+        elif dirty:
+            wait = _STILL - quiet
+        else:
+            wait = _SCREEN_REFRESH - (now - verified_at)
+        try:
+            got = await tab.next_display(after, max(0.005, min(_SCREEN_CHECK - (now - checked), wait)))
+        except ScreenStale:
+            # 연속 전송 연결이 끝났다. 기존 조회로 다시 확인한다(그 결과를 보낸다).
+            result = {"state": "waiting"}
+            continue
+        if got is None:
+            continue
+        frame, composed = got
+        after = frame.seq
+        if frame.image == shown:
+            continue  # 같은 그림은 움직임이 아니다
+        shown, moved, dirty = frame.image, time.monotonic(), True
+        if pending.state != "waiting" or pending.focus is not screen:
+            raise _secure_not_found()
+        header = {"origin": tab.origin, "width": frame.width or size[0], "height": frame.height or size[1]}
+        if (ident := store.stream_scroll(pending, connection)) is not None:
+            header.update(scroll_id=ident, scroll_seq=composed)
+        yield Record("display", header, frame.image, "jpeg")
 
 
 @router.get("/secure-inputs/{secure_input_id}/picture", include_in_schema=False)

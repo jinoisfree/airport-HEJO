@@ -13,8 +13,17 @@ from websockets.asyncio.client import connect
 
 from harness import MOUNT_PREFIX, SseStream, async_test, messages
 from hejo_app.head import browser_cdp
+from hejo_app.head.browser_stream import MEDIA_TYPE
 from test_secure_browser_handoff import gateway
 from test_secure_input_browser import _EXCLUDED_PORTS, _browser, _evaluate, _executable
+
+
+def _record(data: bytes):
+    import struct
+
+    size = struct.unpack(">I", data[:4])[0]
+    length = struct.unpack(">I", data[4 + size:8 + size])[0]
+    return json.loads(data[4:4 + size]), data[8 + size:8 + size + length]
 
 
 async def _tab(conn, html):
@@ -169,22 +178,22 @@ async def test_wheel_after_tab_switch_or_return(tmp_path, monkeypatch, secure):
         async def check(env, read):
             write = read if secure else read + "/input"
             error = "secure_input_stale" if secure else "preview_stale"
-            headers = {"Accept": "application/x-ndjson", "X-Hejo-Control": env.client.headers["X-Hejo-Control"]}
+            headers = {"Accept": MEDIA_TYPE, "X-Hejo-Control": env.client.headers["X-Hejo-Control"]}
             async with SseStream(env.app, MOUNT_PREFIX + read, headers=headers) as stream:
                 assert stream.status == 200
                 async with asyncio.timeout(10):
                     while True:
                         message = await stream._next_message()
                         assert message["type"] == "http.response.body" and message["more_body"]
-                        frame = json.loads(message["body"])
-                        if secure and frame == {"state": "waiting"}:
+                        frame, body = _record(message["body"])
+                        if frame["kind"] == "state":
+                            assert frame in ({"kind": "state", "state": "waiting"}, {"kind": "state"})
                             continue
-                        if secure and frame.get("state") == "preview":
-                            assert set(frame) == {"state", "png", "width", "height", "origin"}
-                            assert frame["png"] and frame["width"] > 0 and frame["height"] > 0
+                        if frame["kind"] == "display":
+                            assert "frame_id" not in frame and body and frame["width"] > 0 and frame["height"] > 0
                             continue
-                        assert "state" not in frame and frame.get("frame_id")
-                        assert frame.get("png" if secure else "frame")
+                        assert frame["kind"] == "verified" and frame.get("frame_id") and body
+                        assert frame["image"] == ("png" if secure else "jpeg")
                         assert frame.get("scroll_id") and frame.get("scroll_seq") == 0
                         break
                 wheel = dict(scroll_id=frame["scroll_id"], scroll_seq=1, scroll=80, x=.5, y=.5)

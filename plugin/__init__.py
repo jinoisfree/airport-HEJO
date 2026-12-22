@@ -241,6 +241,7 @@ def _register_tool_guard(ctx) -> bool:
         if not (isinstance(profile, str) and profile):
             return False
         expected = Path(__file__).resolve().parent / "hejo_app" / "runtime.py"
+        activity = _ToolActivity(profile)
 
         def guard(tool_name=None, args=None, task_id=None, **kwargs):
             # 웹앱과 게이트웨이가 별도 프로세스여도 사용자 조작 중인 탭에 도구를 보내지 않는다.
@@ -256,16 +257,21 @@ def _register_tool_guard(ctx) -> bool:
                     return {"action": "block", "message": (
                         "사용자 조작으로 이전 요청을 중단했습니다. 같은 탭의 현재 결과부터 확인하세요. "
                         "주문·결제를 다시 시도하지 마세요.")}
+            verdict = None
             try:
                 # 도구 중계와 같은 규칙: 대시보드가 불러온 런타임만 쓴다(깨우기 세션 표시가 거기에 있다).
                 runtime = sys.modules.get("hejo_app.runtime")
-                if runtime is None or Path(runtime.__file__).resolve() != expected:
-                    return None
-                return runtime.tool_guard(profile, kwargs.get("session_id"), tool_name)
+                if runtime is not None and Path(runtime.__file__).resolve() == expected:
+                    verdict = runtime.tool_guard(profile, kwargs.get("session_id"), tool_name)
             except Exception:  # noqa: BLE001
-                return None
+                verdict = None
+            # 관문이 막지 않기로 한 뒤에만 AI 도구 구간을 연다(차단된 호출은 열지 않는다).
+            if not (isinstance(verdict, dict) and verdict.get("action") == "block"):
+                activity.enter(tool_name, kwargs)
+            return verdict
 
         register_hook("pre_tool_call", guard)
+        activity.register(register_hook)
         # 준비 상태는 프로세스 공용 자리에 적는다(런타임이 아직 불러와지지 않았어도 된다. `runtime._guard_profiles`와 같은 자리).
         state = sys.modules.get(HEAD_GUARD_STATE_MODULE)
         if state is None or not isinstance(getattr(state, "profiles", None), set):
@@ -277,3 +283,109 @@ def _register_tool_guard(ctx) -> bool:
     except Exception as exc:  # noqa: BLE001
         _log.warning("도구 관문을 등록하지 못했습니다: %s", type(exc).__name__)
         return False
+
+
+class _ToolActivity:
+    """AI 브라우저 도구 구간(설계 5.5 **AI 조작 구간**)의 게이트웨이 쪽. 관문이 허용한 `browser_` 도구에서
+    `head/browser_activity`의 구간을 열고, 같은 도구 호출의 `post_tool_call`·같은 세션의 `pre_api_request`·
+    `pre_llm_call`·`on_session_end`·`agent_loop_stopped`에서 닫는다.
+
+    - 종료 훅 `post_tool_call`과 `pre_api_request`가 둘 다 등록된 등록에서만 구간을 연다(하나라도 실패하면 포인터 기능 꺼짐).
+    - `hejo_secure_input`·`hejo_browser`(사용자 조작·격리 브라우저)는 열지 않는다. Tool Search 다리 `tool_call`은
+      Hermes가 풀어서 실제 도구 이름으로 `pre_tool_call`을 다시 부르므로 다리 자체로는 열지 않는다. 그 경우
+      `post_tool_call`은 다리 이름으로 한 번만 오므로 닫을 때는 이름이 아니라 같은 (세션, 도구 호출 id)로 찾는다.
+    - 콜백은 예외를 밖으로 내지 않고 늘 None을 돌려준다(`pre_llm_call`의 반환값은 대화 문맥이 된다).
+    """
+
+    def __init__(self, profile: str):
+        import threading
+
+        self.profile = profile
+        self.ready = False
+        self._lock = threading.Lock()
+        # (세션, 도구 호출 id) → 이 호출로 연 횟수. 메모리에만 둔다.
+        self._open: dict[tuple[str, str], int] = {}
+
+    @staticmethod
+    def _activity():
+        from .hejo_app.head import browser_activity
+
+        return browser_activity
+
+    @staticmethod
+    def _session(kwargs) -> str | None:
+        session = kwargs.get("session_id")
+        return session if isinstance(session, str) and session else None
+
+    @staticmethod
+    def _call(kwargs) -> str:
+        call = kwargs.get("tool_call_id")
+        return call if isinstance(call, str) else ""
+
+    def register(self, register_hook) -> None:
+        closers = 0
+        # `pre_api_request`는 모델을 부를 때마다 온다(`pre_llm_call`은 턴마다 한 번뿐이다). 도구가 `post_tool_call`
+        # 없이 끝나도 다음 모델 호출 전에 구간이 닫힌다.
+        for hook, callback in (("post_tool_call", self.after_tool), ("pre_api_request", self.end_session)):
+            try:
+                register_hook(hook, callback)
+                closers += 1
+            except Exception:  # noqa: BLE001 - 예외 문구는 남기지 않는다
+                _log.warning("AI 도구 구간 훅을 등록하지 못했습니다 (%s).", hook)
+        for hook, callback in (("pre_llm_call", self.end_session), ("on_session_end", self.end_session),
+                               ("agent_loop_stopped", self.stop_all)):
+            try:
+                register_hook(hook, callback)
+            except Exception:  # noqa: BLE001
+                _log.warning("AI 도구 구간 훅을 등록하지 못했습니다 (%s).", hook)
+        self.ready = closers == 2
+
+    def enter(self, tool_name, kwargs) -> None:
+        try:
+            if not (self.ready and isinstance(tool_name, str) and tool_name.startswith("browser_")):
+                return
+            session = self._session(kwargs)
+            if session is None:
+                return
+            key = (session, self._call(kwargs))
+            with self._lock:
+                self._activity().enter(self.profile, session)
+                self._open[key] = self._open.get(key, 0) + 1
+        except Exception:  # noqa: BLE001
+            _log.warning("AI 도구 구간을 열지 못했습니다.")
+
+    def after_tool(self, **kwargs) -> None:
+        try:
+            session = self._session(kwargs)
+            if session is None:
+                return None
+            with self._lock:
+                count = self._open.pop((session, self._call(kwargs)), 0)
+                for _ in range(count):
+                    self._activity().leave(self.profile, session)
+        except Exception:  # noqa: BLE001
+            _log.warning("AI 도구 구간을 닫지 못했습니다.")
+        return None
+
+    def end_session(self, **kwargs) -> None:
+        try:
+            session = self._session(kwargs)
+            if session is None:
+                return None
+            with self._lock:
+                for key in [key for key in self._open if key[0] == session]:
+                    del self._open[key]
+                self._activity().leave_session(self.profile, session)
+        except Exception:  # noqa: BLE001
+            _log.warning("AI 도구 구간을 닫지 못했습니다.")
+        return None
+
+    def stop_all(self, **kwargs) -> None:
+        # `agent_loop_stopped`에는 세션 id가 없다(session_key뿐). 이 프로필의 구간을 모두 닫는다.
+        try:
+            with self._lock:
+                self._open.clear()
+                self._activity().leave_all(self.profile)
+        except Exception:  # noqa: BLE001
+            _log.warning("AI 도구 구간을 닫지 못했습니다.")
+        return None

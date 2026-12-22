@@ -3,16 +3,21 @@
   "path": "/api/plugins/hejo_app/topics/topic_example_1/deliveries/dlv_example_31/browser-preview",
   "request": {
     "headers": {
-      "Accept": "application/x-ndjson",
+      "Accept": "application/vnd.hejo.screen-frames",
       "Cookie": "hermes_session_at=tok_example_1"
     }
   },
   "status": 200,
   "response_headers": {
     "Cache-Control": "no-store",
-    "Content-Type": "application/x-ndjson"
+    "Content-Type": "application/vnd.hejo.screen-frames"
   },
-  "response": {
-    "frame": null
-  }
+  "response": null,
+  "response_content_type": "application/vnd.hejo.screen-frames",
+  "response_records": [
+    {
+      "kind": "state",
+      "frame": null
+    }
+  ]
 }

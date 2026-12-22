@@ -9,6 +9,7 @@ import json
 import os
 import sys
 import threading
+import time
 import types
 from contextlib import asynccontextmanager
 from http import HTTPStatus
@@ -484,9 +485,28 @@ class DirectBrowser(FakeBrowser):
 
 
 class CastBrowser(DirectBrowser):
+    """스크린캐스트와 탭 알림을 흉내 낸다. `push`는 열린 모든 페이지 연결에 알림을 보낸다."""
+
+    def __init__(self):
+        super().__init__()
+        self.connections = []
+
+    async def handle(self, ws):
+        self.connections.append(ws)
+        await super().handle(ws)
+
+    async def push(self, event):
+        for ws in self.connections:
+            try:
+                await ws.send(json.dumps(event))
+            except Exception:
+                pass
+
     def _answer(self, session, method, params, events):
         if method == "Page.bringToFront":
             self.active = True
+            return {}
+        if method in ("Page.enable", "Page.stopScreencast"):
             return {}
         if method == "Page.startScreencast":
             for number in (1, 2):
@@ -495,10 +515,35 @@ class CastBrowser(DirectBrowser):
                 else:
                     frame = browser_cdp._png_encode(1, 1, 2, [bytes([number] * 3)])
                 events.append({"method": "Page.screencastFrame",
-                               "params": {"data": base64.b64encode(frame).decode(), "sessionId": number}})
+                               "params": {"data": base64.b64encode(frame).decode(), "sessionId": number,
+                                          "metadata": {"deviceWidth": 800, "deviceHeight": 600}}})
             return {}
         if method == "Page.screencastFrameAck":
             return {}
+        return super()._answer(session, method, params, events)
+
+
+class IframeBrowser(CastBrowser):
+    """같은 문서 안의 두 iframe(F1·F2) 중 `focused`에 초점이 있다. 프레임 이벤트 없이 초점만 옮길 수 있다."""
+
+    def __init__(self):
+        super().__init__()
+        self.focused = "F1"
+        children = [{"frame": {"id": name, "parentId": "P1", "loaderId": "L" + name, "url": "https://example.com/f",
+                               "securityOrigin": "https://example.com"}, "childFrames": []} for name in ("F1", "F2")]
+        self.trees[None]["childFrames"] = children
+        self._contexts = {"P1": 1, "F1": 2, "F2": 3}
+
+    def _answer(self, session, method, params, events):
+        if method == "Page.createIsolatedWorld":
+            return {"executionContextId": self._contexts[params["frameId"]]}
+        if (method == "Runtime.evaluate" and params["expression"] != "self.origin" and not params["returnByValue"]
+                and self.active):
+            return {"result": {"objectId": f"o{params['contextId']}", "subtype": "node"}}
+        if method == "DOM.describeNode":
+            if params["objectId"] == "o1":
+                return {"node": {"backendNodeId": 7, "nodeName": "IFRAME", "frameId": self.focused}}
+            return {"node": {"backendNodeId": 8, "nodeName": "INPUT"}}
         return super()._answer(session, method, params, events)
 
 
@@ -532,56 +577,70 @@ async def test_activation_requires_verified_binding_and_is_spent_even_if_user_sw
 
 
 @async_test
-async def test_wheel_waits_for_fresh_cast_and_drops_old_picture_when_frame_is_missing():
-    class DelayedFrames:
-        def __init__(self):
-            self.frames = asyncio.Queue()
-            self.acks = []
-
-        async def send(self, raw):
-            message = json.loads(raw)
-            assert message["method"] == "Page.screencastFrameAck"
-            self.acks.append(message["params"]["sessionId"])
-
-        async def recv(self):
-            stamp, picture = await self.frames.get()
-            return json.dumps({"method": "Page.screencastFrame", "params": {
-                "sessionId": stamp, "metadata": {"timestamp": stamp}, "data": picture}})
-
-    ws = DelayedFrames()
-    conn = browser_cdp._Conn(ws, secure_input=True)
-    cast = conn.cast = browser_cdp._Cast(("P1", "L1"))
-    cast.save(None, "cached")
-    cast.scrolled(20)
-    ws.frames.put_nowait((19, "late"))
-    asyncio.get_running_loop().call_soon(ws.frames.put_nowait, (21, "fresh"))
-    assert await cast.take(conn, None) == "fresh"
-    assert ws.acks == [19, 21]
-    cast.save(None, "fresh")
-    cast.scrolled(30)
-    ws.frames.put_nowait((29, "old"))
-    assert await cast.take(conn, None) is None
-    assert ws.acks == [19, 21, 29]
+async def test_wheel_responses_are_checked_in_write_order_without_retry(monkeypatch):
+    wheels = browser_cdp._Wheels()
+    broken = []
+    wheels.on_break = lambda: broken.append(True)
+    loop = asyncio.get_running_loop()
+    futures = [loop.create_future() for _ in range(4)]
+    for seq, future in enumerate(futures, 1):
+        wheels.track(future, seq, lambda: True)
+    assert wheels.pending == 4 and wheels.count == 4
+    # 응답 대기 4건이면 다음 휠은 응답 하나를 기다리고, 제한 시간 안에 풀리지 않으면 쓰기 전에 거절한다.
+    monkeypatch.setattr(browser_cdp, "_WHEEL_WAIT", 0.05)
+    with pytest.raises(browser_cdp._Refused):
+        await wheels.room()
+    futures[0].set_result({})
+    await asyncio.sleep(0)
+    await wheels.room()
+    sent = time.time()
+    assert wheels.composed(sent + 0.01) == 1 and not broken
+    # 시각을 비교할 수 없는 화면(시각 없음·너무 오래됨·미래)은 순번을 올리지 않는다.
+    futures[1].set_result({})
+    await asyncio.sleep(0)
+    for stamp in (0.0, sent - 10, sent + 10):
+        assert wheels.composed(stamp) == 1
+    assert wheels.composed(sent - 1) == 1  # 처리 응답 전에 만들어진 화면
+    assert wheels.composed(time.time() + 0.01) == 2
+    # 순서가 뒤바뀐 응답만으로는 증명을 폐기하지 않는다(입력 순서는 쓰기 순서로 정해진다). 오류는 폐기한다.
+    futures[3].set_result({})
+    await asyncio.sleep(0)
+    assert not broken and wheels.composed(time.time() + 0.01) == 2
+    futures[2].set_exception(browser_cdp.CastCommandError("x"))
+    await asyncio.sleep(0)
+    assert broken == [True] and wheels.pending == 0
+    wheels.reset(4)
+    assert wheels.composed(time.time()) == 4
 
 
 @async_test
-async def test_preview_stream_pins_tab_acks_all_frames_and_drops_cached_picture_after_input(profiles):
+async def test_preview_stream_pins_tab_and_streams_display_frames(profiles):
     cdp = CastBrowser()
     async with cdp.running() as url:
         profiles("atlas", {"browser": {"cdp_url": url}})
-        stream = browser_cdp.PreviewStream()
+        stream = browser_cdp.PreviewStream(small=True)
         try:
-            first = await stream.read("atlas")
-            assert first.jpeg == JPEG.replace(b"small", b"\2") and first.focus
-            assert await stream.read("atlas", target=(url, "P1", cdp.ws("P1"))) == first
-            assert cdp.page_methods().count("Page.startScreencast") == 1
+            first = await stream.verified("atlas")
+            assert first.jpeg == JPEG and first.focus and stream.target == (url, "P1", cdp.ws("P1"))
+            [start] = [p for _, m, p, _ in cdp.calls if m == "Page.startScreencast"]
+            assert start["maxWidth"] == start["maxHeight"] == 816 and start["everyNthFrame"] == 2
+            [frame] = await stream.next_events(0, 1.0, pointer=False)
+            assert frame.image == JPEG.replace(b"small", b"\2") and (frame.width, frame.height) == (800, 600)
+            assert stream.valid and stream.latest == frame.seq
+            assert await stream.next_events(frame.seq, 0.05, pointer=False) == []
             assert [p["sessionId"] for _, m, p, _ in cdp.calls if m == "Page.screencastFrameAck"] == [1, 2]
-            assert "Page.captureScreenshot" not in cdp.page_methods()
-            stream.invalidate()
-            assert (await stream.read("atlas")).jpeg == JPEG
+            assert (await stream.verified("atlas", target=(url, "P1", cdp.ws("P1")))).jpeg == JPEG
+            assert cdp.page_methods().count("Page.startScreencast") == 1
+            assert cdp.page_methods().count("Target.setAutoAttach") == 1
+            # 탭 알림이 오면 표시 전용 그림을 멈추고, 전체 확인을 통과해야 다시 연다.
+            await cdp.push({"method": "Page.frameNavigated", "params": {"frame": {"id": "P1"}}})
+            await asyncio.sleep(0.05)
+            assert stream.alerted and not stream.valid
+            assert await stream.verified("atlas")
+            assert stream.valid and not stream.alerted
             cdp.pages = ["P2"]
-            assert await stream.read("atlas") is None
-            assert not cdp.page_methods("P2")
+            assert await stream.verified("atlas") is None
+            assert not cdp.page_methods("P2") and not stream.alerted
         finally:
             await stream.close()
 
@@ -593,10 +652,15 @@ async def test_direct_stream_reuses_only_unchanged_unspent_frame_and_checks_pixe
         tab = await asyncio.to_thread(browser_cdp.DirectTab, url, ("P1", "L1"), lambda: True)
         try:
             first = await asyncio.to_thread(tab.stream_capture)
-            assert browser_cdp._png_rows(first["png"])[3] == [b"\2\2\2"]
+            # 입력 가능 화면은 스크린캐스트가 아니라 기존 PNG 단건 캡처다. 표시 전용 그림은 JPEG 스크린캐스트로 따로 받는다.
+            assert browser_cdp._png_rows(first["png"])[3] == [b"\0\0\0"]
             assert await asyncio.to_thread(tab.stream_capture) == first
-            assert "Page.captureScreenshot" not in cdp.page_methods()
+            assert cdp.page_methods().count("Page.captureScreenshot") == 2
             assert cdp.page_methods().count("Page.startScreencast") == 1
+            [start] = [p for _, m, p, _ in cdp.calls if m == "Page.startScreencast"]
+            assert start["format"] == "jpeg"
+            frame, seq = await tab.next_display(0, 1.0)
+            assert frame.image == JPEG.replace(b"small", b"\2") and seq == 0
             assert cdp.page_methods().count("Page.screencastFrameAck") == 2
             cdp.node_id += 1
             changed = await asyncio.to_thread(tab.stream_capture)
@@ -629,23 +693,30 @@ async def test_wheel_reuses_separate_connection_and_checks_live_target(profiles,
         if direct:
             first = await asyncio.to_thread(tab.stream_capture)
         else:
-            view = await stream.read("atlas")
+            view = await stream.verified("atlas")
+        captures = cdp.page_methods().count("Page.captureScreenshot")
+        opened = len(cdp.connections)
 
         async def wheel(seq):
             body = {"scroll_id": "ab" * 16, "scroll_seq": seq, "scroll": 50, "x": .25, "y": .75}
             if direct:
                 await asyncio.to_thread(tab.wheel, body)
-            elif not await browser_cdp.preview_wheel(url, "P1", view.ws_url, "L1", body,
-                                                    focus=view.focus, stream=stream):
-                raise browser_cdp.ScreenStale
+                return
+            try:
+                await stream.wheel(stream.target, ("P1", view.loader_id), view.focus, body)
+            except browser_cdp._Refused:
+                raise browser_cdp.ScreenStale from None
+            await stream.settle()  # 쓰기 뒤 바로 돌아오므로 시험에서만 처리 응답을 기다린다
 
         try:
             await wheel(1)
             cdp.pixel = b"abc"
             cdp.metrics = {"cssVisualViewport": {"clientWidth": 800.4, "clientHeight": 600, "pageY": 50}}
             await wheel(2)
-            assert cdp.page_methods().count("Target.setAutoAttach") == 2
-            assert "Page.captureScreenshot" not in cdp.page_methods()
+            # 하위 프레임 세션은 입력 연결에 한 번만 붙인다. 휠마다 새 연결·캡처가 없다.
+            assert cdp.page_methods().count("Target.setAutoAttach") == 1
+            assert cdp.page_methods().count("Page.captureScreenshot") == captures
+            assert len(cdp.connections) == opened
             events = [params for _, name, params, _ in cdp.calls if name == "Input.dispatchMouseEvent"]
             assert events == [{"type": "mouseWheel", "x": 200.1, "y": 450, "deltaX": 0, "deltaY": 50}] * 2
             cdp.metrics["cssVisualViewport"]["clientWidth"] = 800
@@ -659,6 +730,67 @@ async def test_wheel_reuses_separate_connection_and_checks_live_target(profiles,
             await stream.close()
             await asyncio.to_thread(tab.stop_stream)
             tab.close()
+
+
+WHEEL = {"scroll_id": "ab" * 16, "scroll_seq": 1, "scroll": 48, "x": .5, "y": .5}
+
+
+@pytest.mark.parametrize("change", ["navigate", "origin", "hidden", "viewport", "iframe", "event"])
+@async_test
+async def test_preview_wheel_checks_target_on_every_wheel(profiles, change):
+    """시나리오 14·15: 문서 이동·출처 변경·탭 비활성·뷰포트 크기 변경·iframe 초점 이동·탭 알림 뒤 이전 증명의 휠은 거절한다."""
+    cdp = IframeBrowser()
+    async with cdp.running() as url:
+        profiles("atlas", {"browser": {"cdp_url": url}})
+        stream = browser_cdp.PreviewStream()
+        try:
+            view = await stream.verified("atlas")
+            assert [doc.frame_id for doc in view.focus[0]] == ["P1", "F1"]
+            await stream.wheel(stream.target, ("P1", "L1"), view.focus, WHEEL)
+            if change == "navigate":
+                cdp.trees[None]["frame"]["loaderId"] = "L2"
+            elif change == "origin":
+                cdp.trees[None]["frame"]["securityOrigin"] = "https://localhost"
+            elif change == "hidden":
+                cdp.active = False
+            elif change == "viewport":
+                cdp.metrics = {"cssVisualViewport": {"clientWidth": 640, "clientHeight": 600}}
+            elif change == "iframe":
+                cdp.focused = "F2"  # 프레임 이벤트 없이 같은 문서의 다른 iframe으로 초점만 옮긴다
+            else:
+                await cdp.push({"method": "Page.frameNavigated", "params": {"frame": {"id": "F1"}}})
+                await asyncio.sleep(0.05)
+            with pytest.raises(browser_cdp._Refused):
+                await stream.wheel(stream.target, ("P1", "L1"), view.focus, dict(WHEEL, scroll_seq=2))
+            assert cdp.actions == ["Input.dispatchMouseEvent"]
+            if change == "iframe":
+                fresh = await stream.verified("atlas")
+                assert [doc.frame_id for doc in fresh.focus[0]] == ["P1", "F2"]
+                await stream.wheel(stream.target, ("P1", "L1"), fresh.focus, dict(WHEEL, scroll_seq=2))
+                await stream.settle()
+                assert cdp.actions == ["Input.dispatchMouseEvent"] * 2
+        finally:
+            await stream.close()
+
+
+@async_test
+async def test_wheel_cdp_error_breaks_proof_without_retry(profiles):
+    cdp = CastBrowser()
+    async with cdp.running() as url:
+        profiles("atlas", {"browser": {"cdp_url": url}})
+        stream = browser_cdp.PreviewStream()
+        broken = []
+        stream.wheels.on_break = lambda: broken.append(True)
+        try:
+            view = await stream.verified("atlas")
+            cdp.reject = True
+            # 쓰기가 끝나면 처리 응답을 기다리지 않고 돌아온다. 오류 응답은 뒤에서 확인해 증명을 폐기한다.
+            await stream.wheel(stream.target, ("P1", "L1"), view.focus, WHEEL)
+            await stream.settle()
+            assert broken == [True] and stream.wheels.pending == 0
+            assert cdp.actions == ["Input.dispatchMouseEvent"]
+        finally:
+            await stream.close()
 
 
 @pytest.mark.parametrize("change", ["hidden", "loader", "origin", "revoked", "stop"])
@@ -696,7 +828,9 @@ async def test_stream_falls_back_to_capture_when_screencast_unsupported():
         try:
             first = await asyncio.to_thread(tab.stream_capture)
             assert await asyncio.to_thread(tab.stream_capture) == first
-            assert cdp.page_methods().count("Page.captureScreenshot") == 1
+            assert cdp.page_methods().count("Page.captureScreenshot") == 2
+            # 표시 전용 그림이 없으면 입력 가능 화면만 보낸다.
+            assert await tab.next_display(0, 0.05) is None
             await asyncio.to_thread(tab.stop_stream)
             assert (await asyncio.to_thread(tab.capture))["frame_id"] != first["frame_id"]
         finally:
@@ -793,8 +927,10 @@ async def test_direct_stream_does_not_wait_for_moving_viewport_or_authorize_old_
         try:
             frame = await asyncio.to_thread(tab.stream_capture)
             assert cdp.offset == 20
+            # 캡처 전후의 보이는 영역이 다르면 입력 가능 화면을 발급하지 않는다(표시만).
+            assert frame["state"] == "preview" and "frame_id" not in frame
             with pytest.raises(browser_cdp.ScreenStale):
-                await asyncio.to_thread(tab.apply, {"frame_id": frame["frame_id"], "x": .5, "y": .5})
+                await asyncio.to_thread(tab.apply, {"frame_id": "old", "x": .5, "y": .5})
             assert not cdp.actions
         finally:
             await asyncio.to_thread(tab.stop_stream)
@@ -1143,3 +1279,31 @@ async def test_keypad_target_gone_or_bad_input_is_none():
         for digits in ("", "1a", "١", None):
             assert await press(url, digits) is None
     assert cdp.mouse == [] and "Runtime.evaluate" not in cdp.page_methods()
+
+
+def test_wheel_responses_may_arrive_out_of_order_without_dropping_the_grant():
+    """브라우저가 처리 응답을 쓴 순서와 다르게 돌려줘도 증명을 폐기하지 않고, 반영 순번은 빠짐없이 응답받은 데까지만 센다."""
+    async def run():
+        wheels = browser_cdp._Wheels()
+        broken = []
+        wheels.on_break = lambda: broken.append(True)
+        loop = asyncio.get_running_loop()
+        first, second, third = (loop.create_future() for _ in range(3))
+        for seq, future in enumerate((first, second, third), 1):
+            wheels.track(future, seq, lambda: True)
+        third.set_result({})
+        second.set_result({})
+        await asyncio.sleep(0)
+        assert not broken and wheels.pending == 1
+        assert wheels.composed(time.time() + 0.5) == 0      # 1번 응답이 없으면 2·3번도 반영으로 세지 않는다
+        first.set_result({})
+        await asyncio.sleep(0)
+        assert not broken and wheels.pending == 0
+        assert wheels.composed(time.time() + 0.5) == 3
+        failed = loop.create_future()
+        wheels.track(failed, 4, lambda: True)
+        failed.set_exception(RuntimeError("cdp"))
+        await asyncio.sleep(0)
+        assert broken == [True]                              # 오류는 여전히 폐기 사유다
+
+    asyncio.run(run())

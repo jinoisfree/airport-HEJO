@@ -1,17 +1,30 @@
 // 통합 인증(83~86차) 앱 쪽 판정: SecureInputCenter의 전송 확정·안내·폐기 규칙과 TerminalModel 소유 폴링.
 // 기대값의 원본은 docs/changes/77a3c5cc-eae7-4ca5-a2af-a2138e983236/spec.md(AC-UA-12·13·14·21·23)와
 // docs/api-contract.md 6절 **보안 입력 카드**다. 실제 키체인·네트워크를 쓰지 않는다(대본 클라이언트·모의 서버).
+import AppKit
 import Foundation
 import HejoCore
+import Observation
 import Testing
 
 @testable import HejoApp
 
+/// 도움 화면 연속 전송(계약 6절 **화면 연속 전송**, 이진 레코드)을 흉내 낸다. 그 밖의 요청은 모의 서버가 받는다.
 @MainActor
 private final class HelpStreamServer: HTTPTransport {
     let server = MockHejoServer()
     private let stream = AsyncThrowingStream<Data, Error>.makeStream()
     private(set) var opened = 0
+    private static let mediaType = "application/vnd.hejo.screen-frames"
+    private static let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==")!
+    /// 움직이는 동안의 표시 전용 그림(1×1 JPEG).
+    private static let jpeg: Data = {
+        let bitmap = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 1, pixelsHigh: 1, bitsPerSample: 8,
+            samplesPerPixel: 3, hasAlpha: false, isPlanar: false, colorSpaceName: .deviceRGB,
+            bytesPerRow: 0, bitsPerPixel: 0)!
+        return bitmap.representation(using: .jpeg, properties: [:])!
+    }()
 
     func disconnect() {
         stream.continuation.finish(throwing: URLError(.networkConnectionLost))
@@ -22,19 +35,47 @@ private final class HelpStreamServer: HTTPTransport {
     }
 
     func openStream(_ request: URLRequest) async throws -> HTTPStream {
-        #expect(request.value(forHTTPHeaderField: "Accept") == "application/x-ndjson")
+        #expect(request.value(forHTTPHeaderField: "Accept") == Self.mediaType)
         opened += 1
-        return HTTPStream(status: 200, headers: ["Content-Type": "application/x-ndjson", "Cache-Control": "no-store"],
+        return HTTPStream(status: 200, headers: ["Content-Type": Self.mediaType, "Cache-Control": "no-store"],
                           chunks: stream.stream)
     }
 
-    func emit(_ id: String, sequence: Int? = nil, proof: String = String(repeating: "a", count: 32)) {
-        let frame = #"{"frame_id":"\#(id)","origin":"https://example.com","png":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==","width":1,"height":1}"#
-        let line = sequence.map {
-            String(frame.dropLast()) + #","scroll_id":"\#(proof)","scroll_seq":\#($0)}"#
-        } ?? frame
-        stream.continuation.yield(Data((line + "\n").utf8))
+    /// 레코드 = u32 빅엔디언 헤더 길이 + JSON 헤더 + u32 빅엔디언 본문 길이 + 본문.
+    private func record(_ header: String, _ body: Data) {
+        var data = Data()
+        func length(_ count: Int) { withUnsafeBytes(of: UInt32(count).bigEndian) { data.append(contentsOf: $0) } }
+        let head = Data(header.utf8)
+        length(head.count)
+        data.append(head)
+        length(body.count)
+        data.append(body)
+        stream.continuation.yield(data)
     }
+
+    private func scroll(_ sequence: Int?, _ proof: String) -> String {
+        sequence.map { #","scroll_id":"\#(proof)","scroll_seq":\#($0)"# } ?? ""
+    }
+
+    /// 입력 가능한 화면(`verified`, PNG).
+    func emit(_ id: String, sequence: Int? = nil, proof: String = String(repeating: "a", count: 32)) {
+        record(#"{"kind":"verified","frame_id":"\#(id)","origin":"https://example.com","width":1,"height":1,"image":"png"\#(scroll(sequence, proof))}"#,
+               Self.png)
+    }
+
+    /// 움직이는 동안의 표시 전용 그림(`display`, JPEG).
+    func emitMoving(sequence: Int? = nil, proof: String = String(repeating: "a", count: 32)) {
+        record(#"{"kind":"display","origin":"https://example.com","width":1,"height":1,"image":"jpeg"\#(scroll(sequence, proof))}"#,
+               Self.jpeg)
+    }
+}
+
+/// 관측 변경 횟수(변경 알림은 아무 스레드에서 올 수 있다).
+private final class HelpChangeCount: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+    var count: Int { lock.withLock { value } }
+    func add() { lock.withLock { value += 1 } }
 }
 
 /// 응답을 사람이 열 때까지 붙잡는 문.
@@ -167,6 +208,57 @@ struct SecureInputCenterTests {
         try #require(await waitUntil { server.writes.count == 4 })
         #expect(server.writes.last?.json == ["frame_id": .string("fourth"), "text": .string("a")])
         #expect(transport.opened == 1)
+    }
+
+    @Test("움직이는 동안의 표시 전용 그림은 상태·배지·버튼을 다시 쓰지 않고, 휠은 이어 보내며 클릭·키는 다음 입력 가능 화면에서만 보낸다")
+    func movingFramesKeepReadyState() async throws {
+        let center = SecureInputCenter()
+        let transport = HelpStreamServer()
+        let server = transport.server
+        let card = "/secure-inputs/sin_example"
+        let screen = card + "/screen"
+        server.plugin("GET", "/topics/topic/secure-inputs",
+                      .ok(#"{"items":[{"id":"sin_example","mode":"screen","label":"인증","origin":"현재 탭","expires":0}]}"#))
+        server.plugin("POST", screen, .jsonWithHeaders(200, #"{"applied":true}"#, ["Cache-Control": "no-store"]))
+        defer { center.stop() }
+        center.now = { Self.now }
+        center.start(client: PluginClient(baseURL: URL(string: "https://example.com")!,
+                                          credential: .sessionCookie("sample"), transport: transport), topicID: "topic")
+        try #require(await waitUntil { center.items.count == 1 })
+        let item = try #require(center.items.first)
+        let loop = Task { await center.followScreen(item) }
+        defer { loop.cancel() }
+        transport.emit("first", sequence: 0)
+        try #require(await waitUntil { center.displayFrame(item)?.frameID == "first" && center.screenSizes[item.id] != nil })
+        let picture = try #require(center.screenImage(item.id))
+        let point = CGPoint(x: 0.5, y: 0.25)
+        try #require(center.directInput(.wheel(60, point), item: item, frameID: "first"))
+        try #require(await waitUntil { server.writes.count == 1 && center.controlling.isEmpty })
+        let changes = HelpChangeCount()
+        withObservationTracking {
+            _ = (center.screens[item.id], center.screenSizes[item.id], center.screenDeadlines[item.id], center.sending,
+                 center.finishing, center.controlling, center.refreshingScreens, center.notice, center.items)
+        } onChange: { changes.add() }
+        for _ in 0..<30 { transport.emitMoving(sequence: 1) }
+        try #require(await waitUntil { center.screenImage(item.id).map { $0 !== picture } == true })
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(changes.count == 0)
+        guard case .ready(let current, _) = center.screens[item.id] else { Issue.record("입력 가능 상태가 바뀜"); return }
+        #expect(current.frameID == "first" && center.canFinishScreen(item))
+        // 표시 전용 그림 중에도 휠은 이어 보낸다. 클릭은 받지 않고 키는 다음 입력 가능한 화면을 기다린다.
+        try #require(center.directInput(.wheel(-30, point), item: item, frameID: "first"))
+        try #require(await waitUntil { server.writes.count == 2 && center.controlling.isEmpty })
+        #expect(server.writes.last?.json == ["scroll_id": .string(String(repeating: "a", count: 32)),
+            "scroll_seq": .number(2), "scroll": .number(-30), "x": .number(0.5), "y": .number(0.25)])
+        #expect(!center.directInput(.click(point), item: item, frameID: "first"))
+        try #require(center.directInput(.key("Tab"), item: item, frameID: "first"))
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(server.writes.count == 2)
+        transport.emit("second", sequence: 2)
+        try #require(await waitUntil { server.writes.count == 3 })
+        #expect(server.writes.last?.json == ["frame_id": .string("second"), "key": .string("Tab")])
+        #expect(transport.opened == 1)
+        #expect(server.sent("GET", screen).isEmpty)
     }
 
     private static let now = Date(timeIntervalSince1970: 1_899_996_100)

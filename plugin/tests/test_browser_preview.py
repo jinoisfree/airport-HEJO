@@ -5,13 +5,16 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import time
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from harness import async_test, make_env
-from hejo_app.head import browser_cdp, browser_control
+from hejo_app.head import browser_activity, browser_cdp, browser_control
+from hejo_app.head.browser_cast import CastFrame, PointerEvent
 from hejo_app.head.browser_preview import FRAME_TTL, BrowserPreview, KeypadNotFound, PreviewStale, _Shot
 from hejo_app.head.secure_screen_protocol import ScreenStale
 
@@ -68,6 +71,9 @@ class Mem:
     def delegations_linked(self, delivery_id):
         return [("sent", d) for d in self.delegations if d.origin_delivery_id == delivery_id]
 
+    def hermes_session(self, topic_id, profile):
+        return {("topic", "chief"): "sess_chief"}.get((topic_id, profile))
+
 
 class Clock:
     def __init__(self):
@@ -119,6 +125,106 @@ def shown(result, profile):
     assert result["frame_id"].startswith("frm_") and len(result["frame_id"]) > 12
     assert (result["width"], result["height"]) == (800, 600)
     return True
+
+
+class FakeStream:
+    """`browser_cdp.PreviewStream` 대역. 화면·포인터는 `events`로 밀어 넣고 휠은 순번만 기록한다(처리 응답은 `hold`로 보류)."""
+
+    def __init__(self, view, *, small=False):
+        self.view = view
+        self.small = small
+        self.target = None
+        self.lock = asyncio.Lock()
+        self.wheels = browser_cdp._Wheels()
+        self.events: asyncio.Queue = asyncio.Queue()
+        self.latest = 0
+        self.valid = True
+        self.alerted = False
+        self.reads = 0
+        self.sent: list[int] = []
+        self.futures: list[asyncio.Future] = []
+        self.hold = False
+        self.watching: list[int] = []
+        self.unwatched = 0
+        self.accept = None
+        self.dropped = False
+        self.closed = 0
+
+    async def verified(self, profile, target=None):
+        self.reads += 1
+        view = self.view
+        if view is not None:
+            self.target = view.cdp_url, view.target_id, view.ws_url
+        return view
+
+    async def next_events(self, after, timeout, *, pointer):
+        try:
+            async with asyncio.timeout(timeout):
+                item = await self.events.get()
+        except TimeoutError:
+            return []
+        if isinstance(item, BaseException):
+            raise item
+        if isinstance(item, CastFrame):
+            self.latest = item.seq
+            return [item]
+        # 실제 수신 작업처럼 리스너가 있을 때만, 판정을 통과한 이벤트만 받는다.
+        if not pointer or self.accept is None or not self.accept(item):
+            return []
+        return [item]
+
+    async def watch(self, generation, accept):
+        self.accept = accept
+        self.watching.append(generation)
+        return True
+
+    async def unwatch(self):
+        self.accept = None
+        self.unwatched += 1
+
+    async def wheel(self, target, binding, focus, body):
+        if target != self.target or not focus or not self.valid:
+            raise browser_cdp._Refused("stale")
+        await self.wheels.room()
+        self.sent.append(body["scroll_seq"])
+        future = asyncio.get_running_loop().create_future()
+        self.futures.append(future)
+        self.wheels.track(future, body["scroll_seq"], lambda: self.valid)
+        if not self.hold:
+            future.set_result({})
+
+    async def settle(self):
+        if not await self.wheels.settle():
+            self.dropped = True
+
+    async def delivered(self):
+        self.flushes = getattr(self, "flushes", 0) + 1
+
+    async def reset(self):
+        await self.close()
+        self.target = None
+
+    async def close(self):
+        self.closed += 1
+
+
+def moved(seq, image=None, stamp=0.0):
+    return CastFrame(seq, image or b"\xff\xd8\xff" + bytes([seq]) + b"\xff\xd9", stamp, 800, 600, 0.0)
+
+
+async def collect(records, queue):
+    try:
+        async for record in records:
+            await queue.put(record)
+    except Exception as exc:  # noqa: BLE001 - 시험이 확인한다
+        await queue.put(exc)
+
+
+async def next_record(queue, timeout=2.0):
+    item = await asyncio.wait_for(queue.get(), timeout)
+    if isinstance(item, Exception):
+        raise item
+    return item
 
 
 def test_head_running_shows_head_profile(head, shots):
@@ -911,136 +1017,6 @@ async def test_manual_http_control_requires_one_header_and_never_caches(hermes_h
     activate.assert_awaited_once_with(CDP, "P1", WS, "doc")
 
 
-@async_test
-async def test_manual_stream_wheel_reuses_document_but_consumes_picture(head, shots, send_input, monkeypatch):
-    head.mem.turn()
-    preview = BrowserPreview()
-    args = head, "topic", "delivery"
-    stream = Mock(read=AsyncMock(return_value=shots.return_value))
-    wheel = AsyncMock(return_value=True)
-    monkeypatch.setattr(browser_cdp, "preview_wheel", wheel)
-    initial = await preview.read(*args, stream=stream)
-    assert "scroll_id" not in initial
-    preview.control(*args, {"action": "take", "frame_id": initial["frame_id"]}, control=CONTROL)
-    try:
-        assert "scroll_id" not in await preview.read(*args, control=CONTROL)
-        opts = dict(stream=stream, control=CONTROL)
-        frame = await preview.read(*args, **opts)
-        assert frame["scroll_seq"] == 0
-        stream.invalidate.reset_mock()
-        body = dict(scroll_id=frame["scroll_id"], scroll_seq=1, scroll=80, x=0.2, y=0.8)
-        with pytest.raises(PreviewStale):
-            await preview.input(*args, body, control=OTHER_CONTROL)
-        assert await preview.input(*args, body, control=CONTROL) == {"applied": True}
-        for seq in (1, 3):
-            with pytest.raises(PreviewStale):
-                await preview.input(*args, dict(body, scroll_seq=seq), control=CONTROL)
-        assert await preview.input(*args, dict(body, scroll_seq=2), control=CONTROL) == {"applied": True}
-        with pytest.raises(PreviewStale):
-            await preview.click(*args, frame["frame_id"], 0.2, 0.8, control=CONTROL)
-        fresh = await preview.read(*args, **opts)
-        assert fresh["scroll_id"] == frame["scroll_id"] and fresh["scroll_seq"] == 2
-        assert fresh["frame_id"] != frame["frame_id"]
-        stream.invalidate.assert_not_called()
-        with pytest.raises(PreviewStale):
-            await preview.input(*args, dict(frame_id=frame["frame_id"], key="Tab"), control=CONTROL)
-        assert await preview.input(*args, dict(frame_id=fresh["frame_id"], key="Tab"), control=CONTROL)
-        send_input.assert_awaited_once()
-        frame = await preview.read(*args, **opts)
-        preview.close_stream(stream)
-        with pytest.raises(PreviewStale):
-            await preview.input(*args, dict(body, scroll_id=frame["scroll_id"]), control=CONTROL)
-        assert wheel.await_count == 2
-    finally:
-        preview.control(*args, {"action": "release"}, control=CONTROL)
-
-
-@async_test
-async def test_overlapping_wheels_keep_sending_pictures_without_click_rights(head, shots, send_input, monkeypatch):
-    head.mem.turn()
-    preview = BrowserPreview()
-    args = head, "topic", "delivery"
-    stream = Mock(read=AsyncMock(return_value=shots.return_value))
-    wheel = AsyncMock(return_value=True)
-    monkeypatch.setattr(browser_cdp, "preview_wheel", wheel)
-    initial = await preview.read(*args, stream=stream)
-    preview.control(*args, {"action": "take", "frame_id": initial["frame_id"]}, control=CONTROL)
-    try:
-        opts = dict(stream=stream, control=CONTROL)
-        frame = await preview.read(*args, **opts)
-        body = dict(scroll_id=frame["scroll_id"], scroll=80, x=0.2, y=0.8)
-
-        async def overlap(profile, target):
-            await preview.input(*args, dict(body, scroll_seq=seq), control=CONTROL)
-            return replace(shots.return_value, jpeg=bytes([seq]))
-
-        stream.read.side_effect = overlap
-        for seq in range(1, 5):
-            moving = await preview.read(*args, **opts)
-            assert base64.b64decode(moving["frame"]) == bytes([seq])
-            assert moving["scroll_seq"] == seq - 1 and moving["scroll_id"] == frame["scroll_id"]
-            with pytest.raises(PreviewStale):
-                await preview.input(*args, dict(frame_id=moving["frame_id"], key="Tab"), control=CONTROL)
-        stream.read.side_effect = None
-        assert (await preview.read(*args, **opts))["scroll_seq"] == 4
-        wheel.return_value = False
-        for seq in (5, 6):
-            with pytest.raises(PreviewStale):
-                await preview.input(*args, dict(body, scroll_seq=seq), control=CONTROL)
-        assert wheel.await_count == 5
-        assert (await preview.read(*args, **opts))["scroll_id"] != frame["scroll_id"]
-    finally:
-        preview.control(*args, {"action": "release"}, control=CONTROL)
-
-
-@async_test
-async def test_stream_same_frame_reusable_until_consumed_and_pinned_on_take(head, shots, send_input, activate):
-    head.mem.turn()
-    preview = BrowserPreview()
-    args = head, "topic", "delivery"
-    stream = Mock(read=AsyncMock(return_value=shots.return_value))
-    frame = (await preview.read(*args, stream=stream))["frame_id"]
-    stream.read.side_effect = asyncio.CancelledError
-    with pytest.raises(asyncio.CancelledError):
-        await preview.read(*args, stream=stream)
-    stream.read.side_effect = None
-    take = {"action": "take", "frame_id": frame}
-    assert await preview.control_async(*args, take, control=CONTROL) == {"owner": "user"}
-    try:
-        opts = dict(stream=stream, control=CONTROL)
-        assert (await preview.read(*args, **opts))["frame_id"] == frame
-        stream.read.assert_awaited_with("chief", target=(CDP, "P1", WS))
-        stream.invalidate.reset_mock()
-        body = {"frame_id": frame, "key": "Tab"}
-
-        async def overlap(profile, target):
-            await preview.input(*args, body, control=CONTROL)
-            stream.read.side_effect = None
-            return replace(VIEW, jpeg=b"superseded")
-
-        stream.read.side_effect = overlap
-        next_frame = await preview.read(*args, **opts)
-        assert next_frame["frame"] == FRAME and next_frame["frame_id"] != frame
-        stream.invalidate.assert_called_once_with()
-        with pytest.raises(PreviewStale):
-            await preview.input(*args, body, control=CONTROL)
-        send_input.assert_awaited_once()
-        for changes in (dict(focus=(("other",), *shots.return_value.focus[1:])), dict(loader_id="next"),
-                        dict(jpeg=b"changed"), dict(width=500)):
-            stream.read.return_value = replace(stream.read.return_value, **changes)
-            previous = next_frame
-            next_frame = await preview.read(*args, **opts)
-            assert next_frame["frame_id"] != previous["frame_id"]
-        stream.read.return_value = replace(VIEW, target_id="other")
-        with pytest.raises(PreviewStale):
-            await preview.read(*args, **opts)
-        with pytest.raises(PreviewStale):
-            await preview.click(*args, next_frame["frame_id"], 0, 0, control=CONTROL)
-        activate.assert_awaited_once_with(CDP, "P1", WS, "document")
-    finally:
-        await preview.control_async(*args, {"action": "release"}, control=CONTROL)
-
-
 @pytest.mark.parametrize("failure", ["activation", "owner", "cancel"])
 @async_test
 async def test_failed_activation_rolls_back_exclusive_control(head, shots, activate, failure):
@@ -1075,18 +1051,200 @@ async def test_release_during_stream_capture_discards_pending_picture(head, shot
     args = head, "topic", "delivery"
     frame = (await preview.read(*args))["frame_id"]
     await preview.control_async(*args, {"action": "take", "frame_id": frame}, control=CONTROL)
+    stream = FakeStream(shots.return_value)
 
-    async def release(profile, target):
+    async def release(profile, target=None):
         assert target == (CDP, "P1", WS)
         assert await preview.control_async(*args, {"action": "release"}, control=CONTROL) == {"owner": "ai"}
         return shots.return_value
 
-    stream = Mock(read=AsyncMock(side_effect=release))
+    stream.verified = release
+    records = preview.records(*args, control=CONTROL, stream=stream)
     with pytest.raises(PreviewStale):
-        await preview.read(*args, stream=stream, control=CONTROL)
+        await anext(records)
     with pytest.raises(PreviewStale):
         await preview.input(*args, {"frame_id": frame, "key": "Tab"})
     send_input.assert_not_awaited()
+
+
+async def _manual_stream(preview, head, shots, stream):
+    args = head, "topic", "delivery"
+    frame = (await preview.read(*args))["frame_id"]
+    await preview.control_async(*args, {"action": "take", "frame_id": frame}, control=CONTROL)
+    queue: asyncio.Queue = asyncio.Queue()
+    pump = asyncio.create_task(collect(preview.records(*args, control=CONTROL, stream=stream), queue))
+    return queue, pump
+
+
+@async_test
+async def test_stream_display_has_no_frame_id_and_still_screen_issues_one_verified(head, shots, send_input, presses,
+                                                                                activate):
+    """AC-06a·b·c: 움직이는 동안의 그림에는 frame_id가 없고 이전 frame_id로는 누를 수 없다. 멈추면 새 frame_id 한 장을
+    발급하고, 같은 화면이 멈춰 있으면 다시 찍지 않는다. 제어 중 그 frame_id는 한 번만 쓴다."""
+    head.mem.turn()
+    preview = BrowserPreview()
+    args = head, "topic", "delivery"
+    stream = FakeStream(shots.return_value)
+    queue, pump = await _manual_stream(preview, head, shots, stream)
+    try:
+        first = await next_record(queue)
+        assert first.kind == "verified" and first.image == "jpeg" and first.body == JPEG
+        assert set(first.header) == {"profile", "frame_id", "width", "height", "scroll_id", "scroll_seq"}
+        assert first.header["scroll_seq"] == 0
+        await stream.events.put(moved(1))
+        display = await next_record(queue)
+        assert display.kind == "display" and display.body == moved(1).image
+        assert display.header == {"profile": "chief", "width": 800, "height": 600,
+                                  "scroll_id": first.header["scroll_id"], "scroll_seq": 0}
+        # 표시 전용 그림을 보낸 뒤에는 이전 frame_id로 누르거나 입력할 수 없다.
+        with pytest.raises(PreviewStale):
+            await preview.click(*args, first.header["frame_id"], .5, .5, control=CONTROL)
+        presses[0].assert_not_awaited()
+        verified = await next_record(queue)
+        assert verified.kind == "verified" and verified.header["frame_id"] != first.header["frame_id"]
+        reads = stream.reads
+        await asyncio.sleep(0.4)
+        assert queue.empty() and stream.reads == reads  # 멈춘 같은 화면은 다시 찍지 않는다
+        assert await preview.click(*args, verified.header["frame_id"], .5, .5, control=CONTROL) == {"clicked": True}
+        with pytest.raises(PreviewStale):
+            await preview.click(*args, verified.header["frame_id"], .5, .5, control=CONTROL)
+        presses[0].assert_awaited_once()
+    finally:
+        pump.cancel()
+        await preview.control_async(*args, {"action": "release"}, control=CONTROL)
+
+
+@async_test
+async def test_stream_wheel_sequence_backlog_failure_and_release(head, shots, send_input, activate, monkeypatch):
+    """AC-05a·b: 중복·역순·건너뛴 순번은 전송 없이 409. 처리 응답 대기 4건 상한. CDP 오류 뒤 같은 scroll_id는 409이고
+    다시 보내지 않는다. 수신자가 읽지 않아도 휠 POST는 응답한다(AC-04 기능)."""
+    head.mem.turn()
+    preview = BrowserPreview()
+    args = head, "topic", "delivery"
+    stream = FakeStream(shots.return_value)
+    queue, pump = await _manual_stream(preview, head, shots, stream)
+    try:
+        first = await next_record(queue)
+        body = dict(scroll_id=first.header["scroll_id"], scroll=80, x=0.2, y=0.8)
+        stream.hold = True
+        # 수신자는 레코드를 읽지 않는다(큐를 비우지 않음). 휠 POST는 처리 응답을 기다리지 않고 돌아온다.
+        for seq in (1, 2, 3, 4):
+            assert await preview.input(*args, dict(body, scroll_seq=seq), control=CONTROL) == {"applied": True}
+        for seq in (4, 3, 6):
+            with pytest.raises(PreviewStale):
+                await preview.input(*args, dict(body, scroll_seq=seq), control=CONTROL)
+        assert stream.sent == [1, 2, 3, 4] and stream.wheels.pending == 4
+        with pytest.raises(PreviewStale):
+            await preview.click(*args, first.header["frame_id"], .5, .5, control=CONTROL)
+        monkeypatch.setattr(browser_cdp, "_WHEEL_WAIT", 0.05)
+        with pytest.raises(PreviewStale):
+            await preview.input(*args, dict(body, scroll_seq=5), control=CONTROL)
+        assert stream.sent == [1, 2, 3, 4]
+        # 실패한 요청 뒤 같은 scroll_id는 모두 거절한다.
+        with pytest.raises(PreviewStale):
+            await preview.input(*args, dict(body, scroll_seq=6), control=CONTROL)
+        for future in stream.futures:
+            future.set_result({})
+        await asyncio.sleep(0.3)
+        fresh = [r for r in [await next_record(queue)] if r.kind == "verified"][0]
+        assert fresh.header["scroll_id"] != first.header["scroll_id"] and fresh.header["scroll_seq"] == 0
+        body["scroll_id"] = fresh.header["scroll_id"]
+        assert await preview.input(*args, dict(body, scroll_seq=1), control=CONTROL) == {"applied": True}
+        stream.futures[-1].set_exception(browser_cdp.CastCommandError("x"))
+        await asyncio.sleep(0)
+        with pytest.raises(PreviewStale):
+            await preview.input(*args, dict(body, scroll_seq=2), control=CONTROL)
+        assert stream.sent == [1, 2, 3, 4, 1]
+    finally:
+        pump.cancel()
+        await preview.control_async(*args, {"action": "release"}, control=CONTROL)
+
+
+@async_test
+async def test_release_waits_for_pending_wheels_and_blocks_queued_wheel(head, shots, send_input, activate, monkeypatch):
+    """반환은 입력 잠금을 잡고 증명을 폐기한다. 잠금을 기다리던 휠은 전송 없이 409, 응답 대기 휠이 남으면 입력 연결을 닫는다."""
+    head.mem.turn()
+    preview = BrowserPreview()
+    args = head, "topic", "delivery"
+    stream = FakeStream(shots.return_value)
+    queue, pump = await _manual_stream(preview, head, shots, stream)
+    try:
+        first = await next_record(queue)
+        body = dict(scroll_id=first.header["scroll_id"], scroll_seq=1, scroll=80, x=0.2, y=0.8)
+        stream.hold = True
+        assert await preview.input(*args, body, control=CONTROL) == {"applied": True}
+        monkeypatch.setattr(browser_cdp, "_WHEEL_WAIT", 0.05)
+        release = asyncio.create_task(preview.control_async(*args, {"action": "release"}, control=CONTROL))
+        wheel = asyncio.create_task(preview.input(*args, dict(body, scroll_seq=2), control=CONTROL))
+        assert await release == {"owner": "ai"}
+        with pytest.raises(PreviewStale):
+            await wheel
+        assert stream.sent == [1] and stream.dropped
+        with pytest.raises(PreviewStale):
+            await next_record(queue)  # 권한을 잃은 연속 전송은 끝난다
+    finally:
+        pump.cancel()
+
+
+@async_test
+async def test_ai_pointer_only_inside_tool_window_and_stops_on_take(head, shots, send_input, activate, monkeypatch):
+    """AC-09·10: 화면 주인 세션의 도구 구간 안에서 만들어진 이벤트만 포인터 레코드가 된다. 가져오면 즉시 리스너를 걷는다."""
+    head.mem.turn()
+    preview = BrowserPreview()
+    args = head, "topic", "delivery"
+    start = time.time() - 5
+    opened = {("chief", "sess_chief"): start}
+    monkeypatch.setattr(browser_activity, "started", lambda profile, session: opened.get((profile, session)))
+    stream = FakeStream(shots.return_value)
+    queue: asyncio.Queue = asyncio.Queue()
+    pump = asyncio.create_task(collect(preview.records(*args, control=None, stream=stream), queue))
+    try:
+        first = await next_record(queue)
+        assert first.kind == "verified"
+        await asyncio.sleep(0.05)
+        assert stream.watching
+        now = time.time()
+        rejected = [PointerEvent("move", .1, .1, start - 1, 0.0),          # 구간 시작 전에 만들어짐
+                    PointerEvent("move", .1, .1, start + 0.001, 0.0),     # 정밀도 여유 안쪽
+                    PointerEvent("move", .1, .1, now - 1, 1.0),           # 시계 어긋남 1초 이상
+                    PointerEvent("move", .1, .1, now + 5, 0.0)]           # 미래
+        for event in rejected:
+            await stream.events.put(event)
+        await stream.events.put(PointerEvent("click", .25, .75, now - 1, 0.01))
+        pointer = await next_record(queue)
+        assert pointer.kind == "pointer" and pointer.header == {"pointer": {"kind": "click", "x": .25, "y": .75}}
+        assert pointer.body == b"" and pointer.image is None
+        opened.clear()  # 구간이 닫히면(다른 세션만 열려 있어도) 0건
+        opened[("chief", "other_session")] = start
+        await stream.events.put(PointerEvent("move", .5, .5, time.time() - 0.5, 0.0))
+        await asyncio.sleep(0.2)
+        assert queue.empty()
+        take = {"action": "take", "frame_id": first.header["frame_id"]}
+        assert await preview.control_async(*args, take, control=CONTROL) == {"owner": "user"}
+        assert stream.unwatched >= 1 and stream.accept is None
+        with pytest.raises(PreviewStale):
+            await next_record(queue)
+    finally:
+        pump.cancel()
+        with suppress(PreviewStale):
+            await preview.control_async(*args, {"action": "release"}, control=CONTROL)
+
+
+@async_test
+async def test_manual_stream_never_installs_pointer(head, shots, send_input, activate, monkeypatch):
+    head.mem.turn()
+    preview = BrowserPreview()
+    monkeypatch.setattr(browser_activity, "started", lambda profile, session: 0.0)
+    stream = FakeStream(shots.return_value)
+    queue, pump = await _manual_stream(preview, head, shots, stream)
+    try:
+        await next_record(queue)
+        await stream.events.put(PointerEvent("move", .5, .5, time.time() - 0.5, 0.0))
+        await asyncio.sleep(0.3)
+        assert not stream.watching and queue.empty()
+    finally:
+        pump.cancel()
+        await preview.control_async(head, "topic", "delivery", {"action": "release"}, control=CONTROL)
 
 
 @async_test
@@ -1118,6 +1276,61 @@ async def test_release_waits_for_input(head, shots, send_input, activate):
     assert await action == {"applied": True}
     assert await release == {"owner": "ai"}
     assert browser_control.wait_for_browser("chief")
+
+
+def decode_record(data: bytes):
+    import json
+    import struct
+
+    size = struct.unpack(">I", data[:4])[0]
+    header = json.loads(data[4:4 + size])
+    length = struct.unpack(">I", data[4 + size:8 + size])[0]
+    assert len(data) == 8 + size + length
+    return header, data[8 + size:]
+
+
+@async_test
+async def test_stream_negotiation_and_single_connection(hermes_home, shots, monkeypatch):
+    """AC-11a: 새 Accept만 이진 레코드, 옛 NDJSON·JSON은 JSON 단건. 화면 크기 헤더 검사, 연결 하나, 종료 때 정리."""
+    from harness import MOUNT_PREFIX, SseStream
+    from hejo_app.head.browser_stream import MEDIA_TYPE
+
+    shots.return_value = replace(VIEW, loader_id="doc", focus=(("frame",), "element", {"clientWidth": 800,
+                                                                                        "clientHeight": 600}))
+    made = []
+
+    def factory(*, small=False):
+        made.append(FakeStream(shots.return_value, small=small))
+        return made[-1]
+
+    monkeypatch.setattr(browser_cdp, "PreviewStream", factory)
+    async with make_env(hermes_home) as env:
+        preview = env.runtime.service.head.browser_preview
+        preview._owner = lambda *_: ("chief", "topic", "delivery")
+        for accept in ("application/x-ndjson", "application/json"):
+            response = await env.request("GET", BASE, headers={"Accept": accept, "X-Hejo-Screen-Size": "huge"})
+            assert response.status_code == 200 and response.headers["content-type"] == "application/json"
+            assert response.json()["frame"] == FRAME and response.json()["frame_id"]
+        for size in ("huge", "SMALL", ""):
+            response = await env.request("GET", BASE, headers={"Accept": MEDIA_TYPE, "X-Hejo-Screen-Size": size})
+            assert response.status_code == 400 and response.json()["error"]["code"] == "invalid_request"
+        assert not made
+        headers = {"Accept": MEDIA_TYPE, "X-Hejo-Screen-Size": "small"}
+        async with SseStream(env.app, MOUNT_PREFIX + BASE, headers=headers) as stream:
+            assert stream.status == 200 and stream.response_headers["content-type"] == MEDIA_TYPE
+            assert stream.response_headers["cache-control"] == "no-store"
+            header, body = decode_record((await stream._next_message())["body"])
+            assert header["kind"] == "verified" and header["image"] == "jpeg" and body == JPEG
+            assert set(header) == {"kind", "image", "profile", "frame_id", "width", "height"}
+            assert made[0].small
+            await made[0].events.put(moved(1))
+            header, body = decode_record((await stream._next_message())["body"])
+            assert header == {"kind": "display", "image": "jpeg", "profile": "chief", "width": 800, "height": 600}
+            # 연속 전송은 화면마다 하나다. 겹치면 기존과 같은 409다.
+            async with SseStream(env.app, MOUNT_PREFIX + BASE, headers=headers) as duplicate:
+                assert duplicate.status == 409
+        await asyncio.sleep(0.05)
+        assert made[0].closed >= 1 and not preview._streams
 
 
 @async_test

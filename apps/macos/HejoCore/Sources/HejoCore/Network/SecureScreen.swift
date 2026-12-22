@@ -71,61 +71,122 @@ public enum SecureScreenState: Sendable, Equatable, CustomStringConvertible, Cus
         init(stringLiteral value: String) { self.stringValue = value }
     }
 
+    /// 그림 검사 전의 응답. 레코드 헤더(`kind`·`image`)와 단건 JSON(`png`)을 함께 읽는다.
     private struct Response: Decodable {
-        let state: SecureScreenState
+        enum Parsed {
+            case skip
+            case state(SecureScreenState)
+            case picture(frameID: String?, width: Double, height: Double, origin: String,
+                         png: Data?, image: ScreenImageFormat?, scroll: ScreenScroll?)
+        }
+
+        let kind: String?
+        let parsed: Parsed
 
         init(from decoder: Decoder) throws {
             let fields = try decoder.container(keyedBy: Key.self)
             let invalid = HejoError.decoding("전용 인증 화면 형식 오류")
-            let kind = fields.contains("state") ? try fields.decode(String.self, forKey: "state") : nil
-            if kind == "waiting" {
-                guard fields.allKeys.count == 1 else { throw invalid }
-                state = .waiting
+            kind = fields.contains("kind") ? try fields.decode(String.self, forKey: "kind") : nil
+            if kind == "pointer" || (kind != nil && !["state", "display", "verified"].contains(kind)) {
+                // 도움 화면에는 포인터를 싣지 않는다. 모르는 종류도 버린다.
+                parsed = .skip
+                return
+            }
+            // 레코드의 kind는 세지 않고 image는 단건의 png 자리를 대신한다.
+            let count = fields.allKeys.count - (kind == nil ? 0 : 1)
+            let state = fields.contains("state") ? try fields.decode(String.self, forKey: "state") : nil
+            if kind == "state" && count == 0 {
+                // 내용 없는 연결 확인.
+                parsed = .skip
+                return
+            }
+            guard kind == nil || (kind == "state") == (state == "waiting" || state == "confirm") else { throw invalid }
+            if state == "waiting" {
+                guard count == 1 else { throw invalid }
+                parsed = .state(.waiting)
                 return
             }
             let origin = try fields.decode(String.self, forKey: "origin")
             guard validDocumentOrigin(origin) else { throw invalid }
-            if kind == "confirm" {
-                guard fields.allKeys.count == 3 else { throw invalid }
+            if state == "confirm" {
+                guard count == 3 else { throw invalid }
                 let id = try fields.decode(String.self, forKey: "confirmation_id")
                 guard SecureScreenFrame.validID(id) else { throw invalid }
-                state = .confirm(origin: origin, confirmationID: id)
+                parsed = .state(.confirm(origin: origin, confirmationID: id))
                 return
             }
             let scroll = try ScreenScroll.decode(decoder)
-            guard fields.allKeys.count == (scroll == nil ? 5 : 7),
-                  kind == nil || (kind == "preview" && scroll == nil) else { throw invalid }
+            // 단건 표시 전용 화면은 스크롤 쌍을 받지 않는다. 레코드의 display는 state 없이 와도 받는다.
+            let preview = state == "preview" || (kind == "display" && state == nil)
+            guard state == nil || state == "preview",
+                  count == (scroll == nil ? 5 : 7) - (kind == "display" && state == nil ? 1 : 0),
+                  kind == nil ? (!preview || scroll == nil) : (kind == "display") == preview
+            else { throw invalid }
             let id: String?
-            if kind == nil {
+            if preview {
+                id = nil
+            } else {
                 let frameID = try fields.decode(String.self, forKey: "frame_id")
                 guard SecureScreenFrame.validID(frameID) else { throw invalid }
                 id = frameID
-            } else {
-                id = nil
             }
             let width = try fields.decode(Double.self, forKey: "width")
             let height = try fields.decode(Double.self, forKey: "height")
-            let png = try fields.decode(Data.self, forKey: "png")
-            guard let preview = SecureScreenPreview.decode(png, width: width, height: height, origin: origin)
-            else { throw invalid }
-            if let id {
-                state = .frame(SecureScreenFrame(frameID: id, preview: preview, scroll: scroll))
+            if kind == nil {
+                parsed = .picture(frameID: id, width: width, height: height, origin: origin,
+                                  png: try fields.decode(Data.self, forKey: "png"), image: .png, scroll: scroll)
             } else {
-                state = .preview(preview)
+                guard let image = ScreenImageFormat(rawValue: try fields.decode(String.self, forKey: "image"))
+                else { throw invalid }
+                parsed = .picture(frameID: id, width: width, height: height, origin: origin,
+                                  png: nil, image: image, scroll: scroll)
             }
         }
     }
 
-    fileprivate static let maxBytes = 32 * 1024 * 1024
+    static let maxBytes = 32 * 1024 * 1024
 
+    /// 단건 조회의 JSON을 읽는다.
     fileprivate static func decode(_ body: Data, allowsScroll: Bool) throws -> Self {
-        guard body.count <= maxBytes, let response = try? JSONDecoder().decode(Response.self, from: body) else {
+        guard body.count <= maxBytes, case .ready(let state, _) = try item(body, nil, allowsScroll: allowsScroll) else {
             throw HejoError.decoding("전용 인증 화면 형식 오류")
         }
-        if !allowsScroll, case .frame(let frame) = response.state, frame.scrollID != nil {
-            throw HejoError.decoding("스크롤이 허용되지 않은 화면")
+        return state
+    }
+
+    /// 레코드 하나(또는 구 서버의 JSON 단건)를 해석한다. 표시 전용 그림은 꺼낼 때 그림을 검사한다.
+    static func item(_ header: Data, _ body: Data?, allowsScroll: Bool) throws -> ScreenItem<Self> {
+        let invalid = HejoError.decoding("전용 인증 화면 형식 오류")
+        guard let response = try? JSONDecoder().decode(Response.self, from: header) else { throw invalid }
+        let picture = response.kind == "display" || response.kind == "verified"
+        // 단건은 본문이 없고(nil), 레코드는 그림 종류에만 비지 않은 본문이 있다.
+        if response.kind == nil {
+            guard body == nil else { throw invalid }
+        } else {
+            guard let body, picture == !body.isEmpty else { throw invalid }
         }
-        return response.state
+        switch response.parsed {
+        case .skip:
+            return .skip
+        case .state(let state):
+            return .ready(state, .state)
+        case let .picture(frameID, width, height, origin, png, image, scroll):
+            if !allowsScroll, scroll != nil { throw HejoError.decoding("스크롤이 허용되지 않은 화면") }
+            guard let data = body ?? png, let image else { throw invalid }
+            guard let frameID else {
+                let make: @Sendable () throws -> Self = {
+                    guard let preview = SecureScreenPreview.decode(data, format: image, width: width, height: height,
+                                                                   origin: origin, scroll: scroll)
+                    else { throw invalid }
+                    return .preview(preview)
+                }
+                return response.kind == nil ? .ready(try make(), .display) : .display(make)
+            }
+            guard let preview = SecureScreenPreview.decode(data, format: image, width: width, height: height,
+                                                           origin: origin, scroll: nil)
+            else { throw invalid }
+            return .ready(.frame(SecureScreenFrame(frameID: frameID, preview: preview, scroll: scroll)), .verified)
+        }
     }
 }
 
@@ -136,7 +197,10 @@ public struct SecureScreenFrame: Sendable, Equatable, CustomStringConvertible, C
     let scroll: ScreenScroll?
     public var scrollID: String? { scroll?.id }
     public var scrollSeq: Int? { scroll?.seq }
-    public var png: Data { preview.png }
+    /// 그림 바이트. 이름은 호환을 위해 유지하며 형식은 `imageFormat`이다.
+    public var png: Data { preview.image }
+    public var image: Data { preview.image }
+    public var imageFormat: ScreenImageFormat { preview.imageFormat }
     public var width: Int { preview.width }
     public var height: Int { preview.height }
     public var origin: String { preview.origin }
@@ -151,11 +215,19 @@ public struct SecureScreenFrame: Sendable, Equatable, CustomStringConvertible, C
 }
 
 /// 입력 권한 없이 표시할 수 있는 검증된 인증 화면. 메모리에서만 다룬다.
+/// 연속 전송의 표시 전용 그림은 JPEG일 수 있고 스크롤 순번을 가질 수 있다(입력 권한은 주지 않는다).
 public struct SecureScreenPreview: Sendable, Equatable, CustomStringConvertible, CustomReflectable {
-    public let png: Data
+    /// 그림 바이트(PNG 또는 JPEG, `imageFormat`).
+    public let image: Data
+    public let imageFormat: ScreenImageFormat
     public let width: Int
     public let height: Int
     public let origin: String
+    let scroll: ScreenScroll?
+    /// 그림 바이트. 이름은 호환을 위해 유지하며 연속 전송에서는 JPEG가 담길 수 있다(`imageFormat`).
+    public var png: Data { image }
+    public var scrollID: String? { scroll?.id }
+    public var scrollSeq: Int? { scroll?.seq }
 
     public var description: String { "SecureScreenPreview" }
     public var customMirror: Mirror { Mirror(self, children: [:]) }
@@ -163,17 +235,37 @@ public struct SecureScreenPreview: Sendable, Equatable, CustomStringConvertible,
     // 디코딩 전에 앱이 다룰 이미지와 픽셀 메모리에 상한을 둔다.
     private static let maxPixels = 8192 * 4320
 
-    fileprivate static func decode(_ png: Data, width: Double, height: Double, origin: String) -> Self? {
-        guard let size = SecureInputPNG.size(png),
-              size.width <= maxPixels / size.height,
-              width == Double(size.width), height == Double(size.height),
-              png.suffix(12).elementsEqual([0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130]),
-              let source = CGImageSourceCreateWithData(png as CFData, nil),
-              CGImageSourceGetCount(source) == 1,
+    fileprivate static func decode(
+        _ data: Data, format: ScreenImageFormat, width: Double, height: Double, origin: String, scroll: ScreenScroll?
+    ) -> Self? {
+        let size: (width: Int, height: Int)
+        let type: String
+        switch format {
+        case .png:
+            guard let found = SecureInputPNG.size(data),
+                  data.suffix(12).elementsEqual([0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130]) else { return nil }
+            size = found
+            type = "public.png"
+        case .jpeg:
+            guard data.starts(with: [0xff, 0xd8, 0xff]), data.suffix(2).elementsEqual([0xff, 0xd9]),
+                  let header = CGImageSourceCreateWithData(data as CFData, nil),
+                  let properties = CGImageSourceCopyPropertiesAtIndex(header, 0, nil) as? [CFString: Any],
+                  let pixelWidth = properties[kCGImagePropertyPixelWidth] as? Int,
+                  let pixelHeight = properties[kCGImagePropertyPixelHeight] as? Int,
+                  pixelWidth > 0, pixelHeight > 0 else { return nil }
+            size = (pixelWidth, pixelHeight)
+            type = "public.jpeg"
+        }
+        // 표시 전용 JPEG의 헤더 크기는 CSS 보이는 영역이라 화면 배율에 따라 픽셀 크기와 다를 수 있다.
+        // 그림 배치와 입력 좌표는 그림 자체의 픽셀 크기와 비율로 계산하므로 JPEG는 그림의 크기를 쓴다.
+        guard size.width <= maxPixels / size.height,
+              format == .jpeg || (width == Double(size.width) && height == Double(size.height)),
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              CGImageSourceGetCount(source) == 1, (CGImageSourceGetType(source) as String?) == type,
               let image = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCache: false] as CFDictionary),
               CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete,
               image.width == size.width, image.height == size.height else { return nil }
-        return Self(png: png, width: size.width, height: size.height, origin: origin)
+        return Self(image: data, imageFormat: format, width: size.width, height: size.height, origin: origin, scroll: scroll)
     }
 }
 
@@ -191,11 +283,14 @@ extension PluginClient {
         return try SecureScreenState.decode(body, allowsScroll: false)
     }
 
+    /// 화면 연속 전송. 표시 전용 그림은 `.preview`, 확인된 그림은 `.frame`, 상태는 기존 해석 그대로다.
+    /// 느린 수신자에게는 표시 전용 그림을 최신 한 장만 남긴다. 포인터와 내용 없는 연결 확인은 전달하지 않는다.
     public func secureScreenStream(
         id: String, control: SecureScreenControl
     ) async throws -> AsyncThrowingStream<SecureScreenState, Error> {
         try await screenStream(path: screenPath(id), proof: control.header(for: id),
-                               maxBytes: SecureScreenState.maxBytes, decode: SecureScreenState.decode)
+                               maxBytes: SecureScreenState.maxBytes, maxBody: SecureScreenState.maxBytes,
+                               decode: SecureScreenState.item)
     }
 
     public func approveSecureScreen(id: String, confirmationID: String, control: SecureScreenControl) async throws {
