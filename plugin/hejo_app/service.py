@@ -23,7 +23,7 @@ from typing import Any, AsyncIterator, Callable
 import logging
 
 from . import attachments as attachments_mod, errors, format_guide, pages, routing, settings as settings_mod, status, topic_title, workspace as workspace_mod
-from . import agent_photo, builtin_space, finance_guide, finance_lead, finance_space, hire_template, toolset_guide
+from . import agent_photo, builtin_space, finance_guide, finance_lead, finance_space, hire_template, toolset_guide, voice_guide
 from .finance_store import state_for
 from .announce import Announcer
 from .customer_channel import mark_deleted_messages
@@ -44,6 +44,7 @@ from .constants import (
     CLIENT_MESSAGE_TTL_SECONDS,
     CUSTOMER_CHANNEL_SOURCES,
     FINANCE_PROJECT_KIND,
+    HEAD_PROJECT_KIND,
     HEAD_TOOLSET,
     HIRE_PROFILE,
     MEMBERS_ADD_MAX,
@@ -1028,8 +1029,9 @@ class Service:
         topic = self._topic_row(topic_id)
         project = self._project_row(topic["project_id"])
         body = _require_object(body)
-        _only_fields(body, {"text", "to", "client_message_id", "attachments", "mode", "finance_context"})
+        _only_fields(body, {"text", "to", "client_message_id", "attachments", "mode", "finance_context", "voice"})
         finance_context = finance_guide.parse(body, finance_project=project["kind"] == FINANCE_PROJECT_KIND)
+        voice = voice_guide.parse(body, head_project=project["kind"] == HEAD_PROJECT_KIND)
         text = _text_field(body, "text", SEND_TEXT_MAX_CHARS)
         to = _profile_list(body, "to") if "to" in body else []
         client_message_id = _client_message_id(body)
@@ -1055,11 +1057,16 @@ class Service:
                 return json.loads(saved["response"])  # 처음 응답 그대로. 아무것도 새로 만들지 않고 이벤트도 내지 않는다.
         if topic["archived"]:
             raise errors.ApiError(409, "topic_archived", "보관된 주제에는 메시지를 보낼 수 없습니다.")
+        head = self.head.scope.head() if voice is not None and self.head is not None else ""
+        if voice is not None and (not head or to not in ([], [head])):  # 멤버 검사보다 먼저: 다른 직원이면 400이다(계약 6절)
+            raise voice_guide.wrong_target()
         self._attachment_rows(topic_id, attachment_ids)
         recipients, rule = routing.resolve_recipients(self.store, topic, project, to)  # 실패하면 아무것도 저장하지 않는다
+        if voice is not None and recipients != [head]:
+            raise voice_guide.wrong_target()
         with self.store.txn():  # 사용자 메시지 한 줄 + 수신자마다 전달 한 줄 + (주제, 직원) 세션 행: 한 트랜잭션
             message_id, delivery_ids = self._insert_user_message(
-                topic_id, project["id"], text, recipients, attachment_ids, mode, now, finance_context=finance_context)
+                topic_id, project["id"], text, recipients, attachment_ids, mode, now, finance_context=finance_context, voice=voice)
             response = self._message_response(message_id, delivery_ids, rule)
             if client_message_id is not None:
                 self.store.run(
@@ -1076,19 +1083,21 @@ class Service:
     def _insert_user_message(
         self, topic_id: str, project_id: str, text: str, recipients: list[str], attachment_ids: list[str], mode: str, now: str,
         *, finance_context: str | None = None, head_route: str | None = None, head_brief: str | None = None,
+        voice: str | None = None,
     ) -> tuple[str, list[str]]:
         """사용자 메시지 한 줄 + 수신자마다 (주제, 직원) 세션 행과 전달 한 줄을 만든다(부르는 쪽의 트랜잭션 안, 메시지 전송·주제 시작 공통).
         `finance_context`는 검사를 마친 금융 화면 맥락(JSON 문자열)이며 전달의 맥락으로만 쓰인다(리소스에는 나타나지 않는다).
         `head_route`(JSON)·`head_brief`는 헤드가 연결한 글에만 있다: 앞은 리소스의 `route`, 뒤는 전달에만 붙는 브리핑이다.
+        `voice`는 검사를 마친 음성 표시(JSON)다: 리소스에는 `route`만 나타나고 `context`는 전달의 맥락으로만 쓰인다.
         (메시지 id, 전달 id들)을 돌려준다."""
         message_id = new_id("message")
         delivery_ids: list[str] = []
         seq = int(self.store.scalar("SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE topic_id = ?", (topic_id,)))
         self.store.run(
             "INSERT INTO messages(id, topic_id, seq, author_kind, text, state, recipients, created_at, completed_at, attachment_ids, "
-            "finance_context, head_route, head_brief) VALUES (?, ?, ?, 'user', ?, 'completed', ?, ?, ?, ?, ?, ?, ?)",
+            "finance_context, head_route, head_brief, voice) VALUES (?, ?, ?, 'user', ?, 'completed', ?, ?, ?, ?, ?, ?, ?, ?)",
             (message_id, topic_id, seq, text, json.dumps(recipients), now, now, json.dumps(attachment_ids) if attachment_ids else None,
-             finance_context, head_route, head_brief),
+             finance_context, head_route, head_brief, voice),
         )
         for profile in recipients:
             self.store.run(

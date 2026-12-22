@@ -378,6 +378,66 @@ def check_device(api: Api, report: Report, pid: str, employee: str, toolsets: li
         api.call("POST", "/device", {"action": "close", "channel": channel})
 
 
+def _version(text: Any) -> tuple[int, ...]:
+    parts = str(text or "").lstrip("vV").split("+")[0].split("-")[0].split(".")
+    return tuple(int(p) for p in parts[:3]) if len(parts) >= 3 and all(p.isdigit() for p in parts[:3]) else ()
+
+
+def check_voice(api: Api, report: Report, employee: str) -> None:
+    """헤드 음성대화: 음성 턴의 모델, 재시작 없는 설정 반영, 프로필마다 다른 계정 방식, 되돌리기(T-09).
+    실제 통화는 열지 않는다. 세션 요청도 보내지 않는다."""
+    version = ((api.call("GET", "/health")[1] or {}).get("hermes") or {}).get("version")
+    if _version(version) < (1, 0, 4):
+        report.add(True, "헤드 음성대화 선택 표면", "미지원. Hermes 1.0.4 미만이거나 버전 미확인", always=True)
+        return
+    status, head = api.call("GET", "/head")
+    status, head = api.call("PUT", "/head", {"profile": employee, "revision": (head or {}).get("revision", 0)})
+    if not report.add(status == 200 and bool((head or {}).get("project_id")), "음성: 헤드 지정", f"HTTP {status}"):
+        return
+
+    def live(profile: str) -> dict[str, Any]:
+        code, data = api.call("GET", "/api/audio/voice-live/status", query={"profile": profile})
+        return ((data or {}).get("engines") or {}).get("gpt-live") or {} if code == 200 else {}
+
+    status, before = api.call("GET", "/head/voice")
+    report.add(status == 200 and (before or {}).get("auth") == "auto" and before.get("ready") is False, "음성: 켜기 전 상태", f"HTTP {status}")
+    voice_model = "hejo-fake-voice"
+    status, on = api.call("PUT", "/head/voice", {"model": {"provider": "custom", "id": voice_model}, "voice": "maple",
+                                                 "instructions": "짧게"})
+    if not report.add(status == 200 and (on or {}).get("ready") is True, "음성: 켜기(atomic_config_write)", f"HTTP {status}"):
+        return
+    # 재시작 없이 새 값이 읽히고, 다른 프로필은 그대로다. 로그인이 없으므로 준비된 상태는 아니다.
+    mine, other = live(employee), live("default")
+    report.add(mine.get("auth") == "subscription" and mine.get("available") is False and mine.get("voice") == "maple",
+               "음성: 상태가 헤드 프로필의 새 값을 읽음(재시작 없음)", f"auth={mine.get('auth')} available={mine.get('available')}")
+    report.add(other.get("auth") == "auto", "음성: 다른 프로필의 계정 방식은 그대로", f"auth={other.get('auth')}")
+    status, topic = api.call("POST", f"/projects/{head['project_id']}/topics", {"title": "음성대화 검사"})
+    if not report.add(status == 201, "음성: 관제실 주제", f"HTTP {status}"):
+        return
+    path = f"/topics/{topic['id']}/messages"
+
+    def ask(voice: dict[str, Any] | None) -> str:
+        code, sent = api.call("POST", path, {"text": "어느 모델이야 [[model]]", "to": [employee], **({"voice": voice} if voice else {})})
+        if code != 201:
+            return f"HTTP {code}"
+        delivery = sent["deliveries"][0]["id"]
+        reply = wait_until(lambda: completed_reply((api.call("GET", path)[1] or {}).get("items", []), delivery), 120)
+        return ((reply or {}).get("text") or "답 없음").strip()
+
+    plain, fast, deep, again = ask(None), ask({"route": "fast", "context": "사용자: 안녕"}), ask({"route": "deep"}), ask(None)
+    main = plain.split(" ")[0]
+    report.add(main.startswith("HEJO_MODEL=") and main != f"HEJO_MODEL={voice_model}", "음성: 글 전달은 헤드의 원래 모델", plain)
+    report.add(fast.split(" ")[0] == f"HEJO_MODEL={voice_model}", "음성: 빠른 답은 음성 모델(prompt.submit voice_turn)", fast, always=True)
+    report.add(fast.split(" ")[1:] != plain.split(" ")[1:], "음성: 빠른 답은 헤드의 추론 설정을 쓰지 않음", f"글 {plain} / 빠른 답 {fast}")
+    report.add(deep == plain, "음성: 고급 답은 헤드의 원래 모델·추론", deep, always=True)
+    report.add(again == plain, "음성: 다음 글 전달은 원래 모델로 돌아옴", again)
+    status, off = api.call("DELETE", "/head/voice")
+    restored = (off or {}).get("voice") or {}
+    report.add(status == 200 and restored.get("auth") == "auto" and restored.get("model") is None and restored.get("restorable") is False,
+               "음성: 끄기로 켜기 전 값 복귀", f"HTTP {status}")
+    report.add(live(employee).get("auth") == "auto", "음성: 되돌린 값을 Hermes가 기본값으로 읽음", f"auth={live(employee).get('auth')}")
+
+
 def run_scenario(api: Api, report: Report, seed_cmd: list[str] | None, workspace: Path, employee: str) -> None:
     status, health = api.call("GET", "/health")
     report.add(status == 200 and isinstance(health, dict), "마운트 /health", f"HTTP {status}")
@@ -529,6 +589,7 @@ def run_scenario(api: Api, report: Report, seed_cmd: list[str] | None, workspace
                 m.get("author_kind") != "user" and m.get("state") == "completed" and not m.get("card") and m.get("seq", 0) > 2
                 for m in (p or {}).get("items", [])))(*api.call("GET", f"/topics/{topic['id']}/messages", query={"limit": "50"})), 90)
             report.add(bool(ok), "고객 세션 이어 쓰기(뿌리 id session.resume)", f"HTTP {status}")
+    check_voice(api, report, employee)
     status, health = api.call("GET", "/health")
     hermes = (health or {}).get("hermes") if isinstance(health, dict) else None
     report.add(status == 200 and isinstance(hermes, dict) and hermes.get("status") == "ok", "/health hermes.status == ok",

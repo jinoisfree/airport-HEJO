@@ -219,11 +219,14 @@ class GatewayRunner:
                 refs.append(ref)
         return refs, images
 
-    async def _submit(self, profile: str, session_id: str, delivery_id: str, text: str, attachments: tuple[RunnerAttachment, ...]) -> Any:
+    async def _submit(self, profile: str, session_id: str, delivery_id: str, text: str, attachments: tuple[RunnerAttachment, ...],
+                      voice_turn: bool = False) -> Any:
         refs, images = await self._upload(profile, session_id, attachments) if attachments else ([], [])
         params: dict[str, Any] = {"session_id": session_id, "text": "\n".join([*refs, text]) if refs else text, "submission_id": delivery_id}
         if images:
             params["attachments"] = images
+        if voice_turn:  # 이 턴만 Hermes의 음성용 모델로 답한다(계약 1.5절). 아니면 키를 보내지 않는다
+            params["voice_turn"] = True
         return await self.pool.rpc(profile, "prompt.submit", params)
 
     # -- 턴 --------------------------------------------------------------------------------------------------------
@@ -280,7 +283,8 @@ class GatewayRunner:
                 search = SearchEvidence(request, state)
             submitted = True
             try:
-                receipt = await self.pool.wait(self._submit(profile, state.effective_id, request.delivery_id, text, request.attachments))
+                receipt = await self.pool.wait(self._submit(profile, state.effective_id, request.delivery_id, text, request.attachments,
+                                                            request.voice_turn))
             except HermesError:
                 submitted = False
                 raise

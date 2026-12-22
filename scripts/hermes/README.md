@@ -83,7 +83,7 @@ bash scripts/hermes/check-compat.sh --hermes-ref v1.0.6 --learning --report <저
   4. HEJO 시나리오(`check_compat.py scenario`, HEJO REST·비밀번호 로그인): 고용·직원 목록·프로젝트·주제 시작·스트리밍·도구 활동·허락·질문·끼워 넣기·중단·설정·
      모델 목록·작업 폴더 이동·압축·첨부·컨텍스트·직원 설정 읽기/쓰기·툴셋·스킬·직원 기본 모델(비싼 모델 확인)·
      직원 사진(무작위 접근값·봉인값으로 저장·조회·교체·삭제, 없는 직원 `404 profile_not_found`, 잘못된 입력 `400 invalid_value`)·고객 세션(공개 저장 API로 만든 압축 계보 2구간 씨앗,
-     `compat_seed.py`) 발견·가져오기·이어 쓰기·`/health`의 `hermes.status == ok`.
+     `compat_seed.py`) 발견·가져오기·이어 쓰기·헤드 음성대화 설정과 음성 턴의 모델(실제 통화는 열지 않는다. Hermes 1.0.4 미만이면 '미지원'으로 적고 통과)·`/health`의 `hermes.status == ok`.
   5. `hermes plugins validate`(종료 0, 비공개 import 경고 0건, core override 지적 0건).
   6. 외부 호출: 프록시를 닫힌 루프백 포트로 돌려 막고, 게이트웨이 프로세스의 루프백 밖 연결을 `lsof`로 2초마다 기록한다(0건이어야 통과).
 - 보고서는 항목마다 `PASS|FAIL <항목>: <이유>`이고 비밀·토큰·실제 경로는 쓰지 않는다. 하나라도 실패하면 종료 1, 사용법 오류는 2. 임시 폴더와 프로세스는 `trap`으로 지운다.

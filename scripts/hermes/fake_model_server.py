@@ -12,6 +12,7 @@
   아니면 대행 도구 `tool_call`로, 그 결과를 받은 다음 응답은 항상 `tool_call` 대행으로 부른다.
 - `--agent-tools`에서만 HEJO_DELEGATE_10, HEJO_DELEGATE_11, HEJO_CODE_PAIR를 처리한다.
 - `--learning`에서는 복습·기억 도구·일반 대화의 학습 실측 각본만 사용한다.
+- `[[model]]`: 이 요청에 온 모델 이름과 추론 설정을 답 글로 돌려준다(음성 턴의 모델 확인).
 - 그 밖: 짧은 글 한 줄.
 
 금고는 요청 번호로 같은 턴에 한 번 대기하고, 그 밖의 도구 결과에는 마무리 글로 답한다.
@@ -372,6 +373,10 @@ def _plan(body: dict) -> tuple[str, dict]:
     if "[[multi]]" in text:
         return "multi", {"tool": ("clarify", {"questions": [
             {"question": "어느 과일을 담을까요?", "choices": ["사과", "배", "감"], "multi_select": True}]})}
+    if "[[model]]" in text:
+        found = {k: body[k] for k in ("reasoning_effort", "reasoning", "thinking", "think") if k in body}
+        extra = json.dumps(found, sort_keys=True, separators=(",", ":"))
+        return "model", {"text": f"HEJO_MODEL={body.get('model')} REASONING={extra}"}
     if "[[slow]]" in text:
         return "slow", {"text": "천천히 " * SLOW_CHUNKS, "slow": True}
     return "text", {"text": "안녕하세요. 가짜 모델의 답입니다."}

@@ -71,6 +71,7 @@ class TurnRequest:
     text: str
     context_block: str | None = None
     attachments: tuple[RunnerAttachment, ...] = ()
+    voice_turn: bool = False  # 빠른 음성 답(계약 1.5절 **음성 턴**). 참일 때만 `prompt.submit`에 싣는다
 
 
 @dataclass(frozen=True)

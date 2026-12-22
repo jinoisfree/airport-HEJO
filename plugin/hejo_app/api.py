@@ -41,7 +41,8 @@ class HejoRoute(APIRoute):
                                           agent_photo_request, finance, vault, recall_action, get_claude_memory, put_claude_memory,
                                           discover_claude_memory, list_claude_items, get_claude_item, read_attachment_image,
                                           get_head_skills, get_head_usage, list_messages, put_rating, get_rating_summary,
-                                          get_rating_feedback, put_rating_feedback)
+                                          get_rating_feedback, put_rating_feedback,
+                                          get_head_voice, put_head_voice, delete_head_voice)
             try:
                 response = await original(request)
             except errors.ApiError as exc:
@@ -1107,6 +1108,29 @@ async def get_head_proactive(request: Request) -> Response:
 @router.put("/head/proactive", include_in_schema=False)
 async def put_head_proactive(request: Request) -> Response:
     return _ok(_proactive().put(await _body(request)))
+
+
+def _voice():
+    """헤드 음성대화 설정 창구(계약 6절 **헤드 음성대화**)."""
+    from .head.voice_settings import VoiceSettings
+
+    svc = _svc()
+    return VoiceSettings(svc.head, svc.admin, svc.runner)
+
+
+@router.get("/head/voice", include_in_schema=False)
+async def get_head_voice(request: Request) -> Response:
+    return _ok(await asyncio.to_thread(_voice().get))
+
+
+@router.put("/head/voice", include_in_schema=False)
+async def put_head_voice(request: Request) -> Response:
+    return _ok(await asyncio.to_thread(_voice().put, await _body(request)))
+
+
+@router.delete("/head/voice", include_in_schema=False)
+async def delete_head_voice(request: Request) -> Response:
+    return _ok(await asyncio.to_thread(_voice().delete))
 
 
 @router.get("/head/memory", include_in_schema=False)

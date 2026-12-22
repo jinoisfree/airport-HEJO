@@ -169,7 +169,7 @@ def test_worker_gets_one_result_within_the_original_turn(
     runner.vault_relay = VaultRelay()
     runner.vault_requests = env.requests
     request = SimpleNamespace(session=SimpleNamespace(profile="staff", hermes_session_id=session),
-                              delivery_id="d", attachments=(), context_block="", text="test")
+                              delivery_id="d", attachments=(), context_block="", text="test", voice_turn=False)
 
     pending = dict(env.pending, action="approval.pending.v2") if unlock else env.pending
 

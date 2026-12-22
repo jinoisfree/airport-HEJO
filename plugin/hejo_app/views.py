@@ -6,7 +6,7 @@ import json
 import sqlite3
 from typing import TYPE_CHECKING, Any, Callable
 
-from . import attachments as attachments_mod, routing, status
+from . import attachments as attachments_mod, routing, status, voice_guide
 from .store import Store
 
 if TYPE_CHECKING:
@@ -84,6 +84,9 @@ class Views:
             message["route"] = {k: route[k] for k in ("head_profile", "origin_topic_id", "origin_message_id")}
             if route.get("authored") == "head":  # 헤드가 대신 쓴 지시(V7.7). 원문 그대로 넘긴 글에는 키가 없다
                 message["route"]["authored"] = "head"
+        voice_route = voice_guide.route(row["voice"])
+        if voice_route:  # 음성으로 보낸 글과 그 답에만(계약 5절 Message.voice). 저장된 통화 맥락은 내지 않는다
+            message["voice"] = {"route": voice_route}
         if row["author_kind"] == "agent" and row["delivery_id"] and self.head_links is not None:
             delegations = self._delegations(row["delivery_id"], row["topic_id"])
             if delegations:

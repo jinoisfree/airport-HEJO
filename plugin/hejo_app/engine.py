@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from . import attachments, context_attach, document_guide, finance_guide, finance_space, format_guide, ratings, routing, settings as settings_mod, topic_title
+from . import attachments, context_attach, document_guide, finance_guide, finance_space, format_guide, ratings, routing, settings as settings_mod, topic_title, voice_guide
 from .announce import Announcer
 from .constants import ACTIVITIES_MAX, ACTIVITY_CONTEXT_MAX_CHARS, is_browser_tool
 from .events import EventBus
@@ -205,12 +205,15 @@ class Engine:
         """전달을 `running`으로 바꾸고 직원 답 메시지(`streaming`, 본문 비어 있음)를 만든다(계약 10절)."""
         now = self.store.now_ts()
         reply_id = new_id("message")
+        voice = None  # 음성으로 보낸 글의 답에는 `route`만 옮긴다. 보고·깨우기 전달은 그 글의 답이 아니다(9.8절 4번)
+        if not d["head_relay"] and not d["head_wake"]:
+            voice = voice_guide.reply_value(self.store.scalar("SELECT voice FROM messages WHERE id = ?", (d["message_id"],)))
         with self.store.txn():
             seq = int(self.store.scalar("SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE topic_id = ?", (d["topic_id"],)))
             self.store.run(
-                "INSERT INTO messages(id, topic_id, seq, author_kind, author_profile, delivery_id, text, state, created_at) "
-                "VALUES (?, ?, ?, 'agent', ?, ?, '', 'streaming', ?)",
-                (reply_id, d["topic_id"], seq, d["recipient_profile"], d["id"], now),
+                "INSERT INTO messages(id, topic_id, seq, author_kind, author_profile, delivery_id, text, state, created_at, voice) "
+                "VALUES (?, ?, ?, 'agent', ?, ?, '', 'streaming', ?, ?)",
+                (reply_id, d["topic_id"], seq, d["recipient_profile"], d["id"], now, voice),
             )
             self.store.run(
                 "UPDATE deliveries SET state = 'running', started_at = ?, reply_message_id = ? WHERE id = ?",
@@ -333,7 +336,9 @@ class Engine:
         topic_id, profile = d["topic_id"], d["recipient_profile"]
         special = bool(relay_id or wake_id)  # 사용자 글이 턴의 글이 아닌 전달(보고·깨우기)
         self._plans[d["id"]] = plan
-        guide_pending = format_guide.needed(self.store, session)  # 첫 전달(또는 압축 뒤 첫 전달)이고 설정이 켜져 있을 때만
+        voice_route = None if special else voice_guide.route(user_msg["voice"])  # 음성 전달(9.8절). 보고·깨우기에는 쓰지 않는다
+        # 첫 전달(또는 압축 뒤 첫 전달)이고 설정이 켜져 있을 때만. 음성 전달에는 붙이지 않고 표시도 남기지 않는다
+        guide_pending = not voice_route and format_guide.needed(self.store, session)
         # 제목 대기 표시가 있는 주제의 첫 메시지(9.5절). 보고·깨우기 전달은 사용자 글의 첫 전달이 아니므로 제목 안내를 붙이지 않는다
         title_guide = not special and topic_title.guide_needed(self.store, topic_id, user_msg)
         # 금융 공간의 주제: 역할 안내(세션 첫 전달)와 이 사용자 글의 화면 맥락을 맥락 블록 앞에 둔다(9.6절 자리 규칙)
@@ -366,13 +371,16 @@ class Engine:
                                                             message=user_msg)
             if extra:
                 block = extra + "\n\n" + block if block else extra
-        if not customer:
+        if voice_route:  # 공통 작업 안내 대신 음성 블록을 헤드 블록 앞에 둔다(9.8절)
+            block = voice_guide.with_guide(block, user_msg["voice"])
+        elif not customer:
             block = document_guide.with_guide(block)
         is_head = self.head is not None and self.head.scope.head() == profile
         request = TurnRequest(
             session=ref, delivery_id=d["id"], text=relay_text if special else user_msg["text"],
             context_block=format_guide.with_guide(block) if guide_pending else block,
             attachments=() if special else self._runner_attachments(user_msg),
+            voice_turn=voice_route == voice_guide.ROUTE_FAST,
         )
         # 표식 줄을 떼는 기준은 '이 전달을 시작할 때 안내를 붙였는가'다(그 뒤 표시가 지워져도 뗀다, 9.5절 5번 가).
         st = _ReplyStream(topic_id, reply["id"], mark=topic_title.MarkStream() if title_guide else None)

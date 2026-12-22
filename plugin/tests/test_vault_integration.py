@@ -60,7 +60,7 @@ async def test_staff_live_turn_only(scenario):
     runner.vault_requests = Mock()
     runner.vault_requests.staff_turn.return_value = lambda name, live, **kwargs: accepted.append((name, live))
     request = SimpleNamespace(session=SimpleNamespace(profile="mira", hermes_session_id="worker"),
-                              delivery_id="delivery", attachments=(), context_block="", text="test")
+                              delivery_id="delivery", attachments=(), context_block="", text="test", voice_turn=False)
     events = [event async for event in runner.run_turn(request)]
     assert events[-1]["type"] == "completed"
     if scenario == "missing_cursor":
@@ -168,7 +168,7 @@ async def test_disconnect_cannot_complete_vault_turn_from_old_reply(monkeypatch,
 
     runner = GatewayRunner(Pool())
     request = SimpleNamespace(session=SimpleNamespace(profile="mira", hermes_session_id="worker"),
-                              delivery_id="delivery", attachments=(), context_block="", text="test")
+                              delivery_id="delivery", attachments=(), context_block="", text="test", voice_turn=False)
     async with asyncio.timeout(2):
         events = [event async for event in runner.run_turn(request)]
     end, = [event for event in events if event["type"] == "completed"]

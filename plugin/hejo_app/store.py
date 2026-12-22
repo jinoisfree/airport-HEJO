@@ -457,6 +457,7 @@ class Store:
         self._ensure_delivery_tokens()
         self._ensure_delivery_browser_used()
         self._ensure_finance_columns()
+        self._ensure_message_voice()
         self.conn.execute(
             "CREATE TABLE IF NOT EXISTS daily_jobs ("
             "id TEXT PRIMARY KEY, topic_id TEXT NOT NULL REFERENCES topics(id) ON DELETE CASCADE, "
@@ -631,6 +632,19 @@ class Store:
         except sqlite3.Error as exc:
             self.conn.execute("ROLLBACK")
             raise StoreError(f"스키마 이행 실패(금융 총괄 대화 열): {type(exc).__name__}") from exc
+
+    def _ensure_message_voice(self) -> None:
+        """계약 10절 '스키마 4 안의 열 추가(헤드 음성대화)': `messages.voice`(사용자 글은 `{route, context?}`, 그 답은 `{route}` JSON,
+        음성이 아니면 NULL)를 번호를 올리지 않고 더한다. 시작할 때마다 열 유무를 보고 기존 행은 NULL로 읽힌다."""
+        try:
+            self.conn.execute("BEGIN IMMEDIATE")
+            columns = {r["name"] for r in self.conn.execute("PRAGMA table_info(messages)").fetchall()}
+            if "voice" not in columns:
+                self.conn.execute("ALTER TABLE messages ADD COLUMN voice TEXT")
+            self.conn.execute("COMMIT")
+        except sqlite3.Error as exc:
+            self.conn.execute("ROLLBACK")
+            raise StoreError(f"스키마 이행 실패(음성 표시 열): {type(exc).__name__}") from exc
 
     def _ensure_head(self) -> None:
         """계약 10절 '스키마 3 안의 추가(헤드 기억)': 번호를 올리지 않는 표·열 추가. 표는 없을 때만 만들고 열은 유무를 보고 더한다.
