@@ -144,7 +144,91 @@ private func readPhotoExample(_ client: PluginClient, profile: String) async thr
 }
 
 /// `plugin/` 안의 HTTP 예시. 이벤트와 `events.sse`는 아래 별도 시험이 다룬다.
-let pluginCases: [String: ExampleCase] = [
+let pluginCases: [String: ExampleCase] = baseCases.merging(artifactCases) { base, _ in base }
+
+/// 아티팩트(계약 6절 **아티팩트**) 예시 30개.
+private let artifactCases: [String: ExampleCase] = [
+    "artifacts-list-ok.json": .plugin { .model(try await $0.artifacts()) },
+    "artifacts-list-search.json": .plugin { .model(try await $0.artifacts(ArtifactQuery(search: " 권합 ", profiles: ["atlas"]))) },
+    // 모르는 정렬은 타입 있는 인자로 만들 수 없다.
+    "artifacts-list-invalid.json": .plugin(.invalidRequest) {
+        .model(try await $0.core.getJSON(ArtifactPage.self, path: "/artifacts", query: [("sort", "size")]))
+    },
+    "artifacts-get-ok.json": .plugin { .model(try await $0.artifact(id: "art_example_2")) },
+    "artifacts-get-file.json": .plugin { .model(try await $0.artifact(id: "art_example_3")) },
+    "artifacts-get-not-found.json": .plugin(.code(404, "artifact_not_found")) { .model(try await $0.artifact(id: "art_missing")) },
+    "artifacts-patch-ok.json": .plugin { .model(try await $0.updateArtifact(id: "art_example_2", title: "경쟁 분석 요약")) },
+    "artifacts-patch-daily.json": .plugin { .model(try await $0.updateArtifact(id: "art_example_1", daily: true)) },
+    "artifacts-patch-invalid.json": .plugin(.invalidRequest) { .model(try await $0.updateArtifact(id: "art_example_1")) },
+    "artifacts-version-get-ok.json": .plugin { .model(try await $0.artifactContent(id: "art_example_2", version: 1)) },
+    "artifacts-version-get-file.json": .plugin { .model(try await $0.artifactContent(id: "art_example_3", version: 1)) },
+    "artifacts-version-not-found.json": .plugin(.code(404, "artifact_version_not_found")) {
+        .model(try await $0.artifactContent(id: "art_example_1", version: 9))
+    },
+    "artifacts-version-add-ok.json": .plugin {
+        .model(try await $0.addArtifactVersion(id: "art_example_1", baseVersion: 1, edit: .content("사이트,단 수\n가게 A,2단\n가게 B,3단")))
+    },
+    "artifacts-version-revert-ok.json": .plugin {
+        .model(try await $0.addArtifactVersion(id: "art_example_2", baseVersion: 2, edit: .revert(to: 1)))
+    },
+    "artifacts-version-conflict.json": .plugin(.code(409, "artifact_version_conflict")) {
+        .model(try await $0.addArtifactVersion(id: "art_example_2", baseVersion: 1, edit: .content("# 다른 내용")))
+    },
+    "artifacts-version-busy.json": .plugin(.code(409, "artifact_busy")) {
+        .model(try await $0.addArtifactVersion(id: "art_example_1", baseVersion: 1, edit: .content("사이트,단 수\n가게 A,2단\n가게 B,3단")))
+    },
+    "artifacts-file-ok.json": .plugin {
+        let (file, data) = try await $0.artifactFile(id: "art_example_3", version: 1)
+        #expect(data == Data("name,value\r\na,1\r\nb,2\r\n".utf8))
+        return .model(["name": .string(file.name), "mime": .string(file.mime), "size": .number(Double(file.size)),
+                       "data_base64": .string(data.base64EncodedString())] as [String: JSONValue])
+    },
+    "artifacts-file-invalid.json": .plugin(.invalidRequest) {
+        _ = try await $0.artifactFile(id: "art_example_1", version: 1)
+        return .verified
+    },
+    "artifacts-batch-ok.json": .plugin {
+        .model(["ids": try await $0.batchArtifacts(.pin, ids: ["art_example_1", "art_example_3", "art_missing"])])
+    },
+    "artifacts-batch-invalid.json": .plugin(.invalidRequest) {
+        .model(["ids": try await $0.batchArtifacts(.collect, ids: ["art_example_1"])])
+    },
+    "artifacts-collection-create-ok.json": .plugin { .model(try await $0.createArtifactCollection(name: "여행")) },
+    "artifacts-collection-create-invalid.json": .plugin(.invalidRequest) { .model(try await $0.createArtifactCollection(name: "  ")) },
+    "artifacts-collection-patch-ok.json": .plugin {
+        .model(try await $0.renameArtifactCollection(id: "acol_example_1", name: "제안서"))
+    },
+    "artifacts-collection-patch-not-found.json": .plugin(.code(404, "collection_not_found")) {
+        .model(try await $0.renameArtifactCollection(id: "acol_missing", name: "제안서"))
+    },
+    "artifacts-collection-delete-ok.json": .plugin { .model(try await $0.deleteArtifactCollection(id: "acol_example_1")) },
+    "artifacts-collection-delete-not-found.json": .plugin(.code(404, "collection_not_found")) {
+        .model(try await $0.deleteArtifactCollection(id: "acol_missing"))
+    },
+    "messages-list-artifacts.json": .plugin {
+        let page = try await $0.messages(topicID: "topic_example_5", limit: 3)
+        #expect(page.items.map { $0.artifacts?.map(\.slug) } == [nil, ["layout-table"], nil])
+        return .model(page)
+    },
+    "messages-send-artifact-revise.json": .plugin {
+        .model(try await $0.sendMessage(
+            topicID: "topic_example_5", text: "이 부분을 더 짧게 써줘", to: ["mira"],
+            artifactContext: .revise(artifactID: "art_example_2", version: 2, quote: "2단 레이아웃을 권합니다.")))
+    },
+    "messages-send-artifact-unavailable.json": .plugin(.code(409, "artifact_unavailable")) {
+        .model(try await $0.sendMessage(
+            topicID: "topic_example_5", text: "다시 써줘", artifactContext: .revise(artifactID: "art_example_2", version: 2, quote: nil)))
+    },
+    "topics-start-artifact-create.json": .plugin { client in
+        .model(try await rejectedAsHejoError {
+            try await client.startTopic(
+                projectID: "proj_example_3",
+                text: "다음 주 블로그 연재에 쓸 글감 다섯 개를 골라서 각각 한 줄 요약과 참고 자료까지 정리해줘", artifactContext: .create)
+        })
+    },
+]
+
+private let baseCases: [String: ExampleCase] = [
     "device-poll.json": .plugin {
         .model(try await $0.pollDevice(channel: String(repeating: "a", count: 64), profiles: ["atlas"], workspace: "auto"))
     },
@@ -1712,7 +1796,7 @@ struct ContractExampleTests {
         }
     }
 
-    @Test("plugin/ HTTP 예시 350개로 PluginClient 요청·응답 재인코드와 오류 타입 확인")
+    @Test("plugin/ HTTP 예시 380개로 PluginClient 요청·응답 재인코드와 오류 타입 확인")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -1722,7 +1806,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 350)
+        #expect(checked == 380)
     }
 
     @Test("hermes/ 예시 13개를 HermesClient·PluginClient로 재생")
@@ -1741,14 +1825,14 @@ struct ContractExampleTests {
         #expect(checked == 13)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 358 + 이벤트 14 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 388 + 이벤트 14 + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(vaultCases).union(events).union(["events.sse"])
-        #expect(onDisk.count == 373)
+        #expect(onDisk.count == 403)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 14)
-        #expect(pluginCases.count == 350)
+        #expect(pluginCases.count == 380)
         #expect(vaultCases.count == 8)
         #expect(pluginCases.count + vaultCases.count + events.count + 1 == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")
@@ -1781,7 +1865,7 @@ struct ContractExampleTests {
             guard cells.count >= 2, cells[0].hasPrefix("`/") else { continue }
             rows.append((cells[1], String(cells[0].dropFirst().dropLast())))
         }
-        #expect(rows.count == 97, "경로 표 행 수")
+        #expect(rows.count == 107, "경로 표 행 수")
 
         var examples: [(method: String, path: String)] = []
         for name in Array(pluginCases.keys) + vaultCases {

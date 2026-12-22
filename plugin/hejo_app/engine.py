@@ -16,6 +16,9 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 from . import attachments, context_attach, document_guide, finance_guide, finance_space, format_guide, ratings, routing, settings as settings_mod, topic_title
+from .artifacts import files as artifact_files, guide as artifact_guide, intake
+from .artifacts.files import FileBlob, FileRejected
+from .artifacts.repo import ArtifactRepo
 from .announce import Announcer
 from .constants import ACTIVITIES_MAX, ACTIVITY_CONTEXT_MAX_CHARS, is_browser_tool
 from .events import EventBus
@@ -85,6 +88,7 @@ class Engine:
         self._photo_guards: dict[str, tuple[int, Any]] = {}
         self.daily_task: asyncio.Task | None = None
         self.head = None  # `head.Head`(runtime이 넣는다). 없으면 헤드 기억 주입·정리 알림이 없다
+        self.artifacts: ArtifactRepo | None = None  # runtime이 넣는다. 없으면 안내·저장이 없다
 
     def start_daily(self) -> None:
         if self.daily_task is None or self.daily_task.done():
@@ -96,6 +100,11 @@ class Engine:
                 await self.tick_daily()
             except Exception:
                 log.exception("매일 예약 확인 실패")
+            try:
+                if self.artifacts is not None:
+                    self.artifacts.purge()
+            except Exception:
+                log.exception("지운 아티팩트 정리 실패")
             await asyncio.sleep(15)
 
     # -- 작업 관리 ----------------------------------------------------------------------------------------------
@@ -268,10 +277,10 @@ class Engine:
                 cwd=workspace or None,
             )
             hermes_session_id = opened.hermes_session_id
-            # 새 Hermes 세션이면 그 세션 기록에는 서식 안내·금융 역할 안내가 없다 → 표시도 지운다(계약 9.4절 6항 b, 9.6절)
+            # 새 Hermes 세션이면 그 세션 기록에는 서식·금융 역할·아티팩트 안내가 없다 → 표시도 지운다(계약 9.4절 6항 b, 9.6절, 9.8절)
             self.store.run(
-                "UPDATE topic_sessions SET hermes_session_id = ?, cwd = ?, format_guide_sent_at = NULL, finance_guide_sent_at = NULL "
-                "WHERE id = ?", (hermes_session_id, workspace or None, session["id"]))
+                "UPDATE topic_sessions SET hermes_session_id = ?, cwd = ?, format_guide_sent_at = NULL, finance_guide_sent_at = NULL, "
+                "artifact_guide_sent_at = NULL WHERE id = ?", (hermes_session_id, workspace or None, session["id"]))
             if self.head is not None:
                 self.head.reset_session(session["id"])  # 헤드 안내·목차 표시도 같다(9.7절)
             session = self.store.one("SELECT * FROM topic_sessions WHERE id = ?", (session["id"],))
@@ -369,9 +378,22 @@ class Engine:
         if not customer:
             block = document_guide.with_guide(block)
         is_head = self.head is not None and self.head.scope.head() == profile
+        # 아티팩트(9.8절): 안내는 서식 안내 바로 뒤, 요청 블록과 사용자가 고친 판은 맥락 블록의 맨 끝이다.
+        keeps_artifacts = self.artifacts is not None and not (special or customer or finance_topic)
+        artifact_pending = keeps_artifacts and artifact_guide.needed(session)
+        if artifact_pending:
+            workspace = self.store.scalar("SELECT workspace_path FROM projects WHERE id = ?", (topic["project_id"],))
+            block = artifact_guide.with_guide(block, files=bool(workspace))
+        if guide_pending:
+            block = format_guide.with_guide(block)
+        tail = artifact_guide.Tail(None)
+        if keeps_artifacts:
+            tail = artifact_guide.tail(self.artifacts, message_id=user_msg["id"], topic_id=topic_id, profile=profile)
+            if tail.text:
+                block = block + "\n\n" + tail.text if block else tail.text
         request = TurnRequest(
             session=ref, delivery_id=d["id"], text=relay_text if special else user_msg["text"],
-            context_block=format_guide.with_guide(block) if guide_pending else block,
+            context_block=block,
             attachments=() if special else self._runner_attachments(user_msg),
         )
         # 표식 줄을 떼는 기준은 '이 전달을 시작할 때 안내를 붙였는가'다(그 뒤 표시가 지워져도 뗀다, 9.5절 5번 가).
@@ -403,6 +425,10 @@ class Engine:
                         format_guide.mark_sent(self.store, session["id"])
                     if finance_pending:
                         finance_guide.mark_sent(self.store, session["id"])
+                    if artifact_pending:
+                        artifact_guide.mark_sent(self.store, session["id"])
+                    if tail.told:
+                        self.artifacts.mark_told(list(tail.told))
                     if head_plan is not None:
                         self.head.delivered(session["id"], head_plan)
                 if kind == "delta":
@@ -442,7 +468,13 @@ class Engine:
                         if not self._is_open(d["id"]):
                             self._photo_guards.pop(d["id"], None)
                             return
-                    self._on_completed(d, reply, ev, accumulated, plan, photo)
+                    blobs = None
+                    if keeps_artifacts and ev.get("status") == "complete":
+                        blobs = await self._artifact_files(d, topic["project_id"], ev.get("text") or accumulated)
+                        if not self._is_open(d["id"]):  # 파일을 읽는 동안 중단됐다: 읽은 것을 버린다
+                            self._photo_guards.pop(d["id"], None)
+                            return
+                    self._on_completed(d, reply, ev, accumulated, plan, photo, blobs)
                     return
                 # started 등은 직원 답 메시지가 이미 streaming이라 할 일이 없다.
         finally:
@@ -450,6 +482,20 @@ class Engine:
             if aclose is not None:
                 await aclose()
         raise HermesError("Hermes 스트림이 완료 이벤트 없이 끝났습니다.")
+
+    async def _artifact_files(self, d: Any, project_id: str, text: str) -> dict[str, FileBlob | FileRejected]:
+        """답이 가리킨 파일을 작업 스레드에서 읽는다(계약 6절 **아티팩트**의 파일 사본). 가리킨 파일이 없으면 읽지 않는다."""
+        try:
+            fences = intake.file_fences(text)
+            if not fences:
+                return {}
+            cwd = self.store.scalar("SELECT cwd FROM topic_sessions WHERE id = ?", (d["topic_session"],))
+            workspace = self.store.scalar("SELECT workspace_path FROM projects WHERE id = ?", (project_id,))
+            started_at = self.store.scalar("SELECT started_at FROM deliveries WHERE id = ?", (d["id"],))
+            return await asyncio.to_thread(artifact_files.collect, cwd, workspace, fences, started_at)
+        except Exception as exc:  # noqa: BLE001  파일을 못 읽어도 답은 완료한다
+            log.warning("아티팩트 파일을 읽지 못했습니다: %s", type(exc).__name__)
+            return {}
 
     # -- 답 조각·제목 표식 -------------------------------------------------------------------------------------
     def _emit_delta(self, d: Any, st: _ReplyStream, text: str) -> None:
@@ -820,7 +866,7 @@ class Engine:
         attachments.remove_files(self.store, ids)
 
     def _on_completed(self, d: Any, reply: Any, ev: dict[str, Any], accumulated: str, plan: context_attach.ContextPlan,
-                      photo: bytes | None = None) -> None:
+                      photo: bytes | None = None, artifacts: dict[str, FileBlob | FileRejected] | None = None) -> None:
         usage = ev.get("usage") or {}
         self._store_usage(d["topic_session"], usage.get("used"), usage.get("limit"))
         status = ev.get("status")
@@ -828,7 +874,7 @@ class Engine:
         tokens = _turn_tokens(ev.get("tokens"))
         if status == "complete":
             self._finish(d["id"], message_state="completed", delivery_state="done", error_code=None, error_message=None, text=text, plan=plan,
-                         tokens=tokens, photo=photo)
+                         tokens=tokens, photo=photo, artifacts=artifacts)
             if self.head is not None:  # 완료 처리가 끝난 뒤 헤드 기억 정리를 예약한다(헤드 쪽 실패는 완료에 영향이 없다)
                 self.head.completed(d["topic_id"])
         elif status == "interrupted":
@@ -854,11 +900,13 @@ class Engine:
         tokens: int | None = None,
         notify_head: bool = True,
         photo: bytes | None = None,
+        artifacts: dict[str, FileBlob | FileRejected] | None = None,
     ) -> None:
         """전달을 끝낸다: 활동을 닫고, 직원 답 메시지와 전달을 닫고 `message.completed` → `agent.status` → `topic.updated`를 낸다.
 
         끼워 넣은(steer) 전달이 이 답에 붙어 있으면 같은 결과로 함께 닫는다. `tokens`는 완료 이벤트가 알려 준 이 턴의 토큰 수이고
         이 전달 행에만 저장한다(끼워 넣은 전달과 완료 이벤트 없이 닫힌 전달은 NULL, 계약 2절 '턴 토큰 측정').
+        `artifacts`는 답에서 아티팩트를 찾아 저장할 때만 준다(읽어 둔 파일, 없으면 빈 dict).
         """
         self.devices.cancel(delivery_id)
         # 검색 결과 사진은 `_search_photo`가 보호 확인을 마친 것만 받는다(확인 근거가 없으면 붙이지 않는다).
@@ -907,6 +955,9 @@ class Engine:
                 self.store.run("UPDATE topic_sessions SET last_seen_seq = ? WHERE id = ?", (seen, session["id"]))
         if photo and guard is not None:
             self._recheck_photo(d["topic_id"], reply["id"], guard)
+        if artifacts is not None:  # 답 저장과 다른 트랜잭션이라 여기서 실패해도 답은 완료로 남는다
+            intake.record_reply(self.artifacts, topic_id=d["topic_id"], profile=d["recipient_profile"], message_id=reply["id"],
+                                text=final_text, blobs=artifacts)
         self.bus.emit(
             "message.completed",
             {"topic_id": d["topic_id"], "message": self.views.message_by_id(reply["id"]),

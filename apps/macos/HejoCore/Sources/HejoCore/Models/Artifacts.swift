@@ -659,7 +659,6 @@ public enum ArtifactErrorCode: String, Sendable {
 
 extension HejoError {
     public var artifactCode: ArtifactErrorCode? {
-        guard case .http(_, let message) = self, let code = message.code else { return nil }
-        return ArtifactErrorCode(rawValue: code)
+        serverMessage?.code.flatMap(ArtifactErrorCode.init(rawValue:))
     }
 }

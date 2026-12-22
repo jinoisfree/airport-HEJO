@@ -14,7 +14,7 @@ import pytest
 
 from fake_hermes import Approval, Complete, Delta, FakeHermes, Raise
 from finance_agent_util import assign, chat_state
-from harness import async_test, make_env, messages, new_topic, parse_sse, send, wait_for
+from harness import async_test, make_env, messages, new_topic, parse_sse, send, wait_for, without_artifact_guide
 from hejo_app.document_guide import GUIDE_TEXT as COMMON
 from hejo_app import finance_guide, format_guide, topic_title
 from hejo_app.runner import HermesError
@@ -25,7 +25,7 @@ LINE = "[금융 화면] 달 2026-01 · 탭 가계부 · 항목 transaction demo-
 
 
 def blocks(fake: FakeHermes, profile: str = "nova") -> list[str | None]:
-    return [c["context_block"] for c in fake.calls_of("run_turn") if c["profile"] == profile]
+    return [without_artifact_guide(c["context_block"]) for c in fake.calls_of("run_turn") if c["profile"] == profile]
 
 
 async def finance_topic(env, profile: str = "nova") -> tuple[str, str]:

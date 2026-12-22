@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 from fake_hermes import Complete, Delta, FakeHermes
-from harness import async_test, make_env, new_topic, send
+from harness import async_test, make_env, new_topic, send, without_artifact_guide
 from hejo_app.document_guide import GUIDE_TEXT as COMMON
 from hejo_app import constants, format_guide
 from hejo_app.runner import SessionRef, TurnRequest
@@ -62,7 +62,7 @@ async def test_ordinary_topic_with_the_setting_on_still_gets_the_guide_once(herm
         await env.idle()
         await send(env, tid, "둘", ["mira"])
         await env.idle()
-        assert [t["context_block"] for t in turns(env)] == [format_guide.GUIDE_TEXT + "\n\n" + COMMON, COMMON]
+        assert [without_artifact_guide(t["context_block"]) for t in turns(env)] == [format_guide.GUIDE_TEXT + "\n\n" + COMMON, COMMON]
         assert sent_at(env, tid, "mira") is not None
 
 

@@ -25,6 +25,8 @@ import logging
 from . import attachments as attachments_mod, errors, format_guide, pages, routing, settings as settings_mod, status, topic_title, workspace as workspace_mod
 from . import agent_photo, builtin_space, finance_guide, finance_lead, finance_space, hire_template, toolset_guide
 from .finance_store import state_for
+from .artifacts import guide as artifact_guide
+from .artifacts.repo import ArtifactContext, ArtifactRepo
 from .announce import Announcer
 from .customer_channel import mark_deleted_messages
 from .app_release import AppRelease, AppReleases, ReleaseInvalid, valid_build
@@ -236,6 +238,7 @@ class Service:
         self.engine, self.announcer, self.templates, self.clock = engine, announcer, templates, clock
         self.control = NaturalControl()
         self.head = None       # `head.Head`(runtime이 만든 뒤 넣는다). 없으면 헤드 기능 전체가 없다
+        self.artifacts: ArtifactRepo | None = None  # runtime이 만든 뒤 넣는다
         self.head_desk = None  # `head.HeadDesk`
         self.daily_offers = {}
         engine.natural = self.natural
@@ -416,9 +419,17 @@ class Service:
                 if (not fire or not topic or topic["origin"] or topic["archived"]
                         or profile not in routing.project_members(self.store, topic["project_id"])):
                     continue
+                context = None
+                if job["artifact_id"]:  # 매일 새로 만들기: 최신 판을 고쳐 달라는 요청으로 보낸다. 지운 것은 다음 날로 넘긴다
+                    artifact = self.artifacts.row(job["artifact_id"])
+                    if artifact is None or self.artifacts.revise_block(artifact) is not None:
+                        continue
+                    context = ArtifactContext("revise", artifact["id"], artifact["version"])
                 prompt = f"[HEJO 매일 실행 {job['id']}] {job['prompt']}"
                 message, deliveries = self._insert_user_message(
                     topic_id, topic["project_id"], prompt, [profile], [], "queue", format_ts(now))
+                if context is not None:
+                    self.artifacts.add_request(message, topic_id, context)
             self.engine.schedule_after_send(message, deliveries)
         # 승인 화면을 열지 않은 동안에도 기존 예약 점검 주기에 정리한다.
         self.store.expire_vault_history()
@@ -860,7 +871,7 @@ class Service:
         지우고 예외를 다시 올린다(DB는 트랜잭션이 되돌린다). 커밋 뒤에는 어떤 경우에도 전달 실행이 예약된다.
         """
         body = _require_object(body)
-        _only_fields(body, {"text", "to", "attachments", "client_message_id", "finance_context"})
+        _only_fields(body, {"text", "to", "attachments", "client_message_id", "finance_context", "artifact_context"})
         text = _text_field(body, "text", SEND_TEXT_MAX_CHARS)
         to = _profile_list(body, "to") if "to" in body else []
         client_message_id = _client_message_id(body)
@@ -876,6 +887,8 @@ class Service:
         # 프로젝트 확인을 멱등 조회보다 먼저 한다: 없는 프로젝트는 키 모양과 무관하게 404다(만든 프로젝트 id에는 `:`가 없다, ids.py).
         project = self._project_row(project_id)
         finance_context = finance_guide.parse(body, finance_project=project["kind"] == FINANCE_PROJECT_KIND)
+        artifact_context = artifact_guide.parse_context(
+            self.artifacts, body, topic_id=None, excluded=project["kind"] == FINANCE_PROJECT_KIND)
         # 멱등 조회: 24시간 안의 기록이 있으면 처음 응답 그대로(이벤트 없음). 만료된 기록은 없는 것으로 취급한다(지우기는 쓰기 단계에서).
         if client_message_id is not None:
             saved = self.store.scalar("SELECT value FROM meta WHERE key = ?", (_start_key(project["id"], client_message_id),))
@@ -885,6 +898,8 @@ class Service:
                     raise errors.ApiError(409, "topic_deleted", "이 요청으로 만든 주제가 삭제되었습니다.")
                 return record["response"]
         recipients, rule = routing.resolve_recipients(self.store, {"id": None}, project, to)  # 새 주제: 멘션 또는 담당
+        if artifact_context is not None and len(recipients) != 1:
+            raise errors.invalid_request("아티팩트는 직원 한 명에게만 부탁할 수 있습니다.", "to")
         kinds = [_attachment_kind(mime) for _name, mime, _encoded in fields]
         _check_attachment_counts(kinds)
         decoded = [_decode_attachment(encoded) for _name, _mime, encoded in fields]
@@ -906,6 +921,8 @@ class Service:
                     attachments_mod.insert_row(self.store, attachment_id, topic_id, name, mime, len(data), kind)
                 message_id, delivery_ids = self._insert_user_message(
                     topic_id, project["id"], text, recipients, written, "queue", now, finance_context=finance_context)
+                if artifact_context is not None:
+                    self.artifacts.add_request(message_id, topic_id, artifact_context)
                 topic_title.mark_pending(self.store, topic_id)
                 response = {"topic": self.views.topic_by_id(topic_id), **self._message_response(message_id, delivery_ids, rule)}
                 if client_message_id is not None:
@@ -1028,7 +1045,7 @@ class Service:
         topic = self._topic_row(topic_id)
         project = self._project_row(topic["project_id"])
         body = _require_object(body)
-        _only_fields(body, {"text", "to", "client_message_id", "attachments", "mode", "finance_context"})
+        _only_fields(body, {"text", "to", "client_message_id", "attachments", "mode", "finance_context", "artifact_context"})
         finance_context = finance_guide.parse(body, finance_project=project["kind"] == FINANCE_PROJECT_KIND)
         text = _text_field(body, "text", SEND_TEXT_MAX_CHARS)
         to = _profile_list(body, "to") if "to" in body else []
@@ -1055,11 +1072,22 @@ class Service:
                 return json.loads(saved["response"])  # 처음 응답 그대로. 아무것도 새로 만들지 않고 이벤트도 내지 않는다.
         if topic["archived"]:
             raise errors.ApiError(409, "topic_archived", "보관된 주제에는 메시지를 보낼 수 없습니다.")
+        artifact_context = artifact_guide.parse_context(
+            self.artifacts, body, topic_id=topic_id, excluded=format_guide._customer_topic(self.store, topic_id) or project["kind"] == FINANCE_PROJECT_KIND)
+        if artifact_context is not None:  # 고치기는 그 아티팩트를 만든 직원 한 명에게만, 새 전달로 간다(계약 6절 **고치기 맥락**)
+            if mode != "queue":
+                raise errors.invalid_request("artifact_context는 mode: steer와 함께 쓸 수 없습니다.", "mode")
+            owner = self.artifacts.row(artifact_context.artifact_id)["profile"]
+            if to not in ([], [owner]):
+                raise errors.invalid_request("이 아티팩트를 만든 직원에게만 고치기를 부탁할 수 있습니다.", "to")
+            to = [owner]
         self._attachment_rows(topic_id, attachment_ids)
         recipients, rule = routing.resolve_recipients(self.store, topic, project, to)  # 실패하면 아무것도 저장하지 않는다
         with self.store.txn():  # 사용자 메시지 한 줄 + 수신자마다 전달 한 줄 + (주제, 직원) 세션 행: 한 트랜잭션
             message_id, delivery_ids = self._insert_user_message(
                 topic_id, project["id"], text, recipients, attachment_ids, mode, now, finance_context=finance_context)
+            if artifact_context is not None:
+                self.artifacts.add_request(message_id, topic_id, artifact_context)
             response = self._message_response(message_id, delivery_ids, rule)
             if client_message_id is not None:
                 self.store.run(
@@ -1696,6 +1724,7 @@ class Service:
                 self.engine._store_usage(session["id"], result.get("used"), result.get("limit"))
                 format_guide.clear_mark(self.store, session["id"])  # 압축 뒤 첫 전달에 서식 안내를 다시 붙인다
                 finance_guide.clear_mark(self.store, session["id"])  # 금융 역할 안내도 같다(금융 주제가 아니면 쓰이지 않는 표시)
+                artifact_guide.clear_mark(self.store, session["id"])  # 아티팩트 안내도 같다(9.8절)
                 if self.head is not None:
                     self.head.reset_session(session["id"])  # 헤드 안내와 목차 전체도 다시 붙인다(9.7절)
         ctx = await self.context(topic_id, profile)

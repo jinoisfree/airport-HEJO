@@ -10,6 +10,7 @@ from . import attachments as attachments_mod, routing, status
 from .store import Store
 
 if TYPE_CHECKING:
+    from .artifacts.repo import ArtifactRepo
     from .head.types import DelegationLink
 
 
@@ -35,6 +36,7 @@ class Views:
         self.store = store
         # 헤드 답의 위임 줄(계약 5절 `Message.delegations`). 통합 코드가 `relay.links`를 넣는다. 이 파일은 head 표를 읽지 않는다
         self.head_links: Callable[[str], list[DelegationLink]] | None = None
+        self.artifacts: ArtifactRepo | None = None  # runtime이 만든 뒤 넣는다
 
     # -- 메시지·전달 ----------------------------------------------------------------------------------------
     def rated_message(self, row: sqlite3.Row) -> dict[str, Any]:
@@ -88,6 +90,10 @@ class Views:
             delegations = self._delegations(row["delivery_id"], row["topic_id"])
             if delegations:
                 message["delegations"] = delegations
+        if row["author_kind"] == "agent" and row["state"] == "completed" and self.artifacts is not None:
+            saved = self.artifacts.refs(row["id"])
+            if saved:
+                message["artifacts"] = saved
         return message
 
     def _delegations(self, delivery_id: str, topic_id: str | None = None) -> list[dict[str, Any]]:

@@ -3,7 +3,7 @@
 import pytest
 
 from fake_hermes import Complete, Raise
-from harness import async_test, make_env, messages, new_topic, send
+from harness import async_test, make_env, messages, new_topic, send, without_artifact_guide
 from head.test_acceptance_delegation import HEAD, delegate, stage, turns
 from hejo_app.runner import HermesUnavailable
 from stage6_util import ok_message, upload
@@ -23,7 +23,7 @@ async def test_head_delegation_and_report_each_receive_one_guide_before_private_
         first, report = turns(env, HEAD)
         worker, = turns(env, "atlas")
         for turn, marker in ((first, "[HEJO 헤드 안내]"), (worker, "[HEJO 헤드 브리핑]")):
-            block = turn["context_block"]
+            block = without_artifact_guide(turn["context_block"])
             assert block.count(MARKER) == 1
             assert block.startswith("[HEJO 서식 안내]")
             assert block.split("\n\n")[1].startswith(MARKER + "\n")
@@ -56,7 +56,7 @@ async def test_retry_and_followup_keep_document_rules_without_formatting_or_atta
         assert first["text"] == retry["text"] == text
         assert first["attachments"] == retry["attachments"]
         assert [a["name"] for a in retry["attachments"]] == ["table.png"]
-        guide = first["context_block"]
+        guide = without_artifact_guide(first["context_block"])
         assert guide == retry["context_block"] == followup["context_block"]
         assert guide.startswith(MARKER + "\n") and guide.count(MARKER) == 1
         for rule in ("원본과 구조", "부분 수정 기능", "대소문자와 공백", "기존 항목", "하나로 특정되지 않으면 먼저 질문",
@@ -76,7 +76,7 @@ async def test_guide_does_not_consume_the_context_limit(hermes_home):
         await send(env, topic, "확인", ["mira"])
         await env.idle()
         turn, = turns(env, "mira")
-        formatting, guide, context = turn["context_block"].split("\n\n")
+        formatting, guide, context = without_artifact_guide(turn["context_block"]).split("\n\n")
         assert formatting.startswith("[HEJO 서식 안내]") and guide.startswith(MARKER + "\n")
         assert context == ("atlas: " + "가" * 4100)[:4000]
 

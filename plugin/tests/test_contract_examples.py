@@ -37,7 +37,7 @@ EXCLUDED_HTTP = {"events-subscribe.json", "app-release-archive-ok.json"}
 # tab-stop·status-tab·archived-message 409·tab-not-found 404)와 금융 총괄 대화 V7.4의 순증 2개, 헤드·고용 템플릿 V7.5의 43개,
 # 개발실 사진 3개(message-images·image·image-not-found 404), 보낸 사진 읽기 3개(attachments-get-image-ok·not-found 404·not-image 400)를 더했다.
 # Claude 앱 가져오기와 주제·개발실 작업 삭제 및 재전송 예시 7개, 능동 헤드 V7.8의 7개를 더했다(0.8.0 릴리스 통합).
-EXPECTED_HTTP_EXAMPLES = 358  # 기존 탭 연결 대기와 표시 전용 예시 포함
+EXPECTED_HTTP_EXAMPLES = 388  # 기존 탭 연결 대기와 표시 전용 예시, 아티팩트 30개 포함
 # 통합 인증 예시가 쓰는 카드(예시 id → 모드). 그 밖의 secure-input 예시는 기존처럼 sin_example_1 글자 카드다.
 SECURE_EXAMPLE_CARDS = {"secure-input-picture.json": "picture", "secure-input-submit-picture.json": "picture",
                         "secure-input-done.json": "wait", "secure-input-mode-mismatch.json": "wait",
@@ -106,7 +106,7 @@ def test_registered_routes_equal_contract_route_table():
     """라우터가 실제로 등록한 (메서드, 경로)와 계약 4절 경로 표 및 6절 확장 경로가 양방향으로 같다(1단계 C7이 못 잡는 행 삭제 보완)."""
     table = contract_route_table()
     registered = registered_routes()
-    assert len(table) == 97  # 전용 인증 화면 GET·POST 포함
+    assert len(table) == 107  # 전용 인증 화면 GET·POST, 아티팩트 10개 포함
     section = CONTRACT.read_text(encoding="utf-8").split("## 6. 경로별 규칙", 1)[1].split("## 7.", 1)[0]
     extra = {(method, path) for methods, path in re.findall(
         r"^- (GET·PUT|GET|PUT) (/(?:head/usage|head/skills|messages/\{id\}/rating|ratings/summary|ratings/feedback)) ",
@@ -131,6 +131,9 @@ def _expired_cursor(env: Env, example_path: str, reason: str) -> str:
 
 async def _prepare(env: Env, name: str) -> None:
     store = env.runtime.store
+    if name.startswith("artifacts-") or "-artifact" in name:
+        _prepare_artifacts(env, name)
+        return
     if name in {"browser-preview-wheel.json", "browser-preview-control.json", "browser-preview-input.json", "browser-preview-click.json", "browser-preview-keypad.json", "browser-preview-keypad-not-found.json"}:
         # 73차: 예시의 `frm_example_1`을 (topic_example_1, dlv_example_31)에 마지막으로 내준 화면으로 둔다. 화면 주인 판정은 고정하고,
         # 브라우저 누르기는 시험 함수가 바꿔 끼운 대역이 대상 id로 결과를 고른다. `click-stale`은 화면이 없는 상태다.
@@ -354,6 +357,42 @@ async def _prepare(env: Env, name: str) -> None:
         assert sent.status_code == 201
         env.replay_first = sent.json()  # type: ignore[attr-defined]
     env.runtime.announcer.baseline_topic("topic_example_1")
+
+
+def _prepare_artifacts(env: Env, name: str) -> None:
+    """`topic_example_5`의 아티팩트 셋(표 1판, 고정한 문서 2판, 파일 1판)과 묶음 하나, 만드는 중인 요청 하나."""
+    from hejo_app.artifacts.files import FileBlob
+    from hejo_app.artifacts.repo import ArtifactContext, NewVersion
+
+    env.clock.advance(300)  # 예시의 시각 00:05
+    store, repo = env.runtime.store, env.runtime.service.artifacts
+
+    def save(example_id: str, message_id: str, profile: str, item: NewVersion) -> None:
+        assert repo.record(topic_id="topic_example_5", profile=profile, message_id=message_id, items=[item]) == 1
+        with store.txn():  # 예시의 id로 바꾼다. 판은 갓 만든 1판 하나뿐이다
+            store.run("PRAGMA defer_foreign_keys = ON")
+            made = store.scalar("SELECT id FROM artifacts WHERE slug = ?", (item.slug,))
+            for table, column in (("artifacts", "id"), ("artifact_versions", "artifact_id"), ("artifact_blobs", "artifact_id")):
+                store.run(f"UPDATE {table} SET {column} = ? WHERE {column} = ?", (example_id, made))
+
+    save("art_example_1", "msg_example_12", "mira", NewVersion("layout-table", "table", "경쟁 사이트 레이아웃", "", "사이트,단 수\n가게 A,2단"))
+    if name == "messages-list-artifacts.json":
+        return
+    save("art_example_2", "msg_example_12", "mira", NewVersion("summary", "document", "분석 요약", "", "# 정리\n\n아직 정하지 않았습니다."))
+    repo.record(topic_id="topic_example_5", profile="mira", message_id="msg_example_12",
+                items=[NewVersion("summary", "document", "분석 요약", "결론 추가", "# 정리\n\n2단 레이아웃을 권합니다.")])
+    save("art_example_3", "msg_example_13", "atlas", NewVersion(
+        "report", "file", "분석 자료", "", "", FileBlob("report.csv", "text/csv", b"name,value\r\na,1\r\nb,2\r\n")))
+    store.run("INSERT INTO artifact_collections(id, name, created_at) VALUES ('acol_example_1', '제안서 모음', ?)", (store.now_ts(),))
+    for action, extra in (("open", {}), ("pin", {}), ("collect", {"collection_id": "acol_example_1"})):
+        repo.batch({"action": action, "ids": ["art_example_2"], **extra})
+    if name == "messages-send-artifact-unavailable.json":
+        repo.batch({"action": "trash", "ids": ["art_example_2"]})
+    if name.startswith("artifacts-"):  # 전달을 실제로 돌리지 않고 진행 중인 모양만 둔다(전송 예시는 전달이 끝나기를 기다린다)
+        Seeder(env.runtime).delivery("dlv_example_53", "msg_example_53", "topic_example_5", "proj_example_1", "mira", "tsess_example_5a", "running")
+        busy = name == "artifacts-version-busy.json"
+        repo.add_request("msg_example_53", "topic_example_5",
+                         ArtifactContext("revise", "art_example_1", 1) if busy else ArtifactContext("create"))
 
 
 def _prepare_auth_cards(env: Env, name: str) -> None:
@@ -740,6 +779,10 @@ async def replay(name: str, ex: dict[str, Any], tmp_home: Path) -> list[str]:
         if name.startswith("attachments-get-"):  # 고정 자료: contract_world의 att_example_1(screenshot.png, 8바이트 PNG 머리)·att_example_2(파일)
             if response.json() != ex["response"]:
                 problems.append("보낸 사진 읽기 응답이 예시 값과 다르다")
+        if name.startswith("artifacts-") or name == "messages-list-artifacts.json":
+            assert response.headers.get("cache-control") == "no-store" or name.startswith("messages-"), name
+            if ex["status"] < 400 and response.json() != _same_ids(ex["response"], response.json()):
+                problems.append("아티팩트 응답이 예시 값과 다르다")
         if name in {"messages-send-with-attachments.json", "messages-send-replay.json"} and response.status_code == 201:
             if response.json()["message"].get("attachments") != ex["response"]["message"]["attachments"]:
                 problems.append("첨부 메타데이터의 값 또는 순서가 예시와 다르다")
@@ -748,6 +791,17 @@ async def replay(name: str, ex: dict[str, Any], tmp_home: Path) -> list[str]:
         if ex["status"] < 400 or name.startswith("messages-send"):
             await env.idle()  # 전송 예시가 띄운 전달이 끝날 때까지(남기지 않는다)
     return problems
+
+
+def _same_ids(want: Any, got: Any, key: str = "") -> Any:
+    """예시에서 새로 만들어지는 id·커서와 시각만 실제 값으로 바꾼다. 나머지는 값까지 같아야 한다."""
+    if isinstance(want, dict) and isinstance(got, dict) and want.keys() == got.keys():
+        return {k: _same_ids(v, got[k], k) for k, v in want.items()}
+    if isinstance(want, list) and isinstance(got, list) and len(want) == len(got):
+        return [_same_ids(w, g, key) for w, g in zip(want, got)]
+    if key.endswith("_at") and want and got:
+        return got
+    return got if key in ("id", "before") and str(want).startswith(("acol_", "cur_")) and got else want
 
 
 def _with_home(value: Any) -> Any:
