@@ -145,7 +145,7 @@ struct ChatBoardingPass: View {
                     .buttonStyle(.hejo)
                     .help("금고 및 잠금 요청").accessibilityLabel("금고 및 잠금 요청")
                     .popover(isPresented: $showingVault) {
-                        VaultApprovalEntry(model: model).padding(.top, 12).frame(width: 360)
+                        VaultApprovalEntry(model: model, style: .full).padding(.top, 12).frame(width: 360)
                     }
                 }
                 BoardingPassCopyButton(isCopying: pass.isCopying, action: pass.onCopy)

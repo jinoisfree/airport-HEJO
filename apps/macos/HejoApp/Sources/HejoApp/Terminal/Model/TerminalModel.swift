@@ -349,6 +349,8 @@ final class TerminalModel {
     private(set) var pinnedProjectIDs: [String] = []
     /// 주제별 입력창 상태(초안·첨부 칩·전달 상태). **메모리에만** 둔다: 디스크·UserDefaults·로그에 쓰지 않는다.
     private(set) var drafts: [String: TopicDraft] = [:]
+    /// 내 글별 전달 상태(읽음 판정). **메모리에만** 둔다. 입력창 위 전달 줄(`drafts`의 `deliveries`)과 따로 든다.
+    private(set) var readReceipts = ReadReceiptLedger()
     // 동일한 관제실 주제를 유지한 채 헤드만 바뀔 수 있다. 이전 초안을 새 헤드에게 묵시적으로 보내지 않는다.
     private var draftHeads: [String: String] = [:]
     private var topicStartHead: String?
@@ -725,6 +727,7 @@ final class TerminalModel {
         // 다른 계정의 입력·첨부·카드일 수 있으므로 이전 세션의 내용을 넘기지 않는다.
         drafts.removeAll()
         draftHeads.removeAll()
+        readReceipts.reset()
         overlay = nil
         isCopyingConversation = false
         conversationCopyStatus = nil
@@ -1384,6 +1387,7 @@ final class TerminalModel {
                 attachments: attachments, mode: mode, financeContext: context)
             guard pluginClient?.connectionID == clients.plugin.connectionID, !deletedTopics.contains(topicID) else { return nil }
             financeContextSent(context)
+            readReceipts.record(messageID: result.message.id, topicID: topicID, deliveries: result.deliveries)
             if selectedTopicID == topicID { await messagesLoader?.insertAtEnd(result.message) }
             guard pluginClient?.connectionID == clients.plugin.connectionID, !deletedTopics.contains(topicID) else { return nil }
             return result
@@ -1639,6 +1643,7 @@ final class TerminalModel {
         } else {
             selectProject(topic.projectID, topic: topic.id)
         }
+        readReceipts.record(messageID: result.message.id, topicID: topic.id, deliveries: result.deliveries)
         if selectedTopicID == topic.id { await messagesLoader?.insertAtEnd(result.message) }
         mutateDraft(topic.id) { draft in
             draft.deliveries = result.deliveries
@@ -2514,6 +2519,7 @@ final class TerminalModel {
             let result = try await plugin.retryDelivery(id: deliveryID)
             guard pluginClient?.connectionID == plugin.connectionID, !deletedTopics.contains(topicID) else { return false }
             retriedDeliveries.insert(deliveryID)
+            readReceipts.recordRetry(result.deliveries)
             mutateDraft(topicID) { draft in
                 draft.deliveries = draft.deliveries.filter { $0.id != deliveryID } + result.deliveries
                 draft.deliveryMode = .queue
@@ -2734,8 +2740,13 @@ final class TerminalModel {
             await projectsLoader?.apply(event)
         case .messageCreated(let data):
             if data.topicID == data.message.topicID { receiveCustomerMessage(data.message) }
+            // 내 글은 목록에 붙기 전에 읽음 장부에 적는다(펫 답장·다른 기기의 글은 이 이벤트로만 온다).
+            if data.message.authorKind == .user {
+                readReceipts.record(messageID: data.message.id, topicID: data.message.topicID, deliveries: data.deliveries)
+            }
             if let topicID = selectedTopicID { await messagesLoader?.apply(event, topicID: topicID) }
             if data.message.authorKind == .agent, let deliveryID = data.message.deliveryID {
+                readReceipts.advance(deliveryID: deliveryID, to: .running)
                 advanceDelivery(topicID: data.topicID, deliveryID: deliveryID, to: .running)
             }
         case .messageDelta, .messageActivity:
@@ -2754,6 +2765,7 @@ final class TerminalModel {
                 if let profile = data.message.authorProfile { stopRequested.remove(profile) }
                 settingsChangedWhileRunning = false
             }
+            readReceipts.update(data.delivery, topicID: data.topicID)
             updateDelivery(topicID: data.topicID, data.delivery)
             // 무빙워크 사람 수: 고른 프로젝트의 전달이 끝났으면 오늘 토큰 값을 다시 읽게 한다(읽는 시점·모으기는 저장소가 정한다).
             let completedProject = takeoff.knownProject[data.topicID] ?? topics.items.first { $0.id == data.topicID }?.projectID
@@ -3010,6 +3022,7 @@ extension TerminalModel: TopicDeletionObserver {
     private func applyTopicDeletion(_ id: String, projectID: String?) {
         guard let plugin = pluginClient, deletedTopics.insert(id).inserted else { return }
         browserHistory.remove(topicID: id)
+        readReceipts.forget(topicID: id)
         let topic = displayedTopics.first { $0.id == id } ?? arrivalTopics[id] ?? (selectedTopicID == id ? selectedTopic : nil)
         let project = projectID ?? topic?.projectID ?? takeoff.knownProject[id] ?? pending.projectID(forTopic: id)
         if presentation.lastHeadTopic == id { presentation.lastHeadTopic = nil }

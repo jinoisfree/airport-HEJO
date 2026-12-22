@@ -2,6 +2,9 @@ import HejoCore
 import SwiftUI
 
 struct VaultApprovalEntry: View {
+    /// 채팅 안(`requestsOnly`)은 요청 알림·카드·결과만, 라이트 팝오버(`full`)는 금고 열기·승인 요청 버튼과 안내문까지 그린다.
+    enum Style { case requestsOnly, full }
+    private let style: Style
     private let model: TerminalModel?
     let openVault: @MainActor () -> Void
     @Local private var showingLimits = false
@@ -9,13 +12,15 @@ struct VaultApprovalEntry: View {
     private let state: VaultApprovalState
     @Environment(\.palette) private var palette
 
-    init(model: TerminalModel) {
+    init(model: TerminalModel, style: Style = .requestsOnly) {
+        self.style = style
         self.model = model
         state = model.vaultApproval
         self.openVault = model.openVault
     }
 
-    init(openVault: @escaping @MainActor () -> Void) {
+    init(openVault: @escaping @MainActor () -> Void, style: Style = .requestsOnly) {
+        self.style = style
         model = nil
         state = VaultApprovalState()
         self.openVault = openVault
