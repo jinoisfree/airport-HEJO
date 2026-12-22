@@ -35,6 +35,7 @@
 - 개인정보 검사: 커밋 전에 `bash scripts/check-private.sh`(종료 0), 검사기 자체 시험 `bash scripts/check-private.sh --self-test`, 공개 푸시 전에 `bash scripts/check-private.sh --history`. 걸린 곳은 `파일:줄: 종류`만 출력되며 값은 출력되지 않는다.
 - 계약 정합 검사: `python3 -I scripts/check-examples.py`(표준 라이브러리만).
 - 계약 변경 절차: (1) 계약에 걸린 작업을 멈추고 진행 중 변경을 커밋하지 않은 채 보고한다(계약 위치, 문제, 제안 수정). (2) 계획 담당이 사용자 승인을 받는다. (3) 승인되면 `docs/api-contract.md`와 `docs/api-examples/`만 고친 `contract:` 커밋을 만들고 `check-private.sh`·`check-examples.py`를 통과시킨 뒤 영향 갈래의 시험을 다시 통과시킨다.
+- HejoApp 전체 시험은 `bash scripts/test-app.sh`로 돌린다. 동시 실행 수를 제한하지 않으면 메인 스레드가 밀려 시간 초과로 실패할 수 있다.
 - 테스트는 임시 `HERMES_HOME`에서만 돈다. 실제 `~/.hermes`, 실제 키체인, 실제 트랙패드에 의존하지 않는다.
 - `~/.hermes` 접근 허용 범위: 계약 조사 때는 `~/.hermes/hermes-agent/` 아래 소스 읽기만 허용한다. 그 밖의 `~/.hermes` 접근, 호스트의 `hermes` 명령 실행, 호스트 Hermes 웹앱 실행은 금지다. 구현·시험 단계에서는 임시 `HERMES_HOME`만 쓴다.
 - Hermes 실행 예외(업데이트 전 호환 검사, 2026-12-12 사용자 승인): `bash scripts/hermes/check-compat.sh`만 Hermes를 실행할 수 있다. 조건은 셋이다. (1) 공식 저장소에서 새로 내려받은 복제본을 임시 폴더의 가상 환경에 설치해 쓴다. (2) 임시 `HOME`·`HERMES_HOME`에서 가짜 모델 서버(`scripts/hermes/fake_model_server.py`)로만 돌린다. (3) 임의 루프백 포트를 쓰고 9119는 쓰지 않는다. 실제 `~/.hermes`·실제 키체인·호스트 서비스(`launchctl`)·호스트 게이트웨이는 건드리지 않고, 외부 네트워크 호출은 막거나 보고서에 적으며, 임시 폴더는 `trap`으로 지운다.
