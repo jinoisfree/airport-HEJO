@@ -21,6 +21,28 @@ struct ActivityLine: Equatable {
     }
 }
 
+/// 말풍선에 보이는 헤드 통화의 사본(`VoiceCalling`에서 뽑는다). 통화 중일 때만 있다.
+struct PetCallStatus: Equatable {
+    var phase: VoicePhase
+    /// 통화 중인 음성 주제.
+    var topicID: String?
+    /// 연결된 시각. 연결 전에는 `nil`.
+    var startedAt: Date?
+    var muted = false
+    var deepNext = false
+    var caption: VoiceCaption?
+}
+
+extension PetCallStatus {
+    /// 통화 중이 아니면 `nil`. 관찰 추적 안에서 부르면 읽은 값이 바뀔 때 알림을 받는다.
+    @MainActor init?(_ calling: any VoiceCalling) {
+        let phase = calling.phase
+        guard phase.isInCall else { return nil }
+        self.init(phase: phase, topicID: calling.topicID, startedAt: calling.startedAt, muted: calling.muted,
+                  deepNext: calling.deepNext, caption: calling.caption)
+    }
+}
+
 /// 펫이 읽는 HejoCore 상태의 사본(터미널 모델에서 뽑는다). AppKit과 네트워크 없이 시험할 수 있다.
 struct PetSnapshot: Equatable {
     struct Project: Equatable {
@@ -71,6 +93,9 @@ struct PetSnapshot: Equatable {
     var secureInputSending: Set<String> = []
     /// 보안 입력 목록을 읽는 헤드 주제(말풍선 '대화 열기'가 여는 주제).
     var secureInputTopicID: String?
+
+    /// 헤드와 통화 중이면 그 상태(`PetController.voiceCalling`에서 채운다). 말풍선에만 쓰고 자세는 바꾸지 않는다.
+    var call: PetCallStatus?
 
     /// 말풍선 배지에 쓰는 '내 답 필요 N'(대기 항목·카드 대기·인증 대기를 합친 서로 다른 주제 수).
     var attentionCount: Int {

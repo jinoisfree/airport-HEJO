@@ -140,6 +140,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleName</key><string>$APP_NAME</string>
   <key>CFBundleDisplayName</key><string>$APP_NAME</string>
   <key>NSAppleEventsUsageDescription</key><string>사용자가 허용한 Mail 계정에서 Claude 내보내기 시작과 준비 알림을 확인합니다.</string>
+  <key>NSMicrophoneUsageDescription</key><string>헤드와 음성으로 통화할 때만 마이크를 씁니다. 통화 중 음성은 ChatGPT 음성 서비스(OpenAI)로 바로 전송됩니다.</string>
   <key>CFBundleExecutable</key><string>$EXEC_NAME</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>

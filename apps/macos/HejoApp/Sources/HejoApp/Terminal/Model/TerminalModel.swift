@@ -329,6 +329,7 @@ final class TerminalModel {
             }
             syncSecureInputs()
             syncBrowserHistory()
+            syncVoiceCall()
         }
     }
     /// 관제실(`kind: head`, 헤드 전용 내장 프로젝트, V7.6). `GET /projects` 목록에 없어 따로 든다. 아직 없거나 모르면 `nil`.
@@ -426,17 +427,25 @@ final class TerminalModel {
     @ObservationIgnored private let settingsCenter: NotificationCenter
     @ObservationIgnored nonisolated(unsafe) private var settingsObserver: (any NSObjectProtocol)?
     @ObservationIgnored nonisolated(unsafe) private var agentConfigObserver: (any NSObjectProtocol)?
+    /// 헤드 음성대화. 통화는 화면과 창을 여닫아도 이어지므로 여기서 하나만 든다.
+    let voicePreferences: VoicePreferences
+    let voiceCall: VoiceCallModel
+    @ObservationIgnored private var secureOpenTopicID: String?
     /// 설정이 바뀔 때마다 올라간다. 화면이 `chatPreferences`·`isMotionReduced(system:)`를 읽으면 이 값을 함께 관찰해 다시 그려진다.
     private(set) var settingsRevision = 0
 
     init(
         dependencies: TerminalDependencies, settingsDefaults: UserDefaults = .standard,
-        settingsCenter: NotificationCenter = .default, vault: VaultSession = VaultSession()
+        settingsCenter: NotificationCenter = .default, vault: VaultSession = VaultSession(),
+        makeVoiceEngine: @escaping () -> any VoiceEngine = { WebVoiceEngine() }
     ) {
         self.vault = vault
         self.dependencies = dependencies
         self.settingsDefaults = settingsDefaults
         self.settingsCenter = settingsCenter
+        let voicePreferences = VoicePreferences(defaults: settingsDefaults)
+        self.voicePreferences = voicePreferences
+        voiceCall = VoiceCallModel(preferences: voicePreferences, makeEngine: makeVoiceEngine)
         TopicDeletionNotice.observe(self)
         chatWidthPreference = TerminalLayoutPreferences(defaults: settingsDefaults).chatWidth
         pinnedProjectIDs = ProjectPinsStore(defaults: settingsDefaults).load()
@@ -467,6 +476,16 @@ final class TerminalModel {
             guard let self else { return }
             self.browserHistory.setScreenActive(active)
             if !active { self.syncBrowserHistory() }
+        }
+        secureInputs.onOpenChanged = { [weak self] topicID, open in
+            guard let self else { return }
+            // 멈출 때는 주제가 먼저 비므로, 닫힘은 열 때의 주제로 알린다.
+            if open { self.secureOpenTopicID = topicID }
+            self.voiceCall.secureInputsChanged(topicID: self.secureOpenTopicID, open: open)
+            if !open { self.secureOpenTopicID = nil }
+        }
+        voiceCall.onOpenTopic = { [weak self] topicID in
+            Task { @MainActor [weak self] in await self?.openTopic(id: topicID) }
         }
         vault.protectionChanged = { [weak self] protected in
             guard let self else { return }
@@ -677,6 +696,7 @@ final class TerminalModel {
     }
 
     func shutdown() {
+        voiceCall.update(context: nil)
         stopSession()
         started = false
     }
@@ -690,6 +710,7 @@ final class TerminalModel {
         phase = TerminalConnectionPhase(result.state)
         if case .authRequired(let requirement) = result.state { authProviders = requirement.providers } else { authProviders = [] }
         guard case .connected = result.state, let clients = result.clients else {
+            voiceCall.update(context: nil)
             stopSession()
             return
         }
@@ -717,6 +738,17 @@ final class TerminalModel {
         Task { await loadPendingAndSummary(plugin: clients.plugin) }
         if presentation.mode == .light { loadLightHead() }
         else { Task { await refreshHead() } }
+    }
+
+    // MARK: 헤드 음성대화
+
+    /// 지금의 연결과 헤드를 통화에 알린다. 다시 연결하는 동안 잠깐 비는 헤드는 알리지 않아 통화가 이유 없이 끊기지 않는다.
+    private func syncVoiceCall() {
+        guard let clients, let head else { return }
+        voiceCall.update(context: VoiceCallContext(
+            connectionID: clients.plugin.connectionID, serverKey: clients.health.dbEpoch,
+            head: head.isAssigned ? head.profile : nil, projectID: head.projectID,
+            server: LiveVoiceCallServer(plugin: clients.plugin, hermes: clients.hermes)))
     }
 
     private func stopSession() {
@@ -2585,6 +2617,7 @@ final class TerminalModel {
                 let reconnecting = eventStream != .idle
                 eventStream = .live
                 if reconnecting {
+                    voiceCall.eventsRestarted()
                     await refreshHead()
                     guard !Task.isCancelled else { return }
                 }
@@ -2628,6 +2661,7 @@ final class TerminalModel {
                 pendingLoaded = false
                 if eventStream != .live { vault.close(reason: VaultSession.connectionChanged) }
                 eventStream = .stopped
+                voiceCall.update(context: nil)
                 switch reason {
                 case .unauthorized: phase = .authRequired(.credentialRejected)
                 case .forbidden: phase = .disconnected(failure ?? .unexpected("403"))
@@ -2714,14 +2748,17 @@ final class TerminalModel {
         let event = streamed.event
         if let id = event.affectedTopicID, deletedTopics.contains(id) { return }
         pending.apply(event)
-        onEvent?(event)
+        // 통화 중인 음성대화 주제의 일은 소리로 전해지므로 이륙·완료 알림과 안 읽음에서 뺀다.
+        let quiet = voiceCall.quiets(event)
+        voiceCall.handle(event)
+        if !quiet { onEvent?(event) }
         observeSecureInputs(event)
         switch event {
         case .topicUpdated(let data):
             replyReads.noteProject(topicID: data.topic.id, projectID: data.topic.projectID)
             reconcileArrival(data.topic)
             // 같은 이벤트 id의 재생은 이륙·활주로에 다시 반영하지 않는다.
-            if let observed = takeoff.observe(data, eventID: streamed.id) {
+            if let observed = takeoff.observe(data, eventID: streamed.id, quiet: quiet) {
                 runway.topicUpdated(data.topic, takeoff: observed.takeoff != nil)
                 if observed.takeoff != nil { advanceTakeoffNotices() }
             }
@@ -2741,7 +2778,7 @@ final class TerminalModel {
         case .messageDelta, .messageActivity:
             if let topicID = selectedTopicID { await messagesLoader?.apply(event, topicID: topicID) }
         case .messageCompleted(let data):
-            if data.topicID == data.message.topicID {
+            if data.topicID == data.message.topicID, !quiet {
                 // 프로젝트를 모르면 nil로 넘겨 안 읽음은 주제 기준으로만 남긴다(틀린 프로젝트에 표시하지 않는다).
                 let project = takeoff.knownProject[data.topicID]
                     ?? topics.items.first { $0.id == data.topicID }?.projectID

@@ -100,6 +100,12 @@ struct TerminalRootView: View {
                 }
                 OverlayHost(model: model)
             }
+            // 켜기 안내나 준비할 일은 채팅의 통화 줄에 보인다. 설정이나 기록부를 보던 중이면 채팅으로 돌아간다.
+            .onChange(of: model.voiceCall.phase) { _, phase in
+                guard case .needsSetup = phase else { return }
+                if model.showingHeadMemory { model.closeHeadMemory() }
+                if model.navigation.showingSettings { model.navigation.showChat() }
+            }
             .onChange(of: windowWidth, initial: true) { _, width in model.resizeTerminal(contentWidth: width) }
         }
     }
@@ -231,9 +237,11 @@ struct TopBarView: View {
                 Text(".").font(.system(size: 15, weight: .bold)).foregroundStyle(palette.accent)
                 Text(" 터미널").font(.system(size: 15, weight: .bold))
             }
+            .fixedSize()
 
             if model.presentation.mode == .light {
                 Spacer(minLength: 0)
+                VoiceCallButton(calling: model.voiceCall, compact: true, showsControls: !callBarVisible)
                 Button { model.submit(.toggleLightPin) } label: {
                     Image(systemName: model.presentation.pinned ? "pin.fill" : "pin")
                         .foregroundStyle(model.presentation.pinned ? palette.accent : palette.ink)
@@ -266,6 +274,7 @@ struct TopBarView: View {
 
                 connection
 
+                VoiceCallButton(calling: model.voiceCall, compact: false, showsControls: !callBarVisible)
                 attention
             }
             modeButton
@@ -275,6 +284,12 @@ struct TopBarView: View {
         .background(palette.background.opacity(0.88))
         .overlay(alignment: .bottom) { Rectangle().fill(palette.line2).frame(height: 1) }
         .background(WindowDragHandle())
+    }
+
+    /// 채팅의 통화 줄이 보이는가. 보이지 않으면 막대에서 음소거·끊기를 할 수 있게 한다.
+    private var callBarVisible: Bool {
+        !showingFinance && !model.navigation.showingSettings && !model.showingHeadMemory
+            && VoiceCallPlacement.showsBar(model.voiceCall, topicID: model.selectedTopicID)
     }
 
     private var modeButton: some View {

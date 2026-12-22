@@ -187,6 +187,30 @@ struct PluginSettingsAPI: SettingsServerAPI {
         }
     }
 
+    // MARK: 헤드 음성대화
+
+    func headVoice() async throws -> HeadVoice {
+        try await voiceCall { try await $0.headVoice() }
+    }
+
+    func setHeadVoice(_ change: HeadVoiceChange) async throws -> HeadVoice {
+        try await voiceCall { try await $0.setHeadVoice(change) }
+    }
+
+    func resetHeadVoice() async throws -> HeadVoiceReset {
+        try await voiceCall { try await $0.resetHeadVoice() }
+    }
+
+    /// 연결 없음·헤드 없음·낮은 플러그인·Hermes 오류를 화면이 나눠 안내하도록 원인을 남긴다.
+    private func voiceCall<T>(_ body: (PluginClient) async throws -> T) async throws -> T {
+        guard let client = await plugin() else { throw HeadVoiceSettingsError.disconnected }
+        do {
+            return try await body(client)
+        } catch let error as HejoError {
+            throw HeadVoiceSettingsError(error)
+        }
+    }
+
     func serverStatus() async throws -> ServerStatusInfo {
         guard let status = await hermesStatus() else { throw SettingsAPIError.failed(message: "서버에 연결되어 있지 않아요.") }
         let health = try? await client().health()

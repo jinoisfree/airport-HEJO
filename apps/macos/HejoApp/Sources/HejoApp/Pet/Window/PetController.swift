@@ -39,7 +39,7 @@ final class PetController: NSObject {
     private let host: PetTerminalHost
     private var terminal: TerminalWindowController? { host as? TerminalWindowController }
     private let source: PetStateSource
-    /// 펫의 모든 버튼·클릭이 이 러너의 이름 있는 동작(`PetAction`)을 거친다.
+    /// 펫의 모든 버튼·클릭이 이 러너의 이름 있는 동작(`PetAction`)을 거친다(통화 버튼만 `VoiceCalling`을 바로 부른다).
     let runner: PetActionRunner
     /// 펫과 터미널 창을 붙여 다니게 한다(열 때 배치·끌기·창 이동·크기 변경).
     private(set) var docking: PetTerminalDocking!
@@ -60,6 +60,19 @@ final class PetController: NSObject {
     var displays: () -> [PetDisplay] = { PetDisplay.current }
     var reducedMotion: () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
     var uptime: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+    /// 인증의 남은 시간과 통화 시간을 재는 벽시계(시험에서 바꾼다).
+    var wallClock: () -> Date = { Date() }
+    /// 헤드 통화. 통화 중이면 말풍선에 상태와 버튼을 보인다. 앱 진입점이 채우고, `nil`이면 통화 전과 같다.
+    var voiceCalling: (any VoiceCalling)? {
+        didSet {
+            guard oldValue !== voiceCalling else { return }
+            callGeneration += 1
+            if panel.isVisible { refresh() }
+            observeCall(callGeneration)
+        }
+    }
+    /// 통화 객체가 바뀌면 앞 객체의 관찰을 끝낸다.
+    private var callGeneration = 0
     /// 터미널 창 안 관제실 칸이 보이는지. 편의 생성자가 터미널 모델에 잇는다.
     var controlRoomVisible: () -> Bool = { false }
     var screenAwake: () -> Bool = {
@@ -177,6 +190,7 @@ final class PetController: NSObject {
         pet.onBubbleOpen = { [weak self] in self?.runner.dispatch(.openTerminal) }
         pet.onReadingChange = { [weak self] in self?.refresh() }
         pet.onBubbleAction = { [weak self] in self?.runner.dispatch(PetAction($0)) }
+        pet.foldedBubble.onCallButton = { [weak self] in self?.performCall($0) }
         pet.onDragMove = { [weak self] in self?.dragPet(to: $0) }
         // 놓으면 먼저 펫이 창 머리의 가장 가까운 자리로 돌아가 앉고(`endDrag`), 그 자리를 저장한다.
         pet.onDragEnded = { [weak self] in self?.docking.endDrag(); self?.endPetDrag() }
@@ -240,6 +254,7 @@ final class PetController: NSObject {
         previewTimer?.invalidate(); refreshTimer?.invalidate(); refreshTimer = nil
         replyTimer?.invalidate(); replyTimer = nil
         threeTap.stop(); clock.stop()
+        callGeneration += 1
         host.onFrameChanged = nil
         host.onCloseRequested = nil
         terminal?.model.presentation.onModeChanged = nil
@@ -264,6 +279,31 @@ final class PetController: NSObject {
         }
     }
 
+    /// 통화 상태·자막·음소거가 바뀔 때마다 말풍선을 다시 그린다(통화 시간은 1초 타이머가 갱신한다).
+    private func observeCall(_ generation: Int) {
+        guard generation == callGeneration, let calling = voiceCalling else { return }
+        withObservationTracking {
+            _ = PetCallStatus(calling)
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self, self.callGeneration == generation else { return }
+                if self.panel.isVisible { self.refresh() }
+                self.observeCall(generation)
+            }
+        }
+    }
+
+    /// 통화 버튼. 결과는 통화 상태로 돌아와 관찰이 다시 그린다. '열기'는 말풍선을 누른 것과 같은 길이다.
+    private func performCall(_ button: PetCallButton) {
+        switch button {
+        case .stopSpeaking: voiceCalling?.stopSpeaking()
+        case .cancelTurn: voiceCalling?.cancelTurn()
+        case .mute, .unmute: voiceCalling?.toggleMute()
+        case .open: runner.dispatch(.openTerminal)
+        case .hangUp: voiceCalling?.hangUp()
+        }
+    }
+
     /// 터미널 모델의 지금 상태를 읽어 자세 신호·말풍선·배지에 반영한다.
     func refresh() {
         // 본문 교체 중에는 이전 스크롤 예약과 입력 포커스도 해제될 수 있다.
@@ -275,13 +315,18 @@ final class PetController: NSObject {
             if reading != pet.reading && notices.notice.replyBody != nil { refresh() }
         }
         snapshot = source.petSnapshot
+        snapshot.call = voiceCalling.flatMap { PetCallStatus($0) }
         let signals = PetSignals(snapshot)
         if sendDetector.update(snapshot) { pet.noteSend() }
         let now = uptime()
         if notices.update(snapshot, now: now, paused: pet.isPaused, terminalOpen: flow.isOpenOrOpening,
-                          reading: reading) { pet.requestReplyJump() }
+                          reading: reading, date: wallClock()) { pet.requestReplyJump() }
         pet.signals = signals
+        let strip = pet.foldedBubble.callStripHeight
+        pet.foldedBubble.call = notices.notice.call
         pet.bubbleNotice = notices.notice
+        // 버튼 수가 같으면 펫 뷰가 크기를 다시 묻지 않으므로 통화 줄이 붙거나 떨어질 때는 여기서 맞춘다.
+        if strip != pet.foldedBubble.callStripHeight { pet.onBubbleSize?() }
         pet.unreadCount = snapshot.attentionCount
         pet.bubbleReplyConnected = snapshot.connected
         let notice = notices.notice
@@ -327,6 +372,12 @@ final class PetController: NSObject {
         effects.toggleTerminal = { [weak self] in self?.toggleTerminal() }
         effects.openTerminal = { [weak self] in
             guard let self else { return }
+            // 통화 말풍선은 통화 쪽이 아는 음성 주제를 연다.
+            if self.notices.notice.kind == .call, let calling = self.voiceCalling {
+                self.openTerminal()
+                calling.openTopic()
+                return
+            }
             // 열면 말풍선이 사라지므로 해당 알림의 주제를 먼저 잡는다.
             let topic = self.notices.notice.topicID
             self.openTerminal()
@@ -451,10 +502,15 @@ final class PetController: NSObject {
         let sprite = CGRect(origin: origin, size: PetLayout(scale: pet.petScale).spriteSize)
         let foot = PetLayout.visibleSprite(in: sprite)
         let screen = PetDisplay.nearest(to: CGPoint(x: foot.midX, y: foot.minY), in: displays())
+        func bubbleSize() -> CGSize {
+            var size = pet.foldedSize(maxWidth: max(0, screen.visible.width - 2 * PetLayout.bubbleMargin))
+            size.height += pet.foldedBubble.callStripHeight
+            return size
+        }
         let target = flow.isOpenOrOpening
             ? PetPlacement(dockedSprite: PetLayout.constrainedSprite(sprite, screen: screen.visible, screenFrame: screen.frame))
             : PetPlacement(spriteOrigin: origin, scale: pet.petScale, visibleFrame: screen.visible, screenFrame: screen.frame,
-                           bubbleSize: pet.foldedSize(maxWidth: max(0, screen.visible.width - 2 * PetLayout.bubbleMargin)))
+                           bubbleSize: bubbleSize())
         placementTarget = target
         CATransaction.begin(); CATransaction.setDisableActions(true)
         panel.setFrame(target.windowFrame, display: false)

@@ -84,9 +84,12 @@ final class SecureInputCenter {
         didSet {
             let active = items.contains { $0.mode == .screen }
             if active != oldValue.contains(where: { $0.mode == .screen }) { onScreenActivity?(active) }
+            if items.isEmpty != oldValue.isEmpty { onOpenChanged?(topicID, !items.isEmpty) }
         }
     }
     @ObservationIgnored var onScreenActivity: ((Bool) -> Void)?
+    /// 답을 기다리는 카드가 생기거나 모두 없어졌다(주제, 있음). 음성대화가 화면 확인을 안내한다.
+    @ObservationIgnored var onOpenChanged: ((String?, Bool) -> Void)?
     /// 마지막 결과·사유 안내. 카드가 사라진 뒤에도 남고, 새 요청이 오거나 `stop()`·주제 전환 때 지운다.
     private(set) var notice: String?
     /// 서버 응답을 기다리는 카드 id(제출·완료·취소). 이 동안 같은 카드는 다시 보내지 않는다.

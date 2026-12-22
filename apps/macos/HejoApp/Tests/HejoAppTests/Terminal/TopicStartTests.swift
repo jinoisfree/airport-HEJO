@@ -724,7 +724,8 @@ final class TopicStartWindow {
         #expect(files.contains { $0.lastPathComponent == "TopicStartCardView.swift" })
         for url in files where url.pathExtension == "swift" {
             let text = try String(contentsOf: url, encoding: .utf8)
-            #expect(!text.contains("createTopic("), "\(url.lastPathComponent)에 옛 새 주제 경로가 남았다")
+            // 음성대화는 첫 질문 없이 그날의 주제를 만든다. 서버 호출이 있는 이 파일만 예외다.
+            #expect(!text.contains("createTopic(") || url.lastPathComponent == "LiveVoiceCallServer.swift", "\(url.lastPathComponent)에 옛 새 주제 경로가 남았다")
             #expect(!text.contains("prompt: \"주제 제목\", limit: ContractConstants.topicTitleMaxChars, model: model) {"), "\(url.lastPathComponent)")
         }
         #expect(!TerminalAction.Name.allCases.map(\.rawValue).contains("createTopic"))

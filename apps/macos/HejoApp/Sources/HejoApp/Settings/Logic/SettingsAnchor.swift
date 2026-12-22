@@ -14,6 +14,7 @@ enum SettingsAnchor: String, CaseIterable, Sendable {
     // 검색 결과는 이 순서로 정렬되므로 새 항목은 기존 헤드·관제탑 항목 뒤에 둔다(기존 검색어의 첫 결과 보존).
     case headProactive
     case ratingFeedback
+    case headVoice
 
     var tab: SettingsTab { entry.0 }
     var title: String { entry.1 }
@@ -72,6 +73,7 @@ enum SettingsAnchor: String, CaseIterable, Sendable {
         case .vault: (.vault, "직원별 금고")
         case .headProactive: (.controlRoom, "먼저 말 걸기")
         case .ratingFeedback: (.controlRoom, "답 평가 전달")
+        case .headVoice: (.controlRoom, "음성대화")
         }
     }
 }

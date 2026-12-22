@@ -50,6 +50,8 @@ struct SettingsEnvironment {
     /// 앱 자체 업데이트. 제공하지 않는 빌드에서는 사용 불가 안내를 표시한다.
     var updater: AppUpdater?
     var studioConsentProvider: (@MainActor () -> StudioConsentSession?)? = nil
+    /// 이 Mac의 통화 설정. `App/`는 통화 모델과 같은 것을 넣는다.
+    var voicePreferences = VoicePreferences()
 }
 
 @MainActor
@@ -68,6 +70,9 @@ final class SettingsContext {
     let controlRoom: ControlRoomSettingsModel
     /// 설정 > 펫의 '관제실 칸'(이 Mac 설정).
     let controlRoomBox: ControlRoomBoxSettingsModel
+    /// 설정 > 관제실의 '음성대화'.
+    let voice: VoiceSettingsModel
+    private var voiceWatches: Set<AnyCancellable> = []
     let chat: ChatSettingsModel
     let about: AboutModel
     let updater: AppUpdater?
@@ -104,8 +109,12 @@ final class SettingsContext {
         })
         projects.onTopicRestored = environment.onTopicRestored
         self.projects = projects
-        controlRoom = ControlRoomSettingsModel(api: environment.api, confirmation: environment.services.confirmation)
+        let controlRoom = ControlRoomSettingsModel(api: environment.api, confirmation: environment.services.confirmation)
+        self.controlRoom = controlRoom
         controlRoomBox = ControlRoomBoxSettingsModel(store: store)
+        let voice = VoiceSettingsModel(
+            api: environment.api, confirmation: environment.services.confirmation, preferences: environment.voicePreferences)
+        self.voice = voice
         chat = ChatSettingsModel(api: environment.api)
         about = AboutModel(
             info: environment.appInfo, store: store, connection: connection, general: general,
@@ -114,6 +123,11 @@ final class SettingsContext {
         notificationDispatcher = NotificationDispatcher(
             store: store, notifications: environment.services.notifications, activity: environment.services.activity,
             showInApp: environment.showInApp)
+        // 음성대화 값은 서버와 헤드에 딸려 있어 둘 중 하나가 바뀌면 이전 값을 버리고 다시 읽는다.
+        connection.$activeAddress.removeDuplicates().dropFirst()
+            .sink { [weak voice] _ in voice?.connectionChanged() }.store(in: &voiceWatches)
+        controlRoom.$head.map { $0?.profile }.removeDuplicates()
+            .sink { [weak voice] in voice?.headChanged(to: $0) }.store(in: &voiceWatches)
     }
 
     /// 창을 열 때 서버·권한 상태를 새로 읽는다.

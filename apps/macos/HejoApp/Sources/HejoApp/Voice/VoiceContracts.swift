@@ -160,7 +160,7 @@ protocol VoiceCallServer: Sendable {
     /// 요금 관문을 지나 통화를 연다. 막히면 `VoiceSessionBlock`.
     func openSession(head: String, sdp: String, history: [VoiceHistoryItem]) async throws -> VoiceSessionAnswer
     func topic(id: String) async throws -> Topic
-    func createTopic(projectID: String, title: String) async throws -> Topic
+    func createVoiceTopic(projectID: String, title: String) async throws -> Topic
     /// 그 주제의 최근 글(오래된 것부터).
     func recentMessages(topicID: String) async throws -> [Message]
     func send(

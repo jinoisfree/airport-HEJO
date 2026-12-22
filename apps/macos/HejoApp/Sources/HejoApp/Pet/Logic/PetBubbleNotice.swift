@@ -5,11 +5,14 @@
 // 우선순위는 쉬기 > 연결 끊김 > 허락·질문 > 인증 > 오류 > 답 대기(작성 중) > 답장·인증 결과 > 도는 작업 > 쉬기다.
 // 허락·질문이 인증보다 앞서지만 인증은 버려지지 않는다: 숫자 배지('내 답 필요 N')에 헤드 주제로 세고, 허락을 풀면 바로 보인다.
 // 말풍선에는 인증 종류·목적·사이트·남은 시간만 싣고 값·그림·선택은 싣지 않는다.
+// 헤드 통화(음성대화 갈래 PET): 통화 중에는 쉬기 > 연결 끊김 > 허락·질문 > 인증 > 오류 > 답장·이륙·인증 결과(정해진 시간만) > 통화 순이다.
+// 통화 말풍선이 작성 중·도는 작업·쉬기 자리를 대신한다. 통화보다 앞선 말풍선에는 아래에 통화 줄(시간·음소거·끊기)이 붙고, 풀리면 통화로 돌아온다.
+// 통화 중인 음성 주제의 답장은 알림으로 만들지 않는다(음성 주제의 이륙·완료 알림은 `VoiceCalling.quiets`가 앞에서 거른다).
 import Foundation
 import HejoCore
 
 enum PetBubbleKind: String, Equatable {
-    case approval, failure, writing, reply, idle
+    case approval, failure, writing, reply, idle, call
 }
 
 /// 말풍선 버튼.
@@ -42,6 +45,97 @@ enum PetBubbleAction: Equatable {
     }
 }
 
+/// 통화 말풍선과 통화 줄의 버튼. 하는 일은 `VoiceCalling`에 있다(`PetController.performCall`).
+enum PetCallButton: Hashable {
+    case stopSpeaking, cancelTurn, mute, unmute, open, hangUp
+
+    var title: String {
+        switch self {
+        case .stopSpeaking: return "멈추기"
+        case .cancelTurn: return "취소"
+        case .mute: return "음소거"
+        case .unmute: return "음소거 해제"
+        case .open: return "열기"
+        case .hangUp: return "끊기"
+        }
+    }
+
+    /// 접근성 이름과 도움말(짧은 제목만으로는 무엇을 하는지 모호한 버튼).
+    var label: String {
+        switch self {
+        case .stopSpeaking: return "읽기 멈추기"
+        case .cancelTurn: return "답 취소"
+        case .mute, .unmute: return title
+        case .open: return "대화 열기"
+        case .hangUp: return "통화 끊기"
+        }
+    }
+}
+
+/// 말풍선에 그리는 통화 한 줄. 문구·색·움직임·시간을 상태에서 정한다.
+struct PetCallLine: Equatable {
+    enum Tone { case listening, resting, deep, speaking, asking }
+    enum Motion { case wave, pulse, still }
+
+    static let inCall = "헤드와 통화 중"
+
+    var status: String
+    var detail: String
+    /// 내용 줄이 지금 말하는 자막이다(긴 자막은 앞을 줄여 최근 말을 보인다).
+    var live = false
+    var tone: Tone
+    var motion: Motion
+    /// 통화 시간. 연결 전에는 `nil`.
+    var clock: String?
+    /// 통화 말풍선의 버튼.
+    var buttons: [PetCallButton]
+    /// 다른 말풍선 아래 통화 줄의 버튼.
+    var stripButtons: [PetCallButton]
+
+    init(_ call: PetCallStatus, date: Date) {
+        let mute: PetCallButton = call.muted ? .unmute : .mute
+        stripButtons = [mute, .hangUp]
+        buttons = [mute, .open, .hangUp]
+        clock = call.startedAt.map { Self.clock(date.timeIntervalSince($0)) }
+        func caption(_ role: VoiceCaption.Role) -> String? {
+            guard let caption = call.caption, caption.role == role else { return nil }
+            let text = caption.text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            return text.isEmpty ? nil : text
+        }
+        switch call.phase {
+        case .connecting:
+            status = "연결하는 중"; detail = "마이크와 음성 엔진을 준비하고 있어요"; tone = .listening; motion = .pulse
+        case .thinking(let deep):
+            status = deep ? "고급 모델로 생각하는 중" : "답을 준비하는 중"
+            detail = caption(.assistant) ?? "헤드가 요청을 처리하고 있어요"
+            tone = deep ? .deep : .resting; motion = .pulse
+            if deep { buttons.insert(.cancelTurn, at: 0) }
+        case .speaking:
+            let words = caption(.assistant)
+            status = "말하는 중"; detail = words ?? Self.inCall; live = words != nil; tone = .speaking; motion = .wave
+            buttons.insert(.stopSpeaking, at: 0)
+        case .asking:
+            status = "화면에서 확인해 주세요"; detail = "헤드가 허락이나 답을 기다리고 있어요"; tone = .asking; motion = .still
+        case .listening, .idle, .needsSetup, .failed:
+            // 통화 중이 아닌 상태는 `PetCallStatus`가 거르므로 여기에는 듣는 중만 온다.
+            if call.muted {
+                status = "음소거됨"; detail = "마이크가 꺼져 있어 헤드가 듣지 못해요"; tone = .resting; motion = .still
+            } else {
+                let words = call.deepNext ? nil : caption(.user)
+                status = "듣는 중"; live = words != nil; tone = .listening; motion = .wave
+                detail = words ?? (call.deepNext ? "다음 요청은 고급 모델로 답해요" : Self.inCall)
+            }
+        }
+    }
+
+    /// `분:초`. 한 시간이 넘으면 `시:분:초`.
+    static func clock(_ elapsed: TimeInterval) -> String {
+        let seconds = Int(max(0, elapsed))
+        let (hours, minutes, rest) = (seconds / 3600, seconds / 60 % 60, seconds % 60)
+        return hours > 0 ? String(format: "%d:%02d:%02d", hours, minutes, rest) : String(format: "%02d:%02d", minutes, rest)
+    }
+}
+
 struct PetNotice: Equatable {
     var kind: PetBubbleKind
     var headline: String
@@ -59,8 +153,10 @@ struct PetNotice: Equatable {
     var actions: [PetBubbleAction] = []
     /// 버튼을 누를 수 있는지(인증 요청을 보내는 동안은 끈다).
     var actionsEnabled = true
-    /// 눌러 풀 때까지 말풍선을 붙들어 둔다(허락·질문·인증).
-    var held: Bool { kind == .approval && workState == nil }
+    /// 통화 중이면 그 표시. 통화 말풍선(`.call`)은 이것으로 그리고, 다른 종류에는 아래에 통화 줄로 붙는다.
+    var call: PetCallLine?
+    /// 눌러 풀 때까지 말풍선을 붙들어 둔다(허락·질문·인증). 통화 중에는 끊을 때까지 붙들어 둔다.
+    var held: Bool { kind == .approval && workState == nil || call != nil }
 
     fileprivate func expired(at now: TimeInterval) -> Bool {
         guard let until else { return false }
@@ -105,7 +201,10 @@ struct PetNoticeEngine {
         var fresh = false
         let names = snapshot.names
         // 터미널이 열려 있으면 바로 보고 있으므로 새 알림을 만들지 않는다.
+        // 통화 중인 음성 주제의 답은 소리로 듣는다. 기준선은 그대로 옮겨 끊은 뒤에도 다시 알리지 않는다.
+        let voiceTopic = snapshot.call?.topicID
         let candidate = Self.newestReply(snapshot, baseline: &baseline, initialized: initialized)
+            .flatMap { $0.topicID == voiceTopic ? nil : $0 }
         let takeoffIsNew = initialized && snapshot.takeoff != nil && snapshot.takeoff?.id != seenTakeoff
         initialized = true
         seenTakeoff = snapshot.takeoff?.id ?? seenTakeoff
@@ -120,6 +219,7 @@ struct PetNoticeEngine {
             }
         }
         if terminalOpen || paused { current = nil }
+        if let voiceTopic, current?.topicID == voiceTopic { current = nil }
         if let shown = current, shown.expired(at: now) || shown.id.map({ dismissed.contains($0) }) == true {
             current = nil
         }
@@ -140,6 +240,7 @@ struct PetNoticeEngine {
             current = reply
             if selected { notice = reply }
         }
+        if !paused { notice.call = snapshot.call.map { PetCallLine($0, date: date) } }
         return fresh
     }
 
@@ -184,6 +285,12 @@ struct PetNoticeEngine {
         if let project = snapshot.projects.first(where: { $0.status == .delayed }) {
             return PetNotice(kind: .failure, headline: "\(project.name) · 오류", detail: "확인이 필요해요 · 클릭하면 터미널",
                              id: "failure:\(project.id)", workState: .failed, actions: [.openTerminal])
+        }
+        // 통화 중: 새 알림은 정해진 시간만 먼저 보이고 통화로 돌아온다.
+        if let call = snapshot.call {
+            if let current { return current }
+            let line = PetCallLine(call, date: date)
+            return PetNotice(kind: .call, headline: line.status, detail: line.detail, id: "call", actions: [.openTerminal])
         }
         let writers = Array(NSOrderedSet(array: snapshot.projects.flatMap(\.boardingMembers))).compactMap { $0 as? String }
         let signals = PetSignals(snapshot)

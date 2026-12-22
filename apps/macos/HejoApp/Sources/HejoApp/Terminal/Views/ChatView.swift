@@ -59,6 +59,7 @@ struct ChatView: View {
                 if !light, DeviceActivityModel.shared.request?.topicID == topic.id {
                     DeviceApprovalView()
                 }
+                voiceBar(topic.id)
                 ComposerView(model: model, topic: topic)
                     .disabled(composerSlot.lock != nil)
             } else {
@@ -66,6 +67,7 @@ struct ChatView: View {
                     VaultApprovalEntry(model: model).id(ObjectIdentifier(model.vaultApproval))
                 }
                 emptyState
+                voiceBar(nil)
             }
         }
         .background(palette.cardBackground, in: RoundedRectangle(cornerRadius: 16))
@@ -91,6 +93,16 @@ struct ChatView: View {
         model.submit(.attachURLs(split.files))
     }
 
+    /// 통화 줄. 통화 중에는 음성대화 주제에만, 준비할 일과 실패는 버튼을 누른 자리의 채팅에 보인다.
+    @ViewBuilder private func voiceBar(_ topicID: String?) -> some View {
+        if VoiceCallPlacement.showsBar(model.voiceCall, topicID: topicID) {
+            VoiceCallBar(calling: model.voiceCall, openHeadSettings: {
+                guard model.ensureFullMode() else { return }
+                model.navigation.openSettings(.controlRoom)
+            })
+        }
+    }
+
     private var emptyState: some View {
         VStack(spacing: 8) {
             Spacer()
@@ -103,6 +115,15 @@ struct ChatView: View {
             Spacer()
         }
         .frame(maxWidth: .infinity)
+    }
+}
+
+/// 통화 줄이 놓일 자리. 위쪽 막대와 채팅이 같은 규칙을 쓴다.
+@MainActor
+enum VoiceCallPlacement {
+    static func showsBar(_ calling: any VoiceCalling, topicID: String?) -> Bool {
+        guard calling.phase.isInCall, let callTopic = calling.topicID else { return true }
+        return callTopic == topicID
     }
 }
 
@@ -317,6 +338,9 @@ struct MessageList: View {
                         DeviceApprovalView()
                     }
                     bottomState(state)
+                    if let ended = model.voiceCall.lastEnded, ended.topicID == topic.id, !model.voiceCall.phase.isInCall {
+                        VoiceEndedRow(record: ended, calling: model.voiceCall)
+                    }
                     Color.clear.frame(height: 1)
                         .background { measure(id: nil, seq: nil, destination: destination) }
                         .id("bottom")
@@ -686,8 +710,16 @@ struct MessageRow: View {
                         .fill(palette.userBubble))
                 .contextMenu { Button("복사") { model.submit(.copyMessage(messageID: message.id)) } }
                 .bubbleWidth(.bubble, trailing: true, probe: probe)
-            if let receipt = RecipientResolver.receiptText(recipients: message.recipients, members: members) {
-                Text(receipt).font(.system(size: 11)).foregroundStyle(palette.cardSubtle)
+            let receipt = RecipientResolver.receiptText(recipients: message.recipients, members: members)
+                .map { Text($0).font(.system(size: 11)).foregroundStyle(palette.cardSubtle) }
+            // 음성이 아닌 글의 행은 통화 기능이 없을 때와 같은 모양으로 둔다. 빈 묶음이 끼면 행 높이가 달라져 읽던 자리가 어긋난다.
+            if message.voice != nil {
+                HStack(spacing: 6) {
+                    VoiceMessageMark(deep: false)
+                    receipt
+                }
+            } else {
+                receipt
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
@@ -700,6 +732,7 @@ struct MessageRow: View {
             HStack(spacing: 6) {
                                 AgentMessageHeader(profile: profile, name: name, time: TerminalFormat.clock(iso: message.createdAt))
                     .lineLimit(1)
+                if message.voice?.route == .deep { VoiceMessageMark(deep: true).fixedSize() }
                 if AnswerRatingModel.canRate(message) {
                     AnswerRatingView(message: message, model: model, rating: rating)
                         .fixedSize()
@@ -846,6 +879,20 @@ struct MessageRow: View {
 
     private var stateColor: Color {
         message.state == .failed ? TerminalPalette.error : palette.cardSubtle
+    }
+}
+
+/// 음성으로 보낸 글의 '음성', 고급 모델로 받은 답의 '고급' 표시.
+private struct VoiceMessageMark: View {
+    let deep: Bool
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        Label(deep ? "고급" : "음성", systemImage: deep ? "sparkles" : "waveform")
+            .font(.system(size: 11, weight: deep ? .semibold : .regular))
+            .foregroundStyle(deep ? palette.cardInk : palette.cardSubtle)
+            .accessibilityLabel(deep ? "고급 모델 답" : "음성으로 보냄")
+            .accessibilityIdentifier(deep ? "message.voice.deep" : "message.voice")
     }
 }
 

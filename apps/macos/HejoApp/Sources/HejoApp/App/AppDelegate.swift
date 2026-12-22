@@ -13,6 +13,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var settingsContext: SettingsContext?
     private var updater: AppUpdater?
     private var updateMenu: UpdateMenuItems?
+    private var statusItem: (any StatusItemControlling)?
+    /// 메뉴 막대에 보인 통화 상태(음소거 여부, 통화가 아니면 `nil`). 같으면 다시 그리지 않아 열린 메뉴의 항목이 바뀌지 않는다.
+    private var shownCall: Bool?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // 표준 편집 단축키(⌘C·⌘V 등)를 글 입력 칸에 전달할 주 메뉴. 메뉴 막대에는 보이지 않는다.
@@ -35,6 +38,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } catch {
             NSLog("펫을 시작하지 못했다: \(error)")
         }
+
+        pet?.voiceCalling = terminal.model.voiceCall
 
         // 설정 창: 시스템 기능은 `SettingsServices.system`, 서버 호출은 지금 연결의 `PluginClient`로 간다.
         let model = terminal.model
@@ -82,7 +87,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             onMotionChange: nil,
             onMenuBarChange: nil,
             updater: updater,
-            studioConsentProvider: { StudioRuntimeTrust.session() })
+            studioConsentProvider: { StudioRuntimeTrust.session() },
+            voicePreferences: model.voicePreferences)
         // 대상 저장소의 실제 이름은 관리자 소유 정책 파일에서만 읽는다. 없으면 게시 동작이 사유와 함께 막힌다.
         StudioTargets.configure(StudioPolicyTargetDirectory(file: URL(fileURLWithPath:
             "/private/var/db/hejo-studio/\(geteuid())/Targets/targets.json")))
@@ -91,6 +97,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // 설정 > 금고 탭은 터미널 모델의 금고 세션(연결·헤드·화면 잠금 상태)을 그대로 쓴다.
         context.vault = model.vault
         terminal.bindSettings(context, open: { [weak pet] in pet?.openTerminal() })
+        context.voice.onTurnedOff = { [weak model] in model?.voiceCall.voiceTurnedOff() }
         context.navigation.quit = { NSApp.terminate(nil) }
         pet?.onOpenSettings = { [weak model] tab in model?.navigation.openSettings(tab) }
         model.onOpenSettings = { [weak model] tab in
@@ -105,6 +112,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let terminal else { return false }
             return terminal.model.presentation.mode == .full && terminal.model.navigation.settingsVisible(terminalVisible: terminal.isVisible)
         })
+        self.statusItem = environment.services.statusItem
+        followVoiceCall()
         // 메뉴 막대 아이콘(보임/숨김), 전역 단축키, 로그인 항목, 테마 등 저장된 설정을 시작할 때 한 번 적용한다.
         context.general.applyAtLaunch()
     }
@@ -116,6 +125,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        terminal?.model.voiceCall.shutDown()
         deviceCoordinator?.shutdown()
         activityPanel?.tearDown()
         pet?.tearDown()
@@ -148,6 +158,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         return menu
     }
+
+    /// 통화 중이면 메뉴 막대에 빨간 마이크와 끊기·음소거 항목을 보인다. 터미널을 닫아 두어도 마이크가 켜진 것을 알 수 있다.
+    private func followVoiceCall() {
+        guard let call = terminal?.model.voiceCall else { return }
+        let shown: Bool? = withObservationTracking {
+            call.phase.isInCall ? call.muted : nil
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in self?.followVoiceCall() }
+        }
+        guard shown != shownCall else { return }
+        shownCall = shown
+        guard let muted = shown else {
+            statusItem?.showCall(title: nil, muted: false, items: [])
+            return
+        }
+        let hangUp = NSMenuItem(title: "통화 끊기", action: #selector(hangUpVoiceCall), keyEquivalent: "")
+        let mute = NSMenuItem(title: muted ? "음소거 해제" : "음소거", action: #selector(toggleVoiceMute), keyEquivalent: "")
+        for item in [hangUp, mute] { item.target = self }
+        statusItem?.showCall(title: "HEJO 통화 중", muted: muted, items: [hangUp, mute, .separator()])
+    }
+
+    @objc private func hangUpVoiceCall() { terminal?.model.voiceCall.hangUp() }
+    @objc private func toggleVoiceMute() { terminal?.model.voiceCall.toggleMute() }
 
     /// 메뉴 막대의 금고 항목. 별도 창 대신 설정 > 금고 탭을 연다.
     static let vaultMenuTitle = "금고…"
