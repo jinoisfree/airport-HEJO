@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 로컬 준비와 패키징, 읽기 전용 대조만 제공한다.
+# auto는 로컬 준비와 조회까지만 수행한다. publish는 운영자의 별도 확인이 필요하다.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -8,10 +8,20 @@ checker=(python3 -I "$package/release_check.py")
 
 usage() {
   echo "사용법: bash scripts/release.sh {status [--server JSON]|prepare X.Y.Z|check|package|verify --zip ZIP --server JSON}" >&2
+  echo "       bash scripts/release.sh auto [--version X.Y.Z] [--server JSON] [--prepare | --resume]" >&2
+  echo "       bash scripts/release.sh publish {github|server} --zip ZIP [--server JSON]" >&2
   exit 2
 }
 
 case "${1:-}" in
+  auto)
+    shift
+    exec python3 -I "$package/release_auto.py" "$@"
+    ;;
+  publish)
+    shift
+    exec python3 -I "$package/release_remote.py" "$@"
+    ;;
   status)
     shift
     if [ "$#" -ne 0 ]; then

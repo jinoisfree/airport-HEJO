@@ -5,7 +5,16 @@
 1. 새 대화에서는 저장소 루트에서 `git status --short --branch`와 `bash scripts/release.sh status`로 브랜치·기존 변경·HEAD와 출처별 버전을 확인한다. 조회할 수 없는 값은 미확인으로 남기고 그 값이 필요한 작업은 보류한다.
 2. 작업마다 별도 브랜치를 쓴다. 동시 작업은 worktree를 분리하고 다른 작업자의 변경을 보존한다. 일반 개발에서는 [VERSION](VERSION)을 올리지 않는다. 공개할 변경은 [CHANGELOG.md](CHANGELOG.md)의 `[Unreleased]`에 적는다.
 3. 종료 전 아래 작업 규칙에 따라 검사하고 담당 변경만 커밋한다. 브랜치·커밋·검사 결과와 미확인 항목을 보고한다. 푸시는 사용자가 대상 브랜치와 커밋을 승인한 뒤에만 진행한다. Paseo에서는 플러그인 화면에서 승인하며 에이전트가 직접 푸시하지 않는다.
-4. 릴리스마다 담당자 한 명만 [패키징 안내](scripts/package/README.md)에 따라 버전을 준비하고 게시를 조율한다. 태그 생성·GitHub Release 공개·서버 게시는 각각 사용자 승인 범위를 확인한다. 푸시 승인만으로 배포하지 않는다.
+4. “릴리스해” 요청은 담당자 한 명이 아래 절차로 진행한다. 태그 생성·GitHub Release 공개·서버 게시는 각각 사용자 승인 범위를 확인한다. 푸시 승인만으로 배포하지 않는다.
+
+## 릴리스 요청
+
+저장소 루트에서 `bash scripts/release.sh auto [--version X.Y.Z] [--server JSON] [--prepare | --resume]`을 쓴다. 대괄호는 선택 사항이며 JSON은 운영자가 제공한 AppRelease 응답 파일 경로다.
+
+1. 먼저 `bash scripts/release.sh auto`로 상태와 다음 단계를 조회한다. 요청한 버전이 있으면 `--version X.Y.Z`로 지정한다.
+2. 새 릴리스일 때만 같은 명령에 `--prepare`를 붙여 로컬 검사·릴리스 커밋·빌드를 진행한다. 결과를 보고하고 사용자 푸시 승인과 원격 main 반영을 기다린다.
+3. 중단 후나 각 단계가 끝나면 같은 작업 폴더에서 `bash scripts/release.sh auto --resume`으로 대조한다. 실패하거나 상태가 불명확하면 원인을 확인한다. 버전을 다시 올리거나 기존 게시물을 덮어쓰지 않는다.
+4. [패키징 안내](scripts/package/README.md)에 따라 승인받은 운영자가 남은 GitHub·서버 게시 단계를 진행한다. 게시 후 최신 응답으로 `bash scripts/release.sh auto --resume --server "$SERVER_JSON"`을 실행하고 일치가 확인된 경우에만 배포 완료로 보고한다.
 
 ## 구조 요약 (원본: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), 계약: [docs/api-contract.md](docs/api-contract.md))
 

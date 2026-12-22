@@ -1,5 +1,7 @@
 # HEJO.
 
+**릴리스 준비** · `bash scripts/release.sh auto`로 다음 버전을 미리 확인한다. [자동 준비와 게시 절차](scripts/package/README.md#자동-준비와-게시)에서 승인 단계와 중단 후 재개 방법을 확인할 수 있다.
+
 **버전 확인** · [소스 버전](VERSION) · [변경 기록](CHANGELOG.md) · [개발 규칙](AGENTS.md) · [Duet MCP 안내](docs/duet-mcp.md)
 
 `bash scripts/release.sh status`로 현재 소스와 GitHub 공개 상태를 비교한다. 설치한 앱은 정보 화면에서 확인한다. 서버 게시본을 확인하려면 [릴리스 절차](scripts/package/README.md#릴리스-준비와-확인)에 따라 서버 응답을 별도로 대조한다.
