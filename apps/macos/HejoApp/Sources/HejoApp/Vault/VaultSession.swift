@@ -21,8 +21,14 @@ final class VaultSession: NSObject {
     private(set) var visible = false
     private var inactive = Set<Notification.Name>()
     var protected: Bool { !inactive.isEmpty }
-    /// 금고 탭이 보이는 동안 창에 붙은 시트는 금고의 편집·확인 시트다.
-    var hasOpenSheet: Bool { visible && hostWindow?.attachedSheet != nil }
+    /// 승인 창(직원 금고 · 승인 요청)의 시트. 같은 창에 붙지만 금고의 편집·확인 시트로 세지 않는다.
+    @ObservationIgnored weak var approvalWindow: NSWindow?
+    /// 금고 탭이 보이는 동안 창에 붙은 시트는 승인 창이 아니면 금고의 편집·확인 시트다.
+    private var openSheet: NSWindow? {
+        guard visible, let sheet = hostWindow?.attachedSheet, sheet !== approvalWindow else { return nil }
+        return sheet
+    }
+    var hasOpenSheet: Bool { openSheet != nil }
 
     static let loginRequired = "먼저 HEJO에 로그인해 주세요."
     static let accessDenied = "금고 권한이 확인되지 않아 닫았습니다. 연결과 로그인을 확인한 뒤 다시 열어 주세요."
@@ -121,7 +127,7 @@ final class VaultSession: NSObject {
     /// 금고를 닫는다. `reason`은 열려 있던 금고를 닫았을 때만 탭에 안내로 남긴다.
     func close(reason: String? = nil) {
         guard let model else { return }
-        if visible, let window = hostWindow, let sheet = window.attachedSheet { window.endSheet(sheet) }
+        if let sheet = openSheet { hostWindow?.endSheet(sheet) }
         model.close()
         self.model = nil
         if let reason { notice = reason }

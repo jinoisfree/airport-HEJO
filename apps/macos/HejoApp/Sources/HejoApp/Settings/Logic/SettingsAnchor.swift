@@ -65,7 +65,7 @@ enum SettingsAnchor: String, CaseIterable, Sendable {
         case .head: (.controlRoom, "헤드 지정")
         case .headMemoryProfile: (.controlRoom, "기억 정리 담당")
         case .headScope: (.controlRoom, "직원별 헤드 관리")
-        case .headMemory: (.controlRoom, "관제 기록부")
+        case .headMemory: (.headMemory, "관제 기록부")
         case .hireTemplate: (.agents, "고용 템플릿")
         case .agentHeadManaged: (.agents, "관제탑 관리")
         case .controlRoomBox: (.pet, "관제실 칸")

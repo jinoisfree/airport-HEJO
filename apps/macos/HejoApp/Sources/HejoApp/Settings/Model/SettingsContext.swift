@@ -3,6 +3,7 @@ import AppKit
 import Combine
 import Foundation
 import HejoCore
+import SwiftUI
 
 @MainActor
 final class SettingsNavigation: ObservableObject {
@@ -12,7 +13,7 @@ final class SettingsNavigation: ObservableObject {
     @Published private(set) var revision = 0
     var closeTerminal: () -> Void = {}
     var quit: () -> Void = {}
-    /// 설정 > 관제실의 '관제 기록부 열기'. 터미널로 돌아가 관제 기록부(헤드 기억 화면)를 연다.
+    /// 설정 > 관제실의 '관제 기록부 열기'. 설정의 관제 기록부 탭(헤드 기억 화면)을 연다.
     /// `App/`(또는 터미널 창의 `bindSettings`)가 `TerminalModel.openHeadMemory()`로 잇는다. 잇기 전에는 아무것도 하지 않는다.
     var openHeadMemory: () -> Void = {}
 
@@ -74,6 +75,10 @@ final class SettingsContext {
     let notificationDispatcher: NotificationDispatcher
     /// 설정 > 금고가 보이는 금고 세션. 터미널 모델이 소유하고 `App/`가 잇는다. 잇기 전(시험·연결 전)에는 로그인 안내를 보인다.
     var vault: VaultSession?
+    /// 설정 > 금고 머리의 안내문과 **승인 요청 · 기기 관리** 버튼. 터미널 창의 `bindSettings`가 잇는다. 잇기 전에는 버튼이 꺼져 있다.
+    var vaultApprovals: (@MainActor () -> AnyView)?
+    /// 설정 > 관제 기록부의 화면. 터미널 창의 `bindSettings`가 잇는다. 잇기 전에는 탭이 안내만 보인다.
+    var headMemoryPanel: (@MainActor () -> AnyView)?
 
     init(_ environment: SettingsEnvironment) {
         let store = environment.store

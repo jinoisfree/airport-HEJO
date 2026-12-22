@@ -333,8 +333,6 @@ final class TerminalModel {
     }
     /// 관제실(`kind: head`, 헤드 전용 내장 프로젝트, V7.6). `GET /projects` 목록에 없어 따로 든다. 아직 없거나 모르면 `nil`.
     private(set) var headProject: Project? { didSet { if oldValue?.id != headProject?.id { syncSecureInputs() } } }
-    /// 관제 기록부(헤드 기억 화면)를 보는 중. 채팅 칸 대신 그린다.
-    private(set) var showingHeadMemory = false
     /// 관제실 칸 화면 설정(설정 > 펫, `ControlRoomPreferences`). 설정이 바뀐다는 알림마다 다시 읽는다.
     private(set) var controlRoomVisible = true
     private(set) var controlRoomClickTarget: ControlRoomClickTarget = .chat
@@ -777,7 +775,6 @@ final class TerminalModel {
         financeProject = nil
         head = nil
         headProject = nil
-        showingHeadMemory = false
         financeFocus = nil
         generalReturn = GeneralSelection()
         composer = ComposerState()
@@ -1104,7 +1101,6 @@ final class TerminalModel {
     /// 관제실을 연다(관제실 칸을 눌렀을 때·환승 띠의 원래 대화). 관제실이 아직 없으면(헤드 미지정) 관제실 설정을 연다.
     @discardableResult
     func enterHead(topic topicID: String? = nil) async -> Bool {
-        showingHeadMemory = false
         await refreshHead()
         // 관제실이 아직 없으면(헤드를 한 번도 지정하지 않음) 관제실 설정으로 간다. 헤드를 해제해 남은 관제실은 읽기 전용으로 연다
         // (`isHeadSpaceReadOnly`, REQ-TWR-03 AC-03).
@@ -1117,14 +1113,11 @@ final class TerminalModel {
         return true
     }
 
-    /// 관제 기록부(헤드 기억 화면)를 열고 닫는다. 연 동안에는 설정·채팅 대신 기록부를 그린다.
+    /// 관제 기록부(헤드 기억 화면)를 연다: 설정의 관제 기록부 탭으로 간다. 설정을 닫으면 보던 채팅으로 돌아온다.
     func openHeadMemory() {
-        navigation.showChat()
-        showingHeadMemory = true
+        navigation.openSettings(.headMemory)
         Task { await refreshHead() }
     }
-
-    func closeHeadMemory() { showingHeadMemory = false }
 
     /// 관제실 칸을 눌렀을 때: 헤드 미지정이면 관제실 설정, 아니면 설정(펫 탭)의 '누르면 갈 곳'.
     func openControlRoom() async {
@@ -1178,7 +1171,6 @@ final class TerminalModel {
             if target.projectID == headProject?.id {
                 await enterHead(topic: target.id)
             } else {
-                showingHeadMemory = false
                 navigation.showChat()
                 selectProject(target.projectID, topic: target.id)
             }
@@ -1284,7 +1276,7 @@ final class TerminalModel {
     func jumpToNextAttention() {
         let targets = AttentionNavigator.targets(from: pending)
         guard let target = AttentionNavigator.next(after: selectedTopicID, in: targets) else { return }
-        showingHeadMemory = false  // 기록부가 채팅을 덮고 있으면 닫고 그 주제를 보인다
+        if navigation.showingSettings { navigation.showChat() }  // 설정(기록부 탭 포함)이 채팅을 덮고 있으면 닫고 그 주제를 보인다
         selectProject(target.projectID, topic: target.topicID)
     }
 

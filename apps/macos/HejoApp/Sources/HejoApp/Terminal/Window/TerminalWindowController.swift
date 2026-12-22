@@ -7,9 +7,31 @@ import SwiftUI
 
 /// 테두리 없는 터미널 패널. 다른 앱의 포커스를 빼앗지 않는다(`.nonactivatingPanel`).
 /// 입력창을 누를 때만 키 창이 된다(`becomesKeyOnlyIfNeeded`).
-final class TerminalPanel: NSPanel {
+final class TerminalPanel: NSPanel, SettingsEscapeHost {
     /// 입력이 필요한 때만 키 창이 될 수 있게 하는 스위치. 끄면 항상 포커스를 받지 않는다.
     var allowsKeyInput = true
+
+    weak var settingsEscape: SettingsEscapeView?
+    /// 방금 누른 ESC와, 그 순간 입력칸이 글자를 조합 중이었는지. 입력기는 조합을 끝낸 뒤 같은 ESC를 `cancelOperation`으로 넘길 수 있다.
+    private var escape: (event: NSEvent, composing: Bool)?
+
+    override func sendEvent(_ event: NSEvent) {
+        switch event.type {
+        case .keyDown where event.keyCode == 53:
+            escape = (event, (firstResponder as? NSTextInputClient)?.hasMarkedText() ?? false)
+        case .keyDown, .keyUp: escape = nil
+        default: break
+        }
+        super.sendEvent(event)
+    }
+
+    /// 포커스가 있는 입력칸이 처리하지 않은 ESC가 마지막으로 오는 곳. 설정이 보이면 설정이 받고, 아니면 원래 동작을 한다.
+    override func cancelOperation(_ sender: Any?) {
+        let pressed = escape
+        escape = nil
+        if let settingsEscape, settingsEscape.handle(pressed?.event, composing: pressed?.composing ?? false) { return }
+        super.cancelOperation(sender)
+    }
 
     override var canBecomeKey: Bool { allowsKeyInput }
     override var canBecomeMain: Bool { false }
@@ -215,6 +237,8 @@ final class TerminalWindowController: NSObject, NSWindowDelegate {
         }
         context.navigation.closeTerminal = { [weak self] in self?.model.closeHandler?() }
         context.navigation.openHeadMemory = { [weak self] in self?.model.openHeadMemory() }
+        context.headMemoryPanel = { [model] in AnyView(HeadMemoryPanel(terminal: model)) }
+        context.vaultApprovals = { [model] in AnyView(VaultApprovalLauncher(model: model)) }
     }
     /// 창이 줄어들 수 있는 최소 크기(`TerminalWindowPolicy.minimumContentSize()`). 제목 막대가 내용 위에 겹치므로(`fullSizeContentView`) 프레임 크기와 같다.
     var minimumSize: CGSize { panel.sizeLimits.minimum }

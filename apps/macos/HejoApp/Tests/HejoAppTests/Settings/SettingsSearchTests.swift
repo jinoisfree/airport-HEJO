@@ -8,7 +8,7 @@ import Testing
         #expect(groups.map(\.title) == ["사용 환경", "업무 관리", "앱 및 연결"])
         #expect(groups.map { $0.tabs.map(\.menuTitle) } == [
             ["채팅", "알림", "데스크톱 펫"],
-            ["에이전트 관리", "금고", "관제실", "프로젝트"],
+            ["에이전트 관리", "금고", "관제실", "관제 기록부", "프로젝트"],
             ["실행 및 화면", "서버 및 계정", "업데이트 및 진단"]
         ])
     }
@@ -54,7 +54,7 @@ import Testing
             ("AI 개발실", .agents, .studioDevelopment),
             ("헤드 지정", .controlRoom, .head),
             ("정리 담당", .controlRoom, .headMemoryProfile),
-            ("관제 기록부", .controlRoom, .headMemory),
+            ("관제 기록부", .headMemory, .headMemory),
             ("평가 전달", .controlRoom, .ratingFeedback),
             ("고용 템플릿", .agents, .hireTemplate),
             ("관제탑 관리", .controlRoom, .headScope),

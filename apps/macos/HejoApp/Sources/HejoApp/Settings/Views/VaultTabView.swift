@@ -5,6 +5,8 @@ import SwiftUI
 /// 탭이 보일 때 금고를 열고, 사라지면 표시 정보와 진행 중인 요청을 버린다(`VaultSession`).
 struct VaultTabView: View {
     let session: VaultSession?
+    /// 안내문과 **승인 요청 · 기기 관리** 버튼(`SettingsContext.vaultApprovals`). 승인 창은 이 뷰에 붙으므로 탭이 보이는 동안 늘 그린다.
+    var approvals: AnyView? = nil
     @Environment(\.palette) private var palette
 
     var body: some View {
@@ -15,7 +17,11 @@ struct VaultTabView: View {
                 Spacer(minLength: 0)
             }
             .settingsAnchor(.vault)
-            .padding(.horizontal, 24).padding(.top, 18).padding(.bottom, 8)
+            .padding(.horizontal, 24).padding(.top, 18)
+            Group {
+                if let approvals { approvals } else { VaultApprovalGuide(allowed: false) {} }
+            }
+            .padding(.horizontal, 24).padding(.top, 4).padding(.bottom, 10)
             Divider()
             content.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -46,8 +52,8 @@ struct VaultTabView: View {
     }
 }
 
-/// 금고 탭을 품은 창을 알려 준다(시트가 열려 있는지 판단하는 데만 쓴다).
-private struct VaultHostWindowReader: NSViewRepresentable {
+/// 이 뷰를 품은 창을 알려 준다(금고 탭의 창과 승인 창. 어느 시트가 열려 있는지 판단하는 데만 쓴다).
+struct VaultHostWindowReader: NSViewRepresentable {
     let found: (NSWindow?) -> Void
 
     func makeNSView(context: Context) -> NSView { Reader(found: found) }

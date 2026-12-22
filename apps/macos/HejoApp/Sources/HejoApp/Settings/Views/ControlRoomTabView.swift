@@ -181,7 +181,6 @@ private struct ControlRoomSettingsPage: View {
                     .disabled(model.head?.isAssigned != true)
                     .accessibilityIdentifier("settings.controlRoom.rebuild")
             }
-            .settingsAnchor(.headMemory)
             Text("관제 기록부에서 기억을 찾아보고 고치거나 지울 수 있어요. 다시 만들기는 사용자가 고친 기억을 남겨요.")
                 .font(.caption).foregroundStyle(.secondary)
             if let message = model.memoryMessage { Text(message).font(.caption).foregroundStyle(.secondary) }

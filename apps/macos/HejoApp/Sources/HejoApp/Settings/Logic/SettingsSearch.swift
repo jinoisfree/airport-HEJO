@@ -3,7 +3,7 @@ import Foundation
 extension SettingsTab {
     var menuTitle: String {
         switch self {
-        case .chat, .notifications, .projects, .controlRoom, .vault: title
+        case .chat, .notifications, .projects, .controlRoom, .headMemory, .vault: title
         case .pet: "데스크톱 펫"
         case .agents, .safety: "에이전트 관리"
         case .general: "실행 및 화면"
@@ -17,7 +17,7 @@ enum SettingsSearch {
     static let groups: [(title: String, tabs: [SettingsTab])] = [
         ("사용 환경", [.chat, .notifications, .pet]),
         // 금고는 에이전트 관리(안전 포함) 바로 아래에 둔다.
-        ("업무 관리", [.agents, .vault, .controlRoom, .projects]),
+        ("업무 관리", [.agents, .vault, .controlRoom, .headMemory, .projects]),
         ("앱 및 연결", [.general, .connection, .about])
     ]
 

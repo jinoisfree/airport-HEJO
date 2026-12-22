@@ -5,7 +5,7 @@ import Foundation
 enum ControlRoomClickTarget: String, CaseIterable, Identifiable, Sendable {
     /// 관제실(헤드와 대화).
     case chat
-    /// 관제 기록부(헤드 기억 화면).
+    /// 관제 기록부(헤드 기억 화면, 설정의 관제 기록부 탭).
     case memory
 
     var id: String { rawValue }

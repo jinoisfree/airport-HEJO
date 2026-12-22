@@ -3,6 +3,7 @@ import CryptoKit
 import Foundation
 import HejoCore
 import os
+import SwiftUI
 import Testing
 @testable import HejoApp
 
@@ -1108,6 +1109,223 @@ extension VaultApprovalTests {
         func createKey() -> VaultDeviceKey { currentKey()! }
         func sign(_ challenge: VaultChallenge, decision: String) throws -> String { throw CancellationError() }
         func signV2(_ challenge: VaultChallengeV2, decision: String) throws -> String { throw CancellationError() }
+    }
+}
+
+// MARK: - 채팅의 금고 줄과 설정의 승인 창(REQ-CDM-01)
+
+extension VaultApprovalTests {
+    /// 헤드 대화를 연 장면. 대기 요청은 직원 worker의 잠금 한 건뿐이고 결정하면 목록에서 사라진다.
+    private func singleRequestScene(expiresIn seconds: Int = 60) async throws -> (TerminalModel, MockHejoServer, FakeSigner, () -> Void) {
+        let (model, server, signer, _, cleanup) = await pollingScene()
+        try #require(await waitUntil { model.vaultApproval.pendingCount == 2 })
+        let now = Int(Date().timeIntervalSince1970)
+        let pending = Self.lockRequest().replacingOccurrences(of: "atlas", with: "default")
+            .replacingOccurrences(of: #""expires":[0-9]+"#, with: "\"expires\":\(now + seconds)", options: .regularExpression)
+        let empty = #"{"registered":true,"items":[]}"#
+        let decided = OSAllocatedUnfairLock(initialState: false)
+        server.plugin("GET", "/head/scope", .ok(Self.scope.replacingOccurrences(of: "atlas", with: "default")))
+        server.plugin("POST", "/vault") { request in
+            switch request.json["action"] {
+            case .string("approval.pending"): return .ok(decided.withLock { $0 } ? empty : pending)
+            case .string("approval.pending.v2"): return .ok(empty)
+            case .string("prepare"): return .ok(#"{"ticket":"once"}"#)
+            case .string("sources"):
+                return .ok(#"{"sources":[{"name":"bitwarden","installed":true,"enabled":true,"unlocked":false}]}"#)
+            case .string("approval.decide"):
+                decided.withLock { $0 = true }
+                let approved = request.bodyText.contains("approve\"")
+                return .ok(#"{"decision":"\#(approved ? "approve" : "deny")","locked":\#(approved)}"#)
+            default: return .error(400, code: "invalid_request")
+            }
+        }
+        #expect(await model.enterHead())
+        let client = try #require(model.pluginClient)
+        await model.vaultApproval.refresh(client: client, head: "default")
+        try #require(model.vaultApproval.items.map(\.id) == ["request"])
+        return (model, server, signer, cleanup)
+    }
+
+    private func button(_ window: NSWindow, _ title: String) -> AXNode? {
+        RowInteraction.nodes(window).first { $0.role == "AXButton" && ($0.title == title || $0.label == title) }
+    }
+
+    /// 창(또는 그 창의 시트)에서 글자가 `title`인 버튼을 찾아 누른다.
+    private func press(_ title: String, in target: NSWindow, of window: NSWindow) async throws {
+        try #require(await waitUntil(timeout: .seconds(10)) { self.button(window, title) != nil }, "\(title) 버튼")
+        try await Task.sleep(for: .milliseconds(400))  // 카드가 바뀌며 움직이는 버튼의 자리가 정해진 뒤 누른다.
+        await RowInteraction.click(target, try #require(button(window, title)))
+    }
+
+    /// 식별자가 `identifier`인 버튼을 눌러 승인 창을 연다. 바쁜 환경에서 첫 누름이 전달되지 않으면 다시 누른다.
+    private func openSheet(_ window: NSWindow, _ identifier: String) async throws -> NSWindow {
+        for _ in 0..<3 where window.attachedSheet == nil {
+            try #require(await waitUntil(timeout: .seconds(10)) { !RowInteraction.find(window, identifier: identifier).isEmpty }, "\(identifier)")
+            try await Task.sleep(for: .milliseconds(300))
+            await RowInteraction.click(window, try #require(RowInteraction.find(window, identifier: identifier).first))
+            _ = await waitUntil(timeout: .seconds(3)) { window.attachedSheet != nil }
+        }
+        return try #require(window.attachedSheet, "\(identifier)로 연 승인 창")
+    }
+
+    private func entryHeight(_ model: TerminalModel, _ style: VaultApprovalEntry.Style = .requestsOnly) -> CGFloat {
+        ViewProbe.fittingHeight(of: VaultApprovalEntry(model: model, style: style), width: 600)
+    }
+
+    @Test func chatShowsVaultRowsOnlyForRequests() async throws {
+        let (model, server, _, cleanup) = try await singleRequestScene()
+        defer { model.shutdown(); cleanup() }
+        let state = model.vaultApproval
+        typealias Entry = VaultApprovalEntry
+        #expect(Entry.rows(style: .requestsOnly, state: state, hasHead: true, showingPanel: false) == [.pending])
+        #expect(Entry.rows(style: .full, state: state, hasHead: true, showingPanel: false) == [.actions, .pending, .guide])
+        #expect(Entry.rows(style: .requestsOnly, state: state, hasHead: true, showingPanel: true).isEmpty)
+        #expect(entryHeight(model) > 30)
+
+        // 카드 입력 허용 요청은 카드로, 처리 결과는 결과 줄로 보인다.
+        let consent = try Self.consentPending(Self.consentFields()).replacingOccurrences(of: "atlas", with: "default")
+        let result = Self.consentResult("denied", "not_started")
+        server.plugin("POST", "/vault") { request in
+            switch request.json["action"] {
+            case .string("approval.pending"): .ok(#"{"registered":true,"items":[]}"#)
+            case .string("approval.pending.v2"): .ok(consent)
+            case .string("approval.decide.v2"): .ok(result)
+            default: .error(400, code: "invalid_request")
+            }
+        }
+        let client = try #require(model.pluginClient)
+        await state.refresh(client: client, head: "default")
+        #expect(Entry.rows(style: .requestsOnly, state: state, hasHead: true, showingPanel: false) == [.consents])
+        #expect(Entry.rows(style: .requestsOnly, state: state, hasHead: false, showingPanel: false).isEmpty)
+        #expect(entryHeight(model) > 60)
+        await state.decideConsent(try #require(state.items.first), .deny, client: client, head: "default")
+        #expect(Entry.rows(style: .requestsOnly, state: state, hasHead: true, showingPanel: false) == [.result])
+        #expect(entryHeight(model) > 10)
+
+        // 요청도 결과도 없으면 채팅에서 자리를 차지하지 않는다. 라이트 팝오버는 그대로다.
+        server.plugin("POST", "/vault", .ok(#"{"registered":true,"items":[]}"#))
+        await state.refresh(client: client, head: "default")
+        #expect(Entry.rows(style: .requestsOnly, state: state, hasHead: true, showingPanel: false).isEmpty)
+        #expect(entryHeight(model) == 0)
+        #expect(Entry.rows(style: .full, state: state, hasHead: true, showingPanel: false) == [.actions, .guide])
+        #expect(entryHeight(model, .full) > 30)
+        for (style, count) in [(Entry.Style.requestsOnly, 0), (.full, 1)] {
+            let window = RowInteraction.show(VaultApprovalEntry(model: model, style: style).frame(width: 600), size: CGSize(width: 640, height: 200))
+            defer { RowInteraction.close(window) }
+            if count > 0 {
+                #expect(await waitUntil(timeout: .seconds(10)) { !RowInteraction.find(window, identifier: "chat.vault.open").isEmpty })
+            } else {
+                try await Task.sleep(for: .milliseconds(300))
+            }
+            #expect(RowInteraction.find(window, identifier: "chat.vault.open").count == count)
+            #expect(RowInteraction.find(window, identifier: "chat.vault.limits").count == count)
+            #expect(RowInteraction.nodes(window).filter { $0.text == VaultApprovalGuide.text }.count == count)
+        }
+    }
+
+    @Test func expiredRequestLeavesNoGapInChat() async throws {
+        let (model, _, _, cleanup) = try await singleRequestScene(expiresIn: 3)
+        defer { model.shutdown(); cleanup() }
+        #expect(entryHeight(model) > 30)
+        let expires = try #require(model.vaultApproval.items.first).expires
+        #expect(await waitUntil(timeout: .seconds(10)) { Date().timeIntervalSince1970 >= Double(expires) })
+        #expect(entryHeight(model) == 0)
+    }
+
+    /// 마지막 한 건을 처리하는 동안 목록이 먼저 비어도 창이 남고 결과까지 보인다.
+    @Test(arguments: ["approve", "deny"])
+    func lastRequestKeepsTheSheetWhileProcessing(decision: String) async throws {
+        let (model, server, signer, cleanup) = try await singleRequestScene()
+        defer { model.shutdown(); cleanup() }
+        let state = model.vaultApproval
+        let window = RowInteraction.show(VaultApprovalEntry(model: model).frame(width: 600), size: CGSize(width: 640, height: 600))
+        defer { RowInteraction.close(window) }
+        let sheet = try await openSheet(window, "chat.vault.pending")
+
+        let title = decision == "approve" ? "승인" : "거절"
+        try await press(title, in: sheet, of: window)
+        try #require(await waitUntil { state.selection != nil })
+        let gate = server.gate("POST", "/vault")
+        try await press("서명하고 \(title)", in: sheet, of: window)
+        try #require(await waitUntil { state.busy && state.items.isEmpty })
+        for _ in 0..<20 {
+            #expect(window.attachedSheet === sheet && state.busy)
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        gate.open()
+        #expect(await waitUntil(timeout: .seconds(10)) { state.outcome != nil && !state.busy })
+        #expect(window.attachedSheet === sheet)
+        #expect(state.outcome == (decision == "approve" ? "worker · Bitwarden · 잠금 승인 · 잠김 확인" : "worker · Bitwarden · 잠금 거절 · 금고 작업 미시작"))
+        #expect(await signer.calls.filter { $0.hasPrefix("request-") } == ["request-\(decision)"])
+        #expect(server.sent("POST", "/vault").filter { $0.json["action"] == .string("approval.decide") }.count == 1)
+        try await press("닫기", in: sheet, of: window)
+        #expect(await waitUntil(timeout: .seconds(10)) { window.attachedSheet == nil })
+        #expect(entryHeight(model) == 0)
+    }
+
+    @Test func approvalAccessNeedsAllFourConditions() async throws {
+        for bits in 0..<16 {
+            func on(_ bit: Int) -> Bool { bits & (1 << bit) != 0 }
+            #expect(VaultApprovalAccess.isAllowed(connected: on(0), headAssigned: on(1), headSelected: on(2), readOnly: on(3)) == (bits == 0b0111))
+        }
+        let (model, _, _, cleanup) = try await singleRequestScene()
+        defer { model.shutdown(); cleanup() }
+        #expect(VaultApprovalAccess.isAllowed(model))
+        model.selectProject("proj_a")
+        #expect(!VaultApprovalAccess.isAllowed(model))
+        let window = RowInteraction.show(VaultApprovalLauncher(model: model).frame(width: 600), size: CGSize(width: 640, height: 200))
+        defer { RowInteraction.close(window) }
+        try #require(await waitUntil(timeout: .seconds(10)) { !RowInteraction.find(window, identifier: "settings.vault.approvals").isEmpty })
+        #expect(RowInteraction.nodes(window).contains { $0.text == VaultApprovalAccess.unavailable })
+        await RowInteraction.click(window, try #require(RowInteraction.find(window, identifier: "settings.vault.approvals").first))
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(window.attachedSheet == nil, "조건이 맞지 않으면 눌리지 않는다")
+        #expect(await model.enterHead())
+        #expect(await waitUntil(timeout: .seconds(10)) { !RowInteraction.nodes(window).contains { $0.text == VaultApprovalAccess.unavailable } })
+        _ = try await openSheet(window, "settings.vault.approvals")
+        model.selectProject("proj_a")
+        #expect(await waitUntil(timeout: .seconds(10)) { window.attachedSheet == nil }, "조건을 잃으면 창도 닫힌다")
+        model.shutdown()
+        #expect(!VaultApprovalAccess.isAllowed(model))
+    }
+
+    /// 승인 창에서 직원을 고르면 창이 닫힌 뒤 설정 > 금고의 그 직원 보안 화면으로 간다. 채팅과 설정 두 곳에서 같다.
+    @Test(arguments: [false, true])
+    func choosingAnEmployeeLeavesTheApprovalSheet(fromSettings: Bool) async throws {
+        let (model, _, _, cleanup) = try await singleRequestScene()
+        defer { model.shutdown(); cleanup() }
+        let (defaults, cleanDefaults) = makeDefaults()
+        defer { cleanDefaults() }
+        let context = navigationFixture(defaults)
+        context.vault = model.vault
+        context.vaultApprovals = { AnyView(VaultApprovalLauncher(model: model)) }
+        model.navigation.context = context
+        if fromSettings { model.openVault() }
+        let window = RowInteraction.show(TerminalRootView(model: model), size: CGSize(width: 1280, height: 800))
+        defer { RowInteraction.close(window) }
+        model.navigation.prepareSettings = { [weak window] in window?.attachedSheet == nil }
+        let opener = fromSettings ? "settings.vault.approvals" : "chat.vault.pending"
+        try #require(await waitUntil(timeout: .seconds(10)) { !RowInteraction.find(window, identifier: opener).isEmpty })
+        #expect(RowInteraction.find(window, identifier: "chat.vault.open").isEmpty)
+        let sheet = try await openSheet(window, opener)
+        #expect(await waitUntil { model.vault.approvalWindow === sheet })
+        #expect(model.vault.visible == fromSettings && !model.vault.hasOpenSheet, "승인 창은 금고의 편집 시트로 세지 않는다")
+
+        try await press("이 직원 금고 직접 관리", in: sheet, of: window)
+        #expect(await waitUntil(timeout: .seconds(10)) { window.attachedSheet == nil && model.vault.model?.security == true })
+        #expect(model.navigation.showingSettings && context.navigation.selected == .vault)
+        #expect(model.notice == nil)
+        #expect(await waitUntil(timeout: .seconds(10)) { model.vault.visible && model.vault.hostWindow === window })
+
+        // 금고 자체의 편집·확인 시트가 열려 있으면 전처럼 막고 안내한다.
+        let editing = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: .titled, backing: .buffered, defer: false)
+        editing.isReleasedWhenClosed = false
+        window.beginSheet(editing, completionHandler: nil)
+        try #require(model.vault.hasOpenSheet)
+        model.openEmployeeVault("worker")
+        #expect(model.notice == "금고에서 진행 중인 편집이나 확인을 마치고 직원을 다시 선택하세요.")
+        window.endSheet(editing)
+        #expect(await waitUntil { window.attachedSheet == nil })
     }
 }
 
