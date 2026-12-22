@@ -74,6 +74,7 @@
 | `POST /auth/password-login` (공개) | C | 비밀번호 로그인, 세션 쿠키 설정 | 소스 | `hermes/auth-password-login-ok.json`, `hermes/auth-password-login-401.json` |
 | `GET /api/auth/me` | C | 현재 로그인 세션(인증 판정) | 소스 | `hermes/auth-me-ok.json`, `hermes/auth-me-gated-401.json`, `hermes/gated-session-expired-401.json` |
 | `GET /api/profiles` | C | 직원(프로필) 목록 | 소스 | `hermes/profiles-list-ok.json`, `hermes/profiles-list-unauthorized-401.json` |
+| `GET /dashboard-plugins/hejo_app/webapp/…` (공개) | 웹앱(브라우저) | 플러그인 `dashboard/` 폴더의 정적 파일(1.13절). 확장자 허용 목록, `Cache-Control: no-store`, 폴더 색인 없음 | 소스 | 없음(정적 파일) |
 | `/api/plugins/hejo_app/…` | C | 플러그인 마운트. 켜지 않으면 404 | 소스 | `hermes/plugin-not-enabled-404.json` |
 | `hermes gateway attach --json` (argv는 공개 `hermes_cli.chat_launch.hermes_command`) | B | 프로필별 공유 게이트웨이의 주소·1회용 티켓 받기 | 소스·실행 | 없음(출력 모양은 1.5절) |
 | WebSocket `/api/ws` `hermes-gateway-v1`: `runtime.describe`·`client.capabilities`(선택)·`session.create`·`session.resume`·`session.info`·`session.events.since`·`prompt.submit`·`approval.respond`·`clarify.respond`·`config.set`(`verbose`·`yolo`)·`session.mutate`(`model`·`reasoning`·`workspace`·`compress`)·`session.interrupt`·`session.steer`·`image.attach_bytes`·`file.attach` | B(`HermesRunner`) | 세션 생성·이어 쓰기·턴·스트림·허락·질문·설정·중단·끼워 넣기·작업 폴더·압축·첨부 | 소스·실행 | `hermes/ws-*.json` |
@@ -254,6 +255,18 @@
 플러그인이 가동 중일 때만 실행한다. 같은 날 늦게 기동하면 한 번 실행하고 지난 날짜는 건너뛴다. 발송 시점에 주제와 멤버십을 재확인하고 원래 주제에만 전달한다. 취소는 미래 실행에만 적용된다. 실행 요청과 다음 시각을 같은 트랜잭션에 기록한다. 외부 메시지를 보내는 기능은 제공하지 않는다.
 
 헤드(V7.5)도 같은 방식(대상·범위를 보여 준 뒤 같은 주제·직원의 일회성 확인 뒤 실행)으로 네 가지를 관리 요청으로 받는다: 헤드 지정·해제, 직원의 헤드 관리 켬/끔, 헤드 상태 조회, 기억 다시 만들기. 각각 6절 `PUT /head`, `PUT /head/scope/{profile}`, `GET /head`, `POST /head/memory/rebuild`와 같은 서비스로 처리한다. 고용 템플릿은 관리 요청으로 받지 않는다(`PUT /hire-template`으로만 정한다). 문구가 맞지 않으면 일반 직원 턴이다.
+
+### 1.13 웹앱 연결 (웹앱 규칙)
+
+브라우저(아이폰 사파리의 홈 화면 앱 포함)에서 여는 웹앱이 이 계약의 API를 쓰는 규칙이다. 경로·요청·응답 모양은 새로 만들지 않고 4절 그대로 쓴다. 코드는 `plugin/dashboard/webapp/`다.
+
+1. **주소.** `<기준 주소>/dashboard-plugins/hejo_app/webapp/index.html`(1.8절의 같은 기준 주소). Hermes가 로그인 없이 내보내는 정적 경로라서 이 폴더의 파일은 누구나 읽을 수 있다. 주소·계정·토큰·대화·프로젝트 이름 같은 설치별 값을 넣지 않는다.
+2. **로그인.** 1.2절의 기존 호출(`/api/status`, `/api/auth/providers`, `/auth/password-login`, `/api/auth/me`)과 `POST /auth/logout`만 쓴다. `401`이면 로그인을 다시 받고 쓰던 글은 화면이 열려 있는 동안 유지한다. 다시 로그인한 `user_id`가 다르면 이전 내용을 모두 버린다. 비밀번호를 자동으로 다시 보내지 않는다.
+3. **쿠키와 쓰기.** 세션 쿠키는 Hermes가 쓰고(HttpOnly) 웹앱은 읽지 않는다. 모든 요청은 같은 출처로만 보낸다. 다른 사이트가 보낸 쓰기는 Hermes가 `Sec-Fetch-Site`·`Origin`으로 거절한다.
+4. **저장 금지.** 대화·인증 정보를 브라우저 저장소와 서비스 워커 캐시에 두지 않는다. 화면 메모리에만 두고, 로그아웃하거나 다른 사용자로 로그인하거나 페이지가 닫히면 버린다.
+5. **이벤트.** `GET /events`는 첫 바이트를 받은 뒤 목록·메시지·대기를 읽는다(서버가 첫 바이트 직전에 구독한다). `since`로 이어받은 뒤에도 열린 주제의 최신 페이지와 `GET /pending`을 다시 읽는다(`message.delta`는 재생되지 않는다, 11.1절). `410 cursor_expired`·`400 invalid_cursor`면 `since` 없이 연결하고 다시 읽는다.
+6. **본문 표시.** 서식은 1.11절을 따른다. 본문은 신뢰하지 않는 입력이라 DOM 노드와 글자로만 그리고 HTML로 해석하지 않는다.
+7. **결제 허락.** `pattern_key`가 `vault-payment`인 허락은 웹앱에서 받지 않고 맥 앱에서 하도록 안내한다.
 
 ## 2. HermesRunner 인터페이스 (플러그인 ↔ Hermes)
 
