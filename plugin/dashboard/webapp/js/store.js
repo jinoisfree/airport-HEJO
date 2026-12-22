@@ -1,0 +1,378 @@
+// 화면 상태와 그 상태를 바꾸는 순수 규칙. 통신과 순서는 session.js가 맡는다.
+// 상태는 불변이다. 바뀐 가지만 새 객체로 만들고, 바뀐 것이 없으면 받은 상태를 그대로 돌려준다.
+import { initialState } from './contract.js';
+
+const ACTIVITIES_MAX = 50;
+const FRAME_FALLBACK_MS = 100;
+const CLOCK_SKEW_MS = 5000;
+
+/** @typedef {import('./contract.js').State} State */
+/** @typedef {import('./contract.js').Message} Message */
+
+export function createStore() {
+  let state = initialState();
+  const listeners = new Set();
+  let cancelScheduled = null;
+
+  function flush() {
+    cancelScheduled?.();
+    cancelScheduled = null;
+    for (const listener of [...listeners]) {
+      if (!listeners.has(listener)) continue;
+      try {
+        listener(state);
+      } catch (error) {
+        // 화면 하나의 오류가 다른 화면의 갱신을 막지 않게 하되 오류는 숨기지 않는다.
+        setTimeout(() => { throw error; });
+      }
+    }
+  }
+
+  function schedule() {
+    if (cancelScheduled) return;
+    // 화면이 숨겨지면 프레임이 오지 않으므로 타이머를 함께 걸고 먼저 온 쪽이 알린다.
+    const frames = typeof globalThis.requestAnimationFrame === 'function';
+    const timer = setTimeout(flush, frames ? FRAME_FALLBACK_MS : 0);
+    const frame = frames ? globalThis.requestAnimationFrame(flush) : null;
+    cancelScheduled = () => {
+      clearTimeout(timer);
+      if (frame !== null) globalThis.cancelAnimationFrame?.(frame);
+    };
+  }
+
+  return {
+    get: () => state,
+    subscribe(fn) {
+      listeners.add(fn);
+      return () => { listeners.delete(fn); };
+    },
+    update(fn) {
+      const next = fn(state);
+      if (next === state) return;
+      state = next;
+      schedule();
+    },
+  };
+}
+
+/** 개인 내용을 모두 버리고 로그인 단계로 돌린다. epoch가 바뀌어 늦은 응답은 버려진다. */
+export function clearPrivate(state) {
+  return { ...initialState(), phase: 'login', epoch: state.epoch + 1 };
+}
+
+/**
+ * 주제를 새로 열 때의 대화. 화면이 쓰지 않는 내부 칸이 둘 있다.
+ * - streams: 진행 중인 답의 조각 {[messageId]: {first, parts, base, waiting}}
+ *   first는 parts[0]의 index, base는 마지막 페이지의 본문, waiting은 페이지를 다시 읽어야 이어 붙일 수 있음.
+ * - refresh: 최신 페이지를 다시 읽어야 할 때마다 1 오른다. session이 보고 다시 읽는다.
+ */
+export function emptyChat(topicId) {
+  return { topicId, items: [], before: null, loading: topicId !== null, loadingOlder: false, error: null, streams: {}, refresh: 0 };
+}
+
+// ---- 이벤트 ----
+
+/** @param {State} state @param {{type: string, data: any}} event @returns {State} */
+export function applyEvent(state, event) {
+  const { type, data } = event;
+  switch (type) {
+    case 'message.created':
+      return applyMessageEvent(isKnown(state, data.message) ? state : markDelivered(state, data.message), event);
+    case 'message.delta':
+    case 'message.activity':
+    case 'message.completed':
+      return applyMessageEvent(state, event);
+    case 'approval.requested':
+    case 'question.requested':
+    case 'approval.resolved':
+    case 'question.resolved':
+      return applyPendingEvent(state, event);
+    case 'topic.updated':
+      return applyPendingEvent(applyTopicEvent(state, data.topic), event);
+    case 'agent.status':
+      return applyAgentStatus(state, data);
+    default:
+      return state;
+  }
+}
+
+function applyMessageEvent(state, { type, data }) {
+  const chat = state.chat;
+  if (chat.topicId === null || data.topic_id !== chat.topicId) return state;
+  let next = chat;
+  if (type === 'message.created') next = addCreated(chat, data.message);
+  else if (type === 'message.delta') next = addDelta(chat, data);
+  else if (type === 'message.activity') next = addActivity(chat, data);
+  else if (type === 'message.completed') next = putMessage(dropStream(chat, data.message.id), data.message);
+  return next === chat ? state : { ...state, chat: next };
+}
+
+const isFinished = (message) => message.state !== 'streaming';
+const isKnown = (state, message) => state.chat.topicId === message.topic_id && state.chat.items.some((item) => item.id === message.id);
+const streamsOf = (chat) => chat.streams || {};
+const askRefresh = (chat) => ({ ...chat, refresh: (chat.refresh || 0) + 1 });
+const setStream = (chat, id, stream) => ({ ...chat, streams: { ...streamsOf(chat), [id]: stream } });
+
+function dropStream(chat, id) {
+  if (!streamsOf(chat)[id]) return chat;
+  const { [id]: _, ...streams } = chat.streams;
+  return { ...chat, streams };
+}
+
+const bySeq = (a, b) => a.seq - b.seq;
+
+function putMessage(chat, message) {
+  const index = chat.items.findIndex((item) => item.id === message.id);
+  if (index >= 0) return { ...chat, items: chat.items.with(index, message) };
+  // 아직 읽지 않은 이전 쪽의 메시지를 끼우면 그 사이가 빈 채로 보인다. 이전 페이지를 읽을 때 온다.
+  if (chat.before && chat.items.length && message.seq < chat.items[0].seq) return chat;
+  const last = chat.items.at(-1)?.seq ?? 0;
+  const next = { ...chat, items: [...chat.items, message].sort(bySeq) };
+  return !chat.loading && message.seq > last + 1 ? askRefresh(next) : next;
+}
+
+/** 재생된 생성 이벤트가 이미 가진(끝났을 수 있는) 메시지를 처음으로 되돌리지 않게 한다. */
+function addCreated(chat, message) {
+  return chat.items.some((item) => item.id === message.id) ? chat : putMessage(chat, message);
+}
+
+function addDelta(chat, { message_id: id, index, text }) {
+  const at = chat.items.findIndex((item) => item.id === id);
+  const message = chat.items[at];
+  if (message && isFinished(message)) return chat;
+
+  let stream = streamsOf(chat)[id];
+  if (!stream && message) {
+    // 방금 만들어진 답은 0번부터 온다. 페이지에서 읽은 답은 몇 번 조각까지 담겼는지 알 수 없다.
+    stream = message.text === '' ? { first: 0, parts: [], base: '', waiting: false }
+      : { first: index, parts: [], base: message.text, waiting: false };
+  }
+  if (!stream) {
+    // 읽는 중인 첫 페이지에 이 메시지가 들어 있으므로 조각만 모아 둔다.
+    const next = setStream(chat, id, { first: index, parts: [text], base: '', waiting: true });
+    return chat.loading ? next : askRefresh(next);
+  }
+
+  const expected = stream.first === null ? index : stream.first + stream.parts.length;
+  if (index < expected) return chat;
+  if (index > expected) {
+    return askRefresh(setStream(chat, id, { first: index, parts: [text], base: stream.base, waiting: true }));
+  }
+  const grown = { ...stream, first: stream.first ?? index, parts: [...stream.parts, text] };
+  const next = setStream(chat, id, grown);
+  if (!message || grown.waiting) return next;
+  return { ...next, items: next.items.with(at, { ...message, text: streamText(grown) }) };
+}
+
+/**
+ * 페이지 본문(base)과 받은 조각을 겹치지 않게 잇는다.
+ * 0번부터 모두 받았으면 둘 다 같은 글의 앞부분이므로 긴 쪽이 맞다.
+ * 중간부터 받았으면 base의 끝과 일치하는 가장 긴 조각 묶음까지를 이미 담긴 것으로 본다.
+ */
+function streamText({ first, parts, base }) {
+  const joined = parts.join('');
+  if (first === 0) return joined.length >= base.length ? joined : base;
+  let covered = 0;
+  let length = 0;
+  for (const part of parts) {
+    length += part.length;
+    if (length > base.length) break;
+    if (base.endsWith(joined.slice(0, length))) covered = length;
+  }
+  return base + joined.slice(covered);
+}
+
+function addActivity(chat, { message_id: id, activity }) {
+  const at = chat.items.findIndex((item) => item.id === id);
+  if (at < 0) return chat;
+  const message = chat.items[at];
+  const activities = message.activities || [];
+  const index = activities.findIndex((item) => item.id === activity.id);
+  if (index >= 0 && activity.state === 'running' && activities[index].state !== 'running') return chat;
+  // 끝난 답의 활동은 완료 본문에 모두 들어 있다.
+  if (index < 0 && isFinished(message)) return chat;
+  const next = index >= 0 ? activities.with(index, activity) : [...activities, activity].slice(-ACTIVITIES_MAX);
+  return { ...chat, items: chat.items.with(at, { ...message, activities: next }) };
+}
+
+/** 같은 글로 보이는 대기 하나를 '전달 확인 중'으로 둔다. 지우는 것은 outbox가 서버 응답으로만 한다. */
+function markDelivered(state, message, writtenAt = Infinity) {
+  if (message.author_kind !== 'user') return state;
+  const index = state.sends.findIndex((send) => !send.maybeDelivered && send.topicId === message.topic_id
+    && send.text.trim() === message.text.trim() && writtenAt >= send.createdAt);
+  if (index < 0) return state;
+  return { ...state, sends: state.sends.with(index, { ...state.sends[index], maybeDelivered: true }) };
+}
+
+function applyPendingEvent(state, { type, data }) {
+  if (type === 'topic.updated') {
+    const { id, archived, status, pending_count: count } = data.topic;
+    // 허락·질문 없이 HOLDING이면 고객 카드가 답을 기다린다(계약 8절).
+    const waits = !archived && status === 'HOLDING' && count === 0;
+    if (waits === state.cardTopicIds.includes(id)) return state;
+    return { ...state, cardTopicIds: waits ? [...state.cardTopicIds, id] : state.cardTopicIds.filter((item) => item !== id) };
+  }
+  if (type === 'approval.resolved' || type === 'question.resolved') {
+    const pending = state.pending.filter((item) => item.id !== data.pending_id);
+    return pending.length === state.pending.length ? state : { ...state, pending };
+  }
+  if (type !== 'approval.requested' && type !== 'question.requested') return state;
+  const index = state.pending.findIndex((item) => item.id === data.pending.id);
+  return { ...state, pending: index < 0 ? [...state.pending, data.pending] : state.pending.with(index, data.pending) };
+}
+
+const byFlight = (a, b) => b.flight_no - a.flight_no;
+
+function applyTopicEvent(state, topic) {
+  if (state.projectId === null || topic.project_id !== state.projectId) return state;
+  const rest = state.topics.items.filter((item) => item.id !== topic.id);
+  if (topic.archived && rest.length === state.topics.items.length) return state;
+  const items = topic.archived ? rest : [...rest, topic].sort(byFlight);
+  return { ...state, topics: { ...state.topics, items } };
+}
+
+function applyAgentStatus(state, { project_id: projectId, profile, status }) {
+  const at = state.projects.findIndex((project) => project.id === projectId);
+  const member = at < 0 ? -1 : state.projects[at].members.findIndex((item) => item.profile === profile);
+  if (member < 0 || state.projects[at].members[member].status === status) return state;
+  const project = state.projects[at];
+  const members = project.members.with(member, { ...project.members[member], status });
+  return { ...state, projects: state.projects.with(at, { ...project, members }) };
+}
+
+// ---- 페이지 ----
+
+/** 최신 페이지와 가진 대화 사이에 빠진 메시지가 있을 수 있는가. */
+export function hasGap(items, page) {
+  if (!page.items.length || !page.page.before) return false;
+  const first = page.items[0].seq;
+  const older = items.filter((item) => item.seq < first).at(-1);
+  return older !== undefined && older.seq < first - 1;
+}
+
+/**
+ * @param {State} state
+ * @param {string} topicId
+ * @param {import('./contract.js').Page} page
+ * @param {'latest'|'older'|'replace'} mode
+ * @returns {State}
+ */
+export function mergeMessagePage(state, topicId, page, mode) {
+  const chat = state.chat;
+  if (chat.topicId !== topicId) return state;
+  const known = new Map(chat.items.map((item) => [item.id, item]));
+  const streams = { ...streamsOf(chat) };
+  const incoming = page.items.map((message) => mergeMessage(known.get(message.id), message, streams));
+
+  // 빈틈이 남은 채로 합치면 빠진 구간이 보이지 않으므로 최신 페이지로 바꾼다.
+  const replace = mode === 'replace' || (mode === 'latest' && hasGap(chat.items, page));
+  const ids = new Set(incoming.map((item) => item.id));
+  const kept = replace ? [] : chat.items.filter((item) => !ids.has(item.id));
+  const items = [...kept, ...incoming].sort(bySeq);
+
+  let before = page.page.before;
+  if (!replace && mode === 'latest' && page.items.length && kept.some((item) => item.seq < page.items[0].seq)) before = chat.before;
+
+  if (replace) {
+    const present = new Set(items.map((item) => item.id));
+    for (const id of Object.keys(streams)) if (!present.has(id) && !streams[id].waiting) delete streams[id];
+  }
+  let next = { ...state, chat: { ...chat, items, before, streams, error: null, loading: mode === 'older' ? chat.loading : false } };
+  if (mode !== 'older') {
+    for (const message of page.items) {
+      // 페이지에는 예전 글도 있으므로 보내기 시작한 뒤에 만들어진 글만 본다.
+      if (!known.has(message.id)) next = markDelivered(next, message, Date.parse(message.created_at) + CLOCK_SKEW_MS);
+    }
+  }
+  return next;
+}
+
+/** `streams`는 호출한 쪽의 사본이며 이 메시지의 조각 상태를 함께 맞춘다. */
+function mergeMessage(local, message, streams) {
+  if (isFinished(message)) {
+    delete streams[message.id];
+    return message;
+  }
+  if (local && isFinished(local)) return local;
+  const stream = streams[message.id];
+  let text = message.text;
+  if (stream?.parts.length) {
+    const merged = { ...stream, base: message.text, waiting: false };
+    streams[message.id] = merged;
+    text = streamText(merged);
+  } else {
+    delete streams[message.id];
+  }
+  return { ...message, text, activities: mergeActivities(local?.activities || [], message.activities || []) };
+}
+
+/** 페이지보다 먼저 도착한 활동 이벤트를 되돌리지 않는다. */
+function mergeActivities(local, incoming) {
+  const known = new Map(local.map((item) => [item.id, item]));
+  const ids = new Set(incoming.map((item) => item.id));
+  const last = incoming.at(-1)?.started_at ?? '';
+  const merged = incoming.map((item) => {
+    const mine = known.get(item.id);
+    return mine && mine.state !== 'running' && item.state === 'running' ? mine : item;
+  });
+  // 마지막보다 오래된 것은 서버가 50개를 넘겨 버린 활동이다.
+  return [...merged, ...local.filter((item) => !ids.has(item.id) && item.started_at >= last)].slice(-ACTIVITIES_MAX);
+}
+
+/** 페이지 요청 중에 온 메시지 이벤트를 다시 적용한다. 조각은 streams에 있고 대기 표시는 이미 끝났다. */
+export function replayMessages(state, events) {
+  return events.filter((event) => event.type !== 'message.delta').reduce(applyMessageEvent, state);
+}
+
+/** 연결이 끊겼던 동안의 조각은 다시 오지 않는다. 진행 중인 답은 페이지를 읽을 때까지 새 조각을 모으기만 한다. */
+export function holdStreams(state) {
+  const streams = {};
+  for (const item of state.chat.items) {
+    if (!isFinished(item)) streams[item.id] = { first: null, parts: [], base: item.text, waiting: true };
+  }
+  return { ...state, chat: { ...state.chat, streams } };
+}
+
+/** `GET /pending` 응답으로 바꾸고 요청 중에 온 이벤트를 다시 적용한다. */
+export function mergePending(state, result, events) {
+  const next = { ...state, pending: result.items, cardTopicIds: (result.card_topics || []).map((item) => item.topic_id) };
+  return events.reduce(applyPendingEvent, next);
+}
+
+/**
+ * 주제 페이지를 합친다. mode 'first'는 목록을 바꾸고 'more'는 아래에 더한다.
+ * `open`(열린 주제)은 첫 페이지에 없어도 제목과 받는 직원을 보여야 하므로 남긴다.
+ */
+export function mergeTopicPage(state, projectId, page, mode, events, open = null) {
+  if (state.projectId !== projectId) return state;
+  const items = new Map(mode === 'more' ? state.topics.items.map((item) => [item.id, item]) : []);
+  if (open && open.project_id === projectId && !open.archived && page.page.after) items.set(open.id, open);
+  for (const topic of page.items) items.set(topic.id, topic);
+  const topics = { items: [...items.values()].sort(byFlight), after: page.page.after, loading: false, error: null };
+  return events.filter((event) => event.type === 'topic.updated')
+    .reduce((next, event) => applyTopicEvent(next, event.data.topic), { ...state, topics });
+}
+
+/** 프로젝트 목록을 바꾸고 요청 중에 온 직원 상태를 다시 적용한다. 헤드는 맨 앞에 둔다. */
+export function mergeProjects(state, projects, head, events) {
+  const next = {
+    ...state,
+    projects: head ? [head, ...projects.filter((item) => item.id !== head.id)] : projects,
+    headProjectId: head ? head.id : null,
+  };
+  return replayAgents(next, events);
+}
+
+/** 프로젝트 하나를 새 값으로 바꾸거나 더한다. */
+export function putProject(state, project, events) {
+  const at = state.projects.findIndex((item) => item.id === project.id);
+  let next;
+  if (at >= 0) next = { ...state, projects: state.projects.with(at, project) };
+  else if (project.kind === 'head') next = { ...state, projects: [project, ...state.projects], headProjectId: project.id };
+  else next = { ...state, projects: [...state.projects, project] };
+  return replayAgents(next, events);
+}
+
+function replayAgents(state, events) {
+  return events.filter((event) => event.type === 'agent.status').reduce((next, event) => applyAgentStatus(next, event.data), state);
+}

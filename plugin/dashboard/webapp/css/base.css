@@ -1,0 +1,82 @@
+/* 색·크기 토큰, 화면 뼈대, 공용 부품. 색은 맥 앱 TerminalPalette(시안 v23)와 같다. */
+:root {
+  color-scheme: dark light;
+  --bg: #0c1522; --ink: #dfe6f0; --line: rgb(140 170 210 / .35); --line2: rgb(140 170 210 / .15); --dim: #8e9bb0;
+  --room: rgb(20 34 54 / .72); --accent: #f2b01e; --accent-ink: #1a1400; --ok: #4cc38a; --error: #ff7b72; --link: #75baff;
+  --card: #1f2126; --card-ink: #e4e6eb; --card-dim: #9b9da4; --card-border: rgb(255 255 255 / .06);
+  --user: #3a3d46; --user-ink: #f1f2f4; --agent: #2b2d34; --agent-border: #3a3d45;
+  --field: #2b2d34; --field-border: #474a52; --field-ink: #d4d6dc; --field-dim: #9b9da4; --hover: rgb(255 255 255 / .07);
+  --code: #16181c; --shade: rgb(0 0 0 / .6);
+
+  --radius: 12px; --gap: 12px; --tap: 44px;
+  --font: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, monospace;
+  --safe-top: env(safe-area-inset-top, 0px); --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px); --safe-right: env(safe-area-inset-right, 0px);
+  /* viewport.js가 보이는 화면에 맞춰 바꾼다 */
+  --app-height: 100dvh; --app-top: 0px;
+}
+/* 키보드가 홈 막대 자리를 덮으므로 아래 여백이 필요 없다 */
+:root[data-keyboard="open"] { --safe-bottom: 0px; }
+
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg: #f3efe6; --ink: #24324a; --line: rgb(36 50 74 / .45); --line2: rgb(36 50 74 / .1); --dim: #5c677a;
+    --room: rgb(255 253 248 / .85); --accent: #c98a00; --ok: #1f8a5b; --error: #c5372c; --link: #1c62b0;
+    --card: #f7f8fa; --card-ink: #171717; --card-dim: #6b6b71; --card-border: rgb(36 50 74 / .12);
+    --user: #171717; --user-ink: #fff; --agent: #fff; --agent-border: rgb(23 23 23 / .08);
+    --field: #fff; --field-border: rgb(23 23 23 / .16); --field-ink: #3f3f46; --field-dim: #6f6f76; --hover: rgb(23 23 23 / .06);
+    --code: #eceef2; --shade: rgb(36 50 74 / .45);
+  }
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html { height: 100%; background: var(--bg); -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: none; background: var(--bg); color: var(--ink);
+  font: 16px/1.5 var(--font); -webkit-tap-highlight-color: transparent; }
+h1, h2, h3, p, ul, ol { margin: 0; }
+button, input, textarea, select { font: inherit; color: inherit; }
+button { cursor: pointer; touch-action: manipulation; }
+button:disabled { cursor: default; opacity: .5; }
+/* 16px보다 작으면 사파리가 입력할 때 화면을 확대한다 */
+input, textarea, select { font-size: 16px; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+#app { position: fixed; left: 0; right: 0; top: var(--app-top); height: var(--app-height); overflow: hidden; }
+#room { display: flex; flex-direction: column; height: 100%;
+  padding: var(--safe-top) var(--safe-right) 0 var(--safe-left); }
+#topics, #approvals, #composer { flex: none; }
+#chat { flex: 1 1 auto; min-height: 0; position: relative; }
+#composer { padding-bottom: var(--safe-bottom); }
+#app:not([data-phase="ready"]) #room { visibility: hidden; }
+
+#notice:empty, #login:empty { display: none; }
+#notice { position: absolute; inset: 0; z-index: 20; display: grid; place-items: center; padding: 24px; background: var(--bg); }
+.notice-text { color: var(--dim); }
+.notice-card { display: grid; gap: 12px; max-width: 320px; text-align: center; }
+.notice-card h1 { font-size: 18px; }
+.notice-card p { color: var(--dim); }
+#login { position: absolute; inset: 0; z-index: 30; }
+
+/* 공용 버튼: .btn에 .btn-primary(강조) 또는 .btn-danger(거절)를 더한다. 아이콘만 있으면 .btn-icon */
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: var(--tap); min-width: var(--tap);
+  padding: 0 14px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--room); color: var(--ink); font-weight: 600; }
+.btn:active:not(:disabled) { filter: brightness(1.15); }
+.btn-primary { border-color: transparent; background: var(--accent); color: var(--accent-ink); }
+.btn-danger { border-color: var(--error); color: var(--error); }
+.btn-icon { padding: 0; }
+
+.error-text { color: var(--error); font-size: 14px; }
+.dim-text { color: var(--dim); font-size: 13px; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* 상태 색: 점이나 상태 단어에 붙인다 */
+.tone-waiting { color: var(--accent); }
+.tone-running { color: var(--ok); }
+.tone-error { color: var(--error); }
+.tone-idle { color: var(--dim); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
+}

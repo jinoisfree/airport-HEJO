@@ -352,7 +352,10 @@ else
     grep -E '^PASS ' "$T/items" || true
   fi
 
-  # 5) plugins validate
+  # 5) 웹앱(정적 경로·로그인 게이트·이벤트)
+  run_check "웹앱" python3 -I "$ROOT/scripts/hermes/compat_webapp.py" --base "http://127.0.0.1:$GP" --username hejo --password-file "$T/pw" || CHECK_RC=1
+
+  # 6) plugins validate
   if "${ENVV[@]}" "$HERMES_BIN" plugins validate "$HH/plugins/hejo_app" --json >"$T/validate.json" 2>"$T/validate.err"; then VRC=0; else VRC=$?; fi
   run_check "plugins validate" python3 -I - "$T/validate.json" "$VRC" <<'PY' || CHECK_RC=1
 import json, sys
@@ -371,7 +374,7 @@ print(("PASS" if core is None or core.get("ok") else "FAIL") + " plugins validat
 PY
 fi
 
-# 6) 외부 호출 기록(루프백 밖 연결)
+# 7) 외부 호출 기록(루프백 밖 연결)
 if [ -f "$T/net.failed" ] || [ ! -s "$T/net.log" ] ||
    ! EXT="$(awk '!/127\.0\.0\.1|localhost|\[::1\]|\*:/ && !seen[$0]++ {n++} END {print n+0}' "$T/net.log" 2>/dev/null)"; then
   note "FAIL 외부 호출: 연결 관측 또는 집계 실패"

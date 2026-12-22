@@ -16,6 +16,7 @@ plugin/                       ← 설치 때 이 폴더 전체를 $HERMES_HOME/p
   plugin.yaml, __init__.py    register(ctx): 공용 서식 스킬과 도구 hejo_studio·hejo_devroom·hejo_finance·hejo_head 등록(provides_tools)
   dashboard/
     manifest.json             name=hejo_app, api=plugin_api.py (화면 탭 없음)
+    webapp/                   아이폰용 웹앱(정적 파일, 빌드 없음). Hermes가 로그인 없이 내보내므로 설치별 값을 넣지 않는다(아래 절)
     plugin_api.py             로더가 단독 모듈로 읽는 파일. 플러그인 루트를 sys.path에 넣고 hejo_app.api의 router를 내놓는다
   hejo_app/                   파이썬 패키지
     api.py                    공개 라우터(경로 표 43행). 오류는 {"error": {code, message, details?}} 한 모양
@@ -78,6 +79,14 @@ uv run --directory plugin --with pytest python -m pytest -q -rs tests
 - 고객 채널(10단계) 로직은 읽기 인터페이스 뒤의 가짜 구현(`tests/fake_customers.py`)으로, 실제 읽기 구현은 공개 저장 인터페이스 대역
   (`tests/test_customer_reader.py`)으로 시험한다. 실제 Hermes 저장소로 만든 고객 세션 읽기는 업데이트 전 검사기의 시나리오가 확인한다.
 - 예시의 `cur_example_*` 커서는 자리표시자라 시험이 같은 목록의 실제 만료 커서로 바꿔 보낸다.
+
+## 웹앱 (아이폰 채팅)
+
+- 주소는 `<Hermes 주소>/dashboard-plugins/hejo_app/webapp/index.html`이다. 사파리에서 열고 '홈 화면에 추가'로 설치한다.
+- 로그인, 주제 선택, 채팅, 전송, 허락·질문 응답을 한다. 맥 앱과 같은 API와 Hermes 로그인을 쓴다(계약 1.13절). 새 주제 만들기, 첨부 올리기, 결제 허락, 알림은 없다.
+- 브라우저 표준 ES 모듈과 CSS만 쓴다. `js/main.js`가 `api.js`(통신)·`xhr.js`·`events.js`(SSE)·`store.js`와 `session.js`(상태·동기화)·`outbox.js`(전송·재시도)·`views/`(화면)를 조립하고, 자료 모양은 `js/contract.js`에 있다.
+- 대화·인증 정보를 브라우저에 저장하지 않고, 본문은 DOM 노드와 글자로만 그린다(`tests/test_webapp_static.py`가 검사).
+- 시험: `node --test plugin/tests/webapp/*.test.mjs`(단위), `HEJO_TEST_BROWSER=<시험용 Chromium> … pytest tests/test_webapp_browser.py`(실제 라우터 + 가짜 Hermes), `scripts/webapp/`(WebKit 확인).
 
 ## 설계 선택
 

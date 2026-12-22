@@ -38,6 +38,7 @@ Hermes 웹앱 ─ 표준 API(/api/status, /api/profiles …)
               head(헤드 지정·관리 범위·헤드 기억·도구 hejo_head, 7절)
 ```
 
+- 웹앱(브라우저) → Hermes 정적 경로(`/dashboard-plugins/hejo_app/webapp/`)·같은 로그인·같은 `/api/plugins/hejo_app/…`. 맥 앱과 같은 API를 쓰고 서버 쪽 코드는 따로 없다(계약 1.13절).
 - 대화 원본: 주제의 메시지 목록은 플러그인 DB, 직원의 추론 맥락은 그 직원의 Hermes 세션이다. 저장 관계(`topic_sessions`·`messages`·`deliveries`)는 계약 10절.
 - 문서 수정 안내는 `document_guide.py`가 관리하고 `engine.py`가 고객 채널을 제외한 턴의 맥락에 붙인다(계약 9.4~9.7절). 외부 문서 도구가 실제로 바꾼 내용은 재조회로 확인해야 한다. 위임에는 `hejo_head.connect`를 쓰고, 원래 주제의 승인·질문 카드도 직원 주제와 같은 대기 건에 응답한다.
 - 금융 흐름: 금융 창의 대화도 위와 같은 일반 채팅 경로다(주제는 내장 금융 공간에 생긴다). 금융 총괄 → 도구 `hejo_finance`(신원 확인) → 금융 명령 처리기(화면과 같은 단일 장부 경로) → 금융 DB. 장부 원본은 금융 DB이고, 직원이 도구로 읽은 금융 자료는 그 직원의 모델 제공자로 전달될 수 있다(사용자 결정 2026-12-15, 계약 1.9.1절·17절).
@@ -127,6 +128,9 @@ Hermes 웹앱 ─ 표준 API(/api/status, /api/profiles …)
 | 클로드 기억 (개인, Claude 소유) | 사용자가 연결한 Claude Code 프로젝트의 memory 폴더 | 사용자·작업 방식·프로젝트·참고 기억 | 원본 변경, HEJO DB·디스크에 내용 복제, 로그 출력 | Claude만 쓴다. HEJO는 `head/claude_memory.py`에서만 읽는다 | 원본 수명은 Claude가 정한다. HEJO 메모리 캐시는 설정을 저장하거나 프로세스가 끝나면 폐기한다 |
 | 헤드 저장소 (개인, 플러그인 소유, V7.7) | `$HERMES_HOME/hejo_app/head_files/<file_id>`(폴더 700, 파일 600)와 플러그인 DB의 `head_files` 표 | 헤드가 받은 글의 첨부 사본과 헤드가 넣은 파일. 암호화하지 않는다 | 인증 정보, 저장소로의 복사. 디스크 경로는 도구 결과·응답·이벤트·로그·직원의 전달 어디에도 내지 않는다 | 플러그인 `hejo_app`만(쓰기는 `head/files.py`). 다른 직원에게는 헤드가 고른 파일의 사본만 대상 주제의 첨부로 간다 | 헤드가 지울 때까지(자동 삭제 없음). 같은 OS 계정의 직접 접근은 막지 못한다(한계) |
 | 다시 볼 날짜와 먼저 말 걸기 (개인, 플러그인 소유, V7.8) | 플러그인 DB의 `head_reminders` 표(다시 볼 날짜의 유일한 원본), `deliveries.head_wake` 열, meta 키 `head_proactive`·`head_wake_topic_id`·`head_wake_day`·`head_wake_retry_at`. 도구 관문의 준비 상태와 깨우기 세션 표시는 프로세스 메모리 | 기억 항목별 다시 볼 날짜·알림 상태(대기·보내는 중·보냄·실패)·시도 횟수·부탁 여부, 먼저 말 걸기 설정(켬/끔·하루 한도·조용한 시간), 오늘 보낸 수, 실패 뒤 다시 시도할 수 있는 시각 | 기억 본문의 사본, 인증 정보, 알림 글(턴의 글은 저장하지 않고 헤드의 답만 `챙길 일` 주제의 메시지로 남는다) | 플러그인 `hejo_app`만. DB는 `head/memory_store.py`, 깨우기 판정은 `head/remind.py`, 깨우기 전달을 만드는 길은 `HeadDesk.wake` 하나. 날짜는 헤드 도구(`note`·`remind`)와 사용자(`PATCH /head/memory/<항목>`)만 정한다 | 기억 항목·주제·프로젝트가 지워지면 함께 지워진다(CASCADE). 설정은 사용자가 DB를 지울 때까지. 헤드를 해제하면 표와 설정은 남고 깨우기만 멈춘다 |
+| 웹앱 정적 파일 (공용) | `plugin/dashboard/webapp/`, 설치 뒤 `/dashboard-plugins/hejo_app/webapp/` | HTML·CSS·JS·아이콘. **로그인 없이 누구나 읽는다** | 주소·계정·토큰·대화·프로젝트 이름 등 설치별 값 | 개발자(커밋), 설치 스크립트가 복사 | 저장소와 같음. 플러그인 갱신 때 교체, 제거 때 삭제 |
+| 웹앱 로그인 쿠키 (개인, Hermes 소유) | 그 브라우저의 쿠키 저장소(홈 화면 앱은 사파리와 별도일 수 있음) | Hermes 세션 쿠키(HttpOnly) | 비밀번호. 웹앱 코드는 쿠키를 읽지도 쓰지도 못한다 | Hermes 응답의 `Set-Cookie`만 | Hermes 만료·로그아웃까지. 사용자가 웹 데이터를 지우면 삭제 |
+| 웹앱 화면 메모리 (개인) | 열린 페이지의 JS 메모리 | 대화·목록·대기의 사본, 쓰던 글, 재전송 대기 글. 원본은 플러그인 DB | 디스크 저장(localStorage·sessionStorage·IndexedDB·Cache API), 로그 출력, 비밀번호(전송 뒤 입력칸을 비움) | `store.js`(session·outbox를 통해서만) | 페이지가 닫힐 때까지. 로그아웃, 다른 `user_id` 로그인 때 즉시 폐기. 세션 만료만으로는 지우지 않는다 |
 | Hermes 세션·프로필 (개인, Hermes 소유) | `$HERMES_HOME/profiles/<name>/`, `$HERMES_HOME`의 `state.db` 등 | 직원의 추론 맥락(세션), 프로필 설정·SOUL·기술 | HEJO가 직접 쓰는 파일(표준 API·`HermesRunner`로만 접근) | Hermes | 사용자가 Hermes에서 지울 때까지 |
 | 플러그인 실행 기록 (개인, 서버, 플러그인 소유) | `$HERMES_HOME/hejo_app/running.json` (권한 600, 시작 프로필 기준) | 지금 올라온 플러그인 코드의 커밋(설치 기록 `.installed-commit`의 값 또는 null)·프로세스 번호·시작 시각 | 인증 정보, 경로, 대화 내용, 저장소로의 복사 | 플러그인 `hejo_app`만 쓴다(API를 마운트할 때 한 번). `scripts/package/publish-app.sh`는 읽기만 | 다음 마운트 때 덮어씀. 사용자가 지울 때까지 |
 | 앱 릴리스 폴더 (개인, 서버, 게시 스크립트 소유) | `$HERMES_HOME/hejo_app/app-releases/` (폴더 700, 파일 600) | 게시된 앱 압축 파일 하나와 `latest.json`(버전·빌드·커밋·크기·sha256·파일 이름) | 인증 정보, 이전 릴리스(게시할 때마다 지움), 저장소로의 복사 | `scripts/package/publish-app.sh`만(플러그인은 읽기만, 계약 6절·10절) | 다음 게시까지. 사용자가 지울 때까지 |
@@ -144,6 +148,7 @@ v1 범위에서는 실제 Hermes에 설치하지 않는다(설치 스크립트 �
 | --- | --- | --- | --- |
 | 앱 | 사용자가 앱을 둔다. 첫 실행에서 Hermes 주소를 감지하고 로그인하면 앱이 키체인에 저장한다 | 앱 교체. 키체인·UserDefaults는 **보존**(앱이 건드리지 않음) | 앱 삭제는 키체인·UserDefaults를 지우지 않는다. 앱의 '연결 해제'가 키체인 항목을 지우고(앱), 남은 설정은 사용자가 삭제(사용자) |
 | 플러그인 코드 | 사용자가 `$HERMES_HOME/plugins/hejo_app/`에 두고 `config.yaml`의 `plugins.enabled`에 `hejo_app`을 추가한다(사용자 플러그인은 활성화 없이는 마운트되지 않음) | 코드 폴더 교체(사용자). `$HERMES_HOME/hejo_app/`는 **보존**. 스키마 버전 테이블로 DB 이행(플러그인). **Hermes를 올릴 때**는 먼저 후보 Hermes로 `scripts/hermes/check-compat.sh --hermes-ref <태그>`를 통과시킨 뒤 백업 → 업데이트 → 설치 → 상태 확인(`/health`의 `hermes.status`) 순서로 한다(운영자, 절차 `scripts/hermes/README.md`) | `plugins.enabled`에서 제거하고 코드 폴더를 삭제(사용자). DB `$HERMES_HOME/hejo_app/`는 **남는다**(삭제는 사용자 결정, 플러그인은 지우지 않음) |
+| 웹앱 | 플러그인 코드 폴더에 들어 있어 함께 설치된다. 사용자가 아이폰에서 주소를 열고 홈 화면에 추가한다 | 플러그인 코드와 함께 교체. `no-store`라 다음에 열 때 새 파일을 받는다 | 플러그인 코드와 함께 삭제. 홈 화면 아이콘과 쿠키는 사용자가 기기에서 지운다 |
 | 플러그인 DB | 첫 마운트 때 플러그인이 만든다 | **보존**. 이행 실패 시 원본 보존 후 오류(조용한 초기화 금지) | 사용자만 삭제 |
 | 클로드 기억 연결 | 초기에는 연결하지 않는다 | 플러그인 DB의 `meta.head_claude_memory` 설정을 보존한다 | 앱·플러그인 제거 후에도 DB를 사용자가 지울 때까지 설정이 남는다. HEJO는 연결 해제·설치·갱신·제거 시 Claude 폴더를 지우지 않는다 |
 | 직원(Hermes 프로필) | '고용'이 만든다(플러그인→Hermes 표준 API). 복제 원본은 고용 템플릿 프로필이고 미지정이면 hejo-hire다. 정리 담당 미지정 시 hejo-memory를 쓴다. 둘 다 필요할 때 복제 원본 없이 공개 API로 만들며 삭제되면 다시 만든다 | Hermes 소유 | 플러그인·앱을 지워도 **남는다**. 삭제는 Hermes에서 사용자가 한다 |

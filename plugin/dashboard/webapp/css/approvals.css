@@ -1,0 +1,42 @@
+/* 허락·질문 카드. 길어지면 이 칸 안에서 스크롤해 입력칸을 밀어내지 않는다. */
+#approvals { position: relative; max-height: calc(var(--app-height) * .45); overflow-y: auto; overscroll-behavior: contain; }
+
+.approval-summary { padding: 8px 12px 0; color: var(--dim); font-size: 13px; }
+.approval-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.approval-list:not(:empty) { padding: 8px 12px; }
+
+.approval-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 12px;
+  border: 1.5px solid var(--accent); border-radius: var(--radius); background: var(--card); color: var(--card-ink); overflow-wrap: anywhere; }
+.approval-card .dim-text, .approval-label { color: var(--card-dim); }
+.approval-label { font-size: 13px; font-weight: 600; }
+.approval-origin { font-size: 14px; font-weight: 600; }
+.approval-title { font-weight: 700; white-space: pre-wrap; }
+
+/* 글자 순서를 바꾸는 언어가 섞여도 명령은 원문 순서대로 보인다 */
+.approval-command { margin: 0; padding: 8px 10px; max-height: max(72px, min(180px, calc(var(--app-height) * .18))); overflow: auto;
+  border-radius: 8px; background: var(--code); font: 14px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere;
+  direction: ltr; unicode-bidi: bidi-override; -webkit-user-select: text; user-select: text; }
+.approval-escape { color: var(--error); font-weight: 700; }
+
+.approval-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.approval-actions .btn { flex: 1 1 0; }
+.approval-card .btn { background: var(--field); color: var(--card-ink); }
+.approval-card .btn-primary { background: var(--accent); color: var(--accent-ink); }
+.approval-card .btn-danger { color: var(--error); }
+/* 덜 강조하고 떨어뜨려, 옆의 단추를 누르려다 눌리지 않게 한다 */
+.approval-apart { margin-top: 6px; }
+.approval-card .approval-quiet, .approval-notice .approval-quiet { border-color: transparent; background: none; font-size: 14px; font-weight: 500; }
+.approval-card .approval-quiet { padding: 0 8px; color: var(--card-dim); text-decoration: underline; text-underline-offset: 3px; }
+
+.approval-question { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.approval-question + .approval-question { padding-top: 10px; border-top: 1px solid var(--line2); }
+.approval-choices { display: flex; flex-wrap: wrap; gap: 8px; }
+.approval-card .approval-choice { max-width: 100%; padding: 8px 14px; border-color: var(--field-border); font-weight: 500; text-align: left; }
+.approval-card .approval-choice[aria-pressed="true"] { border-color: transparent; background: var(--accent); color: var(--accent-ink); font-weight: 700; }
+.approval-input { display: block; width: 100%; min-height: var(--tap); max-height: 120px; padding: 9px 12px; resize: none; field-sizing: content;
+  border: 1px solid var(--field-border); border-radius: 10px; background: var(--field); color: var(--field-ink); }
+.approval-input::placeholder { color: var(--field-dim); opacity: 1; }
+
+.approval-notice { display: flex; align-items: center; gap: 8px; margin: 8px 12px 0; padding: 0 4px 0 12px;
+  border: 1px solid var(--line); border-radius: var(--radius); background: var(--room); font-size: 14px; }
+.approval-notice p { flex: 1; min-width: 0; padding: 8px 0; overflow-wrap: anywhere; }

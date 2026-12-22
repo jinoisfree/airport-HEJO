@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex">
+  <meta name="format-detection" content="telephone=no, email=no, address=no">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="HEJO">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0c1522">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f3efe6">
+  <title>HEJO</title>
+  <link rel="manifest" href="./manifest.json">
+  <link rel="icon" type="image/png" href="./icons/icon-192.png">
+  <link rel="apple-touch-icon" href="./icons/icon-180.png">
+  <link rel="stylesheet" href="./css/base.css">
+  <link rel="stylesheet" href="./css/login.css">
+  <link rel="stylesheet" href="./css/topics.css">
+  <link rel="stylesheet" href="./css/chat.css">
+  <link rel="stylesheet" href="./css/markdown.css">
+  <link rel="stylesheet" href="./css/composer.css">
+  <link rel="stylesheet" href="./css/approvals.css">
+  <script type="module" src="./js/main.js"></script>
+</head>
+<body>
+  <div id="app" data-phase="boot" hidden>
+    <div id="room">
+      <div id="topics"></div>
+      <main id="chat"></main>
+      <div id="approvals"></div>
+      <div id="composer"></div>
+    </div>
+    <div id="notice"></div>
+    <div id="login"></div>
+  </div>
+  <noscript>HEJO를 쓰려면 자바스크립트를 켜 주세요.</noscript>
+</body>
+</html>
