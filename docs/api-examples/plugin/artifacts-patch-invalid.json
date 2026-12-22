@@ -1,0 +1,19 @@
+{
+  "method": "PATCH",
+  "path": "/api/plugins/hejo_app/artifacts/art_example_1",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {}
+  },
+  "status": 400,
+  "response": {
+    "error": {
+      "code": "invalid_request",
+      "message": "title 또는 daily가 필요합니다."
+    }
+  }
+}

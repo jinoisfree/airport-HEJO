@@ -1,0 +1,21 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/artifacts/collections",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "name": "여행"
+    }
+  },
+  "status": 201,
+  "response": {
+    "id": "acol_example_2",
+    "name": "여행",
+    "count": 0,
+    "created_at": "2026-01-01T00:05:00Z"
+  }
+}

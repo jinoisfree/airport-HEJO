@@ -1,0 +1,64 @@
+{
+  "method": "PATCH",
+  "path": "/api/plugins/hejo_app/artifacts/art_example_1",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "daily": true
+    }
+  },
+  "status": 200,
+  "response": {
+    "artifact": {
+      "id": "art_example_1",
+      "topic_id": "topic_example_5",
+      "project_id": "proj_example_1",
+      "project_name": "랜딩 페이지",
+      "flight_code": "HJ106",
+      "profile": "mira",
+      "slug": "layout-table",
+      "kind": "table",
+      "title": "경쟁 사이트 레이아웃",
+      "version": 1,
+      "opened_version": 0,
+      "note": "",
+      "preview": "사이트,단 수\n가게 A,2단",
+      "file": null,
+      "match": null,
+      "pinned": false,
+      "protected": false,
+      "daily": true,
+      "collection_ids": [],
+      "trashed_at": null,
+      "created_at": "2026-01-01T00:05:00Z",
+      "updated_at": "2026-01-01T00:05:00Z"
+    },
+    "versions": [
+      {
+        "version": 1,
+        "origin": "agent",
+        "note": "",
+        "message_id": "msg_example_12",
+        "size": 19,
+        "created_at": "2026-01-01T00:05:00Z"
+      }
+    ],
+    "latest": {
+      "artifact_id": "art_example_1",
+      "version": 1,
+      "kind": "table",
+      "content": "사이트,단 수\n가게 A,2단",
+      "file": null,
+      "file_preview": null,
+      "origin": "agent",
+      "note": "",
+      "created_at": "2026-01-01T00:05:00Z"
+    },
+    "revise_block": null,
+    "working": null
+  }
+}

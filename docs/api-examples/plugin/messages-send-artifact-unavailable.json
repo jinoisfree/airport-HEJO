@@ -1,0 +1,29 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/topics/topic_example_5/messages",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "text": "다시 써줘",
+      "artifact_context": {
+        "mode": "revise",
+        "artifact_id": "art_example_2",
+        "version": 2
+      }
+    }
+  },
+  "status": 409,
+  "response": {
+    "error": {
+      "code": "artifact_unavailable",
+      "message": "지운 아티팩트는 고칠 수 없습니다.",
+      "details": {
+        "reason": "trashed"
+      }
+    }
+  }
+}

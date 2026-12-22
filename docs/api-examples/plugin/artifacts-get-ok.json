@@ -1,0 +1,70 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/artifacts/art_example_2",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1"
+    }
+  },
+  "status": 200,
+  "response": {
+    "artifact": {
+      "id": "art_example_2",
+      "topic_id": "topic_example_5",
+      "project_id": "proj_example_1",
+      "project_name": "랜딩 페이지",
+      "flight_code": "HJ106",
+      "profile": "mira",
+      "slug": "summary",
+      "kind": "document",
+      "title": "분석 요약",
+      "version": 2,
+      "opened_version": 2,
+      "note": "결론 추가",
+      "preview": "# 정리\n\n2단 레이아웃을 권합니다.",
+      "file": null,
+      "match": null,
+      "pinned": true,
+      "protected": false,
+      "daily": false,
+      "collection_ids": [
+        "acol_example_1"
+      ],
+      "trashed_at": null,
+      "created_at": "2026-01-01T00:05:00Z",
+      "updated_at": "2026-01-01T00:05:00Z"
+    },
+    "versions": [
+      {
+        "version": 2,
+        "origin": "agent",
+        "note": "결론 추가",
+        "message_id": "msg_example_12",
+        "size": 20,
+        "created_at": "2026-01-01T00:05:00Z"
+      },
+      {
+        "version": 1,
+        "origin": "agent",
+        "note": "",
+        "message_id": "msg_example_12",
+        "size": 19,
+        "created_at": "2026-01-01T00:05:00Z"
+      }
+    ],
+    "latest": {
+      "artifact_id": "art_example_2",
+      "version": 2,
+      "kind": "document",
+      "content": "# 정리\n\n2단 레이아웃을 권합니다.",
+      "file": null,
+      "file_preview": null,
+      "origin": "agent",
+      "note": "결론 추가",
+      "created_at": "2026-01-01T00:05:00Z"
+    },
+    "revise_block": null,
+    "working": null
+  }
+}

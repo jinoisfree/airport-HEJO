@@ -1,0 +1,24 @@
+{
+  "method": "PATCH",
+  "path": "/api/plugins/hejo_app/artifacts/collections/acol_missing",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "name": "제안서"
+    }
+  },
+  "status": 404,
+  "response": {
+    "error": {
+      "code": "collection_not_found",
+      "message": "묶음을 찾을 수 없습니다.",
+      "details": {
+        "collection_id": "acol_missing"
+      }
+    }
+  }
+}

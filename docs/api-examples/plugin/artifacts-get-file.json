@@ -1,0 +1,83 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/artifacts/art_example_3",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1"
+    }
+  },
+  "status": 200,
+  "response": {
+    "artifact": {
+      "id": "art_example_3",
+      "topic_id": "topic_example_5",
+      "project_id": "proj_example_1",
+      "project_name": "랜딩 페이지",
+      "flight_code": "HJ106",
+      "profile": "atlas",
+      "slug": "report",
+      "kind": "file",
+      "title": "분석 자료",
+      "version": 1,
+      "opened_version": 0,
+      "note": "",
+      "preview": "",
+      "file": {
+        "name": "report.csv",
+        "mime": "text/csv",
+        "size": 22
+      },
+      "match": null,
+      "pinned": false,
+      "protected": false,
+      "daily": false,
+      "collection_ids": [],
+      "trashed_at": null,
+      "created_at": "2026-01-01T00:05:00Z",
+      "updated_at": "2026-01-01T00:05:00Z"
+    },
+    "versions": [
+      {
+        "version": 1,
+        "origin": "agent",
+        "note": "",
+        "message_id": "msg_example_13",
+        "size": 22,
+        "created_at": "2026-01-01T00:05:00Z"
+      }
+    ],
+    "latest": {
+      "artifact_id": "art_example_3",
+      "version": 1,
+      "kind": "file",
+      "content": "",
+      "file": {
+        "name": "report.csv",
+        "mime": "text/csv",
+        "size": 22
+      },
+      "file_preview": {
+        "rows": [
+          [
+            "name",
+            "value"
+          ],
+          [
+            "a",
+            "1"
+          ],
+          [
+            "b",
+            "2"
+          ]
+        ]
+      },
+      "origin": "agent",
+      "note": "",
+      "created_at": "2026-01-01T00:05:00Z"
+    },
+    "revise_block": null,
+    "working": null
+  }
+}

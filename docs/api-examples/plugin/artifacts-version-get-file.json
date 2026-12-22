@@ -1,0 +1,41 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/artifacts/art_example_3/versions/1",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1"
+    }
+  },
+  "status": 200,
+  "response": {
+    "artifact_id": "art_example_3",
+    "version": 1,
+    "kind": "file",
+    "content": "",
+    "file": {
+      "name": "report.csv",
+      "mime": "text/csv",
+      "size": 22
+    },
+    "file_preview": {
+      "rows": [
+        [
+          "name",
+          "value"
+        ],
+        [
+          "a",
+          "1"
+        ],
+        [
+          "b",
+          "2"
+        ]
+      ]
+    },
+    "origin": "agent",
+    "note": "",
+    "created_at": "2026-01-01T00:05:00Z"
+  }
+}
