@@ -96,8 +96,8 @@ uv run --directory plugin --with pytest python -m pytest -q -rs tests/test_contr
 ## 웹앱 (아이폰 채팅)
 
 - 주소는 `<Hermes 주소>/dashboard-plugins/hejo_app/webapp/index.html`이다. 사파리에서 열고 '홈 화면에 추가'로 설치한다.
-- 로그인, 주제 선택, 채팅, 전송, 허락·질문 응답을 한다. 맥 앱과 같은 API와 Hermes 로그인을 쓴다(계약 1.13절). 새 주제 만들기, 첨부 올리기, 결제 허락, 알림은 없다.
-- 브라우저 표준 ES 모듈과 CSS만 쓴다. `js/main.js`가 `api.js`(통신)·`xhr.js`·`events.js`(SSE)·`store.js`와 `session.js`(상태·동기화)·`outbox.js`(전송·재시도)·`views/`(화면)를 조립하고, 자료 모양은 `js/contract.js`에 있다.
+- 로그인, 주제 선택, 채팅, 전송, 허락·질문 응답, 결과물 칩과 보기를 한다. 맥 앱과 같은 API와 Hermes 로그인을 쓴다(계약 1.13절). 새 주제 만들기, 첨부 올리기, 결제 허락, 알림, 결과물 고치기와 웹페이지 실행은 없다.
+- 브라우저 표준 ES 모듈과 CSS만 쓴다. `js/main.js`가 `api.js`(통신)·`xhr.js`·`events.js`(SSE)·`store.js`와 `session.js`(상태·동기화)·`outbox.js`(전송·재시도)·`views/`(화면)를 조립하고, `artifacts.js`가 답에서 결과물을 찾는다. 자료 모양은 `js/contract.js`에 있다.
 - 대화·인증 정보를 브라우저에 저장하지 않고, 본문은 DOM 노드와 글자로만 그린다(`tests/test_webapp_static.py`가 검사).
 - 시험: `node --test plugin/tests/webapp/*.test.mjs`(단위), `HEJO_TEST_BROWSER=<시험용 Chromium> … pytest tests/test_webapp_browser.py`(실제 라우터 + 가짜 Hermes), `scripts/webapp/`(WebKit 확인).
 
