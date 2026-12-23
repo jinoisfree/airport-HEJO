@@ -22,6 +22,7 @@ from .ids import PREFIXES
 from .runner import AutoTurn, HermesError, SessionRef, TurnEvent
 
 RECOVERY_SECONDS = 300.0  # 끊긴 뒤 이만큼 잇지 못하면 열린 자동 차례를 오류로 닫는다(감시의 가장 긴 대기 30초보다 넉넉히 길게)
+SUMMARIES = ("[CONTEXT COMPACTION", "[CONTEXT SUMMARY]", "[PRIOR CONTEXT")  # 압축이 만든 요약의 머리말. 기록에는 다른 표시가 없다
 LOST = "Hermes가 스스로 시작한 차례의 끝을 받지 못했습니다."
 
 log = logging.getLogger("hejo_app")
@@ -61,14 +62,14 @@ def finished_turns(snapshot: dict[str, Any]) -> list[Finished]:
     for row in messages if isinstance(messages, list) else []:
         meta = row.get("display_metadata") if isinstance(row, dict) else None
         meta = meta if isinstance(meta, dict) else {}
-        if not isinstance(row, dict) or meta.get("model_only") or row.get("role") == "assistant" and row.get("_compressed_summary"):
-            continue  # 압축이 만든 사본과 요약이다. 답이 아니다
+        if not isinstance(row, dict) or meta.get("model_only"):  # 압축이 만든 사본이다. 원래 행이 따로 있다
+            continue
         kind, key = row.get("display_kind"), row.get("message_id")
         if row.get("role") == "user" and isinstance(key, str) and key:  # 번호가 없으면 도는 차례에 끼워 넣은 글이다
             delivery = hejo_delivery(meta.get("submission_id"))
             turns.append(Finished(key, delivery, delivery is None and bool(kind), last))
             last = delivery or last
-        elif row.get("role") == "assistant" and turns:
+        elif row.get("role") == "assistant" and turns and not str(row.get("content")).startswith(SUMMARIES):
             # 숨긴 행은 답이 아니다. 중단된 차례는 답을 쓰기 전이면 숨긴 빈 행에 `interrupted`만 남긴다.
             text, at, reason = row.get("content"), row.get("timestamp"), row.get("finish_reason")
             text = text if reason != "tool_calls" and kind not in ("hidden", "failed_turn") and isinstance(text, str) else ""
@@ -273,25 +274,28 @@ class AutoTurns:
 
     # -- 다시 맞추기 -------------------------------------------------------------------------------------------------
     def _sync(self, s: Session, payload: dict[str, Any]) -> None:
-        """듣지 못한 구간을 스냅숏 하나로 맞춘 뒤 미룬 이벤트를 흘린다. 스냅숏이 없으면 이 세션을 더 듣지 않는다."""
-        held, s.held, snapshot, before = s.held or [], None, payload.get("snapshot"), s.open
-        rows = pending_rows(snapshot or {})
+        """듣지 못한 구간을 맞춘다: 끝난 차례를 재생이나 대화 기록으로 넘기고, 스냅숏으로 지금 도는 차례와 열린 요청을 맞춘 뒤, 스냅숏보다
+        새로운 이벤트를 흘린다. 스냅숏이 없으면 이 세션을 더 듣지 않는다."""
+        held, s.held, snapshot, before = s.held or [], None, payload.get("snapshot") or {}, s.open
+        rows, epoch, last = pending_rows(snapshot), snapshot.get("replay_epoch"), snapshot.get("last_sequence") or 0
         running = [admission for admission, row in rows.items() if row.get("status") == "started"]
-        if snapshot is not None and not payload.get("replayed"):
+        newer = [item for item in held if snapshot and item[0].get("replay_epoch") == epoch and (item[0].get("seq") or 0) > last]
+        if payload.get("replayed") or not snapshot:
+            for item in held[:len(held) - len(newer)]:
+                self._route(s, *item)
+        else:  # 앞의 이벤트는 스냅숏에 이미 담겨 있다
             self._runner._forget_start(s.ref.hermes_session_id)  # noqa: SLF001 - 놓친 차례가 쓴 양을 모른다
-            s.rows, s.early = rows, {}
-            self._fill(s, snapshot, running)  # 끝난 차례를 모두 넘긴 다음 지금 도는 차례를 넘긴다
-            for admission in running:
-                if admission in s.past:
-                    s.last = hejo_delivery(rows[admission].get("input_id")) or s.last
-                else:
-                    self._decide(s, admission)
-            for event in s.open.feed.missed(snapshot) if s.open is not None else ():
-                s.open.buffer.put(event)
-            # 스냅숏에 이미 담긴 이벤트는 버린다. 응답보다 먼저 온 실시간 이벤트만 스냅숏보다 새롭다.
-            epoch, last = snapshot.get("replay_epoch"), snapshot.get("last_sequence")
-            held = [item for item in held if item[0].get("replay_epoch") == epoch and (item[0].get("seq") or 0) > (last or 0)]
-        for item in held:
+            s.early = {}
+            self._fill(s, snapshot, running)
+        s.rows = rows
+        for admission in running:
+            if admission in s.past:
+                s.last = hejo_delivery(rows[admission].get("input_id")) or s.last
+            else:
+                self._decide(s, admission)
+        for event in s.open.feed.missed(snapshot) if snapshot and s.open is not None else ():
+            s.open.buffer.put(event)
+        for item in newer:
             self._route(s, *item)
         if before is not None and s.open is before and before.admission not in running:
             self._lost(s)  # 놓친 이벤트를 모두 받았는데 끝이 없다

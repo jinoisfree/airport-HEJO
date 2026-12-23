@@ -308,6 +308,23 @@ async def test_answer_still_arrives_after_a_gap_so_long_that_the_turn_was_closed
     assert s.handed == [(None, False, "error", ""), (None, False, "complete", "전체 답")]
 
 
+@pytest.mark.parametrize("lost", [True, False])
+@async_test
+async def test_request_waiting_in_a_turn_closed_by_a_long_gap_comes_back(fake_gateway, gateway_pool, monkeypatch, lost):
+    """허락을 기다리는 차례는 새 이벤트를 내지 않는다. 오류로 닫은 뒤 다시 붙으면 허락이 새 차례에 뜨고, 답하면 이어진다."""
+    monkeypatch.setattr(auto_turns, "RECOVERY_SECONDS", 0.05)
+    s = await Scene.open(fake_gateway, gateway_pool)
+    await s.auto(Approve("rm"), Complete("답"))
+    await until(lambda: s.listener.events and s.listener.events[0] and s.listener.events[0][-1]["type"] == "approval")
+    await s.gap(s.listener.finished(1), lost=lost)
+    await until(lambda: len(s.listener.events) == 2 and s.listener.events[1] and s.listener.events[1][-1]["type"] == "approval")
+    await asyncio.to_thread(s.runner.respond_approval, s.ref, s.listener.events[1][-1]["request_id"], "once")
+    await s.listener.finished(2)
+    await s.settle()
+    assert s.handed == [(None, False, "error", ""), (None, False, "complete", "답")]
+    assert [e["type"] for e in s.listener.events[1]].count("approval") == 1
+
+
 @async_test
 async def test_open_turn_and_the_next_one_that_both_ended_while_away_keep_their_own_answers(fake_gateway, gateway_pool):
     s = await Scene.open(fake_gateway, gateway_pool)
@@ -680,7 +697,8 @@ def test_finished_turns_read_owner_answer_and_end():
         reply("쓰다 만 글", 2.5, None), user(key=None), reply("답 1", 3),  # 다른 화면에서 끼워 넣은 글과 고쳐 쓴 글은 같은 차례다
         user("req-1", "process_complete"), reply("알림 답", 4.0),
         user("dlv_1", display_metadata={"submission_id": "dlv_1", "model_only": True}),  # 압축이 만든 사본
-        reply("[CONTEXT COMPACTION] 요약", 4.5, None, _compressed_summary=True),  # 압축이 만든 요약
+        reply("[CONTEXT COMPACTION — REFERENCE ONLY] 요약", 4.5, None),  # 압축이 만든 요약
+        reply("[PRIOR CONTEXT — for reference only; not a new message]\n앞 답과 요약", 4.6),
         user(), reply("남의 답", 5.0),
         user(kind="process_complete"), reply("", 6.0, "interrupted", display_kind="hidden"),
         user(kind="process_complete"), reply("실패 알림", 7.0, display_kind="failed_turn"),

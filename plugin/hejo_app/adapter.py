@@ -250,16 +250,15 @@ class GatewayRunner:
     async def _submit(self, profile: str, stored: str, state: SessionState, own: Submission, text: str,
                       attachments: tuple[RunnerAttachment, ...]) -> Any:
         """접수를 낸다."""
-        session_id = state.effective_id
-        refs, images = await self._upload(profile, session_id, attachments) if attachments else ([], [])
-        params: dict[str, Any] = {"session_id": session_id, "text": "\n".join([*refs, text]) if refs else text, "submission_id": own.delivery}
+        refs, images = await self._upload(profile, state.effective_id, attachments) if attachments else ([], [])
+        params: dict[str, Any] = {"session_id": state.effective_id, "text": "\n".join([*refs, text]) if refs else text, "submission_id": own.delivery}
         if images:
             params["attachments"] = images
         state.missed = None  # 접수 전에 받은 스냅숏에는 이 질문이 없다
         receipt = await self.pool.rpc(profile, "prompt.submit", params)
         own.admission = receipt.get("admission_id") if isinstance(receipt, dict) else None
         if own.stop and own.admission:
-            await self._withdraw(profile, stored, session_id, own.admission)
+            await self._withdraw(profile, stored, state.effective_id, own.admission)
         return receipt
 
     async def _withdraw(self, profile: str, stored: str, session_id: str, admission: str) -> bool:
