@@ -221,19 +221,19 @@ private struct MarkdownBlockView: View {
 
     // MARK: 표
 
+    /// 표 칸 글의 최대 너비와 좌우 여백. 열 너비 상한은 이 둘에서 나온다.
+    private static let tableTextWidth: CGFloat = 260
+    private static let tableCellPadding: CGFloat = 8
+
     @ViewBuilder private func tableView(_ table: MarkdownTable) -> some View {
         ScrollView(.horizontal) {
-            Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
-                GridRow {
-                    ForEach(Array(table.header.enumerated()), id: \.offset) { column, cell in
-                        tableCell(cell, .tableHeader, table.alignments[column], background: theme.tableHeaderBackground)
-                    }
+            MarkdownTableLayout(columns: table.header.count, maxColumnWidth: Self.tableTextWidth + Self.tableCellPadding * 2) {
+                ForEach(Array(table.header.enumerated()), id: \.offset) { column, cell in
+                    tableCell(cell, .tableHeader, table.alignments[column], background: theme.tableHeaderBackground)
                 }
                 ForEach(Array(table.rows.enumerated()), id: \.offset) { _, row in
-                    GridRow {
-                        ForEach(Array(row.enumerated()), id: \.offset) { column, cell in
-                            tableCell(cell, .tableCell, table.alignments[column], background: nil)
-                        }
+                    ForEach(Array(row.enumerated()), id: \.offset) { column, cell in
+                        tableCell(cell, .tableCell, table.alignments[column], background: nil)
                     }
                 }
             }
@@ -246,8 +246,8 @@ private struct MarkdownBlockView: View {
         text(runs, role)
             .multilineTextAlignment(alignment == .center ? .center : (alignment == .trailing ? .trailing : .leading))
             .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: 260, alignment: frameAlignment)
-            .padding(.horizontal, 8).padding(.vertical, 5)
+            .frame(maxWidth: Self.tableTextWidth, alignment: frameAlignment)
+            .padding(.horizontal, Self.tableCellPadding).padding(.vertical, 5)
             .frame(maxHeight: .infinity, alignment: .topLeading)
             .background(background.map { Color(hex: $0) } ?? .clear)
             .overlay(Rectangle().strokeBorder(Color(hex: theme.tableLine), lineWidth: 0.5))
