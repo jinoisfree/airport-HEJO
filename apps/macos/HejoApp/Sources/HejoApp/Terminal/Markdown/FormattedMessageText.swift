@@ -62,6 +62,17 @@ struct FormattedMessageText: View {
         self.blocks = style.isPlain ? [.plain(source)] : MarkdownParser.parse(source, streaming: style.isStreaming)
     }
 
+    /// 이미 파싱해 보이는 데까지 자른 블록을 그린다.
+    init(blocks: [RevealedBlock], style: MessageTextStyle, sizeSource: BodyTextSizeSource? = nil,
+         onMention: @escaping (String) -> Void, onFlight: @escaping (String) -> Void) {
+        self.source = ""
+        self.style = style
+        self.onMention = onMention
+        self.onFlight = onFlight
+        self._sizeSource = ObservedObject(wrappedValue: sizeSource ?? .shared)
+        self.blocks = blocks.map(\.block)
+    }
+
     /// 실제로 쓰는 본문 크기: `style.bodySize` × (저장된 크기 / 기준 13.5). 기본 설정이면 `style.bodySize` 그대로.
     var effectiveBodySize: CGFloat { sizeSource.effectiveBodySize(for: style.bodySize) }
 

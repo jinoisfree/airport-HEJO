@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>답변 글자 나타나기 시안</title>
+<style>
+/* 색·글자 크기·말풍선 모양은 앱의 TerminalPalette·MarkdownTheme 값 그대로다. */
+:root{--page:#141519;--card:#1F2126;--ink:#E4E6EB;--sub:#A9AEBB;--line:rgba(255,255,255,.08);--user:#3A3D46;--userInk:#F1F2F4;
+--agent:#2B2D34;--agentLine:#3A3D45;--accent:#F2B01E;--code:#FFD27A;--codeBg:#20232B;--strong:#fff}
+:root[data-theme=light]{--page:#E6E9EF;--card:#F7F8FA;--ink:#171717;--sub:#5F6675;--line:rgba(36,50,74,.14);--user:#171717;--userInk:#fff;
+--agent:#fff;--agentLine:rgba(23,23,23,.1);--accent:#8A5C00;--code:#8A5C00;--codeBg:#EFE6CC;--strong:#000}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--ink);font:13.5px/1.5 -apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo",sans-serif;padding:20px 24px 28px}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:10px 18px;margin-bottom:16px}
+h1{font-size:18px;margin:0;margin-right:auto}
+.group{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+button{font:inherit;font-size:13px;color:var(--ink);background:var(--card);border:0;padding:7px 12px;cursor:pointer}
+.group button+button{border-left:1px solid var(--line)}
+button[aria-pressed=true]{background:var(--accent);color:#171717;font-weight:600}
+:root[data-theme=light] button[aria-pressed=true]{color:#fff}
+button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.solo{border:1px solid var(--line);border-radius:8px}
+main{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px}
+@media(max-width:1180px){main{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:640px){main{grid-template-columns:1fr}body{padding:16px}}
+h2{font-size:15px;margin:0}
+.desc{color:var(--sub);font-size:12.5px;margin:2px 0 8px;min-height:38px}
+.chat{height:440px;background:var(--card);border:1px solid var(--line);border-radius:16px;overflow:hidden;position:relative}
+.pick .chat{border-color:var(--accent)}
+.list{position:absolute;left:0;right:0;top:0;padding:16px 16px 14px;display:flex;flex-direction:column;gap:8px;will-change:transform}
+.me{align-self:flex-end;max-width:86%;background:var(--user);color:var(--userInk);padding:8px 12px;border-radius:14px 14px 4px 14px}
+.who{font-size:12px;color:var(--sub);margin-top:4px}
+.bubble{align-self:flex-start;max-width:94%;background:var(--agent);border:1px solid var(--agentLine);padding:8px 12px;border-radius:14px 14px 14px 4px}
+.bubble p{margin:0 0 8px}.bubble p:last-child{margin-bottom:0}
+.bubble .li{margin:0 0 3px;padding-left:16px;position:relative}
+.bubble .li::before{content:"•";color:var(--accent);position:absolute;left:3px;opacity:var(--dot,1)}
+.bubble .li+p{margin-top:8px}
+.b{font-weight:600;color:var(--strong)}.c{font-family:ui-monospace,Menlo,monospace;font-size:12.5px;color:var(--code);background:var(--codeBg)}
+.off{display:none}
+</style>
+</head>
+<body>
+<header>
+  <h1>답변 글자 나타나기</h1>
+  <div class="group" id="feed" role="group" aria-label="글이 도착하는 모양">
+    <button data-v="normal" aria-pressed="true">보통 도착</button>
+    <button data-v="burst" aria-pressed="false">뭉텅이로 도착</button>
+    <button data-v="pause" aria-pressed="false">중간에 멈춤</button>
+  </div>
+  <div class="group" id="theme" role="group" aria-label="테마">
+    <button data-v="dark" aria-pressed="true">다크</button>
+    <button data-v="light" aria-pressed="false">라이트</button>
+  </div>
+  <button class="solo" id="replay">다시 재생</button>
+</header>
+<main id="panes"></main>
+<script>
+const KINDS=[
+ {name:'지금',desc:'도착한 덩어리가 그대로 툭툭 나타납니다.',raw:true},
+ {name:'A · 또렷하게',desc:'일정하게 흐르고 글자가 바로 선명해집니다.',fade:120},
+ {name:'B · 은은하게 (추천)',desc:'일정하게 흐르고 끝부분 글자가 살며시 떠오릅니다.',fade:520,pick:true},
+ {name:'C · 아주 은은하게',desc:'끝의 한 줄 정도가 안개처럼 천천히 선명해집니다.',fade:1100}];
+// [종류, [글, 서식]...]
+const ANSWER=[
+ ['p',['내일 오전 회의 준비를 확인했어요. ',''],['자료 세 가지 중 두 가지는 끝났고',"b"],[', 견적서만 숫자 확인이 남았습니다.','']],
+ ['li',['발표 자료',"b"],[': 12장으로 정리했고 표지 날짜를 내일로 바꿨어요.','']],
+ ['li',['참석자 명단',"b"],[': 다섯 명 모두 참석한다고 답했어요.','']],
+ ['li',['견적서',"b"],[': 운송비가 지난달 금액으로 들어 있어 고쳐야 해요.','']],
+ ['p',['견적서는 ',''],['estimate.xlsx',"c"],[' 파일의 두 번째 표에 있습니다. 새 운송비를 알려 주시면 합계까지 다시 계산해 둘게요. 회의실은 오전 10시부터 한 시간 예약되어 있고, 화면 연결도 미리 확인해 두었습니다.','']],
+ ['p',['회의가 끝나면 결정된 내용과 담당자를 정리해서 이 대화에 남겨 드리겠습니다. 더 챙길 것이 있으면 편하게 말씀해 주세요.','']]];
+const TOTAL=ANSWER.reduce((n,b)=>n+b.slice(1).reduce((m,r)=>m+[...r[0]].length,0),0);
+
+function arrivals(kind){ // 네 칸이 똑같이 받는 도착 기록: [시각(ms), 누적 글자 수]
+  let seed=7;const rnd=()=>(seed=(seed*16807)%2147483647)/2147483647;
+  const out=[];let t=500,n=0,paused=false;
+  while(n<TOTAL){
+    n=Math.min(TOTAL,n+Math.round(kind==='burst'?18+rnd()*26:3+rnd()*11));
+    out.push([t,n]);
+    t+=kind==='burst'?340+rnd()*420:60+rnd()*190;
+    if(kind==='pause'&&!paused&&n>TOTAL*.45){t+=2000;paused=true}
+  }
+  return out;
+}
+const panes=KINDS.map(k=>{
+  const s=document.createElement('section');if(k.pick)s.className='pick';
+  s.innerHTML=`<h2>${k.name}</h2><p class="desc">${k.desc}</p><div class="chat"><div class="list">
+  <div class="me">내일 회의 준비 어디까지 됐어?</div><div class="who">비서</div>
+  <div class="bubble" style="max-width:86%">지금 확인하고 있어요. 자료와 참석자, 회의실을 차례로 볼게요.</div>
+  <div class="me">남은 것 위주로 정리해 줘</div><div class="who">비서</div><div class="bubble off"></div></div></div>`;
+  document.getElementById('panes').append(s);
+  const bubble=s.querySelector('.bubble.off'),chars=[];
+  for(const [tag,...runs] of ANSWER){
+    const el=document.createElement('p');el.className=tag==='li'?'li off':'off';bubble.append(el);
+    for(const [text,cls] of runs)for(const ch of text){
+      const e=document.createElement('span');e.textContent=ch;e.className='off '+cls;e.dataset.c=cls;el.append(e);chars.push({e,el,at:0});
+    }
+  }
+  return {k,bubble,chars,chat:s.querySelector('.chat'),list:s.querySelector('.list')};
+});
+let feed='normal',plan=arrivals(feed),start=0,last=0,endAt=0;
+function reset(now){
+  start=last=now;endAt=0;
+  for(const p of panes){
+    Object.assign(p,{shown:0,pos:0,v:0,y:0,solid:0,jumpAt:0,endV:0});
+    p.bubble.classList.add('off');
+    for(const c of p.chars){c.e.className='off '+c.e.dataset.c;c.e.style.opacity='';c.el.classList.add('off');c.el.style.removeProperty('--dot')}
+  }
+}
+function reveal(p,n,now){
+  if(n>p.shown)p.bubble.classList.remove('off');
+  for(let i=p.shown;i<n;i++){const c=p.chars[i];c.e.className=c.e.dataset.c;c.el.classList.remove('off');c.at=now;c.first=i===0||p.chars[i-1].el!==c.el;if(!p.k.raw)c.e.style.opacity=0}
+  p.shown=n;
+}
+function frame(now){
+  if(!start)reset(now);
+  const t=now-start,dt=Math.min(50,now-last)/1000;last=now;
+  let got=0;for(const [at,n] of plan)if(at<=t)got=n;
+  const done=got===TOTAL;
+  for(const p of panes){
+    const room=()=>Math.max(0,p.list.offsetHeight-p.chat.clientHeight);
+    if(p.k.raw){
+      if(got>p.shown){reveal(p,got,now);p.jumpAt=now+60}
+      if(p.jumpAt&&now>=p.jumpAt){p.y=room();p.jumpAt=0}
+    }else{
+      // 밀린 양에 비례한 속도를 천천히 따라가므로 덩어리가 와도 속도가 튀지 않는다. 답이 끝나면 남은 글을 짧게 마무리한다.
+      const left=got-p.pos;
+      p.v+=(left/.42-p.v)*(1-Math.exp(-dt/.18));
+      if(done){p.endV=p.endV||Math.max(p.v,left/.6);p.v=Math.max(p.v,p.endV)}
+      p.pos=Math.min(got,p.pos+Math.max(0,p.v)*dt);
+      reveal(p,done&&got-p.pos<.5?got:Math.floor(p.pos),now);
+      for(let i=p.solid;i<p.shown;i++){
+        const c=p.chars[i],x=Math.min(1,(now-c.at)/p.k.fade),o=x*x*(3-2*x);
+        c.e.style.opacity=o;if(c.first)c.el.style.setProperty('--dot',o);
+        if(x===1&&i===p.solid)p.solid++;
+      }
+      p.y+=(room()-p.y)*(1-Math.exp(-dt/.16));
+    }
+    p.list.style.transform=`translateY(${-p.y}px)`;
+  }
+  if(!endAt&&panes.every(p=>p.shown===TOTAL&&(p.k.raw||p.solid===TOTAL)))endAt=now;
+  if(endAt&&now-endAt>3000)reset(now);
+  requestAnimationFrame(frame);
+}
+function group(id,act){document.getElementById(id).addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;
+  for(const x of b.parentNode.children)x.setAttribute('aria-pressed',x===b);act(b.dataset.v)})}
+group('feed',v=>{feed=v;plan=arrivals(v);start=0});
+group('theme',v=>document.documentElement.dataset.theme=v);
+document.getElementById('replay').onclick=()=>{start=0};
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

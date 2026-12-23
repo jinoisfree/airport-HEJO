@@ -17,19 +17,26 @@ import SwiftUI
 
     /// 목록을 그릴 때마다 부른다. 같은 상태로 여러 번 불러도 결과가 같다.
     /// `canPush`는 목록이 맨 아래에 붙어 있고 글 아래에 다른 카드가 없는가다.
-    func observe(_ snapshot: BubbleEntrance.Snapshot, settled: Bool, reduceMotion: Bool, canPush: Bool) {
+    @discardableResult
+    func observe(_ snapshot: BubbleEntrance.Snapshot, settled: Bool, reduceMotion: Bool, canPush: Bool) -> BubbleEntrance.Arrival {
         let arrival = BubbleEntrance.arrival(from: previous, to: snapshot, settled: settled, reduceMotion: reduceMotion)
         previous = snapshot
         let now = ContinuousClock.now
         for id in arrival.bubbles { waiting[id] = now + BubbleEntrance.claimWindow }
-        guard arrival.pushes, canPush else { return }
+        guard arrival.pushes, canPush else { return arrival }
         if !isPushArmed(now) {
             pushRows = []
             growth = 0
         }
         pushRows.formUnion(arrival.rows.union(arrival.bubbles))
         pushDeadline = now + BubbleEntrance.pushWindow
+        return arrival
     }
+
+    /// 나타내는 중인 답의 행 높이가 늘었다.
+    var onFollowedRowGrowth: (@MainActor () -> Void)?
+
+    func follow(row: String?, canPush: Bool) {}
 
     func isEntering(_ id: String) -> Bool { waiting[id].map { $0 > .now } ?? false }
 
@@ -43,7 +50,7 @@ import SwiftUI
         heights[id] = height    }
 
     /// 목록이 움직였다: 새 행을 따라 맨 아래로 내려간 것이면 그 거리만큼 되돌려 그린 뒤 제자리로 밀어 올린다.
-    func scrolled(top newTop: CGFloat) {
+    func scrolled(top newTop: CGFloat, following: Bool = false) {
         let old = top
         top = newTop
         guard let old, newTop != old, isPushArmed(.now) else { return }
@@ -63,6 +70,11 @@ import SwiftUI
     }
 
     @Published private(set) var step = Step()
+
+    /// 이어 밀기로 지금까지 민 거리의 합.
+    @Published private(set) var travelled: CGFloat = 0
+    /// 이어 밀기로 아직 남길 수 있는 거리. 0이면 바로 제자리다.
+    @Published private(set) var remainingLimit: CGFloat = 0
 
     func start(_ distance: CGFloat) { step = Step(count: step.count + 1, distance: distance) }
 }
