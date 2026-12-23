@@ -6,6 +6,7 @@
 - `[[approve]]`: 허락이 필요한 명령(작업 폴더 안 `rm -rf`)을 부른다(허락 확인).
 - `[[clarify]]`: `clarify` 도구로 단일 선택 질문 하나를 낸다(질문 확인).
 - `[[multi]]`: `clarify` 도구로 다중 선택 질문 하나를 낸다.
+- `[[hejo_head:<프로젝트>:<직원>]]`: 첫 응답에서 `hejo_head`로 그 직원에게 넘기고, 도구 결과의 성공 여부나 거절 사유를 답한다.
 - `[[slow]]`: 글을 천천히 흘린다(끼워 넣기·중단 확인).
 - 전용 질문과 빨강·파랑 PNG가 함께 도착한 경우에만 이미지 확인 응답을 준다.
 - `[[bridge-probe]]`: 시험 도구 `hejo_bridge_probe`를 두 차례 스트리밍 호출한다(`--bridge-events`). 첫 응답은 직접 보이면 직접,
@@ -159,6 +160,7 @@ def _agent_plan(body: dict, text: str, last: dict) -> tuple[str, dict] | None:
     return name, {"text": f"HEJO_{name.upper()}"}
 
 
+HEAD_TOPIC = "헤드 전달 검사"
 BRIDGE_MARKER = "[[bridge-probe]]"
 BRIDGE_TOOL = "hejo_bridge_probe"
 # 두 호출을 구분하는 고정 인자(compat_bridge.ARGS_FIRST·ARGS_SECOND와 같다).
@@ -283,6 +285,17 @@ def _plan(body: dict) -> tuple[str, dict]:
                 result = {}
             return "device_result", {"text": result.get("output") or result.get("error") or "invalid_tool_result"}
         return "device", {"tool": ("hejo_device", {"op": "read", "payload": {"path": "example.txt"}})}
+    handoff = re.search(r"\[\[hejo_head:([^:\]]+):([^\]]+)\]\]", text)
+    if handoff:
+        if messages[-1].get("role") == "tool":
+            try:
+                result = json.loads(messages[-1]["content"])
+            except (TypeError, ValueError):
+                result = {}
+            return "head_result", {"text": "hejo_head:ok" if result.get("ok") is True else str(result.get("error") or "invalid_tool_result")}
+        if not any(m.get("role") == "tool" for m in messages):
+            command = {"action": "connect", "project_id": handoff[1], "profile": handoff[2], "title": HEAD_TOPIC}
+            return "head", {"tool": ("hejo_head", {"command": command})}
     if BRIDGE_MARKER in text:
         return _bridge_plan(body, messages)
     if _agent_tools and messages:

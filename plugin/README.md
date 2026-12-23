@@ -56,6 +56,7 @@ plugin/                       ← 설치 때 이 폴더 전체를 $HERMES_HOME/p
       api_ops.py natural.py   `/head…` 입력 검증·멱등·응답 / 채팅 자연어 문구 해석
     skills/format/SKILL.md    공용 서식 스킬(`hejo_app:format`). 루트 `__init__.py`의 `register(ctx)`가 `ctx.register_skill`로 등록
     runtime.py                실행 환경 조립, 프로세스 안에서 하나
+    tool_relay.py             직원 도구(게이트웨이 프로세스)가 본체(웹앱 프로세스)에 묻는 통로 하나. 올린 도구의 표는 `runtime.RELAYED_TOOLS`
     constants.py              계약 3절 상수 표(이름·값이 계약)
   tests/                      pytest (가짜 Hermes `fake_hermes.py`, 가짜 공유 게이트웨이 `fake_gateway.py`, 계약 예시 시험 `test_contract_examples.py`)
   pyproject.toml, uv.lock     fastapi·starlette·websockets는 Hermes v1.0.2 핀(0.133.1·1.9.0·15.0.1)에 맞춘다

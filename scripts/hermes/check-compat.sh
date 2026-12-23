@@ -76,7 +76,7 @@ cleanup() {
   if [ -n "$LOGDIR" ]; then
     # 후보가 출력한 경로와 자격 증명이 섞일 수 있으므로 원문 대신 고정 항목별 건수만 남긴다.
     if ! (mkdir -p "$LOGDIR" && {
-      for f in "$T"/{clone.err,build.log,gateway.log,model.log,legacy.err,resume.err,validate.err,net.log} "$T/h/.hermes/logs/"{agent,errors}.log; do
+      for f in "$T"/{clone.err,build.log,gateway.log,web.log,model.log,legacy.err,resume.err,validate.err,net.log} "$T/h/.hermes/logs/"{agent,errors}.log; do
         [ -f "$f" ] || continue
         LC_ALL=C awk -v name="${f##*/}" '
           /ERROR|Error|Traceback/ {errors++} /WARN/ {warnings++} /[Tt]imeout/ {timeouts++}
@@ -341,7 +341,23 @@ else
     fi
   fi
 
-  # 4) HEJO 시나리오(HEJO REST, 비밀번호 로그인)
+  # 4) 운영과 같은 배치: HEJO 본체가 있는 웹앱을 게이트웨이와 다른 프로세스로 띄워 헤드 전달을 본다.
+  #    본체는 한 번에 하나만 살아 있어야 하므로, 게이트웨이의 HEJO를 처음 부르는 5)보다 먼저 하고 끝나면 웹앱을 내린다.
+  WP="$(free_port)"
+  mkdir -p "$T/web" && echo '<!doctype html>' >"$T/web/index.html"   # 화면은 보지 않으므로 웹 화면을 빌드하지 않는다
+  (cd "$H/work" && exec "${ENVV[@]}" HERMES_WEB_DIST="$T/web" HERMES_DASHBOARD_PUBLIC_URL=http://hejo-compat.example.com \
+    "$HERMES_BIN" dashboard --no-open --skip-build --isolated --host 127.0.0.1 --port "$WP") >"$T/web.log" 2>&1 &
+  WEB_PID=$!
+  PIDS+=("$WEB_PID")
+  for _ in $(seq 1 120); do
+    curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$WP/api/status" 2>/dev/null | grep -q 200 && break; sleep 1
+  done
+  run_check "헤드 전달" python3 -I "$ROOT/scripts/hermes/check_compat.py" scenario --head --base "http://127.0.0.1:$WP" --username hejo \
+    --password-file "$T/pw" --workspace "$H/work/head" --employee hejo-staff || CHECK_RC=1
+  kill "$WEB_PID" 2>/dev/null
+  wait "$WEB_PID" 2>/dev/null
+
+  # 5) HEJO 시나리오(HEJO REST, 비밀번호 로그인)
   SEED="[\"$VPY\", \"$ROOT/scripts/hermes/compat_seed.py\", \"$HH/profiles/hejo-compat\"]"
   run_check "HEJO 시나리오" python3 -I "$ROOT/scripts/hermes/check_compat.py" scenario --base "http://127.0.0.1:$GP" --username hejo --password-file "$T/pw" \
     --workspace "$H/work/project" --employee hejo-compat --seed-cmd "$SEED" || CHECK_RC=1
@@ -352,7 +368,7 @@ else
     grep -E '^PASS ' "$T/items" || true
   fi
 
-  # 5) plugins validate
+  # 6) plugins validate
   if "${ENVV[@]}" "$HERMES_BIN" plugins validate "$HH/plugins/hejo_app" --json >"$T/validate.json" 2>"$T/validate.err"; then VRC=0; else VRC=$?; fi
   run_check "plugins validate" python3 -I - "$T/validate.json" "$VRC" <<'PY' || CHECK_RC=1
 import json, sys
@@ -371,7 +387,7 @@ print(("PASS" if core is None or core.get("ok") else "FAIL") + " plugins validat
 PY
 fi
 
-# 6) 외부 호출 기록(루프백 밖 연결)
+# 7) 외부 호출 기록(루프백 밖 연결)
 if [ -f "$T/net.failed" ] || [ ! -s "$T/net.log" ] ||
    ! EXT="$(awk '!/127\.0\.0\.1|localhost|\[::1\]|\*:/ && !seen[$0]++ {n++} END {print n+0}' "$T/net.log" 2>/dev/null)"; then
   note "FAIL 외부 호출: 연결 관측 또는 집계 실패"

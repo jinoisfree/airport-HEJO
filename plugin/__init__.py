@@ -17,6 +17,7 @@ from pathlib import Path
 _log = logging.getLogger(__name__)
 
 FORMAT_SKILL_NAME = "format"
+GUARD_SECONDS = 2  # 도구 관문이 HEJO 본체의 답을 기다리는 상한
 FORMAT_SKILL_DESCRIPTION = (
     "HEJO 채팅 답의 서식 규칙(제목·강조·코드·목록·인용·체크·표·색·안내 상자·멘션)과 쓰는 때. "
     "HEJO 앱 채팅 답에만 쓰고 고객에게 보내는 글·외부 전송 인자·파일 내용에는 쓰지 않는다."
@@ -93,21 +94,13 @@ def register(ctx) -> None:
         _log.warning("금융 총괄 도구를 등록하지 못했습니다: %s", type(exc).__name__)
 
     try:
-        from .hejo_app.adapter import head_home_profile
+        from .hejo_app import tool_relay
+        from .hejo_app.adapter import head_home_profile, process_hermes_home
         from .hejo_app.head.tool import TOOL_SCHEMA as HEAD_SCHEMA, make_handler as make_head_handler
-        import sys
 
         def dispatch_head(profile, session, args):
-            # Hermes 공유 게이트웨이는 헤드 프로필에 복제된 이 사본의 도구를 루트 설치본의 런타임과 같은
-            # 프로세스에서 실행한다. 이 사본 또는 루트 설치본의 런타임만 중계 대상으로 받는다.
-            from .hejo_app.hermes_gateway import profile_home
-
-            runtime = sys.modules.get("hejo_app.runtime")
-            own = Path(__file__).resolve().parent / "hejo_app" / "runtime.py"
-            root = profile_home("default").resolve(strict=True) / "plugins" / "hejo_app" / "hejo_app" / "runtime.py"
-            if runtime is None or Path(runtime.__file__).resolve() not in (own, root.resolve()):
-                raise RuntimeError("헤드 도구 중계가 연결되지 않았습니다.")
-            return runtime.dispatch_head(profile, session, args)
+            # 이 도구는 게이트웨이 프로세스에서 돌고 HEJO 본체(DB·전송)는 웹앱 프로세스에 있다. 어디서 돌든 통로로 묻는다.
+            return tool_relay.request(process_hermes_home(), "head", profile, session, args)
 
         # 헤드 도구(계약 1.9.1 "헤드 도구 hejo_head"). 툴셋은 헤드로 지정된 직원에게만 켠다.
         # 공유 게이트웨이에서는 프로세스 홈이 루트이므로 요청 범위 홈으로 프로필을 대조한다.
@@ -232,15 +225,17 @@ def _register_tool_guard(ctx) -> bool:
     if not callable(register_hook):
         return False
     try:
+        import json
         import sys
         import types
 
+        from .hejo_app import tool_relay
+        from .hejo_app.adapter import process_hermes_home
         from .hejo_app.constants import HEAD_GUARD_STATE_MODULE
 
         profile = ctx.profile_name
         if not (isinstance(profile, str) and profile):
             return False
-        expected = Path(__file__).resolve().parent / "hejo_app" / "runtime.py"
         activity = _ToolActivity(profile)
 
         def guard(tool_name=None, args=None, task_id=None, **kwargs):
@@ -258,13 +253,15 @@ def _register_tool_guard(ctx) -> bool:
                         "사용자 조작으로 이전 요청을 중단했습니다. 같은 탭의 현재 결과부터 확인하세요. "
                         "주문·결제를 다시 시도하지 마세요.")}
             verdict = None
+            session = kwargs.get("session_id")
             try:
-                # 도구 중계와 같은 규칙: 대시보드가 불러온 런타임만 쓴다(깨우기 세션 표시가 거기에 있다).
-                runtime = sys.modules.get("hejo_app.runtime")
-                if runtime is not None and Path(runtime.__file__).resolve() == expected:
-                    verdict = runtime.tool_guard(profile, kwargs.get("session_id"), tool_name)
-            except Exception:  # noqa: BLE001
-                verdict = None
+                # 깨우기 턴인지는 HEJO 본체만 안다. 본체가 없으면 깨우기 턴도 없다(보통 턴을 막지 않는다).
+                if session:
+                    verdict = json.loads(tool_relay.request(
+                        process_hermes_home(), "guard", profile, session, tool_name, timeout=GUARD_SECONDS))
+            except Exception as exc:  # noqa: BLE001
+                if getattr(exc, "sent", True):  # 본체가 있는데 답하지 못했다
+                    _log.warning("도구 관문의 답을 받지 못했습니다 (%s).", type(exc).__name__)
             # 관문이 막지 않기로 한 뒤에만 AI 도구 구간을 연다(차단된 호출은 열지 않는다).
             if not (isinstance(verdict, dict) and verdict.get("action") == "block"):
                 activity.enter(tool_name, kwargs)

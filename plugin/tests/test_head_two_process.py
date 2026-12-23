@@ -1,0 +1,165 @@
+"""헤드 도구와 도구 관문을 실제 배치처럼 프로세스 둘로 나눠 본다.
+
+HEJO 본체(DB·전송)는 이 시험 프로세스에 있고, 플러그인 루트의 `register(ctx)`가 등록한 도구와 훅은 Hermes 게이트웨이를 대신하는
+**다른 프로세스**에서 부른다. 한 프로세스에서만 보던 시험은 본체를 찾지 못하는 고장을 잡지 못했다.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import subprocess
+import sys
+from contextlib import asynccontextmanager
+
+from fake_hermes import Complete, Gate, Wait
+from harness import PLUGIN_ROOT, async_test, make_env, wait_for
+from hejo_app import runtime as rt_mod
+from hejo_app.head.tool import NOT_ALLOWED, NOT_CONNECTED
+from head.test_acceptance_delegation import HEAD, ask_head, delegations, rows, stage, turns
+from head.test_acceptance_proactive import remember, wake_turns
+
+# 게이트웨이 대역: 플러그인 폴더를 Hermes처럼 불러 등록하고, 한 줄에 하나씩 받은 호출을 그대로 부른다.
+GATEWAY = """
+import importlib.util, json, sys
+root, profile = sys.argv[1:3]
+spec = importlib.util.spec_from_file_location("gateway_plugin", root + "/__init__.py", submodule_search_locations=[root])
+plugin = importlib.util.module_from_spec(spec)
+sys.modules["gateway_plugin"] = plugin
+spec.loader.exec_module(plugin)
+from gateway_plugin.hejo_app import adapter
+adapter.studio_home_profile = adapter.device_home_profile = adapter.head_home_profile = lambda: profile
+
+class Ctx:
+    profile_name = profile
+    tools, hooks = {}, {}
+    def register_skill(self, *args, **kwargs): pass
+    def register_tool(self, *, name, handler, **kwargs): self.tools[name] = handler
+    def register_hook(self, name, callback, **kwargs): self.hooks.setdefault(name, callback)
+
+ctx = Ctx()
+plugin.register(ctx)
+for line in sys.stdin:
+    call = json.loads(line)
+    if "guard" in call:
+        out = ctx.hooks["pre_tool_call"](call["guard"], {}, "", session_id=call["session"])
+    else:
+        out = json.loads(ctx.tools["hejo_head"]({"command": call["command"]}, session_id=call["session"]))
+    print(json.dumps(out), flush=True)
+"""
+
+
+class Gateway:
+    def __init__(self, home, profile=HEAD):
+        # 환경 변수(임시 HOME·HERMES_HOME)는 시험 환경을 그대로 물려받는다
+        self.process = subprocess.Popen([sys.executable, "-c", GATEWAY, str(PLUGIN_ROOT), profile], text=True,
+                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+    async def call(self, session, **call):
+        def exchange():
+            self.process.stdin.write(json.dumps({"session": session, **call}) + "\n")
+            self.process.stdin.flush()
+            return json.loads(self.process.stdout.readline())
+
+        return await asyncio.wait_for(asyncio.to_thread(exchange), 30)
+
+    async def head(self, session, **command):
+        return await self.call(session, command=command)
+
+    async def guard(self, session, tool):
+        return await self.call(session, guard=tool)
+
+    def close(self):
+        """프로세스를 끝내고 그동안의 로그를 돌려준다."""
+        return self.process.communicate(timeout=10)[1]
+
+
+@asynccontextmanager
+async def two_processes(hermes_home):
+    gateway = Gateway(hermes_home)
+    try:
+        async with make_env(hermes_home) as env:
+            env.runtime.service.head_desk.loop = asyncio.get_running_loop()  # 운영에서는 첫 요청이 건다
+            rt_mod._attach_tools(env.runtime, hermes_home)
+            yield env, gateway
+    finally:
+        if gateway.process.poll() is None:
+            gateway.close()
+
+
+@async_test
+async def test_head_delegates_from_another_process(hermes_home):
+    async with two_processes(hermes_home) as (env, gateway):
+        project, topic = await stage(env)
+        _, session, gate = await ask_head(env, topic, "atlas에게 맡겨 줘")
+
+        listed = await gateway.head(session, action="index")
+        assert listed["ok"], listed
+        linked = await gateway.head(session, action="connect", profile="atlas", project_id=project, title="넘긴 일")
+        assert linked["ok"], linked
+
+        # 한 번의 호출이 위임 한 건과 직원의 턴 한 번을 만든다
+        (made,) = delegations(env)
+        assert made["target_profile"] == "atlas"
+        target = made["target_topic_id"]
+        assert target != topic
+        assert len(rows(env, "SELECT id FROM messages WHERE topic_id = ? AND author_kind = 'user'", (target,))) == 1
+        await wait_for(lambda: len(turns(env, "atlas")) == 1)
+        gate.open()
+        await env.idle()
+
+
+@async_test
+async def test_only_the_answering_head_session_is_served(hermes_home):
+    async with two_processes(hermes_home) as (env, gateway):
+        project, topic = await stage(env)
+        _, session, gate = await ask_head(env, topic, "안녕")
+        connect = {"action": "connect", "profile": "atlas", "project_id": project, "title": "넘긴 일"}
+        other = Gateway(hermes_home, "mira")
+        try:
+            assert (await other.head(session, **connect)) == {"ok": False, "error": NOT_ALLOWED}  # 헤드가 아닌 직원
+        finally:
+            other.close()
+        assert (await gateway.head("sess_unknown", **connect))["error"] == NOT_ALLOWED
+        gate.open()
+        await env.idle()
+        assert (await gateway.head(session, **connect))["error"] == NOT_ALLOWED  # 답이 끝난 대화
+        assert delegations(env) == [] and turns(env, "atlas") == []
+
+
+@async_test
+async def test_missing_body_is_reported_and_never_blocks_other_tools(hermes_home):
+    gateway = Gateway(hermes_home)
+    refused = await gateway.head("sess_private", action="search", query="비밀 낱말")
+    assert refused == {"ok": False, "error": NOT_CONNECTED}
+    assert await gateway.guard("sess_private", "terminal") is None
+    log = gateway.close()
+    assert "hejo_head 통로 실패: connect (FileNotFoundError)" in log
+    assert "sess_private" not in log and "비밀" not in log and str(hermes_home) not in log
+
+
+@async_test
+async def test_wake_turn_blocks_other_tools_in_the_other_process(hermes_home):
+    async with two_processes(hermes_home) as (env, gateway):
+        project, topic = await stage(env)
+        _, normal, normal_gate = await ask_head(env, topic, "안녕")
+        # 게이트웨이의 관문이 본체에 물은 뒤에야 먼저 말을 걸 준비가 된다
+        assert rt_mod.guard_ready(HEAD) is False
+        assert await gateway.guard(normal, "terminal") is None
+        assert rt_mod.guard_ready(HEAD) is True
+        normal_gate.open()
+        await env.idle()
+
+        remember(env.runtime, project, topic, "백업 확인")
+        gate = Gate()
+        env.fake.script(HEAD, Wait(gate), Complete(text="알림"))
+        env.runtime.head.reminders.tick()
+        await wait_for(lambda: len(wake_turns(env)) == 1)
+        waking = wake_turns(env)[0]["session"]
+        for tool in ("terminal", "write_file", "mcp__mail__send"):
+            assert (await gateway.guard(waking, tool))["action"] == "block"
+        assert await gateway.guard(waking, "hejo_head") is None
+        assert await gateway.guard("sess_other", "terminal") is None
+        gate.open()
+        await env.idle()
+        assert await gateway.guard(waking, "terminal") is None

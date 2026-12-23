@@ -378,6 +378,44 @@ def check_device(api: Api, report: Report, pid: str, employee: str, toolsets: li
         api.call("POST", "/device", {"action": "close", "channel": channel})
 
 
+def run_head(api: Api, report: Report, workspace: Path, employee: str) -> None:
+    """운영과 같은 배치(웹앱과 게이트웨이가 다른 프로세스)에서 헤드가 직원에게 일을 넘기는지 본다."""
+    status, _ = api.call("POST", "/hire", {"template": "developer", "name": employee, "display_name": "시험 직원"})
+    if not report.add(status == 201, "헤드 전달: 직원 고용", f"HTTP {status}"):
+        return
+    head = "default"
+    revision = (api.call("GET", "/head")[1] or {}).get("revision")
+    status, state = api.call("PUT", "/head", {"profile": head, "revision": revision})
+    if not report.add(status == 200 and (state or {}).get("profile") == head, "헤드 전달: 헤드 지정", f"HTTP {status}"):
+        return
+    workspace.mkdir(parents=True, exist_ok=True)
+    status, project = api.call("POST", "/projects", {"name": "헤드 검사", "members": [head, employee], "lead": employee,
+                                                     "workspace_path": str(workspace)})
+    if not report.add(status == 201, "헤드 전달: 프로젝트", f"HTTP {status}"):
+        return
+    pid = project["id"]
+    status, started = api.call("POST", f"/projects/{pid}/topics/start",
+                               {"text": f"[[hejo_head:{pid}:{employee}]]", "to": [head]})
+    if not report.add(status == 201, "헤드 전달: 헤드에게 보내기", f"HTTP {status}"):
+        return
+
+    def replies(topic_id: str) -> list[dict]:
+        items = (api.call("GET", f"/topics/{topic_id}/messages", query={"limit": "50"})[1] or {}).get("items", [])
+        return [m for m in items if m.get("author_kind") == "agent" and m.get("state") == "completed"]
+
+    origin = started["topic"]["id"]
+    answer = ((wait_until(lambda: replies(origin), 120) or [{}])[0].get("text") or "답 없음").strip()
+    if not report.add(answer == "hejo_head:ok", "헤드 전달: hejo_head가 웹앱의 본체에 닿음", answer[:80]):
+        return
+
+    def handed() -> list[dict]:
+        topics = (api.call("GET", f"/projects/{pid}/topics")[1] or {}).get("items", [])
+        return [m for topic in topics if topic["id"] != origin for m in replies(topic["id"])]
+
+    report.add(bool(wait_until(handed, 120)), "헤드 전달: 직원이 받아 답함", "직원 답 없음")
+    report.add(bool(wait_until(lambda: len(replies(origin)) > 1, 120)), "헤드 전달: 결과가 헤드에게 돌아옴", "보고 답 없음")
+
+
 def run_scenario(api: Api, report: Report, seed_cmd: list[str] | None, workspace: Path, employee: str) -> None:
     status, health = api.call("GET", "/health")
     report.add(status == 200 and isinstance(health, dict), "마운트 /health", f"HTTP {status}")
@@ -634,6 +672,7 @@ def main() -> int:
     scenario.add_argument("--workspace", required=True, type=Path)
     scenario.add_argument("--employee", default="hejo-compat")
     scenario.add_argument("--agent-tools", type=Path)
+    scenario.add_argument("--head", action="store_true", help="헤드 전달만 확인")
     scenario.add_argument("--seed-cmd", default="", help="JSON 배열: 고객 세션 씨앗 명령(작업 폴더 경로가 마지막 인자로 붙는다)")
     sub.add_parser("attach", help="후보 가상 환경에서 gateway attach 종료 코드만 확인")
     validate_cmd = sub.add_parser("validate-params", help="자체 시험: 선언 파일의 표본 파라미터만 후보 OpenRPC로 검사")
@@ -657,7 +696,10 @@ def main() -> int:
             cookie = login(args.base, args.username, args.password_file.read_text(encoding="utf-8").strip())
             stage = "HEJO 시나리오"
             seed = json.loads(args.seed_cmd) if args.seed_cmd else None
-            if args.agent_tools:
+            if args.head:
+                stage = "헤드 전달"
+                run_head(Api(args.base, cookie), report, args.workspace, args.employee)
+            elif args.agent_tools:
                 stage = "직원 도구"
                 run_agent_tools(Api(args.base, cookie), report, args.workspace, args.employee, args.agent_tools)
             else:

@@ -56,6 +56,7 @@ class Runtime:
     secure_toolset_task: asyncio.Task | None = None  # 시작 때 헤드의 hejo_head·보안 입력 툴셋을 맞추는 한 번짜리 작업
     receiver: object | None = None
     studio_listener: Any = None
+    tool_listener: Any = None  # 다른 프로세스의 직원 도구를 받는 통로(`tool_relay.Listener`)
     head: Any = None  # `head.Head`: 헤드 기억과 도구(작업기는 `ensure_background`에서 시작한다)
     head_caught_up: bool = False  # 위임 보고의 시작 복구를 했는가(`head_catch_up`, 한 번만)
     owner_pid: int = field(default_factory=os.getpid, init=False)
@@ -115,6 +116,9 @@ class Runtime:
             return 0
 
     async def shutdown(self) -> None:
+        if self.tool_listener is not None:
+            await asyncio.to_thread(self.tool_listener.close)
+            self.tool_listener = None
         await asyncio.to_thread(self.service.secure_browser_sessions.shutdown)
         await asyncio.to_thread(self.service.secure_screens.shutdown)
         if self.secure_listener is not None:
@@ -439,9 +443,21 @@ def get_runtime() -> Runtime:
                                      customers=PersistenceCustomerSessions(compat), poll=True, hermes_status=compat.report)
             _attach_local_studio(_current)
             _attach_staff(_current)
+            _attach_tools(_current, process_hermes_home())
         current = _current
     current.ensure_background()  # 처음 요청이 오는 순간(= 플러그인 시작) 고객 채널 발견·가져오기를 한 번 돌리고 주기 작업을 시작한다
     return current
+
+def _attach_tools(runtime: Runtime, home: Path) -> None:
+    """직원 도구는 Hermes 게이트웨이 프로세스에서 돈다. 이 실행 환경에 묻는 통로를 연다. 실패해도 앱 화면은 그대로 쓴다."""
+    from .tool_relay import Listener
+
+    try:
+        runtime.tool_listener = Listener(home, RELAYED_TOOLS).start()
+    except Exception as exc:  # noqa: BLE001
+        import logging
+        logging.getLogger("hejo_app").error("직원 도구 통로를 열지 못했습니다: %s", type(exc).__name__)
+
 
 def _attach_staff(runtime):
     from .head.vault_relay import VaultRelay
@@ -680,3 +696,26 @@ def dispatch_head(profile: str, session_id: str, args: dict) -> str:
     if current is None or current.head is None:
         return refuse(UNAVAILABLE)
     return current.head.ops.handle(profile, session_id, args)
+
+
+def _relay_head(profile: str, session_id: str, args: Any) -> str:
+    """통로로 온 헤드 도구. 지금 답하는 중인 헤드 대화의 요청만 처리한다."""
+    from .head.tool import NOT_ALLOWED, refuse
+
+    with _lock:
+        current = _current
+    if current is not None and current.head is not None:
+        flags = current.head.mem.head_session(profile, session_id)
+        if flags is None or current.head.mem.answering_turn(flags.topic_session_id) is None:
+            return refuse(NOT_ALLOWED)
+    return dispatch_head(profile, session_id, args)
+
+
+def _relay_guard(profile: str, session_id: str, tool_name: Any) -> str:
+    """통로로 온 도구 관문의 물음. 물음이 왔다는 것이 그 프로필의 훅이 도구가 도는 곳에서 동작한다는 증거다."""
+    mark_guard(profile)
+    return json.dumps(tool_guard(profile, session_id, tool_name), ensure_ascii=False)
+
+
+# 다른 프로세스에서 이 실행 환경에 물을 수 있는 것 전부. 도구를 더할 때는 여기에 `(프로필, 세션, 인자) -> 글` 한 줄을 더한다.
+RELAYED_TOOLS: dict[str, Callable[[str, str, Any], str]] = {"head": _relay_head, "guard": _relay_guard}
