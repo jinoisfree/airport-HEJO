@@ -1,0 +1,173 @@
+/* 말풍선 한 줄. 크기와 색은 맥 MessageRow와 같다. 본문의 서식은 markdown.css에 있다. */
+.chatrow { --chatrow-max: min(100%, clamp(300px, 74%, 860px)); --chatrow-plane: path("M1 7 3 7 7 11 11 11 8 1 11 1 17 11 22 11Q27 13 22 15L17 15 11 25 8 25 11 15 7 15 3 19 1 19 3 13Z");
+  position: relative; display: flex; flex-direction: column; isolation: isolate; font-size: 15px; line-height: 1.5; word-break: keep-all; overflow-wrap: anywhere;
+  -webkit-user-select: text; user-select: text; }
+.chatrow-mine { align-items: flex-end; }
+.chatrow-agent { align-items: flex-start; gap: 4px; }
+/* 도장이 말풍선 위로 나온 만큼 비운다. 짧은 답에서도 도장이 다음 글이나 목록 끝에 잘리지 않는다 */
+.chatrow-cleared { min-height: 110px; padding-top: 24px; }
+.chatrow :where(button[class^="chatrow-"]) { border: 0; background: none; padding: 0; text-align: left; -webkit-user-select: none; user-select: none; }
+
+/* 말풍선 */
+.chatrow-frame { position: relative; max-width: var(--chatrow-max); }
+.chatrow-text { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.chatrow-bubble { padding: 8px 12px; }
+.chatrow-mine > .chatrow-bubble { border-radius: 14px 14px 4px 14px; background: var(--user); color: var(--user-ink); }
+.chatrow-agent .chatrow-bubble { padding: 7px 11px; border: 1px solid var(--agent-border); border-radius: 14px 14px 14px 4px; background: var(--agent); color: var(--card-ink); }
+.chatrow-state { color: var(--card-dim); font-size: 11px; line-height: 14px; }
+.chatrow-state-failed { color: var(--error); }
+.chatrow-text:not([hidden]) + .chatrow-slot > .chatrow-state { margin-top: 6px; }
+.chatrow .artifact-chip[data-state="making"] .artifact-glyph { animation: chatrow-making 1.6s infinite ease-in-out; }
+
+/* 내 글 */
+.chatrow-route { display: flex; align-items: center; gap: 8px; max-width: var(--chatrow-max); margin-bottom: 4px; padding: 6px 10px; border: 1px dashed color-mix(in srgb, var(--accent) 55%, transparent); border-radius: 8px;
+  background: color-mix(in srgb, var(--accent) 6%, transparent); color: var(--card-ink); font-size: 12px; font-weight: 500; line-height: 15px; }
+.chatrow-tower { flex: none; padding: 1px 5px; border-radius: 4px; background: var(--accent); color: var(--accent-ink); font: 700 10px/14px var(--mono); }
+.chatrow-caption { min-width: 0; }
+.chatrow .chatrow-origin { flex: none; color: var(--ticket); font-size: 11px; font-weight: 500; }
+.chatrow-receipt { display: flex; align-items: center; justify-content: flex-end; gap: 7px; max-width: var(--chatrow-max); min-height: 14px; margin-top: 2px; color: var(--card-dim); font-size: 11px; line-height: 14px; }
+.chatrow-voice { display: inline-flex; flex: none; align-items: center; gap: 7px; }
+.chatrow-voice > [data-icon] { font-size: 13px; }
+.chatrow-delivery { white-space: pre-wrap; }
+.chatrow-unread { opacity: 0; }
+.chatrow-read-new { animation: chatrow-appear .3s ease-out; }
+
+/* 직원 글의 머리 */
+.chatrow-head { display: flex; align-items: center; max-width: 100%; height: 22px; }
+.chatrow-avatar { position: relative; display: grid; flex: none; place-items: center; width: 22px; height: 22px; margin-right: 6px; overflow: hidden; border-radius: 50%; color: #fff; font-size: 9.24px; font-weight: 600; line-height: 1;
+  -webkit-user-select: none; user-select: none; }
+.chatrow-avatar > canvas { display: block; width: 100%; height: 100%; }
+.chatrow-avatar[data-color="0"] { background: #b86a4b; }
+.chatrow-avatar[data-color="1"] { background: #3d8f82; }
+.chatrow-avatar[data-color="2"] { background: #4a78b5; }
+.chatrow-avatar[data-color="3"] { background: #8a6fb0; }
+.chatrow-avatar[data-color="4"] { background: #7d8a3c; }
+.chatrow-who { display: flex; align-items: baseline; min-width: 0; margin-right: 4px; line-height: 16px; white-space: pre; }
+.chatrow-name { overflow: hidden; color: var(--card-ink); font-size: 12px; font-weight: 600; text-overflow: ellipsis; }
+.chatrow-time { flex: none; color: var(--card-dim); font-size: 11px; }
+.chatrow-deep { display: inline-flex; flex: none; align-items: center; gap: 3px; margin: 0 2px; color: var(--ticket); font-size: 11px; font-weight: 600; line-height: 16px; }
+.chatrow-rating { display: flex; flex: none; }
+/* 보이는 그림은 맥 크기다. 손가락으로 누르므로 간격만 넓혔다 */
+.chatrow .chatrow-tool { display: grid; flex: none; place-items: center; width: 34px; height: 22px; color: var(--card-dim); font-size: 16px; }
+.chatrow .chatrow-tool:disabled { opacity: 1; }
+.chatrow .chatrow-tool[aria-pressed="true"], .chatrow .chatrow-copied { color: var(--ticket); }
+.chatrow-tool[aria-pressed="true"] > [data-icon] { fill: currentColor; fill-opacity: .35; }
+.chatrow-error { color: var(--error); font-size: 11px; line-height: 14px; }
+
+/* 첨부 */
+.chatrow-files { display: flex; flex-wrap: wrap; gap: 4px; max-width: 100%; }
+.chatrow-text:not([hidden]) + .chatrow-files { margin-top: 8px; }
+.chatrow .chatrow-photo { display: grid; align-content: center; justify-items: center; gap: 4px; width: 220px; max-width: 100%; height: 160px; overflow: hidden; border-radius: 10px; background: color-mix(in srgb, currentColor 10%, transparent);
+  font-size: 11px; line-height: 14px; text-align: center; }
+.chatrow .chatrow-photo-small { width: 136px; height: 102px; }
+.chatrow-photo > canvas { display: block; width: 100%; height: 100%; object-fit: cover; }
+.chatrow-photo > [data-icon] { font-size: 20px; opacity: .7; }
+.chatrow-photo > span { max-width: 100%; padding: 0 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .7; }
+.chatrow-file { display: flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; padding: 4px 8px; border-radius: 6px; background: color-mix(in srgb, currentColor 10%, transparent); font-size: 12px; font-weight: 500; line-height: 15px; }
+.chatrow-file-name { display: flex; min-width: 0; white-space: pre; }
+.chatrow-file-name > :first-child { overflow: hidden; text-overflow: ellipsis; }
+.chatrow-file-name > :last-child { flex: none; }
+.chatrow-note { flex: 1 0 100%; font-size: 11px; line-height: 14px; opacity: .7; }
+
+/* 넘긴 작업, 다시 시도 */
+.chatrow-links { display: flex; flex-direction: column; gap: 4px; max-width: var(--chatrow-max); }
+.chatrow-links:empty { display: none; }
+.chatrow .chatrow-link { display: flex; align-items: flex-start; gap: 6px; width: 100%; padding: 5px 10px; border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); border-radius: 8px;
+  background: color-mix(in srgb, var(--accent) 6%, transparent); color: var(--ticket); font-size: 12px; font-weight: 500; line-height: 16px; }
+.chatrow-link > [data-icon] { margin-top: 2px; }
+.chatrow-link > span { display: -webkit-box; min-width: 0; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.chatrow-foot { display: flex; flex-direction: column; gap: 4px; width: 100%; }
+.chatrow-recovery { display: flex; gap: 8px; }
+.chatrow .chatrow-again { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px; border: 1px solid color-mix(in srgb, var(--card-ink) 20%, transparent); border-radius: 6px; color: var(--card-ink); font-size: 11px; font-weight: 500; }
+
+/* CLEARED 도장(맥 ClearedStamp의 100칸 그림을 104px로) */
+.chatrow-stamp { --u: 1.04px; position: absolute; z-index: 1; top: -34px; right: -26px; width: calc(100 * var(--u)); height: calc(100 * var(--u)); border: calc(2.6 * var(--u)) solid; border-radius: 50%; color: var(--stamp); font-family: var(--mono);
+  opacity: var(--stamp-opacity); mix-blend-mode: screen; pointer-events: none; transform: rotate(-14deg) scale(.966); -webkit-user-select: none; user-select: none; }
+.chatrow-stamp::before, .chatrow-stamp::after { content: ""; position: absolute; border-style: solid; border-radius: 50%; }
+.chatrow-stamp::before { inset: calc(3.4 * var(--u)); border-width: var(--u); }
+.chatrow-stamp::after { inset: calc(18.3 * var(--u)); border-width: calc(1.3 * var(--u)); }
+.chatrow-stamp > i { position: absolute; top: 50%; left: 50%; font-style: normal; line-height: 1; white-space: pre; transform: translate(-50%, calc(-50% + var(--drop) * var(--u))); }
+.chatrow-stamp > i::before { content: attr(data-char); }
+.chatrow-stamp > .chatrow-stamp-ring { font-size: calc(7.4 * var(--u)); font-weight: 700; transform: translate(-50%, -50%) rotate(var(--turn)) translateY(calc(-37 * var(--u))); }
+.chatrow-stamp > .chatrow-stamp-word { --drop: 1.5; padding: 0 var(--u); background: none; font: 800 calc(10.5 * var(--u))/1 var(--font); letter-spacing: calc(.4 * var(--u)); }
+.chatrow-stamp > .chatrow-stamp-date { --drop: 11.5; font-size: calc(7 * var(--u)); font-weight: 600; letter-spacing: calc(-.3 * var(--u)); }
+.chatrow-stamp > .chatrow-stamp-done { --drop: 24; font: 600 calc(6 * var(--u))/1 var(--font); }
+.chatrow-stamp > .chatrow-stamp-done::after { content: ""; position: absolute; top: calc(-3.4 * var(--u)); left: 50%; width: calc(38 * var(--u)); height: calc(.8 * var(--u)); margin-left: calc(-19 * var(--u)); background: currentColor; }
+.chatrow-stamp > .chatrow-stamp-plane { width: 26px; height: 26px; background: currentColor; clip-path: var(--chatrow-plane); transform: translate(-50%, calc(-50% - 12 * var(--u))) scale(.56); }
+
+/* 하는 일: 번호판과 활주로 */
+.chatrow-work { display: flex; flex-direction: column; gap: 5px; padding: 0 4px; color: var(--card-dim); font-size: 11px; line-height: 14px; -webkit-user-select: none; user-select: none; }
+.chatrow-steps { display: flex; flex-direction: column; gap: 5px; }
+.chatrow-earlier { padding-left: 44px; font-size: 10px; }
+.chatrow-step { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 12px; line-height: 16px; }
+.chatrow-step[data-state="running"] { color: var(--card-ink); }
+.chatrow-step[data-state="failed"] { color: var(--error); }
+.chatrow-step-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chatrow-step-tail { flex: none; margin-left: -2px; font: 10px/16px var(--mono); }
+.chatrow-gate { --gate: #7cddc4; position: relative; flex: none; width: 36px; height: 25px; perspective: 160px; }
+.chatrow-step[data-state="failed"] .chatrow-gate { --gate: #ff7b72; }
+.chatrow-gate-light { position: absolute; inset: -2px; display: none; overflow: hidden; border-radius: 7px; }
+.chatrow-step[data-state="running"] .chatrow-gate-light { display: block; }
+.chatrow-gate-light::before { content: ""; position: absolute; top: 50%; left: 50%; width: 48px; height: 48px; margin: -24px; animation: chatrow-turn 1.65s linear infinite;
+  background: conic-gradient(rgb(0 220 115 / 0) 30%, rgb(0 220 115 / .08) 42%, rgb(0 220 115 / .35) 62%, #00dc73 91%, #00ed86); }
+.chatrow-gate-card { position: absolute; inset: 0; transform-style: preserve-3d; transition: transform .64s cubic-bezier(.45, 0, .2, 1); }
+.chatrow-step[data-state="done"] .chatrow-gate-card { transform: rotateX(180deg); }
+.chatrow-gate-face { position: absolute; inset: 0; display: grid; place-items: center; border-radius: 5px; background: #ffc452; color: #1a1400; font: 600 13px/1 var(--mono); letter-spacing: 1px; text-indent: 1px;
+  -webkit-backface-visibility: hidden; backface-visibility: hidden; }
+.chatrow-gate-face::after { content: ""; position: absolute; top: 12px; right: 0; left: 0; height: 1px; background: var(--card); opacity: .35; }
+.chatrow-gate-back { transform: rotateX(180deg); }
+.chatrow-gate-back, .chatrow-step[data-state="failed"] .chatrow-gate-face { background: color-mix(in srgb, var(--gate) 16%, transparent); color: var(--gate); }
+
+.chatrow-line { display: flex; align-items: center; gap: 6px; height: 26px; white-space: nowrap; }
+.chatrow-status { order: 1; min-width: 62px; max-width: 60%; overflow: hidden; text-align: right; text-overflow: ellipsis; }
+.chatrow-line-idle > .chatrow-status { order: -1; min-width: 0; text-align: left; }
+.chatrow-clock { order: 2; flex: none; min-width: 38px; font: 10px/14px var(--mono); text-align: right; }
+.chatrow .chatrow-fold { display: grid; order: 3; flex: none; place-items: center; width: 20px; height: 22px; font-size: 12px; }
+.chatrow-runway { position: relative; flex: 1 1 0; min-width: 40px; height: 26px; overflow: hidden; }
+.chatrow-track { position: absolute; top: 12px; right: -13px; left: 0; height: 2px; background: repeating-linear-gradient(90deg, var(--line) 0 7px, transparent 7px 13px); animation: chatrow-roll 1.3s linear infinite; }
+/* 자리(%)는 비행기가 갈 수 있는 길이에 대한 것이다. chatrow.js가 1초마다 다음 자리를 정한다 */
+.chatrow-taxi { position: absolute; inset: 0 26px 0 0; transition: transform 1s linear; }
+.chatrow-plane { position: absolute; top: 0; left: 0; width: 26px; height: 26px; }
+.chatrow-body { position: absolute; inset: 0; background: var(--accent); clip-path: var(--chatrow-plane); }
+.chatrow-trail { --vapor: #cceaff; position: absolute; top: 1px; left: -36px; width: 45px; height: 2px; overflow: hidden; background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--vapor) 55%, transparent) 50%, var(--vapor)); clip-path: polygon(0 0, 100% 0, 100% 100%); }
+.chatrow-trail + .chatrow-trail { top: 23px; clip-path: polygon(0 100%, 100% 0, 100% 100%); }
+.chatrow-trail::after { content: ""; position: absolute; top: 0; left: 0; width: 13px; height: 2px; background: var(--vapor); animation: chatrow-glint 1.4s linear infinite; }
+.chatrow-beacon { position: absolute; top: 0; left: 8px; width: 4px; height: 4px; border-radius: 50%; background: #fff; opacity: 0; animation: chatrow-beacon 1.8s linear infinite; }
+.chatrow-departed .chatrow-plane { animation: chatrow-depart 1.5s linear both; }
+
+/* 끝난 답이 쓴 도구 */
+.chatrow-usage { padding: 0 4px; color: var(--card-dim); font-size: 11px; line-height: 14px; }
+.chatrow .chatrow-usage-toggle { display: inline-flex; align-items: center; gap: 4px; }
+.chatrow-usage-toggle > [data-icon] { font-size: 10px; stroke-width: 3; }
+.chatrow-usage-list { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; padding: 8px; border-radius: 8px; background: color-mix(in srgb, var(--card-ink) 4%, transparent); }
+.chatrow-used { display: flex; align-items: flex-start; gap: 6px; }
+.chatrow-used > [data-icon] { margin-top: 1px; font-size: 12px; }
+.chatrow-used-text { flex: 1 1 0; min-width: 0; color: var(--card-ink); font-weight: 500; }
+.chatrow-used-context { display: -webkit-box; margin-top: 1px; overflow: hidden; color: var(--card-dim); font-size: 10px; font-weight: 400; line-height: 13px; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.chatrow-used-state { flex: none; font-size: 10px; }
+.chatrow-used[data-state="failed"] > .chatrow-used-state { color: var(--error); }
+
+@media (prefers-color-scheme: light) {
+  .chatrow-stamp { mix-blend-mode: multiply; }
+  .chatrow-gate { --gate: #11725e; }
+  .chatrow-step[data-state="failed"] .chatrow-gate { --gate: #b3261e; }
+  .chatrow-trail { --vapor: #477294; }
+}
+
+@keyframes chatrow-appear { from { opacity: 0; } }
+@keyframes chatrow-making { 50% { opacity: .45; } }
+@keyframes chatrow-turn { to { transform: rotate(1turn); } }
+@keyframes chatrow-roll { to { transform: translateX(-13px); } }
+@keyframes chatrow-glint { from { transform: translateX(45px); } to { transform: translateX(-11px); } }
+@keyframes chatrow-beacon { 8% { opacity: 1; } 18%, to { opacity: 0; } }
+/* 기수를 들고 0.45초 뒤에 뜬다 */
+@keyframes chatrow-depart {
+  30% { transform: rotate(-8deg); opacity: 1; animation-timing-function: ease-in-out; }
+  85%, to { transform: translate(8px, -23px) rotate(-30deg); opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chatrow .artifact-chip .artifact-glyph, .chatrow-gate-light::before, .chatrow-track, .chatrow-trail::after, .chatrow-beacon, .chatrow-departed .chatrow-plane { animation: none; }
+  .chatrow-trail::after { display: none; }
+  .chatrow-taxi { transition: none; }
+}

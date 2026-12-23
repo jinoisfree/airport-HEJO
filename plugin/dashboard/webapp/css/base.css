@@ -69,6 +69,19 @@ input, textarea, select { font-size: 16px; }
 /* 키보드가 열리면 남은 높이를 대화와 입력에 쓴다. 높이를 움직이며 바꾸지 않는다 */
 :root[data-keyboard="open"] #header { display: none; }
 :root[data-keyboard="open"] #card { margin: 8px 8px 8px; }
+/* 세로로 아주 낮으면 이름 막대만 숨기고 프로젝트와 주제로 가는 길은 남긴다. 답할 카드가 있으면 카드와 입력창의 자리가 없으므로
+   답할 때까지 헤더도 접는다. 가로로 눕히면 헤더를 왼쪽에 둔다 */
+@media (max-height: 520px) and (orientation: portrait) {
+  #topbar { display: none; }
+  #chat { min-height: 48px; }
+  #room:has(.approval-card, .secure-card) #header { display: none; }
+}
+@media (max-height: 600px) and (orientation: landscape) {
+  #room { flex-direction: row; }
+  #header { width: 240px; overflow: hidden auto; }
+  #hero { grid-template-columns: minmax(0, 1fr); grid-template-rows: 138px 138px; height: auto; }
+  #card { margin: 12px 12px max(12px, calc(var(--safe-bottom) - 8px)) 0; }
+}
 #artifact, #banner { position: absolute; inset: 0; pointer-events: none; }
 #artifact { z-index: 20; }
 #artifact > * { pointer-events: auto; }

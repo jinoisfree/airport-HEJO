@@ -7,11 +7,11 @@
 .sheet-layer[data-kind="popover"] > .sheet-shade { background: transparent; }
 
 .sheet-panel { position: absolute; display: flex; flex-direction: column; background: var(--card); color: var(--card-ink); outline: none; }
-.sheet-panel[data-kind="sheet"] { right: 0; bottom: 0; left: 0; max-height: calc(100% - var(--safe-top) - 12px); border-top: 1px solid var(--card-border);
+.sheet-panel[data-kind="sheet"] { right: 0; bottom: 0; left: 0; padding: 0 var(--safe-right) 0 var(--safe-left); max-height: calc(100% - var(--safe-top) - 12px); border-top: 1px solid var(--card-border);
   border-radius: 16px 16px 0 0; box-shadow: 0 -8px 30px rgb(0 0 0 / .3); transition: transform .22s cubic-bezier(.2, .8, .2, 1); animation: sheet-up .26s cubic-bezier(.2, .8, .2, 1); }
 .sheet-panel[data-kind="popover"] { overflow: hidden; border: 1px solid var(--agent-border); border-radius: 14px; box-shadow: 0 10px 34px rgb(0 0 0 / .4); animation: sheet-pop .14s ease-out; }
 .sheet-panel[data-kind="full"] { inset: 0; padding: var(--safe-top) var(--safe-right) 0 var(--safe-left); animation: sheet-up .26s cubic-bezier(.2, .8, .2, 1); }
-.sheet-panel[data-dragging] { transition: none; animation: none; }
+.sheet-panel[data-dragging] { transition: none; }
 
 .sheet-head { position: relative; display: flex; flex: none; align-items: center; justify-content: space-between; gap: 12px; min-height: 52px; padding: 10px 14px 6px 18px; }
 [data-kind="sheet"] > .sheet-head { min-height: 60px; padding-top: 18px; touch-action: none; -webkit-user-select: none; user-select: none; }

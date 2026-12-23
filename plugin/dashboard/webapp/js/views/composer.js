@@ -1,36 +1,188 @@
-// 입력칸, 받는 직원, 보내는 중인 글. textarea는 한 번만 만든다(다시 만들면 한글 조합이 깨진다).
+// 입력 카드: 글, 받는 직원, 첨부·설정 줄, 보내기와 정지, 보내는 중인 글.
+// textarea는 한 번만 만든다(다시 만들면 한글 조합이 깨진다).
+import { parseCommand } from '../commands.js';
 import { LIMITS, RETRYABLE_KINDS, errorText } from '../contract.js';
-import { h } from '../dom.js';
+import { h, icon } from '../dom.js';
+import { mountStrip } from './attachments.js';
+import { createMenu } from './menu.js';
+import { mountSettingChips } from './settings.js';
 
+const LONG_PRESS_MS = 450;
+const HISTORY_MAX = 50;
 const EMPTY_DRAFT = Object.freeze({ text: '', to: Object.freeze([]) });
+const NOBODY = Object.freeze({ known: false, members: [], mentioned: [], unknown: [], chosen: [], to: [], fallback: null, missing: false, profile: null, title: '' });
 
+const nameOf = (member) => member.display_name || member.profile;
 /** 서버(파이썬 len)와 같은 코드 포인트 수. */
 const countChars = (text) => (text.length <= LIMITS.sendTextChars ? text.length : [...text].length);
 
-/**
- * 이 주제의 받는 직원. known이 false면 목록에서 주제를 찾지 못한 것이라 서버 규칙에 맡긴다.
- * to는 보낼 때 쓸 값이고 비어 있으면 서버의 기본 받는 직원에게 간다.
- */
-function recipientsOf(state, topic, draft) {
-  const project = topic && state.projects.find((item) => item.id === topic.project_id);
-  if (!project) return { known: false, members: [], to: draft.to, defaultName: null, missing: false };
-  const members = project.members || [];
-  const chosen = members.filter((member) => draft.to.includes(member.profile)).map((member) => member.profile);
-  const fallback = members.find((member) => member.profile === topic.default_recipient?.profile);
-  const to = !chosen.length && !fallback && members.length === 1 ? [members[0].profile] : chosen;
-  return { known: true, members, to, defaultName: fallback?.display_name ?? null, missing: !to.length && !fallback };
+// -- 순수한 계산 ---------------------------------------------------------------------------------------------------
+
+/** `아틀라스에게`처럼 이름 뒤에 한글 조사가 붙어도 같은 직원이다. 영문·숫자가 이어지면 다른 이름이다. */
+function memberNamed(token, members) {
+  const word = token.toLowerCase();
+  let best = null;
+  let length = 0;
+  for (const member of members) {
+    for (const name of [member.profile, member.display_name]) {
+      if (!name || name.length <= length || !word.startsWith(name.toLowerCase())) continue;
+      if (/^[a-z0-9_-]/.test(word.slice(name.length))) continue;
+      best = member;
+      length = name.length;
+    }
+  }
+  return best;
 }
+
+/** 본문의 @이름(맥 RecipientResolver). @는 글 맨 앞이나 공백 바로 뒤에 있을 때만 부르는 말이다. */
+export function mentionsIn(text, members) {
+  const profiles = new Set();
+  const unknown = new Set();
+  for (const [, token] of text.matchAll(/(?:^|\s)@([^\s,.;:!?()[\]{}<>"']+)/g)) {
+    const member = memberNamed(token, members);
+    if (member) profiles.add(member.profile);
+    else unknown.add(token);
+  }
+  return { profiles: [...profiles], unknown: [...unknown] };
+}
+
+/**
+ * 받는 직원. 고른 직원과 본문의 @직원을 합치고, 없으면 서버의 기본 받는 직원에게 간다(to가 빈 배열).
+ * known이 false면 목록에서 주제를 찾지 못한 것이라 서버 규칙에 맡긴다.
+ */
+export function recipientsOf(state, topic, { text, to: picked }) {
+  const project = topic && state.projects.find((item) => item.id === topic.project_id);
+  if (!project) return { ...NOBODY, chosen: [...picked], to: [...picked], profile: picked[0] ?? null };
+  const members = project.members || [];
+  const { profiles: mentioned, unknown } = mentionsIn(text, members);
+  const isMember = (profile) => members.some((member) => member.profile === profile);
+  const chosen = [...new Set([...picked.filter(isMember), ...mentioned])];
+  const fallback = members.find((member) => member.profile === topic.default_recipient?.profile) ?? null;
+  const to = !chosen.length && !fallback && members.length === 1 ? [members[0].profile] : chosen;
+  const receivers = to.length ? to.map((profile) => members.find((member) => member.profile === profile)) : [fallback].filter(Boolean);
+  return {
+    known: true, members, mentioned, unknown, chosen, to, fallback, missing: !receivers.length,
+    profile: receivers[0]?.profile ?? null, title: receivers.map(nameOf).join(', '),
+  };
+}
+
+/** 헤드를 해제해 남은 관제실. 지난 대화만 읽는다. */
+const isHeadless = (topic, head) => head.state === 'missing' && topic?.project_id === head.projectId;
+
+export function placeholderFor(topic, { known, missing, title }, head) {
+  if (topic?.archived) return '보관된 주제예요';
+  if (isHeadless(topic, head)) return '헤드가 지정되지 않아 보낼 수 없어요 · 지난 대화는 볼 수 있어요';
+  if (missing) return '받을 직원이 없어요 · @직원으로 지정하세요';
+  return `${known ? `${title}에게 ` : ''}메시지 · @직원, /commands, /skills`;
+}
+
+/** 보낼 수 없는 이유. 없으면 빈 글. owner는 이 초안을 쓰기 시작할 때의 헤드다. */
+export function blockReason({ text, topic, recipients, head, owner = null }) {
+  const count = countChars(text);
+  if (count > LIMITS.sendTextChars) {
+    return `${LIMITS.sendTextChars.toLocaleString('ko')}자까지 보낼 수 있어요. 지금 ${count.toLocaleString('ko')}자예요.`;
+  }
+  if (topic?.archived) return text ? '보관된 주제에는 보낼 수 없어요.' : '';
+  if (isHeadless(topic, head)) return '헤드가 없어 관제실은 읽기 전용이에요';
+  const isHeadTopic = topic && topic.project_id === head.projectId;
+  if (isHeadTopic && owner && head.profile && owner !== head.profile && recipients.chosen.join() !== head.profile) {
+    return `헤드가 바뀌었어요. 이 초안을 보내려면 @${head.profile}로 받는 직원을 지정하세요.`;
+  }
+  if (recipients.unknown.length) return '멤버가 아님';
+  return recipients.missing ? '받는 직원 없음' : '';
+}
+
+/** 커서 앞에서 직원 이름을 쓰는 중인가. 다 쓰기 전에 '멤버가 아님'을 보이면 글자마다 안내가 깜빡인다. */
+export function isTypingMention(text, caret, members) {
+  const token = /(?:^|\s)@(\S+)$/.exec(text.slice(0, caret))?.[1].toLowerCase();
+  return Boolean(token) && members.some((member) => [member.profile, member.display_name].some((name) => name?.toLowerCase().startsWith(token)));
+}
+
+/**
+ * 보내기 자리(맥 SharedComposer.sendOrStop). 답하는 중이면 정지가 서고, 보낼 글이 있을 때만 그 옆에 대기 보내기가 선다.
+ * 명령은 첨부나 받는 직원과 관계없이 바로 실행한다.
+ */
+export function sendState({ text, isRunning, isBlocked, isReady, isCommand }) {
+  const canSend = isCommand || (text.trim() !== '' && !isBlocked && isReady);
+  return { canSend, showsSend: canSend || !isRunning, showsStop: isRunning, mode: isRunning && !isCommand ? 'queue' : 'send' };
+}
+
+/** 이 주제에서 내가 보낸 글. 오래된 것부터, 이어진 같은 글은 하나로. */
+export function pastTexts(messages) {
+  const texts = [];
+  for (const message of messages) {
+    const text = message.author_kind === 'user' ? message.text.trim() : '';
+    if (text && text !== texts.at(-1)) texts.push(text);
+  }
+  return texts.slice(-HISTORY_MAX);
+}
+
+/** 붙여넣은 것 중 첨부할 파일. 문서에서 복사해 글과 그림이 함께 왔으면 맥처럼 글만 넣는다. */
+export function pastedFiles(clipboard) {
+  const files = [...(clipboard?.files ?? [])];
+  if (files.every((file) => file.type.startsWith('image/')) && clipboard?.getData('text/plain')) return [];
+  return files.map((file) => (file.name === 'image.png' ? new File([file], '붙여넣은 이미지.png', { type: file.type }) : file));
+}
+
+/**
+ * 조합 중에도 글자가 빠지거나 겹치지 않게 입력칸의 글을 바꾼다. field는 textarea다.
+ * 조합 중에 코드가 글을 바꾸면 브라우저가 확정된 글자를 늦게 다시 넣기도 한다. 새 조합 없이 온 조합 글자는 버리고 바꾼 글로 되돌린다.
+ */
+export function createTyping(field) {
+  let composing = false;
+  let settled = null; // {text, caret} 조합을 끊은 뒤 있어야 할 글
+
+  function write(text, caret = null) {
+    field.value = text;
+    if (caret !== null) field.setSelectionRange(caret, caret);
+    if (settled) settled = { text, caret };
+  }
+
+  /** 조합 중인 글자를 확정한다. 같은 동작 안에서 초점을 돌려주면 키보드는 닫히지 않는다. */
+  function commit({ keepsFocus = true } = {}) {
+    if (!composing) return;
+    field.blur();
+    if (keepsFocus) field.focus({ preventScroll: true });
+    composing = false;
+    settled = { text: field.value, caret: field.selectionStart };
+  }
+
+  return {
+    write,
+    commit,
+    start() {
+      composing = true;
+      settled = null;
+    },
+    end() { composing = false; },
+    input(inputType) {
+      if (settled && /composition/i.test(inputType || '')) write(settled.text, settled.caret);
+      else settled = null;
+    },
+    /** 고른 범위를 바꾸고 커서를 그 뒤에 둔다. */
+    replace([start, end], text) {
+      const before = field.value.length;
+      commit();
+      const { value } = field;
+      write(value.slice(0, start) + text + value.slice(end + value.length - before), start + text.length);
+    },
+  };
+}
+
+// -- 화면 ----------------------------------------------------------------------------------------------------------
 
 function outboxItem(send, outbox) {
   const failed = send.state === 'failed';
+  const count = send.attachments?.length;
   return h('li', { class: 'composer-item', testid: 'outbox-item', data: { state: send.state } },
     send.maybeDelivered ? null : h('p', { class: 'composer-item-text' }, send.text),
     h('div', { class: 'composer-item-row' },
       h('div', { class: 'composer-item-state', role: 'status' },
-        send.maybeDelivered && h('p', { class: 'dim-text' }, '전달 확인 중'),
-        !send.maybeDelivered && !failed && h('p', { class: 'dim-text' }, '보내는 중…'),
+        send.maybeDelivered && h('p', { class: 'composer-item-note' }, '전달 확인 중'),
+        !send.maybeDelivered && !failed && h('p', { class: 'composer-item-note' }, '보내는 중…'),
         failed && h('p', { class: 'error-text' }, errorText(send.error)),
-        failed && send.maybeDelivered && h('p', { class: 'dim-text' }, '지워도 여기서만 사라져요. 보낸 글은 취소되지 않아요.')),
+        failed && send.maybeDelivered && h('p', { class: 'composer-item-note' }, '지워도 여기서만 사라져요. 보낸 글은 취소되지 않아요.'),
+        count > 0 && !send.maybeDelivered && h('p', { class: 'composer-item-note' }, `첨부 ${count}개`)),
       failed && RETRYABLE_KINDS.includes(send.error?.kind) && h('button', {
         class: 'btn composer-small', type: 'button', testid: 'outbox-retry', on: { click: () => outbox.retry(send.id) },
       }, '다시 보내기'),
@@ -39,83 +191,152 @@ function outboxItem(send, outbox) {
       }, '지우기')));
 }
 
-export function mountComposer(root, { store, session, outbox }) {
+const setText = (node, text) => { if (node.textContent !== text) node.textContent = text; };
+const setAttr = (node, name, value) => { if (node.getAttribute(name) !== value) node.setAttribute(name, value); };
+
+export function mountComposer(root, deps) {
+  const { store, session, outbox, attach, commands, ui } = deps;
   let epoch = store.get().epoch;
   let topicId = null;       // 지금 입력칸에 담긴 글의 주제
   let topic = null;         // 다른 프로젝트 목록을 보는 동안에도 열린 주제의 정보를 기억한다
-  let composing = false;
-  let leftover = false;     // 조합 중에 보냈다. 늦게 확정된 글자가 다음 글에 들어오면 버린다
+  let view = null;          // 지금 보이는 것의 계산 결과
+  let recalled = 0;         // 불러온 지난 글의 차례. 1이 가장 최근, 0이면 보고 있지 않다
   let pickerOpen = false;
+  let steerOpen = false;
+  let stopping = null;      // 멈추기를 요청한 주제
+  let holdTimer = null;
+  let held = false;         // 길게 눌러 끼워 넣기를 열었다. 손을 뗄 때 오는 누름은 보내기가 아니다
+  let seen = [];
   let shownSends = null;
-  let shownPicker = '';
+  let shownMembers = null;
+  let shownMenu = [];
   const items = new Map();  // 보내기 id → {send, node}
+  const chips = new Map();  // 직원 → 고르기 버튼. ''는 기본 받는 직원
+  const owners = new Map(); // 주제 → 초안을 쓰기 시작할 때의 헤드
 
   const list = h('ul', { class: 'composer-outbox', hidden: true });
+  const notice = h('p', { class: 'composer-notice', testid: 'composer-notice', role: 'status' });
+  const only = h('span', { class: 'sr-only', testid: 'recipient', hidden: true });
+  const pillText = h('span', { class: 'composer-pill-text' });
+  const pill = h('button', {
+    class: 'composer-pill press tap', type: 'button', testid: 'recipient', hidden: true,
+    on: { click: () => { pickerOpen = !(pickerOpen || view.recipients.missing); render(); } },
+  }, h('span', { class: 'composer-pill-label' }, '받는 직원'), pillText, icon('chevron-down'));
   const picker = h('div', { class: 'composer-picker', role: 'group', 'aria-label': '받는 직원 고르기', hidden: true });
-  const meta = h('div', { class: 'composer-meta' });
-  const hint = h('p', { class: 'composer-hint', role: 'status' });
-  const input = h('textarea', {
-    class: 'composer-input', testid: 'composer-input', rows: 1, placeholder: '메시지 입력', 'aria-label': '메시지',
-    enterkeyhint: 'enter',
-  });
-  const sendButton = h('button', { class: 'btn btn-primary composer-send', type: 'button', testid: 'composer-send' }, '보내기');
-  const panel = h('div', { class: 'composer', hidden: true },
-    list, picker, h('div', { class: 'composer-info' }, meta, hint), h('div', { class: 'composer-bar' }, input, sendButton));
+  const stripRoot = h('div', { class: 'composer-strip' });
+  const input = h('textarea', { class: 'composer-input', testid: 'composer-input', rows: 1, 'aria-label': '메시지 입력', enterkeyhint: 'enter' });
+  const field = h('div', { class: 'composer-field' }, input);
+  const attachButton = h('button', {
+    class: 'composer-tool composer-attach press tap', type: 'button', testid: 'composer-attach', 'aria-label': '파일 첨부',
+    on: { click: () => strip.pick() },
+  }, icon('plus'));
+  const recallButton = h('button', {
+    class: 'composer-tool composer-recall press tap', type: 'button', testid: 'composer-recall', 'aria-label': '지난 글 불러오기', on: { click: recall },
+  }, icon('history'));
+  const settingsRoot = h('div', { class: 'composer-settings' });
+  const steerButton = h('button', {
+    class: 'composer-steer press', type: 'button', testid: 'composer-steer', hidden: true, on: { click: () => submit('steer') },
+  }, h('span', {}, '지금 끼워 넣기'), h('span', { class: 'composer-steer-note' }, '현재 답에 반영되지 않을 수 있어요'));
+  const sendButton = h('button', { class: 'composer-round composer-send press tap', type: 'button', testid: 'composer-send' }, icon('send'));
+  const stopButton = h('button', {
+    class: 'composer-round composer-stop press tap', type: 'button', testid: 'composer-stop', 'aria-label': '정지', on: { click: stop },
+  }, icon('stop'));
+  const actions = h('div', { class: 'composer-actions' }, steerButton, sendButton, stopButton);
+  const card = h('div', { class: 'composer-card' }, notice, only, pill, picker, h('div', {}, stripRoot, field),
+    h('div', { class: 'composer-row' }, attachButton, recallButton, settingsRoot, actions));
+  const panel = h('div', { class: 'composer', hidden: true }, list, card);
   root.replaceChildren(panel);
 
+  const typing = createTyping(input);
   const draftOf = (state) => state.drafts[topicId] || EMPTY_DRAFT;
 
-  function fit() {
-    input.style.setProperty('height', 'auto');
-    const border = input.offsetHeight - input.clientHeight;
-    if (input.scrollHeight) input.style.setProperty('height', `${input.scrollHeight + border}px`);
-  }
-
-  function setText(text) {
-    input.value = text;
-    fit();
+  function noteOwner(state) {
+    if (!draftOf(state).text && !state.uploads[topicId]?.length) owners.delete(topicId);
+    else if (!owners.has(topicId) && topic?.project_id === state.head.projectId && state.head.profile) owners.set(topicId, state.head.profile);
   }
 
   function saveDraft(change) {
-    if (topicId !== null && store.get().epoch === epoch) {
-      session.setDraft(topicId, { ...draftOf(store.get()), ...change });
-    }
+    if (topicId !== null && store.get().epoch === epoch) session.setDraft(topicId, { ...draftOf(store.get()), ...change });
     render();
   }
 
-  /** 조합 중인 글자를 확정한다. 같은 동작 안에서 초점을 돌려줘 키보드는 닫히지 않는다. */
-  function commitComposition() {
-    if (!composing) return;
-    input.blur();
-    input.focus({ preventScroll: true });
-    composing = false;
-    leftover = true;
+  /** 입력칸의 글을 코드로 바꾼 뒤 초안과 화면을 맞춘다. */
+  function edit(change, past = 0) {
+    if (topicId === null) return;
+    change();
+    recalled = past;
+    saveDraft({ text: input.value });
   }
 
-  function submit() {
-    render(); // 알림은 한 프레임 늦다. 그 사이 주제나 사용자가 바뀌었으면 먼저 맞춘다.
-    if (topicId === null) return;
-    commitComposition();
-    const state = store.get();
-    const text = input.value;
-    const recipients = recipientsOf(state, topic, draftOf(state));
-    if (!text.trim() || countChars(text) > LIMITS.sendTextChars || recipients.missing) return;
-    outbox.send(topicId, { text, to: [...recipients.to] });
+  function insert(range, text) {
+    edit(() => typing.replace(range, text));
+    input.focus({ preventScroll: true });
+  }
+
+  function setInput(text, past) {
+    edit(() => {
+      typing.commit();
+      typing.write(text);
+    }, past);
+  }
+
+  /** 지난 글을 하나씩 거슬러 간다. 끝까지 가면 빈 칸으로 돌아온다. */
+  function recall() {
+    const texts = pastTexts(store.get().chat.items);
+    const next = recalled < texts.length ? recalled + 1 : 0;
+    setInput(next ? texts[texts.length - next] : '', next);
+  }
+
+  /** 복사와 통화는 누른 그 순간에 시작해야 하므로 기다리지 않고 바로 부른다. */
+  const runCommand = (name, arg) => commands.run(name, arg, { topicId, profile: view.recipients.profile });
+
+  function submit(mode) {
+    if (follow()) return; // 알림은 한 프레임 늦다. 그 사이 주제나 사용자가 바뀌었으면 보던 글이 아니다.
+    typing.commit();
+    render();
+    if (topicId === null || !view.canSend) return;
+    const { text, command, recipients } = view;
+    if (command) {
+      setInput('');
+      return runCommand(command.name, command.arg);
+    }
+    outbox.send(topicId, { text: text.trim(), to: [...recipients.to], attachments: attach.take(topicId), mode });
     pickerOpen = false;
-    setText('');
+    recalled = 0;
+    typing.write('');
     saveDraft({ text: '', to: [] });
   }
 
-  function choose(profiles) {
-    pickerOpen = true; // 여러 명을 이어서 고를 수 있게 열어 둔다.
-    saveDraft({ to: profiles });
+  async function stop() {
+    const target = topicId;
+    stopping = target;
+    render();
+    const { ok, error } = await session.interrupt(target);
+    if (stopping === target) stopping = null;
+    render();
+    if (!ok && error) ui.toast(`중지하지 못했어요: ${errorText(error)}`, { tone: 'error' });
   }
+
+  function choose(profile) {
+    const { to } = draftOf(store.get());
+    pickerOpen = true; // 여러 명을 이어서 고를 수 있게 열어 둔다.
+    saveDraft({ to: profile === '' ? [] : to.includes(profile) ? to.filter((item) => item !== profile) : [...to, profile] });
+  }
+
+  function openSteer() {
+    if (view?.mode !== 'queue' || !view.canSend) return;
+    steerOpen = true;
+    render();
+  }
+
+  // -- 그리기 --
 
   function renderSends(state) {
     if (state.sends === shownSends) return;
     shownSends = state.sends;
     const mine = state.sends.filter((send) => send.topicId === topicId);
     const added = mine.some((send) => !items.has(send.id));
+    if (!mine.length && !items.size) return;
     const scrollTop = list.scrollTop;
     for (const id of [...items.keys()]) if (!mine.some((send) => send.id === id)) items.delete(id);
     for (const send of mine) {
@@ -126,95 +347,168 @@ export function mountComposer(root, { store, session, outbox }) {
     list.scrollTop = added ? list.scrollHeight : scrollTop;
   }
 
-  function renderRecipients({ known, members, to, defaultName, missing }) {
-    const open = members.length > 1 && (pickerOpen || missing);
-    const key = JSON.stringify([known, members.map((member) => [member.profile, member.display_name]), to, defaultName, open]);
-    if (key === shownPicker) return;
-    shownPicker = key;
-
-    const names = members.filter((member) => to.includes(member.profile)).map((member) => member.display_name);
-    const label = names.length ? names.join(', ') : defaultName ? `기본: ${defaultName}` : '받는 직원 고르기';
-    if (!members.length) meta.replaceChildren();
-    else if (members.length === 1) {
-      meta.replaceChildren(h('span', { class: 'composer-name', testid: 'recipient' }, `받는 직원 ${members[0].display_name}`));
-    } else {
-      meta.replaceChildren(h('button', {
-        class: 'composer-recipient', type: 'button', testid: 'recipient', 'aria-expanded': String(open),
-        'aria-label': `받는 직원 ${label}`, on: { click: () => { pickerOpen = !open; render(); } },
-      }, h('span', { class: 'composer-pill' }, h('span', { class: 'composer-pill-text' }, label),
-        h('span', { 'aria-hidden': 'true' }, open ? '▾' : '▴'))));
+  /** 맥은 받는 직원을 안내 글로만 알린다. 직원이 여럿인 프로젝트에서만 고르는 버튼을 더 보인다. */
+  function renderRecipients({ members, mentioned, to, fallback, missing, title }) {
+    const isMany = members.length > 1;
+    const isOpen = isMany && (pickerOpen || missing);
+    only.hidden = isMany || !title;
+    setText(only, isMany || !title ? '' : `받는 직원 ${title}`);
+    pill.hidden = !isMany;
+    setText(pillText, isMany ? title || '고르기' : '');
+    setAttr(pill, 'aria-expanded', String(isOpen));
+    picker.hidden = !isOpen;
+    if (members !== shownMembers || chips.has('') !== Boolean(fallback)) {
+      shownMembers = members;
+      chips.clear();
+      const chip = (profile, name) => chips.set(profile, h('button', {
+        class: 'composer-chip', type: 'button', testid: 'recipient-option', data: { profile }, on: { click: () => choose(profile) },
+      }, name));
+      if (fallback) chip('', `기본: ${nameOf(fallback)}`);
+      if (isMany) for (const member of members) chip(member.profile, nameOf(member));
+      picker.replaceChildren(...chips.values());
     }
-
-    picker.hidden = !open;
-    const chip = (name, pressed, profiles, data) => h('button', {
-      class: 'composer-chip', type: 'button', testid: 'recipient-option', data, 'aria-pressed': String(pressed),
-      on: { click: () => choose(profiles) },
-    }, name);
-    picker.replaceChildren(...(open ? [
-      defaultName && chip(`기본: ${defaultName}`, !to.length, [], { profile: '' }),
-      ...members.map(({ profile, display_name: name }) => {
-        const on = to.includes(profile);
-        return chip(name, on, on ? to.filter((item) => item !== profile) : [...to, profile], { profile });
-      }),
-    ].filter(Boolean) : []));
+    for (const [profile, node] of chips) {
+      setAttr(node, 'aria-pressed', String(profile === '' ? !to.length : to.includes(profile)));
+      node.disabled = mentioned.includes(profile); // 본문의 @직원은 글에서 지운다.
+    }
   }
 
-  function hintFor(text, recipients) {
-    const count = countChars(text);
-    if (count > LIMITS.sendTextChars) {
-      return `${LIMITS.sendTextChars.toLocaleString('ko')}자까지 보낼 수 있어요. 지금 ${count.toLocaleString('ko')}자예요.`;
+  function renderMenu(state) {
+    const now = [topicId, input.value, input.selectionStart, view.recipients.members, view.recipients.profile, state.skills];
+    if (now.every((value, index) => value === shownMenu[index])) return;
+    shownMenu = now;
+    menu.update();
+  }
+
+  /** 열린 주제나 사용자가 바뀌었으면 입력칸을 그 주제의 초안으로 바꾼다. @returns {boolean} 바뀌었는지 */
+  function follow() {
+    const state = store.get();
+    if (state.epoch === epoch && state.topicId === topicId) return false;
+    if (state.epoch !== epoch) {
+      topicId = null; // 이전 사용자의 조합 중 글자가 새 초안에 저장되지 않게 먼저 끊는다.
+      owners.clear();
     }
-    if (topic?.archived) return '보관된 주제에는 보낼 수 없어요.';
-    if (recipients.known && !recipients.members.length) return '이 프로젝트에 받을 직원이 없어요.';
-    return recipients.missing ? '받을 직원을 골라 주세요.' : '';
+    typing.commit({ keepsFocus: false }); // 확정된 글자는 아직 이전 주제의 초안으로 들어간다.
+    epoch = state.epoch;
+    topicId = state.topicId;
+    topic = null;
+    recalled = 0;
+    pickerOpen = false;
+    steerOpen = false;
+    shownSends = null;
+    typing.write(draftOf(store.get()).text);
+    return true;
+  }
+
+  function look(state) {
+    const text = input.value;
+    const recipients = recipientsOf(state, topic, { text, to: draftOf(state).to });
+    const reason = blockReason({ text, topic, recipients, head: state.head, owner: owners.get(topicId) });
+    const isReady = attach.ready(topicId);
+    const messages = state.chat.topicId === topicId ? state.chat.items : [];
+    const isRunning = messages.some((message) => message.author_kind === 'agent' && message.state === 'streaming');
+    const command = parseCommand(text);
+    const isTyping = recipients.unknown.length > 0 && isTypingMention(text, input.selectionStart, recipients.members);
+    const needsText = !topic?.archived && !text.trim() && isReady && state.uploads[topicId]?.length > 0;
+    return {
+      text, recipients, command,
+      ...sendState({ text, isRunning, isBlocked: reason !== '', isReady, isCommand: command !== null }),
+      notice: isTyping || command ? '' : reason || (needsText ? '파일과 함께 보낼 메시지를 입력해 주세요.' : ''),
+      isError: reason !== '' && !isHeadless(topic, state.head),
+      canAttach: !topic?.archived && !isHeadless(topic, state.head),
+      canRecall: !topic?.archived && (recalled > 0 || !text) && messages.some((message) => message.author_kind === 'user' && message.text.trim()),
+    };
   }
 
   function render() {
+    follow();
     const state = store.get();
-    if (state.epoch !== epoch || state.topicId !== topicId) {
-      if (state.epoch !== epoch) topicId = null; // 이전 사용자의 조합 중 글자가 새 초안에 저장되지 않게 먼저 끊는다.
-      const unfinished = composing;
-      composing = false;
-      if (unfinished) input.blur(); // 확정된 글자는 아직 이전 주제의 초안으로 들어간다.
-      leftover = false;
-      epoch = state.epoch;
-      topicId = state.topicId;
-      topic = null;
-      pickerOpen = false;
-      shownSends = null;
-      items.clear();
-      panel.hidden = topicId === null;
-      setText(draftOf(store.get()).text);
-    }
+    panel.hidden = topicId === null;
+    renderSends(state);
     if (topicId === null) {
-      list.replaceChildren();
+      field.dataset.text = '';
+      setText(notice, '');
+      renderRecipients(NOBODY);
+      menu?.close();
       return;
     }
-    topic = state.topics.items.find((item) => item.id === topicId) || topic;
-    const recipients = recipientsOf(state, topic, draftOf(store.get()));
-    renderSends(state);
-    renderRecipients(recipients);
-    const reason = hintFor(input.value, recipients);
-    if (hint.textContent !== reason) hint.textContent = reason;
-    sendButton.disabled = Boolean(reason) || !input.value.trim();
+    topic = state.topics.items.find((item) => item.id === topicId) || session.currentTopic() || topic;
+    noteOwner(state);
+    view = look(state);
+    steerOpen &&= view.mode === 'queue' && view.canSend;
+
+    if (field.dataset.text !== view.text) field.dataset.text = view.text;
+    setAttr(input, 'placeholder', placeholderFor(topic, view.recipients, state.head));
+    input.readOnly = Boolean(topic?.archived);
+    renderRecipients(view.recipients);
+    setText(notice, view.notice);
+    notice.classList.toggle('composer-hint', !view.isError);
+    attachButton.disabled = !view.canAttach;
+    recallButton.disabled = !view.canRecall;
+    recallButton.hidden = view.showsSend && view.showsStop && !view.canRecall; // 버튼이 둘 서면 모델 이름이 보일 자리를 내준다.
+    sendButton.hidden = !view.showsSend;
+    sendButton.disabled = !view.canSend;
+    sendButton.dataset.mode = view.mode;
+    setAttr(sendButton, 'aria-label', view.mode === 'queue' ? '대기열에 보내기, 길게 누르면 끼워 넣기' : '보내기');
+    stopButton.hidden = !view.showsStop;
+    stopButton.disabled = stopping === topicId;
+    steerButton.hidden = !steerOpen;
+    if (menu) renderMenu(state);
   }
 
-  input.addEventListener('compositionstart', () => { composing = true; leftover = false; });
-  input.addEventListener('compositionend', () => { composing = false; });
-  input.addEventListener('input', (event) => {
-    const late = leftover && /composition/i.test(event.inputType || '');
-    leftover = false;
-    if (late) setText('');
-    fit();
-    saveDraft({ text: input.value });
-  });
+  /** 쓰는 가지가 바뀌었을 때만 그린다. 답이 써지는 동안에는 알림이 프레임마다 온다. */
+  function refresh() {
+    const { epoch: age, topicId: open, topics, projects, head, drafts, sends, chat, uploads, skills } = store.get();
+    const now = [age, open, topics.items, projects, head, drafts[topicId], sends, chat.items, uploads[topicId], skills];
+    if (now.every((value, index) => value === seen[index])) return;
+    seen = now;
+    render();
+  }
+
+  input.addEventListener('compositionstart', typing.start);
+  input.addEventListener('compositionend', typing.end);
+  input.addEventListener('input', (event) => edit(() => typing.input(event.inputType)));
   input.addEventListener('keydown', (event) => {
-    if (event.key !== 'Enter' || !(event.metaKey || event.ctrlKey)) return;
-    if (event.isComposing || composing || event.keyCode === 229) return;
+    if (event.isComposing || event.keyCode === 229) return; // 조합 중에는 어떤 키도 가로채지 않는다.
+    if (menu.handleKey(event) || event.key !== 'Enter' || !(event.metaKey || event.ctrlKey)) return;
     event.preventDefault();
-    if (!event.repeat) submit();
+    if (!event.repeat) submit('queue');
   });
-  sendButton.addEventListener('click', submit);
+  input.addEventListener('paste', (event) => {
+    const files = topicId !== null && view.canAttach ? pastedFiles(event.clipboardData) : [];
+    if (!files.length) return;
+    event.preventDefault();
+    attach.add(topicId, files);
+  });
+  const caretMoved = () => { if (document.activeElement === input && topicId !== null) renderMenu(store.get()); };
+  document.addEventListener('selectionchange', caretMoved);
+
+  const release = () => clearTimeout(holdTimer);
+  sendButton.addEventListener('pointerdown', (event) => {
+    release();
+    held = false;
+    if (event.button !== 0) return;
+    holdTimer = setTimeout(() => {
+      held = true;
+      openSteer();
+    }, LONG_PRESS_MS);
+  });
+  for (const type of ['pointerup', 'pointercancel', 'pointerleave']) sendButton.addEventListener(type, release);
+  sendButton.addEventListener('click', () => {
+    if (!held || !steerOpen) submit('queue');
+    held = false;
+  });
+  sendButton.addEventListener('contextmenu', (event) => {
+    event.preventDefault();
+    openSteer();
+  });
+  const closeSteer = (event) => {
+    if (!steerOpen || (event.type === 'keydown' ? event.key !== 'Escape' : actions.contains(event.target))) return;
+    steerOpen = false;
+    render();
+  };
+  document.addEventListener('pointerdown', closeSteer, true);
+  document.addEventListener('keydown', closeSteer, true);
 
   // 버튼을 눌러도 입력칸의 초점과 키보드를 유지한다. 대기 글의 본문은 골라 복사할 수 있게 둔다.
   const keepFocus = (event) => {
@@ -222,13 +516,39 @@ export function mountComposer(root, { store, session, outbox }) {
   };
   panel.addEventListener('pointerdown', keepFocus);
   panel.addEventListener('mousedown', keepFocus);
-  window.addEventListener('resize', fit);
 
+  let menu = null;
   render();
-  const unsubscribe = store.subscribe(render);
-  return () => {
-    unsubscribe();
-    window.removeEventListener('resize', fit);
-    root.replaceChildren();
+  const unsubscribe = store.subscribe(refresh); // 아래 부품들보다 먼저 그려 그들이 새 view를 읽게 한다.
+  const strip = mountStrip(stripRoot, deps, () => topicId);
+  const unmountSettings = mountSettingChips(settingsRoot, deps, () => {
+    const profile = topicId === null ? null : view.recipients.profile;
+    return profile === null ? null : { topicId, profile };
+  });
+  menu = createMenu(card, {
+    read: () => ({
+      text: input.value, caret: input.selectionStart, members: view?.recipients.members ?? [],
+      skills: store.get().skills[view?.recipients.profile]?.items ?? [], topicId, profile: view?.recipients.profile ?? null, commands: true,
+    }),
+    replace: insert,
+    run: runCommand,
+  });
+
+  return {
+    focus: () => input.focus({ preventScroll: true }),
+    insert,
+    setText: (text) => setInput(text),
+    text: () => input.value,
+    destroy() {
+      unsubscribe();
+      release();
+      menu.destroy();
+      strip.destroy();
+      unmountSettings();
+      document.removeEventListener('selectionchange', caretMoved);
+      document.removeEventListener('pointerdown', closeSteer, true);
+      document.removeEventListener('keydown', closeSteer, true);
+      root.replaceChildren();
+    },
   };
 }

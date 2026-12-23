@@ -3,24 +3,45 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 class FakeNode {
-  constructor() { this.childNodes = []; }
+  static TEXT_NODE = 3;
+  constructor() { this.childNodes = []; this.parent = null; }
   append(...nodes) {
     for (const node of nodes) {
-      if (node instanceof FakeFragment) this.childNodes.push(...node.childNodes.splice(0));
-      else this.childNodes.push(node instanceof FakeNode ? node : new FakeText(node));
+      if (node instanceof FakeFragment) for (const child of node.childNodes.splice(0)) this.adopt(child);
+      else this.adopt(node instanceof FakeNode ? node : new FakeText(node));
     }
   }
+  adopt(node) { node.remove(); node.parent = this; this.childNodes.push(node); }
+  remove() {
+    if (this.parent) this.parent.childNodes.splice(this.parent.childNodes.indexOf(this), 1);
+    this.parent = null;
+  }
+  replaceWith(node) {
+    node.remove();
+    this.parent.childNodes.splice(this.parent.childNodes.indexOf(this), 1, node);
+    node.parent = this.parent;
+    this.parent = null;
+  }
   get textContent() { return this.childNodes.map((node) => node.textContent).join(''); }
-  set textContent(value) { this.childNodes = [new FakeText(value)]; }
+  set textContent(value) { this.childNodes = []; this.append(new FakeText(value)); }
 }
 class FakeText extends FakeNode {
-  constructor(value) { super(); this.value = String(value); }
+  constructor(value) { super(); this.value = String(value); this.nodeType = 3; this.nodeName = '#text'; }
   get textContent() { return this.value; }
+  get data() { return this.value; }
+  set data(value) { this.value = value; }
+  appendData(value) { this.value += value; }
 }
 class FakeFragment extends FakeNode {}
 class FakeElement extends FakeNode {
-  constructor(tag) { super(); this.tag = tag.toLowerCase(); this.attributes = {}; this.dataset = {}; this.className = ''; }
+  constructor(tag) {
+    super();
+    this.tag = tag.toLowerCase(); this.nodeName = tag.toUpperCase(); this.nodeType = 1;
+    this.attributes = {}; this.dataset = {}; this.className = '';
+  }
   setAttribute(name, value) { this.attributes[name] = value; }
+  getAttribute(name) { return name === 'class' ? this.className : this.attributes[name] ?? null; }
+  getAttributeNames() { return [...(this.className ? ['class'] : []), ...Object.keys(this.attributes)]; }
   addEventListener() { throw new Error('본문에는 이벤트를 달지 않는다'); }
 }
 globalThis.Node = FakeNode;
@@ -30,7 +51,7 @@ globalThis.document = {
   createDocumentFragment: () => new FakeFragment(),
 };
 
-const { renderMarkdown } = await import('../../dashboard/webapp/js/markdown.js');
+const { markdownUpdater, renderMarkdown } = await import('../../dashboard/webapp/js/markdown.js');
 
 const escape = (value) => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
@@ -214,6 +235,107 @@ test('표의 칸이 너무 많으면 글자로 둔다', () => {
   assert.equal(elements(renderMarkdown(table(200)))[1].tag, 'table');
   assert.deepEqual(elements(renderMarkdown(table(201))).map((node) => node.tag), ['p']);
   assert.equal(renderMarkdown(table(201)).textContent, table(201));
+});
+
+// ── 이어 그리기 ──
+
+/** 이어 그린 것이 처음부터 그린 것과 같은지 본다. */
+function assertSame(root, text, plain) {
+  const once = new FakeElement('div');
+  once.append(renderMarkdown(text, plain));
+  assert.equal(show(root), show(once), JSON.stringify(text));
+}
+
+test('이어 그리기: 줄 모양을 마구 섞어도 한 번에 그린 것과 같다', () => {
+  const parts = ['\n', '\n', '\n\n', '- 가', '  - 나', '1. 다', '가|나', '-|-', '|', '|---|---|', '```', '````', '> 말', '# 제목', '---', '-', '글', ' ', '  이어', '**', '[x] ', '`', '\r\n'];
+  let seed = 7;
+  const random = (count) => { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor((seed / 2147483648) * count); };
+  for (let round = 0; round < 400; round += 1) {
+    const root = new FakeElement('div');
+    const update = markdownUpdater(root);
+    let text = '';
+    for (let step = 0; step < 25; step += 1) {
+      text += parts[random(parts.length)];
+      update(text);
+      assertSame(root, text);
+    }
+  }
+});
+
+test('이어 그리기: 어디서 끊겨도 한 번에 그린 것과 같다', () => {
+  const samples = [
+    '# 제목\n첫 줄\n둘째 **굵게** 줄\n\n- 가\n- 나\n\n  이어짐\n\n끝 `코드`',
+    '- 가\n- 나\n\n1. 하나\n\n글\n- 다',                 // 빈 줄 뒤의 글이 앞 목록에 붙는다
+    '앞\n가|나\n---|---\n1|2\n3|4\n뒤\n표|아님\n끝',      // 문단의 마지막 줄이 표의 머리가 된다
+    '```js\nlet a = 1;\n\nlet b;\n```\n\n뒤\n> 인용\n> 둘\n\n> [!주의] 조심\n---\n끝',
+    '앞\r\n둘째\r\n\r\n[링크](https://example.com/a) 와 https://example.com/b 그리고 @흑우 HJ001',
+    '<u>밑줄</u> <span color="빨강">색</span> ~~취소~~ ***둘***\n\n\n### 셋째\n[ ] 할 일\n[x] 한 일',
+  ];
+  for (const source of samples) for (const size of [1, 2, 3, 7]) {
+    const root = new FakeElement('div');
+    const update = markdownUpdater(root);
+    for (let end = size; end < source.length + size; end += size) {
+      const text = source.slice(0, end);
+      update(text);
+      assertSame(root, text);
+    }
+  }
+});
+
+test('이어 그리기: 앞 덩어리의 노드는 그대로이고 마지막 덩어리도 바뀐 노드만 바뀐다', () => {
+  const root = new FakeElement('div');
+  const update = markdownUpdater(root);
+  update('# 제목\n\n앞 문단\n\n| 가 | 나 |\n|---|---|\n| 1 | 2');
+  const before = [...root.childNodes];
+  const cells = elements(root).filter((node) => node.tag === 'td');
+  update('# 제목\n\n앞 문단\n\n| 가 | 나 |\n|---|---|\n| 1 | 23 |\n| 4 |');
+  assert.equal(root.childNodes.length, 3);
+  root.childNodes.forEach((node, index) => assert.equal(node, before[index]));
+  const after = elements(root).filter((node) => node.tag === 'td');
+  assert.equal(after[0], cells[0]);
+  assert.equal(after[1], cells[1]);
+  assert.equal(after[1].textContent, '23');
+
+  // 코드 상자의 글 노드는 새로 만들지 않고 뒤에 붙인다(가로 스크롤과 고른 글자가 남는다).
+  update('```\n첫 줄');
+  const [box] = root.childNodes;
+  const code = elements(box).find((node) => node.tag === 'code').childNodes[0];
+  update('```\n첫 줄\n둘째 줄');
+  assert.equal(root.childNodes[0], box);
+  assert.equal(elements(box).find((node) => node.tag === 'code').childNodes[0], code);
+  assert.equal(code.data, '첫 줄\n둘째 줄');
+});
+
+test('이어 그리기: 앞이 바뀌거나 짧아지거나 서식을 버리는 때', () => {
+  const root = new FakeElement('div');
+  const update = markdownUpdater(root);
+  const same = (text, plain) => {
+    update(text, plain);
+    assertSame(root, text, plain);
+  };
+  same('가\n\n나\n\n다');
+  same('라\n\n나');
+  same('');
+  same('**굵게** [주소](https://example.com/a)');
+  same('**굵게** [주소](https://example.com/b)');
+  same('**굵게** 글', true);
+  same('**굵게** 글과 더', true);
+  assert.equal(root.childNodes.length, 1);
+  same('**굵게** 글과 더', false);
+  const big = '**굵게** '.repeat(3000);
+  same(big.slice(0, 19990));
+  same(big);
+  assert.deepEqual(elements(root).map((node) => node.className), ['md-plain']);
+});
+
+test('이어 그리기도 긴 글에서 빠르다', () => {
+  const root = new FakeElement('div');
+  const update = markdownUpdater(root);
+  const text = '문장 하나와 **굵은 글자**와 `코드`가 있다.\n\n'.repeat(700).slice(0, 19000);
+  const started = performance.now();
+  for (let end = 1000; end <= text.length; end += 20) update(text.slice(0, end));
+  const took = performance.now() - started;
+  assert.ok(took < 900, `900번에 ${took.toFixed(0)}ms`);
 });
 
 // 채팅은 20000자부터 서식을 버리지만 문서 결과물은 100000자까지 서식으로 그린다.

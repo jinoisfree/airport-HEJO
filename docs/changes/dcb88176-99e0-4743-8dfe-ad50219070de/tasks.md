@@ -83,7 +83,7 @@
 | 웹앱 단위 | `node --test plugin/tests/webapp/*.test.mjs` |
 | 웹앱 정적·브라우저·부드러움 | `HEJO_TEST_BROWSER=<경로> uv run pytest tests/test_webapp_*.py` (`plugin/`에서). 건너뜀 0 |
 | 사파리 엔진 | `bash scripts/webapp/check-webkit.sh` 5회 |
-| 그림·음성 사본 | `build_office.py --check --report`(626컷 전부. 통합 담당이 합친 커밋에서 다시 돌려 `evidence/office-build.json`을 바꾸고 커밋 해시를 함께 적는다), `sync_voice.py --check`, `bash scripts/test-voice.sh` |
+| 그림·음성 사본 | `build_office.py --check --report`(626컷 전부. 통합 담당이 합친 커밋에서 다시 돌려 `evidence/office-build.json`을 바꾸고 커밋 해시를 함께 적는다), `sync_voice.py --check`, `office_trace/record.sh --check`, `daylight_trace/trace.sh --check`, `bash scripts/test-voice.sh` |
 | 시험이 정말 잡는지 | 아래 "일부러 틀리게 하기" 5가지. 커밋 전 작업 폴더에서 한 가지씩 바꿔 해당 시험이 실패하는 것을 보고 되돌린다. 끝나면 `git diff`에 남은 것이 없어야 한다 |
 | 플러그인 전체 | `bash scripts/test-plugin.sh` |
 | 계약 | `python3 -I scripts/check-examples.py`, HejoCore 계약 시험 |

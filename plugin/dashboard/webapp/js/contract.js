@@ -47,12 +47,6 @@ export const STATUS_TONE = Object.freeze({
 /** 결제 허락의 pattern_key. 웹앱에서는 허락하지 않는다(서버도 거절한다). */
 export const PAYMENT_PATTERN_KEY = 'vault-payment';
 
-export const CHOICE_LABEL = Object.freeze({
-  allow_once: '이번만 허락',
-  allow_always_topic: '이 주제에서 계속 허락',
-  deny: '거절',
-});
-
 /** 결과물(아티팩트)의 종류와 이름. 이름은 맥 앱과 같다. */
 export const ARTIFACT_KIND = Object.freeze({ document: '문서', table: '표', web: '웹페이지', image: '그림', file: '파일' });
 
@@ -75,8 +69,8 @@ const ERROR_TEXT = Object.freeze({
 const CODE_TEXT = Object.freeze({
   invalid_credentials: '아이디나 비밀번호가 맞지 않아요.',
   already_resolved: '이미 처리됐어요.',
-  no_recipient: '받을 직원을 골라 주세요.',
-  topic_archived: '보관된 주제에는 보낼 수 없어요.',
+  no_recipient: '받을 직원이 없어요. @직원으로 지정하거나 프로젝트 담당을 정해 주세요.',
+  topic_archived: '보관된 주제예요.',
   not_a_member: '이 프로젝트에 없는 직원이에요.',
   expired_send: '보낸 지 오래돼 다시 보내지 않았어요. 대화에서 전달됐는지 확인해 주세요.',
   attachment_too_large: '파일이 너무 커요. 16MB까지 보낼 수 있어요.',
@@ -144,6 +138,7 @@ export function errorText(error) {
  * @property {{run: number, id: string, version: number, title: string, kind: string, content: ArtifactContent|null,
  *   error: ErrorInfo|null, saving: boolean, saveError: ErrorInfo|null}|null} artifact  열린 결과물. content와 error가 모두 null이면 읽는 중
  * @property {Pending[]} pending
+ * @property {Object<string, string>} cardProjects   카드 대기가 있는 주제(cardTopicIds) → 프로젝트 id. 모르면 없다
  * @property {{loaded: boolean, truncated: boolean}} pendingInfo
  * @property {string[]} cardTopicIds
  * @property {Object<string, true>} responding
@@ -159,8 +154,8 @@ export function errorText(error) {
  * @property {{name: string, arg: any}|null} sheet               ui.js
  * @property {{id: number, text: string, tone: 'info'|'error'}|null} toast   ui.js
  * @property {{id: number, title: string, body: string, action: string, danger: boolean}|null} confirm   ui.js
- * @property {Object<string, {value: object|null, loading: boolean, saving: boolean, error: ErrorInfo|null, notice: string|null}>} settings   settings.js. 열쇠는 'topicId/profile'
- * @property {Object<string, {items: object[], current: object|null, loading: boolean, error: ErrorInfo|null}>} models   settings.js
+ * @property {Object<string, {value: object|null, loading: boolean, saving: boolean, error: (ErrorInfo & {step: 'save'|'load'})|null, notice: string|null}>} settings   settings.js. 열쇠는 'topicId/profile'
+ * @property {Object<string, {items: object[], current: object|null, config: {model: object|null, reasoning: string|null}|null, loading: boolean, error: ErrorInfo|null}>} models   settings.js
  * @property {Object<string, {value: object|null, loading: boolean, compressing: boolean, error: ErrorInfo|null}>} context   settings.js. 열쇠는 'topicId/profile'
  * @property {Object<string, {items: {name: string, description: string}[], loading: boolean, error: ErrorInfo|null}>} skills   commands.js
  * @property {Object<string, Upload[]>} uploads                  attach.js. 열쇠는 draftKey
@@ -189,7 +184,7 @@ export function initialState() {
     projects: [], head: { state: 'loading', profile: null, projectId: null }, photos: {}, projectId: null, topicId: null,
     topics: { items: [], after: null, loading: false, error: null, complete: false },
     chat: { topicId: null, items: [], before: null, loading: false, loadingOlder: false, error: null },
-    artifact: null, pending: [], pendingInfo: { loaded: false, truncated: false }, cardTopicIds: [], responding: {}, notices: {},
+    artifact: null, pending: [], pendingInfo: { loaded: false, truncated: false }, cardTopicIds: [], cardProjects: {}, responding: {}, notices: {},
     sends: [], drafts: {}, unread: {}, focusPending: null, deliveries: {}, ratings: {},
     sheet: null, toast: null, confirm: null,
     settings: {}, models: {}, context: {}, skills: {}, uploads: {}, starts: {},
@@ -200,7 +195,8 @@ export function initialState() {
     },
     push: {
       supported: false, installed: false, permission: 'default', available: null, enabled: false, kinds: [], saving: false,
-      error: null, lost: false, test: null,
+      error: null, lost: false, test: null, banner: null, notice: null, busy: null,
+      checking: false, unsure: false, allFailed: false, testing: false,
     },
   };
 }

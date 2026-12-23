@@ -10,7 +10,8 @@ const FOCUSABLE = 'button:not(:disabled), input:not(:disabled), textarea:not(:di
 
 /**
  * @typedef {{title?: string | ((arg: any, deps: object) => string), kind: 'sheet'|'popover'|'full', head?: boolean,
- *   mount: (body: HTMLElement, arg: any, deps: object) => (() => void) | void, canClose?: (deps: object, arg: any) => boolean}} SheetSpec
+ *   mount: (body: HTMLElement, arg: any, deps: object) => (() => void) | void, canClose?: (deps: object, arg: any) => boolean, onBlocked?: (deps: object, arg: any) => void}} SheetSpec
+ *   canClose가 거짓일 때 사용자가 닫으려 하면 onBlocked를 부른다. 없으면 처리 중이라고 알린다.
  *   head가 false면 머리(제목, 닫기)를 그리지 않는다. 그때는 mount가 닫는 버튼을 스스로 둔다.
  *   mount가 돌려준 함수는 듣기와 타이머만 끊는다. DOM은 닫히는 움직임이 끝난 뒤 여기서 치운다.
  * @param {HTMLElement} root #sheet
@@ -31,11 +32,15 @@ export function mountSheet(root, deps, sheets, { confirmRoot, app, room }) {
 
   function requestClose() {
     if (canClose()) ui.close();
+    else if (shown.spec.onBlocked) shown.spec.onBlocked(deps, shown.state.arg);
     else ui.toast('아직 처리 중이에요. 끝나면 닫을 수 있어요.');
   }
 
   const remember = (event) => { pressed = event.target.closest?.('button, textarea') ?? null; };
   room.addEventListener('click', remember, true);
+  // 작은 창의 자리는 열 때 정한다. 돌리면 화면 밖에 남으므로 닫는다.
+  const turned = () => { if (shown?.spec.kind === 'popover') ui.close(); };
+  window.addEventListener('orientationchange', turned);
 
   function currentOpener() {
     const active = room.contains(document.activeElement) ? document.activeElement : null;
@@ -87,10 +92,13 @@ export function mountSheet(root, deps, sheets, { confirmRoot, app, room }) {
   /** 작은 창은 연 버튼 옆에 둔다. 버튼을 모르면 아래쪽에 둔다. */
   function place(panel) {
     const box = app.getBoundingClientRect();
-    const width = Math.min(POPOVER_WIDTH, box.width - EDGE * 2);
+    const { paddingLeft, paddingRight } = getComputedStyle(room); // 노치 옆 여백
+    const least = EDGE + parseFloat(paddingLeft);
+    const most = box.width - EDGE - parseFloat(paddingRight);
+    const width = Math.min(POPOVER_WIDTH, most - least);
     panel.style.setProperty('width', `${width}px`);
     const anchor = opener?.isConnected ? opener.getBoundingClientRect() : null;
-    const left = anchor ? Math.min(Math.max(anchor.left - box.left, EDGE), box.width - width - EDGE) : (box.width - width) / 2;
+    const left = anchor ? Math.max(least, Math.min(anchor.left - box.left, most - width)) : (box.width - width) / 2;
     panel.style.setProperty('left', `${left}px`);
     if (anchor?.height && anchor.top + anchor.height / 2 < box.top + box.height / 2) {
       const top = anchor.bottom - box.top + 8;
@@ -121,15 +129,17 @@ export function mountSheet(root, deps, sheets, { confirmRoot, app, room }) {
       drag = null;
       delete panel.dataset.dragging;
       const isFlick = speed > FLICK_PX_PER_MS && event.timeStamp - time < 80;
-      if (event.type === 'pointerup' && (y > DRAG_CLOSE_PX || (isFlick && y > 8)) && canClose()) return ui.close();
+      const isClosing = y > DRAG_CLOSE_PX || (isFlick && y > 8);
+      if (event.type === 'pointerup' && isClosing && canClose()) return ui.close();
       panel.style.removeProperty('transform');
       shade.style.removeProperty('opacity');
-      if (y > DRAG_CLOSE_PX) requestClose();
+      if (event.type === 'pointerup' && isClosing) requestClose();
     };
     head.addEventListener('pointerdown', (event) => {
       if (drag || event.button !== 0 || event.target.closest('button')) return;
       drag = { id: event.pointerId, startY: event.clientY, y: 0, time: event.timeStamp, speed: 0 };
       panel.dataset.dragging = '';
+      panel.style.setProperty('animation', 'none'); // 되돌리면 들어오는 움직임이 처음부터 다시 돈다
       head.setPointerCapture(event.pointerId);
     });
     head.addEventListener('pointermove', move);
@@ -202,6 +212,7 @@ export function mountSheet(root, deps, sheets, { confirmRoot, app, room }) {
   return () => {
     for (const off of offs) off();
     room.removeEventListener('click', remember, true);
+    window.removeEventListener('orientationchange', turned);
     if (shown) dismiss(false);
     if (asked) closeConfirm();
     root.replaceChildren();

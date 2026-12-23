@@ -21,7 +21,43 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' INT TERM
 
-(cd "$ROOT/plugin" && exec uv run python tests/webapp_server.py --demo) >"$WORK/server.log" 2>&1 &
+# 보기 서버(webapp_server.py --demo)에 '결과물' 낱말의 답만 더해 띄운다.
+(cd "$ROOT/plugin" && exec uv run python - --demo <<'PY') >"$WORK/server.log" 2>&1 &
+import sys
+
+sys.path[:0] = ["tests", "."]
+import home_guard
+
+home_guard.install()
+
+import webapp_server
+from fake_hermes import Complete
+
+ARTIFACTS = """결과물을 만들었어요.
+
+````hejo-artifact id="trip" type="document" title="여행 일정"
+# 1일 차
+
+- 해변 산책
+````
+
+````hejo-artifact id="price" type="web" title="요금 화면"
+<!doctype html><h1>요금</h1><script>window.__pwned = 5</script>
+````
+"""
+
+
+class CheckHermes(webapp_server.DemoHermes):
+    async def _run_turn(self, request):
+        if "결과물" in request.text:
+            self.script(request.session.profile, Complete(text=ARTIFACTS))
+        async for event in super()._run_turn(request):
+            yield event
+
+
+webapp_server.DemoHermes = CheckHermes
+webapp_server.main()
+PY
 SERVER=$!
 
 for _ in $(seq 1 300); do

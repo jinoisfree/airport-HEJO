@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, AsyncIterator
@@ -25,9 +27,10 @@ from webapp_server import (
 )
 
 API = "/api/plugins/hejo_app"
-INPUT, SEND = css("composer-input"), css("composer-send")
+INPUT, SEND, STOP = css("composer-input"), css("composer-send"), css("composer-stop")
 MESSAGE_TEXT = css("message-text")
 LOGIN = css("login-form")
+SHEET = css("sheet")
 
 
 @pytest.fixture(scope="module")
@@ -62,19 +65,53 @@ async def sign_in(page: Page, user: User = OWNER) -> None:
     await page.gone(LOGIN)
 
 
+async def open_projects(page: Page) -> None:
+    """이름 칸을 누르면 뜨는 창. 프로젝트와 로그아웃이 여기에 있다."""
+    await page.tap(css("header-identity"))
+    await page.shows(css("project-item"))
+
+
+async def pick_project(page: Page, project: str) -> None:
+    await open_projects(page)
+    await page.tap(css("project-item"), project)
+    await page.gone(SHEET)
+
+
 async def open_list(page: Page) -> None:
-    if await page.count(css("topic-search")) == 0:
-        # 열린 주제가 없으면 목록은 프로젝트를 읽은 뒤 저절로 열린다. 그사이에 열렸으면 검색칸을 누르게 되고 결과는 같다.
-        await page.tap(f"{css('topic-open')}:not([inert] *), {css('topic-search')}")
-        await page.shows(css("topic-search"))
+    await page.tap(css("topic-open"))
+    await page.shows(css("topic-search"))
+
+
+async def close_sheet(page: Page) -> None:
+    await page.tap(css("sheet-close"))
+    await page.gone(SHEET)
 
 
 async def open_topic(page: Page, topic_id: str, project: str = "랜딩 페이지") -> None:
+    """프로젝트를 고르면 그 첫 주제가 저절로 열린다. 볼 주제는 목록에서 다시 고른다."""
+    await pick_project(page, project)
     await open_list(page)
-    await page.tap(css("project-item"), project)
     await page.tap(css("topic-item", topic_id=topic_id))
     await page.gone(css("topic-search"))
     await page.shows(INPUT)
+
+
+async def quiet(server: WebappServer) -> None:
+    """화면이 스스로 보내는 읽기(설정, 사용량, 직원 사진 등)가 끝날 때까지 기다린다.
+
+    로그인을 만료시키기 직전에 부른다. 그러지 않으면 늦게 떠난 읽기의 401이 시험하려는 누름보다 먼저 로그인 창을 띄운다.
+    """
+    seen, since = -1, 0.0
+
+    def still() -> bool:
+        nonlocal seen, since
+        now = asyncio.get_running_loop().time()
+        reads = [r for r in server.requests if r.path.startswith("/api/") and r.path != API + "/events"]
+        if len(reads) != seen or any(r.status is None for r in reads):
+            seen, since = len(reads), now
+        return now - since > 0.3
+
+    await wait_for(still, 10)
 
 
 async def write(page: Page, text: str) -> None:
@@ -183,9 +220,11 @@ async def test_login_read_send_live_answer_and_approve(browser, hermes_home):
         await page.tap(css("login-submit"))
         await page.gone(LOGIN)
 
+        await pick_project(page, "랜딩 페이지")
         await open_list(page)
         await page.shows(css("topic-item", topic_id=world.topic_id), "주간 계획")
         await page.shot("02-topics")
+        await close_sheet(page)
         await open_topic(page, world.topic_id)
         await page.shows(css("topic-title"), "주간 계획")
         await same_as_saved(server, page, world.topic_id)
@@ -220,17 +259,22 @@ async def test_login_read_send_live_answer_and_approve(browser, hermes_home):
 
 @async_test
 async def test_logout_clears_the_screen_and_a_late_response_does_not_bring_it_back(browser, hermes_home):
-    async with opened(browser, hermes_home, "logout") as (server, page, world):
+    async with opened(browser, hermes_home, "logout", login=False) as (server, page, world):
         await send(server.env, world.other_topic_id, "늦게 도착할 글")
         await server.env.idle()
+        # 첫 주제는 로그인하면 저절로 열리고 그 대화는 메모리에 남으므로 로그인하기 전에 붙잡는다.
+        late = server.hold("GET", f"{API}/topics/{world.other_topic_id}/messages")
+        await sign_in(page)
+        await page.shows(css("stream-state", state="live"))
         await open_topic(page, world.topic_id)
         await page.shows(MESSAGE_TEXT, "이번 주 할 일을 정리했어요.")
         await page.type(INPUT, "쓰던 비밀 글")
-        late = server.hold("GET", f"{API}/topics/{world.other_topic_id}/messages")
         await open_topic(page, world.other_topic_id)
+        await page.shows(css("topic-title"), "헤드라인 후보")
         await asyncio.wait_for(late.reached.wait(), 10)
+        assert "늦게 도착할 글" not in await page.evaluate("document.body.innerText")
 
-        await open_list(page)
+        await open_projects(page)
         await page.tap(css("logout"))
         await page.shows(LOGIN)
         await wait_for(lambda: not server.sessions)
@@ -240,7 +284,7 @@ async def test_logout_clears_the_screen_and_a_late_response_does_not_bring_it_ba
         assert await page.count(css("message")) == 0
         everything = await page.evaluate(
             "document.documentElement.textContent + [...document.querySelectorAll('input, textarea')].map((e) => e.value).join()")
-        for text in ("늦게 도착할 글", "이번 주 할 일을 정리했어요.", "쓰던 비밀 글", "주간 계획", "랜딩 페이지"):
+        for text in ("늦게 도착할 글", "이번 주 할 일을 정리했어요.", "쓰던 비밀 글", "주간 계획", "헤드라인 후보", "랜딩 페이지"):
             assert text not in everything
         await wait_for(lambda: server.stream_count == 0)
 
@@ -255,7 +299,7 @@ async def test_unconfirmed_logout_is_told_and_can_be_retried(browser, hermes_hom
     async with opened(browser, hermes_home, "logout-offline") as (server, page, world):
         await open_topic(page, world.topic_id)
         await page.shows(MESSAGE_TEXT, "이번 주 할 일을 정리했어요.")
-        await open_list(page)
+        await open_projects(page)
         server.go_offline()
         await page.tap(css("logout"))
         await page.shows(LOGIN)
@@ -267,14 +311,18 @@ async def test_unconfirmed_logout_is_told_and_can_be_retried(browser, hermes_hom
         server.go_online()
         await page.tap(css("logout-retry"))
         await page.gone(css("logout-retry"))
-        assert server.sessions == {}
+        await wait_for(lambda: server.sessions == {})  # 화면을 먼저 비우고 요청은 그 뒤에 보낸다
+        assert await page.count(css("logout-retry")) == 0
 
 
 # -- AC2 ----------------------------------------------------------------------------------------------------------
 async def assert_input_inside(page: Page, top: float, bottom: float) -> None:
+    """답하는 중이고 쓴 글이 없으면 보내기 자리에 정지 버튼이 온다(design 4절). 보이는 버튼을 모두 잰다."""
     async def check() -> bool:
-        field, button = await page.box(INPUT), await page.box(SEND)
-        return all(top <= box["top"] and box["bottom"] <= bottom for box in (field, button))
+        await page.shows(f"{SEND}, {STOP}")
+        shown_ones = [INPUT, *[button for button in (SEND, STOP) if await page.count(button)]]
+        boxes = [await page.box(selector) for selector in shown_ones]
+        return len(boxes) > 1 and all(top <= box["top"] and box["bottom"] <= bottom for box in boxes)
 
     await page.until(check, f"입력칸과 보내기가 {top}~{bottom} 안에 있음")
 
@@ -300,22 +348,28 @@ async def test_input_stays_visible_with_keyboard_notch_and_home_bar(browser, her
                 visualViewport.dispatchEvent(new Event('resize'));
             }})()""")
             await assert_input_inside(page, offset, offset + height)
-            await page.shows(css("topic-open"))
-            assert (await page.box(css("topic-open")))["top"] >= offset
+            # 키보드가 열리면 헤더를 접으므로(contracts 1절) 맨 위에는 대화 카드의 머리가 온다.
+            await page.gone(css("topic-open"))
+            await page.shows(css("chathead-menu"))
+            assert (await page.box(css("chathead-menu")))["top"] >= offset
         await page.evaluate("(() => { delete visualViewport.height; delete visualViewport.offsetTop; visualViewport.dispatchEvent(new Event('resize')); })()")
         await assert_input_inside(page, SAFE_AREA["top"], HEIGHT - SAFE_AREA["bottom"])
+        assert (await page.box(css("topic-open")))["top"] >= SAFE_AREA["top"]
 
         # 배치 높이까지 줄어드는 브라우저
         await page.resize(480)
         await assert_input_inside(page, SAFE_AREA["top"], 480)
         await page.shot("07-short-screen")
+        await page.shows(css("topic-open"))  # 낮아도 주제를 바꾸는 길은 남는다
         server.fake.script("mira", Approval(request_id="req_short", command="\n".join(f"echo {n}" for n in range(60))), Complete())
         await write(page, "긴 명령을 실행해 줘")
         await page.shows(css("approval-card"))
         await assert_input_inside(page, SAFE_AREA["top"], 480)  # 긴 카드가 입력칸을 밀어내지 않는다
         assert await page.evaluate("[scrollX, scrollY, document.documentElement.scrollWidth]") == [0, 0, WIDTH]
+        await page.shot("07-short-screen-card")
         await page.tap(css("approval-deny"))
         await page.gone(css("approval-card"))
+        await page.shows(css("topic-open"))
 
 
 # -- AC3 ----------------------------------------------------------------------------------------------------------
@@ -460,6 +514,7 @@ async def test_expired_session_keeps_the_draft_for_the_same_user(browser, hermes
 async def test_message_refused_by_an_expired_session_goes_once_after_login(browser, hermes_home):
     async with opened(browser, hermes_home, "expired-send") as (server, page, world):
         await open_topic(page, world.topic_id)
+        await quiet(server)
         server.expire_sessions()
         await write(page, "만료된 줄 모르고 보낸 글")
         await page.shows(LOGIN)
@@ -474,6 +529,7 @@ async def test_another_user_never_sees_or_sends_the_previous_drafts(browser, her
         await open_topic(page, world.topic_id)
         await page.type(INPUT, "앞 사람이 쓰던 글")
         await open_topic(page, world.other_topic_id)
+        await quiet(server)
         server.expire_sessions()
         await write(page, "앞 사람이 보내려던 글")
         await page.shows(LOGIN)
@@ -491,13 +547,25 @@ async def test_another_user_never_sees_or_sends_the_previous_drafts(browser, her
 
 # -- AC6 ----------------------------------------------------------------------------------------------------------
 async def assert_nothing_runs(page: Page) -> None:
-    """본문이 실행되거나 그려지거나 다른 곳을 부르는 요소가 되지 않았다."""
+    """본문이 실행되거나 그려지거나 다른 곳을 부르는 요소가 되지 않았다.
+
+    SVG는 `#icons` 템플릿의 같은 이름과 완전히 같은 아이콘만 통과한다. 믿을 수 없는 글이 들어가는 자리에는 아이콘도 없어야 한다.
+    """
     found = await page.evaluate("""(() => {
         const app = document.getElementById('app');
         const all = [app, ...app.querySelectorAll('*')];
+        const icons = document.getElementById('icons').content;
+        const untrusted = '[data-testid="message-text"], [data-testid="approval-card"], [data-testid="artifact-body"]';
+        const isIcon = (el) => {
+            const source = el.dataset.icon && icons.querySelector(`[data-icon="${CSS.escape(el.dataset.icon)}"]`);
+            if (!source || el.closest(untrusted)) return false;
+            const copy = el.cloneNode(true);
+            copy.removeAttribute('aria-hidden');  // 아이콘을 꺼낼 때 붙는 유일한 속성
+            return copy.isEqualNode(source);
+        };
         return {
             pwned: typeof window.__pwned,
-            tags: all.filter((el) => el.matches('script, img, svg, iframe, object, embed, style')).map((el) => el.outerHTML),
+            tags: all.filter((el) => el.matches('script, img, svg, iframe, object, embed, style') && !isIcon(el)).map((el) => el.outerHTML),
             handlers: all.flatMap((el) => el.getAttributeNames().filter((name) => name.startsWith('on') || name === 'srcdoc')),
             links: [...app.querySelectorAll('[href], [src]')].map((el) => el.outerHTML),
         };
@@ -515,6 +583,7 @@ async def test_script_text_is_shown_as_text_and_never_runs(browser, hermes_home)
         await open_topic(page, topic["id"])
         await write(page, SCRIPT_TEXT)
         await page.shows(css("approval-card"), "<script>window.__pwned = 1</script>")
+        await assert_nothing_runs(page)
         await page.tap(css("approval-allow_once"))
         await server.env.idle()
 
@@ -587,7 +656,7 @@ async def test_artifact_becomes_a_chip_and_opens_that_version(browser, hermes_ho
         assert await page.evaluate("[...document.querySelectorAll('.artifact-paper h3, .artifact-paper strong, .artifact-paper pre')].map((el) => el.textContent)") == [
             "1일 차", "해변", "ls"]
         await page.shot("16-artifact-document")
-        assert await page.evaluate("['topics', 'chat', 'approvals', 'composer'].every((id) => document.getElementById(id).inert)")
+        assert await page.evaluate("['header', 'chat', 'approvals', 'composer'].every((id) => document.getElementById(id).closest('[inert]') !== null)")
         assert (await page.box(css("artifact-close")))["top"] >= SAFE_AREA["top"]
         await close_view(page)
         assert await page.evaluate("document.activeElement.getAttribute('aria-label')") == "여행 일정, 문서, 열기"
@@ -613,6 +682,8 @@ async def test_every_kind_of_artifact_is_shown_without_running_it(browser, herme
         data = "\ufeff이름,값\r\n가,1\r\n".encode()
         (folder / "report.csv").write_bytes(data)
         (folder / "photo.png").write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(2000))
+        for name in ("report.csv", "photo.png"):  # 직원이 답하는 동안 만든 파일이어야 받는다. 답이 시작되기까지 걸린 시간에 기대지 않는다
+            os.utime(folder / name, (time.time() + 60,) * 2)
         web = f"<!doctype html><title>계산기</title>{SCRIPT_TEXT}"
         svg = "<svg onload=\"window.__pwned = 6\"><script>window.__pwned = 7</script></svg>"
         await open_topic(page, world.topic_id)
@@ -714,6 +785,7 @@ async def test_artifact_view_survives_only_the_same_user(browser, hermes_home):
         await close_view(page)
 
         # 만료된 채로 열면 로그인한 뒤 이어서 읽는다.
+        await quiet(server)
         server.expire_sessions()
         await page.tap(CHIP, "둘째 계획")
         await page.shows(LOGIN)
@@ -732,7 +804,7 @@ async def test_artifact_view_survives_only_the_same_user(browser, hermes_home):
         await open_chip(page, "비밀 계획", "아무도 모르는 내용")
         await close_view(page)
         assert "아무도 모르는 내용" not in await page.evaluate("document.documentElement.textContent")
-        await open_list(page)
+        await open_projects(page)
         await page.tap(css("logout"))
         await page.shows(LOGIN)
         assert "계획" not in await page.evaluate("document.documentElement.textContent")
@@ -772,9 +844,12 @@ async def test_head_conversation_is_first_and_works(browser, hermes_home):
     async with opened(browser, hermes_home, "head", login=False) as (server, page, world):
         _, topic_id = await assign_head(server.env)
         await sign_in(page)
-        await open_list(page)
+        await page.shows(css("topic-title"), "오늘 할 일")  # 고르지 않아도 헤드 프로젝트의 첫 주제가 열린다
+        await page.shows(INPUT)
+        await open_projects(page)
         await page.shows(css("project-item"), "헤드")
         assert "헤드" in (await page.texts(css("project-item")))[0]
+        await close_sheet(page)
         await open_topic(page, topic_id, "헤드")
         gate = Gate()
         server.fake.script(HEAD, Delta("일정을 "), Wait(gate), Delta("정리했어요."), Complete())
@@ -800,7 +875,10 @@ async def test_projects_work_without_the_head(browser, hermes_home, head):
         await sign_in(page)
         await open_topic(page, world.topic_id)
         assert await page.count(css("blocked")) == 0
+        await open_projects(page)
+        await page.shows(css("project-item"), "랜딩 페이지")
         assert not any("헤드" in text for text in await page.texts(css("project-item")))
+        await close_sheet(page)
         await write(page, "헤드 없이 보낸 글")
         await page.shows(MESSAGE_TEXT, "mira의 답: 헤드 없이 보낸 글")
         await server.env.idle()
@@ -852,6 +930,36 @@ async def test_skipping_a_question_sends_null_for_every_item(browser, hermes_hom
 
 
 @async_test
+async def test_a_press_while_new_rows_push_the_chat_up_still_counts(browser, hermes_home):
+    """새 줄이 대화를 밀어 올리는 동안 눌러도 버튼이 손가락 밑에서 빠져나가지 않는다. 움직임을 스무 배 느리게 해서 본다."""
+    async with opened(browser, hermes_home, "press-while-moving") as (server, page, world):
+        await open_topic(page, world.topic_id)
+        await answer(server, page, fence("a", "document", "첫째", "첫째 내용"))
+        await page.shows(CHIP, "첫째")
+        await page.evaluate("""(() => {
+            const list = document.querySelector('.chat-list');
+            const start = list.animate.bind(list);
+            list.animate = (...how) => { const moving = start(...how); moving.playbackRate = .05; window.__moving = moving; return moving; };
+        })()""")
+        gate = Gate()
+        server.fake.script("mira", Wait(gate), Complete(text="끝"))
+        await write(page, "하나 더")
+
+        async def moving() -> bool:
+            return await page.evaluate("window.__moving?.playState === 'running'")
+
+        await page.until(moving, "대화가 밀려 올라가는 중")
+        box = await page.box(CHIP)
+        await page._touch("touchStart", box["left"] + box["width"] / 2, box["bottom"] - 14)  # 위로 올라가므로 아래쪽 끝이 먼저 빠져나간다
+        await asyncio.sleep(2.5)
+        await page._touch("touchEnd")
+        await page.shows(BODY, "첫째 내용")
+        assert await page.evaluate("window.__moving.playState") != "paused"  # 손을 떼면 마저 올라간다
+        gate.open()
+        await server.env.idle()
+
+
+@async_test
 async def test_request_that_arrives_while_reading_an_artifact_is_announced_there(browser, hermes_home):
     """결과물 보기가 승인 카드를 덮는다. 보기에서 알리고, 누르면 이 주제의 카드나 다른 주제를 고르는 목록으로 간다."""
     waiting = css("artifact-pending")
@@ -862,21 +970,25 @@ async def test_request_that_arrives_while_reading_an_artifact_is_announced_there
         server.fake.question_sets["srv_many"] = QUESTIONS
         server.fake.script("mira", Wait(gate), Question(request_id="srv_many"), Complete(text="알려 준 대로 할게요."))
         await write(page, "화면을 점검해 줘")
+        await page.shows(css("message"), "답변을 준비하고 있습니다")
         await open_chip(page, "첫째", "첫째 내용")
         assert await page.count(waiting) == 0
         gate.open()
         await page.shows(waiting, "내 답 필요\n1")
         assert await page.texts(BODY) == ["첫째 내용"]  # 읽던 것은 그대로 둔다
         await page.shot("24-artifact-pending")
+        await page.shows(css("banner", kind="question"))  # 가려진 대화의 일은 배너로도 온다. 떠 있어도 보기의 버튼을 덮지 않는다
         await page.tap(waiting)
         await page.gone(VIEW)
         await page.tap(css("question-skip"))
         await page.gone(css("question-card"))
+        await page.gone(".approval-leaving")  # 카드가 마저 사라지면 대화가 그 높이만큼 내려온다
 
         await open_chip(page, "첫째", "첫째 내용")
         assert await page.count(waiting) == 0
         server.fake.script("atlas", Approval(request_id="req_away"), Complete())
         await send(server.env, world.other_topic_id, "다른 주제의 일", ["atlas"])
+        await page.shows(css("banner", kind="approval"))
         await page.tap(waiting)
         await page.gone(VIEW)
         await page.tap(css("pending-topic", topic_id=world.other_topic_id))

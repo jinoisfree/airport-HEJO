@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ApiError } from '../../dashboard/webapp/js/api.js';
+import { LIMITS } from '../../dashboard/webapp/js/contract.js';
+import { createEventStream } from '../../dashboard/webapp/js/events.js';
 import { createSession } from '../../dashboard/webapp/js/session.js';
 import { createStore } from '../../dashboard/webapp/js/store.js';
 
@@ -30,12 +32,19 @@ function setup(overrides = {}) {
     logout: () => undefined,
     projects: () => [project('p1'), project('p2')],
     project: (id) => project(id),
-    head: () => ({ project_id: null }),
+    head: () => ({ profile: '', project_id: null }),
+    agents: () => ({ items: [] }),
     topics: (id) => page(id === 'p1' ? [topic('t2', 'p1', 2), topic('t1', 'p1', 1)] : [topic('t9', 'p2', 9)]),
     topic: (id) => topic(id, id === 't9' ? 'p2' : 'p1', Number(id.slice(1))),
     messages: (id) => page([message(id, 1)]),
     pending: () => pendings(),
     respond: () => ({ state: 'resolved' }),
+    renameTopic: (id, title) => ({ ...topic(id, 'p1', Number(id.slice(1))), title }),
+    archiveTopic: (id) => ({ ...topic(id, 'p1', Number(id.slice(1))), archived: true }),
+    deleteTopic: (id) => ({ id, deleted: true }),
+    interrupt: () => ({ interrupted: [] }),
+    retryDelivery: () => ({ deliveries: [] }),
+    rate: (_id, rating) => ({ rating }),
     ...overrides,
   };
   const api = Object.fromEntries(Object.keys(on).map((name) => [name, async (...args) => {
@@ -103,22 +112,22 @@ test('boot: 막힌 이유를 가르고 다시 부르면 다시 시도한다', as
   assert.deepEqual([env.state.phase, env.state.blockedReason, env.streams.length], ['ready', null, 1]);
 });
 
-test('첫 바이트 뒤에 읽고 첫 프로젝트의 주제 목록을 연다', async () => {
+test('첫 바이트 뒤에 읽고 첫 프로젝트의 첫 주제를 연다', async () => {
   const env = setup();
   await env.session.boot();
   assert.equal(env.count('pending') + env.count('topics'), 0);
   await env.live();
-  assert.deepEqual([env.state.projectId, env.state.listOpen, env.state.topicId], ['p1', true, null]);
+  assert.deepEqual([env.state.projectId, env.state.topicId, seqs(env)], ['p1', 't2', [1]]);
   assert.deepEqual(env.state.topics.items.map((item) => item.id), ['t2', 't1']);
 });
 
 test('헤드는 맨 앞에 두고, 미지정이거나 실패해도 일반 프로젝트는 동작한다 (AC10)', async () => {
   const head = project('ph', { kind: 'head' });
-  const good = await setup({ head: () => ({ project_id: 'ph' }), project: () => head }).ready();
-  assert.deepEqual([good.state.projects.map((item) => item.id), good.state.headProjectId], [['ph', 'p1', 'p2'], 'ph']);
-  for (const answer of [() => ({ project_id: null }), () => { throw fail('server'); }]) {
+  const good = await setup({ head: () => ({ profile: 'atlas', project_id: 'ph' }), project: () => head }).ready();
+  assert.deepEqual([good.state.projects.map((item) => item.id), good.state.head], [['ph', 'p1', 'p2'], { state: 'ready', profile: 'atlas', projectId: 'ph' }]);
+  for (const [answer, state] of [[() => ({ profile: '', project_id: null }), 'missing'], [() => { throw fail('server'); }, 'error']]) {
     const env = await setup({ head: answer }).ready();
-    assert.deepEqual([env.state.projects.map((item) => item.id), env.state.headProjectId, env.state.projectId], [['p1', 'p2'], null, 'p1']);
+    assert.deepEqual([env.state.projects.map((item) => item.id), env.state.head, env.state.projectId], [['p1', 'p2'], { state, profile: null, projectId: null }, 'p1']);
     await env.session.selectTopic('t1');
     assert.deepEqual(seqs(env), [1]);
   }
@@ -136,7 +145,7 @@ test('빠르게 주제를 바꾸면 늦은 응답을 버리고, 새 주제의 �
   waits.t1.resolve(page([message('t1', 7)]));
   await settle();
   assert.deepEqual(env.state.chat.items.map((item) => item.text), ['글 1', '안녕']);
-  assert.deepEqual([env.state.listOpen, env.state.chat.loading], [false, false]);
+  assert.deepEqual([env.state.topicId, env.state.chat.loading], ['t2', false]);
 });
 
 test('다른 프로젝트의 대기 주제를 열면 프로젝트를 맞춘다', async () => {
@@ -145,22 +154,49 @@ test('다른 프로젝트의 대기 주제를 열면 프로젝트를 맞춘다',
   assert.deepEqual([env.state.projectId, env.state.topicId, env.state.topics.items.map((item) => item.id)], ['p2', 't9', ['t9']]);
 });
 
-test('다른 프로젝트를 보다가 목록을 닫으면 열린 주제의 프로젝트로 돌아온다', async () => {
+test('프로젝트를 바꾸면 그 프로젝트의 첫 주제를 열고, 열린 주제와 프로젝트는 늘 맞는다 (AC3)', async () => {
   const env = await setup().ready();
   await env.session.selectTopic('t1');
-  env.session.openList();
-  await env.session.selectProject('p2');
-  assert.deepEqual([env.state.projectId, env.state.listOpen, env.state.topicId], ['p2', true, 't1']);
-  env.session.closeList();
-  await settle();
-  assert.deepEqual([env.state.projectId, env.state.topics.items.map((item) => item.id)], ['p1', ['t2', 't1']]);
+  env.store.update((state) => ({ ...state, sheet: { name: 'project', arg: null } }));
+  const moved = env.session.selectProject('p2');
+  // 새 목록이 오기 전에 앞 프로젝트의 대화가 남아 있지 않다.
+  assert.deepEqual([env.state.projectId, env.state.topicId, env.state.chat.items, env.state.topics.items, env.state.topics.loading], ['p2', null, [], [], true]);
+  await moved;
+  assert.deepEqual([env.state.topicId, env.state.chat.items[0].topic_id, env.state.sheet.name], ['t9', 't9', 'project']);
+  await env.session.selectProject('p1');
+  assert.deepEqual([env.state.projectId, env.state.topicId, env.state.topics.items.map((item) => item.id)], ['p1', 't2', ['t2', 't1']]);
 });
 
-test('지워진 주제는 대화 오류로 알린다', async () => {
-  const gone = () => { throw fail('not_found', 'topic_not_found'); };
-  const env = await setup({ messages: gone, topic: gone }).ready();
+test('주제가 하나도 없으면 topicId는 null이고, 생기면 연다', async () => {
+  const env = await setup({ topics: () => page([]) }).ready();
+  assert.deepEqual([env.state.projectId, env.state.topicId, env.state.chat.loading, env.state.topics.complete], ['p1', null, false, true]);
+  env.emit('topic.updated', { topic: topic('t3', 'p1', 3), previous_status: null, reason: 'created' });
+  await settle();
+  assert.deepEqual([env.state.topicId, seqs(env)], ['t3', [1]]);
+});
+
+test('이미 고른 프로젝트를 다시 고르면 열린 주제를 두고 목록만 다시 읽는다', async () => {
+  const env = await setup().ready();
   await env.session.selectTopic('t1');
-  assert.deepEqual([env.state.chat.error, env.state.chat.loading], [{ kind: 'not_found', code: 'topic_not_found' }, false]);
+  const { chat } = env.state;
+  env.on.topics = () => page([topic('t3', 'p1', 3), topic('t1', 'p1', 1)]);
+  await env.session.selectProject('p1');
+  assert.deepEqual([env.state.topicId, env.state.topics.items.map((item) => item.id)], ['t1', ['t3', 't1']]);
+  assert.equal(env.state.chat, chat);
+});
+
+test('지워진 주제를 열면 오류를 돌려주고 첫 주제로 간다. 하나도 남지 않으면 null이다', async () => {
+  const gone = () => { throw fail('not_found', 'topic_not_found'); };
+  const env = await setup({ messages: (id) => (id === 't1' ? gone() : page([message(id, 1)])) }).ready();
+  const { ok, error } = await env.session.selectTopic('t1');
+  assert.deepEqual([ok, error, env.state.chat.loading], [false, { kind: 'not_found', code: 'topic_not_found' }, false]);
+  await settle();
+  assert.deepEqual([env.state.topicId, seqs(env), env.state.topics.items.map((item) => item.id)], ['t2', [1], ['t2']]);
+  assert.deepEqual(await env.session.selectTopic('t1'), { ok: false, error: { kind: 'not_found', code: 'topic_not_found' } });
+  assert.equal(env.state.topicId, 't2');
+
+  const none = await setup({ messages: gone, topic: gone }).ready();
+  assert.deepEqual([none.state.topicId, none.state.topics.items, none.state.chat.items, none.state.chat.loading], [null, [], [], false]);
 });
 
 test('번호가 건너뛴 조각은 최신 페이지를 한 번에 하나씩 다시 읽어 맞춘다', async () => {
@@ -193,7 +229,7 @@ test('이어받은 뒤에는 열린 대화와 대기를 다시 읽어 멈춘 답
   await settle();
   assert.equal(env.state.chat.items[0].text, '가나다라');
   assert.equal(env.state.pending.length, 1);
-  assert.equal(env.count('topics'), topics);
+  assert.equal(env.count('topics'), topics + 1, '삭제는 이벤트로 오지 않아 목록도 다시 읽는다');
 });
 
 test('끊긴 동안의 빈틈은 이전 페이지로 메우고, 너무 크면 교체한다', async () => {
@@ -483,4 +519,584 @@ test('onLive는 다시 읽기가 끝난 뒤 부르고 해제할 수 있다', asy
   off();
   await env.live(true);
   assert.equal(lives, 1);
+});
+
+// ---- 헤드 ----
+
+const HEAD = { profile: 'atlas', project_id: 'ph' };
+const headProject = (extra) => project('ph', { kind: 'head', ...extra });
+const withHead = (overrides = {}) => setup({
+  head: () => HEAD,
+  project: (id) => (id === 'ph' ? headProject() : project(id)),
+  topics: (id) => page(id === 'ph' ? [topic('t6', 'ph', 6), topic('t5', 'ph', 5)] : [topic('t2', 'p1', 2), topic('t1', 'p1', 1)]),
+  ...overrides,
+});
+
+test('헤드 프로젝트의 첫 주제로 시작하고 직원 사진의 판을 읽는다 (AC3)', async () => {
+  const env = await withHead({ agents: () => ({ items: [{ profile: 'atlas', avatar_version: 'v1' }, { profile: 'mira', avatar_version: null }] }) }).ready();
+  assert.deepEqual([env.state.projectId, env.state.topicId, seqs(env)], ['ph', 't6', [1]]);
+  assert.deepEqual(env.state.photos, { atlas: 'v1', mira: null });
+  assert.deepEqual([env.count('project'), env.count('topics')], [1, 1]);
+  const { photos } = env.state;
+  await env.session.reload();
+  await settle();
+  assert.equal(env.state.photos, photos);
+});
+
+test('헤드는 이어받을 때와 화면이 다시 보일 때 다시 읽고, 그동안 알던 값을 둔다', async () => {
+  const env = await withHead().ready();
+  const { head } = env.state;
+  const heads = () => env.count('head');
+  const wait = deferred();
+  env.on.head = () => wait.promise;
+  const before = heads();
+  env.session.wake();
+  env.session.wake();
+  assert.deepEqual([heads(), env.state.head], [before + 1, head]);
+  wait.reject(fail('network'));
+  await settle();
+  assert.equal(env.state.head, head);
+
+  env.on.head = () => ({ profile: 'mira', project_id: 'ph' });
+  env.on.project = () => headProject({ lead_profile: 'mira' });
+  await env.live(true);
+  assert.deepEqual([heads(), env.state.head.profile, env.state.projects[0].lead_profile], [before + 2, 'mira', 'mira']);
+  assert.equal(env.state.topicId, 't6');
+  env.on.head = () => ({ profile: '', project_id: 'ph' });
+  assert.deepEqual(await env.session.refreshHead(), { state: 'missing', profile: null, projectId: 'ph' });
+});
+
+test('겹친 헤드 읽기는 먼저 보낸 요청의 늦은 답이 새 답을 되돌리지 않는다', async () => {
+  const env = await withHead().ready();
+  const waits = [deferred(), deferred()];
+  let at = 0;
+  env.on.head = () => waits[at++].promise;
+  const old = env.session.refreshHead();
+  const fresh = env.session.refreshHead();
+  waits[1].resolve({ profile: 'mira', project_id: 'ph' });
+  assert.equal((await fresh).profile, 'mira');
+  waits[0].resolve(HEAD);
+  assert.equal((await old).profile, 'mira');
+});
+
+test('보던 프로젝트가 지워지면 시작 프로젝트로 가고, 목록에 없을 뿐이면 그대로 둔다', async () => {
+  const env = await withHead().ready();
+  await env.session.selectProject('p1');
+  env.on.projects = () => [project('p2')];
+  await env.session.reload();
+  assert.deepEqual([env.state.projectId, env.state.projects.map((item) => item.id)], ['p1', ['ph', 'p2', 'p1']]);
+  env.on.project = (id) => { if (id === 'p1') throw fail('not_found', 'project_not_found'); return headProject(); };
+  await env.session.reload();
+  await settle();
+  assert.deepEqual([env.state.projectId, env.state.topicId, env.state.projects.map((item) => item.id)], ['ph', 't6', ['ph', 'p2']]);
+});
+
+// ---- 주제 목록 ----
+
+/** 쪽마다 주제 하나. 커서는 다음 쪽 번호다. */
+const paged = (total) => (id, { after }) => {
+  const at = Number(after ?? 0);
+  return page([topic(`t${total - at}`, id, total - at)], { after: at + 1 < total ? String(at + 1) : null });
+};
+
+test('주제 목록은 첫 쪽에서 바로 열고 끝까지 읽어야 complete다 (AC4)', async () => {
+  const rest = deferred();
+  const all = paged(4);
+  const env = await setup({ topics: async (id, options) => { if (options.after === '2') await rest.promise; return all(id, options); } }).ready();
+  assert.deepEqual([env.state.topicId, env.state.topics.items.length], ['t4', 1]);
+  assert.deepEqual([env.state.topics.complete, env.state.topics.loading], [false, true]);
+  rest.resolve();
+  await settle();
+  assert.deepEqual([env.state.topics.items.map((item) => item.flight_no), env.state.topics.complete, env.state.topics.loading], [[4, 3, 2, 1], true, false]);
+});
+
+test('주제 목록은 정한 쪽까지만 스스로 읽고, 더 보기는 한 쪽씩 읽는다 (AC4)', async () => {
+  const env = await setup({ topics: paged(LIMITS.topicPages + 2) }).ready();
+  assert.deepEqual([env.count('topics'), env.state.topics.items.length, env.state.topics.complete], [LIMITS.topicPages, LIMITS.topicPages, false]);
+  await env.session.loadMoreTopics();
+  assert.deepEqual([env.count('topics'), env.state.topics.complete], [LIMITS.topicPages + 1, false]);
+  await env.session.loadMoreTopics();
+  await env.session.loadMoreTopics();
+  assert.deepEqual([env.count('topics'), env.state.topics.complete], [LIMITS.topicPages + 2, true]);
+});
+
+test('이어 읽다 실패하면 읽은 것은 두고 개수는 확정하지 않는다. 다시 읽으면 끝까지 읽는다 (AC4)', async () => {
+  const all = paged(3);
+  const env = await setup({ topics: (id, options) => { if (options.after === '2') throw fail('network'); return all(id, options); } }).ready();
+  assert.deepEqual([env.state.topics.items.length, env.state.topics.complete, env.state.topics.loading, env.state.topics.error.kind], [1, false, false, 'network']);
+  env.on.topics = all;
+  await env.session.reload();
+  assert.deepEqual([env.state.topics.items.length, env.state.topics.complete, env.state.topics.error], [3, true, null]);
+});
+
+test('다 읽은 목록을 다시 읽는 동안 개수가 깜박이지 않고, 끝까지 읽은 뒤 한 번에 바뀐다', async () => {
+  const env = await setup({ topics: paged(3) }).ready();
+  const last = deferred();
+  const all = paged(4);
+  env.on.topics = async (id, options) => { if (options.after === '3') await last.promise; return all(id, options); };
+  const { topics } = env.state;
+  const done = env.session.reload();
+  await settle();
+  assert.equal(env.state.topics, topics);
+  env.emit('topic.updated', { topic: { ...topic('t2', 'p1', 2), title: '새 제목' }, previous_status: 'DEPARTED', reason: 'renamed' });
+  last.resolve();
+  await done;
+  assert.deepEqual(env.state.topics.items.map((item) => item.title), ['t4', 't3', '새 제목', 't1']);
+});
+
+test('프로젝트를 바꾸면 앞 목록을 이어 읽지 않는다', async () => {
+  const wait = deferred();
+  const all = paged(5);
+  const env = await setup({ topics: async (id, options) => { if (id === 'p2') return page([topic('t9', 'p2', 9)]); if (options.after === '1') await wait.promise; return all(id, options); } }).ready();
+  await env.session.selectProject('p2');
+  wait.resolve();
+  await settle();
+  assert.deepEqual(env.calls.filter(([name, id]) => name === 'topics' && id === 'p1').length, 2);
+  assert.deepEqual([env.state.topics.items.map((item) => item.id), env.state.topics.complete], [['t9'], true]);
+});
+
+test('다시 읽기는 주제 목록과 대기를 새로 읽고 열린 주제를 둔다', async () => {
+  const env = await setup().ready();
+  await env.session.selectTopic('t1');
+  const before = [env.count('topics'), env.count('pending')];
+  env.on.pending = () => pendings(approval('pnd', 't1', 'p1'));
+  await env.session.reload();
+  assert.deepEqual([env.count('topics'), env.count('pending')], before.map((count) => count + 1));
+  assert.deepEqual([env.state.topicId, env.state.pending.length, seqs(env)], ['t1', 1, [1]]);
+});
+
+test('대기를 읽었는지와 잘렸는지를 알리고, 읽지 못하면 모르는 것으로 둔다 (AC4)', async () => {
+  const cards = [{ topic_id: 't7', project_id: 'p2', created_at: '2026-01-01T00:00:00Z' }];
+  const env = setup({ pending: () => ({ ...pendings(), truncated: true, card_topics: cards }) });
+  await env.session.boot();
+  assert.deepEqual(env.state.pendingInfo, { loaded: false, truncated: false });
+  await env.live();
+  assert.deepEqual([env.state.pendingInfo, env.state.cardTopicIds, env.state.cardProjects], [{ loaded: true, truncated: true }, ['t7'], { t7: 'p2' }]);
+  env.on.pending = () => { throw fail('network'); };
+  await env.live(true);
+  assert.deepEqual([env.state.pendingInfo.loaded, env.state.cardTopicIds], [false, ['t7']]);
+  await env.session.logout();
+});
+
+test('확인 필요에서 열면 초점을 부탁하고, 이미 열린 주제여도 그렇다', async () => {
+  const env = await setup().ready();
+  env.session.openArtifact(art('a'));
+  await env.session.selectTopic('t2', { focusPending: true });
+  assert.deepEqual([env.state.focusPending, env.state.artifact], ['t2', null]);
+  env.session.clearFocus('t1');
+  assert.equal(env.state.focusPending, 't2');
+  env.session.clearFocus('t2');
+  assert.equal(env.state.focusPending, null);
+  await env.session.selectTopic('t1', { focusPending: true });
+  assert.equal(env.state.focusPending, 't1');
+  await env.session.selectTopic('t2');
+  assert.equal(env.state.focusPending, null);
+});
+
+// ---- 최근 주제의 대화 ----
+
+test('다시 연 주제는 마지막 화면이 바로 보이고, 그동안의 이벤트가 반영돼 있으며, 뒤에서 새로 읽는다', async () => {
+  const env = await setup({ messages: (id) => page([message(id, 1), message(id, 2, { state: 'streaming', text: '가', delivery_id: 'd2' })]) }).ready();
+  await env.session.selectTopic('t1');
+  await env.session.selectTopic('t2');
+  env.emit(...delta('t1', 2, 1, '나'));
+  env.emit('message.completed', { topic_id: 't1', message: message('t1', 2, { text: '가나다', delivery_id: 'd2' }) });
+  env.emit(...created(message('t1', 3)));
+  const wait = deferred();
+  env.on.messages = () => wait.promise;
+  const reopened = env.session.selectTopic('t1');
+  assert.deepEqual(env.state.chat.items.map((item) => item.text), ['글 1', '가나다', '글 3']);
+  assert.equal(env.state.chat.loading, false);
+  wait.resolve(page([...range('t1', 1, 4)]));
+  await reopened;
+  assert.deepEqual(seqs(env), [1, 2, 3, 4]);
+});
+
+test('메모리에는 정한 수의 주제만 두고, 로그아웃하면 모두 버린다 (AC18)', async () => {
+  const total = LIMITS.recentTopics + 2;
+  const all = Array.from({ length: total }, (_, i) => topic(`t${total - i}`, 'p1', total - i));
+  const env = await setup({ topics: () => page(all) }).ready();
+  for (const { id } of all) await env.session.selectTopic(id);
+  env.on.messages = () => new Promise(() => {});
+  const shown = (id) => { env.session.selectTopic(id); return env.state.chat.items.length; };
+  // 처음 본 것이 밀려났고 그다음부터는 남아 있다.
+  assert.deepEqual([shown(all[0].id), shown(all[2].id)], [0, 1]);
+
+  env.on.messages = (id) => page([message(id, 1)]);
+  await env.session.logout();
+  await env.session.login({ username: 'u', password: 'p' });
+  env.on.messages = () => new Promise(() => {});
+  await env.live();
+  assert.deepEqual([env.state.topicId, env.state.chat.items], [all[0].id, []]);
+});
+
+test('위치를 잃고 다시 연결하면 메모리의 대화를 믿지 않는다', async () => {
+  const env = await setup().ready();
+  await env.session.selectTopic('t1');
+  env.stream.handlers.onReady({ resumed: false });
+  env.stream.handlers.onReset();
+  await settle();
+  env.on.messages = () => new Promise(() => {});
+  env.session.selectTopic('t2');
+  assert.deepEqual([env.state.chat.items, env.state.chat.loading], [[], true]);
+});
+
+// ---- 주제와 답의 동작 ----
+
+test('제목 바꾸기는 제목만 고치고, 그 사이 이벤트로 온 상태를 되돌리지 않는다 (AC9)', async () => {
+  const wait = deferred();
+  const env = await setup({ renameTopic: () => wait.promise }).ready();
+  const done = env.session.renameTopic('t2', '새 제목');
+  env.emit('topic.updated', { topic: { ...topic('t2', 'p1', 2), status: 'BOARDING' }, previous_status: 'DEPARTED', reason: 'status' });
+  wait.resolve({ ...topic('t2', 'p1', 2), title: '새 제목' });
+  assert.deepEqual(await done, { ok: true, error: null });
+  const [first] = env.state.topics.items;
+  assert.deepEqual([first.title, first.status], ['새 제목', 'BOARDING']);
+  env.on.renameTopic = () => { throw fail('invalid', 'invalid_request'); };
+  assert.deepEqual(await env.session.renameTopic('t2', ''), { ok: false, error: { kind: 'invalid', code: 'invalid_request' } });
+});
+
+test('보관하면 목록에서 빠지고 첫 주제가 열린다. 진행 중이면 그대로다 (AC9)', async () => {
+  const env = await setup().ready();
+  env.on.archiveTopic = () => { throw fail('conflict', 'topic_busy'); };
+  assert.deepEqual(await env.session.archiveTopic('t2'), { ok: false, error: { kind: 'conflict', code: 'topic_busy' } });
+  assert.equal(env.state.topicId, 't2');
+  env.on.archiveTopic = (id) => ({ ...topic(id, 'p1', 2), archived: true });
+  const before = env.count('archiveTopic');
+  const [first] = await Promise.all([env.session.archiveTopic('t2'), env.session.archiveTopic('t2')]);
+  assert.deepEqual([first.ok, env.count('archiveTopic')], [true, before + 1]);
+  assert.deepEqual([env.state.topicId, env.state.topics.items.map((item) => item.id)], ['t1', ['t1']]);
+});
+
+test('삭제하면 어디서나 빠지고, 늦은 목록과 이벤트가 되살리지 못한다 (AC9)', async () => {
+  const env = await setup({ pending: () => ({ ...pendings(approval('pnd', 't2', 'p1')), card_topics: [{ topic_id: 't2', project_id: 'p1' }] }) }).ready();
+  env.session.setDraft('t2', { text: '쓰던 글', to: [] });
+  const gone = [];
+  env.session.onTopicGone((id) => gone.push(id));
+  env.emit('message.completed', { topic_id: 't2', message: message('t2', 5, { delivery_id: 'd5' }) });
+  const list = deferred();
+  env.on.topics = () => list.promise;
+  const reloading = env.session.reload();
+  await settle();
+  assert.deepEqual(await env.session.deleteTopic('t2'), { ok: true, error: null });
+  list.resolve(page([topic('t2', 'p1', 2), topic('t1', 'p1', 1)]));
+  await reloading;
+  env.emit('topic.updated', { topic: topic('t2', 'p1', 2), previous_status: 'BOARDING', reason: 'status' });
+  await env.live(true);
+  assert.deepEqual([env.state.topicId, env.state.topics.items.map((item) => item.id)], ['t1', ['t1']]);
+  assert.deepEqual([env.state.pending, env.state.cardTopicIds, env.state.cardProjects, env.state.drafts, env.state.unread], [[], [], {}, {}, {}]);
+  assert.deepEqual(gone, ['t2'], '상태 밖에 가진 것(첨부)을 지울 수 있게 한 번 알린다');
+});
+
+test('삭제의 응답을 잃으면 다시 보내지 않고 남아 있는지 읽어 본다 (AC9)', async () => {
+  const lost = () => { throw fail('network'); };
+  const kept = await setup({ deleteTopic: lost }).ready();
+  assert.deepEqual(await kept.session.deleteTopic('t2'), { ok: false, error: { kind: 'network', code: null } });
+  assert.equal(kept.state.topicId, 't2');
+  const gone = await setup({ deleteTopic: lost, topic: () => { throw fail('not_found', 'topic_not_found'); } }).ready();
+  assert.equal((await gone.session.deleteTopic('t2')).ok, true);
+  assert.equal(gone.state.topicId, 't1');
+  const busy = await setup({ deleteTopic: () => { throw fail('conflict', 'topic_busy'); } }).ready();
+  assert.equal((await busy.session.deleteTopic('t2')).error.code, 'topic_busy');
+  assert.deepEqual([kept, gone, busy].map((env) => [env.count('deleteTopic'), env.count('topic')]), [[1, 1], [1, 1], [1, 0]]);
+});
+
+test('정지는 겹쳐 눌러도 한 번 보낸다 (AC9)', async () => {
+  const env = await setup().ready();
+  assert.deepEqual(await Promise.all([env.session.interrupt('t2'), env.session.interrupt('t2')]), [{ ok: true, error: null }, { ok: true, error: null }]);
+  assert.deepEqual(env.calls.filter(([name]) => name === 'interrupt'), [['interrupt', 't2']]);
+});
+
+const mine = (topicId, seq, extra = {}) => message(topicId, seq, { author_kind: 'user', author_profile: null, ...extra });
+const delivery = (id, messageId, state = 'queued', extra = {}) => ({ id, message_id: messageId, recipient_profile: 'atlas', state, reply_message_id: null, error: null, ...extra });
+const states = (env, id) => env.state.deliveries[id]?.map((item) => [item.id, item.state]);
+
+test('전달은 응답·이벤트·페이지에서 모으고 뒤로 가지 않는다 (AC9)', async () => {
+  const env = await setup().ready();
+  env.emit('message.created', { topic_id: 't2', message: mine('t2', 2), deliveries: [delivery('d1', 't2_2')] });
+  assert.deepEqual(states(env, 't2_2'), [['d1', 'queued']]);
+  env.emit(...created(message('t2', 3, { state: 'streaming', text: '', delivery_id: 'd1' })));
+  env.session.noteDeliveries([delivery('d1', 't2_2')]);
+  assert.deepEqual(env.state.deliveries.t2_2.map((item) => [item.state, item.reply_message_id]), [['running', 't2_3']]);
+  env.emit('message.completed', { topic_id: 't2', message: message('t2', 3, { delivery_id: 'd1' }), delivery: delivery('d1', 't2_2', 'done', { reply_message_id: 't2_3' }) });
+  assert.deepEqual(states(env, 't2_2'), [['d1', 'done']]);
+
+  // 끊긴 동안 놓친 시작은 페이지의 답으로 맞춘다.
+  env.session.noteDeliveries([delivery('d2', 't2_4')]);
+  env.on.messages = () => page([...range('t2', 1, 3), mine('t2', 4), message('t2', 5, { delivery_id: 'd2' })]);
+  await env.live(true);
+  assert.deepEqual(states(env, 't2_4'), [['d2', 'done']]);
+});
+
+test('이번에 열기 전의 글은 대기·실패·다시 시도로 기록을 만들지 않는다 (AC9)', async () => {
+  const env = await setup().ready();
+  const done = (state) => env.emit('message.completed', { topic_id: 't2', message: message('t2', 9, { delivery_id: 'd9' }), delivery: delivery('d9', 't2_8', state) });
+  done('failed');
+  assert.equal(states(env, 't2_8'), undefined);
+  done('done');
+  assert.deepEqual(states(env, 't2_8'), [['d9', 'done']]);
+  env.emit('message.created', { topic_id: 't5', message: mine('t5', 1), deliveries: [delivery('d7', 't5_1')] });
+  assert.equal(states(env, 't5_1'), undefined, '본 적 없는 주제');
+});
+
+test('다시 시도는 성공하면 같은 전달을 또 보내지 않고, 실패하면 다시 누를 수 있다 (AC9)', async () => {
+  const env = await setup({ retryDelivery: () => { throw fail('network'); } }).ready();
+  env.session.noteDeliveries([delivery('d1', 't2_1', 'failed')]);
+  assert.deepEqual(await env.session.retryDelivery('d1'), { ok: false, error: { kind: 'network', code: null } });
+  env.on.retryDelivery = () => ({ deliveries: [delivery('d2', 't2_1'), delivery('d3', 'old')] });
+  assert.equal((await env.session.retryDelivery('d1')).ok, true);
+  assert.equal((await env.session.retryDelivery('d1')).ok, true);
+  assert.equal(env.count('retryDelivery'), 2);
+  assert.deepEqual([states(env, 't2_1'), states(env, 'old')], [[['d1', 'failed'], ['d2', 'queued']], undefined]);
+});
+
+test('평가: 저장 중이거나 방금 저장한 값을 늦은 페이지가 되돌리지 않고, 그 뒤 페이지는 서버 값을 따른다 (AC9)', async () => {
+  const rated = (rating) => page([message('t2', 1, { rating })]);
+  const env = await setup({ messages: () => rated(null) }).ready();
+  const waits = { late: deferred(), rate: deferred() };
+  env.on.messages = () => waits.late.promise;
+  const reading = env.session.reload();
+  env.on.rate = () => waits.rate.promise;
+  const saving = env.session.rate('t2_1', 'good');
+  assert.deepEqual(env.state.ratings, { t2_1: { value: 'good', saving: true, error: null } });
+  assert.deepEqual(await env.session.rate('t2_1', 'bad'), { ok: false, error: null });
+  waits.rate.resolve({ rating: 'good' });
+  assert.deepEqual(await saving, { ok: true, error: null });
+  waits.late.resolve(rated(null));
+  await reading;
+  assert.deepEqual([env.state.ratings.t2_1, env.state.chat.items[0].rating], [{ value: 'good', saving: false, error: null }, null]);
+  assert.equal(env.count('rate'), 1);
+
+  env.on.messages = () => rated('good');
+  await env.session.reload();
+  assert.deepEqual([env.state.ratings, env.state.chat.items[0].rating], [{}, 'good']);
+  // 다른 기기가 바꾼 값도 그대로 보인다.
+  env.on.messages = () => rated('bad');
+  await env.session.reload();
+  assert.deepEqual([env.state.ratings, env.state.chat.items[0].rating], [{}, 'bad']);
+});
+
+test('평가: 저장하는 동안 읽은 새 페이지도 고른 값을 지우지 않고, 실패하면 앞의 선택으로 돌아간다 (AC9)', async () => {
+  const env = await setup({ messages: () => page([message('t2', 1, { rating: 'bad' })]) }).ready();
+  const wait = deferred();
+  env.on.rate = () => wait.promise;
+  const saving = env.session.rate('t2_1', null);
+  await env.session.reload();
+  assert.deepEqual(env.state.ratings.t2_1, { value: null, saving: true, error: null });
+  wait.reject(fail('server', 'internal_error'));
+  assert.deepEqual(await saving, { ok: false, error: { kind: 'server', code: 'internal_error' } });
+  assert.deepEqual(env.state.ratings.t2_1, { value: 'bad', saving: false, error: { kind: 'server', code: 'internal_error' } });
+});
+
+// ---- 안 읽은 답 ----
+
+test('안 읽음: 끝난 직원 답만 세고, 화면에 보이면 지우며, 늦게 온 완료가 되살리지 않는다', async () => {
+  const env = await setup().ready();
+  const reply = (topicId, seq, extra = {}) => env.emit('message.completed', { topic_id: topicId, message: message(topicId, seq, { delivery_id: `d${seq}`, ...extra }) });
+  reply('t1', 2, { state: 'failed' });
+  reply('t1', 3, { state: 'cancelled' });
+  reply('t1', 4, { delivery_id: null });
+  reply('t1', 5, { text: ' NO_REPLY ' });
+  assert.deepEqual(env.state.unread, {});
+  reply('t1', 6);
+  assert.deepEqual(env.state.unread, { t1: true });
+  // 여는 것만으로는 읽은 것이 아니다. 다른 주제의 화면이 지우지도 못한다.
+  env.session.markSeen('t1');
+  env.on.messages = () => page([message('t1', 1), message('t1', 6, { delivery_id: 'd6' })]);
+  await env.session.selectTopic('t1');
+  assert.deepEqual(env.state.unread, { t1: true });
+  env.session.markSeen('t1');
+  assert.deepEqual(env.state.unread, {});
+  reply('t1', 6);
+  assert.deepEqual(env.state.unread, {});
+  reply('t1', 7);
+  assert.deepEqual(env.state.unread, { t1: true });
+});
+
+test('안 읽음: 통화 중인 음성 주제의 답은 빼고, 소리로 읽지 않는 후속 답은 센다', async () => {
+  const env = await setup().ready();
+  const reply = (seq, extra) => env.emit('message.completed', { topic_id: 't1', message: message('t1', seq, { delivery_id: `d${seq}`, ...extra }) });
+  const call = (phase) => env.store.update((state) => ({ ...state, voice: { ...state.voice, phase, topicId: 't1' } }));
+  call('speaking');
+  reply(2);
+  assert.deepEqual(env.state.unread, {});
+  reply(3, { follow_up: true });
+  assert.deepEqual(env.state.unread, { t1: true });
+  await env.session.selectTopic('t1');
+  env.session.markSeen('t1');
+  call('idle');
+  reply(4);
+  assert.deepEqual(env.state.unread, { t1: true });
+});
+
+// ---- 알림에서 열기 ----
+
+test('알림: 로그인 전이면 기억했다가 그 주제로 시작하고, 프로젝트도 맞춘다', async () => {
+  const env = withHead({ me: () => { throw fail('unauthorized'); } });
+  env.session.openFromLink({ topicId: 't9' });
+  await env.session.boot();
+  assert.deepEqual([env.state.phase, env.state.topicId], ['login', null]);
+  env.on.me = () => ({ user_id: 'user_1', display_name: 'Example User' });
+  await env.session.login({ username: 'u', password: 'p' });
+  await env.live();
+  assert.deepEqual([env.state.projectId, env.state.topicId, seqs(env)], ['p2', 't9', [1]]);
+});
+
+test('알림: 이미 열린 주제여도 결과물을 닫고, 만료됐으면 같은 사용자가 돌아온 뒤 연다', async () => {
+  const env = await setup().ready();
+  env.session.openArtifact(art('a'));
+  assert.deepEqual(await env.session.openFromLink({ topicId: 't2' }), { ok: true, error: null });
+  assert.deepEqual([env.state.topicId, env.state.artifact], ['t2', null]);
+
+  env.session.onUnauthorized();
+  env.session.openFromLink({ topicId: 't1' });
+  assert.equal(env.state.topicId, 't2');
+  await env.session.login({ username: 'u', password: 'p' });
+  await env.live(true);
+  assert.equal(env.state.topicId, 't1');
+
+  env.session.onUnauthorized();
+  env.session.openFromLink({ topicId: 't2' });
+  env.on.me = () => ({ user_id: 'user_2', display_name: 'Other User' });
+  env.on.topics = () => page([topic('t8', 'p1', 8)]);
+  await env.session.login({ username: 'u', password: 'p' });
+  await env.live();
+  assert.equal(env.state.topicId, 't8', '다른 사용자에게는 넘기지 않는다');
+});
+
+test('알림: 지워진 주제로 시작하면 헤드의 첫 주제로 간다', async () => {
+  const gone = (id) => { if (id === 't9') throw fail('not_found', 'topic_not_found'); };
+  const env = withHead({ messages: (id) => gone(id) ?? page([message(id, 1)]), topic: (id) => gone(id) ?? topic(id, 'ph', 6) });
+  env.session.openFromLink({ topicId: 't9' });
+  await env.ready();
+  assert.deepEqual([env.state.projectId, env.state.topicId], ['ph', 't6']);
+});
+
+// ---- 다른 모듈이 쓰는 것 ----
+
+test('onEvent는 모든 주제의 이벤트를 상태에 반영한 뒤 주고, 듣는 쪽 하나의 오류가 다른 쪽을 막지 않는다', async (t) => {
+  const env = await setup().ready();
+  const seen = [];
+  const offs = [
+    env.session.onEvent(() => { throw new Error('듣는 쪽의 오류'); }),
+    env.session.onEvent((event) => seen.push([event.type, env.state.pending.length])),
+  ];
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  env.emit('approval.requested', { pending: approval('p', 't9', 'p2') });
+  assert.deepEqual(seen, [['approval.requested', 1]]);
+  assert.throws(() => t.mock.timers.tick(1), /듣는 쪽의 오류/);
+  t.mock.timers.reset();
+  offs.forEach((off) => off());
+  env.emit('approval.resolved', { pending_id: 'p' });
+  assert.deepEqual([seen.length, env.state.pending], [1, []]);
+});
+
+test('request: 만료는 한곳에서 알리고, 로그아웃한 뒤의 응답은 버릴 것으로 표시한다', async () => {
+  const env = await setup().ready();
+  const wait = deferred();
+  const late = env.session.request(() => wait.promise);
+  await env.session.logout();
+  wait.reject(fail('unauthorized'));
+  const { ok, stale, error } = await late;
+  assert.deepEqual([ok, stale, error.kind, env.state.phase], [false, true, 'unauthorized', 'login']);
+
+  const live = await setup().ready();
+  const { error: expired } = await live.session.request(() => { throw fail('unauthorized'); });
+  assert.deepEqual([expired, live.state.expired], [{ kind: 'unauthorized', code: null }, true]);
+});
+
+test('로그아웃: 쿠키가 있을 때 할 일을 시작하고 화면은 바로 비우며, 세 번 불러도 한 번 보낸다 (AC18)', async () => {
+  const env = await setup().ready();
+  const wait = deferred();
+  const log = [];
+  env.session.onBeforeLogout(() => { log.push(['before', env.state.phase]); return wait.promise; });
+  env.session.onBeforeLogout(() => { throw new Error('해제하지 못함'); });
+  env.session.onForget(() => log.push(['forget', env.state.phase]));
+  const first = env.session.logout();
+  env.session.logout();
+  assert.deepEqual([log, env.state.topicId], [[['before', 'ready'], ['forget', 'login']], null]);
+  await settle();
+  assert.equal(env.count('logout'), 0);
+  // 아직 나가는 중인 로그아웃이 새 로그인의 쿠키를 지우지 않는다.
+  const entering = env.session.login({ username: 'u', password: 'p' });
+  await settle();
+  assert.equal(env.count('login'), 0);
+  wait.resolve();
+  await Promise.all([first, env.session.logout()]);
+  await entering;
+  const order = env.calls.map(([name]) => name).filter((name) => ['login', 'logout'].includes(name));
+  assert.deepEqual([order, env.state.phase], [['logout', 'login'], 'ready']);
+});
+
+test('로그아웃: 할 일이 끝나지 않아도 3초 뒤에는 나간다 (AC18)', async (t) => {
+  const env = await setup().ready();
+  env.session.onBeforeLogout(() => new Promise(() => {}));
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const leaving = env.session.logout();
+  t.mock.timers.tick(2999);
+  await settle();
+  assert.equal(env.count('logout'), 0);
+  t.mock.timers.tick(1);
+  await leaving;
+  assert.equal(env.count('logout'), 1);
+});
+
+test('다시 연결을 누르면 재시도를 기다리지 않고 바로 새로 잇는다', async () => {
+  const env = setup();
+  let opened = 0;
+  const timers = [];
+  const session = createSession({
+    store: env.store,
+    api: { ...env.api, openEvents: async () => { opened += 1; throw fail('network'); } },
+    createEventStream: (handlers) => createEventStream({ ...handlers, setTimer: (fn, ms) => timers.push([fn, ms]), clearTimer: () => {} }),
+  });
+  await session.boot();
+  await settle();
+  assert.deepEqual([opened, env.state.stream], [1, 'reconnecting']);
+  session.wake();
+  assert.equal(opened, 2);
+  await settle();
+  session.wake();
+  assert.equal(opened, 3);
+});
+
+test('첫 주제를 열기 전에 만료됐으면 다시 로그인해 이어받은 연결에서 연다', async () => {
+  const env = setup({ topics: () => { throw fail('unauthorized'); } });
+  await env.session.boot();
+  await env.live();
+  assert.deepEqual([env.state.expired, env.state.topicId], [true, null]);
+  env.on.topics = () => page([topic('t2', 'p1', 2), topic('t1', 'p1', 1)]);
+  await env.session.login({ username: 'u', password: 'p' });
+  await env.live(true);
+  assert.deepEqual([env.state.projectId, env.state.topicId, seqs(env)], ['p1', 't2', [1]]);
+});
+
+test('끊긴 사이 지워진 주제는 이어받은 뒤 목록에서 빠진다', async () => {
+  const env = await setup().ready();
+  env.on.topics = () => page([topic('t2', 'p1', 2)]);
+  await env.live(true);
+  assert.deepEqual(env.state.topics.items.map((item) => item.id), ['t2']);
+});
+
+test('응답을 잃은 다시 시도는 이미 시작한 답이 있으면 또 보내지 않는다', async () => {
+  const failed = message('t2', 2, { state: 'failed', delivery_id: 'd1' });
+  const open = async (after) => {
+    const env = await setup({ messages: () => page([failed]), retryDelivery: () => { throw fail('network'); } }).ready();
+    assert.equal((await env.session.retryDelivery('d1')).ok, false);
+    env.on.messages = () => page([failed, ...after]);
+    env.on.retryDelivery = () => ({ deliveries: [] });
+    assert.equal((await env.session.retryDelivery('d1')).ok, true);
+    return env.count('retryDelivery');
+  };
+  assert.equal(await open([message('t2', 3, { state: 'streaming', delivery_id: 'd2' })]), 1);
+  assert.equal(await open([]), 2, '시작한 답이 없으면 다시 보낸다');
+  assert.equal(await open([message('t2', 3, { author_profile: 'other', delivery_id: 'd2' })]), 2, '다른 직원의 답은 그 답이 아니다');
+});
+
+test('목록에 없는 주제를 열어도 그 주제를 안다', async () => {
+  const env = await setup().ready();
+  env.on.topic = (id) => topic(id, 'p1', 7);
+  await env.session.selectTopic('t7');
+  assert.equal(env.state.topicId, 't7');
+  assert.equal(env.session.currentTopic()?.id, 't7');
 });

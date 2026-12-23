@@ -1,0 +1,266 @@
+{
+ "passed": true,
+ "limits": {
+  "cell_mean": 4,
+  "pixel": 16,
+  "front": 0,
+  "bytes": 5500000,
+  "first_bytes": 500000
+ },
+ "frames": 626,
+ "bytes": 4767922,
+ "first_bytes": 410659,
+ "problems": [],
+ "motions": [
+  {
+   "motion": "glasses",
+   "frames": 16,
+   "image_bytes": 218522,
+   "json_bytes": 4826,
+   "problems": [],
+   "bad_cells": 0,
+   "tiles": 1206,
+   "sheet": [
+    1024,
+    304
+   ],
+   "worst_cell": {
+    "mean": 2.6953125,
+    "frame": 8,
+    "cell": 534,
+    "source": "glasses-09.heic"
+   },
+   "worst_pixel": {
+    "difference": 12.0,
+    "frame": 1,
+    "cell": 282,
+    "source": "glasses-02.heic"
+   }
+  },
+  {
+   "motion": "look",
+   "frames": 32,
+   "image_bytes": 421214,
+   "json_bytes": 9010,
+   "problems": [],
+   "bad_cells": 0,
+   "tiles": 2244,
+   "sheet": [
+    1024,
+    576
+   ],
+   "worst_cell": {
+    "mean": 2.8033854166666665,
+    "frame": 23,
+    "cell": 470,
+    "source": "look-24.heic"
+   },
+   "worst_pixel": {
+    "difference": 12.0,
+    "frame": 2,
+    "cell": 508,
+    "source": "look-03.heic"
+   }
+  },
+  {
+   "motion": "phone",
+   "frames": 20,
+   "image_bytes": 274660,
+   "json_bytes": 5718,
+   "problems": [],
+   "bad_cells": 0,
+   "tiles": 1427,
+   "sheet": [
+    1024,
+    368
+   ],
+   "worst_cell": {
+    "mean": 3.0026041666666665,
+    "frame": 13,
+    "cell": 531,
+    "source": "phone-14.heic"
+   },
+   "worst_pixel": {
+    "difference": 12.0,
+    "frame": 1,
+    "cell": 449,
+    "source": "phone-02.heic"
+   }
+  },
+  {
+   "motion": "phone-drop",
+   "frames": 72,
+   "image_bytes": 379132,
+   "json_bytes": 8366,
+   "problems": [],
+   "bad_cells": 0,
+   "tiles": 2063,
+   "sheet": [
+    1024,
+    528
+   ],
+   "worst_cell": {
+    "mean": 2.7578125,
+    "frame": 65,
+    "cell": 360,
+    "source": "phone-drop-66.heic"
+   },
+   "worst_pixel": {
+    "difference": 12.0,
+    "frame": 1,
+    "cell": 402,
+    "source": "phone-drop-02.heic"
+   }
+  },
+  {
+   "motion": "phone-hunt",
+   "frames": 213,
+   "image_bytes": 2030080,
+   "json_bytes": 36704,
+   "problems": [],
+   "bad_cells": 0,
+   "tiles": 9077,
+   "sheet": [
+    1024,
+    2272
+   ],
+   "worst_cell": {
+    "mean": 3.2083333333333335,
+    "frame": 164,
+    "cell": 530,
+    "source": "phone-hunt-165.heic"
+   },
+   "worst_pixel": {
+    "difference": 12.0,
+    "frame": 13,
+    "cell": 269,
+    "source": "phone-hunt-014.heic"
+   }
+  },
+  {
+   "motion": "phone-hunt-fx",
+   "frames": 213,
+   "image_bytes": 266388,
+   "json_bytes": 12267,
+   "problems": [],
+   "bad_cells": 0,
+   "tiles": 2100,
+   "sheet": [
+    1024,
+    528
+   ],
+   "worst_cell": {
+    "mean": 0.0,
+    "frame": 0,
+    "cell": 0,
+    "source": "phone-hunt-fx-001.png"
+   },
+   "worst_pixel": {
+    "difference": 0.0,
+    "frame": 0,
+    "cell": 0,
+    "source": "phone-hunt-fx-001.png"
+   }
+  },
+  {
+   "motion": "scroll-heart",
+   "frames": 10,
+   "image_bytes": 181270,
+   "json_bytes": 3850,
+   "problems": [],
+   "bad_cells": 0,
+   "tiles": 965,
+   "sheet": [
+    1024,
+    256
+   ],
+   "worst_cell": {
+    "mean": 2.7565104166666665,
+    "frame": 9,
+    "cell": 536,
+    "source": "scroll-heart-10.heic"
+   },
+   "worst_pixel": {
+    "difference": 12.0,
+    "frame": 1,
+    "cell": 336,
+    "source": "scroll-heart-02.heic"
+   }
+  },
+  {
+   "motion": "scroll-music",
+   "frames": 10,
+   "image_bytes": 173160,
+   "json_bytes": 3678,
+   "problems": [],
+   "bad_cells": 0,
+   "tiles": 922,
+   "sheet": [
+    1024,
+    240
+   ],
+   "worst_cell": {
+    "mean": 2.6484375,
+    "frame": 5,
+    "cell": 336,
+    "source": "scroll-music-06.heic"
+   },
+   "worst_pixel": {
+    "difference": 12.0,
+    "frame": 1,
+    "cell": 341,
+    "source": "scroll-music-02.heic"
+   }
+  },
+  {
+   "motion": "sleep",
+   "frames": 24,
+   "image_bytes": 323396,
+   "json_bytes": 7426,
+   "problems": [],
+   "bad_cells": 0,
+   "tiles": 1852,
+   "sheet": [
+    1024,
+    464
+   ],
+   "worst_cell": {
+    "mean": 2.5989583333333335,
+    "frame": 22,
+    "cell": 470,
+    "source": "sleep-23.heic"
+   },
+   "worst_pixel": {
+    "difference": 12.0,
+    "frame": 2,
+    "cell": 436,
+    "source": "sleep-03.heic"
+   }
+  },
+  {
+   "motion": "work",
+   "frames": 16,
+   "image_bytes": 207724,
+   "json_bytes": 4666,
+   "problems": [],
+   "bad_cells": 0,
+   "tiles": 1166,
+   "sheet": [
+    1024,
+    304
+   ],
+   "worst_cell": {
+    "mean": 2.921875,
+    "frame": 7,
+    "cell": 537,
+    "source": "work-08.heic"
+   },
+   "worst_pixel": {
+    "difference": 12.0,
+    "frame": 1,
+    "cell": 341,
+    "source": "work-02.heic"
+   }
+  }
+ ]
+}

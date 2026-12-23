@@ -364,6 +364,10 @@
   "branch": "ROW",
   "data": []
  },
+ "message-undo": {
+  "branch": "ROW",
+  "data": []
+ },
  "rate-good": {
   "branch": "ROW",
   "data": []
@@ -477,6 +481,10 @@
   "data": []
  },
  "photo-error": {
+  "branch": "ATT",
+  "data": []
+ },
+ "photo-retry": {
   "branch": "ATT",
   "data": []
  },

@@ -10,7 +10,6 @@ button.artifact-chip:active { background: var(--field); }
 [data-kind="web"] > .artifact-glyph::before { content: "</>"; }
 [data-kind="image"] > .artifact-glyph::before { content: "◩"; }
 [data-kind="file"] > .artifact-glyph::before { content: "↓"; }
-.artifact-chip[data-state="making"] .artifact-glyph { animation: chat-pulse 1.6s infinite ease-in-out; }
 .artifact-chip-text { display: grid; min-width: 0; }
 .artifact-chip-title, .artifact-chip-detail { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .artifact-chip-title { font-weight: 600; }

@@ -100,6 +100,7 @@ function createDeps() {
   const outbox = createOutbox({ ...tools, onUnauthorized: () => session.onUnauthorized() });
   session.onLive(() => outbox.onLive());
   const attach = createAttach(tools);
+  session.onTopicGone((topicId) => attach.clear(topicId));
   const deps = {
     ...tools, outbox, attach,
     starts: createStarts({ ...tools, attach }),

@@ -5,7 +5,8 @@ set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 missing=0
-for module in fastapi starlette; do
+# httpx와 cryptography는 아이폰 알림이 쓴다. 버전은 plugin/pyproject.toml의 dependencies에 적혀 있다.
+for module in fastapi starlette httpx cryptography; do
   out=$("$HERMES_BIN" --run-module "$module" 2>&1 || true)
   if printf '%s\n' "$out" | grep -Eq "No module named '?$module'?\$"; then
     echo "없음: $module"

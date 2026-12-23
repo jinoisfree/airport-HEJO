@@ -3,13 +3,15 @@ name = "hejo-app-plugin"
 version = "1.0.0"
 description = "HEJO. Hermes 대시보드 플러그인 hejo_app (프로젝트·주제·채팅·허락·이벤트 API)"
 requires-python = ">=3.11,<3.15"
-# 기기 서명은 cryptography를 사용하고 나머지는 Hermes의 웹 의존성을 쓴다(Hermes 환경에는 PyYAML이 없어 YAML을 읽지 않는다). 시험이 기준
-# Hermes와 같은 버전으로 돌도록 Hermes v1.0.2의 `web` 추가 묶음 핀(fastapi 0.133.1, starlette 1.9.0)과 기본 의존 websockets 15.0.1에 맞춘다.
+# 기기 서명과 아이폰 알림은 cryptography를, 아이폰 알림 전송은 httpx를 사용하고 나머지는 Hermes의 웹 의존성을 쓴다(Hermes 환경에는 PyYAML이
+# 없어 YAML을 읽지 않는다). 시험이 기준 Hermes와 같은 버전으로 돌도록 Hermes v1.0.2의 `web` 추가 묶음 핀(fastapi 0.133.1, starlette 1.9.0)과
+# 기본 의존 websockets 15.0.1, httpx 0.28.1에 맞춘다.
 dependencies = [
   "fastapi==0.133.1",
   "starlette==1.9.0",
   "websockets==15.0.1",
   "cryptography==50.0.2",
+  "httpx==0.28.1",
 ]
 
 [dependency-groups]

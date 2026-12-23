@@ -1,237 +1,498 @@
-// 대화 화면. 메시지 줄은 id로 재사용하고, 바뀐 메시지의 바뀐 부분만 다시 그린다.
-import { chatPieces } from '../artifacts.js';
-import { LIMITS, errorText } from '../contract.js';
-import { h, shortTime } from '../dom.js';
-import { renderMarkdown } from '../markdown.js';
-import { artifactChip, artifactDetail } from './artifact.js';
+// 대화 목록과 스크롤. 한 줄의 모양은 chatrow.js가 맡고, 여기서는 줄을 맞추고 보는 자리를 지킨다.
+// 자리는 배치가 끝난 뒤(ResizeObserver) place() 한곳에서만 고친다. 그리는 동안에는 높이와 위치를 읽지 않는다.
+import { errorText } from '../contract.js';
+import { h, icon } from '../dom.js';
+import { isReply, isSilent } from '../store.js';
+import { artifactDetail } from './artifact.js';
+import { createRow } from './chatrow.js';
 
-const NEAR_BOTTOM = 80;
-const NEAR_TOP = 60;
+const LEAVE_PX = 8;       // 맥의 맨 아래 판정. 이보다 위로 올리면 따라가지 않는다
+const ARRIVE_PX = 40;     // 답이 늘어나는 동안에는 손가락으로 끝에 딱 닿기 어렵다
+const PRELOAD_PX = 600;   // 맨 위에 닿기 전에 이전 글을 미리 읽는다
+const FIRST_ROWS = 12;    // 주제를 열 때 바로 그리는 줄. 나머지는 프레임마다 STEP_ROWS씩 붙여 화면이 멈추지 않게 한다
+const STEP_ROWS = 6;
+const SETTLE_MS = 120;    // 이만큼 스크롤이 없으면 관성이 끝난 것으로 본다
+const ENTER = { duration: 300, easing: 'ease-out' };
+const PUSH_PX = 160;
 const ANNOUNCE_CHARS = 300;
-const SILENT_REPLIES = ['[silent]', 'silent', 'no_reply', 'no reply'];
+const NONE = Object.freeze([]);
 
-export function mountChat(root, { store, session }) {
-  const banner = h('div', { class: 'chat-banner' });
-  const older = h('button', { class: 'btn chat-older', type: 'button', testid: 'older', on: { click: () => loadOlder(false) } });
+/** 문구는 맥 LightTerminalView와 같다. 설정을 여는 버튼은 갈 곳이 없어 안내 글로 바꿨다. */
+const CONNECT = {
+  loading: { glyph: spinner, text: '관제실에 연결하는 중…' },
+  offline: { glyph: () => icon('network-off'), text: '서버 연결을 확인해 주세요.', action: '다시 연결' },
+  missing: { glyph: () => icon('airplane'), text: '관제실에서 헤드를 지정해 주세요.', hint: '헤드는 맥 앱 설정에서 정할 수 있어요.', action: '다시 읽기' },
+  error: { glyph: () => icon('airplane'), text: '관제실 정보를 읽지 못했어요.', action: '다시 읽기' },
+};
+
+export function mountChat(root, deps) {
+  const { store, session, ui } = deps;
+  const failureText = h('p', {});
+  const failureRetry = h('button', { class: 'chat-retry press tap', type: 'button', testid: 'chat-reload', on: { click: retry } }, '재시도');
+  const failure = h('div', { class: 'chat-failure box', role: 'alert', hidden: true }, icon('warning'), failureText, failureRetry);
+  const older = h('button', { class: 'chat-older press tap', type: 'button', testid: 'older', hidden: true, on: { click: () => loadOlder(false) } });
   const list = h('div', { class: 'chat-list' });
   const body = h('div', { class: 'chat-body' }, older, list);
   const scroller = h('div', { class: 'chat-scroll' }, body);
-  const empty = h('div', { class: 'chat-empty' });
-  const latest = h('button', { class: 'btn chat-latest', type: 'button', testid: 'chat-latest', on: { click: toLatest } });
+  const screen = h('div', { class: 'chat-screen' });
+  const latestText = h('span', {});
+  const latest = h('button', { class: 'chat-latest press tap', type: 'button', testid: 'chat-latest', hidden: true, on: { click: toLatest } }, icon('arrow-down'), latestText);
   const live = h('p', { class: 'sr-only chat-live', role: 'status', 'aria-live': 'polite' });
-  root.replaceChildren(h('div', { class: 'chat' }, banner, h('div', { class: 'chat-stage' }, scroller, empty, latest)), live);
+  root.replaceChildren(h('div', { class: 'chat' }, failure, h('div', { class: 'chat-stage' }, scroller, screen, latest)), live);
 
-  /** 메시지 id → 줄 */
-  let rows = new Map();
+  const calm = window.matchMedia('(prefers-reduced-motion: reduce)');
+  /** 주제 id → 읽던 줄 {id, seq, offset}. 맨 아래에 있던 주제는 없다. 메모리에만 둔다. */
+  const places = new Map();
+
   let topicId = null;
+  let entries = new Map();   // 메시지 id → {row, message}
+  let shown = [];            // 그린 줄. 화면 순서와 같다
+  let low = null;            // 그린 범위의 첫 순번과 마지막 순번. 끝까지 그렸으면 high는 Infinity
+  let high = Infinity;
+  let drawn = NONE;          // 마지막으로 그린 chat.items
+  let hasMoreAbove = false;  // 받아 두었지만 아직 붙이지 않은 앞의 글이 있다
+  let fillFrame = 0;
   let loaded = false;        // 이 주제의 첫 페이지를 그렸는가
   let lastSeq = -1;
   let stick = true;          // 맨 아래를 따라가는가
+  let anchor = null;         // 따라가지 않을 때 지키는 줄 {id, seq, offset}
+  let lastTop = 0;           // 마지막으로 알거나 정한 스크롤 자리
+  let hasArrival = false;    // 끝에 새 줄이 붙었다. 다음 자리 맞추기에서 위의 글을 밀어 올린다
   let unseen = false;
-  let lastTop = 0;
   let touching = false;
+  let sliding = null;                      // 새 줄만큼 목록을 밀어 올리는 움직임
+  let settling = null;       // 관성이 끝나기를 기다리는 타이머
+  let isFocusing = false;
   let olderRequest = null;   // 진행 중인 이전 글 요청(주제가 바뀌면 버린다)
   let autoCursor = null;     // 자동으로 이미 불러 본 위치. 실패해도 같은 요청을 되풀이하지 않는다
-  let emptyKey = null;
-  let bannerKey = null;
+  let olderFailed = false;
+  let retrying = false;
+  let reply = null;          // 끝난 마지막 답의 줄. 보이면 본 것으로 표시한다
+  let isReplyVisible = false;
+  let pressedChip = null;
   let opener = null;         // 결과물을 연 칩. 보기를 닫으면 초점을 돌려준다
-
-  function openArtifact(chip, button) {
-    opener = button;
-    session.openArtifact(chip);
-  }
+  let screenKey = '';
+  let olderKey = '';
+  const rowsChanged = watch();
+  const stateChanged = watch();
 
   function render() {
     const state = store.get();
-    if (opener && !state.artifact) {
-      opener.focus({ preventScroll: true });
-      opener = null;
-    }
-    // 스크롤 알림보다 그리기가 먼저 올 수 있어 움직인 자리를 먼저 읽는다.
-    if (state.topicId !== topicId) reset(state.topicId); else readPosition();
+    const isNewTopic = state.topicId !== topicId;
+    if (!stateChanged(state.topicId, state.chat, state.projects, state.projectId, state.photos, state.ratings, state.deliveries,
+      state.focusPending, state.head, state.stream, state.topics, state.artifact, state.unread, state.sheet, state.confirm, state.expired, retrying)
+      && !fillFrame && !hasMoreAbove) return;
+    cancelAnimationFrame(fillFrame);
+    fillFrame = 0;
+    returnFocus(state.artifact);
+    if (isNewTopic) reset(state.topicId);
+    // '확인 필요'에서 열면 카드는 목록 밖에 있으므로 맨 아래로만 내린다. 첫 카드로 옮기는 일은 approvals.js가 한다.
+    const isFocused = topicId !== null && state.focusPending === topicId;
+    if (isFocused && !isFocusing) { pin(); placeLater(); }
+    isFocusing = isFocused;
+
     // 주제를 막 바꾼 순간에는 chat이 아직 이전 주제의 것일 수 있다.
     const chat = topicId !== null && state.chat.topicId === topicId ? state.chat : null;
-    const items = chat ? chat.items : [];
-    const anchor = stick ? null : findAnchor();
-
-    const grown = renderRows(items, state);
-    older.hidden = !chat?.before || items.length === 0;
-    older.disabled = Boolean(chat?.loadingOlder);
-    older.textContent = chat?.loadingOlder ? '불러오는 중…' : '이전 글 보기';
-    renderEmpty(state, chat);
-    renderBanner(chat && items.length > 0 ? chat.error : null);
-
-    if (stick) follow();
-    else {
-      if (anchor) scroller.scrollTop += anchor.node.getBoundingClientRect().top - anchor.top;
-      if (grown) unseen = true;
-    }
-    lastTop = scroller.scrollTop;
+    const items = chat ? chat.items : NONE;
+    if (rowsChanged(topicId, items, state.projects, state.projectId, state.photos, state.ratings, state.deliveries)
+      || hasMoreAbove || high !== Infinity) renderRows(items, state, chat);
+    renderOlder(chat);
+    renderFailure(chat ? chat.error : null);
+    renderScreen(screenOf(state, chat));
     showLatest();
-    autoOlder();
+    markSeen();
   }
 
   function reset(next) {
     topicId = next;
-    rows = new Map();
+    for (const { row } of entries.values()) row.destroy();
+    entries = new Map();
     list.replaceChildren();
     live.textContent = '';
-    loaded = false; lastSeq = -1; stick = true; unseen = false; olderRequest = null; autoCursor = null;
+    shown = []; low = null; high = Infinity; hasMoreAbove = false; loaded = false; lastSeq = -1;
+    hasArrival = false; unseen = false; olderRequest = null; autoCursor = null; olderFailed = false;
+    anchor = places.get(next) || null;
+    stick = anchor === null;
+    placeLater();
   }
 
-  /** 줄을 맞춘다. 끝에 새 글이 붙었거나 마지막 글이 바뀌었으면 true. */
-  function renderRows(items, state) {
+  // ── 줄 ──
+
+  function renderRows(items, state, chat) {
     const visible = items.filter((message) => !isSilent(message));
-    const seen = new Set(visible.map((message) => message.id));
-    for (const [id, row] of rows) if (!seen.has(id)) { row.node.remove(); rows.delete(id); }
+    const range = extend(visible);
+    const kept = new Set(range.map((message) => message.id));
+    for (const [id, { row }] of entries) {
+      if (kept.has(id)) continue;
+      row.destroy();
+      row.node.remove();
+      entries.delete(id);
+    }
 
     const lastId = items.at(-1)?.id;
-    let grown = false;
     let cursor = list.firstChild;
-    for (const message of visible) {
-      let row = rows.get(message.id);
-      const before = row?.message;
-      if (!row) { row = createRow(message, openArtifact); rows.set(message.id, row); }
-      const changed = before !== message;
-      row.update(message, { projects: state.projects, projectId: state.projectId, isLast: message.id === lastId });
+    shown = range.map((message) => {
+      let entry = entries.get(message.id);
+      const before = entry?.message;
+      if (!entry) { entry = { row: createRow(message, deps), message: null }; entries.set(message.id, entry); }
+      const { row } = entry;
+      const hadText = row.pieces.length > 0;
+      entry.message = message;
+      row.update(message, contextOf(message, state, message.id === lastId));
       if (row.node === cursor) cursor = cursor.nextSibling;
       else list.insertBefore(row.node, cursor);
+      if (loaded && before !== message) arrive(entry, before, { hadText, isLast: message.id === lastId, state });
+      return entry;
+    });
 
-      if (loaded && changed) {
-        const isNew = !before && message.seq > lastSeq;
-        if (isNew && message.author_kind === 'user' && !message.route) stick = true;
-        if (isNew || (before && message.id === lastId)) grown = true;
-        if (message.author_kind === 'agent' && message.state === 'completed' && message.text && (isNew || before?.state === 'streaming')) {
-          const said = row.pieces.map(({ text, chip }) => (chip ? `${chip.title}, ${artifactDetail(chip)}` : text)).join('\n');
-          live.textContent = `${nameOf(message.author_profile, state)}: ${said.slice(0, ANNOUNCE_CHARS)}`;
-        }
-      }
-    }
     if (items.length) { loaded = true; lastSeq = Math.max(lastSeq, items.at(-1).seq); }
-    else if (state.chat.topicId === topicId && !state.chat.loading) loaded = true;
-    return grown;
+    else if (chat && !chat.loading) loaded = true;
+    // 아래를 다 그리기 전에는 마지막 답이 어느 것인지 모른다.
+    watchReply(high === Infinity ? shown.findLast(({ message }) => isReply(message))?.row.node ?? null : null);
+    drawn = items;
   }
 
-  function renderEmpty(state, chat) {
-    let key = '';
-    if (topicId === null) key = state.projectId === null ? 'project' : 'topic';
-    else if (list.firstChild) key = '';
-    else if (!chat || chat.loading) key = 'loading';
-    else if (chat.error) key = `error:${errorText(chat.error)}`;
-    else key = 'none';
-    if (key === emptyKey) return;
-    emptyKey = key;
-    empty.hidden = key === '';
-    empty.replaceChildren();
-    if (key === 'project' || key === 'topic') {
-      empty.append(h('p', {}, key === 'project' ? '프로젝트와 주제를 고르면 대화가 보여요.' : '주제를 고르면 대화가 보여요.'),
-        h('button', { class: 'btn', type: 'button', on: { click: () => session.openList() } }, '주제 고르기'));
-    } else if (key === 'loading') empty.append(h('p', { role: 'status' }, '대화를 불러오는 중…'));
-    else if (key === 'none') empty.append(h('p', {}, '아직 글이 없어요. 아래에서 첫 글을 보내 보세요.'));
-    else if (key) empty.append(h('p', { class: 'error-text', role: 'alert' }, errorText(chat.error)), reloadButton());
-  }
-
-  function renderBanner(error) {
-    const key = error ? errorText(error) : '';
-    if (key === bannerKey) return;
-    bannerKey = key;
-    banner.hidden = !key;
-    banner.replaceChildren(...(key ? [h('p', { class: 'error-text', role: 'alert' }, key), reloadButton()] : []));
-  }
-
-  function reloadButton() {
-    return h('button', { class: 'btn', type: 'button', testid: 'chat-reload', on: { click: () => session.reload() } }, '다시 읽기');
-  }
-
-  // ── 스크롤 ──
-
-  const distance = () => scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
-
-  /** 손가락이 닿아 있는 동안에는 끌어내리지 않는다(글 조각이 이어질 때 위로 올릴 수 있게). */
-  function follow() {
-    if (touching) return;
-    scroller.scrollTop = scroller.scrollHeight;
-    lastTop = scroller.scrollTop;
-    unseen = false;
-  }
-
-  function toLatest() {
-    stick = true;
-    follow();
-    showLatest();
-  }
-
-  function showLatest() {
-    latest.hidden = stick || !list.firstChild;
-    latest.textContent = unseen ? '새 글 ↓' : '맨 아래로 ↓';
-  }
-
-  /** 보이는 첫 줄. 사파리에는 overflow-anchor가 없어 앞에 글이 붙으면 직접 되돌린다. */
-  function findAnchor() {
-    const top = scroller.getBoundingClientRect().top;
-    for (const node of list.children) {
-      const rect = node.getBoundingClientRect();
-      if (rect.bottom > top) return { node, top: rect.top };
+  /** 그릴 범위. 보는 자리부터 그리고 나머지는 프레임마다 나눠 붙인다. */
+  function extend(visible) {
+    const count = visible.length;
+    // 움직이는 중에 앞을 늘리고 자리를 고치면 사파리가 관성을 끊는다. 멈춘 뒤에 붙인다.
+    const isMoving = touching || settling !== null;
+    let start = count;
+    let end = count;
+    if (low === null) {
+      if (!stick) end = nearest(visible, anchor.seq) + FIRST_ROWS;
+      start = stick ? count - FIRST_ROWS : end - FIRST_ROWS - STEP_ROWS;
+    } else {
+      const first = visible.findIndex(({ seq }) => seq >= low);
+      if (first >= 0) start = first;
+      if (!isMoving) start -= STEP_ROWS;
+      // 아래에 붙는 글은 보는 자리를 밀지 않는다.
+      end = visible.findLastIndex(({ seq }) => seq <= high) + 1 + STEP_ROWS;
     }
-    return null;
+    start = Math.max(0, start);
+    end = Math.min(count, end);
+    hasMoreAbove = start > 0;
+    low = visible[start]?.seq ?? null;
+    high = end === count ? Infinity : visible[end - 1].seq;
+    if (high !== Infinity || (hasMoreAbove && !isMoving)) renderNext();
+    return visible.slice(start, end);
   }
 
-  /** 키보드나 글 조각으로 높이만 바뀐 때는 따라가기를 풀지 않는다. 위로 움직였을 때만 푼다. */
-  function readPosition() {
-    const top = scroller.scrollTop;
-    if (distance() <= NEAR_BOTTOM) { stick = true; unseen = false; } else if (top < lastTop) stick = false;
-    lastTop = top;
+  function renderNext() {
+    fillFrame ||= requestAnimationFrame(render);
   }
 
+  /** 끝에 새로 붙었거나 바뀐 글: 따라갈지 정하고, 나타나는 움직임을 걸고, 화면 낭독기에 알린다. */
+  function arrive({ row, message }, before, { hadText, isLast, state }) {
+    const isMine = message.author_kind === 'user';
+    const isNew = !before && message.seq > lastSeq;
+    if (isNew && isMine && !message.route) pin();
+    if (isNew) hasArrival = true;
+    if ((isNew || (before && isLast)) && !stick) unseen = true;
+    if (isNew || (before && !hadText && row.pieces.length > 0)) enter(row.node, isMine);
+    if (!isMine && message.state === 'completed' && message.text && (isNew || before?.state === 'streaming')) {
+      const said = row.pieces.map(({ text, chip }) => (chip ? `${chip.title}, ${artifactDetail(chip)}` : text)).join('\n');
+      live.textContent = `${nameOf(message.author_profile, state)}: ${said.slice(0, ANNOUNCE_CHARS)}`;
+    }
+  }
+
+  /** 맥 BubbleEntrance와 같은 값. 내 글은 줄 전체가, 직원 글은 말풍선만 움직인다. */
+  function enter(node, isMine) {
+    if (calm.matches) return;
+    const from = isMine ? 'translateY(16px) scaleX(1.12)' : 'translateY(10px)';
+    const target = isMine ? node : node.querySelector('[data-testid="message-text"]');
+    target?.animate([{ transform: from, transformOrigin: '100% 100%', opacity: 0 }, { transform: 'none', transformOrigin: '100% 100%', opacity: 1 }], ENTER);
+  }
+
+  function renderOlder(chat) {
+    older.hidden = shown.length === 0 || !(chat?.before || hasMoreAbove);
+    const isLoading = Boolean(chat?.loadingOlder) || hasMoreAbove;
+    const key = isLoading ? 'loading' : 'ready';
+    if (key === olderKey) return;
+    olderKey = key;
+    older.disabled = isLoading;
+    older.replaceChildren(...(isLoading ? [spinner(), '불러오는 중…'] : ['이전 글 보기']));
+  }
+
+  // ── 상태 화면 ──
+
+  function renderFailure(error) {
+    failure.hidden = !error;
+    failureRetry.disabled = retrying;
+    if (!error) { olderFailed = false; return; }
+    const text = `대화를 불러오지 못했어요 · ${errorText(error)}`;
+    if (failureText.textContent !== text) failureText.textContent = text;
+  }
+
+  /** 줄이 없을 때 그 자리에 보일 것. */
+  function screenOf(state, chat) {
+    if (topicId !== null) {
+      if (shown.length) return '';
+      if (!chat || chat.loading) return 'reading';
+      return chat.error ? '' : 'none';
+    }
+    const { projectId, head, stream, topics } = state;
+    const isHead = projectId === null || projectId === head.projectId;
+    if (retrying) return isHead ? 'loading' : 'reading';
+    if (projectId !== null && !topics.loading && !topics.error) return 'topic';
+    if (stream === 'reconnecting') return 'offline';
+    if (projectId !== null && topics.error) return isHead ? 'error' : 'topics';
+    if (projectId === null && (head.state === 'missing' || head.state === 'error')) return head.state;
+    return isHead ? 'loading' : 'reading';
+  }
+
+  function renderScreen(key) {
+    if (key === screenKey) return;
+    screenKey = key;
+    if (key === '') screen.replaceChildren();
+    else if (key === 'reading') screen.replaceChildren(h('p', { class: 'chat-reading', role: 'status' }, spinner(), '대화를 불러오는 중…'));
+    else if (key === 'none') screen.replaceChildren(h('p', { class: 'chat-none', testid: 'chat-empty' }, '아직 대화가 없어요. 아래에서 첫 메시지를 보내 보세요.'));
+    else if (key === 'topic') {
+      screen.replaceChildren(h('div', { class: 'chat-card', testid: 'chat-empty' }, icon('airplane'),
+        h('p', { class: 'chat-dim' }, '주제를 고르거나 새 주제를 만드세요'),
+        h('button', { class: 'btn press', type: 'button', on: { click: () => ui.open('topics') } }, '주제 고르기')));
+    } else {
+      const isTopics = key === 'topics';
+      const state = isTopics ? 'error' : key;
+      const { glyph, text, hint, action } = CONNECT[state];
+      screen.replaceChildren(h('div', { class: 'chat-card', testid: 'chat-connect', data: { state }, role: state === 'loading' ? 'status' : 'alert' }, glyph(),
+        h('p', {}, isTopics ? `주제를 불러오지 못했어요 · ${errorText(store.get().topics.error)}` : text), hint && h('p', { class: 'chat-dim' }, hint),
+        action && h('button', { class: 'btn press', type: 'button', testid: 'chat-connect-retry', on: { click: retry } }, action)));
+    }
+  }
+
+  async function retry() {
+    if (retrying) return;
+    retrying = true;
+    render();
+    try {
+      await (olderFailed ? loadOlder(false) : session.reload());
+    } finally {
+      retrying = false;
+      render();
+    }
+  }
+
+  // ── 자리 ──
+
+  /** 배치가 끝난 뒤에 불리므로 여기서 위치를 읽어도 배치를 다시 계산하지 않는다. */
+  function place() {
+    const before = lastTop;
+    lastTop = scroller.scrollTop;
+    if (!stick) {
+      const node = anchorNode();
+      if (node) moveTo(topIn(node) - (entries.has(anchor.id) ? anchor.offset : 0));
+    } else if (!touching) {
+      // 손가락이 닿아 있는 동안에는 끌어내리지 않는다(답이 이어질 때 위로 올릴 수 있게).
+      moveTo(scroller.scrollHeight - scroller.clientHeight);
+      if (hasArrival) push(lastTop - before);
+      unseen = false;
+    }
+    if (!touching) hasArrival = false;
+    autoOlder();
+  }
+
+  function moveTo(top) {
+    if (Math.abs(top - lastTop) < 0.5) return;
+    scroller.scrollTop = top;
+    lastTop = scroller.scrollTop;
+  }
+
+  /** 다시 지켜보기 시작하면 크기가 그대로여도 이번 배치 뒤에 한 번 불린다. */
+  function placeLater() {
+    resize.unobserve(body);
+    resize.observe(body);
+  }
+
+  /** 새 줄만큼 내려간 거리를 되돌려 그린 뒤 제자리로 밀어 올린다. */
+  function push(distance) {
+    if (distance <= 0 || calm.matches) return;
+    sliding = list.animate([{ transform: `translateY(${Math.min(distance, PUSH_PX)}px)` }, { transform: 'none' }], ENTER);
+  }
+
+  /** 스크롤 내용 안에서의 위치. 밀어 올리는 움직임이 걸려 있어도 제자리로 읽힌다. */
+  const topIn = (node) => list.offsetTop + node.getBoundingClientRect().top - list.getBoundingClientRect().top;
+
+  function anchorNode() {
+    if (!anchor || !shown.length) return null;
+    return (entries.get(anchor.id) || shown[nearest(shown.map(({ message }) => message), anchor.seq)]).row.node;
+  }
+
+  /** 보이는 첫 줄을 기억한다. 반씩 좁혀 찾아 긴 목록에서도 몇 줄만 읽는다. */
+  function remember() {
+    let from = 0;
+    let to = shown.length - 1;
+    while (from < to) {
+      const middle = (from + to) >> 1;
+      const { node } = shown[middle].row;
+      if (topIn(node) + node.offsetHeight > lastTop) to = middle; else from = middle + 1;
+    }
+    const entry = shown[from];
+    if (!entry) return;
+    anchor = { id: entry.message.id, seq: entry.message.seq, offset: topIn(entry.row.node) - lastTop };
+    places.set(topicId, anchor);
+  }
+
+  function pin() {
+    stick = true;
+    anchor = null;
+    places.delete(topicId);
+  }
+
+  /** 브라우저는 scroll을 프레임마다 한 번, 배치가 끝난 상태에서 부른다. */
   function onScroll() {
-    readPosition();
+    const top = scroller.scrollTop;
+    if (Math.abs(top - lastTop) < 1) return; // place()가 옮긴 자리. 사파리는 소수점 아래를 다르게 돌려주기도 한다
+    const isUp = top < lastTop;
+    lastTop = top;
+    const distance = scroller.scrollHeight - scroller.clientHeight - top;
+    if (distance <= (isUp ? LEAVE_PX : ARRIVE_PX)) { pin(); unseen = false; } else if (isUp) stick = false;
+    if (!stick) remember();
+    clearTimeout(settling);
+    settling = setTimeout(settle, SETTLE_MS);
     showLatest();
     autoOlder();
   }
 
-  function onTouch(event) {
-    touching = event.touches.length > 0;
-    if (!touching && stick) follow();
+  function settle() {
+    clearTimeout(settling);
+    settling = null;
+    if (hasMoreAbove && !touching) renderNext();
   }
 
-  function autoOlder() { if (scroller.scrollTop <= NEAR_TOP) loadOlder(true); }
+  function onTouch(event) {
+    touching = event.targetTouches.length > 0;
+    // 누른 글이 다시 그려져 빠지면 손을 뗀 소식이 목록까지 올라오지 않는다. 누른 그 노드에서 듣는다.
+    const listen = touching ? 'addEventListener' : 'removeEventListener';
+    for (const name of ['touchend', 'touchcancel']) event.target[listen](name, onTouch, { passive: true });
+    // 미끄러지는 중에 누르면 멈춘다. 그대로 두면 누른 버튼이 손가락 밑에서 빠져나가 누름이 사라진다.
+    if (touching && sliding?.playState === 'running') sliding.pause();
+    else if (!touching && sliding?.playState === 'paused') sliding.play();
+    if (touching) return;
+    // 닿아 있는 동안 늘어난 만큼은 다음 배치 뒤에 따라간다. 그 앞에 마지막 스크롤 소식이 먼저 온다.
+    if (stick) placeLater();
+    if (hasMoreAbove && settling === null) renderNext();
+  }
+
+  function toLatest() {
+    pin();
+    place();
+    showLatest();
+  }
+
+  function showLatest() {
+    latest.hidden = stick || !shown.length;
+    const text = unseen ? '새 글' : '최신 메시지로 이동';
+    if (latestText.textContent !== text) latestText.textContent = text;
+  }
+
+  // ── 이전 글 ──
+
+  function autoOlder() {
+    // 방금 읽은 글을 붙이기 전의 자리로 그 앞쪽까지 읽지 않는다.
+    if (shown.length && !hasMoreAbove && lastTop <= PRELOAD_PX && drawn === store.get().chat.items) loadOlder(true);
+  }
 
   function loadOlder(auto) {
     const { chat } = store.get();
-    if (topicId === null || chat.topicId !== topicId || !chat.before || !chat.items.length) return;
-    if (chat.loading || chat.loadingOlder || olderRequest) return;
-    if (auto && (chat.error || autoCursor === chat.before)) return;
+    if (topicId === null || chat.topicId !== topicId || !chat.before || !chat.items.length) return undefined;
+    if (chat.loading || chat.loadingOlder || olderRequest) return undefined;
+    if (auto && (chat.error || autoCursor === chat.before)) return undefined;
     autoCursor = chat.before;
     const request = {};
     olderRequest = request;
     const done = () => {
       if (olderRequest !== request) return;
       olderRequest = null;
-      autoOlder();
+      olderFailed = Boolean(store.get().chat.error);
+      placeLater(); // 읽은 글이 모두 숨은 글이면 높이가 그대로라 저절로 이어지지 않는다
     };
-    Promise.resolve(session.loadOlder()).then(done, done);
+    return Promise.resolve(session.loadOlder()).then(done, done);
   }
 
-  scroller.addEventListener('scroll', onScroll, { passive: true });
-  for (const name of ['touchstart', 'touchend', 'touchcancel']) scroller.addEventListener(name, onTouch, { passive: true });
-  const resize = new ResizeObserver(() => { if (stick) follow(); });
+  // ── 본 것으로 표시 ──
+
+  function watchReply(node) {
+    if (node === reply) return;
+    if (reply) sight.unobserve(reply);
+    reply = node;
+    isReplyVisible = false;
+    if (reply) sight.observe(reply);
+  }
+
+  /** 맥처럼 끝난 답이 실제로 보일 때만이다. 다른 창에 덮였거나 앱이 뒤에 있으면 아니다. */
+  function markSeen() {
+    const { unread, sheet, confirm, artifact, expired } = store.get();
+    if (!isReplyVisible || !unread[topicId] || sheet || confirm || artifact || expired || document.visibilityState !== 'visible') return;
+    session.markSeen(topicId);
+  }
+
+  function returnFocus(artifact) {
+    if (artifact) { opener ??= pressedChip; return; }
+    if (opener?.isConnected) opener.focus({ preventScroll: true });
+    opener = null;
+  }
+
+  const resize = new ResizeObserver(place);
+  const sight = new IntersectionObserver((changes) => {
+    for (const { target, isIntersecting } of changes) if (target === reply) isReplyVisible = isIntersecting;
+    markSeen();
+  }, { root: scroller });
   resize.observe(scroller);
   resize.observe(body);
+  scroller.addEventListener('scroll', onScroll, { passive: true });
+  scroller.addEventListener('touchstart', onTouch, { passive: true });
+  list.addEventListener('click', (event) => { pressedChip = event.target.closest('[data-testid="artifact-chip"]'); });
+  document.addEventListener('visibilitychange', markSeen);
+  const offForget = session.onForget(() => places.clear());
 
   render();
   const unsubscribe = store.subscribe(render);
   return () => {
     unsubscribe();
+    offForget();
     resize.disconnect();
+    sight.disconnect();
+    document.removeEventListener('visibilitychange', markSeen);
+    cancelAnimationFrame(fillFrame);
+    clearTimeout(settling);
     olderRequest = {};
+    for (const { row } of entries.values()) row.destroy();
     root.replaceChildren();
   };
 }
 
-/** 맥 앱처럼 "답할 것 없음" 표시만 있는 직원 답은 보이지 않는다. 실패한 답은 숨기지 않는다. */
-function isSilent(message) {
-  return message.author_kind === 'agent' && !message.card && message.state !== 'failed' && message.text.length <= 64
-    && SILENT_REPLIES.includes(message.text.trim().toLowerCase());
+function spinner() {
+  return h('span', { class: 'chat-spinner', 'aria-hidden': 'true' });
+}
+
+/** 넘긴 값 가운데 하나라도 지난번과 다르면 참인 함수를 만든다. */
+function watch() {
+  let last = NONE;
+  return (...values) => {
+    const isChanged = last === NONE || values.some((value, index) => value !== last[index]);
+    last = values;
+    return isChanged;
+  };
+}
+
+/** 순번이 가장 가까운 글의 자리. 읽던 글이 지워졌거나 아직 읽지 않은 쪽에 있을 때 쓴다. */
+function nearest(messages, seq) {
+  let best = 0;
+  messages.forEach((message, index) => { if (Math.abs(message.seq - seq) < Math.abs(messages[best].seq - seq)) best = index; });
+  return best;
+}
+
+/** 줄이 쓰는 값. 바뀐 줄만 다시 그리도록 상태의 참조나 참·거짓만 넘긴다. */
+function contextOf(message, { projects, projectId, photos, ratings, deliveries }, isLast) {
+  const { id, delivery_id: deliveryId } = message;
+  return {
+    projects, projectId, isLast,
+    photo: photos[message.author_profile] ?? null,
+    rating: ratings[id] ?? null,
+    deliveries: deliveries[id] ?? NONE,
+    retryable: message.author_kind === 'agent' && message.state === 'failed' && Boolean(deliveryId) && !message.follow_up,
+  };
 }
 
 function nameOf(profile, { projects, projectId }) {
@@ -241,93 +502,4 @@ function nameOf(profile, { projects, projectId }) {
     if (member) return member.display_name || profile;
   }
   return profile || '직원';
-}
-
-/** 본문의 조각. 내 글은 결과물 모양이 있어도 글로 둔다. */
-function piecesOf(message) {
-  const text = message.text || message.card?.markdown || '';
-  if (!text) return [];
-  return message.author_kind === 'user' ? [{ text }] : chatPieces(text, message.artifacts, message.state === 'streaming');
-}
-
-function createRow(first, openArtifact) {
-  const mine = first.author_kind === 'user';
-  const node = h('article', { class: `chat-row ${mine ? 'chat-row-user' : 'chat-row-agent'}`, testid: 'message', data: { messageId: first.id } });
-  const slots = {};
-  for (const name of ['head', 'text', 'extra', 'state']) {
-    slots[name] = { node: h('div', { class: `chat-slot chat-slot-${name}` }), key: null };
-    node.append(slots[name].node);
-  }
-  /** key가 같으면 그대로 둔다. 진행 표시의 움직임과 선택한 글자가 글 조각마다 끊기지 않는다. */
-  const fill = (name, key, build) => {
-    const slot = slots[name];
-    const next = JSON.stringify(key);
-    if (slot.key === next) return;
-    slot.key = next;
-    slot.node.replaceChildren(...[build()].flat().filter(Boolean));
-  };
-  const row = { node, message: null, pieces: [], update };
-  let projects = null;
-  let wasLast = null;
-
-  function update(message, context) {
-    if (row.message === message && projects === context.projects && wasLast === context.isLast) return;
-    if (row.message !== message) row.pieces = piecesOf(message);
-    row.message = message;
-    projects = context.projects;
-    wasLast = context.isLast;
-    node.dataset.state = message.state;
-
-    const time = shortTime(message.created_at);
-    if (mine) {
-      const byHead = message.route?.authored === 'head';
-      const receivers = receiverText(message, context);
-      fill('head', [byHead], () => (byHead ? h('span', { class: 'chat-badge chat-badge-head' }, '헤드가 쓴 글') : h('span', { class: 'sr-only' }, '내가 쓴 글')));
-      fill('extra', [message.attachments, time, receivers], () => [
-        ...attachmentLines(message), h('p', { class: 'chat-meta' }, [receivers, time].filter(Boolean).join(' · '))]);
-    } else {
-      const name = nameOf(message.author_profile, context);
-      const handOff = context.isLast && Boolean(message.card?.next?.length);
-      const delegations = (message.delegations || []).map((item) => (
-        `→ ${nameOf(item.profile, context)} · ${[item.flight_code, item.title].filter(Boolean).join(' ')}`));
-      fill('head', [name, time, message.cleared], () => [
-        h('span', { class: 'chat-name' }, name), h('time', { class: 'chat-meta', datetime: message.created_at }, time),
-        message.cleared && h('span', { class: 'chat-badge chat-badge-cleared', title: '허락한 일' }, 'CLEARED')]);
-      fill('extra', [message.attachments, handOff, delegations], () => [
-        ...attachmentLines(message),
-        ...delegations.map((line) => h('p', { class: 'chat-delegation' }, line)),
-        handOff && h('p', { class: 'chat-card-guide' }, '승인·거절은 맥 앱에서 해 주세요')]);
-    }
-
-    // 조각으로 견주므로 만드는 중인 결과물의 안쪽 글이 늘어나는 동안에는 다시 그리지 않는다.
-    fill('text', row.pieces, () => {
-      if (!row.pieces.length) return null;
-      const isLong = row.pieces.reduce((total, { text = '' }) => total + text.length, 0) >= LIMITS.renderPlainChars;
-      return h('div', { class: `chat-bubble md${mine ? ' md-on-dark' : ''}`, testid: 'message-text' },
-        row.pieces.map(({ text, chip }) => (chip ? artifactChip(chip, openArtifact) : renderMarkdown(text, isLong))));
-    });
-
-    const line = stateLine(message);
-    fill('state', [message.state, line], () => line && h('p', {
-      class: `chat-state chat-state-${message.state}`, testid: 'message-state', data: { state: message.state },
-    }, message.state === 'streaming' && h('span', { class: 'chat-progress', 'aria-hidden': 'true' }, h('i'), h('i'), h('i')), h('span', {}, line)));
-  }
-  return row;
-}
-
-function stateLine(message) {
-  if (message.state === 'streaming') return message.activities?.at(-1)?.label || '답을 쓰고 있어요';
-  if (message.state === 'failed') return ['답하지 못했어요', message.error?.message].filter(Boolean).join(' · ');
-  return message.state === 'cancelled' ? '중단했어요' : '';
-}
-
-function attachmentLines(message) {
-  return (message.attachments || []).map((item) => h('p', { class: 'chat-attachment' }, `첨부 · ${item.name}`));
-}
-
-/** 직원이 한 명뿐이면 누구에게 갔는지 적지 않는다. */
-function receiverText(message, context) {
-  const members = context.projects.find((project) => project.id === context.projectId)?.members || [];
-  if (members.length === 1 || !message.recipients?.length) return '';
-  return `${message.recipients.map((profile) => nameOf(profile, context)).join(', ')}에게`;
 }

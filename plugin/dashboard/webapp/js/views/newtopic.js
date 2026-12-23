@@ -1,0 +1,199 @@
+// 새 주제 카드 "무엇을 할까요?"(맥 TopicStartCardView). 입력칸은 한 번만 만든다(다시 만들면 한글 조합이 깨진다).
+import { LIMITS, errorText } from '../contract.js';
+import { h, icon } from '../dom.js';
+import { countChars, draftKey, hasContent, headWarning, isEditable, isSendable, recipientOf } from '../newtopic.js';
+import { mountStrip } from './attachments.js';
+import { createMenu } from './menu.js';
+
+const REASON = Object.freeze({ mentioned: '멘션', lead: '프로젝트 담당', unknown: '멤버가 아님', none: '받는 직원 없음' });
+const UNKNOWN_TEXT = '결과를 확인하지 못했어요';
+const EXPIRED_TEXT = '시간이 지나 다시 보낼 수 없어요. 주제 목록에서 주제가 만들어졌는지 확인해 주세요';
+
+const namesOf = (members) => members.map((member) => member.display_name || member.profile).join(', ');
+
+function noticeOf(start, text, projectId) {
+  if (projectId === null) return '프로젝트를 먼저 골라 주세요';
+  if (start?.state === 'unknown') return UNKNOWN_TEXT;
+  if (start?.state === 'expired') return EXPIRED_TEXT;
+  const count = countChars(text.trim());
+  if (count > LIMITS.sendTextChars) {
+    return `${LIMITS.sendTextChars.toLocaleString('ko')}자까지 보낼 수 있어요. 지금 ${count.toLocaleString('ko')}자예요.`;
+  }
+  return start?.state === 'failed' ? errorText(start.error) : '';
+}
+
+function setText(node, text) {
+  if (node.textContent !== text) node.textContent = text;
+}
+
+function mount(body, { projectId }, deps) {
+  const { store, session, starts, attach } = deps;
+  const key = draftKey(projectId);
+  const { head, drafts } = store.get();
+  const owner = head.projectId === projectId ? head.profile : null; // 쓰는 사이 헤드가 바뀌었는지 보는 기준
+  let composing = false;
+  let caret = 0;
+  let shown = [];
+
+  const editable = () => isEditable(store.get(), projectId);
+  const project = () => store.get().projects.find((item) => item.id === projectId);
+
+  const warning = h('p', { class: 'newtopic-line error-text', role: 'status', hidden: true });
+  const recipient = h('p', { class: 'sr-only', testid: 'newtopic-recipient', role: 'status' });
+  const chips = h('div', { class: 'newtopic-strip' });
+  const input = h('textarea', {
+    class: 'newtopic-input', testid: 'newtopic-input', rows: 1, 'aria-label': '할 일 입력', enterkeyhint: 'enter',
+    value: drafts[key]?.text || '',
+  });
+  const field = h('div', { class: 'newtopic-field', data: { text: input.value } }, input);
+  const notice = h('p', { class: 'newtopic-line error-text', testid: 'newtopic-notice', role: 'status', hidden: true });
+  const attachButton = h('button', { class: 'newtopic-attach press tap', type: 'button', testid: 'newtopic-attach', 'aria-label': '파일 첨부' }, icon('plus'));
+  const spinner = h('span', { class: 'newtopic-spinner', role: 'status', hidden: true }, h('span', { class: 'sr-only' }, '보내는 중…'));
+  const cancelButton = h('button', { class: 'btn', type: 'button', testid: 'newtopic-cancel' }, '취소');
+  const sendButton = h('button', { class: 'btn btn-primary', type: 'button', testid: 'newtopic-send' }, '보내기');
+  const retryButton = h('button', { class: 'btn btn-primary', type: 'button', testid: 'newtopic-retry', hidden: true }, '다시 보내기');
+  const actions = h('div', { class: 'newtopic-actions' }, attachButton, spinner, cancelButton, sendButton, retryButton);
+  const card = h('div', { class: 'newtopic', testid: 'newtopic' },
+    warning, h('h2', { class: 'newtopic-title' }, '무엇을 할까요?'), recipient, h('div', {}, chips, field), notice, actions);
+  body.append(card);
+
+  const strip = mountStrip(chips, deps, () => key);
+  const menu = createMenu(field, {
+    read() {
+      const { members } = recipientOf(input.value, project());
+      return {
+        text: input.value, caret: input.selectionStart, members: project()?.members || [], skills: [],
+        topicId: null, profile: members[0]?.profile ?? null, commands: false,
+      };
+    },
+    replace([start, end], text) {
+      if (!editable()) return;
+      commitComposition();
+      input.setRangeText(text, start, end, 'end');
+      changed();
+    },
+    run() {},
+  });
+
+  /** 조합 중인 글자를 확정한다. 같은 동작 안에서 초점을 돌려줘 키보드는 닫히지 않는다. */
+  function commitComposition() {
+    if (!composing) return;
+    input.blur();
+    input.focus({ preventScroll: true });
+    composing = false;
+  }
+
+  function changed() {
+    field.dataset.text = input.value;
+    session.setDraft(key, input.value ? { text: input.value, to: [] } : null);
+    render();
+    updateMenu();
+  }
+
+  function updateMenu() {
+    caret = input.selectionStart;
+    if (editable()) menu.update();
+  }
+
+  /** store의 알림은 한 프레임 늦다. 누른 순간의 상태로 막을지 정하고, 보낸 글은 곧바로 잠근다. */
+  function submit(button, send) {
+    commitComposition();
+    render();
+    if (button.disabled) return;
+    menu.close();
+    send(projectId);
+    render();
+  }
+
+  function render() {
+    const state = store.get();
+    const start = state.starts[projectId];
+    const now = [state.projects, state.head, state.drafts[key], state.uploads[key], start];
+    if (now.every((item, index) => item === shown[index])) return;
+    shown = now;
+
+    const canEdit = editable();
+    const text = input.value;
+    const { state: rule, members } = recipientOf(text, project());
+    const isBlocked = canEdit && !members.length;
+    const headChange = headWarning(state, projectId, owner);
+
+    setText(warning, headChange || '');
+    warning.hidden = !headChange;
+    chips.classList.toggle('newtopic-filled', Boolean(state.uploads[key]?.length));
+    recipient.className = isBlocked ? 'newtopic-recipient error-text' : 'sr-only';
+    recipient.dataset.profile = members.map((member) => member.profile).join(',');
+    setText(recipient, isBlocked ? REASON[rule] : `받는 직원 ${namesOf(members)}, ${REASON[rule]}`);
+    const placeholder = members.length ? `${namesOf(members)}에게 맡길 일이나 질문 · @직원` : '받을 직원이 없어요 · @직원으로 지정하세요';
+    if (input.placeholder !== placeholder) input.placeholder = placeholder;
+    const reason = noticeOf(start, text, projectId);
+    setText(notice, reason);
+    notice.hidden = !reason;
+
+    // 잠긴 글도 골라서 복사할 수 있게 disabled가 아니라 readOnly를 쓴다.
+    input.readOnly = !canEdit;
+    card.classList.toggle('newtopic-locked', ['unknown', 'expired'].includes(start?.state));
+    attachButton.disabled = !canEdit;
+    spinner.hidden = start?.state !== 'sending';
+    setText(cancelButton, start?.state === 'expired' ? '닫기' : '취소');
+    sendButton.disabled = !canEdit || !isSendable(text) || !members.length || headChange !== null || !attach.ready(key);
+    retryButton.disabled = start?.state !== 'unknown' || headChange !== null;
+    if (start?.state === 'sending') return; // 보내는 동안에는 누른 버튼을 그대로 둔다.
+    sendButton.hidden = !canEdit;
+    retryButton.hidden = start?.state !== 'unknown';
+  }
+
+  input.addEventListener('compositionstart', () => { composing = true; });
+  input.addEventListener('compositionend', () => { composing = false; });
+  input.addEventListener('input', changed);
+  input.addEventListener('keydown', (event) => {
+    if (event.isComposing || composing || event.keyCode === 229) return;
+    if (menu.handleKey(event)) event.preventDefault();
+    else if (event.key === 'Escape') {
+      event.preventDefault();
+      starts.cancel(projectId);
+    } else if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+      event.preventDefault();
+      if (!event.repeat) submit(sendButton, starts.start);
+    }
+  });
+  const moved = () => { if (input.selectionStart !== caret) updateMenu(); };
+  input.addEventListener('keyup', moved);
+  input.addEventListener('click', moved);
+  input.addEventListener('paste', (event) => {
+    const { files } = event.clipboardData;
+    // 글이 함께 있으면 글을 붙인다(맥과 같다).
+    if (!editable() || !files.length || event.clipboardData.getData('text/plain')) return;
+    event.preventDefault();
+    attach.add(key, [...files]);
+  });
+
+  attachButton.addEventListener('click', () => strip.pick());
+  cancelButton.addEventListener('click', () => starts.cancel(projectId));
+  sendButton.addEventListener('click', () => submit(sendButton, starts.start));
+  retryButton.addEventListener('click', () => submit(retryButton, starts.retry));
+  // 버튼을 눌러도 입력칸의 초점과 키보드를 유지한다.
+  const keepFocus = (event) => event.preventDefault();
+  actions.addEventListener('pointerdown', keepFocus);
+  actions.addEventListener('mousedown', keepFocus);
+
+  render();
+  if (editable()) input.focus({ preventScroll: true });
+  const unsubscribe = store.subscribe(render);
+  return () => {
+    unsubscribe();
+    menu.destroy();
+    strip.destroy();
+  };
+}
+
+export const sheets = {
+  newtopic: {
+    title: '무엇을 할까요?', kind: 'sheet', head: false, mount,
+    canClose: ({ store }, { projectId }) => !hasContent(store.get(), projectId),
+    /** 쓴 글이 있으면 바깥을 눌러도 아무 일이 없다(맥과 같다). 보내는 중에만 이유를 알린다. */
+    onBlocked({ store, ui }, { projectId }) {
+      if (store.get().starts[projectId]?.state === 'sending') ui.toast('아직 처리 중이에요. 끝나면 닫을 수 있어요.');
+    },
+  },
+};

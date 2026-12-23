@@ -1,0 +1,46 @@
+/* 대화 카드 머리와 주제 관리 창. 크기는 맥 ChatBoardingPass(라이트)와 FlapTiles의 값이다 */
+/* 버튼의 누르는 영역이 아래 대화 목록 위로 나오도록 한 층 올린다. 맥은 카드 테두리를 안쪽에 겹쳐 그리므로 여백 10·12에서 테두리 1을 뺀다 */
+.chathead { position: relative; z-index: 1; height: 33px; padding: 9px 11px 0; }
+.chathead-row { display: flex; align-items: center; gap: 10px; height: 24px; }
+.chathead-code { flex: none; color: var(--ticket); font: 600 12px/1 var(--mono); white-space: nowrap; }
+.chathead-space { flex: 1 1 0; }
+
+.chathead-tiles { display: flex; flex: none; gap: 1px; color: var(--board-dim); }
+.chathead-tiles[data-tone="waiting"] { color: var(--board-amber); }
+.chathead-tiles[data-tone="running"] { color: var(--board-green); }
+.chathead-tiles[data-tone="error"] { color: var(--board-error); }
+.chathead-cell { position: relative; width: 10px; height: 16px; border-radius: 2px; background: var(--board-tile); box-shadow: inset 0 0 0 1px rgb(255 255 255 / .06);
+  font: 600 10px/16px var(--mono); text-align: center; }
+.chathead-cell::after { content: ""; position: absolute; top: 7.5px; right: 0; left: 0; height: 1px; background: rgb(0 0 0 / .65); }
+
+.chathead-button { display: grid; flex: none; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; background: none; color: var(--card-ink); font-size: 16px; }
+.chathead-menu { font-size: 17px; }
+.chathead-copy { color: var(--card-dim); font-size: 18px; }
+.chathead-copy::before { content: ""; position: absolute; inset: 0; border: 1px solid var(--card-ink); border-radius: 6px; opacity: .18; }
+.chathead-copy:disabled { opacity: .6; }
+
+.chathead-notice { position: absolute; top: 100%; right: 12px; left: 12px; width: fit-content; margin: 0 auto; padding: 6px 12px; border: 1px solid var(--agent-border); border-radius: 15px;
+  background: var(--agent); box-shadow: 0 2px 6px rgb(0 0 0 / .2); color: var(--card-ink); font-size: 12px; font-weight: 500; line-height: 1.4; text-align: center; word-break: keep-all;
+  pointer-events: none; transition: opacity .2s; animation: chathead-appear .2s ease-out; }
+.chathead-notice[data-tone="error"] { color: var(--error); }
+.chathead-notice[data-leaving] { opacity: 0; }
+@keyframes chathead-appear { from { opacity: 0; } }
+
+.chathead-item { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 46px; padding: 0 12px; border: 0; border-radius: 10px; background: none; font-size: 15px; text-align: left; }
+.chathead-item > [data-icon] { color: var(--card-dim); font-size: 18px; }
+/* 맥 메뉴의 구분선 자리 */
+.chathead-erase { position: relative; margin-top: 9px; color: var(--error); }
+.chathead-erase::before { content: ""; position: absolute; top: -5px; right: 4px; left: 4px; height: 1px; background: var(--agent-border); }
+.chathead-erase > [data-icon] { color: inherit; }
+
+/* 위 여백은 창 본문이 초점 테두리를 자르지 않게 한다 */
+.chathead-rename { display: grid; gap: 8px; padding-top: 4px; }
+.chathead-input { width: 100%; min-height: 46px; padding: 0 12px; border: 1px solid var(--field-border); border-radius: var(--radius); background: var(--field); color: var(--card-ink); }
+.chathead-input:read-only { opacity: .6; }
+.chathead-count { color: var(--card-dim); font-size: 12px; text-align: right; font-variant-numeric: tabular-nums; }
+.chathead-count.error-text { color: var(--error); font-size: 12px; }
+.chathead-failure { word-break: keep-all; }
+.chathead-rename > .btn { margin-top: 4px; }
+
+.chathead-guide { display: grid; gap: 10px; padding: 0 10px 8px; font-size: 14px; word-break: keep-all; }
+.chathead-guide > p + p { color: var(--card-dim); font-size: 13px; }

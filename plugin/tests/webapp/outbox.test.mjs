@@ -18,7 +18,7 @@ function setup() {
       send: (topicId, body) => new Promise((resolve, reject) => {
         calls.push({
           topicId, ...body,
-          ok: async () => { resolve({ message: { id: 'msg_1', topic_id: topicId }, deliveries: [] }); await settle(); },
+          ok: async (deliveries = []) => { resolve({ message: { id: 'msg_1', topic_id: topicId }, deliveries }); await settle(); },
           fail: async (kind, code = null) => { reject(Object.assign(new Error(kind), { kind, code })); await settle(); },
         });
       }),
@@ -30,8 +30,9 @@ function setup() {
     clear: () => { state = { ...initialState(), epoch: state.epoch + 1 }; },
   };
   let count = 0;
+  env.noted = [];
   env.outbox = createOutbox({
-    api: env.api, store: env.store, now: () => env.clock,
+    api: env.api, store: env.store, session: { noteDeliveries: (deliveries) => env.noted.push(deliveries) }, now: () => env.clock,
     newId: () => `c${(count += 1)}`, onUnauthorized: () => { env.unauthorized += 1; },
   });
   return env;
@@ -41,12 +42,32 @@ test('보내면 바로 대기 글이 생기고 성공하면 사라진다', async
   const env = setup();
   assert.equal(env.outbox.send('t1', { text: '안녕', to: ['mira'] }), undefined);
   assert.deepEqual(env.sends(), [{
-    id: 'c1', topicId: 't1', text: '안녕', to: ['mira'], state: 'sending', maybeDelivered: false, error: null, createdAt: 1000,
+    id: 'c1', topicId: 't1', text: '안녕', to: ['mira'], attachments: [], mode: 'queue',
+    state: 'sending', maybeDelivered: false, error: null, createdAt: 1000,
   }]);
   const { topicId, text, to, clientMessageId } = env.calls[0];
   assert.deepEqual({ topicId, text, to, clientMessageId }, { topicId: 't1', text: '안녕', to: ['mira'], clientMessageId: 'c1' });
   await env.calls[0].ok();
   assert.deepEqual(env.sends(), []);
+});
+
+test('첨부와 끼워 넣기는 다시 보낼 때도 처음과 같고, 응답의 전달은 session에 넘긴다', async () => {
+  const env = setup();
+  const file = { id: 'att_1', name: 'a.png', mime: 'image/png', size: 3, kind: 'image' };
+  env.outbox.send('t1', { text: '이것도', to: ['mira'], attachments: [file], mode: 'steer' });
+  assert.deepEqual([env.sends()[0].attachments, env.sends()[0].mode], [[file], 'steer']);
+  await env.calls[0].fail('network');
+  env.outbox.retry('c1');
+  for (const { attachments, mode, clientMessageId } of env.calls) {
+    assert.deepEqual([attachments, mode, clientMessageId], [['att_1'], 'steer', 'c1']);
+  }
+  await env.calls[1].ok([{ id: 'd1', message_id: 'msg_1' }]);
+  assert.deepEqual(env.noted, [[{ id: 'd1', message_id: 'msg_1' }]]);
+
+  env.outbox.send('t1', { text: '이전 사용자', to: [] });
+  env.clear();
+  await env.calls[2].ok([{ id: 'd2', message_id: 'msg_2' }]);
+  assert.equal(env.noted.length, 1);
 });
 
 test('다시 보내도 client_message_id가 같고, 진행 중의 이중 누름은 무시한다', async () => {

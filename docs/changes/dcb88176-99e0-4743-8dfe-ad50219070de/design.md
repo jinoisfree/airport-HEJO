@@ -25,6 +25,8 @@
 
 - 배치 값은 맥 값: 막대 56, 헤더 138(여백 12, 그림 폭 최대 48%, 간격 12), 이름 칸 38, 개수 48, 주제·`+` 36, 격자 32, 카드 반경 16, 상자 10/12. 본문 15px, 입력 16px, 누르는 영역은 44px 이상(보이는 크기는 맥 값, `::after`로 넓힌다). 색은 지금 웹앱 토큰.
 - `:root[data-keyboard="open"]`이면 `#header`를 접는다(높이 애니메이션 없이 한 번에).
+- 세로 높이가 520px 이하이면 `#topbar`만 숨기고 프로젝트·주제로 가는 길은 남긴다. 답할 카드(허락·질문·보안 입력)가 있는 동안에는 카드와 입력창의 자리가 없으므로 `#header`도 접는다. 가로로 눕히면 `#header`가 왼쪽에 선다.
+- 새 줄이 대화를 밀어 올리는 동안 손가락이 닿으면 움직임을 멈추고, 떼면 마저 올라간다. 누른 버튼이 손가락 밑에서 빠져나가지 않게 한다.
 - 창(`sheet`·`confirm`·`artifact`)이 열리면 `#room`은 `inert`다. 통화 중에는 창이 열려도 통화가 이어진다.
 
 ## 2. 공용 도구 (통합 담당이 먼저 만든다)
@@ -72,8 +74,8 @@ mountSheet(root, deps, sheets)  // 끌어 닫기, 초점 가두기, Esc, 바깥 
 | `focusPending` | `string|null`(주제 id). "확인 필요"에서 열면 APR이 `#cards` 안의 첫 카드로 옮기고 초점을 준 뒤 `clearFocus`를 부른다. LST는 이때 목록을 맨 아래로만 내린다 | session.js |
 | `deliveries` | `{[messageId]: Delivery[]}`. 전송·시작·재시도 응답과 이벤트에서 모은다. 열린 주제와 최근 10개 주제만 | session.js |
 | `ratings` | `{[messageId]: {value, saving, error}}`. 저장 중이거나 방금 저장한 값이 메시지보다 우선. 서버 값과 같아지면 지운다 | session.js |
-| `settings` | `{[topicId/profile]: {value: AgentSettings|null, loading, saving, error, notice}}` | settings.js |
-| `models` | `{[profile]: {items, current, loading, error}}` | settings.js |
+| `settings` | `{[topicId/profile]: {value: AgentSettings|null, loading, saving, error(`step: 'save'|'load'` 포함), notice}}` | settings.js |
+| `models` | `{[profile]: {items, current, config: {model, reasoning}|null, loading, error}}` | settings.js |
 | `context` | `{[topicId/profile]: {value: Context|null, loading, compressing, error}}` | settings.js |
 | `skills` | `{[profile]: {items: [{name, description}], loading, error}}` | commands.js |
 | `uploads` | `{[draftKey]: Upload[]}`, `Upload = {id, name, mime, size, kind, state: 'reading'|'uploading'|'ready'|'failed', attachmentId, error}` | attach.js |
@@ -92,6 +94,7 @@ mountSheet(root, deps, sheets)  // 끌어 닫기, 초점 가두기, Esc, 바깥 
 request(call) → {ok, stale, value, error, events}   // 401·사용자 변경을 한곳에서 처리. 모든 동작 모듈이 이것으로 api를 부른다
 onEvent(fn) → off     // 열린 주제가 아니어도 모든 이벤트를 받는다
 onForget(fn) → off    // 로그아웃·사용자 변경
+onTopicGone(fn) → off // 지운 주제의 id. main.js가 그 주제의 첨부를 지운다
 onBeforeLogout(fn) → off   // 쿠키가 살아 있을 때. 모두 합쳐 3초까지만 기다린다
 selectProject(id)     // 프로젝트를 바꾸고 첫 주제를 연다. 없으면 topicId = null. state.sheet는 건드리지 않는다
 selectTopic(id, {focusPending = false} = {})  // 다른 프로젝트의 주제면 프로젝트도 바꾼다
@@ -110,6 +113,8 @@ add(draftKey, files), remove(draftKey, id), retry(draftKey, id), clear(draftKey)
 ready(draftKey) → boolean, take(draftKey) → Attachment[]            // 주제: 고르는 즉시 올린다
 inline(draftKey) → Promise<{name, mime, data_base64}[]>             // 새 주제: 시작할 때 함께 보낸다(합계 16MiB)
 image(topicId, attachment) → Promise<ImageBitmap>                   // 보낸 사진. 최근 8장
+// 아이폰의 HEIC·HEIF는 올리기 전에 JPEG로 바꾼다(Hermes가 받지 않는 확장자라 전달이 실패한다). 바꾸지 못하면 올리지 않고 이유를 보인다.
+// 첨부 화면만 쓰는 것: preview(id) 축소본, onRefuse(fn) → off 붙이지 못한 이유.
 
 // newtopic.js — createStarts({api, store, session, attach, newId}): start(projectId), retry(projectId), cancel(projectId)
 //   맥 TopicStartCard와 같다. 결과를 모르면 글·첨부·받는 직원을 잠그고, 처음 보낸 요청의 사본을 같은 client_message_id로만 다시 보낸다
@@ -118,7 +123,7 @@ image(topicId, attachment) → Promise<ImageBitmap>                   // 보낸 
 //   409 topic_deleted면 카드를 닫고 목록을 다시 읽는다. 성공하면 selectTopic(새 주제), 초안·첨부를 비운다. 요청 사본은 상태 밖에 두고 onForget에서 지운다.
 
 // settings.js — createSettings({api, store, session})
-load(topicId, profile), save(topicId, profile, {model}|{reasoning}|{permission}), loadModels(profile), loadContext(topicId, profile), compress(topicId, profile)
+load(topicId, profile, {quiet}), save(topicId, profile, {model}|{reasoning}|{permission}), loadModels(profile), loadContext(topicId, profile), compress(topicId, profile) → {ok, error, value}   // commands.js가 value.compressed를 쓴다
 
 // commands.js — createCommands({deps}) ; 순수 함수도 내보낸다
 parseCommand(text) → {name, arg}|null
@@ -148,7 +153,7 @@ run(name, arg, {topicId, profile}) → Promise<void>, loadSkills(profile)
 
 `api.js`의 함수와 인자는 `contracts.md` 1절이 정한다. 시한: 기본 20초, 올리기·새 주제 120초, 압축 120초, 통화 연결 45초.
 
-대화 화면은 둘로 나눈다. `views/chat.js`(목록·스크롤·이전 글·빈 화면·읽던 자리)와 `views/chatrow.js`(`createRow(message, deps) → {node, pieces, update(message, context), destroy()}`). `context` = `{projects, photo, projectId, isLast, rating, deliveries, pendingHere, retryable}`이고 `update`는 이 값 중 하나라도 바뀌면 다시 그린다.
+대화 화면은 둘로 나눈다. `views/chat.js`(목록·스크롤·이전 글·빈 화면·읽던 자리)와 `views/chatrow.js`(`createRow(message, deps) → {node, pieces, update(message, context), destroy()}`). `context` = `{projects, photo, projectId, isLast, rating, deliveries, retryable}`이고 `update`는 이 값 중 하나라도 바뀌면 다시 그린다.
 
 ## 5. 관제실
 
@@ -192,7 +197,7 @@ createOfficePlayer({canvas, base, now, date, random, seed}) → {setSignals, set
 ## 6. 음성
 
 - `scripts/webapp/sync_voice.py`가 `M/Resources/Voice/`의 `controller.js`, `korean.js`, `hermes/*.js`, `shim/*.js`를 `W/js/voice/`로 옮긴다. 바꾸는 것은 주석의 외부 주소·금지 낱말과 `NOTICE.txt` → `NOTICE.html`(주소 앞의 스킴 제거)뿐이다. `--check`가 어긋남을 찾는다. `bridge.js`는 옮기지 않고 `engine.js`를 새로 쓴다(여러 번 통화, 전역 변경은 통화가 끝나면 원래대로).
-- `call.js`·`desk.js`·`replytext.js`는 `M/Voice/Call/*.swift`를 옮긴다. 오늘의 음성 주제는 제목 `음성대화 M월 D일`로 헤드 프로젝트에서 찾고 없으면 만든다. 화면 잠금·앱 전환(`visibilitychange` 숨김, `pagehide`)이면 끝내고 이유를 남긴다. 헤드 변경은 이벤트로 오지 않으므로 통화 중 30초마다, 그리고 헤드에게 말을 넘기기 직전에 `session.refreshHead()`를 부르고 `profile`이 달라지면 끝낸다. 통화 시작 인사는 켬, 조용하면 3분 뒤 끊기(맥 기본값).
+- `call.js`·`desk.js`·`replytext.js`는 `M/Voice/Call/*.swift`를 옮긴다. 오늘의 음성 주제는 제목 `음성대화 M월 D일`로 헤드 프로젝트에서 찾고 없으면 만든다. 화면 잠금·앱 전환(`visibilitychange` 숨김, `pagehide`)이면 끝내고 이유를 남긴다. 손을 대지 않는 통화가 자동 잠금으로 끊기지 않게 통화 동안만 화면 켜짐 유지(`navigator.wakeLock`)를 잡고 끝나면 놓는다(지원하지 않으면 그냥 넘어간다). 헤드 변경은 이벤트로 오지 않으므로 통화 중 30초마다, 그리고 헤드에게 말을 넘기기 직전에 `session.refreshHead()`를 부르고 `profile`이 달라지면 끝낸다. 통화 시작 인사는 켬, 조용하면 3분 뒤 끊기(맥 기본값).
 - 통화 버튼이 보이면 `prepare()`가 엔진 모듈과 상태 조회를 미리 해 두어 누른 순간 마이크를 요청할 수 있게 한다. Hermes가 1.0.4보다 낮거나 HTTPS가 아니면 이유를 안내한다.
 - "음성대화 켜기"는 맥과 같은 영향 안내를 보인 뒤 누를 때만 `PUT /head/voice {}`를 부른다.
 

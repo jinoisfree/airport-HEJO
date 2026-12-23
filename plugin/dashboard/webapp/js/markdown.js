@@ -11,65 +11,136 @@ const MAX_DEPTH = 24;
 const MAX_URL = 2048;
 const SCHEME = /https?:\/\//y;
 
+const isLongText = (text) => text.length >= LIMITS.renderPlainChars;
+const linesOf = (text) => text.replace(/\r\n?/g, '\n').split('\n');
+
 /** 큰 글은 서식 없이 그린다. 글을 나눠 그리는 쪽은 합친 길이로 `plain`을 정해 준다. @returns {DocumentFragment} */
-export function renderMarkdown(text, plain = String(text ?? '').length >= LIMITS.renderPlainChars) {
+export function renderMarkdown(text, plain = isLongText(String(text ?? ''))) {
   const source = String(text ?? '');
   const out = document.createDocumentFragment();
   if (plain) out.append(h('p', { class: 'md-plain' }, source));
-  else out.append(...parseBlocks(source.replace(/\r\n?/g, '\n').split('\n')));
+  else {
+    const lines = linesOf(source);
+    out.append(...findBlocks(lines).map((block) => block.build()));
+  }
   return out;
+}
+
+/**
+ * 답이 써지는 동안 `root` 안을 고쳐 그리는 함수를 준다. 결과는 renderMarkdown과 같고, 바뀐 덩어리의 바뀐 노드만 만진다.
+ * 그래야 고른 글자와 표·코드의 가로 스크롤이 글 조각마다 풀리지 않는다.
+ * @returns {(text: string, plain?: boolean) => void}
+ */
+export function markdownUpdater(root) {
+  let shown = null;    // {text, plain}
+  let blocks = [];     // {start, source, node}
+
+  return function update(text, plain = isLongText(text)) {
+    const isSameKind = shown?.plain === plain;
+    if (isSameKind && shown.text === text) return;
+    const isGrown = isSameKind && text.startsWith(shown.text);
+    shown = { text, plain };
+    const lines = plain ? [] : linesOf(text);
+    // 뒤에 붙은 글이 바꿀 수 있는 것은 마지막 두 덩어리뿐이다(문단이 앞 목록의 항목이나 표의 머리 줄이 되는 때).
+    const kept = isGrown ? blocks.slice(0, -2) : [];
+    const found = plain
+      ? [{ start: 0, source: text, build: () => h('p', { class: 'md-plain' }, text) }]
+      : findBlocks(lines, isGrown ? blocks[kept.length]?.start : 0)
+        .map(({ start, end, build }) => ({ start, source: lines.slice(start, end).join('\n'), build }));
+    const next = found.map(({ start, source, build }, index) => {
+      const old = blocks[kept.length + index];
+      if (isSameKind && old?.source === source) return { start, source, node: old.node };
+      const node = build();
+      if (old) return { start, source, node: patch(old.node, node) };
+      root.append(node);
+      return { start, source, node };
+    });
+    for (const old of blocks.slice(kept.length + next.length)) old.node.remove();
+    blocks = [...kept, ...next];
+  };
+}
+
+/** `node`를 `next`와 같은 모양으로 고친다. 껍데기가 다르면 통째로 바꾼다. @returns {Node} 화면에 남은 노드 */
+function patch(node, next) {
+  if (node.nodeName !== next.nodeName || !hasSameAttributes(node, next)) {
+    node.replaceWith(next);
+    return next;
+  }
+  if (node.nodeType === Node.TEXT_NODE) {
+    // 덧붙이기만 하면 이미 고른 글자가 풀리지 않는다.
+    if (next.data.startsWith(node.data)) { if (next.data.length > node.data.length) node.appendData(next.data.slice(node.data.length)); }
+    else node.data = next.data;
+    return node;
+  }
+  const old = [...node.childNodes];
+  const wanted = [...next.childNodes];
+  wanted.forEach((child, index) => { if (old[index]) patch(old[index], child); else node.append(child); });
+  for (const child of old.slice(wanted.length)) child.remove();
+  return node;
+}
+
+function hasSameAttributes(a, b) {
+  if (a.nodeType === Node.TEXT_NODE) return true;
+  const names = b.getAttributeNames();
+  return a.getAttributeNames().length === names.length && names.every((name) => a.getAttribute(name) === b.getAttribute(name));
 }
 
 // ── 블록 ──────────────────────────────────────────────
 
-function parseBlocks(lines) {
+/**
+ * `from`번째 줄부터 덩어리로 가른다. 가르기는 줄만 보고, 글 안쪽 해석과 노드 만들기는 `build()`가 한다.
+ * 덩어리의 모양은 제 줄(`start`부터 `end` 앞까지)만으로 정해진다.
+ */
+function findBlocks(lines, from = 0) {
   const blocks = [];
-  let i = 0;
-  while (i < lines.length) {
-    const line = lines[i];
-    const trimmed = line.trim();
-    if (!trimmed) { i += 1; continue; }
-
-    if (isFence(trimmed)) {
-      // 여는 백틱 수 이상이어야 닫힌다(더 긴 울타리 안의 ``` 줄은 내용이다).
-      const ticks = /^`+/.exec(trimmed)[0];
-      const closes = (text) => text.startsWith(ticks) && /^`+$/.test(text);
-      let end = i + 1;
-      while (end < lines.length && !closes(lines[end].trim())) end += 1;
-      const language = trimmed.slice(ticks.length).trim().split(/\s/)[0];
-      blocks.push(h('div', { class: 'md-code' },
-        language && h('div', { class: 'md-code-lang' }, language),
-        h('pre', {}, h('code', {}, lines.slice(i + 1, end).join('\n')))));
-      i = end + 1;
-      continue;
-    }
-    const columns = tableColumns(lines, i);
-    if (columns) {
-      const table = renderTable(lines, i, columns);
-      blocks.push(table.node); i = table.next; continue;
-    }
-    const heading = parseHeading(trimmed);
-    if (heading) {
-      blocks.push(h(`h${heading.level + 2}`, { class: `md-h${heading.level}` }, inline(heading.text)));
-      i += 1; continue;
-    }
-    if (isRule(trimmed)) { blocks.push(h('hr', { class: 'md-rule' })); i += 1; continue; }
-    if (isQuote(line)) {
-      const quoted = [];
-      for (; i < lines.length && isQuote(lines[i]); i += 1) quoted.push(lines[i].replace(/^ *> ?/, ''));
-      blocks.push(renderQuote(quoted));
-      continue;
-    }
-    if (parseListLine(line)) {
-      const list = renderList(lines, i);
-      blocks.push(list.node); i = list.next; continue;
-    }
-    const start = i;
-    i += 1;
-    while (i < lines.length && lines[i].trim() && !startsBlock(lines, i)) i += 1;
-    blocks.push(h('p', { class: 'md-p' }, inline(lines.slice(start, i).join('\n'))));
+  let start = from;
+  while (start < lines.length) {
+    if (!lines[start].trim()) { start += 1; continue; }
+    const block = blockAt(lines, start);
+    blocks.push({ start, ...block });
+    start = block.end;
   }
   return blocks;
+}
+
+function blockAt(lines, start) {
+  const line = lines[start];
+  const trimmed = line.trim();
+  if (isFence(trimmed)) {
+    // 여는 백틱 수 이상이어야 닫힌다(더 긴 울타리 안의 ``` 줄은 내용이다).
+    const ticks = /^`+/.exec(trimmed)[0];
+    const closes = (text) => text.startsWith(ticks) && /^`+$/.test(text);
+    let close = start + 1;
+    while (close < lines.length && !closes(lines[close].trim())) close += 1;
+    const language = trimmed.slice(ticks.length).trim().split(/\s/)[0];
+    return {
+      end: Math.min(close + 1, lines.length),
+      build: () => h('div', { class: 'md-code' },
+        language && h('div', { class: 'md-code-lang' }, language),
+        h('pre', {}, h('code', {}, lines.slice(start + 1, close).join('\n')))),
+    };
+  }
+  const columns = tableColumns(lines, start);
+  if (columns) {
+    let end = start + 2;
+    while (end < lines.length && lines[end].includes('|')) end += 1;
+    return { end, build: () => renderTable(lines.slice(start, end), columns) };
+  }
+  const heading = parseHeading(trimmed);
+  if (heading) return { end: start + 1, build: () => h(`h${heading.level + 2}`, { class: `md-h${heading.level}` }, inline(heading.text)) };
+  if (isRule(trimmed)) return { end: start + 1, build: () => h('hr', { class: 'md-rule' }) };
+  if (isQuote(line)) {
+    let end = start + 1;
+    while (end < lines.length && isQuote(lines[end])) end += 1;
+    return { end, build: () => renderQuote(lines.slice(start, end).map((text) => text.replace(/^ *> ?/, ''))) };
+  }
+  if (parseListLine(line)) {
+    const { items, end } = parseList(lines, start);
+    return { end, build: () => renderList(items) };
+  }
+  let end = start + 1;
+  while (end < lines.length && lines[end].trim() && !startsBlock(lines, end)) end += 1;
+  return { end, build: () => h('p', { class: 'md-p' }, inline(lines.slice(start, end).join('\n'))) };
 }
 
 function startsBlock(lines, i) {
@@ -108,7 +179,7 @@ function parseListLine(line) {
   return match[3] ? { indent, kind: 'number', marker: `${Number(match[3])}.`, text } : { indent, kind: 'bullet', marker: '•', text };
 }
 
-function renderList(lines, start) {
+function parseList(lines, start) {
   const items = [];
   const indents = [];
   let i = start;
@@ -131,10 +202,13 @@ function renderList(lines, start) {
     } else break;
     i += 1;
   }
-  const node = h('ul', { class: 'md-list', role: 'list' }, items.map((item) => h('li', { class: `md-item md-depth-${item.depth}` },
+  return { items, end: i };
+}
+
+function renderList(items) {
+  return h('ul', { class: 'md-list', role: 'list' }, items.map((item) => h('li', { class: `md-item md-depth-${item.depth}` },
     h('span', { class: `md-marker md-marker-${item.marker === '☑' ? 'done' : item.kind}` }, item.marker), ' ',
     h('span', { class: 'md-item-text' }, inline(item.text.join('\n'))))));
-  return { node, next: i };
 }
 
 function renderQuote(lines) {
@@ -181,18 +255,16 @@ function tableColumns(lines, i) {
   return columns.length && columns.length <= LIMITS.tableColumns && columns.length === splitCells(lines[i]).length ? columns : null;
 }
 
-function renderTable(lines, start, columns) {
+function renderTable([header, , ...body], columns) {
   const cell = (tag, text, index) => h(tag, { class: `md-cell-${columns[index]}` }, inline(text));
-  const rows = [];
-  let i = start + 2;
-  for (; i < lines.length && lines[i].includes('|'); i += 1) {
-    const cells = splitCells(lines[i]).slice(0, columns.length);
+  const rows = body.map((line) => {
+    const cells = splitCells(line).slice(0, columns.length);
     const missing = columns.length - cells.length;
     // 모자란 칸은 하나로 합쳐 채운다. 칸마다 만들면 짧은 글로 수백만 칸을 만들 수 있다.
-    rows.push(h('tr', {}, cells.map((text, index) => cell('td', text, index)), missing > 0 && h('td', { colspan: missing })));
-  }
-  const head = h('thead', {}, h('tr', {}, splitCells(lines[start]).map((text, index) => cell('th', text, index))));
-  return { node: h('div', { class: 'md-table' }, h('table', {}, head, h('tbody', {}, rows))), next: i };
+    return h('tr', {}, cells.map((text, index) => cell('td', text, index)), missing > 0 && h('td', { colspan: missing }));
+  });
+  const head = h('thead', {}, h('tr', {}, splitCells(header).map((text, index) => cell('th', text, index))));
+  return h('div', { class: 'md-table' }, h('table', {}, head, h('tbody', {}, rows)));
 }
 
 /** `|`로 칸을 가른다. `\|`와 백틱 안의 `|`는 경계가 아니다. */

@@ -1,0 +1,555 @@
+// 말풍선 한 줄의 공개 결과(보이는 칸과 글자, 누르면 부르는 것)를 확인한다. 브라우저는 작은 대역으로 채운다.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+class FakeNode {
+  static TEXT_NODE = 3;
+  constructor() { this.childNodes = []; this.parentNode = null; }
+  get firstChild() { return this.childNodes[0] ?? null; }
+  get lastChild() { return this.childNodes.at(-1) ?? null; }
+  append(...nodes) {
+    for (const item of nodes) {
+      const node = item instanceof FakeNode ? item : new FakeText(item);
+      node.remove();
+      node.parentNode = this;
+      this.childNodes.push(node);
+    }
+  }
+  remove() {
+    if (this.parentNode) this.parentNode.childNodes.splice(this.parentNode.childNodes.indexOf(this), 1);
+    this.parentNode = null;
+  }
+  replaceWith(node) {
+    node.remove();
+    this.parentNode.childNodes.splice(this.parentNode.childNodes.indexOf(this), 1, node);
+    node.parentNode = this.parentNode;
+    this.parentNode = null;
+  }
+  replaceChildren(...nodes) {
+    for (const child of [...this.childNodes]) child.remove();
+    this.append(...nodes);
+  }
+  get textContent() { return this.childNodes.map((node) => node.textContent).join(''); }
+  set textContent(value) { this.replaceChildren(new FakeText(value)); }
+}
+class FakeText extends FakeNode {
+  constructor(value) { super(); this.data = String(value); this.nodeType = 3; this.nodeName = '#text'; }
+  get textContent() { return this.data; }
+  appendData(value) { this.data += value; }
+}
+class FakeElement extends FakeNode {
+  constructor(tag) {
+    super();
+    this.nodeName = tag.toUpperCase(); this.nodeType = 1;
+    this.attributes = {}; this.dataset = {}; this.className = ''; this.listeners = {}; this.styles = {}; this.drawn = []; this.isDisabled = false;
+    this.style = { setProperty: (name, value) => { this.styles[name] = value; } };
+    const names = () => this.className.split(' ').filter(Boolean);
+    this.classList = {
+      add: (name) => { if (!names().includes(name)) this.className = [...names(), name].join(' '); },
+      remove: (name) => { this.className = names().filter((item) => item !== name).join(' '); },
+      toggle: (name, on) => { if (on) this.classList.add(name); else this.classList.remove(name); },
+      contains: (name) => names().includes(name),
+    };
+  }
+  setAttribute(name, value) { this.attributes[name] = String(value); }
+  getAttribute(name) { return name === 'class' ? this.className : this.attributes[name] ?? null; }
+  getAttributeNames() { return [...(this.className ? ['class'] : []), ...Object.keys(this.attributes)]; }
+  get hidden() { return 'hidden' in this.attributes; }
+  set hidden(value) { if (value) this.attributes.hidden = ''; else delete this.attributes.hidden; }
+  get disabled() { return this.isDisabled; }
+  set disabled(value) { this.isDisabled = Boolean(value); }
+  get width() { return Number(this.attributes.width); }
+  get height() { return Number(this.attributes.height); }
+  getContext() { return { drawImage: (...values) => this.drawn.push(values) }; }
+  focus() {}
+  addEventListener(name, fn) { (this.listeners[name] ??= []).push(fn); }
+  closest(selector) {
+    for (let node = this; node instanceof FakeElement; node = node.parentNode) if (node.classList.contains(selector.slice(1))) return node;
+    return null;
+  }
+  /** 비활성 버튼은 눌러지지 않고, 누름은 바깥으로 올라간다. */
+  click() {
+    if (this.disabled) return;
+    for (let node = this; node; node = node.parentNode) for (const fn of node.listeners.click ?? []) fn({ target: this, currentTarget: node });
+  }
+}
+globalThis.Node = FakeNode;
+globalThis.document = {
+  createElement: (tag) => new FakeElement(tag),
+  createTextNode: (value) => new FakeText(value),
+  importNode: ({ name }) => { const node = new FakeElement('svg'); node.dataset.icon = name; return node; },
+  getElementById: () => ({ content: { querySelector: (selector) => ({ name: /data-icon="(.+)"/.exec(selector)[1] }) } }),
+};
+
+const { createRow } = await import('../../dashboard/webapp/js/views/chatrow.js');
+
+// ── 도우미 ──
+
+const settle = () => new Promise((resolve) => { setImmediate(resolve); });
+const isShown = (node) => { for (let item = node; item; item = item.parentNode) if (item.hidden) return false; return true; };
+function* within(node) {
+  for (const child of node.childNodes) if (child instanceof FakeElement) { yield child; yield* within(child); }
+}
+const all = (row, id) => [...within(row.node)].filter((node) => node.dataset.testid === id && isShown(node));
+const one = (row, id) => all(row, id)[0] ?? null;
+const text = (row, id) => one(row, id)?.textContent ?? null;
+const icons = (node) => [...within(node)].filter((item) => item.dataset.icon).map((item) => item.dataset.icon);
+const byClass = (row, name) => [...within(row.node)].filter((node) => node.classList.contains(name) && isShown(node));
+const button = (row, label) => [...within(row.node)].find((node) => node.nodeName === 'BUTTON' && node.textContent === label && isShown(node));
+
+const PROJECTS = [
+  { id: 'head', name: '관제실', kind: 'head', members: [{ profile: 'jarvis', display_name: '자비스' }] },
+  { id: 'web', name: '웹앱', kind: 'team', members: [{ profile: 'mina', display_name: '미나' }, { profile: 'dodo', display_name: '도도' }] },
+];
+const CONTEXT = { projects: PROJECTS, photo: null, projectId: 'head', isLast: false, rating: null, deliveries: [], retryable: false };
+const START = Date.parse('2026-12-23T13:00:00Z');
+const MESSAGE = {
+  id: 'm1', topic_id: 't1', seq: 1, state: 'completed', recipients: ['jarvis'], cleared: false, error: null, delivery_id: 'd1',
+  created_at: '2026-12-23T13:00:00Z', completed_at: '2026-12-23T13:00:09Z', activities: [], attachments: [], artifacts: [], card: null,
+};
+const mine = (more) => ({ ...MESSAGE, author_kind: 'user', author_profile: null, text: '부탁해', ...more });
+const agent = (more) => ({ ...MESSAGE, author_kind: 'agent', author_profile: 'jarvis', text: '했어요', ...more });
+const activity = (id, name, state = 'done', more = {}) => ({
+  id, kind: name.startsWith('skill') ? 'skill' : 'tool', name, label: name, context: null, state,
+  started_at: '2026-12-23T13:00:00Z', ended_at: state === 'running' ? null : '2026-12-23T13:00:02Z', ...more,
+});
+
+/** 부른 것을 적어 두는 deps. 시계와 타이머는 시험이 움직인다. */
+function setup(own = {}) {
+  const calls = [];
+  const note = (name, result) => (...values) => { calls.push([name, ...values]); return typeof result === 'function' ? result(...values) : result; };
+  const waiting = new Map();
+  const watched = [];
+  let clock = START;
+  let nextTimer = 0;
+  const lab = {
+    calls, waiting, watched, isCalm: false, forget: null,
+    named: (name) => calls.filter(([key]) => key === name).map(([, ...values]) => values),
+    /** 시간을 보내며 때가 된 타이머를 순서대로 부른다. */
+    pass(ms) {
+      const end = clock + ms;
+      for (;;) {
+        const [id, next] = [...waiting].sort(([, a], [, b]) => a.at - b.at)[0] ?? [];
+        if (!next || next.at > end) break;
+        waiting.delete(id);
+        clock = next.at;
+        next.fn();
+      }
+      clock = end;
+    },
+    /** 지켜보던 것이 화면에 들어왔다. */
+    appear() { for (const item of watched.filter(({ isOn }) => isOn)) item.fn([{ isIntersecting: true }]); },
+  };
+  lab.deps = {
+    now: () => clock,
+    timers: { set: (fn, ms) => { nextTimer += 1; waiting.set(nextTimer, { fn, at: clock + ms }); return nextTimer; }, clear: (id) => { waiting.delete(id); } },
+    store: { get: () => ({ topics: { items: [{ id: 't9', flight_code: 'HJ009' }] } }) },
+    api: { avatar: note('avatar', (profile, version) => ({ profile, version })) },
+    session: {
+      request: async (call) => ({ ok: true, stale: false, value: await call(), error: null }), onForget: (fn) => { lab.forget = fn; },
+      selectTopic: note('selectTopic'), rate: note('rate'), openArtifact: note('openArtifact'), retryDelivery: note('retry', async () => ({ ok: true, error: null })),
+    },
+    ui: { toast: note('toast'), open: note('open') },
+    outbox: { send: note('send') },
+    attach: { image: note('image', async () => ({ width: 400, height: 200 })) },
+    window: {
+      devicePixelRatio: 3, matchMedia: () => ({ matches: lab.isCalm }), navigator: { clipboard: { writeText: note('write', async () => {}) } },
+      createImageBitmap: async () => ({ width: 100, height: 100, close: note('close') }),
+      IntersectionObserver: class {
+        constructor(fn) { this.item = { fn, isOn: false }; watched.push(this.item); }
+        observe() { this.item.isOn = true; }
+        disconnect() { this.item.isOn = false; }
+      },
+    },
+    ...own,
+  };
+  lab.row = (message, context = {}) => {
+    const row = createRow(message, lab.deps);
+    row.update(message, { ...CONTEXT, ...context });
+    return row;
+  };
+  return lab;
+}
+
+// ── 다시 그리기 ──
+
+test('값과 메시지의 참조가 그대로면 아무것도 다시 그리지 않는다', () => {
+  const { row: open } = setup();
+  const message = agent();
+  const row = open(message);
+  const [name] = byClass(row, 'chatrow-name');
+  one(row, 'message-text').firstChild.replaceChildren('손댄 글');
+  name.textContent = '손댄 이름';
+  row.update(message, { ...CONTEXT });
+  assert.equal(text(row, 'message-text'), '손댄 글');
+  assert.equal(name.textContent, '손댄 이름');
+  row.update(message, { ...CONTEXT, rating: { value: 'good', saving: false, error: null } });
+  assert.equal(name.textContent, '자비스');
+  assert.equal(text(row, 'message-text'), '손댄 글', '평가만 바뀌면 본문은 그대로 둔다');
+  assert.equal(one(row, 'rate-good').getAttribute('aria-pressed'), 'true');
+});
+
+test('글이 이어지는 동안 지난 조각과 머리의 노드를 그대로 쓴다', () => {
+  const { row: open } = setup();
+  const row = open(agent({ state: 'streaming', text: '첫 문단\n\n둘째' }));
+  const [first] = one(row, 'message-text').firstChild.childNodes;
+  const copy = one(row, 'message-copy');
+  row.update(agent({ state: 'streaming', text: '첫 문단\n\n둘째 문단이 이어진다' }), CONTEXT);
+  assert.equal(one(row, 'message-text').firstChild.childNodes[0], first);
+  assert.equal(one(row, 'message-copy'), copy);
+  assert.equal(text(row, 'message-text'), '첫 문단둘째 문단이 이어진다');
+  assert.deepEqual(row.pieces, [{ text: '첫 문단\n\n둘째 문단이 이어진다' }]);
+});
+
+test('본문의 꺾쇠는 글자로 남고 그림이나 버튼이 되지 않는다', () => {
+  const { row: open } = setup();
+  const row = open(agent({ text: '<img src=x onerror=a()> <svg></svg>' }));
+  assert.equal(text(row, 'message-text'), '<img src=x onerror=a()> <svg></svg>');
+  assert.deepEqual([...within(one(row, 'message-text'))].map((node) => node.nodeName), ['DIV', 'P']);
+});
+
+test('결과물은 칩이 되어 누르면 열리고, 내 글의 결과물 모양은 글로 둔다', () => {
+  const { row: open, named } = setup();
+  const source = '앞\n````hejo-artifact id="a" type="document" title="보고서"\n내용\n````\n뒤';
+  const row = open(agent({ text: source, artifacts: [{ artifact_id: 'art', version: 2, slug: 'a', kind: 'document', title: '보고서' }] }));
+  assert.equal(row.pieces.length, 3);
+  assert.equal(one(row, 'artifact-chip').dataset.artifactId, 'art');
+  one(row, 'artifact-chip').click();
+  assert.deepEqual(named('openArtifact'), [[row.pieces[1].chip]]);
+  assert.deepEqual(open(mine({ text: source })).pieces, [{ text: source }]);
+});
+
+test('본문의 편명을 누르면 불러온 주제를 연다. 모르는 편명은 가만히 둔다', () => {
+  const { row: open, named } = setup();
+  const row = open(agent({ text: 'HJ009 그리고 HJ777' }));
+  const [known, unknown] = byClass(row, 'md-chip');
+  known.click(); unknown.click();
+  assert.deepEqual(named('selectTopic'), [['t9']]);
+});
+
+// ── 내 글 ──
+
+test('읽음: 전달을 모르는 지난 글은 읽음, 기다리는 글은 비움, 하나라도 시작하면 읽음', () => {
+  const { row: open } = setup();
+  assert.equal(text(open(mine()), 'message-read'), '읽음');
+  const message = mine();
+  const row = open(message, { deliveries: [{ state: 'queued' }, { state: 'queued' }] });
+  assert.equal(one(row, 'message-read'), null);
+  assert.equal(byClass(row, 'chatrow-unread')[0].getAttribute('aria-hidden'), 'true');
+  row.update(message, { ...CONTEXT, deliveries: [{ state: 'queued' }, { state: 'running' }] });
+  assert.ok(one(row, 'message-read').classList.contains('chatrow-read-new'), '새로 읽은 때만 나타나는 움직임이 있다');
+  assert.ok(!one(open(mine()), 'message-read').classList.contains('chatrow-read-new'));
+  assert.equal(text(open(mine(), { deliveries: [{ state: 'failed' }] }), 'message-read'), null);
+  assert.equal(text(open(mine(), { deliveries: [{ state: 'failed', reply_message_id: 'm2' }] }), 'message-read'), '읽음');
+});
+
+test('직원이 여럿이면 받은 직원을 적고, 음성으로 보낸 글에는 표시가 있다', () => {
+  const { row: open } = setup();
+  const row = open(mine({ recipients: ['mina', 'dodo'], voice: { route: 'quick' } }), { projectId: 'web' });
+  assert.equal(text(row, 'message-voice'), '음성');
+  assert.equal(one(row, 'message-voice').getAttribute('aria-label'), '음성으로 보냄');
+  assert.equal(byClass(row, 'chatrow-delivery')[0].textContent, '미나, 도도에게 전달됨 · 읽음');
+  assert.equal(one(open(mine()), 'message-voice'), null);
+  assert.equal(one(row, 'message-copy'), null);
+});
+
+test('관제탑이 대신 쓴 지시는 원래 대화로 돌아갈 수 있다', () => {
+  const { row: open, named } = setup();
+  const row = open(mine({ route: { origin_topic_id: 't7', authored: 'head' } }));
+  assert.ok(row.node.textContent.includes('관제탑이 대신 쓴 지시'));
+  one(row, 'message-delegation').click();
+  assert.deepEqual(named('selectTopic'), [['t7']]);
+  assert.ok(open(mine({ route: { origin_topic_id: 't7', authored: 'user' } })).node.textContent.includes('관제탑이 연결한 글'));
+});
+
+// ── 직원 글의 머리 ──
+
+test('평가: 고르면 그 값, 같은 것을 다시 누르면 null, 저장하는 동안에는 눌러지지 않는다', () => {
+  const { row: open, named } = setup();
+  const message = agent({ rating: 'good' });
+  const row = open(message);
+  assert.deepEqual(['good', 'neutral', 'bad'].map((name) => one(row, `rate-${name}`).getAttribute('aria-pressed')), ['true', 'false', 'false']);
+  one(row, 'rate-good').click();
+  one(row, 'rate-bad').click();
+  assert.deepEqual(named('rate'), [['m1', null], ['m1', 'bad']]);
+  // 지운 값(null)이 메시지의 옛 값보다 새것이다.
+  row.update(message, { ...CONTEXT, rating: { value: null, saving: true, error: null } });
+  assert.equal(one(row, 'rate-good').getAttribute('aria-pressed'), 'false');
+  one(row, 'rate-good').click();
+  assert.equal(named('rate').length, 2);
+  row.update(message, { ...CONTEXT, rating: { value: 'good', saving: false, error: { kind: 'network' } } });
+  assert.equal(text(row, 'rate-error'), '평가를 저장하지 못했어요.');
+  assert.equal(one(open(agent({ state: 'streaming' })), 'rate-good'), null);
+});
+
+test('복사는 누름 안에서 원문 그대로 쓰고 1.5초 동안 체크로 바뀐다', async () => {
+  const lab = setup();
+  const row = lab.row(agent({ text: '**원문** `그대로`\n' }));
+  one(row, 'message-copy').click();
+  assert.deepEqual(lab.named('write'), [['**원문** `그대로`\n']], '기다리지 않고 바로 쓴다');
+  await settle();
+  assert.deepEqual(icons(one(row, 'message-copy')), ['check']);
+  lab.pass(1500);
+  assert.deepEqual(icons(one(row, 'message-copy')), ['copy']);
+  lab.deps.window.navigator.clipboard.writeText = async () => { throw new Error('막힘'); };
+  one(row, 'message-copy').click();
+  await settle();
+  assert.equal(lab.named('toast')[0][1].tone, 'error');
+  assert.deepEqual(icons(one(row, 'message-copy')), ['copy']);
+  assert.equal(one(lab.row(agent({ text: '', state: 'failed' })), 'message-copy'), null);
+});
+
+test('사진이 없으면 맥과 같은 색과 첫 글자, 있으면 한 번만 읽어 모든 줄이 함께 쓴다', async () => {
+  const lab = setup();
+  const colors = Object.fromEntries(['jarvis', 'mina', 'dodo', '한글'].map((profile) => [profile, Number(one(lab.row(agent({ author_profile: profile })), 'message-avatar').dataset.color)]));
+  // FNV-1a 32비트를 BigInt로 따로 센 값과 같아야 한다.
+  const expected = (profile) => Number(new TextEncoder().encode(profile).reduce((hash, byte) => ((hash ^ BigInt(byte)) * 16777619n) % 2n ** 32n, 2166136261n) % 5n);
+  for (const [profile, color] of Object.entries(colors)) assert.equal(color, expected(profile), profile);
+  assert.equal(text(lab.row(agent()), 'message-avatar'), '자');
+
+  const message = agent();
+  const rows = [lab.row(message, { photo: 'v1' }), lab.row(agent({ id: 'm2' }), { photo: 'v1' })];
+  assert.equal(text(rows[0], 'message-avatar'), '자', '읽는 동안에는 첫 글자다');
+  await settle();
+  for (const row of rows) assert.equal(one(row, 'message-avatar').firstChild.nodeName, 'CANVAS');
+  assert.deepEqual(lab.named('avatar'), [['jarvis', 'v1']]);
+  rows[0].update(message, { ...CONTEXT, photo: 'v2' });
+  await settle();
+  assert.deepEqual(lab.named('avatar'), [['jarvis', 'v1'], ['jarvis', 'v2']]);
+  rows[0].update(message, CONTEXT);
+  assert.equal(text(rows[0], 'message-avatar'), '자');
+  lab.forget();
+  lab.row(message, { photo: 'v2' });
+  await settle();
+  assert.equal(lab.named('avatar').length, 3, '사용자가 바뀌면 남은 사진을 쓰지 않는다');
+});
+
+test('사진을 읽지 못하면 첫 글자로 두고, 다음 줄에서 다시 읽는다', async () => {
+  const lab = setup();
+  lab.deps.window.createImageBitmap = async () => { throw new Error('깨진 그림'); };
+  const row = lab.row(agent(), { photo: 'v1' });
+  await settle();
+  assert.equal(text(row, 'message-avatar'), '자');
+  lab.row(agent({ id: 'm2' }), { photo: 'v1' });
+  await settle();
+  assert.equal(lab.named('avatar').length, 2);
+});
+
+test('고급 모델 답에만 표시가 있다', () => {
+  const { row: open } = setup();
+  assert.equal(text(open(agent({ voice: { route: 'deep' } })), 'message-deep'), '고급');
+  assert.equal(one(open(agent({ voice: { route: 'quick' } })), 'message-deep'), null);
+});
+
+// ── 직원 글의 아래 ──
+
+test('실패한 답은 까닭과 다시 시도를 보이고, 두 번 눌러도 요청은 한 번이다', async () => {
+  const lab = setup();
+  const failed = agent({ text: '', state: 'failed', error: { code: 'x', message: '모델이 응답하지 않았어요' } });
+  const row = lab.row(failed, { retryable: true });
+  assert.equal(text(row, 'message-state'), '답하지 못했어요 · 모델이 응답하지 않았어요');
+  assert.equal(one(row, 'message-state').dataset.state, 'failed');
+  one(row, 'message-retry').click();
+  one(row, 'message-retry').click();
+  assert.deepEqual(lab.named('retry'), [['d1']]);
+  await settle();
+  assert.equal(text(row, 'message-retry'), '다시 시도 요청함');
+  assert.equal(one(row, 'message-retry').disabled, true);
+  row.update(agent({ text: '', state: 'streaming' }), CONTEXT);
+  assert.equal(one(row, 'message-retry'), null);
+  row.update({ ...failed }, { ...CONTEXT, retryable: true });
+  assert.equal(text(row, 'message-retry'), '다시 시도', '또 실패하면 다시 누를 수 있다');
+  assert.equal(one(lab.row(failed), 'message-retry'), null);
+});
+
+test('다시 시도가 실패하면 알리고 버튼을 돌려준다', async () => {
+  const lab = setup();
+  lab.deps.session.retryDelivery = async () => ({ ok: false, error: { kind: 'network', code: null } });
+  const row = lab.row(agent({ state: 'failed' }), { retryable: true });
+  one(row, 'message-retry').click();
+  await settle();
+  assert.equal(lab.named('toast').length, 1);
+  assert.equal(one(row, 'message-retry').disabled, false);
+});
+
+test('중단된 답은 그 직원에게 되돌리기를 한 번 부탁할 수 있다', () => {
+  const lab = setup();
+  const row = lab.row(agent({ state: 'cancelled' }));
+  assert.equal(text(row, 'message-state'), '중단됨');
+  button(row, '되돌리기 요청').click();
+  assert.deepEqual(lab.named('send'), [['t1', { text: '이미 바꾼 것을 먼저 목록으로 보여 주고, 확인 뒤 되돌려 줘', to: ['jarvis'], mode: 'queue' }]]);
+  assert.equal(button(row, '되돌리기 요청함').disabled, true);
+});
+
+test('넘긴 작업은 다른 프로젝트의 직원 이름으로 보이고 누르면 그 주제로 간다', () => {
+  const lab = setup();
+  const row = lab.row(agent({ delegations: [
+    { role: 'work', topic_id: 't9', project_id: 'web', profile: 'mina', flight_code: 'HJ009', title: '말풍선' },
+    { role: 'report', topic_id: 't10', project_id: 'web', profile: 'dodo', flight_code: 'HJ010', title: '조사' },
+  ] }));
+  const [work, report] = all(row, 'message-delegation');
+  assert.deepEqual([work.textContent, report.textContent], ['넘긴 작업 · 미나의 HJ009 말풍선', '자세히 보기 · 도도의 HJ010 조사']);
+  assert.deepEqual([work.dataset.topicId, report.dataset.topicId], ['t9', 't10']);
+  report.click();
+  assert.deepEqual(lab.named('selectTopic'), [['t10']]);
+});
+
+test('CLEARED 도장은 허락을 받은 답에만 있고 게이트와 날짜를 그린다. 글자는 본문에 섞이지 않는다', () => {
+  const lab = setup();
+  assert.equal(one(lab.row(agent()), 'message-cleared'), null);
+  const drawn = (projectId) => {
+    const row = lab.row(agent({ cleared: true }), { projectId });
+    const stamp = one(row, 'message-cleared');
+    assert.equal(stamp.textContent, '');
+    assert.equal(stamp.getAttribute('aria-label'), 'CLEARED 도장');
+    return [...within(stamp)].map((node) => node.dataset.char).join('');
+  };
+  assert.ok(drawn('head').startsWith('CLEARED · HEJO TERMINAL · GATE TWR ·'));
+  const web = drawn('web');
+  assert.ok(web.startsWith('CLEARED · HEJO TERMINAL · GATE G1 ·'), web);
+  const day = new Date(MESSAGE.completed_at);
+  assert.ok(web.includes(`${day.getDate()} DEC · ${String(day.getHours()).padStart(2, '0')}:00`), web);
+});
+
+// ── 첨부 ──
+
+test('사진은 보일 때 읽어 그리고 누르면 크게 본다. 파일은 이름만 보인다', async () => {
+  const lab = setup();
+  const photo = { id: 'x1', name: 'a.png', mime: 'image/png', size: 3, kind: 'image' };
+  const file = { id: 'x2', name: '분기 보고서.pdf', mime: 'application/pdf', size: 3, kind: 'file' };
+  const row = lab.row(mine({ text: '', attachments: [photo, file] }));
+  assert.equal(one(row, 'message-text'), null);
+  const [first, second] = all(row, 'attachment-chip');
+  assert.deepEqual([first.dataset.attachmentId, second.dataset.attachmentId], ['x1', 'x2']);
+  assert.equal(first.getAttribute('aria-label'), '보낸 사진 a.png');
+  assert.deepEqual(lab.named('image'), [], '보이기 전에는 읽지 않는다');
+  lab.appear();
+  await settle();
+  assert.deepEqual(lab.named('image'), [['t1', photo]]);
+  const canvas = first.firstChild;
+  assert.deepEqual([canvas.width, canvas.height], [660, 480]);
+  const [, x, y, width, height] = canvas.drawn[0];
+  assert.deepEqual([x, y, width, height].map(Math.round), [63, 0, 275, 200], '비율을 지키고 가운데를 자른다');
+  first.click();
+  assert.deepEqual(lab.named('open'), [['photo', { topicId: 't1', attachment: photo }]]);
+  assert.equal(second.nodeName, 'DIV');
+  assert.equal(second.textContent, '분기 보고서.pdf');
+  assert.ok(row.node.textContent.includes('파일 이름만 확인할 수 있어요'));
+});
+
+test('읽지 못한 사진은 그렇다고 적고, 줄이 사라지면 지켜보기를 멈춘다', async () => {
+  const lab = setup();
+  lab.deps.attach.image = async () => { throw new Error('없음'); };
+  const row = lab.row(mine({ attachments: [{ id: 'x1', name: 'a.png', kind: 'image' }] }));
+  lab.appear();
+  await settle();
+  assert.equal(text(row, 'attachment-chip'), '사진을 불러오지 못했어요');
+  const other = lab.row(mine({ attachments: [{ id: 'x1', name: 'a.png', kind: 'image' }] }));
+  other.destroy();
+  assert.equal(lab.watched.at(-1).isOn, false);
+});
+
+// ── 하는 일 ──
+
+test('진행 중: 도는 단계와 끝난 최근 3개, 남은 수, 경과 시간을 보인다', () => {
+  const lab = setup();
+  const row = lab.row(agent({ state: 'streaming', text: '', activities: [
+    activity('a', 'terminal'), activity('b', 'read_file'), activity('t', 'think', 'running', { kind: 'thinking', label: '' }),
+    activity('c', 'skill_view', 'done', { context: `${'가'.repeat(50)} → a/b.md` }), activity('d', 'patch', 'failed', { context: 'a.js' }),
+    activity('e', 'web_search', 'running', { context: '날씨' }),
+  ] }));
+  assert.equal(one(row, 'message-text'), null, '빈 답에는 말풍선이 없다');
+  assert.equal(byClass(row, 'chatrow-earlier')[0].textContent, '이전 1단계');
+  assert.deepEqual(byClass(row, 'chatrow-step').map((step) => [step.dataset.state, step.childNodes[1].textContent, step.childNodes[2].textContent]), [
+    ['done', '파일 읽기', '2초'], ['done', `스킬 읽기 · ${'가'.repeat(39)}… · a/b.md`, '2초'],
+    ['failed', '파일 수정 · a.js', '실패 · 2초'], ['running', '웹 검색 중 · 날씨', ''],
+  ]);
+  assert.deepEqual(byClass(row, 'chatrow-gate').map((gate) => gate.getAttribute('aria-label')), ['2단계 완료', '3단계 완료', '4단계 실패', '5단계 실행 중']);
+  assert.equal(text(row, 'message-state'), '작업 중');
+  lab.pass(65_100);
+  assert.equal(byClass(row, 'chatrow-clock')[0].textContent, '1분 5초');
+  const fold = byClass(row, 'chatrow-fold')[0];
+  fold.click();
+  assert.equal(byClass(row, 'chatrow-step').length, 0);
+  assert.equal(text(row, 'message-state'), '웹 검색 중 · 날씨');
+  assert.equal(fold.getAttribute('aria-label'), '단계 펼치기');
+});
+
+test('도구를 쓰지 않는 동안의 글', () => {
+  const { row: open } = setup();
+  const state = (more) => text(open(agent({ state: 'streaming', ...more })), 'message-state');
+  assert.equal(state({ text: '' }), '답변을 준비하고 있습니다');
+  assert.equal(state({ text: '쓰는' }), '답변을 작성하고 있습니다');
+  assert.equal(state({ text: '', activities: [activity('t', 'think', 'running', { kind: 'thinking', label: '' })] }), '생각 중');
+});
+
+test('단계가 바뀌어도 같은 활동의 노드를 이어 쓴다', () => {
+  const { row: open } = setup();
+  const row = open(agent({ state: 'streaming', activities: [activity('a', 'terminal', 'running')] }));
+  const [step] = byClass(row, 'chatrow-step');
+  row.update(agent({ state: 'streaming', activities: [activity('a', 'terminal'), activity('b', 'patch', 'running')] }), CONTEXT);
+  assert.equal(byClass(row, 'chatrow-step')[0], step);
+  assert.equal(step.dataset.state, 'done');
+  assert.equal(byClass(row, 'chatrow-step').length, 2);
+});
+
+test('끝나면 작업 완료, DEPARTED를 거쳐 쓴 도구 한 줄이 남는다', () => {
+  const lab = setup();
+  const row = lab.row(agent({ state: 'streaming', activities: [activity('a', 'terminal', 'running')] }));
+  const used = [activity('a', 'terminal'), activity('b', 'patch'), activity('c', 'skill_view')];
+  row.update(agent({ activities: used }), CONTEXT);
+  assert.equal(text(row, 'message-state'), '작업 완료');
+  lab.pass(640);
+  assert.equal(text(row, 'message-state'), 'DEPARTED');
+  row.update(agent({ activities: used, rating: 'good' }), CONTEXT);
+  assert.equal(text(row, 'message-state'), 'DEPARTED', '그 사이에 다시 그려도 처음부터 하지 않는다');
+  lab.pass(1500);
+  assert.equal(one(row, 'message-state'), null);
+  assert.equal(text(row, 'message-activity'), '도구 2개 · 스킬 1개 사용');
+  assert.equal(lab.waiting.size, 0);
+});
+
+test('움직임을 줄였거나 실패한 답은 바로 한 줄로 바뀐다. 지난 답에는 시계가 없다', () => {
+  const lab = setup();
+  const activities = [activity('a', 'terminal')];
+  lab.row(agent({ activities }));
+  assert.equal(lab.waiting.size, 0);
+  const failed = lab.row(agent({ state: 'streaming', activities }));
+  failed.update(agent({ state: 'failed', activities }), CONTEXT);
+  assert.equal(text(failed, 'message-activity'), '도구 1개 사용');
+  lab.isCalm = true;
+  const calm = lab.row(agent({ state: 'streaming', activities }));
+  calm.update(agent({ activities }), CONTEXT);
+  assert.equal(text(calm, 'message-activity'), '도구 1개 사용');
+  assert.equal(lab.waiting.size, 0);
+  assert.equal(one(lab.row(agent()), 'message-activity'), null, '쓴 도구가 없으면 줄도 없다');
+});
+
+test('쓴 도구 한 줄을 누르면 한 일이 펼쳐지고 다시 누르면 접힌다', () => {
+  const { row: open } = setup();
+  const row = open(agent({ activities_truncated: true, activities: [
+    activity('t', 'think', 'done', { kind: 'thinking', label: '' }), activity('a', 'terminal', 'failed', { label: '명령', context: 'ls' }),
+    activity('b', 'patch', 'done', { ended_at: '2026-12-23T13:00:00Z' }),
+  ] }));
+  const toggle = () => one(row, 'message-activity').firstChild;
+  assert.equal(toggle().getAttribute('aria-expanded'), 'false');
+  toggle().click();
+  assert.equal(toggle().getAttribute('aria-expanded'), 'true');
+  assert.deepEqual(byClass(row, 'chatrow-used').map((line) => line.textContent), ['생각 중완료 · 2초', '명령ls실패 · 2초', 'patch완료 · 1초 미만']);
+  assert.ok(one(row, 'message-activity').textContent.endsWith('오래된 활동은 생략됐어요'));
+  toggle().click();
+  assert.equal(byClass(row, 'chatrow-used').length, 0);
+});
+
+test('destroy는 남은 타이머를 모두 거둔다', async () => {
+  const lab = setup();
+  const running = lab.row(agent({ state: 'streaming' }));
+  const landing = lab.row(agent({ state: 'streaming' }));
+  landing.update(agent(), CONTEXT);
+  const copied = lab.row(agent());
+  one(copied, 'message-copy').click();
+  await settle();
+  assert.equal(lab.waiting.size, 3);
+  for (const row of [running, landing, copied]) row.destroy();
+  assert.equal(lab.waiting.size, 0);
+});

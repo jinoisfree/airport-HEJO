@@ -491,6 +491,23 @@ _ARTIFACT_TRIGGER = (
     "AND EXISTS (SELECT 1 FROM meta WHERE key = 'recall.topic.' || OLD.id); END"
 )
 
+# 계약 10절 **아이폰 알림 등록**. 번호는 올리지 않는다. 이 표에 닿는 모듈은 `push/book.py`뿐이다.
+_PUSH_TABLE = """
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+  id TEXT PRIMARY KEY,
+  endpoint TEXT NOT NULL UNIQUE,
+  p256dh TEXT NOT NULL,
+  auth TEXT NOT NULL,
+  key_id TEXT NOT NULL,
+  kinds TEXT NOT NULL,
+  rev INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  seen_at TEXT NOT NULL,
+  last_ok_at TEXT,
+  last_error TEXT
+)
+"""
+
 MIGRATIONS: list[tuple[int, str]] = [(1, _SCHEMA_V1), (2, _SCHEMA_V2), (3, _SCHEMA_V3), (4, _SCHEMA_V4)]
 
 
@@ -585,6 +602,14 @@ class Store:
         self._ensure_head()
         self._ensure_artifacts()
         self._ensure_vault()
+        self._ensure_push()
+
+    def _ensure_push(self) -> None:
+        """계약 10절 **아이폰 알림 등록**: 번호를 올리지 않는 표 추가. 있는 표와 등록은 건드리지 않는다."""
+        try:
+            self.conn.execute(_PUSH_TABLE)
+        except sqlite3.Error as exc:
+            raise StoreError(f"스키마 이행 실패(아이폰 알림 표): {type(exc).__name__}") from exc
 
     def _ensure_vault(self) -> None:
         # 버전 3의 기존 표는 변경하지 않는다. 이름이 같은 다른 구조는 사용하지 않는다.

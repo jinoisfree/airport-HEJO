@@ -1,0 +1,63 @@
+/* 입력창 아래 줄의 모델·추론·허용 칩과 사용량 원. 크기는 맥 SharedComposer의 값이다 */
+.setting-root { display: flex; flex: 1 1 0; flex-direction: column; align-items: stretch; justify-content: center; gap: 6px; min-width: 0; container-type: inline-size; }
+.setting-bar { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.setting-chip { flex: 0 1 auto; gap: 5px; min-width: 28px; padding: 0 6px; }
+/* 글이나 그림이 바뀌어도 누르는 대상은 버튼 하나다 */
+.setting-bar button > * { pointer-events: none; }
+.setting-label { overflow: hidden; text-overflow: ellipsis; }
+.setting-chip > [data-icon="chevron-down"] { color: var(--field-dim); font-size: 10px; stroke-width: 2.6; }
+.setting-wide { display: none; flex-shrink: 0; }
+.setting-options, .setting-context { flex: none; justify-content: center; width: 28px; padding: 0; }
+.setting-options { font-size: 16px; }
+.setting-context { margin-left: auto; }
+/* 휴대폰 세로 화면에서는 추론과 허용을 한 버튼으로 묶는다(맥 라이트 모드의 좁은 창과 같다) */
+@container (min-width: 400px) {
+  .setting-wide { display: inline-flex; }
+  .setting-options { display: none; }
+}
+
+/* 사용량 원: 지름 16에 두께 2.2인 선, 끝은 둥글다 */
+.setting-ring { position: relative; width: 18.2px; height: 18.2px; border-radius: 50%;
+  background: conic-gradient(var(--arc) calc(var(--used) * 1%), var(--track) 0);
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 2.7px), #000 calc(100% - 2.2px)); mask: radial-gradient(farthest-side, transparent calc(100% - 2.7px), #000 calc(100% - 2.2px)); }
+.setting-ring::before, .setting-ring::after { content: ""; position: absolute; top: 0; left: calc(50% - 1.1px); width: 2.2px; height: 2.2px; border-radius: 50%; background: var(--arc); }
+.setting-ring::after { transform: rotate(calc(var(--used) * 3.6deg)); transform-origin: 50% 9.1px; }
+.setting-ring.is-empty::before, .setting-ring.is-empty::after { display: none; }
+
+.setting-lines { display: grid; gap: 4px; font-size: 11px; line-height: 1.4; word-break: keep-all; overflow-wrap: anywhere; }
+.setting-lines:empty { display: none; }
+.setting-error { color: var(--error); }
+.setting-notice { color: var(--field-dim); }
+.setting-retry { margin-left: 6px; padding: 0; border: 0; background: none; color: var(--accent); font-size: 11px; font-weight: 600; white-space: nowrap; }
+
+/* 선택 창. 맥의 줄(28)을 손가락 크기로 키웠다 */
+.setting-top { position: sticky; z-index: 1; top: 0; display: grid; gap: 6px; padding: 0 0 6px; background: var(--card); }
+.setting-search { width: 100%; height: 40px; padding: 0 10px; border: 0; border-radius: 9px; background: var(--hover); -webkit-appearance: none; appearance: none; }
+.setting-search::placeholder { color: var(--card-dim); opacity: 1; }
+.setting-rows { display: grid; gap: 1px; }
+.setting-row, .setting-toggle { display: flex; align-items: center; gap: 8px; width: 100%; min-height: var(--tap); padding: 0 8px; border: 0; border-radius: 8px; background: none; text-align: left; }
+.setting-row > [data-icon] { width: 16px; height: 16px; }
+.setting-row > .setting-name { flex: none; max-width: 100%; overflow: hidden; font-size: 15px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.setting-row > .setting-detail { flex: 1 1 0; min-width: 0; overflow: hidden; color: var(--card-dim); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.setting-row[aria-pressed="true"] { background: var(--hover); }
+.setting-check { flex: none; font-size: 15px; visibility: hidden; }
+.setting-row[aria-pressed="true"] > .setting-check { visibility: visible; }
+.setting-toggle { gap: 6px; color: var(--card-dim); font-size: 14px; }
+.setting-toggle > [data-icon] { font-size: 12px; transition: transform .16s ease-out; }
+.setting-toggle[aria-expanded="true"] > [data-icon] { transform: rotate(90deg); }
+.setting-section { padding: 8px 8px 2px; color: var(--card-dim); font-size: 12px; font-weight: 400; }
+.setting-text { padding: 6px 8px; color: var(--card-dim); font-size: 13px; white-space: pre-line; word-break: keep-all; }
+.sheet-body > .setting-lines, .setting-top > .setting-lines { padding: 6px 8px 2px; font-size: 12px; }
+
+/* 컨텍스트 창 */
+.setting-usage { display: grid; gap: 8px; padding: 0 8px 10px; }
+.setting-usage > .setting-text { padding: 0; font-size: 12px; }
+.setting-meter { height: 6px; overflow: hidden; border-radius: 3px; background: var(--track); }
+.setting-fill { display: block; width: 100%; height: 100%; border-radius: 3px; background: var(--link); transform: scaleX(0); transform-origin: 0 50%; transition: transform .2s ease-out; }
+.setting-usage dl { display: grid; gap: 6px; margin: 0; font-size: 14px; }
+.setting-usage dl > div { display: flex; justify-content: space-between; gap: 12px; }
+.setting-usage dt { flex: none; color: var(--card-dim); }
+.setting-usage dd { min-width: 0; margin: 0; overflow: hidden; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.setting-compress { width: 100%; background: var(--hover); color: inherit; font-size: 14px; }
+.setting-spinner { width: 14px; height: 14px; border: 2px solid var(--track); border-top-color: currentColor; border-radius: 50%; animation: setting-spin .9s linear infinite; }
+@keyframes setting-spin { to { transform: rotate(360deg); } }

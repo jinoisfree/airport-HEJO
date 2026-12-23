@@ -1,46 +1,38 @@
+/* 대화 목록의 자리와 상태 화면. 한 줄의 모양은 chatrow.css에 있다. */
 .chat { position: absolute; inset: 0; display: flex; flex-direction: column; }
-.chat-stage { flex: 1 1 auto; min-height: 0; position: relative; }
-/* 위치 보정은 chat.js가 한다. 브라우저의 자동 보정과 겹치지 않게 끈다 */
-.chat-scroll { position: absolute; inset: 0; overflow: hidden auto; overflow-anchor: none; overscroll-behavior: contain; }
-.chat-body { padding: 12px; }
-.chat-list { display: flex; flex-direction: column; gap: 14px; }
-.chat-older { display: flex; margin: 0 auto 12px; font-size: 14px; }
+/* 글이 늘어나도 바깥 배치를 다시 계산하지 않게 가둔다 */
+.chat-stage { position: relative; flex: 1 1 0; min-height: 0; contain: strict; }
+/* 위치 보정은 chat.js가 한다. 브라우저의 자동 보정과 겹치지 않게 끈다.
+   초점을 따라 저절로 맞추는 자리는 아래에 뜬 버튼(.chat-latest)에 가려지지 않게 한다 */
+.chat-scroll { position: absolute; inset: 0; overflow: hidden auto; overflow-anchor: none; overscroll-behavior: contain; scroll-padding-bottom: 52px; }
+/* 밀어 올리는 움직임이 스크롤 길이에 들어가지 않게 자른다 */
+.chat-body { padding: 10px 20px 12px; overflow: clip; }
+/* 위아래로 쌓기만 하므로 flex보다 가벼운 블록 배치를 쓴다 */
+.chat-list > * + * { margin-top: 8px; }
 
-.chat-banner { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 12px; border-bottom: 1px solid var(--line2); }
-.chat-empty { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px;
-  padding: 24px; color: var(--dim); text-align: center; pointer-events: none; }
-.chat-empty .btn { pointer-events: auto; }
-.chat-latest { position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%); border-radius: 999px; background: var(--card);
-  color: var(--card-ink); font-size: 14px; box-shadow: 0 4px 14px rgb(0 0 0 / .3); }
+.chat-older { display: flex; align-items: center; gap: 6px; width: fit-content; height: 28px; margin: 0 auto 8px; padding: 0 10px; border: 0; background: none;
+  color: var(--card-dim); font-size: 12px; }
+.chat-older:disabled { opacity: 1; }
+.chat-latest { position: absolute; right: 0; bottom: 8px; left: 0; display: flex; align-items: center; gap: 6px; width: fit-content; margin: 0 auto; padding: 7px 12px;
+  border: 1px solid var(--agent-border); border-radius: 999px; background: var(--card); color: var(--card-ink); font-size: 12px; font-weight: 500; line-height: 15px; }
 .chat-live { -webkit-user-select: none; user-select: none; }
 
-.chat-row { display: flex; flex-direction: column; gap: 4px; min-width: 0; -webkit-user-select: text; user-select: text; }
-.chat-row-user { align-items: flex-end; }
-.chat-row-agent { align-items: flex-start; }
-.chat-slot { display: flex; flex-direction: column; align-items: inherit; gap: 4px; min-width: 0; max-width: 90%; }
-.chat-slot:empty { display: none; }
-.chat-slot-head { flex-direction: row; align-items: center; gap: 6px; max-width: 100%; }
+.chat-failure { flex: none; display: flex; align-items: center; gap: 8px; margin: 8px 12px 0; padding: 8px; font-size: 11px; line-height: 1.4; }
+.chat-failure > [data-icon] { color: var(--error); font-size: 13px; }
+.chat-failure p { flex: 1 1 auto; min-width: 0; color: var(--dim); overflow-wrap: anywhere; }
+.chat-retry { flex: none; padding: 4px 6px; border: 0; background: none; color: var(--ink); font-size: 11px; font-weight: 600; }
 
-.chat-bubble { max-width: 100%; padding: 8px 12px; border-radius: 14px; font-size: 15px; line-height: 1.55; }
-.chat-row-user .chat-bubble { border-bottom-right-radius: 4px; background: var(--user); color: var(--user-ink); }
-.chat-row-agent .chat-bubble { border: 1px solid var(--agent-border); border-bottom-left-radius: 4px; background: var(--agent); color: var(--card-ink); }
+.chat-screen { position: absolute; inset: 0; overflow: hidden auto; }
+.chat-screen:empty { display: none; }
+.chat-card { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; min-height: 100%; padding: 16px; color: var(--card-ink); font-size: 13px; text-align: center; }
+.chat-card > [data-icon] { color: var(--card-dim); font-size: 28px; }
+.chat-card[data-state="loading"], .chat-reading { animation: chat-appear .2s .2s both; }
+.chat-dim { color: var(--card-dim); }
+.chat-reading { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 24px 20px; color: var(--card-dim); font-size: 12px; }
+.chat-none { padding: 24px 20px; color: var(--card-dim); font-size: 12px; text-align: center; }
 
-.chat-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; }
-.chat-meta { flex: none; color: var(--dim); font-size: 12px; }
-.chat-slot-extra .chat-meta { flex: initial; overflow-wrap: anywhere; }
-.chat-badge { flex: none; padding: 1px 6px; border: 1px solid; border-radius: 4px; font: 700 10.5px/1.5 var(--mono); }
-.chat-badge-cleared { color: var(--ok); letter-spacing: .06em; }
-.chat-badge-head { border-color: var(--accent); border-style: dashed; font-family: var(--font); }
-
-.chat-attachment, .chat-delegation, .chat-card-guide { max-width: 100%; padding: 5px 10px; border: 1px solid var(--line); border-radius: 8px;
-  background: var(--room); font-size: 13px; overflow-wrap: anywhere; }
-.chat-delegation { border-color: var(--accent); }
-.chat-card-guide { border: 0; padding: 0; background: none; color: var(--dim); }
-
-.chat-state { display: flex; align-items: center; gap: 7px; min-width: 0; color: var(--dim); font-size: 13px; overflow-wrap: anywhere; }
-.chat-state-failed { color: var(--error); }
-.chat-progress { flex: none; display: inline-flex; gap: 3px; }
-.chat-progress i { width: 5px; height: 5px; border-radius: 50%; background: var(--ok); animation: chat-pulse 1.2s infinite ease-in-out; }
-.chat-progress i:nth-child(2) { animation-delay: .2s; }
-.chat-progress i:nth-child(3) { animation-delay: .4s; }
-@keyframes chat-pulse { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }
+.chat-spinner { flex: none; width: 14px; height: 14px; border: 2px solid var(--track); border-top-color: var(--arc); border-radius: 50%; animation: chat-turn .8s linear infinite; }
+/* 금방 끝나는 읽기에서는 보이지 않게 조금 늦게 나타난다 */
+@keyframes chat-appear { from { opacity: 0; } }
+@keyframes chat-turn { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) { .chat-spinner { animation: none; } }

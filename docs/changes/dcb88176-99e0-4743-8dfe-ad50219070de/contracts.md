@@ -33,7 +33,7 @@
 - 동작 모듈의 `create*`는 모두 `main.js`의 `tools` = `{api, store, session, ui, window, now, newId, random(bytes), timers: {set(fn, ms) → id, clear(id)}}`를 받는다. 더 받는 것: `createOutbox`는 `onUnauthorized`, `createStarts`는 `attach`, `createVoice`는 `loadEngine`. `createCommands`만 `{deps}`를 받는다. `createSession`은 `{api, store, createEventStream}`만 받는다. `deps`는 `tools`에 동작 모듈들을 더한 한 객체이고 `deps.composer`는 입력창을 붙인 뒤 채워지므로 쓸 때 읽는다.
 - `views/office.js`가 `createOfficePlayer`를 직접 부른다. `main.js`는 `mountOffice(root, deps)`만 부른다.
 - `ui`에는 `open close toast confirm` 외에 `answer(boolean)`(확인 창), `canClose()`, `onChange(fn)`이 있다. `ui.close()`는 언제나 닫고, 사용자의 닫기(×, 끌기, 바깥, Esc)는 그 창의 `canClose`가 거짓이면 닫지 않고 안내한다. 다른 모듈이 사용자의 창을 바꿀 때는 `ui.canClose()`를 먼저 본다.
-- 창의 `sheets` 항목은 `{title: 글자|(arg, deps) → 글자, kind, head?: false, mount(body, arg, deps) → cleanup, canClose?}`다. `head: false`면 머리(제목·`sheet-close`)가 없으므로 닫는 버튼을 스스로 둔다. `cleanup`은 듣기·타이머만 끊는다. DOM은 닫히는 움직임이 끝난 뒤 창 부품이 치운다. 초점은 창에 간다. 입력칸에 바로 초점을 두려면 `mount` 안에서 `focus()`를 부른다. `arg`는 연 뒤 바뀌지 않으며, 창 안에서 다른 창으로 갈 때는 `ui.open`을 그대로 부른다.
+- 창의 `sheets` 항목은 `{title: 글자|(arg, deps) → 글자, kind, head?: false, mount(body, arg, deps) → cleanup, canClose?, onBlocked?}`다. `canClose`가 거짓일 때 사용자가 닫으려 하면 `onBlocked(deps, arg)`를 부르고, 없으면 "아직 처리 중이에요"를 보인다. `head: false`면 머리(제목·`sheet-close`)가 없으므로 닫는 버튼을 스스로 둔다. `cleanup`은 듣기·타이머만 끊는다. DOM은 닫히는 움직임이 끝난 뒤 창 부품이 치운다. 초점은 창에 간다. 입력칸에 바로 초점을 두려면 `mount` 안에서 `focus()`를 부른다. `arg`는 연 뒤 바뀌지 않으며, 창 안에서 다른 창으로 갈 때는 `ui.open`을 그대로 부른다.
 - `popover`는 누른 버튼 옆에 폭 320으로 뜨고, 버튼을 모르면(명령으로 연 경우) 아래쪽 가운데에 뜬다.
 - `store.subscribe`의 알림은 다음 프레임에 한 번 온다. 화면은 자기가 쓰는 가지의 참조가 바뀌었을 때만 그린다.
 - `#card`와 창은 카드 색(`--card`, `--card-ink`, `--card-dim`), `#header`는 바탕 색(`--ink`, `--dim`, `--room`, `--line`)이다. 새 변수: `--grid --bar --press --ticket --stamp --stamp-opacity --track --arc --voice --board --board-tile --board-ink --board-amber --board-green --board-blue --board-dim --board-error`.
@@ -70,9 +70,9 @@
 | OFP | `office`(motion, index) `office-canvas` `office-tower` `office-setup` |
 | HED | `chathead-code` `chathead-status` `chathead-shield` `chathead-copy` `chathead-menu` `chathead-notice` `topicmenu-rename` `topicmenu-archive` `topicmenu-delete` `rename-input` `rename-save` `rename-error` `shield-guide` |
 | LST | **`older` `chat-latest` `chat-reload`** `chat-empty` `chat-connect`(state) `chat-connect-retry` |
-| ROW | **`message`**(messageId) **`message-text` `message-state`**(state) `message-copy` `message-avatar` `message-read` `message-voice` `message-deep` `message-activity` `message-cleared` `message-delegation`(topicId) `message-retry` `rate-good` `rate-neutral` `rate-bad` `rate-error` `attachment-chip`(attachmentId) **`artifact-chip`**(artifactId) **`artifact-note`** |
+| ROW | **`message`**(messageId) **`message-text` `message-state`**(state) `message-copy` `message-avatar` `message-read` `message-voice` `message-deep` `message-activity` `message-cleared` `message-delegation`(topicId) `message-retry` `message-undo` `rate-good` `rate-neutral` `rate-bad` `rate-error` `attachment-chip`(attachmentId) **`artifact-chip`**(artifactId) **`artifact-note`** |
 | CMP | **`composer-input` `composer-send`**(mode: send, queue) `composer-stop` `composer-steer`(길게 눌렀을 때 뜨는 "지금 끼워 넣기") `composer-attach` `composer-recall` `composer-notice` **`recipient` `recipient-option`**(profile) **`outbox-item`**(state) **`outbox-retry` `outbox-discard`** |
-| ATT | `attach-input`(파일 고르기 칸) `attach-item`(state) `attach-remove` `attach-retry` `attach-error` `photo-view` `photo-error` |
+| ATT | `attach-input`(파일 고르기 칸) `attach-item`(state) `attach-remove` `attach-retry` `attach-error` `photo-view` `photo-error` `photo-retry` |
 | SET | `setting-model` `setting-reasoning` `setting-permission` `setting-context` `setting-options` `model-option`(value) `reasoning-option`(value) `permission-option`(value) `context-usage` `context-compress` `setting-notice` `setting-error` |
 | CMD | `menu`(kind) `menu-item`(kind, id) `help-item`(id) `skill-item`(id) `skill-empty` |
 | APR | `approval-origin`(topicId. "그 대화 보기", `session.selectTopic`으로 연다) **`approval-card`**(pendingId) **`approval-<선택>`** **`payment-guide` `question-card`**(pendingId) **`question-answer`**(qid) **`question-choice`**(qid) **`question-submit` `question-skip` `pending-notice`** |
@@ -153,6 +153,7 @@ class Page:
 | `composer-send` | `POST /topics/{id}/messages` 1회. 답하는 중이면 `mode: queue`, 끼워 넣기면 `mode: steer` |
 | `composer-stop` | `POST /topics/{id}/interrupt` 1회, 쓰던 답이 중지됨으로 바뀜 |
 | `message-retry` | 그 전달의 재시도 요청 1회 |
+| `message-undo` | 되돌려 달라는 글을 그 주제에 보내기 1회 |
 | `rate-*` | `PUT /messages/{id}/rating` 1회. 같은 것을 다시 누르면 `null` |
 | `topicmenu-delete` → `confirm-ok` | 확인 전 요청 0회, 확인 뒤 `DELETE /topics/{id}` 1회. `confirm-cancel`이면 0회 |
 | `topicmenu-archive`, `rename-save` | 각각 보관 `POST` 1회, `PATCH` 1회 |
@@ -165,7 +166,7 @@ class Page:
 | `notify-enable`, `notify-disable`, `notify-disable-all`, `notify-kind`, `notify-test` | 등록·해제·전체 해제·종류 저장·시험 요청 각 1회. 거부하면 등록 0회와 안내. 전체 해제 뒤의 규칙은 아래 "끈 알림" |
 | `message-copy`, `chathead-copy` | 클립보드의 글이 원문과 같음, 요청은 전체 복사의 읽기뿐 |
 | `composer-recall`, `chat-latest`, `project-reconnect` | 입력칸에 지난 글, 맨 아래로 이동, 새 이벤트 연결 1개 |
-| `voice-skip`, `voice-cancel`, `voice-deep` | 가짜 데이터 채널에 해당 명령 1회, `voice-cancel`은 `interrupt`에 `[헤드]` |
+| `voice-skip`, `voice-cancel`, `voice-deep` | 차례로 말하는 중에서 벗어남, `interrupt`에 `[헤드]` 1회, 다음 요청의 `route: deep` |
 | `screen-approve`, `screen-key`, `screen-send`, `screen-done` | 입력 요청 1회와 그 값. 완료는 `{action: done}` 1회 |
 | `logout` | 등록 해제 뒤 `POST /auth/logout` 1회 |
 

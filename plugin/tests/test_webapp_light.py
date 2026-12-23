@@ -1,0 +1,2983 @@
+"""웹앱 라이트 모드의 새 기능 시험(수준 2): 실제 플러그인 라우터 + 가짜 직원 + 시험 전용 Chromium.
+
+목록의 원본은 `docs/changes/dcb88176-99e0-4743-8dfe-ad50219070de/contracts.md` 4절이다. 실행 조건은 test_webapp_browser.py와 같다.
+시험마다 서버와 브라우저 컨텍스트를 새로 만들므로 순서에 기대지 않고, 나눠서 동시에 돌려도 된다.
+
+"일어나지 않음"은 두 가지로만 확인한다. 정한 시간(`ABSENT`) 뒤에 세거나, 같은 일을 다시 일으킬 신호가 지나간 것을 본 뒤에 센다.
+같은 시간 안에 일어나는 대조군은 `test_ac16_hidden_phone_gets_each_kind_once`와 `test_ac2_self_test_*`에 있다.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import contextlib
+import json
+import os
+import re
+import struct
+import time
+import zlib
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, AsyncIterator, Awaitable, Callable
+
+import pytest
+
+from fake_customers import card_board
+from fake_hermes import Approval, Complete, Delta, Gate, Question, ToolEnd, ToolStart, Wait
+from harness import async_test, send, wait_for
+from hejo_app.runner import ModelOption
+from test_secure_input_browser import _executable
+from webapp_cdp import HEIGHT, SAFE_AREA, WIDTH, Page, css, launch, open_page
+from webapp_server import HEAD, OTHER, OWNER, User, WebappServer, World, assign_head, build_world, webapp_server
+
+API = "/api/plugins/hejo_app"
+PUSH = API + "/push/subscription"
+PRESENCE = API + "/push/presence"
+INPUT, SEND, STOP, TEXT = css("composer-input"), css("composer-send"), css("composer-stop"), css("message-text")
+LOGIN, SHEET, TOAST = css("login-form"), css("sheet"), css("toast")
+CHIP, BAR, PILL = css("attach-item"), css("voice-bar"), css("voice-topic")
+ASK, ANSWER = "오늘 일정을 알려 줘", "오늘은 회의가 두 개예요."
+WEEK_ANSWER = "이번 주 할 일을 정리했어요."   # build_world가 만든 답
+BUSY = {"error": {"code": "hermes_unavailable", "message": "시험용 장애", "details": {}}}
+
+ABSENT = 3.0   # 숨은 기기의 알림은 이 안에 온다(대조군). 오지 않아야 할 것도 이만큼 기다린 뒤에 센다
+SETTLE = 0.5   # 두 번 보내는 버튼은 이 안에 두 번째 요청이 온다
+
+
+# -- 무대 ---------------------------------------------------------------------------------------------------------
+@pytest.fixture(scope="module")
+def browser(tmp_path_factory):
+    with launch(_executable(), tmp_path_factory.mktemp("browser")) as endpoint:
+        yield endpoint
+
+
+@dataclass
+class Stage:
+    server: WebappServer
+    world: World     # 다른 프로젝트 '랜딩 페이지'(mira 담당, atlas)
+    project: str     # 관제실
+    topic: str       # 관제실의 '오늘 할 일'. 로그인하면 저절로 열린다
+    page: Page = None  # type: ignore[assignment]  # 서버를 준비하는 동안에는 없다
+
+    @property
+    def env(self) -> Any:
+        return self.server.env
+
+    @property
+    def fake(self) -> Any:
+        return self.server.fake
+
+    def sent(self, method: str, path: str) -> list[Any]:
+        return self.server.sent(method, API + path)
+
+    async def only(self, method: str, path: str, *wanted: dict[str, Any] | None) -> list[Any]:
+        """그 요청이 정확히 `wanted`의 수만큼 갔고 적은 항목의 값이 같다. None은 본문을 보지 않는다."""
+        await wait_for(lambda: len(self.sent(method, path)) >= len(wanted), 10)
+        await asyncio.sleep(SETTLE)
+        bodies = self.sent(method, path)
+        assert len(bodies) == len(wanted), f"{method} {path}: {bodies}"
+        for body, want in zip(bodies, wanted, strict=True):
+            assert want is None or {key: (body or {}).get(key) for key in want} == want
+        return bodies
+
+    def rows(self, sql: str, *params: Any) -> list[dict[str, Any]]:
+        return [dict(row) for row in self.server.store.all(sql, params)]
+
+    def files(self, *items: tuple[str, bytes]) -> list[str]:
+        folder = self.env.home.with_name(self.env.home.name + "-files")
+        folder.mkdir(exist_ok=True)
+        for name, data in items:
+            (folder / name).write_bytes(data)
+        return [str(folder / name) for name, _ in items]
+
+
+def _name() -> str:
+    return re.sub(r"[^\w-]+", "-", os.environ.get("PYTEST_CURRENT_TEST", "test").split("::")[-1].split(" ")[0])
+
+
+@asynccontextmanager
+async def phone(browser: str, server: WebappServer, *, user: User | None = OWNER, push: str | None = None,
+                permission: str = "default", voice: bool = False, width: int = WIDTH) -> AsyncIterator[Page]:
+    """새 아이폰 하나. `push`는 'ready'(홈 화면 앱, 알림은 꺼짐)나 'on'(켬)."""
+    async with open_page(browser, server.origin) as page:
+        try:
+            if width != WIDTH:
+                await page.call("Emulation.setDeviceMetricsOverride",
+                                {"width": width, "height": HEIGHT, "deviceScaleFactor": 3, "mobile": True})
+            if push:
+                await page.home_screen(server.apple.subscription(), permission=permission)
+            if voice:
+                await page.fake_voice()
+                await page.call("Page.addScriptToEvaluateOnNewDocument", {"source": VOICE_SPY})
+            await page.goto(server.url)
+            if user:
+                await sign_in(page, user)
+                await live(page)
+            if push == "on":
+                await turn_on(page)
+            yield page
+            await page.assert_clean()
+        except BaseException:
+            with contextlib.suppress(Exception):
+                await page.shot(f"failed-{_name()}")
+            raise
+
+
+@asynccontextmanager
+async def stage(browser: str, home: Path, *, before: Callable[[Stage], Awaitable[None]] | None = None,
+                voice: bool | str = False, **options: Any) -> AsyncIterator[Stage]:
+    """서버, 앞 상태, 아이폰 하나. `voice='off'`는 서버에서 음성대화를 켜지 않은 상태다."""
+    home.mkdir(parents=True, exist_ok=True)
+    async with webapp_server(home) as server:
+        world = await build_world(server.env)
+        project, topic = await assign_head(server.env)
+        s = Stage(server, world, project, topic)
+        await answer(s)
+        if voice and voice != "off":
+            await s.env.ok(await s.env.put("/head/voice", {}))
+        if before:
+            await before(s)
+        async with phone(browser, server, voice=bool(voice), **options) as page:
+            s.page = page
+            yield s
+
+
+async def sign_in(page: Page, user: User = OWNER) -> None:
+    await page.type(css("login-username"), user.username)
+    await page.type(css("login-password"), user.password)
+    await page.tap(css("login-submit"))
+    await page.gone(LOGIN)
+
+
+async def live(page: Page) -> None:
+    await page.shows(css("stream-state", state="live"), timeout=20)
+
+
+async def answer(s: Stage, text: str = ANSWER, ask: str = ASK, *, topic: str | None = None, profile: str = HEAD) -> None:
+    """화면을 거치지 않고 서버에서 글 하나를 주고받는다."""
+    s.fake.script(profile, Complete(text=text))
+    await send(s.env, topic or s.topic, ask)
+    await s.env.idle()
+
+
+async def write(page: Page, text: str) -> None:
+    await page.type(INPUT, text)
+    await page.tap(SEND)
+
+
+async def answering(s: Stage, text: str = "생각해 볼게요. ") -> Gate:
+    """답을 쓰는 중으로 만든다. 문을 열면 끝난다."""
+    gate = Gate()
+    s.fake.script(HEAD, Delta(text), Wait(gate), Delta("다 됐어요."), Complete())
+    await write(s.page, "천천히 답해 줘")
+    await s.page.shows(TEXT, text.strip())
+    await s.page.shows(STOP)
+    return gate
+
+
+async def open_sheet(page: Page, button: str, name: str) -> None:
+    await page.tap(css(button))
+    await page.shows(css("sheet", name=name))
+
+
+async def close_sheet(page: Page) -> None:
+    await page.tap(css("sheet-close"))
+    await page.gone(SHEET)
+
+
+async def pick_project(page: Page, name: str) -> None:
+    await open_sheet(page, "header-identity", "project")
+    await page.tap(css("project-item"), name)
+    await page.gone(SHEET)
+
+
+async def open_topic(s: Stage, topic_id: str) -> None:
+    """랜딩 페이지의 주제를 연다."""
+    await pick_project(s.page, "랜딩 페이지")
+    await open_sheet(s.page, "topic-open", "topics")
+    await s.page.tap(css("topic-item", topic_id=topic_id))
+    await s.page.gone(SHEET)
+
+
+async def approval_elsewhere(s: Stage, request_id: str = "req_away") -> None:
+    """다른 프로젝트에서 허락을 기다린다. 로그인하기 전에도 부를 수 있다."""
+    s.fake.script("mira", Approval(request_id=request_id), Complete(text="끝"))
+    await send(s.env, s.world.topic_id, "빌드 폴더를 지워 줘")
+    await wait_for(lambda: s.rows("SELECT id FROM pending WHERE state = 'pending' AND project_id = ?", s.world.project_id) != [])
+
+
+async def ask_approval(s: Stage, **options: Any) -> None:
+    s.fake.script(HEAD, Approval(request_id="req_here", **options), Complete(text="처리했어요."))
+    await write(s.page, "빌드 폴더를 지워 줘")
+    await s.page.shows(css("approval-card"))
+
+
+def png(width: int = 60, height: int = 40) -> bytes:
+    def chunk(name: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
+
+    rows = b"".join(b"\0" + b"\x30\x80\xd0" * width for _ in range(height))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+async def lose_answer(s: Stage, held: Any) -> None:
+    """서버가 처리한 뒤의 응답을 잃는다."""
+    await asyncio.wait_for(held.reached.wait(), 10)
+    s.server.go_offline()
+    held.release()
+    await asyncio.sleep(0.05)
+    s.server.go_online()
+
+
+async def everything(page: Page) -> str:
+    """화면에 남은 글과 입력값 전부. 보이지 않는 것도 센다."""
+    return await page.evaluate("document.documentElement.outerHTML + [...document.querySelectorAll('input, textarea')].map((e) => e.value).join()")
+
+
+# -- 통화 ---------------------------------------------------------------------------------------------------------
+# 가짜 WebRTC 위에 덧댄다: 받아들인 SDP, 화면 켜 둠, 끄기 전까지 이어지는 헤드의 목소리.
+VOICE_SPY = """
+(() => {
+  Object.assign(window, {__answers: [], __locks: 0, __loud: false});
+  const Peer = window.RTCPeerConnection;
+  window.RTCPeerConnection = class extends Peer {
+    constructor(...args) {
+      super(...args);
+      const accept = this.setRemoteDescription.bind(this);
+      this.setRemoteDescription = (value) => { window.__answers.push(value.sdp); return accept(value); };
+    }
+  };
+  const Sound = window.AudioContext;
+  window.AudioContext = class extends Sound {
+    constructor(...args) {
+      super(...args);
+      const make = this.createAnalyser.bind(this);
+      this.createAnalyser = () => {
+        const analyser = make();
+        analyser.getByteTimeDomainData = (buffer) => buffer.fill(window.__loud ? 200 : 128);
+        return analyser;
+      };
+    }
+  };
+  Object.defineProperty(navigator, 'wakeLock', {configurable: true, value: {
+    request: async () => { window.__locks += 1; return {release: async () => { window.__locks -= 1; }}; },
+  }});
+})()
+"""
+
+
+async def mics(page: Page) -> int:
+    return (await page.voice_state())["live_tracks"]
+
+
+async def closed_mic(page: Page, timeout: float = 5) -> None:
+    async def check() -> bool:
+        return await mics(page) == 0
+
+    await page.until(check, "열린 마이크 0개", timeout)
+
+
+async def connected(s: Stage, number: int = 1) -> None:
+    """`number`번째 통화가 이어져 듣는 중이 된다."""
+    await wait_for(lambda: len(s.server.voice.sessions) >= number, 10)
+    await s.page.shows(PILL, "통화 중")
+    assert len(s.server.voice.sessions) == number
+
+
+async def call(s: Stage) -> None:
+    await s.page.tap(css("voice-call"))
+    await connected(s)
+
+
+async def call_topic(s: Stage) -> str:
+    """통화 줄은 음성 주제에만 보인다. 그 주제를 연다."""
+    await s.page.tap(PILL)
+    await s.page.shows(css("topic-title"), "음성대화")
+    await s.page.shows(BAR)
+    return s.rows("SELECT id FROM topics WHERE title LIKE '음성대화%'")[0]["id"]
+
+
+async def say(s: Stage, text: str, number: int = 1) -> None:
+    """헤드에게 일을 맡기는 말 한 마디."""
+    start = number * 10_000
+    await s.page.voice_event({"type": "input_transcript.added", "item": {"text": text}, "start_ms": start, "end_ms": start + 900})
+    await s.page.voice_event({"type": "delegation.created", "item": {"type": "delegation", "target": "client", "id": f"dlg_{number}"}})
+
+
+async def change_head(s: Stage, profile: str = "nova") -> None:
+    revision = (await s.env.ok(await s.env.get("/head")))["revision"]
+    await s.env.ok(await s.env.put("/head", {"profile": profile, "revision": revision}))
+
+
+# -- 알림 ---------------------------------------------------------------------------------------------------------
+def devices(server: WebappServer) -> list[str]:
+    return [row["endpoint"] for row in server.store.all("SELECT endpoint FROM push_subscriptions")]
+
+
+def enables(server: WebappServer) -> int:
+    """켜기 요청의 수. 종류 바꾸기에는 gate가 없다."""
+    return sum("gate" in body for body in server.sent("PUT", PUSH))
+
+
+def told(server: WebappServer, visible: bool) -> int:
+    return sum(r.path == PRESENCE and r.status == 200 and r.body["visible"] is visible for r in server.requests)
+
+
+async def open_notify(page: Page) -> None:
+    await open_sheet(page, "header-identity", "project")
+    await open_sheet(page, "project-notify", "notify")
+
+
+async def turn_on(page: Page) -> None:
+    await open_notify(page)
+    await page.tap(css("notify-enable"))
+    await page.shows(css("notify-state", state="on"))
+    await close_sheet(page)
+
+
+async def shows_off(page: Page) -> None:
+    """이 기기가 꺼진 것을 안다: 아이폰의 등록이 없고 창도 꺼짐이다."""
+    async def dropped() -> bool:
+        return await page.device_subscription() is None
+
+    await page.until(dropped, "아이폰의 등록이 해제됨")
+    if not await page.count(css("sheet", name="notify")):
+        await open_notify(page)
+    await page.shows(css("notify-state", state="off"))
+    await page.shows(css("notify-enable"))
+
+
+async def hide(page: Page, server: WebappServer) -> None:
+    """알림을 켠 기기를 숨기고 서버가 그것을 알 때까지 기다린다."""
+    before = told(server, False)
+    await page.hide()
+    await wait_for(lambda: told(server, False) > before)
+
+
+async def nothing_is_pushed(s: Stage, *pages: Page) -> None:
+    """꺼진 기기를 모두 숨기고 답 하나를 끝내도 Apple로 가는 것이 없다."""
+    before = len(s.server.apple.sent)
+    for page in pages:
+        await page.hide()
+    await answer(s, "끈 뒤의 답이에요.")
+    await asyncio.sleep(ABSENT)
+    assert len(s.server.apple.sent) == before
+    assert devices(s.server) == []
+    for page in pages:
+        await page.show()
+
+
+async def server_key(s: Stage) -> str:
+    return (await s.env.ok(await s.env.get("/push")))["public_key"]
+
+
+async def device_key(page: Page) -> str:
+    return await page.evaluate("""(async () => {
+        const worker = await navigator.serviceWorker.getRegistration();
+        const {options} = await worker.pushManager.getSubscription();
+        const bytes = new Uint8Array(options.applicationServerKey.buffer ?? options.applicationServerKey);
+        return btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
+    })()""")
+
+
+# -- 장면 ---------------------------------------------------------------------------------------------------------
+@dataclass(frozen=True)
+class Scene:
+    """버튼이 보이는 화면 하나. `buttons`는 반드시 보여야 하는 버튼이고, 이름표가 없는 것은 '@보이는 이름'이다."""
+
+    buttons: tuple[str, ...]
+    arrange: Callable[[Stage], Awaitable[None]]
+    within: str = "body"  # 이 안의 버튼을 누른다. 바깥 버튼은 그것이 주인인 장면이 누른다
+    options: dict[str, Any] = field(default_factory=dict)
+
+
+SCENES: dict[str, Scene] = {}
+
+
+def scene(name: str, *buttons: str, within: str = "body", **options: Any) -> Callable[[Any], Any]:
+    def keep(arrange: Any) -> Any:
+        SCENES[name] = Scene(buttons, arrange, within, options)
+        return arrange
+    return keep
+
+
+@asynccontextmanager
+async def on_scene(browser: str, home: Path, name: str) -> AsyncIterator[Stage]:
+    found = SCENES[name]
+    async with stage(browser, home, **found.options) as s:
+        await found.arrange(s)
+        yield s
+
+
+def with_models(s: Stage) -> None:
+    s.fake.models[HEAD] = [
+        ModelOption("anthropic", "claude-opus-5-6", "Claude Opus 5.6", 200000, "Anthropic", True, subscription_route=True),
+        ModelOption("anthropic", "claude-opus-5-1", "Claude Opus 5.1", 200000, "Anthropic", False, subscription_route=True),
+        ModelOption("anthropic", "claude-sonnet-5-2", "Claude Sonnet 5.2", 200000, "Anthropic", False, subscription_route=True),
+    ]
+
+
+async def models(s: Stage) -> None:
+    with_models(s)
+
+
+async def skills(s: Stage) -> None:
+    s.fake.profile_skills[HEAD] = {"arxiv"}  # example-skill-1은 꺼져 있다
+
+
+async def no_topic(s: Stage) -> None:
+    assert (await s.env.delete(f"/topics/{s.topic}")).status_code < 300
+
+
+async def many_topics(s: Stage) -> None:
+    await s.server.fill(s.project, topics=605, messages=1)  # 앱은 30개씩 20쪽까지 저절로 읽는다
+
+
+async def long_chat(s: Stage) -> None:
+    await s.server.fill(s.project, topics=1, messages=80)
+
+
+async def topics_unread(s: Stage) -> None:
+    s.server.fail("GET", f"{API}/projects/{s.project}/topics", 503, BUSY)
+
+
+async def routed(s: Stage) -> None:
+    """내 글이 다른 대화에서 온 것이다."""
+    route = {"head_profile": HEAD, "origin_topic_id": s.world.topic_id, "origin_message_id": "msg_example", "authored": "head"}
+    s.server.store.run("UPDATE messages SET head_route = ? WHERE topic_id = ? AND author_kind = 'user'", (json.dumps(route), s.topic))
+
+
+async def approval_from_origin(s: Stage) -> None:
+    """지금 대화가 맡긴 다른 주제에서 허락을 기다린다."""
+    await approval_elsewhere(s)
+    route = {"head_profile": HEAD, "origin_topic_id": s.topic, "origin_message_id": "msg_example", "authored": "head"}
+    s.server.store.run("UPDATE messages SET head_route = ? WHERE id = (SELECT d.message_id FROM deliveries d JOIN pending p "
+                       "ON p.delivery_id = d.id WHERE p.state = 'pending')", (json.dumps(route),))
+
+
+async def used_tools(s: Stage) -> None:
+    s.fake.script(HEAD, ToolStart("tool_1", "terminal", "ls"), ToolEnd("tool_1", "terminal"), Complete(text="도구를 썼어요."))
+    await send(s.env, s.topic, "도구를 써 줘")
+    await s.env.idle()
+
+
+async def failed_answer(s: Stage) -> None:
+    s.fake.script(HEAD, Complete(status="error", error="시험용 오류"))
+    await send(s.env, s.topic, "실패해 줘")
+    await s.env.idle()
+
+
+def fence(slug: str, kind: str, title: str, content: str = "", extra: str = "") -> str:
+    return f'````hejo-artifact id="{slug}" type="{kind}" title="{title}"{extra}\n{content}\n````\n'
+
+
+async def artifact(s: Stage) -> None:
+    await answer(s, "정리했어요.\n\n" + fence("trip", "document", "여행 일정", "# 1일 차"))
+
+
+async def artifact_file(s: Stage) -> None:
+    """파일 결과물은 작업 폴더가 있는 일반 프로젝트에서만 저장된다. 헤드는 다른 주제에서 허락을 기다린다."""
+    folder = Path(s.server.store.scalar("SELECT workspace_path FROM projects WHERE id = ?", (s.world.project_id,)))
+    assert folder.is_absolute(), "작업 폴더가 없으면 시험 파일이 저장소에 써진다"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "notes.txt").write_text("메모", encoding="utf-8")
+    os.utime(folder / "notes.txt", (time.time() + 60,) * 2)  # 서버는 답이 시작되기 전의 파일을 받지 않는다
+    await answer(s, "파일로 만들었어요.\n\n" + fence("notes", "file", "메모 파일", extra=' path="notes.txt"'),
+                 topic=s.world.topic_id, profile="mira")
+    s.fake.script(HEAD, Approval(request_id="req_here"), Complete(text="처리했어요."))
+    await send(s.env, s.topic, "빌드 폴더를 지워 줘")
+    await wait_for(lambda: s.rows("SELECT id FROM pending WHERE state = 'pending' AND project_id = ?", s.project) != [])
+
+
+async def artifact_broken(s: Stage) -> None:
+    await artifact(s)
+    s.server.fail("GET", API + "/artifacts/.*", 503, BUSY)
+
+
+async def sent_photo(s: Stage) -> None:
+    uploaded = await s.env.ok(await s.env.post(f"/topics/{s.topic}/attachments", {
+        "name": "현장.png", "mime": "image/png", "data_base64": base64.b64encode(png()).decode()}), 201)
+    s.fake.script(HEAD, Complete(text="사진을 봤어요."))
+    await s.env.ok(await s.env.post(f"/topics/{s.topic}/messages", {"text": "사진이에요", "attachments": [uploaded["id"]]}), 201)
+    await s.env.idle()
+
+
+async def photo_broken(s: Stage) -> None:
+    await sent_photo(s)
+    s.server.fail("GET", f"{API}/topics/{s.topic}/attachments/.*", 503, BUSY, times=2)  # 대화의 작은 그림과 크게 보기
+
+
+async def nothing(_: Stage) -> None:
+    pass
+
+
+@scene("room", "header-identity", "header-running", "header-waiting", "topic-open", "header-new", "voice-call", "chathead-shield",
+       "chathead-copy", "chathead-menu", "rate-good", "rate-neutral", "rate-bad", "message-copy", "composer-attach", "composer-recall",
+       "setting-model", "setting-options", "setting-context", voice=True, before=models)
+async def _room(s: Stage) -> None:
+    await s.page.shows(TEXT, ANSWER)
+
+
+@scene("wide-settings", "setting-reasoning", "setting-permission", within="#composer", width=700)
+async def _wide(s: Stage) -> None:
+    await s.page.shows(TEXT, ANSWER)
+
+
+@scene("typed", "composer-send", within="#composer")
+async def _typed(s: Stage) -> None:
+    await s.page.type(INPUT, "쓴 글")
+
+
+@scene("answering", "composer-stop", "@단계 접기", within="#card")
+async def _answering(s: Stage) -> None:
+    s.fake.script(HEAD, ToolStart("tool_1", "terminal", "ls"), Wait(Gate()), Complete())
+    await write(s.page, "천천히 답해 줘")
+    await s.page.shows(STOP)
+
+
+@scene("steer", "composer-send", "composer-stop", "composer-steer", within="#composer")
+async def _steer(s: Stage) -> None:
+    await answering(s)
+    await s.page.type(INPUT, "이것도 봐 줘")
+    await s.page.long_press(SEND)
+
+
+@scene("used-tools", "@도구 1개 사용", within=css("message-activity"), before=used_tools)
+async def _used_tools(s: Stage) -> None:
+    await s.page.shows(TEXT, "도구를 썼어요.")
+
+
+@scene("failed-answer", "message-retry", within=css("message-retry"), before=failed_answer)
+async def _failed_answer(s: Stage) -> None:
+    await s.page.shows(css("message-state", state="failed"))
+
+
+@scene("stopped-answer", "message-undo", within=css("message-undo"))
+async def _stopped_answer(s: Stage) -> None:
+    await answering(s)
+    await s.page.tap(STOP)
+    await s.page.shows(css("message-state", state="cancelled"))
+
+
+@scene("command-menu", "menu-item", within=css("menu"), voice=True, before=skills)
+async def _command_menu(s: Stage) -> None:
+    await s.page.type(INPUT, "/")
+
+
+@scene("mention-menu", "menu-item", within=css("menu"))
+async def _mention_menu(s: Stage) -> None:
+    await open_topic(s, s.world.topic_id)
+    await s.page.type(INPUT, "@")
+
+
+@scene("recipients", "recipient", "recipient-option", within=".composer-card")
+async def _recipients(s: Stage) -> None:
+    await open_topic(s, s.world.topic_id)
+    await s.page.tap(css("recipient"))
+    await s.page.tap(css("recipient-option", profile="atlas"))
+    await s.page.shows(css("recipient"), "Atlas")
+
+
+@scene("outbox-failed", "outbox-retry", "outbox-discard", within=css("outbox-item"))
+async def _outbox_failed(s: Stage) -> None:
+    s.server.fail("POST", f"{API}/topics/{s.topic}/messages", 503, BUSY)
+    await write(s.page, "보내지 못할 글")
+    await s.page.shows(css("outbox-item", state="failed"))
+
+
+@scene("attachments", "attach-remove", "attach-retry", "composer-attach", within="#composer")
+async def _attachments(s: Stage) -> None:
+    await s.page.shows(TEXT, ANSWER)  # 대화가 열려야 붙일 초안이 있다
+    await s.page.attach(css("attach-input"), s.files(("보고서.txt", b"ok")))
+    await s.page.shows(css("attach-item", state="ready"))
+    s.server.fail("POST", f"{API}/topics/{s.topic}/attachments", 500, BUSY)
+    await s.page.attach(css("attach-input"), s.files(("실패.txt", b"no")))
+    await s.page.shows(css("attach-item", state="failed"))
+
+
+@scene("older", "older", "chat-reload", "chat-latest", within="#chat", before=long_chat)
+async def _older(s: Stage) -> None:
+    await s.page.shows(TEXT, "80번 글.")
+    s.server.fail("GET", API + "/topics/[^/]+/messages", 503, BUSY)
+    for _ in range(40):
+        if await s.page.count(css("chat-reload")):
+            break
+        await s.page.swipe(TEXT, 0, 500)
+    await s.page.shows(css("chat-reload"))
+    previous: list[Any] = [None]
+
+    async def stopped() -> bool:
+        """손을 뗀 뒤 미끄러지는 동안에는 버튼이 제자리에 있지 않다."""
+        await asyncio.sleep(0.3)
+        now = await s.page.evaluate("document.querySelector('.chat-scroll').scrollTop")
+        same, previous[0] = now == previous[0], now
+        return same
+
+    await s.page.until(stopped, "스크롤이 멈춤")
+
+
+async def head_down(s: Stage) -> None:
+    """헤드 프로젝트의 주제를 읽지 못한다. 헤드를 읽지 못한 것이면 앱은 다른 프로젝트를 연다."""
+    s.server.fail("GET", f"{API}/projects/{s.project}/topics", 503, BUSY)
+
+
+@scene("not-connected", "chat-connect-retry", within="#chat", before=head_down)
+async def _not_connected(s: Stage) -> None:
+    await s.page.shows(css("chat-connect", state="error"))
+
+
+@scene("no-topic", "@주제 고르기", within="#chat", before=no_topic)
+async def _no_topic(s: Stage) -> None:
+    await s.page.shows(css("chat-empty"))
+
+
+@scene("topics-empty", "topics-new", "sheet-close", within=SHEET, before=no_topic)
+async def _topics_empty(s: Stage) -> None:
+    await open_sheet(s.page, "topic-open", "topics")
+
+
+@scene("topics", "topic-item", "sheet-close", within=SHEET)
+async def _topics(s: Stage) -> None:
+    await s.env.ok(await s.env.post(f"/projects/{s.project}/topics", {"title": "내일 할 일"}), 201)
+    await open_sheet(s.page, "topic-open", "topics")
+    await s.page.shows(css("topic-item"), "내일 할 일")
+
+
+@scene("topics-search", "@검색어 지우기", within=SHEET)
+async def _topics_search(s: Stage) -> None:
+    await open_sheet(s.page, "topic-open", "topics")
+    await s.page.type(css("topic-search"), "없는 주제")
+
+
+@scene("topics-more", "topic-more", within=css("topic-more"), before=many_topics)
+async def _topics_more(s: Stage) -> None:
+    await open_sheet(s.page, "topic-open", "topics")
+    await s.page.shows(css("topic-more"), timeout=30)
+
+
+@scene("topics-unread", "topic-reload", within=css("topic-reload"), before=topics_unread)
+async def _topics_unread(s: Stage) -> None:
+    await open_sheet(s.page, "topic-open", "topics")
+
+
+@scene("running", "topic-item", "sheet-close", within=SHEET)
+async def _running(s: Stage) -> None:
+    await answering(s)
+    await open_sheet(s.page, "header-running", "running")
+
+
+@scene("waiting", "pending-topic", "sheet-close", within=SHEET, before=approval_elsewhere)
+async def _waiting(s: Stage) -> None:
+    await open_sheet(s.page, "header-waiting", "waiting")
+
+
+@scene("project", "project-item", "project-notify", "logout", "sheet-close", within=SHEET)
+async def _project(s: Stage) -> None:
+    await open_sheet(s.page, "header-identity", "project")
+
+
+@scene("project-offline", "project-reconnect", within=css("project-reconnect"))
+async def _project_offline(s: Stage) -> None:
+    await open_sheet(s.page, "header-identity", "project")
+    s.server.go_offline()
+
+
+@scene("newtopic", "newtopic-attach", "newtopic-send", "newtopic-cancel", within=SHEET)
+async def _newtopic(s: Stage) -> None:
+    await open_sheet(s.page, "header-new", "newtopic")
+    await s.page.type(css("newtopic-input"), "새로 시작할 일")
+
+
+@scene("newtopic-unknown", "newtopic-retry", "newtopic-cancel", within=SHEET)
+async def _newtopic_unknown(s: Stage) -> None:
+    held = s.server.hold("POST", f"{API}/projects/{s.project}/topics/start")
+    await _newtopic(s)
+    await s.page.tap(css("newtopic-send"))
+    await lose_answer(s, held)
+
+
+@scene("topicmenu", "topicmenu-rename", "topicmenu-archive", "topicmenu-delete", "sheet-close", within=SHEET)
+async def _topicmenu(s: Stage) -> None:
+    await open_sheet(s.page, "chathead-menu", "topicmenu")
+
+
+@scene("rename", "rename-save", "sheet-close", within=SHEET)
+async def _rename(s: Stage) -> None:
+    await _topicmenu(s)
+    await open_sheet(s.page, "topicmenu-rename", "rename")
+    await s.page.type(css("rename-input"), "바꾼 제목")
+
+
+@scene("confirm", "confirm-ok", "confirm-cancel", within=css("confirm"))
+async def _confirm(s: Stage) -> None:
+    await _topicmenu(s)
+    await s.page.tap(css("topicmenu-delete"))
+
+
+@scene("shield", "sheet-close", within=SHEET)
+async def _shield(s: Stage) -> None:
+    await open_sheet(s.page, "chathead-shield", "shield")
+    await s.page.shows(css("shield-guide"))
+
+
+@scene("model", "model-option", "@이전 모델 (1)", "sheet-close", within=SHEET, before=models)
+async def _model(s: Stage) -> None:
+    await open_sheet(s.page, "setting-model", "model")
+    await s.page.shows(css("model-option"))
+
+
+@scene("options", "reasoning-option", "permission-option", "sheet-close", within=SHEET)
+async def _options(s: Stage) -> None:
+    await open_sheet(s.page, "setting-options", "options")
+
+
+@scene("reasoning", "reasoning-option", "sheet-close", within=SHEET, width=700)
+async def _reasoning(s: Stage) -> None:
+    await open_sheet(s.page, "setting-reasoning", "reasoning")
+
+
+@scene("permission", "permission-option", "sheet-close", within=SHEET, width=700)
+async def _permission(s: Stage) -> None:
+    await open_sheet(s.page, "setting-permission", "permission")
+
+
+@scene("context", "context-compress", "sheet-close", within=SHEET)
+async def _context(s: Stage) -> None:
+    await open_sheet(s.page, "setting-context", "context")
+
+
+@scene("help", "help-item", "sheet-close", within=SHEET, voice=True, before=skills)
+async def _help(s: Stage) -> None:
+    await write(s.page, "/help")
+    await s.page.shows(css("sheet", name="help"))
+
+
+@scene("skills", "skill-item", "sheet-close", within=SHEET, before=skills)
+async def _skills(s: Stage) -> None:
+    await write(s.page, "/skills")
+    await s.page.shows(css("sheet", name="skills"))
+
+
+@scene("skills-unread", "@다시 읽기", within=SHEET)
+async def _skills_unread(s: Stage) -> None:
+    s.server.fail("GET", f"{API}/agents/{HEAD}/config", 503, BUSY, times=50)
+    await _skills(s)
+
+
+@scene("approval", "approval-allow_once", "approval-allow_always_topic", "approval-deny", within="#approvals")
+async def _approval(s: Stage) -> None:
+    await ask_approval(s)
+
+
+@scene("approval-origin", "approval-origin", within="#approvals", before=approval_from_origin)
+async def _approval_origin(s: Stage) -> None:
+    await s.page.shows(css("approval-card"))
+
+
+@scene("payment", "approval-deny", within="#approvals")
+async def _payment(s: Stage) -> None:
+    await ask_approval(s, tool_name="browser_vault", pattern_key="vault-payment")
+
+
+@scene("question", "question-choice", "question-submit", "question-skip", within="#approvals")
+async def _question(s: Stage) -> None:
+    s.fake.script(HEAD, Question(request_id="srv_light"), Complete(text="알겠어요."))
+    await write(s.page, "물어봐 줘")
+    await s.page.shows(css("question-card"))
+    await s.page.type(css("question-answer"), "직접 쓴 답")
+
+
+@scene("pending-notice", "@알림 닫기", within="#approvals")
+async def _pending_notice(s: Stage) -> None:
+    """다른 기기가 먼저 답한 요청에 답했다."""
+    await ask_approval(s)
+    s.server.stall_streams()
+    pending = s.rows("SELECT id FROM pending WHERE state = 'pending'")[0]["id"]
+    await s.env.ok(await s.env.post(f"/pending/{pending}/respond", {"choice": "deny"}))
+    await s.page.tap(css("approval-deny"))
+    await s.page.shows(css("pending-notice"))
+
+
+@scene("secure-text", "secure-submit", "secure-cancel", within="#secure")
+async def _secure_text(s: Stage) -> None:
+    s.server.secure.add(s.topic, "text")
+    await s.page.type(css("secure-input"), "비밀값")
+
+
+@scene("secure-keypad", "secure-key", "secure-submit", "secure-cancel", within="#secure")
+async def _secure_keypad(s: Stage) -> None:
+    s.server.secure.add(s.topic, "keypad")
+    await s.page.tap(css("secure-key", key="1"))
+
+
+@scene("secure-picture", "secure-key", "secure-submit", "secure-cancel", within="#secure")
+async def _secure_picture(s: Stage) -> None:
+    s.server.secure.add(s.topic, "picture")
+    for _ in range(6):
+        await s.page.tap(css("secure-picture"))
+
+
+@scene("secure-picture-unread", "@다시 불러오기", "secure-cancel", within="#secure")
+async def _secure_picture_unread(s: Stage) -> None:
+    s.server.fail("GET", API + "/secure-inputs/[^/]+/picture", 503, BUSY)
+    s.server.secure.add(s.topic, "picture")
+
+
+@scene("secure-wait", "secure-done", "secure-cancel", within="#secure")
+async def _secure_wait(s: Stage) -> None:
+    s.server.secure.add(s.topic, "wait", image=True)
+
+
+@scene("secure-screen", "secure-open", "secure-cancel", within="#secure")
+async def _secure_screen(s: Stage) -> None:
+    s.server.secure.add(s.topic, "screen")
+
+
+@scene("screen", "screen-key", "screen-send", "screen-done", "screen-close", within=SHEET)
+async def _screen(s: Stage) -> None:
+    await _secure_screen(s)
+    await s.page.tap(css("secure-open"))
+    await s.page.shows(css("screen-view", state="live"))
+    await s.page.type(css("screen-text"), "글자")
+
+
+@scene("screen-confirm", "screen-approve", "screen-close", within=SHEET)
+async def _screen_confirm(s: Stage) -> None:
+    card = s.server.secure.add(s.topic, "screen")
+    await s.page.tap(css("secure-open"))
+    await s.page.shows(css("screen-view", state="live"))
+    s.server.secure.confirm(card, "https://login.example.com")
+    await s.page.shows(css("screen-view", state="confirm"))
+
+
+@scene("delegated", "message-delegation", within=css("message-delegation"), before=routed)
+async def _delegated(s: Stage) -> None:
+    await s.page.shows(css("message-delegation"))
+
+
+@scene("photo-chip", "attachment-chip", within=css("attachment-chip"), before=sent_photo)
+async def _photo_chip(s: Stage) -> None:
+    await s.page.shows(TEXT, "사진을 봤어요.")
+
+
+@scene("photo", "sheet-close", within=SHEET, before=sent_photo)
+async def _photo(s: Stage) -> None:
+    await s.page.tap(css("attachment-chip"))
+    await s.page.shows(css("photo-view") + " canvas")
+
+
+@scene("photo-unread", "photo-retry", "sheet-close", within=SHEET, before=photo_broken)
+async def _photo_unread(s: Stage) -> None:
+    await s.page.tap(css("attachment-chip"))
+    await s.page.shows(css("photo-error"))
+
+
+@scene("artifact-chip", "artifact-chip", within=css("artifact-chip"), before=artifact)
+async def _artifact_chip(s: Stage) -> None:
+    await s.page.shows(css("artifact-chip", state="saved"))
+
+
+@scene("artifact", "artifact-close", "artifact-save", "artifact-pending", within=css("artifact-view"), before=artifact_file)
+async def _artifact(s: Stage) -> None:
+    await open_topic(s, s.world.topic_id)
+    await s.page.tap(css("artifact-chip", state="saved"))
+    await s.page.shows(css("artifact-body"), "notes.txt")
+
+
+@scene("artifact-unread", "artifact-retry", "artifact-close", within=css("artifact-view"), before=artifact_broken)
+async def _artifact_unread(s: Stage) -> None:
+    await s.page.tap(css("artifact-chip", state="saved"))
+
+
+@scene("notify-off", "notify-enable", "notify-disable-all", "sheet-close", within=SHEET, push="ready")
+async def _notify_off(s: Stage) -> None:
+    await open_notify(s.page)
+
+
+@scene("notify-on", "notify-kind", "notify-test", "notify-disable", "notify-disable-all", "sheet-close", within=SHEET, push="on")
+async def _notify_on(s: Stage) -> None:
+    await open_notify(s.page)
+
+
+@scene("banner", "banner-open", "banner-close", within=css("banner"))
+async def _banner(s: Stage) -> None:
+    await answer(s, topic=s.world.topic_id, profile="mira")
+
+
+@scene("voice-off", "voice-enable", "voice-dismiss", within="#voicebar", voice="off")
+async def _voice_off(s: Stage) -> None:
+    await s.page.tap(css("voice-call"))
+
+
+@scene("voice-denied", "@허용 방법 보기", "voice-again", "voice-dismiss", within="#voicebar", voice=True)
+async def _voice_denied(s: Stage) -> None:
+    await s.page.evaluate("navigator.mediaDevices.getUserMedia = async () => { throw new DOMException('거부', 'NotAllowedError'); }")
+    await s.page.tap(css("voice-call"))
+
+
+@scene("voice-guide", "sheet-close", within=SHEET, voice=True)
+async def _voice_guide(s: Stage) -> None:
+    await _voice_denied(s)
+    await s.page.tap(BAR + " button", "허용 방법 보기")
+
+
+@scene("voice-failed", "voice-again", "voice-dismiss", within="#voicebar", voice=True)
+async def _voice_failed(s: Stage) -> None:
+    s.server.voice.session_status = 500
+    await s.page.tap(css("voice-call"))
+
+
+@scene("voice-pill", "voice-topic", "voice-mute", "voice-hangup", within="#callbutton", voice=True)
+async def _voice_pill(s: Stage) -> None:
+    await call(s)
+
+
+@scene("voice-listening", "voice-deep", "voice-mute", "voice-hangup", within="#voicebar", voice=True)
+async def _voice_listening(s: Stage) -> None:
+    await call(s)
+    await call_topic(s)
+
+
+@scene("voice-thinking-deep", "voice-cancel", "voice-mute", "voice-hangup", within="#voicebar", voice=True)
+async def _voice_thinking_deep(s: Stage) -> None:
+    await _voice_listening(s)
+    await s.page.tap(css("voice-deep"))
+    await thinking(s)
+    await s.page.shows(css("voice-cancel"))
+
+
+@scene("voice-speaking", "voice-skip", "voice-mute", "voice-hangup", within="#voicebar", voice=True)
+async def _voice_speaking(s: Stage) -> None:
+    await _voice_listening(s)
+    gate = await thinking(s)
+    gate.open()
+    await s.env.idle()
+    await s.page.evaluate("window.__loud = true")
+    await s.page.shows(css("voice-bar", phase="speaking"))
+
+
+@scene("voice-ended", "voice-again", "voice-dismiss", within="#voicebar", voice=True)
+async def _voice_ended(s: Stage) -> None:
+    await _voice_listening(s)
+    await s.page.tap(BAR + " " + css("voice-hangup"))
+    await s.page.shows(css("voice-ended", reason="user"))
+
+
+@scene("login", "login-submit", within="#login", user=None)
+async def _login(s: Stage) -> None:
+    await s.page.type(css("login-username"), OWNER.username)
+    await s.page.type(css("login-password"), OWNER.password)
+
+
+@scene("logout-unconfirmed", "logout-retry", within=css("logout-retry"))
+async def _logout_unconfirmed(s: Stage) -> None:
+    await _project(s)
+    s.server.go_offline()
+    await s.page.tap(css("logout"))
+
+
+async def server_down(s: Stage) -> None:
+    s.server.fail("GET", "/api/status", 503, {"detail": "시험용 장애"})
+
+
+@scene("blocked", "blocked-retry", within=css("blocked"), user=None, before=server_down)
+async def _blocked(s: Stage) -> None:
+    await s.page.shows(css("blocked"))
+
+
+async def thinking(s: Stage) -> Gate:
+    """말로 맡긴 일을 헤드가 처리하는 중."""
+    gate = Gate()
+    s.fake.script(HEAD, Wait(gate), Complete(text="회의는 두 시예요."))
+    await say(s, "회의가 몇 시야?")
+    await s.page.shows(css("voice-bar", phase="thinking"))
+    return gate
+
+
+# 누르는 것이 아닌 이름표: 자리, 글, 입력칸, 그림
+NOT_BUTTONS = {
+    "sheet", "sheet-grip", "confirm", "blocked", "artifact-view", "artifact-body", "artifact-save-error", "artifact-note", "login-form",
+    "login-username", "login-password", "login-error", "header-title", "stream-state", "header-elsewhere", "topic-title",
+    "project-stream", "project-user", "topic-search", "topics-empty", "newtopic", "newtopic-input", "newtopic-recipient",
+    "newtopic-notice", "office", "office-canvas", "office-tower", "office-setup", "chathead-code", "chathead-status", "chathead-notice",
+    "rename-input", "rename-error", "shield-guide", "chat-empty", "chat-connect", "message", "message-text", "message-state",
+    "message-avatar", "message-read", "message-voice", "message-deep", "message-activity", "message-cleared", "rate-error",
+    "composer-input", "composer-notice", "outbox-item", "attach-input", "attach-item", "attach-error", "photo-view", "photo-error",
+    "context-usage", "setting-notice", "setting-error", "menu", "skill-empty", "approval-card", "payment-guide", "question-card",
+    "question-answer", "pending-notice", "secure-card", "secure-input", "secure-picture", "secure-notice", "screen-view", "screen-canvas",
+    "screen-origin", "screen-text", "screen-error", "voice-bar", "voice-caption", "voice-ended", "voice-error", "notify-state",
+    "notify-result", "banner", "toast",
+}
+
+
+def test_ac2_every_named_button_has_a_scene():
+    """새 버튼이 장면 없이 생기면 여기서 드러난다."""
+    named = set(json.loads((Path(__file__).parent / "webapp" / "testids.json").read_text(encoding="utf-8")))
+    pressed = {button for item in SCENES.values() for button in item.buttons if not button.startswith("@")}
+    pressed = {"approval-*" if re.fullmatch("approval-(allow_once|allow_always_topic|deny)", button) else button for button in pressed}
+    assert pressed & NOT_BUTTONS == set()
+    assert pressed | NOT_BUTTONS == named
+
+
+# -- AC 1: 치수와 화면 ----------------------------------------------------------------------------------------------
+async def size(page: Page, selector: str) -> dict[str, float]:
+    return await page.evaluate(f"document.querySelector({json.dumps(selector)}).getBoundingClientRect().toJSON()")
+
+
+@pytest.mark.parametrize("scheme", ["dark", "light"])
+@async_test
+async def test_ac1_sizes_match_the_mac_light_mode(browser, hermes_home, scheme):
+    async with stage(browser, hermes_home) as s:
+        await s.page.color_scheme(scheme)
+        await s.page.shows(TEXT, ANSWER)
+        heights = {"#topbar": 56, "#office": 138, "#headcol": 138, css("header-identity"): 38, css("header-running"): 48,
+                   css("header-waiting"): 48, css("topic-open"): 36, css("header-new"): 36}
+        boxes = {selector: await size(s.page, selector) for selector in [*heights, "#card"]}
+        assert {selector: boxes[selector]["height"] for selector in heights} == pytest.approx(heights, abs=0.5)
+        assert boxes["#topbar"]["top"] == pytest.approx(SAFE_AREA["top"], abs=0.5)
+        assert boxes[css("header-new")]["width"] == pytest.approx(36, abs=0.5)
+        rows = [boxes[css(name)] for name in ("header-identity", "header-running", "topic-open")]
+        assert [below["top"] - above["bottom"] for above, below in zip(rows, rows[1:])] == pytest.approx([8, 8], abs=0.5)
+        assert boxes[css("header-waiting")]["left"] - boxes[css("header-running")]["right"] == pytest.approx(6, abs=0.5)
+        assert boxes["#office"]["top"] - boxes["#topbar"]["bottom"] == pytest.approx(12, abs=0.5)
+        assert [boxes["#card"]["left"], WIDTH - boxes["#card"]["right"]] == pytest.approx([12, 12], abs=0.5)
+        style = "(({borderTopLeftRadius: a, borderTopRightRadius: b}) => [a, b])(getComputedStyle(document.querySelector('#card')))"
+        assert await s.page.evaluate(style) == ["16px", "16px"]
+        await s.page.shot(f"light-sizes-{scheme}")
+
+
+@pytest.mark.parametrize("name", SCENES)
+@async_test
+async def test_ac1_each_screen_fits_and_can_be_touched(browser, hermes_home, name):
+    """어두운·밝은 화면을 남기고, 옆으로 넘치지 않으며 누르는 자리가 44px 이상인 것을 확인한다."""
+    async with on_scene(browser, hermes_home, name) as s:
+        await labels(s.page, name)
+        for scheme in ("dark", "light"):
+            await s.page.color_scheme(scheme)
+            await s.page.shot(f"light-{name}-{scheme}")
+        assert await s.page.evaluate("Math.max(document.documentElement.scrollWidth, document.querySelector('#app').scrollWidth) - innerWidth") <= 0
+        small = await s.page.evaluate("(() => {" + FIND_BUTTONS + """
+            return find(%s).map((el) => {
+                const box = el.getBoundingClientRect();
+                const after = getComputedStyle(el, '::after');
+                const grown = after.content !== 'none' && after.position === 'absolute' ? after : {width: '0', height: '0'};
+                return [label(el), Math.max(box.width, parseFloat(grown.width) || 0), Math.max(box.height, parseFloat(grown.height) || 0)];
+            }).filter(([, width, height]) => width < 43.5 || height < 43.5);
+        })()""" % json.dumps(SCENES[name].within))
+        assert small == []
+
+
+@async_test
+async def test_ac1_dragging_the_grip_closes_the_sheet_and_a_short_drag_does_not(browser, hermes_home):
+    async with stage(browser, hermes_home) as s:
+        await open_sheet(s.page, "topic-open", "topics")
+        await s.page.swipe(css("sheet-grip"), 0, 40, ms=600)
+        await asyncio.sleep(SETTLE)
+        assert await s.page.count(css("sheet", name="topics")) == 1
+        await s.page.swipe(css("sheet-grip"), 0, 200)
+        await s.page.gone(SHEET)
+
+
+# -- AC 2: 버튼 전수 -------------------------------------------------------------------------------------------------
+WATCH = 1.2   # 누른 뒤 결과를 기다리는 시간. 누르지 않은 대조도 같은 시간을 잰다
+
+FIND_BUTTONS = """
+const label = (el) => el.dataset.testid || '@' + (el.getAttribute('aria-label') || el.innerText).trim();
+const find = (within) => {
+  const wanted = 'button, a[href], summary, input[type="checkbox"], input[type="radio"], [role="button"], [role="switch"], [role="link"]';
+  const all = [...document.querySelectorAll(within)].flatMap((root) => [...(root.matches(wanted) ? [root] : []), ...root.querySelectorAll(wanted)]);
+  return [...new Set(all)].filter((el) => {
+    const box = el.getBoundingClientRect();
+    return box.width > 0 && box.height > 0 && el.checkVisibility({visibilityProperty: true, opacityProperty: true})
+      && !el.matches(':disabled, [aria-disabled="true"]') && !el.closest('[inert]');
+  });
+};
+"""
+
+# 보이는 화면의 사실들. 관제실, 화면 읽기 글, 누름 표시(class·style·초점)는 넣지 않는다.
+LOOK = """(() => {
+  const facts = {};
+  const walk = (el, path) => {
+    if (el.matches('#office, .sr-only, script, style, template') || !el.checkVisibility({visibilityProperty: true})) return;
+    if (el instanceof SVGElement) { facts[path] = el.innerHTML; return; }
+    facts[path] = [...el.childNodes].filter((node) => node.nodeType === 3).map((node) => node.data).join('|');
+    for (const {name, value} of el.attributes) if (!/^(class|style|aria-label|tabindex|id)$/.test(name)) facts[`${path}@${name}`] = value;
+    if (el.matches('input, textarea')) facts[`${path}=`] = `${el.value}/${el.checked}`;
+    if (el.scrollTop || el.scrollLeft) facts[`${path}^`] = `${Math.round(el.scrollTop)}/${Math.round(el.scrollLeft)}`;
+    [...el.children].forEach((child, index) => walk(child, `${path}/${child.tagName}${index}`));
+  };
+  walk(document.body, '');
+  return {facts, acts: (window.__acts ||= []).length, url: location.href};
+})()"""
+
+# 화면에 남지 않는 결과: 파일 고르기, 내려받기, 클립보드
+WATCH_ACTS = """(() => {
+  window.__acts = [];
+  document.addEventListener('click', (event) => {
+    if (!event.target.matches?.('input[type="file"]')) return;
+    window.__acts.push('file');
+    event.preventDefault();
+  }, true);
+  const click = HTMLAnchorElement.prototype.click;
+  HTMLAnchorElement.prototype.click = function () { if (this.hasAttribute('download')) window.__acts.push('download'); else click.call(this); };
+  for (const name of ['write', 'writeText']) {
+    const put = navigator.clipboard[name].bind(navigator.clipboard);
+    navigator.clipboard[name] = (value) => { window.__acts.push('clipboard'); return put(value); };
+  }
+})()"""
+
+
+async def labels(page: Page, name: str) -> list[str]:
+    """그 장면에서 누를 버튼들. 있어야 할 버튼이 모두 나타날 때까지 기다린다."""
+    found = SCENES[name]
+
+    async def check() -> list[str]:
+        now = await buttons(page, found.within)
+        return now if set(found.buttons) <= set(now) else []
+
+    return await page.until(check, f"{name}의 버튼 {found.buttons}", 15)
+
+
+async def buttons(page: Page, within: str) -> list[str]:
+    return await page.evaluate("(() => {" + FIND_BUTTONS + f"return find({json.dumps(within)}).map(label); }})()")
+
+
+class Watcher:
+    """누름의 결과를 찾는다. 누르지 않아도 달라지는 것은 먼저 배워 두고 세지 않는다."""
+
+    def __init__(self, s: Stage) -> None:
+        self.s = s
+        self.noise: set[str] = set()
+
+    async def _look(self) -> dict[str, Any]:
+        return await self.s.page.evaluate(LOOK)
+
+    def _requests(self, since: int) -> set[str]:
+        """저절로 되풀이되는 읽기와 보임 알리기, 이벤트 스트림은 결과가 아니다."""
+        return {f"{r.method} {r.path}" for r in self.s.server.requests[since:]
+                if r.path.startswith(("/api/", "/auth/")) and r.path not in (PRESENCE, API + "/events")
+                and not (r.method == "GET" and r.path.endswith("/secure-inputs"))}
+
+    def _changes(self, old: dict[str, Any], new: dict[str, Any], since: int) -> set[str]:
+        facts = {key for key in old["facts"].keys() | new["facts"].keys() if old["facts"].get(key) != new["facts"].get(key)}
+        rest = {key for key in ("acts", "url") if old[key] != new[key]}
+        return (facts | rest | self._requests(since)) - self.noise
+
+    async def _watch(self, *, until_change: bool) -> set[str]:
+        loop = asyncio.get_running_loop()
+        old, since, deadline, seen = self.base, self.since, loop.time() + WATCH, set()
+        while loop.time() < deadline and not (seen and until_change):
+            await asyncio.sleep(0.05)
+            seen |= self._changes(old, await self._look(), since)
+        return seen
+
+    async def _start(self) -> None:
+        self.base, self.since = await self._look(), len(self.s.server.requests)
+
+    async def rest(self) -> None:
+        """누르지 않은 대조. 새로 달라지는 것이 없을 때까지 되풀이한다."""
+        for _ in range(8):
+            await self._start()
+            if not (new := await self._watch(until_change=False)):
+                return
+            self.noise |= new
+        raise AssertionError(f"누르지 않아도 화면이 계속 달라진다: {sorted(new)[:5]}")
+
+    async def problem(self, within: str, number: int) -> str | None:
+        """`number`번째 버튼을 누른다. 결과가 있으면 None, 없으면 까닭."""
+        page = self.s.page
+        find = "(() => {" + FIND_BUTTONS + f"const el = find({json.dumps(within)})[{number}];"
+        await page.evaluate(find + "el.scrollIntoView({block: 'nearest', inline: 'nearest'}); })()")
+        await self.rest()
+        point = await page.evaluate(find + """
+            const box = el.getBoundingClientRect();
+            const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+            return el.contains(document.elementFromPoint(x, y)) ? {x, y} : null;
+        })()""")
+        if point is None:
+            return "가려져 누를 수 없다"
+        await self._start()
+        await page.call("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [point]})
+        await page.call("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+        return None if await self._watch(until_change=True) else "아무 일도 없다"
+
+
+async def watcher(s: Stage) -> Watcher:
+    """저절로 사라지는 안내와 막 끝난 답의 "작업 완료"를 누름의 결과로 세지 않게 먼저 보낸다."""
+    await s.page.evaluate(WATCH_ACTS)
+    await s.page.gone(css("message-state", state="completed"))
+    if not s.server.offline:
+        await s.page.gone(TOAST)
+    return Watcher(s)
+
+
+@pytest.mark.parametrize("name", SCENES)
+@async_test
+async def test_ac2_every_button_does_something(browser, hermes_home, name):
+    """장면의 버튼을 하나씩, 매번 새 서버와 새 화면에서 누른다."""
+    within = SCENES[name].within
+    async with on_scene(browser, hermes_home / "list", name) as s:
+        found = await labels(s.page, name)
+        known = {button for item in SCENES.values() for button in item.buttons}
+        assert set(await buttons(s.page, "body")) - known == set(), "어느 장면도 누르지 않는 버튼이 보인다"
+    dead = []
+    for number, button in enumerate(found):
+        async with on_scene(browser, hermes_home / str(number), name) as s:
+            assert await labels(s.page, name) == found
+            if problem := await (await watcher(s)).problem(within, number):
+                dead.append(f"{number} {button}: {problem}")
+    assert dead == []
+
+
+@async_test
+async def test_ac2_call_pill_on_its_own_topic_is_not_a_dead_button(browser, hermes_home):
+    """음성 주제를 보고 있을 때의 막대. 돌아갈 곳이 이미 열려 있으므로, 누르는 것이면 다른 결과라도 있어야 한다."""
+    async with on_scene(browser, hermes_home, "voice-listening") as s:
+        await s.page.shows("#callbutton", "통화 중")
+        for number, button in enumerate(await buttons(s.page, "#callbutton")):
+            assert (button, await (await watcher(s)).problem("#callbutton", number)) == (button, None)
+
+
+INJECT = """((act, cover) => {
+  const place = (el, top) => {
+    for (const [key, value] of Object.entries({position: 'fixed', left: '100px', top, width: '140px', height: '44px', 'z-index': '9999'})) el.style.setProperty(key, value);
+    document.body.append(el);
+  };
+  const button = Object.assign(document.createElement('button'), {id: 'injected', textContent: '시험 버튼'});
+  button.addEventListener('click', () => act(button));
+  place(button, '300px');
+  if (cover) place(document.createElement('div'), '300px');
+})"""
+
+
+async def press_injected(s: Stage, act: str, cover: bool = False) -> str | None:
+    await s.page.shows(TEXT, ANSWER)
+    await s.page.evaluate(f"{INJECT}({act}, {json.dumps(cover)})")
+    return await (await watcher(s)).problem("#injected", 0)
+
+
+IDLE = {
+    "nothing": "() => {}",
+    "focus-only": "(el) => el.focus()",
+    "pressed-look-only": "(el) => { el.classList.add('pressed'); el.style.setProperty('opacity', '0.5'); }",
+    "office-only": "() => { document.querySelector('#office').dataset.step = 'walk'; document.querySelector('#office').append('그림'); }",
+    "presence-only": "() => fetch('/api/plugins/hejo_app/push/presence', {method: 'POST', body: '{}', headers: {'Content-Type': 'application/json'}})",
+    "secure-poll-only": "() => fetch('/api/plugins/hejo_app/topics/top_example/secure-inputs')",
+    "screen-reader-only": "() => { const el = document.createElement('p'); el.className = 'sr-only'; el.textContent = '안내'; document.body.append(el); }",
+}
+ACTIVE = {
+    "text": "(el) => { el.textContent = '눌렸음'; }",
+    "request": "() => fetch('/api/status')",
+    "clipboard": "() => navigator.clipboard.writeText('복사')",
+    "file": "() => { const el = document.createElement('input'); el.type = 'file'; document.body.append(el); el.click(); }",
+    "download": "() => { const el = document.createElement('a'); el.href = '#'; el.download = 'a.txt'; el.click(); }",
+}
+
+
+@pytest.mark.parametrize("act", IDLE)
+@async_test
+async def test_ac2_self_test_idle_button_is_caught(browser, hermes_home, act):
+    async with stage(browser, hermes_home) as s:
+        assert await press_injected(s, IDLE[act]) == "아무 일도 없다"
+
+
+@pytest.mark.parametrize("act", ACTIVE)
+@async_test
+async def test_ac2_self_test_working_button_passes(browser, hermes_home, act):
+    async with stage(browser, hermes_home) as s:
+        assert await press_injected(s, ACTIVE[act]) is None
+
+
+@async_test
+async def test_ac2_self_test_covered_button_is_caught(browser, hermes_home):
+    async with stage(browser, hermes_home) as s:
+        assert await press_injected(s, ACTIVE["text"], cover=True) == "가려져 누를 수 없다"
+
+
+@async_test
+async def test_ac2_self_test_change_without_a_press_is_not_a_result(browser, hermes_home):
+    async with stage(browser, hermes_home) as s:
+        await s.page.evaluate("""(() => {
+            const clock = Object.assign(document.createElement('p'), {textContent: '0'});
+            document.body.append(clock);
+            setInterval(() => { clock.textContent = String(Number(clock.textContent) + 1); }, 200);
+        })()""")
+        assert await press_injected(s, IDLE["nothing"]) == "아무 일도 없다"
+
+
+@async_test
+async def test_ac2_button_list_agrees_with_the_browser_tool(browser, hermes_home):
+    async with on_scene(browser, hermes_home, "room") as s:
+        mine = await labels(s.page, "room")
+        theirs = [button.testid or "@" + button.name for button in await s.page.buttons() if not button.disabled]
+        assert sorted(theirs) == sorted(mine)
+
+
+# -- AC 3·4: 프로젝트와 개수 -----------------------------------------------------------------------------------------
+@async_test
+async def test_ac3_first_topic_of_the_head_project_opens_by_itself(browser, hermes_home):
+    async with stage(browser, hermes_home) as s:
+        await s.page.shows(css("header-identity"), "Hermes")
+        await s.page.shows(css("topic-title"), "오늘 할 일")
+        await s.page.shows(TEXT, ANSWER)
+
+
+@async_test
+async def test_ac3_project_item_changes_name_counts_topic_recipient_and_mentions(browser, hermes_home):
+    async def running_elsewhere(s: Stage) -> None:
+        s.fake.script("mira", Delta("쓰는 중"), Wait(Gate()), Complete())
+        await send(s.env, s.world.other_topic_id, "천천히 써 줘")
+
+    async def mentions(page: Page) -> list[str | None]:
+        await page.type(INPUT, "@")
+        await page.shows(css("menu", kind="mention"))
+        return await page.attrs(css("menu-item"), "data-id")
+
+    async with stage(browser, hermes_home, before=running_elsewhere) as s:
+        page = s.page
+        await page.shows(css("header-running"), "0")
+        assert await mentions(page) == [HEAD]
+        await pick_project(page, "랜딩 페이지")
+        await page.shows(css("header-identity"), "랜딩 페이지")
+        await page.shows(css("header-running"), "1")
+        await page.shows(css("topic-title"), "헤드라인 후보")
+        await page.shows(css("recipient"), "Mira")
+        await page.shows(TEXT, "쓰는 중")
+        assert sorted(await mentions(page)) == ["atlas", "mira"]
+        assert await page.count(css("chathead-shield")) == 0  # 방패는 관제실에만 있다
+
+
+@async_test
+async def test_ac3_message_after_changing_project_goes_to_that_project(browser, hermes_home):
+    async with stage(browser, hermes_home) as s:
+        await open_topic(s, s.world.topic_id)
+        s.fake.script("mira", Complete(text="받았어요."))
+        await write(s.page, "랜딩 페이지에 보내는 글")
+        await s.only("POST", f"/topics/{s.world.topic_id}/messages", {"text": "랜딩 페이지에 보내는 글"})
+        assert s.sent("POST", f"/topics/{s.topic}/messages") == []
+        await s.page.shows(TEXT, "받았어요.")
+        assert s.fake.calls_of("run_turn")[-1]["profile"] == "mira"
+
+
+@async_test
+async def test_ac3_approval_of_another_project_shows_a_dot_and_a_row(browser, hermes_home):
+    async with stage(browser, hermes_home) as s:
+        await s.page.shows(css("header-waiting"), "0")
+        assert await s.page.count(css("header-elsewhere")) == 0
+        await approval_elsewhere(s)
+        await s.page.shows(css("header-elsewhere"))
+        await s.page.shows(css("header-waiting"), "0")  # 숫자는 지금 프로젝트의 것이다
+        await open_sheet(s.page, "header-waiting", "waiting")
+        await s.page.tap(css("pending-topic", topic_id=s.world.topic_id), "랜딩 페이지")
+        await s.page.gone(SHEET)
+        await s.page.shows(css("header-identity"), "랜딩 페이지")
+        await s.page.shows(css("approval-card"))
+
+
+@pytest.mark.parametrize("when", ["before-login", "while-open"])
+@async_test
+async def test_ac3_customer_card_of_another_project_shows_a_dot_and_a_row(browser, hermes_home, when):
+    """허락·질문이 아니라 고객 카드의 승인을 기다리는 주제. 목록 읽기와 이벤트의 두 길이 같다."""
+    async def card(s: Stage) -> None:
+        project = await s.env.ok(await s.env.get(f"/projects/{s.world.project_id}"))
+        await s.env.ok(await s.env.put(f"/projects/{project['id']}/customer-channel", {"profile": "mira", "sources": ["instagram"]}))
+        root, now = "instagram_" + "1".zfill(32), s.env.clock.now().timestamp()
+        s.env.customers.add_session("mira", root, cwd=project["workspace_path"], title="고객 A")
+        s.env.customers.add_card("mira", root, card_board(), ts=now + 1)
+        await s.env.runtime.customers.run_once()
+
+    async with stage(browser, hermes_home, before=card if when == "before-login" else None) as s:
+        if when == "while-open":
+            await s.page.shows(css("header-waiting"), "0")
+            assert await s.page.count(css("header-elsewhere")) == 0
+            await card(s)
+        await s.page.shows(css("header-elsewhere"))
+        await open_sheet(s.page, "header-waiting", "waiting")
+        topic = s.rows("SELECT id FROM topics WHERE origin_session_id IS NOT NULL")[0]["id"]
+        await s.page.shows(css("pending-topic", topic_id=topic), "랜딩 페이지")
+        assert await s.page.count(css("pending-topic")) == 1
+
+
+@async_test
+async def test_ac4_count_is_unknown_until_every_topic_is_read(browser, hermes_home):
+    held: list[Any] = []
+
+    async def slow(s: Stage) -> None:
+        held.append(s.server.hold("GET", f"{API}/projects/{s.project}/topics"))
+
+    async with stage(browser, hermes_home, before=slow) as s:
+        await asyncio.wait_for(held[0].reached.wait(), 10)
+        await s.page.shows(css("header-running"), "미확인")
+        await s.page.shows(css("header-waiting"), "미확인")
+        held[0].release()
+        await s.page.shows(css("header-running"), "0")
+        await s.page.shows(css("header-waiting"), "0")
+        assert not any("미확인" in text for text in await s.page.texts("#headcol"))
+
+
+@async_test
+async def test_ac4_count_stays_unknown_when_the_list_is_too_long_to_finish(browser, hermes_home):
+    async with stage(browser, hermes_home, before=many_topics) as s:
+        await open_sheet(s.page, "topic-open", "topics")
+        await s.page.shows(css("topic-more"), timeout=30)  # 스스로 읽기를 멈췄다
+        await s.page.shows(css("header-running"), "미확인")
+        await s.page.tap(css("topic-more"))
+        await s.page.gone(css("topic-more"))
+        await s.page.shows(css("header-running"), "0")
+
+
+@async_test
+async def test_ac4_running_count_follows_the_answer(browser, hermes_home):
+    async with stage(browser, hermes_home) as s:
+        await s.page.shows(css("header-running"), "0")
+        gate = await answering(s)
+        await s.page.shows(css("header-running"), "1")
+        gate.open()
+        await s.page.shows(css("header-running"), "0")
+
+
+@async_test
+async def test_project_reconnect_opens_exactly_one_stream(browser, hermes_home):
+    async with stage(browser, hermes_home) as s:
+        await open_sheet(s.page, "header-identity", "project")
+        s.server.go_offline()
+        await s.page.shows(css("project-reconnect"))
+        await asyncio.sleep(8)  # 저절로 다시 거는 간격(1·2·4초)이 지나 다음까지 8초가 남는다
+        before = s.server.count("GET", API + "/events")
+        s.server.go_online()
+        await s.page.tap(css("project-reconnect"))
+        await live(s.page)
+        await asyncio.sleep(1)
+        assert s.server.count("GET", API + "/events") == before + 1
+        assert s.server.stream_count == 1
+        await s.page.gone(css("project-reconnect"))
+
+
+# -- AC 7: 새 주제 --------------------------------------------------------------------------------------------------
+def started(s: Stage) -> str:
+    return f"/projects/{s.project}/topics/start"
+
+
+def topic_count(s: Stage) -> int:
+    return len(s.rows("SELECT id FROM topics WHERE project_id = ?", s.project))
+
+
+@asynccontextmanager
+async def unknown_start(browser: str, home: Path) -> AsyncIterator[Stage]:
+    """첨부까지 넣어 보낸 새 주제의 응답을 잃었다. 서버에는 주제가 생겼다."""
+    async with stage(browser, home) as s:
+        held = s.server.hold("POST", API + started(s))
+        await _newtopic(s)
+        await s.page.attach(f"{SHEET} {css('attach-input')}", s.files(("보고서.txt", b"report")))
+        await s.page.shows(f"{SHEET} {CHIP}")
+        await s.page.tap(css("newtopic-send"))
+        await lose_answer(s, held)
+        await s.page.shows(css("newtopic-retry"))
+        yield s
+
+
+async def assert_locked(page: Page) -> None:
+    """결과를 모르는 동안에는 글과 첨부를 바꿀 수 없고 다시 보내기만 된다."""
+    assert await page.evaluate(f"document.querySelector({json.dumps(css('newtopic-input'))}).readOnly") is True
+    assert await page.evaluate(f"document.querySelector({json.dumps(css('newtopic-attach'))}).disabled") is True
+    assert await page.count(css("newtopic-send")) == 0
+    assert await page.count(f"{SHEET} {css('attach-remove')}:not(:disabled)") == 0
+    assert await page.count(css("newtopic-retry")) == 1
+
+
+@async_test
+async def test_ac7_newtopic_send_starts_one_topic_with_the_attachment(browser, hermes_home):
+    async with stage(browser, hermes_home) as s:
+        await _newtopic(s)
+        await s.page.attach(f"{SHEET} {css('attach-input')}", s.files(("보고서.txt", b"report")))
+        await s.page.shows(f"{SHEET} {CHIP}")
+        s.fake.script(HEAD, Complete(text="새 주제를 시작했어요."))
+        await s.page.tap(css("newtopic-send"))
+        await s.page.gone(SHEET)
+        await s.page.shows(TEXT, "새로 시작할 일")
+        await s.page.shows(TEXT, "새 주제를 시작했어요.")
+        [body] = await s.only("POST", started(s), {"text": "새로 시작할 일"})
+        assert [(item["name"], base64.b64decode(item["data_base64"])) for item in body["attachments"]] == [("보고서.txt", b"report")]
+        assert topic_count(s) == 2
+
+
+@async_test
+async def test_ac7_newtopic_retry_after_a_lost_answer_makes_one_topic(browser, hermes_home):
+    async with unknown_start(browser, hermes_home) as s:
+        await assert_locked(s.page)
+        await live(s.page)
+        await s.page.tap(css("newtopic-retry"))
+        await s.page.gone(SHEET)
+        first, second = await s.only("POST", started(s), None, None)
+        assert first == second and first["client_message_id"]
+        assert topic_count(s) == 2
+        await s.page.shows(TEXT, "새로 시작할 일")
+
+
+@async_test
+async def test_ac7_refused_newtopic_can_be_edited_and_gets_a_new_number(browser, hermes_home):
+    async with stage(browser, hermes_home) as s:
+        s.server.fail("POST", API + started(s), 400, {"error": {"code": "invalid_request", "message": "시험용 거절", "details": {}}})
+        await _newtopic(s)
+        await s.page.tap(css("newtopic-send"))
+        await s.page.shows(css("newtopic-notice"))
+        assert await s.page.count(css("newtopic-retry")) == 0
+        await s.page.type(css("newtopic-input"), " 고침")
+        await s.page.tap(css("newtopic-send"))
+        await s.page.gone(SHEET)
+        first, second = await s.only("POST", started(s), {"text": "새로 시작할 일"}, {"text": "새로 시작할 일 고침"})
+        assert first["client_message_id"] != second["client_message_id"]
+        assert topic_count(s) == 2
+
+
+@async_test
+async def test_ac7_error_without_a_contract_body_keeps_the_newtopic_locked(browser, hermes_home):
+    """프록시가 준 4xx처럼 계약 모양이 아니면 거절됐다고 볼 수 없다."""
+    async with stage(browser, hermes_home) as s:
+        s.server.fail("POST", API + started(s), 400, {"detail": "Bad Request"})
+        await _newtopic(s)
+        await s.page.tap(css("newtopic-send"))
+        await s.page.shows(css("newtopic-retry"))
+        await assert_locked(s.page)
+
+
+@async_test
+async def test_ac7_unknown_newtopic_survives_an_expired_login(browser, hermes_home):
+    async with unknown_start(browser, hermes_home) as s:
+        await live(s.page)
+        s.server.expire_sessions()
+        with contextlib.suppress(AssertionError):  # 저절로 되풀이되는 읽기의 401이 먼저 로그인 창을 띄울 수 있다
+            await s.page.tap(css("newtopic-retry"))
+        await s.page.shows(LOGIN)
+        await assert_locked(s.page)
+        await sign_in(s.page)
+        await assert_locked(s.page)
+        await live(s.page)
+        await s.page.tap(css("newtopic-retry"))
+        await s.page.gone(SHEET)
+        bodies = s.sent("POST", started(s))
+        assert len(bodies) >= 2 and all(body == bodies[0] for body in bodies)
+        assert topic_count(s) == 2
+
+
+@async_test
+async def test_ac7_newtopic_cancel_sends_nothing(browser, hermes_home):
+    async with stage(browser, hermes_home) as s:
+        await _newtopic(s)
+        await s.page.tap(css("newtopic-cancel"))
+        await s.page.gone(SHEET)
+        await s.only("POST", started(s))
+        assert topic_count(s) == 1
+
+
+# -- AC 8: 첨부 -----------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("case", ["eleven-images", "twenty-one-files", "too-big", "empty"])
+@async_test
+async def test_ac8_attachment_limits_are_told_and_not_uploaded(browser, hermes_home, case):
+    items, kept, told_text = {
+        "eleven-images": ([(f"사진{n}.png", png()) for n in range(11)], 10, "이미지는 한 메시지에 10개까지"),
+        "twenty-one-files": ([(f"파일{n}.txt", b"x") for n in range(21)], 20, "첨부는 한 메시지에 20개까지"),
+        "too-big": ([("큰 파일.bin", b"0" * (16 * 1024 * 1024 + 1))], 0, "파일 하나는 16MB까지"),
+        "empty": ([("빈 파일.txt", b"")], 0, "빈 파일은 올릴 수 없어요"),
+    }[case]
+    async with stage(browser, hermes_home) as s:
+        await s.page.shows(TEXT, ANSWER)  # 대화가 열려야 붙일 초안이 있다
+        await s.page.attach(css("attach-input"), s.files(*items))
+        await s.page.shows(css("attach-error"), told_text)
+
+        async def ready() -> bool:
+            return await s.page.count(css("attach-item", state="ready")) == kept
+
+        await s.page.until(ready, f"올린 첨부 {kept}개", 20)
+        await s.only("POST", f"/topics/{s.topic}/attachments", *[None] * kept)
+        assert await s.page.count(CHIP) == kept
+
+
+@async_test
+async def test_ac8_attach_retry_uploads_again_and_the_message_carries_it(browser, hermes_home):
+    async with stage(browser, hermes_home) as s:
+        s.server.fail("POST", f"{API}/topics/{s.topic}/attachments", 500, BUSY)
+        await s.page.shows(TEXT, ANSWER)  # 대화가 열려야 붙일 초안이 있다
+        await s.page.attach(css("attach-input"), s.files(("보고서.txt", b"report")))
+        await s.page.shows(css("attach-item", state="failed"))
+        await s.page.type(INPUT, "첨부와 함께")
+        assert await s.page.count(f"{SEND}:not(:disabled)") == 0  # 올리지 못한 첨부를 두고 보내지 않는다
+        await s.page.tap(css("attach-retry"))
+        await s.page.shows(css("attach-item", state="ready"))
+        await s.only("POST", f"/topics/{s.topic}/attachments", None, None)
+        await s.page.tap(SEND)
+        await s.page.gone(CHIP)
+        [upload] = s.rows("SELECT id FROM attachments WHERE topic_id = ?", s.topic)
+        await s.only("POST", f"/topics/{s.topic}/messages", {"text": "첨부와 함께", "attachments": [upload["id"]]})
+
+
+@async_test
+async def test_ac8_attach_remove_leaves_it_out(browser, hermes_home):
+    async with stage(browser, hermes_home) as s:
+        await s.page.shows(TEXT, ANSWER)  # 대화가 열려야 붙일 초안이 있다
+        await s.page.attach(css("attach-input"), s.files(("보고서.txt", b"report")))
+        await s.page.shows(css("attach-item", state="ready"))
+        await s.page.tap(css("attach-remove"))
+        await s.page.gone(CHIP)
+        await write(s.page, "첨부 없이")
+        [body] = await s.only("POST", f"/topics/{s.topic}/messages", {"text": "첨부 없이"})
+        assert not body.get("attachments")
+
+
+@async_test
+async def test_ac8_sent_photo_can_be_viewed(browser, hermes_home):
+    async with stage(browser, hermes_home) as s:
+        await s.page.shows(TEXT, ANSWER)  # 대화가 열려야 붙일 초안이 있다
+        await s.page.attach(css("attach-input"), s.files(("현장.png", png(60, 40))))
+        await s.page.shows(css("attach-item", state="ready"))
+        await write(s.page, "사진이에요")
+        await s.page.tap(css("attachment-chip"))
+        await s.page.shows(css("photo-view") + " canvas")
+        # 원본 크기와 색 그대로다. 작은 그림을 늘린 것이 아니다.
+        assert await s.page.evaluate("""(() => {
+            const canvas = document.querySelector('[data-testid="photo-view"] canvas');
+            return [canvas.width, canvas.height, ...canvas.getContext('2d').getImageData(30, 20, 1, 1).data];
+        })()""") == [60, 40, 0x30, 0x80, 0xD0, 255]
+
+
+@async_test
+async def test_ac8_photo_retry_shows_the_photo(browser, hermes_home):
+    async with on_scene(browser, hermes_home, "photo-unread") as s:
+        await s.page.tap(css("photo-retry"))
+        await s.page.shows(css("photo-view") + " canvas")
+        await s.page.gone(css("photo-error"))
+
+
+# -- AC 9: 보내기, 정지, 평가, 주제 관리 --------------------------------------------------------------------------------
+@async_test
+async def test_ac9_composer_send_posts_once(browser, hermes_home):
+    async with stage(browser, hermes_home) as s:
+        await write(s.page, "안녕하세요")
+        await s.page.shows(TEXT, "안녕하세요")
+        await s.page.gone(css("outbox-item"))
+        [body] = await s.only("POST", f"/topics/{s.topic}/messages", {"text": "안녕하세요"})
+        assert body.get("mode", "queue") == "queue"
+        assert len(s.rows("SELECT id FROM messages WHERE topic_id = ? AND text = '안녕하세요'", s.topic)) == 1
+
+
+@async_test
+async def test_ac9_composer_send_while_answering_waits_in_line(browser, hermes_home):
+    async with stage(browser, hermes_home) as s:
+        gate = await answering(s)
+        s.fake.script(HEAD, Complete(text="다음 답이에요."))
+        await write(s.page, "다음 일도 부탁해")
+        await s.only("POST", f"/topics/{s.topic}/messages", None, {"text": "다음 일도 부탁해", "mode": "queue"})
+        assert s.fake.calls_of("steer") == []
+        assert "다음 답이에요." not in await s.page.evaluate("document.body.innerText")
+        gate.open()
+        await s.page.shows(TEXT, "다음 답이에요.")
+
+
+@async_test
+async def test_ac9_composer_steer_joins_the_answer_being_written(browser, hermes_home):
+    async with on_scene(browser, hermes_home, "steer") as s:
+        await s.page.tap(css("composer-steer"))
+        await s.only("POST", f"/topics/{s.topic}/messages", None, {"text": "이것도 봐 줘", "mode": "steer"})
+        assert [item["text"] for item in s.fake.calls_of("steer")] == ["이것도 봐 줘"]
+        await s.page.shows(TEXT, "이것도 봐 줘")
+        assert await s.page.value(INPUT) == ""
+
+
+@async_test
+async def test_ac9_composer_stop_interrupts_once(browser, hermes_home):
+    async with stage(browser, hermes_home) as s:
+        await answering(s)
+        await s.page.tap(STOP)
+        await s.only("POST", f"/topics/{s.topic}/interrupt", None)
+        await s.page.shows(css("message-state", state="cancelled"), "중단됨")
+        await s.page.gone(STOP)
+        assert len(s.fake.calls_of("interrupt")) == 1
+
+
+@async_test
+async def test_ac9_message_retry_retries_that_delivery_once(browser, hermes_home):
+    async with on_scene(browser, hermes_home, "failed-answer") as s:
+        [failed] = s.rows("SELECT id FROM deliveries WHERE state = 'failed'")
+        s.fake.script(HEAD, Complete(text="이번에는 됐어요."))
+        await s.page.tap(css("message-retry"))
+        await s.only("POST", f"/deliveries/{failed['id']}/retry", None)
+        assert len(s.sent("POST", "/deliveries/[^/]+/retry")) == 1
+        await s.page.shows(TEXT, "이번에는 됐어요.")
+
+
+@async_test
+async def test_ac9_message_undo_asks_that_agent_once(browser, hermes_home):
+    async with on_scene(browser, hermes_home, "stopped-answer") as s:
+        s.fake.script(HEAD, Complete(text="바꾼 것은 없어요."))
+        await s.page.tap(css("message-undo"))
+        await s.only("POST", f"/topics/{s.topic}/messages", None,
+                     {"text": "이미 바꾼 것을 먼저 목록으로 보여 주고, 확인 뒤 되돌려 줘", "to": [HEAD]})
+        await s.page.shows(css("message-undo"), "되돌리기 요청함")
+        assert await s.page.count(css("message-undo") + ":not(:disabled)") == 0
+        await s.page.shows(TEXT, "바꾼 것은 없어요.")
+
+
+@pytest.mark.parametrize("value", ["good", "neutral", "bad"])
+@async_test
+async def test_ac9_rate_is_saved_and_the_second_press_clears_it(browser, hermes_home, value):
+    async with stage(browser, hermes_home) as s:
+        button, path = css(f"rate-{value}"), "/messages/[^/]+/rating"
+
+        async def pressed(wanted: str) -> None:
+            async def check() -> bool:
+                return await s.page.attrs(button, "aria-pressed") == [wanted] and await s.page.count(f"{button}:not(:disabled)") == 1
+            await s.page.until(check, f"{value} 눌림 {wanted}")
+
+        await s.page.tap(button)
+        await s.only("PUT", path, {"rating": value})
+        await pressed("true")
+        [message] = [m for m in await _messages(s) if m["author_kind"] == "agent"]
+        assert message["rating"] == value
+        await s.page.tap(button)
+        await s.only("PUT", path, {"rating": value}, {"rating": None})
+        await pressed("false")
+
+
+async def _messages(s: Stage) -> list[dict[str, Any]]:
+    return (await s.env.ok(await s.env.get(f"/topics/{s.topic}/messages")))["items"]
+
+
+@async_test
+async def test_ac9_late_page_does_not_undo_a_rating(browser, hermes_home):
+    async with stage(browser, hermes_home) as s:
+        await s.page.shows(TEXT, ANSWER)
+        late = s.server.hold("GET", f"{API}/topics/{s.topic}/messages")
+        s.server.cut_streams()  # 다시 이어지면 대화를 새로 읽는다. 그 답에는 평가가 없다
+        await asyncio.wait_for(late.reached.wait(), 10)
+        await s.page.tap(css("rate-good"))
+        await s.only("PUT", "/messages/[^/]+/rating", {"rating": "good"})
+        late.release()
+        await live(s.page)
+        await asyncio.sleep(SETTLE)
+        assert await s.page.attrs(css("rate-good"), "aria-pressed") == ["true"]
+
+
+@async_test
+async def test_ac9_topicmenu_delete_asks_first_and_deletes_once(browser, hermes_home):
+    async with on_scene(browser, hermes_home, "confirm") as s:
+        await s.page.shows(css("confirm"))
+        await s.only("DELETE", f"/topics/{s.topic}")
+        await s.page.tap(css("confirm-ok"))
+        await s.only("DELETE", f"/topics/{s.topic}", None)
+        await s.page.gone(TEXT)
+        assert s.rows("SELECT id FROM topics WHERE id = ?", s.topic) == []
+
+
+@async_test
+async def test_ac9_topicmenu_delete_cancelled_deletes_nothing(browser, hermes_home):
+    async with on_scene(browser, hermes_home, "confirm") as s:
+        await s.page.tap(css("confirm-cancel"))
+        await s.page.gone(css("confirm"))
+        await s.only("DELETE", f"/topics/{s.topic}")
+        await s.page.shows(TEXT, ANSWER)
+
+
+@async_test
+async def test_ac9_topicmenu_archive_posts_once(browser, hermes_home):
+    async with stage(browser, hermes_home) as s:
+        await _topicmenu(s)
+        await s.page.tap(css("topicmenu-archive"))
+        await s.page.shows(css("confirm"))
+        await s.only("POST", f"/topics/{s.topic}/archive")
+        await s.page.tap(css("confirm-ok"))
+        await s.only("POST", f"/topics/{s.topic}/archive", None)
+        await open_sheet(s.page, "topic-open", "topics")
+        await s.page.gone(css("topic-item", topic_id=s.topic))
+        assert s.rows("SELECT archived FROM topics WHERE id = ?", s.topic) == [{"archived": 1}]
+
+
+@async_test
+async def test_ac9_rename_save_patches_once(browser, hermes_home):
+    async with stage(browser, hermes_home) as s:
+        await _topicmenu(s)
+        await open_sheet(s.page, "topicmenu-rename", "rename")
+        await s.page.evaluate("document.querySelector('[data-testid=\"rename-input\"]').select()")
+        await s.page.call("Input.insertText", {"text": "내일 할 일"})
+        await s.page.tap(css("rename-save"))
+        await s.only("PATCH", f"/topics/{s.topic}", {"title": "내일 할 일"})
+        await s.page.gone(SHEET)
+        await s.page.shows(css("topic-title"), "내일 할 일")
+
+
+@async_test
+async def test_ac9_failed_rename_is_told_and_keeps_the_text(browser, hermes_home):
+    async with on_scene(browser, hermes_home, "rename") as s:
+        s.server.fail("PATCH", f"{API}/topics/{s.topic}", 503, BUSY)
+        written = await s.page.value(css("rename-input"))
+        await s.page.tap(css("rename-save"))
+        await s.page.shows(css("rename-error"))
+        assert await s.page.value(css("rename-input")) == written
+
+
+@async_test
+async def test_ac9_message_copy_puts_the_answer_on_the_clipboard(browser, hermes_home):
+    async with stage(browser, hermes_home, before=used_tools) as s:
+        await s.page.shows(TEXT, "도구를 썼어요.")
+        await s.page.shows(css("setting-model"))
+        await asyncio.sleep(SETTLE)
+        before = {f"{r.method} {r.path}" for r in s.server.requests}
+        await s.page.tap(css("message-copy"))
+        assert await _clipboard(s.page) == ANSWER  # 첫 답의 원문
+        assert {f"{r.method} {r.path}" for r in s.server.requests} - before <= {f"GET {API}/topics/{s.topic}/secure-inputs"}
+
+
+async def _clipboard(page: Page) -> str:
+    return await page.until(page.clipboard, "클립보드의 글")
+
+
+@async_test
+async def test_ac9_chathead_copy_copies_the_whole_conversation_and_only_reads(browser, hermes_home):
+    async with stage(browser, hermes_home, before=long_chat) as s:
+        await s.page.shows(TEXT, "80번 글.")
+        writes = [r for r in s.server.requests if r.path.startswith(API) and r.method != "GET"]
+        await s.page.tap(css("chathead-copy"))
+        await s.page.shows(css("chathead-notice"), "대화 80개를 복사했어요")
+        text = await _clipboard(s.page)
+        assert [f"{number}번 글." in text for number in range(1, 81)] == [True] * 80  # 화면에 읽지 않은 앞의 글도 있다
+        assert [r for r in s.server.requests if r.path.startswith(API) and r.method != "GET"] == writes
+
+
+@async_test
+async def test_ac9_composer_recall_brings_back_past_messages(browser, hermes_home):
+    async def two(s: Stage) -> None:
+        await answer(s, "두 번째 답", "두 번째 글")
+
+    async with stage(browser, hermes_home, before=two) as s:
+        await s.page.shows(TEXT, "두 번째 답")
+        for wanted in ("두 번째 글", ASK, ""):
+            await s.page.tap(css("composer-recall"))
+            assert await s.page.value(INPUT) == wanted
+        await s.only("POST", f"/topics/{s.topic}/messages")
+
+
+@async_test
+async def test_ac9_chat_latest_goes_to_the_bottom(browser, hermes_home):
+    async with stage(browser, hermes_home, before=long_chat) as s:
+        await s.page.shows(TEXT, "80번 글.")
+        for _ in range(3):
+            await s.page.swipe(TEXT, 0, 400)
+        await s.page.tap(css("chat-latest"))
+        await s.page.gone(css("chat-latest"))
+
+        async def at_bottom() -> bool:
+            last = (await s.page.evaluate("[...document.querySelectorAll('[data-testid=\"message\"]')].at(-1).getBoundingClientRect().bottom"))
+            return last <= (await size(s.page, "#composer"))["top"] + 1
+
+        await s.page.until(at_bottom, "마지막 글이 입력칸 위에 있음")
+
+
+# -- 허락과 질문 ------------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("choice", ["allow_once", "allow_always_topic", "deny"])
+@async_test
+async def test_approval_answers_once_with_the_pressed_choice(browser, hermes_home, choice):
+    async with on_scene(browser, hermes_home, "approval") as s:
+        wanted = {"allow_once": "한 번 허락", "allow_always_topic": "이 주제에서 항상", "deny": "거절"}[choice]
+        await s.page.shows(css(f"approval-{choice}"), wanted)
+        await s.page.tap(css(f"approval-{choice}"))
+        await s.only("POST", "/pending/[^/]+/respond", {"choice": choice})
+        await s.page.gone(css("approval-card"))
+        assert len(s.fake.calls_of("respond_approval")) == 1
+
+
+@async_test
+async def test_payment_can_only_be_denied(browser, hermes_home):
+    async with on_scene(browser, hermes_home, "payment") as s:
+        await s.page.shows(css("payment-guide"), "결제 허락은 맥 앱에서 해 주세요")
+        assert await s.page.evaluate("[...document.querySelectorAll('#approvals button')].map((el) => el.dataset.testid)") == [
+            "approval-origin", "approval-deny"]
+        assert await s.page.count(css("approval-origin")) == 0
+        await s.page.tap(css("approval-deny"))
+        await s.only("POST", "/pending/[^/]+/respond", {"choice": "deny"})
+
+
+@pytest.mark.parametrize("button", ["choice", "written", "skip"])
+@async_test
+async def test_question_answers_once_with_the_given_value(browser, hermes_home, button):
+    async with stage(browser, hermes_home) as s:
+        s.fake.script(HEAD, Question(request_id="srv_light"), Complete(text="알겠어요."))
+        await write(s.page, "물어봐 줘")
+        await s.page.shows(css("question-choice"))
+        [qid] = await s.page.attrs(css("question-answer"), "data-qid")
+        assert await s.page.count(css("question-submit") + ":not(:disabled)") == 0  # 답이 없으면 보낼 수 없다
+        value = None
+        if button == "choice":
+            value = (await s.page.texts(css("question-choice")))[0]
+            await s.page.tap(css("question-choice"), value)
+        elif button == "written":
+            value = "직접 쓴 답"
+            await s.page.type(css("question-answer"), value)
+        await s.page.tap(css("question-skip" if value is None else "question-submit"))
+        await s.only("POST", "/pending/[^/]+/respond", {"answers": {qid: value}})
+        await s.page.gone(css("question-card"))
+        await s.page.shows(TEXT, "알겠어요.")
+
+
+# -- AC 10: 모델, 추론, 허용, 압축 -------------------------------------------------------------------------------------
+def settings_path(s: Stage) -> str:
+    return f"/topics/{s.topic}/agents/{HEAD}/settings"
+
+
+async def saved_settings(s: Stage) -> dict[str, Any]:
+    return await s.env.ok(await s.env.get(settings_path(s)))
+
+
+@async_test
+async def test_ac10_model_option_is_saved_and_can_be_reset(browser, hermes_home):
+    async with on_scene(browser, hermes_home, "model") as s:
+        picked, reset = {"model": {"provider": "anthropic", "id": "claude-sonnet-5-2"}}, {"model": None}
+        await s.page.tap(css("model-option", value="anthropic/claude-sonnet-5-2"))
+        await s.only("PUT", settings_path(s), picked)
+        await s.page.shows(css("setting-model"), "Sonnet 5.2")
+        assert (await saved_settings(s))["model"]["value"]["id"] == "claude-sonnet-5-2"
+        await open_sheet(s.page, "setting-model", "model")
+        await s.page.tap(css("model-option", value="default"))
+        await s.only("PUT", settings_path(s), picked, reset)
+        await s.page.shows(css("setting-model"), "model-example-1 (기본)")
+
+
+@async_test
+async def test_ac10_reasoning_option_is_saved_and_can_be_reset(browser, hermes_home):
+    async with on_scene(browser, hermes_home, "options") as s:
+        await s.page.tap(css("reasoning-option", value="High"))
+        await s.only("PUT", settings_path(s), {"reasoning": "High"})
+        await s.page.tap(css("reasoning-option", value="default"))
+        await s.only("PUT", settings_path(s), {"reasoning": "High"}, {"reasoning": None})
+        await s.page.gone(css("reasoning-option", value="default"))
+
+
+@async_test
+async def test_ac10_permission_option_is_saved(browser, hermes_home):
+    async with on_scene(browser, hermes_home, "options") as s:
+        await s.page.tap(css("permission-option", value="Plan"))
+        await s.only("PUT", settings_path(s), {"permission": "Plan"})
+        assert (await saved_settings(s))["permission"]["value"] == "Plan"
+
+
+@pytest.mark.parametrize("agreed", [True, False])
+@async_test
+async def test_ac10_bypass_is_saved_only_after_the_question(browser, hermes_home, agreed):
+    async with on_scene(browser, hermes_home, "options") as s:
+        await s.page.tap(css("permission-option", value="Bypass"))
+        await s.page.shows(css("confirm"), "Bypass로 바꿀까요?")
+        await s.only("PUT", settings_path(s))
+        await s.page.tap(css("confirm-ok" if agreed else "confirm-cancel"))
+        await s.page.gone(css("confirm"))
+        await s.only("PUT", settings_path(s), *([{"permission": "Bypass"}] if agreed else []))
+
+
+@async_test
+async def test_ac10_change_while_answering_says_it_applies_next(browser, hermes_home):
+    async with stage(browser, hermes_home) as s:
+        await answering(s)
+        await open_sheet(s.page, "setting-options", "options")
+        await s.page.tap(css("reasoning-option", value="High"))
+        await s.only("PUT", settings_path(s), {"reasoning": "High"})
+        await s.page.shows(f"{SHEET} {css('setting-notice')}", "다음 답부터 적용돼요")
+
+
+@async_test
+async def test_ac10_context_compress_posts_once_and_cannot_overlap(browser, hermes_home):
+    async with on_scene(browser, hermes_home, "context") as s:
+        path = f"/topics/{s.topic}/agents/{HEAD}/compress"
+        held = s.server.hold("POST", API + path)
+        await s.page.tap(css("context-compress"))
+        await asyncio.wait_for(held.reached.wait(), 10)
+        await s.page.shows(css("context-compress"), "압축하는 중…")
+        assert await s.page.count(css("context-compress") + ":not(:disabled)") == 0
+        held.release()
+        await s.page.shows(css("context-compress"), "대화 압축")
+        await s.only("POST", path, None)
+        assert len(s.fake.calls_of("compress")) == 1
+
+
+@async_test
+async def test_ac10_context_compress_is_refused_while_answering(browser, hermes_home):
+    async with stage(browser, hermes_home) as s:
+        await answering(s)
+        await open_sheet(s.page, "setting-context", "context")
+        await s.page.shows(f"{SHEET} {css('setting-error')}")
+        assert await s.page.count(css("context-compress") + ":not(:disabled)") == 0
+        await s.only("POST", f"/topics/{s.topic}/agents/{HEAD}/compress")
+
+
+@async_test
+async def test_ac10_busy_answer_from_the_server_is_told(browser, hermes_home):
+    """맥에서 같은 세션을 쓰는 중이면 이 화면은 모르고 누른다."""
+    async with on_scene(browser, hermes_home, "context") as s:
+        s.server.fail("POST", f"{API}/topics/{s.topic}/agents/{HEAD}/compress", 409,
+                      {"error": {"code": "agent_busy", "message": "시험용", "details": {}}})
+        await s.page.tap(css("context-compress"))
+        await s.page.shows(f"{SHEET} {css('setting-error')}")
+        await s.only("POST", f"/topics/{s.topic}/agents/{HEAD}/compress", None)
+
+
+# -- AC 11: 명령 ----------------------------------------------------------------------------------------------------
+def opens(name: str) -> Callable[[Stage], Awaitable[None]]:
+    async def check(s: Stage) -> None:
+        await s.page.shows(css("sheet", name=name))
+    return check
+
+
+async def _stops(s: Stage) -> None:
+    await s.only("POST", f"/topics/{s.topic}/interrupt", None)
+    await s.page.shows(css("message-state", state="cancelled"))
+
+
+async def _compresses(s: Stage) -> None:
+    await s.only("POST", f"/topics/{s.topic}/agents/{HEAD}/compress", None)
+    await s.page.shows(TOAST, "대화를 압축했어요.")
+
+
+async def _copies(s: Stage) -> None:
+    await s.page.shows(css("chathead-notice"), "복사했어요")
+    assert ANSWER in await _clipboard(s.page)
+
+
+async def _calls(s: Stage) -> None:
+    await connected(s)
+
+
+async def _asks_archive(s: Stage) -> None:
+    await s.page.shows(css("confirm"), "보관")
+    await s.only("POST", f"/topics/{s.topic}/archive")
+
+
+COMMANDS: dict[str, tuple[str, Callable[[Stage], Awaitable[None]]]] = {
+    "new": ("새주제", opens("newtopic")), "project": ("프로젝트", opens("project")), "model": ("모델", opens("model")),
+    "effort": ("추론", opens("reasoning")), "permission": ("권한", opens("permission")), "stop": ("중지", _stops),
+    "context": ("사용량", opens("context")), "compress": ("압축", _compresses), "rename": ("제목", opens("rename")),
+    "copy": ("복사", _copies), "call": ("통화", _calls), "archive": ("보관", _asks_archive), "help": ("도움말", opens("help")),
+    "skills": ("스킬", opens("skills")),
+}
+
+
+@pytest.mark.parametrize("language", ["korean", "english"])
+@pytest.mark.parametrize("command", COMMANDS)
+@async_test
+async def test_ac11_command_runs_by_either_name(browser, hermes_home, command, language):
+    name, check = COMMANDS[command]
+    async with stage(browser, hermes_home, voice=True, before=skills) as s:
+        await s.page.shows(TEXT, ANSWER)
+        if command == "stop":
+            await answering(s)
+        before = len(s.sent("POST", f"/topics/{s.topic}/messages"))
+        await write(s.page, "/" + (command if language == "english" else name))
+        await check(s)
+        assert await s.page.value(INPUT) == ""
+        assert len(s.sent("POST", f"/topics/{s.topic}/messages")) == before
+
+
+@async_test
+async def test_ac11_command_menu_lists_every_command_and_runs_the_pressed_one(browser, hermes_home):
+    async with stage(browser, hermes_home) as s:
+        await s.page.type(INPUT, "/")
+        await s.page.shows(css("menu", kind="command"))
+        assert await s.page.attrs(css("menu-item"), "data-id") == list(COMMANDS)
+        await s.page.tap(css("menu-item", id="model"))
+        await s.page.shows(css("sheet", name="model"))
+        assert await s.page.value(INPUT) == ""
+
+
+@async_test
+async def test_ac11_help_lists_every_command(browser, hermes_home):
+    async with on_scene(browser, hermes_home, "help") as s:
+        assert await s.page.attrs(css("help-item"), "data-id") == list(COMMANDS)
+
+
+@pytest.mark.parametrize("text", ["/usr/local 폴더를 봐 줘", "/압축 파일을 풀어 줘"])
+@async_test
+async def test_ac11_text_that_only_looks_like_a_command_is_sent_as_is(browser, hermes_home, text):
+    async with stage(browser, hermes_home) as s:
+        await write(s.page, text)
+        await s.only("POST", f"/topics/{s.topic}/messages", {"text": text})
+        await s.only("POST", f"/topics/{s.topic}/agents/{HEAD}/compress")
+        await s.page.shows(TEXT, text)
+
+
+@async_test
+async def test_ac11_rename_command_takes_the_title(browser, hermes_home):
+    async with stage(browser, hermes_home) as s:
+        await write(s.page, "/제목 이번 주 정리")
+        await s.only("PATCH", f"/topics/{s.topic}", {"title": "이번 주 정리"})
+        await s.page.shows(css("topic-title"), "이번 주 정리")
+        await s.only("POST", f"/topics/{s.topic}/messages")
+
+
+@async_test
+async def test_ac11_skill_item_inserts_a_sentence_and_only_enabled_ones_are_listed(browser, hermes_home):
+    async with on_scene(browser, hermes_home, "skills") as s:
+        assert await s.page.attrs(css("skill-item"), "data-id") == ["arxiv"]
+        await s.page.tap(css("skill-item"))
+        await s.page.gone(SHEET)
+        assert await s.page.value(INPUT) == "arxiv 스킬을 써서 도와줘"
+        await s.only("POST", f"/topics/{s.topic}/messages")
+
+
+# -- AC 12: 한글 조합 ------------------------------------------------------------------------------------------------
+async def compose_open(page: Page, selector: str, before: str, text: str) -> None:
+    """`before`를 쓴 뒤 `text`를 조합하는 중에 멈춘다(확정하지 않는다)."""
+    await page.type(selector, before)
+    for end in range(1, len(text) + 1):
+        await page.call("Input.imeSetComposition", {"text": text[:end], "selectionStart": end, "selectionEnd": end})
+
+    async def written() -> bool:
+        return await page.value(selector) == before + text
+
+    await page.until(written, "조합 중인 글")
+
+
+async def stays(page: Page, selector: str, value: str) -> None:
+    """늦게 확정된 글자가 다시 들어오지 않는다."""
+    assert await page.value(selector) == value
+    await asyncio.sleep(SETTLE)
+    assert await page.value(selector) == value
+
+
+@async_test
+async def test_ac12_composed_text_is_sent_once_and_whole(browser, hermes_home):
+    async with stage(browser, hermes_home) as s:
+        await s.page.compose(INPUT, ["ㅎ", "하", "한", "한ㄱ", "한그", "한글"], "한글")
+        await s.page.tap(SEND)
+        await s.only("POST", f"/topics/{s.topic}/messages", {"text": "한글"})
+        await stays(s.page, INPUT, "")
+
+
+@async_test
+async def test_ac12_send_while_composing_loses_and_repeats_nothing(browser, hermes_home):
+    async with stage(browser, hermes_home) as s:
+        await compose_open(s.page, INPUT, "안녕 ", "하세요")
+        await s.page.tap(SEND)
+        await s.only("POST", f"/topics/{s.topic}/messages", {"text": "안녕 하세요"})
+        await stays(s.page, INPUT, "")
+        await s.page.type(INPUT, "다음 글")
+        await stays(s.page, INPUT, "다음 글")
+
+
+@async_test
+async def test_ac12_mention_while_composing_replaces_only_the_typed_part(browser, hermes_home):
+    async with stage(browser, hermes_home) as s:
+        await open_topic(s, s.world.topic_id)
+        await compose_open(s.page, INPUT, "안녕 @", "at")
+        await s.page.tap(css("menu-item", id="atlas"))
+        await stays(s.page, INPUT, "안녕 @atlas ")
+
+
+@async_test
+async def test_ac12_command_while_composing_leaves_no_letters(browser, hermes_home):
+    async with stage(browser, hermes_home) as s:
+        await compose_open(s.page, INPUT, "/", "모")
+        await s.page.tap(css("menu-item", id="model"))
+        await s.page.shows(css("sheet", name="model"))
+        await stays(s.page, INPUT, "")
+        await s.only("POST", f"/topics/{s.topic}/messages")
+
+
+@async_test
+async def test_ac12_newtopic_send_while_composing_loses_and_repeats_nothing(browser, hermes_home):
+    async with stage(browser, hermes_home) as s:
+        await open_sheet(s.page, "header-new", "newtopic")
+        await compose_open(s.page, css("newtopic-input"), "새로 ", "시작해")
+        await s.page.tap(css("newtopic-send"))
+        await s.only("POST", started(s), {"text": "새로 시작해"})
+        await s.page.gone(SHEET)
+
+
+# -- AC 13: 보안 입력 ------------------------------------------------------------------------------------------------
+SECRET = "Example-9f3c-VALUE"
+
+
+@async_test
+async def test_ac13_secure_submit_sends_once_and_leaves_no_value(browser, hermes_home):
+    async with stage(browser, hermes_home) as s:
+        card = s.server.secure.add(s.topic, "text")
+        await s.page.type(css("secure-input"), SECRET)
+        await s.page.tap(css("secure-submit"))
+        await s.only("POST", f"/secure-inputs/{card}", {"value": SECRET})
+        assert s.server.secure.submitted == [{"value": SECRET}]
+        await s.page.gone(css("secure-card"))
+        await s.page.shows(css("secure-notice"), "입력을 확인했습니다.")
+        assert SECRET not in await everything(s.page)
+        assert SECRET not in json.dumps(await _messages(s), ensure_ascii=False)
+
+
+@async_test
+async def test_ac13_lost_answer_is_not_sent_again(browser, hermes_home):
+    async with stage(browser, hermes_home) as s:
+        card = s.server.secure.add(s.topic, "text")
+        s.server.secure.next_result("drop")
+        await s.page.type(css("secure-input"), SECRET)
+        await s.page.tap(css("secure-submit"))
+        await s.page.shows(css("secure-notice"), "결과 불명")
+        polls = len(s.sent("GET", f"/topics/{s.topic}/secure-inputs"))
+        await wait_for(lambda: len(s.sent("GET", f"/topics/{s.topic}/secure-inputs")) >= polls + 2, 10)  # 앱이 목록을 두 번 더 읽었다
+        await s.only("POST", f"/secure-inputs/{card}", {"value": SECRET})
+        assert SECRET not in await everything(s.page)
+
+
+@async_test
+async def test_ac13_undelivered_value_is_cleared_and_can_be_typed_again(browser, hermes_home):
+    """서버가 형식을 받지 않아 아무것도 하지 않은 때. 카드는 남지만 값은 남지 않는다."""
+    async with stage(browser, hermes_home) as s:
+        card = s.server.secure.add(s.topic, "text")
+        s.server.fail("POST", f"{API}/secure-inputs/{card}", 400,
+                      {"error": {"code": "invalid_request", "message": "시험용 거절", "details": {}}})
+        await s.page.type(css("secure-input"), SECRET)
+        await s.page.tap(css("secure-submit"))
+        await s.page.shows("#secure", "전달되지 않았습니다")
+        assert await s.page.value(css("secure-input")) == "" and SECRET not in await everything(s.page)
+        await s.only("POST", f"/secure-inputs/{card}", {"value": SECRET})  # 저절로 다시 보내지 않는다
+        await s.page.type(css("secure-input"), SECRET)
+        await s.page.tap(css("secure-submit"))
+        await s.page.gone(css("secure-card"))
+        assert s.server.secure.submitted == [{"value": SECRET}]
+
+
+@async_test
+async def test_ac13_secure_cancel_cancels_once_and_submits_nothing(browser, hermes_home):
+    async with stage(browser, hermes_home) as s:
+        card = s.server.secure.add(s.topic, "text")
+        await s.page.type(css("secure-input"), SECRET)
+        await s.page.tap(css("secure-cancel"))
+        await s.only("POST", f"/secure-inputs/{card}/cancel", None)
+        await s.page.shows(css("secure-notice"), "요청을 취소했습니다.")
+        assert (s.server.secure.cancelled, s.server.secure.submitted) == ([card], [])
+        assert SECRET not in await everything(s.page)
+
+
+@async_test
+async def test_ac13_keypad_keys_build_the_value(browser, hermes_home):
+    async with stage(browser, hermes_home) as s:
+        s.server.secure.add(s.topic, "keypad")
+        for key in ("1", "0", "7", "delete", "9"):
+            await s.page.tap(css("secure-key", key=key))
+        await s.page.tap(css("secure-submit"))
+        await s.page.gone(css("secure-card"))
+        assert s.server.secure.submitted == [{"value": "109"}]
+
+
+@async_test
+async def test_ac13_picture_keys_are_sent_in_the_picked_order(browser, hermes_home):
+    async with stage(browser, hermes_home) as s:
+        card = s.server.secure.add(s.topic, "picture")
+        await s.page.shows(css("secure-picture"))
+        keys = (await s.page.evaluate(f"fetch('{API}/secure-inputs/{card}/picture').then((r) => r.json())"))["keys"]
+        places = {(key["row"], key["column"]): key["id"] for key in keys}
+        picks = [(0, 0), (2, 1), (3, 1), (1, 2), (0, 0), (2, 0)]
+        box = await s.page.box(css("secure-picture"))
+        for row, column in [*picks, (1, 1)]:  # 여섯 개를 고른 뒤의 누름은 세지 않는다
+            point = {"x": box["x"] + 26 + column * 58, "y": box["y"] + 20 + row * 46}  # 칸 52×40, 간격 6
+            await s.page.call("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [point]})
+            await s.page.call("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+        await s.page.tap(css("secure-submit"))
+        await s.page.gone(css("secure-card"))
+        assert s.server.secure.submitted == [{"keys": [places[pick] for pick in picks]}]
+
+
+@async_test
+async def test_ac13_secure_done_finishes_the_waiting_card(browser, hermes_home):
+    async with stage(browser, hermes_home) as s:
+        card = s.server.secure.add(s.topic, "wait")
+        await s.page.tap(css("secure-done"))
+        await s.only("POST", f"/secure-inputs/{card}", {"action": "done"})
+        await s.page.gone(css("secure-card"))
+
+
+@async_test
+async def test_ac13_screen_is_not_read_before_secure_open(browser, hermes_home):
+    async with stage(browser, hermes_home) as s:
+        card = s.server.secure.add(s.topic, "screen")
+        await s.page.shows(css("secure-open"))
+        await asyncio.sleep(ABSENT)
+        assert s.sent("GET", f"/secure-inputs/{card}/screen") == []
+        await s.page.tap(css("secure-open"))
+        await wait_for(lambda: len(s.sent("GET", f"/secure-inputs/{card}/screen")) >= 2, ABSENT)
+        await s.page.shows(css("screen-view", state="live"))
+
+
+async def touch_screen(s: Stage) -> None:
+    """그림을 새로 읽는 사이의 누름은 앱이 보내지 않고 알린다(가짜 화면은 읽을 때마다 다른 그림이다). 그때만 다시 누른다."""
+    async def settled() -> bool:
+        return bool(s.server.secure.screen_inputs) or await s.page.count(css("screen-error")) == 1
+
+    for _ in range(10):
+        await s.page.tap(css("screen-canvas"))
+        await asyncio.sleep(SETTLE)
+        await s.page.until(settled, "보냈거나, 보내지 않았다고 알림")
+        if s.server.secure.screen_inputs:
+            return
+    raise AssertionError("열 번을 눌러도 화면에 전해지지 않았다")
+
+
+@pytest.mark.parametrize("action", ["touch", "scroll", "key", "send"])
+@async_test
+async def test_ac13_screen_input_is_sent_once(browser, hermes_home, action):
+    async with on_scene(browser, hermes_home, "screen") as s:
+        if action == "touch":
+            await touch_screen(s)
+        elif action == "scroll":
+            await s.page.swipe(css("screen-canvas"), 0, -100)
+        elif action == "key":
+            await s.page.tap(css("screen-key", key="Tab"))
+        else:
+            await s.page.tap(css("screen-send"))
+        [body] = await s.only("POST", "/secure-inputs/[^/]+/screen", None)
+        assert s.server.secure.screen_inputs == [body] and body.pop("frame_id")
+        if action == "touch":
+            assert body == {"x": pytest.approx(0.5, abs=0.01), "y": pytest.approx(0.5, abs=0.01)}  # 그림 안의 비율
+        elif action == "scroll":
+            assert set(body) == {"x", "y", "scroll"} and body["scroll"] > 0  # 손가락을 올리면 화면은 내려간다
+        else:
+            assert body == ({"key": "Tab"} if action == "key" else {"text": "글자"})
+        assert await s.page.value(css("screen-text")) == ("" if action == "send" else "글자")
+
+
+@async_test
+async def test_ac13_screen_done_uses_the_same_control_as_every_read(browser, hermes_home):
+    async with on_scene(browser, hermes_home, "screen") as s:
+        secure = s.server.secure
+        await wait_for(lambda: len(secure.controls) >= 2)
+        await s.page.tap(css("screen-key", key="Enter"))
+        await wait_for(lambda: len(secure.screen_inputs) == 1)
+        await s.page.shows(css("screen-view", state="live"))
+        await s.page.tap(css("screen-done"))
+        await s.only("POST", "/secure-inputs/[^/]+", {"action": "done"})
+        assert secure.submitted == [{"action": "done"}]
+        [done] = [r for r in s.server.requests if r.method == "POST" and re.fullmatch(API + "/secure-inputs/[^/]+", r.path)]
+        assert done.status == 200
+        assert len(set(secure.controls)) == 1 and re.fullmatch("[0-9a-f]{64}", secure.controls[0])
+        await s.page.gone(SHEET)
+
+
+@async_test
+async def test_ac13_reopened_screen_keeps_its_control(browser, hermes_home):
+    async with on_scene(browser, hermes_home, "screen") as s:
+        await s.page.tap(css("screen-close"))
+        await s.page.gone(SHEET)
+        before = len(s.server.secure.controls)
+        await s.page.tap(css("secure-open"))
+        await s.page.shows(css("screen-view", state="live"))
+        await wait_for(lambda: len(s.server.secure.controls) >= before + 2)
+        assert len(set(s.server.secure.controls)) == 1
+        reads = [r.status for r in s.server.requests if r.method == "GET" and r.path.endswith("/screen")]
+        assert set(reads) <= {200, None} and reads.count(200) >= 2
+
+
+@async_test
+async def test_ac13_screen_approve_confirms_the_new_address_once(browser, hermes_home):
+    async with stage(browser, hermes_home) as s:
+        card = s.server.secure.add(s.topic, "screen")
+        await s.page.tap(css("secure-open"))
+        await s.page.shows(css("screen-view", state="live"))
+        number = s.server.secure.confirm(card, "https://login.example.com")
+        await s.page.shows(css("screen-view", state="confirm"), "https://login.example.com")
+        assert s.server.secure.screen_inputs == []
+        await s.page.tap(css("screen-approve"))
+        await s.only("POST", f"/secure-inputs/{card}/screen", {"confirmation_id": number})
+        await s.page.shows(css("screen-view", state="live"))
+        await s.page.shows(css("screen-origin"), "https://login.example.com")
+
+
+# -- AC 14: 통화 ----------------------------------------------------------------------------------------------------
+@async_test
+async def test_ac14_voice_call_connects_once_after_the_gate(browser, hermes_home):
+    async with stage(browser, hermes_home, voice=True) as s:
+        await call(s)
+        [session] = s.server.voice.sessions
+        assert session["profile"] == HEAD and session["sdp"]
+        assert len(await s.page.evaluate("window.__answers")) == 1
+        assert (await s.page.voice_state())["peers"] == 1 and await mics(s.page) == 1
+        await call_topic(s)
+        await s.page.shows(css("voice-bar", phase="listening"))
+
+
+@pytest.mark.parametrize("gate", ["not-enabled", "other-account", "old-hermes", "moved-account", "other-protocol"])
+@async_test
+async def test_ac14_voice_call_is_blocked_without_the_subscription(browser, hermes_home, gate):
+    """관문이 하나라도 어긋나면 받은 SDP를 쓰지 않고 마이크도 남기지 않는다."""
+    async with stage(browser, hermes_home, voice="off" if gate == "not-enabled" else True) as s:
+        voice, asked = s.server.voice, 0
+        if gate == "other-account":
+            voice.status = {**voice.status, "engines": {"gpt-live": {**voice.status["engines"]["gpt-live"], "auth": "api_key"}}}
+        elif gate == "old-hermes":
+            s.server.hermes_version = "1.0.3"
+        elif gate == "moved-account":
+            voice.session, asked = {**voice.session, "auth_fallback": {"from": "subscription", "to": "api_key"}}, 1
+        elif gate == "other-protocol":
+            voice.session, asked = {**voice.session, "protocol": "live"}, 1
+        await s.page.tap(css("voice-call"))
+        phase = "failed" if gate in ("other-account", "moved-account", "other-protocol") else "needsSetup"
+        await s.page.shows(css("voice-bar", phase=phase), "요금 보호" if phase == "failed" else None)
+        await closed_mic(s.page)
+        await asyncio.sleep(SETTLE)
+        assert len(voice.sessions) == asked
+        assert await s.page.evaluate("window.__answers") == []
+
+
+@async_test
+async def test_ac14_voice_enable_turns_it_on_once_and_calls(browser, hermes_home):
+    async with on_scene(browser, hermes_home, "voice-off") as s:
+        await s.page.shows(css("voice-enable"))
+        await s.only("PUT", "/head/voice")
+        assert await mics(s.page) == 0
+        await s.page.tap(css("voice-enable"))
+        await connected(s)
+        await s.only("PUT", "/head/voice", None)
+
+
+@async_test
+async def test_ac14_voice_hangup_closes_the_mic_and_lets_the_screen_sleep(browser, hermes_home):
+    async with stage(browser, hermes_home, voice=True) as s:
+        await call(s)
+        assert await s.page.evaluate("window.__locks") == 1
+        await s.page.tap(css("voice-hangup"))
+        await closed_mic(s.page)
+
+        async def released() -> bool:
+            return (await s.page.voice_state())["peers"] == 0 and await s.page.evaluate("window.__locks") == 0
+
+        await s.page.until(released, "연결 0개, 화면 켜 두기 0개", 2)
+        await s.page.shows(css("voice-call"))
+
+
+@async_test
+async def test_ac14_second_call_works_after_hanging_up(browser, hermes_home):
+    async with on_scene(browser, hermes_home, "voice-ended") as s:
+        await s.page.tap(css("voice-again"))
+        await connected(s, 2)
+        await s.page.shows(css("voice-bar", phase="listening"))
+        assert await mics(s.page) == 1
+        assert len(s.rows("SELECT id FROM topics WHERE title LIKE '음성대화%'")) == 1  # 오늘의 음성 주제를 다시 쓴다
+
+
+@async_test
+async def test_ac14_voice_mute_turns_the_track_off_and_on(browser, hermes_home):
+    async with on_scene(browser, hermes_home, "voice-listening") as s:
+        mute = f"{BAR} {css('voice-mute')}"
+
+        async def expect(enabled: bool) -> None:
+            async def check() -> bool:
+                return await s.page.voice_microphones() == [enabled]
+            await s.page.until(check, f"마이크 소리 {enabled}")
+
+        await expect(True)
+        await s.page.tap(mute)
+        await expect(False)
+        await s.page.shows(BAR, "음소거됨")
+        await s.page.tap(mute)
+        await expect(True)
+
+
+@async_test
+async def test_ac14_spoken_request_reaches_the_head_once(browser, hermes_home):
+    async with on_scene(browser, hermes_home, "voice-listening") as s:
+        [topic] = s.rows("SELECT id FROM topics WHERE title LIKE '음성대화%'")
+        gate = await thinking(s)
+        [body] = await s.only("POST", f"/topics/{topic['id']}/messages", {"text": "회의가 몇 시야?"})
+        assert body["voice"]["route"] != "deep"
+        gate.open()
+        await s.page.shows(TEXT, "회의는 두 시예요.")
+
+
+@async_test
+async def test_ac14_voice_deep_marks_only_the_next_request(browser, hermes_home):
+    async with on_scene(browser, hermes_home, "voice-listening") as s:
+        [topic] = s.rows("SELECT id FROM topics WHERE title LIKE '음성대화%'")
+        await s.page.tap(css("voice-deep"))
+        await s.page.shows(css("voice-deep") + '[aria-pressed="true"]')
+        await s.only("POST", f"/topics/{topic['id']}/messages")
+        gate = await thinking(s)
+        [body] = await s.only("POST", f"/topics/{topic['id']}/messages", {"text": "회의가 몇 시야?"})
+        assert body["voice"]["route"] == "deep"
+        gate.open()
+        await s.page.shows(css("message-deep"))
+        await s.page.shows(css("voice-deep") + '[aria-pressed="false"]')
+
+
+@async_test
+async def test_ac14_voice_cancel_interrupts_only_the_head(browser, hermes_home):
+    async with on_scene(browser, hermes_home, "voice-thinking-deep") as s:
+        [topic] = s.rows("SELECT id FROM topics WHERE title LIKE '음성대화%'")
+        await s.page.tap(css("voice-cancel"))
+        await s.only("POST", f"/topics/{topic['id']}/interrupt", {"profiles": [HEAD]})
+        await s.page.shows(css("voice-bar", phase="listening"))
+        assert await mics(s.page) == 1  # 답만 멈추고 통화는 이어진다
+
+
+@async_test
+async def test_ac14_voice_skip_stops_the_speech_but_not_the_call(browser, hermes_home):
+    """소리가 계속 와도 더는 말하는 중이 아니다. 답을 취소하지는 않는다."""
+    async with on_scene(browser, hermes_home, "voice-speaking") as s:
+        await s.page.tap(css("voice-skip"))
+        await s.page.gone(css("voice-bar", phase="speaking"))
+        await s.only("POST", "/topics/[^/]+/interrupt")
+        assert await mics(s.page) == 1
+        await s.page.shows(TEXT, "회의는 두 시예요.")
+
+
+@async_test
+async def test_ac14_leaving_the_app_closes_the_mic(browser, hermes_home):
+    async with on_scene(browser, hermes_home, "voice-listening") as s:
+        await s.page.hide()
+        await closed_mic(s.page)
+        await s.page.show()
+        await s.page.shows(css("voice-ended", reason="screenLocked"))
+        assert len(s.server.voice.sessions) == 1  # 저절로 다시 걸지 않는다
+
+
+@pytest.mark.parametrize("found", ["by-itself", "at-the-next-request"])
+@async_test
+async def test_ac14_changing_the_head_closes_the_mic(browser, hermes_home, found):
+    async with on_scene(browser, hermes_home, "voice-listening") as s:
+        [topic] = s.rows("SELECT id FROM topics WHERE title LIKE '음성대화%'")
+        await change_head(s)
+        if found == "at-the-next-request":
+            await say(s, "회의가 몇 시야?")
+        await closed_mic(s.page, 40 if found == "by-itself" else 8)  # 통화 중에는 30초마다 헤드를 확인한다
+        await s.only("POST", f"/topics/{topic['id']}/messages")
+
+
+# -- AC 16: 알림 ----------------------------------------------------------------------------------------------------
+KINDS = {
+    "approval": "허락이 필요해요", "question": "질문이 있어요", "completed": "답이 끝났어요", "failed": "답하지 못했어요",
+}
+
+
+async def cause(s: Stage, kind: str) -> None:
+    steps = {"approval": [Approval(request_id="req_push"), Complete()], "question": [Question(request_id="srv_push"), Complete()],
+             "completed": [Complete(text=ANSWER)], "failed": [Complete(status="error", error="시험용 오류")]}[kind]
+    s.fake.script(HEAD, *steps)
+    await send(s.env, s.topic, "알림을 일으키는 글")
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@async_test
+async def test_ac16_hidden_phone_gets_each_kind_once(browser, hermes_home, kind):
+    """숨은 기기의 대조군이기도 하다: 알림은 `ABSENT` 안에 온다."""
+    async with stage(browser, hermes_home, push="on") as s:
+        await hide(s.page, s.server)
+        await cause(s, kind)
+        await s.server.apple.wait(1, ABSENT)
+        await asyncio.sleep(ABSENT)
+        [sent] = s.server.apple.sent
+        flight = (await s.env.ok(await s.env.get(f"/topics/{s.topic}")))["flight_code"]
+        assert sent.payload["title"] == f"{HEAD} · {KINDS[kind]}"
+        assert sent.payload["body"] == (flight if kind in ("approval", "question") else "대화를 열어 확인하세요")
+        for private in (ANSWER, "오늘 할 일", "알림을 일으키는 글", "rm -rf"):
+            assert private not in json.dumps(sent.payload, ensure_ascii=False)
+        await s.page.show()
+
+
+@pytest.mark.parametrize("since", ["long-on", "just-on"])
+@async_test
+async def test_ac16_visible_app_gets_no_push(browser, hermes_home, since):
+    """서버는 보이는 기기의 알림을 다음 보임 알리기까지 붙잡는다. 답 뒤에도 보인다고 알리고, 숨긴 것까지 알린 뒤에 센다."""
+    async with stage(browser, hermes_home, push="ready" if since == "just-on" else "on") as s:
+        if since == "just-on":
+            await open_notify(s.page)
+            await s.page.tap(css("notify-enable"))
+            await wait_for(lambda: len(devices(s.server)) == 1)
+        await answer(s, "보는 동안의 답이에요.")
+        assert s.server.apple.sent == []
+        if since == "just-on":
+            await s.page.shows(css("notify-state", state="on"))
+        seen = told(s.server, True)
+        await s.page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")  # 25초마다의 알리기를 앞당긴다
+        await wait_for(lambda: told(s.server, True) > seen)
+        await hide(s.page, s.server)
+        await asyncio.sleep(ABSENT)
+        assert s.server.apple.sent == []
+        await s.page.show()
+
+
+@async_test
+async def test_ac16_visible_app_shows_a_banner_that_opens_the_topic(browser, hermes_home):
+    async with stage(browser, hermes_home, push="on") as s:
+        await answer(s, topic=s.world.topic_id, profile="mira")
+        await s.page.shows(css("banner", kind="completed"), "mira · 답이 끝났어요")
+        await s.page.tap(css("banner-open"))
+        await s.page.gone(css("banner"))
+        await s.page.shows(css("topic-title"), "주간 계획")
+
+
+@pytest.mark.parametrize("over", ["notify-sheet", "artifact"])
+@async_test
+async def test_ac16_pressed_notification_opens_the_topic_without_reloading(browser, hermes_home, over):
+    async with stage(browser, hermes_home, push="on", before=artifact) as s:
+        page = s.page
+        if over == "artifact":
+            await page.tap(css("artifact-chip", state="saved"))
+            await page.shows(css("artifact-view"))
+        else:
+            await open_notify(page)
+        await page.evaluate("window.__same_page = true")
+        await hide(page, s.server)
+        await answer(s, topic=s.world.topic_id, profile="mira")
+        [sent] = await s.server.apple.wait(1)
+        await page.push(sent.payload)
+        [shown] = await page.notifications()
+        assert (shown["title"], shown["body"]) == ("mira · 답이 끝났어요", "대화를 열어 확인하세요")
+        await page.show()
+        await page.press_notification(shown["tag"])
+        await page.gone(SHEET)
+        await page.gone(css("artifact-view"))
+        await page.shows(css("topic-title"), "주간 계획")
+        await page.shows(TEXT, WEEK_ANSWER)
+        assert await page.evaluate("window.__same_page") is True
+
+
+@async_test
+async def test_ac16_notify_test_arrives_even_while_the_app_is_visible(browser, hermes_home):
+    async with on_scene(browser, hermes_home, "notify-on") as s:
+        await s.page.tap(css("notify-test"))
+        [sent] = await s.server.apple.wait(1)
+        assert sent.payload["title"] == "HEJO · 시험 알림"
+        await s.only("POST", "/push/test", None)
+        assert len(s.server.apple.sent) == 1
+        await s.page.shows(css("notify-result"), "시험 알림을 보냈어요.")
+        await s.page.push(sent.payload)
+        assert [item["title"] for item in await s.page.notifications()] == ["HEJO · 시험 알림"]
+
+
+@pytest.mark.parametrize(("status", "why"), [(0, "연결하지 못했어요"), (503, "연결하지 못했어요"), (400, "받지 않았어요")])
+@async_test
+async def test_ac16_failed_notify_test_tells_why_and_stays_on(browser, hermes_home, status, why):
+    async with on_scene(browser, hermes_home, "notify-on") as s:
+        s.server.apple.reply(status)
+        await s.page.tap(css("notify-test"))
+        await s.page.shows(css("notify-result"), why)
+        await s.only("POST", "/push/test", None)
+        assert len(s.server.apple.sent) == 1 and len(devices(s.server)) == 1
+        assert await s.page.count(css("notify-state", state="on")) == 1
+
+
+@async_test
+async def test_ac16_notify_test_turns_off_a_phone_that_apple_no_longer_knows(browser, hermes_home):
+    async with on_scene(browser, hermes_home, "notify-on") as s:
+        s.server.apple.reply(410)
+        await s.page.tap(css("notify-test"))
+        await shows_off(s.page)
+        assert devices(s.server) == [] and enables(s.server) == 1
+
+
+@async_test
+async def test_ac16_notify_enable_registers_once_with_the_server_key(browser, hermes_home):
+    async with on_scene(browser, hermes_home, "notify-off") as s:
+        assert await s.page.device_subscription() is None
+        await s.page.tap(css("notify-enable"))
+        await s.page.shows(css("notify-state", state="on"))
+        endpoint = await s.page.device_subscription()
+        await s.only("PUT", "/push/subscription", {"endpoint": endpoint, "kinds": list(KINDS)})
+        assert devices(s.server) == [endpoint]
+        assert await device_key(s.page) == await server_key(s)
+
+
+@pytest.mark.parametrize("denied", ["before", "when-asked"])
+@async_test
+async def test_ac16_denied_permission_registers_nothing_and_tells_how(browser, hermes_home, denied):
+    async with stage(browser, hermes_home, push="ready", permission="denied" if denied == "before" else "refuse") as s:
+        await open_notify(s.page)
+        if denied == "when-asked":
+            await s.page.tap(css("notify-enable"))
+        await s.page.shows(css("notify-state", state="denied"), "설정 앱의 알림")
+        await s.only("PUT", "/push/subscription")
+        assert await s.page.count(css("notify-enable")) == 0
+        assert devices(s.server) == [] and await s.page.device_subscription() is None
+
+
+@async_test
+async def test_ac16_notify_kind_is_saved_once_and_kept_when_reopened(browser, hermes_home):
+    async with on_scene(browser, hermes_home, "notify-on") as s:
+        kind = css("notify-kind", kind="completed")
+        assert await s.page.attrs(kind, "aria-checked") == ["true"]
+        await s.page.tap(kind)
+        kept = [name for name in KINDS if name != "completed"]
+        first, change = await s.only("PUT", "/push/subscription", {"kinds": list(KINDS)}, {"kinds": kept})
+        assert "gate" not in change and change["id"]
+        await s.page.goto("about:blank")
+        await s.page.goto(s.server.url)
+        await live(s.page)
+        await open_notify(s.page)
+        await s.page.shows(css("notify-state", state="on"))
+        assert await s.page.attrs(kind, "aria-checked") == ["false"]
+        assert len(s.sent("PUT", "/push/subscription")) == 2
+
+
+@async_test
+async def test_ac16_notify_disable_removes_only_this_phone(browser, hermes_home):
+    async with on_scene(browser, hermes_home, "notify-on") as s, phone(browser, s.server, push="on") as other:
+        mine = await s.page.device_subscription()
+        await s.page.tap(css("notify-disable"))
+        await s.only("DELETE", "/push/subscription", {"endpoint": mine})
+        await shows_off(s.page)
+        assert devices(s.server) == [await other.device_subscription()]
+
+
+# -- AC 18: 꺼진 알림 -------------------------------------------------------------------------------------------------
+async def turn_off_everywhere(page: Page) -> None:
+    if not await page.count(css("sheet", name="notify")):
+        await open_notify(page)
+    await page.tap(css("notify-disable-all"))
+    await page.shows(css("notify-result"), "모든 기기에서 껐어요")
+
+
+@pytest.mark.parametrize("case", ["other-open", "other-closed", "server-restarted", "key-replaced", "other-changes-a-kind"])
+@async_test
+async def test_ac18_turned_off_everywhere_never_comes_back_by_itself(browser, hermes_home, case):
+    async with stage(browser, hermes_home, push="on") as s, phone(browser, s.server, push="on") as other:
+        server, kind_changes = s.server, 0
+        assert len(devices(server)) == 2 and enables(server) == 2
+        if case == "other-changes-a-kind":
+            await open_notify(other)
+            await other.shows(css("notify-state", state="on"))
+            server.fail("POST", PRESENCE, 503, BUSY, times=10_000)
+        elif case != "other-open":
+            await other.goto("about:blank")
+        await turn_off_everywhere(s.page)
+        await s.only("DELETE", "/push/subscription", {"all": True})
+        assert devices(server) == []
+
+        if case == "other-open":
+            await other.hide()
+            await other.show()  # 다음 보임 알리기에서 안다
+        elif case == "other-changes-a-kind":
+            assert await other.device_subscription() is not None
+            await other.shows(css("notify-state", state="on"))  # 아직 모른다
+            await other.tap(css("notify-kind", kind="failed"))
+            kind_changes = 1
+        else:
+            assert await other.device_subscription() is not None, "남은 등록이 없으면 이 시험은 아무것도 증명하지 못한다"
+            if case != "other-closed":
+                await server.restart_push(new_key=case == "key-replaced")
+            await other.goto(server.url)
+            await live(other)
+        await shows_off(other)
+        await shows_off(s.page)
+        changes = [body for body in server.sent("PUT", PUSH) if "gate" not in body]
+        assert len(changes) == kind_changes and all(body["id"] for body in changes)
+        await nothing_is_pushed(s, s.page, other)
+        assert enables(server) == 2
+
+
+@pytest.mark.parametrize("late", ["this-phone", "other-phone"])
+@async_test
+async def test_ac18_late_enable_after_turning_off_everywhere_stays_off(browser, hermes_home, late):
+    async with stage(browser, hermes_home, push="ready") as s, phone(browser, s.server, push="ready") as other:
+        page = s.page if late == "this-phone" else other
+        held = s.server.hold("PUT", PUSH, before=True)
+        await open_notify(page)
+        await page.tap(css("notify-enable"))
+        await asyncio.wait_for(held.reached.wait(), 10)
+        await page.shows(css("notify-result"), "알림을 켜지 못했어요", timeout=30)  # 앱은 20초 뒤에 그만 기다린다
+        await turn_off_everywhere(s.page)
+        held.release()
+        await wait_for(lambda: all(r.status for r in s.server.requests if r.path == PUSH and r.method == "PUT"), 10)
+        await shows_off(page)
+        await nothing_is_pushed(s, s.page, other)
+        assert enables(s.server) == 1
+
+
+@async_test
+async def test_ac18_late_enable_leaves_no_registration_on_the_phone(browser, hermes_home):
+    """켜기가 시간을 넘기면 이 아이폰은 이미 꺼져 있어 "알림 끄기"가 없다. 늦게 처리돼도 아이폰의 등록은 생기지 않는다."""
+    async with stage(browser, hermes_home, push="ready") as s:
+        held = s.server.hold("PUT", PUSH, before=True)
+        await open_notify(s.page)
+        await s.page.tap(css("notify-enable"))
+        await s.page.shows(css("notify-result"), "알림을 켜지 못했어요", timeout=30)
+        assert await s.page.count(css("notify-disable")) == 0
+        held.release()
+        await wait_for(lambda: all(r.status for r in s.server.requests if r.path == PUSH), 10)
+        await shows_off(s.page)
+        assert enables(s.server) == 1
+
+
+@async_test
+async def test_ac18_notify_disable_unsubscribes_without_waiting_for_the_server(browser, hermes_home):
+    async with on_scene(browser, hermes_home, "notify-on") as s:
+        held = s.server.hold("DELETE", PUSH, before=True)
+        await s.page.tap(css("notify-disable"))
+
+        async def dropped() -> bool:
+            return await s.page.device_subscription() is None
+
+        await s.page.until(dropped, "아이폰의 등록이 해제됨", 3)
+        assert len(devices(s.server)) == 1  # 서버는 아직 모른다
+        held.release()
+        await wait_for(lambda: devices(s.server) == [])
+        await shows_off(s.page)
+
+
+@async_test
+async def test_ac18_banner_only_opens_the_sheet_and_enabling_again_is_the_users_press(browser, hermes_home):
+    async with stage(browser, hermes_home, push="on") as s, phone(browser, s.server, push="on") as other:
+        await turn_off_everywhere(s.page)
+        await other.hide()
+        await other.show()
+        await other.shows(css("banner", kind="lost"), "알림이 꺼졌어요")
+        await other.tap(css("banner-open"))
+        await other.shows(css("sheet", name="notify"))
+        await asyncio.sleep(SETTLE)
+        assert enables(s.server) == 2 and devices(s.server) == []
+        await other.shows(css("notify-enable"), "다시 켜기")
+        await other.tap(css("notify-enable"))
+        await other.shows(css("notify-state", state="on"))
+        assert enables(s.server) == 3
+        endpoint = await other.device_subscription()
+        assert devices(s.server) == [endpoint]
+        await s.page.hide()
+        await hide(other, s.server)
+        await answer(s, "다시 켠 뒤의 답이에요.")
+        await s.server.apple.wait(1, ABSENT)
+        await asyncio.sleep(ABSENT)
+        assert [item.endpoint for item in s.server.apple.sent] == [endpoint]
+        for page in (s.page, other):
+            await page.show()
+
+
+@async_test
+async def test_ac18_phone_that_never_had_notifications_can_turn_the_others_off(browser, hermes_home):
+    async with stage(browser, hermes_home) as s, phone(browser, s.server, push="on") as other:
+        assert len(devices(s.server)) == 1
+        await turn_off_everywhere(s.page)
+        await s.only("DELETE", "/push/subscription", {"all": True})
+        assert devices(s.server) == []
+        await other.hide()
+        await other.show()
+        await shows_off(other)
+
+
+@async_test
+async def test_ac18_failed_disable_all_is_not_reported_as_done(browser, hermes_home):
+    async with stage(browser, hermes_home) as s, phone(browser, s.server, push="on"):
+        s.server.fail("DELETE", PUSH, 500, BUSY)
+        await open_notify(s.page)
+        await s.page.tap(css("notify-disable-all"))
+        await s.page.shows(css("notify-disable-all"), "다시 시도")
+        assert "모든 기기에서 껐어요" not in await s.page.evaluate("document.body.innerText")
+        assert len(devices(s.server)) == 1
+        await s.page.tap(css("notify-disable-all"))
+        await s.page.shows(css("notify-result"), "모든 기기에서 껐어요")
+        assert devices(s.server) == []
+
+
+@async_test
+async def test_ac18_replaced_key_waits_for_the_user_when_reopened(browser, hermes_home):
+    async with stage(browser, hermes_home, push="on") as s:
+        old = await server_key(s)
+        await s.page.goto("about:blank")
+        await s.server.restart_push(new_key=True)
+        assert await server_key(s) != old
+        await s.page.goto(s.server.url)
+        await live(s.page)
+        await shows_off(s.page)
+        assert enables(s.server) == 1
+        await s.page.shows(css("notify-enable"), "다시 켜기")
+        await s.page.tap(css("notify-enable"))
+        await s.page.shows(css("notify-state", state="on"))
+        assert enables(s.server) == 2 and len(devices(s.server)) == 1
+        assert await device_key(s.page) == await server_key(s)
+
+
+@async_test
+async def test_ac18_replaced_key_with_the_sheet_open_needs_a_second_press(browser, hermes_home):
+    async with on_scene(browser, hermes_home, "notify-off") as s:
+        await s.page.shows(css("notify-enable") + ":not(:disabled)")
+        await s.server.restart_push(new_key=True)
+        await s.page.tap(css("notify-enable"))
+        await s.page.shows(css("notify-result"), "알림을 켜지 못했어요")
+        await s.page.shows(css("notify-enable"), "다시 켜기")
+        assert devices(s.server) == [] and await s.page.device_subscription() is None
+        await s.page.tap(css("notify-enable"))
+        await s.page.shows(css("notify-state", state="on"))
+        assert len(devices(s.server)) == 1
+        assert await device_key(s.page) == await server_key(s)
+
+
+# -- AC 18: 로그아웃과 사용자 변경 --------------------------------------------------------------------------------------
+@asynccontextmanager
+async def busy_phone(browser: str, home: Path) -> AsyncIterator[Stage]:
+    """첨부를 올리고, 쓰던 글이 있고, 통화하며, 알림을 켠 상태."""
+    async with stage(browser, home, push="on", voice=True) as s:
+        await s.page.shows(TEXT, ANSWER)  # 대화가 열려야 붙일 초안이 있다
+        await s.page.attach(css("attach-input"), s.files(("비밀 보고서.txt", b"report")))
+        await s.page.shows(css("attach-item", state="ready"))
+        await s.page.type(INPUT, "쓰던 비밀 글")
+        await call(s)
+        assert await mics(s.page) == 1 and len(devices(s.server)) == 1
+        yield s
+
+
+async def nothing_left(s: Stage) -> None:
+    await closed_mic(s.page)
+
+    async def unplugged() -> bool:
+        return (await s.page.voice_state())["peers"] == 0
+
+    await s.page.until(unplugged, "연결 0개", 2)
+    await wait_for(lambda: devices(s.server) == [], 10)
+    assert await s.page.device_subscription() is None
+
+
+async def nothing_shown(s: Stage) -> None:
+    await live(s.page)
+    await open_sheet(s.page, "topic-open", "topics")  # 통화가 만든 음성 주제가 가장 새것이라 먼저 열린다
+    await s.page.tap(css("topic-item", topic_id=s.topic))
+    await s.page.gone(SHEET)
+    await s.page.shows(TEXT, ANSWER)
+    assert await s.page.count(CHIP) == 0 and await s.page.value(INPUT) == ""
+    text = await everything(s.page)
+    assert "비밀 보고서" not in text and "쓰던 비밀 글" not in text
+    await nothing_is_pushed(s, s.page)
+    assert enables(s.server) == 1
+
+
+@async_test
+async def test_ac18_logout_unregisters_then_logs_out_once_and_leaves_nothing(browser, hermes_home):
+    async with busy_phone(browser, hermes_home) as s:
+        await open_sheet(s.page, "header-identity", "project")
+        await s.page.tap(css("logout"))
+        await s.page.shows(LOGIN)
+        await nothing_left(s)
+        await wait_for(lambda: s.server.count("POST", "/auth/logout") >= 1)
+        await asyncio.sleep(SETTLE)
+        assert s.server.count("POST", "/auth/logout") == 1
+        order = [r.path for r in s.server.requests if (r.method, r.path) in (("DELETE", PUSH), ("POST", "/auth/logout"))]
+        assert order == [PUSH, "/auth/logout"]
+        text = await everything(s.page)
+        assert all(private not in text for private in ("비밀 보고서", "쓰던 비밀 글", ANSWER))
+        await sign_in(s.page)
+        await nothing_shown(s)
+
+
+@async_test
+async def test_ac18_another_user_on_the_open_page_finds_nothing(browser, hermes_home):
+    async with busy_phone(browser, hermes_home) as s:
+        s.server.expire_sessions()  # 되풀이되는 읽기가 401을 받아 로그인 창이 뜬다
+        await s.page.shows(LOGIN)
+        await sign_in(s.page, OTHER)
+        await nothing_left(s)
+        await nothing_shown(s)
+
+
+@async_test
+async def test_ac18_logout_unsubscribes_even_if_the_server_is_slow(browser, hermes_home):
+    async with stage(browser, hermes_home, push="on") as s:
+        held = s.server.hold("DELETE", PUSH, before=True)
+        await open_sheet(s.page, "header-identity", "project")
+        await s.page.tap(css("logout"))
+
+        async def dropped() -> bool:
+            return await s.page.device_subscription() is None
+
+        await s.page.until(dropped, "아이폰의 등록이 해제됨", 3)
+        await s.page.shows(LOGIN)
+        held.release()

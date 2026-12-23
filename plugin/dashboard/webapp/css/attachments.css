@@ -1,0 +1,59 @@
+/* 첨부 줄(맥 AttachmentChipView: 높이 68, 그림 56, 간격 6)과 보낸 사진 보기 */
+.attach-strip { position: relative; min-width: 0; }
+/* 비었을 때는 자리를 차지하지 않는다. 고르기 칸은 남아야 누를 수 있다 */
+.attach-empty { position: absolute; bottom: 0; left: 0; }
+/* display: none이면 고르는 창이 열리지 않는 사파리가 있다. 아이폰은 이 자리 옆에 고르기 메뉴를 띄운다 */
+.attach-input { position: absolute; bottom: 0; left: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+.attach-notice { padding: 0 8px 6px; font-size: 12px; overflow-wrap: anywhere; }
+
+.attach-list { display: flex; gap: 6px; margin: 0; padding: 0 0 6px; overflow: auto hidden; overscroll-behavior: contain; list-style: none; scrollbar-width: none; }
+.attach-list::-webkit-scrollbar { display: none; }
+/* 파일이 섞이면 세로로 쌓고 두 줄 반까지만 보인다 */
+.attach-list[data-layout="column"] { flex-direction: column; max-height: min(188px, calc(var(--app-height) * .28)); overflow: hidden auto; }
+
+.attach-item { display: flex; flex: none; align-items: center; gap: 6px; max-width: 100%; height: 68px; padding: 0 6px; border: 1px solid var(--field-border); border-radius: 10px;
+  background: var(--hover); color: var(--field-ink); }
+.attach-item[data-state="failed"] { border-color: var(--error); }
+.attach-picture { position: relative; display: flex; flex: none; flex-direction: column; align-items: center; justify-content: center; gap: 3px; width: 56px; height: 56px; color: var(--field-dim); font-size: 24px; }
+.attach-picture[data-kind="file"] { width: 40px; }
+.attach-extension { font-size: 9px; font-weight: 700; line-height: 1; }
+.attach-thumb { position: absolute; inset: 0; max-width: 100%; max-height: 100%; margin: auto; border-radius: 4px; }
+.attach-text { display: flex; flex: 0 1 auto; flex-direction: column; gap: 4px; min-width: 0; max-width: 160px; }
+.attach-item[data-state="failed"] .attach-text { max-width: 210px; }
+[data-layout="column"] .attach-text { flex: 1 1 0; max-width: none; }
+.attach-name { display: flex; min-width: 0; font-size: 12px; font-weight: 500; line-height: 16px; white-space: pre; }
+.attach-name-head { overflow: hidden; text-overflow: ellipsis; }
+.attach-name-tail { flex: none; }
+.attach-detail { display: flex; align-items: center; gap: 4px; color: var(--field-dim); font-size: 11px; line-height: 13px; }
+.attach-detail > [data-icon] { display: none; }
+[data-state="failed"] > .attach-text > .attach-detail { align-items: flex-start; color: var(--error); }
+[data-state="failed"] > .attach-text > .attach-detail > [data-icon] { display: block; margin-top: 1px; }
+[data-state="failed"] > .attach-text > .attach-detail > span { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; word-break: keep-all; }
+
+.attach-item:is([data-state="reading"], [data-state="uploading"]) .attach-detail::before { content: ""; flex: none; width: 10px; height: 10px; border: 1.5px solid var(--track); border-top-color: var(--arc);
+  border-radius: 50%; animation: attach-spin .8s linear infinite; }
+@keyframes attach-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .attach-item .attach-detail::before { animation: none !important; } }
+
+.attach-button { display: grid; flex: none; place-items: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 50%; background: none; color: inherit; font-size: 11px; }
+/* 두 버튼의 누르는 영역(44px)이 겹치지 않는다 */
+.attach-button + .attach-button { margin-left: 16px; }
+.attach-button[hidden] + .attach-button { margin-left: 0; }
+
+/* 새 주제 카드의 작은 칩. 칩은 24px로 보이지만 줄의 높이를 누르는 영역만큼 둔다 */
+.attach-list[data-layout="small"] { align-items: center; height: 44px; padding: 0; }
+[data-layout="small"] > .attach-item { height: 24px; padding: 0 8px; border-radius: 12px; }
+[data-layout="small"] .attach-picture { width: auto; height: auto; color: inherit; font-size: 11px; }
+[data-layout="small"] .attach-text { flex-direction: row; align-items: center; gap: 6px; max-width: none; }
+[data-layout="small"] .attach-name { max-width: 140px; font-size: 11px; }
+[data-layout="small"] .attach-detail { font-size: 10px; white-space: nowrap; }
+[data-layout="small"] .attach-button { width: 16px; height: 22px; font-size: 10px; }
+[data-layout="small"] .attach-button + .attach-button { margin-left: 22px; }
+[data-layout="small"] .attach-button[hidden] + .attach-button { margin-left: 0; }
+
+/* 사진 보기. 그림은 화면에 맞추고 작은 그림은 키우지 않는다 */
+.attach-stage { position: relative; display: grid; place-items: center; height: 100%; margin: 0 -14px; overflow: hidden; touch-action: none; -webkit-user-select: none; user-select: none; }
+.attach-photo { position: absolute; inset: 0; max-width: 100%; max-height: 100%; margin: auto; }
+.attach-message { padding: 24px; color: var(--card-ink); font-size: 14px; text-align: center; word-break: keep-all; }
+.attach-message .dim-text { margin-top: 4px; color: var(--card-dim); }
+.attach-reload { margin-top: 14px; }

@@ -9,7 +9,10 @@
   --md-note: #8fb8ff; --md-note-bg: #1b2a44; --md-note-line: #35507f;
   --md-ok: #5fe0a0; --md-ok-bg: #16342a; --md-ok-line: #2e6b52;
   --md-red: #ec9494; --md-orange: #da9f65; --md-green: #72ba98; --md-blue: #82aef0; --md-purple: #c19de9;
-  min-width: 0; overflow-wrap: anywhere;
+  --md-ink: #e4e6eb; --md-heading-line: #4a5170;
+  /* 맥의 줄 간격은 줄과 줄 사이에만 있다. 글의 위아래에 붙는 반 줄 간격을 덜어 내야 여백이 맥과 같다 */
+  --md-trim: -.15em;
+  min-width: 0; overflow-wrap: anywhere; color: var(--md-ink);
 }
 /* 사용자 말풍선은 밝은 모드에서도 바탕이 어두워 어두운 색을 그대로 쓴다 */
 @media (prefers-color-scheme: light) {
@@ -23,23 +26,28 @@
     --md-note: #1b4fb0; --md-note-bg: #e7f0ff; --md-note-line: #9db8ea;
     --md-ok: #14693f; --md-ok-bg: #e3f6ec; --md-ok-line: #8ccba9;
     --md-red: #b84343; --md-orange: #9b5d1f; --md-green: #267a53; --md-blue: #356aba; --md-purple: #8458b5;
+    --md-ink: #171717; --md-heading-line: #d0d5e0;
   }
 }
 
 /* 원문의 줄바꿈과 여러 칸 공백을 지킨다 */
 .md-p, .md-plain, .md-item-text { white-space: pre-wrap; }
-.md > * { margin: 0 0 9px; }
-.md > :last-child { margin-bottom: 0; }
+.md > * { margin: 6px 0 10px; }
+.md > .md-p, .md > .md-plain { margin: var(--md-trim) 0 calc(9px + var(--md-trim)); }
+.md > .md-list { margin: var(--md-trim) 0 calc(10px + var(--md-trim)); }
 
 .md-h1, .md-h2, .md-h3 { font-weight: 700; line-height: 1.35; color: var(--md-heading); }
-.md > .md-h1 { margin-bottom: 10px; padding-bottom: 5px; border-bottom: 1px solid var(--md-line); font-size: 1.33em; }
+.md > .md-h1 { margin: 2px 0 10px; padding-bottom: 6px; border-bottom: 1px solid var(--md-heading-line); font-size: 1.33em; }
 .md > .md-h2 { margin: 14px 0 6px; font-size: 1.15em; }
 .md > .md-h3 { margin: 12px 0 4px; font-size: 1.04em; color: var(--md-subheading); }
 .md > :first-child { margin-top: 0; }
+.md > :last-child { margin-bottom: 0; }
+.md > :is(.md-p, .md-plain, .md-list):first-child { margin-top: var(--md-trim); }
+.md > :is(.md-p, .md-plain, .md-list):last-child { margin-bottom: var(--md-trim); }
 
 .md-link { color: var(--md-link); text-decoration: underline; text-underline-offset: 2px; }
-.md-chip { padding: 1px 5px; border-radius: 6px; background: var(--md-chip-bg); color: var(--md-chip); font-weight: 600; }
-.md-inline-code { padding: 1px 4px; border-radius: 4px; background: var(--md-code-bg); color: var(--md-code); font: .9em var(--mono); }
+.md-chip { border-radius: 2px; background: var(--md-chip-bg); color: var(--md-chip); }
+.md-inline-code { border-radius: 2px; background: var(--md-code-bg); color: var(--md-code); font: .91em var(--mono); }
 .md-color-red { color: var(--md-red); }
 .md-color-orange { color: var(--md-orange); }
 .md-color-green { color: var(--md-green); }
@@ -47,17 +55,21 @@
 .md-color-purple { color: var(--md-purple); }
 
 .md-list { padding: 0; list-style: none; }
-.md-item { display: flex; gap: 2px; margin: 2px 0; }
-.md-depth-1 { margin-left: 18px; }
-.md-depth-2 { margin-left: 36px; }
-.md-marker { flex: none; min-width: 18px; color: var(--md-accent); font-variant-numeric: tabular-nums; }
+.md-item { display: flex; gap: 4px; }
+.md-item + .md-item { margin-top: calc(3px + 2 * var(--md-trim)); }
+.md-depth-1 { margin-left: 20px; }
+.md-depth-2 { margin-left: 40px; }
+.md-marker { flex: none; min-width: 18px; color: var(--md-accent); font-variant-numeric: tabular-nums; text-align: right; }
+.md-marker-check { color: var(--md-meta); }
 .md-marker-done { color: var(--md-done); }
 .md-item-text { min-width: 0; }
 
-.md-quote { padding: 7px 10px; border-left: 3px solid var(--md-quote-bar); border-radius: 4px; background: var(--md-quote-bg); color: var(--md-quote); }
-.md-quote-meta { color: var(--md-meta); font-size: .88em; }
-.md-callout { padding: 8px 10px; border: 1px solid; border-radius: 8px; }
-.md-callout-title { font-weight: 700; }
+.md-quote { padding: calc(6px + var(--md-trim)) 12px; border-left: 3px solid var(--md-quote-bar); border-radius: 0 8px 8px 0; background: var(--md-quote-bg); color: var(--md-quote); }
+.md-quote-meta { color: var(--md-meta); font-size: .89em; }
+.md-callout { padding: calc(8px + var(--md-trim)) 10px; border: 1px solid; border-radius: 8px; }
+.md-callout-title { margin-right: .3em; font-weight: 700; }
+/* 제목은 첫 줄과 같은 줄에 놓인다 */
+.md-callout-title, .md-callout-title + .md-p { display: inline; }
 .md-callout-caution { border-color: var(--md-caution-line); background: var(--md-caution-bg); }
 .md-callout-note { border-color: var(--md-note-line); background: var(--md-note-bg); }
 .md-callout-done { border-color: var(--md-ok-line); background: var(--md-ok-bg); }
@@ -66,9 +78,10 @@
 .md-callout-done .md-callout-title { color: var(--md-ok); }
 
 /* 코드 블록은 두 모드 모두 어두운 판이다(맥 앱과 같다) */
-.md-code { overflow: hidden; border: 1px solid #2c3550; border-radius: 8px; background: #0f1526; color: #cfe3ff; }
-.md-code-lang { padding: 6px 10px 0; color: #8e9ab5; font: 11px var(--mono); }
-.md-code pre { margin: 0; padding: 8px 10px; overflow-x: auto; overscroll-behavior-x: contain; font: 13px/1.5 var(--mono); white-space: pre; overflow-wrap: normal; }
+.md-code { position: relative; overflow: hidden; border: 1px solid #2c3550; border-radius: 8px; background: #0f1526; color: #cfe3ff; }
+.md-code-lang { position: absolute; top: 6px; right: 10px; color: #8e9ab5; font-size: 11px; line-height: 13px; }
+.md-code pre { margin: 0; padding: 8px 12px; overflow-x: auto; overscroll-behavior-x: contain; font: 13px/1.5 var(--mono); white-space: pre; overflow-wrap: normal; }
+.md-code-lang + pre { padding-top: 14px; }
 .md-code code { font: inherit; }
 
 .md-table { overflow-x: auto; overscroll-behavior-x: contain; }

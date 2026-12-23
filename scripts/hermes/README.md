@@ -128,10 +128,10 @@ bash scripts/hermes/check-compat.sh --hermes-ref v1.0.6 --follow-up [--plugin-sr
      모델 목록·작업 폴더 이동·압축·첨부·컨텍스트·직원 설정 읽기/쓰기·툴셋·스킬·직원 기본 모델(비싼 모델 확인)·
      직원 사진(무작위 접근값·봉인값으로 저장·조회·교체·삭제, 없는 직원 `404 profile_not_found`, 잘못된 입력 `400 invalid_value`)·고객 세션(공개 저장 API로 만든 압축 계보 2구간 씨앗,
      `compat_seed.py`) 발견·가져오기·이어 쓰기·헤드 음성대화 설정과 음성 턴의 모델(실제 통화는 열지 않는다. Hermes 1.0.4 미만이면 '미지원'으로 적고 통과)·`/health`의 `hermes.status == ok`.
-  6. 웹앱(`compat_webapp.py`, 표준 라이브러리만): 로그인 없이 첫 화면·스크립트·스타일·아이콘이 맞는 종류로 열리고 서버 코드는 나가지 않는지,
-     로그인 없는 API·이벤트가 401인지, 로그인 뒤 `next`가 유지되고 쿠키에 HttpOnly·SameSite가 있는지, 같은 출처 쓰기는 통과하고
+  6. 웹앱(`compat_webapp.py`, 표준 라이브러리만): 로그인 없이 첫 화면·스크립트·스타일·아이콘·서비스 워커(`sw.js`)·관제실 그림이 맞는 종류로 열리고 서버 코드는 나가지 않는지,
+     로그인 없는 API·이벤트·알림 경로가 401이고 로그인 뒤 알림 공개 열쇠를 주는지, 로그인 뒤 `next`가 유지되고 쿠키에 HttpOnly·SameSite가 있는지, 같은 출처 쓰기(POST·PUT·PATCH·DELETE)는 통과하고
      same-site·cross-site 쓰기는 403인지, `/events`의 첫 바이트가 20초 안에 오는지, 로그아웃하면 세션 쿠키가 지워지고 다시 401인지 본다.
-     쓰기는 없는 대기에 답하는 요청이라 데이터를 남기지 않는다. 자체 시험은 `python3 scripts/hermes/test_webapp_compat.py`.
+     쓰기는 없는 대기·주제·알림 등록에 보내는 요청이라 데이터를 남기지 않는다. 자체 시험은 `python3 scripts/hermes/test_webapp_compat.py`.
   7. `hermes plugins validate`(종료 0, 비공개 import 경고 0건, core override 지적 0건).
   8. 외부 호출: 프록시를 닫힌 루프백 포트로 돌려 막고, 게이트웨이 프로세스의 루프백 밖 연결을 `lsof`로 2초마다 기록한다(0건이어야 통과).
 - 보고서는 항목마다 `PASS|FAIL <항목>: <이유>`이고 비밀·토큰·실제 경로는 쓰지 않는다. 하나라도 실패하면 종료 1, 사용법 오류는 2. 임시 폴더와 프로세스는 `trap`으로 지운다.

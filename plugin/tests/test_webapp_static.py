@@ -128,7 +128,7 @@ def test_manifest_icon_sizes_match_the_images():
 
 
 def test_every_import_points_to_a_file_in_the_app():
-    pattern = re.compile(r"(?:\bfrom\s*|\bimport\s*\(?\s*)(['\"])([^'\"]+)\1")
+    pattern = re.compile(r"(?:(?<!['\"\w-])from\s*|\bimport\s*\(?\s*)(['\"])([^'\"]+)\1")
     seen = 0
     for path in SCRIPTS:
         for _, name in pattern.findall(path.read_text(encoding="utf-8")):
@@ -140,7 +140,7 @@ def test_every_import_points_to_a_file_in_the_app():
 
 
 def imports(path: Path, *, dynamic: bool) -> set[Path]:
-    pattern = r"(?:\bfrom\s*|\bimport\s*\(?\s*)(['\"])([^'\"]+)\1" if dynamic else r"(?:\bfrom\s*|\bimport\s+)(['\"])([^'\"]+)\1"
+    pattern = r"(?:(?<!['\"\w-])from\s*|\bimport\s*\(?\s*)(['\"])([^'\"]+)\1" if dynamic else r"(?:(?<!['\"\w-])from\s*|\bimport\s+)(['\"])([^'\"]+)\1"
     return {(path.parent / name).resolve() for _, name in re.findall(pattern, path.read_text(encoding="utf-8"))}
 
 
@@ -190,7 +190,8 @@ def test_every_test_id_is_in_the_shared_list():
     for path in SCRIPTS:
         text = path.read_text(encoding="utf-8")
         for found in re.finditer(r"\btestid:\s*", text):
-            names = re.findall(r"['\"`]([^'\"`]+)['\"`]", expression(text, found.end()))
+            value = re.sub(r"[!=]==?\s*'[^']*'", "", expression(text, found.end()))  # 고르는 조건에 든 글자는 이름이 아니다
+            names = re.findall(r"['\"`]([^'\"`]+)['\"`]", value)
             assert names, f"{rel(path)}: testid에는 이름을 글자 그대로 적는다"
             used |= {re.sub(r"\$\{[^}]*\}", "*", name) for name in names}
     assert used == known, f"목록에 없음 {sorted(used - known)}, 화면에 없음 {sorted(known - used)}"

@@ -124,9 +124,10 @@ def test_registered_routes_equal_contract_route_table():
     assert len(table) == 113  # 전용 인증 화면 GET·POST, 스킬 장터 보조 POST 둘, 컴퓨터 1행, 헤드 음성대화 3행, 아티팩트 10행 포함
     section = CONTRACT.read_text(encoding="utf-8").split("## 6. 경로별 규칙", 1)[1].split("## 7.", 1)[0]
     extra = {(method, path) for methods, path in re.findall(
-        r"^- (GET·PUT|GET|PUT) (/(?:head/usage|head/skills|messages/\{id\}/rating|ratings/summary|ratings/feedback)) ",
+        r"^- (GET·PUT|GET|PUT|POST|DELETE) (/(?:head/usage|head/skills|messages/\{id\}/rating|ratings/summary|ratings/feedback"
+        r"|push(?:/[a-z]+)?)) ",
         section, re.MULTILINE) for method in methods.split("·")}
-    assert len(extra) == 6
+    assert len(extra) == 11
     table |= extra
     assert registered - table == set(), f"계약 표에 없는 경로가 등록됨: {sorted(registered - table)}"
     assert table - registered == set(), f"등록되지 않은 계약 경로: {sorted(table - registered)}"
