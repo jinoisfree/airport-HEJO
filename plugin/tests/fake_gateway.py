@@ -7,7 +7,11 @@
 - 턴은 `script(profile, *steps)`로 정한 각본대로 이벤트를 낸다. 끊김(`Drop`)은 그 세션을 구독한 연결을 모두 닫고, 이벤트는 재생 고리에
   계속 쌓아 `session.events.since`로 다시 받게 한다.
 - 한 세션은 접수된 순서대로 차례를 하나씩만 돌린다(FIFO). 이벤트에는 그 차례의 영수증과 같은 접수번호를 찍는다. Hermes가 스스로 시작하는
-  차례는 `auto_turn()`, 줄 선 접수의 취소 완료는 `cancel_queued()`로 낸다(Hermes `gateway/session_authority.py`의 `_stamp_claim`·`_settle_cancelled`).
+  차례는 `auto_turn()`, 다른 화면에서 친 글은 `typed_turn()`, 줄 선 접수의 취소 완료는 `cancel_queued()`로 낸다(Hermes
+  `gateway/session_authority.py`의 `_stamp_claim`·`_settle_cancelled`).
+- 대기 목록(`pending`)과 대화 기록(`messages`)은 실제 Hermes(v1.0.6)에서 본 모양이다. 접수가 줄에 들어가고·시작하고·끝날 때마다 목록을
+  담은 `session.info`가 온다(`queued` → `message.start` → `started` → `message.complete` → 빠짐). 기록의 사용자 행은 그 차례가 시작될 때
+  생기고 HEJO 질문이면 `display_metadata.submission_id`, 자동 차례면 `display_kind`를 갖는다.
 """
 
 from __future__ import annotations
@@ -17,6 +21,7 @@ import itertools
 import json
 import logging
 import threading
+import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Any
@@ -47,6 +52,7 @@ PARAMS: dict[str, tuple[set[str], set[str]]] = {
     "session.mutate": ({"expected_generation", "expected_revision", "operation", "payload", "request_id", "session_id"},
                        {"session_id", "request_id", "expected_revision", "operation", "payload"}),
     "session.interrupt": ({"execution_generation", "hold_queue", "profile", "session_id"}, {"session_id", "execution_generation"}),
+    "prompt.cancel": ({"admission_id", "session_id"}, {"admission_id", "session_id"}),
     "session.steer": ({"execution_generation", "profile", "session_id", "text"}, {"session_id", "execution_generation", "text"}),
     "session.info": ({"session_id"}, {"session_id"}),
     "image.attach_bytes": ({"content_base64", "data", "ext", "filename", "profile", "session_id"}, {"session_id"}),
@@ -144,6 +150,9 @@ class Session:
     card: dict[str, Any] = field(default_factory=dict)  # 그 차례의 `message.start`에 싣는 자동 차례 카드
     queue: list[tuple[str, list[Any], dict[str, Any]]] = field(default_factory=list)  # 기다리는 (접수번호, 각본, `message.start` 카드)
     pumping: bool = False
+    rows: dict[str, dict[str, Any]] = field(default_factory=dict)  # 끝나지 않은 접수번호 → 대기 목록의 행(접수 순서)
+    users: dict[str, dict[str, Any]] = field(default_factory=dict)  # 접수번호 → 차례가 시작될 때 기록에 남는 사용자 행
+    held: bool = False         # 참이면 줄 선 접수를 시작하지 않는다(`queue_held`). `hold_queue()`로 바꾼다
 
 
 class FakeGateway:
@@ -252,13 +261,31 @@ class FakeGateway:
             self.aliases[session_id] = effective
 
     def auto_turn(self, session_id: str, *steps: Any, kind: str | None = "process_complete") -> str:
-        """Hermes가 스스로 시작하는 차례를 줄에 넣고 접수번호를 돌려준다. `kind`가 `None`이면 카드 없는 차례다(watch 알림, 다른 화면의 글)."""
+        """Hermes가 스스로 시작하는 차례를 줄에 넣고 접수번호를 돌려준다. `kind`가 `None`이면 `message.start`에 종류가 없는 출력 무늬
+        알림(`watch_patterns`)이다. 대기 목록에서는 어느 쪽이든 `automation`이 참이다."""
         card = {"display_kind": kind, "display_text": "백그라운드 작업 완료", "text": "[알림]"} if kind else {}
+        user = {"content": "[알림]", "display_kind": kind or "internal_notification"}
+        return self._add(session_id, steps, card, user, input_id=json.dumps([kind or "watch_match", uuid.uuid4().hex]), automation=True)
 
+    def typed_turn(self, session_id: str, *steps: Any) -> str:
+        """HEJO가 아닌 다른 화면에서 친 글의 차례(`automation` 거짓, HEJO 전달 번호 아님)."""
+        return self._add(session_id, steps, {}, {"content": "다른 화면의 글"}, input_id=f"tui-{uuid.uuid4().hex}", automation=False)
+
+    def _add(self, session_id: str, steps: Any, card: dict[str, Any], user: dict[str, Any], **row: Any) -> str:
         async def add() -> str:
-            return self._enqueue(self.sessions[session_id], list(steps) or [Complete()], card)
+            return await self._enqueue(self.sessions[session_id], list(steps) or [Complete()], card, user, **row)
 
         return asyncio.run_coroutine_threadsafe(add(), self._loop).result(10)
+
+    def hold_queue(self, session_id: str, held: bool = True) -> None:
+        """대기열을 멈추거나(`queue_held`) 다시 돌린다. 도는 차례는 그대로 끝난다."""
+        async def change() -> None:
+            session = self.sessions[session_id]
+            session.held = held
+            await self._publish_pending(session)
+            self._schedule(session)
+
+        asyncio.run_coroutine_threadsafe(change(), self._loop).result(10)
 
     def cancel_queued(self, session_id: str, admission: str | None = None, outcome: str = "cancelled") -> str:
         """줄 선 접수(없으면 새 번호)를 빼고 그 완료를 낸다. 실행 중인 차례와 무관하고 `status`와 실행 세대가 없다."""
@@ -266,12 +293,17 @@ class FakeGateway:
 
         async def cancel() -> None:
             session = self.sessions[session_id]
-            session.queue = [item for item in session.queue if item[0] != admission]
-            await self._emit(session, "message.complete", {"text": "", "content": "", "admission_id": admission, "outcome": outcome},
-                             stamp={"authority_epoch": 1, "admission_id": admission})
+            await self._cancel(session, admission, outcome)
 
         asyncio.run_coroutine_threadsafe(cancel(), self._loop).result(10)
         return admission
+
+    async def _cancel(self, session: Session, admission: str, outcome: str = "cancelled") -> None:
+        session.queue = [item for item in session.queue if item[0] != admission]
+        if session.rows.pop(admission, None) is not None:
+            await self._publish_pending(session)
+        await self._emit(session, "message.complete", {"text": "", "content": "", "admission_id": admission, "outcome": outcome},
+                         stamp={"authority_epoch": 1, "admission_id": admission})
 
     def calls_of(self, method: str) -> list[dict[str, Any]]:
         return [params for _, m, params in self.calls if m == method]
@@ -348,15 +380,25 @@ class FakeGateway:
             raise Refusal(4001, "permission_denied", {"field": "subscription", "detail": "resume required"})
         return session
 
-    def _snapshot(self, session: Session) -> dict[str, Any]:
-        prompts = [{"kind": m["kind"], "prompt_id": pid, "execution_generation": m["generation"], "choices": m.get("choices") or []}
-                   for pid, m in session.prompt_meta.items() if not session.prompts[pid].done()]
-        return {"session_id": session.id, "stored_session_id": session.id, "message_count": len(session.messages), "messages": list(session.messages),
+    def _snapshot(self, session: Session, *, omit: bool = False) -> dict[str, Any]:
+        prompts = [dict(m["payload"]) for pid, m in session.prompt_meta.items() if not session.prompts[pid].done()]
+        return {"session_id": session.id, "stored_session_id": session.id, "message_count": len(session.messages), "messages": [] if omit else list(session.messages),
                 "running": session.running, "authority_epoch": 1, "replay_epoch": session.epoch, "last_sequence": session.seq,
                 "subscription_id": uuid.uuid4().hex, "revision": session.revision, "execution_generation": session.generation,
-                "pending": [{"admission_id": item[0], "status": "queued"} for item in session.queue],
+                "pending": self._pending_rows(session), "queue_held": session.held and bool(session.queue),
                 "prompts": prompts, "info": {"desktop_protocol": GATEWAY_PROTOCOL, "version": "1.0.2", "cwd": session.cwd,
                                              "usage": {"total": session.usage_total, "context_used": 1000, "context_max": 128000}}}
+
+    @staticmethod
+    def _pending_rows(session: Session) -> list[dict[str, Any]]:
+        return [dict(row) for row in session.rows.values()]
+
+    async def _publish_pending(self, session: Session) -> None:
+        stamp = None if session.running else {"authority_epoch": 1}
+        await self._emit(session, "session.info", {
+            "stored_session_id": session.id, "pending": self._pending_rows(session), "queue_held": session.held and bool(session.queue),
+            "authority_epoch": 1, "desktop_protocol": GATEWAY_PROTOCOL, "running": session.running,
+            "execution_generation": session.generation, "revision": session.revision}, stamp=stamp)
 
     async def _call(self, ws: Any, profile: str, method: str, params: dict[str, Any]) -> Any:
         if method in self.unknown or method not in PARAMS:
@@ -382,7 +424,7 @@ class FakeGateway:
                 for params_ in [e for e in session.ring if e["seq"] > cursor]:
                     await ws.send(json.dumps({"jsonrpc": "2.0", "method": "event", "params": params_}, ensure_ascii=False))
             session.subscribers.add(ws)
-            return self._snapshot(session)
+            return self._snapshot(session, omit=bool(params.get("omit_messages")))
         if method == "session.events.since":
             session = self._session(ws, profile, params.get("session_id"), subscribed=False)
             last = int(params.get("last_sequence") or 0)
@@ -396,8 +438,10 @@ class FakeGateway:
         if method == "prompt.submit":
             session = self._session(ws, profile, params.get("session_id"))
             steps = self.scripts.get(profile, []).pop(0) if self.scripts.get(profile) else [Complete()]
-            session.messages.append({"role": "user", "content": params.get("text")})
-            return {"admission_id": self._enqueue(session, steps, {}), "ref": {"profile_id": f"/fake/{profile}", "session_id": session.id}, "sequence": 1,
+            delivery = str(params.get("submission_id") or params.get("input_id"))
+            user = {"content": params.get("text"), "display_metadata": {"submission_id": delivery}}
+            admission = await self._enqueue(session, steps, {}, user, input_id=delivery, automation=False)
+            return {"admission_id": admission, "ref": {"profile_id": f"/fake/{profile}", "session_id": session.id}, "sequence": 1,
                     "status": "queued", "outcome": None, "authority_epoch": 1, "execution_generation": None}
         if method in ("approval.respond", "clarify.respond"):
             session = self._session(ws, profile, params.get("session_id"))
@@ -423,6 +467,18 @@ class FakeGateway:
             session.interrupted = True
             return {"ref": {"session_id": session.id}, "revision": session.revision, "execution_generation": session.generation,
                     "execution_state": "running" if session.running else "idle"}
+        if method == "prompt.cancel":
+            session = self._session(ws, profile, params.get("session_id"))
+            admission = str(params.get("admission_id"))
+            row = session.rows.get(admission)
+            if row is not None and row["status"] == "started":
+                session.interrupted = True  # 막 시작한 접수도 같은 호출에서 멈춘다
+            elif row is not None:
+                await self._cancel(session, admission)
+            return {"admission_id": admission, "ref": {"profile_id": f"/fake/{profile}", "session_id": session.id}, "sequence": 1,
+                    "status": row["status"] if row is not None and row["status"] == "started" else "terminal",
+                    "outcome": None if row is not None and row["status"] == "started" else "cancelled", "authority_epoch": 1,
+                    "execution_generation": row["execution_generation"] if row is not None else None}
         if method == "session.steer":
             session = self._session(ws, profile, params.get("session_id"))
             if not session.running or params.get("execution_generation") != session.generation:
@@ -520,29 +576,54 @@ class FakeGateway:
             except websockets.ConnectionClosed:
                 session.subscribers.discard(ws)
 
-    def _enqueue(self, session: Session, steps: list[Any], card: dict[str, Any]) -> str:
+    async def _enqueue(self, session: Session, steps: list[Any], card: dict[str, Any], user: dict[str, Any], *,
+                       input_id: str, automation: bool) -> str:
         admission = uuid.uuid4().hex
         session.queue.append((admission, steps, card))
+        session.users[admission] = user
+        session.rows[admission] = {"admission_id": admission, "ref": {"session_id": session.id}, "sequence": len(session.users), "status": "queued",
+                                   "outcome": None, "authority_epoch": 1, "execution_generation": None, "input_id": input_id,
+                                   "text": user["content"], "steering": False, "client": None, "automation": automation,
+                                   "display_kind": user.get("display_kind")}
+        await self._publish_pending(session)
+        self._schedule(session)
+        return admission
+
+    def _schedule(self, session: Session) -> None:
         if not session.pumping:
             session.pumping = True
             asyncio.ensure_future(self._pump(session))
-        return admission
 
     async def _pump(self, session: Session) -> None:
         try:
-            while session.queue:
+            while session.queue and not session.held:
                 await asyncio.sleep(0.01)
-                if session.queue:  # 기다리는 사이 취소됐을 수 있다
+                if session.queue and not session.held:  # 기다리는 사이 취소됐거나 멈췄을 수 있다
                     session.admission, steps, session.card = session.queue.pop(0)
+                    self._record(session, "user", **session.users[session.admission])
+                    session.rows[session.admission].update(status="started", execution_generation=session.generation + 1)
                     await self._turn(session, steps)
         finally:
             session.pumping = False
+
+    def _record(self, session: Session, role: str, **row: Any) -> None:
+        """대화 기록 한 행. 시험이 `session.messages`의 `timestamp`를 바꿔 오래된 차례를 만들 수 있다."""
+        session.messages.append({"role": role, "row_id": len(session.messages) + 1, "timestamp": time.time(), **row})
+
+    async def _finish(self, session: Session, payload: dict[str, Any], *, finish_reason: str = "stop") -> None:
+        """차례의 끝: 답을 기록하고 접수를 목록에서 뺀 뒤 완료와 새 목록을 낸다."""
+        session.running = False
+        self._record(session, "assistant", content=payload["text"], finish_reason=finish_reason)
+        session.rows.pop(session.admission, None)
+        await self._emit(session, "message.complete", {**payload, "content": payload["text"]})
+        await self._publish_pending(session)
 
     async def _turn(self, session: Session, steps: list[Any]) -> None:
         session.running = True
         session.generation += 1
         session.interrupted = False
         await self._emit(session, "message.start", {**session.card, "turn_id": uuid.uuid4().hex})
+        await self._publish_pending(session)
         text: list[str] = []
         for step in steps:
             if session.interrupted:
@@ -552,6 +633,8 @@ class FakeGateway:
                 await self._emit(session, "message.delta", {"text": step.text})
             elif isinstance(step, Tool):
                 key = uuid.uuid4().hex[:6]
+                self._record(session, "assistant", content="", finish_reason="tool_calls", tool_calls=[{"id": key, "function": {"name": step.name}}])
+                self._record(session, "tool", content="{}", tool_call_id=key)
                 await self._emit(session, "tool.start", {"tool_id": key, "name": step.name, "context": step.context, "args": {"secret": "x"}})
                 await self._emit(session, "tool.complete", {"tool_id": key, "name": step.name, "is_error": step.error, "result": "{}"})
             elif isinstance(step, (Approve, Clarify)):
@@ -559,14 +642,13 @@ class FakeGateway:
                 fut = asyncio.get_running_loop().create_future()
                 session.prompts[prompt_id] = fut
                 if isinstance(step, Approve):
-                    session.prompt_meta[prompt_id] = {"kind": "approval", "generation": session.generation, "choices": list(step.choices)}
-                    await self._emit(session, "approval.request", {"kind": "approval", "prompt_id": prompt_id, "execution_generation": session.generation,
-                                                                   "command": step.command, "description": "recursive delete", "choices": list(step.choices)})
+                    payload = {"kind": "approval", "prompt_id": prompt_id, "execution_generation": session.generation,
+                               "command": step.command, "description": "recursive delete", "choices": list(step.choices)}
                 else:
-                    session.prompt_meta[prompt_id] = {"kind": "clarify", "generation": session.generation, "choices": list(step.choices or [])}
-                    await self._emit(session, "clarify.request", {"kind": "clarify", "prompt_id": prompt_id, "execution_generation": session.generation,
-                                                                  "question": step.question, "choices": list(step.choices) if step.choices else None,
-                                                                  "multi_select": step.multi_select})
+                    payload = {"kind": "clarify", "prompt_id": prompt_id, "execution_generation": session.generation, "question": step.question,
+                               "choices": list(step.choices) if step.choices else None, "multi_select": step.multi_select}
+                session.prompt_meta[prompt_id] = {"generation": session.generation, "payload": payload}
+                await self._emit(session, f"{payload['kind']}.request", payload)
                 if isinstance(step, Approve) and step.settle:
                     await asyncio.sleep(0.05)
                     fut.set_result(None)
@@ -592,20 +674,16 @@ class FakeGateway:
                     session.usage_total = step.total
                 if step.context:
                     await self._emit(session, "session.usage", {"usage": {"total": session.usage_total, "context_used": step.context[0], "context_max": step.context[1]}})
-                session.running = False
                 body = step.text if step.text else "".join(text)
-                session.messages.append({"role": "assistant", "content": body})
                 usage = {"total": step.total} if step.total is not None else {}
                 if step.context:
                     usage.update({"context_used": step.context[0], "context_max": step.context[1]})
-                await self._emit(session, "message.complete", {"text": body, "content": body, "status": step.status, "outcome": "completed", "usage": usage})
+                await self._finish(session, {"text": body, "status": step.status, "outcome": "completed", "usage": usage})
                 return
-        session.running = False
         status = "interrupted" if session.interrupted else "complete"
         body = "".join(text)
-        session.messages.append({"role": "assistant", "content": body})
-        await self._emit(session, "message.complete", {"text": body, "content": body, "status": status, "outcome": "cancelled" if session.interrupted else "completed",
-                                                       "usage": {"total": session.usage_total}})
+        await self._finish(session, {"text": body, "status": status, "outcome": "cancelled" if session.interrupted else "completed",
+                                     "usage": {"total": session.usage_total}}, finish_reason="interrupted" if session.interrupted else "stop")
 
 
 class Refusal(Exception):

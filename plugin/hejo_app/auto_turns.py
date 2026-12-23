@@ -12,12 +12,12 @@ import threading
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator
 
-from .constants import FOLLOW_UP_KINDS
 from .gateway_frames import FrameTranslator
 from .hermes_gateway import SessionState
 from .runner import AutoTurn, HermesError, SessionRef, TurnEvent
 
 RECOVERY_SECONDS = 300.0  # 끊긴 뒤 이만큼 잇지 못하면 열린 자동 차례를 닫는다(감시의 가장 긴 대기 120초보다 길게)
+FOLLOW_UP_KINDS = ("process_complete", "async_delegation_complete")
 REQUESTS = frozenset({"approval.request", "approval.settled", "clarify.request", "clarify.settled"})
 LOST = "Hermes가 스스로 시작한 차례의 끝을 받지 못했습니다."
 
@@ -227,7 +227,7 @@ class AutoTurns:
         translator = FrameTranslator(answered=lambda prompt_id: self._runner._was_answered(profile, stored, prompt_id))  # noqa: SLF001
         turn = _Open(admission, generation, translator, Buffer())
         try:
-            listener(AutoTurn(SessionRef(profile, stored), kind, None if s.early else s.last, turn.buffer.events()))
+            listener(AutoTurn(SessionRef(profile, stored), None if s.early else s.last, turn.buffer.events()))
         except Exception as exc:  # noqa: BLE001 - 받는 쪽의 결함이 연결과 다른 턴을 막지 않게 한다
             log.warning("자동 차례를 넘기지 못했습니다(%s).", type(exc).__name__)
             return

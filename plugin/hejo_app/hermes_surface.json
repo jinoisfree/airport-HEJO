@@ -55,6 +55,7 @@
       {"name": "config.set", "required": true, "sample_params": {"session_id": "local-example0000000000000001", "key": "verbose", "value": "all"}},
       {"name": "session.mutate", "required": true, "sample_params": {"session_id": "local-example0000000000000001", "request_id": "mut_example_1", "expected_revision": 3, "expected_generation": 2, "operation": "workspace", "payload": {"cwd": "/example/workspace-2"}}},
       {"name": "session.interrupt", "required": true, "sample_params": {"session_id": "local-example0000000000000001", "execution_generation": 1}},
+      {"name": "prompt.cancel", "required": true, "sample_params": {"session_id": "local-example0000000000000001", "admission_id": "adm_example_1"}},
       {"name": "session.steer", "required": true, "sample_params": {"session_id": "local-example0000000000000001", "execution_generation": 1, "text": "짧게 해 주세요"}},
       {"name": "image.attach_bytes", "required": true, "sample_params": {"session_id": "local-example0000000000000001", "content_base64": "iVBORw0KGgo=", "filename": "a.png"}},
       {"name": "file.attach", "required": true, "sample_params": {"session_id": "local-example0000000000000001", "name": "notes.txt", "data_url": "data:text/plain;base64,aGVsbG8="}},

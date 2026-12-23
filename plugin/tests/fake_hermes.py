@@ -349,10 +349,11 @@ class FakeHermes:
     def watch_sessions(self, refs: list[SessionRef]) -> None:
         self.watched.append(list(refs))
 
-    def auto_turn(self, session: str, *steps: Any, kind: str = "process_complete", after: str | None = None) -> AutoTurn:
+    def auto_turn(self, session: str, *steps: Any, after: str | None = None, at: float | None = None,
+                  resumed: bool = False) -> AutoTurn:
         """그 세션에서 Hermes가 스스로 시작한 차례를 실제 어댑터처럼 **다른 스레드에서** 알린다. `steps`는 `script`와 같다.
         `Complete` 없이 끝내면 완료 이벤트 없이 닫힌 스트림이 된다."""
-        turn = AutoTurn(SessionRef(self.sessions[session], session), kind, after, self._auto_events(session, list(steps)))
+        turn = AutoTurn(SessionRef(self.sessions[session], session), after, self._auto_events(session, list(steps)), at, resumed)
         listener = self.auto_turn_listener
         assert listener is not None, "자동 차례를 받을 곳이 연결되지 않았다"
         thread = threading.Thread(target=listener, args=(turn,))

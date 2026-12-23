@@ -1482,7 +1482,7 @@ let hermesPluginNotEnabledCase = ExampleCase.plugin(.pluginNotEnabled) { .model(
 /// 계약 1.8절: 게이트 모드에서 만료된 세션 쿠키로 플러그인을 부르면 401(session_expired)이고 자격 문제(.unauthorized)로 구별된다.
 let hermesGatedSessionExpiredCase = ExampleCase.plugin(.unauthorized) { .model(try await $0.health()) }
 
-/// HermesClient가 부르지 않아 시험에서 이름으로 제외하는 `hermes/` 예시(35개): 모두 `ws-*`, 공유 게이트웨이 `hermes-gateway-v1` 프레임.
+/// HermesClient가 부르지 않아 시험에서 이름으로 제외하는 `hermes/` 예시(36개): 모두 `ws-*`, 공유 게이트웨이 `hermes-gateway-v1` 프레임.
 /// 플러그인(B)이 `HermesRunner`·`HermesAdmin` 뒤에서 쓰고 C는 부르지 않는다(계약 1.1·1.5절).
 let excludedHermesExamples: Set<String> = [
     "ws-approval-respond-error.json", "ws-approval-respond.json", "ws-clarify-respond.json",
@@ -1490,7 +1490,7 @@ let excludedHermesExamples: Set<String> = [
     "ws-file-attach.json", "ws-gateway-ready.json", "ws-image-attach-bytes.json",
     "ws-model-options.json", "ws-profiles-configure.json", "ws-profiles-create-error.json",
     "ws-profiles-create.json", "ws-profiles-describe.json", "ws-profiles-list.json",
-    "ws-projects-create.json", "ws-prompt-submit.json", "ws-push-approval-request.json",
+    "ws-projects-create.json", "ws-prompt-cancel.json", "ws-prompt-submit.json", "ws-push-approval-request.json",
     "ws-push-approval-settled.json", "ws-push-clarify-request.json", "ws-push-message-complete.json",
     "ws-push-message-delta.json", "ws-push-message-start.json", "ws-runtime-describe.json",
     "ws-session-create.json", "ws-session-events-since.json", "ws-session-interrupt.json",

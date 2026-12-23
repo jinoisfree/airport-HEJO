@@ -150,13 +150,15 @@ TurnEvent = dict[str, Any]
 class AutoTurn:
     """백그라운드 작업이 끝나 Hermes가 스스로 시작한 차례(계약 2절 **자동 차례**).
 
-    `kind`는 `constants.FOLLOW_UP_KINDS` 가운데 하나다. `after`는 이 차례 바로 앞에 Hermes가 실행한 HEJO 전달 id(모르면 `None`).
-    `events`는 `run_turn`과 같은 사전이고 어떻게 끝나든 `completed`(tokens 포함) 하나로 끝난다. 한 번만 읽는다."""
+    `after`는 이 차례 바로 앞에 Hermes가 실행한 HEJO 전달 id(모르면 `None`). `events`는 `run_turn`과 같은 사전이고 어떻게 끝나든
+    `completed`(tokens 포함) 하나로 끝난다. 한 번만 읽는다. `at`은 대화 기록에서 찾은 이미 끝난 차례의 끝난 시각(epoch 초)이고 지금 도는
+    차례는 `None`이다. `resumed`면 HEJO가 다시 시작되기 전에 낸 질문의 차례이고 `after`가 그 질문 자신의 전달 id다."""
 
     session: SessionRef
-    kind: str
     after: str | None
     events: AsyncIterator[TurnEvent]
+    at: float | None = None
+    resumed: bool = False
 
 
 class HermesRunner(Protocol):
