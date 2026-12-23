@@ -220,7 +220,7 @@ async def cut_off(fake_gateway, gateway_pool, turn, session, during, after=()):
     before = len(fake_gateway.calls_of("session.resume"))
     await asyncio.to_thread(fake_gateway.drop_all)
     await during()
-    session.epoch, session.ring = "restarted", []
+    session.epoch, session.ring = f"restarted-{before}", []
     attach.set()
     while len(fake_gateway.calls_of("session.resume")) == before:
         await asyncio.sleep(0.005)
@@ -280,3 +280,83 @@ async def test_snapshot_answer_of_a_later_turn_is_not_mine(fake_gateway, gateway
         await seen.wait()
         events = await cut_off(fake_gateway, gateway_pool, turn, session, during)
     assert (events[-1]["status"], events[-1]["text"]) == (("error", "") if later else ("complete", "내 답"))
+
+
+@pytest.mark.parametrize("kind", [None, "internal_notification", "process_complete"])
+@pytest.mark.parametrize("settled", [False, True])
+@async_test
+async def test_request_already_open_before_my_question_is_shown(fake_gateway, gateway_pool, kind, settled):
+    """허락이 먼저 떠 있고 질문이 나중에 와도 보인다. 이미 풀렸거나 자동 차례로 넘어간 허락은 다시 보이지 않는다."""
+    runner = GatewayRunner(gateway_pool)
+    ref = await open_ref(runner)
+    fake_gateway.script("mira", Complete("답 1"))
+    fake_gateway.script("mira", Complete("답 2"))
+    seen, original = [], gateway_pool.on_event
+
+    def spy(profile, stored, params):
+        original(profile, stored, params)
+        seen.append(params["type"])
+
+    gateway_pool.on_event = spy
+    runner.auto_turn_listener = lambda turn: None
+    gate = threading.Event()
+    async with asyncio.timeout(5):
+        await collect(runner, ref, "dlv_1")
+        await asyncio.to_thread(fake_gateway.auto_turn, ref.hermes_session_id, Approve("x", settle=settled), Hold(gate), Complete("끝"), kind=kind)
+        while ("approval.settled" if settled else "approval.request") not in seen:
+            await asyncio.sleep(0.005)
+        shown = []
+        if settled or kind == "process_complete":
+            gate.set()
+        if kind == "process_complete" and not settled:
+            session = fake_gateway.sessions[ref.hermes_session_id]
+            assert not runner._turns.open_requests("mira", session.id)  # noqa: SLF001
+            return
+        async for event in runner.run_turn(TurnRequest(ref, "dlv_2", "일")):
+            if event["type"] == "approval":
+                shown.append(event["command"])
+                await asyncio.to_thread(runner.respond_approval, ref, event["request_id"], "once")
+                gate.set()
+        assert (event["type"], event["text"]) == ("completed", "답 2")
+    assert shown == ([] if settled else ["x"])
+    assert not runner._turns.open_requests("mira", ref.hermes_session_id)  # noqa: SLF001
+
+
+def test_snapshot_between_turns_does_not_finish_a_queued_question():
+    """앞 차례가 끝나고 내 차례가 시작하기 전의 스냅숏에서 마지막 답은 앞 차례의 것이다."""
+    snapshot = {"running": False, "execution_generation": 3, "messages": [{"role": "assistant", "content": "알림 답"}],
+                "pending": [{"admission_id": "mine", "status": "queued"}]}
+    assert GatewayRunner._ended(snapshot, None, "mine") is None  # noqa: SLF001
+    for pending in ([], [{"admission_id": "mine", "status": "started"}], [{"admission_id": "other", "status": "queued"}], None):
+        assert GatewayRunner._ended({**snapshot, "pending": pending}, None, "mine")["text"] == "알림 답"  # noqa: SLF001
+
+
+@async_test
+async def test_turn_seen_only_after_its_missed_start_is_told_from_the_next(fake_gateway, gateway_pool):
+    """시작은 놓쳤어도 내 접수의 글을 보았으면 세대를 안다. 다시 끊긴 사이 끝난 뒤 차례의 답을 쓰지 않는다."""
+    runner = GatewayRunner(gateway_pool)
+    ref = await open_ref(runner)
+    first, middle, mine = threading.Event(), threading.Event(), threading.Event()
+    session, seen = fake_gateway.sessions[ref.hermes_session_id], asyncio.Event()
+    fake_gateway.script("mira", Hold(middle), Delta("하나"), Hold(mine), Complete("내 답"))
+    await asyncio.to_thread(fake_gateway.auto_turn, session.id, Hold(first), Complete("알림 A"))
+    turn = asyncio.create_task(collect(runner, ref, "dlv_1", seen))
+
+    async def start_mine():
+        first.set()
+        while session.queue or not session.running:
+            await asyncio.sleep(0.005)
+
+    async def finish_mine():
+        await asyncio.to_thread(fake_gateway.auto_turn, session.id, Complete("알림 B"))
+        mine.set()
+        while session.pumping:
+            await asyncio.sleep(0.005)
+
+    async with asyncio.timeout(10):
+        while not (session.running and session.queue):
+            await asyncio.sleep(0.005)
+        await asyncio.sleep(0.05)
+        await cut_off(fake_gateway, gateway_pool, seen.wait(), session, start_mine, [middle])
+        events = await cut_off(fake_gateway, gateway_pool, turn, session, finish_mine)
+    assert (events[-1]["status"], events[-1]["text"]) == ("error", "")

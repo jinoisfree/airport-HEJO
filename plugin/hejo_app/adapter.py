@@ -19,7 +19,7 @@ import uuid
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable
 
-from .auto_turns import AutoTurns, foreign
+from .auto_turns import AutoTurns, foreign, prompt_of
 from .gateway_frames import REASONING_TO_HERMES, FrameTranslator, usage_from_payload, usage_total_from_frame, usage_total_from_info
 from .hermes_gateway import GATEWAY_RECONNECT_ATTEMPTS, RECONNECT_BACKOFF_SECONDS, GatewayPool, RpcError, SessionState
 from .runner import (
@@ -281,6 +281,7 @@ class GatewayRunner:
         disconnected = threading.Event()
         finished = threading.Event()
         receipts = {}
+        raised: set[Any] = set()  # 듣기 시작한 뒤 온 허락·질문의 번호(연결 스레드에서만 만진다)
         replay_end = object()
         secure_turn = None
         listener = self.secure_input_listener
@@ -301,7 +302,18 @@ class GatewayRunner:
             tokens = self._settle(stored, params) if params.get("type") == "message.complete" else None
             if secure_turn is not None:
                 params = secure_turn.observe(params)
-            loop.call_soon_threadsafe(queue.put_nowait, (params, tokens, self._turns.unheard_request(profile, stored, params)))
+            unheard = self._turns.unheard_request(profile, stored, params)
+            if unheard:
+                raised.add(prompt_of(params))
+            loop.call_soon_threadsafe(queue.put_nowait, (params, tokens, unheard))
+
+        async def join() -> tuple[SessionState, dict[str, Any] | None]:
+            """듣기 시작한다. 앞에서 도는 보이지 않는 차례가 이미 낸 허락·질문도 함께 받는다."""
+            joined = await self.pool.subscribe(profile, stored, sink)
+            for params in self._turns.open_requests(profile, stored):
+                if prompt_of(params) not in raised:
+                    loop.call_soon_threadsafe(queue.put_nowait, (params, None, True))
+            return joined
 
         text = f"{request.context_block}\n\n{request.text}" if request.context_block else request.text
         translator, others = (FrameTranslator(answered=lambda prompt_id: self._was_answered(profile, stored, prompt_id))
@@ -311,7 +323,7 @@ class GatewayRunner:
         token = None
         reconnects = 0
         try:
-            state, snapshot = await self.pool.wait(self.pool.subscribe(profile, stored, sink))
+            state, snapshot = await self.pool.wait(join())
             if snapshot is not None:
                 self._start_from_resume(stored, snapshot)
                 await self.pool.wait(self._ensure_verbose_async(profile, state.effective_id))
@@ -421,7 +433,7 @@ class GatewayRunner:
                                 "error": "Hermes 게이트웨이 연결이 끊겨 턴을 끝까지 받지 못했습니다."}
                     else:
                         snapshot = await self._recover(profile, stored, state, sink, reconnects)
-                        done = self._ended(snapshot, own_generation)
+                        done = self._ended(snapshot, own_generation, admission)
                         passed = passed or (admission is not None and self._left_queue(snapshot, admission))
                     if done is not None:
                         # 스냅숏의 마지막 답은 이전 턴일 수 있다. 빈 본문도 엔진이 중간 답으로 채운다.
@@ -503,10 +515,13 @@ class GatewayRunner:
         return isinstance(pending, list) and all(not isinstance(row, dict) or row.get("admission_id") != admission for row in pending)
 
     @staticmethod
-    def _ended(snapshot: dict[str, Any] | None, own_generation: int | None) -> TurnEvent | None:
-        """스냅숏으로 본 턴의 끝. 아직 돌고 있거나 이벤트로 이어 받았으면 `None`."""
+    def _ended(snapshot: dict[str, Any] | None, own_generation: int | None, admission: str | None) -> TurnEvent | None:
+        """스냅숏으로 본 턴의 끝. 아직 줄에 있거나 돌고 있거나 이벤트로 이어 받았으면 `None`."""
         if snapshot is None or snapshot.get("running"):
             return None
+        if admission and any(isinstance(row, dict) and row.get("admission_id") == admission and row.get("status") == "queued"
+                             for row in snapshot.get("pending") or []):
+            return None  # 앞 차례가 끝나고 아직 시작하지 않은 틈이다: 마지막 답은 앞 차례의 것이다
         last = next((m for m in reversed(snapshot.get("messages") or []) if isinstance(m, dict) and m.get("role") == "assistant"), None)
         latest = snapshot.get("execution_generation")
         if own_generation is not None and type(latest) is int and latest > own_generation:

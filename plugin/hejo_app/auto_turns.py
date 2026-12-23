@@ -30,6 +30,11 @@ def foreign(admission: Any, params: dict[str, Any]) -> bool:
     return bool(admission) and bool(other) and other != admission
 
 
+def prompt_of(params: dict[str, Any]) -> Any:
+    payload = params.get("payload")
+    return payload.get("prompt_id") if isinstance(payload, dict) else None
+
+
 class Buffer:
     """연결 스레드가 넣고 다른 이벤트 루프가 읽는다. 읽기가 늦게 시작돼도 처음부터 모두 준다."""
 
@@ -87,6 +92,7 @@ class _Session:
     early: tuple[str, int | None] | None = None  # 영수증을 기다리는 동안 시작된 모르는 접수와 그 세대(끝났으면 None)
     open: _Open | None = None
     timer: asyncio.TimerHandle | None = None
+    asked: dict[str, dict[str, Any]] = field(default_factory=dict)  # 넘기지 않은 차례의 풀리지 않은 허락·질문
     stopped: tuple[int, asyncio.Future] | None = None  # 중단을 보낸 마지막 세대와 그 응답
 
 
@@ -154,13 +160,20 @@ class AutoTurns:
                 s.last = s.early = None
                 # 아직 같은 차례가 돌고 있으면 전체 답이 든 완료가 온다. 중간 글만 빠진다.
                 generation = s.open.generation if s.open is not None else None
-                alive = alive and generation is not None and generation == payload.get("generation")
+                same = payload.get("generation") if alive else None
+                s.asked = {key: p for key, p in s.asked.items() if same is not None and p.get("execution_generation") == same}
+                alive = alive and generation is not None and generation == same
             if not alive:
                 self._close_lost(stored, s)
             return
         tokens = self._runner._settle(stored, params) if kind == "message.complete" else None  # noqa: SLF001
         if kind == "message.start":
             self._started(profile, stored, s, params, payload)
+        if self.unheard_request(profile, stored, params):
+            key = str(payload.get("prompt_id") or "")
+            s.asked.pop(key, None)
+            if str(kind).endswith(".request"):
+                s.asked[key] = params
         turn = s.open
         if turn is not None and not foreign(turn.admission, params):
             self._runner._remember_prompt(profile, stored, params)  # noqa: SLF001
@@ -172,6 +185,7 @@ class AutoTurns:
                 turn.buffer.put(event)
         if kind == "message.complete":
             admission = params.get("admission_id")
+            s.asked = {key: p for key, p in s.asked.items() if foreign(admission, p)}
             s.waiting = [o for o in s.waiting if o.admission is None or o.admission != admission]
             if s.early is not None and s.early[0] == admission:
                 s.early = (admission, None)
@@ -181,6 +195,10 @@ class AutoTurns:
         turn = self._session(profile, stored).open
         return params.get("type") in REQUESTS and (turn is None or foreign(turn.admission, params))
 
+    def open_requests(self, profile: str, stored: str) -> list[dict[str, Any]]:
+        """이미 와 있는, 아무 데도 보이지 않은 허락·질문. 연결 스레드에서 부른다."""
+        return list(self._session(profile, stored).asked.values())
+
     def _started(self, profile: str, stored: str, s: _Session, params: dict[str, Any], payload: dict[str, Any]) -> None:
         admission, generation = params.get("admission_id"), params.get("execution_generation")
         generation = generation if type(generation) is int else None
@@ -188,6 +206,7 @@ class AutoTurns:
             if admission and admission == s.open.admission:
                 return
             self._close_lost(stored, s)  # 차례는 하나씩 돈다: 다음 차례가 시작됐으면 앞 차례는 끝났다
+        s.asked = {key: p for key, p in s.asked.items() if not foreign(admission, p)}
         own = next((o for o in s.waiting if admission and o.admission == admission), None)
         if own is not None:
             self._start_own(profile, str(params.get("session_id") or stored), s, own, generation)

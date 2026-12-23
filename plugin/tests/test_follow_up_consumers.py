@@ -380,8 +380,9 @@ async def test_rounds_continue_in_the_follow_up_of_a_report_turn(tmp_path):
         await env.idle()
 
 
+@pytest.mark.parametrize("last", [Complete(text="NO_REPLY"), None], ids=["silent", "stream_ended"])
 @async_test
-async def test_silent_follow_up_that_delegated_leaves_the_link(tmp_path):
+async def test_silent_follow_up_that_delegated_leaves_the_link(tmp_path, last):
     """말없이 끝나도 일을 넘겼으면 넘긴 표시가 붙을 답이 남는다."""
     async with make_env(tmp_path) as env:
         project, topic = await stage(env)
@@ -390,11 +391,11 @@ async def test_silent_follow_up_that_delegated_leaves_the_link(tmp_path):
         await env.idle()
         rows = lambda: env.runtime.store.all("SELECT * FROM deliveries WHERE follow_up_of IS NOT NULL")  # noqa: E731
         session, gate = turns(env, HEAD)[-1]["session"], Gate()
-        env.fake.auto_turn(session, Wait(gate), Complete(text="NO_REPLY"))
+        env.fake.auto_turn(session, Wait(gate), *([last] if last else []))
         await wait_for(lambda: rows())
         assert tool(session, action="connect", profile="atlas", project_id=project, title="넘긴 일")["ok"]
         gate.open()
         await env.idle()
         row = rows()[0]
         reply = next(m for m in await agent_replies(env, topic) if m["delivery_id"] == row["id"])
-        assert row["state"] == "done" and reply["text"] == "" and len(reply["delegations"]) == 1
+        assert row["state"] == ("done" if last else "failed") and reply["text"] == "" and len(reply["delegations"]) == 1
