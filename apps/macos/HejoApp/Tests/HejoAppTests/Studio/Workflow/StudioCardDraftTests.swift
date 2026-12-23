@@ -8,7 +8,7 @@ import Testing
 /// 카드 뷰를 새로 만드는 것이 곧 '다시 올라온 뷰'다. 화면에 올리지 않은 뷰의 @Local은 처음 값만 돌려주므로,
 /// 값이 남아 있으면 모델의 초안함에서 온 것이다.
 @MainActor
-@Suite(.serialized) struct StudioCardDraftTests {
+@Suite(.serialized, .skillWindow) struct StudioCardDraftTests {
     typealias F = StudioFixture
     typealias Item = StudioDevTimelineItem
 

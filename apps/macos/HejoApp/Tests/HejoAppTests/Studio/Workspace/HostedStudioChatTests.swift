@@ -6,7 +6,7 @@ import Testing
 
 /// 헤드 채팅 뒷면에 넣은 개발실 채팅(hosted). AC-12: 숨길 조작과 담당 설정 분리, AC-21: 가장 좁은 채팅 칸(448)의 배치.
 @MainActor
-@Suite(.serialized) struct HostedStudioChatTests {
+@Suite(.serialized, .skillWindow) struct HostedStudioChatTests {
     typealias F = StudioFixture
     typealias Item = StudioDevTimelineItem
 
