@@ -27,6 +27,7 @@ export function createSession({ api, store, createEventStream }) {
   const liveListeners = new Set();
   let booting = null;
   let logins = 0;            // 로그인 세대. 다시 로그인하기 전에 보낸 요청의 401을 새 만료로 보지 않는다.
+  let artifactRuns = 0;      // 결과물을 연 횟수. 지금 열린 것이 아닌 응답은 버린다.
 
   // 아래는 한 사용자의 것이라 forget()이 모두 버린다.
   let stream = null;
@@ -135,6 +136,8 @@ export function createSession({ api, store, createEventStream }) {
       if (state.user.user_id === user.user_id) {
         patch({ expired: false, logoutUnconfirmed: false });
         stream.start();
+        const { artifact } = store.get();
+        if (artifact?.error) openArtifact(artifact);
         return;
       }
       forget();
@@ -390,7 +393,7 @@ export function createSession({ api, store, createEventStream }) {
     const known = state.topics.items.find((item) => item.id === id) || null;
     openTopic = known;
     seenRefresh = 0;
-    patch({ topicId: id, listOpen: false, notices: {}, chat: emptyChat(id) });
+    patch({ topicId: id, listOpen: false, notices: {}, chat: emptyChat(id), artifact: null });
     const jobs = [readMessages({ restart: true })];
     if (!known) {
       const waiting = state.pending.find((item) => item.topic_id === id);
@@ -439,6 +442,35 @@ export function createSession({ api, store, createEventStream }) {
 
   function setDraft(topicId, draft) {
     store.update((state) => ({ ...state, drafts: draft ? { ...state.drafts, [topicId]: draft } : without(state.drafts, topicId) }));
+  }
+
+  // ---- 결과물 보기 ----
+
+  /** 그 판을 읽어 전체 화면으로 연다. 보기는 하나뿐이고 다시 시도도 이것을 부른다. */
+  async function openArtifact({ id, version, title, kind }) {
+    const run = ++artifactRuns;
+    patch({ artifact: { run, id, version, title, kind, content: null, error: null, saving: false, saveError: null } });
+    const { ok, value, error } = await request(() => api.artifact(id, version));
+    patchArtifact(run, ok ? { content: value } : { error });
+  }
+
+  /** 그사이 닫았거나, 다른 것을 열었거나, 로그아웃했으면 아무것도 바꾸지 않는다. */
+  function patchArtifact(run, values) {
+    store.update((state) => (state.artifact?.run === run ? { ...state, artifact: { ...state.artifact, ...values } } : state));
+  }
+
+  function closeArtifact() {
+    patch({ artifact: null });
+  }
+
+  /** 열린 결과물의 파일 사본. 실패했거나 받는 사이 보기가 바뀌었으면 null이다. */
+  async function readArtifactFile() {
+    const { run, id, version, saving } = store.get().artifact;
+    if (saving) return null;
+    patchArtifact(run, { saving: true, saveError: null });
+    const { ok, value, error } = await request(() => api.artifactFile(id, version));
+    patchArtifact(run, { saving: false, saveError: ok ? null : shownError(error) });
+    return ok && store.get().artifact?.run === run ? value : null;
   }
 
   // ---- 승인·질문 응답 ----
@@ -493,7 +525,7 @@ export function createSession({ api, store, createEventStream }) {
 
   return {
     boot, login, logout, selectProject, selectTopic, openList, closeList, loadMoreTopics, loadOlder, reload, respond, setDraft,
-    onUnauthorized,
+    openArtifact, closeArtifact, readArtifactFile, onUnauthorized,
     dismissNotice: (pendingId) => store.update((state) => ({ ...state, notices: without(state.notices, pendingId) })),
     wake() {
       if (!store.get().expired) stream?.wake();

@@ -376,6 +376,100 @@ test('응답을 잃으면 다시 보내지 않고 대기 목록으로 확인한�
   assert.deepEqual(cards(offline), [[], {}, { pnd: '전달됐는지 확인했어요. 이미 처리됐어요.' }]);
 });
 
+const art = (id, version = 1) => ({ id, version, title: `제목 ${id}`, kind: 'document' });
+const content = (id, version) => ({ artifact_id: id, version, kind: 'document', content: `${id} ${version}판` });
+
+test('결과물: 그 판을 읽고, 닫거나 다른 것을 연 뒤에 온 응답은 버린다', async () => {
+  const waits = [];
+  const env = await setup({ artifact: () => { waits.push(deferred()); return waits.at(-1).promise; } }).ready();
+  const seen = () => [env.state.artifact?.id, env.state.artifact?.content?.content];
+  await env.session.selectTopic('t1');
+  env.session.openArtifact(art('a', 2));
+  assert.deepEqual([env.calls.at(-1), seen()], [['artifact', 'a', 2], ['a', undefined]]);
+  env.session.openArtifact(art('b'));
+  waits[1].resolve(content('b', 1));
+  await settle();
+  waits[0].resolve(content('a', 2));
+  await settle();
+  assert.deepEqual(seen(), ['b', 'b 1판']);
+
+  env.session.openArtifact(art('c'));
+  env.session.closeArtifact();
+  waits[2].resolve(content('c', 1));
+  await settle();
+  assert.equal(env.state.artifact, null);
+});
+
+test('결과물: 주제를 바꾸거나 로그아웃하거나 다른 계정이 들어오면 버리고, 늦은 응답도 되살리지 못한다', async () => {
+  const leave = {
+    topic: (env) => env.session.selectTopic('t2'),
+    logout: (env) => env.session.logout(),
+    user: async (env) => {
+      env.session.onUnauthorized();
+      env.on.me = () => ({ user_id: 'user_2', display_name: 'Other User' });
+      await env.session.login({ username: 'u', password: 'p' });
+    },
+  };
+  for (const [name, go] of Object.entries(leave)) {
+    for (const loaded of [true, false]) {
+      const wait = deferred();
+      const env = await setup({ artifact: () => wait.promise }).ready();
+      await env.session.selectTopic('t1');
+      env.session.openArtifact(art('a'));
+      if (loaded) { wait.resolve(content('a', 1)); await settle(); }
+      await go(env);
+      assert.equal(env.state.artifact, null, name);
+      wait.resolve(content('a', 1));
+      await settle();
+      assert.equal(env.state.artifact, null, name);
+    }
+  }
+});
+
+test('결과물: 실패를 남기고, 만료는 로그인 창을 띄운 뒤 같은 계정이면 이어서 읽는다', async () => {
+  const env = await setup({ artifact: () => { throw fail('not_found', 'artifact_version_not_found'); } }).ready();
+  await env.session.openArtifact(art('a', 9));
+  assert.deepEqual(env.state.artifact.error, { kind: 'not_found', code: 'artifact_version_not_found' });
+  assert.equal(env.state.expired, false);
+
+  env.on.artifact = () => { throw fail('unauthorized'); };
+  await env.session.openArtifact(env.state.artifact);
+  assert.deepEqual([env.state.expired, env.state.artifact.id], [true, 'a']);
+  env.on.artifact = content;
+  await env.session.login({ username: 'u', password: 'p' });
+  await settle();
+  assert.deepEqual([env.state.expired, env.state.artifact.error, env.state.artifact.content.content], [false, null, 'a 9판']);
+});
+
+test('파일 사본: 한 번에 하나만 받고, 보기가 바뀌었으면 넘기지 않는다', async () => {
+  let wait = deferred();
+  const env = await setup({ artifact: content, artifactFile: () => wait.promise }).ready();
+  await env.session.openArtifact(art('f', 3));
+  const first = env.session.readArtifactFile();
+  assert.deepEqual([env.state.artifact.saving, await env.session.readArtifactFile()], [true, null]);
+  wait.resolve({ name: 'a.csv' });
+  assert.deepEqual(await first, { name: 'a.csv' });
+  assert.deepEqual(env.calls.filter(([name]) => name === 'artifactFile'), [['artifactFile', 'f', 3]]);
+  assert.deepEqual([env.state.artifact.saving, env.state.artifact.saveError], [false, null]);
+
+  for (const leave of [() => env.session.closeArtifact(), () => env.session.openArtifact(art('g')), () => env.session.logout()]) {
+    wait = deferred();
+    await env.session.openArtifact(art('f', 3));
+    const late = env.session.readArtifactFile();
+    await leave();
+    wait.resolve({ name: 'late.csv' });
+    assert.equal(await late, null);
+    assert.notEqual(env.state.artifact?.id, 'f');
+  }
+});
+
+test('파일 사본: 실패는 읽은 내용을 남긴 채 알린다', async () => {
+  const env = await setup({ artifact: content, artifactFile: () => { throw fail('network'); } }).ready();
+  await env.session.openArtifact(art('f'));
+  assert.equal(await env.session.readArtifactFile(), null);
+  assert.deepEqual([env.state.artifact.saveError.kind, env.state.artifact.saving, env.state.artifact.content.content], ['network', false, 'f 1판']);
+});
+
 test('onLive는 다시 읽기가 끝난 뒤 부르고 해제할 수 있다', async () => {
   const wait = deferred();
   const env = setup({ pending: () => wait.promise });

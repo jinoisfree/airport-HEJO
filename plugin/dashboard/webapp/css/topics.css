@@ -12,15 +12,7 @@
 .topics-count-value { font: 700 16px/1.2 var(--mono); }
 .topics-count-elsewhere { border-color: transparent; background: var(--accent); color: var(--accent-ink); }
 
-/* 전체 화면 목록. #room 여백 밖까지 덮으므로 안전 영역을 스스로 비운다 */
-.topics-layer { position: absolute; inset: 0; z-index: 10; display: flex; flex-direction: column; background: var(--bg); outline: none;
-  padding: var(--safe-top) var(--safe-right) 0 var(--safe-left); }
-.topics-head { display: flex; flex: none; align-items: center; justify-content: space-between; min-height: 56px; padding: 6px 12px 6px 16px; }
-.topics-head h1 { font-size: 20px; }
-.topics-close { position: relative; }
-.topics-close::before, .topics-close::after { content: ""; position: absolute; width: 16px; height: 2px; border-radius: 1px; background: currentColor; transform: rotate(45deg); }
-.topics-close::after { transform: rotate(-45deg); }
-
+/* 전체 화면 목록(.layer) */
 .topics-projects { position: relative; display: flex; flex: none; gap: 8px; padding: 2px 16px 10px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }
 .topics-projects::-webkit-scrollbar { display: none; }
 .topics-chip { display: inline-flex; flex: none; align-items: center; justify-content: center; gap: 7px; min-width: 56px; max-width: 200px; min-height: var(--tap);

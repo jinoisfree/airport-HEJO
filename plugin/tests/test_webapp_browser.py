@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any, AsyncIterator
 
 import httpx
@@ -489,6 +490,21 @@ async def test_another_user_never_sees_or_sends_the_previous_drafts(browser, her
 
 
 # -- AC6 ----------------------------------------------------------------------------------------------------------
+async def assert_nothing_runs(page: Page) -> None:
+    """본문이 실행되거나 그려지거나 다른 곳을 부르는 요소가 되지 않았다."""
+    found = await page.evaluate("""(() => {
+        const app = document.getElementById('app');
+        const all = [app, ...app.querySelectorAll('*')];
+        return {
+            pwned: typeof window.__pwned,
+            tags: all.filter((el) => el.matches('script, img, svg, iframe, object, embed, style')).map((el) => el.outerHTML),
+            handlers: all.flatMap((el) => el.getAttributeNames().filter((name) => name.startsWith('on') || name === 'srcdoc')),
+            links: [...app.querySelectorAll('[href], [src]')].map((el) => el.outerHTML),
+        };
+    })()""")
+    assert found == {"pwned": "undefined", "tags": [], "handlers": [], "links": []}
+
+
 @async_test
 async def test_script_text_is_shown_as_text_and_never_runs(browser, hermes_home):
     async with opened(browser, hermes_home, "script") as (server, page, world):
@@ -509,17 +525,245 @@ async def test_script_text_is_shown_as_text_and_never_runs(browser, hermes_home)
         await page.until(both, "사용자와 직원의 글이 글자 그대로 보임")
         await page.shows(css("topic-title"), title)
         await page.shot("10-script")
-        found = await page.evaluate("""(() => {
-            const app = document.getElementById('app');
-            const all = [app, ...app.querySelectorAll('*')];
-            return {
-                pwned: typeof window.__pwned,
-                tags: all.filter((el) => el.matches('script, img, svg, iframe, object, embed, style')).map((el) => el.outerHTML),
-                handlers: all.flatMap((el) => el.getAttributeNames().filter((name) => name.startsWith('on') || name === 'srcdoc')),
-                links: [...app.querySelectorAll('[href], [src]')].map((el) => el.outerHTML),
-            };
+        await assert_nothing_runs(page)
+
+
+# -- 결과물(계약 1.11절·6절 **아티팩트**) ------------------------------------------------------------------------------
+CHIP, VIEW, BODY = css("artifact-chip"), css("artifact-view"), css("artifact-body")
+TRIP = ("일정을 정리했어요.\n\n````hejo-artifact id=\"trip\" type=\"document\" title=\"여행 일정\"\n# 1일 차\n\n- **해변** 산책\n\n"
+        "```bash\nls\n```\n````\n\n더 필요하면 말해 주세요.")
+
+
+def fence(slug: str, kind: str, title: str, content: str = "", extra: str = "") -> str:
+    return f'````hejo-artifact id="{slug}" type="{kind}" title="{title}"{extra}\n{content}\n````\n'
+
+
+async def answer(server: WebappServer, page: Page, text: str, ask: str = "정리해 줘") -> None:
+    """직원이 `text`로 답을 끝낸다. 결과물은 실제 플러그인이 저장한다."""
+    server.fake.script("mira", Complete(text=text))
+    await write(page, ask)
+    await server.env.idle()
+
+
+async def open_chip(page: Page, title: str, content: str) -> None:
+    await page.tap(CHIP, title)
+    await page.shows(BODY, content)
+
+
+async def close_view(page: Page) -> None:
+    await page.tap(css("artifact-close"))
+    await page.gone(VIEW)
+
+
+@async_test
+async def test_artifact_becomes_a_chip_and_opens_that_version(browser, hermes_home):
+    async with opened(browser, hermes_home, "artifact") as (server, page, world):
+        await open_topic(page, world.topic_id)
+        gate = Gate()
+        head, tail = TRIP.split("- **해변**")
+        server.fake.script("mira", Delta(head), Wait(gate), Delta("- **해변**" + tail), Complete())
+        await write(page, "일정을 짜 줘")
+        await page.shows(css("artifact-chip", state="making"), "여행 일정\n만드는 중")
+        assert "1일 차" not in await page.evaluate("document.body.textContent")
+        await page.shot("15-artifact-making")
+        making = await page.box(CHIP)
+        gate.open()
+
+        await page.shows(css("artifact-chip", state="saved"), "여행 일정\n문서")
+        assert await page.texts(MESSAGE_TEXT) == [
+            "이번 주 계획을 알려 줘", "이번 주 할 일을 정리했어요.", "일정을 짜 줘", "일정을 정리했어요.\n\n여행 일정\n문서\n\n더 필요하면 말해 주세요."]
+        assert await page.attrs(CHIP, "aria-label") == ["여행 일정, 문서, 열기"]
+        box = await page.box(CHIP)
+        assert box["height"] == making["height"] >= 44
+        assert await page.evaluate("document.querySelector('.chat-live').textContent") == "Mira: 일정을 정리했어요.\n여행 일정, 문서\n더 필요하면 말해 주세요."
+        await answer(server, page, TRIP.replace("1일 차", "고친 1일 차"), "조금 고쳐 줘")
+        await page.shows(CHIP, "문서, 2판")
+        assert [text for _, text in saved(server, world.topic_id)][-1] == TRIP.replace("1일 차", "고친 1일 차")
+        await page.type(INPUT, "쓰던 글")
+
+        # 앞의 칩은 앞 판을 연다. 문서는 서식으로 보인다.
+        await open_chip(page, "여행 일정\n문서", "1일 차")
+        assert "고친" not in (await page.texts(BODY))[0]
+        assert await page.evaluate("[...document.querySelectorAll('.artifact-paper h3, .artifact-paper strong, .artifact-paper pre')].map((el) => el.textContent)") == [
+            "1일 차", "해변", "ls"]
+        await page.shot("16-artifact-document")
+        assert await page.evaluate("['topics', 'chat', 'approvals', 'composer'].every((id) => document.getElementById(id).inert)")
+        assert (await page.box(css("artifact-close")))["top"] >= SAFE_AREA["top"]
+        await close_view(page)
+        assert await page.evaluate("document.activeElement.getAttribute('aria-label')") == "여행 일정, 문서, 열기"
+        assert await page.value(INPUT) == "쓰던 글"
+
+        await page.tap(CHIP, "2판")
+        await page.shows(BODY, "고친 1일 차")
+        await page.shows(VIEW, "문서, 2판")
+        for kind in ("keyDown", "keyUp"):
+            await page.call("Input.dispatchKeyEvent", {"type": kind, "key": "Escape", "code": "Escape", "windowsVirtualKeyCode": 27})
+        await page.gone(VIEW)
+        await page.color_scheme("light")
+        await page.shot("17-artifact-chips-light")
+        await open_chip(page, "2판", "고친 1일 차")
+        await page.shot("18-artifact-document-light")
+
+
+@async_test
+async def test_every_kind_of_artifact_is_shown_without_running_it(browser, hermes_home, tmp_path):
+    async with opened(browser, hermes_home, "artifact-kinds") as (server, page, world):
+        folder = Path(server.store.scalar("SELECT workspace_path FROM projects WHERE id = ?", (world.project_id,)))
+        folder.mkdir(parents=True, exist_ok=True)
+        data = "\ufeff이름,값\r\n가,1\r\n".encode()
+        (folder / "report.csv").write_bytes(data)
+        (folder / "photo.png").write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(2000))
+        web = f"<!doctype html><title>계산기</title>{SCRIPT_TEXT}"
+        svg = "<svg onload=\"window.__pwned = 6\"><script>window.__pwned = 7</script></svg>"
+        await open_topic(page, world.topic_id)
+        await answer(server, page, "모두 만들었어요.\n" + fence("table", "table", "요금표", '항목,"값, 원"\n"두\n줄",1000\n짧음')
+                     + fence("page", "web", "요금 화면", web) + f"```html\n{web}\n```\n```svg\n{svg}\n```\n```html\n<div>조각</div>\n```\n"
+                     + fence("csv", "file", "보고서", extra=' path="report.csv"') + fence("photo", "file", "사진", extra=' path="photo.png"')
+                     + fence("gone", "file", "없는 파일", extra=' path="none.pdf"'))
+        await page.shows(css("artifact-chip", state="missing"), "없는 파일\n파일을 가져오지 못했어요")
+        assert await page.texts(CHIP) == [
+            "요금표\n표", "요금 화면\n웹페이지", "계산기\n웹페이지", "그림\n그림", "보고서\n파일", "사진\n파일", "없는 파일\n파일을 가져오지 못했어요"]
+        assert (await page.texts(f"{MESSAGE_TEXT} pre"))[-1] == "<div>조각</div>"
+        await page.shot("19-artifact-kinds")
+
+        await open_chip(page, "요금표", "항목")
+        assert await page.evaluate("[...document.querySelectorAll('.artifact-paper tr')].map((row) => [...row.cells].map((cell) => [cell.tagName, cell.textContent]))") == [
+            [["TH", "항목"], ["TH", "값, 원"]], [["TD", "두\n줄"], ["TD", "1000"]], [["TD", "짧음"], ["TD", ""]]]
+        await page.shot("20-artifact-table")
+        await close_view(page)
+
+        for title, content in (("요금 화면", web), ("계산기", web), ("그림", svg)):
+            await page.tap(CHIP, title)
+            await page.shows(css("artifact-note"), "맥 앱에서 열면 화면으로 볼 수 있어요")
+            await assert_nothing_runs(page)
+            assert await page.evaluate("document.querySelector('.artifact-body pre').textContent") == content
+            await page.shot(f"21-artifact-{'web' if content is web else 'image'}")
+            await close_view(page)
+
+        await open_chip(page, "사진", "미리 볼 수 없는 파일이에요")
+        await page.shows(BODY, "PNG 파일, 2KB")
+        await close_view(page)
+        await open_chip(page, "보고서", "report.csv")
+        assert await page.evaluate("[...document.querySelectorAll('.artifact-paper td')].map((cell) => cell.textContent)") == ["이름", "값", "가", "1"]
+        await page.shot("22-artifact-file")
+
+        # 서버가 말한 형식과 상관없이 저장만 한다.
+        await page.evaluate("""(() => {
+            const make = URL.createObjectURL;
+            URL.createObjectURL = (blob) => { window.__type = blob.type; return make.call(URL, blob); };
         })()""")
-        assert found == {"pwned": "undefined", "tags": [], "handlers": [], "links": []}
+        await page.call("Page.setDownloadBehavior", {"behavior": "allow", "downloadPath": str(tmp_path / "saved")})
+        await page.tap(css("artifact-save"))
+        await wait_for(lambda: (tmp_path / "saved" / "report.csv").is_file() and (tmp_path / "saved" / "report.csv").read_bytes() == data)
+        assert await page.evaluate("window.__type") == "application/octet-stream"
+        await page.shows(css("artifact-save"), "원본 저장")
+
+        server.go_offline()
+        await page.tap(css("artifact-save"))
+        await page.shows(css("artifact-save-error"), "서버에 연결하지 못했어요")
+        await page.shows(BODY, "report.csv")
+        server.go_online()
+        await assert_nothing_runs(page)
+
+
+@async_test
+async def test_artifact_failures_can_be_retried_and_late_answers_are_dropped(browser, hermes_home):
+    async with opened(browser, hermes_home, "artifact-retry") as (server, page, world):
+        await open_topic(page, world.topic_id)
+        await answer(server, page, fence("a", "document", "첫째", "첫째 내용") + fence("b", "document", "둘째", "둘째 내용"))
+        first, second = [row["id"] for row in rows(server, "SELECT id FROM artifacts ORDER BY seq")]
+        server.store.run("UPDATE artifacts SET version = 0 WHERE id = ?", (first,))  # 1판이 없는 아티팩트
+        await page.tap(CHIP, "첫째")
+        await page.shows(BODY, "결과물을 열지 못했어요")
+        await page.shows(BODY, "대상을 찾지 못했어요. 지워졌을 수 있어요.")
+        assert [r.status for r in server.requests if r.path == f"{API}/artifacts/{first}/versions/1"] == [404]
+        await page.shot("23-artifact-failed")
+        server.store.run("UPDATE artifacts SET version = 1 WHERE id = ?", (first,))
+        await page.tap(css("artifact-retry"))
+        await page.shows(BODY, "첫째 내용")
+        await close_view(page)
+
+        path = f"{API}/artifacts/{first}/versions/1"
+        late = server.hold("GET", path)
+        await page.tap(CHIP, "첫째")
+        await asyncio.wait_for(late.reached.wait(), 10)
+        await page.shows(BODY, "여는 중이에요")
+        await close_view(page)
+        await open_chip(page, "둘째", "둘째 내용")
+        late.release()
+        await wait_for(lambda: all(r.status for r in server.requests if r.path == path))
+        # 늦은 응답이 도착하고 화면이 다시 그려질 만큼 기다린다.
+        await page.evaluate("""fetch('/api/status').then((r) => r.json())
+            .then(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(null)))))""")
+        assert await page.texts(BODY) == ["둘째 내용"]
+        await close_view(page)
+        assert await page.count(VIEW) == 0
+
+
+@async_test
+async def test_artifact_view_survives_only_the_same_user(browser, hermes_home):
+    async with opened(browser, hermes_home, "artifact-user") as (server, page, world):
+        await open_topic(page, world.topic_id)
+        await answer(server, page, fence("a", "document", "비밀 계획", "아무도 모르는 내용") + fence("b", "document", "둘째 계획", "둘째 내용"))
+        await open_chip(page, "비밀 계획", "아무도 모르는 내용")
+        server.expire_sessions()
+        server.cut_streams()
+        await page.shows(LOGIN)
+        await sign_in(page)
+        await page.shows(BODY, "아무도 모르는 내용")
+        await close_view(page)
+
+        # 만료된 채로 열면 로그인한 뒤 이어서 읽는다.
+        server.expire_sessions()
+        await page.tap(CHIP, "둘째 계획")
+        await page.shows(LOGIN)
+        await sign_in(page)
+        await page.shows(BODY, "둘째 내용")
+
+        server.expire_sessions()
+        server.cut_streams()
+        await page.shows(LOGIN)
+        await sign_in(page, OTHER)
+        await page.shows(css("stream-state", state="live"))
+        for text in ("비밀 계획", "둘째 계획", "둘째 내용"):
+            assert text not in await page.evaluate("document.documentElement.textContent")
+
+        await open_topic(page, world.topic_id)
+        await open_chip(page, "비밀 계획", "아무도 모르는 내용")
+        await close_view(page)
+        assert "아무도 모르는 내용" not in await page.evaluate("document.documentElement.textContent")
+        await open_list(page)
+        await page.tap(css("logout"))
+        await page.shows(LOGIN)
+        assert "계획" not in await page.evaluate("document.documentElement.textContent")
+
+
+@async_test
+async def test_long_answers_and_big_artifacts_stay_light(browser, hermes_home):
+    async with opened(browser, hermes_home, "artifact-big") as (server, page, world):
+        await open_topic(page, world.topic_id)
+        big = "**긴 문서** " + "가나다라 " * 6000
+        await answer(server, page, "**굵게**\n" + fence("big", "document", "긴 문서", big))
+        await page.shows(CHIP, "긴 문서")
+        assert await page.evaluate("document.querySelector('[data-state=saved]').parentElement.querySelector('strong').textContent") == "굵게"
+        await open_chip(page, "긴 문서", "가나다라")
+        assert await page.evaluate("document.querySelector('.artifact-paper strong').textContent") == "긴 문서"
+        await close_view(page)
+
+        # 결과물을 뺀 글이 길면 나뉜 조각도 모두 서식 없이 그린다.
+        half = "**글** " * 2500
+        await answer(server, page, half + "\n" + fence("mid", "document", "가운데", "안") + half, "길게 써 줘")
+        await page.shows(CHIP, "가운데")
+        assert await page.evaluate("[...document.querySelectorAll('[data-testid=message-text]')].at(-1).querySelectorAll('strong, .md-plain').length") == 2
+
+        wide = "\n".join([",".join(["칸"] * 3000)] + ["1"] * 20000)
+        await answer(server, page, fence("wide", "table", "큰 표", wide) + fence("line", "web", "긴 줄", "<html>" + "a" * 99000), "크게 써 줘")
+        await page.shows(CHIP, "큰 표")
+        await open_chip(page, "큰 표", "표가 커서 앞부분만 보여요")
+        assert await page.evaluate("[document.querySelectorAll('.artifact-paper tr').length, document.querySelectorAll('.artifact-paper th').length]") == [100, 200]
+        await close_view(page)
+        await open_chip(page, "긴 줄", "aaaa")
+        assert await page.evaluate("document.documentElement.scrollWidth") == WIDTH
 
 
 # -- AC9·AC10 -----------------------------------------------------------------------------------------------------

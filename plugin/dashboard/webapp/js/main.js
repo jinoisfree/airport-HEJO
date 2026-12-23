@@ -11,6 +11,7 @@ import { mountTopics } from './views/topics.js';
 import { mountChat } from './views/chat.js';
 import { mountComposer } from './views/composer.js';
 import { mountApprovals } from './views/approvals.js';
+import { mountArtifact } from './views/artifact.js';
 import { xhrFetch } from './xhr.js';
 
 const BLOCKED_TEXT = {
@@ -57,10 +58,11 @@ function start() {
   const phase = () => {
     const state = store.get();
     app.dataset.phase = state.phase;
-    // 로그인 창이나 전체 화면 주제 목록이 덮은 동안 뒤 화면을 조작하지 못하게 한다.
+    // 로그인 창이나 전체 화면(주제 목록, 결과물)이 덮은 동안 뒤 화면을 조작하지 못하게 한다.
     const covered = state.phase !== 'ready' || state.expired;
     byId('room').inert = covered;
-    for (const id of ['chat', 'approvals', 'composer']) byId(id).inert = state.listOpen;
+    for (const id of ['chat', 'approvals', 'composer']) byId(id).inert = state.listOpen || state.artifact !== null;
+    byId('topics').inert = state.artifact !== null;
   };
   phase();
   store.subscribe(phase);
@@ -70,6 +72,7 @@ function start() {
   mountChat(byId('chat'), deps);
   mountApprovals(byId('approvals'), deps);
   mountComposer(byId('composer'), deps);
+  mountArtifact(byId('artifact'), deps);
   mountLogin(byId('login'), deps);
   bindViewport({ window, root: document.documentElement });
 

@@ -1,7 +1,9 @@
 // 대화 화면. 메시지 줄은 id로 재사용하고, 바뀐 메시지의 바뀐 부분만 다시 그린다.
-import { errorText } from '../contract.js';
+import { chatPieces } from '../artifacts.js';
+import { LIMITS, errorText } from '../contract.js';
 import { h, shortTime } from '../dom.js';
 import { renderMarkdown } from '../markdown.js';
+import { artifactChip, artifactDetail } from './artifact.js';
 
 const NEAR_BOTTOM = 80;
 const NEAR_TOP = 60;
@@ -32,9 +34,19 @@ export function mountChat(root, { store, session }) {
   let autoCursor = null;     // 자동으로 이미 불러 본 위치. 실패해도 같은 요청을 되풀이하지 않는다
   let emptyKey = null;
   let bannerKey = null;
+  let opener = null;         // 결과물을 연 칩. 보기를 닫으면 초점을 돌려준다
+
+  function openArtifact(chip, button) {
+    opener = button;
+    session.openArtifact(chip);
+  }
 
   function render() {
     const state = store.get();
+    if (opener && !state.artifact) {
+      opener.focus({ preventScroll: true });
+      opener = null;
+    }
     // 스크롤 알림보다 그리기가 먼저 올 수 있어 움직인 자리를 먼저 읽는다.
     if (state.topicId !== topicId) reset(state.topicId); else readPosition();
     // 주제를 막 바꾼 순간에는 chat이 아직 이전 주제의 것일 수 있다.
@@ -79,7 +91,7 @@ export function mountChat(root, { store, session }) {
     for (const message of visible) {
       let row = rows.get(message.id);
       const before = row?.message;
-      if (!row) { row = createRow(message); rows.set(message.id, row); }
+      if (!row) { row = createRow(message, openArtifact); rows.set(message.id, row); }
       const changed = before !== message;
       row.update(message, { projects: state.projects, projectId: state.projectId, isLast: message.id === lastId });
       if (row.node === cursor) cursor = cursor.nextSibling;
@@ -90,7 +102,8 @@ export function mountChat(root, { store, session }) {
         if (isNew && message.author_kind === 'user' && !message.route) stick = true;
         if (isNew || (before && message.id === lastId)) grown = true;
         if (message.author_kind === 'agent' && message.state === 'completed' && message.text && (isNew || before?.state === 'streaming')) {
-          live.textContent = `${nameOf(message.author_profile, state)}: ${message.text.slice(0, ANNOUNCE_CHARS)}`;
+          const said = row.pieces.map(({ text, chip }) => (chip ? `${chip.title}, ${artifactDetail(chip)}` : text)).join('\n');
+          live.textContent = `${nameOf(message.author_profile, state)}: ${said.slice(0, ANNOUNCE_CHARS)}`;
         }
       }
     }
@@ -230,7 +243,14 @@ function nameOf(profile, { projects, projectId }) {
   return profile || '직원';
 }
 
-function createRow(first) {
+/** 본문의 조각. 내 글은 결과물 모양이 있어도 글로 둔다. */
+function piecesOf(message) {
+  const text = message.text || message.card?.markdown || '';
+  if (!text) return [];
+  return message.author_kind === 'user' ? [{ text }] : chatPieces(text, message.artifacts, message.state === 'streaming');
+}
+
+function createRow(first, openArtifact) {
   const mine = first.author_kind === 'user';
   const node = h('article', { class: `chat-row ${mine ? 'chat-row-user' : 'chat-row-agent'}`, testid: 'message', data: { messageId: first.id } });
   const slots = {};
@@ -246,12 +266,13 @@ function createRow(first) {
     slot.key = next;
     slot.node.replaceChildren(...[build()].flat().filter(Boolean));
   };
-  const row = { node, message: null, update };
+  const row = { node, message: null, pieces: [], update };
   let projects = null;
   let wasLast = null;
 
   function update(message, context) {
     if (row.message === message && projects === context.projects && wasLast === context.isLast) return;
+    if (row.message !== message) row.pieces = piecesOf(message);
     row.message = message;
     projects = context.projects;
     wasLast = context.isLast;
@@ -278,12 +299,12 @@ function createRow(first) {
         handOff && h('p', { class: 'chat-card-guide' }, '승인·거절은 맥 앱에서 해 주세요')]);
     }
 
-    const text = message.text || message.card?.markdown || '';
-    fill('text', text, () => {
-      if (!text) return null;
-      const bubble = h('div', { class: `chat-bubble md${mine ? ' md-on-dark' : ''}`, testid: 'message-text' });
-      bubble.append(renderMarkdown(text));
-      return bubble;
+    // 조각으로 견주므로 만드는 중인 결과물의 안쪽 글이 늘어나는 동안에는 다시 그리지 않는다.
+    fill('text', row.pieces, () => {
+      if (!row.pieces.length) return null;
+      const isLong = row.pieces.reduce((total, { text = '' }) => total + text.length, 0) >= LIMITS.renderPlainChars;
+      return h('div', { class: `chat-bubble md${mine ? ' md-on-dark' : ''}`, testid: 'message-text' },
+        row.pieces.map(({ text, chip }) => (chip ? artifactChip(chip, openArtifact) : renderMarkdown(text, isLong))));
     });
 
     const line = stateLine(message);

@@ -29,7 +29,7 @@ export function mountTopics(root, { store, session }) {
   const bar = h('header', { class: 'topics-bar' }, openButton, stream, waiting);
 
   // 목록
-  const close = h('button', { class: 'btn btn-icon topics-close', type: 'button', testid: 'list-close', 'aria-label': '목록 닫기', on: { click: () => session.closeList() } });
+  const close = h('button', { class: 'btn btn-icon btn-close', type: 'button', testid: 'list-close', 'aria-label': '목록 닫기', on: { click: () => session.closeList() } });
   const projects = h('div', { class: 'topics-projects', role: 'group', 'aria-label': '프로젝트' });
   const search = h('input', {
     class: 'topics-search', testid: 'topic-search', type: 'search', placeholder: '주제 제목 또는 편명 검색', 'aria-label': '주제 제목 또는 편명 검색',
@@ -50,10 +50,10 @@ export function mountTopics(root, { store, session }) {
   const scroller = h('div', { class: 'topics-scroll' }, pendingSection, topicRows, message, clear, reread, more);
   const user = h('span', { class: 'topics-user dim-text' });
   const layer = h('section', {
-    class: 'topics-layer', role: 'dialog', 'aria-modal': 'true', 'aria-label': '주제 목록', tabindex: '-1', hidden: true,
+    class: 'layer', role: 'dialog', 'aria-modal': 'true', 'aria-label': '주제 목록', tabindex: '-1', hidden: true,
     on: { keydown: (event) => { if (event.key === 'Escape' && !event.isComposing && store.get().topicId) session.closeList(); } },
   },
-  h('div', { class: 'topics-head' }, h('h1', {}, '주제'), close),
+  h('div', { class: 'layer-head' }, h('h1', {}, '주제'), close),
   projects,
   h('div', { class: 'topics-find' }, search),
   scroller,

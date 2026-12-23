@@ -8,10 +8,19 @@ export const LIMITS = Object.freeze({
   messages: 30,
   sendTextChars: 20000,
   renderPlainChars: 20000,
+  // 결과물을 찾는 기준. 서버의 ARTIFACT_*(계약 3절)와 같은 값이다.
+  artifactChars: 100000,
+  artifactsPerReply: 10,
+  artifactTitleChars: 120,
+  artifactNoteChars: 120,
+  // 표 하나를 그리는 크기(줄 × 칸). 브라우저는 표를 줄 × 칸만큼의 격자로 계산하므로 글이 짧아도 여기서 막는다.
+  tableCells: 20000,
+  tableColumns: 200,
 });
 
 export const TIMING = Object.freeze({
   requestMs: 20000,
+  fileMs: 120000,                    // 파일 사본은 16 MiB까지다
   streamSilenceMs: 35000,            // 서버 keepalive는 15초
   streamStaleMs: 20000,              // 화면 복귀 때 이보다 오래 조용했으면 다시 연결한다
   reconnectMs: Object.freeze([1000, 2000, 4000, 8000, 16000, 30000]),
@@ -32,6 +41,9 @@ export const CHOICE_LABEL = Object.freeze({
   allow_always_topic: '이 주제에서 계속 허락',
   deny: '거절',
 });
+
+/** 결과물(아티팩트)의 종류와 이름. 이름은 맥 앱과 같다. */
+export const ARTIFACT_KIND = Object.freeze({ document: '문서', table: '표', web: '웹페이지', image: '그림', file: '파일' });
 
 /** 다시 보낼 수 있는 전송 실패. */
 export const RETRYABLE_KINDS = Object.freeze(['network', 'server', 'unauthorized']);
@@ -77,7 +89,7 @@ export function errorText(error) {
  * @typedef {{id: string, topic_id: string, seq: number, author_kind: 'user'|'agent', author_profile: string|null, text: string,
  *   state: 'completed'|'streaming'|'failed'|'cancelled', recipients: string[]|null, cleared: boolean,
  *   error: {code: string, message: string}|null, created_at: string, completed_at: string|null,
- *   activities: Activity[], attachments?: Attachment[], route?: object, card: object|null}} Message
+ *   activities: Activity[], attachments?: Attachment[], artifacts?: MessageArtifact[], route?: object, card: object|null}} Message
  * @typedef {{id: string, kind: 'approval'|'question', project_id: string, topic_id: string, flight_code: string, profile: string,
  *   tool_name?: string|null, command?: string, description?: string, pattern_key?: string|null, choices?: string[],
  *   questions?: {qid: string, question: string, choices: string[]|null, multi_select: boolean}[],
@@ -86,6 +98,12 @@ export function errorText(error) {
  *
  * @typedef {{id: string, topicId: string, text: string, to: string[], state: 'sending'|'failed', maybeDelivered: boolean,
  *   error: ErrorInfo|null, createdAt: number}} Send  id가 client_message_id다.
+ *
+ * @typedef {{artifact_id: string, version: number, slug: string, kind: string, title: string}} MessageArtifact
+ * @typedef {{state: 'saved'|'making'|'missing', kind: string, title: string, id?: string, version?: number}} ArtifactChip
+ *   id와 version은 saved에만 있다.
+ * @typedef {{artifact_id: string, version: number, kind: string, content: string, file: {name: string, mime: string, size: number}|null,
+ *   file_preview: {rows?: string[][], paragraphs?: string[]}|null}} ArtifactContent
  *
  * @typedef {object} State
  * @property {'boot'|'login'|'ready'|'blocked'} phase
@@ -102,6 +120,8 @@ export function errorText(error) {
  * @property {boolean} listOpen
  * @property {{items: Topic[], after: string|null, loading: boolean, error: ErrorInfo|null}} topics
  * @property {{topicId: string|null, items: Message[], before: string|null, loading: boolean, loadingOlder: boolean, error: ErrorInfo|null}} chat
+ * @property {{run: number, id: string, version: number, title: string, kind: string, content: ArtifactContent|null,
+ *   error: ErrorInfo|null, saving: boolean, saveError: ErrorInfo|null}|null} artifact  열린 결과물. content와 error가 모두 null이면 읽는 중
  * @property {Pending[]} pending
  * @property {string[]} cardTopicIds
  * @property {Object<string, true>} responding
@@ -117,6 +137,6 @@ export function initialState() {
     projects: [], headProjectId: null, projectId: null, topicId: null, listOpen: false,
     topics: { items: [], after: null, loading: false, error: null },
     chat: { topicId: null, items: [], before: null, loading: false, loadingOlder: false, error: null },
-    pending: [], cardTopicIds: [], responding: {}, notices: {}, sends: [], drafts: {},
+    artifact: null, pending: [], cardTopicIds: [], responding: {}, notices: {}, sends: [], drafts: {},
   };
 }

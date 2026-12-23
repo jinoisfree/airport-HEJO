@@ -62,6 +62,7 @@ test('각 호출의 방법과 주소', async () => {
     [(api) => api.messages('t/1', { before: 'c1', limit: 5 }), 'GET', `${P}/topics/t%2F1/messages?limit=5&before=c1`],
     [(api) => api.pending(), 'GET', `${P}/pending`],
     [(api) => api.respond('p/1', { choice: 'deny' }), 'POST', `${P}/pending/p%2F1/respond`],
+    [(api) => api.artifact('a/1', 2), 'GET', `${P}/artifacts/a%2F1/versions/2`],
   ];
   for (const [call, method, url] of cases) {
     const { api, calls } = fakeApi(reply(200, { ok: true }));
@@ -86,6 +87,17 @@ test('메시지 전송과 대기 응답의 본문', async () => {
     { answers: { q1: null } },
   ]);
   assert.equal(calls[0].headers['Content-Type'], 'application/json');
+});
+
+test('결과물 한 판과 파일 사본은 계약 예시 그대로 읽는다', async () => {
+  const file = example('plugin/artifacts-file-ok');
+  const missing = example('plugin/artifacts-version-not-found');
+  const { api, calls } = fakeApi(reply(200, file.response), reply(missing.status, missing.response), reply(200, { name: 'a', data_base64: '한글' }), reply(200, {}));
+  const { name, bytes } = await api.artifactFile('art_example_3', 1);
+  assert.deepEqual([name, new TextDecoder().decode(bytes), bytes.length], ['report.csv', 'name,value\r\na,1\r\nb,2\r\n', file.response.size]);
+  assert.equal(new URL(calls[0].url).pathname, `${new URL(BASE).pathname}${file.path}`);
+  assert.deepEqual(await failure(api.artifact('art_example_1', 9)), { kind: 'not_found', status: 404, code: 'artifact_version_not_found' });
+  for (let i = 0; i < 2; i += 1) assert.equal((await failure(api.artifactFile('a', 1))).code, 'bad_response');
 });
 
 test('projects는 모든 페이지를 모으고 같은 id는 한 번만 준다', async () => {

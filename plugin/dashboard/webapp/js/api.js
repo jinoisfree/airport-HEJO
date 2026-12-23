@@ -71,11 +71,13 @@ export function createApi({ fetch, openStream = fetch, base, timeoutMs = TIMING.
    * 요청 하나를 보내고 `read(response)`가 끝날 때까지 시간을 잰다.
    * signal은 read가 끝난 뒤에도 이어져, 넘겨준 스트림을 끊을 수 있다.
    */
-  async function request(path, { method = 'GET', body, accept = 'application/json', redirect = 'follow', signal, send = fetch } = {}, read) {
+  async function request(path, {
+    method = 'GET', body, accept = 'application/json', redirect = 'follow', signal, send = fetch, waitMs = timeoutMs,
+  } = {}, read) {
     const controller = new AbortController();
     const cancel = () => controller.abort();
     let timedOut = false;
-    const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
+    const timer = setTimeout(() => { timedOut = true; controller.abort(); }, waitMs);
     if (signal?.aborted) cancel();
     else signal?.addEventListener('abort', cancel, { once: true });
 
@@ -160,6 +162,19 @@ export function createApi({ fetch, openStream = fetch, base, timeoutMs = TIMING.
     messages: (topicId, { before, after, limit = LIMITS.messages } = {}) =>
       plugin(withQuery(`/topics/${seg(topicId)}/messages`, { limit, before, after })),
     pending: () => plugin('/pending'),
+    artifact: (id, version) => plugin(`/artifacts/${seg(id)}/versions/${seg(version)}`),
+    /** 파일 사본. 서버가 말한 mime은 쓰지 않는다. @returns {Promise<{name: string, bytes: Uint8Array}>} */
+    async artifactFile(id, version) {
+      const file = await plugin(`/artifacts/${seg(id)}/versions/${seg(version)}/file`, { waitMs: TIMING.fileMs });
+      try {
+        const raw = atob(file.data_base64);
+        const bytes = new Uint8Array(raw.length);
+        for (let i = 0; i < raw.length; i += 1) bytes[i] = raw.charCodeAt(i);
+        return { name: String(file.name), bytes };
+      } catch {
+        throw badResponse(200);
+      }
+    },
 
     send(topicId, { text, to, clientMessageId }) {
       const body = { text, client_message_id: clientMessageId };

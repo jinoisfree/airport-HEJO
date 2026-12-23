@@ -204,10 +204,21 @@ test('20000자 이상은 서식 없는 글', () => {
   assert.equal(result.textContent, big);
   assert.deepEqual(elements(result).map((node) => node.tag), ['p']);
   assert.equal(elements(renderMarkdown(`**굵게** ${'가'.repeat(19000)}`))[1].tag, 'strong');
+  // 부르는 쪽이 정하면 길이와 상관없이 따른다(나눠 그리는 채팅 조각, 문서 결과물).
+  assert.deepEqual(elements(renderMarkdown('**굵게**', true)).map((node) => node.tag), ['p']);
+  assert.equal(elements(renderMarkdown(big, false))[1].tag, 'strong');
 });
 
-test('악성 글도 짧은 시간 안에 끝난다', () => {
-  const fill = (part, size = 19900) => part.repeat(Math.floor(size / part.length));
+test('표의 칸이 너무 많으면 글자로 둔다', () => {
+  const table = (columns) => `|${'a|'.repeat(columns)}\n|${'-|'.repeat(columns)}\n|b|`;
+  assert.equal(elements(renderMarkdown(table(200)))[1].tag, 'table');
+  assert.deepEqual(elements(renderMarkdown(table(201))).map((node) => node.tag), ['p']);
+  assert.equal(renderMarkdown(table(201)).textContent, table(201));
+});
+
+// 채팅은 20000자부터 서식을 버리지만 문서 결과물은 100000자까지 서식으로 그린다.
+for (const scale of [1, 5]) test(`악성 글도 짧은 시간 안에 끝난다(${scale * 20000}자)`, () => {
+  const fill = (part, size = 19900) => part.repeat(Math.floor((size * scale) / part.length));
   const half = (part) => fill(part, 9900);
   const cases = {
     '별 짝': fill('** '), '별 여닫기': fill('**a '), '별 섞기': fill('*a **b ***c '), '밑줄': fill('_a __b '), '물결': fill('~~a '),
@@ -218,13 +229,13 @@ test('악성 글도 짧은 시간 안에 끝난다', () => {
     '태그 공백': `<span${fill(' ')}`, '꺾쇠': fill('<'), '깊은 인용': fill('>'), '인용 줄': fill('> \n'), '인용 겹침': fill('> > '),
     '깊은 목록': Array.from({ length: 190 }, (_, i) => `${' '.repeat(i)}- a`).join('\n'), '목록 줄': fill('- a\n'), '목록 공백': `- ${fill(' ')}`,
     '목록 빈 줄': `- a${fill('\n')}b`, '표 구분': `|${half('a|')}\n|${half('-|')}`, '표 넓고 길게': `|${fill('a|', 6000)}\n|${fill('-|', 6000)}\n${fill('|\n', 7000)}`,
-    '표 머리 반복': fill('a|b\n'), '코드 울타리': fill('```a`\n'), '제목': `#${fill(' ')}`, '가로줄': `${fill('-')}x`, '편명': fill('HJ'), '숫자': `HJ${fill('1')}가`,
+    '표 200칸': `|${'a|'.repeat(200)}\n|${'-|'.repeat(200)}\n${fill('|\n', 18000)}`, '표 머리 반복': fill('a|b\n'),'코드 울타리': fill('```a`\n'), '제목': `#${fill(' ')}`, '가로줄': `${fill('-')}x`, '편명': fill('HJ'), '숫자': `HJ${fill('1')}가`,
     '멘션': fill('@'), '역슬래시': fill('\\'), '이모지': fill('**😀'),
   };
   for (const [name, source] of Object.entries(cases)) {
-    assert.ok(source.length < 20000, `${name}: 서식 경로를 지나야 한다`);
+    assert.ok(source.length < 20000 * scale, `${name}: ${source.length}자`);
     const started = performance.now();
-    renderMarkdown(source);
+    renderMarkdown(source, false);
     const took = performance.now() - started;
     assert.ok(took < 500, `${name}: ${took.toFixed(0)}ms`);
   }

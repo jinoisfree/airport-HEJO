@@ -1,0 +1,33 @@
+/* 채팅 속 칩. 만드는 중·저장됨·실패의 높이가 같아 상태가 바뀌어도 대화가 밀리지 않는다 */
+.artifact-chip { display: flex; align-items: center; gap: 10px; width: 276px; max-width: 100%; min-height: 58px; padding: 7px;
+  border: 1px solid var(--agent-border); border-radius: 9px; background: var(--card); color: var(--card-ink); font-size: 14px; line-height: 1.35; text-align: left; }
+button.artifact-chip:active { background: var(--field); }
+.artifact-glyph { display: grid; flex: none; place-items: center; width: 54px; height: 42px; border: 1px solid var(--agent-border); border-radius: 4px;
+  background: var(--code); color: var(--card-dim); font: 600 17px/1 var(--mono); }
+/* 종류 그림. 글을 골라 복사할 때 섞이지 않게 여기서 넣는다 */
+.artifact-glyph::before { content: "≡"; }
+[data-kind="table"] > .artifact-glyph::before { content: "▦"; }
+[data-kind="web"] > .artifact-glyph::before { content: "</>"; }
+[data-kind="image"] > .artifact-glyph::before { content: "◩"; }
+[data-kind="file"] > .artifact-glyph::before { content: "↓"; }
+.artifact-chip[data-state="making"] .artifact-glyph { animation: chat-pulse 1.6s infinite ease-in-out; }
+.artifact-chip-text { display: grid; min-width: 0; }
+.artifact-chip-title, .artifact-chip-detail { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.artifact-chip-title { font-weight: 600; }
+.artifact-chip-detail { color: var(--card-dim); font-size: 13px; }
+
+/* 전체 화면 보기(.layer) */
+.artifact-heading { min-width: 0; }
+.layer-head .artifact-heading h1 { overflow: hidden; font-size: 17px; text-overflow: ellipsis; white-space: nowrap; }
+.artifact-body { flex: 1 1 auto; min-height: 0; overflow: hidden auto; overscroll-behavior: contain; padding: 4px 12px calc(var(--safe-bottom) + 16px);
+  -webkit-user-select: text; user-select: text; }
+.artifact-paper { padding: 12px 14px; border: 1px solid var(--agent-border); border-radius: var(--radius); background: var(--agent); color: var(--card-ink);
+  font-size: 15px; line-height: 1.55; }
+.artifact-paper .md-table td, .artifact-paper .md-table th { white-space: pre-wrap; }
+.artifact-note { padding: 0 2px 10px; }
+.artifact-message { padding: 24px 8px 14px; color: var(--dim); font-size: 15px; text-align: center; word-break: keep-all; }
+.artifact-retry { display: flex; margin: 0 auto; }
+.artifact-file { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; padding: 0 2px 14px; }
+.artifact-file-name { flex: 1 1 160px; min-width: 0; overflow-wrap: anywhere; }
+.artifact-file .btn { flex: none; }
+.artifact-file .error-text { flex: 1 0 100%; }

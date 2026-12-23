@@ -11,11 +11,11 @@ const MAX_DEPTH = 24;
 const MAX_URL = 2048;
 const SCHEME = /https?:\/\//y;
 
-/** @returns {DocumentFragment} */
-export function renderMarkdown(text) {
+/** 큰 글은 서식 없이 그린다. 글을 나눠 그리는 쪽은 합친 길이로 `plain`을 정해 준다. @returns {DocumentFragment} */
+export function renderMarkdown(text, plain = String(text ?? '').length >= LIMITS.renderPlainChars) {
   const source = String(text ?? '');
   const out = document.createDocumentFragment();
-  if (source.length >= LIMITS.renderPlainChars) out.append(h('p', { class: 'md-plain' }, source));
+  if (plain) out.append(h('p', { class: 'md-plain' }, source));
   else out.append(...parseBlocks(source.replace(/\r\n?/g, '\n').split('\n')));
   return out;
 }
@@ -170,7 +170,7 @@ function splitQuoteMeta(line) {
   return { head: `${who}:`, rest: line.slice(colon + 1).trim() };
 }
 
-/** 표의 머리 줄이면 칸별 정렬, 아니면 null. */
+/** 표의 머리 줄이면 칸별 정렬, 아니면 null. 칸이 너무 많으면 글자로 둔다(LIMITS.tableColumns). */
 function tableColumns(lines, i) {
   if (i + 1 >= lines.length || !lines[i].includes('|') || !lines[i + 1].includes('-')) return null;
   const columns = [];
@@ -178,7 +178,7 @@ function tableColumns(lines, i) {
     if (!/^:*-+:*$/.test(cell)) return null;
     columns.push(cell.endsWith(':') ? (cell.startsWith(':') ? 'center' : 'right') : 'left');
   }
-  return columns.length && columns.length === splitCells(lines[i]).length ? columns : null;
+  return columns.length && columns.length <= LIMITS.tableColumns && columns.length === splitCells(lines[i]).length ? columns : null;
 }
 
 function renderTable(lines, start, columns) {

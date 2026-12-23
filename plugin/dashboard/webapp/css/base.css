@@ -66,6 +66,15 @@ input, textarea, select { font-size: 16px; }
 .btn-primary { border-color: transparent; background: var(--accent); color: var(--accent-ink); }
 .btn-danger { border-color: var(--error); color: var(--error); }
 .btn-icon { padding: 0; }
+.btn-close { position: relative; }
+.btn-close::before, .btn-close::after { content: ""; position: absolute; width: 16px; height: 2px; border-radius: 1px; background: currentColor; transform: rotate(45deg); }
+.btn-close::after { transform: rotate(-45deg); }
+
+/* 전체 화면(주제 목록, 결과물). #room 여백 밖까지 덮으므로 안전 영역을 스스로 비운다 */
+.layer { position: absolute; inset: 0; z-index: 10; display: flex; flex-direction: column; background: var(--bg); outline: none;
+  padding: var(--safe-top) var(--safe-right) 0 var(--safe-left); }
+.layer-head { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 12px; min-height: 56px; padding: 6px 12px 6px 16px; }
+.layer-head h1 { font-size: 20px; }
 
 .error-text { color: var(--error); font-size: 14px; }
 .dim-text { color: var(--dim); font-size: 13px; }
