@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 import pytest
 from websockets.asyncio.server import serve
 
-from harness import async_test
+from harness import async_test, wait_for
 from hejo_app.head import browser_cdp
 
 JPEG = b"\xff\xd8\xff" + b"small" + b"\xff\xd9"
@@ -701,6 +701,7 @@ async def test_wheel_reuses_separate_connection_and_checks_live_target(profiles,
             body = {"scroll_id": "ab" * 16, "scroll_seq": seq, "scroll": 50, "x": .25, "y": .75}
             if direct:
                 await asyncio.to_thread(tab.wheel, body)
+                await wait_for(lambda: not tab.wheel_pending)  # 쓰기 뒤 바로 돌아온다. 브라우저가 받을 때까지 기다린다.
                 return
             try:
                 await stream.wheel(stream.target, ("P1", view.loader_id), view.focus, body)

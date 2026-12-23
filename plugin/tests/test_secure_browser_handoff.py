@@ -51,6 +51,7 @@ def _gateway(folder, session, pipe):
         tools = RegisteredTools(folder, patch)
         try:
             registered = tools.context(HEAD).tools
+            pipe.send("ready")
             while (command := pipe.recv()) is not None:
                 name, args = command
                 assert runtime._current is None
@@ -79,6 +80,9 @@ async def gateway(root):
         process = ctx.Process(target=_gateway, args=(root.parent, pool.session, server))
         process.start()
         server.close()
+        # 도구 호출은 3초 안에 만나야 한다. 새 프로세스가 뜨는 시간이 그 안에 들지 않게 먼저 기다린다.
+        await wait_for(client.poll, timeout=30)
+        assert client.recv() == "ready"
         seq = 5
         use = dict(name="browser_exec", tool_id=f"browser{seq}", args={"code": "print(1)"})
         output = json.dumps(dict(success=True, exit_code=0, output="1\n"))

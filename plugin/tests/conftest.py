@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import sys
 from pathlib import Path
 
@@ -12,6 +13,16 @@ sys.path.insert(0, str(Path(__file__).parent))  # 시험 도우미 모듈(home_g
 import home_guard  # noqa: E402
 
 home_guard.install()  # 수집 단계부터 감시한다
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(item, call):
+    """실패한 하위 명령의 오류 문구를 보고에 붙인다. pytest는 종료 코드만 보여 주어 드문 실패의 원인을 알 수 없다."""
+    report = yield
+    error = call.excinfo.value if call.excinfo else None
+    if report.failed and isinstance(error, subprocess.CalledProcessError) and error.stderr:
+        report.sections.append(("하위 명령의 stderr", str(error.stderr)))
+    return report
 
 
 @pytest.fixture

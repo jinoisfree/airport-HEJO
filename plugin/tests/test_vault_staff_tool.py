@@ -10,6 +10,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -279,7 +280,16 @@ def test_missing_listener_consumes_proof_without_waiting_for_decision(channel, m
         assert not path.exists()
     start = time.monotonic()
     now = [start]
-    clock = SimpleNamespace(monotonic=lambda: now[0], sleep=lambda delta: now.__setitem__(0, now[0] + delta))
+    caller, real_sleep = threading.get_ident(), time.sleep
+
+    def sleep(delta):
+        # 증명을 폐기하는 배경 스레드가 늦게 시작해도 이 시험의 시계를 앞당기지 않게 한다.
+        if threading.get_ident() == caller:
+            now[0] += delta
+        else:
+            real_sleep(delta)
+
+    clock = SimpleNamespace(monotonic=lambda: now[0], sleep=sleep)
     monkeypatch.setattr(vault_request_tool, "time", clock)
     assert wait(args, session_id="session") == '{"ok":false}'
     assert now[0] - start == pytest.approx(3)

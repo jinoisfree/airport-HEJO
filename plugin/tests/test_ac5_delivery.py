@@ -266,9 +266,13 @@ async def test_other_agents_utterances_are_attached_as_context_for_the_next_deli
     fake = FakeHermes.with_team()
     async with make_env(hermes_home, fake=fake) as env:
         _, tid = await new_topic(env, ("mira", "atlas", "nova"))
+        gate = Gate()
         fake.script("mira", Delta("미라의 시안"), Complete())
-        fake.script("atlas", Delta("아틀라스의 구현"), Complete())
+        fake.script("atlas", Wait(gate), Delta("아틀라스의 구현"), Complete())
         await send(env, tid, "둘이 해줘", ["mira", "atlas"])
+        # 아틀라스의 답이 먼저 끝나면 미라의 첫 전달에 맥락으로 붙는 것이 맞다. 여기서는 미라가 먼저 시작한 경우를 본다.
+        await wait_for(lambda: any(c["profile"] == "mira" for c in fake.calls_of("run_turn")))
+        gate.open()
         await env.idle()
         await send(env, tid, "아틀라스에게만 따로 말함", ["atlas"])
         await env.idle()
