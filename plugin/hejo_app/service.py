@@ -23,7 +23,7 @@ from typing import Any, AsyncIterator, Callable
 import logging
 
 from . import attachments as attachments_mod, errors, format_guide, pages, routing, settings as settings_mod, status, topic_title, workspace as workspace_mod
-from . import agent_photo, builtin_space, finance_guide, finance_lead, finance_space, hire_template, toolset_guide
+from . import agent_photo, builtin_space, dev_announce, finance_guide, finance_lead, finance_space, hire_template, toolset_guide
 from .finance_store import state_for
 from .announce import Announcer
 from .customer_channel import mark_deleted_messages
@@ -675,11 +675,14 @@ class Service:
         files = [r["id"] for r in self.store.all(
             "SELECT a.id FROM attachments a JOIN topics t ON a.topic_id = t.id WHERE t.project_id = ?", (project_id,))]
         with self.store.txn():
-            JobService.unlink_head_project(self.store.conn, project_id)  # 주제들과 짝인 개발 작업을 푼다(주제 행이 지워지기 전에)
+            # 주제들과 짝인 개발 작업을 푼다(주제 행이 지워지기 전에). 팀장 대화만 이 프로젝트에 있던 짝의 헤드 주제를 돌려받는다
+            unlinked = JobService.unlink_head_project(self.store.conn, project_id)
             topic_title.clear_project(self.store, project_id)  # 주제들의 제목 대기 표시(주제 행이 지워지기 전에)
             prefix = _start_key(project_id, "")
             self.store.run("DELETE FROM meta WHERE substr(key, 1, ?) = ?", (len(prefix), prefix))  # 시작 멱등 기록
             self.store.run("DELETE FROM projects WHERE id = ?", (project_id,))  # 외래 키 연쇄 삭제(Hermes 세션은 지우지 않는다)
+        for head_topic_id in unlinked or ():
+            dev_announce.emit_dev(self.bus, self.views, head_topic_id)  # 남는 헤드 주제의 `dev_link`가 사라졌다
         attachments_mod.remove_files(self.store, files)
         return {"id": project_id, "deleted": True}
 
@@ -794,16 +797,19 @@ class Service:
         include_archived = archived_raw == "true"
         states = status.topic_status_map(self.store, project_id)
         rows = self.store.all("SELECT * FROM topics WHERE project_id = ? ORDER BY flight_no DESC", (project_id,))
+        # 반영 전인 개발 작업과 짝인 헤드 주제는 자신의 상태가 DEPARTED여도 active로 가른다(`status` 값은 그대로 둔다)
+        developing = self._developing_topics()
+        active = {r["id"] for r in rows if states[r["id"]] in ACTIVE_TOPIC_STATUSES or r["id"] in developing}
         live = [r for r in rows if not r["archived"]]
         counts = {
             "all": len(live),
-            "active": sum(1 for r in live if states[r["id"]] in ACTIVE_TOPIC_STATUSES),
-            "done": sum(1 for r in live if states[r["id"]] == "DEPARTED"),
+            "active": sum(1 for r in live if r["id"] in active),
+            "done": sum(1 for r in live if states[r["id"]] == "DEPARTED" and r["id"] not in active),
         }
         selected = [
             r for r in rows
             if (include_archived or not r["archived"])
-            and (flt == "all" or (flt == "active") == (states[r["id"]] in ACTIVE_TOPIC_STATUSES))
+            and (flt == "all" or (flt == "active") == (r["id"] in active))
         ]
         scope = pages.CursorScope("topics", project_id, f"{flt}:{archived_raw}")
         result = pages.build_page(
@@ -815,6 +821,13 @@ class Service:
         )
         result["counts"] = counts
         return result
+
+    def _developing_topics(self) -> set[str]:
+        """반영 전인 개발 작업과 짝인 헤드 주제들. 읽기 실패는 짝 없음으로 본다(`Views._dev_link`와 같다)."""
+        try:
+            return set(JobService.head_live(self.store.conn))
+        except Exception:  # 짝은 덧붙임이다. 실패해도 목록은 주제 자신의 상태로 낸다
+            return set()
 
     def create_topic(self, project_id: str, body: Any) -> dict[str, Any]:
         project = self._project_row(project_id)

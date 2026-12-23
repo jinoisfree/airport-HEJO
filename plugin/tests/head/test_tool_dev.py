@@ -17,6 +17,8 @@ from hejo_app.head.connect import EMPTY_INSTRUCTION, PRIVATE_SESSION
 from hejo_app.head.recall import GUIDE_TEXT
 from hejo_app.head.tool import (
     DEV_BAD_TITLE,
+    DEV_LEAD_ARCHIVED,
+    DEV_LEAD_TOPIC,
     DEV_LIST_FAILED,
     DEV_LONG_INSTRUCTION,
     DEV_NO_LEAD,
@@ -394,6 +396,20 @@ def test_reason_by_error_status(d, status, details, start, tell):
     assert refused(d.call(START)) == start
     assert refused(d.call({**TELL, "topic_id": "t_any"})) == tell
     assert d.dev.rows == {}
+
+
+def test_refusals_the_service_marks_get_their_own_sentence(d):
+    """S4·S6: 팀장 대화 주제 자신에서 맡기거나 지시 자체가 거절되면 '글 하나로는 한 번만'이 아니라 그 사유를 알린다."""
+    d.dev.add("t_free", "빈 개발")                       # 후보가 있어도(예전에는 '두 번째 지시'로 읽혔다) 표시가 먼저다
+    d.dev.error = api_error(409, {"head": "lead_topic"})
+    assert refused(d.call(START)) == DEV_LEAD_TOPIC
+    assert refused(d.call({**TELL, "topic_id": "t_free"})) == DEV_LEAD_TOPIC
+    d.dev.error = api_error(409, {"head": "refused"})
+    assert refused(d.call({**TELL, "topic_id": "t_free"})) == DEV_REJECTED
+    d.dev.error = ApiError(409, "topic_archived", f"{SECRET_PATH} 보관된 주제", {"head": "refused"})
+    assert refused(d.call({**TELL, "topic_id": "t_free"})) == DEV_LEAD_ARCHIVED
+    d.dev.error = api_error(409)                         # 표시가 없으면 지금처럼 짝과 후보로 가른다
+    assert refused(d.call({**TELL, "topic_id": "t_free"})) == DEV_SECOND_WRITE
 
 
 def test_refusal_when_the_pair_cannot_be_read(d):

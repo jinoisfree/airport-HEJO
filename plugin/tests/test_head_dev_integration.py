@@ -187,3 +187,77 @@ async def test_deleting_the_lead_topic_clears_the_head_topic_at_once(hermes_home
         events = dev_events(env, seq, head)
         assert events and events[-1].data["topic"]["dev_link"] is None
         assert (await topic_of(env, head))["dev_link"] is None
+
+
+async def listed(env, pid, flt):
+    page = await env.ok(await env.get(f"/projects/{pid}/topics?filter={flt}"))
+    return [t["id"] for t in page["items"]], page["counts"]
+
+
+@async_test
+async def test_topic_with_an_unlanded_pair_is_listed_as_active(hermes_home, tmp_path):
+    """AC-28: 반영 전인 짝이 있는 헤드 주제는 자신이 DEPARTED여도 ACTIVE 목록과 개수에 든다. 반영되면 DONE으로 돌아간다."""
+    async with make_env(hermes_home) as env:
+        service, _jobs = await attached(env, tmp_path)
+        pid, head = await new_topic(env, title="관제실")
+        assert (await topic_of(env, head))["status"] == "DEPARTED"
+        assert await listed(env, pid, "done") == ([head], {"all": 1, "active": 0, "done": 1})
+
+        await start(service, head)
+        await env.idle()
+        assert (await topic_of(env, head))["status"] == "DEPARTED"          # 주제 자신의 status는 그대로다
+        assert await listed(env, pid, "active") == ([head], {"all": 1, "active": 1, "done": 0})
+        assert (await listed(env, pid, "done"))[0] == []
+        assert (await listed(env, pid, "all"))[0] == [head]
+
+        env.runtime.store.run("UPDATE studio_jobs SET state = 'completed', push_state = 'pushed' WHERE head_topic_id = ?", (head,))
+        assert (await topic_of(env, head))["dev_link"]["status"] == "departed"
+        assert await listed(env, pid, "done") == ([head], {"all": 1, "active": 0, "done": 1})
+        assert (await listed(env, pid, "active"))[0] == []
+
+
+@async_test
+async def test_deleting_the_project_of_the_lead_topic_clears_the_head_topic(hermes_home, tmp_path):
+    """S3: 팀장 대화 주제가 든 프로젝트를 지우면 짝이 풀리고, 남는 헤드 주제에 갱신 이벤트가 나가며, 그 주제에서 새로 맡길 수 있다."""
+    async with make_env(hermes_home) as env:
+        service, _jobs = await attached(env, tmp_path)
+        pid, head = await new_topic(env, title="관제실")
+        lead = (await start(service, head))["topic_id"]
+        await env.idle()
+        await settle(env)
+        lead_project = (await topic_of(env, lead))["project_id"]
+        assert lead_project != pid
+        seq = env.runtime.bus.last_seq
+
+        assert await env.ok(await env.delete(f"/projects/{lead_project}")) == {"id": lead_project, "deleted": True}
+        await settle(env)
+
+        assert job_row(env, head) is None                                   # 유령 짝이 남지 않는다
+        events = dev_events(env, seq, head)
+        assert events and events[-1].data["topic"]["dev_link"] is None
+        assert (await topic_of(env, head))["dev_link"] is None
+        assert await listed(env, pid, "done") == ([head], {"all": 1, "active": 0, "done": 1})
+        again = await start(service, head, origin="msg_2", title="다시 맡기기")
+        assert again["created"] is True and again["topic_id"] != lead
+
+
+@async_test
+async def test_refused_instruction_to_a_candidate_leaves_no_pair(hermes_home, tmp_path):
+    """S6: 후보에 보낸 지시가 확실히 거절되면(팀장 대화가 보관됨) 새로 맺은 짝이 남지 않고, 거절임이 상세에 표시된다."""
+    async with make_env(hermes_home) as env:
+        service, _jobs = await attached(env, tmp_path)
+        _pid, first = await new_topic(env, title="관제실")
+        lead = (await start(service, first))["topic_id"]
+        await env.idle()
+        await settle(env)
+        assert await env.ok(await env.delete(f"/topics/{first}")) == {"id": first, "deleted": True}
+        _pid2, head = await new_topic(env, title="관제실 2", name="프로젝트 2")
+        await env.ok(await env.post(f"/topics/{lead}/archive"))
+
+        try:
+            await asyncio.to_thread(lambda: service.head_dev.tell(
+                head_profile=HEAD_PROFILE, head_topic_id=head, origin_key="msg_9", instruction="이어서 해 주세요", topic_id=lead))
+            raise AssertionError("보관된 팀장 대화로 지시가 갔다")
+        except ApiError as exc:
+            assert (exc.status, exc.code, exc.details.get("head")) == (409, "topic_archived", "refused")
+        assert job_row(env, head) is None and (await topic_of(env, head))["dev_link"] is None

@@ -94,6 +94,7 @@ def test_reasons_match_the_handoff_table():
         "base_busy": "작업 사본이 원격 main보다 뒤처졌는데 다른 개발이 쓰는 중입니다.",
         "base_branch": "작업 사본이 다른 브랜치에 있어 원격 main에 맞출 수 없습니다.",
         "base_unreachable": "원격 main을 읽지 못했습니다.",
+        "base_failed": "작업 사본을 원격 main에 맞추지 못했습니다.",
     }
     assert basesync.FETCH_TIMEOUT == 20.0
 
@@ -232,8 +233,55 @@ def test_folder_inside_another_repository_is_not_touched(repo):
     repo.refused("base_unreachable", checkout=inner)
 
 
-@pytest.mark.parametrize("command", ["fetch", "status"])
-def test_timeout_is_unreachable(repo, monkeypatch, command):
+def test_unreadable_remote_ref_is_unreachable(repo, monkeypatch):
+    """fetch가 끝났어도 원격 커밋을 얻지 못했으면 원격을 읽지 못한 것이다."""
+    repo.advance()
+    real = basesync._git
+
+    def unreadable(checkout, *args, **kw):
+        if "refs/remotes/origin/main^{commit}" in args:
+            return 1, b"", b""
+        return real(checkout, *args, **kw)
+
+    monkeypatch.setattr(basesync, "_git", unreadable)
+    repo.refused("base_unreachable")
+
+
+def test_leftover_index_lock_is_a_local_failure(repo):
+    """원격은 읽었는데 남은 잠금 파일이 fast-forward를 막으면 원격 문제로 알리지 않는다."""
+    head = repo.advance()
+    lock = repo.work / ".git/index.lock"
+    lock.touch()
+    repo.refused("base_failed")
+    assert git(repo.work, "rev-parse", "refs/remotes/origin/main") == head
+    assert lock.exists()
+    lock.unlink()
+    assert repo.sync() == "forwarded"
+
+
+def test_unreachable_remote_wins_over_leftover_lock(repo):
+    """원격을 읽지 못했으면 사본에 잠금이 남아 있어도 원격 문제다."""
+    (repo.work / ".git/index.lock").touch()
+    git(repo.work, "remote", "set-url", "origin", str(repo.tmp / "gone.git"))
+    repo.refused("base_unreachable")
+
+
+def test_forward_that_did_not_reach_the_remote_commit_is_a_local_failure(repo, monkeypatch):
+    """git이 성공이라고 해도 브랜치가 원격 커밋에 없으면 맞춘 것으로 보지 않는다."""
+    repo.advance()
+    real = basesync._git
+
+    def idle(checkout, *args, **kw):
+        return (0, b"", b"") if "merge" in args else real(checkout, *args, **kw)
+
+    monkeypatch.setattr(basesync, "_git", idle)
+    repo.refused("base_failed")
+
+
+@pytest.mark.parametrize("command, code", [
+    ("--show-toplevel", "base_unreachable"), ("fetch", "base_unreachable"),
+    ("symbolic-ref", "base_failed"), ("status", "base_failed"), ("merge", "base_failed")])
+def test_timeout_is_classified_by_whether_the_remote_was_read(repo, monkeypatch, command, code):
     repo.advance()
     real, seen = basesync._git, {}
 
@@ -244,7 +292,7 @@ def test_timeout_is_unreachable(repo, monkeypatch, command):
         return real(checkout, *args, **kw)
 
     monkeypatch.setattr(basesync, "_git", slow)
-    repo.refused("base_unreachable")
+    repo.refused(code)
     assert seen["timeout"] == (20.0 if command == "fetch" else 15.0)
 
 
@@ -281,7 +329,7 @@ def test_slow_forward_is_left_to_finish(repo, monkeypatch):
         return real(checkout, *args, **({**kw, "timeout": 0.5} if "merge" in args else kw))
 
     monkeypatch.setattr(basesync, "_git", short)
-    assert repo.error().details == {"hold": "base_unreachable"}
+    assert repo.error().details == {"hold": "base_failed"}
     for _ in range(100):
         if git(repo.work, "rev-parse", "HEAD") == head and not (repo.work / ".git/index.lock").exists():
             break

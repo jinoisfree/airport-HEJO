@@ -198,6 +198,10 @@ DEV_UNCONFIRMED = ("AI 개발실의 응답을 확인하지 못했습니다. 지�
                    "내용으로 보내세요.")
 DEV_LIST_FAILED = "지금 AI 개발실의 상태를 읽지 못했습니다. 잠시 뒤 다시 확인하세요."
 DEV_REJECTED = "AI 개발실이 이 지시를 받지 않았습니다. dev_list로 상태를 확인하세요."
+DEV_LEAD_TOPIC = ("이 주제는 개발팀장과의 대화라 여기서는 개발을 맡길 수 없습니다. 다른 헤드 주제에서 맡기라고 사용자에게 "
+                  "알리세요.")
+DEV_LEAD_ARCHIVED = ("그 개발의 팀장 대화가 보관돼 있어 지시를 보낼 수 없습니다. dev_list의 다른 후보를 고르거나 dev_start로 "
+                     "새로 시작하세요.")
 
 # 헤드에게 보이는 개발 행의 필드. 그 밖의 값(작업 id 등)은 어댑터가 주어도 내보내지 않는다
 DEV_LIST_ROW = ("topic_id", "flight", "title", "state", "attention", "stage", "status", "hold", "updated_at", "linked")
@@ -626,9 +630,23 @@ class HeadOps:
         details = exc.details if isinstance(exc.details, dict) else {}
         return DEV_NOT_READY if details.get("reason") or details.get("hold") == "not_ready" else DEV_UNCONFIRMED
 
+    @staticmethod
+    def _dev_marked(exc: ApiError) -> str | None:
+        """개발 작업 서비스가 상세의 `head`로 종류를 밝힌 거절의 문장. 표시가 없으면 None."""
+        details = exc.details if isinstance(exc.details, dict) else {}
+        if details.get("head") == "lead_topic":
+            return DEV_LEAD_TOPIC          # 헤드 주제가 팀장 대화 주제 자신이다
+        if details.get("head") == "refused":
+            # 지시 자체가 거절됐다(같은 글의 두 번째 지시가 아니다)
+            return DEV_LEAD_ARCHIVED if exc.code == "topic_archived" else DEV_REJECTED
+        return None
+
     def _dev_start_refusal(self, dev: DevP, flags: SessionFlags, exc: ApiError) -> str:
         if exc.status == 503:
             return self._dev_unavailable(exc)
+        marked = self._dev_marked(exc)
+        if marked is not None:
+            return marked
         if exc.status == 409:
             found = self._dev_rows(dev, flags)
             if found is None:
@@ -640,6 +658,9 @@ class HeadOps:
     def _dev_tell_refusal(self, dev: DevP, flags: SessionFlags, exc: ApiError, topic_id: str | None) -> str:
         if exc.status == 503:
             return self._dev_unavailable(exc)
+        marked = self._dev_marked(exc)
+        if marked is not None:
+            return marked
         if exc.status not in (403, 404, 409, 422):
             return DEV_REJECTED
         found = self._dev_rows(dev, flags)

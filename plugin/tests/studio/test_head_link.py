@@ -491,7 +491,8 @@ def test_static_methods_do_nothing_without_the_table_or_column():
         if schema:
             db.execute(schema)
         assert JobService.head_view(db, HEAD) is None and JobService.head_waits(db) == []
-        assert JobService.unlink_head(db, HEAD) is None and JobService.unlink_head_project(db, "prj_1") is None
+        assert JobService.head_live(db) == set()
+        assert JobService.unlink_head(db, HEAD) is None and JobService.unlink_head_project(db, "prj_1") == []
 
 
 # ---- AC-07 소식은 화면 값으로만 ----
@@ -554,7 +555,8 @@ def test_notify_failure_does_not_stop_the_work(dev):
 
 def test_head_methods_cannot_decide_for_the_user(dev):
     assert {n for n in dir(JobService) if "head" in n and not n.startswith("_")} == \
-        {"head_jobs", "head_start", "head_tell", "head_view", "head_waits", "unlink_head", "unlink_head_project"}
+        {"head_jobs", "head_live", "head_start", "head_tell", "head_view", "head_waits", "unlink_head",
+         "unlink_head_project"}
     assert set(inspect.signature(JobService.head_start).parameters) == \
         {"self", "server_id", "head_profile", "head_topic_id", "origin_key", "title", "instruction"}
     assert set(inspect.signature(JobService.head_tell).parameters) == \
@@ -751,9 +753,8 @@ def release(env):
         env.connector.ensure_workspace_session = env.real
 
 
-def test_hold_text_has_the_seven_reasons():
-    assert set(headlink.HOLD_TEXT) == {"base_dirty", "base_diverged", "base_busy", "base_branch", "base_unreachable",
-                                       "not_ready", "order_failed"}
+def test_hold_text_is_the_base_reasons_and_two_more():
+    assert set(headlink.HOLD_TEXT) == {*REASONS, "not_ready", "order_failed"}
     assert all(headlink.HOLD_TEXT[k] == v for k, v in REASONS.items())
 
 
@@ -852,3 +853,300 @@ def test_public_orders_run_one_at_a_time_per_checkout(dev):
     dev.connector.ensure_workspace_session = opened
     found = together(*(lambda job=job: place(dev, job) for job in jobs))
     assert outcomes(found) == ["ok", "ok"] and seen == ["check", "open", "check", "open"]
+
+
+# ---- AC-31 S1 결과 불명 발주 ----
+
+def answer_lost(env):
+    """작업 공간·세션은 만들어졌는데 응답만 유실되는 연결부. 되돌리는 함수를 돌려준다."""
+    real = env.connector.ensure_workspace_session
+
+    def lost(*args, **kwargs):
+        real(*args, **kwargs)
+        raise ConnectionError("lost")
+
+    env.connector.ensure_workspace_session = lost
+    return lambda: setattr(env.connector, "ensure_workspace_session", real)
+
+
+def test_retry_of_an_unknown_order_finds_the_session_without_the_base_check(dev):
+    start(dev)
+    job = job_of(dev)
+    back = answer_lost(dev)
+    denied(503, place, dev, job)
+    back()
+    stop(dev, "base_dirty")                                                   # 그 세션이 이미 사본을 고쳤다
+    result = place(dev, job)
+    assert result["ordered"] is True and result["already_ordered"] is True and result["hold"] is None
+    assert dev.bases == [("public", False)]                                   # 원격 확인은 처음 발주 때 한 번뿐이다
+    assert len({n["request_id"] for n in dev.connector.native}) == 1 and rows(dev)[0]["session"] == "ses_example_1"
+
+
+def test_unknown_order_counts_as_using_the_checkout(dev):
+    first, second, third = (create(dev, request_id=f"req_{n}", target="public") for n in "abc")
+    stop(dev, "order_failed")
+    denied(503, place, dev, first)                                            # 만들어지지 않은 것이 확실하면 세지 않는다
+    release(dev)
+    back = answer_lost(dev)
+    denied(503, place, dev, second)
+    back()
+    place(dev, third)
+    assert dev.bases == [("public", False), ("public", False), ("public", True)]
+
+
+# ---- AC-31 S2 첫 전달의 확정 ----
+
+HOUR = 3600
+
+
+def lost_start(env):
+    """첫 전달의 결과를 모르는 짝을 만들고 그 글의 보낸 쪽 id를 돌려준다."""
+    env.chat.fail = "lost"
+    denied(503, start, env)
+    env.chat.fail = None
+    env.told.clear()
+    return env.chat.checks[-1][1]
+
+
+def test_tick_confirms_a_late_first_message_and_watches_the_job(dev):
+    message_id = lost_start(dev)
+    dev.service.tick()
+    assert rows(dev)[0]["started"] == 0 and rows(dev)[0]["head_topic_id"] == HEAD
+    dev.chat.ids.add(message_id)
+    place(dev, job_of(dev))
+    dev.service.tick()
+    assert rows(dev)[0]["started"] == 1 and values(dev)["attention"] == "start"          # 같은 주기에 화면 값도 적는다
+    dev.chat.ids.clear()                                                      # 보낸 쪽 id 기록이 지워졌다
+    dev.clock[0] += 30 * HOUR
+    dev.service.tick()
+    assert rows(dev)[0]["head_topic_id"] == HEAD
+
+
+def test_tick_unpairs_a_lost_first_message_after_the_wait(dev):
+    lost_start(dev)
+    dev.clock[0] += 119
+    dev.service.tick()
+    assert rows(dev)[0]["head_topic_id"] == HEAD and dev.told == []
+    dev.chat.blind = True
+    dev.clock[0] += 1
+    dev.service.tick()
+    assert rows(dev)[0]["head_topic_id"] == HEAD                              # 확인하지 못하면 풀지 않는다
+    dev.chat.blind = False
+    dev.service.tick()
+    assert rows(dev)[0]["head_topic_id"] is None and dev.told == [HEAD]
+
+
+@pytest.mark.parametrize("follow", ["tick", "list", "tell"])
+def test_missing_record_is_not_trusted_near_its_expiry(dev, follow):
+    lost_start(dev)
+    dev.clock[0] += 23 * HOUR
+    {"tick": dev.service.tick, "list": lambda: listed(dev), "tell": lambda: tell(dev)}[follow]()
+    [row] = rows(dev)
+    assert row["started"] == 1 and row["head_topic_id"] == HEAD
+
+
+def test_missing_record_is_trusted_before_its_expiry(dev):
+    lost_start(dev)
+    dev.clock[0] += 23 * HOUR - 1
+    dev.service.tick()
+    assert rows(dev)[0]["started"] == 0 and rows(dev)[0]["head_topic_id"] is None
+
+
+def test_pair_without_a_lead_topic_is_never_taken_as_delivered(dev):
+    lost_start(dev)
+    with sqlite3.connect(dev.service.db_path) as db:
+        db.execute("UPDATE studio_jobs SET topic_id=NULL")                    # 주제를 열기 전에 프로세스가 끊겼다
+    dev.clock[0] += 30 * HOUR
+    dev.service.tick()
+    assert rows(dev)[0]["started"] == 0 and rows(dev)[0]["head_topic_id"] is None and dev.told == [HEAD]
+
+
+# ---- AC-31 S3 프로젝트 삭제 ----
+
+def projects(env, **topics):
+    with sqlite3.connect(env.service.db_path) as db:
+        db.execute("CREATE TABLE topics (id TEXT PRIMARY KEY, project_id TEXT)")
+        db.executemany("INSERT INTO topics VALUES (?, ?)", topics.items())
+
+
+@pytest.mark.parametrize("home, left", [("prj_home", [HEAD]), ("prj_dev", [])])
+def test_deleting_the_project_of_the_lead_topic_unpairs(dev, home, left):
+    start(dev)
+    start(dev, head=OTHER, origin="msg_2")
+    projects(dev, **{HEAD: home, "topic_1": "prj_dev", OTHER: "prj_home", "topic_2": "prj_else"})
+    db = store(dev)
+    with db:
+        assert JobService.unlink_head_project(db, "prj_dev") == left          # 갱신을 알릴 남은 헤드 주제
+        db.execute("DELETE FROM topics WHERE project_id='prj_dev'")
+    db.close()
+    assert [r["head_topic_id"] for r in rows(dev)] == [None, OTHER]           # 다른 프로젝트끼리의 짝은 그대로다
+    assert start(dev, origin="msg_new")["created"] is True                    # 유령 짝이 헤드 주제를 막지 않는다
+
+
+# ---- AC-31 S4 팀장 대화 주제 자신 ----
+
+def test_a_lead_topic_cannot_be_the_head_topic(dev):
+    own = create(dev, target="public")["topic_id"]
+    other = create(dev, request_id="req_b", target="public")["topic_id"]
+    before, sent = rows(dev), len(dev.chat.sent)
+    assert [i["topic_id"] for i in listed(dev, own)] == [other]
+    assert {i["topic_id"] for i in listed(dev)} == {own, other}
+    for topic in (own, other):
+        assert denied(409, tell, dev, head=own, topic=topic).details == {"head": "lead_topic"}
+    assert denied(409, start, dev, head=own).details == {"head": "lead_topic"}
+    assert rows(dev) == before and len(dev.chat.sent) == sent and dev.told == []
+
+
+# ---- AC-31 S5 사라진 세션 ----
+
+def test_vanished_session_clears_the_wait_and_shows_delayed(dev):
+    start(dev)
+    place(dev, job_of(dev))
+    building(dev)
+    dev.connector.pending = [dict(QUESTION)]
+    dev.service.tick()
+    asking = {"attention": "question", "stage": "build", "status": "paging", "hold": None}
+    assert values(dev) == asking
+    dev.told.clear()
+    real = dev.connector.snapshot
+    dev.connector.snapshot = lambda session: {"exists": False, "status": "missing"}
+    for _ in range(2):
+        dev.service.tick()
+        assert values(dev) == {"attention": None, "stage": "build", "status": "delayed", "hold": None}
+    assert waits(dev) == [] and dev.told == [HEAD]
+    dev.connector.snapshot = lambda session: None                             # 답을 읽지 못한 것은 세션 없음이 아니다
+    dev.service.tick()
+    assert values(dev)["status"] == "delayed"
+    dev.connector.snapshot = real                                             # 다시 보이면 평소 계산이다
+    dev.service.tick()
+    assert values(dev) == asking
+    dev.connector.snapshot = lambda session: None
+    dev.service.tick()
+    assert values(dev) == asking
+
+
+# ---- AC-31 S6 거절된 지시 ----
+
+@pytest.mark.parametrize("why", ["service", "push", "completed"])
+def test_refused_instruction_undoes_the_new_pair(dev, why):
+    job = create(dev, target="public")
+    if why == "completed":
+        run(dev, job, "complete", "req_done")
+    if why == "push":
+        place(dev, job)
+        with sqlite3.connect(dev.service.db_path) as db:
+            db.execute("UPDATE studio_jobs SET push_state='unknown'")         # 푸시 결과 불명인 작업은 지시를 받지 않는다
+    else:
+        dev.chat.fail = "rejected"                                            # 예: 팀장 대화 주제가 보관됨
+    commands = set(json.loads(rows(dev)[0]["commands"]))
+    denied(409, tell, dev, topic=job["topic_id"])
+    [row] = rows(dev)
+    assert row["head_topic_id"] is None and row["head_origin"] is None and shown(dev) is None
+    assert dev.told and set(dev.told) == {HEAD}
+    left = set(json.loads(row["commands"])) - commands
+    assert len(left) == (1 if why == "completed" else 0)                      # 다시 연 기록만 남는다
+    dev.chat.fail = None
+    assert start(dev, origin="msg_2")["created"] is True                      # 전달된 것이 없으니 같은 글로 다시 맡길 수 있다
+
+
+def test_unknown_result_keeps_the_new_pair(dev):
+    job = create(dev, target="public")
+    dev.chat.fail = "lost"
+    denied(503, tell, dev, topic=job["topic_id"])
+    assert rows(dev)[0]["head_topic_id"] == HEAD
+    dev.chat.fail = "rejected"
+    denied(409, tell, dev)                                                    # 이미 짝이던 호출의 거절은 짝을 풀지 않는다
+    assert rows(dev)[0]["head_topic_id"] == HEAD
+    dev.chat.fail = None
+    tell(dev)
+    assert len(dev.chat.sent) == 2
+
+
+def test_refusal_does_not_undo_a_pair_another_message_already_used(dev):
+    job = create(dev, target="public")
+    real, once = dev.service.command, []
+
+    def racing(caller, body):
+        if not once:
+            once.append(1)
+            tell(dev, origin="msg_3")                                         # 짝을 맺은 뒤 다른 글의 지시가 먼저 갔다
+        return real(caller, body)
+
+    dev.service.command = racing
+    denied(409, tell, dev, origin="msg_2", topic=job["topic_id"])
+    assert rows(dev)[0]["head_topic_id"] == HEAD and rows(dev)[0]["head_origin"] == "msg_3" and len(dev.chat.sent) == 2
+
+
+# ---- AC-31 S7 후보의 화면 값 ----
+
+def test_candidates_show_what_paseo_says_now(dev):
+    job = create(dev, target="public")
+
+    def candidate():
+        [item] = listed(dev)
+        assert item["linked"] is False
+        return item["attention"], item["stage"], item["status"]
+
+    assert candidate() == (None, "intake", "boarding")
+    place(dev, job)
+    assert candidate() == ("start", "plan", "paging")
+    building(dev)
+    assert candidate() == (None, "build", "boarding")
+    dev.connector.pending = [dict(QUESTION)]
+    assert candidate() == ("question", "build", "paging")
+    dev.connector.fail_pending = True
+    assert candidate() == (None, "intake", "boarding")                        # 읽지 못하면 저장 값(아직 없음)
+    dev.connector.fail_pending, dev.connector.pending = False, []
+    dev.connector.status = "error"
+    assert candidate() == (None, "build", "delayed")
+    dev.connector.status = "idle"
+    assert rows(dev)[0]["head_view"] is None and dev.told == []               # 후보의 값은 적지 않는다
+    with sqlite3.connect(dev.service.db_path) as db:
+        db.execute("UPDATE studio_jobs SET state='completed', push_state='pushed'")
+    assert candidate() == (None, "landed", "departed")
+
+
+# ---- AC-31 S8 유실된 짝 위의 새 시작 ----
+
+def test_new_start_settles_a_lost_pair_first(dev):
+    lost_start(dev)
+    dev.clock[0] += 120
+    dev.chat.blind = True
+    denied(503, start, dev, origin="msg_2")                                   # 확인하지 못하면 새로 만들지 않는다
+    assert len(rows(dev)) == 1
+    dev.chat.blind = False
+    assert start(dev, origin="msg_2")["topic_id"] == "topic_2"
+    assert [r["head_topic_id"] for r in rows(dev)] == [None, HEAD]
+
+
+def test_new_start_is_refused_when_the_first_message_did_arrive(dev):
+    dev.chat.ids.add(lost_start(dev))
+    dev.clock[0] += 120
+    denied(409, start, dev, origin="msg_2")
+    assert len(rows(dev)) == 1 and rows(dev)[0]["started"] == 1
+
+
+# ---- 주제 목록의 반영 전 짝 ----
+
+def test_head_live_is_the_visible_pairs_that_have_not_landed(dev):
+    heads = [HEAD, OTHER, "head_topic_c", "head_topic_d"]
+    for index, head in enumerate(heads):
+        start(dev, head=head, origin=f"msg_{index}")
+    create(dev, target="public")                                              # 짝이 아닌 작업
+    dev.service.connector = dev.service.chat = None                           # 저장된 행만 읽는다
+
+    def live():
+        db = store(dev)
+        try:
+            return JobService.head_live(db)
+        finally:
+            db.close()
+
+    assert live() == set(heads)
+    with sqlite3.connect(dev.service.db_path) as db:
+        db.execute("UPDATE studio_jobs SET state='completed', push_state='pushed' WHERE head_topic_id=?", (OTHER,))
+        db.execute("UPDATE studio_jobs SET state='completed' WHERE head_topic_id='head_topic_c'")
+        db.execute("UPDATE studio_jobs SET head_hold='base_dirty' WHERE head_topic_id=?", (HEAD,))
+    assert live() == {HEAD, "head_topic_d"}                                   # 멈춘 짝도 반영 전이다
+    projects(dev, topic_1="prj_dev", topic_2="prj_dev", topic_3="prj_dev")    # topic_4(팀장 대화)는 지워졌다
+    assert live() == {HEAD}

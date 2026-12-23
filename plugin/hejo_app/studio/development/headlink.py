@@ -80,6 +80,11 @@ def progress(shown: dict, state: str) -> dict:
     return {"attention": attention, "stage": stage, "failed": state == "failed"}
 
 
+def gone(row: dict) -> dict:
+    """연결부가 세션이 없다고 답한 작업에 적을 값. 답할 곳이 없으니 결정 대기를 지우고 실패로 둔다(단계는 그대로)."""
+    return {"attention": None, "stage": stored(row)["stage"], "failed": True}
+
+
 def reopened(row: dict) -> dict | None:
     """다시 연 작업에 남길 값. 끝나기 전에 적은 결정 대기·실패·푸시 단계는 지난 일이다(다음 주기가 새로 적는다).
     푸시까지 간 작업은 적어 둔 단계가 늦었더라도 build다."""

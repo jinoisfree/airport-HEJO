@@ -20,6 +20,7 @@ REASONS: dict[str, str] = {
     "base_busy": "작업 사본이 원격 main보다 뒤처졌는데 다른 개발이 쓰는 중입니다.",
     "base_branch": "작업 사본이 다른 브랜치에 있어 원격 main에 맞출 수 없습니다.",
     "base_unreachable": "원격 main을 읽지 못했습니다.",
+    "base_failed": "작업 사본을 원격 main에 맞추지 못했습니다.",
 }
 FETCH_TIMEOUT = 20.0      # 원격 읽기 시간 한도(초)
 _TIMEOUT = 15.0
@@ -43,7 +44,9 @@ def sync(target, busy: bool) -> str:
     """"current"(같거나 앞섬) 또는 "forwarded"(fast-forward함). 그 밖에는 ApiError(409)로 거절한다."""
     outcome = "base_unreachable"
     try:
-        outcome = _sync(target.checkout, target.branch, busy)
+        remote = _read_remote(target.checkout, target.branch)
+        outcome = "base_failed"                   # 원격은 읽었다. 여기부터의 실패(시간 초과 포함)는 사본 쪽 문제다.
+        outcome = _align(target.checkout, target.branch, remote, busy)
     except Exception:
         pass
     # except 밖에서 올린다. 명령줄(경로)을 담은 원래 예외가 __context__로 딸려 나가지 않는다.
@@ -52,7 +55,8 @@ def sync(target, busy: bool) -> str:
     return outcome
 
 
-def _sync(checkout: str, branch: str, busy: bool) -> str:
+def _read_remote(checkout: str, branch: str) -> str:
+    """원격 대상 브랜치를 읽어 원격 추적 참조를 갱신하고 그 커밋을 준다."""
     if not os.path.isabs(checkout) or not _BRANCH.fullmatch(branch) or ".." in branch:
         raise _Failed
     # 사본이 저장소가 아니면 git은 상위 폴더의 저장소를 찾는다. 그 저장소를 건드리지 않게 최상위인지 본다.
@@ -63,7 +67,12 @@ def _sync(checkout: str, branch: str, busy: bool) -> str:
     # 사본의 fetch 설정이 다른 참조(로컬 브랜치 포함)를 함께 고치지 못하게 한다.
     _out(checkout, "fetch", "--quiet", "--no-tags", "--no-prune", "--no-recurse-submodules", "--no-write-fetch-head",
          "--no-auto-maintenance", "--refmap=", _REMOTE, f"+{local_ref}:{remote_ref}", timeout=FETCH_TIMEOUT)
-    remote = _commit(checkout, remote_ref)
+    return _commit(checkout, remote_ref)
+
+
+def _align(checkout: str, branch: str, remote: str, busy: bool) -> str:
+    """사본을 읽어 둔 원격 커밋과 견주고, 깨끗하게 뒤처졌으면 맞춘다."""
+    local_ref = f"refs/heads/{branch}"
     code, current, _ = _git(checkout, "symbolic-ref", "--quiet", "HEAD")
     if code not in (0, 1):                        # 1은 브랜치에 있지 않은 상태(detached)
         raise _Failed
