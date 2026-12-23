@@ -36,13 +36,17 @@
 
 | 검사 | 결과 |
 | --- | --- |
-| `bash scripts/test-plugin.sh` | 종료 0, 통과 7166, 실패 0, 건너뜀 94 |
+| `bash scripts/test-plugin.sh` | 종료 0, 통과 7166, 실패 0, 건너뜀 94. 시험용 컴퓨터에서 한 번, 서버에서 다시 한 번(커밋 33e7cb01) 돌려 결과가 같았다 |
 | `swift test --package-path apps/macos/HejoCore` | 종료 0, 478 통과 |
 | `bash scripts/test-app.sh` | 종료 0, 3202 통과 |
 | `python3 -I scripts/check-examples.py` | 종료 0, 498개 |
 | `bash scripts/check-private.sh`, `--self-test`, `--history` | 모두 종료 0 |
+| `bash scripts/hermes/check-compat.sh --hermes-ref v1.0.6` (커밋 33e7cb01) | **종료 1**, 실패 2 |
+| 같은 명령에 `--agent-tools` (커밋 33e7cb01) | **종료 1**, 같은 실패 2 |
 
-플러그인의 건너뜀에는 시험용 브라우저가 없어 돌지 않은 화면 시험이 들어 있다. Hermes 호환 검사는 돌리지 않았다(`hermes_surface.json` 변경 없음).
+플러그인의 건너뜀에는 시험용 브라우저가 없어 돌지 않은 화면 시험이 들어 있다.
+
+호환 검사의 실패 두 건은 '직원 기본 모델'(HTTP 502)과 `plugins validate`(종료 1)다. 변경 전 코드(162eb785)에서 기본 검사를 돌려도 항목별 결과가 모두 같아 이번 변경으로 생긴 실패가 아니다. 이전 작업 기록에도 남아 있다. 이번 범위 밖이라 고치지 않았다. 허락 요청과 응답 항목은 통과했지만, 이 검사는 '이 직원은 항상'과 헤드 카드 이동을 직접 시험하지 않는다.
 
 ## 알려진 한계
 
