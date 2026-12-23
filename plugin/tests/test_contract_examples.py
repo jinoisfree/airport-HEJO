@@ -38,7 +38,18 @@ EXCLUDED_HTTP = {"events-subscribe.json", "app-release-archive-ok.json"}
 # 개발실 사진 3개(message-images·image·image-not-found 404), 보낸 사진 읽기 3개(attachments-get-image-ok·not-found 404·not-image 400)를 더했다.
 # Claude 앱 가져오기와 주제·개발실 작업 삭제 및 재전송 예시 7개, 능동 헤드 V7.8의 7개를 더했다(0.8.0 릴리스 통합).
 # 개발 작업과 짝인 헤드 주제 1개(topics-get-dev)를 더했다.
-EXPECTED_HTTP_EXAMPLES = 359  # 기존 탭 연결 대기와 표시 전용 예시 포함
+# 스킬 장터의 준비물 3개(ok·empty·invalid)와 쉬운 설명 5개(ok·cached·not-public·invalid·failed)를 더했다.
+EXPECTED_HTTP_EXAMPLES = 367  # 기존 탭 연결 대기와 표시 전용 예시 포함
+# 스킬 장터 예시의 공개 원문 대역이 준 글과, 예시마다 기대하는 (공개 원문 받기, AI) 호출 수(계약 6절: 저장된 설명·공개가 아닌 식별자·
+# 형식 오류는 둘 다 0번, 준비물 읽기는 언제나 0번).
+SKILL_EXAMPLE_ID = "skills-sh/example/skills/meeting-notes"
+SKILL_EXAMPLE_TEXT = "---\nname: meeting-notes\ndescription: Summarize a meeting.\n---\n\n# Meeting notes\n"
+SKILL_EXAMPLE_CALLS = {
+    "skills-explain-ok.json": (1, 1), "skills-explain-cached.json": (0, 0), "skills-explain-failed.json": (1, 1),
+    "skills-explain-not-public.json": (0, 0), "skills-explain-invalid.json": (0, 0),
+    "skills-requirements-ok.json": (0, 0), "skills-requirements-empty.json": (0, 0), "skills-requirements-invalid.json": (0, 0),
+}
+_skill_calls = {"fetch": 0, "ai": 0}
 # 통합 인증 예시가 쓰는 카드(예시 id → 모드). 그 밖의 secure-input 예시는 기존처럼 sin_example_1 글자 카드다.
 SECURE_EXAMPLE_CARDS = {"secure-input-picture.json": "picture", "secure-input-submit-picture.json": "picture",
                         "secure-input-done.json": "wait", "secure-input-mode-mismatch.json": "wait",
@@ -107,7 +118,7 @@ def test_registered_routes_equal_contract_route_table():
     """라우터가 실제로 등록한 (메서드, 경로)와 계약 4절 경로 표 및 6절 확장 경로가 양방향으로 같다(1단계 C7이 못 잡는 행 삭제 보완)."""
     table = contract_route_table()
     registered = registered_routes()
-    assert len(table) == 97  # 전용 인증 화면 GET·POST 포함
+    assert len(table) == 99  # 전용 인증 화면 GET·POST, 스킬 장터 보조 POST 둘 포함
     section = CONTRACT.read_text(encoding="utf-8").split("## 6. 경로별 규칙", 1)[1].split("## 7.", 1)[0]
     extra = {(method, path) for methods, path in re.findall(
         r"^- (GET·PUT|GET|PUT) (/(?:head/usage|head/skills|messages/\{id\}/rating|ratings/summary|ratings/feedback)) ",
@@ -356,6 +367,8 @@ async def _prepare(env: Env, name: str) -> None:
         sent = await env.request("POST", first["path"], body=first["request"]["body"])
         assert sent.status_code == 201
         env.replay_first = sent.json()  # type: ignore[attr-defined]
+    elif name.startswith("skills-"):
+        _prepare_skills(env, name)
     env.runtime.announcer.baseline_topic("topic_example_1")
 
 
@@ -377,6 +390,36 @@ def _prepare_dev_topic(env: Env, topic: dict[str, Any]) -> None:
     seed.baseline()
     stored = {key: value for key, value in link.items() if key != "flight"}
     env.runtime.views.dev_links = lambda head_topic_id: stored if head_topic_id == topic["id"] else None
+
+
+def _fake_skill_fetch(identifier: str, name: str, base: str | None = None):
+    """공개 원문 받기 대역(실제 네트워크 없음). 예시의 공개 스킬 하나만 안다."""
+    _skill_calls["fetch"] += 1
+    assert (identifier, name) == (SKILL_EXAMPLE_ID, "meeting-notes"), "예시에 없는 식별자로 공개 원문을 받으려 했다"
+    return SKILL_EXAMPLE_TEXT.encode(), None
+
+
+def _prepare_skills(env: Env, name: str) -> None:
+    """스킬 장터 예시의 앞 상태. Hermes 대역: 이름 검사는 통과, 직원 설정에는 참조가 없다. AI 대역은 예시의 설명을 답한다."""
+    from types import SimpleNamespace
+
+    notes = env.runtime.service.skill_notes
+    note = json.loads((PLUGIN_EXAMPLES / "skills-explain-ok.json").read_text(encoding="utf-8"))["response"]["explanation"]
+    _skill_calls.update(fetch=0, ai=0)
+
+    class Llm:
+        async def acomplete_structured(self, **kwargs: Any):
+            _skill_calls["ai"] += 1
+            assert kwargs["input"] == [{"type": "text", "text": SKILL_EXAMPLE_TEXT}]
+            if name == "skills-explain-failed.json":
+                raise RuntimeError("model failed")
+            return SimpleNamespace(parsed=dict(note))
+
+    notes.llm_factory = Llm
+    notes.name_check_factory = lambda: (lambda _name: None)
+    notes.read_config = lambda _agent: {}
+    if name == "skills-explain-cached.json":
+        notes._save(SKILL_EXAMPLE_ID, hashlib.sha256(SKILL_EXAMPLE_TEXT.encode()).hexdigest(), note)
 
 
 def _prepare_auth_cards(env: Env, name: str) -> None:
@@ -742,6 +785,14 @@ async def replay(name: str, ex: dict[str, Any], tmp_home: Path) -> list[str]:
             if response.status_code != ex["status"] or response.json() != ex["response"]:
                 return ["클로드 기억 응답과 예시가 다릅니다."]
         problems += _compare(ex, response)
+        if name.startswith("skills-"):  # 값까지 예시와 같고, 호출 수가 계약과 같고, 설명 표에는 만든 설명만 남는다
+            assert response.headers.get("cache-control") == "no-store", name
+            assert response.json() == ex["response"], name
+            assert (_skill_calls["fetch"], _skill_calls["ai"]) == SKILL_EXAMPLE_CALLS[name], name
+            saved = name in ("skills-explain-ok.json", "skills-explain-cached.json")
+            has_table = env.runtime.store.all("SELECT name FROM sqlite_master WHERE name = 'skill_notes'")
+            rows = env.runtime.store.all("SELECT identifier FROM skill_notes") if has_table else []
+            assert [r["identifier"] for r in rows] == ([SKILL_EXAMPLE_ID] if saved else []), name
         if name.startswith(("agent-photo-", "browser-preview-", "device-")):
             assert response.headers.get("cache-control") == "no-store", name
             assert response.json() == ex["response"], name
@@ -905,6 +956,10 @@ async def test_every_http_example_replays_through_the_public_router(tmp_path, mo
     monkeypatch.setattr(browser_cdp, "insert_text", fake_insert)
     monkeypatch.setattr(browser_cdp, "press_picture", fake_picture, raising=False)
     _fake_auth_watch(monkeypatch)
+    from hejo_app import skill_notes
+
+    monkeypatch.setattr(skill_notes, "fetch_public", _fake_skill_fetch)  # 실제 공개 서버는 부르지 않는다
+    assert set(SKILL_EXAMPLE_CALLS) == {n for n in http_examples() if n.startswith("skills-")}
     examples = http_examples()
     assert len(examples) == EXPECTED_HTTP_EXAMPLES, f"plugin/ http 예시 수가 달라졌다: {len(examples)}"
     assert EXCLUDED_HTTP <= set(examples) and len(EXCLUDED_HTTP) == 2

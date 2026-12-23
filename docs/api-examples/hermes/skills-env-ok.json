@@ -1,0 +1,32 @@
+{
+  "method": "GET",
+  "path": "/api/env",
+  "request": {
+    "headers": {
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Accept": "application/json"
+    },
+    "query": {
+      "profile": "atlas"
+    }
+  },
+  "status": 200,
+  "response": {
+    "EXAMPLE_API_KEY": {
+      "is_set": false,
+      "redacted_value": null,
+      "description": "Example key",
+      "url": "https://example.com",
+      "category": "skill",
+      "is_password": true,
+      "tools": [],
+      "advanced": false,
+      "channel_managed": false,
+      "provider": "",
+      "provider_label": "",
+      "provider_profiles": [],
+      "provider_primary": false,
+      "custom": false
+    }
+  }
+}

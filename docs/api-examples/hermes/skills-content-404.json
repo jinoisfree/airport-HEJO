@@ -1,0 +1,18 @@
+{
+  "method": "GET",
+  "path": "/api/skills/content",
+  "request": {
+    "headers": {
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Accept": "application/json"
+    },
+    "query": {
+      "name": "stocks",
+      "profile": "atlas"
+    }
+  },
+  "status": 404,
+  "response": {
+    "detail": "Skill 'stocks' not found."
+  }
+}

@@ -1,0 +1,31 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/skills/requirements",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "agent": "atlas",
+      "skill_md": "---\nname: gif-search\ndescription: Search GIFs.\nrequired_environment_variables:\n  - name: EXAMPLE_API_KEY\n    prompt: Example API key\n    help: https://example.com/keys\nprerequisites:\n  commands: [curl, jq]\n---\n\n# GIF Search\n"
+    }
+  },
+  "status": 200,
+  "response": {
+    "keys": [
+      {
+        "name": "EXAMPLE_API_KEY",
+        "prompt": "Example API key",
+        "help": "https://example.com/keys",
+        "optional": false,
+        "blocked": null
+      }
+    ],
+    "commands": [
+      "curl",
+      "jq"
+    ]
+  }
+}

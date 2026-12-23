@@ -205,6 +205,8 @@ def build_runtime(
     engine.secure_inputs = service.secure_inputs  # 검색 결과 사진의 인증 화면 보호(설계 4.6)
     from .head.vault_requests import VaultRequests
     service.vault_requests = VaultRequests(service)
+    from .skill_notes import SkillNotes
+    service.skill_notes = SkillNotes(service)  # 스킬 장터 보조(준비물·쉬운 설명)
     engine.vault_consent = service.vault_requests.consent_from_hermes
     engine.vault_payment_finished = service.vault_requests.payment_finished
     workspace_mod.ensure_all(store)  # 작업 폴더가 없는 프로젝트(스키마 이행 직후 등)에 기본 폴더를 만든다

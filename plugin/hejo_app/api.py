@@ -41,7 +41,7 @@ class HejoRoute(APIRoute):
                                           agent_photo_request, finance, vault, recall_action, get_claude_memory, put_claude_memory,
                                           discover_claude_memory, list_claude_items, get_claude_item, read_attachment_image,
                                           get_head_skills, get_head_usage, list_messages, put_rating, get_rating_summary,
-                                          get_rating_feedback, put_rating_feedback)
+                                          get_rating_feedback, put_rating_feedback, skill_requirements, skill_explain)
             try:
                 response = await original(request)
             except errors.ApiError as exc:
@@ -1063,6 +1063,18 @@ async def get_head_skills(request: Request) -> Response:
         raise errors.hermes_unavailable() from None
     except HermesError:
         raise errors.hermes_error() from None
+
+
+# -- 스킬 장터 보조(계약 6절 **스킬 준비물과 쉬운 설명**) ------------------------------------------------------------------
+# 둘 다 민감 경로다: 요청에 개인 스킬의 본문이 올 수 있고, 예외 원문에 공개 원문이나 모델의 답이 섞일 수 있다.
+@router.post("/skills/requirements", include_in_schema=False)
+async def skill_requirements(request: Request) -> Response:
+    return _ok(await _svc().skill_notes.requirements(await _body(request)))
+
+
+@router.post("/skills/explain", include_in_schema=False)
+async def skill_explain(request: Request) -> Response:
+    return _ok(await _svc().skill_notes.explain(await _body(request)))
 
 
 @router.get("/head/claude-memory", include_in_schema=False)

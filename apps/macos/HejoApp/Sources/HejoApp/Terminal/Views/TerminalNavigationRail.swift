@@ -3,12 +3,13 @@ import SwiftUI
 
 struct TerminalNavigationRail: View {
     enum Item: String {
-        case chat, finance, settings
+        case chat, finance, skills, settings
 
         var label: String {
             switch self {
             case .chat: "채팅"
             case .finance: "가계부"
+            case .skills: "스킬 장터"
             case .settings: "설정"
             }
         }
@@ -17,6 +18,7 @@ struct TerminalNavigationRail: View {
             switch self {
             case .chat: "bubble.left.and.bubble.right"
             case .finance: "creditcard"
+            case .skills: "storefront"
             case .settings: "gearshape"
             }
         }
@@ -31,6 +33,7 @@ struct TerminalNavigationRail: View {
         VStack(spacing: 8) {
             button(.chat)
             button(.finance)
+            button(.skills)
             Spacer(minLength: 8)
             button(.settings)
         }

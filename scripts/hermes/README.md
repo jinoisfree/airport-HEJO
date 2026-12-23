@@ -47,6 +47,7 @@ bash scripts/hermes/check-compat.sh --hermes-ref <태그> --static-only      # �
 bash scripts/hermes/check-compat.sh --hermes-ref <태그> --agent-tools      # 직원 도구 추가 검사
 bash scripts/hermes/check-compat.sh --hermes-ref v1.0.6 --learning --report <저장소 밖 보고서 파일>
 bash scripts/hermes/check-compat.sh --hermes-ref <태그> --devroom-profile  # 개발팀장 도구 프로필 대조만 관측
+bash scripts/hermes/check-compat.sh --hermes-ref v1.0.6 --skills --report <저장소 밖 보고서 파일>
 ```
 
 - **학습 실측**은 `--learning`과 `--hermes-ref`를 함께 지정한다. 선택 인자는 `--report`만 지원한다.
@@ -57,6 +58,9 @@ bash scripts/hermes/check-compat.sh --hermes-ref <태그> --devroom-profile  # �
   M6은 별도 프로필에서 도구 호출 사용량을 높게 모사한다. 같은 턴의 후속 모델 입력에서 요약 표식을 확인할 때만
   `auto_compaction=yes`를 기록한다. `unobserved`는 미관측이다. 훅 수신 여부와 세션 일치 여부는 따로 기록한다.
   값을 정할 수 없는 탐침은 `FAIL learning`으로 기록하며 후속 탐침과 외부 호출 검사를 계속한다. 실제 모델의 판단은 평가하지 않는다.
+- **스킬 장터 종단 시험**은 `--skills`와 `--hermes-ref`를 함께 지정한다. 선택 인자는 `--report`만 지원한다.
+  격리한 직원에게 공식 스킬을 설치해 새 세션에서 쓰고, 다른 직원의 스킬·키·설정이 그대로인지, 공개 원문만 AI로 가는지, 플러그인을 교체해도 스킬과 설명이 남는지 본다.
+  앱의 설치 판정은 같은 규칙을 시험 도우미로 옮긴 것이라 앱 시험을 대신하지 않는다. 외부 출처 설치는 네트워크를 막아 확인하지 않는다.
 - **직원 도구 검사**는 `--agent-tools`를 지정한 경우에만 실행한다. 공식 복제본을 받는 `--hermes-ref`가 필요하며 `--hermes-src`, `--static-only`, `--vault`, `--log-dir`와 함께 쓸 수 없다.
   임시 직원과 가짜 모델로 동기 위임 10건의 요청이 시간상 겹치고 서로 다른 결과 10개가 돌아오는지, 11건은 자식 실행 없이 거절되는지 검사한다.
   코드 실행 한 번으로 두 자료를 읽어 합친 결과와 비활성 상태에서의 도구 노출 여부도 확인한다.

@@ -8,6 +8,7 @@
 #   --bridge-events 는 공식 복제본의 격리 직원에서 대행 도구 tool_call 호출의 게이트웨이 이벤트 순서만 관측한다.
 #   --devroom-profile 은 공식 복제본의 공유 게이트웨이에서 개발팀장의 hejo_devroom 호출이 프로필 대조로 거절되는지만 관측한다.
 #   --learning 은 공식 복제본에서 학습 동작을 관측한다. --hermes-ref와 --report만 함께 쓸 수 있다.
+#   --skills 는 공식 복제본의 격리 직원으로 스킬 장터 종단 시험(T7)을 돈다. --hermes-ref와 --report만 함께 쓸 수 있다.
 #   (--log-dir: 끝날 때 게이트웨이·모델 등 진단 기록의 요약을 남긴다. 저장소 밖 폴더를 준다)
 #
 # 1. 후보 받기: 태그를 임시 폴더에 얕게 복제한다(--hermes-src면 그 폴더를 읽기만 한다).
@@ -26,7 +27,7 @@ SURFACE="$ROOT/plugin/hejo_app/hermes_surface.json"
 REPO_URL="https://github.com/NousResearch/hermes-agent.git"
 REF="" SRC="" STATIC_ONLY=0 REPORT="" LOGDIR="" VAULT=0
 VAULT_ARGS=()
-AGENT_TOOLS=0 BRIDGE=0 DEVROOM=0 LEARNING=0
+AGENT_TOOLS=0 BRIDGE=0 DEVROOM=0 LEARNING=0 SKILLS=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --hermes-ref|--hermes-src|--report|--log-dir)
@@ -40,6 +41,7 @@ while [ $# -gt 0 ]; do
     --bridge-events) BRIDGE=1; shift ;;
     --devroom-profile) DEVROOM=1; shift ;;
     --learning) LEARNING=1; shift ;;
+    --skills) SKILLS=1; shift ;;
     --hermes-src) SRC="${2:-}"; shift 2 ;;
     --static-only) STATIC_ONLY=1; shift ;;
     --report) REPORT="${2:-}"; shift 2 ;;
@@ -50,8 +52,12 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$REF" ] || [ -n "$SRC" ] || { echo "--hermes-ref 또는 --hermes-src가 필요합니다" >&2; exit 2; }
 
-if [ "$DEVROOM" = 1 ] && { [ -n "$SRC" ] || [ "$STATIC_ONLY" = 1 ] || [ -n "$LOGDIR" ] || [ "$VAULT" = 1 ] || [ "$AGENT_TOOLS" = 1 ] || [ "$BRIDGE" = 1 ] || [ "$LEARNING" = 1 ]; }; then
+if [ "$DEVROOM" = 1 ] && { [ -n "$SRC" ] || [ "$STATIC_ONLY" = 1 ] || [ -n "$LOGDIR" ] || [ "$VAULT" = 1 ] || [ "$AGENT_TOOLS" = 1 ] || [ "$BRIDGE" = 1 ] || [ "$LEARNING" = 1 ] || [ "$SKILLS" = 1 ]; }; then
   echo "--devroom-profile requires an isolated run with --hermes-ref only" >&2
+  exit 2
+fi
+if [ "$SKILLS" = 1 ] && { [ -n "$SRC" ] || [ "$STATIC_ONLY" = 1 ] || [ -n "$LOGDIR" ] || [ "$VAULT" = 1 ] || [ "$AGENT_TOOLS" = 1 ] || [ "$BRIDGE" = 1 ] || [ "$LEARNING" = 1 ]; }; then
+  echo "--skills requires an isolated run with --hermes-ref" >&2
   exit 2
 fi
 if [ "$LEARNING" = 1 ] && { [ -n "$SRC" ] || [ "$STATIC_ONLY" = 1 ] || [ -n "$LOGDIR" ] || [ "$VAULT" = 1 ] || [ "$AGENT_TOOLS" = 1 ] || [ "$BRIDGE" = 1 ]; }; then
@@ -99,6 +105,10 @@ cleanup() {
       echo "진단 요약 저장 실패" >&2
     fi
   fi
+  # 장터 검사 도구를 고칠 때만 쓰는 진단 사본(가짜 값만 있는 격리 실행의 기록). 평소에는 남기지 않는다.
+  if [ "$SKILLS" = 1 ] && [ -n "${HEJO_SKILLS_DEBUG_DIR:-}" ] && mkdir -p "$HEJO_SKILLS_DEBUG_DIR" 2>/dev/null; then
+    cp "$T"/{skills-debug.log,gateway.log,model.log,build.log,report.txt} "$T/public/requests.jsonl" "$HEJO_SKILLS_DEBUG_DIR/" 2>/dev/null
+  fi
   rm -rf "$T"
 }
 trap cleanup EXIT INT TERM
@@ -122,6 +132,7 @@ finish() {
 run_check() {
   local stage=$1 rc=0 rows='^(PASS|FAIL) '
   if [ "$stage" = learning ]; then rows='^((PASS|FAIL) learning M[1-6](: |$)|OBSERVED learning )'; fi
+  if [ "$stage" = skills ]; then rows='^((PASS|FAIL) skills |OBSERVED skills )'; fi
   shift
   "$@" > "$T/items" 2>/dev/null || rc=$?
   if ! grep -E "$rows" "$T/items" >> "$OUT"; then
@@ -184,6 +195,7 @@ free_port() { python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0)
 MODEL_ARGS=(--port-file "$T/model.port" --log "$T/model.log")
 if [ "$AGENT_TOOLS" = 1 ]; then MODEL_ARGS+=(--agent-tools); fi
 if [ "$LEARNING" = 1 ]; then MODEL_ARGS+=(--learning); fi
+if [ "$SKILLS" = 1 ]; then MODEL_ARGS+=(--skills); fi
 nohup python3 -I "$ROOT/scripts/hermes/fake_model_server.py" "${MODEL_ARGS[@]}" >/dev/null 2>&1 &
 PIDS+=($!)
 for _ in $(seq 1 50); do [ -s "$T/model.port" ] && break; sleep 0.1; done
@@ -239,6 +251,11 @@ skills:
   creation_nudge_interval: 1
 EOF
 fi
+if [ "$SKILLS" = 1 ]; then
+  cat >> "$HH/config.yaml" <<EOF
+    - hejo_t7_probe
+EOF
+fi
 cat >> "$HH/config.yaml" <<EOF
 security:
   allow_lazy_installs: false
@@ -276,6 +293,26 @@ ENVV=(env -i PATH=/usr/bin:/bin HOME="$H" HERMES_HOME="$HH" HERMES_GATEWAY_LOCK_
       HTTP_PROXY=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 ALL_PROXY=http://127.0.0.1:9 NO_PROXY=127.0.0.1,localhost
       http_proxy=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9 no_proxy=127.0.0.1,localhost)
 
+SKILLS_TOOL="$ROOT/scripts/hermes/compat_skills.py"
+# 플러그인을 임시 HERMES_HOME에 복사하고, 공개 원문 주소 상수만 가짜 공개 서버(루프백)로 바꾼다. 교체 시험에서도 같은 길을 쓴다.
+skills_plugin() {
+  rm -rf "$HH/plugins/hejo_app" &&
+    rsync -a --exclude .venv --exclude tests --exclude __pycache__ --exclude uv.lock "$ROOT/plugin/" "$HH/plugins/hejo_app/" &&
+    run_check skills python3 -I "$SKILLS_TOOL" prepare --root "$T" --plugin-root "$ROOT/plugin" --public-port "$PUBP" "$@"
+}
+if [ "$SKILLS" = 1 ]; then
+  # 가짜 토큰: 공개 원문 요청에 로그인 정보가 붙지 않는지 볼 때 환경에 있어야 한다.
+  ENVV+=(GITHUB_TOKEN=tok_example_t7_github GH_TOKEN=tok_example_t7_gh)
+  mkdir -p "$T/public"
+  nohup python3 -I "$SKILLS_TOOL" public --dir "$T/public" >/dev/null 2>&1 &
+  PIDS+=($!)
+  for _ in $(seq 1 50); do [ -s "$T/public/port" ] && break; sleep 0.1; done
+  PUBP="$(cat "$T/public/port" 2>/dev/null)"
+  [ -n "$PUBP" ] && [ "$PUBP" != 9119 ] || { note "FAIL skills 준비: 가짜 공개 서버 포트 할당 실패(임의 포트, 포트 9119 금지)"; finish 1; }
+  skills_plugin --src "$SRC" --fixtures || finish 1
+  grep -E '^PASS skills ' "$T/items" || true
+fi
+
 if [ "$VAULT" = 1 ]; then
   run_check "Vault auth" "${ENVV[@]}" "$VPY" "$ROOT/scripts/hermes/compat_vault_auth.py" "$SRC" || finish 1
   run_check "Vault recovery" "${ENVV[@]}" "$VPY" "$ROOT/scripts/hermes/compat_vault_recovery.py" "$SRC" || finish 1
@@ -303,7 +340,7 @@ if [ "$BRIDGE" = 1 ]; then
   finish "$BRIDGE_RC"
 fi
 
-if [ "$LEARNING" = 0 ] && [ "$DEVROOM" = 0 ]; then
+if [ "$LEARNING" = 0 ] && [ "$DEVROOM" = 0 ] && [ "$SKILLS" = 0 ]; then
   # 1) 옛 경로 세션(공유 게이트웨이가 뜨기 전, 옛 HEJO가 쓰던 tui_gateway 처리기로)
   LEGACY="$(cd "$H/work" && "${ENVV[@]}" "$VPY" "$ROOT/scripts/hermes/compat_continuity.py" legacy-create "$H/work" 2>"$T/legacy.err" | tail -1)" || LEGACY=""
   LEGACY_ID="$(printf '%s' "$LEGACY" | python3 -c 'import json,sys
@@ -315,7 +352,8 @@ fi
 # 2) 공유 게이트웨이(직접 띄움: launchctl을 거치지 않는다). env·nohup은 자기를 그 명령으로 바꾸므로 $!가 게이트웨이 자신이다.
 cd "$H/work" || finish 1
 "${ENVV[@]}" nohup "$HERMES_BIN" gateway run --listen "127.0.0.1:$GP" >"$T/gateway.log" 2>&1 &
-PIDS+=($!)
+GW_PID=$!
+PIDS+=("$GW_PID")
 cd "$ROOT" || finish 1
 for _ in $(seq 1 240); do
   curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$GP/api/status" 2>/dev/null | grep -q 200 && break; sleep 1
@@ -333,7 +371,8 @@ GW_PIDS="$(pgrep -f "gateway run --listen 127.0.0.1:$GP" | paste -sd, -)" &&
     fi
     sleep 2
   done ) &
-PIDS+=($!)
+NET_PID=$!
+PIDS+=("$NET_PID")
 
 # 2-1) 플러그인이 쓰는 attach argv(공개 hermes_command)가 그 게이트웨이에 붙는지 먼저 본다. 성공 출력(티켓)은 남기지 않는다.
 if "${ENVV[@]}" "$VPY" "$ROOT/scripts/hermes/check_compat.py" attach >/dev/null 2>&1; then
@@ -355,6 +394,46 @@ elif [ "$DEVROOM" = 1 ]; then
     --hermes-bin "$HERMES_BIN" --model-log "$T/model.log" || CHECK_RC=1
   grep -E '^PASS Devroom ' "$T/items" || true
   grep -E '^OBSERVED Devroom ' "$T/items" | tee -a "$OUT" || true
+elif [ "$SKILLS" = 1 ]; then
+  skills_run() {
+    run_check skills "${ENVV[@]}" "$VPY" -I "$SKILLS_TOOL" run --phase "$1" --root "$T" --src "$SRC" --hermes-bin "$HERMES_BIN" \
+      --base "http://127.0.0.1:$GP" --username hejo --password-file "$T/pw" --plugin-root "$ROOT/plugin" || CHECK_RC=1
+    grep -E '^(PASS|OBSERVED) skills ' "$T/items" || true
+  }
+  skills_run main
+  note "INFO skills 앱이 하는 판단(설치 사전 확인·완료 판정, 키 3~5단계)은 같은 규칙을 시험 도우미로 옮겨 적어 요청 0번을 보인 것이다. 앱 코드의 시험(T3)을 대신하지 않는다"
+  note "INFO skills 공식 스킬(복제본 안의 자료)만 설치했다. 외부 출처 설치는 네트워크를 막아 확인하지 않았다(T9)"
+  # 플러그인 교체(install.sh와 같은 방식: 폴더를 지우고 새로 복사)와 게이트웨이 재시작 뒤에도 스킬과 설명이 남는지 본다.
+  kill "$NET_PID" "$GW_PID" 2>/dev/null
+  for _ in $(seq 1 60); do kill -0 "$GW_PID" 2>/dev/null || break; sleep 0.5; done
+  kill -9 "$GW_PID" 2>/dev/null
+  pkill -f "gateway run --listen 127.0.0.1:$GP" 2>/dev/null
+  if ! skills_plugin; then
+    CHECK_RC=1
+  else
+    cd "$H/work" || finish 1
+    "${ENVV[@]}" nohup "$HERMES_BIN" gateway run --listen "127.0.0.1:$GP" >>"$T/gateway.log" 2>&1 &
+    GW_PID=$!
+    PIDS+=("$GW_PID")
+    cd "$ROOT" || finish 1
+    for _ in $(seq 1 240); do
+      curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$GP/api/status" 2>/dev/null | grep -q 200 && break; sleep 1
+    done
+    if GW_PIDS="$(pgrep -f "gateway run --listen 127.0.0.1:$GP" | paste -sd, -)" && [ -n "$GW_PIDS" ]; then
+      note "PASS skills 플러그인 교체 뒤 게이트웨이 재기동"
+      ( while :; do
+          if ! lsof -nP -a -p "$GW_PIDS" -i 2>/dev/null | awk 'NR>1{print $9}' >> "$T/net.log"; then
+            touch "$T/net.failed"
+            break
+          fi
+          sleep 2
+        done ) &
+      PIDS+=($!)
+      skills_run replaced
+    else
+      note "FAIL skills 플러그인 교체 뒤 게이트웨이 재기동: 프로세스 조회 실패"; CHECK_RC=1
+    fi
+  fi
 else
   # 3) 세션 연속성: 옛 경로 세션을 새 경로가 이어 쓴다(AC-05)
   if [ -n "$LEGACY_ID" ]; then

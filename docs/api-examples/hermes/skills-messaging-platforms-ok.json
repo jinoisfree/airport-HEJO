@@ -1,0 +1,26 @@
+{
+  "method": "GET",
+  "path": "/api/messaging/platforms",
+  "request": {
+    "headers": {
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Accept": "application/json"
+    },
+    "query": {
+      "profile": "atlas"
+    }
+  },
+  "status": 200,
+  "response": {
+    "platforms": [
+      {
+        "id": "telegram",
+        "env_vars": [
+          {
+            "key": "TELEGRAM_BOT_TOKEN"
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -39,7 +39,7 @@ let package = Package(
             name: "HejoApp",
             dependencies: ["StudioIPC", .product(name: "HejoCore", package: "HejoCore")],
             exclude: ["Studio/Isolation", "Studio/Shared/Helper", "Studio/Shared/IPC"],
-            resources: [.copy("Resources/Pet")],
+            resources: [.copy("Resources/Pet"), .copy("Resources/Skills")],
             swiftSettings: [.swiftLanguageMode(.v6)]
         ),
         .testTarget(

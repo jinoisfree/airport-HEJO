@@ -1,0 +1,27 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/skills/explain",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "identifier": "skills-sh/example/skills/meeting-notes",
+      "name": "meeting-notes",
+      "generate": true,
+      "skill_md": "# Meeting notes"
+    }
+  },
+  "status": 400,
+  "response": {
+    "error": {
+      "code": "invalid_request",
+      "message": "알 수 없는 필드입니다: skill_md",
+      "details": {
+        "field": "skill_md"
+      }
+    }
+  }
+}

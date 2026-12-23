@@ -1,0 +1,30 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/skills/explain",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "identifier": "skills-sh/example/skills/meeting-notes",
+      "name": "meeting-notes",
+      "generate": true
+    }
+  },
+  "status": 200,
+  "response": {
+    "explanation": {
+      "title": "회의 내용 정리하기",
+      "does": "회의에서 나온 말을 짧게 정리해요.",
+      "uses": [
+        "회의가 끝나고 할 일을 모을 때"
+      ],
+      "say": "이 회의 내용 정리해 줘",
+      "needs": "따로 준비할 것은 없어요."
+    },
+    "origin": "ai",
+    "reason": null
+  }
+}

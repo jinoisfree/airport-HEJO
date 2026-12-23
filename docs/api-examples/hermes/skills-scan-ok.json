@@ -1,0 +1,33 @@
+{
+  "method": "GET",
+  "path": "/api/skills/hub/scan",
+  "request": {
+    "headers": {
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Accept": "application/json"
+    },
+    "query": {
+      "identifier": "official/finance/stocks",
+      "profile": "atlas"
+    }
+  },
+  "status": 200,
+  "response": {
+    "name": "stocks",
+    "identifier": "official/finance/stocks",
+    "source": "official",
+    "trust_level": "builtin",
+    "verdict": "safe",
+    "summary": "No findings",
+    "policy": "allow",
+    "policy_reason": "Allowed (builtin source, safe verdict)",
+    "findings": [],
+    "severity_counts": {
+      "critical": 0,
+      "high": 0,
+      "medium": 0,
+      "low": 0
+    },
+    "tier1": null
+  }
+}

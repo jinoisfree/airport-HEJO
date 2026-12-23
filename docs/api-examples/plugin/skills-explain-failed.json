@@ -1,0 +1,23 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/skills/explain",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "identifier": "skills-sh/example/skills/meeting-notes",
+      "name": "meeting-notes",
+      "generate": true
+    }
+  },
+  "status": 502,
+  "response": {
+    "error": {
+      "code": "hermes_error",
+      "message": "쉬운 설명을 만들지 못했습니다."
+    }
+  }
+}

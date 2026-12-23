@@ -1,0 +1,17 @@
+{
+  "method": "GET",
+  "path": "/api/skills/hub/official",
+  "request": {
+    "headers": {
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Accept": "application/json"
+    },
+    "query": {
+      "profile": "atlas"
+    }
+  },
+  "status": 404,
+  "response": {
+    "detail": "Not Found"
+  }
+}
