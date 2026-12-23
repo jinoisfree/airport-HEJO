@@ -21,7 +21,8 @@
     "reasoning": "none",
     "approvals": {
       "mode": "manual",
-      "timeout": 600
+      "timeout": 600,
+      "question_timeout": 90
     },
     "toolsets": [
       {

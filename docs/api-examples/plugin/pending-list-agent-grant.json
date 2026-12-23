@@ -1,0 +1,46 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/pending",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1"
+    },
+    "query": {
+      "topic_id": "topic_example_1",
+      "kind": "approval"
+    }
+  },
+  "status": 200,
+  "response": {
+    "items": [
+      {
+        "id": "pnd_example_1",
+        "kind": "approval",
+        "state": "pending",
+        "project_id": "proj_example_1",
+        "topic_id": "topic_example_1",
+        "flight_code": "HJ106",
+        "profile": "atlas",
+        "delivery_id": "dlv_example_4",
+        "tool_name": "mcp_example_notes_delete_page",
+        "command": "MCP tool 'delete_page' on UNTRUSTED server 'example-notes' wants to run. This tool is write-capable (no readOnlyHint=true annotation) and may modify external state.\n\nArguments:\n{\n  \"page_id\": \"page_example_1\"\n}",
+        "description": "Server 'example-notes' is configured 'trust: untrusted'. Approve to run 'delete_page' once, for this session, or always, or deny to block it.",
+        "pattern_key": "Server 'example-notes' is configured 'trust: untrusted'. Approve to run 'delete_page' once, for this session, or always, or deny to block it.",
+        "choices": [
+          "allow_once",
+          "allow_always_topic",
+          "deny"
+        ],
+        "created_at": "2026-01-01T00:05:00Z",
+        "agent_grant": {
+          "server": "example-notes",
+          "tool": "delete_page"
+        }
+      }
+    ],
+    "count": 1,
+    "truncated": false,
+    "card_topics": []
+  }
+}

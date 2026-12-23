@@ -1,0 +1,25 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/pending/pnd_example_1/respond",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "choice": "allow_always_topic",
+      "scope": "agent"
+    }
+  },
+  "status": 400,
+  "response": {
+    "error": {
+      "code": "invalid_request",
+      "message": "이 요청은 직원 단위로 허용할 수 없습니다.",
+      "details": {
+        "field": "scope"
+      }
+    }
+  }
+}
