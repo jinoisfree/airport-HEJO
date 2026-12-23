@@ -46,12 +46,14 @@ struct ControlRoomLayoutTests {
         let project = try #require(model.projects.items.first)
         let row = ViewProbe.fittingHeight(of: GateBox(project: project, position: 1, isCurrent: false, isPinned: false),
                                           width: TerminalColumnLayout.gatesWidth)
+        #expect(row == 72)
         #expect(column - shown >= row, "남은 높이(\(column - shown))에 게이트 상자(\(row))가 한 줄 이상 들어간다")
     }
 
     /// GATES 열을 고정 크기로 그렸을 때 스크롤 영역(프로젝트 목록)의 위쪽 y(위에서부터).
     private func listTop<V: View>(_ view: V, height: CGFloat) throws -> CGFloat {
         let root = AnyView(view.frame(width: TerminalColumnLayout.gatesWidth, height: height)
+            .environment(\.agentPhotoStore, AgentPhotoStore(keys: GatePhotoKeys()))
             .environment(\.palette, TerminalPalette.make(isDark: true)).environment(\.hejoReduceMotion, true))
         let hosting = NSHostingView(rootView: root)
         hosting.frame = NSRect(x: 0, y: 0, width: TerminalColumnLayout.gatesWidth, height: height)
