@@ -6,7 +6,7 @@ import Testing
 
 @testable import HejoApp
 
-@Suite(.serialized, .skillWindow) @MainActor struct SkillInputFieldTests {
+@Suite(.serialized, .oneWindow) @MainActor struct SkillInputFieldTests {
     // MARK: 편집
 
     // ⌘V·⌘A·⌘C·⌘X·⌘Z·⇧⌘Z (한 줄, 여러 줄)

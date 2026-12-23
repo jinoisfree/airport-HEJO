@@ -29,7 +29,6 @@ struct CenterView: View {
     }
 
     private func header(_ project: Project) -> some View {
-        let isControlRoom = project.kind == .head
         let line = Self.headerLine(project)
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
@@ -40,18 +39,7 @@ struct CenterView: View {
                     .background(palette.accent, in: RoundedRectangle(cornerRadius: 5))
                 Text(project.name).font(.system(size: 17, weight: .semibold)).lineLimit(1)
                 Spacer(minLength: 0)
-                if isControlRoom {
-                    Button { model.openHeadMemory() } label: {
-                        Label("관제 기록부", systemImage: "books.vertical").font(.system(size: 12, weight: .medium))
-                            .padding(.horizontal, 10).frame(height: 26)
-                            .overlay(Capsule().strokeBorder(palette.line, lineWidth: 1))
-                    }
-                    .buttonStyle(.hejo)
-                    .help("헤드가 정리한 기억을 보고 고쳐요")
-                    .accessibilityIdentifier("controlRoom.memory")
-                } else {
-                    CustomerChannelChip(project: project, model: model).fixedSize()
-                }
+                if project.kind != .head { CustomerChannelChip(project: project, model: model).fixedSize() }
             }
             if !line.isEmpty {
                 Text(line).font(.system(size: 12)).foregroundStyle(palette.dim).lineLimit(1).padding(.leading, 46)

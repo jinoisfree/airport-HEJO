@@ -335,6 +335,12 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
     public var route: MessageRoute?
     /// 헤드의 답에 붙는 위임 줄(V7.7). 그 밖의 메시지와 키가 없는 옛 응답은 `nil`.
     public var delegations: [DelegationLink]?
+    /// 후속 전달의 직원 답이면 `true`(계약 5절 `follow_up`). 실패해도 '다시 시도'를 보이지 않는다. 키가 없으면 `false`.
+    public var followUp: Bool
+    /// 음성대화로 보낸 글과 그 답의 표시. 그 밖의 메시지는 `nil`.
+    public var voice: MessageVoice?
+    /// 그 답에서 저장된 아티팩트(답에 나온 순서). 없거나 키가 없는 옛 응답은 `nil`.
+    public var artifacts: [MessageArtifact]?
     public var rating: AnswerRating? {
         didSet { ratingProvided = true }
     }
@@ -348,7 +354,8 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
         error: ItemError? = nil, createdAt: String, completedAt: String? = nil,
         activities: [Activity] = [], activitiesTruncated: Bool = false,
         card: CustomerCard? = nil, attachments: [Attachment]? = nil,
-        route: MessageRoute? = nil, delegations: [DelegationLink]? = nil, rating: AnswerRating? = nil
+        route: MessageRoute? = nil, delegations: [DelegationLink]? = nil, followUp: Bool = false,
+        rating: AnswerRating? = nil, voice: MessageVoice? = nil, artifacts: [MessageArtifact]? = nil
     ) {
         self.id = id
         self.topicID = topicID
@@ -369,13 +376,16 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
         self.attachments = attachments
         self.route = route
         self.delegations = delegations
+        self.followUp = followUp
+        self.voice = voice
+        self.artifacts = artifacts
         self.rating = rating
         self.ratingProvided = rating != nil
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, seq, text, state, recipients, cleared, error, activities, card, attachments, route, delegations
-        case rating
+        case id, seq, text, state, recipients, cleared, error, activities, card, attachments, route, delegations, voice
+        case rating, artifacts
         case topicID = "topic_id"
         case authorKind = "author_kind"
         case authorProfile = "author_profile"
@@ -383,6 +393,7 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
         case createdAt = "created_at"
         case completedAt = "completed_at"
         case activitiesTruncated = "activities_truncated"
+        case followUp = "follow_up"
     }
 
     /// `activities`·`activities_truncated` 키가 없는 응답(이전 서버)도 `[]`/`false`로 읽는다.
@@ -408,6 +419,9 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
         attachments = try c.decodeIfPresent([Attachment].self, forKey: .attachments)
         route = try c.decodeIfPresent(MessageRoute.self, forKey: .route)
         delegations = try c.decodeIfPresent([DelegationLink].self, forKey: .delegations)
+        followUp = try c.decodeIfPresent(Bool.self, forKey: .followUp) ?? false
+        voice = try c.decodeIfPresent(MessageVoice.self, forKey: .voice)
+        artifacts = try c.decodeIfPresent([MessageArtifact].self, forKey: .artifacts)
         rating = try c.decodeIfPresent(AnswerRating.self, forKey: .rating)
         ratingProvided = c.contains(.rating)
     }
@@ -435,9 +449,15 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
         }
         // 연결된 글이 아니면 키를 내지 않는다(계약 5절: `null`로 보내지 않는다).
         try c.encodeIfPresent(route, forKey: .route)
+        try c.encodeIfPresent(voice, forKey: .voice)
         if ratingProvided { try c.encode(rating, forKey: .rating) }
         if let delegations, !delegations.isEmpty {
             try c.encode(delegations, forKey: .delegations)
+        }
+        // 후속 답이 아니면 키를 내지 않는다(계약 5절: `false`·`null`로 보내지 않는다).
+        if followUp { try c.encode(true, forKey: .followUp) }
+        if let artifacts, !artifacts.isEmpty {
+            try c.encode(artifacts, forKey: .artifacts)
         }
     }
 }

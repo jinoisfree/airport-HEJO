@@ -13,6 +13,8 @@ protocol StudioSessionClient: Sendable {
     func compact(requestID: String, job: StudioDevJob) async throws -> StudioDevJob
     func control(_ command: StudioJobControl, requestID: String, job: StudioDevJob) async throws -> StudioDevJob
     func deletionConnectionID() async -> UUID?
+    /// 작업에 이어진 일반 대화를 지워도 남는 고정 아티팩트 안내. 없으면 `nil`.
+    func keptArtifactsText(topicID: String) async -> String?
     func delete(requestID: String, job: StudioDevJob, connectionID: UUID?) async throws
     /// 요구 사항으로 선언해야 `any StudioSessionClient`에서도 구현체의 값이 쓰인다(기본 구현은 아래 확장).
     func catalog(developer: String) async throws -> [StudioDevModel]
@@ -76,6 +78,7 @@ protocol StudioExecutionClient: Sendable {
 
 extension StudioSessionClient {
     func deletionConnectionID() async -> UUID? { nil }
+    func keptArtifactsText(topicID: String) async -> String? { nil }
     func delete(requestID: String, job: StudioDevJob, connectionID: UUID?) async throws {
         throw HejoError.unexpected("이 연결에서는 주제를 삭제할 수 없습니다.")
     }
@@ -196,6 +199,9 @@ struct StudioPushConsent: Equatable, Sendable {
 struct ServerStudioSessionClient: StudioSessionClient {
     let server: PluginClient
     func deletionConnectionID() async -> UUID? { server.connectionID }
+    func keptArtifactsText(topicID: String) async -> String? {
+        await TerminalModel.keptArtifactsText([ArtifactQuery(topicIDs: [topicID], scope: .pinned)], plugin: server)
+    }
     func delete(requestID: String, job: StudioDevJob, connectionID: UUID?) async throws {
         guard server.connectionID == connectionID else { throw HejoError.unexpected("서버 연결이 바뀌었습니다.") }
         _ = try await server.deleteStudioJob(requestID: requestID, jobID: job.jobID, revision: job.revision)

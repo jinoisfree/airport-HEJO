@@ -3,7 +3,7 @@ import Foundation
 extension SettingsTab {
     var menuTitle: String {
         switch self {
-        case .chat, .notifications, .projects, .controlRoom, .vault: title
+        case .chat, .notifications, .projects, .controlRoom, .headMemory, .vault: title
         case .pet: "데스크톱 펫"
         case .agents, .safety: "에이전트 관리"
         case .general: "실행 및 화면"
@@ -17,7 +17,7 @@ enum SettingsSearch {
     static let groups: [(title: String, tabs: [SettingsTab])] = [
         ("사용 환경", [.chat, .notifications, .pet]),
         // 금고는 에이전트 관리(안전 포함) 바로 아래에 둔다.
-        ("업무 관리", [.agents, .vault, .controlRoom, .projects]),
+        ("업무 관리", [.agents, .vault, .controlRoom, .headMemory, .projects]),
         ("앱 및 연결", [.general, .connection, .about])
     ]
 
@@ -98,6 +98,7 @@ enum SettingsSearch {
         // '헤드'·'관제탑'처럼 기존 항목과 겹치는 넓은 말은 넣지 않는다.
         case .headProactive: ["먼저 말 걸기", "조용한 시간", "조용히 할 시간", "방해 금지", "알림 한도", "하루 한도", "하루 최대 횟수", "챙길 일", "능동"]
         case .ratingFeedback: ["답 평가 전달", "피드백"]
+        case .headVoice: ["음성 통화", "목소리", "말투", "가벼운 모델", "먼저 인사하기", "통화 이어가기", "자동 끊기", "보이스", "GPT-Live"]
         }
     }
 }

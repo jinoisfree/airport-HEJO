@@ -67,9 +67,9 @@ import Testing
     }
 
     // 이륙 3개가 연달아 오면 펫 스냅샷의 이륙이 도착 순서대로 세 번 서로 다르게 바뀌어 알림이 3번 나온다. 재생은 늘지 않는다.
-    // 알림 하나의 시간은 짧게 줄여 결정적으로 본다(고정 대기 없이 바뀌는 것을 기다린다).
+    // 알림 하나의 시간은 줄이되 전체 시험으로 메인 스레드가 밀려도 놓치지 않을 만큼 둔다(고정 대기 없이 바뀌는 것을 기다린다).
     @Test func backToBackTakeoffsEachGetTheirTurn() async {
-        let h = await RunwayHarness.make(configure: { $0.takeoffNoticeDuration = .milliseconds(300) })
+        let h = await RunwayHarness.make(configure: { $0.takeoffNoticeDuration = .seconds(3) })
         defer { h.terminal.cleanup() }
         #expect(TerminalModel.takeoffNoticeDuration == .seconds(10))
         let model = h.model

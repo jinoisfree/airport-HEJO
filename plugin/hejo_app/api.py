@@ -22,6 +22,8 @@ from fastapi.routing import APIRoute
 from starlette.background import BackgroundTask
 
 from . import agent_photo, errors, ratings, runtime
+from . import machines
+from .artifacts import api as artifacts_api
 from .runner import HermesError, HermesUnavailable
 from .store import StoreError
 
@@ -40,8 +42,13 @@ class HejoRoute(APIRoute):
                                           secure_input_picture, secure_input_screen, cancel_secure_input,
                                           agent_photo_request, finance, vault, recall_action, get_claude_memory, put_claude_memory,
                                           discover_claude_memory, list_claude_items, get_claude_item, read_attachment_image,
+                                          get_machines,
                                           get_head_skills, get_head_usage, list_messages, put_rating, get_rating_summary,
-                                          get_rating_feedback, put_rating_feedback, skill_requirements, skill_explain)
+                                          get_rating_feedback, put_rating_feedback, skill_requirements, skill_explain,
+                                          get_head_voice, put_head_voice, delete_head_voice,
+                                          list_artifacts, batch_artifacts, create_artifact_collection, rename_artifact_collection,
+                                          delete_artifact_collection, get_artifact, patch_artifact,
+                                          add_artifact_version, get_artifact_version, get_artifact_file)
             try:
                 response = await original(request)
             except errors.ApiError as exc:
@@ -1019,6 +1026,13 @@ async def put_workspace_settings(request: Request) -> Response:
     return _ok(_svc().put_workspace_settings(await _body(request)))
 
 
+# -- 작업을 맡길 컴퓨터(계약 6절) -------------------------------------------------------------------------------------
+@router.get("/machines", include_in_schema=False)
+async def get_machines() -> Response:
+    home = _svc().store.path.parent.parent  # DB는 <홈>/hejo_app/hejo.db
+    return _ok(await asyncio.to_thread(machines.read, home))
+
+
 # -- 헤드 에이전트·헤드 기억·고용 템플릿(계약 6절) ---------------------------------------------------------------------------
 def _desk():
     return _svc().head_desk
@@ -1119,6 +1133,29 @@ async def get_head_proactive(request: Request) -> Response:
 @router.put("/head/proactive", include_in_schema=False)
 async def put_head_proactive(request: Request) -> Response:
     return _ok(_proactive().put(await _body(request)))
+
+
+def _voice():
+    """헤드 음성대화 설정 창구(계약 6절 **헤드 음성대화**)."""
+    from .head.voice_settings import VoiceSettings
+
+    svc = _svc()
+    return VoiceSettings(svc.head, svc.admin, svc.runner)
+
+
+@router.get("/head/voice", include_in_schema=False)
+async def get_head_voice(request: Request) -> Response:
+    return _ok(await asyncio.to_thread(_voice().get))
+
+
+@router.put("/head/voice", include_in_schema=False)
+async def put_head_voice(request: Request) -> Response:
+    return _ok(await asyncio.to_thread(_voice().put, await _body(request)))
+
+
+@router.delete("/head/voice", include_in_schema=False)
+async def delete_head_voice(request: Request) -> Response:
+    return _ok(await asyncio.to_thread(_voice().delete))
 
 
 @router.get("/head/memory", include_in_schema=False)
@@ -1303,3 +1340,54 @@ async def post_studio_jobs_push(request: Request) -> Response:
     svc = _svc()
     jobs, caller = _studio_jobs(svc), await _studio_caller(svc)
     return JSONResponse(await asyncio.to_thread(jobs.push, caller, await _body(request)), headers={"Cache-Control": "no-store"})
+
+
+# -- 아티팩트(계약 6절 **아티팩트**). 처리는 `artifacts/api.py`가 한다 --------------------------------------------------
+@router.get("/artifacts", include_in_schema=False)
+async def list_artifacts(request: Request) -> Response:
+    return await artifacts_api.list_artifacts(request, _svc())
+
+
+@router.post("/artifacts/batch", include_in_schema=False)
+async def batch_artifacts(request: Request) -> Response:
+    return await artifacts_api.batch(request, _svc())
+
+
+@router.post("/artifacts/collections", include_in_schema=False)
+async def create_artifact_collection(request: Request) -> Response:
+    return await artifacts_api.create_collection(request, _svc())
+
+
+@router.patch("/artifacts/collections/{collection_id}", include_in_schema=False)
+async def rename_artifact_collection(request: Request) -> Response:
+    return await artifacts_api.rename_collection(request, _svc())
+
+
+@router.delete("/artifacts/collections/{collection_id}", include_in_schema=False)
+async def delete_artifact_collection(request: Request) -> Response:
+    return await artifacts_api.delete_collection(request, _svc())
+
+
+@router.get("/artifacts/{artifact_id}", include_in_schema=False)
+async def get_artifact(request: Request) -> Response:
+    return await artifacts_api.get_artifact(request, _svc())
+
+
+@router.patch("/artifacts/{artifact_id}", include_in_schema=False)
+async def patch_artifact(request: Request) -> Response:
+    return await artifacts_api.patch_artifact(request, _svc())
+
+
+@router.post("/artifacts/{artifact_id}/versions", include_in_schema=False)
+async def add_artifact_version(request: Request) -> Response:
+    return await artifacts_api.add_version(request, _svc())
+
+
+@router.get("/artifacts/{artifact_id}/versions/{version}", include_in_schema=False)
+async def get_artifact_version(request: Request) -> Response:
+    return await artifacts_api.get_version(request, _svc())
+
+
+@router.get("/artifacts/{artifact_id}/versions/{version}/file", include_in_schema=False)
+async def get_artifact_file(request: Request) -> Response:
+    return await artifacts_api.get_file(request, _svc())

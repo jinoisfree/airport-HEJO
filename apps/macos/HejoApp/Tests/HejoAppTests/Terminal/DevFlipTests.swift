@@ -342,8 +342,8 @@ private struct FlipHost: View {
     return view.subviews.flatMap { composers($0) }
 }
 
-/// 창 차례(`skillWindow`)를 지킨다: 창 시험이 겹치면 다른 묶음의 마우스 누름이 유실된다.
-@Suite(.serialized, .skillWindow) @MainActor struct DevFlipCardTests {
+/// 창 차례(`oneWindow`)를 지킨다: 창 시험이 겹치면 다른 묶음의 마우스 누름이 유실된다.
+@Suite(.serialized, .oneWindow) @MainActor struct DevFlipCardTests {
     private func show(_ host: FlipHost, width: CGFloat = 400) -> NSWindow {
         NSApplication.shared.finishLaunching()
         let window = NSWindow(contentRect: NSRect(x: 80, y: 80, width: width, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
@@ -622,7 +622,7 @@ private struct FlipHost: View {
     }
 }
 
-@Suite(.serialized, .skillWindow) @MainActor struct DevChatIntegrationTests {
+@Suite(.serialized, .oneWindow) @MainActor struct DevChatIntegrationTests {
     private func pass(_ h: TerminalHarness, _ link: DevLink?, side: DevSide = .tower, archived: Bool = false) throws -> ChatBoardingPass {
         var topic = try #require(h.model.selectedTopic)
         topic.devLink = link

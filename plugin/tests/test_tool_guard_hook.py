@@ -1,7 +1,7 @@
 """먼저 말 걸기의 도구 관문 등록(계약 1.9.1절 **도구 관문**, spec REQ-B6DB-05 AC-07, T-B6DB-13).
 
 플러그인 루트(`plugin/__init__.py`)를 실제 설치와 같은 모양(대시보드 런타임 `hejo_app.runtime`과 **다른 모듈 인스턴스**)으로 불러와,
-등록된 실제 `pre_tool_call` 콜백이 그 프로필·세션·도구 이름으로 대시보드 런타임의 판정 함수를 부르는지 본다.
+등록된 실제 `pre_tool_call` 콜백이 그 프로필·세션·도구 이름으로 통로를 거쳐 대시보드 런타임의 판정 함수를 부르는지 본다.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ import pytest
 
 from hejo_app import runtime
 from hejo_app.constants import HEAD_GUARD_STATE_MODULE, HEAD_TOOLSET
+from hejo_app.tool_relay import Listener
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 ROOT_NAME = "hejo_plugin_root_under_test"
@@ -33,6 +34,14 @@ def plugin_root():
             del sys.modules[name]
 
 
+@pytest.fixture
+def body(hermes_home):
+    """HEJO 본체 쪽 통로. 등록된 훅은 이 통로로만 판정 함수에 닿는다."""
+    listener = Listener(hermes_home, runtime.RELAYED_TOOLS).start()
+    yield listener
+    listener.close()
+
+
 class HookCtx:
     """`register_hook`을 지원하는 문맥 대역. 등록된 콜백을 그대로 모은다."""
 
@@ -50,7 +59,7 @@ class OldCtx:
     profile_name = "default"
 
 
-def test_registered_callback_calls_the_guard_with_profile_session_and_tool(plugin_root, monkeypatch):
+def test_registered_callback_calls_the_guard_with_profile_session_and_tool(plugin_root, body, monkeypatch):
     seen: list[tuple] = []
     answer = {"action": "block", "message": "거부"}
     monkeypatch.setattr(runtime, "tool_guard", lambda profile, session, tool: seen.append((profile, session, tool)) or answer)
@@ -64,10 +73,10 @@ def test_registered_callback_calls_the_guard_with_profile_session_and_tool(plugi
     callback = dict(ctx.hooks)["pre_tool_call"]
     # Hermes가 넘기는 모양: 위치 인자 셋과 그 밖의 키워드 인자(문서 `pre_tool_call`)
     result = callback("terminal", {"command": "ls"}, "task_1", session_id="sess_9", tool_call_id="call_1", turn_id="turn_1")
-    assert result is answer  # 판정 결과를 그대로 돌려준다
+    assert result == answer  # 판정 결과를 그대로 돌려준다
     assert seen == [("mira", "sess_9", "terminal")]
     # 키워드로만 불려도 같다
-    assert callback(tool_name="write_file", args={}, task_id="", session_id="sess_9") is answer
+    assert callback(tool_name="write_file", args={}, task_id="", session_id="sess_9") == answer
     assert seen[-1] == ("mira", "sess_9", "write_file")
 
 
@@ -121,7 +130,7 @@ def test_empty_profile_is_not_registered(plugin_root):
     assert ctx.hooks == []
 
 
-def test_callback_never_raises(plugin_root, monkeypatch):
+def test_callback_never_raises(plugin_root, body, monkeypatch):
     ctx = HookCtx("default")
     plugin_root._register_tool_guard(ctx)
     callback = ctx.hooks[0][1]
@@ -134,7 +143,7 @@ def test_callback_never_raises(plugin_root, monkeypatch):
     assert callback() is None  # 인자가 없어도 예외를 내지 않는다
 
 
-def test_real_guard_blocks_only_the_wake_session(plugin_root):
+def test_real_guard_blocks_only_the_wake_session(plugin_root, body):
     """판정 함수를 바꾸지 않은 실제 경로: 깨우기 세션 표시가 있는 (프로필, 세션)에서만, 헤드 도구가 아닌 도구를 거부한다."""
     ctx = HookCtx("default")
     plugin_root._register_tool_guard(ctx)
@@ -158,10 +167,8 @@ def test_register_adds_the_guard_alongside_the_tools(plugin_root, monkeypatch):
     from unittest.mock import Mock
 
     adapter = sys.modules.get(ROOT_NAME + ".hejo_app.adapter") or importlib.import_module(ROOT_NAME + ".hejo_app.adapter")
-    monkeypatch.setattr(adapter, "studio_home_profile", lambda: "default")
-    monkeypatch.setattr(adapter, "device_home_profile", lambda: "default")
-    # 0.8.0의 헤드 도구는 등록할 때 프로필 홈을 읽는다(시험에서는 Hermes를 불러오지 않게 대신 준다).
-    monkeypatch.setattr(adapter, "head_home_profile", lambda: "default")
+    # 도구는 등록할 때 프로필 홈을 읽는다(시험에서는 Hermes를 불러오지 않게 대신 준다).
+    monkeypatch.setattr(adapter, "tool_home_profile", lambda: "default")
     ctx = Mock(profile_name="default")
     plugin_root.register(ctx)
     assert sorted(call.args[0] for call in ctx.register_hook.call_args_list) == [

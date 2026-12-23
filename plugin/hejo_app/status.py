@@ -105,7 +105,7 @@ def topic_status_map(store: Store, project_id: str, topic_id: str | None = None)
               AND m.topic_id IN (SELECT id FROM topics WHERE project_id = ?)
               AND m.seq = (SELECT MAX(seq) FROM messages WHERE topic_id = m.topic_id AND author_kind = 'user')
               AND EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id = m.id AND d.state = 'failed'
-                          AND COALESCE(d.error_code, '') <> 'interrupted')
+                          AND d.follow_up_of IS NULL AND COALESCE(d.error_code, '') <> 'interrupted')
             """,
             (project_id,),
         )

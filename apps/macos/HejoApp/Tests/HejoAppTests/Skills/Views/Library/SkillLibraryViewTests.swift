@@ -7,7 +7,7 @@ import Testing
 @testable import HejoApp
 
 @MainActor
-@Suite("스킬 장터 설치됨 화면", .serialized, .skillWindow)
+@Suite("스킬 장터 설치됨 화면", .serialized, .oneWindow)
 struct SkillLibraryViewTests {
     private static let size = CGSize(width: 900, height: 560)
 

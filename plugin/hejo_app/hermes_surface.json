@@ -38,7 +38,9 @@
     "device_toolset": "hejo_device"
   },
   "cli": [
-    {"name": "gateway attach --json", "argv": ["gateway", "attach", "--json"], "required": true}
+    {"name": "gateway attach --json", "argv": ["gateway", "attach", "--json"], "required": true},
+    {"name": "machines list --json", "argv": ["machines", "list", "--json"], "required": false},
+    {"name": "machines test --json", "argv": ["machines", "test", "--json"], "required": false}
   ],
   "gateway": {
     "protocol": "hermes-gateway-v1",
@@ -51,12 +53,13 @@
       {"name": "session.resume", "required": true, "sample_params": {"session_id": "local-example0000000000000001", "omit_messages": true}},
       {"name": "session.info", "required": true, "sample_params": {"session_id": "local-example0000000000000001"}},
       {"name": "session.events.since", "required": true, "sample_params": {"session_id": "local-example0000000000000001", "last_sequence": 3, "replay_epoch": "rep_example_1"}},
-      {"name": "prompt.submit", "required": true, "sample_params": {"session_id": "local-example0000000000000001", "text": "안녕하세요", "submission_id": "dlv_example_1", "attachments": [{"path": "/example/cache/images/a.png", "mime": "image/png"}]}},
+      {"name": "prompt.submit", "required": true, "sample_params": {"session_id": "local-example0000000000000001", "text": "안녕하세요", "submission_id": "dlv_example_1", "attachments": [{"path": "/example/cache/images/a.png", "mime": "image/png"}], "voice_turn": true}},
       {"name": "approval.respond", "required": true, "sample_params": {"session_id": "local-example0000000000000001", "execution_generation": 1, "prompt_id": "prm_example_1", "choice": "once"}},
       {"name": "clarify.respond", "required": true, "sample_params": {"session_id": "local-example0000000000000001", "execution_generation": 1, "prompt_id": "prm_example_2", "answer": "파랑"}},
       {"name": "config.set", "required": true, "sample_params": {"session_id": "local-example0000000000000001", "key": "verbose", "value": "all"}},
       {"name": "session.mutate", "required": true, "sample_params": {"session_id": "local-example0000000000000001", "request_id": "mut_example_1", "expected_revision": 3, "expected_generation": 2, "operation": "workspace", "payload": {"cwd": "/example/workspace-2"}}},
       {"name": "session.interrupt", "required": true, "sample_params": {"session_id": "local-example0000000000000001", "execution_generation": 1}},
+      {"name": "prompt.cancel", "required": true, "sample_params": {"session_id": "local-example0000000000000001", "admission_id": "adm_example_1"}},
       {"name": "session.steer", "required": true, "sample_params": {"session_id": "local-example0000000000000001", "execution_generation": 1, "text": "짧게 해 주세요"}},
       {"name": "image.attach_bytes", "required": true, "sample_params": {"session_id": "local-example0000000000000001", "content_base64": "iVBORw0KGgo=", "filename": "a.png"}},
       {"name": "file.attach", "required": true, "sample_params": {"session_id": "local-example0000000000000001", "name": "notes.txt", "data_url": "data:text/plain;base64,aGVsbG8="}},

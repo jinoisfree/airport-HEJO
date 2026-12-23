@@ -7,7 +7,7 @@ import Testing
 @testable import HejoApp
 
 @MainActor
-@Suite("스킬 새로 만들기·고치기·가르치기 창", .serialized, .skillWindow)
+@Suite("스킬 새로 만들기·고치기·가르치기 창", .serialized, .oneWindow)
 struct SkillEditorSheetTests {
     private static let editKind = SkillSheetState.Kind.edit(name: "pdf-tools", title: "PDF 도구", fromHub: true)
     private static let dirty = SkillMarketAction.draftChanged(id: "sheet", dirty: true)

@@ -31,6 +31,7 @@ extension TerminalModel {
         presentation.onHide = { [weak self] in
             self?.presentation.cancelSwitch()
             self?.presentation.invalidateLoad()
+            self?.voiceCall.terminalClosed()
         }
     }
 

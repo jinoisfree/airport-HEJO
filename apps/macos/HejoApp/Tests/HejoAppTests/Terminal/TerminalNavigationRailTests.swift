@@ -14,7 +14,7 @@ struct TerminalNavigationRailTests {
     @Test func hostedButtonsExposeSelectionAndAcceptKeyboardInput() throws {
         typealias Item = TerminalNavigationRail.Item
         let items: [(Item, String, String)] = [
-            (.chat, "nav.chat", "채팅"), (.finance, "nav.finance", "가계부"),
+            (.chat, "nav.chat", "채팅"), (.artifacts, "nav.artifacts", "아티팩트"), (.finance, "nav.finance", "가계부"),
             (.skills, "nav.skills", "스킬 장터"), (.settings, "nav.settings", "설정")
         ]
         for dark in [false, true] {
@@ -24,7 +24,7 @@ struct TerminalNavigationRailTests {
                 let rail = TerminalNavigationRail(selection: selection) { actions.append($0) }
                 let host = ViewProbe.host(rail.frame(height: 600), width: 64, dark: dark)
                 let controls = buttons(in: host)
-                #expect(controls.count == 4)
+                #expect(controls.count == 5)
                 for (item, identifier, name) in items {
                     let button = try #require(controls.first { $0.accessibilityIdentifier() == identifier })
                     #expect(button.toolTip == name)
@@ -37,14 +37,14 @@ struct TerminalNavigationRailTests {
                     #expect(frame.size == CGSize(width: 36, height: 36))
                     #expect(frame.minX == 10)
                     #expect(host.bounds.width - frame.maxX == 18)
-                    #expect(item == .settings ? frame.maxY == 600 : frame.maxY <= 124)
+                    #expect(item == .settings ? frame.maxY == 600 : frame.maxY <= 168)
                     #expect(button.acceptsFirstResponder)
                     let space = try #require(NSEvent.keyEvent(
                         with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
                         context: nil, characters: " ", charactersIgnoringModifiers: " ", isARepeat: false, keyCode: 49))
                     button.keyDown(with: space)
                 }
-                #expect(actions == [.chat, .finance, .skills, .settings])
+                #expect(actions == [.chat, .artifacts, .finance, .skills, .settings])
             }
         }
     }

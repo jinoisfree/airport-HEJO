@@ -46,6 +46,8 @@ enum ExpectedFailure {
     case answeredAsValue
     /// 닫힌 분류 표에 없는 코드(V7.5 헤드 등): 409는 `.conflict(.other, _)`, 그 밖은 `.http(status:_, _)`로 읽히고 코드가 그대로 남는다.
     case code(Int, String)
+    /// 통화 세션 502 중 ChatGPT 한도 초과(429 표시).
+    case voiceQuota
 
     func matches(_ error: HejoError) -> Bool {
         switch (self, error) {
@@ -58,6 +60,7 @@ enum ExpectedFailure {
              (.hermesError, .hermesError),
              (.pluginNotEnabled, .pluginNotEnabled), (.noAuthProviders, .noAuthProviders):
             return true
+        case (.voiceQuota, let failure): return VoiceSessionGate.block(for: failure) == .quota
         case (.studioUnavailable, .http(status: 503, let detail)): return detail.code == "studio_unavailable"
         case (.studioNotFound, .http(status: 404, let detail)): return detail.code == "not_found"
         case (.conflict(let a), .conflict(let b, _)): return a == b
@@ -221,7 +224,91 @@ private func readPhotoExample(_ client: PluginClient, profile: String) async thr
 }
 
 /// `plugin/` 안의 HTTP 예시. 이벤트와 `events.sse`는 아래 별도 시험이 다룬다.
-let pluginCases: [String: ExampleCase] = [
+let pluginCases: [String: ExampleCase] = baseCases.merging(artifactCases) { base, _ in base }
+
+/// 아티팩트(계약 6절 **아티팩트**) 예시 30개.
+private let artifactCases: [String: ExampleCase] = [
+    "artifacts-list-ok.json": .plugin { .model(try await $0.artifacts()) },
+    "artifacts-list-search.json": .plugin { .model(try await $0.artifacts(ArtifactQuery(search: " 권합 ", profiles: ["atlas"]))) },
+    // 모르는 정렬은 타입 있는 인자로 만들 수 없다.
+    "artifacts-list-invalid.json": .plugin(.invalidRequest) {
+        .model(try await $0.core.getJSON(ArtifactPage.self, path: "/artifacts", query: [("sort", "size")]))
+    },
+    "artifacts-get-ok.json": .plugin { .model(try await $0.artifact(id: "art_example_2")) },
+    "artifacts-get-file.json": .plugin { .model(try await $0.artifact(id: "art_example_3")) },
+    "artifacts-get-not-found.json": .plugin(.code(404, "artifact_not_found")) { .model(try await $0.artifact(id: "art_missing")) },
+    "artifacts-patch-ok.json": .plugin { .model(try await $0.updateArtifact(id: "art_example_2", title: "경쟁 분석 요약")) },
+    "artifacts-patch-daily.json": .plugin { .model(try await $0.updateArtifact(id: "art_example_1", daily: true)) },
+    "artifacts-patch-invalid.json": .plugin(.invalidRequest) { .model(try await $0.updateArtifact(id: "art_example_1")) },
+    "artifacts-version-get-ok.json": .plugin { .model(try await $0.artifactContent(id: "art_example_2", version: 1)) },
+    "artifacts-version-get-file.json": .plugin { .model(try await $0.artifactContent(id: "art_example_3", version: 1)) },
+    "artifacts-version-not-found.json": .plugin(.code(404, "artifact_version_not_found")) {
+        .model(try await $0.artifactContent(id: "art_example_1", version: 9))
+    },
+    "artifacts-version-add-ok.json": .plugin {
+        .model(try await $0.addArtifactVersion(id: "art_example_1", baseVersion: 1, edit: .content("사이트,단 수\n가게 A,2단\n가게 B,3단")))
+    },
+    "artifacts-version-revert-ok.json": .plugin {
+        .model(try await $0.addArtifactVersion(id: "art_example_2", baseVersion: 2, edit: .revert(to: 1)))
+    },
+    "artifacts-version-conflict.json": .plugin(.code(409, "artifact_version_conflict")) {
+        .model(try await $0.addArtifactVersion(id: "art_example_2", baseVersion: 1, edit: .content("# 다른 내용")))
+    },
+    "artifacts-version-busy.json": .plugin(.code(409, "artifact_busy")) {
+        .model(try await $0.addArtifactVersion(id: "art_example_1", baseVersion: 1, edit: .content("사이트,단 수\n가게 A,2단\n가게 B,3단")))
+    },
+    "artifacts-file-ok.json": .plugin {
+        let (file, data) = try await $0.artifactFile(id: "art_example_3", version: 1)
+        #expect(data == Data("name,value\r\na,1\r\nb,2\r\n".utf8))
+        return .model(["name": .string(file.name), "mime": .string(file.mime), "size": .number(Double(file.size)),
+                       "data_base64": .string(data.base64EncodedString())] as [String: JSONValue])
+    },
+    "artifacts-file-invalid.json": .plugin(.invalidRequest) {
+        _ = try await $0.artifactFile(id: "art_example_1", version: 1)
+        return .verified
+    },
+    "artifacts-batch-ok.json": .plugin {
+        .model(["ids": try await $0.batchArtifacts(.pin, ids: ["art_example_1", "art_example_3", "art_missing"])])
+    },
+    "artifacts-batch-invalid.json": .plugin(.invalidRequest) {
+        .model(["ids": try await $0.batchArtifacts(.collect, ids: ["art_example_1"])])
+    },
+    "artifacts-collection-create-ok.json": .plugin { .model(try await $0.createArtifactCollection(name: "여행")) },
+    "artifacts-collection-create-invalid.json": .plugin(.invalidRequest) { .model(try await $0.createArtifactCollection(name: "  ")) },
+    "artifacts-collection-patch-ok.json": .plugin {
+        .model(try await $0.renameArtifactCollection(id: "acol_example_1", name: "제안서"))
+    },
+    "artifacts-collection-patch-not-found.json": .plugin(.code(404, "collection_not_found")) {
+        .model(try await $0.renameArtifactCollection(id: "acol_missing", name: "제안서"))
+    },
+    "artifacts-collection-delete-ok.json": .plugin { .model(try await $0.deleteArtifactCollection(id: "acol_example_1")) },
+    "artifacts-collection-delete-not-found.json": .plugin(.code(404, "collection_not_found")) {
+        .model(try await $0.deleteArtifactCollection(id: "acol_missing"))
+    },
+    "messages-list-artifacts.json": .plugin {
+        let page = try await $0.messages(topicID: "topic_example_5", limit: 3)
+        #expect(page.items.map { $0.artifacts?.map(\.slug) } == [nil, ["layout-table"], nil])
+        return .model(page)
+    },
+    "messages-send-artifact-revise.json": .plugin {
+        .model(try await $0.sendMessage(
+            topicID: "topic_example_5", text: "이 부분을 더 짧게 써줘", to: ["mira"],
+            artifactContext: .revise(artifactID: "art_example_2", version: 2, quote: "2단 레이아웃을 권합니다.")))
+    },
+    "messages-send-artifact-unavailable.json": .plugin(.code(409, "artifact_unavailable")) {
+        .model(try await $0.sendMessage(
+            topicID: "topic_example_5", text: "다시 써줘", artifactContext: .revise(artifactID: "art_example_2", version: 2, quote: nil)))
+    },
+    "topics-start-artifact-create.json": .plugin { client in
+        .model(try await rejectedAsHejoError {
+            try await client.startTopic(
+                projectID: "proj_example_3",
+                text: "다음 주 블로그 연재에 쓸 글감 다섯 개를 골라서 각각 한 줄 요약과 참고 자료까지 정리해줘", artifactContext: .create)
+        })
+    },
+]
+
+private let baseCases: [String: ExampleCase] = [
     "device-poll.json": .plugin {
         .model(try await $0.pollDevice(channel: String(repeating: "a", count: 64), profiles: ["atlas"], workspace: "auto"))
     },
@@ -1103,6 +1190,12 @@ let pluginCases: [String: ExampleCase] = [
     "workspace-settings-get-db-unavailable.json": .plugin(.databaseUnavailable) {
         .model(try await $0.workspaceSettings())
     },
+    "machines-ok.json": .plugin {
+        let list = try await $0.machines()
+        #expect(list.items.map(\.reachable) == [true, nil], "machines-ok: 확인하지 못한 컴퓨터는 null")
+        return .model(list)
+    },
+    "machines-db-unavailable.json": .plugin(.databaseUnavailable) { .model(try await $0.machines()) },
     "workspace-settings-put-ok.json": .plugin { .model(try await $0.updateWorkspaceSettings(root: "~/Projects")) },
     "workspace-settings-put-format-guide.json": .plugin { .model(try await $0.updateFormatGuide(false)) },
     // 불리언이 아닌 값은 타입 있는 인자로는 만들 수 없어 내부 원시 호출로 보낸다(예시 본문 {"format_guide": "no"}).
@@ -1325,6 +1418,32 @@ let pluginCases: [String: ExampleCase] = [
         return .model(settings)
     },
     "head-proactive-get-db-unavailable.json": .plugin(.databaseUnavailable) { .model(try await $0.headProactive()) },
+    "head-voice-get-ok.json": .plugin {
+        let voice = try await $0.headVoice()
+        #expect(!voice.ready && voice.auth == "auto" && voice.model == nil, "head-voice-get-ok: 켜지 않은 상태")
+        return .model(voice)
+    },
+    "head-voice-get-not-assigned.json": .plugin(.code(409, "head_not_assigned")) { .model(try await $0.headVoice()) },
+    "head-voice-put-ok.json": .plugin {
+        let voice = try await $0.setHeadVoice(HeadVoiceChange(
+            model: .set(ModelRef(provider: "example-provider", id: "model-example-fast")), voice: "maple",
+            instructions: "편하고 짧게 말해 주세요."))
+        #expect(voice.ready && voice.restorable, "head-voice-put-ok")
+        return .model(voice)
+    },
+    "head-voice-put-invalid.json": .plugin(.invalidRequest) { .model(try await $0.setHeadVoice(HeadVoiceChange(voice: "unknown"))) },
+    "head-voice-delete-ok.json": .plugin { .model(try await $0.resetHeadVoice()) },
+    "head-voice-delete-db-unavailable.json": .plugin(.databaseUnavailable) { .model(try await $0.resetHeadVoice()) },
+    "messages-send-voice.json": .plugin {
+        let sent = try await $0.sendMessage(
+            topicID: "topic_example_voice", text: "오늘 뭐부터 하면 좋을까?", to: ["default"], clientMessageID: "voice-example-1",
+            voice: VoiceSend(route: .fast, context: "사용자: 좋은 아침\n음성: 좋은 아침이에요."))
+        #expect(sent.message.voice?.route == .fast, "messages-send-voice")
+        return .model(sent)
+    },
+    "messages-send-voice-invalid.json": .plugin(.invalidRequest) {
+        .model(try await $0.sendMessage(topicID: "topic_example_1", text: "안녕", voice: VoiceSend(route: .fast)))
+    },
     "head-proactive-put-ok.json": .plugin {
         let settings = try await $0.updateHeadProactive(revision: 0, dailyLimit: 5, quietStart: "23:00", quietEnd: "07:30")
         #expect(settings.revision == 1 && settings.quietStart == "23:00" && settings.quietEnd == "07:30", "head-proactive-put-ok")
@@ -1563,7 +1682,7 @@ let pluginCases: [String: ExampleCase] = [
     },
 ]
 
-/// `hermes/` 안에서 HermesClient·PluginClient·SkillHubClient가 호출하는 예시(27개: 이 표 25(스킬 장터 14 포함) + 아래 특수 2).
+/// `hermes/` 안에서 HermesClient·PluginClient·SkillHubClient가 호출하는 예시(30개: 이 표 28(스킬 장터 14 포함) + 아래 특수 2).
 let hermesCases: [String: ExampleCase] = [
     "status-ok.json": .hermes { .model(try await $0.status()) },
     "status-gated.json": .hermes {
@@ -1589,6 +1708,23 @@ let hermesCases: [String: ExampleCase] = [
     "auth-me-gated-401.json": .hermes(.unauthorized) { .model(try await $0.currentUser()) },
     "profiles-list-ok.json": .hermes { .model(["profiles": try await $0.profiles()]) },
     "profiles-list-unauthorized-401.json": .hermes(.unauthorized) { .model(["profiles": try await $0.profiles()]) },
+    // 통화 경로의 답은 판정 전 값이라 모델로 다시 내지 않는다(판정은 `VoiceClientTests`).
+    "voice-live-status-ok.json": .hermes {
+        let engine = try await $0.voiceLiveStatus(profile: "default").gptLive
+        #expect(engine == .init(available: true, auth: "subscription"), "voice-live-status-ok")
+        return .verified
+    },
+    "voice-live-session-ok.json": .hermes {
+        let sdp = "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n"
+        let reply = try await $0.openVoiceLiveSession(profile: "default", sdp: sdp, history: [])
+        #expect(reply.protocol == "frameless_bidi" && !reply.movedAccount && reply.transport?.sdp == sdp, "voice-live-session-ok")
+        return .verified
+    },
+    "voice-live-session-quota-502.json": .hermes(.voiceQuota) {
+        let sdp = "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n"
+        _ = try await $0.openVoiceLiveSession(profile: "default", sdp: sdp, history: [])
+        return .verified
+    },
     // 403은 HEJO 정상 경로에서 나오지 않는 분류용 예시다. 같은 전송·분류 계층에 예시 요청을 그대로 보낸다.
     "forbidden-403.json": .hermes(.forbidden) {
         _ = try await $0.core.execute(method: "GET", path: "/api/files/read", query: [("path", "/example/outside")])
@@ -1683,7 +1819,7 @@ let hermesPluginNotEnabledCase = ExampleCase.plugin(.pluginNotEnabled) { .model(
 /// 계약 1.8절: 게이트 모드에서 만료된 세션 쿠키로 플러그인을 부르면 401(session_expired)이고 자격 문제(.unauthorized)로 구별된다.
 let hermesGatedSessionExpiredCase = ExampleCase.plugin(.unauthorized) { .model(try await $0.health()) }
 
-/// HermesClient가 부르지 않아 시험에서 이름으로 제외하는 `hermes/` 예시(35개): 모두 `ws-*`, 공유 게이트웨이 `hermes-gateway-v1` 프레임.
+/// HermesClient가 부르지 않아 시험에서 이름으로 제외하는 `hermes/` 예시(36개): 모두 `ws-*`, 공유 게이트웨이 `hermes-gateway-v1` 프레임.
 /// 플러그인(B)이 `HermesRunner`·`HermesAdmin` 뒤에서 쓰고 C는 부르지 않는다(계약 1.1·1.5절).
 let excludedHermesExamples: Set<String> = [
     "ws-approval-respond-error.json", "ws-approval-respond.json", "ws-clarify-respond.json",
@@ -1691,7 +1827,7 @@ let excludedHermesExamples: Set<String> = [
     "ws-file-attach.json", "ws-gateway-ready.json", "ws-image-attach-bytes.json",
     "ws-model-options.json", "ws-profiles-configure.json", "ws-profiles-create-error.json",
     "ws-profiles-create.json", "ws-profiles-describe.json", "ws-profiles-list.json",
-    "ws-projects-create.json", "ws-prompt-submit.json", "ws-push-approval-request.json",
+    "ws-projects-create.json", "ws-prompt-cancel.json", "ws-prompt-submit.json", "ws-push-approval-request.json",
     "ws-push-approval-settled.json", "ws-push-clarify-request.json", "ws-push-message-complete.json",
     "ws-push-message-delta.json", "ws-push-message-start.json", "ws-runtime-describe.json",
     "ws-session-create.json", "ws-session-events-since.json", "ws-session-interrupt.json",
@@ -1914,7 +2050,7 @@ struct ContractExampleTests {
         }
     }
 
-    @Test("plugin/ HTTP 예시 359개로 PluginClient·SkillHubClient 요청·응답 재인코드와 오류 타입 확인")
+    @Test("plugin/ HTTP 예시 399개로 PluginClient·SkillHubClient 요청·응답 재인코드와 오류 타입 확인")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -1924,10 +2060,10 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 359)
+        #expect(checked == 399)
     }
 
-    @Test("hermes/ 예시 27개를 HermesClient·PluginClient·SkillHubClient로 재생")
+    @Test("hermes/ 예시 30개를 HermesClient·PluginClient·SkillHubClient로 재생")
     func hermesHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -1940,30 +2076,30 @@ struct ContractExampleTests {
         problems += await replay(try ExampleFiles.load("hermes", "gated-session-expired-401.json"), hermesGatedSessionExpiredCase)
         checked += 1
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 27)
+        #expect(checked == 30)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 367 + 이벤트 15 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 407 + 이벤트 15 + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(vaultCases).union(events).union(["events.sse"])
-        #expect(onDisk.count == 383)
+        #expect(onDisk.count == 423)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 15)
-        #expect(pluginCases.count == 359)
+        #expect(pluginCases.count == 399)
         #expect(vaultCases.count == 8)
         #expect(pluginCases.count + vaultCases.count + events.count + 1 == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")
         #expect(covered.subtracting(onDisk).isEmpty, "표에만 있고 파일이 없는 예시: \(covered.subtracting(onDisk).sorted())")
     }
 
-    @Test("확인한 예시 수 + 이름으로 제외한 수 = hermes 폴더 파일 수(62 = 27 + 제외 35)")
+    @Test("확인한 예시 수 + 이름으로 제외한 수 = hermes 폴더 파일 수(66 = 30 + 제외 36)")
     func hermesFolderIsFullyAccountedFor() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "hermes"))
         let tested = Set(hermesCases.keys).union(["plugin-not-enabled-404.json", "gated-session-expired-401.json"])
-        #expect(onDisk.count == 62)
-        #expect(tested.count == 27)
-        #expect(excludedHermesExamples.count == 35)
+        #expect(onDisk.count == 66)
+        #expect(tested.count == 30)
+        #expect(excludedHermesExamples.count == 36)
         #expect(tested.isDisjoint(with: excludedHermesExamples))
         #expect(tested.union(excludedHermesExamples) == onDisk,
                 "분류되지 않은 예시: \(onDisk.subtracting(tested).subtracting(excludedHermesExamples).sorted())")
@@ -1983,7 +2119,7 @@ struct ContractExampleTests {
             guard cells.count >= 2, cells[0].hasPrefix("`/") else { continue }
             rows.append((cells[1], String(cells[0].dropFirst().dropLast())))
         }
-        #expect(rows.count == 99, "경로 표 행 수")
+        #expect(rows.count == 113, "경로 표 행 수")
 
         var examples: [(method: String, path: String)] = []
         for name in Array(pluginCases.keys) + vaultCases {

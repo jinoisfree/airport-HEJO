@@ -61,10 +61,14 @@ struct ControlRoomFlowTests {
         let harness = await TerminalHarness.make { ControlRoomScene.install($0) }
         defer { harness.cleanup() }
         let model = harness.model
+        let (defaults, cleanup) = makeDefaults()
+        defer { cleanup() }
+        let context = navigationFixture(defaults)
+        model.navigation.context = context
         model.openHeadMemory()
-        #expect(model.showingHeadMemory)
+        #expect(model.navigation.showingSettings && context.navigation.selected == .headMemory)
         #expect(await model.enterHead())
-        #expect(!model.showingHeadMemory, "관제실을 열면 기록부는 닫힌다")
+        #expect(!model.navigation.showingSettings, "관제실을 열면 기록부는 닫힌다")
         #expect(model.isHeadSelected && model.selectedProject?.id == ControlRoomScene.projectID)
         #expect(model.gateLabel(of: ControlRoomScene.projectID) == "TWR")
         #expect(model.gateLabel(of: "proj_a") == "G1")
@@ -141,7 +145,36 @@ struct ControlRoomFlowTests {
         #expect(await waitUntil { model.head != nil })
         await model.openControlRoom()
         #expect(model.navigation.showingSettings && context.navigation.selected == .controlRoom)
-        #expect(model.selectedProjectID == "proj_a" && !model.isHeadSelected && !model.showingHeadMemory)
+        #expect(model.selectedProjectID == "proj_a" && !model.isHeadSelected)
+    }
+
+    @Test("기록부 상세의 출처: 설정(기록부 탭)을 닫고 그 주제 채팅을 보인다. 읽지 못하면 기록부에 남는다")
+    func memorySourceClosesSettings() async {
+        let harness = await TerminalHarness.make { ControlRoomScene.install($0) }
+        defer { harness.cleanup() }
+        let model = harness.model
+        let (defaults, cleanup) = makeDefaults()
+        defer { cleanup() }
+        let context = navigationFixture(defaults)
+        model.navigation.context = context
+        #expect(await waitUntil { model.headProject != nil })
+        for (topic, project) in [("topic_z", "proj_b"), (ControlRoomScene.topicID, ControlRoomScene.projectID)] {
+            model.openHeadMemory()
+            #expect(model.navigation.showingSettings && context.navigation.selected == .headMemory)
+            #expect(await model.openTopic(id: topic))
+            #expect(!model.navigation.showingSettings && model.selectedProjectID == project)
+            #expect(await waitUntil { model.selectedTopicID == topic })
+        }
+        model.openHeadMemory()
+        harness.server.plugin("GET", "/topics/topic_z", .error(404, code: "not_found"))
+        #expect(await model.openTopic(id: "topic_z") == false)
+        #expect(model.navigation.showingSettings && context.navigation.selected == .headMemory)
+    }
+
+    @Test("관제실 머리줄과 기록부 화면에 옛 열기·닫기 버튼이 없다")
+    func oldMemoryButtonsAreGone() throws {
+        #expect(try !SourceFiles.terminalView("CenterView.swift").contains("controlRoom.memory"))
+        #expect(try !SourceFiles.terminalView("HeadMemory/HeadMemoryPanel.swift").contains("headMemory.close"))
     }
 
     @Test("칸 누르기: 갈 곳이 대화면 관제실, 기록부면 관제 기록부(설정 변경 알림으로 바로 바뀐다)")
@@ -149,14 +182,18 @@ struct ControlRoomFlowTests {
         let harness = await TerminalHarness.make { ControlRoomScene.install($0) }
         defer { harness.cleanup() }
         let model = harness.model
+        let (defaults, cleanup) = makeDefaults()
+        defer { cleanup() }
+        let context = navigationFixture(defaults)
+        model.navigation.context = context
         #expect(await waitUntil { model.head?.isAssigned == true })
         #expect(model.controlRoomClickTarget == .chat, "기본은 관제실 대화")
         await model.openControlRoom()
-        #expect(model.isHeadSelected && !model.showingHeadMemory)
+        #expect(model.isHeadSelected && !model.navigation.showingSettings)
         harness.change(ControlRoomPreferences.clickTargetKey, to: ControlRoomClickTarget.memory.rawValue)
         #expect(model.controlRoomClickTarget == .memory)
         await model.openControlRoom()
-        #expect(model.showingHeadMemory)
+        #expect(model.navigation.showingSettings && context.navigation.selected == .headMemory)
     }
 
     @Test("칸 우클릭: 네 항목이 각각 관제실·기록부·관제실 설정·펫 탭의 칸 설정으로 간다")
@@ -171,9 +208,9 @@ struct ControlRoomFlowTests {
         model.navigation.context = context
         #expect(await waitUntil { model.headProject != nil })
         await model.perform(.memory)
-        #expect(model.showingHeadMemory && !model.isHeadSelected)
+        #expect(model.navigation.showingSettings && context.navigation.selected == .headMemory && !model.isHeadSelected)
         await model.perform(.chat)
-        #expect(model.isHeadSelected && !model.showingHeadMemory)
+        #expect(model.isHeadSelected && !model.navigation.showingSettings)
         await model.perform(.settings)
         #expect(model.navigation.showingSettings && context.navigation.selected == .controlRoom)
         model.navigation.showChat()

@@ -18,6 +18,7 @@ from fake_hermes import Approval, Complete, Delta, Question, ToolEnd, ToolStart,
 from harness import (
     MOUNT_PREFIX, REPO_ROOT, Env, async_test, make_env, mounted_app, parse_sse, shape_diff,
 )
+from hejo_app import machines
 from hejo_app import runtime as rt_mod
 from hejo_app.constants import CURSOR_TTL_SECONDS
 from hejo_app.events import EVENT_TYPES
@@ -39,7 +40,8 @@ EXCLUDED_HTTP = {"events-subscribe.json", "app-release-archive-ok.json"}
 # Claude 앱 가져오기와 주제·개발실 작업 삭제 및 재전송 예시 7개, 능동 헤드 V7.8의 7개를 더했다(0.8.0 릴리스 통합).
 # 개발 작업과 짝인 헤드 주제 1개(topics-get-dev)를 더했다.
 # 스킬 장터의 준비물 3개(ok·empty·invalid)와 쉬운 설명 5개(ok·cached·not-public·invalid·failed)를 더했다.
-EXPECTED_HTTP_EXAMPLES = 367  # 기존 탭 연결 대기와 표시 전용 예시 포함
+# 컴퓨터 상태 2개, 헤드 음성대화 8개, 아티팩트 30개를 더했다.
+EXPECTED_HTTP_EXAMPLES = 407  # 기존 탭 연결 대기와 표시 전용 예시 포함
 # 스킬 장터 예시의 공개 원문 대역이 준 글과, 예시마다 기대하는 (공개 원문 받기, AI) 호출 수(계약 6절: 저장된 설명·공개가 아닌 식별자·
 # 형식 오류는 둘 다 0번, 준비물 읽기는 언제나 0번).
 SKILL_EXAMPLE_ID = "skills-sh/example/skills/meeting-notes"
@@ -118,7 +120,7 @@ def test_registered_routes_equal_contract_route_table():
     """라우터가 실제로 등록한 (메서드, 경로)와 계약 4절 경로 표 및 6절 확장 경로가 양방향으로 같다(1단계 C7이 못 잡는 행 삭제 보완)."""
     table = contract_route_table()
     registered = registered_routes()
-    assert len(table) == 99  # 전용 인증 화면 GET·POST, 스킬 장터 보조 POST 둘 포함
+    assert len(table) == 113  # 전용 인증 화면 GET·POST, 스킬 장터 보조 POST 둘, 컴퓨터 1행, 헤드 음성대화 3행, 아티팩트 10행 포함
     section = CONTRACT.read_text(encoding="utf-8").split("## 6. 경로별 규칙", 1)[1].split("## 7.", 1)[0]
     extra = {(method, path) for methods, path in re.findall(
         r"^- (GET·PUT|GET|PUT) (/(?:head/usage|head/skills|messages/\{id\}/rating|ratings/summary|ratings/feedback)) ",
@@ -143,6 +145,9 @@ def _expired_cursor(env: Env, example_path: str, reason: str) -> str:
 
 async def _prepare(env: Env, name: str) -> None:
     store = env.runtime.store
+    if name.startswith("artifacts-") or "-artifact" in name:
+        _prepare_artifacts(env, name)
+        return
     if name in {"browser-preview-wheel.json", "browser-preview-control.json", "browser-preview-input.json", "browser-preview-click.json", "browser-preview-keypad.json", "browser-preview-keypad-not-found.json"}:
         # 73차: 예시의 `frm_example_1`을 (topic_example_1, dlv_example_31)에 마지막으로 내준 화면으로 둔다. 화면 주인 판정은 고정하고,
         # 브라우저 누르기는 시험 함수가 바꿔 끼운 대역이 대상 id로 결과를 고른다. `click-stale`은 화면이 없는 상태다.
@@ -348,6 +353,18 @@ async def _prepare(env: Env, name: str) -> None:
         store.run("INSERT INTO meta(key, value) VALUES (?, 'proj_example_head')", (HEAD_PROJECT_META_KEY,))
         seed.topic("topic_example_head", "proj_example_head", 1, "오늘 할 일 정리")
         seed.baseline()
+    elif name == "messages-send-voice.json":
+        from hejo_app.constants import HEAD_PROJECT_META_KEY
+        from hejo_app.head.types import HeadState
+
+        # 관제실의 음성대화 주제. 헤드 default가 유일한 구성원·담당이다
+        seed = Seeder(env.runtime)
+        seed.project("proj_example_head", "관제실", lead="default", members=[("default", "Hermes", None)])
+        store.run("UPDATE projects SET kind = 'head' WHERE id = 'proj_example_head'")
+        store.run("INSERT INTO meta(key, value) VALUES (?, 'proj_example_head')", (HEAD_PROJECT_META_KEY,))
+        seed.topic("topic_example_voice", "proj_example_head", 1, "음성대화 1월 2일")
+        env.runtime.head.mem.save_state(HeadState(profile="default", revision=3))
+        seed.baseline()
     elif name == "topics-get-dev.json":
         _prepare_dev_topic(env, json.loads((PLUGIN_EXAMPLES / name).read_text(encoding="utf-8"))["response"])
     elif name == "agents-list-hermes-unavailable.json":
@@ -420,6 +437,43 @@ def _prepare_skills(env: Env, name: str) -> None:
     notes.read_config = lambda _agent: {}
     if name == "skills-explain-cached.json":
         notes._save(SKILL_EXAMPLE_ID, hashlib.sha256(SKILL_EXAMPLE_TEXT.encode()).hexdigest(), note)
+
+
+def _prepare_artifacts(env: Env, name: str) -> None:
+    """`topic_example_5`의 아티팩트 셋(표 1판, 고정한 문서 2판, 파일 1판)과 묶음 하나, 만드는 중인 요청 하나."""
+    from hejo_app.artifacts.files import FileBlob
+    from hejo_app.artifacts.repo import ArtifactContext, NewVersion
+
+    env.clock.advance(300)  # 예시의 시각 00:05
+    store, repo = env.runtime.store, env.runtime.service.artifacts
+
+    def save(example_id: str, message_id: str, profile: str, item: NewVersion) -> None:
+        assert repo.record(topic_id="topic_example_5", profile=profile, message_id=message_id, items=[item]) == 1
+        with store.txn():  # 예시의 id로 바꾼다. 판은 갓 만든 1판 하나뿐이다
+            store.run("PRAGMA defer_foreign_keys = ON")
+            made = store.scalar("SELECT id FROM artifacts WHERE slug = ?", (item.slug,))
+            for table, column in (("artifacts", "id"), ("artifact_versions", "artifact_id"), ("artifact_blobs", "artifact_id")):
+                store.run(f"UPDATE {table} SET {column} = ? WHERE {column} = ?", (example_id, made))
+
+    save("art_example_1", "msg_example_12", "mira", NewVersion("layout-table", "table", "경쟁 사이트 레이아웃", "", "사이트,단 수\n가게 A,2단"))
+    if name == "messages-list-artifacts.json":
+        return
+    save("art_example_2", "msg_example_12", "mira", NewVersion("summary", "document", "분석 요약", "", "# 정리\n\n아직 정하지 않았습니다."))
+    repo.record(topic_id="topic_example_5", profile="mira", message_id="msg_example_12",
+                items=[NewVersion("summary", "document", "분석 요약", "결론 추가", "# 정리\n\n2단 레이아웃을 권합니다.")])
+    save("art_example_3", "msg_example_13", "atlas", NewVersion(
+        "report", "file", "분석 자료", "", "", FileBlob("report.csv", "text/csv", b"name,value\r\na,1\r\nb,2\r\n")))
+    store.run("INSERT INTO artifact_collections(id, name, created_at) VALUES ('acol_example_1', '제안서 모음', ?)", (store.now_ts(),))
+    for action, extra in (("open", {}), ("pin", {}), ("collect", {"collection_id": "acol_example_1"})):
+        repo.batch({"action": action, "ids": ["art_example_2"], **extra})
+    if name == "messages-send-artifact-unavailable.json":
+        repo.batch({"action": "trash", "ids": ["art_example_2"]})
+    # 답하는 중에는 새 판을 받지 않으므로 저장되는 예시에는 진행 중인 전달을 두지 않는다
+    if name.startswith("artifacts-") and name not in ("artifacts-version-add-ok.json", "artifacts-version-revert-ok.json"):  # 전달을 실제로 돌리지 않고 진행 중인 모양만 둔다(전송 예시는 전달이 끝나기를 기다린다)
+        Seeder(env.runtime).delivery("dlv_example_53", "msg_example_53", "topic_example_5", "proj_example_1", "mira", "tsess_example_5a", "running")
+        busy = name == "artifacts-version-busy.json"
+        repo.add_request("msg_example_53", "topic_example_5",
+                         ArtifactContext("revise", "art_example_1", 1) if busy else ArtifactContext("create"))
 
 
 def _prepare_auth_cards(env: Env, name: str) -> None:
@@ -552,7 +606,8 @@ async def _prepare_head(env: Env, name: str) -> None:
         store.run("UPDATE deliveries SET head_relay = ? WHERE id = 'dlv_example_42_d'", (delegation.id,))
         assert head.mem.delegation_claim(delegation.id, "dlv_example_42_d") and head.mem.delegation_reported(delegation.id)
         return
-    if not name.startswith("head-") or name in ("head-get-unassigned.json", "head-memory-rebuild-not-assigned.json"):
+    if not name.startswith("head-") or name in ("head-get-unassigned.json", "head-memory-rebuild-not-assigned.json",
+                                             "head-voice-get-not-assigned.json"):
         return
     if name == "head-put-clear.json":  # 해제 전에 지정돼 있던 헤드의 관제실이 있다(해제해도 남는다, V7.6)
         from hejo_app import head_space
@@ -578,6 +633,9 @@ async def _prepare_head(env: Env, name: str) -> None:
     if name.startswith("head-proactive-"):  # 헤드 프로필의 도구 관문이 준비된 상태(V7.8). 보류 까닭이 없다(`hold: null`)
         from hejo_app import runtime as runtime_mod
         runtime_mod.mark_guard("default")
+    if name == "head-voice-delete-ok.json":  # 켜 둔 음성대화를 끈다. 응답은 켜기 전 모습이다
+        on = json.loads((PLUGIN_EXAMPLES / "head-voice-put-ok.json").read_text(encoding="utf-8"))
+        await env.ok(await env.put("/head/voice", on["request"]["body"]), 200)
     if name == "head-proactive-put-conflict.json":  # 그 사이 다른 곳에서 한 번 고쳐 판이 1이 됐다
         await env.ok(await env.put("/head/proactive", {"revision": 0, "daily_limit": 4}), 200)
     if name == "head-memory-rebuild-request-conflict.json":  # 같은 request_id로 먼저 받은 다른 본문(scope: all)
@@ -628,7 +686,8 @@ async def replay(name: str, ex: dict[str, Any], tmp_home: Path) -> list[str]:
     proj4 = "hj1000" if name == "topics-create-hj1000.json" else "list"
     if name in ("health-db-unavailable.json", "workspace-settings-get-db-unavailable.json", "head-get-db-unavailable.json",
                 "hire-template-get-db-unavailable.json", "head-claude-memory-get-db-unavailable.json",
-                "head-proactive-get-db-unavailable.json"):
+                "head-proactive-get-db-unavailable.json", "machines-db-unavailable.json",
+                "head-voice-delete-db-unavailable.json"):
         blocked = tmp_home / f"blocked_home_{name}"
         blocked.mkdir()
         (blocked / "hejo_app").write_text("디렉터리가 있어야 할 자리에 파일이 있어 DB를 만들 수 없다")
@@ -816,6 +875,10 @@ async def replay(name: str, ex: dict[str, Any], tmp_home: Path) -> list[str]:
         if name.startswith("attachments-get-"):  # 고정 자료: contract_world의 att_example_1(screenshot.png, 8바이트 PNG 머리)·att_example_2(파일)
             if response.json() != ex["response"]:
                 problems.append("보낸 사진 읽기 응답이 예시 값과 다르다")
+        if name.startswith("artifacts-") or name == "messages-list-artifacts.json":
+            assert response.headers.get("cache-control") == "no-store" or name.startswith("messages-"), name
+            if ex["status"] < 400 and response.json() != _same_ids(ex["response"], response.json()):
+                problems.append("아티팩트 응답이 예시 값과 다르다")
         if name in {"messages-send-with-attachments.json", "messages-send-replay.json"} and response.status_code == 201:
             if response.json()["message"].get("attachments") != ex["response"]["message"]["attachments"]:
                 problems.append("첨부 메타데이터의 값 또는 순서가 예시와 다르다")
@@ -824,6 +887,17 @@ async def replay(name: str, ex: dict[str, Any], tmp_home: Path) -> list[str]:
         if ex["status"] < 400 or name.startswith("messages-send"):
             await env.idle()  # 전송 예시가 띄운 전달이 끝날 때까지(남기지 않는다)
     return problems
+
+
+def _same_ids(want: Any, got: Any, key: str = "") -> Any:
+    """예시에서 새로 만들어지는 id·커서와 시각만 실제 값으로 바꾼다. 나머지는 값까지 같아야 한다."""
+    if isinstance(want, dict) and isinstance(got, dict) and want.keys() == got.keys():
+        return {k: _same_ids(v, got[k], k) for k, v in want.items()}
+    if isinstance(want, list) and isinstance(got, list) and len(want) == len(got):
+        return [_same_ids(w, g, key) for w, g in zip(want, got)]
+    if key.endswith("_at") and want and got:
+        return got
+    return got if key in ("id", "before") and str(want).startswith(("acol_", "cur_")) and got else want
 
 
 def _with_home(value: Any) -> Any:
@@ -863,6 +937,18 @@ def _compare(ex: dict[str, Any], response: Any) -> list[str]:
     if "import_summary" in ex["response"] and body.get("import_summary") != ex["response"]["import_summary"]:
         return ["import_summary counts differ"]
     return shape_diff(ex["response"], body)
+
+
+def _fake_machines_cli(args: list[str], _home: Path, _timeout: float) -> str:
+    """`machines-ok.json`의 앞 상태: SSH 두 대 중 첫 번째의 결과만 온다(두 번째는 `reachable: null`)."""
+    if args == ["machines", "list", "--json"]:
+        return json.dumps({"primary": "local", "machines": [
+            {"id": "local", "label": "local", "kind": "local", "target": "local", "primary": True, "agent_exec": False},
+            {"id": "ssh_1", "label": "macbook", "kind": "ssh", "target": "example.com", "primary": False, "agent_exec": True},
+            {"id": "ssh_2", "label": "workstation", "kind": "ssh", "target": "example.com", "primary": False, "agent_exec": False},
+        ]})
+    assert args == ["machines", "test", "--json"], args
+    return json.dumps({"results": [{"id": "ssh_1", "label": "macbook", "target": "example.com", "ok": True}]})
 
 
 def _fake_auth_watch(monkeypatch) -> None:
@@ -958,6 +1044,7 @@ async def test_every_http_example_replays_through_the_public_router(tmp_path, mo
     _fake_auth_watch(monkeypatch)
     from hejo_app import skill_notes
 
+    monkeypatch.setattr(machines, "_run_cli", _fake_machines_cli)  # 실제 hermes 명령은 부르지 않는다
     monkeypatch.setattr(skill_notes, "fetch_public", _fake_skill_fetch)  # 실제 공개 서버는 부르지 않는다
     assert set(SKILL_EXAMPLE_CALLS) == {n for n in http_examples() if n.startswith("skills-")}
     examples = http_examples()

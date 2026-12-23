@@ -22,7 +22,7 @@ import yaml
 import home_guard
 import hejo_app.store as store_mod
 from fake_hermes import Complete, Delta, Raise
-from harness import PLUGIN_ROOT, TestClock, async_test, attached, make_env, new_topic, send
+from harness import PLUGIN_ROOT, TestClock, async_test, attached, make_env, new_topic, send, without_artifact_guide
 from hejo_app.document_guide import GUIDE_TEXT as COMMON
 from hejo_app import constants, format_guide
 from hejo_app.runner import HermesError
@@ -128,7 +128,7 @@ def test_guide_text_fits_the_contract_limits():
 
 
 def runs(fake, profile):
-    return [c["context_block"] for c in fake.calls_of("run_turn") if c["profile"] == profile]
+    return [without_artifact_guide(c["context_block"]) for c in fake.calls_of("run_turn") if c["profile"] == profile]
 
 
 def sent_at(env, tid, profile):

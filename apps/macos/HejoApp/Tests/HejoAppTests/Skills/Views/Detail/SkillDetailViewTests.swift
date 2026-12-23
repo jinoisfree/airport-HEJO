@@ -8,7 +8,7 @@ import Testing
 @testable import HejoApp
 
 @MainActor
-@Suite("스킬 상세 화면", .serialized, .skillWindow)
+@Suite("스킬 상세 화면", .serialized, .oneWindow)
 struct SkillDetailViewTests {
     typealias F = SkillDetailFixture
     typealias Plan = SkillDetailPlan

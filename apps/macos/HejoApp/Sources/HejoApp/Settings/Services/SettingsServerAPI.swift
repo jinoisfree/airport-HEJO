@@ -178,6 +178,36 @@ enum SettingsAPIError: Error, Equatable, Sendable {
     }
 }
 
+/// 헤드 음성대화 설정(`/head/voice`)의 오류. 화면이 원인마다 다르게 안내하도록 나눈다.
+enum HeadVoiceSettingsError: Error, Equatable, Sendable {
+    /// 409 `head_not_assigned`
+    case headMissing
+    /// 서버의 hejo_app 플러그인이 이 경로를 모른다.
+    case unsupported
+    /// 서버에 연결되어 있지 않거나 닿지 못했다.
+    case disconnected
+    /// 플러그인이 Hermes 설정을 읽거나 쓰지 못했다. 원문은 담지 않는다.
+    case hermes
+    /// 그 밖의 실패. 화면에 보일 한국어 문구만 담는다.
+    case failed(message: String)
+
+    init(_ error: Error) {
+        switch error {
+        case let error as HeadVoiceSettingsError: self = error
+        case let error as SettingsAPIError: self = .failed(message: error.displayText)
+        case let error as HejoError:
+            if error.serverMessage?.code == "head_not_assigned" { self = .headMissing; return }
+            if error.isUnsupportedByServer { self = .unsupported; return }
+            if error.isConnectionProblem { self = .disconnected; return }
+            switch error {
+            case .hermesError, .hermesUnavailable: self = .hermes
+            default: self = .failed(message: error.description)
+            }
+        default: self = .failed(message: "서버에 요청하지 못했어요.")
+        }
+    }
+}
+
 protocol SettingsServerAPI: Sendable {
     // 직원·안전(S18–S22)
     func agents() async throws -> [SettingsAgentSummary]
@@ -213,6 +243,8 @@ protocol SettingsServerAPI: Sendable {
 
     // 연결(S7)
     func serverStatus() async throws -> ServerStatusInfo
+    /// `GET /machines`. Hermes에 등록한 SSH 컴퓨터의 상태(읽기 전용).
+    func machines() async throws -> MachineList
 
     // 관제실(헤드 에이전트·헤드 관리 범위·헤드 기억·고용 템플릿, 계약 V7.5·V7.6)
     /// `GET /head`
@@ -243,6 +275,14 @@ protocol SettingsServerAPI: Sendable {
     func putHeadProactive(
         revision: Int, enabled: Bool?, dailyLimit: Int?, quietStart: String?, quietEnd: String?
     ) async throws -> HeadProactive
+
+    // 헤드 음성대화(계약 6절). 오류는 `HeadVoiceSettingsError`로 던진다.
+    /// `GET /head/voice`
+    func headVoice() async throws -> HeadVoice
+    /// `PUT /head/voice`. 빈 `change`도 켜기다. 사용자가 영향 안내를 보고 누른 때와 켠 뒤 값을 바꿀 때만 부른다.
+    func setHeadVoice(_ change: HeadVoiceChange) async throws -> HeadVoice
+    /// `DELETE /head/voice`. HEJO가 쓴 값만 켜기 전으로 되돌린다.
+    func resetHeadVoice() async throws -> HeadVoiceReset
 }
 
 /// 관제실 호출의 기본 구현. 어댑터를 연결하기 전에도(그리고 이 기능을 모르는 시험용 모의 서버도) 빌드되도록 둔 안전판이다.
@@ -273,6 +313,9 @@ extension SettingsServerAPI {
     ) async throws -> HeadProactive {
         throw Self.headUnavailable
     }
+    func headVoice() async throws -> HeadVoice { throw Self.headUnavailable }
+    func setHeadVoice(_ change: HeadVoiceChange) async throws -> HeadVoice { throw Self.headUnavailable }
+    func resetHeadVoice() async throws -> HeadVoiceReset { throw Self.headUnavailable }
 }
 
 /// S26 고용 호출의 기본 구현. `App/`의 어댑터(`PluginSettingsAPI`)가 `PluginClient.hireTemplates()`·`hire(template:name:displayName:projectID: nil)`로
@@ -284,6 +327,13 @@ extension SettingsServerAPI {
 
     func hire(template: String, name: String, displayName: String?) async throws -> SettingsHireResult {
         throw SettingsAPIError.failed(message: "이 앱은 아직 직원 고용을 서버에 연결하지 않았어요.")
+    }
+}
+
+/// 컴퓨터 상태 조회의 기본 구현. 이 조회를 모르는 시험 대역도 빌드되고, 화면에는 조회 실패로 보인다.
+extension SettingsServerAPI {
+    func machines() async throws -> MachineList {
+        throw SettingsAPIError.failed(message: "이 앱은 아직 컴퓨터 상태를 서버에 연결하지 않았어요.")
     }
 }
 

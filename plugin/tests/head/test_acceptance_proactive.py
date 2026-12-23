@@ -20,7 +20,7 @@ import pytest
 
 from fake_hermes import Approval, Complete, Gate, Question, Wait
 from harness import Env, async_test, make_env, messages, new_topic, send, wait_for
-from hejo_app import errors, head_space, runtime as rt_mod
+from hejo_app import head_space, runtime as rt_mod
 from hejo_app.constants import (
     HEAD_HOLD_GUARD,
     HEAD_HOLD_RETRY,
@@ -473,10 +473,7 @@ class Probe:
                                "vault": rt_mod.dispatch_vault_request(profile, session, "atlas"),
                                "finance": json.loads(rt_mod.dispatch_finance(profile, session, {"action": "status"})),
                                "devroom": json.loads(rt_mod.dispatch_devroom(profile, session, {"op": "status"}))}
-        try:
-            out["studio"] = rt_mod.dispatch_studio(profile, session, {"action": "list"})
-        except errors.ApiError as exc:
-            out["studio"] = exc.status
+        out["studio"] = json.loads(rt_mod.dispatch_studio(profile, session, {"action": "list"}))
         return out
 
 
@@ -506,7 +503,7 @@ async def test_wake_turn_refuses_entry_points_and_guard_blocks_tools(tmp_path, m
         assert refused["device"] == {"ok": False, "error": "unavailable"}
         assert refused["vault"] is False
         assert refused["finance"]["ok"] is False and refused["devroom"]["ok"] is False
-        assert refused["studio"] == 403
+        assert refused["studio"] == {"status": 403}
         assert probe.calls == []
         # AC-05: 관문은 hejo_head가 아닌 모든 도구를 막고 hejo_head는 통과시킨다
         for name in BLOCK_TOOLS:

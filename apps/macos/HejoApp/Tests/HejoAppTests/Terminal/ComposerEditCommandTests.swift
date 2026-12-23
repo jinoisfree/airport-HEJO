@@ -135,7 +135,7 @@ enum KeyCode {
     static let returnKey: UInt16 = 36, slash: UInt16 = 44
 }
 
-@Suite(.serialized) @MainActor struct ComposerEditCommandTests {
+@Suite(.serialized, .oneWindow) @MainActor struct ComposerEditCommandTests {
     @Test func windowIsKeyAndComposerIsFirstResponder() {
         let rig = ComposerEditRig()
         defer { rig.tearDown() }
@@ -307,5 +307,40 @@ enum KeyCode {
         #expect(items.allSatisfy { $0.target == nil })
         // 첫 항목은 앱 메뉴 자리다(주 메뉴의 첫 항목은 앱 메뉴로 쓰인다).
         #expect(menu.items.first?.submenu?.title == "HEJO")
+    }
+}
+
+/// 글이 바뀌는 도중에 높이를 재는 상황. 실제로는 고른 자리를 옮기며 입력기가 바뀔 때 AppKit이 화면 갱신을 끼워 넣는다.
+@MainActor
+private final class MidEditTextView: NSTextView {
+    var measure: (() -> Void)?
+    override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
+        measure?()
+        super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
+    }
+}
+
+@MainActor @Suite struct ComposerMeasureTests {
+    // 전체 시험에서 두 번, 이 순간에 재다가 NSRangeException으로 프로세스가 죽었다. 여기서 충돌 자체는 재현되지 않아,
+    // 바뀌는 중에는 재지 않는다는 것만 확인한다.
+    @Test func measuringDuringAnEditKeepsTheLastHeight() throws {
+        let composer = ComposerTextView(
+            text: "", isEditable: true, keyContext: ComposerKeyContext(), caretRequest: CaretRequest(),
+            onTextChange: { _, _ in }, onCaretChange: { _ in }, onKeyAction: { _ in })
+        let view = MidEditTextView(usingTextLayoutManager: false)
+        view.frame = NSRect(x: 0, y: 0, width: 200, height: 80)
+        view.string = String(repeating: "가나다라마 ", count: 30)
+        let tall = try #require(composer.measuredHeight(of: view, width: 200))
+        var during: [CGFloat?] = []
+        view.measure = { during.append(composer.measuredHeight(of: view, width: 200)) }
+        view.insertText("", replacementRange: NSRange(location: 0, length: (view.string as NSString).length))
+        // 아직 배치하지 않은 글자를 지운다(충돌 기록과 같은 조건).
+        view.textStorage?.setAttributedString(NSAttributedString(string: "12345", attributes: view.typingAttributes))
+        view.insertText("", replacementRange: NSRange(location: 0, length: 5))
+        view.insertText("안녕", replacementRange: NSRange(location: 0, length: 0))
+        view.measure = nil
+        #expect(during.contains { $0 == nil }, "바뀌는 도중에 재지 못했다: \(during)")
+        let short = try #require(composer.measuredHeight(of: view, width: 200))
+        #expect(view.string == "안녕" && short < tall)
     }
 }

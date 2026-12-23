@@ -22,6 +22,18 @@ class ApiError(Exception):
         return {"error": err}
 
 
+class RelayError(Exception):
+    """직원 도구가 본체의 답을 받지 못했다(`tool_relay`). sent가 False면 실행되지 않은 것이 확실하고, True면 실행됐는지 알 수 없다.
+    `message`는 모델에게 그대로 돌려주는 안내이고, 예외 문구는 단계와 예외 종류만 담아 로그에 남겨도 된다."""
+
+    def __init__(self, sent: bool, reason: str):
+        super().__init__(reason)
+        self.sent = sent
+        self.message = (
+            "요청은 보냈지만 결과를 확인하지 못했습니다. 다시 시도하기 전에 이미 처리됐는지 먼저 확인하세요." if sent
+            else "HEJO 본체에 연결하지 못해 아무것도 실행하지 않았습니다. HEJO 웹앱이 켜져 있는지 확인하세요.")
+
+
 def invalid_request(message: str, field: str | None = None) -> ApiError:
     return ApiError(400, "invalid_request", message, {"field": field} if field else None)
 
@@ -175,3 +187,29 @@ def request_conflict(request_id: str) -> ApiError:
 
 def hire_template_missing(profile: str) -> ApiError:
     return ApiError(409, "hire_template_missing", "지정된 고용 템플릿 프로필이 Hermes에 없습니다.", {"profile": profile})
+
+
+def artifact_not_found(artifact_id: str) -> ApiError:
+    return ApiError(404, "artifact_not_found", "아티팩트를 찾을 수 없습니다.", {"artifact_id": artifact_id})
+
+
+def artifact_version_not_found(artifact_id: str, version: int) -> ApiError:
+    return ApiError(404, "artifact_version_not_found", "그 판을 찾을 수 없습니다.", {"artifact_id": artifact_id, "version": version})
+
+
+def collection_not_found(collection_id: str) -> ApiError:
+    return ApiError(404, "collection_not_found", "묶음을 찾을 수 없습니다.", {"collection_id": collection_id})
+
+
+def artifact_version_conflict(latest: int) -> ApiError:
+    return ApiError(409, "artifact_version_conflict", "그 사이 새 판이 생겼습니다.", {"version": latest})
+
+
+def artifact_busy(artifact_id: str) -> ApiError:
+    return ApiError(409, "artifact_busy", "직원이 고치거나 답하고 있어 지금은 바꿀 수 없습니다.", {"artifact_id": artifact_id})
+
+
+def artifact_unavailable(reason: str) -> ApiError:
+    """`reason`: `trashed`(지움) 또는 `topic_deleted`(대화가 사라짐)."""
+    message = "지운 아티팩트는 고칠 수 없습니다." if reason == "trashed" else "대화가 지워져 고치기를 부탁할 수 없습니다."
+    return ApiError(409, "artifact_unavailable", message, {"reason": reason})

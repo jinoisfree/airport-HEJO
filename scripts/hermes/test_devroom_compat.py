@@ -11,7 +11,7 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parents[1] / "plugin")]
 import compat_devroom as devroom
 import fake_model_server as model
-from hejo_app.errors import ApiError
+from hejo_app.errors import ApiError, RelayError
 from hejo_app.studio.development import JobService
 from hejo_app.studio.devroom import DevroomOps, make_handler
 
@@ -19,9 +19,15 @@ LEAD = devroom.EMPLOYEE
 SESSION = "sess-example"
 
 
-def unlinked(*_args):
-    # plugin/__init__.py dispatch_devroom이 자기 사본의 런타임이 아닐 때 내는 예외와 같은 종류
-    raise RuntimeError("not linked")
+def broken(*_args):
+    raise RuntimeError("unexpected")
+
+
+def relay_failure(sent):
+    # 도구 통로(tool_relay.request)가 본체의 답을 받지 못했을 때 내는 예외
+    def relay(*_args):
+        raise RelayError(sent, "x")
+    return relay
 
 
 def not_ready(*_args):
@@ -95,8 +101,14 @@ class DevroomTests(unittest.TestCase):
         home = lambda: LEAD
         with tempfile.TemporaryDirectory() as folder:
             self.check(turn(home, self.jobs(folder, seed=False)), ("args_refused", "no_lead_job"), True)
-        self.check(turn(home, unlinked), ("args_refused", "unavailable"), True)
+        self.check(turn(home, broken), ("args_refused", "unavailable"), True)
         self.check(turn(home, not_ready), ("args_refused", "api_refused"), True)
+
+    def test_relay_failures_are_named_and_keep_the_verdict(self):
+        for sent, name in ((False, "relay_unsent"), (True, "relay_unanswered")):
+            with self.subTest(sent=sent):
+                self.check(turn(lambda: LEAD, relay_failure(sent)), ("args_refused", name), True)
+                self.assertIn("주의", devroom.SECOND[name])
 
     def test_seeded_job_returns_status(self):
         wraps = (str, lambda text: json.dumps({"results": [{"name": "hejo_devroom", "result": text}]}),

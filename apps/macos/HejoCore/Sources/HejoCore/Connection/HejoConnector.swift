@@ -36,6 +36,8 @@ public struct HejoClients: Sendable {
     public let hermes: HermesClient
     public let plugin: PluginClient
     public let status: HermesStatus
+    /// 연결할 때 확인한 플러그인 상태(서버를 가르는 `dbEpoch`).
+    public let health: PluginHealth
 }
 
 public struct ConnectionResult: Sendable {
@@ -134,7 +136,7 @@ public struct HejoConnector: Sendable {
             let health = try await plugin.health()
             let info = ConnectionInfo(hermesVersion: status.version, authMode: mode, pluginVersion: health.version)
             return ConnectionResult(
-                state: .connected(info), clients: HejoClients(hermes: hermes, plugin: plugin, status: status))
+                state: .connected(info), clients: HejoClients(hermes: hermes, plugin: plugin, status: status, health: health))
         } catch HejoError.unauthorized {
             return Self.authRequired(mode: mode, providers: [], reason: .credentialRejected)
         }

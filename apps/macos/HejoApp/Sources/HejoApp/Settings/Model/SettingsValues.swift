@@ -4,6 +4,8 @@ import Foundation
 /// 설정 창의 탭(controls.md '설정 창' 표의 탭 열).
 enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
     case general, connection, notifications, chat, pet, agents, controlRoom, safety, vault, projects, about
+    /// 관제 기록부(헤드 기억 화면). 새 탭은 끝에 둔다(기존 순서 보존).
+    case headMemory
 
     var id: String { rawValue }
 
@@ -20,6 +22,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
         case .vault: return "금고"
         case .projects: return "프로젝트"
         case .about: return "정보"
+        case .headMemory: return "관제 기록부"
         }
     }
 
@@ -36,6 +39,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
         case .vault: return "lock.shield"
         case .projects: return "folder"
         case .about: return "info.circle"
+        case .headMemory: return "books.vertical"
         }
     }
 }

@@ -25,6 +25,8 @@ struct TopicDeletionTarget: Identifiable {
     let id: String
     let title: String
     let detail: String
+    /// 확인창을 열기 전에 읽는 덧붙임 줄(남는 고정 아티팩트). 없으면 바로 연다.
+    var note: (@MainActor () async -> String?)?
     let confirm: @MainActor () -> Void
 }
 

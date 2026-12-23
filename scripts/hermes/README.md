@@ -48,25 +48,29 @@ bash scripts/hermes/check-compat.sh --hermes-ref <태그> --agent-tools      # �
 bash scripts/hermes/check-compat.sh --hermes-ref v1.0.6 --learning --report <저장소 밖 보고서 파일>
 bash scripts/hermes/check-compat.sh --hermes-ref <태그> --devroom-profile  # 개발팀장 도구 프로필 대조만 관측
 bash scripts/hermes/check-compat.sh --hermes-ref v1.0.6 --skills --report <저장소 밖 보고서 파일>
+bash scripts/hermes/check-compat.sh --hermes-ref v1.0.6 --follow-up [--plugin-src <HEJO 저장소 폴더>] --report <저장소 밖 보고서 파일>
 ```
 
-- **학습 실측**은 `--learning`과 `--hermes-ref`를 함께 지정한다. 선택 인자는 `--report`만 지원한다.
+- **추가 검사 고르기:** `--vault`(또는 `--vault-rpc-only`)·`--agent-tools`·`--bridge-events`·`--devroom-profile`·`--learning`·`--skills`·`--follow-up`은 한 번에 하나만 고른다.
+  공식 복제본의 격리 실행이라 `--hermes-ref`와 `--report`만 함께 쓸 수 있다(`--plugin-src`는 `--follow-up`에서만). `--hermes-src`·`--static-only`·`--log-dir`나 다른 추가 검사와 함께 주면
+  임시 폴더를 만들기 전에 종료 2로 끝난다.
+- **학습 실측**은 `--learning`을 지정한다.
   정적 검사 뒤 임시 홈에 관측 플러그인 두 개를 복사하고 가짜 모델과 게이트웨이를 띄운다.
-  아래 실제 시험의 2번과 6번 사이에서 새 프로필과 복제본, 자동 복습, 압축 알림, 스킬 알림, 기억 제공자를 차례로 관측한다. 1번과 3~5번은 건너뛴다.
+  아래 실제 시험의 2번과 8번 사이에서 새 프로필과 복제본, 자동 복습, 압축 알림, 스킬 알림, 기억 제공자를 차례로 관측한다. 1번과 3~7번은 건너뛴다.
   `PASS learning M1`부터 `M6`까지는 각 탐침이 관측값을 얻었다는 뜻이다. `OBSERVED learning` 줄에서 값을 확인한다.
   M1은 원본 없이 만든 프로필과 기본 복제본의 도구 목록, 켜진 도구와 연결 필요 표시를 비교한다.
   M6은 별도 프로필에서 도구 호출 사용량을 높게 모사한다. 같은 턴의 후속 모델 입력에서 요약 표식을 확인할 때만
   `auto_compaction=yes`를 기록한다. `unobserved`는 미관측이다. 훅 수신 여부와 세션 일치 여부는 따로 기록한다.
   값을 정할 수 없는 탐침은 `FAIL learning`으로 기록하며 후속 탐침과 외부 호출 검사를 계속한다. 실제 모델의 판단은 평가하지 않는다.
-- **스킬 장터 종단 시험**은 `--skills`와 `--hermes-ref`를 함께 지정한다. 선택 인자는 `--report`만 지원한다.
+- **스킬 장터 종단 시험**은 `--skills`를 지정한다.
   격리한 직원에게 공식 스킬을 설치해 새 세션에서 쓰고, 다른 직원의 스킬·키·설정이 그대로인지, 공개 원문만 AI로 가는지, 플러그인을 교체해도 스킬과 설명이 남는지 본다.
   앱의 설치 판정은 같은 규칙을 시험 도우미로 옮긴 것이라 앱 시험을 대신하지 않는다. 외부 출처 설치는 네트워크를 막아 확인하지 않는다.
-- **직원 도구 검사**는 `--agent-tools`를 지정한 경우에만 실행한다. 공식 복제본을 받는 `--hermes-ref`가 필요하며 `--hermes-src`, `--static-only`, `--vault`, `--log-dir`와 함께 쓸 수 없다.
+- **직원 도구 검사**는 `--agent-tools`를 지정한 경우에만 실행한다. 아래 실제 시험을 모두 돌면서 5번 뒤에 더한다.
   임시 직원과 가짜 모델로 동기 위임 10건의 요청이 시간상 겹치고 서로 다른 결과 10개가 돌아오는지, 11건은 자식 실행 없이 거절되는지 검사한다.
   코드 실행 한 번으로 두 자료를 읽어 합친 결과와 비활성 상태에서의 도구 노출 여부도 확인한다.
   시험 훅은 미승인 상태에서 실행되지 않아야 하며 개별 승인 뒤에는 실행 전·후 순서로 표식이 남아야 한다. 실제 직원 설정이나 실제 모델의 도구 선택은 검사하지 않는다.
 - **대행 호출 이벤트 순서 검사**는 `--bridge-events`를 지정한 경우에만 실행한다(`bash scripts/hermes/check-compat.sh --hermes-ref v1.0.7 --bridge-events --report <저장소 밖 파일>`).
-  `--hermes-ref`만 함께 쓸 수 있다. `compat_bridge.py`가 임시 직원 하나에 무해한 고정 도구 `hejo_bridge_probe`를 등록하고 그 프로필 설정에
+  `compat_bridge.py`가 임시 직원 하나에 무해한 고정 도구 `hejo_bridge_probe`를 등록하고 그 프로필 설정에
   `tools.tool_search.enabled: on`을 둔다. 가짜 모델(`[[bridge-probe]]`)은 한 턴에서 시험 도구를 두 차례 스트리밍 호출한다. 첫 응답은 시험 도구가 직접 보이면 직접,
   아니면 대행 도구 `tool_call`로 부르고(어느 쪽인지 `OBSERVED Bridge first call=`), 그 결과를 받은 다음 응답은 `tool_call` 대행으로 서로 다른 고정 인자를 주어 다시 부른다.
   각 대행 호출은 `tool.generating {name: tool_call}`이 먼저 오고 다른 도구 이벤트 없이 `tool.start {name: hejo_bridge_probe, args: <벗긴 고정 인자>}`가 이어져야 하며,
@@ -76,36 +80,59 @@ bash scripts/hermes/check-compat.sh --hermes-ref v1.0.6 --skills --report <저�
   구간·양 끝 이벤트의 최상위 필드(`seq`·`session_id`·`replay_epoch`·`execution_generation`·`admission_id`) 유무를 남긴다(고정 시험값과 이름만, 필드 값은 남기지 않는다).
   판정 함수 자체 시험은 `python3 -I scripts/hermes/compat_bridge.py --self-test`.
 - **개발팀장 도구 프로필 대조 검사**는 `--devroom-profile`을 지정한 경우에만 실행한다(`bash scripts/hermes/check-compat.sh --hermes-ref v1.0.7 --devroom-profile --report <저장소 밖 파일>`).
-  `--hermes-ref`가 필요하고 `--report`만 더할 수 있다. 공식 복제본과 의존성을 내려받으므로 네트워크와 `python3.14`·`uv`가 필요하다.
+  공식 복제본과 의존성을 내려받으므로 네트워크와 `python3.14`·`uv`가 필요하다.
   공유 게이트웨이(`gateway.multiplex_profiles: true`)에서 지정된 개발팀장 프로필의 턴이 `hejo_devroom`을 부를 때 프로필 대조에서 거절되는지 관측한다.
   - 고용 원본: 원본을 지정하지 않은 고용은 플러그인이 없는 `hejo-hire`를 복제하므로 새 팀장에게 `hejo_devroom` 툴셋이 없다.
     그래서 `PUT /hire-template`으로 플러그인이 설치된 기본 프로필을 원본에 지정한 뒤 고용한다. 프로필 설정이나 파일은 직접 쓰지 않는다. 운영 서버가 같은 방법으로 팀장을 준비했는지는 확인하지 않는다.
     `OBSERVED Devroom hired lead toolset=`은 이 고용의 결과, `hire without source`는 원본을 지정하지 않은 고용의 결과다.
   - 순서: `compat_devroom.py`가 `dev_lead` 직원을 고용해 툴셋과 팀장 지정을 확인한다. 그 프로필의 `gateway attach`가 이 시험의 게이트웨이를 가리키는지도 본다.
     이어 임시 DB에 팀장 작업 행 하나를 넣고(Paseo 대신 쓰는 대역) 팀장에게 글을 보낸다. 가짜 모델(`[[devroom-profile]]`)은 도구를 두 번 부른다. 도구가 직접 보이면 직접, 아니면 `tool_call` 대행으로 부른다.
-  - 판정: 첫 호출은 `status`에 없는 필드 `limit`을 넣는다. 도구 처리기는 프로필 대조, 인자 검사, 중계 순서로 보므로 인자 거절이 돌아오면 대조를 통과한 것이라 `PASS`다.
+  - 판정: 첫 호출은 `status`에 없는 필드 `limit`을 넣는다. 도구 처리기는 프로필 대조, 인자 검사, HEJO 본체로 가는 통로(`plugin/hejo_app/tool_relay.py`) 순서로 보므로 인자 거절이 돌아오면 대조를 통과한 것이라 `PASS`다.
     “이 직원은 이 도구를 쓸 수 없습니다.”(대조 불일치)와 코드 없는 “개발실 연결을 확인하세요.”(프로필 확인 중 예외)는 `FAIL`이다.
     도구가 보이지 않거나 결과를 분류할 수 없는 경우, 준비 단계가 실패한 경우도 `FAIL`이며 이유에 대조 거절이 아님을 적는다.
-  - 둘째 호출은 정상 `status`다. 결과는 `OBSERVED Devroom second call` 줄에만 남고, 프로필 대조 거절이 아니면 판정을 바꾸지 않는다. `result=ok`이면 중계와 팀장 작업 확인까지 통과했다.
-    `주의`가 붙으면 `RESULT PASS`여도 팀장이 도구를 쓰지 못하는 상태일 수 있다. 특히 `unavailable`은 프로필에 복제된 플러그인 사본이 루트 설치본의 런타임을 받지 않는 중계 거절일 수 있다.
+  - 둘째 호출은 정상 `status`다. 결과는 `OBSERVED Devroom second call` 줄에만 남고, 프로필 대조 거절이 아니면 판정을 바꾸지 않는다. `result=ok`이면 통로와 팀장 작업 확인까지 통과했다.
+    `주의`가 붙으면 `RESULT PASS`여도 팀장이 도구를 쓰지 못하는 상태일 수 있다. `relay_unsent`는 통로가 본체에 닿지 못해 실행되지 않은 것이고, `relay_unanswered`는 보냈으나 답을 받지 못해 실행 여부를 모르는 것이다.
+    `no_lead_job`은 본체가 요청 범위 홈의 프로필과 대화로 팀장 작업을 찾지 못한 거절이다.
   - 증명하지 못하는 것: 실제 Paseo 발주, 실제 모델의 도구 선택, 운영 서버의 프로필·플러그인 설치 상태, 다른 Hermes 판의 동작.
   - 분류와 판정의 자체 시험은 `python3 -IB scripts/hermes/test_devroom_compat.py`(제품의 실제 처리기를 쓰며 Hermes와 네트워크가 필요 없다).
+- **후속 답 검사**는 `--follow-up`을 지정한 경우에만 실행한다.
+  `--plugin-src`는 비교할 HEJO 저장소(worktree)의 최상위 폴더이며 읽기만 한다. 기본은 이 저장소다. 정적 검사도 그 폴더의 선언 파일로 한다.
+  `compat_follow_up.py`가 복사한 플러그인의 실행 환경을 별도 웹 프로세스로 띄워 실제 게이트웨이에 붙이고, HEJO와 따로 구독한 원본 이벤트를
+  HEJO의 DB·SSE·REST 기록과 맞춰 본다. 백그라운드 명령과 가짜 모델 응답은 신호 파일이 생길 때까지 멈춰 있어 시점이 정해진다.
+  F1 뒤늦은 완료, F2 겹친 질문(자동 차례가 먼저 시작해 HEJO가 새 질문을 붙잡는 겹침, 후속 전달 행이 첫 `tool.start`보다 먼저 생기는지 포함), F3 알림 합치기, F4 침묵, F5 HEJO 재시작을 차례로 본다.
+  F7 겹친 질문의 보안 입력은 Hermes 대기열에서 자동 차례 뒤에 줄 선 질문이 `hejo_secure_input`을 부를 때(플러그인이 설치된 임시 기본 프로필을 쓴다) HEJO의 연결 함수가 그 전달 번호로 정확히 1회, 권한이 살아 있는 채 불리는지 본다(기록 함수로 바꿔 두어 실제 입력 화면은 만들지 않는다).
+  F6 출력 무늬 알림은 `watch_patterns`가 시작한 자동 차례의 답이 후속 답으로 한 번 뜨는지 본다(시작 이벤트에 종류가 없어 원본 대기 목록의 `automation`으로 가린다).
+  F8~F10은 HEJO를 갑자기 죽은 것처럼 내린다. DB와 Hermes 연결을 먼저 끊어 끝내지 못한 전달이 `running`으로 남는다(F5는 정상 종료다).
+  F8 꺼진 사이 완료는 HEJO가 꺼진 동안 자동 차례 둘이 차례로 끝난 뒤 다시 켰을 때 두 답이 순서대로 한 번씩 뜨고, 한 번 더 껐다 켜도 늘지 않는지 본다.
+  F9 질문 중 재시작은 두 주제의 질문이 도는 중에 HEJO를 내린다. 하나는 꺼진 사이, 하나는 다시 켠 뒤 끝난다. 둘 다 원래 답은 중단으로 표시되고 진짜 답이 그 질문의 후속 답으로 한 번 떠야 한다.
+  F10 듣지 못한 허락은 HEJO가 꺼진 동안 자동 차례가 허락을 요청하고 멈춘다. 다시 켜면 허락이 REST·SSE에 한 번 뜨고 REST로 거절하면 차례가 끝나 답이 떠야 한다.
+  Hermes v1.0.6은 알림이 시작한 차례의 위험한 명령을 묻지 않고 막으므로, 원본 연결로 그 차례에 글을 끼워 넣어 사람이 있는 차례로 만든 뒤 요청하게 한다.
+  `후속 답 표시`는 모든 장면의 메시지를 모아 `follow_up: true`가 후속 답에만 있는지 따로 판정한다.
+  일으키려던 일이 원본 이벤트에 없으면 `FAIL … 조건 미발생`이다. 후보 Hermes의 침묵 표식 목록이 `follow_up.py`의 목록과 다르면 `침묵 목록`이 실패한다.
+  `OBSERVED follow-up` 줄에는 접수별 순서(`a1`, `a2`…), 전달 상태, 고정 표식, `display_kind`, 장면별 걸린 시간만 남긴다.
+  후속 답 기능이 없는 플러그인에서는 F1·F3이, 놓친 답을 채우지 않는 플러그인에서는 F6·F8·F9·F10이 `조건 미발생`이 아닌 이유로 실패해야 한다. 판정 함수 자체 시험은 `python3 -I scripts/hermes/test_follow_up_compat.py`.
 - **정적 검사**(`check_compat.py static`, 표준 라이브러리만): 선언 파일 `plugin/hejo_app/hermes_surface.json`의 공개 import가 후보의
   `hermes_cli/data/plugin_api.json`에 있고 정의가 있는지, 게이트웨이 메서드의 표본 파라미터가 후보 OpenRPC 명세(`apps/shared/src/gateway-contract.openrpc.json`)를
   통과하는지, 필수 메서드의 장부 결정(`tests/hermes_cli/serve_handler_ledger.json`)이 `authority`·`keep-host-wide`인지, 필수 기능·프로토콜·`gateway attach --json`·
-  공개 `hermes_command`가 후보 소스에 있는지.
+  공개 `hermes_command`가 후보 소스에 있는지. 선택 CLI(`hermes machines list`·`test`의 `--json`)는 없어도 통과하며 있음·없음만 적는다.
 - **실제 시험**(정적 통과 뒤): 후보를 임시 폴더에 받아 문서화된 소스 설치(`source ./activate`, 임시 `HOME`·`HERMES_HOME`)와 시험 도우미용 가상 환경을 만든다.
   가짜 모델 서버(`fake_model_server.py`, OpenAI 호환, 각본: 글·도구·허락·질문·느린 글)를 임의 루프백 포트에 띄우고, 비밀번호 로그인을 켠 공유 게이트웨이를
   `gateway run --listen 127.0.0.1:<임의 포트>`로 직접 띄운다(서비스 관리자·`attach --start`를 쓰지 않는다. 9119는 쓰지 않는다). 순서:
   1. 옛 경로 세션(`compat_continuity.py legacy-create`, 옛 HEJO가 쓰던 `tui_gateway` 처리기의 단독 stdio 게이트웨이)을 게이트웨이가 뜨기 전에 만든다.
   2. 공개 `hermes_command`의 `gateway attach --json`이 붙는지 본다.
   3. 세션 연속성: 새 경로(`GatewayRunner`)가 옛 세션을 `session.resume`해 턴을 더 돌리고 두 턴이 같은 세션에 있는지 공개 저장 인터페이스로 본다.
-  4. HEJO 시나리오(`check_compat.py scenario`, HEJO REST·비밀번호 로그인): 고용·직원 목록·프로젝트·주제 시작·스트리밍·도구 활동·허락·질문·끼워 넣기·중단·설정·
+  4. 헤드 전달(`check_compat.py scenario --head`): 운영처럼 HEJO 본체를 게이트웨이와 **다른 프로세스**의 `hermes dashboard`(임의 루프백 포트)에 띄우고, 헤드가
+     `hejo_head`로 직원에게 넘긴 일이 전달되고 결과가 헤드에게 돌아오는지 본다. 끝나면 이 웹앱을 내린다.
+  5. HEJO 시나리오(`check_compat.py scenario`, HEJO REST·비밀번호 로그인): 고용·직원 목록·프로젝트·주제 시작·스트리밍·도구 활동·허락·질문·끼워 넣기·중단·설정·
      모델 목록·작업 폴더 이동·압축·첨부·컨텍스트·직원 설정 읽기/쓰기·툴셋·스킬·직원 기본 모델(비싼 모델 확인)·
      직원 사진(무작위 접근값·봉인값으로 저장·조회·교체·삭제, 없는 직원 `404 profile_not_found`, 잘못된 입력 `400 invalid_value`)·고객 세션(공개 저장 API로 만든 압축 계보 2구간 씨앗,
-     `compat_seed.py`) 발견·가져오기·이어 쓰기·`/health`의 `hermes.status == ok`.
-  5. `hermes plugins validate`(종료 0, 비공개 import 경고 0건, core override 지적 0건).
-  6. 외부 호출: 프록시를 닫힌 루프백 포트로 돌려 막고, 게이트웨이 프로세스의 루프백 밖 연결을 `lsof`로 2초마다 기록한다(0건이어야 통과).
+     `compat_seed.py`) 발견·가져오기·이어 쓰기·헤드 음성대화 설정과 음성 턴의 모델(실제 통화는 열지 않는다. Hermes 1.0.4 미만이면 '미지원'으로 적고 통과)·`/health`의 `hermes.status == ok`.
+  6. 웹앱(`compat_webapp.py`, 표준 라이브러리만): 로그인 없이 첫 화면·스크립트·스타일·아이콘이 맞는 종류로 열리고 서버 코드는 나가지 않는지,
+     로그인 없는 API·이벤트가 401인지, 로그인 뒤 `next`가 유지되고 쿠키에 HttpOnly·SameSite가 있는지, 같은 출처 쓰기는 통과하고
+     same-site·cross-site 쓰기는 403인지, `/events`의 첫 바이트가 20초 안에 오는지, 로그아웃하면 세션 쿠키가 지워지고 다시 401인지 본다.
+     쓰기는 없는 대기에 답하는 요청이라 데이터를 남기지 않는다. 자체 시험은 `python3 scripts/hermes/test_webapp_compat.py`.
+  7. `hermes plugins validate`(종료 0, 비공개 import 경고 0건, core override 지적 0건).
+  8. 외부 호출: 프록시를 닫힌 루프백 포트로 돌려 막고, 게이트웨이 프로세스의 루프백 밖 연결을 `lsof`로 2초마다 기록한다(0건이어야 통과).
 - 보고서는 항목마다 `PASS|FAIL <항목>: <이유>`이고 비밀·토큰·실제 경로는 쓰지 않는다. 하나라도 실패하면 종료 1, 사용법 오류는 2. 임시 폴더와 프로세스는 `trap`으로 지운다.
 - `--log-dir`에 남기는 `diagnostics.log`에는 보고서와 파일별 오류·경고·시간 초과 건수를 담는다. 후보 프로그램의 표준 출력과 오류 원문은 보관하지 않는다.
 - 설치 단계(의존성·도구 내려받기)는 네트워크를 쓴다. Hermes 실행 중의 외부 호출만 막고 센다.
@@ -124,7 +151,7 @@ bash scripts/hermes/check-compat.sh --hermes-ref v1.0.6 --skills --report <저�
 
 ### v1.0.2 설치 및 서비스 준비
 
-- `install.sh`는 기본 프로필에 `hejo_app`을 설치하고 기본 및 각 프로필에서 활성화된 옛 `hejo`만 비활성화한다. 플러그인 목록 조회나 비활성화가 실패하면 원인을 해결한 뒤 다시 실행한다. 옛 플러그인 파일은 지우지 않는다(이 호스트의 옛 `hejo`는 2026-12-15 사용자가 직접 지웠다).
+- `install.sh`는 기본 프로필에 `hejo_app`을 설치하고, 전체 사본(`.installed-commit`이 있는 `plugins/hejo_app`)을 가진 직원 프로필도 같은 커밋으로 교체한다. 금고 도구만 든 작은 설치는 앱이 맞추므로 건드리지 않는다. 기본 및 각 프로필에서 활성화된 옛 `hejo`만 비활성화한다. 플러그인 목록 조회나 비활성화가 실패하면 원인을 해결한 뒤 다시 실행한다. 옛 플러그인 파일은 지우지 않는다(이 호스트의 옛 `hejo`는 2026-12-15 사용자가 직접 지웠다).
 - 직원 세션에는 실행 중인 공식 공유 게이트웨이가 필요하다. `hermes gateway status`로 먼저 확인한다. HEJO의 `service.sh`가 관리하는 범위는 비밀번호 로그인을 적용한 별도 웹 UI다.
 - 웹 서비스에는 빌드된 UI가 필요하다. 배포본에 포함되어 있으면 다시 빌드할 필요가 없다. 없으면 해당 버전의 Hermes 소스에서 `pnpm install --frozen-lockfile --filter web...`과 `pnpm --dir web run build`를 실행한다. `HERMES_WEB_DIST`에 `index.html`이 있는 절대 경로를 지정한다. 기본값은 `$HERMES_HOME/hermes-agent/hermes_cli/web_dist`다.
 - API만 쓰는 격리 게이트 시험에는 브라우저 UI 번들이 필요 없다. `bash scripts/hermes/test-install.sh`와 `bash scripts/hermes/test-service-race.sh`는 명령 대역으로 설치 및 기동 조건을 확인한다.

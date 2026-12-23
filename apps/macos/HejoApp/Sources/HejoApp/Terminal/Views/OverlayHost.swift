@@ -36,13 +36,14 @@ struct OverlayHost: View {
                         ConfirmCard(
                             title: "프로젝트 삭제",
                             message: "'\(model.projects.items.first { $0.id == id }?.name ?? "")' 프로젝트와 그 주제·대화를 지워요. 되돌릴 수 없어요.",
-                            confirmTitle: "삭제", model: model
+                            confirmTitle: "삭제", model: model, note: { await model.keptArtifactsText(projectID: id) }
                         ) { await model.perform(.deleteProject(id: id)) }
                     case .confirmDeleteTopics(let count):
                         ConfirmCard(
                             title: TopicBulkText.deleteConfirmTitle,
                             message: TopicBulkText.deleteConfirmMessage(count),
-                            confirmTitle: "\(count)개 삭제", model: model
+                            confirmTitle: "\(count)개 삭제", model: model,
+                            note: { await model.keptArtifactsText(topicIDs: model.topicBulk?.checked ?? []) }
                         ) { await model.perform(.deleteCheckedTopics) }
                     case .confirmRemoveMember(let profile):
                         ConfirmCard(
@@ -346,14 +347,18 @@ private struct ConfirmCard: View {
     let message: String
     let confirmTitle: String
     let model: TerminalModel
+    /// 누르기 전에 읽어 문구 뒤에 붙이는 줄(남는 고정 아티팩트). 읽는 동안에는 지우지 못한다.
+    var note: (() async -> String?)?
     let action: () async -> String?
     @Local private var failure: String?
     @Local private var busy = false
+    @Local private var noteText: String?
+    @Local private var noteRead = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(title).font(.system(size: 17, weight: .bold))
-            Text(message).font(.system(size: 13)).foregroundStyle(.secondary)
+            Text(noteText.map { message + "\n\n" + $0 } ?? message).font(.system(size: 13)).foregroundStyle(.secondary)
             if let failure { Text(failure).font(.system(size: 12)).foregroundStyle(TerminalPalette.error) }
             HStack {
                 Spacer()
@@ -367,8 +372,13 @@ private struct ConfirmCard: View {
                         if failure == nil { model.submit(.dismissOverlay) }
                     }
                 }
-                .disabled(busy)
+                .disabled(busy || (note != nil && !noteRead))
             }
+        }
+        .task {
+            guard let note, !noteRead else { return }
+            noteText = await note()
+            noteRead = true
         }
     }
 }

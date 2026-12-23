@@ -183,7 +183,7 @@ final class TopicStartWindow {
 
 // MARK: 시험
 
-@Suite(.serialized) @MainActor struct TopicStartTests {
+@Suite(.serialized, .oneWindow) @MainActor struct TopicStartTests {
     // T-03-02 [창]: 여는 모습 — 머리글 "무엇을 할까요?", "주제 제목" 자리표시와 `/ 120`이 없고, 단추 `취소`·`보내기`, 입력칸이 첫 응답자.
     @Test func t03_02_cardOpensWithQuestionHeaderButtonsAndFocusedInput() async throws {
         let h = await TerminalHarness.make()
@@ -724,7 +724,8 @@ final class TopicStartWindow {
         #expect(files.contains { $0.lastPathComponent == "TopicStartCardView.swift" })
         for url in files where url.pathExtension == "swift" {
             let text = try String(contentsOf: url, encoding: .utf8)
-            #expect(!text.contains("createTopic("), "\(url.lastPathComponent)에 옛 새 주제 경로가 남았다")
+            // 음성대화는 첫 질문 없이 그날의 주제를 만든다. 서버 호출이 있는 이 파일만 예외다.
+            #expect(!text.contains("createTopic(") || url.lastPathComponent == "LiveVoiceCallServer.swift", "\(url.lastPathComponent)에 옛 새 주제 경로가 남았다")
             #expect(!text.contains("prompt: \"주제 제목\", limit: ContractConstants.topicTitleMaxChars, model: model) {"), "\(url.lastPathComponent)")
         }
         #expect(!TerminalAction.Name.allCases.map(\.rawValue).contains("createTopic"))

@@ -45,7 +45,7 @@ def make_handler(ctx, home_profile, relay=None):
             require(registered and registered == origin == ctx.profile_name == home_profile(), 403)
             validate(args)
             require(relay is not None, 503)
-            return json.dumps(relay(registered, session, args), ensure_ascii=False)
+            return relay(registered, session, args)
         except ApiError as exc:
             return json.dumps({"status": exc.status})
         except Exception:
@@ -90,7 +90,10 @@ class Dispatcher:
         require(len(matches) == 1, 403)
         token, (owner, stored, effective, delivery, expiry) = matches[0]
         require(session == effective, 403)
-        require(profile == owner and time.monotonic() < expiry and self._assigned(owner, stored, delivery), 403)
+        require(profile == owner and time.monotonic() < expiry, 403)
+        # 묶인 내 질문이 자동 차례 뒤에서 기다리는 동안 온 호출은 그 자동 차례의 것이다(계약 6절 **후속 답**).
+        turn = self.store.executing_turn_of(owner, stored)
+        require(turn is not None and turn.id == delivery, 403)
         return token
 
     def serve_peer(self, sock, allow_peer):

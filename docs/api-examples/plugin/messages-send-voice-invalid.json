@@ -1,0 +1,27 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/topics/topic_example_1/messages",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "text": "안녕",
+      "voice": {
+        "route": "fast"
+      }
+    }
+  },
+  "status": 400,
+  "response": {
+    "error": {
+      "code": "invalid_request",
+      "message": "voice는 관제실에서 헤드에게만 보낼 수 있습니다.",
+      "details": {
+        "field": "voice"
+      }
+    }
+  }
+}

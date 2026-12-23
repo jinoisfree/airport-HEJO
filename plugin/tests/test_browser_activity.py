@@ -15,7 +15,7 @@ import pytest
 
 from hejo_app import runtime
 from hejo_app.head import browser_activity as activity
-from test_tool_guard_hook import ROOT_NAME, HookCtx, plugin_root  # noqa: F401
+from test_tool_guard_hook import ROOT_NAME, HookCtx, body, plugin_root  # noqa: F401
 
 PLUGIN_DIR = Path(__file__).resolve().parents[1]
 
@@ -314,11 +314,11 @@ def test_optional_closing_hooks_may_fail(hooks):
     assert activity.started("head", "sess_1") is None
 
 
-def test_blocked_calls_open_nothing(hooks, monkeypatch):
+def test_blocked_calls_open_nothing(hooks, body, monkeypatch):  # noqa: F811
     h = hooks()
     answer = {"action": "block", "message": "거부"}
     monkeypatch.setattr(runtime, "tool_guard", lambda profile, session, tool: answer)
-    assert h["pre_tool_call"]("browser_click", {}, "task", **IDS) is answer
+    assert h["pre_tool_call"]("browser_click", {}, "task", **IDS) == answer
     assert activity.started("head", "sess_1") is None
     monkeypatch.undo()
     controls = import_module(ROOT_NAME + ".hejo_app.head.browser_control")

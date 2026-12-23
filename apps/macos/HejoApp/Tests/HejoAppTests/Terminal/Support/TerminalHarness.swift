@@ -182,7 +182,8 @@ struct TerminalHarness {
     /// 연결하고 첫 프로젝트·첫 주제·대화·이벤트 구독이 모두 준비될 때까지 기다린다(`ready`가 거짓이면 연결만 시작).
     static func make(
         credential: HermesCredential? = .sessionCookie("hermes_session_at=tok_example_1"), ready: Bool = true,
-        address: String = "http://127.0.0.1:9119", _ customize: (MockHejoServer) -> Void = { _ in }
+        address: String = "http://127.0.0.1:9119", _ customize: (MockHejoServer) -> Void = { _ in },
+        makeVoiceEngine: @escaping () -> any VoiceEngine = { WebVoiceEngine() }
     ) async -> TerminalHarness {
         let server = MockHejoServer()
         Fixture.installStandard(server)
@@ -194,7 +195,7 @@ struct TerminalHarness {
         let model = TerminalModel(dependencies: TerminalDependencies(
             connect: { await connector.connect() },
             login: { provider, username, password in try await connector.login(provider: provider, username: username, password: password) },
-            currentAddress: { address }), settingsDefaults: settings, settingsCenter: center)
+            currentAddress: { address }), settingsDefaults: settings, settingsCenter: center, makeVoiceEngine: makeVoiceEngine)
         model.clipboard = RecordingClipboard()
         model.fileRevealer = RecordingRevealer()
         model.start()

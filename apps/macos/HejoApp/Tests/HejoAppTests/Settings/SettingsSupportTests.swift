@@ -94,6 +94,6 @@ import Testing
         // 프로젝트 탭은 이 Mac일 때 홈을 안다.
         await context.projects.load()
         #expect(await context.projects.saveWorkspaceRoot("\(fakeHome)/HEJO"))
-        #expect(SettingsTab.allCases.map(\.title) == ["일반", "연결", "알림", "채팅", "펫", "직원", "관제실", "안전", "금고", "프로젝트", "정보"])
+        #expect(SettingsTab.allCases.map(\.title) == ["일반", "연결", "알림", "채팅", "펫", "직원", "관제실", "안전", "금고", "프로젝트", "정보", "관제 기록부"])
     }
 }

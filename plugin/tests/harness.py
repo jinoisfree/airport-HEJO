@@ -19,6 +19,7 @@ from fastapi import FastAPI
 from fake_customers import FakeCustomerSessions
 from fake_hermes import FakeHermes
 from hejo_app import runtime as rt_mod
+from hejo_app.artifacts import guide as artifact_guide
 from hejo_app.format_guide import GUIDE_TEXT
 from hejo_app.runtime import Runtime, build_runtime
 
@@ -52,10 +53,20 @@ class TestClock:
 
 # -- 서식 안내 떼기 ----------------------------------------------------------------------------------------------
 def attached(context_block: str | None) -> str | None:
-    """`context_block`에서 첫 전달에 붙는 서식 안내(10단계 추가 7)를 떼고 맥락 붙이기 부분만 돌려준다(없으면 None)."""
+    """`context_block`에서 첫 전달에 붙는 서식 안내(10단계 추가 7)와 그 뒤의 아티팩트 안내(9.8절)를 떼고 맥락 붙이기 부분만 돌려준다(없으면 None)."""
+    context_block = without_artifact_guide(context_block)
     if context_block and context_block.startswith(GUIDE_TEXT):
         context_block = context_block[len(GUIDE_TEXT):].lstrip("\n")
     return context_block or None
+
+
+def without_artifact_guide(context_block: str | None) -> str | None:
+    """세션 첫 전달에 서식 안내와 별도로 붙는 아티팩트 안내만 뗀다. 그 자리와 횟수는 `test_artifact_integration.py`가 본다."""
+    if not context_block:
+        return context_block
+    for guide in (f"{artifact_guide.GUIDE_TEXT}\n{artifact_guide.FILE_LINE}", artifact_guide.GUIDE_TEXT):
+        context_block = context_block.replace(guide + "\n\n", "", 1)
+    return context_block
 
 
 # -- Hermes 대시보드 플러그인 로더 흉내 ------------------------------------------------------------------------------

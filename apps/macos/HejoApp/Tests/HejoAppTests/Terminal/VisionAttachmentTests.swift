@@ -4,7 +4,7 @@ import Testing
 
 @testable import HejoApp
 
-@Suite(.serialized) @MainActor struct VisionAttachmentTests {
+@Suite(.serialized, .oneWindow) @MainActor struct VisionAttachmentTests {
     private let upload = "/topics/topic_a/attachments"
     private let messages = "/topics/topic_a/messages"
 

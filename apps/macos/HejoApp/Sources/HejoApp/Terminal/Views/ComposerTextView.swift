@@ -98,9 +98,18 @@ struct ComposerTextView: NSViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
-        guard let textView = context.coordinator.textView, let container = textView.textContainer,
-              let layout = textView.layoutManager else { return nil }
+        guard let textView = context.coordinator.textView else { return nil }
         let width = max(proposal.width ?? 300, 60)
+        // 글을 넣는 도중 입력기가 바뀌면 AppKit이 답을 기다리며 화면 갱신을 끼워 넣는다. 그때 재면 글과 배치가 어긋나 앱이 죽는다.
+        // 다 바뀐 뒤 `textDidChange`가 다시 재게 하므로 그동안은 직전 높이를 쓴다.
+        if let height = measuredHeight(of: textView, width: width) { context.coordinator.height = height }
+        return CGSize(width: width, height: context.coordinator.height ?? Self.minimumHeight)
+    }
+
+    /// 폭 `width`에서의 입력칸 높이. 글이 바뀌는 중이면 `nil`.
+    func measuredHeight(of textView: NSTextView, width: CGFloat) -> CGFloat? {
+        guard textView.textStorage?.editedMask.isEmpty == true,
+              let container = textView.textContainer, let layout = textView.layoutManager else { return nil }
         container.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
         layout.ensureLayout(for: container)
         var used = layout.usedRect(for: container).height
@@ -120,8 +129,7 @@ struct ComposerTextView: NSViewRepresentable {
         }
         let minimum = expandsFromSingleLine ? line + Self.verticalInset * 2 : Self.minimumHeight
         let maxHeight = line * CGFloat(maxLines) + Self.verticalInset * 2
-        let height = min(max(used + Self.verticalInset * 2, minimum), max(maxHeight, minimum))
-        return CGSize(width: width, height: height)
+        return min(max(used + Self.verticalInset * 2, minimum), max(maxHeight, minimum))
     }
 
     @MainActor
@@ -129,6 +137,8 @@ struct ComposerTextView: NSViewRepresentable {
         var parent: ComposerTextView?
         weak var textView: ComposerNSTextView?
         var appliedCaretID = 0
+        /// 마지막으로 잰 높이.
+        var height: CGFloat?
 
         func textDidChange(_ notification: Notification) {
             guard let textView else { return }

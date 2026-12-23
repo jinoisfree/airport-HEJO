@@ -28,6 +28,9 @@ struct StudioWorkspaceDeletionTests {
         model.text = "기존 글"
         let target = try #require(model.deletionTarget(for: "b"))
         #expect(target.title == "공통" && target.detail.contains("b"))
+        #expect(target.note == nil)
+        // 일반 대화에 이어진 작업은 그 대화를 지워도 남는 결과물을 알린다.
+        #expect(await model.deletionTarget(for: "a")?.note?() == "남는 것: \(a.topicID ?? "")")
         #expect(await client.count("delete") == 0)
         target.confirm()
         target.confirm()

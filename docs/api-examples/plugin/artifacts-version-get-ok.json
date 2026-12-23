@@ -1,0 +1,22 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/artifacts/art_example_2/versions/1",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1"
+    }
+  },
+  "status": 200,
+  "response": {
+    "artifact_id": "art_example_2",
+    "version": 1,
+    "kind": "document",
+    "content": "# 정리\n\n아직 정하지 않았습니다.",
+    "file": null,
+    "file_preview": null,
+    "origin": "agent",
+    "note": "",
+    "created_at": "2026-01-01T00:05:00Z"
+  }
+}

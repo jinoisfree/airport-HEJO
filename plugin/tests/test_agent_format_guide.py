@@ -10,7 +10,7 @@ from __future__ import annotations
 import pytest
 
 from fake_hermes import FakeHermes
-from harness import async_test, make_env, new_topic, send
+from harness import async_test, make_env, new_topic, send, without_artifact_guide
 from hejo_app.document_guide import GUIDE_TEXT as COMMON
 from hejo_app import format_guide
 from hejo_app.runner import HermesError
@@ -28,7 +28,7 @@ def stored(env, profile="mira"):
 
 
 def runs(fake, profile):
-    return [c["context_block"] for c in fake.calls_of("run_turn") if c["profile"] == profile]
+    return [without_artifact_guide(c["context_block"]) for c in fake.calls_of("run_turn") if c["profile"] == profile]
 
 
 def sent_at(env, tid, profile):

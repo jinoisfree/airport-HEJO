@@ -6,6 +6,13 @@ import Foundation
 
 /// 마크다운 → 블록 모델. 순수 함수이고 시험 가능하다.
 enum MarkdownParser {
+    /// 여는 줄이 `opened`인 코드 블록을 이 줄이 닫는가. 여는 백틱 수 이상이어야 닫힌다.
+    static func closesFence(_ line: String, opened: String) -> Bool {
+        let ticks = opened.trimmingCharacters(in: .whitespaces).prefix { $0 == "`" }
+        let line = line.trimmingCharacters(in: .whitespaces)
+        return line.hasPrefix(ticks) && line.allSatisfy { $0 == "`" }
+    }
+
     /// 이 글자 수 이상이면 서식 없이 일반 글로 그린다(성능).
     static let plainTextLimit = 20_000
 
@@ -21,13 +28,15 @@ enum MarkdownParser {
             if trimmed.isEmpty { i += 1; continue }
 
             if trimmed.hasPrefix("```") {
-                let language = trimmed.drop(while: { $0 == "`" }).trimmingCharacters(in: .whitespaces)
+                // 여는 백틱 수 이상이어야 닫힌다(더 긴 펜스 안의 ``` 줄은 내용이다).
+                let ticks = String(trimmed.prefix(while: { $0 == "`" }))
+                let language = trimmed.dropFirst(ticks.count).trimmingCharacters(in: .whitespaces)
                 var body: [String] = []
                 var j = i + 1
                 var closed = false
                 while j < lines.count {
                     let t = lines[j].trimmingCharacters(in: .whitespaces)
-                    if t.hasPrefix("```"), t.drop(while: { $0 == "`" }).isEmpty { closed = true; break }
+                    if t.hasPrefix(ticks), t.drop(while: { $0 == "`" }).isEmpty { closed = true; break }
                     body.append(lines[j]); j += 1
                 }
                 if closed || streaming {

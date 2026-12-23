@@ -45,6 +45,8 @@ struct ChatView: View {
                         DevRoomBackView(session: session, link: link, model: model)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .overlay(alignment: .bottom) { copiedToast(topic) }
+                        // 위쪽 막대는 고른 주제에 통화 줄이 있으면 끊기 버튼을 감춘다. 뒷면에서도 끊을 수 있게 같은 줄을 둔다.
+                        voiceBar(topic.id)
                     } else {
                         towerSide(topic, session: session)
                     }
@@ -53,6 +55,7 @@ struct ChatView: View {
                         VaultApprovalEntry(model: model).id(ObjectIdentifier(model.vaultApproval))
                     }
                     emptyState
+                    voiceBar(nil)
                 }
             }
         }
@@ -118,6 +121,7 @@ struct ChatView: View {
         if !light, DeviceActivityModel.shared.request?.topicID == topic.id {
             DeviceApprovalView()
         }
+        voiceBar(topic.id)
         ComposerView(model: model, topic: topic)
             .disabled(composerSlot.lock != nil)
     }
@@ -239,6 +243,16 @@ struct ChatView: View {
         model.submit(.attachURLs(split.files))
     }
 
+    /// 통화 줄. 통화 중에는 음성대화 주제에만, 준비할 일과 실패는 버튼을 누른 자리의 채팅에 보인다.
+    @ViewBuilder private func voiceBar(_ topicID: String?) -> some View {
+        if VoiceCallPlacement.showsBar(model.voiceCall, topicID: topicID) {
+            VoiceCallBar(calling: model.voiceCall, openHeadSettings: {
+                guard model.ensureFullMode() else { return }
+                model.navigation.openSettings(.controlRoom)
+            })
+        }
+    }
+
     private var emptyState: some View {
         VStack(spacing: 8) {
             Spacer()
@@ -251,6 +265,15 @@ struct ChatView: View {
             Spacer()
         }
         .frame(maxWidth: .infinity)
+    }
+}
+
+/// 통화 줄이 놓일 자리. 위쪽 막대와 채팅이 같은 규칙을 쓴다.
+@MainActor
+enum VoiceCallPlacement {
+    static func showsBar(_ calling: any VoiceCalling, topicID: String?) -> Bool {
+        guard calling.phase.isInCall, let callTopic = calling.topicID else { return true }
+        return callTopic == topicID
     }
 }
 
@@ -330,7 +353,7 @@ struct ChatBoardingPass: View {
                     .buttonStyle(.hejo)
                     .help("금고 및 잠금 요청").accessibilityLabel("금고 및 잠금 요청")
                     .popover(isPresented: $showingVault) {
-                        VaultApprovalEntry(model: model).padding(.top, 12).frame(width: 360)
+                        VaultApprovalEntry(model: model, style: .full).padding(.top, 12).frame(width: 360)
                     }
                 }
                 BoardingPassCopyButton(isCopying: pass.isCopying, action: pass.onCopy)
@@ -512,32 +535,46 @@ struct MessageList: View {
     @Local private var latestRequested = false
     /// 이어 맞춘 횟수. 값은 쓰지 않고, 바꿔서 목록을 다시 그리는 데만 쓴다(`settle`).
     @Local private var followPass = 0
+    /// 새 말풍선의 등장 움직임. `scrollReading`처럼 관찰하지 않는 참조 상자라 목록을 다시 그리지 않는다.
+    @Local private var entrance = BubbleEntranceTracker()
+    @EffectiveReduceMotion private var reduceMotion
 
     var body: some View {
         let _ = followPass
         let state = model.messages
         let members = model.crew
         let pending = model.pendingForSelectedTopic
+        let ended = endedCall
+        // 밀어 올리는 것은 글뿐이라, 글 아래에 대기 카드·통화 종료 줄·개발실 창이 있으면 겹치므로 밀지 않는다.
+        let hasRowsBelow = !pending.isEmpty || ended != nil || devRoom != nil
+            || (light && DeviceActivityModel.shared.request?.topicID == topic.id)
+        // 행을 만들기 전에 판정해야 새 말풍선의 첫 장면이 움직임의 시작 모양으로 그려진다.
+        let _ = entrance.observe(
+            BubbleEntrance.snapshot(of: state),
+            settled: MessageScrollPolicy.isSettled(topicID: topic.id, settledTopicID: settledTopicID), reduceMotion: reduceMotion,
+            canPush: (pinnedToBottom || latestRequested) && !hasRowsBelow)
         let focus = model.presentation.pendingFocusTopicID == topic.id
         let destination = destination(state, pending: pending, focus: focus)
-        let growth = growthSignature(state) + pending.map(\.id).joined(separator: "|") + (devRoom?.growthMark ?? "")
+        // 통화 종료 줄은 생기고 사라지거나 이유 줄이 붙으면 높이가 바뀐다.
+        let endedMark = ended.map { "|call|" + (VoiceCallText.endReason($0.reason) ?? "") } ?? ""
+        let growth = growthSignature(state) + pending.map(\.id).joined(separator: "|") + endedMark + (devRoom?.growthMark ?? "")
         // 고객 카드 버튼은 주제의 마지막 메시지가 카드일 때 그 카드 아래에만 보인다.
         let activeButtons = CustomerCardRules.activeButtons(in: state.items, hasMoreBelow: state.hasMoreBelow)
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 8) {
+                LazyVStack(alignment: .leading, spacing: BubbleEntrance.rowSpacing) {
                     topFooter(state)
                     // 조용한 답은 행을 만들지 않는다(카드 버튼 판정은 위처럼 전체 목록 기준 그대로).
                     ForEach(SilentReply.visibleMessages(state.items)) { message in
                         MessageRow(
                             message: message, members: members, gate: gateCode, model: model,
                             cardButtons: activeButtons?.messageID == message.id ? (activeButtons?.labels ?? []) : [],
-                            isInstagram: topic.isCustomer && topic.origin?.source == CustomerSource.instagram)
+                            isInstagram: topic.isCustomer && topic.origin?.source == CustomerSource.instagram, entrance: entrance)
                             .modifier(ReplyVisibility(model: model, message: message))
                             .background { measure(id: message.id, seq: message.seq, destination: destination) }
                             .id(message.id)
                             .onAppear {
-                                if MessageScrollPolicy.forwardsRowAppearance(topicID: topic.id, settledTopicID: settledTopicID) {
+                                if !latestRequested, MessageScrollPolicy.forwardsRowAppearance(topicID: topic.id, settledTopicID: settledTopicID) {
                                     model.submit(.messageRowAppeared(message.id))
                                 }
                             }
@@ -551,7 +588,8 @@ struct MessageList: View {
                         DeviceApprovalView()
                     }
                     bottomState(state)
-                    // 읽던 위치 후보(`measure(id:)`)에는 넣지 않는다.
+                    // 통화 종료 줄과 개발실 창은 읽던 위치 후보(`measure(id:)`)에 넣지 않는다.
+                    if let ended { VoiceEndedRow(record: ended, calling: model.voiceCall) }
                     if let devRoom { DevRoomRow(slot: devRoom, model: model) }
                     Color.clear.frame(height: 1)
                         .background { measure(id: nil, seq: nil, destination: destination) }
@@ -573,6 +611,8 @@ struct MessageList: View {
             .onPreferenceChange(ChatViewport.self) { value in
                 scrollReading.viewport = value
                 rememberIfSettled()
+                // 보이던 글이 사라진 소식은 높이가 바뀐 소식보다 늦게 올 수 있다.
+                if !showsRows { evaluateSoon() }
             }
             .task(id: destination) {
                 if let destination { await settle(destination, proxy: proxy) }
@@ -626,6 +666,15 @@ struct MessageList: View {
             }
         }
     }
+
+    /// 이 주제에서 끝난 마지막 통화. 다시 통화하는 동안에는 줄을 두지 않는다.
+    private var endedCall: VoiceEndedRecord? {
+        guard let ended = model.voiceCall.lastEnded, ended.topicID == topic.id, !model.voiceCall.phase.isInCall else { return nil }
+        return ended
+    }
+
+    /// 보이는 영역에 글이나 맨 아래 표식이 있는가.
+    private var showsRows: Bool { viewport.first != nil || viewport.bottom }
 
     /// 따라갈 증가가 남았음을 기억하고 최신으로 맞추기를 시작한다. 이미 맞추는 중이면 기억만 남아 그 맞추기가 이어서 처리한다.
     private func followGrowth() {
@@ -716,6 +765,15 @@ struct MessageList: View {
             // 사용자가 위로 올려 그만둔 직후에는 task 취소가 아직 닿지 않았을 수 있다. 요청이 꺼졌으면 여기서 끝낸다.
             guard !requested || latestRequested else { return }
             if case .row(let row) = destination {
+                attempt += 1
+                // 막 만든 목록은 앱이 바쁘면 배치 전에 받은 이동을 흘려버린다. 그 글이 실제로 보일 때까지 다시 옮긴다.
+                // 그 글이 그려지기 전에는 행 중간의 읽던 자리 표식(`reading-offset`)도 없어 아래 이동이 아무 일도 하지 않는다.
+                if MessageScrollPolicy.shouldRetryRow(attempt: attempt, rowID: row.id, firstID: viewport.first?.id, bottomVisible: viewport.bottom) {
+                    proxy.scrollTo(row.id, anchor: .top)
+                    followPass += 1
+                    continues = true
+                    continue
+                }
                 proxy.scrollTo(row.fraction > 0 ? "reading-offset" : row.id, anchor: .top)
                 break
             }
@@ -726,7 +784,16 @@ struct MessageList: View {
             // 어림 높이는 목록이 다시 그려져야 실제 높이로 고쳐지므로, 이어 맞출 때마다 한 번 다시 그린다.
             continues = MessageScrollPolicy.continuesFollowing(
                 followPending: scrollReading.followPending, attempt: scrollReading.followAttempts, distance: scrollReading.distance)
-            if continues { followPass += 1 }
+            if !showsRows, let last = model.pendingForSelectedTopic.last.map({ "pending-" + $0.id })
+                ?? SilentReply.visibleMessages(model.messages.items).last?.id {
+                // 맨 아래인데 빈 자리다. 표식 대신 마지막 글을 가리켜야 목록이 그 글을 만든다. 남은 몇 pt는 다음 번에 내린다.
+                proxy.scrollTo(last, anchor: .bottom)
+                // 이 이동으로 위쪽 좌표가 줄어도 사용자가 올린 것으로 보지 않게 견줄 자리를 지운다.
+                scrollReading.evaluatedTop = nil
+                followPass += 1
+            } else if continues {
+                followPass += 1
+            }
         } while continues || MessageScrollPolicy.shouldRetrySettle(attempt: attempt, bottomVisible: viewport.bottom)
         settledTopicID = topic.id
         latestRequested = false
@@ -736,6 +803,9 @@ struct MessageList: View {
         if model.presentation.pendingFocusTopicID == topic.id {
             model.presentation.pendingFocusTopicID = nil
         }
+        // 끝내 닿지 못했으면 지금 보이는 글로 읽던 자리를 덮지 않는다. 뒤에 목록이 움직이면 그때 기억한다.
+        if case .row(let row) = destination,
+           !MessageScrollPolicy.reachedRow(rowID: row.id, firstID: viewport.first?.id, bottomVisible: viewport.bottom) { return }
         remember()
     }
 
@@ -757,9 +827,15 @@ struct MessageList: View {
 
     /// 목록이 스크롤되거나 내용 높이가 바뀌었다: 거리를 기억하고, 다음 런루프에서 맨 아래 고정을 다시 정한다.
     private func scrollChanged(_ sample: ChatScrollReading.Sample) {
+        entrance.scrolled(top: sample.top)
         let reading = scrollReading
         reading.top = sample.top
         reading.distance = sample.distance
+        evaluateSoon()
+    }
+
+    private func evaluateSoon() {
+        let reading = scrollReading
         guard !reading.evaluationPending else { return }
         reading.evaluationPending = true
         DispatchQueue.main.async { evaluatePinned() }
@@ -785,6 +861,10 @@ struct MessageList: View {
             }
         }
         let pinned = MessageScrollPolicy.pinnedToBottom(previous: pinnedToBottom, viewportMoved: moved, distance: distance)
+        if settledTopicID == topic.id, model.presentation.pendingFocusTopicID != topic.id, !latestRequested, !model.messages.hasMoreBelow,
+           MessageScrollPolicy.lostBottom(pinnedToBottom: pinned, showsRows: showsRows) {
+            followGrowth()
+        }
         guard pinned != pinnedToBottom else { return }
         pinnedToBottom = pinned
         rememberIfSettled()
@@ -866,13 +946,32 @@ struct MessageBodyText: View {
     let scheme: MarkdownScheme?
     let members: [Member]
     let model: TerminalModel
+    /// 직원 답에서 저장된 결과물. 값이 있으면 본문의 결과물을 칩으로 바꾼다(내 글은 `nil`).
+    var artifacts: [MessageArtifact]?
 
     var body: some View {
+        let pieces = artifacts.map { ArtifactFence.pieces(source, artifacts: $0, streaming: isStreaming) } ?? [.markdown(source)]
+        if case .markdown(let text)? = pieces.first, pieces.count == 1 {
+            formatted(text)
+        } else {
+            let isLong = ArtifactFence.isLong(pieces)
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(Array(pieces.enumerated()), id: \.offset) { _, piece in
+                    switch piece {
+                    case .markdown(let text): formatted(text, isPlain: isLong)
+                    case .chip(let chip): ArtifactChip(chip: chip) { id, version in model.openArtifact(id, version: version) }
+                    }
+                }
+            }
+        }
+    }
+
+    private func formatted(_ source: String, isPlain: Bool = false) -> some View {
         // 렌더러는 폭을 끝까지 채우므로, 짧은 말풍선이 늘어나지 않게 글이 원하는 폭까지만 쓰도록 감싼다.
         ShrinkWrapLayout {
             FormattedMessageText(
                 source: source,
-                style: MessageTextStyle(scheme: scheme, isStreaming: isStreaming),
+                style: MessageTextStyle(scheme: scheme, isStreaming: isStreaming, isPlain: isPlain),
                 onMention: { name in
                     if let action = MarkdownChipRouting.action(forMention: name, members: members) { model.submit(action) }
                 },
@@ -894,14 +993,20 @@ struct MessageRow: View {
     /// 이 메시지가 마지막 카드일 때 카드 아래 보일 `next` 버튼 글자(아니면 빈 배열).
     var cardButtons: [String] = []
     var isInstagram = false
+    /// 목록이 가진 등장 움직임 상자. 목록 밖에서 그리면 `nil`이고 움직이지 않는다.
+    var entrance: BubbleEntranceTracker?
     @Environment(\.palette) private var palette
     @Environment(\.bubbleWidthProbe) private var probe
 
     var body: some View {
-        switch message.authorKind {
-        case .user: userRow
-        case .agent: agentRow
+        // 움직임은 이 안쪽에만 건다. 목록이 이 행에 붙이는 측정 배경과 `onGeometryChange`는 변환 밖에 남는다.
+        Group {
+            switch message.authorKind {
+            case .user: userRow
+            case .agent: agentRow
+            }
         }
+        .pushedByNewBubble(id: message.id, tracker: entrance)
     }
 
     private var userRow: some View {
@@ -922,10 +1027,20 @@ struct MessageRow: View {
                         .fill(palette.userBubble))
                 .contextMenu { Button("복사") { model.submit(.copyMessage(messageID: message.id)) } }
                 .bubbleWidth(.bubble, trailing: true, probe: probe)
-            if let receipt = RecipientResolver.receiptText(recipients: message.recipients, members: members) {
-                Text(receipt).font(.system(size: 11)).foregroundStyle(palette.cardSubtle)
+            let receipt = ReadReceiptLine(
+                messageID: message.id, delivered: RecipientResolver.receiptText(recipients: message.recipients, members: members),
+                model: model)
+            // 음성이 아닌 글의 행은 통화 기능이 없을 때와 같은 모양으로 둔다. 행 높이가 달라지면 읽던 자리가 어긋난다.
+            if message.voice != nil {
+                HStack(spacing: 6) {
+                    VoiceMessageMark(deep: false)
+                    receipt
+                }
+            } else {
+                receipt
             }
         }
+        .bubbleEntrance(id: message.id, mine: true, tracker: entrance)
         .frame(maxWidth: .infinity, alignment: .trailing)
     }
 
@@ -936,6 +1051,7 @@ struct MessageRow: View {
             HStack(spacing: 6) {
                                 AgentMessageHeader(profile: profile, name: name, time: TerminalFormat.clock(iso: message.createdAt))
                     .lineLimit(1)
+                if message.voice?.route == .deep { VoiceMessageMark(deep: true).fixedSize() }
                 if AnswerRatingModel.canRate(message) {
                     AnswerRatingView(message: message, model: model, rating: rating)
                         .fixedSize()
@@ -1015,7 +1131,7 @@ struct MessageRow: View {
             // 스트리밍 표시(▍)는 글에 붙이면 열린 서식·표를 깨므로 두지 않는다(진행 상태는 작업 줄 H4가 보여 준다).
             MessageBodyText(
                 source: CustomerCardRules.fallbackText(for: message), isStreaming: message.state == .streaming,
-                scheme: nil, members: model.crew, model: model)
+                scheme: nil, members: model.crew, model: model, artifacts: message.artifacts ?? [])
             if let line = stateLine { Text(line).font(.system(size: 11)).foregroundStyle(stateColor) }
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
@@ -1043,6 +1159,7 @@ struct MessageRow: View {
             }
         }
         .bubbleWidth(.bubble, probe: probe)
+        .bubbleEntrance(id: message.id, mine: false, tracker: entrance)
     }
 
     /// 설정 창 '메시지 버튼 표시'(S16)를 입힌, 이 메시지 아래 보일 버튼(다시 시도만. 복사 버튼은 10단계에서 없앴다).
@@ -1082,6 +1199,67 @@ struct MessageRow: View {
 
     private var stateColor: Color {
         message.state == .failed ? TerminalPalette.error : palette.cardSubtle
+    }
+}
+
+/// 내 말풍선 아래 줄: "○○에게 전달됨"과 '읽음'. 장부는 이 줄만 관찰해, 전달이 바뀌어도 말풍선을 다시 그리지 않는다.
+/// 아직 읽지 않은 글도 '읽음' 자리를 비워 둔다: 나중에 나타나도 행 높이가 그대로라 스크롤 위치가 흔들리지 않는다.
+struct ReadReceiptLine: View {
+    let messageID: String
+    let delivered: String?
+    let model: TerminalModel
+    @Environment(\.palette) private var palette
+    @EffectiveReduceMotion private var reduceMotion
+
+    var body: some View {
+        let read = ReadReceipt.isRead(model.readReceipts.isRead(messageID: messageID))
+        HStack(alignment: .lastTextBaseline, spacing: 0) {
+            if let delivered { Text(delivered) }
+            Text(ReadReceipt.suffix(delivered: delivered))
+                .fixedSize()
+                .modifier(ReadFade(read: read, reduceMotion: reduceMotion))
+                .accessibilityLabel(ReadReceipt.label)
+                .accessibilityIdentifier("chat.message.read")
+                .accessibilityHidden(!read)
+        }
+        .font(.system(size: 11)).foregroundStyle(palette.cardSubtle)
+    }
+}
+
+/// 읽음의 투명도. 화면에 있는 동안 읽음으로 바뀔 때만 서서히 나타난다(처음부터 읽음이면 그대로 보인다).
+private struct ReadFade: ViewModifier {
+    let read: Bool
+    let reduceMotion: Bool
+    /// 처음 값은 만들 때 정한다(행이 나타날 때마다 상태를 바꿔 다시 그리지 않게).
+    @Local private var shown: (read: Bool, fades: Bool)
+
+    init(read: Bool, reduceMotion: Bool) {
+        self.read = read
+        self.reduceMotion = reduceMotion
+        _shown = Local(wrappedValue: (read, ReadReceipt.fadesIn(previous: nil, current: read, reduceMotion: reduceMotion)))
+    }
+
+    func body(content: Content) -> some View {
+        let shown = shown
+        content
+            .animation(shown.fades ? .easeOut(duration: ReadReceipt.fadeDuration) : nil) { $0.opacity(shown.read ? 1 : 0) }
+            .onChange(of: read) { old, new in
+                self.shown = (new, ReadReceipt.fadesIn(previous: old, current: new, reduceMotion: reduceMotion))
+            }
+    }
+}
+
+/// 음성으로 보낸 글의 '음성', 고급 모델로 받은 답의 '고급' 표시.
+private struct VoiceMessageMark: View {
+    let deep: Bool
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        Label(deep ? "고급" : "음성", systemImage: deep ? "sparkles" : "waveform")
+            .font(.system(size: 11, weight: deep ? .semibold : .regular))
+            .foregroundStyle(deep ? palette.cardInk : palette.cardSubtle)
+            .accessibilityLabel(deep ? "고급 모델 답" : "음성으로 보냄")
+            .accessibilityIdentifier(deep ? "message.voice.deep" : "message.voice")
     }
 }
 

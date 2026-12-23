@@ -140,6 +140,51 @@ def _valid_hooks(src: Path) -> set[str]:
     return set()
 
 
+def _call_name(call: ast.Call) -> str:
+    return call.func.attr if isinstance(call.func, ast.Attribute) else getattr(call.func, "id", "")
+
+
+def _first_text(call: ast.Call) -> Any:
+    return call.args[0].value if call.args and isinstance(call.args[0], ast.Constant) else None
+
+
+def _machines_json_commands(src: Path) -> set[str]:
+    """후보의 `hermes machines` 하위 명령 중 `--json`을 받는 이름. 실행하지 않고 AST만 읽으며, 확인하지 못하면 빈 집합이다."""
+    trees = []
+    for module in ("hermes_cli.subcommands.machines", "hermes_cli.machines_cmd"):
+        path = _module_file(src, module)
+        if path is None:
+            return set()
+        try:
+            trees.append(ast.parse(path.read_text(encoding="utf-8")))
+        except (SyntaxError, ValueError):
+            return set()
+    entry, commands = trees
+    if not any(isinstance(n, ast.Call) and _call_name(n) == "add_parser" and _first_text(n) == "machines" for n in ast.walk(entry)):
+        return set()
+    register = next((n for n in commands.body if isinstance(n, ast.FunctionDef) and n.name == "register_cli"), None)
+    if register is None:
+        return set()
+    parsers: dict[str, Any] = {}  # 파서 변수 → 하위 명령 이름. 변수를 다시 쓸 수 있어 소스 순서대로 본다
+    found: set[str] = set()
+    nodes = [n for n in ast.walk(register) if isinstance(n, (ast.Assign, ast.Call))]
+    for node in sorted(nodes, key=lambda n: (n.lineno, n.col_offset)):
+        if isinstance(node, ast.Assign):
+            made = isinstance(node.value, ast.Call) and _call_name(node.value) == "add_parser"
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    parsers[target.id] = _first_text(node.value) if made else None
+            continue
+        owner = None
+        if _call_name(node) == "add_json_flag" and node.args:
+            owner = node.args[0]
+        elif _call_name(node) == "add_argument" and isinstance(node.func, ast.Attribute) and _first_text(node) == "--json":
+            owner = node.func.value
+        if isinstance(owner, ast.Name) and isinstance(parsers.get(owner.id), str):
+            found.add(parsers[owner.id])
+    return found
+
+
 def run_static(src: Path, surface_path: Path, report: Report) -> None:
     surface = json.loads(surface_path.read_text(encoding="utf-8"))
     modules, names = _public_entries(src)
@@ -201,6 +246,12 @@ def run_static(src: Path, surface_path: Path, report: Report) -> None:
     gateway_cli = (src / "hermes_cli" / "subcommands" / "gateway.py")
     cli_text = gateway_cli.read_text(encoding="utf-8") if gateway_cli.is_file() else ""
     report.add('"attach"' in cli_text and "--json" in cli_text, "cli gateway attach --json", "후보 CLI에 없음")
+    machines = _machines_json_commands(src)
+    for item in surface.get("cli", []):
+        if item["argv"][0] == "machines":
+            ok = item["argv"][1] in machines
+            optional = "" if item["required"] else "(선택)"
+            report.add(ok or not item["required"], f"cli {item['name']}", ("있음" if ok else "없음") + optional, always=True)
     chat_launch = _module_file(src, "hermes_cli.chat_launch")
     report.add(chat_launch is not None and _defines(chat_launch, "hermes_command"), "cli hermes_command(argv)", "공개 hermes_command가 없음")
 
@@ -378,6 +429,104 @@ def check_device(api: Api, report: Report, pid: str, employee: str, toolsets: li
         api.call("POST", "/device", {"action": "close", "channel": channel})
 
 
+def _version(text: Any) -> tuple[int, ...]:
+    parts = str(text or "").lstrip("vV").split("+")[0].split("-")[0].split(".")
+    return tuple(int(p) for p in parts[:3]) if len(parts) >= 3 and all(p.isdigit() for p in parts[:3]) else ()
+
+
+def check_voice(api: Api, report: Report, employee: str) -> None:
+    """헤드 음성대화: 음성 턴의 모델, 재시작 없는 설정 반영, 프로필마다 다른 계정 방식, 되돌리기(T-09).
+    실제 통화는 열지 않는다. 세션 요청도 보내지 않는다."""
+    version = ((api.call("GET", "/health")[1] or {}).get("hermes") or {}).get("version")
+    if _version(version) < (1, 0, 4):
+        report.add(True, "헤드 음성대화 선택 표면", "미지원. Hermes 1.0.4 미만이거나 버전 미확인", always=True)
+        return
+    status, head = api.call("GET", "/head")
+    status, head = api.call("PUT", "/head", {"profile": employee, "revision": (head or {}).get("revision", 0)})
+    if not report.add(status == 200 and bool((head or {}).get("project_id")), "음성: 헤드 지정", f"HTTP {status}"):
+        return
+
+    def live(profile: str) -> dict[str, Any]:
+        code, data = api.call("GET", "/api/audio/voice-live/status", query={"profile": profile})
+        return ((data or {}).get("engines") or {}).get("gpt-live") or {} if code == 200 else {}
+
+    status, before = api.call("GET", "/head/voice")
+    report.add(status == 200 and (before or {}).get("auth") == "auto" and before.get("ready") is False, "음성: 켜기 전 상태", f"HTTP {status}")
+    voice_model = "hejo-fake-voice"
+    status, on = api.call("PUT", "/head/voice", {"model": {"provider": "custom", "id": voice_model}, "voice": "maple",
+                                                 "instructions": "짧게"})
+    if not report.add(status == 200 and (on or {}).get("ready") is True, "음성: 켜기(atomic_config_write)", f"HTTP {status}"):
+        return
+    # 재시작 없이 새 값이 읽히고, 다른 프로필은 그대로다. 로그인이 없으므로 준비된 상태는 아니다.
+    mine, other = live(employee), live("default")
+    report.add(mine.get("auth") == "subscription" and mine.get("available") is False and mine.get("voice") == "maple",
+               "음성: 상태가 헤드 프로필의 새 값을 읽음(재시작 없음)", f"auth={mine.get('auth')} available={mine.get('available')}")
+    report.add(other.get("auth") == "auto", "음성: 다른 프로필의 계정 방식은 그대로", f"auth={other.get('auth')}")
+    status, topic = api.call("POST", f"/projects/{head['project_id']}/topics", {"title": "음성대화 검사"})
+    if not report.add(status == 201, "음성: 관제실 주제", f"HTTP {status}"):
+        return
+    path = f"/topics/{topic['id']}/messages"
+
+    def ask(voice: dict[str, Any] | None) -> str:
+        code, sent = api.call("POST", path, {"text": "어느 모델이야 [[model]]", "to": [employee], **({"voice": voice} if voice else {})})
+        if code != 201:
+            return f"HTTP {code}"
+        delivery = sent["deliveries"][0]["id"]
+        reply = wait_until(lambda: completed_reply((api.call("GET", path)[1] or {}).get("items", []), delivery), 120)
+        return ((reply or {}).get("text") or "답 없음").strip()
+
+    plain, fast, deep, again = ask(None), ask({"route": "fast", "context": "사용자: 안녕"}), ask({"route": "deep"}), ask(None)
+    main = plain.split(" ")[0]
+    report.add(main.startswith("HEJO_MODEL=") and main != f"HEJO_MODEL={voice_model}", "음성: 글 전달은 헤드의 원래 모델", plain)
+    report.add(fast.split(" ")[0] == f"HEJO_MODEL={voice_model}", "음성: 빠른 답은 음성 모델(prompt.submit voice_turn)", fast, always=True)
+    report.add(fast.split(" ")[1:] != plain.split(" ")[1:], "음성: 빠른 답은 헤드의 추론 설정을 쓰지 않음", f"글 {plain} / 빠른 답 {fast}")
+    report.add(deep == plain, "음성: 고급 답은 헤드의 원래 모델·추론", deep, always=True)
+    report.add(again == plain, "음성: 다음 글 전달은 원래 모델로 돌아옴", again)
+    status, off = api.call("DELETE", "/head/voice")
+    restored = (off or {}).get("voice") or {}
+    report.add(status == 200 and restored.get("auth") == "auto" and restored.get("model") is None and restored.get("restorable") is False,
+               "음성: 끄기로 켜기 전 값 복귀", f"HTTP {status}")
+    report.add(live(employee).get("auth") == "auto", "음성: 되돌린 값을 Hermes가 기본값으로 읽음", f"auth={live(employee).get('auth')}")
+
+
+def run_head(api: Api, report: Report, workspace: Path, employee: str) -> None:
+    """운영과 같은 배치(웹앱과 게이트웨이가 다른 프로세스)에서 헤드가 직원에게 일을 넘기는지 본다."""
+    status, _ = api.call("POST", "/hire", {"template": "developer", "name": employee, "display_name": "시험 직원"})
+    if not report.add(status == 201, "헤드 전달: 직원 고용", f"HTTP {status}"):
+        return
+    head = "default"
+    revision = (api.call("GET", "/head")[1] or {}).get("revision")
+    status, state = api.call("PUT", "/head", {"profile": head, "revision": revision})
+    if not report.add(status == 200 and (state or {}).get("profile") == head, "헤드 전달: 헤드 지정", f"HTTP {status}"):
+        return
+    workspace.mkdir(parents=True, exist_ok=True)
+    status, project = api.call("POST", "/projects", {"name": "헤드 검사", "members": [head, employee], "lead": employee,
+                                                     "workspace_path": str(workspace)})
+    if not report.add(status == 201, "헤드 전달: 프로젝트", f"HTTP {status}"):
+        return
+    pid = project["id"]
+    status, started = api.call("POST", f"/projects/{pid}/topics/start",
+                               {"text": f"[[hejo_head:{pid}:{employee}]]", "to": [head]})
+    if not report.add(status == 201, "헤드 전달: 헤드에게 보내기", f"HTTP {status}"):
+        return
+
+    def replies(topic_id: str) -> list[dict]:
+        items = (api.call("GET", f"/topics/{topic_id}/messages", query={"limit": "50"})[1] or {}).get("items", [])
+        return [m for m in items if m.get("author_kind") == "agent" and m.get("state") == "completed"]
+
+    origin = started["topic"]["id"]
+    answer = ((wait_until(lambda: replies(origin), 120) or [{}])[0].get("text") or "답 없음").strip()
+    if not report.add(answer == "hejo_head:ok", "헤드 전달: hejo_head가 웹앱의 본체에 닿음", answer[:80]):
+        return
+
+    def handed() -> list[dict]:
+        topics = (api.call("GET", f"/projects/{pid}/topics")[1] or {}).get("items", [])
+        return [m for topic in topics if topic["id"] != origin for m in replies(topic["id"])]
+
+    report.add(bool(wait_until(handed, 120)), "헤드 전달: 직원이 받아 답함", "직원 답 없음")
+    report.add(bool(wait_until(lambda: len(replies(origin)) > 1, 120)), "헤드 전달: 결과가 헤드에게 돌아옴", "보고 답 없음")
+
+
 def run_scenario(api: Api, report: Report, seed_cmd: list[str] | None, workspace: Path, employee: str) -> None:
     status, health = api.call("GET", "/health")
     report.add(status == 200 and isinstance(health, dict), "마운트 /health", f"HTTP {status}")
@@ -529,6 +678,7 @@ def run_scenario(api: Api, report: Report, seed_cmd: list[str] | None, workspace
                 m.get("author_kind") != "user" and m.get("state") == "completed" and not m.get("card") and m.get("seq", 0) > 2
                 for m in (p or {}).get("items", [])))(*api.call("GET", f"/topics/{topic['id']}/messages", query={"limit": "50"})), 90)
             report.add(bool(ok), "고객 세션 이어 쓰기(뿌리 id session.resume)", f"HTTP {status}")
+    check_voice(api, report, employee)
     status, health = api.call("GET", "/health")
     hermes = (health or {}).get("hermes") if isinstance(health, dict) else None
     report.add(status == 200 and isinstance(hermes, dict) and hermes.get("status") == "ok", "/health hermes.status == ok",
@@ -634,6 +784,7 @@ def main() -> int:
     scenario.add_argument("--workspace", required=True, type=Path)
     scenario.add_argument("--employee", default="hejo-compat")
     scenario.add_argument("--agent-tools", type=Path)
+    scenario.add_argument("--head", action="store_true", help="헤드 전달만 확인")
     scenario.add_argument("--seed-cmd", default="", help="JSON 배열: 고객 세션 씨앗 명령(작업 폴더 경로가 마지막 인자로 붙는다)")
     sub.add_parser("attach", help="후보 가상 환경에서 gateway attach 종료 코드만 확인")
     validate_cmd = sub.add_parser("validate-params", help="자체 시험: 선언 파일의 표본 파라미터만 후보 OpenRPC로 검사")
@@ -657,7 +808,10 @@ def main() -> int:
             cookie = login(args.base, args.username, args.password_file.read_text(encoding="utf-8").strip())
             stage = "HEJO 시나리오"
             seed = json.loads(args.seed_cmd) if args.seed_cmd else None
-            if args.agent_tools:
+            if args.head:
+                stage = "헤드 전달"
+                run_head(Api(args.base, cookie), report, args.workspace, args.employee)
+            elif args.agent_tools:
                 stage = "직원 도구"
                 run_agent_tools(Api(args.base, cookie), report, args.workspace, args.employee, args.agent_tools)
             else:

@@ -8,7 +8,7 @@ import Testing
 
 @testable import HejoApp
 
-@Suite(.serialized) @MainActor struct MessageListScrollTests {
+@Suite(.serialized, .oneWindow) @MainActor struct MessageListScrollTests {
     static let failedSeq = 104
 
     /// 스모크 seed_copy 와 같은 모양: 첫 페이지(최신 100개, seq 6…105, 위로 더 있음) + 위쪽 페이지(seq 1…5).
@@ -251,6 +251,11 @@ import Testing
         #expect(MessageScrollPolicy.shouldSettle(topicID: "t1", settledTopicID: nil, hasLoadedInitialPage: true))
         #expect(MessageScrollPolicy.shouldSettle(topicID: "t2", settledTopicID: "t1", hasLoadedInitialPage: true))
         #expect(!MessageScrollPolicy.shouldSettle(topicID: "t1", settledTopicID: "t1", hasLoadedInitialPage: true))
+        #expect(MessageScrollPolicy.shouldRetryRow(attempt: 1, rowID: "m23", firstID: "m1", bottomVisible: false))
+        #expect(MessageScrollPolicy.shouldRetryRow(attempt: 1, rowID: "m23", firstID: nil, bottomVisible: false))
+        #expect(!MessageScrollPolicy.shouldRetryRow(attempt: 1, rowID: "m23", firstID: "m23", bottomVisible: false))
+        #expect(!MessageScrollPolicy.shouldRetryRow(attempt: 1, rowID: "m60", firstID: "m40", bottomVisible: true))
+        #expect(!MessageScrollPolicy.shouldRetryRow(attempt: MessageScrollPolicy.settleAttempts, rowID: "m23", firstID: "m1", bottomVisible: false))
         #expect(!MessageScrollPolicy.forwardsRowAppearance(topicID: "t2", settledTopicID: "t1"))
         #expect(MessageScrollPolicy.forwardsRowAppearance(topicID: "t1", settledTopicID: "t1"))
         #expect(!MessageScrollPolicy.keepsPositionOnPrepend(topicID: "t1", settledTopicID: nil, previousFirstID: "m6"))
@@ -330,6 +335,13 @@ import Testing
         // 움직이지 않음 → 직전 값 유지(내용이 길어져 거리가 커져도 고정이 풀리지 않고, 줄어도 다시 붙지 않는다).
         #expect(MessageScrollPolicy.pinnedToBottom(previous: true, viewportMoved: false, distance: 500))
         #expect(!MessageScrollPolicy.pinnedToBottom(previous: false, viewportMoved: false, distance: 0))
+    }
+
+    @Test func lostBottomNeedsAnEmptyViewport() {
+        #expect(MessageScrollPolicy.lostBottom(pinnedToBottom: true, showsRows: false))
+        // 활동 단계를 펼치면 글이 보인 채 높이만 는다. 올려 읽는 중에도 두어야 한다.
+        #expect(!MessageScrollPolicy.lostBottom(pinnedToBottom: true, showsRows: true))
+        #expect(!MessageScrollPolicy.lostBottom(pinnedToBottom: false, showsRows: false))
     }
 
     // AC-7: 고정된 동안이나 맞추는 도중 온 증가는 기억하고, 올려 읽는 중이거나 정착 전이면 기억하지 않는다.

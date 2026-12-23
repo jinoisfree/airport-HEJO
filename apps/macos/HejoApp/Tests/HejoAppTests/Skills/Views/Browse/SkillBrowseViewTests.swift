@@ -255,7 +255,7 @@ struct SkillBrowseRulesTests {
 // MARK: 실제 창
 
 @MainActor
-@Suite("스킬 둘러보기 화면", .serialized, .skillWindow)
+@Suite("스킬 둘러보기 화면", .serialized, .oneWindow)
 struct SkillBrowseViewTests {
     @Test("줄 전체는 고르기, 설치 버튼은 설치만 한 번 보내고 상태가 있는 줄에는 설치 버튼이 없다")
     func rowSelectsAndInstallButtonInstalls() async throws {

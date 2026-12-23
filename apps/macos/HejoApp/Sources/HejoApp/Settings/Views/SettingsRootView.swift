@@ -1,14 +1,21 @@
 import SwiftUI
 
 struct SettingsRootView: View {
+    static let sidebarWidth: CGFloat = 216
     @Environment(\.palette) private var palette
     let context: SettingsContext
     @ObservedObject var navigation: SettingsNavigation
     @FocusState private var searching: Bool
+    /// 질문·확인 카드가 화면을 막고 있다. 그동안 ESC는 그 카드의 것이다.
+    private let blocked: Bool
+    /// 설정을 닫고 보던 채팅으로 돌아간다. 없으면 ESC를 받지 않는다.
+    private let close: (() -> Void)?
 
-    init(context: SettingsContext) {
+    init(context: SettingsContext, blocked: Bool = false, close: (() -> Void)? = nil) {
         self.context = context
         navigation = context.navigation
+        self.blocked = blocked
+        self.close = close
     }
 
     var body: some View {
@@ -36,11 +43,17 @@ struct SettingsRootView: View {
             }
             .buttonStyle(.plain)
             .padding(16)
-            .frame(width: 216)
+            .frame(width: Self.sidebarWidth)
             .background(palette.room)
             Divider()
             page.environmentObject(navigation)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .background {
+            if let close {
+                SettingsEscapeCatcher(blocked: blocked, searching: searching, query: navigation.query,
+                                      clearSearch: { navigation.query = "" }, close: close)
+            }
         }
     }
 
@@ -139,7 +152,8 @@ struct SettingsRootView: View {
         case .agents, .safety:
             AgentsTabView(model: context.agents, hire: context.hire, activity: context.employeeActivity,
                           controlRoom: context.controlRoom)
-        case .vault: VaultTabView(session: context.vault)
+        case .vault: VaultTabView(session: context.vault, approvals: context.vaultApprovals?())
+        case .headMemory: HeadMemoryTabView(panel: context.headMemoryPanel?())
         case .projects: ProjectsTabView(model: context.projects)
         case .controlRoom: ControlRoomTabView(context: context)
         case .general: GeneralTabView(model: context.general, store: context.store)

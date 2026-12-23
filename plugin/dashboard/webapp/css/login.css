@@ -1,0 +1,20 @@
+/* 키보드로 화면이 낮아져도 스크롤로 버튼까지 닿는다 */
+.login-screen { display: flex; height: 100%; overflow-y: auto; overscroll-behavior: contain; background: var(--bg);
+  padding: calc(var(--safe-top) + 20px) calc(var(--safe-right) + 24px) calc(var(--safe-bottom) + 20px) calc(var(--safe-left) + 24px); }
+/* align-items로 가운데 두면 넘칠 때 위쪽이 잘린다 */
+.login-box { display: grid; gap: 16px; width: 100%; max-width: 360px; margin: auto; }
+.login-brand { font: 700 32px/1.2 var(--mono); letter-spacing: .12em; text-align: center; }
+.login-lead { color: var(--dim); font-size: 15px; text-align: center; word-break: keep-all; }
+.login-lead.login-expired { color: var(--ink); font-weight: 600; }
+
+.login-unconfirmed { display: grid; gap: 10px; padding: 14px; border: 1px solid var(--accent); border-radius: var(--radius);
+  background: var(--room); font-size: 14px; word-break: keep-all; }
+
+.login-form { display: grid; gap: 14px; padding: 18px; border: 1px solid var(--card-border); border-radius: 16px;
+  background: var(--card); color: var(--card-ink); }
+.login-field { display: grid; gap: 6px; font-size: 13px; font-weight: 600; color: var(--card-dim); }
+.login-input { width: 100%; min-height: 48px; padding: 0 14px; border: 1px solid var(--field-border); border-radius: var(--radius);
+  background: var(--field); color: var(--card-ink); font-size: 16px; font-weight: 400; }
+.login-input:read-only { opacity: .6; }
+.login-error { word-break: keep-all; }
+.login-submit { min-height: 48px; margin-top: 4px; }

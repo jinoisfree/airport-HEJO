@@ -5,6 +5,7 @@
 #
 # 1. 선언 파일대로 공개 이름·메서드·장부·소스를 갖춘 가짜 후보 트리를 임시 폴더에 만든다.
 # 2. 그대로의 선언 파일 → 정적 검사 종료 0. 이때 정적 검사기는 감사 훅 아래에서 돌아 실제 ~/.hermes를 열면 즉시 실패한다.
+#    선택 CLI(`machines list·test --json`)가 있는 후보와 없는 후보 모두 종료 0이고 있음·없음이 보고된다.
 # 3. 선언 파일 사본에 없는 메서드(필수)·비공개 import를 넣으면 → 종료 1, 그 두 항목이 FAIL로 보고된다(값·경로 없이).
 # 4. `check-compat.sh --hermes-src <가짜 후보> --static-only` → 종료 0, Hermes 프로세스를 띄우지 않고, 임시 폴더를 남기지 않고, 포트 9119를 건드리지 않는다.
 # 종료 코드: 0 전부 통과, 1 실패.
@@ -69,6 +70,59 @@ PY
 OUT="$(python3 -I "$GUARD" "$HERE/check_compat.py" static --hermes-src "$T/cand" --surface "$ROOT/plugin/hejo_app/hermes_surface.json" 2>&1)"; RC=$?
 [ "$RC" -eq 0 ] && pass "그대로의 선언 파일: 정적 검사 종료 0" || { fail "그대로의 선언 파일: 종료 $RC"; echo "$OUT" | grep '^FAIL' >&2; }
 echo "$OUT" | grep -q REAL_HERMES_ACCESS && fail "정적 검사가 실제 ~/.hermes를 열었다" || pass "정적 검사 중 실제 ~/.hermes 접근 0건(감사 훅)"
+
+# 2-1) 선택 CLI(machines list·test --json): 없거나 일부만 있어도 종료 0이고, 하위 명령과 --json을 각각 본다.
+machines_case() { # <설명> <list 기대> <test 기대>. 후보 소스는 $T/cand에 미리 만든다
+  local out rc
+  out="$(python3 -I "$GUARD" "$HERE/check_compat.py" static --hermes-src "$T/cand" --surface "$ROOT/plugin/hejo_app/hermes_surface.json" 2>&1)"; rc=$?
+  if [ "$rc" -eq 0 ] && grep -qxF "PASS cli machines list --json: $2(선택)" <<< "$out" &&
+     grep -qxF "PASS cli machines test --json: $3(선택)" <<< "$out" && grep -qxF "PASS cli gateway attach --json" <<< "$out"; then
+    pass "선택 CLI $1: 종료 0, list $2·test $3"
+  else
+    fail "선택 CLI $1: 종료 $rc 또는 보고 불일치"; grep ' cli ' <<< "$out" >&2
+  fi
+}
+machines_case "명령 없는 후보" 없음 없음
+MACHINES_CMD="$T/cand/hermes_cli/machines_cmd.py"
+cat > "$MACHINES_CMD" <<'PY'
+def register_cli(parser):
+    from hermes_cli.subcommands._shared import add_json_flag
+    subs = parser.add_subparsers(dest="machines_action")
+    p_list = subs.add_parser("list", aliases=["ls"])
+    add_json_flag(p_list, "Output JSON")
+    p_test = subs.add_parser("test", aliases=["check"])
+    p_test.add_argument("name", nargs="?")
+    p_test.add_argument("--json", action="store_true")
+PY
+machines_case "machines 등록이 없는 후보" 없음 없음
+cat > "$T/cand/hermes_cli/subcommands/machines.py" <<'PY'
+def build_machines_parser(subparsers):
+    machines_parser = subparsers.add_parser("machines", help="Saved machines")
+PY
+machines_case "명령 있는 후보" 있음 있음
+cat > "$MACHINES_CMD" <<'PY'
+def register_cli(parser):
+    subs = parser.add_subparsers(dest="machines_action")
+    p = subs.add_parser("list")
+    add_json_flag(p, "Output JSON")
+    p = subs.add_parser("test")
+    p.add_argument("name", nargs="?")
+    p = subs.add_parser("add")
+    add_json_flag(p, "Output JSON")
+PY
+machines_case "test에 --json이 없는 후보" 있음 없음
+cat > "$MACHINES_CMD" <<'PY'
+def register_cli(parser):
+    subs = parser.add_subparsers(dest="machines_action")
+    p_test = subs.add_parser("test")
+    add_json_flag(p_test, "Output JSON")
+PY
+machines_case "list가 없는 후보" 없음 있음
+echo '# "machines" "list" "test" --json' > "$MACHINES_CMD"
+machines_case "파일만 있는 후보" 없음 없음
+echo 'def register_cli(:' > "$MACHINES_CMD"
+machines_case "읽을 수 없는 후보" 없음 없음
+rm "$MACHINES_CMD" "$T/cand/hermes_cli/subcommands/machines.py"
 
 # 3) 사본에 없는 메서드·비공개 import → 종료 1과 실패 항목
 python3 -I - "$ROOT/plugin/hejo_app/hermes_surface.json" "$T/bad.json" <<'PY'
@@ -214,6 +268,33 @@ for option in --hermes-src --static-only --log-dir --vault --vault-rpc-only --ag
     pass "--devroom-profile $option 충돌: 임시 폴더 생성과 Hermes 실행 전 종료 2"
   else
     fail "--devroom-profile $option 충돌 처리 실패(종료 $RC)"
+  fi
+done
+
+# 나머지 추가 검사도 어느 짝이든 같은 자리에서 거절한다. --vault와 --vault-rpc-only는 같은 검사의 두 방식이라 함께 줄 수 있다.
+for first in --vault --vault-rpc-only --agent-tools --bridge-events --skills --follow-up; do
+  BAD=""
+  for option in --hermes-src --static-only --log-dir --vault --vault-rpc-only --agent-tools --bridge-events --devroom-profile \
+                --learning --skills --follow-up; do
+    case "$first $option" in "$first $first"|"--vault --vault-rpc-only"|"--vault-rpc-only --vault") continue ;; esac
+    args=("$option")
+    case "$option" in
+      --hermes-src) args+=("$T/cand") ;;
+      --log-dir) args+=("$T/pair-log") ;;
+    esac
+    (
+      mktemp() { echo unexpected-mktemp >&2; return 1; }
+      export -f mktemp
+      HERMES_HOME="$T/home" bash "$HERE/check-compat.sh" --hermes-ref v1.0.7 "$first" "${args[@]}"
+    ) > "$T/conflict.out" 2>&1
+    RC=$?
+    { [ "$RC" -eq 2 ] && grep -q -- "^$first " "$T/conflict.out" && ! grep -q unexpected-mktemp "$T/conflict.out"; } ||
+      BAD="$BAD $option(종료 $RC)"
+  done
+  if [ -z "$BAD" ]; then
+    pass "$first 충돌: 어느 짝이든 임시 폴더 생성과 Hermes 실행 전 종료 2"
+  else
+    fail "$first 충돌 처리 실패:$BAD"
   fi
 done
 

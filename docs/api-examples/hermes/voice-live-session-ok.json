@@ -1,0 +1,33 @@
+{
+  "method": "POST",
+  "path": "/api/audio/voice-live/session",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "query": {
+      "profile": "default"
+    },
+    "body": {
+      "engine": "gpt-live",
+      "history": [],
+      "sdp": "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n"
+    }
+  },
+  "status": 200,
+  "response": {
+    "ok": true,
+    "session": {
+      "id": "rtc_example_1"
+    },
+    "transport": {
+      "type": "webrtc",
+      "sdp": "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n"
+    },
+    "protocol": "frameless_bidi",
+    "engine": "gpt-live",
+    "greeting": "Hi"
+  }
+}

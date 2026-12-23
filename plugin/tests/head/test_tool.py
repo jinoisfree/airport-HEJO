@@ -11,6 +11,7 @@ import json
 import pytest
 
 from harness import async_test, make_env, new_topic
+from hejo_app import runtime
 from hejo_app.constants import HEAD_MEMORY_GEN
 from hejo_app.head.connect import (
     ARCHIVED,
@@ -252,6 +253,7 @@ async def test_registered_connect_from_control_room(hermes_home, finance_tools):
     async with make_env(hermes_home) as env:
         # make_env에서는 주기 작업이 꺼져 있어 ensure_background의 도구 스레드용 루프만 연결한다.
         env.runtime.service.head_desk.loop = asyncio.get_running_loop()
+        runtime._attach_tools(env.runtime, finance_tools.home)  # 등록된 도구는 통로로만 본체에 닿는다
         room = (await assign(env, memory_profile=""))["project_id"]
         origin = await env.ok(await env.post(f"/projects/{room}/topics", {"title": "문서 요청"}), 201)
         project, topic = await new_topic(env, members=("mira",), title="견적")

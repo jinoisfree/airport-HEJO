@@ -1,0 +1,26 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/artifacts/batch",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "action": "pin",
+      "ids": [
+        "art_example_1",
+        "art_example_3",
+        "art_missing"
+      ]
+    }
+  },
+  "status": 200,
+  "response": {
+    "ids": [
+      "art_example_1",
+      "art_example_3"
+    ]
+  }
+}

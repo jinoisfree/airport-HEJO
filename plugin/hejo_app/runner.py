@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator, Literal, Protocol
+from typing import Any, AsyncIterator, Callable, Literal, Protocol
 
 ApprovalChoice = Literal["once", "session", "always", "deny"]
 
@@ -71,6 +71,7 @@ class TurnRequest:
     text: str
     context_block: str | None = None
     attachments: tuple[RunnerAttachment, ...] = ()
+    voice_turn: bool = False  # 빠른 음성 답(계약 1.5절 **음성 턴**). 참일 때만 `prompt.submit`에 싣는다
 
 
 @dataclass(frozen=True)
@@ -146,7 +147,29 @@ class AgentConfigSnapshot:
 TurnEvent = dict[str, Any]
 
 
+@dataclass(frozen=True)
+class AutoTurn:
+    """백그라운드 작업이 끝나 Hermes가 스스로 시작한 차례(계약 2절 **자동 차례**).
+
+    `after`는 이 차례 바로 앞에 Hermes가 실행한 HEJO 전달 id(모르면 `None`). `events`는 `run_turn`과 같은 사전이고 어떻게 끝나든
+    `completed`(tokens 포함) 하나로 끝난다. 한 번만 읽는다. `at`은 대화 기록에서 찾은 이미 끝난 차례의 끝난 시각(epoch 초)이고 지금 도는
+    차례는 `None`이다. `resumed`면 HEJO가 다시 시작되기 전에 낸 질문의 차례이고 `after`가 그 질문 자신의 전달 id다."""
+
+    session: SessionRef
+    after: str | None
+    events: AsyncIterator[TurnEvent]
+    at: float | None = None
+    resumed: bool = False
+
+
 class HermesRunner(Protocol):
+    # 선택: 자동 차례가 시작되면 **연결 스레드에서** 부른다(막지 않아야 한다). 없는 구현은 `hasattr`로 가린다.
+    auto_turn_listener: Callable[[AutoTurn], None] | None
+
+    def watch_sessions(self, refs: list[SessionRef]) -> None:
+        """쉬는 세션의 자동 차례를 듣기 시작한다. 기다리지 않고, 실패해도 예외를 내지 않는다(선택)."""
+        ...
+
     def list_profiles(self) -> list[HermesProfile]: ...
 
     def open_session(
@@ -176,6 +199,27 @@ class HermesRunner(Protocol):
     def list_models(self, profile: str) -> list[ModelOption]: ...
 
 
+# 헤드 음성대화가 읽고 쓰는 Hermes 설정 값의 전부(계약 6절 "헤드 음성대화")
+VOICE_CONFIG_PATHS = (
+    "voice.gpt_live.auth", "voice.gpt_live.voice", "voice.gpt_live.instructions",
+    "auxiliary.voice_chat.provider", "auxiliary.voice_chat.model",
+)
+
+
+def voice_config_values(config: Any) -> dict[str, Any]:
+    """설정 사전에서 `VOICE_CONFIG_PATHS`의 값만 뽑는다. 적히지 않은 값은 키를 두지 않는다."""
+    found: dict[str, Any] = {}
+    for path in VOICE_CONFIG_PATHS:
+        node = config
+        for part in path.split("."):
+            if not isinstance(node, dict) or part not in node:
+                break
+            node = node[part]
+        else:
+            found[path] = node
+    return found
+
+
 class HermesAdmin(Protocol):
     def create_profile(self, name: str, *, description: str | None, clone_from: str | None = "default") -> None:
         """새 프로필을 만든다. `clone_from`은 복제 원본 프로필(고용 템플릿, 기본은 default)."""
@@ -200,6 +244,11 @@ class HermesAdmin(Protocol):
     def set_model(self, profile: str, provider: str, model: str, *, confirm: bool = False) -> None:
         """그 프로필의 기본 모델을 바꾼다(선택 표면 `profiles.configure`, 새 세션부터 적용). Hermes가 확인을 요구하면(비싼 모델)
         `confirm=True`가 아닌 한 아무것도 바꾸지 않고 `HermesConfirmationRequired(확인 문구)`를 올린다."""
+        ...
+
+    def read_voice_config(self, profile: str) -> dict[str, Any]:
+        """그 프로필 `config.yaml`에 실제로 적힌 음성 값만 `{"voice.gpt_live.auth": 값, …}`으로 돌려준다(적히지 않은 값은 키가 없다).
+        대상은 `VOICE_CONFIG_PATHS` 다섯 개뿐이고 읽기 전용이다."""
         ...
 
     def update_config(self, profile: str, patch: dict[str, Any]) -> None:

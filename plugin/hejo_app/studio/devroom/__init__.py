@@ -15,7 +15,7 @@ import re
 from typing import Any
 
 from ...constants import PROFILE_NAME_PATTERN
-from ...errors import ApiError
+from ...errors import ApiError, RelayError
 from ..development.headlink import HOLD_TEXT
 
 # 로컬 개발실 호출자의 서버 id(api.py의 Caller(server_id="local")와 같다).
@@ -373,6 +373,8 @@ def make_handler(ctx, home_profile, relay=None):
             return result if isinstance(result, str) else refuse(_STATUS_MESSAGES[503])
         except Refusal as exc:
             return refuse(str(exc))
+        except RelayError as exc:
+            return refuse(exc.message)
         except ApiError as exc:
             return refuse_api(exc)
         except Exception:  # noqa: BLE001

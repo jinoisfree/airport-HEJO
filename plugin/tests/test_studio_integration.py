@@ -33,13 +33,9 @@ async def test_studio_contract(hermes_home):
 
 
 def test_studio_does_not_open_another_runtime():
-    import pytest
-    from hejo_app.errors import ApiError
     from hejo_app import runtime
 
-    with pytest.raises(ApiError) as denied:
-        runtime.dispatch_studio("atlas", "absent", {"action": "list"})
-    assert denied.value.status == 503
+    assert json.loads(runtime.dispatch_studio("atlas", "absent", {"action": "list"})) == {"status": 503}
 
 
 @async_test

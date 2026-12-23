@@ -352,7 +352,9 @@ extension TerminalModel {
         case .cancelRemoveMember: cancelRemoveMember()
         case .openAgentSettings: openAgentSettings()
         case .setFilter(let filter): setFilter(filter)
-        case .selectTopic(let id): selectTopic(id)
+        case .selectTopic(let id):
+            if id != selectedTopicID { stayInChat() }  // 아티팩트 옆 대화의 편명 칩
+            selectTopic(id)
         case .topicRowAppeared(let id): topicRowAppeared(id)
         case .retryTopics: retryTopics()
         case .setTopicStartText(let text): setTopicStartText(text)

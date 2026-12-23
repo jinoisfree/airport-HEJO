@@ -1,0 +1,91 @@
+import AppKit
+import WebKit
+// 숨은 WKWebView에서 사용자 지정 스킴 + ES 모듈 + getUserMedia(가짜 장치) + RTCPeerConnection 왕복을 확인한다.
+let page = """
+<!doctype html><meta charset=utf-8><script type="module" src="call.js"></script>
+"""
+let js = """
+import { say } from './sub/mod.js';
+const post = x => window.webkit.messageHandlers.voice.postMessage(x);
+window.onerror=(e)=>post('onerror '+e);
+const out = { module: say(), secure: isSecureContext, origin: location.origin, md: !!navigator.mediaDevices, rtc: typeof RTCPeerConnection };
+post('모듈 실행 secure='+isSecureContext+' md='+!!navigator.mediaDevices+' rtc='+(typeof RTCPeerConnection));
+try {
+  const reply = await window.webkit.messageHandlers.rpc.postMessage({ sdp: 'x' });
+  out.rpc = reply;
+  post('rpc ok hidden='+document.hidden+' focus='+document.hasFocus()); const t0 = performance.now();
+  const mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  out.micMs = Math.round(performance.now() - t0); out.settings = mic.getAudioTracks()[0].getSettings().echoCancellation;
+  post('mic ok'); const a = new RTCPeerConnection(), b = new RTCPeerConnection();
+  mic.getTracks().forEach(t => a.addTrack(t, mic));
+  const got = new Promise(r => b.addEventListener('track', e => r(e.track)));
+  b.addEventListener('datachannel', e => e.channel.addEventListener('message', m => e.channel.send('echo:' + m.data)));
+  const ch = a.createDataChannel('oai-events');
+  const echo = new Promise(r => ch.addEventListener('message', m => r(m.data)));
+  ch.addEventListener('open', () => ch.send('hi'));
+  const gather = p => p.iceGatheringState === 'complete' ? 0 : new Promise(r => { setTimeout(r, 400); p.addEventListener('icegatheringstatechange', () => p.iceGatheringState === 'complete' && r()); });
+  await a.setLocalDescription(await a.createOffer()); await gather(a);
+  out.offerLen = a.localDescription.sdp.length; out.crlf = a.localDescription.sdp.endsWith('\\r\\n'); out.cands = (a.localDescription.sdp.match(/a=candidate/g) || []).length;
+  await b.setRemoteDescription(a.localDescription); await b.setLocalDescription(await b.createAnswer()); await gather(b);
+  await a.setRemoteDescription(b.localDescription);
+  post('answer set'); const track = await got; post('track'); out.echo = await Promise.race([echo, new Promise(r => setTimeout(() => r('timeout'), 3000))]);
+  out.state = a.connectionState;
+  post('echo '+out.echo+' '+out.state); const audio = new Audio(); audio.autoplay = true; audio.srcObject = new MediaStream([track]);
+  try { await audio.play(); out.play = 'ok'; } catch (e) { out.play = String(e); }
+  post('play '+out.play); const ctx = new AudioContext(); out.ctx = ctx.state;
+  const an = ctx.createAnalyser(); ctx.createMediaStreamSource(new MediaStream([track])).connect(an);
+  let peak = 0, ticks = 0; const buf = new Uint8Array(an.frequencyBinCount); const t1 = performance.now();
+  await new Promise(r => { const i = setInterval(() => { ticks++; an.getByteTimeDomainData(buf); for (const s of buf) peak = Math.max(peak, Math.abs(s - 128)); if (performance.now() - t1 > 2000) { clearInterval(i); r(); } }, 100); });
+  out.ctxEnd = ctx.state; out.peak = peak; out.ticksIn3s = ticks; out.worklet = !!ctx.audioWorklet; out.hidden = document.hidden;
+} catch (e) { out.error = String(e); }
+post(out);
+"""
+final class Files: NSObject, WKURLSchemeHandler {
+  func webView(_ w: WKWebView, start t: WKURLSchemeTask) {
+    let p = t.request.url!.path
+    let (body, mime) = p.hasSuffix("call.js") ? (js, "text/javascript") : p.hasSuffix("mod.js") ? ("export const say = () => 'ok';", "text/javascript") : (page, "text/html")
+    let d = body.data(using: .utf8)!
+    t.didReceive(HTTPURLResponse(url: t.request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": mime + "; charset=utf-8", "Content-Length": "\(d.count)"])!)
+    t.didReceive(d); t.didFinish()
+  }
+  func webView(_ w: WKWebView, stop t: WKURLSchemeTask) {}
+}
+final class Host: NSObject, WKScriptMessageHandler, WKScriptMessageHandlerWithReply, WKUIDelegate {
+  func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) { if let t = m.body as? String { print("·", t); if mode == "hideafter", t == "track" { win!.orderOut(nil); print("창 숨김") }; return }; print(m.body); exit(0) }
+  func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage, replyHandler: @escaping @MainActor @Sendable (Any?, String?) -> Void) { replyHandler(["ok": true], nil) }
+  func webView(_ w: WKWebView, requestMediaCapturePermissionFor o: WKSecurityOrigin, initiatedByFrame f: WKFrameInfo, type: WKMediaCaptureType, decisionHandler: @escaping @MainActor @Sendable (WKPermissionDecision) -> Void) { print("permission asked:", o.protocol, o.host); decisionHandler(.grant) }
+}
+setvbuf(stdout, nil, _IONBF, 0)
+let app = NSApplication.shared; app.setActivationPolicy(.accessory)
+let mode = CommandLine.arguments.dropFirst().first ?? "nowindow"
+let cfg = WKWebViewConfiguration(); let host = Host()
+cfg.setURLSchemeHandler(Files(), forURLScheme: "hejo-voice")
+cfg.mediaTypesRequiringUserActionForPlayback = []
+cfg.websiteDataStore = .nonPersistent()
+cfg.userContentController.add(host, name: "voice")
+cfg.userContentController.addScriptMessageHandler(host, contentWorld: .page, name: "rpc")
+func flip(_ name: String) -> Bool { let sel = NSSelectorFromString(name); guard cfg.preferences.responds(to: sel) else { print("no", name); return false }
+  typealias F = @convention(c) (AnyObject, Selector, ObjCBool) -> Void
+  unsafeBitCast(cfg.preferences.method(for: sel), to: F.self)(cfg.preferences, sel, true); print("set", name); return true }
+guard flip("_setMockCaptureDevicesEnabled:") else { exit(2) }
+_ = flip("_setMediaDevicesEnabled:")
+if CommandLine.arguments.contains("nothrottle") { cfg.preferences.inactiveSchedulingPolicy = .none }
+let web = WKWebView(frame: NSRect(x: 0, y: 0, width: 1, height: 1), configuration: cfg); web.uiDelegate = host
+var win: NSWindow?
+func show(_ r: NSRect, alpha: CGFloat) { win = NSPanel(contentRect: r, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false); win!.isOpaque = false; win!.backgroundColor = .clear; win!.alphaValue = alpha; win!.ignoresMouseEvents = true; win!.level = .floating; web.frame = NSRect(origin: .zero, size: r.size); win!.contentView = web; win!.orderFrontRegardless() }
+if CommandLine.arguments.contains("nothrottle") { cfg.preferences.inactiveSchedulingPolicy = .none }
+if mode == "one" { show(NSRect(x: 4, y: 4, width: 1, height: 1), alpha: 1) }
+if mode == "hideafter" { show(NSRect(x: 4, y: 4, width: 2, height: 2), alpha: 1) }
+if mode == "behind" { show(NSRect(x: 200, y: 200, width: 2, height: 2), alpha: 1); win!.level = .normal; let cover = NSPanel(contentRect: NSRect(x: 150, y: 150, width: 120, height: 120), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false); cover.backgroundColor = .gray; cover.level = .floating; cover.orderFrontRegardless(); objc_setAssociatedObject(app, "c", cover, .OBJC_ASSOCIATION_RETAIN) }
+if mode == "tiny" { show(NSRect(x: 4, y: 4, width: 1, height: 1), alpha: 0.01) }
+if mode == "small" { show(NSRect(x: 4, y: 4, width: 40, height: 40), alpha: 1) }
+if mode == "clear" { show(NSRect(x: 4, y: 4, width: 40, height: 40), alpha: 0) }
+if mode == "off" { show(NSRect(x: -5000, y: -5000, width: 40, height: 40), alpha: 1) }
+final class Nav: NSObject, WKNavigationDelegate { func webView(_ w: WKWebView, didFinish n: WKNavigation!) { print("loaded"); fflush(stdout) }
+  func webView(_ w: WKWebView, didFail n: WKNavigation!, withError e: Error) { print("fail", e) }
+  func webView(_ w: WKWebView, didFailProvisionalNavigation n: WKNavigation!, withError e: Error) { print("failp", e) } }
+let nav = Nav(); web.navigationDelegate = nav
+if CommandLine.arguments.contains("https") { let inline = js.replacingOccurrences(of: "import { say } from './sub/mod.js';", with: "const say = () => 'inline';"); web.loadHTMLString("<!doctype html><meta charset=utf-8><script type=module>" + inline + "</script>", baseURL: URL(string: "https://localhost/")!) }
+else { web.load(URLRequest(url: URL(string: "hejo-voice://call/index.html")!)) }
+DispatchQueue.main.asyncAfter(deadline: .now() + 10) { print("시간 초과"); exit(1) }
+print("mode", mode); app.run()

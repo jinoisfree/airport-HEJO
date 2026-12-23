@@ -1,10 +1,9 @@
-"""대시보드와 별개로 불러온 플러그인 루트의 공개 도구를 호출한다."""
+"""대시보드와 별개로 불러온 플러그인 루트의 공개 도구를 통로로 호출한다."""
 
 import asyncio
 import json
 import os
 import secrets
-import sys
 from unittest.mock import Mock
 
 from fake_hermes import Complete, Gate, Wait
@@ -20,7 +19,7 @@ def test_device_rejects_spoofing_before_dispatch(finance_tools, monkeypatch):
     assert tool["toolset"] == tool["schema"]["name"] == "hejo_device"
     handler = tool["handler"]
     dispatch = Mock()
-    monkeypatch.setattr(runtime, "dispatch_device", dispatch)
+    monkeypatch.setitem(runtime.RELAYED_TOOLS, "hejo_device", dispatch)
     denied = {"ok": False, "error": "denied"}
     for bad in [dict(READ, profile="mira"), dict(READ, device="x"), dict(READ, session_id="s"),
                 dict(READ, payload={"path": "/absolute.txt"}),
@@ -39,20 +38,13 @@ def test_device_rejects_spoofing_before_dispatch(finance_tools, monkeypatch):
     dispatch.assert_not_called()
 
 
-def test_device_never_opens_a_runtime_or_uses_another_install(finance_tools, monkeypatch):
+def test_device_never_opens_a_runtime(finance_tools):
     handler = finance_tools.context("mira").tools["hejo_device"]["handler"]
     unavailable = {"ok": False, "error": "unavailable"}
-    dispatch = Mock()
-    monkeypatch.setattr(runtime, "dispatch_device", dispatch)
-    with monkeypatch.context() as patch:
-        patch.setattr(os, "getpid", lambda: -1)
-        assert json.loads(handler(READ, session_id="s")) == unavailable
-    monkeypatch.setattr(runtime, "__file__", __file__)
-    assert json.loads(handler(READ, session_id="s")) == unavailable
-    monkeypatch.delitem(sys.modules, "hejo_app.runtime")
-    assert json.loads(handler(READ, session_id="s")) == unavailable
-    assert "hejo_app.runtime" not in sys.modules
-    dispatch.assert_not_called()
+    assert json.loads(handler(READ, session_id="s")) == unavailable  # 본체에 실행 환경이 없다
+    finance_tools.listener.close()
+    assert json.loads(handler(READ, session_id="s")) == unavailable  # 본체가 없다
+    assert runtime._current is None
 
 
 @async_test
@@ -66,7 +58,7 @@ async def test_delivery_roundtrip(hermes_home, finance_tools, monkeypatch):
             observed.append((os.getpid(), runtime.get_runtime() is env.runtime, args))
             return dispatch(*args)
 
-        monkeypatch.setattr(runtime, "dispatch_device", trace)
+        monkeypatch.setitem(runtime.RELAYED_TOOLS, "hejo_device", trace)
         _, topic = await new_topic(env)
         gate = Gate()
         env.fake.script("mira", Wait(gate), Complete(text="완료"))

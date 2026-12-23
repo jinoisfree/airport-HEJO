@@ -8,8 +8,9 @@ struct SubmissionTracker: Equatable, Sendable {
     private(set) var fingerprint: String?
     private(set) var clientMessageID: String?
 
-    static func fingerprint(text: String, to: [String]?, attachments: [String]?, mode: SendMode?) -> String {
-        [text, (to ?? []).joined(separator: ","), (attachments ?? []).joined(separator: ","), mode?.rawValue ?? ""]
+    static func fingerprint(text: String, to: [String]?, attachments: [String]?, mode: SendMode?, artifact: ArtifactContext? = nil) -> String {
+        [text, (to ?? []).joined(separator: ","), (attachments ?? []).joined(separator: ","), mode?.rawValue ?? "",
+         artifact.map { String(describing: $0) } ?? ""]
             .joined(separator: "\u{1F}")
     }
 

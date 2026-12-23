@@ -12,6 +12,7 @@ import secrets
 import sqlite3
 import threading
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -367,6 +368,7 @@ _HEAD_COLUMNS = (
     ("topic_sessions", "head_turn_no", "INTEGER NOT NULL DEFAULT 0"),
     ("deliveries", "head_relay", "TEXT"),  # 보고 전달에만: 위임 기록 id(V7.7). 그 턴의 글은 `Relay.text`로 만든다
     ("deliveries", "head_wake", "TEXT"),   # 깨우기 전달에만: 깨우기 id(V7.8). 그 턴의 글은 `Head.wake_text`로 만든다
+    ("deliveries", "follow_up_of", "TEXT"),  # 후속 전달에만: 그 세션에서 바로 앞에 실행된 일반 전달 id(6절 **후속 답**)
 )
 
 # 글자 조각 색인. FTS5 가상 표는 CASCADE로 지워지지 않으므로 `head_memory` 행의 추가·수정·삭제에 맞춰 트리거가 고친다.
@@ -393,11 +395,121 @@ CREATE TABLE IF NOT EXISTS answer_ratings (
 );
 """
 
+# 계약 10절 '스키마 4 안의 추가(아티팩트)'. 번호는 올리지 않는다. 이 표에 닿는 모듈은 `artifacts/repo.py`뿐이다.
+_ARTIFACT_TABLES = """
+CREATE TABLE IF NOT EXISTS artifacts (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  topic_id TEXT REFERENCES topics(id) ON DELETE SET NULL,
+  project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+  project_name TEXT NOT NULL DEFAULT '',
+  flight_code TEXT NOT NULL DEFAULT '',
+  profile TEXT NOT NULL,
+  slug TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK(kind IN ('document', 'table', 'web', 'image', 'file')),
+  title TEXT NOT NULL,
+  title_by_user INTEGER NOT NULL DEFAULT 0,
+  version INTEGER NOT NULL DEFAULT 1,
+  opened_version INTEGER NOT NULL DEFAULT 0,
+  told_version INTEGER NOT NULL DEFAULT 1,
+  pinned INTEGER NOT NULL DEFAULT 0,
+  protected INTEGER NOT NULL DEFAULT 0,
+  trashed_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  updated_ord INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS artifacts_slug ON artifacts(topic_id, slug) WHERE trashed_at IS NULL;
+CREATE INDEX IF NOT EXISTS artifacts_recent ON artifacts(updated_ord);
+CREATE INDEX IF NOT EXISTS artifacts_project ON artifacts(project_id);
+CREATE TABLE IF NOT EXISTS artifact_versions (
+  artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+  version INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  content TEXT NOT NULL DEFAULT '',
+  origin TEXT NOT NULL CHECK(origin IN ('agent', 'user', 'revert')),
+  note TEXT NOT NULL DEFAULT '',
+  message_id TEXT REFERENCES messages(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (artifact_id, version)
+);
+CREATE INDEX IF NOT EXISTS artifact_versions_message ON artifact_versions(message_id);
+CREATE TABLE IF NOT EXISTS artifact_repeats (
+  message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  artifact_id TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  PRIMARY KEY (message_id, artifact_id),
+  FOREIGN KEY (artifact_id, version) REFERENCES artifact_versions(artifact_id, version) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS artifact_repeats_version ON artifact_repeats(artifact_id, version);
+CREATE TABLE IF NOT EXISTS artifact_blobs (
+  artifact_id TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  mime TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  bytes BLOB NOT NULL,
+  PRIMARY KEY (artifact_id, version),
+  FOREIGN KEY (artifact_id, version) REFERENCES artifact_versions(artifact_id, version) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS artifact_collections (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS artifact_collection_items (
+  collection_id TEXT NOT NULL REFERENCES artifact_collections(id) ON DELETE CASCADE,
+  artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+  PRIMARY KEY (collection_id, artifact_id)
+);
+CREATE INDEX IF NOT EXISTS artifact_items_artifact ON artifact_collection_items(artifact_id);
+CREATE TABLE IF NOT EXISTS artifact_requests (
+  message_id TEXT PRIMARY KEY NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  topic_id TEXT NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+  mode TEXT NOT NULL CHECK(mode IN ('create', 'revise')),
+  artifact_id TEXT REFERENCES artifacts(id) ON DELETE CASCADE,
+  version INTEGER,
+  quote TEXT,
+  dismissed_at TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS artifact_requests_artifact ON artifact_requests(artifact_id);
+"""
+
+_ARTIFACT_COLUMNS = (
+    ("topic_sessions", "artifact_guide_sent_at", "TEXT"),
+    ("daily_jobs", "artifact_id", "TEXT REFERENCES artifacts(id) ON DELETE CASCADE"),
+)
+
+# 삭제 규칙의 유일한 판정: 주제가 지워질 때(프로젝트 연쇄 삭제 포함) 고정하지 않은 것과 지운 것은 함께 사라지고 고정한 것만 남는다.
+# 남는 것에는 그 주제의 개인 기억 보호 표시를 옮긴다. 트리거라서 옛 플러그인으로 되돌려도 지켜진다.
+_ARTIFACT_TRIGGER = (
+    "CREATE TRIGGER IF NOT EXISTS artifacts_topic_delete BEFORE DELETE ON topics BEGIN "
+    "DELETE FROM artifacts WHERE topic_id = OLD.id AND (pinned = 0 OR trashed_at IS NOT NULL); "
+    "UPDATE artifacts SET protected = 1 WHERE topic_id = OLD.id "
+    "AND EXISTS (SELECT 1 FROM meta WHERE key = 'recall.topic.' || OLD.id); END"
+)
+
 MIGRATIONS: list[tuple[int, str]] = [(1, _SCHEMA_V1), (2, _SCHEMA_V2), (3, _SCHEMA_V3), (4, _SCHEMA_V4)]
 
 
 class StoreError(Exception):
     """DB를 열 수 없거나 이행할 수 없음. API에서는 503 `db_unavailable`."""
+
+
+@dataclass(frozen=True)
+class ExecutingTurn:
+    """지금 Hermes가 실행 중인 차례의 전달. `relay_id`·`wake_id`는 후속 전달이면 `follow_up_of` 전달의 값이다."""
+
+    id: str
+    message_id: str
+    topic_session: str
+    topic_id: str
+    reply_message_id: str | None
+    follow_up_of: str | None
+    relay_id: str | None
+    wake_id: str | None
 
 
 class Store:
@@ -457,6 +569,7 @@ class Store:
         self._ensure_delivery_tokens()
         self._ensure_delivery_browser_used()
         self._ensure_finance_columns()
+        self._ensure_message_voice()
         self.conn.execute(
             "CREATE TABLE IF NOT EXISTS daily_jobs ("
             "id TEXT PRIMARY KEY, topic_id TEXT NOT NULL REFERENCES topics(id) ON DELETE CASCADE, "
@@ -470,6 +583,7 @@ class Store:
             "PRIMARY KEY (profile, access_hash))"
         )
         self._ensure_head()
+        self._ensure_artifacts()
         self._ensure_vault()
 
     def _ensure_vault(self) -> None:
@@ -632,6 +746,35 @@ class Store:
             self.conn.execute("ROLLBACK")
             raise StoreError(f"스키마 이행 실패(금융 총괄 대화 열): {type(exc).__name__}") from exc
 
+    def _ensure_message_voice(self) -> None:
+        """계약 10절 '스키마 4 안의 열 추가(헤드 음성대화)': `messages.voice`(사용자 글은 `{route, context?}`, 그 답은 `{route}` JSON,
+        음성이 아니면 NULL)를 번호를 올리지 않고 더한다. 시작할 때마다 열 유무를 보고 기존 행은 NULL로 읽힌다."""
+        try:
+            self.conn.execute("BEGIN IMMEDIATE")
+            columns = {r["name"] for r in self.conn.execute("PRAGMA table_info(messages)").fetchall()}
+            if "voice" not in columns:
+                self.conn.execute("ALTER TABLE messages ADD COLUMN voice TEXT")
+            self.conn.execute("COMMIT")
+        except sqlite3.Error as exc:
+            self.conn.execute("ROLLBACK")
+            raise StoreError(f"스키마 이행 실패(음성 표시 열): {type(exc).__name__}") from exc
+
+    def _ensure_artifacts(self) -> None:
+        """계약 10절 '스키마 4 안의 추가(아티팩트)': 번호를 올리지 않는 표·열·색인·트리거 추가. 있는 것은 건드리지 않는다."""
+        try:
+            self.conn.execute("BEGIN IMMEDIATE")
+            for statement in _split_statements(_ARTIFACT_TABLES):
+                self.conn.execute(statement)
+            for table, column, definition in _ARTIFACT_COLUMNS:
+                columns = {r["name"] for r in self.conn.execute(f"PRAGMA table_info({table})").fetchall()}
+                if column not in columns:
+                    self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+            self.conn.execute(_ARTIFACT_TRIGGER)
+            self.conn.execute("COMMIT")
+        except sqlite3.Error as exc:
+            self.conn.execute("ROLLBACK")
+            raise StoreError(f"스키마 이행 실패(아티팩트 표): {type(exc).__name__}") from exc
+
     def _ensure_head(self) -> None:
         """계약 10절 '스키마 3 안의 추가(헤드 기억)': 번호를 올리지 않는 표·열 추가. 표는 없을 때만 만들고 열은 유무를 보고 더한다.
         글자 조각 색인(FTS5 trigram)을 만들 수 없는 SQLite에서는 색인과 그 트리거 없이 시작한다(`head_fts`가 거짓, 검색은 `LIKE`)."""
@@ -702,6 +845,31 @@ class Store:
         if row is None or row[0] is None:
             return default
         return row[0]
+
+    # -- 지금 실행 중인 차례 ------------------------------------------------------------------------------
+    def executing_turn(self, topic_session: str) -> ExecutingTurn | None:
+        """그 주제 세션에서 지금 실행 중인 차례. 판정은 여기 한 곳에만 둔다(계약 6절 **후속 답**).
+
+        Hermes는 한 세션에서 차례를 하나씩만 실행한다. 후속 전달이 실행 중이면 함께 `running`인 일반 전달은 그 뒤에서 기다리는
+        것이므로 후속 전달을 고른다. 후속 전달이 없는데 일반 전달이 둘 이상이면 고르지 않는다."""
+        rows = self.all(
+            "SELECT d.id, d.message_id, d.topic_session, d.topic_id, d.reply_message_id, d.follow_up_of, "
+            "COALESCE(d.head_relay, b.head_relay) AS relay_id, COALESCE(d.head_wake, b.head_wake) AS wake_id "
+            "FROM deliveries d JOIN topic_sessions s ON s.id = d.topic_session AND s.topic_id = d.topic_id "
+            "AND s.profile = d.recipient_profile LEFT JOIN deliveries b ON b.id = d.follow_up_of "
+            "WHERE d.topic_session = ? AND d.state = 'running' AND d.steer_of IS NULL "
+            "ORDER BY d.follow_up_of IS NULL, d.seq DESC LIMIT 2", (topic_session,))
+        if not rows or (rows[0]["follow_up_of"] is None and len(rows) > 1):
+            return None
+        return ExecutingTurn(**dict(rows[0]))
+
+    def executing_turn_of(self, profile: str, hermes_session_id: str) -> ExecutingTurn | None:
+        """(프로필, Hermes 세션)으로 찾는 같은 판정. 여러 주제 세션에 묶였으면 고르지 않는다."""
+        if not profile or not hermes_session_id:
+            return None
+        rows = self.all("SELECT id FROM topic_sessions WHERE profile = ? AND hermes_session_id = ? LIMIT 2",
+                        (profile, hermes_session_id))
+        return self.executing_turn(rows[0]["id"]) if len(rows) == 1 else None
 
     # -- 메타 ---------------------------------------------------------------------------------------------
     @property

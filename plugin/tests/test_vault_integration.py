@@ -49,6 +49,9 @@ async def test_staff_live_turn_only(scenario):
                 self.send(dict(type=kind, payload=payload, replay_epoch=epoch, seq=seq,
                                session_id="other" if scenario == "wrong_session" else "worker",
                                execution_generation=1, admission_id="current"))
+            if scenario == "wrong_receipt":  # 다른 접수의 완료로는 닫히지 않으므로 이 접수의 완료를 따로 준다
+                self.send(dict(type="message.complete", payload={"status": "complete", "text": "own"}, replay_epoch="epoch", seq=8,
+                               session_id="worker", execution_generation=2, admission_id="old"))
             if scenario == "disconnect":
                 self.send({"type": "_disconnected"})
             return {"admission_id": "old" if scenario == "wrong_receipt" else "current",
@@ -60,9 +63,11 @@ async def test_staff_live_turn_only(scenario):
     runner.vault_requests = Mock()
     runner.vault_requests.staff_turn.return_value = lambda name, live, **kwargs: accepted.append((name, live))
     request = SimpleNamespace(session=SimpleNamespace(profile="mira", hermes_session_id="worker"),
-                              delivery_id="delivery", attachments=(), context_block="", text="test")
+                              delivery_id="delivery", attachments=(), context_block="", text="test", voice_turn=False)
     events = [event async for event in runner.run_turn(request)]
     assert events[-1]["type"] == "completed"
+    if scenario == "wrong_receipt":
+        assert [event["text"] for event in events] == ["own"]
     if scenario == "missing_cursor":
         runner.vault_requests.staff_turn.assert_not_called()
     else:
@@ -124,8 +129,11 @@ async def test_disconnect_cannot_complete_vault_turn_from_old_reply(monkeypatch,
             if recovery == "exhausted":
                 self.send(dict(type="_disconnected"))
             elif recovery == "snapshot":
-                content = "current" if tool == "read_file" else "previous"
-                return dict(running=False, messages=[dict(role="assistant", content=content)])
+                # 금고 도구의 차례는 끝난 기록이 없고 앞 질문의 답만 남아 있다.
+                answers = [("dlv_previous", "previous"), ("dlv_current", "current" if tool == "read_file" else "")]
+                return dict(running=False, pending=[], messages=[row for delivery, text in answers for row in (
+                    dict(role="user", content="q", message_id=delivery, display_metadata=dict(submission_id=delivery)),
+                    dict(role="assistant", content=text, finish_reason="stop", timestamp=1.0))])
             else:
                 from hejo_app.hermes_gateway import Connection
                 end = dict(identity, type="message.complete", seq=4, payload=dict(status="complete", text="previous"))
@@ -156,7 +164,7 @@ async def test_disconnect_cannot_complete_vault_turn_from_old_reply(monkeypatch,
                     end.pop("admission_id")
                 if recovery == "late":
                     asyncio.get_running_loop().call_soon(self.send, end)
-                    return dict(running=True)
+                    return dict(running=True, pending=[dict(admission_id="original", status="started", input_id="dlv_current")])
                 gateway = Mock()
                 gateway.connection = AsyncMock(return_value=Connection(profile, None))
                 gateway.rpc = AsyncMock(side_effect=[
@@ -168,7 +176,7 @@ async def test_disconnect_cannot_complete_vault_turn_from_old_reply(monkeypatch,
 
     runner = GatewayRunner(Pool())
     request = SimpleNamespace(session=SimpleNamespace(profile="mira", hermes_session_id="worker"),
-                              delivery_id="delivery", attachments=(), context_block="", text="test")
+                              delivery_id="dlv_current", attachments=(), context_block="", text="test", voice_turn=False)
     async with asyncio.timeout(2):
         events = [event async for event in runner.run_turn(request)]
     end, = [event for event in events if event["type"] == "completed"]

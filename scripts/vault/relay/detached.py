@@ -34,8 +34,8 @@ def main():
     else:
         sys.path.insert(0, str(root))
         import plugin
-        from plugin.hejo_app.adapter import studio_home_profile
-        assert studio_home_profile() == home.name
+        from plugin.hejo_app.adapter import tool_home_profile
+        assert tool_home_profile() == home.name
         plugin.register(ctx)
     tool = handlers["hejo_vault_request"]
     session = json.load(sys.stdin)

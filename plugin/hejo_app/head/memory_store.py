@@ -683,8 +683,11 @@ class MemoryStore:
         return origin[0] if origin else None
 
     def secure_input_origin(self, profile: str, session: str, delivery_id: str) -> tuple[str, str | None] | None:
-        """같은 세션이 여러 주제에 묶였거나 실행 중인 원 전달이 여럿이면 선택하지 않는다."""
+        """같은 세션이 여러 주제에 묶였거나 실행 중인 원 전달이 여럿이면 선택하지 않는다. 후속 전달(계약 6절 **후속 답**)도 고르지 않는다."""
         if not profile or not session or not delivery_id:
+            return None
+        turn = self.store.executing_turn_of(profile, session)
+        if turn is None or turn.id != delivery_id or turn.follow_up_of is not None:
             return None
         # 위임한 글도 user로 저장되고 보고·깨우기는 과거 글을 기준으로 삼을 수 있다.
         # 원문 자격이 없는 행도 모호성 검사에는 남겨 둔다.
@@ -715,11 +718,11 @@ class MemoryStore:
     def preview_latest_head(self, topic_id: str, delivery_id: str, profile: str) -> bool:
         """이 전달이 그 주제에서 `profile`(헤드)이 받은 가장 최근 전달인가. 상태는 묻지 않되 `queued`와 끼어들기(steer)는 뺀다.
 
-        가장 최근은 생성 순서(`deliveries.seq`)로 정한다. 다시 대기열로 돌아간 전달(`queued`)은 후보에서 빠진다.
+        가장 최근은 생성 순서(`deliveries.seq`)로 정한다. 다시 대기열로 돌아간 전달(`queued`)과 답이 아직 없는 후속 전달은 후보에서 빠진다.
         """
         latest = self.store.scalar(
             "SELECT id FROM deliveries WHERE topic_id = ? AND recipient_profile = ? AND steer_of IS NULL "
-            "AND state != 'queued' ORDER BY seq DESC LIMIT 1",
+            "AND state != 'queued' AND (follow_up_of IS NULL OR reply_message_id IS NOT NULL) ORDER BY seq DESC LIMIT 1",
             (topic_id, profile),
         )
         return latest is not None and latest == delivery_id
@@ -733,15 +736,14 @@ class MemoryStore:
         ))
 
     def answering_turn(self, topic_session_id: str) -> AnsweringTurn | None:
-        row = self.store.one("SELECT id, message_id, topic_session, head_relay, head_wake FROM deliveries WHERE topic_session = ? "
-                             "AND state = 'running' AND steer_of IS NULL ORDER BY seq LIMIT 1", (topic_session_id,))
-        if row is None:
+        turn = self.store.executing_turn(topic_session_id)
+        if turn is None:
             return None
-        msg = self.store.one(f"SELECT {_MSG_COLS} FROM messages WHERE id = ?", (row["message_id"],))
+        msg = self.store.one(f"SELECT {_MSG_COLS} FROM messages WHERE id = ?", (turn.message_id,))
         if msg is None:
             return None
-        return AnsweringTurn(delivery_id=row["id"], session_id=row["topic_session"], message=self._conv(msg),
-                             relay_id=row["head_relay"], wake_id=row["head_wake"])
+        return AnsweringTurn(delivery_id=turn.id, session_id=turn.topic_session, message=self._conv(msg),
+                             relay_id=turn.relay_id, wake_id=turn.wake_id)
 
     # -- 헤드 저장소(`head_files`) ---------------------------------------------------------------------
     @staticmethod
@@ -1050,11 +1052,14 @@ class MemoryStore:
     def wake_turn(self, profile: str, hermes_session_id: str) -> bool:
         if not profile or not hermes_session_id:
             return False
-        return bool(self.store.scalar(
-            "SELECT 1 FROM deliveries d JOIN topic_sessions s ON s.id = d.topic_session "
-            "WHERE d.state = 'running' AND d.head_wake IS NOT NULL AND d.recipient_profile = ? "
-            "AND s.profile = d.recipient_profile AND d.topic_id = s.topic_id AND s.hermes_session_id = ? LIMIT 1",
-            (profile, hermes_session_id)))
+        if self.store.scalar(
+                "SELECT 1 FROM deliveries d JOIN topic_sessions s ON s.id = d.topic_session "
+                "WHERE d.state = 'running' AND d.head_wake IS NOT NULL AND d.recipient_profile = ? "
+                "AND s.profile = d.recipient_profile AND d.topic_id = s.topic_id AND s.hermes_session_id = ? LIMIT 1",
+                (profile, hermes_session_id)):
+            return True
+        turn = self.store.executing_turn_of(profile, hermes_session_id)  # 깨우기 턴 바로 뒤의 후속 차례도 같은 제한을 받는다
+        return turn is not None and turn.wake_id is not None
 
     def wake_day(self, day: str) -> int:
         data = self._meta_json(constants.HEAD_WAKE_DAY_META_KEY)

@@ -1,0 +1,33 @@
+{
+  "method": "DELETE",
+  "path": "/api/plugins/hejo_app/head/voice",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1"
+    }
+  },
+  "status": 200,
+  "response": {
+    "voice": {
+      "profile": "default",
+      "ready": false,
+      "auth": "auto",
+      "model": null,
+      "voice": "",
+      "voices": [
+        "sol",
+        "arbor",
+        "breeze",
+        "cove",
+        "ember",
+        "juniper",
+        "maple",
+        "spruce",
+        "vale"
+      ],
+      "instructions": "",
+      "restorable": false
+    }
+  }
+}

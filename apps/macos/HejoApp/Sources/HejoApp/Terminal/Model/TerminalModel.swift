@@ -228,12 +228,27 @@ final class TerminalModel {
 
     private(set) var phase: TerminalConnectionPhase = .connecting {
         didSet {
+            syncArtifactConnection()
+            switch phase {
+            case .authRequired: needsLogin = true
+            case .connected, .disconnected: needsLogin = false
+            case .connecting: break
+            }
             if case .connected = phase { return }
             browserHistory.clear()
         }
     }
+    /// 로그인해야 이어진다. 로그인을 시도하는 동안에도 참이라 로그인 창이 사라졌다 나타나지 않는다.
+    private(set) var needsLogin = false
     private(set) var authProviders: [AuthProvider] = []
-    private(set) var eventStream: EventStreamStatus = .idle
+    private(set) var eventStream: EventStreamStatus = .idle { didSet { if eventStream != oldValue { syncArtifactConnection() } } }
+    /// 아티팩트 화면의 상태와 보기 방식. 메뉴를 오가도 남고 연결이 바뀌면 비운다(`ArtifactDesk.swift`).
+    let artifacts = ArtifactLibrary(host: nil)
+    let artifactScreen = ArtifactScreenState()
+    /// 열어 둔 결과물의 대화를 불러오지 못했다.
+    var artifactTopicFailed = false
+    @ObservationIgnored var artifactReturn: (projectID: String?, topicID: String?)?
+    @ObservationIgnored var artifactStart: (key: String, clientMessageID: String)?
     private(set) var projects = ListState<Project>()
     private(set) var topics = ListState<Topic>()
     private var instagram = InstagramActivity()
@@ -331,14 +346,11 @@ final class TerminalModel {
             }
             syncSecureInputs()
             syncBrowserHistory()
+            syncVoiceCall()
         }
     }
     /// 관제실(`kind: head`, 헤드 전용 내장 프로젝트, V7.6). `GET /projects` 목록에 없어 따로 든다. 아직 없거나 모르면 `nil`.
     private(set) var headProject: Project? { didSet { if oldValue?.id != headProject?.id { syncSecureInputs() } } }
-    /// 관제 기록부(헤드 기억 화면)를 보는 중. 채팅 칸 대신 그린다.
-    private(set) var showingHeadMemory = false
-    /// 스킬 장터를 보는 중. 채팅 칸 대신 그린다.
-    private(set) var showingSkillMarket = false
     /// 스킬 장터의 상태. 처음 열 때 만들고, 화면을 떠나도 설치 진행을 이어 간다.
     private(set) var skillMarket: SkillMarketModel?
     /// 관제실 칸 화면 설정(설정 > 펫, `ControlRoomPreferences`). 설정이 바뀐다는 알림마다 다시 읽는다.
@@ -355,6 +367,8 @@ final class TerminalModel {
     private(set) var pinnedProjectIDs: [String] = []
     /// 주제별 입력창 상태(초안·첨부 칩·전달 상태). **메모리에만** 둔다: 디스크·UserDefaults·로그에 쓰지 않는다.
     private(set) var drafts: [String: TopicDraft] = [:]
+    /// 내 글별 전달 상태(읽음 판정). **메모리에만** 둔다. 입력창 위 전달 줄(`drafts`의 `deliveries`)과 따로 든다.
+    private(set) var readReceipts = ReadReceiptLedger()
     // 동일한 관제실 주제를 유지한 채 헤드만 바뀔 수 있다. 이전 초안을 새 헤드에게 묵시적으로 보내지 않는다.
     private var draftHeads: [String: String] = [:]
     private var topicStartHead: String?
@@ -401,6 +415,7 @@ final class TerminalModel {
     // 삭제 전 시작한 페이지·이벤트가 늦게 도착해도 이 연결에서는 되살리지 않는다.
     @ObservationIgnored private var deletedTopics: Set<String> = []
     @ObservationIgnored private var changingAddress = false
+    @ObservationIgnored private var artifactEditWarned: String?
     @ObservationIgnored private var refreshingProjects: Set<String> = []
     @ObservationIgnored private var refreshAgain: Set<String> = []
     @ObservationIgnored private var composerKey: String?
@@ -432,17 +447,27 @@ final class TerminalModel {
     @ObservationIgnored private let settingsCenter: NotificationCenter
     @ObservationIgnored nonisolated(unsafe) private var settingsObserver: (any NSObjectProtocol)?
     @ObservationIgnored nonisolated(unsafe) private var agentConfigObserver: (any NSObjectProtocol)?
+    /// 헤드 음성대화. 통화는 화면과 창을 여닫아도 이어지므로 여기서 하나만 든다.
+    let voicePreferences: VoicePreferences
+    let voiceCall: VoiceCallModel
+    @ObservationIgnored private var secureOpenTopicID: String?
     /// 설정이 바뀔 때마다 올라간다. 화면이 `chatPreferences`·`isMotionReduced(system:)`를 읽으면 이 값을 함께 관찰해 다시 그려진다.
     private(set) var settingsRevision = 0
 
     init(
         dependencies: TerminalDependencies, settingsDefaults: UserDefaults = .standard,
-        settingsCenter: NotificationCenter = .default, vault: VaultSession = VaultSession()
+        settingsCenter: NotificationCenter = .default, vault: VaultSession = VaultSession(),
+        makeVoiceEngine: @escaping () -> any VoiceEngine = { WebVoiceEngine() }
     ) {
         self.vault = vault
         self.dependencies = dependencies
         self.settingsDefaults = settingsDefaults
         self.settingsCenter = settingsCenter
+        let voicePreferences = VoicePreferences(defaults: settingsDefaults)
+        self.voicePreferences = voicePreferences
+        voiceCall = VoiceCallModel(preferences: voicePreferences, makeEngine: makeVoiceEngine)
+        artifacts.host = self
+        navigation.leave = { [weak self] go in self?.leaveScreen(then: go) }
         TopicDeletionNotice.observe(self)
         chatWidthPreference = TerminalLayoutPreferences(defaults: settingsDefaults).chatWidth
         pinnedProjectIDs = ProjectPinsStore(defaults: settingsDefaults).load()
@@ -473,6 +498,16 @@ final class TerminalModel {
             guard let self else { return }
             self.browserHistory.setScreenActive(active)
             if !active { self.syncBrowserHistory() }
+        }
+        secureInputs.onOpenChanged = { [weak self] topicID, open in
+            guard let self else { return }
+            // 멈출 때는 주제가 먼저 비므로, 닫힘은 열 때의 주제로 알린다.
+            if open { self.secureOpenTopicID = topicID }
+            self.voiceCall.secureInputsChanged(topicID: self.secureOpenTopicID, open: open)
+            if !open { self.secureOpenTopicID = nil }
+        }
+        voiceCall.onOpenTopic = { [weak self] topicID in
+            Task { @MainActor [weak self] in await self?.openTopic(id: topicID) }
         }
         vault.protectionChanged = { [weak self] protected in
             guard let self else { return }
@@ -668,6 +703,12 @@ final class TerminalModel {
 
     /// 서버 주소를 바꾸고 그 주소로 다시 연결한다. 규칙에 맞지 않으면 연결하지 않고 이유를 돌려준다(성공은 `nil`).
     func changeAddress(_ address: String) async -> String? {
+        // 서버가 바뀌면 불러온 결과물과 함께 고치던 글도 비운다. 한 번은 알리고, 다시 누르면 바꾼다.
+        if artifacts.editing?.isDirty == true, artifactEditWarned != address {
+            artifactEditWarned = address
+            return "아티팩트에서 고치던 글이 있어요. 다시 누르면 그 글을 버리고 주소를 바꿔요."
+        }
+        artifactEditWarned = nil
         changingAddress = true
         defer { changingAddress = false }
         do {
@@ -683,6 +724,7 @@ final class TerminalModel {
     }
 
     func shutdown() {
+        voiceCall.update(context: nil)
         stopSession()
         started = false
     }
@@ -696,6 +738,7 @@ final class TerminalModel {
         phase = TerminalConnectionPhase(result.state)
         if case .authRequired(let requirement) = result.state { authProviders = requirement.providers } else { authProviders = [] }
         guard case .connected = result.state, let clients = result.clients else {
+            voiceCall.update(context: nil)
             stopSession()
             return
         }
@@ -726,12 +769,24 @@ final class TerminalModel {
         else { Task { await refreshHead() } }
     }
 
+    // MARK: 헤드 음성대화
+
+    /// 지금의 연결과 헤드를 통화에 알린다. 다시 연결하는 동안 잠깐 비는 헤드는 알리지 않아 통화가 이유 없이 끊기지 않는다.
+    private func syncVoiceCall() {
+        guard let clients, let head else { return }
+        voiceCall.update(context: VoiceCallContext(
+            connectionID: clients.plugin.connectionID, serverKey: clients.health.dbEpoch,
+            head: head.isAssigned ? head.profile : nil, projectID: head.projectID,
+            server: LiveVoiceCallServer(plugin: clients.plugin, hermes: clients.hermes)))
+    }
+
     private func stopSession() {
         presentation.resetSession()
         // 창 여닫기와 모드 변경은 여기로 오지 않는다. 연결 자체가 교체되면 같은 주제 ID라도
         // 다른 계정의 입력·첨부·카드일 수 있으므로 이전 세션의 내용을 넘기지 않는다.
         drafts.removeAll()
         draftHeads.removeAll()
+        readReceipts.reset()
         overlay = nil
         isCopyingConversation = false
         conversationCopyStatus = nil
@@ -782,7 +837,6 @@ final class TerminalModel {
         financeProject = nil
         head = nil
         headProject = nil
-        showingHeadMemory = false
         skillMarket?.connect(nil, connectionID: nil)
         financeFocus = nil
         generalReturn = GeneralSelection()
@@ -1107,11 +1161,31 @@ final class TerminalModel {
         Task { await loadPendingAndSummary(plugin: plugin) }
     }
 
+    /// 보던 화면을 떠난다. 스킬에서 쓰던 글이 있으면 먼저 묻고(그만두면 `go`를 부르지 않는다), 아티팩트면 들어오기 전 대화로 되돌린다.
+    private func leaveScreen(then go: @escaping @MainActor () -> Void) {
+        switch navigation.screen {
+        // 연결이 끊기면 스킬 화면이 내려가 쓰던 글도 물을 창도 없다.
+        case .skills where phase.isConnected: skillMarket?.requestLeave(go)
+        case .artifacts: leaveArtifacts(); go()
+        case .chat, .settings, .skills: go()
+        }
+    }
+
+    /// 고른 대화를 채팅에서 연다. 스킬에서 쓰던 글을 묻는 동안에는 옮기지 않고 거짓을 돌려준다. 버리기를 고르면 그때 옮긴다.
+    @discardableResult
+    func openInChat(_ select: @escaping @MainActor (TerminalModel) -> Void) -> Bool {
+        artifactReturn = nil  // 갈 대화가 정해졌으므로 아티팩트에 들어오기 전 대화를 다시 읽지 않는다
+        navigation.leave { [weak self] in
+            guard let self else { return }
+            navigation.showChat()
+            select(self)
+        }
+        return navigation.screen == .chat
+    }
+
     /// 관제실을 연다(관제실 칸을 눌렀을 때·환승 띠의 원래 대화). 관제실이 아직 없으면(헤드 미지정) 관제실 설정을 연다.
     @discardableResult
     func enterHead(topic topicID: String? = nil) async -> Bool {
-        showingHeadMemory = false
-        showingSkillMarket = false
         await refreshHead()
         // 관제실이 아직 없으면(헤드를 한 번도 지정하지 않음) 관제실 설정으로 간다. 헤드를 해제해 남은 관제실은 읽기 전용으로 연다
         // (`isHeadSpaceReadOnly`, REQ-TWR-03 AC-03).
@@ -1119,20 +1193,14 @@ final class TerminalModel {
             navigation.openSettings(.controlRoom)
             return false
         }
-        navigation.showChat()
-        selectProject(project.id, topic: topicID)
-        return true
+        return openInChat { $0.selectProject(project.id, topic: topicID) }
     }
 
-    /// 관제 기록부(헤드 기억 화면)를 열고 닫는다. 연 동안에는 설정·채팅 대신 기록부를 그린다.
+    /// 관제 기록부(헤드 기억 화면)를 연다: 설정의 관제 기록부 탭으로 간다. 설정을 닫으면 보던 채팅으로 돌아온다.
     func openHeadMemory() {
-        navigation.showChat()
-        showingSkillMarket = false
-        showingHeadMemory = true
+        navigation.openSettings(.headMemory)
         Task { await refreshHead() }
     }
-
-    func closeHeadMemory() { showingHeadMemory = false }
 
     // MARK: 스킬 장터
 
@@ -1141,18 +1209,12 @@ final class TerminalModel {
             let market = SkillMarketModel(texts: .bundled(), defaults: settingsDefaults)
             market.host = SkillMarketHost(
                 openNewTopic: { [weak self] in self?.startTopic(with: $0, text: $1, replacing: $2) ?? .noProject },
-                openHire: { [weak self] in self?.openHireFromSkillMarket() })
+                openHire: { [weak self] in self?.navigation.openSettings(.agents) })
             skillMarket = market
             connectSkillMarket()
         }
-        showingSkillMarket = true
-    }
-
-    func closeSkillMarket() { showingSkillMarket = false }
-
-    private func openHireFromSkillMarket() {
-        showingSkillMarket = false
-        navigation.openSettings(.agents)
+        guard !navigation.showingSkillMarket else { return }
+        navigation.leave { [weak self] in self?.navigation.show(.skills) }
     }
 
     private func connectSkillMarket() {
@@ -1170,8 +1232,6 @@ final class TerminalModel {
         guard let target else { return .noProject }
         if topicStart?.hasContent == true, !replacing { return .hasDraft }
         overlay = nil
-        showingHeadMemory = false
-        showingSkillMarket = false
         navigation.showChat()
         selectProject(target)
         overlay = .newTopic
@@ -1228,15 +1288,8 @@ final class TerminalModel {
                 return true
             }
             guard ensureFullMode() else { return false }
-            if target.projectID == headProject?.id {
-                await enterHead(topic: target.id)
-            } else {
-                showingHeadMemory = false
-                showingSkillMarket = false
-                navigation.showChat()
-                selectProject(target.projectID, topic: target.id)
-            }
-            return true
+            if target.projectID == headProject?.id { return await enterHead(topic: target.id) }
+            return openInChat { $0.selectProject(target.projectID, topic: target.id) }
         } catch {
             if avatars.generation == generation { notice = "\(failure): \(describe(error))" }
             return false
@@ -1338,9 +1391,7 @@ final class TerminalModel {
     func jumpToNextAttention() {
         let targets = AttentionNavigator.targets(from: pending)
         guard let target = AttentionNavigator.next(after: selectedTopicID, in: targets) else { return }
-        showingHeadMemory = false  // 기록부가 채팅을 덮고 있으면 닫고 그 주제를 보인다
-        showingSkillMarket = false
-        selectProject(target.projectID, topic: target.topicID)
+        openInChat { $0.selectProject(target.projectID, topic: target.topicID) }  // 다른 화면이 채팅을 덮고 있으면 닫고 그 주제를 보인다
     }
 
     // MARK: 스크롤(점진 로딩)
@@ -1431,7 +1482,7 @@ final class TerminalModel {
 
     private func submit(
         text: String, to recipients: [String]?, topicID explicitTopicID: String?, mode: SendMode?,
-        attachments: [String]?, clientMessageID: String
+        attachments: [String]?, clientMessageID: String, artifactContext: ArtifactContext? = nil
     ) async -> SendResult? {
         guard let clients, let topicID = explicitTopicID ?? selectedTopicID else { return nil }
         notice = nil
@@ -1439,9 +1490,10 @@ final class TerminalModel {
         do {
             let result = try await clients.plugin.sendMessage(
                 topicID: topicID, text: text, to: recipients, clientMessageID: clientMessageID,
-                attachments: attachments, mode: mode, financeContext: context)
+                attachments: attachments, mode: mode, financeContext: context, artifactContext: artifactContext)
             guard pluginClient?.connectionID == clients.plugin.connectionID, !deletedTopics.contains(topicID) else { return nil }
             financeContextSent(context)
+            readReceipts.record(messageID: result.message.id, topicID: topicID, deliveries: result.deliveries)
             if selectedTopicID == topicID { await messagesLoader?.insertAtEnd(result.message) }
             guard pluginClient?.connectionID == clients.plugin.connectionID, !deletedTopics.contains(topicID) else { return nil }
             return result
@@ -1705,6 +1757,7 @@ final class TerminalModel {
         } else {
             selectProject(topic.projectID, topic: topic.id)
         }
+        readReceipts.record(messageID: result.message.id, topicID: topic.id, deliveries: result.deliveries)
         if selectedTopicID == topic.id { await messagesLoader?.insertAtEnd(result.message) }
         mutateDraft(topic.id) { draft in
             draft.deliveries = result.deliveries
@@ -1887,6 +1940,10 @@ final class TerminalModel {
     @discardableResult
     func sendDraft(mode explicit: SendMode? = nil) async -> Bool {
         guard presentation.mode == .full || lightReady, canSendDraft, let topicID = selectedTopicID else { return false }
+        // 아티팩트를 열어 둔 채 다른 대화가 골라져 있으면 글이 엉뚱한 직원에게 간다.
+        // 라이트 모드에서는 아티팩트 화면이 보이지 않으므로 상관없다.
+        let inArtifacts = navigation.showingArtifacts && presentation.mode == .full
+        guard !inArtifacts || artifacts.opened == nil || showsArtifactTopic else { return false }
         if let session = recallChat {
             await routeRecallChat(session)
             return true
@@ -1894,9 +1951,11 @@ final class TerminalModel {
         let requested = explicit ?? chatPreferences.defaultSendMode   // S14: 방식을 정하지 않으면 설정의 기본(대기·끼워 넣기)
         let snapshot = draft
         let body = snapshot.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let recipients = composerRecipient.explicitRecipients
+        // 아티팩트 화면에서 보내는 글은 그 결과물을 만든 직원에게 고치기 맥락과 함께 간다. 앱 안의 명령으로 해석하지 않는다.
+        let artifact = inArtifacts ? artifacts.outgoing(topicID: topicID) : nil
+        let recipients = artifact.map { [$0.profile] } ?? composerRecipient.explicitRecipients
         let ids = snapshot.uploadedAttachmentIDs
-        if presentation.mode == .full, ids.isEmpty, recipients == nil, head?.isAssigned == true,
+        if artifact == nil, presentation.mode == .full, ids.isEmpty, recipients == nil, head?.isAssigned == true,
            selectedTopic?.defaultRecipient?.profile == head?.profile,
            let request = BrowserPreviewRequest(body) {
             if let id = browserHistory.reopen(topicID: topicID, past: request.past) {
@@ -1909,7 +1968,7 @@ final class TerminalModel {
             mutateDraft(topicID) { $0.didSend(snapshot) }
             return true
         }
-        if ids.isEmpty, recipients?.isEmpty != false, let context = navigation.context,
+        if artifact == nil, ids.isEmpty, recipients?.isEmpty != false, let context = navigation.context,
            let response = NaturalControl.handle(body, context: context) {
             notice = response
             mutateDraft(topicID) { $0.didSend(snapshot) }
@@ -1917,10 +1976,12 @@ final class TerminalModel {
         }
         let attachments = ids.isEmpty ? nil : ids
         // 질문 카드가 열려 있으면 직원의 턴이 답을 기다리며 멈춰 있다. 대기열에 두지 않고 끼워 넣은 뒤 카드를 닫는다.
-        let questions = QuestionAnswers.answeredByReply(
+        // 아티팩트 고치기는 늘 새 전달이라(서버가 끼워 넣기를 거절한다) 카드의 답으로 보지 않고 방식도 보내지 않는다.
+        let questions = artifact != nil ? [] : QuestionAnswers.answeredByReply(
             pending.items, topicID: topicID, recipients: recipients ?? [selectedTopic?.defaultRecipient?.profile].compactMap { $0 })
-        let mode: SendMode? = questions.isEmpty ? (isRunning ? requested : nil) : .steer
-        let fingerprint = SubmissionTracker.fingerprint(text: body, to: recipients, attachments: attachments, mode: mode)
+        let mode: SendMode? = !questions.isEmpty ? .steer : artifact == nil && isRunning ? requested : nil
+        let fingerprint = SubmissionTracker.fingerprint(
+            text: body, to: recipients, attachments: attachments, mode: mode, artifact: artifact?.context)
         let make = makeClientMessageID
         var clientID = ""
         mutateDraft(topicID) { clientID = $0.tracker.id(for: fingerprint, make: make) }
@@ -1928,8 +1989,10 @@ final class TerminalModel {
         isSending = true
         defer { if generation == avatars.generation { isSending = false } }
         guard let result = await submit(
-            text: body, to: recipients, topicID: topicID, mode: mode, attachments: attachments, clientMessageID: clientID)
+            text: body, to: recipients, topicID: topicID, mode: mode, attachments: attachments, clientMessageID: clientID,
+            artifactContext: artifact?.context)
         else { return false }
+        if artifact != nil { artifacts.sent(topicID: topicID) }
         mutateDraft(topicID) { draft in
             draft.didSend(snapshot)
             draft.deliveries = result.deliveries
@@ -1986,6 +2049,14 @@ final class TerminalModel {
     func attach(_ files: [PendingFile]) async {
         if holdRecall(files, start: false) { return }
         await uploadOrdinary(files)
+    }
+
+    /// 앱이 만든 파일(아티팩트)을 붙인다. 사용자가 고른 파일이 아니므로 기억 가져오기로 해석하지 않는다.
+    func attachGenerated(_ file: PendingFile) async { await uploadOrdinary([file]) }
+
+    func attachGeneratedToTopicStart(_ file: PendingFile) {
+        guard topicStart?.isEditable == true else { return }
+        topicStart?.add([file], makeID: { UUID().uuidString })
     }
 
     private func uploadOrdinary(_ files: [PendingFile], target: String? = nil) async {
@@ -2332,6 +2403,7 @@ final class TerminalModel {
             if selectedProjectID == id { deselectProject() }
             _ = await projectsLoader?.remove(id: id)
             if pinnedProjectIDs.contains(id) { storePinnedProjects(ProjectPins.unpinning(id, in: pinnedProjectIDs)) }
+            Task { await artifacts.refresh() }
             return true
         } catch {
             notice = describe(error)
@@ -2584,6 +2656,7 @@ final class TerminalModel {
             let result = try await plugin.retryDelivery(id: deliveryID)
             guard pluginClient?.connectionID == plugin.connectionID, !deletedTopics.contains(topicID) else { return false }
             retriedDeliveries.insert(deliveryID)
+            readReceipts.recordRetry(result.deliveries)
             mutateDraft(topicID) { draft in
                 draft.deliveries = draft.deliveries.filter { $0.id != deliveryID } + result.deliveries
                 draft.deliveryMode = .queue
@@ -2655,6 +2728,7 @@ final class TerminalModel {
                 let reconnecting = eventStream != .idle
                 eventStream = .live
                 if reconnecting {
+                    voiceCall.eventsRestarted()
                     await refreshHead()
                     guard !Task.isCancelled else { return }
                 }
@@ -2698,6 +2772,7 @@ final class TerminalModel {
                 pendingLoaded = false
                 if eventStream != .live { vault.close(reason: VaultSession.connectionChanged) }
                 eventStream = .stopped
+                voiceCall.update(context: nil)
                 switch reason {
                 case .unauthorized: phase = .authRequired(.credentialRejected)
                 case .forbidden: phase = .disconnected(failure ?? .unexpected("403"))
@@ -2784,14 +2859,18 @@ final class TerminalModel {
         let event = streamed.event
         if let id = event.affectedTopicID, deletedTopics.contains(id) { return }
         pending.apply(event)
-        onEvent?(event)
+        // 통화 중인 음성대화 주제의 일은 소리로 전해지므로 이륙·완료 알림과 안 읽음에서 뺀다.
+        let quiet = voiceCall.quiets(event)
+        voiceCall.handle(event)
+        if !quiet { onEvent?(event) }
         observeSecureInputs(event)
+        artifacts.handle(event)
         switch event {
         case .topicUpdated(let data):
             replyReads.noteProject(topicID: data.topic.id, projectID: data.topic.projectID)
             reconcileArrival(data.topic)
             // 같은 이벤트 id의 재생은 이륙·활주로에 다시 반영하지 않는다.
-            if let observed = takeoff.observe(data, eventID: streamed.id) {
+            if let observed = takeoff.observe(data, eventID: streamed.id, quiet: quiet) {
                 runway.topicUpdated(data.topic, takeoff: observed.takeoff != nil)
                 if observed.takeoff != nil { advanceTakeoffNotices() }
             }
@@ -2804,14 +2883,19 @@ final class TerminalModel {
             await projectsLoader?.apply(event)
         case .messageCreated(let data):
             if data.topicID == data.message.topicID { receiveCustomerMessage(data.message) }
+            // 내 글은 목록에 붙기 전에 읽음 장부에 적는다(펫 답장·다른 기기의 글은 이 이벤트로만 온다).
+            if data.message.authorKind == .user {
+                readReceipts.record(messageID: data.message.id, topicID: data.message.topicID, deliveries: data.deliveries)
+            }
             if let topicID = selectedTopicID { await messagesLoader?.apply(event, topicID: topicID) }
             if data.message.authorKind == .agent, let deliveryID = data.message.deliveryID {
+                readReceipts.advance(deliveryID: deliveryID, to: .running)
                 advanceDelivery(topicID: data.topicID, deliveryID: deliveryID, to: .running)
             }
         case .messageDelta, .messageActivity:
             if let topicID = selectedTopicID { await messagesLoader?.apply(event, topicID: topicID) }
         case .messageCompleted(let data):
-            if data.topicID == data.message.topicID {
+            if data.topicID == data.message.topicID, !quiet {
                 // 프로젝트를 모르면 nil로 넘겨 안 읽음은 주제 기준으로만 남긴다(틀린 프로젝트에 표시하지 않는다).
                 let project = takeoff.knownProject[data.topicID]
                     ?? topics.items.first { $0.id == data.topicID }?.projectID
@@ -2824,6 +2908,7 @@ final class TerminalModel {
                 if let profile = data.message.authorProfile { stopRequested.remove(profile) }
                 settingsChangedWhileRunning = false
             }
+            readReceipts.update(data.delivery, topicID: data.topicID)
             updateDelivery(topicID: data.topicID, data.delivery)
             // 무빙워크 사람 수: 고른 프로젝트의 전달이 끝났으면 오늘 토큰 값을 다시 읽게 한다(읽는 시점·모으기는 저장소가 정한다).
             let completedProject = takeoff.knownProject[data.topicID] ?? topics.items.first { $0.id == data.topicID }?.projectID
@@ -2980,7 +3065,10 @@ extension TerminalModel: TopicDeletionObserver {
         let generation = avatars.generation
         let address = currentAddress
         var confirming = false
-        return TopicDeletionTarget(id: topic.id, title: topic.title, detail: topic.flightCode) { [weak self] in
+        return TopicDeletionTarget(
+            id: topic.id, title: topic.title, detail: topic.flightCode,
+            note: { [weak self] in await self?.keptArtifactsText(topicIDs: [topic.id]) }
+        ) { [weak self] in
             guard !confirming else { return }
             confirming = true
             Task { @MainActor [weak self] in
@@ -3079,7 +3167,9 @@ extension TerminalModel: TopicDeletionObserver {
 
     private func applyTopicDeletion(_ id: String, projectID: String?) {
         guard let plugin = pluginClient, deletedTopics.insert(id).inserted else { return }
+        Task { await artifacts.refresh() }
         browserHistory.remove(topicID: id)
+        readReceipts.forget(topicID: id)
         let topic = displayedTopics.first { $0.id == id } ?? arrivalTopics[id] ?? (selectedTopicID == id ? selectedTopic : nil)
         let project = projectID ?? topic?.projectID ?? takeoff.knownProject[id] ?? pending.projectID(forTopic: id)
         if presentation.lastHeadTopic == id { presentation.lastHeadTopic = nil }

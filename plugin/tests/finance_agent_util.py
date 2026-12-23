@@ -14,6 +14,8 @@ from typing import Any
 from harness import PLUGIN_ROOT, Env
 from hejo_app.constants import FINANCE_TOOLSET, PROFILE_NAME_PATTERN
 from hejo_app.finance_store import state_for
+from hejo_app.runtime import RELAYED_TOOLS
+from hejo_app.tool_relay import Listener
 
 ROOT_MODULE = "hejo_root_for_finance_tool"
 AT = "2026-01-01T08:30:00+09:00"
@@ -99,7 +101,7 @@ class RegisteredTools:
         (self.root / "profiles").mkdir(parents=True)
         self.home = self.root
         constants = types.ModuleType("hermes_constants")
-        constants.get_process_hermes_home = lambda: str(self.home)
+        constants.get_process_hermes_home = lambda: str(self.root)  # 공유 게이트웨이는 루트에서 돈다
         constants.get_hermes_home = lambda: str(self.home)
         constants.get_default_hermes_root = lambda: str(self.root)
         constants.PROFILE_ID_RE = re.compile(PROFILE_NAME_PATTERN)
@@ -110,6 +112,7 @@ class RegisteredTools:
         sys.modules[ROOT_MODULE] = self.module
         spec.loader.exec_module(self.module)
         self.contexts: dict[str, ToolCtx] = {}
+        self.listener = Listener(self.root, RELAYED_TOOLS).start()  # 본체 쪽 통로
 
     def _home(self, profile: str):
         home = self.root if profile == "default" else self.root / "profiles" / profile
@@ -137,5 +140,6 @@ class RegisteredTools:
         return body
 
     def close(self) -> None:
+        self.listener.close()
         for name in [n for n in sys.modules if n == ROOT_MODULE or n.startswith(ROOT_MODULE + ".")]:
             del sys.modules[name]

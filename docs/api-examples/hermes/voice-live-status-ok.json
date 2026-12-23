@@ -1,0 +1,48 @@
+{
+  "method": "GET",
+  "path": "/api/audio/voice-live/status",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1"
+    },
+    "query": {
+      "profile": "default"
+    }
+  },
+  "status": 200,
+  "response": {
+    "ok": true,
+    "selected": "auto",
+    "mode": "gpt-live",
+    "available": true,
+    "reason": null,
+    "source": "ChatGPT subscription",
+    "auth": "subscription",
+    "credentials": {
+      "subscription": true,
+      "api_key": false,
+      "nous": false
+    },
+    "nous_login": null,
+    "model": "gpt-live-example",
+    "voice": "maple",
+    "greeting": true,
+    "engines": {
+      "gpt-live": {
+        "available": true,
+        "reason": null,
+        "source": "ChatGPT subscription",
+        "auth": "subscription",
+        "credentials": {
+          "subscription": true,
+          "api_key": false,
+          "nous": false
+        },
+        "nous_login": null,
+        "model": "gpt-live-example",
+        "voice": "maple"
+      }
+    }
+  }
+}

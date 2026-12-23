@@ -14,6 +14,10 @@ for profile in kai mei; do
   touch "$HERMES_HOME/profiles/$profile/config.yaml"
 done
 mkdir -p "$HERMES_HOME/profiles/empty"
+# kai는 전체 사본, mei는 금고 도구만 든 작은 설치를 가진다.
+KAI="$HERMES_HOME/profiles/kai/plugins/hejo_app" MEI="$HERMES_HOME/profiles/mei/plugins/hejo_app"
+mkdir -p "$KAI" "$MEI"
+echo old > "$KAI/.installed-commit"; echo cli > "$KAI/.vault-staff-v1"; touch "$KAI/removed.py" "$MEI/plugin.yaml"
 cat > "$HERMES_BIN" <<'STUB'
 #!/bin/bash
 set -eu
@@ -63,6 +67,11 @@ if bash "$HERE/install.sh" > "$T/out" 2>&1 &&
    [ -f "$HERMES_HOME/plugins/hejo/plugin.yaml" ] && [ -d "$HERMES_HOME/plugins/conduit_push" ]; then
   echo "통과: 기본·이름 있는 프로필에서 활성 hejo만 끄고 파일 보존"
 else echo "실패: 설치·프로필별 비활성화"; fail=1; fi
+if diff -r -x .vault-staff-v1 "$HERMES_HOME/plugins/hejo_app" "$KAI" > /dev/null &&
+   [ "$(cat "$KAI/.vault-staff-v1")" = cli ] && [ ! -e "$HERMES_HOME/plugins/hejo_app/.vault-staff-v1" ] &&
+   [ "$(ls -A "$MEI")" = plugin.yaml ] && [ ! -e "$HERMES_HOME/profiles/empty/plugins" ]; then
+  echo "통과: 직원의 전체 사본만 본체와 같은 커밋으로 교체"
+else echo "실패: 직원 사본 교체"; fail=1; fi
 rc=0
 DISABLE_RC=7 bash "$HERE/install.sh" > "$T/out" 2>&1 || rc=$?
 if [ "$rc" -ne 7 ] || grep -q 'service.sh install' "$T/out"; then

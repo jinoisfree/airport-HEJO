@@ -1,0 +1,25 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/artifacts/art_example_2/versions",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "base_version": 1,
+      "content": "# 다른 내용"
+    }
+  },
+  "status": 409,
+  "response": {
+    "error": {
+      "code": "artifact_version_conflict",
+      "message": "그 사이 새 판이 생겼습니다.",
+      "details": {
+        "version": 2
+      }
+    }
+  }
+}

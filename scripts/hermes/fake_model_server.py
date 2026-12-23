@@ -6,6 +6,7 @@
 - `[[approve]]`: 허락이 필요한 명령(작업 폴더 안 `rm -rf`)을 부른다(허락 확인).
 - `[[clarify]]`: `clarify` 도구로 단일 선택 질문 하나를 낸다(질문 확인).
 - `[[multi]]`: `clarify` 도구로 다중 선택 질문 하나를 낸다.
+- `[[hejo_head:<프로젝트>:<직원>]]`: 첫 응답에서 `hejo_head`로 그 직원에게 넘기고, 도구 결과의 성공 여부나 거절 사유를 답한다.
 - `[[slow]]`: 글을 천천히 흘린다(끼워 넣기·중단 확인).
 - 전용 질문과 빨강·파랑 PNG가 함께 도착한 경우에만 이미지 확인 응답을 준다.
 - `[[bridge-probe]]`: 시험 도구 `hejo_bridge_probe`를 두 차례 스트리밍 호출한다(`--bridge-events`). 첫 응답은 직접 보이면 직접,
@@ -15,6 +16,8 @@
 - `--learning`에서는 복습·기억 도구·일반 대화의 학습 실측 각본만 사용한다.
 - `--skills`에서는 `[[skill-view:<이름>:<줄 해시>]]`(첫 요청에 스킬 이름이 있는지 본 뒤 `skill_view`를 부르고 결과의 줄을 대조),
   `[[skill-llm-probe]]`와 쉬운 설명 요청(도구 없는 JSON 응답)을 처리한다. 시험 표식의 유무와 글 조각의 해시만 기록한다.
+- `--follow-up <신호 폴더>`에서는 후속 답 각본만 사용한다. 백그라운드 명령과 붙잡은 응답은 `<이름>.go` 파일이 생겨야 진행한다.
+- `[[model]]`: 이 요청에 온 모델 이름과 추론 설정을 답 글로 돌려준다(음성 턴의 모델 확인).
 - 그 밖: 짧은 글 한 줄.
 
 금고는 요청 번호로 같은 턴에 한 번 대기하고, 그 밖의 도구 결과에는 마무리 글로 답한다.
@@ -33,6 +36,7 @@ import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 MODEL_IDS = ("hejo-fake", "hejo-fake-alt")
 VISION_QUESTION = "두 그림의 색을 순서대로 알려 주세요 [[vision]]"
@@ -50,6 +54,7 @@ _log_path: str | None = None
 _agent_tools = False
 _learning = False
 _skills = False
+_signals: Path | None = None
 
 SKILL_NAME = "hejo-probe-skill"
 SKILL_CONTENT = f"""---
@@ -164,6 +169,7 @@ def _agent_plan(body: dict, text: str, last: dict) -> tuple[str, dict] | None:
     return name, {"text": f"HEJO_{name.upper()}"}
 
 
+HEAD_TOPIC = "헤드 전달 검사"
 BRIDGE_MARKER = "[[bridge-probe]]"
 BRIDGE_TOOL = "hejo_bridge_probe"
 # 두 호출을 구분하는 고정 인자(compat_bridge.ARGS_FIRST·ARGS_SECOND와 같다).
@@ -207,15 +213,17 @@ def _message_text(message: dict) -> str:
 DEVROOM_MARKER = "[[devroom-profile]]"
 DEVROOM_TOOL = "hejo_devroom"
 DEVROOM_REPLY = "HEJO_DEVROOM"
-# 첫 호출은 status가 받지 않는 필드(limit)를 일부러 넣는다. 도구 처리기는 프로필 대조 → 인자 검사 → 중계 순서로 보므로
-# 인자 거절이 돌아오면 대조를 통과한 것이다. 둘째 호출은 정상 status로, 중계와 작업 서비스까지 간 결과를 본다.
+# 첫 호출은 status가 받지 않는 필드(limit)를 일부러 넣는다. 도구 처리기는 프로필 대조 → 인자 검사 → 본체로 가는 통로 순서로 보므로
+# 인자 거절이 돌아오면 대조를 통과한 것이다. 둘째 호출은 정상 status로, 통로와 작업 서비스까지 간 결과를 본다.
 DEVROOM_CALLS = ({"op": "status", "limit": 1}, {"op": "status"})
-# 제품(plugin/hejo_app/studio/devroom/__init__.py)의 고정 문구. test_devroom_compat.py가 실제 처리기의 결과와 대조한다.
+# 제품(plugin/hejo_app/studio/devroom/__init__.py, 통로 실패는 errors.RelayError)의 고정 문구. test_devroom_compat.py가 실제 처리기의 결과와 대조한다.
 DEVROOM_ERRORS = (
     ("profile_refused", "이 직원은 이 도구를 쓸 수 없습니다."),
     ("session_refused", "이 대화에서는 이 도구를 쓸 수 없습니다."),
     ("args_refused", "status에 쓸 수 없는 필드입니다"),
     ("no_lead_job", "이 대화는 진행 중인 개발팀장 작업과 연결되어 있지 않습니다"),
+    ("relay_unsent", "HEJO 본체에 연결하지 못해 아무것도 실행하지 않았습니다."),
+    ("relay_unanswered", "요청은 보냈지만 결과를 확인하지 못했습니다."),
     ("unavailable", "개발실 연결을 확인하세요."),
 )
 DEVROOM_GUARD = "사용자 조작으로 이전 요청을 중단했습니다."  # plugin/__init__.py의 pre_tool_call 관문
@@ -415,6 +423,96 @@ def _skills_plan(body: dict) -> tuple[str, dict, str] | None:
     return None
 
 
+HOLD_SECONDS = 90
+# 후속 답 각본(`--follow-up`). `[[follow:이름]]` 질문과, 백그라운드 명령(HEJO_BG_이름)이 끝나 Hermes가 시작한 자동 차례의 단계들이다.
+# bg: 끝나면 알리는 백그라운드 명령, watch: 출력 무늬를 알리는 명령, tool: 바로 끝나는 명령(이름이 있으면 신호까지 붙잡음),
+# danger: 허락이 필요한 명령, secure: 보안 입력 도구 호출, hold: 신호까지 응답을 붙잡음, 그 밖은 답 글.
+# f10b는 새 질문이 아니라 도는 자동 차례(f10)에 끼워 넣는 글이다. 끼워 넣은 글이 마지막 사용자 글이 되어 다음 단계를 정한다.
+SECURE_TOOL = "hejo_secure_input"
+SECURE_ARGS = {"mode": "screen", "label": "시험 입력"}
+FOLLOW_ASK = {
+    "f1": (("bg", "f1"), "HEJO_F1_FIRST"),
+    "f2": (("bg", "f2"), "HEJO_F2_FIRST"),
+    "f2b": ("HEJO_F2_SECOND",),
+    "f2c": ("HEJO_F2_THIRD",),
+    "f3": (("bg", "f3a"), ("bg", "f3b"), ("hold", "f3-turn", "HEJO_F3_OWN")),
+    "f4": (("bg", "f4"), "HEJO_F4_FIRST"),
+    "f5": (("bg", "f5"), "HEJO_F5_FIRST"),
+    "f6": (("watch", "f6"), "HEJO_F6_FIRST"),
+    "f7": (("bg", "f7"), ("hold", "f7-turn", "HEJO_F7_FIRST")),
+    "f7b": (("secure",), "HEJO_F7_SECOND"),
+    "f8": (("bg", "f8a"), ("bg", "f8b"), "HEJO_F8_FIRST"),
+    "f9": (("hold", "f9-turn", "HEJO_F9_RESULT"),),
+    "f9x": (("hold", "f9x-turn", "HEJO_F9_DOWN"),),
+    "f10": (("bg", "f10"), "HEJO_F10_FIRST"),
+    "f10b": (("danger",), "HEJO_F10_RESULT"),
+}
+FOLLOW_AUTO = {
+    "f1": ("HEJO_FOLLOW_RESULT",),
+    "f2": (("tool",), ("hold", "f2-auto", "HEJO_F2_AUTO")),
+    "f3": ("HEJO_F3_RESULT",),
+    "f4": ("NO_REPLY",),
+    "f5": ("HEJO_F5_RESULT",),
+    "f6": ("HEJO_F6_WATCH",),
+    "f7": (("hold", "f7-auto", "HEJO_F7_AUTO"),),
+    "f8a": ("HEJO_F8_ONE",),
+    "f8b": ("HEJO_F8_TWO",),
+    "f10": (("tool", "f10-auto"), "HEJO_F10_UNASKED"),
+}
+
+
+def _follow_command(name: str) -> str:
+    # 신호 파일을 기다리는 유한 반복(최대 약 3분). 끝에서 고정 표식만 출력한다.
+    return (f"n=0; while [ ! -f '{_signals}/{name}.go' ] && [ $n -lt 900 ]; do sleep 0.2; n=$((n+1)); done; "
+            f"echo HEJO_BG_{name}")
+
+
+def _follow_plan(body: dict) -> tuple[str, dict]:
+    messages = body.get("messages") or []
+    names = {(item.get("function") or {}).get("name") for item in body.get("tools") or [] if isinstance(item, dict)}
+    if "terminal" not in names:  # 제목 짓기 같은 보조 요청에도 질문 글이 들어온다: 각본을 돌리지 않는다
+        return "follow_aux", {"text": "보조 응답"}
+    last = next((i for i in reversed(range(len(messages))) if messages[i].get("role") == "user"), -1)
+    text = _message_text(messages[last]) if last >= 0 else ""
+    asked = re.findall(r"\[\[follow:(\w+)\]\]", text)
+    # 명령마다 각본이 따로 있으면 그것을, 없으면 장면의 각본을 쓴다(f3a·f3b는 합쳐져 f3 하나로 답한다)
+    ended = [scene + part if scene + part in FOLLOW_AUTO else scene for scene, part in re.findall(r"HEJO_BG_(f\d+)([a-z]?)", text)]
+    if asked and asked[-1] in FOLLOW_ASK:
+        name, steps = "follow_" + asked[-1], FOLLOW_ASK[asked[-1]]
+    elif ended and ended[-1] in FOLLOW_AUTO:
+        name, steps = f"follow_{ended[-1]}_auto", FOLLOW_AUTO[ended[-1]]
+    else:
+        return "follow_other", {"text": "HEJO_F0_OTHER"}
+    done = sum(1 for message in messages[last + 1:] if message.get("role") == "tool")
+    step = steps[min(done, len(steps) - 1)]
+    if isinstance(step, str):
+        return name, {"text": step}
+    if step[0] == "hold":
+        return name + "_held", {"text": step[2], "hold": step[1]}
+    if step[0] == "secure":  # 직접 보이면 직접, 대행 뒤에 있으면 `tool_call`로 부른다. 부른 방식은 각본 이름에 남는다.
+        if SECURE_TOOL in names:
+            return name + "_direct", {"tool": (SECURE_TOOL, SECURE_ARGS)}
+        if "tool_call" in names:
+            return name + "_bridged", {"tool": ("tool_call", {"calls": [{"name": SECURE_TOOL, "arguments": SECURE_ARGS}]})}
+        return name + "_hidden", {"text": "HEJO_F7_HIDDEN"}
+    if step[0] == "danger":
+        return name + "_danger", {"tool": ("terminal", {"command": "rm -rf ./hejo-approval-probe"})}
+    if step[0] == "tool":
+        return name + "_tool", {"tool": ("terminal", {"command": "echo hejo-tool-ok"}), **({"hold": step[1]} if step[1:] else {})}
+    args: dict = {"command": _follow_command(step[1]), "background": True}
+    args.update({"watch_patterns": ["HEJO_BG_" + step[1]]} if step[0] == "watch" else {"notify_on_complete": True})
+    return name + "_" + step[0], {"tool": ("terminal", args)}
+
+
+def _hold(name: str) -> None:
+    """응답을 붙잡았다고 알리고(`<이름>.held`) `<이름>.go`가 생길 때까지 기다린다."""
+    assert _signals is not None
+    (_signals / f"{name}.held").touch()
+    end = time.monotonic() + HOLD_SECONDS
+    while not (_signals / f"{name}.go").exists() and time.monotonic() < end:
+        time.sleep(0.02)
+
+
 def _plan(body: dict) -> tuple[str, dict]:
     """(각본 이름, 응답 계획). 계획은 `{"text": str}` 또는 `{"tool": (이름, 인자)}`."""
     messages = body.get("messages") or []
@@ -433,6 +531,17 @@ def _plan(body: dict) -> tuple[str, dict]:
                 result = {}
             return "device_result", {"text": result.get("output") or result.get("error") or "invalid_tool_result"}
         return "device", {"tool": ("hejo_device", {"op": "read", "payload": {"path": "example.txt"}})}
+    handoff = re.search(r"\[\[hejo_head:([^:\]]+):([^\]]+)\]\]", text)
+    if handoff:
+        if messages[-1].get("role") == "tool":
+            try:
+                result = json.loads(messages[-1]["content"])
+            except (TypeError, ValueError):
+                result = {}
+            return "head_result", {"text": "hejo_head:ok" if result.get("ok") is True else str(result.get("error") or "invalid_tool_result")}
+        if not any(m.get("role") == "tool" for m in messages):
+            command = {"action": "connect", "project_id": handoff[1], "profile": handoff[2], "title": HEAD_TOPIC}
+            return "head", {"tool": ("hejo_head", {"command": command})}
     if BRIDGE_MARKER in text:
         return _bridge_plan(body, messages)
     if DEVROOM_MARKER in text:
@@ -524,6 +633,10 @@ def _plan(body: dict) -> tuple[str, dict]:
     if "[[multi]]" in text:
         return "multi", {"tool": ("clarify", {"questions": [
             {"question": "어느 과일을 담을까요?", "choices": ["사과", "배", "감"], "multi_select": True}]})}
+    if "[[model]]" in text:
+        found = {k: body[k] for k in ("reasoning_effort", "reasoning", "thinking", "think") if k in body}
+        extra = json.dumps(found, sort_keys=True, separators=(",", ":"))
+        return "model", {"text": f"HEJO_MODEL={body.get('model')} REASONING={extra}"}
     if "[[slow]]" in text:
         return "slow", {"text": "천천히 " * SLOW_CHUNKS, "slow": True}
     return "text", {"text": "안녕하세요. 가짜 모델의 답입니다."}
@@ -578,8 +691,12 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             self._json(400, {"error": {"message": "bad json"}})
             return
+        # 학습과 후속 답은 자기 각본만 쓰고, 장터 검사는 자기 요청이 아니면 기본 각본으로 넘긴다.
         if _learning:
             name, plan, fields = _learning_plan(body, self.headers.get("Authorization", ""))
+        elif _signals:
+            name, plan = _follow_plan(body)
+            fields = ""
         else:
             skill = _skills_plan(body) if _skills else None
             if skill:
@@ -593,6 +710,8 @@ class Handler(BaseHTTPRequestHandler):
         stream = bool(body.get("stream"))
         line = f"POST {path} scenario={name} stream={stream} messages={len(body.get('messages') or [])}"
         _log(f"{line} {fields}" if fields else line)
+        if "hold" in plan:
+            _hold(plan["hold"])
         model = str(body.get("model") or MODEL_IDS[0])
         if stream:
             self._stream(model, plan)
@@ -638,7 +757,7 @@ class Handler(BaseHTTPRequestHandler):
                 encoded = json.dumps(args, ensure_ascii=False)
                 for start in range(0, len(encoded), 16):
                     chunk({"tool_calls": [{"index": 0, "function": {"arguments": encoded[start:start + 16]}}]})
-                chunk({}, "tool_calls", _usage())
+                chunk({}, "tool_calls", _usage(plan))
             elif "tool" in plan:
                 tool_name, args = plan["tool"]
                 chunk({"tool_calls": [{"index": 0, "id": plan.get("call_id", f"call_{int(time.time() * 1000)}"), "type": "function",
@@ -649,7 +768,7 @@ class Handler(BaseHTTPRequestHandler):
                     chunk({"content": "천천히 "})
                     time.sleep(SLOW_DELAY_SECONDS)
                 chunk({}, "stop", _usage(plan))
-            elif _learning:
+            elif _learning or _signals:
                 chunk({"content": plan["text"]})
                 chunk({}, "stop", _usage(plan))
             else:
@@ -663,7 +782,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main() -> int:
-    global _log_path, _agent_tools, _learning, _skills
+    global _log_path, _agent_tools, _learning, _skills, _signals
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--port", type=int, default=0, help="0이면 임의 포트")
     parser.add_argument("--port-file", required=True, help="실제 포트를 적을 파일")
@@ -671,11 +790,13 @@ def main() -> int:
     parser.add_argument("--agent-tools", action="store_true", help="위임·코드 실행 검사 각본 사용")
     parser.add_argument("--learning", action="store_true", help="학습 실측 각본 사용")
     parser.add_argument("--skills", action="store_true", help="스킬 장터 검사 각본 사용")
+    parser.add_argument("--follow-up", type=Path, metavar="신호 폴더", help="후속 답 각본 사용")
     args = parser.parse_args()
     _log_path = args.log
     _agent_tools = args.agent_tools
     _learning = args.learning
     _skills = args.skills
+    _signals = args.follow_up
     server = _Server(("127.0.0.1", args.port), Handler)
     with open(args.port_file, "w", encoding="utf-8") as handle:
         handle.write(str(server.server_address[1]))

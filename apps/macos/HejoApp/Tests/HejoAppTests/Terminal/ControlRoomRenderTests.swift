@@ -10,7 +10,7 @@ import Testing
 @testable import HejoApp
 
 @MainActor
-@Suite("관제실 칸 다시 그리기", .serialized)
+@Suite("관제실 칸 다시 그리기", .serialized, .oneWindow)
 struct ControlRoomRenderTests {
     // 1970-01-02 00:00 KST(정각 시각은 1/4·1/10·1/20초 격자 모두의 위에 있다).
     private static let midnight = Date(timeIntervalSince1970: 15 * 3600)

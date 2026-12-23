@@ -306,7 +306,11 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
         let token = generation
         let connection = connectionID
         var confirming = false
-        return TopicDeletionTarget(id: id, title: job.title, detail: "개발 작업 \(id) · \(job.developer)") { [weak self] in
+        var note: (@MainActor () async -> String?)?
+        if let topicID = job.topicID {
+            note = { [client] in await client.keptArtifactsText(topicID: topicID) }
+        }
+        return TopicDeletionTarget(id: id, title: job.title, detail: "개발 작업 \(id) · \(job.developer)", note: note) { [weak self] in
             guard !confirming else { return }
             confirming = true
             Task { @MainActor [weak self] in

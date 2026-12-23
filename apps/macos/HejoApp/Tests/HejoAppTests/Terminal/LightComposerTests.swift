@@ -33,6 +33,32 @@ struct LightComposerTests {
         #expect(h.server.sent("PUT", "/topics/topic_a/agents/atlas/settings").isEmpty)
     }
 
+    // 채팅 칸의 기본 너비(448)에서 이름이 긴 모델·추론 값이 와도 입력창이 칸을 밀어내지 않고, 모든 조작에 닿을 수 있다.
+    @Test(arguments: [(model: "model-example-1", reasoning: "\"High\""), ("model-example-1", "null"), ("model-example-with-a-very-long-name-20261223", "\"High\"")])
+    func fullComposerStaysInsideTheChatColumn(model: String, reasoning: String) async throws {
+        let h = await TerminalHarness.make {
+            runningScene($0)
+            $0.plugin("GET", "/topics/topic_a/agents/atlas/settings", .ok(
+                Fixture.settings(model: model).replacingOccurrences(of: #""value":"High""#, with: #""value":"# + reasoning)))
+        }
+        defer { h.model.shutdown(); h.cleanup() }
+        await h.loadComposer()
+        let topic = try #require(h.model.selectedTopic)
+        h.model.setDraftText("다음 질문")
+        let view = ComposerView(model: h.model, topic: topic)
+        for width in [TerminalColumnLayout.chatMinimum, 560, 900] {
+            let size = ViewProbe.reportedSize(of: view, proposedWidth: width)
+            #expect(size.width <= width, "\(model) \(reasoning) \(width): \(size)")
+            let controls = try await composerNodes(view, width: width).filter(\.enabled).map(\.identifier)
+            for id in ["composer.attach", "composer.model", "composer.context", "composer.send", "composer.stop"] {
+                #expect(controls.contains(id), "\(width)pt \(controls)")
+            }
+            let direct = controls.contains("composer.reasoning") && controls.contains("composer.permission")
+            #expect(direct != controls.contains("composer.settings"), "\(width)pt \(controls)")
+            if width == 900 { #expect(direct, "넓으면 세 버튼을 모두 보인다") }
+        }
+    }
+
     @Test func editorExpandsThroughSixLinesOnlyInLightMode() {
         func height(_ count: Int, light: Bool) -> CGFloat {
             let text = Array(repeating: "한글", count: count).joined(separator: "\n")

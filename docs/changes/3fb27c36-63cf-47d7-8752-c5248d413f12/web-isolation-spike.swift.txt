@@ -1,0 +1,67 @@
+import AppKit
+import WebKit
+import Network
+// 루프백 서버: 격리된 페이지가 보낸 연결 수를 센다. 대조군(격리 없음)에서는 0보다 커야 한다.
+final class Hits: @unchecked Sendable { let l = NSLock(); var paths: [String] = []; func add(_ s: String) { l.lock(); paths.append(s); l.unlock() } }
+let hits = Hits()
+let listener = try! NWListener(using: .tcp, on: .any)
+listener.newConnectionHandler = { c in
+  c.start(queue: .global())
+  c.receive(minimumIncompleteLength: 1, maximumLength: 4096) { d, _, _, _ in
+    let line = String(decoding: d ?? Data(), as: UTF8.self).split(separator: "\r\n").first.map(String.init) ?? "raw"
+    hits.add(line)
+    c.send(content: Data("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n".utf8), completion: .contentProcessed { _ in c.cancel() })
+  }
+}
+let udp = try! NWListener(using: .udp, on: .any)
+udp.newConnectionHandler = { c in hits.add("UDP stun"); c.start(queue: .global()) }
+listener.start(queue: .global()); udp.start(queue: .global())
+while listener.port == nil || listener.port!.rawValue == 0 || udp.port == nil || udp.port!.rawValue == 0 { usleep(10000) }
+let p = listener.port!.rawValue, u = udp.port!.rawValue
+let html = """
+<!doctype html><html><head><link rel=stylesheet href="http://127.0.0.1:\(p)/css"><link rel=preconnect href="http://127.0.0.1:\(p)"><link rel=prefetch href="http://127.0.0.1:\(p)/prefetch"><link rel=preload as=image href="http://127.0.0.1:\(p)/preload"><link rel=icon href="http://127.0.0.1:\(p)/icon"><link rel=modulepreload href="http://127.0.0.1:\(p)/modulepreload"><style>@import url("http://127.0.0.1:\(p)/cssimport");@font-face{font-family:zz;src:url("http://127.0.0.1:\(p)/font")}body{font-family:zz;background:url("http://127.0.0.1:\(p)/cssurl")}</style></head><body>
+<img src="http://127.0.0.1:\(p)/img"><iframe src="http://127.0.0.1:\(p)/frame"></iframe><video src="http://127.0.0.1:\(p)/video" preload=auto></video><audio src="http://127.0.0.1:\(p)/audio" preload=auto></audio><object data="http://127.0.0.1:\(p)/object"></object><embed src="http://127.0.0.1:\(p)/embed"><svg width=9 height=9><image href="http://127.0.0.1:\(p)/svgimg" width=9 height=9 /></svg><a id=pg href="#x" ping="http://127.0.0.1:\(p)/ping">x</a><script src="http://127.0.0.1:\(p)/script"></script><form id=f action="http://127.0.0.1:\(p)/form" method=post></form>
+<script>window.r={js:1};
+fetch("http://127.0.0.1:\(p)/fetch").catch(()=>{});
+try{navigator.sendBeacon("http://127.0.0.1:\(p)/beacon","x")}catch(e){}
+try{new WebSocket("ws://127.0.0.1:\(p)/ws")}catch(e){}
+try{new EventSource("http://127.0.0.1:\(p)/eventsource")}catch(e){}
+try{const x=new XMLHttpRequest();x.open("GET","http://127.0.0.1:\(p)/xhr");x.send()}catch(e){}
+try{const b=URL.createObjectURL(new Blob(['fetch("http://127.0.0.1:\(p)/worker").catch(()=>{})'],{type:"text/javascript"}));new Worker(b);r.worker=1}catch(e){r.worker=0}
+try{import("http://127.0.0.1:\(p)/import").catch(()=>{})}catch(e){}
+try{document.getElementById("pg").click()}catch(e){}
+try{localStorage.setItem("a","b");r.ls=1}catch(e){r.ls=0}
+r.rtc=typeof RTCPeerConnection; r.origin=self.origin;
+try{const c=new RTCPeerConnection({iceServers:[{urls:"stun:127.0.0.1:\(u)"}]});c.createDataChannel("x");c.createOffer().then(o=>c.setLocalDescription(o))}catch(e){}
+setTimeout(()=>{try{document.getElementById("f").submit()}catch(e){}},500);
+setTimeout(()=>{try{window.open("http://127.0.0.1:\(p)/open")}catch(e){}},700);
+setTimeout(()=>{location.href="http://127.0.0.1:\(p)/nav"},1000);</script></body></html>
+"""
+final class Nav: NSObject, WKNavigationDelegate { var first = true; var isolate = true
+  func webView(_ w: WKWebView, decidePolicyFor a: WKNavigationAction) async -> WKNavigationActionPolicy {
+    if !isolate { return .allow }; if first { first = false; return .allow }; return .cancel } }
+@MainActor func run(_ isolate: Bool, _ html: String) async {
+  let cfg = WKWebViewConfiguration(); cfg.websiteDataStore = .nonPersistent()
+  if isolate {
+    let rules = #"[{"trigger":{"url-filter":".*"},"action":{"type":"block"}},{"trigger":{"url-filter":"^https://artifact\\.invalid/"},"action":{"type":"ignore-previous-rules"}}]"#
+    let list = try! await WKContentRuleListStore.default()!.compileContentRuleList(forIdentifier: "spike", encodedContentRuleList: rules)!
+    cfg.userContentController.add(list)
+    cfg.userContentController.addUserScript(WKUserScript(source: "for(const k of ['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel'])try{Object.defineProperty(window,k,{value:undefined,configurable:false,writable:false})}catch(e){}", injectionTime: .atDocumentStart, forMainFrameOnly: false))
+  }
+  let w = WKWebView(frame: .init(x: 0, y: 0, width: 600, height: 400), configuration: cfg)
+  let nav = Nav(); nav.isolate = isolate; w.navigationDelegate = nav
+  let url = URL(string: "https://artifact.invalid/")!
+  if isolate {
+    let csp = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; form-action 'none'; base-uri 'none'; frame-src 'none'"
+    let r = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": csp])!
+    w.loadSimulatedRequest(URLRequest(url: url), response: r, responseData: Data(html.utf8))
+  } else { w.loadHTMLString(html, baseURL: URL(string: "http://127.0.0.1:\(p)/")) }
+  try? await Task.sleep(for: .milliseconds(800))
+  let s = try? await w.evaluateJavaScript("JSON.stringify(window.r||{})")
+  try? await Task.sleep(for: .milliseconds(1700))
+  let u2=Set(hits.paths.map{$0.replacingOccurrences(of:" HTTP/1.1",with:"")}).sorted(); hits.paths=u2; print(u2.count, isolate ? "격리" : "대조군", "js상태:", s ?? "nil", "연결:", hits.paths); hits.paths = []
+  withExtendedLifetime(nav) {}
+}
+let app = NSApplication.shared; app.setActivationPolicy(.prohibited)
+Task { @MainActor in await run(false, html); await run(true, html); let m = "<!doctype html><meta http-equiv=refresh content=\"0;url=http://127.0.0.1:\(p)/metarefresh\"><script>window.r={js:1}</script>"; let o = "<!doctype html><script>window.r={js:1};window.open(\"http://127.0.0.1:\(p)/open\");setTimeout(()=>{location.href=\"http://127.0.0.1:\(p)/nav\"},200)</script>"; for h in [m,o] { await run(false, h); await run(true, h) }; exit(0) }
+app.run()

@@ -225,6 +225,12 @@ protocol StatusItemControlling: AnyObject {
     var isVisible: Bool { get }
     func show()
     func hide()
+    /// 통화 중 표시. `title`이 `nil`이면 평소 모양으로 돌아간다. `items`는 메뉴 맨 위에 붙는다.
+    func showCall(title: String?, muted: Bool, items: [NSMenuItem])
+}
+
+extension StatusItemControlling {
+    func showCall(title: String?, muted: Bool, items: [NSMenuItem]) {}
 }
 
 /// 메뉴 막대 아이콘. 메뉴는 호출자가 만들어 준다(항목 연결은 `App/`).
@@ -232,6 +238,7 @@ protocol StatusItemControlling: AnyObject {
 final class SystemStatusItem: StatusItemControlling {
     private var item: NSStatusItem?
     private let makeMenu: () -> NSMenu
+    private var call: (title: String, muted: Bool, items: [NSMenuItem])?
     init(makeMenu: @escaping () -> NSMenu) { self.makeMenu = makeMenu }
 
     var isVisible: Bool { item != nil }
@@ -239,13 +246,36 @@ final class SystemStatusItem: StatusItemControlling {
     func show() {
         guard item == nil else { return }
         let created = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        created.button?.image = NSImage(systemSymbolName: "airplane", accessibilityDescription: "HEJO")
         created.menu = makeMenu()
         item = created
+        render()
+    }
+
+    func showCall(title: String?, muted: Bool, items: [NSMenuItem]) {
+        for old in call?.items ?? [] { old.menu?.removeItem(old) }
+        call = title.map { ($0, muted, items) }
+        render()
+    }
+
+    private func render() {
+        guard let item else { return }
+        guard let call else {
+            item.button?.image = NSImage(systemSymbolName: "airplane", accessibilityDescription: "HEJO")
+            item.button?.attributedTitle = NSAttributedString()
+            return
+        }
+        let symbol = NSImage(systemSymbolName: call.muted ? "mic.slash.fill" : "mic.fill", accessibilityDescription: call.title)
+        item.button?.image = symbol?.withSymbolConfiguration(NSImage.SymbolConfiguration(paletteColors: [.systemRed]))
+        item.button?.imagePosition = .imageLeading
+        item.button?.attributedTitle = NSAttributedString(
+            string: " " + call.title,
+            attributes: [.foregroundColor: NSColor.systemRed, .font: NSFont.menuBarFont(ofSize: 0)])
+        for (index, entry) in call.items.enumerated() where entry.menu == nil { item.menu?.insertItem(entry, at: index) }
     }
 
     func hide() {
         guard let item else { return }
+        for entry in call?.items ?? [] { entry.menu?.removeItem(entry) }
         NSStatusBar.system.removeStatusItem(item)
         self.item = nil
     }

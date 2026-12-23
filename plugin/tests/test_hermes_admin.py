@@ -121,6 +121,20 @@ def test_update_config_merges_blanks_cleared_keys_and_refuses_model(public, gate
     assert len(public.writes) == writes  # 아무것도 쓰지 않았다
 
 
+def test_read_voice_config_keeps_absent_and_blank_apart(public, gateway_pool):
+    admin = HermesAdminAdapter(gateway_pool)
+    assert admin.read_voice_config("atlas") == {}
+    public.configs[_cfg_path(public, "atlas")] = {
+        "voice": {"gpt_live": {"auth": "api_key", "voice": "", "greeting": True}, "stop_phrases": ["stop"]},
+        "auxiliary": {"voice_chat": {"model": "m", "reasoning_effort": "low"}, "vision": {"model": "v"}}}
+    writes = len(public.writes)
+    assert admin.read_voice_config("atlas") == {"voice.gpt_live.auth": "api_key", "voice.gpt_live.voice": "",
+                                                "auxiliary.voice_chat.model": "m"}
+    public.configs[_cfg_path(public, "atlas")] = {"voice": None, "auxiliary": {"voice_chat": "x"}}
+    assert admin.read_voice_config("atlas") == {}
+    assert len(public.writes) == writes  # 읽기만 한다
+
+
 def test_skills_list_and_toggle_through_skills_disabled(public, gateway_pool):
     admin = HermesAdminAdapter(gateway_pool)
     home = str(public.root / "profiles" / "atlas")

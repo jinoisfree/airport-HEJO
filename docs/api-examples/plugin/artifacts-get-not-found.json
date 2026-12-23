@@ -1,0 +1,20 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/artifacts/art_missing",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1"
+    }
+  },
+  "status": 404,
+  "response": {
+    "error": {
+      "code": "artifact_not_found",
+      "message": "아티팩트를 찾을 수 없습니다.",
+      "details": {
+        "artifact_id": "art_missing"
+      }
+    }
+  }
+}

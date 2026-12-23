@@ -8,7 +8,7 @@ import Testing
 @testable import HejoApp
 
 @MainActor
-@Suite("헤드 채팅의 개발실 창", .serialized, .skillWindow)
+@Suite("헤드 채팅의 개발실 창", .serialized, .oneWindow)
 struct DevRoomWindowTests {
     typealias F = StudioFixture
     typealias Item = StudioDevTimelineItem

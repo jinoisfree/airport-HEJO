@@ -134,6 +134,12 @@ HEAD_MEMORY_LIMIT_DEFAULT = 30                   # `GET /head/memory` 한 쪽 �
 HEAD_MEMORY_LIMIT_MAX = 100
 HEAD_LINE_MAX_CHARS = 200                        # 기억 항목 목차 한 줄
 HEAD_CLAUDE_META_KEY = "head_claude_memory"
+# 헤드 음성대화(계약 3절·6절·9.9절)
+VOICE_CONTEXT_MAX_CHARS = 6000                   # 메시지 전송 `voice.context`
+VOICE_GUIDE_MARKER = "[HEJO 음성대화]"           # 음성 전달에 붙는 블록의 첫 줄
+HEAD_VOICE_INSTRUCTIONS_MAX_CHARS = 500
+HEAD_VOICES = ("sol", "arbor", "breeze", "cove", "ember", "juniper", "maple", "spruce", "vale")  # Hermes의 ChatGPT 계정용 목록
+HEAD_VOICE_PRIOR_META_KEY = "head_voice_prior"   # 켜기 전 값(되돌리기용)의 `meta` 키
 HEAD_CLAUDE_MAX_FOLDERS = 8
 HEAD_CLAUDE_PATH_MAX_CHARS = 1024
 HEAD_CLAUDE_FILE_MAX_BYTES = 64 * 1024
@@ -199,6 +205,30 @@ HEAD_WAKE_RETRY_META_KEY = "head_wake_retry_at"  # `meta`의 실패 뒤 다시 �
 HEAD_GUARD_STATE_MODULE = "_hejo_app_tool_guard"  # 관문 준비 상태를 두는 프로세스 공용 자리(`sys.modules`의 이름). 플러그인 등록 쪽과 대시보드 런타임이 모듈 인스턴스가 달라도 같은 집합을 본다
 HEAD_HOLD_GUARD = "guard_unavailable"            # `HeadProactive.hold`: 도구 관문이 준비되지 않음
 HEAD_HOLD_RETRY = "retry_wait"                   # `HeadProactive.hold`: 실패 뒤 다시 시도까지 기다리는 중
+
+# 계약 6절 **후속 답**: 백그라운드 작업이 끝나 Hermes가 스스로 시작한 차례의 답을 새 직원 답으로 보여 준다.
+FOLLOW_UP_WATCH_HOURS = 24                       # 쉬는 세션의 자동 차례를 듣고, 놓친 답을 채우는 시간
+FOLLOW_UP_WATCH_MAX_SESSIONS = 20                # 시작할 때 다시 듣는 세션 수 상한
+
+# 계약 6절 **아티팩트**
+ARTIFACT_KINDS = ("document", "table", "web", "image", "file")
+ARTIFACT_MAX_CHARS = 100_000                     # 한 판의 내용 최대 글자 수
+ARTIFACT_PER_REPLY_MAX = 10                      # 답 하나에서 저장하는 아티팩트 수
+ARTIFACT_FILES_PER_REPLY_MAX = 3                 # 답 하나에서 사본을 만드는 파일 수
+ARTIFACT_FILE_MAX_BYTES = 16 * 1024 * 1024       # 파일 사본 하나의 크기 상한
+ARTIFACT_TITLE_MAX_CHARS = 120
+ARTIFACT_NOTE_MAX_CHARS = 120
+ARTIFACT_QUOTE_MAX_CHARS = 4000
+ARTIFACT_PREVIEW_CHARS = 600                     # 목록의 내용 앞부분
+ARTIFACT_SEARCH_MAX_CHARS = 200
+ARTIFACT_COLLECTION_NAME_MAX_CHARS = 60
+ARTIFACT_BATCH_MAX = 100
+ARTIFACTS_LIMIT_DEFAULT = 24
+ARTIFACTS_LIMIT_MAX = 40
+ARTIFACT_TRASH_DAYS = 30                         # 지운 것을 되살릴 수 있는 날 수
+ARTIFACT_DAILY_TIME = "08:00"                    # 매일 새로 만들기 시각(서울)
+ARTIFACT_GUIDE_MARKER = "[HEJO 아티팩트 안내]"
+ARTIFACT_GUIDE_MAX_LINES = 8
 
 # 계약 6절 **헤드 브라우저 미리보기**: 전달이 브라우저 도구를 시작한 적이 있을 때만 화면을 준다(`deliveries.browser_used`).
 # 브라우저 도구는 이름이 `browser_`로 시작하거나 `hejo_secure_input`인 도구다. 이 정의는 여기 한 곳에만 둔다.

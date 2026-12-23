@@ -14,19 +14,22 @@ import re
 import stat
 import threading
 from dataclasses import dataclass, field
+from datetime import timedelta
 from pathlib import Path
 from typing import Any, Callable
 
 from . import CONTRACT_VERSION, PLUGIN_VERSION
 from . import attachments as attachments_mod, workspace as workspace_mod
 from .announce import Announcer
-from .clock import Clock, SystemClock
+from .artifacts.repo import ArtifactRepo
+from .clock import Clock, SystemClock, format_ts
 from .customer_channel import CustomerChannelSync
-from .constants import EVENT_RETENTION_COUNT, SSE_KEEPALIVE_SECONDS, SSE_RETRY_MS
+from .constants import EVENT_RETENTION_COUNT, FOLLOW_UP_WATCH_HOURS, FOLLOW_UP_WATCH_MAX_SESSIONS, SSE_KEEPALIVE_SECONDS, SSE_RETRY_MS
 from .engine import Engine
 from .events import EventBus
+from .format_guide import _customer_topic
 from .hire import load_templates
-from .runner import CustomerSessionReader, HermesAdmin, HermesRunner
+from .runner import CustomerSessionReader, HermesAdmin, HermesRunner, SessionRef
 from .service import Service
 from .store import Store
 from .views import Views
@@ -56,6 +59,7 @@ class Runtime:
     secure_toolset_task: asyncio.Task | None = None  # 시작 때 헤드의 hejo_head·보안 입력 툴셋을 맞추는 한 번짜리 작업
     receiver: object | None = None
     studio_listener: Any = None
+    tool_listener: Any = None  # 다른 프로세스의 직원 도구를 받는 통로(`tool_relay.Listener`)
     head: Any = None  # `head.Head`: 헤드 기억과 도구(작업기는 `ensure_background`에서 시작한다)
     head_caught_up: bool = False  # 위임 보고의 시작 복구를 했는가(`head_catch_up`, 한 번만)
     owner_pid: int = field(default_factory=os.getpid, init=False)
@@ -72,6 +76,7 @@ class Runtime:
 
     def ensure_background(self) -> None:
         """고객 채널 발견·가져오기 주기 작업을 (아직 없으면) 이벤트 루프 안에서 시작한다. 루프 밖에서 부르면 아무것도 하지 않는다."""
+        self.engine.bind_loop()  # 연결 스레드가 넘긴 자동 차례를 이 루프에서 돌린다(6절 **후속 답**)
         if not self.auto_poll or self.customers is None or self.customers.running:
             return
         try:
@@ -115,6 +120,13 @@ class Runtime:
             return 0
 
     async def shutdown(self) -> None:
+        # 들어오는 길(자동 차례, 직원 도구)을 먼저 막고 엔진과 저장소를 맨 뒤에 닫는다.
+        # 다른 실행 환경이 같은 러너를 이어 쓰면 그쪽 연결은 건드리지 않는다. 남은 후속 답은 `engine.shutdown`이 정리한다
+        if getattr(self.runner, "auto_turn_listener", None) == self.engine.accept_auto_turn:
+            self.runner.auto_turn_listener = None
+        if self.tool_listener is not None:
+            await asyncio.to_thread(self.tool_listener.close)
+            self.tool_listener = None
         await asyncio.to_thread(self.service.secure_browser_sessions.shutdown)
         await asyncio.to_thread(self.service.secure_screens.shutdown)
         if self.secure_listener is not None:
@@ -193,6 +205,7 @@ def build_runtime(
         templates=load_templates(), clock=clock, plugin_version=PLUGIN_VERSION, contract_version=CONTRACT_VERSION, customers=sync,
         hermes_status=hermes_status or getattr(runner, "compat_report", None) or _unknown_hermes,
     )
+    engine.artifacts = service.artifacts = views.artifacts = ArtifactRepo(store)
     head = _build_head(store, runner, clock, service)
     engine.head = service.head = head
     from .head.secure_input import SecureInputs
@@ -219,6 +232,11 @@ def build_runtime(
     if hasattr(runner, "secure_input_listener"):
         runtime.secure_listener = _SecureInputListener(runtime, Path(home))
         runner.secure_input_listener = runtime.secure_listener
+    if hasattr(runner, "auto_turn_listener"):  # 러너가 자동 차례를 내기 시작하기(`watch_sessions`) 전에 연결한다
+        engine.bind_loop()
+        runner.auto_turn_listener = engine.accept_auto_turn
+    if hasattr(runner, "watch_sessions"):
+        runner.watch_sessions(_recent_sessions(store, clock))
     if studio_bridge is not None:
         from .errors import ApiError
         try:
@@ -227,6 +245,18 @@ def build_runtime(
             import logging
             logging.getLogger("hejo_app").warning("개발실 중계가 준비되지 않아 실행을 차단했습니다.")
     return runtime
+
+
+def _recent_sessions(store: Store, clock: Clock) -> list[SessionRef]:
+    """시작할 때 다시 들을 세션(계약 6절 **후속 답**의 재시작): 최근에 전달이 끝난 순서. 고객 채널 주제는 후속 답이 없으므로 뺀다.
+    보관된 주제는 뺄 근거가 없다: 보관 뒤에 끝난 백그라운드 작업의 답도 그 주제에 남는다(실행 중일 때와 같다)."""
+    since = format_ts(clock.now() - timedelta(hours=FOLLOW_UP_WATCH_HOURS))
+    rows = store.all(
+        "SELECT s.profile, s.hermes_session_id, s.topic_id FROM topic_sessions s JOIN deliveries d ON d.topic_session = s.id "
+        "WHERE s.hermes_session_id IS NOT NULL AND d.state IN ('done','failed') AND d.finished_at >= ? "
+        "GROUP BY s.id ORDER BY MAX(d.finished_ord) DESC", (since,))
+    refs = [SessionRef(r["profile"], r["hermes_session_id"]) for r in rows if not _customer_topic(store, r["topic_id"])]
+    return refs[:FOLLOW_UP_WATCH_MAX_SESSIONS]
 
 
 def _build_head(store: Store, runner: HermesRunner, clock: Clock, service: Service):
@@ -453,9 +483,21 @@ def get_runtime() -> Runtime:
                                      customers=PersistenceCustomerSessions(compat), poll=True, hermes_status=compat.report)
             _attach_local_studio(_current)
             _attach_staff(_current)
+            _attach_tools(_current, process_hermes_home())
         current = _current
     current.ensure_background()  # 처음 요청이 오는 순간(= 플러그인 시작) 고객 채널 발견·가져오기를 한 번 돌리고 주기 작업을 시작한다
     return current
+
+def _attach_tools(runtime: Runtime, home: Path) -> None:
+    """직원 도구는 Hermes 게이트웨이 프로세스에서 돈다. 이 실행 환경에 묻는 통로를 연다. 실패해도 앱 화면은 그대로 쓴다."""
+    from .tool_relay import Listener
+
+    try:
+        runtime.tool_listener = Listener(home, RELAYED_TOOLS).start()
+    except Exception as exc:  # noqa: BLE001
+        import logging
+        logging.getLogger("hejo_app").error("직원 도구 통로를 열지 못했습니다: %s", type(exc).__name__)
+
 
 def _attach_staff(runtime):
     from .head.vault_relay import VaultRelay
@@ -509,22 +551,24 @@ async def _studio_ticks(service, every: float = 5.0) -> None:
             logging.getLogger(__name__).warning("개발팀장 진행 알림 감시 실패: %s", type(exc).__name__)
 
 
-def dispatch_studio(profile: str, session_id: str, args: dict) -> dict:
-    """같은 프로세스에 이미 있는 실행 환경만 사용한다. 부재 시 별도 DB를 열지 않는다."""
-    from . import errors
+def dispatch_studio(profile: str, session_id: str, args: dict) -> str:
+    """개발실 도구 hejo_studio. 이미 있는 실행 환경만 사용한다. 부재 시 별도 DB를 열지 않는다."""
+    from .errors import ApiError
 
     if _wake_turn(profile, session_id):  # 깨우기 턴: 신원 확인 실패와 같은 거절(요청·작업을 만들지 않는다)
-        from .studio.guard import require
-        require(False, 403)
+        return json.dumps({"status": 403})
     with _lock:
         current = _current
     if current is None:
-        raise errors.ApiError(503, "studio_unavailable", "개발실 연결을 확인하세요.", {})
-    return current.service.studio.dispatch(profile, session_id, args)
+        return json.dumps({"status": 503})
+    try:
+        return json.dumps(current.service.studio.dispatch(profile, session_id, args), ensure_ascii=False)
+    except ApiError as exc:
+        return json.dumps({"status": exc.status})
 
 
 def dispatch_finance(profile: str, session_id: str, args: dict) -> str:
-    """금융 총괄 도구 hejo_finance. 같은 프로세스의 실행 환경(같은 저장소·장부)만 쓴다(별도 DB를 열지 않는다)."""
+    """금융 총괄 도구 hejo_finance. 이미 있는 실행 환경(같은 저장소·장부)만 쓴다(별도 DB를 열지 않는다)."""
     from .finance_tool import NOT_ALLOWED, UNAVAILABLE, FinanceOps, refuse
 
     if _wake_turn(profile, session_id):  # 깨우기 턴: 장부를 바꾸지 않는다
@@ -537,9 +581,9 @@ def dispatch_finance(profile: str, session_id: str, args: dict) -> str:
 
 
 def dispatch_devroom(profile: str, session_id: str, args: dict) -> str:
-    """개발팀장 도구 hejo_devroom. 같은 프로세스의 실행 환경과 개발 작업 서비스만 쓴다(별도 DB를 열지 않는다)."""
-    from . import errors
-    from .studio.devroom import DevroomOps, refuse
+    """개발팀장 도구 hejo_devroom. 이미 있는 실행 환경과 개발 작업 서비스만 쓴다(별도 DB를 열지 않는다)."""
+    from .errors import ApiError
+    from .studio.devroom import DevroomOps, refuse, refuse_api
 
     if _wake_turn(profile, session_id):  # 깨우기 턴: 신원 확인 실패와 같은 거절(작업을 만들거나 바꾸지 않는다)
         return refuse("이 대화에서는 이 도구를 쓸 수 없습니다.")
@@ -547,12 +591,12 @@ def dispatch_devroom(profile: str, session_id: str, args: dict) -> str:
         current = _current
     jobs = getattr(current.service, "studio_jobs", None) if current is not None else None
     if jobs is None:
-        raise errors.ApiError(503, "studio_unavailable", "개발실 연결을 확인하세요.", {})
+        return refuse_api(ApiError(503, "studio_unavailable", "개발실 연결을 확인하세요."))
     return DevroomOps(jobs).handle(profile, session_id, args)
 
 
 def dispatch_device(profile: str, session_id: str, args: dict) -> str:
-    """Only the active delivery in this process may reach its originating app."""
+    """기기 도구 hejo_device. 이 실행 환경에서 실행 중인 전달만 요청을 보낸 앱에 닿는다."""
     from .device_contract import valid
     with _lock:
         current = _current
@@ -562,18 +606,14 @@ def dispatch_device(profile: str, session_id: str, args: dict) -> str:
     if (not current or current.owner_pid != os.getpid() or not valid(args)
             or not profile or not session_id or os.getenv("HEJO_DISABLE_DEVICE") == "1"):
         return unavailable
-    matches = current.store.all(
-        """SELECT d.id FROM deliveries d JOIN topic_sessions s ON s.id=d.topic_session
-           WHERE d.state='running' AND d.steer_of IS NULL AND d.recipient_profile=?
-           AND s.profile=d.recipient_profile AND d.topic_id=s.topic_id AND s.hermes_session_id=? LIMIT 2""",
-        (profile, session_id))
-    if len(matches) != 1:
+    turn = current.store.executing_turn_of(profile, session_id)  # 후속 전달은 기기에 묶이지 않아 unavailable이 된다
+    if turn is None:
         return unavailable
-    return json.dumps(current.engine.devices.dispatch(matches[0]["id"], args), ensure_ascii=False)
+    return json.dumps(current.engine.devices.dispatch(turn.id, args), ensure_ascii=False)
 
 
 def dispatch_vault_request(profile: str, session_id: str, manager: str) -> bool:
-    """현재 프로세스의 검증된 HEJO 세션만 요청할 수 있다. 깨우기 턴에서는 요청을 만들지 않는다."""
+    """이 실행 환경에서 검증된 HEJO 세션만 요청할 수 있다. 깨우기 턴에서는 요청을 만들지 않는다."""
     if _wake_turn(profile, session_id):
         return False
     with _lock:
@@ -686,7 +726,7 @@ class _SecureInputListener:
 
 
 def dispatch_head(profile: str, session_id: str, args: dict) -> str:
-    """헤드 도구 hejo_head. 같은 프로세스의 실행 환경(같은 저장소·기억)만 쓴다(별도 DB를 열지 않는다)."""
+    """헤드 도구 hejo_head. 이미 있는 실행 환경(같은 저장소·기억)만 쓴다(별도 DB를 열지 않는다)."""
     from .head.tool import UNAVAILABLE, refuse
 
     with _lock:
@@ -694,3 +734,53 @@ def dispatch_head(profile: str, session_id: str, args: dict) -> str:
     if current is None or current.head is None:
         return refuse(UNAVAILABLE)
     return current.head.ops.handle(profile, session_id, args)
+
+
+def _relay_head(profile: str, session_id: str, args: Any) -> str:
+    """통로로 온 헤드 도구. 지금 답하는 중인 헤드 대화의 요청만 처리한다."""
+    from .head.tool import NOT_ALLOWED, refuse
+
+    with _lock:
+        current = _current
+    if current is not None and current.head is not None:
+        flags = current.head.mem.head_session(profile, session_id)
+        if flags is None or current.head.mem.answering_turn(flags.topic_session_id) is None:
+            return refuse(NOT_ALLOWED)
+    return dispatch_head(profile, session_id, args)
+
+
+def _relay_guard(profile: str, session_id: str, tool_name: Any) -> str:
+    """통로로 온 도구 관문의 물음. 물음이 왔다는 것이 그 프로필의 훅이 도구가 도는 곳에서 동작한다는 증거다."""
+    mark_guard(profile)
+    return json.dumps(tool_guard(profile, session_id, tool_name), ensure_ascii=False)
+
+
+def _relay_vault(profile: str, session_id: str, manager: Any) -> str:
+    return json.dumps(dispatch_vault_request(profile, session_id, manager))
+
+
+def _relay_compaction(profile: str, session_id: str, notice: Any) -> str:
+    if learning := current_learning():
+        learning.on_compaction(profile, session_id, notice["old_session_id"])
+    return ""
+
+
+def _relay_skill(profile: str, session_id: str, notice: Any) -> str:
+    if learning := current_learning():
+        learning.on_skill(profile, session_id, notice["action"], notice["skill_name"])
+    return ""
+
+
+# 다른 프로세스에서 이 실행 환경에 물을 수 있는 것 전부. 도구를 더할 때는 여기에 `(프로필, 세션, 인자) -> 글` 한 줄을 더한다.
+RELAYED_TOOLS: dict[str, Callable[[str, str, Any], str]] = {
+    "hejo_studio": dispatch_studio,
+    "hejo_devroom": dispatch_devroom,
+    "hejo_finance": dispatch_finance,
+    "hejo_head": _relay_head,
+    "hejo_device": dispatch_device,
+    "hejo_vault_request": _relay_vault,
+    # 훅: 도구 관문과 학습 알림
+    "guard": _relay_guard,
+    "post_compaction": _relay_compaction,
+    "on_skill_lifecycle": _relay_skill,
+}

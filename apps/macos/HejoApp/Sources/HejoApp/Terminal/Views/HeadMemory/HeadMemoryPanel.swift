@@ -1,14 +1,16 @@
-// 관제 기록부(헤드 기억 화면). 시안 head-agent-ui-v4 ③: 머리(TWR·제목·설명·미리 보기·다시 만들기·닫기), 상태 띠,
-// 3단(거르기 / 검색·목록 / 상세), 아래 띠(이번 앱 실행의 정리 시간 기록·되돌리기). 터미널의 채팅 영역 전체를 덮는다.
+// 관제 기록부(헤드 기억 화면). 시안 head-agent-ui-v4 ③: 머리(TWR·보기 전환·설명·미리 보기·다시 만들기), 상태 띠,
+// 3단(거르기 / 검색·목록 / 상세), 아래 띠(이번 앱 실행의 정리 시간 기록·되돌리기). 제목은 설정 탭의 틀이 그린다.
 import HejoCore
 import SwiftUI
 
-/// 관제 기록부. 통합 쪽이 `TerminalModel.showingHeadMemory`일 때 채팅 영역 자리에 놓는다.
+/// 관제 기록부. 설정 > 업무 관리 > 관제 기록부 탭(`HeadMemoryTabView`) 안에 놓인다. 닫기는 설정을 닫는 것이다.
 struct HeadMemoryPanel: View {
     let terminal: TerminalModel
     @Environment(\.palette) private var palette
     @Local private var model: HeadMemoryModel?
-    private enum Page { case hejo, claude, learning }
+    enum Page { case hejo, claude, learning }
+    /// 기록부 대신 보이는 안내.
+    enum Guide { case disconnected, unassigned }
     @Local private var page = Page.hejo
     @Local private var showingRecall = false
     @Local private var deleting: Memory?
@@ -21,6 +23,23 @@ struct HeadMemoryPanel: View {
     private var serverKey: String { terminal.pluginClient?.memoryServerKey ?? "" }
     private var currentHead: Head? { model?.head ?? terminal.head }
     private var unassigned: Bool { currentHead.map { !$0.isAssigned } ?? false }
+    private var connected: Bool { terminal.phase.isConnected && terminal.pluginClient != nil }
+
+    /// 연결이 끊겨도 설정은 남으므로 모든 보기에서 연결을 먼저 본다. 헤드 미지정 안내는 HEJO 기억 보기에만 쓴다(나머지 보기는 스스로 안내한다).
+    static func guide(connected: Bool, unassigned: Bool, page: Page) -> Guide? {
+        if !connected { return .disconnected }
+        return unassigned && page == .hejo ? .unassigned : nil
+    }
+
+    /// 세 단의 폭(단 사이 선 1pt 둘 제외). 폭이 모자라면 가운데 목록이 줄어든다.
+    static func columnWidths(total: CGFloat) -> (filter: CGFloat, list: CGFloat, detail: CGFloat) {
+        let filter: CGFloat = total < 820 ? 150 : 190
+        let detail = min(400, max(300, total * 0.38))
+        return (filter, max(0, total - filter - detail - 2), detail)
+    }
+
+    /// 설정 탭 안에서 기록부 둘레의 좌우 여백.
+    static let sideInset: CGFloat = 16
 
     var body: some View {
         VStack(spacing: 0) {
@@ -31,9 +50,9 @@ struct HeadMemoryPanel: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .roomBox(radius: 16)
         .overlay { if page == .hejo { previewOverlay } }
-        .padding(16)
+        .padding(.horizontal, Self.sideInset)
+        .padding(.top, 8)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(GridBackground())
         .foregroundStyle(palette.ink)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("headMemory.panel")
@@ -93,7 +112,6 @@ struct HeadMemoryPanel: View {
     private var header: some View {
         HStack(spacing: 12) {
             FlapTiles(cells: Array("TWR"), ink: TerminalPalette.boardAmber, size: CGSize(width: 14, height: 22), fontSize: 12)
-            Text("관제 기록부").font(.system(size: 17, weight: .semibold))
             Picker("관제 기록부 보기", selection: $page) {
                 Text("HEJO").tag(Page.hejo)
                 Text("클로드").tag(Page.claude)
@@ -110,7 +128,7 @@ struct HeadMemoryPanel: View {
                 .truncationMode(.tail)
                 .layoutPriority(-1)
             Spacer(minLength: 8)
-            if let model, !unassigned, page == .hejo {
+            if let model, connected, !unassigned, page == .hejo {
                 Button { Task { await model.previewConsolidation() } } label: {
                     HeadMemoryButtonLabel(title: "정리 시간 미리 보기")
                 }
@@ -119,11 +137,6 @@ struct HeadMemoryPanel: View {
                 .accessibilityIdentifier("headMemory.preview")
                 rebuildMenu(model)
             }
-            Button { terminal.closeHeadMemory() } label: {
-                HeadMemoryButtonLabel(title: "닫기", systemImage: "xmark")
-            }
-            .buttonStyle(.hejo)
-            .accessibilityIdentifier("headMemory.close")
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 14)
@@ -157,7 +170,8 @@ struct HeadMemoryPanel: View {
     // MARK: 본문
 
     @ViewBuilder private var content: some View {
-        if terminal.pluginClient == nil {
+        let guide = Self.guide(connected: connected, unassigned: unassigned, page: page)
+        if guide == .disconnected {
             placeholder(
                 icon: "bolt.horizontal.circle", title: "Hermes에 연결한 뒤 볼 수 있어요",
                 detail: "연결되면 헤드가 정리한 기억을 여기서 찾고 고칠 수 있어요.", id: "headMemory.disconnected")
@@ -183,7 +197,7 @@ struct HeadMemoryPanel: View {
                 ClaudeMemoryView(service: client) { terminal.navigation.openSettings(.controlRoom) }
                     .id(serverKey)
             }
-        } else if unassigned {
+        } else if guide == .unassigned {
             unassignedView
         } else if let model {
             statusBand(model)
@@ -279,11 +293,10 @@ struct HeadMemoryPanel: View {
 
     private func columns(_ model: HeadMemoryModel) -> some View {
         GeometryReader { proxy in
-            let filterWidth: CGFloat = proxy.size.width < 820 ? 150 : 190
-            let detailWidth = min(400, max(300, proxy.size.width * 0.38))
+            let widths = Self.columnWidths(total: proxy.size.width)
             HStack(spacing: 0) {
                 HeadMemoryFilterColumn(model: model)
-                    .frame(width: filterWidth)
+                    .frame(width: widths.filter)
                 Rectangle().fill(palette.line2).frame(width: 1)
                 HeadMemoryListColumn(model: model, projectName: projectName)
                     .frame(maxWidth: .infinity)
@@ -291,7 +304,7 @@ struct HeadMemoryPanel: View {
                 HeadMemoryDetailColumn(
                     model: model, projectName: projectName, openTopic: openTopic,
                     requestDelete: { deleting = $0 })
-                    .frame(width: detailWidth)
+                    .frame(width: widths.detail)
             }
         }
         .frame(maxHeight: .infinity)
@@ -496,7 +509,9 @@ struct HeadMemoryPreviewCard: View {
                     .font(.system(size: 11))
                     .foregroundStyle(palette.dim)
                 Spacer()
+                // 이 카드는 시트가 아니라 화면 안 겹침이다. ESC는 이 버튼으로 카드만 닫고 설정은 남긴다.
                 Button(action: close) { HeadMemoryButtonLabel(title: "닫기") }.buttonStyle(.hejo)
+                    .keyboardShortcut(.cancelAction)
                 Button(action: run) { HeadMemoryButtonLabel(title: "지금 실행", prominent: true) }
                     .buttonStyle(.hejo)
                     .disabled(busy)

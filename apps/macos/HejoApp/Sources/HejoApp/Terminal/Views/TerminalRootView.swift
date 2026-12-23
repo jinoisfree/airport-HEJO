@@ -27,9 +27,11 @@ struct TerminalRootView: View {
         // 설정(관제실 탭)에서 헤드를 바꾸고 돌아오면 관제실 칸·관제실 구성원을 다시 읽는다.
         .onChange(of: model.navigation.showingSettings) { _, showing in if !showing { Task { await model.refreshHead() } } }
         // 금융 창은 일반 채팅 모델이 내장 금융 공간을 고른 상태로 돈다. 일반 프로젝트로 넘어가면('내 답 필요' 이동 등) 닫고,
-        // 금융 공간이 골라지면('내 답 필요'가 금융 주제일 때) 연다.
-        .onChange(of: model.selectedProjectID) { _, _ in syncFinance() }
+        // 금융 공간이 골라지면('내 답 필요'가 금융 주제일 때) 연다. 아티팩트에서 금융을 열 때는 보던 대화로 먼저 되돌아가므로 그 이동으로는 닫지 않는다.
+        .onChange(of: model.selectedProjectID) { _, id in if id != finance?.openedFrom { syncFinance() } }
         .onChange(of: model.isFinanceSelected) { _, _ in syncFinance() }
+        // 메뉴 막대나 펫에서 설정을 열어도 금융 창이 위에 남지 않는다.
+        .onChange(of: model.navigation.screen) { _, screen in if screen != .chat, finance != nil { closeFinance() } }
         .environment(\.palette, palette)
         .environment(\.agentAvatars, model.avatars)
         .appliesMotionPolicy(of: model)   // S5: 동작 줄이기 설정을 활주로·회전 빛·반짝임에 전달
@@ -38,19 +40,26 @@ struct TerminalRootView: View {
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.black.opacity(0.08), lineWidth: 1))
     }
 
+    /// 지금 보이는 메뉴 항목. 금융 창은 채팅 상태에서만 뜬다.
+    private var shown: TerminalNavigationRail.Item {
+        switch model.navigation.screen {
+        case .chat: finance == nil ? .chat : .finance
+        case .artifacts: .artifacts
+        case .skills: .skills
+        case .settings: .settings
+        }
+    }
+
     private var fullTerminal: some View {
         // 10단계 추가 3: 창 너비에서 가운데·채팅 너비를 계산한다(채팅 너비는 사용자가 손잡이로 정한 값, 창이 바뀌면 가운데가 늘고 준다).
         GeometryReader { proxy in
             let windowWidth = proxy.size.width
-            let settings = model.navigation.showingSettings
-            let memory = model.showingHeadMemory && model.phase.isConnected
-            let skills = model.showingSkillMarket && !settings && finance == nil
-            let hidden = settings || finance != nil || memory || skills
+            let hidden = shown != .chat
             let blocked = model.phase.isConnected && model.overlay != nil
             ZStack(alignment: .top) {
                 GridBackground()
                 VStack(spacing: 0) {
-                    TopBarView(model: model, showingFinance: finance != nil, showingSkills: skills, openFinance: {
+                    TopBarView(model: model, showingFinance: shown == .finance, openFinance: {
                         if !blocked { select(.finance) }
                     })
                     if model.phase.isConnected, !model.isHeadSelected || hidden,
@@ -58,7 +67,7 @@ struct TerminalRootView: View {
                         TimelineView(.periodic(from: .now, by: 1)) { context in
                             if let pending = model.vaultApproval.pendingSummary(at: Int(context.date.timeIntervalSince1970)) {
                                 Button {
-                                    select(.chat)
+                                    closeFinance()
                                     Task { await model.enterHead() }
                                 } label: {
                                     Label("헤드에서 금고 승인 요청 \(pending.count)건 확인 · 가장 빠른 만료까지 \(VaultApprovalRequest.remainingText(pending.seconds))",
@@ -70,7 +79,7 @@ struct TerminalRootView: View {
                         }
                     }
                     HStack(alignment: .top, spacing: 0) {
-                        TerminalNavigationRail(selection: finance != nil ? .finance : settings ? .settings : skills ? .skills : .chat, select: select)
+                        TerminalNavigationRail(selection: shown, unreadArtifacts: model.artifacts.counts.unread, select: select)
                             .disabled(blocked)
                             .padding(.vertical, 16)
                         ZStack {
@@ -82,22 +91,22 @@ struct TerminalRootView: View {
                                 .disabled(hidden || !model.phase.isConnected)
                                 .allowsHitTesting(!hidden && model.phase.isConnected)
                                 .accessibilityHidden(hidden || !model.phase.isConnected)
-                            if let sheet = finance {
+                            if shown == .finance, let sheet = finance {
                                 FinancePanel(terminal: model, client: sheet.client, profiles: sheet.profiles,
                                              hire: model.navigation.context?.hire).id(sheet.id)
-                            } else if settings, let context = model.navigation.context {
-                                SettingsRootView(context: context)
+                            } else if shown == .settings, let context = model.navigation.context {
+                                // 아무도 처리하지 않은 ESC는 왼쪽 메뉴의 채팅 버튼과 같은 길로 설정을 닫는다.
+                                SettingsRootView(context: context, blocked: blocked) { select(.chat) }
                                     .padding(.top, 16)
                                     .padding(.trailing, TerminalColumnLayout.rightInset)
                                     .padding(.bottom, 24)
-                            } else if skills, model.phase.isConnected, let market = model.skillMarket {
+                            } else if shown == .skills, model.phase.isConnected, let market = model.skillMarket {
                                 SkillMarketView(model: market)
                                     .padding(.top, 16)
                                     .padding(.trailing, TerminalColumnLayout.rightInset)
                                     .padding(.bottom, 24)
-                            } else if memory {
-                                // 관제 기록부(헤드 기억 화면): 채팅 칸 자리를 덮는다. 닫으면 보던 채팅으로 돌아온다.
-                                HeadMemoryPanel(terminal: model)
+                            } else if shown == .artifacts, model.phase.isConnected || (model.artifacts.phase == .offline && !model.needsLogin) {
+                                ArtifactsPanel(terminal: model)
                             } else {
                                 ConnectionGateView(model: model)
                             }
@@ -105,6 +114,11 @@ struct TerminalRootView: View {
                     }
                 }
                 OverlayHost(model: model)
+            }
+            // 켜기 안내나 준비할 일은 채팅의 통화 줄에 보인다. 다른 화면이 채팅을 덮고 있으면 채팅으로 돌아간다(금융 창에는 채팅이 있다).
+            .onChange(of: model.voiceCall.phase) { _, phase in
+                guard case .needsSetup = phase, model.navigation.screen != .chat else { return }
+                model.navigation.leave { model.navigation.showChat() }
             }
             .onChange(of: windowWidth, initial: true) { _, width in model.resizeTerminal(contentWidth: width) }
         }
@@ -129,30 +143,20 @@ struct TerminalRootView: View {
     }
 
     private func select(_ item: TerminalNavigationRail.Item) {
-        // 스킬 장터에서 쓰던 키나 글이 있으면 먼저 묻는다.
-        if item != .skills, model.showingSkillMarket, let market = model.skillMarket {
-            market.requestLeave { open(item) }
-        } else {
-            open(item)
-        }
-    }
-
-    private func open(_ item: TerminalNavigationRail.Item) {
-        if item != .skills { model.closeSkillMarket() }
+        let navigation = model.navigation
+        if item != .finance { closeFinance() }
         switch item {
-        case .chat: closeFinance(); model.closeHeadMemory(); model.navigation.showChat()
-        case .settings: closeFinance(); model.navigation.openSettings()
-        case .skills:
-            closeFinance()
-            model.closeHeadMemory()
-            model.navigation.showChat()
-            model.openSkillMarket()
+        case .chat: navigation.leave { navigation.showChat() }
+        case .artifacts: model.openArtifacts()
+        case .skills: model.openSkillMarket()
+        case .settings: navigation.openSettings()
         case .finance:
             guard finance == nil else { return }
-            model.closeHeadMemory()
-            model.navigation.showChat()
-            finance = TerminalFinanceSheet(model)
-            showConnectionNotice = finance == nil
+            navigation.leave {
+                navigation.showChat()
+                finance = TerminalFinanceSheet(model)
+                showConnectionNotice = finance == nil
+            }
         }
     }
 
@@ -182,10 +186,13 @@ struct TerminalFinanceSheet: Identifiable {
     let id = UUID()
     let client: PluginClient
     let profiles: [String]
+    /// 금융 창을 열 때 보던 프로젝트.
+    let openedFrom: String?
 
     @MainActor init?(_ model: TerminalModel) {
         guard model.phase.isConnected, let client = model.pluginClient else { return nil }
         self.client = client
+        openedFrom = model.selectedProjectID
         profiles = model.selectedProject?.members.map(\.profile) ?? []
     }
 }
@@ -218,7 +225,6 @@ private struct FinanceQuestionCount: View {
 struct TopBarView: View {
     let model: TerminalModel
     var showingFinance = false
-    var showingSkills = false
     var openFinance: (() -> Void)? = nil
     @Environment(\.palette) private var palette
 
@@ -253,9 +259,11 @@ struct TopBarView: View {
                 Text(".").font(.system(size: 15, weight: .bold)).foregroundStyle(palette.accent)
                 Text(" 터미널").font(.system(size: 15, weight: .bold))
             }
+            .fixedSize()
 
             if model.presentation.mode == .light {
                 Spacer(minLength: 0)
+                VoiceCallButton(calling: model.voiceCall, compact: true, showsControls: !callBarVisible)
                 Button { model.submit(.toggleLightPin) } label: {
                     Image(systemName: model.presentation.pinned ? "pin.fill" : "pin")
                         .foregroundStyle(model.presentation.pinned ? palette.accent : palette.ink)
@@ -269,7 +277,9 @@ struct TopBarView: View {
             } else {
                 if showingFinance {
                     Text("금융").foregroundStyle(palette.accent)
-                } else if showingSkills {
+                } else if model.navigation.showingArtifacts {
+                    ArtifactsCrumb(title: model.artifacts.opened?.artifact.title)
+                } else if model.navigation.showingSkillMarket {
                     Text("스킬 장터").foregroundStyle(palette.accent)
                 } else if model.navigation.showingSettings, let context = model.navigation.context {
                     SettingsCrumb(navigation: context.navigation)
@@ -290,6 +300,7 @@ struct TopBarView: View {
 
                 connection
 
+                VoiceCallButton(calling: model.voiceCall, compact: false, showsControls: !callBarVisible)
                 attention
             }
             modeButton
@@ -301,10 +312,24 @@ struct TopBarView: View {
         .background(WindowDragHandle())
     }
 
+    /// 채팅의 통화 줄이 보이는가. 보이지 않으면 막대에서 음소거·끊기를 할 수 있게 한다.
+    /// 아티팩트 옆 대화는 다른 탭이나 좁은 창에 가려질 수 있어 보이지 않는 것으로 친다. 라이트 창은 덮는 화면 없이 관제실만 보인다.
+    var callBarVisible: Bool {
+        let chatVisible = model.presentation.mode == .light ? model.lightReady : model.navigation.screen == .chat && !showingFinance
+        return chatVisible && VoiceCallPlacement.showsBar(model.voiceCall, topicID: model.selectedTopicID)
+    }
+
     private var modeButton: some View {
         let light = model.presentation.mode == .light
         let title = light ? "전체 모드로 전환" : "라이트 모드로 전환"
-        return Button { model.submit(.switchTerminalMode) } label: {
+        return Button {
+            // 라이트 창에는 스킬 화면이 없어 쓰던 글이 사라진다.
+            if !light, model.navigation.showingSkillMarket {
+                model.navigation.leave { model.submit(.switchTerminalMode) }
+            } else {
+                model.submit(.switchTerminalMode)
+            }
+        } label: {
             Image(systemName: light ? "arrow.up.left.and.arrow.down.right" : "arrow.down.right.and.arrow.up.left")
                 .frame(width: 28, height: 30)
         }
@@ -354,13 +379,7 @@ struct TopBarView: View {
 
     private var attention: some View {
         let count = model.attentionCount
-        return Button {
-            let jump: @MainActor () -> Void = {
-                model.navigation.showChat()
-                model.submit(.jumpToNextAttention)
-            }
-            if model.showingSkillMarket, let market = model.skillMarket { market.requestLeave(jump) } else { jump() }
-        } label: {
+        return Button { model.submit(.jumpToNextAttention) } label: {
             Text("내 답 필요 \(count)")
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(count > 0 ? TerminalPalette.amberInk : palette.dim)
@@ -372,6 +391,22 @@ struct TopBarView: View {
         .buttonStyle(.hejo)
         .disabled(count == 0 || model.overlay != nil || !model.phase.isConnected)
         .help("답이 필요한 주제로 차례로 이동")
+    }
+}
+
+private struct ArtifactsCrumb: View {
+    let title: String?
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text("아티팩트").fontWeight(.semibold).foregroundStyle(title == nil ? palette.ink : palette.dim)
+            if let title {
+                Text("›").foregroundStyle(palette.dim)
+                Text(title).fontWeight(.semibold).foregroundStyle(palette.ink)
+            }
+        }
+        .lineLimit(1)
     }
 }
 

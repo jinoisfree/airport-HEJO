@@ -163,7 +163,8 @@ class FrameTranslator:
         if kind == "message.complete":
             status = payload.get("status")
             if status not in ("complete", "error", "interrupted"):
-                status = "complete"
+                # 시작 전에 끝난 접수의 완료에는 `status`가 없다. `steered`의 답은 실행 중이던 차례에 있다(계약 2절 **접수 구분**).
+                status = "interrupted" if status is None and payload.get("outcome") == "cancelled" else "complete"
             error = payload.get("error") or payload.get("failure_reason") or (payload.get("warning") if status == "error" else None)
             return [{
                 "type": "completed",

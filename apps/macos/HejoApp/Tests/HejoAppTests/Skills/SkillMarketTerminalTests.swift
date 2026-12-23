@@ -17,13 +17,19 @@ struct SkillMarketTerminalTests {
     func openAndClose() async throws {
         let (h, market) = try await scene()
         defer { h.cleanup() }
-        #expect(h.model.showingSkillMarket)
-        h.model.closeSkillMarket()
-        #expect(!h.model.showingSkillMarket)
+        let (defaults, cleanup) = makeDefaults()
+        defer { cleanup() }
+        let context = navigationFixture(defaults)
+        let navigation = h.model.navigation
+        navigation.context = context
+        #expect(navigation.showingSkillMarket)
+        navigation.showChat()
+        #expect(!navigation.showingSkillMarket)
         h.model.openSkillMarket()
-        #expect(h.model.skillMarket === market)
+        #expect(navigation.showingSkillMarket && h.model.skillMarket === market)
         h.model.openHeadMemory()
-        #expect(!h.model.showingSkillMarket && h.model.showingHeadMemory)
+        #expect(!navigation.showingSkillMarket && navigation.showingSettings)
+        #expect(context.navigation.selected == .headMemory)
     }
 
     @Test("그 직원이 있는 프로젝트의 새 대화 카드에 글을 채우고 보내지 않는다")
@@ -34,7 +40,7 @@ struct SkillMarketTerminalTests {
             Issue.record("새 대화 카드가 열리지 않음")
             return
         }
-        #expect(!h.model.showingSkillMarket)
+        #expect(!h.model.navigation.showingSkillMarket)
         #expect(h.model.overlay == .newTopic)
         #expect(h.model.topicStart?.text == "@atlas 회의 내용 정리해 줘")
         #expect(!h.server.writes.contains { $0.pluginPath.hasSuffix("/topics/start") || $0.pluginPath.hasSuffix("/messages") })
@@ -66,7 +72,7 @@ struct SkillMarketTerminalTests {
             Issue.record("프로젝트가 없다고 알리지 않음")
             return
         }
-        #expect(h.model.showingSkillMarket)
+        #expect(h.model.navigation.showingSkillMarket)
         #expect(h.model.overlay == nil)
     }
 
@@ -79,7 +85,7 @@ struct SkillMarketTerminalTests {
         let context = navigationFixture(defaults)
         h.model.navigation.context = context
         market.host.openHire()
-        #expect(!h.model.showingSkillMarket && h.model.navigation.showingSettings)
+        #expect(!h.model.navigation.showingSkillMarket && h.model.navigation.showingSettings)
         #expect(context.navigation.selected == .agents)
     }
 }

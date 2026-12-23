@@ -218,6 +218,7 @@ actor FakeStudioSessionClient: StudioSessionClient {
 
     private var connection = UUID()
     func deletionConnectionID() async -> UUID? { connection }
+    func keptArtifactsText(topicID: String) async -> String? { "남는 것: \(topicID)" }
     func reconnect() { connection = UUID() }
     private var deleteFailure: (error: any Error, committed: Bool)?
     func failDeletion(_ error: any Error, committed: Bool = false) { deleteFailure = (error, committed) }

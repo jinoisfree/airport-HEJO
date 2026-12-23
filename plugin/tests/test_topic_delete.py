@@ -71,7 +71,7 @@ async def test_archived_topic_exact_cascade_and_independent_copies(hermes_home):
             seed.settings(tid, "mira", provider=None, model_id=None, reasoning=None)
             seed.pending_approval("req" + tid, "p", tid, "d" + tid, "mira", created_at=T0, state="resolved")
             store.run("INSERT INTO topic_grants VALUES (?, 'grant', ?)", (tid, T0))
-            store.run("INSERT INTO daily_jobs VALUES (?, ?, 'mira', '예약', ?)", (tid, tid, T0))
+            store.run("INSERT INTO daily_jobs(id, topic_id, profile, prompt, due) VALUES (?, ?, 'mira', '예약', ?)", (tid, tid, T0))
             store.run("INSERT INTO topic_departures(topic_id, project_id, departed_at) VALUES (?, 'p', ?)", (tid, T0))
             topic_title.mark_pending(store, tid)
             memories[tid] = head.mem.add(kind="topic_summary", project_id="p", topic_id=tid, line="기억")

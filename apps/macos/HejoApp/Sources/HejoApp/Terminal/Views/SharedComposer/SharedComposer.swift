@@ -37,9 +37,22 @@ struct SharedComposer<Header: View, Attachment: View, Context: View>: View {
                     // 첨부·사용량·보내기·정지를 배치하고 남은 실제 폭에만 맞춘다.
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 6) { pickerChips }.fixedSize()
-                        HStack(spacing: 6) {
-                            chip(.model, modelChip, action: bindings.chooseModel, compact: true)
-                            settingsMenu
+                        compactPickers
+                    }
+                } else if pickers != nil {
+                    // 이름이 길어도 채팅 칸을 밀어내지 않게 차례로 줄인다: 그대로 → 모델 이름만 줄임 → 추론·허용을 메뉴로.
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 6) { pickerChips; nextTurnNotice }.fixedSize()
+                        VStack(alignment: .leading, spacing: 2) {
+                            nextTurnNotice
+                            HStack(spacing: 6) {
+                                chip(.model, modelChip, action: bindings.chooseModel, compact: true).frame(idealWidth: Self.shortModelWidth)
+                                settingChips
+                            }
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            nextTurnNotice
+                            compactPickers
                         }
                     }
                 } else {
@@ -77,8 +90,22 @@ struct SharedComposer<Header: View, Attachment: View, Context: View>: View {
         pickers?.modelChip ?? ComposerChip(glyph: .otherModel, title: bindings.model, help: "모델")
     }
 
+    /// 모델 이름을 줄여서라도 추론·허용 버튼을 함께 둘 때 모델 버튼에 필요한 너비.
+    private static var shortModelWidth: CGFloat { 110 }
+
+    private var compactPickers: some View {
+        HStack(spacing: 6) {
+            chip(.model, modelChip, action: bindings.chooseModel, compact: true)
+            settingsMenu
+        }
+    }
+
     @ViewBuilder private var pickerChips: some View {
         chip(.model, modelChip, action: bindings.chooseModel)
+        settingChips
+    }
+
+    @ViewBuilder private var settingChips: some View {
         chip(.reasoning, pickers?.reasoningChip ?? ComposerChip(
             glyph: .reasoning, title: bindings.reasoning, help: "추론"), action: bindings.chooseReasoning)
         chip(.permission, ComposerChip(

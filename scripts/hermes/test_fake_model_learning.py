@@ -12,7 +12,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fake_model_server as model
 
 
-def post(messages, tools=(), *, auth="", learning=True, stream=False):
+def exchange(messages, tools=(), *, auth="", learning=True, stream=False):
+    """응답 본문 원문과 기록 한 줄."""
     body = json.dumps({"messages": messages, "tools": tools, "stream": stream}).encode()
     headers = (f"POST /v1/chat/completions HTTP/1.1\r\nConnection: close\r\n"
                f"Content-Length: {len(body)}\r\n")
@@ -28,10 +29,15 @@ def post(messages, tools=(), *, auth="", learning=True, stream=False):
             response.begin()
             raw = response.read()
         line, = log.call_args.args
-        if stream:
-            chunks = (json.loads(row[6:]) for row in raw.splitlines() if row.startswith(b"data: {"))
-            return "".join(c["choices"][0]["delta"].get("content", "") for c in chunks), line
-        return json.loads(raw)["choices"][0]["message"], line
+        return raw, line
+
+
+def post(messages, tools=(), *, auth="", learning=True, stream=False):
+    raw, line = exchange(messages, tools, auth=auth, learning=learning, stream=stream)
+    if stream:
+        chunks = (json.loads(row[6:]) for row in raw.splitlines() if row.startswith(b"data: {"))
+        return "".join(c["choices"][0]["delta"].get("content", "") for c in chunks), line
+    return json.loads(raw)["choices"][0]["message"], line
 
 
 def tool(name, *fields):
@@ -149,6 +155,44 @@ class LearningTests(unittest.TestCase):
             message, line = post([{"role": "user", "content": content}], [MEMORY, SKILL], learning=False)
             self.assertEqual(message["content"], "안녕하세요. 가짜 모델의 답입니다.")
             self.assertEqual(line, "POST /v1/chat/completions scenario=text stream=False messages=1")
+
+
+class ModeTests(unittest.TestCase):
+    """각본을 켜는 선택지마다 자기 표식에만 답하고, 다른 각본의 표식은 가로채지 않는다."""
+
+    def scenario(self, text, tools=(), **modes):
+        with patch.multiple(model, **{"_skills": False, "_signals": None, **modes}):
+            _, line = post([{"role": "user", "content": text}], tools, learning=False)
+        return line.split("scenario=")[1].split()[0]
+
+    def test_each_mode_keeps_to_its_own_markers(self):
+        terminal = [tool("terminal", "command")]
+        follow = {"_signals": Path("signals")}   # 붙잡는 각본을 쓰지 않아 폴더를 만들지 않는다
+        for modes, text, tools, expected in (
+            ({}, "[[model]]", [], "model"),
+            ({}, "[[follow:f1]]", terminal, "text"),
+            ({}, model.SKILL_PROBE_MARKER, [], "text"),
+            ({"_skills": True}, model.SKILL_PROBE_MARKER, [], "skill_probe"),
+            ({"_skills": True}, "[[model]]", [], "model"),
+            ({"_skills": True}, "[[tool]]", terminal, "tool"),
+            ({"_skills": True}, "[[follow:f1]]", terminal, "text"),
+            (follow, "[[follow:f1]]", terminal, "follow_f1_bg"),
+            (follow, "[[model]]", terminal, "follow_other"),
+            (follow, model.SKILL_PROBE_MARKER, [], "follow_aux"),
+        ):
+            with self.subTest(modes=sorted(modes), text=text):
+                self.assertEqual(self.scenario(text, tools, **modes), expected)
+
+    def test_split_tool_call_stream_reaches_the_end(self):
+        raw, line = exchange([{"role": "user", "content": model.DEVROOM_MARKER}], [tool(model.DEVROOM_TOOL, "action")],
+                             learning=False, stream=True)
+        self.assertIn("scenario=devroom_1_direct ", line)
+        rows = [row[6:] for row in raw.splitlines() if row.startswith(b"data: ")]
+        self.assertEqual(rows[-1], b"[DONE]")
+        choices = [json.loads(row)["choices"][0] for row in rows[:-1]]
+        self.assertEqual(choices[-1]["finish_reason"], "tool_calls")
+        sent = "".join(call["function"]["arguments"] for c in choices for call in c["delta"].get("tool_calls", []))
+        self.assertEqual(json.loads(sent), model.DEVROOM_CALLS[0])
 
 
 if __name__ == "__main__":

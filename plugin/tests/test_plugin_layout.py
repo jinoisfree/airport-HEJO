@@ -113,9 +113,7 @@ def test_installed_copy_loads_in_a_clean_interpreter_without_hermes(tmp_path, he
         root.loader.exec_module(plugin)
         from installed_plugin.hejo_app import adapter
         ctx = Mock(profile_name="default")
-        with patch.object(adapter, "studio_home_profile", return_value="default"), patch.object(
-            adapter, "device_home_profile", return_value="default"
-        ), patch.object(adapter, "head_home_profile", return_value="default"):
+        with patch.object(adapter, "tool_home_profile", return_value="default"):
             plugin.register(ctx)
         out["tools"] = [call.kwargs["name"] for call in ctx.register_tool.call_args_list]
         with TestClient(app) as client:
@@ -139,7 +137,7 @@ def test_installed_copy_loads_in_a_clean_interpreter_without_hermes(tmp_path, he
     assert Path(out["package_from"]).resolve() == installed.resolve()  # 복사본의 패키지를 읽었다
     # 기본 홈에서는 독립 직원에게만 필요한 대기 도구를 등록하지 않는다.
     declared = yaml.safe_load((installed / "plugin.yaml").read_text(encoding="utf-8"))["provides_tools"]
-    assert out["tools"] + ["hejo_vault_wait"] == declared
+    assert sorted([*out["tools"], "hejo_vault_wait"]) == sorted(declared)
     assert out["health"] == [200, "hejo_app"]
     assert out["create"] == 201
     assert out["templates"] == [503, "hermes_unavailable"]

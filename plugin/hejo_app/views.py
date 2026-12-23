@@ -6,10 +6,11 @@ import json
 import sqlite3
 from typing import TYPE_CHECKING, Any, Callable
 
-from . import attachments as attachments_mod, routing, status
+from . import attachments as attachments_mod, routing, status, voice_guide
 from .store import Store
 
 if TYPE_CHECKING:
+    from .artifacts.repo import ArtifactRepo
     from .head.types import DelegationLink
 
 
@@ -39,6 +40,7 @@ class Views:
         # 조립 코드가 개발 작업 서비스의 읽기를 넣는다. 둘 다 저장된 작업 행만 읽고 외부를 부르지 않는다
         self.dev_links: Callable[[str], dict[str, Any] | None] | None = None
         self.dev_waits: Callable[[], list[str]] | None = None
+        self.artifacts: ArtifactRepo | None = None  # runtime이 만든 뒤 넣는다
 
     # -- 메시지·전달 ----------------------------------------------------------------------------------------
     def rated_message(self, row: sqlite3.Row) -> dict[str, Any]:
@@ -88,10 +90,20 @@ class Views:
             message["route"] = {k: route[k] for k in ("head_profile", "origin_topic_id", "origin_message_id")}
             if route.get("authored") == "head":  # 헤드가 대신 쓴 지시(V7.7). 원문 그대로 넘긴 글에는 키가 없다
                 message["route"]["authored"] = "head"
+        if (row["author_kind"] == "agent" and row["delivery_id"]
+                and self.store.scalar("SELECT follow_up_of FROM deliveries WHERE id = ?", (row["delivery_id"],))):
+            message["follow_up"] = True  # 후속 답에만(계약 5절). 다른 메시지에는 키가 없다
+        voice_route = voice_guide.route(row["voice"])
+        if voice_route:  # 음성으로 보낸 글과 그 답에만(계약 5절 Message.voice). 저장된 통화 맥락은 내지 않는다
+            message["voice"] = {"route": voice_route}
         if row["author_kind"] == "agent" and row["delivery_id"] and self.head_links is not None:
             delegations = self._delegations(row["delivery_id"], row["topic_id"])
             if delegations:
                 message["delegations"] = delegations
+        if row["author_kind"] == "agent" and row["state"] == "completed" and self.artifacts is not None:
+            saved = self.artifacts.refs(row["id"])
+            if saved:
+                message["artifacts"] = saved
         return message
 
     def _delegations(self, delivery_id: str, topic_id: str | None = None) -> list[dict[str, Any]]:

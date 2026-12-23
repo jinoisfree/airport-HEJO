@@ -33,7 +33,7 @@ from ..constants import (
     HEAD_TIMEZONE,
     HEAD_TOOLSET,
 )
-from ..errors import ApiError
+from ..errors import ApiError, RelayError
 from ..routing import flight_code
 from .claude_memory import is_claude_id
 from .connect import EMPTY_INSTRUCTION, PRIVATE_SESSION
@@ -775,7 +775,10 @@ def make_handler(ctx, home_profile, relay=None):
                 return refuse(UNAVAILABLE)
             result = relay(registered, session, args)
             return result if isinstance(result, str) else refuse(UNAVAILABLE)
-        except Exception:  # noqa: BLE001
+        except RelayError as exc:
+            return refuse(exc.message)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("hejo_head 호출 실패: %s", type(exc).__name__)
             return refuse(UNAVAILABLE)
 
     return handler

@@ -88,8 +88,9 @@ struct TakeoffTracker: Equatable {
     }
 
     /// `topic.updated` 이벤트를 반영한다. 이미 받은 이벤트 id면 `nil`(재생), 아니면 관측 결과(이륙이면 알림 포함).
+    /// `quiet`이면 이륙은 세되 알림 차례에는 넣지 않는다(통화 중인 음성대화 주제).
     @discardableResult
-    mutating func observe(_ data: TopicUpdatedData, eventID: String?) -> TakeoffObservation? {
+    mutating func observe(_ data: TopicUpdatedData, eventID: String?, quiet: Bool = false) -> TakeoffObservation? {
         if let eventID {
             guard !seenEventIDSet.contains(eventID) else { return nil }
             remember(eventID)
@@ -102,8 +103,10 @@ struct TakeoffTracker: Equatable {
         let notice = TakeoffNotice(id: nextNoticeID, topicID: topic.id, projectID: topic.projectID, flightCode: topic.flightCode)
         nextNoticeID += 1
         takeoffsSinceSummary += 1
-        lastNotice = notice
-        noticeBacklog.append(notice)
+        if !quiet {
+            lastNotice = notice
+            noticeBacklog.append(notice)
+        }
         return TakeoffObservation(takeoff: notice)
     }
 

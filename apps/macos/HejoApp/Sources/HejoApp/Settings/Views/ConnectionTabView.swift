@@ -48,6 +48,15 @@ struct ConnectionTabView: View {
                 LabeledContent("응답 시간", value: model.latencyMilliseconds.map { "\($0)ms" } ?? "—")
                 Button("새로 고침") { Task { await model.refreshStatus() } }.disabled(model.busy)
             }
+            SettingsCard("작업을 맡길 컴퓨터") {
+                if let notice = model.machineState.notice {
+                    Text(notice).font(.caption).foregroundStyle(.secondary)
+                }
+                // 이름은 겹칠 수 있어 순서로 구분한다.
+                ForEach(Array(model.machineState.machines.enumerated()), id: \.offset) { _, machine in
+                    LabeledContent(machine.name, value: MachineStatusState.summary(machine))
+                }
+            }
             SettingsCard("로그인 및 로그아웃") {
                 HStack {
                     Button("다시 로그인") { model.presentLogin() }
@@ -59,6 +68,8 @@ struct ConnectionTabView: View {
             if let message = model.message { Text(message).font(.caption).foregroundStyle(.orange) }
         }
         .task { await model.refreshStatus() }
+        // 화면을 열 때와 사용 중 서버가 바뀔 때만 돈다.
+        .task(id: model.serverGeneration) { await model.loadMachines() }
     }
 }
 
