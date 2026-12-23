@@ -210,12 +210,13 @@ struct DevLinkTests {
         #expect(board.cardTopics.isEmpty)
     }
 
-    @Test("AC-18 boardStatus: 보관되지 않은 개발 결정 대기 주제만 PAGING, 그 밖은 status 그대로")
+    @Test("AC-18 boardStatus: 개발 결정 대기는 PAGING, 결정 대기 없이 진행 중이면 내 답 필요 말고는 BOARDING, 짝이 없거나 보관됐으면 status 그대로")
     func boardStatus() {
         for status in TopicStatus.allCases {
             #expect(topic(status: status, devLink: link(.start)).boardStatus == .paging)
             #expect(topic(status: status, devLink: link(.other)).boardStatus == .paging)
-            #expect(topic(status: status, devLink: link(nil)).boardStatus == status)
+            let running: TopicStatus = [.holding, .paging].contains(status) ? status : .boarding
+            #expect(topic(status: status, devLink: link(nil)).boardStatus == running)
             #expect(topic(status: status).boardStatus == status)
             #expect(topic(status: status, archived: true, devLink: link(.start)).boardStatus == status)
         }

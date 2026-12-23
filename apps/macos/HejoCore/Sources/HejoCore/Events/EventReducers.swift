@@ -34,40 +34,38 @@ extension PageLoader where Item == Message {
 extension PageLoader where Item == Topic {
     /// `topic.updated`를 이 프로젝트(`projectID`)의 주제 목록에 반영한다.
     /// 보관되었거나 이 목록의 필터에 맞지 않게 된 주제는 목록에서 빼고, 새 주제는 맨 위에 넣고, 있는 주제는 그 자리에서 바꾼다.
-    /// `counts`(ALL/ACTIVE/DONE)도 맞춘다. 필터와 개수는 짝인 개발까지 본다(`TopicFilter.includes(_: Topic)`, 서버와 같은 규칙).
+    /// `counts`(ALL/ACTIVE/DONE)도 맞춘다. 필터와 개수는 맡긴 일까지 본다(`TopicFilter.includes(_: Topic)`, 서버와 같은 규칙).
     public func apply(_ event: HejoEvent, projectID: String, filter: TopicFilter = .all, includeArchived: Bool = false) {
         guard case .topicUpdated(let data) = event, data.topic.projectID == projectID else { return }
         let topic = data.topic
-        let now = TopicFilter.active.includes(topic)
-        // 이전에 어느 칸에 세어졌는가. status는 이벤트가 알려 주지만 짝의 이전 모습은 이벤트에 없어 목록에 있던 것으로 안다.
+        let belongs = (includeArchived || !topic.archived) && filter.includes(topic)
+        // 이전에 ACTIVE였는가. status는 이벤트가 알려 주지만 맡긴 일의 이전 모습은 이벤트에 없어 목록에 있던 것으로 안다.
         let listed = state.items.first { $0.id == topic.id }
         var earlier = listed ?? topic
         earlier.status = data.previousStatus ?? topic.status
-        // 다 불러온 필터 목록에 없던 주제가 이 필터에 들게 됐으면 방금까지는 반대 칸이었다(DONE을 보는 중에 짝이 반영된 경우).
-        let arrived = listed == nil && filter != .all && filter.includes(topic) && state.hasLoadedInitialPage
+        // 다 불러온 필터 목록에 없던 주제가 이 목록에 들게 됐으면 방금까지는 반대 칸이었다(DONE을 보는 중에 맡긴 일이 끝난 경우).
+        let arrived = listed == nil && filter != .all && belongs && state.hasLoadedInitialPage
             && state.phase == .idle && !state.hasMoreAbove && !state.hasMoreBelow
-        let before = arrived ? filter == .done : TopicFilter.active.includes(earlier)
-        if topic.archived && !includeArchived || !filter.includes(topic) {
-            remove(id: topic.id)
-        } else {
+        let wasActive = arrived ? filter == .done : TopicFilter.active.includes(earlier)
+        if belongs {
             insertAtStart(topic)
+        } else {
+            remove(id: topic.id)
         }
+        // 개수는 보관되지 않은 주제만 센다. 이벤트 앞뒤로 세어지는 칸이고, 세지 않으면 `nil`이다.
+        typealias Bucket = WritableKeyPath<TopicCounts, Int> & Sendable
+        func bucket(_ active: Bool) -> Bucket { active ? \.active : \.done }
+        let before: Bucket? = switch data.reason {
+        case .created, .unarchived: nil
+        case .archived: bucket(wasActive)
+        case .status, .responder, .renamed: topic.archived ? nil : bucket(wasActive)
+        }
+        let after: Bucket? = topic.archived ? nil : bucket(TopicFilter.active.includes(topic))
+        guard before != after else { return }
         updateCounts { counts in
-            func bucket(_ active: Bool) -> WritableKeyPath<TopicCounts, Int> { active ? \.active : \.done }
-            switch data.reason {
-            case .created, .unarchived:
-                // 보관 해제는 보관의 반대다: 보관 때 뺀 만큼 다시 센다.
-                counts.all += 1
-                counts[keyPath: bucket(now)] += 1
-            case .archived:
-                counts.all = max(0, counts.all - 1)
-                counts[keyPath: bucket(now)] = max(0, counts[keyPath: bucket(now)] - 1)
-            case .status, .responder, .renamed:
-                if before != now {
-                    counts[keyPath: bucket(before)] = max(0, counts[keyPath: bucket(before)] - 1)
-                    counts[keyPath: bucket(now)] += 1
-                }
-            }
+            if let before { counts[keyPath: before] = max(0, counts[keyPath: before] - 1) }
+            if let after { counts[keyPath: after] += 1 }
+            counts.all = max(0, counts.all + (after == nil ? 0 : 1) - (before == nil ? 0 : 1))
         }
     }
 }
