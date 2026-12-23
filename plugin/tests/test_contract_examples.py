@@ -40,6 +40,7 @@ EXCLUDED_HTTP = {"events-subscribe.json", "app-release-archive-ok.json"}
 # Claude 앱 가져오기와 주제·개발실 작업 삭제 및 재전송 예시 7개, 능동 헤드 V7.8의 7개를 더했다(0.8.0 릴리스 통합).
 # 개발 작업과 짝인 헤드 주제 1개(topics-get-dev)를 더했다.
 # 스킬 장터의 준비물 3개(ok·empty·invalid)와 쉬운 설명 5개(ok·cached·not-public·invalid·failed)를 더했다.
+# 스킬 전체 목록 5개와 검색어 풀이 6개를 더했다.
 # 컴퓨터 상태 2개, 헤드 음성대화 8개, 아티팩트 30개, 음성과 아티팩트 맥락을 함께 보낸 거절 1개를 더했다.
 EXPECTED_HTTP_EXAMPLES = 419  # 기존 탭 연결 대기와 표시 전용 예시 포함
 VOICE_ARTIFACT_EXAMPLE = "messages-send-voice-artifact-invalid.json"
@@ -47,26 +48,17 @@ VOICE_ARTIFACT_EXAMPLE = "messages-send-voice-artifact-invalid.json"
 # 형식 오류는 둘 다 0번, 준비물 읽기는 언제나 0번).
 SKILL_EXAMPLE_ID = "skills-sh/example/skills/meeting-notes"
 SKILL_EXAMPLE_TEXT = "---\nname: meeting-notes\ndescription: Summarize a meeting.\n---\n\n# Meeting notes\n"
+SKILL_WORDS_QUERY = "블렌더 강좌"  # 낱말표에 없는 검색어
 SKILL_EXAMPLE_CALLS = {
     "skills-explain-ok.json": (1, 1), "skills-explain-cached.json": (0, 0), "skills-explain-failed.json": (1, 1),
     "skills-explain-not-public.json": (0, 0), "skills-explain-invalid.json": (0, 0),
     "skills-requirements-ok.json": (0, 0), "skills-requirements-empty.json": (0, 0), "skills-requirements-invalid.json": (0, 0),
+    "skills-catalog-browse.json": (0, 0), "skills-catalog-search.json": (0, 0), "skills-catalog-preparing.json": (0, 0),
+    "skills-catalog-invalid-cursor.json": (0, 0), "skills-catalog-invalid.json": (0, 0),
+    "skills-terms-words.json": (0, 0), "skills-terms-saved.json": (0, 0), "skills-terms-partial.json": (0, 0),
+    "skills-terms-ai.json": (0, 1), "skills-terms-failed.json": (0, 1), "skills-terms-invalid.json": (0, 0),
 }
-# 구현이 합쳐지면 재생할 새 예시(통합 담당이 `SKILL_EXAMPLE_CALLS`로 옮기고 이 묶음을 지운다).
-PENDING_SKILL_EXAMPLES = {
-    "skills-catalog-browse.json",
-    "skills-catalog-search.json",
-    "skills-catalog-preparing.json",
-    "skills-catalog-invalid-cursor.json",
-    "skills-catalog-invalid.json",
-    "skills-terms-words.json",
-    "skills-terms-saved.json",
-    "skills-terms-partial.json",
-    "skills-terms-ai.json",
-    "skills-terms-failed.json",
-    "skills-terms-invalid.json",
-}
-_skill_calls = {"fetch": 0, "ai": 0}
+_skill_calls = {"fetch": 0, "ai": 0, "build": 0}
 # 통합 인증 예시가 쓰는 카드(예시 id → 모드). 그 밖의 secure-input 예시는 기존처럼 sin_example_1 글자 카드다.
 SECURE_EXAMPLE_CARDS = {"secure-input-picture.json": "picture", "secure-input-submit-picture.json": "picture",
                         "secure-input-done.json": "wait", "secure-input-mode-mismatch.json": "wait",
@@ -439,7 +431,10 @@ def _prepare_skills(env: Env, name: str) -> None:
 
     notes = env.runtime.service.skill_notes
     note = json.loads((PLUGIN_EXAMPLES / "skills-explain-ok.json").read_text(encoding="utf-8"))["response"]["explanation"]
-    _skill_calls.update(fetch=0, ai=0)
+    _skill_calls.update(fetch=0, ai=0, build=0)
+    if name.startswith(("skills-catalog-", "skills-terms-")):
+        _prepare_skill_catalog(env, name)
+        return
 
     class Llm:
         async def acomplete_structured(self, **kwargs: Any):
@@ -454,6 +449,60 @@ def _prepare_skills(env: Env, name: str) -> None:
     notes.read_config = lambda _agent: {}
     if name == "skills-explain-cached.json":
         notes._save(SKILL_EXAMPLE_ID, hashlib.sha256(SKILL_EXAMPLE_TEXT.encode()).hexdigest(), note)
+
+
+def _prepare_skill_catalog(env: Env, name: str) -> None:
+    """전체 목록과 검색어 풀이 예시의 앞 상태. 목록은 예시의 줄 넷으로 만들고, 만들기 시작과 AI는 대역이다(네트워크·자식 프로세스 없음)."""
+    from types import SimpleNamespace
+
+    from hejo_app import skill_catalog_build
+
+    catalog, words = env.runtime.service.skill_catalog, env.runtime.service.skill_words
+
+    def start_build(_done: Any) -> None:
+        _skill_calls["build"] += 1
+
+    catalog.start_build = start_build
+    if name != "skills-catalog-preparing.json":
+        listed = [json.loads((PLUGIN_EXAMPLES / f"skills-catalog-{part}.json").read_text(encoding="utf-8"))["response"]
+                  for part in ("browse", "search")]
+        items = {item["identifier"]: item for page in listed for item in page["items"]}
+        rows = [skill_catalog_build.read_row({**item, "tags": []}) for item in items.values()]
+        rows.append(skill_catalog_build.read_row({
+            "identifier": "skills-sh/example/tools/trip-planner", "name": "trip-planner", "source": "skills.sh",
+            "description": "Indexed by skills.sh from example/tools", "repo": "example/tools"}))
+        skill_catalog_build.build(catalog.path, sorted(rows, key=skill_catalog_build._order), "example", listed[0]["generated_at"])
+
+    concepts = json.loads((PLUGIN_EXAMPLES / "skills-terms-ai.json").read_text(encoding="utf-8"))["response"]["groups"]
+
+    class Llm:
+        async def acomplete_structured(self, **kwargs: Any):
+            _skill_calls["ai"] += 1
+            assert kwargs["input"] == [{"type": "text", "text": SKILL_WORDS_QUERY}]
+            if name == "skills-terms-failed.json":
+                raise RuntimeError("model failed")
+            return SimpleNamespace(parsed={"concepts": [{"ko": ko, "en": en} for ko, *en in concepts]})
+
+    words.table = {"유튜브": ["youtube"]}
+    words.llm_factory = Llm
+    if name == "skills-terms-saved.json":
+        words._save(SKILL_WORDS_QUERY, concepts)
+
+
+async def _check_skill_catalog(env: Env, name: str, ex: dict[str, Any], response: httpx.Response) -> None:
+    """커서만 빼고 값까지 예시와 같고, 준 커서로 나머지가 이어지며, 만들기는 목록이 없을 때만 시작하고, AI가 푼 것만 저장된다."""
+    shown, wanted = response.json(), json.loads(json.dumps(ex["response"]))
+    if wanted.get("next"):
+        cursor, wanted["next"] = shown["next"], shown["next"]
+        assert isinstance(cursor, str) and cursor, name
+        rest = await env.request("POST", ex["path"], body={**ex["request"]["body"], "cursor": cursor, "limit": 100})
+        assert [i["identifier"] for i in rest.json()["items"]] == ["example-youtube-summary", "skills-sh/example/tools/trip-planner"]
+        assert rest.json()["next"] is None
+    assert shown == wanted, name
+    assert _skill_calls["build"] == (1 if name == "skills-catalog-preparing.json" else 0), name
+    has_table = env.runtime.store.all("SELECT name FROM sqlite_master WHERE name = 'skill_words'")
+    saved = [r["query"] for r in env.runtime.store.all("SELECT query FROM skill_words")] if has_table else []
+    assert saved == ([SKILL_WORDS_QUERY] if name in ("skills-terms-ai.json", "skills-terms-saved.json") else []), name
 
 
 def _save_artifact(env: Env, topic_id: str, example_id: str, message_id: str, profile: str, item: Any) -> None:
@@ -889,7 +938,10 @@ async def replay(name: str, ex: dict[str, Any], tmp_home: Path) -> list[str]:
         problems += _compare(ex, response)
         if name.startswith("skills-"):  # 값까지 예시와 같고, 호출 수가 계약과 같고, 설명 표에는 만든 설명만 남는다
             assert response.headers.get("cache-control") == "no-store", name
-            assert response.json() == ex["response"], name
+            if name.startswith(("skills-catalog-", "skills-terms-")):
+                await _check_skill_catalog(env, name, ex, response)
+            else:
+                assert response.json() == ex["response"], name
             assert (_skill_calls["fetch"], _skill_calls["ai"]) == SKILL_EXAMPLE_CALLS[name], name
             saved = name in ("skills-explain-ok.json", "skills-explain-cached.json")
             has_table = env.runtime.store.all("SELECT name FROM sqlite_master WHERE name = 'skill_notes'")
@@ -1094,12 +1146,11 @@ async def test_every_http_example_replays_through_the_public_router(tmp_path, mo
 
     monkeypatch.setattr(machines, "_run_cli", _fake_machines_cli)  # 실제 hermes 명령은 부르지 않는다
     monkeypatch.setattr(skill_notes, "fetch_public", _fake_skill_fetch)  # 실제 공개 서버는 부르지 않는다
-    assert not PENDING_SKILL_EXAMPLES & set(SKILL_EXAMPLE_CALLS)
-    assert PENDING_SKILL_EXAMPLES | set(SKILL_EXAMPLE_CALLS) == {n for n in http_examples() if n.startswith("skills-")}
+    assert set(SKILL_EXAMPLE_CALLS) == {n for n in http_examples() if n.startswith("skills-")}
     examples = http_examples()
     assert len(examples) == EXPECTED_HTTP_EXAMPLES, f"plugin/ http 예시 수가 달라졌다: {len(examples)}"
     assert EXCLUDED_HTTP <= set(examples) and len(EXCLUDED_HTTP) == 2
-    targets = {n: ex for n, ex in examples.items() if n not in EXCLUDED_HTTP | PENDING_SKILL_EXAMPLES}
+    targets = {n: ex for n, ex in examples.items() if n not in EXCLUDED_HTTP}
     checked: list[str] = []
     failures: dict[str, list[str]] = {}
     for name, ex in targets.items():
@@ -1108,7 +1159,7 @@ async def test_every_http_example_replays_through_the_public_router(tmp_path, mo
         if problems:
             failures[name] = problems
         rt_mod.reset()
-    assert len(checked) == len(targets) == EXPECTED_HTTP_EXAMPLES - len(EXCLUDED_HTTP) - len(PENDING_SKILL_EXAMPLES), "확인한 예시 수가 시험 대상 수와 다르다"
+    assert len(checked) == len(targets) == EXPECTED_HTTP_EXAMPLES - len(EXCLUDED_HTTP), "확인한 예시 수가 시험 대상 수와 다르다"
     assert set(checked) == set(targets)
     assert not failures, "\n".join(f"{n}: {p}" for n, p in failures.items())
 
