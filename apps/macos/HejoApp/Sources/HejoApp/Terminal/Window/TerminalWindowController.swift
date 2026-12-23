@@ -150,6 +150,8 @@ final class TerminalWindowController: NSObject, NSWindowDelegate {
 
     /// 창 본체. 시험이 사용자의 끌기·접근성 크기 변경처럼 직접 프레임을 쓸 수 있게 열어 둔다(앱 코드는 `frame`·`setFrame`을 쓴다).
     let panel: TerminalPanel
+    /// 다른 앱 창이 이 창을 가리는지 묻는 길. 시험은 화면의 다른 앱에 흔들리지 않게 바꾼다.
+    var coverage: @MainActor (NSWindow) -> Bool = { WindowCoverage.isCovered($0) }
     private lazy var root = makeContentView()
     private let sizeSettings: PetSettings
     private var screenObserver: NSObjectProtocol?
@@ -222,6 +224,8 @@ final class TerminalWindowController: NSObject, NSWindowDelegate {
     }
 
     var isVisible: Bool { panel.isVisible }
+    /// 닫지 않은 창이다(가려졌거나 최소화돼 있어도 참).
+    var isOpen: Bool { isVisible || panel.isMiniaturized }
 
     func bindSettings(_ context: SettingsContext, open: @escaping () -> Void) {
         model.navigation.context = context
