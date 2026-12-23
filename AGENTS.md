@@ -24,11 +24,12 @@
 - 헤드가 익힌 요령은 개인 칸이며 Hermes 소유다. HEJO는 공개 이름과 설명만 읽고 새 표시는 메모리에만 둔다. 답 평가는 개인 칸의 플러그인 DB에서 ratings.py가 다루고 글·주제와 함께 지워진다.
 - 헤드: 지정된 프로필 하나(헤드)가 HEJO 대화 전체에서 만든 헤드 기억(플러그인 DB의 `head_*` 표, 개인 칸)을 갖는다. 헤드 기능은 `plugin/hejo_app/head/`가 소유하고, DB에는 `head/memory_store.py`만, 범위 판정(직원별 헤드 관리 켬/끔)은 `head/scope.py`만 닿는다. 대화 메시지가 원본이고 헤드 기억은 다시 만들 수 있는 사본이다. 헤드 저장소의 디스크는 `head/files.py`만, 위임 보고의 판정은 `head/relay.py`만 맡고, 보고 전달을 만드는 길은 `HeadDesk.report` 하나다(계약 6절 **헤드 저장소**·**위임과 자동 보고**).
 - 클로드 기억 폴더는 개인 칸이며 Claude가 소유한다. 헤드 모듈 중 `head/claude_memory.py`만 원본 디스크를 읽는다. HEJO는 파일을 수정하거나 내용을 별도로 저장하지 않는다.
+- 컴퓨터 등록부(`hermes machines`)는 개인 칸이며 Hermes가 소유한다. HEJO는 `machines.py`에서 명령으로 상태만 읽고, 파일을 직접 읽거나 고치거나 결과를 보관하지 않는다.
 - 계약 원본은 `docs/api-contract.md` 하나이고 `docs/api-examples/`는 그 일부다. 둘이 다르면 계약 오류다.
 
 ## 작업 규칙
 
-- Hermes 본체 코드는 수정하지 않는다. 플러그인은 Hermes의 문서화된 공개 표면(공개 플러그인 API, `hermes gateway attach --json`과 `/api/ws` `hermes-gateway-v1`)만 소비한다(목록 원본 `plugin/hejo_app/hermes_surface.json`, 경계 원칙은 ARCHITECTURE 3절). 새 플러그인 id는 `hejo_app`. 이 호스트의 옛 플러그인 `hejo`(옛 배포 폴더를 가리키던 링크)는 2026-12-15 사용자 지시로 삭제했다. 다시 설치하거나 되살리지 않는다(`install.sh`의 옛 `hejo` 비활성화 단계는 다른 기기에 남아 있을 때만 동작한다). `conduit_push` 등 다른 기존 플러그인은 건드리지 않는다.
+- Hermes 본체 코드는 수정하지 않는다. 플러그인은 Hermes의 문서화된 공개 표면(공개 플러그인 API, `hermes gateway attach --json`과 `/api/ws` `hermes-gateway-v1`)만 소비한다(목록 원본 `plugin/hejo_app/hermes_surface.json`, 경계 원칙은 ARCHITECTURE 3절). 예외는 설정의 컴퓨터 상태 조회가 선택 표면으로 쓰는 `hermes machines list --json`·`hermes machines test --json`뿐이다. 새 플러그인 id는 `hejo_app`. 이 호스트의 옛 플러그인 `hejo`(옛 배포 폴더를 가리키던 링크)는 2026-12-15 사용자 지시로 삭제했다. 다시 설치하거나 되살리지 않는다(`install.sh`의 옛 `hejo` 비활성화 단계는 다른 기기에 남아 있을 때만 동작한다). `conduit_push` 등 다른 기존 플러그인은 건드리지 않는다.
 - `design-drafts/hejo-mockup-v23.html`은 확정 시안이다. 고치지 않는다. 상태 단어는 HOLDING·PAGING·BOARDING·DEPARTED·DELAYED·STANDBY·OPEN.
 - `docs/changes/hejo-v1/`의 `brainstorm.md`, `handoff.md`는 구현 담당이 고치지 않는다.
 - 저장소 최상위 `LICENSE` 파일은 만들지 않는다(README 라이선스 절로 밝힌다).

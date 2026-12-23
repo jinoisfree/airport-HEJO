@@ -140,6 +140,51 @@ def _valid_hooks(src: Path) -> set[str]:
     return set()
 
 
+def _call_name(call: ast.Call) -> str:
+    return call.func.attr if isinstance(call.func, ast.Attribute) else getattr(call.func, "id", "")
+
+
+def _first_text(call: ast.Call) -> Any:
+    return call.args[0].value if call.args and isinstance(call.args[0], ast.Constant) else None
+
+
+def _machines_json_commands(src: Path) -> set[str]:
+    """후보의 `hermes machines` 하위 명령 중 `--json`을 받는 이름. 실행하지 않고 AST만 읽으며, 확인하지 못하면 빈 집합이다."""
+    trees = []
+    for module in ("hermes_cli.subcommands.machines", "hermes_cli.machines_cmd"):
+        path = _module_file(src, module)
+        if path is None:
+            return set()
+        try:
+            trees.append(ast.parse(path.read_text(encoding="utf-8")))
+        except (SyntaxError, ValueError):
+            return set()
+    entry, commands = trees
+    if not any(isinstance(n, ast.Call) and _call_name(n) == "add_parser" and _first_text(n) == "machines" for n in ast.walk(entry)):
+        return set()
+    register = next((n for n in commands.body if isinstance(n, ast.FunctionDef) and n.name == "register_cli"), None)
+    if register is None:
+        return set()
+    parsers: dict[str, Any] = {}  # 파서 변수 → 하위 명령 이름. 변수를 다시 쓸 수 있어 소스 순서대로 본다
+    found: set[str] = set()
+    nodes = [n for n in ast.walk(register) if isinstance(n, (ast.Assign, ast.Call))]
+    for node in sorted(nodes, key=lambda n: (n.lineno, n.col_offset)):
+        if isinstance(node, ast.Assign):
+            made = isinstance(node.value, ast.Call) and _call_name(node.value) == "add_parser"
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    parsers[target.id] = _first_text(node.value) if made else None
+            continue
+        owner = None
+        if _call_name(node) == "add_json_flag" and node.args:
+            owner = node.args[0]
+        elif _call_name(node) == "add_argument" and isinstance(node.func, ast.Attribute) and _first_text(node) == "--json":
+            owner = node.func.value
+        if isinstance(owner, ast.Name) and isinstance(parsers.get(owner.id), str):
+            found.add(parsers[owner.id])
+    return found
+
+
 def run_static(src: Path, surface_path: Path, report: Report) -> None:
     surface = json.loads(surface_path.read_text(encoding="utf-8"))
     modules, names = _public_entries(src)
@@ -201,6 +246,12 @@ def run_static(src: Path, surface_path: Path, report: Report) -> None:
     gateway_cli = (src / "hermes_cli" / "subcommands" / "gateway.py")
     cli_text = gateway_cli.read_text(encoding="utf-8") if gateway_cli.is_file() else ""
     report.add('"attach"' in cli_text and "--json" in cli_text, "cli gateway attach --json", "후보 CLI에 없음")
+    machines = _machines_json_commands(src)
+    for item in surface.get("cli", []):
+        if item["argv"][0] == "machines":
+            ok = item["argv"][1] in machines
+            optional = "" if item["required"] else "(선택)"
+            report.add(ok or not item["required"], f"cli {item['name']}", ("있음" if ok else "없음") + optional, always=True)
     chat_launch = _module_file(src, "hermes_cli.chat_launch")
     report.add(chat_launch is not None and _defines(chat_launch, "hermes_command"), "cli hermes_command(argv)", "공개 hermes_command가 없음")
 

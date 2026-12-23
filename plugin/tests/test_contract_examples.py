@@ -18,6 +18,7 @@ from fake_hermes import Approval, Complete, Delta, Question, ToolEnd, ToolStart,
 from harness import (
     MOUNT_PREFIX, REPO_ROOT, Env, async_test, make_env, mounted_app, parse_sse, shape_diff,
 )
+from hejo_app import machines
 from hejo_app import runtime as rt_mod
 from hejo_app.constants import CURSOR_TTL_SECONDS
 from hejo_app.events import EVENT_TYPES
@@ -37,7 +38,7 @@ EXCLUDED_HTTP = {"events-subscribe.json", "app-release-archive-ok.json"}
 # tab-stop·status-tab·archived-message 409·tab-not-found 404)와 금융 총괄 대화 V7.4의 순증 2개, 헤드·고용 템플릿 V7.5의 43개,
 # 개발실 사진 3개(message-images·image·image-not-found 404), 보낸 사진 읽기 3개(attachments-get-image-ok·not-found 404·not-image 400)를 더했다.
 # Claude 앱 가져오기와 주제·개발실 작업 삭제 및 재전송 예시 7개, 능동 헤드 V7.8의 7개를 더했다(0.8.0 릴리스 통합).
-EXPECTED_HTTP_EXAMPLES = 358  # 기존 탭 연결 대기와 표시 전용 예시 포함
+EXPECTED_HTTP_EXAMPLES = 360  # 기존 탭 연결 대기와 표시 전용 예시, 컴퓨터 상태 2개 포함
 # 통합 인증 예시가 쓰는 카드(예시 id → 모드). 그 밖의 secure-input 예시는 기존처럼 sin_example_1 글자 카드다.
 SECURE_EXAMPLE_CARDS = {"secure-input-picture.json": "picture", "secure-input-submit-picture.json": "picture",
                         "secure-input-done.json": "wait", "secure-input-mode-mismatch.json": "wait",
@@ -106,7 +107,7 @@ def test_registered_routes_equal_contract_route_table():
     """라우터가 실제로 등록한 (메서드, 경로)와 계약 4절 경로 표 및 6절 확장 경로가 양방향으로 같다(1단계 C7이 못 잡는 행 삭제 보완)."""
     table = contract_route_table()
     registered = registered_routes()
-    assert len(table) == 97  # 전용 인증 화면 GET·POST 포함
+    assert len(table) == 98  # 전용 인증 화면 GET·POST 포함
     section = CONTRACT.read_text(encoding="utf-8").split("## 6. 경로별 규칙", 1)[1].split("## 7.", 1)[0]
     extra = {(method, path) for methods, path in re.findall(
         r"^- (GET·PUT|GET|PUT) (/(?:head/usage|head/skills|messages/\{id\}/rating|ratings/summary|ratings/feedback)) ",
@@ -562,7 +563,7 @@ async def replay(name: str, ex: dict[str, Any], tmp_home: Path) -> list[str]:
     proj4 = "hj1000" if name == "topics-create-hj1000.json" else "list"
     if name in ("health-db-unavailable.json", "workspace-settings-get-db-unavailable.json", "head-get-db-unavailable.json",
                 "hire-template-get-db-unavailable.json", "head-claude-memory-get-db-unavailable.json",
-                "head-proactive-get-db-unavailable.json"):
+                "head-proactive-get-db-unavailable.json", "machines-db-unavailable.json"):
         blocked = tmp_home / f"blocked_home_{name}"
         blocked.mkdir()
         (blocked / "hejo_app").write_text("디렉터리가 있어야 할 자리에 파일이 있어 DB를 만들 수 없다")
@@ -789,6 +790,18 @@ def _compare(ex: dict[str, Any], response: Any) -> list[str]:
     return shape_diff(ex["response"], body)
 
 
+def _fake_machines_cli(args: list[str], _home: Path, _timeout: float) -> str:
+    """`machines-ok.json`의 앞 상태: SSH 두 대 중 첫 번째의 결과만 온다(두 번째는 `reachable: null`)."""
+    if args == ["machines", "list", "--json"]:
+        return json.dumps({"primary": "local", "machines": [
+            {"id": "local", "label": "local", "kind": "local", "target": "local", "primary": True, "agent_exec": False},
+            {"id": "ssh_1", "label": "macbook", "kind": "ssh", "target": "example.com", "primary": False, "agent_exec": True},
+            {"id": "ssh_2", "label": "workstation", "kind": "ssh", "target": "example.com", "primary": False, "agent_exec": False},
+        ]})
+    assert args == ["machines", "test", "--json"], args
+    return json.dumps({"results": [{"id": "ssh_1", "label": "macbook", "target": "example.com", "ok": True}]})
+
+
 def _fake_auth_watch(monkeypatch) -> None:
     """대기 카드 그림 예시용 auth_watch 대역(WATCH 갈래 인터페이스). 예시의 PNG를 그대로 잡은 것으로 돌려준다."""
     import base64
@@ -880,6 +893,7 @@ async def test_every_http_example_replays_through_the_public_router(tmp_path, mo
     monkeypatch.setattr(browser_cdp, "insert_text", fake_insert)
     monkeypatch.setattr(browser_cdp, "press_picture", fake_picture, raising=False)
     _fake_auth_watch(monkeypatch)
+    monkeypatch.setattr(machines, "_run_cli", _fake_machines_cli)  # 실제 hermes 명령은 부르지 않는다
     examples = http_examples()
     assert len(examples) == EXPECTED_HTTP_EXAMPLES, f"plugin/ http 예시 수가 달라졌다: {len(examples)}"
     assert EXCLUDED_HTTP <= set(examples) and len(EXCLUDED_HTTP) == 2

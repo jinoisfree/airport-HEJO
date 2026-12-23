@@ -213,6 +213,8 @@ protocol SettingsServerAPI: Sendable {
 
     // 연결(S7)
     func serverStatus() async throws -> ServerStatusInfo
+    /// `GET /machines`. Hermes에 등록한 SSH 컴퓨터의 상태(읽기 전용).
+    func machines() async throws -> MachineList
 
     // 관제실(헤드 에이전트·헤드 관리 범위·헤드 기억·고용 템플릿, 계약 V7.5·V7.6)
     /// `GET /head`
@@ -284,6 +286,13 @@ extension SettingsServerAPI {
 
     func hire(template: String, name: String, displayName: String?) async throws -> SettingsHireResult {
         throw SettingsAPIError.failed(message: "이 앱은 아직 직원 고용을 서버에 연결하지 않았어요.")
+    }
+}
+
+/// 컴퓨터 상태 조회의 기본 구현. 이 조회를 모르는 시험 대역도 빌드되고, 화면에는 조회 실패로 보인다.
+extension SettingsServerAPI {
+    func machines() async throws -> MachineList {
+        throw SettingsAPIError.failed(message: "이 앱은 아직 컴퓨터 상태를 서버에 연결하지 않았어요.")
     }
 }
 

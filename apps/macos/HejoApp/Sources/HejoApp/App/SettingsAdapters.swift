@@ -187,6 +187,10 @@ struct PluginSettingsAPI: SettingsServerAPI {
         }
     }
 
+    func machines() async throws -> MachineList {
+        try await call { client in try await client.machines() }
+    }
+
     func serverStatus() async throws -> ServerStatusInfo {
         guard let status = await hermesStatus() else { throw SettingsAPIError.failed(message: "서버에 연결되어 있지 않아요.") }
         let health = try? await client().health()

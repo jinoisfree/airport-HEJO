@@ -48,6 +48,7 @@ Hermes 웹앱 ─ 표준 API(/api/status, /api/profiles …)
 - 펫과 터미널 연결: 앱 진입점(공유 파일)이 펫 컨트롤러와 터미널 창 컨트롤러를 만들어 서로 연결한다. 펫은 터미널 창의 공개 메서드(보이기·숨기기·화면 캡처·프레임)만 쓴다.
 - 플러그인은 Hermes 모듈을 얇은 어댑터에서만 지연 import하고, 나머지는 `HermesRunner` 인터페이스 뒤에서 가짜 Hermes로 시험한다(계약 2절).
 - **Hermes 경계 원칙:** 플러그인은 Hermes를 문서화된 공개 표면 두 종류로만 만난다. (1) 공개 플러그인 API(`hermes_cli/data/plugin_api.json`의 import 이름), (2) 문서화된 CLI·프로토콜(`hermes gateway attach --json`, `/api/ws`의 `hermes-gateway-v1`). 기대는 표면 목록의 원본은 `plugin/hejo_app/hermes_surface.json` 하나이고 경계 시험·실행 중 호환 확인(`/health`의 `hermes`)·업데이트 전 검사기(`scripts/hermes/check-compat.sh`)가 그 파일을 읽는다(계약 1.7절).
+- **경계 원칙의 선택 기능 예외:** 설정의 컴퓨터 상태 조회만 공식 문서에서 설명을 찾지 못한 `hermes machines list --json`·`hermes machines test --json`을 쓴다. `hermes_surface.json`에 `required: false`로 선언하고 `machines.py`만 실행한다. 명령이 없거나 출력이 바뀌면 그 카드만 안내로 바뀐다(계약 1장, 6절 **작업을 맡길 컴퓨터**).
 
 ### 직원의 기기 작업
 
@@ -128,6 +129,7 @@ Hermes 웹앱 ─ 표준 API(/api/status, /api/profiles …)
 | 헤드 저장소 (개인, 플러그인 소유, V7.7) | `$HERMES_HOME/hejo_app/head_files/<file_id>`(폴더 700, 파일 600)와 플러그인 DB의 `head_files` 표 | 헤드가 받은 글의 첨부 사본과 헤드가 넣은 파일. 암호화하지 않는다 | 인증 정보, 저장소로의 복사. 디스크 경로는 도구 결과·응답·이벤트·로그·직원의 전달 어디에도 내지 않는다 | 플러그인 `hejo_app`만(쓰기는 `head/files.py`). 다른 직원에게는 헤드가 고른 파일의 사본만 대상 주제의 첨부로 간다 | 헤드가 지울 때까지(자동 삭제 없음). 같은 OS 계정의 직접 접근은 막지 못한다(한계) |
 | 다시 볼 날짜와 먼저 말 걸기 (개인, 플러그인 소유, V7.8) | 플러그인 DB의 `head_reminders` 표(다시 볼 날짜의 유일한 원본), `deliveries.head_wake` 열, meta 키 `head_proactive`·`head_wake_topic_id`·`head_wake_day`·`head_wake_retry_at`. 도구 관문의 준비 상태와 깨우기 세션 표시는 프로세스 메모리 | 기억 항목별 다시 볼 날짜·알림 상태(대기·보내는 중·보냄·실패)·시도 횟수·부탁 여부, 먼저 말 걸기 설정(켬/끔·하루 한도·조용한 시간), 오늘 보낸 수, 실패 뒤 다시 시도할 수 있는 시각 | 기억 본문의 사본, 인증 정보, 알림 글(턴의 글은 저장하지 않고 헤드의 답만 `챙길 일` 주제의 메시지로 남는다) | 플러그인 `hejo_app`만. DB는 `head/memory_store.py`, 깨우기 판정은 `head/remind.py`, 깨우기 전달을 만드는 길은 `HeadDesk.wake` 하나. 날짜는 헤드 도구(`note`·`remind`)와 사용자(`PATCH /head/memory/<항목>`)만 정한다 | 기억 항목·주제·프로젝트가 지워지면 함께 지워진다(CASCADE). 설정은 사용자가 DB를 지울 때까지. 헤드를 해제하면 표와 설정은 남고 깨우기만 멈춘다 |
 | Hermes 세션·프로필 (개인, Hermes 소유) | `$HERMES_HOME/profiles/<name>/`, `$HERMES_HOME`의 `state.db` 등 | 직원의 추론 맥락(세션), 프로필 설정·SOUL·기술 | HEJO가 직접 쓰는 파일(표준 API·`HermesRunner`로만 접근) | Hermes | 사용자가 Hermes에서 지울 때까지 |
+| 컴퓨터 등록부 (개인, Hermes 소유) | Hermes가 관리하는 `hermes machines` 등록 정보 | SSH 컴퓨터의 이름·접속 정보·사용 허용 여부 | HEJO의 직접 읽기·쓰기·사본, 접속 정보의 응답·로그 출력, 컴퓨터 이름의 로그 출력 | Hermes. HEJO는 `machines.py`에서 명령으로 상태만 읽는다 | 사용자가 `hermes machines`에서 지울 때까지. HEJO는 조회 결과를 보관하지 않는다 |
 | 플러그인 실행 기록 (개인, 서버, 플러그인 소유) | `$HERMES_HOME/hejo_app/running.json` (권한 600, 시작 프로필 기준) | 지금 올라온 플러그인 코드의 커밋(설치 기록 `.installed-commit`의 값 또는 null)·프로세스 번호·시작 시각 | 인증 정보, 경로, 대화 내용, 저장소로의 복사 | 플러그인 `hejo_app`만 쓴다(API를 마운트할 때 한 번). `scripts/package/publish-app.sh`는 읽기만 | 다음 마운트 때 덮어씀. 사용자가 지울 때까지 |
 | 앱 릴리스 폴더 (개인, 서버, 게시 스크립트 소유) | `$HERMES_HOME/hejo_app/app-releases/` (폴더 700, 파일 600) | 게시된 앱 압축 파일 하나와 `latest.json`(버전·빌드·커밋·크기·sha256·파일 이름) | 인증 정보, 이전 릴리스(게시할 때마다 지움), 저장소로의 복사 | `scripts/package/publish-app.sh`만(플러그인은 읽기만, 계약 6절·10절) | 다음 게시까지. 사용자가 지울 때까지 |
 | 앱 갱신 내려받기 (개인, 앱, 임시) | 시스템 임시 폴더 아래 갱신마다 새로 만드는 전용 폴더 | 내려받은 압축 파일과 설치 준비 중의 파일(크기·sha256 확인 전후) | 페이지 캐시, 인증 정보, 로그의 경로 | 앱(갱신 기능) | 한 번의 갱신 동안. 설치가 끝나거나 실패하면 지움 |

@@ -29,6 +29,41 @@ enum ConnectionAddressText {
     }
 }
 
+/// '작업을 맡길 컴퓨터' 카드의 조회 상태.
+enum MachineStatusState: Equatable, Sendable {
+    case checking
+    case loaded(MachineList)
+    case failed
+
+    var machines: [MachineStatus] {
+        guard case .loaded(let list) = self, list.supported else { return [] }
+        return list.items
+    }
+
+    /// 컴퓨터 목록 대신 보일 안내. 보일 컴퓨터가 있으면 `nil`.
+    var notice: String? {
+        switch self {
+        case .checking: return "확인 중"
+        case .failed: return "상태를 확인하지 못했어요."
+        case .loaded(let list) where !list.supported: return "이 서버의 Hermes에서는 확인할 수 없어요."
+        case .loaded(let list) where list.items.isEmpty:
+            return "등록한 컴퓨터가 없어요. 서버 터미널에서 hermes machines add로 등록해요."
+        case .loaded: return nil
+        }
+    }
+
+    /// 컴퓨터 한 대의 연결 여부와 사용 허용 여부.
+    static func summary(_ machine: MachineStatus) -> String {
+        let connection: String
+        switch machine.reachable {
+        case true?: connection = "연결됨"
+        case false?: connection = "연결 안 됨"
+        case nil: connection = "응답 없음"
+        }
+        return connection + " · " + (machine.allowed ? "사용 허용" : "사용 안 함")
+    }
+}
+
 @MainActor
 final class ConnectionSettingsModel: ObservableObject {
     private let store: SettingsStore
@@ -43,6 +78,11 @@ final class ConnectionSettingsModel: ObservableObject {
     @Published private(set) var latencyMilliseconds: Int?
     @Published private(set) var message: String?
     @Published private(set) var busy = false
+    @Published private(set) var machineState = MachineStatusState.checking
+    /// 사용 중 서버가 바뀔 때마다 오른다. 화면은 이 값이 바뀌면 컴퓨터 상태를 다시 조회한다.
+    @Published private(set) var serverGeneration = 0
+    /// 가장 최근 조회의 번호. 이 번호와 다른 조회의 결과는 버린다.
+    private var machineQuery = 0
 
     init(
         store: SettingsStore, switching: any ConnectionSwitching, api: any SettingsServerAPI,
@@ -62,7 +102,13 @@ final class ConnectionSettingsModel: ObservableObject {
 
     /// 목록 = 이 Mac(기본) + 저장한 서버 + 사용 중 서버. 주소는 모두 `ConnectionTarget`으로 다시 검증·정규화한다.
     func reload() {
+        let previousAddress = activeAddress
         activeAddress = (try? ConnectionTarget(parsing: switching.currentAddress))?.baseURL.absoluteString ?? defaultAddress
+        if activeAddress != previousAddress {
+            machineQuery += 1
+            machineState = .checking
+            serverGeneration += 1
+        }
         var seen = Set<String>()
         var entries: [ServerEntry] = []
         for raw in [defaultAddress] + store.savedServers + [activeAddress] {
@@ -136,6 +182,19 @@ final class ConnectionSettingsModel: ObservableObject {
             status = nil; latencyMilliseconds = nil
             message = "서버 상태를 읽지 못했어요."
         }
+    }
+
+    // MARK: 작업을 맡길 컴퓨터
+
+    /// 컴퓨터 상태를 한 번 조회한다. SSH 확인이 느릴 수 있어 `busy`·`message`를 쓰지 않고 따로 돈다.
+    func loadMachines() async {
+        machineQuery += 1
+        let query = machineQuery
+        machineState = .checking
+        let result: MachineStatusState
+        do { result = .loaded(try await api.machines()) } catch { result = .failed }
+        guard query == machineQuery, !Task.isCancelled else { return }
+        machineState = result
     }
 
     // MARK: S8 로그인·로그아웃

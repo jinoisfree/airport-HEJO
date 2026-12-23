@@ -22,6 +22,7 @@ from fastapi.routing import APIRoute
 from starlette.background import BackgroundTask
 
 from . import agent_photo, errors, ratings, runtime
+from . import machines
 from .runner import HermesError, HermesUnavailable
 from .store import StoreError
 
@@ -40,6 +41,7 @@ class HejoRoute(APIRoute):
                                           secure_input_picture, secure_input_screen, cancel_secure_input,
                                           agent_photo_request, finance, vault, recall_action, get_claude_memory, put_claude_memory,
                                           discover_claude_memory, list_claude_items, get_claude_item, read_attachment_image,
+                                          get_machines,
                                           get_head_skills, get_head_usage, list_messages, put_rating, get_rating_summary,
                                           get_rating_feedback, put_rating_feedback)
             try:
@@ -1017,6 +1019,13 @@ async def workspace_settings(request: Request) -> Response:
 @router.put("/settings", include_in_schema=False)
 async def put_workspace_settings(request: Request) -> Response:
     return _ok(_svc().put_workspace_settings(await _body(request)))
+
+
+# -- 작업을 맡길 컴퓨터(계약 6절) -------------------------------------------------------------------------------------
+@router.get("/machines", include_in_schema=False)
+async def get_machines() -> Response:
+    home = _svc().store.path.parent.parent  # DB는 <홈>/hejo_app/hejo.db
+    return _ok(await asyncio.to_thread(machines.read, home))
 
 
 # -- 헤드 에이전트·헤드 기억·고용 템플릿(계약 6절) ---------------------------------------------------------------------------

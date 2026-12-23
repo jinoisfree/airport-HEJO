@@ -1025,6 +1025,12 @@ let pluginCases: [String: ExampleCase] = [
     "workspace-settings-get-db-unavailable.json": .plugin(.databaseUnavailable) {
         .model(try await $0.workspaceSettings())
     },
+    "machines-ok.json": .plugin {
+        let list = try await $0.machines()
+        #expect(list.items.map(\.reachable) == [true, nil], "machines-ok: 확인하지 못한 컴퓨터는 null")
+        return .model(list)
+    },
+    "machines-db-unavailable.json": .plugin(.databaseUnavailable) { .model(try await $0.machines()) },
     "workspace-settings-put-ok.json": .plugin { .model(try await $0.updateWorkspaceSettings(root: "~/Projects")) },
     "workspace-settings-put-format-guide.json": .plugin { .model(try await $0.updateFormatGuide(false)) },
     // 불리언이 아닌 값은 타입 있는 인자로는 만들 수 없어 내부 원시 호출로 보낸다(예시 본문 {"format_guide": "no"}).
@@ -1712,7 +1718,7 @@ struct ContractExampleTests {
         }
     }
 
-    @Test("plugin/ HTTP 예시 350개로 PluginClient 요청·응답 재인코드와 오류 타입 확인")
+    @Test("plugin/ HTTP 예시 352개로 PluginClient 요청·응답 재인코드와 오류 타입 확인")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -1722,7 +1728,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 350)
+        #expect(checked == 352)
     }
 
     @Test("hermes/ 예시 13개를 HermesClient·PluginClient로 재생")
@@ -1746,9 +1752,9 @@ struct ContractExampleTests {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(vaultCases).union(events).union(["events.sse"])
-        #expect(onDisk.count == 373)
+        #expect(onDisk.count == 375)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 14)
-        #expect(pluginCases.count == 350)
+        #expect(pluginCases.count == 352)
         #expect(vaultCases.count == 8)
         #expect(pluginCases.count + vaultCases.count + events.count + 1 == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")
@@ -1781,7 +1787,7 @@ struct ContractExampleTests {
             guard cells.count >= 2, cells[0].hasPrefix("`/") else { continue }
             rows.append((cells[1], String(cells[0].dropFirst().dropLast())))
         }
-        #expect(rows.count == 97, "경로 표 행 수")
+        #expect(rows.count == 98, "경로 표 행 수")
 
         var examples: [(method: String, path: String)] = []
         for name in Array(pluginCases.keys) + vaultCases {

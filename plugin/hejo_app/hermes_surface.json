@@ -36,7 +36,9 @@
     "device_toolset": "hejo_device"
   },
   "cli": [
-    {"name": "gateway attach --json", "argv": ["gateway", "attach", "--json"], "required": true}
+    {"name": "gateway attach --json", "argv": ["gateway", "attach", "--json"], "required": true},
+    {"name": "machines list --json", "argv": ["machines", "list", "--json"], "required": false},
+    {"name": "machines test --json", "argv": ["machines", "test", "--json"], "required": false}
   ],
   "gateway": {
     "protocol": "hermes-gateway-v1",
