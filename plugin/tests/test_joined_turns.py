@@ -14,7 +14,7 @@ from hejo_app.adapter import GatewayRunner
 from hejo_app.auto_turns import finished_turns
 from hejo_app.hermes_gateway import Connection
 from hejo_app.joined_turns import JoinedTurns, join
-from hejo_app.runner import TurnRequest
+from hejo_app.runner import SessionRef, TurnRequest
 from test_auto_turns import Direct, Listener, read, row
 from test_secure_input_overlap import OWN, TOOL, connected, frame, probed
 from test_turn_admission import collect, open_ref
@@ -59,17 +59,21 @@ class Stream:
     """한 세션의 이벤트를 넣고 나온 것을 (종류, 접수번호)로 모은다."""
 
     def __init__(self):
-        self.turns, self.out, self.seq = JoinedTurns(), [], 0
+        self.turns, self.out, self.seq, self.sinks, self.heard = JoinedTurns(), [], 0, [], []
 
     def emit(self, kind, admission=None, **payload):
         self.seq += 1
-        self.keep(self.turns.accept({"type": kind, "seq": self.seq, "admission_id": admission, "payload": payload}))
+        self.keep(self.turns.accept({"type": kind, "seq": self.seq, "admission_id": admission, "payload": payload}, self.sinks))
+
+    def catch_up(self, *rows, last=None):
+        self.keep(self.turns.catch_up(list(rows), self.seq if last is None else last, self.seq))
 
     def pending(self, *rows):
         self.emit("session.info", pending=list(rows))
 
     def keep(self, ready):
-        self.out += [(event["type"], event["admission_id"]) for event in ready]
+        self.out += [(event["type"], event["admission_id"]) for event, _ in ready]
+        self.heard += [(event["seq"], sinks) for event, sinks in ready]
 
     def names(self):
         out, self.out = self.out, []
@@ -105,9 +109,9 @@ def test_only_a_turn_that_starts_with_someone_elses_waiting_row_is_held():
 
 def test_payload_carries_the_same_admission_and_the_original_is_untouched():
     turns = JoinedTurns()
-    turns.accept({"type": "session.info", "payload": {"pending": list(JOINED)}})
+    turns.accept({"type": "session.info", "payload": {"pending": list(JOINED)}}, [])
     original = {"type": "tool.start", "admission_id": "n1", "payload": {"admission_id": "n1", "name": "t"}}
-    (event,) = turns.accept(original)
+    ((event, _),) = turns.accept(original, [])
     assert event["admission_id"] == event["payload"]["admission_id"] == "q1"
     assert original["admission_id"] == original["payload"]["admission_id"] == "n1"
 
@@ -125,9 +129,60 @@ def test_held_start_is_released_by_the_list_of_a_reconnect():
     s.pending(*WAITING)
     s.emit("message.start", "n1")
     s.out.clear()
-    s.keep(s.turns.catch_up(list(JOINED)))
+    s.catch_up(*JOINED)
     s.emit("message.delta", "n1", text="답")
     assert s.names() == [("message.start", "q1"), ("message.delta", "q1")]
+
+
+def test_nothing_leaves_until_the_snapshot_that_names_the_turn():
+    """묶음을 알려 주는 목록을 놓쳤으면, 스냅숏보다 먼저 온 이벤트도 스냅숏으로 짝을 안 뒤에 순서대로 낸다."""
+    s = Stream()
+    s.turns.pause()
+    s.pending(*WAITING)  # 스냅숏보다 오래된 목록. 짝을 되돌리지 않는다
+    s.emit("message.delta", "n1", text="하나")
+    s.emit("message.delta", "n1", text="둘")
+    assert s.out == []
+    s.turns.pause()  # 받지 못해 다시 요청해도 모아 둔 것을 잃지 않는다
+    s.catch_up(*JOINED, last=2)
+    s.emit("message.complete", "n1", status="complete")
+    assert s.names() == [("session.info", None), ("message.delta", "q1"), ("message.delta", "q1"), ("message.complete", "q1")]
+
+
+def test_list_newer_than_the_snapshot_wins():
+    s = Stream()
+    s.turns.pause()
+    s.emit("message.start", "n1")
+    s.pending(*JOINED)
+    s.catch_up(*WAITING, last=0)
+    s.emit("message.delta", "n1", text="답")
+    assert s.names() == [("message.start", "q1"), ("session.info", None), ("message.delta", "q1")]
+
+
+@pytest.mark.parametrize("pending", [None, "x"])
+def test_snapshot_without_a_list_still_lets_events_out(pending):
+    s = Stream()
+    s.turns.pause()
+    s.emit("message.delta", "q1", text="답")
+    s.keep(s.turns.catch_up(pending, 1, 1))
+    assert s.names() == [("message.delta", "q1")]
+
+
+def test_listener_that_joins_while_a_start_is_held_hears_only_later_events():
+    """늦게 듣기 시작한 턴에 이미 지난 순번을 주면 보안 입력이 순서가 어긋난 것으로 보고 닫힌다."""
+    s = Stream()
+    s.pending(row("n1", status="queued"))
+    s.emit("message.start", "n1")
+    s.sinks.append("내 턴")
+    s.pending(started("n1"))
+    assert s.heard == [(1, []), (2, []), (3, ["내 턴"])]
+
+
+def test_start_with_an_earlier_question_waits_when_another_question_is_queued():
+    s = Stream()
+    s.pending(row("q1", "dlv_1", "queued"), row("q2", "dlv_2", "queued"))
+    s.emit("message.start", "q1")
+    s.pending(started("q1", "dlv_1"), started("q2", "dlv_2"))
+    assert s.names() == [("session.info", None), ("message.start", "q2"), ("session.info", None)]
 
 
 def test_row_that_went_back_to_the_queue_is_no_longer_joined():
@@ -320,8 +375,10 @@ async def test_joined_question_keeps_running_over_a_disconnect(scene, replayable
     assert scene.answers() == [("dlv_1", "앞선 알림", "complete"), ("dlv_2", "다음 알림", "complete")]
 
 
+@pytest.mark.parametrize("overtaking", ["", "틈 "])
 @async_test
-async def test_joined_turn_that_began_in_an_unreplayable_gap_is_read_from_the_snapshot(scene):
+async def test_joined_turn_that_began_in_an_unreplayable_gap_is_read_from_the_snapshot(scene, overtaking):
+    """스냅숏을 만든 뒤 나온 글 조각이 그 응답보다 먼저 와도 그 질문의 것이다."""
     await scene.open()
     await scene.notice(Complete())
     rest = threading.Event()
@@ -331,19 +388,46 @@ async def test_joined_turn_that_began_in_an_unreplayable_gap_is_read_from_the_sn
     scene.gate.set()
     async with asyncio.timeout(8):
         await until(lambda: scene.session.running and not scene.session.queue)
+        scene.fake.overtaking = overtaking
         cut.mend(False)
         await until(lambda: scene.session.subscribers)
         rest.set()
         events = await turn
-    assert [e["text"] for e in events if e["type"] == "delta"] == ["뒤"]
+    assert "".join(e["text"] for e in events if e["type"] == "delta") == overtaking + "뒤"
     assert (events[-1]["status"], events[-1]["text"]) == ("complete", "놓친 뒤")
     assert scene.answers() == [("dlv_1", "앞선 알림", "complete")]
+
+
+@pytest.mark.parametrize("overtaking", ["", "틈 "])
+@async_test
+async def test_question_from_before_a_restart_is_followed_through_its_joined_turn(fake_gateway, gateway_pool, overtaking):
+    """HEJO가 다시 시작됐을 때 앞서 낸 질문이 알림과 묶여 돌고 있으면 그 답을 이어서 넘긴다."""
+    gateway_pool.watch_backoff = (0.01,)
+    fake_gateway.joins, fake_gateway.overtaking = True, overtaking
+    fake_gateway.add_session("mira", "local-old")
+    session, gate, rest = fake_gateway.sessions["local-old"], threading.Event(), threading.Event()
+    await asyncio.to_thread(fake_gateway.auto_turn, "local-old", Hold(gate), Complete("꺼진 사이 끝난 알림"))
+    await until(lambda: session.running)
+    await asyncio.to_thread(fake_gateway.auto_turn, "local-old", Complete())
+    await asyncio.to_thread(fake_gateway._add, "local-old", [Hold(rest), Complete("이어진 답")], {}, {"content": "질문"},  # noqa: SLF001
+                            input_id="dlv_1", automation=False)
+    gate.set()
+    await until(lambda: session.running and not session.queue)
+    runner = GatewayRunner(gateway_pool)
+    listener = Listener(runner)
+    runner.watch_sessions([SessionRef("mira", "local-old")])
+    async with asyncio.timeout(5):
+        await until(lambda: len(listener.turns) == 2)
+        rest.set()
+        await listener.finished(2)
+    assert [(turn.after, turn.resumed, events[-1]["text"], events[-1]["status"]) for turn, events in zip(listener.turns, listener.events)] == [
+        (None, False, "꺼진 사이 끝난 알림", "complete"), ("dlv_1", True, "이어진 답", "complete")]
 
 
 def test_state_moved_to_another_connection_still_knows_the_joined_turn():
     snapshot = {"session_id": "s", "replay_epoch": "e", "last_sequence": 1, "pending": list(JOINED)}
     moved = Connection("mira", None).bind("s", snapshot).successor()
-    (event,) = moved.joined.accept({"type": "message.delta", "admission_id": "n1", "payload": {}})
+    ((event, _),) = moved.joined.accept({"type": "message.delta", "admission_id": "n1", "payload": {}}, [])
     assert event["admission_id"] == "q1"
 
 
@@ -381,7 +465,7 @@ def joined_frames():
            frame("session.info", {"execution_generation": OWN, "pending": running}, None, None),
            *[frame(kind, payload, "note", OWN) for kind, payload in probed()], frame("tool.start", TOOL, "note", OWN)]
     turns = JoinedTurns()
-    return [event for item in raw for event in turns.accept(item)]
+    return [event for item in raw for event, _ in turns.accept(item, [])]
 
 
 @async_test

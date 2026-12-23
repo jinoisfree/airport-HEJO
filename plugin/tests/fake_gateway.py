@@ -170,6 +170,7 @@ class FakeGateway:
         self.attach_count = 0
         self.expensive: set[str] = set()
         self.compress_noop = False
+        self.overtaking = ""                       # 도는 차례의 스냅숏을 만든 뒤 그 응답보다 먼저 내보낼 글 조각
         self.joins = False                         # v1.0.7처럼 줄 선 접수를 한 차례로 묶는다(거짓이면 하나씩 돌린다)
         self.profiles: dict[str, dict[str, Any]] = {"default": {"description": ""}, "mira": {"description": "디자이너"}}
         self.toolsets: dict[str, dict[str, bool]] = {"mira": {"terminal": True, "web": False}, "default": {"terminal": True, "web": False}}
@@ -427,7 +428,10 @@ class FakeGateway:
                 for params_ in [e for e in session.ring if e["seq"] > cursor]:
                     await ws.send(json.dumps({"jsonrpc": "2.0", "method": "event", "params": params_}, ensure_ascii=False))
             session.subscribers.add(ws)
-            return self._snapshot(session, omit=bool(params.get("omit_messages")))
+            snapshot = self._snapshot(session, omit=bool(params.get("omit_messages")))
+            if self.overtaking and session.running:
+                await self._emit(session, "message.delta", {"text": self.overtaking})
+            return snapshot
         if method == "session.events.since":
             session = self._session(ws, profile, params.get("session_id"), subscribed=False)
             last = int(params.get("last_sequence") or 0)

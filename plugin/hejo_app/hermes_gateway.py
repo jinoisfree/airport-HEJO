@@ -401,8 +401,7 @@ class Connection:
         if gen is not None:
             state.set_generation(gen)
         self._by_effective[effective] = state
-        if isinstance(snapshot.get("pending"), list) and (seq is None or seq == state.last_seq):  # 그새 새 이벤트를 받았으면 그 목록이 더 새것이다
-            self._deliver(state, state.joined.catch_up(snapshot["pending"]))
+        self._deliver(state, state.joined.catch_up(snapshot.get("pending"), seq or 0, state.last_seq))
         return state
 
     def note_fence(self, stored_id: str, result: Any) -> None:
@@ -437,13 +436,14 @@ class Connection:
             state.set_generation(gen)
         if params.get("type") == "session.info" and _int(payload.get("revision")) is not None:
             state.revision = payload["revision"]
-        self._deliver(state, state.joined.accept(params))
+        self._deliver(state, state.joined.accept(params, state.sinks))
 
-    def _deliver(self, state: SessionState, ready: list[dict[str, Any]]) -> None:
-        for event in ready:
+    def _deliver(self, state: SessionState, ready: list[tuple[dict[str, Any], list]]) -> None:
+        for event, sinks in ready:
             self._tell(state, event)
-            for sink in list(state.sinks):
-                sink(event)
+            for sink in sinks:
+                if sink in state.sinks:
+                    sink(event)
 
     def _tell(self, state: SessionState, params: dict[str, Any]) -> None:
         if self.pool is not None:
@@ -469,6 +469,8 @@ class Connection:
         else:
             state.needs_snapshot = True
         needed = state.needs_snapshot
+        if needed:
+            state.joined.pause()
         if needed and not state.lost:  # 처음 붙는 세션도 듣지 못한 구간이 있다. 응답보다 먼저 온 이벤트를 듣는 쪽이 미루게 한다
             state.lost = True
             self._tell(state, {"type": "_disconnected"})
