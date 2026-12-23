@@ -87,6 +87,8 @@ struct ComposerTextView: NSViewRepresentable {
         textView.pasteboard = pasteboard
         if textView.string != text, !textView.hasMarkedText() {
             textView.string = text
+            // 되돌리기 기록은 옛 글의 자리를 가리킨다. 남기면 ⌘Z가 없는 자리를 바꾸려다 앱이 꺼진다.
+            context.coordinator.undo.removeAllActions()
             textView.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
             textView.scrollRangeToVisible(textView.selectedRange())
         }
@@ -139,6 +141,10 @@ struct ComposerTextView: NSViewRepresentable {
         var appliedCaretID = 0
         /// 마지막으로 잰 높이.
         var height: CGFloat?
+        /// 이 칸만의 되돌리기 기록(창의 것을 함께 쓰면 비울 때 다른 칸의 기록까지 지워진다).
+        let undo = UndoManager()
+
+        func undoManager(for view: NSTextView) -> UndoManager? { undo }
 
         func textDidChange(_ notification: Notification) {
             guard let textView else { return }
