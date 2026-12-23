@@ -55,8 +55,9 @@ struct DevFlipCard<Content: View>: View {
         let turning = active && flip.state.blocksInput
         let shape = RoundedRectangle(cornerRadius: 16)
         content
-            // 면을 바꿀 때 전환 효과로 두 면이 잠시 겹쳐 올라가지 않게 한다.
-            .transaction(value: flip.state.side) { $0.animation = nil }
+            // 내용 전체에 `.transaction` 수식을 걸지 않는다: 걸어 두면 뒤집지 않을 때도 대화 목록의 높이 고침이 늦어져
+            // 문서 끝까지 내린 자리를 잃는다(`MessageFollowScrollTests`). 면은 회전 완료 알림 안에서 움직임 없이 바뀌므로
+            // 두 면이 겹쳐 올라가지 않는다(`DevFlipCardTests`가 입력창 수로 확인한다).
             .opacity(turning ? 0 : 1)
             .disabled(turning)
             .allowsHitTesting(!turning)

@@ -192,6 +192,29 @@ private struct FlipHost: View {
         }
     }
 
+    // 회전은 정한 시간만큼 돌고, 도는 내내 올라가 있는 면은 하나다(내용에 `.transaction` 수식을 걸지 않아도 겹치지 않는다).
+    @Test func turnTakesItsTimeAndSwapsAtTheHalf() async throws {
+        let flip = DevFlipModel()
+        flip.sync(topicID: "topic_a", paired: true)
+        let window = show(flip)
+        defer { window.orderOut(nil); window.contentView = nil }
+        let clock = ContinuousClock()
+        let start = clock.now
+        flip.flip(reduceMotion: false) {}
+        var half: Duration?
+        var most = 0
+        let done = await waitUntil {
+            most = max(most, composers(window.contentView).count)
+            if half == nil, flip.state.phase != .firstHalf { half = clock.now - start }
+            return !flip.state.blocksInput
+        }
+        let total = clock.now - start
+        #expect(done && flip.state.side == .dev && most == 1)
+        // 완료 알림은 정한 시간보다 이르게 오지 않는다. 움직임이 꺼졌다면 둘 다 곧바로 끝난다.
+        #expect(try #require(half) >= .milliseconds(180), "앞 절반이 \(String(describing: half))만에 끝났다")
+        #expect(total >= .milliseconds(400), "회전이 \(total)만에 끝났다")
+    }
+
     // 받아들이지 않은 요청(짝 없음, 도는 중)은 초점도 건드리지 않는다.
     @Test func refusedRequestsLeaveFocusAlone() {
         let flip = DevFlipModel()
