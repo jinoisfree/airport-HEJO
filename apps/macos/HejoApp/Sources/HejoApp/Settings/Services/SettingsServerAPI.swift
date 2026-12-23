@@ -44,6 +44,8 @@ struct SettingsApprovalValues: Equatable, Sendable {
     var mode: SettingsApprovalMode
     /// 초 단위 승인 대기 시간.
     var timeout: Int
+    /// 초 단위 질문 대기 시간. `0`은 제한 없음, `nil`은 이 값을 모르는 옛 서버(화면에서 그 줄을 숨긴다).
+    var questionTimeout: Int? = nil
 }
 
 /// `GET|PUT /agents/{profile}/config`의 응답.
@@ -78,20 +80,25 @@ struct SettingsAgentConfigUpdate: Equatable, Sendable {
     var reasoning: SettingsValueChange<String>?
     var approvalMode: SettingsApprovalMode?
     var approvalTimeout: Int?
+    var questionTimeout: Int?
     var formatGuide: SettingsValueChange<Bool>?
 
     init(
         model: AgentModelRef? = nil, reasoning: SettingsValueChange<String>? = nil,
-        approvalMode: SettingsApprovalMode? = nil, approvalTimeout: Int? = nil, formatGuide: SettingsValueChange<Bool>? = nil
+        approvalMode: SettingsApprovalMode? = nil, approvalTimeout: Int? = nil, questionTimeout: Int? = nil,
+        formatGuide: SettingsValueChange<Bool>? = nil
     ) {
         self.model = model
         self.reasoning = reasoning
         self.approvalMode = approvalMode
         self.approvalTimeout = approvalTimeout
+        self.questionTimeout = questionTimeout
         self.formatGuide = formatGuide
     }
 
-    var isEmpty: Bool { model == nil && reasoning == nil && approvalMode == nil && approvalTimeout == nil && formatGuide == nil }
+    var isEmpty: Bool {
+        model == nil && reasoning == nil && approvalMode == nil && approvalTimeout == nil && questionTimeout == nil && formatGuide == nil
+    }
 }
 
 struct SettingsAgentSummary: Equatable, Sendable, Identifiable {
@@ -215,6 +222,10 @@ protocol SettingsServerAPI: Sendable {
     func agentConfig(profile: String) async throws -> SettingsAgentConfig
     /// `PUT /agents/{profile}/config`. 확인이 필요하면 `SettingsAPIError.confirmationRequired`를 던진다. `confirm`이 true면 적용한다.
     func updateAgentConfig(profile: String, update: SettingsAgentConfigUpdate, confirm: Bool) async throws -> SettingsAgentConfig
+    /// `GET /agents/{profile}/grants`. '이 직원은 항상'으로 준 허용(최근 것부터). 이 경로를 모르는 옛 서버면 `nil`.
+    func agentGrants(profile: String) async throws -> [AgentGrant]?
+    /// `DELETE /agents/{profile}/grants/{grant_id}` → 남은 목록. 이미 없는 id도 성공이다.
+    func deleteAgentGrant(profile: String, id: String) async throws -> [AgentGrant]
     /// `PUT /agents/{profile}/toolsets/{name}`
     func setToolset(profile: String, name: String, enabled: Bool) async throws
     /// `PUT /agents/{profile}/skills/{name}`
@@ -328,6 +339,16 @@ extension SettingsServerAPI {
     func hire(template: String, name: String, displayName: String?) async throws -> SettingsHireResult {
         throw SettingsAPIError.failed(message: "이 앱은 아직 직원 고용을 서버에 연결하지 않았어요.")
     }
+}
+
+/// 직원 단위 허용의 기본 구현. 이 경로를 모르는 시험 대역도 빌드되고, 화면에는 읽기 실패로 보인다.
+extension SettingsServerAPI {
+    private static var grantsUnavailable: SettingsAPIError {
+        .failed(message: "이 앱은 아직 허용 목록을 서버에 연결하지 않았어요.")
+    }
+
+    func agentGrants(profile: String) async throws -> [AgentGrant]? { throw Self.grantsUnavailable }
+    func deleteAgentGrant(profile: String, id: String) async throws -> [AgentGrant] { throw Self.grantsUnavailable }
 }
 
 /// 컴퓨터 상태 조회의 기본 구현. 이 조회를 모르는 시험 대역도 빌드되고, 화면에는 조회 실패로 보인다.

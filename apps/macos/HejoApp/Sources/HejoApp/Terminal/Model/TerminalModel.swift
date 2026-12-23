@@ -272,6 +272,16 @@ final class TerminalModel {
     private var answerDrafts: [String: [String: String]] = [:]
     // 같은 대기 카드가 헤드와 직원 대화, 펫에 함께 보일 수 있다.
     @ObservationIgnored private var respondingIDs: Set<String> = []
+    /// 대기 목록 읽기가 실패한 뒤 다시 읽기까지 기다리는 초. 다 쓰면 다음 재연결 때 다시 읽는다.
+    static let pendingRetryDelays: [TimeInterval] = [1, 3, 9]
+    /// 다시 읽기 전의 기다림(시험에서 바꾼다).
+    @ObservationIgnored var waitBeforePendingRetry: @MainActor (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) }
+    @ObservationIgnored private var pendingRetryTask: Task<Void, Never>?
+    /// 진행 중인 대기 목록 읽기와, 그 읽기를 시작한 뒤 목록에 생긴 변경. 가장 나중에 시작한 읽기만 반영한다.
+    @ObservationIgnored private var pendingRead: UUID?
+    @ObservationIgnored private var pendingChanges: [(inout PendingBoard) -> Void] = []
+    /// 읽기 실패로 띄운 안내. 다시 읽으면 이것만 지운다.
+    @ObservationIgnored private var pendingFailureNotice: String?
     private(set) var selectedProjectID: String? { didSet { if oldValue != selectedProjectID { syncSecureInputs() } } }
     let browserHistory = BrowserPreviewHistory()
     private(set) var browserScrollTarget: String?
@@ -796,6 +806,11 @@ final class TerminalModel {
         respondingIDs.removeAll()
         headRequest = UUID()
         pendingLoaded = false
+        pendingRetryTask?.cancel()
+        pendingRetryTask = nil
+        pendingRead = nil
+        pendingChanges.removeAll()
+        pendingFailureNotice = nil
         resetVaultApproval()
         NotificationCenter.default.post(name: .recallSessionChanged, object: nil)
         cancelRecallChat()
@@ -868,21 +883,75 @@ final class TerminalModel {
         cardButtonTrackers = [:]
     }
 
-    /// 대기 목록('내 답 필요')과 오늘 이륙 수를 새로 읽는다. 실패하면 안내를 띄우고 이전 값을 지키지 않고 그대로 둔다.
+    /// 대기 목록을 바꾼다. 목록을 읽는 중이면 바꾼 일을 모아 두었다가 새 목록에도 다시 적용한다.
+    private func changePending(_ change: @escaping (inout PendingBoard) -> Void) {
+        change(&pending)
+        if pendingRead != nil { pendingChanges.append(change) }
+    }
+
+    /// 대기 목록에 관계된 이벤트를 반영한다. 원래 주제가 보관됐으면 서버의 새 응답처럼 `origin`을 뺀다(계약 5절).
+    private func applyToPending(_ event: HejoEvent) {
+        switch event {
+        case .approvalRequested, .questionRequested, .approvalResolved, .questionResolved, .topicUpdated: break
+        default: return
+        }
+        changePending { [deletedTopics] board in
+            board.apply(event)
+            board.dropOrigins(deletedTopics)
+            if case .topicUpdated(let data) = event, data.topic.archived { board.dropOrigins([data.topic.id]) }
+        }
+    }
+
+    /// 대기 목록('내 답 필요')을 새로 읽는다. 실패하면 안내를 띄우고 `pendingRetryDelays`마다 뒤에서 다시 읽는다(부른 쪽은 기다리지 않는다).
+    private func loadPending(plugin: PluginClient) async {
+        pendingRetryTask?.cancel()
+        pendingRetryTask = nil
+        guard let error = await readPending(plugin: plugin) else { return }
+        pendingFailureNotice = "대기 중인 허락·질문을 읽지 못했어요: \(describe(error))"
+        notice = pendingFailureNotice
+        let wait = waitBeforePendingRetry
+        pendingRetryTask = Task { [weak self] in
+            for delay in Self.pendingRetryDelays {
+                await wait(delay)
+                guard !Task.isCancelled, await self?.readPending(plugin: plugin) != nil else { return }
+            }
+        }
+    }
+
+    /// 대기 목록을 한 번 읽는다. 읽지 못했으면 그 오류를 돌려준다. 연결이 바뀌었거나 더 새 읽기가 시작됐으면 결과를 버리고 `nil`이다.
+    private func readPending(plugin: PluginClient) async -> HejoError? {
+        guard pluginClient?.connectionID == plugin.connectionID else { return nil }
+        let read = UUID()
+        pendingRead = read
+        pendingChanges.removeAll()
+        let result = await Self.attempt { try await plugin.pending() }
+        guard pendingRead == read else { return nil }
+        pendingRead = nil
+        defer { pendingChanges.removeAll() }
+        switch result {
+        case .success(let list):
+            var board = PendingBoard(list: list)
+            for change in pendingChanges { change(&board) }
+            pending = withoutDeletedTopics(board)
+            pendingLoaded = true
+            if let shown = pendingFailureNotice {
+                if notice == shown { notice = nil }
+                pendingFailureNotice = nil
+            }
+            return nil
+        case .failure(let error):
+            pendingLoaded = false
+            return error
+        }
+    }
+
+    /// 대기 목록과 오늘 이륙 수를 새로 읽는다.
     private func loadPendingAndSummary(plugin: PluginClient) async {
         guard pluginClient?.connectionID == plugin.connectionID else { return }
         let generation = avatars.generation
+        await loadPending(plugin: plugin)
+        guard generation == avatars.generation else { return }
         let deletionCount = deletedTopics.count
-        do {
-            let list = try await plugin.pending()
-            guard generation == avatars.generation, deletionCount == deletedTopics.count else { return }
-            pending = withoutDeletedTopics(PendingBoard(list: list))
-            pendingLoaded = true
-        } catch {
-            guard generation == avatars.generation, deletionCount == deletedTopics.count else { return }
-            pendingLoaded = false
-            notice = "대기 중인 허락·질문을 읽지 못했어요: \(describe(error))"
-        }
         do {
             let summary = try await plugin.summary(utcOffsetMinutes: TimeZone.current.secondsFromGMT() / 60)
             guard generation == avatars.generation, deletionCount == deletedTopics.count else { return }
@@ -1196,7 +1265,10 @@ final class TerminalModel {
             navigation.openSettings(.controlRoom)
             return false
         }
-        return openInChat { $0.selectProject(project.id, topic: topicID) }
+        return openInChat {
+            $0.selectProject(project.id, topic: topicID)
+            if let topicID { $0.focusPending(topicID: topicID) }
+        }
     }
 
     /// 관제 기록부(헤드 기억 화면)를 연다: 설정의 관제 기록부 탭으로 간다. 설정을 닫으면 보던 채팅으로 돌아온다.
@@ -1288,11 +1360,15 @@ final class TerminalModel {
             guard avatars.generation == generation, !deletedTopics.contains(topicID), presentation.generation == token else { return false }
             if presentation.mode == .light, target.projectID == headProject?.id, lightReady {
                 selectTopic(target.id, known: target)
+                focusPending(topicID: target.id)
                 return true
             }
             guard ensureFullMode() else { return false }
             if target.projectID == headProject?.id { return await enterHead(topic: target.id) }
-            return openInChat { $0.selectProject(target.projectID, topic: target.id) }
+            return openInChat {
+                $0.selectProject(target.projectID, topic: target.id)
+                $0.focusPending(topicID: target.id)
+            }
         } catch {
             if avatars.generation == generation { notice = "\(failure): \(describe(error))" }
             return false
@@ -1326,6 +1402,8 @@ final class TerminalModel {
         if markRead && instagram.isUnread(topicID: id) { instagram.markRead(topicID: id) }
         guard selectedTopicID != id else { return }
         cancelRecallChat()
+        // 끝나지 않은 카드 이동이 남아 있으면 나중에 그 주제를 다시 열 때 읽던 자리를 잃는다.
+        presentation.pendingFocusTopicID = nil
         selectedTopicID = id
         if isHeadSelected { presentation.lastHeadTopic = id }
         messages = ListState()
@@ -1390,11 +1468,22 @@ final class TerminalModel {
         Task { await loader.loadInitial() }
     }
 
-    /// 위쪽 막대 '내 답 필요 N': HOLDING·PAGING 주제로 차례로 이동한다(끝에서 처음으로).
+    /// 위쪽 막대 '내 답 필요 N': 답할 주제로 차례로 이동하고(끝에서 처음으로) 그 카드를 보인다.
     func jumpToNextAttention() {
         let targets = AttentionNavigator.targets(from: pending)
         guard let target = AttentionNavigator.next(after: selectedTopicID, in: targets) else { return }
-        openInChat { $0.selectProject(target.projectID, topic: target.topicID) }  // 다른 화면이 채팅을 덮고 있으면 닫고 그 주제를 보인다
+        openInChat {  // 다른 화면이 채팅을 덮고 있으면 닫고 그 주제를 보인다
+            $0.selectProject(target.projectID, topic: target.topicID)
+            $0.focusPending(topicID: target.topicID)
+        }
+    }
+
+    /// 지금 보는 주제의 답할 곳으로 목록을 옮긴다: 허락·질문 카드, 카드 대기뿐이면 맨 아래(그 카드가 마지막 글이다).
+    /// 주제를 고른 뒤에 부른다. 그 주제를 보고 있지 않거나 답할 것이 없으면 아무 일도 없다.
+    func focusPending(topicID: String) {
+        guard selectedTopicID == topicID,
+              !pending.items(forTopic: topicID).isEmpty || pending.topicIDsNeedingAnswer.contains(topicID) else { return }
+        presentation.pendingFocusTopicID = topicID
     }
 
     // MARK: 스크롤(점진 로딩)
@@ -1514,11 +1603,13 @@ final class TerminalModel {
         }
     }
 
-    func respond(to item: Pending, choice: ApprovalChoice) async {
+    /// `scope: .agent`는 '이 직원은 항상'이다. 직원 단위로 허용할 수 있는 요청(`agentGrant`)의 `.allowAlwaysTopic`에만 보낸다.
+    func respond(to item: Pending, choice: ApprovalChoice, scope: ApprovalScope? = nil) async {
         guard item.kind == .approval, pending.items.contains(item) else { return }
         guard case .approval(let approval) = item, approval.availableChoices.contains(choice) else { return }
+        guard scope == nil || (choice == .allowAlwaysTopic && approval.agentGrant != nil) else { return }
         await respondRequest(pendingID: item.id) { plugin in
-            _ = try await plugin.respond(pendingID: item.id, choice: choice)
+            _ = try await plugin.respond(pendingID: item.id, choice: choice, scope: scope)
         }
     }
 
@@ -1547,10 +1638,10 @@ final class TerminalModel {
         do {
             try await call(plugin)
             guard generation == avatars.generation else { return }
-            pending.remove(pendingID: pendingID)
+            changePending { $0.remove(pendingID: pendingID) }
         } catch HejoError.conflict(.alreadyResolved, _) {
             guard generation == avatars.generation else { return }
-            pending.remove(pendingID: pendingID)
+            changePending { $0.remove(pendingID: pendingID) }
             notice = "이미 응답된 요청이에요."
         } catch {
             guard generation == avatars.generation else { return }
@@ -2738,6 +2829,9 @@ final class TerminalModel {
                 if needsReloadOnOpen || (attempt > 0 && !pendingLoaded) {
                     needsReloadOnOpen = false
                     await reloadAll(plugin: plugin)
+                } else if !reconnecting {
+                    // 첫 목록은 구독보다 먼저 읽기 시작했다. 그 사이의 요청은 이벤트로 오지 않으므로 구독한 뒤 한 번 더 읽는다.
+                    Task { [weak self] in await self?.loadPending(plugin: plugin) }
                 }
                 verifyRunwayTopics(plugin: plugin)
                 for id in awaitingTopic.keys { lookupArrivalTopic(id) }
@@ -2769,6 +2863,7 @@ final class TerminalModel {
                 attempt = 0
                 pendingLoaded = false
                 eventStream = .reconnecting(attempt: 1)
+                needsReloadOnOpen = true  // 지금 읽은 뒤 구독이 열리기 전에 온 일은 이벤트로 오지 않는다
                 await reloadAll(plugin: plugin)
                 try? await Task.sleep(for: .seconds(delay))
             case .stop(let reason):
@@ -2861,7 +2956,7 @@ final class TerminalModel {
     private func handle(_ streamed: StreamedEvent) async {
         let event = streamed.event
         if let id = event.affectedTopicID, deletedTopics.contains(id) { return }
-        pending.apply(event)
+        applyToPending(event)
         // 통화 중인 음성대화 주제의 일은 소리로 전해지므로 이륙·완료 알림과 안 읽음에서 뺀다.
         let quiet = voiceCall.quiets(event)
         voiceCall.handle(event)
@@ -2882,6 +2977,10 @@ final class TerminalModel {
             }
             if fallbackTopic?.id == data.topic.id { fallbackTopic = data.topic }
             refreshProject(data.topic.projectID)
+            // 보관할 때 뺀 `origin`은 서버만 안다.
+            if data.reason == .unarchived, !pending.items.isEmpty, let plugin = pluginClient {
+                Task { [weak self] in await self?.loadPending(plugin: plugin) }
+            }
         case .agentStatus:
             await projectsLoader?.apply(event)
         case .messageCreated(let data):
@@ -3161,11 +3260,14 @@ extension TerminalModel: TopicDeletionObserver {
         applyTopicDeletion(id, projectID: nil)
     }
 
+    /// 지운 주제의 대기를 뺀다. 원래 주제만 지워졌으면 대기는 남고 직원 주제로 답한다.
     private func withoutDeletedTopics(_ board: PendingBoard) -> PendingBoard {
         guard !deletedTopics.isEmpty else { return board }
-        return PendingBoard(items: board.items.filter { !deletedTopics.contains($0.topicID) },
-                            truncated: board.truncated,
-                            cardTopics: board.cardTopics.filter { !deletedTopics.contains($0.topicID) })
+        var left = PendingBoard(items: board.items.filter { !deletedTopics.contains($0.topicID) },
+                                truncated: board.truncated,
+                                cardTopics: board.cardTopics.filter { !deletedTopics.contains($0.topicID) })
+        left.dropOrigins(deletedTopics)
+        return left
     }
 
     private func applyTopicDeletion(_ id: String, projectID: String?) {
@@ -3240,6 +3342,21 @@ private extension TopicCounts {
         // 서버의 개수와 같은 규칙으로 뺀다(반영 전인 짝이 있으면 ACTIVE에 세어져 있다).
         if TopicFilter.active.includes(topic) { active = max(0, active - 1) }
         else { done = max(0, done - 1) }
+    }
+}
+
+private extension PendingBoard {
+    /// 원래 주제가 `topicIDs`에 있는 대기에서 `origin`을 뺀다. 답할 주제가 그 대기의 직원 주제가 된다.
+    mutating func dropOrigins(_ topicIDs: Set<String>) {
+        guard items.contains(where: { $0.origin.map { topicIDs.contains($0.topicID) } ?? false }) else { return }
+        let kept = items.map { item -> Pending in
+            guard let origin = item.origin, topicIDs.contains(origin.topicID) else { return item }
+            switch item {
+            case .approval(var approval): approval.origin = nil; return .approval(approval)
+            case .question(var question): question.origin = nil; return .question(question)
+            }
+        }
+        self = PendingBoard(items: kept, truncated: truncated, cardTopics: cardTopics)
     }
 }
 

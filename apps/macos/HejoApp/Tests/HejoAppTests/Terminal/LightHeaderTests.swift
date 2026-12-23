@@ -77,6 +77,28 @@ import Testing
         #expect(m.draft.text == "첫 초안" && h.server.writes.isEmpty)
     }
 
+    // 헤드가 맡긴 일의 승인도 간단 창의 '확인 필요'에 관제실 주제로 세고, 고르면 그 카드로 이동한다(d7a1a6d8 REQ-02 AC-01).
+    @Test func delegatedApprovalCountsAndFocusesInTheHeadTopic() async throws {
+        let topic = ControlRoomScene.topicID
+        let origin = #","origin":{"topic_id":"\#(topic)","project_id":"\#(ControlRoomScene.projectID)","message_id":"msg_head"}}"#
+        let h = await TerminalHarness.make { server in
+            ControlRoomScene.install(server)
+            server.plugin("GET", "/pending", .ok(Fixture.pendingList([
+                String(Fixture.approval("delegated", project: "proj_b", topic: "topic_z").dropLast()) + origin,
+                Fixture.approval("direct", project: "proj_b", topic: "topic_z"),
+            ])))
+        }
+        defer { h.cleanup() }
+        open(h)
+        let m = h.model
+        try #require(await waitUntil { m.lightTopicSummary.complete && m.lightTopicSummary.waitingCount != nil })
+        #expect(m.lightTopicSummary.waitingCount == 1 && m.lightTopicSummary.waiting.map(\.id) == [topic])
+        #expect(m.selectLightTopic(topic, from: .waiting))
+        #expect(m.presentation.pendingFocusTopicID == topic && m.pendingForSelectedTopic.map(\.id) == ["delegated"])
+        #expect(m.selectLightTopic(topic, from: .topics))
+        #expect(m.presentation.pendingFocusTopicID == nil)
+    }
+
     @Test func newTopicCancelThenRetryUsesOneRequestIdentity() async throws {
         let project = ControlRoomScene.projectID
         let path = "/projects/\(project)/topics/start"

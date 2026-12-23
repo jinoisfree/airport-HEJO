@@ -142,12 +142,41 @@ protocol NotificationControlling: AnyObject {
     func authorizationStatus() async -> NotificationAuthorization
     func requestAuthorization() async -> NotificationAuthorization
     func post(_ notice: SystemNotice) async
+    /// 게시한 알림을 지운다(이미 보인 것과 아직 대기 중인 것 모두). 없는 id면 아무 일도 없다.
+    func withdraw(id: String)
+    /// 사용자가 주제가 있는 알림을 누르면 그 주제 id로 부른다.
+    func onSelect(_ open: @escaping @MainActor (String) -> Void)
     func openSystemSettings()
+}
+
+/// 게시만 하는 구현(시험용 대역 등)의 기본값: 아무것도 하지 않는다.
+extension NotificationControlling {
+    func withdraw(id: String) {}
+    func onSelect(_ open: @escaping @MainActor (String) -> Void) {}
+}
+
+/// 알림 센터가 누름을 알려 주는 상대. 앱이 앞에 있을 때 시스템 알림을 띄우지 않는 기본 동작은 그대로다.
+private final class NotificationSelection: NSObject, UNUserNotificationCenterDelegate {
+    private let open: @MainActor (String) -> Void
+    init(_ open: @escaping @MainActor (String) -> Void) { self.open = open }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        if response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+           let topicID = SystemNotifications.topicID(in: response.notification.request.content.userInfo) {
+            Task { @MainActor [open] in open(topicID) }
+        }
+        completionHandler()
+    }
 }
 
 @MainActor
 final class SystemNotifications: NotificationControlling {
     private let bundle: Bundle
+    /// 알림 센터는 상대를 약하게 잡으므로 여기서 붙들어 둔다.
+    private var selection: NotificationSelection?
     init(bundle: Bundle = .main) { self.bundle = bundle }
 
     private var available: Bool { bundle.bundleURL.pathExtension == "app" && bundle.bundleIdentifier != nil }
@@ -167,15 +196,38 @@ final class SystemNotifications: NotificationControlling {
 
     func post(_ notice: SystemNotice) async {
         guard available else { return }
+        let request = UNNotificationRequest(identifier: notice.id, content: Self.content(for: notice), trigger: nil)
+        try? await UNUserNotificationCenter.current().add(request)
+    }
+
+    func withdraw(id: String) {
+        guard available else { return }
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: [id])
+        center.removeDeliveredNotifications(withIdentifiers: [id])
+    }
+
+    func onSelect(_ open: @escaping @MainActor (String) -> Void) {
+        guard available else { return }
+        let selection = NotificationSelection(open)
+        self.selection = selection
+        UNUserNotificationCenter.current().delegate = selection
+    }
+
+    static func content(for notice: SystemNotice) -> UNNotificationContent {
         let content = UNMutableNotificationContent()
         content.title = notice.title
         content.body = notice.body
         content.sound = notice.sound ? .default : nil
-        if let topicID = notice.topicID { content.userInfo = ["topic_id": topicID] }
+        if let topicID = notice.topicID { content.userInfo = [topicKey: topicID] }
         content.threadIdentifier = notice.topicID ?? notice.kind.rawValue
-        let request = UNNotificationRequest(identifier: notice.id, content: content, trigger: nil)
-        try? await UNUserNotificationCenter.current().add(request)
+        return content
     }
+
+    private nonisolated static let topicKey = "topic_id"
+
+    /// 게시할 때 실은 주제 id.
+    nonisolated static func topicID(in userInfo: [AnyHashable: Any]) -> String? { userInfo[topicKey] as? String }
 
     func openSystemSettings() {
         if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {

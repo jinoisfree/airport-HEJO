@@ -1,5 +1,6 @@
 // HEJO v1 7단계 신규(갈래 S). 설정 창이 다루는 값 종류. 모두 UserDefaults에 문자열·불리언·정수로만 저장한다(비밀값 없음).
 import Foundation
+import HejoCore
 
 /// 설정 창의 탭(controls.md '설정 창' 표의 탭 열).
 enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
@@ -116,6 +117,28 @@ enum SettingsApprovalMode: String, CaseIterable, Identifiable, Sendable, Codable
         case .off: return "묻지 않기(off)"
         }
     }
+}
+
+/// 질문 대기 시간(초, 계약 6절 `approvals.question_timeout`). `0`은 제한 없음이고 읽기만 된다.
+enum QuestionTimeoutRule {
+    static let range = ContractConstants.approvalTimeoutMin...ContractConstants.approvalTimeoutMax
+    static let unlimited = "제한 없음"
+
+    /// 입력 글을 정수로 읽고 범위를 검사한다. 맞지 않으면 `nil`.
+    static func parse(_ text: String) -> Int? {
+        guard let value = Int(text.trimmingCharacters(in: .whitespaces)), range.contains(value) else { return nil }
+        return value
+    }
+
+    /// 입력칸에 넣을 글. 제한 없음은 보낼 수 없는 값이라 비워 둔다.
+    static func fieldText(_ seconds: Int?) -> String {
+        guard let seconds, seconds > 0 else { return "" }
+        return String(seconds)
+    }
+
+    static func display(_ seconds: Int) -> String { seconds > 0 ? "\(seconds)초" : unlimited }
+
+    static var hint: String { "\(range.lowerBound)–\(range.upperBound)초 사이의 정수" }
 }
 
 /// 전역 단축키 조합. 수식키 값은 Carbon 값(`cmdKey` 256, `shiftKey` 512, `optionKey` 2048, `controlKey` 4096)과 같다.

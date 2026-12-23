@@ -72,7 +72,7 @@ enum TerminalAction {
     case showAgentInfo(profile: String)
     case dismissAgentInfo
     // H: 채팅
-    case respondApproval(Pending, ApprovalChoice)
+    case respondApproval(Pending, ApprovalChoice, scope: ApprovalScope? = nil)
     case respondQuestion(Pending, answers: [String: String?])
     case messageRowAppeared(String)
     case retryMessages
@@ -386,9 +386,9 @@ extension TerminalModel {
         case .retryDelivery(let id): return await failureText(retryDelivery(deliveryID: id))
         case .requestUndo(let id): return await failureText(requestUndo(messageID: id))
         case .compressContext: return await failureText(compressContext())
-        case .respondApproval(let item, let choice):
+        case .respondApproval(let item, let choice, let scope):
             guard presentation.mode == .full || (lightReady && pendingForSelectedTopic.contains(item)) else { return nil }
-            await respond(to: item, choice: choice)
+            await respond(to: item, choice: choice, scope: scope)
         case .respondQuestion(let item, let answers):
             guard presentation.mode == .full || (lightReady && pendingForSelectedTopic.contains(item)) else { return nil }
             await respond(to: item, answers: answers)

@@ -76,6 +76,23 @@ import Testing
         #expect(AttentionNavigator.targets(from: cardsOnly) == [AttentionTarget(projectID: "P2", topicID: "B")])
     }
 
+    // 규칙(d7a1a6d8 REQ-02 AC-01·02): 헤드가 넘긴 일의 대기는 원래 주제와 그 프로젝트가 대상이고 한 번만 센다. 직접 쓴 글의 대기는 직원 주제 그대로다.
+    @Test func delegatedPendingTargetsTheOriginTopicOnce() {
+        func delegated(_ id: String, topic: String) -> Pending {
+            guard case .approval(var item) = approval(id, project: "proj_a", topic: topic) else { fatalError("허락이 아니다") }
+            item.origin = PendingOrigin(topicID: "top_head", projectID: "proj_head", messageID: "msg_1")
+            return .approval(item)
+        }
+        let board = PendingBoard(items: [
+            delegated("p1", topic: "top_1"), approval("p2", project: "proj_a", topic: "top_1"), delegated("p3", topic: "top_2"),
+        ])
+        let targets = AttentionNavigator.targets(from: board)
+        #expect(targets == [
+            AttentionTarget(projectID: "proj_head", topicID: "top_head"), AttentionTarget(projectID: "proj_a", topicID: "top_1"),
+        ])
+        #expect(targets.count == board.needsAnswerCount)
+    }
+
     // 규칙: 응답으로 대기가 풀리면 그 주제는 이동 대상에서 빠진다.
     @Test func resolvedTopicLeavesTheCycle() {
         var board = board

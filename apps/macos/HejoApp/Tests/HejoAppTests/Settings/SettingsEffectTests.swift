@@ -332,7 +332,7 @@ private func activity(_ kind: ActivityKind, name: String, context: String? = nil
         let (defaults, cleanup) = makeDefaults(); defer { cleanup() }
         let rig = SettingsRig(defaults: defaults)
         let dispatcher = NotificationDispatcher(
-            store: rig.store, notifications: rig.notifications, activity: rig.activity, showInApp: { _, _ in })
+            store: rig.store, notifications: rig.notifications, activity: rig.activity, wait: {}, showInApp: { _, _ in })
         let events: [(NotificationKind, HejoEvent)] = [
             (.approval, approvalEvent(id: "ap1")), (.question, questionEvent(id: "q1")),
             (.completed, completedEvent(id: "m1", state: .completed)), (.failed, completedEvent(id: "m2", state: .failed)),
@@ -373,7 +373,8 @@ private func activity(_ kind: ActivityKind, name: String, context: String? = nil
         let rig = SettingsRig(defaults: defaults)
         var inApp: [(NotificationNotice, NotificationRoute)] = []
         let dispatcher = NotificationDispatcher(
-            store: rig.store, notifications: rig.notifications, activity: rig.activity, showInApp: { inApp.append(($0, $1)) })
+            store: rig.store, notifications: rig.notifications, activity: rig.activity, wait: {},
+            showInApp: { inApp.append(($0, $1)) })
 
         // 시스템 알림 + 소리 켬(기본)
         let route1 = await dispatcher.handle(approvalEvent(id: "a1"))

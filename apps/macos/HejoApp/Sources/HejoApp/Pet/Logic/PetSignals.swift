@@ -99,10 +99,10 @@ struct PetSnapshot: Equatable {
     /// 헤드와 통화 중이면 그 상태(`PetController.voiceCalling`에서 채운다). 말풍선에만 쓰고 자세는 바꾸지 않는다.
     var call: PetCallStatus?
 
-    /// 말풍선 배지에 쓰는 '내 답 필요 N'(대기 항목·카드 대기·인증 대기를 합친 서로 다른 주제 수).
+    /// 말풍선 배지에 쓰는 '내 답 필요 N'(대기 항목의 답할 주제·카드 대기·인증 대기를 합친 서로 다른 주제 수).
     var attentionCount: Int {
         let secure = secureInputs.isEmpty ? [] : [secureInputTopicID ?? "secure-input"]
-        return Set(pending.map(\.topicID) + cardTopicIDs + secure).count
+        return Set(pending.map(\.answerTopicID) + cardTopicIDs + secure).count
     }
 
     func displayName(_ profile: String?) -> String {

@@ -188,6 +188,7 @@ struct AgentsTabView: View {
     @SettingsLocal private var provider = ""
     @SettingsLocal private var modelID = ""
     @SettingsLocal private var timeoutText = ""
+    @SettingsLocal private var questionTimeoutText = ""
     @SettingsLocal private var requestedHire = false
     @SettingsLocal private var pendingHire: String?
     /// 관제실 설정(고용 템플릿·직원의 '관제탑 관리'). 없으면 두 카드를 그리지 않는다.
@@ -253,9 +254,13 @@ struct AgentsTabView: View {
             provider = ""
             modelID = ""
             timeoutText = model.config.map { String($0.approvals.timeout) } ?? ""
+            questionTimeoutText = QuestionTimeoutRule.fieldText(model.config?.approvals.questionTimeout)
         }
         .onChange(of: model.config?.approvals.timeout) { _, seconds in
             timeoutText = seconds.map { String($0) } ?? ""
+        }
+        .onChange(of: model.config?.approvals.questionTimeout) { _, seconds in
+            questionTimeoutText = QuestionTimeoutRule.fieldText(seconds)
         }
         .background {
             HireSheetPresenter(hire: hire, requested: $requestedHire) {
@@ -385,12 +390,28 @@ struct AgentsTabView: View {
             HStack {
                 Text("승인 시간 제한")
                 TextField("초", text: $timeoutText).frame(width: 90)
+                    .accessibilityIdentifier("settings.agents.approvalTimeout")
                 Text("초 (\(ApprovalTimeoutRule.hint))").font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Button("저장") { activity.run { _ = await model.setApprovalTimeout(timeoutText) } }
             }
             .settingsAnchor(.timeout)
             Text("지금: \(config.approvals.timeout)초").font(.caption).foregroundStyle(.secondary)
+            if let seconds = config.approvals.questionTimeout {
+                HStack {
+                    Text("질문 대기 시간")
+                    TextField(seconds > 0 ? "초" : QuestionTimeoutRule.unlimited, text: $questionTimeoutText).frame(width: 90)
+                        .studioControl("settings.agents.questionTimeout", "질문 대기 시간(초)")
+                    Text("초 (\(QuestionTimeoutRule.hint))").font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("저장") { activity.run { _ = await model.setQuestionTimeout(questionTimeoutText) } }
+                        .studioControl("settings.agents.questionTimeout.save", "질문 대기 시간 저장")
+                }
+                Text("지금: \(QuestionTimeoutRule.display(seconds)) · 직원이 물어본 뒤 답을 기다리는 시간이에요.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Divider()
+            AgentGrantsSection(model: model, activity: activity)
             if let profile = model.profile {
                 Divider()
                 DeviceAccessSettings(profile: profile)
@@ -527,6 +548,45 @@ private extension View {
             .allowsHitTesting(!hidden)
             .disabled(hidden)
             .accessibilityHidden(hidden)
+    }
+}
+
+/// 작업 승인 카드의 '항상 허용한 도구'(계약 6절 **직원 단위 허용**). 읽는 중이거나 읽지 못해도 이 부분만 바뀐다.
+private struct AgentGrantsSection: View {
+    @ObservedObject var model: AgentSettingsModel
+    let activity: EmployeeSettingsActivity
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("항상 허용한 도구")
+            switch model.grants {
+            case .loading:
+                ProgressView("허용 목록을 불러오는 중이에요.").controlSize(.small)
+            case .unsupported:
+                Text(AgentSettingsText.grantsUnsupported).font(.caption).foregroundStyle(.secondary)
+            case .failed(let reason):
+                Text(reason).font(.caption).foregroundStyle(.orange)
+                Button("허용 목록 다시 불러오기") { Task { await model.loadGrants() } }
+            case .loaded(let grants) where grants.isEmpty:
+                Text(AgentSettingsText.grantsEmpty).font(.caption).foregroundStyle(.secondary)
+            case .loaded(let grants):
+                Text(AgentSettingsText.grantsNote).font(.caption).foregroundStyle(.secondary)
+                ForEach(grants) { grant in
+                    HStack {
+                        VStack(alignment: .leading) {
+                            Text(grant.tool)
+                            Text("\(grant.server) · \(ControlRoomSettingsText.time(grant.createdAt))에 허용")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("허용 취소") { activity.run { await model.removeGrant(grant.id) } }
+                            .studioControl("settings.agents.grant.\(grant.id).remove", "\(grant.server)의 \(grant.tool) 허용 취소")
+                    }
+                }
+            }
+            if let message = model.grantsMessage { Text(message).font(.caption).foregroundStyle(.orange) }
+        }
+        .task(id: [model.selection, model.studioServerGeneration]) { await model.loadGrants() }
     }
 }
 

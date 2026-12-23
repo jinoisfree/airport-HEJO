@@ -21,7 +21,7 @@ struct LightTopicSummary {
         topics = page.items.filter { $0.projectID == projectID && !$0.archived && seen.insert($0.id).inserted }
         running = topics.filter { $0.status == .boarding }
         let byID = Dictionary(uniqueKeysWithValues: topics.map { ($0.id, $0) })
-        // PendingBoard가 직접 대기와 카드 대기를 순서대로 합치고 같은 주제는 한 번만 남긴다.
+        // PendingBoard가 직접 대기, 헤드가 넘긴 일의 대기, 카드 대기를 순서대로 합치고 같은 주제는 한 번만 남긴다.
         let targets = pending.map { AttentionNavigator.targets(from: $0) }?.filter { $0.projectID == projectID } ?? []
         let waiting = targets.compactMap { byID[$0.topicID] }
         self.waiting = waiting
@@ -58,7 +58,8 @@ extension TerminalModel {
               lightTopicSummary.rows(kind).contains(where: { $0.id == id }) else { return false }
         selectTopic(id)
         guard selectedTopicID == id else { return false }
-        presentation.pendingFocusTopicID = kind == .waiting ? id : nil
+        presentation.pendingFocusTopicID = nil
+        if kind == .waiting { focusPending(topicID: id) }
         return true
     }
 

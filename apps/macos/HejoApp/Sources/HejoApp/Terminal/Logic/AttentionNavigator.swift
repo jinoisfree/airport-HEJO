@@ -10,8 +10,8 @@ struct AttentionTarget: Equatable {
 
 /// '내 답 필요' 버튼의 이동 규칙. 목록 창 없이 답이 필요한 주제로 차례로 이동하고 끝에서 처음으로 돌아온다.
 enum AttentionNavigator {
-    /// 이동 대상. 순서·개수는 `PendingBoard.topicIDsNeedingAnswer`와 같다(대기 항목의 주제들 다음에 카드 대기 주제들).
-    /// 프로젝트는 대기 항목의 것을, 카드 대기뿐인 주제는 `CardTopic.projectID`를 쓴다.
+    /// 이동 대상. 순서·개수는 `PendingBoard.topicIDsNeedingAnswer`와 같다(대기 항목의 답할 주제들 다음에 카드 대기 주제들).
+    /// 헤드가 넘긴 일의 대기는 직원 주제가 아니라 원래 주제와 그 프로젝트가 대상이다. 카드 대기뿐인 주제는 `CardTopic.projectID`를 쓴다.
     static func targets(from board: PendingBoard) -> [AttentionTarget] {
         board.topicIDsNeedingAnswer.compactMap { topicID in
             board.projectID(forTopic: topicID).map { AttentionTarget(projectID: $0, topicID: topicID) }

@@ -16,6 +16,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: (any StatusItemControlling)?
     /// 메뉴 막대에 보인 통화 상태(음소거 여부, 통화가 아니면 `nil`). 같으면 다시 그리지 않아 열린 메뉴의 항목이 바뀌지 않는다.
     private var shownCall: Bool?
+    /// 연결되기 전에 누른 알림의 주제.
+    private var pressedTopicID: String?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // 표준 편집 단축키(⌘C·⌘V 등)를 글 입력 칸에 전달할 주 메뉴. 메뉴 막대에는 보이지 않는다.
@@ -103,11 +105,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.onOpenSettings = { [weak model] tab in
             model?.navigation.openSettings(SettingsTab(rawValue: tab) ?? .agents)
         }
-        // 연결된 서버의 이벤트를 알림 정책으로 보낸다(허락·질문·완료·실패).
-        model.onEvent = { [weak context] event in
-            guard let dispatcher = context?.notificationDispatcher else { return }
-            Task { await dispatcher.handle(event) }
-        }
+        connectNotifications(environment.services.notifications, dispatcher: context.notificationDispatcher)
         updater.attach(terminal: terminal, pet: pet, settingsVisible: { [weak terminal] in
             guard let terminal else { return false }
             return terminal.model.presentation.mode == .full && terminal.model.navigation.settingsVisible(terminalVisible: terminal.isVisible)
@@ -122,6 +120,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func attachForTesting(terminal: TerminalWindowController, pet: PetController?) {
         self.terminal = terminal
         self.pet = pet
+    }
+
+    /// 연결된 서버의 이벤트를 알림 정책으로 보내고(허락·질문·완료·실패), 시스템 알림을 누르면 터미널에서 그 주제를 연다.
+    func connectNotifications(_ notifications: any NotificationControlling, dispatcher: NotificationDispatcher) {
+        guard let model = terminal?.model else { return }
+        model.onEvent = { [weak model, weak dispatcher] event in
+            let connection = model?.pluginClient?.connectionID
+            dispatcher?.connectionChanged(to: connection)
+            Task { [weak model, weak dispatcher] in
+                // 처리하기 전에 연결이 바뀌었으면 이전 연결의 이벤트다.
+                guard model?.pluginClient?.connectionID == connection else { return }
+                await dispatcher?.handle(event)
+            }
+        }
+        followConnection(of: model, dispatcher: dispatcher)
+        notifications.onSelect { [weak self] topicID in
+            guard let self, let terminal = self.terminal else { return }
+            if let pet = self.pet { pet.openTerminal() } else { terminal.show(makeKey: true) }
+            self.pressedTopicID = topicID
+            self.openPressedTopic(terminal.model)
+        }
+    }
+
+    /// 누른 알림의 주제를 연다. 알림을 눌러 앱이 켜졌거나 연결 중이면 연결된 뒤에 연다.
+    private func openPressedTopic(_ model: TerminalModel) {
+        guard model.phase.isConnected, let topicID = pressedTopicID else { return }
+        pressedTopicID = nil
+        Task { await model.openTopic(id: topicID) }
+    }
+
+    /// 연결이 끊기거나 로그인이 풀리면 다음 이벤트를 기다리지 않고 알림 쪽에 알린다.
+    private func followConnection(of model: TerminalModel, dispatcher: NotificationDispatcher) {
+        let connected = withObservationTracking {
+            model.phase.isConnected
+        } onChange: { [weak self, weak model, weak dispatcher] in
+            Task { @MainActor [weak self, weak model, weak dispatcher] in
+                guard let self, let model, let dispatcher else { return }
+                self.followConnection(of: model, dispatcher: dispatcher)
+            }
+        }
+        dispatcher.connectionChanged(to: connected ? model.pluginClient?.connectionID : nil)
+        openPressedTopic(model)
     }
 
     func applicationWillTerminate(_ notification: Notification) {

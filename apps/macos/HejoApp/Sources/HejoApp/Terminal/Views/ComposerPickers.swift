@@ -144,7 +144,7 @@ enum ComposerPickerRows {
 
     static func permissionHint(_ mode: PermissionMode) -> String {
         switch mode {
-        case .ask: return "명령·파일 쓰기마다 허락 요청"
+        case .ask: return "항상 허락한 것 말고는 허락 요청"
         case .acceptEdits: return "파일 수정은 자동, 명령은 허락"
         case .plan: return "계획만 세우고 실행 안 함"
         case .bypass: return "허락 없이 모두 실행"
