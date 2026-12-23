@@ -18,7 +18,7 @@ from typing import Any, AsyncIterator, NamedTuple
 from .constants import FOLLOW_UP_WATCH_HOURS
 from .gateway_frames import FrameTranslator
 from .hermes_gateway import SessionState
-from .ids import PREFIXES
+from .joined_turns import hejo_delivery, join
 from .runner import AutoTurn, HermesError, SessionRef, TurnEvent
 
 RECOVERY_SECONDS = 300.0  # 끊긴 뒤 이만큼 잇지 못하면 열린 자동 차례를 오류로 닫는다(감시의 가장 긴 대기 30초보다 넉넉히 길게)
@@ -37,10 +37,6 @@ def _by_id(rows: Any, key: str) -> dict[str, dict[str, Any]]:
 def pending_rows(source: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """`session.info`나 스냅숏의 대기 목록: 접수번호 → 행."""
     return _by_id(source.get("pending"), "admission_id")
-
-
-def hejo_delivery(value: Any) -> str | None:
-    return value if isinstance(value, str) and value.startswith(PREFIXES["delivery"]) else None
 
 
 class Finished(NamedTuple):
@@ -66,7 +62,9 @@ def finished_turns(snapshot: dict[str, Any]) -> list[Finished]:
             continue
         kind, key = row.get("display_kind"), row.get("message_id")
         if row.get("role") == "user" and isinstance(key, str) and key:  # 번호가 없으면 도는 차례에 끼워 넣은 글이다
-            delivery = hejo_delivery(meta.get("submission_id"))
+            joined = meta.get("submission_ids")  # 묶음 차례의 질문들. 임자는 마지막 HEJO 질문이다
+            asked = joined if isinstance(joined, list) else [meta.get("submission_id")]
+            delivery = next(filter(None, map(hejo_delivery, reversed(asked))), None)
             turns.append(Finished(key, delivery, delivery is None and bool(kind), last))
             last = delivery or last
         elif row.get("role") == "assistant" and turns and not str(row.get("content")).startswith(SUMMARIES):
@@ -277,7 +275,7 @@ class AutoTurns:
         """듣지 못한 구간을 맞춘다: 끝난 차례를 재생이나 대화 기록으로 넘기고, 스냅숏으로 지금 도는 차례와 열린 요청을 맞춘 뒤, 스냅숏보다
         새로운 이벤트를 흘린다. 스냅숏이 없으면 이 세션을 더 듣지 않는다."""
         held, s.held, snapshot, before = s.held or [], None, payload.get("snapshot") or {}, s.open
-        rows, epoch, last = pending_rows(snapshot), snapshot.get("replay_epoch"), snapshot.get("last_sequence") or 0
+        rows, epoch, last = _by_id(join(snapshot.get("pending"))[0], "admission_id"), snapshot.get("replay_epoch"), snapshot.get("last_sequence") or 0
         running = [admission for admission, row in rows.items() if row.get("status") == "started"]
         newer = [item for item in held if snapshot and item[0].get("replay_epoch") == epoch and (item[0].get("seq") or 0) > last]
         if payload.get("replayed") or not snapshot:
@@ -307,7 +305,7 @@ class AutoTurns:
         oldest = max(s.mark, time.time() - FOLLOW_UP_WATCH_HOURS * 3600)
         fresh = sorted((t for t in turns if t.at is not None and t.at > oldest), key=lambda t: t.at)
         if turn is not None and turn.admission not in running:
-            mine = next((t for t in fresh if t.key in (turn.admission, turn.input_id)), None)
+            mine = next((t for t in fresh if t.key in (turn.admission, turn.input_id) or (t.delivery and t.delivery == turn.input_id)), None)
             if mine is not None:
                 fresh.remove(mine)
                 if mine.status != "error":

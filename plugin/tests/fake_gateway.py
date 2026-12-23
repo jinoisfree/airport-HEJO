@@ -148,6 +148,7 @@ class Session:
     model: str = "model-example-1"
     messages: list[dict[str, Any]] = field(default_factory=list)
     admission: str = "adm"  # 지금(또는 마지막) 차례의 접수번호. `_emit`을 직접 부르는 시험은 이 기본값을 영수증에 쓴다
+    together: list[str] = field(default_factory=list)  # 그 차례에 묶인 접수번호 모두(맨 앞이 `admission`)
     card: dict[str, Any] = field(default_factory=dict)  # 그 차례의 `message.start`에 싣는 자동 차례 카드
     queue: list[tuple[str, list[Any], dict[str, Any]]] = field(default_factory=list)  # 기다리는 (접수번호, 각본, `message.start` 카드)
     pumping: bool = False
@@ -169,6 +170,7 @@ class FakeGateway:
         self.attach_count = 0
         self.expensive: set[str] = set()
         self.compress_noop = False
+        self.joins = False                         # v1.0.7처럼 줄 선 접수를 한 차례로 묶는다(거짓이면 하나씩 돌린다)
         self.profiles: dict[str, dict[str, Any]] = {"default": {"description": ""}, "mira": {"description": "디자이너"}}
         self.toolsets: dict[str, dict[str, bool]] = {"mira": {"terminal": True, "web": False}, "default": {"terminal": True, "web": False}}
         self.models: dict[str, tuple[str, str]] = {"mira": ("example-provider", "model-example-1")}
@@ -600,9 +602,18 @@ class FakeGateway:
             while session.queue and not session.held:
                 await asyncio.sleep(0.01)
                 if session.queue and not session.held:  # 기다리는 사이 취소됐거나 멈췄을 수 있다
-                    session.admission, steps, session.card = session.queue.pop(0)
-                    self._record(session, "user", **session.users[session.admission])
-                    session.rows[session.admission].update(status="started", execution_generation=session.generation + 1)
+                    taken = [session.queue.pop(0) for _ in range(len(session.queue) if self.joins else 1)]
+                    session.admission, steps, session.card = taken[0]
+                    session.together = [admission for admission, _, _ in taken]
+                    user = session.users[session.admission]
+                    asked = [item for item in taken if not session.rows[item[0]]["automation"]]
+                    if len(taken) > 1 and asked:  # 질문이 하나라도 있으면 사람이 시작한 차례다. 번호만 맨 앞 접수의 것이다
+                        ids = [session.rows[admission]["input_id"] for admission, _, _ in asked]
+                        steps, session.card = asked[-1][1], {}
+                        user = {"message_id": session.admission, "content": "[묶음]", "display_metadata": {"submission_id": ids[0], "submission_ids": ids}}
+                    self._record(session, "user", **user)
+                    for admission in session.together:
+                        session.rows[admission].update(status="started", execution_generation=session.generation + 1)
                     await self._turn(session, steps)
         finally:
             session.pumping = False
@@ -615,7 +626,8 @@ class FakeGateway:
         """차례의 끝: 답을 기록하고 접수를 목록에서 뺀 뒤 완료와 새 목록을 낸다."""
         session.running = False
         self._record(session, "assistant", content=payload["text"], finish_reason=finish_reason)
-        session.rows.pop(session.admission, None)
+        for admission in session.together:
+            session.rows.pop(admission, None)
         await self._emit(session, "message.complete", {**payload, "content": payload["text"]})
         await self._publish_pending(session)
 

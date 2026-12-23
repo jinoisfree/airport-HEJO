@@ -92,6 +92,18 @@ def waiting(raw, automation, after, before=float("inf")):
     return any(automation in e.get("queued", ()) and after < e["at"] < before for e in raw)
 
 
+def joined(raw):
+    """Hermes가 알림과 질문을 한 차례로 묶었으면(v1.0.7부터) 그 접수들. 이벤트에는 맨 앞 접수의 번호만 찍힌다."""
+    for event in raw:
+        together = {}
+        for key, automation, generation in event.get("started", ()):
+            together.setdefault(generation, {})[key] = automation
+        for rows in together.values():
+            if len(set(rows.values())) == 2:
+                return set(rows)
+    return set()
+
+
 def _own(rec, mark):
     return next((t for t in turns(rec["raw"]) if t["kind"] is None and t["start"] and t["done"] and mark in t["marks"]), None)
 
@@ -201,12 +213,15 @@ def judge_f5(rec):
 
 
 def judge_f7(rec):
-    own, auto = _own(rec, "HEJO_F7_FIRST"), _auto(rec, "HEJO_F7_AUTO")
+    own, auto, together = _own(rec, "HEJO_F7_FIRST"), _auto(rec, "HEJO_F7_AUTO"), joined(rec["raw"])
+    if together:  # 알림과 질문 2가 한 차례다. 답은 하나이고 질문 2의 것이다
+        if not own or not any(t["id"] in together and t["start"] and t["start"] >= own["done"] and t["secure"] for t in turns(rec["raw"])):
+            return False, UNMET + "질문 1 뒤의 묶인 차례에 보안 입력 도구의 tool.start가 없음"
     # 질문 1이 끝난 뒤에 시작한 자동 차례 동안 줄 선 질문은 질문 2뿐이다(질문 1의 옛 대기 상태는 그 전에만 있다)
-    if not own or not auto or auto["start"] < own["done"] or not waiting(rec["raw"], False, auto["start"], auto["done"]):
+    elif not own or not auto or auto["start"] < own["done"] or not waiting(rec["raw"], False, auto["start"], auto["done"]):
         return False, UNMET + "자동 차례가 도는 동안 질문 2가 Hermes 대기열에 없었음"
     # 이 세션에서 자동 차례 뒤에 도는 질문은 질문 2뿐이다
-    if not any(t["kind"] is None and t["start"] and t["start"] > auto["start"] and t["secure"] for t in turns(rec["raw"])):
+    elif not any(t["kind"] is None and t["start"] and t["start"] > auto["start"] and t["secure"] for t in turns(rec["raw"])):
         return False, UNMET + "질문 2의 접수로 찍힌 보안 입력 도구의 tool.start가 없음"
     first, second = rec["sent"]
     calls = rec["calls"]
@@ -219,7 +234,7 @@ def judge_f7(rec):
         linked = "보안 입력 연결 함수가 불릴 때 권한이 살아 있지 않음"
     second_answer = _answered(rec, second, "HEJO_F7_SECOND")
     return _verdict(linked, second_answer and f"질문 2: {second_answer}",
-                    _followed(rec, "HEJO_F7_AUTO", first), _count(rec, 2, 3))
+                    None if together else _followed(rec, "HEJO_F7_AUTO", first), _count(rec, 2, 2 if together else 3))
 
 
 def judge_f6(rec):
@@ -378,6 +393,8 @@ def trim(params, at):
         rows = [row for row in payload["pending"] if isinstance(row, dict)]
         event["queued"] = [bool(row.get("automation")) for row in rows if row.get("status") == "queued"]
         event["automation"] = [row.get("admission_id") for row in rows if row.get("automation") and row.get("admission_id")]
+        event["started"] = [(row.get("admission_id"), bool(row.get("automation")), row.get("execution_generation"))
+                            for row in rows if row.get("status") == "started" and not row.get("steering")]
     return event
 
 
@@ -811,17 +828,21 @@ class Probe:
                     self.ask(rec, "f7b")
             released = time.monotonic()
             self.go("f7-turn")
-            if len(rec["sent"]) == 2 and self.held("f7-auto"):
+            # 질문 2가 자동 차례의 시작보다 먼저 줄을 서면 Hermes가 둘을 한 차례로 묶는다(v1.0.7부터). 그때는 멈춰 둔 자동 차례가 없다.
+            apart = self.args.signals / "f7-auto.held"
+            if len(rec["sent"]) == 2 and self.raw(rec, lambda raw: apart.exists() or joined(raw), TURN_SECONDS) and apart.exists():
                 self.raw(rec, lambda raw: waiting(raw, False, released), SHOW_SECONDS)
             self.go("f7-auto")
-            self.auto_done(rec, "HEJO_F7_AUTO")
+            if not joined(rec["observer"].raw(rec["session"])):
+                self.auto_done(rec, "HEJO_F7_AUTO")
             for delivery in rec["sent"][1:]:
                 self.closed(rec, delivery)
         finally:
             runner.secure_input_listener = original
         ways = set(re.findall(r" scenario=follow_f7b_(direct|bridged|hidden) ", self.args.model_log.read_text(encoding="utf-8")))
         shown = {"direct": "직접 보임", "bridged": "tool_call 대행", "hidden": "보이지 않음"}
-        rec["note"] = f"보안 입력 툴셋 {toolset}, 부른 방식 " + (",".join(shown[way] for way in sorted(ways)) or "부르지 않음")
+        rec["note"] = (f"보안 입력 툴셋 {toolset}, 부른 방식 " + (",".join(shown[way] for way in sorted(ways)) or "부르지 않음")
+                       + ", 알림과 질문 2 " + ("한 차례로 묶임" if joined(rec["observer"].raw(rec["session"])) else "따로"))
         return rec
 
     def f6(self):

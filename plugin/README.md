@@ -22,6 +22,7 @@ plugin/                       ← 설치 때 이 폴더 전체를 $HERMES_HOME/p
     api.py                    공개 라우터(경로 표 43행). 오류는 {"error": {code, message, details?}} 한 모양
     service.py                업무 규칙(프로젝트·주제·메시지·대기·설정·모델·컨텍스트·고용·요약)
     engine.py                 전달 실행기: 직원마다 (주제, 직원) 세션에서 한 턴, 두 직원은 동시에, 이벤트 방출
+    joined_turns.py           Hermes가 한 차례로 묶은 알림과 질문의 접수번호를 임자 하나로 맞추기(연결 계층이 이벤트를 나눠 주기 전)
     follow_up.py auto_turns.py 답이 끝난 뒤 Hermes가 스스로 이어 간 차례: 침묵 판정·마지막 글 / 듣기와 놓친 답 찾기
     artifacts/                아티팩트: 답의 울타리 해석, 파일 사본, 저장·판·묶음·요청 상태(`repo.py`만 DB에 닿는다), 경로
     voice_guide.py            헤드 음성 전달의 요청 검사와 맥락 블록

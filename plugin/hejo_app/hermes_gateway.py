@@ -15,6 +15,7 @@
   접수된 것 없음). 세션에 묶이지 않은 요청은 보내지 못했거나 재시작 거절을 받았으면 새 연결로 한 번만 다시 보낸다.
 - 새로 열기에 실패하면 상태로 남기지 않고 다음 호출이 다시 시도한다. 다만 같은 프로필에서 그 시도를 기다리던 호출들은 그 실패를
   그대로 받는다(동시에 몰린 호출이 attach를 줄줄이 다시 부르지 않게).
+- 묶음 차례의 접수번호는 이벤트를 나눠 주기 전에 맞춘다(`joined_turns.py`).
 - 세션의 이벤트는 턴의 수신 콜백(`sinks`)보다 먼저 `GatewayPool.on_event`에 한 번씩 간다(자동 차례를 듣는 곳, 계약 2절). 턴이 없는
   세션도 최근 `FOLLOW_UP_WATCH_HOURS`시간 안에 썼으면 프로필마다 하나인 감시 작업이 끊긴 연결을 다시 열어 놓친 이벤트를 이어 받는다.
   턴이 듣고 있는 세션의 복구는 `run_turn`이 한다. 세션의 수신 위치는 연결이 바뀌어도 pool이 들고 있고, 복구는 세션마다 하나씩만 한다.
@@ -38,6 +39,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .constants import FOLLOW_UP_WATCH_HOURS
+from .joined_turns import JoinedTurns
 from .runner import HermesError, HermesUnavailable, HermesUnsupported
 
 GATEWAY_PROTOCOL = "hermes-gateway-v1"
@@ -279,12 +281,13 @@ class SessionState:
     missed: dict[str, Any] | None = field(default=None, repr=False, compare=False)  # 듣는 턴이 아직 못 본, 빈틈을 맞춘 스냅숏(다른 호출이 받았어도 `recover()`가 준다)
     resumed_unseen: bool = False  # 턴이 아닌 호출이 다시 구독해, 다음 턴이 새 스냅숏(토큰 시작값·도구 진행 모드)을 아직 못 봤다
     gate: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False, compare=False)  # 구독·복구는 세션마다 하나씩
+    joined: JoinedTurns = field(default_factory=JoinedTurns, repr=False, compare=False)  # 묶음 차례의 접수번호를 임자의 것으로 맞춘다
 
     def successor(self) -> "SessionState":
         """다른 연결로 옮길 때 수신 위치만 잇는 새 상태. 옛 연결의 상태를 쥔 쪽(금고 등)은 계속 끊긴 것으로 본다."""
         return SessionState(self.effective_id, replay_epoch=self.replay_epoch, last_seq=self.last_seq, revision=self.revision,
                             generation=self.generation, stored_id=self.stored_id, lost=self.lost,
-                            needs_snapshot=self.needs_snapshot, gate=self.gate)
+                            needs_snapshot=self.needs_snapshot, gate=self.gate, joined=self.joined)
 
     def set_generation(self, generation: int) -> None:
         # 직원 결과의 마지막 세대 확인·로컬 송신과 순서를 정한다.
@@ -398,6 +401,8 @@ class Connection:
         if gen is not None:
             state.set_generation(gen)
         self._by_effective[effective] = state
+        if isinstance(snapshot.get("pending"), list) and (seq is None or seq == state.last_seq):  # 그새 새 이벤트를 받았으면 그 목록이 더 새것이다
+            self._deliver(state, state.joined.catch_up(snapshot["pending"]))
         return state
 
     def note_fence(self, stored_id: str, result: Any) -> None:
@@ -432,9 +437,13 @@ class Connection:
             state.set_generation(gen)
         if params.get("type") == "session.info" and _int(payload.get("revision")) is not None:
             state.revision = payload["revision"]
-        self._tell(state, params)
-        for sink in list(state.sinks):
-            sink(params)
+        self._deliver(state, state.joined.accept(params))
+
+    def _deliver(self, state: SessionState, ready: list[dict[str, Any]]) -> None:
+        for event in ready:
+            self._tell(state, event)
+            for sink in list(state.sinks):
+                sink(event)
 
     def _tell(self, state: SessionState, params: dict[str, Any]) -> None:
         if self.pool is not None:

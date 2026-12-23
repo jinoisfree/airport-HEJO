@@ -160,6 +160,44 @@ class JudgeTests(unittest.TestCase):
         self.fails("F7", lambda rec: rec["messages"].pop(3), "답이 뜨지 않음")
         self.fails("F7", lambda rec: rec["deliveries"]["d3"].update(follow_up_of=None), "후속 전달에 있지 않음")
 
+    def test_secure_input_in_a_joined_turn(self):
+        """Hermes가 알림과 질문 2를 한 차례로 묶은 기록(v1.0.7). 이벤트에는 알림의 번호만 찍힌다."""
+        good = {**record([start(1, "a"), tool(2, "a"), complete(3, "a", "HEJO_F7_FIRST"), start(4, "b"),
+                          {"at": 4, "type": "session.info", "admission_id": "b", "queued": [], "automation": ["b"],
+                           "started": [("b", True, 2), ("c", False, 2)]},
+                          dict(tool(5, "b"), secure=True), complete(8, "b", "HEJO_F7_SECOND")],
+                         2, [("d1", "HEJO_F7_FIRST"), ("d2", "HEJO_F7_SECOND")],
+                         {"d1": row(0, 3.1), "d2": row(3.2, 8.1)}, ["d1", "d2"]),
+                "calls": [{"delivery": "d2", "live": True}]}
+        self.assertEqual(follow.judge_f7(good), (True, ""))
+
+        def fails(change, reason):
+            rec = copy.deepcopy(good)
+            change(rec)
+            ok, why = follow.judge_f7(rec)
+            self.assertFalse(ok)
+            self.assertIn(reason, why)
+            self.assertEqual(reason == follow.UNMET, why.startswith(follow.UNMET), why)
+
+        fails(lambda rec: rec["raw"][5].update(secure=False), follow.UNMET)
+        fails(lambda rec: rec["raw"][3].update(at=2.5), follow.UNMET)  # 질문 1이 끝나기 전에 시작한 차례
+        fails(lambda rec: rec["raw"][4].update(started=[("b", True, 2), ("c", False, 3)]), follow.UNMET)  # 묶이지 않았다
+        # 묶음을 모르는 플러그인: 질문 2가 끝나지 않고 연결 함수도 불리지 않는다
+        fails(lambda rec: rec["deliveries"]["d2"].update(state="running", closed=None), "질문 2: 전달이 running")
+        fails(lambda rec: rec["calls"].clear(), "0회 불림")
+        fails(lambda rec: rec["calls"][0].update(live=False), "권한이 살아 있지 않음")
+
+        def twice(rec):  # 알림의 답이 따로 한 번 더 떴다
+            rec["deliveries"]["d3"] = row(4, 8, "d1")
+            rec["messages"].append(dict(rec["messages"][-1], id="again", delivery="d3"))
+
+        fails(twice, "메시지 수가 다름")
+
+    def test_joined_needs_a_notice_and_a_question_of_one_turn(self):
+        for rows in ([("a", True, 1), ("b", True, 1)], [("a", False, 1), ("b", False, 1)], [("a", True, 1), ("b", False, 2)], []):
+            self.assertEqual(follow.joined([{"started": rows}, {}]), set())
+        self.assertEqual(follow.joined([{}, {"started": [("a", False, 1), ("n", True, 1), ("x", True, 2)]}]), {"a", "n"})
+
     def lose(self, *keys):
         """그 전달들이 화면과 DB에 생기지 않은 기록(옛 플러그인)."""
         def change(rec):
@@ -277,8 +315,9 @@ class ObservationTests(unittest.TestCase):
         self.assertEqual((cancelled["admission_id"], cancelled["outcome"], cancelled["empty"]), ("adm", "cancelled", True))
         info = follow.trim({"type": "session.info", "payload": {"pending": [
             {"status": "queued", "automation": True, "admission_id": "x", "text": "비밀"},
-            {"status": "started", "automation": False, "admission_id": "y"}]}}, 1.0)
-        self.assertEqual((info["queued"], info["automation"]), ([True], ["x"]))
+            {"status": "started", "automation": False, "admission_id": "z", "execution_generation": 2, "steering": True},
+            {"status": "started", "automation": False, "admission_id": "y", "execution_generation": 2, "text": "비밀"}]}}, 1.0)
+        self.assertEqual((info["queued"], info["automation"], info["started"]), ([True], ["x"], [("y", False, 2)]))
         self.assertNotIn("비밀", repr(info))
 
     def test_trim_marks_secure_tool_without_arguments(self):
