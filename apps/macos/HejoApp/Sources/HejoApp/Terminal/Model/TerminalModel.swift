@@ -1006,7 +1006,7 @@ final class TerminalModel {
         financeFocus = nil
         guard isFinanceSelected else { return }
         let target = generalReturn
-        if let id = target.projectID, projects.items.contains(where: { $0.id == id }) {
+        if let id = target.projectID, id == headProject?.id || projects.items.contains(where: { $0.id == id }) {  // 관제실은 목록에 없다
             selectProject(id, topic: target.topicID)
         } else if let first = projects.items.first(where: { !$0.kind.isBuiltIn }) {
             selectProject(first.id)
@@ -1174,11 +1174,14 @@ final class TerminalModel {
     /// 고른 대화를 채팅에서 연다. 스킬에서 쓰던 글을 묻는 동안에는 옮기지 않고 거짓을 돌려준다. 버리기를 고르면 그때 옮긴다.
     @discardableResult
     func openInChat(_ select: @escaping @MainActor (TerminalModel) -> Void) -> Bool {
+        let before = artifactReturn
         artifactReturn = nil  // 갈 대화가 정해졌으므로 아티팩트에 들어오기 전 대화를 다시 읽지 않는다
         navigation.leave { [weak self] in
             guard let self else { return }
             navigation.showChat()
             select(self)
+            // 금융 대화로 갔으면 금융을 나갈 때 돌아갈 곳은 결과물의 대화가 아니라 아티팩트에 들어오기 전 대화다.
+            if let before { (generalReturn.projectID, generalReturn.topicID) = before }
         }
         return navigation.screen == .chat
     }

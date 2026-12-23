@@ -333,11 +333,14 @@ struct VoiceCallTurnTests {
 
     // MARK: 알림 억제
 
-    @Test("통화 중인 음성 주제의 완료·이륙만 뺀다")
+    @Test("통화 중인 음성 주제의 완료·이륙만 빼고, 소리로 읽지 않는 후속 답은 알린다")
     func quiets() async {
         let finished = VoiceBench.completed("MARK-m", delivery: "MARK-d", text: "끝")
         let takeoff = VoiceBench.updated(VoiceBench.topic("MARK-topic-1"), takeoff: true)
+        var late = VoiceBench.reply("MARK-late", delivery: "MARK-auto", text: "백그라운드 작업이 끝났어요", state: .completed)
+        late.followUp = true  // 통화가 맡은 턴이 아니라 소리로 읽지 않는다
         let kept: [HejoEvent] = [
+            .messageCompleted(.init(topicID: "MARK-topic-1", message: late, delivery: VoiceBench.delivery("MARK-auto", state: .done, reply: "MARK-late"))),
             VoiceBench.completed("MARK-m", delivery: "MARK-d", text: "", state: .failed),
             VoiceBench.completed("MARK-m", delivery: "MARK-d", text: "끝", topic: "MARK-elsewhere"),
             VoiceBench.updated(VoiceBench.topic("MARK-elsewhere"), takeoff: true),

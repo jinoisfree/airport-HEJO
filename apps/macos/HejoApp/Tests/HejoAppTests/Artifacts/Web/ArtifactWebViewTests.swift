@@ -63,7 +63,7 @@ private final class PageRig {
     }
 }
 
-@Suite("아티팩트 웹페이지 보기")
+@Suite("아티팩트 웹페이지 보기", .oneWindow)
 @MainActor
 struct ArtifactWebViewTests {
     @Test func 규칙을_만들지_못하면_웹_보기_없이_코드만_보인다() async throws {

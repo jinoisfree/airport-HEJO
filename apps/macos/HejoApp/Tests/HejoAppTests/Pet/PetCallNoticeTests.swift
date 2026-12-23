@@ -160,6 +160,18 @@ private func call(_ phase: VoicePhase = .listening, topic: String? = "voice", mu
         #expect(step(&engine, reply("m4"), call: nil, now: 5).id == "m4")
     }
 
+    // 규칙: 통화가 읽어 주지 않는 후속 답은 음성 주제여도 다른 답장처럼 정해진 시간만 보이고 통화로 돌아온다.
+    @Test func followUpRepliesInTheVoiceTopicAreShown() {
+        var engine = PetNoticeEngine()
+        _ = step(&engine, PetFixtures.snapshot(last: PetFixtures.message("m1", topic: "voice")), call: call())
+        var late = PetFixtures.message("m2", topic: "voice")
+        late.followUp = true
+        let snapshot = PetFixtures.snapshot(last: late)
+        #expect(step(&engine, snapshot, call: call(), now: 1).id == "m2")
+        #expect(step(&engine, snapshot, call: call(), now: 5).id == "m2")
+        #expect(step(&engine, snapshot, call: call(), now: 9).kind == .call)
+    }
+
     // 규칙: 다른 주제의 답장·이륙·완료 알림은 정해진 시간만 먼저 보이고(통화 줄과 함께) 통화로 돌아온다.
     @Test func otherTopicNoticesShowFirstThenTheCallReturns() {
         var engine = PetNoticeEngine()

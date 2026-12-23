@@ -258,7 +258,8 @@ extension ComposerView {
 
     private func inputField(_ bindings: ComposerBindings) -> ComposerTextView {
         ComposerTextView(
-            text: bindings.text.wrappedValue, isEditable: !topic.archived, keyContext: keyContext, preferences: model.chatPreferences, caretRequest: caretRequest,
+            text: bindings.text.wrappedValue, owner: topic.id, isEditable: !topic.archived, keyContext: keyContext, preferences: model.chatPreferences,
+            caretRequest: caretRequest,
             onTextChange: { text, newCaret in
                 caret = newCaret
                 dismissedMentionStart = nil

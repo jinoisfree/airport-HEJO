@@ -147,6 +147,41 @@ struct ScreenSwitchTests {
         scene.open(.chat)
         #expect(model.selectedTopicID == "topic_a")
     }
+
+    private func financeScene() async -> SwitchScene {
+        await SwitchScene {
+            ArtifactRoutes.install($0)
+            FinanceScene.install($0)
+        }
+    }
+
+    @Test("관제실에서 금융에 들어갔다 나오면 관제실로 돌아온다")
+    func leavingFinanceReturnsToTheControlRoom() async {
+        let scene = await financeScene()
+        defer { scene.close() }
+        let model = scene.model
+        #expect(await model.enterHead())
+        #expect(await waitUntil { model.selectedTopicID == ControlRoomScene.topicID })
+        #expect(await model.enterFinance(projectID: FinanceScene.projectID))
+        #expect(model.isFinanceSelected)
+        model.leaveFinance()
+        #expect(model.selectedProjectID == ControlRoomScene.projectID && model.selectedTopicID == ControlRoomScene.topicID)
+    }
+
+    @Test("아티팩트에서 금융 주제로 갔다 나오면 결과물의 대화가 아니라 들어오기 전 대화로 돌아간다")
+    func leavingFinanceReachedFromArtifactsRestoresTheConversation() async {
+        let scene = await financeScene()
+        defer { scene.close() }
+        let model = scene.model
+        model.selectTopic("topic_b")
+        model.openArtifacts()
+        await model.artifacts.open("doc", version: nil)
+        #expect(model.selectedTopicID == "topic_a")
+        #expect(model.openInChat { $0.selectProject(FinanceScene.projectID, topic: FinanceScene.topicID) })
+        #expect(await waitUntil { model.isFinanceSelected })
+        model.leaveFinance()
+        #expect(model.selectedProjectID == "proj_a" && model.selectedTopicID == "topic_b")
+    }
 }
 
 @MainActor

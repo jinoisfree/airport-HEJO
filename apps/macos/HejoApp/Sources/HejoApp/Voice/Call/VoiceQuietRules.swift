@@ -2,11 +2,11 @@
 import HejoCore
 
 enum VoiceQuietRules {
-    /// 통화 중인 음성 주제의 완료·이륙만 뺀다. 허락·질문·실패와 다른 주제의 일은 그대로 알린다.
+    /// 통화 중인 음성 주제의 완료·이륙만 뺀다. 허락·질문·실패, 소리로 읽지 않는 후속 답과 다른 주제의 일은 그대로 알린다.
     static func quiets(_ event: HejoEvent, inCall: Bool, topicID: String?) -> Bool {
         guard inCall, let topicID, event.voiceTopicID == topicID else { return false }
         switch event {
-        case .messageCompleted(let data): return data.message.state != .failed
+        case .messageCompleted(let data): return data.message.state != .failed && !data.message.followUp
         case .topicUpdated(let data): return data.topic.status == .departed
         default: return false
         }

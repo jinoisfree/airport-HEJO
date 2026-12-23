@@ -415,7 +415,7 @@ struct AttachmentPhotoStoreTests {
 
 // MARK: 말풍선(A5~A9)
 
-@MainActor @Suite("말풍선의 보낸 사진(A5~A9)", .serialized)
+@MainActor @Suite("말풍선의 보낸 사진(A5~A9)", .serialized, .oneWindow)
 struct ChatSentPhotoViewTests {
     @Test("검색 결과 JPEG는 늦게 도착해도 같은 답 아래에서 한 번만 읽고 좁은 폭에 맞춰 확대·닫는다")
     func searchPhoto() async throws {

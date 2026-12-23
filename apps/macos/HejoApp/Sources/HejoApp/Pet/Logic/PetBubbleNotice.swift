@@ -201,10 +201,10 @@ struct PetNoticeEngine {
         var fresh = false
         let names = snapshot.names
         // 터미널이 열려 있으면 바로 보고 있으므로 새 알림을 만들지 않는다.
-        // 통화 중인 음성 주제의 답은 소리로 듣는다. 기준선은 그대로 옮겨 끊은 뒤에도 다시 알리지 않는다.
+        // 통화 중인 음성 주제의 답은 소리로 듣는다(후속 답은 읽지 않으므로 알린다). 기준선은 그대로 옮겨 끊은 뒤에도 다시 알리지 않는다.
         let voiceTopic = snapshot.call?.topicID
         let candidate = Self.newestReply(snapshot, baseline: &baseline, initialized: initialized)
-            .flatMap { $0.topicID == voiceTopic ? nil : $0 }
+            .flatMap { $0.topicID == voiceTopic && !$0.followUp ? nil : $0 }
         let takeoffIsNew = initialized && snapshot.takeoff != nil && snapshot.takeoff?.id != seenTakeoff
         initialized = true
         seenTakeoff = snapshot.takeoff?.id ?? seenTakeoff
@@ -219,7 +219,8 @@ struct PetNoticeEngine {
             }
         }
         if terminalOpen || paused { current = nil }
-        if let voiceTopic, current?.topicID == voiceTopic { current = nil }
+        let unheard = snapshot.lastMessage.flatMap { $0.followUp ? $0.id : nil }
+        if let voiceTopic, current?.topicID == voiceTopic, current?.id != unheard { current = nil }
         if let shown = current, shown.expired(at: now) || shown.id.map({ dismissed.contains($0) }) == true {
             current = nil
         }

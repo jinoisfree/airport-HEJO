@@ -62,6 +62,8 @@ struct PetSnapshot: Equatable {
         var state: MessageState
         /// 고객 카드가 붙은 메시지(조용한 답 판정에서 빠진다).
         var hasCard = false
+        /// 백그라운드 작업 뒤에 온 답. 통화가 소리로 읽지 않는다.
+        var followUp = false
     }
     struct Takeoff: Equatable {
         var id: Int

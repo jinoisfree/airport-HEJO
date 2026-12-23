@@ -6,7 +6,7 @@ import Testing
 @testable import HejoApp
 
 @MainActor
-@Suite("실제 터미널 패널의 라이트 화면")
+@Suite("실제 터미널 패널의 라이트 화면", .oneWindow)
 struct LightAppearanceTests {
     @Test func accessibleButtonsAndActionsOnTheSameVisiblePanel() async throws {
         if !NSApplication.shared.isRunning { NSApplication.shared.finishLaunching() }

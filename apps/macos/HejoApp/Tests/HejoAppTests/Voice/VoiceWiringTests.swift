@@ -82,7 +82,7 @@ struct VoiceWiringTests {
             }
         }
 
-        private func updated(_ id: String, project: String, status: String) -> String {
+        func updated(_ id: String, project: String, status: String) -> String {
             let previous = status == "DEPARTED" ? "BOARDING" : "DEPARTED"
             return #"{"topic":\#(Fixture.topic(id, project: project, title: "제목", no: 9, status: status)),"previous_status":"\#(previous)","reason":"status","takeoff":\#(status == "DEPARTED")}"#
         }
@@ -166,9 +166,14 @@ struct VoiceWiringTests {
         })
         #expect(await waitUntil { scene.model.head != nil })
         #expect(scene.call.phase == .listening && scene.engine.micOpen)
-        // 새 연결의 이벤트가 이 통화에 닿는다.
+        // 새 연결의 이벤트가 이 통화에 닿는다. 열린 허락은 서버의 주제에도 보인다: 다시 연결한 통화가 늦게 읽어도 지우지 않는다.
+        scene.server.plugin("GET", "/topics/\(Self.voiceTopic)", .ok(
+            Scene.topic().replacingOccurrences(of: #""pending_count":0"#, with: #""pending_count":1"#)))
         scene.server.emit("approval.requested", id: "a2", data: Self.approval("pnd_w"))
         #expect(await waitUntil { scene.call.phase == .asking })
+        scene.server.plugin("GET", "/topics/\(Self.voiceTopic)", .ok(Scene.topic()))
+        scene.server.emit("topic.updated", id: "a3", data: scene.updated(Self.voiceTopic, project: Self.space, status: "BOARDING"))
+        #expect(await waitUntil { scene.call.phase == .listening })
     }
 
     @Test("터미널을 닫으면 설정을 따르고, 앱을 끝내면 언제나 마이크를 놓는다")

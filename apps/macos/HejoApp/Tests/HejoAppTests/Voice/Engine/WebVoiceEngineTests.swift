@@ -7,7 +7,7 @@ import Testing
 import WebKit
 @testable import HejoApp
 
-@Suite("통화 엔진(실제 웹 보기)", .serialized) @MainActor
+@Suite("통화 엔진(실제 웹 보기)", .serialized, .oneWindow) @MainActor
 struct WebVoiceEngineTests {
     /// 켜진 화면이 있고 잠겨 있지 않은가.
     nonisolated static let hasScreen = CGDisplayIsActive(CGMainDisplayID()) != 0

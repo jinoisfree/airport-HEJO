@@ -10,6 +10,7 @@ import Testing
 @MainActor @Observable
 private final class ComposerUndoText {
     var value = ""
+    var owner = "topic_a"
 }
 
 private struct ComposerUndoHost: View {
@@ -17,7 +18,7 @@ private struct ComposerUndoHost: View {
 
     var body: some View {
         ComposerTextView(
-            text: text.value, isEditable: true, keyContext: ComposerKeyContext(), caretRequest: CaretRequest(),
+            text: text.value, owner: text.owner, isEditable: true, keyContext: ComposerKeyContext(), caretRequest: CaretRequest(),
             onTextChange: { value, _ in text.value = value }, onCaretChange: { _ in }, onKeyAction: { _ in })
             .frame(width: 360, height: 80)
     }
@@ -93,5 +94,19 @@ private final class ComposerUndoRig {
         rig.undo()
         #expect(rig.composer.string == "")
         #expect(rig.text.value == "")
+    }
+
+    // 두 주제의 글이 모두 비어 있으면 글이 바뀌지 않아도 앞 주제의 기록을 비워야 한다.
+    @Test func undoNeverBringsBackAnotherTopicsText() {
+        let rig = ComposerUndoRig()
+        defer { rig.close() }
+        rig.type("앞 주제의 글")
+        rig.composer.selectAll(nil)
+        rig.type("")
+        #expect(rig.text.value == "")
+        rig.text.owner = "topic_b"
+        rig.spin()
+        rig.undo()
+        #expect(rig.composer.string == "" && rig.text.value == "")
     }
 }

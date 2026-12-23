@@ -14,6 +14,8 @@ struct CaretRequest: Equatable {
 /// 이 뷰는 키를 그 규칙에 넘기기만 한다.
 struct ComposerTextView: NSViewRepresentable {
     var text: String
+    /// 글의 임자(주제). 한 칸이 여러 주제를 번갈아 보일 때 준다. 바뀌면 앞 주제의 되돌리기 기록을 비운다.
+    var owner: String?
     var isEditable: Bool
     var keyContext: ComposerKeyContext
     /// nil이면 채팅 설정과 단축키 없이 기본 전송·줄바꿈·정지만 사용한다.
@@ -92,6 +94,10 @@ struct ComposerTextView: NSViewRepresentable {
             textView.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
             textView.scrollRangeToVisible(textView.selectedRange())
         }
+        if context.coordinator.owner != owner {  // 두 주제의 글이 같으면(둘 다 비었으면) 위에서 비우지 않는다
+            context.coordinator.owner = owner
+            context.coordinator.undo.removeAllActions()
+        }
         if context.coordinator.appliedCaretID != caretRequest.id {
             context.coordinator.appliedCaretID = caretRequest.id
             let length = (textView.string as NSString).length
@@ -139,6 +145,7 @@ struct ComposerTextView: NSViewRepresentable {
         var parent: ComposerTextView?
         weak var textView: ComposerNSTextView?
         var appliedCaretID = 0
+        var owner: String?
         /// 마지막으로 잰 높이.
         var height: CGFloat?
         /// 이 칸만의 되돌리기 기록(창의 것을 함께 쓰면 비울 때 다른 칸의 기록까지 지워진다).
