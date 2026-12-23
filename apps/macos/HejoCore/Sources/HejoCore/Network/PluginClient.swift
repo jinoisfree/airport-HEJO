@@ -361,11 +361,17 @@ public struct PluginClient: Sendable {
     }
 
     /// 허락 응답. 이미 응답된 요청이면 `.conflict(.alreadyResolved, _)`.
-    public func respond(pendingID: String, choice: ApprovalChoice) async throws -> PendingResolution {
-        struct Body: Encodable { let choice: ApprovalChoice }
+    /// `scope: .agent`는 `agentGrant`가 있는 허락에 `.allowAlwaysTopic`과 함께만 보낸다(아니면 `.invalidRequest`). `nil`이면 키가 없다.
+    public func respond(
+        pendingID: String, choice: ApprovalChoice, scope: ApprovalScope? = nil
+    ) async throws -> PendingResolution {
+        struct Body: Encodable {
+            let choice: ApprovalChoice
+            let scope: ApprovalScope?
+        }
         return try await core.sendJSON(
             PendingResolution.self, method: "POST", path: "/pending/\(pathSegment(pendingID))/respond",
-            body: Body(choice: choice))
+            body: Body(choice: choice, scope: scope))
     }
 
     /// 질문 응답. 모든 `qid`가 있어야 하며 값이 `nil`이면 건너뜀.
@@ -457,6 +463,18 @@ public struct PluginClient: Sendable {
         return try await core.sendJSON(
             AgentConfig.self, method: "PUT", path: "/agents/\(pathSegment(profile))/config",
             body: Body(update: update, confirm: confirm))
+    }
+
+    /// 직원 단위 허용 목록(`GET /agents/{profile}/grants`, 최근 것부터). 없는 프로필은 `.notFound(.profile, _)`.
+    public func agentGrants(profile: String) async throws -> AgentGrantList {
+        try await core.getJSON(AgentGrantList.self, path: "/agents/\(pathSegment(profile))/grants")
+    }
+
+    /// 직원 단위 허용 취소(`DELETE /agents/{profile}/grants/{grant_id}`, 멱등). 남은 목록을 돌려준다.
+    public func deleteAgentGrant(profile: String, id: String) async throws -> AgentGrantList {
+        try await core.sendJSON(
+            AgentGrantList.self, method: "DELETE",
+            path: "/agents/\(pathSegment(profile))/grants/\(pathSegment(id))")
     }
 
     /// 도구 묶음 켜기·끄기(`PUT /agents/{profile}/toolsets/{name}`). Hermes 목록에 없는 이름은 `.invalidValue`(`details["field"] == "name"`).

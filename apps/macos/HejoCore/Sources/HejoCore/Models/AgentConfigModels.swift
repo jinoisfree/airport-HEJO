@@ -48,13 +48,21 @@ public enum ApprovalMode: String, Sendable, Codable, Equatable, Hashable, CaseIt
 }
 
 /// 승인 설정: 모드와 응답 대기 시간(초).
+/// `questionTimeout`은 직원이 질문의 답을 기다리는 시간(초, `0`은 제한 없음)이다. 옛 서버는 키를 보내지 않아 `nil`이고, 그러면 UI는 그 설정을 숨긴다.
 public struct ApprovalConfig: Sendable, Codable, Equatable, Hashable {
     public var mode: ApprovalMode
     public var timeout: Int
+    public var questionTimeout: Int?
 
-    public init(mode: ApprovalMode, timeout: Int) {
+    public init(mode: ApprovalMode, timeout: Int, questionTimeout: Int? = nil) {
         self.mode = mode
         self.timeout = timeout
+        self.questionTimeout = questionTimeout
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case mode, timeout
+        case questionTimeout = "question_timeout"
     }
 }
 
@@ -124,10 +132,17 @@ public struct AgentConfig: Sendable, Codable, Equatable {
 public struct ApprovalUpdate: Sendable, Equatable, Encodable {
     public var mode: ApprovalMode?
     public var timeout: Int?
+    public var questionTimeout: Int?
 
-    public init(mode: ApprovalMode? = nil, timeout: Int? = nil) {
+    public init(mode: ApprovalMode? = nil, timeout: Int? = nil, questionTimeout: Int? = nil) {
         self.mode = mode
         self.timeout = timeout
+        self.questionTimeout = questionTimeout
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case mode, timeout
+        case questionTimeout = "question_timeout"
     }
 }
 
@@ -141,7 +156,7 @@ public struct ApprovalUpdate: Sendable, Equatable, Encodable {
 /// 함정: `AgentConfigUpdate(reasoning: nil)`은 "보내지 않음"이다. 추론을 되돌리려면 `.some(nil)` 또는 `AgentConfigUpdate.clearReasoning`을 쓴다. 모델은 되돌릴 수 없다(서버가 `400 invalid_value`).
 /// 서식 안내(`formatGuide`)도 겹 옵셔널(`Bool??`)이다: `nil`은 보내지 않음, `.some(nil)`은 직원별 값을 지우고 앱 공통 설정을 따름
 /// (`AgentConfigUpdate.followCommonFormatGuide`), `.some(true|false)`는 이 직원의 값으로 저장. 이 값은 Hermes 프로필이 아니라 플러그인 DB에 저장된다.
-/// `approvals`는 홑겹이다(`nil`이면 키 생략, 안의 `mode`·`timeout`도 각각 `nil`이면 생략).
+/// `approvals`는 홑겹이다(`nil`이면 키 생략, 안의 `mode`·`timeout`·`questionTimeout`도 각각 `nil`이면 생략).
 /// `reasoning`의 값은 `ContractConstants.agentReasoningValues`(계약 1.5절)다. 확인 응답(`confirm`)은 본문이 아니라 `PluginClient.updateAgentConfig`의 인자다.
 public struct AgentConfigUpdate: Sendable, Equatable, Encodable {
     public var model: ModelRef?
@@ -164,7 +179,7 @@ public struct AgentConfigUpdate: Sendable, Equatable, Encodable {
 
     /// 보낼 항목이 하나도 없다. 서버는 `{}`를 오류로 보지 않고 아무것도 바꾸지 않은 채 현재 값을 돌려준다(그래도 화면은 보내지 않는 편이 낫다).
     public var isEmpty: Bool {
-        model == nil && reasoning == nil && formatGuide == nil && (approvals == nil || (approvals?.mode == nil && approvals?.timeout == nil))
+        model == nil && reasoning == nil && formatGuide == nil && (approvals == nil || approvals == ApprovalUpdate())
     }
 
     enum CodingKeys: String, CodingKey {

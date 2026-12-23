@@ -196,6 +196,33 @@ struct AgentConfigTests {
         #expect(config.approvals == ApprovalConfig(mode: .smart, timeout: 60))
     }
 
+    @Test("질문 대기 시간: 있으면 읽고(0은 제한 없음 그대로), 키가 없는 옛 서버는 nil이며 다시 인코드해도 키가 없다")
+    func questionTimeoutDecoding() throws {
+        func approvals(_ json: String) throws -> ApprovalConfig {
+            try JSONDecoder().decode(ApprovalConfig.self, from: Data(json.utf8))
+        }
+        #expect(try approvals(#"{"mode": "smart", "timeout": 300, "question_timeout": 90}"#)
+            == ApprovalConfig(mode: .smart, timeout: 300, questionTimeout: 90))
+        #expect(try approvals(#"{"mode": "smart", "timeout": 300, "question_timeout": 0}"#).questionTimeout == 0)
+        let old = try approvals(#"{"mode": "smart", "timeout": 300}"#)
+        #expect(old.questionTimeout == nil)
+        #expect(try encodedJSON(old) == .object(["mode": .string("smart"), "timeout": .number(300)]))
+    }
+
+    @Test("updateAgentConfig: 질문 대기 시간만 바꾸면 본문과 응답이 계약 예시와 같다")
+    func updateQuestionTimeout() async throws {
+        let example = try ExampleFiles.load("plugin", "agent-config-put-question-timeout.json")
+        let (plugin, server) = client(example.mockOutcome())
+        let update = AgentConfigUpdate(approvals: ApprovalUpdate(questionTimeout: 600))
+        #expect(!update.isEmpty)
+        let config = try await plugin.updateAgentConfig(profile: "atlas", update: update)
+        let request = try #require(server.requests.first)
+        #expect(request.method == example.method && request.path == example.path)
+        #expect(request.bodyJSON == example.body)
+        #expect(config.approvals == ApprovalConfig(mode: .smart, timeout: 300, questionTimeout: 600))
+        #expect(try encodedJSON(config) == example.response)
+    }
+
     @Test("updateAgentConfig: 409 confirmation_required는 conflict(.confirmationRequired)이고 안내문이 담긴다")
     func confirmationRequired() async {
         let (plugin, server) = client(.json(409, confirmationBody))

@@ -966,6 +966,16 @@ private let baseCases: [String: ExampleCase] = [
             profile: "atlas",
             update: AgentConfigUpdate(model: ModelRef(provider: "example-provider", id: "model-example-premium"))))
     },
+    "agent-config-put-question-timeout.json": .plugin {
+        .model(try await $0.updateAgentConfig(
+            profile: "atlas", update: AgentConfigUpdate(approvals: ApprovalUpdate(questionTimeout: 600))))
+    },
+    "agent-grants-list-ok.json": .plugin { .model(try await $0.agentGrants(profile: "atlas")) },
+    "agent-grants-list-not-found.json": .plugin(.notFound(.profile)) { .model(try await $0.agentGrants(profile: "ghost")) },
+    "agent-grants-delete-ok.json": .plugin { .model(try await $0.deleteAgentGrant(profile: "atlas", id: "agr_example_2")) },
+    "agent-grants-delete-not-found.json": .plugin(.notFound(.profile)) {
+        .model(try await $0.deleteAgentGrant(profile: "ghost", id: "agr_example_1"))
+    },
     "agent-config-put-invalid.json": .plugin(.invalidValue) {
         .model(try await $0.updateAgentConfig(
             profile: "atlas", update: AgentConfigUpdate(approvals: ApprovalUpdate(timeout: 0))))
@@ -1232,6 +1242,19 @@ private let baseCases: [String: ExampleCase] = [
             topicID: "topic_example_20", projectID: "proj_example_head", messageID: "msg_example_40"), "pending-list-origin: 원래 주제")
         #expect(PendingBoard(list: list).items(forTopic: "topic_example_20").count == 1, "원래 주제에서도 보인다")
         return .model(list)
+    },
+    // 6절 직원 단위 허용: 신뢰하지 않는 연결 서버의 도구 요청에만 서버와 도구 이름이 붙는다.
+    "pending-list-agent-grant.json": .plugin {
+        let list = try await $0.pending(topicID: "topic_example_1", kind: .approval)
+        guard case .approval(let item)? = list.items.first else { Issue.record("허락 항목이 없다"); return .model(list) }
+        #expect(item.agentGrant == AgentGrantOffer(server: "example-notes", tool: "delete_page"), "직원 단위로 허용할 도구")
+        return .model(list)
+    },
+    "pending-respond-agent-ok.json": .plugin {
+        .model(try await $0.respond(pendingID: "pnd_example_1", choice: .allowAlwaysTopic, scope: .agent))
+    },
+    "pending-respond-agent-not-offered.json": .plugin(.invalidRequest) {
+        .model(try await $0.respond(pendingID: "pnd_example_1", choice: .allowAlwaysTopic, scope: .agent))
     },
     "pending-respond-always-not-offered.json": .plugin(.invalidRequest) {
         .model(try await $0.respond(pendingID: "pnd_example_1", choice: .allowAlwaysTopic))
@@ -2055,7 +2078,7 @@ struct ContractExampleTests {
         }
     }
 
-    @Test("plugin/ HTTP 예시 400개로 PluginClient·SkillHubClient 요청·응답 재인코드와 오류 타입 확인")
+    @Test("plugin/ HTTP 예시 408개로 PluginClient·SkillHubClient 요청·응답 재인코드와 오류 타입 확인")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -2065,7 +2088,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 400)
+        #expect(checked == 408)
     }
 
     @Test("hermes/ 예시 30개를 HermesClient·PluginClient·SkillHubClient로 재생")
@@ -2084,14 +2107,14 @@ struct ContractExampleTests {
         #expect(checked == 30)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 408 + 이벤트 15 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 416 + 이벤트 15 + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(vaultCases).union(events).union(["events.sse"])
-        #expect(onDisk.count == 424)
+        #expect(onDisk.count == 432)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 15)
-        #expect(pluginCases.count == 400)
+        #expect(pluginCases.count == 408)
         #expect(vaultCases.count == 8)
         #expect(pluginCases.count + vaultCases.count + events.count + 1 == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")
@@ -2124,7 +2147,7 @@ struct ContractExampleTests {
             guard cells.count >= 2, cells[0].hasPrefix("`/") else { continue }
             rows.append((cells[1], String(cells[0].dropFirst().dropLast())))
         }
-        #expect(rows.count == 113, "경로 표 행 수")
+        #expect(rows.count == 115, "경로 표 행 수")
 
         var examples: [(method: String, path: String)] = []
         for name in Array(pluginCases.keys) + vaultCases {
