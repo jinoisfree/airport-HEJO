@@ -1,0 +1,47 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/topics/topic_example_32",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1"
+    }
+  },
+  "status": 200,
+  "response": {
+    "id": "topic_example_32",
+    "project_id": "proj_example_head",
+    "title": "봄 행사 안내문 준비",
+    "flight_no": 8,
+    "flight_code": "HJ008",
+    "status": "BOARDING",
+    "archived": false,
+    "agents": [
+      "default"
+    ],
+    "default_recipient": {
+      "profile": "default",
+      "reason": "last_responder"
+    },
+    "pending_count": 0,
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-01-01T00:10:00Z",
+    "last_message_at": "2026-01-01T00:10:00Z",
+    "origin": null,
+    "dev_link": null,
+    "waiting_on": [
+      {
+        "delegation_id": "dlg_example_1",
+        "profile": "mira",
+        "topic_id": "topic_example_1",
+        "state": "working"
+      },
+      {
+        "delegation_id": "dlg_example_2",
+        "profile": "atlas",
+        "topic_id": "topic_example_33",
+        "state": "reporting"
+      }
+    ]
+  }
+}
