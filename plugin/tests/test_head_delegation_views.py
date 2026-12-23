@@ -212,8 +212,9 @@ def test_pending_origin_absent_for_plain_message(store, rows, kind):
     assert "origin" not in views.pending_by_id(rows.pending(kind, pid, tid, did, "atlas"))
 
 
+@pytest.mark.parametrize("gone", ["DELETE FROM topics WHERE id = ?", "UPDATE topics SET archived = 1 WHERE id = ?"], ids=["deleted", "archived"])
 @pytest.mark.parametrize("kind", ["approval", "question"])
-def test_pending_origin_absent_when_origin_topic_deleted(store, rows, kind):
+def test_pending_origin_absent_when_origin_topic_is_gone(store, rows, kind, gone):
     views = Views(store)
     head_project, target_project = rows.project(), rows.project()
     origin = rows.topic(head_project, 1)
@@ -222,7 +223,7 @@ def test_pending_origin_absent_when_origin_topic_deleted(store, rows, kind):
     routed = rows.message(target, "user", route=_route(origin, om))
     did = rows.delivery(routed, target, target_project, "atlas")
     pd = rows.pending(kind, target_project, target, did, "atlas")
-    store.run("DELETE FROM topics WHERE id = ?", (origin,))
+    store.run(gone, (origin,))
     got = views.pending_by_id(pd)
     assert "origin" not in got
     assert got["topic_id"] == target and got["flight_code"] == "HJ003"

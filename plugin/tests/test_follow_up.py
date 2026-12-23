@@ -582,6 +582,138 @@ async def test_payment_request_of_a_follow_up_opens_no_card_consent(hermes_home)
         await env.idle()
 
 
+# -- 자동 차례의 대기와 원래 대화(계약 5절 `Pending.origin`) ----------------------------------------------------------------
+HOURS = FOLLOW_UP_WATCH_HOURS * 3600
+
+
+async def handed_over(env, project, text="맡긴 일", tid=None):
+    """헤드가 넘긴 글을 mira가 끝낸 상태. (직원 주제 id, Hermes 세션 id, 기대하는 `origin`). `project`는 원래 대화의 프로젝트다."""
+    origin_tid = (await env.ok(await env.post(f"/projects/{project}/topics", {"title": "헤드 대화"}), 201))["id"]
+    if tid is None:
+        tid, base, sid = await answered(env)
+    else:
+        base = (await send(env, tid, text, ["mira"]))["deliveries"][0]["id"]
+        await env.idle()
+        sid = env.fake.calls_of("run_turn")[-1]["session"]
+    route = {"head_profile": "head", "origin_topic_id": origin_tid, "origin_message_id": f"msg_{origin_tid}", "new_topic": False}
+    env.runtime.store.run("UPDATE messages SET head_route = ? WHERE id = (SELECT message_id FROM deliveries WHERE id = ?)",
+                          (json.dumps(route), base))
+    return tid, sid, {"topic_id": origin_tid, "project_id": project, "message_id": f"msg_{origin_tid}"}
+
+
+async def origin_of(env, tid):
+    """지금 하나 떠 있는 대기의 `origin`. 목록과 이벤트가 같은지 보고, 거절해 차례를 끝낸다."""
+    pending = await pending_of(env, tid)
+    event = stored_events(env, "approval.requested")[-1]["data"]["pending"]
+    assert event == pending
+    await env.ok(await env.post(f"/pending/{pending['id']}/respond", {"choice": "deny"}))
+    await env.idle()
+    return pending.get("origin")
+
+
+async def auto_origin(env, tid, sid, request_id="auto"):
+    env.fake.auto_turn(sid, Approval(request_id=request_id), Complete(text="끝"))
+    return await origin_of(env, tid)
+
+
+@async_test
+async def test_origin_of_a_follow_up_is_the_latest_handed_over_message(hermes_home):
+    async with make_env(hermes_home) as env:
+        project, _ = await new_topic(env, ("nova",))
+        tid, sid, first = await handed_over(env, project)
+        assert await auto_origin(env, tid, sid, "a1") == first
+        # 사용자가 직접 쓴 글의 차례에는 없고, 그 뒤에 자동으로 이어진 차례에는 있다
+        env.fake.script("mira", Approval(request_id="mine"), Complete(text="내 답"))
+        await send(env, tid, "직접 쓴 글", ["mira"])
+        assert await origin_of(env, tid) is None
+        assert await auto_origin(env, tid, sid, "a2") == first
+        _, _, second = await handed_over(env, project, "또 맡긴 일", tid)
+        assert await auto_origin(env, tid, sid, "a3") == second != first
+
+
+@async_test
+async def test_origin_of_a_follow_up_needs_a_handed_over_message_within_the_window(hermes_home):
+    async with make_env(hermes_home) as env:
+        project, _ = await new_topic(env, ("nova",))
+        plain, _, plain_sid = await answered(env)
+        assert await auto_origin(env, plain, plain_sid, "none") is None  # 맡긴 글이 없다(다른 주제의 것도 아직 없다)
+        tid, sid, origin = await handed_over(env, project)
+        assert await auto_origin(env, plain, plain_sid, "other") is None  # 다른 세션의 맡긴 글은 쓰지 않는다
+        env.clock.advance(HOURS)
+        assert await auto_origin(env, tid, sid, "edge") == origin
+        env.clock.advance(1)
+        assert await auto_origin(env, tid, sid, "late") is None  # 바로 앞 전달이 맡긴 글이어도 같다
+        await send(env, tid, "직접 쓴 글", ["mira"])
+        await env.idle()
+        assert await auto_origin(env, tid, sid, "late2") is None
+
+
+@async_test
+async def test_origin_of_a_follow_up_ignores_a_handed_over_message_still_waiting(hermes_home):
+    """Hermes에서 차례를 기다리는 글은 아직 아무 작업도 시작하지 않았으므로 이 자동 차례의 원래 대화가 아니다."""
+    async with make_env(hermes_home) as env:
+        project, _ = await new_topic(env, ("nova",))
+        for handed in (False, True):  # 앞에 끝난 글이 사용자의 글일 때와 헤드가 맡긴 글일 때
+            tid, sid, expected = await handed_over(env, project)
+            if not handed:
+                env.runtime.store.run("UPDATE messages SET head_route = NULL WHERE topic_id = ?", (tid,))
+            gate = Gate()
+            env.fake.script("mira", Wait(gate), Complete(text="맡긴 일 끝"))
+            waiting = await send(env, tid, "새로 맡긴 일", ["mira"])
+            route = {"head_profile": "head", "origin_topic_id": (await env.ok(await env.post(
+                f"/projects/{project}/topics", {"title": "다른 헤드 대화"}), 201))["id"], "origin_message_id": "msg_other", "new_topic": False}
+            env.runtime.store.run("UPDATE messages SET head_route = ? WHERE id = (SELECT message_id FROM deliveries WHERE id = ?)",
+                                  (json.dumps(route), waiting["deliveries"][0]["id"]))
+            env.fake.auto_turn(sid, Approval(request_id=f"auto{handed}"), Complete(text="끝"))
+            pending = await pending_of(env, tid)
+            assert pending.get("origin") == (expected if handed else None)
+            await env.ok(await env.post(f"/pending/{pending['id']}/respond", {"choice": "deny"}))
+            gate.open()
+            await env.idle()
+
+
+@async_test
+async def test_origin_of_a_follow_up_does_not_change_when_read_later(hermes_home):
+    async with make_env(hermes_home) as env:
+        project, _ = await new_topic(env, ("nova",))
+        tid, sid, origin = await handed_over(env, project)
+        env.fake.auto_turn(sid, Approval(request_id="auto"), Complete(text="끝"))
+        assert (await pending_of(env, tid))["origin"] == origin
+        env.clock.advance(HOURS * 2)
+        assert await origin_of(env, tid) == origin
+
+
+@pytest.mark.parametrize("gone", ["archived", "deleted"])
+@async_test
+async def test_origin_of_a_follow_up_is_dropped_with_its_topic(hermes_home, gone):
+    """원래 주제가 없어지면 더 앞의 맡긴 글로 넘어가지 않고 직원 대화로 간다."""
+    async with make_env(hermes_home) as env:
+        project, _ = await new_topic(env, ("nova",))
+        tid, sid, _ = await handed_over(env, project)
+        _, _, latest = await handed_over(env, project, "또 맡긴 일", tid)
+        await env.ok(await env.post(f"/topics/{latest['topic_id']}/archive"))
+        if gone == "deleted":
+            await env.ok(await env.delete(f"/topics/{latest['topic_id']}"))
+        assert await auto_origin(env, tid, sid) is None
+
+
+@async_test
+async def test_declined_request_is_logged_without_its_content(hermes_home, caplog):
+    """보일 곳이 없어 거절한 요청은 종류와 직원 이름만 남긴다."""
+    caplog.set_level("INFO", logger="hejo_app")
+    async with make_env(hermes_home) as env:
+        env.fake.bind_session("unknown", "mira")
+        env.fake.auto_turn(
+            "unknown", Approval(request_id="비밀요청", tool_name="비밀도구", command="비밀명령", description="비밀설명", pattern_key="비밀키"),
+            Question(request_id="비밀질문", questions=[{"qid": "q1", "question": "비밀물음", "choices": ["비밀답"]}]), Complete(text="비밀글"))
+        await wait_for(lambda: len(env.fake.calls_of("answer_question")) == 1)
+        await env.idle()
+        lines = [r.getMessage() for r in caplog.records if "거절했습니다" in r.getMessage()]
+        assert len(lines) == 2 and all("mira" in line for line in lines)
+        assert "approval" in lines[0] and "question" in lines[1]
+        assert "비밀" not in caplog.text
+
+
 @async_test
 async def test_result_lost_to_an_error_is_logged_without_its_text(hermes_home, caplog):
     async with make_env(hermes_home) as env:

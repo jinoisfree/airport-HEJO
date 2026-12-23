@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from . import attachments, context_attach, document_guide, finance_guide, finance_space, follow_up, format_guide, ratings, routing, settings as settings_mod, topic_title, voice_guide
+from . import agent_grants, attachments, context_attach, document_guide, finance_guide, finance_space, follow_up, format_guide, ratings, routing, settings as settings_mod, topic_title, voice_guide
 from .artifacts import files as artifact_files, guide as artifact_guide, intake
 from .artifacts.files import FileBlob, FileRejected
 from .artifacts.repo import ArtifactRepo
@@ -619,8 +619,12 @@ class Engine:
                 await self._call(self.runner.respond_approval, session, ev["request_id"], "deny")
             elif ev.get("type") == "question":
                 await self._call(self.runner.answer_question, session, ev["request_id"], {})
+            else:
+                return
         except (HermesError, HermesUnavailable) as exc:
             log.warning("버리는 자동 차례의 요청에 답하지 못했습니다: %s", type(exc).__name__)
+            return
+        log.info("보일 곳이 없는 요청을 거절했습니다: 종류=%s 직원=%s", ev["type"], session.profile)  # 명령·설명·질문 내용은 적지 않는다
 
     def _open_follow_up(self, turn: AutoTurn) -> Any | None:
         """자동 차례의 전달 행(`running`, 답 없음). 첫 글보다 먼저 온 도구 호출도 이 차례의 것으로 판정되도록 받자마자 만든다."""
@@ -963,14 +967,15 @@ class Engine:
                     self.bus.emit("approval.requested", {"pending": self.views.pending_by_id(pending_id)})
                 return
         else:
-            granted = bool(key) and topic_grant_offered(payload) and self.store.one(
+            granted = (bool(key) and topic_grant_offered(payload) and self.store.one(
                 "SELECT 1 FROM topic_grants WHERE topic_id = ? AND pattern_key = ?", (topic_id, key)
-            ) is not None
+            ) is not None) or agent_grants.granted(self.store, profile, payload, topic_id)
         pending_id = new_id("pending")
         approvals[request_id] = (pending_id, payment)
         now = self.store.now_ts()
         if granted:
-            # 같은 주제에서 같은 종류를 이미 `allow_always_topic`으로 허락함 → 묻지 않고 자동 응답(한 주제 안의 다른 직원에게도 적용).
+            # 같은 주제에서 같은 종류를 이미 `allow_always_topic`으로 허락했거나(한 주제 안의 다른 직원에게도 적용)
+            # 이 직원에게 그 연결 도구를 허용함 → 묻지 않고 자동 응답.
             self.store.run(
                 "INSERT INTO pending(id, kind, project_id, topic_id, delivery_id, profile, hermes_request_id, payload, state, "
                 "resolution, resolved_by, created_at, resolved_at) VALUES (?, 'approval', ?, ?, ?, ?, ?, ?, 'resolved', ?, 'auto', ?, ?)",
@@ -980,7 +985,13 @@ class Engine:
             requested = self.views.pending_by_id(pending_id)
             requested["state"] = "pending"
             self.bus.emit("approval.requested", {"pending": requested})
-            await self._call(self.runner.respond_approval, ref, str(ev.get("request_id")), "once")
+            try:
+                await self._call(self.runner.respond_approval, ref, str(ev.get("request_id")), "once")
+            except (HermesError, HermesUnavailable):
+                # 전하지 못한 허락은 허락이 아니다. 대기로 되돌려 두면 차례가 실패로 끝날 때 다른 대기와 함께 닫히고 카드도 사라진다
+                self.store.run("UPDATE pending SET state = 'pending', resolution = NULL, resolved_by = NULL, resolved_at = NULL WHERE id = ?",
+                               (pending_id,))
+                raise
             self.bus.emit(
                 "approval.resolved",
                 {"pending_id": pending_id, "topic_id": topic_id, "profile": profile, "delivery_id": d["id"],

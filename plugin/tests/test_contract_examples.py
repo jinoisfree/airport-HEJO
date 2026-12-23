@@ -41,7 +41,7 @@ EXCLUDED_HTTP = {"events-subscribe.json", "app-release-archive-ok.json"}
 # 개발 작업과 짝인 헤드 주제 1개(topics-get-dev)를 더했다.
 # 스킬 장터의 준비물 3개(ok·empty·invalid)와 쉬운 설명 5개(ok·cached·not-public·invalid·failed)를 더했다.
 # 컴퓨터 상태 2개, 헤드 음성대화 8개, 아티팩트 30개, 음성과 아티팩트 맥락을 함께 보낸 거절 1개를 더했다.
-EXPECTED_HTTP_EXAMPLES = 408  # 기존 탭 연결 대기와 표시 전용 예시 포함
+EXPECTED_HTTP_EXAMPLES = 416  # 기존 탭 연결 대기와 표시 전용 예시 포함
 VOICE_ARTIFACT_EXAMPLE = "messages-send-voice-artifact-invalid.json"
 # 스킬 장터 예시의 공개 원문 대역이 준 글과, 예시마다 기대하는 (공개 원문 받기, AI) 호출 수(계약 6절: 저장된 설명·공개가 아닌 식별자·
 # 형식 오류는 둘 다 0번, 준비물 읽기는 언제나 0번).
@@ -121,7 +121,7 @@ def test_registered_routes_equal_contract_route_table():
     """라우터가 실제로 등록한 (메서드, 경로)와 계약 4절 경로 표 및 6절 확장 경로가 양방향으로 같다(1단계 C7이 못 잡는 행 삭제 보완)."""
     table = contract_route_table()
     registered = registered_routes()
-    assert len(table) == 113  # 전용 인증 화면 GET·POST, 스킬 장터 보조 POST 둘, 컴퓨터 1행, 헤드 음성대화 3행, 아티팩트 10행 포함
+    assert len(table) == 115  # 직원 단위 허용 2행, 전용 인증 화면 GET·POST, 스킬 장터 보조 POST 둘, 컴퓨터 1행, 헤드 음성대화 3행, 아티팩트 10행 포함
     section = CONTRACT.read_text(encoding="utf-8").split("## 6. 경로별 규칙", 1)[1].split("## 7.", 1)[0]
     extra = {(method, path) for methods, path in re.findall(
         r"^- (GET·PUT|GET|PUT) (/(?:head/usage|head/skills|messages/\{id\}/rating|ratings/summary|ratings/feedback)) ",
@@ -274,6 +274,15 @@ async def _prepare(env: Env, name: str) -> None:
         payload = {"tool_name": "terminal", "command": "rm -rf ./build", "description": "recursive delete", "pattern_key": "recursive delete",
                    "offers": ["once", "deny"]}
         store.run("UPDATE pending SET payload = ? WHERE id = 'pnd_example_1'", (_json.dumps(payload),))
+    elif name in ("pending-list-agent-grant.json", "pending-respond-agent-ok.json"):  # 신뢰하지 않는 연결 서버의 도구 요청(6절 **직원 단위 허용**)
+        item = json.loads((PLUGIN_EXAMPLES / "pending-list-agent-grant.json").read_text())["response"]["items"][0]
+        payload = {key: item[key] for key in ("tool_name", "command", "description", "pattern_key")}
+        payload["offers"] = ["once", "session", "always", "deny"]
+        store.run("UPDATE pending SET payload = ? WHERE id = 'pnd_example_1'", (json.dumps(payload),))
+    elif name in ("agent-grants-list-ok.json", "agent-grants-delete-ok.json"):  # atlas에게 준 허용 두 개
+        for grant in json.loads((PLUGIN_EXAMPLES / "agent-grants-list-ok.json").read_text())["response"]["items"]:
+            store.run("INSERT INTO agent_grants(id, profile, server, tool, created_at) VALUES (?, 'atlas', ?, ?, ?)",
+                      (grant["id"], grant["server"], grant["tool"], grant["created_at"]))
     elif name == "health-hermes-incompatible.json":  # 호환 확인이 필수 표면이 빠진 Hermes를 본 상태(계약 6절)
         env.runtime.service.hermes_status = lambda: {"status": "incompatible", "version": None,
                                                      "missing": ["method:session.mutate", "capability:event-replay-v1", "customer_reader:hermes_api_changed"]}
@@ -288,7 +297,8 @@ async def _prepare(env: Env, name: str) -> None:
                       error_code="hermes_error")
     elif name in ("agents-get-ok.json", "agent-config-get-ok.json", "agent-config-put-ok.json", "agent-config-put-confirmation-required.json",
                   "agent-config-put-reasoning-none.json", "agent-config-put-reasoning-null.json", "agent-config-put-format-guide-off.json",
-                  "agent-config-put-format-guide-null.json", "agent-toolset-put-ok.json", "agent-skill-put-ok.json"):  # 예시가 보여 주는 도구·스킬 구성
+                  "agent-config-put-format-guide-null.json", "agent-config-put-question-timeout.json", "agent-toolset-put-ok.json",
+                  "agent-skill-put-ok.json"):  # 예시가 보여 주는 도구·스킬 구성
         env.fake.toolset_configured = {"web": True, "browser": True, "github": False}
         env.fake.profile_toolsets["atlas"] = {"web", "browser"}
         env.fake.skill_names = ["screenshot-compare", "code-review"]

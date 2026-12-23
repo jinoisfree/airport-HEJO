@@ -130,12 +130,31 @@ class Skill:
 @dataclass(frozen=True)
 class AgentConfigSnapshot:
     """한 프로필의 디스크 설정에서 7단계(설정 창)가 쓰는 부분. `model`은 없으면 `None`, `reasoning`은 `agent.reasoning_effort`
-    (비었으면 `None`), 승인은 Hermes가 정규화한 값(`manual`·`smart`·`off`)과 초 단위 시간 제한이다."""
+    (비었으면 `None`), 승인은 Hermes가 정규화한 값(`manual`·`smart`·`off`)과 초 단위 시간 제한이다. 질문 대기 시간과 그 값을 고칠
+    설정 키는 `read_question_timeout`의 값이다."""
 
     model: ModelRef | None
     reasoning: str | None
     approvals_mode: str
     approvals_timeout: int
+    question_timeout: int
+    question_timeout_key: tuple[str, str]
+
+
+DEFAULT_QUESTION_TIMEOUT = 90        # Hermes 기본값(config_defaults `agent.clarify_timeout`, 초)
+
+
+def read_question_timeout(config: dict[str, Any]) -> tuple[int, tuple[str, str]]:
+    """직원이 질문의 답을 기다리는 시간(초, 0은 제한 없음)과 그 값이 적히는 설정 키. Hermes `approval/clarify_gateway.py`의
+    `resolve_clarify_timeout`과 같은 규칙이다: 옛 키 `clarify.timeout`이 있으면 그 값, 없으면 `agent.clarify_timeout`."""
+    clarify, agent = (s if isinstance(s, dict) else {} for s in (config.get("clarify"), config.get("agent")))
+    key, raw = ("clarify", "timeout"), clarify.get("timeout")
+    if raw is None:
+        key, raw = ("agent", "clarify_timeout"), agent.get("clarify_timeout", DEFAULT_QUESTION_TIMEOUT)
+    try:
+        return max(int(raw), 0), key
+    except (TypeError, ValueError, OverflowError):
+        return DEFAULT_QUESTION_TIMEOUT, key
 
 
 # TurnEvent는 `type`으로 구분하는 dict이다(계약 2절 표):

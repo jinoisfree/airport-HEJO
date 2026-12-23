@@ -80,7 +80,8 @@ TOOL_SCHEMA = {
         "HEJO 헤드 도구입니다. 관리 범위 안의 프로젝트·주제·직원과 기억을 보고, 사용자 글의 일을 담당 직원에게 넘기고, "
         "헤드 저장소 파일을 다룹니다. "
         "인자는 command 하나입니다. "
-        "index {project_id?}: 프로젝트·주제·직원 목차. "
+        "index {project_id?}: 프로젝트·주제·직원 목차. 주제의 waiting은 사용자의 승인(approval)이나 질문 답(question)을 기다리는 직원과 "
+        "시작 시각입니다. "
         "search {query, kind?, include_old?, limit?}: 기억 검색(kind는 topic_summary·project_summary·decision·open_item·"
         "user_fact·conflict, include_old면 보관·대체된 항목도). "
         "켜 둔 클로드 기억만 찾으려면 kind=claude를 씁니다. 클로드 기억은 읽기 전용입니다. "
@@ -96,10 +97,13 @@ TOOL_SCHEMA = {
         "저장소 파일을 그 직원 주제의 첨부로 함께 보냅니다. memory_ids는 브리핑으로 붙일 기억, note는 짧은 헤드 메모입니다. "
         "모든 업무의 직원 위임은 hejo_head의 connect로만 합니다. 연결 실패 때도 단발 실행이나 권한 우회를 시도하거나 안내하지 마세요. "
         "먼저 index로 직원의 profile과 소속 프로젝트를 확인하세요. 기존 주제는 topic_id만, 새 주제는 project_id와 title만 지정하세요. "
+        "같은 종류의 일은 새 주제를 만들지 말고 기존 주제에 이어서 넘기세요. 사용자가 주제 단위로 허용한 승인은 그 주제에서만 이어집니다. "
         "연결이 거절되면 원래 관제실 주제에서 거절 사유와 가능한 다음 행동을 설명하세요. "
         "인자 오류는 형식을, 대상 오류는 목차와 구성원을 확인하세요. 원문이 없으면 중단하고 개인 세션 차단과 권한 거절은 재시도하지 마세요. "
-        "connect 성공은 접수입니다. 직원 답이 끝나면 [HEJO 위임 결과]가 원래 주제로 돌아옵니다. "
+        "connect 성공은 접수입니다. connect 결과에 waiting이 있으면 그 직원이 이미 사용자의 답을 기다리고 있어 넘긴 일은 그 답 뒤에 시작됩니다. "
+        "직원 답이 끝나면 [HEJO 위임 결과]가 원래 주제로 돌아옵니다. "
         "직원과 작업을 확인해 원래 주제의 카드에서 사용자가 승인·거절하거나 질문에 답하도록 하고 대리 승인하지 마세요. "
+        "사용자가 승인 상태를 물으면 index로 확인해 답하세요. 대기를 먼저 알리는 글은 쓰지 마세요. "
         "응답 전송 실패 시 같은 카드에서 다시 답하도록 안내하고 보고 실패 시 직원 작업을 반복하지 말고 보고만 재시도하세요. "
         "직원 작업 실패 시 결과와 반영 여부를 알리고 사용자가 재시도를 요청한 경우에만 기존 지시로 다시 connect하세요. "
         "반영 여부가 불명확하면 먼저 읽기만 요청하세요. "
@@ -359,6 +363,14 @@ class HeadOps:
             if row["memory_id"] in dates:
                 row["remind_at"] = dates[row["memory_id"]]
 
+    def _waiting(self, topic_ids: Iterable[str]) -> dict[str, list[dict[str, Any]]]:
+        """주제별로 관리 켬인 직원이 사용자의 답을 기다리는 것(계약 1.9.1절 **헤드가 아는 대기**). 대기가 없는 주제는 키가 없다."""
+        out: dict[str, list[dict[str, Any]]] = {}
+        for w in self.mem.waits(topic_ids):
+            if self.scope.is_managed(w.profile):
+                out.setdefault(w.topic_id, []).append({"profile": w.profile, "kind": w.kind, "since": w.since})
+        return out
+
     def _due(self, remind_at: str) -> str:
         due = normalize_ts(remind_at, HEAD_TIMEZONE)
         if due is None:
@@ -401,6 +413,9 @@ class HeadOps:
             for t in self.mem.topics(p.id, include_archived=False):
                 rows.append({"type": "topic", "topic_id": t.id, "project_id": p.id, "code": flight_code(t.flight_no),
                              "title": t.title, "line": topic_line.get(t.id, ""), "agents": list(members)})
+        topic_rows = {r["topic_id"]: r for r in rows if r["type"] == "topic"}
+        for tid, waiting in self._waiting(topic_rows).items():
+            topic_rows[tid]["waiting"] = waiting
         rows.extend({"type": "agent", "profile": a, "projects": agents[a]} for a in sorted(agents))
         return rows
 
@@ -525,6 +540,7 @@ class HeadOps:
                 break
             left -= len(m.text)
             rows.append(row)
+        rows.extend({"type": "waiting", **w} for w in self._waiting([topic_id]).get(topic_id, ()))
         return rows
 
     # -- connect ---------------------------------------------------------------------------------------------------
@@ -534,8 +550,13 @@ class HeadOps:
         result = self.connector.connect(flags, profile=profile, topic_id=topic_id, project_id=project_id, title=title,
                                         memory_ids=tuple(memory_ids or ()), note=note, instruction=instruction,
                                         file_ids=tuple(file_ids or ()))
-        return [{"topic_id": result.topic_id, "message_id": result.message_id, "profile": profile,
-                 "created_topic": bool(result.created_topic)}]
+        row = {"topic_id": result.topic_id, "message_id": result.message_id, "profile": profile,
+               "created_topic": bool(result.created_topic)}
+        waiting = [w for w in self._waiting([result.topic_id]).get(result.topic_id, ()) if w["profile"] == profile]
+        # 넘긴 일이 이미 시작됐으면 그 대기는 넘긴 일 자신의 것이다(같은 인자로 다시 부른 경우). 대기를 읽은 뒤에 본다
+        if waiting and self.mem.delivery_state(result.delivery_id) == ("queued", None):
+            row["waiting"] = waiting
+        return [row]
 
     # -- 헤드 저장소 -------------------------------------------------------------------------------------------------
     def _store(self) -> FileStoreP:

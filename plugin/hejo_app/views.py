@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Callable
 
-from . import attachments as attachments_mod, routing, status, voice_guide
+from . import agent_grants, attachments as attachments_mod, routing, status, voice_guide
+from .clock import format_ts, parse_ts
+from .constants import FOLLOW_UP_WATCH_HOURS
 from .store import Store
 
 if TYPE_CHECKING:
@@ -203,22 +206,37 @@ class Views:
         else:
             base["questions"] = payload.get("questions", [])
         base["created_at"] = row["created_at"]
+        grant = agent_grants.offer(self.store, payload, row["topic_id"]) if row["kind"] == "approval" else None
+        if grant is not None:
+            base["agent_grant"] = grant._asdict()
         origin = self._pending_origin(row["delivery_id"])
         if origin is not None:
             base["origin"] = origin
         return base
 
     def _pending_origin(self, delivery_id: str | None) -> dict[str, Any] | None:
-        """넘긴 글의 전달에서 생긴 대기의 원래 대화(계약 5절 `Pending.origin`). 넘긴 글이 아니거나 원래 주제가 없으면 None."""
+        """넘긴 글의 전달이나 거기서 자동으로 이어진 전달에서 생긴 대기의 원래 대화(계약 5절 `Pending.origin`).
+        넘긴 글이 없거나 원래 주제가 지워졌거나 보관됐으면 None."""
         if not delivery_id:
             return None
         msg = self.store.one(
-            "SELECT m.head_route FROM deliveries d JOIN messages m ON m.id = d.message_id WHERE d.id = ?", (delivery_id,)
+            "SELECT m.head_route, d.topic_session, d.created_at, d.follow_up_of FROM deliveries d "
+            "JOIN messages m ON m.id = d.message_id WHERE d.id = ?", (delivery_id,)
         )
+        if msg is not None and msg["follow_up_of"]:
+            # 앞 전달(`follow_up_of`)은 바로 앞에 실행된 것일 뿐 작업을 시작한 글이 아니다. 거기까지의 가장 최근 넘긴 글을 찾는다.
+            # 그 뒤의 글은 Hermes에서 차례를 기다리는 중이라 이 작업을 시작했을 수 없다.
+            # 기준이 이 전달의 시각이라 나중에 읽어도 값이 같다.
+            oldest = format_ts(parse_ts(msg["created_at"]) - timedelta(hours=FOLLOW_UP_WATCH_HOURS))
+            msg = self.store.one(
+                "SELECT m.head_route FROM deliveries d JOIN messages m ON m.id = d.message_id WHERE d.topic_session = ? "
+                "AND d.seq <= (SELECT seq FROM deliveries WHERE id = ?) AND d.created_at >= ? AND d.follow_up_of IS NULL AND m.head_route IS NOT NULL ORDER BY d.seq DESC LIMIT 1",
+                (msg["topic_session"], msg["follow_up_of"], oldest),
+            )
         if msg is None or not msg["head_route"]:
             return None
         route = json.loads(msg["head_route"])
-        origin_topic = self.store.one("SELECT project_id FROM topics WHERE id = ?", (route.get("origin_topic_id"),))
+        origin_topic = self.store.one("SELECT project_id FROM topics WHERE id = ? AND archived = 0", (route.get("origin_topic_id"),))
         if origin_topic is None:
             return None
         return {

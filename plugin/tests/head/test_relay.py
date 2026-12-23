@@ -402,6 +402,22 @@ def test_text_failed(env):
     assert "상태: 실패(hermes_error)" in Relay(mem, scope, post).text(d.id)
 
 
+@pytest.mark.parametrize("denied,timed_out,line", [
+    (2, 0, "사용자가 거절한 승인 2건"),
+    (0, 1, "답하지 않은 채 닫힌 승인·질문 1건"),
+    (1, 3, "사용자가 거절한 승인 1건 · 답하지 않은 채 닫힌 승인·질문 3건"),
+])
+def test_text_counts_denied_and_timed_out(env, denied, timed_out, line):
+    mem, scope, post = env
+    d = add_delegation(mem)
+    plain = Relay(mem, scope, post).text(d.id).split("\n")
+    assert not any("거절한 승인" in ln or "답하지 않은 채 닫힌" in ln for ln in plain)
+    orig = mem.reply_of
+    mem.reply_of = lambda delivery_id: dataclasses.replace(orig(delivery_id), denied=denied, timed_out=timed_out)
+    # 직원 답 바깥(머리 바로 아래)에 한 줄만 더한다
+    assert Relay(mem, scope, post).text(d.id).split("\n") == [*plain[:2], line, *plain[2:]]
+
+
 def test_text_truncates_after_mask(env):
     mem, scope, post = env
     d = add_delegation(mem, reply="SECRET" + "가" * (HEAD_RELAY_MAX_CHARS + 10))

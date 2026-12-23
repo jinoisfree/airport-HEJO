@@ -130,6 +130,84 @@ def test_ordinary_approval_with_related_file_name_is_preserved(command):
     })
 
 
+# Hermes `tools/browser_vault_tool.py`의 `_confirm_payment_fill`이 보내는 문구. 카드 이름과 주소만 예시 값이다.
+CARD_COMMAND = "Fill payment card 'SAMPLE_ALIAS' on https://example.com"
+CARD_DESCRIPTION = ("The agent wants to enter your saved card details into this checkout page. The card number and "
+                    "CVC never enter the conversation. Approve only if you intend to pay here.")
+# Hermes `tools/mcp/policy.py`의 연결 도구 승인 문구.
+MCP_DESCRIPTION = ("Server 'notion' is configured 'trust: untrusted'. Approve to run 'update-page' "
+                   "once, for this session, or always, or deny to block it.")
+MCP_COMMAND = ("MCP tool 'update-page' on UNTRUSTED server 'notion' wants to run. This tool is write-capable "
+               "(no readOnlyHint=true annotation) and may modify external state.\n\nArguments:\n")
+PAYMENT_WORDS = ["결제 확인", "카드 입력", "confirm payment", "Fill payment card 'x' on https://example.com",
+                 "enter your saved card details into this checkout page"]
+
+
+@pytest.mark.parametrize("words", PAYMENT_WORDS)
+@pytest.mark.parametrize("payload", [
+    {"tool_name": "terminal", "command": "git commit -m \"{}\"", "description": "git commit"},
+    {"tool_name": "execute_code", "command": "# 정리\nprint(\"\"\"\n{}\n\"\"\")", "description": "script execution"},
+    {"tool_name": "mcp_notion_update_page", "command": MCP_COMMAND + '{{"title": "{}"}}', "description": MCP_DESCRIPTION,
+     "pattern_key": MCP_DESCRIPTION},
+])
+def test_payment_words_inside_a_command_are_not_a_payment(payload, words):
+    assert not requires_payment_confirmation(dict(payload, command=payload["command"].format(words)))
+
+
+@pytest.mark.parametrize("signal", [
+    {"surface": "vault-payment"}, {"tool_name": "browser_vault"},
+    {"command": CARD_COMMAND}, {"description": CARD_DESCRIPTION}, {"pattern_key": CARD_DESCRIPTION},
+])
+def test_each_hermes_card_signal_alone_still_blocks(signal):
+    ordinary = {"surface": "gateway", "tool_name": "terminal", "command": "ls", "description": "ordinary",
+                "pattern_key": "mcp_elicitation"}
+    assert not requires_payment_confirmation(ordinary)
+    assert requires_payment_confirmation(ordinary | signal)
+
+
+@pytest.mark.parametrize("command", [
+    CARD_COMMAND.upper(), CARD_COMMAND.lower(), f"  \t\r\n{CARD_COMMAND}", f"\u3000\u00a0{CARD_COMMAND}",
+    f"\ufeff{CARD_COMMAND}", f"\u200b \u2060{CARD_COMMAND}", f"\x00{CARD_COMMAND}",
+    "Ｆｉｌｌ　ｐａｙｍｅｎｔ　ｃａｒｄ", "Fill  a\npayment\tcard", "Fill a credit card", "fill debit card: SAMPLE_ALIAS",
+])
+def test_card_command_variants_still_block(command):
+    assert requires_payment_confirmation({"command": command})
+
+
+@pytest.mark.parametrize("field", ["surface", "tool_name", "description", "pattern_key", "action"])
+@pytest.mark.parametrize("value", [
+    *(f"앞말 {words} 뒷말" for words in PAYMENT_WORDS), "browser vault", "vault_payment", "payment", " Payment.Fill ",
+])
+def test_other_fields_block_wherever_the_words_are_even_for_connected_tools(field, value):
+    ordinary = {"command": MCP_COMMAND, "description": MCP_DESCRIPTION}
+    assert requires_payment_confirmation({field: value})
+    assert requires_payment_confirmation(ordinary | {field: value})
+
+
+def test_connected_tool_description_does_not_excuse_a_card_command():
+    assert requires_payment_confirmation({"command": CARD_COMMAND, "description": MCP_DESCRIPTION})
+
+
+@pytest.mark.parametrize(("tool", "command", "description"), [
+    ("mcp_notion_update_page", MCP_COMMAND + '{"title": "결제 확인"}', MCP_DESCRIPTION),
+    ("terminal", "echo '카드 입력'", "ordinary"),
+])
+@async_test
+async def test_ordinary_request_with_payment_words_can_be_allowed(hermes_home, tool, command, description):
+    fake = FakeHermes.with_team()
+    async with make_env(hermes_home, fake=fake) as env:
+        _, tid = await new_topic(env, members=("mira",), lead="mira")
+        fake.script("mira", Approval(tool_name=tool, command=command, description=description,
+                                     pattern_key=description), Complete())
+        await ok_message(env, tid, text="test", to=["mira"])
+        await wait_for(lambda: env.runtime.store.scalar("SELECT COUNT(*) FROM pending") == 1)
+        (item,) = (await env.ok(await env.get("/pending", topic_id=tid)))["items"]
+        assert (item["command"], item["choices"]) == (command, ["allow_once", "allow_always_topic", "deny"])
+        await env.ok(await env.post(f"/pending/{item['id']}/respond", {"choice": "allow_once"}))
+        await env.idle()
+        assert [call["choice"] for call in fake.calls_of("respond_approval")] == ["once"]
+
+
 @pytest.mark.parametrize("existing_grant", [False, True])
 @async_test
 async def test_payment_refuses_unsigned_choices_and_still_accepts_deny(hermes_home, existing_grant):

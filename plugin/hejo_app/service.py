@@ -23,13 +23,14 @@ from typing import Any, AsyncIterator, Callable
 import logging
 
 from . import attachments as attachments_mod, errors, format_guide, pages, routing, settings as settings_mod, status, topic_title, workspace as workspace_mod
-from . import agent_photo, builtin_space, dev_announce, finance_guide, finance_lead, finance_space, hire_template, toolset_guide, voice_guide
+from . import agent_grants, agent_photo, builtin_space, dev_announce, finance_guide, finance_lead, finance_space, hire_template, toolset_guide, voice_guide
 from .finance_store import state_for
 from .artifacts import guide as artifact_guide
 from .artifacts.repo import ArtifactContext, ArtifactRepo
 from .announce import Announcer
 from .customer_channel import mark_deleted_messages
 from .app_release import AppRelease, AppReleases, ReleaseInvalid, valid_build
+from .approval_text import McpRequest
 from .clock import Clock, format_ts, local_date, parse_ts
 from .constants import (
     ACTIVE_TOPIC_STATUSES,
@@ -1324,8 +1325,13 @@ class Service:
 
         payment = row["kind"] == "approval" and requires_payment_confirmation(payload)
         payment_notice = "결제 승인은 HEJO를 업데이트한 뒤 헤드 대화창에서 진행해 주세요."
+        grant: McpRequest | None = None  # `scope: "agent"`일 때 허용할 서버와 도구
         if row["kind"] == "approval":
-            _only_fields(body, {"choice"})
+            _only_fields(body, {"choice", "scope"})
+            if "scope" in body:
+                grant = agent_grants.offer(self.store, payload, row["topic_id"])
+                if body["scope"] != "agent" or body.get("choice") != "allow_always_topic" or grant is None:
+                    raise errors.invalid_request("이 요청은 직원 단위로 허용할 수 없습니다.", "scope")
             if payment and body.get("choice") in ("allow_once", "allow_always_topic"):
                 raise errors.invalid_request(payment_notice)
             choice = body.get("choice")
@@ -1333,7 +1339,7 @@ class Service:
                 raise errors.invalid_request("choice는 allow_once, allow_always_topic, deny 중 하나여야 합니다.", "choice")
             if choice not in approval_choices(payload):  # 한 번만 허락하게 한 요청: 아무것도 바꾸지 않고 거절(REQ-HV15-09 AC-02)
                 raise errors.invalid_request("이 허락은 Hermes가 한 번만 허락하게 했습니다. allow_once 또는 deny로 답하세요.", "choice")
-            resolution: dict[str, Any] = {"choice": choice}
+            resolution: dict[str, Any] = {"choice": choice, **({"scope": "agent"} if grant is not None else {})}
         else:
             _only_fields(body, {"answers"})
             answers = body.get("answers")
@@ -1374,7 +1380,9 @@ class Service:
                 if resolution["choice"] in ("allow_once", "allow_always_topic") and delivery["reply_message_id"]:
                     self.store.run("UPDATE messages SET cleared = 1 WHERE id = ?", (delivery["reply_message_id"],))
                 key = payload.get("pattern_key") or payload.get("tool_name")
-                if resolution["choice"] == "allow_always_topic" and key:
+                if grant is not None:  # 주제 허용에는 쓰지 않는다. 취소하면 이 주제에서도 다시 묻는다
+                    agent_grants.add(self.store, row["profile"], grant)
+                elif resolution["choice"] == "allow_always_topic" and key:
                     self.store.run(
                         "INSERT OR IGNORE INTO topic_grants(topic_id, pattern_key, created_at) VALUES (?, ?, ?)",
                         (row["topic_id"], key, now),
@@ -1393,7 +1401,7 @@ class Service:
                     "resolved_by": "user", "resolved_at": now}
         try:
             if row["kind"] == "approval":
-                if resolution["choice"] == "allow_once":
+                if resolution["choice"] == "allow_once" or grant is not None:  # 직원 단위 허용은 Hermes 세션에 남기지 않는다
                     hermes_choice = "once"
                 elif resolution["choice"] == "deny":
                     hermes_choice = "deny"
@@ -1590,7 +1598,8 @@ class Service:
             "profile": profile,
             "model": {"provider": config.model.provider, "id": config.model.id} if config.model else None,
             "reasoning": config.reasoning,
-            "approvals": {"mode": config.approvals_mode, "timeout": config.approvals_timeout},
+            "approvals": {"mode": config.approvals_mode, "timeout": config.approvals_timeout,
+                          "question_timeout": config.question_timeout},
             "toolsets": [
                 {"name": t.name, "enabled": bool(t.enabled), "configured": bool(t.configured), "description": toolset_guide.describe(t.name)}
                 for t in toolsets
@@ -1604,10 +1613,21 @@ class Service:
         await self._known_profile(profile)
         return await self._agent_config_view(profile)
 
+    async def agent_grants(self, profile: str) -> dict[str, Any]:
+        await self._known_profile(profile)
+        return agent_grants.listing(self.store, profile)
+
+    async def delete_agent_grant(self, profile: str, grant_id: str) -> dict[str, Any]:
+        """이미 없는 id도 오류가 아니다. 남은 목록을 돌려준다."""
+        await self._known_profile(profile)
+        agent_grants.remove(self.store, profile, grant_id)
+        return agent_grants.listing(self.store, profile)
+
     @staticmethod
     def _parse_config_update(body: Any) -> tuple[dict[str, Any], bool]:
         """`PUT /agents/{profile}/config` 본문 검사(아무것도 바꾸기 전에). 모르는 필드·타입 오류는 `400 invalid_request`(`details.field`),
-        허용 집합·범위 위반은 `400 invalid_value`(`details.field`: `model`(null)·`approvals.mode`·`approvals.timeout`·`reasoning`·`format_guide`).
+        허용 집합·범위 위반은 `400 invalid_value`(`details.field`: `model`(null)·`approvals.mode`·`approvals.timeout`·
+        `approvals.question_timeout`·`reasoning`·`format_guide`).
         `model: null`은 `400 invalid_value`(`details.field`=`model`)다: 프로필의 모델 지정 자체가 기본값이라 되돌릴 대상이 없고, Hermes에
         `model`을 지우라고 보낼 방법도 없다(8단계 B1). `update`에서 `reasoning`의 `None`은 '지워서 기본으로 되돌림'이다(Hermes `PUT /api/config`에
         `agent.reasoning_effort: ""`). 보낼 항목이 없으면 `update`가 비어 있다(오류 아님)."""
@@ -1637,22 +1657,24 @@ class Service:
         if "approvals" in body:
             approvals = body["approvals"]
             if not isinstance(approvals, dict):
-                raise errors.invalid_request("approvals는 {mode?, timeout?} 객체여야 합니다.", "approvals")
+                raise errors.invalid_request("approvals는 {mode?, timeout?, question_timeout?} 객체여야 합니다.", "approvals")
             for key in approvals:
-                if key not in ("mode", "timeout"):
+                if key not in ("mode", "timeout", "question_timeout"):
                     raise errors.invalid_request(f"알 수 없는 필드입니다: approvals.{key}", f"approvals.{key}")
             parsed: dict[str, Any] = {}
             if "mode" in approvals:
                 if not isinstance(approvals["mode"], str) or approvals["mode"] not in APPROVAL_MODES:
                     raise errors.invalid_value(f"approvals.mode는 {', '.join(APPROVAL_MODES)} 중 하나여야 합니다.", "approvals.mode")
                 parsed["mode"] = approvals["mode"]
-            if "timeout" in approvals:
-                timeout = approvals["timeout"]
+            for key in ("timeout", "question_timeout"):
+                if key not in approvals:
+                    continue
+                timeout = approvals[key]
                 if (not isinstance(timeout, int) or isinstance(timeout, bool)
                         or not APPROVAL_TIMEOUT_MIN <= timeout <= APPROVAL_TIMEOUT_MAX):
                     raise errors.invalid_value(
-                        f"approvals.timeout은 {APPROVAL_TIMEOUT_MIN} 이상 {APPROVAL_TIMEOUT_MAX} 이하의 정수여야 합니다.", "approvals.timeout")
-                parsed["timeout"] = timeout
+                        f"approvals.{key}은 {APPROVAL_TIMEOUT_MIN} 이상 {APPROVAL_TIMEOUT_MAX} 이하의 정수여야 합니다.", f"approvals.{key}")
+                parsed[key] = timeout
             if parsed:
                 update["approvals"] = parsed
         if "format_guide" in body:  # 플러그인 DB에만 둔다(None이면 직원별 값 지우기). Hermes에는 보내지 않는다
@@ -1681,7 +1703,13 @@ class Service:
         if "reasoning" in update:
             patch["agent"] = {"reasoning_effort": update["reasoning"]}  # None이면 지우기
         if "approvals" in update:
-            patch["approvals"] = dict(update["approvals"])
+            approvals = dict(update["approvals"])
+            question_timeout = approvals.pop("question_timeout", None)
+            if approvals:
+                patch["approvals"] = approvals
+            if question_timeout is not None:  # 승인 설정이 아니라 Hermes가 질문에 쓰는 키에 적는다
+                section, key = (await self._hermes(self.admin.get_agent_config, profile)).question_timeout_key
+                patch.setdefault(section, {})[key] = question_timeout
         if patch:
             await self._hermes(self.admin.update_config, profile, patch)
         if "format_guide" in update:  # Hermes 쪽 변경이 다 끝난 뒤에(확인 요구·오류로 멈추면 이것도 바꾸지 않는다)
@@ -1818,6 +1846,7 @@ class Service:
             await self._hermes_exists_aware(self.admin.create_profile, name, description=template.description, clone_from=clone_from)
         except HermesProfileExists:
             raise errors.ApiError(409, "profile_exists", "같은 이름의 Hermes 프로필이 이미 있습니다.", {"name": name}) from None
+        agent_grants.forget(self.store, name)  # 아래 단계가 실패해도 직원은 이미 있고 다시 고용할 수 없으므로 여기서 지운다
         available = {t.name: t for t in await self._toolsets(name)}
         # 플러그인 툴셋(hejo_devroom 등)은 Hermes 목록에 있으면 연결된 것으로 보고 켠다(hire.plan_toolsets).
         plan = plan_toolsets(template, available)

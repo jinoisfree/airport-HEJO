@@ -33,6 +33,7 @@ from .runner import (
     ModelRef,
     Skill,
     Toolset,
+    read_question_timeout,
     voice_config_values,
 )
 
@@ -318,8 +319,10 @@ class HermesAdminAdapter:
             approvals = config.get("approvals") if isinstance(config.get("approvals"), dict) else {}
             timeout = approvals.get("timeout", DEFAULT_APPROVAL_TIMEOUT)
             timeout = timeout if isinstance(timeout, int) and not isinstance(timeout, bool) else DEFAULT_APPROVAL_TIMEOUT
+            question_timeout, question_timeout_key = read_question_timeout(config)
             return AgentConfigSnapshot(model=model, reasoning=reasoning,
-                                       approvals_mode=_normalize_mode(approvals.get("mode", DEFAULT_APPROVAL_MODE)), approvals_timeout=timeout)
+                                       approvals_mode=_normalize_mode(approvals.get("mode", DEFAULT_APPROVAL_MODE)), approvals_timeout=timeout,
+                                       question_timeout=question_timeout, question_timeout_key=question_timeout_key)
 
         return self._public(profile, work)
 
