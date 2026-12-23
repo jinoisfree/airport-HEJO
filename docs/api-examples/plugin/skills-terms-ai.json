@@ -1,0 +1,31 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/skills/terms",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "query": "블렌더 강좌",
+      "generate": true
+    }
+  },
+  "status": 200,
+  "response": {
+    "groups": [
+      [
+        "블렌더",
+        "blender"
+      ],
+      [
+        "강좌",
+        "tutorial",
+        "course"
+      ]
+    ],
+    "origin": "ai",
+    "complete": true
+  }
+}

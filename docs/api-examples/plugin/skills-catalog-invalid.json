@@ -1,0 +1,49 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/skills/catalog",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "groups": [
+        [
+          "video"
+        ],
+        [
+          "notes"
+        ],
+        [
+          "report"
+        ],
+        [
+          "trip"
+        ],
+        [
+          "music"
+        ],
+        [
+          "photo"
+        ],
+        [
+          "mail"
+        ]
+      ],
+      "source": null,
+      "cursor": null,
+      "limit": 100
+    }
+  },
+  "status": 400,
+  "response": {
+    "error": {
+      "code": "invalid_request",
+      "message": "낱말 묶음은 6개까지입니다.",
+      "details": {
+        "field": "groups"
+      }
+    }
+  }
+}

@@ -1,0 +1,63 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/skills/catalog",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "groups": [
+        [
+          "유튜브",
+          "youtube"
+        ]
+      ],
+      "source": null,
+      "cursor": null,
+      "limit": 100
+    }
+  },
+  "status": 200,
+  "response": {
+    "state": "ready",
+    "refreshing": false,
+    "generated_at": "2026-12-24T03:00:00+00:00",
+    "items": [
+      {
+        "identifier": "example/skills/video-notes",
+        "name": "video-notes",
+        "description": "Turn a YouTube video into short meeting-style notes.",
+        "source": "github",
+        "trust_level": "trusted",
+        "repo": "example/skills"
+      },
+      {
+        "identifier": "example-youtube-summary",
+        "name": "youtube-summary",
+        "description": "Summarize any YouTube transcript in plain words.",
+        "source": "clawhub",
+        "trust_level": "community",
+        "repo": null
+      }
+    ],
+    "total": 2,
+    "next": null,
+    "match": "all",
+    "sources": [
+      {
+        "id": "clawhub",
+        "count": 2
+      },
+      {
+        "id": "github",
+        "count": 1
+      },
+      {
+        "id": "skills.sh",
+        "count": 1
+      }
+    ]
+  }
+}
