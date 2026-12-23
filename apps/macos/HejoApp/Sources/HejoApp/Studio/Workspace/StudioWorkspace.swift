@@ -18,9 +18,9 @@ struct StudioWorkspace<Content: View>: View {
     /// runner가 있으면 확정된 파일 범위의 작업을 격리 실행한다(없으면 격리 실행 없이 동작한다).
     init(model: AgentSettingsModel, client: any StudioSessionClient, push: any PushReviewClient,
          runner: StudioDevelopmentRunner? = nil, hire: AgentHireModel? = nil, content: @escaping () -> Content) {
-        self.init(model: model, client: client, push: push,
-                  workspace: StudioWorkspaceModel(client: client, runner: runner, notifier: StudioSystemAttentionNotifier()),
-                  hire: hire, content: content)
+        let workspace = StudioWorkspaceModel(client: client, runner: runner, notifier: StudioSystemAttentionNotifier())
+        workspace.windowSeen = { StudioSystemAttentionNotifier.windowSeen() }
+        self.init(model: model, client: client, push: push, workspace: workspace, hire: hire, content: content)
     }
 
     /// 시험에서 미리 채운 화면 모델을 넣을 때 쓴다.

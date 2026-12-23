@@ -31,8 +31,6 @@ enum TerminalToggle: Equatable, Sendable {
     static func next(_ state: TerminalWindowState, raiseFailed: Bool = false) -> TerminalToggle {
         state == .front || (state == .covered && raiseFailed) ? .hide : .show
     }
-
-    static func next(isVisible: Bool) -> TerminalToggle { isVisible ? .hide : .show }
 }
 
 /// 메뉴 항목이 눌렸을 때 부를 동작 묶음. `App/`의 `AppDelegate`가 창·펫 컨트롤러 동작으로 채운다.

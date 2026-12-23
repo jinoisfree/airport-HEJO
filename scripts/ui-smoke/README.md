@@ -44,7 +44,7 @@ bash scripts/ui-smoke/run.sh [--app <HEJO.app>] [--strict] [--list] [-h]
 | I6 | 허용 칩 → Accept edits, 추론 칩 → High | `agent_settings.permission`·`reasoning` |
 | H4 | 진행 중 주제(busy1)의 작업 줄을 본다(누르지 않음) | 작업 줄 글('답변을 작성하고 있습니다')이 보이고, AX 트리 어디에도 `AXButton` 이름에 `중지`·id `workline.stop` 이 **없음**, 입력창 정지(`composer.stop`·'정지')는 **있음**. 정지 동작은 I4 가 확인(10단계 추가로 H4 가 중지를 누르던 단정이 이 단정으로 바뀜) |
 | I4 | 진행 중 주제의 입력창 "정지"(초안 유지) · Esc(최선) | `deliveries` = `failed`/`interrupted`, 입력창 초안 그대로 |
-| M1 | 메뉴 막대 "터미널 열기/닫기"(숨김↔표시) → "펫 설정…" → "HEJO 종료" | 같은 창에 데스크톱 펫 표시, 프로세스 종료 |
+| M1 | 메뉴 막대 "터미널 열기/닫기"(숨김↔표시, 다른 앱에 가려져 있으면 먼저 앞으로) → "펫 설정…" → "HEJO 종료" | 같은 창에 데스크톱 펫 표시, 프로세스 종료 |
 
 ### 채팅 화면 보완(10단계 추가, 갈래 U)
 

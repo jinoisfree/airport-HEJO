@@ -64,9 +64,9 @@ final class PetView: NSView {
     var bubbleReply: BubbleReplyCard?
     var bubbleReplyAllowed = true
     var bubbleReplyConnected = false
-    /// 터미널이 열려 있다. 말풍선·졸기를 멈춘다.
+    /// 사용자가 창을 보고 있다(맨 앞이거나 열리는 중). 말풍선·졸기를 멈춘다. 가려졌거나 최소화된 창은 거짓이다.
     var terminalOpen = false { didSet { if terminalOpen != oldValue { updateFoldedBubble() } } }
-    /// 매 컷 터미널이 열려 있는지 묻는 곳(다른 경로로 닫혀도 따라간다).
+    /// 매 컷 사용자가 창을 보고 있는지 묻는 곳(다른 경로로 닫히거나 가려져도 따라간다).
     var terminalOpenProvider: () -> Bool = { false }
     private var showsReplyBody: Bool { !previewing && bubbleNotice.replyBody != nil }
     private var inputHeight: CGFloat {

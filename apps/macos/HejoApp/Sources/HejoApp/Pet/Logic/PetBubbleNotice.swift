@@ -189,7 +189,9 @@ struct PetNoticeEngine {
     }
 
     /// 답장·이륙 알림이 새로 생겼으면 `true`(펫이 점프한다).
-    /// - Parameter date: 인증 요청의 남은 시간·만료를 재는 벽시계(시험에서 바꾼다). `now`는 알림 유지 시간용 단조 시계다.
+    /// - Parameters:
+    ///   - terminalOpen: 사용자가 창을 보고 있다(`PetTerminalFlow.isSeen`). 가려졌거나 최소화된 창은 거짓이다.
+    ///   - date: 인증 요청의 남은 시간·만료를 재는 벽시계(시험에서 바꾼다). `now`는 알림 유지 시간용 단조 시계다.
     @discardableResult
     mutating func update(_ snapshot: PetSnapshot, now: TimeInterval, paused: Bool, terminalOpen: Bool,
                          reading: Bool = false, date: Date = Date()) -> Bool {
@@ -200,7 +202,7 @@ struct PetNoticeEngine {
         }
         var fresh = false
         let names = snapshot.names
-        // 터미널이 열려 있으면 바로 보고 있으므로 새 알림을 만들지 않는다.
+        // 사용자가 창을 보고 있으면 거기서 바로 보므로 새 알림을 만들지 않는다.
         // 통화 중인 음성 주제의 답은 소리로 듣는다(후속 답은 읽지 않으므로 알린다). 기준선은 그대로 옮겨 끊은 뒤에도 다시 알리지 않는다.
         let voiceTopic = snapshot.call?.topicID
         let candidate = Self.newestReply(snapshot, baseline: &baseline, initialized: initialized)
@@ -257,7 +259,7 @@ struct PetNoticeEngine {
 
     /// 밖에서 온 알림(설정 창의 알림 정책이 '펫 말풍선'으로 보낸 것)을 답장 알림 종류로 12초 동안 보인다.
     /// 새 말풍선 종류를 늘리지 않고, 같은 `id`를 이미 닫았으면 다시 띄우지 않는다. 지금 보이는 것을 바꾼다는 점은 답장 알림과 같다.
-    /// 쉬는 중이거나 터미널이 열려 있으면 다음 `update`에서 사라진다(호출자가 미리 거른다).
+    /// 쉬는 중이거나 사용자가 창을 보고 있으면 다음 `update`에서 사라진다(호출자가 미리 거른다).
     @discardableResult
     mutating func post(id: String, headline: String, detail: String, now: TimeInterval) -> Bool {
         if let reply = current, reply.replyBody != nil, let messageID = reply.id,

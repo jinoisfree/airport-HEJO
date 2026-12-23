@@ -10,8 +10,8 @@
 | T3 | 연결 카드 | 다시 연결 | 상태 재조회 → 성공 시 목록 다시 불러오기, 실패 원인(401/403/거부/시간 초과) 문구 구분 |
 | T4 | 연결 카드 | 주소 입력 + 연결 | 주소 검증·저장(UserDefaults), `/api/status`로 모드 판정 |
 | T5 | 로그인 카드 | 아이디·비밀번호 + 로그인 | `POST /auth/password-login`, 성공 시 키체인 저장·목록 로드, 실패 401 문구 |
-| T6 | 위쪽 막대 | 최대화(초록 점) | 창을 그 화면의 보이는 영역 전체로 키움. 사용자 저장 크기(`terminalSize`)는 그대로, 요청 없음 |
-| T7 | 위쪽 막대 | 이전 크기(노란 점) | 사용자가 맞춘 저장 크기와 최대화 전 위치로 되돌림, 요청 없음 |
+| T6 | 위쪽 막대 | 최대화·이전 크기(초록 점) | 창을 그 화면의 보이는 영역 전체로 키움. 이미 최대화돼 있으면 사용자가 맞춘 저장 크기와 최대화 전 위치로 되돌림. 사용자 저장 크기(`terminalSize`)는 그대로, 요청 없음 |
+| T7 | 위쪽 막대 | 최소화(노란 점, ⌘M) | 창을 Dock으로 최소화. 다시 열면 자리·크기·모드가 그대로, 통화는 이어짐, 요청 없음 |
 | T8 | 위쪽 막대 | 전체·라이트 전환 | 현재 창을 전환하고 성공한 표시 형식을 기억한다 |
 | T9 | 라이트 위쪽 막대 | 항상 위 | 라이트에서만 일반 높이와 고정 높이를 전환한다 |
 | G1 | GATES | 프로젝트 박스 클릭 | 그 프로젝트 선택, 주제 목록 첫 페이지 요청 |
@@ -59,7 +59,7 @@
 | T2 | 동작 | `TerminalRootView` 닫기 → `onClose` | 시험 |
 | T3 | 동작 | `reconnect()` | 시험 |
 | T4·T5 | 동작 | `changeAddress`·`login` | 시험 |
-| T6·T7 | 동작 | `TopBarView` 노랑·초록 점 → `maximizeHandler`·`restoreSizeHandler` → `TerminalWindowController.maximize`·`restoreUserSize` | 시험 |
+| T6·T7 | 동작 | `TopBarView` 초록·노랑 점 → `maximizeHandler`·`minimizeHandler` → `TerminalWindowController.toggleMaximize`·`minimize` | 시험 |
 | T8 | 동작 | TerminalModel.switchTerminalMode | 시험 |
 | T9 | 동작 | TerminalModel.toggleLightPin | 시험 |
 | G1·G2·G5 | 동작 | `selectProject`·`projectRowAppeared`·`retryProjects` | 시험 |

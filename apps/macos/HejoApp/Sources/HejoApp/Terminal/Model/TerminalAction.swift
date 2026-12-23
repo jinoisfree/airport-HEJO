@@ -12,7 +12,6 @@ enum TerminalAction {
     /// 창 최대화와 이전 크기 전환(T6)·Dock으로 최소화(T7). 창 컨트롤러가 맡는다(요청 없음).
     case maximizeTerminal
     case minimizeTerminal
-    case restoreTerminalSize
     case switchTerminalMode, toggleLightPin
     case reconnect
     case changeAddress(String)
@@ -111,7 +110,7 @@ enum TerminalAction {
 
     /// 동작의 이름(인자 없음). ID 대응표와 시험이 쓴다.
     enum Name: String, CaseIterable, Sendable {
-        case jumpToNextAttention, closeTerminal, maximizeTerminal, minimizeTerminal, restoreTerminalSize, switchTerminalMode, toggleLightPin, reconnect, changeAddress, login
+        case jumpToNextAttention, closeTerminal, maximizeTerminal, minimizeTerminal, switchTerminalMode, toggleLightPin, reconnect, changeAddress, login
         case selectProject, projectRowAppeared, showOverlay, dismissOverlay, createProject, setProjectSearch, retryProjects
         case completeFolder, revealWorkspace, copyWorkspacePath, changeWorkspace, loadProjectAgents
         case pinProject, unpinProject, movePinnedProject, dropPinnedProject
@@ -134,7 +133,6 @@ enum TerminalAction {
         case .closeTerminal: return .closeTerminal
         case .maximizeTerminal: return .maximizeTerminal
         case .minimizeTerminal: return .minimizeTerminal
-        case .restoreTerminalSize: return .restoreTerminalSize
         case .switchTerminalMode: return .switchTerminalMode
         case .toggleLightPin: return .toggleLightPin
         case .reconnect: return .reconnect
@@ -236,7 +234,7 @@ enum TerminalControlMap {
         "T4": [.changeAddress],
         "T5": [.login],
         // 창 최대화 ↔ 이전 크기(T6, 초록 점)·최소화(T7, 노란 점). 사용자 저장 크기는 최대화가 바꾸지 않는다.
-        "T6": [.maximizeTerminal, .restoreTerminalSize],
+        "T6": [.maximizeTerminal],
         "T7": [.minimizeTerminal],
         "T8": [.switchTerminalMode],
         "T9": [.toggleLightPin],
@@ -323,7 +321,6 @@ extension TerminalModel {
         case .closeTerminal: closeHandler?()
         case .maximizeTerminal: maximizeHandler?()
         case .minimizeTerminal: minimizeHandler?()
-        case .restoreTerminalSize: restoreSizeHandler?()
         case .switchTerminalMode: switchTerminalMode()
         case .toggleLightPin: toggleLightPin()
         case .reconnect: await connectAndLoad()

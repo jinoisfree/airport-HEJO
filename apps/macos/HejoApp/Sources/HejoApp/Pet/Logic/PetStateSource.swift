@@ -24,7 +24,7 @@ protocol PetTerminalHost: AnyObject {
     var windowLevel: NSWindow.Level { get }
     /// 전체 화면 창이다. 전체 화면이면 펫과 붙어 다니지 않는다.
     var isFullScreen: Bool { get }
-    /// 창 단추(최대화 T6·이전 크기 T7)가 프레임을 바꾸는 중이다. 이때 바뀐 크기는 사용자가 맞춘 크기가 아니라 저장하지 않는다.
+    /// 창 단추(최대화 ↔ 이전 크기 T6)가 프레임을 바꾸는 중이다. 이때 바뀐 크기는 사용자가 맞춘 크기가 아니라 저장하지 않는다.
     var isWindowCommandResize: Bool { get }
     /// 창이 옮겨지거나 크기가 바뀔 때마다(사용자가 끌어도, `frame`을 설정해도) 새 프레임과 함께 부른다.
     var onFrameChanged: ((CGRect) -> Void)? { get set }

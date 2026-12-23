@@ -3,11 +3,11 @@ import AppKit
 
 /// 터미널 창의 높이 판단.
 enum TerminalWindowLevel: Equatable {
-    /// 라이트 고정 해제. 다른 일반 창과 같은 높이로 둔다.
+    /// 보통(전체, 고정하지 않은 라이트): 다른 앱의 일반 창과 같은 높이라 순서대로 가려진다.
     case normal
-    /// 보통: 다른 앱 창 위(`.floating`).
+    /// 고정한 라이트: 다른 앱 창 위(`.floating`).
     case floating
-    /// 창이 메뉴 막대 영역에 닿을 때: 메뉴 막대 위.
+    /// 고정한 라이트가 메뉴 막대 영역에 닿을 때: 메뉴 막대 위.
     case aboveMenuBar
 
     var nsLevel: NSWindow.Level {
@@ -35,8 +35,8 @@ enum TerminalWindowPolicy {
     static let collectionBehavior: NSWindow.CollectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
 
     /// 애플 기본 방식으로 크기를 바꿀 수 있는 패널(10단계 추가 3). 제목 막대는 투명·제목 숨김·신호등 숨김(컨트롤러가 정한다)이라 모양은 그대로이고,
-    /// `.fullSizeContentView`라 내용이 제목 막대 자리까지 채운다. 활성화(포커스)를 빼앗지 않는다.
-    static let styleMask: NSWindow.StyleMask = [.titled, .fullSizeContentView, .resizable, .nonactivatingPanel]
+    /// `.fullSizeContentView`라 내용이 제목 막대 자리까지 채운다. 활성화(포커스)를 빼앗지 않는다. `.miniaturizable`이 있어야 Dock으로 최소화된다.
+    static let styleMask: NSWindow.StyleMask = [.titled, .fullSizeContentView, .resizable, .miniaturizable, .nonactivatingPanel]
 
     /// 최소 창 높이(pt).
     static let minimumContentHeight: CGFloat = 680
@@ -66,10 +66,10 @@ enum TerminalWindowPolicy {
         return best?.screen
     }
 
-    /// 전체와 고정한 라이트만 메뉴 막대 영역과 겹치면 메뉴 막대 위, 아니면 `.floating`.
+    /// 고정한 라이트만 높인다: 메뉴 막대 영역과 겹치면 메뉴 막대 위, 아니면 `.floating`. 나머지는 어디에 있든 `.normal`이다.
     /// 메뉴 막대 바로 아래에 딱 붙은(겹치지 않는) 창은 `.floating`이다.
-    static func level(windowFrame: CGRect, screens: [ScreenGeometry], mode: TerminalMode = .full, pinned: Bool = false) -> TerminalWindowLevel {
-        guard mode == .full || pinned else { return .normal }
+    static func level(windowFrame: CGRect, screens: [ScreenGeometry], mode: TerminalMode, pinned: Bool) -> TerminalWindowLevel {
+        guard mode == .light, pinned else { return .normal }
         guard let screen = screen(for: windowFrame, in: screens) else { return .floating }
         let overlap = menuBarRegion(screen: screen).intersection(windowFrame)
         return !overlap.isNull && overlap.width > 0 && overlap.height > 0 ? .aboveMenuBar : .floating

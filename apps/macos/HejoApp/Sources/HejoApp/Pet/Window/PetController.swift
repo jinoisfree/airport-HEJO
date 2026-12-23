@@ -9,8 +9,10 @@
 // 1:1로 움직인다). 여닫기가 끝나면 말풍선 자리를 다시 맞춘다. 펫은 언제나 화면 안으로 제한해 놓고, 창은 `PetTerminalDocking`이 보이는 영역 안에 둔다.
 // 여닫기는 실제 터미널 창 자체가 펫 몸통 쪽을 기준으로 0.16초 동안 나타나고 사라진다(`PetTerminalFlow`·`PetWindowMotion`).
 // 창이 보이는 순간 펫 높이를 다시 정해 펫이 창 위에 걸터앉은 채로 보인다.
-// 갈래 P: 터미널이 열려 있거나 열리는 중이고 창 안 관제실 칸이 보이면 바깥 펫 패널을 0.25초 페이드로 감추고 그동안 누름을 받지 않는다(`PetPresence`).
+// 갈래 P: 사용자가 창을 보고 있고(맨 앞이거나 열리는 중) 창 안 관제실 칸이 보이면 바깥 펫 패널을 0.25초 페이드로 감추고 그동안 누름을 받지 않는다(`PetPresence`).
 // 닫으면 다시 나타난다. 패널은 내리지 않는다(세 손가락 탭 허용 판정이 `panel.isVisible`을 쓴다). 동작 줄이기에서는 바로 바꾼다.
+// 터미널 창은 다른 앱 창에 가려지거나 Dock에 최소화된다. 그동안 사용자는 창을 보지 못하므로 닫힌 때와 같이 펫과 말풍선을 보이고 창과 떨어진다
+// (`PetTerminalFlow.isSeen`). 창 상태가 바뀌면 `onWindowStateChanged`에서 한 번 정리하고, 여닫는 흐름이 바꾼 상태는 `onSettled`가 정리한다.
 import AppKit
 import Observation
 import HejoCore
@@ -54,6 +56,8 @@ final class PetController: NSObject {
     private var refreshTimer: Timer?
     private var replyTimer: Timer?
     private var refreshing = false
+    /// 이번 펫 끌기가 창도 함께 옮기는가(끌지 않으면 `nil`). 도중에 창과 떨어지면 놓을 때까지 펫만 옮긴다. 창이 다시 앞에 와도 그 사이 움직인 만큼 창이 튀지 않는다.
+    private var dragsWindow: Bool?
     private var observers: [(center: NotificationCenter, token: NSObjectProtocol)] = []
     /// 설정 창의 탭을 연다(펫 우클릭 메뉴·메뉴 막대 '펫 설정…'). 앱 진입점이 터미널 내부 설정에 잇는다.
     var onOpenSettings: (SettingsTab) -> Void = { _ in }
@@ -134,7 +138,7 @@ final class PetController: NSObject {
             return self.placementTarget?.globalSprite
         }
         docking.persistPetPosition = { [weak self] in self?.endPetDrag() }
-        docking.isOpen = { [weak self] in self?.flow.isOpenOrOpening ?? false }
+        docking.isOpen = { [weak self] in self?.flow.isSeen ?? false }
         docking.canDock = { [weak self] in
             guard let self, self.panel.isVisible else { return false }
             let presentation = self.terminal?.model.presentation
@@ -171,19 +175,18 @@ final class PetController: NSObject {
             if on { self.clock.start(for: self.panel) } else { self.clock.stop() }
         }
         flow.onShown = { [weak self] in self?.updatePresence(reattach: true) }
-        flow.onSettled = { [weak self] _ in
-            guard let self else { return }
-            self.refresh()
-            // 열리면 숨은 말풍선 자리를 빼고(펫은 그 자리 그대로), 닫히면 말풍선 자리를 되살린다.
-            if let origin = self.placementTarget?.anchorOrigin {
-                self.placePet(at: origin)
-            }
-            self.refreshPanelLevel()
+        flow.onSettled = { [weak self] _ in self?.settle() }
+        host.onWindowStateChanged = { [weak self] in
+            // 흐름이 창을 보이거나 숨기는 중이면 끝날 때 `onSettled`가 정리한다. 여기서도 하면 두 번 돌고 중간 상태로 펫이 깜박인다.
+            guard let self, !self.flow.isBusy else { return }
+            self.settle()
+            // 앞으로 돌아온 창에 펫을 다시 앉힌다. 끄는 중이면 펫은 손을 따라가고 놓을 때 앉는다.
+            self.updatePresence(reattach: self.dragsWindow == nil)
         }
         clock.replaceTick { [weak self] _ in self?.flow.tick() }
         flow.reducedMotion = { [weak self] in self?.reducedMotion() ?? true }
         pet.reduceMotion = { [weak self] in self?.reducedMotion() ?? true }
-        pet.terminalOpenProvider = { [weak self] in self?.flow.isOpenOrOpening ?? false }
+        pet.terminalOpenProvider = { [weak self] in self?.flow.isSeen ?? false }
         runner.effects = makeEffects()
         runner.bindThreeTap()
         pet.onClick = { [weak self] in self?.runner.dispatch(.toggleTerminal(.click)) }
@@ -193,7 +196,14 @@ final class PetController: NSObject {
         pet.foldedBubble.onCallButton = { [weak self] in self?.performCall($0) }
         pet.onDragMove = { [weak self] in self?.dragPet(to: $0) }
         // 놓으면 먼저 펫이 창 머리의 가장 가까운 자리로 돌아가 앉고(`endDrag`), 그 자리를 저장한다.
-        pet.onDragEnded = { [weak self] in self?.docking.endDrag(); self?.endPetDrag() }
+        pet.onDragEnded = { [weak self] in
+            guard let self else { return }
+            let petOnly = self.dragsWindow == false
+            self.dragsWindow = nil
+            self.docking.endDrag()
+            if petOnly { self.docking.attachToWindow() }      // 끄는 사이 창이 앞으로 왔으면 그 창에 앉는다
+            self.endPetDrag()
+        }
         pet.onBubbleSize = { [weak self] in
             guard let self, let origin = self.placementTarget?.anchorOrigin else { return }
             self.placePet(at: origin)
@@ -210,6 +220,8 @@ final class PetController: NSObject {
             self.placePet(at: p.anchorOrigin)
             self.docking.refit()
         }
+        // 다른 앱을 누르면 그 창이 위로 온다. 창을 가렸는지는 알림이 없어 이때와 1초 타이머에서 다시 본다.
+        observe(NSWorkspace.shared.notificationCenter, NSWorkspace.didActivateApplicationNotification) { [weak self] in self?.host.refreshWindowState() }
         for name in [NSWorkspace.screensDidSleepNotification, NSWorkspace.screensDidWakeNotification, NSWorkspace.didWakeNotification] {
             observe(NSWorkspace.shared.notificationCenter, name) { [weak self] in self?.pet.animationsAllowed = self?.screenAwake() ?? true }
         }
@@ -232,8 +244,11 @@ final class PetController: NSObject {
         refresh()
         observeSource()
         if refreshTimer == nil {
-            // 일반 알림 만료, 인증 말풍선의 남은 시간·만료와 펫 설정을 갱신한다.
-            let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.refresh() } }
+            // 일반 알림 만료, 인증 말풍선의 남은 시간·만료와 펫 설정을 갱신한다. 창이 가려졌는지도 여기서 본다
+            // (`refresh()`는 답이 흐르는 동안 자주 불려 창 목록 조회를 넣지 않는다).
+            let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.host.refreshWindowState(); self?.refresh() }
+            }
             RunLoop.main.add(t, forMode: .common); refreshTimer = t
         }
     }
@@ -256,6 +271,7 @@ final class PetController: NSObject {
         threeTap.stop(); clock.stop()
         callGeneration += 1
         host.onFrameChanged = nil
+        host.onWindowStateChanged = nil
         host.onCloseRequested = nil
         terminal?.model.presentation.onModeChanged = nil
         terminal?.petScreen = nil
@@ -266,6 +282,14 @@ final class PetController: NSObject {
     }
 
     // MARK: 상태 반영
+
+    /// 여닫기가 끝났거나 창이 가려짐·최소화·앞으로 바뀐 뒤 펫 쪽을 한 번 맞춘다.
+    private func settle() {
+        refresh()
+        // 창을 보고 있으면 숨은 말풍선 자리를 빼고(펫은 그 자리 그대로), 아니면 말풍선 자리를 되살린다.
+        if let origin = placementTarget?.anchorOrigin { placePet(at: origin) }
+        refreshPanelLevel()
+    }
 
     private func observeSource() {
         withObservationTracking {
@@ -319,7 +343,7 @@ final class PetController: NSObject {
         let signals = PetSignals(snapshot)
         if sendDetector.update(snapshot) { pet.noteSend() }
         let now = uptime()
-        if notices.update(snapshot, now: now, paused: pet.isPaused, terminalOpen: flow.isOpenOrOpening,
+        if notices.update(snapshot, now: now, paused: pet.isPaused, terminalOpen: flow.isSeen,
                           reading: reading, date: wallClock()) { pet.requestReplyJump() }
         pet.signals = signals
         let strip = pet.foldedBubble.callStripHeight
@@ -347,7 +371,7 @@ final class PetController: NSObject {
 
     /// 바깥 펫 숨김·보임을 맞춘다. 목표가 바뀌었을 때만 페이드하고, 패널은 내리지 않는다(`panel.isVisible` 유지).
     func updatePresence(reattach: Bool = false) {
-        let target = PetPresence.hidden(terminalOpen: flow.isOpenOrOpening, controlRoomVisible: controlRoomVisible(),
+        let target = PetPresence.hidden(terminalOpen: flow.isSeen, controlRoomVisible: controlRoomVisible(),
                                         mode: terminal?.model.presentation.mode ?? .full)
         if reattach || target != presence.hidden {
             docking.attachToWindow()
@@ -438,10 +462,13 @@ final class PetController: NSObject {
         return model
     }
 
-    /// 알림 정책(S12 `.petBubble`)이 보낸 알림을 말풍선에 12초 보인다(답장 알림 종류). 쉬는 중이거나 터미널이 열려 있으면 보이지 않고 `false`.
+    /// 알림 정책(S12 `.petBubble`)이 보낸 알림을 말풍선에 12초 보인다(답장 알림 종류). 쉬는 중이거나 사용자가 창을 보고 있으면 보이지 않고 `false`.
     @discardableResult
     func showNotice(id: String, title: String, body: String) -> Bool {
-        guard !pet.isPaused, !flow.isOpenOrOpening else { return false }
+        guard !pet.isPaused else { return false }
+        // 막 가려진 창을 보고 있다고 여기면 이 알림은 다시 오지 않고 사라진다.
+        host.refreshWindowState()
+        guard !flow.isSeen else { return false }
         guard notices.post(id: id, headline: title, detail: body, now: uptime()) else { return false }
         pet.requestReplyJump()
         refresh()
@@ -488,7 +515,8 @@ final class PetController: NSObject {
         func item(_ title: String, _ action: @escaping () -> Void) {
             let entry = ClosureMenuItem(title: title, action: action); menu.addItem(entry)
         }
-        item(flow.isOpenOrOpening ? "터미널 닫기" : "터미널 열기") { [weak self] in self?.runner.dispatch(.toggleTerminal(.click)) }
+        // 앞으로 올려도 가려지는 창은 누르면 닫힌다(`TerminalToggle.next`).
+        item(flow.isSeen || host.raiseFailed ? "터미널 닫기" : "터미널 열기") { [weak self] in self?.runner.dispatch(.toggleTerminal(.click)) }
         item("펫 설정…") { [weak self] in self?.onOpenSettings(.pet) }
         item(pet.isPaused ? "펫 깨우기" : "펫 쉬게 하기") { [weak self] in self?.togglePaused() }
         item("펫 위치 초기화") { [weak self] in self?.resetPosition() }
@@ -498,7 +526,7 @@ final class PetController: NSObject {
     // MARK: 배치
 
     /// 펫 몸을 `origin`에 두고 말풍선을 위나 아래에 맞춘다. 높이는 몸통이 메뉴 막대를 넘으면 그 위로 올린다.
-    /// 터미널이 열려 있으면 말풍선이 숨어 있으므로 패널은 펫 칸만 감싼다. 어느 때든 펫은 화면 안으로 제한한다.
+    /// 사용자가 창을 보고 있으면 말풍선이 숨어 있으므로 패널은 펫 칸만 감싼다. 어느 때든 펫은 화면 안으로 제한한다.
     func placePet(at origin: CGPoint) {
         let sprite = CGRect(origin: origin, size: PetLayout(scale: pet.petScale).spriteSize)
         let foot = PetLayout.visibleSprite(in: sprite)
@@ -508,7 +536,7 @@ final class PetController: NSObject {
             size.height += pet.foldedBubble.callStripHeight
             return size
         }
-        let target = flow.isOpenOrOpening
+        let target = flow.isSeen
             ? PetPlacement(dockedSprite: PetLayout.constrainedSprite(sprite, screen: screen.visible, screenFrame: screen.frame))
             : PetPlacement(spriteOrigin: origin, scale: pet.petScale, visibleFrame: screen.visible, screenFrame: screen.frame,
                            bubbleSize: bubbleSize())
@@ -523,7 +551,11 @@ final class PetController: NSObject {
     /// 펫을 끄는 중 한 번 움직인다. 터미널이 붙어 있으면 창을 펫 이동량만큼 보이는 영역 안에서 옮기고(`PetTerminalDocking.drag`), 아니면 펫만 옮긴다.
     private func dragPet(to origin: CGPoint) {
         guard !presence.hidden else { return }
-        if !docking.drag(to: origin) { placePet(at: origin) }
+        // 끌기를 시작할 때 한 번 다시 본다. 막 가려진 창이 뒤에서 함께 움직여 그 자리가 저장되지 않게 한다.
+        if dragsWindow == nil, docking.isDocked { host.refreshWindowState() }
+        let together = (dragsWindow ?? docking.isDocked) && docking.drag(to: origin)
+        dragsWindow = together
+        if !together { placePet(at: origin) }
     }
 
     private func endPetDrag() {

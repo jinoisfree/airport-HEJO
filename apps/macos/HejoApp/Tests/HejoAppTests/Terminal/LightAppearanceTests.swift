@@ -21,6 +21,7 @@ struct LightAppearanceTests {
         let window = TerminalWindowController(dependencies: TerminalDependencies(
             connect: { await connector.connect() }, login: { _, _, _ in fatalError("로그인 금지") }),
             sizeSettings: settings)
+        window.coverage = { _ in false }
         let panel = window.panel
         panel.title = UUID().uuidString
         window.show()
@@ -51,7 +52,7 @@ struct LightAppearanceTests {
         try await checkButton("terminal.light.pin", "항상 위에 표시", action: .toggleLightPin)
         try #require(await waitUntil { !settings.lightPinned && panel.level == .normal })
         try await checkButton("terminal.mode", "전체 모드로 전환", action: .switchTerminalMode)
-        try #require(await waitUntil { settings.lastTerminalMode == .full && panel.level == .floating })
+        try #require(await waitUntil { settings.lastTerminalMode == .full && panel.level == .normal })
         #expect(window.panel === panel && window.isVisible)
         #expect(await waitUntil {
             let nodes = StudioViewLabels.nodes(panel)
@@ -82,6 +83,7 @@ struct LightAppearanceTests {
         let window = TerminalWindowController(dependencies: TerminalDependencies(
             connect: { await connector.connect() },
             login: { _, _, _ in fatalError("로그인 경로 사용 금지") }), sizeSettings: settings, startsModel: false)
+        window.coverage = { _ in false }
         let model = window.model
         defer { window.hide(); model.shutdown() }
         window.show()
@@ -148,7 +150,7 @@ struct LightAppearanceTests {
         model.toggleLightPin()
         #expect(window.windowLevel == .normal)
         try #require(model.switchTerminalMode())
-        #expect(window.windowLevel == .floating)
+        #expect(window.windowLevel == .normal)
         #expect(model.presentation.mode == .full)
         #expect(model.selectedTopicID == id && model.draft.text == original)
         model.setDraftText("")

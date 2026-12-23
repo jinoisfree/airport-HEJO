@@ -145,6 +145,17 @@ protocol NotificationControlling: AnyObject {
     func openSystemSettings()
 }
 
+/// 앱이 활성이어도 시스템 알림을 배너로 띄운다. macOS는 이 대리자가 없으면 활성 앱이 보낸 알림을 표시하지 않는다.
+/// 창을 보고 있어 배너가 필요 없는 알림은 `NotificationPolicy`가 이미 앱 안 표시로 보낸다.
+private final class ActiveAppBanner: NSObject, UNUserNotificationCenterDelegate, Sendable {
+    /// 알림 센터는 대리자를 약하게 잡으므로 여기서 붙잡아 둔다.
+    static let shared = ActiveAppBanner()
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        [.banner, .list, .sound]
+    }
+}
+
 @MainActor
 final class SystemNotifications: NotificationControlling {
     private let bundle: Bundle
@@ -174,7 +185,9 @@ final class SystemNotifications: NotificationControlling {
         if let topicID = notice.topicID { content.userInfo = ["topic_id": topicID] }
         content.threadIdentifier = notice.topicID ?? notice.kind.rawValue
         let request = UNNotificationRequest(identifier: notice.id, content: content, trigger: nil)
-        try? await UNUserNotificationCenter.current().add(request)
+        let center = UNUserNotificationCenter.current()
+        center.delegate = ActiveAppBanner.shared
+        try? await center.add(request)
     }
 
     func openSystemSettings() {
@@ -317,9 +330,20 @@ protocol AppActivityProviding: AnyObject {
     var isActive: Bool { get }
 }
 
+/// 앱이 활성이고 터미널 창도 맨 앞일 때만 앞에 있다고 본다. 창이 가려지거나 최소화되면 앱 안 표시를 볼 수 없어 알림을 놓친다.
 @MainActor
 final class SystemAppActivity: AppActivityProviding {
-    var isActive: Bool { NSApplication.shared.isActive }
+    private let terminalSeen: @MainActor () -> Bool
+    private let appActive: @MainActor () -> Bool
+
+    /// `appActive`는 시험이 앱의 활성 여부를 정할 때만 바꾼다.
+    init(terminalSeen: @escaping @MainActor () -> Bool,
+         appActive: @escaping @MainActor () -> Bool = { NSApplication.shared.isActive }) {
+        self.terminalSeen = terminalSeen
+        self.appActive = appActive
+    }
+
+    var isActive: Bool { appActive() && terminalSeen() }
 }
 
 /// 확인 질문(`off` 승인 모드·비싼 모델). 승인하면 `true`.
@@ -356,12 +380,14 @@ struct SettingsServices {
     var activity: any AppActivityProviding
     var confirmation: any ConfirmationPrompting
 
-    /// 실제 구현. 상태 막대 메뉴는 `App/`가 만들어 넘긴다.
-    static func system(makeStatusMenu: @escaping () -> NSMenu) -> SettingsServices {
+    /// 실제 구현. 상태 막대 메뉴와 터미널 창을 보고 있는지는 `App/`가 넘긴다.
+    static func system(makeStatusMenu: @escaping () -> NSMenu,
+                       terminalSeen: @escaping @MainActor () -> Bool) -> SettingsServices {
         SettingsServices(
             loginItem: SystemLoginItem(), hotKey: CarbonHotKey(), notifications: SystemNotifications(),
             appearance: SystemAppearance(), statusItem: SystemStatusItem(makeMenu: makeStatusMenu),
-            clipboard: SystemSettingsClipboard(), revealer: SystemFileRevealing(), activity: SystemAppActivity(),
+            clipboard: SystemSettingsClipboard(), revealer: SystemFileRevealing(),
+            activity: SystemAppActivity(terminalSeen: terminalSeen),
             confirmation: AlertConfirmation())
     }
 }

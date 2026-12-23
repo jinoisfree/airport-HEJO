@@ -77,7 +77,7 @@ final class PetTerminalDocking {
     var placePet: (CGPoint) -> CGRect? = { _ in nil }
     /// 펫 위치를 저장한다(창을 끌어 펫이 따라온 뒤).
     var persistPetPosition: () -> Void = {}
-    /// 터미널이 열려 있거나 열리는 중이다(`PetTerminalFlow.isOpenOrOpening`).
+    /// 사용자가 창을 보고 있거나 열리는 중이다(`PetTerminalFlow.isSeen`). 가려졌거나 최소화된 창과는 붙어 다니지 않는다.
     var isOpen: () -> Bool = { false }
 
     /// 라이트·관제실 표시·전환 중에는 창과 펫이 서로를 옮기지 않는다.
@@ -99,7 +99,7 @@ final class PetTerminalDocking {
         lastFrame = host.frame
     }
 
-    /// 펫과 붙어 다니는 중이다(열려 있거나 열리는 중이고 전체 화면이 아니다).
+    /// 펫과 붙어 다니는 중이다(사용자가 창을 보고 있거나 열리는 중이고 전체 화면이 아니다).
     var isDocked: Bool { isOpen() && !host.isFullScreen && canDock() }
 
     /// 펫 발이 있는 화면(`PetDisplay.nearest`)의 보이는 영역. 창을 넣는 기준이다.

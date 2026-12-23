@@ -15,6 +15,7 @@ enum BubbleReply {
     static func placeholder(_ target: BubbleReplyTarget) -> String {
         (target.speaker.isEmpty ? "직원" : target.speaker) + "에게 답하기…"
     }
+    /// `terminalOpen`은 사용자가 창을 보고 있다는 뜻이다. 가려졌거나 최소화돼 있으면 말풍선에서 답할 수 있다.
     struct Surroundings {
         var enabled = true, connected = true, paused = false, resting = false, terminalOpen = false, bubbleShown = true, hasTarget = true
     }

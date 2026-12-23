@@ -35,9 +35,16 @@ private struct BrowserControlAnchor<Content: View>: NSViewRepresentable {
         let opening = controller.window == nil
         controller.update(title: title, isPresented: $isPresented, content: root)
         if opening, let window = controller.window {
-            window.level = view.window?.level ?? .floating
+            // 뒤로 숨으면 다시 꺼낼 단추가 없는 잠깐 쓰는 창이라, 메인 창이 보통 높이여도 늘 떠 있게 연다.
+            window.level = .floating
             window.center()
-            window.makeKeyAndOrderFront(nil)
+            // HEJO가 활성 앱이 아니어도 맨 앞에 오게 먼저 올린다. 보통 창이라 키 입력은 HEJO가 활성일 때 받는다.
+            window.orderFrontRegardless()
+            window.makeKey()
+            // 메뉴 막대에 닿은 고정 라이트처럼 메인 창이 더 높으면 뒤에 깔리지 않게 맞춘다. 지금은 `view`가 아직 창에 붙기 전이라 다음 차례에 본다.
+            Task { @MainActor [weak view, weak window] in
+                if let window, let parent = view?.window, parent.level > window.level { window.level = parent.level }
+            }
         }
     }
 

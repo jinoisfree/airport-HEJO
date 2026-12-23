@@ -871,7 +871,11 @@ test_M1() {
   local ok=1 why=""
   # 열기는 로그인 단계에서 이미 확인했다. 닫기 → 다시 열기 → 펫 설정 → 종료.
   "$AX" menubar "$APP_PID" HEJO "터미널 열기/닫기" >/dev/null 2>&1 || { ok=0; why="메뉴 '터미널 열기/닫기' 를 누르지 못함"; }
-  if [ "$ok" = 1 ]; then a_gone 8 role=AXButton "text=터미널 닫기" || { ok=0; why="토글 뒤에도 터미널 창이 숨겨지지 않음"; }; fi
+  # 창이 다른 앱에 가려져 있으면 첫 토글은 앞으로 가져오기다. 그때만 한 번 더 눌러 숨긴다.
+  if [ "$ok" = 1 ] && ! a_gone 4 role=AXButton "text=터미널 닫기"; then
+    "$AX" menubar "$APP_PID" HEJO "터미널 열기/닫기" >/dev/null 2>&1
+    a_gone 8 role=AXButton "text=터미널 닫기" || { ok=0; why="두 번 토글해도 터미널 창이 숨겨지지 않음"; }
+  fi
   if [ "$ok" = 1 ]; then
     "$AX" menubar "$APP_PID" HEJO "터미널 열기/닫기" >/dev/null 2>&1 && a_wait 8 role=AXButton "text=터미널 닫기" || { ok=0; why="다시 토글해도 터미널 창이 나타나지 않음"; }
   fi

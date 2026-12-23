@@ -14,15 +14,33 @@ class TerminalPanel: NSPanel, SettingsEscapeHost {
     weak var settingsEscape: SettingsEscapeView?
     /// 방금 누른 ESC와, 그 순간 입력칸이 글자를 조합 중이었는지. 입력기는 조합을 끝낸 뒤 같은 ESC를 `cancelOperation`으로 넘길 수 있다.
     private var escape: (event: NSEvent, composing: Bool)?
+    /// 왼쪽 누름을 화면에 넘기기 직전에 부른다. 뒤에 있던 창을 앞으로 올리는 데 쓴다(누름과 포커스 규칙은 그대로다).
+    var onLeftMouseDown: (() -> Void)?
+    /// 최소화 요청(⌘M)을 노란 단추와 같은 길로 보낸다. 없으면 AppKit 기본 동작이다.
+    var onMinimize: (() -> Void)?
 
     override func sendEvent(_ event: NSEvent) {
         switch event.type {
         case .keyDown where event.keyCode == 53:
             escape = (event, (firstResponder as? NSTextInputClient)?.hasMarkedText() ?? false)
         case .keyDown, .keyUp: escape = nil
+        case .leftMouseDown: onLeftMouseDown?()
         default: break
         }
         super.sendEvent(event)
+    }
+
+    /// 기본 동작은 신호등의 노란 단추를 누르는 것이라, 단추를 숨긴 이 창에서는 믿을 수 없다.
+    override func performMiniaturize(_ sender: Any?) {
+        if let onMinimize { onMinimize() } else { super.performMiniaturize(sender) }
+    }
+
+    /// 같은 이유로 최소화 항목을 켤지도 직접 정한다. 꺼진 항목은 ⌘M도 받지 않는다.
+    override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        guard menuItem.action == #selector(NSWindow.performMiniaturize(_:)), onMinimize != nil else {
+            return super.validateMenuItem(menuItem)
+        }
+        return isVisible && !isMiniaturized
     }
 
     /// 포커스가 있는 입력칸이 처리하지 않은 ESC가 마지막으로 오는 곳. 설정이 보이면 설정이 받고, 아니면 원래 동작을 한다.
@@ -94,7 +112,17 @@ enum TerminalWindowSizing {
         return TerminalWindowPolicy.defaultFrame(visibleFrame: visibleFrame, preferred: size)
     }
 
-    /// 이전 크기로(T7) 돌아갈 프레임: 크기는 사용자 저장 크기(최소 이상), 위치는 `previous`(최대화 전 프레임)가 있으면 그 왼쪽 위 모서리,
+    /// 두 프레임이 화면 한 픽셀 안에서 같은가. AppKit은 소수점 위치와 다른 배율의 화면에서 저장한 좌표를 화면 픽셀로 반올림한다.
+    static func matches(_ a: CGRect, _ b: CGRect, pixel: CGFloat) -> Bool {
+        abs(a.minX - b.minX) < pixel && abs(a.minY - b.minY) < pixel && abs(a.width - b.width) < pixel && abs(a.height - b.height) < pixel
+    }
+
+    /// 최소화한 사이 화면 구성이 바뀌어 창이 어느 보이는 영역에도 들어 있지 않은가. 구성이 그대로면 사용자가 화면 밖에 걸쳐 둔 창도 건드리지 않는다.
+    static func isStranded(_ frame: CGRect, before: [ScreenGeometry], now: [ScreenGeometry]) -> Bool {
+        before != now && !now.contains { $0.visibleFrame.contains(frame) }
+    }
+
+    /// 이전 크기로(T6) 돌아갈 프레임: 크기는 사용자 저장 크기(최소 이상), 위치는 `previous`(최대화 전 프레임)가 있으면 그 왼쪽 위 모서리,
     /// 없으면 `current`(지금 창) 가운데에 맞춘다. 마지막으로 보이는 영역 안에 넣는다(영역보다 크면 영역으로 줄인다).
     static func restoredFrame(userSize: CGSize, previous: CGRect?, current: CGRect, minimum: CGSize, visibleFrame: CGRect) -> CGRect {
         let size = atLeast(userSize, minimum)
@@ -152,9 +180,34 @@ final class TerminalWindowController: NSObject, NSWindowDelegate {
     let panel: TerminalPanel
     /// 다른 앱 창이 이 창을 가리는지 묻는 길. 시험은 화면의 다른 앱에 흔들리지 않게 바꾼다.
     var coverage: @MainActor (NSWindow) -> Bool = { WindowCoverage.isCovered($0) }
+    /// 사용자에게 창이 어떻게 놓여 있는가(마지막으로 계산한 값).
+    private(set) var windowState: TerminalWindowState = .closed
+    /// 앞으로 올렸는데 확인할 때도 가려져 있었다. 이때 토글은 창을 닫는다(그러지 않으면 닫을 길이 없다).
+    private(set) var raiseFailed = false
+    /// 창 상태가 바뀌었을 때만 부른다.
+    var onWindowStateChanged: (() -> Void)?
+    /// 올린 직후 창 목록이 아직 이전 순서인 동안(실측 최대 26ms)을 넉넉히 덮는 시간. 그동안은 가려졌다고 보지 않는다.
+    static let raiseHold: TimeInterval = 0.25
+    /// 유지 시간을 재는 시계와 확인 예약. 시험이 바꿔 실제로 기다리지 않는다.
+    var raiseClock: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+    var scheduleRaiseCheck: (TimeInterval, @escaping @MainActor () -> Void) -> Void = { delay, check in
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(delay))
+            check()
+        }
+    }
+    /// 이 시각까지는 가림을 조회하지 않는다.
+    private var raiseHoldEnd: TimeInterval = 0
+    /// 올린 횟수. 새로 올리면 앞서 예약한 확인은 무효다.
+    private var raiseCount = 0
+    /// 올린 뒤 다른 앱이 활성화됐다. 그 앱이 가린 것이므로 올리기가 실패했다고 보지 않는다.
+    private var otherAppSinceRaise = false
+    /// 최소화할 때의 화면 구성. 되살릴 때 그 사이 바뀌었는지 본다.
+    private var minimizedScreens: [ScreenGeometry]?
     private lazy var root = makeContentView()
     private let sizeSettings: PetSettings
-    private var screenObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var screenObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var activationObserver: NSObjectProtocol?
     private var screens: [ScreenGeometry]
     private var preparedFrame: CGRect?
     private var applyingLayout = false
@@ -162,9 +215,9 @@ final class TerminalWindowController: NSObject, NSWindowDelegate {
     private var pendingMove: CGRect?
     /// 우리가 직접 프레임을 쓰거나 크기 한계를 바꾸는 동안(그때 오는 크기 변경 알림은 사용자가 한 일이 아니다).
     private var isProgrammatic = false
-    /// 최대화(T6) 직전 프레임. 이전 크기로(T7) 돌아갈 위치에 쓰고, 돌아가면 비운다.
+    /// 최대화(T6) 직전 프레임. 이전 크기로 돌아갈 위치에 쓰고, 돌아가면 비운다.
     private(set) var preMaximizeFrame: CGRect?
-    /// 창 단추(T6·T7)가 프레임을 바꾸는 중(펫 붙이기가 이 크기를 사용자 크기로 저장하지 않게 한다, `PetTerminalHost`).
+    /// 창 단추(T6)가 프레임을 바꾸는 중(펫 붙이기가 이 크기를 사용자 크기로 저장하지 않게 한다, `PetTerminalHost`).
     private(set) var isWindowCommandResize = false
 
     /// - Parameters:
@@ -196,17 +249,37 @@ final class TerminalWindowController: NSObject, NSWindowDelegate {
             guard let self else { return }
             if let onCloseRequested = self.onCloseRequested { onCloseRequested() } else { self.hide() }
         }
-        // 창 최대화(T6)·이전 크기로(T7).
-        model.maximizeHandler = { [weak self] in self?.maximize() }
-        model.restoreSizeHandler = { [weak self] in self?.restoreUserSize() }
+        // 창 최대화 ↔ 이전 크기(T6)·최소화(T7, ⌘M).
+        model.maximizeHandler = { [weak self] in self?.toggleMaximize() }
+        model.minimizeHandler = { [weak self] in self?.minimize() }
+        panel.onMinimize = { [weak self] in self?.minimize() }
+        panel.onLeftMouseDown = { [weak self] in self?.raiseIfCovered() }
+        model.presentation.windowSeen = { [weak self] in
+            guard let self else { return false }
+            self.refreshWindowState()
+            return self.windowState == .front
+        }
         panel.contentView = root
         screenObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.updateScreens() }
         }
+        activationObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            guard app?.processIdentifier != getpid() else { return }
+            MainActor.assumeIsolated { self?.otherAppActivated() }
+        }
         refreshLevel()
+        refreshWindowState()
         if startsModel { model.start() }
+    }
+
+    deinit {
+        if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
+        if let activationObserver { NSWorkspace.shared.notificationCenter.removeObserver(activationObserver) }
     }
 
     convenience init(connector: HejoConnector, frame: CGRect? = nil) {
@@ -215,9 +288,10 @@ final class TerminalWindowController: NSObject, NSWindowDelegate {
 
     // MARK: 공개 메서드(E의 여닫기 효과용)
 
-    /// 메뉴 막대 '터미널 열기/닫기'(M1)의 창 쪽 동작: 보이면 숨기고, 숨었으면 보인다(포커스는 빼앗지 않는다).
+    /// 메뉴 막대 '터미널 열기/닫기'(M1)의 창 쪽 동작: 맨 앞이면 숨기고, 아니면 앞에 보인다(포커스는 빼앗지 않는다).
     func toggle() {
-        switch TerminalToggle.next(isVisible: isVisible) {
+        refreshWindowState()
+        switch TerminalToggle.next(windowState, raiseFailed: raiseFailed) {
         case .show: show()
         case .hide: hide()
         }
@@ -262,28 +336,109 @@ final class TerminalWindowController: NSObject, NSWindowDelegate {
             || NSScreen.screens.contains { $0.frame.width <= panel.frame.width && $0.frame.height <= panel.frame.height && panel.frame.intersects($0.frame) }
     }
 
-    /// 창을 보인다. 다른 앱의 포커스를 빼앗지 않는다(`makeKey`가 `true`일 때만 키 창으로 만든다).
+    /// 창을 앞에 보인다. 다른 앱의 포커스를 빼앗지 않는다(`makeKey`가 `true`일 때만 키 창으로 만든다).
+    /// 닫혀 있을 때만 모드와 자리를 새로 정한다. 최소화됐거나 가려진 창은 그대로 앞에 온다.
     func show(makeKey: Bool = false) {
         let prepared = preparedFrame
         let wasProgrammatic = isProgrammatic
         isProgrammatic = true
         defer { isProgrammatic = wasProgrammatic }
-        if !panel.isVisible {
+        if !isOpen {
             model.presentation.onWillShow?()
             let mode = model.presentation.mode
             guard let layout = openingLayout(for: mode, prepared: preparedFrame) else { return }
             preparedFrame = nil
             apply(layout)
         }
-        if makeKey { panel.makeKeyAndOrderFront(nil) } else { panel.orderFrontRegardless() }
-        lastFrame = panel.frame
-        refreshLevel()
+        raise(makeKey: makeKey)
         if let prepared, prepared != panel.frame { onFrameChanged?(panel.frame) }
     }
 
     func hide() {
         model.presentation.onHide?()
         panel.orderOut(nil)
+        refreshWindowState()
+    }
+
+    /// Dock으로 최소화한다(T7). 닫는 것이 아니라서 `hide()`와 `onHide`를 거치지 않는다(음성 통화가 이어진다).
+    /// 이 호출이 돌아온 직후에는 창이 아직 보이는 것으로 나온다. 상태는 `windowDidMiniaturize`에서 정한다.
+    func minimize() {
+        guard panel.isVisible, !panel.isMiniaturized else { return }
+        model.presentation.cancelSwitch()
+        panel.miniaturize(nil)
+    }
+
+    // MARK: 창 상태
+
+    /// 창 상태를 지금 다시 계산한다. 올린 직후의 유지 시간 안에는 창 목록이 낡아 가림을 조회하지 않는다(닫힘·최소화는 바로 반영한다).
+    func refreshWindowState() {
+        record(currentState())
+    }
+
+    private func currentState() -> TerminalWindowState {
+        .of(isVisible: panel.isVisible, isMiniaturized: panel.isMiniaturized,
+            isCovered: raiseClock() >= raiseHoldEnd && coverage(panel))
+    }
+
+    private func record(_ state: TerminalWindowState) {
+        if state != .covered { raiseFailed = false }
+        guard state != windowState else { return }
+        windowState = state
+        onWindowStateChanged?()
+    }
+
+    /// 창을 앞으로 올리는 유일한 길. `.normal` 높이에서 `makeKeyAndOrderFront`는 활성 앱의 창 뒤에 놓이므로 쓰지 않는다.
+    /// 최소화된 창도 이 호출로 되살아난다(`deminiaturize`는 돌아온 직후 아직 보이지 않는 것으로 나온다).
+    private func raise(makeKey: Bool) {
+        // 올리는 도중에 오는 창 알림(키 창·복원)도 낡은 목록을 읽지 않게 끝날 때까지 막아 둔다. 최소화 복원은 0.5초쯤 걸린다.
+        raiseHoldEnd = .infinity
+        otherAppSinceRaise = false
+        // 올리면서 AppKit이 창을 화면에 맞춰도 사용자가 옮긴 것이 아니다.
+        let wasProgrammatic = isProgrammatic
+        isProgrammatic = true
+        defer { isProgrammatic = wasProgrammatic }
+        panel.orderFrontRegardless()
+        lastFrame = panel.frame
+        refreshLevel()
+        if makeKey { panel.makeKey() }
+        placeAfterMinimize()
+        raiseHoldEnd = raiseClock() + Self.raiseHold
+        raiseCount += 1
+        let turn = raiseCount
+        scheduleRaiseCheck(Self.raiseHold) { [weak self] in
+            guard let self, self.raiseCount == turn else { return }
+            self.checkRaise()
+        }
+        record(.front)
+    }
+
+    /// 올린 뒤 한 번, 정말 앞에 왔는지 본다. 다른 앱의 전체 화면처럼 올려도 앞에 오지 못하는 창을 다음 토글로 닫을 수 있게 한다.
+    private func checkRaise() {
+        raiseHoldEnd = 0
+        let state = currentState()
+        raiseFailed = state == .covered && !otherAppSinceRaise
+        record(state)
+    }
+
+    /// 다른 앱으로 옮겨 갔다. 그 뒤에 가려진 것은 올리기가 실패한 것이 아니므로 다음 토글은 다시 앞으로 가져온다.
+    private func otherAppActivated() {
+        otherAppSinceRaise = true
+        raiseFailed = false
+        recheckSoon()
+    }
+
+    /// 가려진 창의 아무 곳이나 누르면 앞으로 온다. 기억한 상태는 최대 1초 낡을 수 있어 새로 계산한다.
+    private func raiseIfCovered() {
+        guard panel.level == .normal else { return }
+        refreshWindowState()
+        if windowState == .covered { raise(makeKey: false) }
+    }
+
+    /// 최소화한 사이 화면이 바뀌어 창이 화면 밖에 남았으면 보이는 화면으로 옮긴다.
+    private func placeAfterMinimize() {
+        guard let before = minimizedScreens, panel.isVisible, !panel.isMiniaturized else { return }
+        minimizedScreens = nil
+        if TerminalWindowSizing.isStranded(panel.frame, before: before, now: Self.currentScreens()) { updateScreens() }
     }
 
     /// 창 프레임(화면 좌표). 설정하면 위치·크기가 바뀌고 높이(메뉴 막대 위 여부)도 다시 계산한다.
@@ -297,18 +452,35 @@ final class TerminalWindowController: NSObject, NSWindowDelegate {
         let wasProgrammatic = isProgrammatic
         isProgrammatic = true
         panel.setFrame(frame, display: true, animate: animate)
-        if !panel.isVisible { preparedFrame = panel.frame }
+        if !isOpen { preparedFrame = panel.frame }
         frameChanged()
         isProgrammatic = wasProgrammatic
         refreshLevel()
     }
 
-    /// 창 최대화(T6): 창이 있는 화면의 보이는 영역 전체로 키운다. 아직 최대화 상태가 아니면 지금 프레임을 기억한다.
+    /// 초록 단추(T6): 최대화돼 있으면 이전 크기로, 아니면 최대화한다.
+    /// 지금 프레임으로 판단한다. `preMaximizeFrame`은 최대화한 뒤 창을 끌어도 남아 있어 기준이 되지 못한다.
+    func toggleMaximize() {
+        if isMaximized { restoreUserSize() } else { maximize() }
+    }
+
+    /// 최대화한 프레임: 창이 있는 화면의 보이는 영역. 영역이 최소 크기보다 작으면 최소 크기로 맞춘다(`TerminalPanel.setFrame`과 같은 계산).
+    private var maximizedFrame: CGRect? {
+        (panel.screen ?? NSScreen.main).map {
+            TerminalWindowSizing.clampedToMinimum($0.visibleFrame, minimum: panel.sizeLimits.minimum)
+        }
+    }
+
+    private var isMaximized: Bool {
+        maximizedFrame.map { TerminalWindowSizing.matches(panel.frame, $0, pixel: 1 / panel.backingScaleFactor) } ?? false
+    }
+
+    /// 창 최대화: 아직 최대화 상태가 아니면 지금 프레임을 기억한다.
     /// 직접 쓰는 프레임이라 사용자 크기(`terminalSize`)로 저장되지 않는다. 펫 붙이기는 `windowDidResize` → `onFrameChanged`로 따라온다.
     func maximize() {
-        guard let visible = (panel.screen ?? NSScreen.main)?.visibleFrame else { return }
-        if panel.frame != visible { preMaximizeFrame = panel.frame }
-        commandSetFrame(visible)
+        guard let target = maximizedFrame else { return }
+        if !isMaximized { preMaximizeFrame = panel.frame }
+        commandSetFrame(target)
     }
 
     /// 창 단추가 쓰는 프레임. 그동안 `isWindowCommandResize`를 켜 둔다.
@@ -318,7 +490,7 @@ final class TerminalWindowController: NSObject, NSWindowDelegate {
         setFrame(target, animate: !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
     }
 
-    /// 이전 크기로(T7): 사용자 저장 크기(없으면 기본 크기)와 최대화 전 왼쪽 위 모서리(없으면 지금 창 가운데)로 돌아간다.
+    /// 이전 크기로(T6): 사용자 저장 크기(없으면 기본 크기)와 최대화 전 왼쪽 위 모서리(없으면 지금 창 가운데)로 돌아간다.
     func restoreUserSize() {
         guard let visible = (panel.screen ?? NSScreen.main)?.visibleFrame else { return }
         let target = TerminalWindowSizing.restoredFrame(
@@ -423,12 +595,9 @@ final class TerminalWindowController: NSObject, NSWindowDelegate {
         root.layoutSubtreeIfNeeded()
         let level = expectedLevel
         let actual = panel.frame
-        // AppKit은 펫의 소수점 위치와 다른 배율의 화면에서 저장한 좌표를 화면 픽셀로 반올림한다.
-        let pixel = 1 / panel.backingScaleFactor
         return panel.isVisible && panel.contentView === root && root.window === panel && !root.isHidden
             && root.bounds.size == actual.size && model.presentation.mode == mode
-            && abs(actual.minX - layout.frame.minX) < pixel && abs(actual.minY - layout.frame.minY) < pixel
-            && abs(actual.width - layout.frame.width) < pixel && abs(actual.height - layout.frame.height) < pixel
+            && TerminalWindowSizing.matches(actual, layout.frame, pixel: 1 / panel.backingScaleFactor)
             && panel.isFloatingPanel == (level != .normal) && panel.level == level.nsLevel
     }
 
@@ -451,6 +620,32 @@ final class TerminalWindowController: NSObject, NSWindowDelegate {
 
     func windowDidMove(_ notification: Notification) { frameChanged() }
     func windowDidResize(_ notification: Notification) { frameChanged() }
+    func windowDidBecomeKey(_ notification: Notification) { refreshWindowState() }
+    func windowDidChangeOcclusionState(_ notification: Notification) { refreshWindowState() }
+
+    /// 이미 활성인 앱의 창을 눌러 이 창이 가려지면 앱 활성화 알림이 없어 이것이 유일한 신호다.
+    func windowDidResignKey(_ notification: Notification) { recheckSoon() }
+
+    /// 다른 창이 막 앞으로 왔다. 그 순간의 창 목록은 아직 이전 순서일 수 있어 잠시 뒤에 본다. 컴퓨터가 바빠 목록이 늦으면 한 번 더 본다.
+    private func recheckSoon() {
+        Task { @MainActor [weak self] in
+            for delay in [50, 250] {
+                try? await Task.sleep(for: .milliseconds(delay))
+                self?.refreshWindowState()
+            }
+        }
+    }
+
+    func windowDidMiniaturize(_ notification: Notification) {
+        minimizedScreens = Self.currentScreens()
+        refreshWindowState()
+    }
+
+    /// Dock에서 눌러 되살린 경우도 여기로 온다.
+    func windowDidDeminiaturize(_ notification: Notification) {
+        placeAfterMinimize()
+        refreshWindowState()
+    }
 
     private func frameChanged() {
         guard !applyingLayout, panel.frame != lastFrame else { return }
@@ -509,6 +704,8 @@ final class TerminalWindowController: NSObject, NSWindowDelegate {
         // 10단계 추가 3: 제목 막대는 있되 안 보이고(투명·제목 숨김·신호등 숨김) 내용이 그 아래까지 채운다(`fullSizeContentView`). 닫기는 화면의 빨간 점이 맡는다.
         panel.titlebarAppearsTransparent = true
         panel.titleVisibility = .hidden
+        // 창에는 보이지 않고 Dock과 Mission Control이 최소화한 창의 이름으로 쓴다.
+        panel.title = "HEJO"
         hideStandardButtons()
         updateSizeLimits()
         panel.delegate = self

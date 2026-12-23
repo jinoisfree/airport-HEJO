@@ -328,7 +328,7 @@ func runningScene(_ server: MockHejoServer, secondsAgo: Int = 12) {
 // MARK: M1 메뉴 막대
 
 @Suite @MainActor struct ControlInventoryMenuBarTests {
-    // M1: 터미널 열기/닫기 · 펫 설정… · 종료 → 메뉴 항목이 눌리면 각자의 동작만 정확히 한 번 부르고, 토글은 보이면 숨기고 숨었으면 보인다.
+    // M1: 터미널 열기/닫기 · 펫 설정… · 종료 → 메뉴 항목이 눌리면 각자의 동작만 정확히 한 번 부르고, 토글은 맨 앞이면 숨기고 아니면 앞에 보인다.
     @Test func m1_menuBarItemsRouteToTheirActionsAndToggleFlips() {
         var calls: [MenuBarCommand] = []
         let router = MenuBarRouter(
@@ -337,8 +337,8 @@ func runningScene(_ server: MockHejoServer, secondsAgo: Int = 12) {
         #expect(calls == [.toggleTerminal, .showPetSettings, .quit])
         #expect(MenuBarCommand.allCases.map(\.title) == ["터미널 열기/닫기", "펫 설정…", "HEJO 종료"])
         #expect(MenuBarCommand.showPetSettings.keyEquivalent == "," && MenuBarCommand.quit.keyEquivalent == "q")
-        #expect(TerminalToggle.next(isVisible: true) == .hide)
-        #expect(TerminalToggle.next(isVisible: false) == .show)
+        #expect(TerminalToggle.next(.front) == .hide)
+        #expect([.closed, .minimized, .covered].allSatisfy { TerminalToggle.next($0) == .show })
         #expect(TerminalControlMap.menuBar["M1"] == MenuBarCommand.allCases)
     }
 }

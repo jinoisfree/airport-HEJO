@@ -427,7 +427,6 @@ final class TerminalModel {
     /// 터미널 창 최대화와 이전 크기 전환(T6)·최소화(T7). 창 컨트롤러가 건다(없으면 아무 일도 없다).
     @ObservationIgnored var maximizeHandler: (() -> Void)?
     @ObservationIgnored var minimizeHandler: (() -> Void)?
-    @ObservationIgnored var restoreSizeHandler: (() -> Void)?
     /// 전송마다 붙는 `client_message_id` 생성기(시험에서 바꾼다).
     @ObservationIgnored var makeClientMessageID: @Sendable () -> String = { UUID().uuidString }
     @ObservationIgnored var makeAttachmentPreview: @MainActor (PendingFile) async -> Data? = {

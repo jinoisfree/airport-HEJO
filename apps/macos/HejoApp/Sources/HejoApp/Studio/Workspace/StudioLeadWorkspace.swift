@@ -30,6 +30,9 @@ final class StudioSilentAttentionNotifier: StudioAttentionNotifier {
 /// 펫 말풍선·앱 안 표시·macOS 알림 경로를 그대로 따른다(아이디어 6: 결정이 필요할 때만 알림).
 @MainActor
 final class StudioSystemAttentionNotifier: StudioAttentionNotifier {
+    /// 사용자가 터미널 창을 보고 있는가. 개발실 화면은 터미널 모델을 모르므로 `App/`가 시작할 때 한 번 잇는다.
+    static var windowSeen: @MainActor () -> Bool = { true }
+
     private let dispatcher: () -> NotificationDispatcher?
 
     init(dispatcher: @escaping () -> NotificationDispatcher? = { NotificationDispatcher.current }) { self.dispatcher = dispatcher }
@@ -57,7 +60,7 @@ extension StudioWorkspaceModel {
         let before = attentions[job.jobID]
         attentions[job.jobID] = current
         guard let before, before != current, !current.isEmpty, !job.completed, !job.isArchived else { return }
-        if visible && selectedID == job.jobID { return }
+        if visible && selectedID == job.jobID && windowSeen() { return }
         notifier.notify(StudioAttentionNotice(jobID: job.jobID, title: job.title, attention: current,
                                               label: Self.attentionLabel(current) ?? "확인이 필요해요"))
     }

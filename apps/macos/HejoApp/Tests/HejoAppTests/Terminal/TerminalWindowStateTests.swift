@@ -88,6 +88,14 @@ import Testing
         return WindowCoverage.window(from: entry, primaryHeight: primary.frame.maxY)?.bounds
     }
 
+    // 규칙(AC4): 창 목록에서 찾을 수 없으면 가려졌다고 보지 않는다. 한 번도 띄우지 않은 창은 창 번호가 없다.
+    @Test func windowMissingFromTheListIsNotCovered() throws {
+        let hidden = NSPanel(contentRect: CGRect(x: 0, y: 0, width: 100, height: 100), styleMask: [.borderless], backing: .buffered, defer: true)
+        hidden.isReleasedWhenClosed = false
+        try #require(hidden.windowNumber <= 0)
+        #expect(!WindowCoverage.isCovered(hidden, ownPID: getpid() + 1))
+    }
+
     // 규칙: 목록 좌표를 바꾼 값이 창 프레임과 같고, 세로로 뒤집힌 자리의 창은 가림으로 보지 않는다.
     @Test func realListMatchesFramesAndOrder() async throws {
         let screen = try #require(NSScreen.screens.first?.frame)

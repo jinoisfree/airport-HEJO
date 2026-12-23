@@ -5,6 +5,7 @@
 // 펫 쪽을 중심으로 살짝 작은 크기에서 제 크기로 바뀐다(`PetWindowMotion`). 닫을 때는 거꾸로 사라진 뒤 창을 숨긴다.
 // 열 때는 입력을 받은 프레임에 창을 먼저 보이고 키 창 만들기(입력기 켜기)는 다음 프레임으로 미뤄 첫 프레임이 늦지 않게 한다.
 // 도중에 반대로 누르면 지금 모양에서 방향만 바꾼다(`continuing`). 동작 줄이기에서는 움직임 없이 바로 보이거나(키 창으로) 숨긴다.
+// 가려졌거나 최소화된 창은 새로 여는 것이 아니라 그 자리 그대로 앞으로 가져온다(효과도 자리 계산도 없다).
 import AppKit
 
 /// 여닫기 한 번이 거치는 단계.
@@ -50,16 +51,18 @@ final class PetTerminalFlow {
     var onClockNeeded: ((Bool) -> Void)?
     /// 단계가 실행될 때마다(시험·진단용).
     var onStep: ((PetTransitionStep) -> Void)?
-    /// 열기가 새로 시작되기 직전(첫 단계 전). 펫 기준 목표 프레임을 창에 정한다. 도는 중에 되돌려 여는 경우에는 부르지 않는다.
+    /// 열기가 새로 시작되기 직전(첫 단계 전). 펫 기준 목표 프레임을 창에 정한다. 도는 중에 되돌려 열거나 있던 창을 앞으로 가져올 때는 부르지 않는다.
     var onWillOpen: (() -> Void)?
     /// 닫기 시작과 동시에 표시 전환을 취소한다. 실제 창이 사라지는 시점까지 미루지 않는다.
     var onWillClose: (() -> Void)?
     /// 실제 창이 막 보였다(펫이 창보다 위에 뜨도록 높이를 다시 정한다).
     var onShown: (() -> Void)?
-    /// 여닫기가 끝났다(열림 여부).
+    /// 여닫기가 끝났다(열림 여부). 앞으로 가져온 뒤에도 부른다.
     var onSettled: ((Bool) -> Void)?
 
     private var running: (opening: Bool, start: TimeInterval, from: CGFloat)?
+    /// 지금 `host.show`·`host.hide` 안에 있다(참이면 보이는 중). 이때 `running`은 비어 있을 수 있고 창 상태는 아직 옛 값이다.
+    private var stepping: Bool?
     /// 창을 먼저 보이고 키 창 만들기는 다음 프레임으로 미뤘다(키 창이 되며 입력기를 켜는 일이 첫 프레임을 늦추지 않게).
     private var pendingKey = false
     /// 나타남·사라짐이 끝난 뒤 이어서 실행할 단계.
@@ -74,12 +77,55 @@ final class PetTerminalFlow {
 
     /// 나타남·사라짐이 도는 중인가.
     var isAnimating: Bool { running != nil }
-    /// 열려 있거나 열리는 중이다.
+    /// 흐름이 창을 움직이는 중이라 곧 `onSettled`를 부른다. 그동안 바뀐 창 상태는 따로 정리하지 않는다.
+    var isBusy: Bool { running != nil || stepping != nil }
+    /// 화면에 열려 있거나 열리는 중이다(다른 앱 창에 가려져 있어도 참). 창의 수명을 볼 때 쓴다.
     var isOpenOrOpening: Bool { running?.opening ?? host.isVisible }
+    /// 사용자가 창을 보고 있거나 곧 본다(맨 앞에 있거나 열리는 중). 가려졌거나 최소화돼 있으면 거짓이다. 펫·말풍선·붙이기가 쓴다.
+    var isSeen: Bool { running?.opening ?? stepping ?? (host.windowState == .front) }
 
-    func toggle() { isOpenOrOpening ? close() : open() }
-    func open() { go(opening: true) }
+    /// 여닫는 중이면 방향만 바꾼다. 아니면 지금 창 상태를 새로 보고, 앞에 있는 창만 닫고 나머지는 앞에 보인다.
+    func toggle() {
+        guard stepping == nil else { return }
+        if let running {
+            running.opening ? close() : open()
+            return
+        }
+        host.refreshWindowState()
+        switch TerminalToggle.next(host.windowState, raiseFailed: host.raiseFailed) {
+        case .show: present()
+        case .hide: close()
+        }
+    }
+
+    /// 창을 앞에 보인다. 이미 앞에 있거나 열리는 중이면 아무 일도 없다.
+    func open() {
+        guard stepping == nil else { return }
+        if running == nil { host.refreshWindowState() }
+        present()
+    }
+
     func close() { go(opening: false) }
+
+    private func present() {
+        if running == nil, host.windowState == .covered || host.windowState == .minimized { raise() } else { go(opening: true) }
+    }
+
+    /// 가려졌거나 최소화된 창을 그 자리 그대로 앞으로 가져온다. 이미 있던 창이라 여는 효과와 `onWillOpen`(자리 정하기)을 거치지 않는다.
+    private func raise() {
+        host.applyAppearance(.identity)
+        drive(opening: true) { host.show(makeKey: true) }
+        guard host.isVisible else { finishHidden(); return }
+        onShown?()
+        onSettled?(true)
+    }
+
+    /// 창을 보이거나 숨기는 호출을 감싼다. 창 상태 알림이 이 안에서 바로 올 수 있어, 그동안의 방향을 `isSeen`·`isBusy`가 알게 한다.
+    private func drive(opening: Bool, _ body: () -> Void) {
+        stepping = opening
+        defer { stepping = nil }
+        body()
+    }
 
     private func go(opening: Bool) {
         if let running, running.opening == opening { return }
@@ -123,11 +169,11 @@ final class PetTerminalFlow {
         case .showTerminal:
             // 움직임이 있으면 이번 프레임에는 창만 보이고, 키 창은 다음 프레임(`tick`)에 만든다.
             let deferKey = !reducedMotion()
-            host.show(makeKey: !deferKey)
+            drive(opening: true) { host.show(makeKey: !deferKey) }
             guard host.isVisible else { return }
             pendingKey = deferKey
             onShown?()
-        case .hideTerminal: host.hide()
+        case .hideTerminal: drive(opening: false) { host.hide() }
         case .finish: host.applyAppearance(.identity)
         case .animate: break
         }
