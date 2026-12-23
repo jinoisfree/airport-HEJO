@@ -99,6 +99,8 @@ final class TerminalModel {
     let navigation = TerminalNavigation()
     let presentation = TerminalPresentation()
     let readingPositions = ChatReadingPosition()
+    /// 짝이 있는 헤드 주제의 개발실 연결. 주제를 떠나도 뒷면의 초안이 남게 여기에 둔다.
+    let devRooms = HeadDevRooms()
     private(set) var pendingLoaded = false
     @ObservationIgnored private var headRequest = UUID()
     private(set) var vaultApproval = VaultApprovalState()
@@ -561,7 +563,7 @@ final class TerminalModel {
         guard !arrivalTopics.isEmpty else { return topics.items }
         let listed = Set(topics.items.map(\.id))
         let extra = arrivalTopics.values.filter {
-            !listed.contains($0.id) && $0.projectID == selectedProjectID && topicFilter.includes($0.status)
+            !listed.contains($0.id) && $0.projectID == selectedProjectID && topicFilter.includes($0)
         }
         return instagram.ordered(topics.items + extra)
     }
@@ -730,6 +732,7 @@ final class TerminalModel {
         conversationCopyStatus = nil
         conversationNoticeTask?.cancel()
         readingPositions.removeAll()
+        devRooms.reset()
         respondingIDs.removeAll()
         headRequest = UUID()
         pendingLoaded = false
@@ -2697,7 +2700,7 @@ final class TerminalModel {
         if let previous = arrivalTopics[id], previous != topic {
             arrivalTopics[id] = topic
             if topic.projectID == selectedProjectID, instagram.isUnread(topicID: id),
-               !topicFilter.includes(previous.status), topicFilter.includes(topic.status) {
+               !topicFilter.includes(previous), topicFilter.includes(topic) {
                 instagramArrivalRevision += 1
             }
         }
@@ -2705,7 +2708,7 @@ final class TerminalModel {
         topicLookups.removeValue(forKey: id)?.cancel()
         guard instagram.observe(topic: topic, message: pending.message, arrival: pending.order) else { return }
         arrivalTopics[id] = topic
-        if topic.projectID == selectedProjectID && topicFilter.includes(topic.status) {
+        if topic.projectID == selectedProjectID && topicFilter.includes(topic) {
             instagramArrivalRevision += 1
         }
     }
@@ -3029,6 +3032,7 @@ extension TerminalModel: TopicDeletionObserver {
         replyReads.remove(topicID: id)
         pending = withoutDeletedTopics(pending)
         readingPositions.remove(topicID: id)
+        devRooms.drop(topicID: id)
         attachmentPhotos.remove(topicID: id)
         drafts[id] = nil
         draftHeads[id] = nil
@@ -3073,7 +3077,8 @@ private extension TopicCounts {
     mutating func subtract(_ topic: Topic) {
         guard !topic.archived else { return }
         all = max(0, all - 1)
-        if topic.status.isActive { active = max(0, active - 1) }
+        // 서버의 개수와 같은 규칙으로 뺀다(반영 전인 짝이 있으면 ACTIVE에 세어져 있다).
+        if TopicFilter.active.includes(topic) { active = max(0, active - 1) }
         else { done = max(0, done - 1) }
     }
 }

@@ -66,18 +66,19 @@ struct DevRoomWindowTests {
         #expect(DevRoomWindow.notice(for: Self.link(attention, hold: "base_dirty", status: .delayed)) == text)
     }
 
-    @Test("멈춤 사유 일곱은 표의 문장 그대로다(AC-24)", arguments: [
+    @Test("멈춤 사유 여덟은 표의 문장 그대로다(AC-24)", arguments: [
         ("base_dirty", "작업 사본이 원격 main보다 뒤처졌는데 정리되지 않은 변경이 있습니다."),
         ("base_diverged", "작업 사본이 원격 main과 갈라졌습니다."),
         ("base_busy", "작업 사본이 원격 main보다 뒤처졌는데 다른 개발이 쓰는 중입니다."),
         ("base_branch", "작업 사본이 다른 브랜치에 있어 원격 main에 맞출 수 없습니다."),
         ("base_unreachable", "원격 main을 읽지 못했습니다."),
+        ("base_failed", "작업 사본을 원격 main에 맞추지 못했습니다."),
         ("not_ready", "AI 개발실 연결이 준비되지 않았습니다."),
         ("order_failed", "개발 세션을 열지 못했습니다."),
     ])
     func holdNotice(code: String, text: String) {
         #expect(DevRoomWindow.notice(for: Self.link(hold: code, status: .delayed)) == text)
-        #expect(DevRoomWindow.holdText.count == 7)
+        #expect(DevRoomWindow.holdText.count == 8)
     }
 
     @Test("모르는 코드와 코드 없는 멈춤은 기본 문장, 둘 다 없으면 띠가 없다(AC-24)")
@@ -179,8 +180,14 @@ struct DevRoomWindowTests {
         let points = stride(from: CGFloat(12), to: height - 8, by: 10).flatMap { y in
             [CGFloat(36), 200].map { CGPoint(x: $0, y: height - y) }
         }
-        for point in points { await RowInteraction.click(window, screenPoint: window.convertPoint(toScreen: point)) }
-        #expect(await waitUntil(timeout: .seconds(5)) { opened == points.count }, "누른 \(points.count)번 중 \(opened)번")
+        for (index, point) in points.enumerated() {
+            // 전체 시험의 부하로 누름과 뗌 사이가 벌어지면 누름이 유실된다(자리는 매번 다르다). 그 자리만 다시 누른다.
+            for _ in 0..<5 where opened == index {
+                await RowInteraction.click(window, screenPoint: window.convertPoint(toScreen: point))
+                _ = await waitUntil(timeout: .seconds(1)) { opened > index }
+            }
+            #expect(opened == index + 1, "\(point)를 눌러 \(opened - index)번 열렸다")
+        }
         #expect(model.reviewing == nil)
         #expect(await fake.count("flow") == 0)
     }

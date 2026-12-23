@@ -8,6 +8,8 @@ import SwiftUI
 struct StudioFlowStartCard: View {
     let job: StudioDevJob
     let actions: StudioFlowActions
+    /// 타임라인 카드 항목 id. 초안의 자리를 가린다.
+    var card = ""
     @Local private var saved: StudioDevFlowChoice? = nil
 
     var body: some View {
@@ -21,8 +23,9 @@ struct StudioFlowStartCard: View {
                     StudioFlowNote(text: "진행 방식 · " + StudioFlowNames.methodLabel(flow))
                 }
             } else {
-                StudioStartForm(job: job, flow: flow, actions: actions) { saved = $0 }
-                    .id(flow.workflowID)
+                let key = StudioCardDraftKey(job: job.jobID, kind: .start, card: card, workflow: flow.workflowID)
+                StudioStartForm(job: job, flow: flow, actions: actions, key: key) { saved = $0 }
+                    .id(key)
             }
         } else {
             StudioFlowBox(identifier: "studio.flow.start.missing") {
@@ -64,10 +67,12 @@ struct StudioStartForm: View {
     let job: StudioDevJob
     let flow: StudioDevFlow
     let actions: StudioFlowActions
+    let key: StudioCardDraftKey
     let onSaved: (StudioDevFlowChoice) -> Void
 
     @Environment(\.palette) private var palette
-    @Local private var draft: StudioStartDraft? = nil
+    /// 화면에 보이는 값. 올라올 때 초안함의 값으로 시작하고, 바꿀 때마다 초안함에도 적는다.
+    @Local private var draft: StudioStartDraft?
     @Local private var catalog: StudioFlowCatalog? = nil
     @Local private var attempt = 0
     @Local private var reviews: [StudioDevReviewProvider]? = nil
@@ -77,15 +82,23 @@ struct StudioStartForm: View {
     @Local private var discussing = false
     @Local private var transition = false
 
+    init(job: StudioDevJob, flow: StudioDevFlow, actions: StudioFlowActions, key: StudioCardDraftKey,
+         onSaved: @escaping (StudioDevFlowChoice) -> Void) {
+        self.job = job; self.flow = flow; self.actions = actions; self.key = key; self.onSaved = onSaved
+        _draft = Local(wrappedValue: actions.cardDraftStore?.value(key, as: StudioStartDraft.self))
+    }
+
     /// 사용자가 아직 아무것도 바꾸지 않았으면(draft nil) 개발팀장 추천을 미리 고른 값이다. 시작은 사용자가 누른다.
-    private var value: StudioStartDraft {
+    var value: StudioStartDraft {
         draft ?? StudioStartDraft.initial(scope: flow.start.scope, recommendation: job.recommendation, sessionModel: job.model)
     }
-    private func edit(_ change: (inout StudioStartDraft) -> Void) {
-        var next = value
+    func edit(_ change: (inout StudioStartDraft) -> Void) {
+        let before = value
+        var next = before
         change(&next)
         draft = next
         message = ""
+        if next != before { actions.cardDraftStore?.keep(next, for: key) }
     }
 
     var body: some View {
@@ -296,7 +309,7 @@ struct StudioStartForm: View {
         }
     }
 
-    private func begin() {
+    func begin() {
         guard StudioStartBegin.enabled(value, catalog, reviews, busy: busy) else { return }
         let d = value, catalog = catalog, reviews = reviews
         busy = true
@@ -304,7 +317,10 @@ struct StudioStartForm: View {
             let outcome = await StudioStartBegin.send(d, catalog, reviews, actions)
             message = outcome?.message ?? ""
             busy = false
-            if let choice = outcome?.choice { onSaved(choice) }
+            if let choice = outcome?.choice {
+                actions.cardDraftStore?.clear(key)
+                onSaved(choice)
+            }
         }
     }
 }

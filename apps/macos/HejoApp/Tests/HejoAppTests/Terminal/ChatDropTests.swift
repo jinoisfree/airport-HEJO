@@ -382,6 +382,47 @@ private func installUploads(_ server: MockHejoServer) {
         #expect(model.draft.attachments.isEmpty)
     }
 
+    // AC-30: 맡김(`passthrough`)이면 끌기 유형을 등록하지 않고, 풀리면 다시 등록한다. 막힘(`isEnabled` 거짓)은 등록을 건드리지 않는다.
+    @Test func passthroughUnregistersAndBlockingDoesNot() {
+        let view = ChatDropView(frame: .zero)
+        let registered = Set(view.registeredDraggedTypes)
+        #expect(!registered.isEmpty)
+        view.isEnabled = false
+        #expect(Set(view.registeredDraggedTypes) == registered)
+        view.passthrough = true
+        #expect(view.registeredDraggedTypes.isEmpty)
+        view.isEnabled = true
+        #expect(view.registeredDraggedTypes.isEmpty)
+        view.passthrough = false
+        #expect(Set(view.registeredDraggedTypes) == registered)
+    }
+
+    // AC-30: 맡기면 덮인 입력칸이 글 끌기를 받고, 막힘이면 지금처럼 덮개가 받아 거절한다.
+    @Test(arguments: [true, false]) func passthroughHandsTextDragToTheComposerBelow(passthrough: Bool) async throws {
+        let covered = AnyView(
+            ComposerTextView(
+                text: "", isEditable: true, keyContext: ComposerKeyContext(), caretRequest: CaretRequest(),
+                onTextChange: { _, _ in }, onCaretChange: { _ in }, onKeyAction: { _ in })
+                .frame(width: 448, height: 120)
+                .chatDrop(enabled: false, passthrough: passthrough, cornerRadius: 16) { _ in })
+        let rig = await ChatDropRig(harness: TerminalHarness.make(), root: covered)
+        defer { rig.tearDown() }
+        // `NSTextView`는 처음 초점을 받을 때 끌기 유형을 등록한다. 뒤집기가 끝나면 뒷면 입력창이 초점을 받는다.
+        // 시험 창은 키 창이 아니어서 초점만으로는 등록되지 않으므로, AppKit이 그때 하는 등록을 직접 부른다.
+        let composer = try #require(rig.composer)
+        rig.window.makeFirstResponder(composer)
+        composer.updateDragTypeRegistration()
+        try #require(!composer.registeredDraggedTypes.isEmpty)
+        rig.load(text: "끌어온 글")
+        let point = try #require(rig.composerPoint)
+        if passthrough {
+            #expect(rig.dragTarget(at: point) is ComposerNSTextView)
+        } else {
+            let hover = rig.hover(at: point)
+            #expect(hover.target is ChatDropView && hover.operation == [])
+        }
+    }
+
     // 왼쪽 GATES의 프로젝트 고정 순서 끌기는 채팅 칸이 받지 않는다.
     @Test func projectPinDragIsNotText() {
         let board = NSPasteboard(name: NSPasteboard.Name("hejo.test.drop." + UUID().uuidString))

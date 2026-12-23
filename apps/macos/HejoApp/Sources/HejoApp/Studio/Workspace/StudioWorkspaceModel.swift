@@ -84,6 +84,8 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
     /// 요청이 오가는 주제. 같은 주제에서 겹쳐 보내지 않는다.
     private(set) var inFlight: Set<String> = []
     private var texts: [String: String] = [:]
+    /// 시작 선택·질문·실행자 카드의 쓰다 만 입력. 카드 뷰가 내려갔다 올라와도 남고, 바뀌어도 화면을 다시 그리지 않는다.
+    @ObservationIgnored let cardDrafts = StudioCardDrafts()
     /// 입력창 자리(textKey)마다 붙인 보내지 않은 사진. 메모리에만 있다(계약 **개발실 사진**, StudioPhotos.swift).
     var photoDrafts: [String: [StudioPhoto]] = [:]
     /// 기록 사진의 축소본(작업·탭·사진 id). 메모리에만 두고 디스크에 쓰지 않는다.
@@ -174,6 +176,7 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
         deletedTopics = []
         photoCache = [:]
         photoDrafts = [:]
+        cardDrafts.clear()
         pendingIDs = [:]
         pendingCreates = [:]
         jobs = []; drafts = []; selectedID = nil; timeline = []; changes = nil; catalog = []; readiness = nil
@@ -263,6 +266,7 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
         jobs = list
         list.forEach(observeAttention)
         list.forEach(pruneTab)
+        list.forEach { cardDrafts.settle($0) }
         if let models = list.first(where: { !$0.models.isEmpty })?.models { catalog = models }
         // 응답을 잃은 create가 실제로 만들어졌으면 같은 request_id의 작업으로 바꾼다.
         for draft in drafts {
@@ -403,6 +407,7 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
         texts = texts.filter { $0.key != id && !$0.key.hasPrefix(id + "|") }
         photoDrafts = photoDrafts.filter { $0.key != id && !$0.key.hasPrefix(id + "|") }
         photoCache = photoCache.filter { !$0.key.hasPrefix(id + "|") }
+        cardDrafts.clear(job: id)
         pendingIDs = pendingIDs.filter {
             let parts = $0.key.split(separator: "|", maxSplits: 2, omittingEmptySubsequences: false)
             return parts.count != 3 || parts[1] != id
@@ -1003,6 +1008,7 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
             tabTimeline = status.timeline
             tabQuestions = status.tabQuestions ?? []
             tabTimelineID = tab
+            cardDrafts.settle(tabQuestions, job: jobID, tab: tab)
         } catch {
             guard token == generation, selectedID == jobID, selectedTab == tab else { return }
             // 그 탭이 서버 목록에 없으면(404) 주 탭으로 돌아가 다시 읽는다.
@@ -1475,6 +1481,7 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
         guard !wasDeleted(job) else { return }
         observeAttention(job)
         pruneTab(job)
+        cardDrafts.settle(job)
         if let index = jobs.firstIndex(where: { $0.jobID == job.jobID }) {
             jobs[index] = job
         } else {

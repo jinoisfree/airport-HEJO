@@ -153,6 +153,21 @@ struct HeadDevSessionTests {
         #expect(session.workspace.visible)
     }
 
+    /// 보관했다 다시 쓰는 연결: 돌아오면 바로 한 번 갱신하고, 쓰던 글은 그대로다.
+    @Test func returningRefreshesOnceAndKeepsDraft() async throws {
+        let fake = FakeStudioSessionClient()
+        let session = await make(fake, jobs: [F.leadJob("L")])
+        await session.attach(link())
+        session.workspace.text = "쓰다 만 글"
+        session.detach()
+        let before = await fake.count("status")
+        await session.attach(link())
+        #expect(await fake.count("status") == before + 1)
+        #expect(session.workspace.selectedID == "L" && session.workspace.text == "쓰다 만 글")
+        await session.attach(link())                                        // 떠나지 않았으면 다시 부르지 않는다
+        #expect(await fake.count("status") == before + 1)
+    }
+
     // MARK: 앱에서 만들기
 
     @Test func makeUsesSettingsServerAndTerminalRoster() async throws {

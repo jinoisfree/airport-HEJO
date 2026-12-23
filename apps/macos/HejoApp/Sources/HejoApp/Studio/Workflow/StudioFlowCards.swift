@@ -16,8 +16,8 @@ struct StudioFlowCardView: View {
 
     var body: some View {
         switch card.kind {
-        case "mode-picker": StudioFlowStartCard(job: job, actions: actions)
-        case "executor-picker": StudioExecutorPickerCard(job: job, actions: actions)
+        case "mode-picker": StudioFlowStartCard(job: job, actions: actions, card: card.id)
+        case "executor-picker": StudioExecutorPickerCard(job: job, actions: actions, card: card.id)
         case "placement-picker": StudioPlacementPickerCard(card: StudioPlacementCard(data: card.data), actions: actions)
         case "follow-up-wait": StudioFollowUpWaitCard(pin: StudioFollowUpPin(data: card.data), flow: job.flow, actions: actions)
         case "push-approval": StudioPushApprovalCard(flow: job.flow, actions: actions)
@@ -41,12 +41,41 @@ struct StudioQuestionCardView: View {
         self.request = request; self.actions = actions
     }
 
+    var body: some View {
+        let key = actions.questionDraftKey(request.id)
+        StudioQuestionForm(request: request, actions: actions, key: key)
+            .id(key)
+    }
+}
+
+/// 질문 카드의 내용. 작업·탭·질문이 바뀌면 새 카드다(key가 정체성이다).
+struct StudioQuestionForm: View {
+    let request: StudioDevQuestionRequest
+    let actions: StudioFlowActions
+    let key: StudioCardDraftKey?
+
     @Environment(\.palette) private var palette
-    @Local private var draft: StudioQuestionDraft? = nil
+    /// 화면에 보이는 값. 올라올 때 초안함의 값으로 시작하고, 바꿀 때마다 초안함에도 적는다.
+    @Local private var draft: StudioQuestionDraft?
     @Local private var busy = false
     @Local private var failed = false
 
-    private var value: StudioQuestionDraft { draft ?? StudioQuestionDraft(count: request.questions.count) }
+    init(request: StudioDevQuestionRequest, actions: StudioFlowActions, key: StudioCardDraftKey?) {
+        self.request = request; self.actions = actions; self.key = key
+        // 질문 수가 달라졌으면 지금 질문과 맞지 않는 초안이라 쓰지 않는다. 없어진 선택지는 answers가 거른다.
+        let kept = actions.cardDraftStore?.value(key, as: StudioQuestionDraft.self)
+        _draft = Local(wrappedValue: kept?.picked.count == request.questions.count ? kept : nil)
+    }
+
+    var value: StudioQuestionDraft { draft ?? StudioQuestionDraft(count: request.questions.count) }
+    func edit(_ change: (inout StudioQuestionDraft) -> Void) {
+        let before = value
+        var next = before
+        change(&next)
+        draft = next
+        // 답한 뒤 입력칸이 닫히며 같은 글을 다시 적어도 지운 초안이 되살아나지 않는다.
+        if next != before { actions.cardDraftStore?.keep(next, for: key) }
+    }
 
     var body: some View {
         StudioFlowBox(identifier: "studio.flow.question") {
@@ -92,7 +121,7 @@ struct StudioQuestionCardView: View {
             if picked.contains(StudioQuestionDraft.otherLabel) {
                 TextField("직접 입력", text: Binding(
                     get: { value.other.indices.contains(index) ? value.other[index] : "" },
-                    set: { text in var next = value; if next.other.indices.contains(index) { next.other[index] = text }; draft = next }))
+                    set: { text in edit { if $0.other.indices.contains(index) { $0.other[index] = text } } }))
                     .textFieldStyle(.roundedBorder)
                     .font(.caption)
                     .accessibilityIdentifier("studio.flow.question.other.\(index)")
@@ -102,9 +131,8 @@ struct StudioQuestionCardView: View {
 
     private func optionRow(_ index: Int, label: String, description: String?, on: Bool, multi: Bool) -> some View {
         Button {
-            var next = value
-            next.toggle(index, label: label, multi: multi)
-            draft = next; failed = false
+            edit { $0.toggle(index, label: label, multi: multi) }
+            failed = false
         } label: {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Image(systemName: multi ? (on ? "checkmark.square.fill" : "square") : (on ? "largecircle.fill.circle" : "circle"))
@@ -127,12 +155,14 @@ struct StudioQuestionCardView: View {
         .accessibilityIdentifier("studio.flow.question.option.\(index).\(label)")
     }
 
-    private func submit() {
+    func submit() {
         guard !busy else { return }
         let draft = value
         busy = true
         Task {
-            failed = !(await StudioFlowCommands.answer(request, draft: draft, actions))
+            let sent = await StudioFlowCommands.answer(request, draft: draft, actions)
+            if sent { actions.cardDraftStore?.clear(key) }
+            failed = !sent
             busy = false
         }
     }
@@ -182,10 +212,14 @@ struct StudioFlowStatusLine: View {
 struct StudioExecutorPickerCard: View {
     let job: StudioDevJob
     let actions: StudioFlowActions
+    /// 타임라인 카드 항목 id. 초안의 자리를 가린다.
+    var card = ""
 
     var body: some View {
-        if let flow = job.flow, flow.contract < 11, flow.mode == "federated", flow.status != "completed" {
-            StudioExecutorPicker(flow: flow, actions: actions)
+        if let flow = job.flow, StudioExecutorDraft.accepts(flow) {
+            let key = StudioCardDraftKey(job: job.jobID, kind: .executor, card: card, workflow: flow.workflowID)
+            StudioExecutorPicker(flow: flow, actions: actions, key: key)
+                .id(key)
         }
     }
 }
@@ -193,14 +227,27 @@ struct StudioExecutorPickerCard: View {
 struct StudioExecutorPicker: View {
     let flow: StudioDevFlow
     let actions: StudioFlowActions
-    @Local private var draft: StudioExecutorDraft? = nil
+    let key: StudioCardDraftKey
+    /// 화면에 보이는 값. 올라올 때 초안함의 값으로 시작하고, 바꿀 때마다 초안함에도 적는다.
+    @Local private var draft: StudioExecutorDraft?
     @Local private var catalog: StudioFlowCatalog? = nil
     @Local private var reviews: [StudioDevReviewProvider]? = nil
     @Local private var busy = false
     @Local private var message = ""
 
-    private var value: StudioExecutorDraft { draft ?? StudioExecutorDraft(selection: flow.selection, reviewSelection: flow.reviewSelection) }
-    private func edit(_ change: (inout StudioExecutorDraft) -> Void) { var next = value; change(&next); draft = next }
+    init(flow: StudioDevFlow, actions: StudioFlowActions, key: StudioCardDraftKey) {
+        self.flow = flow; self.actions = actions; self.key = key
+        _draft = Local(wrappedValue: actions.cardDraftStore?.value(key, as: StudioExecutorDraft.self))
+    }
+
+    var value: StudioExecutorDraft { draft ?? StudioExecutorDraft(selection: flow.selection, reviewSelection: flow.reviewSelection) }
+    func edit(_ change: (inout StudioExecutorDraft) -> Void) {
+        let before = value
+        var next = before
+        change(&next)
+        draft = next
+        if next != before { actions.cardDraftStore?.keep(next, for: key) }
+    }
 
     var body: some View {
         let d = value
@@ -291,16 +338,23 @@ struct StudioExecutorPicker: View {
         .task(id: d.provider) {
             catalog = nil
             catalog = await StudioFlowCommands.models(d.provider, actions)
+            // 보관했던 초안의 모델이 그사이 목록에서 없어졌으면 비운다.
+            if let draft {
+                let fitted = draft.fitted(catalog, selection: flow.selection)
+                if fitted != draft { edit { $0 = fitted } }
+            }
         }
         .task { if startCard && reviews == nil { reviews = await StudioFlowCommands.reviewOptions(actions) } }
     }
 
-    private func submit(unverified: Bool) {
+    func submit(unverified: Bool) {
         guard !busy, !value.model.isEmpty, value.thinking != nil else { return }
         let input = value.input(flow, unverified: unverified)
         busy = true
         Task {
-            message = await StudioFlowCommands.executor(input, actions)?.detail ?? ""
+            let result = await StudioFlowCommands.executor(input, actions)
+            message = result?.detail ?? ""
+            if result?.ok == true { actions.cardDraftStore?.clear(key) }
             busy = false
         }
     }

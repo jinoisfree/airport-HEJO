@@ -289,6 +289,45 @@ struct EventReducerTests {
         #expect(state.counts == TopicCounts(all: 1, active: 0, done: 1))
     }
 
+    @Test("주제: 반영 전인 짝이 있으면 DEPARTED가 돼도 ACTIVE 목록과 개수에 남고, 짝이 반영되면 DONE으로 옮긴다(AC-28)")
+    func pairedTopicStaysActive() async {
+        func link(_ status: DevStatus) -> DevLink {
+            DevLink(jobID: "job_1", topicID: "topic_dev", flight: "HJ012", title: "개발", lead: "devlead", status: status)
+        }
+        func event(_ status: TopicStatus, previous: TopicStatus, _ dev: DevLink?) -> HejoEvent {
+            var changed = topic("t2", 2, status)
+            changed.devLink = dev
+            return .topicUpdated(TopicUpdatedData(topic: changed, previousStatus: previous, reason: .status, takeoff: false))
+        }
+        let topics = await loader([topic("t2", 2, .boarding)], counts: TopicCounts(all: 1, active: 1, done: 0))
+        // 헤드의 턴 중에 짝이 생기고, 턴이 끝나 주제가 DEPARTED가 된다.
+        await topics.apply(event(.boarding, previous: .boarding, link(.boarding)), projectID: "proj_1", filter: .active)
+        await topics.apply(event(.departed, previous: .boarding, link(.paging)), projectID: "proj_1", filter: .active)
+        var state = await topics.state
+        #expect(state.items.map(\.id) == ["t2"])
+        #expect(state.counts == TopicCounts(all: 1, active: 1, done: 0))
+        // 짝이 반영되면 ACTIVE에서 빠지고 DONE으로 센다. 같은 이벤트가 다시 와도 한 번만 옮긴다.
+        for _ in 0..<2 {
+            await topics.apply(event(.departed, previous: .departed, link(.departed)), projectID: "proj_1", filter: .active)
+        }
+        state = await topics.state
+        #expect(state.items.isEmpty)
+        #expect(state.counts == TopicCounts(all: 1, active: 0, done: 1))
+    }
+
+    @Test("주제: DONE 목록을 보는 중에 짝이 반영되면 목록에 들어오고 개수도 옮긴다(AC-28)")
+    func pairedTopicArrivesInDone() async {
+        var landed = topic("t2", 2, .departed)
+        landed.devLink = DevLink(jobID: "job_1", topicID: "topic_dev", flight: "HJ012", title: "개발", lead: "devlead", status: .departed)
+        let topics = await loader([topic("t1", 1, .departed)], counts: TopicCounts(all: 2, active: 1, done: 1))
+        await topics.apply(
+            .topicUpdated(TopicUpdatedData(topic: landed, previousStatus: .departed, reason: .status, takeoff: false)),
+            projectID: "proj_1", filter: .done)
+        let state = await topics.state
+        #expect(state.items.map(\.id) == ["t2", "t1"])
+        #expect(state.counts == TopicCounts(all: 2, active: 0, done: 2))
+    }
+
     @Test("프로젝트: agent.status가 그 직원의 상태를 바꾼다")
     func agentStatusUpdatesMember() async {
         let project = Project(

@@ -76,7 +76,7 @@ struct DevLinkTests {
 
     @Test("AC-24 hold는 코드 글자 그대로 읽고(모르는 코드 포함), 없거나 null이면 nil이다")
     func holdCodes() throws {
-        for code in ["base_dirty", "base_diverged", "base_busy", "base_branch", "base_unreachable", "not_ready", "order_failed", "future"] {
+        for code in ["base_dirty", "base_diverged", "base_busy", "base_branch", "base_unreachable", "base_failed", "not_ready", "order_failed", "future"] {
             let held = try decode(Topic.self, topicJSON(devLink: linkJSON(#","status":"delayed","hold":"\#(code)""#)))
             #expect(held.devLink?.hold == code && held.devLink?.status == .delayed)
             #expect(held.devLink?.attention == nil)
@@ -218,6 +218,40 @@ struct DevLinkTests {
             #expect(topic(status: status, devLink: link(nil)).boardStatus == status)
             #expect(topic(status: status).boardStatus == status)
             #expect(topic(status: status, archived: true, devLink: link(.start)).boardStatus == status)
+        }
+    }
+
+    // MARK: - 목록 필터
+
+    @Test("AC-28 필터 판정: 반영 전인 짝이 있으면 ACTIVE, 반영됐거나 짝이 없으면 주제 자신의 status를 따른다")
+    func filterIncludesTopic() {
+        // (주제 status, 짝의 status(nil이면 짝 없음), 드는 필터)
+        let table: [(TopicStatus, DevStatus?, [TopicFilter])] = [
+            (.boarding, nil, [.all, .active]),
+            (.boarding, .boarding, [.all, .active]),
+            (.boarding, .paging, [.all, .active]),
+            (.boarding, .delayed, [.all, .active]),
+            (.boarding, .departed, [.all, .active]),
+            (.departed, nil, [.all, .done]),
+            (.departed, .boarding, [.all, .active]),
+            (.departed, .paging, [.all, .active]),
+            (.departed, .delayed, [.all, .active]),
+            (.departed, .departed, [.all, .done]),
+        ]
+        for (status, dev, expected) in table {
+            let paired = topic(status: status, devLink: dev.map {
+                DevLink(jobID: "job_1", topicID: "topic_dev", flight: "HJ012", title: "개발", lead: "devlead", status: $0)
+            })
+            #expect(TopicFilter.allCases.filter { $0.includes(paired) } == expected, "\(status), 짝 \(String(describing: dev))")
+        }
+    }
+
+    @Test("AC-28 짝이 없는 주제의 판정은 status만 보는 판정과 같다")
+    func filterWithoutLinkFollowsStatus() {
+        for status in TopicStatus.allCases {
+            for filter in TopicFilter.allCases {
+                #expect(filter.includes(topic(status: status)) == filter.includes(status), "\(filter), \(status)")
+            }
         }
     }
 }

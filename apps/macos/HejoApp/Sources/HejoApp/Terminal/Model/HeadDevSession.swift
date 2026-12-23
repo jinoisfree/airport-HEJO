@@ -40,10 +40,15 @@ final class HeadDevSession {
     }
 
     /// 짝인 작업에 맞춘다. 이미 맞춰진 작업이면 서버를 부르지 않는다.
+    /// 떠났다 돌아온 연결은 그동안 갱신을 멈췄으므로 한 번 바로 갱신한다(다음 주기까지 옛 카드를 보이지 않게).
     func attach(_ link: DevLink) async {
+        let returning = target != nil && !workspace.visible
         target = link
         workspace.visible = true
-        await finish { await self.align() }
+        await finish {
+            if returning { await self.workspace.tick() }
+            await self.align()
+        }
     }
 
     /// 주기 갱신. 부른 쪽의 작업이 취소되면 하던 한 번만 마치고 끝난다.
@@ -58,6 +63,7 @@ final class HeadDevSession {
         }
     }
 
+    /// 화면에서 내린다. 모델(초안·고른 탭)은 남고, 주기 갱신은 `run()`을 부른 작업의 취소로 끝난다.
     func detach() { workspace.visible = false }
 
     /// 팀장 표시 이름. 아직 모르면 프로필이다.

@@ -164,6 +164,11 @@ struct StudioStartDraft: Equatable, Sendable {
 
     init(scope: String) { self.scope = scope }
 
+    /// 아직 시작을 고르는 중인 흐름인가(브레인스토밍 중에도 개발로 전환해 이어서 고른다).
+    static func accepts(_ flow: StudioDevFlow) -> Bool {
+        flow.start.choice == nil && flow.mode == "undecided" && flow.status != "completed"
+    }
+
     var trimmedScope: String { scope.trimmingCharacters(in: .whitespacesAndNewlines) }
     var scopeTooLong: Bool { trimmedScope.count > 16000 }
     var scopeOk: Bool { !trimmedScope.isEmpty && !scopeTooLong }
@@ -336,6 +341,25 @@ struct StudioExecutorDraft: Equatable, Sendable {
         thinking = model.isEmpty ? nil : selection?.thinking
         review = StudioReviewDraft(enabled: reviewSelection?.enabled, provider: reviewSelection?.provider,
                                    model: reviewSelection?.model ?? "", thinking: reviewSelection?.thinking)
+    }
+
+    /// 실행자 선택 카드를 그리는 흐름인가. 계약 11 이상은 시작 화면이 정한다.
+    static func accepts(_ flow: StudioDevFlow) -> Bool {
+        flow.contract < 11 && flow.mode == "federated" && flow.status != "completed"
+    }
+
+    /// 보관했던 초안의 모델이 지금 목록에 없으면 모델·추론을, 추론만 없으면 추론을 비워 다시 고르게 한다.
+    /// 흐름에 저장된 선택(selection)과 같은 모델은 지금처럼 그대로 둔다.
+    func fitted(_ catalog: StudioFlowCatalog?, selection: StudioDevFlowSelection?) -> StudioExecutorDraft {
+        guard let catalog, catalog.ready, catalog.provider == provider, !model.isEmpty,
+              provider != selection?.provider || model != selection?.model else { return self }
+        var next = self
+        guard let row = catalog.models.first(where: { $0.id == model }) else {
+            next.model = ""; next.thinking = nil
+            return next
+        }
+        if !StudioFlowThinkingOptions.choices(row).contains(where: { $0.id == thinking }) { next.thinking = nil }
+        return next
     }
 
     /// 계약 7 이상은 '검증 통과 시 구현 시작' 한 버튼으로 검증·배치를 함께 보낸다.
@@ -627,6 +651,85 @@ enum StudioProposalLogic {
         case "dismissed": return "닫은 제안"
         default: return "처리된 제안"
         }
+    }
+}
+
+// MARK: - 카드의 쓰다 만 입력
+
+/// 쓰다 만 카드 입력의 자리. 작업과 카드를 함께 가려 다른 작업·다른 카드의 초안과 섞이지 않는다.
+struct StudioCardDraftKey: Hashable, Sendable {
+    enum Kind: Hashable, Sendable { case start, executor, question }
+    let job: String
+    let kind: Kind
+    /// 카드 항목 id. 질문은 요청 id다.
+    let card: String
+    /// 시작·실행자 카드의 흐름 id.
+    var workflow: String?
+    /// 질문이 뜬 탭. 주 탭은 nil이다.
+    var tab: String?
+}
+
+/// 카드 뷰가 내려가도 남는 초안함. 개발실 모델이 하나씩 들고, 메모리에만 있다.
+/// 관찰 대상이 아니다: 글자를 칠 때 다시 그리는 것은 그 카드(@Local)뿐이고, 여기 값은 카드가 올라올 때 한 번 읽는다.
+@MainActor
+final class StudioCardDrafts {
+    private var values: [StudioCardDraftKey: Any] = [:]
+
+    var isEmpty: Bool { values.isEmpty }
+
+    func value<Draft>(_ key: StudioCardDraftKey?, as type: Draft.Type) -> Draft? {
+        guard let key else { return nil }
+        return values[key] as? Draft
+    }
+
+    func keep<Draft>(_ draft: Draft, for key: StudioCardDraftKey?) {
+        if let key { values[key] = draft }
+    }
+
+    /// 처리된 카드의 초안을 지운다. 같은 질문은 팀장 탭과 세션 탭에 함께 뜰 수 있어 탭과 관계없이 지운다.
+    func clear(_ key: StudioCardDraftKey?) {
+        guard let key else { return }
+        drop(key.job) { $0.kind == key.kind && $0.card == key.card && $0.workflow == key.workflow }
+    }
+
+    func clear(job: String) { drop(job) { _ in true } }
+    func clear() { values = [:] }
+
+    /// 새로 받은 작업에 더는 없는 카드의 초안을 지운다. 서버는 흐름·질문을 잠깐 읽지 못해도 null·빈 목록을 주므로
+    /// 그때는 두고, 다른 흐름·다른 질문이 온 것이 확실할 때만 지운다.
+    func settle(_ job: StudioDevJob) {
+        if job.completed || job.isArchived || job.state == "cancelled" { return clear(job: job.jobID) }
+        if let flow = job.flow {
+            drop(job.jobID) { key in
+                switch key.kind {
+                case .start: key.workflow != flow.workflowID || !StudioStartDraft.accepts(flow)
+                case .executor: key.workflow != flow.workflowID || !StudioExecutorDraft.accepts(flow)
+                case .question: false
+                }
+            }
+        }
+        settle(job.questions, job: job.jobID, tab: nil)
+    }
+
+    /// 한 탭의 대기 질문이 다른 질문으로 바뀌었으면 앞 질문의 초안을 지운다.
+    func settle(_ questions: [StudioDevQuestionRequest], job: String, tab: String?) {
+        guard !questions.isEmpty else { return }
+        drop(job) { key in key.kind == .question && key.tab == tab && !questions.contains { $0.id == key.card } }
+    }
+
+    private func drop(_ job: String, _ gone: (StudioCardDraftKey) -> Bool) {
+        for key in Array(values.keys) where key.job == job && gone(key) { values[key] = nil }
+    }
+}
+
+extension StudioFlowActions {
+    /// 카드 초안을 드는 곳. 개발실 모델이 아닌 조작 경계(시험 대역)는 들지 않고, 초안은 뷰에만 남는다.
+    var cardDraftStore: StudioCardDrafts? { (self as? StudioWorkspaceModel)?.cardDrafts }
+
+    /// 지금 보고 있는 작업·탭에 뜬 질문의 초안 자리.
+    func questionDraftKey(_ id: String) -> StudioCardDraftKey? {
+        guard let model = self as? StudioWorkspaceModel, let job = model.selectedJob else { return nil }
+        return StudioCardDraftKey(job: job.jobID, kind: .question, card: id, tab: model.otherTab?.id)
     }
 }
 

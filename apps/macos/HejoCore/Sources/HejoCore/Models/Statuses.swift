@@ -63,6 +63,16 @@ public enum TopicFilter: String, Sendable, CaseIterable {
         case .done: return status == .departed
         }
     }
+
+    /// 짝인 개발까지 본 판정(서버의 필터·개수와 같은 규칙). 반영 전인 짝이 있으면 주제 자신이 DEPARTED여도 ACTIVE다.
+    public func includes(_ topic: Topic) -> Bool {
+        let live = topic.devLink != nil && topic.devLink?.status != .departed
+        switch self {
+        case .all: return true
+        case .active: return topic.status.isActive || live
+        case .done: return topic.status == .departed && !live
+        }
+    }
 }
 
 public enum AuthorKind: String, Sendable, Codable {

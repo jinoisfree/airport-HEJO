@@ -63,6 +63,19 @@ final class ChatDropView: NSView {
     var isEnabled = true {
         didSet { if !isEnabled { setTargeted(false) } }
     }
+    /// 참이면 끌기 유형을 등록하지 않아 덮인 뷰가 끌기를 직접 받는다(채팅 카드 뒷면의 개발실 입력창).
+    /// `isEnabled`가 거짓인 '막힘'은 다르다: 등록한 채 받아 거절해야 놓은 파일이 아래 입력칸에 글로 들어가지 않는다.
+    var passthrough = false {
+        didSet {
+            guard passthrough != oldValue else { return }
+            if passthrough {
+                setTargeted(false)
+                unregisterDraggedTypes()
+            } else {
+                registerForDraggedTypes(Self.acceptedTypes)
+            }
+        }
+    }
     var onTargetChange: ((Bool) -> Void)?
     /// 놓은 파일들(한 번 놓을 때 한 번).
     var onDropFiles: (([URL]) -> Void)?
@@ -131,6 +144,7 @@ final class ChatDropView: NSView {
 /// `ChatDropView`를 SwiftUI에 잇는다.
 struct ChatDropZone: NSViewRepresentable {
     var enabled: Bool
+    var passthrough = false
     var onTargetChange: (Bool) -> Void
     var onDropFiles: ([URL]) -> Void
 
@@ -142,6 +156,7 @@ struct ChatDropZone: NSViewRepresentable {
 
     func updateNSView(_ view: ChatDropView, context: Context) {
         view.isEnabled = enabled
+        view.passthrough = passthrough
         view.onTargetChange = onTargetChange
         view.onDropFiles = onDropFiles
         view.onDropText = { [weak view] text, point in
@@ -153,6 +168,7 @@ struct ChatDropZone: NSViewRepresentable {
 /// 채팅 칸에 끌어다 놓기를 받게 하고, 파일을 받을 수 있을 때 강조 테두리를 그린다.
 struct ChatDropModifier: ViewModifier {
     var enabled: Bool
+    var passthrough = false
     var cornerRadius: CGFloat
     var onDropFiles: ([URL]) -> Void
     @Local private var targeted = false
@@ -169,16 +185,16 @@ struct ChatDropModifier: ViewModifier {
             }
             .overlay {
                 // 클릭·스크롤은 아래 목록·입력창으로 간다. 끌기는 AppKit이 등록된 뷰를 따로 찾으므로 그대로 받는다.
-                ChatDropZone(enabled: enabled, onTargetChange: { targeted = $0 }, onDropFiles: onDropFiles)
+                ChatDropZone(enabled: enabled, passthrough: passthrough, onTargetChange: { targeted = $0 }, onDropFiles: onDropFiles)
                     .allowsHitTesting(false)
             }
     }
 }
 
 extension View {
-    /// 채팅 칸(메시지 목록과 입력창 어디든)에 파일·글 끌어다 놓기를 받는다.
-    func chatDrop(enabled: Bool, cornerRadius: CGFloat, onDropFiles: @escaping ([URL]) -> Void) -> some View {
-        modifier(ChatDropModifier(enabled: enabled, cornerRadius: cornerRadius, onDropFiles: onDropFiles))
+    /// 채팅 칸(메시지 목록과 입력창 어디든)에 파일·글 끌어다 놓기를 받는다. `passthrough`면 받지 않고 덮인 뷰에 맡긴다.
+    func chatDrop(enabled: Bool, passthrough: Bool = false, cornerRadius: CGFloat, onDropFiles: @escaping ([URL]) -> Void) -> some View {
+        modifier(ChatDropModifier(enabled: enabled, passthrough: passthrough, cornerRadius: cornerRadius, onDropFiles: onDropFiles))
     }
 }
 
