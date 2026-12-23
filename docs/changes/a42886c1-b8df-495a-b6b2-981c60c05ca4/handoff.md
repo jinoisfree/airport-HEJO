@@ -398,3 +398,112 @@ StudioWorkspaceChat에 `var hosted: Bool = false`             // 켜지면 보�
 - 갈래 하나(`DEVGW`): `plugin/__init__.py`, `plugin/tests/test_devroom_home_profile.py`. 하위 에이전트 공통 지시는 9.1절과 같다.
 - 조립 파일(이 대화): `CHANGELOG.md`(고침 한 줄), `scripts/hermes/README.md`(판정 설명이 달라지면), `docs/changes/a42886c1-…/`.
 - 커밋: `fix:` 하나(제품 코드와 시험) → 문서. 그 뒤 푸시 승인 요청("자체 점검 · 독립 검증 없음 · 부분 완료").
+
+## 13. 보완 계획 A2(2026-12-23): 푸시 전 점검에서 찾은 결함 16건
+
+### 13.1 왜 필요한가
+
+- 푸시 승인 전 점검(사용자 지시 "승인전에할거 진행하자")에서 세 가지를 했다.
+  1. 앱 스크롤 시험 실패의 원인을 가렸다. 뒤집기 카드가 채팅 내용 전체에 건 `.transaction(value:)` 수식이 원인이었다(있을 때 전체 시험 12번 중 0번 통과, 뺐을 때 19번 중 8번 통과, 기준 커밋 4번 중 2번 통과). 수식을 빼고 회전 시험 하나를 더해 `f2426ec`로 커밋했다.
+  2. 머리 카드·앞면 개발실 창·뒷면을 그림으로 떠서 확인했다(임시 시험 파일, 커밋하지 않음).
+  3. 같은 계열 모델의 별도 검토 에이전트 둘(서버, 앱)에 변경분을 읽게 했다. 결함 16건(앱 7, 서버 9)이 나왔고 주요 항목은 계획 대화가 코드에서 직접 대조했다. 이 검토는 다른 모델의 독립 검증이 아니다.
+- 사용자 결정(2026-12-23, 질문 도구):
+  - "16건 모두 고친 뒤 푸시".
+  - 뒷면을 보는 동안 헤드 쪽 요청이 오면: "자동으로 앞면이 오고 입력하면 자동으로 다시 뒤집어지게 하자".
+  - 목록 필터: "개발 중인 짝은 ACTIVE에 넣기".
+  - 금고 승인 60초를 10분으로 늘리는 일: "별도 작업으로 분리"(이번 범위 밖).
+
+### 13.2 결함과 요구
+
+앱(HejoApp·HejoCore)
+
+| ID | 결함 | 요구 |
+|---|---|---|
+| A1 | 뒷면을 보는 동안 헤드 쪽 요청(금고 승인, 보안 입력, 기기 승인, 대화 목록의 허락·질문 카드)이 화면에 보이지 않는다 | REQ-HD-12: 뒷면에서 새 앞면 요청이 생기면 카드가 앞면으로 뒤집히고, 그 요청이 모두 사라지면 뒷면으로 돌아간다 |
+| A2 | 뒷면의 글·사진·고른 탭이 주제를 잠깐 떠나거나 ALL/ACTIVE/DONE만 눌러도 사라진다 | REQ-HD-13: 짝의 개발실 연결을 주제를 떠나도 보관한다. 같은 주제가 잠시 목록에서 빠졌다 돌아와도 보던 면과 초안이 남는다 |
+| A3 | 목록 줄은 PAGING인데 ACTIVE 필터에 없고 DONE에만 있다 | REQ-HD-14: 반영 전인 짝이 있는 헤드 주제는 ACTIVE로 분류한다(서버 필터·개수와 앱의 판정 모두) |
+| A4 | 뒤집으면 뒷면 카드(시작 선택, 질문, 실행자 선택)에 입력하던 값이 사라진다 | REQ-HD-15: 카드의 쓰다 만 입력을 개발실 모델에 두어 뷰가 내려갔다 올라와도 남긴다 |
+| A5 | 뒷면에서 우클릭 명령이 실패해도 안내(`model.notice`)가 보이지 않는다 | 뒷면에서도 같은 안내 글이 보인다 |
+| A6 | (가) 뒷면이 '여는 중'일 때 뒤집으면 뒤늦게 뜬 입력창에 초점이 없다 (나) 뒤집는 중 설정을 열면 가려진 채팅 입력창이 초점을 받는다 | (가) 뒷면 채팅이 준비되면 초점을 다시 준다 (나) 채팅 카드가 막혀 있으면 초점을 주지 않는다 |
+| A7 | 뒷면 입력창에 글을 끌어다 놓을 수 없다(놓기 덮개가 먼저 받아 거절) | 뒷면에서는 놓기 덮개가 끌기를 받지 않고 아래 입력창으로 넘긴다 |
+
+서버(plugin)
+
+| ID | 결함 | 요구 |
+|---|---|---|
+| S1 | 결과 불명 발주의 같은 본문 재시도가 원격 main 확인을 다시 거쳐 거절되거나, 살아 있는 세션 밑에서 사본이 앞당겨진다 | 재시도는 확인을 다시 하지 않고 이미 만든 세션을 찾는 길로만 간다. 결과 불명 발주가 걸린 사본은 다른 작업의 확인에서 '쓰는 중'으로 센다 |
+| S2 | 첫 전달이 늦게 저장된 짝이 24시간 뒤 '전달 안 됨'으로 풀린다. 확인 전에는 주기 감시가 그 작업을 건너뛴다 | 주기 감시가 시작 전인 짝의 전달 여부를 스스로 확정한다. 보낸 쪽 id 보존 기간(24시간)에 가까운 짝의 '없음'은 믿지 않는다(전달된 것으로 본다) |
+| S3 | 팀장 대화가 든 프로젝트를 지우면 짝이 보이지 않게 남아 헤드 주제가 막힌다 | 프로젝트 삭제가 그 프로젝트의 팀장 대화와 맺은 짝도 풀고, 프로젝트 밖 헤드 주제에 갱신 이벤트를 보낸다 |
+| S4 | 헤드 주제가 팀장 대화 주제 자신이면 작업이 자기 자신과 짝이 된다 | 헤드 주제가 어느 작업의 팀장 대화 주제이면 `dev_list` 후보에서 빼고 `dev_start`·`dev_tell`을 거절한다 |
+| S5 | Paseo 세션이 사라져도 결정 대기 표시가 남는다 | 연결부가 '세션 없음'이라고 답하면 대기를 지우고 실패로 표시한다(화면은 DELAYED). 읽지 못한 경우는 지금처럼 값을 둔다 |
+| S6 | `dev_tell`이 거절돼도 짝은 맺어져 있다 | 이 호출이 새로 맺은 짝은 지시가 확실히 거절되면 푼다. 결과 불명(시간 초과)이면 둔다 |
+| S7 | 짝이 아닌 후보의 `dev_list` 값이 항상 접수·대기 없음이다 | 후보도 지금 읽은 화면으로 `attention`·`stage`·`status`를 계산한다 |
+| S8 | 첫 전달이 유실된 짝이 남아 있으면 새 글의 `dev_start`가 엉뚱한 사유로 거절된다 | `dev_start`가 짝 확인 전에 그 짝의 전달 여부를 먼저 확정한다 |
+| S9 | 로컬 git 실패(예: `index.lock`)를 '원격 main을 읽지 못했습니다'로 알린다 | 새 사유 코드 `base_failed`("작업 사본을 원격 main에 맞추지 못했습니다.")로 알린다 |
+
+바뀌지 않는 것: 2절의 수락 기준, 3절의 기존 계약, 사용자 전용 결정(시작 선택·질문 답·검토·푸시·부여·동의는 카드로만), 헤드 주제 하나 = 개발 작업 하나, 대상 `public` 고정, 개발 쪽 사건으로 헤드 모델 턴이나 글을 만들지 않음, 새로 누를 것을 만들지 않음, v23 시안 파일. `Topic.status` 값 자체는 바꾸지 않는다.
+
+달라지는 기존 규칙: 뒤집기 상태 기계의 "스스로 뒤집히지 않는다"는 REQ-HD-12의 두 경우(앞면 요청으로 앞면, 요청이 사라져 뒷면)만 예외로 둔다.
+
+### 13.3 수락 기준
+
+| AC | 기준 | 확인 방법 |
+|---|---|---|
+| AC-26 | 뒷면(쉬는 중)에서 앞면 요청 id가 새로 생기면 앞면으로 뒤집히고 자동 복귀가 켜진다. 요청이 모두 사라지면 뒷면으로 돌아가고 자동 복귀가 꺼진다. 도는 중에 온 요청은 회전이 끝난 뒤 판정한다. 사용자가 직접 뒤집거나 주제가 바뀌거나 짝이 사라지면 자동 복귀가 꺼진다. 앞면에서는 아무 일도 없다. 요청이 남은 채 직접 뒷면으로 가면 새 요청이 올 때까지 그대로다 | `DevFlipTests`(상태 기계 단위 시험 + 채팅 통합 시험) |
+| AC-27 | 뒷면 입력창에 글을 쓰고 다른 주제에 갔다 오거나 필터를 바꿨다 돌아오면 글이 남는다. 연결은 4개까지 보관하고 넘치면 가장 오래 안 쓴 것부터 갱신을 멈추고 버린다. 서버가 바뀌거나 연결이 끊기면 모두 버린다 | `HeadDevRoomsTests`, 채팅 통합 시험 |
+| AC-28 | 서버: 반영 전인 보이는 짝이 있는 헤드 주제는 `filter=active`와 `counts.active`에 들고 `filter=done`·`counts.done`에서 빠진다. 반영되거나 짝이 풀리면 주제 자신의 status를 따른다. 앱: 이벤트로 온 주제를 지금 필터에 넣을지의 판정이 같은 규칙이다 | 새 pytest, `HejoCoreTests`, 앱 모델 시험 |
+| AC-29 | 시작 선택·질문·실행자 선택 카드에 값을 넣고 뷰를 내렸다 다시 올리면 값이 남는다. 카드가 처리되거나 다른 카드로 바뀌면 그 값은 지운다. AI 개발실 화면의 동작은 그대로다 | 새 앱 시험, 기존 `StudioFlowTests` |
+| AC-30 | A5·A6·A7: 뒷면에서 `model.notice`가 보인다. 뒷면 채팅이 준비되는 순간 초점 요청이 한 번 더 나간다. 채팅 카드가 막힌 동안에는 초점을 주지 않는다. 뒷면에서는 놓기 덮개가 끌기 유형을 등록하지 않는다 | `DevFlipTests`, `ChatDropTests` |
+| AC-31 | S1~S8 각각의 재현 조건(13.2 표)에서 요구대로 동작한다. 잠금 순서(작업 → 대상 사본)와 커밋 뒤 잠금 밖 알림은 그대로다 | 새 pytest(`plugin/tests/studio/test_head_link.py` 등) |
+| AC-32 | S9: merge가 막힘 문구 없이 실패하면 `base_failed`다. `HOLD_TEXT`·계약의 사유 표·앱의 띠 문구가 여덟 개로 맞는다 | `test_basesync.py`, `check-examples.py`, `DevRoomWindowTests` |
+| AC-14(재실행) | 회귀 없음 | 플러그인 전체 pytest, HejoCore `swift test`, `scripts/test-app.sh`, `check-private`, `check-examples`, 호환 검사 `--devroom-profile` |
+
+### 13.4 갈래 사이에 고정하는 것
+
+- `JobService.head_live(db) -> set[str]`(정적): 화면에 보이는 짝(`head_view`가 null이 아닌 값을 주는 짝) 중 반영되지 않은 것의 `head_topic_id` 집합. `studio_jobs` 표가 없으면 빈 집합. JOBS2가 만들고 TOPICS가 `list_topics`의 필터와 개수에 쓴다.
+- `JobService.unlink_head_project(db, project_id) -> list[str]`: 지금처럼 그 프로젝트의 헤드 주제와 맺은 짝을 풀고, 더해서 팀장 대화 주제가 그 프로젝트에 있는 짝도 푼다. 뒤의 것 중 헤드 주제가 프로젝트 밖에 있는 것의 `head_topic_id` 목록을 돌려준다. TOPICS가 커밋 뒤 `dev_announce.emit_dev(self.bus, self.views, id)`로 알린다.
+- 필터 규칙(서버와 앱이 같다): `live` = 짝이 보이고 반영 전. active = 주제 자신이 active이거나 `live`. done = 주제 자신이 DEPARTED이고 `live`가 아님.
+- HejoCore(CORE2가 만든다): `public func includes(_ topic: Topic) -> Bool`을 `TopicFilter`에 더한다. `live` = `topic.devLink != nil && topic.devLink?.status != .departed`. 기존 `includes(_ status:)`는 남긴다. SESS2가 `TerminalModel.swift`의 세 호출부를 이 함수로 바꾼다.
+- 개발실 연결 보관함(SESS2가 만들고 FLIP2가 쓴다):
+  ```swift
+  @MainActor @Observable final class HeadDevRooms {
+      static let limit = 4
+      /// 짝의 연결. 없으면 make로 만들어 보관한다(make가 nil이면 nil). 한도를 넘으면 가장 오래 안 쓴 것을 detach하고 버린다.
+      func session(topicID: String, jobID: String, make: () -> HeadDevSession?) -> HeadDevSession?
+      /// 그 헤드 주제의 연결을 detach하고 버린다(짝이 사라졌거나 다른 작업으로 바뀌었을 때).
+      func drop(topicID: String)
+      /// 모두 detach하고 버린다.
+      func reset()
+  }
+  // TerminalModel: let devRooms = HeadDevRooms()  — 서버 전환·로그아웃·연결 초기화 자리에서 reset()
+  ```
+  FLIP2는 `closeDevRoom`에서 연결을 버리지 않고 `detach()`만 한다. 짝이 사라진 것이 확인되면 `drop(topicID:)`.
+- 카드 초안(BACK2 안에서 닫힌다): `StudioWorkspaceModel`이 카드 id별 초안을 든다. 다른 갈래는 쓰지 않는다.
+- 사유 코드 `base_failed`: 문장은 "작업 사본을 원격 main에 맞추지 못했습니다."로 서버(`basesync.REASONS`)·계약·앱 띠 문구가 같다.
+- 세션 없음(S5): `head_view`의 `failed`를 참으로, `attention`을 null로 적는다. 화면 값 규칙(hold 또는 failed → delayed)은 그대로라 앱 변경이 없다.
+
+### 13.5 갈래
+
+하위 에이전트 공통 지시는 9.1절과 같다(담당 파일은 Write/Edit로만 수정, 셸로 파일을 고치지 않음, 커밋·푸시·브랜치 조작 금지, Swift 갈래는 빌드·시험을 돌리지 않음).
+
+| 갈래 | 담당 파일 | 내용 | 선행 |
+|---|---|---|---|
+| C2 | `docs/api-contract.md`, `docs/api-examples`, `scripts/check-examples.py`, `plugin/tests/test_contract_examples.py` | 필터 규칙, `base_failed`, 세션 없음의 표시, `dev_list` 후보 값, `dev_tell` 거절 때 짝을 맺지 않음을 계약에 적는다 | 없음 |
+| JOBS2 | `plugin/hejo_app/studio/development/jobs.py`, `plugin/hejo_app/studio/development/headlink.py`, `plugin/tests/studio/test_head_link.py`, `plugin/tests/studio/test_development_lead.py` | S1~S8, `head_live`, `unlink_head_project` 반환값 | 없음 |
+| BASE2 | `plugin/hejo_app/studio/development/basesync.py`, `plugin/tests/studio/test_basesync.py` | S9 | 없음 |
+| TOPICS | `plugin/hejo_app/service.py`, `plugin/tests/test_dev_link_views.py`, `plugin/tests/test_dev_topic_filter.py`(새 파일) | A3 서버 쪽, S3의 커밋 뒤 알림 | 없음(13.4의 이름으로 맞춘다) |
+| CORE2 | `apps/macos/HejoCore/Sources/HejoCore/Models/Statuses.swift`, `apps/macos/HejoCore/Tests/HejoCoreTests/DevLinkTests.swift` | A3 앱 쪽 판정 함수 | 없음 |
+| SESS2 | `apps/macos/HejoApp/Sources/HejoApp/Terminal/Model/HeadDevSession.swift`, `.../Terminal/Model/HeadDevRooms.swift`(새 파일), `.../Terminal/Model/TerminalModel.swift`, `apps/macos/HejoApp/Tests/HejoAppTests/Terminal/HeadDevSessionTests.swift`, `.../Terminal/HeadDevRoomsTests.swift`(새 파일) | A2 보관함, A3 호출부 | 없음(13.4의 이름으로 맞춘다) |
+| FLIP2 | `.../Terminal/Views/ChatView.swift`, `.../Terminal/Views/DevFlipCard.swift`, `.../Terminal/Logic/DevFlipState.swift`, `.../Terminal/Views/ChatDropZone.swift`, `Tests/.../Terminal/DevFlipTests.swift`, `Tests/.../Terminal/ChatDropTests.swift` | A1, A2의 채팅 쪽, A5, A6, A7 | 없음(13.4의 이름으로 맞춘다) |
+| BACK2 | `.../Studio/Workflow/StudioFlowStartView.swift`, `.../Studio/Workflow/StudioFlowCards.swift`, `.../Studio/Workflow/StudioFlowLogic.swift`, `.../Studio/Workspace/StudioWorkspaceModel.swift`, `Tests/.../Studio/Workflow/StudioFlowTests.swift`, `Tests/.../Studio/Workflow/StudioCardDraftTests.swift`(새 파일) | A4 | 없음 |
+| WINDOW2 | `.../Terminal/Views/DevRoomWindowView.swift`, `Tests/.../Terminal/DevRoomWindowTests.swift` | S9의 앱 띠 문구 | 없음 |
+
+이 대화만 고치는 공유 파일: `plugin/hejo_app/head/tool.py`(거절 사유 문구가 달라져야 할 때만), `plugin/hejo_app/runtime.py`, `plugin/hejo_app/studio/service.py`, `plugin/hejo_app/topic_delete.py`, `plugin/tests/test_head_dev_integration.py`, `plugin/tests/head/test_tool_dev.py`, `CHANGELOG.md`, `docs/ARCHITECTURE.md`, `docs/changes/a42886c1-b8df-495a-b6b2-981c60c05ca4`.
+
+### 13.6 위험과 진행
+
+- 위험도: 고위험(짝의 수명, 발주 전 확인, 화면의 자동 전환을 바꾼다). 필요한 증거 수준: 2(대역 통합) + 호환 검사 재실행(수준 3은 `--devroom-profile` 단계까지).
+- 순서: 갈래 9개를 동시에 구현 → 이 대화가 전체 diff 확인·조립·전체 검사 → 커밋(`contract:` → 서버 `fix:` → 앱 `fix:` → 문서) → 푸시 승인 요청("자체 점검 · 독립 검증 없음 · 부분 완료").
+- 앱 전체 시험은 기존에 흔들리는 시험(스크롤 따라가기 1건, 벨트 확대 1건, 빈 목록 첫 페이지 1건, 다운로드 취소 1건의 멈춤)이 있어 여러 번 돌려 판정한다. 검토 에이전트나 다른 작업이 같은 기기에서 돌 때의 실행은 판정에 쓰지 않는다.
+- 범위 밖(기록만): 금고 승인 요청 유효 시간 60초를 10분으로 늘리는 일(금고 보안 코드의 값 셋이 묶여 있어 별도 작업), `hejo_studio`·`hejo_finance`의 공유 게이트웨이 대조, 기존 흔들리는 시험들의 수정, 실제 Paseo 발주·운영 설치.
+- 롤백: 이 보완의 커밋들을 되돌리면 `f2426ec` 상태로 돌아간다.
