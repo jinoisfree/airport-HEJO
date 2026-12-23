@@ -7,6 +7,8 @@ import HejoCore
 struct TerminalDependencies: Sendable {
     // 직접 주입한 연결은 실기기 키체인을 자동 조회하지 않는다.
     var approvalSigner: (any VaultSigner)?
+    /// 직원 사진 저장소. 없으면 이 기기의 키체인을 쓰는 공용 저장소다. 시험은 메모리 저장소를 넣는다.
+    var agentPhotos: AgentPhotoStore?
     /// 연결을 한 번 시도한다(감지 → 인증 확인 → 플러그인 확인). 실패는 `ConnectionResult.state`에 담긴다.
     var connect: @Sendable () async -> ConnectionResult
     /// 게이트 모드 비밀번호 로그인. 잘못된 자격이면 `HejoError.unauthorized`를 던진다.

@@ -34,6 +34,7 @@ struct TerminalRootView: View {
         .onChange(of: model.navigation.screen) { _, screen in if screen != .chat, finance != nil { closeFinance() } }
         .environment(\.palette, palette)
         .environment(\.agentAvatars, model.avatars)
+        .transformEnvironment(\.agentPhotoStore) { if let photos = model.agentPhotos { $0 = photos } }
         .appliesMotionPolicy(of: model)   // S5: 동작 줄이기 설정을 활주로·비행기·반짝임에 전달
         .foregroundStyle(palette.ink)
         .clipShape(RoundedRectangle(cornerRadius: 12))

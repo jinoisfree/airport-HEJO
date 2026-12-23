@@ -116,7 +116,7 @@ private enum Path: String, CaseIterable { case click, threeTap, menu, hotKey }
             connect: { await connector.connect() },
             login: { provider, username, password in try await connector.login(provider: provider, username: username, password: password) },
             currentAddress: { "http://127.0.0.1:9119" })
-        terminal = TerminalWindowController(dependencies: dependencies, sizeSettings: settings, startsModel: true)
+        terminal = TerminalWindowController(dependencies: dependencies.memoryPhotos(), sizeSettings: settings, startsModel: true)
         let reader = TimingTapReader()
         var clock: TimeInterval = 1000
         threeTap = ThreeTapController(settings: settings, live: false, reader: reader, now: {

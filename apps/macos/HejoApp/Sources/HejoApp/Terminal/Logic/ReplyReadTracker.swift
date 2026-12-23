@@ -8,11 +8,20 @@ struct ReplyReadTracker: Equatable {
     /// 주제별 안 읽은 답의 순번과 작성자.
     private var unreadAuthorOf: [String: [Int: String]] = [:]
     private var projectOf: [String: String] = [:]
+    /// 주제별로 마지막에 끝난 직원 글과 그중 답의 순번. 읽음과 무관하다.
+    private var finished: [String: Finished] = [:]
+    private struct Finished: Equatable { var answer = 0, ended = 0 }
 
     /// 프로젝트를 모르면(nil) 안 읽음은 주제 기준으로만 기록하고 이미 아는 프로젝트 값은 유지한다.
-    mutating func observe(_ message: Message, projectID: String?) {
-        guard message.authorKind == .agent, message.state == .completed,
-              message.deliveryID != nil, !SilentReply.isSilent(message) else { return }
+    /// `quiet`(통화 중인 주제)면 끝난 순번만 기록하고 안 읽음은 남기지 않는다.
+    mutating func observe(_ message: Message, projectID: String?, quiet: Bool = false) {
+        guard message.authorKind == .agent, message.deliveryID != nil else { return }
+        let isAnswer = message.state == .completed && !SilentReply.isSilent(message)
+        var last = finished[message.topicID] ?? Finished()
+        last.ended = max(last.ended, message.seq)
+        if isAnswer { last.answer = max(last.answer, message.seq) }
+        finished[message.topicID] = last
+        guard isAnswer, !quiet else { return }
         latestReply[message.topicID] = max(latestReply[message.topicID] ?? 0, message.seq)
         if message.seq > readThrough[message.topicID] ?? 0, let author = message.authorProfile {
             unreadAuthorOf[message.topicID, default: [:]][message.seq] = author
@@ -42,7 +51,10 @@ struct ReplyReadTracker: Equatable {
     }
 
     /// 그 주제에서 끝난 답의 마지막 순번. 이 세션에 받은 답이 없으면 0이다(읽음과 무관하다).
-    func latestAnswerSeq(topicID: String) -> Int { latestReply[topicID] ?? 0 }
+    func latestAnswerSeq(topicID: String) -> Int { finished[topicID]?.answer ?? 0 }
+
+    /// 그 주제에서 마지막으로 끝난 직원 글의 순번. 중단·실패한 글도 센다.
+    func latestEndedSeq(topicID: String) -> Int { finished[topicID]?.ended ?? 0 }
 
     /// 그 프로젝트에서 안 읽은 답을 쓴 직원.
     func unreadAuthors(projectID: String) -> Set<String> {
@@ -54,5 +66,6 @@ struct ReplyReadTracker: Equatable {
         readThrough[topicID] = nil
         unreadAuthorOf[topicID] = nil
         projectOf[topicID] = nil
+        finished[topicID] = nil
     }
 }

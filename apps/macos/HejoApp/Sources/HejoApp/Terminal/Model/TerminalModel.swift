@@ -253,6 +253,10 @@ final class TerminalModel {
     private(set) var topics = ListState<Topic>()
     private var instagram = InstagramActivity()
     private var replyReads = ReplyReadTracker()
+    /// 주제 줄을 도는 비행기의 기억. 창 모드를 바꾸거나 다시 연결해도 남고, 다른 서버로 옮기면 비운다.
+    let waitingFlights = WaitingFlightStore()
+    /// 이벤트를 놓쳤을 수 있다. 다음에 읽은 목록에 없는 주제의 비행은 끝났는지 알 길이 없어 버린다.
+    @ObservationIgnored private var waitingFlightsStale = false
     private(set) var instagramArrivalRevision = 0
     // 아직 페이지에 없는 주제도 표시한다. 서버의 편명 순서와 페이지 커서는 그대로 둔다.
     private var arrivalTopics: [String: Topic] = [:]
@@ -630,6 +634,13 @@ final class TerminalModel {
         replyReads.latestAnswerSeq(topicID: topicID)
     }
 
+    /// 주제 줄의 비행기·사진·상태 단어가 쓰는 값.
+    func waitingEntry(_ topic: Topic) -> WaitingFlightStore.Entry {
+        WaitingFlightStore.Entry(
+            topic: topic, hasPending: !pending.items(forTopic: topic.id).isEmpty,
+            answerSeq: replyReads.latestAnswerSeq(topicID: topic.id), endedSeq: replyReads.latestEndedSeq(topicID: topic.id))
+    }
+
     func replyDisplayed(_ message: Message) {
         guard message.topicID == selectedTopicID, overlay == nil,
               message.authorKind == .agent, message.state == .completed,
@@ -710,6 +721,7 @@ final class TerminalModel {
 
     /// 서버 주소(스킴 포함). 연결 화면의 입력칸 초기값.
     var currentAddress: String { dependencies.currentAddress() }
+    var agentPhotos: AgentPhotoStore? { dependencies.agentPhotos }
 
     /// 서버 주소를 바꾸고 그 주소로 다시 연결한다. 규칙에 맞지 않으면 연결하지 않고 이유를 돌려준다(성공은 `nil`).
     func changeAddress(_ address: String) async -> String? {
@@ -857,6 +869,8 @@ final class TerminalModel {
         // (지금 보이는 맨 앞 다음의 것)을 이어서 차례대로 보이고, 다른 서버로 바꿨으면 그 서버의 알림이 아니므로 버린다.
         // 활주로 장면은 세션이 바뀌어도 이어지고, 다음 연결에서 맡은 주제를 단건 조회로 확인한다.
         let server = (try? ConnectionTarget(parsing: dependencies.currentAddress()))?.baseURL.absoluteString ?? dependencies.currentAddress()
+        if server != takeoffServer { waitingFlights.forgetAll() }
+        waitingFlightsStale = true
         let unseen = server == takeoffServer ? Array(takeoff.noticeBacklog.dropFirst()) : []
         takeoffServer = server
         takeoff = TakeoffTracker(nextNoticeID: takeoff.nextNoticeID, notices: unseen)
@@ -934,6 +948,10 @@ final class TerminalModel {
             topicsGeneration = state.generation
             takeoff.record(snapshot: state.items)
             runway.snapshot(state.items)
+            if waitingFlightsStale, state.hasLoadedInitialPage {
+                waitingFlightsStale = false
+                waitingFlights.keep(only: Set(displayedTopics.map(\.id)))
+            }
             // 다른 기기에서의 삭제에는 이벤트가 없다. 필터·페이지 이동과 구별하려고 단건으로 확인한다.
             if let previous, !previous.archived, !deletedTopics.contains(previous.id),
                state.hasLoadedInitialPage, !state.items.contains(where: { $0.id == previous.id }),
@@ -2798,6 +2816,7 @@ final class TerminalModel {
 
     /// 목록과 대기 항목을 서버 기준으로 다시 맞춘다(이벤트를 놓쳤을 수 있을 때). 보이는 내용은 지우지 않는다.
     private func reloadAll(plugin: PluginClient) async {
+        waitingFlightsStale = true
         await projectsLoader?.reload()
         await topicsLoader?.reload()
         await messagesLoader?.reload()
@@ -2881,6 +2900,7 @@ final class TerminalModel {
         switch event {
         case .topicUpdated(let data):
             replyReads.noteProject(topicID: data.topic.id, projectID: data.topic.projectID)
+            waitingFlights.refresh(waitingEntry(data.topic))
             reconcileArrival(data.topic)
             // 같은 이벤트 id의 재생은 이륙·활주로에 다시 반영하지 않는다.
             if let observed = takeoff.observe(data, eventID: streamed.id, quiet: quiet) {
@@ -2908,13 +2928,13 @@ final class TerminalModel {
         case .messageDelta, .messageActivity:
             if let topicID = selectedTopicID { await messagesLoader?.apply(event, topicID: topicID) }
         case .messageCompleted(let data):
-            if data.topicID == data.message.topicID, !quiet {
+            if data.topicID == data.message.topicID {
                 // 프로젝트를 모르면 nil로 넘겨 안 읽음은 주제 기준으로만 남긴다(틀린 프로젝트에 표시하지 않는다).
                 let project = takeoff.knownProject[data.topicID]
                     ?? topics.items.first { $0.id == data.topicID }?.projectID
                     ?? arrivalTopics[data.topicID]?.projectID
                     ?? pending.projectID(forTopic: data.topicID)
-                replyReads.observe(data.message, projectID: project)
+                replyReads.observe(data.message, projectID: project, quiet: quiet)
             }
             if let topicID = selectedTopicID { await messagesLoader?.apply(event, topicID: topicID) }
             if data.topicID == selectedTopicID {
@@ -3200,6 +3220,7 @@ extension TerminalModel: TopicDeletionObserver {
         discardArrivalTopic(id)
         instagram.remove(topicID: id)
         replyReads.remove(topicID: id)
+        waitingFlights.forget(id)
         pending = withoutDeletedTopics(pending)
         readingPositions.remove(topicID: id)
         devRooms.drop(topicID: id)

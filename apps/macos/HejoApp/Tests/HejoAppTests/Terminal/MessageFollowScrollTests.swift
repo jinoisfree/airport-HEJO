@@ -66,7 +66,7 @@ import Testing
         let window = NSWindow(
             contentRect: NSRect(x: 60, y: 60, width: 1280, height: 768), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: TerminalRootView(model: model).memoryPhotos())
+        window.contentView = NSHostingView(rootView: TerminalRootView(model: model))
         window.orderFront(nil)
         return window
     }

@@ -2,7 +2,7 @@ import Foundation
 import HejoCore
 import Observation
 
-/// 안내판이 주제 id마다 들고 있는 비행 기억. 줄이 다시 만들어지거나 목록을 바꿔 보아도 일이 끝날 때까지 같은 비행기를 쓴다.
+/// 주제 id마다 들고 있는 비행 기억. 화면 모델이 들고 있어, 줄이나 안내판이 다시 만들어져도 일이 끝날 때까지 같은 비행기를 쓴다.
 /// 장면 전환은 `WaitingFlightTracker`가 정하고, 여기서는 값을 넣고 때맞춰 부르기만 한다. 부를 때가 없으면 아무것도 돌지 않는다.
 @MainActor
 @Observable
@@ -22,10 +22,10 @@ final class WaitingFlightStore {
             self.profiles = profiles
         }
 
-        init(topic: Topic, hasPending: Bool, answerSeq: Int) {
+        init(topic: Topic, hasPending: Bool, answerSeq: Int, endedSeq: Int = 0) {
             self.init(
                 id: topic.id,
-                input: TopicWaiting.input(for: topic, hasPending: hasPending, answerSeq: answerSeq),
+                input: TopicWaiting.input(for: topic, hasPending: hasPending, answerSeq: answerSeq, endedSeq: endedSeq),
                 status: TopicWaiting.status(for: topic, hasPending: hasPending),
                 profiles: topic.isDelegating ? TopicWaiting.profiles(for: topic) : [])
         }
@@ -60,6 +60,8 @@ final class WaitingFlightStore {
     }
 
     private(set) var flights: [String: Flight] = [:]
+    /// 지금 시각. 시험이 바꿔 넣는다.
+    @ObservationIgnored var clock: () -> TimeInterval = { Date.timeIntervalSinceReferenceDate }
     @ObservationIgnored private var listed: Set<String> = []
     @ObservationIgnored private var inViewport: Set<String> = []
     @ObservationIgnored private var screenVisible = false
@@ -69,7 +71,8 @@ final class WaitingFlightStore {
     var isWaiting: Bool { wake != nil }
 
     /// 목록이나 화면의 보임이 바뀔 때마다 부른다. 목록에서 빠진 주제는 보이지 않는 것으로 치고, 일이 남아 있을 때만 기억해 둔다.
-    func follow(_ entries: [Entry], screenVisible: Bool, now: TimeInterval = Date.timeIntervalSinceReferenceDate) {
+    func follow(_ entries: [Entry], screenVisible: Bool) {
+        let now = clock()
         self.screenVisible = screenVisible
         listed = Set(entries.map(\.id))
         for flight in flights.values where !listed.contains(flight.entry.id) { update(flight.entry, now: now) }
@@ -77,14 +80,36 @@ final class WaitingFlightStore {
         schedule(now: now)
     }
 
-    /// 줄이 스크롤 영역에 들어오거나 나갔다.
-    func setInViewport(_ id: String, _ shown: Bool, now: TimeInterval = Date.timeIntervalSinceReferenceDate) {
-        guard inViewport.contains(id) != shown else { return }
-        if shown { inViewport.insert(id) } else { inViewport.remove(id) }
-        guard let entry = flights[id]?.entry else { return }
+    /// 지켜보던 주제의 새 값. 필터나 프로젝트를 바꿔 목록에서 빠진 주제가 끝난 것도 이것으로 안다.
+    func refresh(_ entry: Entry) {
+        guard flights[entry.id] != nil else { return }
+        let now = clock()
         update(entry, now: now)
         schedule(now: now)
     }
+
+    /// 줄이 스크롤 영역에 들어오거나 나갔다.
+    func setInViewport(_ id: String, _ shown: Bool) {
+        guard inViewport.contains(id) != shown else { return }
+        if shown { inViewport.insert(id) } else { inViewport.remove(id) }
+        guard let entry = flights[id]?.entry else { return }
+        let now = clock()
+        update(entry, now: now)
+        schedule(now: now)
+    }
+
+    func forget(_ id: String) {
+        flights[id] = nil
+        schedule(now: clock())
+    }
+
+    func keep(only ids: Set<String>) {
+        guard flights.keys.contains(where: { !ids.contains($0) }) else { return }
+        flights = flights.filter { ids.contains($0.key) }
+        schedule(now: clock())
+    }
+
+    func forgetAll() { keep(only: []) }
 
     private func update(_ entry: Entry, now: TimeInterval) {
         var flight = flights[entry.id] ?? Flight(entry: entry)
@@ -121,7 +146,7 @@ final class WaitingFlightStore {
     }
 
     private func advance() {
-        let now = Date.timeIntervalSinceReferenceDate
+        let now = clock()
         for var flight in flights.values {
             flight.tracker.advance(now: now)
             store(flight)

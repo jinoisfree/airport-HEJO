@@ -207,8 +207,9 @@ struct DeparturesBoard: View {
     let model: TerminalModel
     @Environment(\.isEnabled) private var isEnabled
     @Local private var pendingDeletion: TopicDeleteConfirmation? = nil
-    @Local var flights = WaitingFlightStore()
     @Local private var windowVisible = false
+
+    private var flights: WaitingFlightStore { model.waitingFlights }
 
     /// 줄이 보일 수 있는 화면인가. 설정 같은 다른 화면이 덮으면 안내판은 내려가지 않고 막히기만 한다(`TerminalRootView`).
     private var screenVisible: Bool { windowVisible && isEnabled }
@@ -226,7 +227,7 @@ struct DeparturesBoard: View {
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.white.opacity(0.06), lineWidth: 1))
         .foregroundStyle(TerminalPalette.boardText)
         .background(WindowVisibilityReader { windowVisible = $0 })
-        .onChange(of: FlightFeed(entries: model.displayedTopics.map(flightEntry), screenVisible: screenVisible), initial: true) { _, feed in
+        .onChange(of: FlightFeed(entries: model.displayedTopics.map(model.waitingEntry), screenVisible: screenVisible), initial: true) { _, feed in
             flights.follow(feed.entries, screenVisible: feed.screenVisible)
         }
         .topicDeleteAlert($pendingDeletion)
@@ -236,12 +237,6 @@ struct DeparturesBoard: View {
     private struct FlightFeed: Equatable {
         let entries: [WaitingFlightStore.Entry]
         let screenVisible: Bool
-    }
-
-    private func flightEntry(_ topic: Topic) -> WaitingFlightStore.Entry {
-        WaitingFlightStore.Entry(
-            topic: topic, hasPending: !model.pending.items(forTopic: topic.id).isEmpty,
-            answerSeq: model.latestAnswerSeq(topicID: topic.id))
     }
 
     var header: some View {
@@ -374,7 +369,7 @@ struct DeparturesBoard: View {
                                         .accessibilityHidden(true)
                                 }
                                 FlyingDepartureRow(
-                                    model: model, topic: topic, entry: flightEntry(topic),
+                                    model: model, topic: topic, entry: model.waitingEntry(topic),
                                     isSelected: bulk == nil ? topic.id == model.selectedTopicID : bulk!.isChecked(topic.id),
                                     flights: flights, screenVisible: screenVisible)
                             }

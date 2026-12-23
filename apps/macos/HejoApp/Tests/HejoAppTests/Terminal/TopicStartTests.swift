@@ -87,7 +87,7 @@ final class TopicStartWindow {
             defer: false)
         window.isReleasedWhenClosed = false
         window.title = "hejo-test-topicstart-" + UUID().uuidString
-        window.contentView = NSHostingView(rootView: TerminalRootView(model: model).memoryPhotos())
+        window.contentView = NSHostingView(rootView: TerminalRootView(model: model))
         window.makeKeyAndOrderFront(nil)
         await settle()
     }

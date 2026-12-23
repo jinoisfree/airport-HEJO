@@ -183,6 +183,43 @@ import Testing
         #expect(count(Self.green, in: try render(row(.departed)), x: tiles) == 0)
     }
 
+    // MARK: 비행기(AC-3.1, AC-3.2, AC-3.8)
+
+    /// 동작 줄이기의 멈춘 비행기를 그린 줄과 비행기를 뺀 줄이 다른 점의 자리.
+    private func plane(_ row: DepartureRow) throws -> [(x: Int, y: Int)] {
+        var bare = row
+        bare.visible = false
+        let with = try render(row), without = try render(bare)
+        return (0..<with.height).flatMap { y in
+            (0..<with.width).compactMap { x in RGBAImage.close(with.rgb(x, y), without.rgb(x, y), tolerance: 24) ? nil : (x, y) }
+        }
+    }
+
+    @Test func rowsWithWorkDrawTheAircraft() throws {
+        // 직접 일하는 줄: 사진 없이 비행기와 초록 테두리가 있다.
+        let direct = DepartureRow(topic: topic(status: .boarding), isSelected: false, playing: playing(.working))
+        #expect(try plane(direct).count > 400)
+        // 가는 테두리는 바탕과 섞여 흐려지므로 초록 기운으로 본다.
+        let image = try render(direct)
+        let greenish = (0..<40).reduce(0) { sum, y in
+            sum + (0..<200).count { x in
+                let color = image.rgb(x, y), r = Int(color >> 16 & 0xFF), g = Int(color >> 8 & 0xFF)
+                return g > 60 && g > r + 30
+            }
+        }
+        #expect(greenish > 200, "초록 점 \(greenish)")
+        #expect(try plane(DepartureRow(topic: topic(status: .departed), isSelected: false)).isEmpty)
+        // 내 답 필요: 비행기가 사진 둘레에 있다. 위아래 테두리(6pt) 안쪽만 본다.
+        func center(_ title: String) throws -> Int {
+            var row = delegated(1, title: title, scene: .asking, status: .paging)
+            row.visible = true
+            let inside = try plane(row).filter { (6..<34).contains($0.y) && (12..<360).contains($0.x) }.map(\.x)
+            return try (#require(inside.min()) + #require(inside.max())) / 2
+        }
+        let short = try center("견적"), long = try center("랜딩 페이지 문구 정리")
+        #expect(long - short > 60, "비행기가 사진을 따라가지 않는다: \(short), \(long)")
+    }
+
     // MARK: 접근성(AC-3.9)
 
     @Test func labelNamesTheCrewOnlyWhileWaiting() {
@@ -287,6 +324,19 @@ import Testing
     }
 }
 
+/// 시험이 정한 시각으로 비행 기억을 움직인다.
+extension WaitingFlightStore {
+    func follow(_ entries: [Entry], screenVisible: Bool, now: TimeInterval) {
+        clock = { now }
+        follow(entries, screenVisible: screenVisible)
+    }
+
+    func setInViewport(_ id: String, _ shown: Bool, now: TimeInterval) {
+        clock = { now }
+        setInViewport(id, shown)
+    }
+}
+
 /// 비행 기억(`WaitingFlightStore`)이 무엇을 언제까지 기억하는가(AC-3.3).
 @Suite @MainActor struct WaitingFlightStoreTests {
     private func rowValue(
@@ -336,6 +386,43 @@ import Testing
             [rowValue(.working, key: "foobar"),.init(id: "topic_b", input: finished, status: .departed)], screenVisible: true, now: 120)
         #expect(Set(store.flights.keys) == ["topic_a"])
         #expect(try #require(store.flights["topic_a"]).playing?.craft == craft)
+    }
+
+    // 목록에서 빠진 사이 끝난 일은 잊는다. 같은 주제의 다음 일은 새 비행기로 뜨고, 앞 일의 답을 제 결과로 세지 않는다.
+    @Test func workFinishedOutsideTheListIsForgotten() throws {
+        func entry(_ phase: WaitingInput.Phase, key: String = "", seq: Int) -> WaitingFlightStore.Entry {
+            .init(id: "topic_a", input: WaitingInput(key: key, phase: phase, settled: phase == .none, answerSeq: seq),
+                  status: phase == .none ? .departed : .boarding)
+        }
+        let store = WaitingFlightStore()
+        store.follow([entry(.working, key: "a", seq: 5)], screenVisible: true, now: 100)
+        store.setInViewport("topic_a", true, now: 100)
+        #expect(store.flights["topic_a"]?.playing?.craft == .jet)
+        store.follow([], screenVisible: true, now: 110)
+        store.refresh(entry(.none, seq: 6))
+        #expect(store.flights.isEmpty)
+        store.follow([entry(.working, key: "foobar", seq: 6)], screenVisible: true, now: 120)
+        #expect(store.flights["topic_a"]?.playing?.craft == .liner)
+        store.follow([entry(.none, seq: 6)], screenVisible: true, now: 130)
+        #expect(store.flights.isEmpty, "답 없이 멈춘 일이 착륙했다")
+        store.refresh(entry(.working, key: "a", seq: 6))
+        #expect(store.flights.isEmpty, "지켜보지 않던 주제를 새로 담지 않는다")
+    }
+
+    // 새 이벤트가 없어도 제때 깨어나 글자판을 넘기고 장면을 내린다(실제 시계).
+    @Test func scenesAdvanceByThemselves() async throws {
+        let store = WaitingFlightStore()
+        store.follow([rowValue(.reporting, key: "a")], screenVisible: true)
+        store.setInViewport("topic_a", true)
+        #expect(!store.isWaiting)
+        let finished = WaitingInput(settled: true, answerSeq: 9, endedSeq: 9)
+        store.follow([.init(id: "topic_a", input: finished, status: .departed)], screenVisible: true)
+        #expect(store.isWaiting)
+        #expect(store.flights["topic_a"]?.status == .boarding)
+        #expect(await waitUntil { store.flights["topic_a"]?.playing?.scene == .landing || store.flights.isEmpty })
+        #expect(await waitUntil { store.flights["topic_a"]?.status == .departed || store.flights.isEmpty })
+        #expect(await waitUntil { store.flights.isEmpty })
+        #expect(!store.isWaiting)
     }
 
     // 단어와 사진은 지금 값을 따라가고, 답 없이 멈춘 일은 바로 잊는다.

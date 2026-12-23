@@ -118,7 +118,7 @@ struct ChatRowInteractionTests {
         defer { h.cleanup() }
         let model = h.model
         try #require(await waitUntil { model.messages.items.last?.id == "msg_a1" })
-        let window = RowInteraction.show(TerminalRootView(model: model).memoryPhotos(), size: CGSize(width: 1280, height: 768))
+        let window = RowInteraction.show(TerminalRootView(model: model), size: CGSize(width: 1280, height: 768))
         defer { RowInteraction.close(window) }
 
         let expected = [("good", "좋았다"), ("neutral", "보통이다"), ("bad", "별로다")]

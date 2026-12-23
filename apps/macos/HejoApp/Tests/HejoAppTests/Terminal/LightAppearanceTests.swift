@@ -19,7 +19,7 @@ struct LightAppearanceTests {
         let connector = HejoConnector(baseURL: try #require(URL(string: "http://127.0.0.1")),
                                       transport: server, credentialStore: InMemoryCredentialStore(.sessionCookie("test")))
         let window = TerminalWindowController(dependencies: TerminalDependencies(
-            connect: { await connector.connect() }, login: { _, _, _ in fatalError("로그인 금지") }),
+            connect: { await connector.connect() }, login: { _, _, _ in fatalError("로그인 금지") }).memoryPhotos(),
             sizeSettings: settings)
         let panel = window.panel
         panel.title = UUID().uuidString
@@ -81,7 +81,7 @@ struct LightAppearanceTests {
                                       transport: server, credentialStore: InMemoryCredentialStore(.sessionCookie("test")))
         let window = TerminalWindowController(dependencies: TerminalDependencies(
             connect: { await connector.connect() },
-            login: { _, _, _ in fatalError("로그인 경로 사용 금지") }), sizeSettings: settings, startsModel: false)
+            login: { _, _, _ in fatalError("로그인 경로 사용 금지") }).memoryPhotos(), sizeSettings: settings, startsModel: false)
         let model = window.model
         defer { window.hide(); model.shutdown() }
         window.show()

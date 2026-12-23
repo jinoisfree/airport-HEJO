@@ -11,8 +11,10 @@ import Testing
     /// 안내판이 하는 일을 시험 시각으로 대신한다. 지켜보는 주제는 topic_b다.
     @MainActor private final class Board {
         let h: TerminalHarness
-        let store = WaitingFlightStore()
         private var number = 0
+        /// 시험이 정한 지금. 이벤트가 닿을 때도 이 시각이다.
+        private var now: TimeInterval = 0
+        var store: WaitingFlightStore { h.model.waitingFlights }
         var model: TerminalModel { h.model }
         var topic: Topic? { model.displayedTopics.first { $0.id == "topic_b" } }
         var flight: WaitingFlightStore.Flight? { store.flights["topic_b"] }
@@ -22,19 +24,19 @@ import Testing
         var word: BoardDisplayKind? {
             topic.map {
                 BoardPresentation(
-                    status: flight?.status ?? entry($0).status, hasUnreadReply: model.hasUnreadReply($0.id), isInstagramUnread: false).kind
+                    status: flight?.status ?? model.waitingEntry($0).status, hasUnreadReply: model.hasUnreadReply($0.id), isInstagramUnread: false).kind
             }
         }
 
-        init(_ h: TerminalHarness) { self.h = h }
-
-        private func entry(_ topic: Topic) -> WaitingFlightStore.Entry {
-            .init(topic: topic, hasPending: !model.pending.items(forTopic: topic.id).isEmpty, answerSeq: model.latestAnswerSeq(topicID: topic.id))
+        init(_ h: TerminalHarness) {
+            self.h = h
+            store.clock = { [unowned self] in now }
         }
 
         func show(at now: TimeInterval) {
-            store.follow(model.displayedTopics.map(entry), screenVisible: true, now: now)
-            store.setInViewport("topic_b", true, now: now)
+            self.now = now
+            store.follow(model.displayedTopics.map(model.waitingEntry), screenVisible: true)
+            store.setInViewport("topic_b", true)
         }
 
         private func emit(_ name: String, _ data: String) {
@@ -44,6 +46,7 @@ import Testing
 
         /// 주제의 새 값을 이벤트로 받아 시각 `now`에 화면에 넣는다.
         func update(_ status: String, waiting: [(id: String, state: String)] = [], pending: Int = 0, at now: TimeInterval) async throws {
+            self.now = now
             let before = topic
             let list = waiting.map { #"{"delegation_id":"\#($0.id)","profile":"mira","topic_id":"topic_x","state":"\#($0.state)"}"# }
             let json = Fixture.topic("topic_b", title: "견적 정리", no: 2, status: status)
@@ -54,7 +57,13 @@ import Testing
             show(at: now)
         }
 
+        func emitUpdate(_ status: String) {
+            let json = Fixture.topic("topic_b", title: "견적 정리", no: 2, status: status)
+            emit("topic.updated", #"{"topic":\#(json),"previous_status":"BOARDING","reason":"status","takeoff":false}"#)
+        }
+
         func answer(_ id: String, seq: Int, at now: TimeInterval) async throws {
+            self.now = now
             emit("message.completed", EventJSON.completed(
                 topic: "topic_b", message: Fixture.message(id, topic: "topic_b", seq: seq, text: "끝냈어요"),
                 delivery: Fixture.delivery("dlv_\(id)", message: "request_b", state: "done", reply: id)))
@@ -63,6 +72,7 @@ import Testing
         }
 
         func ask(at now: TimeInterval) async throws {
+            self.now = now
             emit("approval.requested", #"{"pending":\#(Fixture.approval("pnd_b", topic: "topic_b"))}"#)
             try #require(await waitUntil { !self.model.pending.items(forTopic: "topic_b").isEmpty })
             show(at: now)
@@ -75,8 +85,9 @@ import Testing
         }
     }
 
-    private func board() async -> Board {
+    private func board(_ customize: (MockHejoServer) -> Void = { _ in }) async -> Board {
         let board = Board(await TerminalHarness.make {
+            customize($0)
             $0.plugin("POST", "/pending/pnd_b/respond", .ok(#"{"id":"pnd_b","kind":"approval","state":"resolved","choice":"allow_once","resolved_by":"user","resolved_at":"2026-01-01T00:15:00Z"}"#))
         })
         board.show(at: 0)
@@ -182,9 +193,32 @@ import Testing
     @Test func skippedDelegationJustDisappears() async throws {
         let b = await board()
         defer { b.model.shutdown(); b.h.cleanup() }
-        try await b.update("DEPARTED", waiting: [("hdg_1", "working")], at: 10)
+        try await b.update("BOARDING", waiting: [("hdg_1", "working")], at: 10)
+        try await b.answer("reply_1", seq: 2, at: 11)
+        try await b.update("DEPARTED", waiting: [("hdg_1", "working")], at: 11.1)
         try await b.update("DEPARTED", at: 20)
-        #expect(b.flight == nil && b.word == .departed)
+        #expect(b.flight == nil && b.word == .arrived)
+    }
+
+    // ACTIVE만 볼 때 끝나 목록에서 빠진 주제도 잊는다. 같은 주제의 다음 일은 새로 고른 비행기다.
+    @Test func finishedWorkLeavesTheActiveListAndTheMemory() async throws {
+        let b = await board {
+            $0.plugin("GET", "/projects/proj_a/topics") { request in
+                let working = request.query["filter"] == "active"
+                return .ok(Fixture.page([Fixture.topic("topic_b", title: "견적 정리", no: 2, status: working ? "BOARDING" : "DEPARTED")], counts: Fixture.counts))
+            }
+        }
+        defer { b.model.shutdown(); b.h.cleanup() }
+        try await b.update("BOARDING", at: 10)
+        #expect(b.flight != nil)
+        await b.model.perform(.setFilter(.active))
+        try #require(await waitUntil { b.model.topicFilter == .active && b.topic?.status == .boarding })
+        b.show(at: 15)
+        try await b.answer("reply_1", seq: 2, at: 20)
+        b.emitUpdate("DEPARTED")
+        try #require(await waitUntil { b.topic == nil })
+        b.show(at: 30)
+        #expect(b.flight == nil)
     }
 
     // AC-3.10: 채팅 머리도 맡기고 기다리는 동안 주제 줄과 같은 상태이고, 직접 하는 일은 서버 상태 그대로다.
@@ -207,14 +241,6 @@ import Testing
     }
 }
 
-/// 가려짐을 시험이 정하는 창. 화면이 없는 실행 환경은 모든 창을 가려진 것으로 알려 준다.
-private final class CoverableWindow: NSWindow {
-    var isCovered = false {
-        didSet { NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: self) }
-    }
-    override var occlusionState: NSWindow.OcclusionState { isCovered ? [] : .visible }
-}
-
 /// 실제 창의 안내판이 보이는 줄에서만 비행기를 띄우는가(AC-3.5, AC-3.8).
 @Suite(.serialized, .oneWindow) @MainActor struct WaitingBoardWindowTests {
     @Test func boardKnowsWhichRowsAreVisible() async throws {
@@ -225,11 +251,12 @@ private final class CoverableWindow: NSWindow {
                 counts: Fixture.counts)))
         }
         defer { h.model.shutdown(); h.cleanup() }
-        let store = WaitingFlightStore()
+        let stage = Stage()
+        let store = h.model.waitingFlights
         let window = CoverableWindow(
             contentRect: NSRect(x: 80, y: 80, width: 480, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: DeparturesBoard(model: h.model, flights: store).memoryPhotos())
+        window.contentView = NSHostingView(rootView: StageView(model: h.model, stage: stage))
         window.orderFront(nil)
         defer { RowInteraction.close(window) }
         func shown(_ id: String) -> Bool? { store.flights[id]?.isShown }
@@ -243,5 +270,30 @@ private final class CoverableWindow: NSWindow {
         window.isCovered = false
         #expect(await waitUntil { shown("topic_a") == true })
         #expect(shown("topic_30") == false)
+        // 설정 같은 다른 화면이 덮으면 안내판은 막히기만 한다.
+        stage.covered = true
+        #expect(await waitUntil { shown("topic_a") == false })
+        stage.covered = false
+        #expect(await waitUntil { shown("topic_a") == true })
+        // 라이트 모드에 다녀와 안내판이 다시 만들어져도 같은 비행이다.
+        let flight = store.flights["topic_a"]?.playing
+        stage.present = false
+        #expect(await waitUntil { shown("topic_a") == false })
+        stage.present = true
+        #expect(await waitUntil { shown("topic_a") == true })
+        #expect(store.flights["topic_a"]?.playing == flight)
+    }
+
+    private final class Stage: ObservableObject {
+        @Published var covered = false
+        @Published var present = true
+    }
+
+    private struct StageView: View {
+        let model: TerminalModel
+        @ObservedObject var stage: Stage
+        var body: some View {
+            if stage.present { DeparturesBoard(model: model).disabled(stage.covered).memoryPhotos() } else { Color.clear }
+        }
     }
 }

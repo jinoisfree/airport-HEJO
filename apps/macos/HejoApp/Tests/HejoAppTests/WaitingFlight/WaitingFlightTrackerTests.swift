@@ -415,6 +415,53 @@ private func isClose(_ a: TimeInterval?, _ b: TimeInterval) -> Bool {
         #expect(flight.playing == nil)
     }
 
+    /// 맡긴 뒤 헤드의 답까지 온 일을 건너뛰면 결과가 없으므로 바로 내린다.
+    @Test(arguments: [WaitingInput.Phase.working, .asking])
+    func aSkippedDelegationDoesNotLandOnTheHandOffAnswer(phase: WaitingInput.Phase) {
+        var flight = tracker(work(.delegation, phase, seq: 4), work(.delegation, phase, seq: 5))
+        flight.update(gone(seq: 5), visible: true, now: 110)
+        #expect(flight.playing == nil)
+        #expect(flight.nextDeadline == nil)
+    }
+
+    /// 맡은 직원이 먼저 끝나 정리를 기다리는 동안 맡겼다는 답이 오고, 이어진 보고를 멈추면 결과가 아니다.
+    @Test(arguments: [true, false]) func aStoppedReportAfterTheHandOffAnswerDoesNotLand(stopped: Bool) {
+        var flight = tracker(work(.delegation, .working, seq: 4), work(.delegation, .reporting, seq: 4))
+        flight.update(work(.delegation, .reporting, seq: 5), visible: true, now: 105)
+        var last = gone(seq: stopped ? 5 : 7)
+        last.endedSeq = 7
+        flight.update(last, visible: true, now: 110)
+        flight.advance(now: 111)
+        #expect(flight.playing?.scene == (stopped ? nil : .landing))
+    }
+
+    /// 둘 중 하나가 실패하고 그 보고가 먼저 끝나도 실패 장면을 마친 뒤 남은 일로 돌아간다.
+    @Test func aFailureAmongTwoDelegationsPlaysToTheEnd() {
+        var flight = tracker(work(.delegation, .working))
+        flight.update(work(.delegation, .failed), visible: true, now: 110)
+        for now in [111, 113] {
+            flight.update(work(.delegation, .working, seq: 5), visible: true, now: TimeInterval(now))
+            #expect(flight.playing == playing(.failed, .jet, 110))
+        }
+        #expect(!flight.holdsWord)
+        flight.advance(now: 117.5)
+        #expect(flight.playing == playing(.working, .jet, 117.5))
+        #expect(flight.nextDeadline == nil)
+        // 장면이 도는 중에 남은 일까지 닫히면 장면만 마치고 내린다.
+        flight = tracker(work(.delegation, .working))
+        flight.update(work(.delegation, .failed), visible: true, now: 110)
+        flight.update(work(.delegation, .reporting, seq: 5), visible: true, now: 111)
+        flight.update(gone(seq: 6), visible: true, now: 113)
+        #expect(flight.playing == playing(.failed, .jet, 110))
+        flight.advance(now: 117.5)
+        #expect(flight.playing == nil && flight.nextDeadline == nil)
+        // 내 답이 필요해지면 기다리지 않는다.
+        flight = tracker(work(.delegation, .working))
+        flight.update(work(.delegation, .failed), visible: true, now: 110)
+        flight.update(work(.delegation, .asking, seq: 5), visible: true, now: 111)
+        #expect(flight.playing == playing(.asking, .jet, 111))
+    }
+
     @Test func twoDelegationsKeepOneAircraftUntilBothFinish() {
         var flight = tracker(work(.delegation, .working, key: jetKey, seq: 4))
         // 먼저 맡긴 일이 끝나 목록에서 빠지면 key가 다음 위임으로 바뀐다.

@@ -2,8 +2,8 @@ import HejoCore
 
 /// 주제와 대기 항목을 비행기 입력, 상태 단어, 맡은 직원으로 옮긴다.
 enum TopicWaiting {
-    static func input(for topic: Topic, hasPending: Bool, answerSeq: Int) -> WaitingInput {
-        guard !topic.archived else { return WaitingInput(answerSeq: answerSeq) }
+    static func input(for topic: Topic, hasPending: Bool, answerSeq: Int, endedSeq: Int = 0) -> WaitingInput {
+        guard !topic.archived else { return WaitingInput(answerSeq: answerSeq, endedSeq: endedSeq) }
         let phase = topic.isDelegating
             ? delegatedPhase(of: topic, hasPending: hasPending) : directPhase(of: topic, hasPending: hasPending)
         let landed = topic.devLink?.status == .departed
@@ -20,7 +20,7 @@ enum TopicWaiting {
         }
         return WaitingInput(
             key: phase == .none ? "" : key, kind: kind, phase: phase,
-            settled: kind == .development ? landed : topic.status == .departed, answerSeq: answerSeq)
+            settled: kind == .development ? landed : topic.status == .departed, answerSeq: answerSeq, endedSeq: endedSeq)
     }
 
     /// 주제 줄의 상태 단어(계약 8절 **맡긴 일이 있는 주제의 상태 단어**).

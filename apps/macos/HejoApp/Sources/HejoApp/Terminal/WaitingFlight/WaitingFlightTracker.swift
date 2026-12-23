@@ -49,6 +49,7 @@ struct WaitingFlightTracker: Equatable, Sendable {
                 wordFlip = nil
             } else {
                 clearScene()
+                if let flight { show(.working, craft: flight.craft, at: due) }
             }
         }
     }
@@ -58,6 +59,14 @@ struct WaitingFlightTracker: Equatable, Sendable {
     private mutating func fly(_ input: WaitingInput, now: TimeInterval) {
         graceEnd = nil
         let scene: WaitingScene = input.phase == .asking ? .asking : .working
+        // 여럿에게 맡긴 일 중 하나가 실패하고 그 보고가 먼저 끝났다. 보이던 실패 장면을 마친 뒤 남은 일로 넘어간다.
+        // 사용자의 답이 필요하면 기다리지 않는다.
+        if visible, scene == .working, flight != nil, let playing, playing.scene == .failed,
+           playing.startedAt + WaitingFlightTiming.failureEnd > now {
+            _ = join(input)
+            sceneEnd = playing.startedAt + WaitingFlightTiming.failureEnd
+            return
+        }
         let continuing = flight != nil
         let craft = join(input)
         if !continuing || playing?.scene != scene {
@@ -94,7 +103,7 @@ struct WaitingFlightTracker: Equatable, Sendable {
 
     private mutating func workVanished(now: TimeInterval) {
         guard let flight, graceEnd == nil else { return }
-        if flight.phase == .failed {
+        if flight.phase == .failed || playing?.scene == .failed {
             endFailure(now: now)
         } else if flight.kind == .delegation, flight.phase == .reporting {
             graceEnd = now + WaitingFlightTiming.reappearGrace
@@ -108,9 +117,14 @@ struct WaitingFlightTracker: Equatable, Sendable {
     private mutating func finish(at time: TimeInterval) {
         guard let flight else { return }
         self.flight = nil
+        let answered = latest.answerSeq > flight.answerSeq
+        let arrived = switch flight.kind {
+        case .direct: answered
+        // 헤드가 정리하던 중에 끝나고 마지막 글이 답일 때만 결과다. 건너뛴 일이나 맡겼다는 답, 멈춘 보고는 결과가 아니다.
+        case .delegation: flight.phase == .reporting && answered && latest.answerSeq >= latest.endedSeq
         // 개발은 답이 없어도 반영되면 끝난 것이다. 짝이 풀리기만 했으면 `kind`가 `.development`가 아니다.
-        let arrived = flight.kind == .development
-            ? latest.kind == .development : latest.answerSeq > flight.answerSeq
+        case .development: latest.kind == .development
+        }
         guard visible, playing != nil, latest.settled, arrived else { return clearScene() }
         show(.landing, craft: flight.craft, at: time)
         wordFlip = time + WaitingFlightTiming.landingFlip

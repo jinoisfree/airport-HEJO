@@ -29,6 +29,20 @@ import Testing
         #expect(!tracker.hasUnreadReply(projectID: "p1"))
     }
 
+    /// 비행기는 읽음과 무관하게 마지막 글이 답이었는지를 본다.
+    @Test func finishedTurnsAreRememberedApartFromReading() {
+        var tracker = ReplyReadTracker()
+        tracker.observe(reply(3), projectID: "p1", quiet: true)
+        #expect(tracker.latestAnswerSeq(topicID: "t1") == 3 && tracker.latestEndedSeq(topicID: "t1") == 3)
+        #expect(!tracker.hasUnreadReply("t1") && tracker.unreadAuthors(projectID: "p1").isEmpty, "통화로 들은 답은 안 읽음이 아니다")
+        var stopped = reply(5)
+        stopped.state = .cancelled
+        tracker.observe(stopped, projectID: "p1")
+        #expect(tracker.latestAnswerSeq(topicID: "t1") == 3 && tracker.latestEndedSeq(topicID: "t1") == 5)
+        tracker.remove(topicID: "t1")
+        #expect(tracker.latestAnswerSeq(topicID: "t1") == 0 && tracker.latestEndedSeq(topicID: "t1") == 0)
+    }
+
     @Test func olderEventsAndPartialReadsCannotHideANewerReply() {
         var tracker = ReplyReadTracker()
         tracker.observe(reply(4), projectID: nil)

@@ -28,7 +28,7 @@
 - AC-3.1 일이 진행 중인 주제 줄에만 비행기가 돈다. 맡기고 기다리는 줄에는 제목 옆에 맡은 직원 사진이 있고(한 명 24pt, 여러 명 20pt 겹침, 최대 3명+`+N`), 직접 일하는 줄에는 사진이 없다. 다른 줄의 모습과 폭은 지금과 같다.
 - AC-3.2 색·글자판: 작업 중 초록 `BOARDING`, 내 답 필요 호박 `PAGING`, 결과 도착 파랑(착륙 뒤 `ARRIVED` 또는 서버 상태), 실패 빨강 `ERROR`.
 - AC-3.3 비행기 종류는 셋 중 하나가 일마다 정해진다(맡긴 일은 위임 id, 개발은 `job_id`, 직접 하는 일은 주제 id와 마지막 글 시각). 한 번 정해지면 앱을 켜 둔 동안 그 일이 끝날 때까지 바뀌지 않는다. 직접 일하다가 맡겨도, 스크롤로 줄이 사라졌다 나타나도 그대로다. 앱을 다시 켜면 진행 중인 일의 값으로 다시 정한다. 셋이 고르게 나온다.
-- AC-3.4 내 답 필요는 그 주제의 대기 항목(`PendingBoard.items(forTopic:)`, 맡긴 글에서 생긴 것 포함)이나 `dev_link.attention`이 있을 때다. 이때 글자판은 `PAGING`이다. 고객 카드 승인만 기다리는 줄(대기 항목이 없는 `HOLDING`)은 여러 날 남을 수 있으므로 지금처럼 비행기 없이 `PAGING`만 보인다. 답하면 작업 중으로 돌아간다.
+- AC-3.4 내 답 필요는 그 주제의 대기 항목(`PendingBoard.items(forTopic:)`, 맡긴 글에서 생긴 것 포함)이나 `dev_link.attention`이 있을 때다. 이때 글자판은 `PAGING`이다. 직접 하는 일에서는 대기 항목이 주제 상태보다 먼저 와도 글자판이 `PAGING`으로 넘어갈 때 비행기도 함께 호박색이 된다(계약 8절은 맡긴 일이 있을 때만 앱이 단어를 바꾸게 한다). 고객 카드 승인만 기다리는 줄(대기 항목이 없는 `HOLDING`)은 여러 날 남을 수 있으므로 지금처럼 비행기 없이 `PAGING`만 보인다. 답하면 작업 중으로 돌아간다.
 - AC-3.5 결과 도착은 보이는 줄에서 실제로 결과가 왔을 때만(3절 전환 표) 한 번 착륙한다. 목록을 처음 열거나 스크롤해 다시 나타난 줄, 다른 화면이 덮은 동안 끝난 줄에서는 재생하지 않는다. 기다림이 끝나 ACTIVE에서 빠지는 줄은 착륙을 보이지 않고 빠진다(목록 규칙 유지). 사용자가 멈췄거나 답 없이 끝난 일은 착륙하지 않고 비행기만 내린다.
 - AC-3.6 실패는 고장 → 연기 → 회항 → 경고등 순서로 실제로 움직인다. 보고가 먼저 끝나도 장면을 끝까지 보인 뒤 내리고, 글자판도 그때 넘긴다. 실패 뒤에는 착륙을 재생하지 않는다. 직접 하던 일의 실패는 장면이 한 번 끝나면 비행기를 내리고 지금처럼 빨강 `ERROR` 글자판만 남긴다(오래된 오류가 계속 움직이지 않는다).
 - AC-3.7 개발실에 맡긴 주제는 `dev_link`가 반영 전이면 같은 모습이고 사진은 팀장(`lead`)이다. `delayed`면 실패다.
@@ -63,7 +63,7 @@
   - `struct WaitingInput: Equatable, Sendable { key: String; kind: Kind(.direct|.delegation|.development); phase: Phase(.none|.working|.asking|.reporting|.failed); settled: Bool; answerSeq: Int }`. `settled`는 직접·위임이면 `status`가 DEPARTED이고 보관되지 않음, 개발이면 짝이 `departed`. `answerSeq`는 그 주제에서 끝난 답의 마지막 순번(`ReplyReadTracker.latestAnswerSeq(topicID:)`, 없으면 0)이다. 끝난 답의 이벤트가 주제 이벤트보다 먼저 오므로 답이 왔는지를 가릴 수 있다. `phase`가 `.none`이면 `key`는 빈 글자이고 트래커가 앞서 기억한 `key`를 쓴다.
   - `enum FlightCraft: CaseIterable, Sendable { liner, jet, sst }`, `enum WaitingScene: Sendable { working, asking, landing, failed }`.
   - `struct WaitingFlightPlaying: Equatable, Sendable { scene: WaitingScene; craft: FlightCraft; startedAt: TimeInterval }`(시각은 `Date.timeIntervalSinceReferenceDate`).
-- 비행기 그림(F1): `WaitingFlightLayer(playing: WaitingFlightPlaying?, anchorX: CGFloat?, visible: Bool)`. `anchorX`는 사진 중심이다. 사진이 없으면(`nil`) 내 답 필요는 사진 둘레 대신 줄 전체를 호박색으로 천천히 돌고, 착륙은 제목 칸 오른쪽 끝에 내려앉아 사라진다. 받은 장면을 시각에 맞춰 그리기만 하고 전환을 판단하지 않는다. 장면 길이는 `WaitingFlightTiming`(기반 커밋)의 상수를 쓴다: `landingFlip` 1.5초, `landingEnd`, `failureBreak` 1.9초, `failureEnd`, `reappearGrace` 0.3초. 시안에서 옮긴 값이며 F1과 T1이 같은 상수를 본다.
+- 비행기 그림(F1): `WaitingFlightLayer(playing: WaitingFlightPlaying?, anchorX: CGFloat?, visible: Bool)`. `anchorX`는 사진 중심이다. 사진이 없으면(`nil`) 내 답 필요는 사진 둘레 대신 줄 전체를 호박색으로 천천히 돌고, 착륙은 제목 칸 오른쪽 끝에 내려앉아 사라진다. 받은 장면을 시각에 맞춰 그리기만 하고 전환을 판단하지 않는다. 장면 길이는 `WaitingFlightTiming`(기반 커밋)의 상수를 쓴다: `landingFlip` 1.5초, `landingEnd`, `failureBreak` 1.2초(고장), `failureFlip` 1.9초(글자판), `failureEnd`, `reappearGrace` 0.3초. 시안에서 옮긴 값이며 F1과 T1이 같은 상수를 본다.
 - 장면 전환(T1): `struct WaitingFlightTracker: Equatable`. 순수 값이며 시각은 밖에서 넣는다.
   - `mutating func update(_ input: WaitingInput, visible: Bool, now: TimeInterval)`, `mutating func advance(now: TimeInterval)`(때가 된 전환 처리), `var playing: WaitingFlightPlaying?`, `var nextDeadline: TimeInterval?`(다음 `advance`를 부를 때), `var holdsWord: Bool`(착륙·실패 장면 동안 글자판을 앞 단어로 붙잡음).
   - `FlightCraft.pick(for key: String) -> FlightCraft`: FNV-1a 64비트를 3으로 나눈 나머지. Swift `hashValue`는 실행마다 달라 쓰지 않는다. 트래커는 `(kind, phase)`가 바뀔 때의 `answerSeq`를 기준값으로 기억하고, 그보다 커졌으면 '답이 왔다'로 본다. 여러 명을 기다리면 처음 정한 비행기를 모두 끝날 때까지 쓴다. `reporting`은 작업 중과 같은 모습이다. 전환 표는 다음과 같다.
@@ -88,7 +88,7 @@
 - 답한 직원(T1): `ReplyReadTracker.unreadAuthors(projectID:) -> Set<String>`. 안 읽은 답의 작성자를 기억하고 읽거나 지우면 잊는다. 기반 커밋이 빈 집합을 돌려주는 자리 표시와 `TerminalModel.unreadAuthors(projectID:)`를 만든다. G1은 `GateBox`에 기본값 `[]`인 `unreadAuthors` 인자를 두고 모델 값을 넘긴다.
 - 직원 순서(G1): `enum GateCrew { static func ordered(_ members: [Member]) -> [Member] }`, 한국어 정렬을 고정한다.
 - 프로젝트 칸 수치(G1): 높이 72, 안쪽 여백 앞 11·뒤 8, 사진과 글 사이 8, 겹침 11·9, 고리는 사진 밖 3.5·굵기 2.5, `+N`은 사진 묶음 오른쪽 아래에 얹어 폭을 늘리지 않는다.
-- 장면 수치(시안): 줄 40pt 안에서 위아래 2pt 안쪽 둥근 칸(반지름 8). 여객기 한 바퀴 5초·한 줄 자취, 제트기 3.4초·두 줄 자취와 불꽃, 초음속기 4초·두 줄 자취와 충격파. 내 답 필요는 사진 둘레 반지름 18 대기 비행. 착륙 경로 `M-14 -12C70 -10 110 36 175 36H248`, 글자판은 1.5초 뒤 넘김. 실패는 1.9초에 고장, 회항 경로 `M4 3H224C250 3 258 22 243 22C228 22 230 3 204 3H26`. 경로 x는 시안의 줄 폭 371 기준이므로 실제 폭에 맞춰 늘린다.
+- 장면 수치(시안): 줄 40pt 안에서 위아래 2pt 안쪽 둥근 칸(반지름 8). 여객기 한 바퀴 5초·한 줄 자취, 제트기 3.4초·두 줄 자취와 불꽃, 초음속기 4초·두 줄 자취와 충격파. 내 답 필요는 사진 둘레 반지름 18 대기 비행. 착륙 경로 `M-14 -12C70 -10 110 36 175 36H248`, 글자판은 1.5초 뒤 넘김. 실패는 1.2초에 고장, 1.9초에 돌아서며 글자판 넘김, 4.5초에 멈춤, 7.5초에 끝, 회항 경로 `M4 3H224C250 3 258 22 243 22C228 22 230 3 204 3H26`. 경로 x는 시안의 줄 폭 371 기준이므로 실제 폭에 맞춰 늘린다.
 
 ## 4. 책임과 흐름
 - 위임 표 읽기는 `head/memory_store.py`만 한다(`waiting_on(topic_ids)` 묶음 질의). `Views`는 `runtime.py`의 `_build_head`가 `head_links` 옆에서 넣어 주는 읽기 함수만 부르고(`dev_links` 자리는 시작 복구보다 늦어 쓰지 않는다) head 표를 모른다. 실패하면 기다림 없음으로 본다.

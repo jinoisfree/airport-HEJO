@@ -15,13 +15,18 @@ struct WaitingInput: Equatable, Sendable {
     var settled: Bool
     /// 그 주제에서 끝난 답의 마지막 순번(없으면 0). 답이 실제로 왔는지를 가린다.
     var answerSeq: Int
+    /// 그 주제에서 마지막으로 끝난 직원 글의 순번. 중단·실패한 글도 센다. `answerSeq`보다 크면 마지막 글은 답이 아니다.
+    var endedSeq: Int
 
-    init(key: String = "", kind: Kind = .direct, phase: Phase = .none, settled: Bool = false, answerSeq: Int = 0) {
+    init(
+        key: String = "", kind: Kind = .direct, phase: Phase = .none, settled: Bool = false, answerSeq: Int = 0, endedSeq: Int = 0
+    ) {
         self.key = key
         self.kind = kind
         self.phase = phase
         self.settled = settled
         self.answerSeq = answerSeq
+        self.endedSeq = endedSeq
     }
 }
 

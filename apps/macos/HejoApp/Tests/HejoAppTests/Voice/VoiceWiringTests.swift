@@ -128,6 +128,7 @@ struct VoiceWiringTests {
         #expect(await waitUntil { model.takeoff.todayCount == today + 1 })
         #expect(!scene.completed(Self.voiceTopic))
         #expect(!model.hasUnreadReply(Self.voiceTopic))
+        #expect(model.latestAnswerSeq(topicID: Self.voiceTopic) > 0, "통화 중에도 답이 온 것은 비행기가 안다")
         #expect(model.takeoff.currentNotice == nil)
 
         scene.finishReply(topic: "topic_b", project: "proj_a", message: "msg_b2", delivery: "dlv_b", event: "e2")
@@ -254,7 +255,7 @@ struct VoiceWiringTests {
         #expect(bar.width <= size.width, "\(name) 위쪽 막대 \(bar)")
         for dark in [true, false] {
             let palette = TerminalPalette.make(isDark: dark)
-            let root = TerminalRootView(model: model).memoryPhotos().environment(\.palette, palette).environment(\.hejoReduceMotion, true)
+            let root = TerminalRootView(model: model).environment(\.palette, palette).environment(\.hejoReduceMotion, true)
                 .environment(\.colorScheme, dark ? .dark : .light).frame(width: size.width, height: size.height)
             let hosting = NSHostingView(rootView: root)
             hosting.frame = CGRect(origin: .zero, size: size)

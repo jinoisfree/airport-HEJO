@@ -328,6 +328,53 @@ private enum GateSpot {
     }
 }
 
+/// 화면 모델에서 칸까지의 연결: 답한 직원과 창의 보임이 칸에 닿는다.
+@Suite(.serialized, .oneWindow) @MainActor struct GateListWiringTests {
+    @Test func aReplyInAnotherProjectMovesItsCard() async throws {
+        let h = await TerminalHarness.make()
+        defer { h.model.shutdown(); h.cleanup() }
+        let model = h.model
+        try #require(await waitUntil { model.visibleProjects.count >= 2 })
+        let window = CoverableWindow(
+            contentRect: NSRect(x: 80, y: 80, width: 216, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: GatesView(model: model).memoryPhotos()
+            .environment(\.palette, TerminalPalette.make(isDark: true)).environment(\.hejoReduceMotion, false))
+        window.orderFront(nil)
+        defer { RowInteraction.close(window) }
+        func snapshot() throws -> RunwayPixels {
+            let view = try #require(window.contentView)
+            view.layoutSubtreeIfNeeded()
+            let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: rep)
+            return try #require(rep.cgImage.flatMap(RunwayPixels.init))
+        }
+        /// 사진이 있는 왼쪽 칸(칸 테두리 안쪽)의 파란 점 수.
+        func ring(_ image: RunwayPixels) -> Int {
+            let scale = image.width / 216
+            return stride(from: 0, to: image.height, by: 1).reduce(0) { sum, y in
+                sum + (4 * scale..<58 * scale).count { x in
+                    let (r, g, b, _) = image.rgba(x, y)
+                    return abs(r - 0x75) < 40 && abs(g - 0xBA) < 40 && abs(b - 0xFF) < 40
+                }
+            }
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        let before = ring(try snapshot())
+        h.server.plugin("GET", "/projects/proj_b", .ok(Fixture.project(
+            "proj_b", "가계부 자동화", lead: nil, members: [Fixture.member("nova", "Nova", role: "researcher")], status: "DEPARTED")))
+        h.server.emit("topic.updated", id: "gate-1", data: #"{"topic":\#(Fixture.topic("topic_z", project: "proj_b", title: "월 지출", no: 3, recipient: "nova")),"previous_status":"BOARDING","reason":"status","takeoff":false}"#)
+        h.server.emit("message.completed", id: "gate-2", data: EventJSON.completed(
+            topic: "topic_z", message: Fixture.message("reply_z", topic: "topic_z", seq: 2, profile: "nova", text: "모았어요"),
+            delivery: Fixture.delivery("dlv_reply_z", message: "request_z", profile: "nova", state: "done", reply: "reply_z")))
+        try #require(await waitUntil { model.unreadAuthors(projectID: "proj_b") == ["nova"] })
+        #expect(await waitUntil { ((try? snapshot()).map(ring) ?? 0) > before + 60 }, "답한 직원 사진에 고리가 없다")
+        // 물결은 보이는 창에서만 되풀이된다.
+        var seen: Set<[UInt8]> = []
+        #expect(await waitUntil { if let image = try? snapshot() { seen.insert(image.bytes) }; return seen.count > 8 }, "움직이지 않는다")
+    }
+}
+
 /// 실제 창에서 움직임을 본다.
 @Suite("프로젝트 칸 움직임", .serialized, .oneWindow) @MainActor struct GateBoxMotionTests {
     private final class Scene: ObservableObject {
@@ -409,11 +456,20 @@ private enum GateSpot {
         let window = try await show(scene)
         defer { RowInteraction.close(window) }
         #expect(showsOldWord(try snapshot(window)))
-        scene.unread = true
-        scene.status = .departed
-        let playing = try await samples(window, seconds: 2)
-        // 파란 테두리는 도착과 함께 바로 나오므로, 고리가 덜 닫히고 앞 단어가 남은 모습은 장면의 앞부분이다.
-        #expect(playing.contains { $0.shows(GateCard.blue, atX: 106, 0.75) && !ringClosed($0) && showsOldWord($0) }, "장면이 처음부터 보이지 않았다")
+        // 앞부분은 0.35초뿐이라 컴퓨터가 바쁘면 한 번에 못 볼 수 있으므로, 새 답을 몇 번 되풀이한다.
+        var started = false
+        for _ in 0..<5 where !started {
+            scene.unread = false
+            scene.status = .boarding
+            try #require(await reaches(window) { !ringClosed($0) && showsOldWord($0) })
+            scene.unread = true
+            scene.status = .departed
+            // 파란 테두리는 도착과 함께 바로 나오므로, 고리가 덜 닫히고 앞 단어가 남은 모습은 장면의 앞부분이다.
+            started = try await samples(window, seconds: 2).contains {
+                $0.shows(GateCard.blue, atX: 106, 0.75) && !ringClosed($0) && showsOldWord($0)
+            }
+        }
+        #expect(started, "장면이 처음부터 보이지 않았다")
         try #require(await reaches(window) { ringClosed($0) && !showsOldWord($0) && showsNewWord($0) }, "장면이 도착한 모습으로 끝나지 않았다")
 
         scene.topics = 4

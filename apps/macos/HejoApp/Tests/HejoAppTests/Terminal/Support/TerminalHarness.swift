@@ -192,10 +192,11 @@ struct TerminalHarness {
             baseURL: URL(string: "http://127.0.0.1:9119")!, transport: server, credentialStore: InMemoryCredentialStore(credential))
         let (settings, _, cleanup) = TestDefaults.make("terminal")
         let center = NotificationCenter()
-        let model = TerminalModel(dependencies: TerminalDependencies(
+        let dependencies = TerminalDependencies(
             connect: { await connector.connect() },
             login: { provider, username, password in try await connector.login(provider: provider, username: username, password: password) },
-            currentAddress: { address }), settingsDefaults: settings, settingsCenter: center, makeVoiceEngine: makeVoiceEngine)
+            currentAddress: { address }).memoryPhotos()
+        let model = TerminalModel(dependencies: dependencies, settingsDefaults: settings, settingsCenter: center, makeVoiceEngine: makeVoiceEngine)
         model.clipboard = RecordingClipboard()
         model.fileRevealer = RecordingRevealer()
         model.start()
