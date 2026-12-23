@@ -1,4 +1,4 @@
-"""헤드 도구와 도구 관문을 실제 배치처럼 프로세스 둘로 나눠 본다.
+"""직원 도구와 훅을 실제 배치처럼 프로세스 둘로 나눠 본다.
 
 HEJO 본체(DB·전송)는 이 시험 프로세스에 있고, 플러그인 루트의 `register(ctx)`가 등록한 도구와 훅은 Hermes 게이트웨이를 대신하는
 **다른 프로세스**에서 부른다. 한 프로세스에서만 보던 시험은 본체를 찾지 못하는 고장을 잡지 못했다.
@@ -7,6 +7,7 @@ HEJO 본체(DB·전송)는 이 시험 프로세스에 있고, 플러그인 루�
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import json
 import subprocess
 import sys
@@ -15,9 +16,12 @@ from contextlib import asynccontextmanager
 from fake_hermes import Complete, Gate, Wait
 from harness import PLUGIN_ROOT, async_test, make_env, wait_for
 from hejo_app import runtime as rt_mod
-from hejo_app.head.tool import NOT_ALLOWED, NOT_CONNECTED
+from hejo_app.errors import RelayError
+from hejo_app.head.tool import NOT_ALLOWED
+from hejo_app.tool_relay import Listener
 from head.test_acceptance_delegation import HEAD, ask_head, delegations, rows, stage, turns
 from head.test_acceptance_proactive import remember, wake_turns
+from test_finance_tool import SAVE, lead_env
 
 # 게이트웨이 대역: 플러그인 폴더를 Hermes처럼 불러 등록하고, 한 줄에 하나씩 받은 호출을 그대로 부른다.
 GATEWAY = """
@@ -28,7 +32,7 @@ plugin = importlib.util.module_from_spec(spec)
 sys.modules["gateway_plugin"] = plugin
 spec.loader.exec_module(plugin)
 from gateway_plugin.hejo_app import adapter
-adapter.studio_home_profile = adapter.device_home_profile = adapter.head_home_profile = lambda: profile
+adapter.tool_home_profile = lambda: profile
 
 class Ctx:
     profile_name = profile
@@ -43,8 +47,10 @@ for line in sys.stdin:
     call = json.loads(line)
     if "guard" in call:
         out = ctx.hooks["pre_tool_call"](call["guard"], {}, "", session_id=call["session"])
+    elif "hook" in call:
+        out = ctx.hooks[call["hook"]](session_id=call["session"], **call["notice"])
     else:
-        out = json.loads(ctx.tools["hejo_head"]({"command": call["command"]}, session_id=call["session"]))
+        out = json.loads(ctx.tools[call["tool"]](call["args"], session_id=call["session"]))
     print(json.dumps(out), flush=True)
 """
 
@@ -64,7 +70,7 @@ class Gateway:
         return await asyncio.wait_for(asyncio.to_thread(exchange), 30)
 
     async def head(self, session, **command):
-        return await self.call(session, command=command)
+        return await self.call(session, tool="hejo_head", args={"command": command})
 
     async def guard(self, session, tool):
         return await self.call(session, guard=tool)
@@ -131,7 +137,7 @@ async def test_only_the_answering_head_session_is_served(hermes_home):
 async def test_missing_body_is_reported_and_never_blocks_other_tools(hermes_home):
     gateway = Gateway(hermes_home)
     refused = await gateway.head("sess_private", action="search", query="비밀 낱말")
-    assert refused == {"ok": False, "error": NOT_CONNECTED}
+    assert refused == {"ok": False, "error": RelayError(False, "").message}
     assert await gateway.guard("sess_private", "terminal") is None
     log = gateway.close()
     assert "hejo_head 통로 실패: connect (FileNotFoundError)" in log
@@ -163,3 +169,69 @@ async def test_wake_turn_blocks_other_tools_in_the_other_process(hermes_home):
         gate.open()
         await env.idle()
         assert await gateway.guard(waking, "terminal") is None
+
+
+# 플러그인이 본체에 묻는 도구마다 올바른 인자 하나. 도구를 더하면 여기에도 한 줄을 더한다.
+CALLS = {
+    "hejo_studio": {"action": "list"},
+    "hejo_devroom": {"op": "status"},
+    "hejo_finance": {"command": {"action": "snapshot"}},
+    "hejo_head": {"command": {"action": "index"}},
+    "hejo_device": {"op": "command", "payload": {"name": "date"}},
+}
+
+
+@async_test
+async def test_every_tool_and_hook_reaches_the_body_from_another_process(hermes_home, monkeypatch):
+    spec = importlib.util.spec_from_file_location("plugin_table", PLUGIN_ROOT / "__init__.py")
+    plugin = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(plugin)
+    assert len(CALLS) == len(plugin.RELAYED_TOOLS)
+    assert set(CALLS) | {"hejo_vault_request", "guard", "post_compaction", "on_skill_lifecycle"} == set(rt_mod.RELAYED_TOOLS)
+    async with two_processes(hermes_home) as (_, gateway):
+        seen = []
+        for name in rt_mod.RELAYED_TOOLS:
+            answer = "true" if name == "hejo_vault_request" else json.dumps({"from": name})
+            monkeypatch.setitem(rt_mod.RELAYED_TOOLS, name,
+                                lambda *call, name=name, answer=answer: seen.append((name, *call)) or answer)
+        for name, args in CALLS.items():
+            assert await gateway.call("sess_1", tool=name, args=args) == {"from": name}
+            assert seen.pop() == (name, HEAD, "sess_1", args)
+        assert await gateway.call("sess_1", tool="hejo_vault_request", args={"manager": "bitwarden"}) == {"ok": True}
+        assert seen.pop() == ("hejo_vault_request", HEAD, "sess_1", "bitwarden")
+        await gateway.call("sess_1", hook="on_skill_lifecycle",
+                           notice={"action": "created", "skill_name": "sample", "body": "비밀"})
+        assert seen.pop() == ("on_skill_lifecycle", HEAD, "sess_1",
+                              {"old_session_id": None, "action": "created", "skill_name": "sample"})
+        await gateway.call("", hook="post_compaction", notice={"old_session_id": "sess_0"})  # 새 번호가 없는 압축
+        assert seen.pop()[:3] == ("post_compaction", HEAD, "sess_0")
+        assert seen == []
+
+
+@async_test
+async def test_missing_body_is_answered_by_every_tool(hermes_home):
+    gateway = Gateway(hermes_home)
+    try:
+        told = {"ok": False, "error": RelayError(False, "").message}
+        expected = {"hejo_studio": {"status": 503}, "hejo_device": {"ok": False, "error": "unavailable"}}
+        for name, args in CALLS.items():
+            assert await gateway.call("sess_1", tool=name, args=args) == expected.get(name, told)
+        assert await gateway.call("sess_1", tool="hejo_vault_request", args={"manager": "bitwarden"}) == {"ok": False}
+    finally:
+        gateway.close()
+
+
+@async_test
+async def test_finance_lead_reads_and_writes_from_another_process(hermes_home, monkeypatch):
+    async with lead_env(hermes_home, monkeypatch) as (env, session):
+        listener = Listener(hermes_home, rt_mod.RELAYED_TOOLS).start()
+        gateway, other = Gateway(hermes_home, "nova"), Gateway(hermes_home, "mira")
+        try:
+            read = {"command": {"action": "snapshot"}}
+            saved = await gateway.call(session, tool="hejo_finance", args={"command": dict(SAVE)})
+            assert saved["ok"], saved
+            rows = (await gateway.call(session, tool="hejo_finance", args=read))["rows"]
+            assert any(row.get("merchant") == SAVE["merchant"] for row in rows)
+            assert (await other.call(session, tool="hejo_finance", args=read))["ok"] is False  # 총괄이 아닌 직원
+        finally:
+            gateway.close(), other.close(), listener.close()

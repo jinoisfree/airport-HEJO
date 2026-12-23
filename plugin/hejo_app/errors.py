@@ -22,6 +22,18 @@ class ApiError(Exception):
         return {"error": err}
 
 
+class RelayError(Exception):
+    """직원 도구가 본체의 답을 받지 못했다(`tool_relay`). sent가 False면 실행되지 않은 것이 확실하고, True면 실행됐는지 알 수 없다.
+    `message`는 모델에게 그대로 돌려주는 안내이고, 예외 문구는 단계와 예외 종류만 담아 로그에 남겨도 된다."""
+
+    def __init__(self, sent: bool, reason: str):
+        super().__init__(reason)
+        self.sent = sent
+        self.message = (
+            "요청은 보냈지만 결과를 확인하지 못했습니다. 다시 시도하기 전에 이미 처리됐는지 먼저 확인하세요." if sent
+            else "HEJO 본체에 연결하지 못해 아무것도 실행하지 않았습니다. HEJO 웹앱이 켜져 있는지 확인하세요.")
+
+
 def invalid_request(message: str, field: str | None = None) -> ApiError:
     return ApiError(400, "invalid_request", message, {"field": field} if field else None)
 

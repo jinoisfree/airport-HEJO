@@ -106,7 +106,7 @@ bash scripts/hermes/check-compat.sh --hermes-ref v1.0.6 --learning --report <저
 
 ### v1.0.2 설치 및 서비스 준비
 
-- `install.sh`는 기본 프로필에 `hejo_app`을 설치하고 기본 및 각 프로필에서 활성화된 옛 `hejo`만 비활성화한다. 플러그인 목록 조회나 비활성화가 실패하면 원인을 해결한 뒤 다시 실행한다. 옛 플러그인 파일은 지우지 않는다(이 호스트의 옛 `hejo`는 2026-12-15 사용자가 직접 지웠다).
+- `install.sh`는 기본 프로필에 `hejo_app`을 설치하고, 전체 사본(`.installed-commit`이 있는 `plugins/hejo_app`)을 가진 직원 프로필도 같은 커밋으로 교체한다. 금고 도구만 든 작은 설치는 앱이 맞추므로 건드리지 않는다. 기본 및 각 프로필에서 활성화된 옛 `hejo`만 비활성화한다. 플러그인 목록 조회나 비활성화가 실패하면 원인을 해결한 뒤 다시 실행한다. 옛 플러그인 파일은 지우지 않는다(이 호스트의 옛 `hejo`는 2026-12-15 사용자가 직접 지웠다).
 - 직원 세션에는 실행 중인 공식 공유 게이트웨이가 필요하다. `hermes gateway status`로 먼저 확인한다. HEJO의 `service.sh`가 관리하는 범위는 비밀번호 로그인을 적용한 별도 웹 UI다.
 - 웹 서비스에는 빌드된 UI가 필요하다. 배포본에 포함되어 있으면 다시 빌드할 필요가 없다. 없으면 해당 버전의 Hermes 소스에서 `pnpm install --frozen-lockfile --filter web...`과 `pnpm --dir web run build`를 실행한다. `HERMES_WEB_DIST`에 `index.html`이 있는 절대 경로를 지정한다. 기본값은 `$HERMES_HOME/hermes-agent/hermes_cli/web_dist`다.
 - API만 쓰는 격리 게이트 시험에는 브라우저 UI 번들이 필요 없다. `bash scripts/hermes/test-install.sh`와 `bash scripts/hermes/test-service-race.sh`는 명령 대역으로 설치 및 기동 조건을 확인한다.

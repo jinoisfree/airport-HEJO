@@ -20,6 +20,7 @@ from pathlib import Path
 from time import monotonic, sleep
 from typing import Any
 
+from .errors import RelayError
 from .head.secure_input_ipc import _address, _peer_uid, _remaining, _remove_socket, _require, _socket_info
 from .studio.ipc import receive, send
 
@@ -27,20 +28,13 @@ log = logging.getLogger("hejo_app")
 
 SOCKET = "hejo_app/tool.sock"  # `$HERMES_HOME` 루트 기준. 폴더 0700, 소켓 0600
 MAX_ACTIVE = 16  # 본체가 동시에 맡는 연결 수. 넘으면 준비 신호 없이 끊는다.
+REPLY_SECONDS = 90.0  # 도구가 답을 기다리는 기한. 본체 쪽 도구의 기한(기기·개발실 60초)보다 길어야 결과를 놓치지 않는다.
 IO_SECONDS = 5.0  # 준비 신호, 요청 읽기, 답 쓰기의 기한. 처리 함수의 실행 시간은 넣지 않는다.
 _POLL = 0.2
 
 _READY = {"status": "ready"}
 _REFUSED = {"status": "refused"}  # 처리 함수를 부르지 않았다
 _FAILED = {"status": "failed"}  # 처리 함수를 부른 뒤 실패했다
-
-
-class RelayError(Exception):
-    """sent가 False면 실행되지 않은 것이 확실하고, True면 실행됐는지 알 수 없다."""
-
-    def __init__(self, sent: bool, reason: str):
-        super().__init__(reason)  # 단계와 예외 종류만 담아 그대로 로그에 남겨도 된다
-        self.sent = sent
 
 
 def _failed(stage: str, exc: BaseException) -> None:
@@ -56,7 +50,7 @@ def _socket_path(home) -> Path:
     return path
 
 
-def request(home, tool: str, profile: str, session: str, args: Any, *, timeout: float = 60) -> str:
+def request(home, tool: str, profile: str, session: str, args: Any, *, timeout: float = REPLY_SECONDS) -> str:
     """본체에 요청 하나를 보내고 처리 함수의 문자열을 그대로 돌려준다. 실패는 모두 `RelayError`다."""
     sent, stage = False, "connect"
     try:

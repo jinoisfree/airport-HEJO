@@ -12,12 +12,24 @@
 from __future__ import annotations
 
 import logging
+from functools import partial
+from importlib import import_module
 from pathlib import Path
 
 _log = logging.getLogger(__name__)
 
 FORMAT_SKILL_NAME = "format"
-GUARD_SECONDS = 2  # 도구 관문이 HEJO 본체의 답을 기다리는 상한
+HOOK_SECONDS = 2  # 훅(도구 관문·학습 알림)이 HEJO 본체의 답을 기다리는 상한
+# HEJO 본체에 묻는 직원 도구: (모듈, 로그에 쓰는 이름). 모듈은 `TOOL_SCHEMA`와 `make_handler(ctx, home_profile, relay)`를 내놓는다.
+# 도구를 더할 때는 여기에 한 줄, 본체의 `runtime.RELAYED_TOOLS`에 한 줄을 더한다. 개발팀장·금융 총괄·헤드 도구의 툴셋은
+# 그 역할로 지정된 직원에게만 켠다(계약 1.9.1).
+RELAYED_TOOLS = (
+    ("studio", "개발실"),
+    ("studio.devroom", "개발팀장"),
+    ("finance_tool", "금융 총괄"),
+    ("head.tool", "헤드"),
+    ("device_tool", "기기"),
+)
 FORMAT_SKILL_DESCRIPTION = (
     "HEJO 채팅 답의 서식 규칙(제목·강조·코드·목록·인용·체크·표·색·안내 상자·멘션)과 쓰는 때. "
     "HEJO 앱 채팅 답에만 쓰고 고객에게 보내는 글·외부 전송 인자·파일 내용에는 쓰지 않는다."
@@ -38,79 +50,19 @@ def register(ctx) -> None:
     _register_learning(ctx)
     if not callable(getattr(ctx, "register_tool", None)):
         return
-    try:
-        from .hejo_app.adapter import studio_home_profile
-        from .hejo_app.studio import TOOL_SCHEMA, make_handler
-        # 대시보드가 불러온 런타임만 쓴다. 프로필 플러그인의 별도 모듈 인스턴스에는
-        # 활성 전달이 없고 별도 DB를 열면 권한의 원본이 둘이 된다.
-        import sys
+    for module, label in RELAYED_TOOLS:
+        try:
+            from .hejo_app.adapter import tool_home_profile
 
-        def dispatch_studio(profile, session, args):
-            runtime = sys.modules.get("hejo_app.runtime")
-            expected = Path(__file__).resolve().parent / "hejo_app" / "runtime.py"
-            if runtime is None or Path(runtime.__file__).resolve() != expected:
-                raise RuntimeError("개발실 중계가 연결되지 않았습니다.")
-            return runtime.dispatch_studio(profile, session, args)
-
-        ctx.register_tool(name=TOOL_SCHEMA["name"], toolset="hejo_studio",
-                          schema=TOOL_SCHEMA, handler=make_handler(ctx, studio_home_profile, dispatch_studio))
-    except Exception as exc:
-        _log.warning("개발실 도구를 등록하지 못했습니다: %s", type(exc).__name__)
+            tool = import_module(f"{__name__}.hejo_app.{module}")
+            name = tool.TOOL_SCHEMA["name"]
+            ctx.register_tool(name=name, toolset=name, schema=tool.TOOL_SCHEMA,
+                              handler=tool.make_handler(ctx, tool_home_profile, partial(_ask_body, name)))
+        except Exception as exc:  # noqa: BLE001 - 한 도구의 실패가 다른 도구를 막지 않는다
+            _log.warning("%s 도구를 등록하지 못했습니다: %s", label, type(exc).__name__)
 
     try:
-        from .hejo_app.adapter import studio_home_profile
-        from .hejo_app.studio.devroom import TOOL_SCHEMA as DEVROOM_SCHEMA, make_handler as make_devroom_handler
-        import sys
-
-        def dispatch_devroom(profile, session, args):
-            runtime = sys.modules.get("hejo_app.runtime")
-            expected = Path(__file__).resolve().parent / "hejo_app" / "runtime.py"
-            if runtime is None or Path(runtime.__file__).resolve() != expected:
-                raise RuntimeError("개발실 중계가 연결되지 않았습니다.")
-            return runtime.dispatch_devroom(profile, session, args)
-
-        # 개발팀장 도구(계약 1.9.1 "개발팀장 도구 hejo_devroom"). 툴셋은 팀장으로 지정된 직원에게만 켠다.
-        ctx.register_tool(name=DEVROOM_SCHEMA["name"], toolset="hejo_devroom",
-                          schema=DEVROOM_SCHEMA, handler=make_devroom_handler(ctx, studio_home_profile, dispatch_devroom))
-    except Exception as exc:
-        _log.warning("개발팀장 도구를 등록하지 못했습니다: %s", type(exc).__name__)
-
-    try:
-        from .hejo_app.adapter import studio_home_profile
-        from .hejo_app.finance_tool import TOOL_SCHEMA as FINANCE_SCHEMA, make_handler as make_finance_handler
-        import sys
-
-        def dispatch_finance(profile, session, args):
-            runtime = sys.modules.get("hejo_app.runtime")
-            expected = Path(__file__).resolve().parent / "hejo_app" / "runtime.py"
-            if runtime is None or Path(runtime.__file__).resolve() != expected:
-                raise RuntimeError("금융 도구 중계가 연결되지 않았습니다.")
-            return runtime.dispatch_finance(profile, session, args)
-
-        # 금융 총괄 도구(계약 1.9.1 "금융 총괄 도구 hejo_finance"). 툴셋은 금융 총괄로 지정된 직원에게만 켠다.
-        ctx.register_tool(name=FINANCE_SCHEMA["name"], toolset=FINANCE_SCHEMA["name"],
-                          schema=FINANCE_SCHEMA, handler=make_finance_handler(ctx, studio_home_profile, dispatch_finance))
-    except Exception as exc:
-        _log.warning("금융 총괄 도구를 등록하지 못했습니다: %s", type(exc).__name__)
-
-    try:
-        from .hejo_app import tool_relay
-        from .hejo_app.adapter import head_home_profile, process_hermes_home
-        from .hejo_app.head.tool import TOOL_SCHEMA as HEAD_SCHEMA, make_handler as make_head_handler
-
-        def dispatch_head(profile, session, args):
-            # 이 도구는 게이트웨이 프로세스에서 돌고 HEJO 본체(DB·전송)는 웹앱 프로세스에 있다. 어디서 돌든 통로로 묻는다.
-            return tool_relay.request(process_hermes_home(), "head", profile, session, args)
-
-        # 헤드 도구(계약 1.9.1 "헤드 도구 hejo_head"). 툴셋은 헤드로 지정된 직원에게만 켠다.
-        # 공유 게이트웨이에서는 프로세스 홈이 루트이므로 요청 범위 홈으로 프로필을 대조한다.
-        ctx.register_tool(name=HEAD_SCHEMA["name"], toolset=HEAD_SCHEMA["name"],
-                          schema=HEAD_SCHEMA, handler=make_head_handler(ctx, head_home_profile, dispatch_head))
-    except Exception as exc:
-        _log.warning("헤드 도구를 등록하지 못했습니다: %s", type(exc).__name__)
-
-    try:
-        from .hejo_app.adapter import head_home_profile, process_hermes_home
+        from .hejo_app.adapter import process_hermes_home, tool_home_profile
         from .hejo_app.head import secure_input_ipc
         from .hejo_app.head.secure_input_tool import TOOL_SCHEMA as SECURE_SCHEMA, make_handler as make_secure_handler
 
@@ -120,7 +72,7 @@ def register(ctx) -> None:
 
         # 보안 입력 도구(계약 6절 "보안 입력 카드", 75차). 툴셋은 헤드로 지정된 직원에게만 켠다. 300초까지 기다리는 동기 도구다.
         ctx.register_tool(name=SECURE_SCHEMA["name"], toolset=SECURE_SCHEMA["name"],
-                          schema=SECURE_SCHEMA, handler=make_secure_handler(ctx, head_home_profile, dispatch_secure_input))
+                          schema=SECURE_SCHEMA, handler=make_secure_handler(ctx, tool_home_profile, dispatch_secure_input))
     except Exception:
         _log.warning("hejo_secure_input failed: registration")
 
@@ -132,22 +84,12 @@ def register(ctx) -> None:
             return secure_browser_ipc.request(process_hermes_home(), profile, session, args)
 
         ctx.register_tool(name=BROWSER_SCHEMA["name"], toolset=SECURE_SCHEMA["name"], schema=BROWSER_SCHEMA,
-                          handler=make_browser_handler(ctx, head_home_profile, dispatch_secure_browser))
+                          handler=make_browser_handler(ctx, tool_home_profile, dispatch_secure_browser))
     except Exception:
         _log.warning("hejo_browser failed: registration")
 
     try:
-        from .hejo_app.adapter import device_home_profile
-        from .hejo_app.device_tool import TOOL_SCHEMA as DEVICE_SCHEMA, make_handler as make_device_handler
-
-        ctx.register_tool(name=DEVICE_SCHEMA["name"], toolset=DEVICE_SCHEMA["name"],
-                          schema=DEVICE_SCHEMA, handler=make_device_handler(ctx, device_home_profile))
-    except Exception as exc:
-        _log.warning("기기 도구를 등록하지 못했습니다: %s", type(exc).__name__)
-
-    try:
-        import sys
-        from .hejo_app.adapter import studio_home_profile
+        from .hejo_app.adapter import tool_home_profile
         from .hejo_app.head.vault_request_tool import TOOL_SCHEMA as VAULT_SCHEMA, make_handler as vault_handler
 
         location = Path(__file__).resolve().parent
@@ -161,24 +103,33 @@ def register(ctx) -> None:
             return
 
         def request_lock(profile, session, manager):
-            runtime = sys.modules.get("hejo_app.runtime")
-            expected = Path(__file__).resolve().parent / "hejo_app" / "runtime.py"
-            if runtime is None or Path(runtime.__file__).resolve() != expected:
-                return False
-            return runtime.dispatch_vault_request(profile, session, manager)
+            return _ask_body(VAULT_SCHEMA["name"], profile, session, manager) == "true"
 
         ctx.register_tool(name=VAULT_SCHEMA["name"], toolset=VAULT_SCHEMA["name"],
-                          schema=VAULT_SCHEMA, handler=vault_handler(ctx, studio_home_profile, request_lock))
+                          schema=VAULT_SCHEMA, handler=vault_handler(ctx, tool_home_profile, request_lock))
     except Exception:
         _log.warning("금고 잠금 요청 도구를 등록하지 못했습니다.")
 
     _register_tool_guard(ctx)
 
 
-def _register_learning(ctx) -> None:
-    """프로필별 등록 시점에는 대시보드가 아직 로드되지 않았을 수 있다."""
-    import sys
+def _ask_body(tool, profile, session, args, *, hook=False) -> str:
+    """HEJO 본체에 묻는 길 하나. 도구와 훅은 게이트웨이 프로세스에서 돌고 본체(DB·전송)는 웹앱 프로세스에 있다.
+    본체의 `runtime.RELAYED_TOOLS`에서 같은 이름의 함수가 답한다. 실패는 `errors.RelayError`다.
+    훅은 도구를 부를 때마다 오므로 짧게 기다리고, 본체가 꺼져 있다는 기록을 매번 남기지 않는다."""
+    from .hejo_app.adapter import process_hermes_home
+    from .hejo_app.tool_relay import RelayError, request
 
+    if hook:
+        return request(process_hermes_home(), tool, profile, session, args, timeout=HOOK_SECONDS)
+    try:
+        return request(process_hermes_home(), tool, profile, session, args)
+    except RelayError as exc:
+        _log.warning("%s 통로 실패: %s", tool, exc)
+        raise
+
+
+def _register_learning(ctx) -> None:
     try:
         register_hook = getattr(ctx, "register_hook", None)
         if not callable(register_hook):
@@ -186,8 +137,7 @@ def _register_learning(ctx) -> None:
         profile = ctx.profile_name
         if not isinstance(profile, str) or not profile.strip():
             return
-        from .hejo_app.adapter import device_home_profile
-        expected = Path(__file__).resolve().parent / "hejo_app" / "runtime.py"
+        from .hejo_app.adapter import tool_home_profile
     except Exception:
         _log.warning("학습 알림 등록 문맥을 확인하지 못했습니다.")
         return
@@ -195,19 +145,16 @@ def _register_learning(ctx) -> None:
     def callback(hook):
         def observe(session_id=None, **kwargs):
             try:
-                runtime = sys.modules.get("hejo_app.runtime")
-                if runtime is None or Path(runtime.__file__).resolve() != expected:
+                session = session_id or kwargs.get("old_session_id")  # 압축 뒤에는 새 번호가 없을 수 있다
+                if not session or ctx.profile_name != profile or tool_home_profile() != profile:
                     return
-                learning = runtime.current_learning()
-                if learning is None or ctx.profile_name != profile or device_home_profile() != profile:
-                    return
-                if hook == "post_compaction":
-                    learning.on_compaction(profile, session_id, kwargs.get("old_session_id"))
-                else:
-                    learning.on_skill(profile, session_id, kwargs.get("action"), kwargs.get("skill_name"))
-            except Exception:
-                # 알림의 원문과 예외에는 스킬 본문이나 경로가 있을 수 있다.
-                _log.warning("학습 알림을 처리하지 못했습니다 (%s).", hook)
+                # 스킬 본문이나 경로가 섞인 다른 값은 보내지 않는다.
+                notice = {key: kwargs.get(key) for key in ("old_session_id", "action", "skill_name")}
+                _ask_body(hook, profile, session, notice, hook=True)
+            except Exception as exc:
+                # 알림의 원문과 예외에는 스킬 본문이나 경로가 있을 수 있다. 본체가 꺼져 있으면 알릴 곳이 없다.
+                if getattr(exc, "sent", True):
+                    _log.warning("학습 알림을 처리하지 못했습니다 (%s).", hook)
         return observe
 
     for hook in ("post_compaction", "on_skill_lifecycle"):
@@ -229,8 +176,6 @@ def _register_tool_guard(ctx) -> bool:
         import sys
         import types
 
-        from .hejo_app import tool_relay
-        from .hejo_app.adapter import process_hermes_home
         from .hejo_app.constants import HEAD_GUARD_STATE_MODULE
 
         profile = ctx.profile_name
@@ -257,8 +202,7 @@ def _register_tool_guard(ctx) -> bool:
             try:
                 # 깨우기 턴인지는 HEJO 본체만 안다. 본체가 없으면 깨우기 턴도 없다(보통 턴을 막지 않는다).
                 if session:
-                    verdict = json.loads(tool_relay.request(
-                        process_hermes_home(), "guard", profile, session, tool_name, timeout=GUARD_SECONDS))
+                    verdict = json.loads(_ask_body("guard", profile, session, tool_name, hook=True))
             except Exception as exc:  # noqa: BLE001
                 if getattr(exc, "sent", True):  # 본체가 있는데 답하지 못했다
                     _log.warning("도구 관문의 답을 받지 못했습니다 (%s).", type(exc).__name__)

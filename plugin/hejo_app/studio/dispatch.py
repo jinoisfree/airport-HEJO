@@ -45,7 +45,7 @@ def make_handler(ctx, home_profile, relay=None):
             require(registered and registered == origin == ctx.profile_name == home_profile(), 403)
             validate(args)
             require(relay is not None, 503)
-            return json.dumps(relay(registered, session, args), ensure_ascii=False)
+            return relay(registered, session, args)
         except ApiError as exc:
             return json.dumps({"status": exc.status})
         except Exception:

@@ -19,6 +19,7 @@ from typing import Any
 
 from . import finance, finance_space
 from .constants import FINANCE_TOOLSET
+from .errors import RelayError
 from .finance_changes import UndoRefused
 from .finance_lead import NotLead, current
 from .finance_store import state_for
@@ -94,7 +95,7 @@ def _await(coro) -> Any:
 
 
 class FinanceOps:
-    """같은 프로세스의 대시보드 실행 환경(저장소·러너)으로 도구 호출 하나를 처리한다."""
+    """HEJO 본체의 실행 환경(저장소·러너)으로 도구 호출 하나를 처리한다."""
 
     def __init__(self, store, runner):
         self.store, self.runner = store, runner
@@ -147,6 +148,8 @@ def make_handler(ctx, home_profile, relay=None):
                 return refuse(UNAVAILABLE)
             result = relay(registered, session, args)
             return result if isinstance(result, str) else refuse(UNAVAILABLE)
+        except RelayError as exc:
+            return refuse(exc.message)
         except Exception:  # noqa: BLE001
             return refuse(UNAVAILABLE)
 

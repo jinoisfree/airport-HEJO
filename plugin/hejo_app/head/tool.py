@@ -30,6 +30,7 @@ from ..constants import (
     HEAD_TIMEZONE,
     HEAD_TOOLSET,
 )
+from ..errors import RelayError
 from ..routing import flight_code
 from .claude_memory import is_claude_id
 from .connect import PRIVATE_SESSION
@@ -146,8 +147,6 @@ TOOL_SCHEMA = {
 NOT_ALLOWED = "이 대화에서는 이 도구를 쓸 수 없습니다. 헤드로 지정된 직원이 HEJO 주제의 대화에서만 쓸 수 있습니다."
 INVALID_ARGS = '인자는 {"command": {"action": ..., 그 밖의 필드}} 하나여야 하고 필드 이름과 형이 맞아야 합니다.'
 UNAVAILABLE = "요청을 처리하지 못했습니다. 잠시 뒤 다시 시도하세요."
-NOT_CONNECTED = "HEJO 본체에 연결하지 못해 아무것도 실행하지 않았습니다. HEJO 웹앱이 켜져 있는지 확인하세요."
-UNCONFIRMED = "요청은 보냈지만 결과를 확인하지 못했습니다. 다시 넘기기 전에 대상 주제에 글이 생겼는지 먼저 확인하세요."
 NOT_FOUND = "찾을 수 없습니다."
 CLAUDE_READ_ONLY = "클로드 기억은 읽기 전용입니다. Claude에서 고칩니다."
 REJECTED = "적을 수 없는 내용입니다. 지시문이나 민감한 값을 빼고 다시 적으세요."
@@ -569,8 +568,6 @@ class HeadOps:
 
 def make_handler(ctx, home_profile, relay=None):
     """hejo_finance와 같은 신원 대조: 등록 프로필 == ctx.profile_name == 홈 프로필, session_id 필수."""
-    from ..tool_relay import RelayError  # 통로가 head 패키지의 도우미를 쓰므로 여기서 부른다
-
     registered = ctx.profile_name
     origin = home_profile()
 
@@ -586,8 +583,7 @@ def make_handler(ctx, home_profile, relay=None):
             result = relay(registered, session, args)
             return result if isinstance(result, str) else refuse(UNAVAILABLE)
         except RelayError as exc:
-            log.warning("hejo_head 통로 실패: %s", exc)
-            return refuse(UNCONFIRMED if exc.sent else NOT_CONNECTED)
+            return refuse(exc.message)
         except Exception as exc:  # noqa: BLE001
             log.warning("hejo_head 호출 실패: %s", type(exc).__name__)
             return refuse(UNAVAILABLE)

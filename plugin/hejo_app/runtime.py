@@ -511,22 +511,24 @@ async def _studio_ticks(service, every: float = 5.0) -> None:
             logging.getLogger(__name__).warning("개발팀장 진행 알림 감시 실패: %s", type(exc).__name__)
 
 
-def dispatch_studio(profile: str, session_id: str, args: dict) -> dict:
-    """같은 프로세스에 이미 있는 실행 환경만 사용한다. 부재 시 별도 DB를 열지 않는다."""
-    from . import errors
+def dispatch_studio(profile: str, session_id: str, args: dict) -> str:
+    """개발실 도구 hejo_studio. 이미 있는 실행 환경만 사용한다. 부재 시 별도 DB를 열지 않는다."""
+    from .errors import ApiError
 
     if _wake_turn(profile, session_id):  # 깨우기 턴: 신원 확인 실패와 같은 거절(요청·작업을 만들지 않는다)
-        from .studio.guard import require
-        require(False, 403)
+        return json.dumps({"status": 403})
     with _lock:
         current = _current
     if current is None:
-        raise errors.ApiError(503, "studio_unavailable", "개발실 연결을 확인하세요.", {})
-    return current.service.studio.dispatch(profile, session_id, args)
+        return json.dumps({"status": 503})
+    try:
+        return json.dumps(current.service.studio.dispatch(profile, session_id, args), ensure_ascii=False)
+    except ApiError as exc:
+        return json.dumps({"status": exc.status})
 
 
 def dispatch_finance(profile: str, session_id: str, args: dict) -> str:
-    """금융 총괄 도구 hejo_finance. 같은 프로세스의 실행 환경(같은 저장소·장부)만 쓴다(별도 DB를 열지 않는다)."""
+    """금융 총괄 도구 hejo_finance. 이미 있는 실행 환경(같은 저장소·장부)만 쓴다(별도 DB를 열지 않는다)."""
     from .finance_tool import NOT_ALLOWED, UNAVAILABLE, FinanceOps, refuse
 
     if _wake_turn(profile, session_id):  # 깨우기 턴: 장부를 바꾸지 않는다
@@ -539,9 +541,9 @@ def dispatch_finance(profile: str, session_id: str, args: dict) -> str:
 
 
 def dispatch_devroom(profile: str, session_id: str, args: dict) -> str:
-    """개발팀장 도구 hejo_devroom. 같은 프로세스의 실행 환경과 개발 작업 서비스만 쓴다(별도 DB를 열지 않는다)."""
-    from . import errors
-    from .studio.devroom import DevroomOps, refuse
+    """개발팀장 도구 hejo_devroom. 이미 있는 실행 환경과 개발 작업 서비스만 쓴다(별도 DB를 열지 않는다)."""
+    from .errors import ApiError
+    from .studio.devroom import DevroomOps, refuse, refuse_api
 
     if _wake_turn(profile, session_id):  # 깨우기 턴: 신원 확인 실패와 같은 거절(작업을 만들거나 바꾸지 않는다)
         return refuse("이 대화에서는 이 도구를 쓸 수 없습니다.")
@@ -549,12 +551,12 @@ def dispatch_devroom(profile: str, session_id: str, args: dict) -> str:
         current = _current
     jobs = getattr(current.service, "studio_jobs", None) if current is not None else None
     if jobs is None:
-        raise errors.ApiError(503, "studio_unavailable", "개발실 연결을 확인하세요.", {})
+        return refuse_api(ApiError(503, "studio_unavailable", "개발실 연결을 확인하세요."))
     return DevroomOps(jobs).handle(profile, session_id, args)
 
 
 def dispatch_device(profile: str, session_id: str, args: dict) -> str:
-    """Only the active delivery in this process may reach its originating app."""
+    """기기 도구 hejo_device. 이 실행 환경에서 실행 중인 전달만 요청을 보낸 앱에 닿는다."""
     from .device_contract import valid
     with _lock:
         current = _current
@@ -575,7 +577,7 @@ def dispatch_device(profile: str, session_id: str, args: dict) -> str:
 
 
 def dispatch_vault_request(profile: str, session_id: str, manager: str) -> bool:
-    """현재 프로세스의 검증된 HEJO 세션만 요청할 수 있다. 깨우기 턴에서는 요청을 만들지 않는다."""
+    """이 실행 환경에서 검증된 HEJO 세션만 요청할 수 있다. 깨우기 턴에서는 요청을 만들지 않는다."""
     if _wake_turn(profile, session_id):
         return False
     with _lock:
@@ -688,7 +690,7 @@ class _SecureInputListener:
 
 
 def dispatch_head(profile: str, session_id: str, args: dict) -> str:
-    """헤드 도구 hejo_head. 같은 프로세스의 실행 환경(같은 저장소·기억)만 쓴다(별도 DB를 열지 않는다)."""
+    """헤드 도구 hejo_head. 이미 있는 실행 환경(같은 저장소·기억)만 쓴다(별도 DB를 열지 않는다)."""
     from .head.tool import UNAVAILABLE, refuse
 
     with _lock:
@@ -717,5 +719,32 @@ def _relay_guard(profile: str, session_id: str, tool_name: Any) -> str:
     return json.dumps(tool_guard(profile, session_id, tool_name), ensure_ascii=False)
 
 
+def _relay_vault(profile: str, session_id: str, manager: Any) -> str:
+    return json.dumps(dispatch_vault_request(profile, session_id, manager))
+
+
+def _relay_compaction(profile: str, session_id: str, notice: Any) -> str:
+    if learning := current_learning():
+        learning.on_compaction(profile, session_id, notice["old_session_id"])
+    return ""
+
+
+def _relay_skill(profile: str, session_id: str, notice: Any) -> str:
+    if learning := current_learning():
+        learning.on_skill(profile, session_id, notice["action"], notice["skill_name"])
+    return ""
+
+
 # 다른 프로세스에서 이 실행 환경에 물을 수 있는 것 전부. 도구를 더할 때는 여기에 `(프로필, 세션, 인자) -> 글` 한 줄을 더한다.
-RELAYED_TOOLS: dict[str, Callable[[str, str, Any], str]] = {"head": _relay_head, "guard": _relay_guard}
+RELAYED_TOOLS: dict[str, Callable[[str, str, Any], str]] = {
+    "hejo_studio": dispatch_studio,
+    "hejo_devroom": dispatch_devroom,
+    "hejo_finance": dispatch_finance,
+    "hejo_head": _relay_head,
+    "hejo_device": dispatch_device,
+    "hejo_vault_request": _relay_vault,
+    # 훅: 도구 관문과 학습 알림
+    "guard": _relay_guard,
+    "post_compaction": _relay_compaction,
+    "on_skill_lifecycle": _relay_skill,
+}

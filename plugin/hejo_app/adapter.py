@@ -576,22 +576,15 @@ class GatewayRunner:
                 ))
         return options
 
-def device_home_profile() -> str:
-    """The current agent may run in a profile scope inside a shared gateway process."""
-    from hermes_constants import get_hermes_home
-
-    return _profile_at(Path(get_hermes_home()).resolve(strict=True))
-
-
-def head_home_profile() -> str:
-    """요청 범위 홈의 프로필. 프로세스 홈이 루트이거나 그 프로필 홈일 때만 인정한다(공유 게이트웨이 대응)."""
+def tool_home_profile() -> str:
+    """직원 도구를 부른 프로필(요청 범위 홈). 프로세스 홈이 루트이거나 그 프로필 홈일 때만 인정한다(공유 게이트웨이 대응)."""
     from hermes_constants import get_hermes_home
 
     scoped = Path(get_hermes_home()).resolve(strict=True)
     name = _profile_at(scoped)
     process = process_hermes_home().resolve(strict=True)
     if process not in (scoped, _profile_root()):
-        raise HermesUnavailable("헤드 프로필 문맥을 확인하지 못했습니다.")
+        raise HermesUnavailable("직원 프로필 문맥을 확인하지 못했습니다.")
     return name
 
 
@@ -599,11 +592,6 @@ def _profile_root() -> Path:
     from .hermes_gateway import profile_home
 
     return profile_home("default").resolve(strict=True)
-
-
-def studio_home_profile() -> str:
-    """프로세스 홈이 표준 프로필 위치와 일치할 때만 이름을 반환한다."""
-    return _profile_at(process_hermes_home().resolve(strict=True))
 
 
 def _profile_at(home: Path) -> str:
@@ -614,4 +602,4 @@ def _profile_at(home: Path) -> str:
         return "default"
     if home.parent == root / "profiles" and profile_home(home.name) == home:
         return home.name
-    raise HermesUnavailable("개발실 프로필 문맥을 확인하지 못했습니다.")
+    raise HermesUnavailable("직원 프로필 문맥을 확인하지 못했습니다.")

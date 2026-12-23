@@ -288,7 +288,7 @@ def test_failed_update_preserves_pointer_and_old_scope_is_insufficient(studio):
 
 def test_identity_and_reconnection(studio):
     ctx = SimpleNamespace(profile_name="atlas")
-    tool = make_handler(ctx, lambda: "atlas", studio.dispatch)
+    tool = make_handler(ctx, lambda: "atlas", lambda *call: json.dumps(studio.dispatch(*call)))
     args = {"action": "list"}
     assert json.loads(tool(args, session_id="atlas-active")) == {"items": [], "revision": 0}
     assert json.loads(tool(args))["status"] == 403

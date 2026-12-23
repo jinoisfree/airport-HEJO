@@ -1,7 +1,6 @@
 """헤드 학습 알림의 프로필·세션 경계와 공개 목록을 실제 대시보드 경로로 확인한다."""
 
 import importlib
-import sys
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -12,7 +11,7 @@ from hejo_app import runtime
 from hejo_app.constants import HEAD_GUIDE_MARKER, HEAD_INDEX_MARKER
 from hejo_app.head.types import KIND_USER_FACT
 from hejo_app.runner import HermesError, Skill
-from test_tool_guard_hook import ROOT_NAME, plugin_root  # noqa: F401
+from test_tool_guard_hook import ROOT_NAME, body, plugin_root  # noqa: F401
 
 SKILL = "on_skill_lifecycle"
 COMPACT = "post_compaction"
@@ -20,10 +19,9 @@ PRIVATE = {"body": "secret-body-marker", "path": "private-path-marker"}
 
 
 @pytest.fixture
-def register(plugin_root, monkeypatch):
+def register(plugin_root, body, monkeypatch):
     adapter = importlib.import_module(ROOT_NAME + ".hejo_app.adapter")
-    monkeypatch.setattr(adapter, "studio_home_profile", lambda: "default")
-    monkeypatch.setattr(adapter, "device_home_profile", lambda: "default")
+    monkeypatch.setattr(adapter, "tool_home_profile", lambda: "default")
 
     def load(profile="default", unsupported=()):
         ctx = Mock(profile_name=profile)
@@ -98,18 +96,19 @@ async def test_compaction_before_started(hermes_home, register):
 
 
 @async_test
-async def test_missing_runtime_and_wrong_active_home_are_ignored(hermes_home, register, monkeypatch):
+async def test_missing_body_and_wrong_active_home_are_ignored(hermes_home, register, body, monkeypatch, caplog):
     notify = register()[SKILL]
     async with make_env(hermes_home) as env:
         _, _, session = await start(env)
         args = dict(session_id=session, action="created", skill_name="sample")
         env.fake.list_skills = Mock(return_value=[Skill("sample")])
-        with monkeypatch.context() as patch:
-            patch.delitem(sys.modules, "hejo_app.runtime")
-            notify(**args)
+        body.close()
+        notify(**args)
+        assert caplog.text == ""  # 본체가 꺼져 있으면 알릴 곳이 없을 뿐이다
+        body.start()
         with monkeypatch.context() as patch:
             adapter = importlib.import_module(ROOT_NAME + ".hejo_app.adapter")
-            patch.setattr(adapter, "device_home_profile", lambda: "atlas")
+            patch.setattr(adapter, "tool_home_profile", lambda: "atlas")
             register()[SKILL](**args)
         assert not (await env.ok(await env.get("/head/skills")))["items"][0]["is_new"]
         notify(**args)
