@@ -1,0 +1,524 @@
+{
+ "cwebp": "1.6.0",
+ "tile": 16,
+ "threshold": 10,
+ "totals": {
+  "near_lossless60": {
+   "frames": 413,
+   "image_bytes": 4209158,
+   "index_bytes": 83533,
+   "worst_cell_mean": 3.208,
+   "worst_pixel": 12.0
+  },
+  "png256": {
+   "frames": 413,
+   "image_bytes": 2719509,
+   "index_bytes": 83533,
+   "worst_cell_mean": 39.184,
+   "worst_pixel": 116.0
+  },
+  "lossless": {
+   "frames": 213,
+   "image_bytes": 266388,
+   "index_bytes": 12188,
+   "worst_cell_mean": 0.0,
+   "worst_pixel": 0.0
+  }
+ },
+ "rows": [
+  {
+   "motion": "phone-hunt-fx",
+   "how": "lossless",
+   "frames": 213,
+   "size": [
+    432,
+    309
+   ],
+   "tiles": 2100,
+   "sheet": [
+    1024,
+    528
+   ],
+   "image_bytes": 266388,
+   "index_bytes": 12188,
+   "worst_cell_mean": 0.0,
+   "worst_cell_at_frame_row_column": [
+    0,
+    0,
+    0
+   ],
+   "worst_pixel": 0.0,
+   "worst_pixel_at_frame": [
+    0
+   ]
+  },
+  {
+   "motion": "glasses",
+   "how": "near_lossless60",
+   "frames": 16,
+   "size": [
+    432,
+    309
+   ],
+   "tiles": 1206,
+   "sheet": [
+    1024,
+    304
+   ],
+   "image_bytes": 218522,
+   "index_bytes": 4747,
+   "worst_cell_mean": 2.695,
+   "worst_cell_at_frame_row_column": [
+    8,
+    19,
+    21
+   ],
+   "worst_pixel": 12.0,
+   "worst_pixel_at_frame": [
+    1
+   ]
+  },
+  {
+   "motion": "look",
+   "how": "near_lossless60",
+   "frames": 32,
+   "size": [
+    432,
+    309
+   ],
+   "tiles": 2244,
+   "sheet": [
+    1024,
+    576
+   ],
+   "image_bytes": 421214,
+   "index_bytes": 8931,
+   "worst_cell_mean": 2.803,
+   "worst_cell_at_frame_row_column": [
+    23,
+    17,
+    11
+   ],
+   "worst_pixel": 12.0,
+   "worst_pixel_at_frame": [
+    2
+   ]
+  },
+  {
+   "motion": "phone",
+   "how": "near_lossless60",
+   "frames": 20,
+   "size": [
+    432,
+    309
+   ],
+   "tiles": 1427,
+   "sheet": [
+    1024,
+    368
+   ],
+   "image_bytes": 274660,
+   "index_bytes": 5639,
+   "worst_cell_mean": 3.003,
+   "worst_cell_at_frame_row_column": [
+    13,
+    19,
+    18
+   ],
+   "worst_pixel": 12.0,
+   "worst_pixel_at_frame": [
+    1
+   ]
+  },
+  {
+   "motion": "phone-drop",
+   "how": "near_lossless60",
+   "frames": 72,
+   "size": [
+    432,
+    309
+   ],
+   "tiles": 2063,
+   "sheet": [
+    1024,
+    528
+   ],
+   "image_bytes": 379132,
+   "index_bytes": 8287,
+   "worst_cell_mean": 2.758,
+   "worst_cell_at_frame_row_column": [
+    65,
+    13,
+    9
+   ],
+   "worst_pixel": 12.0,
+   "worst_pixel_at_frame": [
+    1
+   ]
+  },
+  {
+   "motion": "phone-hunt",
+   "how": "near_lossless60",
+   "frames": 213,
+   "size": [
+    432,
+    309
+   ],
+   "tiles": 9077,
+   "sheet": [
+    1024,
+    2272
+   ],
+   "image_bytes": 2030080,
+   "index_bytes": 36625,
+   "worst_cell_mean": 3.208,
+   "worst_cell_at_frame_row_column": [
+    164,
+    19,
+    17
+   ],
+   "worst_pixel": 12.0,
+   "worst_pixel_at_frame": [
+    13
+   ]
+  },
+  {
+   "motion": "scroll-heart",
+   "how": "near_lossless60",
+   "frames": 10,
+   "size": [
+    432,
+    309
+   ],
+   "tiles": 965,
+   "sheet": [
+    1024,
+    256
+   ],
+   "image_bytes": 181270,
+   "index_bytes": 3771,
+   "worst_cell_mean": 2.757,
+   "worst_cell_at_frame_row_column": [
+    9,
+    19,
+    23
+   ],
+   "worst_pixel": 12.0,
+   "worst_pixel_at_frame": [
+    1
+   ]
+  },
+  {
+   "motion": "scroll-music",
+   "how": "near_lossless60",
+   "frames": 10,
+   "size": [
+    432,
+    309
+   ],
+   "tiles": 922,
+   "sheet": [
+    1024,
+    240
+   ],
+   "image_bytes": 173160,
+   "index_bytes": 3599,
+   "worst_cell_mean": 2.648,
+   "worst_cell_at_frame_row_column": [
+    5,
+    12,
+    12
+   ],
+   "worst_pixel": 12.0,
+   "worst_pixel_at_frame": [
+    1
+   ]
+  },
+  {
+   "motion": "sleep",
+   "how": "near_lossless60",
+   "frames": 24,
+   "size": [
+    432,
+    309
+   ],
+   "tiles": 1852,
+   "sheet": [
+    1024,
+    464
+   ],
+   "image_bytes": 323396,
+   "index_bytes": 7347,
+   "worst_cell_mean": 2.599,
+   "worst_cell_at_frame_row_column": [
+    22,
+    17,
+    11
+   ],
+   "worst_pixel": 12.0,
+   "worst_pixel_at_frame": [
+    2
+   ]
+  },
+  {
+   "motion": "work",
+   "how": "near_lossless60",
+   "frames": 16,
+   "size": [
+    432,
+    309
+   ],
+   "tiles": 1166,
+   "sheet": [
+    1024,
+    304
+   ],
+   "image_bytes": 207724,
+   "index_bytes": 4587,
+   "worst_cell_mean": 2.922,
+   "worst_cell_at_frame_row_column": [
+    7,
+    19,
+    24
+   ],
+   "worst_pixel": 12.0,
+   "worst_pixel_at_frame": [
+    1
+   ]
+  },
+  {
+   "motion": "glasses",
+   "how": "png256",
+   "frames": 16,
+   "size": [
+    432,
+    309
+   ],
+   "tiles": 1206,
+   "sheet": [
+    1024,
+    304
+   ],
+   "image_bytes": 148027,
+   "index_bytes": 4747,
+   "worst_cell_mean": 25.534,
+   "worst_cell_at_frame_row_column": [
+    0,
+    17,
+    2
+   ],
+   "worst_pixel": 108.0,
+   "worst_pixel_at_frame": [
+    0
+   ]
+  },
+  {
+   "motion": "look",
+   "how": "png256",
+   "frames": 32,
+   "size": [
+    432,
+    309
+   ],
+   "tiles": 2244,
+   "sheet": [
+    1024,
+    576
+   ],
+   "image_bytes": 300897,
+   "index_bytes": 8931,
+   "worst_cell_mean": 33.305,
+   "worst_cell_at_frame_row_column": [
+    0,
+    17,
+    2
+   ],
+   "worst_pixel": 98.0,
+   "worst_pixel_at_frame": [
+    0
+   ]
+  },
+  {
+   "motion": "phone",
+   "how": "png256",
+   "frames": 20,
+   "size": [
+    432,
+    309
+   ],
+   "tiles": 1427,
+   "sheet": [
+    1024,
+    368
+   ],
+   "image_bytes": 187876,
+   "index_bytes": 5639,
+   "worst_cell_mean": 33.471,
+   "worst_cell_at_frame_row_column": [
+    0,
+    17,
+    2
+   ],
+   "worst_pixel": 104.0,
+   "worst_pixel_at_frame": [
+    0
+   ]
+  },
+  {
+   "motion": "phone-drop",
+   "how": "png256",
+   "frames": 72,
+   "size": [
+    432,
+    309
+   ],
+   "tiles": 2063,
+   "sheet": [
+    1024,
+    528
+   ],
+   "image_bytes": 246104,
+   "index_bytes": 8287,
+   "worst_cell_mean": 23.023,
+   "worst_cell_at_frame_row_column": [
+    0,
+    17,
+    2
+   ],
+   "worst_pixel": 75.0,
+   "worst_pixel_at_frame": [
+    0
+   ]
+  },
+  {
+   "motion": "phone-hunt",
+   "how": "png256",
+   "frames": 213,
+   "size": [
+    432,
+    309
+   ],
+   "tiles": 9077,
+   "sheet": [
+    1024,
+    2272
+   ],
+   "image_bytes": 1213511,
+   "index_bytes": 36625,
+   "worst_cell_mean": 39.184,
+   "worst_cell_at_frame_row_column": [
+    0,
+    17,
+    2
+   ],
+   "worst_pixel": 109.0,
+   "worst_pixel_at_frame": [
+    0
+   ]
+  },
+  {
+   "motion": "scroll-heart",
+   "how": "png256",
+   "frames": 10,
+   "size": [
+    432,
+    309
+   ],
+   "tiles": 965,
+   "sheet": [
+    1024,
+    256
+   ],
+   "image_bytes": 120253,
+   "index_bytes": 3771,
+   "worst_cell_mean": 27.665,
+   "worst_cell_at_frame_row_column": [
+    0,
+    17,
+    2
+   ],
+   "worst_pixel": 86.0,
+   "worst_pixel_at_frame": [
+    0
+   ]
+  },
+  {
+   "motion": "scroll-music",
+   "how": "png256",
+   "frames": 10,
+   "size": [
+    432,
+    309
+   ],
+   "tiles": 922,
+   "sheet": [
+    1024,
+    240
+   ],
+   "image_bytes": 115956,
+   "index_bytes": 3599,
+   "worst_cell_mean": 28.625,
+   "worst_cell_at_frame_row_column": [
+    0,
+    17,
+    2
+   ],
+   "worst_pixel": 116.0,
+   "worst_pixel_at_frame": [
+    8
+   ]
+  },
+  {
+   "motion": "sleep",
+   "how": "png256",
+   "frames": 24,
+   "size": [
+    432,
+    309
+   ],
+   "tiles": 1852,
+   "sheet": [
+    1024,
+    464
+   ],
+   "image_bytes": 245613,
+   "index_bytes": 7347,
+   "worst_cell_mean": 24.141,
+   "worst_cell_at_frame_row_column": [
+    0,
+    17,
+    2
+   ],
+   "worst_pixel": 95.0,
+   "worst_pixel_at_frame": [
+    0
+   ]
+  },
+  {
+   "motion": "work",
+   "how": "png256",
+   "frames": 16,
+   "size": [
+    432,
+    309
+   ],
+   "tiles": 1166,
+   "sheet": [
+    1024,
+    304
+   ],
+   "image_bytes": 141272,
+   "index_bytes": 4587,
+   "worst_cell_mean": 29.363,
+   "worst_cell_at_frame_row_column": [
+    0,
+    17,
+    2
+   ],
+   "worst_pixel": 102.0,
+   "worst_pixel_at_frame": [
+    0
+   ]
+  }
+ ]
+}

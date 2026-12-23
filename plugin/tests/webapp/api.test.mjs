@@ -251,3 +251,115 @@ test('openEvents의 오류 상태와 HTML 응답', async () => {
   assert.equal((await failure(api.openEvents({}))).code, 'bad_response');
   assert.equal(calls[2].url, `${BASE}/api/plugins/hejo_app/events`);
 });
+
+const PLUGIN = `${BASE}/api/plugins/hejo_app`;
+
+test('새 화면이 쓰는 요청의 방법, 주소, 본문', async () => {
+  const body = { any: 1 };
+  const cases = [
+    [(api) => api.renameTopic('t/1', '제목'), 'PATCH', '/topics/t%2F1', { title: '제목' }],
+    [(api) => api.archiveTopic('t'), 'POST', '/topics/t/archive', {}],
+    [(api) => api.deleteTopic('t'), 'DELETE', '/topics/t', undefined],
+    [(api) => api.interrupt('t'), 'POST', '/topics/t/interrupt', {}],
+    [(api) => api.interrupt('t', ['head']), 'POST', '/topics/t/interrupt', { profiles: ['head'] }],
+    [(api) => api.retryDelivery('d'), 'POST', '/deliveries/d/retry', {}],
+    [(api) => api.rate('m', 'good'), 'PUT', '/messages/m/rating', { rating: 'good' }],
+    [(api) => api.rate('m', null), 'PUT', '/messages/m/rating', { rating: null }],
+    [(api) => api.createTopic('p', body), 'POST', '/projects/p/topics', body],
+    [(api) => api.startTopic('p', body), 'POST', '/projects/p/topics/start', body],
+    [(api) => api.uploadAttachment('t', body), 'POST', '/topics/t/attachments', body],
+    [(api) => api.attachment('t', 'a'), 'GET', '/topics/t/attachments/a', undefined],
+    [(api) => api.agents(), 'GET', '/agents', undefined],
+    [(api) => api.agentConfig('a b'), 'GET', '/agents/a%20b/config', undefined],
+    [(api) => api.agentSettings('t', 'a'), 'GET', '/topics/t/agents/a/settings', undefined],
+    [(api) => api.putAgentSettings('t', 'a', body), 'PUT', '/topics/t/agents/a/settings', body],
+    [(api) => api.context('t', 'a'), 'GET', '/topics/t/agents/a/context', undefined],
+    [(api) => api.compress('t', 'a'), 'POST', '/topics/t/agents/a/compress', {}],
+    [(api) => api.models('a b'), 'GET', '/models?agent=a+b', undefined],
+    [(api) => api.headSkills(), 'GET', '/head/skills', undefined],
+    [(api) => api.secureInputs('t'), 'GET', '/topics/t/secure-inputs', undefined],
+    [(api) => api.cancelSecure('s'), 'POST', '/secure-inputs/s/cancel', {}],
+    [(api) => api.securePicture('s'), 'GET', '/secure-inputs/s/picture', undefined],
+    [(api) => api.headVoice(), 'GET', '/head/voice', undefined],
+    [(api) => api.enableHeadVoice(), 'PUT', '/head/voice', {}],
+    [(api) => api.pushKey(), 'GET', '/push', undefined],
+    [(api) => api.putPush(body), 'PUT', '/push/subscription', body],
+    [(api) => api.deletePush(body), 'DELETE', '/push/subscription', body],
+    [(api) => api.pushPresence(body), 'POST', '/push/presence', body],
+    [(api) => api.pushTest(body), 'POST', '/push/test', body],
+  ];
+  for (const [call, method, path, sent] of cases) {
+    const { api, calls } = fakeApi(reply(200, { ok: true }));
+    assert.deepEqual(await call(api), { ok: true });
+    assert.deepEqual([calls.length, calls[0].method, calls[0].url, calls[0].json], [1, method, PLUGIN + path, sent]);
+  }
+});
+
+test('보내기의 새 칸은 값이 있을 때만 싣는다', async () => {
+  const { api, calls } = fakeApi(reply(200, {}), reply(200, {}));
+  await api.send('t', { text: '가', to: ['a'], clientMessageId: 'c', attachments: ['att'], mode: 'steer', voice: { call_id: 'v' } });
+  await api.send('t', { text: '나', to: [], clientMessageId: 'd', attachments: [] });
+  assert.deepEqual(calls[0].json, { text: '가', client_message_id: 'c', to: ['a'], attachments: ['att'], mode: 'steer', voice: { call_id: 'v' } });
+  assert.deepEqual(calls[1].json, { text: '나', client_message_id: 'd' });
+});
+
+test('브라우저 조작의 세 요청은 그 카드의 제어 값을 싣고 다른 제출은 싣지 않는다', async () => {
+  const { api, calls } = fakeApi(...Array.from({ length: 4 }, () => reply(200, {})));
+  await api.secureScreen('s', 'aa');
+  await api.secureScreenInput('s', 'aa', { action: 'tap' });
+  await api.submitSecure('s', { action: 'done' }, 'aa');
+  await api.submitSecure('s', { value: '1' });
+  assert.deepEqual(calls.map((call) => [call.method, call.url.slice(PLUGIN.length), call.headers['X-Hejo-Control']]), [
+    ['GET', '/secure-inputs/s/screen', 'aa'], ['POST', '/secure-inputs/s/screen', 'aa'],
+    ['POST', '/secure-inputs/s', 'aa'], ['POST', '/secure-inputs/s', undefined],
+  ]);
+});
+
+test('사진은 바이트로 주고 버전은 보내지 않는다', async () => {
+  const { api, calls } = fakeApi(new Response(new Uint8Array([1, 2, 3]), { status: 200 }), reply(404, { error: { code: 'agent_not_found' } }));
+  assert.equal((await api.avatar('a b', 'v1')).size, 3);
+  assert.equal(calls[0].url, `${PLUGIN}/agents/a%20b/avatar`);
+  assert.equal((await failure(api.avatar('x', null))).status, 404);
+});
+
+test('계약 오류 본문만 확정된 거절로 알린다', async () => {
+  const bodies = [
+    [{ error: { code: 'invalid_value', message: 'x' } }, true],
+    [{ error: 'session_expired', code: 'x' }, false],
+    [{ error: { message: 'x' } }, false],
+    [{ detail: 'x' }, false],
+    ['<html>', false],
+  ];
+  for (const [body, contract] of bodies) {
+    const { api } = fakeApi(reply(422, body));
+    assert.equal((await caught(api.createTopic('p', {}))).contract, contract, JSON.stringify(body));
+  }
+});
+
+test('음성 요청은 프로필을 붙이고, 비면 보내지 않는다', async () => {
+  const { api, calls } = fakeApi(reply(200, { ok: 1 }), reply(200, { sdp: 'x' }));
+  await api.voiceStatus('a b');
+  await api.voiceSession('a b', { sdp: 'y' });
+  assert.deepEqual(calls.map((call) => [call.method, call.url]), [
+    ['GET', `${BASE}/api/audio/voice-live/status?profile=a+b`], ['POST', `${BASE}/api/audio/voice-live/session?profile=a+b`],
+  ]);
+  assert.equal((await failure(api.voiceStatus(''))).code, 'voice_profile_missing');
+  assert.equal((await failure(api.voiceSession(null, {}))).code, 'voice_profile_missing');
+  assert.equal(calls.length, 2);
+});
+
+test('통화 연결의 실패를 이유로 바꾸고 Hermes의 글은 싣지 않는다', async () => {
+  const cases = [
+    [502, 'Live session failed (429: usage limit)', 'voice_quota'],
+    [502, 'Live session failed (401: token)', 'voice_sign_in'],
+    [502, 'Live session failed (403: token)', 'voice_sign_in'],
+    [503, 'not signed in', 'voice_sign_in'],
+    [502, 'Live session failed (500: x)', null],
+  ];
+  for (const [status, detail, code] of cases) {
+    const { api } = fakeApi(reply(status, { detail }));
+    const error = await caught(api.voiceSession('a', {}));
+    assert.deepEqual([error.status, error.code], [status, code], detail);
+    assert.equal(JSON.stringify({ ...error, message: error.message }).includes('Live session'), false);
+  }
+});

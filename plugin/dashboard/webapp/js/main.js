@@ -1,18 +1,45 @@
-// 조립만 한다: 통신 → 상태 → 화면. 화면 규칙은 views/, 동기화 규칙은 session.js가 가진다.
+// 조립만 한다: 통신 → 상태 → 동작 → 화면. 화면 규칙은 views/, 동기화 규칙은 session.js가 가진다.
 import { createApi, originBase } from './api.js';
-import { createEventStream } from './events.js';
-import { createStore } from './store.js';
-import { createSession } from './session.js';
-import { createOutbox } from './outbox.js';
-import { bindViewport } from './viewport.js';
+import { createAttach } from './attach.js';
+import { createCommands } from './commands.js';
 import { h } from './dom.js';
-import { mountLogin } from './views/login.js';
-import { mountTopics } from './views/topics.js';
-import { mountChat } from './views/chat.js';
-import { mountComposer } from './views/composer.js';
+import { createEventStream } from './events.js';
+import { createStarts } from './newtopic.js';
+import { createOutbox } from './outbox.js';
+import { createPush } from './push.js';
+import { createSecure } from './secure.js';
+import { createScreen } from './securescreen.js';
+import { createSession } from './session.js';
+import { createSettings } from './settings.js';
+import { createStore } from './store.js';
+import { createUi } from './ui.js';
+import { bindViewport } from './viewport.js';
 import { mountApprovals } from './views/approvals.js';
 import { mountArtifact } from './views/artifact.js';
+import { sheets as attachmentSheets } from './views/attachments.js';
+import { mountChat } from './views/chat.js';
+import { mountChatHead, sheets as chatheadSheets } from './views/chathead.js';
+import { mountComposer } from './views/composer.js';
+import { mountHeader } from './views/header.js';
+import { mountLogin } from './views/login.js';
+import { sheets as menuSheets } from './views/menu.js';
+import { sheets as newtopicSheets } from './views/newtopic.js';
+import { mountBanner, sheets as notifySheets } from './views/notify.js';
+import { mountOffice } from './views/office.js';
+import { sheets as projectSheets } from './views/projects.js';
+import { mountSecure } from './views/secure.js';
+import { sheets as screenSheets } from './views/securescreen.js';
+import { sheets as settingSheets } from './views/settings.js';
+import { mountSheet } from './views/sheet.js';
+import { sheets as topicSheets } from './views/topics.js';
+import { mountCallButton, mountVoiceBar, sheets as voiceSheets } from './views/voice.js';
+import { createVoice } from './voice/call.js';
 import { xhrFetch } from './xhr.js';
+
+const SHEETS = {
+  ...projectSheets, ...notifySheets, ...topicSheets, ...newtopicSheets, ...chatheadSheets, ...settingSheets,
+  ...menuSheets, ...attachmentSheets, ...screenSheets, ...voiceSheets,
+};
 
 const BLOCKED_TEXT = {
   gate_off: ['로그인을 켜야 해요', 'Hermes에서 비밀번호 로그인을 켠 뒤 다시 열어 주세요.'],
@@ -40,39 +67,72 @@ function mountNotice(root, { store, session }) {
   return store.subscribe(render);
 }
 
-function start() {
-  const app = document.getElementById('app');
+/** 위에 덮은 것이 있으면 그 아래를 조작하지 못하게 한다. 위에서부터 로그인, 확인 창, 창, 결과물, 대화 화면이다. */
+function bindLayers(app, byId, { store, ui }) {
+  const apply = () => {
+    const { phase, expired, sheet, artifact, confirm } = store.get();
+    app.dataset.phase = phase;
+    const isCovered = phase !== 'ready' || expired;
+    byId('confirm').inert = isCovered;
+    byId('banner').inert = isCovered;
+    byId('sheet').inert = isCovered || confirm !== null;
+    byId('artifact').inert = isCovered || confirm !== null || sheet !== null;
+    byId('room').inert = isCovered || confirm !== null || sheet !== null || artifact !== null;
+  };
+  apply();
+  ui.onChange(apply); // 창 부품보다 먼저 등록한다. 뒤 화면이 풀린 다음에 초점이 돌아간다.
+  store.subscribe(apply);
+}
+
+/** 화면 모듈이 받는 `deps`를 만든다. 서로를 쓰는 것이 있어 하나의 객체를 함께 가진다(contracts 1절). */
+function createDeps() {
   const api = createApi({ fetch: window.fetch.bind(window), openStream: xhrFetch, base: originBase(import.meta.url) });
   const store = createStore();
+  const ui = createUi({ store });
   const session = createSession({ api, store, createEventStream });
-  const outbox = createOutbox({
-    api, store,
-    onUnauthorized: () => session.onUnauthorized(),
-    newId: () => crypto.randomUUID(),
+  const tools = {
+    api, store, session, ui, window,
     now: () => Date.now(),
-  });
-  session.onLive(() => outbox.onLive());
-
-  const deps = { store, session, outbox };
-  const byId = (id) => document.getElementById(id);
-  const phase = () => {
-    const state = store.get();
-    app.dataset.phase = state.phase;
-    // 로그인 창이나 전체 화면(주제 목록, 결과물)이 덮은 동안 뒤 화면을 조작하지 못하게 한다.
-    const covered = state.phase !== 'ready' || state.expired;
-    byId('room').inert = covered;
-    for (const id of ['chat', 'approvals', 'composer']) byId(id).inert = state.listOpen || state.artifact !== null;
-    byId('topics').inert = state.artifact !== null;
+    newId: () => crypto.randomUUID(),
+    random: (bytes) => crypto.getRandomValues(new Uint8Array(bytes)),
+    timers: { set: (fn, ms) => setTimeout(fn, ms), clear: (id) => clearTimeout(id) },
   };
-  phase();
-  store.subscribe(phase);
+  const outbox = createOutbox({ ...tools, onUnauthorized: () => session.onUnauthorized() });
+  session.onLive(() => outbox.onLive());
+  const attach = createAttach(tools);
+  const deps = {
+    ...tools, outbox, attach,
+    starts: createStarts({ ...tools, attach }),
+    settings: createSettings(tools),
+    secure: createSecure(tools),
+    screen: createScreen(tools),
+    voice: createVoice({ ...tools, loadEngine: () => import('./voice/engine.js') }),
+    push: createPush(tools),
+  };
+  deps.commands = createCommands({ deps });
+  return deps;
+}
 
+function start() {
+  const app = document.getElementById('app');
+  const byId = (id) => document.getElementById(id);
+  const deps = createDeps();
+  const { session, push } = deps;
+
+  bindLayers(app, byId, deps);
   mountNotice(byId('notice'), deps);
-  mountTopics(byId('topics'), deps);
+  mountHeader({ bar: byId('title'), column: byId('headcol') }, deps);
+  mountCallButton(byId('callbutton'), deps);
+  mountOffice(byId('office'), deps);
+  mountChatHead(byId('chathead'), deps);
   mountChat(byId('chat'), deps);
   mountApprovals(byId('approvals'), deps);
-  mountComposer(byId('composer'), deps);
+  mountSecure(byId('secure'), deps);
+  mountVoiceBar(byId('voicebar'), deps);
+  deps.composer = mountComposer(byId('composer'), deps);
   mountArtifact(byId('artifact'), deps);
+  mountSheet(byId('sheet'), deps, SHEETS, { confirmRoot: byId('confirm'), app, room: byId('room') });
+  mountBanner(byId('banner'), deps);
   mountLogin(byId('login'), deps);
   bindViewport({ window, root: document.documentElement });
 
@@ -80,8 +140,11 @@ function start() {
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') session.wake(); });
   window.addEventListener('pageshow', () => session.wake());
   window.addEventListener('online', () => session.wake());
+  // 듣는 것이 하나라도 있어야 사파리가 누르는 순간 :active를 그린다.
+  document.addEventListener('touchstart', () => {}, { passive: true });
 
   app.hidden = false;
+  push.start();
   session.boot();
 }
 

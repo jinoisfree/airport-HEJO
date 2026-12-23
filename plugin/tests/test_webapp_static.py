@@ -12,7 +12,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1] / "dashboard" / "webapp"
 FILES = sorted(p for p in ROOT.rglob("*") if p.is_file())
-SOURCES = [p for p in FILES if p.suffix != ".png"]
+SOURCES = [p for p in FILES if p.suffix not in {".png", ".webp"}]
 SCRIPTS = [p for p in SOURCES if p.suffix == ".js"]
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; "
        "manifest-src 'self'; base-uri 'none'; form-action 'none'")
@@ -22,7 +22,7 @@ FORBIDDEN = {
     "HTML로 해석하는 삽입": r"innerHTML|outerHTML|insertAdjacentHTML|setHTMLUnsafe|createContextualFragment|DOMParser|srcdoc|document\s*\.\s*write",
     "문자열 실행": r"\beval\b|\bnew\s+Function\b|\bFunction\s*\(|set(?:Timeout|Interval)\s*\(\s*['\"`]|javascript:\s*[\w(]",
     "브라우저 저장소": r"localStorage|sessionStorage|indexedDB|\bcaches\b|CacheStorage|navigator\s*\.\s*storage",
-    "서비스 워커·쿠키·로그": r"serviceWorker|\bdocument\s*\.\s*cookie\b|cookieStore|\bconsole\s*\.",
+    "쿠키·로그": r"\bdocument\s*\.\s*cookie\b|cookieStore|\bconsole\s*\.",
     "style 속성": r"\.style\s*\.\s*(?!setProperty\b|removeProperty\b|getPropertyValue\b)\w+|setAttribute\(\s*['\"]style|cssText",
     "그 밖의 전송 길": r"sendBeacon|\bWebSocket\b|\bEventSource\b|\bimportScripts\b|@import",
 }
@@ -73,6 +73,15 @@ def test_xhr_is_used_only_by_the_event_stream():
     assert {line.partition(":")[0] for line in hits(r"XMLHttpRequest")} == {"js/xhr.js"}
 
 
+def test_the_service_worker_only_shows_notifications():
+    """알림 등록은 js/push.js 하나, 워커는 표시와 누름만 한다(계약 1.13절). 저장소·외부 주소는 위의 공통 검사가 본다."""
+    assert {line.partition(":")[0] for line in hits(r"serviceWorker")} <= {"js/push.js"}
+    worker = (ROOT / "sw.js").read_text(encoding="utf-8")
+    events = set(re.findall(r"addEventListener\(\s*['\"](\w+)", worker))
+    assert {"push", "notificationclick"} <= events <= {"push", "notificationclick", "install", "activate", "message"}
+    assert not re.search(r"\bfetch\b|\bonfetch\b|respondWith|XMLHttpRequest|\bimport\b", worker)
+
+
 def test_no_external_address():
     assert hits(EXTERNAL) == []
 
@@ -83,7 +92,8 @@ def test_no_private_value():
 
 def test_every_file_type_is_served_by_hermes():
     """Hermes가 문서로 약속한 확장자 중 이 앱이 쓰는 것. `.webmanifest` 등은 404가 된다."""
-    assert [rel(p) for p in FILES if p.suffix not in {".html", ".js", ".css", ".json", ".png", ".svg"}] == []
+    assert [rel(p) for p in FILES if p.suffix not in {".html", ".js", ".css", ".json", ".png", ".svg", ".webp"}] == []
+    assert [rel(p) for p in FILES if p.suffix == ".webp" and not rel(p).startswith("office/")] == []
 
 
 def test_index_has_the_fixed_policy_and_nothing_inline(index):
@@ -129,9 +139,66 @@ def test_every_import_points_to_a_file_in_the_app():
     assert seen > 0
 
 
+def imports(path: Path, *, dynamic: bool) -> set[Path]:
+    pattern = r"(?:\bfrom\s*|\bimport\s*\(?\s*)(['\"])([^'\"]+)\1" if dynamic else r"(?:\bfrom\s*|\bimport\s+)(['\"])([^'\"]+)\1"
+    return {(path.parent / name).resolve() for _, name in re.findall(pattern, path.read_text(encoding="utf-8"))}
+
+
+def test_the_first_screen_modules_are_preloaded(index):
+    """목록이 빠지면 모듈을 한 단계씩 차례로 받아 첫 화면이 늦고, 남으면 쓰지 않는 파일을 받는다."""
+    needed, queue = set(), [ROOT / "js" / "main.js"]
+    while queue:
+        for target in imports(queue.pop(), dynamic=False) - needed:
+            needed.add(target)
+            queue.append(target)
+    listed = [a["href"] for tag, a in index.tags if tag == "link" and a.get("rel") == "modulepreload"]
+    assert sorted(listed) == sorted(f"./{rel(path)}" for path in needed)
+
+
+def test_icons_are_plain_drawings_with_unique_names(index):
+    start = index.tags.index(("template", {"id": "icons"}))
+    drawings = [(tag, a) for tag, a in index.tags[start + 1:] if tag != "noscript"]
+    names = [a["data-icon"] for tag, a in drawings if tag == "svg"]
+    assert names and len(names) == len(set(names))
+    assert {tag for tag, _ in drawings} <= {"svg", "path"}
+    used = {name for path in SCRIPTS for name in re.findall(r"\bicon\(\s*'([\w-]+)'\s*\)", path.read_text(encoding="utf-8"))}
+    assert used <= set(names)
+
+
+def expression(text: str, start: int) -> str:
+    """`testid:` 뒤의 값 식. 같은 깊이의 쉼표나 닫는 괄호에서 끝난다."""
+    depth, quote = 0, None
+    for at in range(start, len(text)):
+        char = text[at]
+        if quote:
+            quote = None if char == quote else quote
+        elif char in "'\"`":
+            quote = char
+        elif char in "([{":
+            depth += 1
+        elif char in ")]}" or char == ",":
+            if depth == 0:
+                return text[start:at]
+            depth -= char != ","
+    return text[start:]
+
+
+def test_every_test_id_is_in_the_shared_list():
+    """시험용 이름의 원본은 tests/webapp/testids.json이다. 화면에서 사라지거나 새로 생긴 이름을 시험이 모르고 지나치지 않게 한다."""
+    known = set(json.loads((Path(__file__).parent / "webapp" / "testids.json").read_text(encoding="utf-8")))
+    used = set()
+    for path in SCRIPTS:
+        text = path.read_text(encoding="utf-8")
+        for found in re.finditer(r"\btestid:\s*", text):
+            names = re.findall(r"['\"`]([^'\"`]+)['\"`]", expression(text, found.end()))
+            assert names, f"{rel(path)}: testid에는 이름을 글자 그대로 적는다"
+            used |= {re.sub(r"\$\{[^}]*\}", "*", name) for name in names}
+    assert used == known, f"목록에 없음 {sorted(used - known)}, 화면에 없음 {sorted(known - used)}"
+
+
 @pytest.mark.parametrize("line", [
     "node.innerHTML = text", "eval(text)", "localStorage.setItem('a', 'b')", "document.cookie", "console.log(1)",
-    "node.style.color = 'red'", "new EventSource(url)", "navigator.serviceWorker.register('x.js')",
+    "node.style.color = 'red'", "new EventSource(url)",
 ])
 def test_the_forbidden_patterns_catch_real_uses(line):
     assert any(re.search(pattern, line) for pattern in FORBIDDEN.values())

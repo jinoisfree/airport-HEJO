@@ -7,6 +7,11 @@
   --user: #3a3d46; --user-ink: #f1f2f4; --agent: #2b2d34; --agent-border: #3a3d45;
   --field: #2b2d34; --field-border: #474a52; --field-ink: #d4d6dc; --field-dim: #9b9da4; --hover: rgb(255 255 255 / .07);
   --code: #16181c; --shade: rgb(0 0 0 / .6);
+  --grid: rgb(140 170 210 / .15); --bar: rgb(12 21 34 / .88); --press: rgb(255 255 255 / .12);
+  --ticket: #ffc53d; --stamp: #5fe0a0; --stamp-opacity: .5; --track: #3d4047; --arc: #a1a3aa; --voice: #4a4c53;
+  /* 글자판(두 테마 공통) */
+  --board: #0a0d12; --board-tile: #151a21; --board-ink: #cfd3da; --board-amber: #ffc53d; --board-green: #5fe0a0; --board-blue: #75baff;
+  --board-dim: #5d6470; --board-error: #ff7b72;
 
   --radius: 12px; --gap: 12px; --tap: 44px;
   --font: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
@@ -27,6 +32,8 @@
     --user: #171717; --user-ink: #fff; --agent: #fff; --agent-border: rgb(23 23 23 / .08);
     --field: #fff; --field-border: rgb(23 23 23 / .16); --field-ink: #3f3f46; --field-dim: #6f6f76; --hover: rgb(23 23 23 / .06);
     --code: #eceef2; --shade: rgb(36 50 74 / .45);
+    --grid: rgb(36 50 74 / .07); --bar: rgb(243 239 230 / .88); --press: rgb(23 23 23 / .1);
+    --ticket: #8a5c00; --stamp: #1a7a50; --stamp-opacity: .72; --track: #e4e4e7; --arc: #71717a; --voice: #e9e9ec;
   }
 }
 
@@ -44,25 +51,42 @@ input, textarea, select { font-size: 16px; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 #app { position: fixed; left: 0; right: 0; top: var(--app-top); height: var(--app-height); overflow: hidden; }
-#room { display: flex; flex-direction: column; height: 100%;
-  padding: var(--safe-top) var(--safe-right) 0 var(--safe-left); }
-#topics, #approvals, #composer { flex: none; }
-#chat { flex: 1 1 auto; min-height: 0; position: relative; }
-#composer { padding-bottom: var(--safe-bottom); }
+/* 맥 라이트 모드의 배치: 막대 56, 헤더 138(여백 12), 나머지는 대화 카드 */
+#room { display: flex; flex-direction: column; height: 100%; padding: var(--safe-top) var(--safe-right) 0 var(--safe-left);
+  background: linear-gradient(var(--grid) 1px, transparent 1px) 0 0 / 32px 32px, linear-gradient(90deg, var(--grid) 1px, transparent 1px) 0 0 / 32px 32px, var(--bg); }
+#header { flex: none; }
+#topbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; height: 56px; padding: 0 16px 0 24px; border-bottom: 1px solid var(--line2); background: var(--bar); }
+#title { flex: 1 1 0; min-width: 0; }
+#callbutton { display: flex; flex: none; align-items: center; min-width: 0; }
+#hero { display: grid; grid-template-columns: min(216px, calc((100% - 12px) * .48)) minmax(0, 1fr); gap: 12px; height: 162px; padding: 12px; }
+#office { position: relative; min-width: 0; min-height: 0; }
+#headcol { min-width: 0; min-height: 0; }
+#card { display: flex; flex: 1 1 0; flex-direction: column; min-height: 0; margin: 0 12px max(12px, calc(var(--safe-bottom) - 8px)); overflow: hidden;
+  border: 1px solid var(--card-border); border-radius: 16px; background: var(--card); color: var(--card-ink); }
+#chathead, #voicebar, #composer { flex: none; }
+#chat { position: relative; flex: 1 1 0; min-height: 80px; }
+#cards { flex: 0 1 auto; max-height: 55%; overflow: hidden auto; overscroll-behavior: contain; }
+/* 키보드가 열리면 남은 높이를 대화와 입력에 쓴다. 높이를 움직이며 바꾸지 않는다 */
+:root[data-keyboard="open"] #header { display: none; }
+:root[data-keyboard="open"] #card { margin: 8px 8px 8px; }
+#artifact, #banner { position: absolute; inset: 0; pointer-events: none; }
+#artifact { z-index: 20; }
+#artifact > * { pointer-events: auto; }
+#banner { z-index: 70; }
 #app:not([data-phase="ready"]) #room { visibility: hidden; }
 
 #notice:empty, #login:empty { display: none; }
-#notice { position: absolute; inset: 0; z-index: 20; display: grid; place-items: center; padding: 24px; background: var(--bg); }
+#notice { position: absolute; inset: 0; z-index: 80; display: grid; place-items: center; padding: 24px; background: var(--bg); }
 .notice-text { color: var(--dim); }
 .notice-card { display: grid; gap: 12px; max-width: 320px; text-align: center; }
 .notice-card h1 { font-size: 18px; }
 .notice-card p { color: var(--dim); }
-#login { position: absolute; inset: 0; z-index: 30; }
+#login { position: absolute; inset: 0; z-index: 90; }
 
 /* 공용 버튼: .btn에 .btn-primary(강조) 또는 .btn-danger(거절)를 더한다. 아이콘만 있으면 .btn-icon */
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: var(--tap); min-width: var(--tap);
   padding: 0 14px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--room); color: var(--ink); font-weight: 600; }
-.btn:active:not(:disabled) { filter: brightness(1.15); }
+.btn:active:not(:disabled) { filter: brightness(1.15); transform: scale(.97); }
 .btn-primary { border-color: transparent; background: var(--accent); color: var(--accent-ink); }
 .btn-danger { border-color: var(--error); color: var(--error); }
 .btn-icon { padding: 0; }
@@ -70,17 +94,18 @@ input, textarea, select { font-size: 16px; }
 .btn-close::before, .btn-close::after { content: ""; position: absolute; width: 16px; height: 2px; border-radius: 1px; background: currentColor; transform: rotate(45deg); }
 .btn-close::after { transform: rotate(-45deg); }
 
-/* 내 답 필요 개수(위 막대, 결과물 보기) */
-.waiting-count { display: grid; flex: none; place-content: center; justify-items: center; min-height: var(--tap); padding: 2px 9px;
-  border: 1px solid var(--line); border-radius: 10px; background: var(--room); font-size: 11px; font-weight: 600; line-height: 1.3; white-space: nowrap; }
-.waiting-count-value { font: 700 16px/1.2 var(--mono); }
-.waiting-count-elsewhere { border-color: transparent; background: var(--accent); color: var(--accent-ink); }
-
-/* 전체 화면(주제 목록, 결과물). #room 여백 밖까지 덮으므로 안전 영역을 스스로 비운다 */
-.layer { position: absolute; inset: 0; z-index: 10; display: flex; flex-direction: column; background: var(--bg); outline: none;
-  padding: var(--safe-top) var(--safe-right) 0 var(--safe-left); }
-.layer-head { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 12px; min-height: 56px; padding: 6px 12px 6px 16px; }
-.layer-head h1 { font-size: 20px; }
+/* 맥 버튼의 반응. press는 작은 버튼, press-row는 줄이나 상자 */
+.press { transition: transform .1s ease-out; }
+.press:active:not(:disabled) { filter: brightness(.94); transform: scale(.97); }
+.press-row:active:not(:disabled) { background-color: var(--press); }
+/* 보이는 크기는 두고 누르는 영역만 44px로 넓힌다. 다른 버튼과 겹치면 나중 것이 이긴다 */
+.tap { position: relative; }
+.tap::after { content: ""; position: absolute; top: 50%; left: 50%; width: max(100%, var(--tap)); height: max(100%, var(--tap)); transform: translate(-50%, -50%); }
+/* 헤더의 상자(맥 BoxBackground) */
+.box { border: 1.5px solid var(--line); border-radius: 10px; background: var(--room); color: var(--ink); }
+/* 입력창 아래의 작은 선택 버튼 */
+.chip { display: inline-flex; align-items: center; gap: 6px; min-width: 0; height: 28px; padding: 0 8px; border: 0; border-radius: 8px; background: none; color: var(--field-ink); font-size: 13px; white-space: nowrap; }
+[data-icon] { display: inline-block; flex: none; width: 1em; height: 1em; vertical-align: -.125em; }
 
 .error-text { color: var(--error); font-size: 14px; }
 .dim-text { color: var(--dim); font-size: 13px; }

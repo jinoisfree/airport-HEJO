@@ -1,0 +1,813 @@
+{
+ "sheet": {
+  "branch": "통합",
+  "data": [
+   "name"
+  ]
+ },
+ "sheet-grip": {
+  "branch": "통합",
+  "data": []
+ },
+ "sheet-close": {
+  "branch": "통합",
+  "data": []
+ },
+ "confirm": {
+  "branch": "통합",
+  "data": []
+ },
+ "confirm-ok": {
+  "branch": "통합",
+  "data": []
+ },
+ "confirm-cancel": {
+  "branch": "통합",
+  "data": []
+ },
+ "blocked": {
+  "branch": "통합",
+  "data": []
+ },
+ "blocked-retry": {
+  "branch": "통합",
+  "data": []
+ },
+ "artifact-view": {
+  "branch": "통합",
+  "data": []
+ },
+ "artifact-body": {
+  "branch": "통합",
+  "data": []
+ },
+ "artifact-close": {
+  "branch": "통합",
+  "data": []
+ },
+ "artifact-retry": {
+  "branch": "통합",
+  "data": []
+ },
+ "artifact-save": {
+  "branch": "통합",
+  "data": []
+ },
+ "artifact-save-error": {
+  "branch": "통합",
+  "data": []
+ },
+ "artifact-pending": {
+  "branch": "통합",
+  "data": []
+ },
+ "logout-retry": {
+  "branch": "유지",
+  "data": []
+ },
+ "login-form": {
+  "branch": "유지",
+  "data": []
+ },
+ "login-username": {
+  "branch": "유지",
+  "data": []
+ },
+ "login-password": {
+  "branch": "유지",
+  "data": []
+ },
+ "login-submit": {
+  "branch": "유지",
+  "data": []
+ },
+ "login-error": {
+  "branch": "유지",
+  "data": []
+ },
+ "header-title": {
+  "branch": "HDR",
+  "data": []
+ },
+ "header-identity": {
+  "branch": "HDR",
+  "data": []
+ },
+ "stream-state": {
+  "branch": "HDR",
+  "data": []
+ },
+ "header-elsewhere": {
+  "branch": "HDR",
+  "data": []
+ },
+ "header-running": {
+  "branch": "HDR",
+  "data": []
+ },
+ "header-waiting": {
+  "branch": "HDR",
+  "data": []
+ },
+ "topic-open": {
+  "branch": "HDR",
+  "data": []
+ },
+ "topic-title": {
+  "branch": "HDR",
+  "data": []
+ },
+ "header-new": {
+  "branch": "HDR",
+  "data": []
+ },
+ "project-item": {
+  "branch": "PRJ",
+  "data": [
+   "projectId"
+  ]
+ },
+ "project-stream": {
+  "branch": "PRJ",
+  "data": []
+ },
+ "project-reconnect": {
+  "branch": "PRJ",
+  "data": []
+ },
+ "project-notify": {
+  "branch": "PRJ",
+  "data": []
+ },
+ "project-user": {
+  "branch": "PRJ",
+  "data": []
+ },
+ "logout": {
+  "branch": "PRJ",
+  "data": []
+ },
+ "topic-search": {
+  "branch": "TOP",
+  "data": []
+ },
+ "topic-item": {
+  "branch": "TOP",
+  "data": [
+   "topicId"
+  ]
+ },
+ "pending-topic": {
+  "branch": "TOP",
+  "data": [
+   "topicId"
+  ]
+ },
+ "topic-more": {
+  "branch": "TOP",
+  "data": []
+ },
+ "topic-reload": {
+  "branch": "TOP",
+  "data": []
+ },
+ "topics-empty": {
+  "branch": "TOP",
+  "data": []
+ },
+ "topics-new": {
+  "branch": "TOP",
+  "data": []
+ },
+ "newtopic": {
+  "branch": "NEW",
+  "data": []
+ },
+ "newtopic-input": {
+  "branch": "NEW",
+  "data": []
+ },
+ "newtopic-recipient": {
+  "branch": "NEW",
+  "data": [
+   "profile"
+  ]
+ },
+ "newtopic-attach": {
+  "branch": "NEW",
+  "data": []
+ },
+ "newtopic-send": {
+  "branch": "NEW",
+  "data": []
+ },
+ "newtopic-retry": {
+  "branch": "NEW",
+  "data": []
+ },
+ "newtopic-cancel": {
+  "branch": "NEW",
+  "data": []
+ },
+ "newtopic-notice": {
+  "branch": "NEW",
+  "data": []
+ },
+ "office": {
+  "branch": "OFP",
+  "data": [
+   "motion",
+   "index"
+  ]
+ },
+ "office-canvas": {
+  "branch": "OFP",
+  "data": []
+ },
+ "office-tower": {
+  "branch": "OFP",
+  "data": []
+ },
+ "office-setup": {
+  "branch": "OFP",
+  "data": []
+ },
+ "chathead-code": {
+  "branch": "HED",
+  "data": []
+ },
+ "chathead-status": {
+  "branch": "HED",
+  "data": []
+ },
+ "chathead-shield": {
+  "branch": "HED",
+  "data": []
+ },
+ "chathead-copy": {
+  "branch": "HED",
+  "data": []
+ },
+ "chathead-menu": {
+  "branch": "HED",
+  "data": []
+ },
+ "chathead-notice": {
+  "branch": "HED",
+  "data": []
+ },
+ "topicmenu-rename": {
+  "branch": "HED",
+  "data": []
+ },
+ "topicmenu-archive": {
+  "branch": "HED",
+  "data": []
+ },
+ "topicmenu-delete": {
+  "branch": "HED",
+  "data": []
+ },
+ "rename-input": {
+  "branch": "HED",
+  "data": []
+ },
+ "rename-save": {
+  "branch": "HED",
+  "data": []
+ },
+ "rename-error": {
+  "branch": "HED",
+  "data": []
+ },
+ "shield-guide": {
+  "branch": "HED",
+  "data": []
+ },
+ "older": {
+  "branch": "LST",
+  "data": []
+ },
+ "chat-latest": {
+  "branch": "LST",
+  "data": []
+ },
+ "chat-reload": {
+  "branch": "LST",
+  "data": []
+ },
+ "chat-empty": {
+  "branch": "LST",
+  "data": []
+ },
+ "chat-connect": {
+  "branch": "LST",
+  "data": [
+   "state"
+  ]
+ },
+ "chat-connect-retry": {
+  "branch": "LST",
+  "data": []
+ },
+ "message": {
+  "branch": "ROW",
+  "data": [
+   "messageId"
+  ]
+ },
+ "message-text": {
+  "branch": "ROW",
+  "data": []
+ },
+ "message-state": {
+  "branch": "ROW",
+  "data": [
+   "state"
+  ]
+ },
+ "message-copy": {
+  "branch": "ROW",
+  "data": []
+ },
+ "message-avatar": {
+  "branch": "ROW",
+  "data": []
+ },
+ "message-read": {
+  "branch": "ROW",
+  "data": []
+ },
+ "message-voice": {
+  "branch": "ROW",
+  "data": []
+ },
+ "message-deep": {
+  "branch": "ROW",
+  "data": []
+ },
+ "message-activity": {
+  "branch": "ROW",
+  "data": []
+ },
+ "message-cleared": {
+  "branch": "ROW",
+  "data": []
+ },
+ "message-delegation": {
+  "branch": "ROW",
+  "data": [
+   "topicId"
+  ]
+ },
+ "message-retry": {
+  "branch": "ROW",
+  "data": []
+ },
+ "rate-good": {
+  "branch": "ROW",
+  "data": []
+ },
+ "rate-neutral": {
+  "branch": "ROW",
+  "data": []
+ },
+ "rate-bad": {
+  "branch": "ROW",
+  "data": []
+ },
+ "rate-error": {
+  "branch": "ROW",
+  "data": []
+ },
+ "attachment-chip": {
+  "branch": "ROW",
+  "data": [
+   "attachmentId"
+  ]
+ },
+ "artifact-chip": {
+  "branch": "ROW",
+  "data": [
+   "artifactId"
+  ]
+ },
+ "artifact-note": {
+  "branch": "ROW",
+  "data": []
+ },
+ "composer-input": {
+  "branch": "CMP",
+  "data": []
+ },
+ "composer-send": {
+  "branch": "CMP",
+  "data": [
+   "mode"
+  ]
+ },
+ "composer-stop": {
+  "branch": "CMP",
+  "data": []
+ },
+ "composer-steer": {
+  "branch": "CMP",
+  "data": []
+ },
+ "composer-attach": {
+  "branch": "CMP",
+  "data": []
+ },
+ "composer-recall": {
+  "branch": "CMP",
+  "data": []
+ },
+ "composer-notice": {
+  "branch": "CMP",
+  "data": []
+ },
+ "recipient": {
+  "branch": "CMP",
+  "data": []
+ },
+ "recipient-option": {
+  "branch": "CMP",
+  "data": [
+   "profile"
+  ]
+ },
+ "outbox-item": {
+  "branch": "CMP",
+  "data": [
+   "state"
+  ]
+ },
+ "outbox-retry": {
+  "branch": "CMP",
+  "data": []
+ },
+ "outbox-discard": {
+  "branch": "CMP",
+  "data": []
+ },
+ "attach-input": {
+  "branch": "ATT",
+  "data": []
+ },
+ "attach-item": {
+  "branch": "ATT",
+  "data": [
+   "state"
+  ]
+ },
+ "attach-remove": {
+  "branch": "ATT",
+  "data": []
+ },
+ "attach-retry": {
+  "branch": "ATT",
+  "data": []
+ },
+ "attach-error": {
+  "branch": "ATT",
+  "data": []
+ },
+ "photo-view": {
+  "branch": "ATT",
+  "data": []
+ },
+ "photo-error": {
+  "branch": "ATT",
+  "data": []
+ },
+ "setting-model": {
+  "branch": "SET",
+  "data": []
+ },
+ "setting-reasoning": {
+  "branch": "SET",
+  "data": []
+ },
+ "setting-permission": {
+  "branch": "SET",
+  "data": []
+ },
+ "setting-context": {
+  "branch": "SET",
+  "data": []
+ },
+ "setting-options": {
+  "branch": "SET",
+  "data": []
+ },
+ "model-option": {
+  "branch": "SET",
+  "data": [
+   "value"
+  ]
+ },
+ "reasoning-option": {
+  "branch": "SET",
+  "data": [
+   "value"
+  ]
+ },
+ "permission-option": {
+  "branch": "SET",
+  "data": [
+   "value"
+  ]
+ },
+ "context-usage": {
+  "branch": "SET",
+  "data": []
+ },
+ "context-compress": {
+  "branch": "SET",
+  "data": []
+ },
+ "setting-notice": {
+  "branch": "SET",
+  "data": []
+ },
+ "setting-error": {
+  "branch": "SET",
+  "data": []
+ },
+ "menu": {
+  "branch": "CMD",
+  "data": [
+   "kind"
+  ]
+ },
+ "menu-item": {
+  "branch": "CMD",
+  "data": [
+   "kind",
+   "id"
+  ]
+ },
+ "help-item": {
+  "branch": "CMD",
+  "data": [
+   "id"
+  ]
+ },
+ "skill-item": {
+  "branch": "CMD",
+  "data": [
+   "id"
+  ]
+ },
+ "skill-empty": {
+  "branch": "CMD",
+  "data": []
+ },
+ "approval-origin": {
+  "branch": "APR",
+  "data": [
+   "topicId"
+  ]
+ },
+ "approval-card": {
+  "branch": "APR",
+  "data": [
+   "pendingId"
+  ]
+ },
+ "approval-*": {
+  "branch": "APR",
+  "data": []
+ },
+ "payment-guide": {
+  "branch": "APR",
+  "data": []
+ },
+ "question-card": {
+  "branch": "APR",
+  "data": [
+   "pendingId"
+  ]
+ },
+ "question-answer": {
+  "branch": "APR",
+  "data": [
+   "qid"
+  ]
+ },
+ "question-choice": {
+  "branch": "APR",
+  "data": [
+   "qid"
+  ]
+ },
+ "question-submit": {
+  "branch": "APR",
+  "data": []
+ },
+ "question-skip": {
+  "branch": "APR",
+  "data": []
+ },
+ "pending-notice": {
+  "branch": "APR",
+  "data": []
+ },
+ "secure-card": {
+  "branch": "SEC",
+  "data": [
+   "id",
+   "mode"
+  ]
+ },
+ "secure-input": {
+  "branch": "SEC",
+  "data": []
+ },
+ "secure-key": {
+  "branch": "SEC",
+  "data": [
+   "key"
+  ]
+ },
+ "secure-picture": {
+  "branch": "SEC",
+  "data": []
+ },
+ "secure-submit": {
+  "branch": "SEC",
+  "data": []
+ },
+ "secure-done": {
+  "branch": "SEC",
+  "data": []
+ },
+ "secure-cancel": {
+  "branch": "SEC",
+  "data": []
+ },
+ "secure-open": {
+  "branch": "SEC",
+  "data": []
+ },
+ "secure-notice": {
+  "branch": "SEC",
+  "data": []
+ },
+ "screen-view": {
+  "branch": "SCR",
+  "data": [
+   "state"
+  ]
+ },
+ "screen-canvas": {
+  "branch": "SCR",
+  "data": []
+ },
+ "screen-origin": {
+  "branch": "SCR",
+  "data": []
+ },
+ "screen-approve": {
+  "branch": "SCR",
+  "data": []
+ },
+ "screen-text": {
+  "branch": "SCR",
+  "data": []
+ },
+ "screen-send": {
+  "branch": "SCR",
+  "data": []
+ },
+ "screen-key": {
+  "branch": "SCR",
+  "data": [
+   "key"
+  ]
+ },
+ "screen-done": {
+  "branch": "SCR",
+  "data": []
+ },
+ "screen-close": {
+  "branch": "SCR",
+  "data": []
+ },
+ "screen-error": {
+  "branch": "SCR",
+  "data": []
+ },
+ "voice-call": {
+  "branch": "VUI",
+  "data": []
+ },
+ "voice-bar": {
+  "branch": "VUI",
+  "data": [
+   "phase"
+  ]
+ },
+ "voice-caption": {
+  "branch": "VUI",
+  "data": []
+ },
+ "voice-mute": {
+  "branch": "VUI",
+  "data": []
+ },
+ "voice-hangup": {
+  "branch": "VUI",
+  "data": []
+ },
+ "voice-skip": {
+  "branch": "VUI",
+  "data": []
+ },
+ "voice-cancel": {
+  "branch": "VUI",
+  "data": []
+ },
+ "voice-deep": {
+  "branch": "VUI",
+  "data": []
+ },
+ "voice-topic": {
+  "branch": "VUI",
+  "data": []
+ },
+ "voice-ended": {
+  "branch": "VUI",
+  "data": [
+   "reason"
+  ]
+ },
+ "voice-again": {
+  "branch": "VUI",
+  "data": []
+ },
+ "voice-dismiss": {
+  "branch": "VUI",
+  "data": []
+ },
+ "voice-enable": {
+  "branch": "VUI",
+  "data": []
+ },
+ "voice-error": {
+  "branch": "VUI",
+  "data": []
+ },
+ "notify-state": {
+  "branch": "PCL",
+  "data": [
+   "state"
+  ]
+ },
+ "notify-enable": {
+  "branch": "PCL",
+  "data": []
+ },
+ "notify-disable": {
+  "branch": "PCL",
+  "data": []
+ },
+ "notify-disable-all": {
+  "branch": "PCL",
+  "data": []
+ },
+ "notify-kind": {
+  "branch": "PCL",
+  "data": [
+   "kind"
+  ]
+ },
+ "notify-test": {
+  "branch": "PCL",
+  "data": []
+ },
+ "notify-result": {
+  "branch": "PCL",
+  "data": []
+ },
+ "banner": {
+  "branch": "PCL",
+  "data": [
+   "kind"
+  ]
+ },
+ "banner-open": {
+  "branch": "PCL",
+  "data": []
+ },
+ "banner-close": {
+  "branch": "PCL",
+  "data": []
+ },
+ "toast": {
+  "branch": "PCL",
+  "data": [
+   "tone"
+  ]
+ }
+}
