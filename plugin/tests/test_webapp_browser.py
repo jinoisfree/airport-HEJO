@@ -851,6 +851,38 @@ async def test_skipping_a_question_sends_null_for_every_item(browser, hermes_hom
         assert [c["answers"] for c in server.fake.calls_of("answer_question")] == [{"q1": None, "q2": None, "q3": None}]
 
 
+@async_test
+async def test_request_that_arrives_while_reading_an_artifact_is_announced_there(browser, hermes_home):
+    """결과물 보기가 승인 카드를 덮는다. 보기에서 알리고, 누르면 이 주제의 카드나 다른 주제를 고르는 목록으로 간다."""
+    waiting = css("artifact-pending")
+    async with opened(browser, hermes_home, "artifact-pending") as (server, page, world):
+        await open_topic(page, world.topic_id)
+        await answer(server, page, fence("a", "document", "첫째", "첫째 내용"))
+        gate = Gate()
+        server.fake.question_sets["srv_many"] = QUESTIONS
+        server.fake.script("mira", Wait(gate), Question(request_id="srv_many"), Complete(text="알려 준 대로 할게요."))
+        await write(page, "화면을 점검해 줘")
+        await open_chip(page, "첫째", "첫째 내용")
+        assert await page.count(waiting) == 0
+        gate.open()
+        await page.shows(waiting, "내 답 필요\n1")
+        assert await page.texts(BODY) == ["첫째 내용"]  # 읽던 것은 그대로 둔다
+        await page.shot("24-artifact-pending")
+        await page.tap(waiting)
+        await page.gone(VIEW)
+        await page.tap(css("question-skip"))
+        await page.gone(css("question-card"))
+
+        await open_chip(page, "첫째", "첫째 내용")
+        assert await page.count(waiting) == 0
+        server.fake.script("atlas", Approval(request_id="req_away"), Complete())
+        await send(server.env, world.other_topic_id, "다른 주제의 일", ["atlas"])
+        await page.tap(waiting)
+        await page.gone(VIEW)
+        await page.tap(css("pending-topic", topic_id=world.other_topic_id))
+        await page.shows(css("approval-card"))
+
+
 # -- AC12 ---------------------------------------------------------------------------------------------------------
 APPROVE_BUTTONS = ("approval-allow_once", "approval-allow_always_topic", "approval-deny")
 

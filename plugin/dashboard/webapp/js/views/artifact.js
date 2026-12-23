@@ -4,6 +4,7 @@ import { parseCsv } from '../artifacts.js';
 import { ARTIFACT_KIND, LIMITS, errorText } from '../contract.js';
 import { h } from '../dom.js';
 import { renderMarkdown } from '../markdown.js';
+import { waitingCount } from '../store.js';
 
 const FORMAT = { xlsx: 'Excel', docx: 'Word', md: '마크다운', txt: '글' };
 
@@ -44,7 +45,7 @@ export function mountArtifact(root, { store, session }) {
       root.replaceChildren(view.node);
       view.node.focus({ preventScroll: true });
     }
-    view.update(artifact);
+    view.update(artifact, waitingCount(store.get()));
   };
 
   render();
@@ -63,14 +64,25 @@ function createView(artifact, session) {
   const save = h('button', { class: 'btn', type: 'button', testid: 'artifact-save', on: { click: saveFile } });
   const saveError = h('p', { class: 'error-text', testid: 'artifact-save-error', role: 'alert' });
   const body = h('div', { class: 'artifact-body', testid: 'artifact-body' });
+  // 이 보기가 승인 카드를 덮으므로 기다리는 것이 있으면 여기에 알린다. 누르면 답할 수 있는 화면으로 간다.
+  let isElsewhere = false;
+  const waitingValue = h('span', { class: 'waiting-count-value' });
+  const waiting = h('button', { class: 'waiting-count waiting-count-elsewhere', type: 'button', testid: 'artifact-pending', hidden: true, on: { click: answer } },
+    h('span', {}, '내 답 필요'), waitingValue);
   const node = h('section', {
     class: 'layer', testid: 'artifact-view', role: 'dialog', 'aria-modal': 'true', 'aria-label': artifact.title, tabindex: '-1',
     on: { keydown: (event) => { if (event.key === 'Escape') close(); } },
   },
   h('div', { class: 'layer-head' },
     h('div', { class: 'artifact-heading' }, h('h1', {}, artifact.title), h('p', { class: 'dim-text' }, artifactDetail(artifact))),
+    h('div', { role: 'status' }, waiting),
     h('button', { class: 'btn btn-icon btn-close', type: 'button', testid: 'artifact-close', 'aria-label': '결과물 닫기', on: { click: close } })),
   body);
+
+  function answer() {
+    close();
+    if (isElsewhere) session.openList();
+  }
 
   function discard() {
     if (url) URL.revokeObjectURL(url);
@@ -93,7 +105,11 @@ function createView(artifact, session) {
 
   return {
     run: artifact.run, node, discard,
-    update({ content, error, saving, saveError: failed }) {
+    update({ content, error, saving, saveError: failed }, { here, elsewhere }) {
+      isElsewhere = here === 0;
+      waiting.hidden = here + elsewhere === 0;
+      const count = String(here + elsewhere);
+      if (waitingValue.textContent !== count) waitingValue.textContent = count;
       const next = error || content;
       if (next !== shown) {
         shown = next;

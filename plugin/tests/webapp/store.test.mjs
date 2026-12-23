@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { initialState } from '../../dashboard/webapp/js/contract.js';
-import { applyEvent, clearPrivate, createStore, mergeMessagePage } from '../../dashboard/webapp/js/store.js';
+import { applyEvent, clearPrivate, createStore, mergeMessagePage, waitingCount } from '../../dashboard/webapp/js/store.js';
 
 const T = 'topic_example_1';
 
@@ -209,4 +209,13 @@ test('알림은 모아서 한 번 오고, 프레임이 오지 않아도 멈추�
   store.update((state) => ({ ...state, topicId: 'c' }));
   await new Promise((resolve) => { setTimeout(resolve, 200); });
   assert.deepEqual(seen, ['b']);
+});
+
+test('내 답 필요는 주제마다 한 번 세고, 맡긴 주제에서 답할 수 있는 것은 지금 화면의 것으로 본다', () => {
+  const waits = (topicId, origin) => ({ id: `${topicId}-${Math.random()}`, topic_id: topicId, origin: origin && { topic_id: origin } });
+  const count = (pending, cardTopicIds = []) => waitingCount({ topicId: T, pending, cardTopicIds });
+  assert.deepEqual(count([]), { here: 0, elsewhere: 0 });
+  assert.deepEqual(count([waits(T), waits(T)], [T]), { here: 1, elsewhere: 0 });
+  assert.deepEqual(count([waits('b'), waits('c', T)], ['b', 'd']), { here: 1, elsewhere: 2 });
+  assert.deepEqual(waitingCount({ topicId: null, pending: [waits('b')], cardTopicIds: [] }), { here: 0, elsewhere: 1 });
 });

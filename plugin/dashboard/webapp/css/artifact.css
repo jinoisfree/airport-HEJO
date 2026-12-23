@@ -17,7 +17,7 @@ button.artifact-chip:active { background: var(--field); }
 .artifact-chip-detail { color: var(--card-dim); font-size: 13px; }
 
 /* 전체 화면 보기(.layer) */
-.artifact-heading { min-width: 0; }
+.artifact-heading { flex: 1 1 0; min-width: 0; }
 .layer-head .artifact-heading h1 { overflow: hidden; font-size: 17px; text-overflow: ellipsis; white-space: nowrap; }
 .artifact-body { flex: 1 1 auto; min-height: 0; overflow: hidden auto; overscroll-behavior: contain; padding: 4px 12px calc(var(--safe-bottom) + 16px);
   -webkit-user-select: text; user-select: text; }

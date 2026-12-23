@@ -7,10 +7,6 @@
 .topics-chevron { flex: none; width: 8px; height: 8px; margin: -4px 2px 0 0; border: solid var(--dim); border-width: 0 2px 2px 0; transform: rotate(45deg); }
 .topics-stream { display: flex; align-items: center; gap: 5px; flex: none; font-size: 12px; font-weight: 500; white-space: nowrap; }
 .topics-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
-.topics-count { display: grid; flex: none; place-content: center; justify-items: center; min-height: var(--tap); padding: 2px 9px;
-  border: 1px solid var(--line); border-radius: 10px; background: var(--room); font-size: 11px; font-weight: 600; line-height: 1.3; white-space: nowrap; }
-.topics-count-value { font: 700 16px/1.2 var(--mono); }
-.topics-count-elsewhere { border-color: transparent; background: var(--accent); color: var(--accent-ink); }
 
 /* 전체 화면 목록(.layer) */
 .topics-projects { position: relative; display: flex; flex: none; gap: 8px; padding: 2px 16px 10px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }

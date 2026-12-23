@@ -1,6 +1,7 @@
 // 위 막대(열린 주제·연결 상태·내 답 필요 수)와 전체 화면 주제 목록.
 import { STATUS_TONE, errorText } from '../contract.js';
 import { h } from '../dom.js';
+import { waitingCount } from '../store.js';
 
 const STREAM = {
   connecting: ['연결 중', 'idle'],
@@ -23,8 +24,8 @@ export function mountTopics(root, { store, session }) {
   const streamDot = h('span', { class: 'topics-dot', 'aria-hidden': 'true' });
   const streamText = h('span');
   const stream = h('span', { class: 'topics-stream', testid: 'stream-state', role: 'status' }, streamDot, streamText);
-  const waitingValue = h('span', { class: 'topics-count-value' });
-  const waiting = h('button', { class: 'topics-count', type: 'button', testid: 'pending-count', on: { click: () => session.openList() } },
+  const waitingValue = h('span', { class: 'waiting-count-value' });
+  const waiting = h('button', { class: 'waiting-count', type: 'button', testid: 'pending-count', on: { click: () => session.openList() } },
     h('span', {}, '내 답 필요'), waitingValue);
   const bar = h('header', { class: 'topics-bar' }, openButton, stream, waiting);
 
@@ -157,14 +158,11 @@ export function mountTopics(root, { store, session }) {
     streamDot.className = `topics-dot tone-${tone}`;
     setText(streamText, label);
 
-    const ids = new Set([...state.pending.map((item) => item.topic_id), ...state.cardTopicIds]);
-    // 위임된 대기는 맡긴 주제(origin)에서도 답할 수 있으므로 지금 화면의 대기로 본다.
-    const here = new Set(state.pending.filter((item) => item.origin?.topic_id === state.topicId).map((item) => item.topic_id));
-    const elsewhere = [...ids].some((id) => id !== state.topicId && !here.has(id));
-    waiting.hidden = ids.size === 0;
-    waiting.classList.toggle('topics-count-elsewhere', elsewhere);
-    setText(waitingValue, String(ids.size));
-    waiting.setAttribute('aria-label', `내 답 필요 ${ids.size}${elsewhere ? ', 다른 주제에 있어요' : ''}`);
+    const { here, elsewhere } = waitingCount(state);
+    waiting.hidden = here + elsewhere === 0;
+    waiting.classList.toggle('waiting-count-elsewhere', elsewhere > 0);
+    setText(waitingValue, String(here + elsewhere));
+    waiting.setAttribute('aria-label', `내 답 필요 ${here + elsewhere}${elsewhere ? ', 다른 주제에 있어요' : ''}`);
   }
 
   function renderList(state) {

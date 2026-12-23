@@ -70,6 +70,14 @@ export function emptyChat(topicId) {
   return { topicId, items: [], before: null, loading: topicId !== null, loadingOlder: false, error: null, streams: {}, refresh: 0 };
 }
 
+/** 내 답을 기다리는 주제의 수. 위임된 대기는 맡긴 주제(origin)에서도 답할 수 있으므로 지금 화면(`here`)의 대기로 본다. */
+export function waitingCount({ topicId, pending, cardTopicIds }) {
+  const ids = new Set([...pending.map((item) => item.topic_id), ...cardTopicIds]);
+  const near = new Set([topicId, ...pending.filter((item) => item.origin?.topic_id === topicId).map((item) => item.topic_id)]);
+  const here = [...ids].filter((id) => near.has(id)).length;
+  return { here, elsewhere: ids.size - here };
+}
+
 // ---- 이벤트 ----
 
 /** @param {State} state @param {{type: string, data: any}} event @returns {State} */
