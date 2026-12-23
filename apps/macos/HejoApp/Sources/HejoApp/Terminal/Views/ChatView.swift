@@ -343,7 +343,7 @@ struct ChatBoardingPass: View {
             HStack(spacing: 10) {
                 Text(topic.flightCode)
                     .font(.mono(12, .semibold)).foregroundStyle(palette.ticketNumber).lineLimit(1)
-                FlapTiles(cells: Array(topic.status.rawValue), ink: TerminalPalette.tileInk(StatusTone(topic.status)),
+                FlapTiles(cells: Array(shownStatus.rawValue), ink: TerminalPalette.tileInk(StatusTone(shownStatus)),
                           size: BoardingPassMetrics.flapCellSize, fontSize: BoardingPassMetrics.flapFontSize)
                 Spacer(minLength: 0)
                 if model.isHeadSelected, !model.isHeadSpaceReadOnly {
@@ -399,12 +399,17 @@ struct ChatBoardingPass: View {
         ]
     }
 
+    /// 머리에 보일 상태. 맡기고 기다리는 동안에는 주제 줄과 같은 상태이고, 그 밖에는 서버의 상태 그대로다.
+    private var shownStatus: TopicStatus {
+        TopicWaiting.status(for: topic, hasPending: !model.pending.items(forTopic: topic.id).isEmpty)
+    }
+
     /// 모델 값을 채운 탑승권 머리(시험이 같은 값을 본다).
     var header: BoardingPassHeader {
         BoardingPassHeader(
             topic: topic, project: project, gateCode: Self.gateCode(topic: topic, model: model),
             recipient: Self.recipient(topic: topic, project: project, model: model),
-            status: topic.status, originBadge: CustomerOriginText.badge(for: topic),
+            status: shownStatus, originBadge: CustomerOriginText.badge(for: topic),
             onCopy: { model.submit(.copyConversation) },
             menu: BoardingPassMenu(
                 onRename: { model.submit(.showOverlay(.renameTopic(topic.id))) },
