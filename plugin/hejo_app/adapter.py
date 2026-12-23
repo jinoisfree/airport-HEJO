@@ -524,7 +524,7 @@ class GatewayRunner:
             # 앞 차례가 끝나고 아직 시작하지 않은 틈이다: 마지막 답은 앞 차례의 것이다.
             if snapshot.get("queue_held") or any(row.get("status") == "unknown" for row in rows):
                 return {"type": "completed", "status": "error", "text": "", "usage": None,
-                        "error": "Hermes의 대기열이 멈춰 질문이 시작되지 않았습니다."}
+                        "error": "Hermes의 대기열이 멈춰 질문이 아직 시작되지 않았습니다. 대기열이 풀리면 나중에 실행될 수 있습니다."}
             return None
         last = next((m for m in reversed(snapshot.get("messages") or []) if isinstance(m, dict) and m.get("role") == "assistant"), None)
         latest = snapshot.get("execution_generation")

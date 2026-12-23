@@ -421,3 +421,16 @@ async def test_open_request_of_a_hidden_turn_lives_only_as_long_as_its_turn():
         else:
             d.start("a2", None, 2)
         assert asked() == []
+
+
+@async_test
+async def test_request_raised_while_rejoining_outlives_the_older_snapshot():
+    """스냅숏의 `prompts`는 끊기기 전에 있던 요청만 가린다. 응답을 만드는 사이 새로 뜬 요청은 거기 없다."""
+    d = Direct()
+    d.start("a1", None, 1)
+    for prompt in ("settled", "open"):
+        d.emit("approval.request", "a1", prompt_id=prompt, execution_generation=1, command="x", choices=["once", "deny"])
+    d.signal("_disconnected")
+    d.emit("approval.request", "a1", prompt_id="new", execution_generation=1, command="x", choices=["once", "deny"])
+    d.signal("_recovered", running=True, replayed=False, generation=1, prompts=["open"])
+    assert [p["payload"]["prompt_id"] for p in d.runner._turns.open_requests("mira", "s")] == ["open", "new"]  # noqa: SLF001

@@ -93,6 +93,7 @@ class _Session:
     open: _Open | None = None
     timer: asyncio.TimerHandle | None = None
     asked: dict[str, dict[str, Any]] = field(default_factory=dict)  # 넘기지 않은 차례의 풀리지 않은 허락·질문
+    doubted: set[str] = field(default_factory=set)  # 끊길 때 `asked`에 있던 번호. 그새 풀렸을 수 있다
     stopped: tuple[int, asyncio.Future] | None = None  # 중단을 보낸 마지막 세대와 그 응답
 
 
@@ -149,6 +150,7 @@ class AutoTurns:
         kind = params.get("type")
         payload = params.get("payload") if isinstance(params.get("payload"), dict) else {}
         if kind == "_disconnected":
+            s.doubted = set(s.asked)
             if s.open is not None and s.timer is None:
                 s.timer = asyncio.get_running_loop().call_later(RECOVERY_SECONDS, self._close_lost, stored, s)
             return
@@ -161,7 +163,9 @@ class AutoTurns:
                 # 아직 같은 차례가 돌고 있으면 전체 답이 든 완료가 온다. 중간 글만 빠진다.
                 generation = s.open.generation if s.open is not None else None
                 same = payload.get("generation") if alive else None
-                s.asked = {key: p for key, p in s.asked.items() if key in (payload.get("prompts") or ())}  # 그새 풀렸을 수 있다
+                # 끊긴 뒤 새로 온 요청은 남긴다. 스냅숏은 그 요청보다 먼저 만들어졌을 수 있다.
+                settled = s.doubted.difference(payload.get("prompts") or ())
+                s.asked = {key: p for key, p in s.asked.items() if key not in settled}
                 alive = alive and generation is not None and generation == same
             if not alive:
                 self._close_lost(stored, s)
