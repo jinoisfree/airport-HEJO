@@ -12,6 +12,7 @@ import secrets
 import sqlite3
 import threading
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -367,6 +368,7 @@ _HEAD_COLUMNS = (
     ("topic_sessions", "head_turn_no", "INTEGER NOT NULL DEFAULT 0"),
     ("deliveries", "head_relay", "TEXT"),  # 보고 전달에만: 위임 기록 id(V7.7). 그 턴의 글은 `Relay.text`로 만든다
     ("deliveries", "head_wake", "TEXT"),   # 깨우기 전달에만: 깨우기 id(V7.8). 그 턴의 글은 `Head.wake_text`로 만든다
+    ("deliveries", "follow_up_of", "TEXT"),  # 후속 전달에만: 그 세션에서 바로 앞에 실행된 일반 전달 id(6절 **후속 답**)
 )
 
 # 글자 조각 색인. FTS5 가상 표는 CASCADE로 지워지지 않으므로 `head_memory` 행의 추가·수정·삭제에 맞춰 트리거가 고친다.
@@ -398,6 +400,20 @@ MIGRATIONS: list[tuple[int, str]] = [(1, _SCHEMA_V1), (2, _SCHEMA_V2), (3, _SCHE
 
 class StoreError(Exception):
     """DB를 열 수 없거나 이행할 수 없음. API에서는 503 `db_unavailable`."""
+
+
+@dataclass(frozen=True)
+class ExecutingTurn:
+    """지금 Hermes가 실행 중인 차례의 전달. `relay_id`·`wake_id`는 후속 전달이면 `follow_up_of` 전달의 값이다."""
+
+    id: str
+    message_id: str
+    topic_session: str
+    topic_id: str
+    reply_message_id: str | None
+    follow_up_of: str | None
+    relay_id: str | None
+    wake_id: str | None
 
 
 class Store:
@@ -702,6 +718,31 @@ class Store:
         if row is None or row[0] is None:
             return default
         return row[0]
+
+    # -- 지금 실행 중인 차례 ------------------------------------------------------------------------------
+    def executing_turn(self, topic_session: str) -> ExecutingTurn | None:
+        """그 주제 세션에서 지금 실행 중인 차례. 판정은 여기 한 곳에만 둔다(계약 6절 **후속 답**).
+
+        Hermes는 한 세션에서 차례를 하나씩만 실행한다. 후속 전달이 실행 중이면 함께 `running`인 일반 전달은 그 뒤에서 기다리는
+        것이므로 후속 전달을 고른다. 후속 전달이 없는데 일반 전달이 둘 이상이면 고르지 않는다."""
+        rows = self.all(
+            "SELECT d.id, d.message_id, d.topic_session, d.topic_id, d.reply_message_id, d.follow_up_of, "
+            "COALESCE(d.head_relay, b.head_relay) AS relay_id, COALESCE(d.head_wake, b.head_wake) AS wake_id "
+            "FROM deliveries d JOIN topic_sessions s ON s.id = d.topic_session AND s.topic_id = d.topic_id "
+            "AND s.profile = d.recipient_profile LEFT JOIN deliveries b ON b.id = d.follow_up_of "
+            "WHERE d.topic_session = ? AND d.state = 'running' AND d.steer_of IS NULL "
+            "ORDER BY d.follow_up_of IS NULL, d.seq DESC LIMIT 2", (topic_session,))
+        if not rows or (rows[0]["follow_up_of"] is None and len(rows) > 1):
+            return None
+        return ExecutingTurn(**dict(rows[0]))
+
+    def executing_turn_of(self, profile: str, hermes_session_id: str) -> ExecutingTurn | None:
+        """(프로필, Hermes 세션)으로 찾는 같은 판정. 여러 주제 세션에 묶였으면 고르지 않는다."""
+        if not profile or not hermes_session_id:
+            return None
+        rows = self.all("SELECT id FROM topic_sessions WHERE profile = ? AND hermes_session_id = ? LIMIT 2",
+                        (profile, hermes_session_id))
+        return self.executing_turn(rows[0]["id"]) if len(rows) == 1 else None
 
     # -- 메타 ---------------------------------------------------------------------------------------------
     @property

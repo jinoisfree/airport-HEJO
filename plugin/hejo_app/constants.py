@@ -200,6 +200,11 @@ HEAD_GUARD_STATE_MODULE = "_hejo_app_tool_guard"  # 관문 준비 상태를 두�
 HEAD_HOLD_GUARD = "guard_unavailable"            # `HeadProactive.hold`: 도구 관문이 준비되지 않음
 HEAD_HOLD_RETRY = "retry_wait"                   # `HeadProactive.hold`: 실패 뒤 다시 시도까지 기다리는 중
 
+# 계약 6절 **후속 답**: 백그라운드 작업이 끝나 Hermes가 스스로 시작한 차례의 답을 새 직원 답으로 보여 준다.
+FOLLOW_UP_KINDS = ("process_complete", "async_delegation_complete")  # 보여 줄 자동 차례의 `display_kind`(1.5절)
+FOLLOW_UP_WATCH_HOURS = 24                       # 쉬는 세션의 자동 차례를 듣는 시간
+FOLLOW_UP_WATCH_MAX_SESSIONS = 20                # 시작할 때 다시 듣는 세션 수 상한
+
 # 계약 6절 **헤드 브라우저 미리보기**: 전달이 브라우저 도구를 시작한 적이 있을 때만 화면을 준다(`deliveries.browser_used`).
 # 브라우저 도구는 이름이 `browser_`로 시작하거나 `hejo_secure_input`인 도구다. 이 정의는 여기 한 곳에만 둔다.
 BROWSER_TOOL_PREFIX = "browser_"

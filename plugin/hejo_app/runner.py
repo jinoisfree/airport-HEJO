@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator, Literal, Protocol
+from typing import Any, AsyncIterator, Callable, Literal, Protocol
 
 ApprovalChoice = Literal["once", "session", "always", "deny"]
 
@@ -146,7 +146,27 @@ class AgentConfigSnapshot:
 TurnEvent = dict[str, Any]
 
 
+@dataclass(frozen=True)
+class AutoTurn:
+    """백그라운드 작업이 끝나 Hermes가 스스로 시작한 차례(계약 2절 **자동 차례**).
+
+    `kind`는 `constants.FOLLOW_UP_KINDS` 가운데 하나다. `after`는 이 차례 바로 앞에 Hermes가 실행한 HEJO 전달 id(모르면 `None`).
+    `events`는 `run_turn`과 같은 사전이고 어떻게 끝나든 `completed`(tokens 포함) 하나로 끝난다. 한 번만 읽는다."""
+
+    session: SessionRef
+    kind: str
+    after: str | None
+    events: AsyncIterator[TurnEvent]
+
+
 class HermesRunner(Protocol):
+    # 선택: 자동 차례가 시작되면 **연결 스레드에서** 부른다(막지 않아야 한다). 없는 구현은 `hasattr`로 가린다.
+    auto_turn_listener: Callable[[AutoTurn], None] | None
+
+    def watch_sessions(self, refs: list[SessionRef]) -> None:
+        """쉬는 세션의 자동 차례를 듣기 시작한다. 기다리지 않고, 실패해도 예외를 내지 않는다(선택)."""
+        ...
+
     def list_profiles(self) -> list[HermesProfile]: ...
 
     def open_session(
