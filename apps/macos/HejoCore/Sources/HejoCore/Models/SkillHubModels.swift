@@ -7,7 +7,7 @@ import Foundation
 public enum SkillHubError: Error, Equatable, Sendable {
     /// 연결한 Hermes에 장터 경로가 없다(404). 스킬 장터만 끈다.
     case marketUnavailable
-    /// 플러그인이 예전 판이라 전체 목록·검색어 풀이 경로가 없다(404). 공식 장터는 그대로 쓴다.
+    /// 플러그인이 예전 판이라 전체 목록·검색어 풀이 경로가 없다(404, Hermes 웹앱에서는 405). 공식 장터는 그대로 쓴다.
     case catalogUnavailable
 }
 
@@ -336,9 +336,9 @@ public protocol SkillHubService: Sendable {
     func saveKey(name: String, value: String, profile: String) async throws
     func requirements(agent: String, skillMD: String) async throws -> SkillRequirements
     func explain(identifier: String, name: String, generate: Bool) async throws -> SkillExplainReply
-    /// 공식을 뺀 전체 목록. 예전 플러그인의 404면 `SkillHubError.catalogUnavailable`.
+    /// 공식을 뺀 전체 목록. 예전 플러그인이면 `SkillHubError.catalogUnavailable`.
     func catalog(groups: [[String]], source: String?, cursor: String?, limit: Int) async throws -> SkillCatalogPage
-    /// 검색어 풀이. `generate`면 AI를 부를 수 있어 제한 40초. 예전 플러그인의 404면 `SkillHubError.catalogUnavailable`.
+    /// 검색어 풀이. `generate`면 AI를 부를 수 있어 제한 40초. 예전 플러그인이면 `SkillHubError.catalogUnavailable`.
     func terms(query: String, generate: Bool) async throws -> SkillTerms
     func agents() async throws -> [AgentSummary]
     func agentConfig(profile: String) async throws -> AgentConfig

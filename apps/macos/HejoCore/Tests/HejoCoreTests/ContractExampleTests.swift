@@ -168,6 +168,27 @@ private func hubJSON(_ reply: SkillExplainReply) throws -> JSONValue {
     ])
 }
 
+/// 전체 목록의 줄에는 `tags`·`category`가 없다. 그래서 `HubSkill`의 공통 변환을 쓰지 않고 여섯 필드만 적는다.
+private func hubJSON(_ page: SkillCatalogPage) -> JSONValue {
+    .object([
+        "state": .string(page.state.rawValue), "refreshing": .bool(page.refreshing), "generated_at": hubText(page.generatedAt),
+        "items": .array(page.items.map {
+            .object([
+                "identifier": .string($0.identifier), "name": .string($0.name), "description": .string($0.description),
+                "source": .string($0.source), "trust_level": .string($0.trustLevel), "repo": hubText($0.repo),
+            ])
+        }),
+        "total": hubNumber(page.total), "next": hubText(page.next), "match": hubText(page.match?.rawValue),
+        "sources": .array(page.sources.map { .object(["id": .string($0.id), "count": hubNumber($0.count)]) }),
+    ])
+}
+
+private func hubJSON(_ terms: SkillTerms) -> JSONValue {
+    .object([
+        "groups": .array(terms.groups.map(hubList)), "origin": .string(terms.origin.rawValue), "complete": .bool(terms.complete),
+    ])
+}
+
 /// `{items: [...]}` 응답을 배열로 돌려주는 메서드의 재인코드용 상자.
 private struct CandidateBox: Encodable { let candidates: [ClaudeMemoryCandidate] }
 private let sampleSelection = ClaudeMemorySelection(path: "/example/.claude/projects/-Users-example-app/memory", enabled: true)
@@ -1670,6 +1691,49 @@ private let baseCases: [String: ExampleCase] = [
             identifier: "skills-sh/example/skills/meeting-notes", name: "meeting-notes", generate: true)))
     },
 
+    // 스킬 장터(6절 **스킬 전체 목록과 한글 검색**). 앱이 모든 필드를 읽으므로 전체 일치로 견준다.
+    "skills-catalog-browse.json": .hub(subsetOnly: false) {
+        let page = try await $0.catalog(groups: [], source: nil, cursor: nil, limit: 2)
+        #expect(page.state == .ready && page.match == nil && page.next == "cur_example_skills_2", "skills-catalog-browse")
+        return .model(hubJSON(page))
+    },
+    "skills-catalog-search.json": .hub(subsetOnly: false) {
+        let page = try await $0.catalog(groups: [["유튜브", "youtube"]], source: nil, cursor: nil, limit: 100)
+        #expect(page.match == .all && page.next == nil, "skills-catalog-search")
+        return .model(hubJSON(page))
+    },
+    "skills-catalog-preparing.json": .hub(subsetOnly: false) {
+        let page = try await $0.catalog(groups: [], source: nil, cursor: nil, limit: 100)
+        #expect(page == SkillCatalogPage(state: .preparing, refreshing: true), "skills-catalog-preparing")
+        return .model(hubJSON(page))
+    },
+    "skills-catalog-invalid-cursor.json": .hub(.invalidCursor) {
+        .model(hubJSON(try await $0.catalog(groups: [["youtube"]], source: nil, cursor: "cur_example_skills_2", limit: 100)))
+    },
+    "skills-catalog-invalid.json": .hub(.invalidRequest) {
+        .model(hubJSON(try await $0.catalog(
+            groups: [["video"], ["notes"], ["report"], ["trip"], ["music"], ["photo"], ["mail"]],
+            source: nil, cursor: nil, limit: 100)))
+    },
+    "skills-terms-words.json": .hub(subsetOnly: false) {
+        .model(hubJSON(try await $0.terms(query: "유튜브 관련된 스킬", generate: false)))
+    },
+    "skills-terms-saved.json": .hub(subsetOnly: false) {
+        .model(hubJSON(try await $0.terms(query: "블렌더 강좌", generate: false)))
+    },
+    "skills-terms-partial.json": .hub(subsetOnly: false) {
+        .model(hubJSON(try await $0.terms(query: "블렌더 강좌", generate: false)))
+    },
+    "skills-terms-ai.json": .hub(subsetOnly: false) {
+        .model(hubJSON(try await $0.terms(query: "블렌더 강좌", generate: true)))
+    },
+    "skills-terms-failed.json": .hub(.hermesError) {
+        .model(hubJSON(try await $0.terms(query: "블렌더 강좌", generate: true)))
+    },
+    "skills-terms-invalid.json": .hub(.invalidRequest) {
+        .model(hubJSON(try await $0.terms(query: "  ", generate: false)))
+    },
+
     // events: 열 때의 오류와 요청 모양. 본문(.sse)은 아래 SSEParser 시험이 따로 다룬다.
     "events-subscribe.json": .plugin {
         var received: [StreamedEvent] = []
@@ -1976,21 +2040,6 @@ private func replay(_ example: Example, _ testCase: ExampleCase) async -> [Strin
 
 // MARK: - 시험
 
-/// 구현이 끝나면 재생할 새 예시(C1 갈래가 `pluginCases`로 옮기고 이 묶음을 지운다).
-private let pendingSkillExamples: Set<String> = [
-    "skills-catalog-browse.json",
-    "skills-catalog-search.json",
-    "skills-catalog-preparing.json",
-    "skills-catalog-invalid-cursor.json",
-    "skills-catalog-invalid.json",
-    "skills-terms-words.json",
-    "skills-terms-saved.json",
-    "skills-terms-partial.json",
-    "skills-terms-ai.json",
-    "skills-terms-failed.json",
-    "skills-terms-invalid.json",
-]
-
 @Suite("공용 예시 재생(계약 4·5·6·12절)", .serialized)
 struct ContractExampleTests {
     private let vaultCases = ["vault-ok.json", "vault-invalid.json", "vault-update-conflict.json",
@@ -2070,7 +2119,7 @@ struct ContractExampleTests {
         }
     }
 
-    @Test("plugin/ HTTP 예시 400개로 PluginClient·SkillHubClient 요청·응답 재인코드와 오류 타입 확인")
+    @Test("plugin/ HTTP 예시 411개로 PluginClient·SkillHubClient 요청·응답 재인코드와 오류 타입 확인")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -2080,7 +2129,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 400)
+        #expect(checked == 411)
     }
 
     @Test("hermes/ 예시 30개를 HermesClient·PluginClient·SkillHubClient로 재생")
@@ -2103,13 +2152,12 @@ struct ContractExampleTests {
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
-        let covered = Set(pluginCases.keys).union(vaultCases).union(pendingSkillExamples).union(events).union(["events.sse"])
+        let covered = Set(pluginCases.keys).union(vaultCases).union(events).union(["events.sse"])
         #expect(onDisk.count == 435)
-        #expect(pendingSkillExamples.isDisjoint(with: pluginCases.keys))
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 15)
-        #expect(pluginCases.count == 400)
+        #expect(pluginCases.count == 411)
         #expect(vaultCases.count == 8)
-        #expect(pluginCases.count + vaultCases.count + pendingSkillExamples.count + events.count + 1 == onDisk.count)
+        #expect(pluginCases.count + vaultCases.count + events.count + 1 == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")
         #expect(covered.subtracting(onDisk).isEmpty, "표에만 있고 파일이 없는 예시: \(covered.subtracting(onDisk).sorted())")
     }
@@ -2143,7 +2191,7 @@ struct ContractExampleTests {
         #expect(rows.count == 115, "경로 표 행 수")
 
         var examples: [(method: String, path: String)] = []
-        for name in Array(pluginCases.keys) + vaultCases + pendingSkillExamples {
+        for name in Array(pluginCases.keys) + vaultCases {
             let example = try ExampleFiles.load("plugin", name)
             examples.append((example.method, String(example.path.dropFirst(ContractConstants.pluginMountPath.count))))
         }

@@ -7,6 +7,8 @@ public struct SkillHubClient: SkillHubService {
     static let networkTimeout: TimeInterval = 40
     /// 보안 검사와 쉬운 설명 생성(AI)의 제한 시간(초).
     static let slowTimeout: TimeInterval = 90
+    /// 검색어 풀이가 AI를 기다릴 때의 제한 시간(초).
+    static let termsTimeout: TimeInterval = 40
     /// 작업 상태에서 읽는 로그 줄 수.
     static let statusLines = 50
     /// 다른 출처 검색에서 받는 최대 결과 수(Hermes 상한).
@@ -191,13 +193,48 @@ public struct SkillHubClient: SkillHubService {
         return try plugin.core.decode(SkillExplainReply.self, from: response)
     }
 
-    // C1 갈래가 채운다.
     public func catalog(groups: [[String]], source: String?, cursor: String?, limit: Int) async throws -> SkillCatalogPage {
-        throw SkillHubError.catalogUnavailable
+        struct Body: Encodable {
+            let groups: [[String]]
+            let source: String?
+            let cursor: String?
+            let limit: Int
+            enum CodingKeys: String, CodingKey { case groups, source, cursor, limit }
+
+            // 네 필드가 모두 필수다. 합성 구현은 nil인 필드를 빼므로 `null`로 직접 적는다.
+            func encode(to encoder: Encoder) throws {
+                var c = encoder.container(keyedBy: CodingKeys.self)
+                try c.encode(groups, forKey: .groups)
+                try c.encode(source, forKey: .source)
+                try c.encode(cursor, forKey: .cursor)
+                try c.encode(limit, forKey: .limit)
+            }
+        }
+        return try await catalogReply(
+            SkillCatalogPage.self, "/skills/catalog",
+            Body(groups: groups, source: source, cursor: cursor, limit: limit), timeout: HTTPCore.requestTimeout)
     }
 
     public func terms(query: String, generate: Bool) async throws -> SkillTerms {
-        throw SkillHubError.catalogUnavailable
+        struct Body: Encodable { let query: String; let generate: Bool }
+        return try await catalogReply(
+            SkillTerms.self, "/skills/terms", Body(query: query, generate: generate),
+            timeout: generate ? Self.termsTimeout : HTTPCore.requestTimeout)
+    }
+
+    /// 전체 목록·검색어 풀이 공통. 경로가 없는 404·405만 "예전 플러그인"이고, 플러그인 꺼짐과 코드가 있는 404·405는 그대로 올린다.
+    /// Hermes 웹앱은 모든 주소를 받는 GET 경로가 있어, 없는 경로로 보낸 POST에 404가 아니라 405로 답한다.
+    private func catalogReply<T: Decodable, B: Encodable>(
+        _ type: T.Type, _ path: String, _ body: B, timeout: TimeInterval
+    ) async throws -> T {
+        let response: HTTPResponse
+        do {
+            response = try await send(plugin.core, "POST", path, body: try HTTPCore.encodeBody(body), timeout: timeout)
+        } catch HejoError.http(let status, let message)
+            where message.code == nil && (status == 405 || (status == 404 && Self.isMissingRoute(message.message))) {
+            throw SkillHubError.catalogUnavailable
+        }
+        return try plugin.core.decode(type, from: response)
     }
 
     public func agents() async throws -> [AgentSummary] { try await plugin.agents() }
@@ -255,6 +292,12 @@ public struct SkillHubClient: SkillHubService {
     static func isMissingProfile(_ message: String?) -> Bool {
         guard let message else { return false }
         return message.hasPrefix("Profile '") && message.hasSuffix("' does not exist.")
+    }
+
+    /// 경로가 없을 때의 404 글: FastAPI 기본값과 Hermes 웹앱이 모르는 `/api/` 경로에 주는 글.
+    static func isMissingRoute(_ message: String?) -> Bool {
+        guard let message else { return false }
+        return message == "Not Found" || message.hasPrefix("No such API endpoint: ")
     }
 
     // MARK: 값 가리기
