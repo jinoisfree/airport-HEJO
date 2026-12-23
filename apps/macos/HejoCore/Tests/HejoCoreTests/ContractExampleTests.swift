@@ -1444,6 +1444,11 @@ private let baseCases: [String: ExampleCase] = [
     "messages-send-voice-invalid.json": .plugin(.invalidRequest) {
         .model(try await $0.sendMessage(topicID: "topic_example_1", text: "안녕", voice: VoiceSend(route: .fast)))
     },
+    "messages-send-voice-artifact-invalid.json": .plugin(.invalidRequest) {
+        .model(try await $0.sendMessage(
+            topicID: "topic_example_voice", text: "이 부분을 더 짧게 써줘", to: ["default"], voice: VoiceSend(route: .fast),
+            artifactContext: .revise(artifactID: "art_example_v1", version: 1, quote: nil)))
+    },
     "head-proactive-put-ok.json": .plugin {
         let settings = try await $0.updateHeadProactive(revision: 0, dailyLimit: 5, quietStart: "23:00", quietEnd: "07:30")
         #expect(settings.revision == 1 && settings.quietStart == "23:00" && settings.quietEnd == "07:30", "head-proactive-put-ok")
@@ -2050,7 +2055,7 @@ struct ContractExampleTests {
         }
     }
 
-    @Test("plugin/ HTTP 예시 399개로 PluginClient·SkillHubClient 요청·응답 재인코드와 오류 타입 확인")
+    @Test("plugin/ HTTP 예시 400개로 PluginClient·SkillHubClient 요청·응답 재인코드와 오류 타입 확인")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -2060,7 +2065,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 399)
+        #expect(checked == 400)
     }
 
     @Test("hermes/ 예시 30개를 HermesClient·PluginClient·SkillHubClient로 재생")
@@ -2079,14 +2084,14 @@ struct ContractExampleTests {
         #expect(checked == 30)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 407 + 이벤트 15 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 408 + 이벤트 15 + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(vaultCases).union(events).union(["events.sse"])
-        #expect(onDisk.count == 423)
+        #expect(onDisk.count == 424)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 15)
-        #expect(pluginCases.count == 399)
+        #expect(pluginCases.count == 400)
         #expect(vaultCases.count == 8)
         #expect(pluginCases.count + vaultCases.count + events.count + 1 == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")

@@ -1065,6 +1065,8 @@ class Service:
         _only_fields(body, {"text", "to", "client_message_id", "attachments", "mode", "finance_context", "voice", "artifact_context"})
         finance_context = finance_guide.parse(body, finance_project=project["kind"] == FINANCE_PROJECT_KIND)
         voice = voice_guide.parse(body, head_project=project["kind"] == HEAD_PROJECT_KIND)
+        if voice is not None and body.get("artifact_context") is not None:  # 아티팩트 조회보다 먼저: 없는 아티팩트여도 404가 아니라 400이다
+            raise errors.invalid_request("artifact_context는 voice와 함께 쓸 수 없습니다.", "voice")
         text = _text_field(body, "text", SEND_TEXT_MAX_CHARS)
         to = _profile_list(body, "to") if "to" in body else []
         client_message_id = _client_message_id(body)

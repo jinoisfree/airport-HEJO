@@ -10,14 +10,15 @@ import pytest
 
 from fake_gateway import Approve, Complete, Delta
 from fake_hermes import FakeHermes
-from harness import SseStream, async_test, make_env, messages, new_topic, parse_sse, wait_for, without_artifact_guide
+from harness import SseStream, async_test, make_env, messages, new_topic, parse_sse, wait_for
 from head.test_acceptance_proactive import remember
 from hejo_app import document_guide, format_guide, head_space, runtime as rt_mod, voice_guide
 from hejo_app.adapter import GatewayRunner
+from hejo_app.artifacts import guide as artifact_guide
 from hejo_app.clock import SystemClock
 from hejo_app.constants import (
-    HEAD_GUIDE_MARKER, HEAD_INDEX_MARKER, HEAD_RECALL_MARKER, HEAD_RELAY_MARKER, HEAD_WAKE_MARKER, VOICE_CONTEXT_MAX_CHARS,
-    VOICE_GUIDE_MARKER,
+    ARTIFACT_GUIDE_MARKER, HEAD_GUIDE_MARKER, HEAD_INDEX_MARKER, HEAD_RECALL_MARKER, HEAD_RELAY_MARKER, HEAD_WAKE_MARKER,
+    VOICE_CONTEXT_MAX_CHARS, VOICE_GUIDE_MARKER,
 )
 from hejo_app.store import SCHEMA_VERSION, Store
 from stage6_util import delivery_state, ok_message, post_message, stored_events
@@ -26,6 +27,8 @@ HEAD = "default"
 SECRET = "통화표식-7319"  # 통화 맥락에만 있는 말. 밖으로 나가면 안 된다
 CONTEXT = f"사용자: 좋은 아침 {SECRET}\n음성: 좋은 아침이에요."
 FORMAT, COMMON = format_guide.GUIDE_TEXT, document_guide.GUIDE_TEXT
+ARTIFACT = artifact_guide.GUIDE_TEXT  # 작업 폴더가 없는 관제실에는 `file` 줄이 없다(9.8절 1번)
+DOC = '정리했어요.\n\n````hejo-artifact id="plan" type="document" title="일정"\n# 첫날\n````\n'
 
 
 @pytest.fixture
@@ -76,7 +79,7 @@ def saved_voice(env, message_id):
 
 def counts(env):
     return {table: env.runtime.store.scalar(f"SELECT COUNT(*) FROM {table}")
-            for table in ("messages", "deliveries", "topic_sessions", "client_messages", "events")}
+            for table in ("messages", "deliveries", "topic_sessions", "client_messages", "events", "artifact_requests")}
 
 
 # -- 제출 값과 맥락 블록 ---------------------------------------------------------------------------------------------
@@ -142,16 +145,55 @@ async def test_voice_leaves_no_guide_mark_for_the_next_text(hermes_home, team, f
     async with make_env(hermes_home, fake=team) as env:
         topic = await room(env)
         blocks = spy_head_blocks(env)
-        marks = "SELECT format_guide_sent_at, head_guide_sent_at FROM topic_sessions WHERE topic_id = ?"
+        marks = "SELECT format_guide_sent_at, artifact_guide_sent_at, head_guide_sent_at FROM topic_sessions WHERE topic_id = ?"
         for route in ("fast", "deep"):
             text = (await say(env, fake_gateway, topic, "안녕", voice={"route": route}))["text"]
-            assert FORMAT not in text and COMMON not in text
+            assert FORMAT not in text and COMMON not in text and ARTIFACT_GUIDE_MARKER not in text
             row = env.runtime.store.one(marks, (topic,))
-            assert row["format_guide_sent_at"] is None and row["head_guide_sent_at"] is not None
+            assert (row["format_guide_sent_at"], row["artifact_guide_sent_at"]) == (None, None) and row["head_guide_sent_at"] is not None
         params = await say(env, fake_gateway, topic, "이제 글로")
-        assert without_artifact_guide(params["text"]) == "\n\n".join([FORMAT, COMMON, *filter(None, [blocks[-1]]), "이제 글로"])
+        assert params["text"] == "\n\n".join([FORMAT, ARTIFACT, COMMON, *filter(None, [blocks[-1]]), "이제 글로"])
         assert "voice_turn" not in params
-        assert env.runtime.store.one(marks, (topic,))["format_guide_sent_at"] is not None
+        row = env.runtime.store.one(marks, (topic,))
+        assert row["format_guide_sent_at"] is not None and row["artifact_guide_sent_at"] is not None
+
+
+@async_test
+async def test_edited_artifact_waits_for_the_next_text(hermes_home, team, fake_gateway):
+    async with make_env(hermes_home, fake=team) as env:
+        topic, artifact = await made(env, fake_gateway)
+        await env.ok(await env.post(f"/artifacts/{artifact}/versions", {"base_version": 1, "content": "# 내가 고침"}), 201)
+        told = "SELECT told_version FROM artifacts WHERE id = ?"
+        for route in ("fast", "deep"):
+            text = (await say(env, fake_gateway, topic, "안녕", voice={"route": route}))["text"]
+            assert artifact_guide.EDITED_MARKER not in text and "# 내가 고침" not in text
+            assert env.runtime.store.scalar(told, (artifact,)) == 1
+        text = (await say(env, fake_gateway, topic, "이제 글로"))["text"]
+        assert text.count(artifact_guide.EDITED_MARKER) == 1
+        assert text.endswith("````text\n# 내가 고침\n````\n\n이제 글로")  # 맥락 블록의 맨 끝, 사용자 글 바로 앞
+        assert env.runtime.store.scalar(told, (artifact,)) == 2
+
+
+@pytest.mark.parametrize("route", ["fast", "deep"])
+@async_test
+async def test_artifact_in_a_voice_reply_is_saved(hermes_home, team, fake_gateway, route):
+    async with make_env(hermes_home, fake=team) as env:
+        topic = await room(env)
+        fake_gateway.script(HEAD, Complete(text=DOC))
+        await say(env, fake_gateway, topic, "일정 짜줘", voice={"route": route})
+        reply = (await messages(env, topic))[-1]
+        assert reply["voice"] == {"route": route} and reply["text"] == DOC
+        assert [(a["slug"], a["version"]) for a in reply["artifacts"]] == [("plan", 1)]
+        completed, = stored_events(env, "message.completed")
+        assert completed["data"]["message"]["artifacts"] == reply["artifacts"]
+
+
+async def made(env, gateway):
+    """관제실 주제와, 헤드가 글로 받은 부탁에 만든 아티팩트 하나. (주제 id, 아티팩트 id)."""
+    topic = await room(env)
+    gateway.script(HEAD, Complete(text=DOC))
+    await say(env, gateway, topic, "일정 짜줘")
+    return topic, env.runtime.store.scalar("SELECT id FROM artifacts")
 
 
 @async_test
@@ -178,9 +220,9 @@ async def test_text_delivery_to_head_is_unchanged(hermes_home, team, fake_gatewa
             sent = await ok_message(env, topic, text=text)
             await env.idle()
             params = fake_gateway.calls_of("prompt.submit")[-1]
-            parts = [*([FORMAT] if i == 0 else []), COMMON, *filter(None, [blocks[-1]]), text]
-            assert {**params, "text": without_artifact_guide(params["text"])} == {
-                "session_id": params["session_id"], "submission_id": sent["deliveries"][0]["id"], "text": "\n\n".join(parts)}
+            parts = [*([FORMAT, ARTIFACT] if i == 0 else []), COMMON, *filter(None, [blocks[-1]]), text]
+            assert params == {"session_id": params["session_id"], "submission_id": sent["deliveries"][0]["id"],
+                              "text": "\n\n".join(parts)}
             assert "voice" not in sent["message"]
         assert all("voice" not in m for m in await messages(env, topic))
         assert env.runtime.store.scalar("SELECT COUNT(*) FROM messages WHERE voice IS NOT NULL") == 0
@@ -192,12 +234,12 @@ async def test_text_delivery_to_staff_is_unchanged(hermes_home, team, fake_gatew
     async with make_env(hermes_home, fake=team) as env:
         await room(env)
         _, topic = await new_topic(env)
-        for text, prefix in (("첫 글", [FORMAT, COMMON]), ("다음 글", [COMMON])):
+        for text, prefix in (("첫 글", [FORMAT, f"{ARTIFACT}\n{artifact_guide.FILE_LINE}", COMMON]), ("다음 글", [COMMON])):
             sent = await ok_message(env, topic, text=text, to=["mira"])
             await env.idle()
             params = fake_gateway.calls_of("prompt.submit")[-1]
-            assert {**params, "text": without_artifact_guide(params["text"])} == {
-                "session_id": params["session_id"], "submission_id": sent["deliveries"][0]["id"], "text": "\n\n".join([*prefix, text])}
+            assert params == {"session_id": params["session_id"], "submission_id": sent["deliveries"][0]["id"],
+                              "text": "\n\n".join([*prefix, text])}
 
 
 # -- 거절 ----------------------------------------------------------------------------------------------------------
@@ -222,6 +264,20 @@ async def rejected(env, topic, **body):
     assert (error["code"], error["details"]) == ("invalid_request", {"field": "voice"})
     await env.idle()
     assert counts(env) == before
+    return error["message"]
+
+
+@pytest.mark.parametrize("route", ["fast", "deep"])
+@async_test
+async def test_voice_with_artifact_context_is_rejected_without_saving(hermes_home, team, fake_gateway, route):
+    async with make_env(hermes_home, fake=team) as env:
+        topic, artifact = await made(env, fake_gateway)
+        context = {"mode": "revise", "artifact_id": artifact, "version": 1}
+        message = await rejected(env, topic, voice={"route": route}, artifact_context=context)
+        assert message == "artifact_context는 voice와 함께 쓸 수 없습니다."
+        assert len(fake_gateway.calls_of("prompt.submit")) == 1
+        await ok_message(env, topic, text="더 짧게", artifact_context=context)  # 고치기 자체는 받아 주는 요청이다
+        await env.idle()
 
 
 @async_test

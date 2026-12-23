@@ -419,15 +419,17 @@ class Engine:
             block = document_guide.with_guide(block)
         is_head = self.head is not None and self.head.scope.head() == profile
         # 아티팩트(9.8절): 안내는 서식 안내 바로 뒤, 요청 블록과 사용자가 고친 판은 맥락 블록의 맨 끝이다.
-        keeps_artifacts = self.artifacts is not None and not (special or customer or finance_topic)
-        artifact_pending = keeps_artifacts and artifact_guide.needed(session)
+        # 음성 전달의 답도 저장은 하지만, 안내와 고친 판은 붙이지 않고 붙였다는 표시도 남기지 않는다(9.9절 3번).
+        saves_artifacts = self._saves_artifacts(d)
+        guides_artifacts = saves_artifacts and not voice_route
+        artifact_pending = guides_artifacts and artifact_guide.needed(session)
         if artifact_pending:
             workspace = self.store.scalar("SELECT workspace_path FROM projects WHERE id = ?", (topic["project_id"],))
             block = artifact_guide.with_guide(block, files=bool(workspace))
         if guide_pending:
             block = format_guide.with_guide(block)
         tail = artifact_guide.Tail(None)
-        if keeps_artifacts:
+        if guides_artifacts:
             tail = artifact_guide.tail(self.artifacts, message_id=user_msg["id"], topic_id=topic_id, profile=profile)
             if tail.text:
                 block = block + "\n\n" + tail.text if block else tail.text
@@ -498,8 +500,8 @@ class Engine:
                             self._photo_guards.pop(d["id"], None)
                             return
                     blobs = None
-                    if keeps_artifacts and ev.get("status") == "complete":
-                        blobs = await self._artifact_files(d, topic["project_id"], ev.get("text") or accumulated)
+                    if saves_artifacts and ev.get("status") == "complete":
+                        blobs = await self._artifact_files(d, ev.get("text") or accumulated)
                         if not self._is_open(d["id"]):  # 파일을 읽는 동안 중단됐다: 읽은 것을 버린다
                             self._photo_guards.pop(d["id"], None)
                             return
@@ -534,14 +536,22 @@ class Engine:
         if aclose is not None:
             await aclose()
 
-    async def _artifact_files(self, d: Any, project_id: str, text: str) -> dict[str, FileBlob | FileRejected]:
-        """답이 가리킨 파일을 작업 스레드에서 읽는다(계약 6절 **아티팩트**의 파일 사본). 가리킨 파일이 없으면 읽지 않는다."""
+    # -- 답의 아티팩트(계약 6절 **아티팩트**) ------------------------------------------------------------------------
+    # 후속 답은 원래 전달로 판정하므로, 두 함수의 `d`에 자기 전달 대신 `follow_up_of`의 전달을 준다.
+    def _saves_artifacts(self, d: Any) -> bool:
+        """이 전달의 답에서 아티팩트를 저장하는가: 보고·깨우기 전달, 고객 채널, 금융 공간은 아니다."""
+        return (self.artifacts is not None and not d["head_relay"] and not d["head_wake"]
+                and not format_guide._customer_topic(self.store, d["topic_id"])
+                and not finance_space.is_finance(self.store, d["project_id"]))
+
+    async def _artifact_files(self, d: Any, text: str) -> dict[str, FileBlob | FileRejected]:
+        """답이 가리킨 파일을 작업 스레드에서 읽는다(**파일 사본**). `d`가 시작한 뒤에 고친 파일만 받는다. 가리킨 파일이 없으면 읽지 않는다."""
         try:
             fences = intake.file_fences(text)
             if not fences:
                 return {}
             cwd = self.store.scalar("SELECT cwd FROM topic_sessions WHERE id = ?", (d["topic_session"],))
-            workspace = self.store.scalar("SELECT workspace_path FROM projects WHERE id = ?", (project_id,))
+            workspace = self.store.scalar("SELECT workspace_path FROM projects WHERE id = ?", (d["project_id"],))
             started_at = self.store.scalar("SELECT started_at FROM deliveries WHERE id = ?", (d["id"],))
             return await asyncio.to_thread(artifact_files.collect, cwd, workspace, fences, started_at)
         except Exception as exc:  # noqa: BLE001  파일을 못 읽어도 답은 완료한다
@@ -669,7 +679,8 @@ class Engine:
         early: list[dict[str, Any]] = []  # 말풍선보다 먼저 온 활동
         hold = follow_up.SilenceHold()
         approvals: dict[str, tuple[str, bool]] = {}
-        after_wake = self.store.scalar("SELECT head_wake FROM deliveries WHERE id = ?", (d["follow_up_of"],)) is not None
+        base = self.store.one("SELECT * FROM deliveries WHERE id = ?", (d["follow_up_of"],))
+        after_wake = base["head_wake"] is not None
         at = d["started_at"] if turn.at is not None else None  # 이미 끝난 차례의 끝난 시각
 
         def bubble() -> _ReplyStream:
@@ -723,8 +734,14 @@ class Engine:
                             log.warning("후속 차례가 보일 내용 없이 오류로 끝났습니다(프로필 %s).", d["recipient_profile"])
                         self._drop_follow_up(d)
                         return
+                    blobs = None
+                    if ev.get("status") == "complete" and self._saves_artifacts(base):
+                        # 말풍선을 만들기 전에 읽는다. 읽는 동안 멈추거나 꺼지면 빈 말풍선 없이 행이 지워지고, 꺼진 사이의 답은 다시 채워진다
+                        blobs = await self._artifact_files(base, text)
+                        if not self._is_open(d["id"]):
+                            return
                     bubble()
-                    self._on_completed(d, {**ev, "text": text}, text, None, at=at)
+                    self._on_completed(d, {**ev, "text": text}, text, None, at=at, artifacts=blobs)
                     return
                 elif kind in ("request_cancelled", "usage"):
                     await self._on_event(d, "", turn.session, ev, approvals)

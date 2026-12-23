@@ -40,8 +40,9 @@ EXCLUDED_HTTP = {"events-subscribe.json", "app-release-archive-ok.json"}
 # Claude 앱 가져오기와 주제·개발실 작업 삭제 및 재전송 예시 7개, 능동 헤드 V7.8의 7개를 더했다(0.8.0 릴리스 통합).
 # 개발 작업과 짝인 헤드 주제 1개(topics-get-dev)를 더했다.
 # 스킬 장터의 준비물 3개(ok·empty·invalid)와 쉬운 설명 5개(ok·cached·not-public·invalid·failed)를 더했다.
-# 컴퓨터 상태 2개, 헤드 음성대화 8개, 아티팩트 30개를 더했다.
-EXPECTED_HTTP_EXAMPLES = 407  # 기존 탭 연결 대기와 표시 전용 예시 포함
+# 컴퓨터 상태 2개, 헤드 음성대화 8개, 아티팩트 30개, 음성과 아티팩트 맥락을 함께 보낸 거절 1개를 더했다.
+EXPECTED_HTTP_EXAMPLES = 408  # 기존 탭 연결 대기와 표시 전용 예시 포함
+VOICE_ARTIFACT_EXAMPLE = "messages-send-voice-artifact-invalid.json"
 # 스킬 장터 예시의 공개 원문 대역이 준 글과, 예시마다 기대하는 (공개 원문 받기, AI) 호출 수(계약 6절: 저장된 설명·공개가 아닌 식별자·
 # 형식 오류는 둘 다 0번, 준비물 읽기는 언제나 0번).
 SKILL_EXAMPLE_ID = "skills-sh/example/skills/meeting-notes"
@@ -145,7 +146,7 @@ def _expired_cursor(env: Env, example_path: str, reason: str) -> str:
 
 async def _prepare(env: Env, name: str) -> None:
     store = env.runtime.store
-    if name.startswith("artifacts-") or "-artifact" in name:
+    if (name.startswith("artifacts-") or "-artifact" in name) and name != VOICE_ARTIFACT_EXAMPLE:
         _prepare_artifacts(env, name)
         return
     if name in {"browser-preview-wheel.json", "browser-preview-control.json", "browser-preview-input.json", "browser-preview-click.json", "browser-preview-keypad.json", "browser-preview-keypad-not-found.json"}:
@@ -353,7 +354,7 @@ async def _prepare(env: Env, name: str) -> None:
         store.run("INSERT INTO meta(key, value) VALUES (?, 'proj_example_head')", (HEAD_PROJECT_META_KEY,))
         seed.topic("topic_example_head", "proj_example_head", 1, "오늘 할 일 정리")
         seed.baseline()
-    elif name == "messages-send-voice.json":
+    elif name in ("messages-send-voice.json", VOICE_ARTIFACT_EXAMPLE):
         from hejo_app.constants import HEAD_PROJECT_META_KEY
         from hejo_app.head.types import HeadState
 
@@ -364,6 +365,8 @@ async def _prepare(env: Env, name: str) -> None:
         store.run("INSERT INTO meta(key, value) VALUES (?, 'proj_example_head')", (HEAD_PROJECT_META_KEY,))
         seed.topic("topic_example_voice", "proj_example_head", 1, "음성대화 1월 2일")
         env.runtime.head.mem.save_state(HeadState(profile="default", revision=3))
+        if name == VOICE_ARTIFACT_EXAMPLE:
+            _prepare_voice_artifact(env, seed)
         seed.baseline()
     elif name == "topics-get-dev.json":
         _prepare_dev_topic(env, json.loads((PLUGIN_EXAMPLES / name).read_text(encoding="utf-8"))["response"])
@@ -439,6 +442,36 @@ def _prepare_skills(env: Env, name: str) -> None:
         notes._save(SKILL_EXAMPLE_ID, hashlib.sha256(SKILL_EXAMPLE_TEXT.encode()).hexdigest(), note)
 
 
+def _save_artifact(env: Env, topic_id: str, example_id: str, message_id: str, profile: str, item: Any) -> None:
+    """직원의 답 하나에서 새 아티팩트 1판을 저장하고 예시의 id로 바꾼다."""
+    store = env.runtime.store
+    assert env.runtime.service.artifacts.record(topic_id=topic_id, profile=profile, message_id=message_id, items=[item]) == 1
+    with store.txn():  # 판은 갓 만든 1판 하나뿐이다
+        store.run("PRAGMA defer_foreign_keys = ON")
+        made = store.scalar("SELECT id FROM artifacts WHERE slug = ?", (item.slug,))
+        for table, column in (("artifacts", "id"), ("artifact_versions", "artifact_id"), ("artifact_blobs", "artifact_id")):
+            store.run(f"UPDATE {table} SET {column} = ? WHERE {column} = ?", (example_id, made))
+
+
+def _prepare_voice_artifact(env: Env, seed: Seeder) -> None:
+    """음성 주제에서 헤드가 만든 문서 1판. 음성만, 또는 고치기 맥락만 보내면 받을 상태라 거절의 까닭은 둘을 함께 보낸 것뿐이다."""
+    from hejo_app.artifacts.repo import NewVersion
+
+    topic = "topic_example_voice"
+    seed.session("tsess_example_v1", topic, "default")
+    seed.user_message("msg_example_v1", topic, 1, "주간 보고 초안을 써 줘", ["default"])
+    seed.agent_message("msg_example_v2", topic, 2, "default", "dlv_example_v1", "초안을 만들었어요.")
+    seed.delivery("dlv_example_v1", "msg_example_v1", topic, "proj_example_head", "default", "tsess_example_v1", "done", "msg_example_v2")
+    _save_artifact(env, topic, "art_example_v1", "msg_example_v2", "default",
+                   NewVersion("weekly-report", "document", "주간 보고", "", "# 주간 보고\n\n이번 주에는 시안을 두 번 고쳤습니다."))
+    env.runtime.service.artifacts.check_revise(topic, "art_example_v1", 1)  # 고칠 수 없는 아티팩트면 여기서 예외가 난다
+
+
+def _sent_rows(env: Env) -> dict[str, int]:
+    """메시지 전송이 남기는 행 수(글·전달·아티팩트 요청)."""
+    return {table: env.runtime.store.scalar(f"SELECT COUNT(*) FROM {table}") for table in ("messages", "deliveries", "artifact_requests")}
+
+
 def _prepare_artifacts(env: Env, name: str) -> None:
     """`topic_example_5`의 아티팩트 셋(표 1판, 고정한 문서 2판, 파일 1판)과 묶음 하나, 만드는 중인 요청 하나."""
     from hejo_app.artifacts.files import FileBlob
@@ -448,12 +481,7 @@ def _prepare_artifacts(env: Env, name: str) -> None:
     store, repo = env.runtime.store, env.runtime.service.artifacts
 
     def save(example_id: str, message_id: str, profile: str, item: NewVersion) -> None:
-        assert repo.record(topic_id="topic_example_5", profile=profile, message_id=message_id, items=[item]) == 1
-        with store.txn():  # 예시의 id로 바꾼다. 판은 갓 만든 1판 하나뿐이다
-            store.run("PRAGMA defer_foreign_keys = ON")
-            made = store.scalar("SELECT id FROM artifacts WHERE slug = ?", (item.slug,))
-            for table, column in (("artifacts", "id"), ("artifact_versions", "artifact_id"), ("artifact_blobs", "artifact_id")):
-                store.run(f"UPDATE {table} SET {column} = ? WHERE {column} = ?", (example_id, made))
+        _save_artifact(env, "topic_example_5", example_id, message_id, profile, item)
 
     save("art_example_1", "msg_example_12", "mira", NewVersion("layout-table", "table", "경쟁 사이트 레이아웃", "", "사이트,단 수\n가게 A,2단"))
     if name == "messages-list-artifacts.json":
@@ -828,6 +856,7 @@ async def replay(name: str, ex: dict[str, Any], tmp_home: Path) -> list[str]:
         for key, value in list(query.items()):
             if isinstance(value, str) and value.startswith("cur_example"):
                 query[key] = _expired_cursor(env, ex["path"], ex["response"]["error"]["details"]["reason"])
+        rows_before = _sent_rows(env)
         response = await env.request(ex["method"], ex["path"], body=body, query=query or None, headers=req.get("headers"))
         if name == "browser-preview-control.json" and response.status_code == 200:
             env.runtime.service.head.browser_preview.control(
@@ -886,6 +915,11 @@ async def replay(name: str, ex: dict[str, Any], tmp_home: Path) -> list[str]:
             problems.append("재전송 응답이 처음 응답과 같지 않다")
         if ex["status"] < 400 or name.startswith("messages-send"):
             await env.idle()  # 전송 예시가 띄운 전달이 끝날 때까지(남기지 않는다)
+        if name == VOICE_ARTIFACT_EXAMPLE:  # 음성 대상이 아닌 까닭의 400도 코드와 field가 같아 문구까지 본다
+            if response.json() != ex["response"]:
+                problems.append(f"거절 응답이 예시 값과 다르다: {response.json()}")
+            if _sent_rows(env) != rows_before:
+                problems.append(f"거절한 요청이 저장됐다: {rows_before} -> {_sent_rows(env)}")
     return problems
 
 
