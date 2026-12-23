@@ -40,7 +40,11 @@ def _document(raw):
 
 
 class SecureInputTurn:
-    """연결 루프가 관측하고 전달 루프가 인계하며 카드 스레드가 유효성을 읽는다."""
+    """연결 루프가 관측하고 전달 루프가 인계하며 카드 스레드가 유효성을 읽는다.
+
+    상태는 기다림 → 내 차례 → 닫힘으로만 간다. 영수증(`_own`)과 같은 접수의 시작을 보아야 내 차례다.
+    영수증 전에는 누구 차례인지 모르므로 진행 중인 차례를 후보로 따라가고, 위반은 닫는 대신 `_broken`에 적는다.
+    """
 
     def __init__(self, profile, session, delivery, state):
         self._lock = Lock()
@@ -51,24 +55,43 @@ class SecureInputTurn:
         self._epoch = state.replay_epoch
         self._cursor = self._seq = state.last_seq
         with state.generation_lock:
-            self._initial = state.generation
+            self._base = state.generation
             self._changes = state.generation_changes
-        self._admission = self._generation = self._authority = None
-        self._expected = None
-        self._confirmed = False
+        self._authority = None
+        self._own = self._expected = None
+        self._passed = set()  # 내 차례가 될 수 없는 접수: 끝났거나 시작을 못 봤다
+        self._last = 0  # 마지막으로 본 차례의 세대
+        self._forget()
+        self._closed = not all(map(_identifier, (profile, session, delivery, self._epoch))) or not (
+            type(self._seq) is int and self._seq >= 0 and self._connected())
+
+    def _forget(self):
+        """따라가던 차례와 그 도구 상태를 모두 지운다. 다음 차례의 근거가 되지 않는다."""
+        self._admission = self._generation = None
+        self._broken = False
         self._calls = set()
         self._running = None
         self._probe = False
         self._binding = self._args = self._active = self._mode = None
-        self._closed = not all(map(_identifier, (profile, session, delivery, self._epoch))) or not (
-            type(self._seq) is int and self._seq >= 0 and self._connected())
+
+    def _subscribed(self):
+        state = self._state
+        return (state.subscribed is True and state.vault_cursor is True
+                and state.effective_id == self._session and state.replay_epoch == self._epoch)
 
     def _connected(self):
         state = self._state
-        return (state.subscribed is True and state.vault_cursor is True
-                and state.effective_id == self._session and state.replay_epoch == self._epoch
+        return (self._subscribed()
                 and (self._generation is None or (state.generation == self._generation
                      and type(state.generation) is int and state.generation_changes == self._changes)))
+
+    def _advance(self, generation):
+        """세대 변경이 이 이벤트 하나로 설명될 때만 기준을 옮긴다. 왕복은 번호가 같아도 횟수가 남는다."""
+        if type(generation) is not int or (self._base is not None and generation < self._base):
+            return False
+        self._changes += int(self._base != generation)
+        self._base = generation
+        return self._state.generation == generation and self._state.generation_changes == self._changes
 
     def _matches(self, data):
         if "authority_epoch" in data:
@@ -86,7 +109,7 @@ class SecureInputTurn:
         """호출자가 실행 환경의 접수 번호 집합을 잠근다. 응답보다 이벤트가 먼저 올 수 있다."""
         with self._lock:
             submission = VaultRelay.submission(self._session, self._epoch, self._cursor, receipt)
-            if (self._confirmed or not submission or not self._matches(receipt)
+            if (self._own is not None or not submission or not self._matches(receipt)
                     or not self._matches(receipt.get("ref", {})) or receipt.get("status") != "queued"
                     or submission[0] in admissions or len(admissions) >= _MAX_RECEIPTS):
                 self._invalidate()
@@ -101,14 +124,16 @@ class SecureInputTurn:
                     self._invalidate()
                     return
                 generation = ref_generation
-            if (self._admission not in (None, admission)
-                    or ref.get("admission_id", admission) != admission
-                    or (generation is not None and self._generation not in (None, generation))):
+            if ref.get("admission_id", admission) != admission or admission in self._passed:
                 self._invalidate()
                 return
-            self._admission = admission
+            if self._admission != admission:
+                self._forget()  # 후보는 다른 접수의 차례였다. 내 시작을 기다린다.
+            elif self._broken or generation not in (None, self._generation):
+                self._invalidate()
+                return
+            self._own = admission
             self._expected = generation
-            self._confirmed = True
 
     def _invalidate(self):
         self._closed = True
@@ -131,14 +156,71 @@ class SecureInputTurn:
 
     def _accept(self, params):
         kind, seq, payload = params.get("type"), params.get("seq"), params.get("payload")
-        if (not _identifier(kind) or kind in ("_disconnected", "message.complete")
-                or not self._connected() or params.get("session_id") != self._session
+        if (not _identifier(kind) or kind == "_disconnected"
+                or not self._subscribed() or params.get("session_id") != self._session
                 or params.get("replay_epoch") != self._epoch or type(seq) is not int or seq != self._seq + 1
                 or not isinstance(payload, dict) or not self._matches(params) or not self._matches(payload)):
             return False
         self._seq = seq
+        if self._own is not None and self._admission == self._own:
+            return self._follow(params)
+        return self._wait(params)
+
+    def _wait(self, params):
+        """내 차례를 기다린다. 다른 접수의 차례와 완료는 지나보내고, 누구 것인지 애매하면 닫는다."""
+        kind, payload = params["type"], params["payload"]
         generation, admission = params.get("execution_generation"), params.get("admission_id")
-        if kind not in ("message.start", "tool.start", "tool.complete"):
+        if generation is None and kind == "session.info":
+            generation = payload.get("execution_generation")  # 연결 상태도 이 값으로 바뀐다
+        if generation is not None and not self._advance(generation):
+            return False
+        if admission is None:
+            if kind in ("message.start", "message.complete", "tool.start", "tool.complete"):
+                return False
+        elif (not _identifier(admission) or payload.get("admission_id", admission) != admission
+                or (generation is None and kind != "message.complete")):
+            return False
+        elif kind == "message.start":
+            return self._start(admission, generation, payload)
+        elif admission != self._admission:
+            # 줄에서 취소됐거나 시작을 못 본 차례다. 후보가 도는 중이면 내 차례에서처럼 위반이다.
+            self._broken = True
+            self._last = generation or self._last
+            return self._pass(admission)
+        elif kind == "message.complete":
+            self._forget()
+            return self._pass(admission)
+        if self._admission is not None and not self._broken:
+            self._broken = not self._follow(params)
+        return True
+
+    def _start(self, admission, generation, payload):
+        """차례는 하나씩 돌므로 새 시작은 앞 차례의 끝이다. 영수증 뒤에는 내 접수만 따라간다."""
+        if (generation <= self._last or admission == self._admission or admission in self._passed
+                or type(payload.get("execution_generation", generation)) is not int
+                or payload.get("execution_generation", generation) != generation
+                or (self._admission is not None and not self._pass(self._admission))):
+            return False
+        self._forget()
+        self._last = generation
+        if self._own in (None, admission):
+            if self._expected not in (None, generation):
+                return False
+            self._admission = admission
+            self._generation = generation
+        return self._connected()
+
+    def _pass(self, admission):
+        self._passed.add(admission)
+        return admission != self._own and len(self._passed) < _MAX_RECEIPTS
+
+    def _follow(self, params):
+        """시작을 본 한 차례의 이벤트만 잇는다. 끝·새 시작·다른 접수·세대 변경은 모두 위반이다."""
+        kind, seq, payload = params["type"], params["seq"], params["payload"]
+        if kind in ("message.start", "message.complete") or not self._connected():
+            return False
+        generation, admission = params.get("execution_generation"), params.get("admission_id")
+        if kind not in ("tool.start", "tool.complete"):
             if kind not in ("session.info", "session.usage", "message.delta", "thinking.delta", "reasoning.available"):
                 # 모델 호출 차례 경계와 대행 작성 중은 도구 실행이 아니므로 미실행일 때만 근거를 유지한다.
                 if self._running or not (kind == "agent.step" or (
@@ -147,23 +229,15 @@ class SecureInputTurn:
                     self._probe = False
                     if self._active is not None:
                         return False
-            return self._generation is None or (
-                all(a in (None, self._admission) for a in (admission, payload.get("admission_id")))
-                and all(g is None or (type(g) is int and g == self._generation)
-                        for g in (generation, payload.get("execution_generation"))))
-        if (not _identifier(admission) or self._admission not in (None, admission)
+            return (all(a in (None, self._admission) for a in (admission, payload.get("admission_id")))
+                    and all(g is None or (type(g) is int and g == self._generation)
+                            for g in (generation, payload.get("execution_generation"))))
+        if (admission != self._admission
                 or type(generation) is not int or generation <= 0
                 or payload.get("admission_id", admission) != admission
                 or type(payload.get("execution_generation", generation)) is not int
                 or payload.get("execution_generation", generation) != generation):
             return False
-        if kind == "message.start":
-            if self._generation is not None or self._expected not in (None, generation):
-                return False
-            self._admission = admission
-            self._generation = generation
-            self._changes += int(self._initial != generation)
-            return self._connected()
         if (generation != self._generation or not _clean(params)
                 or params.get("tool_id", payload.get("tool_id")) != payload.get("tool_id")):
             return False
@@ -241,7 +315,7 @@ class SecureInputTurn:
             if not isinstance(payload, dict) or payload.get("name") not in (TOOLSET, BROWSER):
                 return
             name = payload["name"]
-            if (self._closed or not self._confirmed or self._binding is None or seq != self._active
+            if (self._closed or self._own is None or self._binding is None or seq != self._active
                     or self._running != (payload.get("tool_id"), name) or payload.get("args") != self._args):
                 failed("event")
                 return
