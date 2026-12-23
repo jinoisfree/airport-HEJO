@@ -246,8 +246,10 @@ import Testing
         #expect(DepartureRow(topic: topic, isSelected: false).rowLabel == "HJ001 테스트 PAGING, 내 응답 필요")
         // 안 읽은 답이 있어도 결정 대기가 먼저다.
         #expect(DepartureRow(topic: topic, isSelected: false, hasUnreadReply: true).rowLabel == "HJ001 테스트 PAGING, 내 응답 필요, 읽지 않음")
-        // 결정이 끝나면 서버 상태로 돌아가고, 보관된 주제는 바꾸지 않는다.
+        // 결정이 끝나면 개발이 이어지는 동안 작업 중이고, 반영되면 서버 상태로 돌아간다. 보관된 주제는 바꾸지 않는다.
         topic.devLink = link(status: .boarding)
+        #expect(DepartureRow(topic: topic, isSelected: false).rowLabel == "HJ001 테스트 BOARDING, 작업 중")
+        topic.devLink = link(stage: .landed, status: .departed)
         #expect(DepartureRow(topic: topic, isSelected: false).rowLabel == "HJ001 테스트 DEPARTED, 완료")
         topic.devLink = link(attention: .start, status: .paging)
         topic.archived = true

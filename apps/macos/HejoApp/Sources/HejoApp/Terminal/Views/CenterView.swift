@@ -26,6 +26,7 @@ struct CenterView: View {
         }
         .padding(EdgeInsets(top: 20, leading: CenterMetrics.cardPadding, bottom: CenterMetrics.cardBottomPadding, trailing: CenterMetrics.cardPadding))
         .roomBox(radius: 16)
+        .environment(\.agentPhotoClient, model.pluginClient)
     }
 
     private func header(_ project: Project) -> some View {
@@ -137,7 +138,7 @@ struct CrewFlow: Layout {
     }
 }
 
-/// 직원 카드: 작업 중이면 테두리 회전 빛, 허락·질문 대기면 호박 테두리.
+/// 직원 카드: 작업 중이면 멈춘 초록 테두리, 허락·질문 대기면 호박 테두리, 오류면 빨강 테두리.
 struct CrewCard: View {
     let member: Member
     let isLead: Bool
@@ -159,7 +160,6 @@ struct CrewCard: View {
         .background(palette.ink.opacity(0.03), in: RoundedRectangle(cornerRadius: 12))
         .overlay(
             RoundedRectangle(cornerRadius: 12).strokeBorder(border(emphasis), lineWidth: 1.5))
-        .overlay { if emphasis == .working { OrbitBorder() } }
         .help(helpText(emphasis))
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(member.displayNameOrProfile), \(RoleLabel.text(for: member.role)), \(member.status.rawValue)")
@@ -167,7 +167,7 @@ struct CrewCard: View {
 
     private func border(_ emphasis: CrewEmphasis) -> Color {
         switch emphasis {
-        case .working: return palette.ok.opacity(0.25)
+        case .working: return palette.ok
         case .waiting: return palette.accent
         case .normal: return member.status == .delayed ? TerminalPalette.error : palette.line2
         }
@@ -202,10 +202,16 @@ private struct BoardColumns<Flight: View, Subject: View, Status: View>: View {
     }
 }
 
-/// 검은 출발 안내판: DEPARTURES, ALL·ACTIVE·DONE 필터, 편명(일반 글자)·상태 8칸 글자판, BOARDING 줄 진행선, 스크롤.
+/// 검은 출발 안내판: DEPARTURES, ALL·ACTIVE·DONE 필터, 편명(일반 글자)·상태 8칸 글자판, 일하는 줄의 비행기, 스크롤.
 struct DeparturesBoard: View {
     let model: TerminalModel
+    @Environment(\.isEnabled) private var isEnabled
     @Local private var pendingDeletion: TopicDeleteConfirmation? = nil
+    @Local private var flights = WaitingFlightStore()
+    @Local private var windowVisible = false
+
+    /// 줄이 보일 수 있는 화면인가. 설정 같은 다른 화면이 덮으면 안내판은 내려가지 않고 막히기만 한다(`TerminalRootView`).
+    private var screenVisible: Bool { windowVisible && isEnabled }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -219,7 +225,23 @@ struct DeparturesBoard: View {
         .background(TerminalPalette.boardBackground, in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.white.opacity(0.06), lineWidth: 1))
         .foregroundStyle(TerminalPalette.boardText)
+        .background(WindowVisibilityReader { windowVisible = $0 })
+        .onChange(of: FlightFeed(entries: model.displayedTopics.map(flightEntry), screenVisible: screenVisible), initial: true) { _, feed in
+            flights.follow(feed.entries, screenVisible: feed.screenVisible)
+        }
         .topicDeleteAlert($pendingDeletion)
+    }
+
+    /// 비행 기억에 한 번에 넣을 값. 화면이 다시 보이면서 목록도 바뀌었을 때 둘이 따로 들어가지 않게 묶는다.
+    private struct FlightFeed: Equatable {
+        let entries: [WaitingFlightStore.Entry]
+        let screenVisible: Bool
+    }
+
+    private func flightEntry(_ topic: Topic) -> WaitingFlightStore.Entry {
+        WaitingFlightStore.Entry(
+            topic: topic, hasPending: !model.pending.items(forTopic: topic.id).isEmpty,
+            answerSeq: model.latestAnswerSeq(topicID: topic.id))
     }
 
     var header: some View {
@@ -351,11 +373,10 @@ struct DeparturesBoard: View {
                                         .frame(width: 18)
                                         .accessibilityHidden(true)
                                 }
-                                DepartureRow(
-                                    topic: topic, isSelected: bulk == nil ? topic.id == model.selectedTopicID : bulk!.isChecked(topic.id),
-                                    hasUnreadReply: model.hasUnreadReply(topic.id),
-                                    isInstagramUnread: model.isInstagramUnread(topic.id)
-                                )
+                                FlyingDepartureRow(
+                                    model: model, topic: topic, entry: flightEntry(topic),
+                                    isSelected: bulk == nil ? topic.id == model.selectedTopicID : bulk!.isChecked(topic.id),
+                                    flights: flights, screenVisible: screenVisible)
                             }
                         }
                         .buttonStyle(.hejo(.row))
@@ -390,21 +411,66 @@ struct DeparturesBoard: View {
     }
 }
 
+/// 안내판의 주제 줄: 스크롤 영역 안에 보이는지를 비행 기억에 알리고, 그 주제의 비행기·사진·상태 단어를 줄에 넘긴다.
+private struct FlyingDepartureRow: View {
+    let model: TerminalModel
+    let topic: Topic
+    let entry: WaitingFlightStore.Entry
+    let isSelected: Bool
+    let flights: WaitingFlightStore
+    let screenVisible: Bool
+    @Local private var inViewport = false
+
+    var body: some View {
+        let flight = flights.flights[topic.id]
+        DepartureRow(
+            topic: topic, isSelected: isSelected,
+            hasUnreadReply: model.hasUnreadReply(topic.id),
+            isInstagramUnread: model.isInstagramUnread(topic.id),
+            status: flight?.status ?? entry.status,
+            crew: (flight?.profiles ?? entry.profiles).map { .init(profile: $0, name: model.artifactPersonName($0)) },
+            playing: flight?.playing, visible: screenVisible && inViewport
+        )
+        .onGeometryChange(for: Bool.self) { proxy in
+            guard let viewport = proxy.bounds(of: .scrollView) else { return false }
+            return viewport.intersects(CGRect(origin: .zero, size: proxy.size))
+        } action: { shown in
+            inViewport = shown
+            flights.setInViewport(topic.id, shown)
+        }
+        // 멀리 건너뛰어 스크롤하면 위치가 바뀌었다는 알림 없이 줄이 없어진다.
+        .onAppear { flights.setInViewport(topic.id, inViewport) }
+        .onDisappear { flights.setInViewport(topic.id, false) }
+    }
+}
+
 struct DepartureRow: View {
     let topic: Topic
     let isSelected: Bool
     var hasUnreadReply = false
     var isInstagramUnread = false
+    /// 글자판에 보일 상태. 없으면 주제의 값을 그대로 쓴다.
+    var status: TopicStatus?
+    /// 맡기고 기다리는 직원. 직접 하는 일은 비어 있다.
+    var crew: [WaitingCrew.Person] = []
+    var playing: WaitingFlightPlaying?
+    var visible = true
+    @EffectiveReduceMotion private var reduceMotion
+
+    private var shownStatus: TopicStatus { status ?? topic.boardStatus }
 
     private var presentation: BoardPresentation {
-        BoardPresentation(status: topic.boardStatus, hasUnreadReply: hasUnreadReply, isInstagramUnread: isInstagramUnread)
+        BoardPresentation(status: shownStatus, hasUnreadReply: hasUnreadReply, isInstagramUnread: isInstagramUnread)
     }
 
     /// 접근성 라벨. 화면에서 ALERT 칸은 없앴지만 상태 설명(`display.alert`)은 읽어 준다.
     var rowLabel: String {
         let display = presentation
         let label = CustomerOriginText.accessibilityLabel("\(topic.flightCode) \(topic.title) \(display.kind.rawValue)", topic: topic)
-        return label + ", " + display.alert + (hasUnreadReply || isInstagramUnread ? ", 읽지 않음" : "")
+        // 결과가 온 뒤 잠깐 남은 사진은 기다리는 것이 아니다.
+        let waiting = topic.isDelegating && !crew.isEmpty
+            ? ", " + crew.map(\.name).joined(separator: ", ") + "에게 맡기고 기다리는 중" : ""
+        return label + ", " + display.alert + waiting + (hasUnreadReply || isInstagramUnread ? ", 읽지 않음" : "")
     }
 
     var body: some View {
@@ -420,12 +486,18 @@ struct DepartureRow: View {
             HStack(spacing: 6) {
                 Text(topic.title).font(.system(size: 13)).lineLimit(1)
                     .foregroundStyle(past ? Color(hex: 0x6B7280) : TerminalPalette.boardText)
+                if !crew.isEmpty {
+                    let badge = WaitingCrew.Badge(status: shownStatus, scene: playing?.scene)
+                    WaitingCrew(people: crew, badge: badge)
+                        .anchorPreference(key: WaitingCrewAnchor.self, value: .bounds) { $0 }
+                        // 답을 기다리는 비행기는 사진 바로 둘레를 돌므로 제목과 사이를 더 둔다.
+                        .padding(.leading, badge == .asking ? 7 : 0)
+                        .transition(.opacity)
+                }
                 if let origin = CustomerOriginText.badge(for: topic) { OriginBadge(text: origin, onBoard: true) }
             }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.3), value: crew)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-            .overlay(alignment: .bottom) {
-                if display.kind == .boarding { RunLine().padding(.bottom, 4) }
-            }
         } status: {
             BoardStatusTiles(presentation: display)
         }
@@ -435,6 +507,14 @@ struct DepartureRow: View {
             if isSelected {
                 UnevenRoundedRectangle(bottomTrailingRadius: 2, topTrailingRadius: 2)
                     .fill(TerminalPalette.boardAmber).frame(width: 3).padding(.vertical, 10).offset(x: -12)
+            }
+        }
+        .overlayPreferenceValue(WaitingCrewAnchor.self) { crewBounds in
+            if let playing {
+                GeometryReader { proxy in
+                    WaitingFlightLayer(playing: playing, anchorX: crewBounds.map { proxy[$0].midX }, visible: visible)
+                }
+                .allowsHitTesting(false)
             }
         }
         .contentShape(Rectangle())

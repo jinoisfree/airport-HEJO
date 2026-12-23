@@ -116,9 +116,10 @@ import Testing
                 await h.model.perform(.toggleAllTopicsChecked)
                 #expect(h.model.topicBulk?.checked.isEmpty == false)
             }
-            let atMinimum = ViewProbe.reportedSize(of: CenterView(model: h.model), proposedWidth: Self.minimum)
+            let center = CenterView(model: h.model).environment(\.agentPhotoStore, AgentPhotoStore(keys: NoPhotoKeys()))
+            let atMinimum = ViewProbe.reportedSize(of: center, proposedWidth: Self.minimum)
             #expect(atMinimum.width <= Self.minimum, "\(name): 최소 너비 \(Self.minimum)에서 \(atMinimum.width)로 넘친다")
-            let below = ViewProbe.reportedSize(of: CenterView(model: h.model), proposedWidth: Self.minimum - 24)
+            let below = ViewProbe.reportedSize(of: center, proposedWidth: Self.minimum - 24)
             #expect(below.width > Self.minimum - 24, "\(name): 최소보다 좁은데도 넘치지 않는다(최소가 너무 크다)")
             #expect(below.width == Self.minimum, "\(name): 줄일 수 없는 너비가 \(below.width) ≠ 최소 \(Self.minimum)")
         }
@@ -130,8 +131,8 @@ import Testing
         #expect(height <= 44 && height >= 38, "버튼 높이 \(height)")
     }
 
-    // REQ-HV11-05: 출발 안내판에 받는 직원 열(열 머리 'CREW'와 줄마다의 동그란 아바타)이 없고, 그 폭 상수도 없다.
-    // 줄은 FLIGHT·주제·STATUS 세 칸이며 주제 열이 남는 폭을 다 쓴다.
+    // REQ-HV11-05: 출발 안내판에 늘 보이는 직원 열(열 머리 'CREW'와 줄마다의 동그란 아바타)이 없고, 그 폭 상수도 없다.
+    // 줄은 FLIGHT·주제·STATUS 세 칸이며 주제 열이 남는 폭을 다 쓴다. 맡기고 기다리는 줄의 직원 사진은 주제 열 안에 들어가 폭을 늘리지 않는다.
     @Test func departuresBoardHasNoCrewColumn() throws {
         let view = try SourceFiles.terminalView("CenterView.swift")
         #expect(!view.contains("columnLabel(\"CREW\")"))
@@ -147,6 +148,11 @@ import Testing
         let topic = try JSONDecoder().decode(Topic.self, from: Data(Fixture.topic("topic_a", title: "짧은 제목", no: 1).utf8))
         let row = ViewProbe.reportedSize(of: DepartureRow(topic: topic, isSelected: false), proposedWidth: wide, height: 40)
         #expect(row.width == wide, "줄 너비 \(row.width)")
+        let crew = ["mira", "nova", "atlas", "juno"].map { WaitingCrew.Person(profile: $0, name: $0) }
+        for width in [CenterMetrics.boardRowMinimum, wide] {
+            let waiting = DepartureRow(topic: topic, isSelected: false, status: .boarding, crew: crew)
+            #expect(ViewProbe.reportedSize(of: waiting, proposedWidth: width, height: 40).width == width)
+        }
         #expect(CenterMetrics.boardRowMinimum == CenterMetrics.flightColumn + CenterMetrics.topicColumnMinimum
             + CenterMetrics.statusColumn + CenterMetrics.columnSpacing * 2 + CenterMetrics.boardRowPadding * 2)
     }
