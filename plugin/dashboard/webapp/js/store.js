@@ -85,7 +85,7 @@ export function applyEvent(state, event) {
   const { type, data } = event;
   switch (type) {
     case 'message.created':
-      return applyMessageEvent(isKnown(state, data.message) ? state : markDelivered(state, data.message), event);
+      return applyMessageEvent(settleSend(state, data), event);
     case 'message.delta':
     case 'message.activity':
     case 'message.completed':
@@ -108,7 +108,7 @@ function applyMessageEvent(state, { type, data }) {
   const chat = state.chat;
   if (chat.topicId === null || data.topic_id !== chat.topicId) return state;
   let next = chat;
-  if (type === 'message.created') next = addCreated(chat, data.message);
+  if (type === 'message.created') next = applyMoved(addCreated(chat, data.message), data.moved);
   else if (type === 'message.delta') next = addDelta(chat, data);
   else if (type === 'message.activity') next = addActivity(chat, data);
   else if (type === 'message.completed') next = putMessage(dropStream(chat, data.message.id), data.message);
@@ -129,19 +129,45 @@ function dropStream(chat, id) {
 
 const bySeq = (a, b) => a.seq - b.seq;
 
+/** 같은 글의 seq는 커지기만 한다(계약 6절 moved). 늦게 온 옛 값은 자리를 되돌리지 못한다. */
+function withSeq(message, seq) {
+  return seq > message.seq ? { ...message, seq } : message;
+}
+
+/**
+ * 가진 글의 맨 끝에서 번호를 건너뛰어 붙은 글과 그 뒤의 글에는 afterGap을 달아 둔다. hasGap이 보고, 페이지가 이어지면 지운다.
+ * 답이 옮겨져 중간에 빈 번호에는 달지 않는다.
+ */
 function putMessage(chat, message) {
   const index = chat.items.findIndex((item) => item.id === message.id);
-  if (index >= 0) return { ...chat, items: chat.items.with(index, message) };
+  const known = chat.items[index];
+  if (known && message.seq <= known.seq) {
+    const kept = withSeq(message, known.seq);
+    return { ...chat, items: chat.items.with(index, known.afterGap ? { ...kept, afterGap: true } : kept) };
+  }
   // 아직 읽지 않은 이전 쪽의 메시지를 끼우면 그 사이가 빈 채로 보인다. 이전 페이지를 읽을 때 온다.
-  if (chat.before && chat.items.length && message.seq < chat.items[0].seq) return chat;
-  const last = chat.items.at(-1)?.seq ?? 0;
-  const next = { ...chat, items: [...chat.items, message].sort(bySeq) };
-  return !chat.loading && message.seq > last + 1 ? askRefresh(next) : next;
+  if (!known && chat.before && chat.items.length && message.seq < chat.items[0].seq) return chat;
+  const last = chat.items.at(-1);
+  const skipped = message.seq > (last?.seq ?? 0) + 1;
+  const placed = last && (skipped || last.afterGap) ? { ...message, afterGap: true } : message;
+  const next = { ...chat, items: [...chat.items.filter((item) => item !== known), placed].sort(bySeq) };
+  return !chat.loading && skipped ? askRefresh(next) : next;
 }
 
 /** 재생된 생성 이벤트가 이미 가진(끝났을 수 있는) 메시지를 처음으로 되돌리지 않게 한다. */
 function addCreated(chat, message) {
-  return chat.items.some((item) => item.id === message.id) ? chat : putMessage(chat, message);
+  const known = chat.items.find((item) => item.id === message.id);
+  if (!known) return putMessage(chat, message);
+  return message.seq > known.seq ? putMessage(chat, withSeq(known, message.seq)) : chat;
+}
+
+/** 끼워 넣은 글 아래로 옮겨진 답들. 가지지 않은 답은 읽지 않은 이전 쪽에서 맨 아래로 온 것이므로 다시 읽는다. */
+function applyMoved(chat, moved = []) {
+  return moved.reduce((next, { message_id: id, seq }) => {
+    const known = next.items.find((item) => item.id === id);
+    if (!known) return next.loading ? next : askRefresh(next);
+    return seq > known.seq ? putMessage(next, withSeq(known, seq)) : next;
+  }, chat);
 }
 
 function addDelta(chat, { message_id: id, index, text }) {
@@ -203,13 +229,29 @@ function addActivity(chat, { message_id: id, activity }) {
   return { ...chat, items: chat.items.with(at, { ...message, activities: next }) };
 }
 
-/** 같은 글로 보이는 대기 하나를 '전달 확인 중'으로 둔다. 지우는 것은 outbox가 서버 응답으로만 한다. */
+/**
+ * 새 글 이벤트에 맞는 대기를 '전달 확인 중'으로 둔다. client_message_id가 있으면 그 대기만 맞고,
+ * 페이지를 먼저 읽어 본문만으로 다른 대기를 골랐었다면 되돌린다. 값이 없으면(옛 서버) 본문으로 고른다.
+ */
+function settleSend(state, { message, client_message_id: clientId }) {
+  if (!clientId) return isKnown(state, message) ? state : markDelivered(state, message);
+  if (!state.sends.some((send) => (send.id === clientId) !== (send.messageId === message.id))) return state;
+  return { ...state, sends: state.sends.map((send) => {
+    if (send.id === clientId) return { ...send, maybeDelivered: true, messageId: message.id };
+    return send.messageId === message.id ? { ...send, maybeDelivered: false, messageId: null } : send;
+  }) };
+}
+
+/**
+ * 같은 글로 보이는 대기 하나를 '전달 확인 중'으로 둔다. 지우는 것은 outbox가 서버 응답으로만 한다.
+ * 어느 글로 확인했는지 messageId에 남겨 한 글이 대기 둘을 바꾸지 않게 한다.
+ */
 function markDelivered(state, message, writtenAt = Infinity) {
-  if (message.author_kind !== 'user') return state;
+  if (message.author_kind !== 'user' || state.sends.some((send) => send.messageId === message.id)) return state;
   const index = state.sends.findIndex((send) => !send.maybeDelivered && send.topicId === message.topic_id
     && send.text.trim() === message.text.trim() && writtenAt >= send.createdAt);
   if (index < 0) return state;
-  return { ...state, sends: state.sends.with(index, { ...state.sends[index], maybeDelivered: true }) };
+  return { ...state, sends: state.sends.with(index, { ...state.sends[index], maybeDelivered: true, messageId: message.id }) };
 }
 
 function applyPendingEvent(state, { type, data }) {
@@ -250,12 +292,26 @@ function applyAgentStatus(state, { project_id: projectId, profile, status }) {
 
 // ---- 페이지 ----
 
-/** 최신 페이지와 가진 대화 사이에 빠진 메시지가 있을 수 있는가. */
+/**
+ * 최신 페이지와 가진 대화 사이에 빠진 메시지가 있을 수 있는가.
+ * 옮겨진 답이 비운 번호가 있어 가진 글끼리의 번호는 견주지 않는다. 빠짐없이 받은 마지막 글(afterGap이 없는 끝)에 페이지가 닿는지만 본다.
+ * 그 바로 뒤 번호가 비었으면 빠진 글과 구분할 수 없어 true이고, session이 이전 페이지를 이어 읽으면 풀린다.
+ */
 export function hasGap(items, page) {
   if (!page.items.length || !page.page.before) return false;
-  const first = page.items[0].seq;
-  const older = items.filter((item) => item.seq < first).at(-1);
-  return older !== undefined && older.seq < first - 1;
+  const held = items.findLast((item) => !item.afterGap) ?? items[0];
+  return held !== undefined && held.seq < page.items[0].seq - 1;
+}
+
+/** 페이지 끝에 번호가 이어지는 글까지는 빠진 것이 없으므로 afterGap을 지운다. */
+function joinPage(items, page) {
+  let end = page.items.at(-1)?.seq ?? 0;
+  return items.map((item) => {
+    if (!item.afterGap || item.seq > end + 1) return item;
+    end = Math.max(end, item.seq);
+    const { afterGap: _, ...rest } = item;
+    return rest;
+  });
 }
 
 /**
@@ -270,13 +326,17 @@ export function mergeMessagePage(state, topicId, page, mode) {
   if (chat.topicId !== topicId) return state;
   const known = new Map(chat.items.map((item) => [item.id, item]));
   const streams = { ...streamsOf(chat) };
-  const incoming = page.items.map((message) => mergeMessage(known.get(message.id), message, streams));
+  // 이어 읽는 사이 답이 옮겨지면 한 글이 두 번 들어 있을 수 있어 id로 한 번만 둔다.
+  const incoming = new Map();
+  for (const message of page.items) {
+    const local = incoming.get(message.id) || known.get(message.id);
+    incoming.set(message.id, withSeq(mergeMessage(local, message, streams), Math.max(message.seq, local?.seq ?? 0)));
+  }
 
   // 빈틈이 남은 채로 합치면 빠진 구간이 보이지 않으므로 최신 페이지로 바꾼다.
   const replace = mode === 'replace' || (mode === 'latest' && hasGap(chat.items, page));
-  const ids = new Set(incoming.map((item) => item.id));
-  const kept = replace ? [] : chat.items.filter((item) => !ids.has(item.id));
-  const items = [...kept, ...incoming].sort(bySeq);
+  const kept = replace ? [] : chat.items.filter((item) => !incoming.has(item.id));
+  const items = joinPage([...kept, ...incoming.values()].sort(bySeq), page);
 
   let before = page.page.before;
   if (!replace && mode === 'latest' && page.items.length && kept.some((item) => item.seq < page.items[0].seq)) before = chat.before;

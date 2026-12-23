@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { initialState } from '../../dashboard/webapp/js/contract.js';
-import { applyEvent, clearPrivate, createStore, mergeMessagePage, waitingCount } from '../../dashboard/webapp/js/store.js';
+import { applyEvent, clearPrivate, createStore, hasGap, mergeMessagePage, waitingCount } from '../../dashboard/webapp/js/store.js';
 
 const T = 'topic_example_1';
 
@@ -153,6 +153,110 @@ test('페이지에서는 보내기 전에 쓴 같은 글을 전달로 보지 않
   const state = { ...open(), sends: [send('a', '네')] };
   assert.deepEqual(flags(mergeMessagePage(state, T, page([mine(1, '네', { created_at: '2026-01-01T00:00:00Z' })]), 'latest')), [false]);
   assert.deepEqual(flags(mergeMessagePage(state, T, page([mine(1, '네', { created_at: '2026-01-01T00:10:01Z' })]), 'latest')), [true]);
+});
+
+const move = (seq, to) => ({ message_id: `msg_${seq}`, seq: to });
+const steered = (item, moved, clientId) => ({
+  type: 'message.created',
+  data: { topic_id: item.topic_id, message: item, deliveries: [], ...(moved && { moved }), ...(clientId && { client_message_id: clientId }) },
+});
+const ids = (state) => state.chat.items.map((item) => item.id);
+/** 다시 읽기를 요구한 횟수 */
+const asks = (state) => state.chat.refresh ?? 0;
+/** 첫 글과 진행 중인 답 msg_2 */
+const answering = () => apply(open([mine(1, '첫 글')]), created(streaming(2)), delta(2, 0, '가'));
+
+test('끼워 넣을 때마다 진행 중인 답이 새 글 아래로 가고, 조각과 활동은 계속 붙는다', () => {
+  let state = apply(answering(), steered(mine(3, '둘째'), [move(2, 4)]), delta(2, 1, '나'));
+  assert.deepEqual([ids(state), seqs(state), textOf(state, 4)], [['msg_1', 'msg_3', 'msg_2'], [1, 3, 4], '가나']);
+  state = apply(state, steered(mine(5, '셋째'), [move(2, 6)]), delta(2, 2, '다'), activity(2, 'act_1', 'running'));
+  assert.deepEqual([ids(state), seqs(state), textOf(state, 6)], [['msg_1', 'msg_3', 'msg_5', 'msg_2'], [1, 3, 5, 6], '가나다']);
+  assert.equal(state.chat.items[3].activities.length, 1);
+
+  const reread = page([mine(1, '첫 글'), mine(3, '둘째'), mine(5, '셋째'), streaming(6, '가나다', { id: 'msg_2' })]);
+  assert.deepEqual(ids(mergeMessagePage(state, T, reread, 'latest')), ids(state));
+  state = apply(state, completed(message(6, { id: 'msg_2', text: '끝' })), created(message(7)));
+  assert.deepEqual([seqs(state), textOf(state, 6)], [[1, 3, 5, 6, 7], '끝']);
+  assert.equal(asks(state), 0);
+});
+
+test('여러 답이 옮겨져도 서로의 앞뒤를 지키고, 기다리던 글은 그대로다', () => {
+  const state = apply(open([mine(1, '첫 글'), streaming(2), streaming(3), mine(4, '대기')]), steered(mine(5, '끼움'), [move(2, 6), move(3, 7)]));
+  assert.deepEqual([ids(state), asks(state)], [['msg_1', 'msg_4', 'msg_5', 'msg_2', 'msg_3'], 0]);
+});
+
+test('늦게 온 작은 seq는 자리를 되돌리지 않고 본문과 상태만 바꾼다', () => {
+  const moved = apply(answering(), steered(mine(3, '둘째'), [move(2, 4)]), steered(mine(5, '셋째'), [move(2, 6)]));
+  const order = ['msg_1', 'msg_3', 'msg_5', 'msg_2'];
+  assert.equal(apply(moved, steered(mine(3, '둘째'), [move(2, 4)]), created(streaming(2))), moved);
+
+  const stale = page([mine(1, '첫 글'), streaming(2, '가나')]);
+  for (const mode of ['latest', 'older']) {
+    const state = mergeMessagePage(moved, T, stale, mode);
+    assert.deepEqual([ids(state), textOf(state, 6)], [order, '가나'], mode);
+  }
+  let state = apply(moved, completed(message(4, { id: 'msg_2', text: '끝' })));
+  assert.deepEqual([ids(state), textOf(state, 6), state.chat.items[3].state], [order, '끝', 'completed']);
+  // 끝난 답에 늦게 온 진행 중 페이지: 본문은 그대로, 더 큰 번호만 받는다.
+  state = mergeMessagePage(state, T, page([streaming(8, '가', { id: 'msg_2' })]), 'latest');
+  assert.deepEqual([ids(state), textOf(state, 8)], [order, '끝']);
+});
+
+test('글의 이벤트가 이미 읽은 페이지보다 늦게 와도 이동은 반영한다', () => {
+  const state = apply(answering(), created(mine(3, '둘째')), steered(mine(3, '둘째'), [move(2, 4)]));
+  assert.deepEqual([ids(state), asks(state)], [['msg_1', 'msg_3', 'msg_2'], 0]);
+});
+
+test('가지지 않은 답이 옮겨지면 한 번 다시 읽고, 두 쪽에 걸쳐 온 답도 한 번만 둔다', () => {
+  let state = apply(open([message(5), message(6)], 'cursor_5'), steered(mine(7, '끼움'), [move(2, 8)]));
+  assert.deepEqual([seqs(state), state.chat.refresh], [[5, 6, 7], 1]);
+  state = mergeMessagePage(state, T, page([streaming(2), message(6), mine(7, '끼움'), streaming(8, '가', { id: 'msg_2' })], 'cursor_6'), 'latest');
+  assert.deepEqual([ids(state), seqs(state)], [['msg_5', 'msg_6', 'msg_7', 'msg_2'], [5, 6, 7, 8]]);
+});
+
+test('옮겨진 답이 비운 번호는 빠진 글로 보지 않는다', () => {
+  let state = open([message(1), message(2), streaming(3), message(4)], 'cursor_1');
+  state = apply(state, steered(mine(5, '끼움'), [move(3, 6)]));
+  const latest = page([message(4), mine(5, '끼움'), streaming(6, '', { id: 'msg_3' })], 'cursor_4');
+  assert.equal(hasGap(state.chat.items, latest), false);
+  state = mergeMessagePage(state, T, latest, 'latest');
+  assert.deepEqual([seqs(state), state.chat.before, asks(state)], [[1, 2, 4, 5, 6], 'cursor_1', 0]);
+});
+
+test('빈 번호가 있어도 진짜로 놓친 글은 알아챈다', () => {
+  const held = apply(answering(), steered(mine(3, '둘째'), [move(2, 4)]));
+  // 5~7을 놓치고 8과 그 뒤의 이동이 왔다. 이미 가진 8이 페이지 맨 앞이어도 사이는 비어 있다.
+  let state = apply(held, steered(mine(8, '넷째'), [move(2, 9)]));
+  assert.equal(state.chat.refresh, 1);
+  const latest = page([mine(8, '넷째'), streaming(9, '', { id: 'msg_2' })], 'cursor_8');
+  assert.equal(hasGap(state.chat.items, latest), true);
+  const filled = page([mine(3, '둘째'), message(5), message(6), message(7), ...latest.items], 'cursor_3');
+  assert.equal(hasGap(state.chat.items, filled), false);
+  state = mergeMessagePage(state, T, filled, 'latest');
+  assert.deepEqual(seqs(state), [1, 3, 5, 6, 7, 8, 9]);
+  // 메운 뒤에는 다시 빈틈으로 보지 않는다.
+  assert.equal(hasGap(state.chat.items, latest), false);
+  // 이동 알림을 놓치고 끝난 답만 받은 때도 다시 읽는다.
+  assert.equal(apply(answering(), completed(message(4, { id: 'msg_2' }))).chat.refresh, 1);
+});
+
+test('client_message_id가 있으면 그 대기만 확인 중이 된다', () => {
+  const state = { ...open(), sends: [send('a', '네', { state: 'failed' }), send('b', '네')] };
+  assert.deepEqual(flags(apply(state, steered(mine(1, '네'), null, 'b'))), [false, true]);
+  // 다른 화면이 보낸 같은 글
+  assert.deepEqual(flags(apply(state, steered(mine(1, '네'), null, 'other'))), [false, false]);
+  assert.deepEqual(flags(apply(state, steered(mine(1, '네')))), [true, false]);
+});
+
+test('페이지와 이벤트가 어느 순서로 와도 한 글은 제 대기 하나만 바꾼다', () => {
+  const state = { ...open(), sends: [send('a', '네', { state: 'failed' }), send('b', '네')] };
+  const event = steered(mine(1, '네'), null, 'b');
+  const read = (from) => mergeMessagePage(from, T, page([mine(1, '네')]), 'latest');
+  assert.deepEqual(flags(read(state)), [true, false]);
+  assert.deepEqual(flags(apply(read(state), event)), [false, true]);
+  // 열지 않은 주제는 이벤트가 먼저 대기를 바꾸고, 열 때 읽은 페이지가 같은 글을 다시 본다.
+  const elsewhere = { ...state, chat: { ...state.chat, topicId: 'topic_other' } };
+  assert.deepEqual(flags(read({ ...apply(elsewhere, event), chat: state.chat })), [false, true]);
 });
 
 const topic = (no, extra = {}) => ({
