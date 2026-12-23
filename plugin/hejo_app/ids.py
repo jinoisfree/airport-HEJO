@@ -17,6 +17,7 @@ PREFIXES = {
     "delegation": "dlg_",
     "artifact": "art_",
     "artifact_collection": "acol_",
+    "agent_grant": "agr_",
 }
 
 
