@@ -61,8 +61,8 @@ def finished_turns(snapshot: dict[str, Any]) -> list[Finished]:
     for row in messages if isinstance(messages, list) else []:
         meta = row.get("display_metadata") if isinstance(row, dict) else None
         meta = meta if isinstance(meta, dict) else {}
-        if not isinstance(row, dict) or meta.get("model_only"):  # 압축이 만든 사본이다. 원래 행이 따로 있다
-            continue
+        if not isinstance(row, dict) or meta.get("model_only") or row.get("role") == "assistant" and row.get("_compressed_summary"):
+            continue  # 압축이 만든 사본과 요약이다. 답이 아니다
         kind, key = row.get("display_kind"), row.get("message_id")
         if row.get("role") == "user" and isinstance(key, str) and key:  # 번호가 없으면 도는 차례에 끼워 넣은 글이다
             delivery = hejo_delivery(meta.get("submission_id"))
@@ -158,7 +158,7 @@ class Submission:
 
 @dataclass(eq=False)
 class _Open:
-    """넘긴 차례. 끊긴 채 시간이 지나 오류로 닫은 뒤에도 끝을 확인할 때까지 남아 같은 답을 또 넘기지 않게 한다."""
+    """넘긴 차례."""
 
     admission: str
     input_id: Any
@@ -196,8 +196,7 @@ class AutoTurns:
         if kind == "_disconnected":
             s.held = [] if s.held is None else s.held
             if s.open is not None:
-                asyncio.get_running_loop().call_later(  # 그때까지 같은 끊김이 이어지고 있을 때만 닫는다
-                    RECOVERY_SECONDS, lambda turn=s.open, held=s.held: turn.buffer.end(error=LOST) if s.held is held else None)
+                asyncio.get_running_loop().call_later(RECOVERY_SECONDS, self._expire, s, s.held)
         elif kind == "_recovered":
             self._sync(s, params["payload"])
         else:
@@ -259,6 +258,12 @@ class AutoTurns:
         except Exception as exc:  # noqa: BLE001 - 받는 쪽의 결함이 연결과 다른 턴을 막지 않게 한다
             log.warning("자동 차례를 넘기지 못했습니다(%s).", type(exc).__name__)
         return buffer
+
+    def _expire(self, s: Session, held: list[tuple]) -> None:
+        """같은 끊김이 아직 이어지면 열린 차례를 닫고 못 본 차례로 되돌린다. 다시 붙으면 그 답이 새 차례로 온다."""
+        if s.held is held and s.open is not None:
+            s.past.discard(s.open.admission)
+            self._lost(s)
 
     def _lost(self, s: Session) -> None:
         turn, s.open = s.open, None

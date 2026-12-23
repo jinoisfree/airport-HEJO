@@ -247,14 +247,15 @@ class GatewayRunner:
                 refs.append(ref)
         return refs, images
 
-    async def _submit(self, profile: str, stored: str, session_id: str, own: Submission, text: str,
+    async def _submit(self, profile: str, stored: str, state: SessionState, own: Submission, text: str,
                       attachments: tuple[RunnerAttachment, ...]) -> Any:
-        """접수를 낸다. 연결 스레드에서 돌므로 내 접수를 그 뒤 이벤트보다 먼저 등록한다."""
-        self._turns.session(profile, stored).issued[own.delivery] = own
+        """접수를 낸다."""
+        session_id = state.effective_id
         refs, images = await self._upload(profile, session_id, attachments) if attachments else ([], [])
         params: dict[str, Any] = {"session_id": session_id, "text": "\n".join([*refs, text]) if refs else text, "submission_id": own.delivery}
         if images:
             params["attachments"] = images
+        state.missed = None  # 접수 전에 받은 스냅숏에는 이 질문이 없다
         receipt = await self.pool.rpc(profile, "prompt.submit", params)
         own.admission = receipt.get("admission_id") if isinstance(receipt, dict) else None
         if own.stop and own.admission:
@@ -299,6 +300,7 @@ class GatewayRunner:
         async def join() -> tuple[SessionState, dict[str, Any] | None]:
             """듣기 시작한다. 보안 입력도 같은 순간부터 관측한다: 연결 스레드에서 이어서 만들어 그 사이 이벤트가 끼어들지 못한다."""
             nonlocal secure_turn
+            self._turns.session(profile, stored).issued[own.delivery] = own  # 접수 전에 누른 중지도 알게 한다
             state, snapshot = await self.pool.subscribe(profile, stored, sink)
             if listener is not None and isinstance(state, SessionState) and not disconnected.is_set():
                 from .head.secure_input_relay import SecureInputTurn
@@ -331,7 +333,7 @@ class GatewayRunner:
                 search = SearchEvidence(request, state)
             unmeasured = True
             try:
-                receipt = await self.pool.wait(self._submit(profile, stored, state.effective_id, own, text, request.attachments))
+                receipt = await self.pool.wait(self._submit(profile, stored, state, own, text, request.attachments))
             except HermesError:
                 unmeasured = False
                 raise

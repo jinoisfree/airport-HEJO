@@ -142,9 +142,10 @@ async def test_only_turns_that_ended_after_the_last_finished_delivery_are_filled
         assert (await texts(env, tid))[1:] == (["놓친 답"] if shown else [])
 
 
+@pytest.mark.parametrize("restarted", [False, True])
 @async_test
-async def test_a_question_that_failed_during_the_outage_does_not_hide_an_earlier_missed_answer(world):
-    """끊긴 사이 자동 차례가 끝났고, 그 뒤 보낸 질문은 연결 오류로 실패했다. 다시 이으면 놓친 답이 뜬다."""
+async def test_a_question_that_failed_during_the_outage_does_not_hide_an_earlier_missed_answer(world, restarted):
+    """끊긴 사이 자동 차례가 끝났고, 그 뒤 보낸 질문은 연결 오류로 실패했다. 다시 이으면(그 전에 다시 시작됐어도) 놓친 답이 뜬다."""
     async with world.run() as env:
         tid, _, sid = await answered(env)
         world.clock.advance(100)
@@ -152,8 +153,13 @@ async def test_a_question_that_failed_during_the_outage_does_not_hide_an_earlier
         env.fake.script("mira", Raise(HermesUnavailable("끊김")))
         await send(env, tid, "둘째", ["mira"])
         await env.idle()
-        await fill(env, sid, ("놓친 답", missed))
-        assert (await texts(env, tid))[-1] == "놓친 답"
+        if not restarted:
+            await fill(env, sid, ("놓친 답", missed))
+            assert (await texts(env, tid))[-1] == "놓친 답"
+    for _ in range(2):
+        async with world.run() as env:
+            await fill(env, sid, ("놓친 답", missed))
+            assert await texts(env, tid) == ["첫 답", "", "놓친 답"]
 
 
 @async_test

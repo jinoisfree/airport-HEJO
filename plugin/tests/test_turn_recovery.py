@@ -13,6 +13,7 @@ import pytest
 
 from fake_gateway import Approve, Complete, Delta, Hold, Tool
 from harness import async_test, wait_for as until
+from hejo_app import auto_turns
 from hejo_app.adapter import GatewayRunner
 from hejo_app.auto_turns import finished_turns
 from hejo_app.constants import FOLLOW_UP_WATCH_HOURS
@@ -283,6 +284,30 @@ async def test_open_turn_that_ended_while_away_closes_with_its_own_end(fake_gate
     assert s.handed == [(None, False, *expected), (None, False, "complete", "다음 답")]
 
 
+@pytest.mark.parametrize("ending", ["ended", "running", "replayed"])
+@async_test
+async def test_answer_still_arrives_after_a_gap_so_long_that_the_turn_was_closed(fake_gateway, gateway_pool, monkeypatch, ending):
+    """오래 끊겨 오류로 닫은 차례라도 다시 붙으면 진짜 답이 새 차례로 한 번 온다."""
+    monkeypatch.setattr(auto_turns, "RECOVERY_SECONDS", 0.05)
+    s = await Scene.open(fake_gateway, gateway_pool)
+    gate = s.gate()
+    await s.auto(Delta("쓰다 "), Hold(gate), Complete("전체 답"))
+    await until(lambda: s.listener.events and len(s.listener.events[0]) == 2)
+
+    async def away():
+        await s.listener.finished(1)
+        if ending != "running":
+            gate.set()
+            await s.idle()
+
+    await s.gap(away(), lost=ending != "replayed")
+    gate.set()
+    await s.listener.finished(2)
+    await s.gap()
+    await s.settle()
+    assert s.handed == [(None, False, "error", ""), (None, False, "complete", "전체 답")]
+
+
 @async_test
 async def test_open_turn_and_the_next_one_that_both_ended_while_away_keep_their_own_answers(fake_gateway, gateway_pool):
     s = await Scene.open(fake_gateway, gateway_pool)
@@ -535,6 +560,56 @@ async def test_interrupt_before_the_receipt_cancels_the_question(fake_gateway, g
     assert [status for _, _, status, _ in s.handed] == (["interrupted"] if behind else [])
 
 
+@async_test
+async def test_interrupt_before_the_question_is_sent_cancels_it(fake_gateway, gateway_pool, monkeypatch):
+    """세션을 준비하는 중에 중단했다. 접수되자마자 취소한다."""
+    s = await Scene.open(fake_gateway, gateway_pool)
+    waiting, release, original = asyncio.Event(), threading.Event(), gateway_pool.subscribe
+    loop = asyncio.get_running_loop()
+    fake_gateway.script("mira", Delta("시작"), Hold(s.gate()), Complete("끝까지 감"))
+
+    async def subscribe(*args):
+        result = await original(*args)
+        loop.call_soon_threadsafe(waiting.set)
+        await asyncio.to_thread(release.wait, 5)
+        return result
+
+    monkeypatch.setattr(gateway_pool, "subscribe", subscribe)
+    async with asyncio.timeout(10):
+        turn = asyncio.create_task(collect(s.runner, s.ref, "dlv_1"))
+        await waiting.wait()
+        await asyncio.to_thread(s.runner.interrupt, s.ref)
+        release.set()
+        events = await turn
+    assert events[-1]["status"] == "interrupted" and len(fake_gateway.calls_of("prompt.cancel")) == 1
+
+
+@async_test
+async def test_snapshot_from_before_the_question_does_not_end_it(fake_gateway, gateway_pool, monkeypatch):
+    """질문을 내기 직전에 끊겼고 다른 호출이 먼저 다시 이었다. 그때의 기록에 이 질문이 없다고 오류로 닫지 않는다."""
+    s = await Scene.open(fake_gateway, gateway_pool)
+    gate, original = s.gate(), s.runner._submit  # noqa: SLF001
+    fake_gateway.script("mira", Delta("쓰는 "), Hold(gate), Complete("내 답"))
+
+    async def submit(profile, stored, state, *args):
+        s.session.epoch, s.session.ring = "restarted", []
+        await asyncio.to_thread(fake_gateway.drop_all)
+        while state.subscribed:
+            await asyncio.sleep(0.01)
+        await gateway_pool.ensure_session(profile, stored)
+        assert state.missed is not None
+        return await original(profile, stored, state, *args)
+
+    monkeypatch.setattr(s.runner, "_submit", submit)
+    async with asyncio.timeout(10):
+        turn = asyncio.create_task(collect(s.runner, s.ref, "dlv_1"))
+        await s.running()
+        await asyncio.sleep(0.8)  # 다시 잇기 전 대기(0.5초)가 지난 뒤에 끝낸다
+        gate.set()
+        events = await turn
+    assert (events[-1]["status"], events[-1]["text"]) == ("complete", "내 답")
+
+
 # -- 보안 입력·금고가 보는 이벤트 -----------------------------------------------------------------------------------------
 @async_test
 async def test_secure_input_watches_from_the_moment_the_turn_starts_listening(fake_gateway, gateway_pool, monkeypatch):
@@ -605,6 +680,7 @@ def test_finished_turns_read_owner_answer_and_end():
         reply("쓰다 만 글", 2.5, None), user(key=None), reply("답 1", 3),  # 다른 화면에서 끼워 넣은 글과 고쳐 쓴 글은 같은 차례다
         user("req-1", "process_complete"), reply("알림 답", 4.0),
         user("dlv_1", display_metadata={"submission_id": "dlv_1", "model_only": True}),  # 압축이 만든 사본
+        reply("[CONTEXT COMPACTION] 요약", 4.5, None, _compressed_summary=True),  # 압축이 만든 요약
         user(), reply("남의 답", 5.0),
         user(kind="process_complete"), reply("", 6.0, "interrupted", display_kind="hidden"),
         user(kind="process_complete"), reply("실패 알림", 7.0, display_kind="failed_turn"),

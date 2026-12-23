@@ -592,12 +592,10 @@ class Engine:
     def _worth_filling(self, topic_session: str, ended: str) -> bool:
         """`ended`에 끝난 차례가 아직 보이지 않은 최근 답인가(계약 6절 **놓친 답 채우기**). 시각은 모두 초 단위다.
 
-        기준은 이 프로세스가 시작하기 전에 그 세션에서 마지막으로 끝난 전달이다. 재시작이 닫은 전달은 끝을 보지 못했으므로 시작한
-        시각으로 세고, Hermes에 가지 않은 질문(`started_at` 없음)은 세지 않는다. 시작한 뒤의 중복은 연결 계층이 막으므로 세지 않는다:
-        세면 끊긴 사이 실패한 질문이나 같은 초에 채운 답이 놓친 답을 가린다."""
-        shown = self.store.scalar(
-            f"SELECT MAX(CASE WHEN {_CLOSED_BY_RESTART} THEN started_at ELSE finished_at END) FROM deliveries "
-            "WHERE topic_session = ? AND state IN ('done','failed') AND finished_ord <= ?", (topic_session, self._start_ord)) or ""
+        기준은 이 프로세스가 시작하기 전에 그 세션에서 마지막으로 완료된 전달이다. 실패하거나 재시작이 닫은 전달은 그때까지의 답을
+        보았다는 증거가 아니므로 세지 않는다. 시작한 뒤의 중복은 연결 계층이 막는다."""
+        shown = self.store.scalar("SELECT MAX(finished_at) FROM deliveries WHERE topic_session = ? AND state = 'done' AND finished_ord <= ?",
+                                  (topic_session, self._start_ord)) or ""
         oldest = format_ts(self.store.clock.now() - timedelta(hours=FOLLOW_UP_WATCH_HOURS))
         return ended >= oldest and ended > shown
 
@@ -1329,11 +1327,8 @@ class Engine:
             agents.add((d["project_id"], d["recipient_profile"]))
             if d["reply_message_id"] is None and not d["follow_up_of"]:  # 답이 없는 후속 전달은 `_finish`가 행을 지운다
                 self._mark_running(d)
-                # Hermes에 가지 않은 질문이다: 시작 시각을 비워 두어 놓친 답의 기준이 되지 않게 한다(`_worth_filling`)
-                self.store.run("UPDATE deliveries SET started_at = NULL WHERE id = ?", (d["id"],))
             self._finish(d["id"], message_state="cancelled", delivery_state="failed", error_code="interrupted",
                          error_message=CLOSED_AT_START, text=None, notify_head=False)
-        self._start_ord = self._last_ord()  # 방금 닫은 전달도 시작한 시각으로 센다
         for project_id, profile in agents:
             self.announcer.agent(project_id, profile, None)
         for topic_id in topics:
