@@ -65,6 +65,13 @@ GOOD = {
     "F4": record([start(1, "a"), complete(2, "a", "HEJO_F4_FIRST"), start(5, "b", AUTO), complete(6, "b", "NO_REPLY")],
                  1, [("d1", "HEJO_F4_FIRST")], {"d1": row(0, 2)}, ["d1"]),
     "F5": late("HEJO_F5_FIRST", "HEJO_F5_RESULT", rebuilt=8),
+    "F7": {**record([start(1, "a"), tool(2, "a"), complete(3, "a", "HEJO_F7_FIRST"), start(5, "b", AUTO),
+                     {"at": 7, "type": "session.info", "admission_id": None, "queued": [False]},
+                     complete(9, "b", "HEJO_F7_AUTO"), start(10, "c"), dict(tool(11, "c"), secure=True),
+                     complete(12, "c", "HEJO_F7_SECOND")],
+                    2, [("d1", "HEJO_F7_FIRST"), ("d3", "HEJO_F7_AUTO"), ("d2", "HEJO_F7_SECOND")],
+                    {"d1": row(0, 3.1), "d3": row(5.1, 9.1, "d1"), "d2": row(6, 12.1)}, ["d1", "d2"]),
+           "calls": [{"delivery": "d2", "live": True}]},
 }
 
 
@@ -95,6 +102,32 @@ class JudgeTests(unittest.TestCase):
         self.fails("F4", lambda rec: rec.update(silent_served=False), follow.UNMET)
         self.fails("F5", lambda rec: rec["times"].update(rebuilt=10.5), follow.UNMET)
         self.fails("F1", lambda rec: rec["raw"][3].update(display_kind="internal_notification"), follow.UNMET)
+
+    def test_secure_input_condition(self):
+        def hidden(rec):  # 도구가 보이지 않아 글로만 답함. 연결 함수가 불렸다고 적혀 있어도 통과가 아니다
+            del rec["raw"][7]
+
+        self.fails("F7", hidden, follow.UNMET)
+        self.fails("F7", lambda rec: rec["raw"][7].update(secure=False), follow.UNMET)  # 다른 도구만 부름
+        self.fails("F7", lambda rec: rec["raw"][7].update(admission_id="b"), follow.UNMET)  # 자동 차례가 부름
+        self.fails("F7", lambda rec: rec["raw"][7].update(admission_id="a"), follow.UNMET)  # 첫 질문이 부름
+        self.fails("F7", lambda rec: rec["raw"].pop(4), follow.UNMET)  # 대기열에 없었음
+        self.fails("F7", lambda rec: rec["raw"][4].update(queued=[True]), follow.UNMET)  # 줄 선 것은 알림뿐
+        for at in (0.5, 9.5):  # 질문 1의 옛 대기 상태, 자동 차례가 끝난 뒤 접수
+            self.fails("F7", lambda rec: rec["raw"][4].update(at=at), follow.UNMET)
+        self.fails("F7", lambda rec: rec["raw"][2].update(at=8), follow.UNMET)  # 질문 1이 끝나기 전에 시작한 자동 차례
+        self.fails("F7", lambda rec: (hidden(rec), rec["sent"].pop()), follow.UNMET)  # 질문 2를 보내지 못함
+
+    def test_secure_input_failures(self):
+        self.fails("F7", lambda rec: rec["calls"].clear(), "0회 불림")
+        self.fails("F7", lambda rec: rec["calls"].append(dict(rec["calls"][0])), "2회 불림")
+        for other in ("d1", "d3"):
+            self.fails("F7", lambda rec: rec["calls"][0].update(delivery=other), "질문 2가 아닌 전달")
+        self.fails("F7", lambda rec: rec["calls"][0].update(live=False), "권한이 살아 있지 않음")
+        self.fails("F7", lambda rec: rec["deliveries"]["d2"].update(state="failed", error="interrupted"), "질문 2: 전달이 failed")
+        self.fails("F7", lambda rec: rec["messages"][4].update(marks=["HEJO_F7_AUTO"]), "질문 2: 다른 답이 붙음")
+        self.fails("F7", lambda rec: rec["messages"].pop(3), "답이 뜨지 않음")
+        self.fails("F7", lambda rec: rec["deliveries"]["d3"].update(follow_up_of=None), "후속 전달에 있지 않음")
 
     def test_old_plugin_defects(self):
         def lost(rec):
@@ -145,6 +178,14 @@ class ObservationTests(unittest.TestCase):
             {"status": "queued", "automation": True, "text": "비밀"}, {"status": "started", "automation": False}]}}, 1.0)
         self.assertEqual(info["queued"], [True])
         self.assertNotIn("비밀", repr(info))
+
+    def test_trim_marks_secure_tool_without_arguments(self):
+        for name, secure in (("hejo_secure_input", True), ("tool_call", False), ("terminal", False)):
+            event = follow.trim({"type": "tool.start", "admission_id": "adm",
+                                 "payload": {"name": name, "args": {"label": "비밀"}}}, 1.0)
+            self.assertIs(event["secure"], secure)
+            self.assertNotIn("비밀", repr(event))
+        self.assertIn("a3:start(-) a3:tool(보안 입력) a3:complete(complete)", follow.order(GOOD["F7"]["raw"]))
 
     def test_replayed_events_go_back_to_their_place(self):
         received = [{"epoch": e, "seq": s} for e, s in (("x", 3), ("x", 1), ("x", 2), ("y", 1))]
@@ -198,6 +239,19 @@ class ModelTests(unittest.TestCase):
         self.assertEqual(self.plan("HEJO_BG_f2", 1)[1], {"text": "HEJO_F2_AUTO", "hold": "f2-auto"})
         self.assertEqual(self.plan("[[follow:f6]]")[1]["tool"][1]["watch_patterns"], ["HEJO_BG_f6"])
         self.assertEqual(self.plan("[[follow:f3]]", tools=())[0], "follow_aux")
+
+    def test_secure_input_is_called_the_way_it_is_shown(self):
+        self.assertEqual(model.SECURE_TOOL, follow.SECURE_TOOL)
+        args = {"mode": "screen", "label": "시험 입력"}
+        self.assertEqual(self.plan("[[follow:f7]]", 1)[1], {"text": "HEJO_F7_FIRST", "hold": "f7-turn"})
+        self.assertEqual(self.plan("HEJO_BG_f7")[1], {"text": "HEJO_F7_AUTO", "hold": "f7-auto"})
+        self.assertEqual(self.plan("[[follow:f7b]]", tools=("terminal", "tool_call", "hejo_secure_input")),
+                         ("follow_f7b_direct", {"tool": ("hejo_secure_input", args)}))
+        self.assertEqual(self.plan("[[follow:f7b]]", tools=("terminal", "tool_call")),
+                         ("follow_f7b_bridged", {"tool": ("tool_call", {"calls": [
+                             {"name": "hejo_secure_input", "arguments": args}]})}))
+        self.assertEqual(self.plan("[[follow:f7b]]"), ("follow_f7b_hidden", {"text": "HEJO_F7_HIDDEN"}))
+        self.assertEqual(self.plan("[[follow:f7b]]", 1), ("follow_f7b", {"text": "HEJO_F7_SECOND"}))
 
     def test_command_waits_for_signal(self):
         with subprocess.Popen(["/bin/sh", "-c", model._follow_command("f1")], stdout=subprocess.PIPE, text=True) as process:

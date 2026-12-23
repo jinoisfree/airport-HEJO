@@ -270,7 +270,10 @@ def _learning_plan(body: dict, authorization: str) -> tuple[str, dict, str]:
 
 HOLD_SECONDS = 90
 # 후속 답 각본(`--follow-up`). `[[follow:이름]]` 질문과, 백그라운드 명령(HEJO_BG_이름)이 끝나 Hermes가 시작한 자동 차례의 단계들이다.
-# bg: 끝나면 알리는 백그라운드 명령, watch: 출력 무늬를 알리는 명령, tool: 바로 끝나는 명령, hold: 신호까지 응답을 붙잡음, 그 밖은 답 글.
+# bg: 끝나면 알리는 백그라운드 명령, watch: 출력 무늬를 알리는 명령, tool: 바로 끝나는 명령, secure: 보안 입력 도구 호출,
+# hold: 신호까지 응답을 붙잡음, 그 밖은 답 글.
+SECURE_TOOL = "hejo_secure_input"
+SECURE_ARGS = {"mode": "screen", "label": "시험 입력"}
 FOLLOW_ASK = {
     "f1": (("bg", "f1"), "HEJO_F1_FIRST"),
     "f2": (("bg", "f2"), "HEJO_F2_FIRST"),
@@ -280,6 +283,8 @@ FOLLOW_ASK = {
     "f4": (("bg", "f4"), "HEJO_F4_FIRST"),
     "f5": (("bg", "f5"), "HEJO_F5_FIRST"),
     "f6": (("watch", "f6"), "HEJO_F6_FIRST"),
+    "f7": (("bg", "f7"), ("hold", "f7-turn", "HEJO_F7_FIRST")),
+    "f7b": (("secure",), "HEJO_F7_SECOND"),
 }
 FOLLOW_AUTO = {
     "f1": ("HEJO_FOLLOW_RESULT",),
@@ -288,6 +293,7 @@ FOLLOW_AUTO = {
     "f4": ("NO_REPLY",),
     "f5": ("HEJO_F5_RESULT",),
     "f6": ("HEJO_F6_WATCH",),
+    "f7": (("hold", "f7-auto", "HEJO_F7_AUTO"),),
 }
 
 
@@ -317,6 +323,12 @@ def _follow_plan(body: dict) -> tuple[str, dict]:
         return name, {"text": step}
     if step[0] == "hold":
         return name + "_held", {"text": step[2], "hold": step[1]}
+    if step[0] == "secure":  # 직접 보이면 직접, 대행 뒤에 있으면 `tool_call`로 부른다. 부른 방식은 각본 이름에 남는다.
+        if SECURE_TOOL in names:
+            return name + "_direct", {"tool": (SECURE_TOOL, SECURE_ARGS)}
+        if "tool_call" in names:
+            return name + "_bridged", {"tool": ("tool_call", {"calls": [{"name": SECURE_TOOL, "arguments": SECURE_ARGS}]})}
+        return name + "_hidden", {"text": "HEJO_F7_HIDDEN"}
     args: dict = {"command": "echo hejo-tool-ok"}
     if step[0] != "tool":
         args = {"command": _follow_command(step[1]), "background": True}

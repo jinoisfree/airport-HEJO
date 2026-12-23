@@ -7,7 +7,7 @@
 #   --agent-tools 는 공식 복제본에서 직원 위임·코드 실행·훅을 추가 검사한다.
 #   --bridge-events 는 공식 복제본의 격리 직원에서 대행 도구 tool_call 호출의 게이트웨이 이벤트 순서만 관측한다.
 #   --learning 은 공식 복제본에서 학습 동작을 관측한다. --hermes-ref와 --report만 함께 쓸 수 있다.
-#   --follow-up [--plugin-src <HEJO 저장소>] 는 백그라운드 완료 뒤의 후속 답(F1~F5)만 검사한다. --hermes-ref와 --report만 함께 쓸 수 있다.
+#   --follow-up [--plugin-src <HEJO 저장소>] 는 백그라운드 완료 뒤의 후속 답(F1~F5·F7)만 검사한다. --hermes-ref와 --report만 함께 쓸 수 있다.
 #   (--log-dir: 끝날 때 게이트웨이·모델 등 진단 기록의 요약을 남긴다. 저장소 밖 폴더를 준다)
 #
 # 1. 후보 받기: 태그를 임시 폴더에 얕게 복제한다(--hermes-src면 그 폴더를 읽기만 한다).

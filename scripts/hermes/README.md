@@ -75,7 +75,8 @@ bash scripts/hermes/check-compat.sh --hermes-ref v1.0.6 --follow-up [--plugin-sr
   `--plugin-src`는 비교할 HEJO 저장소(worktree)의 최상위 폴더이며 읽기만 한다. 기본은 이 저장소다. 정적 검사도 그 폴더의 선언 파일로 한다.
   `compat_follow_up.py`가 복사한 플러그인의 실행 환경을 별도 웹 프로세스로 띄워 실제 게이트웨이에 붙이고, HEJO와 따로 구독한 원본 이벤트를
   HEJO의 DB·SSE·REST 기록과 맞춰 본다. 백그라운드 명령과 가짜 모델 응답은 신호 파일이 생길 때까지 멈춰 있어 시점이 정해진다.
-  F1 뒤늦은 완료, F2 겹친 질문(후속 전달 행이 첫 `tool.start`보다 먼저 생기는지 포함), F3 알림 합치기, F4 침묵, F5 HEJO 재시작을 차례로 본다.
+  F1 뒤늦은 완료, F2 겹친 질문(자동 차례가 먼저 시작해 HEJO가 새 질문을 붙잡는 겹침, 후속 전달 행이 첫 `tool.start`보다 먼저 생기는지 포함), F3 알림 합치기, F4 침묵, F5 HEJO 재시작을 차례로 본다.
+  F7 겹친 질문의 보안 입력은 Hermes 대기열에서 자동 차례 뒤에 줄 선 질문이 `hejo_secure_input`을 부를 때(플러그인이 설치된 임시 기본 프로필을 쓴다) HEJO의 연결 함수가 그 전달 번호로 정확히 1회, 권한이 살아 있는 채 불리는지 본다(기록 함수로 바꿔 두어 실제 입력 화면은 만들지 않는다).
   일으키려던 일이 원본 이벤트에 없으면 `FAIL … 조건 미발생`이다. 후보 Hermes의 침묵 표식 목록이 `follow_up.py`의 목록과 다르면 `침묵 목록`이 실패한다.
   `OBSERVED follow-up` 줄에는 접수별 순서(`a1`, `a2`…), 전달 상태, 고정 표식, `display_kind`만 남긴다. `watch_patterns` 알림은 관측만 하고 판정하지 않는다.
   후속 답 기능이 없는 플러그인에서는 F1·F3이 `조건 미발생`이 아닌 이유로 실패해야 한다. 판정 함수 자체 시험은 `python3 -I scripts/hermes/test_follow_up_compat.py`.

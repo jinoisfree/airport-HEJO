@@ -30,11 +30,16 @@ from pathlib import Path
 
 from check_compat import PLUGIN_PREFIX, Api, wait_until
 
-SCENES = {"F1": "뒤늦은 완료", "F2": "겹친 질문", "F3": "알림 합치기", "F4": "침묵", "F5": "재시작"}
+# 출력 무늬 관측(`watch_kind`)이 내부 이름 f6을 쓰므로 F6은 비워 둔다.
+SCENES = {"F1": "뒤늦은 완료", "F2": "겹친 질문", "F3": "알림 합치기", "F4": "침묵", "F5": "재시작",
+          "F7": "겹친 질문의 보안 입력"}
+SECURE_TOOL = "hejo_secure_input"  # 도구와 툴셋의 이름이 같다
 AUTO_KIND = "process_complete"
 SILENT = "NO_REPLY"
 MARK = re.compile(r"HEJO_F\d_[A-Z]+|HEJO_FOLLOW_RESULT|\bNO_REPLY\b")
 EMPLOYEE = "hejo-follow"
+# F7 전용. 새로 채용한 직원의 프로필에는 HEJO 플러그인이 없어 보안 입력 도구도 없다. 플러그인이 설치된 임시 홈의 기본 프로필을 쓴다.
+SECURE_EMPLOYEE = "default"
 TURN_SECONDS = 90     # 내 질문 한 턴
 NOTICE_SECONDS = 45   # 명령 종료 → 알림(Hermes가 5초마다 확인) → 자동 차례 끝
 SHOW_SECONDS = 10     # 원본 완료 → HEJO 표시
@@ -58,12 +63,14 @@ def turns(raw):
         key = event.get("admission_id")
         if not key or event["type"] not in ("message.start", "tool.start", "message.complete"):
             continue
-        turn = table.setdefault(key, dict(id=key, kind=None, start=None, tool=None, done=None, outcome=None,
+        turn = table.setdefault(key, dict(id=key, kind=None, start=None, tool=None, secure=None, done=None, outcome=None,
                                           status=None, empty=True, marks=[]))
         if event["type"] == "message.start":
             turn["start"], turn["kind"] = event["at"], event.get("display_kind")
         elif event["type"] == "tool.start":
             turn["tool"] = turn["tool"] or event["at"]
+            if event.get("secure"):
+                turn["secure"] = turn["secure"] or event["at"]
         elif turn["done"] is None:
             turn.update(done=event["at"], outcome=event.get("outcome"), status=event.get("status"),
                         empty=event.get("empty", True), marks=event.get("marks") or [])
@@ -74,6 +81,11 @@ def _auto(rec, mark=None):
     """끝까지 돈 백그라운드 완료 차례(표식이 있으면 그 답을 낸 것)."""
     return next((t for t in turns(rec["raw"]) if t["kind"] == AUTO_KIND and t["start"] and t["done"]
                  and (mark is None or mark in t["marks"])), None)
+
+
+def waiting(raw, automation, after, before=float("inf")):
+    """두 시각 사이의 원본에서 Hermes 대기열에 알림(True)이나 질문(False)이 줄 서 있었는가."""
+    return any(automation in e.get("queued", ()) and after < e["at"] < before for e in raw)
 
 
 def _own(rec, mark):
@@ -184,12 +196,34 @@ def judge_f5(rec):
     return _verdict(_answered(rec, first, "HEJO_F5_FIRST"), _followed(rec, "HEJO_F5_RESULT", first), _count(rec, 1, 2))
 
 
-JUDGES = {"F1": judge_f1, "F2": judge_f2, "F3": judge_f3, "F4": judge_f4, "F5": judge_f5}
+def judge_f7(rec):
+    own, auto = _own(rec, "HEJO_F7_FIRST"), _auto(rec, "HEJO_F7_AUTO")
+    # 질문 1이 끝난 뒤에 시작한 자동 차례 동안 줄 선 질문은 질문 2뿐이다(질문 1의 옛 대기 상태는 그 전에만 있다)
+    if not own or not auto or auto["start"] < own["done"] or not waiting(rec["raw"], False, auto["start"], auto["done"]):
+        return False, UNMET + "자동 차례가 도는 동안 질문 2가 Hermes 대기열에 없었음"
+    # 이 세션에서 자동 차례 뒤에 도는 질문은 질문 2뿐이다
+    if not any(t["kind"] is None and t["start"] and t["start"] > auto["start"] and t["secure"] for t in turns(rec["raw"])):
+        return False, UNMET + "질문 2의 접수로 찍힌 보안 입력 도구의 tool.start가 없음"
+    first, second = rec["sent"]
+    calls = rec["calls"]
+    linked = None
+    if len(calls) != 1:
+        linked = f"보안 입력 연결 함수가 {len(calls)}회 불림"
+    elif calls[0]["delivery"] != second:
+        linked = "보안 입력 연결 함수가 질문 2가 아닌 전달로 불림"
+    elif calls[0]["live"] is not True:
+        linked = "보안 입력 연결 함수가 불릴 때 권한이 살아 있지 않음"
+    second_answer = _answered(rec, second, "HEJO_F7_SECOND")
+    return _verdict(linked, second_answer and f"질문 2: {second_answer}",
+                    _followed(rec, "HEJO_F7_AUTO", first), _count(rec, 2, 3))
+
+
+JUDGES = {"F1": judge_f1, "F2": judge_f2, "F3": judge_f3, "F4": judge_f4, "F5": judge_f5, "F7": judge_f7}
 
 
 def order(raw):
     """접수를 a1, a2…로 바꾼 시작·첫 도구·완료 순서. 식별자와 본문은 담지 않는다."""
-    names, rows, tools = {}, [], set()
+    names, rows, tools = {}, [], set()  # tools: 이미 적은 (접수, 보안 입력 도구인가)
     for event in raw:
         key = event.get("admission_id")
         if not key or event["type"] not in ("message.start", "tool.start", "message.complete"):
@@ -200,9 +234,9 @@ def order(raw):
         elif event["type"] == "message.complete":
             state = event.get("outcome") or event.get("status") or "-"
             rows.append(f"{name}:complete({state}{',빈 글' if event.get('empty', True) else ''})")
-        elif key not in tools:
-            tools.add(key)
-            rows.append(f"{name}:tool")
+        elif (key, bool(event.get("secure"))) not in tools:
+            tools.add((key, bool(event.get("secure"))))
+            rows.append(f"{name}:tool" + ("(보안 입력)" if event.get("secure") else ""))
     return " ".join(rows) or "(없음)"
 
 
@@ -246,6 +280,8 @@ def trim(params, at):
              "admission_id": params.get("admission_id") or payload.get("admission_id"), "outcome": payload.get("outcome"),
              "status": payload.get("status"), "display_kind": payload.get("display_kind"),
              "empty": not (isinstance(text, str) and text.strip()), "marks": marks(text)}
+    if event["type"] == "tool.start":
+        event["secure"] = payload.get("name") == SECURE_TOOL
     if isinstance(payload.get("pending"), list):
         event["queued"] = [bool(row.get("automation")) for row in payload["pending"]
                            if isinstance(row, dict) and row.get("status") == "queued"]
@@ -486,23 +522,24 @@ class Probe:
     def held(self, name):
         return wait_until(lambda: (self.args.signals / f"{name}.held").exists(), TURN_SECONDS, 0.05)
 
-    def begin(self, name):
+    def begin(self, name, employee=EMPLOYEE, project=None, observer=None):
         """새 주제에서 질문을 보내고 그 세션의 원본 이벤트를 듣는다."""
-        started = self.post(f"/projects/{self.project}/topics/start", {"text": f"시험 질문 [[follow:{name}]]", "to": [EMPLOYEE]})
+        observer = observer or self.observer
+        started = self.post(f"/projects/{project or self.project}/topics/start", {"text": f"시험 질문 [[follow:{name}]]", "to": [employee]})
         topic = started["topic"]["id"]
         stored = wait_until(lambda: self.ledger.session(topic), 60, 0.05)
         if not stored:
             raise ProbeFailure("세션 생성 미확인")
-        return {"topic": topic, "stored": stored, "session": self.observer.watch(stored),
+        return {"topic": topic, "stored": stored, "session": observer.watch(stored), "employee": employee, "observer": observer,
                 "sent": [started["deliveries"][0]["id"]], "times": {}}
 
     def ask(self, rec, name):
-        sent = self.post(f"/topics/{rec['topic']}/messages", {"text": f"시험 질문 [[follow:{name}]]", "to": [EMPLOYEE]})
+        sent = self.post(f"/topics/{rec['topic']}/messages", {"text": f"시험 질문 [[follow:{name}]]", "to": [rec["employee"]]})
         rec["sent"].append(sent["deliveries"][0]["id"])
         return time.monotonic()
 
     def raw(self, rec, check, seconds, interval=0.05):
-        return wait_until(lambda: check(self.observer.raw(rec["session"])), seconds, interval)
+        return wait_until(lambda: check(rec["observer"].raw(rec["session"])), seconds, interval)
 
     def closed(self, rec, delivery, seconds=TURN_SECONDS):
         return wait_until(lambda: (self.ledger.topic(rec["topic"]).get(delivery) or {}).get("closed"), seconds, 0.05)
@@ -522,7 +559,7 @@ class Probe:
         rec["messages"] = [{"id": m["id"], "author": m["author_kind"], "delivery": m["delivery_id"], "state": m["state"],
                             "marks": marks(m["text"])} for m in page["items"]]
         rec["deliveries"], rec["gone"] = self.ledger.topic(rec["topic"]), len(self.ledger.topic(rec["topic"], gone=True))
-        rec["sse"], rec["raw"] = self.hejo.sse(rec["topic"]), self.observer.raw(rec["session"])
+        rec["sse"], rec["raw"] = self.hejo.sse(rec["topic"]), rec["observer"].raw(rec["session"])
         rec["silent_served"] = " scenario=follow_f4_auto " in self.args.model_log.read_text(encoding="utf-8")
         return rec
 
@@ -544,10 +581,11 @@ class Probe:
         self.first_answer(rec, "HEJO_F2_FIRST")
         self.go("f2")
         if self.held("f2-auto"):  # 자동 차례가 도구를 부른 뒤 두 번째 모델 응답에서 멈춰 있다
+            before = time.monotonic()
             rec["times"]["sent2"] = self.ask(rec, "f2b")
             rec["times"]["sent3"] = self.ask(rec, "f2c")
-            # HEJO가 질문을 Hermes에 바로 접수하는 구현이면 그 겹침까지 만든다. 자기 대기열에 두는 구현이면 그대로 진행한다.
-            queued = self.raw(rec, lambda raw: any(False in e.get("queued", ()) for e in raw), 3)
+            # 자동 차례가 먼저 시작했으면 HEJO가 질문을 자기 대기열에 둔다. 관측만 한다(Hermes 대기열의 겹침은 F7이 맡는다).
+            queued = self.raw(rec, lambda raw: waiting(raw, False, before), 3)
             rec["note"] = "질문 2가 자동 차례 뒤 Hermes 대기열에 " + ("있었음" if queued else "없었음(HEJO가 붙잡음)")
         self.go("f2-auto")
         self.auto_done(rec, "HEJO_F2_AUTO")
@@ -587,6 +625,54 @@ class Probe:
         self.auto_done(rec, "HEJO_F5_RESULT")
         return rec
 
+    def secure_toolset(self):
+        """보안 입력 툴셋이 그 직원에게 켜져 있는가(관측만 한다)."""
+        status, agent = self.hejo.api.call("GET", f"/agents/{SECURE_EMPLOYEE}")
+        found = [t["enabled"] for t in (agent or {}).get("toolsets") or [] if t["name"] == SECURE_TOOL] if status == 200 else []
+        return "목록에 없음" if not found else "켜짐" if found[0] else "꺼짐"
+
+    def f7(self):
+        from hejo_app import runtime
+
+        toolset = self.secure_toolset()
+        work = self.args.work / "follow-up-secure"
+        work.mkdir(exist_ok=True)
+        project = self.post("/projects", {"name": "보안 입력 검사", "members": [SECURE_EMPLOYEE], "lead": SECURE_EMPLOYEE,
+                                          "workspace_path": str(work)})["id"]
+        # F5가 실행 환경을 다시 만들므로 지금의 러너를 감싼다. 러너는 턴을 시작할 때 연결 함수를 읽는다.
+        runner, calls = runtime.get_runtime().runner, []
+        original = runner.secure_input_listener
+        if original is None:
+            raise ProbeFailure("HEJO에 보안 입력 연결 함수가 없음")
+
+        def recorder(_profile, _session, delivery, _args, _binding, live):
+            calls.append({"delivery": delivery, "live": live()})  # None을 돌려 실제 연결과 입력 화면을 만들지 않는다
+
+        rec = self.begin("f7", SECURE_EMPLOYEE, project, Observer(self.args.home))
+        rec["calls"] = calls
+        runner.secure_input_listener = recorder
+        try:
+            # 자동 차례가 먼저 시작하면 후속 전달이 세션 잠금을 잡아 질문 2가 HEJO에서 기다린다. 그래서 질문 1이 도는 동안
+            # 알림을 Hermes에, 질문 2를 HEJO 잠금에 줄 세운다. 질문 1을 놓으면 질문 2가 자동 차례 뒤의 Hermes 대기열로 간다.
+            if self.held("f7-turn"):
+                self.go("f7")
+                if self.raw(rec, lambda raw: waiting(raw, True, 0), NOTICE_SECONDS):
+                    self.ask(rec, "f7b")
+            released = time.monotonic()
+            self.go("f7-turn")
+            if len(rec["sent"]) == 2 and self.held("f7-auto"):
+                self.raw(rec, lambda raw: waiting(raw, False, released), SHOW_SECONDS)
+            self.go("f7-auto")
+            self.auto_done(rec, "HEJO_F7_AUTO")
+            for delivery in rec["sent"][1:]:
+                self.closed(rec, delivery)
+        finally:
+            runner.secure_input_listener = original
+        ways = set(re.findall(r" scenario=follow_f7b_(direct|bridged|hidden) ", self.args.model_log.read_text(encoding="utf-8")))
+        shown = {"direct": "직접 보임", "bridged": "tool_call 대행", "hidden": "보이지 않음"}
+        rec["note"] = f"보안 입력 툴셋 {toolset}, 부른 방식 " + (",".join(shown[way] for way in sorted(ways)) or "부르지 않음")
+        return rec
+
     def watch_kind(self):
         """출력 무늬 알림(watch_patterns)의 display_kind. 관측만 하고 판정하지 않는다."""
         rec = self.begin("f6")
@@ -616,6 +702,9 @@ def observe(scene, rec):
     say(f"{scene} order {order(rec['raw'])}")
     if rec.get("note"):
         say(f"{scene} {rec['note']}")
+    if "calls" in rec:
+        say(f"{scene} 연결 함수 {len(rec['calls'])}회 질문 2의 전달={sum(c['delivery'] in rec['sent'][1:] for c in rec['calls'])}"
+            f" 권한 살아 있음={sum(c['live'] is True for c in rec['calls'])}")
     rows = sorted(rec["deliveries"].values(), key=lambda row: row["seen"])
     say(f"{scene} hejo deliveries=" + ",".join(row["state"] + ("(후속)" if row["follow_up_of"] else "") for row in rows)
         + f" 지워진 행={rec['gone']}"
