@@ -270,8 +270,9 @@ def _learning_plan(body: dict, authorization: str) -> tuple[str, dict, str]:
 
 HOLD_SECONDS = 90
 # 후속 답 각본(`--follow-up`). `[[follow:이름]]` 질문과, 백그라운드 명령(HEJO_BG_이름)이 끝나 Hermes가 시작한 자동 차례의 단계들이다.
-# bg: 끝나면 알리는 백그라운드 명령, watch: 출력 무늬를 알리는 명령, tool: 바로 끝나는 명령, secure: 보안 입력 도구 호출,
-# hold: 신호까지 응답을 붙잡음, 그 밖은 답 글.
+# bg: 끝나면 알리는 백그라운드 명령, watch: 출력 무늬를 알리는 명령, tool: 바로 끝나는 명령(이름이 있으면 신호까지 붙잡음),
+# danger: 허락이 필요한 명령, secure: 보안 입력 도구 호출, hold: 신호까지 응답을 붙잡음, 그 밖은 답 글.
+# f10b는 새 질문이 아니라 도는 자동 차례(f10)에 끼워 넣는 글이다. 끼워 넣은 글이 마지막 사용자 글이 되어 다음 단계를 정한다.
 SECURE_TOOL = "hejo_secure_input"
 SECURE_ARGS = {"mode": "screen", "label": "시험 입력"}
 FOLLOW_ASK = {
@@ -285,6 +286,11 @@ FOLLOW_ASK = {
     "f6": (("watch", "f6"), "HEJO_F6_FIRST"),
     "f7": (("bg", "f7"), ("hold", "f7-turn", "HEJO_F7_FIRST")),
     "f7b": (("secure",), "HEJO_F7_SECOND"),
+    "f8": (("bg", "f8a"), ("bg", "f8b"), "HEJO_F8_FIRST"),
+    "f9": (("hold", "f9-turn", "HEJO_F9_RESULT"),),
+    "f9x": (("hold", "f9x-turn", "HEJO_F9_DOWN"),),
+    "f10": (("bg", "f10"), "HEJO_F10_FIRST"),
+    "f10b": (("danger",), "HEJO_F10_RESULT"),
 }
 FOLLOW_AUTO = {
     "f1": ("HEJO_FOLLOW_RESULT",),
@@ -294,6 +300,9 @@ FOLLOW_AUTO = {
     "f5": ("HEJO_F5_RESULT",),
     "f6": ("HEJO_F6_WATCH",),
     "f7": (("hold", "f7-auto", "HEJO_F7_AUTO"),),
+    "f8a": ("HEJO_F8_ONE",),
+    "f8b": ("HEJO_F8_TWO",),
+    "f10": (("tool", "f10-auto"), "HEJO_F10_UNASKED"),
 }
 
 
@@ -310,7 +319,9 @@ def _follow_plan(body: dict) -> tuple[str, dict]:
         return "follow_aux", {"text": "보조 응답"}
     last = next((i for i in reversed(range(len(messages))) if messages[i].get("role") == "user"), -1)
     text = _message_text(messages[last]) if last >= 0 else ""
-    asked, ended = re.findall(r"\[\[follow:(\w+)\]\]", text), re.findall(r"HEJO_BG_(f\d)", text)
+    asked = re.findall(r"\[\[follow:(\w+)\]\]", text)
+    # 명령마다 각본이 따로 있으면 그것을, 없으면 장면의 각본을 쓴다(f3a·f3b는 합쳐져 f3 하나로 답한다)
+    ended = [scene + part if scene + part in FOLLOW_AUTO else scene for scene, part in re.findall(r"HEJO_BG_(f\d+)([a-z]?)", text)]
     if asked and asked[-1] in FOLLOW_ASK:
         name, steps = "follow_" + asked[-1], FOLLOW_ASK[asked[-1]]
     elif ended and ended[-1] in FOLLOW_AUTO:
@@ -329,10 +340,12 @@ def _follow_plan(body: dict) -> tuple[str, dict]:
         if "tool_call" in names:
             return name + "_bridged", {"tool": ("tool_call", {"calls": [{"name": SECURE_TOOL, "arguments": SECURE_ARGS}]})}
         return name + "_hidden", {"text": "HEJO_F7_HIDDEN"}
-    args: dict = {"command": "echo hejo-tool-ok"}
-    if step[0] != "tool":
-        args = {"command": _follow_command(step[1]), "background": True}
-        args.update({"watch_patterns": ["HEJO_BG_" + step[1]]} if step[0] == "watch" else {"notify_on_complete": True})
+    if step[0] == "danger":
+        return name + "_danger", {"tool": ("terminal", {"command": "rm -rf ./hejo-approval-probe"})}
+    if step[0] == "tool":
+        return name + "_tool", {"tool": ("terminal", {"command": "echo hejo-tool-ok"}), **({"hold": step[1]} if step[1:] else {})}
+    args: dict = {"command": _follow_command(step[1]), "background": True}
+    args.update({"watch_patterns": ["HEJO_BG_" + step[1]]} if step[0] == "watch" else {"notify_on_complete": True})
     return name + "_" + step[0], {"tool": ("terminal", args)}
 
 

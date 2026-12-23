@@ -2,7 +2,7 @@
 
 복사한 HEJO 플러그인의 제품 경로(`runtime.get_runtime()`: GatewayPool·GatewayRunner·Engine·Store)를 이 프로세스의 웹 서버(임의 루프백 포트)에
 마운트하고, 앱처럼 REST로 보내고 SSE로 듣는다. 기록은 셋이며 서로 독립이다.
-- 원본: 이 파일의 별도 WebSocket이 같은 세션을 구독해 받은 게이트웨이 이벤트(HEJO 코드를 거치지 않는다)
+- 원본: 이 파일의 별도 WebSocket이 같은 세션을 구독해 받은 게이트웨이 이벤트(HEJO 코드를 거치지 않는다. F10에서만 글 하나를 끼워 넣는다)
 - DB: 읽기 전용 연결로 짧게 훑은 전달 행과 처음 본 시각
 - SSE·REST: 화면이 받는 메시지
 시점은 가짜 모델(`fake_model_server.py --follow-up`)과 백그라운드 명령이 기다리는 신호 파일로 정한다. 모든 기다림에 상한이 있다.
@@ -30,13 +30,12 @@ from pathlib import Path
 
 from check_compat import PLUGIN_PREFIX, Api, wait_until
 
-# 출력 무늬 관측(`watch_kind`)이 내부 이름 f6을 쓰므로 F6은 비워 둔다.
-SCENES = {"F1": "뒤늦은 완료", "F2": "겹친 질문", "F3": "알림 합치기", "F4": "침묵", "F5": "재시작",
-          "F7": "겹친 질문의 보안 입력"}
+SCENES = {"F1": "뒤늦은 완료", "F2": "겹친 질문", "F3": "알림 합치기", "F4": "침묵", "F5": "재시작", "F6": "출력 무늬 알림",
+          "F7": "겹친 질문의 보안 입력", "F8": "꺼진 사이 완료", "F9": "질문 중 재시작", "F10": "듣지 못한 허락"}
 SECURE_TOOL = "hejo_secure_input"  # 도구와 툴셋의 이름이 같다
 AUTO_KIND = "process_complete"
 SILENT = "NO_REPLY"
-MARK = re.compile(r"HEJO_F\d_[A-Z]+|HEJO_FOLLOW_RESULT|\bNO_REPLY\b")
+MARK = re.compile(r"HEJO_F\d+_[A-Z]+|HEJO_FOLLOW_RESULT|\bNO_REPLY\b")
 EMPLOYEE = "hejo-follow"
 # F7 전용. 새로 채용한 직원의 프로필에는 HEJO 플러그인이 없어 보안 입력 도구도 없다. 플러그인이 설치된 임시 홈의 기본 프로필을 쓴다.
 SECURE_EMPLOYEE = "default"
@@ -83,6 +82,11 @@ def _auto(rec, mark=None):
                  and (mark is None or mark in t["marks"])), None)
 
 
+def automatic(raw):
+    """원본의 대기 목록이 자동 차례라고 알린 접수. 출력 무늬 알림의 `message.start`에는 종류가 없어 이것으로 가린다."""
+    return {key for event in raw for key in event.get("automation", ())}
+
+
 def waiting(raw, automation, after, before=float("inf")):
     """두 시각 사이의 원본에서 Hermes 대기열에 알림(True)이나 질문(False)이 줄 서 있었는가."""
     return any(automation in e.get("queued", ()) and after < e["at"] < before for e in raw)
@@ -115,7 +119,7 @@ def _followed(rec, mark, first):
     """자동 차례의 답이 후속 전달로 정확히 한 번 떴는가. 어긋난 이유 또는 None."""
     shown = [m for m in _agent(rec) if mark in m["marks"]]
     if len(shown) != 1:
-        return "자동 차례는 끝났으나 답이 뜨지 않음" if not shown else f"답이 {len(shown)}번 뜸"
+        return "Hermes의 차례는 끝났으나 답이 뜨지 않음" if not shown else f"답이 {len(shown)}번 뜸"
     message = shown[0]
     if message["marks"] != [mark] or message["state"] != "completed":
         return f"답이 다른 답과 섞였거나 완료되지 않음({message['state']})"
@@ -218,19 +222,106 @@ def judge_f7(rec):
                     _followed(rec, "HEJO_F7_AUTO", first), _count(rec, 2, 3))
 
 
-JUDGES = {"F1": judge_f1, "F2": judge_f2, "F3": judge_f3, "F4": judge_f4, "F5": judge_f5, "F7": judge_f7}
+def judge_f6(rec):
+    own, watch = _own(rec, "HEJO_F6_FIRST"), _own(rec, "HEJO_F6_WATCH") or _auto(rec, "HEJO_F6_WATCH")
+    if not own or not watch or watch["start"] < own["done"] or watch["id"] not in automatic(rec["raw"]):
+        return False, UNMET + "첫 답이 끝난 뒤 시작해 끝난 출력 무늬 알림의 자동 차례가 없음"
+    first = rec["sent"][0]
+    return _verdict(_answered(rec, first, "HEJO_F6_FIRST"), _followed(rec, "HEJO_F6_WATCH", first), _count(rec, 1, 2))
+
+
+def judge_f8(rec):
+    one, two, times = _auto(rec, "HEJO_F8_ONE"), _auto(rec, "HEJO_F8_TWO"), rec["times"]
+    if (not one or not two or "down" not in times or "up" not in times
+            or not times["down"] < one["start"] < one["done"] < two["start"] < two["done"] < times["up"]):
+        return False, UNMET + "HEJO가 꺼진 사이 차례로 시작해 끝난 백그라운드 완료 차례 둘이 없음"
+    if "again" not in times:
+        return False, UNMET + "HEJO를 두 번째로 껐다 켜지 못함"
+    first, answers = rec["sent"][0], ["HEJO_F8_ONE", "HEJO_F8_TWO"]
+    order_shown = [mark for m in sorted(_agent(rec), key=lambda m: m["seq"]) for mark in m["marks"] if mark in answers]
+    return _verdict(_answered(rec, first, "HEJO_F8_FIRST"),
+                    None if rec["shown"] == answers else f"처음 다시 켠 뒤 뜬 답이 {len(rec['shown'])}개이거나 순서가 다름(기대 2개)",
+                    *(why and f"답 {n}: {why}" for n, why in enumerate((_followed(rec, mark, first) for mark in answers), 1)),
+                    "두 번째로 다시 켠 뒤 답의 순서가 다름" if len(order_shown) == 2 and order_shown != answers else None,
+                    _count(rec, 1, 3))
+
+
+def _cut(rec, delivery):
+    """재시작으로 끊긴 질문의 원래 답이 중단으로 표시됐는가. 어긋난 이유 또는 None."""
+    row = rec["deliveries"].get(delivery) or {}
+    if (row.get("state"), row.get("error")) != ("failed", "interrupted"):
+        return f"원래 전달이 중단으로 닫히지 않음({row.get('state') or '행 없음'})"
+    replies = [m for m in _agent(rec) if m["delivery"] == delivery]
+    if len(replies) != 1 or replies[0]["state"] != "cancelled" or replies[0]["marks"]:
+        return "원래 답이 빈 중단 표시 하나가 아님"
+    return None
+
+
+def judge_f9(rec):
+    late, early, times = _own(rec, "HEJO_F9_RESULT"), _own(rec["also"], "HEJO_F9_DOWN"), rec["times"]
+    if rec["left"] != ["running"] or rec["also"]["left"] != ["running"]:
+        return False, UNMET + "HEJO가 내려간 뒤 두 질문의 전달이 running으로 남지 않음"
+    if not late or "back" not in times or not late["start"] < times["down"] < times["back"] < late["done"]:
+        return False, UNMET + "질문의 차례가 HEJO를 내리기 전에 시작해 다시 켠 뒤에 끝나지 않음"
+    if not early or not early["start"] < times["down"] < early["done"] < times["up"]:
+        return False, UNMET + "다른 질문의 차례가 HEJO가 꺼진 사이에 끝나지 않음"
+    return _verdict(*(why and f"{name}: {why}" for name, part, mark in (
+        ("다시 켠 뒤 끝난 질문", rec, "HEJO_F9_RESULT"), ("꺼진 사이 끝난 질문", rec["also"], "HEJO_F9_DOWN"))
+        for why in (_cut(part, part["sent"][0]), _followed(part, mark, part["sent"][0]), _count(part, 1, 2))))
+
+
+def judge_f10(rec):
+    first, times = rec["sent"][0], rec["times"]
+    asks = [e for e in rec["raw"] if e["type"] == "approval.request"]
+    auto = next((t for t in turns(rec["raw"]) if t["kind"] == AUTO_KIND and t["start"]
+                 and asks and t["id"] == asks[0]["admission_id"]), None)
+    if (len(asks) != 1 or not auto or "up" not in times
+            or not times["down"] < auto["start"] < asks[0]["at"] < times["up"]):
+        return False, UNMET + f"HEJO가 꺼진 사이 자동 차례가 낸 허락 요청이 하나가 아님(허락 요청 {len(asks)}개)"
+    answered = _answered(rec, first, "HEJO_F10_FIRST")
+    if not rec["pending"]:
+        return _verdict(answered, "HEJO를 켠 뒤 허락이 대기 목록에 뜨지 않음", _count(rec, 1, 2))
+    told = sum(1 for e in rec["sse"] if e["type"] == "approval.requested")
+    follow = (rec["deliveries"].get(rec["pending"][0]["delivery"]) or {}).get("follow_up_of") == first
+    return _verdict(answered, f"대기 목록에 허락이 {len(rec['pending'])}개" if len(rec["pending"]) != 1 else None,
+                    f"approval.requested가 {told}개" if told != 1 else None,
+                    None if follow else "허락이 첫 전달을 가리키는 후속 전달에 있지 않음",
+                    f"거절이 받아들여지지 않음(HTTP {rec['denied']})" if rec["denied"] != 200 else None,
+                    "거절한 뒤 자동 차례가 끝나지 않음" if not auto["done"] else _followed(rec, "HEJO_F10_RESULT", first),
+                    "답한 허락이 대기 목록에 남음" if rec["pending_left"] else None, _count(rec, 1, 2))
+
+
+JUDGES = {"F1": judge_f1, "F2": judge_f2, "F3": judge_f3, "F4": judge_f4, "F5": judge_f5, "F6": judge_f6, "F7": judge_f7,
+          "F8": judge_f8, "F9": judge_f9, "F10": judge_f10}
+
+
+def judge_flag(recs):
+    """모든 장면의 메시지에서 `follow_up: true`가 후속 답에만 있는가. 장면 판정과 따로 두어 어느 쪽이 어긋났는지 보이게 한다."""
+    marked, bare, extra = 0, 0, 0
+    for rec in recs:
+        for m in rec["messages"]:
+            if (rec["deliveries"].get(m["delivery"]) or {}).get("follow_up_of"):
+                marked, bare = marked + (m.get("flag") is True), bare + (m.get("flag") is not True)
+            else:
+                extra += "flag" in m
+    if not marked + bare:
+        return False, UNMET + "후속 답이 하나도 뜨지 않음"
+    return _verdict(f"후속 답 {marked + bare}개 중 {bare}개에 follow_up: true가 없음" if bare else None,
+                    f"다른 메시지 {extra}개에 follow_up 키가 있음" if extra else None)
 
 
 def order(raw):
-    """접수를 a1, a2…로 바꾼 시작·첫 도구·완료 순서. 식별자와 본문은 담지 않는다."""
-    names, rows, tools = {}, [], set()  # tools: 이미 적은 (접수, 보안 입력 도구인가)
+    """접수를 a1, a2…로 바꾼 시작·첫 도구·허락 요청·완료 순서. 식별자와 본문은 담지 않는다."""
+    names, rows, tools, auto = {}, [], set(), automatic(raw)  # tools: 이미 적은 (접수, 보안 입력 도구인가)
     for event in raw:
         key = event.get("admission_id")
-        if not key or event["type"] not in ("message.start", "tool.start", "message.complete"):
+        if not key or event["type"] not in ("message.start", "tool.start", "approval.request", "message.complete"):
             continue
         name = names.setdefault(key, f"a{len(names) + 1}")
         if event["type"] == "message.start":
-            rows.append(f"{name}:start({event.get('display_kind') or '-'})")
+            rows.append(f"{name}:start({event.get('display_kind') or ('종류 없는 자동 차례' if key in auto else '-')})")
+        elif event["type"] == "approval.request":
+            rows.append(f"{name}:approval")
         elif event["type"] == "message.complete":
             state = event.get("outcome") or event.get("status") or "-"
             rows.append(f"{name}:complete({state}{',빈 글' if event.get('empty', True) else ''})")
@@ -279,12 +370,14 @@ def trim(params, at):
     event = {"at": at, "type": str(params.get("type")), "seq": params.get("seq"), "epoch": params.get("replay_epoch"),
              "admission_id": params.get("admission_id") or payload.get("admission_id"), "outcome": payload.get("outcome"),
              "status": payload.get("status"), "display_kind": payload.get("display_kind"),
+             "generation": params.get("execution_generation"),
              "empty": not (isinstance(text, str) and text.strip()), "marks": marks(text)}
     if event["type"] == "tool.start":
         event["secure"] = payload.get("name") == SECURE_TOOL
     if isinstance(payload.get("pending"), list):
-        event["queued"] = [bool(row.get("automation")) for row in payload["pending"]
-                           if isinstance(row, dict) and row.get("status") == "queued"]
+        rows = [row for row in payload["pending"] if isinstance(row, dict)]
+        event["queued"] = [bool(row.get("automation")) for row in rows if row.get("status") == "queued"]
+        event["automation"] = [row.get("admission_id") for row in rows if row.get("automation") and row.get("admission_id")]
     return event
 
 
@@ -412,7 +505,8 @@ class Ledger:
 
 
 class Hejo:
-    """복사한 플러그인의 API를 띄운 웹 서버와 SSE를 듣는 화면. `restart()`는 HEJO 실행 환경만 닫고 다시 만든다."""
+    """복사한 플러그인의 API를 띄운 웹 서버와 SSE를 듣는 화면. `restart()`는 HEJO 실행 환경만 닫고 다시 만든다.
+    `crash()`는 갑자기 죽은 것처럼 내리고 `start()`는 내린 것을 다시 켠다."""
 
     def __init__(self):
         self.api = Api("http://127.0.0.1:0", "")
@@ -450,11 +544,37 @@ class Hejo:
         current = runtime.get_runtime()
         asyncio.run_coroutine_threadsafe(current.shutdown(), self.loop).result(60)
         current.runner.pool.close()
+        self._stop_server()
+
+    def _stop_server(self):
+        from hejo_app import runtime
+
         runtime.reset()
         self.server.should_exit = True
         self.thread.join(20)
         if self.thread.is_alive():
             raise ProbeFailure("HEJO 웹 서버 종료 실패")
+
+    def crash(self):
+        """DB와 Hermes 연결을 먼저 끊는다. 그 뒤의 정리는 아무것도 쓰거나 보내지 못해, 끝내지 못한 전달이 `running`으로 남는다.
+        이어지는 `shutdown()`은 이 프로세스에 남은 작업과 포트를 거둘 뿐이고 닫힌 DB 때문에 실패해도 된다."""
+        from hejo_app import runtime
+
+        current = runtime.get_runtime()
+        current.store.close()
+        current.runner.pool.close()
+        try:
+            asyncio.run_coroutine_threadsafe(current.shutdown(), self.loop).result(30)
+        except Exception:  # noqa: BLE001 - 죽은 프로세스는 정리를 마치지 못한다
+            pass
+        self._stop_server()
+
+    def start(self):
+        from hejo_app import runtime
+
+        if getattr(runtime, "_current", None) is not None:
+            raise ProbeFailure("내린 HEJO가 꺼진 사이 다시 만들어짐")
+        self._start()
 
     def restart(self):
         self.stop()
@@ -488,7 +608,8 @@ class Hejo:
                 self.last = event.get("id") or self.last
                 message = data.get("message") or {}
                 with self.lock:
-                    self.events.append({"type": event.get("event"), "topic": data.get("topic_id"),
+                    self.events.append({"type": event.get("event"),
+                                        "topic": data.get("topic_id") or (data.get("pending") or {}).get("topic_id"),
                                         "message": message.get("id") or data.get("message_id")})
                 event = {}
 
@@ -556,12 +677,42 @@ class Probe:
         status, page = self.hejo.api.call("GET", f"/topics/{rec['topic']}/messages", query={"limit": "50"})
         if status != 200:
             raise ProbeFailure(f"메시지 조회 실패(HTTP {status})")
-        rec["messages"] = [{"id": m["id"], "author": m["author_kind"], "delivery": m["delivery_id"], "state": m["state"],
-                            "marks": marks(m["text"])} for m in page["items"]]
+        # flag는 `follow_up` 키가 있을 때만 둔다. 옛 플러그인에는 키가 없다
+        rec["messages"] = [{"id": m["id"], "seq": m["seq"], "author": m["author_kind"], "delivery": m["delivery_id"],
+                            "state": m["state"], "marks": marks(m["text"]),
+                            **({"flag": m["follow_up"]} if "follow_up" in m else {})} for m in page["items"]]
+        if "pending" in rec:
+            rec["pending_left"] = len(self.approvals(rec))
+        if "also" in rec:
+            self.read(rec["also"])
         rec["deliveries"], rec["gone"] = self.ledger.topic(rec["topic"]), len(self.ledger.topic(rec["topic"], gone=True))
         rec["sse"], rec["raw"] = self.hejo.sse(rec["topic"]), rec["observer"].raw(rec["session"])
         rec["silent_served"] = " scenario=follow_f4_auto " in self.args.model_log.read_text(encoding="utf-8")
         return rec
+
+    def approvals(self, rec):
+        """화면이 보는 그 주제의 허락 대기 목록."""
+        status, page = self.hejo.api.call("GET", "/pending", query={"topic_id": rec["topic"], "kind": "approval"})
+        if status != 200:
+            raise ProbeFailure(f"대기 목록 조회 실패(HTTP {status})")
+        return [{"id": item["id"], "delivery": item["delivery_id"]} for item in page["items"]]
+
+    def down(self, *recs):
+        """HEJO를 갑자기 내리고, 그때 DB에 남은 전달 상태를 적는다."""
+        self.hejo.crash()
+        time.sleep(0.2)  # DB를 훑는 스레드가 마지막 상태를 본다
+        for rec in recs:
+            rec["left"] = [row["state"] for row in self.ledger.topic(rec["topic"]).values()]
+            rec["times"]["down"] = time.monotonic()
+
+    def up(self, *recs):
+        """HEJO를 다시 켜고 세션을 듣기 시작할 때까지 기다린다. up은 켜기 직전, back은 듣기 시작한 뒤다."""
+        at = time.monotonic()
+        self.hejo.start()
+        heard = [wait_until(lambda: self.hejo.subscribed(rec["stored"]), SHOW_SECONDS, 0.05) for rec in recs]
+        for rec, found in zip(recs, heard):
+            rec["times"].update(up=at, back=time.monotonic())
+            rec["note"] = "다시 켠 HEJO가 질문 없이 세션을 " + ("들음" if found else "듣지 않음")
 
     def settle(self, scene, rec):
         """화면이 통과 모양이 되거나 상한이 지난 뒤, 늦은 중복까지 조금 더 보고 마지막 기록을 돌려준다."""
@@ -673,14 +824,76 @@ class Probe:
         rec["note"] = f"보안 입력 툴셋 {toolset}, 부른 방식 " + (",".join(shown[way] for way in sorted(ways)) or "부르지 않음")
         return rec
 
-    def watch_kind(self):
-        """출력 무늬 알림(watch_patterns)의 display_kind. 관측만 하고 판정하지 않는다."""
+    def f6(self):
         rec = self.begin("f6")
         self.first_answer(rec, "HEJO_F6_FIRST")
         self.go("f6")
-        found = self.raw(rec, lambda raw: next((t for t in turns(raw) if t["start"] and "HEJO_F6_WATCH" in t["marks"]), None),
-                         NOTICE_SECONDS)
-        return "미관측" if not found else str(found["kind"] or "없음(값 없이 시작)")
+        self.raw(rec, lambda raw: any("HEJO_F6_WATCH" in t["marks"] for t in turns(raw)), NOTICE_SECONDS)
+        return rec
+
+    def f8(self):
+        rec = self.begin("f8")
+        self.first_answer(rec, "HEJO_F8_FIRST")
+        self.down(rec)
+        for name, mark in (("f8a", "HEJO_F8_ONE"), ("f8b", "HEJO_F8_TWO")):
+            self.go(name)
+            self.auto_done(rec, mark)
+        self.up(rec)
+
+        def shown():
+            found = sorted(self.read(rec)["messages"], key=lambda m: m["seq"])
+            rec["shown"] = [mark for m in found for mark in m["marks"] if mark in ("HEJO_F8_ONE", "HEJO_F8_TWO")]
+            return len(rec["shown"]) >= 2
+
+        wait_until(shown, SHOW_SECONDS, 0.2)
+        first = dict(rec["times"])  # 판정은 처음 내리고 켠 시각으로 한다
+        self.down(rec)
+        self.up(rec)
+        rec["times"] = {**first, "again": rec["times"]["back"]}
+        return rec
+
+    def f9(self):
+        rec = self.begin("f9")
+        rec["also"] = also = self.begin("f9x")
+        if self.held("f9-turn") and self.held("f9x-turn"):  # 두 질문의 차례가 모델 응답에서 멈춰 있다
+            self.down(rec, also)
+            self.go("f9x-turn")
+            self.raw(also, lambda raw: _own({"raw": raw}, "HEJO_F9_DOWN"), SHOW_SECONDS)
+            self.up(rec, also)
+        else:
+            rec["left"] = also["left"] = []
+        self.go("f9-turn")
+        self.raw(rec, lambda raw: _own({"raw": raw}, "HEJO_F9_RESULT"), SHOW_SECONDS)
+        return rec
+
+    def f10(self):
+        """알림이 시작한 차례의 위험한 명령은 Hermes가 묻지 않고 막는다(`approvals.unattended_mode`). 사용자의 글이 끼어들면
+        사람이 있는 차례가 되어 허락을 묻는다. 그래서 다른 화면에서 끼워 넣은 것처럼 원본 연결로 글을 넣는다."""
+        rec = self.begin("f10")
+        rec.update(pending=[], denied=None)
+        self.first_answer(rec, "HEJO_F10_FIRST")
+        self.observer.call("client.capabilities", server_requests=True)
+        self.down(rec)
+        self.go("f10")
+        steered = "못 함"
+        if self.held("f10-auto"):  # 자동 차례가 첫 모델 응답에서 멈춰 있다
+            started = self.raw(rec, lambda raw: next((e for e in raw if e["type"] == "message.start"
+                                                      and e["display_kind"] == AUTO_KIND), None), SHOW_SECONDS)
+            if started:
+                reply = self.observer.call("session.steer", session_id=rec["session"], text="시험 끼워 넣기 [[follow:f10b]]",
+                                           execution_generation=started["generation"])
+                steered = "받아들여짐" if reply.get("status") == "queued" else "거절됨"
+        self.go("f10-auto")
+        self.raw(rec, lambda raw: any(e["type"] == "approval.request" for e in raw), SHOW_SECONDS)
+        self.up(rec)
+        rec["note"] += f", 끼워 넣기 {steered}"
+        rec["pending"] = wait_until(lambda: self.approvals(rec), SHOW_SECONDS, 0.1) or []
+        if rec["pending"]:
+            time.sleep(1)  # 같은 허락이 한 번 더 뜨지 않는지 본다
+            rec["pending"] = self.approvals(rec) or rec["pending"]
+            rec["denied"] = self.hejo.api.call("POST", f"/pending/{rec['pending'][0]['id']}/respond", {"choice": "deny"})[0]
+            self.auto_done(rec, "HEJO_F10_RESULT")
+        return rec
 
 
 def failure(exc):
@@ -705,6 +918,8 @@ def observe(scene, rec):
     if "calls" in rec:
         say(f"{scene} 연결 함수 {len(rec['calls'])}회 질문 2의 전달={sum(c['delivery'] in rec['sent'][1:] for c in rec['calls'])}"
             f" 권한 살아 있음={sum(c['live'] is True for c in rec['calls'])}")
+    if "pending" in rec:
+        say(f"{scene} 대기 목록의 허락 {len(rec['pending'])}개 거절 응답={rec['denied'] or '보내지 않음'} 남은 허락={rec['pending_left']}")
     rows = sorted(rec["deliveries"].values(), key=lambda row: row["seen"])
     say(f"{scene} hejo deliveries=" + ",".join(row["state"] + ("(후속)" if row["follow_up_of"] else "") for row in rows)
         + f" 지워진 행={rec['gone']}"
@@ -725,19 +940,22 @@ def run(args):
         probe = Probe(args)
     except Exception as exc:  # noqa: BLE001 - 준비 실패는 모든 장면의 실패다
         return report("준비", False, failure(exc))
-    kinds = {}
+    kinds, seen = {}, []
     for scene, title in SCENES.items():
+        began = time.monotonic()
         try:
             rec = probe.settle(scene, getattr(probe, scene.lower())())
-            kinds[scene] = sorted({str(t["kind"]) for t in turns(rec["raw"]) if t["kind"]})
+            auto = automatic(rec["raw"])
+            kinds[scene] = sorted({t["kind"] or "값없음" for t in turns(rec["raw"]) if t["kind"] or t["start"] and t["id"] in auto})
+            seen += [rec, *([rec["also"]] if "also" in rec else [])]
             observe(scene, rec)
+            if "also" in rec:
+                observe(scene + "(꺼진 사이 끝난 질문)", rec["also"])
+            say(f"{scene} 걸린 시간 {round(time.monotonic() - began)}초")
             ok = report(f"{scene} {title}", *JUDGES[scene](rec)) and ok
         except Exception as exc:  # noqa: BLE001 - 한 장면의 중단이 다음 장면을 막지 않는다
             ok = report(f"{scene} {title}", False, "검사 중단 " + failure(exc))
-    try:
-        kinds["watch_patterns"] = [probe.watch_kind()]
-    except Exception:  # noqa: BLE001 - 관측 전용
-        kinds["watch_patterns"] = ["미관측"]
+    ok = report("후속 답 표시", *judge_flag(seen)) and ok
     say("display_kind " + " ".join(f"{name}={','.join(found) or '없음'}" for name, found in kinds.items()))
     probe.hejo.closing = True
     try:

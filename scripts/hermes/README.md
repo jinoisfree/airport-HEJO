@@ -77,9 +77,16 @@ bash scripts/hermes/check-compat.sh --hermes-ref v1.0.6 --follow-up [--plugin-sr
   HEJO의 DB·SSE·REST 기록과 맞춰 본다. 백그라운드 명령과 가짜 모델 응답은 신호 파일이 생길 때까지 멈춰 있어 시점이 정해진다.
   F1 뒤늦은 완료, F2 겹친 질문(자동 차례가 먼저 시작해 HEJO가 새 질문을 붙잡는 겹침, 후속 전달 행이 첫 `tool.start`보다 먼저 생기는지 포함), F3 알림 합치기, F4 침묵, F5 HEJO 재시작을 차례로 본다.
   F7 겹친 질문의 보안 입력은 Hermes 대기열에서 자동 차례 뒤에 줄 선 질문이 `hejo_secure_input`을 부를 때(플러그인이 설치된 임시 기본 프로필을 쓴다) HEJO의 연결 함수가 그 전달 번호로 정확히 1회, 권한이 살아 있는 채 불리는지 본다(기록 함수로 바꿔 두어 실제 입력 화면은 만들지 않는다).
+  F6 출력 무늬 알림은 `watch_patterns`가 시작한 자동 차례의 답이 후속 답으로 한 번 뜨는지 본다(시작 이벤트에 종류가 없어 원본 대기 목록의 `automation`으로 가린다).
+  F8~F10은 HEJO를 갑자기 죽은 것처럼 내린다. DB와 Hermes 연결을 먼저 끊어 끝내지 못한 전달이 `running`으로 남는다(F5는 정상 종료다).
+  F8 꺼진 사이 완료는 HEJO가 꺼진 동안 자동 차례 둘이 차례로 끝난 뒤 다시 켰을 때 두 답이 순서대로 한 번씩 뜨고, 한 번 더 껐다 켜도 늘지 않는지 본다.
+  F9 질문 중 재시작은 두 주제의 질문이 도는 중에 HEJO를 내린다. 하나는 꺼진 사이, 하나는 다시 켠 뒤 끝난다. 둘 다 원래 답은 중단으로 표시되고 진짜 답이 그 질문의 후속 답으로 한 번 떠야 한다.
+  F10 듣지 못한 허락은 HEJO가 꺼진 동안 자동 차례가 허락을 요청하고 멈춘다. 다시 켜면 허락이 REST·SSE에 한 번 뜨고 REST로 거절하면 차례가 끝나 답이 떠야 한다.
+  Hermes v1.0.6은 알림이 시작한 차례의 위험한 명령을 묻지 않고 막으므로, 원본 연결로 그 차례에 글을 끼워 넣어 사람이 있는 차례로 만든 뒤 요청하게 한다.
+  `후속 답 표시`는 모든 장면의 메시지를 모아 `follow_up: true`가 후속 답에만 있는지 따로 판정한다.
   일으키려던 일이 원본 이벤트에 없으면 `FAIL … 조건 미발생`이다. 후보 Hermes의 침묵 표식 목록이 `follow_up.py`의 목록과 다르면 `침묵 목록`이 실패한다.
-  `OBSERVED follow-up` 줄에는 접수별 순서(`a1`, `a2`…), 전달 상태, 고정 표식, `display_kind`만 남긴다. `watch_patterns` 알림은 관측만 하고 판정하지 않는다.
-  후속 답 기능이 없는 플러그인에서는 F1·F3이 `조건 미발생`이 아닌 이유로 실패해야 한다. 판정 함수 자체 시험은 `python3 -I scripts/hermes/test_follow_up_compat.py`.
+  `OBSERVED follow-up` 줄에는 접수별 순서(`a1`, `a2`…), 전달 상태, 고정 표식, `display_kind`, 장면별 걸린 시간만 남긴다.
+  후속 답 기능이 없는 플러그인에서는 F1·F3이, 놓친 답을 채우지 않는 플러그인에서는 F6·F8·F9·F10이 `조건 미발생`이 아닌 이유로 실패해야 한다. 판정 함수 자체 시험은 `python3 -I scripts/hermes/test_follow_up_compat.py`.
 - **정적 검사**(`check_compat.py static`, 표준 라이브러리만): 선언 파일 `plugin/hejo_app/hermes_surface.json`의 공개 import가 후보의
   `hermes_cli/data/plugin_api.json`에 있고 정의가 있는지, 게이트웨이 메서드의 표본 파라미터가 후보 OpenRPC 명세(`apps/shared/src/gateway-contract.openrpc.json`)를
   통과하는지, 필수 메서드의 장부 결정(`tests/hermes_cli/serve_handler_ledger.json`)이 `authority`·`keep-host-wide`인지, 필수 기능·프로토콜·`gateway attach --json`·

@@ -36,8 +36,10 @@ def row(seen, closed, of=None, state="done", error=None):
 
 def record(raw, users, replies, deliveries, sent, **times):
     """`replies`는 (전달, 표식…) 묶음이다. 화면 이벤트는 메시지마다 생성·완료를 한 번씩 넣는다."""
-    messages = [{"id": f"u{i}", "author": "user", "delivery": None, "state": "completed", "marks": []} for i in range(users)]
-    messages += [{"id": f"m{i}", "author": "agent", "delivery": key, "state": "completed", "marks": list(found)}
+    messages = [{"id": f"u{i}", "seq": i, "author": "user", "delivery": None, "state": "completed", "marks": []}
+                for i in range(users)]
+    messages += [{"id": f"m{i}", "seq": users + i, "author": "agent", "delivery": key, "state": "completed", "marks": list(found),
+                  **({"flag": True} if deliveries[key]["follow_up_of"] else {})}
                  for i, (key, *found) in enumerate(replies)]
     sse = [{"type": "message.created", "message": m["id"]} for m in messages]
     sse += [{"type": "message.completed", "message": m["id"]} for m in messages if m["author"] == "agent"]
@@ -50,7 +52,34 @@ def late(first, result, **times):
                   1, [("d1", first), ("d2", result)], {"d1": row(0, 3.1), "d2": row(10.1, 11.1, "d1")}, ["d1"], **times)
 
 
+def cut(mark, done, **times):
+    """재시작으로 끊긴 질문. 원래 답은 빈 중단 표시이고 진짜 답은 후속 전달에 있다."""
+    rec = record([start(1, "a"), complete(done, "a", mark)], 1, [("d1",), ("d2", mark)],
+                 {"d1": row(0, 7, state="failed", error="interrupted"), "d2": row(7.1, 11, "d1")}, ["d1"], **times)
+    rec["messages"][1]["state"] = "cancelled"
+    return {**rec, "left": ["running"]}
+
+
+def automation(at, *keys):
+    return {"at": at, "type": "session.info", "admission_id": None, "queued": [True], "automation": list(keys)}
+
+
 GOOD = {
+    "F6": record([start(1, "a"), complete(2, "a", "HEJO_F6_FIRST"), automation(4, "b"), start(5, "b"),
+                  complete(6, "b", "HEJO_F6_WATCH")],
+                 1, [("d1", "HEJO_F6_FIRST"), ("d2", "HEJO_F6_WATCH")], {"d1": row(0, 2), "d2": row(5.1, 6.1, "d1")}, ["d1"]),
+    "F8": {**record([start(1, "a"), complete(2, "a", "HEJO_F8_FIRST"), start(5, "b", AUTO), complete(6, "b", "HEJO_F8_ONE"),
+                     start(7, "c", AUTO), complete(8, "c", "HEJO_F8_TWO")],
+                    1, [("d1", "HEJO_F8_FIRST"), ("d2", "HEJO_F8_ONE"), ("d3", "HEJO_F8_TWO")],
+                    {"d1": row(0, 2), "d2": row(9.1, 9.1, "d1"), "d3": row(9.2, 9.2, "d1")}, ["d1"],
+                    down=4, up=9, back=10, again=20),
+           "shown": ["HEJO_F8_ONE", "HEJO_F8_TWO"]},
+    "F9": {**cut("HEJO_F9_RESULT", 10, down=4, up=7, back=8), "also": cut("HEJO_F9_DOWN", 5, down=4, up=7, back=8)},
+    "F10": {**record([start(1, "a"), complete(2, "a", "HEJO_F10_FIRST"), start(5, "b", AUTO),
+                      {"at": 6, "type": "approval.request", "admission_id": "b"}, complete(12, "b", "HEJO_F10_RESULT")],
+                     1, [("d1", "HEJO_F10_FIRST"), ("d2", "HEJO_F10_RESULT")], {"d1": row(0, 2), "d2": row(9.1, 12.1, "d1")}, ["d1"],
+                     down=4, up=8, back=9),
+            "pending": [{"id": "p", "delivery": "d2"}], "denied": 200, "pending_left": 0},
     "F1": late("HEJO_F1_FIRST", "HEJO_FOLLOW_RESULT"),
     "F2": record([start(1, "a"), complete(2, "a", "HEJO_F2_FIRST"), start(5, "b", AUTO), tool(6, "b"),
                   complete(9, "b", "HEJO_F2_AUTO"), start(10, "c"), complete(11, "c", "HEJO_F2_SECOND"),
@@ -73,6 +102,7 @@ GOOD = {
                     {"d1": row(0, 3.1), "d3": row(5.1, 9.1, "d1"), "d2": row(6, 12.1)}, ["d1", "d2"]),
            "calls": [{"delivery": "d2", "live": True}]},
 }
+GOOD["F10"]["sse"].append({"type": "approval.requested", "message": None})
 
 
 class JudgeTests(unittest.TestCase):
@@ -93,9 +123,10 @@ class JudgeTests(unittest.TestCase):
         def drop(key):
             return lambda rec: rec.update(raw=[e for e in rec["raw"] if e["admission_id"] != key])
 
+        self.assertEqual(GOOD.keys(), follow.SCENES.keys())
         for scene in GOOD:
             with self.subTest(scene):
-                self.fails(scene, drop("b"), follow.UNMET)
+                self.fails(scene, drop("a" if scene == "F9" else "b"), follow.UNMET)
         self.fails("F2", lambda rec: rec["times"].update(sent3=9.5), follow.UNMET)
         self.fails("F2", lambda rec: rec["raw"].pop(3), follow.UNMET)  # 자동 차례의 도구 호출
         self.fails("F3", lambda rec: rec["raw"][2].update(at=8.5), follow.UNMET)  # 내 차례가 끝난 뒤의 취소
@@ -128,6 +159,75 @@ class JudgeTests(unittest.TestCase):
         self.fails("F7", lambda rec: rec["messages"][4].update(marks=["HEJO_F7_AUTO"]), "질문 2: 다른 답이 붙음")
         self.fails("F7", lambda rec: rec["messages"].pop(3), "답이 뜨지 않음")
         self.fails("F7", lambda rec: rec["deliveries"]["d3"].update(follow_up_of=None), "후속 전달에 있지 않음")
+
+    def lose(self, *keys):
+        """그 전달들이 화면과 DB에 생기지 않은 기록(옛 플러그인)."""
+        def change(rec):
+            for part in (rec, *([rec["also"]] if "also" in rec else [])):
+                part["messages"] = [m for m in part["messages"] if m["delivery"] not in keys]
+                for key in keys:
+                    part["deliveries"].pop(key, None)
+        return change
+
+    def test_watch_notice(self):
+        self.fails("F6", self.lose("d2"), "답이 뜨지 않음")
+        self.fails("F6", lambda rec: rec["raw"][2].update(automation=[]), follow.UNMET)  # 자동 차례라는 근거가 없음
+        self.fails("F6", lambda rec: rec["raw"][3].update(at=1.5), follow.UNMET)
+        # 종류를 함께 보내는 Hermes에서도 같은 판정이다
+        rec = copy.deepcopy(GOOD["F6"])
+        rec["raw"][3]["display_kind"] = AUTO
+        self.assertEqual(follow.judge_f6(rec), (True, ""))
+
+    def test_finished_while_down(self):
+        self.fails("F8", self.lose("d2", "d3"), "답 1: Hermes의 차례는 끝났으나 답이 뜨지 않음")
+        self.fails("F8", self.lose("d3"), "답 2: Hermes의 차례는 끝났으나 답이 뜨지 않음")
+        self.fails("F8", lambda rec: rec.update(shown=[]), "처음 다시 켠 뒤 뜬 답이 0개")  # 두 번째에야 뜸
+        self.fails("F8", lambda rec: rec["shown"].reverse(), "순서가 다름")
+        self.fails("F8", lambda rec: rec["messages"][2].update(seq=9), "두 번째로 다시 켠 뒤 답의 순서가 다름")
+        self.fails("F8", lambda rec: rec["messages"].append(dict(rec["messages"][-1], id="again")), "2번 뜸")
+        for change in ({"up": 7.5}, {"down": 5.5}):  # 켜진 뒤 끝남, 내리기 전에 시작함
+            self.fails("F8", lambda rec: rec["times"].update(change), follow.UNMET)
+        self.fails("F8", lambda rec: rec["times"].pop("again"), follow.UNMET)
+
+    def test_question_cut_by_restart(self):
+        self.fails("F9", self.lose("d2"), "다시 켠 뒤 끝난 질문: Hermes의 차례는 끝났으나 답이 뜨지 않음")
+        self.fails("F9", self.lose("d2"), "꺼진 사이 끝난 질문: Hermes의 차례는 끝났으나 답이 뜨지 않음")
+        self.fails("F9", lambda rec: rec["deliveries"]["d1"].update(state="done", error=None), "중단으로 닫히지 않음(done)")
+        self.fails("F9", lambda rec: rec["messages"][1].update(marks=["HEJO_F9_RESULT"]), "빈 중단 표시 하나가 아님")
+        self.fails("F9", lambda rec: rec["also"]["messages"].append(dict(rec["also"]["messages"][-1], id="again")), "2번 뜸")
+        self.fails("F9", lambda rec: rec.update(left=["failed"]), follow.UNMET)  # 정상 종료로 닫힘
+        self.fails("F9", lambda rec: rec["times"].update(back=11), follow.UNMET)
+        self.fails("F9", lambda rec: rec["also"]["raw"][1].update(at=7.5), follow.UNMET)
+        self.fails("F9", lambda rec: (rec["times"].clear(), rec.update(left=[])), follow.UNMET)  # 내리지 못함
+
+    def test_request_raised_while_down(self):
+        def unseen(rec):  # 답할 수 없어 차례가 멈춘 채다. 조건은 일어났으므로 결과의 실패다
+            self.lose("d2")(rec)
+            rec.update(pending=[], denied=None)
+            rec["raw"].pop()
+
+        self.fails("F10", unseen, "허락이 대기 목록에 뜨지 않음")
+        self.fails("F10", lambda rec: rec["pending"].append({"id": "q", "delivery": "d2"}), "허락이 2개")
+        self.fails("F10", lambda rec: rec["sse"].append(rec["sse"][-1]), "approval.requested가 2개")
+        self.fails("F10", lambda rec: rec["pending"][0].update(delivery="d1"), "후속 전달에 있지 않음")
+        self.fails("F10", lambda rec: rec.update(denied=409), "HTTP 409")
+        self.fails("F10", lambda rec: rec["raw"].pop(), "끝나지 않음")
+        self.fails("F10", lambda rec: rec.update(pending_left=1), "대기 목록에 남음")
+        self.fails("F10", lambda rec: rec["raw"].pop(3), follow.UNMET)  # 묻지 않고 막힘
+        self.fails("F10", lambda rec: rec["raw"][3].update(admission_id="a"), follow.UNMET)
+        self.fails("F10", lambda rec: rec["raw"][3].update(at=8.5), follow.UNMET)  # 켠 뒤에 물음
+        self.fails("F10", lambda rec: rec["times"].clear(), follow.UNMET)
+
+    def test_follow_up_flag(self):
+        recs = [copy.deepcopy(rec) for rec in GOOD.values()]
+        self.assertEqual(follow.judge_flag(recs), (True, ""))
+        self.assertTrue(follow.judge_flag([])[1].startswith(follow.UNMET))
+        recs[0]["messages"][0]["flag"] = False
+        self.assertIn("다른 메시지 1개", follow.judge_flag(recs)[1])
+        old = [copy.deepcopy(GOOD["F1"])]
+        del old[0]["messages"][-1]["flag"]
+        self.assertEqual(follow.JUDGES["F1"](old[0]), (True, ""))  # 표시는 장면 판정과 따로 센다
+        self.assertEqual(follow.judge_flag(old), (False, "후속 답 1개 중 1개에 follow_up: true가 없음"))
 
     def test_old_plugin_defects(self):
         def lost(rec):
@@ -175,8 +275,9 @@ class ObservationTests(unittest.TestCase):
                                                                           "outcome": "cancelled"}}, 1.0)
         self.assertEqual((cancelled["admission_id"], cancelled["outcome"], cancelled["empty"]), ("adm", "cancelled", True))
         info = follow.trim({"type": "session.info", "payload": {"pending": [
-            {"status": "queued", "automation": True, "text": "비밀"}, {"status": "started", "automation": False}]}}, 1.0)
-        self.assertEqual(info["queued"], [True])
+            {"status": "queued", "automation": True, "admission_id": "x", "text": "비밀"},
+            {"status": "started", "automation": False, "admission_id": "y"}]}}, 1.0)
+        self.assertEqual((info["queued"], info["automation"]), ([True], ["x"]))
         self.assertNotIn("비밀", repr(info))
 
     def test_trim_marks_secure_tool_without_arguments(self):
@@ -195,6 +296,8 @@ class ObservationTests(unittest.TestCase):
         self.assertEqual(follow.order(GOOD["F3"]["raw"]),
                          "a1:start(-) a1:tool a2:complete(cancelled,빈 글) a1:complete(complete) "
                          "a3:start(process_complete) a3:complete(complete)")
+        self.assertIn("a2:start(종류 없는 자동 차례)", follow.order(GOOD["F6"]["raw"]))
+        self.assertIn("a2:approval a2:complete", follow.order(GOOD["F10"]["raw"]))
 
     def test_silence_lists(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -239,6 +342,16 @@ class ModelTests(unittest.TestCase):
         self.assertEqual(self.plan("HEJO_BG_f2", 1)[1], {"text": "HEJO_F2_AUTO", "hold": "f2-auto"})
         self.assertEqual(self.plan("[[follow:f6]]")[1]["tool"][1]["watch_patterns"], ["HEJO_BG_f6"])
         self.assertEqual(self.plan("[[follow:f3]]", tools=())[0], "follow_aux")
+
+    def test_scenes_with_hejo_down(self):
+        self.assertEqual([self.plan(f"HEJO_BG_{name}")[1]["text"] for name in ("f8a", "f8b")], ["HEJO_F8_ONE", "HEJO_F8_TWO"])
+        self.assertEqual(self.plan("[[follow:f9]]")[1], {"text": "HEJO_F9_RESULT", "hold": "f9-turn"})
+        self.assertEqual(self.plan("[[follow:f9x]]")[1], {"text": "HEJO_F9_DOWN", "hold": "f9x-turn"})
+        name, plan = self.plan("HEJO_BG_f10")  # f1로 읽지 않는다
+        self.assertEqual((name, plan["hold"], plan["tool"][1]["command"]), ("follow_f10_auto_tool", "f10-auto", "echo hejo-tool-ok"))
+        self.assertEqual(self.plan("끼워 넣은 글 [[follow:f10b]]")[1]["tool"][1]["command"], "rm -rf ./hejo-approval-probe")
+        self.assertEqual(self.plan("끼워 넣은 글 [[follow:f10b]]", 1)[1], {"text": "HEJO_F10_RESULT"})
+        self.assertEqual(follow.marks("HEJO_F10_RESULT HEJO_F1_FIRST"), ["HEJO_F10_RESULT", "HEJO_F1_FIRST"])
 
     def test_secure_input_is_called_the_way_it_is_shown(self):
         self.assertEqual(model.SECURE_TOOL, follow.SECURE_TOOL)
