@@ -42,6 +42,8 @@ _DROPPED = frozenset(_ENDINGS) | frozenset(
 
 _HANGUL = re.compile(r"[\uac00-\ud7a3\u1100-\u11ff\u3130-\u318f\ua960-\ua97f\ud7b0-\ud7ff]")
 _ENGLISH = re.compile(r"[A-Za-z0-9 .+#&'-]{1,40}")
+# 한글 낱말을 잇는 부호(`유튜브/인스타`). 한글에 붙은 것만 나눈다: `ci/cd`와 `c++`는 한 낱말이다.
+_JOINERS = re.compile(rf"(?<={_HANGUL.pattern})[,/·|、，+&]|[,/·|、，](?={_HANGUL.pattern})")
 _OPENING = "([{<\"'“‘「『《"
 _CLOSING = ".,!?~…·。、！？;:)]}>\"'”’」』》"
 
@@ -104,7 +106,7 @@ def split_query(text: str) -> list[str]:
     """정리한 낱말들. 제어 문자와 짝 없는 서로게이트는 빈칸으로 본다(저장과 응답에서 UTF-8로 바꾸지 못한다)."""
     text = "".join(" " if unicodedata.category(c) in ("Cc", "Cf", "Cs") else c for c in text)
     text = unicodedata.normalize("NFC", unicodedata.normalize("NFC", text).lower())
-    words = [w.lstrip(_OPENING).rstrip(_CLOSING) or w for w in text.split()]
+    words = [w.lstrip(_OPENING).rstrip(_CLOSING) or w for w in _JOINERS.sub(" ", text).split()]
     # 부호·이모지뿐인 낱말은 다른 낱말이 있으면 버린다. 그것뿐이면 남긴다: 빈 묶음은 '전체 목록'이라는 뜻이 된다.
     return [w for w in words if any(c.isalnum() for c in w)] or words
 
@@ -157,10 +159,11 @@ def _concepts(raw: Any, compact: str) -> list[tuple[str, list[str]]]:
 
 
 def _with_concepts(words: list[_Word], compact: str, concepts: list[tuple[str, list[str]]]) -> list[list[str]]:
-    """표로 풀리지 않은 한글 낱말에 모델의 영어를 붙인다. 모델이 빠뜨린 낱말은 자기 자신만 남는다."""
+    """표로 풀리지 않은 한글 낱말에 모델의 영어를 붙인다. 모델이 빠뜨린 낱말은 자기 자신만 남는다. 하나도 못 붙이면 빈 목록이다."""
     spans = [(m.start(), m.start() + len(ko), english)
              for ko, english in concepts for m in re.finditer(f"(?={re.escape(ko)})", compact)]
     entries: list[tuple[list[str], bool]] = []
+    helped = False
     last: tuple[int, int] | None = None  # 바로 앞 낱말을 덮은 자리. 같은 `ko`가 이어서 덮으면 한 묶음이다
     for word in words:
         cover = None
@@ -173,14 +176,16 @@ def _with_concepts(words: list[_Word], compact: str, concepts: list[tuple[str, l
             continue
         last = cover[:2] if cover is not None else None
         if cover is not None:
+            helped = True
             entries.append(([word.text, *cover[2]], True))
         elif word.unknown:
             # `블렌더로`처럼 조사까지 든 낱말에서 모델이 `블렌더`만 짚은 경우
             inside = sorted((s for s in spans if word.start <= s[0] and s[1] <= word.end), key=lambda s: s[0])
+            helped = helped or bool(inside)
             entries.append(([word.text, *(e for s in inside for e in s[2])], bool(inside)))
         else:
             entries.append(([word.text, *word.english], word.solved))
-    return _bounded(entries)
+    return _bounded(entries) if helped else []
 
 
 class SkillWords:
@@ -208,8 +213,10 @@ class SkillWords:
     async def terms(self, body: Any) -> dict[str, Any]:
         body = _fields(body, ("query", "generate"))
         query, generate = body.get("query"), body.get("generate")
-        # 길이는 합성형(NFC)으로 센다: 자모로 풀린 한글은 같은 글이 세 배까지 길다.
-        words = split_query(query) if isinstance(query, str) else []
+        # 길이는 합성형(NFC)으로 센다: 풀어 쓴 글자는 같은 글이 네 배까지 길다. 그보다 긴 글은 정리하지 않고 거절한다.
+        if not isinstance(query, str) or len(query) > QUERY_MAX_CHARS * 4:
+            query = ""
+        words = split_query(query)
         if not words or len(unicodedata.normalize("NFC", query)) > QUERY_MAX_CHARS:
             raise errors.invalid_request("검색어는 1~200자여야 합니다.", "query")
         if not isinstance(generate, bool):
@@ -231,13 +238,14 @@ class SkillWords:
             task = asyncio.ensure_future(self._make(key, read))
             self._making[key] = task
             task.add_done_callback(lambda done: self._finished(key, done))
-        return await asyncio.shield(task)
+        made = await asyncio.shield(task)
+        if isinstance(made, Exception):
+            raise made
+        return made
 
     def _finished(self, key: str, task: asyncio.Task) -> None:
         if self._making.get(key) is task:
             del self._making[key]
-        if not task.cancelled():
-            task.exception()  # 기다리는 요청이 모두 끊겼어도 '받지 않은 예외' 기록이 남지 않게 한다
 
     # -- 낱말표 ------------------------------------------------------------------------------------------------
     def _read(self, words: list[str]) -> list[_Word]:
@@ -273,13 +281,23 @@ class SkillWords:
         return None
 
     # -- AI ----------------------------------------------------------------------------------------------------
-    async def _make(self, key: str, read: list[_Word]) -> dict[str, Any]:
+    async def _make(self, key: str, read: list[_Word]) -> dict[str, Any] | Exception:
+        """실패는 던지지 않고 돌려준다. 기다리던 요청이 모두 끊긴 뒤 던지면 아무도 받지 않은 예외로 로그에 남는다."""
+        try:
+            return await self._solve(key, read)
+        except Exception as exc:  # noqa: BLE001 - `terms`가 다시 던진다
+            return exc
+
+    async def _solve(self, key: str, read: list[_Word]) -> dict[str, Any]:
         # 저장을 확인한 뒤 여기 오기까지 앞 요청이 끝났을 수 있다. 다시 보지 않으면 AI를 두 번 부른다.
         saved = await asyncio.to_thread(self._stored, key)
         if saved is not None:
             return {"groups": saved, "origin": "saved", "complete": True}
         compact = key.replace(" ", "")
         groups = _with_concepts(read, compact, await self._ask(key, compact))
+        if not groups:  # 저장하면 다시 시도해도 풀리지 않은 채로 남는다
+            log.warning("검색어 풀이 실패: 모르는 낱말을 풀지 못함")
+            raise errors.hermes_error("검색어를 풀지 못했습니다.")
         await asyncio.to_thread(self._save, key, groups)
         return {"groups": groups, "origin": "ai", "complete": True}
 

@@ -116,7 +116,7 @@ extension SkillMarketModel {
             detail.removeBlockedReason = own == nil ? nil : (own?.provenance == "hub"
                 ? "설치 기록을 찾지 못해 여기서 제거할 수 없어요" : "장터에서 받은 스킬만 여기서 제거할 수 있어요")
         }
-        detail.removing = ctx.hub.flatMap(runKey).map(removing.contains) ?? false
+        detail.removing = ctx.hub.flatMap(removeKey).map(removing.contains) ?? false
         state.detail = detail
     }
 

@@ -141,6 +141,20 @@ extension SkillMarketModel {
         openCatalog(key)
     }
 
+    /// 직원의 목록을 읽었거나 둘러보기로 돌아왔을 때 전체 목록을 맞춘다. 둘러보기가 보이지 않으면 돌아올 때까지 미룬다.
+    /// 화면을 열었거나 새로고침한 뒤 한 번만 판을 확인하고 실패를 다시 시도한다. 그 밖에는 아직 받지 못한 목록만 읽는다.
+    func freshenCatalog() {
+        guard catalogVisible else { return }
+        guard catalogUnchecked else {
+            if raw.catalog.phase == .idle || raw.catalog.phase == .preparing { openCatalogIfNeeded() }
+            return
+        }
+        catalogUnchecked = false
+        if raw.catalog.phase == .unsupported { raw.catalog.phase = .idle }
+        checkCatalogVersion()
+        openCatalogIfNeeded()
+    }
+
     private func isLive(_ id: Int, _ epoch: Int) -> Bool { id == listingID && epoch == searchEpoch }
 
     /// 첫 쪽을 읽는다. 답이 올 때까지 앞의 줄은 그대로 보인다. 준비 중이면 3초마다 다시 묻는다.

@@ -249,6 +249,42 @@ struct SkillCatalogPagingTests {
         #expect(rig.catalogItems.count == 5)
     }
 
+    @Test func REQ06_AC01_떠나_있던_준비_중_목록은_돌아온_직후_직원을_바꿔도_이어진다() async {
+        let rig = M1Rig(M1FakeHub { $0.catalog = SkillCatalogPage(state: .preparing) })
+        rig.clock.hold()
+        rig.model.connect(rig.hub, connectionID: "c1")
+        await rig.quiet()
+        rig.model.requestLeave {}
+        await rig.advance(.seconds(10))
+        rig.hub.edit { $0.catalogSkills = Self.skills(5) }
+        rig.hub.hold("official")
+        rig.model.appear()
+        #expect(await rig.parked("official"))
+        rig.model.send(.selectStaff(profile: "nova"))
+        #expect(await rig.parked("official", 2))
+        rig.hub.release("official")
+        await rig.quiet()
+        #expect(rig.catalogItems.count == 5)
+    }
+
+    @Test func REQ06_AC04_설치됨_탭에서_새로고침한_뒤_둘러보기로_오면_예전_플러그인이었는지_다시_본다() async {
+        let rig = await make { $0.failures["catalog"] = SkillHubError.catalogUnavailable }
+        await rig.send(.selectTab(.library))
+        rig.hub.edit {
+            $0.failures = [:]
+            $0.catalogSkills = Self.skills(5)
+        }
+        await rig.send(.reload)
+        #expect(rig.hub.count("catalog") == 1)
+        await rig.send(.selectTab(.browse))
+        #expect(rig.catalogItems.count == 5)
+        // 확인은 한 번이면 된다. 탭만 오가면 아무것도 보내지 않는다.
+        let calls = rig.hub.count("catalog")
+        await rig.send(.selectTab(.library))
+        await rig.send(.selectTab(.browse))
+        #expect(rig.hub.count("catalog") == calls)
+    }
+
     // MARK: 직원과 연결
 
     @Test func REQ02_AC02_직원을_바꿔도_목록을_다시_읽지_않고_표시만_바뀐_줄을_다시_만든다() async {

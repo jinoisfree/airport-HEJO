@@ -579,6 +579,12 @@ def test_order(server: IndexServer, out: Path) -> None:
     assert list(rows) == [row["identifier"] for row in expected]
 
 
+def test_outside_rows_cannot_use_official_identifiers() -> None:
+    rows, _ = builder.read_catalog(index_json([
+        skill("official/docs/pdf", source="clawhub"), skill("Official/docs/pdf", source="github"), *filler()]))
+    assert len(rows) == 1600 and not any(row[0].lower().startswith("official/") for row in rows)
+
+
 def test_minimum_counts_usable_rows_before_official_is_removed() -> None:
     official = [skill(f"official/x/{i}", source="official") for i in range(100)]
     rows, _ = builder.read_catalog(index_json([*official, *filler(1400)]))

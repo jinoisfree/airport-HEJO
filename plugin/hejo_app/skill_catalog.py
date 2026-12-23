@@ -49,8 +49,7 @@ EXIT_BUSY = 5             # 다른 만들기가 도는 중(실패가 아니다)
 EXIT_KINDS = {3: "fetch", 4: "invalid_data", 6: "timeout"}
 
 GROUPS_MAX, WORDS_MAX, WORD_CHARS, LIMIT_MAX = 6, 8, 64, 100
-# 칸마다의 무게. stem은 이름·설명·식별자·태그, exact는 이름·설명·태그 순서다.
-_WEIGHTS = {"stem": "8.0, 3.0, 2.0, 3.0", "exact": "8.0, 3.0, 3.0"}
+_WEIGHTS = "8.0, 3.0, 2.0, 3.0"  # 이름·설명·식별자·태그(stem과 exact가 같다)
 _TRUST_BONUS = 1.0  # bm25는 작을수록 잘 맞은 것이라 신뢰하는 줄에서 뺀다. 드문 낱말이 이름에 맞은 것보다는 작게 둔다
 _ROW = "id, identifier, name, description, source, trust, repo"
 _FIELDS = ("groups", "source", "cursor", "limit")
@@ -229,7 +228,7 @@ class _Reader:
         for table, expression in (part for leg in self.legs for part in leg):
             for row, score in self.conn.execute(
                     # CROSS JOIN은 순서를 고정한다. 뒤집히면 줄마다 검색을 새로 연다.
-                    f"SELECT hits.id, bm25({table}, {_WEIGHTS[table]}) FROM {table} CROSS JOIN hits "
+                    f"SELECT hits.id, bm25({table}, {_WEIGHTS}) FROM {table} CROSS JOIN hits "
                     f"ON hits.id = {table}.rowid WHERE {table} MATCH ?", (expression,)):
                 scores[row] = scores.get(row, 0.0) + score
         spelled = {row for row, in self.conn.execute(

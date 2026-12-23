@@ -76,6 +76,8 @@ final class SkillMarketModel {
     @ObservationIgnored var typing = 0
     /// 전체 목록을 처음부터 읽을 때마다 올린다. 같은 검색 안에서 묶음이 바뀌어도 앞 목록의 쪽이 섞이지 않는다.
     @ObservationIgnored var listingID = 0
+    /// 화면을 열었거나 새로고침한 뒤 전체 목록의 판과 실패를 아직 다시 확인하지 않았다.
+    @ObservationIgnored var catalogUnchecked = false
     @ObservationIgnored var search = SkillBrowseSearch()
     @ObservationIgnored var hermes = SkillHermesSearch()
     /// `설치됨` 탭의 검색어를 푼 묶음.
@@ -333,6 +335,7 @@ final class SkillMarketModel {
             // 탭마다 고른 줄이 따로 있다. 그 탭에서 보던 스킬을 다시 연다.
             closeDetail()
             if let id = tab == .browse ? state.browse.selectedID : state.library.selectedID { openDetail(itemID: id) }
+            freshenCatalog()
             if tab == .browse { openCatalogIfNeeded() }
         case .closeSheet: dropSheet()
         case .leave(let proceed):
@@ -360,6 +363,7 @@ final class SkillMarketModel {
         loadEpoch += 1
         let epoch = loadEpoch
         let startScope = scope
+        catalogUnchecked = true
         if state.phase != .ready { state.phase = .loading }
         spawn {
             do {
@@ -370,7 +374,7 @@ final class SkillMarketModel {
                     self.state.phase = .noStaff
                     return
                 }
-                await self.loadLists(service, profile: staff.profile, scope: self.scope, reopened: true)
+                await self.loadLists(service, profile: staff.profile, scope: self.scope)
             } catch {
                 guard epoch == self.loadEpoch, startScope == self.scope else { return }
                 self.state.phase = Self.phase(for: error)
@@ -427,8 +431,7 @@ final class SkillMarketModel {
         spawn { await self.loadLists(service, profile: staff.profile, scope: scope) }
     }
 
-    /// `reopened`는 화면을 열었거나 새로고침한 경우다. 그때만 전체 목록의 실패를 다시 시도하고 판을 확인한다.
-    func loadLists(_ service: any SkillHubService, profile: String, scope: Int, reopened: Bool = false) async {
+    func loadLists(_ service: any SkillHubService, profile: String, scope: Int) async {
         if !raw.listsLoaded {
             if state.browse.phase != .ready { state.browse.phase = .loading }
             state.library.phase = .loading
@@ -450,11 +453,7 @@ final class SkillMarketModel {
             render()
             refreshKeys()
             loadSkillTool()
-            guard catalogVisible else { return }
-            if reopened, raw.catalog.phase == .unsupported { raw.catalog.phase = .idle }
-            // 이미 보이는 목록이면 판만 확인하고, 없거나 준비 중이거나 실패했으면 읽는다.
-            if reopened { checkCatalogVersion() }
-            if reopened || raw.catalog.phase == .idle { openCatalogIfNeeded() }
+            freshenCatalog()
         } catch {
             guard scope == self.scope else { return }
             state.phase = Self.phase(for: error)

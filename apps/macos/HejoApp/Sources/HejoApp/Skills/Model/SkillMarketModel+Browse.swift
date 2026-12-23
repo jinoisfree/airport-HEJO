@@ -80,6 +80,7 @@ extension SkillMarketModel {
         // 다른 칸의 줄을 새 칸의 결과처럼 보이지 않는다.
         if let wanted = wantedCatalog, wanted != raw.catalog.key { clearCatalogLines() }
         guard !search.pending else { return }
+        guard !search.isAddress else { return askAddress() }
         guard search.answered else { return requestTerms() }
         openCatalogIfNeeded()
         askAIIfDue()
@@ -135,7 +136,11 @@ extension SkillMarketModel {
         let text = SkillSearch.clean(state.browse.query)
         guard !text.isEmpty, !SkillSearch.isTooLong(text) else { return }
         typing += 1
-        if search.pending { startSearch(text) }
+        if search.pending {
+            startSearch(text)
+        } else if search.isAddress {
+            askAddress()
+        }
         search.due = true
         askAIIfDue()
     }
@@ -144,7 +149,7 @@ extension SkillMarketModel {
         search = SkillBrowseSearch(text: text, groups: SkillSearch.simpleGroups(text), isAddress: SkillSearch.isAddress(text))
         if search.isAddress {
             search.groups = []
-            askHermes(SkillSearch.isDocumentAddress(text) ? .document(text) : .address(text))
+            askAddress()
         } else if text.isEmpty {
             if let wanted = wantedCatalog, wanted != raw.catalog.key { clearCatalogLines() }
             openCatalogIfNeeded()
@@ -163,6 +168,7 @@ extension SkillMarketModel {
         guard let service else {
             search.answered = true
             search.lost = true
+            if SkillSearch.hasHangul(text) { search.ai = .failed }
             return
         }
         let epoch = searchEpoch
@@ -212,6 +218,11 @@ extension SkillMarketModel {
         search.groups = groups
         search.better = nil
         search.touched = false
+        if !hermes.running, raw.hermes.count == 0 {
+            // 앞 묶음의 낱말로 찾아 없었던 것이다. 새 낱말로 다시 찾을 수 있게 그 기록과 안내를 지운다.
+            hermes = SkillHermesSearch()
+            if state.browse.notice != Self.tooLongNotice { state.browse.notice = nil }
+        }
         openCatalogIfNeeded()
     }
 
@@ -257,11 +268,18 @@ extension SkillMarketModel {
     func searchHermes() {
         let text = SkillSearch.clean(state.browse.query)
         guard !text.isEmpty, !SkillSearch.isTooLong(text), !hermes.running else { return }
-        if SkillSearch.isAddress(text) {
-            return askHermes(SkillSearch.isDocumentAddress(text) ? .document(text) : .address(text))
-        }
+        if SkillSearch.isAddress(text) { return askHermes(Self.addressAsk(text)) }
         let groups = !search.pending && search.text == text ? (search.better ?? search.groups) : SkillSearch.simpleGroups(text)
         askHermes(.word(SkillSearch.hermesWord(groups, text: text)))
+    }
+
+    private static func addressAsk(_ text: String) -> SkillHermesSearch.Ask {
+        SkillSearch.isDocumentAddress(text) ? .document(text) : .address(text)
+    }
+
+    /// 지금 검색의 주소로 찾는다. 찾는 중이거나 답을 받았으면 다시 보내지 않는다(실패했으면 보낸다).
+    private func askAddress() {
+        if !hermes.running, hermes.ask == nil { askHermes(Self.addressAsk(search.text)) }
     }
 
     func repeatHermesSearch() {
@@ -304,7 +322,8 @@ extension SkillMarketModel {
             var lines = SkillLines()
             lines.append(skills, by: self)
             self.raw.hermes = lines
-            self.state.browse.notice = notice
+            // 그 사이 글이 너무 길어졌으면 그 안내가 먼저다.
+            if self.state.browse.notice != Self.tooLongNotice { self.state.browse.notice = notice }
             self.renderBrowse()
         }
     }

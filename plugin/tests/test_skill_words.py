@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import json
 import logging
 import re
@@ -200,6 +201,37 @@ async def test_request_checks(tmp_path):
         assert llm.calls == [] and rows(env) == []
 
 
+@async_test
+async def test_joined_korean_words_are_split_and_english_ones_are_not(tmp_path):
+    async with world(tmp_path) as (env, llm, _words):
+        for query in ("유튜브,분석", "유튜브/분석", "유튜브·분석 스킬", "유튜브+분석", "유튜브、분석,"):
+            assert await terms(env, query) == words_answer([["유튜브", "youtube"], ["분석", "analysis", "analytics"]]), query
+        assert await terms(env, "seo/분석") == words_answer([["seo"], ["분석", "analysis", "analytics"]])
+        for word in ("ci/cd", "c/c++", "r&d", "a|b", "1,000"):
+            assert await terms(env, word) == words_answer([[word]]), word
+        assert (await terms(env, "c++강좌"))["groups"] == [["c++강좌"]]
+        # 모델의 `ko`도 같은 규칙으로 정리해 견준다
+        llm.answer = concepts(("블렌더/강좌", ["blender course"]))
+        assert (await terms(env, "블렌더/강좌", True))["groups"] == [["블렌더 강좌", "blender course"]]
+
+
+@async_test
+async def test_too_long_text_is_refused_before_it_is_cleaned(tmp_path, monkeypatch):
+    async with world(tmp_path) as (env, _llm, _words):
+        seen: list[int] = []
+        real = skill_words.split_query
+        monkeypatch.setattr(skill_words, "split_query", lambda text: seen.append(len(text)) or real(text))
+        response = await ask(env, "가" * 200_000)
+        assert response.status_code == 400 and response.json() == BAD_QUERY and seen == [0]
+
+
+@async_test
+async def test_unknown_field_with_a_lone_surrogate_is_400(tmp_path):
+    async with world(tmp_path) as (env, _llm, _words):
+        response = await ask(env, "유튜브", **{"a\ud800": 1})
+        assert response.status_code == 400 and response.json()["error"]["details"] == {"field": "a?"}
+
+
 # -- AI 호출 수와 받은 글(03-03·04, 07) -----------------------------------------------------------------------------
 @async_test
 async def test_unknown_words_call_the_ai_once_and_are_saved(tmp_path):
@@ -267,6 +299,28 @@ async def test_a_cancelled_request_does_not_stop_the_one_waiting_with_it(tmp_pat
         assert len(llm.calls) == 1 and len(rows(env)) == 1 and words._making == {}
 
 
+@async_test
+async def test_failure_after_everyone_left_is_not_logged_as_unhandled(tmp_path, caplog):
+    async with world(tmp_path) as (_env, llm, words):
+        unhandled: list[dict[str, Any]] = []
+        asyncio.get_running_loop().set_exception_handler(lambda _loop, context: unhandled.append(context))
+        llm.gate, llm.error = asyncio.Event(), RuntimeError(MARK)
+        only = asyncio.create_task(words.terms({"query": f"{MARK} 강좌", "generate": True}))
+        await asyncio.wait_for(llm.started.wait(), 5)
+        only.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await only
+        llm.gate.set()
+        for _ in range(200):
+            if not words._making:
+                break
+            await asyncio.sleep(0.01)
+        gc.collect()
+        await asyncio.sleep(0)
+        assert words._making == {} and unhandled == []
+        assert_not_logged(caplog, MARK)
+
+
 # -- 모델의 답을 묶음으로 ------------------------------------------------------------------------------------------
 @async_test
 async def test_answers_are_placed_in_the_written_order(tmp_path):
@@ -327,6 +381,11 @@ async def test_failures_give_502_or_503_and_save_nothing(tmp_path, caplog, monke
                        concepts(("", ["x"])), concepts((" ", ["x"]))):
             llm.answer = answer
             await fails(502, "hermes_error")
+
+        query = f"유튜브 {MARK}"  # 표에 있는 말만 짚은 답은 모르는 낱말을 풀지 못한 것이다
+        llm.answer = concepts(("유튜브", ["video"]))
+        await fails(502, "hermes_error")
+        query = f"{MARK} 강좌"
 
         llm.answer, llm.gate = BLENDER, asyncio.Event()  # 끝나지 않는 호출은 스스로 끊는다
         assert skill_words.AI_SECONDS == 20

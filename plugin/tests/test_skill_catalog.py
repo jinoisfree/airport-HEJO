@@ -53,13 +53,13 @@ def write_db(folder: Path, rows: list[Row], *, version: str = "v1", built_at: fl
             description TEXT NOT NULL, source TEXT NOT NULL, trust TEXT NOT NULL, repo TEXT);
         CREATE INDEX skills_source ON skills(source, id);
         CREATE VIRTUAL TABLE stem USING fts5(name, description, identifier, tags, content='', tokenize='porter unicode61');
-        CREATE VIRTUAL TABLE exact USING fts5(name, description, tags, content='', tokenize='unicode61');
+        CREATE VIRTUAL TABLE exact USING fts5(name, description, identifier, tags, content='', tokenize='unicode61');
         CREATE TABLE meta(version TEXT NOT NULL, generated_at TEXT, built_at REAL NOT NULL);""")
     db.executemany("INSERT INTO skills VALUES (?, ?, ?, ?, ?, ?, ?)", ((i, *row[:6]) for i, row in enumerate(rows, 1)))
     db.executemany("INSERT INTO stem(rowid, name, description, identifier, tags) VALUES (?, ?, ?, ?, ?)",
                    ((i, row[1], row[2], row[0], row[6]) for i, row in enumerate(rows, 1)))
-    db.executemany("INSERT INTO exact(rowid, name, description, tags) VALUES (?, ?, ?, ?)",
-                   ((i, row[1], row[2], row[6]) for i, row in enumerate(rows, 1)))
+    db.executemany("INSERT INTO exact(rowid, name, description, identifier, tags) VALUES (?, ?, ?, ?, ?)",
+                   ((i, row[1], row[2], row[0], row[6]) for i, row in enumerate(rows, 1)))
     db.execute("INSERT INTO meta VALUES (?, '2026-12-24T03:00:00+00:00', ?)", (version, built_at))
     db.execute("COMMIT")
     db.close()
@@ -296,6 +296,13 @@ def test_half_typed_word(sample: Catalog) -> None:
     assert sample.names(["tra"]) == []                       # 4자가 안 되면 앞부분으로 찾지 않는다
     assert sample.names(["translatio", "zzzz"]) == []        # 묶음에 다른 낱말이 있으면 치는 도중이 아니다
     assert sample.names(["translatio", "!!"]) == ["translation-desk"]  # 무시하는 낱말은 세지 않는다
+
+
+def test_half_typed_word_in_the_identifier(catalog: Catalog) -> None:
+    """치는 중에도 식별자에만 있는 낱말이 보인다. 다 친 뒤에만 나오면 목록이 사라졌다 나타난다."""
+    write_db(catalog.folder, [("skills-sh/acme/kubernetes-kit/deploy", "deploy", "", "skills.sh", "community", None, "")])
+    for typed in ("kube", "kubernet", "kubernetes"):
+        assert catalog.names([typed]) == ["deploy"], typed
 
 
 def test_korean_word_matches_with_particles(catalog: Catalog) -> None:

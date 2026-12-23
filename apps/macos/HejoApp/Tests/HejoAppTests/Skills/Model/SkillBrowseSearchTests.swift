@@ -541,6 +541,75 @@ struct SkillBrowseSearchTests {
         #expect(!SkillSearch.isAddress("file:///etc/skill.md"))
     }
 
+    @Test func REQ06_AC04_주소_찾기가_실패하면_Enter로_다시_찾고_답을_받은_뒤에는_다시_보내지_않는다() async {
+        let address = "https://example.com/skills/notes/SKILL.md"
+        let rig = await make {
+            $0.previews[address] = HubPreview(identifier: address, name: "notes", description: "Take notes.", source: "url", trustLevel: "community", skillMD: "# Notes")
+            $0.failures["preview"] = M1.serverFailure
+        }
+        rig.type(address)
+        await rig.advance(.seconds(1))
+        #expect(rig.state.browse.notice?.hasPrefix("찾지 못했어요") == true)
+        rig.hub.edit { $0.failures = [:] }
+        rig.model.send(.submitQuery)
+        await rig.quiet()
+        #expect(identifiers(rig) == [address])
+        #expect(rig.state.browse.notice == nil)
+        rig.model.send(.submitQuery)
+        await rig.quiet()
+        #expect(rig.hub.count("preview") == 2)
+    }
+
+    @Test func REQ07_AC03_주소를_고치다_너무_길어져도_앞_주소의_결과와_안내를_함께_보인다() async {
+        let address = "https://example.com/skills/notes/SKILL.md"
+        let rig = await make {
+            $0.previews[address] = HubPreview(identifier: address, name: "notes", description: "Take notes.", source: "url", trustLevel: "community", skillMD: "# Notes")
+        }
+        rig.type(address)
+        await rig.advance(.seconds(1))
+        rig.type(address + "?a=1")
+        rig.type(address + "?" + String(repeating: "a", count: 200))
+        await rig.advance(.seconds(1))
+        #expect(identifiers(rig) == [address])
+        #expect(rig.state.browse.notice == "검색어가 너무 길어요(200자까지)")
+        rig.type(address)
+        await rig.advance(.seconds(1))
+        #expect(identifiers(rig) == [address])
+        #expect(rig.state.browse.notice == nil)
+    }
+
+    @Test func REQ04_AC02_AI_풀이로_묶음이_바뀌면_앞_낱말로_찾아_없던_Hermes_기록을_지운다() async {
+        let rig = await make()
+        rig.type("블렌더")
+        await rig.advance(.seconds(1))
+        rig.model.send(.searchHermes)
+        await rig.quiet()
+        #expect(rig.hub.calls("search") == ["search 블렌더 all atlas"])
+        #expect(rig.state.browse.notice != nil)
+        await rig.advance(.seconds(1))
+        #expect(identifiers(rig) == [Self.render.identifier])
+        #expect(rig.state.browse.notice == nil)
+        #expect(rig.state.browse.wording == .found([SkillWordMeaning(word: "블렌더", english: ["blender"])]))
+    }
+
+    @Test func REQ04_AC02_연결이_끊긴_채_한글로_찾으면_다시_시도를_보인다() async {
+        let rig = await make()
+        rig.model.connect(nil, connectionID: nil)
+        rig.type("유튜브")
+        await rig.advance(.seconds(2))
+        #expect(rig.state.browse.wording == .failed)
+        rig.type("youtube")
+        await rig.advance(.seconds(2))
+        #expect(rig.state.browse.wording == SkillSearchWording.none)
+        rig.type("유튜브")
+        await rig.advance(.seconds(2))
+        rig.model.connect(rig.hub, connectionID: "c1")
+        await rig.quiet()
+        rig.model.send(.retryTerms)
+        await rig.quiet()
+        #expect(identifiers(rig) == [Self.tube.identifier])
+    }
+
     // MARK: 긴 글, 개인 정보
 
     @Test func REQ07_AC03_200자를_넘으면_요청하지_않고_앞의_목록과_쓴_글을_둔다() async {

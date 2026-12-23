@@ -64,7 +64,7 @@ CREATE TABLE skills (
   id INTEGER PRIMARY KEY, identifier TEXT NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL,
   source TEXT NOT NULL, trust TEXT NOT NULL, repo TEXT);
 CREATE VIRTUAL TABLE stem USING fts5(name, description, identifier, tags, content='', tokenize='porter unicode61');
-CREATE VIRTUAL TABLE exact USING fts5(name, description, tags, content='', tokenize='unicode61');
+CREATE VIRTUAL TABLE exact USING fts5(name, description, identifier, tags, content='', tokenize='unicode61');
 CREATE TABLE meta (version TEXT NOT NULL, generated_at TEXT, built_at REAL NOT NULL);
 """
 
@@ -240,8 +240,11 @@ def read_catalog(body: bytes) -> tuple[list[Row], str | None]:
         row = read_row(raw)
         if row is None or row[0] in seen:
             continue
+        outside = row[3].lower() != "official"
+        if outside and row[0].lower().startswith("official/"):
+            continue  # 바깥 줄이 공식 식별자를 쓰면 설치할 때 다른 스킬이 들어온다
         seen.add(row[0])
-        if row[3].lower() != "official":
+        if outside:
             rows.append(row)
     if len(seen) < MIN_ROWS:
         raise Stop(EXIT_DATA, "too_few")
@@ -262,8 +265,8 @@ def build(path: Path, rows: list[Row], version: str, generated_at: str | None) -
         db.executemany("INSERT INTO skills VALUES (?, ?, ?, ?, ?, ?, ?)", ((i, *row[:6]) for i, row in enumerate(rows, 1)))
         db.executemany("INSERT INTO stem(rowid, name, description, identifier, tags) VALUES (?, ?, ?, ?, ?)",
                        ((i, row[1], row[2], row[0], row[6]) for i, row in enumerate(rows, 1)))
-        db.executemany("INSERT INTO exact(rowid, name, description, tags) VALUES (?, ?, ?, ?)",
-                       ((i, row[1], row[2], row[6]) for i, row in enumerate(rows, 1)))
+        db.executemany("INSERT INTO exact(rowid, name, description, identifier, tags) VALUES (?, ?, ?, ?, ?)",
+                       ((i, row[1], row[2], row[0], row[6]) for i, row in enumerate(rows, 1)))
         db.execute("CREATE INDEX skills_source ON skills(source, id)")
         db.execute("INSERT INTO meta VALUES (?, ?, ?)", (version, generated_at, time.time()))
         db.commit()

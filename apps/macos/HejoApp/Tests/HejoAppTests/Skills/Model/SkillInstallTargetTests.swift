@@ -111,6 +111,31 @@ struct SkillInstallTargetTests {
         #expect(rig.model.runs.keys.map(\.identifier) == ["voice-notes"])
     }
 
+    /// 둘러보기의 열쇠는 `voice-notes`, 설치됨 탭의 열쇠는 `clawhub/voice-notes`다.
+    @Test func REQ02_AC01_둘러보기에서_설치한_ClawHub_스킬을_설치됨에서_제거하면_설치_기록도_지워진다() async {
+        let rig = await make(Self.claw) {
+            $0.effects["install"] = M1.installs("clawhub/voice-notes", name: "voice-notes")
+            $0.effects["uninstall"] = { script, profile in
+                script.ledger[profile] = [:]
+                script.installed[profile] = []
+            }
+        }
+        await rig.open("voice-notes")
+        await rig.send(.install(itemID: M1.hubID("voice-notes")))
+        #expect(rig.detail?.primary == .ready)
+        await rig.send(.selectTab(.library))
+        let own = rig.libraryItem("voice-notes")
+        await rig.send(.select(itemID: own?.id ?? ""))
+        #expect(rig.detail?.canRemove == true)
+        await rig.send(.remove)
+        await rig.send(.remove)
+        #expect(rig.job(.uninstall)?.detail == "제거 완료")
+        #expect(rig.model.runs.isEmpty)
+        await rig.send(.selectTab(.browse))
+        #expect(rig.browseItem("voice-notes")?.mark == SkillInstallMark.none)
+        #expect(rig.detail?.primary == .install)
+    }
+
     @Test func REQ01_AC05_검사_결과가_짧은_이름으로_와도_같은_스킬로_본다() async {
         let rig = await make(Self.claw) {
             $0.scans["clawhub/voice-notes"] = HubScan(name: "voice-notes", identifier: "voice-notes")
