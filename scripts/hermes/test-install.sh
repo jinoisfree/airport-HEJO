@@ -72,6 +72,14 @@ if diff -r -x .vault-staff-v1 "$HERMES_HOME/plugins/hejo_app" "$KAI" > /dev/null
    [ "$(ls -A "$MEI")" = plugin.yaml ] && [ ! -e "$HERMES_HOME/profiles/empty/plugins" ]; then
   echo "통과: 직원의 전체 사본만 본체와 같은 커밋으로 교체"
 else echo "실패: 직원 사본 교체"; fail=1; fi
+# 직원 사본 하나가 링크면 본체도 바꾸지 않고 멈춘다.
+mkdir -p "$HERMES_HOME/profiles/mei-link/plugins"; ln -s "$KAI" "$HERMES_HOME/profiles/mei-link/plugins/hejo_app"
+echo before > "$HERMES_HOME/plugins/hejo_app/.installed-commit"
+if ! bash "$HERE/install.sh" > "$T/out" 2>&1 && grep -q '심볼릭 링크' "$T/out" &&
+   [ "$(cat "$HERMES_HOME/plugins/hejo_app/.installed-commit")" = before ]; then
+  echo "통과: 직원 사본이 링크면 아무것도 바꾸지 않고 중단"
+else echo "실패: 링크인 직원 사본 확인"; fail=1; fi
+rm -r "$HERMES_HOME/profiles/mei-link"
 rc=0
 DISABLE_RC=7 bash "$HERE/install.sh" > "$T/out" 2>&1 || rc=$?
 if [ "$rc" -ne 7 ] || grep -q 'service.sh install' "$T/out"; then

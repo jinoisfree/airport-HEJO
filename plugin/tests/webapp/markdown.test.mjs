@@ -122,6 +122,12 @@ test('9 코드 블록: 언어, 원문 그대로, 닫히지 않으면 끝까지 �
     '<p.md-p>앞</p><div.md-code><pre><code># x\n\n&lt;u&gt;y&lt;/u&gt;</code></pre></div>');
 });
 
+test('9 코드 블록: 여는 백틱 수 이상이어야 닫힌다(아티팩트 울타리 안의 ``` 줄은 내용)', () => {
+  assert.equal(html('````hejo-artifact id="plan" type="document" title="일정"\n앞\n```\n코드\n```\n뒤\n````\n끝'),
+    '<div.md-code><div.md-code-lang>hejo-artifact</div><pre><code>앞\n```\n코드\n```\n뒤</code></pre></div><p.md-p>끝</p>');
+  assert.equal(html('```\nx\n`````\n끝'), '<div.md-code><pre><code>x</code></pre></div><p.md-p>끝</p>');
+});
+
 test('10 안내 상자 세 가지, 모르는 종류는 인용', () => {
   assert.equal(html('> [!주의] 본문\n> 둘째'),
     '<div.md-callout.md-callout-caution><p.md-callout-title>⚠ 주의</p><p.md-p>본문</p><p.md-p>둘째</p></div>');

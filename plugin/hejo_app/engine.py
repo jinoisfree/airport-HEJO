@@ -230,7 +230,7 @@ class Engine:
                          error_message=f"내부 오류: {type(exc).__name__}", text=None)
 
     def _open_reply(self, d: Any, at: str | None = None) -> Any:
-        """직원 답 메시지를 만들고 `message.created` → `agent.status` → `topic.updated`를 낸다(계약 11.4절 3·12번)."""
+        """직원 답 메시지를 만들고 `message.created` → `agent.status` → `topic.updated`를 낸다(계약 11.4절 3·13번)."""
         reply = self._mark_running(d, at)
         self.bus.emit("message.created", {"topic_id": d["topic_id"], "message": self.views.message(reply), "deliveries": []})
         self.announcer.agent(d["project_id"], d["recipient_profile"], d["topic_id"])

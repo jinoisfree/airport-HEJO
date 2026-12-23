@@ -31,9 +31,12 @@ function parseBlocks(lines) {
     if (!trimmed) { i += 1; continue; }
 
     if (isFence(trimmed)) {
+      // 여는 백틱 수 이상이어야 닫힌다(더 긴 울타리 안의 ``` 줄은 내용이다).
+      const ticks = /^`+/.exec(trimmed)[0];
+      const closes = (text) => text.startsWith(ticks) && /^`+$/.test(text);
       let end = i + 1;
-      while (end < lines.length && !/^`{3,}$/.test(lines[end].trim())) end += 1;
-      const language = trimmed.replace(/^`+/, '').trim().split(/\s/)[0];
+      while (end < lines.length && !closes(lines[end].trim())) end += 1;
+      const language = trimmed.slice(ticks.length).trim().split(/\s/)[0];
       blocks.push(h('div', { class: 'md-code' },
         language && h('div', { class: 'md-code-lang' }, language),
         h('pre', {}, h('code', {}, lines.slice(i + 1, end).join('\n')))));

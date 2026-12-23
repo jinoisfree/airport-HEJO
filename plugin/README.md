@@ -22,6 +22,10 @@ plugin/                       ← 설치 때 이 폴더 전체를 $HERMES_HOME/p
     api.py                    공개 라우터(경로 표 43행). 오류는 {"error": {code, message, details?}} 한 모양
     service.py                업무 규칙(프로젝트·주제·메시지·대기·설정·모델·컨텍스트·고용·요약)
     engine.py                 전달 실행기: 직원마다 (주제, 직원) 세션에서 한 턴, 두 직원은 동시에, 이벤트 방출
+    follow_up.py auto_turns.py 답이 끝난 뒤 Hermes가 스스로 이어 간 차례: 침묵 판정·마지막 글 / 듣기와 놓친 답 찾기
+    artifacts/                아티팩트: 답의 울타리 해석, 파일 사본, 저장·판·묶음·요청 상태(`repo.py`만 DB에 닿는다), 경로
+    voice_guide.py            헤드 음성 전달의 요청 검사와 맥락 블록
+    machines.py               '작업을 맡길 컴퓨터' 상태 읽기
     store.py                  SQLite 저장소(스키마 버전 표, db_epoch, 이행)
     pages.py  events.py       페이지·커서·바이트 상한 / 이벤트 id·보관·재생·SSE
     routing.py status.py      받는 직원·편명 / 주제·직원·프로젝트 상태 판정
@@ -202,7 +206,7 @@ uv run --directory plugin --with pytest python -m pytest -q -rs tests/test_contr
 4. 헤드에게 연결을 시켜 대상 주제에 글과 답이 생기는지 본다.
 5. 관리를 끈 직원의 내용을 헤드가 모르는지 본다.
 
-되돌리기: 먼저 헤드를 해제하면 기능 전체가 멈춘다. 그래도 문제가 있으면 `scripts/hermes/rollback.sh`로 이전 플러그인으로 돌아간다.
+되돌리기: 먼저 헤드를 해제하면 기능 전체가 멈춘다. 그래도 문제가 있으면 `scripts/hermes/README.md`의 업데이트 절차 6번대로 이전 커밋을 다시 설치한다.
 스키마 번호를 올리지 않았으므로 이전 플러그인도 같은 DB를 그대로 연다(더한 표와 열은 남지만 쓰이지 않는다).
 
 ## 기준 Hermes와 업데이트 전 검사
