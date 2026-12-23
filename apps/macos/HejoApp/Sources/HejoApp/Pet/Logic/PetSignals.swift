@@ -79,6 +79,8 @@ struct PetSnapshot: Equatable {
     var selectedTopicStatus: TopicStatus?
     /// 지금 주제의 마지막 메시지(없으면 `nil`).
     var lastMessage: Message?
+    /// 지금 주제의 가장 최근 내 글 id(없으면 `nil`). 끼어든 글은 답보다 위에 있어 마지막 메시지가 아니다.
+    var lastUserMessageID: String?
     /// 지금 주제에 쓰는 중인 직원 답이 있다.
     var hasStreamingMessage = false
     /// 알림용 이륙(있으면). 활주로가 장면을 만들지 않은 이륙도 여기에 온다.

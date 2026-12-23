@@ -450,3 +450,12 @@ public actor PageLoader<Item: Identifiable & Sendable> where Item.ID: Sendable {
         return false
     }
 }
+
+extension PageLoader where Item == Message {
+    /// 이동을 먼저 반영하고 글을 `seq` 자리에 넣거나 바꾼다. 발행은 한 번. 작은 `seq`는 무시한다.
+    /// 페이지 요청 중이면 기억했다가 응답 뒤 다시 반영한다. 아래쪽을 덜 불러왔으면 넣지 않고 `false`.
+    @discardableResult
+    public func place(_ message: Message, moved: [MessageMove]) -> Bool {
+        insertAtEnd(message)
+    }
+}

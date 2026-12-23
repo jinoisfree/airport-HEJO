@@ -27,6 +27,8 @@ enum BubbleEntrance {
     struct Row: Equatable {
         let id: String
         let content: Content
+        /// 아직 쓰는 중인 직원 답.
+        var isStreaming = false
     }
 
     /// 판정에 쓰는 글 목록의 모습.
@@ -53,10 +55,10 @@ enum BubbleEntrance {
         return AgentRowRules.showsTextBubble(for: message) ? .bubble : .blank
     }
 
-    static func snapshot(of state: ListState<Message>) -> Snapshot {
+    static func snapshot(rows: [ChatRow], generation: Int, hasMoreBelow: Bool) -> Snapshot {
         Snapshot(
-            rows: state.items.map { Row(id: $0.id, content: content(of: $0)) },
-            generation: state.generation, hasMoreBelow: state.hasMoreBelow)
+            rows: rows.map { Row(id: $0.id, content: content(of: $0.message), isStreaming: $0.message.state == .streaming) },
+            generation: generation, hasMoreBelow: hasMoreBelow)
     }
 
     /// 정착한 뒤 목록 끝에 새로 붙은 글과, 이미 있던 직원 행에 처음 생긴 말풍선만 움직인다.

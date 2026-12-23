@@ -356,7 +356,7 @@ struct ArtifactIntegrationTests {
     @Test func sameTextWithAnotherContextIsAnotherMessage() {
         let context = ArtifactContext.revise(artifactID: "doc", version: 2, quote: nil)
         func print(_ artifact: ArtifactContext?) -> String {
-            SubmissionTracker.fingerprint(text: "더 짧게", to: nil, attachments: nil, mode: nil, artifact: artifact)
+            SubmissionTracker.fingerprint(text: "더 짧게", to: nil, attachments: nil, artifact: artifact)
         }
         #expect(Set([print(nil), print(context), print(.revise(artifactID: "doc", version: 3, quote: nil))]).count == 3)
         #expect(print(context) == print(context))

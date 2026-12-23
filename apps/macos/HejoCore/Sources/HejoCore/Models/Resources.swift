@@ -671,20 +671,39 @@ public struct Delivery: Sendable, Equatable, Codable, Identifiable {
     }
 }
 
+/// 끼워 넣은 글 때문에 맨 끝으로 옮겨진 답의 새 번호(계약 6절 끼워 넣은 글의 순서). 지금 가진 번호보다 클 때만 반영한다.
+public struct MessageMove: Sendable, Equatable, Codable {
+    public var messageID: String
+    public var seq: Int
+
+    public init(messageID: String, seq: Int) {
+        self.messageID = messageID
+        self.seq = seq
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case seq
+        case messageID = "message_id"
+    }
+}
+
 /// `POST /topics/{id}/messages`의 응답: 사용자 메시지 한 줄 + 수신자마다 전달 한 줄.
 public struct SendResult: Sendable, Equatable, Codable {
     public var message: Message
     public var deliveries: [Delivery]
     public var recipientRule: RecipientRule
+    /// 옮겨진 답들. 없거나 옛 서버면 `nil`.
+    public var moved: [MessageMove]?
 
-    public init(message: Message, deliveries: [Delivery], recipientRule: RecipientRule) {
+    public init(message: Message, deliveries: [Delivery], recipientRule: RecipientRule, moved: [MessageMove]? = nil) {
         self.message = message
         self.deliveries = deliveries
         self.recipientRule = recipientRule
+        self.moved = moved
     }
 
     enum CodingKeys: String, CodingKey {
-        case message, deliveries
+        case message, deliveries, moved
         case recipientRule = "recipient_rule"
     }
 }

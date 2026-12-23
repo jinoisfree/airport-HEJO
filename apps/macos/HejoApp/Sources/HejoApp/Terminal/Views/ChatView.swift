@@ -550,7 +550,7 @@ struct MessageList: View {
             || (light && DeviceActivityModel.shared.request?.topicID == topic.id)
         // 행을 만들기 전에 판정해야 새 말풍선의 첫 장면이 움직임의 시작 모양으로 그려진다.
         let _ = entrance.observe(
-            BubbleEntrance.snapshot(of: state),
+            BubbleEntrance.snapshot(rows: model.chatRows, generation: state.generation, hasMoreBelow: state.hasMoreBelow),
             settled: MessageScrollPolicy.isSettled(topicID: topic.id, settledTopicID: settledTopicID), reduceMotion: reduceMotion,
             canPush: (pinnedToBottom || latestRequested) && !hasRowsBelow)
         let focus = model.presentation.pendingFocusTopicID == topic.id

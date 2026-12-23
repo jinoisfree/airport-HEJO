@@ -7,16 +7,25 @@ public struct MessageCreatedData: Sendable, Equatable, Codable {
     public var message: Message
     /// 사용자 메시지면 방금 만든 전달들, 직원 답 메시지면 빈 배열.
     public var deliveries: [Delivery]
+    /// 사용자 글이면 그 전송 요청이 보낸 값. 없거나 옛 서버면 `nil`.
+    public var clientMessageID: String?
+    /// 끼워 넣은 글 때문에 옮겨진 답들. 없거나 옛 서버면 `nil`.
+    public var moved: [MessageMove]?
 
-    public init(topicID: String, message: Message, deliveries: [Delivery]) {
+    public init(
+        topicID: String, message: Message, deliveries: [Delivery], clientMessageID: String? = nil, moved: [MessageMove]? = nil
+    ) {
         self.topicID = topicID
         self.message = message
         self.deliveries = deliveries
+        self.clientMessageID = clientMessageID
+        self.moved = moved
     }
 
     enum CodingKeys: String, CodingKey {
-        case message, deliveries
+        case message, deliveries, moved
         case topicID = "topic_id"
+        case clientMessageID = "client_message_id"
     }
 }
 

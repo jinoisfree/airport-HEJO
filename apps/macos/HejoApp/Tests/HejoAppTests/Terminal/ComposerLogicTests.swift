@@ -110,8 +110,8 @@ import Testing
         var tracker = SubmissionTracker()
         var counter = 0
         func make() -> String { counter += 1; return "id\(counter)" }
-        let a = SubmissionTracker.fingerprint(text: "x", to: ["mira"], attachments: nil, mode: nil)
-        let b = SubmissionTracker.fingerprint(text: "x", to: ["mira"], attachments: ["att"], mode: nil)
+        let a = SubmissionTracker.fingerprint(text: "x", to: ["mira"], attachments: nil)
+        let b = SubmissionTracker.fingerprint(text: "x", to: ["mira"], attachments: ["att"])
         #expect(tracker.id(for: a, make: make) == "id1" && tracker.id(for: a, make: make) == "id1")
         #expect(tracker.id(for: b, make: make) == "id2")
         tracker.reset()

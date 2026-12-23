@@ -3,13 +3,13 @@ import Foundation
 import HejoCore
 
 /// 같은 시도의 재시도가 같은 `client_message_id`를 쓰게 한다(멱등 전송).
-/// 보낼 내용(본문·받는 직원·첨부·방식)이 같으면 같은 값을, 하나라도 달라지면 새 UUID를 준다. 성공하면 비운다.
+/// 보낼 내용(본문·받는 직원·첨부)이 같으면 같은 값을, 하나라도 달라지면 새 UUID를 준다. 성공하면 비운다.
 struct SubmissionTracker: Equatable, Sendable {
     private(set) var fingerprint: String?
     private(set) var clientMessageID: String?
 
-    static func fingerprint(text: String, to: [String]?, attachments: [String]?, mode: SendMode?, artifact: ArtifactContext? = nil) -> String {
-        [text, (to ?? []).joined(separator: ","), (attachments ?? []).joined(separator: ","), mode?.rawValue ?? "",
+    static func fingerprint(text: String, to: [String]?, attachments: [String]?, artifact: ArtifactContext? = nil) -> String {
+        [text, (to ?? []).joined(separator: ","), (attachments ?? []).joined(separator: ","),
          artifact.map { String(describing: $0) } ?? ""]
             .joined(separator: "\u{1F}")
     }
@@ -96,6 +96,13 @@ struct TopicDraft: Equatable, Sendable {
         historyOffset = nil
         stashed = ""
         tracker.reset()
+    }
+
+    /// 보내지 못한 초안을 되돌린다. 그 사이 쓴 글이 있으면 그 앞에 붙인다.
+    mutating func restore(_ snapshot: TopicDraft) {
+        text = snapshot.text
+        attachments = snapshot.attachments
+        tracker = snapshot.tracker
     }
 
     /// 이 주제에서 사용자가 보낸 지난 메시지(오래된 것부터, 연속 중복 제외, 최대 `historyMax`).

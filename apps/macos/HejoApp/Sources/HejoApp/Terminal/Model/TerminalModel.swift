@@ -367,6 +367,10 @@ final class TerminalModel {
     private(set) var pinnedProjectIDs: [String] = []
     /// 주제별 입력창 상태(초안·첨부 칩·전달 상태). **메모리에만** 둔다: 디스크·UserDefaults·로그에 쓰지 않는다.
     private(set) var drafts: [String: TopicDraft] = [:]
+    /// 서버가 받았다고 답하기 전의 내 글(주제별 보낸 순서). **메모리에만** 둔다.
+    private(set) var outgoing = OutgoingMessages()
+    /// 채팅 목록이 그리는 줄: 서버 목록에 보내는 중인 내 글을 합친 것.
+    var chatRows: [ChatRow] { selectedTopicID.map { outgoing.rows(topicID: $0, items: messages.items) } ?? [] }
     /// 내 글별 전달 상태(읽음 판정). **메모리에만** 둔다. 입력창 위 전달 줄(`drafts`의 `deliveries`)과 따로 든다.
     private(set) var readReceipts = ReadReceiptLedger()
     // 동일한 관제실 주제를 유지한 채 헤드만 바뀔 수 있다. 이전 초안을 새 헤드에게 묵시적으로 보내지 않는다.
@@ -1984,7 +1988,7 @@ final class TerminalModel {
             pending.items, topicID: topicID, recipients: recipients ?? [selectedTopic?.defaultRecipient?.profile].compactMap { $0 })
         let mode: SendMode? = !questions.isEmpty ? .steer : artifact == nil && isRunning ? requested : nil
         let fingerprint = SubmissionTracker.fingerprint(
-            text: body, to: recipients, attachments: attachments, mode: mode, artifact: artifact?.context)
+            text: body, to: recipients, attachments: attachments, artifact: artifact?.context)
         let make = makeClientMessageID
         var clientID = ""
         mutateDraft(topicID) { clientID = $0.tracker.id(for: fingerprint, make: make) }
@@ -2987,7 +2991,7 @@ final class TerminalModel {
               active.messageID == messageID, active.labels.contains(label)
         else { return false }
         let mode: SendMode? = isRunning ? chatPreferences.defaultSendMode : nil
-        let fingerprint = SubmissionTracker.fingerprint(text: label, to: nil, attachments: nil, mode: mode)
+        let fingerprint = SubmissionTracker.fingerprint(text: label, to: nil, attachments: nil)
         var tracker = cardButtonTrackers[topicID] ?? SubmissionTracker()
         let clientID = tracker.id(for: fingerprint, make: makeClientMessageID)
         cardButtonTrackers[topicID] = tracker
