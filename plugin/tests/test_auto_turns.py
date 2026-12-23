@@ -12,6 +12,7 @@ from fake_gateway import Approve, Clarify, Complete, Delta, Drop, Hold, Tool
 from harness import async_test, wait_for as until
 from hejo_app import auto_turns
 from hejo_app.adapter import GatewayRunner
+from hejo_app.auto_turns import Submission
 from hejo_app.hermes_gateway import RpcError, SessionState
 from hejo_app.runner import HermesError, HermesUnavailable, SessionRef
 from test_turn_admission import collect, open_ref
@@ -47,7 +48,7 @@ class Listener:
 
 
 # -- 끝까지(가짜 게이트웨이) ------------------------------------------------------------------------------------------
-@pytest.mark.parametrize("kind", ["process_complete", "async_delegation_complete"])
+@pytest.mark.parametrize("kind", ["process_complete", "async_delegation_complete", "internal_notification", None])
 @async_test
 async def test_turn_started_after_mine_ended_is_delivered_once(fake_gateway, gateway_pool, kind):
     runner = GatewayRunner(gateway_pool)
@@ -59,7 +60,7 @@ async def test_turn_started_after_mine_ended_is_delivered_once(fake_gateway, gat
                             Complete("결과", total=150), kind=kind)
     await listener.finished(1)
     (turn,), (events,) = listener.turns, listener.events
-    assert (turn.session, turn.kind, turn.after) == (ref, kind, "dlv_1")
+    assert (turn.session, turn.after, turn.at, turn.resumed) == (ref, "dlv_1", None, False)
     assert [e["type"] for e in events] == ["started", "delta", "activity", "activity", "delta", "usage", "completed"]
     assert events[-1] == {"type": "completed", "status": "complete", "text": "결과", "error": None,
                           "usage": {"used": 1000, "limit": 128000}, "tokens": 50}
@@ -103,15 +104,13 @@ async def test_questions_waiting_behind_an_auto_turn(fake_gateway, gateway_pool)
 
 
 @async_test
-async def test_unshown_kinds_are_not_delivered_but_count_for_tokens(fake_gateway, gateway_pool):
+async def test_text_typed_on_another_screen_is_not_delivered_but_counts_for_tokens(fake_gateway, gateway_pool):
     runner = GatewayRunner(gateway_pool)
     ref = await open_ref(runner)
     listener = Listener(runner)
     fake_gateway.script("mira", Complete(total=100))
     await collect(runner, ref, "dlv_1")
-    session = fake_gateway.sessions[ref.hermes_session_id]
-    await asyncio.to_thread(fake_gateway.auto_turn, session.id, Complete("상태", total=300), kind="internal_notification")
-    await asyncio.to_thread(fake_gateway.auto_turn, session.id, Complete("watch", total=400), kind=None)
+    await asyncio.to_thread(fake_gateway.typed_turn, ref.hermes_session_id, Delta("남의 "), Complete("남의 답", total=400))
     fake_gateway.script("mira", Complete(total=410))
     async with asyncio.timeout(5):
         assert (await collect(runner, ref, "dlv_2"))[-1]["tokens"] == 10
@@ -159,7 +158,7 @@ def test_watch_sessions_never_raises():
 
 
 @async_test
-async def test_interrupt_stops_the_auto_turn_once_and_the_waiting_question_when_it_starts(fake_gateway, gateway_pool):
+async def test_interrupt_stops_the_auto_turn_once_and_cancels_the_waiting_question(fake_gateway, gateway_pool):
     runner = GatewayRunner(gateway_pool)
     ref = await open_ref(runner)
     listener = Listener(runner)
@@ -177,13 +176,19 @@ async def test_interrupt_stops_the_auto_turn_once_and_the_waiting_question_when_
         events = await turn
     await listener.finished(1)
     assert events[-1]["status"] == listener.events[0][-1]["status"] == "interrupted"
-    generations = [call["execution_generation"] for call in fake_gateway.calls_of("session.interrupt")]
-    assert generations == [2, 3]
+    assert [call["execution_generation"] for call in fake_gateway.calls_of("session.interrupt")] == [2]
+    assert len(fake_gateway.calls_of("prompt.cancel")) == 1 and session.generation == 2  # 줄 선 질문은 시작하지 않는다
     never.set()
     assert (await collect(runner, ref, "dlv_3"))[-1]["status"] == "complete"  # 다음 질문까지 멈추지 않는다
 
 
 # -- 콜백을 직접 불러 보는 규칙 ----------------------------------------------------------------------------------------
+def row(admission, input_id=None, status="started", **extra):
+    """대기 목록의 행. `input_id`를 주지 않으면 자동 차례다."""
+    return {"admission_id": admission, "status": status, "input_id": input_id or '["process_complete", "x"]',
+            "automation": input_id is None, **extra}
+
+
 class Direct:
     """연결 스레드 자리에서 `on_event`를 직접 부른다."""
 
@@ -191,7 +196,7 @@ class Direct:
         self.sent = []
 
         async def record(profile, method, params):
-            self.sent.append(params["execution_generation"])
+            self.sent.append((method, params.get("execution_generation", params.get("admission_id"))))
             if rpc is not None:
                 await rpc()
 
@@ -206,20 +211,26 @@ class Direct:
         params = dict(type=kind, payload=payload, session_id="s", replay_epoch="e", seq=self.seq, execution_generation=generation)
         self.pool.on_event("mira", "s", {**params, "admission_id": admission} if admission else params)
 
-    def start(self, admission, kind="process_complete", generation=1):
-        self.emit("message.start", admission, generation, **({"display_kind": kind} if kind else {}))
+    def start(self, admission, input_id=None):
+        """Hermes의 순서: `message.start`가 먼저, 그 행이 `started`인 목록이 바로 뒤에 온다."""
+        self.emit("message.start", admission)
+        self.pending(row(admission, input_id))
 
-    def signal(self, kind, **payload):
-        self.pool.on_event("mira", "s", {"type": kind, "payload": payload})
+    def pending(self, *rows):
+        self.emit("session.info", pending=list(rows))
+
+    def cut(self):
+        self.pool.on_event("mira", "s", {"type": "_disconnected"})
+
+    def rejoin(self, *messages, rows=(), prompts=(), replayed=False, last=None, epoch="e"):
+        snapshot = {"replay_epoch": epoch, "last_sequence": self.seq if last is None else last, "messages": list(messages),
+                    "pending": list(rows), "prompts": list(prompts)}
+        self.pool.on_event("mira", "s", {"type": "_recovered", "payload": {"replayed": replayed, "snapshot": snapshot}})
 
     def submit(self, delivery, admission=None):
-        own = self.runner._turns.submitting("mira", "s", delivery)  # noqa: SLF001
-        if admission:
-            self.receive(own, admission)
+        own = Submission(delivery, admission)
+        self.runner._turns.session("mira", "s").issued[delivery] = own  # noqa: SLF001
         return own
-
-    def receive(self, own, admission):
-        self.runner._turns.accepted("mira", "s", "s", own, {"admission_id": admission})  # noqa: SLF001
 
     async def interrupt(self, generation):
         await self.runner._turns.interrupt("mira", "s", SessionState("s", generation=generation))  # noqa: SLF001
@@ -236,7 +247,7 @@ def test_after_is_the_last_started_delivery_not_a_submitted_one():
     d.submit("dlv_1", "m1")
     d.submit("dlv_2", "m2")
     d.start("a1")
-    d.start("m1", None)
+    d.start("m1", "dlv_1")
     d.start("a2")
     d.emit("message.complete", "m2", outcome="cancelled", text="")  # 시작하지 않고 취소된 접수
     d.start("a3")
@@ -244,15 +255,14 @@ def test_after_is_the_last_started_delivery_not_a_submitted_one():
 
 
 def test_after_when_the_start_arrives_before_the_receipt():
+    """영수증을 아직 못 받았어도 목록의 행이 내 전달 id를 알려 준다."""
     d = Direct()
     d.submit("dlv_0", "m0")
-    d.start("m0", None)
+    d.start("m0", "dlv_0")
     own = d.submit("dlv_1")
-    d.start("m1", None)
-    d.start("a1")  # 바로 앞 차례가 내 것인지 아직 모른다
-    d.receive(own, "m1")
-    d.start("a2")
-    assert [t.after for t in d.turns] == [None, "dlv_1"]
+    d.start("m1", "dlv_1")
+    d.start("a1")
+    assert own.admission == "m1" and [t.after for t in d.turns] == ["dlv_1"]
 
 
 @async_test
@@ -276,7 +286,7 @@ async def test_next_start_closes_a_turn_whose_completion_was_missed():
     d.start("a1")
     d.start("a1")  # 같은 차례의 시작을 다시 받음
     d.emit("message.delta", "a1", text="중간")
-    d.start("m1", None, generation=2)
+    d.start("t1", "tui-1")
     d.emit("message.complete", "a1", text="늦은 완료", status="complete")
     events = await read(d.turns[0])
     assert [e["type"] for e in events] == ["started", "started", "delta", "completed"]
@@ -284,31 +294,22 @@ async def test_next_start_closes_a_turn_whose_completion_was_missed():
     assert "s" not in d.runner._token_starts  # noqa: SLF001 - 놓친 차례가 쓴 양이 다음 턴에 붙지 않는다
 
 
-@pytest.mark.parametrize("running,replayed,closed", [(True, True, False), (False, True, True), (True, False, True), (False, False, True)])
+@pytest.mark.parametrize("replayed", [True, False])
+@pytest.mark.parametrize("running,status", [("a1", "complete"), ("a2", "error"), (None, "error")])
 @async_test
-async def test_recovery_closes_a_turn_that_cannot_continue(running, replayed, closed):
-    d = Direct()
-    d.start("a1")
-    d.signal("_disconnected")
-    d.signal("_recovered", running=running, replayed=replayed)
-    d.emit("message.complete", "a1", text="답", status="complete")
-    events = await read(d.turns[0])
-    assert [e["type"] for e in events] == ["started", "completed"]
-    assert events[-1]["status"] == ("error" if closed else "complete")
-
-
-@pytest.mark.parametrize("generation,status", [(1, "complete"), (2, "error"), (None, "error")])
-@async_test
-async def test_turn_still_running_after_a_gap_keeps_its_full_answer(generation, status):
-    """재생이 잘려도 같은 차례가 돌고 있으면 닫지 않는다. 곧 올 완료에 전체 답이 있다."""
+async def test_turn_still_running_after_a_gap_keeps_its_full_answer(replayed, running, status):
+    """재생이 잘려도 같은 차례가 돌고 있으면 닫지 않는다. 곧 올 완료에 전체 답이 있다. 돌지도 않고 끝도 모르면 오류로 닫는다."""
     d = Direct()
     d.runner._token_starts["s"] = 5  # noqa: SLF001
     d.start("a1")
-    d.signal("_disconnected")
-    d.signal("_recovered", running=True, replayed=False, generation=generation)
+    d.cut()
+    d.rejoin(rows=[row(running)] if running else [], replayed=replayed)
     d.emit("message.complete", "a1", text="전체 답", status="complete", usage={"total": 40})
-    done = (await read(d.turns[0]))[-1]
-    assert (done["status"], done["text"], done["tokens"]) == (status, "전체 답" if status == "complete" else "", None)
+    events = await read(d.turns[0])
+    done = events[-1]
+    assert [e["type"] for e in events if e["type"] != "usage"] == ["started", "completed"]
+    assert (done["status"], done["text"]) == (status, "전체 답" if status == "complete" else "")
+    assert done["tokens"] == (35 if replayed and status == "complete" else None)  # 놓친 구간이 있으면 쓴 양을 모른다
 
 
 @async_test
@@ -316,7 +317,7 @@ async def test_turn_does_not_stay_open_when_the_connection_never_returns(monkeyp
     monkeypatch.setattr(auto_turns, "RECOVERY_SECONDS", 0)
     d = Direct()
     d.start("a1")
-    d.signal("_disconnected")
+    d.cut()
     assert (await read(d.turns[0]))[-1]["status"] == "error"
 
 
@@ -370,7 +371,7 @@ async def test_interrupt_is_sent_once_per_generation_even_when_called_together()
     await asyncio.gather(*calls)
     await d.interrupt(4)
     await d.interrupt(5)
-    assert d.sent == [4, 5]
+    assert d.sent == [("session.interrupt", 4), ("session.interrupt", 5)]
 
 
 @async_test
@@ -382,7 +383,7 @@ async def test_refused_interrupt_is_raised_can_be_retried_and_leaves_the_waiting
             raise errors.pop(0)
 
     d = Direct(refuse)
-    own = d.submit("dlv_1", "m1")
+    own = d.submit("dlv_1")  # 영수증을 기다리는 접수
     with pytest.raises(HermesError):
         await d.interrupt(1)
     with pytest.raises(HermesUnavailable):
@@ -392,45 +393,32 @@ async def test_refused_interrupt_is_raised_can_be_retried_and_leaves_the_waiting
         await d.interrupt(None)
     assert not own.stop
     await d.interrupt(1)
-    assert own.stop and d.sent == [1, 1, 1]
+    assert own.stop and d.sent == [("session.interrupt", 1)] * 3
 
 
 @async_test
-async def test_waiting_turn_is_stopped_even_if_it_starts_before_its_receipt():
+async def test_waiting_question_is_cancelled_before_the_running_turn_is_stopped():
     d = Direct()
-    own = d.submit("dlv_1")
-    await d.interrupt(1)
-    d.start("m1", None, generation=2)
-    assert d.sent == [1]
-    d.receive(own, "m1")
-    await until(lambda: len(d.sent) == 2)
-    assert d.sent == [1, 2]
-
-
-@async_test
-async def test_open_request_of_a_hidden_turn_lives_only_as_long_as_its_turn():
-    d = Direct()
-    asked = lambda: [p["payload"]["prompt_id"] for p in d.runner._turns.open_requests("mira", "s")]  # noqa: E731, SLF001
-    for ending in ("complete", "next"):
-        d.start("a1", None, 1)
-        d.emit("approval.request", "a1", prompt_id="p1", execution_generation=1, command="x", choices=["once", "deny"])
-        d.emit("message.complete", "queued", text="", outcome="cancelled")  # 줄 섰던 다른 알림의 취소는 상관없다
-        assert asked() == ["p1"]
-        if ending == "complete":
-            d.emit("message.complete", "a1", text="", status="complete")
-        else:
-            d.start("a2", None, 2)
-        assert asked() == []
+    d.start("a1")
+    d.submit("dlv_1", "m1")
+    ended = d.submit("dlv_0", "m0")
+    ended.heard = False  # 엔진이 이미 닫은 전달은 건드리지 않는다
+    await asyncio.gather(d.interrupt(1), d.interrupt(1))
+    assert d.sent == [("prompt.cancel", "m1"), ("session.interrupt", 1)]
 
 
 @async_test
 async def test_request_raised_while_rejoining_outlives_the_older_snapshot():
     """스냅숏의 `prompts`는 끊기기 전에 있던 요청만 가린다. 응답을 만드는 사이 새로 뜬 요청은 거기 없다."""
     d = Direct()
-    d.start("a1", None, 1)
+    d.start("a1")
+    ask = lambda prompt: dict(prompt_id=prompt, execution_generation=1, command="x", choices=["once", "deny"])  # noqa: E731
     for prompt in ("settled", "open"):
-        d.emit("approval.request", "a1", prompt_id=prompt, execution_generation=1, command="x", choices=["once", "deny"])
-    d.signal("_disconnected")
-    d.emit("approval.request", "a1", prompt_id="new", execution_generation=1, command="x", choices=["once", "deny"])
-    d.signal("_recovered", running=True, replayed=False, generation=1, prompts=["open"])
-    assert [p["payload"]["prompt_id"] for p in d.runner._turns.open_requests("mira", "s")] == ["open", "new"]  # noqa: SLF001
+        d.emit("approval.request", "a1", **ask(prompt))
+    d.cut()
+    known = d.seq
+    d.emit("approval.request", "a1", **ask("new"))
+    d.rejoin(rows=[row("a1")], prompts=[{"kind": "approval", **ask("open")}], last=known)
+    d.emit("message.complete", "a1", text="답", status="complete")
+    assert [(e["type"], e.get("request_id")) for e in await read(d.turns[0]) if "request_id" in e] == [
+        ("approval", "settled"), ("approval", "open"), ("request_cancelled", "settled"), ("approval", "new")]

@@ -183,8 +183,8 @@ class SecureInputTurn:
         elif kind == "message.start":
             return self._start(admission, generation, payload)
         elif admission != self._admission:
-            # 줄에서 취소됐거나 시작을 못 본 차례다. 후보가 도는 중이면 내 차례에서처럼 위반이다.
-            self._broken = True
+            # 줄에서 취소됐거나 시작을 못 본 차례다. 후보가 깨지는지는 내 차례와 같은 규칙으로 정한다.
+            self._broken = not self._follow(params) or self._broken
             self._last = generation or self._last
             return self._pass(admission)
         elif kind == "message.complete":
@@ -214,10 +214,24 @@ class SecureInputTurn:
         self._passed.add(admission)
         return admission != self._own and len(self._passed) < _MAX_RECEIPTS
 
+    def _cancelled(self, params):
+        """줄 서 있다 취소된 다른 접수의 완료인가. 실행된 적이 없으므로 상태·세대·본문이 하나라도 있으면 아니다."""
+        payload, admission = params["payload"], params.get("admission_id")
+        return (params["type"] == "message.complete" and _identifier(admission) and admission != self._admission
+                and payload.get("admission_id") == admission and payload.get("outcome") == "cancelled"
+                and payload.get("text") == "" and payload.get("content", "") == ""
+                and not any(key in row for row in (params, payload) for key in ("status", "execution_generation")))
+
     def _follow(self, params):
-        """시작을 본 한 차례의 이벤트만 잇는다. 끝·새 시작·다른 접수·세대 변경은 모두 위반이다."""
+        """시작을 본 한 차례의 이벤트만 잇는다. 끝·새 시작·다른 접수·세대 변경은 모두 위반이다.
+
+        다른 접수가 줄에서 취소된 완료만 예외다. 도는 차례와 무관하므로 도구 상태를 건드리지 않고 지나보낸다."""
         kind, seq, payload = params["type"], params["seq"], params["payload"]
-        if kind in ("message.start", "message.complete") or not self._connected():
+        if not self._connected():
+            return False
+        if self._cancelled(params):
+            return self._pass(params["admission_id"])
+        if kind in ("message.start", "message.complete"):
             return False
         generation, admission = params.get("execution_generation"), params.get("admission_id")
         if kind not in ("tool.start", "tool.complete"):

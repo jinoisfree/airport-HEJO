@@ -11,7 +11,8 @@
   `gateway/session_authority.py`의 `_stamp_claim`·`_settle_cancelled`).
 - 대기 목록(`pending`)과 대화 기록(`messages`)은 실제 Hermes(v1.0.6)에서 본 모양이다. 접수가 줄에 들어가고·시작하고·끝날 때마다 목록을
   담은 `session.info`가 온다(`queued` → `message.start` → `started` → `message.complete` → 빠짐). 기록의 사용자 행은 그 차례가 시작될 때
-  생기고 HEJO 질문이면 `display_metadata.submission_id`, 자동 차례면 `display_kind`를 갖는다.
+  생기고 HEJO 질문이면 `display_metadata.submission_id`, 자동 차례면 `display_kind`를 갖는다. 그 행의 `message_id`는 자동 차례면 목록의
+  `input_id`, 나머지는 접수번호다. 도는 차례에 끼워 넣은 글에는 `message_id`가 없다.
 """
 
 from __future__ import annotations
@@ -580,7 +581,7 @@ class FakeGateway:
                        input_id: str, automation: bool) -> str:
         admission = uuid.uuid4().hex
         session.queue.append((admission, steps, card))
-        session.users[admission] = user
+        session.users[admission] = {"message_id": input_id if automation else admission, **user}
         session.rows[admission] = {"admission_id": admission, "ref": {"session_id": session.id}, "sequence": len(session.users), "status": "queued",
                                    "outcome": None, "authority_epoch": 1, "execution_generation": None, "input_id": input_id,
                                    "text": user["content"], "steering": False, "client": None, "automation": automation,

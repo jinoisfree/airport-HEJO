@@ -328,6 +328,8 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
     public var route: MessageRoute?
     /// 헤드의 답에 붙는 위임 줄(V7.7). 그 밖의 메시지와 키가 없는 옛 응답은 `nil`.
     public var delegations: [DelegationLink]?
+    /// 후속 전달의 직원 답이면 `true`(계약 5절 `follow_up`). 실패해도 '다시 시도'를 보이지 않는다. 키가 없으면 `false`.
+    public var followUp: Bool
     public var rating: AnswerRating? {
         didSet { ratingProvided = true }
     }
@@ -341,7 +343,8 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
         error: ItemError? = nil, createdAt: String, completedAt: String? = nil,
         activities: [Activity] = [], activitiesTruncated: Bool = false,
         card: CustomerCard? = nil, attachments: [Attachment]? = nil,
-        route: MessageRoute? = nil, delegations: [DelegationLink]? = nil, rating: AnswerRating? = nil
+        route: MessageRoute? = nil, delegations: [DelegationLink]? = nil, followUp: Bool = false,
+        rating: AnswerRating? = nil
     ) {
         self.id = id
         self.topicID = topicID
@@ -362,6 +365,7 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
         self.attachments = attachments
         self.route = route
         self.delegations = delegations
+        self.followUp = followUp
         self.rating = rating
         self.ratingProvided = rating != nil
     }
@@ -376,6 +380,7 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
         case createdAt = "created_at"
         case completedAt = "completed_at"
         case activitiesTruncated = "activities_truncated"
+        case followUp = "follow_up"
     }
 
     /// `activities`·`activities_truncated` 키가 없는 응답(이전 서버)도 `[]`/`false`로 읽는다.
@@ -401,6 +406,7 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
         attachments = try c.decodeIfPresent([Attachment].self, forKey: .attachments)
         route = try c.decodeIfPresent(MessageRoute.self, forKey: .route)
         delegations = try c.decodeIfPresent([DelegationLink].self, forKey: .delegations)
+        followUp = try c.decodeIfPresent(Bool.self, forKey: .followUp) ?? false
         rating = try c.decodeIfPresent(AnswerRating.self, forKey: .rating)
         ratingProvided = c.contains(.rating)
     }
@@ -432,6 +438,8 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
         if let delegations, !delegations.isEmpty {
             try c.encode(delegations, forKey: .delegations)
         }
+        // 후속 답이 아니면 키를 내지 않는다(계약 5절: `false`·`null`로 보내지 않는다).
+        if followUp { try c.encode(true, forKey: .followUp) }
     }
 }
 

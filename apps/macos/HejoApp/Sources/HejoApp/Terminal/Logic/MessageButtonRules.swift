@@ -6,9 +6,10 @@ import HejoCore
 enum MessageButtonRules {
     /// 이 메시지에 둘 수 있는 버튼(설정과 무관).
     /// - 다시 시도: 실패한 직원 답에 전달 id가 있을 때(H7).
+    ///   후속 답(`followUp`)은 서버가 다시 시도를 거절하므로 실패해도 두지 않는다(계약 5절 `follow_up`).
     /// '되돌리기 요청'(H8)은 메시지 버튼이 아니라 중지 뒤 조치라 이 규칙 밖이다(항상 그 메시지에만 보인다).
     static func available(for message: Message) -> [ChatMessageButton] {
-        message.authorKind == .agent && message.state == .failed && message.deliveryID != nil ? [.retry] : []
+        message.authorKind == .agent && message.state == .failed && message.deliveryID != nil && !message.followUp ? [.retry] : []
     }
 
     /// 설정(S16)을 입힌 보일 버튼. 끄면 '다시 시도'가 숨는다.

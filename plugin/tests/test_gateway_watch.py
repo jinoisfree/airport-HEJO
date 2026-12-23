@@ -73,7 +73,9 @@ class Recorder:
         return [p["payload"]["text"] if p["type"] == "message.delta" else p["type"] for p in self.of(stored)]
 
     def recovered(self, stored: str) -> list[dict]:
-        return [{k: v for k, v in p["payload"].items() if k not in ("generation", "prompts")} for p in self.of(stored) if p["type"] == "_recovered"]
+        """이을 때마다 (재생으로 이었는가, 스냅숏이 말하는 실행 중). 더 듣지 않으면 스냅숏이 없어 `None`이다."""
+        payloads = [p["payload"] for p in self.of(stored) if p["type"] == "_recovered"]
+        return [{"running": p["snapshot"] and p["snapshot"]["running"], "replayed": p["replayed"]} for p in payloads]
 
     def wait(self, check) -> None:
         with self._changed:
@@ -348,7 +350,10 @@ def test_watch_subscribes_once_from_any_thread(gateway, pool, heard):
     eventually(lambda: gateway.sessions["old-session"].subscribers)
     pool.watch("mira", "old-session")
     gateway.emit("old-session", "auto")
-    heard.wait(lambda: heard.flow("old-session") == ["auto"])
+    # 처음 붙는 세션도 그 앞을 듣지 못했으므로 기록까지 받아 한 번 맞춘다
+    heard.wait(lambda: heard.flow("old-session") == ["_disconnected", "_recovered", "auto"])
+    assert heard.recovered("old-session") == [{"running": False, "replayed": False}]
+    assert [c["omit_messages"] for c in gateway.calls_of("session.resume")] == [False]
     assert gateway.resumes("old-session") == 1 and gateway.attach_count == 1
     # 감시가 먼저 이었어도 첫 턴은 새 스냅숏을 받고(토큰 시작값·도구 진행 모드), 그다음 턴은 받지 않는다
     assert pool.run(pool.subscribe("mira", "old-session", print))[1]["session_id"] == "old-session"
@@ -360,9 +365,10 @@ def test_watch_retries_while_the_gateway_is_down(gateway, pool, heard):
     gateway.attach_fail = True
     pool.watch("mira", "old-session")
     eventually(lambda: gateway.attach_count >= 3)
+    assert heard.items == []
     gateway.attach_fail = False
-    eventually(lambda: gateway.sessions["old-session"].subscribers)
-    assert heard.items == []  # 끊긴 적이 없으므로 `_recovered`도 없다
+    heard.wait(lambda: heard.recovered("old-session"))
+    assert heard.flow("old-session") == ["_disconnected", "_recovered"]  # 몇 번 실패했든 한 번만 맞춘다
 
 
 def test_deleted_session_is_dropped_and_does_not_block_others(gateway, pool, heard):
@@ -371,7 +377,7 @@ def test_deleted_session_is_dropped_and_does_not_block_others(gateway, pool, hea
     del gateway.sessions[gone]
     gateway.attach_fail = False
     heard.wait(lambda: heard.recovered(kept) and heard.recovered(gone))
-    assert heard.recovered(gone) == [{"running": False, "replayed": False}]
+    assert heard.recovered(gone) == [{"running": None, "replayed": False}]
     assert heard.recovered(kept) == [{"running": False, "replayed": True}]
     eventually(lambda: pool._watchers["mira"].done())  # noqa: SLF001
 
@@ -387,7 +393,7 @@ def test_session_unused_for_the_watch_window_is_dropped(gateway, pool, heard):
     now[0] = pool.watch_seconds + 10
     gateway.drop_all()
     heard.wait(lambda: heard.recovered(old) and heard.recovered(recent))
-    assert heard.recovered(old) == [{"running": False, "replayed": False}]  # 더 듣지 않는다고 알린다
+    assert heard.recovered(old) == [{"running": None, "replayed": False}]  # 더 듣지 않는다고 알린다
     assert heard.recovered(recent) == [{"running": False, "replayed": True}]
     assert gateway.resumes(old) == 0 and gateway.resumes(recent) == 1
 
@@ -409,7 +415,7 @@ def assert_spaced(times: list[float], waits: list[float]) -> None:
 
 
 def test_failed_attempts_back_off_up_to_the_cap(gateway, pool):
-    assert list(WATCH_BACKOFF_SECONDS) == sorted(WATCH_BACKOFF_SECONDS)
+    assert list(WATCH_BACKOFF_SECONDS) == sorted(WATCH_BACKOFF_SECONDS) and WATCH_BACKOFF_SECONDS[-1] == 30
     pool.watch_backoff = (0.01, 0.05, 0.1)
     opened(pool)
     times = attach_times(pool, gateway)

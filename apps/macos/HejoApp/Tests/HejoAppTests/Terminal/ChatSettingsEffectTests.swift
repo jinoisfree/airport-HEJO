@@ -225,6 +225,21 @@ private let mention = ComposerKeyContext(mentionOpen: true, running: false, draf
         #expect(MessageButtonRules.visible(for: done, preferences: m.chatPreferences).isEmpty)   // 켜도 복사 버튼은 없다
     }
 
+    // 계약 5절 `follow_up`: 실패한 후속 답에는 '다시 시도'가 없고, 실패한 일반 답에는 그대로 있다.
+    @Test func failedFollowUpAnswerHasNoRetryButton() async {
+        let h = await TerminalHarness.make(ready: false)
+        defer { h.cleanup() }
+        let normal = Message(
+            id: "m1", topicID: "topic_a", seq: 1, authorKind: .agent, authorProfile: "atlas", deliveryID: "dlv_1",
+            text: "", state: .failed, createdAt: "2026-01-01T00:00:00Z")
+        var followUp = normal
+        followUp.followUp = true
+        #expect(MessageButtonRules.available(for: followUp).isEmpty)
+        #expect(MessageButtonRules.visible(for: followUp, preferences: h.model.chatPreferences).isEmpty)
+        #expect(MessageButtonRules.available(for: normal) == [.retry])
+        #expect(MessageButtonRules.visible(for: normal, preferences: h.model.chatPreferences) == [.retry])
+    }
+
     // S16: 메시지 아래 '복사' 버튼 뷰가 소스에 없고(접근성 이름 `message.copy` 포함), 되돌리기 요청(H8)은 S16과 무관하게 항상 그려진다.
     @Test func s16_noCopyButtonViewAndUndoStaysAlways() async throws {
         let chat = try SourceFiles.terminalView("ChatView.swift")

@@ -11,10 +11,11 @@ import pytest
 
 from harness import async_test
 from hejo_app.adapter import GatewayRunner
+from hejo_app.head import secure_input_relay
 from hejo_app.head.secure_input_relay import SecureInputTurn
 from hejo_app.head.secure_input_tool import NO_TAB
 from hejo_app.hermes_gateway import SessionState
-from test_secure_input_relay import ARGS, BINDING, OTHER, REQUEST, TOOL, event, numbered, probe
+from test_secure_input_relay import ARGS, BINDING, OTHER, REQUEST, TOOL, cancelled, event, numbered, probe
 
 BROWSE = {"name": "hejo_browser", "tool_id": "browse", "args": {"action": "read"}}
 SCREEN = dict(TOOL, args=dict(ARGS, mode="screen"))
@@ -28,13 +29,6 @@ def frame(kind, payload, admission, generation, **changes):
 def info(generation):
     """차례 사이의 상태 알림에는 접수번호가 없고 세대는 본문에만 있다."""
     return frame("session.info", {"execution_generation": generation, "pending": []}, None, None)
-
-
-def cancelled(admission):
-    """줄 섰다 취소된 접수의 완료에는 상태와 세대가 없다."""
-    row = frame("message.complete", {"text": "", "admission_id": admission, "outcome": "cancelled"}, admission, None)
-    del row["execution_generation"]
-    return row
 
 
 def used(tool, result):
@@ -242,7 +236,6 @@ async def test_unfinished_probe_of_automatic_turn_is_not_completed_by_mine():
 
 @SCENES
 @pytest.mark.parametrize("intruder", [
-    cancelled("note"),
     frame("message.complete", {"status": "complete", "text": ""}, "auto1", OWN),
     frame("message.start", {}, "auto9", OWN + 1),
     frame("tool.start", OTHER, "auto1", OWN),
@@ -381,6 +374,87 @@ def test_disconnect_while_waiting_closes(scene):
         broken = rows[:index] + [frame("_disconnected", {}, None, None)] + rows[index:]
         for cut in range(len(broken) + 1):
             assert not direct(broken, cut).calls
+
+
+# -- 내 차례 중 다른 접수의 취소(AC21) ----------------------------------------------------------------------------
+
+def lives(rows, receipt="receipt"):
+    """영수증 자리마다, 모든 이벤트가 온 뒤에도 살아 있는 연결의 인자를 돌려준다."""
+    return [[call for call, live, _ in direct(rows, cut, receipt).calls if live()] for cut in range(len(rows) + 1)]
+
+
+def spots(*rows, before=()):
+    """내 시작 바로 뒤부터 입력 요청이 뜬 뒤까지 모든 자리에 끼워 본다. 영수증이 더 늦으면 후보 단계가 된다."""
+    mine = own(*probed())
+    return [[*before, *mine[:index], *rows, *mine[index:]] for index in range(1, len(mine) + 1)]
+
+
+@SCENES
+@pytest.mark.parametrize("notes", [
+    [cancelled("late")], [info(OWN), cancelled("late")], [cancelled("late"), cancelled("late2")],
+], ids=["one", "after_info", "two"])
+def test_other_cancellation_during_my_turn_changes_nothing(scene, notes):
+    for rows in spots(*notes, before=FOREIGN[scene]):
+        assert lives(rows) == [[(ARGS, BINDING)]] * (len(rows) + 1)
+
+
+@async_test
+async def test_other_cancellation_during_my_turn_connects_through_runner():
+    mine = own(*probed())
+    for index in range(1, len(mine)):
+        await connected(auto(2) + mine[:index] + [cancelled("late"), cancelled("late2")] + mine[index:])
+
+
+def bent(drop=None, payload=None, **changes):
+    row = dict(cancelled("late", **(payload or {})), **changes)
+    if drop:
+        del row["payload"][drop]
+    return row
+
+
+@pytest.mark.parametrize("row", [
+    *[bent(payload={"outcome": value}) for value in ("steered", "completed", "Cancelled", None, True)],
+    bent("outcome"),
+    *[bent(payload={"status": value}) for value in ("cancelled", "complete", None)], bent(status="complete"),
+    *[bent(payload={"text": value}) for value in ("글", " ", None, [])], bent("text"),
+    *[bent(payload={"content": value}) for value in ("글", None, [])],
+    bent(execution_generation=OWN), bent(execution_generation=None), bent(payload={"execution_generation": OWN}),
+    bent("admission_id"), bent(payload={"admission_id": "other"}), bent(payload={"admission_id": None}),
+    cancelled("receipt"), cancelled(None), cancelled(" late"), cancelled(""), cancelled(7), cancelled("x" * 257),
+    *[bent(type=kind) for kind in ("message.start", "message.delta", "tool.start", "tool.complete", "agent.step")],
+    bent(replay=True), bent(replayed=True), bent(session_id="other"), bent(replay_epoch="old"),
+])
+def test_anything_but_an_exact_other_cancellation_closes(row):
+    for rows in spots(row):
+        assert not any(lives(rows))
+
+
+def test_passed_cancellation_never_starts_or_becomes_mine():
+    late = [dict(row, admission_id="late") if row.get("admission_id") else row for row in own(*probed(), generation=OWN + 1)]
+    for rows in spots(cancelled("late"), late[0]):
+        assert not any(lives(rows))
+    # 앞 차례를 후보로 따라가다 취소된 접수가 내 영수증의 번호여도 같다.
+    rows = auto(2, end=False) + [cancelled("late")] + auto(2)[-2:] + late
+    assert not any(lives(rows, receipt="late"))
+
+
+def test_cancellation_does_not_mend_a_broken_candidate():
+    foreign = frame("tool.start", OTHER, "auto1", OWN)
+    for rows in spots(foreign, cancelled("late")):
+        assert not any(lives(rows))
+
+
+def test_generation_roundtrip_around_cancellation_closes():
+    for notes in ([roundtrip, cancelled("late")], [cancelled("late"), roundtrip]):
+        for rows in spots(*notes):
+            assert not any(lives(rows))
+
+
+def test_passed_cancellations_keep_the_receipt_limit(monkeypatch):
+    monkeypatch.setattr(secure_input_relay, "_MAX_RECEIPTS", 3)
+    notes = [cancelled("late%d" % number) for number in range(3)]
+    assert all(all(lives(rows)) for rows in spots(*notes[:2]))
+    assert not any(any(lives(rows)) for rows in spots(*notes))
 
 
 # -- 연결(AC11) ------------------------------------------------------------------------------------------------

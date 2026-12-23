@@ -235,6 +235,36 @@ struct EventReducerTests {
         #expect(await messages.state.items == [rated])
     }
 
+    @Test("후속 답 표시 follow_up: true만 참, 없음·false·null은 거짓, 거짓이면 키를 내지 않는다", arguments: [
+        ("", false), (#","follow_up":true"#, true), (#","follow_up":false"#, false), (#","follow_up":null"#, false),
+    ])
+    func followUpDecodeAndEncode(_ field: String, _ expected: Bool) throws {
+        let json = #"{"id":"m1","topic_id":"topic_1","seq":1,"author_kind":"agent","author_profile":"atlas","delivery_id":"dlv_1","text":"","state":"failed","cleared":false,"created_at":"2026-01-01T00:00:00Z""# + field + "}"
+        let decoded = try decode(Message.self, json)
+        #expect(decoded.followUp == expected)
+        let data = try JSONEncoder().encode(decoded)
+        let object = try JSONDecoder().decode([String: JSONValue].self, from: data)
+        #expect(object["follow_up"] == (expected ? .bool(true) : nil))
+        #expect(try JSONDecoder().decode(Message.self, from: data) == decoded)
+    }
+
+    @Test("후속 답 표시는 created·delta·completed를 거쳐도 남는다")
+    func followUpSurvivesEvents() async {
+        let messages = await loader([message("m1", seq: 1, state: .completed)])
+        var created = message("m2", seq: 2)
+        created.followUp = true
+        await messages.apply(.messageCreated(MessageCreatedData(topicID: "topic_1", message: created, deliveries: [])), topicID: "topic_1")
+        await messages.apply(.messageDelta(MessageDeltaData(topicID: "topic_1", messageID: "m2", deliveryID: "dlv_1", authorProfile: "atlas", index: 0, text: "일부")), topicID: "topic_1")
+        #expect(await messages.state.items.last?.followUp == true)
+
+        var failed = created
+        failed.state = .failed
+        let delivery = Delivery(id: "dlv_1", messageID: "m1", recipientProfile: "atlas", topicSessionID: "tsess_1", state: .failed, replyMessageID: "m2")
+        await messages.apply(.messageCompleted(MessageCompletedData(topicID: "topic_1", message: failed, delivery: delivery)), topicID: "topic_1")
+        #expect(await messages.state.items.last == failed)
+        #expect(await messages.state.items.map(\.followUp) == [false, true])
+    }
+
     @Test func internalProfileFallback() throws {
         let reason = "internal_profile_unavailable"
         let memory = HeadMemoryStatus(items: 0, queued: 0, failed: 0, gen: 1, paused: false, fallbackReason: reason)

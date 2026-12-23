@@ -84,6 +84,9 @@ class Views:
             message["route"] = {k: route[k] for k in ("head_profile", "origin_topic_id", "origin_message_id")}
             if route.get("authored") == "head":  # 헤드가 대신 쓴 지시(V7.7). 원문 그대로 넘긴 글에는 키가 없다
                 message["route"]["authored"] = "head"
+        if (row["author_kind"] == "agent" and row["delivery_id"]
+                and self.store.scalar("SELECT follow_up_of FROM deliveries WHERE id = ?", (row["delivery_id"],))):
+            message["follow_up"] = True  # 후속 답에만(계약 5절). 다른 메시지에는 키가 없다
         if row["author_kind"] == "agent" and row["delivery_id"] and self.head_links is not None:
             delegations = self._delegations(row["delivery_id"], row["topic_id"])
             if delegations:

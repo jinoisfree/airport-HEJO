@@ -13,12 +13,14 @@ import json
 import logging
 import threading
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 from . import attachments, context_attach, document_guide, finance_guide, finance_space, follow_up, format_guide, ratings, routing, settings as settings_mod, topic_title
 from .announce import Announcer
-from .constants import ACTIVITIES_MAX, ACTIVITY_CONTEXT_MAX_CHARS, is_browser_tool
+from .clock import format_ts
+from .constants import ACTIVITIES_MAX, ACTIVITY_CONTEXT_MAX_CHARS, FOLLOW_UP_WATCH_HOURS, is_browser_tool
 from .events import EventBus
 from .ids import new_id
 from .runner import AutoTurn, HermesError, HermesRunner, HermesUnavailable, RunnerAttachment, RunnerSettings, SessionRef, TurnRequest
@@ -29,6 +31,11 @@ log = logging.getLogger("hejo_app")
 
 THINKING_LABEL = "생각 중"
 SEARCH_PHOTO_TIMEOUT = 3.0
+STOPPED_BY_USER = "사용자가 중단했습니다."
+CLOSED_AT_EXIT = "플러그인이 종료되어 중단되었습니다."
+CLOSED_AT_START = "플러그인이 다시 시작되어 중단되었습니다."
+# 끝을 보지 못한 채 재시작이 닫은 전달을 가리는 SQL 조건. 사용자가 중단한 전달도 코드가 `interrupted`라 문구로 가른다(6절 **재시작**)
+_CLOSED_BY_RESTART = f"(error_code = 'interrupted' AND error_message IN ('{CLOSED_AT_EXIT}', '{CLOSED_AT_START}'))"
 
 
 def _turn_tokens(value: Any) -> int | None:
@@ -90,6 +97,7 @@ class Engine:
         self._auto_lock = threading.Lock()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._auto_waiting: list[AutoTurn] = []
+        self._start_ord = self._last_ord()  # 이 프로세스가 시작할 때까지 끝난 전달의 순서값(`_worth_filling`)
         self._stopped = False
 
     def start_daily(self) -> None:
@@ -199,7 +207,7 @@ class Engine:
             await work
         except asyncio.CancelledError:
             self._finish(delivery_id, message_state="cancelled", delivery_state="failed", error_code="interrupted",
-                         error_message="플러그인이 종료되어 중단되었습니다.", text=None)
+                         error_message=CLOSED_AT_EXIT, text=None)
             raise
         except HermesUnavailable as exc:
             self._finish(delivery_id, message_state="failed", delivery_state="failed", error_code="hermes_unavailable",
@@ -212,18 +220,18 @@ class Engine:
             self._finish(delivery_id, message_state="failed", delivery_state="failed", error_code="hermes_error",
                          error_message=f"내부 오류: {type(exc).__name__}", text=None)
 
-    def _open_reply(self, d: Any) -> Any:
+    def _open_reply(self, d: Any, at: str | None = None) -> Any:
         """직원 답 메시지를 만들고 `message.created` → `agent.status` → `topic.updated`를 낸다(계약 11.4절 3·12번)."""
-        reply = self._mark_running(d)
+        reply = self._mark_running(d, at)
         self.bus.emit("message.created", {"topic_id": d["topic_id"], "message": self.views.message(reply), "deliveries": []})
         self.announcer.agent(d["project_id"], d["recipient_profile"], d["topic_id"])
         self.announcer.topic(d["topic_id"])
         return reply
 
-    def _mark_running(self, d: Any) -> Any:
+    def _mark_running(self, d: Any, at: str | None = None) -> Any:
         """전달을 `running`으로 바꾸고 직원 답 메시지(`streaming`, 본문 비어 있음)를 만든다(계약 10절).
-        후속 전달은 차례가 시작될 때 이미 `running`이므로 `started_at`을 그대로 둔다."""
-        now = self.store.now_ts()
+        후속 전달은 차례가 시작될 때 이미 `running`이므로 `started_at`을 그대로 둔다. `at`은 놓친 답이 Hermes에서 끝난 시각이다."""
+        now = at or self.store.now_ts()
         reply_id = new_id("message")
         with self.store.txn():
             seq = int(self.store.scalar("SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE topic_id = ?", (d["topic_id"],)))
@@ -236,8 +244,12 @@ class Engine:
                 "UPDATE deliveries SET state = 'running', started_at = COALESCE(started_at, ?), reply_message_id = ? WHERE id = ?",
                 (now, reply_id, d["id"]),
             )
-            self.store.run("UPDATE topics SET last_message_at = ? WHERE id = ?", (now, d["topic_id"]))
+            self._touch_topic(d["topic_id"], now)
         return self.store.one("SELECT * FROM messages WHERE id = ?", (reply_id,))
+
+    def _touch_topic(self, topic_id: str, when: str) -> None:
+        """주제의 마지막 글 시각. 놓친 답은 지난 시각으로 채워지므로 뒤로 돌리지 않는다."""
+        self.store.run("UPDATE topics SET last_message_at = MAX(COALESCE(last_message_at, ''), ?) WHERE id = ?", (when, topic_id))
 
     async def _execute(self, d: Any, reply: Any) -> None:
         topic_id, profile = d["topic_id"], d["recipient_profile"]
@@ -512,6 +524,15 @@ class Engine:
             self._spawn(self._run_auto_turn(turn))
 
     async def _run_auto_turn(self, turn: AutoTurn) -> None:
+        """이미 끝난 차례(`at`)는 세션마다 하나씩, 받은 순서로 채운다. 그 뒤에 온 도는 차례도 채우기가 끝난 다음 시작해
+        메시지 순서가 끝난 순서와 같다. asyncio 잠금은 먼저 기다린 쪽이 먼저 잡는다."""
+        async with self._lock("fill." + turn.session.hermes_session_id):
+            if turn.at is not None:
+                await self._take_auto_turn(turn)
+                return
+        await self._take_auto_turn(turn)
+
+    async def _take_auto_turn(self, turn: AutoTurn) -> None:
         try:
             d = self._open_follow_up(turn)
         except Exception:
@@ -533,7 +554,7 @@ class Engine:
                 await self._call(self.runner.respond_approval, session, ev["request_id"], "deny")
             elif ev.get("type") == "question":
                 await self._call(self.runner.answer_question, session, ev["request_id"], {})
-        except HermesError as exc:
+        except (HermesError, HermesUnavailable) as exc:
             log.warning("버리는 자동 차례의 요청에 답하지 못했습니다: %s", type(exc).__name__)
 
     def _open_follow_up(self, turn: AutoTurn) -> Any | None:
@@ -546,13 +567,20 @@ class Engine:
                 and self.head.scope.head() != turn.session.profile):
             return None  # 새 질문도 거절하는 이전 헤드의 세션이다(`_execute`)
         ordinary = "SELECT * FROM deliveries WHERE topic_session = ? AND steer_of IS NULL AND follow_up_of IS NULL"
+        if turn.resumed:  # 다시 시작되기 전에 낸 질문. 보고·깨우기는 헤드가 스스로 다시 만들므로 여기서 잇지 않는다
+            ordinary += f" AND {_CLOSED_BY_RESTART} AND head_relay IS NULL AND head_wake IS NULL"
         base = self.store.one(ordinary + " AND id = ?", (sessions[0]["id"], turn.after)) if turn.after else None
-        if base is None:  # 모르면 끝난 마지막 일반 전달. 뒤에서 기다리는 내 질문은 고르지 않는다
+        if base is None and not turn.resumed:  # 모르면 끝난 마지막 일반 전달. 뒤에서 기다리는 내 질문은 고르지 않는다
             base = self.store.one(ordinary + " AND state IN ('done','failed') ORDER BY finished_ord DESC, seq DESC LIMIT 1",
                                   (sessions[0]["id"],))
         if base is None or turn.session.profile not in routing.project_members(self.store, base["project_id"]):
             return None
-        delivery_id, now = new_id("delivery"), self.store.now_ts()
+        now = self.store.now_ts()
+        if turn.at is not None:  # 채우는 답의 시각은 모두 Hermes에서 끝난 시각이다
+            now = format_ts(datetime.fromtimestamp(turn.at, timezone.utc))
+            if not self._worth_filling(base["topic_session"], now):
+                return None
+        delivery_id = new_id("delivery")
         self.store.run(
             "INSERT INTO deliveries(id, message_id, topic_id, project_id, recipient_profile, topic_session, state, created_at, "
             "started_at, follow_up_of) VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?, ?)",
@@ -561,8 +589,24 @@ class Engine:
         )
         return self.store.one("SELECT * FROM deliveries WHERE id = ?", (delivery_id,))
 
+    def _worth_filling(self, topic_session: str, ended: str) -> bool:
+        """`ended`에 끝난 차례가 아직 보이지 않은 최근 답인가(계약 6절 **놓친 답 채우기**). 시각은 모두 초 단위다.
+
+        기준은 이 프로세스가 시작하기 전에 그 세션에서 마지막으로 끝난 전달이다. 재시작이 닫은 전달은 끝을 보지 못했으므로 시작한
+        시각으로 세고, Hermes에 가지 않은 질문(`started_at` 없음)은 세지 않는다. 시작한 뒤의 중복은 연결 계층이 막으므로 세지 않는다:
+        세면 끊긴 사이 실패한 질문이나 같은 초에 채운 답이 놓친 답을 가린다."""
+        shown = self.store.scalar(
+            f"SELECT MAX(CASE WHEN {_CLOSED_BY_RESTART} THEN started_at ELSE finished_at END) FROM deliveries "
+            "WHERE topic_session = ? AND state IN ('done','failed') AND finished_ord <= ?", (topic_session, self._start_ord)) or ""
+        oldest = format_ts(self.store.clock.now() - timedelta(hours=FOLLOW_UP_WATCH_HOURS))
+        return ended >= oldest and ended > shown
+
+    def _last_ord(self) -> int:
+        return int(self.store.scalar("SELECT COALESCE(MAX(finished_ord), 0) FROM deliveries"))
+
     async def _follow(self, d: Any, turn: AutoTurn) -> None:
         """자동 차례의 이벤트를 처리한다. 말풍선은 보일 내용(글·허락·질문)이 처음 올 때 만든다.
+        앞 전달이 깨우기면 허락·질문은 보이지 않고 거절한다(깨우기 턴과 같다, `_turn`).
 
         세션 잠금은 바로 잡힐 때만 잡는다. 잠긴 동안은 내 질문이 Hermes에서 이 차례를 기다리는 중이므로, 여기서도 기다리면
         이 차례의 허락이 화면에 뜨지 않아 둘 다 멈춘다."""
@@ -572,11 +616,13 @@ class Engine:
         early: list[dict[str, Any]] = []  # 말풍선보다 먼저 온 활동
         hold = follow_up.SilenceHold()
         approvals: dict[str, tuple[str, bool]] = {}
+        after_wake = self.store.scalar("SELECT head_wake FROM deliveries WHERE id = ?", (d["follow_up_of"],)) is not None
+        at = d["started_at"] if turn.at is not None else None  # 이미 끝난 차례의 끝난 시각
 
         def bubble() -> _ReplyStream:
             nonlocal st
             if st is None:
-                reply = self._open_reply(d)
+                reply = self._open_reply(d, at)
                 st = self._streams[d["id"]] = _ReplyStream(d["topic_id"], reply["id"])
                 is_head = self.head is not None and self.head.scope.head() == d["recipient_profile"]
                 ratings.record_delivery(self.store, reply["id"], is_head, ())
@@ -609,6 +655,8 @@ class Engine:
                         self._on_activity(d, st.reply_id, ev)
                     elif not early or early[-1] != ev:  # 이어지는 생각 조각은 하나만 둔다
                         early.append(ev)
+                elif kind in ("approval", "question") and after_wake:
+                    await self._decline(turn.session, ev)
                 elif kind in ("approval", "question"):
                     await self._on_event(d, bubble().reply_id, turn.session, ev, approvals)
                 elif kind == "completed":
@@ -623,7 +671,7 @@ class Engine:
                         self._drop_follow_up(d)
                         return
                     bubble()
-                    self._on_completed(d, {**ev, "text": text}, text, None)
+                    self._on_completed(d, {**ev, "text": text}, text, None, at=at)
                     return
                 elif kind in ("request_cancelled", "usage"):
                     await self._on_event(d, "", turn.session, ev, approvals)
@@ -1014,7 +1062,7 @@ class Engine:
         attachments.remove_files(self.store, ids)
 
     def _on_completed(self, d: Any, ev: dict[str, Any], accumulated: str, plan: context_attach.ContextPlan | None,
-                      photo: bytes | None = None) -> None:
+                      photo: bytes | None = None, at: str | None = None) -> None:
         usage = ev.get("usage") or {}
         self._store_usage(d["topic_session"], usage.get("used"), usage.get("limit"))
         status = ev.get("status")
@@ -1022,17 +1070,17 @@ class Engine:
         tokens = _turn_tokens(ev.get("tokens"))
         if status == "complete":
             self._finish(d["id"], message_state="completed", delivery_state="done", error_code=None, error_message=None, text=text, plan=plan,
-                         tokens=tokens, photo=photo)
+                         tokens=tokens, photo=photo, at=at)
             if self.head is not None:  # 완료 처리가 끝난 뒤 헤드 기억 정리를 예약한다(헤드 쪽 실패는 완료에 영향이 없다)
                 self.head.completed(d["topic_id"])
         elif status == "interrupted":
             # 이 플러그인이 중단을 보내는 중이면(`interrupt`가 표시해 둠) 그 중단과 같은 결과다: 아직 보내지 않은 steer도 함께 닫는다.
             self._finish(d["id"], message_state="cancelled", delivery_state="failed", error_code="interrupted",
-                         error_message="사용자가 중단했습니다.", text=text, plan=plan,
-                         close_pending_steers=d["id"] in self._interrupting, tokens=tokens)
+                         error_message=STOPPED_BY_USER, text=text, plan=plan,
+                         close_pending_steers=d["id"] in self._interrupting, tokens=tokens, at=at)
         else:
             self._finish(d["id"], message_state="failed", delivery_state="failed", error_code="hermes_error",
-                         error_message=ev.get("error") or "Hermes가 오류로 턴을 끝냈습니다.", text=text, plan=plan, tokens=tokens)
+                         error_message=ev.get("error") or "Hermes가 오류로 턴을 끝냈습니다.", text=text, plan=plan, tokens=tokens, at=at)
 
     def _finish(
         self,
@@ -1048,11 +1096,13 @@ class Engine:
         tokens: int | None = None,
         notify_head: bool = True,
         photo: bytes | None = None,
+        at: str | None = None,
     ) -> None:
         """전달을 끝낸다: 활동을 닫고, 직원 답 메시지와 전달을 닫고 `message.completed` → `agent.status` → `topic.updated`를 낸다.
 
         끼워 넣은(steer) 전달이 이 답에 붙어 있으면 같은 결과로 함께 닫는다. `tokens`는 완료 이벤트가 알려 준 이 턴의 토큰 수이고
-        이 전달 행에만 저장한다(끼워 넣은 전달과 완료 이벤트 없이 닫힌 전달은 NULL, 계약 2절 '턴 토큰 측정').
+        이 전달 행에만 저장한다(끼워 넣은 전달과 완료 이벤트 없이 닫힌 전달은 NULL, 계약 2절 '턴 토큰 측정'). `at`은 놓친 답이 Hermes에서
+        끝난 시각이고, 없으면 지금이다. 순서값(`finished_ord`·`completed_ord`)은 시각과 관계없이 HEJO가 끝낸 순서다.
         """
         self.devices.cancel(delivery_id)
         # 검색 결과 사진은 `_search_photo`가 보호 확인을 마친 것만 받는다(확인 근거가 없으면 붙이지 않는다).
@@ -1087,7 +1137,7 @@ class Engine:
         session = self.store.one("SELECT * FROM topic_sessions WHERE id = ?", (d["topic_session"],))
         self._close_activities(d, reply["id"], failed=message_state != "completed")
         self._plans.pop(delivery_id, None)
-        now = self.store.now_ts()
+        now = at or self.store.now_ts()
         with attachments.reply_transaction(self.store, d["topic_id"], reply["id"], photo):
             ordinal = self.store.next_ord()
             final_text = reply["text"] if text is None else text
@@ -1099,7 +1149,7 @@ class Engine:
                 "UPDATE deliveries SET state = ?, error_code = ?, error_message = ?, finished_at = ?, finished_ord = ?, tokens = ? WHERE id = ?",
                 (delivery_state, error_code, error_message, now, ordinal, tokens, delivery_id),
             )
-            self.store.run("UPDATE topics SET last_message_at = ? WHERE id = ?", (now, d["topic_id"]))
+            self._touch_topic(d["topic_id"], now)
             if plan is not None:  # Hermes 턴이 실제로 돌았을 때만 이 세션이 본 범위를 올린다
                 seen = context_attach.next_last_seen_seq(
                     self.store, d["topic_id"], d["recipient_profile"], session["last_seen_seq"], d["message_id"], reply["seq"], plan
@@ -1251,9 +1301,14 @@ class Engine:
             for delivery_id in ids:
                 self._finish(
                     delivery_id, message_state="cancelled", delivery_state="failed", error_code="interrupted",
-                    error_message="사용자가 중단했습니다.", text=None, close_pending_steers=True,
+                    error_message=STOPPED_BY_USER, text=None, close_pending_steers=True,
                     plan=self._plans.get(delivery_id),  # Hermes 턴이 시작됐다면 그 세션이 본 범위를 올린다
                 )
+            for base in (r["follow_up_of"] for r in rows if r["follow_up_of"]):
+                # 재시작 뒤 이어 돌던 질문을 멈췄다: 답이 없던 후속 전달은 행도 남지 않으므로 그 질문에 사용자 중단을 적어, 다음 시작이
+                # 그 답을 되살리지 않게 한다
+                self.store.run(f"UPDATE deliveries SET error_message = ? WHERE id = ? AND {_CLOSED_BY_RESTART}",
+                               (STOPPED_BY_USER, base))
         finally:
             self._interrupting.difference_update(ids)
 
@@ -1261,7 +1316,8 @@ class Engine:
     def recover(self) -> None:
         """플러그인이 다시 시작될 때: 이전 실행에서 끝나지 못한 전달·대기 항목을 닫는다(`interrupted`·`timeout`).
 
-        Hermes 쪽 턴과의 연결은 끊겼으므로 이어 갈 수 없다. 조용히 두지 않고 상태와 이벤트로 드러낸다.
+        Hermes 쪽 턴과의 연결은 끊겼으므로 조용히 두지 않고 상태와 이벤트로 드러낸다. Hermes에서 이어 돌았거나 끝난 답은
+        다시 들을 때 후속 답으로 온다(`_open_follow_up`의 `resumed`).
         """
         stale = self.store.all("SELECT * FROM deliveries WHERE state IN ('queued','running')")
         for row in self.store.all("SELECT * FROM pending WHERE state = 'pending'"):
@@ -1273,8 +1329,11 @@ class Engine:
             agents.add((d["project_id"], d["recipient_profile"]))
             if d["reply_message_id"] is None and not d["follow_up_of"]:  # 답이 없는 후속 전달은 `_finish`가 행을 지운다
                 self._mark_running(d)
+                # Hermes에 가지 않은 질문이다: 시작 시각을 비워 두어 놓친 답의 기준이 되지 않게 한다(`_worth_filling`)
+                self.store.run("UPDATE deliveries SET started_at = NULL WHERE id = ?", (d["id"],))
             self._finish(d["id"], message_state="cancelled", delivery_state="failed", error_code="interrupted",
-                         error_message="플러그인이 다시 시작되어 중단되었습니다.", text=None, notify_head=False)
+                         error_message=CLOSED_AT_START, text=None, notify_head=False)
+        self._start_ord = self._last_ord()  # 방금 닫은 전달도 시작한 시각으로 센다
         for project_id, profile in agents:
             self.announcer.agent(project_id, profile, None)
         for topic_id in topics:

@@ -32,6 +32,14 @@ def event(seq, kind, payload, **changes):
                      replay_epoch="epoch", execution_generation=1, admission_id="receipt"), **changes)
 
 
+def cancelled(admission="note", **payload):
+    """줄 섰다 취소된 접수의 완료. 실제 Hermes처럼 상태와 세대가 없고 그 접수의 번호가 찍힌다."""
+    row = event(0, "message.complete", dict(dict(text="", content="", admission_id=admission, outcome="cancelled"),
+                                            **payload), admission_id=admission)
+    del row["execution_generation"]
+    return row
+
+
 class Pool:
     def __init__(self):
         self.state = SessionState("session", replay_epoch="epoch", last_seq=2, generation=1,
@@ -264,6 +272,58 @@ async def test_pending_call_revoked_even_if_consumer_paused(end):
     else:
         pool.send(event(7, "tool.start", dict(TOOL, tool_id="one" if end == "duplicate" else "two")))
     assert not await asyncio.to_thread(live)
+    await turn.aclose()
+
+
+async def pending():
+    """보안 입력 요청이 떠 있는 상태까지 소비한다. 다음 순번은 7이다."""
+    runner, calls = setup_turn()
+    turn = runner.run_turn(REQUEST)
+    await through(turn, "one")
+    (call,) = calls
+    assert call[-1]()
+    return runner.pool, call[-1], turn
+
+
+@async_test
+async def test_other_cancellations_keep_pending_input_until_it_finishes():
+    """줄 서 있던 알림이 연달아 취소돼도 떠 있는 입력과 그 결과 처리는 그대로다."""
+    pool, live, turn = await pending()
+    pool.send(dict(cancelled("note"), seq=7))
+    pool.send(dict(cancelled("note2"), seq=8))
+    assert live()
+    result = json.dumps(result_body(ENTERED, 2, ARGS["mode"]), separators=(",", ":"))
+    pool.send(event(9, "tool.complete", dict(TOOL, is_error=False, result=result)))
+    assert not live()
+    pool.send(event(10, "message.complete", {"status": "complete", "text": "끝"}))
+    assert [item["text"] async for item in turn if item["type"] == "completed"] == ["끝"]
+
+
+@pytest.mark.parametrize("change", [
+    {"seq": 8}, {"seq": 6}, {"seq": True}, {"replay": True}, {"replayed": True}, {"replay_epoch": "old"},
+    {"session_id": "other"}, {"profile": "other"}, {"submission_id": "other"}, {"type": "_disconnected"},
+    "authority", "subscribed", "vault_cursor", "effective_id", "generation",
+])
+@async_test
+async def test_cancellation_keeps_every_stream_check_while_input_is_pending(change):
+    pool, live, turn = await pending()
+    row = dict(cancelled(), seq=7)
+    if change == "authority":
+        pool.send(event(7, "session.usage", {}, authority_epoch=7))
+        assert live()
+        row.update(seq=8, authority_epoch=8)
+    elif change == "generation":
+        pool.state.set_generation(2)
+        pool.state.set_generation(1)
+    elif isinstance(change, str):
+        kept = getattr(pool.state, change)
+        setattr(pool.state, change, "other" if change == "effective_id" else False)
+    else:
+        row.update(change)
+    pool.send(row)
+    if change in ("subscribed", "vault_cursor", "effective_id"):
+        setattr(pool.state, change, kept)  # 되돌아와도 다시 열리지 않는다
+    assert not live()
     await turn.aclose()
 
 

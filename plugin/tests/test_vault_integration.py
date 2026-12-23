@@ -129,8 +129,11 @@ async def test_disconnect_cannot_complete_vault_turn_from_old_reply(monkeypatch,
             if recovery == "exhausted":
                 self.send(dict(type="_disconnected"))
             elif recovery == "snapshot":
-                content = "current" if tool == "read_file" else "previous"
-                return dict(running=False, messages=[dict(role="assistant", content=content)])
+                # 금고 도구의 차례는 끝난 기록이 없고 앞 질문의 답만 남아 있다.
+                answers = [("dlv_previous", "previous"), ("dlv_current", "current" if tool == "read_file" else "")]
+                return dict(running=False, pending=[], messages=[row for delivery, text in answers for row in (
+                    dict(role="user", content="q", message_id=delivery, display_metadata=dict(submission_id=delivery)),
+                    dict(role="assistant", content=text, finish_reason="stop", timestamp=1.0))])
             else:
                 from hejo_app.hermes_gateway import Connection
                 end = dict(identity, type="message.complete", seq=4, payload=dict(status="complete", text="previous"))
@@ -161,7 +164,7 @@ async def test_disconnect_cannot_complete_vault_turn_from_old_reply(monkeypatch,
                     end.pop("admission_id")
                 if recovery == "late":
                     asyncio.get_running_loop().call_soon(self.send, end)
-                    return dict(running=True)
+                    return dict(running=True, pending=[dict(admission_id="original", status="started", input_id="dlv_current")])
                 gateway = Mock()
                 gateway.connection = AsyncMock(return_value=Connection(profile, None))
                 gateway.rpc = AsyncMock(side_effect=[
@@ -173,7 +176,7 @@ async def test_disconnect_cannot_complete_vault_turn_from_old_reply(monkeypatch,
 
     runner = GatewayRunner(Pool())
     request = SimpleNamespace(session=SimpleNamespace(profile="mira", hermes_session_id="worker"),
-                              delivery_id="delivery", attachments=(), context_block="", text="test")
+                              delivery_id="dlv_current", attachments=(), context_block="", text="test")
     async with asyncio.timeout(2):
         events = [event async for event in runner.run_turn(request)]
     end, = [event for event in events if event["type"] == "completed"]

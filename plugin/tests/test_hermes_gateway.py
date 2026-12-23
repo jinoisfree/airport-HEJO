@@ -401,7 +401,7 @@ async def test_resume_of_a_stored_session_from_a_new_process_uses_resume_and_sna
         events = await _collect(runner, TurnRequest(ref, "dlv_1", "다시"))
         assert events[-1]["tokens"] == 40
         resume = [c for c in fake_gateway.calls_of("session.resume")][-1]
-        assert resume == {"session_id": ref.hermes_session_id, "omit_messages": True}
+        assert resume == {"session_id": ref.hermes_session_id, "omit_messages": False}  # 처음 붙을 때는 놓친 답을 찾을 기록까지 받는다
     finally:
         other.close()
 
@@ -501,7 +501,7 @@ async def test_customer_session_is_resumed_with_its_stored_root_id_and_calls_use
     ref = SessionRef("black-cow", "instagram_root")
     events = await _collect(runner, TurnRequest(ref, "dlv_1", "승인"))
     assert events[-1]["type"] == "completed"
-    assert fake_gateway.calls_of("session.resume")[0] == {"session_id": "instagram_root", "omit_messages": True}  # 저장한 뿌리 id 그대로
+    assert fake_gateway.calls_of("session.resume")[0] == {"session_id": "instagram_root", "omit_messages": False}  # 저장한 뿌리 id 그대로
     assert fake_gateway.calls_of("session.create") == []
     assert fake_gateway.calls_of("prompt.submit")[0]["session_id"] == "instagram_attached"  # 붙은 세션 id로 보낸다(저장 id는 바꾸지 않는다)
     assert all(call[0] == "black-cow" for call in fake_gateway.calls if call[1] in ("session.resume", "prompt.submit"))  # 그 프로필의 연결

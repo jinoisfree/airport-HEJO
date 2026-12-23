@@ -46,7 +46,7 @@ CONNECT_TIMEOUT_SECONDS = 15.0     # WebSocket 연결과 `gateway.ready`
 RPC_TIMEOUT_SECONDS = 120.0        # 요청 하나의 응답 대기
 GATEWAY_RECONNECT_ATTEMPTS = 3     # 턴 도중 끊긴 연결을 다시 붙는 최대 횟수(계약 2절). 넘으면 그 턴을 실패로 끝낸다
 RECONNECT_BACKOFF_SECONDS = (0.5, 1.0, 2.0)
-WATCH_BACKOFF_SECONDS = (1.0, 2.0, 5.0, 15.0, 30.0, 60.0, 120.0)  # 쉬는 세션 감시가 다시 붙기 전 대기. 마지막 값이 상한이다
+WATCH_BACKOFF_SECONDS = (1.0, 2.0, 5.0, 15.0, 30.0)  # 쉬는 세션 감시가 다시 붙기 전 대기. 마지막 값이 상한이다
 UNKNOWN_METHOD = -32601
 # Hermes가 "이 연결의 주인이 재시작 중이니 새로 붙어라"로 답하는 거절 사유(`hermes_cli.gateway_owner_restart.OWNER_RESTART_REASONS`와 같다).
 OWNER_RESTART_REASONS = frozenset({"runtime_draining", "runtime_retired"})
@@ -275,7 +275,8 @@ class SessionState:
     generation_changes: int = field(default=0, init=False, compare=False)
     stored_id: str = ""
     lost: bool = False         # `on_event`에 `_disconnected`를 알렸고 아직 `_recovered`를 알리지 않았다
-    needs_snapshot: bool = False  # 재생으로 잇지 못했다: 다음 `recover()`는 스냅숏을 받아야 한다(다른 호출이 먼저 이었어도)
+    needs_snapshot: bool = False  # 재생으로 잇지 못했고 아직 스냅숏으로 맞추지 못했다
+    missed: dict[str, Any] | None = field(default=None, repr=False, compare=False)  # 듣는 턴이 아직 못 본, 빈틈을 맞춘 스냅숏(다른 호출이 받았어도 `recover()`가 준다)
     resumed_unseen: bool = False  # 턴이 아닌 호출이 다시 구독해, 다음 턴이 새 스냅숏(토큰 시작값·도구 진행 모드)을 아직 못 봤다
     gate: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False, compare=False)  # 구독·복구는 세션마다 하나씩
 
@@ -439,8 +440,10 @@ class Connection:
         if self.pool is not None:
             self.pool.tell(self.profile, state.stored_id, params)
 
-    async def catch_up(self, pool: Any, stored_id: str, state: SessionState, *, omit_messages: bool | None = None) -> tuple[dict[str, Any], bool]:
-        """이 연결에서 `state`의 수신 위치부터 이어 구독한다. (스냅숏, 스냅숏이 필요했는가). `state.gate`를 쥐고 부른다."""
+    async def catch_up(self, pool: Any, stored_id: str, state: SessionState) -> dict[str, Any]:
+        """이 연결에서 `state`의 수신 위치부터 이어 구독하고 스냅숏을 돌려준다. `state.gate`를 쥐고 부른다.
+
+        재생으로 잇지 못했거나 처음 붙으면 대화 기록까지 받는다. 그 스냅숏 하나를 `_recovered`와 듣는 턴(`missed`)이 함께 쓴다."""
         state.stored_id = stored_id
         self.sessions[stored_id] = state  # 응답을 기다리는 동안 온 이벤트도 받게 요청보다 먼저 등록한다
         self._by_effective[state.effective_id] = state
@@ -457,19 +460,21 @@ class Connection:
         else:
             state.needs_snapshot = True
         needed = state.needs_snapshot
-        snapshot = await pool.rpc(self.profile, "session.resume", {
-            "session_id": stored_id, "omit_messages": not needed if omit_messages is None else omit_messages})
+        if needed and not state.lost:  # 처음 붙는 세션도 듣지 못한 구간이 있다. 응답보다 먼저 온 이벤트를 듣는 쪽이 미루게 한다
+            state.lost = True
+            self._tell(state, {"type": "_disconnected"})
+        snapshot = await pool.rpc(self.profile, "session.resume", {"session_id": stored_id, "omit_messages": not needed})
         if not self.alive:  # 응답 직후 끊겼거나 다른 연결이 답했다: 이 연결은 듣고 있지 않다
             raise unavailable("Hermes 게이트웨이 연결이 끊겼습니다.", "gateway_disconnected")
         snapshot = snapshot if isinstance(snapshot, dict) else {}
         self.bind(stored_id, snapshot)
         state.needs_snapshot = False
+        if needed:
+            state.missed = snapshot
         if state.lost:
             state.lost = False
-            self._tell(state, {"type": "_recovered", "payload": {
-                "running": bool(snapshot.get("running")), "replayed": not needed, "generation": state.generation,
-                "prompts": [row.get("prompt_id") for row in snapshot.get("prompts") or [] if isinstance(row, dict)]}})
-        return snapshot, needed
+            self._tell(state, {"type": "_recovered", "payload": {"replayed": not needed, "snapshot": snapshot}})
+        return snapshot
 
     async def _read(self) -> None:
         try:
@@ -528,8 +533,8 @@ class GatewayPool:
         self._locks: dict[str, asyncio.Lock] = {}
         self._failed: dict[str, tuple[float, HermesUnavailable]] = {}  # 프로필 → (마지막 열기 실패 시각, 그 오류)
         self.connect_timeout = CONNECT_TIMEOUT_SECONDS  # 연결·`gateway.ready`·첫 확인 요청 각각의 대기(시험은 줄일 수 있다)
-        # 세션 이벤트를 듣는 곳: (프로필, 저장 id, 이벤트). 연결 스레드에서 턴의 sinks보다 먼저 부른다. 끊기면 `_disconnected`,
-        # 다시 이었거나 감시를 그만두면 `_recovered {running, replayed}`가 그 짝으로 한 번 온다.
+        # 세션 이벤트를 듣는 곳: (프로필, 저장 id, 이벤트). 연결 스레드에서 턴의 sinks보다 먼저 부른다. 끊기거나 앞을 듣지 못한 세션에 처음
+        # 붙으면 `_disconnected`, 이었거나 감시를 그만두면(`snapshot`이 `None`) `_recovered {replayed, snapshot}`가 그 짝으로 한 번 온다.
         self.on_event: Callable[[str, str, dict[str, Any]], None] | None = None
         self.watch_backoff: tuple[float, ...] = WATCH_BACKOFF_SECONDS
         self.watch_seconds = FOLLOW_UP_WATCH_HOURS * 3600.0
@@ -743,7 +748,7 @@ class GatewayPool:
         self.compat.note_version((snapshot.get("info") or {}).get("version"))
         return stored, snapshot
 
-    async def ensure_session(self, profile: str, stored_id: str, *, omit_messages: bool = True) -> tuple[Connection, SessionState, dict[str, Any] | None]:
+    async def ensure_session(self, profile: str, stored_id: str) -> tuple[Connection, SessionState, dict[str, Any] | None]:
         """그 연결이 세션을 구독하게 한다(아직이면 `session.resume`). (연결, 상태, 새로 받은 스냅숏 또는 None).
 
         전에 듣던 세션이면 마지막으로 받은 위치부터 놓친 이벤트를 먼저 잇는다."""
@@ -755,9 +760,7 @@ class GatewayPool:
                 return conn, state, None
             if not state.sinks and conn.state(stored_id) is not state:
                 state = self._states[key] = state.successor()
-            snapshot, needed = await conn.catch_up(self, stored_id, state, omit_messages=omit_messages)
-            # 턴이 듣고 있으면 곧 그 턴이 `recover()`를 부른다: 빈틈이 있었다는 사실을 남겨 스냅숏으로 끝을 판정하게 한다.
-            state.needs_snapshot = needed and bool(state.sinks)
+            snapshot = await conn.catch_up(self, stored_id, state)
             state.resumed_unseen = True
             self._used.setdefault(profile, {}).setdefault(stored_id, self.clock())
             self.compat.note_version((snapshot.get("info") or {}).get("version"))
@@ -766,6 +769,8 @@ class GatewayPool:
     async def subscribe(self, profile: str, stored_id: str, sink: Callable[[dict[str, Any]], None]) -> tuple[SessionState, dict[str, Any] | None]:
         self._used.setdefault(profile, {})[stored_id] = self.clock()
         _, state, snapshot = await self.ensure_session(profile, stored_id)
+        if not state.sinks:
+            state.missed = None  # 이 턴이 듣기 전의 빈틈이다
         if sink not in state.sinks:
             state.sinks.append(sink)
         try:
@@ -783,22 +788,21 @@ class GatewayPool:
         state = self._states.get((profile, stored_id))
         if state is not None and sink in state.sinks:
             state.sinks.remove(sink)
-            if state.subscribed and not state.sinks:
-                state.needs_snapshot = False
             self._touch(profile, stored_id)
 
     async def recover(self, profile: str, stored_id: str, state: SessionState) -> dict[str, Any] | None:
         """끊긴 뒤 다시 붙는다: 새 티켓 → `session.events.since`(놓친 이벤트) → `session.resume`(그 뒤 따라잡기 프레임).
 
         구독 콜백을 먼저 붙이고 놓친 이벤트를 차례대로 그 콜백에 넘긴다. resume 중에 서버가 다시 쓰는 따라잡기 프레임은 같은 `seq`면 버리고
-        그 사이에 생긴 이벤트만 넘긴다(순서·중복 없음). 놓친 이벤트를 받을 수 없으면(`snapshot_required`) 스냅숏을 돌려준다."""
+        그 사이에 생긴 이벤트만 넘긴다(순서·중복 없음). 놓친 이벤트를 받을 수 없었으면(`snapshot_required`) 그때 받은 스냅숏을 한 번 돌려준다."""
         async with state.gate:
             state.replay_idle = False
             conn = await self.connection(profile)
             # 같은 프로필의 다른 세션이 먼저 연결을 교체했어도 이 턴이 구독한 위치부터 재생한다.
-            snapshot, snapshot_needed = await conn.catch_up(self, stored_id, state)
-            state.replay_idle = not snapshot_needed and snapshot.get("running") is False
-            return snapshot if snapshot_needed else None
+            latest = await conn.catch_up(self, stored_id, state)
+            missed, state.missed = state.missed, None
+            state.replay_idle = missed is None and latest.get("running") is False
+            return missed
 
     # -- 쉬는 세션 감시 ----------------------------------------------------------------------------------------
     def tell(self, profile: str, stored_id: str, params: dict[str, Any]) -> None:
@@ -850,7 +854,7 @@ class GatewayPool:
         state = self._states.pop((profile, stored_id), None)
         if state is not None and state.lost:  # 더 듣지 않는다: 끊김을 알린 쪽이 끝을 알게 한다
             state.lost = False
-            self.tell(profile, stored_id, {"type": "_recovered", "payload": {"running": False, "replayed": False}})
+            self.tell(profile, stored_id, {"type": "_recovered", "payload": {"replayed": False, "snapshot": None}})
 
     def kick(self, profile: str, *, now: bool = False) -> None:
         """다시 이을 세션이 있을 수 있다. 프로필마다 감시 작업 하나를 돌린다. `now`면 이번 대기를 건너뛴다."""

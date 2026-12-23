@@ -19,8 +19,8 @@ import uuid
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable
 
-from .auto_turns import AutoTurns, foreign, prompt_of
-from .gateway_frames import REASONING_TO_HERMES, FrameTranslator, usage_from_payload, usage_total_from_frame, usage_total_from_info
+from .auto_turns import AutoTurns, Feed, Submission, finished_turns, pending_rows
+from .gateway_frames import REASONING_TO_HERMES, usage_from_payload, usage_total_from_frame, usage_total_from_info
 from .hermes_gateway import GATEWAY_RECONNECT_ATTEMPTS, RECONNECT_BACKOFF_SECONDS, GatewayPool, RpcError, SessionState
 from .runner import (
     AppliedItem,
@@ -100,10 +100,6 @@ def process_hermes_home() -> Path:
         return Path(value)
 
 
-class _Disconnected(Exception):
-    pass
-
-
 class GatewayRunner:
     """`HermesRunner` 구현. 인스턴스 하나를 프로세스 안에서 공유한다."""
 
@@ -153,23 +149,20 @@ class GatewayRunner:
         """`session.create`. `title`은 보내지 않는다(같은 제목 세션을 되돌려줄 수 있다, 설계 2절)."""
         stored, snapshot = self.pool.run(self.pool.create_session(profile, idempotency_key, cwd))
         self._start_from_create(stored, snapshot)
-        self._set_verbose(profile, stored)
+        self.pool.run(self._ensure_verbose(profile, stored))
         return OpenedSession(hermes_session_id=stored)
 
-    def _set_verbose(self, profile: str, stored: str) -> None:
+    async def _ensure_verbose(self, profile: str, stored: str, state: SessionState | None = None) -> None:
         """도구 진행 이벤트 보장(계약 2절): 세션 범위 `config.set verbose=all`. 거절돼도 전달은 계속하고 경고는 한 번만."""
         try:
-            async def go() -> None:
+            if state is None:
                 _, state, _ = await self.pool.ensure_session(profile, stored)
-                await self.pool.rpc(profile, "config.set", {"session_id": state.effective_id, "key": "verbose", "value": VERBOSE_ALL})
-
-            self.pool.run(go())
+            await self.pool.rpc(profile, "config.set", {"session_id": state.effective_id, "key": "verbose", "value": VERBOSE_ALL})
         except HermesError as exc:
             with self._lock:
-                if self._verbose_warned:
-                    return
-                self._verbose_warned = True
-            log.warning("Hermes 세션의 도구 진행 모드를 둘 수 없습니다(%s). 활동 이벤트가 오지 않을 수 있습니다.", type(exc).__name__)
+                warned, self._verbose_warned = self._verbose_warned, True
+            if not warned:
+                log.warning("Hermes 세션의 도구 진행 모드를 둘 수 없습니다(%s). 활동 이벤트가 오지 않을 수 있습니다.", type(exc).__name__)
 
     studio = None
     vault_requests = None
@@ -254,24 +247,28 @@ class GatewayRunner:
                 refs.append(ref)
         return refs, images
 
-    async def _submit(self, profile: str, stored: str, session_id: str, delivery_id: str, text: str,
+    async def _submit(self, profile: str, stored: str, session_id: str, own: Submission, text: str,
                       attachments: tuple[RunnerAttachment, ...]) -> Any:
-        """접수를 낸다. 연결 스레드에서 돌므로 접수번호를 그 뒤 이벤트보다 먼저 등록한다."""
-        own = self._turns.submitting(profile, stored, delivery_id)
-        try:
-            receipt = await self._send_prompt(profile, session_id, delivery_id, text, attachments)
-        except BaseException:
-            self._turns.refused(profile, stored, own)
-            raise
-        self._turns.accepted(profile, stored, session_id, own, receipt)
-        return receipt
-
-    async def _send_prompt(self, profile: str, session_id: str, delivery_id: str, text: str, attachments: tuple[RunnerAttachment, ...]) -> Any:
+        """접수를 낸다. 연결 스레드에서 돌므로 내 접수를 그 뒤 이벤트보다 먼저 등록한다."""
+        self._turns.session(profile, stored).issued[own.delivery] = own
         refs, images = await self._upload(profile, session_id, attachments) if attachments else ([], [])
-        params: dict[str, Any] = {"session_id": session_id, "text": "\n".join([*refs, text]) if refs else text, "submission_id": delivery_id}
+        params: dict[str, Any] = {"session_id": session_id, "text": "\n".join([*refs, text]) if refs else text, "submission_id": own.delivery}
         if images:
             params["attachments"] = images
-        return await self.pool.rpc(profile, "prompt.submit", params)
+        receipt = await self.pool.rpc(profile, "prompt.submit", params)
+        own.admission = receipt.get("admission_id") if isinstance(receipt, dict) else None
+        if own.stop and own.admission:
+            await self._withdraw(profile, stored, session_id, own.admission)
+        return receipt
+
+    async def _withdraw(self, profile: str, stored: str, session_id: str, admission: str) -> bool:
+        """내 접수를 취소한다. 취소됐는지 돌려주고 예외를 내지 않는다."""
+        try:
+            receipt = await self._turns.once(profile, stored, "prompt.cancel", session_id=session_id, admission_id=admission)
+            return receipt.get("outcome") == "cancelled"
+        except Exception as exc:  # noqa: BLE001 - 이미 끝난 접수일 수 있다
+            log.warning("질문의 접수를 취소하지 못했습니다(%s).", type(exc).__name__)
+            return False
 
     # -- 턴 --------------------------------------------------------------------------------------------------------
     async def run_turn(self, request: TurnRequest) -> AsyncIterator[TurnEvent]:
@@ -281,7 +278,7 @@ class GatewayRunner:
         disconnected = threading.Event()
         finished = threading.Event()
         receipts = {}
-        raised: set[Any] = set()  # 듣기 시작한 뒤 온 허락·질문의 번호(연결 스레드에서만 만진다)
+        own = Submission(request.delivery_id)
         replay_end = object()
         secure_turn = None
         listener = self.secure_input_listener
@@ -291,42 +288,33 @@ class GatewayRunner:
             return {"type": "completed", "status": "error", "text": message,
                     "error": message, "usage": None, "tokens": None}
 
-        def lost(done=None):
-            """완료 이벤트 없이 끝난 턴. 끝값을 모르므로 시작값도 '모름'으로 되돌린다."""
-            self._forget_start(stored)
-            return unconfirmed() if completion.observed or done is None else {**done, "tokens": None}
-
         def sink(params: dict[str, Any]) -> None:  # 연결 계층 루프에서 불린다
             if params.get("type") == "_disconnected":
                 disconnected.set()
             tokens = self._settle(stored, params) if params.get("type") == "message.complete" else None
             if secure_turn is not None:
                 params = secure_turn.observe(params)
-            unheard = self._turns.unheard_request(profile, stored, params)
-            if unheard:
-                raised.add(prompt_of(params))
-            loop.call_soon_threadsafe(queue.put_nowait, (params, tokens, unheard))
+            loop.call_soon_threadsafe(queue.put_nowait, (params, tokens))
 
         async def join() -> tuple[SessionState, dict[str, Any] | None]:
-            """듣기 시작한다. 앞에서 도는 보이지 않는 차례가 이미 낸 허락·질문도 함께 받는다."""
-            joined = await self.pool.subscribe(profile, stored, sink)
-            for params in self._turns.open_requests(profile, stored):
-                if prompt_of(params) not in raised:
-                    loop.call_soon_threadsafe(queue.put_nowait, (params, None, True))
-            return joined
+            """듣기 시작한다. 보안 입력도 같은 순간부터 관측한다: 연결 스레드에서 이어서 만들어 그 사이 이벤트가 끼어들지 못한다."""
+            nonlocal secure_turn
+            state, snapshot = await self.pool.subscribe(profile, stored, sink)
+            if listener is not None and isinstance(state, SessionState) and not disconnected.is_set():
+                from .head.secure_input_relay import SecureInputTurn
+                secure_turn = SecureInputTurn(profile, stored, request.delivery_id, state)
+            return state, snapshot
 
         text = f"{request.context_block}\n\n{request.text}" if request.context_block else request.text
-        translator, others = (FrameTranslator(answered=lambda prompt_id: self._was_answered(profile, stored, prompt_id))
-                              for _ in range(2))  # 이 턴의 것과 앞에서 도는 다른 접수의 것
-        submitted = False  # 접수됐을 수 있는 턴이 있다(끝값을 못 받으면 시작값을 '모름'으로 되돌린다)
-        measured = False
+        feed = Feed(self, profile, stored)
+        unmeasured = False  # 접수됐을 수 있는데 완료 이벤트를 못 받았다. 끝값을 모르므로 끝날 때 시작값도 '모름'으로 되돌린다
         token = None
         reconnects = 0
         try:
             state, snapshot = await self.pool.wait(join())
             if snapshot is not None:
                 self._start_from_resume(stored, snapshot)
-                await self.pool.wait(self._ensure_verbose_async(profile, state.effective_id))
+                await self.pool.wait(self._ensure_verbose(profile, stored, state))
             if self.studio is not None:
                 token = self.studio.bind(profile, stored, state.effective_id, request.delivery_id)
             staff = turn = None
@@ -337,19 +325,15 @@ class GatewayRunner:
                     staff = self.vault_requests.staff_turn(profile, stored, request.delivery_id)
                 except Exception:
                     staff = None  # 금고 확인 실패가 일반 대화를 막지 않게 한다.
-            if listener is not None and isinstance(state, SessionState) and not disconnected.is_set():
-                from .head.secure_input_relay import SecureInputTurn
-                secure_turn = SecureInputTurn(profile, stored, request.delivery_id, state)
             search = None
             if isinstance(state, SessionState) and not disconnected.is_set():
                 from .head.search_evidence import SearchEvidence
                 search = SearchEvidence(request, state)
-            submitted = True
+            unmeasured = True
             try:
-                receipt = await self.pool.wait(self._submit(profile, stored, state.effective_id, request.delivery_id, text,
-                                                              request.attachments))
+                receipt = await self.pool.wait(self._submit(profile, stored, state.effective_id, own, text, request.attachments))
             except HermesError:
-                submitted = False
+                unmeasured = False
                 raise
             from .head.vault_relay import VaultCompletion
             completion = VaultCompletion(stored, epoch, seq, receipt)
@@ -363,33 +347,15 @@ class GatewayRunner:
                 turn = self.vault_relay.begin(stored, epoch, seq, receipt)
             # 영수증을 받은 뒤에 꺼내므로 그보다 먼저 온 이벤트도 여기서 가려진다.
             admission = receipt.get("admission_id") if isinstance(receipt, dict) else None
-            own_generation = None
-            passed = False  # 시작을 못 봤는데 대기열에도 없다: 지금 돌거나 이미 끝났다
             while True:
-                params, tokens, unheard = await queue.get()
+                params, tokens = await queue.get()
                 if params is replay_end:
                     if completion.observed:
-                        measured = True
-                        yield lost()
+                        yield unconfirmed()
                         return
                     continue
-                if foreign(admission, params):  # 같은 세션의 다른 접수(자동 차례, 취소된 알림 등): 이 턴의 것이 아니다
-                    asked = [event for event in self._translate(others, params)
-                             if event["type"] in ("approval", "question", "request_cancelled")]
-                    if unheard:  # 화면에 보이지 않는 차례의 허락·질문: 여기서 보이지 않으면 뒤의 이 턴까지 멈춘다
-                        self._remember_prompt(profile, stored, params)
-                        for event in asked:
-                            yield event
-                    generation = params.get("execution_generation")
-                    if type(generation) is not int or not (passed if own_generation is None else generation > own_generation):
-                        continue
-                    # 차례는 하나씩 돈다. 이 턴보다 뒤 차례가 돌고 있으면 이 턴의 완료를 놓친 것이다(재생할 수 없는 끊김).
-                    measured = True
-                    yield lost({"type": "completed", "status": "error", "text": "", "usage": None,
-                                "error": "다시 붙은 뒤 턴의 끝을 찾지 못했습니다."})
-                    return
-                if type(params.get("execution_generation")) is int and params.get("admission_id") == admission:
-                    own_generation = params["execution_generation"]
+                if admission and params.get("admission_id") and params["admission_id"] != admission:
+                    continue  # 같은 세션의 다른 접수(자동 차례, 취소된 알림 등)다. 어느 한쪽에 번호가 없으면 가르지 않는다
                 if disconnected.is_set():
                     turn = None
                 elif secure_turn is not None and params.get("type") == "tool.start":
@@ -428,117 +394,84 @@ class GatewayRunner:
                         self.studio.unbind(token)
                         token = None
                     reconnects += 1
-                    if reconnects > GATEWAY_RECONNECT_ATTEMPTS:
-                        done = {"type": "completed", "status": "error", "text": "", "usage": None,
-                                "error": "Hermes 게이트웨이 연결이 끊겨 턴을 끝까지 받지 못했습니다."}
-                    else:
-                        snapshot = await self._recover(profile, stored, state, sink, reconnects)
-                        done = self._ended(snapshot, own_generation, admission)
-                        passed = passed or (admission is not None and self._left_queue(snapshot, admission))
-                    if done is not None:
-                        # 스냅숏의 마지막 답은 이전 턴일 수 있다. 빈 본문도 엔진이 중간 답으로 채운다.
-                        # 실제 완료 이벤트를 재생한 경우에는 아래의 일반 이벤트 경로를 따른다.
-                        measured = True
-                        yield lost(done)
-                        return
+                    for event in await self._rejoin(request, state, sink, feed, reconnects):
+                        if event["type"] == "completed":
+                            # 빈 본문은 엔진이 중간 답으로 채운다. 실제 완료 이벤트를 재생했으면 아래의 일반 이벤트 경로를 따른다.
+                            yield unconfirmed() if completion.observed else {**event, "tokens": None}
+                            return
+                        yield event
                     if getattr(state, "replay_idle", False):
                         # sink가 등록한 재생·따라잡기 이벤트보다 뒤에서 확인한다.
-                        loop.call_soon(queue.put_nowait, (replay_end, None, False))
+                        loop.call_soon(queue.put_nowait, (replay_end, None))
                     continue
                 verified = completion.observe(params)
                 if disconnected.is_set() or not verified:
                     search = None
                 fingerprint = search.observe(params) if search is not None else None
                 if disconnected.is_set() and completion.observed and params.get("type") == "message.complete" and not verified:
-                    measured = True
+                    unmeasured = False
                     yield unconfirmed()
                     return
-                self._remember_prompt(profile, stored, params)
-                for event in self._translate(translator, params):
+                for event in feed.take(params):
                     if event["type"] == "completed":
                         event = {**event, "tokens": tokens}
                         if fingerprint and not disconnected.is_set():
                             event["search_url_sha256"], target_digest = fingerprint
                             if target_digest:
                                 event["search_target_sha256"] = target_digest
-                        measured = True
+                        unmeasured = False
                     yield event
                     if event["type"] == "completed":
                         return
         finally:
             finished.set()
+            own.heard = False
             if secure_turn is not None:
                 secure_turn.close()
             if token is not None:
                 self.studio.unbind(token)
+            if unmeasured:
+                self._forget_start(stored)
             try:
                 await self.pool.wait(self.pool.unsubscribe(profile, stored, sink))
             except Exception:  # noqa: BLE001 - 정리 실패는 무시한다
                 pass
-            if submitted and not measured:
-                self._forget_start(stored)
 
-    @staticmethod
-    def _translate(translator: FrameTranslator, params: dict[str, Any]) -> list[TurnEvent]:
-        """`run_turn`과 자동 차례가 함께 쓰는 변환. 결제 확인이 필요한 허락에는 표시를 붙인다."""
-        events = translator.translate({"method": "event", "params": params})
-        for event in events:
-            if event["type"] == "approval" and isinstance(params.get("payload"), dict):
-                from .head.vault_payment import requires_payment_confirmation
-                if requires_payment_confirmation(params["payload"]):
-                    event["surface"] = "vault-payment"
-        return events
+    async def _rejoin(self, request: TurnRequest, state: SessionState, sink: Any, feed: Feed, attempt: int) -> list[TurnEvent]:
+        """끊긴 턴을 다시 잇는다(놓친 이벤트는 연결 계층이 `sink`로 차례대로 넘긴다). 재생할 수 없었으면 스냅숏에서 이 전달 id만 찾아
+        (계약 2절 **접수 구분**) 끝났으면 완료를, 도는 중이면 그새 달라진 허락·질문을 준다. 빈 목록이면 이벤트를 계속 기다린다."""
+        def ended(status: str, text: str = "", error: str | None = None, usage: Any = None) -> list[TurnEvent]:
+            return [{"type": "completed", "status": status, "text": text, "error": error, "usage": usage_from_payload(usage)}]
 
-    async def _ensure_verbose_async(self, profile: str, session_id: str) -> None:
-        try:
-            await self.pool.rpc(profile, "config.set", {"session_id": session_id, "key": "verbose", "value": VERBOSE_ALL})
-        except HermesError as exc:
-            with self._lock:
-                warned, self._verbose_warned = self._verbose_warned, True
-            if not warned:
-                log.warning("Hermes 세션의 도구 진행 모드를 둘 수 없습니다(%s). 활동 이벤트가 오지 않을 수 있습니다.", type(exc).__name__)
-
-    async def _recover(self, profile: str, stored: str, state: SessionState, sink: Any, attempt: int) -> dict[str, Any] | None:
-        """다시 붙는다(놓친 이벤트는 연결 계층이 `sink`로 차례대로 넘긴다). 스냅숏만 받을 수 있으면 그 스냅숏을 돌려준다.
-        다시 붙지 못하면 끊김 표시를 다시 넣어 다음 시도로 넘긴다(시도 수는 `run_turn`이 센다)."""
+        if attempt > GATEWAY_RECONNECT_ATTEMPTS:
+            return ended("error", error="Hermes 게이트웨이 연결이 끊겨 턴을 끝까지 받지 못했습니다.")
         await asyncio.sleep(RECONNECT_BACKOFF_SECONDS[min(attempt - 1, len(RECONNECT_BACKOFF_SECONDS) - 1)])
+        profile, stored = request.session.profile, request.session.hermes_session_id
         try:
-            return await self.pool.wait(self.pool.recover(profile, stored, state))
+            snapshot = await self.pool.wait(self.pool.recover(profile, stored, state))
         except HermesUnavailable:
-            sink({"type": "_disconnected"})
-            return None
+            sink({"type": "_disconnected"})  # 다음 시도로 넘긴다
+            return []
+        if snapshot is None:
+            return []
+        rows = pending_rows(snapshot).values()
+        row = next((row for row in rows if row.get("input_id") == request.delivery_id), None)
+        if row is None:
+            turn = next((turn for turn in finished_turns(snapshot) if turn.delivery == request.delivery_id), None)
+            if turn is None or turn.status == "error":
+                return ended("error", error="다시 붙은 뒤 턴의 끝을 찾지 못했습니다.")
+            return ended(turn.status, turn.text, usage=(snapshot.get("info") or {}).get("usage"))
+        if row.get("status") == "started":
+            return feed.missed(snapshot)
+        if not snapshot.get("queue_held") and all(other.get("status") != "unknown" for other in rows):
+            return []
+        # 대기열이 멈췄다. 두면 끝없이 기다리고, 그냥 닫으면 나중에 실행된다.
+        withdrawn = await self.pool.wait(self._withdraw(profile, stored, state.effective_id, row["admission_id"]))
+        rest = "질문을 취소했습니다. 다시 보내 주세요." if withdrawn else "질문을 취소하지 못했습니다. 대기열이 풀리면 나중에 실행될 수 있습니다."
+        return ended("error", error=f"Hermes의 대기열이 멈춰 있어 {rest}")
 
-    @staticmethod
-    def _left_queue(snapshot: dict[str, Any] | None, admission: str) -> bool:
-        """스냅숏의 대기열에 이 접수가 없는가. 목록이 없으면 모른다."""
-        pending = snapshot.get("pending") if snapshot is not None else None
-        return isinstance(pending, list) and all(not isinstance(row, dict) or row.get("admission_id") != admission for row in pending)
-
-    @staticmethod
-    def _ended(snapshot: dict[str, Any] | None, own_generation: int | None, admission: str | None) -> TurnEvent | None:
-        """스냅숏으로 본 턴의 끝. 아직 줄에 있거나 돌고 있거나 이벤트로 이어 받았으면 `None`."""
-        if snapshot is None or snapshot.get("running"):
-            return None
-        rows = [row for row in snapshot.get("pending") or [] if isinstance(row, dict)]
-        if admission and any(row.get("admission_id") == admission and row.get("status") == "queued" for row in rows):
-            # 앞 차례가 끝나고 아직 시작하지 않은 틈이다: 마지막 답은 앞 차례의 것이다.
-            if snapshot.get("queue_held") or any(row.get("status") == "unknown" for row in rows):
-                return {"type": "completed", "status": "error", "text": "", "usage": None,
-                        "error": "Hermes의 대기열이 멈춰 질문이 아직 시작되지 않았습니다. 대기열이 풀리면 나중에 실행될 수 있습니다."}
-            return None
-        last = next((m for m in reversed(snapshot.get("messages") or []) if isinstance(m, dict) and m.get("role") == "assistant"), None)
-        latest = snapshot.get("execution_generation")
-        if own_generation is not None and type(latest) is int and latest > own_generation:
-            last = None  # 이 턴 뒤에 다른 차례가 돌았다: 마지막 답은 그 차례의 것이다
-        if last is None:
-            return {"type": "completed", "status": "error", "text": "", "error": "다시 붙은 뒤 턴의 끝을 찾지 못했습니다.", "usage": None}
-        content = last.get("content") if isinstance(last.get("content"), str) else ""
-        return {"type": "completed", "status": "complete", "text": content, "error": None, "usage": usage_from_payload((snapshot.get("info") or {}).get("usage"))}
-
-    def _remember_prompt(self, profile: str, stored: str, params: dict[str, Any]) -> None:
-        if params.get("type") not in ("approval.request", "clarify.request"):
-            return
-        payload = params.get("payload") if isinstance(params.get("payload"), dict) else {}
+    def _remember_prompt(self, profile: str, stored: str, payload: dict[str, Any]) -> None:
+        """답할 때 쓸 실행 세대를 기억한다(`Feed`가 허락·질문마다 부른다)."""
         prompt_id, generation = payload.get("prompt_id"), payload.get("execution_generation")
         if isinstance(prompt_id, str) and isinstance(generation, int):
             with self._lock:
@@ -569,21 +502,18 @@ class GatewayRunner:
 
         return self.pool.run(find())
 
-    def respond_approval(self, session: SessionRef, request_id: str, choice: str) -> None:
+    def _respond(self, session: SessionRef, method: str, request_id: str, **reply: str) -> None:
         session_id, generation = self._prompt(session, request_id)
         with self._lock:
             self._answered.add((session.profile, session.hermes_session_id, request_id))
-        self.pool.call(session.profile, "approval.respond", {"session_id": session_id, "execution_generation": generation,
-                                                             "prompt_id": request_id, "choice": choice})
+        self.pool.call(session.profile, method, {"session_id": session_id, "execution_generation": generation, "prompt_id": request_id, **reply})
+
+    def respond_approval(self, session: SessionRef, request_id: str, choice: str) -> None:
+        self._respond(session, "approval.respond", request_id, choice=choice)
 
     def answer_question(self, session: SessionRef, request_id: str, answers: dict[str, str | None]) -> None:
         """요청 하나 = 문항 하나(`qid`는 `q1`). 비운 답(`None`)은 빈 문자열(건너뛰기)이다."""
-        session_id, generation = self._prompt(session, request_id)
-        answer = next(iter(answers.values()), None) if answers else None
-        with self._lock:
-            self._answered.add((session.profile, session.hermes_session_id, request_id))
-        self.pool.call(session.profile, "clarify.respond", {"session_id": session_id, "execution_generation": generation,
-                                                            "prompt_id": request_id, "answer": answer or ""})
+        self._respond(session, "clarify.respond", request_id, answer=next(iter((answers or {}).values()), None) or "")
 
     # -- 설정·중단·끼워 넣기·작업 폴더·압축 ---------------------------------------------------------------------------
     def apply_settings(self, session: SessionRef, settings: RunnerSettings) -> AppliedSettings:
@@ -622,7 +552,7 @@ class GatewayRunner:
         return AppliedSettings(model=outcome.get("model"), reasoning=outcome.get("reasoning"), yolo=outcome.get("yolo"))
 
     def interrupt(self, session: SessionRef) -> None:
-        """지금 실행 중인 차례(자동 차례 포함)를 멈춘다. 제출했지만 시작 전인 내 차례는 시작되면 바로 멈춘다."""
+        """지금 실행 중인 차례(자동 차례 포함)를 멈추고, 제출했지만 시작 전인 내 차례는 취소한다."""
         async def go() -> None:
             _, state, _ = await self.pool.ensure_session(session.profile, session.hermes_session_id)
             await self._turns.interrupt(session.profile, session.hermes_session_id, state)
@@ -721,7 +651,7 @@ def studio_home_profile() -> str:
 def _profile_at(home: Path) -> str:
     from .hermes_gateway import profile_home
 
-    root = profile_home("default").resolve(strict=True)
+    root = _profile_root()
     if home == root:
         return "default"
     if home.parent == root / "profiles" and profile_home(home.name) == home:
