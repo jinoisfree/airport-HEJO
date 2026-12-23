@@ -37,6 +37,8 @@ enum ExpectedFailure {
     /// 개발실 404(`not_found`): 없는 작업·없는 탭.
     case studioNotFound
     case hermesUnavailable
+    /// 502 `hermes_error`(AI가 답하지 못함 등).
+    case hermesError
     case databaseUnavailable
     case pluginNotEnabled
     case noAuthProviders
@@ -53,6 +55,7 @@ enum ExpectedFailure {
              (.invalidWorkspace, .invalidWorkspace),
              (.attachmentTooLarge, .attachmentTooLarge), (.tooManyAttachments, .tooManyAttachments),
              (.hermesUnavailable, .hermesUnavailable), (.databaseUnavailable, .databaseUnavailable),
+             (.hermesError, .hermesError),
              (.pluginNotEnabled, .pluginNotEnabled), (.noAuthProviders, .noAuthProviders):
             return true
         case (.studioUnavailable, .http(status: 503, let detail)): return detail.code == "studio_unavailable"
@@ -86,6 +89,80 @@ struct ExampleCase: Sendable {
     ) -> ExampleCase {
         ExampleCase(call: { hermes, _ in try await call(hermes) }, failure: failure, subsetOnly: true)
     }
+
+    /// 스킬 장터 요청(`SkillHubClient`). Hermes 응답과, 앱이 일부만 읽는 플러그인 응답은 부분집합으로 비교한다.
+    static func hub(
+        _ failure: ExpectedFailure? = nil, subsetOnly: Bool = true,
+        _ call: @escaping @Sendable (SkillHubClient) async throws -> ExampleValue
+    ) -> ExampleCase {
+        ExampleCase(
+            call: { hermes, plugin in try await call(SkillHubClient(hermes: hermes, plugin: plugin)) },
+            failure: failure, subsetOnly: subsetOnly)
+    }
+}
+
+// MARK: - 스킬 장터 자료형을 예시와 견줄 JSON으로 바꾸기(자료형은 읽기 전용이라 Encodable이 아니다)
+
+private func hubText(_ value: String?) -> JSONValue { value.map(JSONValue.string) ?? .null }
+private func hubNumber(_ value: Int?) -> JSONValue { value.map { .number(Double($0)) } ?? .null }
+private func hubList(_ values: [String]) -> JSONValue { .array(values.map(JSONValue.string)) }
+
+private func hubJSON(_ skill: HubSkill) -> JSONValue {
+    var object: [String: JSONValue] = [
+        "identifier": .string(skill.identifier), "name": .string(skill.name), "description": .string(skill.description),
+        "source": .string(skill.source), "trust_level": .string(skill.trustLevel), "repo": hubText(skill.repo),
+        "tags": hubList(skill.tags),
+    ]
+    if let category = skill.category { object["category"] = .string(category) }
+    return .object(object)
+}
+
+private func hubJSON(_ preview: HubPreview) -> JSONValue {
+    .object([
+        "identifier": .string(preview.identifier), "name": .string(preview.name), "description": .string(preview.description),
+        "source": .string(preview.source), "trust_level": .string(preview.trustLevel), "repo": hubText(preview.repo),
+        "skill_md": .string(preview.skillMD), "files": hubList(preview.files),
+    ])
+}
+
+private func hubJSON(_ scan: HubScan) -> JSONValue {
+    .object([
+        "name": .string(scan.name), "identifier": .string(scan.identifier), "trust_level": .string(scan.trustLevel),
+        "verdict": .string(scan.verdict), "policy": .string(scan.policy), "policy_reason": .string(scan.policyReason),
+        "findings": .array(scan.findings.map {
+            .object([
+                "severity": .string($0.severity), "category": .string($0.category), "file": .string($0.file),
+                "line": hubNumber($0.line), "description": .string($0.description),
+            ])
+        }),
+    ])
+}
+
+private func hubJSON(_ status: HubActionStatus) -> JSONValue {
+    .object([
+        "name": .string(status.name), "running": .bool(status.running), "exit_code": hubNumber(status.exitCode),
+        "pid": hubNumber(status.pid), "lines": hubList(status.lines),
+    ])
+}
+
+private func hubJSON(_ requirements: SkillRequirements) -> JSONValue {
+    .object([
+        "keys": .array(requirements.keys.map {
+            .object([
+                "name": .string($0.name), "prompt": .string($0.prompt), "help": hubText($0.help),
+                "optional": .bool($0.optional), "blocked": hubText($0.blocked?.rawValue),
+            ])
+        }),
+        "commands": hubList(requirements.commands),
+    ])
+}
+
+/// `origin`은 자료형에 없다(앱은 플러그인이 준 설명을 모두 AI가 쓴 글로 다룬다). 그래서 이 응답만 부분집합으로 비교한다.
+private func hubJSON(_ reply: SkillExplainReply) throws -> JSONValue {
+    .object([
+        "explanation": try reply.explanation.map { try encodedJSON($0) } ?? .null,
+        "reason": hubText(reply.reason?.rawValue),
+    ])
 }
 
 /// `{items: [...]}` 응답을 배열로 돌려주는 메서드의 재인코드용 상자.
@@ -1426,6 +1503,48 @@ let pluginCases: [String: ExampleCase] = [
     "summary-ok.json": .plugin { .model(try await $0.summary(utcOffsetMinutes: 0)) },
     "summary-invalid-offset.json": .plugin(.invalidRequest) { .model(try await $0.summary(utcOffsetMinutes: 9999)) },
 
+    // 스킬 장터(6절 **스킬 준비물과 쉬운 설명**): `SkillHubClient`가 플러그인으로 보내는 요청.
+    "skills-requirements-ok.json": .hub(subsetOnly: false) {
+        let requirements = try await $0.requirements(
+            agent: "atlas",
+            skillMD: "---\nname: gif-search\ndescription: Search GIFs.\nrequired_environment_variables:\n  - name: EXAMPLE_API_KEY\n    prompt: Example API key\n    help: https://example.com/keys\nprerequisites:\n  commands: [curl, jq]\n---\n\n# GIF Search\n")
+        #expect(requirements.keys.first?.blocked == nil, "skills-requirements-ok: 막힌 이유가 없다")
+        return .model(hubJSON(requirements))
+    },
+    "skills-requirements-empty.json": .hub(subsetOnly: false) {
+        .model(hubJSON(try await $0.requirements(agent: "atlas", skillMD: "# Notes\n")))
+    },
+    // 글이 아닌 `skill_md`는 타입 있는 인자로 만들 수 없어 예시 본문 그대로 보낸다.
+    "skills-requirements-invalid.json": .plugin(.invalidRequest) {
+        _ = try await $0.core.execute(
+            method: "POST", path: "/skills/requirements", body: try exampleBody("skills-requirements-invalid.json"))
+        return .verified
+    },
+    "skills-explain-ok.json": .hub {
+        let reply = try await $0.explain(identifier: "skills-sh/example/skills/meeting-notes", name: "meeting-notes", generate: true)
+        #expect(reply.explanation?.uses == ["회의가 끝나고 할 일을 모을 때"] && reply.reason == nil)
+        return .model(try hubJSON(reply))
+    },
+    "skills-explain-cached.json": .hub {
+        .model(try hubJSON(try await $0.explain(
+            identifier: "skills-sh/example/skills/meeting-notes", name: "meeting-notes", generate: false)))
+    },
+    "skills-explain-not-public.json": .hub {
+        let reply = try await $0.explain(identifier: "clawhub/meeting-notes", name: "meeting-notes", generate: true)
+        #expect(reply.explanation == nil && reply.reason == .notPublic)
+        return .model(try hubJSON(reply))
+    },
+    // `SkillHubClient.explain`에는 본문을 보낼 칸이 없다. 거절 예시는 본문을 그대로 보내 분류만 확인한다.
+    "skills-explain-invalid.json": .plugin(.invalidRequest) {
+        _ = try await $0.core.execute(
+            method: "POST", path: "/skills/explain", body: try exampleBody("skills-explain-invalid.json"))
+        return .verified
+    },
+    "skills-explain-failed.json": .hub(.hermesError) {
+        .model(try hubJSON(try await $0.explain(
+            identifier: "skills-sh/example/skills/meeting-notes", name: "meeting-notes", generate: true)))
+    },
+
     // events: 열 때의 오류와 요청 모양. 본문(.sse)은 아래 SSEParser 시험이 따로 다룬다.
     "events-subscribe.json": .plugin {
         var received: [StreamedEvent] = []
@@ -1443,7 +1562,7 @@ let pluginCases: [String: ExampleCase] = [
     },
 ]
 
-/// `hermes/` 안에서 HermesClient·PluginClient가 호출하는 예시(13개: 이 표 11 + 아래 특수 2).
+/// `hermes/` 안에서 HermesClient·PluginClient·SkillHubClient가 호출하는 예시(27개: 이 표 25(스킬 장터 14 포함) + 아래 특수 2).
 let hermesCases: [String: ExampleCase] = [
     "status-ok.json": .hermes { .model(try await $0.status()) },
     "status-gated.json": .hermes {
@@ -1472,6 +1591,87 @@ let hermesCases: [String: ExampleCase] = [
     // 403은 HEJO 정상 경로에서 나오지 않는 분류용 예시다. 같은 전송·분류 계층에 예시 요청을 그대로 보낸다.
     "forbidden-403.json": .hermes(.forbidden) {
         _ = try await $0.core.execute(method: "GET", path: "/api/files/read", query: [("path", "/example/outside")])
+        return .verified
+    },
+
+    // 스킬 장터(계약 1.1절의 선택 표면): `SkillHubClient`가 Hermes 표준 경로로 보내는 요청.
+    "skills-official-ok.json": .hub {
+        .model(JSONValue.object(["skills": .array(try await $0.officialSkills(profile: "atlas").map(hubJSON))]))
+    },
+    // 장터 경로가 없는 Hermes: `HejoError`가 아니라 `SkillHubError.marketUnavailable`로 구별된다.
+    "skills-official-404.json": .hub(.answeredAsValue) {
+        do {
+            _ = try await $0.officialSkills(profile: "atlas")
+        } catch SkillHubError.marketUnavailable {
+            return .verified
+        }
+        throw HejoError.unexpected("skills-official-404: 장터 없음으로 구별되지 않았다")
+    },
+    "skills-sources-ok.json": .hub {
+        let state = try await $0.sources(profile: "atlas")
+        #expect(state.sources.map(\.searchable) == [true, false] && state.sources.map(\.rateLimited) == [false, false])
+        return .model(JSONValue.object([
+            "sources": .array(state.sources.map { .object(["id": .string($0.id), "label": .string($0.label), "searchable": .bool($0.searchable)]) }),
+            "installed": .object(state.installed.mapValues { .object(["name": hubText($0.name)]) }),
+        ]))
+    },
+    "skills-search-ok.json": .hub {
+        let found = try await $0.search(query: "meeting", source: "all", profile: "atlas")
+        return .model(JSONValue.object(["results": .array(found.results.map(hubJSON)), "timed_out": hubList(found.timedOut)]))
+    },
+    "skills-preview-ok.json": .hub { .model(hubJSON(try await $0.preview(identifier: "official/finance/stocks", profile: "atlas"))) },
+    "skills-scan-ok.json": .hub {
+        let scan = try await $0.scan(identifier: "official/finance/stocks", profile: "atlas")
+        #expect(scan.isAllowed, "skills-scan-ok: policy allow만 설치할 수 있다")
+        return .model(hubJSON(scan))
+    },
+    "skills-scan-blocked.json": .hub {
+        let scan = try await $0.scan(identifier: "example/skills/inbox-helper", profile: "atlas")
+        #expect(!scan.isAllowed, "skills-scan-blocked: policy block은 설치할 수 없다")
+        return .model(hubJSON(scan))
+    },
+    "skills-install-ok.json": .hub {
+        let action = try await $0.install(identifier: "official/finance/stocks", profile: "atlas")
+        return .model(JSONValue.object(["name": .string(action.name), "pid": hubNumber(action.pid)]))
+    },
+    "skills-action-status-running.json": .hub {
+        let status = try await $0.actionStatus(name: "skills-install-official-finance-stocks-0a1b2c3d")
+        #expect(status.running && status.exitCode == nil)
+        return .model(hubJSON(status))
+    },
+    "skills-action-status-done.json": .hub {
+        let status = try await $0.actionStatus(name: "skills-install-official-finance-stocks-0a1b2c3d")
+        #expect(!status.running && status.exitCode == 0)
+        return .model(hubJSON(status))
+    },
+    "skills-list-ok.json": .hub {
+        .model(JSONValue.array(try await $0.installedSkills(profile: "atlas").map {
+            .object([
+                "name": .string($0.name), "description": .string($0.description), "category": hubText($0.category),
+                "locked": .bool($0.locked), "enabled": .bool($0.enabled), "provenance": .string($0.provenance),
+            ])
+        }))
+    },
+    // Hermes가 그 이름의 스킬이 없다고 확인한 404만 값(`nil`)으로 돌려준다.
+    "skills-content-404.json": .hub(.answeredAsValue) {
+        guard try await $0.content(name: "stocks", profile: "atlas") == nil else {
+            throw HejoError.unexpected("skills-content-404: 없는 스킬인데 본문이 나왔다")
+        }
+        return .verified
+    },
+    "skills-env-ok.json": .hub {
+        let keys = try await $0.keys(profile: "atlas")
+        #expect(keys["EXAMPLE_API_KEY"]?.ownedByProvider == false, "skills-env-ok: 모델 제공자 소유가 아니다")
+        return .model(JSONValue.object(keys.mapValues {
+            .object([
+                "is_set": .bool($0.isSet), "category": .string($0.category), "url": hubText($0.url),
+                "channel_managed": .bool($0.channelManaged),
+            ])
+        }))
+    },
+    "skills-messaging-platforms-ok.json": .hub {
+        let names = try await $0.messagingKeyNames(profile: "atlas")
+        #expect(names == ["TELEGRAM_BOT_TOKEN"], "skills-messaging-platforms-ok: env_vars의 key만 읽는다")
         return .verified
     },
 ]
@@ -1712,7 +1912,7 @@ struct ContractExampleTests {
         }
     }
 
-    @Test("plugin/ HTTP 예시 350개로 PluginClient 요청·응답 재인코드와 오류 타입 확인")
+    @Test("plugin/ HTTP 예시 358개로 PluginClient·SkillHubClient 요청·응답 재인코드와 오류 타입 확인")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -1722,10 +1922,10 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 350)
+        #expect(checked == 358)
     }
 
-    @Test("hermes/ 예시 13개를 HermesClient·PluginClient로 재생")
+    @Test("hermes/ 예시 27개를 HermesClient·PluginClient·SkillHubClient로 재생")
     func hermesHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -1738,29 +1938,29 @@ struct ContractExampleTests {
         problems += await replay(try ExampleFiles.load("hermes", "gated-session-expired-401.json"), hermesGatedSessionExpiredCase)
         checked += 1
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 13)
+        #expect(checked == 27)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 358 + 이벤트 14 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 366 + 이벤트 14 + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(vaultCases).union(events).union(["events.sse"])
-        #expect(onDisk.count == 373)
+        #expect(onDisk.count == 381)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 14)
-        #expect(pluginCases.count == 350)
+        #expect(pluginCases.count == 358)
         #expect(vaultCases.count == 8)
         #expect(pluginCases.count + vaultCases.count + events.count + 1 == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")
         #expect(covered.subtracting(onDisk).isEmpty, "표에만 있고 파일이 없는 예시: \(covered.subtracting(onDisk).sorted())")
     }
 
-    @Test("확인한 예시 수 + 이름으로 제외한 수 = hermes 폴더 파일 수(48 = 13 + 제외 35)")
+    @Test("확인한 예시 수 + 이름으로 제외한 수 = hermes 폴더 파일 수(62 = 27 + 제외 35)")
     func hermesFolderIsFullyAccountedFor() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "hermes"))
         let tested = Set(hermesCases.keys).union(["plugin-not-enabled-404.json", "gated-session-expired-401.json"])
-        #expect(onDisk.count == 48)
-        #expect(tested.count == 13)
+        #expect(onDisk.count == 62)
+        #expect(tested.count == 27)
         #expect(excludedHermesExamples.count == 35)
         #expect(tested.isDisjoint(with: excludedHermesExamples))
         #expect(tested.union(excludedHermesExamples) == onDisk,
@@ -1781,7 +1981,7 @@ struct ContractExampleTests {
             guard cells.count >= 2, cells[0].hasPrefix("`/") else { continue }
             rows.append((cells[1], String(cells[0].dropFirst().dropLast())))
         }
-        #expect(rows.count == 97, "경로 표 행 수")
+        #expect(rows.count == 99, "경로 표 행 수")
 
         var examples: [(method: String, path: String)] = []
         for name in Array(pluginCases.keys) + vaultCases {

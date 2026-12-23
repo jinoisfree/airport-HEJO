@@ -12,6 +12,8 @@
   아니면 대행 도구 `tool_call`로, 그 결과를 받은 다음 응답은 항상 `tool_call` 대행으로 부른다.
 - `--agent-tools`에서만 HEJO_DELEGATE_10, HEJO_DELEGATE_11, HEJO_CODE_PAIR를 처리한다.
 - `--learning`에서는 복습·기억 도구·일반 대화의 학습 실측 각본만 사용한다.
+- `--skills`에서는 `[[skill-view:<이름>:<줄 해시>]]`(첫 요청에 스킬 이름이 있는지 본 뒤 `skill_view`를 부르고 결과의 줄을 대조),
+  `[[skill-llm-probe]]`와 쉬운 설명 요청(도구 없는 JSON 응답)을 처리한다. 시험 표식의 유무와 글 조각의 해시만 기록한다.
 - 그 밖: 짧은 글 한 줄.
 
 금고는 요청 번호로 같은 턴에 한 번 대기하고, 그 밖의 도구 결과에는 마무리 글로 답한다.
@@ -22,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import json
 import re
 import socketserver
@@ -45,6 +48,7 @@ _log_lock = threading.Lock()
 _log_path: str | None = None
 _agent_tools = False
 _learning = False
+_skills = False
 
 SKILL_NAME = "hejo-probe-skill"
 SKILL_CONTENT = f"""---
@@ -265,6 +269,75 @@ def _learning_plan(body: dict, authorization: str) -> tuple[str, dict, str]:
     return scenario, plan, fields
 
 
+SKILL_VIEW_MARKER = re.compile(r"\[\[skill-view:([a-z0-9][a-z0-9._-]{0,63}):([0-9a-f]{64})\]\]")
+SKILL_PROBE_MARKER = "[[skill-llm-probe]]"
+SKILL_PROBE_REPLY = {"probe": "hejo-skill-llm-ok"}
+SKILL_PUBLIC_MARK = re.compile(r"HEJO_PUB_MARK_([0-9a-f]{8,32})")
+SKILL_PRIVATE_MARK = "HEJO_PRIV_MARK_"
+# 계약 6절의 길이와 4.4절의 쉬운 말 기준을 지키는 고정 답.
+SKILL_NOTE = {"title": "시험용 스킬 써 보기", "does": "시험용 글을 짧게 정리해요.", "uses": ["시험이 잘 되는지 볼 때"],
+              "say": "시험 스킬 써 줘", "needs": "따로 준비할 것은 없어요."}
+SKILL_EXPLAIN_DELAY_SECONDS = 0.6
+
+
+def _text_parts(message: dict) -> list[str]:
+    content = message.get("content")
+    if isinstance(content, list):
+        return [str(part.get("text") or "") for part in content if isinstance(part, dict) and part.get("type") == "text"]
+    return [content] if isinstance(content, str) else []
+
+
+def _sha(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _skill_line_seen(content: object, wanted: str) -> bool:
+    """도구 결과의 어느 한 줄이 기대한 줄(해시)과 같은가. 결과가 JSON 글이면 줄바꿈 표기를 풀어서도 본다."""
+    raw = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False)
+    for text in (raw, raw.replace("\\n", "\n")):
+        if any(_sha(line.strip()) == wanted for line in text.split("\n")):
+            return True
+    return False
+
+
+def _skills_plan(body: dict) -> tuple[str, dict, str] | None:
+    """`--skills` 각본. 본문·이름은 기록하지 않고 유무·해시·시험 표식의 번호만 남긴다. 해당 없으면 `None`."""
+    messages = [m for m in body.get("messages") or [] if isinstance(m, dict)]
+    parts = [(m.get("role"), text) for m in messages for text in _text_parts(m)]
+    joined = "\n".join(text for _, text in parts)
+    tools = [item.get("function") or {} for item in body.get("tools") or [] if isinstance(item, dict)]
+    fields = "priv=" + ("yes" if SKILL_PRIVATE_MARK in json.dumps(body, ensure_ascii=False) else "no")
+    fields += f" tools={len(tools)} rf=" + ("yes" if "response_format" in body else "no")
+    if SKILL_PROBE_MARKER in joined and not tools:
+        return "skill_probe", {"text": json.dumps(SKILL_PROBE_REPLY)}, fields
+    marks = sorted(set(SKILL_PUBLIC_MARK.findall(joined)))
+    # 쉬운 설명 요청: 시험이 만든 글의 표식이 있거나, 계약 6절의 다섯 칸을 요구하는 JSON 응답 형식이다.
+    schema = json.dumps(body.get("response_format") or {})
+    wanted = all(f'"{key}"' in schema for key in SKILL_NOTE)
+    if not tools and (marks or SKILL_PRIVATE_MARK in joined or wanted):
+        users = [_sha(text) for role, text in parts if role == "user"][:8]
+        fields += " pub=" + (",".join(marks) or "none") + " parts=" + (",".join(users) or "none")
+        return "skill_explain", {"text": json.dumps(SKILL_NOTE, ensure_ascii=False),
+                                 "delay": SKILL_EXPLAIN_DELAY_SECONDS}, fields
+    last_user = next((m for m in reversed(messages) if m.get("role") == "user"), None)
+    view = SKILL_VIEW_MARKER.search("\n".join(_text_parts(last_user))) if last_user else None
+    if view and tools:
+        name, wanted = view.groups()
+        last = messages[-1]
+        if last.get("role") == "tool":
+            seen = last.get("tool_call_id") == "call_skill_view" and _skill_line_seen(last.get("content"), wanted)
+            return "skill_view_result", {"text": "HEJO_SKILL_VIEW_OK" if seen else "HEJO_SKILL_VIEW_MISSING"}, \
+                fields + " line=" + ("yes" if seen else "no")
+        # 사용자 글에는 시험이 넣은 이름이 있으므로 시스템 글과 도구 설명에서만 찾는다.
+        context = "\n".join(text for role, text in parts if role != "user") + "\n" + json.dumps(tools, ensure_ascii=False)
+        named = re.search(rf"(?<![A-Za-z0-9_-]){re.escape(name)}(?![A-Za-z0-9_-])", context) is not None
+        fields += " named=" + ("yes" if named else "no")
+        if not any(fn.get("name") == "skill_view" for fn in tools):
+            return "skill_view_hidden", {"text": "HEJO_SKILL_VIEW_HIDDEN"}, fields
+        return "skill_view", {"tool": ("skill_view", {"name": name}), "call_id": "call_skill_view"}, fields
+    return None
+
+
 def _plan(body: dict) -> tuple[str, dict]:
     """(각본 이름, 응답 계획). 계획은 `{"text": str}` 또는 `{"tool": (이름, 인자)}`."""
     messages = body.get("messages") or []
@@ -429,8 +502,15 @@ class Handler(BaseHTTPRequestHandler):
         if _learning:
             name, plan, fields = _learning_plan(body, self.headers.get("Authorization", ""))
         else:
-            name, plan = _plan(body)
-            fields = ""
+            skill = _skills_plan(body) if _skills else None
+            if skill:
+                name, plan, fields = skill
+            else:
+                name, plan = _plan(body)
+                # 장터 검사에서는 다른 각본의 요청에도 비공개 표식이 섞였는지만 남긴다.
+                fields = "priv=" + ("yes" if SKILL_PRIVATE_MARK in raw.decode("utf-8", "replace") else "no") if _skills else ""
+        if plan.get("delay"):
+            time.sleep(plan["delay"])
         stream = bool(body.get("stream"))
         line = f"POST {path} scenario={name} stream={stream} messages={len(body.get('messages') or [])}"
         _log(f"{line} {fields}" if fields else line)
@@ -504,17 +584,19 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main() -> int:
-    global _log_path, _agent_tools, _learning
+    global _log_path, _agent_tools, _learning, _skills
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--port", type=int, default=0, help="0이면 임의 포트")
     parser.add_argument("--port-file", required=True, help="실제 포트를 적을 파일")
     parser.add_argument("--log", default=None)
     parser.add_argument("--agent-tools", action="store_true", help="위임·코드 실행 검사 각본 사용")
     parser.add_argument("--learning", action="store_true", help="학습 실측 각본 사용")
+    parser.add_argument("--skills", action="store_true", help="스킬 장터 검사 각본 사용")
     args = parser.parse_args()
     _log_path = args.log
     _agent_tools = args.agent_tools
     _learning = args.learning
+    _skills = args.skills
     server = _Server(("127.0.0.1", args.port), Handler)
     with open(args.port_file, "w", encoding="utf-8") as handle:
         handle.write(str(server.server_address[1]))

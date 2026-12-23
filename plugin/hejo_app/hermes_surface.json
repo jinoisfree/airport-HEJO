@@ -16,6 +16,8 @@
     {"module": "hermes_cli.config", "name": "load_config", "required": true},
     {"module": "hermes_cli.config", "name": "read_user_config_raw", "required": true},
     {"module": "hermes_cli.config", "name": "atomic_config_write", "required": true},
+    {"module": "hermes_cli.config", "name": "validate_env_var_name_for_write", "required": false},
+    {"module": "agent.plugin_llm", "name": "PluginLlm", "required": false},
     {"module": "hermes_cli.version_info", "name": "hermes_user_agent", "required": true},
     {"module": "tools.skills_tool", "name": "find_all_skills", "required": true},
     {"module": "tools.registry", "name": "registry", "required": true},
