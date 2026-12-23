@@ -73,7 +73,7 @@ class Recorder:
         return [p["payload"]["text"] if p["type"] == "message.delta" else p["type"] for p in self.of(stored)]
 
     def recovered(self, stored: str) -> list[dict]:
-        return [p["payload"] for p in self.of(stored) if p["type"] == "_recovered"]
+        return [{k: v for k, v in p["payload"].items() if k != "generation"} for p in self.of(stored) if p["type"] == "_recovered"]
 
     def wait(self, check) -> None:
         with self._changed:

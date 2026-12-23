@@ -542,3 +542,51 @@ async def test_head_is_told_like_any_reply_only_when_something_was_shown(hermes_
         await env.idle()
         assert finished == [row["id"]] and completed == [tid]
         assert follow_rows(env)[0]["head_wake"] is None  # 깨우기 정산(`head_wake`로 찾는다)에 걸리지 않는다
+
+
+@async_test
+async def test_removed_member_and_previous_head_session_do_not_speak(hermes_home, monkeypatch):
+    """새 질문을 받을 수 없는 직원과 세션은 스스로 이어서 답하지도 않는다."""
+    async with make_env(hermes_home) as env:
+        tid, _, sid = await answered(env)
+        head = env.runtime.engine.head
+        with monkeypatch.context() as patch:
+            patch.setattr(head.mem, "protected", lambda key: key.startswith("session."))
+            env.fake.auto_turn(sid, Approval(request_id="a", tool_name="terminal", command="x", offers=("once", "deny")),
+                               Question(request_id="q"), Complete(text="이전 헤드"))
+            await env.idle()  # 아무도 볼 수 없는 요청은 거절해 차례가 끝난다
+        assert [c["choice"] for c in env.fake.calls_of("respond_approval")] == ["deny"]
+        assert [c["answers"] for c in env.fake.calls_of("answer_question")] == [{}]
+        project = env.runtime.store.one("SELECT project_id FROM topics WHERE id = ?", (tid,))["project_id"]
+        env.runtime.store.run("DELETE FROM project_members WHERE project_id = ? AND profile = 'mira'", (project,))
+        env.fake.auto_turn(sid, Complete(text="해제 뒤"))
+        await env.idle()
+        assert [m["text"] for m in await agent_replies(env, tid)] == ["첫 답"] and not follow_rows(env)
+
+
+@async_test
+async def test_payment_request_of_a_follow_up_opens_no_card_consent(hermes_home):
+    async with make_env(hermes_home) as env:
+        tid, _, sid = await answered(env)
+        calls = []
+
+        async def consent(*args):
+            calls.append(args)
+
+        env.runtime.engine.vault_consent = consent
+        env.fake.auto_turn(sid, Approval(request_id="pay", tool_name="browser_vault", command="x", pattern_key="vault-payment",
+                                         offers=("once", "deny")), Complete(text="끝"))
+        pending = await pending_of(env, tid)
+        assert not calls
+        await env.ok(await env.post(f"/pending/{pending['id']}/respond", {"choice": "deny"}))
+        await env.idle()
+
+
+@async_test
+async def test_result_lost_to_an_error_is_logged_without_its_text(hermes_home, caplog):
+    async with make_env(hermes_home) as env:
+        _, _, sid = await answered(env)
+        env.fake.auto_turn(sid, Complete(text="", status="error", error="비밀 오류"))
+        await env.idle()
+        assert not follow_rows(env)
+        assert "보일 내용 없이 오류로" in caplog.text and "비밀" not in caplog.text

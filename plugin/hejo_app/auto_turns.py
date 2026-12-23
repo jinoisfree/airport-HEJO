@@ -18,6 +18,7 @@ from .hermes_gateway import SessionState
 from .runner import AutoTurn, HermesError, SessionRef, TurnEvent
 
 RECOVERY_SECONDS = 300.0  # 끊긴 뒤 이만큼 잇지 못하면 열린 자동 차례를 닫는다(감시의 가장 긴 대기 120초보다 길게)
+REQUESTS = frozenset({"approval.request", "approval.settled", "clarify.request", "clarify.settled"})
 LOST = "Hermes가 스스로 시작한 차례의 끝을 받지 못했습니다."
 
 log = logging.getLogger("hejo_app")
@@ -74,6 +75,7 @@ class Submission:
 @dataclass(eq=False)
 class _Open:
     admission: Any
+    generation: int | None
     translator: FrameTranslator
     buffer: Buffer
 
@@ -146,10 +148,14 @@ class AutoTurns:
             return
         if kind == "_recovered":
             self._cancel_timer(s)
+            alive = payload.get("running")
             if not payload.get("replayed"):  # 놓친 이벤트가 있다: 순서와 누적 토큰을 모른다
                 self._runner._forget_start(stored)  # noqa: SLF001 - 같은 어댑터의 두 부분이다
                 s.last = s.early = None
-            if not payload.get("replayed") or not payload.get("running"):
+                # 아직 같은 차례가 돌고 있으면 전체 답이 든 완료가 온다. 중간 글만 빠진다.
+                generation = s.open.generation if s.open is not None else None
+                alive = alive and generation is not None and generation == payload.get("generation")
+            if not alive:
                 self._close_lost(stored, s)
             return
         tokens = self._runner._settle(stored, params) if kind == "message.complete" else None  # noqa: SLF001
@@ -169,6 +175,11 @@ class AutoTurns:
             s.waiting = [o for o in s.waiting if o.admission is None or o.admission != admission]
             if s.early is not None and s.early[0] == admission:
                 s.early = (admission, None)
+
+    def unheard_request(self, profile: str, stored: str, params: dict[str, Any]) -> bool:
+        """허락·질문인데 넘긴 자동 차례의 것이 아닌가. 연결 스레드에서 `on_event` 뒤에 부른다."""
+        turn = self._session(profile, stored).open
+        return params.get("type") in REQUESTS and (turn is None or foreign(turn.admission, params))
 
     def _started(self, profile: str, stored: str, s: _Session, params: dict[str, Any], payload: dict[str, Any]) -> None:
         admission, generation = params.get("admission_id"), params.get("execution_generation")
@@ -191,7 +202,7 @@ class AutoTurns:
         if listener is None:
             return
         translator = FrameTranslator(answered=lambda prompt_id: self._runner._was_answered(profile, stored, prompt_id))  # noqa: SLF001
-        turn = _Open(admission, translator, Buffer())
+        turn = _Open(admission, generation, translator, Buffer())
         try:
             listener(AutoTurn(SessionRef(profile, stored), kind, None if s.early else s.last, turn.buffer.events()))
         except Exception as exc:  # noqa: BLE001 - 받는 쪽의 결함이 연결과 다른 턴을 막지 않게 한다

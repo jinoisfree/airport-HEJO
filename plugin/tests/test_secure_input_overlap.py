@@ -359,6 +359,20 @@ def test_receipt_for_a_passed_admission_closes(past):
     assert len(direct(past + own(*probed()), len(past)).calls) == 1
 
 
+def test_turn_finished_before_its_receipt_opens_nothing_afterwards():
+    """탭 확인까지 마친 내 차례가 영수증보다 먼저 끝났으면, 뒤늦은 도구가 그 근거를 쓰지 못한다."""
+    rows = own(*probed()) + [frame("message.complete", {"status": "complete", "text": "끝"}, "receipt", OWN)]
+    late = [frame("tool.start", dict(tool, tool_id="late"), "receipt", OWN) for tool in (TOOL, SCREEN, BROWSE)]
+    for tool in late:
+        for cut in (len(rows), len(rows) + 1):
+            assert not direct(rows + [tool], cut).calls
+    # 탭 확인만 하고 끝난 차례도 같다.
+    done = own(*probed())[:-1] + rows[-1:]
+    for tool in late:
+        for cut in (len(done), len(done) + 1):
+            assert not direct(done + [tool], cut).calls
+
+
 @SCENES
 def test_disconnect_while_waiting_closes(scene):
     rows = FOREIGN[scene] + own(*probed())

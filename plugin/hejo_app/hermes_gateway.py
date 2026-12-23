@@ -466,7 +466,8 @@ class Connection:
         state.needs_snapshot = False
         if state.lost:
             state.lost = False
-            self._tell(state, {"type": "_recovered", "payload": {"running": bool(snapshot.get("running")), "replayed": not needed}})
+            self._tell(state, {"type": "_recovered", "payload": {
+                "running": bool(snapshot.get("running")), "replayed": not needed, "generation": state.generation}})
         return snapshot, needed
 
     async def _read(self) -> None:

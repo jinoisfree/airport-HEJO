@@ -297,6 +297,20 @@ async def test_recovery_closes_a_turn_that_cannot_continue(running, replayed, cl
     assert events[-1]["status"] == ("error" if closed else "complete")
 
 
+@pytest.mark.parametrize("generation,status", [(1, "complete"), (2, "error"), (None, "error")])
+@async_test
+async def test_turn_still_running_after_a_gap_keeps_its_full_answer(generation, status):
+    """재생이 잘려도 같은 차례가 돌고 있으면 닫지 않는다. 곧 올 완료에 전체 답이 있다."""
+    d = Direct()
+    d.runner._token_starts["s"] = 5  # noqa: SLF001
+    d.start("a1")
+    d.signal("_disconnected")
+    d.signal("_recovered", running=True, replayed=False, generation=generation)
+    d.emit("message.complete", "a1", text="전체 답", status="complete", usage={"total": 40})
+    done = (await read(d.turns[0]))[-1]
+    assert (done["status"], done["text"], done["tokens"]) == (status, "전체 답" if status == "complete" else "", None)
+
+
 @async_test
 async def test_turn_does_not_stay_open_when_the_connection_never_returns(monkeypatch):
     monkeypatch.setattr(auto_turns, "RECOVERY_SECONDS", 0)

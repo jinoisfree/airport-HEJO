@@ -301,10 +301,11 @@ class GatewayRunner:
             tokens = self._settle(stored, params) if params.get("type") == "message.complete" else None
             if secure_turn is not None:
                 params = secure_turn.observe(params)
-            loop.call_soon_threadsafe(queue.put_nowait, (params, tokens))
+            loop.call_soon_threadsafe(queue.put_nowait, (params, tokens, self._turns.unheard_request(profile, stored, params)))
 
         text = f"{request.context_block}\n\n{request.text}" if request.context_block else request.text
-        translator = FrameTranslator(answered=lambda prompt_id: self._was_answered(profile, stored, prompt_id))
+        translator, others = (FrameTranslator(answered=lambda prompt_id: self._was_answered(profile, stored, prompt_id))
+                              for _ in range(2))  # 이 턴의 것과 앞에서 도는 다른 접수의 것
         submitted = False  # 접수됐을 수 있는 턴이 있다(끝값을 못 받으면 시작값을 '모름'으로 되돌린다)
         measured = False
         token = None
@@ -351,8 +352,9 @@ class GatewayRunner:
             # 영수증을 받은 뒤에 꺼내므로 그보다 먼저 온 이벤트도 여기서 가려진다.
             admission = receipt.get("admission_id") if isinstance(receipt, dict) else None
             own_generation = None
+            passed = False  # 시작을 못 봤는데 대기열에도 없다: 지금 돌거나 이미 끝났다
             while True:
-                params, tokens = await queue.get()
+                params, tokens, unheard = await queue.get()
                 if params is replay_end:
                     if completion.observed:
                         measured = True
@@ -360,15 +362,21 @@ class GatewayRunner:
                         return
                     continue
                 if foreign(admission, params):  # 같은 세션의 다른 접수(자동 차례, 취소된 알림 등): 이 턴의 것이 아니다
+                    asked = [event for event in self._translate(others, params)
+                             if event["type"] in ("approval", "question", "request_cancelled")]
+                    if unheard:  # 화면에 보이지 않는 차례의 허락·질문: 여기서 보이지 않으면 뒤의 이 턴까지 멈춘다
+                        self._remember_prompt(profile, stored, params)
+                        for event in asked:
+                            yield event
                     generation = params.get("execution_generation")
-                    if own_generation is None or type(generation) is not int or generation <= own_generation:
+                    if type(generation) is not int or not (passed if own_generation is None else generation > own_generation):
                         continue
                     # 차례는 하나씩 돈다. 이 턴보다 뒤 차례가 돌고 있으면 이 턴의 완료를 놓친 것이다(재생할 수 없는 끊김).
                     measured = True
                     yield lost({"type": "completed", "status": "error", "text": "", "usage": None,
                                 "error": "다시 붙은 뒤 턴의 끝을 찾지 못했습니다."})
                     return
-                if params.get("type") == "message.start" and type(params.get("execution_generation")) is int:
+                if type(params.get("execution_generation")) is int and params.get("admission_id") == admission:
                     own_generation = params["execution_generation"]
                 if disconnected.is_set():
                     turn = None
@@ -412,7 +420,9 @@ class GatewayRunner:
                         done = {"type": "completed", "status": "error", "text": "", "usage": None,
                                 "error": "Hermes 게이트웨이 연결이 끊겨 턴을 끝까지 받지 못했습니다."}
                     else:
-                        done = await self._recover(profile, stored, state, sink, reconnects)
+                        snapshot = await self._recover(profile, stored, state, sink, reconnects)
+                        done = self._ended(snapshot, own_generation)
+                        passed = passed or (admission is not None and self._left_queue(snapshot, admission))
                     if done is not None:
                         # 스냅숏의 마지막 답은 이전 턴일 수 있다. 빈 본문도 엔진이 중간 답으로 채운다.
                         # 실제 완료 이벤트를 재생한 경우에는 아래의 일반 이벤트 경로를 따른다.
@@ -421,7 +431,7 @@ class GatewayRunner:
                         return
                     if getattr(state, "replay_idle", False):
                         # sink가 등록한 재생·따라잡기 이벤트보다 뒤에서 확인한다.
-                        loop.call_soon(queue.put_nowait, (replay_end, None))
+                        loop.call_soon(queue.put_nowait, (replay_end, None, False))
                     continue
                 verified = completion.observe(params)
                 if disconnected.is_set() or not verified:
@@ -476,18 +486,31 @@ class GatewayRunner:
             if not warned:
                 log.warning("Hermes 세션의 도구 진행 모드를 둘 수 없습니다(%s). 활동 이벤트가 오지 않을 수 있습니다.", type(exc).__name__)
 
-    async def _recover(self, profile: str, stored: str, state: SessionState, sink: Any, attempt: int) -> TurnEvent | None:
-        """다시 붙는다(놓친 이벤트는 연결 계층이 `sink`로 차례대로 넘긴다). 스냅숏만 받을 수 있고 턴이 이미 끝났으면 그 끝을 돌려준다.
+    async def _recover(self, profile: str, stored: str, state: SessionState, sink: Any, attempt: int) -> dict[str, Any] | None:
+        """다시 붙는다(놓친 이벤트는 연결 계층이 `sink`로 차례대로 넘긴다). 스냅숏만 받을 수 있으면 그 스냅숏을 돌려준다.
         다시 붙지 못하면 끊김 표시를 다시 넣어 다음 시도로 넘긴다(시도 수는 `run_turn`이 센다)."""
         await asyncio.sleep(RECONNECT_BACKOFF_SECONDS[min(attempt - 1, len(RECONNECT_BACKOFF_SECONDS) - 1)])
         try:
-            snapshot = await self.pool.wait(self.pool.recover(profile, stored, state))
+            return await self.pool.wait(self.pool.recover(profile, stored, state))
         except HermesUnavailable:
             sink({"type": "_disconnected"})
             return None
+
+    @staticmethod
+    def _left_queue(snapshot: dict[str, Any] | None, admission: str) -> bool:
+        """스냅숏의 대기열에 이 접수가 없는가. 목록이 없으면 모른다."""
+        pending = snapshot.get("pending") if snapshot is not None else None
+        return isinstance(pending, list) and all(not isinstance(row, dict) or row.get("admission_id") != admission for row in pending)
+
+    @staticmethod
+    def _ended(snapshot: dict[str, Any] | None, own_generation: int | None) -> TurnEvent | None:
+        """스냅숏으로 본 턴의 끝. 아직 돌고 있거나 이벤트로 이어 받았으면 `None`."""
         if snapshot is None or snapshot.get("running"):
             return None
         last = next((m for m in reversed(snapshot.get("messages") or []) if isinstance(m, dict) and m.get("role") == "assistant"), None)
+        latest = snapshot.get("execution_generation")
+        if own_generation is not None and type(latest) is int and latest > own_generation:
+            last = None  # 이 턴 뒤에 다른 차례가 돌았다: 마지막 답은 그 차례의 것이다
         if last is None:
             return {"type": "completed", "status": "error", "text": "", "error": "다시 붙은 뒤 턴의 끝을 찾지 못했습니다.", "usage": None}
         content = last.get("content") if isinstance(last.get("content"), str) else ""

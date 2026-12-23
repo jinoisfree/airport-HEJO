@@ -353,7 +353,8 @@ class FakeGateway:
                    for pid, m in session.prompt_meta.items() if not session.prompts[pid].done()]
         return {"session_id": session.id, "stored_session_id": session.id, "message_count": len(session.messages), "messages": list(session.messages),
                 "running": session.running, "authority_epoch": 1, "replay_epoch": session.epoch, "last_sequence": session.seq,
-                "subscription_id": uuid.uuid4().hex, "revision": session.revision, "execution_generation": session.generation, "pending": [],
+                "subscription_id": uuid.uuid4().hex, "revision": session.revision, "execution_generation": session.generation,
+                "pending": [{"admission_id": item[0], "status": "queued"} for item in session.queue],
                 "prompts": prompts, "info": {"desktop_protocol": GATEWAY_PROTOCOL, "version": "1.0.2", "cwd": session.cwd,
                                              "usage": {"total": session.usage_total, "context_used": 1000, "context_max": 128000}}}
 

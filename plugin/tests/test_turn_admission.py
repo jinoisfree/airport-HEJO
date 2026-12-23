@@ -7,7 +7,7 @@ import threading
 
 import pytest
 
-from fake_gateway import Complete, Delta, Hold
+from fake_gateway import Approve, Complete, Delta, Hold
 from harness import async_test
 from hejo_app.adapter import GatewayRunner
 from hejo_app.gateway_frames import FrameTranslator
@@ -126,7 +126,7 @@ class EarlyPool:
 
 
 @pytest.mark.parametrize("receipt,foreign,texts", [
-    ("mine", "other", ["내 답"]),       # 둘 다 있고 다르다: 버린다
+    ("mine", "other", ["내 답"]),       # 둘 다 있고 다르다: 글과 완료를 버린다
     ("mine", None, ["남의 답"]),        # 이벤트에 번호가 없다: 기존 동작
     (None, "other", ["남의 답"]),       # 영수증에 번호가 없다: 기존 동작
 ])
@@ -139,9 +139,8 @@ async def test_events_that_arrive_before_the_receipt_are_judged_after_it(receipt
     async with asyncio.timeout(5):
         events = await collect(runner, SessionRef("mira", "s"), "dlv")
     assert [e["text"] for e in events if e["type"] == "completed"] == texts
-    dropped = texts == ["내 답"]
-    assert any(e["type"] == "approval" for e in events) is not dropped
-    assert bool(runner._prompts) is not dropped  # noqa: SLF001 - 버린 이벤트의 허락은 기억하지 않는다
+    # 자동 차례로 넘어가지 않은 차례의 허락은 어디에도 보이지 않으므로, 버리면 뒤의 이 턴까지 멈춘다.
+    assert [e["request_id"] for e in events if e["type"] == "approval"] == ["p"] and runner._prompts  # noqa: SLF001
 
 
 @async_test
@@ -175,3 +174,109 @@ async def test_turn_whose_completion_is_unreplayable_ends_when_a_later_turn_runs
         events = await turn
     assert events[-1]["type"] == "completed" and events[-1]["status"] == "error" and events[-1]["tokens"] is None
     assert "알림 답" not in str(events)
+
+
+@pytest.mark.parametrize("kind", [None, "internal_notification", "process_complete"])
+@async_test
+async def test_request_of_the_turn_ahead_is_shown_exactly_once(fake_gateway, gateway_pool, kind):
+    """보이지 않는 차례의 허락은 뒤에서 기다리는 턴이 보여 준다. 자동 차례로 넘어간 허락은 그쪽에서만 보인다."""
+    runner = GatewayRunner(gateway_pool)
+    ref = await open_ref(runner)
+    loop, shown, readers = asyncio.get_running_loop(), [], []
+
+    async def read(where, events):
+        async for event in events:
+            if event["type"] == "approval":
+                shown.append((where, event["tool_name"], event["command"]))
+                await asyncio.to_thread(runner.respond_approval, ref, event["request_id"], "once")
+            elif event["type"] == "completed":
+                return event["text"]
+
+    runner.auto_turn_listener = lambda turn: readers.append(asyncio.run_coroutine_threadsafe(read("auto", turn.events), loop))
+    fake_gateway.script("mira", Complete("답 1"))
+    fake_gateway.script("mira", Complete("답 2"))
+    gate = threading.Event()
+    async with asyncio.timeout(5):
+        await collect(runner, ref, "dlv_1")
+        await asyncio.to_thread(fake_gateway.auto_turn, ref.hermes_session_id, Hold(gate), Approve("rm -rf ./x"), Complete("알림 답"), kind=kind)
+        mine = asyncio.create_task(read("mine", runner.run_turn(TurnRequest(ref, "dlv_2", "일"))))
+        while len(fake_gateway.calls_of("prompt.submit")) < 2:
+            await asyncio.sleep(0.005)
+        gate.set()
+        assert await mine == "답 2"
+        assert [await asyncio.wrap_future(r) for r in readers] == (["알림 답"] if kind == "process_complete" else [])
+    assert [(where, command) for where, _, command in shown] == [("auto" if kind == "process_complete" else "mine", "rm -rf ./x")]
+
+
+async def cut_off(fake_gateway, gateway_pool, turn, session, during, after=()):
+    """연결을 끊은 사이 `during()`을 하고, 재생할 수 없게 다시 붙은 뒤 `after`의 문을 차례로 연다."""
+    attach, original = threading.Event(), gateway_pool._attach  # noqa: SLF001 - 다시 붙는 때를 시험이 정한다
+
+    def held(profile):
+        attach.wait(5)
+        return original(profile)
+
+    gateway_pool._attach = held  # noqa: SLF001
+    before = len(fake_gateway.calls_of("session.resume"))
+    await asyncio.to_thread(fake_gateway.drop_all)
+    await during()
+    session.epoch, session.ring = "restarted", []
+    attach.set()
+    while len(fake_gateway.calls_of("session.resume")) == before:
+        await asyncio.sleep(0.005)
+    await asyncio.sleep(0.05)
+    for gate in after:
+        gate.set()
+    return await turn
+
+
+@pytest.mark.parametrize("mine_ran", [True, False])
+@async_test
+async def test_turn_missed_from_start_to_end_does_not_wait_forever(fake_gateway, gateway_pool, mine_ran):
+    """시작까지 놓친 턴은 스냅숏의 대기열로 가린다. 아직 줄에 있으면 자기 답을 받는다."""
+    runner = GatewayRunner(gateway_pool)
+    ref = await open_ref(runner)
+    first, second = threading.Event(), threading.Event()
+    session = fake_gateway.sessions[ref.hermes_session_id]
+    fake_gateway.script("mira", Complete("내 답"))
+    await asyncio.to_thread(fake_gateway.auto_turn, session.id, Hold(first), Complete("알림 A"))
+    turn = asyncio.create_task(collect(runner, ref, "dlv_1"))
+
+    async def during():
+        if not mine_ran:
+            return
+        await asyncio.to_thread(fake_gateway.auto_turn, session.id, Hold(second), Complete("알림 B"))
+        first.set()
+        while not (session.running and not session.queue):
+            await asyncio.sleep(0.005)
+
+    async with asyncio.timeout(10):
+        while not (session.running and session.queue):
+            await asyncio.sleep(0.005)
+        await asyncio.sleep(0.05)
+        events = await cut_off(fake_gateway, gateway_pool, turn, session, during, [first, second])
+    assert (events[-1]["status"], events[-1]["text"]) == (("error", "") if mine_ran else ("complete", "내 답"))
+    assert "알림" not in str(events)
+
+
+@pytest.mark.parametrize("later", [True, False])
+@async_test
+async def test_snapshot_answer_of_a_later_turn_is_not_mine(fake_gateway, gateway_pool, later):
+    runner = GatewayRunner(gateway_pool)
+    ref = await open_ref(runner)
+    mine, seen = threading.Event(), asyncio.Event()
+    session = fake_gateway.sessions[ref.hermes_session_id]
+    fake_gateway.script("mira", Delta("하나"), Hold(mine), Complete("내 답"))
+    turn = asyncio.create_task(collect(runner, ref, "dlv_1", seen))
+
+    async def during():
+        if later:
+            await asyncio.to_thread(fake_gateway.auto_turn, session.id, Complete("알림 답"))
+        mine.set()
+        while session.pumping:
+            await asyncio.sleep(0.005)
+
+    async with asyncio.timeout(10):
+        await seen.wait()
+        events = await cut_off(fake_gateway, gateway_pool, turn, session, during)
+    assert (events[-1]["status"], events[-1]["text"]) == (("error", "") if later else ("complete", "내 답"))

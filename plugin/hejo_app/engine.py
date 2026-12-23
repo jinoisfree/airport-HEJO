@@ -521,10 +521,20 @@ class Engine:
             await self._closing(d["id"], self._follow(d, turn))
             return
         try:  # 붙일 곳이 없는 차례: 어댑터 쪽에 쌓이지 않게 끝까지 읽고 버린다
-            async for _ in turn.events:
-                pass
+            async for ev in turn.events:
+                await self._decline(turn.session, ev)
         except Exception as exc:  # noqa: BLE001
             log.warning("버리는 자동 차례를 끝까지 읽지 못했습니다: %s", type(exc).__name__)
+
+    async def _decline(self, session: SessionRef, ev: dict[str, Any]) -> None:
+        """아무에게도 보이지 않는 허락·질문은 거절하고 건너뛴다. 두면 그 세션의 다음 질문까지 막힌다."""
+        try:
+            if ev.get("type") == "approval":
+                await self._call(self.runner.respond_approval, session, ev["request_id"], "deny")
+            elif ev.get("type") == "question":
+                await self._call(self.runner.answer_question, session, ev["request_id"], {})
+        except HermesError as exc:
+            log.warning("버리는 자동 차례의 요청에 답하지 못했습니다: %s", type(exc).__name__)
 
     def _open_follow_up(self, turn: AutoTurn) -> Any | None:
         """자동 차례의 전달 행(`running`, 답 없음). 첫 글보다 먼저 온 도구 호출도 이 차례의 것으로 판정되도록 받자마자 만든다."""
@@ -532,12 +542,15 @@ class Engine:
                                   (turn.session.profile, turn.session.hermes_session_id))
         if len(sessions) != 1 or format_guide._customer_topic(self.store, sessions[0]["topic_id"]):
             return None
+        if (self.head is not None and self.head.mem.protected("session." + sessions[0]["id"])
+                and self.head.scope.head() != turn.session.profile):
+            return None  # 새 질문도 거절하는 이전 헤드의 세션이다(`_execute`)
         ordinary = "SELECT * FROM deliveries WHERE topic_session = ? AND steer_of IS NULL AND follow_up_of IS NULL"
         base = self.store.one(ordinary + " AND id = ?", (sessions[0]["id"], turn.after)) if turn.after else None
         if base is None:  # 모르면 끝난 마지막 일반 전달. 뒤에서 기다리는 내 질문은 고르지 않는다
             base = self.store.one(ordinary + " AND state IN ('done','failed') ORDER BY finished_ord DESC, seq DESC LIMIT 1",
                                   (sessions[0]["id"],))
-        if base is None:
+        if base is None or turn.session.profile not in routing.project_members(self.store, base["project_id"]):
             return None
         delivery_id, now = new_id("delivery"), self.store.now_ts()
         self.store.run(
@@ -602,9 +615,11 @@ class Engine:
                     shown = "".join(st.chunks) if st is not None else ""
                     text = follow_up.final_text(str(ev.get("text") or ""), shown, hold.finish(),
                                                 complete=ev.get("status") == "complete")
-                    if st is None and follow_up.is_blank(text):
+                    if st is None and follow_up.is_blank(text) and not self._delegated(d["id"]):
                         usage = ev.get("usage") or {}
                         self._store_usage(d["topic_session"], usage.get("used"), usage.get("limit"))
+                        if ev.get("status") == "error":
+                            log.warning("후속 차례가 보일 내용 없이 오류로 끝났습니다(프로필 %s).", d["recipient_profile"])
                         self._drop_follow_up(d)
                         return
                     bubble()
@@ -619,6 +634,10 @@ class Engine:
                 if locked:
                     lock.release()
         raise HermesError("Hermes 스트림이 완료 이벤트 없이 끝났습니다.")
+
+    def _delegated(self, delivery_id: str) -> bool:
+        """이 전달에서 헤드가 일을 넘겼는가. 넘긴 표시는 답에 붙으므로, 말없이 끝난 후속 차례라도 답을 남긴다."""
+        return self.head is not None and bool(self.head.mem.delegations_linked(delivery_id))
 
     def _drop_follow_up(self, d: Any) -> None:
         """보일 내용 없이 끝난 후속 전달의 행을 지우고, 그 사이 알린 상태를 되돌린다. 메시지 이벤트는 내지 않는다."""
@@ -859,7 +878,7 @@ class Engine:
         self.announcer.agent(d["project_id"], profile, topic_id)
         self.announcer.topic(topic_id)
         consent = getattr(self, "vault_consent", None)
-        if payment and consent is not None:
+        if payment and consent is not None and not d["follow_up_of"]:  # 후속 차례는 금고를 쓸 수 없다(6절 **후속 답**)
             # 헤드 대화창의 카드 입력 허용 카드. 실패해도 직원 화면의 거절은 그대로 쓸 수 있다.
             try:
                 await consent(pending_id, ref, request_id, topic_id, d["id"], ev.get("command"))
@@ -1044,8 +1063,11 @@ class Engine:
         if d is None or d["state"] in ("done", "failed"):
             return
         if d["follow_up_of"] and d["reply_message_id"] is None:  # 보일 내용이 없던 후속 전달: 어떻게 끝나든 행을 지운다
-            self._drop_follow_up(d)
-            return
+            if not self._delegated(delivery_id):
+                self._drop_follow_up(d)
+                return
+            self._open_reply(d)
+            d = self.store.one("SELECT * FROM deliveries WHERE id = ?", (delivery_id,))
         paid = getattr(self, "vault_payment_finished", None)
         if paid is not None and not d["steer_of"]:
             # 카드 입력을 허용한 직원 전달이 끝났다: 결제 후 화면을 한 번 찍어 위임 보고에 붙인다.

@@ -21,6 +21,7 @@ from hejo_app.constants import HEAD_DELEGATE_MAX_ROUNDS
 from hejo_app.errors import ApiError
 from hejo_app.head.tool import WAKE_TURN
 from hejo_app.studio import StudioService
+from stage6_util import agent_replies
 from test_vault_requests import env, staff  # noqa: F401 - 고정 장치
 from test_vault_resume import _accept, _decide, _pending
 
@@ -377,3 +378,23 @@ async def test_rounds_continue_in_the_follow_up_of_a_report_turn(tmp_path):
         assert delegations(env)[-1]["round"] == 1  # 내 질문은 처음부터 센다
         gate.open()
         await env.idle()
+
+
+@async_test
+async def test_silent_follow_up_that_delegated_leaves_the_link(tmp_path):
+    """말없이 끝나도 일을 넘겼으면 넘긴 표시가 붙을 답이 남는다."""
+    async with make_env(tmp_path) as env:
+        project, topic = await stage(env)
+        env.fake.script(HEAD, Complete(text="네"))
+        await send(env, topic, "일 시작", [HEAD])
+        await env.idle()
+        rows = lambda: env.runtime.store.all("SELECT * FROM deliveries WHERE follow_up_of IS NOT NULL")  # noqa: E731
+        session, gate = turns(env, HEAD)[-1]["session"], Gate()
+        env.fake.auto_turn(session, Wait(gate), Complete(text="NO_REPLY"))
+        await wait_for(lambda: rows())
+        assert tool(session, action="connect", profile="atlas", project_id=project, title="넘긴 일")["ok"]
+        gate.open()
+        await env.idle()
+        row = rows()[0]
+        reply = next(m for m in await agent_replies(env, topic) if m["delivery_id"] == row["id"])
+        assert row["state"] == "done" and reply["text"] == "" and len(reply["delegations"]) == 1
