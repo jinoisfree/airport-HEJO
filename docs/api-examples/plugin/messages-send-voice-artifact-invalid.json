@@ -1,0 +1,35 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/topics/topic_example_voice/messages",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "text": "이 부분을 더 짧게 써줘",
+      "to": [
+        "default"
+      ],
+      "voice": {
+        "route": "fast"
+      },
+      "artifact_context": {
+        "mode": "revise",
+        "artifact_id": "art_example_v1",
+        "version": 1
+      }
+    }
+  },
+  "status": 400,
+  "response": {
+    "error": {
+      "code": "invalid_request",
+      "message": "artifact_context는 voice와 함께 쓸 수 없습니다.",
+      "details": {
+        "field": "voice"
+      }
+    }
+  }
+}

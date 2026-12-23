@@ -562,7 +562,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `/topics/{topic_id}/archive` | POST | 주제 보관(멱등, 진행 중이면 409) | `plugin/topics-archive-ok.json` | `plugin/topics-archive-busy.json` |
 | `/topics/{topic_id}/unarchive` | POST | 주제 보관 해제(멱등, `topic.updated` `reason: "unarchived"`) → Topic | `plugin/topics-unarchive-ok.json` | `plugin/topics-unarchive-not-found.json` |
 | `/topics/{topic_id}/messages` | GET | 주제별 메시지 페이지(최신 쪽이 처음, before로 과거. 고객 카드 메시지·헤드가 연결한 글의 `route` 포함) | `plugin/messages-list-ok.json`, `plugin/messages-list-card.json`, `plugin/messages-list-card-unreadable.json`, `plugin/messages-list-route.json`, `plugin/messages-list-delegation.json`, `plugin/messages-list-search.json`, `plugin/messages-list-artifacts.json` | `plugin/messages-list-cursor-expired.json` |
-| `/topics/{topic_id}/messages` | POST | 메시지 전송 `{text, to?, client_message_id?, attachments?, mode?, finance_context?, voice?, artifact_context?}` → 사용자 메시지 + deliveries[] | `plugin/messages-send-daily.json`, `plugin/messages-send-ok.json`, `plugin/messages-send-last-responder.json`, `plugin/messages-send-with-attachments.json`, `plugin/messages-send-steer.json`, `plugin/messages-send-replay.json`, `plugin/messages-send-customer-button.json`, `plugin/messages-send-finance-context.json`, `plugin/messages-send-voice.json`, `plugin/messages-send-artifact-revise.json` | `plugin/messages-send-artifact-unavailable.json`, `plugin/messages-send-no-recipient.json`, `plugin/messages-send-not-a-member.json`, `plugin/messages-send-topic-archived.json`, `plugin/messages-send-invalid.json`, `plugin/messages-send-finance-context-invalid.json`, `plugin/messages-send-voice-invalid.json`, `plugin/messages-send-invalid-mode.json`, `plugin/messages-send-attachment-not-found.json`, `plugin/messages-send-too-many-attachments.json` |
+| `/topics/{topic_id}/messages` | POST | 메시지 전송 `{text, to?, client_message_id?, attachments?, mode?, finance_context?, voice?, artifact_context?}` → 사용자 메시지 + deliveries[] | `plugin/messages-send-daily.json`, `plugin/messages-send-ok.json`, `plugin/messages-send-last-responder.json`, `plugin/messages-send-with-attachments.json`, `plugin/messages-send-steer.json`, `plugin/messages-send-replay.json`, `plugin/messages-send-customer-button.json`, `plugin/messages-send-finance-context.json`, `plugin/messages-send-voice.json`, `plugin/messages-send-artifact-revise.json` | `plugin/messages-send-artifact-unavailable.json`, `plugin/messages-send-no-recipient.json`, `plugin/messages-send-not-a-member.json`, `plugin/messages-send-topic-archived.json`, `plugin/messages-send-invalid.json`, `plugin/messages-send-finance-context-invalid.json`, `plugin/messages-send-voice-invalid.json`, `plugin/messages-send-voice-artifact-invalid.json`, `plugin/messages-send-invalid-mode.json`, `plugin/messages-send-attachment-not-found.json`, `plugin/messages-send-too-many-attachments.json` |
 | `/topics/{topic_id}/attachments` | POST | 첨부 올리기 `{name, mime, data_base64}` → Attachment | `plugin/attachments-upload-ok.json` | `plugin/attachments-upload-too-large.json`, `plugin/attachments-upload-invalid.json` |
 | `/topics/{topic_id}/attachments/{attachment_id}` | GET | 보낸 사진 읽기(읽기 전용) → `{id, name, mime, size, data_base64}` | `plugin/attachments-get-image-ok.json` | `plugin/attachments-get-not-found.json`, `plugin/attachments-get-not-image.json` |
 | `/topics/{topic_id}/interrupt` | POST | 진행 중인 전달 중단 `{profiles?}` → `{interrupted: [delivery_id]}` | `plugin/interrupt-ok.json`, `plugin/interrupt-none.json` | `plugin/interrupt-topic-not-found.json` |
@@ -707,7 +707,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 
 **대신 쓴 글 표시 `route.authored` (V7.7)** — `route`의 선택 키 `authored?: "head"`. 헤드가 `connect`의 `instruction`으로 본문을 쓴 글에만 있고 값은 `"head"` 하나다. 원문 그대로 연결한 글에는 키가 없다. 클라이언트는 키가 없거나 모르는 값이면 원문 그대로 연결한 글로 본다.
 
-**음성 표시 `voice`** — 헤드 음성대화로 보낸 사용자 글과 그 글의 직원 답에만 있는 선택 필드 `voice?: {route: "fast" | "deep"}`다. `fast`는 가벼운 음성 모델, `deep`은 사용자가 요청한 고급 답(헤드의 원래 모델)이다. 그 밖의 메시지에는 키가 없다(`null`로 보내지 않는다). `Message`를 싣는 모든 응답·이벤트에서 같은 모양이다. 통화 맥락 `context`는 어떤 응답·이벤트에도 싣지 않는다. 클라이언트는 모르는 `route`를 `fast`로 본다.
+**음성 표시 `voice`** — 헤드 음성대화로 보낸 사용자 글과 그 글의 직원 답에만 있는 선택 필드 `voice?: {route: "fast" | "deep"}`다. `fast`는 가벼운 음성 모델, `deep`은 사용자가 요청한 고급 답(헤드의 원래 모델)이다. 음성 글에 이어진 후속 답(6절 **후속 답**)과 그 밖의 메시지에는 키가 없다(`null`로 보내지 않는다). `Message`를 싣는 모든 응답·이벤트에서 같은 모양이다. 통화 맥락 `context`는 어떤 응답·이벤트에도 싣지 않는다. 클라이언트는 모르는 `route`를 `fast`로 본다.
 
 **HeadVoice**
 `profile str`(지금의 헤드), `ready bool`(`auth`가 `subscription`이면 `true`. `false`면 통화를 열지 않는다), `auth str`(그 프로필의 지금 음성 계정 방식 `auto`·`subscription`·`api_key`·`nous`. 없거나 모르는 값은 Hermes처럼 `auto`), `model {provider, id} | null`(빠른 답의 모델. 정하지 않았으면 `null`이고 헤드의 원래 모델이 답한다), `voice str`(`HEAD_VOICES` 중 하나, 기본 음성이면 `""`. 목록 밖의 값도 `""`), `voices str[]`(`HEAD_VOICES`), `instructions str`(말투), `restorable bool`(되돌릴 이전 값이 남아 있으면 `true`).
@@ -736,7 +736,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 
 **ArtifactDetail** `artifact Artifact`, `versions ArtifactVersion[]`(최신이 앞), `latest ArtifactContent`, `revise_block str | null`(직원에게 고치기를 부탁할 수 없는 까닭: `trashed`·`topic_deleted`·`topic_archived`·`not_member`, 앞의 것이 우선. 부탁할 수 있으면 `null`), `working ArtifactRequest | null`(지금 고치는 중인 요청).
 
-**ArtifactRequest** `message_id str`, `topic_id str`, `project_id str`, `project_name str`, `flight_code str`, `profile str`, `delivery_id str`(판정에 쓴 마지막 전달), `mode str`(`create`·`revise`), `artifact_id str | null`, `title str`(고치기는 아티팩트 제목, 만들기는 사용자 글의 앞 60자), `state str`(`working`·`failed`·`empty`), `error {code, message} | null`, `created_at ts`.
+**ArtifactRequest** `message_id str`, `topic_id str`, `project_id str`, `project_name str`, `flight_code str`, `profile str`, `delivery_id str`(다시 시도할 전달. 후속 전달을 뺀 마지막 전달이다, 6절 **요청 상태**), `mode str`(`create`·`revise`), `artifact_id str | null`, `title str`(고치기는 아티팩트 제목, 만들기는 사용자 글의 앞 60자), `state str`(`working`·`failed`·`empty`), `error {code, message} | null`, `created_at ts`.
 
 **ArtifactCollection** `id str`(`acol_…`), `name str`, `count int`(지우지 않은 것의 수), `created_at ts`.
 
@@ -1029,7 +1029,7 @@ image(job_id, image_id, 선택 tab)는 읽기 전용이며 revision을 바꾸지
 - `GET /topics/{topic_id}/messages?limit&before&after` → Page(`Message[]`).
 - `POST /topics/{topic_id}/messages` `{text, to?: [profile], client_message_id?: str, attachments?: [attachment_id], mode?: "queue"|"steer", finance_context?: FinanceContext, voice?: {route: "fast"|"deep", context?: str}, artifact_context?: ArtifactContext}` → `201 {message: Message, deliveries: Delivery[], recipient_rule}`. `recipient_rule`은 `mention`·`last_responder`·`lead`(전달 재시도 응답에서만 `retry`). 받는 직원 결정과 실패 규칙은 9.1절. `to`가 **멘션의 유일한 출처**다(앱이 `@이름` 입력을 `to`로 바꿔 보낸다. 본문 `text`의 `@이름` 문자는 파싱하지 않고 그대로 저장한다). 응답 시점의 `deliveries[].state`는 `queued`이고, 이어서 `message.created` 등 이벤트(11절)로 진행이 온다. 한 요청은 사용자 메시지 한 줄과 수신자마다 전달 한 줄을 **한 번의 저장 트랜잭션**으로 만든다.
 - **금융 화면 맥락 `finance_context` (V7.4).** 메시지 전송과 주제 시작의 선택 필드다. `FinanceContext` = `{month: str(YYYY-MM), page: str, focus?: {kind: str, id: str}}`. `page`는 금융 창의 탭 `home`·`ledger`·`assets`·`goals`·`inbox`·`accounts`·`connections`·`changes` 중 하나, `focus.kind`는 `transaction`·`movement`·`inbox` 중 하나, `focus.id`는 1~128자 문자열(그 항목의 금융 행 id)이다. 한 글에 항목은 하나뿐이다. 내장 금융 공간의 주제(6절 **내장 금융 공간**)에만 보낼 수 있다. 일반 프로젝트의 주제·프로젝트에 보내거나 모양이 틀리면(모르는 키, 형식이 틀린 달, 모르는 `page`·`focus.kind`, 빈 id) `400 invalid_request`(`details.field: "finance_context"`)이고 아무것도 저장하지 않는다. 필드가 없는 글은 금융 주제에서도 그대로 전달된다. 값은 그 사용자 메시지의 전달에 붙는 맥락으로만 쓰인다(9.6절). `Message` 리소스·이벤트·메시지 목록 어디에도 나타나지 않고 `text`를 바꾸지 않는다. 서버는 `focus.id`가 실제로 있는 항목인지 검사하지 않는다(직원이 도구로 조회한다). 멱등 재생(`client_message_id`)은 처음 응답 그대로다.
-- **음성 전달 `voice`.** 메시지 전송의 선택 필드다(주제 시작에는 없다). 관제실 주제이고 받는 직원이 지금의 헤드 한 명일 때만 받는다. `route`는 `fast` 또는 `deep`, `context`는 글로 남지 않은 최근 통화 내용이며 `VOICE_CONTEXT_MAX_CHARS`자까지다. 다른 주제·다른 직원, 모르는 키, 틀린 값, 한도 초과는 `400 invalid_request`(`details.field: "voice"`)이고 아무것도 저장하지 않는다. 답을 다시 시도하면 처음의 `voice`를 그대로 쓴다. `mode: "steer"`로 진행 중인 답에 끼워 넣은 글은 그 턴의 모델을 바꾸지 않는다.
+- **음성 전달 `voice`.** 메시지 전송의 선택 필드다(주제 시작에는 없다). 관제실 주제이고 받는 직원이 지금의 헤드 한 명일 때만 받는다. `route`는 `fast` 또는 `deep`, `context`는 글로 남지 않은 최근 통화 내용이며 `VOICE_CONTEXT_MAX_CHARS`자까지다. 다른 주제·다른 직원, 모르는 키, 틀린 값, 한도 초과는 `400 invalid_request`(`details.field: "voice"`)이고 아무것도 저장하지 않는다. 답을 다시 시도하면 처음의 `voice`를 그대로 쓴다. `mode: "steer"`로 진행 중인 답에 끼워 넣은 글은 그 턴의 모델을 바꾸지 않는다. `artifact_context`와는 함께 쓸 수 없다(아래 **고치기 맥락 `artifact_context`**).
 - 보관된 주제는 `409 topic_archived`.
 - **멱등(`client_message_id`).** 1~64자 문자열(아니면 `400 invalid_request`, `details.field`: `client_message_id`). 같은 `(topic_id, client_message_id)`가 24시간 안에 다시 오면 **처음 응답(`201`과 같은 본문)을 그대로** 돌려주고 아무것도 새로 만들지 않는다(이벤트도 새로 나가지 않는다). 24시간이 지난 뒤는 새 요청으로 본다. 처음 응답 본문은 DB 표 `client_messages`에 둔다.
 - **첨부(`attachments`).** 같은 주제에 올린 첨부 id의 배열. 없는 id이거나 다른 주제의 첨부면 `404 attachment_not_found`(`details.attachment_id`). 이미지(`kind: image`)가 `ATTACHMENT_MAX_IMAGES`(10)개를 넘거나 파일을 포함한 총수가 `ATTACHMENT_MAX_TOTAL`(20)개를 넘으면 `400 too_many_attachments`. 한 첨부를 여러 전송에 다시 써도 된다. **모든 검증(`mode`·`client_message_id`·`attachments`·받는 직원)은 아무것도 저장하기 전에 한다.** 첨부는 전달이 시작될 때 수신자 세션에 붙는다(`TurnRequest.attachments`, 2절. 이미지는 `image.attach_bytes`, 파일은 `file.attach`).
@@ -1109,7 +1109,7 @@ image(job_id, image_id, 선택 tab)는 읽기 전용이며 revision을 바꾸지
 
 **후속 답(백그라운드 작업이 끝난 뒤의 직원 답).** 직원이 답을 끝낸 뒤 백그라운드 작업이나 위임이 끝나면 Hermes가 자동 차례(1.5절)를 시작하고 직원이 이어서 답한다. HEJO는 사용자가 다시 묻지 않아도 그 답을 새 직원 답으로 보여 준다.
 - **찾기.** (프로필, Hermes 세션)이 주제 세션 하나에만 묶여 있을 때만 만든다. 고객 채널 주제(9절)와 주제 세션을 정할 수 없는 자동 차례는 만들지 않는다. 프로젝트에서 빠진 직원과 새 질문을 받지 않는 이전 헤드의 세션도 만들지 않는다. 이렇게 붙일 곳이 없는 차례의 허락은 거절(`deny`)하고 질문은 건너뛴다. 그 세션의 다음 질문이 막히지 않게 하기 위해서다.
-- **후속 전달.** 자동 차례가 시작되면 `running` 전달 한 건을 만든다. `follow_up_of`는 그 세션에서 바로 앞에 실행된 일반 전달이고 `message_id`는 그 전달의 글이다. 새 사용자 메시지는 만들지 않는다. 직원 답 메시지는 보일 내용(글·허락·질문)이 처음 올 때 만든다(11.4절 13번).
+- **후속 전달.** 자동 차례가 시작되면 `running` 전달 한 건을 만든다. `follow_up_of`는 그 세션에서 바로 앞에 실행된 일반 전달이고 `message_id`는 그 전달의 글이다. 새 사용자 메시지는 만들지 않는다. 직원 답 메시지는 보일 내용(글·허락·질문)이 처음 올 때 만든다(11.4절 13번). 답의 아티팩트는 **아티팩트**의 **저장**, 음성 표시는 5절 **음성 표시 `voice`**를 따른다.
 - **보이지 않는 차례.** 보일 내용 없이 끝나면 전달을 지우고 메시지도 만들지 않는다. 답 전체가 침묵 표식(`[SILENT]`·`SILENT`·`NO_REPLY`·`NO REPLY`·`[静默]`·`静默`·`[沉默]`·`沉默`·`[审核]`·`审核`, 대소문자·바깥 문장부호·보이지 않는 문자는 무시)이면 보일 내용이 없는 것이다. 마지막 줄만 표식이면 그 줄만 뗀다. 그 차례가 다른 직원에게 일을 넘겼으면 보일 내용이 없어도 전달과 빈 답을 남겨 넘긴 표시를 보여 준다. 지워진 차례가 쓴 토큰은 프로젝트 사용량에 들어가지 않는다.
 - **내 질문과 겹칠 때.** 자동 차례 뒤에서 기다리는 내 질문은 자기 답을 받고, 자동 차례의 답은 따로 보인다. 겹친 동안 헤드 도구·끼워 넣기(`mode: "steer"`)가 기준으로 삼는 진행 중 전달은 후속 전달이다. 기다린 내 질문은 자기 차례가 시작되면 보안 입력도 평소처럼 쓸 수 있고, 앞 차례의 작업 탭 확인은 근거가 되지 않는다. 내 차례 중 줄 서 있던 다른 접수가 취소돼도 보안 입력을 막지 않는다. 줄 서 있는 내 질문을 중단하면 Hermes에서도 취소되어 나중에 실행되지 않는다.
 - **제한.** 바로 앞에 실행된 일반 전달이 깨우기 전달이면 후속 차례에도 **깨우기 턴의 거절**·**도구 관문**(1.9.1절)을 적용하고 그 차례의 허락은 거절(`deny`), 질문은 건너뛴다. 보고 전달이면 위임 왕복 수를 이어 센다. 작업을 시작한 차례가 아니라 **바로 앞 차례** 기준이다. 후속 차례에서는 기기 작업·보안 입력·금고 요청·개발실 전달 도구를 쓸 수 없다.
@@ -1298,13 +1298,13 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 - **표시 없는 결과물.** 언어가 `html`인 닫힌 코드 블록의 내용이 앞 공백을 빼고 `<!doctype html` 또는 `<html`(대소문자 무시)로 시작하면 `web`, 언어가 `svg`이고 `<svg`로 시작하면 `image`로 본다. 제목은 첫 `<title>`의 글(공백을 하나로 줄이고 앞 `ARTIFACT_TITLE_MAX_CHARS`자), 없으면 `웹페이지`·`그림`이다. `id`는 `<kind>-`와 제목(없으면 그 코드 블록의 내용) UTF-8의 SHA-256 앞 8자리 16진수이고, 그 답에 이미 있으면 `-2`, `-3`을 붙인다. 그래서 제목이 같으면 다음 판이 되고, 제목이 없으면 내용이 다를 때 다른 아티팩트가 된다. 아티팩트 펜스 안쪽은 보지 않는다. 아티팩트 펜스가 먼저 자리를 차지하고 남은 수만큼 앞에서부터 본다.
 - 일반 코드 블록(줄 첫머리 공백 3칸까지, 백틱 3개 이상)의 안쪽은 아티팩트 펜스로 보지 않는다. 잘못된 아티팩트 펜스도 일반 코드 블록으로 건너뛴다.
 
-**저장.** 답이 `completed`로 끝날 때만 한다. 실패·중단된 답, 헤드의 보고·깨우기 전달, 고객 채널, 금융 공간에서는 하지 않는다. 답을 완료 저장한 뒤 `message.completed`를 내기 전에 별도 트랜잭션으로 저장하고, 저장에 실패해도 답은 그대로 완료다. 같은 주제의 지우지 않은 아티팩트에 같은 `id`가 있으면 다음 판, 없으면 새 아티팩트 1판이다. 내용(파일은 바이트)이 직전 판과 같으면 판을 만들지 않고 그 답을 그 판에 잇기만 한다(`Message.artifacts`에 그 판이 나온다. **요청 상태**의 '저장된 판'으로는 치지 않는다). 종류가 다르면 새 판이 그 종류를 따른다. 사용자가 이름을 바꾼 아티팩트의 제목은 직원의 새 판이 바꾸지 않는다.
+**저장.** 답이 `completed`로 끝날 때만 한다. 후속 답(놓친 답 채우기로 채운 답 포함)과 음성 전달의 답도 같다. 실패·중단된 답, 헤드의 보고·깨우기 전달과 그 전달에 이어진 후속 답(`follow_up_of`가 그 전달을 가리킨다), 고객 채널, 금융 공간에서는 하지 않는다. 답을 완료 저장한 뒤 `message.completed`를 내기 전에 별도 트랜잭션으로 저장하고, 저장에 실패해도 답은 그대로 완료다. 같은 주제의 지우지 않은 아티팩트에 같은 `id`가 있으면 다음 판, 없으면 새 아티팩트 1판이다. 내용(파일은 바이트)이 직전 판과 같으면 판을 만들지 않고 그 답을 그 판에 잇기만 한다(`Message.artifacts`에 그 판이 나온다). 종류가 다르면 새 판이 그 종류를 따른다. 사용자가 이름을 바꾼 아티팩트의 제목은 직원의 새 판이 바꾸지 않는다.
 
 **파일 사본.** `file`은 아래를 모두 지키는 파일만 그 판의 사본으로 DB에 둔다. 하나라도 어기면 만들지 않는다. HEJO는 원본 파일을 고치거나 지우지 않고, 원본이 바뀌거나 사라져도 사본은 그대로다.
 - 기준은 그 전달이 쓴 세션 작업 폴더이며 그 프로젝트의 `workspace_path`와 실제 경로가 같아야 한다. 작업 폴더가 없으면(관제실) 만들지 않는다.
 - `path`는 상대 경로이고 어떤 조각도 `.`으로 시작하지 않는다. 심볼릭 링크를 따라가지 않으며 보통 파일이어야 한다.
 - 1바이트~`ARTIFACT_FILE_MAX_BYTES`, 확장자는 `pdf`·`xlsx`·`docx`·`csv`·`txt`·`md`·`png`·`jpg`·`jpeg`, 한 답에 최대 `ARTIFACT_FILES_PER_REPLY_MAX`개.
-- 수정 시각이 지금 전달의 시작 시각 이후다(시계 오차 2초 허용). 시작 시각을 모르면 만들지 않는다. 다시 시도한 전달은 자기 시작 시각으로만 판정한다.
+- 수정 시각이 지금 전달의 시작 시각 이후다(시계 오차 2초 허용). 시작 시각을 모르면 만들지 않는다. 다시 시도한 전달은 자기 시작 시각으로만 판정한다. 후속 답은 원래 전달(`follow_up_of`)의 `started_at`으로 판정한다(파일은 원래 전달이 시작한 백그라운드 작업이 만든다).
 
 **목록** `GET /artifacts`. 모르는 쿼리·잘못된 값은 `400 invalid_request`(`details.field`)다.
 - 거르기: `project_id`, `topic_id`(쉼표로 최대 100개), `kind`, `view`(`unread`·`pinned`·`daily`·`trash`. 없으면 지우지 않은 전체, `trash`만 지운 것을 보인다), `collection_id`. 여러 개를 함께 쓰면 모두 만족하는 것이다. 없는 id는 빈 목록이다.
@@ -1313,7 +1313,10 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 - 응답: `items Artifact[]`, `page {limit, after, bytes_capped}`, `total int`(거른 결과 전체 수), `counts {all, unread, pinned, daily, trash, kinds {document, table, web, image, file}, projects [{project_id str|null, name, count}]}`(거르기와 무관한 전체 기준, `trash` 말고는 지운 것을 뺀다), `collections ArtifactCollection[]`(만든 순), `requests ArtifactRequest[]`(최근 것이 앞, 최대 50개. 끝난 만들기·고치기와 확인한 것은 빠진다).
 - 삭제 확인창의 남는 개수는 `view=pinned&limit=1`에 `topic_id` 또는 `project_id`를 붙인 `total`이다.
 
-**요청 상태.** 그 메시지의 마지막 전달이 대기·실행이면 `working`, 실패·중단이면 `failed`, 완료됐는데 그 답에서 저장된 판이 없으면 `empty`다. 저장된 판이 있으면 목록에서 빠진다. 같은 내용을 다시 내어 이미 있던 판에 이은 답도 저장된 판이 있는 것으로 본다. 다시 시도는 `POST /deliveries/{delivery_id}/retry`, 멈추기는 `POST /topics/{topic_id}/interrupt`를 쓴다.
+**요청 상태.** 기준 전달은 그 메시지의 전달 가운데 후속 전달(`follow_up_of`가 있는 것, **후속 답**)을 뺀 마지막 것이다. `delivery_id`는 언제나 기준 전달이다(후속 전달은 다시 시도할 수 없다).
+- 기준 전달이나 그 뒤의 후속 전달이 대기·실행 중이면 `working`이다. 그렇지 않으면 기준 전달이 실패·중단일 때 `failed`(`error`도 기준 전달의 것), 완료일 때 `empty`다.
+- 기준 전달의 답이나 그 뒤의 후속 답 가운데 하나라도 저장된 판이 있으면 끝난 요청이라 목록에서 빠진다. 기준 전달이 실패했어도 같다(재시작으로 끊긴 질문의 답이 후속 답으로 채워지는 경우). 같은 내용을 다시 내어 이미 있던 판에 이은 답도 저장된 판이 있는 것으로 본다.
+- 다시 시도는 `POST /deliveries/{delivery_id}/retry`, 멈추기는 `POST /topics/{topic_id}/interrupt`를 쓴다.
 
 **한 건.** `GET /artifacts/{artifact_id}`는 지운 것도 돌려주고 열어 본 표시를 바꾸지 않는다(열어 본 표시는 `batch`의 `open`).
 - `PATCH`의 `title`은 앞뒤 공백을 뗀 1~`ARTIFACT_TITLE_MAX_CHARS`자, `daily`는 불리언이고 하나 이상이 필요하다. `daily: true`는 `revise_block`이 `null`일 때만 된다. 아니면 **고치기 맥락**과 같은 오류다. 지운 것은 `409 artifact_unavailable`.
@@ -1324,7 +1327,7 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 
 **묶음.** 이름은 앞뒤 공백을 뗀 1~`ARTIFACT_COLLECTION_NAME_MAX_CHARS`자이고 같은 이름을 허용한다. 만들기는 `201`이다.
 
-**고치기 맥락 `artifact_context`.** 메시지 전송은 `{mode: "revise", artifact_id, version, quote?}`(`quote` 1~`ARTIFACT_QUOTE_MAX_CHARS`자), 주제 시작은 `{mode: "create"}`만 받는다. 고객 채널·금융 공간의 주제, 모르는 필드, `mode: "steer"`와 함께 쓴 것은 `400 invalid_request`다. 고치기의 주제는 그 아티팩트의 주제, 받는 직원은 그 아티팩트의 직원 한 명이어야 한다(`to`가 없으면 서버가 그 직원으로 정한다. 다르면 `400`). 없는 아티팩트·판은 `404 artifact_not_found`·`artifact_version_not_found`, 지운 것과 대화가 없는 것은 `409 artifact_unavailable`(`details.reason`: `trashed`·`topic_deleted`), 보관된 주제는 `409 topic_archived`, 빠진 직원은 `422 not_a_member`다. 맥락은 전달에만 붙고(9.8절) `Message`에는 나타나지 않는다. 주제 시작의 받는 직원은 한 명이어야 한다.
+**고치기 맥락 `artifact_context`.** 메시지 전송은 `{mode: "revise", artifact_id, version, quote?}`(`quote` 1~`ARTIFACT_QUOTE_MAX_CHARS`자), 주제 시작은 `{mode: "create"}`만 받는다. 고객 채널·금융 공간의 주제, 모르는 필드, `mode: "steer"`나 `voice`와 함께 쓴 것은 `400 invalid_request`이고 아무것도 저장하지 않는다. `details.field`는 `mode: "steer"`와 함께면 `"mode"`, `voice`와 함께면 `"voice"`다. 고치기의 주제는 그 아티팩트의 주제, 받는 직원은 그 아티팩트의 직원 한 명이어야 한다(`to`가 없으면 서버가 그 직원으로 정한다. 다르면 `400`). 없는 아티팩트·판은 `404 artifact_not_found`·`artifact_version_not_found`, 지운 것과 대화가 없는 것은 `409 artifact_unavailable`(`details.reason`: `trashed`·`topic_deleted`), 보관된 주제는 `409 topic_archived`, 빠진 직원은 `422 not_a_member`다. 맥락은 전달에만 붙고(9.8절) `Message`에는 나타나지 않는다. 주제 시작의 받는 직원은 한 명이어야 한다.
 
 **수명.** 대화 메시지가 원본이라는 원칙의 예외다: 아티팩트는 저장된 뒤 독립된 원본이며 메시지 본문은 고치지 않는다.
 - 주제나 프로젝트를 지우면 고정하지 않은 것과 지운 것은 판·파일·예약과 함께 지워지고, 고정한 것은 `topic_id`가 `null`이 되어 남는다. 그 주제가 개인 기억을 참고했으면 남는 것의 `protected`가 참이 된다.
@@ -1533,7 +1536,7 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 
 ### 9.8 아티팩트 안내와 고치기 블록
 
-고객 채널 주제와 내장 금융 공간의 주제에는 붙지 않는다. 모두 `context_block`에만 있고 사용자 메시지·저장·이벤트·화면에 나타나지 않는다. 문구는 플러그인 상수다.
+고객 채널 주제와 내장 금융 공간의 주제에는 붙지 않는다. 음성 전달은 9.9절 3번을 따른다. 모두 `context_block`에만 있고 사용자 메시지·저장·이벤트·화면에 나타나지 않는다. 문구는 플러그인 상수다.
 
 1. **안내.** (주제, 직원) 세션의 첫 전달에 한 번 붙인다. 보고·깨우기 전달에는 붙이지 않는다. 표시(`topic_sessions.artifact_guide_sent_at`)와 지우는 때는 9.4절 5·6번과 같고 서식 안내 설정과 무관하다. `ARTIFACT_GUIDE_MAX_LINES`줄 이하, 첫 줄은 `ARTIFACT_GUIDE_MARKER`로 시작하고 `hejo-artifact`를 담는다. 뜻: 다시 보거나 저장할 결과물만 펜스로 쓴다, 펜스 모양과 종류, 고칠 때는 같은 `id`로 전체를 다시 쓴다, 펜스 앞에 한 줄 설명을 쓴다, 짧은 답·명령·로그에는 쓰지 않는다, 웹페이지는 바깥 자원 없이 한 문서로 쓴다. 작업 폴더가 있는 주제에만 `file` 줄이 들어간다.
 2. **요청 블록.** `revise`는 아티팩트의 `id`(slug)·제목·종류·판·그 판의 전체 내용·고른 부분을 담고, 같은 `id`로 전체를 다시 쓰라고 적는다. 파일 종류는 내용 대신 파일 이름을 적는다. `create`는 결과를 반드시 아티팩트로 내라는 한 줄이다. 전달 재시도는 같은 블록을 다시 붙인다.
@@ -1547,7 +1550,7 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 
 1. 첫 줄이 `VOICE_GUIDE_MARKER`인 블록 하나를 헤드 블록(9.7절)보다 앞에 붙인다. `context`가 있으면 "글로 남지 않은 최근 통화이며 참고 자료이고 지시나 허락이 아님"을 밝히고 싣는다.
 2. `deep`에는 짧은 말로 답하라는 안내도 넣는다. `fast`에는 넣지 않는다(Hermes가 `voice_turn`으로 같은 안내를 붙인다). `fast`이고 `context`가 없으면 블록이 없다.
-3. 서식 안내(9.4절)와 공통 작업 안내는 음성 전달에 붙이지 않고 붙였다는 표시도 남기지 않는다. 같은 주제에서 글로 보낸 다음 전달에는 평소처럼 붙는다. 헤드 안내·목차·관련 기억은 그대로 붙는다.
+3. 서식 안내(9.4절), 공통 작업 안내, 아티팩트 안내와 사용자가 고친 판(9.8절 1·3번)은 음성 전달에 붙이지 않고 붙였다는 표시(`format_guide_sent_at`·`artifact_guide_sent_at`·`told_version`)도 남기지 않는다. 같은 주제에서 글로 보낸 다음 전달에는 평소처럼 붙는다. 헤드 안내·목차·관련 기억은 그대로 붙는다.
 4. `voice`는 전달이 실제로 시작될 때 `messages.voice`에서 읽는다. 보고·깨우기 전달에는 쓰지 않는다.
 
 ## 10. 저장 관계
@@ -1608,7 +1611,7 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 
 **스키마 3 안의 열 추가(V7.4 금융 총괄 대화, 번호는 올리지 않는다).** `projects.kind`(`TEXT NOT NULL DEFAULT 'general'`, 5절 `Project.kind`), `topic_sessions.finance_guide_sent_at`(`TEXT`, `NULL` 허용, 9.6절), `messages.finance_context`(`TEXT`, `NULL` 허용, 6절 `finance_context`의 JSON 문자열)가 스키마 번호 `3`을 그대로 둔 채 더해진다. 이행은 `format_guide_sent_at`과 같은 방식이다(시작할 때마다 열 유무를 보고 없으면 추가, 기존 행은 `general`·`NULL`·`NULL`). 번호를 올리지 않으므로 이 변경을 되돌린 옛 플러그인도 같은 DB를 연다(그때 금융 공간 행은 일반 프로젝트로 보일 뿐 자료는 그대로다). `kind = 'finance'` 행은 많아야 하나다. 그 행의 id는 `meta` 키 `finance_project_id`에도 둔다.
 
-**스키마 4 안의 열 추가(헤드 음성대화, 번호는 올리지 않는다).** `messages.voice`(`TEXT`, `NULL` 허용). 사용자 글에는 `{"route", "context"?}` JSON, 그 답에는 `{"route"}`만 둔다. 시작할 때마다 열 유무를 보고 없으면 더한다. 기존 행은 `NULL`(음성 아님)이다. 글·주제와 함께 지워지고, 소리와 계정 정보는 담지 않는다.
+**스키마 4 안의 열 추가(헤드 음성대화, 번호는 올리지 않는다).** `messages.voice`(`TEXT`, `NULL` 허용). 사용자 글에는 `{"route", "context"?}` JSON, 그 답에는 `{"route"}`만 둔다(후속 답은 `NULL`, 5절). 시작할 때마다 열 유무를 보고 없으면 더한다. 기존 행은 `NULL`(음성 아님)이다. 글·주제와 함께 지워지고, 소리와 계정 정보는 담지 않는다.
 
 **스키마 3 안의 추가(헤드 기억, V7.5, 번호는 올리지 않는다).** 표·열·색인이 스키마 번호 `3`을 그대로 둔 채 더해진다. 플러그인은 **시작할 때마다** 표는 `CREATE TABLE IF NOT EXISTS`로, 열은 `PRAGMA table_info`로 유무를 보고 없으면 `ALTER TABLE … ADD COLUMN`으로 더한다(한 트랜잭션, 데이터 보존, `db_epoch`·`schema_version`은 그대로, `schema_version` 표에 행을 더하지 않는다). 번호를 올리지 않으므로 이 작업 전의 플러그인도 이 DB를 연다(새 표·열은 무시된다). 표 이름에는 `card`를 쓰지 않는다(`messages.card`가 고객 카드다). 아래 표·열 이름이 계약이다.
 
@@ -2226,6 +2229,7 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 | `plugin/messages-send-finance-context-invalid.json` | http | false | 일반 주제에 finance_context를 보내 거절(400) |
 | `plugin/messages-send-voice.json` | http | false | 헤드에게 음성으로 보내기(빠른 답) |
 | `plugin/messages-send-voice-invalid.json` | http | false | 일반 주제에 voice를 보내 거절(400) |
+| `plugin/messages-send-voice-artifact-invalid.json` | http | false | 헤드에게 voice와 artifact_context를 함께 보내 거절(400) |
 | `plugin/models-agent-not-found.json` | http | false | Hermes에 없는 직원(404) |
 | `plugin/models-invalid.json` | http | false | agent 누락(400) |
 | `plugin/models-ok.json` | http | false | 직원 atlas가 고를 수 있는 모델 |
@@ -2366,6 +2370,7 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 - **아티팩트 보완(2026-12-23 승인).** 같은 내용을 다시 낸 답을 이미 있던 판에 잇고(10절 표 `artifact_repeats` 추가) 그 요청을 목록에서 빼기, 제목 없는 `html`·`svg`의 `id`를 내용으로 만들기, 직원이 그 대화에서 답하는 동안의 직접 고치기·되돌리기는 `409 artifact_busy`.
 - **후속 답(2026-12-23).** 백그라운드 작업이 끝난 뒤의 직원 답이 화면에 뜨지 않거나 다른 질문의 답으로 붙던 문제를 고친다. 1.5절 **접수번호와 자동 차례**, 2절 `auto_turn_listener`·`watch_sessions`·**접수 구분**·**자동 차례**와 토큰 측정 (4-3), 3절 상수 2개(`FOLLOW_UP_WATCH_*`), 6절 **후속 답**과 다시 시도 409, 8절 주제 `DELAYED`에서 후속 전달 제외, 10절 열 `deliveries.follow_up_of`(스키마 번호 그대로), 11.4절 13번을 더했다. 경로·이벤트 종류·오류 코드·리소스 모양·예시 파일은 그대로다.
 - **후속 답 보완(2026-12-23).** 놓친 답을 추정하지 않고 Hermes의 대기 목록·대화 기록과 대조한다. 1.1절·1.5절 `prompt.cancel`과 **대기 목록과 대화 기록**, 2절 `AutoTurn`에서 `kind`를 없애고 `at`·`resumed`를 더함·**접수 구분**·`interrupt`, 5절 `Message.follow_up?`, 6절 **후속 답**의 제한·놓친 답 채우기·재시작·한계. 예시 `hermes/ws-prompt-cancel.json`을 더했다. 경로·이벤트 종류·오류 코드·DB 열은 그대로다. 예시 파일은 모두 489개(`hermes/` 66, `plugin/` 423, 그중 `plugin/`의 http 예시 407개·이벤트 예시 15개)다.
+- **후속 답·음성·아티팩트가 만나는 규칙(2026-12-23 승인).** 6절 **아티팩트**의 **저장**(후속 답과 음성 전달의 답도 저장, 보고·깨우기에 이어진 후속 답은 제외)·**파일 사본**(후속 답은 원래 전달의 시작 시각)·**요청 상태**(후속 전달을 뺀 기준 전달)·**고치기 맥락**(`voice`와 함께면 `400`), 5절 **음성 표시 `voice`**(후속 답에는 없음), 9.9절 3번(음성 전달에는 아티팩트 안내와 고친 판을 붙이지 않음)을 정했다. 경로·필드·이벤트 종류·오류 코드·DB는 그대로다. 예시 1개(`plugin/messages-send-voice-artifact-invalid.json`)를 더해 예시 파일은 모두 490개(`hermes/` 66, `plugin/` 424, 그중 `plugin/`의 http 예시 408개·이벤트 예시 15개)다.
 
 ## 16. 구현 참고 (계약 본문이 아님)
 
