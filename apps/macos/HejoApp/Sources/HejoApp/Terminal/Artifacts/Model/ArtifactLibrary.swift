@@ -128,6 +128,23 @@ final class ArtifactLibrary: ArtifactScreenModel {
         await task.value
     }
 
+    func reconnect() async {
+        guard connectedServer == nil else { return await refresh() }
+        host?.reconnectArtifacts()
+    }
+
+    func artifacts(_ ids: [String]) async -> [Artifact] {
+        let epoch = epoch
+        var found = Dictionary(loadedArtifacts(ids).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        for id in ids where found[id] == nil {
+            guard let server = connectedServer else { break }
+            let artifact = try? await server.artifact(id: id).artifact
+            guard epoch == self.epoch else { return [] }
+            found[id] = artifact
+        }
+        return ids.compactMap { found[$0] }
+    }
+
     func loadMore() async {
         guard let wanted = loadedQuery, wanted == Self.plain(query) else { return }
         // 이어 읽는 사이 목록을 새로 읽었으면 새 목록에서 한 번 더 한다.
@@ -196,8 +213,12 @@ final class ArtifactLibrary: ArtifactScreenModel {
 
     private func readList(_ generation: Int) async {
         guard generation == listGeneration else { return }
-        guard let server = connectedServer else { phase = .offline; return }
         let plain = Self.plain(query)
+        guard let server = connectedServer else {
+            phase = .offline
+            dropOtherList(for: plain)
+            return
+        }
         if loadedQuery != plain { phase = .loading }
         guard ArtifactLimits.count(plain.search) <= ArtifactLimits.search else {
             phase = .failed("검색어는 \(ArtifactLimits.search)자까지 쓸 수 있어요")
@@ -233,7 +254,20 @@ final class ArtifactLibrary: ArtifactScreenModel {
         } catch {
             guard generation == listGeneration else { return }
             phase = ArtifactLibraryText.phase(for: error)
+            dropOtherList(for: plain)
         }
+    }
+
+    /// 새 조건으로 읽지 못했으면 앞 조건의 목록을 그 조건의 것처럼 두지 않는다. 순서만 바꿨으면 같은 것들이므로 둔다.
+    private func dropOtherList(for wanted: ArtifactQuery) {
+        guard var sorted = loadedQuery else { return }
+        sorted.sort = wanted.sort
+        guard sorted != wanted else { return }
+        loadedQuery = nil
+        pageItems = []
+        total = 0
+        setCursor(nil)
+        arrange()
     }
 
     private nonisolated static func readUnread(_ server: any ArtifactServing, wanted: Bool) async throws -> [Artifact] {
@@ -765,12 +799,13 @@ final class ArtifactLibrary: ArtifactScreenModel {
 
     /// 아티팩트 화면에서 보내는 글에 붙일 맥락과 받는 직원. 붙일 것이 없으면 `nil`.
     func outgoing(topicID: String) -> (context: ArtifactContext, profile: String)? {
-        guard isVisible, let artifact = opened?.artifact, let shownVersion, artifact.topicID == topicID, reviseLock == nil else {
+        guard isVisible, let artifact = opened?.artifact, artifact.topicID == topicID, reviseLock == nil else {
             return nil
         }
         let picked = quote.map { String(String.UnicodeScalarView($0.unicodeScalars.prefix(ArtifactLimits.quote))) }
         let isBlank = picked?.allSatisfy(\.isWhitespace) ?? true
-        return (.revise(artifactID: artifact.id, version: shownVersion.version, quote: isBlank ? nil : picked), artifact.profile)
+        // 예전 판을 보고 있어도 직원은 최신 판을 고친다. 옛 판을 보내면 그 뒤에 고친 내용이 새 판에서 빠진다.
+        return (.revise(artifactID: artifact.id, version: artifact.version, quote: isBlank ? nil : picked), artifact.profile)
     }
 
     /// `outgoing`을 붙인 글이 서버에 닿았다: 고른 부분을 비우고 '고치는 중'을 읽는다.

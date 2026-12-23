@@ -303,7 +303,7 @@ struct MessageList: View {
                             .background { measure(id: message.id, seq: message.seq, destination: destination) }
                             .id(message.id)
                             .onAppear {
-                                if MessageScrollPolicy.forwardsRowAppearance(topicID: topic.id, settledTopicID: settledTopicID) {
+                                if !latestRequested, MessageScrollPolicy.forwardsRowAppearance(topicID: topic.id, settledTopicID: settledTopicID) {
                                     model.submit(.messageRowAppeared(message.id))
                                 }
                             }
@@ -337,6 +337,8 @@ struct MessageList: View {
             .onPreferenceChange(ChatViewport.self) { value in
                 scrollReading.viewport = value
                 rememberIfSettled()
+                // 보이던 글이 사라진 소식은 높이가 바뀐 소식보다 늦게 올 수 있다.
+                if !showsRows { evaluateSoon() }
             }
             .task(id: destination) {
                 if let destination { await settle(destination, proxy: proxy) }
@@ -390,6 +392,9 @@ struct MessageList: View {
             }
         }
     }
+
+    /// 보이는 영역에 글이나 맨 아래 표식이 있는가.
+    private var showsRows: Bool { viewport.first != nil || viewport.bottom }
 
     /// 따라갈 증가가 남았음을 기억하고 최신으로 맞추기를 시작한다. 이미 맞추는 중이면 기억만 남아 그 맞추기가 이어서 처리한다.
     private func followGrowth() {
@@ -480,6 +485,14 @@ struct MessageList: View {
             // 사용자가 위로 올려 그만둔 직후에는 task 취소가 아직 닿지 않았을 수 있다. 요청이 꺼졌으면 여기서 끝낸다.
             guard !requested || latestRequested else { return }
             if case .row(let row) = destination {
+                attempt += 1
+                // 막 만든 목록은 앱이 바쁘면 배치 전에 받은 이동을 흘려버린다. 그 글이 실제로 보일 때까지 다시 옮긴다.
+                if MessageScrollPolicy.shouldRetryRow(attempt: attempt, rowID: row.id, firstID: viewport.first?.id, bottomVisible: viewport.bottom) {
+                    proxy.scrollTo(row.id, anchor: .top)
+                    followPass += 1
+                    continues = true
+                    continue
+                }
                 proxy.scrollTo(row.fraction > 0 ? "reading-offset" : row.id, anchor: .top)
                 break
             }
@@ -490,7 +503,16 @@ struct MessageList: View {
             // 어림 높이는 목록이 다시 그려져야 실제 높이로 고쳐지므로, 이어 맞출 때마다 한 번 다시 그린다.
             continues = MessageScrollPolicy.continuesFollowing(
                 followPending: scrollReading.followPending, attempt: scrollReading.followAttempts, distance: scrollReading.distance)
-            if continues { followPass += 1 }
+            if !showsRows, let last = model.pendingForSelectedTopic.last.map({ "pending-" + $0.id })
+                ?? SilentReply.visibleMessages(model.messages.items).last?.id {
+                // 맨 아래인데 빈 자리다. 표식 대신 마지막 글을 가리켜야 목록이 그 글을 만든다. 남은 몇 pt는 다음 번에 내린다.
+                proxy.scrollTo(last, anchor: .bottom)
+                // 이 이동으로 위쪽 좌표가 줄어도 사용자가 올린 것으로 보지 않게 견줄 자리를 지운다.
+                scrollReading.evaluatedTop = nil
+                followPass += 1
+            } else if continues {
+                followPass += 1
+            }
         } while continues || MessageScrollPolicy.shouldRetrySettle(attempt: attempt, bottomVisible: viewport.bottom)
         settledTopicID = topic.id
         latestRequested = false
@@ -500,6 +522,8 @@ struct MessageList: View {
         if model.presentation.pendingFocusTopicID == topic.id {
             model.presentation.pendingFocusTopicID = nil
         }
+        // 끝내 닿지 못했으면 지금 보이는 글로 읽던 자리를 덮지 않는다. 뒤에 목록이 움직이면 그때 기억한다.
+        if case .row(let row) = destination, viewport.first?.id != row.id, !viewport.bottom { return }
         remember()
     }
 
@@ -524,6 +548,11 @@ struct MessageList: View {
         let reading = scrollReading
         reading.top = sample.top
         reading.distance = sample.distance
+        evaluateSoon()
+    }
+
+    private func evaluateSoon() {
+        let reading = scrollReading
         guard !reading.evaluationPending else { return }
         reading.evaluationPending = true
         DispatchQueue.main.async { evaluatePinned() }
@@ -549,6 +578,10 @@ struct MessageList: View {
             }
         }
         let pinned = MessageScrollPolicy.pinnedToBottom(previous: pinnedToBottom, viewportMoved: moved, distance: distance)
+        if settledTopicID == topic.id, model.presentation.pendingFocusTopicID != topic.id, !latestRequested, !model.messages.hasMoreBelow,
+           MessageScrollPolicy.lostBottom(pinnedToBottom: pinned, showsRows: showsRows) {
+            followGrowth()
+        }
         guard pinned != pinnedToBottom else { return }
         pinnedToBottom = pinned
         rememberIfSettled()

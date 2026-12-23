@@ -61,7 +61,7 @@ enum ArtifactMarkdownReader {
             var step = [lines[i]]
             var isRow = false
             if isFence(lines[i]) {
-                guard let close = lines[(i + 1)...].firstIndex(where: isFenceEnd) else {
+                guard let close = lines[(i + 1)...].firstIndex(where: { MarkdownParser.closesFence($0, opened: lines[i]) }) else {
                     // 닫히지 않은 코드 블록은 파서처럼 원문 글자로 둔다.
                     flush()
                     result.append(.paragraph([MarkdownInline(text: lines[i...].joined(separator: "\n"))]))
@@ -119,11 +119,6 @@ enum ArtifactMarkdownReader {
     }
 
     private static func isFence(_ line: String) -> Bool { line.trimmingCharacters(in: .whitespaces).hasPrefix("```") }
-
-    private static func isFenceEnd(_ line: String) -> Bool {
-        let trimmed = line.trimmingCharacters(in: .whitespaces)
-        return trimmed.hasPrefix("```") && trimmed.allSatisfy { $0 == "`" }
-    }
 }
 
 // MARK: 쓰기

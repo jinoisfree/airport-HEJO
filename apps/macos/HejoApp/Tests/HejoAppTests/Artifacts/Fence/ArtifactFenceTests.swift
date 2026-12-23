@@ -123,11 +123,11 @@ struct ArtifactFenceTests {
     }
 
     @Test func 저장된_것은_서버의_제목과_판으로_보인다() {
-        let svg = "```svg\n<svg>1</svg>\n```"      // 사례 파일의 id: image-c143fe9e
+        let svg = "```svg\n<svg>1</svg>\n```"      // 사례 파일의 id: image-efb22151
         let text = document("a", "답의 제목") + "\n" + svg + "\n끝"
         let artifacts = [
             MessageArtifact(artifactID: "art_1", version: 3, slug: "a", kind: .document, title: "바꾼 이름"),
-            MessageArtifact(artifactID: "art_2", version: 1, slug: "image-c143fe9e", kind: .image, title: "그림"),
+            MessageArtifact(artifactID: "art_2", version: 1, slug: "image-efb22151", kind: .image, title: "그림"),
         ]
         #expect(ArtifactFence.pieces(text, artifacts: artifacts, streaming: false) == [
             .chip(ArtifactChipModel(title: "바꾼 이름", kind: .document, state: .saved(artifactID: "art_1", version: 3))),

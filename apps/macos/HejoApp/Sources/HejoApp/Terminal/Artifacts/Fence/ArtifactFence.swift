@@ -342,7 +342,8 @@ private struct Scan {
         guard heads.contains(where: { start.starts(with: $0.unicodeScalars) }) else { return nil }
         let named = self.title(in: text)
         let title = named.isEmpty ? fallback : named
-        let digest = SHA256.hash(data: Data(title.utf8)).prefix(4).map { String(format: "%02x", $0) }.joined()
+        // 제목이 없는 것끼리는 서로 다른 결과물일 수 있어 내용으로 가른다.
+        let digest = SHA256.hash(data: Data((named.isEmpty ? text : named).utf8)).prefix(4).map { String(format: "%02x", $0) }.joined()
         let base = "\(kind.rawValue)-\(digest)"
         var slug = base, number = 2
         while used.contains(slug) {

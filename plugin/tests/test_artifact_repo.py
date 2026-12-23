@@ -105,7 +105,11 @@ def test_same_slug_makes_next_version_and_same_content_does_not(world):
     again = world.ask(state="done")
     assert world.repo.record(topic_id="t1", profile="mira", message_id=f"r-{again}",
                              items=[NewVersion("plan", "document", "또 다른 제목", "", "둘")]) == 0
-    assert world.repo.refs(f"r-{again}") == []
+    # 새 판은 없지만 그 답은 이미 있던 판으로 이어진다. 한 번 더 저장해도 하나다
+    linked = [(r["slug"], r["version"]) for r in world.repo.refs(f"r-{again}")]
+    assert linked == [("plan", world.repo.row(aid)["version"])]
+    # 내용이 같다고 '결과물이 없어요'가 남지 않는다
+    assert world.repo.list({})["requests"] == []
     d = world.repo.detail(aid)
     assert [(v["version"], v["origin"], v["note"], v["size"], v["message_id"]) for v in d["versions"]] == [
         (2, "agent", "비 올 때", 1, "r-m2"), (1, "agent", "", 2, "r-m1")]
@@ -171,7 +175,15 @@ def test_direct_edit_checks_base_version_busy_and_content(world):
     fails(409, "artifact_busy", world.repo.add_version, aid, {"base_version": 2, "content": "넷"}, artifact_id=aid)
     fails(409, "artifact_busy", world.repo.add_version, aid, {"base_version": 2, "revert_to": 1})
     world.finish(mid)
-    assert world.repo.add_version(aid, {"base_version": 2, "content": "가" * 100_000})[1] is True
+    # 고치기가 아닌 일반 글에 답하는 중에도 막는다. 다른 직원이나 다른 대화의 답은 상관없다
+    chat = world.ask(state="running")
+    fails(409, "artifact_busy", world.repo.add_version, aid, {"base_version": 2, "content": "넷"}, artifact_id=aid)
+    world.finish(chat)
+    world.ask(profile="atlas", state="running")
+    world.ask(topic="t2", state="running")
+    world.ask(state="queued")
+    assert world.repo.add_version(aid, {"base_version": 2, "content": "넷"})[1] is True
+    assert world.repo.add_version(aid, {"base_version": 3, "content": "가" * 100_000})[1] is True
     fails(404, "artifact_not_found", world.repo.add_version, "art_x", {"base_version": 1, "content": "a"}, artifact_id="art_x")
 
 

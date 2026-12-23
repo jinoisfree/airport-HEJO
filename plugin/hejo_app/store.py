@@ -432,6 +432,14 @@ CREATE TABLE IF NOT EXISTS artifact_versions (
   PRIMARY KEY (artifact_id, version)
 );
 CREATE INDEX IF NOT EXISTS artifact_versions_message ON artifact_versions(message_id);
+CREATE TABLE IF NOT EXISTS artifact_repeats (
+  message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  artifact_id TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  PRIMARY KEY (message_id, artifact_id),
+  FOREIGN KEY (artifact_id, version) REFERENCES artifact_versions(artifact_id, version) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS artifact_repeats_version ON artifact_repeats(artifact_id, version);
 CREATE TABLE IF NOT EXISTS artifact_blobs (
   artifact_id TEXT NOT NULL,
   version INTEGER NOT NULL,

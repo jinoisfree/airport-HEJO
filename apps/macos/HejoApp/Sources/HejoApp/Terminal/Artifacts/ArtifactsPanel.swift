@@ -27,9 +27,8 @@ struct ArtifactsPanel: View {
             .allowsHitTesting(!viewing)
             .artifactReadable(!viewing)
             if viewing {
-                ArtifactViewer(model: library, state: state) {
-                    ChatView(model: terminal, composerSlot: ChatComposerSlot(lock: library.reviseLock, accessory: quoteChip))
-                }
+                ArtifactViewer(model: library, state: state) { conversation }
+                    .task(id: TopicLink(terminal, library)) { await followTopic() }
             } else {
                 ArtifactSelectionBar(model: library, state: state).padding(.bottom, 8)
             }
@@ -50,8 +49,49 @@ struct ArtifactsPanel: View {
         }
     }
 
+    /// 열어 둔 결과물의 대화, 채팅이 고른 대화, 연결. 하나라도 바뀌면 대화 칸을 다시 맞춘다.
+    private struct TopicLink: Equatable {
+        var wanted: String?
+        var selected: String?
+        var online: Bool
+
+        @MainActor init(_ terminal: TerminalModel, _ library: ArtifactLibrary) {
+            wanted = library.opened?.artifact.topicID
+            selected = terminal.selectedTopicID
+            online = terminal.phase.isConnected
+        }
+    }
+
+    private func followTopic() async {
+        guard terminal.phase.isConnected, !terminal.showsArtifactTopic, let topicID = library.opened?.artifact.topicID else { return }
+        _ = await terminal.showArtifactTopic(topicID)
+    }
+
+    /// 고른 대화가 이 결과물의 대화일 때만 채팅을 보인다. 다른 대화를 보이면 글이 엉뚱한 직원에게 간다.
+    @ViewBuilder private var conversation: some View {
+        if terminal.showsArtifactTopic {
+            ChatView(model: terminal, composerSlot: ChatComposerSlot(lock: library.reviseLock, accessory: quoteChip))
+        } else if !terminal.phase.isConnected {
+            ArtifactViewerMessage(symbol: "wifi.slash", title: "연결이 끊겼어요", detail: "다시 연결하면 이 결과물의 대화가 보여요.") {
+                ArtifactViewerLink(title: "다시 연결", identifier: "artifact.chat.reconnect") { terminal.reconnectArtifacts() }
+            }
+        } else if terminal.artifactTopicFailed {
+            ArtifactViewerMessage(symbol: "exclamationmark.triangle", title: "대화를 불러오지 못했어요", detail: "결과물은 계속 볼 수 있어요.") {
+                ArtifactViewerLink(title: "다시 불러오기", identifier: "artifact.chat.retry") { Task { await followTopic() } }
+            }
+        } else {
+            ArtifactViewerWaiting(text: "대화를 불러오는 중이에요")
+        }
+    }
+
     private var quoteChip: AnyView? {
-        guard let quote = library.quote else { return nil }
+        guard let quote = library.quote else {
+            // 직원은 늘 최신 판을 고친다. 예전 판을 보며 부탁하면 다른 것을 고친 듯 보이므로 미리 알린다.
+            guard library.reviseLock == nil, !library.showsLatest, let latest = library.opened?.artifact.version else { return nil }
+            return AnyView(Text("예전 판을 보고 있어요. 부탁하면 최신 \(latest)판을 고쳐요.")
+                .font(.system(size: 12)).foregroundStyle(palette.cardSubtle).frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("artifact.chat.latest"))
+        }
         return AnyView(HStack(spacing: 8) {
             Rectangle().fill(palette.accent).frame(width: 2)
             Text(quote).font(.system(size: 12)).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)

@@ -68,6 +68,7 @@ struct ArtifactExporter {
     /// 인쇄 창을 연다(쪽, 작업 이름).
     var printPages: @MainActor (PDFDocument, String) -> Bool = { ArtifactExporter.showPrintPanel($0, title: $1) }
     var webSnapshot: @MainActor (String) async -> NSImage? = { await ArtifactWebSnapshot.full(html: $0, width: 1280) }
+    var drawing: @MainActor (String) async -> NSImage? = { await ArtifactWebSnapshot.drawing($0) }
 
     static func options(for artifact: Artifact) -> [ArtifactExportOption] { options(artifact.kind, file: artifact.file) }
 
@@ -94,23 +95,33 @@ struct ArtifactExporter {
         case .copyTable:
             return try copy(Data(Self.tabbed(ArtifactTable(csv: content.content)).utf8), as: .string)
         case .copyImage:
-            return try copy(ArtifactPages.png(Self.drawing(content), scale: 2), as: .png)
+            return try copy(ArtifactPages.png(await draw(content), scale: 2), as: .png)
         case .pdf:
             return try save(pages(content, title: title), title, "pdf")
         case .word:
-            return try save(Self.word(ArtifactRichText.make(content.content)), title, "docx")
+            return try save(Self.word(Self.withAddresses(ArtifactRichText.make(content.content))), title, "docx")
         case .excel:
             return try save(ArtifactWorkbook.make(ArtifactTable(csv: content.content)), title, "xlsx")
         case .markdown, .csv, .html, .svg:
             guard let original = Self.original(content) else { throw ArtifactExportError.unsupported }
-            return try save(original.data, title, original.ext)
+            var result = try save(original.data, title, original.ext)
+            if option == .csv, Self.plainCells(content.content) != content.content {
+                result.message += ". 수식으로 시작하는 칸은 앞에 '를 붙여 글자로 넣었어요"
+            } else if option == .svg, content.content.contains(/<\s*([\w-]+:)?script|[\s\/"']on\w+\s*=|javascript:/.ignoresCase()) {
+                result.message += ". 그림 안에 코드가 있어 브라우저에서 열면 실행될 수 있어요"
+            } else if option == .html, content.content.contains(/<\s*script|[\s\/"']on\w+\s*=|javascript:|http-equiv/.ignoresCase()) {
+                result.message += ". 브라우저에서 열면 앱과 달리 인터넷에 연결될 수 있어요"
+            }
+            return result
         case .webImage:
             let image = try await snapshot(content)
             // 찍힌 화소를 그대로 살린다.
             let pixels = image.representations.map(\.pixelsWide).max() ?? 0
-            return try save(ArtifactPages.png(image, scale: pixels > 0 ? CGFloat(pixels) / image.size.width : 2), title, "png")
+            var result = try save(ArtifactPages.png(image, scale: pixels > 0 ? CGFloat(pixels) / image.size.width : 2), title, "png")
+            if Self.isCut(image) { result.message += Self.cutText }
+            return result
         case .png:
-            return try save(ArtifactPages.png(Self.drawing(content), scale: 2), title, "png")
+            return try save(ArtifactPages.png(await draw(content), scale: 2), title, "png")
         case .original:
             return try save(await file(), title, Self.fileExtension(source))
         case .openElsewhere:
@@ -118,24 +129,25 @@ struct ArtifactExporter {
             result.message = result.url.map(openFile) == true ? "다른 앱으로 열었어요" : "다운로드 폴더에 저장했지만 열 수 있는 앱을 찾지 못했어요"
             return result
         case .print:
+            let page = content.kind == .web ? try await snapshot(content) : nil
             let data: Data = switch content.kind {
-            case .web: try ArtifactPages.longImage(await snapshot(content), title: title)
-            case .image: try ArtifactPages.image(Self.drawing(content), title: title)
+            case .web: try ArtifactPages.longImage(page!, title: title)
+            case .image: try ArtifactPages.image(await draw(content), title: title)
             case .file where Self.fileExtension(source).lowercased() == "pdf": try await file()
             case .file:
-                if let image = NSImage(data: try await file()) { try ArtifactPages.image(image, title: title) } else { throw ArtifactExportError.badImage }
+                if let image = ArtifactPicture.image(try await file()) { try ArtifactPages.image(image, title: title) } else { throw ArtifactExportError.badImage }
             default: try pages(content, title: title)
             }
             guard let document = PDFDocument(data: data), !document.isLocked, document.allowsPrinting, printPages(document, title) else {
                 throw ArtifactExportError.print
             }
-            return ArtifactExportResult(message: "인쇄 창을 열었어요")
+            return ArtifactExportResult(message: "인쇄 창을 열었어요" + (page.map(Self.isCut) == true ? Self.cutText : ""))
         }
     }
 
-    /// 고른 것들을 압축 파일 하나로 저장한다. 읽지 못한 것은 빼고 그 수를 알린다.
-    func archive(_ artifacts: [Artifact], model: any ArtifactScreenModel) async throws -> ArtifactExportResult {
-        guard !artifacts.isEmpty else { throw ArtifactExportError.nothingPicked }
+    /// 고른 것들을 압축 파일 하나로 저장한다. 읽지 못한 것은 빼고 그 수를 알린다. `missing`은 부르기 전에 이미 찾지 못한 수다.
+    func archive(_ artifacts: [Artifact], model: any ArtifactScreenModel, missing: Int = 0) async throws -> ArtifactExportResult {
+        guard !artifacts.isEmpty else { throw missing > 0 ? ArtifactExportError.nothingRead : .nothingPicked }
         let (url, handle) = try create("아티팩트 모음", "zip")
         do {
             var zip = ArtifactZip { try handle.write(contentsOf: $0) }
@@ -155,7 +167,7 @@ struct ArtifactExporter {
             guard !names.isEmpty else { throw ArtifactExportError.nothingRead }
             try zip.finish()
             try handle.close()
-            let missed = artifacts.count - names.count
+            let missed = artifacts.count - names.count + missing
             return ArtifactExportResult(message: "\(names.count)개를 압축 파일로 저장했어요" + (missed > 0 ? ". \(missed)개는 읽지 못해 넣지 못했어요" : ""), url: url)
         } catch {
             throw Self.discard(url, handle, after: error)
@@ -236,14 +248,14 @@ struct ArtifactExporter {
 
     // MARK: 바꾸기
 
-    /// 원본 꼴의 파일. 엑셀과 브라우저가 한글을 바로 읽도록 표와 글자 표시가 없는 웹페이지에는 UTF-8 표시(BOM)를 붙인다.
+    /// 원본 꼴의 파일. 표에는 엑셀이 한글을 바로 읽도록 UTF-8 표시(BOM)를 붙이고 수식으로 시작하는 칸을 글자로 만든다.
+    /// 웹페이지에는 바깥과 이어지지 못하게 하는 규칙을 적는다.
     private static func original(_ content: ArtifactContent) -> (ext: String, data: Data)? {
         let text = content.content
-        let marked = text.unicodeScalars.first == "\u{FEFF}" ? Data(text.utf8) : Data([0xEF, 0xBB, 0xBF]) + Data(text.utf8)
         return switch content.kind {
         case .document: ("md", Data(text.utf8))
-        case .table: ("csv", marked)
-        case .web: ("html", text.prefix(1024).lowercased().contains("charset") ? Data(text.utf8) : marked)
+        case .table: ("csv", (text.unicodeScalars.first == "\u{FEFF}" ? Data() : Data([0xEF, 0xBB, 0xBF])) + Data(plainCells(text).utf8))
+        case .web: ("html", Data(ArtifactWebIsolation.sealed(text).utf8))
         case .image: ("svg", Data(text.utf8))
         case .file, .unknown: nil
         }
@@ -258,10 +270,44 @@ struct ArtifactExporter {
         return item
     }
 
-    /// 다른 앱의 표에 바로 붙는 글(칸은 탭, 줄은 줄바꿈).
+    /// 수식으로 시작하는 칸만 글자로 바꾼 CSV. 나머지는 한 글자도 바꾸지 않는다.
+    private static func plainCells(_ csv: String) -> String {
+        let source = ArtifactTableSource(csv)
+        var changed: [ArtifactCell: String] = [:]
+        for (row, cells) in source.values.enumerated() {
+            for (column, value) in cells.enumerated() {
+                let text = ArtifactTable.asText(value)
+                if text != value { changed[ArtifactCell(row: row, column: column)] = text }
+            }
+        }
+        return changed.isEmpty ? csv : source.setting(changed)
+    }
+
+    private static let cutText = ". 페이지가 길어 앞부분만 담았어요"
+    private static func isCut(_ page: NSImage) -> Bool { page.size.height >= ArtifactWebSnapshot.maxHeight }
+
+    /// 종이와 Word에서는 링크를 누를 수 없으므로, 글이 주소와 다르면 뒤에 주소를 적는다.
+    static func withAddresses(_ text: NSAttributedString) -> NSAttributedString {
+        let full = NSMutableAttributedString(attributedString: text)
+        var links: [(end: Int, address: String)] = []
+        text.enumerateAttribute(.link, in: NSRange(location: 0, length: text.length)) { value, range, _ in
+            guard let address = (value as? URL)?.absoluteString ?? value as? String else { return }
+            let shown = text.attributedSubstring(from: range).string
+            let same = [address, address.removingPercentEncoding ?? address].contains { $0 == shown || $0 == shown + "/" || $0.hasSuffix("://" + shown) }
+            if !same { links.append((NSMaxRange(range), address)) }
+        }
+        for (end, address) in links.reversed() {
+            var attributes = text.attributes(at: end - 1, effectiveRange: nil)
+            attributes[.link] = nil
+            full.insert(NSAttributedString(string: " (\(address))", attributes: attributes), at: end)
+        }
+        return full
+    }
+
+    /// 다른 앱의 표에 바로 붙는 글(칸은 탭, 줄은 줄바꿈). 수식으로 시작하는 칸은 글자로 붙는다.
     private static func tabbed(_ table: ArtifactTable) -> String {
         table.rows.map { row in
-            row.map { cell in
+            row.map(ArtifactTable.asText).map { cell in
                 cell.contains { $0 == "\t" || $0 == "\"" || $0.isNewline } ? "\"" + cell.replacingOccurrences(of: "\"", with: "\"\"") + "\"" : cell
             }.joined(separator: "\t")
         }.joined(separator: "\n")
@@ -269,7 +315,7 @@ struct ArtifactExporter {
 
     private func pages(_ content: ArtifactContent, title: String) throws -> Data {
         content.kind == .table ? try ArtifactPages.table(ArtifactTable(csv: content.content), title: title)
-            : try ArtifactPages.document(ArtifactRichText.make(content.content), title: title)
+            : try ArtifactPages.document(Self.withAddresses(ArtifactRichText.make(content.content)), title: title)
     }
 
     static func word(_ text: NSAttributedString) throws -> Data {
@@ -293,8 +339,8 @@ struct ArtifactExporter {
         ])
     }
 
-    private static func drawing(_ content: ArtifactContent) throws -> NSImage {
-        guard let image = NSImage(data: Data(content.content.utf8)) else { throw ArtifactExportError.badImage }
+    private func draw(_ content: ArtifactContent) async throws -> NSImage {
+        guard let image = await drawing(content.content), image.size.width > 0 else { throw ArtifactExportError.badImage }
         return image
     }
 

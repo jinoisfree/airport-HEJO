@@ -29,6 +29,13 @@ extension TerminalModel {
         selectProject(projectID, topic: back?.topicID)
     }
 
+    /// 다른 대화로 가려고 아티팩트 화면을 나간다. 들어오기 전 대화로는 되돌리지 않는다.
+    func stayInChat() {
+        guard navigation.showingArtifacts else { return }
+        artifactReturn = nil
+        navigation.showChat()
+    }
+
     /// 채팅의 결과물 칩을 눌렀다.
     func openArtifact(_ id: String, version: Int) {
         guard overlay == nil else { return }
@@ -43,7 +50,7 @@ extension TerminalModel {
 
     // MARK: 삭제 확인창
 
-    static let keptArtifactsUnknown = "고정한 아티팩트는 남아요. 개수는 확인하지 못했어요."
+    nonisolated static let keptArtifactsUnknown = "고정한 아티팩트는 남아요. 개수는 확인하지 못했어요."
 
     /// 주제들을 지워도 남는 고정 아티팩트 안내. 없거나 서버가 이 기능을 모르면 `nil`.
     func keptArtifactsText(topicIDs: [String]) async -> String? {
@@ -56,7 +63,12 @@ extension TerminalModel {
     }
 
     private func keptArtifactsText(_ queries: [ArtifactQuery]) async -> String? {
-        guard let plugin = pluginClient else { return Self.keptArtifactsUnknown }
+        await Self.keptArtifactsText(queries, plugin: pluginClient)
+    }
+
+    /// 개발실처럼 터미널 모델 밖의 삭제 확인창도 같은 줄을 쓴다.
+    static func keptArtifactsText(_ queries: [ArtifactQuery], plugin: PluginClient?) async -> String? {
+        guard let plugin else { return keptArtifactsUnknown }
         // 답이 늦거나 취소가 먹지 않아도 확인창은 2초 넘게 기다리지 않는다.
         let (answers, answer) = AsyncStream.makeStream(of: Result<Int, HejoError>?.self)
         let work = Task {
@@ -80,7 +92,7 @@ extension TerminalModel {
         case .success(0): return nil
         case .success(let count): return "고정한 아티팩트 \(count)개는 남아요."
         case .failure(let error) where error.isUnsupportedByServer: return nil
-        case .failure, nil: return Self.keptArtifactsUnknown
+        case .failure, nil: return keptArtifactsUnknown
         }
     }
 }
@@ -140,13 +152,34 @@ extension TerminalModel: ArtifactHost {
     }
 
     func showArtifactTopic(_ topicID: String) async -> Bool {
-        guard navigation.showingArtifacts, let plugin = pluginClient else { return false }
+        // 읽는 사이 다른 결과물을 열거나 연결이 바뀌었으면 늦게 온 대화로 바꾸지 않는다.
+        guard wantsArtifactTopic(topicID), let plugin = pluginClient else { return false }
+        artifactTopicFailed = false
         if selectedTopicID == topicID { return true }
-        guard let topic = try? await plugin.topic(id: topicID), pluginClient?.connectionID == plugin.connectionID,
-              navigation.showingArtifacts else { return false }
-        selectProject(topic.projectID)
-        selectTopic(topic.id, known: topic, markRead: false)
+        let topic = try? await plugin.topic(id: topicID)
+        guard wantsArtifactTopic(topicID), pluginClient?.connectionID == plugin.connectionID, !Task.isCancelled else { return false }
+        if let topic {
+            selectProject(topic.projectID)
+            selectTopic(topic.id, known: topic, markRead: false)
+        }
+        artifactTopicFailed = selectedTopicID != topicID
+        return !artifactTopicFailed
+    }
+
+    private func wantsArtifactTopic(_ topicID: String) -> Bool {
+        presentation.mode == .full && navigation.showingArtifacts && artifacts.opened?.artifact.topicID == topicID
+    }
+
+    /// 오른쪽 대화 칸에 채팅을 그려도 되는가. 고른 대화가 열어 둔 결과물의 대화일 때만 참이다.
+    var showsArtifactTopic: Bool {
+        guard let topicID = artifacts.opened?.artifact.topicID else { return false }
         return selectedTopicID == topicID
+    }
+
+    /// 이벤트만 끊겼을 때는 스스로 다시 잇는다. 그때 새로 연결하면 모든 대화에서 쓰던 글이 비워진다.
+    func reconnectArtifacts() {
+        guard phase.isConnected else { return reconnect() }
+        artifacts.notice = ArtifactNotice("연결을 다시 잇고 있어요. 잠시만 기다려 주세요")
     }
 
     func leaveToTopic(_ topicID: String) async -> Bool {
@@ -180,7 +213,8 @@ extension TerminalModel: ArtifactHost {
             guard await leaveToTopic(topic.id), selectedTopicID == topic.id else { return false }
             let before = draft.attachments.count
             await attachGenerated(file)
-            return draft.attachments.count > before
+            // 올리지 못한 첨부는 칩이 남아도 붙인 것이 아니다.
+            return draft.attachments.count > before && draft.attachments.last?.isFailed == false
         case .newTopic(let projectID):
             guard pluginClient != nil else { return false }
             artifactReturn = nil

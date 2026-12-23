@@ -92,6 +92,9 @@ final class HostedPanel {
         return walk(host)
     }
 
+    /// 보이지 않는 시험 창은 스스로 다시 그리지 않는다. 바뀐 값을 화면에 옮긴다.
+    func draw() { host.layoutSubtreeIfNeeded() }
+
     func close() {
         window.contentView = nil
         window.close()
@@ -183,10 +186,180 @@ struct ArtifactIntegrationTests {
         let sent = try harness.server.sent("POST", "/topics/topic_a/messages").map(body)
         #expect(sent.map { $0["artifact_context"] != nil } == [false, true, false])
         #expect(sent[1]["artifact_context"] == .object([
-            "mode": .string("revise"), "artifact_id": .string("doc"), "version": .number(1), "quote": .string("고른 글"),
+            // 예전 1판을 보고 있어도 최신 2판을 고친다.
+            "mode": .string("revise"), "artifact_id": .string("doc"), "version": .number(2), "quote": .string("고른 글"),
         ]))
         #expect(sent[1]["to"] == .array([.string("nova")]))  // 대화의 기본 직원(atlas)이 아니라 만든 직원
         #expect(model.artifacts.quote == nil)
+    }
+
+    // MARK: 대화 칸
+
+    private static let two = [Routes.artifact("doc", .document, version: 2), Routes.artifact("other", .document, topic: "topic_b")]
+
+    @Test func lateTopicDoesNotReplaceTheOneOpenedAfterIt() async {
+        let harness = await TerminalHarness.make { Routes.install($0, Self.two) }
+        defer { harness.cleanup() }
+        let model = harness.model
+        model.selectTopic("topic_b")
+        let gate = harness.server.gate("GET", "/topics/topic_a")
+        model.openArtifacts()
+        let first = Task { await model.artifacts.open("doc", version: nil) }
+        #expect(await waitUntil { !harness.server.sent("GET", "/topics/topic_a").isEmpty && model.artifacts.opened?.artifact.id == "doc" })
+        #expect(!model.showsArtifactTopic)
+        await model.artifacts.open("other", version: nil)
+        gate.open()
+        await first.value
+        #expect(model.selectedTopicID == "topic_b" && model.showsArtifactTopic)
+    }
+
+    @Test func messageIsNotSentToAnotherConversation() async {
+        let harness = await TerminalHarness.make {
+            Routes.install($0)
+            $0.plugin("POST", "/topics/topic_b/messages", Routes.sentReply("topic_b"))
+        }
+        defer { harness.cleanup() }
+        let model = harness.model
+        await harness.loadComposer()
+        model.openArtifacts()
+        model.artifacts.isVisible = true
+        await model.artifacts.open("doc", version: nil)
+        model.selectTopic("topic_b")
+        model.setDraftText("더 짧게")
+        #expect(await model.sendDraft() == false)
+        #expect(harness.server.sent("POST", "/topics/topic_b/messages").isEmpty)
+        #expect(model.draft.text == "더 짧게")
+    }
+
+    // 라이트 모드에서는 열어 둔 결과물이 보이지 않는다. 헤드에게 보내는 글을 막지 않는다.
+    @Test func openArtifactDoesNotBlockLightChat() async throws {
+        let topic = ControlRoomScene.topicID
+        let harness = await TerminalHarness.make {
+            ControlRoomScene.install($0)
+            Routes.install($0)
+            $0.plugin("POST", "/topics/\(topic)/messages", Routes.sentReply(topic))
+        }
+        defer { harness.cleanup() }
+        let model = harness.model
+        model.installPresentation(settings: PetSettings(defaults: harness.settings))
+        model.presentation.onSwitch = { _ in true }
+        model.openArtifacts()
+        await model.artifacts.open("doc", version: nil)
+        try #require(model.artifacts.opened != nil)
+        try #require(model.switchTerminalMode())
+        try #require(await waitUntil { model.lightReady && model.selectedTopicID == topic })
+        #expect(model.navigation.showingArtifacts && !model.showsArtifactTopic)
+        model.setDraftText("안녕")
+        #expect(await model.sendDraft())
+        #expect(harness.server.sent("POST", "/topics/\(topic)/messages").count == 1)
+    }
+
+    @Test func studioDialogTellsNothingLeftFromUnknown() async throws {
+        let harness = await TerminalHarness.make { Routes.install($0) }
+        defer { harness.cleanup() }
+        let plugin = try #require(harness.model.pluginClient)
+        harness.server.plugin("GET", "/artifacts", .ok(Routes.page([])))
+        #expect(await SettingsStudioSessionClient(resolve: { plugin }).keptArtifactsText(topicID: "topic_a") == nil)
+        #expect(await SettingsStudioSessionClient(resolve: { nil }).keptArtifactsText(topicID: "topic_a") == TerminalModel.keptArtifactsUnknown)
+    }
+
+    @Test func panelFollowsTheArtifactAndOffersRetry() async throws {
+        let harness = await TerminalHarness.make {
+            Routes.install($0)
+            $0.plugin("GET", "/topics/topic_a", .error(500, code: "internal"))
+        }
+        defer { harness.cleanup() }
+        let model = harness.model
+        model.selectTopic("topic_b")
+        model.openArtifacts()
+        let panel = HostedPanel(ArtifactsPanel(terminal: model))
+        defer { panel.close() }
+        await model.artifacts.open("doc", version: nil)
+        #expect(await waitUntil { model.artifactTopicFailed })
+        #expect(!model.showsArtifactTopic)
+        harness.server.plugin("GET", "/topics/topic_a", .ok(Fixture.topic("topic_a", title: "헤드라인 후보", no: 1)))
+        #expect(await model.showArtifactTopic("topic_a"))
+        #expect(model.showsArtifactTopic && !model.artifactTopicFailed)
+        panel.draw()
+        // 다른 까닭으로 고른 대화가 바뀌어도 화면이 다시 맞춘다.
+        model.selectTopic("topic_b")
+        #expect(await waitUntil { panel.draw(); return model.selectedTopicID == "topic_a" })
+        // 다시 연결하면 고른 대화가 처음으로 돌아간다. 그래도 맞춘다.
+        await model.connectAndLoad()
+        #expect(await waitUntil { panel.draw(); return model.showsArtifactTopic })
+    }
+
+    @Test func nextAttentionLeavesTheArtifactScreen() async {
+        let harness = await TerminalHarness.make {
+            Routes.install($0)
+            $0.plugin("GET", "/pending", .ok(Fixture.pendingList([Fixture.approval("pnd_1", topic: "topic_b")])))
+        }
+        defer { harness.cleanup() }
+        let model = harness.model
+        model.openArtifacts()
+        await model.artifacts.open("doc", version: nil)
+        #expect(await waitUntil { !AttentionNavigator.targets(from: model.pending).isEmpty })
+        model.jumpToNextAttention()
+        #expect(!model.navigation.showingArtifacts && model.artifactReturn == nil)
+    }
+
+    // 오른쪽 대화의 편명 칩. 화면에 남으면 결과물의 대화로 도로 돌아간다.
+    @Test func flightChipLeavesTheArtifactScreen() async {
+        let harness = await TerminalHarness.make { Routes.install($0) }
+        defer { harness.cleanup() }
+        let model = harness.model
+        model.openArtifacts()
+        await model.artifacts.open("doc", version: nil)
+        #expect(await model.showArtifactTopic("topic_a"))
+        await model.perform(.selectTopic("topic_a"))
+        #expect(model.navigation.showingArtifacts)
+        await model.perform(.selectTopic("topic_b"))
+        #expect(!model.navigation.showingArtifacts && model.artifactReturn == nil && model.selectedTopicID == "topic_b")
+    }
+
+    // MARK: 연결
+
+    @Test func signInScreenIsNotHiddenBehindArtifacts() async {
+        let harness = await TerminalHarness.make(credential: nil, ready: false) {
+            $0.route("GET", "/api/auth/providers", .ok(#"{"providers":[{"name":"example-password","display_name":"Example Password","supports_password":true}]}"#))
+        }
+        defer { harness.cleanup() }
+        let model = harness.model
+        #expect(await waitUntil { if case .authRequired = model.phase { true } else { false } })
+        #expect(model.needsLogin)
+    }
+
+    @Test func changingTheAddressWarnsOnceAboutUnsavedText() async {
+        let harness = await TerminalHarness.make { Routes.install($0) }
+        defer { harness.cleanup() }
+        let model = harness.model
+        await model.artifacts.open("doc", version: nil)
+        model.artifacts.beginEditing()
+        model.artifacts.editing?.text = "고친 글"
+        #expect(await model.changeAddress("http://127.0.0.1:9120")?.contains("고치던 글") == true)
+        #expect(model.artifacts.editing?.text == "고친 글" && model.phase.isConnected)
+        #expect(await model.changeAddress("http://127.0.0.1:9120")?.contains("고치던 글") != true)
+    }
+
+    @Test func failedUploadIsNotReportedAsAttached() async {
+        let harness = await TerminalHarness.make {
+            Routes.install($0)
+            $0.plugin("POST", "/topics/topic_b/attachments", .error(500, code: "internal"))
+        }
+        defer { harness.cleanup() }
+        let file = PendingFile(name: "a.md", mime: "text/markdown", data: Data("글".utf8))
+        let topic = ArtifactTopicChoice(id: "topic_b", projectID: "proj_a", flightCode: "HJ002", title: "견적 정리", projectName: "")
+        #expect(await harness.model.attachArtifact(file, to: .topic(topic)) == false)
+        #expect(harness.model.selectedTopicID == "topic_b")
+    }
+
+    @Test func sameTextWithAnotherContextIsAnotherMessage() {
+        let context = ArtifactContext.revise(artifactID: "doc", version: 2, quote: nil)
+        func print(_ artifact: ArtifactContext?) -> String {
+            SubmissionTracker.fingerprint(text: "더 짧게", to: nil, attachments: nil, mode: nil, artifact: artifact)
+        }
+        #expect(Set([print(nil), print(context), print(.revise(artifactID: "doc", version: 3, quote: nil))]).count == 3)
+        #expect(print(context) == print(context))
     }
 
     @Test(arguments: [ArtifactReviseBlock.trashed, .topicArchived, .notMember, .topicDeleted])

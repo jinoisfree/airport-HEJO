@@ -67,7 +67,6 @@ class ArtifactGridView: NSView, NSMenuItemValidation {
     func show(_ table: ArtifactTable, style: ArtifactGridStyle) {
         guard table != self.table || style != self.style else { return }
         measure = ArtifactGridMeasure(table, style: style)
-        spokenCells = [:]
         setAccessibilityLabel("표, \(table.rows.count)줄 \(table.columnCount)열")
         arrange()
     }
@@ -80,6 +79,8 @@ class ArtifactGridView: NSView, NSMenuItemValidation {
 
     private func arrange() {
         grid = measure.layout(width: viewport.width)
+        // 화면 낭독이 옛 자리를 가리키지 않게 다시 만든다.
+        spokenCells = [:]
         updateSize()
         layoutChanged()
         placeCanvas(force: true)

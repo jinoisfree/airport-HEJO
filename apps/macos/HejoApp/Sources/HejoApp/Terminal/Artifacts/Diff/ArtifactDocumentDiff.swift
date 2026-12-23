@@ -109,8 +109,9 @@ enum ArtifactDocumentDiff {
             i += 1
             if isBlank(line) { continue }
             if isFence(line) {
-                i = lines[i...].firstIndex(where: isFenceEnd).map { $0 + 1 } ?? lines.count
-                add(.block, from: start)
+                i = lines[i...].firstIndex { MarkdownParser.closesFence($0, opened: line) }.map { $0 + 1 } ?? lines.count
+                // 코드 안의 공백은 뜻이 있어 원문 그대로 견준다.
+                add(.block, from: start, key: lines[start..<i].joined(separator: "\n"))
             } else if let header = tableHeader(lines, at: start) {
                 i += 1
                 while i < lines.count, lines[i].contains("|"), !isBlank(lines[i]) { i += 1 }
@@ -149,11 +150,6 @@ enum ArtifactDocumentDiff {
     private static func isBlank(_ line: String) -> Bool { line.allSatisfy(\.isWhitespace) }
 
     private static func isFence(_ line: String) -> Bool { line.trimmingCharacters(in: .whitespaces).hasPrefix("```") }
-
-    private static func isFenceEnd(_ line: String) -> Bool {
-        let trimmed = line.trimmingCharacters(in: .whitespaces)
-        return trimmed.hasPrefix("```") && trimmed.allSatisfy { $0 == "`" }
-    }
 
     private static func isHeading(_ line: String) -> Bool {
         let trimmed = line.trimmingCharacters(in: .whitespaces)

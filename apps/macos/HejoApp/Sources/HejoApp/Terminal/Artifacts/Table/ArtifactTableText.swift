@@ -59,7 +59,7 @@ extension ArtifactTable {
                 let needsQuote = value.hasPrefix("\"") || value.contains { $0 == "\t" || $0.isNewline }
                 return needsQuote ? ArtifactTableSource.encode(value, quoted: true) : value
             }.joined(separator: "\t")
-        }.joined(separator: "\n")
+        }.joined(separator: "\n") + (range.rows.count > 1 ? "\n" : "")  // 엑셀처럼 끝맺어야 마지막 빈 줄이 남는다
     }
 
     /// 머리를 뺀 값이 모두 숫자·통화·단위 꼴인 열. 오른쪽으로 맞춘다.
@@ -92,6 +92,12 @@ extension ArtifactTable {
         rest = rest[digits.endIndex...]
         if rest.first == " " { rest = rest.dropFirst() }
         return rest.count <= 6 && rest.allSatisfy { $0.isLetter || "%‰°℃℉/²³".contains($0) }
+    }
+
+    /// 다른 표 프로그램에서 수식으로 실행될 칸은 앞에 `'`를 붙여 글자로 만든다. 수와 `-` 하나는 그대로 둔다.
+    static func asText(_ value: String) -> String {
+        guard let first = value.first, "=+-@\t\r".contains(first), value.count > 1, !isNumeric(value) else { return value }
+        return "'" + value
     }
 
     private func header(_ column: Int) -> String {

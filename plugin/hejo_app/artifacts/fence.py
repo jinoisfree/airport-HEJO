@@ -146,13 +146,14 @@ def _unmarked(block: _Block, used: set[str]) -> Fence | None:
     kind, heads, fallback = rule
     if not block.content.lstrip()[:20].lower().startswith(heads):
         return None
-    title = _title(block.content) or fallback
-    base = slug = f"{kind}-{hashlib.sha256(title.encode('utf-8', 'surrogatepass')).hexdigest()[:8]}"
+    title = _title(block.content)
+    # 제목이 없는 것끼리는 서로 다른 결과물일 수 있어 내용으로 가른다
+    base = slug = f"{kind}-{hashlib.sha256((title or block.content).encode('utf-8', 'surrogatepass')).hexdigest()[:8]}"
     number = 2
     while slug in used:
         slug = f"{base}-{number}"
         number += 1
-    return Fence(slug, kind, title, "", block.content, None, block.start, block.end, detected=True)
+    return Fence(slug, kind, title or fallback, "", block.content, None, block.start, block.end, detected=True)
 
 
 def _title(content: str) -> str:

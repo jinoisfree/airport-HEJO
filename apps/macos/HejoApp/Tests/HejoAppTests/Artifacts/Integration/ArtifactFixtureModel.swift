@@ -115,6 +115,8 @@ final class ArtifactFixtureModel: ArtifactScreenModel {
     }
 
     func refresh() async { calls.append("refresh") }
+    func reconnect() async { calls.append("reconnect") }
+    func artifacts(_ ids: [String]) async -> [Artifact] { loadedArtifacts(ids) }
     func loadMore() async { calls.append("loadMore") }
     func open(_ id: String, version: Int?) async { calls.append("open \(id)" + (version.map { " \($0)" } ?? "")) }
     func close() { calls.append("close") }

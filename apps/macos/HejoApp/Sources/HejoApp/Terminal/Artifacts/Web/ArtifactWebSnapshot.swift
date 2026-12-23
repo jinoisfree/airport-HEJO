@@ -11,7 +11,12 @@ enum ArtifactWebSnapshot {
     /// `full`이 담는 가장 긴 높이. 이보다 긴 페이지는 여기서 잘리고 아래쪽은 그림에 없다.
     static let maxHeight: CGFloat = 10_000
 
+    /// `drawing`이 만드는 그림의 가장 긴 쪽.
+    static let maxDrawingSide: CGFloat = 4_000
+
     static let queue = ArtifactSnapshotQueue()
+    /// 열어 보기와 내보내기의 그림. 카드 그림을 기다리지 않는다.
+    static let front = ArtifactSnapshotQueue()
 
     /// 카드용 작은 그림. `key`(아티팩트 id와 판)로 최대 60장을 메모리에 둔다.
     static func thumbnail(key: String, html: String, limit: Duration = .seconds(3), in queue: ArtifactSnapshotQueue = queue) async -> NSImage? {
@@ -33,6 +38,24 @@ enum ArtifactWebSnapshot {
         let size = CGSize(width: width, height: (width * 0.75).rounded())
         return await queue.image(key: nil) {
             await capture(html, size: size, limit: limit) { await wholePage($0, size: size) }
+        }
+    }
+
+    /// 직원이 그린 SVG를 폭 `width`(없으면 원래의 두 배)로 그린다. 그림의 `size`는 원래 크기다. 읽을 수 없거나 오래 걸리면 `nil`.
+    static func drawing(_ source: String, key: String? = nil, width: CGFloat? = nil, background: UInt32 = 0xFFFFFF,
+                        limit: Duration = .seconds(5), in queue: ArtifactSnapshotQueue = front) async -> NSImage? {
+        await queue.image(key: key) {
+            guard let drawing = ArtifactDrawing(source) else { return nil }
+            let natural = drawing.size
+            let scale = min((width ?? natural.width * 2) / natural.width, maxDrawingSide / max(natural.width, natural.height))
+            let size = CGSize(width: max(1, (natural.width * scale).rounded()), height: max(1, (natural.height * scale).rounded()))
+            let image = await capture(drawing.page(background: background), size: size, limit: limit) { page in
+                await withCheckedContinuation { done in
+                    page.webView.takeSnapshot(with: nil) { image, _ in done.resume(returning: image) }
+                }
+            }
+            image?.size = natural
+            return image
         }
     }
 
@@ -167,10 +190,14 @@ final class ArtifactSnapshotQueue {
         }
     }
 
+    /// 비운 횟수. 기다리는 사이 달라졌으면 찍지 못한 것이 아니라 그만둔 것이다.
+    private(set) var clears = 0
     private var waiting: [Job] = []
     private var running: Job?
     /// 오래 쓰지 않은 것이 앞에 있다.
     private var images: [(key: String, image: NSImage)] = []
+    /// 찍지 못한 횟수. 멈추는 페이지를 카드가 보일 때마다 다시 열지 않게 두 번까지만 해 본다.
+    private var failures: [String: Int] = [:]
 
     /// `key`가 없으면 기억하지 않고, 기다리는 것들보다 먼저 찍는다.
     func image(key: String?, render: @escaping Render) async -> NSImage? {
@@ -179,6 +206,7 @@ final class ArtifactSnapshotQueue {
             images.append(hit)
             return hit.image
         }
+        if let key, failures[key, default: 0] >= 2 { return nil }
         let id = UUID()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { waiter in
@@ -198,7 +226,9 @@ final class ArtifactSnapshotQueue {
     }
 
     func clear() {
+        clears += 1
         images = []
+        failures = [:]
         let dropped = waiting
         waiting = []
         dropped.forEach { $0.answer(nil) }
@@ -214,9 +244,13 @@ final class ArtifactSnapshotQueue {
             let image = await job.render()
             running = nil
             // 기다리는 이가 없으면 그만둔 것이다(취소, 연결 바뀜). 남기지 않는다.
-            if let key = job.key, let image, !job.waiters.isEmpty {
-                images.append((key, image))
-                if images.count > Self.capacity { images.removeFirst() }
+            if let key = job.key, !job.waiters.isEmpty {
+                if let image {
+                    images.append((key, image))
+                    if images.count > Self.capacity { images.removeFirst() }
+                } else {
+                    failures[key, default: 0] += 1
+                }
             }
             job.answer(image)
             startNext()

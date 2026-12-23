@@ -98,6 +98,54 @@ struct ArtifactWebSnapshotTests {
         #expect(color(image, x: 100, y: 9900) == "blue")
     }
 
+    // MARK: 직원이 그린 그림
+
+    @Test func SVG를_격리해서_원래_크기로_그린다() async throws {
+        let server = try LoopbackServer()
+        defer { server.stop() }
+        #expect(await waitUntil { server.port != 0 })
+        let svg = """
+            <svg width="200" height="100"><script>document.documentElement.innerHTML = ''</script>
+            <image href="http://127.0.0.1:\(server.port)/x" width="9" height="9"/><rect width="200" height="100" fill="blue"/>
+            <g id="a"><rect x="100" width="10" height="100" fill="black"/></g><use xlink:href="#a" x="90"/></svg>
+            """
+        let image = try #require(await ArtifactWebSnapshot.drawing(svg, width: 800, limit: Self.patient, in: queue))
+        #expect(image.size == CGSize(width: 200, height: 100))
+        #expect((image.representations.map(\.pixelsWide).max() ?? 0) >= 800)
+        #expect(color(image, x: 20, y: 50) == "blue")
+        #expect(color(image, x: 195, y: 50) == "black")
+        #expect(server.connections == 0)
+    }
+
+    @Test func 겹쳐_부풀린_SVG는_그리지_않는다() {
+        func nested(_ depth: Int) -> String {
+            let groups = (1...depth).map { "<g id=\"g\($0)\">" + String(repeating: "<use href=\"#g\($0 - 1)\"/>", count: 10) + "</g>" }
+            return "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 9 9\"><defs><g id=\"g0\"><rect width=\"1\" height=\"1\"/></g>"
+                + groups.joined() + "</defs><use href=\"#g\(depth)\"/></svg>"
+        }
+        let start = ContinuousClock.now
+        #expect(ArtifactDrawing(nested(3)) != nil)
+        #expect(ArtifactDrawing(nested(6)) == nil && ArtifactDrawing(nested(30)) == nil)
+        #expect(ArtifactDrawing("<svg><g id=\"a\"><use href=\"#a\"/><use href=\"#a\"/></g></svg>") == nil)
+        #expect(ArtifactDrawing(nested(6).replacingOccurrences(of: "href=\"#", with: "z:href=\"#")) == nil)
+        #expect(ArtifactDrawing("<svg><g id=\"a\"><use href=\"#%61\"/><use href=\"#%61\"/></g></svg>") == nil)
+        #expect(ArtifactDrawing("<!DOCTYPE svg [<!ENTITY a \"b\">]><svg>&a;</svg>") == nil)
+        #expect(ContinuousClock.now - start < .seconds(2))
+    }
+
+    @Test func SVG만_그림으로_읽고_크기를_안다() {
+        func size(_ attributes: String) -> CGSize? { ArtifactDrawing("\n<svg \(attributes)><rect/></svg>")?.size }
+        #expect(size("viewBox=\"0 0 200 100\"") == CGSize(width: 200, height: 100))
+        #expect(size("viewBox='0,0,200,100' width='50'") == CGSize(width: 50, height: 25))
+        #expect(size("width='100%' height='72pt'") == CGSize(width: 300, height: 96))
+        #expect(size("width='40px' height='20'") == CGSize(width: 40, height: 20))
+        #expect(size("") == CGSize(width: 300, height: 150))
+        #expect(ArtifactDrawing("<?xml version=\"1.0\"?><!-- <svg --><svg><rect/></svg>")?.source
+            == "<?xml version=\"1.0\"?><!-- <svg --><svg xmlns=\"http://www.w3.org/2000/svg\"><rect/></svg>")
+        #expect(ArtifactDrawing("<svg><rect") == nil)
+        #expect(ArtifactDrawing("<p>글</p>") == nil)
+    }
+
     @Test func 멈춘_페이지는_시간_안에_그만둔다() async {
         let start = ContinuousClock.now
         let image = await ArtifactWebSnapshot.capture(

@@ -89,6 +89,11 @@ enum MessageScrollPolicy {
         !bottomVisible && attempt < settleAttempts
     }
 
+    /// 읽던 글로 한 번 더 옮길까: 그 글이 아직 맨 위에 보이지 않고 횟수가 남았다. 맨 아래가 보이면 더 올릴 수 없는 글이다.
+    static func shouldRetryRow(attempt: Int, rowID: String, firstID: String?, bottomVisible: Bool) -> Bool {
+        firstID != rowID && !bottomVisible && attempt < settleAttempts
+    }
+
     /// 마지막 메시지가 길어지거나(진행 중 답) 상태가 바뀌었을 때 맨 아래를 따라갈까: 정착 뒤 맨 아래에 고정된 동안만.
     /// 사용자가 위로 올려 읽는 중(고정 풀림)이면 자리를 빼앗지 않는다.
     static func followsGrowth(topicID: String, settledTopicID: String?, pinnedToBottom: Bool) -> Bool {
@@ -113,6 +118,10 @@ enum MessageScrollPolicy {
         guard followPending, let distance else { return false }
         return distance > bottomTolerance
     }
+
+    /// 맨 아래를 잃었는가: 맨 아래에 고정돼 있는데 보이는 글이 하나도 없다. 끝까지 내린 직후 게으른 목록이 전체 높이를 크게
+    /// 잘못 어림하면 빈 자리만 남는다. 글이 보이면(활동 단계를 펼친 때 등) 끌어내리지 않는다.
+    static func lostBottom(pinnedToBottom: Bool, showsRows: Bool) -> Bool { pinnedToBottom && !showsRows }
 
     /// '따라갈 것 남음'이 켜진 동안 스크롤 위치나 내용 높이가 바뀌었을 때 할 일.
     enum FollowStep: Equatable {

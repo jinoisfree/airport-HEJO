@@ -64,6 +64,14 @@ struct ArtifactDiffTests {
         #expect(count(.document, "1. 가\n2. 나\n3. 다", "1. 가\n2. 새것\n3. 나\n4. 다") == [1, 0])
     }
 
+    @Test func 긴_울타리_안의_짧은_울타리는_내용이다() {
+        let text = "````md\n```\n# 안\n```\n````\n끝"
+        #expect(ArtifactDocumentDiff.units(text).count == 2)
+        #expect(count(.document, text, text.replacingOccurrences(of: "# 안", with: "# 밖")) == [1, 1])
+        // 코드 안에서는 줄 끝 공백도 다른 글이다.
+        #expect(count(.document, "```\na\n```", "```\na  \n```") == [1, 1])
+    }
+
     @Test func 코드_블록은_한_덩이다() {
         #expect(count(.document, "```\n# 가\n\n- 나\n```\n뒤", "```\n# 가\n\n- 다\n```\n뒤") == [1, 1])
     }
@@ -179,8 +187,9 @@ struct ArtifactDiffTests {
     }
 
     /// 한도(100,000자)의 글 두 판, 3,000줄이 전부 다르거나 거꾸로 놓인 경우. 다른 시험에 밀리지 않게 이 스레드의 일한 시간을 잰다.
+    /// 혼자 돌면 0.6초 안이고, 전체 시험으로 코어가 다 차면 1.1초까지 는다.
     @Test(arguments: [ArtifactKind.document, .table, .web])
-    func 큰_글도_일_초_안에_끝난다(kind: ArtifactKind) {
+    func 큰_글도_이_초_안에_끝난다(kind: ArtifactKind) {
         func text(_ mark: String) -> String {
             let line = { (n: Int) in "\(mark)\(n)," + String(repeating: "가", count: 26 - String(n).count) }
             return (1...3_000).map(line).joined(separator: kind == .document ? "\n\n" : "\n")
@@ -192,7 +201,7 @@ struct ArtifactDiffTests {
             let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
             _ = ArtifactDiffPage(ArtifactDiffInput(kind: kind, old: old, new: new))
             let seconds = Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start) / 1e9
-            #expect(seconds < 1)
+            #expect(seconds < 2)
         }
         if kind == .web { #expect(count(kind, old, text("새")) == [3_000, 3_000]) }
     }

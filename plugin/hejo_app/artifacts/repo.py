@@ -429,7 +429,10 @@ class ArtifactRepo:
                 raise errors.invalid_request("파일 종류의 내용은 직접 고칠 수 없습니다.", "content")
             if base != row["version"]:
                 raise errors.artifact_version_conflict(row["version"])
-            if self._working(artifact_id) is not None:
+            # 답하는 중인 직원은 지금 고친 내용을 모른 채 새 판을 내고, 그러면 고친 내용이 그 판에 묻힌다
+            if self._working(artifact_id) is not None or self.store.one(
+                    "SELECT 1 FROM deliveries WHERE topic_id = ? AND recipient_profile = ? AND state = 'running' LIMIT 1",
+                    (row["topic_id"], row["profile"])) is not None:
                 raise errors.artifact_busy(artifact_id)
             if target is None:
                 new = NewVersion(row["slug"], row["kind"], row["title"], "", content)
@@ -525,7 +528,7 @@ class ArtifactRepo:
     # -- 답에서 저장(intake) ------------------------------------------------------------------------------
     def record(self, *, topic_id: str, profile: str, message_id: str, items: list[NewVersion]) -> int:
         """한 트랜잭션으로 저장하고 새로 만든 판의 수를 돌려준다. 직원이 쓴 판이므로 `told_version = version`이 된다."""
-        made = 0
+        made = repeated = 0
         with self.store.txn():
             topic = self.store.one(
                 "SELECT t.project_id, t.flight_no, p.name FROM topics t JOIN projects p ON p.id = t.project_id WHERE t.id = ?", (topic_id,))
@@ -536,12 +539,15 @@ class ArtifactRepo:
                 if row is None:
                     self._create(topic_id, topic, profile, message_id, item)
                 elif self._same_as_latest(row, item):
+                    self.store.run("INSERT OR IGNORE INTO artifact_repeats(message_id, artifact_id, version) VALUES (?, ?, ?)",
+                                   (message_id, row["id"], row["version"]))
+                    repeated += 1
                     continue
                 else:
                     self._push(row, item, origin="agent", message_id=message_id)
                 made += 1
-            if made:
-                # 결과가 저장된 요청은 여기서 닫는다. 그 아티팩트가 나중에 완전히 지워져도 '결과물이 없어요'로 되살아나지 않는다.
+            if made or repeated:
+                # 결과가 저장됐거나 이미 있던 판에 이어진 요청은 여기서 닫는다. 그 아티팩트가 나중에 완전히 지워져도 '결과물이 없어요'로 되살아나지 않는다.
                 self.store.run(
                     "UPDATE artifact_requests SET dismissed_at = ? WHERE dismissed_at IS NULL AND message_id IN "
                     "(SELECT d.message_id FROM messages m JOIN deliveries d ON d.id = m.delivery_id WHERE m.id = ?)",
@@ -590,10 +596,14 @@ class ArtifactRepo:
         return self.store.one("SELECT * FROM artifacts WHERE topic_id = ? AND slug = ? AND trashed_at IS NULL", (topic_id, slug))
 
     def refs(self, message_id: str) -> list[dict[str, Any]]:
-        """`Message.artifacts`: 그 답에서 저장된 판 `{artifact_id, version, slug, kind, title}`, 저장한 순서. 없으면 []."""
-        return [dict(r) for r in self.store.all(
-            "SELECT v.artifact_id, v.version, a.slug, v.kind, a.title FROM artifact_versions v JOIN artifacts a ON a.id = v.artifact_id "
-            "WHERE v.message_id = ? ORDER BY v.rowid", (message_id,))]
+        """`Message.artifacts`: 그 답에서 저장된 판 `{artifact_id, version, slug, kind, title}`, 저장한 순서. 같은 내용을 다시 낸 것은
+        이미 있던 판으로 뒤에 붙는다. 없으면 []."""
+        found = "SELECT v.artifact_id, v.version, a.slug, v.kind, a.title FROM artifact_versions v JOIN artifacts a ON a.id = v.artifact_id "
+        rows = self.store.all(f"{found}WHERE v.message_id = ? ORDER BY v.rowid", (message_id,))
+        rows += self.store.all(
+            f"{found}JOIN artifact_repeats r ON r.artifact_id = v.artifact_id AND r.version = v.version "
+            "WHERE r.message_id = ? ORDER BY r.rowid", (message_id,))
+        return [dict(r) for r in rows]
 
     # -- 요청(service·guide·engine) ------------------------------------------------------------------------
     def check_revise(self, topic_id: str | None, artifact_id: str, version: int) -> sqlite3.Row:

@@ -263,6 +263,17 @@ struct ArtifactTableEditorTests {
         #expect(rig.model.text == "a,b\n1,2끝\n")
     }
 
+    @Test func 쓰던_칸에_여러_줄을_붙이면_아래_칸을_덮지_않는다() {
+        let rig = TableRig("주소,메모\n서울 ,가\n부산,나")
+        defer { rig.tearDown() }
+        rig.click(1, 0)
+        rig.field.setSelectedRange(NSRange(location: 3, length: 0))
+        rig.put("마포구\r\n합정동\r\n")
+        rig.command("v", 9)
+        rig.enter()
+        #expect(ArtifactTable(csv: rig.model.text).rows == [["주소", "메모"], ["서울 마포구\n합정동", "가"], ["부산", "나"]])
+    }
+
     @Test func 칸_안의_글을_복사하고_잘라낸다() {
         let rig = TableRig("a,b\n글자,2\n")
         defer { rig.tearDown() }
@@ -282,7 +293,7 @@ struct ArtifactTableEditorTests {
         rig.drag(from: (1, 0), to: (2, 1))
         #expect(rig.editor.openCell == nil)
         rig.command("c", 8)
-        #expect(rig.copied == "1\t2\n3\t4")
+        #expect(rig.copied == "1\t2\n3\t4\n")
         rig.key("\u{7F}", 51)
         #expect(rig.model.text == "a,b\n,\n,\n")
         rig.command("z", 6)
@@ -412,7 +423,7 @@ struct ArtifactTableViewTests {
         rig.click(1, 0)
         rig.click(2, 1, .shift)
         rig.command("c", 8)
-        #expect(rig.copied == "A 14형\t1.4kg\nB 13형\t1.1kg")
+        #expect(rig.copied == "A 14형\t1.4kg\nB 13형\t1.1kg\n")
         // 고치기를 부탁할 수 없으면 복사만 있다.
         #expect(rig.bar.quoteButton.isHidden)
         rig.arrow(.right, .shift)

@@ -293,3 +293,18 @@ async def test_daily_refresh_revises_the_latest_version(hermes_home):
         await env.runtime.engine.tick_daily()
         await env.idle()
         assert len(blocks(env)) == 2 and env.runtime.store.scalar("SELECT COUNT(*) FROM daily_jobs") == 1
+
+
+@async_test
+async def test_daily_refresh_does_not_read_the_title_as_a_search_request(hermes_home):
+    """웹 도구 확인은 사용자가 쓴 예약 글에만 한다. 직원이 지은 제목의 '뉴스'는 검색 부탁이 아니다."""
+    async with make_env(hermes_home) as env:
+        _, topic = await new_topic(env)
+        artifact = await make(env, topic, answer=DOC.replace('title="일정"', 'title="뉴스 기사 검색 정리"'))
+        assert artifact["title"] == "뉴스 기사 검색 정리"
+        await env.ok(await env.request("PATCH", f"/artifacts/{artifact['id']}", body={"daily": True}))
+        env.clock.advance(86400)
+        env.fake.script("mira", Complete(doc("# 둘째 날")))
+        await env.runtime.engine.tick_daily()
+        await env.idle()
+        assert (await env.ok(await env.get(f"/artifacts/{artifact['id']}")))["artifact"]["version"] == 2

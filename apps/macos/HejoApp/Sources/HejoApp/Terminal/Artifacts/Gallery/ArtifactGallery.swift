@@ -77,20 +77,25 @@ private struct ArtifactGalleryPage: View {
 
     @ViewBuilder private func warnings(hasContent: Bool) -> some View {
         if model.phase == .offline {
-            strip("연결이 끊겨 새 결과물을 받지 못해요. 이미 불러온 것은 볼 수 있어요.", action: "다시 연결", identifier: "artifact.notice.reconnect")
+            strip("연결이 끊겨 새 결과물을 받지 못해요. 이미 불러온 것은 볼 수 있어요.", action: "다시 연결", identifier: "artifact.notice.reconnect") {
+                await model.reconnect()
+            }
         }
         if case .failed(let message) = model.phase, hasContent {
-            strip(message.isEmpty ? "결과물을 불러오지 못했어요" : message, action: "다시 시도", identifier: "artifact.notice.retry")
+            strip(message.isEmpty ? "결과물을 불러오지 못했어요" : message, action: "다시 시도", identifier: "artifact.notice.retry") {
+                await model.refresh()
+            }
         }
         if model.query.scope == .trash { strip("지운 결과물은 30일 뒤 완전히 사라져요.") }
     }
 
-    private func strip(_ text: String, action: String? = nil, identifier: String = "") -> some View {
+    private func strip(_ text: String, action: String? = nil, identifier: String = "",
+                       perform: @escaping @MainActor () async -> Void = {}) -> some View {
         HStack(spacing: 12) {
             Text(text).font(.system(size: 13)).foregroundStyle(palette.ink).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             if let action {
-                Button { Task { await model.refresh() } } label: {
+                Button { Task { await perform() } } label: {
                     Text(action).font(.system(size: 13, weight: .semibold)).underline().foregroundStyle(palette.ink)
                 }
                 .buttonStyle(.hejo).fixedSize().accessibilityIdentifier(identifier)

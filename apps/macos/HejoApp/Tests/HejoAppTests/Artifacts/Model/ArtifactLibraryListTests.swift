@@ -192,6 +192,38 @@ struct ArtifactLibraryListTests {
         #expect(bench.library.items.isEmpty)
     }
 
+    @Test func 새_조건으로_읽지_못하면_앞_조건의_목록을_남기지_않는다() async {
+        for failure in [LibraryServerDouble.offline, LibraryServerDouble.broken] {
+            let bench = LibraryBench([LibraryBench.artifact("a")])
+            await bench.appear()
+            bench.server.failures = ["list": failure]
+            // 순서만 바꾸면 같은 것들이라 그대로 둔다.
+            bench.library.query.sort = .title
+            await bench.library.refresh()
+            #expect(ids(bench.library.items) == ["a"])
+            bench.library.query.scope = .trash
+            await bench.library.refresh()
+            #expect(bench.library.items.isEmpty && bench.library.total == 0 && !bench.library.hasMore)
+        }
+    }
+
+    @Test func 다시_연결은_끊겼을_때만_연결을_다시_시도한다() async {
+        let bench = LibraryBench([LibraryBench.artifact("a")])
+        await bench.appear()
+        await bench.library.reconnect()
+        #expect(!bench.host.calls.contains("reconnect"))
+        bench.host.isArtifactOnline = false
+        await bench.library.reconnect()
+        #expect(bench.host.calls.contains("reconnect"))
+    }
+
+    @Test func 화면에서_빠진_것도_id로_찾는다() async {
+        let bench = LibraryBench((0..<45).map { LibraryBench.artifact("a\($0)") })
+        await bench.appear()
+        #expect(bench.library.loadedArtifacts(["a0", "a44"]).map(\.id) == ["a0"])
+        #expect(await bench.library.artifacts(["a44", "a0", "없음"]).map(\.id) == ["a44", "a0"])
+    }
+
     @Test func 연결이_돌아오면_다시_읽는다() async {
         let bench = LibraryBench([LibraryBench.artifact("a")])
         await bench.appear()

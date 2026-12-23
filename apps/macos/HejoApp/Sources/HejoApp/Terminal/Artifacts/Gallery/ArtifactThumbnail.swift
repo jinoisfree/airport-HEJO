@@ -69,9 +69,15 @@ struct ArtifactThumbnail: View {
         let key = self.key
         guard picture == nil, artifact.kind == .image || artifact.kind == .web,
               let content = try? await model.content(artifact.id, version: artifact.version), !Task.isCancelled else { return }
-        let image = artifact.kind == .image
-            ? NSImage(data: Data(content.content.utf8))
-            : await ArtifactWebSnapshot.thumbnail(key: key, html: content.content)
+        let queue = ArtifactWebSnapshot.queue
+        var image: NSImage?, clears: Int
+        repeat {
+            clears = queue.clears
+            image = artifact.kind == .image
+                ? await ArtifactWebSnapshot.drawing(
+                    content.content, key: key, width: ArtifactWebSnapshot.thumbnailWidth, background: ArtifactPaper.background, in: queue)
+                : await ArtifactWebSnapshot.thumbnail(key: key, html: content.content)
+        } while image == nil && clears != queue.clears && !Task.isCancelled
         guard !Task.isCancelled, let image, image.size.width > 0, image.size.height > 0 else { return }
         loaded = (key, image)
     }

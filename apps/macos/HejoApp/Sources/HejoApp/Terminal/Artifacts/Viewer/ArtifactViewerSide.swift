@@ -64,7 +64,7 @@ struct ArtifactViewerSide<Chat: View>: View {
 
     @ViewBuilder private var conversation: some View {
         let isActive = state.side == .chat
-        if detail.artifact.topicID == nil {
+        if detail.artifact.topicID == nil || detail.reviseBlock == .topicDeleted {
             if isActive {
                 ArtifactViewerMessage(
                     symbol: "bubble.left.and.exclamationmark.bubble.right", title: "이 대화는 지워졌어요",

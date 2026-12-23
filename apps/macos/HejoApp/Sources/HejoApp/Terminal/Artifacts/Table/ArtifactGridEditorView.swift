@@ -242,12 +242,6 @@ final class ArtifactGridEditorView: ArtifactGridView {
         fill(text, from: ArtifactCell(row: selection.rows.lowerBound, column: selection.columns.lowerBound))
     }
 
-    /// 탭과 줄바꿈으로 나뉜 여러 칸의 글인가. 엑셀이 끝에 붙이는 줄바꿈 하나는 세지 않는다.
-    static func isCells(_ text: String) -> Bool {
-        let values = ArtifactTableSource(text, separator: "\t").values
-        return values.count > 1 || (values.first?.count ?? 0) > 1
-    }
-
     /// 여러 칸을 채운다. 표보다 크면 줄과 열을 늘린다.
     func fill(_ text: String, from start: ArtifactCell) {
         close()
@@ -504,8 +498,13 @@ final class ArtifactCellTextView: NSTextView, NSTextViewDelegate {
 
     override func paste(_ sender: Any?) {
         guard let grid, let cell = grid.openCell, let text = grid.pasteboard.string(forType: .string) else { return }
-        if ArtifactGridEditorView.isCells(text) { return grid.fill(text, from: cell) }
-        let value = ArtifactTableSource(text, separator: "\t").values.first?.first ?? ""
+        let values = ArtifactTableSource(text, separator: "\t").values
+        // 쓰던 글 사이에 줄이 여럿인 글(주소 따위)을 넣을 때는 아래 칸을 덮지 않고 이 칸에 넣는다.
+        let isTyping = !isFresh && !string.isEmpty
+        if values.contains(where: { $0.count > 1 }) || (values.count > 1 && !isTyping) { return grid.fill(text, from: cell) }
+        var value = values.count > 1 ? text.replacingOccurrences(of: "\r\n", with: "\n") : values.first?.first ?? ""
+        // 엑셀과 이 앱의 여러 줄 복사는 줄바꿈으로 끝맺는다. 칸 안에 빈 줄로 남기지 않는다.
+        if values.count > 1, value.hasSuffix("\n") { value.removeLast() }
         insertText(value, replacementRange: selectedRange())
     }
 

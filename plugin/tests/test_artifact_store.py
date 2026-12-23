@@ -8,7 +8,7 @@ from hejo_app.artifacts.repo import ArtifactContext, NewVersion
 from hejo_app.store import Store
 from seed import Seeder
 
-TABLES = ("artifact_requests", "artifact_collection_items", "artifact_collections", "artifact_blobs", "artifact_versions", "artifacts")
+TABLES = ("artifact_requests", "artifact_collection_items", "artifact_collections", "artifact_repeats", "artifact_blobs", "artifact_versions", "artifacts")
 
 
 def schema(path) -> list[tuple]:
@@ -59,6 +59,9 @@ def fill(env, topic_id: str) -> dict[str, str]:
     repo.record(topic_id=topic_id, profile="mira", message_id="msg_reply", items=[
         NewVersion("kept", "file", "남길 표", "", "", blob), NewVersion("loose", "document", "버릴 글", "", "본문"),
         NewVersion("binned", "document", "지운 글", "", "본문")])
+    seed.agent_message("msg_again", topic_id, 52, "mira", None, "또 냈어요")
+    repo.record(topic_id=topic_id, profile="mira", message_id="msg_again", items=[NewVersion("kept", "file", "남길 표", "", "", blob)])
+    assert [r["version"] for r in repo.refs("msg_again")] == [1]
     ids = {r["slug"]: r["id"] for r in env.runtime.store.all("SELECT slug, id FROM artifacts")}
     collection = repo.create_collection({"name": "묶음"})["id"]
     repo.batch({"action": "pin", "ids": [ids["kept"], ids["binned"]]})
@@ -74,7 +77,7 @@ def check_left(env, kept: str, *, protected: bool) -> None:
     row = store.one("SELECT * FROM artifacts")
     assert (row["id"], row["topic_id"], row["protected"]) == (kept, None, int(protected))
     counts = {t: store.scalar(f"SELECT COUNT(*) FROM {t}") for t in TABLES}
-    assert counts == {"artifacts": 1, "artifact_versions": 1, "artifact_blobs": 1, "artifact_collections": 1,
+    assert counts == {"artifacts": 1, "artifact_versions": 1, "artifact_repeats": 0, "artifact_blobs": 1, "artifact_collections": 1,
                       "artifact_collection_items": 1, "artifact_requests": 0}
     assert store.scalar("SELECT COUNT(*) FROM daily_jobs") == 0
     assert store.scalar("SELECT message_id FROM artifact_versions") is None

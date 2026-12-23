@@ -46,7 +46,7 @@ enum ArtifactLibraryText {
         case .versionNotFound: return "그 판을 찾지 못했어요"
         case .collectionNotFound: return "없어진 묶음이에요"
         case .versionConflict: return "그 사이 새 판이 생겼어요. 확인한 뒤 다시 해 주세요"
-        case .busy: return "지금 고치고 있어요. 끝나면 할 수 있어요"
+        case .busy: return "직원이 고치거나 답하는 중이에요. 끝나면 할 수 있어요"
         case .unavailable:
             switch (error as? HejoError)?.serverMessage?.details["reason"]?.stringValue {
             case "topic_deleted": return "이 결과물이 나온 대화가 지워졌어요"

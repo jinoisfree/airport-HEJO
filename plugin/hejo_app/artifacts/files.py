@@ -44,6 +44,7 @@ _CHUNK = 64 * 1024
 # 미리보기 상한. 계약에는 값이 없다. 넘으면 앞부분만 보인다.
 _PREVIEW_ROWS = 200
 _PREVIEW_COLUMNS = 50
+_FORMAT_CODE_MAX = 255  # Excel의 한도. 더 긴 서식은 만든 이가 Excel이 아니다
 _PREVIEW_CELL_CHARS = 500
 _PREVIEW_PARAGRAPHS = 1000
 _PREVIEW_CHARS = 100_000
@@ -433,14 +434,14 @@ class _Styles(_Sink):
     def __init__(self) -> None:
         super().__init__()
         self.section = ""
-        self.codes: dict[int, str] = {}
+        self.kinds: dict[int, str | None] = {14: "date", 22: "datetime"}  # 숫자 서식 id → 날짜 종류
         self.formats: list[int] = []  # 칸의 서식 번호 → 숫자 서식 id
 
     def start(self, tag: str, attrs: dict[str, str]) -> None:
         if tag in ("numFmts", "cellXfs"):
             self.section = tag
         elif tag == "numFmt" and self.section == "numFmts":
-            self.codes[int(attrs["numFmtId"])] = attrs["formatCode"]
+            self.kinds[int(attrs["numFmtId"])] = _date_kind(attrs["formatCode"])
         elif tag == "xf" and self.section == "cellXfs":
             self.formats.append(int(attrs.get("numFmtId", "0")))
 
@@ -449,17 +450,18 @@ class _Styles(_Sink):
             self.section = ""
 
     def date_format(self, style: int) -> str | None:
-        """날짜가 확실한 서식만 `date`·`datetime`. 연·월·일이 다 있는 서식이 아니면 숫자로 둔다."""
-        if style >= len(self.formats):
-            return None
-        number = self.formats[style]
-        if number not in self.codes:
-            return {14: "date", 22: "datetime"}.get(number)
-        # 따옴표 글·이스케이프·채움 글자·색과 조건을 빼고 양수 구역만 본다.
-        code = re.sub(r'"[^"]*"|[\\_*].|\[[^\]]*\]', "", self.codes[number]).split(";")[0].lower()
-        if not all(letter in code for letter in "ymd"):
-            return None
-        return "datetime" if "h" in code else "date"
+        return self.kinds.get(self.formats[style]) if style < len(self.formats) else None
+
+
+def _date_kind(code: str) -> str | None:
+    """날짜가 확실한 서식만 `date`·`datetime`. 연·월·일이 다 있는 서식이 아니면 숫자로 둔다."""
+    if len(code) > _FORMAT_CODE_MAX:
+        return None
+    # 따옴표 글·이스케이프·채움 글자·색과 조건을 빼고 양수 구역만 본다.
+    code = re.sub(r'"[^"]*"|[\\_*].|\[[^\]]*\]', "", code).split(";")[0].lower()
+    if not all(letter in code for letter in "ymd"):
+        return None
+    return "datetime" if "h" in code else "date"
 
 
 class _Sheet(_Sink):

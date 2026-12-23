@@ -88,9 +88,9 @@ def test_detected_fills_only_the_remaining_room_from_the_front():
 
 
 def test_detected_id_avoids_marked_id():
-    # 앞 8자리는 사례 파일의 '그림'과 같다.
-    text = f"```svg\n<svg/>\n```\n{marked('image-c143fe9e')}"
-    assert [f.slug for f in fence.scan(text)] == ["image-c143fe9e-2", "image-c143fe9e"]
+    # 앞 8자리는 `<svg/>`의 해시다.
+    text = f"```svg\n<svg/>\n```\n{marked('image-d4dc5666')}"
+    assert [f.slug for f in fence.scan(text)] == ["image-d4dc5666-2", "image-d4dc5666"]
 
 
 def test_detected_title_is_cut_and_content_limit_applies():
@@ -151,7 +151,7 @@ def test_record_passes_everything_in_reply_order():
     text = "\n".join(["```svg\n<svg/>\n```", file_fence("f"), marked("doc", "본문", title="제목", extra=' note="설명"')])
     assert save(repo, text, {"f": blob}) == 3
     assert repo.calls == [{"topic_id": "top_1", "profile": "mira", "message_id": "msg_1", "items": [
-        NewVersion("image-c143fe9e", "image", "그림", "", "<svg/>"),
+        NewVersion("image-d4dc5666", "image", "그림", "", "<svg/>"),
         NewVersion("f", "file", "t", "", "", blob),
         NewVersion("doc", "document", "제목", "설명", "본문"),
     ]}]

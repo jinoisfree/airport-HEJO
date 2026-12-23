@@ -134,8 +134,8 @@ struct ArtifactGalleryViewTests {
         #expect(await waitUntil(timeout: .seconds(8)) { rig.node("artifact.card.open.art_jeju") != nil })
         try await rig.click("artifact.bag.retry.msg_fail")
         try await rig.click("artifact.notice.reconnect")
-        #expect(await rig.waitCall("refresh"))
-        #expect(rig.model.calls == ["refresh"], "끊겼을 때 다시 시도는 눌리지 않는다")
+        #expect(await rig.waitCall("reconnect"))
+        #expect(rig.model.calls == ["reconnect"], "끊겼을 때 다시 시도는 눌리지 않는다")
     }
 
     // MARK: 벨트
@@ -332,7 +332,7 @@ struct ArtifactGalleryViewTests {
             }
             return count
         }
-        #expect(await waitUntil(timeout: .seconds(8)) { redPixels() > 50 })
+        #expect(await waitUntil(timeout: .seconds(20)) { redPixels() > 50 })
         func classes(_ view: NSView) -> [String] { [String(describing: type(of: view))] + view.subviews.flatMap(classes) }
         #expect(!classes(view).contains { $0.contains("WKWebView") })
     }

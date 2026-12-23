@@ -388,7 +388,8 @@ def _prepare_artifacts(env: Env, name: str) -> None:
         repo.batch({"action": action, "ids": ["art_example_2"], **extra})
     if name == "messages-send-artifact-unavailable.json":
         repo.batch({"action": "trash", "ids": ["art_example_2"]})
-    if name.startswith("artifacts-"):  # 전달을 실제로 돌리지 않고 진행 중인 모양만 둔다(전송 예시는 전달이 끝나기를 기다린다)
+    # 답하는 중에는 새 판을 받지 않으므로 저장되는 예시에는 진행 중인 전달을 두지 않는다
+    if name.startswith("artifacts-") and name not in ("artifacts-version-add-ok.json", "artifacts-version-revert-ok.json"):  # 전달을 실제로 돌리지 않고 진행 중인 모양만 둔다(전송 예시는 전달이 끝나기를 기다린다)
         Seeder(env.runtime).delivery("dlv_example_53", "msg_example_53", "topic_example_5", "proj_example_1", "mira", "tsess_example_5a", "running")
         busy = name == "artifacts-version-busy.json"
         repo.add_request("msg_example_53", "topic_example_5",

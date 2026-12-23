@@ -311,7 +311,7 @@
       "text": "앞\n```HTML\n\n<html><body>a</body></html>\n```",
       "expected": [
         {
-          "slug": "web-14d936e1",
+          "slug": "web-d5dc28c0",
           "kind": "web",
           "title": "웹페이지",
           "note": "",
@@ -343,7 +343,7 @@
       "text": "```svg\n<svg>1</svg>\n```\n```svg\n<svg>2</svg>\n```",
       "expected": [
         {
-          "slug": "image-c143fe9e",
+          "slug": "image-efb22151",
           "kind": "image",
           "title": "그림",
           "note": "",
@@ -352,7 +352,7 @@
           "detected": true
         },
         {
-          "slug": "image-c143fe9e-2",
+          "slug": "image-9d04b70d",
           "kind": "image",
           "title": "그림",
           "note": "",

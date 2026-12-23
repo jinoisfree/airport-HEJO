@@ -227,15 +227,24 @@ final class TerminalModel {
     private(set) var phase: TerminalConnectionPhase = .connecting {
         didSet {
             syncArtifactConnection()
+            switch phase {
+            case .authRequired: needsLogin = true
+            case .connected, .disconnected: needsLogin = false
+            case .connecting: break
+            }
             if case .connected = phase { return }
             browserHistory.clear()
         }
     }
+    /// 로그인해야 이어진다. 로그인을 시도하는 동안에도 참이라 로그인 창이 사라졌다 나타나지 않는다.
+    private(set) var needsLogin = false
     private(set) var authProviders: [AuthProvider] = []
     private(set) var eventStream: EventStreamStatus = .idle { didSet { if eventStream != oldValue { syncArtifactConnection() } } }
     /// 아티팩트 화면의 상태와 보기 방식. 메뉴를 오가도 남고 연결이 바뀌면 비운다(`ArtifactDesk.swift`).
     let artifacts = ArtifactLibrary(host: nil)
     let artifactScreen = ArtifactScreenState()
+    /// 열어 둔 결과물의 대화를 불러오지 못했다.
+    var artifactTopicFailed = false
     @ObservationIgnored var artifactReturn: (projectID: String?, topicID: String?)?
     @ObservationIgnored var artifactStart: (key: String, clientMessageID: String)?
     private(set) var projects = ListState<Project>()
@@ -401,6 +410,7 @@ final class TerminalModel {
     // 삭제 전 시작한 페이지·이벤트가 늦게 도착해도 이 연결에서는 되살리지 않는다.
     @ObservationIgnored private var deletedTopics: Set<String> = []
     @ObservationIgnored private var changingAddress = false
+    @ObservationIgnored private var artifactEditWarned: String?
     @ObservationIgnored private var refreshingProjects: Set<String> = []
     @ObservationIgnored private var refreshAgain: Set<String> = []
     @ObservationIgnored private var composerKey: String?
@@ -669,6 +679,12 @@ final class TerminalModel {
 
     /// 서버 주소를 바꾸고 그 주소로 다시 연결한다. 규칙에 맞지 않으면 연결하지 않고 이유를 돌려준다(성공은 `nil`).
     func changeAddress(_ address: String) async -> String? {
+        // 서버가 바뀌면 불러온 결과물과 함께 고치던 글도 비운다. 한 번은 알리고, 다시 누르면 바꾼다.
+        if artifacts.editing?.isDirty == true, artifactEditWarned != address {
+            artifactEditWarned = address
+            return "아티팩트에서 고치던 글이 있어요. 다시 누르면 그 글을 버리고 주소를 바꿔요."
+        }
+        artifactEditWarned = nil
         changingAddress = true
         defer { changingAddress = false }
         do {
@@ -1289,6 +1305,7 @@ final class TerminalModel {
         let targets = AttentionNavigator.targets(from: pending)
         guard let target = AttentionNavigator.next(after: selectedTopicID, in: targets) else { return }
         showingHeadMemory = false  // 기록부가 채팅을 덮고 있으면 닫고 그 주제를 보인다
+        stayInChat()
         selectProject(target.projectID, topic: target.topicID)
     }
 
@@ -1828,6 +1845,10 @@ final class TerminalModel {
     @discardableResult
     func sendDraft(mode explicit: SendMode? = nil) async -> Bool {
         guard presentation.mode == .full || lightReady, canSendDraft, let topicID = selectedTopicID else { return false }
+        // 아티팩트를 열어 둔 채 다른 대화가 골라져 있으면 글이 엉뚱한 직원에게 간다.
+        // 라이트 모드에서는 아티팩트 화면이 보이지 않으므로 상관없다.
+        let inArtifacts = navigation.showingArtifacts && presentation.mode == .full
+        guard !inArtifacts || artifacts.opened == nil || showsArtifactTopic else { return false }
         if let session = recallChat {
             await routeRecallChat(session)
             return true
@@ -1836,7 +1857,7 @@ final class TerminalModel {
         let snapshot = draft
         let body = snapshot.text.trimmingCharacters(in: .whitespacesAndNewlines)
         // 아티팩트 화면에서 보내는 글은 그 결과물을 만든 직원에게 고치기 맥락과 함께 간다. 앱 안의 명령으로 해석하지 않는다.
-        let artifact = navigation.showingArtifacts ? artifacts.outgoing(topicID: topicID) : nil
+        let artifact = inArtifacts ? artifacts.outgoing(topicID: topicID) : nil
         let recipients = artifact.map { [$0.profile] } ?? composerRecipient.explicitRecipients
         let ids = snapshot.uploadedAttachmentIDs
         if artifact == nil, presentation.mode == .full, ids.isEmpty, recipients == nil, head?.isAssigned == true,
@@ -1860,7 +1881,8 @@ final class TerminalModel {
         }
         let attachments = ids.isEmpty ? nil : ids
         let mode: SendMode? = artifact == nil && isRunning ? requested : nil
-        let fingerprint = SubmissionTracker.fingerprint(text: body, to: recipients, attachments: attachments, mode: mode)
+        let fingerprint = SubmissionTracker.fingerprint(
+            text: body, to: recipients, attachments: attachments, mode: mode, artifact: artifact?.context)
         let make = makeClientMessageID
         var clientID = ""
         mutateDraft(topicID) { clientID = $0.tracker.id(for: fingerprint, make: make) }

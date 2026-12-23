@@ -142,12 +142,44 @@ struct ArtifactExportTests {
             return (url.pathExtension, try Data(contentsOf: url))
         }
         let mark = Data([0xEF, 0xBB, 0xBF])
-        let whole = "<!doctype html><meta charset=\"utf-8\"><p>가</p>"
         #expect(try await bytes(.markdown, .document, "# 가") == ("md", Data("# 가".utf8)))
         #expect(try await bytes(.csv, .table, "가,나\n1,2") == ("csv", mark + Data("가,나\n1,2".utf8)))
-        #expect(try await bytes(.html, .web, whole) == ("html", Data(whole.utf8)))
-        #expect(try await bytes(.html, .web, "<p>가</p>") == ("html", mark + Data("<p>가</p>".utf8)))
+        // 수식으로 시작하는 칸만 글자로 바뀐다.
+        #expect(try await bytes(.csv, .table, "가,\"나\"\n=1+1,-5") == ("csv", mark + Data("가,\"나\"\n'=1+1,-5".utf8)))
         #expect(try await bytes(.svg, .image, Self.svg) == ("svg", Data(Self.svg.utf8)))
+    }
+
+    @Test func 저장한_웹페이지에는_바깥을_막는_규칙이_맨_앞에_있다() async throws {
+        let box = try Box()
+        for (page, type) in [("<!DOCTYPE html>\n<html><head><script>1</script></head></html>", "<!DOCTYPE html>"), ("<p>가</p>", "<!doctype html>")] {
+            let url = try #require(try await box.run(.html, .web, page).url)
+            let saved = try String(contentsOf: url, encoding: .utf8)
+            #expect(saved.hasPrefix(type + "<meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; "))
+            #expect(saved.contains("connect-src 'none'") && !saved.contains("sandbox"))
+            #expect(saved.hasSuffix(page.replacingOccurrences(of: "<!DOCTYPE html>", with: "")))
+        }
+    }
+
+    @Test func 숨은_위험과_잘린_것을_알린다() async throws {
+        let box = try Box()
+        #expect(try await box.run(.csv, .table, "=1+1").message.contains("글자로 넣었어요"))
+        #expect(try await box.run(.html, .web, "<script>1</script>").message.contains("인터넷에 연결될 수 있어요"))
+        #expect(try await box.run(.html, .web, "<img src=x/onerror=\"1\">").message.contains("인터넷에 연결될 수 있어요"))
+        #expect(try await !box.run(.html, .web, "<p>가</p>").message.contains("인터넷"))
+        #expect(try await box.run(.csv, .table, "가,-5").message == "다운로드 폴더에 저장했어요")
+        #expect(try await box.run(.svg, .image, "<svg><script>1</script></svg>").message.contains("코드가 있어"))
+        #expect(try await box.run(.svg, .image, Self.svg).message == "다운로드 폴더에 저장했어요")
+        _ = try await box.run(.copyTable, .table, "=1+1,-5")
+        #expect(box.pasteboard.string(forType: .string) == "'=1+1\t-5")
+        var exporter = box.exporter
+        exporter.webSnapshot = { _ in NSImage(size: NSSize(width: 10, height: ArtifactWebSnapshot.maxHeight), flipped: false) { _ in true } }
+        let cut = try await exporter.run(.webImage, artifact: box.artifact(.web), content: box.content(.web, "<p>가</p>")) { Data() }
+        #expect(cut.message.contains("앞부분만"))
+    }
+
+    @Test func 링크는_주소를_함께_적는다() {
+        let text = ArtifactRichText.make("[예약](https://example.com/a) 하고 https://example.com/b 보기")
+        #expect(ArtifactExporter.withAddresses(text).string.contains("예약 (https://example.com/a) 하고 https://example.com/b 보기"))
     }
 
     @Test func 파일은_원본을_저장하고_저장한_뒤에_연다() async throws {
@@ -358,14 +390,18 @@ struct ArtifactExportTests {
         let entries = try Self.unzip(#require(full.url))
         #expect(entries == [
             "Plan.md": Data("# 가".utf8), "plan 2.md": Data("# 나".utf8), "비교 표.csv": Data([0xEF, 0xBB, 0xBF]) + Data("가,나".utf8),
-            "흐름.html": Data("<meta charset=utf-8>".utf8), "배치-도.svg": Data(Self.svg.utf8), "안내.pdf": binary,
+            "흐름.html": Data(ArtifactWebIsolation.sealed("<meta charset=utf-8>").utf8), "배치-도.svg": Data(Self.svg.utf8), "안내.pdf": binary,
         ])
 
         let part = try await box.exporter.archive([good[0], item(90, "없음", .document), item(91, "없는 파일", .file)], model: model)
         #expect(part.message == "1개를 압축 파일로 저장했어요. 2개는 읽지 못해 넣지 못했어요")
         #expect(try Self.unzip(#require(part.url)).keys.sorted() == ["Plan.md"])
 
+        let gone = try await box.exporter.archive([good[0]], model: model, missing: 2)
+        #expect(gone.message == "1개를 압축 파일로 저장했어요. 2개는 읽지 못해 넣지 못했어요")
+
         let before = try box.files()
+        await #expect(throws: ArtifactExportError.nothingRead) { _ = try await box.exporter.archive([], model: model, missing: 1) }
         await #expect(throws: ArtifactExportError.nothingRead) { _ = try await box.exporter.archive([item(90, "없음", .document)], model: model) }
         await #expect(throws: ArtifactExportError.nothingPicked) { _ = try await box.exporter.archive([], model: model) }
         #expect(try box.files() == before)
@@ -397,7 +433,8 @@ struct ArtifactExportTests {
                 folder: folder, pasteboard: pasteboard,
                 openFile: { _ in Issue.record("파일을 열면 안 된다"); return false },
                 printPages: { _, _ in Issue.record("인쇄 창을 열면 안 된다"); return false },
-                webSnapshot: { _ in nil })
+                webSnapshot: { _ in nil },
+                drawing: { NSImage(data: Data($0.utf8)) })
         }
 
         deinit {

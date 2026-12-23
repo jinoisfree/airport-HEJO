@@ -91,7 +91,7 @@ struct TerminalRootView: View {
                                     .padding(.top, 16)
                                     .padding(.trailing, TerminalColumnLayout.rightInset)
                                     .padding(.bottom, 24)
-                            } else if showArtifacts, model.phase.isConnected || model.artifacts.phase == .offline {
+                            } else if showArtifacts, model.phase.isConnected || (model.artifacts.phase == .offline && !model.needsLogin) {
                                 ArtifactsPanel(terminal: model)
                             } else if memory {
                                 // 관제 기록부(헤드 기억 화면): 채팅 칸 자리를 덮는다. 닫으면 보던 채팅으로 돌아온다.

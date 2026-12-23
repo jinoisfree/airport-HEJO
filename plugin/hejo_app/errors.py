@@ -194,7 +194,7 @@ def artifact_version_conflict(latest: int) -> ApiError:
 
 
 def artifact_busy(artifact_id: str) -> ApiError:
-    return ApiError(409, "artifact_busy", "직원이 고치고 있어 지금은 바꿀 수 없습니다.", {"artifact_id": artifact_id})
+    return ApiError(409, "artifact_busy", "직원이 고치거나 답하고 있어 지금은 바꿀 수 없습니다.", {"artifact_id": artifact_id})
 
 
 def artifact_unavailable(reason: str) -> ApiError:

@@ -107,6 +107,16 @@ struct ArtifactTableTests {
         let text = table.tabbed(ArtifactCellRange(cell(0, 0), cell(1, 1)))
         #expect(text.hasPrefix("가\t\"두\n줄\"\n"))
         #expect(ArtifactTableSource(text, separator: "\t").values == table.rows)
+        // 끝이 빈 한 열도 줄 수가 남는다.
+        let column = ArtifactTable(rows: [["가"], ["나"], [""]])
+        #expect(ArtifactTableSource(column.tabbed(ArtifactCellRange(cell(0, 0), cell(2, 0))), separator: "\t").values == column.rows)
+    }
+
+    @Test func 수식이_될_칸만_글자로_만든다() {
+        for value in ["=1+1", "+82-10-0000-0000", "@이름", "-cmd|'/c'!A1", "=HYPERLINK(\"http://127.0.0.1\")"] {
+            #expect(ArtifactTable.asText(value) == "'" + value)
+        }
+        for value in ["-50,000", "+3%", "-", "", "서울", "₩-3,000", "2026-12-22"] { #expect(ArtifactTable.asText(value) == value) }
     }
 
     // MARK: 숫자 열과 부탁하는 글

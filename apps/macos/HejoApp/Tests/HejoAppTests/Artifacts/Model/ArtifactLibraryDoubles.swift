@@ -217,6 +217,7 @@ final class LibraryHostDouble: ArtifactHost {
     func artifactTopicChoices() async -> [ArtifactTopicChoice] { [] }
     func showArtifactTopic(_ topicID: String) async -> Bool { calls.append("show \(topicID)"); return true }
     func leaveToTopic(_ topicID: String) async -> Bool { calls.append("leave \(topicID)"); return succeeds }
+    func reconnectArtifacts() { calls.append("reconnect") }
     func startArtifactTopic(projectID: String, profile: String, text: String) async -> String? {
         calls.append("start \(projectID) \(profile) \(text)")
         return startProblem

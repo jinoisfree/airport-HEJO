@@ -7,6 +7,7 @@ import io
 import os
 import socket
 import tempfile
+import time
 import tracemalloc
 import unicodedata
 import zipfile
@@ -429,6 +430,19 @@ def test_xlsx_dates_only_when_the_format_is_certain():
         [number, "2024-01-01", "2024-01-01 18:00", "2024-01-01 18:00", number, number, number, "1"]]
     # 1904년 달력은 같은 날이 1462만큼 작다.
     assert rows_of(workbook('<row><c s="1"><v>43830</v></c></row>', styles=styles, props='<workbookPr date1904="1"/>')) == [["2024-01-01"]]
+
+
+def test_xlsx_long_format_code_does_not_stall_the_preview():
+    """Excel의 서식 한도(255자)를 넘는 서식은 읽지 않는다. 읽으면 칸마다 다시 풀어 서버가 멈춘다."""
+    def styles(code):
+        return (f'<numFmts count="1"><numFmt numFmtId="164" formatCode="{code}"/></numFmts>'
+                '<cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="164"/></cellXfs>')
+    row = "<row>" + '<c s="1"><v>45292</v></c>' * 50 + "</row>"
+    started = time.perf_counter()
+    assert rows_of(workbook(row * 20, styles=styles("[" * 40_000 + "yyyy-mm-dd"))) == [["45292"] * 50] * 20
+    assert time.perf_counter() - started < 2
+    assert rows_of(workbook(row, styles=styles("yyyy-mm-dd" + " " * 245))) == [["2024-01-01"] * 50]
+    assert rows_of(workbook(row, styles=styles("yyyy-mm-dd" + " " * 246))) == [["45292"] * 50]
 
 
 def test_xlsx_with_prefixed_strict_namespace():

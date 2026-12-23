@@ -77,7 +77,9 @@ struct ArtifactSelectionBar: View {
     /// 압축 파일의 결과는 모델이 아니라 내보내기가 돌려주므로 여기서 알린다. 실패하면 고른 것이 남는다.
     private func export(_ ids: [String]) async {
         do {
-            let result = try await ArtifactExporter().archive(model.loadedArtifacts(ids), model: model)
+            // 고른 뒤 목록을 새로 읽으면 화면에서 빠진 것도 있다.
+            let picked = await model.artifacts(ids)
+            let result = try await ArtifactExporter().archive(picked, model: model, missing: ids.count - picked.count)
             model.notice = ArtifactNotice(result.message)
             model.endSelection(of: ids)
         } catch is CancellationError {

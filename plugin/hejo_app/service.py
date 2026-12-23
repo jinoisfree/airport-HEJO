@@ -331,7 +331,8 @@ class Service:
         key = topic["id"], profile
         self._require_member(topic["project_id"], profile)
         if text.startswith("[HEJO 매일 실행 "):
-            if re.search("검색|뉴스|기사", text):
+            # 아티팩트 예약의 글에는 직원이 지은 제목이 들어 있다. 제목의 낱말은 검색 부탁이 아니다.
+            if self.artifacts.request(message["id"]) is None and re.search("검색|뉴스|기사", text):
                 web = await self._web(profile)
                 if not web or not web.enabled or not web.configured:
                     return "web 도구가 꺼져 있거나 연결되지 않아 오늘 검색을 실행하지 못했습니다.", ""

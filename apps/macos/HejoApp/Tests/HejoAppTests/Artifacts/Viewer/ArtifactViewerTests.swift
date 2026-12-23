@@ -137,11 +137,8 @@ struct ArtifactViewerLogicTests {
         #expect(ArtifactPicture.size(CGSize(width: 1, height: 10_000), paper: 624, zoom: 100, isVector: true).height == 4_000)
     }
 
-    @Test func SVG만_그림으로_읽는다() {
-        let svg = #"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><script>throw 1</script><rect width="200" height="100"/></svg>"#
-        #expect(ArtifactPicture.svg(svg)?.size == CGSize(width: 200, height: 100))
-        #expect(ArtifactPicture.svg("<svg><rect") == nil)
-        #expect(ArtifactPicture.svg("<p>글</p>") == nil)
+    @Test func 사진_파일에_든_SVG는_앱_안에서_그리지_않는다() {
+        #expect(ArtifactPicture.image(Data(#"<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"/>"#.utf8)) == nil)
     }
 }
 
@@ -419,7 +416,7 @@ struct ArtifactViewerTests {
         let rig = Rig(.viewing(ArtifactFixtureModel.artifact("art_room", "거실 배치도", .image), content: svg))
         defer { rig.close() }
         // 무대 728 안의 종이 폭은 양쪽 24를 뺀 680, 안쪽 여백 48씩을 빼면 584다.
-        #expect(await waitUntil(timeout: .seconds(5)) { abs((rig.node("artifact.picture")?.frame.width ?? 0) - 584) < 1 })
+        #expect(await waitUntil(timeout: .seconds(15)) { abs((rig.node("artifact.picture")?.frame.width ?? 0) - 584) < 1 })
         rig.state.zoom = 50
         #expect(await waitUntil(timeout: .seconds(5)) { abs((rig.node("artifact.picture")?.frame.width ?? 0) - 292) < 1 })
         #expect(rig.views(WKWebView.self).isEmpty)

@@ -11,12 +11,22 @@ enum ArtifactWebIsolation {
     static let headers = [
         "Content-Type": "text/html; charset=utf-8",
         "X-DNS-Prefetch-Control": "off",
-        "Content-Security-Policy": [
-            "sandbox allow-scripts", "default-src 'none'", "script-src 'unsafe-inline'", "style-src 'unsafe-inline'",
-            "img-src data:", "font-src data:", "media-src data:", "connect-src 'none'", "frame-src 'none'",
-            "form-action 'none'", "base-uri 'none'",
-        ].joined(separator: "; "),
+        "Content-Security-Policy": "sandbox allow-scripts; " + policy,
     ]
+
+    private static let policy = [
+        "default-src 'none'", "script-src 'unsafe-inline'", "style-src 'unsafe-inline'", "img-src data:", "font-src data:",
+        "media-src data:", "connect-src 'none'", "frame-src 'none'", "form-action 'none'", "base-uri 'none'",
+    ].joined(separator: "; ")
+
+    /// 파일로 저장해 브라우저에서 열어도 그림·스크립트·`fetch`로 바깥에 닿지 못하게 규칙을 맨 앞에 적는다.
+    /// 앱의 격리와 같지는 않다. 다른 주소로 옮겨 가는 것과 WebRTC는 파일에 적은 규칙으로 막히지 않아, 저장할 때 알린다.
+    static func sealed(_ html: String) -> String {
+        let html = html.hasPrefix("\u{FEFF}") ? String(html.dropFirst()) : html
+        let type = html.prefixMatch(of: /\s*<!doctype[^>]*>/.ignoresCase()).map { String($0.output) } ?? "<!doctype html>"
+        let rest = html.hasPrefix(type) ? html.dropFirst(type.count) : html[...]
+        return type + #"<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="\#(policy)">"# + rest
+    }
 
     /// 모든 주소를 막고 첫 문서만 연다. CSP가 다루지 않는 미리 연결과 DNS 미리 묻기는 이 규칙이 막는다.
     static let blockEverything = #"""

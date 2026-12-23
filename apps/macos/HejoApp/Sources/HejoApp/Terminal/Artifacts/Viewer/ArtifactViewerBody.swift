@@ -92,7 +92,7 @@ struct ArtifactSourceView: View {
 
 // MARK: 그림
 
-/// 직원이 그린 SVG. `NSImage`는 스크립트를 실행하지 않고 바깥 주소와 파일을 읽지 않는다. 그리지 못하면 코드를 보인다.
+/// 직원이 그린 SVG. 격리된 웹 프로세스가 그린 그림만 받아 보인다. 그리지 못하면 코드를 보인다.
 private struct ArtifactDrawingView: View {
     let source: String
     let title: String
@@ -108,10 +108,15 @@ private struct ArtifactDrawingView: View {
                     ArtifactSourceView(source: source, zoom: zoom)
                 }
             } else {
-                Color.clear
+                ArtifactViewerWaiting(text: "그림을 그리는 중이에요")
             }
         }
-        .task(id: source) { drawn = (source, ArtifactPicture.svg(source)) }
+        .task(id: source) {
+            // 가장 크게 키웠을 때(200%)도 선명한 폭이다.
+            let image = await ArtifactWebSnapshot.drawing(
+                source, width: (ArtifactPaper.width - ArtifactPaper.padding * 2) * 4, background: ArtifactPaper.background)
+            if !Task.isCancelled { drawn = (source, image) }
+        }
     }
 }
 
@@ -119,14 +124,11 @@ enum ArtifactPicture {
     /// 벡터 그림을 그대로 크게 그리면 메모리를 너무 쓰므로 세로를 막는다.
     static let maxVectorHeight: CGFloat = 4_000
 
-    static func svg(_ source: String) -> NSImage? {
-        // 다른 그림 형식으로 읽히지 않게 SVG인지 먼저 본다.
-        guard source.range(of: "<svg", options: .caseInsensitive) != nil else { return nil }
-        return image(Data(source.utf8))
-    }
-
+    /// 사진 파일. 이름만 사진인 SVG나 PDF는 앱 안에서 그리지 않는다.
     static func image(_ data: Data) -> NSImage? {
-        guard let image = NSImage(data: data), image.isValid, image.size.width > 0, image.size.height > 0 else { return nil }
+        guard let bitmap = NSBitmapImageRep(data: data), bitmap.size.width > 0, bitmap.size.height > 0 else { return nil }
+        let image = NSImage(size: bitmap.size)
+        image.addRepresentation(bitmap)
         return image
     }
 

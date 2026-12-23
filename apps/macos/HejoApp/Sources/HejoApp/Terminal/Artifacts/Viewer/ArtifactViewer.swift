@@ -342,7 +342,7 @@ enum ArtifactViewerText {
         switch issue {
         case .saved: nil
         case .conflict(let latest): "그 사이 \(latest)판이 생겼어요. 쓰던 글을 복사해 두고 최신 판에서 다시 고쳐 주세요."
-        case .busy: "직원이 고치는 중이라 저장하지 못했어요. 쓰던 글은 그대로 있어요. 끝나면 다시 저장해 주세요."
+        case .busy: "직원이 고치거나 답하는 중이라 저장하지 못했어요. 쓰던 글은 그대로 있어요. 끝나면 다시 저장해 주세요."
         case .failed(let reason): (reason.isEmpty ? "저장하지 못했어요." : reason) + " 쓰던 글은 그대로 있어요."
         }
     }

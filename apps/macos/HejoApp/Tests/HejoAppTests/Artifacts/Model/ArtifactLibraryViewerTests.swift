@@ -254,7 +254,7 @@ struct ArtifactLibraryViewerTests {
         #expect(bench.library.outgoing(topicID: "top_a") == nil)
     }
 
-    @Test func 보내는_글에는_보고_있는_판과_고른_부분이_붙고_보낸_뒤_고치는_중이_된다() async {
+    @Test func 보내는_글에는_최신_판과_고른_부분이_붙고_보낸_뒤_고치는_중이_된다() async {
         let bench = LibraryBench([LibraryBench.artifact("a", version: 3, profile: "nova")])
         await bench.appear()
         let library = bench.library
@@ -262,7 +262,7 @@ struct ArtifactLibraryViewerTests {
         await library.open("a", version: 2)
         library.quote = String(repeating: "나", count: 4_100)
         let outgoing = library.outgoing(topicID: "top_a")
-        #expect(outgoing?.context == .revise(artifactID: "a", version: 2, quote: String(repeating: "나", count: 4_000)))
+        #expect(outgoing?.context == .revise(artifactID: "a", version: 3, quote: String(repeating: "나", count: 4_000)))
         #expect(outgoing?.profile == "nova")
         #expect(library.outgoing(topicID: "top_other") == nil)
         library.isVisible = false

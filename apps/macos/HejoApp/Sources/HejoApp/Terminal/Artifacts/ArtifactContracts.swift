@@ -172,7 +172,11 @@ protocol ArtifactScreenModel: AnyObject, Observable {
     func canStep(_ offset: Int) -> Bool
 
     func refresh() async
+    /// 끊긴 연결을 다시 잇는다.
+    func reconnect() async
     func loadMore() async
+    /// 그 id들의 지금 정보. 화면에 불러오지 않은 것은 서버에서 읽고, 읽지 못한 것은 뺀다.
+    func artifacts(_ ids: [String]) async -> [Artifact]
     /// `version`이 `nil`이면 최신 판.
     func open(_ id: String, version: Int?) async
     func close()
@@ -383,6 +387,8 @@ protocol ArtifactHost: AnyObject {
     func showArtifactTopic(_ topicID: String) async -> Bool
     /// 채팅 화면으로 가서 그 대화를 연다.
     func leaveToTopic(_ topicID: String) async -> Bool
+    /// 서버에 다시 연결한다.
+    func reconnectArtifacts()
     /// `artifact_context {mode: create}`를 붙여 새 대화를 시작한다. 화면은 옮기지 않는다. 실패하면 보일 글을 돌려준다.
     func startArtifactTopic(projectID: String, profile: String, text: String) async -> String?
     /// 그 대화(또는 새 대화)의 입력창에 붙이고 채팅 화면으로 간다. 보내지 않는다.
