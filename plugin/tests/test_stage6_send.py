@@ -395,6 +395,245 @@ async def test_steer_sent_just_as_the_reply_finishes_runs_as_a_normal_delivery(h
         assert len(await agent_replies(env, tid)) == 2
 
 
+# -- 끼워 넣은 글의 순서(계약 6절 `moved`) ------------------------------------------------------------------------------
+async def order(env, topic_id: str) -> list[str]:
+    """목록의 글 순서. 사용자 글은 본문, 직원 답은 `@직원`이다. 목록은 언제나 `seq` 오름차순이고 번호가 겹치지 않는다."""
+    items = await messages(env, topic_id)
+    seqs = [m["seq"] for m in items]
+    assert seqs == sorted(set(seqs))
+    return [m["text"] if m["author_kind"] == "user" else f"@{m['author_profile']}" for m in items]
+
+
+async def streaming(env, topic_id: str, text: str, profile: str) -> tuple[str, str, Gate]:
+    """`profile`이 답하는 중인 글을 보낸다. (전달 id, 답 메시지 id, 답을 끝낼 문)."""
+    gate = Gate()
+    env.fake.script(profile, Wait(gate), Delta(f"{profile} 답"), Complete())
+    dlv = (await ok_message(env, topic_id, text=text, to=[profile]))["deliveries"][0]["id"]
+    await wait_running(env, dlv)
+    return dlv, env.runtime.store.scalar("SELECT reply_message_id FROM deliveries WHERE id = ?", (dlv,)), gate
+
+
+def seq_of(env, message_id: str) -> int:
+    return env.runtime.store.scalar("SELECT seq FROM messages WHERE id = ?", (message_id,))
+
+
+def created_event(env, message_id: str) -> dict:
+    (event,) = [e["data"] for e in stored_events(env, "message.created") if e["data"]["message"]["id"] == message_id]
+    return event
+
+
+@async_test
+async def test_steered_messages_sit_above_the_running_reply_and_moved_matches_everywhere(hermes_home):
+    async with make_env(hermes_home) as env:
+        _, tid = await new_topic(env)
+        _, reply, gate = await streaming(env, tid, "첫째", "mira")
+        before = await messages(env, tid)
+        b = await ok_message(env, tid, text="둘째", to=["mira"], mode="steer")
+        assert b["moved"] == [{"message_id": reply, "seq": b["message"]["seq"] + 1}]
+        assert await order(env, tid) == ["첫째", "둘째", "@mira"]
+        c = await ok_message(env, tid, text="셋째", to=["mira"], mode="steer")
+        assert c["moved"] == [{"message_id": reply, "seq": c["message"]["seq"] + 1}]
+        assert c["message"]["seq"] > b["moved"][0]["seq"]  # 비운 번호도 옮긴 번호도 다시 쓰지 않는다
+        assert await order(env, tid) == ["첫째", "둘째", "셋째", "@mira"]
+        moved = (await messages(env, tid))[-1]
+        assert {k: v for k, v in moved.items() if k != "seq"} == {k: v for k, v in before[-1].items() if k != "seq"}  # 번호만 바뀐다
+        gate.open()
+        await env.idle()
+        assert await order(env, tid) == ["첫째", "둘째", "셋째", "@mira"]
+        for sent in (b, c):
+            assert created_event(env, sent["message"]["id"])["moved"] == sent["moved"]
+        completed = [e["data"]["message"] for e in stored_events(env, "message.completed")]
+        assert [(m["id"], m["seq"]) for m in completed] == [(reply, c["moved"][0]["seq"])] * 3  # 끝난 이벤트도 옮긴 번호다
+
+
+@async_test
+async def test_steer_moves_only_the_joined_replies_and_keeps_their_order(hermes_home):
+    async with make_env(hermes_home) as env:
+        _, tid = await new_topic(env, ("mira", "atlas", "nova"))
+        gates, replies = [], {}
+        for profile in ("atlas", "mira", "nova"):
+            _, replies[profile], gate = await streaming(env, tid, f"{profile}에게", profile)
+            gates.append(gate)
+        nova_seq = seq_of(env, replies["nova"])
+        # 받는 직원 순서(mira 먼저)와 상관없이 답끼리의 앞뒤(atlas 먼저)를 지킨다
+        both = await ok_message(env, tid, text="둘 다", to=["mira", "atlas"], mode="steer")
+        seq = both["message"]["seq"]
+        assert both["moved"] == [{"message_id": replies["atlas"], "seq": seq + 1}, {"message_id": replies["mira"], "seq": seq + 2}]
+        assert await order(env, tid) == ["atlas에게", "mira에게", "nova에게", "@nova", "둘 다", "@atlas", "@mira"]
+        one = await ok_message(env, tid, text="atlas만", to=["atlas"], mode="steer")
+        assert [m["message_id"] for m in one["moved"]] == [replies["atlas"]]
+        assert await order(env, tid) == ["atlas에게", "mira에게", "nova에게", "@nova", "둘 다", "@mira", "atlas만", "@atlas"]
+        assert seq_of(env, replies["nova"]) == nova_seq
+        for gate in gates:
+            gate.open()
+        await env.idle()
+        assert created_event(env, both["message"]["id"])["moved"] == both["moved"]
+
+
+@async_test
+async def test_steer_to_a_running_and_an_idle_agent_moves_only_the_running_reply(hermes_home):
+    async with make_env(hermes_home) as env:
+        _, tid = await new_topic(env)
+        _, reply, gate = await streaming(env, tid, "첫째", "mira")
+        both = await ok_message(env, tid, text="둘째", to=["mira", "atlas"], mode="steer")
+        assert [m["message_id"] for m in both["moved"]] == [reply]
+        await wait_for(lambda: delivery_state(env, both["deliveries"][1]["id"]) == "done")
+        gate.open()
+        await env.idle()
+        assert await order(env, tid) == ["첫째", "둘째", "@mira", "@atlas"]
+
+
+@async_test
+async def test_nothing_moves_without_a_running_reply_or_in_queue_mode(hermes_home):
+    async with make_env(hermes_home) as env:
+        _, tid = await new_topic(env)
+        idle = await ok_message(env, tid, text="쉬는 중 끼워 넣기", to=["mira"], mode="steer")
+        await env.idle()
+        dlv, reply, gate = await streaming(env, tid, "첫째", "mira")
+        seq = seq_of(env, reply)
+        queued = await ok_message(env, tid, text="대기", to=["mira"])
+        assert seq_of(env, reply) == seq
+        gate.open()
+        await env.idle()
+        assert await order(env, tid) == ["쉬는 중 끼워 넣기", "@mira", "첫째", "@mira", "대기", "@mira"]
+        for sent in (idle, queued):
+            assert "moved" not in sent and "moved" not in created_event(env, sent["message"]["id"])
+        # 다시 시도 응답에도 없다
+        env.runtime.store.run("UPDATE deliveries SET state = 'failed' WHERE id = ?", (dlv,))
+        assert "moved" not in await env.ok(await env.post(f"/deliveries/{dlv}/retry", {}), 201)
+        await env.idle()
+
+
+@async_test
+async def test_steer_puts_the_reply_below_a_message_already_waiting_in_the_queue(hermes_home):
+    async with make_env(hermes_home) as env:
+        _, tid = await new_topic(env)
+        _, reply, gate = await streaming(env, tid, "첫째", "mira")
+        queued = await ok_message(env, tid, text="대기", to=["mira"])
+        steered = await ok_message(env, tid, text="끼움", to=["mira"], mode="steer")
+        assert await order(env, tid) == ["첫째", "대기", "끼움", "@mira"]
+        assert seq_of(env, queued["message"]["id"]) == queued["message"]["seq"]  # 기다리던 글은 옮기지 않는다
+        gate.open()
+        await env.idle()
+        items = await messages(env, tid)
+        assert [m["id"] for m in items[:4]] == [items[0]["id"], queued["message"]["id"], steered["message"]["id"], reply]
+        assert items[4]["delivery_id"] == queued["deliveries"][0]["id"] and len(items) == 5  # 기다리던 글의 답은 그 아래
+
+
+@async_test
+async def test_a_moved_reply_stays_when_hermes_refuses_the_steer(hermes_home):
+    async with make_env(hermes_home) as env:
+        _, tid = await new_topic(env)
+        _, reply, gate = await streaming(env, tid, "첫째", "mira")
+        env.fake.steer_error = HermesError("거부됨")
+        b = await ok_message(env, tid, text="둘째", to=["mira"], mode="steer")
+        await wait_for(lambda: delivery_state(env, b["deliveries"][0]["id"]) == "failed")
+        gate.open()
+        await env.idle()
+        assert seq_of(env, reply) == b["moved"][0]["seq"]
+        assert await order(env, tid) == ["첫째", "둘째", "@mira"]
+        assert created_event(env, b["message"]["id"])["moved"] == b["moved"]
+
+
+@pytest.mark.parametrize("how", ["interrupt", "restart"])
+@async_test
+async def test_a_moved_reply_stays_when_it_is_stopped_or_the_plugin_restarts(hermes_home, how):
+    async with make_env(hermes_home) as env:
+        _, tid = await new_topic(env)
+        _, reply, _gate = await streaming(env, tid, "첫째", "mira")
+        b = await ok_message(env, tid, text="둘째", to=["mira"], mode="steer")
+        await wait_for(lambda: env.fake.calls_of("steer") != [])
+        if how == "interrupt":
+            await env.ok(await env.post(f"/topics/{tid}/interrupt", {}))
+        else:  # 실행 중인 채 다시 시작된 것처럼 복구만 부른다
+            env.runtime.engine.recover()
+        assert await order(env, tid) == ["첫째", "둘째", "@mira"]
+        (row,) = await agent_replies(env, tid)
+        assert (row["id"], row["seq"], row["state"]) == (reply, b["moved"][0]["seq"], "cancelled")
+        assert {e["data"]["message"]["seq"] for e in stored_events(env, "message.completed")} == {row["seq"]}
+
+
+@async_test
+async def test_replayed_steer_returns_the_first_moved_and_moves_nothing_again(hermes_home):
+    async with make_env(hermes_home) as env:
+        _, tid = await new_topic(env)
+        _, reply, gate = await streaming(env, tid, "첫째", "mira")
+        first = await ok_message(env, tid, text="둘째", to=["mira"], mode="steer", client_message_id="cmid-s")
+        later = await ok_message(env, tid, text="셋째", to=["mira"], mode="steer")
+        await wait_for(lambda: len(env.fake.calls_of("steer")) == 2)
+        before = counts(env, tid)
+        assert await ok_message(env, tid, text="둘째", to=["mira"], mode="steer", client_message_id="cmid-s") == first
+        assert seq_of(env, reply) == later["moved"][0]["seq"] > first["moved"][0]["seq"]
+        gate.open()
+        await env.idle()
+        assert counts(env, tid)[:2] == before[:2]
+
+
+@async_test
+async def test_moved_in_the_event_equals_the_response_even_if_the_reply_moves_again_or_ends_first(hermes_home):
+    """이벤트는 응답 뒤 다른 작업에서 나간다. 그 사이 다음 글이 답을 또 옮기거나 답이 끝나도 응답과 같은 값이어야 한다."""
+    async with make_env(hermes_home) as env:
+        _, tid = await new_topic(env)
+        dlv, reply, gate = await streaming(env, tid, "첫째", "mira")
+        engine = env.runtime.engine
+        original = engine._after_send
+        release = asyncio.Event()
+
+        async def delayed(*args) -> None:  # 이벤트를 늦게 낸다
+            await release.wait()
+            await original(*args)
+
+        engine._after_send = delayed  # type: ignore[method-assign]
+        b = await ok_message(env, tid, text="둘째", to=["mira"], mode="steer")
+        c = await ok_message(env, tid, text="셋째", to=["mira"], mode="steer")
+        gate.open()
+        await wait_for(lambda: delivery_state(env, dlv) == "done")
+        release.set()
+        await env.idle()
+        assert b["moved"][0]["seq"] < c["moved"][0]["seq"]
+        for sent in (b, c):
+            assert created_event(env, sent["message"]["id"])["moved"] == sent["moved"]
+        # 끼워 넣기 전에 답이 끝나 새 전달로 바뀌었다: 옮긴 자리는 되돌리지 않고 새 답은 그 아래에 붙는다
+        assert await order(env, tid) == ["첫째", "둘째", "셋째", "@mira", "@mira", "@mira"]
+        assert (await messages(env, tid))[3]["id"] == reply
+
+
+@async_test
+async def test_another_agents_words_are_still_attached_after_the_reply_moved_below_them(hermes_home):
+    """옮긴 답의 번호가 못 본 발화보다 커져도, 그 발화는 다음 전달에 맥락으로 붙는다(계약 9.3절)."""
+    async with make_env(hermes_home) as env:
+        _, tid = await new_topic(env)
+        _, _reply, gate = await streaming(env, tid, "첫째", "mira")
+        env.fake.script("atlas", Delta("아틀라스 발화"), Complete())
+        other = await ok_message(env, tid, text="아틀라스에게", to=["atlas"])
+        await wait_for(lambda: delivery_state(env, other["deliveries"][0]["id"]) == "done")
+        await ok_message(env, tid, text="둘째", to=["mira"], mode="steer")
+        gate.open()
+        await env.idle()
+        assert await order(env, tid) == ["첫째", "아틀라스에게", "@atlas", "둘째", "@mira"]
+        for text, seen in (("다음", True), ("그다음", False)):  # 한 번만 붙는다
+            await ok_message(env, tid, text=text, to=["mira"])
+            await env.idle()
+            assert ("아틀라스 발화" in (env.fake.calls_of("run_turn")[-1]["context_block"] or "")) is seen
+
+
+@async_test
+async def test_client_message_id_is_only_on_the_senders_own_created_event(hermes_home):
+    async with make_env(hermes_home) as env:
+        project, tid = await new_topic(env)
+        keyed = await ok_message(env, tid, text="키 있음", to=["mira"], client_message_id="cmid-e")
+        plain = await ok_message(env, tid, text="키 없음", to=["mira"])
+        started = await env.ok(await env.post(f"/projects/{project}/topics/start",
+                                              {"text": "새 주제", "to": ["mira"], "client_message_id": "cmid-t"}), 201)
+        await env.idle()
+        assert created_event(env, keyed["message"]["id"])["client_message_id"] == "cmid-e"
+        assert created_event(env, started["message"]["id"])["client_message_id"] == "cmid-t"
+        assert "client_message_id" not in created_event(env, plain["message"]["id"])
+        replies = [e["data"] for e in stored_events(env, "message.created") if e["data"]["message"]["author_kind"] == "agent"]
+        assert len(replies) == 3 and not any({"client_message_id", "moved"} & set(data) for data in replies)
+        assert not any("moved" in sent for sent in (keyed, plain, started))
+
+
 # -- 중단 -----------------------------------------------------------------------------------------------------------
 @async_test
 async def test_interrupt_only_the_named_agent_keeps_streamed_text_and_cancels_the_reply(hermes_home):

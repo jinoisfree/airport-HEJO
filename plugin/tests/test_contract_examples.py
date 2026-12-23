@@ -58,7 +58,7 @@ SECURE_EXAMPLE_CARDS = {"secure-input-picture.json": "picture", "secure-input-su
                         "secure-input-done.json": "wait", "secure-input-mode-mismatch.json": "wait",
                         "secure-input-picture-image.json": "wait-image", "secure-input-picture-not-found.json": None,
                         "secure-inputs-list-auth.json": "list-auth"}
-EXPECTED_EVENT_EXAMPLES = 15  # 10종 표의 대표 10개 + 변형 5개(검색 사진 완료, 개발 작업과 짝인 주제 갱신 포함)
+EXPECTED_EVENT_EXAMPLES = 16  # 10종 표의 대표 10개 + 변형 6개(검색 사진 완료, 개발 작업과 짝인 주제 갱신, 끼워 넣은 글 포함)
 
 
 def http_examples() -> dict[str, dict[str, Any]]:
@@ -1148,6 +1148,22 @@ def test_search_message_matches_completed_event():
     assert completed["message"] == listed
     assert completed["delivery"]["reply_message_id"] == listed["id"]
     assert len(listed["attachments"]) == 1
+
+
+@async_test
+async def test_steered_created_event_matches_example(tmp_path):
+    """`event-message-created-steer.json`: 전송 예시(`messages-send-steer.json`)를 보내면 나오는 이벤트가 예시와 같은 모양이고 응답과 짝이 맞는다."""
+    ex, sent = _example_event("event-message-created-steer.json"), http_examples()["messages-send-steer.json"]
+    assert {k: ex["data"][k] for k in ("message", "deliveries", "moved")} == {k: sent["response"][k] for k in ("message", "deliveries", "moved")}
+    assert ex["data"]["client_message_id"] == sent["request"]["body"]["client_message_id"]
+    async with make_env(tmp_path / "h") as env:
+        contract_world(Seeder(env.runtime))
+        async with env.stream() as stream:
+            response = await env.ok(await env.post(sent["path"], sent["request"]["body"]), sent["status"])
+            (event,) = await stream.events(1)
+    assert event.event == ex["event"] == "message.created"
+    assert shape_diff(ex["data"], event.data) == []
+    assert event.data["moved"] == response["moved"] and event.data["client_message_id"] == ex["data"]["client_message_id"]
 
 
 @async_test

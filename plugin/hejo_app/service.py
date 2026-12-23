@@ -64,7 +64,7 @@ from .constants import (
     TOPICS_LIMIT_DEFAULT,
     TOPICS_LIMIT_MAX,
 )
-from .engine import Engine
+from .engine import Engine, moved_replies
 from .events import EventBus
 from .hire import RoleTemplate, notify_hired, plan_toolsets, toolset_configured, valid_profile_name
 from .ids import new_id
@@ -955,7 +955,8 @@ class Service:
         try:
             self.announcer.topic(topic_id)  # topic.updated(reason: created, previous_status: null, takeoff: false)
         finally:  # 알림이 실패해도 전달은 반드시 예약한다(같은 키의 재전송은 저장된 응답만 돌려주므로 여기서 놓치면 전달이 영영 queued다)
-            self.engine.schedule_after_send(message_id, delivery_ids)  # 사용자 message.created → 전달 실행(11.4절 3번부터)
+            # 사용자 message.created → 전달 실행(11.4절 3번부터)
+            self.engine.schedule_after_send(message_id, delivery_ids, client_message_id)
         return response
 
     def get_topic(self, topic_id: str) -> dict[str, Any]:
@@ -1123,7 +1124,7 @@ class Service:
             for delivery in delivery_ids:
                 profile = self.store.scalar("SELECT recipient_profile FROM deliveries WHERE id = ?", (delivery,))
                 self.engine.devices.bind(delivery, topic_id, profile, device_channel, device_workspace)
-        self.engine.schedule_after_send(message_id, delivery_ids)  # 이벤트와 전달 실행은 응답 직후
+        self.engine.schedule_after_send(message_id, delivery_ids, client_message_id)  # 이벤트와 전달 실행은 응답 직후
         return response
 
     def _insert_user_message(
@@ -1168,15 +1169,27 @@ class Service:
                     "VALUES (?, ?, ?, ?, ?, ?, 'queued', ?)",
                     (delivery_id, message_id, topic_id, project_id, profile, session["id"], now),
                 )
+        # 끼워 넣은 답은 지금 순서 그대로 맨 끝 번호로 옮긴다: 글이 그 답보다 위에 놓인다(계약 6절 **끼워 넣은 글의 순서**)
+        for reply in self.store.all(
+            "SELECT id FROM messages WHERE state = 'streaming' AND id IN "
+            "(SELECT reply_message_id FROM deliveries WHERE message_id = ? AND steer_of IS NOT NULL) ORDER BY seq", (message_id,),
+        ):
+            self.store.run(
+                "UPDATE messages SET seq = (SELECT MAX(seq) + 1 FROM messages WHERE topic_id = ?) WHERE id = ?", (topic_id, reply["id"]))
         self.store.run("UPDATE topics SET last_message_at = ? WHERE id = ?", (now, topic_id))
         return message_id, delivery_ids
 
     def _message_response(self, message_id: str, delivery_ids: list[str], rule: str) -> dict[str, Any]:
-        return {
+        """전송·주제 시작의 응답. `moved`는 옮긴 답이 있을 때만 있다."""
+        response = {
             "message": self.views.message_by_id(message_id),
             "deliveries": [self.views.delivery_by_id(d) for d in delivery_ids],
             "recipient_rule": rule,
         }
+        moved = moved_replies(self.store, message_id)
+        if moved:
+            response["moved"] = moved
+        return response
 
     def _retry_report(self, old: Any) -> dict[str, Any]:
         """보고 전달의 다시 시도(계약 6절 **전달 다시 시도**): 그 전달이 위임의 지금 보고 전달이고 위임이 `reporting`이며 그 전달이
