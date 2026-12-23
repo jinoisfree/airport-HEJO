@@ -438,6 +438,287 @@ struct PageLoaderTests {
     }
 }
 
+/// 번호가 바뀌는 메시지 목록을 흉내 내는 가짜 서버. 커서는 계약처럼 번호를 담는다.
+/// `hold()` 뒤의 요청은 페이지를 **먼저 읽고** 풀어 줄 때까지 응답을 늦춘다(이동 전에 읽힌 늦은 응답).
+private actor FakeMessages {
+    private var all: [Message]
+    private let pageSize: Int
+    private var holding = false
+    private var isRead = false
+    private var reader: CheckedContinuation<Void, Never>?
+    private var gate: CheckedContinuation<Void, Never>?
+
+    init(_ seqs: ClosedRange<Int>, pageSize: Int) {
+        all = seqs.map { FakeMessages.message($0) }
+        self.pageSize = pageSize
+    }
+
+    /// id는 처음 번호로 만든다(`m5`). 번호가 바뀌어도 id는 그대로다.
+    static func message(_ n: Int, seq: Int? = nil, text: String = "", state: MessageState = .completed) -> Message {
+        Message(id: "m\(n)", topicID: "topic_1", seq: seq ?? n, authorKind: .agent, authorProfile: "atlas",
+                text: text, state: state, createdAt: "2026-01-01T00:00:00Z")
+    }
+
+    func hold() { holding = true }
+    func waitUntilRead() async { if !isRead { await withCheckedContinuation { reader = $0 } } }
+    func release() {
+        holding = false
+        isRead = false
+        gate?.resume()
+        gate = nil
+    }
+
+    /// 끼워 넣기: 새 글 `n`을 넣고 `answer`를 맨 끝으로 옮긴다.
+    func steer(_ n: Int, answer: String) {
+        all.append(FakeMessages.message(n))
+        guard let i = all.firstIndex(where: { $0.id == answer }) else { return }
+        var moved = all.remove(at: i)
+        moved.seq = n + 1
+        all.append(moved)
+    }
+
+    func fetch(_ request: PageRequest) async -> Page<Message> {
+        let page = read(request)
+        if holding {
+            await withCheckedContinuation { continuation in
+                gate = continuation
+                isRead = true
+                reader?.resume()
+                reader = nil
+            }
+        }
+        return page
+    }
+
+    private func read(_ request: PageRequest) -> Page<Message> {
+        let items: [Message]
+        if let before = request.before.flatMap(Int.init) {
+            items = Array(all.filter { $0.seq < before }.suffix(pageSize))
+        } else if let after = request.after.flatMap(Int.init) {
+            items = Array(all.filter { $0.seq > after }.prefix(pageSize))
+        } else {
+            items = Array(all.suffix(pageSize))
+        }
+        guard let first = items.first, let last = items.last else { return Page(items: [], page: PageInfo(limit: pageSize)) }
+        return Page(items: items, page: PageInfo(
+            limit: pageSize, before: first.id == all.first?.id ? nil : String(first.seq),
+            after: last.id == all.last?.id ? nil : String(last.seq)))
+    }
+}
+
+/// 보호하는 계약: 6절 '끼워 넣은 글의 순서'와 7절의 이동 예외(id로 합치고 큰 번호 쪽 자리를 지킨다).
+@Suite("PageLoader: 끼워 넣은 글의 자리(place)")
+struct MessagePlacementTests {
+    private func makeLoader(_ server: FakeMessages, cap: Int = 1000) -> PageLoader<Message> {
+        PageLoader(configuration: PageLoaderConfiguration(prefetchDistance: 0, maxRetainedItems: cap)) { await server.fetch($0) }
+    }
+    private func ids(_ loader: PageLoader<Message>) async -> [String] { await loader.state.items.map(\.id) }
+    private func seqs(_ loader: PageLoader<Message>) async -> [Int] { await loader.state.items.map(\.seq) }
+    private func names(_ numbers: [Int]) -> [String] { numbers.map { "m\($0)" } }
+    private let message = FakeMessages.message(_:seq:text:state:)
+
+    /// 응답이 읽힌 뒤 도착하기 전에 `body`를 한다.
+    private func during(
+        _ server: FakeMessages, _ load: @escaping @Sendable () async -> Void, _ body: () async -> Void
+    ) async {
+        await server.hold()
+        let task = Task { await load() }
+        await server.waitUntilRead()
+        await body()
+        await server.release()
+        await task.value
+    }
+
+    @Test("한 번 끼워 넣으면 답이 글 아래로 가고, 두 번이면 두 글 아래로 간다")
+    func steerOnceAndTwice() async {
+        let server = FakeMessages(1...2, pageSize: 10)
+        let loader = makeLoader(server)
+        await loader.loadInitial()
+        #expect(await loader.place(message(3, nil, "", .completed), moved: [MessageMove(messageID: "m2", seq: 4)]))
+        #expect(await ids(loader) == ["m1", "m3", "m2"])
+        #expect(await loader.place(message(5, nil, "", .completed), moved: [MessageMove(messageID: "m2", seq: 6)]))
+        #expect(await ids(loader) == ["m1", "m3", "m5", "m2"])
+        #expect(await seqs(loader) == [1, 3, 5, 6])
+    }
+
+    @Test("답이 여럿이면 서로의 앞뒤를 지키고, 멈춰 있던 다른 글은 그대로다")
+    func severalAnswersKeepTheirOrder() async {
+        let loader = makeLoader(FakeMessages(1...4, pageSize: 10))
+        await loader.loadInitial()
+        await loader.place(message(5, nil, "", .completed), moved: [
+            MessageMove(messageID: "m2", seq: 6), MessageMove(messageID: "m3", seq: 7),
+        ])
+        #expect(await ids(loader) == names([1, 4, 5, 2, 3]))
+    }
+
+    @Test("작은 번호는 자리를 되돌리지 않고 내용만 바꾸며, 큰 번호로 온 글은 자리도 옮긴다")
+    func smallerSeqKeepsPlace() async {
+        let loader = makeLoader(FakeMessages(1...3, pageSize: 10))
+        await loader.loadInitial()
+        await loader.place(message(4, nil, "", .completed), moved: [MessageMove(messageID: "m2", seq: 5)])
+        await loader.place(message(2, 2, "늦은 본문", .completed), moved: [MessageMove(messageID: "m3", seq: 1)])
+        #expect(await ids(loader) == names([1, 3, 4, 2]))
+        #expect(await seqs(loader) == [1, 3, 4, 5])
+        #expect(await loader.state.items.last?.text == "늦은 본문")
+        await loader.place(message(3, 9, "", .completed), moved: [])
+        #expect(await ids(loader) == names([1, 4, 2, 3]))
+    }
+
+    @Test("이동과 새 글을 한 번에 발행한다")
+    func publishesOnce() async {
+        let loader = makeLoader(FakeMessages(1...2, pageSize: 10))
+        await loader.loadInitial()
+        let stream = await loader.states()
+        let next = Task {
+            var iterator = stream.makeAsyncIterator()
+            _ = await iterator.next()          // 구독 즉시 오는 지금 상태
+            return await iterator.next()?.items.map(\.id)
+        }
+        // 기다리는 구독자는 첫 발행을 그대로 받는다. 이동만 반영된 중간 상태가 있으면 여기서 드러난다.
+        for _ in 0..<50 { await Task.yield() }
+        await loader.place(message(3, nil, "", .completed), moved: [MessageMove(messageID: "m2", seq: 4)])
+        #expect(await next.value == ["m1", "m3", "m2"])
+    }
+
+    @Test("빈 목록에는 넣고, 첫 페이지 전에는 넣지 않는다")
+    func emptyAndUnloadedLists() async {
+        let empty = PageLoader<Message> { _ in Page(items: [], page: PageInfo(limit: 10)) }
+        #expect(await empty.place(message(1, nil, "", .completed), moved: []) == false)
+        #expect(await empty.state.items.isEmpty)
+        await empty.loadInitial()
+        #expect(await empty.place(message(1, nil, "", .completed), moved: [MessageMove(messageID: "없는 답", seq: 2)]))
+        #expect(await ids(empty) == ["m1"])
+    }
+
+    @Test("첫 페이지를 기다리는 중에 온 글과 그 조각은 응답에 없어도 남는다")
+    func placedBeforeInitialResponse() async {
+        let server = FakeMessages(1...2, pageSize: 10)
+        let loader = makeLoader(server)
+        await during(server, { await loader.loadInitial() }) {
+            #expect(await loader.place(message(3, nil, "앞", .streaming), moved: []) == false)
+            await loader.modify(id: "m3") { $0.text += "뒤" }
+            await loader.place(message(4, nil, "", .completed), moved: [
+                MessageMove(messageID: "m2", seq: 5), MessageMove(messageID: "m3", seq: 6),
+            ])
+        }
+        #expect(await ids(loader) == names([1, 4, 2, 3]))
+        #expect(await loader.state.items.last?.text == "앞뒤")
+    }
+
+    @Test("새로 고침이 이동 전에 읽은 페이지로 끝나도 자리와 새 글을 지킨다", arguments: [2, 10])
+    func staleReloadKeepsPlacement(pageSize: Int) async {
+        // 2개짜리 페이지면 옮겨진 답(m2)이 이동 전 최신 페이지에 아예 없다.
+        let server = FakeMessages(1...4, pageSize: pageSize)
+        let loader = makeLoader(server)
+        await loader.loadInitial()
+        await loader.loadAbove()
+        await during(server, { await loader.reload() }) {
+            await loader.place(message(5, nil, "", .completed), moved: [MessageMove(messageID: "m2", seq: 6)])
+        }
+        #expect(await ids(loader) == names(pageSize == 2 ? [3, 4, 5, 2] : [1, 3, 4, 5, 2]))
+        #expect(await loader.state.generation == 2)
+    }
+
+    @Test("새로 고침 중 답이 끝났으면 진행 중이던 페이지 내용으로 되돌리지 않는다")
+    func staleReloadKeepsFinishedAnswer() async {
+        let stale = message(1, nil, "쓰는 중", .streaming)
+        let gate = FakeMessages(1...1, pageSize: 1)
+        let loader = PageLoader<Message> { request in
+            _ = await gate.fetch(request)
+            return Page(items: [stale], page: PageInfo(limit: 10))
+        }
+        await loader.loadInitial()
+        await during(gate, { await loader.reload() }) {
+            await loader.place(message(1, nil, "다 썼다", .completed), moved: [])
+        }
+        #expect(await loader.state.items.map(\.text) == ["다 썼다"])
+    }
+
+    @Test("위쪽 페이지를 기다리는 중에 그 페이지의 답이 옮겨지면 옛 자리에 되살리지 않는다")
+    func staleAbovePageDoesNotRestoreOldPlace() async {
+        let server = FakeMessages(1...6, pageSize: 3)
+        let loader = makeLoader(server)
+        await loader.loadInitial()
+        await during(server, { await loader.loadAbove() }) {
+            await server.steer(7, answer: "m2")
+            await loader.place(message(7, nil, "", .completed), moved: [MessageMove(messageID: "m2", seq: 8)])
+        }
+        #expect(await ids(loader) == names([1, 3, 4, 5, 6, 7, 2]))
+    }
+
+    @Test("아래쪽을 덜 불러왔으면 넣지 않고, 옮겨진 답은 목록에서 빠졌다가 다음 페이지로 한 번만 돌아온다")
+    func unloadedBelow() async {
+        let server = FakeMessages(1...6, pageSize: 3)
+        let loader = makeLoader(server, cap: 3)
+        await loader.loadInitial()
+        await loader.loadAbove()                       // 상한 때문에 아래쪽(4~6)을 내린다
+        #expect(await ids(loader) == names([1, 2, 3]))
+        await server.steer(7, answer: "m3")            // 커서가 가리키던 끝 항목이 옮겨진다
+        #expect(await loader.place(message(7, nil, "", .completed), moved: [MessageMove(messageID: "m3", seq: 8)]) == false)
+        #expect(await ids(loader) == names([1, 2]))
+        #expect(await loader.state.hasMoreBelow)
+
+        await loader.viewportChanged(firstVisible: "m1", lastVisible: "m1")
+        await loader.loadBelow()
+        await loader.loadBelow()
+        #expect(await ids(loader) == names([1, 2, 4, 5, 6, 7, 3]))
+        #expect(await loader.state.hasMoreBelow == false)
+    }
+
+    @Test("마지막 아래 페이지가 이동 전에 읽혔어도 옮겨진 답과 새 글을 잃지 않는다")
+    func staleBelowPageKeepsMovedAnswer() async {
+        let server = FakeMessages(1...6, pageSize: 3)
+        let loader = makeLoader(server, cap: 3)
+        await loader.loadInitial()
+        await loader.loadAbove()
+        await loader.viewportChanged(firstVisible: "m1", lastVisible: "m1")
+        await during(server, { await loader.loadBelow() }) {
+            #expect(await loader.place(message(7, nil, "", .completed), moved: [MessageMove(messageID: "m2", seq: 8)]) == false)
+        }
+        #expect(await ids(loader) == names([1, 3, 4, 5, 6, 7, 2]))
+    }
+
+    @Test("이동 뒤에 읽은 아래 페이지에 같은 답이 다시 오면 큰 번호 쪽 자리에 한 번만 둔다")
+    func mergePrefersLargerSeq() async {
+        let server = FakeMessages(1...8, pageSize: 4)
+        let loader = makeLoader(server, cap: 4)
+        await loader.loadInitial()
+        await loader.loadAbove()
+        await loader.viewportChanged(firstVisible: "m1", lastVisible: "m1")
+        await server.steer(9, answer: "m2")            // 이벤트는 아직 오지 않았다
+        await loader.loadBelow()
+        await loader.loadBelow()
+        #expect(await ids(loader) == names([1, 3, 4, 5, 6, 7, 8, 9, 2]))
+        await loader.place(message(9, nil, "", .completed), moved: [MessageMove(messageID: "m2", seq: 10)])
+        #expect(await seqs(loader) == [1, 3, 4, 5, 6, 7, 8, 9, 10])
+    }
+
+    @Test("위쪽에 아직 안 불러온 글이 있으면 그쪽 번호의 글은 넣지 않고, 올라가면 제자리에 한 번 나온다")
+    func olderThanLoadedRange() async {
+        let server = FakeMessages(1...6, pageSize: 3)
+        let loader = makeLoader(server)
+        await loader.loadInitial()
+        #expect(await loader.place(message(2, nil, "", .completed), moved: []) == false)
+        #expect(await ids(loader) == names([4, 5, 6]))
+        await loader.loadAbove()
+        #expect(await ids(loader) == names([1, 2, 3, 4, 5, 6]))
+    }
+
+    @Test("요청 중에 지운 글은 늦은 응답·이동·다시 온 글로 되살아나지 않는다")
+    func removedMessageStaysRemoved() async {
+        let server = FakeMessages(1...3, pageSize: 10)
+        let loader = makeLoader(server)
+        await loader.loadInitial()
+        await during(server, { await loader.reload() }) {
+            await loader.place(message(4, nil, "", .completed), moved: [MessageMove(messageID: "m2", seq: 5)])
+            await loader.remove(id: "m2")
+            await loader.remove(id: "m4")
+            #expect(await loader.place(message(4, nil, "", .completed), moved: [MessageMove(messageID: "m2", seq: 5)]) == false)
+        }
+        #expect(await ids(loader) == names([1, 3]))
+    }
+}
+
 @Suite("PageLoader × PluginClient(세 목록 연결)", .serialized)
 struct PageLoaderFactoryTests {
     @Test("메시지 로더: 커서 없이 최신 페이지를 받고 before 커서로 과거를 이어 받는다(예시 messages-list-ok)")

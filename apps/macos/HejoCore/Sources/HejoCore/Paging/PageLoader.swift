@@ -96,13 +96,37 @@ public actor PageLoader<Item: Identifiable & Sendable> where Item.ID: Sendable {
         var after: String?
     }
 
+    /// 번호로 자리를 정하는 목록의 규칙. 메시지 목록에만 있고, 다른 목록은 `nil`이라 서버가 준 순서를 그대로 쓴다.
+    private struct SeqRule {
+        let seq: WritableKeyPath<Item, Int>
+        let state: KeyPath<Item, MessageState>
+
+        init?() {
+            guard let seq = \Message.seq as Any as? WritableKeyPath<Item, Int>,
+                  let state = \Message.state as Any as? KeyPath<Item, MessageState> else { return nil }
+            self.seq = seq
+            self.state = state
+        }
+
+        /// 같은 글 둘을 합친다: 번호는 큰 쪽, 내용은 `kept`(그쪽만 아직 진행 중이면 끝난 쪽).
+        func joined(_ kept: Item, _ other: Item) -> Item {
+            var result = kept[keyPath: state] == .streaming && other[keyPath: state] != .streaming ? other : kept
+            result[keyPath: seq] = max(kept[keyPath: seq], other[keyPath: seq])
+            return result
+        }
+    }
+
     private let fetch: Fetch
     private let configuration: PageLoaderConfiguration
+    private let rule = SeqRule()
     private var segments: [Segment] = []
     private var snapshot = PageLoaderState<Item>()
     private var viewport: (first: Item.ID, last: Item.ID)?
     private var requestInFlight = false
     private var removedDuringRequest: [Item.ID: @Sendable (inout TopicCounts, Item) -> Void] = [:]
+    /// 요청 중에 알게 된 번호와 넣거나 옮긴 글(메시지 목록만). 늦은 응답 위에 다시 반영한다.
+    private var seqDuringRequest: [Item.ID: Int] = [:]
+    private var placedDuringRequest: [Item] = []
     private var observers: [UUID: AsyncStream<PageLoaderState<Item>>.Continuation] = [:]
 
     public init(configuration: PageLoaderConfiguration = PageLoaderConfiguration(), fetch: @escaping Fetch) {
@@ -228,10 +252,16 @@ public actor PageLoader<Item: Identifiable & Sendable> where Item.ID: Sendable {
         }
     }
 
+    private func forgetRequestChanges() {
+        removedDuringRequest.removeAll()
+        seqDuringRequest.removeAll()
+        placedDuringRequest.removeAll()
+    }
+
     private func load(direction: PageLoadDirection, request: PageRequest) async {
         requestInFlight = true
         let previousCounts = snapshot.counts
-        defer { removedDuringRequest.removeAll() }
+        defer { forgetRequestChanges() }
         snapshot.failure = nil
         snapshot.phase = direction == .above ? .loadingAbove : .loadingBelow
         publish()
@@ -246,7 +276,7 @@ public actor PageLoader<Item: Identifiable & Sendable> where Item.ID: Sendable {
             publish()
         } catch HejoError.cursorExpired {
             // 이미 보이는 내용을 지우지 않고 처음(최신)부터 다시 불러와 교체한다.
-            removedDuringRequest.removeAll()
+            forgetRequestChanges()
             await performReload()
         } catch {
             requestInFlight = false
@@ -259,7 +289,7 @@ public actor PageLoader<Item: Identifiable & Sendable> where Item.ID: Sendable {
     private func performReload() async {
         requestInFlight = true
         let previousCounts = snapshot.counts
-        defer { removedDuringRequest.removeAll() }
+        defer { forgetRequestChanges() }
         snapshot.failure = nil
         snapshot.phase = snapshot.items.isEmpty ? .loadingInitial : .reloading
         publish()
@@ -267,7 +297,12 @@ public actor PageLoader<Item: Identifiable & Sendable> where Item.ID: Sendable {
             var page = try await fetch(PageRequest(limit: configuration.pageSize))
             reconcile(&page, previousCounts: previousCounts)
             requestInFlight = false
+            // 보이던 글의 번호도 늦은 응답으로 작아지지 않는다.
+            if let rule {
+                for item in segments.flatMap(\.items) { note(item.id, seq: item[keyPath: rule.seq]) }
+            }
             segments = [Segment(items: Self.unique(page.items), before: page.page.before, after: page.page.after)]
+            reapplyRequestChanges()
             viewport = nil
             snapshot.generation += 1
             snapshot.hasLoadedInitialPage = true
@@ -287,7 +322,7 @@ public actor PageLoader<Item: Identifiable & Sendable> where Item.ID: Sendable {
 
     private func merge(_ page: Page<Item>, direction: PageLoadDirection) {
         let known = Set(segments.flatMap { $0.items.map(\.id) })
-        let fresh = Self.unique(page.items).filter { !known.contains($0.id) }
+        let fresh = Self.unique(page.items).compactMap { known.contains($0.id) ? joinHeld($0) : $0 }
         let segment = Segment(items: fresh, before: page.page.before, after: page.page.after)
         let justLoaded: Int
         if direction == .above {
@@ -298,8 +333,23 @@ public actor PageLoader<Item: Identifiable & Sendable> where Item.ID: Sendable {
             justLoaded = segments.count - 1
         }
         if let counts = page.counts { snapshot.counts = counts }
+        reapplyRequestChanges()
         evictIfNeeded(protecting: justLoaded)
         finishMerge()
+    }
+
+    /// 이미 있는 항목이 새 페이지에 또 왔다. 있던 자리에 두면 `nil`이고, 페이지 쪽 번호가 더 크면(옮겨진 답)
+    /// 있던 것을 빼고 새 페이지에 둘 값을 돌려준다.
+    private func joinHeld(_ item: Item) -> Item? {
+        guard let rule, let at = locate(item.id) else { return nil }
+        let held = segments[at.segment].items[at.index]
+        let joined = rule.joined(held, item)
+        guard item[keyPath: rule.seq] > held[keyPath: rule.seq] else {
+            segments[at.segment].items[at.index] = joined
+            return nil
+        }
+        segments[at.segment].items.remove(at: at.index)
+        return joined
     }
 
     private static func unique(_ items: [Item]) -> [Item] {
@@ -364,6 +414,8 @@ public actor PageLoader<Item: Identifiable & Sendable> where Item.ID: Sendable {
     /// 이미 불러온 항목을 그 자리에서 고친다. 불러온 항목이 아니면 `false`.
     @discardableResult
     public func modify(id: Item.ID, _ body: @Sendable (inout Item) -> Void) -> Bool {
+        // 늦은 응답 뒤에 다시 넣을 글도 같이 고친다.
+        if let i = placedDuringRequest.firstIndex(where: { $0.id == id }) { body(&placedDuringRequest[i]) }
         for s in segments.indices {
             if let i = segments[s].items.firstIndex(where: { $0.id == id }) {
                 body(&segments[s].items[i])
@@ -436,6 +488,7 @@ public actor PageLoader<Item: Identifiable & Sendable> where Item.ID: Sendable {
     @discardableResult
     public func remove(id: Item.ID, adjustCounts: @escaping @Sendable (inout TopicCounts, Item) -> Void = { _, _ in }) -> Bool {
         if requestInFlight { removedDuringRequest[id] = adjustCounts }
+        placedDuringRequest.removeAll { $0.id == id }
         for s in segments.indices {
             if let i = segments[s].items.firstIndex(where: { $0.id == id }) {
                 let item = segments[s].items.remove(at: i)
@@ -449,13 +502,122 @@ public actor PageLoader<Item: Identifiable & Sendable> where Item.ID: Sendable {
         }
         return false
     }
+
+    // MARK: 번호로 정하는 자리(메시지 목록만). 아래 함수들은 상태를 발행하지 않는다.
+
+    private func locate(_ id: Item.ID) -> (segment: Int, index: Int)? {
+        for s in segments.indices {
+            if let i = segments[s].items.firstIndex(where: { $0.id == id }) { return (s, i) }
+        }
+        return nil
+    }
+
+    private func note(_ id: Item.ID, seq: Int) {
+        seqDuringRequest[id] = max(seq, seqDuringRequest[id] ?? seq)
+    }
+
+    /// 요청 중이면 응답 뒤에 다시 반영할 글로 기억한다.
+    private func remember(_ item: Item) {
+        guard requestInFlight else { return }
+        if let i = placedDuringRequest.firstIndex(where: { $0.id == item.id }) {
+            placedDuringRequest[i] = item
+        } else {
+            placedDuringRequest.append(item)
+        }
+    }
+
+    /// 번호가 지금보다 클 때만 올리고 그 자리로 옮긴다. 목록이 바뀌었으면 `true`.
+    /// 새 자리가 아직 안 불러온 아래쪽이면 목록에서 뺀다(다음 페이지가 그 번호로 다시 준다).
+    @discardableResult
+    private func raise(_ id: Item.ID, to seq: Int) -> Bool {
+        guard let rule else { return false }
+        if requestInFlight { note(id, seq: seq) }
+        if let i = placedDuringRequest.firstIndex(where: { $0.id == id }), placedDuringRequest[i][keyPath: rule.seq] < seq {
+            placedDuringRequest[i][keyPath: rule.seq] = seq
+        }
+        guard let at = locate(id), segments[at.segment].items[at.index][keyPath: rule.seq] < seq else { return false }
+        var item = segments[at.segment].items.remove(at: at.index)
+        item[keyPath: rule.seq] = seq
+        remember(item)
+        let isBelowLoaded = segments.last?.after != nil
+            && !segments.contains { $0.items.contains { $0[keyPath: rule.seq] > seq } }
+        if !isBelowLoaded { insertInOrder(item, rule) }
+        return true
+    }
+
+    /// 목록에 없던 글을 번호 자리에 넣는다. 아직 안 불러온 쪽에 놓일 글이면 넣지 않고 `false`.
+    @discardableResult
+    private func insertNew(_ item: Item) -> Bool {
+        guard let rule, let last = segments.last, last.after == nil else { return false }
+        if segments[0].before != nil, let first = segments.lazy.compactMap(\.items.first).first,
+           item[keyPath: rule.seq] < first[keyPath: rule.seq] { return false }
+        insertInOrder(item, rule)
+        return true
+    }
+
+    /// 끝에서부터 보아 번호가 더 큰 항목들의 바로 앞에 넣는다. 없으면 맨 끝이다.
+    private func insertInOrder(_ item: Item, _ rule: SeqRule) {
+        var spot = (segment: segments.count - 1, index: segments[segments.count - 1].items.count)
+        scan: for s in segments.indices.reversed() {
+            for i in segments[s].items.indices.reversed() {
+                if segments[s].items[i][keyPath: rule.seq] <= item[keyPath: rule.seq] { break scan }
+                spot = (s, i)
+            }
+        }
+        segments[spot.segment].items.insert(item, at: spot.index)
+    }
+
+    /// 요청 중에 온 이동과 글을 방금 받은(이동 전에 읽혔을 수 있는) 페이지 위에 다시 반영한다.
+    private func reapplyRequestChanges() {
+        guard let rule else { return }
+        for (id, seq) in seqDuringRequest.sorted(by: { $0.value < $1.value }) { raise(id, to: seq) }
+        for item in placedDuringRequest {
+            raise(item.id, to: item[keyPath: rule.seq])
+            if let at = locate(item.id) {
+                segments[at.segment].items[at.index] = rule.joined(segments[at.segment].items[at.index], item)
+            } else {
+                insertNew(item)
+            }
+        }
+    }
 }
 
 extension PageLoader where Item == Message {
     /// 이동을 먼저 반영하고 글을 `seq` 자리에 넣거나 바꾼다. 발행은 한 번. 작은 `seq`는 무시한다.
     /// 페이지 요청 중이면 기억했다가 응답 뒤 다시 반영한다. 아래쪽을 덜 불러왔으면 넣지 않고 `false`.
+    /// 위쪽을 덜 불러왔고 그쪽에 놓일 글이어도 넣지 않는다. 요청 중에 지운 글은 되살리지 않는다.
     @discardableResult
     public func place(_ message: Message, moved: [MessageMove]) -> Bool {
-        insertAtEnd(message)
+        var changed = false
+        for move in moved {
+            if raise(move.messageID, to: move.seq) { changed = true }
+        }
+        if removedDuringRequest[message.id] == nil {
+            var next = message
+            if let at = locate(message.id) {
+                // 내용은 그 자리에서 바꾸고, 자리는 번호가 커졌을 때만 옮긴다.
+                let held = segments[at.segment].items[at.index]
+                next.seq = held.seq
+                if held != next {
+                    segments[at.segment].items[at.index] = next
+                    changed = true
+                }
+                remember(next)
+                if raise(message.id, to: message.seq) { changed = true }
+            } else {
+                next.seq = max(message.seq, seqDuringRequest[message.id] ?? message.seq)
+                remember(next)
+                if requestInFlight { note(next.id, seq: next.seq) }
+                if insertNew(next) { changed = true }
+            }
+        }
+        if changed { refreshSnapshot() }
+        return locate(message.id) != nil
+    }
+
+    /// 지금 가진 글(목록에 있거나, 요청이 끝나면 넣으려고 기억한 것).
+    func held(id: String) -> Message? {
+        if let at = locate(id) { return segments[at.segment].items[at.index] }
+        return placedDuringRequest.first { $0.id == id }
     }
 }

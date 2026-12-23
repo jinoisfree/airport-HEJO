@@ -1846,6 +1846,7 @@ let eventVariantExampleFiles: [(event: String, file: String)] = [
     ("topic.updated", "event-topic-updated-customer.json"),
     ("topic.updated", "event-topic-updated-dev.json"),
     ("message.created", "event-message-created-card.json"),
+    ("message.created", "event-message-created-steer.json"),
     ("message.completed", "event-message-completed-search.json"),
     ("approval.requested", "event-approval-requested-origin.json"),
 ]
@@ -2084,13 +2085,13 @@ struct ContractExampleTests {
         #expect(checked == 30)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 408 + 이벤트 15 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 408 + 이벤트 16 + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(vaultCases).union(events).union(["events.sse"])
-        #expect(onDisk.count == 424)
-        #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 15)
+        #expect(onDisk.count == 425)
+        #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 16)
         #expect(pluginCases.count == 400)
         #expect(vaultCases.count == 8)
         #expect(pluginCases.count + vaultCases.count + events.count + 1 == onDisk.count)
@@ -2197,10 +2198,10 @@ struct ContractExampleTests {
         #expect(gated.requests.map(\.path) == ["/api/auth/me"])
     }
 
-    @Test("이벤트 예시 15개(표 10 + 변형 5):타입 있는 이벤트로 디코드하고 재인코드하면 예시 data와 같다")
+    @Test("이벤트 예시 16개(표 10 + 변형 6):타입 있는 이벤트로 디코드하고 재인코드하면 예시 data와 같다")
     func eventExamplesDecodeAndReencode() throws {
         #expect(eventExampleFiles.count == 10)
-        #expect(eventVariantExampleFiles.count == 5)
+        #expect(eventVariantExampleFiles.count == 6)
         var checked = 0
         for (name, file) in eventExampleFiles + eventVariantExampleFiles {
             let example = try ExampleFiles.load("plugin", file)
@@ -2211,7 +2212,31 @@ struct ContractExampleTests {
             #expect(try encodedPayload(event) == example.object["data"], "\(file): 재인코드가 data와 다르다")
             checked += 1
         }
-        #expect(checked == 15)
+        #expect(checked == 16)
+    }
+
+    @Test("끼워 넣은 글: 전송 응답과 이벤트의 moved·client_message_id가 풀리고, 없으면 다시 내보낼 때 키가 없다")
+    func steerMovesDecode() throws {
+        func created(_ file: String) throws -> (data: MessageCreatedData, encoded: JSONValue) {
+            let example = try ExampleFiles.load("plugin", file)
+            let data = try JSONDecoder().decode(MessageCreatedData.self, from: JSONEncoder().encode(try #require(example.object["data"])))
+            return (data, try encodedJSON(data))
+        }
+        let moves = [MessageMove(messageID: "msg_example_22", seq: 9)]
+        let steer = try created("event-message-created-steer.json").data
+        #expect(steer.moved == moves && steer.clientMessageID == "cmid_example_2")
+        #expect(steer.message.seq == 8 && steer.deliveries.map(\.replyMessageID) == ["msg_example_22"])
+
+        let response = try ExampleFiles.load("plugin", "messages-send-steer.json").response
+        let sent = try JSONDecoder().decode(SendResult.self, from: JSONEncoder().encode(response))
+        #expect(sent.moved == moves && sent.message == steer.message)
+
+        for file in ["event-message-created.json", "event-message-created-card.json"] {
+            let plain = try created(file)
+            #expect(plain.data.moved == nil && plain.data.clientMessageID == nil)
+            guard case .object(let object) = plain.encoded else { Issue.record("\(file): 객체가 아니다"); continue }
+            #expect(object["moved"] == nil && object["client_message_id"] == nil, "\(file): null도 내지 않는다")
+        }
     }
 
     @Test("events.sse: 1·7·64바이트 조각과 한 번에 전체로 나눠 넣어도 10종이 같은 순서·같은 id로 나온다")

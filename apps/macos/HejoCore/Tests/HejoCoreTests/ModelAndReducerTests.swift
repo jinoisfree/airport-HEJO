@@ -303,6 +303,60 @@ struct EventReducerTests {
         #expect(await messages.state.items.map(\.id) == ["m1"])
     }
 
+    private func steered(_ id: String, seq: Int, moved: [MessageMove]?) -> HejoEvent {
+        let own = Message(id: id, topicID: "topic_1", seq: seq, authorKind: .user, text: id, state: .completed,
+                          recipients: ["atlas"], createdAt: "2026-01-01T00:00:00Z")
+        return .messageCreated(MessageCreatedData(topicID: "topic_1", message: own, deliveries: [], moved: moved))
+    }
+
+    @Test("끼워 넣은 글: 응답이 먼저든 이벤트가 먼저든, 이벤트가 두 번 와도 첫 글·둘째 글·답 순서다", arguments: [false, true])
+    func steeredMessageOrder(responseFirst: Bool) async {
+        let messages = await loader([message("u1", seq: 1, state: .completed), message("a1", seq: 2, text: "앞")])
+        let event = steered("u2", seq: 3, moved: [MessageMove(messageID: "a1", seq: 4)])
+        guard case .messageCreated(let data) = event else { return }
+        if responseFirst { await messages.place(data.message, moved: data.moved ?? []) }
+        await messages.apply(event, topicID: "topic_1")
+        await messages.apply(.messageDelta(MessageDeltaData(topicID: "topic_1", messageID: "a1", deliveryID: "dlv_1", authorProfile: "atlas", index: 1, text: "뒤")), topicID: "topic_1")
+        if !responseFirst { await messages.place(data.message, moved: data.moved ?? []) }
+        await messages.apply(event, topicID: "topic_1")
+        // 답의 시작 이벤트가 옛 번호로 다시 와도 본문과 자리를 지킨다.
+        await messages.apply(.messageCreated(MessageCreatedData(topicID: "topic_1", message: message("a1", seq: 2), deliveries: [])), topicID: "topic_1")
+        let state = await messages.state
+        #expect(state.items.map(\.id) == ["u1", "u2", "a1"])
+        #expect(state.items.map(\.seq) == [1, 3, 4])
+        #expect(state.items.last?.text == "앞뒤")
+    }
+
+    @Test("완료 이벤트: 옛 번호면 내용만 바꾸고, 더 큰 번호면 자리도 옮긴다(moved를 놓친 경우)")
+    func completionNeverMovesBack() async {
+        let delivery = Delivery(id: "dlv_1", messageID: "u1", recipientProfile: "atlas", topicSessionID: "tsess_1", state: .done, replyMessageID: "a1")
+        func completed(_ seq: Int) -> HejoEvent {
+            .messageCompleted(MessageCompletedData(topicID: "topic_1", message: message("a1", seq: seq, text: "끝", state: .completed), delivery: delivery))
+        }
+        let messages = await loader([message("u1", seq: 1, state: .completed), message("a1", seq: 2)])
+        await messages.apply(steered("u2", seq: 3, moved: nil), topicID: "topic_1")
+        #expect(await messages.state.items.map(\.id) == ["u1", "a1", "u2"], "moved가 없으면 옛 서버처럼 끝에 붙는다")
+        await messages.apply(completed(4), topicID: "topic_1")
+        #expect(await messages.state.items.map(\.id) == ["u1", "u2", "a1"])
+        await messages.apply(completed(2), topicID: "topic_1")
+        #expect(await messages.state.items.map(\.id) == ["u1", "u2", "a1"])
+        #expect(await messages.state.items.last?.seq == 4)
+        #expect(await messages.state.items.last?.state == .completed)
+    }
+
+    @Test("옛 서버(moved 없음): 답 도중의 글과 다음 답은 온 순서대로 끝에 붙고, 완료는 그 자리에서 바뀐다")
+    func oldServerKeepsArrivalOrder() async {
+        let messages = await loader([message("u1", seq: 1, state: .completed)])
+        await messages.apply(.messageCreated(MessageCreatedData(topicID: "topic_1", message: message("a1", seq: 2), deliveries: [])), topicID: "topic_1")
+        await messages.apply(steered("u2", seq: 3, moved: nil), topicID: "topic_1")
+        await messages.apply(.messageCreated(MessageCreatedData(topicID: "topic_1", message: message("a2", seq: 4), deliveries: [])), topicID: "topic_1")
+        let done = message("a1", seq: 2, text: "끝", state: .completed)
+        let delivery = Delivery(id: "dlv_1", messageID: "u1", recipientProfile: "atlas", topicSessionID: "tsess_1", state: .done, replyMessageID: "a1")
+        await messages.apply(.messageCompleted(MessageCompletedData(topicID: "topic_1", message: done, delivery: delivery)), topicID: "topic_1")
+        #expect(await messages.state.items.map(\.id) == ["u1", "a1", "u2", "a2"])
+        #expect(await messages.state.items[1] == done)
+    }
+
     @Test("주제: 새 주제는 맨 위, 상태 변경은 그 자리 교체, 보관·필터 밖은 제거, counts도 맞춘다")
     func topicEvents() async {
         let topics = await loader(
