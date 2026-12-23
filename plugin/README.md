@@ -95,7 +95,7 @@ uv run --directory plugin --with pytest python -m pytest -q -rs tests/test_contr
 
 ## 웹앱 (아이폰 채팅)
 
-- 주소는 `<Hermes 주소>/dashboard-plugins/hejo_app/webapp/index.html`이다. 사파리에서 열고 '홈 화면에 추가'로 설치한다.
+- 주소는 `<Hermes 주소>/dashboard-plugins/hejo_app/webapp/index.html`이다. 사파리에서 열고 '홈 화면에 추가'로 설치한다. 0.8.13 이하에서 추가한 아이콘은 화면 아래가 비므로 지우고 다시 추가한다.
 - 맥 앱의 라이트 모드(작은 창)와 같은 화면과 기능이다: 관제실 그림, 프로젝트와 주제, 새 주제, 첨부, 모델·추론·권한, 답 평가, `/commands`·`/skills`, 허락·질문·보안 입력, 헤드 통화, 결과물 보기, 아이폰 알림. 맥 앱과 같은 API와 Hermes 로그인을 쓴다(계약 1.13절).
 - 결제 허락과 금고는 맥 앱에서만 한다. 결과물 고치기와 웹페이지 실행도 없다.
 - 통화는 Hermes v1.0.4 이상과 HTTPS 주소가 필요하다. 화면을 잠그거나 다른 앱으로 넘어가면 끝난다.

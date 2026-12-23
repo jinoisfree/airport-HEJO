@@ -4,6 +4,15 @@
 const KEYBOARD_MIN_PX = 120;
 const ZOOMED_SCALE = 1.01;
 
+/**
+ * iOS가 홈 화면 앱의 화면을 상태 막대 높이만큼 짧게 주고 맨 아래를 비워 두는가(WebKit 313800). 그 띠에는 무엇을 그려도 보이지 않는다.
+ * 상태 막대 자리까지 쓰던 때(black-translucent)에 추가한 아이콘에서만 생기고, 그때만 화면 위에 안전 영역이 있다.
+ */
+function hasDeadStrip(window, root) {
+  const top = parseFloat(window.getComputedStyle(root).getPropertyValue('--safe-top')) || 0;
+  return top > 0 && window.screen.height - window.innerHeight >= top - 1;
+}
+
 export function bindViewport({ window, root }) {
   const viewport = window.visualViewport;
   if (!viewport) return () => {}; // base.css의 기본값(100dvh)을 그대로 쓴다.
@@ -12,6 +21,7 @@ export function bindViewport({ window, root }) {
     root.style.removeProperty('--app-height');
     root.style.removeProperty('--app-top');
     delete root.dataset.keyboard;
+    delete root.dataset.strip;
   };
 
   const apply = () => {
@@ -27,6 +37,8 @@ export function bindViewport({ window, root }) {
     root.style.setProperty('--app-top', `${top}px`);
     if (covered >= KEYBOARD_MIN_PX) root.dataset.keyboard = 'open';
     else delete root.dataset.keyboard;
+    if (hasDeadStrip(window, root)) root.dataset.strip = 'bottom';
+    else delete root.dataset.strip;
   };
 
   const rotate = () => {

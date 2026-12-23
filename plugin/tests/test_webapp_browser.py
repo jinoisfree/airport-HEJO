@@ -933,6 +933,7 @@ async def test_skipping_a_question_sends_null_for_every_item(browser, hermes_hom
 async def test_a_press_while_new_rows_push_the_chat_up_still_counts(browser, hermes_home):
     """새 줄이 대화를 밀어 올리는 동안 눌러도 버튼이 손가락 밑에서 빠져나가지 않는다. 움직임을 스무 배 느리게 해서 본다."""
     async with opened(browser, hermes_home, "press-while-moving") as (server, page, world):
+        await page.resize(730)  # 대화가 화면을 넘쳐야 새 줄이 밀어 올린다
         await open_topic(page, world.topic_id)
         await answer(server, page, fence("a", "document", "첫째", "첫째 내용"))
         await page.shows(CHIP, "첫째")

@@ -931,8 +931,13 @@ async def _voice_failed(s: Stage) -> None:
     await s.page.tap(css("voice-call"))
 
 
-@scene("voice-pill", "voice-topic", "voice-mute", "voice-hangup", within="#callbutton", voice=True)
+@scene("voice-pill", "voice-topic", within="#callbutton", voice=True)
 async def _voice_pill(s: Stage) -> None:
+    await call(s)
+
+
+@scene("voice-away", "voice-topic", "voice-mute", "voice-hangup", within="#voicebar", voice=True)
+async def _voice_away(s: Stage) -> None:
     await call(s)
 
 
@@ -1001,7 +1006,7 @@ async def thinking(s: Stage) -> Gate:
 # 누르는 것이 아닌 이름표: 자리, 글, 입력칸, 그림
 NOT_BUTTONS = {
     "sheet", "sheet-grip", "confirm", "blocked", "artifact-view", "artifact-body", "artifact-save-error", "artifact-note", "login-form",
-    "login-username", "login-password", "login-error", "header-title", "stream-state", "header-elsewhere", "topic-title",
+    "login-username", "login-password", "login-error", "stream-state", "header-elsewhere", "topic-title",
     "project-stream", "project-user", "topic-search", "topics-empty", "newtopic", "newtopic-input", "newtopic-recipient",
     "newtopic-notice", "office", "office-canvas", "office-tower", "office-setup", "chathead-code", "chathead-status", "chathead-notice",
     "rename-input", "rename-error", "shield-guide", "chat-empty", "chat-connect", "message", "message-text", "message-state",
@@ -1030,24 +1035,53 @@ async def size(page: Page, selector: str) -> dict[str, float]:
 
 @pytest.mark.parametrize("scheme", ["dark", "light"])
 @async_test
-async def test_ac1_sizes_match_the_mac_light_mode(browser, hermes_home, scheme):
+async def test_ac1_sizes_match_the_mac_light_mode_without_its_top_bar(browser, hermes_home, scheme):
     async with stage(browser, hermes_home) as s:
         await s.page.color_scheme(scheme)
         await s.page.shows(TEXT, ANSWER)
-        heights = {"#topbar": 56, "#office": 138, "#headcol": 138, css("header-identity"): 38, css("header-running"): 48,
-                   css("header-waiting"): 48, css("topic-open"): 36, css("header-new"): 36}
+        heights = {"#office": 138, "#headcol": 138, css("header-identity"): 38, css("header-running"): 48,
+                   css("header-waiting"): 48, css("voice-call"): 48, css("topic-open"): 36, css("header-new"): 36}
         boxes = {selector: await size(s.page, selector) for selector in [*heights, "#card"]}
         assert {selector: boxes[selector]["height"] for selector in heights} == pytest.approx(heights, abs=0.5)
-        assert boxes["#topbar"]["top"] == pytest.approx(SAFE_AREA["top"], abs=0.5)
+        assert boxes["#office"]["top"] == pytest.approx(SAFE_AREA["top"] + 6, abs=0.5)
         assert boxes[css("header-new")]["width"] == pytest.approx(36, abs=0.5)
         rows = [boxes[css(name)] for name in ("header-identity", "header-running", "topic-open")]
         assert [below["top"] - above["bottom"] for above, below in zip(rows, rows[1:])] == pytest.approx([8, 8], abs=0.5)
         assert boxes[css("header-waiting")]["left"] - boxes[css("header-running")]["right"] == pytest.approx(6, abs=0.5)
-        assert boxes["#office"]["top"] - boxes["#topbar"]["bottom"] == pytest.approx(12, abs=0.5)
-        assert [boxes["#card"]["left"], WIDTH - boxes["#card"]["right"]] == pytest.approx([12, 12], abs=0.5)
+        counts = [boxes[css(name)] for name in ("header-running", "header-waiting", "voice-call")]
+        assert [box["width"] for box in counts] == pytest.approx([counts[0]["width"]] * 3, abs=0.5)
+        assert counts[2]["left"] - counts[1]["right"] == pytest.approx(6, abs=0.5)
+        assert HEIGHT - boxes["#card"]["bottom"] == pytest.approx(SAFE_AREA["bottom"] - 18, abs=0.5)
+        assert (await size(s.page, "#chat"))["height"] > 440  # 막대가 있던 때는 364
+        assert [boxes["#card"]["left"], WIDTH - boxes["#card"]["right"]] == pytest.approx([8, 8], abs=0.5)
         style = "(({borderTopLeftRadius: a, borderTopRightRadius: b}) => [a, b])(getComputedStyle(document.querySelector('#card')))"
         assert await s.page.evaluate(style) == ["16px", "16px"]
         await s.page.shot(f"light-sizes-{scheme}")
+
+
+@async_test
+async def test_ac1_the_home_bar_margin_goes_when_ios_leaves_the_bottom_blank(browser, hermes_home):
+    """전에 추가한 아이콘(WebKit 313800): 화면이 상태 막대만큼 짧고 그 아래에는 그릴 수 없다. 홈 막대는 그 띠에 있다."""
+    async with stage(browser, hermes_home) as s:
+        await s.page.shows(TEXT, ANSWER)
+        height = HEIGHT - SAFE_AREA["top"]
+        await s.page.call("Emulation.setDeviceMetricsOverride", {
+            "width": WIDTH, "height": height, "screenWidth": WIDTH, "screenHeight": HEIGHT, "deviceScaleFactor": 3, "mobile": True})
+
+        async def fits() -> bool:
+            return abs(height - (await size(s.page, "#card"))["bottom"] - 8) < 0.5
+        await s.page.until(fits, "아래 여백 8")
+
+
+@async_test
+async def test_ac1_the_banner_leaves_the_header_and_the_chat_head_free(browser, hermes_home):
+    async with on_scene(browser, hermes_home, "banner") as s:
+        await s.page.shows(css("banner"))
+
+        async def settled() -> bool:
+            return (await size(s.page, css("banner")))["top"] >= (await size(s.page, "#chathead"))["bottom"]
+        await s.page.until(settled, "배너가 카드 머리 아래에 있음")
+        await s.page.shot("light-banner-place")
 
 
 @pytest.mark.parametrize("name", SCENES)

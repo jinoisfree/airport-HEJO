@@ -1,8 +1,6 @@
-/* 위 막대의 제목과 헤더 오른쪽 칸. 크기는 맥 LightHeader의 값이다 */
-.header-title { font-size: 15px; font-weight: 700; line-height: 1.2; white-space: nowrap; }
-.header-title > span { color: var(--accent); }
-
+/* 관제실 그림 오른쪽 칸. 크기는 맥 LightHeader의 값이다 */
 .header-rows { display: grid; grid-template-rows: 38px 48px 36px; gap: 8px; }
+.header-counts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
 .header-pair { display: flex; gap: 6px; min-width: 0; }
 
 /* 맥은 테두리를 안쪽에 겹쳐 그리므로 여백 9에서 테두리 1.5를 뺀다 */
@@ -14,6 +12,8 @@
 
 .header-count { position: relative; display: flex; flex: 1 1 0; flex-direction: column; align-items: center; justify-content: center; gap: 2px; min-width: 0; padding: 0;
   font-size: 11px; font-weight: 500; line-height: 1.2; white-space: nowrap; }
+/* 좁은 화면(SE)에서 세 칸의 글이 잘리지 않게 한다 */
+@media (max-width: 360px) { .header-count { font-size: 10px; } }
 .header-value { font: 700 16px/1.2 var(--mono); }
 .header-unknown { color: var(--dim); font-size: 12px; font-weight: 600; }
 .header-alert { border-color: var(--accent); }

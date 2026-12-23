@@ -1,4 +1,4 @@
-/* 위쪽 막대의 통화 버튼과 입력창 위의 통화 줄(맥 VoiceCallParts, VoiceCallButton, VoiceCallBar) */
+/* 헤더의 통화 칸과 입력창 위의 통화 줄(맥 VoiceCallParts, VoiceCallButton, VoiceCallBar) */
 
 /* 소리 물결 다섯 줄. 가장 긴 줄(19px)을 줄여 높이를 나타낸다 */
 .voice-wave { display: flex; flex: none; align-items: center; justify-content: space-between; width: 25px; height: 20px; }
@@ -39,34 +39,26 @@
 .voice-soft, .voice-filled:disabled { border-color: transparent; background: var(--hover); }
 .voice-soft[aria-pressed="true"], .voice-filled:enabled { border-color: transparent; background: #f2a900; color: #1a1400; }
 
-/* 위쪽 막대 */
-.voice-start, .voice-pill { display: flex; flex: none; align-items: center; height: 30px; border: 1px solid var(--line); border-radius: 15px; background: var(--room); color: var(--ink); font-size: 13px; font-weight: 600; white-space: nowrap; }
-.voice-start { gap: 6px; padding: 0 12px 0 9px; }
-.voice-start > [data-icon] { color: var(--ok); font-size: 17px; }
-.voice-pill { gap: 4px; }
-.voice-pill[data-tone="error"] { border-color: var(--error); }
-.voice-topic { display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 11px; border: 0; border-radius: 14px; background: none; color: inherit; font-size: inherit; font-weight: inherit; }
+/* 헤더의 통화 칸. 옆의 개수 칸(.header-count)과 같은 상자다 */
+#callbutton { display: flex; }
+.voice-cell > [data-icon] { color: var(--ok); font-size: 19px; }
+.voice-cell:disabled { opacity: 1; }
+.voice-start:disabled { opacity: .5; }
+.voice-cell > .voice-wave { height: 19px; }
+.voice-cell .voice-time { color: var(--ok); font-size: 12px; line-height: 19px; }
+.voice-cell[data-tone="error"] { border-color: var(--error); }
+
+/* 다른 주제를 보는 동안 입력창 위에 나오는 통화 표시 */
+.voice-pill { display: flex; flex: none; align-items: center; gap: 4px; height: 30px; padding-right: 3px; border: 1px solid var(--line); border-radius: 15px; background: var(--room); color: var(--ink); font-size: 13px; font-weight: 600; white-space: nowrap; }
+.voice-topic { display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 4px 0 11px; border: 0; border-radius: 14px; background: none; color: inherit; font-size: inherit; font-weight: inherit; }
 .voice-pill .voice-time { color: var(--dim); }
-.voice-pill-wide { padding-right: 3px; }
-.voice-topic:disabled { opacity: 1; }
-.voice-pill-wide .voice-topic { padding-right: 4px; }
 .voice-pill .voice-round { width: 24px; height: 24px; color: var(--ink); font-size: 14px; }
 .voice-pill .voice-round[aria-pressed="true"] { background: var(--ink); color: var(--bg); }
 .voice-pill .voice-end { color: #fff; font-size: 16px; }
 /* 24px 버튼 둘이 붙어 있으므로 누르는 영역을 바깥쪽으로만 넓혀 음소거가 끊기로 눌리지 않게 한다 */
 .voice-pill .voice-round::after { right: -2px; left: auto; transform: translateY(-50%); }
 .voice-pill .voice-end::after { right: auto; left: -2px; }
-/* 폭이 모자라면 글자부터 뺀다. 휴대폰에서는 끊기가 숨으면 통화를 끊을 길이 없으므로 버튼은 언제나 남긴다 */
-@media (max-width: 374px) { .voice-pill-wide .voice-pill-title { display: none; } }
-/* 가로로 누우면 막대가 240px이다(base.css). 물결만 남은 버튼은 누르는 영역을 왼쪽으로 넓힌다 */
-@media (max-height: 600px) and (orientation: landscape) {
-  #topbar .voice-pill-title, #topbar .voice-pill-wide .voice-time { display: none; }
-  #topbar .voice-pill-wide .voice-topic::after { right: 0; left: auto; width: 60px; transform: translateY(-50%); }
-}
-/* 막대가 보이지 않는 때(base.css의 #header·#topbar와 같은 조건)에만 입력창 위에 나온다 */
-.voice-away { display: none; justify-content: center; padding: 0 12px 8px; }
-:root[data-keyboard="open"] .voice-away { display: flex; }
-@media (max-height: 520px) and (orientation: portrait) { .voice-away { display: flex; } }
+.voice-away { display: flex; justify-content: center; padding: 0 12px 8px; }
 
 /* 통화 줄 */
 .voice-bar { margin: 0 12px 8px; padding: 8px 8px 8px 13px; border: 1px solid var(--field-border); border-radius: 14px; background: var(--field); color: var(--card-ink); font-size: 13px; line-height: 18px; }

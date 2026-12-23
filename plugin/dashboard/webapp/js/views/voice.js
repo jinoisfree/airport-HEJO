@@ -1,4 +1,4 @@
-// 위쪽 막대의 통화 버튼과 입력창 위의 통화 줄. 문구와 버튼은 맥 VoiceCallText와 같고, 맥 설정으로 가던 곳만 아이폰에서 할 방법으로 바꿨다.
+// 헤더의 통화 칸과 입력창 위의 통화 줄. 문구와 버튼은 맥 VoiceCallText와 같고, 맥 설정으로 가던 곳만 아이폰에서 할 방법으로 바꿨다.
 import { append, h, icon } from '../dom.js';
 
 const DEEP = '고급';
@@ -79,7 +79,7 @@ function callContent({ phase, muted, deepNext, deep, caption }) {
   }
 }
 
-/** 막대의 통화 표시. null이면 '헤드 통화' 버튼이다. 돌아갈 주제가 없는 실패는 통화 줄이 이유를 보인다. */
+/** 헤더 칸과 다른 주제에서 보는 통화 표시. null이면 '헤드 통화' 버튼이다. 돌아갈 주제가 없는 실패는 통화 줄이 이유를 보인다. */
 function pillContent(voice) {
   const { phase, failure, topicId, muted } = voice;
   if (phase === 'failed') return topicId === null ? null : { title: failure === 'connectionLost' ? '통화 끊김' : '통화 안 됨', tone: 'error', wave: 'still' };
@@ -179,42 +179,40 @@ const closeButton = (close) => h('button', {
   class: 'voice-round voice-close press tap', type: 'button', testid: 'voice-dismiss', 'aria-label': '닫기', on: { click: close },
 }, icon('close'));
 
-// ---- 위쪽 막대 ----
+// ---- 헤더의 통화 칸 ----
 
-function createPill({ voice, now }) {
+/** 통화 중의 칸. 개수 칸처럼 이름 아래에 값을 두고, 시간이 없는 동안은 물결을 보인다. 음소거와 끊기는 입력창 위에 늘 있다. */
+function createCell({ voice, now }) {
+  const title = h('span');
   const wave = createWave();
-  const title = h('span', { class: 'voice-pill-title' });
   const clock = createClock(now);
-  const topic = h('button', { class: 'voice-topic press tap', type: 'button', testid: 'voice-topic', on: { click: () => voice.openTopic() } }, wave, title, clock.node);
-  const mute = createMute(voice);
-  const hangUp = hangUpButton(voice);
-  const node = h('div', { class: 'voice-pill', role: 'group', 'aria-label': '진행 중인 통화' }, topic);
+  const node = h('button', { class: 'box press-row header-count voice-cell', type: 'button', testid: 'voice-topic', on: { click: () => voice.openTopic() } },
+    title, wave, clock.node);
   return {
     node,
     /** `isHere`: 돌아갈 주제가 이미 열려 있거나 아직 없다. 누를 곳이 없으므로 표시로만 둔다. */
-    update(content, { startedAt, muted }, hasControls, isHere = false) {
+    update(content, { startedAt }, isHere) {
       setWave(wave, content);
       setText(title, content.title);
-      // 막대에는 '통화 중'만 보여도 읽을 때는 지금 상태까지 알린다.
-      const state = content.state && content.state !== content.title ? `, ${content.state}` : '';
-      topic.setAttribute('aria-label', `${content.title}${state}${isHere ? '' : '. 음성대화로 돌아가기'}`);
-      topic.disabled = isHere;
-      clock.set(startedAt);
-      mute.set(muted);
       node.dataset.tone = content.tone;
-      node.classList.toggle('voice-pill-wide', hasControls);
-      arrange(node, hasControls ? [topic, mute.node, hangUp] : [topic]);
+      node.setAttribute('aria-label', `${spoken(content)}${isHere ? '' : '. 음성대화로 돌아가기'}`);
+      node.disabled = isHere;
+      clock.set(startedAt);
+      wave.hidden = startedAt !== null;
     },
     stop: clock.stop,
   };
 }
 
+/** 칸에는 '통화 중'만 보여도 읽을 때는 지금 상태까지 알린다. */
+const spoken = ({ title, state }) => (state && state !== title ? `${title}, ${state}` : title);
+
 /** @param {HTMLElement} root #callbutton */
 export function mountCallButton(root, deps) {
   const { store, voice } = deps;
-  const label = h('button', { class: 'voice-start press tap', type: 'button', testid: 'voice-call', 'aria-label': '헤드와 통화', on: { click: () => voice.start() } },
-    icon('phone'), '헤드 통화');
-  const pill = createPill(deps);
+  const label = h('button', { class: 'box press-row header-count voice-cell voice-start', type: 'button', testid: 'voice-call', 'aria-label': '헤드와 통화', on: { click: () => voice.start() } },
+    h('span', {}, '헤드 통화'), icon('phone'));
+  const cell = createCell(deps);
   let shown = null;
   let shownTopicId = null;
   let preparedFor = null;
@@ -239,10 +237,9 @@ export function mountCallButton(root, deps) {
       shownTopicId = state.topicId;
       const content = pillContent(shown);
       label.disabled = shown.enabling;
-      if (content) pill.update(content, shown, IN_CALL.has(shown.phase) && !showsBar(shown, shownTopicId),
-        shown.topicId === null || shown.topicId === shownTopicId);
-      else pill.stop();
-      arrange(root, [content ? pill.node : label]);
+      if (content) cell.update(content, shown, shown.topicId === null || shown.topicId === shownTopicId);
+      else cell.stop();
+      arrange(root, [content ? cell.node : label]);
     }
     prepare(state);
   }
@@ -251,7 +248,7 @@ export function mountCallButton(root, deps) {
   const off = store.subscribe(render);
   return () => {
     off();
-    pill.stop();
+    cell.stop();
     root.replaceChildren();
   };
 }
@@ -298,13 +295,25 @@ function createCall({ voice, now }) {
   };
 }
 
-/** 다른 주제를 보는 동안 막대가 가려지면(키보드, 낮은 화면) 끊을 길이 없어진다. 같은 표시를 입력창 위에 두고 그때만 보인다(voice.css). */
-function createAway(deps) {
-  const pill = createPill(deps);
+/** 다른 주제를 보는 동안의 통화 표시. 음소거와 끊기가 여기에만 있으므로 키보드가 열려도 보인다. */
+function createAway({ voice, now }) {
+  const wave = createWave();
+  const title = h('span');
+  const clock = createClock(now);
+  const topic = h('button', { class: 'voice-topic press tap', type: 'button', testid: 'voice-topic', on: { click: () => voice.openTopic() } }, wave, title, clock.node);
+  const mute = createMute(voice);
   return {
-    node: h('div', { class: 'voice-away' }, pill.node),
-    update: (state) => pill.update(pillContent(state), state, true),
-    stop: pill.stop,
+    node: h('div', { class: 'voice-away' },
+      h('div', { class: 'voice-pill', role: 'group', 'aria-label': '진행 중인 통화' }, topic, mute.node, hangUpButton(voice))),
+    update(state) {
+      const content = pillContent(state);
+      setWave(wave, content);
+      setText(title, content.title);
+      topic.setAttribute('aria-label', `${spoken(content)}. 음성대화로 돌아가기`);
+      clock.set(state.startedAt);
+      mute.set(state.muted);
+    },
+    stop: clock.stop,
   };
 }
 

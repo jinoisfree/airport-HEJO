@@ -6,7 +6,7 @@
    초점을 따라 저절로 맞추는 자리는 아래에 뜬 버튼(.chat-latest)에 가려지지 않게 한다 */
 .chat-scroll { position: absolute; inset: 0; overflow: hidden auto; overflow-anchor: none; overscroll-behavior: contain; scroll-padding-bottom: 52px; }
 /* 밀어 올리는 움직임이 스크롤 길이에 들어가지 않게 자른다 */
-.chat-body { padding: 10px 20px 12px; overflow: clip; }
+.chat-body { padding: 10px 14px 12px; overflow: clip; }
 /* 위아래로 쌓기만 하므로 flex보다 가벼운 블록 배치를 쓴다 */
 .chat-list > * + * { margin-top: 8px; }
 

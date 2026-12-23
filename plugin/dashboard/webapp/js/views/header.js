@@ -1,4 +1,4 @@
-// 위 막대의 제목과 헤더 오른쪽 칸: 이름·연결, 진행 중·확인 필요, 주제·새 주제. 모양과 문구는 맥 LightHeader와 같다.
+// 관제실 그림 오른쪽 칸: 이름·연결, 진행 중·확인 필요·통화, 주제·새 주제. 모양과 문구는 맥 LightHeader와 같고, 통화는 대화 자리를 넓히려고 맥의 위 막대에서 옮겨 왔다.
 import { topicSummary } from '../counts.js';
 import { h, icon } from '../dom.js';
 
@@ -37,8 +37,8 @@ function identityOf({ phase, expired, head, projects, projectId }) {
   return { name, isHead: true };
 }
 
-/** @param {{bar: HTMLElement, column: HTMLElement}} places #title과 #headcol */
-export function mountHeader({ bar, column }, { store, ui }) {
+/** @param {{column: HTMLElement, call: HTMLElement}} places #headcol과, 개수 옆에 놓을 #callbutton(voice.js가 채운다) */
+export function mountHeader({ column, call }, { store, ui }) {
   let last = null;      // 마지막으로 그린 상태
   let opened = null;    // 열린 주제. 다른 기기에서 보관해 목록에서 빠져도 제목을 보인다
 
@@ -110,15 +110,13 @@ export function mountHeader({ bar, column }, { store, ui }) {
     for (const button of [running, waiting, topic, create]) button.disabled = !isReady;
   }
 
-  bar.replaceChildren(h('h1', { class: 'header-title', testid: 'header-title' }, 'HEJO', h('span', {}, '.'), ' 터미널'));
-  column.replaceChildren(h('div', { class: 'header-rows' },
-    identity, h('div', { class: 'header-pair' }, running, waiting), h('div', { class: 'header-pair' }, topic, create)));
+  column.replaceChildren(h('h1', { class: 'sr-only' }, 'HEJO 터미널'), h('div', { class: 'header-rows' },
+    identity, h('div', { class: 'header-counts' }, running, waiting, call), h('div', { class: 'header-pair' }, topic, create)));
   render();
   const unsubscribe = store.subscribe(render);
   return () => {
     unsubscribe();
-    bar.replaceChildren();
-    column.replaceChildren();
+    column.replaceChildren(call);
   };
 }
 

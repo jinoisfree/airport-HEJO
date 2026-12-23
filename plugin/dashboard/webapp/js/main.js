@@ -122,7 +122,7 @@ function start() {
 
   bindLayers(app, byId, deps);
   mountNotice(byId('notice'), deps);
-  mountHeader({ bar: byId('title'), column: byId('headcol') }, deps);
+  mountHeader({ column: byId('headcol'), call: byId('callbutton') }, deps);
   mountCallButton(byId('callbutton'), deps);
   mountOffice(byId('office'), deps);
   mountChatHead(byId('chathead'), deps);

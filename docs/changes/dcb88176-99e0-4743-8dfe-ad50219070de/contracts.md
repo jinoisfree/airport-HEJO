@@ -8,7 +8,7 @@
 
 | 갈래 | 함수 | 붙는 곳 |
 | --- | --- | --- |
-| HDR | `mountHeader({bar, column}, deps)`, `counts.js`의 `topicSummary(state) → {topics, running, waiting, runningCount, waitingCount, elsewhere}`. 끝까지 읽기 전의 `runningCount`는 `null` | `#topbar`의 제목 칸, `#headcol` |
+| HDR | `mountHeader({column, call}, deps)`(`call`은 VUI가 채우는 `#callbutton`), `counts.js`의 `topicSummary(state) → {topics, running, waiting, runningCount, waitingCount, elsewhere}`. 끝까지 읽기 전의 `runningCount`는 `null` | `#headcol` |
 | OFP | `mountOffice(root, deps)` | `#office` |
 | VUI | `mountCallButton(root, deps)`, `mountVoiceBar(root, deps)`, `sheets` | `#callbutton`, `#voicebar` |
 | HED | `mountChatHead(root, deps)`, `sheets`. `copytext.js`의 `conversationText({topic, messages, nameOf}) → string`, `copyConversation(deps, topicId) → Promise<{ok, count, error}>`(누름 처리 안에서 동기로 클립보드 쓰기를 시작한다) | `#chathead` |
@@ -63,7 +63,7 @@
 | --- | --- |
 | 통합 | `sheet`(name) `sheet-grip` `sheet-close` `confirm` `confirm-ok` `confirm-cancel` **`blocked` `blocked-retry` `artifact-view` `artifact-body` `artifact-close` `artifact-retry` `artifact-save` `artifact-save-error` `artifact-pending`** |
 | 유지(login.js) | **`logout-retry` `login-form` `login-username` `login-password` `login-submit` `login-error`** |
-| HDR | `header-title` `header-identity` **`stream-state`**(이름 칸 안의 연결 글) `header-elsewhere`(노란 점) `header-running` `header-waiting` **`topic-open` `topic-title`** `header-new` |
+| HDR | `header-identity` **`stream-state`**(이름 칸 안의 연결 글) `header-elsewhere`(노란 점) `header-running` `header-waiting` **`topic-open` `topic-title`** `header-new` |
 | PRJ | **`project-item`**(projectId) `project-stream` `project-reconnect` `project-notify` `project-user` **`logout`** |
 | TOP | **`topic-search` `topic-item`**(topicId) **`pending-topic`**(topicId) **`topic-more` `topic-reload`** `topics-empty` `topics-new` |
 | NEW | `newtopic` `newtopic-input` `newtopic-recipient`(profile) `newtopic-attach` `newtopic-send` `newtopic-retry` `newtopic-cancel` `newtopic-notice` |
