@@ -327,6 +327,11 @@ def test_snapshot_between_turns_does_not_finish_a_queued_question():
     snapshot = {"running": False, "execution_generation": 3, "messages": [{"role": "assistant", "content": "알림 답"}],
                 "pending": [{"admission_id": "mine", "status": "queued"}]}
     assert GatewayRunner._ended(snapshot, None, "mine") is None  # noqa: SLF001
+    # 대기열이 멈췄으면 시작하지 않는다. 기다리지도, 앞 차례의 답을 쓰지도 않는다.
+    stuck = {**snapshot, "pending": [{"admission_id": "old", "status": "unknown"}, *snapshot["pending"]]}
+    for held in (stuck, {**snapshot, "queue_held": True}):
+        done = GatewayRunner._ended(held, None, "mine")  # noqa: SLF001
+        assert (done["status"], done["text"]) == ("error", "")
     for pending in ([], [{"admission_id": "mine", "status": "started"}], [{"admission_id": "other", "status": "queued"}], None):
         assert GatewayRunner._ended({**snapshot, "pending": pending}, None, "mine")["text"] == "알림 답"  # noqa: SLF001
 
@@ -360,3 +365,72 @@ async def test_turn_seen_only_after_its_missed_start_is_told_from_the_next(fake_
         await cut_off(fake_gateway, gateway_pool, seen.wait(), session, start_mine, [middle])
         events = await cut_off(fake_gateway, gateway_pool, turn, session, finish_mine)
     assert (events[-1]["status"], events[-1]["text"]) == ("error", "")
+
+
+@pytest.mark.parametrize("still_open", [True, False])
+@async_test
+async def test_request_settled_while_disconnected_is_not_shown_again(fake_gateway, gateway_pool, still_open):
+    runner = GatewayRunner(gateway_pool)
+    ref = await open_ref(runner)
+    session, gate = fake_gateway.sessions[ref.hermes_session_id], threading.Event()
+    fake_gateway.script("mira", Complete("답 1"))
+    fake_gateway.script("mira", Complete("답 2"))
+    async with asyncio.timeout(10):
+        await collect(runner, ref, "dlv_1")
+        await asyncio.to_thread(fake_gateway.auto_turn, session.id, Approve("x"), Hold(gate), Complete("끝"), kind=None)
+        while not runner._turns.open_requests("mira", session.id):  # noqa: SLF001
+            await asyncio.sleep(0.005)
+
+        async def during():
+            if not still_open:
+                [answer] = session.prompts.values()
+                answer.get_loop().call_soon_threadsafe(answer.set_result, None)
+                await asyncio.sleep(0.05)
+
+        async def ask():
+            shown = []
+            async for event in runner.run_turn(TurnRequest(ref, "dlv_2", "일")):
+                if event["type"] == "approval":
+                    shown.append(event["command"])
+                    await asyncio.to_thread(runner.respond_approval, ref, event["request_id"], "once")
+            return shown, event["text"]
+
+        async def later():
+            while len(fake_gateway.calls_of("prompt.submit")) < 2:
+                await asyncio.sleep(0.005)
+            await asyncio.sleep(0.05)
+            gate.set()
+
+        await asyncio.to_thread(fake_gateway.drop_all)
+        await during()
+        session.epoch, session.ring = "restarted", []
+        shown, _ = await asyncio.gather(ask(), later())
+    assert shown == (["x"] if still_open else [], "답 2")
+
+
+@async_test
+async def test_request_arriving_while_joining_is_shown_once(fake_gateway, gateway_pool, monkeypatch):
+    """듣기 시작한 뒤 `join`이 끝나기 전에 온 허락은 큐와 열린 목록 양쪽에 있다."""
+    runner = GatewayRunner(gateway_pool)
+    ref = await open_ref(runner)
+    gate, original, shown = threading.Event(), gateway_pool.subscribe, []
+    fake_gateway.script("mira", Complete("답 1"))
+    fake_gateway.script("mira", Complete("답 2"))
+    async with asyncio.timeout(5):
+        await collect(runner, ref, "dlv_1")
+        await asyncio.to_thread(fake_gateway.auto_turn, ref.hermes_session_id, Hold(gate), Approve("x"), Complete("끝"), kind=None)
+
+        async def slow(*args):
+            result = await original(*args)
+            gate.set()
+            while not runner._turns.open_requests("mira", ref.hermes_session_id):  # noqa: SLF001
+                await asyncio.sleep(0.005)
+            return result
+
+        monkeypatch.setattr(gateway_pool, "subscribe", slow)
+        async for event in runner.run_turn(TurnRequest(ref, "dlv_2", "일")):
+            if event["type"] == "approval":
+                shown.append(event["command"])
+                await asyncio.sleep(0.05)
+                await asyncio.to_thread(runner.respond_approval, ref, event["request_id"], "once")
+    assert shown == ["x"] and event["text"] == "답 2"

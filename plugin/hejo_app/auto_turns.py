@@ -161,7 +161,7 @@ class AutoTurns:
                 # 아직 같은 차례가 돌고 있으면 전체 답이 든 완료가 온다. 중간 글만 빠진다.
                 generation = s.open.generation if s.open is not None else None
                 same = payload.get("generation") if alive else None
-                s.asked = {key: p for key, p in s.asked.items() if same is not None and p.get("execution_generation") == same}
+                s.asked = {key: p for key, p in s.asked.items() if key in (payload.get("prompts") or ())}  # 그새 풀렸을 수 있다
                 alive = alive and generation is not None and generation == same
             if not alive:
                 self._close_lost(stored, s)

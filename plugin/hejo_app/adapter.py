@@ -519,9 +519,13 @@ class GatewayRunner:
         """스냅숏으로 본 턴의 끝. 아직 줄에 있거나 돌고 있거나 이벤트로 이어 받았으면 `None`."""
         if snapshot is None or snapshot.get("running"):
             return None
-        if admission and any(isinstance(row, dict) and row.get("admission_id") == admission and row.get("status") == "queued"
-                             for row in snapshot.get("pending") or []):
-            return None  # 앞 차례가 끝나고 아직 시작하지 않은 틈이다: 마지막 답은 앞 차례의 것이다
+        rows = [row for row in snapshot.get("pending") or [] if isinstance(row, dict)]
+        if admission and any(row.get("admission_id") == admission and row.get("status") == "queued" for row in rows):
+            # 앞 차례가 끝나고 아직 시작하지 않은 틈이다: 마지막 답은 앞 차례의 것이다.
+            if snapshot.get("queue_held") or any(row.get("status") == "unknown" for row in rows):
+                return {"type": "completed", "status": "error", "text": "", "usage": None,
+                        "error": "Hermes의 대기열이 멈춰 질문이 시작되지 않았습니다."}
+            return None
         last = next((m for m in reversed(snapshot.get("messages") or []) if isinstance(m, dict) and m.get("role") == "assistant"), None)
         latest = snapshot.get("execution_generation")
         if own_generation is not None and type(latest) is int and latest > own_generation:

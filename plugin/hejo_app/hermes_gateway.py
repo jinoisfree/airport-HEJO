@@ -467,7 +467,8 @@ class Connection:
         if state.lost:
             state.lost = False
             self._tell(state, {"type": "_recovered", "payload": {
-                "running": bool(snapshot.get("running")), "replayed": not needed, "generation": state.generation}})
+                "running": bool(snapshot.get("running")), "replayed": not needed, "generation": state.generation,
+                "prompts": [row.get("prompt_id") for row in snapshot.get("prompts") or [] if isinstance(row, dict)]}})
         return snapshot, needed
 
     async def _read(self) -> None:

@@ -405,3 +405,19 @@ async def test_waiting_turn_is_stopped_even_if_it_starts_before_its_receipt():
     d.receive(own, "m1")
     await until(lambda: len(d.sent) == 2)
     assert d.sent == [1, 2]
+
+
+@async_test
+async def test_open_request_of_a_hidden_turn_lives_only_as_long_as_its_turn():
+    d = Direct()
+    asked = lambda: [p["payload"]["prompt_id"] for p in d.runner._turns.open_requests("mira", "s")]  # noqa: E731, SLF001
+    for ending in ("complete", "next"):
+        d.start("a1", None, 1)
+        d.emit("approval.request", "a1", prompt_id="p1", execution_generation=1, command="x", choices=["once", "deny"])
+        d.emit("message.complete", "queued", text="", outcome="cancelled")  # 줄 섰던 다른 알림의 취소는 상관없다
+        assert asked() == ["p1"]
+        if ending == "complete":
+            d.emit("message.complete", "a1", text="", status="complete")
+        else:
+            d.start("a2", None, 2)
+        assert asked() == []
