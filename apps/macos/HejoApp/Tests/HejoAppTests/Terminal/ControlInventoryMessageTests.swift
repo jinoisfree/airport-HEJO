@@ -80,6 +80,46 @@ func runningScene(_ server: MockHejoServer, secondsAgo: Int = 12) {
         #expect(m.pendingForSelectedTopic.isEmpty)
     }
 
+    // H2: 카드가 열린 채 대화창에 직접 답하면 글을 끼워 넣고 그 글을 카드의 답으로 보내 카드를 닫는다.
+    @Test func h2_directReplyAnswersAndClosesOpenQuestion() async {
+        let h = await directReplyHarness(asker: "atlas", state: "running")
+        defer { h.cleanup() }
+        let m = h.model
+        #expect(await waitUntil { m.pendingForSelectedTopic.count == 1 })
+        m.setDraftText("둘 다 말고 분기별로")
+        #expect(await m.sendDraft(mode: .queue) == true)
+        let sent = h.server.sent("POST", "/topics/topic_a/messages")
+        #expect(sent.count == 1)
+        #expect(sent.first?.json["mode"] == .string("steer"))
+        let reply = JSONValue.string(QuestionAnswers.directReply("둘 다 말고 분기별로"))
+        #expect(h.server.sent("POST", "/pending/pnd_q/respond").map(\.json) == [["answers": .object(["q1": reply, "q2": reply])]])
+        #expect(m.pendingForSelectedTopic.isEmpty)
+    }
+
+    // H2: 다른 직원의 질문이거나 글이 진행 중인 답에 들어가지 않았으면 카드를 건드리지 않는다.
+    @Test(arguments: [("nova", "running"), ("atlas", "queued")])
+    func h2_directReplyLeavesUnrelatedQuestionOpen(asker: String, state: String) async {
+        let h = await directReplyHarness(asker: asker, state: state)
+        defer { h.cleanup() }
+        let m = h.model
+        #expect(await waitUntil { m.pendingForSelectedTopic.count == 1 })
+        m.setDraftText("다른 이야기")
+        #expect(await m.sendDraft() == true)
+        #expect(h.server.sent("POST", "/pending/pnd_q/respond").isEmpty)
+        #expect(m.pendingForSelectedTopic.count == 1)
+    }
+
+    private func directReplyHarness(asker: String, state: String) async -> TerminalHarness {
+        await TerminalHarness.make {
+            let question = Fixture.question("pnd_q", topic: "topic_a").replacingOccurrences(of: "\"profile\":\"nova\"", with: "\"profile\":\"\(asker)\"")
+            $0.plugin("GET", "/pending", .ok(Fixture.pendingList([question])))
+            $0.plugin("POST", "/topics/topic_a/messages", .created(Fixture.sendResult(
+                message: Fixture.message("msg_u9", seq: 9, user: true, text: "답"),
+                deliveries: [Fixture.delivery("dlv_9", message: "msg_u9", state: state)])))
+            $0.plugin("POST", "/pending/pnd_q/respond", .ok(#"{"id":"pnd_q","kind":"question","state":"resolved","answers":{"q1":"답","q2":"답"},"resolved_by":"user","resolved_at":"2026-01-01T00:15:00Z"}"#))
+        }
+    }
+
     // H3: 위로 스크롤 → 더 오래된 페이지를 한 번만 요청하고 앞에 붙인다(보이던 내용 유지).
     @Test func h3_scrollUpRequestsOlderPageOnceAndPrepends() async {
         let h = await TerminalHarness.make {

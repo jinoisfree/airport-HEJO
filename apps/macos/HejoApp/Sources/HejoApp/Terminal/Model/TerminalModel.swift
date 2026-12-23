@@ -1474,6 +1474,14 @@ final class TerminalModel {
         }
     }
 
+    /// 직접 쓴 글이 진행 중인 답에 들어갔으면 그 직원이 열어 둔 질문 카드를 닫는다. 글이 먼저 저장된 뒤에만 부른다.
+    func closeQuestions(_ questions: [QuestionPending], text: String, after deliveries: [Delivery]) async {
+        for question in questions where deliveries.contains(where: { $0.recipientProfile == question.profile && $0.state == .running }) {
+            let reply = Dictionary(uniqueKeysWithValues: question.questions.map { ($0.qid, Optional(QuestionAnswers.directReply(text))) })
+            await respond(to: .question(question), answers: reply)
+        }
+    }
+
     private func respondRequest(pendingID: String, _ call: (PluginClient) async throws -> Void) async {
         // 펫은 창이 닫힌 동안에도 자기 말풍선의 요청에 답한다. 라이트 화면의 대상 확인은
         // TerminalAction에서 하고 여기서는 양쪽이 공유하는 요청과 연결을 보호한다.
@@ -1908,7 +1916,10 @@ final class TerminalModel {
             return true
         }
         let attachments = ids.isEmpty ? nil : ids
-        let mode: SendMode? = isRunning ? requested : nil
+        // 질문 카드가 열려 있으면 직원의 턴이 답을 기다리며 멈춰 있다. 대기열에 두지 않고 끼워 넣은 뒤 카드를 닫는다.
+        let questions = QuestionAnswers.answeredByReply(
+            pending.items, topicID: topicID, recipients: recipients ?? [selectedTopic?.defaultRecipient?.profile].compactMap { $0 })
+        let mode: SendMode? = questions.isEmpty ? (isRunning ? requested : nil) : .steer
         let fingerprint = SubmissionTracker.fingerprint(text: body, to: recipients, attachments: attachments, mode: mode)
         let make = makeClientMessageID
         var clientID = ""
@@ -1924,6 +1935,7 @@ final class TerminalModel {
             draft.deliveries = result.deliveries
             draft.deliveryMode = mode
         }
+        await closeQuestions(questions, text: body, after: result.deliveries)
         return true
     }
 
