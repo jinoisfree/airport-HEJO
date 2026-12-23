@@ -3,6 +3,25 @@ import Foundation
 import HejoCore
 
 extension SkillMarketModel {
+    // MARK: 검색
+
+    /// 바로 간단한 묶음으로 거르고, 글이 0.4초 그대로면 낱말표로 푼 묶음으로 다시 거른다. AI는 부르지 않는다.
+    func libraryQueryChanged() {
+        librarySearch += 1
+        let id = librarySearch
+        let text = SkillSearch.clean(state.library.query)
+        libraryGroups = SkillSearch.simpleGroups(text)
+        render()
+        guard !text.isEmpty, !SkillSearch.isTooLong(text), !SkillSearch.isAddress(text) else { return }
+        spawn {
+            try? await self.sleep(Self.filterDelay)
+            guard id == self.librarySearch, let service = self.service,
+                  let terms = try? await service.terms(query: text, generate: false), id == self.librarySearch else { return }
+            self.libraryGroups = terms.groups
+            self.render()
+        }
+    }
+
     // MARK: 켜기·끄기, 계속 보관
 
     /// 목록 줄(`own:`)이나 장터 줄(`hub:`)이 가리키는 직원 스킬의 이름.

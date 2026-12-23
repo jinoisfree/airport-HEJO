@@ -66,8 +66,8 @@ extension SkillMarketModel {
         if let hub = detailContext?.hub, detailContext?.itemID == itemID { return hub }
         guard itemID.hasPrefix("hub:") else { return nil }
         let identifier = String(itemID.dropFirst(4))
-        return raw.official.first { $0.identifier == identifier } ?? raw.hermes.first { $0.identifier == identifier }
-            ?? detailContext?.hub.flatMap { $0.identifier == identifier ? $0 : nil }
+        return raw.official.skill(identifier) ?? raw.catalog.lines.skill(identifier) ?? raw.hermes.skill(identifier)
+            ?? [detailContext?.hub, selectedSkill].compactMap(\.self).first { $0.identifier == identifier }
     }
 
     func isCurrent(_ key: InstallKey) -> Bool {
@@ -175,8 +175,14 @@ extension SkillMarketModel {
     }
 
     private func showScan(_ key: InstallKey, _ scan: SkillScanState) {
-        guard isCurrent(key), let ctx = detailContext, ctx.ownName == nil, ctx.hub?.identifier == key.identifier else { return }
+        guard showsDetail(key), detailContext?.sameAsOfficial == false else { return }
         state.detail?.scan = scan
+    }
+
+    /// 이 설치의 스킬이 지금 직원의 장터 상세로 열려 있는가.
+    private func showsDetail(_ key: InstallKey) -> Bool {
+        guard isCurrent(key), let ctx = detailContext else { return false }
+        return ctx.ownName == nil && ctx.hub?.identifier == key.identifier
     }
 
     private func runInstall(_ key: InstallKey, jobID: UUID, _ service: any SkillHubService) async -> InstallRun.Outcome? {
@@ -184,6 +190,8 @@ extension SkillMarketModel {
         let identifier = key.identifier
         let profile = key.profile
         let ledgerKey = SkillLedger.key(identifier: identifier, source: run.skill.source)
+        // 요청에는 줄의 식별자가 아니라 이 값을 보낸다(ClawHub의 짧은 이름, 6.3절).
+        let target = SkillInstallTarget.identifier(run.skill)
         let unverified = "설치 전 확인을 하지 못해 설치하지 않았어요. "
 
         // 사전 확인 1: 장부에 이미 있으면 요청하지 않는다.
@@ -198,11 +206,17 @@ extension SkillMarketModel {
                 guard let own = Self.ledgerMatch(entry, previewName: nil, identifier: identifier, in: list) else { return .unlisted }
                 return own.enabled ? .already : .disabled
             }
-            preview = try await service.preview(identifier: identifier, profile: profile)
+            preview = try await service.preview(identifier: target, profile: profile)
         } catch {
             return .failed(unverified + SkillServerText.korean(error))
         }
         guard alive(key, jobID) else { return nil }
+        if SkillInstallTarget.replacedByOfficial(run.skill, preview) {
+            // 이대로 요청하면 고른 스킬이 아니라 공식 스킬이 설치된다. 검사도 설치도 요청하지 않는다.
+            if showsDetail(key) { showSameAsOfficial() }
+            let mine = [SkillLedger.tail(identifier), preview.name]
+            return list.contains { own in mine.contains { SkillLedger.sameName($0, own.name) } } ? .conflict : .blocked(SkillInstallTarget.sameNameReason)
+        }
         runs[key]?.previewName = preview.name
 
         // 사전 확인 2: 같은 이름의 스킬이 있으면 Hermes가 덮어쓰므로 요청하지 않는다.
@@ -219,7 +233,7 @@ extension SkillMarketModel {
         showScan(key, .scanning)
         let scan: HubScan
         do {
-            scan = try await service.scan(identifier: identifier, profile: profile)
+            scan = try await service.scan(identifier: target, profile: profile)
         } catch {
             let reason = "검사하지 못해 설치하지 않았어요. " + SkillServerText.korean(error)
             showScan(key, .failed(reason))
@@ -253,7 +267,7 @@ extension SkillMarketModel {
         // 설치 요청. 응답의 작업 이름과 pid를 고정한다.
         let action: HubAction
         do {
-            action = try await service.install(identifier: identifier, profile: profile)
+            action = try await service.install(identifier: target, profile: profile)
         } catch {
             // 요청이 갔는지 모른다. 장부와 목록으로만 판정한다.
             guard SkillServerText.isConnectionProblem(error) else { return .failed("설치를 시작하지 못했어요. " + SkillServerText.korean(error)) }

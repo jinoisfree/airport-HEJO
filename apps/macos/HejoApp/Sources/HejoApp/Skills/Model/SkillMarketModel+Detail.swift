@@ -13,6 +13,8 @@ struct DetailContext {
     var skillMD: String?
     var previewName: String?
     var requirements: SkillRequirements?
+    /// 서버가 이 스킬 대신 이름이 같은 공식 스킬을 줬다(6.3절). 원문·검사를 보이지 않고 설치도 열지 않는다.
+    var sameAsOfficial = false
     /// 한국어로 볼 때의 설명 상태.
     var note: SkillExplanationState = .none
 }
@@ -31,7 +33,9 @@ extension SkillMarketModel {
             item = ownItem(own)
             if item.origin == .hub, let identifier = item.identifier {
                 // 직원이 가진 장터 스킬은 장부로 이름 → 식별자를 찾는다.
-                ctx.hub = raw.official.first { $0.identifier == identifier }
+                // 목록에서 찾은 것은 장부의 열쇠까지 같을 때만 쓴다(출처가 다른 짧은 이름과 섞이지 않게).
+                let known = [raw.official.skill(identifier), raw.catalog.lines.skill(identifier), raw.hermes.skill(identifier)]
+                ctx.hub = known.compactMap(\.self).first { SkillInstallTarget.identifier($0) == identifier }
                     ?? HubSkill(identifier: identifier, name: name, description: own.description,
                                 source: identifier.hasPrefix("official/") ? "official" : "", trustLevel: "community")
             } else if item.origin == .bundled, let text = texts.bundledSkill(name) {
@@ -50,6 +54,7 @@ extension SkillMarketModel {
             }
         }
         detailEpoch += 1
+        documentEpoch += 1
         keysEpoch += 1
         detailContext = ctx
         dirty = dirty.filter { !$0.hasPrefix("key:") }
@@ -57,7 +62,12 @@ extension SkillMarketModel {
         detail.scan = ctx.ownName == nil ? .notScanned : nil
         detail.draftEpoch = draftCounter
         state.detail = detail
-        if ctx.ownName == nil { state.browse.selectedID = itemID } else { state.library.selectedID = itemID }
+        if ctx.ownName == nil {
+            state.browse.selectedID = itemID
+            selectedSkill = ctx.hub
+        } else {
+            state.library.selectedID = itemID
+        }
         renderDetail()
         loadDocument()
         loadExplanation(force: false)
@@ -65,6 +75,7 @@ extension SkillMarketModel {
 
     func closeDetail() {
         detailEpoch += 1
+        documentEpoch += 1
         keysEpoch += 1
         detailContext = nil
         state.detail = nil
@@ -136,14 +147,37 @@ extension SkillMarketModel {
         }
         if case .blocked(let reason, _) = state.detail?.scan { return .disabled(reason) }
         if nameTaken(hub) { return .disabled("같은 이름의 스킬이 이미 있어요") }
+        if ctx.sameAsOfficial { return .disabled(SkillInstallTarget.sameNameReason) }
         return .install
+    }
+
+    /// 열린 상세에서 공식 스킬로 바뀐 자료를 모두 비운다. 상세와 설치 전 확인이 함께 쓴다.
+    /// 이미 떠 있던 검사·준비물의 답은 `sameAsOfficial`과 `documentEpoch`로 버린다.
+    func showSameAsOfficial() {
+        documentEpoch += 1
+        keysEpoch += 1
+        detailContext?.sameAsOfficial = true
+        detailContext?.skillMD = nil
+        detailContext?.previewName = nil
+        detailContext?.requirements = nil
+        state.detail?.scan = nil
+        state.detail?.document = ""
+        state.detail?.files = []
+        state.detail?.keys = []
+        state.detail?.commands = []
+        state.detail?.documentPhase = .failed(SkillInstallTarget.sameNameReason)
+        state.detail?.requirementsPhase = .idle
+        dirty = dirty.filter { !$0.hasPrefix("key:") }
+        renderDetail()
     }
 
     // MARK: 원문과 준비물
 
     func loadDocument() {
         guard let ctx = detailContext, let service, let profile = state.selectedStaff?.profile else { return }
-        let epoch = detailEpoch
+        // 다시 읽기를 누르면 앞서 떠 있던 원문·준비물의 답은 버린다.
+        documentEpoch += 1
+        let epoch = documentEpoch
         state.detail?.documentPhase = .loading
         state.detail?.requirementsPhase = .loading
         spawn {
@@ -153,10 +187,18 @@ extension SkillMarketModel {
             var failure: String?
             if let hub = ctx.hub {
                 do {
-                    let preview = try await service.preview(identifier: hub.identifier, profile: profile)
-                    markdown = preview.skillMD
-                    files = preview.files
-                    previewName = preview.name
+                    let preview = try await service.preview(identifier: SkillInstallTarget.identifier(hub), profile: profile)
+                    if SkillInstallTarget.replacedByOfficial(hub, preview) {
+                        guard ctx.ownName != nil else {
+                            if epoch == self.documentEpoch { self.showSameAsOfficial() }
+                            return
+                        }
+                        // 이미 가진 스킬이면 공식 원문 대신 아래에서 직원의 글을 읽는다.
+                    } else {
+                        markdown = preview.skillMD
+                        files = preview.files
+                        previewName = preview.name
+                    }
                 } catch {
                     failure = SkillServerText.korean(error)
                 }
@@ -170,7 +212,7 @@ extension SkillMarketModel {
                     failure = SkillServerText.korean(error)
                 }
             }
-            guard epoch == self.detailEpoch else { return }
+            guard epoch == self.documentEpoch else { return }
             guard let markdown else {
                 self.state.detail?.documentPhase = .failed("원문을 읽지 못했어요. " + (failure ?? ""))
                 self.state.detail?.requirementsPhase = .failed("원문을 읽지 못해 준비물을 확인하지 못했어요")
@@ -185,13 +227,13 @@ extension SkillMarketModel {
             // 준비물은 설명과 다른 길이다. AI가 실패해도 영향이 없다.
             do {
                 let requirements = try await service.requirements(agent: profile, skillMD: markdown)
-                guard epoch == self.detailEpoch else { return }
+                guard epoch == self.documentEpoch else { return }
                 self.detailContext?.requirements = requirements
                 self.state.detail?.commands = requirements.commands
                 self.state.detail?.requirementsPhase = .ready
                 self.refreshKeys()
             } catch {
-                guard epoch == self.detailEpoch else { return }
+                guard epoch == self.documentEpoch else { return }
                 self.state.detail?.requirementsPhase = .failed("준비물을 확인하지 못했어요. " + SkillServerText.korean(error))
             }
         }
@@ -247,14 +289,19 @@ extension SkillMarketModel {
     // MARK: 검사
 
     func scanDetail() {
-        guard let ctx = detailContext, ctx.ownName == nil, let hub = ctx.hub, let service,
+        guard let ctx = detailContext, ctx.ownName == nil, !ctx.sameAsOfficial, let hub = ctx.hub, let service,
               let profile = state.selectedStaff?.profile, state.detail?.scan != .scanning else { return }
         state.detail?.scan = .scanning
         let epoch = detailEpoch
         spawn {
             let result: SkillScanState
             do {
-                let scan = try await service.scan(identifier: hub.identifier, profile: profile)
+                let scan = try await service.scan(identifier: SkillInstallTarget.identifier(hub), profile: profile)
+                // 원문보다 검사가 먼저 와도 공식 스킬의 검사 결과를 이 스킬의 것으로 보이지 않는다.
+                if SkillInstallTarget.replacedByOfficial(hub, source: "", identifier: scan.identifier) {
+                    if epoch == self.detailEpoch { self.showSameAsOfficial() }
+                    return
+                }
                 result = Self.scanState(scan)
             } catch {
                 result = .failed("검사하지 못했어요. " + SkillServerText.korean(error))

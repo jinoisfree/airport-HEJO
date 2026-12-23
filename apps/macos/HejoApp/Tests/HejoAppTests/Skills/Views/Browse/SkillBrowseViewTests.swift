@@ -1,148 +1,23 @@
-// 스킬 장터 V1 갈래(둘러보기 화면과 설치 안내판)의 T5 해당분.
-// 기대값은 핸드오프 4절 표(버튼과 동작)와 5절(입력칸)에서 가져온다.
-// 화면은 실제 창(NSWindow + NSHostingView)에 올려 이 프로세스의 접근성 트리에서 요소를 찾고 합성 마우스 이벤트로 누른다.
-// `AXUIElementPerformAction`으로 자기 프로세스를 누르면 실행기가 멈추므로 쓰지 않는다(`ChatRowInteractionTests` 머리말).
+// 스킬 장터 V1 갈래(둘러보기 화면과 설치 안내판)의 T5 해당분: 규칙과 버튼.
+// 기대값은 1차 핸드오프(skill-market) 4절 표와 전체 목록 핸드오프(skill-catalog) 6.1절에서 가져온다.
+// 목록 스크롤·검색칸·번역·많은 줄은 `SkillBrowseListViewTests.swift`가 같은 묶음에 더한다.
 import AppKit
-import ApplicationServices
-import Observation
 import SwiftUI
 import Testing
 
 @testable import HejoApp
-
-/// 화면이 넘긴 일을 적고, 모델이 하듯 고른 줄과 검색어만 값에 되돌려 넣는다.
-@MainActor
-@Observable
-private final class BrowseBox {
-    var state: SkillBrowseState
-    var jobs: [SkillJob]
-    @ObservationIgnored var sent: [SkillMarketAction] = []
-
-    init(_ state: SkillBrowseState, jobs: [SkillJob] = []) {
-        self.state = state
-        self.jobs = jobs
-    }
-
-    func send(_ action: SkillMarketAction) {
-        sent.append(action)
-        switch action {
-        case let .setBrowseQuery(query): state.query = query
-        case let .select(itemID): state.selectedID = itemID
-        default: break
-        }
-    }
-}
-
-private struct BrowseStage: View {
-    let box: BrowseBox
-    let dark: Bool
-
-    var body: some View {
-        VStack(spacing: 10) {
-            SkillBrowseView(state: box.state, send: box.send)
-            SkillJobBoardView(jobs: box.jobs, send: box.send)
-        }
-        .padding(16)
-        .background(GridBackground())
-        .environment(\.palette, TerminalPalette.make(isDark: dark))
-        .environment(\.hejoReduceMotion, true)
-    }
-}
-
-@MainActor
-private enum BrowseFixture {
-    static let categories = [
-        SkillFacet(id: "productivity", label: "생산성", count: 3),
-        SkillFacet(id: "research", label: "조사", count: 2),
-    ]
-    static let sources = [
-        SkillFacet(id: "clawhub", label: "ClawHub", count: 88_976),
-        SkillFacet(id: "github", label: "GitHub", count: 1_260),
-    ]
-
-    static func item(_ name: String, title: String? = nil, summary: String = "설명이에요", mark: SkillInstallMark = .none,
-                     source: String? = nil, needsTranslation: Bool = false) -> SkillItem {
-        SkillItem(id: SkillItem.hubID("official/" + name), identifier: "official/" + name, name: name, title: title ?? name,
-                  summary: summary, needsTranslation: needsTranslation, origin: .hub, trust: source == nil ? .builtin : .community,
-                  sourceLabel: source, mark: mark)
-    }
-
-    static let sample = [
-        SkillGroup(id: "other", title: "다른 출처", items: [
-            item("pdf-tools", summary: "Extract text and tables from PDF files.", source: "GitHub", needsTranslation: true),
-        ]),
-        SkillGroup(id: "productivity", title: "생산성", items: [
-            item("memento-flashcards", title: "암기 카드", summary: "외울 것을 카드로 만들어 날마다 물어봐 줘요."),
-            item("google-workspace", title: "구글 문서 도구", summary: "메일과 달력, 문서를 대신 다뤄요.", mark: .installed),
-            item("rss-feeds", title: "새 글 모아 보기", summary: "즐겨 보는 곳의 새 글을 모아 줘요.", mark: .installing),
-        ]),
-        SkillGroup(id: "research", title: "조사", items: [
-            item("domain-intel", title: "주소 조사", summary: "인터넷 주소의 주인과 기록을 찾아 줘요.", mark: .checking),
-            item("stocks", title: "주가 보기", summary: "주식 값을 찾아 줘요.", mark: .disabled),
-            item("shell-runner", title: "명령 실행", summary: "컴퓨터 명령을 대신 실행해요.", mark: .blocked),
-            item("excel-author", title: "엑셀 만들기", summary: "표 파일을 만들어 줘요.", mark: .conflict),
-        ]),
-    ]
-
-    static func ready(groups: [SkillGroup] = sample) -> SkillBrowseState {
-        SkillBrowseState(phase: .ready, totalCount: 109_313, officialCount: 142, categories: categories, sources: sources, groups: groups)
-    }
-
-    /// 공식 장터 크기(142줄)를 넘는 목록.
-    static func large() -> [SkillGroup] {
-        (0..<5).map { group in
-            SkillGroup(id: "g\(group)", title: "묶음 \(group)", items: (0..<30).map { item("skill-\(group)-\($0)", title: "스킬 \(group)-\($0)") })
-        }
-    }
-
-    static func job(_ title: String, _ phase: SkillJob.Phase, _ detail: String) -> SkillJob {
-        SkillJob(id: UUID(), kind: .install, title: title, staffName: "헤드", phase: phase, detail: detail)
-    }
-
-    static func show(_ box: BrowseBox, dark: Bool = true, size: CGSize = CGSize(width: 811, height: 686)) -> NSWindow {
-        _ = NSApplication.shared
-        let window = RowInteraction.show(BrowseStage(box: box, dark: dark), size: size)
-        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-        return window
-    }
-
-    static func node(_ window: NSWindow, _ identifier: String) async throws -> AXNode {
-        var found: [AXNode] = []
-        let ok = await waitUntil(timeout: .seconds(10)) {
-            window.contentView?.layoutSubtreeIfNeeded()
-            found = RowInteraction.find(window, identifier: identifier)
-            return found.count == 1 && found[0].frame.width > 0
-        }
-        if !ok { Issue.record("요소를 찾지 못함: \(identifier) (\(found.count)개)") }
-        return try #require(found.first)
-    }
-
-    static func isEnabled(_ node: AXNode) -> Bool {
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(node.element, kAXEnabledAttribute as CFString, &value) == .success else { return true }
-        return (value as? Bool) ?? true
-    }
-
-    /// 누르고, 넘어온 일이 정확히 `expected`뿐인지 본다(두 번 가지 않는다).
-    static func press(_ window: NSWindow, _ identifier: String, box: BrowseBox, expect expected: [SkillMarketAction]) async throws {
-        box.sent = []
-        let target = try await node(window, identifier)
-        await SkillClick.click(window, target)
-        _ = await waitUntil(timeout: .seconds(3)) { box.sent.count >= expected.count }
-        try? await Task.sleep(for: .milliseconds(120))
-        #expect(box.sent == expected, "\(identifier)")
-    }
-
-    static func texts(_ window: NSWindow) -> [String] {
-        RowInteraction.nodes(window).compactMap(\.text).filter { !$0.isEmpty }
-    }
-}
 
 // MARK: 규칙
 
 @MainActor
 @Suite("스킬 둘러보기 규칙")
 struct SkillBrowseRulesTests {
+    private func plain(_ text: String) -> SkillLineShown { SkillLineShown(text: text, translated: false) }
+    private func korean(_ text: String) -> SkillLineShown { SkillLineShown(text: text, translated: true) }
+    private func text(_ item: SkillItem) -> SkillRowText {
+        SkillBrowseRules.text(item, name: plain(item.name), summary: plain(item.summary))
+    }
+
     @Test("상태마다 목록 자리에 보일 것이 정해진다")
     func contentPerState() {
         var state = SkillBrowseState()
@@ -163,7 +38,13 @@ struct SkillBrowseRulesTests {
         // 빈 묶음만 있어도 결과 없음이다.
         state.groups = [SkillGroup(id: "g", title: "생산성", items: [])]
         #expect(SkillBrowseRules.content(state) == .empty(query: "엑셀"))
-        #expect(SkillBrowseRules.groups(state).isEmpty)
+        for tail in [SkillListTail.end, .preparing, .failed("이유"), .unsupported] {
+            state.tail = tail
+            #expect(SkillBrowseRules.content(state) == .empty(query: "엑셀"))
+        }
+        state.tail = .loading
+        #expect(SkillBrowseRules.content(state) == .searching)
+        state.tail = .none
         state.searching = true
         #expect(SkillBrowseRules.content(state) == .searching)
     }
@@ -176,36 +57,84 @@ struct SkillBrowseRulesTests {
             (.conflict, "같은 이름 있음"),
         ]
         for (mark, word) in words {
-            guard case let .status(text, _, busy) = SkillBrowseRules.trailing(mark) else {
+            guard case let .status(shown, _, busy) = SkillBrowseRules.trailing(mark) else {
                 Issue.record("\(mark)에 설치 버튼이 보인다")
                 continue
             }
-            #expect(text == word)
+            #expect(shown == word)
             #expect(busy == (mark == .installing || mark == .checking))
-            let label = SkillBrowseRules.rowLabel(BrowseFixture.item("stocks", title: "주가 보기", mark: mark, source: "GitHub"))
-            #expect(label == "주가 보기, stocks, GitHub, \(word)")
+            let item = BrowseFixture.item("stocks", title: "주가 보기", mark: mark, source: "GitHub")
+            #expect(SkillBrowseRules.rowLabel(item, text: text(item)) == "주가 보기, stocks, GitHub, \(word)")
         }
-        #expect(SkillBrowseRules.rowLabel(BrowseFixture.item("stocks")) == "stocks, 설치 안 됨")
-        #expect(SkillBrowseRules.installLabel(BrowseFixture.item("stocks", title: "주가 보기")) == "주가 보기 설치")
+        let item = BrowseFixture.item("stocks")
+        #expect(SkillBrowseRules.rowLabel(item, text: text(item)) == "stocks, 설치 안 됨")
     }
 
-    @Test("화살표 키는 묶음을 넘어 옆 줄로 가고 Return은 설치 버튼이 있는 줄만 설치한다")
-    func keyboardTargets() {
-        var state = BrowseFixture.ready()
-        let ids = BrowseFixture.sample.flatMap(\.items).map(\.id)
-        #expect(SkillBrowseRules.neighbor(of: nil, step: 1, in: state) == ids.first)
-        #expect(SkillBrowseRules.neighbor(of: nil, step: -1, in: state) == ids.last)
-        #expect(SkillBrowseRules.neighbor(of: ids[0], step: 1, in: state) == ids[1])
-        #expect(SkillBrowseRules.neighbor(of: ids[3], step: 1, in: state) == ids[4])
-        #expect(SkillBrowseRules.neighbor(of: ids[0], step: -1, in: state) == ids[0])
-        #expect(SkillBrowseRules.neighbor(of: ids.last, step: 1, in: state) == ids.last)
-        #expect(SkillBrowseRules.installTarget(state) == nil)
-        state.selectedID = ids[1]
-        #expect(SkillBrowseRules.installTarget(state) == ids[1])
-        state.selectedID = ids[2]
-        #expect(SkillBrowseRules.installTarget(state) == nil)
-        state.groups = []
-        #expect(SkillBrowseRules.neighbor(of: nil, step: 1, in: state) == nil)
+    @Test("이름이 번역됐을 때만 원래 이름을 옆에 두고 자동 번역 표시는 한 번만 정해진다")
+    func rowTextWithTranslation() {
+        let item = BrowseFixture.item("video-summary", summary: "Summarize videos", source: "ClawHub", repo: "example/tools")
+        #expect(SkillBrowseRules.text(item, name: plain("video summary"), summary: plain(item.summary))
+            == SkillRowText(title: "video-summary", name: nil, summary: "Summarize videos", tag: nil))
+        #expect(SkillBrowseRules.text(item, name: korean("영상 요약"), summary: plain(item.summary))
+            == SkillRowText(title: "영상 요약", name: "video-summary", summary: "Summarize videos", tag: .title))
+        #expect(SkillBrowseRules.text(item, name: plain(item.name), summary: korean("영상을 줄여요"))
+            == SkillRowText(title: "video-summary", name: nil, summary: "영상을 줄여요", tag: .summary))
+        let both = SkillBrowseRules.text(item, name: korean("영상 요약"), summary: korean("영상을 줄여요"))
+        #expect(both == SkillRowText(title: "영상 요약", name: "video-summary", summary: "영상을 줄여요", tag: .summary))
+        #expect(SkillBrowseRules.rowLabel(item, text: both) == "영상 요약, video-summary, ClawHub, 설치 안 됨")
+        // 쉬운 설명이 있는 공식 스킬은 한글 이름과 원래 이름이 그대로다.
+        let official = BrowseFixture.item("stocks", title: "주가 보기", summary: "주식 값을 찾아 줘요.")
+        #expect(text(official) == SkillRowText(title: "주가 보기", name: "stocks", summary: "주식 값을 찾아 줘요.", tag: nil))
+    }
+
+    @Test("설명이 없으면 저장소로 가르고 VoiceOver 이름에도 저장소를 넣는다")
+    func rowTextWithoutSummary() {
+        let item = BrowseFixture.item("whisper", summary: " ", source: "ClawHub", repo: "example/whisper")
+        #expect(text(item).summary == "설명이 없는 스킬이에요 · example/whisper")
+        #expect(SkillBrowseRules.rowLabel(item, text: text(item)) == "whisper, ClawHub, example/whisper, 설치 안 됨")
+        for repo in [nil, ""] as [String?] {
+            let bare = BrowseFixture.item("whisper", summary: "", source: "ClawHub", repo: repo)
+            #expect(text(bare).summary == "설명이 없는 스킬이에요")
+            #expect(SkillBrowseRules.rowLabel(bare, text: text(bare)) == "whisper, ClawHub, 설치 안 됨")
+        }
+        // 이름만 번역되면 표시는 이름 줄에 붙는다(앱이 쓴 글 옆에 붙이지 않는다).
+        #expect(SkillBrowseRules.text(item, name: korean("받아쓰기"), summary: plain("")).tag == .title)
+    }
+
+    @Test("풀이 줄은 풀린 낱말만 이어 적고 수에는 쉼표를 넣는다")
+    func wordingAndCounts() {
+        #expect(SkillBrowseRules.foundLine([SkillWordMeaning(word: "유튜브", english: ["youtube", "video transcript"])])
+            == "유튜브 → youtube, video transcript로 찾았어요")
+        #expect(SkillBrowseRules.foundLine([
+            SkillWordMeaning(word: "유튜브", english: ["youtube"]), SkillWordMeaning(word: "요약", english: ["summary", "digest"]),
+        ]) == "유튜브 → youtube · 요약 → summary, digest로 찾았어요")
+        #expect(SkillBrowseRules.foundLine([SkillWordMeaning(word: "유튜브", english: [])]) == nil)
+        #expect(SkillBrowseRules.foundLine([]) == nil)
+        #expect(SkillBrowseRules.count(109_313) == "109,313")
+        #expect(SkillBrowseRules.count(1_260) == "1,260")
+        #expect(SkillBrowseRules.count(0) == "0")
+    }
+
+    @Test("목록 끝의 문구와 다시 시도, 빈 화면의 문구가 상태마다 정해진다")
+    func tailAndEmptyWords() {
+        #expect(SkillBrowseRules.tailLine(.none) == nil)
+        #expect(SkillBrowseRules.tailLine(.loading) == SkillTailLine(text: "불러오는 중이에요", busy: true))
+        #expect(SkillBrowseRules.tailLine(.end) == SkillTailLine(text: "다 봤어요"))
+        let preparing = "전체 스킬 목록을 받는 중이에요. 공식 스킬은 지금 쓸 수 있어요"
+        #expect(SkillBrowseRules.tailLine(.preparing) == SkillTailLine(text: preparing, busy: true))
+        #expect(SkillBrowseRules.tailLine(.failed("시간이 넘었어요")) == SkillTailLine(text: "시간이 넘었어요", retries: true))
+        #expect(SkillBrowseRules.tailLine(.failed(""))?.text.isEmpty == false)
+        #expect(SkillBrowseRules.tailLine(.unsupported)?.retries == false)
+        #expect(SkillBrowseRules.tailLine(.unsupported)?.text.contains("플러그인을 업데이트") == true)
+
+        #expect(SkillBrowseRules.emptyTitle(query: "엑셀", tail: .end) == "‘엑셀’에 맞는 스킬이 없어요")
+        #expect(SkillBrowseRules.emptyDetail(query: "엑셀", tail: .end) == "다른 낱말로 찾아보세요.")
+        #expect(SkillBrowseRules.emptyTitle(query: "", tail: .none) == "여기에는 스킬이 없어요")
+        #expect(SkillBrowseRules.emptyDetail(query: "", tail: .none) == nil)
+        // 전체 목록을 아직 못 봤으면 없다고 하지 않는다.
+        #expect(SkillBrowseRules.emptyTitle(query: "엑셀", tail: .preparing) == "아직 ‘엑셀’에 맞는 스킬을 찾지 못했어요")
+        #expect(SkillBrowseRules.emptyDetail(query: "엑셀", tail: .preparing) == preparing)
+        #expect(SkillBrowseRules.emptyDetail(query: "", tail: .failed("시간이 넘었어요")) == "시간이 넘었어요")
     }
 
     @Test("안내판 상태 단어는 BOARDING·DEPARTED·DELAYED뿐이고 끝난 기록만 지울 수 있다")
@@ -241,6 +170,144 @@ struct SkillBrowseRulesTests {
     }
 }
 
+@MainActor
+@Suite("스킬 둘러보기 목록 기억")
+struct SkillBrowseTrackerTests {
+    typealias Reaction = SkillBrowseTracker.Reaction
+
+    /// 화면처럼 값을 넣고, 바뀌었으면 반응을 돌려준다.
+    @MainActor private final class Rig {
+        let tracker = SkillBrowseTracker()
+        var moment: SkillBrowseTracker.Moment
+        var state: SkillBrowseState
+        init(_ state: SkillBrowseState) {
+            self.state = state
+            moment = tracker.update(state)
+        }
+        @discardableResult func change(_ edit: (inout SkillBrowseState) -> Void) -> Reaction {
+            edit(&state)
+            let next = tracker.update(state)
+            defer { moment = next }
+            return next == moment ? Reaction() : tracker.changed(from: moment, to: next)
+        }
+    }
+
+    private func rig(_ count: Int = 100, prefix: String = "tool") -> Rig {
+        Rig(BrowseFixture.ready(groups: [BrowseFixture.catalog(0..<count, prefix: prefix)]))
+    }
+    private func id(_ index: Int, prefix: String = "tool") -> String { "hub:official/\(prefix)-\(index)" }
+
+    @Test("화살표 키는 묶음을 넘어 옆 줄로 가고 Return은 설치 버튼이 있는 줄만 설치한다")
+    func keyboardTargets() {
+        let rig = Rig(BrowseFixture.ready())
+        let tracker = rig.tracker
+        let ids = BrowseFixture.sample.flatMap(\.items).map(\.id)
+        #expect(tracker.neighbor(of: nil, step: 1) == ids.first)
+        #expect(tracker.neighbor(of: nil, step: -1) == ids.last)
+        #expect(tracker.neighbor(of: ids[0], step: 1) == ids[1])
+        #expect(tracker.neighbor(of: ids[3], step: 1) == ids[4])
+        #expect(tracker.neighbor(of: ids[0], step: -1) == ids[0])
+        #expect(tracker.neighbor(of: ids.last, step: 1) == ids.last)
+        #expect(tracker.neighbor(of: "없는 줄", step: 1) == ids.first)
+        #expect(tracker.installTarget(nil) == nil)
+        #expect(tracker.installTarget(ids[1]) == ids[1])
+        #expect(tracker.installTarget(ids[2]) == nil)
+        rig.change { $0.groups = [SkillGroup(id: "g", title: "빈 묶음", items: [])] }
+        #expect(tracker.neighbor(of: nil, step: 1) == nil)
+        #expect(tracker.groups.isEmpty)
+    }
+
+    @Test("줄을 고르거나 글이 바뀌어도 줄을 다시 셈하지 않는다")
+    func versionFollowsRowsOnly() {
+        let rig = rig()
+        let first = rig.moment.version
+        rig.change { $0.selectedID = self.id(3) }
+        rig.change { $0.query = "유튜브"; $0.searching = true }
+        #expect(rig.moment.version == first)
+        rig.change { $0.groups[0].items[3].mark = .installing }
+        #expect(rig.moment.version == first + 1)
+        #expect(rig.tracker.installTarget(id(3)) == nil)
+    }
+
+    @Test("끝에서 30줄 앞이 보이면 쪽마다 한 번 읽고 끝·실패·준비 중에는 읽지 않는다")
+    func loadMoreNearEnd() {
+        let rig = rig()
+        #expect(!rig.tracker.appeared(id(0)))
+        #expect(!rig.tracker.appeared(id(69)))
+        #expect(rig.tracker.appeared(id(70)))
+        #expect(!rig.tracker.appeared(id(71)))
+        #expect(rig.change { $0.tail = .loading } == Reaction())
+        // 새 쪽이 오면 다시 센다.
+        #expect(rig.change { $0.tail = .none; $0.groups[0].items += BrowseFixture.catalog(100..<200).items } == Reaction())
+        #expect(!rig.tracker.appeared(id(99)))
+        #expect(rig.tracker.appeared(id(170)))
+        // 겹치는 줄이 많아 조금만 늘면 이미 보이는 줄로 바로 다음 쪽을 읽는다.
+        #expect(rig.change { $0.groups[0].items += BrowseFixture.catalog(200..<203).items } == Reaction(loadsMore: false))
+        #expect(rig.tracker.appeared(id(180)))
+        #expect(rig.change { $0.groups[0].items += BrowseFixture.catalog(203..<205).items } == Reaction(loadsMore: true))
+        for tail in [SkillListTail.end, .failed("이유"), .preparing, .unsupported] {
+            #expect(rig.change { $0.tail = tail; $0.groups[0].items.removeLast() }.loadsMore == false)
+            #expect(!rig.tracker.appeared(id(195)))
+        }
+        // 다시 읽을 수 있게 되면 보이던 줄로 이어 읽는다.
+        #expect(rig.change { $0.tail = .none }.loadsMore)
+        // 찾는 중에는 앞의 결과다.
+        #expect(rig.change { $0.searching = true }.loadsMore == false)
+        #expect(!rig.tracker.appeared(id(196)))
+    }
+
+    @Test("사라진 줄은 다음 쪽을 읽게 하지 않는다")
+    func disappearedRowsDoNotLoad() {
+        let rig = rig()
+        #expect(rig.tracker.appeared(id(95)))
+        rig.tracker.disappeared(id(95))
+        #expect(rig.change { $0.groups[0].items.removeLast() } == Reaction())
+    }
+
+    @Test("스크롤은 한 결과에 한 번만 알리고 새 결과가 오면 다시 알린다")
+    func scrollToldOncePerResult() {
+        let rig = rig()
+        #expect(rig.tracker.userScrolled())
+        #expect(!rig.tracker.userScrolled())
+        // 쪽이 이어 붙는 것은 같은 결과다.
+        rig.change { $0.tail = .loading }
+        rig.change { $0.tail = .none; $0.groups[0].items += BrowseFixture.catalog(100..<200).items }
+        #expect(!rig.tracker.userScrolled())
+        rig.change { $0.query = "유튜브"; $0.searching = true }
+        #expect(!rig.tracker.userScrolled(), "찾는 중에 보이는 것은 앞의 결과다")
+        rig.change { $0.searching = false; $0.groups = [BrowseFixture.catalog(0..<50, prefix: "video")] }
+        #expect(rig.tracker.userScrolled())
+        #expect(!rig.tracker.userScrolled())
+        rig.change { $0.groups = [BrowseFixture.catalog(0..<50, prefix: "clip")] }
+        #expect(rig.tracker.userScrolled())
+    }
+
+    @Test("새 검색 결과만 맨 위로 옮기고 이어 붙기·설치 표시·목록 판 바뀜은 보던 자리를 지킨다")
+    func topOnlyForNewResults() {
+        let rig = rig()
+        #expect(!rig.change { $0.groups[0].items += BrowseFixture.catalog(100..<200).items }.scrollsToTop)
+        #expect(!rig.change { $0.groups[0].items[0].mark = .installed }.scrollsToTop)
+        #expect(!rig.change { $0.groups = [BrowseFixture.catalog(1..<150)] }.scrollsToTop)
+
+        #expect(!rig.change { $0.query = "유튜브" }.scrollsToTop)
+        _ = rig.tracker.userScrolled()
+        #expect(rig.change { $0.groups = [BrowseFixture.catalog(0..<50, prefix: "video")] }.scrollsToTop)
+        #expect(!rig.change { $0.groups[0].items += BrowseFixture.catalog(50..<100, prefix: "video").items }.scrollsToTop)
+
+        // 같은 결과가 나와 줄이 그대로여도 찾기가 끝나면 맨 위부터 본다.
+        rig.change { $0.query = "유튜브 "; $0.searching = true }
+        #expect(rig.change { $0.searching = false }.scrollsToTop)
+
+        // `더 알맞은 결과 보기`는 검색어가 그대로여도 새 결과다.
+        _ = rig.tracker.userScrolled()
+        rig.tracker.expectResult()
+        #expect(rig.change { $0.groups = [BrowseFixture.catalog(0..<50, prefix: "clip")] }.scrollsToTop)
+
+        rig.change { $0.section = .source("github"); $0.searching = true }
+        #expect(rig.change { $0.searching = false; $0.groups = [BrowseFixture.catalog(0..<9, prefix: "hub")] }.scrollsToTop)
+    }
+}
+
 // MARK: 실제 창
 
 @MainActor
@@ -270,6 +337,10 @@ struct SkillBrowseViewTests {
 
         let installedRow = try await BrowseFixture.node(window, "skill.row.\(installed.id)")
         #expect(installedRow.label == "구글 문서 도구, google-workspace, 설치됨")
+        // 설치됨 체크나 진행 표시 때문에 고른 줄·다른 요소로 읽히지 않는다.
+        let rows = RowInteraction.nodes(window).filter { $0.identifier?.hasPrefix("skill.row.") == true }
+        #expect(rows.filter(\.isSelected).compactMap(\.identifier) == ["skill.row.\(card.id)"])
+        #expect(rows.allSatisfy { $0.role == "AXButton" })
         for item in BrowseFixture.sample.flatMap(\.items) where item.mark != .none {
             #expect(RowInteraction.find(window, identifier: "skill.install.\(item.id)").isEmpty)
             let label = try await BrowseFixture.node(window, "skill.row.\(item.id)").label ?? ""
@@ -277,6 +348,9 @@ struct SkillBrowseViewTests {
             #expect(label.hasSuffix(word))
         }
         try await BrowseFixture.press(window, "skill.row.\(installed.id)", box: box, expect: [.select(itemID: installed.id)])
+        #expect(await waitUntil(timeout: .seconds(5)) {
+            RowInteraction.find(window, identifier: "skill.row.\(card.id)").first?.isSelected == false
+        })
 
         // 출처 표시와 묶음 제목이 그려진다.
         let texts = BrowseFixture.texts(window)
@@ -284,7 +358,7 @@ struct SkillBrowseViewTests {
         #expect(texts.contains { $0.contains("GitHub") })
     }
 
-    @Test("왼쪽에서 전체·분류·출처를 누르면 맞는 일이 한 번 간다")
+    @Test("왼쪽에서 전체·분류·출처를 누르면 맞는 일이 한 번 가고 머리글은 누를 수 없다")
     func sections() async throws {
         let box = BrowseBox(BrowseFixture.ready())
         let window = BrowseFixture.show(box)
@@ -293,10 +367,39 @@ struct SkillBrowseViewTests {
         let all = try await BrowseFixture.node(window, "skill.category.all")
         #expect(all.label == "전체, 109,313개")
         #expect(all.frame.width <= SkillBrowseRules.navWidth)
+        let official = try await BrowseFixture.node(window, "skill.section.official")
+        #expect(official.text == "공식 장터, 142개")
+        #expect(official.role == "AXHeading")
+        let sources = try await BrowseFixture.node(window, "skill.section.sources")
+        #expect(sources.text == "출처")
+        #expect(sources.role == "AXHeading")
+        // 위에서부터 전체, 공식 장터와 분류, 출처 차례다(AppKit 좌표라 위가 크다).
+        var tops: [CGFloat] = []
+        for id in ["skill.category.all", "skill.section.official", "skill.category.productivity", "skill.category.research",
+                   "skill.section.sources", "skill.source.clawhub", "skill.source.github"] {
+            tops.append(try await BrowseFixture.node(window, id).frame.maxY)
+        }
+        #expect(tops == tops.sorted(by: >))
+
+        try await BrowseFixture.press(window, "skill.section.official", box: box, expect: [])
+        try await BrowseFixture.press(window, "skill.section.sources", box: box, expect: [])
         try await BrowseFixture.press(window, "skill.category.research", box: box, expect: [.selectSection(.category("research"))])
         try await BrowseFixture.press(window, "skill.source.github", box: box, expect: [.selectSection(.source("github"))])
-        // 이미 고른 칸은 다시 보내지 않는다.
+        // 이미 고른 칸은 다시 보내지 않는다. 고른 칸은 하나뿐이다.
         try await BrowseFixture.press(window, "skill.category.all", box: box, expect: [])
+        box.state.section = .source("github")
+        #expect(await waitUntil(timeout: .seconds(5)) {
+            RowInteraction.find(window, identifier: "skill.source.github").first?.isSelected == true
+        })
+        let chosen = RowInteraction.nodes(window).filter { node in
+            node.isSelected && (node.identifier?.hasPrefix("skill.category.") == true || node.identifier?.hasPrefix("skill.source.") == true)
+        }
+        #expect(chosen.compactMap(\.identifier) == ["skill.source.github"])
+        try await BrowseFixture.press(window, "skill.source.github", box: box, expect: [])
+
+        // 출처를 모르면(예전 플러그인) 머리글도 없다.
+        box.state.sources = []
+        #expect(await BrowseFixture.missing(window, "skill.section.sources"))
     }
 
     @Test("불러오는 중·실패·검색 중·결과 없음·안내가 그려지고 버튼이 맞는 일을 보낸다")
@@ -304,23 +407,17 @@ struct SkillBrowseViewTests {
         let box = BrowseBox(SkillBrowseState(phase: .loading))
         let window = BrowseFixture.show(box)
         defer { RowInteraction.close(window) }
-        func shows(_ text: String) async -> Bool {
-            await waitUntil(timeout: .seconds(5)) {
-                window.contentView?.layoutSubtreeIfNeeded()
-                return BrowseFixture.texts(window).contains { $0.contains(text) }
-            }
-        }
-        #expect(await shows("스킬을 불러오는 중이에요"))
+        #expect(await BrowseFixture.shows(window, "스킬을 불러오는 중이에요"))
 
         box.state = SkillBrowseState(phase: .failed("Hermes에 연결하지 못했어요"))
-        #expect(await shows("스킬 목록을 불러오지 못했어요"))
-        #expect(await shows("Hermes에 연결하지 못했어요"))
+        #expect(await BrowseFixture.shows(window, "스킬 목록을 불러오지 못했어요"))
+        #expect(await BrowseFixture.shows(window, "Hermes에 연결하지 못했어요"))
         try await BrowseFixture.press(window, "skill.browse.reload", box: box, expect: [.reload])
 
         var empty = BrowseFixture.ready(groups: [])
         empty.query = "엑셀"
         box.state = empty
-        #expect(await shows("‘엑셀’에 맞는 스킬이 없어요"))
+        #expect(await BrowseFixture.shows(window, "‘엑셀’에 맞는 스킬이 없어요"))
         empty.offersEverywhere = true
         box.state = empty
         try await BrowseFixture.press(window, "skill.browse.everywhere", box: box, expect: [.selectSection(.all)])
@@ -332,77 +429,15 @@ struct SkillBrowseViewTests {
         empty.searching = true
         empty.notice = "skills.sh가 늦어 빼고 찾았어요"
         box.state = empty
-        #expect(await shows("찾는 중이에요"))
-        #expect(await shows("skills.sh가 늦어 빼고 찾았어요"))
+        #expect(await BrowseFixture.shows(window, "찾는 중이에요"))
+        #expect(await BrowseFixture.shows(window, "skills.sh가 늦어 빼고 찾았어요"))
         #expect(RowInteraction.find(window, identifier: "skill.browse.hermes").isEmpty)
 
         empty.searching = false
         empty.notice = nil
         box.state = empty
-        #expect(await shows("‘엑셀’에 맞는 스킬이 없어요"))
+        #expect(await BrowseFixture.shows(window, "‘엑셀’에 맞는 스킬이 없어요"))
         #expect(RowInteraction.find(window, identifier: "skill.browse.notice").isEmpty)
-    }
-
-    @Test("검색칸에 쓰면 검색어가 가고 다른 줄이 갱신돼도 글과 커서가 남는다")
-    func searchKeepsTextAcrossUpdates() async throws {
-        let box = BrowseBox(BrowseFixture.ready())
-        let window = BrowseFixture.show(box)
-        defer { RowInteraction.close(window) }
-        window.makeKeyAndOrderFront(nil)
-        _ = try await BrowseFixture.node(window, "skill.category.all")
-
-        func inputs(_ view: NSView) -> [NSView] {
-            view.subviews.flatMap { [$0] + inputs($0) }.filter { $0 is NSTextField || $0 is NSTextView }
-        }
-        let content = try #require(window.contentView)
-        let field = try #require(inputs(content).first { ($0 as? NSTextField)?.isEditable ?? true })
-        try #require(window.makeFirstResponder(field))
-        let editor = try #require(window.firstResponder as? NSTextView)
-        editor.insertText("엑셀", replacementRange: editor.selectedRange())
-        #expect(await waitUntil(timeout: .seconds(5)) { box.sent == [.setBrowseQuery("엑셀")] })
-        #expect(box.state.query == "엑셀")
-
-        // 설치가 진행돼 다른 줄이 바뀐다.
-        box.state.groups[1].items[0].mark = .installing
-        box.state.notice = "GitHub가 늦어 빼고 찾았어요"
-        _ = try await BrowseFixture.node(window, "skill.browse.notice")
-        try? await Task.sleep(for: .milliseconds(150))
-        #expect(window.firstResponder === editor)
-        #expect(editor.string == "엑셀")
-        #expect(editor.selectedRange() == NSRange(location: 2, length: 0))
-        #expect(box.sent == [.setBrowseQuery("엑셀")])
-    }
-
-    @Test("142줄이 넘어도 보이는 줄만 만들고 화살표 키로 줄을 옮긴다")
-    func largeListIsLazyAndKeyboardMoves() async throws {
-        let groups = BrowseFixture.large()
-        let all = groups.flatMap(\.items)
-        #expect(all.count >= 142)
-        let box = BrowseBox(BrowseFixture.ready(groups: groups))
-        let window = BrowseFixture.show(box)
-        defer { RowInteraction.close(window) }
-        _ = try await BrowseFixture.node(window, "skill.row.\(all[0].id)")
-        let rows = RowInteraction.nodes(window).filter { $0.identifier?.hasPrefix("skill.row.") == true }
-        #expect(rows.count < all.count)
-
-        window.makeKeyAndOrderFront(nil)
-        try await BrowseFixture.press(window, "skill.row.\(all[0].id)", box: box, expect: [.select(itemID: all[0].id)])
-        func key(_ code: UInt16, _ characters: String) async {
-            guard let event = NSEvent.keyEvent(
-                with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                windowNumber: window.windowNumber, context: nil, characters: characters, charactersIgnoringModifiers: characters,
-                isARepeat: false, keyCode: code) else { return }
-            window.sendEvent(event)
-            try? await Task.sleep(for: .milliseconds(80))
-        }
-        box.sent = []
-        await key(125, String(Character(UnicodeScalar(NSDownArrowFunctionKey)!)))
-        #expect(await waitUntil(timeout: .seconds(3)) { !box.sent.isEmpty })
-        #expect(box.sent == [.select(itemID: all[1].id)])
-        box.sent = []
-        await key(36, "\r")
-        #expect(await waitUntil(timeout: .seconds(3)) { !box.sent.isEmpty })
-        #expect(box.sent == [.install(itemID: all[1].id)])
     }
 
     @Test("안내판은 상태 단어를 읽어 주고 끝난 기록에만 지우기 버튼이 있다")
@@ -431,26 +466,61 @@ struct SkillBrowseViewTests {
         #expect(await waitUntil(timeout: .seconds(5)) { RowInteraction.find(window, identifier: "skill.jobs").isEmpty })
     }
 
-    /// `HEJO_SKILL_EVIDENCE`에 폴더를 주면 어두운·밝은 화면 그림을 남긴다(눈으로 시안과 비교하는 용도).
+    /// `HEJO_SKILL_EVIDENCE`에 폴더를 주면 어두운·밝은 화면 그림을 남긴다.
     @Test("어두운·밝은 화면을 그린다")
     func renderBothThemes() async throws {
         var state = BrowseFixture.ready()
         state.selectedID = BrowseFixture.sample[1].items[0].id
         let jobs = [BrowseFixture.job("새 글 모아 보기", .boarding, "설치 중"), BrowseFixture.job("구글 문서 도구", .departed, "설치 완료"),
                     BrowseFixture.job("명령 실행", .delayed, "설치 실패: 검사에서 막혔어요")]
+
+        // 전체 목록: 풀이 줄, 번역한 이름, 설명 없는 줄, 목록 꼬리가 한 화면에 든다.
+        var catalog = BrowseFixture.ready()
+        catalog.categories = SkillCategoryName.labels.prefix(9).enumerated().map { SkillFacet(id: $1.id, label: $1.label, count: 23 - $0) }
+        catalog.sources = [("clawhub", "ClawHub", 88_976), ("skills.sh", "skills.sh", 17_951), ("github", "GitHub", 1_260),
+                           ("lobehub", "LobeHub", 505), ("browse-sh", "browse.sh", 479)].map { SkillFacet(id: $0.0, label: $0.1, count: $0.2) }
+        catalog.query = "유튜브 요약"
+        catalog.wording = .found([
+            SkillWordMeaning(word: "유튜브", english: ["youtube", "video transcript", "video captions", "subtitle", "channel", "shorts", "playlist"]),
+            SkillWordMeaning(word: "요약", english: ["summary", "summarize", "digest", "recap", "key points", "highlights", "abstract"]),
+        ])
+        catalog.manyResults = true
+        catalog.groups = [
+            SkillGroup(id: "official", title: "공식 장터", items: [
+                BrowseFixture.item("youtube-content", title: "유튜브 내용 정리", summary: "영상의 자막을 읽고 글로 정리해 줘요.", mark: .installed),
+            ]),
+            SkillGroup(id: "catalog", title: "전체 목록", items: [
+                BrowseFixture.item("video-summary", summary: "Summarize long videos into short notes.", source: "ClawHub",
+                                   needsTranslation: true, translatesName: true),
+                BrowseFixture.item("extremely-long-video-transcript-and-caption-download-helper-for-everyone", summary: "Download captions.",
+                                   source: "skills.sh", needsTranslation: true, translatesName: true),
+                BrowseFixture.item("whisper", summary: "", source: "ClawHub", repo: "example-owner/whisper-transcribe"),
+                BrowseFixture.item("shorts-maker", summary: "", source: "GitHub", translatesName: true, repo: "example-owner/shorts-maker"),
+            ], count: 100_350),
+        ]
+        catalog.selectedID = catalog.groups[1].items[0].id
+        catalog.tail = .failed("전체 목록을 더 불러오지 못했어요")
+        catalog.offersHermes = true
+        let translator = BrowseTranslator(words: [
+            "video summary": "영상 요약", "Summarize long videos into short notes.": "긴 영상을 짧은 글로 줄여 줘요.",
+            "extremely long video transcript and caption download helper for everyone": "모두를 위한 아주 긴 영상 대본과 자막 내려받기 도우미",
+            "Download captions.": "자막을 내려받아요.", "shorts maker": "짧은 영상 만들기",
+        ])
+
         for dark in [true, false] {
-            let box = BrowseBox(state, jobs: jobs)
-            let window = BrowseFixture.show(box, dark: dark)
-            defer { RowInteraction.close(window) }
-            _ = try await BrowseFixture.node(window, "skill.row.\(BrowseFixture.sample[1].items[0].id)")
-            let root = try #require(window.contentView)
-            #expect(root.bounds.size == CGSize(width: 811, height: 686))
-            guard let folder = ProcessInfo.processInfo.environment["HEJO_SKILL_EVIDENCE"] else { continue }
-            try? await Task.sleep(for: .milliseconds(300))
-            let bitmap = try #require(root.bitmapImageRepForCachingDisplay(in: root.bounds))
-            root.cacheDisplay(in: root.bounds, to: bitmap)
-            let png = try #require(bitmap.representation(using: .png, properties: [:]))
-            try png.write(to: URL(fileURLWithPath: folder).appendingPathComponent("skill-browse-\(dark ? "dark" : "light").png"))
+            let theme = dark ? "dark" : "light"
+            for (name, box, row) in [
+                ("skill-browse", BrowseBox(state, jobs: jobs), BrowseFixture.sample[1].items[0].id),
+                ("skill-catalog", BrowseBox(catalog, translator: translator), catalog.groups[1].items[0].id),
+            ] {
+                let window = BrowseFixture.show(box, dark: dark)
+                defer { RowInteraction.close(window) }
+                _ = try await BrowseFixture.node(window, "skill.row.\(row)")
+                let root = try #require(window.contentView)
+                #expect(root.bounds.size == CGSize(width: 811, height: 686))
+                if name == "skill-catalog" { #expect(await BrowseFixture.shows(window, "영상 요약, video-summary, ClawHub")) }
+                try await BrowseFixture.evidence(window, "\(name)-\(theme)")
+            }
         }
     }
 }

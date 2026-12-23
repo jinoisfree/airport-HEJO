@@ -31,13 +31,47 @@ struct M1Script {
     var explainGenerated = SkillExplainReply()
     var explainSaved = SkillExplainReply()
     var toolsets: [String: [AgentToolset]] = [:]
-    /// 공식을 뺀 전체 목록. 요청의 묶음·출처로 거르지 않는다(M1 갈래가 시험에 맞게 넓힌다).
+    /// `catalogSkills`가 없을 때 그대로 돌려줄 쪽. 요청의 묶음·출처로 거르지 않는다.
     var catalog = SkillCatalogPage()
+    /// 공식을 뺀 전체 목록. 있으면 계약 6절처럼 묶음·출처·커서로 답한다. `catalogVersion`이 바뀌면 앞서 준 커서는 `invalid_cursor`다.
+    var catalogSkills: [HubSkill]?
+    var catalogVersion = 1
     var terms: [String: SkillTerms] = [:]
+    /// `generate: true`의 답. 없으면 `terms`와 같다.
+    var termsAI: [String: SkillTerms] = [:]
     /// 요청 이름 → 던질 오류.
     var failures: [String: any Error] = [:]
     /// 요청이 성공할 때 서버에서 일어나는 일(예: 설치하면 장부와 목록에 생김).
     var effects: [String: @Sendable (inout M1Script, _ profile: String) -> Void] = [:]
+
+    func catalogPage(groups: [[String]], source: String?, cursor: String?, limit: Int) throws -> SkillCatalogPage {
+        guard let all = catalogSkills else { return catalog }
+        // 계약의 한도를 넘는 요청은 실제 서버처럼 거절한다.
+        guard (1...100).contains(limit), groups.count <= 6,
+              groups.allSatisfy({ (1...8).contains($0.count) && $0.allSatisfy { (1...64).contains($0.unicodeScalars.count) } }) else {
+            throw HejoError.invalidRequest(ServerMessage(code: "invalid_request"))
+        }
+        let condition = "\(catalogVersion)|\(groups)|\(source ?? "-")|"
+        var start = 0
+        if let cursor {
+            guard cursor.hasPrefix(condition), let offset = Int(cursor.dropFirst(condition.count)) else {
+                throw HejoError.invalidCursor(ServerMessage(code: "invalid_cursor"))
+            }
+            start = offset
+        }
+        func has(_ skill: HubSkill, _ group: [String]) -> Bool {
+            group.contains { (skill.name + " " + skill.description).lowercased().contains($0.lowercased()) }
+        }
+        let scoped = all.filter { source == nil || $0.source == source }
+        let found = groups.isEmpty ? scoped : scoped.filter { skill in groups.allSatisfy { has(skill, $0) } }
+        let end = min(start + limit, found.count)
+        var counts: [String: Int] = [:]
+        for skill in all { counts[skill.source, default: 0] += 1 }
+        return SkillCatalogPage(
+            generatedAt: "v\(catalogVersion)", items: Array(found[start..<end]), total: found.count,
+            next: end < found.count ? condition + String(end) : nil, match: groups.isEmpty ? nil : .all,
+            sources: counts.map { SkillCatalogSource(id: $0.key, count: $0.value) }.sorted { ($1.count, $0.id) < ($0.count, $1.id) })
+    }
 }
 
 final class M1FakeHub: SkillHubService, @unchecked Sendable {
@@ -66,7 +100,14 @@ final class M1FakeHub: SkillHubService, @unchecked Sendable {
         }
         waiting.forEach { $0.resume() }
     }
+    /// 가장 나중에 붙잡힌 것 하나만 먼저 답하게 한다(앞 요청의 답이 더 늦게 오는 경우).
+    func releaseLast(_ method: String) {
+        let last = lock.withLock { parked[method]?.popLast() }
+        last?.resume()
+    }
     func waiting(_ method: String) -> Int { lock.withLock { parked[method]?.count ?? 0 } }
+    /// 붙잡혀 있는 요청 전부.
+    var waiting: Int { lock.withLock { parked.values.reduce(0) { $0 + $1.count } } }
 
     private func enter<T>(_ method: String, _ detail: String = "", profile: String = "", _ reply: (inout M1Script) throws -> T) async throws -> T {
         lock.withLock { log.append(detail.isEmpty ? method : method + " " + detail) }
@@ -94,7 +135,10 @@ final class M1FakeHub: SkillHubService, @unchecked Sendable {
     }
     func preview(identifier: String, profile: String) async throws -> HubPreview {
         try await enter("preview", "\(identifier) \(profile)") {
-            $0.previews[identifier] ?? HubPreview(identifier: identifier, name: SkillLedger.tail(identifier),
+            // Hermes처럼 공식 식별자일 때만 출처가 `official`이다(자료형의 기본값은 언제나 `official`).
+            let official = identifier.hasPrefix("official/")
+            return $0.previews[identifier] ?? HubPreview(identifier: identifier, name: SkillLedger.tail(identifier),
+                                                  source: official ? "official" : "github", trustLevel: official ? "builtin" : "community",
                                                   skillMD: "---\nname: \(SkillLedger.tail(identifier))\ndescription: d\n---\n\n# Body of \(identifier)\n")
         }
     }
@@ -159,10 +203,14 @@ final class M1FakeHub: SkillHubService, @unchecked Sendable {
         try await enter(generate ? "explain" : "explainSaved", "\(identifier) \(name)") { generate ? $0.explainGenerated : $0.explainSaved }
     }
     func catalog(groups: [[String]], source: String?, cursor: String?, limit: Int) async throws -> SkillCatalogPage {
-        try await enter("catalog", "\(groups) \(source ?? "-") \(cursor ?? "-") \(limit)") { $0.catalog }
+        try await enter("catalog", "\(groups) \(source ?? "-") \(cursor ?? "-") \(limit)") {
+            try $0.catalogPage(groups: groups, source: source, cursor: cursor, limit: limit)
+        }
     }
     func terms(query: String, generate: Bool) async throws -> SkillTerms {
-        try await enter(generate ? "termsAI" : "terms", query) { $0.terms[query] ?? SkillTerms(groups: query.split(separator: " ").map { [String($0)] }) }
+        try await enter(generate ? "termsAI" : "terms", query) {
+            (generate ? $0.termsAI[query] : nil) ?? $0.terms[query] ?? SkillTerms(groups: query.split(separator: " ").map { [String($0)] })
+        }
     }
     func agents() async throws -> [AgentSummary] { try await enter("agents") { $0.agents } }
     func agentConfig(profile: String) async throws -> AgentConfig {
@@ -185,30 +233,47 @@ final class M1FakeHub: SkillHubService, @unchecked Sendable {
 }
 
 /// 주입하는 기다리기. 실제로 기다리지 않고 요청한 시간만 적는다. `hold`면 `release`까지 멈춘다.
+/// 멈춘 동안에는 가짜 시계가 있어 `wakeNext(until:)`가 먼저 끝날 것부터 하나씩 깨운다(여러 기다리기의 순서를 가른다).
 final class M1Sleep: @unchecked Sendable {
     private let lock = NSLock()
     private var asked: [Duration] = []
     private var holding = false
-    private var parked: [CheckedContinuation<Void, Never>] = []
+    private var clock = Duration.zero
+    private var parked: [(due: Duration, continuation: CheckedContinuation<Void, Never>)] = []
 
     var durations: [Duration] { lock.withLock { asked } }
     func hold() { lock.withLock { holding = true } }
     func release() {
-        let waiting: [CheckedContinuation<Void, Never>] = lock.withLock {
+        let waiting = lock.withLock {
             holding = false
             defer { parked = [] }
             return parked
         }
-        waiting.forEach { $0.resume() }
+        waiting.forEach { $0.continuation.resume() }
     }
     var waiting: Int { lock.withLock { parked.count } }
+    var now: Duration { lock.withLock { clock } }
+
+    /// `target`까지 끝날 기다리기 가운데 가장 이른 것 하나를 깨운다. 없으면 시계만 `target`으로 옮기고 거짓.
+    func wakeNext(until target: Duration) -> Bool {
+        let next: CheckedContinuation<Void, Never>? = lock.withLock {
+            guard let index = parked.indices.min(by: { parked[$0].due < parked[$1].due }), parked[index].due <= target else {
+                clock = target
+                return nil
+            }
+            clock = max(clock, parked[index].due)
+            return parked.remove(at: index).continuation
+        }
+        next?.resume()
+        return next != nil
+    }
 
     func sleep(_ duration: Duration) async {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             let park = lock.withLock {
                 asked.append(duration)
                 guard holding else { return false }
-                parked.append(continuation)
+                parked.append((clock + duration, continuation))
                 return true
             }
             if !park { continuation.resume() }
@@ -311,6 +376,25 @@ final class M1Rig {
         model.send(action)
         await model.settled()
     }
+
+    /// 더 나아갈 일이 없을 때까지 기다린다: 남은 일이 모두 가짜 시계나 붙잡힌 요청에서 멈춰 있다.
+    func quiet(sourceLocation: SourceLocation = #_sourceLocation) async {
+        let still = await waitUntil { self.model.tasks.count <= self.clock.waiting + self.hub.waiting + self.model.waiters.count }
+        #expect(still, "일이 끝나지 않았다", sourceLocation: sourceLocation)
+    }
+
+    /// 가짜 시계를 옮긴다(`clock.hold()` 뒤에만 뜻이 있다). 깨울 때마다 그 일이 끝나거나 다시 멈출 때까지 기다린다.
+    func advance(_ duration: Duration, sourceLocation: SourceLocation = #_sourceLocation) async {
+        await quiet(sourceLocation: sourceLocation)
+        let target = clock.now + duration
+        while clock.wakeNext(until: target) { await quiet(sourceLocation: sourceLocation) }
+    }
+
+    /// 검색칸에 쓴다. 기다리는 시간은 흐르지 않는다.
+    func type(_ text: String) { model.send(.setBrowseQuery(text)) }
+
+    /// 전체 목록 묶음의 줄.
+    var catalogItems: [SkillItem] { model.state.browse.groups.first { $0.id == "catalog" }?.items ?? [] }
 
     func open(_ identifier: String) async { await send(.select(itemID: M1.hubID(identifier))) }
 

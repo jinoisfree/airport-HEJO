@@ -8,20 +8,45 @@ import Observation
 
 /// 서버에서 읽은 그대로의 자료. 화면 값은 `render()`가 여기서 다시 만든다.
 struct SkillMarketRaw {
-    var official: [HubSkill] = []
-    var hubSources: [HubSource] = []
+    /// 공식 목록과 그 검색 글(같은 순서).
+    var official = SkillLines()
+    var officialHays: [SkillHay] = []
+    /// 공식을 뺀 전체 목록과, 검색과 관계없는 출처별 수.
+    var catalog = SkillCatalogListing()
+    var catalogSources: [SkillCatalogSource] = []
+    /// `Hermes에서 직접 찾기`와 주소로 찾은 결과.
+    var hermes = SkillLines()
+
+    var hubSources: [HubSource] = [] { didSet { if hubSources != oldValue { labelRevision += 1 } } }
     /// 고른 직원의 설치 장부(식별자 → 설치된 이름).
-    var ledger: [String: HubInstalledEntry] = [:]
-    var installed: [InstalledSkill] = []
+    var ledger: [String: HubInstalledEntry] = [:] { didSet { revision += 1 } }
+    var installed: [InstalledSkill] = [] {
+        didSet {
+            installedNames = Set(installed.map { $0.name.lowercased() })
+            revision += 1
+        }
+    }
     /// 고른 직원의 장부와 목록을 읽었는가. 읽기 전에는 설치 버튼을 열지 않는다.
-    var listsLoaded = false
-    /// `Hermes에서 직접 찾기`의 결과.
-    var hermes: [HubSkill] = []
-    var updates: [HubUpdate] = []
+    var listsLoaded = false { didSet { revision += 1 } }
+    var updates: [HubUpdate] = [] {
+        didSet {
+            updatedIdentifiers = Set(updates.map(\.identifier))
+            revision += 1
+        }
+    }
     /// 이번 실행에서 받은 AI 설명(식별자별). 저장하지 않는다.
-    var notes: [String: SkillExplanation] = [:]
-    var toggling: Set<String> = []
+    var notes: [String: SkillExplanation] = [:] { didSet { revision += 1 } }
+    var toggling: Set<String> = [] { didSet { revision += 1 } }
     var locking: Set<String> = []
+
+    /// 직원이 가진 스킬 이름(소문자). 줄마다 전체를 훑지 않으려고 목록이 바뀔 때 한 번 만든다.
+    private(set) var installedNames: Set<String> = []
+    private(set) var updatedIdentifiers: Set<String> = []
+    /// 목록 줄의 표시에 쓰는 자료가 바뀔 때마다 오른다.
+    var revision = 0
+    private(set) var labelRevision = 0
+    /// 지금 줄을 만들 때의 값. 같으면 줄을 다시 보지 않는다.
+    var linesBasis: SkillLineBasis?
 }
 
 @MainActor
@@ -42,15 +67,33 @@ final class SkillMarketModel {
     @ObservationIgnored var scope = 0
     @ObservationIgnored var loadEpoch = 0
     @ObservationIgnored var detailEpoch = 0
+    /// 원문을 (다시) 읽을 때마다 올린다. 같은 상세에서 앞서 보낸 원문·준비물의 늦은 답을 버린다.
+    @ObservationIgnored var documentEpoch = 0
     @ObservationIgnored var sheetEpoch = 0
+    /// 검색어·칸·연결이 바뀌면 올린다. 직원을 바꿀 때는 그대로라 `catalog`·`terms`의 답을 계속 쓴다.
     @ObservationIgnored var searchEpoch = 0
+    /// 검색칸의 글이 바뀔 때마다 올린다. 앞서 걸어 둔 기다리기를 무르는 데만 쓴다.
+    @ObservationIgnored var typing = 0
+    /// 전체 목록을 처음부터 읽을 때마다 올린다. 같은 검색 안에서 묶음이 바뀌어도 앞 목록의 쪽이 섞이지 않는다.
+    @ObservationIgnored var listingID = 0
+    @ObservationIgnored var search = SkillBrowseSearch()
+    @ObservationIgnored var hermes = SkillHermesSearch()
+    /// `설치됨` 탭의 검색어를 푼 묶음.
+    @ObservationIgnored var libraryGroups: [[String]] = []
+    @ObservationIgnored var librarySearch = 0
+    /// 둘러보기에서 마지막으로 고른 스킬. 목록에 없어도 직원이나 탭을 바꿨다 돌아오면 이것으로 다시 연다.
+    @ObservationIgnored var selectedSkill: HubSkill?
+    /// 장터 화면을 떠나 있다.
+    @ObservationIgnored var away = false
+    /// 지금까지 만든 목록 줄 수(시험용).
+    @ObservationIgnored var madeLines = 0
     @ObservationIgnored var draftCounter = 0
     /// 쓰던 것이 있는 칸의 이름(`key:<이름>`, `sheet`). 내용은 모델이 들지 않는다.
     @ObservationIgnored var dirty: Set<String> = []
     @ObservationIgnored var pendingMove: Move?
     @ObservationIgnored var pendingTopic: PendingTopic?
     @ObservationIgnored var detailContext: DetailContext?
-    @ObservationIgnored var runs: [InstallKey: InstallRun] = [:]
+    @ObservationIgnored var runs: [InstallKey: InstallRun] = [:] { didSet { raw.revision += 1 } }
     @ObservationIgnored var removing: Set<InstallKey> = []
     @ObservationIgnored var updating: Set<String> = []
     @ObservationIgnored var keysEpoch = 0
@@ -88,6 +131,9 @@ final class SkillMarketModel {
         guard let service, let connectionID else {
             self.service = nil
             state.phase = .offline
+            // 떠 있던 목록 요청은 버린다. 다시 연결되면 `load()`가 모자란 것을 다시 읽는다.
+            if raw.catalog.loadingMore { raw.catalog.moreFailure = "연결이 끊겨 다음 스킬을 불러오지 못했어요" }
+            dropCatalogRequests()
             // 끊긴 동안의 설치는 결과를 모른다. 다시 연결되면 장부와 목록으로만 판정한다(4.1절).
             for key in runs.keys where runs[key]?.stage == .running { setStage(key, .checking) }
             return
@@ -106,7 +152,9 @@ final class SkillMarketModel {
 
     /// 다른 연결의 기록은 새 연결의 결과로 쓰지 않는다. 쓰던 글도 묻지 않고 비운다.
     private func resetForNewConnection() {
-        scope += 1; loadEpoch += 1; detailEpoch += 1; sheetEpoch += 1; searchEpoch += 1
+        scope += 1; loadEpoch += 1; detailEpoch += 1; documentEpoch += 1; sheetEpoch += 1; searchEpoch += 1
+        typing += 1; listingID += 1; librarySearch += 1
+        search = SkillBrowseSearch(); hermes = SkillHermesSearch(); libraryGroups = []; selectedSkill = nil
         runs = [:]; removing = []; updating = []
         raw = SkillMarketRaw()
         dirty = []; pendingMove = nil; pendingTopic = nil; detailContext = nil
@@ -128,9 +176,13 @@ final class SkillMarketModel {
     }
 
     /// 장터 화면이 보일 때마다 부른다. 목록을 새로 읽는다(REQ-SM-06).
-    func appear() { load() }
+    func appear() {
+        away = false
+        load()
+    }
 
     /// 장터 화면을 떠날 때(다른 메뉴로 이동) 부른다. 쓰던 칸이 있으면 먼저 묻는다. 설치 진행은 건드리지 않는다.
+    /// 떠나 있는 동안은 준비 중인 전체 목록을 다시 묻지 않는다.
     func requestLeave(_ proceed: @escaping @MainActor () -> Void) { attempt(.leave(proceed)) }
 
     // MARK: 뒤에서 도는 일
@@ -201,8 +253,9 @@ final class SkillMarketModel {
             state.library.filter = id
             render()
         case .setLibraryQuery(let query):
+            guard query != state.library.query else { return }
             state.library.query = query
-            render()
+            libraryQueryChanged()
         case .setEnabled(let itemID, let on): setEnabled(itemID: itemID, on)
         case .setLocked(let itemID, let on): setLocked(itemID: itemID, on)
         case .checkUpdates: checkUpdates()
@@ -271,14 +324,20 @@ final class SkillMarketModel {
     private func perform(_ move: Move) {
         switch move {
         case .staff(let profile): switchStaff(profile)
-        case .item(let id): openDetail(itemID: id)
+        case .item(let id):
+            // 이 검색의 결과에서 고른 줄이 있으면 늦게 온 풀이로 목록을 저절로 바꾸지 않는다.
+            if id.hasPrefix("hub:") { search.touched = true }
+            openDetail(itemID: id)
         case .tab(let tab):
             state.tab = tab
             // 탭마다 고른 줄이 따로 있다. 그 탭에서 보던 스킬을 다시 연다.
             closeDetail()
             if let id = tab == .browse ? state.browse.selectedID : state.library.selectedID { openDetail(itemID: id) }
+            if tab == .browse { openCatalogIfNeeded() }
         case .closeSheet: dropSheet()
-        case .leave(let proceed): proceed()
+        case .leave(let proceed):
+            away = true
+            proceed()
         }
     }
 
@@ -311,7 +370,7 @@ final class SkillMarketModel {
                     self.state.phase = .noStaff
                     return
                 }
-                await self.loadLists(service, profile: staff.profile, scope: self.scope)
+                await self.loadLists(service, profile: staff.profile, scope: self.scope, reopened: true)
             } catch {
                 guard epoch == self.loadEpoch, startScope == self.scope else { return }
                 self.state.phase = Self.phase(for: error)
@@ -351,6 +410,8 @@ final class SkillMarketModel {
         dirty = []
         pendingMove = nil; pendingTopic = nil; state.prompt = nil
         if state.sheet != nil { dropSheet() }
+        // 직원별 요청인 Hermes 검색만 새 직원으로 다시 보낸다.
+        repeatHermesSearch()
     }
 
     private func switchStaff(_ profile: String) {
@@ -366,7 +427,8 @@ final class SkillMarketModel {
         spawn { await self.loadLists(service, profile: staff.profile, scope: scope) }
     }
 
-    func loadLists(_ service: any SkillHubService, profile: String, scope: Int) async {
+    /// `reopened`는 화면을 열었거나 새로고침한 경우다. 그때만 전체 목록의 실패를 다시 시도하고 판을 확인한다.
+    func loadLists(_ service: any SkillHubService, profile: String, scope: Int, reopened: Bool = false) async {
         if !raw.listsLoaded {
             if state.browse.phase != .ready { state.browse.phase = .loading }
             state.library.phase = .loading
@@ -377,17 +439,22 @@ final class SkillMarketModel {
             async let installed = service.installedSkills(profile: profile)
             let (o, s, i) = try await (official, sources, installed)
             guard scope == self.scope else { return }
-            raw.official = o
             raw.hubSources = s.sources
             raw.ledger = s.installed
             raw.installed = i
             raw.listsLoaded = true
+            setOfficial(o)
             state.phase = .ready
             state.browse.phase = .ready
             state.library.phase = .ready
             render()
             refreshKeys()
             loadSkillTool()
+            guard catalogVisible else { return }
+            if reopened, raw.catalog.phase == .unsupported { raw.catalog.phase = .idle }
+            // 이미 보이는 목록이면 판만 확인하고, 없거나 준비 중이거나 실패했으면 읽는다.
+            if reopened { checkCatalogVersion() }
+            if reopened || raw.catalog.phase == .idle { openCatalogIfNeeded() }
         } catch {
             guard scope == self.scope else { return }
             state.phase = Self.phase(for: error)
@@ -452,39 +519,101 @@ final class SkillMarketModel {
         renderDetail()
     }
 
-    private func renderBrowse() {
-        let all = raw.official
+    /// 공식 목록이 그대로면 줄과 검색 글을 다시 만들지 않는다.
+    private func setOfficial(_ skills: [HubSkill]) {
+        guard skills != raw.official.skills else { return }
+        var lines = SkillLines()
+        lines.append(skills, by: self)
+        raw.official = lines
+        raw.officialHays = lines.skills.map { SkillHay(SkillSearch.fields($0, text: officialText($0.identifier))) }
+    }
+
+    /// 표시에 쓰는 자료가 바뀌었을 때만 줄을 훑고, 달라진 줄만 다시 만든다.
+    private func refreshLines() {
+        // 장부에 이름이 없는 설치 기록만 열린 상세의 미리보기 이름을 쓴다(`installedEntry`).
+        var previewName: String?
+        if let ctx = detailContext, let hub = ctx.hub,
+           let entry = raw.ledger[SkillLedger.key(identifier: hub.identifier, source: hub.source)], entry.name?.isEmpty != false {
+            previewName = hub.identifier + "\n" + (ctx.previewName ?? "")
+        }
+        let basis = SkillLineBasis(revision: raw.revision, labelRevision: raw.labelRevision, language: state.language, previewName: previewName)
+        guard basis != raw.linesBasis else { return }
+        let all = raw.linesBasis.map { $0.language != basis.language || $0.labelRevision != basis.labelRevision } ?? false
+        raw.linesBasis = basis
+        for path in [\SkillMarketRaw.official, \.catalog.lines, \.hermes] {
+            // 꺼내 두고 고친다(줄을 만드는 동안 모델이 `raw`를 읽는다).
+            var lines = raw[keyPath: path]
+            raw[keyPath: path] = SkillLines()
+            lines.refresh(all: all, by: self)
+            raw[keyPath: path] = lines
+        }
+    }
+
+    func renderBrowse() {
+        refreshLines()
+        var browse = state.browse
+        let official = raw.official
         func categoryID(_ skill: HubSkill) -> String { skill.category.flatMap { $0.isEmpty ? nil : $0 } ?? "etc" }
         func categoryLabel(_ id: String) -> String { id == "etc" ? "기타" : SkillCategoryName.label(id) }
         var counts: [String: Int] = [:]
-        for skill in all { counts[categoryID(skill), default: 0] += 1 }
+        for skill in official.skills { counts[categoryID(skill), default: 0] += 1 }
         let known = SkillCategoryName.labels.map(\.id).filter { counts[$0] != nil }
         let order = known + counts.keys.filter { !known.contains($0) }.sorted()
-        state.browse.categories = order.map { SkillFacet(id: $0, label: categoryLabel($0), count: counts[$0] ?? 0) }
-        state.browse.officialCount = all.count
-        state.browse.totalCount = all.count
-        var picked: String?
-        var showsOfficial = true
-        switch state.browse.section {
-        case .all: break
-        case .category(let id):
-            if counts[id] == nil { state.browse.section = .all } else { picked = id }
-        case .source: showsOfficial = false
+        browse.categories = order.map { SkillFacet(id: $0, label: categoryLabel($0), count: counts[$0] ?? 0) }
+        browse.officialCount = official.count
+        browse.sources = raw.catalogSources.map { SkillFacet(id: $0.id, label: sourceLabel($0.id), count: $0.count) }
+        browse.totalCount = official.count + raw.catalogSources.reduce(0) { $0 + $1.count }
+        if case .category(let id) = browse.section, counts[id] == nil {
+            browse.section = .all
+            state.browse.section = .all
         }
-        let query = state.browse.query
-        let shown = !showsOfficial ? [] : all.filter { skill in
-            (picked == nil || categoryID(skill) == picked)
-                && SkillSearch.matches(query: query, fields: SkillSearch.fields(skill, text: officialText(skill.identifier)))
+
+        var matched: [String: [SkillItem]] = [:]
+        var shown = Set<String>()
+        for (position, skill) in official.skills.enumerated() where !search.isAddress {
+            let category = categoryID(skill)
+            switch browse.section {
+            case .all: break
+            case .category(let id): if category != id { continue }
+            case .source: continue
+            }
+            guard SkillSearch.matches(search.groups, raw.officialHays[position]) else { continue }
+            matched[category, default: []].append(official.items[position])
+            shown.insert(skill.identifier)
         }
-        var groups: [SkillGroup] = order.compactMap { id in
-            let items = shown.filter { categoryID($0) == id }.map(hubItem)
-            return items.isEmpty ? nil : SkillGroup(id: id, title: categoryLabel(id), items: items)
+        var groups = order.compactMap { id in matched[id].map { SkillGroup(id: id, title: categoryLabel(id), items: $0) } }
+
+        // 분류 칸과 주소 찾기에서는 전체 목록을 보이지 않는다. 줄 배열은 복사하지 않고 그대로 넘긴다.
+        let wanted = wantedCatalog
+        let listing = raw.catalog
+        let showsCatalog = wanted != nil && listing.lines.count > 0
+        if showsCatalog {
+            let title = wanted?.source.map(sourceLabel) ?? "전체 목록"
+            groups.append(SkillGroup(id: "catalog", title: title, items: listing.lines.items, count: listing.total))
         }
-        if !raw.hermes.isEmpty { groups.append(SkillGroup(id: "hermes", title: "Hermes에서 찾음", items: raw.hermes.map(hubItem))) }
-        state.browse.groups = groups
-        let searched = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        state.browse.offersEverywhere = searched && groups.isEmpty && state.browse.section != .all
-        state.browse.offersHermes = searched && raw.hermes.isEmpty && state.browse.section == .all
+        // 위에 이미 보이는 스킬은 되풀이하지 않는다.
+        let found = raw.hermes.items.filter { item in
+            guard let identifier = item.identifier else { return false }
+            return !shown.contains(identifier) && !(showsCatalog && listing.lines.contains(identifier))
+        }
+        if !found.isEmpty { groups.append(SkillGroup(id: "hermes", title: "Hermes에서 찾음", items: found)) }
+        browse.groups = groups
+
+        let searched = !search.text.isEmpty && !search.isAddress
+        // 첫 쪽을 기다리는 중. 검색하지 않은 `전체`는 공식 목록이 이미 보이므로 목록 꼬리로만 알린다.
+        let opening = wanted != nil && listing.opening != nil && listing.phase != .preparing
+        browse.searching = search.pending || !search.answered || hermes.running || (opening && (searched || browse.section != .all))
+        browse.tail = catalogTail(searching: browse.searching)
+        browse.wording = wording
+        browse.manyResults = searched && listing.phase == .ready && listing.key == wanted && listing.total >= Self.manyResultsLimit
+        let unusable: Bool = switch browse.tail {
+        case .preparing, .failed, .unsupported: listing.phase != .ready
+        default: false
+        }
+        let settled = searched && !browse.searching
+        browse.offersEverywhere = settled && groups.isEmpty && browse.section != .all && !unusable
+        browse.offersHermes = settled && browse.section == .all && hermes.ask == nil && (groups.isEmpty || unusable)
+        state.browse = browse
     }
 
     private func renderLibrary() {
@@ -501,9 +630,8 @@ final class SkillMarketModel {
         state.library.filters = facets
         if !facets.contains(where: { $0.id == state.library.filter }) { state.library.filter = "" }
         let filter = state.library.filter
-        let query = state.library.query
         let items = all.filter { filter.isEmpty || origin($0) == filter }.map { (origin($0), ownItem($0), $0) }
-            .filter { SkillSearch.matches(query: query, fields: [$0.1.name, $0.1.title, $0.1.summary, $0.2.description, $0.2.category ?? ""]) }
+            .filter { SkillSearch.matches(libraryGroups, SkillHay([$0.1.name, $0.1.title, $0.1.summary, $0.2.description, $0.2.category ?? ""])) }
         state.library.groups = labels.compactMap { entry in
             let group = items.filter { $0.0 == entry.id }.map(\.1)
             return group.isEmpty ? nil : SkillGroup(id: entry.id, title: entry.label, items: group)
@@ -531,10 +659,10 @@ final class SkillMarketModel {
     }
 
     /// 장부에 없는데 같은 이름의 스킬이 직원에게 이미 있다(직원이 익힌 것, 기본 제공, 다른 출처).
-    func nameTaken(_ skill: HubSkill) -> Bool {
-        guard !inLedger(skill) else { return false }
-        let names = [SkillLedger.tail(skill.identifier), skill.name]
-        return raw.installed.contains { own in names.contains { SkillLedger.sameName($0, own.name) } }
+    func nameTaken(_ skill: HubSkill) -> Bool { nameTaken(SkillLineKey(skill)) }
+
+    private func nameTaken(_ key: SkillLineKey) -> Bool {
+        raw.ledger[key.ledger] == nil && key.names.contains(where: raw.installedNames.contains)
     }
 
     func runKey(_ skill: HubSkill) -> InstallKey? {
@@ -542,35 +670,48 @@ final class SkillMarketModel {
         return InstallKey(connectionID: connectionID, profile: profile, identifier: skill.identifier)
     }
 
-    func hubItem(_ skill: HubSkill) -> SkillItem {
-        let text = officialText(skill.identifier) ?? raw.notes[skill.identifier]
-        let korean = state.language == .korean
-        let entry = installedEntry(for: skill)
-        var mark = SkillInstallMark.none
-        let run = runKey(skill).flatMap { runs[$0] }
-        if run?.stage == .running {
-            mark = .installing
-        } else if run?.stage == .checking {
-            mark = .checking
-        } else if inLedger(skill) {
-            mark = entry.map { $0.enabled ? .installed : .disabled } ?? .checking
-        } else if case .done(let outcome) = run?.stage, case .blocked = outcome {
-            mark = .blocked
-        } else if case .done(let outcome) = run?.stage, outcome == .conflict || outcome == .otherSource {
-            mark = .conflict
-        } else if raw.listsLoaded, nameTaken(skill) {
-            mark = .conflict
+    func hubItem(_ skill: HubSkill) -> SkillItem { makeItem(skill, lineStatus(skill, SkillLineKey(skill))) }
+
+    /// 한 줄의 표시. 만 줄을 훑어도 되게 이름·식별자 묶음만 찾아본다(직원의 스킬 전체를 훑지 않는다).
+    func lineStatus(_ skill: HubSkill, _ key: SkillLineKey) -> SkillLineStatus {
+        var status = SkillLineStatus()
+        let stage = runs.isEmpty ? nil : runKey(skill).flatMap { runs[$0]?.stage }
+        let listed = raw.ledger[key.ledger] != nil
+        if listed, let entry = installedEntry(for: skill) {
+            status.enabled = entry.enabled
+            status.locked = entry.locked
+            status.toggling = raw.toggling.contains(entry.name)
         }
+        if stage == .running {
+            status.mark = .installing
+        } else if stage == .checking {
+            status.mark = .checking
+        } else if listed {
+            status.mark = status.enabled.map { $0 ? .installed : .disabled } ?? .checking
+        } else if case .done(let outcome) = stage, case .blocked = outcome {
+            status.mark = .blocked
+        } else if case .done(let outcome) = stage, outcome == .conflict || outcome == .otherSource {
+            status.mark = .conflict
+        } else if raw.listsLoaded, nameTaken(key) {
+            status.mark = .conflict
+        }
+        status.hasUpdate = raw.updatedIdentifiers.contains(skill.identifier) || raw.updatedIdentifiers.contains(key.ledger)
+        status.note = raw.notes[skill.identifier]
+        return status
+    }
+
+    func makeItem(_ skill: HubSkill, _ status: SkillLineStatus) -> SkillItem {
+        let text = officialText(skill.identifier) ?? status.note
+        let korean = state.language == .korean
+        let translates = korean && text == nil
         return SkillItem(
             id: SkillItem.hubID(skill.identifier), identifier: skill.identifier, name: skill.name,
             title: korean ? (text?.title ?? skill.name) : skill.name,
             summary: korean ? (text?.does ?? skill.description) : skill.description,
-            needsTranslation: korean && text == nil,
-            translatesName: korean && text == nil && SkillNameTranslation.source(skill.name) != nil, origin: .hub, trust: trust(skill.trustLevel),
-            sourceLabel: skill.source == "official" ? nil : sourceLabel(skill.source), repo: skill.repo, mark: mark,
-            enabled: entry?.enabled, locked: entry?.locked ?? false,
-            hasUpdate: raw.updates.contains { $0.identifier == skill.identifier },
-            toggling: entry.map { raw.toggling.contains($0.name) } ?? false)
+            needsTranslation: translates && !skill.description.isEmpty,
+            translatesName: translates && SkillNameTranslation.source(skill.name) != nil, origin: .hub, trust: trust(skill.trustLevel),
+            sourceLabel: skill.source == "official" ? nil : sourceLabel(skill.source), repo: skill.repo, mark: status.mark,
+            enabled: status.enabled, locked: status.locked, hasUpdate: status.hasUpdate, toggling: status.toggling)
     }
 
     func ownItem(_ skill: InstalledSkill) -> SkillItem {

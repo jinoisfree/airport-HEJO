@@ -5,40 +5,48 @@ import Testing
 
 /// 가짜 번역기. 실제 기기 번역은 시험에서 부르지 않는다.
 private actor T1FakeTranslator: SkillTranslating {
-    private var ready: Bool
-    private var fails = false
+    private var states: [SkillSourceLanguage: SkillTranslationAvailability]
+    private var failing: Set<SkillSourceLanguage> = []
     private var holdsNext = false
     private var gate: CheckedContinuation<Void, Never>?
     private let transform: @Sendable (String) -> String
-    private(set) var batches: [[String]] = []
-    private(set) var readyChecks = 0
+    private(set) var calls: [(language: SkillSourceLanguage, texts: [String])] = []
+    private(set) var checks: [SkillSourceLanguage] = []
 
-    /// 기본 변환: 영어 낱말을 `글`로 바꾼다(자리표 `⟦n⟧`은 남는다).
-    init(ready: Bool = true, transform: @escaping @Sendable (String) -> String = T1FakeTranslator.hangul) {
-        self.ready = ready
+    /// 기본 변환: 영어 낱말과 한자·가나 덩어리를 `글`로 바꾼다(자리표 `⟦n⟧`은 남는다). `states`에 없는 언어는 `installed`다.
+    init(ready: Bool = true, states: [SkillSourceLanguage: SkillTranslationAvailability] = [:],
+         transform: @escaping @Sendable (String) -> String = T1FakeTranslator.hangul) {
+        self.states = ready ? states : Dictionary(uniqueKeysWithValues: SkillSourceLanguage.allCases.map { ($0, .missing) })
         self.transform = transform
     }
 
     static let hangul: @Sendable (String) -> String = { text in
-        text.replacingOccurrences(of: "[A-Za-z]+", with: "글", options: .regularExpression)
+        text.replacingOccurrences(of: "[A-Za-z]+|[\\u3041-\\u30FF\\u4E00-\\u9FFF]+", with: "글", options: .regularExpression)
     }
 
-    func setReady(_ value: Bool) { ready = value }
-    func setFails(_ value: Bool) { fails = value }
+    func set(_ language: SkillSourceLanguage, _ state: SkillTranslationAvailability) { states[language] = state }
+    func setFails(_ language: SkillSourceLanguage, _ value: Bool) {
+        if value { failing.insert(language) } else { failing.remove(language) }
+    }
     /// 다음 묶음을 `release()`까지 붙잡는다.
     func holdNext() { holdsNext = true }
     func release() { gate?.resume(); gate = nil }
+    var batches: [[String]] { calls.map(\.texts) }
     var sent: [String] { batches.flatMap { $0 } }
+    func sent(_ language: SkillSourceLanguage) -> [String] { calls.filter { $0.language == language }.flatMap(\.texts) }
 
-    func isReady() async -> Bool { readyChecks += 1; return ready }
+    func availability(of language: SkillSourceLanguage) async -> SkillTranslationAvailability {
+        checks.append(language)
+        return states[language] ?? .installed
+    }
 
-    func translate(_ texts: [String]) async throws -> [String] {
-        batches.append(texts)
+    func translate(_ texts: [String], from language: SkillSourceLanguage) async throws -> [String] {
+        calls.append((language, texts))
         if holdsNext {
             holdsNext = false
             await withCheckedContinuation { gate = $0 }
         }
-        if fails { throw SkillTranslationFailure.unavailable }
+        if failing.contains(language) { throw SkillTranslationFailure.unavailable }
         return texts.map(transform)
     }
 }
@@ -89,7 +97,7 @@ echo "Deploy the app now"
 
     @Test func 번역이_실패하면_원문으로_남고_결과를_저장하지_않는다() async {
         let fake = T1FakeTranslator()
-        await fake.setFails(true)
+        await fake.setFails(.english, true)
         let center = SkillTranslationCenter(translator: fake)
         #expect(await center.translate("Find flights quickly.") == nil)
         #expect(await center.translateDocument(SkillDocumentPlan.make(t1Document)) == nil)
@@ -208,12 +216,140 @@ echo "Deploy the app now"
         let clock = T1Clock()
         let center = SkillTranslationCenter(translator: fake, readinessLifetime: 60, now: { clock.now })
         #expect(await center.translate("Find flights quickly.") == nil)
-        await fake.setReady(true)
+        await fake.set(.english, .installed)
         // 잠깐은 앞선 확인 결과를 쓴다.
         #expect(await center.translate("Find flights quickly.") == nil)
-        #expect(await fake.readyChecks == 1)
+        #expect(await fake.checks == [.english])
+        #expect(center.revision.value == 0)
         clock.now += 61
         #expect(await center.translate("Find flights quickly.") == "글 글 글.")
+        // 화면이 보이는 줄을 다시 요청하도록 알린다.
+        #expect(center.revision.value == 1)
+    }
+
+    @Test func 처음부터_자료가_있으면_다시_요청하라고_알리지_않는다() async {
+        let center = SkillTranslationCenter(translator: T1FakeTranslator())
+        #expect(await center.translate("Find flights quickly.") != nil)
+        #expect(await center.availability(of: .english, fresh: true) == .installed)
+        #expect(center.revision.value == 0)
+    }
+
+    @Test func 새로_생긴_언어의_못_한_글만_다시_해_본다() async {
+        let fake = T1FakeTranslator()
+        await fake.setFails(.english, true)
+        await fake.setFails(.chinese, true)
+        let center = SkillTranslationCenter(translator: fake)
+        #expect(await center.translate("Find flights quickly.") == nil)
+        #expect(await center.translate("快速查找航班") == nil)
+        await fake.setFails(.english, false)
+        await fake.setFails(.chinese, false)
+
+        // 중국어 자료가 지워졌다가 다시 생겼다.
+        await fake.set(.chinese, .missing)
+        #expect(await center.availability(of: .chinese, fresh: true) == .missing)
+        await fake.set(.chinese, .installed)
+        #expect(await center.availability(of: .chinese, fresh: true) == .installed)
+        #expect(await center.translate("快速查找航班") == "글")
+        // 영어는 그대로라 다시 보내지 않는다.
+        #expect(await center.translate("Find flights quickly.") == nil)
+        #expect(await fake.sent(.english).count == 1)
+    }
+
+    @Test(arguments: [SkillTranslationAvailability.missing, .unsupported])
+    func 한_언어의_자료가_없어도_다른_언어는_번역한다(state: SkillTranslationAvailability) async {
+        let texts: [(SkillSourceLanguage, String)] = [
+            (.english, "Find flights quickly."), (.chinese, "快速查找航班"), (.japanese, "航空券をすばやく探す"),
+        ]
+        for (blocked, _) in texts {
+            let fake = T1FakeTranslator(states: [blocked: state])
+            let center = SkillTranslationCenter(translator: fake)
+            for (language, text) in texts {
+                #expect(await (center.translate(text) == nil) == (language == blocked), "\(blocked) 없음, \(language)")
+            }
+            #expect(await fake.sent(blocked).isEmpty)
+        }
+    }
+
+    @Test func 한_언어가_실패해도_다른_언어는_번역한다() async {
+        let fake = T1FakeTranslator()
+        await fake.setFails(.chinese, true)
+        let center = SkillTranslationCenter(translator: fake)
+        #expect(await center.translate("快速查找航班") == nil)
+        #expect(await center.translate("Find flights quickly.") == "글 글 글.")
+        #expect(await center.translate("航空券をすばやく探す") == "글")
+    }
+
+    @Test func 한_언어가_오래_걸려도_다른_언어는_기다리지_않는다() async {
+        let fake = T1FakeTranslator()
+        await fake.holdNext()
+        let center = SkillTranslationCenter(translator: fake)
+        let slow = Task { await center.translate("快速查找航班") }
+        #expect(await t1Wait { await fake.calls.count == 1 })
+        #expect(await center.translate("Find flights quickly.") == "글 글 글.")
+        await fake.release()
+        #expect(await slow.value == "글")
+    }
+
+    @Test func 한_묶음에는_한_언어만_보낸다() async {
+        let fake = T1FakeTranslator()
+        let center = SkillTranslationCenter(translator: fake, batchSize: 8)
+        let texts = (0..<12).flatMap { ["Skill number \($0) does work", "第\($0)个技能", "スキル\($0)を使う"] }
+        let tasks = texts.map { text in Task { await center.translate(text) } }
+        for task in tasks { #expect(await task.value != nil) }
+        let calls = await fake.calls
+        for call in calls {
+            #expect(call.texts.count <= 8)
+            #expect(call.texts.allSatisfy { SkillSourceLanguage.of($0) == call.language })
+        }
+        #expect(calls.flatMap(\.texts).sorted() == texts.sorted())
+        #expect(Set(calls.map(\.language)) == Set(SkillSourceLanguage.allCases))
+    }
+
+    @Test func 줄이_밀리면_가장_최근에_보인_글부터_번역한다() async {
+        let fake = T1FakeTranslator()
+        await fake.holdNext()
+        let center = SkillTranslationCenter(translator: fake, batchSize: 4)
+        let first = Task { await center.translate("First visible row") }
+        #expect(await t1Wait { await fake.calls.count == 1 })
+        let texts = (0..<12).map { "Row number \($0) here" }
+        var tasks: [Task<String?, Never>] = []
+        for text in texts {
+            tasks.append(Task { await center.translate(text) })
+            await Task.yield()
+        }
+        // 처음 줄이 다시 보이면 맨 앞으로 온다.
+        for _ in 0..<50 { await Task.yield() }
+        tasks.append(Task { await center.translate(texts[0]) })
+        for _ in 0..<50 { await Task.yield() }
+        await fake.release()
+        _ = await first.value
+        for task in tasks { #expect(await task.value != nil) }
+        let batches = await fake.batches.dropFirst()
+        // 묶음 안에서는 요청한 차례를 지킨다.
+        #expect(Array(batches) == [Array(texts[9...11]) + [texts[0]], Array(texts[5...8]), Array(texts[1...4])])
+    }
+
+    @Test func 설명서의_중국어와_일본어도_코드와_주소를_두고_번역한다() async throws {
+        let fake = T1FakeTranslator(states: [.japanese: .missing])
+        let center = SkillTranslationCenter(translator: fake)
+        let plan = SkillDocumentPlan.make("""
+        # 部署助手
+
+        使用此技能部署应用。请先运行 `npm run deploy`，
+        然后打开https://example.com/start，查看结果。
+
+        Read the guide first.
+
+        このスキルを使います。
+        """)
+        #expect(plan.sources == ["部署助手", "使用此技能部署应用。请先运行 ⟦1⟧，然后打开⟦2⟧，查看结果。", "Read the guide first.", "このスキルを使います。"])
+        let translated = try #require(await center.translateDocument(plan))
+        #expect(translated.contains("### 글"))
+        #expect(translated.contains("글。글 `npm run deploy`，글[https://example.com/start](https://example.com/start)，글。"))
+        #expect(translated.contains("글 글 글 글."))
+        // 자료가 없는 언어의 문단만 원문으로 남는다.
+        #expect(translated.contains("このスキルを使います。"))
+        #expect(await fake.sent(.chinese).count == 2)
     }
 
     @Test func 설명서는_코드와_주소를_그대로_두고_글만_번역한다() async throws {

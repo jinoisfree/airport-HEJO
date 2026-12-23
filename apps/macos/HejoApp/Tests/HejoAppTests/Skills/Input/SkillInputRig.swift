@@ -22,8 +22,18 @@ final class SkillInputStore: ObservableObject {
     @Published var dark = true
     @Published var typeSize: DynamicTypeSize = .large
     @Published var showsSecret = true
+    /// 모든 칸(비밀 칸도)에 `onLiveText`를 넣는가. 꺼져 있으면 nil이다.
+    let reportsLive: Bool
+    /// 알림을 받을 때마다 화면을 다시 그린다(검색 화면처럼).
+    var rerendersOnLive = false
+    /// 칸이 알린 글. `tick`은 불린 closure가 만들어진 때의 값이다.
+    var lives: [(id: String, text: String, tick: Int)] = []
     var submits: [String] = []
     var cancels: [String] = []
+
+    init(reportsLive: Bool = false) { self.reportsLive = reportsLive }
+
+    func liveTexts(_ id: String) -> [String] { lives.filter { $0.id == id }.map(\.text) }
 }
 
 enum SkillInputID {
@@ -44,28 +54,38 @@ private struct SkillInputHost: View {
             SkillInputField(
                 kind: .singleLine, label: "이름", text: $store.name, placeholder: "스킬 이름", help: "스킬 이름이에요", error: store.error,
                 limit: 64, accessibilityID: SkillInputID.name, pasteboard: board,
-                onSubmit: { store.submits.append("name") }, onCancel: { store.cancels.append("name") })
+                onSubmit: { store.submits.append("name") }, onCancel: { store.cancels.append("name") }, onLiveText: live(SkillInputID.name))
             SkillInputField(
                 kind: .multiLine(minHeight: 60), label: "본문", text: $store.body, limit: 100_000, accessibilityID: SkillInputID.body,
-                pasteboard: board, onSubmit: { store.submits.append("body") }, onCancel: { store.cancels.append("body") })
+                pasteboard: board, onSubmit: { store.submits.append("body") }, onCancel: { store.cancels.append("body") },
+                onLiveText: live(SkillInputID.body))
             if store.showsSecret {
                 SkillInputField(
                     kind: .secret, label: "키", text: $store.secret, help: "저장한 값은 다시 볼 수 없어요", accessibilityID: SkillInputID.secret,
-                    pasteboard: board, onSubmit: { store.submits.append("secret") }, onCancel: { store.cancels.append("secret") })
+                    pasteboard: board, onSubmit: { store.submits.append("secret") }, onCancel: { store.cancels.append("secret") },
+                    onLiveText: live(SkillInputID.secret))
             }
             SkillInputField(
                 kind: .singleLine, label: "폴더", text: $store.folder, accessibilityID: SkillInputID.folder, acceptsFolder: true,
-                pasteboard: board)
+                pasteboard: board, onLiveText: live(SkillInputID.folder))
             SkillInputField(
                 kind: .singleLine, label: "늦는 칸",
                 text: Binding(get: { store.lagged }, set: { value in DispatchQueue.main.async { store.lagged = value } }),
-                accessibilityID: SkillInputID.lagged, pasteboard: board)
+                accessibilityID: SkillInputID.lagged, pasteboard: board, onLiveText: live(SkillInputID.lagged))
         }
         .padding(12)
         .frame(width: 400, alignment: .leading)
         .environment(\.palette, TerminalPalette.make(isDark: store.dark))
         .dynamicTypeSize(store.typeSize)
         .disabled(!store.enabled)
+    }
+
+    private func live(_ id: String) -> ((String) -> Void)? {
+        guard store.reportsLive else { return nil }
+        return { [tick = store.tick] text in
+            store.lives.append((id, text, tick))
+            if store.rerendersOnLive { store.tick += 1 }
+        }
     }
 }
 
@@ -125,7 +145,7 @@ final class SkillInputRig {
     let window: SkillInputWindow
     let board: NSPasteboard
     let dragBoard: NSPasteboard
-    let store = SkillInputStore()
+    let store: SkillInputStore
     /// 창 안의 다른 종류 입력칸(Tab이 공용 입력칸 밖으로도 나가는지 본다).
     let plainField: NSTextField
     private(set) var secureOn = 0
@@ -134,7 +154,8 @@ final class SkillInputRig {
     private let menu: NSMenu?
     private let hosting: NSView
 
-    init() {
+    init(reportsLive: Bool = false) {
+        store = SkillInputStore(reportsLive: reportsLive)
         board = NSPasteboard(name: NSPasteboard.Name("hejo.test.skillinput." + UUID().uuidString))
         board.clearContents()
         dragBoard = NSPasteboard(name: NSPasteboard.Name("hejo.test.skillinput.drag." + UUID().uuidString))
