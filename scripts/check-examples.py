@@ -524,7 +524,8 @@ DEV_LINK_KEYS = {"job_id", "topic_id", "flight", "title", "lead", "attention", "
 DEV_ATTENTIONS = ("start", "question", "review", "push")
 DEV_STAGES = ("intake", "plan", "build", "review", "push", "landed")
 DEV_STATUSES = ("boarding", "paging", "departed", "delayed")
-DEV_HOLDS = ("base_dirty", "base_diverged", "base_busy", "base_branch", "base_unreachable", "not_ready", "order_failed")
+DEV_HOLDS = ("base_dirty", "base_diverged", "base_busy", "base_branch", "base_unreachable", "base_failed", "not_ready",
+             "order_failed")
 
 
 def check_topic_dev_link_value(where, link, topic_id):
