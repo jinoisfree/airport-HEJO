@@ -188,6 +188,7 @@ class JudgeTests(unittest.TestCase):
         for change in ({"up": 7.5}, {"down": 5.5}):  # 켜진 뒤 끝남, 내리기 전에 시작함
             self.fails("F8", lambda rec: rec["times"].update(change), follow.UNMET)
         self.fails("F8", lambda rec: rec["times"].pop("again"), follow.UNMET)
+        self.fails("F8", lambda rec: rec["times"].update(again=float("inf")), follow.UNMET)  # 다시 켰지만 듣지 않았다
 
     def test_question_cut_by_restart(self):
         self.fails("F9", self.lose("d2"), "다시 켠 뒤 끝난 질문: Hermes의 차례는 끝났으나 답이 뜨지 않음")

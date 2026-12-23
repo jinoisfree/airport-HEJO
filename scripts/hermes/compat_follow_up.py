@@ -235,8 +235,8 @@ def judge_f8(rec):
     if (not one or not two or "down" not in times or "up" not in times
             or not times["down"] < one["start"] < one["done"] < two["start"] < two["done"] < times["up"]):
         return False, UNMET + "HEJO가 꺼진 사이 차례로 시작해 끝난 백그라운드 완료 차례 둘이 없음"
-    if "again" not in times:
-        return False, UNMET + "HEJO를 두 번째로 껐다 켜지 못함"
+    if times.get("again", float("inf")) == float("inf"):
+        return False, UNMET + "두 번째로 다시 켠 HEJO가 세션을 듣지 않음"
     first, answers = rec["sent"][0], ["HEJO_F8_ONE", "HEJO_F8_TWO"]
     order_shown = [mark for m in sorted(_agent(rec), key=lambda m: m["seq"]) for mark in m["marks"] if mark in answers]
     return _verdict(_answered(rec, first, "HEJO_F8_FIRST"),
@@ -711,7 +711,7 @@ class Probe:
         self.hejo.start()
         heard = [wait_until(lambda: self.hejo.subscribed(rec["stored"]), SHOW_SECONDS, 0.05) for rec in recs]
         for rec, found in zip(recs, heard):
-            rec["times"].update(up=at, back=time.monotonic())
+            rec["times"].update(up=at, back=time.monotonic() if found else float("inf"))
             rec["note"] = "다시 켠 HEJO가 질문 없이 세션을 " + ("들음" if found else "듣지 않음")
 
     def settle(self, scene, rec):
