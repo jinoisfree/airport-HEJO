@@ -310,7 +310,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 
 - `SessionRef = {profile, hermes_session_id}`. `TurnRequest = {session: SessionRef, delivery_id, text, context_block: str | None, attachments: tuple[RunnerAttachment, ...] = ()}`. `RunnerAttachment = {kind: "image"|"file", name: str, mime: str, path: str}`(`path`는 첨부 파일 경로이고 어댑터가 읽어 이미지는 `image.attach_bytes`로 올린 뒤 돌려받은 경로를 `prompt.submit.attachments`에, 파일은 `file.attach`로 올린 뒤 `ref_text`를 글 앞에 붙인다). `RunnerSettings = {model: {provider, id} | None, reasoning: "low"|"medium"|"high"|"max" | None, yolo: bool | None}`. `AppliedSettings`는 항목마다 `applied: bool`과 `reason`을 돌려준다.
 - **`run_turn`은 전달(delivery) 하나당 하나의 독립된 비동기 이벤트 스트림**이다. 두 전달의 스트림은 서로 엇갈린 순서로 도착해도 각 이벤트는 자기 전달에 묶인다(전달 id·작성 직원은 호출한 쪽이 안다). 스트림은 `completed`로 끝난다.
-- **접수 구분.** `run_turn`은 접수 영수증의 `admission_id`와 다른 `admission_id`가 찍힌 이벤트를 버린다. 영수증이나 이벤트 어느 한쪽에 번호가 없으면 버리지 않는다. 자기 접수의 `status` 없는 완료는 `outcome`이 `cancelled`면 `interrupted`, `steered`면 `complete`다.
+- **접수 구분.** `run_turn`은 접수 영수증의 `admission_id`와 다른 `admission_id`가 찍힌 이벤트를 버린다. 다만 후속 전달로 넘어가지 않은 차례(상태 확인 등)의 허락·질문과 그 풀림은 다른 곳에 보이지 않으므로, 뒤에서 기다리는 이 턴의 허락·질문으로 내보낸다. 영수증이나 이벤트 어느 한쪽에 번호가 없으면 버리지 않는다. 자기 접수의 `status` 없는 완료는 `outcome`이 `cancelled`면 `interrupted`, `steered`면 `complete`다.
 - **자동 차례.** `AutoTurn = {session: SessionRef, kind: str, after: str | None, events: AsyncIterator[TurnEvent]}`. `kind`는 `process_complete`·`async_delegation_complete`뿐이다. 그 밖의 종류와 표시 없는 차례는 넘기지 않는다. `after`는 그 차례 바로 앞에 Hermes가 실행한 HEJO 전달 id(모르면 `None`)이고, `events`는 `run_turn`과 같은 이벤트이며 `completed`로 끝난다. 같은 세션에서 다음 차례가 시작되면 완료를 받지 못한 자동 차례도 끝낸다. 자동 차례의 허락·질문은 `respond_approval`·`answer_question`으로 답한다. 진행 중 턴이 없는 세션도 최근 `FOLLOW_UP_WATCH_HOURS`시간 안에 썼으면 끊긴 연결을 다시 열어 듣는다.
 - `TurnEvent`(dict, `type`으로 구분):
 
@@ -944,13 +944,13 @@ image(job_id, image_id, 선택 tab)는 읽기 전용이며 revision을 바꾸지
 - **후속 전달의 다시 시도.** 후속 전달(10절 `deliveries.follow_up_of`가 있는 전달, 아래 **후속 답**)은 `409 delivery_not_retryable`이고 전달이 생기지 않는다. 원래 사용자 글을 다시 보내지 않는다.
 
 **후속 답(백그라운드 작업이 끝난 뒤의 직원 답).** 직원이 답을 끝낸 뒤 백그라운드 작업이나 위임이 끝나면 Hermes가 자동 차례(1.5절)를 시작하고 직원이 이어서 답한다. HEJO는 사용자가 다시 묻지 않아도 그 답을 새 직원 답으로 보여 준다.
-- **찾기.** (프로필, Hermes 세션)이 주제 세션 하나에만 묶여 있을 때만 만든다. 고객 채널 주제(9절)와 주제 세션을 정할 수 없는 자동 차례는 만들지 않는다.
+- **찾기.** (프로필, Hermes 세션)이 주제 세션 하나에만 묶여 있을 때만 만든다. 고객 채널 주제(9절)와 주제 세션을 정할 수 없는 자동 차례는 만들지 않는다. 프로젝트에서 빠진 직원과 새 질문을 받지 않는 이전 헤드의 세션도 만들지 않는다. 이렇게 붙일 곳이 없는 차례의 허락은 거절(`deny`)하고 질문은 건너뛴다. 그 세션의 다음 질문이 막히지 않게 하기 위해서다.
 - **후속 전달.** 자동 차례가 시작되면 `running` 전달 한 건을 만든다. `follow_up_of`는 그 세션에서 바로 앞에 실행된 일반 전달이고 `message_id`는 그 전달의 글이다. 새 사용자 메시지는 만들지 않는다. 직원 답 메시지는 보일 내용(글·허락·질문)이 처음 올 때 만든다(11.4절 12번).
-- **보이지 않는 차례.** 보일 내용 없이 끝나면 전달을 지우고 메시지도 만들지 않는다. 답 전체가 침묵 표식(`[SILENT]`·`SILENT`·`NO_REPLY`·`NO REPLY`·`[静默]`·`静默`·`[沉默]`·`沉默`·`[审核]`·`审核`, 대소문자·바깥 문장부호·보이지 않는 문자는 무시)이면 보일 내용이 없는 것이다. 마지막 줄만 표식이면 그 줄만 뗀다. 지워진 차례가 쓴 토큰은 프로젝트 사용량에 들어가지 않는다.
+- **보이지 않는 차례.** 보일 내용 없이 끝나면 전달을 지우고 메시지도 만들지 않는다. 답 전체가 침묵 표식(`[SILENT]`·`SILENT`·`NO_REPLY`·`NO REPLY`·`[静默]`·`静默`·`[沉默]`·`沉默`·`[审核]`·`审核`, 대소문자·바깥 문장부호·보이지 않는 문자는 무시)이면 보일 내용이 없는 것이다. 마지막 줄만 표식이면 그 줄만 뗀다. 그 차례가 다른 직원에게 일을 넘겼으면 보일 내용이 없어도 전달과 빈 답을 남겨 넘긴 표시를 보여 준다. 지워진 차례가 쓴 토큰은 프로젝트 사용량에 들어가지 않는다.
 - **내 질문과 겹칠 때.** 자동 차례 뒤에서 기다리는 내 질문은 자기 답을 받고, 자동 차례의 답은 따로 보인다. 겹친 동안 헤드 도구·끼워 넣기(`mode: "steer"`)가 기준으로 삼는 진행 중 전달은 후속 전달이다. 기다린 내 질문은 자기 차례가 시작되면 보안 입력도 평소처럼 쓸 수 있고, 앞 차례의 작업 탭 확인은 근거가 되지 않는다.
 - **제한.** 바로 앞에 실행된 일반 전달이 깨우기 전달이면 후속 차례에도 **깨우기 턴의 거절**·**도구 관문**(1.9.1절)을 적용하고, 보고 전달이면 위임 왕복 수를 이어 센다. 작업을 시작한 차례가 아니라 **바로 앞 차례** 기준이다. 후속 차례에서는 기기 작업·보안 입력·금고 요청·개발실 전달 도구를 쓸 수 없다.
 - **재시작.** 플러그인이 시작할 때 최근 `FOLLOW_UP_WATCH_HOURS`시간 안에 전달이 끝난 세션을 최근 순으로 `FOLLOW_UP_WATCH_MAX_SESSIONS`개까지 다시 듣는다. 플러그인이 꺼져 있는 사이 시작했거나 끝난 자동 차례와 게이트웨이가 재생할 수 없는 답은 복구하지 않는다.
-- **한계.** 화면에 보이지 않는 종류의 자동 차례(상태 확인 등)는 후속 전달이 없다. 그 뒤에서 내 질문이 기다리는 동안 그 차례가 부른 헤드 도구는 기다리는 내 전달 기준으로 판정된다(이 규칙이 생기기 전과 같다).
+- **한계.** 화면에 보이지 않는 종류의 자동 차례(상태 확인 등)는 후속 전달이 없다. 그 차례의 허락·질문은 뒤에서 기다리는 내 질문의 답에 보인다(2절 **접수 구분**). 그 뒤에서 내 질문이 기다리는 동안 그 차례가 부른 헤드 도구는 기다리는 내 전달 기준으로 판정된다(이 규칙이 생기기 전과 같다).
 
 **직원 사진** 기존 로그인과 프로필 존재 확인을 적용한다. 세 요청 모두 JSON 본문에 `access`(기기 전용 열쇠에서 파생한 32바이트 접근값)를 보내며 PUT에만 `sealed`(AES-GCM nonce·암호문·태그를 합친 29~524288바이트)를 추가한다. 두 필드는 패딩을 포함한 표준 base64다. 요청 본문은 읽는 중 720896바이트로 제한한다. 잘못된 필드·형식·크기는 400 `invalid_value`(details.field는 access, sealed 또는 body), 없는 직원은 404 `profile_not_found`다. 실패하면 기존 값을 유지한다. 조회는 200 `{sealed: string | null}`이며 해당 기기에 사진이 없으면 null이다. 저장과 삭제는 200 `{ok: true}`이며 없는 사진 삭제도 성공한다. 모든 사진 응답은 Cache-Control: no-store다. 접근값과 사진을 URL·로그·이벤트·공유 설정에 넣지 않는다. 예시는 형식 시험용 반복 바이트이며 실제 복호화 대상이 아니다.
 
