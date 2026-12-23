@@ -9,5 +9,52 @@ struct WaitingFlightLayer: View {
     var anchorX: CGFloat?
     var visible = true
 
-    var body: some View { Color.clear.allowsHitTesting(false).accessibilityHidden(true) }
+    @EffectiveReduceMotion private var reduceMotion
+    @Local private var cache = FlightPathCache()
+
+    init(playing: WaitingFlightPlaying?, anchorX: CGFloat? = nil, visible: Bool = true) {
+        self.playing = playing
+        self.anchorX = anchorX
+        self.visible = visible
+    }
+
+    /// 초당 최대 30번 그린다.
+    static var schedule: AnimationTimelineSchedule { .animation(minimumInterval: 1.0 / 30) }
+
+    var body: some View {
+        Group {
+            if let playing, visible {
+                if reduceMotion {
+                    canvas(playing, now: playing.startedAt)
+                } else {
+                    TimelineView(Self.schedule) { timeline in
+                        canvas(playing, now: timeline.date.timeIntervalSinceReferenceDate)
+                    }
+                }
+            } else {
+                Color.clear
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private func canvas(_ playing: WaitingFlightPlaying, now: TimeInterval) -> some View {
+        Canvas { context, size in
+            Self.draw(
+                playing, now: now, anchorX: anchorX, reduceMotion: reduceMotion, cache: cache, size: size, in: context)
+        }
+    }
+
+    static func draw(
+        _ playing: WaitingFlightPlaying, now: TimeInterval, anchorX: CGFloat?, reduceMotion: Bool, cache: FlightPathCache,
+        size: CGSize, in context: GraphicsContext
+    ) {
+        guard size.width > 0, size.height > 0 else { return }
+        let frame = WaitingFlightFrame(
+            scene: playing.scene, craft: playing.craft,
+            elapsed: WaitingFlightFrame.elapsed(at: now, since: playing.startedAt), size: size, anchorX: anchorX,
+            reduceMotion: reduceMotion)
+        WaitingFlightPainter.draw(frame, paths: cache.paths(width: size.width), in: context)
+    }
 }
