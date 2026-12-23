@@ -207,7 +207,7 @@ struct DeparturesBoard: View {
     let model: TerminalModel
     @Environment(\.isEnabled) private var isEnabled
     @Local private var pendingDeletion: TopicDeleteConfirmation? = nil
-    @Local private var flights = WaitingFlightStore()
+    @Local var flights = WaitingFlightStore()
     @Local private var windowVisible = false
 
     /// 줄이 보일 수 있는 화면인가. 설정 같은 다른 화면이 덮으면 안내판은 내려가지 않고 막히기만 한다(`TerminalRootView`).

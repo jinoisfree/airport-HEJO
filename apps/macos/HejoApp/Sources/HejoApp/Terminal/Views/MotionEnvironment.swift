@@ -13,7 +13,7 @@ extension EnvironmentValues {
     }
 }
 
-/// 활주로·회전 빛·반짝임 같은 움직임 뷰가 쓰는 '줄일지' 값. 설정(`hejoReduceMotion`)을 먼저, 없으면 시스템 값을 따른다.
+/// 활주로·비행기·반짝임 같은 움직임 뷰가 쓰는 '줄일지' 값. 설정(`hejoReduceMotion`)을 먼저, 없으면 시스템 값을 따른다.
 @propertyWrapper
 struct EffectiveReduceMotion: DynamicProperty {
     @Environment(\.accessibilityReduceMotion) private var system

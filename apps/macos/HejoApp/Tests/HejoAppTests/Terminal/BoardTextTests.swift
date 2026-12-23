@@ -69,7 +69,7 @@ import Testing
         #expect(StatusTone(ProjectStatus.open) == .idle)
     }
 
-    // 규칙: 직원 카드는 작업 중이면 회전 빛, 허락·질문 대기면 호박 테두리, 그 밖에는 기본.
+    // 규칙: 직원 카드는 작업 중이면 초록 테두리, 허락·질문 대기면 호박 테두리, 그 밖에는 기본.
     @Test func crewEmphasisFollowsMemberStatus() {
         #expect(CrewEmphasis(.boarding) == .working)
         #expect(CrewEmphasis(.holding) == .waiting)

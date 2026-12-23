@@ -35,6 +35,8 @@ final class WaitingFlightStore {
         fileprivate var tracker = WaitingFlightTracker()
         fileprivate var entry: Entry
         fileprivate var visible = false
+        /// 줄이 실제로 보이고 있는가(보이는 줄에서만 착륙·실패 장면이 재생된다).
+        var isShown: Bool { visible }
         /// 글자판에 보일 상태. 착륙·실패 장면이 글자판을 넘기기 전에는 앞 상태다.
         fileprivate(set) var status: TopicStatus
         /// 제목 옆에 보일 직원. 일이 끝나도 마지막 장면이 끝날 때까지 남는다.
@@ -97,7 +99,10 @@ final class WaitingFlightStore {
 
     private func store(_ flight: Flight) {
         var flight = flight
-        if !flight.holdsWord { flight.status = flight.entry.status }
+        if !flight.holdsWord {
+            // 실패가 먼저 닫혀 서버 상태가 넘어갔어도 고장 난 비행기가 보이는 동안은 실패로 둔다.
+            flight.status = flight.playing?.scene == .failed ? .delayed : flight.entry.status
+        }
         if flight.entry.input.phase != .none { flight.profiles = flight.entry.profiles }
         let next = flight.isOver ? nil : flight
         if flights[flight.entry.id] != next { flights[flight.entry.id] = next }

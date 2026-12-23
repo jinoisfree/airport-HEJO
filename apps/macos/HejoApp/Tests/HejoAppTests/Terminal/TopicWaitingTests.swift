@@ -36,9 +36,12 @@ import Testing
         #expect(phase(topic(.departed)) == .none)
     }
 
-    @Test(arguments: TopicStatus.allCases)
-    func aPendingItemMeansAsking(status: TopicStatus) {
-        #expect(phase(topic(status), hasPending: true) == .asking)
+    /// 대기 항목이 주제 상태보다 먼저 와도 글자판이 넘어갈 때까지 비행기 색은 그대로다.
+    @Test func aPendingItemMeansAskingOnceTheWordSaysSo() {
+        for status in [TopicStatus.holding, .paging] { #expect(phase(topic(status), hasPending: true) == .asking) }
+        for status in [TopicStatus.boarding, .delayed, .departed] {
+            #expect(phase(topic(status), hasPending: true) == phase(topic(status)))
+        }
     }
 
     /// 고객 카드만 기다리는 줄은 여러 날 남으므로 비행기가 없다.
@@ -162,7 +165,6 @@ import Testing
     }
 
     /// 모든 조합에서 장면의 색과 글자판의 색이 같다.
-    /// 맡긴 일이 없는 주제의 대기 항목은 계약 8절이 단어를 서버 상태 그대로 두므로 `aPendingItemMeansAsking`에서 따로 본다.
     @Test func sceneAndWordNeverDisagree() {
         let waitings = [
             [], waiting(.working), waiting(.reporting), waiting(.failed),
@@ -177,7 +179,6 @@ import Testing
                 for link in links {
                     for hasPending in [false, true] {
                         let topic = topic(status, waiting: waiting, link: link)
-                        if hasPending && !topic.isDelegating { continue }
                         let word = TopicWaiting.status(for: topic, hasPending: hasPending)
                         let phase = phase(topic, hasPending: hasPending)
                         switch phase {

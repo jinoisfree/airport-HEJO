@@ -39,9 +39,9 @@ struct ControlRoomLayoutTests {
         // 열 높이 = 최소 창 높이 − 위쪽 막대 − 위·아래 여백 − 활주로 줄(TerminalRootView.chat과 같은 셈).
         // 위쪽 막대 56, 위 여백 16, 아래 여백 24, 활주로와의 간격 16.
         let column = TerminalWindowPolicy.minimumContentHeight - 56 - 16 - 24 - 16 - RunwayLayout.height
-        let shown = try listTop(GatesView(model: model), height: column)
+        let shown = try listTop(GatesView(model: model).memoryPhotos(), height: column)
         harness.change(ControlRoomPreferences.visibleKey, to: false)
-        let hidden = try listTop(GatesView(model: model), height: column)
+        let hidden = try listTop(GatesView(model: model).memoryPhotos(), height: column)
         #expect(abs((shown - hidden) - (ControlRoomBox.height + 12)) < 1, "칸(138)과 아래 간격(12)만큼 목록이 내려간다")
         let project = try #require(model.projects.items.first)
         let row = ViewProbe.fittingHeight(of: GateBox(project: project, position: 1, isCurrent: false, isPinned: false),

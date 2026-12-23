@@ -168,7 +168,7 @@ import Testing
         let m = h.model
         let min = TerminalWindowPolicy.minimumContentSize()
         for (width, height) in [(min.width, min.height), (1280, 800), (1700, 900)] as [(CGFloat, CGFloat)] {
-            let hosting = NSHostingView(rootView: TerminalRootView(model: m))
+            let hosting = NSHostingView(rootView: TerminalRootView(model: m).memoryPhotos())
             hosting.frame = NSRect(x: 0, y: 0, width: width, height: height)
             hosting.layoutSubtreeIfNeeded()
             let reported = await waitUntil { m.contentWidth == width }
@@ -199,7 +199,7 @@ import Testing
         let min = TerminalWindowPolicy.minimumContentSize()
         for (width, height) in [(min.width, min.height), (1280, 800), (1700, 900), (1400, 1200)] as [(CGFloat, CGFloat)] {
             let sink = DashedFrameSink()
-            let hosting = NSHostingView(rootView: TerminalRootView(model: m)
+            let hosting = NSHostingView(rootView: TerminalRootView(model: m).memoryPhotos()
                 .onPreferenceChange(DashedButtonFrames.self) { frames in sink.frames = frames })
             hosting.frame = NSRect(x: 0, y: 0, width: width, height: height)
             hosting.layoutSubtreeIfNeeded()

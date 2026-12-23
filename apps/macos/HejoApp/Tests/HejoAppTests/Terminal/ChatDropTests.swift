@@ -72,7 +72,7 @@ final class ChatDropRig {
         window = NSWindow(
             contentRect: NSRect(x: 60, y: 60, width: 1280, height: 768), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        let view = root ?? AnyView(TerminalRootView(model: harness.model))
+        let view = root ?? AnyView(TerminalRootView(model: harness.model).memoryPhotos())
         window.contentView = NSHostingView(rootView: view.environment(\.chatDropProbe, probe))
         window.orderFront(nil)
         await settle()

@@ -220,7 +220,7 @@ struct ScreenSwitchMenuTests {
     @Test("금융을 끼워 다섯 메뉴를 오가도 고른 화면 하나만 보인다")
     func menuShowsOneScreen() async throws {
         let scene = await SwitchScene()
-        let panel = HostedPanel(TerminalRootView(model: scene.model))
+        let panel = HostedPanel(TerminalRootView(model: scene.model).memoryPhotos())
         defer { panel.close(); scene.close() }
         await expectOnly(.chat, panel)
         for item in [TerminalNavigationRail.Item.finance, .settings, .artifacts, .finance, .skills, .finance, .artifacts, .skills, .settings, .chat] {
@@ -232,7 +232,7 @@ struct ScreenSwitchMenuTests {
     @Test("금융이 열린 채 메뉴 막대에서 설정을 열면 금융이 닫히고, 설정을 닫아도 다시 나오지 않는다")
     func settingsFromOutsideClosesFinance() async throws {
         let scene = await SwitchScene()
-        let panel = HostedPanel(TerminalRootView(model: scene.model))
+        let panel = HostedPanel(TerminalRootView(model: scene.model).memoryPhotos())
         defer { panel.close(); scene.close() }
         try press(.finance, panel)
         await expectOnly(.finance, panel)
@@ -249,7 +249,7 @@ struct ScreenSwitchMenuTests {
             $0.plugin("GET", "/topics/topic_z", .ok(Fixture.topic("topic_z", project: "proj_b", title: "월 지출", no: 3, recipient: "nova")))
         }
         let model = scene.model
-        let panel = HostedPanel(TerminalRootView(model: model))
+        let panel = HostedPanel(TerminalRootView(model: model).memoryPhotos())
         defer { panel.close(); scene.close() }
         try press(.artifacts, panel)
         await model.artifacts.open("doc", version: nil)
@@ -264,7 +264,7 @@ struct ScreenSwitchMenuTests {
     func callSetupReturnsToChat() async throws {
         let scene = await SwitchScene(assigned: false)
         let model = scene.model
-        let panel = HostedPanel(TerminalRootView(model: model))
+        let panel = HostedPanel(TerminalRootView(model: model).memoryPhotos())
         defer { panel.close(); scene.close() }
         for screen in [Screen.settings, .artifacts, .skills] {
             scene.open(screen)

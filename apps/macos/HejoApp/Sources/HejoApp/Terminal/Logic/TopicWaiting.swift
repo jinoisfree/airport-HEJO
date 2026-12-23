@@ -37,7 +37,8 @@ enum TopicWaiting {
         return names.filter { seen.insert($0).inserted }
     }
 
-    /// 맡긴 일의 장면은 상태 단어에서 정해 색과 글자판이 어긋나지 않게 한다.
+    // 두 장면 모두 상태 단어에서 정해 비행기 색과 글자판이 어긋나지 않게 한다.
+
     private static func delegatedPhase(of topic: Topic, hasPending: Bool) -> WaitingInput.Phase {
         switch status(for: topic, hasPending: hasPending) {
         case .holding, .paging: return .asking
@@ -49,15 +50,15 @@ enum TopicWaiting {
     }
 
     private static func directPhase(of topic: Topic, hasPending: Bool) -> WaitingInput.Phase {
-        // 답한 직후에는 대기 항목이 주제 상태보다 먼저 사라진다. 그 사이 비행이 끊기지 않게 서버가 센 수도 본다.
-        // 고객 카드 대기는 `pendingCount`에 들지 않는다.
-        let asking = hasPending || topic.devLink?.attention != nil
-            || (topic.status.needsUserAnswer && topic.pendingCount > 0)
-        if asking { return .asking }
-        switch topic.status {
+        switch topic.boardStatus {
+        case .holding, .paging:
+            // 답한 직후에는 대기 항목이 주제 상태보다 먼저 사라진다. 그 사이 비행이 끊기지 않게 서버가 센 수도 본다.
+            // 고객 카드 대기는 `pendingCount`에 들지 않는다.
+            let asking = hasPending || topic.devLink?.attention != nil || topic.pendingCount > 0
+            return asking ? .asking : .none
         case .boarding: return .working
         case .delayed: return .failed
-        case .holding, .paging, .departed: return .none
+        case .departed: return .none
         }
     }
 }

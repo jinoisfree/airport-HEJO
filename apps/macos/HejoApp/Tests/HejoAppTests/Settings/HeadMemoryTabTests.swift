@@ -69,7 +69,7 @@ import Testing
         model.navigation.context = context
         try #require(await waitUntil { model.headProject != nil })
         model.openHeadMemory()
-        let window = RowInteraction.show(TerminalRootView(model: model), size: TerminalWindowPolicy.minimumContentSize())
+        let window = RowInteraction.show(TerminalRootView(model: model).memoryPhotos(), size: TerminalWindowPolicy.minimumContentSize())
         defer { RowInteraction.close(window) }
         try #require(await waitUntil { self.node(window, "headMemory.row.mem_1") != nil }, "기록부가 목록까지 그려진다")
 
@@ -109,7 +109,7 @@ import Testing
         model.navigation.context = context
         try #require(await waitUntil { model.head != nil })
         model.openHeadMemory()
-        let window = RowInteraction.show(TerminalRootView(model: model), size: CGSize(width: 1280, height: 768))
+        let window = RowInteraction.show(TerminalRootView(model: model).memoryPhotos(), size: CGSize(width: 1280, height: 768))
         defer { RowInteraction.close(window) }
         #expect(await waitUntil { self.node(window, "headMemory.unassigned") != nil })
         #expect(node(window, "headMemory.error") == nil)

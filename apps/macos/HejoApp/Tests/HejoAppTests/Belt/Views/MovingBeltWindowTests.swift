@@ -38,7 +38,7 @@ import Testing
             contentRect: NSRect(origin: NSPoint(x: 40, y: 40), size: Self.windowSize), styleMask: [.titled],
             backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        let hosting = NSHostingView(rootView: TerminalRootView(model: harness.model))
+        let hosting = NSHostingView(rootView: TerminalRootView(model: harness.model).memoryPhotos())
         hosting.sizingOptions = []
         hosting.safeAreaRegions = []
         window.contentView = hosting

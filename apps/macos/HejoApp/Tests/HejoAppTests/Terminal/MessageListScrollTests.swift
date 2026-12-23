@@ -68,7 +68,7 @@ import Testing
             contentRect: NSRect(x: 60, y: 60, width: 1280, height: 768), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.title = UUID().uuidString
-        window.contentView = NSHostingView(rootView: TerminalRootView(model: model))
+        window.contentView = NSHostingView(rootView: TerminalRootView(model: model).memoryPhotos())
         window.orderFront(nil)
         return window
     }

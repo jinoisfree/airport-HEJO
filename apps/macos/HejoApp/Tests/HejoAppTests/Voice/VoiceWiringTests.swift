@@ -254,7 +254,7 @@ struct VoiceWiringTests {
         #expect(bar.width <= size.width, "\(name) 위쪽 막대 \(bar)")
         for dark in [true, false] {
             let palette = TerminalPalette.make(isDark: dark)
-            let root = TerminalRootView(model: model).environment(\.palette, palette).environment(\.hejoReduceMotion, true)
+            let root = TerminalRootView(model: model).memoryPhotos().environment(\.palette, palette).environment(\.hejoReduceMotion, true)
                 .environment(\.colorScheme, dark ? .dark : .light).frame(width: size.width, height: size.height)
             let hosting = NSHostingView(rootView: root)
             hosting.frame = CGRect(origin: .zero, size: size)

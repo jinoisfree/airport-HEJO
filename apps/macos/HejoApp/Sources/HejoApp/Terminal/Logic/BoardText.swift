@@ -76,7 +76,7 @@ enum StatusTone: Equatable {
     }
 }
 
-/// 직원 카드의 모양(시안 v23: 작업 중 = 테두리 회전 빛, 허락·질문 대기 = 호박 테두리).
+/// 직원 카드의 모양(작업 중 = 멈춘 초록 테두리, 허락·질문 대기 = 호박 테두리).
 enum CrewEmphasis: Equatable {
     case working
     case waiting

@@ -61,7 +61,7 @@ struct GeneralTabView: View {
                     ForEach(ReduceMotionSetting.allCases) { Text($0.title).tag($0) }
                 }
                 .settingsAnchor(.motion)
-                Text("켜면 활주로·회전 빛·펫의 움직임이 멈춰요.").font(.caption).foregroundStyle(.secondary)
+                Text("켜면 활주로·비행기·펫의 움직임이 멈춰요.").font(.caption).foregroundStyle(.secondary)
             }
         }
     }

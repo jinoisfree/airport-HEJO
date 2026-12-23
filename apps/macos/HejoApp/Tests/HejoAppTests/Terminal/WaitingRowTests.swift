@@ -7,12 +7,6 @@ import Testing
 
 @testable import HejoApp
 
-/// 직원 사진 열쇠가 없는 메모리 저장소. 실제 키체인을 읽지 않게 `agentPhotoStore`에 넣는다.
-struct NoPhotoKeys: AgentPhotoKeys {
-    func read(account: String) async throws -> Data? { nil }
-    func insert(_ key: Data, account: String) async throws { Issue.record("사진 키 생성 시도") }
-}
-
 @Suite @MainActor struct WaitingRowTests {
     static let width: CGFloat = 371
     /// 사진 바탕색이 모두 다른 다섯 명과 그 색.
@@ -401,7 +395,7 @@ struct NoPhotoKeys: AgentPhotoKeys {
         defer { h.model.shutdown(); h.cleanup() }
         let model = h.model
         try #require(model.displayedTopics.last?.isDelegating == true && model.selectedTopicID == "topic_a")
-        let window = RowInteraction.show(DeparturesBoard(model: model), size: CGSize(width: 480, height: 300))
+        let window = RowInteraction.show(DeparturesBoard(model: model).memoryPhotos(), size: CGSize(width: 480, height: 300))
         defer { RowInteraction.close(window) }
         func row() -> AXNode? { RowInteraction.nodes(window).first { $0.label?.hasPrefix("HJ002 견적 정리 BOARDING") == true } }
         #expect(await waitUntil { row() != nil })

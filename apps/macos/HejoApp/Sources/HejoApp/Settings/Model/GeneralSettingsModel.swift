@@ -8,7 +8,7 @@ final class GeneralSettingsModel: ObservableObject {
     private let services: SettingsServices
     private let toggleTerminal: @MainActor () -> Void
     private let systemReduceMotion: @MainActor () -> Bool
-    /// 동작 줄이기 값이 바뀌었을 때(활주로·회전 빛·펫이 다시 읽는다).
+    /// 동작 줄이기 값이 바뀌었을 때(활주로·비행기·펫이 다시 읽는다).
     var onMotionChange: (@MainActor (Bool) -> Void)?
     /// 메뉴 막대 아이콘을 켜고 끈 뒤(펫 우클릭 메뉴가 '설정 열기' 줄을 다시 정한다).
     var onMenuBarChange: (@MainActor (Bool) -> Void)?

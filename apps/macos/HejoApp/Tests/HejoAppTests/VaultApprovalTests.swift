@@ -1301,7 +1301,7 @@ extension VaultApprovalTests {
         context.vaultApprovals = { AnyView(VaultApprovalLauncher(model: model)) }
         model.navigation.context = context
         if fromSettings { model.openVault() }
-        let window = RowInteraction.show(TerminalRootView(model: model), size: CGSize(width: 1280, height: 800))
+        let window = RowInteraction.show(TerminalRootView(model: model).memoryPhotos(), size: CGSize(width: 1280, height: 800))
         defer { RowInteraction.close(window) }
         model.navigation.prepareSettings = { [weak window] in window?.attachedSheet == nil }
         let opener = fromSettings ? "settings.vault.approvals" : "chat.vault.pending"
