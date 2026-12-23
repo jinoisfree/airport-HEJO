@@ -216,7 +216,7 @@ F2처럼 자동 차례를 붙잡아 둔 동안 질문을 보낸다. 그 질문�
 **다시 맞추기.** 재생으로 잇지 못했거나 처음 붙었을 때(`needs_snapshot`) 응답 하나로 세 가지를 맞춘다.
 - 대기 목록의 `started` 행으로 지금 도는 차례를 연다. 이미 연 차례면 그대로 둔다.
 - `prompts`를 요청 이벤트로 넣는다. 이미 보인 번호는 건너뛴다. 끊길 때 열려 있었는데 목록에 없는 번호는 풀린 것으로 알린다. 끊긴 뒤 새로 온 요청은 건드리지 않는다.
-- 대화 기록에서 끝난 차례를 읽는다. 순수 함수 하나가 행 목록을 `(내 전달 id 또는 없음, 자동 여부, 최종 글 또는 없음, 끝난 시각, 바로 앞 내 전달 id)`로 바꾼다. 열려 있던 자동 차례는 열린 시각 이후 처음 끝난 자동 차례의 글로 닫는다. 나머지는 `at`을 담아 넘긴다. 이 프로세스가 마지막으로 완료를 본 시각 이전 것은 넘기지 않는다.
+- 대화 기록에서 끝난 차례를 읽는다. 순수 함수 하나가 행 목록을 `(내 전달 id 또는 없음, 자동 여부, 최종 글 또는 없음, 끝난 시각, 바로 앞 내 전달 id)`로 바꾼다. 차례를 시작한 사용자 행의 `message_id`가 접수번호(자동 차례는 `input_id`)이므로 도는 차례와 열려 있던 차례를 번호로 찾는다. 열려 있던 자동 차례는 자기 번호의 글로 닫는다. 나머지는 `at`을 담아 넘긴다. 이 프로세스가 마지막으로 완료를 본 시각 이전 것은 넘기지 않는다.
 
 **내 질문의 끝.** 스냅숏에서 자기 전달 번호만 본다. 기록에 답이 있으면 그 글로 완료한다. 대기 목록에 있으면 기다린다. 대기열이 멈췄으면(`queue_held` 또는 `unknown` 행) `prompt.cancel` 뒤 오류로 닫는다. 어디에도 없으면 오류로 닫는다.
 
@@ -225,7 +225,7 @@ F2처럼 자동 차례를 붙잡아 둔 동안 질문을 보낸다. 그 질문�
 **고정 인터페이스.** `AutoTurn = {session, after, events, at: float | None = None, resumed: bool = False}`. `kind`는 없앤다. `at`은 기록에서 찾은 차례가 끝난 시각이고 도는 차례는 `None`이다. `resumed`면 `after`가 그 질문 자신의 전달 id다. 가짜 러너의 `auto_turn(session, *steps, after=None, at=None, resumed=False)`도 같다.
 
 **엔진.**
-- `at`이 있으면 그 주제 세션에서 끝난 전달의 가장 늦은 `finished_at`과 초 단위로 비교해 이미 지난 것은 버린다. 이번 시작에서 `recover()`가 닫은 전달은 `finished_at` 대신 `started_at`으로 센다. 24시간(`FOLLOW_UP_WATCH_HOURS`)보다 오래된 것도 버린다.
+- `at`이 있으면 플러그인이 시작하기 전에 그 주제 세션에서 완료(`done`)된 전달의 가장 늦은 `finished_at`과 초 단위로 비교해 이미 지난 것은 버린다. 실패하거나 재시작이 닫은 전달은 세지 않는다. 24시간(`FOLLOW_UP_WATCH_HOURS`)보다 오래된 것도 버린다.
 - 기록에서 채운 전달의 `finished_at`과 메시지 `completed_at`은 `at`이다. 그래서 다시 맞춰도 겹치지 않고 화면의 시각도 맞다.
 - `resumed`는 이번 시작에서 `recover()`가 닫은 전달일 때만 받는다. 답은 그 전달의 후속 답으로 뜬다.
 - 앞 전달이 깨우기면 후속 차례의 허락·질문은 `_decline`으로 답한다.
@@ -234,7 +234,7 @@ F2처럼 자동 차례를 붙잡아 둔 동안 질문을 보낸다. 그 질문�
 
 **감시 간격.** 마지막 대기를 120초에서 30초로 줄인다. 놓친 답은 다시 붙을 때 채워지므로 늦게 뜰 뿐 사라지지 않는다.
 
-**없앨 것.** `asked`·`doubted`·`unheard_request`·`open_requests`·`early`·`_stop_started`(auto_turns), `raised`·`others`·`passed`·`own_generation`·`_left_queue`·`_ended`(adapter), `FOLLOW_UP_KINDS`(constants), `AutoTurn.kind`.
+**없앨 것.** `asked`·`doubted`·`unheard_request`·`open_requests`·옛 `early`(보이지 않는 차례의 요청)·`_stop_started`(auto_turns), `raised`·`others`·`passed`·`own_generation`·`_left_queue`·`_ended`(adapter), `FOLLOW_UP_KINDS`(constants), `AutoTurn.kind`.
 
 ### 11.5 갈래
 공유 파일은 통합 담당이 갈래를 시작하기 전에 고정한다. `contract:` 커밋(계약·예시)과 `runner.py`·`constants.py`·`hermes_surface.json`·`fake_hermes.py`·`fake_gateway.py`다. 가짜 게이트웨이는 `automation`·`input_id`가 있는 대기 목록, 기록의 `submission_id`·`display_kind`·`timestamp`, `prompt.cancel`을 실제 모양으로 낸다.
