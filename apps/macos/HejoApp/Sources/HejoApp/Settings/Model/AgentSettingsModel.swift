@@ -127,6 +127,18 @@ final class AgentSettingsModel: ObservableObject {
         }
     }
 
+    /// 직원 설정 화면이 열릴 때마다 부른다. 보던 직원은 그대로 두고 값만 다시 읽어, 다른 곳(스킬 장터 등)에서 바뀐 것이 보이게 한다.
+    func refreshOnOpen() async {
+        let shown = config == nil ? nil : profile
+        await loadAgents()
+        guard let profile, message == nil else { return }
+        if config == nil {
+            await select(profile)
+        } else if profile == shown {
+            await reread(profile)
+        }
+    }
+
     /// 서버에서 다시 읽어 화면 값을 맞춘다.
     private func reread(_ profile: String) async {
         guard self.profile == profile else { return }

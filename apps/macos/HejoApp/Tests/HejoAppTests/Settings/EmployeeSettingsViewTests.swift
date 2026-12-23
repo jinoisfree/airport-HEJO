@@ -69,6 +69,24 @@ import Testing
         #expect(model.config == first)
     }
 
+    /// 스킬 장터에서 설치한 스킬이 설정을 다시 열면 보인다(REQ-SM-01 AC-04).
+    @Test func reopeningRereadsTheShownEmployee() async throws {
+        let first = FakeSettingsAPI.sampleConfig()
+        let api = FakeSettingsAPI(configs: ["mira": first, "writer": first])
+        let model = AgentSettingsModel(api: api, confirmation: MockConfirmation())
+        await model.refreshOnOpen()
+        await model.select("writer")
+        #expect(model.config == first)
+
+        var changed = first
+        changed.skills[0].enabled.toggle()
+        api.setConfig(changed, for: "writer")
+        let before = api.requests(containing: "GET /agents/writer/config").count
+        await model.refreshOnOpen()
+        #expect(model.profile == "writer" && model.config == changed)
+        #expect(api.requests(containing: "GET /agents/writer/config").count == before + 1)
+    }
+
     @Test func cancellationAndFailedSaveLeaveOtherEmployeeUnchanged() async throws {
         let initial = FakeSettingsAPI.sampleConfig()
         let api = FakeSettingsAPI(configs: ["mira": initial, "writer": initial])

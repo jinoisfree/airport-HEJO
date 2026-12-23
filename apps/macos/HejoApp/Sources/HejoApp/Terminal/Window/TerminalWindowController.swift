@@ -7,7 +7,7 @@ import SwiftUI
 
 /// 테두리 없는 터미널 패널. 다른 앱의 포커스를 빼앗지 않는다(`.nonactivatingPanel`).
 /// 입력창을 누를 때만 키 창이 된다(`becomesKeyOnlyIfNeeded`).
-final class TerminalPanel: NSPanel {
+class TerminalPanel: NSPanel {
     /// 입력이 필요한 때만 키 창이 될 수 있게 하는 스위치. 끄면 항상 포커스를 받지 않는다.
     var allowsKeyInput = true
 

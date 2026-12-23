@@ -376,6 +376,9 @@ final class FakeSettingsAPI: SettingsServerAPI, @unchecked Sendable {
         }
     }
 
+    /// 다른 곳에서 바뀐 설정을 흉내 낸다.
+    func setConfig(_ config: SettingsAgentConfig, for profile: String) { lock.withLock { configs[profile] = config } }
+
     func agentConfig(profile: String) async throws -> SettingsAgentConfig {
         log("GET /agents/\(profile)/config")
         if let agentConfigReadFailure { throw agentConfigReadFailure }

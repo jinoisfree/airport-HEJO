@@ -247,12 +247,7 @@ struct AgentsTabView: View {
             }
         }
         .onAppear {
-            activity.run {
-                await model.loadAgents()
-                if model.config == nil, let profile = model.profile, model.message == nil {
-                    await model.select(profile)
-                }
-            }
+            activity.run { await model.refreshOnOpen() }
         }
         .onChange(of: model.profile, initial: true) {
             provider = ""

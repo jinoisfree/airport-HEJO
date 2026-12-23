@@ -335,6 +335,10 @@ final class TerminalModel {
     private(set) var headProject: Project? { didSet { if oldValue?.id != headProject?.id { syncSecureInputs() } } }
     /// 관제 기록부(헤드 기억 화면)를 보는 중. 채팅 칸 대신 그린다.
     private(set) var showingHeadMemory = false
+    /// 스킬 장터를 보는 중. 채팅 칸 대신 그린다.
+    private(set) var showingSkillMarket = false
+    /// 스킬 장터의 상태. 처음 열 때 만들고, 화면을 떠나도 설치 진행을 이어 간다.
+    private(set) var skillMarket: SkillMarketModel?
     /// 관제실 칸 화면 설정(설정 > 펫, `ControlRoomPreferences`). 설정이 바뀐다는 알림마다 다시 읽는다.
     private(set) var controlRoomVisible = true
     private(set) var controlRoomClickTarget: ControlRoomClickTarget = .chat
@@ -703,6 +707,7 @@ final class TerminalModel {
         self.clients = clients
         avatars.connect(clients.plugin)
         attachmentPhotos.connect(clients.plugin)
+        connectSkillMarket()
         notice = nil
         let loader = PageLoader.projects(client: clients.plugin)
         projectsLoader = loader
@@ -775,6 +780,7 @@ final class TerminalModel {
         head = nil
         headProject = nil
         showingHeadMemory = false
+        skillMarket?.connect(nil, connectionID: nil)
         financeFocus = nil
         generalReturn = GeneralSelection()
         composer = ComposerState()
@@ -1102,6 +1108,7 @@ final class TerminalModel {
     @discardableResult
     func enterHead(topic topicID: String? = nil) async -> Bool {
         showingHeadMemory = false
+        showingSkillMarket = false
         await refreshHead()
         // 관제실이 아직 없으면(헤드를 한 번도 지정하지 않음) 관제실 설정으로 간다. 헤드를 해제해 남은 관제실은 읽기 전용으로 연다
         // (`isHeadSpaceReadOnly`, REQ-TWR-03 AC-03).
@@ -1117,11 +1124,57 @@ final class TerminalModel {
     /// 관제 기록부(헤드 기억 화면)를 열고 닫는다. 연 동안에는 설정·채팅 대신 기록부를 그린다.
     func openHeadMemory() {
         navigation.showChat()
+        showingSkillMarket = false
         showingHeadMemory = true
         Task { await refreshHead() }
     }
 
     func closeHeadMemory() { showingHeadMemory = false }
+
+    // MARK: 스킬 장터
+
+    func openSkillMarket() {
+        if skillMarket == nil {
+            let market = SkillMarketModel(texts: .bundled(), defaults: settingsDefaults)
+            market.host = SkillMarketHost(
+                openNewTopic: { [weak self] in self?.startTopic(with: $0, text: $1, replacing: $2) ?? .noProject },
+                openHire: { [weak self] in self?.openHireFromSkillMarket() })
+            skillMarket = market
+            connectSkillMarket()
+        }
+        showingSkillMarket = true
+    }
+
+    func closeSkillMarket() { showingSkillMarket = false }
+
+    private func openHireFromSkillMarket() {
+        showingSkillMarket = false
+        navigation.openSettings(.agents)
+    }
+
+    private func connectSkillMarket() {
+        guard let clients else { return }
+        skillMarket?.connect(SkillHubClient(hermes: clients.hermes, plugin: clients.plugin),
+                             connectionID: clients.plugin.studioServerID)
+    }
+
+    /// 그 직원이 있는 프로젝트의 새 대화 카드를 열고 글을 채운다(보내지 않는다). 보던 프로젝트를 먼저 쓰고, 헤드면 관제실을 쓴다.
+    private func startTopic(with profile: String, text: String, replacing: Bool) -> SkillMarketHost.TopicResult {
+        let general = projects.items.filter { !$0.kind.isBuiltIn && $0.members.contains { $0.profile == profile } }
+        let target = general.first { $0.id == selectedProjectID }?.id
+            ?? (head?.isAssigned == true && head?.profile == profile ? headProject?.id : nil)
+            ?? general.first?.id
+        guard let target else { return .noProject }
+        if topicStart?.hasContent == true, !replacing { return .hasDraft }
+        overlay = nil
+        showingHeadMemory = false
+        showingSkillMarket = false
+        navigation.showChat()
+        selectProject(target)
+        overlay = .newTopic
+        setTopicStartText(text)
+        return .opened
+    }
 
     /// 관제실 칸을 눌렀을 때: 헤드 미지정이면 관제실 설정, 아니면 설정(펫 탭)의 '누르면 갈 곳'.
     func openControlRoom() async {
@@ -1176,6 +1229,7 @@ final class TerminalModel {
                 await enterHead(topic: target.id)
             } else {
                 showingHeadMemory = false
+                showingSkillMarket = false
                 navigation.showChat()
                 selectProject(target.projectID, topic: target.id)
             }
@@ -1282,6 +1336,7 @@ final class TerminalModel {
         let targets = AttentionNavigator.targets(from: pending)
         guard let target = AttentionNavigator.next(after: selectedTopicID, in: targets) else { return }
         showingHeadMemory = false  // 기록부가 채팅을 덮고 있으면 닫고 그 주제를 보인다
+        showingSkillMarket = false
         selectProject(target.projectID, topic: target.topicID)
     }
 

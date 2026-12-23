@@ -44,12 +44,13 @@ struct TerminalRootView: View {
             let windowWidth = proxy.size.width
             let settings = model.navigation.showingSettings
             let memory = model.showingHeadMemory && model.phase.isConnected
-            let hidden = settings || finance != nil || memory
+            let skills = model.showingSkillMarket && !settings && finance == nil
+            let hidden = settings || finance != nil || memory || skills
             let blocked = model.phase.isConnected && model.overlay != nil
             ZStack(alignment: .top) {
                 GridBackground()
                 VStack(spacing: 0) {
-                    TopBarView(model: model, showingFinance: finance != nil, openFinance: {
+                    TopBarView(model: model, showingFinance: finance != nil, showingSkills: skills, openFinance: {
                         if !blocked { select(.finance) }
                     })
                     if model.phase.isConnected, !model.isHeadSelected || hidden,
@@ -69,7 +70,7 @@ struct TerminalRootView: View {
                         }
                     }
                     HStack(alignment: .top, spacing: 0) {
-                        TerminalNavigationRail(selection: finance != nil ? .finance : settings ? .settings : .chat, select: select)
+                        TerminalNavigationRail(selection: finance != nil ? .finance : settings ? .settings : skills ? .skills : .chat, select: select)
                             .disabled(blocked)
                             .padding(.vertical, 16)
                         ZStack {
@@ -86,6 +87,11 @@ struct TerminalRootView: View {
                                              hire: model.navigation.context?.hire).id(sheet.id)
                             } else if settings, let context = model.navigation.context {
                                 SettingsRootView(context: context)
+                                    .padding(.top, 16)
+                                    .padding(.trailing, TerminalColumnLayout.rightInset)
+                                    .padding(.bottom, 24)
+                            } else if skills, model.phase.isConnected, let market = model.skillMarket {
+                                SkillMarketView(model: market)
                                     .padding(.top, 16)
                                     .padding(.trailing, TerminalColumnLayout.rightInset)
                                     .padding(.bottom, 24)
@@ -123,9 +129,24 @@ struct TerminalRootView: View {
     }
 
     private func select(_ item: TerminalNavigationRail.Item) {
+        // 스킬 장터에서 쓰던 키나 글이 있으면 먼저 묻는다.
+        if item != .skills, model.showingSkillMarket, let market = model.skillMarket {
+            market.requestLeave { open(item) }
+        } else {
+            open(item)
+        }
+    }
+
+    private func open(_ item: TerminalNavigationRail.Item) {
+        if item != .skills { model.closeSkillMarket() }
         switch item {
         case .chat: closeFinance(); model.closeHeadMemory(); model.navigation.showChat()
         case .settings: closeFinance(); model.navigation.openSettings()
+        case .skills:
+            closeFinance()
+            model.closeHeadMemory()
+            model.navigation.showChat()
+            model.openSkillMarket()
         case .finance:
             guard finance == nil else { return }
             model.closeHeadMemory()
@@ -197,6 +218,7 @@ private struct FinanceQuestionCount: View {
 struct TopBarView: View {
     let model: TerminalModel
     var showingFinance = false
+    var showingSkills = false
     var openFinance: (() -> Void)? = nil
     @Environment(\.palette) private var palette
 
@@ -247,6 +269,8 @@ struct TopBarView: View {
             } else {
                 if showingFinance {
                     Text("금융").foregroundStyle(palette.accent)
+                } else if showingSkills {
+                    Text("스킬 장터").foregroundStyle(palette.accent)
                 } else if model.navigation.showingSettings, let context = model.navigation.context {
                     SettingsCrumb(navigation: context.navigation)
                 } else {
@@ -331,8 +355,11 @@ struct TopBarView: View {
     private var attention: some View {
         let count = model.attentionCount
         return Button {
-            model.navigation.showChat()
-            model.submit(.jumpToNextAttention)
+            let jump: @MainActor () -> Void = {
+                model.navigation.showChat()
+                model.submit(.jumpToNextAttention)
+            }
+            if model.showingSkillMarket, let market = model.skillMarket { market.requestLeave(jump) } else { jump() }
         } label: {
             Text("내 답 필요 \(count)")
                 .font(.system(size: 13, weight: .semibold))
