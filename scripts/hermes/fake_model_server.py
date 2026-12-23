@@ -12,6 +12,7 @@
   아니면 대행 도구 `tool_call`로, 그 결과를 받은 다음 응답은 항상 `tool_call` 대행으로 부른다.
 - `--agent-tools`에서만 HEJO_DELEGATE_10, HEJO_DELEGATE_11, HEJO_CODE_PAIR를 처리한다.
 - `--learning`에서는 복습·기억 도구·일반 대화의 학습 실측 각본만 사용한다.
+- `--follow-up <신호 폴더>`에서는 후속 답 각본만 사용한다. 백그라운드 명령과 붙잡은 응답은 `<이름>.go` 파일이 생겨야 진행한다.
 - 그 밖: 짧은 글 한 줄.
 
 금고는 요청 번호로 같은 턴에 한 번 대기하고, 그 밖의 도구 결과에는 마무리 글로 답한다.
@@ -29,6 +30,7 @@ import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 MODEL_IDS = ("hejo-fake", "hejo-fake-alt")
 VISION_QUESTION = "두 그림의 색을 순서대로 알려 주세요 [[vision]]"
@@ -45,6 +47,7 @@ _log_lock = threading.Lock()
 _log_path: str | None = None
 _agent_tools = False
 _learning = False
+_signals: Path | None = None
 
 SKILL_NAME = "hejo-probe-skill"
 SKILL_CONTENT = f"""---
@@ -265,6 +268,71 @@ def _learning_plan(body: dict, authorization: str) -> tuple[str, dict, str]:
     return scenario, plan, fields
 
 
+HOLD_SECONDS = 90
+# 후속 답 각본(`--follow-up`). `[[follow:이름]]` 질문과, 백그라운드 명령(HEJO_BG_이름)이 끝나 Hermes가 시작한 자동 차례의 단계들이다.
+# bg: 끝나면 알리는 백그라운드 명령, watch: 출력 무늬를 알리는 명령, tool: 바로 끝나는 명령, hold: 신호까지 응답을 붙잡음, 그 밖은 답 글.
+FOLLOW_ASK = {
+    "f1": (("bg", "f1"), "HEJO_F1_FIRST"),
+    "f2": (("bg", "f2"), "HEJO_F2_FIRST"),
+    "f2b": ("HEJO_F2_SECOND",),
+    "f2c": ("HEJO_F2_THIRD",),
+    "f3": (("bg", "f3a"), ("bg", "f3b"), ("hold", "f3-turn", "HEJO_F3_OWN")),
+    "f4": (("bg", "f4"), "HEJO_F4_FIRST"),
+    "f5": (("bg", "f5"), "HEJO_F5_FIRST"),
+    "f6": (("watch", "f6"), "HEJO_F6_FIRST"),
+}
+FOLLOW_AUTO = {
+    "f1": ("HEJO_FOLLOW_RESULT",),
+    "f2": (("tool",), ("hold", "f2-auto", "HEJO_F2_AUTO")),
+    "f3": ("HEJO_F3_RESULT",),
+    "f4": ("NO_REPLY",),
+    "f5": ("HEJO_F5_RESULT",),
+    "f6": ("HEJO_F6_WATCH",),
+}
+
+
+def _follow_command(name: str) -> str:
+    # 신호 파일을 기다리는 유한 반복(최대 약 3분). 끝에서 고정 표식만 출력한다.
+    return (f"n=0; while [ ! -f '{_signals}/{name}.go' ] && [ $n -lt 900 ]; do sleep 0.2; n=$((n+1)); done; "
+            f"echo HEJO_BG_{name}")
+
+
+def _follow_plan(body: dict) -> tuple[str, dict]:
+    messages = body.get("messages") or []
+    names = {(item.get("function") or {}).get("name") for item in body.get("tools") or [] if isinstance(item, dict)}
+    if "terminal" not in names:  # 제목 짓기 같은 보조 요청에도 질문 글이 들어온다: 각본을 돌리지 않는다
+        return "follow_aux", {"text": "보조 응답"}
+    last = next((i for i in reversed(range(len(messages))) if messages[i].get("role") == "user"), -1)
+    text = _message_text(messages[last]) if last >= 0 else ""
+    asked, ended = re.findall(r"\[\[follow:(\w+)\]\]", text), re.findall(r"HEJO_BG_(f\d)", text)
+    if asked and asked[-1] in FOLLOW_ASK:
+        name, steps = "follow_" + asked[-1], FOLLOW_ASK[asked[-1]]
+    elif ended and ended[-1] in FOLLOW_AUTO:
+        name, steps = f"follow_{ended[-1]}_auto", FOLLOW_AUTO[ended[-1]]
+    else:
+        return "follow_other", {"text": "HEJO_F0_OTHER"}
+    done = sum(1 for message in messages[last + 1:] if message.get("role") == "tool")
+    step = steps[min(done, len(steps) - 1)]
+    if isinstance(step, str):
+        return name, {"text": step}
+    if step[0] == "hold":
+        return name + "_held", {"text": step[2], "hold": step[1]}
+    args: dict = {"command": "echo hejo-tool-ok"}
+    if step[0] != "tool":
+        args = {"command": _follow_command(step[1]), "background": True}
+        args.update({"watch_patterns": ["HEJO_BG_" + step[1]]} if step[0] == "watch" else {"notify_on_complete": True})
+    return name + "_" + step[0], {"tool": ("terminal", args)}
+
+
+def _hold(name: str) -> None:
+    """응답을 붙잡았다고 알리고(`<이름>.held`) `<이름>.go`가 생길 때까지 기다린다."""
+    assert _signals is not None
+    (_signals / f"{name}.held").touch()
+    end = time.monotonic() + HOLD_SECONDS
+    while not (_signals / f"{name}.go").exists() and time.monotonic() < end:
+        time.sleep(0.02)
+
+
 def _plan(body: dict) -> tuple[str, dict]:
     """(각본 이름, 응답 계획). 계획은 `{"text": str}` 또는 `{"tool": (이름, 인자)}`."""
     messages = body.get("messages") or []
@@ -429,11 +497,13 @@ class Handler(BaseHTTPRequestHandler):
         if _learning:
             name, plan, fields = _learning_plan(body, self.headers.get("Authorization", ""))
         else:
-            name, plan = _plan(body)
+            name, plan = _follow_plan(body) if _signals else _plan(body)
             fields = ""
         stream = bool(body.get("stream"))
         line = f"POST {path} scenario={name} stream={stream} messages={len(body.get('messages') or [])}"
         _log(f"{line} {fields}" if fields else line)
+        if "hold" in plan:
+            _hold(plan["hold"])
         model = str(body.get("model") or MODEL_IDS[0])
         if stream:
             self._stream(model, plan)
@@ -490,7 +560,7 @@ class Handler(BaseHTTPRequestHandler):
                     chunk({"content": "천천히 "})
                     time.sleep(SLOW_DELAY_SECONDS)
                 chunk({}, "stop", _usage(plan))
-            elif _learning:
+            elif _learning or _signals:
                 chunk({"content": plan["text"]})
                 chunk({}, "stop", _usage(plan))
             else:
@@ -504,14 +574,16 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main() -> int:
-    global _log_path, _agent_tools, _learning
+    global _log_path, _agent_tools, _learning, _signals
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--port", type=int, default=0, help="0이면 임의 포트")
     parser.add_argument("--port-file", required=True, help="실제 포트를 적을 파일")
     parser.add_argument("--log", default=None)
     parser.add_argument("--agent-tools", action="store_true", help="위임·코드 실행 검사 각본 사용")
     parser.add_argument("--learning", action="store_true", help="학습 실측 각본 사용")
+    parser.add_argument("--follow-up", type=Path, metavar="신호 폴더", help="후속 답 각본 사용")
     args = parser.parse_args()
+    _signals = args.follow_up
     _log_path = args.log
     _agent_tools = args.agent_tools
     _learning = args.learning

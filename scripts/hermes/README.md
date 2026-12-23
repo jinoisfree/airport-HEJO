@@ -46,6 +46,7 @@ bash scripts/hermes/check-compat.sh --hermes-ref v1.0.2 --report <저장소 밖 
 bash scripts/hermes/check-compat.sh --hermes-ref <태그> --static-only      # 정적 검사만(Hermes를 실행하지 않는다)
 bash scripts/hermes/check-compat.sh --hermes-ref <태그> --agent-tools      # 직원 도구 추가 검사
 bash scripts/hermes/check-compat.sh --hermes-ref v1.0.6 --learning --report <저장소 밖 보고서 파일>
+bash scripts/hermes/check-compat.sh --hermes-ref v1.0.6 --follow-up [--plugin-src <HEJO 저장소 폴더>] --report <저장소 밖 보고서 파일>
 ```
 
 - **학습 실측**은 `--learning`과 `--hermes-ref`를 함께 지정한다. 선택 인자는 `--report`만 지원한다.
@@ -70,6 +71,14 @@ bash scripts/hermes/check-compat.sh --hermes-ref v1.0.6 --learning --report <저
   보고서의 `OBSERVED Bridge` 줄에 전체·구간의 `(type, name)` 순서, 시작 인자 모양, 구간의 `agent.step` 유무와 payload 키 이름,
   구간·양 끝 이벤트의 최상위 필드(`seq`·`session_id`·`replay_epoch`·`execution_generation`·`admission_id`) 유무를 남긴다(고정 시험값과 이름만, 필드 값은 남기지 않는다).
   판정 함수 자체 시험은 `python3 -I scripts/hermes/compat_bridge.py --self-test`.
+- **후속 답 검사**는 `--follow-up`을 지정한 경우에만 실행한다. `--hermes-ref`·`--report`·`--plugin-src`만 함께 쓸 수 있고 그 밖은 종료 2다.
+  `--plugin-src`는 비교할 HEJO 저장소(worktree)의 최상위 폴더이며 읽기만 한다. 기본은 이 저장소다. 정적 검사도 그 폴더의 선언 파일로 한다.
+  `compat_follow_up.py`가 복사한 플러그인의 실행 환경을 별도 웹 프로세스로 띄워 실제 게이트웨이에 붙이고, HEJO와 따로 구독한 원본 이벤트를
+  HEJO의 DB·SSE·REST 기록과 맞춰 본다. 백그라운드 명령과 가짜 모델 응답은 신호 파일이 생길 때까지 멈춰 있어 시점이 정해진다.
+  F1 뒤늦은 완료, F2 겹친 질문(후속 전달 행이 첫 `tool.start`보다 먼저 생기는지 포함), F3 알림 합치기, F4 침묵, F5 HEJO 재시작을 차례로 본다.
+  일으키려던 일이 원본 이벤트에 없으면 `FAIL … 조건 미발생`이다. 후보 Hermes의 침묵 표식 목록이 `follow_up.py`의 목록과 다르면 `침묵 목록`이 실패한다.
+  `OBSERVED follow-up` 줄에는 접수별 순서(`a1`, `a2`…), 전달 상태, 고정 표식, `display_kind`만 남긴다. `watch_patterns` 알림은 관측만 하고 판정하지 않는다.
+  후속 답 기능이 없는 플러그인에서는 F1·F3이 `조건 미발생`이 아닌 이유로 실패해야 한다. 판정 함수 자체 시험은 `python3 -I scripts/hermes/test_follow_up_compat.py`.
 - **정적 검사**(`check_compat.py static`, 표준 라이브러리만): 선언 파일 `plugin/hejo_app/hermes_surface.json`의 공개 import가 후보의
   `hermes_cli/data/plugin_api.json`에 있고 정의가 있는지, 게이트웨이 메서드의 표본 파라미터가 후보 OpenRPC 명세(`apps/shared/src/gateway-contract.openrpc.json`)를
   통과하는지, 필수 메서드의 장부 결정(`tests/hermes_cli/serve_handler_ledger.json`)이 `authority`·`keep-host-wide`인지, 필수 기능·프로토콜·`gateway attach --json`·

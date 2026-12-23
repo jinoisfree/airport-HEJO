@@ -7,6 +7,7 @@
 #   --agent-tools 는 공식 복제본에서 직원 위임·코드 실행·훅을 추가 검사한다.
 #   --bridge-events 는 공식 복제본의 격리 직원에서 대행 도구 tool_call 호출의 게이트웨이 이벤트 순서만 관측한다.
 #   --learning 은 공식 복제본에서 학습 동작을 관측한다. --hermes-ref와 --report만 함께 쓸 수 있다.
+#   --follow-up [--plugin-src <HEJO 저장소>] 는 백그라운드 완료 뒤의 후속 답(F1~F5)만 검사한다. --hermes-ref와 --report만 함께 쓸 수 있다.
 #   (--log-dir: 끝날 때 게이트웨이·모델 등 진단 기록의 요약을 남긴다. 저장소 밖 폴더를 준다)
 #
 # 1. 후보 받기: 태그를 임시 폴더에 얕게 복제한다(--hermes-src면 그 폴더를 읽기만 한다).
@@ -25,10 +26,10 @@ SURFACE="$ROOT/plugin/hejo_app/hermes_surface.json"
 REPO_URL="https://github.com/NousResearch/hermes-agent.git"
 REF="" SRC="" STATIC_ONLY=0 REPORT="" LOGDIR="" VAULT=0
 VAULT_ARGS=()
-AGENT_TOOLS=0 BRIDGE=0 LEARNING=0
+AGENT_TOOLS=0 BRIDGE=0 LEARNING=0 FOLLOW=0 PLUGIN_SRC=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --hermes-ref|--hermes-src|--report|--log-dir)
+    --hermes-ref|--hermes-src|--report|--log-dir|--plugin-src)
       [ -n "${2:-}" ] && [[ "$2" != --* ]] || { echo "$1 값이 필요합니다" >&2; exit 2; } ;;
   esac
   case "$1" in
@@ -38,16 +39,29 @@ while [ $# -gt 0 ]; do
     --agent-tools) AGENT_TOOLS=1; shift ;;
     --bridge-events) BRIDGE=1; shift ;;
     --learning) LEARNING=1; shift ;;
+    --follow-up) FOLLOW=1; shift ;;
+    --plugin-src) PLUGIN_SRC="${2:-}"; shift 2 ;;
     --hermes-src) SRC="${2:-}"; shift 2 ;;
     --static-only) STATIC_ONLY=1; shift ;;
     --report) REPORT="${2:-}"; shift 2 ;;
     --log-dir) LOGDIR="${2:-}"; shift 2 ;;
-    -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
     *) echo "알 수 없는 인자: $1" >&2; exit 2 ;;
   esac
 done
 [ -n "$REF" ] || [ -n "$SRC" ] || { echo "--hermes-ref 또는 --hermes-src가 필요합니다" >&2; exit 2; }
 
+if [ "$FOLLOW" = 1 ] && { [ -n "$SRC" ] || [ "$STATIC_ONLY" = 1 ] || [ -n "$LOGDIR" ] || [ "$VAULT" = 1 ] || [ "$AGENT_TOOLS" = 1 ] || [ "$BRIDGE" = 1 ] || [ "$LEARNING" = 1 ]; }; then
+  echo "--follow-up requires an isolated run with --hermes-ref" >&2
+  exit 2
+fi
+PLUGIN="$ROOT/plugin"
+if [ -n "$PLUGIN_SRC" ]; then
+  [ "$FOLLOW" = 1 ] || { echo "--plugin-src는 --follow-up과만 함께 쓸 수 있습니다" >&2; exit 2; }
+  [ -f "$PLUGIN_SRC/plugin/hejo_app/hermes_surface.json" ] || { echo "--plugin-src에는 plugin/hejo_app이 든 HEJO 저장소 폴더를 줍니다" >&2; exit 2; }
+  PLUGIN="$(cd "$PLUGIN_SRC/plugin" && pwd)"
+  SURFACE="$PLUGIN/hejo_app/hermes_surface.json"
+fi
 if [ "$LEARNING" = 1 ] && { [ -n "$SRC" ] || [ "$STATIC_ONLY" = 1 ] || [ -n "$LOGDIR" ] || [ "$VAULT" = 1 ] || [ "$AGENT_TOOLS" = 1 ] || [ "$BRIDGE" = 1 ]; }; then
   echo "--learning requires an isolated run with --hermes-ref" >&2
   exit 2
@@ -173,6 +187,7 @@ free_port() { python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0)
 MODEL_ARGS=(--port-file "$T/model.port" --log "$T/model.log")
 if [ "$AGENT_TOOLS" = 1 ]; then MODEL_ARGS+=(--agent-tools); fi
 if [ "$LEARNING" = 1 ]; then MODEL_ARGS+=(--learning); fi
+if [ "$FOLLOW" = 1 ]; then mkdir -p "$T/signals"; MODEL_ARGS+=(--follow-up "$T/signals"); fi
 nohup python3 -I "$ROOT/scripts/hermes/fake_model_server.py" "${MODEL_ARGS[@]}" >/dev/null 2>&1 &
 PIDS+=($!)
 for _ in $(seq 1 50); do [ -s "$T/model.port" ] && break; sleep 0.1; done
@@ -251,7 +266,7 @@ if [ "$LEARNING" = 1 ]; then
   rsync -a --exclude __pycache__ "$ROOT/scripts/hermes/probe_plugins/"{hejo_learning_probe,hejo_probe_memory} "$HH/plugins/" ||
     { note "FAIL 학습 관측 플러그인 복사"; finish 1; }
 fi
-rsync -a --exclude .venv --exclude tests --exclude __pycache__ --exclude uv.lock "$ROOT/plugin/" "$HH/plugins/hejo_app/"
+rsync -a --exclude .venv --exclude tests --exclude __pycache__ --exclude uv.lock "$PLUGIN/" "$HH/plugins/hejo_app/"
 ENVV=(env -i PATH=/usr/bin:/bin HOME="$H" HERMES_HOME="$HH" HERMES_GATEWAY_LOCK_DIR="$T/locks" TMPDIR="$T/tmp"
       HERMES_DISABLE_LAZY_INSTALLS=1 HERMES_DASHBOARD_BASIC_AUTH_PASSWORD="$PW"
       HERMES_DASHBOARD_BASIC_AUTH_SECRET="compat-signing-$(python3 -c 'import secrets;print(secrets.token_hex(8))')"
@@ -285,7 +300,7 @@ if [ "$BRIDGE" = 1 ]; then
   finish "$BRIDGE_RC"
 fi
 
-if [ "$LEARNING" = 0 ]; then
+if [ "$LEARNING" = 0 ] && [ "$FOLLOW" = 0 ]; then
   # 1) 옛 경로 세션(공유 게이트웨이가 뜨기 전, 옛 HEJO가 쓰던 tui_gateway 처리기로)
   LEGACY="$(cd "$H/work" && "${ENVV[@]}" "$VPY" "$ROOT/scripts/hermes/compat_continuity.py" legacy-create "$H/work" 2>"$T/legacy.err" | tail -1)" || LEGACY=""
   LEGACY_ID="$(printf '%s' "$LEGACY" | python3 -c 'import json,sys
@@ -330,6 +345,12 @@ if [ "$LEARNING" = 1 ]; then
     --src "$SRC" --hermes-bin "$HERMES_BIN" --base "http://127.0.0.1:$GP" --password-file "$T/pw" \
     --home "$HH" --work "$H/work" --model-log "$T/model.log" --plugin-root "$ROOT/plugin" || CHECK_RC=1
   grep -E '^(PASS|OBSERVED) learning ' "$T/items" || true
+elif [ "$FOLLOW" = 1 ]; then
+  # HEJO 플러그인은 위에서 복사한 사본을 별도 웹 프로세스로 띄운다(실제 배치와 같다). 관측(OBSERVED)은 이름·상태·고정 표식만 남긴다.
+  run_check "follow-up" "${ENVV[@]}" "$VPY" -B "$ROOT/scripts/hermes/compat_follow_up.py" --src "$SRC" \
+    --home "$HH" --work "$H/work" --signals "$T/signals" --model-log "$T/model.log" || CHECK_RC=1
+  grep -E '^PASS ' "$T/items" || true
+  grep -E '^OBSERVED follow-up ' "$T/items" | tee -a "$OUT" || true
 else
   # 3) 세션 연속성: 옛 경로 세션을 새 경로가 이어 쓴다(AC-05)
   if [ -n "$LEGACY_ID" ]; then
