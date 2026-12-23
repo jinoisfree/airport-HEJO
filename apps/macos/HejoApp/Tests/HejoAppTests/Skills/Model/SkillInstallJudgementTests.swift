@@ -549,8 +549,8 @@ struct SkillInstallJudgementTests {
         }
         let rig = M1Rig(hub)
         await rig.start()
-        await rig.send(.selectSource("all"))
         await rig.send(.setBrowseQuery("notes"))
+        await rig.send(.searchHermes)
         let items = rig.state.browse.groups.flatMap(\.items)
         #expect(items.count == 3)
         #expect(items[0].mark == .installed)

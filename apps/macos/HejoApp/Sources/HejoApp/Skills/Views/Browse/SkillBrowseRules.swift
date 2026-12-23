@@ -6,10 +6,8 @@ enum SkillBrowseContent: Equatable {
     case loading
     case failed(String)
     case searching
-    /// 다른 출처인데 검색어가 비었다.
-    case needsQuery
-    /// 맞는 스킬이 없다. 공식 장터면 `모든 출처에서 찾기`를 권한다.
-    case empty(query: String, offersAllSources: Bool)
+    /// 맞는 스킬이 없다.
+    case empty(query: String)
     case list
 }
 
@@ -22,8 +20,6 @@ enum SkillRowTrailing: Equatable {
 
 enum SkillBrowseRules {
     static let navWidth: CGFloat = 192
-    static let officialSource = "official"
-    static let allSources = "all"
 
     static func content(_ state: SkillBrowseState) -> SkillBrowseContent {
         switch state.phase {
@@ -33,9 +29,7 @@ enum SkillBrowseRules {
         }
         if !items(state).isEmpty { return .list }
         if state.searching { return .searching }
-        let query = state.query.trimmingCharacters(in: .whitespacesAndNewlines)
-        if state.source != officialSource, query.isEmpty { return .needsQuery }
-        return .empty(query: query, offersAllSources: state.source == officialSource)
+        return .empty(query: state.query.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     /// 빈 묶음은 제목도 그리지 않는다.
@@ -71,25 +65,6 @@ enum SkillBrowseRules {
     }
 
     static func installLabel(_ item: SkillItem) -> String { "\(item.title) 설치" }
-
-    static func sourceLabel(_ state: SkillBrowseState) -> String {
-        if let option = state.sources.first(where: { $0.id == state.source }) { return option.label }
-        switch state.source {
-        case officialSource: return "공식 장터"
-        case allSources: return "모든 출처"
-        default: return state.source
-        }
-    }
-
-    /// `모든 출처에서 찾기`를 누를 수 없는 이유. 누를 수 있으면 `nil`.
-    static func allSourcesBlockedReason(_ state: SkillBrowseState) -> String? {
-        state.sources.first { $0.id == allSources }?.blockedReason
-    }
-
-    static func sourceOptionLabel(_ option: SkillSourceOption) -> String {
-        guard let reason = option.blockedReason else { return option.label }
-        return "\(option.label), 지금은 고를 수 없어요. \(reason)"
-    }
 
     /// 화살표 키로 옮길 다음 줄. 고른 줄이 없으면 첫 줄(위로 가면 마지막 줄)이다.
     static func neighbor(of selectedID: String?, step: Int, in state: SkillBrowseState) -> String? {

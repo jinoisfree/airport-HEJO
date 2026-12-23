@@ -191,6 +191,15 @@ public struct SkillHubClient: SkillHubService {
         return try plugin.core.decode(SkillExplainReply.self, from: response)
     }
 
+    // C1 갈래가 채운다.
+    public func catalog(groups: [[String]], source: String?, cursor: String?, limit: Int) async throws -> SkillCatalogPage {
+        throw SkillHubError.catalogUnavailable
+    }
+
+    public func terms(query: String, generate: Bool) async throws -> SkillTerms {
+        throw SkillHubError.catalogUnavailable
+    }
+
     public func agents() async throws -> [AgentSummary] { try await plugin.agents() }
 
     public func agentConfig(profile: String) async throws -> AgentConfig { try await plugin.agentConfig(profile: profile) }

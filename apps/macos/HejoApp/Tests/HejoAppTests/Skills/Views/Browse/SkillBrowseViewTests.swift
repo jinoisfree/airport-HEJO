@@ -52,14 +52,12 @@ private struct BrowseStage: View {
 @MainActor
 private enum BrowseFixture {
     static let categories = [
-        SkillFacet(id: "", label: "전체", count: 142),
         SkillFacet(id: "productivity", label: "생산성", count: 3),
         SkillFacet(id: "research", label: "조사", count: 2),
     ]
     static let sources = [
-        SkillSourceOption(id: "official", label: "공식 장터"),
-        SkillSourceOption(id: "all", label: "모든 출처"),
-        SkillSourceOption(id: "github", label: "GitHub", blockedReason: "GitHub 요청 한도를 넘었어요. 잠시 뒤에 다시 해 보세요."),
+        SkillFacet(id: "clawhub", label: "ClawHub", count: 88_976),
+        SkillFacet(id: "github", label: "GitHub", count: 1_260),
     ]
 
     static func item(_ name: String, title: String? = nil, summary: String = "설명이에요", mark: SkillInstallMark = .none,
@@ -87,7 +85,7 @@ private enum BrowseFixture {
     ]
 
     static func ready(groups: [SkillGroup] = sample) -> SkillBrowseState {
-        SkillBrowseState(phase: .ready, categories: categories, sources: sources, groups: groups)
+        SkillBrowseState(phase: .ready, totalCount: 109_313, officialCount: 142, categories: categories, sources: sources, groups: groups)
     }
 
     /// 공식 장터 크기(142줄)를 넘는 목록.
@@ -159,24 +157,15 @@ struct SkillBrowseRulesTests {
         state.searching = true
         #expect(SkillBrowseRules.content(state) == .list)
 
-        // 공식 장터에서 결과가 없으면 `모든 출처에서 찾기`를 권한다(4절 `검색(공식)`).
         state = BrowseFixture.ready(groups: [])
         state.query = " 엑셀 "
-        #expect(SkillBrowseRules.content(state) == .empty(query: "엑셀", offersAllSources: true))
+        #expect(SkillBrowseRules.content(state) == .empty(query: "엑셀"))
         // 빈 묶음만 있어도 결과 없음이다.
         state.groups = [SkillGroup(id: "g", title: "생산성", items: [])]
-        #expect(SkillBrowseRules.content(state) == .empty(query: "엑셀", offersAllSources: true))
+        #expect(SkillBrowseRules.content(state) == .empty(query: "엑셀"))
         #expect(SkillBrowseRules.groups(state).isEmpty)
-
-        state.source = "all"
-        #expect(SkillBrowseRules.content(state) == .empty(query: "엑셀", offersAllSources: false))
         state.searching = true
         #expect(SkillBrowseRules.content(state) == .searching)
-        state.searching = false
-        state.query = "  "
-        #expect(SkillBrowseRules.content(state) == .needsQuery)
-        state.source = "official"
-        #expect(SkillBrowseRules.content(state) == .empty(query: "", offersAllSources: true))
     }
 
     @Test("설치 표시마다 설치 버튼 또는 상태 글이 정해지고 VoiceOver 이름에 들어간다")
@@ -295,35 +284,22 @@ struct SkillBrowseViewTests {
         #expect(texts.contains { $0.contains("GitHub") })
     }
 
-    @Test("분류와 출처를 누르면 맞는 일이 한 번 가고 고를 수 없는 출처는 이유와 함께 잠긴다")
-    func categoryAndSource() async throws {
+    @Test("왼쪽에서 전체·분류·출처를 누르면 맞는 일이 한 번 간다")
+    func sections() async throws {
         let box = BrowseBox(BrowseFixture.ready())
         let window = BrowseFixture.show(box)
         defer { RowInteraction.close(window) }
 
         let all = try await BrowseFixture.node(window, "skill.category.all")
-        #expect(all.label == "전체, 142개")
+        #expect(all.label == "전체, 109,313개")
         #expect(all.frame.width <= SkillBrowseRules.navWidth)
-        try await BrowseFixture.press(window, "skill.category.research", box: box, expect: [.selectCategory("research")])
-        // 이미 고른 분류는 다시 보내지 않는다.
+        try await BrowseFixture.press(window, "skill.category.research", box: box, expect: [.selectSection(.category("research"))])
+        try await BrowseFixture.press(window, "skill.source.github", box: box, expect: [.selectSection(.source("github"))])
+        // 이미 고른 칸은 다시 보내지 않는다.
         try await BrowseFixture.press(window, "skill.category.all", box: box, expect: [])
-
-        let source = try await BrowseFixture.node(window, "skill.browse.source")
-        #expect(source.label == "출처: 공식 장터")
-        #expect(RowInteraction.find(window, identifier: "skill.source.all").isEmpty)
-        try await BrowseFixture.press(window, "skill.browse.source", box: box, expect: [])
-
-        let blocked = try await BrowseFixture.node(window, "skill.source.github")
-        #expect(!BrowseFixture.isEnabled(blocked))
-        #expect(blocked.label?.contains("GitHub 요청 한도를 넘었어요") == true)
-        #expect(BrowseFixture.texts(window).contains { $0.contains("GitHub 요청 한도를 넘었어요") })
-        try await BrowseFixture.press(window, "skill.source.github", box: box, expect: [])
-
-        try await BrowseFixture.press(window, "skill.source.all", box: box, expect: [.selectSource("all")])
-        #expect(await waitUntil(timeout: .seconds(5)) { RowInteraction.find(window, identifier: "skill.source.all").isEmpty })
     }
 
-    @Test("불러오는 중·실패·검색 중·결과 없음·검색어 없음·안내가 그려지고 버튼이 맞는 일을 보낸다")
+    @Test("불러오는 중·실패·검색 중·결과 없음·안내가 그려지고 버튼이 맞는 일을 보낸다")
     func statesAndTheirButtons() async throws {
         let box = BrowseBox(SkillBrowseState(phase: .loading))
         let window = BrowseFixture.show(box)
@@ -345,25 +321,25 @@ struct SkillBrowseViewTests {
         empty.query = "엑셀"
         box.state = empty
         #expect(await shows("‘엑셀’에 맞는 스킬이 없어요"))
-        try await BrowseFixture.press(window, "skill.browse.allSources", box: box, expect: [.selectSource("all")])
+        empty.offersEverywhere = true
+        box.state = empty
+        try await BrowseFixture.press(window, "skill.browse.everywhere", box: box, expect: [.selectSection(.all)])
+        empty.offersEverywhere = false
+        empty.offersHermes = true
+        box.state = empty
+        try await BrowseFixture.press(window, "skill.browse.hermes", box: box, expect: [.searchHermes])
 
-        empty.source = "all"
         empty.searching = true
         empty.notice = "skills.sh가 늦어 빼고 찾았어요"
         box.state = empty
         #expect(await shows("찾는 중이에요"))
         #expect(await shows("skills.sh가 늦어 빼고 찾았어요"))
-        #expect(RowInteraction.find(window, identifier: "skill.browse.allSources").isEmpty)
+        #expect(RowInteraction.find(window, identifier: "skill.browse.hermes").isEmpty)
 
         empty.searching = false
-        box.state = empty
-        #expect(await shows("‘엑셀’에 맞는 스킬이 없어요"))
-        #expect(RowInteraction.find(window, identifier: "skill.browse.allSources").isEmpty)
-
-        empty.query = ""
         empty.notice = nil
         box.state = empty
-        #expect(await shows("검색어를 넣어 찾아보세요"))
+        #expect(await shows("‘엑셀’에 맞는 스킬이 없어요"))
         #expect(RowInteraction.find(window, identifier: "skill.browse.notice").isEmpty)
     }
 

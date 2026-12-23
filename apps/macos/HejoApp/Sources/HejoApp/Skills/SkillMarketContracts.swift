@@ -59,10 +59,14 @@ struct SkillItem: Identifiable, Equatable {
     var summary: String
     /// 쉬운 설명이 없는 영어 원문이라 Mac 번역으로 보일 수 있다(한국어일 때).
     var needsTranslation = false
+    /// 이름도 Mac 번역으로 보일 수 있다. 번역할 글은 `SkillNameTranslation.source(name)`이다.
+    var translatesName = false
     var origin: SkillOrigin
     var trust: SkillTrust
     /// 공식 장터가 아닐 때 이름 옆에 보일 출처.
     var sourceLabel: String?
+    /// 원본 저장소(`소유자/저장소`). 설명이 없는 줄에서 이름이 같은 것을 가릴 때 보인다.
+    var repo: String?
     var mark: SkillInstallMark
     /// 직원의 스킬일 때만.
     var enabled: Bool?
@@ -79,6 +83,8 @@ struct SkillGroup: Identifiable, Equatable {
     let id: String
     let title: String
     var items: [SkillItem]
+    /// 제목 옆에 보일 전체 수. 아직 다 불러오지 않은 묶음만 값이 있고, 없으면 `items.count`다.
+    var count: Int?
 }
 
 /// 왼쪽 칸의 한 줄(분류 또는 거르기).
@@ -90,25 +96,73 @@ struct SkillFacet: Identifiable, Equatable {
 
 // MARK: 둘러보기 (V1)
 
-struct SkillSourceOption: Identifiable, Equatable {
-    let id: String
-    let label: String
-    /// 고를 수 없으면 그 이유(GitHub 제한 등). 고를 수 있으면 `nil`.
-    var blockedReason: String?
+/// 왼쪽에서 고른 칸. 언제나 하나만 고른다.
+enum SkillSection: Hashable {
+    case all
+    /// 공식 장터의 분류 하나.
+    case category(String)
+    /// 공식 밖의 출처 하나.
+    case source(String)
+}
+
+/// 검색어의 한 낱말과 그것을 푼 영어 낱말.
+struct SkillWordMeaning: Equatable {
+    let word: String
+    let english: [String]
+}
+
+/// 검색어 풀이 줄(핸드오프 6.1절).
+enum SkillSearchWording: Equatable {
+    /// 줄을 보이지 않는다.
+    case none
+    /// AI를 기다리는 중.
+    case looking
+    /// `유튜브 → youtube, video로 찾았어요`. 영어로 풀린 낱말만 들어 있다.
+    case found([SkillWordMeaning])
+    /// 풀지 못해 한글로만 찾음. `다시 시도`를 보인다.
+    case failed
+    /// 풀이가 왔지만 이미 보고 있는 목록을 저절로 바꾸지 않았다. `더 알맞은 결과 보기`를 보인다.
+    case better
+}
+
+/// 목록 맨 아래.
+enum SkillListTail: Equatable {
+    case none
+    /// 다음 쪽을 읽는 중.
+    case loading
+    /// 끝까지 봤다.
+    case end
+    /// 전체 목록을 처음 받는 중. 공식 스킬은 보인다.
+    case preparing
+    /// 읽지 못함. 이유와 `다시 시도`를 보인다.
+    case failed(String)
+    /// 플러그인이 예전 판이라 전체 목록이 없다. `다시 시도`를 보이지 않는다.
+    case unsupported
 }
 
 struct SkillBrowseState: Equatable {
     var phase: SkillLoadPhase = .idle
-    /// 첫 줄은 `id == ""`(전체). 빈 분류는 들어 있지 않다.
+    /// 공식 + 전체 목록의 수. 전체 목록을 아직 모르면 공식 수만.
+    var totalCount = 0
+    var officialCount = 0
+    /// 공식 장터의 분류. 빈 분류는 들어 있지 않다(`전체` 줄도 없다).
     var categories: [SkillFacet] = []
-    var category = ""
+    /// 공식 밖의 출처와 전체 수(검색과 관계없음).
+    var sources: [SkillFacet] = []
+    var section: SkillSection = .all
     var query = ""
-    /// `official`(공식 장터), `all`(모든 출처), 그 밖의 출처 id.
-    var sources: [SkillSourceOption] = []
-    var source = "official"
     var groups: [SkillGroup] = []
+    /// 첫 쪽을 찾는 중. 앞의 결과는 그대로 보인다.
     var searching = false
-    /// 시간이 넘은 출처, GitHub 제한 같은 안내.
+    var wording: SkillSearchWording = .none
+    var tail: SkillListTail = .none
+    /// 검색 결과가 너무 많다(전체 목록에서 10,000개 이상). 낱말을 더 넣으라고 알린다.
+    var manyResults = false
+    /// 고른 칸에 결과가 없다. `전체에서 찾기`를 보인다(누르면 `selectSection(.all)`).
+    var offersEverywhere = false
+    /// 전체에도 없거나 전체 목록을 쓸 수 없다. `Hermes에서 직접 찾기`를 보인다(누르면 `searchHermes`).
+    var offersHermes = false
+    /// 시간이 넘은 출처, 요청 제한, 너무 긴 검색어 같은 안내.
     var notice: String?
     var selectedID: String?
     var language: SkillLanguage = .korean
@@ -347,9 +401,23 @@ enum SkillMarketAction: Equatable {
     case selectStaff(profile: String)
     case openHire
     // 둘러보기
-    case selectCategory(String)
+    case selectSection(SkillSection)
+    /// 조합 중인 글자까지 든 지금 글.
     case setBrowseQuery(String)
-    case selectSource(String)
+    /// 검색칸의 Enter. 초점은 검색칸에 남는다.
+    case submitQuery
+    /// 이 검색 결과를 사용자가 스크롤했다(풀이가 늦게 와도 목록을 저절로 바꾸지 않는다).
+    case listScrolled
+    /// 끝에서 30줄 앞이 보인다. 여러 번 와도 모델이 한 번만 읽는다.
+    case loadMore
+    /// 목록 꼬리의 `다시 시도`.
+    case retryCatalog
+    /// 풀이 줄의 `다시 시도`.
+    case retryTerms
+    /// `더 알맞은 결과 보기`.
+    case applyBetterResults
+    /// `Hermes에서 직접 찾기`.
+    case searchHermes
     case select(itemID: String)
     /// 목록 줄 또는 상세의 설치·다시 설치.
     case install(itemID: String)

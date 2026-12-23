@@ -1976,6 +1976,21 @@ private func replay(_ example: Example, _ testCase: ExampleCase) async -> [Strin
 
 // MARK: - 시험
 
+/// 구현이 끝나면 재생할 새 예시(C1 갈래가 `pluginCases`로 옮기고 이 묶음을 지운다).
+private let pendingSkillExamples: Set<String> = [
+    "skills-catalog-browse.json",
+    "skills-catalog-search.json",
+    "skills-catalog-preparing.json",
+    "skills-catalog-invalid-cursor.json",
+    "skills-catalog-invalid.json",
+    "skills-terms-words.json",
+    "skills-terms-saved.json",
+    "skills-terms-partial.json",
+    "skills-terms-ai.json",
+    "skills-terms-failed.json",
+    "skills-terms-invalid.json",
+]
+
 @Suite("공용 예시 재생(계약 4·5·6·12절)", .serialized)
 struct ContractExampleTests {
     private let vaultCases = ["vault-ok.json", "vault-invalid.json", "vault-update-conflict.json",
@@ -2084,16 +2099,17 @@ struct ContractExampleTests {
         #expect(checked == 30)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 408 + 이벤트 15 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 419 + 이벤트 15 + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
-        let covered = Set(pluginCases.keys).union(vaultCases).union(events).union(["events.sse"])
-        #expect(onDisk.count == 424)
+        let covered = Set(pluginCases.keys).union(vaultCases).union(pendingSkillExamples).union(events).union(["events.sse"])
+        #expect(onDisk.count == 435)
+        #expect(pendingSkillExamples.isDisjoint(with: pluginCases.keys))
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 15)
         #expect(pluginCases.count == 400)
         #expect(vaultCases.count == 8)
-        #expect(pluginCases.count + vaultCases.count + events.count + 1 == onDisk.count)
+        #expect(pluginCases.count + vaultCases.count + pendingSkillExamples.count + events.count + 1 == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")
         #expect(covered.subtracting(onDisk).isEmpty, "표에만 있고 파일이 없는 예시: \(covered.subtracting(onDisk).sorted())")
     }
@@ -2124,10 +2140,10 @@ struct ContractExampleTests {
             guard cells.count >= 2, cells[0].hasPrefix("`/") else { continue }
             rows.append((cells[1], String(cells[0].dropFirst().dropLast())))
         }
-        #expect(rows.count == 113, "경로 표 행 수")
+        #expect(rows.count == 115, "경로 표 행 수")
 
         var examples: [(method: String, path: String)] = []
-        for name in Array(pluginCases.keys) + vaultCases {
+        for name in Array(pluginCases.keys) + vaultCases + pendingSkillExamples {
             let example = try ExampleFiles.load("plugin", name)
             examples.append((example.method, String(example.path.dropFirst(ContractConstants.pluginMountPath.count))))
         }

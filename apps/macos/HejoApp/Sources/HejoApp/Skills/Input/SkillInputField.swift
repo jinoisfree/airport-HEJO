@@ -34,6 +34,8 @@ struct SkillInputField: View {
     /// 한 줄·비밀 칸의 Enter(한글 조합 중에는 부르지 않는다).
     var onSubmit: () -> Void = {}
     var onCancel: () -> Void = {}
+    /// 글이 바뀔 때마다 조합 중인 글자까지 든 지금 글을 알린다(조합이 없을 때도 부른다). `text`는 조합이 끝난 글만 받는다.
+    var onLiveText: ((String) -> Void)?
 
     @Environment(\.palette) private var palette
     @Environment(\.isEnabled) private var isEnabled
@@ -60,7 +62,7 @@ struct SkillInputField: View {
                         .accessibilityHidden(true)
                 }
                 SkillInputTextArea(
-                    kind: kind, text: $text, isMasked: !revealed, isEnabled: isEnabled, placeholder: placeholder, label: label,
+                    kind: kind, text: liveBinding, isMasked: !revealed, isEnabled: isEnabled, placeholder: placeholder, label: label,
                     accessibilityHelp: spokenHelp, announcement: shownError ?? notice ?? "", accessibilityID: accessibilityID,
                     autofocus: autofocus, acceptsFolder: acceptsFolder, pasteboard: pasteboard,
                     font: .systemFont(ofSize: 13 * scale), textColor: NSColor(isEnabled ? palette.composerInk : palette.composerDim),
@@ -106,6 +108,14 @@ struct SkillInputField: View {
         }
         .opacity(isEnabled ? 1 : 0.6)
         .onDisappear { revealed = false }
+    }
+
+    // V2 갈래가 조합 중인 글자까지 알리게 바꾼다.
+    private var liveBinding: Binding<String> {
+        Binding(get: { text }, set: { value in
+            text = value
+            onLiveText?(value)
+        })
     }
 
     private func footnote(_ text: String, color: Color) -> some View {

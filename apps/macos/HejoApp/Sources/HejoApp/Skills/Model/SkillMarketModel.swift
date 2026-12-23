@@ -1,6 +1,7 @@
 // 스킬 장터의 유일한 상태(핸드오프 6절). 연결마다 하나이고 화면을 떠나도 살아 있다.
 // 이 파일: 연결, 직원, 목록 읽기, 쓰던 글 확인, 화면 값 만들기.
-// 설치·제거·업데이트 판정은 `SkillMarketModel+Install.swift`, 상세와 키는 `+Detail.swift`, 설치됨 탭과 창은 `+Library.swift`.
+// 검색 흐름은 `SkillMarketModel+Browse.swift`, 전체 목록 이어 불러오기는 `+Catalog.swift`,
+// 설치·제거·업데이트 판정은 `+Install.swift`, 상세와 키는 `+Detail.swift`, 설치됨 탭과 창은 `+Library.swift`.
 import Foundation
 import HejoCore
 import Observation
@@ -14,7 +15,8 @@ struct SkillMarketRaw {
     var installed: [InstalledSkill] = []
     /// 고른 직원의 장부와 목록을 읽었는가. 읽기 전에는 설치 버튼을 열지 않는다.
     var listsLoaded = false
-    var search: [HubSkill] = []
+    /// `Hermes에서 직접 찾기`의 결과.
+    var hermes: [HubSkill] = []
     var updates: [HubUpdate] = []
     /// 이번 실행에서 받은 AI 설명(식별자별). 저장하지 않는다.
     var notes: [String: SkillExplanation] = [:]
@@ -166,14 +168,18 @@ final class SkillMarketModel {
             attempt(.staff(profile))
         case .openHire: host.openHire()
 
-        case .selectCategory(let id):
-            state.browse.category = id
-            render()
+        case .selectSection(let section): selectSection(section)
         case .setBrowseQuery(let query):
             guard query != state.browse.query else { return }
             state.browse.query = query
             browseQueryChanged()
-        case .selectSource(let id): selectSource(id)
+        case .submitQuery: submitQuery()
+        case .listScrolled: listScrolled()
+        case .loadMore: loadMore()
+        case .retryCatalog: retryCatalog()
+        case .retryTerms: retryTerms()
+        case .applyBetterResults: applyBetterResults()
+        case .searchHermes: searchHermes()
         case .select(let itemID):
             guard itemID != detailContext?.itemID else { return }
             attempt(.item(itemID))
@@ -428,69 +434,6 @@ final class SkillMarketModel {
         if language == .korean { loadExplanation(force: false) }
     }
 
-    // MARK: 검색
-
-    private func selectSource(_ id: String) {
-        guard id != state.browse.source,
-              let option = sourceOptions().first(where: { $0.id == id }), option.blockedReason == nil else { return }
-        state.browse.source = id
-        browseQueryChanged()
-    }
-
-    /// 공식은 화면에서 거른다. 다른 출처는 입력이 멈춘 뒤 0.4초에 묻고, 늦게 온 옛 결과는 버린다.
-    private func browseQueryChanged() {
-        searchEpoch += 1
-        let epoch = searchEpoch
-        raw.search = []
-        state.browse.notice = nil
-        let source = state.browse.source
-        let query = state.browse.query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard source != "official", !query.isEmpty, let service, let profile = state.selectedStaff?.profile else {
-            state.browse.searching = false
-            render()
-            return
-        }
-        state.browse.searching = true
-        render()
-        let scope = self.scope
-        spawn {
-            do { try await self.sleep(.milliseconds(400)) } catch { return }
-            guard epoch == self.searchEpoch, scope == self.scope else { return }
-            do {
-                let found = try await service.search(query: query, source: source, profile: profile)
-                guard epoch == self.searchEpoch, scope == self.scope else { return }
-                self.raw.search = found.results
-                if !found.timedOut.isEmpty {
-                    let names = found.timedOut.map(self.sourceLabel).joined(separator: ", ")
-                    self.state.browse.notice = "시간이 넘어 결과가 빠진 출처가 있어요: \(names)"
-                }
-            } catch {
-                guard epoch == self.searchEpoch, scope == self.scope else { return }
-                self.state.browse.notice = "찾지 못했어요. " + SkillServerText.korean(error)
-            }
-            self.state.browse.searching = false
-            self.render()
-        }
-    }
-
-    func sourceLabel(_ id: String) -> String {
-        switch id {
-        case "official": "공식 장터"
-        case "all": "모든 출처"
-        default: raw.hubSources.first { $0.id == id }?.label ?? id
-        }
-    }
-
-    private func sourceOptions() -> [SkillSourceOption] {
-        var options = [SkillSourceOption(id: "official", label: "공식 장터"), SkillSourceOption(id: "all", label: "모든 출처")]
-        for source in raw.hubSources where source.id != "official" && source.id != "all" && source.searchable {
-            options.append(SkillSourceOption(
-                id: source.id, label: source.label,
-                blockedReason: source.rateLimited ? "요청 제한에 걸려 지금은 고를 수 없어요. 잠시 뒤에 다시 해 주세요" : nil))
-        }
-        return options
-    }
-
     // MARK: 화면 값 만들기
 
     func officialText(_ identifier: String) -> SkillExplanation? {
@@ -517,30 +460,31 @@ final class SkillMarketModel {
         for skill in all { counts[categoryID(skill), default: 0] += 1 }
         let known = SkillCategoryName.labels.map(\.id).filter { counts[$0] != nil }
         let order = known + counts.keys.filter { !known.contains($0) }.sorted()
-        state.browse.categories = [SkillFacet(id: "", label: "전체", count: all.count)]
-            + order.map { SkillFacet(id: $0, label: categoryLabel($0), count: counts[$0] ?? 0) }
-        if !state.browse.category.isEmpty, counts[state.browse.category] == nil { state.browse.category = "" }
-        state.browse.sources = sourceOptions()
-
-        if state.browse.source == "official" {
-            let query = state.browse.query
-            let picked = state.browse.category
-            let shown = all.filter { skill in
-                (picked.isEmpty || categoryID(skill) == picked)
-                    && SkillSearch.matches(query: query, fields: SkillSearch.fields(skill, text: officialText(skill.identifier)))
-            }
-            state.browse.groups = order.compactMap { id in
-                let items = shown.filter { categoryID($0) == id }.map(hubItem)
-                return items.isEmpty ? nil : SkillGroup(id: id, title: categoryLabel(id), items: items)
-            }
-            state.browse.searching = false
-        } else {
-            let source = state.browse.source
-            state.browse.groups = raw.search.isEmpty ? [] : [SkillGroup(id: source, title: sourceLabel(source), items: raw.search.map(hubItem))]
-            if state.browse.notice == nil, raw.hubSources.contains(where: \.rateLimited) {
-                state.browse.notice = "요청 제한에 걸린 출처가 있어 일부 결과가 빠질 수 있어요"
-            }
+        state.browse.categories = order.map { SkillFacet(id: $0, label: categoryLabel($0), count: counts[$0] ?? 0) }
+        state.browse.officialCount = all.count
+        state.browse.totalCount = all.count
+        var picked: String?
+        var showsOfficial = true
+        switch state.browse.section {
+        case .all: break
+        case .category(let id):
+            if counts[id] == nil { state.browse.section = .all } else { picked = id }
+        case .source: showsOfficial = false
         }
+        let query = state.browse.query
+        let shown = !showsOfficial ? [] : all.filter { skill in
+            (picked == nil || categoryID(skill) == picked)
+                && SkillSearch.matches(query: query, fields: SkillSearch.fields(skill, text: officialText(skill.identifier)))
+        }
+        var groups: [SkillGroup] = order.compactMap { id in
+            let items = shown.filter { categoryID($0) == id }.map(hubItem)
+            return items.isEmpty ? nil : SkillGroup(id: id, title: categoryLabel(id), items: items)
+        }
+        if !raw.hermes.isEmpty { groups.append(SkillGroup(id: "hermes", title: "Hermes에서 찾음", items: raw.hermes.map(hubItem))) }
+        state.browse.groups = groups
+        let searched = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        state.browse.offersEverywhere = searched && groups.isEmpty && state.browse.section != .all
+        state.browse.offersHermes = searched && raw.hermes.isEmpty && state.browse.section == .all
     }
 
     private func renderLibrary() {
@@ -621,8 +565,9 @@ final class SkillMarketModel {
             id: SkillItem.hubID(skill.identifier), identifier: skill.identifier, name: skill.name,
             title: korean ? (text?.title ?? skill.name) : skill.name,
             summary: korean ? (text?.does ?? skill.description) : skill.description,
-            needsTranslation: korean && text == nil, origin: .hub, trust: trust(skill.trustLevel),
-            sourceLabel: skill.source == "official" ? nil : sourceLabel(skill.source), mark: mark,
+            needsTranslation: korean && text == nil,
+            translatesName: korean && text == nil && SkillNameTranslation.source(skill.name) != nil, origin: .hub, trust: trust(skill.trustLevel),
+            sourceLabel: skill.source == "official" ? nil : sourceLabel(skill.source), repo: skill.repo, mark: mark,
             enabled: entry?.enabled, locked: entry?.locked ?? false,
             hasUpdate: raw.updates.contains { $0.identifier == skill.identifier },
             toggling: entry.map { raw.toggling.contains($0.name) } ?? false)

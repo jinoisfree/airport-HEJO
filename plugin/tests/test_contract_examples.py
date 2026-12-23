@@ -41,7 +41,7 @@ EXCLUDED_HTTP = {"events-subscribe.json", "app-release-archive-ok.json"}
 # 개발 작업과 짝인 헤드 주제 1개(topics-get-dev)를 더했다.
 # 스킬 장터의 준비물 3개(ok·empty·invalid)와 쉬운 설명 5개(ok·cached·not-public·invalid·failed)를 더했다.
 # 컴퓨터 상태 2개, 헤드 음성대화 8개, 아티팩트 30개, 음성과 아티팩트 맥락을 함께 보낸 거절 1개를 더했다.
-EXPECTED_HTTP_EXAMPLES = 408  # 기존 탭 연결 대기와 표시 전용 예시 포함
+EXPECTED_HTTP_EXAMPLES = 419  # 기존 탭 연결 대기와 표시 전용 예시 포함
 VOICE_ARTIFACT_EXAMPLE = "messages-send-voice-artifact-invalid.json"
 # 스킬 장터 예시의 공개 원문 대역이 준 글과, 예시마다 기대하는 (공개 원문 받기, AI) 호출 수(계약 6절: 저장된 설명·공개가 아닌 식별자·
 # 형식 오류는 둘 다 0번, 준비물 읽기는 언제나 0번).
@@ -51,6 +51,20 @@ SKILL_EXAMPLE_CALLS = {
     "skills-explain-ok.json": (1, 1), "skills-explain-cached.json": (0, 0), "skills-explain-failed.json": (1, 1),
     "skills-explain-not-public.json": (0, 0), "skills-explain-invalid.json": (0, 0),
     "skills-requirements-ok.json": (0, 0), "skills-requirements-empty.json": (0, 0), "skills-requirements-invalid.json": (0, 0),
+}
+# 구현이 합쳐지면 재생할 새 예시(통합 담당이 `SKILL_EXAMPLE_CALLS`로 옮기고 이 묶음을 지운다).
+PENDING_SKILL_EXAMPLES = {
+    "skills-catalog-browse.json",
+    "skills-catalog-search.json",
+    "skills-catalog-preparing.json",
+    "skills-catalog-invalid-cursor.json",
+    "skills-catalog-invalid.json",
+    "skills-terms-words.json",
+    "skills-terms-saved.json",
+    "skills-terms-partial.json",
+    "skills-terms-ai.json",
+    "skills-terms-failed.json",
+    "skills-terms-invalid.json",
 }
 _skill_calls = {"fetch": 0, "ai": 0}
 # 통합 인증 예시가 쓰는 카드(예시 id → 모드). 그 밖의 secure-input 예시는 기존처럼 sin_example_1 글자 카드다.
@@ -121,7 +135,7 @@ def test_registered_routes_equal_contract_route_table():
     """라우터가 실제로 등록한 (메서드, 경로)와 계약 4절 경로 표 및 6절 확장 경로가 양방향으로 같다(1단계 C7이 못 잡는 행 삭제 보완)."""
     table = contract_route_table()
     registered = registered_routes()
-    assert len(table) == 113  # 전용 인증 화면 GET·POST, 스킬 장터 보조 POST 둘, 컴퓨터 1행, 헤드 음성대화 3행, 아티팩트 10행 포함
+    assert len(table) == 115  # 전용 인증 화면 GET·POST, 스킬 장터 보조 POST 넷, 컴퓨터 1행, 헤드 음성대화 3행, 아티팩트 10행 포함
     section = CONTRACT.read_text(encoding="utf-8").split("## 6. 경로별 규칙", 1)[1].split("## 7.", 1)[0]
     extra = {(method, path) for methods, path in re.findall(
         r"^- (GET·PUT|GET|PUT) (/(?:head/usage|head/skills|messages/\{id\}/rating|ratings/summary|ratings/feedback)) ",
@@ -1080,11 +1094,12 @@ async def test_every_http_example_replays_through_the_public_router(tmp_path, mo
 
     monkeypatch.setattr(machines, "_run_cli", _fake_machines_cli)  # 실제 hermes 명령은 부르지 않는다
     monkeypatch.setattr(skill_notes, "fetch_public", _fake_skill_fetch)  # 실제 공개 서버는 부르지 않는다
-    assert set(SKILL_EXAMPLE_CALLS) == {n for n in http_examples() if n.startswith("skills-")}
+    assert not PENDING_SKILL_EXAMPLES & set(SKILL_EXAMPLE_CALLS)
+    assert PENDING_SKILL_EXAMPLES | set(SKILL_EXAMPLE_CALLS) == {n for n in http_examples() if n.startswith("skills-")}
     examples = http_examples()
     assert len(examples) == EXPECTED_HTTP_EXAMPLES, f"plugin/ http 예시 수가 달라졌다: {len(examples)}"
     assert EXCLUDED_HTTP <= set(examples) and len(EXCLUDED_HTTP) == 2
-    targets = {n: ex for n, ex in examples.items() if n not in EXCLUDED_HTTP}
+    targets = {n: ex for n, ex in examples.items() if n not in EXCLUDED_HTTP | PENDING_SKILL_EXAMPLES}
     checked: list[str] = []
     failures: dict[str, list[str]] = {}
     for name, ex in targets.items():
@@ -1093,7 +1108,7 @@ async def test_every_http_example_replays_through_the_public_router(tmp_path, mo
         if problems:
             failures[name] = problems
         rt_mod.reset()
-    assert len(checked) == len(targets) == EXPECTED_HTTP_EXAMPLES - len(EXCLUDED_HTTP), "확인한 예시 수가 시험 대상 수와 다르다"
+    assert len(checked) == len(targets) == EXPECTED_HTTP_EXAMPLES - len(EXCLUDED_HTTP) - len(PENDING_SKILL_EXAMPLES), "확인한 예시 수가 시험 대상 수와 다르다"
     assert set(checked) == set(targets)
     assert not failures, "\n".join(f"{n}: {p}" for n, p in failures.items())
 

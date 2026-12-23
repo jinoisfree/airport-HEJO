@@ -135,25 +135,12 @@ struct SkillTranslatedText: View {
     var lineLimit: Int?
     var showsTag = false
 
-    @Environment(\.skillTranslationCenter) private var injectedCenter
-    @Local private var result: SkillTranslationResult?
-
-    private struct TaskKey: Equatable {
-        let text: String
-        let enabled: Bool
-    }
-
     var body: some View {
-        let center = injectedCenter ?? .shared
-        let shown = SkillLineDisplay.resolve(text: text, enabled: enabled, result: result, cached: enabled ? center.cached(text) : nil)
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(shown.text).lineLimit(lineLimit)
-            if showsTag, shown.translated { SkillAutoTranslatedTag() }
-        }
-        // 목록에서 줄이 화면 밖으로 나가면 이 일이 취소되고, 아직 보내지 않은 요청은 줄에서 빠진다.
-        .task(id: TaskKey(text: text, enabled: enabled)) {
-            guard enabled, let translated = await center.translate(text) else { return }
-            result = SkillTranslationResult(source: text, translated: translated)
+        SkillTranslated(text: text, enabled: enabled) { shown in
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(shown.text).lineLimit(lineLimit)
+                if showsTag, shown.translated { SkillAutoTranslatedTag() }
+            }
         }
     }
 }

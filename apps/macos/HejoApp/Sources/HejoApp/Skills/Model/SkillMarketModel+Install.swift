@@ -66,7 +66,7 @@ extension SkillMarketModel {
         if let hub = detailContext?.hub, detailContext?.itemID == itemID { return hub }
         guard itemID.hasPrefix("hub:") else { return nil }
         let identifier = String(itemID.dropFirst(4))
-        return raw.official.first { $0.identifier == identifier } ?? raw.search.first { $0.identifier == identifier }
+        return raw.official.first { $0.identifier == identifier } ?? raw.hermes.first { $0.identifier == identifier }
             ?? detailContext?.hub.flatMap { $0.identifier == identifier ? $0 : nil }
     }
 

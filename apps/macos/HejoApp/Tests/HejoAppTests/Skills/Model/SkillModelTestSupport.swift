@@ -31,6 +31,9 @@ struct M1Script {
     var explainGenerated = SkillExplainReply()
     var explainSaved = SkillExplainReply()
     var toolsets: [String: [AgentToolset]] = [:]
+    /// 공식을 뺀 전체 목록. 요청의 묶음·출처로 거르지 않는다(M1 갈래가 시험에 맞게 넓힌다).
+    var catalog = SkillCatalogPage()
+    var terms: [String: SkillTerms] = [:]
     /// 요청 이름 → 던질 오류.
     var failures: [String: any Error] = [:]
     /// 요청이 성공할 때 서버에서 일어나는 일(예: 설치하면 장부와 목록에 생김).
@@ -154,6 +157,12 @@ final class M1FakeHub: SkillHubService, @unchecked Sendable {
     }
     func explain(identifier: String, name: String, generate: Bool) async throws -> SkillExplainReply {
         try await enter(generate ? "explain" : "explainSaved", "\(identifier) \(name)") { generate ? $0.explainGenerated : $0.explainSaved }
+    }
+    func catalog(groups: [[String]], source: String?, cursor: String?, limit: Int) async throws -> SkillCatalogPage {
+        try await enter("catalog", "\(groups) \(source ?? "-") \(cursor ?? "-") \(limit)") { $0.catalog }
+    }
+    func terms(query: String, generate: Bool) async throws -> SkillTerms {
+        try await enter(generate ? "termsAI" : "terms", query) { $0.terms[query] ?? SkillTerms(groups: query.split(separator: " ").map { [String($0)] }) }
     }
     func agents() async throws -> [AgentSummary] { try await enter("agents") { $0.agents } }
     func agentConfig(profile: String) async throws -> AgentConfig {
