@@ -102,4 +102,69 @@ import Testing
         tracker.observe(reply(2, topicID: "t1"), projectID: nil)
         #expect(!tracker.hasUnreadReply(projectID: "p1"))
     }
+
+    // MARK: 답한 직원
+
+    private func reply(_ seq: Int, by author: String, topicID: String = "t1") -> Message {
+        var message = reply(seq, topicID: topicID)
+        message.authorProfile = author
+        return message
+    }
+
+    @Test func unreadAuthorsAreForgottenAsTheirRepliesAreRead() {
+        var tracker = ReplyReadTracker()
+        tracker.observe(reply(2, by: "atlas"), projectID: "p1")
+        tracker.observe(reply(4, by: "sora"), projectID: "p1")
+        tracker.observe(reply(1, by: "mina", topicID: "t2"), projectID: "p1")
+        tracker.observe(reply(1, by: "juno", topicID: "t3"), projectID: "p2")
+        #expect(tracker.unreadAuthors(projectID: "p1") == ["atlas", "sora", "mina"])
+        #expect(tracker.unreadAuthors(projectID: "p2") == ["juno"])
+        tracker.markRead(topicID: "t1", through: 2)
+        #expect(tracker.unreadAuthors(projectID: "p1") == ["sora", "mina"])
+        tracker.markRead(topicID: "t1", through: 4)
+        #expect(tracker.unreadAuthors(projectID: "p1") == ["mina"])
+        tracker.remove(topicID: "t2")
+        #expect(tracker.unreadAuthors(projectID: "p1").isEmpty)
+    }
+
+    /// 순번은 시작한 순서라 먼저 시작한 답이 나중에 끝날 수 있다.
+    @Test func anEarlierStartedReplyThatFinishesLateStillCounts() {
+        var tracker = ReplyReadTracker()
+        tracker.observe(reply(5, by: "sora"), projectID: "p1")
+        tracker.observe(reply(4, by: "atlas"), projectID: "p1")
+        #expect(tracker.unreadAuthors(projectID: "p1") == ["atlas", "sora"])
+        #expect(tracker.latestAnswerSeq(topicID: "t1") == 5)
+    }
+
+    @Test func repliesAlreadyReadOrNotRealAnswersHaveNoUnreadAuthor() {
+        var tracker = ReplyReadTracker()
+        tracker.markRead(topicID: "t1", through: 3)
+        tracker.observe(reply(3, by: "atlas"), projectID: "p1")
+        var silent = reply(4, by: "sora")
+        silent.text = "[SILENT]"
+        tracker.observe(silent, projectID: "p1")
+        var stopped = reply(5, by: "mina")
+        stopped.state = .cancelled
+        tracker.observe(stopped, projectID: "p1")
+        #expect(tracker.unreadAuthors(projectID: "p1").isEmpty)
+        #expect(tracker.latestAnswerSeq(topicID: "t1") == 3)
+    }
+
+    @Test func unreadAuthorsFollowTheProjectLearnedLater() {
+        var tracker = ReplyReadTracker()
+        tracker.observe(reply(1, by: "atlas"), projectID: nil)
+        #expect(tracker.unreadAuthors(projectID: "p1").isEmpty)
+        tracker.noteProject(topicID: "t1", projectID: "p1")
+        #expect(tracker.unreadAuthors(projectID: "p1") == ["atlas"])
+    }
+
+    @Test func readingDoesNotChangeTheLatestAnswer() {
+        var tracker = ReplyReadTracker()
+        #expect(tracker.latestAnswerSeq(topicID: "t1") == 0)
+        tracker.observe(reply(6), projectID: "p1")
+        tracker.markRead(topicID: "t1", through: 9)
+        #expect(tracker.latestAnswerSeq(topicID: "t1") == 6)
+        tracker.remove(topicID: "t1")
+        #expect(tracker.latestAnswerSeq(topicID: "t1") == 0)
+    }
 }
