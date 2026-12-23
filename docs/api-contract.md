@@ -61,6 +61,8 @@
 - Hermes 공개 플러그인 API(`hermes_cli/data/plugin_api.json`에 있는 import 이름).
 - 문서화된 CLI·프로토콜: `hermes gateway attach --json`과 공유 게이트웨이의 WebSocket `/api/ws`(`hermes-gateway-v1`).
 
+예외는 하나다. 설정의 컴퓨터 상태 조회(6절 **작업을 맡길 컴퓨터**)는 공식 문서에서 설명을 찾지 못한 `hermes machines list --json`·`hermes machines test --json`(Hermes `v1.0.5`부터 있음)을 선택 표면으로 쓴다. 명령이 없거나 출력이 바뀌면 그 카드만 안내로 바뀌고 다른 기능은 영향이 없다.
+
 플러그인이 기대는 표면 목록의 원본은 `plugin/hejo_app/hermes_surface.json` 하나다(1.7절). HejoCore(C)는 Hermes 표준 API와 `hejo_app`만 부른다. 플러그인(B)은 `HermesRunner`·`HermesAdmin`·`CustomerSessionReader`(2절) 뒤에서 Hermes를 쓴다. 이 절의 JSON은 모두 가상 값이다. 근거 파일 경로는 Hermes 저장소 루트 기준이다.
 
 ### 1.1 사용 범위 표
@@ -76,6 +78,7 @@
 | `GET /api/profiles` | C | 직원(프로필) 목록 | 소스 | `hermes/profiles-list-ok.json`, `hermes/profiles-list-unauthorized-401.json` |
 | `/api/plugins/hejo_app/…` | C | 플러그인 마운트. 켜지 않으면 404 | 소스 | `hermes/plugin-not-enabled-404.json` |
 | `hermes gateway attach --json` (argv는 공개 `hermes_cli.chat_launch.hermes_command`) | B | 프로필별 공유 게이트웨이의 주소·1회용 티켓 받기 | 소스·실행 | 없음(출력 모양은 1.5절) |
+| `hermes machines list --json`·`hermes machines test --json` (선택, `v1.0.5`부터) | B | 등록한 SSH 컴퓨터의 이름·사용 허용·연결 여부 | 소스 | 없음(6절 **작업을 맡길 컴퓨터**) |
 | WebSocket `/api/ws` `hermes-gateway-v1`: `runtime.describe`·`client.capabilities`(선택)·`session.create`·`session.resume`·`session.info`·`session.events.since`·`prompt.submit`·`approval.respond`·`clarify.respond`·`config.set`(`verbose`·`yolo`)·`session.mutate`(`model`·`reasoning`·`workspace`·`compress`)·`session.interrupt`·`session.steer`·`image.attach_bytes`·`file.attach` | B(`HermesRunner`) | 세션 생성·이어 쓰기·턴·스트림·허락·질문·설정·중단·끼워 넣기·작업 폴더·압축·첨부 | 소스·실행 | `hermes/ws-*.json` |
 | `profiles.list`(장부 `authority`)·`profiles.create`(`keep-host-wide`)·`model.options`(`authority`) | B | 직원 목록·고용·모델 목록 | 소스·실행 | `hermes/ws-profiles-list.json`, `hermes/ws-profiles-create.json`, `hermes/ws-profiles-create-error.json`, `hermes/ws-model-options.json` |
 | `profiles.describe`·`profiles.configure`·`projects.for_cwd`·`projects.create` (선택, 장부 `undecided`) | B | 툴셋 켬 상태 읽기·툴셋 켜기/끄기·직원 기본 모델 바꾸기(비싼 모델 확인)·작업 폴더의 Hermes 프로젝트 등록 | 소스·실행 | `hermes/ws-profiles-describe.json`, `hermes/ws-profiles-configure.json`, `hermes/ws-projects-create.json`, `hermes/ws-unknown-method.json` |
@@ -257,7 +260,7 @@
 
 ## 2. HermesRunner 인터페이스 (플러그인 ↔ Hermes)
 
-플러그인의 나머지 코드는 Hermes를 직접 import하지 않고 아래 인터페이스만 쓴다. 실제 구현(어댑터: `adapter.py`·`hermes_gateway.py`·`hermes_admin.py`·`customer_reader.py`)만 Hermes 공개 표면(1장)을 쓰고 Hermes 모듈은 함수 안에서 지연 import한다. 시험은 가짜 `FakeHermes`(두 인터페이스를 모두 구현, `docs/api-examples/hermes/`의 프레임·응답으로 대답)와 `hermes-gateway-v1`을 흉내 내는 가짜 게이트웨이를 쓴다. 실제 Hermes 실행은 업데이트 전 검사기(1.7절)만 한다.
+플러그인의 나머지 코드는 Hermes를 직접 import하지 않고 아래 인터페이스만 쓴다. 실제 구현(어댑터: `adapter.py`·`hermes_gateway.py`·`hermes_admin.py`·`customer_reader.py`·`machines.py`)만 Hermes 공개 표면(1장)을 쓰고 Hermes 모듈은 함수 안에서 지연 import한다. 시험은 가짜 `FakeHermes`(두 인터페이스를 모두 구현, `docs/api-examples/hermes/`의 프레임·응답으로 대답)와 `hermes-gateway-v1`을 흉내 내는 가짜 게이트웨이를 쓴다. 실제 Hermes 실행은 업데이트 전 검사기(1.7절)만 한다.
 
 ```python
 class HermesRunner(Protocol):
@@ -540,6 +543,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `/fs/complete` | GET | 서버 폴더 이름 자동완성(`path` 쿼리, 홈 아래 폴더만) | `plugin/fs-complete-ok.json` | `plugin/fs-complete-invalid.json` |
 | `/settings` | GET | 앱 공통 설정 조회 `{workspace_root, format_guide}`(새 프로젝트 기본 폴더의 부모, 직원 답 서식 안내 켬) | `plugin/workspace-settings-get-ok.json` | `plugin/workspace-settings-get-db-unavailable.json` |
 | `/settings` | PUT | 앱 공통 설정 부분 저장 `{workspace_root?, format_guide?}`(하나 이상) → 둘 다 든 같은 모양(홈 아래 폴더, 없으면 만듦) | `plugin/workspace-settings-put-ok.json`, `plugin/workspace-settings-put-format-guide.json` | `plugin/workspace-settings-put-invalid.json`, `plugin/workspace-settings-put-format-guide-invalid.json` |
+| `/machines` | GET | Hermes에 등록한 SSH 컴퓨터의 상태(읽기 전용) `{supported, items: [{name, allowed, reachable}]}` | `plugin/machines-ok.json` | `plugin/machines-db-unavailable.json` |
 | `/hire/templates` | GET | 고용 템플릿 목록(도구 연결 여부 포함) | `plugin/hire-templates-ok.json` | `plugin/hire-templates-hermes-unavailable.json` |
 | `/hire` | POST | 역할 템플릿으로 Hermes 프로필 생성(복제 원본은 고용 템플릿 프로필, 미지정이면 `default`) + 도구·스킬 지급 + (선택) 프로젝트 배치 | `plugin/hire-ok.json` | `plugin/hire-profile-exists.json`, `plugin/hire-template-not-found.json`, `plugin/hire-invalid-name.json`, `plugin/hire-template-missing.json` |
 | `/hire-template` | GET | 고용 템플릿(새 직원의 복제 원본 프로필) 조회 `{profile}`(V7.5) | `plugin/hire-template-get-ok.json` | `plugin/hire-template-get-db-unavailable.json` |
@@ -930,6 +934,16 @@ image(job_id, image_id, 선택 tab)는 읽기 전용이며 revision을 바꾸지
 **직원 툴셋·스킬 켜기(7단계)** `PUT /agents/{profile}/toolsets/{name}` `{enabled: bool}` → `200 {name, enabled, configured, description}`(`description`은 **직원 정보**의 규칙), `PUT /agents/{profile}/skills/{name}` `{enabled: bool}` → `200 {name, enabled}`. 응답은 바꾼 뒤 다시 읽은 값이다. 그 프로필의 Hermes 목록(`HermesAdmin.list_toolsets`·`list_skills`)에 없는 `name`은 `400 invalid_value`(`details.field`: `name`)다(새 코드를 늘리지 않는다). `enabled`가 불리언이 아니거나 모르는 필드는 `400 invalid_request`. 없는 프로필은 `404 profile_not_found`, Hermes 연결 실패는 `503 hermes_unavailable`. `configured: false`인 툴셋도 켤 수 있고(고용과 달리 막지 않는다) 응답의 `configured`가 그 사실을 알려 준다. `profile`이 지금 헤드이고 `name`이 `hejo_head`이며 `enabled`가 `false`면 `409 head_tool_required`(`details: {profile}`)로 거절하고 상태는 그대로다. 끄려면 헤드 지정을 해제한다(해제하면 `PUT /head`가 끈다, 아래 **헤드 에이전트**). 이 판정과 쓰기는 헤드 지정(`PUT /head`)과 같은 순서로 직렬화한다(지정이 진행 중이면 끝난 뒤 판정한다). 헤드가 아닌 프로필의 `hejo_head` 켜기·끄기, 헤드의 `hejo_head` 켜기, 다른 툴셋은 위 규칙 그대로다.
 
 **앱 공통 설정(7단계, 10단계 추가 7에서 `format_guide` 추가)** `GET /settings` → `200 {workspace_root, format_guide}`(5절 `WorkspaceSettings`). `PUT /settings` `{workspace_root?: str, format_guide?: bool}` → `200 {workspace_root, format_guide}`(같은 모양, 저장된 값). **부분 저장이다**: 보낸 필드만 바꾸고 안 보낸 필드는 그대로 두며, 둘 다 없는 본문(`{}`·본문 없음)은 `400 invalid_request`다. 둘 다 보내면 검증을 모두 통과해야 둘 다 저장한다(하나라도 실패하면 아무것도 저장·생성하지 않는다). **`format_guide`**는 불리언이어야 하고, 아니면(`"no"`·`0`·`null` 포함) `400 invalid_value`(`details.field`: `format_guide`)다. 저장은 플러그인 DB `meta`의 `format_guide`(값 `"1"`·`"0"`, 키가 없으면 `true`, 10절)이고 **다음 전달부터** 반영된다(이미 안내를 붙인 세션을 되돌리지 않는다, 9.4절). `workspace_root`는 `~`를 펼치고 실제 경로(realpath)로 바꾼 값이 **홈 폴더 아래**여야 한다(홈은 6절 작업 폴더와 같은 뜻: 플러그인 프로세스의 `~`). 없는 폴더는 **만든다**(상위 폴더까지). 이미 있는데 폴더가 아니면 `400 invalid_workspace`(`details.reason`: `not_a_directory`), 홈 밖이면 `outside_home`, 만들 수 없으면 `not_found`. `workspace_root`가 문자열이 아니거나 비었거나 모르는 필드가 있으면 `400 invalid_request`. 저장은 플러그인 DB `meta`의 `workspace_root`(10절)이고 새 프로젝트 기본 폴더 계산(6절)에 바로 반영된다. 검증이 실패하면 아무것도 저장·생성하지 않는다.
+
+**작업을 맡길 컴퓨터** `GET /machines` → `200 {supported: bool, items: [{name: str, allowed: bool, reachable: bool | null}]}`. Hermes에 등록한 SSH 컴퓨터의 상태를 읽기만 한다.
+
+- `items`는 `hermes machines list --json`의 `kind`가 `ssh`인 것만, 그 순서대로다. `name`은 `label`, `allowed`는 `agent_exec`이다.
+- `reachable`은 `hermes machines test --json`에서 `id`가 같은 결과의 `ok`다. 결과를 제때 받지 못했거나 그 `id`가 결과에 없으면 `null`이다. `test`는 하나라도 실패하면 종료 코드가 1이지만 출력은 그대로 쓴다. `label`은 겹칠 수 있어 맞추는 데 쓰지 않고 `id`는 응답에 넣지 않는다.
+- `supported: false`, `items: []`: 명령이 없거나, `list`가 시간을 넘겼거나, 출력이 JSON이 아니거나 `machines` 배열이 없다. 오류 응답이 아니다.
+- 전체 시간은 12초 안이다. `list`를 먼저 실행하고 SSH 항목이 있을 때만 남은 시간으로 `test`를 실행한다. 시간을 넘기면 실행한 명령과 그 자식 프로세스를 끝낸다.
+- 동시에 여러 번 부르면 명령은 한 번만 실행하고 결과를 나눈다. 끝난 결과는 보관하지 않는다.
+- 사용자 이름·주소·키 경로·호스트명·오류 본문은 응답과 로그에 넣지 않는다. `name`은 로그에 남기지 않는다. 등록부는 Hermes 소유이며 HEJO는 파일을 직접 읽거나 고치지 않는다.
+- 플러그인 DB를 열 수 없으면 `503 db_unavailable`이다. 인증은 다른 경로와 같다(3절).
 
 **전달 다시 시도** `POST /deliveries/{delivery_id}/retry`(본문 없음 또는 `{}`) → `201 {message: Message, deliveries: [Delivery], recipient_rule: "retry"}`. `message`는 원래 사용자 메시지이고 `deliveries`는 새로 만든 전달 한 건(`queued`)이다. `failed`인 전달만 다시 시도할 수 있다(`error.code: "interrupted"` 포함). 같은 사용자 메시지·같은 수신 직원으로 새 전달 행을 만들고 `queue` 규칙을 따른다(앞 전달이 진행 중이면 기다린다). 원래 전송의 첨부도 같이 붙는다. 이전 실패 전달과 그 답 메시지는 그대로 둔다. 새 사용자 메시지와 사용자 메시지의 `message.created`는 만들지 않는다(직원 답 `message.created`는 전달이 시작될 때 평소처럼 나간다). 없는 전달은 `404 delivery_not_found`, `failed`가 아니면 `409 delivery_not_retryable`, 보관된 주제는 `409 topic_archived`.
 - **보고 전달의 다시 시도(V7.7).** 보고 전달(10절 `deliveries.head_relay`가 있는 전달)은 그 전달이 위임의 **지금 보고 전달**이고, 위임이 `reporting`이며, 그 전달이 `failed`일 때만 받는다. 받으면 새 전달도 보고 전달이고 그 턴의 글은 원래 사용자 글이 아니라 같은 보고 글이다. 그 밖(새 보고 전달로 이미 바뀐 옛 실패 전달, `reported`·`skipped`인 위임, 같은 전달을 동시에 두 번 다시 시도한 것 가운데 늦은 쪽, 건너뛰기 조건에 해당하는 위임(이때 위임을 `skipped`로 닫는다))은 `409 delivery_not_retryable`이고 전달이 생기지 않는다. 새 전달 삽입과 위임의 보고 전달 교체는 한 트랜잭션이다.
@@ -1835,6 +1849,8 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 | `plugin/lead-clear-project-not-found.json` | http | false | 없는 프로젝트(404) |
 | `plugin/lead-set-not-a-member.json` | http | false | 멤버가 아닌 직원(422) |
 | `plugin/lead-set-ok.json` | http | false | 담당 지정 |
+| `plugin/machines-db-unavailable.json` | http | false | 컴퓨터 상태 조회 중 DB를 열 수 없음(503) |
+| `plugin/machines-ok.json` | http | false | SSH 컴퓨터 2대: 연결됨·사용 허용, 결과를 받지 못함(null)·사용 안 함 |
 | `plugin/members-add-ok.json` | http | false | 직원 2명 배치(멱등) |
 | `plugin/members-add-profile-not-found.json` | http | false | Hermes에 없는 프로필(404) |
 | `plugin/members-remove-busy.json` | http | false | 그 직원의 일이 진행 중(409) |

@@ -1,0 +1,26 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/machines",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1"
+    }
+  },
+  "status": 200,
+  "response": {
+    "supported": true,
+    "items": [
+      {
+        "name": "macbook",
+        "allowed": true,
+        "reachable": true
+      },
+      {
+        "name": "workstation",
+        "allowed": false,
+        "reachable": null
+      }
+    ]
+  }
+}
