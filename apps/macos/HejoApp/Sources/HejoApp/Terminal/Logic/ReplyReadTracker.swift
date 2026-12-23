@@ -34,6 +34,12 @@ struct ReplyReadTracker: Equatable {
         projectOf.contains { $0.value == projectID && hasUnreadReply($0.key) }
     }
 
+    /// 그 주제에서 끝난 답의 마지막 순번. 이 세션에 받은 답이 없으면 0이다(읽음과 무관하다).
+    func latestAnswerSeq(topicID: String) -> Int { latestReply[topicID] ?? 0 }
+
+    /// 그 프로젝트에서 안 읽은 답을 쓴 직원.
+    func unreadAuthors(projectID: String) -> Set<String> { [] }
+
     mutating func remove(topicID: String) {
         latestReply[topicID] = nil
         readThrough[topicID] = nil

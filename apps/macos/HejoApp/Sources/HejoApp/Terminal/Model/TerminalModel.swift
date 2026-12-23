@@ -620,6 +620,16 @@ final class TerminalModel {
         replyReads.hasUnreadReply(projectID: projectID) || instagram.hasUnread(projectID: projectID)
     }
 
+    /// 그 프로젝트에서 안 읽은 답을 쓴 직원(프로필 이름).
+    func unreadAuthors(projectID: String) -> Set<String> {
+        replyReads.unreadAuthors(projectID: projectID)
+    }
+
+    /// 그 주제에서 끝난 답의 마지막 순번(이 세션에 받은 답이 없으면 0).
+    func latestAnswerSeq(topicID: String) -> Int {
+        replyReads.latestAnswerSeq(topicID: topicID)
+    }
+
     func replyDisplayed(_ message: Message) {
         guard message.topicID == selectedTopicID, overlay == nil,
               message.authorKind == .agent, message.state == .completed,
