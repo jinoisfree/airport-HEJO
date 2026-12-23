@@ -3,7 +3,7 @@ import SwiftUI
 import Testing
 @testable import HejoApp
 
-@MainActor
+@Suite(.serialized, .oneWindow) @MainActor
 struct BrowserControlWindowTests {
     @Test func decodedPreviewRequiresTheAdvertisedPixelSize() throws {
         let png = try #require(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="))

@@ -7,7 +7,7 @@ import Testing
 @testable import HejoApp
 
 @MainActor
-@Suite(.serialized) struct HeadMemoryTabTests {
+@Suite(.serialized, .oneWindow) struct HeadMemoryTabTests {
     @Test func tabSitsUnderControlRoom() throws {
         let work = try #require(SettingsSearch.groups.first { $0.title == "업무 관리" }).tabs
         let room = try #require(work.firstIndex(of: .controlRoom))

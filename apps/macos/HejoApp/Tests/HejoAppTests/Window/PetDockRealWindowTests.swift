@@ -132,7 +132,7 @@ import Testing
 
 private func near(_ a: CGFloat, _ b: CGFloat, _ tolerance: CGFloat = 1) -> Bool { abs(a - b) <= tolerance }
 
-@Suite(.serialized) @MainActor struct PetDockRealWindowTests {
+@Suite(.serialized, .oneWindow) @MainActor struct PetDockRealWindowTests {
     // 규칙: 열린 터미널 창을 `setFrameOrigin`으로 -40pt(벽에서 먼 쪽) 옮기면 펫(스프라이트와 펫 패널 둘 다)이 -40pt 따라온다.
     // 창 이동 알림은 1회, 펫 쪽은 창을 다시 쓰지 않는다.
     @Test func pet_windowSetFrameOriginMovesThePetOneToOne() throws {

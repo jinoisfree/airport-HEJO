@@ -6,7 +6,7 @@ import Testing
 
 /// 개발 준비가 안 됐을 때의 화면: 채팅 칸 위 안내 한 줄, 서버 주소만 여는 설치 안내, 다시 확인, 대화 모드 입력창.
 @MainActor
-@Suite(.serialized) struct StudioWorkspaceChatModeViewTests {
+@Suite(.serialized, .oneWindow) struct StudioWorkspaceChatModeViewTests {
     typealias F = StudioFixture
     static let message = "Paseo가 설치되어 있지 않아 일반 대화로 도와드려요."
     static let guide = "https://example.com/paseo/download"

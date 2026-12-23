@@ -130,7 +130,7 @@ import Testing
 
 // MARK: 시험
 
-@Suite(.serialized) @MainActor struct PetClickThroughTests {
+@Suite(.serialized, .oneWindow) @MainActor struct PetClickThroughTests {
     // 규칙(AC-01): 처음 띄웠을 때도, 터미널을 여러 번 여닫은 뒤에도 펫 몸통만 클릭을 받고 숨은 말풍선 자리는 아래 창으로 지나간다.
     // 바로 바뀌는 경우(동작 줄이기)와 0.25초 페이드가 있는 경우를 모두 본다.
     @Test(.enabled("화면이 없거나 잠겨 있다") { try await windowServerReady() }, arguments: [true, false])

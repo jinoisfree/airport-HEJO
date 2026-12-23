@@ -3,7 +3,7 @@ import SwiftUI
 import Testing
 @testable import HejoApp
 
-@MainActor
+@Suite(.serialized, .oneWindow) @MainActor
 struct TopicDeleteMenuTests {
     /// 화면에 창을 띄우지 않고 지정한 열을 위에서 아래로 훑어 실제 SwiftUI 문맥 메뉴를 읽는다.
     private func withMenu<V: View>(

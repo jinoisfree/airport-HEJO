@@ -5,7 +5,7 @@ import Testing
 
 /// AI 개발실 작업 화면(StudioWorkspace)의 조작에 이름표·식별자가 있고, 허용되지 않은 조작은 꺼져 있다.
 @MainActor
-@Suite(.serialized) struct StudioAccessibilityTests {
+@Suite(.serialized, .oneWindow) struct StudioAccessibilityTests {
     @Test(arguments: [1520, 1024])
     func workspaceControlsAreLabelled(width: Int) async throws {
         let studio = try await StudioHost(width: CGFloat(width))

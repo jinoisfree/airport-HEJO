@@ -6,7 +6,7 @@ import Testing
 
 /// 실제 창에서 본 개발팀장 대화: 팀장 말풍선과 이름, 흐린 진행 알림, 접힌 Paseo 메시지, 팀장 안내.
 @MainActor
-@Suite(.serialized) struct StudioWorkspaceLeadViewTests {
+@Suite(.serialized, .oneWindow) struct StudioWorkspaceLeadViewTests {
     typealias F = StudioFixture
     typealias Item = StudioDevTimelineItem
 

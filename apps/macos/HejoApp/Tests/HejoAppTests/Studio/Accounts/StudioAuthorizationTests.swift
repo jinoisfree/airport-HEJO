@@ -272,7 +272,7 @@ struct StudioAuthorizationTests {
 }
 
 @MainActor
-@Suite(.serialized)
+@Suite(.serialized, .oneWindow)
 struct StudioAccountSheetTests {
     @MainActor private final class Harness {
         var draft = ""

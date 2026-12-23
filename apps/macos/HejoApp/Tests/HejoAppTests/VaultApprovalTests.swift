@@ -8,7 +8,7 @@ import Testing
 @testable import HejoApp
 
 // 같은 메인 액터에서 동시에 수십 개의 연결을 시작해 승인 기한을 소모하지 않도록 한다.
-@Suite(.serialized)
+@Suite(.serialized, .oneWindow)
 @MainActor
 struct VaultApprovalTests {
     private actor FakeSigner: VaultSigner {

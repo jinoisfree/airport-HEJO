@@ -5,7 +5,7 @@ import Testing
 
 /// 개발실 입력창의 키보드 흐름: 주제를 오가도 초안이 주제별로 남고, Return 연타는 한 번만 보낸다.
 @MainActor
-@Suite(.serialized) struct StudioKeyboardTests {
+@Suite(.serialized, .oneWindow) struct StudioKeyboardTests {
     private func press(_ window: NSWindow, _ code: UInt16, _ text: String, repeat again: Bool = false) throws {
         let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,

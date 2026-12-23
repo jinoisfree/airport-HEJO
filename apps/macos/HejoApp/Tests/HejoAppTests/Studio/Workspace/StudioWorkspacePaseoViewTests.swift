@@ -7,7 +7,7 @@ import Testing
 /// 실제 창에서 본 Paseo 작업 채팅: 메시지 전문, 흐름 안내, 격리 UI(파일 범위·권한 칩) 없음.
 /// 카드 모양은 Studio/Workflow 갈래의 시험이 본다.
 @MainActor
-@Suite(.serialized) struct StudioWorkspacePaseoViewTests {
+@Suite(.serialized, .oneWindow) struct StudioWorkspacePaseoViewTests {
     typealias F = StudioFixture
     typealias Item = StudioDevTimelineItem
 

@@ -41,7 +41,7 @@ final class FakeVoiceCalling: VoiceCalling {
 }
 
 @MainActor
-@Suite("음성 통화 화면", .serialized)
+@Suite("음성 통화 화면", .serialized, .oneWindow)
 struct VoiceCallViewTests {
     /// 라이트 창 최소 너비에서 채팅 칸의 너비(좌우 12씩).
     private static let lightChat = LightWindowLayout.minimumSize.width - 24

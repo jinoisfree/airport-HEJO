@@ -39,7 +39,7 @@ import Testing
     }
 }
 
-@Suite(.serialized) @MainActor struct TerminalWindowMinimumTests {
+@Suite(.serialized, .oneWindow) @MainActor struct TerminalWindowMinimumTests {
     @Test func lightSwitchAndPinPreservePanelFocusAndBothUserFrames() throws {
         let visible = try #require(MinimumRig.visible)
         let rig = MinimumRig(frame: MinimumRig.startFrame(in: visible))

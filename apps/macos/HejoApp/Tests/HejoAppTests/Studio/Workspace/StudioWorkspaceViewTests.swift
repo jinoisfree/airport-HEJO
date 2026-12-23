@@ -6,7 +6,7 @@ import Testing
 
 /// 승인 시안(AT03)의 개발실 구성: 금지 요소 없음, New Project 하나, Push 하나, 입력창 위 완료 조작 하나.
 @MainActor
-@Suite(.serialized) struct StudioWorkspaceViewTests {
+@Suite(.serialized, .oneWindow) struct StudioWorkspaceViewTests {
     static let forbidden = ["연결됨", "새 도구 만들기", "스킬 만들기", "기존 도구 검색", "새 대화", "병렬개발", "단독개발",
                             "계획 검증", "결과 검증", "16K / 200K", "8% ·"]
 

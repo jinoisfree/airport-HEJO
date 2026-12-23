@@ -6,7 +6,7 @@ import Testing
 
 /// 실제 창에서 본 개발실의 탭 줄·보관 버튼·목록 탭·팀장 고정 표시(T-A3·A4·A8·A9·A10·A12·A13 화면 쪽).
 @MainActor
-@Suite(.serialized) struct StudioWorkspaceTabViewTests {
+@Suite(.serialized, .oneWindow) struct StudioWorkspaceTabViewTests {
     typealias F = StudioFixture
     typealias Item = StudioDevTimelineItem
 

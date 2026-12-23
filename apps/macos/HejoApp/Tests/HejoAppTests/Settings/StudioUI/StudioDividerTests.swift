@@ -6,7 +6,7 @@ import Testing
 /// 개발실의 두 경계(주제·채팅)는 접근성 이름표가 있고, 폭은 개발실 전용 키에서만 읽는다(금융 폭과 따로 유지).
 /// 끌기 자체는 공통 TopicWorkspace(TopicLayout)의 시험 범위다.
 @MainActor
-@Suite(.serialized) struct StudioDividerTests {
+@Suite(.serialized, .oneWindow) struct StudioDividerTests {
     private func grips(_ studio: StudioHost) throws -> (topic: CGRect, chat: CGRect) {
         let nodes = studio.nodes
         let topic = try #require(nodes.first { $0.label == "주제 경계" }.flatMap { StudioViewLabels.frame($0.element) })

@@ -582,7 +582,7 @@ private final class PickerWindowRig {
     }
 }
 
-@Suite(.serialized) @MainActor struct ComposerPickerWindowTests {
+@Suite(.serialized, .oneWindow) @MainActor struct ComposerPickerWindowTests {
     // 모델 선택 창(검색 칸에 초점): ↓ 두 번 → Return → 그 모델의 PUT 한 번. 검색 칸에 글이 들어가면 결과가 걸러진다.
     @Test func w_modelPickerKeysInRealWindowReachSession() async {
         let h = await scene()

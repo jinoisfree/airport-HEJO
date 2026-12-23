@@ -7,7 +7,7 @@ import Testing
 /// 실제 창에서 본 권한 칩과 파일 범위 카드. 버튼은 접근성 트리로 있는지만 보고, 동작은 모델 시험에서 본다
 /// (자기 프로세스에 AXPress를 보내면 시험 실행기가 멈춘다).
 @MainActor
-@Suite(.serialized) struct StudioWorkspaceScopeViewTests {
+@Suite(.serialized, .oneWindow) struct StudioWorkspaceScopeViewTests {
     typealias F = StudioFixture
 
     private func assertApprovedDesign(_ labels: [String]) {
