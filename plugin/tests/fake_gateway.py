@@ -6,6 +6,8 @@
   키로 검사한다(`additionalProperties: false`). 어긋나면 `violations`에 쌓고 `4001 invalid_params`로 거절한다. 시험은 `violations == []`를 본다.
 - 턴은 `script(profile, *steps)`로 정한 각본대로 이벤트를 낸다. 끊김(`Drop`)은 그 세션을 구독한 연결을 모두 닫고, 이벤트는 재생 고리에
   계속 쌓아 `session.events.since`로 다시 받게 한다.
+- 한 세션은 접수된 순서대로 차례를 하나씩만 돌린다(FIFO). 이벤트에는 그 차례의 영수증과 같은 접수번호를 찍는다. Hermes가 스스로 시작하는
+  차례는 `auto_turn()`, 줄 선 접수의 취소 완료는 `cancel_queued()`로 낸다(Hermes `gateway/session_authority.py`의 `_stamp_claim`·`_settle_cancelled`).
 """
 
 from __future__ import annotations
@@ -104,6 +106,13 @@ class Sleep:
 
 
 @dataclass
+class Hold:
+    """시험이 `gate.set()`을 부르거나 중단될 때까지 그 차례를 붙잡아 둔다."""
+
+    gate: threading.Event
+
+
+@dataclass
 class Complete:
     text: str = "끝났습니다."
     status: str = "complete"
@@ -131,6 +140,10 @@ class Session:
     usage_total: int = 0
     model: str = "model-example-1"
     messages: list[dict[str, Any]] = field(default_factory=list)
+    admission: str = "adm"  # 지금(또는 마지막) 차례의 접수번호. `_emit`을 직접 부르는 시험은 이 기본값을 영수증에 쓴다
+    card: dict[str, Any] = field(default_factory=dict)  # 그 차례의 `message.start`에 싣는 자동 차례 카드
+    queue: list[tuple[str, list[Any], dict[str, Any]]] = field(default_factory=list)  # 기다리는 (접수번호, 각본, `message.start` 카드)
+    pumping: bool = False
 
 
 class FakeGateway:
@@ -237,6 +250,28 @@ class FakeGateway:
         self.sessions[session.id] = session
         if effective:
             self.aliases[session_id] = effective
+
+    def auto_turn(self, session_id: str, *steps: Any, kind: str | None = "process_complete") -> str:
+        """Hermes가 스스로 시작하는 차례를 줄에 넣고 접수번호를 돌려준다. `kind`가 `None`이면 카드 없는 차례다(watch 알림, 다른 화면의 글)."""
+        card = {"display_kind": kind, "display_text": "백그라운드 작업 완료", "text": "[알림]"} if kind else {}
+
+        async def add() -> str:
+            return self._enqueue(self.sessions[session_id], list(steps) or [Complete()], card)
+
+        return asyncio.run_coroutine_threadsafe(add(), self._loop).result(10)
+
+    def cancel_queued(self, session_id: str, admission: str | None = None, outcome: str = "cancelled") -> str:
+        """줄 선 접수(없으면 새 번호)를 빼고 그 완료를 낸다. 실행 중인 차례와 무관하고 `status`와 실행 세대가 없다."""
+        admission = admission or uuid.uuid4().hex
+
+        async def cancel() -> None:
+            session = self.sessions[session_id]
+            session.queue = [item for item in session.queue if item[0] != admission]
+            await self._emit(session, "message.complete", {"text": "", "content": "", "admission_id": admission, "outcome": outcome},
+                             stamp={"authority_epoch": 1, "admission_id": admission})
+
+        asyncio.run_coroutine_threadsafe(cancel(), self._loop).result(10)
+        return admission
 
     def calls_of(self, method: str) -> list[dict[str, Any]]:
         return [params for _, m, params in self.calls if m == method]
@@ -361,8 +396,7 @@ class FakeGateway:
             session = self._session(ws, profile, params.get("session_id"))
             steps = self.scripts.get(profile, []).pop(0) if self.scripts.get(profile) else [Complete()]
             session.messages.append({"role": "user", "content": params.get("text")})
-            asyncio.ensure_future(self._turn(session, steps))
-            return {"admission_id": uuid.uuid4().hex, "ref": {"profile_id": f"/fake/{profile}", "session_id": session.id}, "sequence": 1,
+            return {"admission_id": self._enqueue(session, steps, {}), "ref": {"profile_id": f"/fake/{profile}", "session_id": session.id}, "sequence": 1,
                     "status": "queued", "outcome": None, "authority_epoch": 1, "execution_generation": None}
         if method in ("approval.respond", "clarify.respond"):
             session = self._session(ws, profile, params.get("session_id"))
@@ -473,11 +507,10 @@ class FakeGateway:
         return {"session_id": session.id, "revision": session.revision, "execution_generation": session.generation, "operation": op}
 
     # -- 턴 ----------------------------------------------------------------------------------------------------
-    async def _emit(self, session: Session, kind: str, payload: dict[str, Any], *, stamped: bool = True) -> None:
+    async def _emit(self, session: Session, kind: str, payload: dict[str, Any], *, stamp: dict[str, Any] | None = None) -> None:
         session.seq += 1
         params: dict[str, Any] = {"type": kind, "session_id": session.id, "payload": payload, "replay_epoch": session.epoch, "seq": session.seq}
-        if stamped:
-            params.update({"authority_epoch": 1, "execution_generation": session.generation, "admission_id": "adm"})
+        params.update(stamp or {"authority_epoch": 1, "execution_generation": session.generation, "admission_id": session.admission})
         session.ring.append(params)
         frame = json.dumps({"jsonrpc": "2.0", "method": "event", "params": params}, ensure_ascii=False)
         for ws in list(session.subscribers):
@@ -486,12 +519,29 @@ class FakeGateway:
             except websockets.ConnectionClosed:
                 session.subscribers.discard(ws)
 
+    def _enqueue(self, session: Session, steps: list[Any], card: dict[str, Any]) -> str:
+        admission = uuid.uuid4().hex
+        session.queue.append((admission, steps, card))
+        if not session.pumping:
+            session.pumping = True
+            asyncio.ensure_future(self._pump(session))
+        return admission
+
+    async def _pump(self, session: Session) -> None:
+        try:
+            while session.queue:
+                await asyncio.sleep(0.01)
+                if session.queue:  # 기다리는 사이 취소됐을 수 있다
+                    session.admission, steps, session.card = session.queue.pop(0)
+                    await self._turn(session, steps)
+        finally:
+            session.pumping = False
+
     async def _turn(self, session: Session, steps: list[Any]) -> None:
-        await asyncio.sleep(0.01)
         session.running = True
         session.generation += 1
         session.interrupted = False
-        await self._emit(session, "message.start", {"turn_id": uuid.uuid4().hex})
+        await self._emit(session, "message.start", {**session.card, "turn_id": uuid.uuid4().hex})
         text: list[str] = []
         for step in steps:
             if session.interrupted:
@@ -529,6 +579,9 @@ class FakeGateway:
                     await ws.close()
                 session.subscribers.clear()
                 await asyncio.sleep(0.05)
+            elif isinstance(step, Hold):
+                while not step.gate.is_set() and not session.interrupted:
+                    await asyncio.sleep(0.005)
             elif isinstance(step, Sleep):
                 end = asyncio.get_running_loop().time() + step.seconds
                 while asyncio.get_running_loop().time() < end and not session.interrupted:

@@ -325,6 +325,10 @@ class VaultRequests:
         identity = self._identity(profile, session_id)
         if not identity or (expected_identity is not None and identity != expected_identity):
             return False
+        if not staff_turn:  # 후속 차례는 금고를 요청하지 못한다(계약 6절 **후속 답**)
+            turn = self._service.store.executing_turn_of(profile, session_id)
+            if turn is not None and turn.follow_up_of is not None:
+                return False
         head, topic_session, epoch = identity
         nonce = secrets.token_hex(32)
         from ..vault_devices import VaultDevices
@@ -424,7 +428,7 @@ class VaultRequests:
             "WHERE d.id=? AND d.recipient_profile=? AND s.id=? AND d.topic_id=s.topic_id "
             "AND d.state IN ('running','done') AND d.steer_of IS NULL "
             "AND NOT EXISTS (SELECT 1 FROM deliveries newer WHERE newer.topic_session=s.id "
-            "AND newer.seq>d.seq AND newer.steer_of IS NULL)",
+            "AND newer.seq>d.seq AND newer.steer_of IS NULL AND newer.follow_up_of IS NULL)",
             (req.delivery, req.profile, req.topic_session[0]),
         ):
             return False

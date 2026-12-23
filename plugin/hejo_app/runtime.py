@@ -14,19 +14,21 @@ import re
 import stat
 import threading
 from dataclasses import dataclass, field
+from datetime import timedelta
 from pathlib import Path
 from typing import Any, Callable
 
 from . import CONTRACT_VERSION, PLUGIN_VERSION
 from . import attachments as attachments_mod, workspace as workspace_mod
 from .announce import Announcer
-from .clock import Clock, SystemClock
+from .clock import Clock, SystemClock, format_ts
 from .customer_channel import CustomerChannelSync
-from .constants import EVENT_RETENTION_COUNT, SSE_KEEPALIVE_SECONDS, SSE_RETRY_MS
+from .constants import EVENT_RETENTION_COUNT, FOLLOW_UP_WATCH_HOURS, FOLLOW_UP_WATCH_MAX_SESSIONS, SSE_KEEPALIVE_SECONDS, SSE_RETRY_MS
 from .engine import Engine
 from .events import EventBus
+from .format_guide import _customer_topic
 from .hire import load_templates
-from .runner import CustomerSessionReader, HermesAdmin, HermesRunner
+from .runner import CustomerSessionReader, HermesAdmin, HermesRunner, SessionRef
 from .service import Service
 from .store import Store
 from .views import Views
@@ -72,6 +74,7 @@ class Runtime:
 
     def ensure_background(self) -> None:
         """고객 채널 발견·가져오기 주기 작업을 (아직 없으면) 이벤트 루프 안에서 시작한다. 루프 밖에서 부르면 아무것도 하지 않는다."""
+        self.engine.bind_loop()  # 연결 스레드가 넘긴 자동 차례를 이 루프에서 돌린다(6절 **후속 답**)
         if not self.auto_poll or self.customers is None or self.customers.running:
             return
         try:
@@ -115,6 +118,9 @@ class Runtime:
             return 0
 
     async def shutdown(self) -> None:
+        # 다른 실행 환경이 같은 러너를 이어 쓰면 그쪽 연결은 건드리지 않는다. 남은 후속 답은 `engine.shutdown`이 정리한다
+        if getattr(self.runner, "auto_turn_listener", None) == self.engine.accept_auto_turn:
+            self.runner.auto_turn_listener = None
         await asyncio.to_thread(self.service.secure_browser_sessions.shutdown)
         await asyncio.to_thread(self.service.secure_screens.shutdown)
         if self.secure_listener is not None:
@@ -217,6 +223,11 @@ def build_runtime(
     if hasattr(runner, "secure_input_listener"):
         runtime.secure_listener = _SecureInputListener(runtime, Path(home))
         runner.secure_input_listener = runtime.secure_listener
+    if hasattr(runner, "auto_turn_listener"):  # 러너가 자동 차례를 내기 시작하기(`watch_sessions`) 전에 연결한다
+        engine.bind_loop()
+        runner.auto_turn_listener = engine.accept_auto_turn
+    if hasattr(runner, "watch_sessions"):
+        runner.watch_sessions(_recent_sessions(store, clock))
     if studio_bridge is not None:
         from .errors import ApiError
         try:
@@ -225,6 +236,18 @@ def build_runtime(
             import logging
             logging.getLogger("hejo_app").warning("개발실 중계가 준비되지 않아 실행을 차단했습니다.")
     return runtime
+
+
+def _recent_sessions(store: Store, clock: Clock) -> list[SessionRef]:
+    """시작할 때 다시 들을 세션(계약 6절 **후속 답**의 재시작): 최근에 전달이 끝난 순서. 고객 채널 주제는 후속 답이 없으므로 뺀다.
+    보관된 주제는 뺄 근거가 없다: 보관 뒤에 끝난 백그라운드 작업의 답도 그 주제에 남는다(실행 중일 때와 같다)."""
+    since = format_ts(clock.now() - timedelta(hours=FOLLOW_UP_WATCH_HOURS))
+    rows = store.all(
+        "SELECT s.profile, s.hermes_session_id, s.topic_id FROM topic_sessions s JOIN deliveries d ON d.topic_session = s.id "
+        "WHERE s.hermes_session_id IS NOT NULL AND d.state IN ('done','failed') AND d.finished_at >= ? "
+        "GROUP BY s.id ORDER BY MAX(d.finished_ord) DESC", (since,))
+    refs = [SessionRef(r["profile"], r["hermes_session_id"]) for r in rows if not _customer_topic(store, r["topic_id"])]
+    return refs[:FOLLOW_UP_WATCH_MAX_SESSIONS]
 
 
 def _build_head(store: Store, runner: HermesRunner, clock: Clock, service: Service):
@@ -548,14 +571,10 @@ def dispatch_device(profile: str, session_id: str, args: dict) -> str:
     if (not current or current.owner_pid != os.getpid() or not valid(args)
             or not profile or not session_id or os.getenv("HEJO_DISABLE_DEVICE") == "1"):
         return unavailable
-    matches = current.store.all(
-        """SELECT d.id FROM deliveries d JOIN topic_sessions s ON s.id=d.topic_session
-           WHERE d.state='running' AND d.steer_of IS NULL AND d.recipient_profile=?
-           AND s.profile=d.recipient_profile AND d.topic_id=s.topic_id AND s.hermes_session_id=? LIMIT 2""",
-        (profile, session_id))
-    if len(matches) != 1:
+    turn = current.store.executing_turn_of(profile, session_id)  # 후속 전달은 기기에 묶이지 않아 unavailable이 된다
+    if turn is None:
         return unavailable
-    return json.dumps(current.engine.devices.dispatch(matches[0]["id"], args), ensure_ascii=False)
+    return json.dumps(current.engine.devices.dispatch(turn.id, args), ensure_ascii=False)
 
 
 def dispatch_vault_request(profile: str, session_id: str, manager: str) -> bool:

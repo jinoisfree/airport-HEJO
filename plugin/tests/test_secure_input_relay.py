@@ -73,6 +73,17 @@ def setup_turn():
     return runner, calls
 
 
+async def dropped(runner, calls, admission):
+    """다른 접수의 프레임은 이 턴의 활동으로도 나오지 않는다(계약 2절 **접수 구분**). 자기 완료까지 모두 소비해 확인한다."""
+    frames = runner.pool.frames
+    seq = max(frame["seq"] for frame in frames) + 1
+    frames.append(event(seq, "message.complete", {"status": "complete", "text": "끝"}, admission_id=admission))
+    events = [item async for item in runner.run_turn(REQUEST)]
+    assert not calls
+    assert events[-1]["type"] == "completed" and events[-1]["text"] == "끝"
+    return [item for item in events if item["type"] == "activity"]
+
+
 @pytest.mark.parametrize("change", [
     {"seq": 2}, {"seq": 5}, {"seq": 7}, {"seq": True}, {"replay_epoch": "old"}, {"admission_id": None},
     {"session_id": "other"}, {"profile": "other"}, {"submission_id": "other"},
@@ -86,6 +97,9 @@ def setup_turn():
 async def test_bad_tool_frame_cannot_start_listener(change):
     runner, calls = setup_turn()
     runner.pool.frames[-1].update(change)
+    if change.get("admission_id"):
+        assert len(await dropped(runner, calls, "receipt")) == 2  # 탐침의 시작과 완료만
+        return
     turn = runner.run_turn(REQUEST)
     assert (await anext(turn))["type"] == "started"
     for _ in range(3):
@@ -157,6 +171,9 @@ async def test_ambiguous_turn_never_dispatched(scenario):
     if scenario != "repeated_seq":
         for seq, frame in enumerate(pool.frames, 3):
             frame["seq"] = seq
+    if scenario == "receipt":
+        assert not await dropped(runner, calls, "other")
+        return
     turn = runner.run_turn(REQUEST)
     for _ in pool.frames:
         await anext(turn)
@@ -546,6 +563,11 @@ async def test_no_probe_never_bypasses_delivery_or_legacy_requirements(fault):
         frames.append(event(0, "tool.start", OTHER))
     frames.append(event(0, "tool.start", dict(TOOL, args=args), replay=fault == "replay",
                         admission_id="other" if fault == "receipt" else "receipt"))
+    if fault == "receipt":
+        runner, calls = setup_turn()
+        runner.pool.frames = numbered(frames)
+        assert not await dropped(runner, calls, "receipt")
+        return
     await rejected(numbered(frames))
 
 

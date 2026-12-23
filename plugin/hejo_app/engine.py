@@ -11,16 +11,17 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from . import attachments, context_attach, document_guide, finance_guide, finance_space, format_guide, ratings, routing, settings as settings_mod, topic_title
+from . import attachments, context_attach, document_guide, finance_guide, finance_space, follow_up, format_guide, ratings, routing, settings as settings_mod, topic_title
 from .announce import Announcer
 from .constants import ACTIVITIES_MAX, ACTIVITY_CONTEXT_MAX_CHARS, is_browser_tool
 from .events import EventBus
 from .ids import new_id
-from .runner import HermesError, HermesRunner, HermesUnavailable, RunnerAttachment, RunnerSettings, SessionRef, TurnRequest
+from .runner import AutoTurn, HermesError, HermesRunner, HermesUnavailable, RunnerAttachment, RunnerSettings, SessionRef, TurnRequest
 from .store import Store
 from .views import Views, topic_grant_offered
 
@@ -85,6 +86,11 @@ class Engine:
         self._photo_guards: dict[str, tuple[int, Any]] = {}
         self.daily_task: asyncio.Task | None = None
         self.head = None  # `head.Head`(runtime이 넣는다). 없으면 헤드 기억 주입·정리 알림이 없다
+        # 연결 스레드에서 온 자동 차례를 넘길 웹 루프. 아직 모르면 `_auto_waiting`에 모았다가 `bind_loop`에서 시작한다
+        self._auto_lock = threading.Lock()
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._auto_waiting: list[AutoTurn] = []
+        self._stopped = False
 
     def start_daily(self) -> None:
         if self.daily_task is None or self.daily_task.done():
@@ -107,6 +113,7 @@ class Engine:
 
     async def idle(self) -> None:
         """진행 중인 모든 전달이 끝날 때까지 기다린다(시험용). 허락·질문 응답을 기다리는 전달이 있으면 끝나지 않는다."""
+        await asyncio.sleep(0)  # 연결 스레드가 방금 넘긴 자동 차례가 작업이 되게 한다
         while True:
             running = [t for t in self._tasks if not t.done()]  # 끝난 작업은 콜백이 집합에서 빼기 전일 수 있다
             if not running:
@@ -114,6 +121,9 @@ class Engine:
             await asyncio.gather(*running, return_exceptions=True)
 
     async def shutdown(self) -> None:
+        with self._auto_lock:
+            self._stopped = True  # 이 뒤에 온 자동 차례는 받지 않는다(전달 행이 남지 않게)
+            self._auto_waiting.clear()
         if self.daily_task is not None:
             self.daily_task.cancel()
             await asyncio.gather(self.daily_task, return_exceptions=True)
@@ -179,30 +189,40 @@ class Engine:
             d = self.store.one("SELECT * FROM deliveries WHERE id = ?", (delivery_id,))
             if d is None or d["state"] != "queued":
                 return
-            reply = self._mark_running(d)
             self._live_event(d["id"])
-            self.bus.emit("message.created", {"topic_id": d["topic_id"], "message": self.views.message(reply), "deliveries": []})
-            self.announcer.agent(d["project_id"], d["recipient_profile"], d["topic_id"])
-            self.announcer.topic(d["topic_id"])
-            try:
-                await self._execute(d, reply)
-            except asyncio.CancelledError:
-                self._finish(d["id"], message_state="cancelled", delivery_state="failed", error_code="interrupted",
-                             error_message="플러그인이 종료되어 중단되었습니다.", text=None)
-                raise
-            except HermesUnavailable as exc:
-                self._finish(d["id"], message_state="failed", delivery_state="failed", error_code="hermes_unavailable",
-                             error_message=str(exc) or "Hermes에 연결할 수 없습니다.", text=None)
-            except HermesError as exc:
-                self._finish(d["id"], message_state="failed", delivery_state="failed", error_code="hermes_error",
-                             error_message=str(exc) or "Hermes가 오류로 응답했습니다.", text=None)
-            except Exception as exc:
-                log.exception("전달 실행 중 예기치 못한 오류")
-                self._finish(d["id"], message_state="failed", delivery_state="failed", error_code="hermes_error",
-                             error_message=f"내부 오류: {type(exc).__name__}", text=None)
+            reply = self._open_reply(d)
+            await self._closing(d["id"], self._execute(d, reply))
+
+    async def _closing(self, delivery_id: str, work: Awaitable[None]) -> None:
+        """턴 하나(`work`)를 돌린다. 완료 이벤트 없이 끝나면 그 이유로 전달을 닫아 `running`으로 남지 않게 한다."""
+        try:
+            await work
+        except asyncio.CancelledError:
+            self._finish(delivery_id, message_state="cancelled", delivery_state="failed", error_code="interrupted",
+                         error_message="플러그인이 종료되어 중단되었습니다.", text=None)
+            raise
+        except HermesUnavailable as exc:
+            self._finish(delivery_id, message_state="failed", delivery_state="failed", error_code="hermes_unavailable",
+                         error_message=str(exc) or "Hermes에 연결할 수 없습니다.", text=None)
+        except HermesError as exc:
+            self._finish(delivery_id, message_state="failed", delivery_state="failed", error_code="hermes_error",
+                         error_message=str(exc) or "Hermes가 오류로 응답했습니다.", text=None)
+        except Exception as exc:
+            log.exception("전달 실행 중 예기치 못한 오류")
+            self._finish(delivery_id, message_state="failed", delivery_state="failed", error_code="hermes_error",
+                         error_message=f"내부 오류: {type(exc).__name__}", text=None)
+
+    def _open_reply(self, d: Any) -> Any:
+        """직원 답 메시지를 만들고 `message.created` → `agent.status` → `topic.updated`를 낸다(계약 11.4절 3·12번)."""
+        reply = self._mark_running(d)
+        self.bus.emit("message.created", {"topic_id": d["topic_id"], "message": self.views.message(reply), "deliveries": []})
+        self.announcer.agent(d["project_id"], d["recipient_profile"], d["topic_id"])
+        self.announcer.topic(d["topic_id"])
+        return reply
 
     def _mark_running(self, d: Any) -> Any:
-        """전달을 `running`으로 바꾸고 직원 답 메시지(`streaming`, 본문 비어 있음)를 만든다(계약 10절)."""
+        """전달을 `running`으로 바꾸고 직원 답 메시지(`streaming`, 본문 비어 있음)를 만든다(계약 10절).
+        후속 전달은 차례가 시작될 때 이미 `running`이므로 `started_at`을 그대로 둔다."""
         now = self.store.now_ts()
         reply_id = new_id("message")
         with self.store.txn():
@@ -213,7 +233,7 @@ class Engine:
                 (reply_id, d["topic_id"], seq, d["recipient_profile"], d["id"], now),
             )
             self.store.run(
-                "UPDATE deliveries SET state = 'running', started_at = ?, reply_message_id = ? WHERE id = ?",
+                "UPDATE deliveries SET state = 'running', started_at = COALESCE(started_at, ?), reply_message_id = ? WHERE id = ?",
                 (now, reply_id, d["id"]),
             )
             self.store.run("UPDATE topics SET last_message_at = ? WHERE id = ?", (now, d["topic_id"]))
@@ -413,23 +433,11 @@ class Engine:
                         if not text:
                             continue
                     self._emit_delta(d, st, text)
-                elif kind == "approval":
-                    if wake_id:  # 깨우기 턴: 거절로 답하고 사용자 카드를 만들지 않는다(정리 턴과 같다)
-                        await self._call(self.runner.respond_approval, ref, str(ev.get("request_id", "")), "deny")
-                    else:
-                        await self._on_approval(d, ref, ev, approvals)
-                elif kind == "question":
-                    if wake_id:  # 깨우기 턴: 질문은 답 없이 건너뛴다(카드·이벤트 없음)
-                        answers = {str(q.get("qid")): None for q in ev.get("questions") or []}
-                        await self._call(self.runner.answer_question, ref, str(ev.get("request_id", "")), answers)
-                    else:
-                        self._on_question(d, ev)
-                elif kind == "request_cancelled":
-                    self._on_cancelled(d, ev)
-                elif kind == "usage":
-                    self._store_usage(session["id"], ev.get("used"), ev.get("limit"))
-                elif kind == "activity":
-                    self._on_activity(d, reply["id"], ev)
+                elif kind == "approval" and wake_id:  # 깨우기 턴: 거절로 답하고 사용자 카드를 만들지 않는다(정리 턴과 같다)
+                    await self._call(self.runner.respond_approval, ref, str(ev.get("request_id", "")), "deny")
+                elif kind == "question" and wake_id:  # 깨우기 턴: 질문은 답 없이 건너뛴다(카드·이벤트 없음)
+                    answers = {str(q.get("qid")): None for q in ev.get("questions") or []}
+                    await self._call(self.runner.answer_question, ref, str(ev.get("request_id", "")), answers)
                 elif kind == "completed":
                     ev = self._release_mark(d, st, ev)
                     accumulated = "".join(st.chunks)
@@ -442,14 +450,181 @@ class Engine:
                         if not self._is_open(d["id"]):
                             self._photo_guards.pop(d["id"], None)
                             return
-                    self._on_completed(d, reply, ev, accumulated, plan, photo)
+                    self._on_completed(d, ev, accumulated, plan, photo)
                     return
-                # started 등은 직원 답 메시지가 이미 streaming이라 할 일이 없다.
+                else:
+                    await self._on_event(d, reply["id"], ref, ev, approvals)
         finally:
-            aclose = getattr(stream, "aclose", None)  # 끝난 스트림은 바로 닫아 어댑터가 채널·자원을 정리하게 한다
-            if aclose is not None:
-                await aclose()
+            await self._close_stream(stream)
         raise HermesError("Hermes 스트림이 완료 이벤트 없이 끝났습니다.")
+
+    async def _on_event(self, d: Any, reply_id: str, ref: SessionRef, ev: dict[str, Any],
+                        approvals: dict[str, tuple[str, bool]]) -> None:
+        """글 조각과 완료를 뺀 턴 이벤트(내 전달과 후속 전달 공용)."""
+        kind = ev.get("type")
+        if kind == "approval":
+            await self._on_approval(d, ref, ev, approvals)
+        elif kind == "question":
+            self._on_question(d, ev)
+        elif kind == "request_cancelled":
+            self._on_cancelled(d, ev)
+        elif kind == "usage":
+            self._store_usage(d["topic_session"], ev.get("used"), ev.get("limit"))
+        elif kind == "activity":
+            self._on_activity(d, reply_id, ev)
+        # started 등은 할 일이 없다.
+
+    @staticmethod
+    async def _close_stream(stream: Any) -> None:
+        """끝난 스트림은 바로 닫아 어댑터가 채널·자원을 정리하게 한다."""
+        aclose = getattr(stream, "aclose", None)
+        if aclose is not None:
+            await aclose()
+
+    # -- 후속 답(계약 6절 **후속 답**) ---------------------------------------------------------------------------
+    def bind_loop(self) -> None:
+        """지금 도는 이벤트 루프를 웹 루프로 기억하고, 루프를 알기 전에 온 자동 차례를 시작한다. 루프 밖이면 아무것도 하지 않는다."""
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        with self._auto_lock:
+            self._loop = loop
+            waiting, self._auto_waiting = self._auto_waiting, []
+        for turn in waiting:
+            self._start_auto_turn(turn)
+
+    def accept_auto_turn(self, turn: AutoTurn) -> None:
+        """Hermes가 스스로 시작한 차례를 받는다. 어느 스레드에서든 부를 수 있고 막지 않는다."""
+        with self._auto_lock:
+            if self._stopped:
+                return
+            if self._loop is not None:
+                try:
+                    self._loop.call_soon_threadsafe(self._start_auto_turn, turn)
+                    return
+                except RuntimeError:  # 닫힌 루프: 다음 루프를 기다린다
+                    self._loop = None
+            self._auto_waiting.append(turn)
+
+    def _start_auto_turn(self, turn: AutoTurn) -> None:
+        if not self._stopped:
+            self._spawn(self._run_auto_turn(turn))
+
+    async def _run_auto_turn(self, turn: AutoTurn) -> None:
+        try:
+            d = self._open_follow_up(turn)
+        except Exception:
+            log.exception("후속 전달을 만들지 못했습니다.")
+            d = None
+        if d is not None:
+            await self._closing(d["id"], self._follow(d, turn))
+            return
+        try:  # 붙일 곳이 없는 차례: 어댑터 쪽에 쌓이지 않게 끝까지 읽고 버린다
+            async for _ in turn.events:
+                pass
+        except Exception as exc:  # noqa: BLE001
+            log.warning("버리는 자동 차례를 끝까지 읽지 못했습니다: %s", type(exc).__name__)
+
+    def _open_follow_up(self, turn: AutoTurn) -> Any | None:
+        """자동 차례의 전달 행(`running`, 답 없음). 첫 글보다 먼저 온 도구 호출도 이 차례의 것으로 판정되도록 받자마자 만든다."""
+        sessions = self.store.all("SELECT id, topic_id FROM topic_sessions WHERE profile = ? AND hermes_session_id = ? LIMIT 2",
+                                  (turn.session.profile, turn.session.hermes_session_id))
+        if len(sessions) != 1 or format_guide._customer_topic(self.store, sessions[0]["topic_id"]):
+            return None
+        ordinary = "SELECT * FROM deliveries WHERE topic_session = ? AND steer_of IS NULL AND follow_up_of IS NULL"
+        base = self.store.one(ordinary + " AND id = ?", (sessions[0]["id"], turn.after)) if turn.after else None
+        if base is None:  # 모르면 끝난 마지막 일반 전달. 뒤에서 기다리는 내 질문은 고르지 않는다
+            base = self.store.one(ordinary + " AND state IN ('done','failed') ORDER BY finished_ord DESC, seq DESC LIMIT 1",
+                                  (sessions[0]["id"],))
+        if base is None:
+            return None
+        delivery_id, now = new_id("delivery"), self.store.now_ts()
+        self.store.run(
+            "INSERT INTO deliveries(id, message_id, topic_id, project_id, recipient_profile, topic_session, state, created_at, "
+            "started_at, follow_up_of) VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?, ?)",
+            (delivery_id, base["message_id"], base["topic_id"], base["project_id"], base["recipient_profile"],
+             base["topic_session"], now, now, base["id"]),
+        )
+        return self.store.one("SELECT * FROM deliveries WHERE id = ?", (delivery_id,))
+
+    async def _follow(self, d: Any, turn: AutoTurn) -> None:
+        """자동 차례의 이벤트를 처리한다. 말풍선은 보일 내용(글·허락·질문)이 처음 올 때 만든다.
+
+        세션 잠금은 바로 잡힐 때만 잡는다. 잠긴 동안은 내 질문이 Hermes에서 이 차례를 기다리는 중이므로, 여기서도 기다리면
+        이 차례의 허락이 화면에 뜨지 않아 둘 다 멈춘다."""
+        lock = self._lock(d["topic_session"])
+        locked = False
+        st: _ReplyStream | None = None
+        early: list[dict[str, Any]] = []  # 말풍선보다 먼저 온 활동
+        hold = follow_up.SilenceHold()
+        approvals: dict[str, tuple[str, bool]] = {}
+
+        def bubble() -> _ReplyStream:
+            nonlocal st
+            if st is None:
+                reply = self._open_reply(d)
+                st = self._streams[d["id"]] = _ReplyStream(d["topic_id"], reply["id"])
+                is_head = self.head is not None and self.head.scope.head() == d["recipient_profile"]
+                ratings.record_delivery(self.store, reply["id"], is_head, ())
+                for ev in early:
+                    self._on_activity(d, reply["id"], ev)
+            return st
+
+        try:
+            try:
+                async with asyncio.timeout(0):
+                    locked = await lock.acquire()
+            except TimeoutError:
+                pass
+            async for ev in turn.events:
+                kind = ev.get("type")
+                if not self._is_open(d["id"]):  # 사용자가 먼저 중단함: Hermes가 차례를 끝낼 때까지 읽기만 한다
+                    if kind == "completed":
+                        return
+                    continue
+                if kind == "delta":
+                    text = hold.feed(str(ev.get("text", "")))
+                    if text:
+                        self._emit_delta(d, bubble(), text)
+                elif kind == "activity":
+                    if ev.get("kind") != "thinking" and ev.get("state") == "running":
+                        rest = hold.finish()  # 도구가 시작되면 앞 글 덩어리는 끝났다
+                        if rest:
+                            self._emit_delta(d, bubble(), rest)
+                    if st is not None:
+                        self._on_activity(d, st.reply_id, ev)
+                    elif not early or early[-1] != ev:  # 이어지는 생각 조각은 하나만 둔다
+                        early.append(ev)
+                elif kind in ("approval", "question"):
+                    await self._on_event(d, bubble().reply_id, turn.session, ev, approvals)
+                elif kind == "completed":
+                    shown = "".join(st.chunks) if st is not None else ""
+                    text = follow_up.final_text(str(ev.get("text") or ""), shown, hold.finish(),
+                                                complete=ev.get("status") == "complete")
+                    if st is None and follow_up.is_blank(text):
+                        usage = ev.get("usage") or {}
+                        self._store_usage(d["topic_session"], usage.get("used"), usage.get("limit"))
+                        self._drop_follow_up(d)
+                        return
+                    bubble()
+                    self._on_completed(d, {**ev, "text": text}, text, None)
+                    return
+                elif kind in ("request_cancelled", "usage"):
+                    await self._on_event(d, "", turn.session, ev, approvals)
+        finally:
+            try:
+                await self._close_stream(turn.events)
+            finally:
+                if locked:
+                    lock.release()
+        raise HermesError("Hermes 스트림이 완료 이벤트 없이 끝났습니다.")
+
+    def _drop_follow_up(self, d: Any) -> None:
+        """보일 내용 없이 끝난 후속 전달의 행을 지우고, 그 사이 알린 상태를 되돌린다. 메시지 이벤트는 내지 않는다."""
+        self.store.run("DELETE FROM deliveries WHERE id = ? AND follow_up_of IS NOT NULL AND reply_message_id IS NULL", (d["id"],))
+        self.announcer.agent(d["project_id"], d["recipient_profile"], d["topic_id"])
+        self.announcer.topic(d["topic_id"])
 
     # -- 답 조각·제목 표식 -------------------------------------------------------------------------------------
     def _emit_delta(self, d: Any, st: _ReplyStream, text: str) -> None:
@@ -819,7 +994,7 @@ class Engine:
                 self.store.run("DELETE FROM attachments WHERE id = ?", (aid,))
         attachments.remove_files(self.store, ids)
 
-    def _on_completed(self, d: Any, reply: Any, ev: dict[str, Any], accumulated: str, plan: context_attach.ContextPlan,
+    def _on_completed(self, d: Any, ev: dict[str, Any], accumulated: str, plan: context_attach.ContextPlan | None,
                       photo: bytes | None = None) -> None:
         usage = ev.get("usage") or {}
         self._store_usage(d["topic_session"], usage.get("used"), usage.get("limit"))
@@ -867,6 +1042,9 @@ class Engine:
             photo = None
         d = self.store.one("SELECT * FROM deliveries WHERE id = ?", (delivery_id,))
         if d is None or d["state"] in ("done", "failed"):
+            return
+        if d["follow_up_of"] and d["reply_message_id"] is None:  # 보일 내용이 없던 후속 전달: 어떻게 끝나든 행을 지운다
+            self._drop_follow_up(d)
             return
         paid = getattr(self, "vault_payment_finished", None)
         if paid is not None and not d["steer_of"]:
@@ -1005,46 +1183,57 @@ class Engine:
         `completed(interrupted)`가 먼저 처리되면 `_on_completed`가 그 표시를 보고 아직 보내지 않은 steer까지 닫는다. 호출이 끝나면
         `_finish`(이미 닫혔으면 아무것도 안 함)를 부르고, 어느 쪽이 닫았든 `interrupted`로 끝난 전달을 돌려준다. Hermes 호출이
         실패하면 표시만 지우고 전달은 진행 중으로 남는다(예외는 호출한 쪽이 503 등으로 바꾼다).
+
+        후속 전달과 그 뒤에서 기다리는 내 질문이 함께 진행 중이면 둘 다 멈춘다. 러너의 `interrupt` 한 번이 실행 중인 차례와
+        시작 전인 차례를 모두 멈추므로 세션마다 한 번만 부른다. 답이 없던 후속 전달은 행이 지워지고 돌려주는 목록에도 없다.
         """
         rows = self.store.all(
             "SELECT * FROM deliveries WHERE topic_id = ? AND state = 'running' AND steer_of IS NULL ORDER BY seq", (topic_id,)
         )
         targets = [r for r in rows if profiles is None or r["recipient_profile"] in profiles]
+        for topic_session in dict.fromkeys(r["topic_session"] for r in targets):
+            await self._interrupt_session(topic_session, [r for r in targets if r["topic_session"] == topic_session])
         interrupted: list[str] = []
         for primary in targets:
             primary_id = primary["id"]
-            self._interrupting.add(primary_id)
-            self.devices.cancel(primary_id)
-            # 보고 전달이면 Hermes에 중단을 보내기 **전에** 사용자 중단 표시를 적는다(재시작으로 끊긴 보고와 저장 값만으로 가른다).
-            # 중단 호출이 실패해 전달이 계속 돌면 표시를 되돌린다(6절 **위임과 자동 보고**의 중단과 복구).
-            relay = bool(primary["head_relay"]) and self.head is not None
-            if relay:
-                self.head.stopping(primary_id, True)
-            try:
-                session = self.store.one("SELECT * FROM topic_sessions WHERE id = ?", (primary["topic_session"],))
-                if session["hermes_session_id"] is not None:
-                    ref = SessionRef(profile=primary["recipient_profile"], hermes_session_id=session["hermes_session_id"])
-                    try:
-                        await self._call(self.runner.interrupt, ref)
-                    except BaseException:
-                        if relay:
-                            self.head.stopping(primary_id, False)
-                        raise
-                self._finish(
-                    primary_id, message_state="cancelled", delivery_state="failed", error_code="interrupted",
-                    error_message="사용자가 중단했습니다.", text=None, close_pending_steers=True,
-                    plan=self._plans.get(primary_id),  # Hermes 턴이 시작됐다면 그 세션이 본 범위를 올린다
-                )
-            finally:
-                self._interrupting.discard(primary_id)
             current = self.store.one("SELECT state, error_code FROM deliveries WHERE id = ?", (primary_id,))
-            if current["state"] != "failed" or current["error_code"] != "interrupted":
-                continue  # 중단이 닿기 전에 스스로 끝남(완료·오류)
+            if current is None or current["state"] != "failed" or current["error_code"] != "interrupted":
+                continue  # 답 없이 지워진 후속 전달이거나, 중단이 닿기 전에 스스로 끝남(완료·오류)
             interrupted.append(primary_id)
             interrupted.extend(r["id"] for r in self.store.all(
                 "SELECT id FROM deliveries WHERE steer_of = ? AND state = 'failed' AND error_code = 'interrupted' ORDER BY seq",
                 (primary_id,)))
         return interrupted
+
+    async def _interrupt_session(self, topic_session: str, rows: list[Any]) -> None:
+        """한 세션의 진행 중 전달 `rows`를 Hermes 중단 한 번으로 멈추고 닫는다."""
+        ids = [r["id"] for r in rows]
+        # 보고 전달이면 Hermes에 중단을 보내기 **전에** 사용자 중단 표시를 적는다(재시작으로 끊긴 보고와 저장 값만으로 가른다).
+        # 중단 호출이 실패해 전달이 계속 돌면 표시를 되돌린다(6절 **위임과 자동 보고**의 중단과 복구).
+        relays = [r["id"] for r in rows if r["head_relay"]] if self.head is not None else []
+        self._interrupting.update(ids)
+        try:
+            for delivery_id in ids:
+                self.devices.cancel(delivery_id)
+            for delivery_id in relays:
+                self.head.stopping(delivery_id, True)
+            session = self.store.one("SELECT * FROM topic_sessions WHERE id = ?", (topic_session,))
+            if session["hermes_session_id"] is not None:
+                ref = SessionRef(profile=rows[0]["recipient_profile"], hermes_session_id=session["hermes_session_id"])
+                try:
+                    await self._call(self.runner.interrupt, ref)
+                except BaseException:
+                    for delivery_id in relays:
+                        self.head.stopping(delivery_id, False)
+                    raise
+            for delivery_id in ids:
+                self._finish(
+                    delivery_id, message_state="cancelled", delivery_state="failed", error_code="interrupted",
+                    error_message="사용자가 중단했습니다.", text=None, close_pending_steers=True,
+                    plan=self._plans.get(delivery_id),  # Hermes 턴이 시작됐다면 그 세션이 본 범위를 올린다
+                )
+        finally:
+            self._interrupting.difference_update(ids)
 
     # -- 복구 ---------------------------------------------------------------------------------------------------
     def recover(self) -> None:
@@ -1060,7 +1249,7 @@ class Engine:
         for d in stale:
             topics.add(d["topic_id"])
             agents.add((d["project_id"], d["recipient_profile"]))
-            if d["reply_message_id"] is None:
+            if d["reply_message_id"] is None and not d["follow_up_of"]:  # 답이 없는 후속 전달은 `_finish`가 행을 지운다
                 self._mark_running(d)
             self._finish(d["id"], message_state="cancelled", delivery_state="failed", error_code="interrupted",
                          error_message="플러그인이 다시 시작되어 중단되었습니다.", text=None, notify_head=False)

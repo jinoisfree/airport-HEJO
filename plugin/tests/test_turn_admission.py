@@ -1,0 +1,177 @@
+"""전달은 자기 접수의 완료로만 닫힌다(계약 2절 **접수 구분**, 수락 기준 AC1·AC2의 어댑터 쪽)."""
+
+from __future__ import annotations
+
+import asyncio
+import threading
+
+import pytest
+
+from fake_gateway import Complete, Delta, Hold
+from harness import async_test
+from hejo_app.adapter import GatewayRunner
+from hejo_app.gateway_frames import FrameTranslator
+from hejo_app.hermes_gateway import SessionState
+from hejo_app.runner import SessionRef, TurnRequest
+
+
+async def open_ref(runner: GatewayRunner) -> SessionRef:
+    opened = await asyncio.to_thread(lambda: runner.open_session("mira", idempotency_key="tsess_1"))
+    return SessionRef("mira", opened.hermes_session_id)
+
+
+async def collect(runner: GatewayRunner, ref: SessionRef, delivery: str, seen: asyncio.Event | None = None) -> list[dict]:
+    events = []
+    async for event in runner.run_turn(TurnRequest(ref, delivery, "일")):
+        events.append(event)
+        if seen is not None and event["type"] == "delta":
+            seen.set()
+    return events
+
+
+@pytest.mark.parametrize("outcome", ["cancelled", "steered"])
+@async_test
+async def test_other_admissions_empty_completion_does_not_close_the_turn(fake_gateway, gateway_pool, outcome):
+    runner = GatewayRunner(gateway_pool)
+    ref = await open_ref(runner)
+    gate, seen = threading.Event(), asyncio.Event()
+    fake_gateway.script("mira", Delta("진짜 "), Hold(gate), Complete("진짜 답", total=70))
+    turn = asyncio.create_task(collect(runner, ref, "dlv_1", seen))
+    async with asyncio.timeout(5):
+        await seen.wait()
+        await asyncio.to_thread(fake_gateway.cancel_queued, ref.hermes_session_id, None, outcome)
+        gate.set()
+        events = await turn
+    done = [e for e in events if e["type"] == "completed"]
+    assert [(e["status"], e["text"], e["tokens"]) for e in done] == [("complete", "진짜 답", 70)]
+
+
+@async_test
+async def test_question_behind_an_unshown_turn_gets_its_own_answer_and_the_next_one_too(fake_gateway, gateway_pool):
+    """듣는 쪽이 없어도(표시하지 않는 차례) 앞 차례의 글·완료가 뒤에서 기다리던 질문의 답이 되지 않는다."""
+    runner = GatewayRunner(gateway_pool)
+    ref = await open_ref(runner)
+    fake_gateway.script("mira", Complete("답 1", total=100))
+    fake_gateway.script("mira", Complete("답 2", total=180))
+    fake_gateway.script("mira", Complete("답 3", total=200))
+    gate = threading.Event()
+    async with asyncio.timeout(5):
+        first = await collect(runner, ref, "dlv_1")
+        await asyncio.to_thread(fake_gateway.auto_turn, ref.hermes_session_id, Delta("알림"), Hold(gate), Complete("알림 답", total=150),
+                                kind="internal_notification")
+        turn = asyncio.create_task(collect(runner, ref, "dlv_2"))
+        while len(fake_gateway.calls_of("prompt.submit")) < 2:
+            await asyncio.sleep(0.005)
+        gate.set()
+        second = await turn
+        third = await collect(runner, ref, "dlv_3")
+    assert [(e[-1]["text"], e[-1]["tokens"]) for e in (first, second, third)] == [("답 1", 100), ("답 2", 30), ("답 3", 20)]
+    assert "알림" not in str(second) and [e["type"] for e in second].count("started") == 1
+
+
+@pytest.mark.parametrize("outcome,status", [("cancelled", "interrupted"), ("steered", "complete")])
+@async_test
+async def test_own_queued_admission_settled_without_running(fake_gateway, gateway_pool, outcome, status):
+    runner = GatewayRunner(gateway_pool)
+    ref = await open_ref(runner)
+    fake_gateway.script("mira", Complete("답 1", total=100))
+    fake_gateway.script("mira", Complete("실행되지 않음", total=999))
+    fake_gateway.script("mira", Complete("답 3", total=160))
+    gate = threading.Event()
+    async with asyncio.timeout(5):
+        await collect(runner, ref, "dlv_1")
+        session = fake_gateway.sessions[ref.hermes_session_id]
+        await asyncio.to_thread(fake_gateway.auto_turn, session.id, Hold(gate), Complete(total=130), kind=None)
+        turn = asyncio.create_task(collect(runner, ref, "dlv_2"))
+        while not (session.running and session.queue):
+            await asyncio.sleep(0.005)
+        await asyncio.to_thread(fake_gateway.cancel_queued, session.id, session.queue[0][0], outcome)
+        events = await turn
+        gate.set()
+        third = await collect(runner, ref, "dlv_3")
+    assert [(e["type"], e.get("status"), e.get("text"), e.get("tokens")) for e in events] == [("completed", status, "", None)]
+    assert third[-1]["tokens"] == 30  # 쓰지 않은 접수는 시작값을 건드리지 않는다
+
+
+@pytest.mark.parametrize("payload,status", [
+    ({"outcome": "cancelled"}, "interrupted"), ({"outcome": "steered"}, "complete"), ({}, "complete"),
+    ({"outcome": "cancelled", "status": "complete"}, "complete"), ({"outcome": "completed", "status": "error"}, "error"),
+])
+def test_status_of_completion_without_status(payload, status):
+    frame = {"method": "event", "params": {"type": "message.complete", "payload": {"text": "", **payload}}}
+    assert FrameTranslator().translate(frame)[0]["status"] == status
+
+
+class EarlyPool:
+    """영수증보다 이벤트가 먼저 도착하는 연결 계층 대역."""
+
+    def __init__(self, frames, receipt):
+        self.frames, self.receipt = frames, receipt
+
+    async def wait(self, task):
+        return await task
+
+    async def subscribe(self, profile, stored, sink):
+        self.send = sink
+        return SessionState(stored, replay_epoch="epoch", generation=0, subscribed=True, vault_cursor=True), None
+
+    async def unsubscribe(self, *args):
+        pass
+
+    async def rpc(self, profile, method, params):
+        for seq, (kind, payload, admission) in enumerate(self.frames, 1):
+            params = dict(type=kind, payload=payload, seq=seq, session_id="s", replay_epoch="epoch", execution_generation=seq)
+            self.send({**params, "admission_id": admission} if admission else params)
+        return self.receipt
+
+
+@pytest.mark.parametrize("receipt,foreign,texts", [
+    ("mine", "other", ["내 답"]),       # 둘 다 있고 다르다: 버린다
+    ("mine", None, ["남의 답"]),        # 이벤트에 번호가 없다: 기존 동작
+    (None, "other", ["남의 답"]),       # 영수증에 번호가 없다: 기존 동작
+])
+@async_test
+async def test_events_that_arrive_before_the_receipt_are_judged_after_it(receipt, foreign, texts):
+    frames = [("message.start", {}, foreign), ("approval.request", {"prompt_id": "p", "execution_generation": 1}, foreign),
+              ("message.complete", {"status": "complete", "text": "남의 답"}, foreign),
+              ("message.start", {}, "mine"), ("message.complete", {"status": "complete", "text": "내 답"}, "mine")]
+    runner = GatewayRunner(EarlyPool(frames, {"admission_id": receipt, "status": "queued"} if receipt else {}))
+    async with asyncio.timeout(5):
+        events = await collect(runner, SessionRef("mira", "s"), "dlv")
+    assert [e["text"] for e in events if e["type"] == "completed"] == texts
+    dropped = texts == ["내 답"]
+    assert any(e["type"] == "approval" for e in events) is not dropped
+    assert bool(runner._prompts) is not dropped  # noqa: SLF001 - 버린 이벤트의 허락은 기억하지 않는다
+
+
+@async_test
+async def test_turn_whose_completion_is_unreplayable_ends_when_a_later_turn_runs(fake_gateway, gateway_pool):
+    """재생할 수 없는 끊김에서 내 완료를 놓치고 다음 차례가 돌고 있으면, 남의 완료를 답으로 쓰지도 영원히 기다리지도 않는다."""
+    runner = GatewayRunner(gateway_pool)
+    ref = await open_ref(runner)
+    mine, auto, attach, seen = threading.Event(), threading.Event(), threading.Event(), asyncio.Event()
+    original = gateway_pool._attach  # noqa: SLF001 - 다시 붙는 때를 시험이 정한다
+
+    def held(profile):
+        attach.wait(5)
+        return original(profile)
+
+    fake_gateway.script("mira", Delta("하나"), Hold(mine), Complete("놓친 답"))
+    turn = asyncio.create_task(collect(runner, ref, "dlv_1", seen))
+    async with asyncio.timeout(10):
+        await seen.wait()
+        gateway_pool._attach = held  # noqa: SLF001
+        await asyncio.to_thread(fake_gateway.drop_all)
+        session = fake_gateway.sessions[ref.hermes_session_id]
+        await asyncio.to_thread(fake_gateway.auto_turn, session.id, Hold(auto), Complete("알림 답"))
+        mine.set()
+        while not (session.running and not session.queue):
+            await asyncio.sleep(0.005)
+        session.epoch, session.ring = "restarted", []
+        attach.set()
+        while not fake_gateway.calls_of("session.resume"):
+            await asyncio.sleep(0.005)
+        auto.set()
+        events = await turn
+    assert events[-1]["type"] == "completed" and events[-1]["status"] == "error" and events[-1]["tokens"] is None
+    assert "알림 답" not in str(events)

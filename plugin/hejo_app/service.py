@@ -1098,19 +1098,14 @@ class Service:
             session = self.store.one("SELECT id FROM topic_sessions WHERE topic_id = ? AND profile = ?", (topic_id, profile))
             delivery_id = new_id("delivery")
             delivery_ids.append(delivery_id)
-            running = None
-            if mode == "steer":  # 진행 중인 답이 있으면 그 답에 끼워 넣는다(수신자마다 따로 판단)
-                running = self.store.one(
-                    "SELECT id, reply_message_id FROM deliveries WHERE topic_session = ? AND state = 'running' "
-                    "AND steer_of IS NULL AND reply_message_id IS NOT NULL ORDER BY seq LIMIT 1",
-                    (session["id"],),
-                )
-            if running is not None:
+            # 진행 중인 답이 있으면 그 답에 끼워 넣는다(수신자마다 따로 판단). 실행 중인 차례에 답이 아직 없으면 대기열로 간다
+            running = self.store.executing_turn(session["id"]) if mode == "steer" else None
+            if running is not None and running.reply_message_id is not None:
                 self.store.run(
                     "INSERT INTO deliveries(id, message_id, topic_id, project_id, recipient_profile, topic_session, state, "
                     "reply_message_id, steer_of, created_at, started_at) VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?)",
                     (delivery_id, message_id, topic_id, project_id, profile, session["id"],
-                     running["reply_message_id"], running["id"], now, now),
+                     running.reply_message_id, running.id, now, now),
                 )
             else:
                 self.store.run(
@@ -1155,6 +1150,8 @@ class Service:
             raise errors.delivery_not_retryable(delivery_id, old["state"])
         if old["head_wake"]:
             # 깨우기 전달(V7.8)은 사용자가 다시 시도하지 않는다(주제·구성원과 무관하게 409). 플러그인이 실패 뒤 간격이 지나면 스스로 다시 깨운다
+            raise errors.delivery_not_retryable(delivery_id, old["state"])
+        if old["follow_up_of"]:  # 후속 전달: 원래 사용자 글을 다시 보내지 않는다(계약 6절 **전달 다시 시도**)
             raise errors.delivery_not_retryable(delivery_id, old["state"])
         topic = self._topic_row(old["topic_id"])
         if topic["archived"]:

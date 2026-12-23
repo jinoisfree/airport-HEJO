@@ -15,6 +15,9 @@
   접수된 것 없음). 세션에 묶이지 않은 요청은 보내지 못했거나 재시작 거절을 받았으면 새 연결로 한 번만 다시 보낸다.
 - 새로 열기에 실패하면 상태로 남기지 않고 다음 호출이 다시 시도한다. 다만 같은 프로필에서 그 시도를 기다리던 호출들은 그 실패를
   그대로 받는다(동시에 몰린 호출이 attach를 줄줄이 다시 부르지 않게).
+- 세션의 이벤트는 턴의 수신 콜백(`sinks`)보다 먼저 `GatewayPool.on_event`에 한 번씩 간다(자동 차례를 듣는 곳, 계약 2절). 턴이 없는
+  세션도 최근 `FOLLOW_UP_WATCH_HOURS`시간 안에 썼으면 프로필마다 하나인 감시 작업이 끊긴 연결을 다시 열어 놓친 이벤트를 이어 받는다.
+  턴이 듣고 있는 세션의 복구는 `run_turn`이 한다. 세션의 수신 위치는 연결이 바뀌어도 pool이 들고 있고, 복구는 세션마다 하나씩만 한다.
 
 Hermes 모듈은 함수 안에서만 지연 import한다(`hermes_cli.chat_launch`, `hermes_constants`).
 """
@@ -34,6 +37,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from .constants import FOLLOW_UP_WATCH_HOURS
 from .runner import HermesError, HermesUnavailable, HermesUnsupported
 
 GATEWAY_PROTOCOL = "hermes-gateway-v1"
@@ -42,6 +46,7 @@ CONNECT_TIMEOUT_SECONDS = 15.0     # WebSocket 연결과 `gateway.ready`
 RPC_TIMEOUT_SECONDS = 120.0        # 요청 하나의 응답 대기
 GATEWAY_RECONNECT_ATTEMPTS = 3     # 턴 도중 끊긴 연결을 다시 붙는 최대 횟수(계약 2절). 넘으면 그 턴을 실패로 끝낸다
 RECONNECT_BACKOFF_SECONDS = (0.5, 1.0, 2.0)
+WATCH_BACKOFF_SECONDS = (1.0, 2.0, 5.0, 15.0, 30.0, 60.0, 120.0)  # 쉬는 세션 감시가 다시 붙기 전 대기. 마지막 값이 상한이다
 UNKNOWN_METHOD = -32601
 # Hermes가 "이 연결의 주인이 재시작 중이니 새로 붙어라"로 답하는 거절 사유(`hermes_cli.gateway_owner_restart.OWNER_RESTART_REASONS`와 같다).
 OWNER_RESTART_REASONS = frozenset({"runtime_draining", "runtime_retired"})
@@ -268,6 +273,17 @@ class SessionState:
     replay_idle: bool = False  # 재생 뒤 세션이 끝났으면 소비자는 큐를 비운 뒤 완료 누락을 판정한다.
     generation_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False, compare=False)
     generation_changes: int = field(default=0, init=False, compare=False)
+    stored_id: str = ""
+    lost: bool = False         # `on_event`에 `_disconnected`를 알렸고 아직 `_recovered`를 알리지 않았다
+    needs_snapshot: bool = False  # 재생으로 잇지 못했다: 다음 `recover()`는 스냅숏을 받아야 한다(다른 호출이 먼저 이었어도)
+    resumed_unseen: bool = False  # 턴이 아닌 호출이 다시 구독해, 다음 턴이 새 스냅숏(토큰 시작값·도구 진행 모드)을 아직 못 봤다
+    gate: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False, compare=False)  # 구독·복구는 세션마다 하나씩
+
+    def successor(self) -> "SessionState":
+        """다른 연결로 옮길 때 수신 위치만 잇는 새 상태. 옛 연결의 상태를 쥔 쪽(금고 등)은 계속 끊긴 것으로 본다."""
+        return SessionState(self.effective_id, replay_epoch=self.replay_epoch, last_seq=self.last_seq, revision=self.revision,
+                            generation=self.generation, stored_id=self.stored_id, lost=self.lost,
+                            needs_snapshot=self.needs_snapshot, gate=self.gate)
 
     def set_generation(self, generation: int) -> None:
         # 직원 결과의 마지막 세대 확인·로컬 송신과 순서를 정한다.
@@ -285,9 +301,10 @@ def _int(value: Any) -> int | None:
 class Connection:
     """프로필 하나의 WebSocket. 이 객체의 메서드는 연결 계층 루프 안에서만 부른다."""
 
-    def __init__(self, profile: str, ws: Any) -> None:
+    def __init__(self, profile: str, ws: Any, pool: "GatewayPool | None" = None) -> None:
         self.profile = profile
         self.ws = ws
+        self.pool = pool
         self.alive = True
         self.describe: dict[str, Any] = {}
         self._ids = itertools.count(1)
@@ -360,6 +377,7 @@ class Connection:
         if state is None:
             state = SessionState(effective_id=effective)
             self.sessions[stored_id] = state
+        state.stored_id = stored_id
         state.effective_id = effective
         state.subscribed = True
         epoch = snapshot.get("replay_epoch")
@@ -413,8 +431,43 @@ class Connection:
             state.set_generation(gen)
         if params.get("type") == "session.info" and _int(payload.get("revision")) is not None:
             state.revision = payload["revision"]
+        self._tell(state, params)
         for sink in list(state.sinks):
             sink(params)
+
+    def _tell(self, state: SessionState, params: dict[str, Any]) -> None:
+        if self.pool is not None:
+            self.pool.tell(self.profile, state.stored_id, params)
+
+    async def catch_up(self, pool: Any, stored_id: str, state: SessionState, *, omit_messages: bool | None = None) -> tuple[dict[str, Any], bool]:
+        """이 연결에서 `state`의 수신 위치부터 이어 구독한다. (스냅숏, 스냅숏이 필요했는가). `state.gate`를 쥐고 부른다."""
+        state.stored_id = stored_id
+        self.sessions[stored_id] = state  # 응답을 기다리는 동안 온 이벤트도 받게 요청보다 먼저 등록한다
+        self._by_effective[state.effective_id] = state
+        if state.replay_epoch:
+            since = await pool.rpc(self.profile, "session.events.since", {
+                "session_id": state.effective_id, "last_sequence": state.last_seq, "replay_epoch": state.replay_epoch})
+            if isinstance(since, dict) and not since.get("snapshot_required"):
+                for params in since.get("events") or []:
+                    if isinstance(params, dict):
+                        self.accept_event(params)
+            else:
+                # 아래에서 끊겨도 남긴다: 그새 받은 새 이벤트가 수신 위치를 옮기면 다음 시도가 빈틈을 알 수 없다.
+                state.needs_snapshot = True
+        else:
+            state.needs_snapshot = True
+        needed = state.needs_snapshot
+        snapshot = await pool.rpc(self.profile, "session.resume", {
+            "session_id": stored_id, "omit_messages": not needed if omit_messages is None else omit_messages})
+        if not self.alive:  # 응답 직후 끊겼거나 다른 연결이 답했다: 이 연결은 듣고 있지 않다
+            raise unavailable("Hermes 게이트웨이 연결이 끊겼습니다.", "gateway_disconnected")
+        snapshot = snapshot if isinstance(snapshot, dict) else {}
+        self.bind(stored_id, snapshot)
+        state.needs_snapshot = False
+        if state.lost:
+            state.lost = False
+            self._tell(state, {"type": "_recovered", "payload": {"running": bool(snapshot.get("running")), "replayed": not needed}})
+        return snapshot, needed
 
     async def _read(self) -> None:
         try:
@@ -449,7 +502,12 @@ class Connection:
         for fut in self._pending.values():
             if not fut.done():
                 fut.set_exception(unavailable("Hermes 게이트웨이 연결이 끊겼습니다.", "gateway_disconnected"))
-        for state in self.sessions.values():
+        if self.pool is not None:
+            self.pool.kick(self.profile)
+        for state in list(self.sessions.values()):
+            if state.subscribed and not state.lost:
+                state.lost = True
+                self._tell(state, {"type": "_disconnected"})
             state.subscribed = False
             for sink in list(state.sinks):
                 sink({"type": "_disconnected"})
@@ -468,6 +526,19 @@ class GatewayPool:
         self._locks: dict[str, asyncio.Lock] = {}
         self._failed: dict[str, tuple[float, HermesUnavailable]] = {}  # 프로필 → (마지막 열기 실패 시각, 그 오류)
         self.connect_timeout = CONNECT_TIMEOUT_SECONDS  # 연결·`gateway.ready`·첫 확인 요청 각각의 대기(시험은 줄일 수 있다)
+        # 세션 이벤트를 듣는 곳: (프로필, 저장 id, 이벤트). 연결 스레드에서 턴의 sinks보다 먼저 부른다. 끊기면 `_disconnected`,
+        # 다시 이었거나 감시를 그만두면 `_recovered {running, replayed}`가 그 짝으로 한 번 온다.
+        self.on_event: Callable[[str, str, dict[str, Any]], None] | None = None
+        self.watch_backoff: tuple[float, ...] = WATCH_BACKOFF_SECONDS
+        self.watch_seconds = FOLLOW_UP_WATCH_HOURS * 3600.0
+        self.clock: Callable[[], float] = time.monotonic  # 감시 기한의 시계(시험은 바꿀 수 있다)
+        self._closed = False
+        # 아래는 연결 계층 루프 안에서만 만진다
+        self._states: dict[tuple[str, str], SessionState] = {}  # (프로필, 저장 id) → 지금 상태(연결이 끊겨도 남는다)
+        self._used: dict[str, dict[str, float]] = {}            # 프로필 → 저장 id → 마지막으로 쓴 시각(감시 대상)
+        self._watchers: dict[str, asyncio.Task] = {}
+        self._wakes: dict[str, asyncio.Event] = {}
+        self._retries: dict[str, tuple[int, float, bool]] = {}  # 프로필 → (다음 대기 단계, 마지막 시도가 끝난 시각, 성공했는가)
 
     # -- 루프 ------------------------------------------------------------------------------------------------
     def _ensure_loop(self) -> asyncio.AbstractEventLoop:
@@ -480,6 +551,9 @@ class GatewayPool:
             return self._loop
 
     def submit(self, coro: Any) -> Future:
+        if self._closed:
+            coro.close()
+            raise unavailable("Hermes 게이트웨이 연결 계층이 닫혔습니다.", "gateway_disconnected")
         return asyncio.run_coroutine_threadsafe(coro, self._ensure_loop())
 
     def run(self, coro: Any, timeout: float = RPC_TIMEOUT_SECONDS + ATTACH_TIMEOUT_SECONDS + CONNECT_TIMEOUT_SECONDS) -> Any:
@@ -491,17 +565,28 @@ class GatewayPool:
         return await asyncio.wrap_future(self.submit(coro))
 
     def close(self) -> None:
-        loop = self._loop
-        if loop is None:
+        with self._start_lock:
+            already, self._closed = self._closed, True
+            loop = self._loop
+        if loop is None or already:
             return
 
         async def _close() -> None:
+            for task in self._watchers.values():
+                task.cancel()
             for conn in list(self._conns.values()):
                 try:
                     await conn.ws.close()
                 except Exception:  # noqa: BLE001 - 닫기 실패는 무시한다
                     pass
                 conn.close_now()
+            # 끊김을 본 읽기 작업·기다리던 호출은 스스로 끝난다. 그래도 남은 것(여는 중이던 연결)은 거둔다.
+            rest = asyncio.all_tasks() - {asyncio.current_task()}
+            if rest:
+                _, rest = await asyncio.wait(rest, timeout=1)
+            for task in rest:
+                task.cancel()
+            await asyncio.gather(*rest, return_exceptions=True)
 
         try:
             asyncio.run_coroutine_threadsafe(_close(), loop).result(5)
@@ -517,6 +602,8 @@ class GatewayPool:
             conn = self._conns.get(profile)
             if conn is not None and conn.check_alive():
                 return conn
+            if self._closed:
+                raise unavailable("Hermes 게이트웨이 연결 계층이 닫혔습니다.", "gateway_disconnected")
             failed = self._failed.get(profile)
             if failed is not None and failed[0] > asked:
                 # 이 호출이 기다리는 동안 다른 호출의 열기 시도가 방금 실패했다: 같은 실패를 준다(attach를 줄줄이 다시 부르지 않는다).
@@ -526,8 +613,13 @@ class GatewayPool:
             except HermesUnavailable as exc:
                 self._failed[profile] = (time.monotonic(), exc)  # 영구 상태가 아니다: 다음 호출은 다시 시도한다
                 raise
+            if self._closed:  # 여는 동안 닫혔다
+                conn.discard()
+                raise unavailable("Hermes 게이트웨이 연결 계층이 닫혔습니다.", "gateway_disconnected")
             self._failed.pop(profile, None)
             self._conns[profile] = conn
+            if asyncio.current_task() is not self._watchers.get(profile):
+                self.kick(profile, now=True)  # 다른 호출이 연결을 열었다: 감시는 기다리지 않고 나머지 세션을 잇는다
             return conn
 
     async def _open(self, profile: str) -> Connection:
@@ -554,7 +646,7 @@ class GatewayPool:
         if not (isinstance(first, dict) and (first.get("params") or {}).get("type") == "gateway.ready"):
             await ws.close()
             raise unavailable("Hermes 게이트웨이의 첫 프레임이 gateway.ready가 아닙니다.", "hermes_incompatible")
-        conn = Connection(profile, ws)
+        conn = Connection(profile, ws, self)
         conn.start_reader()
         try:
             try:  # 선택 표면(장부 undecided): 없으면 서버 요청 알림만 빠진다(HEJO는 서버 요청을 처리하지 않는다)
@@ -640,58 +732,173 @@ class GatewayPool:
         stored = str(snapshot.get("session_id") or "")
         if not stored:
             raise HermesError("session.create: 세션 id가 없습니다.")
-        conn.bind(stored, snapshot)
+        state = self._states.setdefault((profile, stored), SessionState(stored, stored_id=stored))
+        # 이미 듣던 세션이 끊겨 있으면(같은 요청의 재전송) 여기서 위치를 옮기지 않는다: 다음 구독이 놓친 이벤트부터 잇는다.
+        if conn.alive and (not state.replay_epoch or conn.state(stored) is state):
+            conn.sessions[stored] = state
+            conn.bind(stored, snapshot)
+        self._touch(profile, stored)
         self.compat.note_version((snapshot.get("info") or {}).get("version"))
         return stored, snapshot
 
     async def ensure_session(self, profile: str, stored_id: str, *, omit_messages: bool = True) -> tuple[Connection, SessionState, dict[str, Any] | None]:
-        """그 연결이 세션을 구독하게 한다(아직이면 `session.resume`). (연결, 상태, 새로 받은 스냅숏 또는 None)."""
-        conn = await self.connection(profile)
-        state = conn.state(stored_id)
-        if state is not None and state.subscribed:
-            return conn, state, None
-        snapshot = await self.rpc(profile, "session.resume", {"session_id": stored_id, "omit_messages": omit_messages})
-        snapshot = snapshot if isinstance(snapshot, dict) else {}
-        state = conn.bind(stored_id, snapshot)
-        self.compat.note_version((snapshot.get("info") or {}).get("version"))
-        return conn, state, snapshot
+        """그 연결이 세션을 구독하게 한다(아직이면 `session.resume`). (연결, 상태, 새로 받은 스냅숏 또는 None).
+
+        전에 듣던 세션이면 마지막으로 받은 위치부터 놓친 이벤트를 먼저 잇는다."""
+        key = (profile, stored_id)
+        async with self._states.setdefault(key, SessionState(stored_id, stored_id=stored_id)).gate:
+            conn = await self.connection(profile)
+            state = self._states.setdefault(key, SessionState(stored_id, stored_id=stored_id))
+            if conn.state(stored_id) is state and state.subscribed:
+                return conn, state, None
+            if not state.sinks and conn.state(stored_id) is not state:
+                state = self._states[key] = state.successor()
+            snapshot, needed = await conn.catch_up(self, stored_id, state, omit_messages=omit_messages)
+            # 턴이 듣고 있으면 곧 그 턴이 `recover()`를 부른다: 빈틈이 있었다는 사실을 남겨 스냅숏으로 끝을 판정하게 한다.
+            state.needs_snapshot = needed and bool(state.sinks)
+            state.resumed_unseen = True
+            self._used.setdefault(profile, {}).setdefault(stored_id, self.clock())
+            self.compat.note_version((snapshot.get("info") or {}).get("version"))
+            return conn, state, snapshot
 
     async def subscribe(self, profile: str, stored_id: str, sink: Callable[[dict[str, Any]], None]) -> tuple[SessionState, dict[str, Any] | None]:
-        conn, state, snapshot = await self.ensure_session(profile, stored_id)
+        self._used.setdefault(profile, {})[stored_id] = self.clock()
+        _, state, snapshot = await self.ensure_session(profile, stored_id)
         if sink not in state.sinks:
             state.sinks.append(sink)
+        try:
+            if snapshot is None and state.resumed_unseen:
+                # 감시 등이 먼저 이었다. 그때의 스냅숏은 낡았을 수 있어 새로 받는다(위치는 옮기지 않는다).
+                snapshot = await self.rpc(profile, "session.resume", {"session_id": stored_id, "omit_messages": True})
+                snapshot = snapshot if isinstance(snapshot, dict) else {}
+            state.resumed_unseen = False
+        except BaseException:
+            await self.unsubscribe(profile, stored_id, sink)
+            raise
         return state, snapshot
 
     async def unsubscribe(self, profile: str, stored_id: str, sink: Callable[[dict[str, Any]], None]) -> None:
-        conn = self._conns.get(profile)
-        state = conn.state(stored_id) if conn is not None else None
+        state = self._states.get((profile, stored_id))
         if state is not None and sink in state.sinks:
             state.sinks.remove(sink)
+            if state.subscribed and not state.sinks:
+                state.needs_snapshot = False
+            self._touch(profile, stored_id)
 
     async def recover(self, profile: str, stored_id: str, state: SessionState) -> dict[str, Any] | None:
         """끊긴 뒤 다시 붙는다: 새 티켓 → `session.events.since`(놓친 이벤트) → `session.resume`(그 뒤 따라잡기 프레임).
 
         구독 콜백을 먼저 붙이고 놓친 이벤트를 차례대로 그 콜백에 넘긴다. resume 중에 서버가 다시 쓰는 따라잡기 프레임은 같은 `seq`면 버리고
         그 사이에 생긴 이벤트만 넘긴다(순서·중복 없음). 놓친 이벤트를 받을 수 없으면(`snapshot_required`) 스냅숏을 돌려준다."""
-        state.replay_idle = False
-        conn = await self.connection(profile)
-        # 같은 프로필의 다른 세션이 먼저 연결을 교체했어도 이 턴이 구독한 위치부터 재생한다.
-        conn.sessions[stored_id] = state
-        conn._by_effective[state.effective_id] = state  # noqa: SLF001 - 같은 모듈
-        last_seq, epoch = state.last_seq, state.replay_epoch
-        snapshot_needed = True
-        if epoch:
-            since = await self.rpc(profile, "session.events.since", {"session_id": state.effective_id, "last_sequence": last_seq, "replay_epoch": epoch})
-            if isinstance(since, dict) and not since.get("snapshot_required"):
-                snapshot_needed = False
-                for params in since.get("events") or []:
-                    if isinstance(params, dict):
-                        conn.accept_event(params)
-        snapshot = await self.rpc(profile, "session.resume", {"session_id": stored_id, "omit_messages": not snapshot_needed})
-        snapshot = snapshot if isinstance(snapshot, dict) else {}
-        conn.bind(stored_id, snapshot)
-        state.replay_idle = not snapshot_needed and snapshot.get("running") is False
-        return snapshot if snapshot_needed else None
+        async with state.gate:
+            state.replay_idle = False
+            conn = await self.connection(profile)
+            # 같은 프로필의 다른 세션이 먼저 연결을 교체했어도 이 턴이 구독한 위치부터 재생한다.
+            snapshot, snapshot_needed = await conn.catch_up(self, stored_id, state)
+            state.replay_idle = not snapshot_needed and snapshot.get("running") is False
+            return snapshot if snapshot_needed else None
+
+    # -- 쉬는 세션 감시 ----------------------------------------------------------------------------------------
+    def tell(self, profile: str, stored_id: str, params: dict[str, Any]) -> None:
+        """`on_event`를 부른다. 듣는 쪽의 오류는 종류만 기록하고 연결 계층을 멈추지 않는다."""
+        if self.on_event is None:
+            return
+        try:
+            self.on_event(profile, stored_id, params)
+        except Exception as exc:  # noqa: BLE001 - 듣는 쪽의 결함이 턴의 전달과 읽기를 끊지 않게 한다
+            log.warning("세션 이벤트를 듣는 쪽에서 오류가 났습니다(%s).", type(exc).__name__)
+
+    def watch(self, profile: str, stored_id: str) -> None:
+        """그 세션을 감시 대상에 더한다. 어느 스레드에서든 부를 수 있고 기다리지 않으며 예외를 내지 않는다."""
+        if self._closed:
+            return
+        try:
+            self._ensure_loop().call_soon_threadsafe(self._touch, profile, stored_id)
+        except Exception as exc:  # noqa: BLE001 - 감시를 못 해도 부른 쪽은 이어 간다
+            log.warning("세션 감시를 시작하지 못했습니다(%s).", type(exc).__name__)
+
+    def _touch(self, profile: str, stored_id: str) -> None:
+        used = self._used.setdefault(profile, {})
+        added = stored_id not in used
+        used[stored_id] = self.clock()
+        if not self._heard(profile, stored_id):
+            self.kick(profile, now=added)
+
+    def _heard(self, profile: str, stored_id: str) -> bool:
+        conn = self._conns.get(profile)
+        state = conn.state(stored_id) if conn is not None and conn.alive else None
+        return state is not None and state.subscribed
+
+    def _unheard(self, profile: str) -> list[str]:
+        """감시가 다시 이을 세션. 턴이 듣고 있는 세션은 빼고, 기한이 지난 세션은 감시에서 지운다."""
+        out: list[str] = []
+        for stored_id, used in list(self._used.get(profile, {}).items()):
+            state = self._states.get((profile, stored_id))
+            if (state is not None and state.sinks) or self._heard(profile, stored_id):
+                continue
+            resuming = state is not None and state.gate.locked()  # 다른 호출이 지금 잇는 중이면 지우지 않는다
+            if self.clock() - used > self.watch_seconds and not resuming:
+                self._forget(profile, stored_id)
+            else:
+                out.append(stored_id)
+        return out
+
+    def _forget(self, profile: str, stored_id: str) -> None:
+        self._used.get(profile, {}).pop(stored_id, None)
+        state = self._states.pop((profile, stored_id), None)
+        if state is not None and state.lost:  # 더 듣지 않는다: 끊김을 알린 쪽이 끝을 알게 한다
+            state.lost = False
+            self.tell(profile, stored_id, {"type": "_recovered", "payload": {"running": False, "replayed": False}})
+
+    def kick(self, profile: str, *, now: bool = False) -> None:
+        """다시 이을 세션이 있을 수 있다. 프로필마다 감시 작업 하나를 돌린다. `now`면 이번 대기를 건너뛴다."""
+        if self._closed or not self._used.get(profile):
+            return
+        wake = self._wakes.setdefault(profile, asyncio.Event())
+        if now:
+            wake.set()
+        task = self._watchers.get(profile)
+        if task is None or task.done():
+            self._watchers[profile] = asyncio.get_running_loop().create_task(self._watch(profile, wake))
+
+    async def _watch(self, profile: str, wake: asyncio.Event) -> None:
+        while self._unheard(profile):
+            backoff = self.watch_backoff
+            step, ended, ok = self._retries.get(profile, (0, 0.0, True))
+            if ok and self.clock() - ended > backoff[-1]:
+                step = 0  # 붙자마자 다시 끊기는 연결은 간격을 줄이지 않는다
+            try:
+                await asyncio.wait_for(wake.wait(), backoff[min(step, len(backoff) - 1)])
+            except asyncio.TimeoutError:
+                pass
+            wake.clear()
+            if not self._unheard(profile):
+                break
+            ok = await self._resubscribe(profile)
+            self._retries[profile] = (step + 1, self.clock(), ok)
+        wake.clear()
+
+    async def _resubscribe(self, profile: str) -> bool:
+        ok = True
+        for stored_id in self._unheard(profile):
+            state = self._states.get((profile, stored_id))
+            if (state is not None and state.sinks) or self._heard(profile, stored_id):
+                continue  # 앞 세션을 잇는 동안 턴이 시작했거나 다른 호출이 이었다
+            try:
+                await self.ensure_session(profile, stored_id)
+            except Exception as exc:  # noqa: BLE001 - 어떤 실패든 다음 간격에 다시 한다
+                ok = False
+                log.debug("쉬는 세션을 다시 잇지 못했습니다(%s).", type(exc).__name__)
+                if isinstance(exc, RpcError) and exc.reason == "not_found":
+                    self._forget(profile, stored_id)  # Hermes에서 지워진 세션
+                    continue
+                used = self._used.get(profile, {})
+                if stored_id in used:
+                    used[stored_id] = used.pop(stored_id)  # 늘 실패하는 세션이 다른 세션을 막지 않게 뒤로 돌린다
+                conn = self._conns.get(profile)
+                if conn is None or not conn.alive:
+                    break
+        return ok
 
     async def mutate(self, profile: str, stored_id: str, request_id: str, operation: str, payload: dict[str, Any]) -> dict[str, Any]:
         """`session.mutate`. `revision_conflict`·`stale_generation`이면 거절 `data`의 새 값으로 한 번만 다시 보낸다."""

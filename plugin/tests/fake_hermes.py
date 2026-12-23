@@ -24,6 +24,7 @@ from hejo_app.runner import (
     AgentConfigSnapshot,
     AppliedItem,
     AppliedSettings,
+    AutoTurn,
     HermesConfirmationRequired,
     HermesError,
     HermesProfile,
@@ -200,6 +201,9 @@ class FakeHermes:
         self.config_error: BaseException | None = None
         self.model_set_error: BaseException | None = None
         self._intr: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Event]] = {}
+        self._auto_intr: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Event]] = {}  # 자동 차례(내 턴과 겹칠 수 있다)
+        self.auto_turn_listener: Any = None  # 실행 환경이 `Engine.accept_auto_turn`을 연결한다
+        self.watched: list[list[SessionRef]] = []  # `watch_sessions` 호출 기록
         self._scripts: dict[str, list[list[Any]]] = {}
         self._waiters: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Future]] = {}
         self._early: dict[str, Any] = {}
@@ -340,6 +344,35 @@ class FakeHermes:
             with self._lock:
                 if self._intr.get(sid, (None, None))[1] is intr:
                     self._intr.pop(sid, None)
+
+    # -- 자동 차례(계약 2절) ------------------------------------------------------------------------------------
+    def watch_sessions(self, refs: list[SessionRef]) -> None:
+        self.watched.append(list(refs))
+
+    def auto_turn(self, session: str, *steps: Any, kind: str = "process_complete", after: str | None = None) -> AutoTurn:
+        """그 세션에서 Hermes가 스스로 시작한 차례를 실제 어댑터처럼 **다른 스레드에서** 알린다. `steps`는 `script`와 같다.
+        `Complete` 없이 끝내면 완료 이벤트 없이 닫힌 스트림이 된다."""
+        turn = AutoTurn(SessionRef(self.sessions[session], session), kind, after, self._auto_events(session, list(steps)))
+        listener = self.auto_turn_listener
+        assert listener is not None, "자동 차례를 받을 곳이 연결되지 않았다"
+        thread = threading.Thread(target=listener, args=(turn,))
+        thread.start()
+        thread.join(5)
+        assert not thread.is_alive(), "accept_auto_turn이 연결 스레드를 막았다"
+        return turn
+
+    async def _auto_events(self, session: str, steps: list[Any]) -> AsyncIterator[TurnEvent]:
+        intr = asyncio.Event()
+        with self._lock:
+            self._auto_intr[session] = (asyncio.get_running_loop(), intr)
+        try:
+            yield {"type": "started"}
+            async for ev in self._steps(steps, FrameTranslator(), [], intr):
+                yield ev
+        finally:
+            with self._lock:
+                if self._auto_intr.get(session, (None, None))[1] is intr:
+                    self._auto_intr.pop(session, None)
 
     async def _race(self, awaitable: Any, intr: asyncio.Event) -> bool:
         """`awaitable`을 기다리되 사용자가 중단하면(`interrupt`) 멈추고 True를 돌려준다."""
@@ -521,6 +554,9 @@ class FakeHermes:
         with self._lock:
             target = self._intr.get(session.hermes_session_id)
             ended = self._turn_end.get(session.hermes_session_id)
+            auto = self._auto_intr.get(session.hermes_session_id)
+        if auto is not None:  # 실행 중인 자동 차례와 그 뒤에서 기다리는 내 턴을 함께 멈춘다
+            auto[0].call_soon_threadsafe(auto[1].set)
         if target is not None:
             loop, event = target
             loop.call_soon_threadsafe(event.set)

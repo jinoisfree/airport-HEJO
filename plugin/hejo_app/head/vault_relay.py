@@ -123,12 +123,6 @@ class VaultCompletion:
         self.generation = None
         self.observed = False
 
-    def other_completion(self, params):
-        # 같은 세션에서 앞 제출의 완료가 늦게 올 수 있다. 현재 제출의 끝으로 소비하지 않는다.
-        return (self.observed and self.submission is not None and params.get("type") == "message.complete"
-                and params.get("session_id") == self.session and params.get("replay_epoch") == self.epoch
-                and _identifier(params.get("admission_id")) and params["admission_id"] != self.submission[0])
-
     def observe(self, params):
         kind = params.get("type")
         payload = params.get("payload")

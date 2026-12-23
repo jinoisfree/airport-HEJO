@@ -49,6 +49,9 @@ async def test_staff_live_turn_only(scenario):
                 self.send(dict(type=kind, payload=payload, replay_epoch=epoch, seq=seq,
                                session_id="other" if scenario == "wrong_session" else "worker",
                                execution_generation=1, admission_id="current"))
+            if scenario == "wrong_receipt":  # 다른 접수의 완료로는 닫히지 않으므로 이 접수의 완료를 따로 준다
+                self.send(dict(type="message.complete", payload={"status": "complete", "text": "own"}, replay_epoch="epoch", seq=8,
+                               session_id="worker", execution_generation=2, admission_id="old"))
             if scenario == "disconnect":
                 self.send({"type": "_disconnected"})
             return {"admission_id": "old" if scenario == "wrong_receipt" else "current",
@@ -63,6 +66,8 @@ async def test_staff_live_turn_only(scenario):
                               delivery_id="delivery", attachments=(), context_block="", text="test")
     events = [event async for event in runner.run_turn(request)]
     assert events[-1]["type"] == "completed"
+    if scenario == "wrong_receipt":
+        assert [event["text"] for event in events] == ["own"]
     if scenario == "missing_cursor":
         runner.vault_requests.staff_turn.assert_not_called()
     else:
