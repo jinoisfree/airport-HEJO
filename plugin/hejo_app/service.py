@@ -688,6 +688,11 @@ class Service:
         files = [r["id"] for r in self.store.all(
             "SELECT a.id FROM attachments a JOIN topics t ON a.topic_id = t.id WHERE t.project_id = ?", (project_id,))]
         with self.store.txn():
+            topics = {r["id"] for r in self.store.all("SELECT id FROM topics WHERE project_id = ?", (project_id,))}
+            # 이 프로젝트에 맡긴 일은 위임 행도 함께 지워진다. 기다리던 다른 프로젝트의 원래 주제들(위임 행이 지워지기 전에)
+            waiting = dict.fromkeys(
+                d.origin_topic_id for d in (self.head.mem.delegations_open() if self.head is not None else ())
+                if d.target_topic_id in topics and d.origin_topic_id not in topics)
             # 주제들과 짝인 개발 작업을 푼다(주제 행이 지워지기 전에). 팀장 대화만 이 프로젝트에 있던 짝의 헤드 주제를 돌려받는다
             unlinked = JobService.unlink_head_project(self.store.conn, project_id)
             topic_title.clear_project(self.store, project_id)  # 주제들의 제목 대기 표시(주제 행이 지워지기 전에)
@@ -696,6 +701,8 @@ class Service:
             self.store.run("DELETE FROM projects WHERE id = ?", (project_id,))  # 외래 키 연쇄 삭제(Hermes 세션은 지우지 않는다)
         for head_topic_id in unlinked or ():
             dev_announce.emit_dev(self.bus, self.views, head_topic_id)  # 남는 헤드 주제의 `dev_link`가 사라졌다
+        for origin_topic_id in waiting:
+            self.announcer.topic(origin_topic_id)  # 남는 원래 주제의 `waiting_on`에서 이 프로젝트에 맡긴 일이 빠졌다
         attachments_mod.remove_files(self.store, files)
         return {"id": project_id, "deleted": True}
 
@@ -810,9 +817,11 @@ class Service:
         include_archived = archived_raw == "true"
         states = status.topic_status_map(self.store, project_id)
         rows = self.store.all("SELECT * FROM topics WHERE project_id = ? ORDER BY flight_no DESC", (project_id,))
-        # 반영 전인 개발 작업과 짝인 헤드 주제는 자신의 상태가 DEPARTED여도 active로 가른다(`status` 값은 그대로 둔다)
+        # 반영 전인 개발 작업과 짝이거나 맡긴 일을 기다리는 헤드 주제는 자신의 상태가 DEPARTED여도 active로 가른다(`status` 값은 그대로 둔다)
         developing = self._developing_topics()
-        active = {r["id"] for r in rows if states[r["id"]] in ACTIVE_TOPIC_STATUSES or r["id"] in developing}
+        waiting = self.views.waiting_on([r["id"] for r in rows])
+        active = {r["id"] for r in rows
+                  if states[r["id"]] in ACTIVE_TOPIC_STATUSES or r["id"] in developing or r["id"] in waiting}
         live = [r for r in rows if not r["archived"]]
         counts = {
             "all": len(live),
@@ -830,7 +839,7 @@ class Service:
             pages.ListSource(selected, lambda r: r["flight_no"], descending=True),
             scope,
             limit=limit, before=query.get("before"), after=query.get("after"), default_to_end=False,
-            render=lambda r: self.views.topic(r, project, states[r["id"]]), now=self._now_epoch(),
+            render=lambda r: self.views.topic(r, project, states[r["id"]], waiting.get(r["id"], [])), now=self._now_epoch(),
         )
         result["counts"] = counts
         return result

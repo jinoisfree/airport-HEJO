@@ -849,6 +849,26 @@ class MemoryStore:
             f"SELECT * FROM head_delegations WHERE state IN ({','.join('?' * len(DELEGATION_OPEN))}) ORDER BY seq",
             DELEGATION_OPEN)]
 
+    def waiting_on(self, topic_ids: list[str]) -> dict[str, list[dict[str, str]]]:
+        found: dict[str, list[dict[str, str]]] = {}
+        if not topic_ids:
+            return found
+        for row in self.store.all(
+                "SELECT g.id, g.origin_topic_id, g.target_profile, g.target_topic_id, "
+                "CASE WHEN target.state IN ('queued','running') THEN 'working' "
+                "WHEN target.state = 'failed' AND COALESCE(target.error_code, '') <> 'interrupted' THEN 'failed' "
+                "ELSE 'reporting' END AS waiting "
+                "FROM head_delegations g JOIN deliveries target ON target.id = g.target_delivery_id "
+                "LEFT JOIN deliveries report ON report.id = g.report_delivery_id "
+                f"WHERE g.state IN ({','.join('?' * len(DELEGATION_OPEN))}) "
+                f"AND g.origin_topic_id IN ({','.join('?' * len(topic_ids))}) AND g.target_topic_id <> g.origin_topic_id "
+                "AND (target.state IN ('queued','running') OR report.state IN ('queued','running')) ORDER BY g.seq",
+                (*DELEGATION_OPEN, *topic_ids)):
+            found.setdefault(row["origin_topic_id"], []).append({
+                "delegation_id": row["id"], "profile": row["target_profile"], "topic_id": row["target_topic_id"],
+                "state": row["waiting"]})
+        return found
+
     def delegation_claim(self, delegation_id: str, report_delivery_id: str) -> bool:
         # 비교 후 교체 한 문장. 스스로 트랜잭션을 열지 않는다
         return self.store.run("UPDATE head_delegations SET state = ?, report_delivery_id = ? WHERE id = ? AND state = ?",

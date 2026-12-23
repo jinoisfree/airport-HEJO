@@ -36,6 +36,8 @@ class Views:
         self.store = store
         # 헤드 답의 위임 줄(계약 5절 `Message.delegations`). 통합 코드가 `relay.links`를 넣는다. 이 파일은 head 표를 읽지 않는다
         self.head_links: Callable[[str], list[DelegationLink]] | None = None
+        # 주제별로 헤드가 맡기고 기다리는 직원(계약 5절 `Topic.waiting_on`). 통합 코드가 헤드 기억 저장소의 읽기를 넣는다
+        self.head_waiting: Callable[[list[str]], dict[str, list[dict[str, str]]]] | None = None
         # 헤드 주제와 짝인 개발 작업(계약 5절 `Topic.dev_link`)과 개발 결정 대기가 있는 헤드 주제들(계약 6절 `card_topics`).
         # 조립 코드가 개발 작업 서비스의 읽기를 넣는다. 둘 다 저장된 작업 행만 읽고 외부를 부르지 않는다
         self.dev_links: Callable[[str], dict[str, Any] | None] | None = None
@@ -231,10 +233,14 @@ class Views:
         return self.pending(self.store.one("SELECT * FROM pending WHERE id = ?", (pending_id,)))
 
     # -- 주제 -----------------------------------------------------------------------------------------------
-    def topic(self, row: sqlite3.Row, project: sqlite3.Row | None = None, state: str | None = None) -> dict[str, Any]:
+    def topic(self, row: sqlite3.Row, project: sqlite3.Row | None = None, state: str | None = None,
+              waiting: list[dict[str, str]] | None = None) -> dict[str, Any]:
+        """`state`와 `waiting`은 여러 주제를 그리는 쪽이 한 번에 읽어 둔 값이다. 없으면 이 주제 것만 읽는다."""
         project = project or self.store.one("SELECT * FROM projects WHERE id = ?", (row["project_id"],))
         if state is None:
             state = status.topic_status(self.store, row["project_id"], row["id"])
+        if waiting is None:
+            waiting = self.waiting_on([row["id"]]).get(row["id"], [])
         agents = [
             r["profile"]
             for r in self.store.all("SELECT profile FROM topic_sessions WHERE topic_id = ? ORDER BY seq", (row["id"],))
@@ -242,7 +248,7 @@ class Views:
         pending_count = int(
             self.store.scalar("SELECT COUNT(*) FROM pending WHERE topic_id = ? AND state = 'pending'", (row["id"],), 0)
         )
-        return {
+        view = {
             "id": row["id"],
             "project_id": row["project_id"],
             "title": row["title"],
@@ -261,6 +267,18 @@ class Views:
             "origin": json.loads(row["origin"]) if row["origin"] else None,
             "dev_link": self._dev_link(row["id"]),
         }
+        if waiting:  # 기다리는 직원이 있을 때만 키가 있다(계약 5절)
+            view["waiting_on"] = waiting
+        return view
+
+    def waiting_on(self, topic_ids: list[str]) -> dict[str, list[dict[str, str]]]:
+        """주제별로 헤드가 기다리는 직원. 기다리지 않는 주제는 키가 없다. 읽기 실패는 기다림 없음으로 본다."""
+        if self.head_waiting is None:
+            return {}
+        try:
+            return self.head_waiting(topic_ids)
+        except Exception:  # 기다림은 덧붙임이다. 실패해도 주제 자체는 그대로 낸다
+            return {}
 
     def _dev_link(self, head_topic_id: str) -> dict[str, Any] | None:
         """이 헤드 주제와 짝인 개발 작업(계약 5절 `Topic.dev_link`). 짝이 없거나 팀장 대화 주제가 지워졌으면 None. 읽기 실패도 짝 없음으로 본다."""
@@ -284,17 +302,25 @@ class Views:
         return self.topic(self.store.one("SELECT * FROM topics WHERE id = ?", (topic_id,)))
 
     # -- 프로젝트·멤버 ----------------------------------------------------------------------------------------
-    def member(self, row: sqlite3.Row) -> dict[str, Any]:
+    def member(self, row: sqlite3.Row, reply_count: int) -> dict[str, Any]:
         return {
             "profile": row["profile"],
             "display_name": row["display_name"],
             "role": row["role"],
             "status": status.agent_status(self.store, row["project_id"], row["profile"]),
             "joined_at": row["joined_at"],
+            "reply_count": reply_count,
         }
+
+    def _reply_counts(self, project_id: str) -> dict[str, int]:
+        """직원별로 이 프로젝트에서 끝낸 답의 수(계약 5절 `Member.reply_count`). 끼워 넣은 전달은 답이 같으므로 한 번만 센다."""
+        return {r["recipient_profile"]: int(r["replies"]) for r in self.store.all(
+            "SELECT recipient_profile, COUNT(DISTINCT reply_message_id) AS replies FROM deliveries "
+            "WHERE project_id = ? AND state = 'done' GROUP BY recipient_profile", (project_id,))}
 
     def project(self, row: sqlite3.Row) -> dict[str, Any]:
         members = self.store.all("SELECT * FROM project_members WHERE project_id = ? ORDER BY rowid", (row["id"],))
+        replies = self._reply_counts(row["id"])
         states = status.topic_status_map(self.store, row["id"])
         live = [
             states[t["id"]]
@@ -312,7 +338,7 @@ class Views:
             ),
             "status": status.project_status(live),
             "topic_count": len(live),
-            "members": [self.member(m) for m in members],
+            "members": [self.member(m, replies.get(m["profile"], 0)) for m in members],
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
         }

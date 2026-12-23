@@ -668,6 +668,10 @@ class MemoryStoreP(Protocol):
     def delegations_open(self) -> list[Delegation]:
         """상태가 sent 또는 reporting인 위임(만든 순서)."""
         ...
+    def waiting_on(self, topic_ids: list[str]) -> dict[str, list[dict[str, str]]]:
+        """원래 주제별로 헤드가 기다리는 직원(계약 5절 **WaitingOn**의 모양, 만든 순서). 기다리는 것이 없는 주제는 키가 없다.
+        대상 전달이나 보고 전달이 아직 `queued`·`running`인 열린 위임만이다. 대상 주제가 원래 주제와 같은 위임은 뺀다."""
+        ...
     def delegation_claim(self, delegation_id: str, report_delivery_id: str) -> bool:
         """sent → reporting(보고 전달을 적는다). sent가 아니면 아무것도 바꾸지 않고 거짓. 한 UPDATE이고 부르는 쪽 트랜잭션 안."""
         ...

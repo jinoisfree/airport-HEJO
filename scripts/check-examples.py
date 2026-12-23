@@ -555,6 +555,39 @@ def check_topic_dev_link_value(where, link, topic_id):
         fail(where, "%s: 결정 대기 없이 hold가 있으면 status가 delayed여야 한다" % tag)
 
 
+WAITING_KEYS = {"delegation_id", "profile", "topic_id", "state"}
+WAITING_STATES = ("working", "reporting", "failed")
+
+
+def check_topic_waiting_on_value(where, waiting, topic_id):
+    """5절 WaitingOn: 비지 않은 [{delegation_id, profile, topic_id, state}]. 기다리는 것이 없으면 키 자체가 없어야 한다."""
+    tag = "Topic(id=%r).waiting_on" % topic_id
+    if not (isinstance(waiting, list) and waiting):
+        fail(where, "%s이 비지 않은 배열이 아니다(없으면 키를 생략한다)" % tag)
+        return
+    for item in waiting:
+        if not (isinstance(item, dict) and set(item) == WAITING_KEYS):
+            fail(where, "%s 항목이 {%s}가 아니다" % (tag, ", ".join(sorted(WAITING_KEYS))))
+            continue
+        for key, prefix in (("delegation_id", "dlg_"), ("profile", ""), ("topic_id", "topic_")):
+            if not (isinstance(item[key], str) and item[key].startswith(prefix) and len(item[key]) > len(prefix)):
+                fail(where, "%s.%s가 %s비어 있지 않은 문자열이 아니다" % (tag, key, prefix and prefix + "로 시작하는 "))
+        if item["topic_id"] == topic_id:
+            fail(where, "%s.topic_id가 이 값을 실은 원래 주제다(맡은 직원이 일하는 대상 주제여야 한다)" % tag)
+        if item["state"] not in WAITING_STATES:
+            fail(where, "%s.state가 %s 중 하나가 아니다" % (tag, "·".join(WAITING_STATES)))
+    ids = [item["delegation_id"] for item in waiting if isinstance(item, dict) and isinstance(item.get("delegation_id"), str)]
+    if len(set(ids)) != len(ids):
+        fail(where, "%s에 같은 delegation_id가 두 번 있다" % tag)
+
+
+def check_member_reply_count(where, member):
+    """5절 Member.reply_count: 항상 있는 0 이상의 정수."""
+    count = member.get("reply_count")
+    if not (isinstance(count, int) and not isinstance(count, bool) and count >= 0):
+        fail(where, "Member(profile=%r).reply_count가 0 이상의 정수가 아니다" % member.get("profile"))
+
+
 def check_card_board(where, mid, card):
     """5절 CustomerCard: {cards, next, markdown}. 예시는 소스로 확인한 부분집합(composed·text·badge·divider)만 쓴다."""
     tag = "Message(id=%r).card" % mid
@@ -612,8 +645,11 @@ def check_card_item(where, tag, it):
 
 
 def check_customer_shapes(where, node):
-    """10단계: Project.customer_channel·Topic.origin·Message.card 모양과 Topic.dev_link 모양(5절). Project·Topic·Message로 보이는 객체마다 검사한다."""
+    """10단계: Project.customer_channel·Topic.origin·Message.card 모양과 Topic.dev_link·Topic.waiting_on·Member.reply_count 모양(5절).
+    Project·Member·Topic·Message로 보이는 객체마다 검사한다."""
     if isinstance(node, dict):
+        if "profile" in node and "joined_at" in node:
+            check_member_reply_count(where, node)
         if "workspace_path" in node and "lead_profile" in node and "members" in node:
             if "customer_channel" not in node:
                 fail(where, "Project(id=%r)에 customer_channel 키가 없다" % node.get("id"))
@@ -635,6 +671,8 @@ def check_customer_shapes(where, node):
                 fail(where, "Topic(id=%r)에 dev_link 키가 없다" % node.get("id"))
             else:
                 check_topic_dev_link_value(where, node["dev_link"], node.get("id"))
+            if "waiting_on" in node:
+                check_topic_waiting_on_value(where, node["waiting_on"], node.get("id"))
         if "seq" in node and "author_kind" in node:
             if "card" not in node:
                 fail(where, "Message(id=%r)에 card 키가 없다" % node.get("id"))
