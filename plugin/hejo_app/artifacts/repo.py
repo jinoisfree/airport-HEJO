@@ -63,19 +63,22 @@ LEFT JOIN artifact_blobs b ON b.artifact_id = a.id AND b.version = a.version
 LEFT JOIN projects p ON p.id = a.project_id
 """
 
-# 다시 시도한 글은 전달이 여럿이다. 마지막 전달로 판정한다.
+# 다시 시도한 글은 전달이 여럿이다. 후속 전달은 다시 시도할 수 없으므로 실패와 `delivery_id`는 후속 전달을 뺀 마지막 전달로 정하고,
+# 그 전달이나 뒤에 이어진 후속 전달이 끝나지 않았으면 작업 중이다(계약 6절 **요청 상태**).
+_WORKING = ("EXISTS (SELECT 1 FROM deliveries w WHERE w.topic_id = r.topic_id AND w.message_id = r.message_id AND w.seq >= d.seq "
+            "AND w.state IN ('queued', 'running'))")
 _REQUEST_SQL = f"""
 SELECT r.message_id, r.topic_id, r.mode, r.artifact_id, r.created_at, t.project_id, t.flight_no, p.name AS project_name,
-  d.id AS delivery_id, d.recipient_profile, d.state, d.error_code, d.error_message,
+  d.id AS delivery_id, d.recipient_profile, d.state, d.error_code, d.error_message, {_WORKING} AS working,
   COALESCE(a.title, substr(m.text, 1, {_REQUEST_TITLE_CHARS})) AS title
 FROM artifact_requests r
-JOIN deliveries d ON d.seq = (SELECT MAX(seq) FROM deliveries WHERE topic_id = r.topic_id AND message_id = r.message_id)
+JOIN deliveries d ON d.seq = (
+  SELECT MAX(seq) FROM deliveries WHERE topic_id = r.topic_id AND message_id = r.message_id AND follow_up_of IS NULL)
 JOIN messages m ON m.id = r.message_id
 JOIN topics t ON t.id = r.topic_id
 JOIN projects p ON p.id = t.project_id
 LEFT JOIN artifacts a ON a.id = r.artifact_id
 """
-_WORKING = "d.state IN ('queued', 'running')"
 
 _COLLECTION_SQL = """
 SELECT c.id, c.name, c.created_at, (
@@ -252,7 +255,7 @@ def _artifact(row: sqlite3.Row, match: str | None = None) -> dict[str, Any]:
 
 
 def _request(row: sqlite3.Row) -> dict[str, Any]:
-    state = {"queued": "working", "running": "working", "failed": "failed"}.get(row["state"], "empty")
+    state = "working" if row["working"] else "failed" if row["state"] == "failed" else "empty"
     error = None
     if state == "failed" and row["error_code"]:
         error = {"code": row["error_code"], "message": row["error_message"] or ""}

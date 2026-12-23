@@ -53,6 +53,18 @@ class World:
                        "VALUES (?, ?, ?, 'agent', ?, ?, 'completed', 't')", (f"r-{mid}", topic, self.n * 2 + 1, profile, f"d-{mid}"))
         return mid
 
+    def follow(self, mid: str, state: str = "running", *, topic: str = "t1", profile: str = "mira") -> str:
+        """그 글에 이어진 후속 전달 하나와 그 답. 답 번호를 돌려준다."""
+        self.n += 1
+        did, reply = f"f{self.n}", f"rf{self.n}"
+        self.store.run(
+            "INSERT INTO deliveries(id, message_id, topic_id, project_id, recipient_profile, topic_session, state, reply_message_id, "
+            "created_at, follow_up_of) VALUES (?, ?, ?, 'p', ?, ?, ?, ?, 't', ?)",
+            (did, mid, topic, profile, f"s-{topic}-{profile}", state, reply, f"d-{mid}"))
+        self.store.run("INSERT INTO messages(id, topic_id, seq, author_kind, author_profile, delivery_id, state, created_at) "
+                       "VALUES (?, ?, ?, 'agent', ?, ?, 'completed', 't')", (reply, topic, self.n * 2 + 1, profile, did))
+        return reply
+
     def deliver(self, mid: str, topic: str, profile: str, state: str, did: str) -> None:
         self.store.run(
             "INSERT INTO deliveries(id, message_id, topic_id, project_id, recipient_profile, topic_session, state, reply_message_id, "
@@ -370,6 +382,29 @@ def test_request_states_follow_the_last_delivery(world):
     assert states() == [(revise, "empty"), (create, "empty")] and world.repo.detail(aid)["working"] is None
     world.repo.record(topic_id="t1", profile="mira", message_id=f"r-{revise}", items=[NewVersion("plan", "document", "일정", "", "둘")])
     assert states() == [(create, "empty")]
+
+
+def test_follow_up_keeps_the_request_working_but_never_becomes_the_one_to_retry(world):
+    def shown() -> list[tuple[str, str]]:
+        return [(r["state"], r["delivery_id"]) for r in world.repo.list({})["requests"]]
+
+    def end(state: str) -> None:
+        world.store.run("UPDATE deliveries SET state = ? WHERE follow_up_of IS NOT NULL AND state = 'running'", (state,))
+
+    asked = world.ask(context=ArtifactContext("create"), state="done")
+    first = world.follow(asked)
+    assert shown() == [("working", f"d-{asked}")] and world.do("dismiss", asked) == []
+    end("failed")
+    assert shown() == [("empty", f"d-{asked}")]  # 후속 답의 실패는 다시 시도할 수 없다
+    world.store.run("UPDATE deliveries SET state = 'failed', error_code = 'interrupted', error_message = '멈춤' WHERE id = ?", (f"d-{asked}",))
+    world.follow(asked, "done")
+    failed, = world.repo.list({})["requests"]
+    assert (failed["state"], failed["delivery_id"], failed["error"]) == ("failed", f"d-{asked}", {"code": "interrupted", "message": "멈춤"})
+    saved = world.follow(asked)
+    assert shown() == [("working", f"d-{asked}")] and saved != first
+    world.repo.record(topic_id="t1", profile="mira", message_id=saved, items=[NewVersion("n", "document", "n", "", "1")])
+    end("done")
+    assert shown() == []
 
 
 def test_dismiss_skips_working_and_finished_requests_never_come_back(world):
