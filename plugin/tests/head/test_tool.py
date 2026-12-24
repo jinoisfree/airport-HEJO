@@ -28,9 +28,12 @@ from hejo_app.head.tool import (
     INVALID_ARGS,
     NOT_ALLOWED,
     NOT_FOUND,
+    PHOTO_NO_ORIGIN,
+    PHOTO_RELAY_TURN,
     REJECTED,
     TOOL_SCHEMA,
     UNAVAILABLE,
+    WAKE_TURN,
     HeadOps,
     make_handler,
     refuse,
@@ -48,7 +51,7 @@ from hejo_app.head.types import (
     MemorySource,
     Refused,
 )
-from .test_acceptance_delegation import ask_head, delegations
+from .test_acceptance_delegation import FakePhotos, ask_head, delegations
 from .test_acceptance_head import HEAD, assign
 
 NOW = "2026-01-01T00:00:00Z"
@@ -207,8 +210,9 @@ def test_schema_is_one_command_object():
     assert params["required"] == ["command"] and set(params["properties"]) == {"command"}
     command = params["properties"]["command"]
     assert command["properties"]["action"]["enum"] == [
-        "index", "search", "read", "connect", "note", "remind", "forget", "files", "file_save", "file_delete",
+        "index", "search", "read", "connect", "photo", "note", "remind", "forget", "files", "file_save", "file_delete",
         "dev_list", "dev_start", "dev_tell"]
+    assert command["properties"]["photo"]["type"] == "boolean" and command["properties"]["tab"]["type"] == "string"
     for field in ("instruction", "file_ids", "path", "name", "file_id", "remind_at", "requested"):
         assert field in command["properties"]
     assert command["additionalProperties"] is False
@@ -216,7 +220,8 @@ def test_schema_is_one_command_object():
     assert command["properties"]["remind_at"]["type"] == ["string", "null"]
     assert command["properties"]["requested"]["type"] == "boolean"
     for phrase in ("files", "file_save", "file_delete", "instruction", "file_ids", "[HEJO 위임 결과]", "헤드가 대신 쓴 글",
-                   "record", "remind_at", "requested", "remind {memory_id, remind_at, requested?}"):
+                   "record", "remind_at", "requested", "remind {memory_id, remind_at, requested?}", "note?, photo?}",
+                   "photo {tab}"):
         assert phrase in TOOL_SCHEMA["description"]
     assert refuse("사유") == '{"ok":false,"error":"사유"}'
 
@@ -673,13 +678,14 @@ def test_connect_passes_instruction_and_file_ids(w):
     ops = HeadOps(w.mem, w.scope, w.search, conn, clean)
     out = json.loads(ops.handle("hera", "hs-1", {"command": {
         "action": "connect", "profile": "mira", "topic_id": w.t_work, "instruction": "견적서를 표로 정리해 주세요",
-        "file_ids": ["head_file_b", "head_file_a"], "memory_ids": ["mem_1"], "note": "급함"}}))
+        "file_ids": ["head_file_b", "head_file_a"], "memory_ids": ["mem_1"], "note": "급함", "photo": True}}))
     assert out == {"ok": True, "rows": [{"topic_id": "t_target", "message_id": "m_new", "profile": "mira",
                                          "created_topic": False}]}
     ((flags, kw),) = conn.calls
     assert flags == w.flags()
     assert kw == {"profile": "mira", "topic_id": w.t_work, "project_id": None, "title": None, "memory_ids": ("mem_1",),
-                  "note": "급함", "instruction": "견적서를 표로 정리해 주세요", "file_ids": ("head_file_b", "head_file_a")}
+                  "note": "급함", "instruction": "견적서를 표로 정리해 주세요", "file_ids": ("head_file_b", "head_file_a"),
+                  "photo": True}
 
 
 def test_connect_without_new_fields_passes_defaults(w):
@@ -688,7 +694,7 @@ def test_connect_without_new_fields_passes_defaults(w):
     ops.handle("hera", "hs-1", {"command": {"action": "connect", "profile": "mira", "project_id": w.p1, "title": "새",
                                             "instruction": None, "file_ids": None}})
     ((_, kw),) = conn.calls
-    assert (kw["instruction"], kw["file_ids"], kw["memory_ids"], kw["note"]) == (None, (), (), "")
+    assert (kw["instruction"], kw["file_ids"], kw["memory_ids"], kw["note"], kw["photo"]) == (None, (), (), "", False)
 
 
 def test_connect_refusal_from_connector_is_passed_through(w):
@@ -700,6 +706,50 @@ def test_connect_refusal_from_connector_is_passed_through(w):
     out = json.loads(ops.handle("hera", "hs-1", {"command": {"action": "connect", "profile": "mira",
                                                              "topic_id": w.t_work, "file_ids": ["head_file_x"]}}))
     assert out == {"ok": False, "error": "그 file_id의 파일이 저장소에 없습니다."}
+
+
+# -- 결과 사진(계약 1.9.1절 **결과 사진**) ----------------------------------------------------------------------------------
+TAB = "HEJO_TAB " + "a" * 32 + " " + "B" * 32
+PHOTO = {"action": "photo", "tab": TAB}
+
+
+def test_photo_is_taken_for_the_answering_delivery(w):
+    photos = w.ops.photos = FakePhotos()
+    assert w.call(PHOTO) == {"ok": True, "rows": [{"photo": "ready"}]}
+    assert photos.taken == [("hera", w.delivery, TAB)] and set(photos.shots) == {w.delivery}
+    photos.reason = "로그인 칸이 보여 찍지 않았습니다."
+    assert w.call(PHOTO) == {"ok": False, "error": photos.reason}
+    for bad in ({"action": "photo"}, {"action": "photo", "tab": 1}, dict(PHOTO, topic_id=w.t_work)):
+        assert w.call(bad) == {"ok": False, "error": INVALID_ARGS}
+    assert w.call(PHOTO, profile="mira") == {"ok": False, "error": NOT_ALLOWED}
+    assert len(photos.taken) == 2
+
+
+def test_photo_without_the_photo_module_is_unavailable(w):
+    assert w.call(PHOTO) == {"ok": False, "error": UNAVAILABLE}
+
+
+@pytest.mark.parametrize("change,reason", [
+    ("head_wake = 'wake_0001'", WAKE_TURN),
+    ("head_relay = 'relay_0001'", PHOTO_RELAY_TURN),
+    ("state = 'done'", PHOTO_NO_ORIGIN),
+])
+def test_photo_only_while_answering_the_user(w, change, reason):
+    photos = w.ops.photos = FakePhotos()
+    w.store.run(f"UPDATE deliveries SET {change} WHERE id = ?", (w.delivery,))
+    assert w.call(PHOTO) == {"ok": False, "error": reason}
+    assert photos.taken == []
+
+
+def test_photo_is_dropped_when_the_answer_ends_during_the_shot(w):
+    class Slow(FakePhotos):
+        def take(self, *call):
+            w.store.run("UPDATE deliveries SET state = 'failed' WHERE id = ?", (w.delivery,))
+            return super().take(*call)
+
+    photos = w.ops.photos = Slow()
+    assert w.call(PHOTO) == {"ok": False, "error": PHOTO_NO_ORIGIN}
+    assert len(photos.taken) == 1 and photos.shots == {}
 
 
 # -- 헤드 저장소(head-delegation REQ-HDG-01) ------------------------------------------------------------------------------

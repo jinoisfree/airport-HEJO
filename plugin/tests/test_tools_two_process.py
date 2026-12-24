@@ -11,16 +11,17 @@ import importlib.util
 import json
 import subprocess
 import sys
+import threading
 from contextlib import asynccontextmanager
 
 from fake_hermes import Complete, Gate, Wait
-from harness import PLUGIN_ROOT, async_test, make_env, new_topic, wait_for
+from harness import PLUGIN_ROOT, async_test, make_env, messages, new_topic, wait_for
 from hejo_app import runtime as rt_mod
 from hejo_app.errors import RelayError
 from hejo_app.head.tool import NOT_ALLOWED
 from hejo_app.studio.devroom import NO_LEAD_JOB
 from hejo_app.tool_relay import Listener
-from head.test_acceptance_delegation import HEAD, ask_head, delegations, rows, stage, turns
+from head.test_acceptance_delegation import HEAD, FakePhotos, ask_head, delegations, rows, stage, turns
 from head.test_acceptance_proactive import remember, wake_turns
 from test_finance_tool import SAVE, lead_env
 from test_head_dev_integration import LEAD, attached, start as start_development
@@ -115,6 +116,32 @@ async def test_head_delegates_from_another_process(hermes_home):
         await wait_for(lambda: len(turns(env, "atlas")) == 1)
         gate.open()
         await env.idle()
+
+
+@async_test
+async def test_photo_waits_outside_the_event_loop_and_lands_on_the_answer(hermes_home):
+    async with two_processes(hermes_home) as (env, gateway):
+        _, topic = await stage(env)
+        loop, started, done = asyncio.get_running_loop(), asyncio.Event(), threading.Event()
+
+        class Slow(FakePhotos):
+            def take(self, *call):
+                assert threading.current_thread() is not main
+                asyncio.run(asyncio.sleep(0))  # 촬영은 이 스레드에서 새 루프를 돌린다
+                loop.call_soon_threadsafe(started.set)
+                return super().take(*call) if done.wait(10) else "촬영을 기다리는 동안 웹앱이 멈췄다"
+
+        main = threading.current_thread()
+        Slow().install(env)
+        _, session, gate = await ask_head(env, topic, "예약 화면을 사진으로 남겨 줘")
+        shot = asyncio.create_task(gateway.head(session, action="photo", tab="HEJO_TAB " + "a" * 32 + " " + "b" * 32))
+        await started.wait()
+        await env.ok(await env.get("/head"))  # 찍는 동안에도 웹앱은 답한다
+        done.set()
+        assert await shot == {"ok": True, "rows": [{"photo": "ready"}]}
+        gate.open()
+        await env.idle()
+        assert [a["name"] for a in (await messages(env, topic))[-1]["attachments"]] == ["결과 화면.jpg"]
 
 
 @async_test

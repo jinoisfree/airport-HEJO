@@ -7,11 +7,11 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from fake_hermes import FakeHermes
+from fake_hermes import Complete, FakeHermes, Gate, Raise, Wait
 from harness import async_test, make_env, messages, new_topic, parse_sse, send, wait_for
-from head.test_acceptance_delegation import HEAD, stage
+from head.test_acceptance_delegation import HEAD, FakePhotos, ask_head, stage, tool, turns
 from hejo_app import attachments, engine
-from hejo_app.adapter import GatewayRunner
+from hejo_app.adapter import GatewayRunner, HermesError
 from hejo_app.head import browser_cdp, search_screen
 from test_secure_input_processes import _Pool
 
@@ -139,3 +139,137 @@ async def test_omitted_or_failed_photo_does_not_break_delivery(hermes_home, monk
         assert shot.await_count == int(case not in ("other", "interrupted", "pending", "delegated"))
         assert store.scalar("SELECT count(*) FROM attachments") == 0
         assert not list(attachments.attachments_dir(store).glob("*"))
+
+
+# -- 사용자가 부탁한 결과 사진(계약 1.9.1절 **결과 사진**). 촬영은 대역이고 붙이기만 본다 ------------------------------------------
+TAB = "HEJO_TAB " + "a" * 32 + " " + "b" * 32
+
+
+def _files(env):
+    store = env.runtime.store
+    return store.scalar("SELECT count(*) FROM attachments"), len(list(attachments.attachments_dir(store).glob("*")))
+
+
+def _checks(*answers):
+    """확인 함수의 답을 차례로 준다(저장 직전, 저장 직후)."""
+    left = list(answers)
+    return lambda: left.pop(0)
+
+
+async def _shot(env, topic, *steps):
+    """헤드가 답하는 중에 사진을 찍고 `steps`로 답을 끝낸다. (전달 id, 마지막 답)."""
+    gate = Gate()
+    env.fake.script(HEAD, Wait(gate), *steps)
+    before = len(turns(env, HEAD))
+    sent = await send(env, topic, "예약 화면을 사진으로 남겨 줘", [HEAD])
+    await wait_for(lambda: len(turns(env, HEAD)) > before)
+    assert tool(turns(env, HEAD)[-1]["session"], action="photo", tab=TAB)["ok"]
+    gate.open()
+    await env.idle()
+    return sent["deliveries"][0]["id"], (await messages(env, topic))[-1]
+
+
+@async_test
+async def test_result_photo_is_attached_to_the_completed_answer(hermes_home):
+    async with make_env(hermes_home) as env:
+        _, tid = await stage(env)
+        photos = FakePhotos().install(env)
+        delivery, reply = await _shot(env, tid, Complete(text="예약했어요"))
+        [photo] = reply["attachments"]
+        assert photo == {"id": photo["id"], "name": "결과 화면.jpg", "mime": "image/jpeg",
+                         "size": len(FakePhotos.IMAGE), "kind": "image"}
+        data = await env.ok(await env.get(f"/topics/{tid}/attachments/{photo['id']}"))
+        assert base64.b64decode(data["data_base64"]) == FakePhotos.IMAGE
+        assert photos.shots == {} and photos.popped == [delivery]
+        # 다음 답에는 붙지 않는다
+        await send(env, tid, "고마워", [HEAD])
+        await env.idle()
+        assert "attachments" not in (await messages(env, tid))[-1] and _files(env) == (1, 1)
+
+
+@pytest.mark.parametrize("case", ["failed", "stream", "blocked", "blocked_after_save"])
+@async_test
+async def test_result_photo_is_discarded(hermes_home, case):
+    async with make_env(hermes_home) as env:
+        _, tid = await stage(env)
+        photos = FakePhotos().install(env)
+        if case.startswith("blocked"):
+            photos.check = _checks(*((False,) if case == "blocked" else (True, False)))
+        end = {"failed": Complete(status="error"), "stream": Raise(HermesError("끊김"))}.get(case, Complete(text="예약했어요"))
+        _, reply = await _shot(env, tid, end)
+        assert reply["state"] == ("completed" if case.startswith("blocked") else "failed")
+        assert "attachments" not in reply and photos.shots == {} and _files(env) == (0, 0)
+
+
+@async_test
+async def test_result_photo_is_discarded_when_the_user_stops_the_answer(hermes_home):
+    async with make_env(hermes_home) as env:
+        _, tid = await stage(env)
+        photos = FakePhotos().install(env)
+        _, session, gate = await ask_head(env, tid, "예약해 줘")
+        assert tool(session, action="photo", tab=TAB)["ok"]
+        await env.ok(await env.post(f"/topics/{tid}/interrupt", {}))
+        gate.open()
+        await env.idle()
+        reply = (await messages(env, tid))[-1]
+        assert reply["state"] == "cancelled" and "attachments" not in reply
+        assert photos.shots == {} and _files(env) == (0, 0)
+
+
+@pytest.mark.parametrize("checks,names", [((True, True), ["결과 화면.jpg"]), ((True, False), []), ((False,), ["검색 결과.jpg"])])
+@async_test
+async def test_result_photo_comes_before_the_search_photo(hermes_home, monkeypatch, checks, names):
+    fake, pool = _runner(monkeypatch)
+    async with make_env(hermes_home, fake=fake) as env:
+        _, tid = await stage(env)
+        photos = FakePhotos().install(env)
+        photos.check = _checks(*checks)
+
+        async def capture(*args):  # 검색 사진을 찍는 때는 헤드의 턴이 아직 끝나지 않은 때다
+            photos.take(HEAD, env.runtime.store.scalar("SELECT id FROM deliveries WHERE state='running'"), TAB)
+            return SHOT
+
+        monkeypatch.setattr(search_screen, "capture_search", capture)
+        await _answer(env, pool, tid)
+        reply = (await messages(env, tid))[-1]
+        assert [a["name"] for a in reply.get("attachments", [])] == names
+        assert photos.shots == {} and _files(env) == (len(names), len(names))
+
+
+@pytest.mark.parametrize("text,shown", [("예약이 끝났어요", True), ("[SILENT]", False)])
+@async_test
+async def test_result_photo_on_a_follow_up_answer(hermes_home, text, shown):
+    """후속 답에도 붙는다. 보일 내용이 없어 지워지는 후속 답이면 사진도 남지 않는다."""
+    async with make_env(hermes_home) as env:
+        _, tid = await stage(env)
+        photos = FakePhotos().install(env)
+        await send(env, tid, "예약이 끝나면 사진을 남겨 줘", [HEAD])
+        await env.idle()
+        session, gate = turns(env, HEAD)[-1]["session"], Gate()
+        env.fake.auto_turn(session, Wait(gate), Complete(text=text))
+        await wait_for(lambda: env.runtime.store.scalar("SELECT id FROM deliveries WHERE follow_up_of IS NOT NULL"))
+        assert tool(session, action="photo", tab=TAB)["ok"]
+        gate.open()
+        await env.idle()
+        replies = await messages(env, tid)
+        assert len(replies) == (3 if shown else 2) and "attachments" not in replies[1]
+        assert [a["name"] for a in replies[-1].get("attachments", [])] == (["결과 화면.jpg"] if shown else [])
+        assert photos.shots == {} and _files(env) == (int(shown), int(shown))
+
+
+@async_test
+async def test_finishing_an_ended_delivery_leaves_no_result_photo(hermes_home):
+    async with make_env(hermes_home) as env:
+        _, tid = await stage(env)
+        photos = FakePhotos().install(env)
+        sent = await send(env, tid, "안녕", [HEAD])
+        await env.idle()
+        delivery, before = sent["deliveries"][0]["id"], await messages(env, tid)
+        photos.take(HEAD, delivery, TAB)
+        env.runtime.engine._finish(delivery, message_state="completed", delivery_state="done", error_code=None,
+                                   error_message=None, text="중복")
+        assert photos.shots == {} and await messages(env, tid) == before and _files(env) == (0, 0)
+        del env.runtime.engine.result_photos  # 이 부품이 없는 조립에서도 답은 끝난다
+        await send(env, tid, "다시", [HEAD])
+        await env.idle()
+        assert (await messages(env, tid))[-1]["state"] == "completed"
