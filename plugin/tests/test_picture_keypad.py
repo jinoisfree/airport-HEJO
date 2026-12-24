@@ -1023,7 +1023,6 @@ async def _capture_scenario(conn, endpoint, port):
         assert captured is not None
         jpeg, document = captured
         assert jpeg.startswith(b"\xff\xd8\xff") and document == (endpoint, page_id, loader)
-        assert await browser_cdp.capture_profile("atlas") is not None
 
         # 스크린샷 도중 문서가 바뀌면 그림을 주지 않는다.
         original = browser_cdp._shoot

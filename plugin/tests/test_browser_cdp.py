@@ -273,17 +273,6 @@ def test_cdp_url_for_without_hermes_falls_back_to_env(monkeypatch):
 
 
 @async_test
-async def test_capture_profile_uses_profile_address(profiles):
-    cdp = FakeCdp()
-    async with cdp.running() as url:
-        profiles("atlas", {"browser": {"cdp_url": url}})
-        assert await browser_cdp.capture_profile("atlas") == JPEG
-        assert await browser_cdp.capture_profile("mira") is None
-    # 화면은 한 번만 찍고, 찍힌 문서를 직전과 직후에 읽는다(capture_profile_document와 같은 경로).
-    assert [c["method"] for c in cdp.calls] == ["Page.getFrameTree", "Page.captureScreenshot", "Page.getFrameTree"]
-
-
-@async_test
 async def test_capture_profile_document_returns_captured_document(profiles):
     cdp = FakeCdp()
     async with cdp.running() as url:
@@ -293,9 +282,8 @@ async def test_capture_profile_document_returns_captured_document(profiles):
         # 스크린샷 사이에 문서가 바뀌면 그림을 버린다.
         cdp.loaders = ["L1", "L2"]
         assert await browser_cdp.capture_profile_document("atlas") is None
-        cdp.loaders = ["L1", "L2"]
-        assert await browser_cdp.capture_profile("atlas") is None
-    assert [c["method"] for c in cdp.calls].count("Page.captureScreenshot") == 3
+    # 화면은 한 번만 찍고, 찍힌 문서를 직전과 직후에 읽는다.
+    assert [c["method"] for c in cdp.calls] == ["Page.getFrameTree", "Page.captureScreenshot", "Page.getFrameTree"] * 2
 
 
 @async_test

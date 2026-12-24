@@ -3089,12 +3089,6 @@ async def capture_profile_document(profile: str) -> tuple[bytes, tuple[str, str,
     return await _guarded(_capture_document(url), 4.0, "브라우저 화면을 읽지 못했습니다", None)
 
 
-async def capture_profile(profile: str) -> bytes | None:
-    """그 프로필의 CDP 주소에서 화면 한 장(`capture_profile_document`의 그림만). 주소가 없으면 None."""
-    captured = await capture_profile_document(profile)
-    return captured[0] if captured else None
-
-
 async def capture_profile_view(profile: str) -> View | None:
     """그 프로필의 CDP 주소에서 화면 한 장과 대상 페이지·보이는 영역(`cdp_url_for` + `capture_view`)."""
     url = await asyncio.to_thread(cdp_url_for, profile)
