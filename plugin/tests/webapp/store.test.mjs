@@ -240,6 +240,16 @@ test('빈 번호가 있어도 진짜로 놓친 글은 알아챈다', () => {
   assert.equal(apply(answering(), completed(message(4, { id: 'msg_2' }))).chat.refresh, 1);
 });
 
+test('옮겨지기 전에 읽은 페이지가 늦게 와도, 빠진 답이 있다는 것을 잊지 않는다', () => {
+  // msg_5는 가지고 있지 않다. 둘 다 옮겨져 13(msg_5)이 비고 14에 msg_10이 붙는다.
+  let state = apply(open([streaming(10), mine(11)], 'cursor_10'), steered(mine(12, '끼움'), [move(5, 13), move(10, 14)]));
+  const latest = page([message(15), message(16)], 'cursor_15');
+  assert.equal(hasGap(state.chat.items, latest), true);
+  state = mergeMessagePage(state, T, page([streaming(10), mine(11)], 'cursor_10'), 'latest');
+  assert.deepEqual(seqs(state), [11, 12, 14]);
+  assert.equal(hasGap(state.chat.items, latest), true);
+});
+
 test('client_message_id가 있으면 그 대기만 확인 중이 된다', () => {
   const state = { ...open(), sends: [send('a', '네', { state: 'failed' }), send('b', '네')] };
   assert.deepEqual(flags(apply(state, steered(mine(1, '네'), null, 'b'))), [false, true]);

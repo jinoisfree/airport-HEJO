@@ -330,7 +330,9 @@ export function mergeMessagePage(state, topicId, page, mode) {
   const incoming = new Map();
   for (const message of page.items) {
     const local = incoming.get(message.id) || known.get(message.id);
-    incoming.set(message.id, withSeq(mergeMessage(local, message, streams), Math.max(message.seq, local?.seq ?? 0)));
+    const merged = withSeq(mergeMessage(local, message, streams), Math.max(message.seq, local?.seq ?? 0));
+    // 옮겨지기 전에 읽은 페이지는 옮겨진 자리의 앞이 이어졌는지 알려 주지 않는다.
+    incoming.set(message.id, local?.afterGap && local.seq > message.seq ? { ...merged, afterGap: true } : merged);
   }
 
   // 빈틈이 남은 채로 합치면 빠진 구간이 보이지 않으므로 최신 페이지로 바꾼다.
