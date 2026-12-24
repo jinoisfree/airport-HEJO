@@ -27,9 +27,8 @@ enum TicketSpeech {
         case .stopped: return "여기서 멈췄어요"
         case .working:
             guard showsTools, let activity, activity.kind != .thinking else { return idle }
-            if let line = lines[activity.name] { return line }
-            // `skills_list`·`skill_manage`는 도구로 올 수 있다.
-            return activity.kind == .skill || activity.name.hasPrefix("skill") ? "스킬 확인하고 있어요" : "도구 쓰고 있어요"
+            // 이름이 `skill`로 시작하는 도구는 서버가 모두 `.skill`로 보낸다(계약 5절 Activity).
+            return lines[activity.name] ?? (activity.kind == .skill ? "스킬 확인하고 있어요" : "도구 쓰고 있어요")
         }
     }
 }
