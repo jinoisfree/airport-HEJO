@@ -27,7 +27,7 @@ from .test_acceptance_delegation import HEAD, delegate, delegations, reports, st
 @async_test
 async def test_card_input_only_answers_original_turn_once(hermes_home, monkeypatch, profile, decision):
     capture = AsyncMock(return_value=b"\xff\xd8\xff\xe0screen")  # 카드 입력 허용 화면(확인 카드에 싣는다)
-    monkeypatch.setattr("hejo_app.head.browser_cdp.capture_profile", capture)
+    monkeypatch.setattr("hejo_app.head.result_photo.capture_origin", capture)
     # 결제 후 화면 사진(7일 보관)은 찍힌 문서와 함께 받고 인증 화면 보호(설계 4.6)를 거친다.
     document = AsyncMock(return_value=(b"\xff\xd8\xff\xe0screen", ("http://127.0.0.1:9", "P1", "L1")))
     monkeypatch.setattr("hejo_app.head.browser_cdp.capture_profile_document", document)
@@ -51,7 +51,7 @@ async def test_card_input_only_answers_original_turn_once(hermes_home, monkeypat
         try:
             # 화면을 찍은 뒤 활성 프로필을 다시 확인하므로 카드 등록이 끝날 때까지 기다린다.
             await wait_for(lambda: bool(requests._consents))
-            capture.assert_awaited_once_with(profile)
+            capture.assert_awaited_once_with(profile, "https://example.com")
             item, = (await requests.handle("cookie", pending))["items"]
             assert (item["profile"], item["head"], item["action"], item["manager"]) == (
                 profile, HEAD, "vault.consent", "local")
@@ -80,10 +80,47 @@ async def test_card_input_only_answers_original_turn_once(hermes_home, monkeypat
             profile, turns(env, profile)[0]["session"], "card", "once" if decision == "approve" else "deny")
         photo = profile != HEAD and decision == "approve"
         assert capture.await_count == 1 and document.await_count == int(photo)
-        assert all(call.args == (profile,) for call in capture.await_args_list + document.await_args_list)
+        assert all(call.args == (profile,) for call in document.await_args_list)
         assert svc.store.scalar("SELECT COUNT(*) FROM attachments WHERE topic_id=? AND name LIKE 'vault-screen-%'",
                                 (topic,)) == int(photo)
         assert len(reports(env)) == int(profile != HEAD)
+
+
+@pytest.mark.parametrize("status, tool, shot", [
+    ("complete", "browser_navigate", True), ("error", "browser_navigate", False), ("complete", "read_file", False),
+])
+@async_test
+async def test_result_photo_is_taken_after_the_delegated_turn_is_done(hermes_home, status, tool, shot):
+    """실제 엔진이 직원 전달을 끝낸 뒤에만 찍고, 보고의 위임 줄에 사진이 붙는다. 촬영만 대역이다."""
+    async with make_env(hermes_home) as env:
+        project, topic = await stage(env)
+        svc = env.runtime.service
+        asked, seen = set(), []
+
+        def requested(delivery_id):
+            found = delivery_id in asked
+            asked.discard(delivery_id)
+            return found
+
+        async def capture_only_tab(profile):
+            seen.append((profile, svc.store.scalar("SELECT state FROM deliveries WHERE id=?", (target,))))
+            return b"\xff\xd8\xff\xe0result", lambda: True
+
+        svc.result_photos = SimpleNamespace(requested=requested, capture_only_tab=capture_only_tab)
+        gate = Gate()
+        env.fake.script("atlas", ToolStart("c", tool), ToolEnd("c", tool), Wait(gate), Complete(text="끝", status=status))
+        await delegate(env, topic, project, instruction="예약 화면을 남겨 줘")
+        target = delegations(env)[0]["target_delivery_id"]
+        asked.add(target)
+        gate.open()
+        await env.idle()
+        assert seen == ([("atlas", "done")] if shot else []) and asked == set()
+        report, = reports(env)
+        assert report["state"] == "done"
+        line, = svc.views.message_by_id(report["reply_message_id"])["delegations"]
+        assert line["role"] == "report"
+        assert line.get("screen_attachment_id") == svc.store.scalar("SELECT attachment_id FROM payment_screens")
+        assert ("screen_attachment_id" in line) is shot
 
 
 @pytest.mark.parametrize("completion", ["current", "missing", "foreign"])

@@ -118,9 +118,9 @@ private func photoReply(_ id: String, _ name: String, _ data: Data = samplePNG()
     .ok(#"{"id":"\#(id)","name":"\#(name)","mime":"\#(mime)","size":\#(data.count),"data_base64":"\#(data.base64EncodedString())"}"#)
 }
 
-private func searchReply(size: Int) -> String {
+private func searchReply(name: String = "검색 결과.jpg", size: Int) -> String {
     let reply = Fixture.message("msg_run", seq: 2, text: "가격 비교", delivery: "dlv_run")
-    let photo = #"{"id":"att_search","name":"검색 결과.jpg","mime":"image/jpeg","size":\#(size),"kind":"image"}"#
+    let photo = #"{"id":"att_search","name":"\#(name)","mime":"image/jpeg","size":\#(size),"kind":"image"}"#
     return String(reply.dropLast()) + #","attachments":[\#(photo)]}"#
 }
 
@@ -479,10 +479,11 @@ struct ChatSentPhotoViewTests {
         #expect(h.server.sent("GET", path).count == 1)
     }
 
-    @Test("목록에서 열었을 때 만료된 검색 결과는 글을 유지하고 사진만 실패로 표시한다")
-    func expiredSearchPhoto() async throws {
+    @Test("목록에서 열었을 때 만료된 답 사진은 글을 유지하고 사진만 실패로 표시한다. 부탁한 결과 사진은 이름표가 다르다",
+          arguments: [("검색 결과.jpg", "검색 결과 화면"), ("결과 화면.jpg", "결과 화면")])
+    func expiredSearchPhoto(name: String, label: String) async throws {
         let path = "/topics/topic_a/attachments/att_search"
-        let message = searchReply(size: 10)
+        let message = searchReply(name: name, size: 10)
         let h = await TerminalHarness.make {
             $0.plugin("GET", "/topics/topic_a/messages", .ok(Fixture.page([message])))
             $0.plugin("GET", path, .error(404, code: "attachment_not_found"))
@@ -491,7 +492,7 @@ struct ChatSentPhotoViewTests {
         let listed = try #require(h.model.messages.items.first)
         let scene = AXScene(row(listed, h.model))
         defer { scene.close() }
-        #expect(await waitUntil { scene.photos().map(\.label) == ["검색 결과 화면, 사진을 불러오지 못했어요"] })
+        #expect(await waitUntil { scene.photos().map(\.label) == ["\(label), 사진을 불러오지 못했어요"] })
         #expect(h.model.messages.items.first?.text == "가격 비교")
         MessagePhotoTile.tap(h.model.attachmentPhotos, key("att_search"))
         #expect(h.model.attachmentPhotos.enlarged == nil)

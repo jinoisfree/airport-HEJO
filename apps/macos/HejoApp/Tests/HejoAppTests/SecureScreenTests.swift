@@ -37,6 +37,95 @@ struct SecureScreenTests {
         #expect(server.writes.isEmpty)
     }
 
+    @Test("확대 창에서 ⌘V는 편집 메뉴를 거쳐 한 번만 붙고, 보내지 못한 이유는 화면 크기를 바꾸지 않고 아래쪽 한 줄에 보인다",
+          .oneWindow, arguments: [NSSize(width: 850, height: 590), NSSize(width: 560, height: 420)])
+    func pasteInWindow(_ size: NSSize) async throws {
+        NSApplication.shared.finishLaunching()
+        let previousMenu = NSApp.mainMenu
+        MainMenu.install(on: NSApp)
+        let board = NSPasteboard(name: NSPasteboard.Name("hejo.test.securescreen." + UUID().uuidString))
+        // 앱을 활성화하지 않고도 키 창이 되는 패널을 쓴다. 편집 메뉴는 키 창에만 명령을 보낸다.
+        let window = TerminalPanel(contentRect: NSRect(origin: NSPoint(x: 120, y: 120), size: size),
+                                   styleMask: TerminalWindowPolicy.styleMask, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer {
+            window.close()
+            window.contentView = nil
+            center.stop()
+            NSApp.mainMenu = previousMenu
+            board.releaseGlobally()
+        }
+        let item = try await opened()
+        let host = NSHostingView(rootView: BrowserHelpPreview(center: center, item: item, enlarged: .constant(true)))
+        host.sizingOptions = []
+        window.contentView = host
+        window.setContentSize(size)
+        window.makeKeyAndOrderFront(nil)
+        func receiver(_ node: NSView) -> BrowserInputEventView? {
+            (node as? BrowserInputEventView) ?? node.subviews.lazy.compactMap { receiver($0) }.first
+        }
+        func settle() async throws {
+            for _ in 0..<5 {
+                try await Task.sleep(for: .milliseconds(20))
+                host.layoutSubtreeIfNeeded()
+            }
+        }
+        func command(_ text: String) throws {
+            board.clearContents()
+            board.setString(text, forType: .string)
+            if NSApp.keyWindow !== window { window.makeKeyAndOrderFront(nil) }
+            try #require(NSApp.keyWindow === window)
+            let event = try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: .command, timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, characters: "v", charactersIgnoringModifiers: "v",
+                isARepeat: false, keyCode: KeyCode.v))
+            expectGeneralPasteboardUnchanged { NSApp.sendEvent(event) }
+        }
+        func picture() throws -> NSBitmapImageRep {
+            let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            return bitmap
+        }
+        try await settle()
+        let view = try #require(receiver(host))
+        view.pasteboard = board
+        try command("누르기 전")
+        #expect(server.writes.isEmpty)
+
+        server.plugin("GET", screen, frame("second"))
+        let point = view.convert(CGPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
+        NSApp.sendEvent(try #require(NSEvent.mouseEvent(
+            with: .leftMouseDown, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)))
+        try #require(await waitUntil { center.displayFrame(item)?.frameID == "second" && center.controlling.isEmpty })
+        try await settle()
+        #expect(receiver(host) === view)
+        server.plugin("GET", screen, frame("third"))
+        try command("첫 줄\r\n둘째 줄\r\n")
+        try #require(await waitUntil { center.displayFrame(item)?.frameID == "third" && center.controlling.isEmpty })
+        try await settle()
+        #expect(server.writes.count == 2)
+        #expect(server.writes.last?.json == ["frame_id": .string("second"), "text": .string("첫 줄\n둘째 줄")])
+
+        let area = view.convert(view.bounds, to: nil)
+        let before = try picture()
+        try command(String(repeating: "가", count: 2001))
+        try await settle()
+        #expect(center.notice == SecureInputCenter.textTooLongNotice)
+        #expect(server.writes.count == 2)
+        #expect(view.convert(view.bounds, to: nil) == area)
+        let after = try picture()
+        // 달라진 픽셀 줄은 안내 한 줄 자리뿐이고 화면 그림보다 아래에 있다.
+        let rows = (0..<after.pixelsHigh).filter { y in
+            stride(from: 0, to: after.pixelsWide, by: 1).contains { x in before.colorAt(x: x, y: y) != after.colorAt(x: x, y: y) }
+        }
+        let scale = CGFloat(after.pixelsHigh) / host.bounds.height
+        let first = try #require(rows.first), last = try #require(rows.last)
+        #expect(CGFloat(first) >= (host.bounds.height - area.minY) * scale)
+        #expect(CGFloat(last - first) < 18 * scale)
+        #expect(window.contentRect(forFrameRect: window.frame).size == size)
+    }
+
     @Test("일시적인 연결 끊김 뒤 이전 입력을 버리고 같은 요청에서 다시 조작한다")
     func reconnectPreview() async throws {
         defer { center.stop() }

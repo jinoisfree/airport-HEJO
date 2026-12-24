@@ -74,8 +74,8 @@ def _ids(values: Iterable[str]) -> list[str]:
 
 def digest_of(*, profile: str, topic_id: str | None = None, project_id: str | None = None, title: str | None = None,
               instruction: str | None = None, file_ids: Iterable[str] = (), memory_ids: Iterable[str] = (),
-              note: str = "") -> str:
-    """같은 턴 안의 넘기기 중복 판정 값(handoff 4.5절). 기존 주제면 project_id·title은 보지 않는다."""
+              note: str = "", photo: bool = False) -> str:
+    """같은 턴 안의 넘기기 중복 판정 값(handoff 4.5절). 기존 주제면 project_id·title은 보지 않는다. `photo`는 참일 때만 넣는다."""
     new_topic = topic_id is None
     payload = {
         "profile": profile,
@@ -87,6 +87,8 @@ def digest_of(*, profile: str, topic_id: str | None = None, project_id: str | No
         "memory_ids": sorted(_ids(memory_ids)),
         "note": note.strip() if isinstance(note, str) else "",
     }
+    if photo:
+        payload["photo"] = True
     raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
@@ -102,7 +104,7 @@ class Connector:
 
     def connect(self, flags: SessionFlags, *, profile: str, topic_id: str | None = None, project_id: str | None = None,
                 title: str | None = None, memory_ids: tuple[str, ...] = (), note: str = "",
-                instruction: str | None = None, file_ids: tuple[str, ...] = ()) -> ConnectResult:
+                instruction: str | None = None, file_ids: tuple[str, ...] = (), photo: bool = False) -> ConnectResult:
         if self._external is not None and self._external.is_private(flags):
             raise Refused(PRIVATE_SESSION)
         turn = self._mem.answering_turn(flags.topic_session_id)
@@ -114,7 +116,8 @@ class Connector:
         files = self._pick_files(file_ids)
         round_no = self._round(turn.relay_id)
         digest = digest_of(profile=profile, topic_id=topic_id, project_id=project_id, title=title,
-                           instruction=instruction, file_ids=[f.id for f in files], memory_ids=memory_ids, note=note)
+                           instruction=instruction, file_ids=[f.id for f in files], memory_ids=memory_ids, note=note,
+                           photo=photo)
         same = self._mem.delegation_same(turn.delivery_id, digest)
         if same is not None:
             return ConnectResult(topic_id=same.target_topic_id, message_id=same.target_message_id,
@@ -132,7 +135,8 @@ class Connector:
             head_profile=flags.profile, target_profile=profile, topic_id=topic_id, project_id=project.id,
             title=None if topic_id is not None else title, text=text, origin_topic_id=origin.topic_id,
             origin_message_id=origin.id, brief=brief, authored=authored, files=files,
-            origin_delivery_id=turn.delivery_id, origin_session_id=turn.session_id, round=round_no, digest=digest))
+            origin_delivery_id=turn.delivery_id, origin_session_id=turn.session_id, round=round_no, digest=digest,
+            photo=photo))
 
     def delivery_brief(self, brief: str) -> str:
         """저장된 HEJO 부분은 그대로 두고 선택한 외부 참조만 전달 시점에 해석한다."""

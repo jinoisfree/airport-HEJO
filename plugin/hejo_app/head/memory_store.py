@@ -88,6 +88,8 @@ _REMIND_KEY = "(CASE WHEN r.requested != 0 THEN 0 ELSE 1 END)"  # 정렬 키의 
 # 끝난 대화 글: 사용자 글 또는 완료된 직원 답, 지워지지 않았고 비어 있지 않은 것
 _DONE_MSG = ("cleared = 0 AND text != '' AND (author_kind = 'user' OR (author_kind = 'agent' AND state = 'completed'))")
 _MSG_COLS = "id, topic_id, seq, author_kind, author_profile, recipients, text, created_at"
+# 미리보기를 줄 수 있는 전달. 상태는 묻지 않되 대기 중인 전달, 끼워 넣은 전달, 답이 아직 없는 후속 전달은 뺀다.
+_PREVIEW_TURN = "steer_of IS NULL AND state != 'queued' AND (follow_up_of IS NULL OR reply_message_id IS NOT NULL)"
 _TOPIC_COLS = ("t.id, t.project_id, t.title, t.flight_no, t.archived, t.last_message_at, "
                "COALESCE(p.kind, 'general') AS pkind")
 
@@ -716,17 +718,23 @@ class MemoryStore:
             (topic_id, delivery_id, profile),
         ))
 
-    def preview_latest_head(self, topic_id: str, delivery_id: str, profile: str) -> bool:
-        """이 전달이 그 주제에서 `profile`(헤드)이 받은 가장 최근 전달인가. 상태는 묻지 않되 `queued`와 끼어들기(steer)는 뺀다.
+    def preview_head_turn(self, topic_id: str, delivery_id: str, profile: str) -> bool:
+        """이 전달이 그 주제에서 `profile`(헤드)이 받은 미리보기 대상 전달(`_PREVIEW_TURN`)인가."""
+        return bool(self.store.scalar(
+            f"SELECT 1 FROM deliveries WHERE topic_id = ? AND id = ? AND recipient_profile = ? AND {_PREVIEW_TURN}",
+            (topic_id, delivery_id, profile),
+        ))
 
-        가장 최근은 생성 순서(`deliveries.seq`)로 정한다. 다시 대기열로 돌아간 전달(`queued`)과 답이 아직 없는 후속 전달은 후보에서 빠진다.
-        """
-        latest = self.store.scalar(
-            "SELECT id FROM deliveries WHERE topic_id = ? AND recipient_profile = ? AND steer_of IS NULL "
-            "AND state != 'queued' AND (follow_up_of IS NULL OR reply_message_id IS NOT NULL) ORDER BY seq DESC LIMIT 1",
-            (topic_id, profile),
-        )
-        return latest is not None and latest == delivery_id
+    def preview_superseded(self, topic_id: str, delivery_id: str, profile: str) -> bool:
+        """이 전달이 밀려났는가: 같은 주제에서 `profile`(헤드)이 뒤에 받은 전달 가운데 하나라도 브라우저 도구를 시작했거나, 그 전달이
+        맡긴 위임(상태 무관)의 대상 전달이 시작했다. 앞뒤는 생성 순서(`deliveries.seq`)로 정한다."""
+        return bool(self.store.scalar(
+            f"SELECT 1 FROM deliveries AS later WHERE topic_id = ? AND recipient_profile = ? AND {_PREVIEW_TURN} "
+            "AND seq > (SELECT seq FROM deliveries WHERE id = ?) AND (browser_used = 1 OR EXISTS ("
+            "SELECT 1 FROM head_delegations g JOIN deliveries t ON t.id = g.target_delivery_id "
+            "WHERE g.origin_delivery_id = later.id AND t.browser_used = 1)) LIMIT 1",
+            (topic_id, profile, delivery_id),
+        ))
 
     def preview_browser_used(self, topic_id: str, delivery_id: str, profile: str) -> bool:
         """이 전달(주제·id·받는 프로필이 모두 맞는 행)이 브라우저 도구를 시작한 적이 있는가(`deliveries.browser_used = 1`).

@@ -905,7 +905,7 @@ async def replay(name: str, ex: dict[str, Any], tmp_home: Path) -> list[str]:
                         seed.delivery(delivery, "msg_beta", "topic_beta", "proj_beta", profile, "tsess_beta", "running")
                     row = store.one("SELECT * FROM deliveries WHERE id=?", (delivery,))
                     ref = SessionRef(profile, f"sess_example_{profile}")
-                    with patch("hejo_app.head.browser_cdp.capture_profile", AsyncMock(return_value=None)):
+                    with patch("hejo_app.head.result_photo.capture_origin", AsyncMock(return_value=None)):
                         await env.runtime.engine._on_approval(row, ref, {
                             "request_id": "req", "surface": "vault-payment",
                             "command": "Fill payment card '개인 카드' on https://example.com",

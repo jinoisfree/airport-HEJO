@@ -32,6 +32,7 @@ from .views import Views, topic_grant_offered
 
 log = logging.getLogger("hejo_app")
 
+Photo = tuple[bytes, Callable[[], bool]]  # 답에 붙일 사진과, 저장한 뒤에도 남겨도 되는지 다시 보는 확인 함수
 THINKING_LABEL = "생각 중"
 SEARCH_PHOTO_TIMEOUT = 3.0
 STOPPED_BY_USER = "사용자가 중단했습니다."
@@ -101,8 +102,6 @@ class Engine:
         self._acts: dict[str, _ActivityState] = {}
         self._plans: dict[str, context_attach.ContextPlan] = {}
         self._streams: dict[str, _ReplyStream] = {}
-        # 보호 확인을 통과한 검색 사진의 (발급 세대 표, 찍힌 문서). `_finish`가 저장 뒤 다시 확인한다(설계 4.6).
-        self._photo_guards: dict[str, tuple[int, Any]] = {}
         self.daily_task: asyncio.Task | None = None
         self.head = None  # `head.Head`(runtime이 넣는다). 없으면 헤드 기억 주입·정리 알림이 없다
         self.artifacts: ArtifactRepo | None = None  # runtime이 넣는다. 없으면 안내·저장이 없다
@@ -516,13 +515,11 @@ class Engine:
                         photo = await self._search_photo(d, ref, assignment.revision, digest,
                                                          ev.get("search_target_sha256"))
                         if not self._is_open(d["id"]):
-                            self._photo_guards.pop(d["id"], None)
                             return
                     blobs = None
                     if saves_artifacts and ev.get("status") == "complete":
                         blobs = await self._artifact_files(d, ev.get("text") or accumulated)
                         if not self._is_open(d["id"]):  # 파일을 읽는 동안 중단됐다: 읽은 것을 버린다
-                            self._photo_guards.pop(d["id"], None)
                             return
                     self._on_completed(d, ev, accumulated, plan, photo, artifacts=blobs)
                     return
@@ -783,6 +780,7 @@ class Engine:
     def _drop_follow_up(self, d: Any) -> None:
         """보일 내용 없이 끝난 후속 전달의 행을 지우고, 그 사이 알린 상태를 되돌린다. 메시지 이벤트는 내지 않는다."""
         self.store.run("DELETE FROM deliveries WHERE id = ? AND follow_up_of IS NOT NULL AND reply_message_id IS NULL", (d["id"],))
+        self._pop_result_photo(d["id"])  # 전달이 닫힌 뒤에 찍힌 사진은 도구가 스스로 버린다
         self.announcer.agent(d["project_id"], d["recipient_profile"], d["topic_id"])
         self.announcer.topic(d["topic_id"])
 
@@ -1093,12 +1091,12 @@ class Engine:
 
     # -- 끝내기 -------------------------------------------------------------------------------------------------
     async def _search_photo(self, d: Any, ref: SessionRef, revision: int, digest: str,
-                            target_digest: str | None) -> bytes | None:
+                            target_digest: str | None) -> Photo | None:
         """다른 전달이 끝나거나 중단되는 동안에도 원래 답에만 사진을 붙인다.
 
         인증 화면과 저장 사진의 분리(설계 4.6): (1) 찍기 전에 발급 세대 표(`screen_ticket`)를 받고, (2) 찍힌 문서와 함께 그림을
-        받고, (3) 돌려주기 직전에 `screen_allowed`를 확인한다. 카드는 다른 스레드에서 발급되므로 `_finish`가 첨부를 저장한 뒤
-        같은 확인을 한 번 더 하고 어긋나면 방금 만든 첨부를 지운다(결제 화면 사진과 같은 순서).
+        받고, (3) 돌려주기 직전에 `screen_allowed`를 확인한다. 카드는 다른 스레드에서 발급되므로 같은 확인을 함께 돌려주고,
+        `_finish`가 첨부를 저장한 뒤 한 번 더 불러 어긋나면 방금 만든 첨부를 지운다(결제 화면 사진과 같은 순서).
         """
         from .head import browser_cdp, search_screen
         from .head.secure_input import browser_key
@@ -1130,29 +1128,33 @@ class Engine:
                 if not (isinstance(shot, tuple) and len(shot) == 2):
                     return None
                 photo, document = shot
+
+                def allowed() -> bool:
+                    return screens.screen_allowed(ticket, document)
+
                 if (photo and endpoint == await asyncio.to_thread(browser_cdp.cdp_url_for, ref.profile)
-                        and current() and browser_key(document[0]) == browser_key(endpoint)
-                        and screens.screen_allowed(ticket, document)):
-                    self._photo_guards[d["id"]] = (ticket, document)  # `_finish`가 저장 뒤 다시 확인한다
-                    return photo
+                        and current() and browser_key(document[0]) == browser_key(endpoint) and allowed()):
+                    return photo, allowed
         except Exception:
             # 설정, 대상 검증 또는 촬영 실패는 답변 실패가 아니다. 주소와 예외 원문은 기록하지 않는다.
             pass
         return None
 
-    def _recheck_photo(self, topic_id: str, reply_id: str, guard: tuple[int, Any]) -> None:
-        """저장 뒤 보호 확인(설계 4.6). 그 사이 카드가 발급됐으면(곧바로 닫혔어도) 방금 붙인 검색 사진의 행·연결·파일을 지운다."""
-        screens = getattr(self, "secure_inputs", None)
-        if screens is not None and screens.screen_allowed(*guard):
-            return
+    def _pop_result_photo(self, delivery_id: str) -> Photo | None:
+        """사용자가 부탁한 결과 사진(계약 1.9.1절 **결과 사진**). 꺼내면 지워지므로 붙이지 않으면 버려진다."""
+        photos = getattr(self, "result_photos", None)
+        return photos.pop(delivery_id) if photos is not None else None
+
+    def _drop_photo(self, topic_id: str, reply_id: str, name: str) -> None:
+        """저장하는 사이 카드가 발급됐다(곧바로 닫혔어도, 설계 4.6). 방금 `name`으로 붙인 사진의 행·연결·파일을 지운다."""
         raw = self.store.scalar("SELECT attachment_ids FROM messages WHERE id = ?", (reply_id,))
         try:
             ids = json.loads(raw) if raw else []
         except ValueError:
             ids = []
         ids = [aid for aid in ids if isinstance(aid, str)
-               and self.store.scalar("SELECT 1 FROM attachments WHERE id = ? AND topic_id = ? AND name = '검색 결과.jpg'",
-                                     (aid, topic_id))]
+               and self.store.scalar("SELECT 1 FROM attachments WHERE id = ? AND topic_id = ? AND name = ?",
+                                     (aid, topic_id, name))]
         if not ids:
             return
         with self.store.txn():
@@ -1162,7 +1164,7 @@ class Engine:
         attachments.remove_files(self.store, ids)
 
     def _on_completed(self, d: Any, ev: dict[str, Any], accumulated: str, plan: context_attach.ContextPlan | None,
-                      photo: bytes | None = None, at: str | None = None,
+                      photo: Photo | None = None, at: str | None = None,
                       artifacts: dict[str, FileBlob | FileRejected] | None = None) -> None:
         usage = ev.get("usage") or {}
         self._store_usage(d["topic_session"], usage.get("used"), usage.get("limit"))
@@ -1196,7 +1198,7 @@ class Engine:
         close_pending_steers: bool = False,
         tokens: int | None = None,
         notify_head: bool = True,
-        photo: bytes | None = None,
+        photo: Photo | None = None,
         at: str | None = None,
         artifacts: dict[str, FileBlob | FileRejected] | None = None,
     ) -> None:
@@ -1205,13 +1207,10 @@ class Engine:
         끼워 넣은(steer) 전달이 이 답에 붙어 있으면 같은 결과로 함께 닫는다. `tokens`는 완료 이벤트가 알려 준 이 턴의 토큰 수이고
         이 전달 행에만 저장한다(끼워 넣은 전달과 완료 이벤트 없이 닫힌 전달은 NULL, 계약 2절 '턴 토큰 측정'). `at`은 놓친 답이 Hermes에서
         끝난 시각이고, 없으면 지금이다. 순서값(`finished_ord`·`completed_ord`)은 시각과 관계없이 HEJO가 끝낸 순서다.
-        `artifacts`는 답에서 아티팩트를 찾아 저장할 때만 준다(읽어 둔 파일, 없으면 빈 dict).
+        `artifacts`는 답에서 아티팩트를 찾아 저장할 때만 준다(읽어 둔 파일, 없으면 빈 dict). `photo`는 검색 결과 사진이다.
         """
         self.devices.cancel(delivery_id)
-        # 검색 결과 사진은 `_search_photo`가 보호 확인을 마친 것만 받는다(확인 근거가 없으면 붙이지 않는다).
-        guard = self._photo_guards.pop(delivery_id, None)
-        if guard is None:
-            photo = None
+        result_photo = self._pop_result_photo(delivery_id)  # 어떻게 끝나든 꺼내 메모리에 남기지 않는다
         d = self.store.one("SELECT * FROM deliveries WHERE id = ?", (delivery_id,))
         if d is None or d["state"] in ("done", "failed"):
             return
@@ -1241,7 +1240,11 @@ class Engine:
         self._close_activities(d, reply["id"], failed=message_state != "completed")
         self._plans.pop(delivery_id, None)
         now = at or self.store.now_ts()
-        with attachments.reply_transaction(self.store, d["topic_id"], reply["id"], photo):
+        photo_name = "검색 결과.jpg"
+        if result_photo is not None and message_state == "completed" and result_photo[1]():
+            photo, photo_name = result_photo, "결과 화면.jpg"  # 부탁한 사진이 검색 결과 사진보다 먼저다
+        image, allowed = photo or (None, None)
+        with attachments.reply_transaction(self.store, d["topic_id"], reply["id"], image, photo_name):
             ordinal = self.store.next_ord()
             final_text = reply["text"] if text is None else text
             self.store.run(
@@ -1258,8 +1261,9 @@ class Engine:
                     self.store, d["topic_id"], d["recipient_profile"], session["last_seen_seq"], d["message_id"], reply["seq"], plan
                 )
                 self.store.run("UPDATE topic_sessions SET last_seen_seq = ? WHERE id = ?", (seen, session["id"]))
-        if photo and guard is not None:
-            self._recheck_photo(d["topic_id"], reply["id"], guard)
+        self._pop_result_photo(delivery_id)  # 위에서 꺼낸 뒤 전달이 닫히기 전에 찍힌 사진. 닫힌 뒤의 것은 도구가 스스로 버린다
+        if allowed is not None and not allowed():  # 카드는 다른 스레드에서 발급되므로 저장 뒤 한 번 더 본다
+            self._drop_photo(d["topic_id"], reply["id"], photo_name)
         if artifacts is not None:  # 답 저장과 다른 트랜잭션이라 여기서 실패해도 답은 완료로 남는다
             intake.record_reply(self.artifacts, topic_id=d["topic_id"], profile=d["recipient_profile"], message_id=reply["id"],
                                 text=final_text, blobs=artifacts)

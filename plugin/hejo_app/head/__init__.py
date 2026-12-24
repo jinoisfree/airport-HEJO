@@ -42,6 +42,13 @@ from .worker import Worker
 log = logging.getLogger("hejo_app")
 
 CONNECT_TIMEOUT_SECONDS = 30  # 도구 스레드가 대시보드 이벤트 루프의 전송을 기다리는 상한
+# 브라우저 안내의 끝에 붙는 결과 사진·단계 설명 안내(계약 9.7절 5번). 탭을 확인하는 코드는 바로 앞 보안 입력 안내의 두 줄이다.
+PHOTO_GUIDANCE = (
+    f"\n사용자가 끝난 화면의 사진을 부탁했을 때만 그 탭에서 위 작업 탭 확인 코드 두 줄을 단독 실행하고, 출력된 HEJO_TAB 줄을 그대로 "
+    f"{HEAD_TOOLSET}의 photo의 tab에 넣으세요. 이 줄도 답변에는 쓰지 마세요. 직원에게 맡긴 일이면 대신 connect에 photo: true를 주세요. "
+    "거절되면 결제 페이지를 새로고침하거나 다시 제출하지 말고 사유를 알리세요. 사진을 찍지 못했으면 붙였다고 말하지 마세요. "
+    "작업 탭 확인이 아닌 browser_exec 코드의 첫 줄에는 지금 하는 일을 짧은 한국어 주석으로 쓰세요."
+)
 
 
 class Head:
@@ -131,6 +138,7 @@ class Head:
                     "비밀이 없는 결과 확인부터 재개하세요. 결제는 다시 시도하지 마세요. "
                     "failed가 오면 내부 코드를 노출하지 말고 필요한 도움과 화면을 연결하지 못한 사실을 알린 뒤 중지하세요. 입력 결과 불명(unconfirmed)으로 바꾸지 마세요. "
                     f"{secure_input_tool.INPUT_GUIDANCE}"
+                    f"{PHOTO_GUIDANCE}"
                 )
         if brief:
             rendered = self.connector.delivery_brief(brief)
@@ -257,7 +265,8 @@ class HeadDesk:
 
         # 요청 저장소는 HeadDesk 다음에 초기화되므로 촬영·조작 시점에 조회한다.
         head.browser_preview = BrowserPreview(
-            blocked=blocks_preview, allowed=lambda target: service.secure_inputs.preview_allowed(target)
+            blocked=blocks_preview, allowed=lambda target: service.secure_inputs.preview_allowed(target),
+            touched=lambda target, active: service.secure_inputs.manual_touched(target, active)
         )
         self._assignment_lock = asyncio.Lock()
         self.loop: asyncio.AbstractEventLoop | None = None  # 대시보드 이벤트 루프(첫 요청 때 걸린다). 도구 스레드의 연결 전송에 쓴다
@@ -513,7 +522,15 @@ class HeadDesk:
             raise
         if created:
             svc.announcer.topic(topic_id)
-        svc.engine.schedule_after_send(message_id, delivery_ids)
+        photos = self.head.ops.photos if request.photo else None
+        if photos is not None:  # 전달이 바로 끝나도 놓치지 않게 시작을 예약하기 전에 적는다
+            photos.request(delivery_ids[0])
+        try:
+            svc.engine.schedule_after_send(message_id, delivery_ids)
+        except BaseException:
+            if photos is not None:
+                photos.requested(delivery_ids[0])  # 읽으면 지워진다
+            raise
         return ConnectResult(topic_id=topic_id, message_id=message_id, delivery_id=delivery_ids[0], created_topic=created,
                              delegation_id=delegation.id)
 

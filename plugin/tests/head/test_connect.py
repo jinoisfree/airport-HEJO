@@ -353,6 +353,8 @@ BASE = dict(profile="mira", topic_id=None, project_id="p1", title="새 일", ins
     ({"instruction": None}, False),
     ({"note": ""}, False),
     ({"profile": "nova"}, False),
+    ({"photo": True}, False),                                       # 결과 사진 요청은 참일 때만 값에 들어간다
+    ({"photo": False}, True),
 ])
 def test_digest_normalization(change, same):
     assert (digest_of(**{**BASE, **change}) == digest_of(**BASE)) is same
@@ -369,6 +371,13 @@ def test_digest_definition():
                 "file_ids": ["f1", "f2"], "memory_ids": ["k1"], "note": "메모"}
     raw = json.dumps(expected, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     assert digest_of(**{**BASE, "file_ids": ("f2", "f1"), "title": " 새 일 "}) == hashlib.sha256(raw).hexdigest()
+
+
+def test_connect_passes_the_photo_request(w):
+    w.connect(photo=True)
+    w.connect()
+    assert [r.photo for r in w.sent] == [True, False]
+    assert w.sent[0].digest == digest_of(profile="mira", topic_id="t_work", photo=True) != w.sent[1].digest
 
 
 def test_connect_digest_differs_by_project_and_title(w):

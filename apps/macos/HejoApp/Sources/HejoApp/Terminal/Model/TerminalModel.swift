@@ -284,6 +284,9 @@ final class TerminalModel {
     @ObservationIgnored private var pendingFailureNotice: String?
     private(set) var selectedProjectID: String? { didSet { if oldValue != selectedProjectID { syncSecureInputs() } } }
     let browserHistory = BrowserPreviewHistory()
+    /// 값이 바뀌면 입력칸에 커서를 넣는다.
+    private(set) var composerFocusRevision = 0
+    @ObservationIgnored private var browserNoteTracker = SubmissionTracker()
     private(set) var browserScrollTarget: String?
     private(set) var browserScrollRevision = 0
     private(set) var selectedTopicID: String? {
@@ -1991,9 +1994,7 @@ final class TerminalModel {
         }
         guard messages.hasLoadedInitialPage else { return }
         let profile = head?.isAssigned == true ? head?.profile : nil
-        let latest = BrowserPreview.latestHeadDeliveryID(in: messages.items, headProfile: profile)
-        browserHistory.sync(topicID: topicID, messages: messages.items, headProfile: profile,
-                            latestLiveDeliveryID: latest)
+        browserHistory.sync(topicID: topicID, messages: messages.items, headProfile: profile)
     }
 
     // MARK: 입력창(I1–I10)
@@ -2347,6 +2348,44 @@ final class TerminalModel {
 
     /// 앱이 만든 파일(아티팩트)을 붙인다. 사용자가 고른 파일이 아니므로 기억 가져오기로 해석하지 않는다.
     func attachGenerated(_ file: PendingFile) async { await uploadOrdinary([file]) }
+
+    /// 브라우저 큰 화면의 사진을 그 주제의 초안에 붙인다. 보내지는 않는다. 성공하면 `nil`, 못 붙이면 이유를 돌려주고 실패한 칩은 남기지 않는다.
+    func attachBrowserPhoto(_ file: PendingFile, topicID: String) async -> String? {
+        guard clients != nil, selectedTopicID == topicID, let topic = selectedTopic, !topic.archived, !isHeadSpaceReadOnly else {
+            return "지금은 이 대화에 사진을 붙일 수 없어요."
+        }
+        let existing = draft.attachments
+        if let rejection = AttachmentRules.check(name: file.name, mime: file.mime, size: file.data.count, existing: existing) {
+            return rejection.text
+        }
+        let before = Set(existing.map(\.id))
+        await uploadOrdinary([file], target: topicID)
+        guard let chip = drafts[topicID]?.attachments.first(where: { !before.contains($0.id) && $0.name == file.name }) else {
+            return "사진을 붙이지 못했어요."
+        }
+        if case .failed(let reason) = chip.state {
+            mutateDraft(topicID) { $0.attachments.removeAll { $0.id == chip.id } }
+            return reason
+        }
+        if selectedTopicID == topicID { composerFocusRevision += 1 }
+        return nil
+    }
+
+    /// 브라우저 권한을 돌려준 뒤 헤드에게 한마디를 보낸다. 입력칸 초안은 건드리지 않는다. 성공하면 `nil`, 실패하면 이유.
+    func sendBrowserNote(_ text: String, topicID: String) async -> String? {
+        guard selectedTopicID == topicID, let topic = selectedTopic, !topic.archived, !isHeadSpaceReadOnly,
+              let profile = head?.isAssigned == true ? head?.profile : nil else { return "지금은 이 대화에 보낼 수 없어요." }
+        let mode: SendMode? = runningProfiles.contains(profile) ? .steer : nil
+        // 답을 받지 못해 다시 보내도 같은 글이 두 번 남지 않게 같은 번호를 쓴다.
+        // 그 사이 헤드가 답을 시작하거나 끝내 보내는 방식(`mode`)이 바뀌어도 같은 시도다.
+        let attempt = [topicID, SubmissionTracker.fingerprint(text: text, to: [profile], attachments: nil)].joined(separator: "\u{1F}")
+        let id = browserNoteTracker.id(for: attempt, make: makeClientMessageID)
+        guard await send(text: text, to: [profile], topicID: topicID, mode: mode, clientMessageID: id) else {
+            return notice ?? "보내지 못했어요."
+        }
+        browserNoteTracker.reset()
+        return nil
+    }
 
     func attachGeneratedToTopicStart(_ file: PendingFile) {
         guard topicStart?.isEditable == true else { return }

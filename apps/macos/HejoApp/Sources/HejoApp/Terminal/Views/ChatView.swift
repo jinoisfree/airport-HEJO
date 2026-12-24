@@ -1414,12 +1414,10 @@ struct MessageRow: View {
                     if !light, message.topicID == model.selectedTopicID,
                        model.secureInputs.topicID != message.topicID || model.secureInputs.items.isEmpty,
                        let deliveryID = message.deliveryID, let client = model.pluginClient,
-                       let preview = model.browserHistory.preview(for: message),
-                       preview.finished || BrowserPreview.showsPreview(
-                           for: message, in: model.messages.items, headProfile: model.head?.profile,
-                           dismissals: BrowserPreviewDismissals.shared) {
+                       let preview = model.browserHistory.preview(for: message) {
                         BrowserPreviewView(client: client, topicID: message.topicID, deliveryID: deliveryID,
-                                           preview: preview, displayName: { StaffNames.displayName(of: $0, model: model) })
+                                           preview: preview, history: model.browserHistory,
+                                           displayName: { StaffNames.displayName(of: $0, model: model) })
                             .id(ObjectIdentifier(preview))
                     }
                     if message.topicID == model.selectedTopicID, let deliveryID = message.deliveryID,
@@ -1940,26 +1938,5 @@ struct RouteRibbon: View {
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(palette.accent.opacity(0.55), style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(caption)
-    }
-}
-
-extension BrowserPreview {
-    /// 주제 메시지 중 헤드의 가장 최근 전달(그 전달에 딸린 답 메시지의 전달 id). 대기(`queued`) 전달은 답 메시지가 없어 저절로 빠진다.
-    static func latestHeadDeliveryID(in items: [Message], headProfile: String?) -> String? {
-        guard let headProfile, !headProfile.isEmpty else { return nil }
-        return items
-            .filter { $0.authorKind == .agent && $0.authorProfile == headProfile && $0.deliveryID != nil }
-            .max { $0.seq < $1.seq }?
-            .deliveryID
-    }
-
-    /// 이 답 아래에 미리보기를 둘지(74차). 가장 최근 헤드 답이면 상태(진행·완료·실패·중단)와 관계없이 두고,
-    /// 사용자가 그 전달의 미리보기를 닫았으면 두지 않는다. 위임 직원 화면 우선은 서버가 같은 경로에서 처리한다.
-    static func showsPreview(
-        for message: Message, in items: [Message], headProfile: String?, dismissals: BrowserPreviewDismissals
-    ) -> Bool {
-        guard message.authorKind == .agent, let deliveryID = message.deliveryID,
-              deliveryID == latestHeadDeliveryID(in: items, headProfile: headProfile) else { return false }
-        return !dismissals.isDismissed(topicID: message.topicID, deliveryID: deliveryID)
     }
 }

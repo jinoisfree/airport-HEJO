@@ -1575,6 +1575,129 @@ def test_old_document_stays_blocked_after_the_tab_moves():
     assert not store.screen_allowed(ticket, ("http://localhost:9/", "P1", "L1"))
 
 
+# -- 사용자가 부탁한 결과 사진의 문서 보호 ---------------------------------------------------------------------------
+def _result_store():
+    clock = Clock()
+    clock.now = 1000.0
+    store = SecureInputs(clock, open_documents=_Docs(frozenset({("P1", "L1")})))
+    ticket = asyncio.run(store.screen_ticket(URL))
+    assert ticket is not None
+    return clock, store, ticket
+
+
+def test_result_photo_ignores_startup_marks_but_needs_a_document_opened_after_start():
+    """처음 볼 때 열려 있던 문서는 검색 사진에서는 막지만, 결과 사진은 여는 시각으로만 가린다."""
+    _, store, ticket = _result_store()
+    document = (URL, "P1", "L1")
+    assert not store.screen_allowed(ticket, document)
+    assert store.result_allowed(ticket, document, 1000.5)
+    for opened in (1000.0, 999.9, float("nan")):  # 서버 시작 전(같은 순간 포함)과 알 수 없는 시각
+        assert not store.result_allowed(ticket, document, opened)
+    for bad in (None, True, ticket + 1):
+        assert not store.result_allowed(bad, document, 1000.5)
+    assert not store.result_allowed(ticket, ("http://127.0.0.1:8", "P1", "L1"), 1000.5)  # 표를 받지 않은 주소
+    assert not store.result_allowed(ticket, (URL, "P1"), 1000.5)
+
+
+@pytest.mark.parametrize("mode", ["text", "keypad", "wait"])
+def test_result_photo_refuses_the_card_document_and_any_card_after_the_ticket(mode):
+    _, store, ticket = _result_store()
+    args = dict(profile="h", session="s", topic_id="t", label="x", live=lambda: True, document=(URL, "P1", "L5"))
+    card = (store.create(mode="wait", watch=_Watch(), origin="https://example.com", **args) if mode == "wait"
+            else store.create(mode=mode, focus=_focus(), **args))
+    other = (URL, "P2", "L2")
+    assert asyncio.run(store.screen_ticket(URL)) is None
+    for opened in (2000.0, None):
+        assert not store.result_allowed(ticket, other, opened)  # 대기 중
+    store.cancel(card.id)
+    for opened in (2000.0, None):
+        assert not store.result_allowed(ticket, other, opened)  # 그 사이 발급됐다
+    ticket = asyncio.run(store.screen_ticket(URL))
+    for opened in (2000.0, None):
+        assert store.result_allowed(ticket, other, opened)
+        assert not store.result_allowed(ticket, (URL, "P1", "L5"), opened)
+        assert not store.result_allowed(ticket, ("http://localhost:9/", "P1", "L5"), opened)
+        assert store.result_allowed(ticket, (URL, "P1", "L6"), opened)
+
+
+def test_result_photo_waits_for_a_document_opened_after_manual_control():
+    clock, store, ticket = _result_store()
+    tab, document = ("http://localhost:9/", "P1"), (URL, "P1", "L1")
+    store.manual_touched(tab, True)
+    store.manual_touched((URL, "P1"), True)  # 같은 탭을 겹쳐 조작한다(주소의 철자는 달라도 같은 브라우저)
+    clock.now = 1010.0
+    store.manual_touched(tab, False)
+    clock.now = 1020.0
+    assert not store.result_allowed(ticket, document, 1015.0)  # 하나가 아직 조작 중
+    assert store.result_allowed(ticket, (URL, "P2", "L2"), 1005.0)  # 다른 탭
+    store.manual_touched((URL, "P1"), False)
+    assert not store.result_allowed(ticket, document, 1015.0)  # 조작 중에 열렸다
+    assert not store.result_allowed(ticket, document, 1020.0)
+    assert store.result_allowed(ticket, document, 1020.5)
+    # 저장 전후의 확인은 촬영 뒤에 시작한 조작을 보지 않는다.
+    store.manual_touched(tab, True)
+    assert not store.result_allowed(ticket, document, 1020.5)
+    assert store.result_allowed(ticket, document, None)
+    # 검색 사진과 미리보기의 판정은 조작 기록과 무관하다.
+    assert store.screen_allowed(ticket, (URL, "P1", "L9")) and store.preview_allowed((URL, "P1"))
+
+
+def test_manual_end_without_a_start_still_counts_and_never_goes_negative():
+    clock, store, ticket = _result_store()
+    clock.now = 1010.0
+    store.manual_touched((URL, "P1"), False)
+    assert not store.result_allowed(ticket, (URL, "P1", "L1"), 1005.0)
+    store.manual_touched((URL, "P1"), True)
+    assert not store.result_allowed(ticket, (URL, "P1", "L1"), 1011.0)
+
+
+@pytest.mark.parametrize("close", ["done", "cancel", "abandon", "failed", "delivery_end", "expire", "replaced"])
+def test_screen_card_counts_as_manual_control_until_it_closes(close):
+    clock, store, _ = _result_store()
+    live = threading.Event()
+    live.set()
+    args = dict(profile="h", session="s", topic_id="t", mode="screen", label="x")
+
+    def screen():
+        return SimpleNamespace(capture=lambda: {"frame_id": "f"}, close=lambda: None)
+
+    card = store.create(focus=screen(), live=live.is_set, document=(URL, "P1", "L1"), **args)
+    assert store._touches[("loopback:9", "P1")][0] == 1
+    clock.now = 1010.0
+    if close in ("done", "failed"):
+        store.screen_action(card, None, control="ab" * 32)
+        store.finish(store.claim(card.id, control="ab" * 32), "done" if close == "done" else FAILED)
+    elif close == "cancel":
+        store.cancel(card.id)
+    elif close == "abandon":
+        store.abandon(card)
+    elif close == "delivery_end":
+        live.clear()
+        store.list("t")
+    elif close == "expire":
+        clock.now = card.expires
+        store.list("t")
+    else:
+        store.cancel(store.create(focus=screen(), live=lambda: True, document=(URL, "P9", "L9"), **args).id)
+    store.abandon(card)  # 이미 닫힌 카드는 종료를 다시 적지 않는다
+    assert store._touches[("loopback:9", "P1")] == (0, clock.now)
+    ticket = asyncio.run(store.screen_ticket(URL))
+    assert not store.result_allowed(ticket, (URL, "P1", "L2"), clock.now - 1)  # 도움 화면 중에 열린 문서
+    assert store.result_allowed(ticket, (URL, "P1", "L3"), clock.now + 1)
+    assert not store.result_allowed(ticket, (URL, "P1", "L1"), clock.now + 1)  # 카드가 떴던 문서
+    assert not store.screen_allowed(ticket, (URL, "P1", "L3"))  # 검색 사진의 탭 단위 보호는 그대로
+
+
+def test_manual_touch_never_waits_for_the_store_lock():
+    """미리보기 잠금 안에서 불리므로 저장소 잠금을 기다리면 교착이 된다."""
+    _, store, _ = _result_store()
+    with store._lock:
+        worker = threading.Thread(target=store.manual_touched, args=((URL, "P1"), True), daemon=True)
+        worker.start()
+        worker.join(5)
+        assert not worker.is_alive()
+
+
 # -- 비노출(AC-UA-19) --------------------------------------------------------------------------------------------
 @async_test
 async def test_values_keys_and_images_stay_out_of_every_record(hermes_home, monkeypatch, watches, caplog):

@@ -29,6 +29,9 @@ struct FlightStep: Identifiable, Equatable {
             action = activity.name == "skill_view" ? "스킬 읽기" : "스킬 관리"
             let (skill, path) = ActivityText.skillContext(activity.context)
             summary = detail ? [skill, path].compactMap { $0 }.joined(separator: " · ") : skill
+        } else if let browser = ActivityText.browserStep(activity) {
+            action = browser.action
+            summary = detail ? browser.summary : nil
         } else {
             action = switch activity.name {
             case "skills_list": "스킬 목록 확인"

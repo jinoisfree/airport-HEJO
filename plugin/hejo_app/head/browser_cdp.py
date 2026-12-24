@@ -62,7 +62,8 @@ class _CommandError(_Refused):
 
 @dataclass(frozen=True)
 class View:
-    """화면 한 장과 그 화면을 찍은 CDP 대상 페이지. `width`·`height`는 보이는 영역(CSS 픽셀)."""
+    """화면 한 장과 그 화면을 찍은 CDP 대상 페이지. `width`·`height`는 보이는 영역(CSS 픽셀).
+    `origin`은 최상위 문서의 http(s) 출처이며 표시에만 쓴다. 읽지 못하면 None."""
 
     jpeg: bytes
     cdp_url: str
@@ -72,6 +73,7 @@ class View:
     height: int
     loader_id: str = ""
     focus: tuple | None = field(default=None, repr=False)
+    origin: str | None = field(default=None, repr=False)
 
     @property
     def scroll_target(self):
@@ -554,9 +556,10 @@ async def _capture_view(cdp_url: str) -> View | None:
 
 async def _view(conn, cdp_url: str, target_id: str, ws_url: str) -> View | None:
     """단건 캡처 한 장. 캡처 전후의 최상위 문서가 같아야 하고, 전후의 문서·초점 경로·보이는 영역이 같을 때만 입력 대상을 붙인다."""
-    before = await _top_document(conn)
-    if not before or before[0] != target_id:
+    top = await _top_frame(conn)
+    if not top or top["id"] != target_id:
         return None
+    before = top["id"], top["loaderId"]
     size = _viewport(await conn.call("Page.getLayoutMetrics"))
     if size is None:
         return None
@@ -576,7 +579,7 @@ async def _view(conn, cdp_url: str, target_id: str, ws_url: str) -> View | None:
             pass
     if frame is None or await _top_document(conn) != before:
         return None
-    return View(frame, cdp_url, target_id, ws_url, *size, before[1], focus)
+    return View(frame, cdp_url, target_id, ws_url, *size, before[1], focus, _http_origin(top.get("securityOrigin")))
 
 
 async def _open_cast(ws_url: str, *, small: bool, image_format: str) -> tuple[CastSession, bool]:
@@ -3042,15 +3045,21 @@ def cdp_url_for(profile: str) -> str | None:
     return url or None
 
 
-async def _top_document(conn: _Conn) -> tuple[str, str] | None:
-    """연결한 페이지의 최상위 문서 `(프레임 id, loaderId)`. 읽지 못하면 None."""
+async def _top_frame(conn: _Conn) -> dict | None:
+    """연결한 페이지의 최상위 프레임(`id`와 `loaderId`가 있는 것). 읽지 못하면 None."""
     frame = (await conn.call("Page.getFrameTree")).get("frameTree", {}).get("frame")
     if not isinstance(frame, dict) or frame.get("parentId"):
         return None
     fid, loader = frame.get("id"), frame.get("loaderId")
     if not isinstance(fid, str) or not fid or not isinstance(loader, str) or not loader:
         return None
-    return fid, loader
+    return frame
+
+
+async def _top_document(conn: _Conn) -> tuple[str, str] | None:
+    """연결한 페이지의 최상위 문서 `(프레임 id, loaderId)`. 읽지 못하면 None."""
+    frame = await _top_frame(conn)
+    return (frame["id"], frame["loaderId"]) if frame else None
 
 
 async def _capture_document(cdp_url: str) -> tuple[bytes, tuple[str, str, str]] | None:
@@ -3078,12 +3087,6 @@ async def capture_profile_document(profile: str) -> tuple[bytes, tuple[str, str,
     if not url:
         return None
     return await _guarded(_capture_document(url), 4.0, "브라우저 화면을 읽지 못했습니다", None)
-
-
-async def capture_profile(profile: str) -> bytes | None:
-    """그 프로필의 CDP 주소에서 화면 한 장(`capture_profile_document`의 그림만). 주소가 없으면 None."""
-    captured = await capture_profile_document(profile)
-    return captured[0] if captured else None
 
 
 async def capture_profile_view(profile: str) -> View | None:

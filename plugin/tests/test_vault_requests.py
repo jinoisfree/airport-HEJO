@@ -757,6 +757,103 @@ def test_payment_screen_deleted_when_card_issued_while_saving(env, screens, monk
     assert screens.saved() == (0, 0, 0)
 
 
+# -- 위임의 결과 사진(계약 1.9.1절 **결과 사진**) ------------------------------------------------------------------
+PHOTO = b"\xff\xd8\xffsynthetic-result-photo\xff\xd9"
+
+
+class _Photos:
+    """ResultPhotos 대역. `checks`는 확인 함수가 차례로 돌려줄 값이고, None이면 찍을 탭이 확정되지 않은 것이다."""
+
+    def __init__(self):
+        self.asked, self.profiles, self.checks = {"d"}, [], [True, True]
+
+    def requested(self, delivery_id):
+        found = delivery_id in self.asked
+        self.asked.discard(delivery_id)
+        return found
+
+    async def capture_only_tab(self, profile):
+        self.profiles.append(profile)
+        return None if self.checks is None else (PHOTO, lambda: self.checks.pop(0))
+
+
+@pytest.fixture
+def result(env, staff, screens):
+    """브라우저를 쓴 위임 전달 d가 결과 사진을 부탁받은 상태. `finish`는 엔진처럼 작업을 받은 뒤에 전달을 닫는다."""
+    photos = env.service.result_photos = _Photos()
+    store = env.service.store
+    store.run("UPDATE deliveries SET browser_used=1")
+
+    def finish(state="done", *, paid=None):
+        async def run():
+            if paid is not None:
+                response = asyncio.get_running_loop().create_future()
+                response.set_result(paid)
+                env.requests._payment_responses["d"] = [response]
+            job = env.requests.payment_finished("d")
+            store.run("UPDATE deliveries SET state=?", (state,))
+            return None if job is None else await job
+        return asyncio.run(run())
+
+    def files():
+        return [path.read_bytes() for path in (store.path.parent / "attachments").glob("*")]
+
+    return SimpleNamespace(photos=photos, screens=screens, finish=finish, files=files)
+
+
+def test_result_photo_saved_for_done_delegation(env, result):
+    saved = result.finish()
+    assert saved and result.photos.profiles == ["staff"] and result.files() == [PHOTO]
+    row = env.service.store.one("SELECT p.delegation_id, a.id, a.topic_id, a.mime, a.kind FROM payment_screens p "
+                                "JOIN attachments a ON a.id=p.attachment_id")
+    assert dict(row) == dict(delegation_id="dlg_1", id=saved, topic_id="t", mime="image/jpeg", kind="image")
+    assert env.requests.payment_finished("d") is None  # 요청은 한 번만 쓴다
+
+
+@pytest.mark.parametrize("case", ["not_asked", "failed", "no_browser", "no_delegation", "no_tab", "capture_error"])
+def test_result_photo_not_taken(env, result, case, monkeypatch):
+    if case == "not_asked":
+        result.photos.asked.clear()
+    elif case == "no_browser":
+        env.service.store.run("UPDATE deliveries SET browser_used=0")
+    elif case == "no_delegation":
+        env.service.head.mem.delegation_by_target = lambda d: None
+    elif case == "no_tab":
+        result.photos.checks = None
+    elif case == "capture_error":
+        monkeypatch.setattr(result.photos, "capture_only_tab", AsyncMock(side_effect=RuntimeError("private detail")))
+    assert result.finish("failed" if case == "failed" else "done") is None
+    assert result.screens.saved() == (0, 0, 0)
+    assert result.photos.profiles == (["staff"] if case == "no_tab" else [])
+    assert result.photos.asked == set()  # 찍지 않아도 요청은 지워진다
+
+
+@pytest.mark.parametrize("checks, saves", [([False], 0), ([True, False], 1)])
+def test_result_photo_dropped_when_check_fails(result, checks, saves, monkeypatch):
+    from hejo_app import attachments
+
+    save = Mock(side_effect=attachments.save)
+    monkeypatch.setattr(attachments, "save", save)
+    result.photos.checks = checks
+    assert result.finish() is None and result.screens.saved() == (0, 0, 0)
+    assert result.photos.checks == [] and save.call_count == saves
+
+
+def test_payment_screen_comes_before_result_photo(result):
+    assert result.finish(paid=True)
+    assert result.files() == [SCREEN] and result.photos.profiles == [] and result.photos.asked == set()
+
+
+@pytest.mark.parametrize("case", ["not_sent", "no_capture", "error"])
+def test_result_photo_taken_when_payment_screen_is_missing(env, result, case, monkeypatch):
+    if case == "no_capture":
+        result.screens.document = None
+    elif case == "error":
+        monkeypatch.setattr(env.requests, "_save_payment_screen", AsyncMock(side_effect=OSError("private detail")))
+    assert result.finish(paid=case != "not_sent")
+    assert result.files() == [PHOTO] and result.screens.saved() == (1, 1, 1)
+
+
 def test_lock_only_v1_but_results_visible_to_managing_head(env):
     v2 = dict(env.pending, action="approval.pending.v2")
     item = _card(env)

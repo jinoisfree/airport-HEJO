@@ -56,14 +56,14 @@ def consent(env, staff, monkeypatch):
 
 def _create(env, command=COMMAND, screen=JPEG, profile="staff"):
     async def run():
-        from hejo_app.head import browser_cdp
-        original = browser_cdp.capture_profile
-        browser_cdp.capture_profile = AsyncMock(return_value=screen)
+        from hejo_app.head import result_photo
+        original = result_photo.capture_origin
+        env.capture = result_photo.capture_origin = AsyncMock(return_value=screen)
         try:
             ref = SessionRef(profile, "worker-session")
             return await env.requests.consent_from_hermes("pnd", ref, "req-1", "t", "d", command)
         finally:
-            browser_cdp.capture_profile = original
+            result_photo.capture_origin = original
     return asyncio.run(run())
 
 
@@ -148,8 +148,21 @@ def test_hermes_delivery_failure_is_reported(consent):
     assert consent.requests.payment_finished("d") is None
 
 
-def test_without_screen_card_still_shows_none(consent):
+@pytest.mark.parametrize("origin", ["https://example.com", "https://pay.example.com:8443"])
+def test_card_screen_is_captured_by_prompt_origin(consent, origin):
+    assert _create(consent, command=f"Fill payment card '개인 카드' on {origin}")
+    consent.capture.assert_awaited_once_with("staff", origin)
+    item, = _items(consent)
+    assert item["origin"] == origin and item["screenDigest"] == hashlib.sha256(JPEG).hexdigest()
+
+
+def test_without_screen_card_still_shows_none(consent, monkeypatch):
+    # 결제 사이트의 탭이 확정되지 않으면(None) 다른 탭을 대신 찍지 않는다.
+    other = AsyncMock(return_value=(JPEG, DOCUMENT))
+    monkeypatch.setattr("hejo_app.head.browser_cdp.capture_profile_document", other)
     assert _create(consent, screen=None)
+    consent.capture.assert_awaited_once_with("staff", "https://example.com")
+    other.assert_not_awaited()
     item, = _items(consent)
     assert item["screenDigest"] == "none" and item["screen"] is None
     assert _run(consent, _decide(consent, item))["state"] == "succeeded"
@@ -214,14 +227,14 @@ def test_head_card_invalidated_before_decision(own, change, monkeypatch):
 
 @pytest.mark.parametrize("change", ["reassigned", "inactive"])
 def test_head_changed_while_capturing_is_not_reclassified(own, monkeypatch, change):
-    async def capture(profile):
+    async def capture(profile, origin):
         if change == "reassigned":
             own.scope.head.return_value = "staff"
         else:
             own.service._profiles.return_value = {"staff": None}
         return JPEG
 
-    monkeypatch.setattr("hejo_app.head.browser_cdp.capture_profile", capture)
+    monkeypatch.setattr("hejo_app.head.result_photo.capture_origin", capture)
     assert not asyncio.run(own.requests.consent_from_hermes(
         "pnd", SessionRef("chief", "worker-session"), "req-1", "t", "d", COMMAND))
 

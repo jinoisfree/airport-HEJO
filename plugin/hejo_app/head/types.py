@@ -406,6 +406,7 @@ class ConnectRequest:
     origin_session_id: str = ""
     round: int = 1
     digest: str = ""
+    photo: bool = False              # 참이면 대상 전달이 끝날 때 결과 사진을 찍어 보고에 붙인다
 
 
 @dataclass(frozen=True)
@@ -805,7 +806,7 @@ class ConnectorP(Protocol):
 
     def connect(self, flags: SessionFlags, *, profile: str, topic_id: str | None = None, project_id: str | None = None,
                 title: str | None = None, memory_ids: tuple[str, ...] = (), note: str = "",
-                instruction: str | None = None, file_ids: tuple[str, ...] = ()) -> ConnectResult:
+                instruction: str | None = None, file_ids: tuple[str, ...] = (), photo: bool = False) -> ConnectResult:
         """거절은 `Refused`."""
         ...
 

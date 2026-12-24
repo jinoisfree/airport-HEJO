@@ -273,17 +273,6 @@ def test_cdp_url_for_without_hermes_falls_back_to_env(monkeypatch):
 
 
 @async_test
-async def test_capture_profile_uses_profile_address(profiles):
-    cdp = FakeCdp()
-    async with cdp.running() as url:
-        profiles("atlas", {"browser": {"cdp_url": url}})
-        assert await browser_cdp.capture_profile("atlas") == JPEG
-        assert await browser_cdp.capture_profile("mira") is None
-    # 화면은 한 번만 찍고, 찍힌 문서를 직전과 직후에 읽는다(capture_profile_document와 같은 경로).
-    assert [c["method"] for c in cdp.calls] == ["Page.getFrameTree", "Page.captureScreenshot", "Page.getFrameTree"]
-
-
-@async_test
 async def test_capture_profile_document_returns_captured_document(profiles):
     cdp = FakeCdp()
     async with cdp.running() as url:
@@ -293,9 +282,8 @@ async def test_capture_profile_document_returns_captured_document(profiles):
         # 스크린샷 사이에 문서가 바뀌면 그림을 버린다.
         cdp.loaders = ["L1", "L2"]
         assert await browser_cdp.capture_profile_document("atlas") is None
-        cdp.loaders = ["L1", "L2"]
-        assert await browser_cdp.capture_profile("atlas") is None
-    assert [c["method"] for c in cdp.calls].count("Page.captureScreenshot") == 3
+    # 화면은 한 번만 찍고, 찍힌 문서를 직전과 직후에 읽는다.
+    assert [c["method"] for c in cdp.calls] == ["Page.getFrameTree", "Page.captureScreenshot", "Page.getFrameTree"] * 2
 
 
 @async_test
@@ -1069,6 +1057,23 @@ async def test_direct_tab_normalizes_https_authority_without_changing_origin():
         for frame["url"] in ("https://example.com:444/", "https://example.com:0/", "https://localhost/"):
             with pytest.raises(browser_cdp.ScreenStale):
                 await asyncio.to_thread(browser_cdp.DirectTab, url, ("P1", "L1"), lambda: True)
+
+
+@pytest.mark.parametrize("value, expected", [
+    ("https://example.com", "https://example.com"), ("http://127.0.0.1:8080", "http://127.0.0.1:8080"),
+    (None, None), ("null", None), ("://", None), (7, None), ("file://", None), ("chrome://settings", None),
+    ("https://example.com/pay?id=1", None), ("https://user@example.com", None), ("https://example.com:x", None),
+])
+@async_test
+async def test_view_carries_only_the_top_origin_and_never_fails_for_it(value, expected):
+    """출처를 읽지 못하면 필드만 없고 화면과 입력 대상은 그대로다."""
+    cdp = DirectBrowser()
+    cdp.trees[None]["frame"]["url"] = "https://example.com/pay?id=1#secret"
+    async with cdp.running() as url:
+        cdp.trees[None]["frame"]["securityOrigin"] = value
+        view = await browser_cdp.capture_view(url)
+    assert view is not None and view.jpeg == JPEG and view.loader_id == "L1"
+    assert view.origin == expected
 
 
 @async_test

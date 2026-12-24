@@ -9,10 +9,11 @@ struct BrowserPreviewRequestTests {
     private let topic = ControlRoomScene.topicID
     private var path: String { "/topics/\(topic)/messages" }
 
-    private func room() async -> TerminalHarness {
+    private func room(running: Bool = false) async -> TerminalHarness {
         let h = await TerminalHarness.make { server in
             ControlRoomScene.install(server)
-            let reply = Fixture.message("answer", topic: topic, seq: 1, profile: "default", text: "답변")
+            let reply = Fixture.message("answer", topic: topic, seq: 1, profile: "default", text: "답변",
+                                        state: running ? "streaming" : "completed")
             server.plugin("GET", path, .ok(Fixture.page([reply])))
             server.plugin("POST", path, .created(Fixture.sendResult(
                 message: Fixture.message("question", topic: topic, seq: 2, user: true, text: "요청"),
@@ -37,6 +38,16 @@ struct BrowserPreviewRequestTests {
         await preview.refreshFrame { BrowserPreviewFrame(jpeg: jpeg, frameID: "frm_r.1", width: 4, height: 2) }
         row.state = .completed
         history.sync(topicID: topic, messages: [row], headProfile: "default")
+        // 더 새 답이 화면을 내야 앞선 화면이 보관된다.
+        let next = Message(id: "next", topicID: topic, seq: row.seq + 1, authorKind: .agent, authorProfile: "default",
+                           deliveryID: "delivery-next", text: "", state: .streaming, createdAt: "")
+        history.sync(topicID: topic, messages: [row, next], headProfile: "default")
+        await history.preview(for: next)?.refreshFrame {
+            BrowserPreviewFrame(jpeg: jpeg, frameID: "frm_r.2", width: 4, height: 2)
+        }
+        history.sync(topicID: topic, messages: [row, next], headProfile: "default")
+        history.sync(topicID: topic, messages: [row], headProfile: "default")
+        #expect(preview.finished && preview.collapsed)
         return preview
     }
 
@@ -112,5 +123,94 @@ struct BrowserPreviewRequestTests {
                 if text == "브라우저 화면 띄워" { #expect(requests.last?.json["attachments"] == .array([.string("att_a")])) }
             }
         }
+    }
+
+    private var screenshot: PendingFile { PendingFile(name: "브라우저 화면.png", mime: "image/png", data: Data([1, 2, 3])) }
+
+    /// 금융·아티팩트 화면에서는 같은 채팅이 둘 그려진다. 그래도 큰 화면은 하나만 뜬다.
+    @Test(.oneWindow, arguments: [false, true]) func chatsOpenOneWindow(wholeScreen: Bool) async throws {
+        let h = await room()
+        defer { h.cleanup() }
+        let model = h.model
+        let preview = try await remember(model)
+        let chat = wholeScreen
+            ? RowInteraction.show(TerminalRootView(model: model), size: CGSize(width: 1280, height: 800))
+            : RowInteraction.show(
+                HStack { ChatView(model: model); ChatView(model: model) }
+                    .background { BrowserPreviewWindowSlot(model: model) }
+                    .environment(\.palette, TerminalPalette.make(isDark: true)),
+                size: CGSize(width: 900, height: 600))
+        defer { RowInteraction.close(chat) }
+        func windows() -> Int { NSApp.windows.filter { $0.title == "브라우저 직접 조작" && $0.isVisible }.count }
+        preview.toggleCollapse()
+        model.browserHistory.enlarge(preview)
+        #expect(await waitUntil { windows() > 0 })
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(windows() == 1 && preview.enlarged)
+        preview.enlarged = false
+        #expect(await waitUntil { windows() == 0 })
+    }
+
+    /// 큰 화면에서 붙인 사진은 쓰던 글과 첨부를 그대로 두고 더해지기만 한다. 보내지 않는다.
+    @Test func attachKeepsDraft() async throws {
+        let h = await room()
+        defer { h.cleanup() }
+        let model = h.model
+        h.server.plugin("POST", "/topics/\(topic)/attachments", .created(
+            #"{"id":"att_a","name":"a.txt","mime":"text/plain","size":1,"kind":"file"}"#))
+        await model.attach([PendingFile(name: "a.txt", mime: "text/plain", data: Data([65]))])
+        model.setDraftText("쓰던 글")
+        h.server.plugin("POST", "/topics/\(topic)/attachments", .created(
+            #"{"id":"att_b","name":"브라우저 화면.png","mime":"image/png","size":3,"kind":"image"}"#))
+        let focus = model.composerFocusRevision
+        #expect(await model.attachBrowserPhoto(screenshot, topicID: topic) == nil)
+        #expect(model.draft.text == "쓰던 글")
+        #expect(model.draft.uploadedAttachmentIDs == ["att_a", "att_b"])
+        #expect(model.composerFocusRevision == focus + 1)
+        #expect(h.server.sent("POST", path).isEmpty)
+    }
+
+    /// 붙이지 못하면 이유를 돌려주고, 실패한 칩과 커서 이동을 남기지 않는다.
+    @Test func attachFailureGivesReason() async throws {
+        let h = await room()
+        defer { h.cleanup() }
+        let model = h.model
+        model.setDraftText("쓰던 글")
+        h.server.plugin("POST", "/topics/\(topic)/attachments", .error(413, code: "attachment_too_large"))
+        let focus = model.composerFocusRevision
+        for target in [topic, "topic_other"] {
+            #expect(await model.attachBrowserPhoto(screenshot, topicID: target)?.isEmpty == false)
+        }
+        #expect(model.draft.text == "쓰던 글" && model.draft.attachments.isEmpty)
+        #expect(model.composerFocusRevision == focus)
+    }
+
+    /// 권한을 넘기며 남긴 말은 입력칸 초안과 따로 헤드에게 간다. 헤드가 일하는 중이면 끼워 넣는다.
+    @Test(arguments: [false, true]) func noteGoesToHead(running: Bool) async throws {
+        let h = await room(running: running)
+        defer { h.cleanup() }
+        let model = h.model
+        #expect(model.isRunning == running)
+        model.setDraftText("쓰던 글")
+        #expect(await model.sendBrowserNote("로그인했어", topicID: topic) == nil)
+        let sent = try #require(h.server.sent("POST", path).last)
+        #expect(sent.json["text"] == .string("로그인했어"))
+        #expect(sent.json["to"] == .array([.string("default")]))
+        #expect(sent.json["mode"] == (running ? .string("steer") : nil))
+        #expect(model.draft.text == "쓰던 글")
+    }
+
+    /// 보내지 못한 말을 다시 보내면 같은 번호를 쓰고, 보낸 뒤에는 같은 말도 새 번호로 간다.
+    @Test func noteRetryReusesNumber() async throws {
+        let h = await room()
+        defer { h.cleanup() }
+        h.server.plugin("POST", path, .error(503, code: "hermes_unavailable"))
+        #expect(await h.model.sendBrowserNote("로그인했어", topicID: topic)?.isEmpty == false)
+        h.server.plugin("POST", path, .created(Fixture.sendResult(
+            message: Fixture.message("note", topic: topic, seq: 3, user: true, text: "로그인했어"), deliveries: [])))
+        #expect(await h.model.sendBrowserNote("로그인했어", topicID: topic) == nil)
+        #expect(await h.model.sendBrowserNote("로그인했어", topicID: topic) == nil)
+        let ids = h.server.sent("POST", path).map { $0.json["client_message_id"] }
+        #expect(ids.count == 3 && ids[0] == ids[1] && ids[1] != ids[2])
     }
 }

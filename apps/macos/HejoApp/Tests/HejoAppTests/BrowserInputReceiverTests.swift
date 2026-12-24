@@ -1,4 +1,5 @@
 import AppKit
+import HejoCore
 import Testing
 @testable import HejoApp
 
@@ -56,6 +57,143 @@ struct BrowserInputReceiverTests {
         #expect(keys == ["Backspace", "Enter", "ArrowLeft"])
         #expect(BrowserInputEventView.scrollPixels(-1, precise: false) == 40)
         #expect(BrowserInputEventView.scrollPixels(900, precise: true) == -800)
+    }
+
+    /// 창에 올린 입력 뷰와 시험용 클립보드. 보낸 입력을 순서대로 기록한다.
+    @MainActor
+    private final class PasteRig {
+        let view = BrowserInputEventView(frame: NSRect(x: 0, y: 0, width: 200, height: 100))
+        let window: NSWindow
+        let board = NSPasteboard(name: NSPasteboard.Name("hejo.test.browserinput." + UUID().uuidString))
+        var events: [String] = []
+
+        init() {
+            _ = NSApplication.shared
+            window = NSWindow(contentRect: view.frame, styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = view
+            board.clearContents()
+            view.pasteboard = board
+            view.send = { [weak self] in
+                switch $0 {
+                case .click: self?.events.append("click")
+                case .text(let text): self?.events.append(text)
+                case .key(let key): self?.events.append(key)
+                case .wheel(let delta, _): self?.events.append(String(delta))
+                case .scroll: Issue.record("예상하지 않은 입력")
+                }
+                return true
+            }
+        }
+
+        func click() throws {
+            view.mouseDown(with: try #require(NSEvent.mouseEvent(
+                with: .leftMouseDown, location: CGPoint(x: 50, y: 75), modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)))
+        }
+
+        func copy(_ text: String) {
+            board.clearContents()
+            board.setString(text, forType: .string)
+        }
+
+        var menuEnabled: Bool {
+            view.validateUserInterfaceItem(NSMenuItem(title: "", action: #selector(NSText.paste(_:)), keyEquivalent: ""))
+        }
+
+        func close() {
+            window.contentView = nil
+            board.releaseGlobally()
+        }
+    }
+
+    @Test("붙여넣기는 화면을 눌러 키보드를 받는 동안 클립보드에 글이 있을 때만 켜지고 초점이 없으면 무시한다")
+    func pasteAvailability() throws {
+        let rig = PasteRig()
+        defer { rig.close() }
+        rig.copy("예시")
+        #expect(!rig.menuEnabled)
+        rig.view.paste(nil)
+        #expect(rig.events.isEmpty)
+        try rig.click()
+        #expect(rig.menuEnabled)
+        rig.board.clearContents()
+        #expect(!rig.menuEnabled)
+        rig.board.setData(Data([0]), forType: .png)
+        #expect(!rig.menuEnabled)
+        rig.view.paste(nil)
+        rig.copy("예시")
+        rig.view.paste(nil)
+        #expect(rig.events == ["click", "예시"])
+        rig.window.makeFirstResponder(nil)
+        #expect(!rig.menuEnabled)
+        rig.view.paste(nil)
+        #expect(rig.events == ["click", "예시"])
+    }
+
+    @Test("붙여넣을 글은 줄바꿈 표기를 맞추고 끝의 줄바꿈만 뗀다", arguments: [
+        ("a\r\nb\rc\u{2028}d\u{2029}e\nf", "a\nb\nc\nd\ne\nf"),
+        ("a\r\n\r\nb\n\r\nc", "a\n\nb\n\nc"),
+        ("\n가\t나 \r\n\n\u{2029}", "\n가\t나 "),
+        ("\r\n\n\u{2028}", ""),
+        ("a\u{0}b\u{85}", "a\u{0}b\u{85}"),
+    ])
+    func pasteCleaning(_ copied: String, _ expected: String) {
+        #expect(Array(BrowserInputEventView.pasteText(copied).unicodeScalars) == Array(expected.unicodeScalars))
+    }
+
+    @Test("붙여넣기는 모은 휠과 조합 중인 한글 뒤에 글 전체를 한 번 넘기고 정리해서 빈 글이면 보내지 않는다")
+    func pasteOrder() throws {
+        let rig = PasteRig()
+        defer { rig.close() }
+        try rig.click()
+        rig.view.setMarkedText("한", selectedRange: NSRange(), replacementRange: NSRange())
+        rig.copy("\r\n")
+        rig.view.paste(nil)
+        #expect(rig.view.hasMarkedText())
+        rig.view.scroll(at: .zero, deltaY: -7, precise: true)
+        // 길이 검사는 받는 쪽이 한다. 여기서 자르거나 나누지 않는다.
+        let long = String(repeating: "가", count: ScreenText.maxLength + 1)
+        rig.copy(long + "\r\n")
+        rig.view.paste(nil)
+        #expect(!rig.view.hasMarkedText())
+        rig.view.unmarkText()
+        rig.view.insertText("뒤", replacementRange: NSRange())
+        #expect(rig.events == ["click", "7", "한", long, "뒤"])
+    }
+
+    @Test("조합 중 붙여넣기는 조합을 먼저 확정하고, 입력기가 다시 확정해도 한 번만 보내며 새로 쓴 같은 글자는 보낸다")
+    func pasteDuringComposition() throws {
+        let rig = PasteRig()
+        defer { rig.close() }
+        let range = NSRange(location: NSNotFound, length: 0)
+        try rig.click()
+        rig.copy("abc")
+        rig.view.setMarkedText("ㅎ", selectedRange: NSRange(), replacementRange: range)
+        rig.view.setMarkedText("하", selectedRange: NSRange(), replacementRange: range)
+        rig.view.paste(nil)
+        rig.view.insertText("하", replacementRange: range)
+        rig.view.unmarkText()
+        #expect(rig.events == ["click", "하", "abc"])
+        #expect(!rig.view.hasMarkedText())
+
+        rig.view.setMarkedText("하", selectedRange: NSRange(), replacementRange: range)
+        rig.view.paste(nil)
+        rig.view.setMarkedText("하", selectedRange: NSRange(), replacementRange: range)
+        rig.view.insertText("하", replacementRange: range)
+        #expect(rig.events == ["click", "하", "abc", "하", "abc", "하"])
+    }
+
+    @Test("타자도 화면에 보내는 글의 제한을 쓴다")
+    func typedText() throws {
+        let rig = PasteRig()
+        defer { rig.close() }
+        try rig.click()
+        let longest = String(repeating: "가", count: ScreenText.maxLength)
+        for text in [longest, longest + "가", "a\u{7}", "a\nb"] {
+            rig.view.insertText(text, replacementRange: NSRange())
+        }
+        #expect(rig.events == ["click", longest, "a\nb"])
     }
 
     @Test("휠은 실제 포인터 위치를 포함하고 이미지 밖이나 이동량이 없는 이벤트는 무시한다")
