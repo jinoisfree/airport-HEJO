@@ -695,58 +695,249 @@ struct BrowserPreviewTests {
 
     // MARK: 74차 끄기 전까지 유지
 
-    private func reply(_ seq: Int, profile: String, delivery: String?, state: MessageState = .completed, topic: String = "top_1") -> Message {
-        Message(id: "msg_\(seq)", topicID: topic, seq: seq, authorKind: .agent, authorProfile: profile,
-                deliveryID: delivery, text: "답", state: state, createdAt: "2026-12-20T00:00:00Z")
-    }
-
-    private func userMessage(_ seq: Int) -> Message {
-        Message(id: "msg_\(seq)", topicID: "top_1", seq: seq, authorKind: .user, text: "질문",
-                state: .completed, createdAt: "2026-12-20T00:00:00Z")
-    }
-
-    @Test("완료·실패·중단된 답이어도 가장 최근 헤드 답이면 미리보기를 둔다")
-    func latestHeadReplyShowsRegardlessOfState() {
+    @Test("닫은 미리보기는 주제마다 여러 전달을 기억하고, 아주 많아지면 오래된 것부터 잊는다")
+    func dismissalsRememberSeveralDeliveries() {
         let dismissals = BrowserPreviewDismissals()
-        for state in [MessageState.completed, .failed, .cancelled, .streaming] {
-            let head = reply(2, profile: "head", delivery: "dlv_2", state: state)
-            let items = [userMessage(1), head, reply(3, profile: "atlas", delivery: "dlv_3")]
-            #expect(BrowserPreview.latestHeadDeliveryID(in: items, headProfile: "head") == "dlv_2")
-            #expect(BrowserPreview.showsPreview(for: head, in: items, headProfile: "head", dismissals: dismissals))
-            // 헤드가 아닌 직원 답, 헤드를 모를 때는 두지 않는다.
-            #expect(!BrowserPreview.showsPreview(for: items[2], in: items, headProfile: "head", dismissals: dismissals))
-            #expect(!BrowserPreview.showsPreview(for: head, in: items, headProfile: nil, dismissals: dismissals))
-        }
-    }
-
-    @Test("더 새 헤드 답이 생기면 옛 답 아래에는 두지 않는다")
-    func newerHeadReplyMovesPreview() {
-        let dismissals = BrowserPreviewDismissals()
-        let old = reply(2, profile: "head", delivery: "dlv_2")
-        let newer = reply(4, profile: "head", delivery: "dlv_4", state: .streaming)
-        let items = [userMessage(1), old, userMessage(3), newer]
-        #expect(!BrowserPreview.showsPreview(for: old, in: items, headProfile: "head", dismissals: dismissals))
-        #expect(BrowserPreview.showsPreview(for: newer, in: items, headProfile: "head", dismissals: dismissals))
-        // 전달 id가 없는 헤드 메시지는 최근 전달로 세지 않는다.
-        let orphan = reply(5, profile: "head", delivery: nil)
-        #expect(BrowserPreview.latestHeadDeliveryID(in: items + [orphan], headProfile: "head") == "dlv_4")
-    }
-
-    @Test("닫으면 그 전달에서는 숨고, 새 헤드 전달에서 다시 보인다(주제별)")
-    func closeHidesUntilNewHeadDelivery() {
-        let dismissals = BrowserPreviewDismissals()
-        let first = reply(2, profile: "head", delivery: "dlv_2")
-        var items = [userMessage(1), first]
+        dismissals.dismiss(topicID: "top_1", deliveryID: "dlv_1")
         dismissals.dismiss(topicID: "top_1", deliveryID: "dlv_2")
-        #expect(!BrowserPreview.showsPreview(for: first, in: items, headProfile: "head", dismissals: dismissals))
-        // 다른 주제의 같은 모양 답에는 영향이 없다.
-        let other = reply(2, profile: "head", delivery: "dlv_9", topic: "top_2")
-        #expect(BrowserPreview.showsPreview(for: other, in: [other], headProfile: "head", dismissals: dismissals))
+        dismissals.dismiss(topicID: "top_2", deliveryID: "dlv_3")
+        #expect(dismissals.isDismissed(topicID: "top_1", deliveryID: "dlv_1"))
+        #expect(dismissals.isDismissed(topicID: "top_1", deliveryID: "dlv_2"))
+        #expect(!dismissals.isDismissed(topicID: "top_1", deliveryID: "dlv_3"))
+        #expect(!dismissals.isDismissed(topicID: "top_2", deliveryID: "dlv_1"))
+        for index in 0..<1000 { dismissals.dismiss(topicID: "top_3", deliveryID: "dlv_\(index)") }
+        #expect(!dismissals.isDismissed(topicID: "top_1", deliveryID: "dlv_1"))
+        #expect(dismissals.isDismissed(topicID: "top_3", deliveryID: "dlv_999"))
+    }
 
-        let second = reply(4, profile: "head", delivery: "dlv_4", state: .streaming)
-        items += [userMessage(3), second]
-        #expect(BrowserPreview.showsPreview(for: second, in: items, headProfile: "head", dismissals: dismissals))
-        #expect(!BrowserPreview.showsPreview(for: first, in: items, headProfile: "head", dismissals: dismissals))
+    // MARK: 사이트 이름·붙여넣기·한마디
+
+    private func siteFrame(_ id: String, origin: String?) throws -> BrowserPreviewFrame {
+        BrowserPreviewFrame(jpeg: try jpeg(), profile: "atlas", frameID: id, width: 1280, height: 720, origin: origin)
+    }
+
+    @Test("사이트 이름은 호스트만 보이고, 같은 문서에서는 남고, 새 출처를 모르는 문서에서는 사라진다")
+    func siteFollowsDocument() async throws {
+        let preview = BrowserPreview()
+        await preview.refreshFrame { try siteFrame("frm_a.1", origin: "https://shop.example.com:8443") }
+        #expect(preview.site == "shop.example.com")
+        await preview.refreshFrame { try displayFrame() }
+        #expect(preview.site == "shop.example.com")
+        await preview.refreshFrame { try siteFrame("frm_a.2", origin: nil) }
+        #expect(preview.site == "shop.example.com")
+        // 연결을 다시 확인하는 동안은 옛 그림과 함께 남지만, 문서를 모르는 새 그림에는 붙이지 않는다.
+        await preview.refreshFrame { throw URLError(.timedOut) }
+        #expect(preview.reconnecting && preview.site == "shop.example.com")
+        await preview.refreshFrame { try displayFrame() }
+        #expect(preview.site == nil)
+
+        await preview.refreshFrame { try siteFrame("frm_b.1", origin: "https://example.com") }
+        #expect(preview.site == "example.com")
+        await preview.refreshFrame { try siteFrame("frm_c.1", origin: nil) }
+        #expect(preview.site == nil)
+        await preview.refreshFrame { try siteFrame("frm_d.1", origin: "https://example.com") }
+        await preview.refreshFrame { nil }
+        #expect(preview.site == nil)
+    }
+
+    @Test("보낼 수 없는 글은 하나도 보내지 않고 이유를 남긴다", arguments: ["long", "control"])
+    func refusedTextIsNotSent(_ kind: String) async throws {
+        let preview = try await manualPreview()
+        defer { preview.clear() }
+        let text = kind == "long" ? String(repeating: "가", count: 2001) : "a\u{1B}b"
+        let reason = try #require(SecureInputCenter.screenTextNotice(text))
+        var sent: [String] = []
+        func input(_ event: SecureInputCenter.ScreenInput) -> Bool {
+            preview.enqueue(event, documentID: "frm_a", send: { _, event in
+                switch event {
+                case .text(let text): sent.append(text)
+                case .key(let key): sent.append(key)
+                default: Issue.record("다른 입력이 전달됨")
+                }
+            })
+        }
+        // 먼저 기다리던 입력이 나가도 이유는 남는다.
+        #expect(input(.key("Tab")))
+        #expect(!input(.text(text)))
+        #expect(preview.notice == reason)
+        try #require(await waitUntil { !preview.draining })
+        #expect(sent == ["Tab"] && preview.notice == reason)
+
+        await preview.refreshFrame { try interactiveFrame(id: "frm_a.3") }
+        let long = String(repeating: "나", count: 1999)
+        #expect(input(.text("\n" + long)))
+        #expect(preview.notice == nil)
+        try #require(await waitUntil { !preview.draining })
+        #expect(sent == ["Tab", "\n" + long])
+    }
+
+    @Test("기다리는 글은 합쳐서 2000자까지만 한 번에 보낸다")
+    func queuedTextMergesWithinLimit() async throws {
+        let preview = try await manualPreview()
+        defer { preview.clear() }
+        var sent: [Int] = []
+        let send: @MainActor (String, SecureInputCenter.ScreenInput) async throws -> Void = { _, event in
+            if case .text(let text) = event { sent.append(text.count) }
+        }
+        for count in [1500, 500, 1] {
+            #expect(preview.enqueue(.text(String(repeating: "a", count: count)), documentID: "frm_a", send: send))
+        }
+        try #require(await waitUntil { sent == [2000] })
+        await preview.refreshFrame { try interactiveFrame(id: "frm_a.3") }
+        try #require(await waitUntil { !preview.draining })
+        #expect(sent == [2000, 1])
+    }
+
+    @Test("확인하지 않은 권한을 버리면 한 번 돌려주고, 반환이 확인됐거나 서버가 끝냈으면 다시 돌려주지 않는다")
+    func droppedControlIsReturnedOnce() async throws {
+        var returned = 0
+        let closed = try await manualPreview()
+        closed.returnControl = { _ in returned += 1 }
+        closed.clear()
+        closed.endInteraction()
+        #expect(returned == 1)
+
+        let released = try await manualPreview()
+        released.returnControl = { _ in returned += 1 }
+        let confirmed = await released.releaseControl { _ in }
+        released.clear()
+        #expect(confirmed && returned == 1)
+
+        let stale = try await manualPreview()
+        stale.returnControl = { _ in returned += 1 }
+        await stale.refreshFrame { throw HejoError.conflict(.other, ServerMessage(code: "preview_stale")) }
+        #expect(stale.control == nil && returned == 1)
+
+        // 가져오는 도중에 창을 닫았는데 서버가 권한을 준 경우.
+        let late = BrowserPreview()
+        await late.refreshFrame { try interactiveFrame() }
+        late.returnControl = { _ in returned += 1 }
+        await late.takeControl(BrowserPreviewControl(topicID: "top_1", deliveryID: "dlv_1")) { _, _ in late.endInteraction() }
+        #expect(late.control == nil && returned == 2)
+    }
+
+    @Test("표시는 조작 중이 아니고 그림이 있을 때만 되고, 마지막 화면에서도 되며, 누른 순간의 그림을 쓴다")
+    func markupNeedsPictureWithoutControl() async throws {
+        let preview = BrowserPreview()
+        let draft = BrowserPreviewDraft(preview: preview)
+        #expect(!draft.canMark)
+        draft.beginMarkup()
+        #expect(draft.markup == nil && !preview.drafting)
+
+        await preview.refreshFrame { try interactiveFrame(id: "frm_a.1") }
+        let shown = try #require(preview.displayedImage)
+        #expect(draft.canMark)
+        draft.beginMarkup()
+        #expect(draft.markup === shown && preview.drafting)
+        preview.enlarged = true
+        #expect(preview.holding)
+        await preview.refreshFrame { try interactiveFrame(id: "frm_b.1") }
+        #expect(preview.displayedImage !== shown && draft.markup === shown)
+        draft.cancelMarkup()
+        #expect(draft.markup == nil && !preview.drafting && !preview.holding)
+
+        let manual = try await manualPreview()
+        let manualDraft = BrowserPreviewDraft(preview: manual)
+        #expect(!manualDraft.canMark)
+        manualDraft.beginMarkup()
+        #expect(manualDraft.markup == nil)
+        manual.clear()
+
+        _ = preview.finish()
+        #expect(!draft.canMark)
+        preview.toggleCollapse()
+        #expect(preview.finished && draft.canMark)
+        draft.beginMarkup()
+        #expect(draft.markup != nil)
+    }
+
+    @Test("한마디는 반환이 확인된 뒤에만 보내고, 반환이 실패하면 글과 이유를 남긴다")
+    func noteWaitsForConfirmedRelease() async throws {
+        let preview = try await manualPreview()
+        let draft = BrowserPreviewDraft(preview: preview)
+        var sent: [String] = []
+        let send: @MainActor (String) async -> String? = { text in
+            #expect(preview.control == nil)
+            sent.append(text)
+            return nil
+        }
+        draft.note = " 로그인했어요\n"
+        #expect(preview.drafting)
+        await draft.handOff(release: { await preview.releaseControl { _ in throw URLError(.timedOut) } }, send: send)
+        #expect(sent.isEmpty && draft.note == " 로그인했어요\n" && draft.failure == BrowserPreviewDraft.releaseFailure)
+        #expect(preview.control != nil && preview.drafting && !draft.sending)
+
+        await preview.refreshFrame { try interactiveFrame(id: "frm_a.3") }
+        await draft.handOff(release: { await preview.releaseControl { _ in } }, send: send)
+        #expect(sent == ["로그인했어요"] && draft.note.isEmpty && draft.failure == nil)
+        #expect(preview.control == nil && !preview.drafting)
+    }
+
+    @Test("한마디 전송이 실패하면 글과 이유를 남기고, 다시 보낼 때는 반환을 되풀이하지 않는다")
+    func failedNoteRetriesWithoutSecondRelease() async throws {
+        let preview = try await manualPreview()
+        preview.enlarged = true
+        let draft = BrowserPreviewDraft(preview: preview)
+        var releases = 0, sends = 0
+        let gate = SecureInputGate()
+        let release: @MainActor () async -> Bool = { await preview.releaseControl { _ in releases += 1 } }
+        draft.note = "이어서 해 주세요"
+        await draft.handOff(release: release) { _ in sends += 1; return "보내지 못했습니다." }
+        #expect(releases == 1 && sends == 1)
+        #expect(draft.note == "이어서 해 주세요" && draft.failure == "보내지 못했습니다.")
+        #expect(preview.control == nil && preview.holding)
+
+        // 보내는 중에 또 눌러도 한 번만 보낸다.
+        let retry = Task { await draft.handOff(release: release) { _ in sends += 1; await gate.wait(); return nil } }
+        try #require(await waitUntil { sends == 2 })
+        await draft.handOff(release: release) { _ in sends += 1; return nil }
+        #expect(draft.sending)
+        gate.open()
+        await retry.value
+        #expect(releases == 1 && sends == 2)
+        #expect(draft.note.isEmpty && draft.failure == nil && !preview.holding)
+    }
+
+    @Test("한마디가 비었으면 권한만 넘긴다", arguments: ["", " \n "])
+    func blankNoteOnlyReleases(_ note: String) async throws {
+        let preview = try await manualPreview()
+        let draft = BrowserPreviewDraft(preview: preview)
+        draft.note = note
+        #expect(!preview.drafting)
+        await draft.handOff(release: { await preview.releaseControl { _ in } }) { _ in
+            Issue.record("빈 한마디를 보냄")
+            return nil
+        }
+        #expect(preview.control == nil && draft.failure == nil)
+    }
+
+    @Test("한마디는 메시지 한도까지 되고, 넘으면 권한도 넘기지 않는다")
+    func noteLimitMatchesMessages() async throws {
+        let preview = try await manualPreview()
+        defer { preview.clear() }
+        let draft = BrowserPreviewDraft(preview: preview)
+        draft.note = String(repeating: "가", count: 20_000)
+        #expect(!draft.tooLong)
+        draft.note += "가"
+        #expect(draft.tooLong)
+        await draft.handOff(release: { Issue.record("한도를 넘겼는데 권한을 넘김"); return true }) { _ in
+            Issue.record("한도를 넘긴 글을 보냄")
+            return nil
+        }
+        #expect(preview.control != nil && draft.note.count == 20_001)
+    }
+
+    @Test("창을 닫은 뒤에는 넘기던 한마디를 보내지 않고 쓰는 중 표시도 남기지 않는다")
+    func closedDraftSendsNothing() async throws {
+        let preview = try await manualPreview()
+        let draft = BrowserPreviewDraft(preview: preview)
+        draft.note = "남길 말"
+        await draft.handOff(release: { draft.close(); return true }) { _ in
+            Issue.record("닫힌 창의 한마디를 보냄")
+            return nil
+        }
+        #expect(!preview.drafting && draft.note.isEmpty)
+        preview.clear()
     }
 
     @Test("한 번 화면을 받은 뒤에는 화면이 사라져도 상자를 남길 표시가 유지된다")
@@ -884,7 +1075,7 @@ struct BrowserPreviewTests {
     /// 작은 화면·확대 창의 도구줄·조작줄·본문이 읽는 관측 속성.
     private func readToolbarState(_ preview: BrowserPreview) {
         _ = (preview.collapsed, preview.finished, preview.hasShownFrame, preview.control != nil, preview.imageSize,
-             preview.profile, preview.directTouch, preview.reconnecting, preview.paused, preview.busy,
+             preview.profile, preview.site, preview.directTouch, preview.reconnecting, preview.paused, preview.busy,
              preview.takeUnavailableReason, preview.notice, preview.documentID, preview.actionsEnabled,
              preview.readVersion, preview.streaming, preview.verified)
     }
