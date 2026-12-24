@@ -110,7 +110,7 @@ class _Consent:
 
 
 def payment_screen_name(delegation_id: str) -> str:
-    """결제 후 화면 첨부의 표시 이름."""
+    """위임에 붙는 화면(결제 후 화면·결과 사진) 첨부의 표시 이름."""
     return f"vault-screen-{delegation_id}.jpg"
 
 
@@ -218,7 +218,7 @@ class VaultRequests:
         """화면을 기다리는 사이에 헤드나 원래 요청이 바뀌면 카드를 만들지 않는다."""
         from ..vault_devices import VaultDevices
         from ..vault_types import _https_origin
-        from .browser_cdp import capture_profile
+        from .result_photo import capture_origin
 
         match = _CONSENT_COMMAND.fullmatch(command.strip()) if isinstance(command, str) else None
         if (match is None or not _https_origin(match["origin"]) or not match["label"].strip()
@@ -238,7 +238,8 @@ class VaultRequests:
         if not self._consent_current(consent, active):
             return False
         try:
-            screen = await capture_profile(ref.profile)
+            # 결제 사이트의 탭이 하나로 확정되지 않으면 다른 탭으로 대신하지 않고 화면 없이 카드를 만든다.
+            screen = await capture_origin(ref.profile, consent.origin)
         except Exception:
             screen = None
         if screen is not None and (not isinstance(screen, bytes) or not 0 < len(screen) <= _SCREEN_MAX):
@@ -759,9 +760,47 @@ class VaultRequests:
         return store.vault_record(consent.id, consent.profile, CONSENT, "approved", "succeeded")
 
     def payment_finished(self, delivery_id: str):
-        """카드 입력을 허용한 직원 전달이 끝났으면 결제 후 화면 저장 작업(코루틴)을, 아니면 None을 돌려준다."""
+        """카드 입력을 허용했거나 결과 사진을 부탁받은 전달이 끝났으면 화면 저장 작업(코루틴)을, 아니면 None을 돌려준다.
+
+        엔진의 `_finish`가 전달을 닫기 전에 부른다. `_finish`는 중간에 기다리지 않으므로 이 작업은 끝난 상태가 저장된 뒤에 돈다."""
         responses = self._payment_responses.pop(delivery_id, None)
-        return self._save_payment_screen(delivery_id, responses) if responses else None
+        photos = getattr(self._service, "result_photos", None)
+        requested = photos is not None and photos.requested(delivery_id)
+        return self._save_finished_screen(delivery_id, responses, requested) if responses or requested else None
+
+    async def _save_finished_screen(self, delivery_id: str, responses: list[asyncio.Future[bool]] | None,
+                                    requested: bool) -> str | None:
+        """위임당 한 장: 결제 후 화면이 먼저고, 남기지 못했으면 부탁받은 결과 사진을 찍는다. 실패는 기록하지 않는다."""
+        saved = None
+        if responses:
+            try:
+                saved = await self._save_payment_screen(delivery_id, responses)
+            except Exception:
+                pass
+        if saved is None and requested:
+            try:
+                saved = await self._save_result_photo(delivery_id)
+            except Exception:
+                pass
+        return saved
+
+    async def _save_result_photo(self, delivery_id: str) -> str | None:
+        """정상 완료됐고 브라우저를 쓴 위임 전달의 결과 사진을 결제 후 화면과 같은 자리에 저장한다(계약 1.9.1절 **결과 사진**)."""
+        delegation = self._service.head.mem.delegation_by_target(delivery_id)
+        if delegation is None or self._service.store.one(
+                "SELECT 1 FROM deliveries WHERE id=? AND state='done' AND browser_used=1", (delivery_id,)) is None:
+            return None
+        shot = await self._service.result_photos.capture_only_tab(delegation.target_profile)
+        if shot is None:
+            return None
+        photo, allowed = shot
+        if not allowed():
+            return None
+        saved = await asyncio.to_thread(self._save_screen, delegation, photo)
+        if not allowed():
+            await asyncio.to_thread(self._drop_screen, saved["id"])
+            return None
+        return saved["id"]
 
     async def _save_payment_screen(self, delivery_id: str, responses: list[asyncio.Future[bool]]) -> str | None:
         """위임의 원래 헤드 주제에 화면을 저장하고 해당 위임에 첨부 ID를 연결한다.
@@ -811,7 +850,7 @@ class VaultRequests:
                                 "image/jpeg", screen, "image", payment_delegation_id=delegation.id)
 
     def _drop_screen(self, attachment_id: str) -> None:
-        """저장 뒤 보호 조건이 어긋난 결제 화면 첨부를 행·위임 연결·파일까지 지운다."""
+        """저장 뒤 보호 조건이 어긋난 결제 후 화면·결과 사진 첨부를 행·위임 연결·파일까지 지운다."""
         from .. import attachments
 
         store = self._service.store
