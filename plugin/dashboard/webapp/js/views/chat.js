@@ -192,7 +192,8 @@ export function mountChat(root, deps) {
     const isMine = message.author_kind === 'user';
     const isNew = !before && message.seq > lastSeq;
     // 쓰는 중인 답 앞에 끼어든 내 글은 맨 아래로 가면 답에 밀려 보이지 않는다. 그 글을 화면 위쪽에 둔다.
-    const isHeld = isNew && isMine && !message.route && isInserted;
+    // 손가락이 닿아 있는 동안에는 자리를 옮기지 않으므로 맞추지 않는다.
+    const isHeld = isNew && isMine && !message.route && isInserted && !touching;
     if (isHeld) hold(message, HOLD_PX);
     else if (isNew && isMine && !message.route) pin();
     if (isNew) hasArrival = true;
@@ -290,8 +291,9 @@ export function mountChat(root, deps) {
     const bottom = scroller.scrollHeight - scroller.clientHeight;
     const node = stick ? null : anchorNode();
     const top = node ? topIn(node) - (entries.has(anchor.id) ? anchor.offset : 0) : lastTop;
-    // 끼어든 내 글 뒤의 답이 짧아 맨 아래까지 함께 보이면 평소처럼 따라간다.
-    if (node && hasArrival && top >= bottom) { pin(); showLatest(); }
+    // 끼어든 내 글 뒤의 답이 짧거나 화면이 커져 맨 아래까지 함께 보이면 평소처럼 따라간다.
+    // 아래를 다 그리기 전이나 읽던 글을 아직 받지 못한 동안의 맨 아래는 임시 자리라 보지 않는다.
+    if (node && high === Infinity && entries.has(anchor.id) && top >= bottom) { pin(); showLatest(); }
     if (!stick) moveTo(top);
     else if (!touching) {
       // 손가락이 닿아 있는 동안에는 끌어내리지 않는다(답이 이어질 때 위로 올릴 수 있게).

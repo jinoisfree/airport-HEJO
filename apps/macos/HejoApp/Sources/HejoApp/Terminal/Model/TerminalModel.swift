@@ -2460,7 +2460,8 @@ final class TerminalModel {
         guard await send(text: text, to: [profile], topicID: topicID, mode: mode, clientMessageID: id) else {
             return notice ?? "보내지 못했어요."
         }
-        browserNoteTracker.reset()
+        // 보내는 사이 창을 닫고 새 한마디를 보냈으면 지금 번호는 그 말의 것이라 두어야 한다.
+        if browserNoteTracker.clientMessageID == id { browserNoteTracker.reset() }
         return nil
     }
 
