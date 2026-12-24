@@ -550,8 +550,10 @@ def test_waiting_on_state_table(ms, deleg, store, target, report, closed, expect
         assert ms.delegation_reported(x.id) is True
     elif closed == "skipped":
         assert ms.delegation_skip(x.id) is True
-    want = {deleg.origin_t: [{"delegation_id": x.id, "profile": "atlas", "topic_id": deleg.target_t, "state": expected}]} if expected else {}
-    assert ms.waiting_on([deleg.origin_t]) == want
+    item = {"delegation_id": x.id, "profile": "atlas", "topic_id": deleg.target_t, "state": expected, "delivery_id": x.target_delivery_id}
+    if target == ("failed", "interrupted"):
+        item["stopped"] = True  # 그 밖에는 키가 없다
+    assert ms.waiting_on([deleg.origin_t]) == ({deleg.origin_t: [item]} if expected else {})
 
 
 def test_waiting_on_reads_many_topics_at_once_in_creation_order(ms, deleg, seed, store):
