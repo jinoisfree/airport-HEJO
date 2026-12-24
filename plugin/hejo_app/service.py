@@ -1842,11 +1842,12 @@ class Service:
             hire_template.resolve_source, self.store, self.admin, known, self.internal_conflicts()
         )
 
+        # 이 이름의 직원은 아직 없다. 만든 뒤에는 어디서 실패해도 직원이 남고 다시 고용할 수 없으므로 만들기 전에 지운다.
+        agent_grants.forget(self.store, name)
         try:
             await self._hermes_exists_aware(self.admin.create_profile, name, description=template.description, clone_from=clone_from)
         except HermesProfileExists:
             raise errors.ApiError(409, "profile_exists", "같은 이름의 Hermes 프로필이 이미 있습니다.", {"name": name}) from None
-        agent_grants.forget(self.store, name)  # 아래 단계가 실패해도 직원은 이미 있고 다시 고용할 수 없으므로 여기서 지운다
         available = {t.name: t for t in await self._toolsets(name)}
         # 플러그인 툴셋(hejo_devroom 등)은 Hermes 목록에 있으면 연결된 것으로 보고 켠다(hire.plan_toolsets).
         plan = plan_toolsets(template, available)

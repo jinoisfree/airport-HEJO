@@ -295,18 +295,23 @@ async def test_grant_outlives_its_topic_and_project_but_not_a_new_hire(hermes_ho
         assert await grants(env, "scout") == [] and await grants(env) == kept
 
 
+@pytest.mark.parametrize("step", ["create_profile", "list_skills"])
 @async_test
-async def test_hire_that_fails_halfway_still_drops_the_old_grant(hermes_home, monkeypatch):
-    """직원은 이미 만들어졌고 다시 고용할 수 없다(409). 이때 이전 직원의 허용이 남으면 새 직원이 물려받는다."""
+async def test_hire_that_fails_halfway_still_drops_the_old_grant(hermes_home, monkeypatch, step):
+    """직원은 이미 만들어졌고 다시 고용할 수 없다(409). 이때 이전 직원의 허용이 남으면 새 직원이 물려받는다.
+    `create_profile`은 프로필을 만든 뒤의 확인에서도 실패할 수 있다."""
     async with make_env(hermes_home) as env:
         agent_grants.add(env.runtime.store, "scout", McpRequest("notes", "delete_page"))
+        real = getattr(env.fake, step)
 
-        def down(*_args, **_kwargs):
+        def done_then_down(*args, **kwargs):
+            real(*args, **kwargs)
             raise HermesUnavailable("연결 끊김")
 
-        monkeypatch.setattr(env.fake, "list_skills", down)
-        response = await env.post("/hire", {"template": next(iter(env.runtime.service.templates)), "name": "scout"})
-        assert response.status_code == 503
+        monkeypatch.setattr(env.fake, step, done_then_down)
+        body = {"template": next(iter(env.runtime.service.templates)), "name": "scout"}
+        assert (await env.post("/hire", body)).status_code == 503
+        assert (await env.post("/hire", body)).status_code == 409
         assert await grants(env, "scout") == []
 
 
