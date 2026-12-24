@@ -147,6 +147,16 @@ NOT_OFFERED = {
 }
 
 
+@async_test
+async def test_payment_request_is_refused_by_the_rule_itself(hermes_home):
+    """결제 요청은 저장 전에 다른 내용으로 바뀌지만, 그 단계가 빠져도 판정이 스스로 거절한다."""
+    async with make_env(hermes_home) as env:
+        _, tid = await new_topic(env, ("mira",))
+        asked = {**mcp_text(), "offers": ["once", "session", "deny"]}
+        assert agent_grants.offer(env.runtime.store, {**asked, "tool_name": "mcp_notes_delete_page"}, tid) == ("notes", "delete_page")
+        assert agent_grants.offer(env.runtime.store, {**asked, "tool_name": "browser_vault"}, tid) is None
+
+
 async def refused(env, row):
     """버튼이 없고, 직접 `scope: agent`를 보내도 400이며 아무것도 바뀌지 않는다."""
     assert row["state"] == "pending" and row["hermes_request_id"] not in sent_choices(env)
