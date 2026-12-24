@@ -172,6 +172,13 @@ struct BrowserHelpPreview: View {
                 .accessibilityIdentifier("chat.secureInput.screen.done")
             }
             .padding(.horizontal, 14).frame(height: 46)
+            // 안내가 생기고 사라져도 화면 크기가 바뀌지 않게 한 줄 자리를 늘 둔다.
+            Text(verbatim: center.notice ?? "")
+                .font(.system(size: 12)).lineLimit(1).help(center.notice ?? "")
+                .frame(maxWidth: .infinity, alignment: .leading).frame(height: 18)
+                .padding(.horizontal, 14)
+                .accessibilityHidden(center.notice == nil)
+                .accessibilityIdentifier("chat.secureInput.screen.notice")
             Text(SecureInputCenter.screenPrivacyNote)
                 .font(.system(size: 11)).foregroundStyle(palette.cardSubtle)
                 .fixedSize(horizontal: false, vertical: true)

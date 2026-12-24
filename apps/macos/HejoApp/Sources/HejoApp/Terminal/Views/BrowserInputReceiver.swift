@@ -23,7 +23,7 @@ struct BrowserInputReceiver: NSViewRepresentable {
 }
 
 /// 현재 화면을 클릭한 동안만 키보드를 받는다. 편집기나 실행 취소 기록 없이 조합 중인 글자만 둔다.
-final class BrowserInputEventView: NSView, @MainActor NSTextInputClient {
+final class BrowserInputEventView: NSView, @MainActor NSTextInputClient, NSUserInterfaceValidations {
     // BrowserPreviewCanvas가 .id(documentID)로 문서마다 뷰를 분리한다.
     // 같은 문서에서는 전송 함수만 바꾸고 조합·스크롤 타이머는 유지한다. 보낼 곳이 없어지면(nil) 입력을 버린다.
     func bind(_ send: (@MainActor (SecureInputCenter.ScreenInput) -> Bool)?) {
@@ -32,7 +32,11 @@ final class BrowserInputEventView: NSView, @MainActor NSTextInputClient {
     }
     var send: (@MainActor (SecureInputCenter.ScreenInput) -> Bool)?
     var onBlur: (@MainActor () -> Void)?
+    /// 붙여넣을 클립보드(시험에서 바꾼다).
+    var pasteboard: NSPasteboard = .general
     private var marked = ""
+    /// 붙여넣기 앞에 확정해 보낸 조합. 입력기가 같은 글을 다시 확정해도 두 번 보내지 않는다. 다음 글쇠나 조합부터는 새 입력이다.
+    private var committed: String?
     private var selection = NSRange()
     private var anchor = CGPoint.zero
     private var keyboardActive = false
@@ -162,12 +166,14 @@ final class BrowserInputEventView: NSView, @MainActor NSTextInputClient {
 
     private func discardComposition() {
         marked = ""
+        committed = nil
         selection = NSRange()
         inputContext?.discardMarkedText()
     }
 
     override func keyDown(with event: NSEvent) {
         guard keyboardActive, event.modifierFlags.intersection([.command, .control]).isEmpty else { return }
+        committed = nil
         interpretKeyEvents([event])
     }
 
@@ -195,16 +201,57 @@ final class BrowserInputEventView: NSView, @MainActor NSTextInputClient {
         marked = ""
         selection = NSRange()
         let text = (string as? NSAttributedString)?.string ?? string as? String ?? ""
-        if SecureInputRequest.isValidValue(text, mode: .text) {
+        let repeated = text == committed
+        committed = nil
+        if repeated { return }
+        // 줄바꿈 글쇠는 doCommand가 Enter로 보낸다. 글로 온 줄바꿈 하나는 받지 않는다.
+        if text != "\n", ScreenText.isValid(text) {
             finishScroll()
             _ = send?(.text(text))
         }
+    }
+
+    func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        guard item.action == #selector(paste(_:)) else { return true }
+        return keyboardActive && pasteboard.availableType(from: [.string]) != nil
+    }
+
+    /// 편집 메뉴의 붙여넣기(⌘V). 정리한 글을 나누지 않고 한 번 넘긴다. 길이·문자 검사와 안내는 받는 쪽이 한다.
+    @objc func paste(_ sender: Any?) {
+        guard keyboardActive, let copied = pasteboard.string(forType: .string) else { return }
+        let text = Self.pasteText(copied)
+        guard !text.isEmpty else { return }
+        if hasMarkedText() {
+            let composed = marked
+            unmarkText()
+            committed = composed
+            inputContext?.discardMarkedText()
+        }
+        finishScroll()
+        _ = send?(.text(text))
+    }
+
+    /// 여러 줄바꿈 표기를 `\n`으로 맞추고 끝의 줄바꿈을 뗀다.
+    static func pasteText(_ copied: String) -> String {
+        var scalars = String.UnicodeScalarView()
+        var afterReturn = false
+        for scalar in copied.unicodeScalars {
+            switch scalar {
+            case "\r", "\u{2028}", "\u{2029}": scalars.append("\n")
+            case "\n": if !afterReturn { scalars.append(scalar) }
+            default: scalars.append(scalar)
+            }
+            afterReturn = scalar == "\r"
+        }
+        while scalars.last == "\n" { scalars.removeLast() }
+        return String(scalars)
     }
 
     func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
         guard keyboardActive else { return }
         marked = (string as? NSAttributedString)?.string ?? string as? String ?? ""
         selection = selectedRange
+        if hasMarkedText() { committed = nil }
     }
 
     func unmarkText() {

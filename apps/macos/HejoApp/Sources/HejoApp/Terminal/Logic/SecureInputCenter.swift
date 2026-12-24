@@ -200,6 +200,14 @@ final class SecureInputCenter {
     static let pictureFailedNotice = "그림을 받지 못했습니다."
     static let pictureClosedNotice = "그림을 받을 수 없습니다. 요청이 이미 닫혔을 수 있습니다."
     nonisolated static let expiredText = "만료됨"
+    nonisolated static let textTooLongNotice = "한 번에 2,000자까지 붙여넣을 수 있습니다."
+    nonisolated static let textNotAllowedNotice = "붙여넣을 수 없는 문자가 있습니다."
+
+    /// 화면에 직접 보낼 수 없는 글이면 그 이유. 도움 화면과 일반 미리보기가 같은 문장을 쓴다.
+    nonisolated static func screenTextNotice(_ text: String) -> String? {
+        if ScreenText.isValid(text) { return nil }
+        return text.unicodeScalars.count > ScreenText.maxLength ? textTooLongNotice : textNotAllowedNotice
+    }
 
     // MARK: 시작·멈춤
 
@@ -418,13 +426,25 @@ final class SecureInputCenter {
     private func begin(_ item: SecureInputRequest, keepingControl: Bool = false, keepFrame: Bool = false) -> Int {
         sending.insert(item.id)
         noticeGeneration += 1
+        if keepFrame {
+            clearSentNotice()
+            return noticeGeneration
+        }
         notice = nil
-        if keepFrame { return noticeGeneration }
         if keepingControl {
             clearPreview(item.id)
             screens[item.id] = nil
         } else { purgePicture(item.id) }
         return noticeGeneration
+    }
+
+    /// 보내지 않은 글의 안내인가.
+    private var showsTextNotice: Bool { notice == Self.textTooLongNotice || notice == Self.textNotAllowedNotice }
+
+    /// 직접 입력을 보낼 때 이전 안내를 지운다. 보내지 않은 글의 안내는 앞서 기다리던 입력이 나가도 남기고,
+    /// 사용자가 다시 입력할 때 지운다.
+    private func clearSentNotice() {
+        if !showsTextNotice { notice = nil }
     }
 
     private enum Outcome {
@@ -868,6 +888,10 @@ final class SecureInputCenter {
             guard (-800...800).contains(delta), delta != 0,
                   (0..<1).contains(point.x), (0..<1).contains(point.y) else { return false }
         }
+        if case .text(let text) = input, let reason = Self.screenTextNotice(text) {
+            notice = reason
+            return false
+        }
         // 움직이는 동안의 그림(표시 전용)으로는 클릭하지 않는다.
         if case .click = input, controlling.contains(id) || refreshingScreens.contains(id) || moving.contains(id) ||
             consumedFrames[id] != nil || wheels[id]?.awaitingFrame == true || pendingInputs[id]?.isEmpty == false {
@@ -876,7 +900,7 @@ final class SecureInputCenter {
         }
         var queue = pendingInputs[id] ?? []
         switch (queue.last, input) {
-        case (.text(let previous), .text(let text)) where SecureInputRequest.isValidValue(previous + text, mode: .text):
+        case (.text(let previous), .text(let text)) where ScreenText.isValid(previous + text):
             queue[queue.count - 1] = .text(previous + text)
         case (.wheel(let previous, let point), .wheel(let delta, let next))
             where point == next && previous.signum() == delta.signum() && abs(previous + delta) <= 800:
@@ -886,6 +910,7 @@ final class SecureInputCenter {
             queue.append(input)
         }
         pendingInputs[id] = queue
+        if showsTextNotice, !input.isWheel { notice = nil }
         if case .click = input {
             drainInputs(item, clickFrame: frameID)
         } else {
@@ -1012,7 +1037,7 @@ final class SecureInputCenter {
         guard sendTokens[id] == token else { return }
         sendTokens[id] = nil
         if wheel != nil { return }
-        if started == noticeGeneration { notice = nil }
+        if started == noticeGeneration { clearSentNotice() }
         if finishing.contains(id), pendingInputs[id]?.isEmpty != false { return }
         await loadScreen(item, afterInput: keepFrame)
     }
