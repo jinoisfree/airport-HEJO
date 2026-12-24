@@ -36,7 +36,6 @@ struct DelegationLinksView: View {
     var topicID: String? = nil
     /// 맡긴 일의 상태를 찾을 주제(헤드의 답이 있는 주제). 주지 않으면 상태를 모르는 접힌 줄이다.
     var headTopicID: String? = nil
-    @Environment(\.palette) private var palette
 
     static let accessibilityID = "chat.delegation.link"
 
@@ -49,32 +48,37 @@ struct DelegationLinksView: View {
 
     /// 줄 문구: 보고면 "자세히 보기 · <직원>의 <편명> <제목>", 그 밖(넘김)은 "넘긴 작업 · …". 제목이 비면 편명만.
     static func label(for link: DelegationLink, displayName: String) -> String {
-        let head = link.isReport ? "자세히 보기" : "넘긴 작업"
+        "\(link.isReport ? "자세히 보기" : "넘긴 작업") · \(displayName)의 \(flight(of: link))"
+    }
+
+    /// 화면에 보이는 "<직원> · <편명> <제목>". 이름만 진하고, 자리가 모자라면 맨 뒤의 제목부터 준다.
+    static func target(of link: DelegationLink, name: String, ink: Color) -> Text {
+        Text("\(Text(name).fontWeight(.semibold).foregroundStyle(ink)) · \(flight(of: link))")
+    }
+
+    private static func flight(of link: DelegationLink) -> String {
         let title = link.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let target = title.isEmpty ? link.flightCode : "\(link.flightCode) \(title)"
-        return "\(head) · \(displayName)의 \(target)"
+        return title.isEmpty ? link.flightCode : "\(link.flightCode) \(title)"
+    }
+
+    /// 말하는 탑승권에 함께 나올 직원. 넘긴 줄 가운데 진행 중인 것이 하나도 없으면 비어 있고, 줄마다 접힌 줄로 보인다.
+    static func ticket(_ holders: [TicketHolder]) -> [TicketHolder] {
+        holders.contains { $0.phase != nil } ? holders : []
     }
 
     var body: some View {
         let members = StaffNames.knownMembers(model)
-        VStack(alignment: .leading, spacing: 4) {
+        let name = { (profile: String) in StaffNames.displayName(of: profile, among: members) }
+        let open = { (link: DelegationLink) in _ = Task { await model.openTopic(id: link.topicID) } }
+        let holders = Self.ticket(model.ticketHolders(links: links.filter { !$0.isReport }, headTopicID: headTopicID))
+        VStack(alignment: .leading, spacing: 5) {
             ForEach(links) { link in
-                let text = Self.label(for: link, displayName: StaffNames.displayName(of: link.profile, among: members))
-                Button { Task { await model.openTopic(id: link.topicID) } } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: link.isReport ? "doc.text.magnifyingglass" : "arrow.turn.down.right")
-                            .font(.system(size: 11, weight: .semibold))
-                        Text(text).font(.system(size: 12, weight: .medium)).lineLimit(2).multilineTextAlignment(.leading)
-                    }
-                    .foregroundStyle(palette.accent)
-                    .padding(.horizontal, 10).padding(.vertical, 5)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(palette.accent.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(palette.accent.opacity(0.45), lineWidth: 1))
+                if link.isReport || holders.isEmpty {
+                    ClosedDelegationRow(link: link, displayName: name(link.profile)) { open(link) }
+                } else if link.id == holders.first?.id {
+                    VoiceTicketCard(
+                        holders: holders, showsTools: model.chatPreferences.toolDisplay != .off, displayName: name, open: open)
                 }
-                .buttonStyle(.hejo)
-                .accessibilityLabel(text)
-                .accessibilityIdentifier(Self.accessibilityID)
                 if let key = Self.screenKey(for: link, topicID: topicID ?? model.selectedTopicID) {
                     DelegationScreenTile(key: key, photos: model.attachmentPhotos)
                 }
