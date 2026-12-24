@@ -1068,7 +1068,7 @@ image(job_id, image_id, 선택 tab)는 읽기 전용이며 revision을 바꾸지
   - **주기.** `{choice: "allow_always_topic", scope: "agent"}`로 답한다. 응답에 `scope: "agent"`가 더해지고 `approval.resolved`는 그대로다(`choice: "allow_always_topic"`). `scope`가 `"agent"`가 아니거나, `choice`가 `allow_always_topic`이 아니거나, 그 항목에 `agent_grant`가 없으면 `400 invalid_request`(`details.field: scope`)이고 아무것도 바꾸지 않는다. Hermes에는 `once`를 보낸다. 플러그인은 `agent_grants`에만 적고 `topic_grants`에는 쓰지 않는다. Hermes가 응답을 받지 못해 대기가 되돌아와도 허용은 남는다.
   - **쓰기.** 같은 직원이 어느 주제에서든 같은 서버의 같은 도구를 쓰는 요청이 위 조건을 만족하면 `once`로 자동 응답하고 주제 허용과 같은 이벤트를 낸다. 그 응답을 Hermes에 전하지 못하면 허락으로 남기지 않고, 전달이 실패로 끝날 때 다른 대기처럼 `resolved_by: "timeout"`으로 닫힌다(주제 허용도 같다). 이미 떠 있던 다른 대기는 그대로 둔다.
   - **목록과 취소.** `GET /agents/{profile}/grants` → `{items: [{id str, server str, tool str, created_at str}]}`(최근 것부터). `DELETE /agents/{profile}/grants/{grant_id}`는 그 직원의 그 허용을 지우고 남은 목록을 같은 모양으로 준다. 이미 없는 id도 `200`이다. 없는 프로필은 둘 다 `404 profile_not_found`다. 취소하면 다음 요청부터 다시 묻는다(허용을 준 주제에서도 같다. 그 주제에 따로 준 주제 허용은 남는다).
-  - **지우는 때.** 사용자가 취소할 때와 같은 이름으로 직원을 고용할 때(Hermes 프로필을 만든 직후. 고용의 나머지 단계가 실패해도 지워진다)다. 주제·프로젝트를 지워도 남는다.
+  - **지우는 때.** 사용자가 취소할 때와 같은 이름으로 직원을 고용할 때(같은 이름의 직원이 없음을 확인한 뒤, Hermes 프로필을 만들기 직전. 그 뒤 고용이 어디서 실패해도 지워져 있다)다. 주제·프로젝트를 지워도 남는다.
 - 질문 전달: `answers`를 `HermesRunner.answer_question`으로 넘긴다. 열린 요청이 시간 초과로 닫히면 대기 항목은 `resolved`(`resolved_by: "timeout"`)가 되고 `question.resolved`(허락이면 `approval.resolved`)가 나간다. 그 뒤의 응답은 `409 already_resolved`.
 
 **설정** `GET|PUT /topics/{topic_id}/agents/{profile}/settings`
