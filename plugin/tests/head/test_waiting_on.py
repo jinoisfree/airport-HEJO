@@ -52,6 +52,14 @@ def updates(env: Env, seq: int, topic: str) -> list[dict[str, Any]]:
     return [data for kind, data in since(env, seq) if kind == "topic.updated" and data["topic"]["id"] == topic]
 
 
+def assert_item(env: Env, topic: dict[str, Any], state: str, *, stopped: bool = False) -> None:
+    """기다림이 하나뿐인 주제의 항목 전체. `delivery_id`는 맡은 전달이고, 멈춘 일이 아니면 `stopped` 키가 없다."""
+    (d,) = delegations(env)
+    want = {"delegation_id": d["id"], "profile": d["target_profile"], "topic_id": d["target_topic_id"], "state": state,
+            "delivery_id": d["target_delivery_id"]}
+    assert topic["waiting_on"] == [want | ({"stopped": True} if stopped else {})]
+
+
 def assert_waiting_only(event: dict[str, Any], status: str) -> None:
     """기다림만 바뀐 알림: 이유는 `status`, 앞 상태는 지금 상태 그대로, 이륙이 아니다."""
     assert (event["reason"], event["previous_status"], event["topic"]["status"], event["takeoff"]) == ("status", status, status, False)
@@ -111,8 +119,8 @@ async def test_delegation_is_announced_in_contract_order_from_start_to_report(tm
         ]
         (started,) = updates(env, at, origin)
         assert_waiting_only(started, "BOARDING")
-        assert started["topic"]["waiting_on"] == [
-            {"delegation_id": delegations(env)[0]["id"], "profile": "atlas", "topic_id": target, "state": "working"}]
+        assert delegations(env)[0]["target_topic_id"] == target
+        assert_item(env, started["topic"], "working")
         assert (await topic_of(env, origin))["waiting_on"] == started["topic"]["waiting_on"]
         assert "waiting_on" not in await topic_of(env, target)  # 맡은 쪽 주제에는 실리지 않는다
 
@@ -136,6 +144,7 @@ async def test_delegation_is_announced_in_contract_order_from_start_to_report(tm
             ("topic.updated", origin, "status", "BOARDING", ["reporting"]),
             ("message.created", origin, HEAD),
         ]
+        assert_item(env, updates(env, at, origin)[0]["topic"], "reporting")  # 보고 전달이 아니라 맡은 전달의 번호 그대로다
 
         # (c) 보고 끝: 원래 주제의 완료 → 직원 상태 → 기다림이 없는 주제(이륙)
         at = mark(env)
@@ -183,7 +192,7 @@ async def test_failed_target_waits_as_failed_until_the_report_ends(tmp_path):
         work.open()
         await reporting_now(env)
         assert [states(u["topic"]) for u in updates(env, at, origin)] == [["failed"]]
-        assert await waiting(env, origin) == ["failed"]
+        assert_item(env, await topic_of(env, origin), "failed")
         report.open()
         await env.idle()
         assert [states(u["topic"]) for u in updates(env, at, origin)] == [["failed"], None]
@@ -198,10 +207,14 @@ async def test_user_stopped_target_is_reporting_not_failed(tmp_path):
         await env.ok(await env.post(f"/topics/{linked['topic_id']}/interrupt", {"profiles": ["atlas"]}))
         await reporting_now(env)
         assert store_of(env).scalar("SELECT error_code FROM deliveries WHERE id = ?", (delegations(env)[0]["target_delivery_id"],)) == "interrupted"
-        assert await waiting(env, origin) == ["reporting"]
-        assert [states(u["topic"]) for u in updates(env, at, origin)] == [["reporting"]]
+        # 상태와 멈춤 표시는 한 이벤트로 함께 바뀐다
+        (stopped,) = updates(env, at, origin)
+        assert_item(env, stopped["topic"], "reporting", stopped=True)
+        assert (await topic_of(env, origin))["waiting_on"] == stopped["topic"]["waiting_on"]
+        assert env.runtime.announcer.topic(origin) is False
         report.open()
         await env.idle()
+        assert [states(u["topic"]) for u in updates(env, at, origin)] == [["reporting"], None]
         assert await waiting(env, origin) is None
 
 
@@ -367,9 +380,10 @@ async def test_restart_while_the_target_runs_turns_working_into_reporting(tmp_pa
         report = hold_report(env)
         assert await waiting(env, origin) is None  # 돌던 대상은 닫혔고 보고는 아직 없다
         assert rt.head_catch_up() == 1
-        assert await waiting(env, origin) == ["reporting"]
+        assert_item(env, await topic_of(env, origin), "reporting", stopped=True)
         await reporting_now(env)
-        assert [states(u["topic"]) for u in updates(env, at, origin)] == [["reporting"]]
+        (stopped,) = updates(env, at, origin)
+        assert_item(env, stopped["topic"], "reporting", stopped=True)
         report.open()
         await settle(rt)
         assert await waiting(env, origin) is None
@@ -400,6 +414,56 @@ async def test_restart_while_the_report_runs_brings_the_wait_back(tmp_path):
         report.open()
         await settle(rt)
         assert await waiting(env, origin) is None and delegations(env)[0]["state"] == "reported"
+        await rt.shutdown()
+
+
+@async_test
+async def test_stopped_stays_when_a_restart_remakes_the_report(tmp_path):
+    async with make_env(tmp_path) as env:
+        project, origin = await stage(env)
+        _, linked = await held(env, origin, project)
+        hold_report(env)
+        await env.ok(await env.post(f"/topics/{linked['topic_id']}/interrupt", {"profiles": ["atlas"]}))
+        await reporting_now(env)
+        await crash(env)
+        at = mark(env)
+        rt = reopen(env)
+        report = hold_report(env)
+        assert rt.head_catch_up() == 1
+        await reporting_now(env)
+        ended, again = updates(env, at, origin)
+        assert states(ended["topic"]) is None
+        assert_item(env, again["topic"], "reporting", stopped=True)
+        report.open()
+        await settle(rt)
+        await rt.shutdown()
+
+
+@pytest.mark.parametrize("cut, expected", [("target", [["reporting"]]), ("report", [None, ["reporting"]])])
+@async_test
+async def test_snapshot_saved_before_the_new_keys_adds_no_event_on_restart(tmp_path, cut, expected):
+    """이전 판이 저장한 비교값에는 `delivery_id`가 없다. 판을 올린 첫 시작의 이벤트 수는 같은 판의 재시작(위 시험들)과 같다."""
+    async with make_env(tmp_path) as env:
+        project, origin = await stage(env)
+        work, _ = await held(env, origin, project)
+        if cut == "report":
+            hold_report(env)
+            work.open()
+            await reporting_now(env)
+        await crash(env)
+        store = store_of(env)
+        saved = json.loads(store.scalar("SELECT announced FROM topics WHERE id = ?", (origin,)))
+        for item in saved["waiting_on"]:
+            del item["delivery_id"]
+        store.run("UPDATE topics SET announced = ? WHERE id = ?", (json.dumps(saved), origin))
+        at = mark(env)
+        rt = reopen(env)
+        report = hold_report(env)
+        assert rt.head_catch_up() == 1
+        await reporting_now(env)
+        assert [states(u["topic"]) for u in updates(env, at, origin)] == expected
+        report.open()
+        await settle(rt)
         await rt.shutdown()
 
 

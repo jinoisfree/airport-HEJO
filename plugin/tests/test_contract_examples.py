@@ -417,7 +417,8 @@ def _prepare_dev_topic(env: Env, topic: dict[str, Any]) -> None:
 
 def _prepare_waiting_topic(env: Env, topic: dict[str, Any]) -> None:
     """헤드가 맡기고 기다리는 주제 예시의 앞 상태(`contract_world` 위에서): 관제실 주제(헤드의 끝난 답 하나, 도는 전달 하나)와 예시의
-    `waiting_on`대로 넣은 실제 위임. `reporting` 항목의 대상은 끝났고 도는 전달이 그 보고다. 마지막으로 알린 값은 위임을 넣기 전의 것이다."""
+    `waiting_on`대로 넣은 실제 위임. `reporting` 항목의 대상은 끝났고(`stopped`면 중단으로 닫혔고) 도는 전달이 그 보고다.
+    마지막으로 알린 값은 위임을 넣기 전의 것이다."""
     store, mem, seed = env.runtime.store, env.runtime.head.mem, Seeder(env.runtime)
     origin = topic["id"]
     seed.project(topic["project_id"], "관제실", lead="default", members=[("default", "Hermes", None)])
@@ -443,8 +444,10 @@ def _prepare_waiting_topic(env: Env, topic: dict[str, Any]) -> None:
         seq = int(store.scalar("SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE topic_id = ?", (target,)))
         seed.user_message(f"msg_example_wait_t{n}", target, seq, "맡은 부분을 정리해 줘", [profile])
         project_id = store.scalar("SELECT project_id FROM topics WHERE id = ?", (target,))
+        stopped = item.get("stopped", False)
         seed.delivery(delivery, f"msg_example_wait_t{n}", target, project_id, profile, session,
-                      "running" if item["state"] == "working" else "done")
+                      "running" if item["state"] == "working" else "failed" if stopped else "done",
+                      error_code="interrupted" if stopped else None)
         delegation = mem.delegation_add(
             head_profile="default", origin_topic_id=origin, origin_message_id="msg_example_wait1",
             origin_delivery_id="dlv_example_wait1", origin_session_id="tsess_example_wait", target_profile=profile,

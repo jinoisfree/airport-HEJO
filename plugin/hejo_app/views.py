@@ -37,7 +37,7 @@ class Views:
         # 헤드 답의 위임 줄(계약 5절 `Message.delegations`). 통합 코드가 `relay.links`를 넣는다. 이 파일은 head 표를 읽지 않는다
         self.head_links: Callable[[str], list[DelegationLink]] | None = None
         # 주제별로 헤드가 맡기고 기다리는 직원(계약 5절 `Topic.waiting_on`). 통합 코드가 헤드 기억 저장소의 읽기를 넣는다
-        self.head_waiting: Callable[[list[str]], dict[str, list[dict[str, str]]]] | None = None
+        self.head_waiting: Callable[[list[str]], dict[str, list[dict[str, Any]]]] | None = None
         # 헤드 주제와 짝인 개발 작업(계약 5절 `Topic.dev_link`)과 개발 결정 대기가 있는 헤드 주제들(계약 6절 `card_topics`).
         # 조립 코드가 개발 작업 서비스의 읽기를 넣는다. 둘 다 저장된 작업 행만 읽고 외부를 부르지 않는다
         self.dev_links: Callable[[str], dict[str, Any] | None] | None = None
@@ -234,7 +234,7 @@ class Views:
 
     # -- 주제 -----------------------------------------------------------------------------------------------
     def topic(self, row: sqlite3.Row, project: sqlite3.Row | None = None, state: str | None = None,
-              waiting: list[dict[str, str]] | None = None) -> dict[str, Any]:
+              waiting: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         """`state`와 `waiting`은 여러 주제를 그리는 쪽이 한 번에 읽어 둔 값이다. 없으면 이 주제 것만 읽는다."""
         project = project or self.store.one("SELECT * FROM projects WHERE id = ?", (row["project_id"],))
         if state is None:
@@ -271,7 +271,7 @@ class Views:
             view["waiting_on"] = waiting
         return view
 
-    def waiting_on(self, topic_ids: list[str]) -> dict[str, list[dict[str, str]]]:
+    def waiting_on(self, topic_ids: list[str]) -> dict[str, list[dict[str, Any]]]:
         """주제별로 헤드가 기다리는 직원. 기다리지 않는 주제는 키가 없다. 읽기 실패는 기다림 없음으로 본다."""
         if self.head_waiting is None:
             return {}
