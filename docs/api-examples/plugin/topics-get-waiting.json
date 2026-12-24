@@ -34,13 +34,16 @@
         "delegation_id": "dlg_example_1",
         "profile": "mira",
         "topic_id": "topic_example_1",
-        "state": "working"
+        "state": "working",
+        "delivery_id": "dlv_example_wait_t0"
       },
       {
         "delegation_id": "dlg_example_2",
         "profile": "atlas",
         "topic_id": "topic_example_33",
-        "state": "reporting"
+        "state": "reporting",
+        "delivery_id": "dlv_example_wait_t1",
+        "stopped": true
       }
     ]
   }

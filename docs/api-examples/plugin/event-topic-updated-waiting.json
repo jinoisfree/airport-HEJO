@@ -28,7 +28,8 @@
           "delegation_id": "dlg_example_1",
           "profile": "mira",
           "topic_id": "topic_example_1",
-          "state": "working"
+          "state": "working",
+          "delivery_id": "dlv_example_wait_t0"
         }
       ]
     },

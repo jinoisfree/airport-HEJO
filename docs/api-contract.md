@@ -676,11 +676,13 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 `id`, `project_id`, `title str`, `flight_no int`, `flight_code str`(9.2절), `status`(주제 상태, 8절), `archived bool`, `agents str[]`(이 주제에 (주제,직원) 세션이 있는 프로필, 처음 받은 순서), `default_recipient {profile, reason} | null`(다음 멘션 없는 메시지를 받을 직원. `reason`은 `last_responder` 또는 `lead`), `pending_count int`(이 주제의 대기 중인 허락·질문 수. 고객 카드 대기(8절)는 세지 않는다), `created_at`, `updated_at`, `last_message_at ts | null`, `origin TopicOrigin | null`(고객 채널에서 만든 주제의 출처, 10단계. 그 밖의 주제는 `null`), `dev_link DevLink | null`(이 헤드 주제와 짝인 개발 작업, 6절 **헤드 주제와의 짝**. 짝이 없으면 `null`), `waiting_on? WaitingOn[]`(이 주제에서 헤드가 맡기고 결과를 기다리는 직원. 없으면 키를 생략한다. `null`·빈 배열로 보내지 않는다).
 
 **WaitingOn** (헤드가 기다리는 직원, 사용자 승인 2026-12-24)
-`delegation_id str`(위임 id, `dlg_…`), `profile str`(맡은 직원), `topic_id str`(그 직원이 일하는 대상 주제. 이 값을 실은 원래 주제가 아니다), `state str`(`working`·`reporting`·`failed`). 만든 순서다. `Topic`이 실리는 모든 응답과 `topic.updated`에서 모양이 같다.
+`delegation_id str`(위임 id, `dlg_…`), `profile str`(맡은 직원), `topic_id str`(그 직원이 일하는 대상 주제. 이 값을 실은 원래 주제가 아니다), `state str`(`working`·`reporting`·`failed`), `delivery_id? str`, `stopped? true`. 만든 순서다. `Topic`이 실리는 모든 응답과 `topic.updated`에서 모양이 같다.
 - **`state`.** `working`: 대상 전달이 `queued`·`running`이다. `reporting`: 대상 전달이 끝났고 그 보고 전달(6절 **위임과 자동 보고**)이 `queued`·`running`이다. `failed`: 위와 같되 대상 전달이 `failed`이고 `error.code`가 `interrupted`가 아니다. 사용자가 멈췄거나 플러그인이 꺼져 `interrupted`로 닫힌 대상은 오류가 아니므로 `reporting`이다.
+- **`delivery_id`(선택, 사용자 승인 2026-12-24).** 맡은 직원이 처리하는 대상 전달의 id(`dlv_…`)다. 같은 전달의 `Message`·`Pending`·`message.activity`의 `delivery_id`와 같은 값이라, 클라이언트가 그 일의 단계와 결정 대기를 정확히 짝짓는다. 이 필드를 아는 서버는 항상 싣는다. 예전 서버에는 키가 없다.
+- **`stopped`(선택, 사용자 승인 2026-12-24).** 대상 전달이 `failed`이고 `error.code`가 `interrupted`일 때만 `true`로 싣고(`state`는 `reporting`이다), 그 밖에는 키를 생략한다. 멈춘 일을 결과가 나온 것으로 보이지 않게 한다.
 - **항목이 없는 때.** 보고 전달이 끝났다(`done`·`failed`), 위임이 `skipped`다, 대상 전달이 끝났는데 보고 전달이 없다, 대상 주제가 원래 주제와 같다(주제 자신의 `status`가 이미 보여 준다), 위임 기록이 없는 전달이다(대상 전달을 다시 시도한 것과 뒤이은 전달은 자동 보고가 없다). 실패한 보고 전달을 다시 시도하면 새 보고 전달이 끝날 때까지 항목이 다시 생긴다.
 - **계산.** 저장된 위임·전달 행에서 응답을 만들 때 계산하고 따로 저장하지 않는다. `Topic.status`의 값, 이륙, 보관·삭제 규칙은 바뀌지 않는다. 읽지 못하면 없는 것으로 본다.
-- **클라이언트 규칙.** 키가 없으면 빈 목록으로 읽고, 모르는 `state`는 `working`으로 읽고, 읽지 못한 항목은 버린다(주제 읽기는 실패하지 않는다). 상태 단어는 8절 파생 규칙을 따른다.
+- **클라이언트 규칙.** 키가 없으면 빈 목록으로 읽고, 모르는 `state`는 `working`으로 읽고, `delivery_id`가 없으면 단계와 결정 대기를 짝짓지 않고, `stopped`가 없으면 멈추지 않은 것으로 읽고, 읽지 못한 항목은 버린다(주제 읽기는 실패하지 않는다). 상태 단어는 8절 파생 규칙을 따른다.
 
 **DevLink** (헤드의 개발 짝, 사용자 결정 2026-12-22)
 `job_id str`(개발 작업 id), `topic_id str`(그 작업의 팀장 대화 주제 id. 헤드 주제의 id가 아니다), `flight str`(팀장 대화 주제의 편명, 9.2절), `title str`(작업 제목), `lead str`(개발팀장의 프로필 이름), `attention str | null`(사용자 결정 대기: `start`·`question`·`review`·`push`), `stage str`(`intake`·`plan`·`build`·`review`·`push`·`landed`), `status str`(`boarding`·`paging`·`departed`·`delayed`), `hold str | null`(아래 **멈춤 사유** 코드). `Topic`이 실리는 모든 응답과 `topic.updated`에서 모양이 같다. 메시지와 `Message.delegations`에는 개발 짝에 관한 키를 더하지 않는다.
@@ -2320,7 +2322,7 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 | `plugin/topics-create-project-not-found.json` | http | false | 없는 프로젝트(404) |
 | `plugin/topics-get-customer.json` | http | false | 고객 주제 한 건(origin: instagram) |
 | `plugin/topics-get-dev.json` | http | false | 개발 작업과 짝인 헤드 주제 한 건(`dev_link`: 시작 선택 대기, stage plan·status paging) |
-| `plugin/topics-get-waiting.json` | http | false | 헤드가 두 직원에게 맡기고 기다리는 원래 주제 한 건(`waiting_on`: 한 명은 작업 중, 한 명은 보고 중) |
+| `plugin/topics-get-waiting.json` | http | false | 헤드가 두 직원에게 맡기고 기다리는 원래 주제 한 건(`waiting_on`: 한 명은 작업 중, 한 명은 멈춘 뒤 보고 중) |
 | `plugin/topics-get-not-found.json` | http | false | 없는 주제(404) |
 | `plugin/topics-get-ok.json` | http | false | 주제 한 건 |
 | `plugin/topics-list-customer.json` | http | false | 고객 주제 2개(naver_talk·instagram)의 주제 페이지 |
@@ -2507,6 +2509,7 @@ snapshot의 connection 행은 source, last_received(최근 수신 시각), statu
 - **보관.** 되돌릴 수 있는 상태(바뀌기 전 값 포함)는 최근 20건(`FINANCE_CHANGE_UNDO_MAX`)만 보관한다. 넘친 기록은 요약만 남고 locked가 된다. 요약만 남은 기록까지 합쳐 최근 200건(`FINANCE_CHANGE_LOG_MAX`)을 넘으면 오래된 것부터 지운다(사용자 결정 2026-12-15).
 - **저장.** 금융 DB의 키 하나(`finance_changes`)에 두며 장부 판 번호(ledger_version) 계산에서 뺀다. 이 키를 모르는 옛 코드는 무시한다.
 - **헤드가 맡기고 기다리는 표시(2026-12-24 승인).** 경로·이벤트 종류·`reason`·오류 코드·저장 표는 늘지 않는다. 5절 선택 필드 `Topic.waiting_on`(없으면 키 생략)과 리소스 `WaitingOn`, 항상 있는 키 `Member.reply_count`. 6절 주제 목록의 `filter`·`counts`가 `waiting_on`을 진행 중으로 센다. 6절 **위임과 자동 보고**의 알림 시점, 8절 상태 단어의 순서(클라이언트 규칙), 11.3절 `topic.updated`가 나가는 값, 11.4절 14번. 예시 2개(`plugin/topics-get-waiting.json`, `plugin/event-topic-updated-waiting.json`)를 더했고 `Member`가 든 예시 16개에 `reply_count`를 더했다. `plugin/events.sse`는 새 이벤트를 넣지 않는다. 설계 근거와 수락 기준은 `docs/changes/head-wait-flight/handoff.md`.
+- **기다리는 직원의 전달 번호와 멈춤(2026-12-24 승인).** 경로·이벤트·저장 표·예시 파일 수는 늘지 않는다. 5절 **WaitingOn**에 선택 필드 `delivery_id`와 `stopped`(거짓이면 키 생략)를 더했고, `state`의 값과 뜻은 그대로다. 예시 2개(`plugin/topics-get-waiting.json`, `plugin/event-topic-updated-waiting.json`)에 `delivery_id`를, 앞의 예시의 `reporting` 항목에 `stopped`를 더했다. 설계 근거와 수락 기준은 `docs/changes/head-voice-ticket/handoff.md`.
 
 ### 휴대폰 접수 경계
 
