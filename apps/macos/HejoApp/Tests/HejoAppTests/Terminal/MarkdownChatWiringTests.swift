@@ -129,7 +129,7 @@ import Testing
     @Test func r1_everyMessageBodyUsesFormattedRenderer() throws {
         let source = try SourceFiles.terminalView("ChatView.swift")
         #expect(source.components(separatedBy: "MessageBodyText(").count - 1 == 2, "사용 2곳(사용자 말풍선·직원 글 말풍선)")
-        #expect(source.contains("FormattedMessageText("))
+        #expect(try SourceFiles.terminalView("MessageBodyText.swift").contains("FormattedMessageText("))
         #expect(source.contains("source: message.text") && source.contains("CustomerCardRules.fallbackText(for: message)"))
         #expect(!source.contains("Text(message.text)"))
         #expect(!source.contains("Text(CustomerCardRules.fallbackText"))

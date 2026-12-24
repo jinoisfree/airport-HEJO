@@ -14,11 +14,14 @@ struct MarkdownInlineParser {
     }
 
     private let chars: [Character]
+    /// 글 끝이 아직 써지는 중이다. 마지막 줄의 닫히지 않은 서식은 곧 닫힐 것으로 보고 서식을 입히고,
+    /// 무엇이 될지 모르는 끝의 기호는 숨긴다(기호가 나타났다 사라지지 않게).
+    private let growing: Bool
 
-    private init(_ text: String) { chars = Array(text) }
+    private init(_ text: String, growing: Bool) { chars = Array(text); self.growing = growing }
 
-    static func parse(_ text: String) -> [MarkdownInline] {
-        let parser = MarkdownInlineParser(text)
+    static func parse(_ text: String, growing: Bool = false) -> [MarkdownInline] {
+        let parser = MarkdownInlineParser(text, growing: growing)
         return merge(parser.parse(0..<parser.chars.count, Style(), inLink: false))
     }
 
@@ -57,6 +60,27 @@ struct MarkdownInlineParser {
 
         while i < end {
             let c = chars[i]
+            if growing, end == chars.count, let tail = openTail(at: i, inLink: inLink) {
+                flush()
+                var inner = style
+                switch tail {
+                case .hidden: break
+                case .code(let content):
+                    var piece = run(String(chars[content]), style)
+                    piece.code = true
+                    out.append(piece)
+                case .label(let content): out += parse(content, style, inLink: true)
+                case .tag(let color, let content):
+                    if let color { inner.color = color } else { inner.underline = true }
+                    out += parse(content, inner, inLink: inLink)
+                case .marked(let bold, let italic, let strike, let content):
+                    if bold { inner.bold = true }
+                    if italic { inner.italic = true }
+                    if strike { inner.strike = true }
+                    out += parse(content, inner, inLink: inLink)
+                }
+                return out
+            }
             switch c {
             case "\\":
                 if i + 1 < end, Self.escapable.contains(chars[i + 1]) { buffer.append(chars[i + 1]); i += 2 } else { buffer.append(c); i += 1 }
@@ -166,6 +190,76 @@ struct MarkdownInlineParser {
         }
         flush()
         return out
+    }
+
+    // MARK: 써지는 중인 끝
+
+    private enum OpenTail {
+        case hidden
+        case code(Range<Int>)
+        case label(Range<Int>)
+        case tag(MarkdownColorName?, Range<Int>)
+        case marked(bold: Bool, italic: Bool, strike: Bool, Range<Int>)
+    }
+
+    /// 이보다 긴 `[`는 링크가 아닌 글로 본다.
+    private static let longestLabel = 80
+
+    /// `i`의 기호가 글 끝까지 닫히지 않았으면 나머지를 어떻게 보일까. 닫혔거나 기호가 아니면 `nil`이고 본 스캔이 처리한다.
+    private func openTail(at i: Int, inLink: Bool) -> OpenTail? {
+        let end = chars.count, c = chars[i]
+        guard "\\`<*_~[".contains(c), !chars[i...].contains("\n") else { return nil }
+        let count = runLength(of: c, at: i, end: end)
+        let next = i + count
+        switch c {
+        case "\\":
+            return next == end && count % 2 == 1 ? .hidden : nil
+        case "`":
+            if findBacktickRun(count, from: next, end: end) != nil { return nil }
+            var last = end
+            if count > 1 { while last > next, chars[last - 1] == "`" { last -= 1 } }   // 덜 온 닫는 기호
+            return chars[next..<last].allSatisfy(\.isWhitespace) ? .hidden : .code(next..<last)
+        case "<":
+            if let open = openTag(at: i, end: end) {
+                return findCloseTag(open.name, from: open.next, end: end) == nil ? .tag(open.color, open.next..<end) : nil
+            }
+            let rest = String(chars[i...]).lowercased()
+            let isPartial = ["<u>", "</u>", "</span>", "<span color="].contains { $0.hasPrefix(rest) } || rest.hasPrefix("<span color=")
+            return isPartial && rest.count < 40 && !rest.contains(">") ? .hidden : nil
+        case "[":
+            return inLink ? nil : openLink(at: i)
+        default:
+            let before = i > 0 ? chars[i - 1] : " "
+            if next == end { return .hidden }
+            if c == "_", Self.isWord(before) { return nil }
+            if chars[next].isWhitespace || (c == "~" && count < 2) { return nil }
+            // `2**10`처럼 붙여 쓴 글은 서식이 아니다.
+            if before.isASCII, Self.isWord(before), chars[next].isASCII, Self.isWord(chars[next]) { return nil }
+            let length = min(count, c == "*" ? 3 : 2)
+            if c == "~" {
+                if findClosing("~", count: 2, from: i + 2, end: end, underscore: false) != nil { return nil }
+            } else if let closed = emphasis(at: i, end: end), closed.content.lowerBound - i == length {
+                return nil   // `**굵게*`처럼 닫는 기호가 덜 온 것은 여기에 들지 않는다.
+            }
+            return .marked(bold: c != "~" && length >= 2, italic: c != "~" && length != 2, strike: c == "~", (i + length)..<end)
+        }
+    }
+
+    /// `[`부터 끝까지가 링크의 앞부분일 때. 주소가 오는 동안에는 이름만 보인다.
+    private func openLink(at i: Int) -> OpenTail? {
+        let end = chars.count
+        var depth = 0
+        var j = i
+        while j < end {
+            if chars[j] == "\\" { j += 2; continue }
+            if chars[j] == "[" { depth += 1 } else if chars[j] == "]" {
+                depth -= 1
+                if depth == 0 { break }
+            }
+            j += 1
+        }
+        if j + 1 >= end { return end - i <= Self.longestLabel ? .hidden : nil }
+        return chars[j + 1] == "(" && linkAt(i, end: end) == nil ? .label((i + 1)..<j) : nil
     }
 
     // MARK: 도우미

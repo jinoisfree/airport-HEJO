@@ -41,7 +41,6 @@ struct MessageTextStyle {
 /// 메시지 본문(직원 답·사용자 메시지·고객 카드 markdown)을 서식으로 그린다. 글자만 그리고 HTML·스크립트·웹 보기는 쓰지 않는다.
 /// 글자 선택·복사가 된다. `@직원` 칩을 누르면 `onMention(이름 조각)`, `HJ001` 칩은 `onFlight(전체 코드)`.
 struct FormattedMessageText: View {
-    let source: String
     let style: MessageTextStyle
     let onMention: (String) -> Void
     let onFlight: (String) -> Void
@@ -49,67 +48,85 @@ struct FormattedMessageText: View {
     @Environment(\.palette) private var palette
     /// 저장된 본문 글자 크기(설정 일반 탭). 바뀌면 이 보기가 곧바로 다시 그려진다.
     @ObservedObject private var sizeSource: BodyTextSizeSource
-    private let blocks: [MarkdownBlock]
+    private let blocks: [RevealedBlock]
 
     /// `sizeSource`를 주지 않으면 앱 전체 원본(`BodyTextSizeSource.shared`)을 쓴다. 시험은 격리된 저장소의 원본을 넣는다.
     init(source: String, style: MessageTextStyle, sizeSource: BodyTextSizeSource? = nil,
          onMention: @escaping (String) -> Void, onFlight: @escaping (String) -> Void) {
-        self.source = source
+        let blocks = style.isPlain ? [.plain(source)] : MarkdownParser.parse(source, streaming: style.isStreaming)
+        self.init(blocks: blocks.map { RevealedBlock(block: $0) }, style: style, sizeSource: sizeSource, onMention: onMention, onFlight: onFlight)
+    }
+
+    /// 이미 파싱해 보이는 데까지 자른 블록을 그린다. 답이 나타나는 동안 장면마다 새로 만들어진다.
+    init(blocks: [RevealedBlock], style: MessageTextStyle, sizeSource: BodyTextSizeSource? = nil,
+         onMention: @escaping (String) -> Void, onFlight: @escaping (String) -> Void) {
         self.style = style
         self.onMention = onMention
         self.onFlight = onFlight
         self._sizeSource = ObservedObject(wrappedValue: sizeSource ?? .shared)
-        self.blocks = style.isPlain ? [.plain(source)] : MarkdownParser.parse(source, streaming: style.isStreaming)
+        self.blocks = blocks
     }
 
     /// 실제로 쓰는 본문 크기: `style.bodySize` × (저장된 크기 / 기준 13.5). 기본 설정이면 `style.bodySize` 그대로.
     var effectiveBodySize: CGFloat { sizeSource.effectiveBodySize(for: style.bodySize) }
 
-    private var theme: MarkdownTheme { .make(style.resolvedScheme(paletteIsDark: palette.isDark)) }
-
     var body: some View {
-        let theme = theme
+        let scheme = style.resolvedScheme(paletteIsDark: palette.isDark)
         let bodySize = effectiveBodySize
         let router = MarkdownLinkRouter(onMention: onMention, onFlight: onFlight, open: style.openURL)
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
-                MarkdownBlockView(block: block, theme: theme, bodySize: bodySize)
-                    .padding(.top, index == 0 ? 0 : MarkdownMetrics.gap(before: blocks[index - 1], after: block))
+            ForEach(Array(blocks.enumerated()), id: \.offset) { index, revealed in
+                MarkdownBlockView(revealed: revealed, scheme: scheme, bodySize: bodySize).equatable()
+                    .modifier(SelectableWhenSharp(isSharp: revealed.isSharp))
+                    .padding(.top, index == 0 ? 0 : MarkdownMetrics.gap(before: blocks[index - 1].block, after: revealed.block))
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .textSelection(.enabled)
-        .tint(Color(hex: theme.linkInk))
+        .tint(Color(hex: MarkdownTheme.make(scheme).linkInk))
         .environment(\.openURL, OpenURLAction { url in
             MainActor.assumeIsolated { router.handle(url) } ? .handled : .discarded
         })
     }
 }
 
-private struct MarkdownBlockView: View {
-    let block: MarkdownBlock
-    let theme: MarkdownTheme
+/// 글자 선택은 다 선명해진 블록만 켠다. 켜 두면 장면마다 선택용 배치를 한 번 더 만들고, 바뀌는 글은 어차피 선택이 풀린다.
+private struct SelectableWhenSharp: ViewModifier {
+    let isSharp: Bool
+
+    func body(content: Content) -> some View {
+        if isSharp { content.textSelection(.enabled) } else { content }
+    }
+}
+
+/// 블록 하나. 저장 값이 모두 같으면 다시 그리지 않는다(`.equatable()`). 색은 `scheme`만으로 정해지므로 색표 대신 계열을 갖는다.
+private struct MarkdownBlockView: View, Equatable {
+    let revealed: RevealedBlock
+    let scheme: MarkdownScheme
     let bodySize: CGFloat
 
+    private var theme: MarkdownTheme { .make(scheme) }
     private var metrics: MarkdownMetrics { MarkdownMetrics(bodySize: bodySize) }
 
     private func text(_ runs: [MarkdownInline], _ role: MarkdownTextRole = .body) -> Text {
         Text(MarkdownStyler.attributed(runs, role: role, bodySize: bodySize, theme: theme))
     }
 
+    /// 틀(상자·선·상자 제목)의 색. 안의 글은 조각마다 제 투명도가 있으므로 이 값을 쓰지 않는다.
+    private func frameColor(_ hex: UInt32) -> Color { Color(hex: hex, opacity: revealed.alpha) }
+
     var body: some View {
-        switch block {
+        switch revealed.block {
         case .heading(let level, let content):
             VStack(alignment: .leading, spacing: 0) {
                 text(content, .heading(level)).lineSpacing(metrics.lineSpacing / 2).fixedSize(horizontal: false, vertical: true)
                 if level == 1 {
-                    Rectangle().fill(Color(hex: theme.headingRule)).frame(height: 1).padding(.top, 6)
+                    Rectangle().fill(Color(hex: theme.headingRule, opacity: MarkdownStyler.leadAlpha(content))).frame(height: 1).padding(.top, 6)
                 }
             }
         case .paragraph(let runs):
             text(runs).lineSpacing(metrics.lineSpacing).fixedSize(horizontal: false, vertical: true)
         case .plain(let string):
-            Text(MarkdownStyler.plain(string, bodySize: bodySize, theme: theme)).lineSpacing(metrics.lineSpacing)
+            Text(MarkdownStyler.plain(string, bodySize: bodySize, theme: theme, tail: revealed.tail)).lineSpacing(metrics.lineSpacing)
                 .fixedSize(horizontal: false, vertical: true)
         case .list(let items):
             VStack(alignment: .leading, spacing: 3) {
@@ -117,7 +134,7 @@ private struct MarkdownBlockView: View {
             }
         case .quote(let meta, let lines):
             HStack(alignment: .top, spacing: 0) {
-                Rectangle().fill(Color(hex: theme.quoteBar)).frame(width: 3)
+                Rectangle().fill(frameColor(theme.quoteBar)).frame(width: 3)
                 VStack(alignment: .leading, spacing: 2) {
                     if let meta { text(meta, .meta) }
                     ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
@@ -128,7 +145,7 @@ private struct MarkdownBlockView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 12).padding(.vertical, 6)
             }
-            .background(Color(hex: theme.quoteBackground), in: UnevenRoundedRectangle(bottomTrailingRadius: 8, topTrailingRadius: 8))
+            .background(frameColor(theme.quoteBackground), in: UnevenRoundedRectangle(bottomTrailingRadius: 8, topTrailingRadius: 8))
         case .callout(let kind, let lines):
             callout(kind, lines)
         case .code(let language, let code, _):
@@ -136,7 +153,7 @@ private struct MarkdownBlockView: View {
         case .table(let table):
             tableView(table)
         case .rule:
-            Rectangle().fill(Color(hex: theme.rule)).frame(height: 1)
+            Rectangle().fill(frameColor(theme.rule)).frame(height: 1)
         }
     }
 
@@ -152,14 +169,15 @@ private struct MarkdownBlockView: View {
 
     @ViewBuilder private func marker(_ item: MarkdownListItem) -> some View {
         let size = bodySize
+        let alpha = MarkdownStyler.leadAlpha(item.content)
         switch item.marker {
         case .bullet:
-            Text(item.depth == 0 ? "•" : "◦").font(.system(size: size)).foregroundStyle(Color(hex: theme.accent))
+            Text(item.depth == 0 ? "•" : "◦").font(.system(size: size)).foregroundStyle(Color(hex: theme.accent, opacity: alpha))
         case .number(let number):
-            Text("\(number).").font(.system(size: size)).foregroundStyle(Color(hex: theme.accent))
+            Text("\(number).").font(.system(size: size)).foregroundStyle(Color(hex: theme.accent, opacity: alpha))
         case .check(let done):
             Text(done ? "☑" : "☐").font(.system(size: size))
-                .foregroundStyle(Color(hex: done ? theme.checkDone : theme.meta))
+                .foregroundStyle(Color(hex: done ? theme.checkDone : theme.meta, opacity: alpha))
         }
     }
 
@@ -187,15 +205,15 @@ private struct MarkdownBlockView: View {
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 10).padding(.vertical, 8)
-        .background(Color(hex: background), in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color(hex: border), lineWidth: 1))
+        .background(frameColor(background), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(frameColor(border), lineWidth: 1))
     }
 
     private func titleText(_ kind: MarkdownCalloutKind, _ color: UInt32) -> AttributedString {
         let spec = MarkdownSpanSpec(size: Double(bodySize), bold: true, italic: false, mono: false, foreground: color, background: nil)
         var piece = AttributedString(kind.title)
         piece.font = MarkdownStyler.font(spec)
-        piece.foregroundColor = Color(hex: color)
+        piece.foregroundColor = frameColor(color)
         piece[MarkdownSpanSpecKey.self] = spec
         return piece
     }
@@ -207,20 +225,20 @@ private struct MarkdownBlockView: View {
     @ViewBuilder private func codeBlock(language: String?, code: String) -> some View {
         ZStack(alignment: .topTrailing) {
             ScrollView(.horizontal) {
-                Text(MarkdownStyler.code(code, bodySize: bodySize, theme: theme))
+                Text(MarkdownStyler.code(code, bodySize: bodySize, theme: theme, tail: revealed.tail))
                     .lineSpacing(metrics.codeBlockSize * 0.5 - 0.2 * metrics.codeBlockSize)
                     .fixedSize(horizontal: true, vertical: true)
                     .padding(.horizontal, 12).padding(.vertical, 10)
                     .padding(.top, language == nil ? 0 : 6)
             }
             if let language {
-                Text(language).font(.system(size: metrics.languageSize)).foregroundStyle(Color(hex: theme.codeLanguageInk))
+                Text(language).font(.system(size: metrics.languageSize)).foregroundStyle(frameColor(theme.codeLanguageInk))
                     .padding(.top, 6).padding(.trailing, 10)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(hex: theme.codeBlockBackground), in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color(hex: theme.codeBlockBorder), lineWidth: 1))
+        .background(frameColor(theme.codeBlockBackground), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(frameColor(theme.codeBlockBorder), lineWidth: 1))
     }
 
     // MARK: 표
@@ -241,7 +259,7 @@ private struct MarkdownBlockView: View {
                     }
                 }
             }
-            .overlay(Rectangle().strokeBorder(Color(hex: theme.tableLine), lineWidth: 1))
+            .overlay(Rectangle().strokeBorder(frameColor(theme.tableLine), lineWidth: 1))
         }
     }
 
@@ -253,7 +271,7 @@ private struct MarkdownBlockView: View {
             .frame(maxWidth: Self.tableTextWidth, alignment: frameAlignment)
             .padding(.horizontal, Self.tableCellPadding).padding(.vertical, 5)
             .frame(maxHeight: .infinity, alignment: .topLeading)
-            .background(background.map { Color(hex: $0) } ?? .clear)
-            .overlay(Rectangle().strokeBorder(Color(hex: theme.tableLine), lineWidth: 0.5))
+            .background(background.map { frameColor($0) } ?? .clear)
+            .overlay(Rectangle().strokeBorder(frameColor(theme.tableLine), lineWidth: 0.5))
     }
 }

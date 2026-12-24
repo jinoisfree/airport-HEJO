@@ -109,7 +109,7 @@ struct DelegationScreenTile: View {
             .accessibilityIdentifier(Self.identifier)
             .accessibilityAddTraits(.isButton)
             .privacySensitive()
-            .task(id: photos.loadID(for: key)) { await photos.load(key) }
+            .modifier(LoadsPhotoWhenVisible(photos: photos, key: key))
             .popover(isPresented: MessagePhotoTile.presentation(photos, key)) {
                 if let image = photos.image(for: key) {
                     let side = MessagePhotoTile.enlargedMaxSide

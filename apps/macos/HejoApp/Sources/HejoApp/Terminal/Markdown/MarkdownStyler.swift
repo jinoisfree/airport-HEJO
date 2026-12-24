@@ -117,11 +117,13 @@ enum MarkdownStyler {
         let spec = MarkdownSpanSpec(size: size, bold: bold, italic: run.italic, mono: run.code, foreground: foreground, background: background)
         var piece = AttributedString(text)
         piece.font = font(spec)
-        piece.foregroundColor = Color(hex: foreground)
-        if let background { piece.backgroundColor = Color(hex: background) }
+        // 밑줄·취소선은 색을 따로 주지 않아 글자색(투명도 포함)을 따른다.
+        piece.foregroundColor = Color(hex: foreground, opacity: run.alpha)
+        if let background { piece.backgroundColor = Color(hex: background, opacity: run.alpha) }
         if underline { piece.underlineStyle = .single }
         if run.strike { piece.strikethroughStyle = .single }
-        if let link { piece.link = link }
+        // 나타나는 중인 글자는 아직 누를 수 없다.
+        if let link, run.alpha >= 1 { piece.link = link }
         piece[MarkdownSpanSpecKey.self] = spec
         return piece
     }
@@ -132,21 +134,44 @@ enum MarkdownStyler {
         return font
     }
 
-    /// 서식 없는 글(고정 글꼴·색)을 속성 문자열로.
-    static func plain(_ text: String, bodySize: CGFloat, theme: MarkdownTheme) -> AttributedString {
-        attributed([MarkdownInline(text: text)], bodySize: bodySize, theme: theme)
+    /// 서식 없는 글(고정 글꼴·색)을 속성 문자열로. `tail`은 끝 글자들의 투명도(`RevealedBlock.tail`).
+    static func plain(_ text: String, bodySize: CGFloat, theme: MarkdownTheme, tail: [Double] = []) -> AttributedString {
+        attributed(fadedRuns(text, tail: tail), bodySize: bodySize, theme: theme)
     }
 
-    /// 코드 블록 본문.
-    static func code(_ text: String, bodySize: CGFloat, theme: MarkdownTheme) -> AttributedString {
+    /// 코드 블록 본문. `tail`은 끝 글자들의 투명도(`RevealedBlock.tail`).
+    static func code(_ text: String, bodySize: CGFloat, theme: MarkdownTheme, tail: [Double] = []) -> AttributedString {
         let metrics = MarkdownMetrics(bodySize: bodySize)
         let spec = MarkdownSpanSpec(size: Double(metrics.codeBlockSize), bold: false, italic: false, mono: true, foreground: theme.codeBlockInk, background: nil)
-        var piece = AttributedString(text)
-        piece.font = font(spec)
-        piece.foregroundColor = Color(hex: theme.codeBlockInk)
-        piece[MarkdownSpanSpecKey.self] = spec
-        return piece
+        var result = AttributedString()
+        for run in fadedRuns(text, tail: tail) {
+            var piece = AttributedString(run.text)
+            piece.font = font(spec)
+            piece.foregroundColor = Color(hex: theme.codeBlockInk, opacity: run.alpha)
+            piece[MarkdownSpanSpecKey.self] = spec
+            result.append(piece)
+        }
+        return result
     }
+
+    /// 글의 마지막 `tail.count` 글자에 투명도를 하나씩 주고, 이웃한 같은 값은 한 조각으로 합친다.
+    /// 글이 `tail`보다 짧으면 끝을 맞춘다(빈 코드 블록도 한 글자로 센다).
+    static func fadedRuns(_ text: String, tail: [Double]) -> [MarkdownInline] {
+        let faded = text.suffix(tail.count)
+        var runs: [MarkdownInline] = []
+        if faded.startIndex > text.startIndex { runs.append(MarkdownInline(text: String(text[..<faded.startIndex]))) }
+        for (character, alpha) in zip(faded, tail.suffix(faded.count)) {
+            if runs.last?.alpha == alpha {
+                runs[runs.count - 1].text.append(character)
+            } else {
+                runs.append(MarkdownInline(text: String(character), alpha: alpha))
+            }
+        }
+        return runs
+    }
+
+    /// 글줄에 딸린 장식(목록 기호, 제목 1의 밑줄)의 투명도 = 그 줄 첫 조각의 투명도.
+    static func leadAlpha(_ runs: [MarkdownInline]) -> Double { runs.first?.alpha ?? 1 }
 
     // MARK: 시험용 속성 목록
 

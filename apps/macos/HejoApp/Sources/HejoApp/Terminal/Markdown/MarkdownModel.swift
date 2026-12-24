@@ -37,6 +37,8 @@ struct MarkdownInline: Hashable, Sendable {
     /// http(s) 링크만 들어온다.
     var link: URL?
     var chip: MarkdownChip?
+    /// 나타나는 중인 글자의 투명도(1 = 선명). 파서는 늘 1로 둔다.
+    var alpha: Double = 1
 }
 
 enum MarkdownListMarker: Hashable, Sendable {

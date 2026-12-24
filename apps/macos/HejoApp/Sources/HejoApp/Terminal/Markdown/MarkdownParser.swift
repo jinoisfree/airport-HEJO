@@ -19,7 +19,13 @@ enum MarkdownParser {
     static func parse(_ source: String, streaming: Bool = false) -> [MarkdownBlock] {
         if source.count >= plainTextLimit { return [.plain(source)] }
         let text = source.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
-        let lines = text.components(separatedBy: "\n")
+        var lines = text.components(separatedBy: "\n")
+        // 써지는 중인 마지막 줄. 무엇이 될지 아직 모르면 그 줄을 빼고 그린다.
+        var openLine = -1
+        if streaming {
+            let kept = settledCount(lines)
+            if kept == lines.count { openLine = kept - 1 } else { lines.removeLast(lines.count - kept) }
+        }
         var blocks: [MarkdownBlock] = []
         var i = 0
         while i < lines.count {
@@ -50,19 +56,19 @@ enum MarkdownParser {
                 }
                 continue
             }
-            if let table = parseTable(lines, at: i) {
+            if let table = parseTable(lines, at: i, openLine: openLine) {
                 blocks.append(.table(table.table)); i = table.next; continue
             }
             if let heading = parseHeading(trimmed) {
-                blocks.append(.heading(level: heading.level, content: MarkdownInlineParser.parse(heading.text))); i += 1; continue
+                blocks.append(.heading(level: heading.level, content: MarkdownInlineParser.parse(heading.text, growing: i == openLine))); i += 1; continue
             }
             if isRule(trimmed) { blocks.append(.rule); i += 1; continue }
             if isQuoteLine(line) {
-                let result = parseQuote(lines, at: i)
+                let result = parseQuote(lines, at: i, openLine: openLine)
                 blocks.append(result.block); i = result.next; continue
             }
             if ListLine(line) != nil {
-                let result = parseList(lines, at: i)
+                let result = parseList(lines, at: i, openLine: openLine)
                 blocks.append(.list(result.items)); i = result.next; continue
             }
             var body: [String] = [line]
@@ -70,11 +76,37 @@ enum MarkdownParser {
             while j < lines.count, !lines[j].trimmingCharacters(in: .whitespaces).isEmpty, !startsBlock(lines, at: j) {
                 body.append(lines[j]); j += 1
             }
-            blocks.append(.paragraph(MarkdownInlineParser.parse(body.joined(separator: "\n"))))
+            blocks.append(.paragraph(MarkdownInlineParser.parse(body.joined(separator: "\n"), growing: j - 1 == openLine)))
             i = j
         }
         return blocks
     }
+
+    // MARK: 써지는 중인 끝
+
+    /// 무엇이 될지 정해진 줄의 수. 기호만 온 마지막 줄과, 구분 줄이 아직 오지 않은 표 머리는 뺀다.
+    private static func settledCount(_ lines: [String]) -> Int {
+        var fence: String?
+        for line in lines {
+            if let opened = fence {
+                if closesFence(line, opened: opened) { fence = nil }
+            } else if line.trimmingCharacters(in: .whitespaces).hasPrefix("```") {
+                fence = line
+            }
+        }
+        guard fence == nil, let last = lines.last?.trimmingCharacters(in: .whitespaces) else { return lines.count }
+        func isRow(_ line: String) -> Bool { line.trimmingCharacters(in: .whitespaces).hasPrefix("|") }
+        let end = last.isEmpty ? lines.count - 1 : lines.count
+        var start = end
+        while start > 0, isRow(lines[start - 1]) { start -= 1 }
+        if end - start == 1 { return start }
+        if end - start == 2, !last.isEmpty, last.allSatisfy({ "|-: ".contains($0) }), parseTable(lines, at: start) == nil { return start }
+        return last.range(of: onlyMarker, options: .regularExpression) == nil ? lines.count : lines.count - 1
+    }
+
+    /// 제목·목록·번호·체크 상자·인용·안내 상자·구분선·서식이 될 수 있는 기호만 있는 줄.
+    private static let onlyMarker =
+        #"^(#{1,6}|[-*_~`+•]+|[0-9]{1,9}[.)]?|(([-*+•]|[0-9]{1,9}[.)])\s+)?\[[ xX]?\]?|>\s*(\[!?\w*\]?)?)$"#
 
     // MARK: 블록 시작 판정
 
@@ -153,7 +185,7 @@ enum MarkdownParser {
         }
     }
 
-    private static func parseList(_ lines: [String], at start: Int) -> (items: [(MarkdownListItem)], next: Int) {
+    private static func parseList(_ lines: [String], at start: Int, openLine: Int) -> (items: [(MarkdownListItem)], next: Int) {
         struct Pending { var marker: MarkdownListMarker; var depth: Int; var text: String }
         var pending: [Pending] = []
         var stack: [Int] = []
@@ -182,7 +214,11 @@ enum MarkdownParser {
             }
             break
         }
-        let items = pending.map { MarkdownListItem(marker: $0.marker, depth: $0.depth, content: MarkdownInlineParser.parse($0.text)) }
+        let items = pending.enumerated().map { index, item in
+            MarkdownListItem(
+                marker: item.marker, depth: item.depth,
+                content: MarkdownInlineParser.parse(item.text, growing: i - 1 == openLine && index == pending.count - 1))
+        }
         return (items, i)
     }
 
@@ -194,7 +230,7 @@ enum MarkdownParser {
 
     // MARK: 인용·안내 상자
 
-    private static func parseQuote(_ lines: [String], at start: Int) -> (block: MarkdownBlock, next: Int) {
+    private static func parseQuote(_ lines: [String], at start: Int, openLine: Int) -> (block: MarkdownBlock, next: Int) {
         var stripped: [String] = []
         var i = start
         while i < lines.count, isQuoteLine(lines[i]) {
@@ -203,6 +239,10 @@ enum MarkdownParser {
             stripped.append(String(text))
             i += 1
         }
+        /// 줄마다 푼다. 써지는 중인 줄은 마지막 줄뿐이다.
+        func inlines(_ texts: [String]) -> [[MarkdownInline]] {
+            texts.enumerated().map { MarkdownInlineParser.parse($1, growing: i - 1 == openLine && $0 == texts.count - 1) }
+        }
         if let first = stripped.first {
             for kind in [MarkdownCalloutKind.caution, .note, .done] {
                 let tag = "[!\(kind.rawValue)]"
@@ -210,7 +250,7 @@ enum MarkdownParser {
                     var bodyLines = stripped
                     bodyLines[0] = String(first.trimmingCharacters(in: .whitespaces).dropFirst(tag.count)).trimmingCharacters(in: .whitespaces)
                     if bodyLines[0].isEmpty { bodyLines.removeFirst() }
-                    return (.callout(kind, lines: bodyLines.map { MarkdownInlineParser.parse($0) }), i)
+                    return (.callout(kind, lines: inlines(bodyLines)), i)
                 }
             }
         }
@@ -222,7 +262,7 @@ enum MarkdownParser {
             meta = MarkdownInlineParser.parse(split.meta)
             if split.rest.isEmpty { stripped.removeFirst() } else { stripped[0] = split.rest }
         }
-        return (.quote(meta: meta, lines: stripped.map { MarkdownInlineParser.parse($0) }), i)
+        return (.quote(meta: meta, lines: inlines(stripped)), i)
     }
 
     /// 첫 줄이 `누가 · 언제:`(또는 `누가 (언제):`) 꼴이면 머리 줄과 나머지로 가른다.
@@ -246,7 +286,7 @@ enum MarkdownParser {
 
     // MARK: 표
 
-    private static func parseTable(_ lines: [String], at i: Int) -> (table: MarkdownTable, next: Int)? {
+    private static func parseTable(_ lines: [String], at i: Int, openLine: Int = -1) -> (table: MarkdownTable, next: Int)? {
         guard i + 1 < lines.count, lines[i].contains("|") else { return nil }
         let header = splitCells(lines[i])
         guard header.count >= 1, let alignments = separator(lines[i + 1]), alignments.count == header.count else { return nil }
@@ -255,8 +295,9 @@ enum MarkdownParser {
         while j < lines.count, lines[j].contains("|"), !lines[j].trimmingCharacters(in: .whitespaces).isEmpty {
             var cells = splitCells(lines[j])
             if cells.count > header.count { cells = Array(cells.prefix(header.count)) }
+            let openCell = j == openLine && !lines[j].hasSuffix("|") ? cells.count - 1 : -1
             while cells.count < header.count { cells.append("") }
-            rows.append(cells.map { MarkdownInlineParser.parse($0) })
+            rows.append(cells.enumerated().map { MarkdownInlineParser.parse($1, growing: $0 == openCell) })
             j += 1
         }
         return (MarkdownTable(header: header.map { MarkdownInlineParser.parse($0) }, alignments: alignments, rows: rows), j)

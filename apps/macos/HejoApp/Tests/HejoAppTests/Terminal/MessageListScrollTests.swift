@@ -160,7 +160,8 @@ import Testing
         }
         #expect(await waitUntil(timeout: .seconds(5)) { Self.axHasText("복사 시험 질문 105", in: window) == true }, "마지막 메시지(seq 105)가 AX 트리에 없다")
         #expect(await waitUntil(timeout: .seconds(5)) { Self.axCount("message.retry", in: window) == 1 }, "'다시 시도' 버튼 수 \(Self.axCount("message.retry", in: window) ?? -1)")
-        #expect((Self.scrollFraction(window) ?? 0) > 0.98)
+        // 글을 모두 배치하므로 마지막 글이 있다고 이미 내려간 것은 아니다.
+        #expect(await waitUntil(timeout: .seconds(5)) { (Self.scrollFraction(window) ?? 0) > 0.98 })
         // 맨 아래에 정착했으니 위쪽 페이지는 부르지 않았다.
         #expect(h.server.sent("GET", "/topics/topic_b/messages").filter { $0.query["before"] == "cur_old" }.isEmpty)
     }
@@ -423,5 +424,20 @@ import Testing
         #expect(!MessageScrollPolicy.scrollsToNewLastMessage(topicID: "t1", settledTopicID: "t1", pinnedToBottom: false, author: nil))
         // 정착 전에는 움직이지 않는다(정착 절차가 맡는다).
         #expect(!MessageScrollPolicy.scrollsToNewLastMessage(topicID: "t1", settledTopicID: nil, pinnedToBottom: true, author: .user))
+    }
+
+    // 화면이 움직이면 보이는 첫 글을, 맨 아래가 보이면 마지막 글도 알린다. 아래 페이지를 받는 동안 위쪽 페이지가 빠져 맨 아래가 계속 보여도 이어서 알린다.
+    @Test func movingTheViewReportsTheFirstAndLastRows() {
+        func view(_ id: String?, seq: Int? = 1, bottom: Bool = false) -> ChatViewport {
+            ChatViewport(first: id.map { .init(id: $0, seq: seq, fraction: 0) }, bottom: bottom)
+        }
+        #expect(MessageList.appeared(from: view(nil), to: view("a"), last: nil) == ["a"])
+        #expect(MessageList.appeared(from: view("a"), to: view("a"), last: "z").isEmpty)
+        #expect(MessageList.appeared(from: view("a"), to: view("p", seq: nil), last: nil).isEmpty, "대기 카드")
+        #expect(MessageList.appeared(from: view("a"), to: view("b"), last: "z") == ["b"], "맨 아래가 보이지 않는다")
+        #expect(MessageList.appeared(from: view("a"), to: view("a", bottom: true), last: "z") == ["z"])
+        #expect(MessageList.appeared(from: view("a", bottom: true), to: view("a", bottom: true), last: "z").isEmpty)
+        #expect(MessageList.appeared(from: view("a", bottom: true), to: view("k", bottom: true), last: "z") == ["k", "z"])
+        #expect(MessageList.appeared(from: view("a"), to: view("a", bottom: true), last: nil).isEmpty, "더 받을 글이 없다")
     }
 }

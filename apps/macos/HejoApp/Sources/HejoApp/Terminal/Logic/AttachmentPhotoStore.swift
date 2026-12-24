@@ -62,6 +62,8 @@ final class AttachmentPhotoStore {
     /// 다시 읽기를 청한 횟수(잠시 실패한 사진만).
     private var attempts: [Key: Int] = [:]
 
+    /// 마지막으로 보인 타일의 높이. 사진을 버리거나 행을 새로 만들어도 같은 자리를 지키게 한다.
+    @ObservationIgnored var tileHeights: [Key: CGFloat] = [:]
     @ObservationIgnored private var source: (any AttachmentPhotoSource)?
     /// 쓴 차례(가장 오래 안 쓴 것이 앞).
     @ObservationIgnored private var order: [Key] = []
@@ -91,6 +93,7 @@ final class AttachmentPhotoStore {
         loading = [:]
         deletedTopics.removeAll()
         results = [:]
+        tileHeights = [:]
         attempts = [:]
         order = []
         costs = [:]
@@ -112,6 +115,7 @@ final class AttachmentPhotoStore {
         order.removeAll { $0.topicID == topicID }
         // 상한 때문에 먼저 버린 사진에도 재시도 횟수가 남아 있을 수 있다.
         attempts = attempts.filter { $0.key.topicID != topicID }
+        tileHeights = tileHeights.filter { $0.key.topicID != topicID }
         if enlarged?.topicID == topicID { enlarged = nil }
     }
 

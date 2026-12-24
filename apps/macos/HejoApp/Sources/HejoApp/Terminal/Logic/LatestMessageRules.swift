@@ -94,7 +94,10 @@ struct LatestGlide: Equatable {
     /// 목록이 움직일 때마다 부른다. 기한 안에 위쪽 좌표가 처음 커지면 그 이동(한도까지)을 내고 풀린다. 그 밖에는 `nil`.
     /// 위로 간 이동은 사용자가 올린 것이므로 걸어 둔 것도 푼다. 새 말풍선이 같은 이동을 이미 밀었으면(`alreadyPushed`)
     /// 거리를 내지 않고 풀기만 한다: 남겨 두면 다음 이동에서 뒤늦게 또 민다.
-    mutating func take(from old: CGFloat?, to new: CGFloat, alreadyPushed: Bool = false, now: ContinuousClock.Instant) -> CGFloat? {
+    /// `followed`는 나타내는 중인 답을 따라 같은 이동에서 이어 민 거리다. 두 번 밀지 않게 빼고, 1pt가 안 되게 남으면 내지 않는다.
+    mutating func take(
+        from old: CGFloat?, to new: CGFloat, alreadyPushed: Bool = false, followed: CGFloat = 0, now: ContinuousClock.Instant
+    ) -> CGFloat? {
         guard let deadline else { return nil }
         guard now < deadline else {
             self.deadline = nil
@@ -102,6 +105,8 @@ struct LatestGlide: Equatable {
         }
         guard let old, new != old else { return nil }
         self.deadline = nil
-        return new > old && !alreadyPushed ? min(new - old, LatestMessageRules.maximumGlide) : nil
+        guard new > old, !alreadyPushed else { return nil }
+        let distance = min(new - old, LatestMessageRules.maximumGlide) - followed
+        return distance >= 1 ? distance : nil
     }
 }

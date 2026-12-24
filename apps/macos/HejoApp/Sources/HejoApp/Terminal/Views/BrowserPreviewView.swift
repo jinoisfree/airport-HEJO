@@ -697,6 +697,7 @@ struct BrowserPreviewView: View {
     var displayName: @MainActor (String) -> String = { $0 }
     var dismissals: BrowserPreviewDismissals = .shared
     @Environment(\.palette) private var palette
+    @Environment(\.isRowVisible) private var isRowVisible
     @Local private var enlarged = false
     private struct ReadID: Equatable {
         let streaming: Bool
@@ -780,8 +781,8 @@ struct BrowserPreviewView: View {
     }
 
     private var dismissed: Bool { dismissals.isDismissed(topicID: topicID, deliveryID: deliveryID) }
-    /// 접거나 닫거나 일시정지하면 화면 연결을 닫는다.
-    private var streaming: Bool { preview.streaming && !dismissed }
+    /// 접거나 닫거나 일시정지하거나, 확대하지 않은 채 행이 화면을 벗어나면 화면 연결을 닫는다.
+    private var streaming: Bool { preview.streaming && !dismissed && (isRowVisible || enlarged) }
 
     /// 닫기: 이 전달의 미리보기를 숨기고 화면 연결을 닫는다. 새 헤드 전달이 시작되면 그 답 아래에 다시 보인다.
     private func close() {

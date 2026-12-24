@@ -316,6 +316,14 @@ import Testing
         #expect(glide.take(from: 140, to: 180, now: start) == nil, "남은 것이 다음 이동에서 뒤늦게 밀면 안 된다")
     }
 
+    // 나타내는 중인 답이 늘어난 만큼 이어 민 이동이면 남은 거리만 민다. 둘을 더해도 이동 거리와 한도를 넘지 않는다.
+    @Test(arguments: [(600, 20, 40), (50, 20, 30), (20, 20, nil), (600, 100, nil)] as [(CGFloat, CGFloat, CGFloat?)])
+    func aMoveTheGrowingAnswerFollowedIsNotPushedTwice(move: CGFloat, followed: CGFloat, expected: CGFloat?) {
+        var glide = armed()
+        #expect(glide.take(from: 100, to: 100 + move, followed: followed, now: start) == expected)
+        #expect(glide.take(from: 700, to: 740, now: start) == nil, "남은 것이 다음 이동에서 뒤늦게 밀면 안 된다")
+    }
+
     @Test func onlyMovesBeforeTheDeadlineCount() {
         var inside = armed()
         #expect(inside.take(from: 0, to: 40, now: start + .milliseconds(499)) == 40)

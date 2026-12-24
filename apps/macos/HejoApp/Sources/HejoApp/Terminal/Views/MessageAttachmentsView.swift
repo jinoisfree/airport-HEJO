@@ -75,7 +75,7 @@ struct MessagePhotoTile: View {
         .accessibilityLabel(state == .failed ? "\(label), \(Self.failedText)" : label)
         .accessibilityIdentifier(Self.identifier)
         .accessibilityAddTraits(.isButton)
-        .task(id: photos.loadID(for: key)) { await photos.load(key) }
+        .modifier(LoadsPhotoWhenVisible(photos: photos, key: key))
         .popover(isPresented: Self.presentation(photos, key)) {
             if let image = photos.image(for: key) {
                 let size = Self.fit(image, max: CGSize(width: Self.enlargedMaxSide, height: Self.enlargedMaxSide))
@@ -126,5 +126,25 @@ struct MessagePhotoTile: View {
         guard width > 0, height > 0 else { return .zero }
         let scale = min(max.width / width, max.height / height, 1)
         return CGSize(width: (width * scale).rounded(), height: (height * scale).rounded())
+    }
+}
+
+/// 행이 화면에 보이는 동안에만 사진을 읽는다. 채팅은 화면 밖의 글도 배치하므로, 모두 읽으면 상한을 넘은 사진을 버리고 다시 읽기를 되풀이한다.
+/// 화면 밖에 있거나 다시 읽는 동안에는 마지막으로 보인 높이를 지켜, 늦게 오거나 버려진 사진이 읽던 자리를 밀지 않게 한다.
+struct LoadsPhotoWhenVisible: ViewModifier {
+    let photos: AttachmentPhotoStore
+    let key: AttachmentPhotoStore.Key
+    @Environment(\.isRowVisible) private var isVisible
+
+    func body(content: Content) -> some View {
+        let isLoading = photos.state(for: key) == .loading
+        content
+            .frame(height: isVisible && !isLoading ? nil : photos.tileHeights[key])
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                if isVisible || photos.tileHeights[key] == nil { photos.tileHeights[key] = height }
+            }
+            .task(id: isVisible ? photos.loadID(for: key) : nil) {
+                if isVisible { await photos.load(key) }
+            }
     }
 }
