@@ -11,6 +11,7 @@
   표식은 카드 종료·전달 종료로 지우지 않는다. 탭이 이동하거나 닫히면 새 문서(새 loaderId)는 표식에 걸리지 않으므로 그것이
   해제이고, 옛 문서의 표식은 프로세스가 끝날 때까지 남겨 이동 직전에 찍힌 사진도 막는다. 주소는 `browser_key`로 모아 같은
   브라우저의 다른 철자를 하나로 본다. 값·그림은 표식에 넣지 않는다.
+- 사용자가 부탁한 결과 사진(`result_allowed`)은 카드가 떴던 문서의 표식과, 탭별로 적은 조작 중 횟수·마지막 종료 시각을 본다.
 """
 
 from __future__ import annotations
@@ -157,6 +158,7 @@ class SecureRequest:
     screen_busy: bool = False
     screen_sent: bool = False
     control: BrowserControl | None = field(default=None, repr=False)
+    touched: tuple[str, str] | None = None   # `screen`이 조작 중으로 적어 둔 탭. 닫힐 때 종료를 적는다
 
     def timeout_state(self, now: float) -> str | None:
         if self.control is not None and self.control.claimed:
@@ -199,6 +201,11 @@ class SecureInputs:
         self._direct_targets: set[tuple[str, str]] = set()
         self._started: set[str] = set()   # 시작 표식을 만든 CDP 주소
         self._generation = 0              # 카드 발급 세대(카드를 만들 때마다 1 증가)
+        # 부탁받은 결과 사진의 보호. `_marks`와 달리 처음 볼 때 열려 있었을 뿐인 문서는 넣지 않는다(여는 시각으로 가린다).
+        self._card_marks: set[Document] = set()
+        self._created = clock()
+        self._touch_lock = threading.Lock()
+        self._touches: dict[tuple[str, str], tuple[int, float]] = {}   # 탭 → (조작 중 횟수, 마지막 종료 시각)
 
     @contextmanager
     def _locked(self):
@@ -267,8 +274,11 @@ class SecureInputs:
             self._generation += 1
             if document is not None:
                 self._marks.add(document)
+                self._card_marks.add(document)
                 if mode == "screen":
                     self._direct_targets.add(document[:2])
+                    request.touched = document[:2]
+                    self._touch(request.touched, True)
         return request
 
     def list(self, topic_id: str, head_profile: str | None = None) -> list[dict[str, Any]]:
@@ -555,11 +565,32 @@ class SecureInputs:
                     and not any(r.mode == "screen" for r in self._items.values()))
 
     def manual_touched(self, target: tuple[str, str], active: bool) -> None:
-        """사용자가 그 `(cdp_url, target_id)`를 조작하기 시작했거나(참) 끝냈다(거짓)."""
+        """사용자가 그 `(cdp_url, target_id)`를 조작하기 시작했거나(참) 끝냈다(거짓). 조작마다 한 번씩 짝을 맞춰 부른다."""
+        key = browser_key(target[0])
+        if key is not None:
+            self._touch((key, target[1]), active)
 
-    def result_allowed(self, ticket: int | None, document: Any, opened_at: float) -> bool:
-        """사용자가 부탁한 결과 사진을 남겨도 되는 문서인가. `opened_at`은 그 문서가 열린 시각(초)."""
-        return False
+    def _touch(self, target: tuple[str, str], active: bool) -> None:
+        # 미리보기 잠금이나 `_lock` 안에서도 불리므로 전용 잠금만 쓰고, 그 안에서 다른 잠금을 잡지 않는다.
+        with self._touch_lock:
+            count, ended = self._touches.get(target, (0, 0.0))
+            self._touches[target] = ((count + 1, ended) if active
+                                     else (max(count - 1, 0), max(ended, self._clock())))
+
+    def result_allowed(self, ticket: int | None, document: Any, opened_at: float | None) -> bool:
+        """사용자가 부탁한 결과 사진을 남겨도 되는 문서인가. `opened_at`은 그 문서가 열린 시각(초)이다.
+        저장 직전·직후의 확인은 None을 준다: 촬영 뒤에 시작한 조작 때문에 정상 사진을 버리지 않도록 카드 조건만 본다."""
+        doc = _document(document)
+        with self._locked():
+            self._prune()
+            if (type(ticket) is not int or doc is None or self._items or self._generation != ticket
+                    or doc[0] not in self._started or doc in self._card_marks):
+                return False
+        if opened_at is None:
+            return True
+        with self._touch_lock:
+            count, ended = self._touches.get(doc[:2], (0, 0.0))
+        return not count and opened_at > max(self._created, ended)
 
     async def screen_ticket(self, cdp_url: str) -> int | None:
         """사진을 찍기 전에 부른다. 대기 중인 카드가 있거나 그 CDP 주소의 시작 표식을 아직 만들지 못했으면 None.
@@ -641,6 +672,9 @@ class SecureInputs:
                 state = UNCONFIRMED
             self._closing.append((request, request.focus))
             request.control = None
+            if request.touched is not None:
+                self._touch(request.touched, False)
+                request.touched = None
         request.state = state
         request.focus = None
         request.watch = None
