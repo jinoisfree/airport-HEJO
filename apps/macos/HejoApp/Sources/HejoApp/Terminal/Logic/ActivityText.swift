@@ -10,6 +10,7 @@ enum ActivityText {
     /// 활동 하나의 한 줄 글.
     /// - 생각: `생각 중`(라벨이 있으면 라벨).
     /// - 도구: `도구 사용 중 · <label 또는 name>`, `detail`이면 뒤에 ` · <요약(context)>`.
+    /// - `browser_*` 도구: `브라우저 조작 중`, `detail`이고 읽을 설명이 있으면 뒤에 ` · <설명>`(`browserStep`).
     /// - `skill_view`·`skill_manage`: `스킬 읽는 중 · <스킬 이름>`, `detail`이면 뒤에 ` · <파일 경로>`.
     ///   스킬 이름은 `context`의 ` → ` 앞부분에서만 얻는다(`label`은 도구 이름과 같아 스킬을 구별하지 못한다). 없으면 `스킬 읽는 중`.
     /// - 그 밖의 `skill*` 도구: `스킬 확인 중 · <name>`.
@@ -28,11 +29,41 @@ enum ActivityText {
             if activity.kind == .skill || activity.name.hasPrefix("skill") {
                 return "스킬 확인 중 · " + activity.name
             }
+            if let browser = browserStep(activity) {
+                return [browser.action + " 중", detail ? browser.summary : nil].compactMap { $0 }.joined(separator: " · ")
+            }
             var parts = ["도구 사용 중", activity.label.isEmpty ? activity.name : activity.label]
             if detail, let context = activity.context, !context.isEmpty { parts.append(context) }
             return parts.joined(separator: " · ")
         }
     }
+
+    /// 브라우저 도구(`browser_*`)의 동작 이름과 보일 설명. 다른 도구면 `nil`. 작업 줄과 번호판이 함께 쓴다.
+    static func browserStep(_ activity: Activity) -> (action: String, summary: String?)? {
+        guard activity.kind == .tool, activity.name.hasPrefix("browser_") else { return nil }
+        switch activity.name {
+        case "browser_vault": return ("저장된 로그인·카드 입력", nil)
+        case "browser_type": return ("브라우저 조작", nil)   // context가 설명이 아니라 화면에 입력한 글이다.
+        default: return ("브라우저 조작", browserSummary(activity.context))
+        }
+    }
+
+    /// 브라우저 도구의 `context`에서 사람이 읽을 설명만 고른다. Hermes는 코드의 첫 줄이 주석이면 그 글을,
+    /// 아니면 코드 원문이나 주소를 한 줄로 보낸다. 코드·주소로 보이면 `nil`.
+    private static func browserSummary(_ context: String?) -> String? {
+        let text = normalized(context ?? "").replacingOccurrences(of: #"^(#+|//)( |$)"#, with: "", options: .regularExpression)
+        let isRaw = rawBrowserPatterns.contains { text.range(of: $0, options: .regularExpression) != nil }
+        return text.isEmpty || isRaw ? nil : text
+    }
+
+    /// 주소나 코드로 보는 모양. 한국어 설명 속 괄호·따옴표(`'다음' 버튼 누르기 (왕복)`)는 걸리지 않게 영문에 붙은 것만 본다.
+    private static let rawBrowserPatterns = [
+        #"://|^/|^[a-z][a-z0-9+.-]*:\S"#,                       // 스킴·경로·`localhost:8080`
+        #"\.[A-Za-z]{2,}[/?]|\.\d+(:\d|/[A-Za-z0-9])"#,         // example.com/path, 127.0.0.1:80
+        #"^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$"#,                  // example.com
+        #"[;{}=`]|[a-z_$][(\[]|[A-Za-z]_[A-Za-z]"#,             // 문장 끝·대입·호출·첨자·snake_case
+        #"^["'][^"']*["']$|(^|\s)[#.@][A-Za-z]|[A-Za-z]#[A-Za-z]"#,   // 따옴표로 감싼 값, 선택자(#id, .class, @e5)
+    ]
 
     /// 스킬을 읽는 도구(`skill_view`·`skill_manage`)인가.
     static func isSkillRead(_ activity: Activity) -> Bool {

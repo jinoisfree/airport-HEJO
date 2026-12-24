@@ -70,4 +70,31 @@ import Testing
         defaults.set(ToolDisplayMode.off.rawValue, forKey: ChatPreferences.Keys.toolDisplay)
         #expect(FlightStep.rows(message: reply, preferences: prefs).isEmpty)
     }
+
+    @Test func browserStepsShowReadableAction() {
+        let (defaults, _, cleanup) = TestDefaults.make("flight-browser")
+        defer { cleanup() }
+        let prefs = ChatPreferences(defaults: defaults)
+        let reply = message([
+            activity("act_a", "browser_exec", context: "날짜 고르는 중"),
+            activity("act_b", "browser_exec", context: "날짜 고르는 중", state: .done),
+            activity("act_c", "browser_exec", context: "날짜 고르는 중", state: .failed),
+            activity("act_d", "browser_navigate", context: "https://example.com/path", state: .done),
+            activity("act_e", "browser_vault", context: "카드"),
+            activity("act_f", "browser_vault", context: "카드", state: .done),
+            activity("act_g", "terminal", context: "open https://example.com", state: .done)
+        ])
+        defaults.set(ToolDisplayMode.detailed.rawValue, forKey: ChatPreferences.Keys.toolDisplay)
+        let detailed = FlightStep.rows(message: reply, preferences: prefs)
+        #expect(detailed.map(\.text) == [
+            "브라우저 조작 중 · 날짜 고르는 중", "브라우저 조작 · 날짜 고르는 중", "브라우저 조작 · 날짜 고르는 중", "브라우저 조작",
+            "저장된 로그인·카드 입력 중", "저장된 로그인·카드 입력", "명령 실행 · open https://example.com"
+        ])
+        #expect(detailed[2].trailing == "실패 · 2초")
+        defaults.set(ToolDisplayMode.summary.rawValue, forKey: ChatPreferences.Keys.toolDisplay)
+        #expect(FlightStep.rows(message: reply, preferences: prefs).map(\.text) == [
+            "브라우저 조작 중", "브라우저 조작", "브라우저 조작", "브라우저 조작",
+            "저장된 로그인·카드 입력 중", "저장된 로그인·카드 입력", "명령 실행"
+        ])
+    }
 }

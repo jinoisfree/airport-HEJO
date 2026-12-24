@@ -93,6 +93,45 @@ private func preferences(_ mode: ToolDisplayMode) -> (ChatPreferences, () -> Voi
         #expect(ActivityText.line(for: step("s", kind: .skill, name: "skills_list", context: "all")) == "스킬 확인 중 · skills_list")
     }
 
+    // 브라우저 도구는 이름 대신 `브라우저 조작 중 · 설명`. 상태와 상관없이 작업 줄 문구는 같다.
+    @Test func browserWording() {
+        for state in [ActivityState.running, .done, .failed] {
+            let activity = step("b", name: "browser_exec", context: "날짜 고르는 중", state: state)
+            #expect(ActivityText.line(for: activity) == "브라우저 조작 중 · 날짜 고르는 중")
+            #expect(ActivityText.line(for: activity, detail: false) == "브라우저 조작 중")
+            let vault = step("v", name: "browser_vault", context: "카드", state: state)
+            #expect(ActivityText.line(for: vault) == "저장된 로그인·카드 입력 중")
+        }
+        #expect(ActivityText.line(for: step("b", name: "browser_snapshot")) == "브라우저 조작 중")
+        // 입력한 글은 설명이 아니다.
+        #expect(ActivityText.line(for: step("b", name: "browser_type", context: "홍길동")) == "브라우저 조작 중")
+        // `browser_`로 시작하지 않으면 그대로다.
+        #expect(ActivityText.line(for: step("b", name: "hejo_browser", context: "https://example.com"))
+            == "도구 사용 중 · hejo_browser · https://example.com")
+    }
+
+    @Test(arguments: [
+        "3월 5일 (왕복) 선택", "'다음' 버튼 누르기", "KTX(서울) 예매 화면 여는 중", "example.com에서 가격 비교", "[MacBook] 날짜 고르는 중",
+        "Pick a date", "Check today's price",
+    ])
+    func browserKeepsReadableSummary(_ context: String) {
+        #expect(ActivityText.line(for: step("b", name: "browser_exec", context: context)) == "브라우저 조작 중 · " + context)
+    }
+
+    @Test(arguments: ["# 날짜 고르는 중", "## 날짜 고르는 중", "// 날짜 고르는 중"])
+    func browserShowsCommentWithoutMark(_ context: String) {
+        #expect(ActivityText.line(for: step("b", name: "browser_exec", context: context)) == "브라우저 조작 중 · 날짜 고르는 중")
+    }
+
+    @Test(arguments: [
+        "https://example.com", "example.com", "example.com/path?q=1", "예약 화면 example.com/path 열기", "127.0.0.1:80/a", "localhost:8080",
+        "about:blank", "# https://example.com/path", "new_tab('https://example.com')", "print(page_info())", "x = 3", "a; b", "wait_for_load",
+        "document.title[0]", "\"확인\"", "#submit", ".price", "@e5", "button#submit", "//div/a", "  ", "#",
+    ])
+    func browserHidesCodeAndAddress(_ context: String) {
+        #expect(ActivityText.line(for: step("b", name: "browser_exec", context: context)) == "브라우저 조작 중")
+    }
+
     // MARK: REQ-HV11-02 AC-02 지나간 단계
 
     @Test func pastStepsKeepThreeMostRecentFinishedInStartOrder() {
