@@ -556,18 +556,20 @@ def check_topic_dev_link_value(where, link, topic_id):
 
 
 WAITING_KEYS = {"delegation_id", "profile", "topic_id", "state"}
+WAITING_OPTIONAL_KEYS = {"delivery_id", "stopped"}
 WAITING_STATES = ("working", "reporting", "failed")
 
 
 def check_topic_waiting_on_value(where, waiting, topic_id):
-    """5절 WaitingOn: 비지 않은 [{delegation_id, profile, topic_id, state}]. 기다리는 것이 없으면 키 자체가 없어야 한다."""
+    """5절 WaitingOn: 비지 않은 [{delegation_id, profile, topic_id, state, delivery_id?, stopped?}]. 기다리는 것이 없으면 키 자체가 없어야 한다."""
     tag = "Topic(id=%r).waiting_on" % topic_id
     if not (isinstance(waiting, list) and waiting):
         fail(where, "%s이 비지 않은 배열이 아니다(없으면 키를 생략한다)" % tag)
         return
     for item in waiting:
-        if not (isinstance(item, dict) and set(item) == WAITING_KEYS):
-            fail(where, "%s 항목이 {%s}가 아니다" % (tag, ", ".join(sorted(WAITING_KEYS))))
+        if not (isinstance(item, dict) and WAITING_KEYS <= set(item) <= WAITING_KEYS | WAITING_OPTIONAL_KEYS):
+            fail(where, "%s 항목이 {%s}에 선택 키 {%s}만 더한 것이 아니다"
+                 % (tag, ", ".join(sorted(WAITING_KEYS)), ", ".join(sorted(WAITING_OPTIONAL_KEYS))))
             continue
         for key, prefix in (("delegation_id", "dlg_"), ("profile", ""), ("topic_id", "topic_")):
             if not (isinstance(item[key], str) and item[key].startswith(prefix) and len(item[key]) > len(prefix)):
@@ -576,6 +578,12 @@ def check_topic_waiting_on_value(where, waiting, topic_id):
             fail(where, "%s.topic_id가 이 값을 실은 원래 주제다(맡은 직원이 일하는 대상 주제여야 한다)" % tag)
         if item["state"] not in WAITING_STATES:
             fail(where, "%s.state가 %s 중 하나가 아니다" % (tag, "·".join(WAITING_STATES)))
+        if "delivery_id" in item:
+            delivery = item["delivery_id"]
+            if not (isinstance(delivery, str) and delivery.startswith("dlv_") and len(delivery) > len("dlv_")):
+                fail(where, "%s.delivery_id가 dlv_로 시작하는 비어 있지 않은 문자열이 아니다(없으면 키를 생략한다)" % tag)
+        if "stopped" in item and not (item["stopped"] is True and item["state"] == "reporting"):
+            fail(where, "%s.stopped는 state가 reporting일 때 true로만 싣는다(거짓이면 키를 생략한다)" % tag)
     ids = [item["delegation_id"] for item in waiting if isinstance(item, dict) and isinstance(item.get("delegation_id"), str)]
     if len(set(ids)) != len(ids):
         fail(where, "%s에 같은 delegation_id가 두 번 있다" % tag)
