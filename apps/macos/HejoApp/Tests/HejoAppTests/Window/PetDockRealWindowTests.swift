@@ -38,7 +38,7 @@ import Testing
         settings.terminalSize = CGSize(width: 1280, height: 768)        // 스모크 때의 창 크기
         let dependencies = TerminalDependencies(
             connect: { fatalError("시험에서 연결하지 않는다") }, login: { _, _, _ in fatalError("시험에서 로그인하지 않는다") })
-        terminal = TerminalWindowController(dependencies: dependencies, sizeSettings: settings, startsModel: false)
+        terminal = TerminalWindowController(dependencies: dependencies.memoryPhotos(), sizeSettings: settings, startsModel: false)
         terminal.coverage = { _ in false }                              // 시험하는 Mac에 떠 있는 다른 앱 창에 결과가 흔들리지 않게 한다
         pet = try PetController(host: terminal, source: RealSource(), actions: RealActions(), settings: settings,
                                 atlas: sharedPetAtlas, threeTap: ThreeTapController(settings: settings, live: false))

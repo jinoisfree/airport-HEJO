@@ -281,7 +281,7 @@ private func completed(_ id: String, state: MessageState = .completed) -> HejoEv
         defer { cleanup() }
         let window = TerminalWindowController(dependencies: TerminalDependencies(
             connect: { await connector.connect() }, login: { _, _, _ in fatalError("시험에서 로그인하지 않는다") },
-            currentAddress: { "http://127.0.0.1:9119" }), sizeSettings: PetSettings(defaults: defaults), startsModel: false)
+            currentAddress: { "http://127.0.0.1:9119" }).memoryPhotos(), sizeSettings: PetSettings(defaults: defaults), startsModel: false)
         window.coverage = { _ in false }
         let model = window.model
         defer { model.shutdown(); window.hide() }
@@ -321,7 +321,7 @@ private func completed(_ id: String, state: MessageState = .completed) -> HejoEv
         defer { cleanup() }
         let window = TerminalWindowController(dependencies: TerminalDependencies(
             connect: { await connector.connect() }, login: { _, _, _ in fatalError("시험에서 로그인하지 않는다") },
-            currentAddress: { "http://127.0.0.1:9119" }), sizeSettings: PetSettings(defaults: defaults), startsModel: false)
+            currentAddress: { "http://127.0.0.1:9119" }).memoryPhotos(), sizeSettings: PetSettings(defaults: defaults), startsModel: false)
         window.coverage = { _ in false }
         let model = window.model
         defer { model.shutdown(); window.hide() }
@@ -347,7 +347,7 @@ private func completed(_ id: String, state: MessageState = .completed) -> HejoEv
         let (defaults, _, cleanup) = TestDefaults.make("approval-notice-covered")
         defer { cleanup() }
         let window = TerminalWindowController(dependencies: TerminalDependencies(
-            connect: { fatalError("시험에서 연결하지 않는다") }, login: { _, _, _ in fatalError("시험에서 로그인하지 않는다") }),
+            connect: { fatalError("시험에서 연결하지 않는다") }, login: { _, _, _ in fatalError("시험에서 로그인하지 않는다") }).memoryPhotos(),
             sizeSettings: PetSettings(defaults: defaults), startsModel: false)
         window.coverage = { _ in false }
         defer { window.model.shutdown(); window.hide() }

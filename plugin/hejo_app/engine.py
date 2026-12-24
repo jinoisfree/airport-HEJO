@@ -1286,6 +1286,9 @@ class Engine:
         if notify_head and self.head is not None:
             try:
                 self.head.finished(delivery_id)
+                # 원래 주제의 기다림(`Topic.waiting_on`)이 바뀌었으면 알린다. 보고 전달을 만들었으면 그 시작이 이미 알려 같은 값이다.
+                for topic_id in self.head.waiting_origins(delivery_id):
+                    self.announcer.topic(topic_id)
             except Exception:  # noqa: BLE001
                 log.exception("위임 보고를 처리하지 못했습니다.")
 

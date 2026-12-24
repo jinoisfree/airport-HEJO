@@ -1,6 +1,6 @@
 import Foundation
 
-// 계약 5절 리소스. 모든 필드는 항상 존재하고 값이 없으면 null이다(키 생략 없음).
+// 계약 5절 리소스. `Topic.waiting_on`(없으면 키 생략) 말고는 모든 필드가 항상 존재하고 값이 없으면 null이다.
 // 그래서 선택 값은 직접 encode해 `null`을 그대로 다시 내보낸다(예시와 같은 JSON을 되돌려 만들 수 있다).
 // 디코드 때 모르는 키는 무시한다.
 
@@ -24,21 +24,37 @@ public struct Member: Sendable, Equatable, Codable, Identifiable {
     public var role: String?
     public var status: MemberStatus
     public var joinedAt: String
+    /// 이 프로젝트에서 이 직원이 끝낸 답의 수. 키가 없는 응답(이전 서버)은 0이다.
+    public var replyCount: Int
 
     public var id: String { profile }
 
-    public init(profile: String, displayName: String, role: String? = nil, status: MemberStatus, joinedAt: String) {
+    public init(
+        profile: String, displayName: String, role: String? = nil, status: MemberStatus, joinedAt: String, replyCount: Int = 0
+    ) {
         self.profile = profile
         self.displayName = displayName
         self.role = role
         self.status = status
         self.joinedAt = joinedAt
+        self.replyCount = replyCount
     }
 
     enum CodingKeys: String, CodingKey {
         case profile, role, status
         case displayName = "display_name"
         case joinedAt = "joined_at"
+        case replyCount = "reply_count"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        profile = try c.decode(String.self, forKey: .profile)
+        displayName = try c.decode(String.self, forKey: .displayName)
+        role = try c.decodeIfPresent(String.self, forKey: .role)
+        status = try c.decode(MemberStatus.self, forKey: .status)
+        joinedAt = try c.decode(String.self, forKey: .joinedAt)
+        replyCount = try c.decodeIfPresent(Int.self, forKey: .replyCount) ?? 0
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -48,6 +64,7 @@ public struct Member: Sendable, Equatable, Codable, Identifiable {
         try c.encode(role, forKey: .role)
         try c.encode(status, forKey: .status)
         try c.encode(joinedAt, forKey: .joinedAt)
+        try c.encode(replyCount, forKey: .replyCount)
     }
 }
 
@@ -206,13 +223,15 @@ public struct Topic: Sendable, Equatable, Codable, Identifiable {
     public var origin: TopicOrigin?
     /// 이 헤드 주제와 짝인 AI 개발실 작업. 짝이 없거나, 키가 없는 응답(이전 서버)이거나, 읽지 못하면 `nil`.
     public var devLink: DevLink?
+    /// 이 주제에서 헤드가 맡기고 결과를 기다리는 직원(맡긴 순서). 없으면 빈 목록이고, 다시 내보낼 때 키를 생략한다.
+    public var waitingOn: [WaitingOn]
 
     public init(
         id: String, projectID: String, title: String, flightNo: Int, flightCode: String,
         status: TopicStatus, archived: Bool = false, agents: [String] = [],
         defaultRecipient: DefaultRecipient? = nil, pendingCount: Int = 0,
         createdAt: String, updatedAt: String, lastMessageAt: String? = nil,
-        origin: TopicOrigin? = nil, devLink: DevLink? = nil
+        origin: TopicOrigin? = nil, devLink: DevLink? = nil, waitingOn: [WaitingOn] = []
     ) {
         self.id = id
         self.projectID = projectID
@@ -229,6 +248,7 @@ public struct Topic: Sendable, Equatable, Codable, Identifiable {
         self.lastMessageAt = lastMessageAt
         self.origin = origin
         self.devLink = devLink
+        self.waitingOn = waitingOn
     }
 
     /// 글자판 5칸 표시 문자열. `flightNo`가 1보다 작은 비정상 값이면 `FlightNumber.invalidBoardText`.
@@ -248,9 +268,10 @@ public struct Topic: Sendable, Equatable, Codable, Identifiable {
         case lastMessageAt = "last_message_at"
         case origin
         case devLink = "dev_link"
+        case waitingOn = "waiting_on"
     }
 
-    /// `origin`·`dev_link` 키가 없는 응답(이전 서버)은 `nil`로 읽는다.
+    /// `origin`·`dev_link` 키가 없는 응답(이전 서버)은 `nil`, `waiting_on`이 없으면 빈 목록으로 읽는다.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
@@ -269,6 +290,7 @@ public struct Topic: Sendable, Equatable, Codable, Identifiable {
         origin = try c.decodeIfPresent(TopicOrigin.self, forKey: .origin)
         // 관대하게 읽는다: 객체를 읽지 못해도 `nil`이고 주제 읽기는 실패하지 않는다.
         devLink = (try? c.decodeIfPresent(DevLink.self, forKey: .devLink)).flatMap { $0 }
+        waitingOn = (try? c.decodeIfPresent([Lenient<WaitingOn>].self, forKey: .waitingOn))?.compactMap(\.value) ?? []
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -288,6 +310,7 @@ public struct Topic: Sendable, Equatable, Codable, Identifiable {
         try c.encode(lastMessageAt, forKey: .lastMessageAt)
         try c.encode(origin, forKey: .origin)
         try c.encode(devLink, forKey: .devLink)
+        if !waitingOn.isEmpty { try c.encode(waitingOn, forKey: .waitingOn) }
     }
 }
 

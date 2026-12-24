@@ -343,7 +343,7 @@ struct ChatBoardingPass: View {
             HStack(spacing: 10) {
                 Text(topic.flightCode)
                     .font(.mono(12, .semibold)).foregroundStyle(palette.ticketNumber).lineLimit(1)
-                FlapTiles(cells: Array(topic.status.rawValue), ink: TerminalPalette.tileInk(StatusTone(topic.status)),
+                FlapTiles(cells: Array(shownStatus.rawValue), ink: TerminalPalette.tileInk(StatusTone(shownStatus)),
                           size: BoardingPassMetrics.flapCellSize, fontSize: BoardingPassMetrics.flapFontSize)
                 Spacer(minLength: 0)
                 if model.isHeadSelected, !model.isHeadSpaceReadOnly {
@@ -399,12 +399,17 @@ struct ChatBoardingPass: View {
         ]
     }
 
+    /// 머리에 보일 상태. 맡기고 기다리는 동안에는 주제 줄과 같은 상태이고, 그 밖에는 서버의 상태 그대로다.
+    private var shownStatus: TopicStatus {
+        TopicWaiting.status(for: topic, hasPending: !model.pending.items(forTopic: topic.id).isEmpty)
+    }
+
     /// 모델 값을 채운 탑승권 머리(시험이 같은 값을 본다).
     var header: BoardingPassHeader {
         BoardingPassHeader(
             topic: topic, project: project, gateCode: Self.gateCode(topic: topic, model: model),
             recipient: Self.recipient(topic: topic, project: project, model: model),
-            status: topic.status, originBadge: CustomerOriginText.badge(for: topic),
+            status: shownStatus, originBadge: CustomerOriginText.badge(for: topic),
             onCopy: { model.submit(.copyConversation) },
             menu: BoardingPassMenu(
                 onRename: { model.submit(.showOverlay(.renameTopic(topic.id))) },
@@ -684,7 +689,10 @@ struct MessageList: View {
         let destination = destination(state, rows: rows, pending: pending, focus: focus)
         // 통화 종료 줄은 생기고 사라지거나 이유 줄이 붙으면 높이가 바뀐다.
         let endedMark = ended.map { "|call|" + (VoiceCallText.endReason($0.reason) ?? "") } ?? ""
+        // 탑승권은 새 글 없이도 나타나고 접힌다.
+        let ticketMark = "|ticket|" + model.ticketMessageIDs(rows.map(\.message)).joined(separator: "|")
         let growth = growthSignature(rows.last?.message) + pending.map(\.id).joined(separator: "|") + endedMark + (devRoom?.growthMark ?? "")
+            + ticketMark
         // 고객 카드 버튼은 주제의 마지막 메시지가 카드일 때 그 카드 아래에만 보인다.
         let activeButtons = CustomerCardRules.activeButtons(in: state.items, hasMoreBelow: state.hasMoreBelow)
         // 조용한 답은 행을 만들지 않는다(카드 버튼 판정은 위처럼 전체 목록 기준 그대로).
@@ -863,9 +871,10 @@ struct MessageList: View {
         return ended
     }
 
-    /// 나타내는 중인 답과, 펼친 브라우저 화면(다시 보여 달라면 펼쳐진다)이 있는 답은 높이가 바뀔 수 있다.
+    /// 나타내는 중인 답과, 펼친 브라우저 화면(다시 보여 달라면 펼쳐진다)이나 접힐 탑승권이 있는 답은 높이가 바뀔 수 있다.
     private func keepsDrawing(_ message: Message) -> Bool {
         reveal.isRevealing(message.id) || model.browserHistory.preview(for: message)?.collapsed == false
+            || !model.ticketMessageIDs([message]).isEmpty
     }
 
     private func row(_ key: MessageRowKey, destination: MessageScrollPolicy.Destination?) -> some View {
@@ -1404,7 +1413,7 @@ struct MessageRow: View {
             // 헤드의 답이면 위임 줄(V7.7 `delegations`): 답 아래 위임마다 한 줄, 누르면 그 주제로 간다.
             if let links = message.delegations, !links.isEmpty {
                 // 라이트는 위임 링크만 표시한다. 빈 값은 현재 주제로 대체하지 않고 사진 읽기를 막는다.
-                DelegationLinksView(links: links, model: model, topicID: light ? "" : message.topicID)
+                DelegationLinksView(links: links, model: model, topicID: light ? "" : message.topicID, headTopicID: message.topicID)
                     .bubbleWidth(.bubble)
             }
 

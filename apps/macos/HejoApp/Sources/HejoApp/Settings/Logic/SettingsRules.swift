@@ -1,7 +1,7 @@
 // HEJO v1 7단계 신규(갈래 S). 설정 값 검사 규칙(순수 함수).
 import Foundation
 
-/// S5 동작 줄이기. 활주로·회전 빛·펫 움직임을 멈출지.
+/// S5 동작 줄이기. 활주로·비행기·펫 움직임을 멈출지.
 enum MotionPolicy {
     /// 시스템 따름이면 시스템의 '동작 줄이기' 값, 항상 켬이면 언제나 줄인다.
     static func isReduced(setting: ReduceMotionSetting, systemReduceMotion: Bool) -> Bool {

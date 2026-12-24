@@ -700,6 +700,40 @@ private final class Arrivals: @unchecked Sendable {
         }
     }
 
+    // 탑승권이 있는 답을 빈자리로 바꿔 두면 새 글 없이 접히고 나타날 때 높이가 옛값으로 남는다. 돌아가면 보던 글이 밀린다.
+    @Test func farTicketKeepsItsRealHeight() async throws {
+        try await RevealScene.run { scene in
+            let server = scene.h.server, model = scene.model
+            @MainActor func update(_ id: Int, _ entries: [TicketScene.Entry]) async -> Bool {
+                server.emit(
+                    "topic.updated", id: "e-ticket-\(id)",
+                    data: #"{"topic":\#(TicketScene.topic(entries)),"previous_status":"BOARDING","reason":"status","takeoff":false}"#)
+                return await waitUntil { model.ticketMessageIDs(model.messages.items) == (entries.isEmpty ? [] : ["msg_head"]) }
+            }
+            server.emit(
+                "message.created", id: "e-ticket-0",
+                data: #"{"topic_id":"\#(RevealScene.topic)","message":\#(TicketScene.answer(seq: 100)),"deliveries":[]}"#)
+            try #require(await waitUntil { model.messages.items.last?.id == "msg_head" })
+            try #require(await update(1, [TicketScene.Entry()]), "탑승권이 뜨지 않았다(장면 불성립)")
+            for index in 0..<40 { try await scene.create("n\(index)", text: plain(60 + index * 5), state: "completed") }
+            #expect(await scene.clockStops())
+            // 바뀐 뒤 한동안 그대로여야 빈자리가 된다.
+            try await Task.sleep(for: .seconds(4))
+            let open = try await scene.settled()
+
+            let folds = VoiceTicketCard.height - ClosedDelegationRow.height
+            #expect(await update(2, []))
+            #expect(await waitUntil { abs((scene.metrics?.height ?? 0) - (open.height - folds)) <= 1 }, "접힌 높이가 아니다: \(open) → \(scene.state)")
+            #expect(try await scene.settled().distance <= RevealScene.tolerance, "맨 아래를 잃었다: \(scene.state)")
+
+            // 접힌 답이 빈자리가 된 뒤 보고를 다시 시도하면 탑승권이 돌아온다.
+            try await Task.sleep(for: .seconds(4))
+            #expect(await update(3, [TicketScene.Entry()]))
+            #expect(await waitUntil { abs((scene.metrics?.height ?? 0) - open.height) <= 1 }, "펼친 높이가 아니다: \(open) → \(scene.state)")
+            #expect(try await scene.settled().distance <= RevealScene.tolerance, "맨 아래를 잃었다: \(scene.state)")
+        }
+    }
+
     // 답이 아직 나타나는 중에 새 글이 붙으면 그 답의 남은 줄을 따라가지 않아 새 글이 아래로 밀려나는 결함을 잡는다.
     @Test func rowAppendedDuringTheRevealStaysInView() async throws {
         try await RevealScene.run { scene in

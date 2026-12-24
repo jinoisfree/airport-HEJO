@@ -132,7 +132,7 @@ struct VaultApprovalTests {
                                       credentialStore: InMemoryCredentialStore(.sessionCookie("sample")))
         let signer = FakeSigner()
         _ = await signer.createKey()
-        var dependencies = TerminalDependencies(connector: connector)
+        var dependencies = TerminalDependencies(connector: connector).memoryPhotos()
         dependencies.approvalSigner = signer
         let window = VaultSession()
         let (settings, _, cleanup) = TestDefaults.make("vault-lock")

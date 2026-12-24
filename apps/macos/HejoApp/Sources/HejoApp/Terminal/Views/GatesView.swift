@@ -2,11 +2,12 @@
 import HejoCore
 import SwiftUI
 
-/// 왼쪽 GATES: (맨 위 관제실 칸,) 프로젝트 박스(2줄), 스크롤, 새 프로젝트. 목록은 `PageLoader`로 스크롤에 맞춰 이어 불러온다.
+/// 왼쪽 GATES: (맨 위 관제실 칸,) 프로젝트 박스(직원 사진과 글 3줄), 스크롤, 새 프로젝트. 목록은 `PageLoader`로 스크롤에 맞춰 이어 불러온다.
 /// 고정한 프로젝트(최대 3개)가 맨 위에 고정한 순서대로 오고, 고정한 것끼리만 끌어다 놓아 순서를 바꾼다.
 struct GatesView: View {
     let model: TerminalModel
     @Environment(\.palette) private var palette
+    @Local private var windowVisible = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -33,7 +34,8 @@ struct GatesView: View {
                         Button { model.submit(.selectProject(project.id)) } label: {
                             GateBox(
                                 project: project, position: position, isCurrent: project.id == model.selectedProjectID, isPinned: pinned,
-                                hasUnread: model.hasUnread(projectID: project.id))
+                                hasUnread: model.hasUnread(projectID: project.id), unreadAuthors: model.unreadAuthors(projectID: project.id),
+                                isOnScreen: windowVisible)
                         }
                         .buttonStyle(.hejo(.row))
                         .clipShape(RoundedRectangle(cornerRadius: 12))
@@ -67,6 +69,8 @@ struct GatesView: View {
                 .padding(.bottom, CenterMetrics.cardBottomPadding)
         }
         .padding(.top, 0)
+        .background(WindowVisibilityReader { windowVisible = $0 })
+        .environment(\.agentPhotoClient, model.pluginClient)
     }
 
     private var header: some View {
@@ -113,61 +117,348 @@ struct GatesView: View {
     }
 }
 
-/// 프로젝트 박스: 1줄 코드·이름·보는 중, 2줄 직원 아바타·주제 수·상태 글자판.
+/// 프로젝트 박스: 왼쪽에 겹친 직원 사진, 오른쪽에 세 줄(게이트 번호와 주제 수, 이름, 상태 글자판).
+/// 일하거나 답을 기다리거나 오류인 직원 사진에 고리가 붙고, 새 답이 오면 도착 장면을 한 번 보인 뒤 읽을 때까지 옅은 물결만 낸다.
 struct GateBox: View {
+    static let height: CGFloat = 72
+
     let project: Project
     let position: Int
     let isCurrent: Bool
     var isPinned = false
     /// 이 프로젝트의 주제 중 안 읽은 직원 답이나 인스타 메시지가 있는가.
     var hasUnread = false
+    /// 안 읽은 답을 쓴 직원의 프로필. 앱이 모르면 비어 있고, 그때는 칸 테두리가 도착을 알린다.
+    var unreadAuthors: Set<String> = []
+    /// 이 칸이 든 창이 보이는가. 보이지 않으면 멈춘 모습만 그린다.
+    var isOnScreen = false
     @Environment(\.palette) private var palette
+    @Environment(\.isEnabled) private var isEnabled
+    @EffectiveReduceMotion private var reduceMotion
+    @Local private var appeared = false
+    @Local private var tracker = GateArrivalTracker()
+
+    private var gate: GatePresentation { GatePresentation(status: project.status, hasUnread: hasUnread) }
+    private var crew: [Member] { GateCrew.ordered(project.members) }
 
     var body: some View {
-        let gate = GatePresentation(status: project.status, hasUnread: hasUnread)
-        VStack(spacing: 8) {
-            HStack(spacing: 8) {
-                Text(TerminalFormat.gateCode(position: position))
-                    .font(.mono(10, .bold))
-                    .padding(.horizontal, 5).padding(.vertical, 3)
-                    .background(isCurrent ? palette.accent : palette.ink.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
-                    .foregroundStyle(isCurrent ? TerminalPalette.amberInk : palette.ink)
-                if isPinned {
-                    Image(systemName: "pin.fill").font(.system(size: 10)).foregroundStyle(palette.accent)
-                        .rotationEffect(.degrees(45)).help(ProjectPins.pinnedHelp)
-                }
-                Text(project.name).font(.system(size: 13, weight: .medium)).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                if isCurrent { Text("보는 중").font(.system(size: 10)).foregroundStyle(palette.accent) }
+        let gate = gate
+        let crew = crew
+        // 다른 화면이 덮으면 이 칸은 내려가지 않고 `disabled`만 된다.
+        let moves = isOnScreen && appeared && isEnabled && !reduceMotion
+        // 도착으로 바뀐 첫 그림부터 장면의 처음 모습이 되도록, 상태에 담기 전의 값을 그대로 쓴다.
+        let arrival = tracker.updated(gate: gate, moves: moves, now: .now)
+        // 지금 보는 칸은 호박 테두리를 지키고, 도착은 사진과 글자판으로만 알린다.
+        let mark = isCurrent && gate.isArrived ? nil : GateMark(gate)
+        let authorShown = crew.prefix(GateCrew.shownCount).contains { unreadAuthors.contains($0.profile) }
+        HStack(spacing: 8) {
+            if !crew.isEmpty {
+                GateCrewPhotos(crew: crew, gate: gate, unreadAuthors: unreadAuthors, moves: moves, arrivalStart: arrival.start)
             }
-            HStack(spacing: 8) {
-                HStack(spacing: -5) {
-                    ForEach(project.members.prefix(4)) { member in
-                        AvatarView(profile: member.profile, name: member.displayNameOrProfile, size: 18)
-                            .overlay(Circle().strokeBorder(palette.room, lineWidth: 2))
-                    }
-                }
-                Text("주제 \(project.topicCount)").font(.system(size: 11)).foregroundStyle(palette.dim)
-                Spacer(minLength: 0)
+            VStack(alignment: .leading, spacing: 0) {
+                GateHeadline(code: TerminalFormat.gateCode(position: position), topicCount: project.topicCount,
+                             isPinned: isPinned, isCurrent: isCurrent)
+                Text(project.name)
+                    .font(.system(size: 14.5, weight: GateMark(gate) == nil ? .medium : .semibold))
+                    .foregroundStyle(palette.ink.opacity(GateMark(gate) == nil ? 0.72 : 1))
+                    .lineLimit(1)
                 HStack(spacing: 5) {
                     // 급한 상태는 글자판을 그대로 두고, 새 답이 있음을 글자판 바로 왼쪽 점으로 알린다.
                     if gate.showsUnreadDot {
                         Circle().fill(GatePresentation.unreadInk).frame(width: 7, height: 7)
                     }
-                    FlapTiles(
-                        cells: BoardText.statusCells(gate.word), ink: gate.ink,
-                        size: CGSize(width: 10, height: 16), fontSize: 9)
+                    tiles(gate, arrival: arrival)
+                }
+                .padding(.top, 4)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.leading, 11).padding(.trailing, 8)
+        .frame(height: Self.height)
+        .background {
+            if let mark {
+                RadialGradient(colors: [mark.color(isDark: palette.isDark).opacity(0.22), .clear],
+                               center: UnitPoint(x: 0.15, y: 0.5), startRadius: 0, endRadius: 110)
+            }
+        }
+        .overlay { if mark == .arrived { sweep(from: arrival.start) } }
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .roomBox(highlighted: isCurrent)
+        .overlay {
+            if !isCurrent, let mark { border(mark, signals: !authorShown, arrivalStart: arrival.start) }
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 12))
+        .onAppear { appeared = true }
+        .onDisappear { appeared = false }
+        .onChange(of: arrival, initial: true) { _, arrival in tracker = arrival }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(accessibilityText)
+        .accessibilityAddTraits(isCurrent ? .isSelected : [])
+    }
+
+    var accessibilityText: String {
+        "\(project.name)" + (isPinned ? ", \(ProjectPins.pinnedHelp)" : "")
+            + (crew.first.map { ", 직원 \($0.displayNameOrProfile)" } ?? "")
+            + ", 주제 \(project.topicCount), \(project.status.rawValue)" + (gate.hasUnread ? ", 읽지 않은 답" : "")
+    }
+
+    /// 상태 글자판. 도착 장면에서는 앞 단어에서 한 칸씩 넘어간다.
+    private func tiles(_ gate: GatePresentation, arrival: GateArrivalTracker) -> some View {
+        let clock = GateClock.arrival(arrival.previous == nil ? nil : arrival.start, until: GateArrival.sceneEnd)
+        return TimelineView(clock) { tick in
+            let elapsed = clock.elapsed(at: tick.date)
+            HStack(spacing: 1) {
+                ForEach(0..<BoardText.statusCellCount, id: \.self) { index in
+                    let flipped = elapsed.map { GateArrival.isFlipped(cell: index, at: $0) } ?? true
+                    let shown = flipped ? gate : arrival.previous ?? gate
+                    FlapTiles(cells: [BoardText.statusCells(shown.word)[index]], ink: shown.ink,
+                              size: CGSize(width: 10, height: 16), fontSize: 9)
                 }
             }
         }
-        .padding(.horizontal, 12).padding(.vertical, 10)
-        .overlay(alignment: .bottom) { if project.status == .boarding { RunLine() } }
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-        .roomBox(highlighted: isCurrent)
-        .contentShape(RoundedRectangle(cornerRadius: 12))
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(project.name)" + (isPinned ? ", \(ProjectPins.pinnedHelp)" : "") + ", 주제 \(project.topicCount), \(project.status.rawValue)"
-            + (gate.hasUnread ? ", 읽지 않은 답" : ""))
-        .accessibilityAddTraits(isCurrent ? .isSelected : [])
+    }
+
+    /// 도착할 때 칸을 한 번 지나가는 빛.
+    private func sweep(from start: Date?) -> some View {
+        let clock = GateClock.arrival(start, until: GateArrival.sceneEnd)
+        return TimelineView(clock) { tick in
+            GeometryReader { proxy in
+                if let elapsed = clock.elapsed(at: tick.date), let position = GateArrival.sweep(at: elapsed) {
+                    let width = proxy.size.width * 0.45
+                    LinearGradient(colors: [.clear, GateMark.arrived.color(isDark: palette.isDark).opacity(0.42), .clear],
+                                   startPoint: .leading, endPoint: .trailing)
+                        .frame(width: width)
+                        .offset(x: -width + (proxy.size.width + width) * position)
+                }
+            }
+        }
+        .allowsHitTesting(false)
+    }
+
+    /// 상태 색 테두리. 답한 직원의 사진이 보이지 않으면(`signals`) 도착의 닫힘과 물결을 사진 고리 대신 여기에 보인다.
+    private func border(_ mark: GateMark, signals: Bool, arrivalStart: Date?) -> some View {
+        let color = mark.color(isDark: palette.isDark)
+        let clock = GateClock.arrival(signals ? arrivalStart : nil, until: GateArrival.sceneEnd, ripples: true)
+        return TimelineView(clock) { tick in
+            let elapsed = clock.elapsed(at: tick.date)
+            ZStack {
+                RoundedRectangle(cornerRadius: 12).inset(by: 0.75)
+                    .trim(from: 0, to: elapsed.map(GateArrival.closed) ?? 1)
+                    .stroke(mark == .arrived ? color : color.opacity(0.55), lineWidth: 1.5)
+                if let ripple = elapsed.flatMap(GateArrival.ripple) {
+                    RoundedRectangle(cornerRadius: 12).strokeBorder(color.opacity(0.5 * (1 - ripple)), lineWidth: 1.5 + 6 * ripple)
+                }
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+/// 박스의 첫 줄. 자리가 모자라면 `보는 중`이 기호로, 그다음 `주제 N`이 숫자로 줄고, 그래도 모자라면 주제 수를 뺀다. 게이트 번호는 줄지 않는다.
+struct GateHeadline: View {
+    /// 자리에 맞춰 고르는 모양. 앞의 것이 들어가지 않으면 다음 것을 쓴다.
+    enum Fit: Int, CaseIterable { case full, symbol, number, code }
+
+    let code: String
+    let topicCount: Int
+    let isPinned: Bool
+    let isCurrent: Bool
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            ForEach(Fit.allCases, id: \.self) { line($0).preference(key: GateHeadlineFit.self, value: $0) }
+        }
+        .frame(height: 13)
+    }
+
+    private func line(_ fit: Fit) -> some View {
+        HStack(spacing: 4) {
+            HStack(spacing: 0) {
+                Text(code).foregroundStyle(isCurrent ? palette.accent : palette.dim)
+                if fit != .code {
+                    Text(fit == .number ? " · \(topicCount)" : " · 주제 \(topicCount)").foregroundStyle(palette.dim)
+                }
+            }
+            .font(.mono(10, .semibold))
+            Spacer(minLength: 0)
+            if isPinned {
+                Image(systemName: "pin.fill").font(.system(size: 9)).foregroundStyle(palette.accent)
+                    .rotationEffect(.degrees(45)).help(ProjectPins.pinnedHelp)
+            }
+            if isCurrent {
+                if fit == .full {
+                    Text("보는 중").font(.system(size: 10)).foregroundStyle(palette.accent)
+                } else {
+                    Image(systemName: "eye.fill").font(.system(size: 9)).foregroundStyle(palette.accent).help("보는 중")
+                }
+            }
+        }
+        .lineLimit(1)
+    }
+}
+
+/// 첫 줄이 고른 모양. 실제 칸 폭에서 무엇이 줄었는지 시험이 읽는다.
+struct GateHeadlineFit: PreferenceKey {
+    static let defaultValue: GateHeadline.Fit? = nil
+    static func reduce(value: inout GateHeadline.Fit?, nextValue: () -> GateHeadline.Fit?) { value = value ?? nextValue() }
+}
+
+/// 앞사람일수록 크게 겹쳐 놓은 직원 사진. 넘치는 직원은 폭을 늘리지 않는 `+N`으로 센다.
+private struct GateCrewPhotos: View {
+    /// 앞에서부터의 지름과 앞 사진에 겹치는 폭.
+    private static let photos: [(size: CGFloat, overlap: CGFloat)] = [(42, 0), (32, 11), (25, 9)]
+
+    let crew: [Member]
+    let gate: GatePresentation
+    let unreadAuthors: Set<String>
+    let moves: Bool
+    let arrivalStart: Date?
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(Array(crew.prefix(GateCrew.shownCount).enumerated()), id: \.element.id) { index, member in
+                photo(member, size: Self.photos[index].size)
+                    .padding(.leading, -Self.photos[index].overlap)
+                    .zIndex(-Double(index))
+            }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if crew.count > GateCrew.shownCount { more.offset(x: 5, y: 3) }
+        }
+    }
+
+    private func photo(_ member: Member, size: CGFloat) -> some View {
+        let mark = GateCrew.mark(for: member, gate: gate, unreadAuthors: unreadAuthors)
+        let resting = GateMark(gate) == nil
+        let clock: GateClock = switch mark {
+        case nil: .still
+        case .arrived: .arrival(arrivalStart, until: GateArrival.sceneEnd, ripples: true)
+        default: moves ? .running : .still
+        }
+        return TimelineView(clock) { tick in
+            let elapsed = clock.elapsed(at: tick.date)
+            AvatarView(profile: member.profile, name: member.displayNameOrProfile, size: size)
+                .saturation(resting ? 0.5 : 1)
+                .colorMultiply(Color(white: resting && palette.isDark ? 0.82 : 1))
+                .background { Circle().fill(palette.room).background(palette.background, in: Circle()).padding(-2) }
+                .overlay {
+                    if let mark {
+                        GatePhotoRing(mark: mark, color: mark.color(isDark: palette.isDark), elapsed: elapsed).padding(-3.5)
+                    }
+                }
+                .scaleEffect(mark == .arrived ? elapsed.map(GateArrival.hop) ?? 1 : 1)
+        }
+    }
+
+    private var more: some View {
+        let mark = GateCrew.hiddenMark(crew.dropFirst(GateCrew.shownCount), gate: gate, unreadAuthors: unreadAuthors)
+        let neutral = Color(hex: palette.isDark ? 0x2B3A55 : 0xD9DEE6)
+        return Text("+\(crew.count - GateCrew.shownCount)")
+            .font(.mono(9.5, .bold))
+            .foregroundStyle(mark == nil ? palette.ink : palette.isDark ? TerminalPalette.amberInk : .white)
+            .padding(.horizontal, 3)
+            .frame(minWidth: 17, minHeight: 15, maxHeight: 15)
+            .background(mark?.color(isDark: palette.isDark) ?? neutral, in: Capsule())
+            .background { Capsule().fill(palette.room).background(palette.background, in: Capsule()).padding(-2) }
+            .fixedSize()
+    }
+}
+
+/// 사진 둘레의 고리. 작업 중이면 돌고, 내 답 필요와 오류는 숨 쉬듯 밝아졌다 어두워지고, 새 답은 한 바퀴 닫힌 뒤 물결을 낸다.
+/// `elapsed`가 없으면 멈춘 온전한 고리다.
+private struct GatePhotoRing: View {
+    private static let width: CGFloat = 2.5
+
+    let mark: GateMark
+    let color: Color
+    let elapsed: TimeInterval?
+
+    var body: some View {
+        if let elapsed {
+            switch mark {
+            case .working:
+                Circle()
+                    .strokeBorder(AngularGradient(
+                        stops: [.init(color: color.opacity(0), location: 0.15), .init(color: color, location: 1)], center: .center),
+                        lineWidth: Self.width)
+                    .rotationEffect(.degrees(elapsed.truncatingRemainder(dividingBy: 1.8) / 1.8 * 360 - 90))
+            case .waiting: ring.opacity(breath(elapsed, period: 1.5))
+            case .error: ring.opacity(breath(elapsed, period: 0.9))
+            case .arrived:
+                Circle().inset(by: Self.width / 2)
+                    .trim(from: 0, to: GateArrival.closed(at: elapsed))
+                    .stroke(color, lineWidth: Self.width)
+                    .rotationEffect(.degrees(-90))
+                    .overlay {
+                        if let ripple = GateArrival.ripple(at: elapsed) {
+                            Circle().strokeBorder(color, lineWidth: 2).scaleEffect(1 + 0.45 * ripple).opacity(0.7 * (1 - ripple))
+                        }
+                    }
+            }
+        } else {
+            ring
+        }
+    }
+
+    private var ring: some View { Circle().strokeBorder(color, lineWidth: Self.width) }
+
+    private func breath(_ elapsed: TimeInterval, period: TimeInterval) -> Double {
+        0.675 + 0.325 * cos(elapsed / period * 2 * .pi)
+    }
+}
+
+/// 박스의 움직임마다 다음 그림의 시각을 내는 시계. 멈춘 모습은 한 번만 그리고, 도착 장면은 물결이 쉬는 동안 그리지 않는다.
+enum GateClock: TimelineSchedule, Equatable {
+    case still
+    /// 일하거나 답을 기다리는 동안 쉬지 않고 움직이는 고리.
+    case running
+    /// `start`부터 `end`초까지의 장면. `ripples`면 그 뒤로 물결이 퍼지는 동안만 더 그린다.
+    case scene(start: Date, end: TimeInterval, ripples: Bool)
+
+    static func arrival(_ start: Date?, until end: TimeInterval, ripples: Bool = false) -> GateClock {
+        start.map { .scene(start: $0, end: end, ripples: ripples) } ?? .still
+    }
+
+    func entries(from startDate: Date, mode: Mode) -> some Sequence<Date> {
+        sequence(first: startDate) { next(after: $0) }
+    }
+
+    func next(after date: Date) -> Date? {
+        let step = 1.0 / 30
+        switch self {
+        case .still: return nil
+        case .running: return date.addingTimeInterval(step)
+        case let .scene(start, end, ripples):
+            let elapsed = date.timeIntervalSince(start)
+            if elapsed < end { return date.addingTimeInterval(step / 2) }
+            guard ripples else { return nil }
+            if elapsed < GateArrival.calmStart { return start.addingTimeInterval(GateArrival.calmStart) }
+            let phase = (elapsed - GateArrival.calmStart).truncatingRemainder(dividingBy: GateArrival.calmPeriod)
+            return date.addingTimeInterval(phase < GateArrival.rippleDuration ? step : max(step, GateArrival.calmPeriod - phase))
+        }
+    }
+
+    /// 움직임이 시작된 뒤의 초. 멈춘 모습이면 없다.
+    func elapsed(at date: Date) -> TimeInterval? {
+        switch self {
+        case .still: return nil
+        case .running: return date.timeIntervalSinceReferenceDate
+        case let .scene(start, _, _): return date.timeIntervalSince(start)
+        }
+    }
+}
+
+/// 고리·테두리·`+N`의 색. 밝은 화면에서는 종이 바탕에 묻히지 않게 더 진한 값을 쓴다(글자판 색은 두 화면이 같다).
+extension GateMark {
+    func color(isDark: Bool) -> Color {
+        switch self {
+        case .waiting: isDark ? TerminalPalette.boardAmber : Color(hex: 0x9A6400)
+        case .error: isDark ? TerminalPalette.error : Color(hex: 0xB3261E)
+        case .working: isDark ? TerminalPalette.boardGreen : Color(hex: 0x1A7A50)
+        case .arrived: isDark ? TerminalPalette.boardBlue : Color(hex: 0x2F6FB5)
+        }
     }
 }
 

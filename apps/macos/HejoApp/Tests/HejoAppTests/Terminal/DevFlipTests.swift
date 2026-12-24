@@ -535,7 +535,7 @@ private struct FlipHost: View {
         let shown = RowInteraction.show(
             ChatView(model: harness.model)
                 .environment(\.palette, TerminalPalette.make(isDark: true))
-                .environment(\.hejoReduceMotion, reduceMotion),
+                .environment(\.hejoReduceMotion, reduceMotion).memoryPhotos(),
             size: CGSize(width: 520, height: 760))
         harness.model.navigation.clearFocus = { [weak shown] in shown?.makeFirstResponder(nil) }
         h = harness

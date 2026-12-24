@@ -116,7 +116,7 @@ private enum Path: String, CaseIterable { case click, threeTap, menu, hotKey }
             connect: { await connector.connect() },
             login: { provider, username, password in try await connector.login(provider: provider, username: username, password: password) },
             currentAddress: { "http://127.0.0.1:9119" })
-        terminal = TerminalWindowController(dependencies: dependencies, sizeSettings: settings, startsModel: true)
+        terminal = TerminalWindowController(dependencies: dependencies.memoryPhotos(), sizeSettings: settings, startsModel: true)
         terminal.coverage = { _ in false }               // 다른 앱 창이 덮고 있으면 닫기 회차가 '앞으로 가져오기'로 바뀐다
         let reader = TimingTapReader()
         var clock: TimeInterval = 1000

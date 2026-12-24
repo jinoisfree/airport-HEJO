@@ -235,64 +235,6 @@ private struct FlapCell: View {
     }
 }
 
-// MARK: 직원 카드의 회전 빛
-
-/// 작업 중인 직원 카드의 테두리를 도는 초록 빛(시안 `.cm.run:before`, 2.6초에 한 바퀴).
-/// '동작 줄이기'에서는 돌지 않고 고정 초록 테두리가 된다.
-struct OrbitBorder: View {
-    @EffectiveReduceMotion private var reduceMotion
-    @Environment(\.palette) private var palette
-    var radius: CGFloat = 12
-
-    var body: some View {
-        if reduceMotion {
-            RoundedRectangle(cornerRadius: radius).strokeBorder(palette.ok, lineWidth: 1.5)
-        } else {
-            TimelineView(.animation) { timeline in
-                let seconds = timeline.date.timeIntervalSinceReferenceDate
-                let angle = (seconds.truncatingRemainder(dividingBy: 2.6) / 2.6) * 360
-                RoundedRectangle(cornerRadius: radius)
-                    .strokeBorder(
-                        AngularGradient(
-                            stops: [
-                                .init(color: .clear, location: 0),
-                                .init(color: .clear, location: 0.62),
-                                .init(color: palette.ok.opacity(0.4), location: 0.75),
-                                .init(color: palette.ok, location: 0.88),
-                                .init(color: .clear, location: 1),
-                            ],
-                            center: .center, angle: .degrees(angle)),
-                        lineWidth: 1.5)
-            }
-        }
-    }
-}
-
-/// 진행선(BOARDING 줄 아래를 흐르는 초록 선, 시안 `.runline`). '동작 줄이기'에서는 고정 선.
-struct RunLine: View {
-    @EffectiveReduceMotion private var reduceMotion
-
-    var body: some View {
-        GeometryReader { proxy in
-            if reduceMotion {
-                Rectangle().fill(TerminalPalette.boardGreen.opacity(0.6))
-            } else {
-                TimelineView(.animation) { timeline in
-                    let t = (timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 2.4)) / 2.4
-                    let width = proxy.size.width * 0.35
-                    Rectangle()
-                        .fill(LinearGradient(colors: [.clear, TerminalPalette.boardGreen, .clear], startPoint: .leading, endPoint: .trailing))
-                        .frame(width: width)
-                        .offset(x: -width + (proxy.size.width + width * 2) * t)
-                }
-            }
-        }
-        .frame(height: 2)
-        .clipped()
-        .allowsHitTesting(false)
-    }
-}
-
 // MARK: 창 끌기
 
 /// 위쪽 막대를 잡고 창을 끌 수 있게 하는 투명 뷰(테두리 없는 패널은 제목 막대가 없다).

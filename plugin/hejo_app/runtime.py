@@ -112,16 +112,21 @@ class Runtime:
 
     def head_catch_up(self) -> int:
         """위임 보고의 시작 복구(계약 6절 **위임과 자동 보고**의 중단과 복구). `engine.recover()`가 끝난 뒤, 전달을 시작할 수 있는
-        이벤트 루프 안에서 한 번만 한다. 저장된 상태만 보므로 이 사이에 다시 꺼져도 다음 시작에서 같은 판단을 한다."""
+        이벤트 루프 안에서 한 번만 한다. 저장된 상태만 보므로 이 사이에 다시 꺼져도 다음 시작에서 같은 판단을 한다.
+        복구가 닫은 위임은 뒤에 찾을 수 없으므로, 알릴 원래 주제(`Topic.waiting_on`)는 복구 전에 모아 둔다."""
         if self.head is None or self.head_caught_up:
             return 0
         self.head_caught_up = True
+        made = 0
         try:
-            return self.head.catch_up()
+            origins = dict.fromkeys(d.origin_topic_id for d in self.head.mem.delegations_open())
+            made = self.head.catch_up()
+            for topic_id in origins:
+                self.announcer.topic(topic_id)
         except Exception:  # noqa: BLE001 - 헤드 쪽 실패가 시작을 막지 않는다
             import logging
             logging.getLogger("hejo_app").warning("위임 보고 복구를 하지 못했습니다.", exc_info=True)
-            return 0
+        return made
 
     async def shutdown(self) -> None:
         # 들어오는 길(자동 차례, 직원 도구)을 먼저 막고 엔진과 저장소를 맨 뒤에 닫는다.
@@ -292,6 +297,7 @@ def _build_head(store: Store, runner: HermesRunner, clock: Clock, service: Servi
     head.worker.internal_conflicts = service.internal_conflicts
     service.head_desk = HeadDesk(service, head)
     service.views.head_links = head.relay.links  # 헤드 답의 위임 줄(계약 5절 `Message.delegations`)
+    service.views.head_waiting = head.mem.waiting_on  # 헤드가 맡기고 기다리는 직원(계약 5절 `Topic.waiting_on`)
     try:
         head.files.sweep()  # 헤드 저장소의 행 없는 파일(쓰다 만 것) 정리(시작 때)
     except Exception:  # noqa: BLE001 - 저장소 정리 실패가 시작을 막지 않는다

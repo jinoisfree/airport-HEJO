@@ -102,10 +102,3 @@ public enum DevStage: String, Sendable, CaseIterable {
 public enum DevStatus: String, Sendable {
     case boarding, paging, departed, delayed
 }
-
-extension Topic {
-    /// 주제 목록에 보일 상태. 보관되지 않은 주제의 개발 작업이 결정을 기다리면 `PAGING`, 그 밖에는 서버의 `status` 그대로다.
-    public var boardStatus: TopicStatus {
-        !archived && devLink?.attention != nil ? .paging : status
-    }
-}

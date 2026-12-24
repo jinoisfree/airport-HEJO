@@ -58,7 +58,7 @@ struct TopicDeleteMenuTests {
         let model = harness.model
         let topic = try #require(model.displayedTopics.first)
         let selected = model.selectedTopicID
-        try withMenu(DeparturesBoard(model: model), width: 500, height: 320, x: 160) { menu in
+        try withMenu(DeparturesBoard(model: model).memoryPhotos(), width: 500, height: 320, x: 160) { menu in
             // 줄 우클릭: 한 주제 삭제와 선택 모드 켜기(여러 주제 보관·삭제).
             #expect(menu?.items.map(\.title) == ["주제 삭제…", TopicBulkText.startMenuTitle])
         }
@@ -137,7 +137,7 @@ struct TopicDeleteMenuTests {
         for id in ["topic_a", ControlRoomScene.topicID] {
             if id == ControlRoomScene.topicID { _ = await model.enterHead() }
             try #require(await waitUntil { model.displayedTopics.first?.id == id && model.selectedTopic?.id == id })
-            try withMenu(DeparturesBoard(model: model), width: 500, height: 320, x: 160) {
+            try withMenu(DeparturesBoard(model: model).memoryPhotos(), width: 500, height: 320, x: 160) {
                 #expect($0?.items.first?.title == "주제 삭제…")
             }
             try checkHeader()

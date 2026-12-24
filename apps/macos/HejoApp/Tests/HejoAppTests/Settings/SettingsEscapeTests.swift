@@ -48,7 +48,7 @@ import Testing
             Fixture.installStandard(server)
             let connector = HejoConnector(baseURL: URL(string: "https://example.com")!, transport: server,
                                           credentialStore: InMemoryCredentialStore(.sessionCookie("sample")))
-            terminal = TerminalWindowController(dependencies: TerminalDependencies(connector: connector),
+            terminal = TerminalWindowController(dependencies: TerminalDependencies(connector: connector).memoryPhotos(),
                                                 sizeSettings: PetSettings(defaults: defaults), startsModel: false)
             terminal.coverage = { _ in false }
             terminal.bindSettings(context, open: {})

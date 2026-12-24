@@ -525,6 +525,50 @@ def test_delegation_claim_only_once_from_sent(ms, deleg):
     assert ms.delegation_claim(z.id, r2) is False and ms.delegation(z.id).state == "skipped"
 
 
+@pytest.mark.parametrize("target, report, closed, expected", [
+    (("queued", None), None, None, "working"),
+    (("running", None), None, None, "working"),
+    (("done", None), None, None, None),                                   # 보고를 만들지 못했다
+    (("failed", "hermes_error"), None, None, None),
+    (("done", None), ("queued", None), None, "reporting"),
+    (("done", None), ("running", None), None, "reporting"),
+    (("failed", "hermes_error"), ("queued", None), None, "failed"),
+    (("failed", "hermes_unavailable"), ("running", None), None, "failed"),
+    (("failed", None), ("running", None), None, "failed"),
+    (("failed", "interrupted"), ("running", None), None, "reporting"),    # 멈췄거나 꺼져서 닫힌 것은 오류가 아니다
+    (("done", None), ("failed", "hermes_error"), None, None),             # 위임은 reporting에 남지만 보고는 끝났다
+    (("done", None), ("done", None), None, None),
+    (("done", None), ("done", None), "reported", None),
+    (("done", None), ("running", None), "skipped", None),
+])
+def test_waiting_on_state_table(ms, deleg, store, target, report, closed, expected):
+    x = deleg.make()
+    store.run("UPDATE deliveries SET state = ?, error_code = ? WHERE id = ?", (*target, x.target_delivery_id))
+    if report is not None:
+        assert ms.delegation_claim(x.id, deleg.report_delivery(state=report[0], error_code=report[1])) is True
+    if closed == "reported":
+        assert ms.delegation_reported(x.id) is True
+    elif closed == "skipped":
+        assert ms.delegation_skip(x.id) is True
+    item = {"delegation_id": x.id, "profile": "atlas", "topic_id": deleg.target_t, "state": expected, "delivery_id": x.target_delivery_id}
+    if target == ("failed", "interrupted"):
+        item["stopped"] = True  # 그 밖에는 키가 없다
+    assert ms.waiting_on([deleg.origin_t]) == ({deleg.origin_t: [item]} if expected else {})
+
+
+def test_waiting_on_reads_many_topics_at_once_in_creation_order(ms, deleg, seed, store):
+    x, y = deleg.make(), deleg.make(digest="dg2")
+    second = seed.topic(deleg.pid, "다른 원래 주제")
+    z = deleg.make(digest="dg3")
+    store.run("UPDATE head_delegations SET origin_topic_id = ? WHERE id = ?", (second, z.id))
+    own = deleg.make(digest="dg4")  # 원래 주제에 맡긴 일은 그 주제의 상태가 이미 보여 준다
+    store.run("UPDATE head_delegations SET target_topic_id = origin_topic_id WHERE id = ?", (own.id,))
+    store.run("UPDATE deliveries SET state = 'running'")
+    got = ms.waiting_on([second, deleg.origin_t, deleg.target_t, "t_none"])
+    assert {topic: [w["delegation_id"] for w in items] for topic, items in got.items()} == {deleg.origin_t: [x.id, y.id], second: [z.id]}
+    assert set(ms.waiting_on([second])) == {second} and ms.waiting_on([]) == {}
+
+
 def test_delegation_swap_conditions(ms, deleg, store):
     x = deleg.make()
     old = deleg.report_delivery(state="failed", error_code="interrupted")

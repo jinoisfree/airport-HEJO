@@ -69,6 +69,16 @@ struct ModelTests {
         #expect(object["activities"] == .array([]) && object["activities_truncated"] == .bool(false))
     }
 
+    @Test("직원의 reply_count: 키가 없거나 null이면 0이고, 다시 내보낼 때는 늘 싣는다", arguments: [
+        ("", 0), (#","reply_count":null"#, 0), (#","reply_count":0"#, 0), (#","reply_count":12"#, 12),
+    ])
+    func memberReplyCount(_ field: String, _ expected: Int) throws {
+        let json = #"{"profile":"mira","display_name":"미라","role":null,"status":"STANDBY","joined_at":"2026-01-01T00:00:00Z""# + field + "}"
+        let member = try decode(Member.self, json)
+        #expect(member == Member(profile: "mira", displayName: "미라", status: .standby, joinedAt: "2026-01-01T00:00:00Z", replyCount: expected))
+        #expect(try encodedJSON(member)["reply_count"] == .number(Double(expected)))
+    }
+
     @Test("허락·질문 대기는 kind로 갈라 읽고 서로의 키를 섞지 않는다")
     func pendingKinds() throws {
         let approval = try decode(Pending.self, """
@@ -238,6 +248,26 @@ extension Data {
     fileprivate func eventData() throws -> Data {
         let value = try JSONDecoder().decode(JSONValue.self, from: self)
         return try JSONEncoder().encode(try #require(value["data"]))
+    }
+}
+
+/// 주제를 ACTIVE에 남기는 맡긴 일의 종류.
+enum OpenWork: CaseIterable {
+    case working, reporting, failed, development
+
+    func applied(to topic: Topic) -> Topic {
+        var topic = topic
+        func waiting(_ state: WaitingState) -> [WaitingOn] {
+            [WaitingOn(delegationID: "dlg_1", profile: "mira", topicID: "topic_2", state: state)]
+        }
+        switch self {
+        case .working: topic.waitingOn = waiting(.working)
+        case .reporting: topic.waitingOn = waiting(.reporting)
+        case .failed: topic.waitingOn = waiting(.failed)
+        case .development:
+            topic.devLink = DevLink(jobID: "job_1", topicID: "topic_dev", flight: "HJ012", title: "개발", lead: "devlead", status: .boarding)
+        }
+        return topic
     }
 }
 
@@ -480,6 +510,116 @@ struct EventReducerTests {
         let state = await topics.state
         #expect(state.items.map(\.id) == ["t2", "t1"])
         #expect(state.counts == TopicCounts(all: 2, active: 0, done: 2))
+    }
+
+    /// DEPARTED인 t1에 맡긴 일이 남아 있고 t2는 BOARDING, t3은 DEPARTED인 프로젝트. 목록에는 `filter`에 드는 것만 있다.
+    private func openWorkLoader(_ work: OpenWork, filter: TopicFilter) async -> PageLoader<Topic> {
+        let open = work.applied(to: topic("t1", 1, .departed)), running = topic("t2", 2, .boarding), done = topic("t3", 3, .departed)
+        let items = switch filter {
+        case .all: [open, running, done]
+        case .active: [open, running]
+        case .done: [done]
+        }
+        return await loader(items, counts: TopicCounts(all: 3, active: 2, done: 1))
+    }
+
+    private func updated(_ topic: Topic, previous: TopicStatus = .departed, _ reason: TopicUpdateReason) -> HejoEvent {
+        .topicUpdated(TopicUpdatedData(topic: topic, previousStatus: previous, reason: reason, takeoff: false))
+    }
+
+    @Test("주제: 맡긴 일이 있는 DEPARTED 주제는 보관하면 ACTIVE에서 빠지고 보관을 풀면 ACTIVE로 돌아온다",
+          arguments: OpenWork.allCases, TopicFilter.allCases)
+    func openWorkArchiveAndUnarchive(_ work: OpenWork, _ filter: TopicFilter) async {
+        let topics = await openWorkLoader(work, filter: filter)
+        await topics.apply(updated(work.applied(to: topic("t1", 1, .departed, archived: true)), .archived), projectID: "proj_1", filter: filter)
+        var state = await topics.state
+        let rest: [TopicFilter: [String]] = [.all: ["t2", "t3"], .active: ["t2"], .done: ["t3"]]
+        #expect(state.items.map(\.id) == rest[filter])
+        #expect(state.counts == TopicCounts(all: 2, active: 1, done: 1))
+
+        await topics.apply(updated(work.applied(to: topic("t1", 1, .departed)), .unarchived), projectID: "proj_1", filter: filter)
+        state = await topics.state
+        let back: [TopicFilter: [String]] = [.all: ["t1", "t2", "t3"], .active: ["t1", "t2"], .done: ["t3"]]
+        #expect(state.items.map(\.id) == back[filter])
+        #expect(state.counts == TopicCounts(all: 3, active: 2, done: 1))
+    }
+
+    @Test("주제: 보관된 주제의 상태·담당·이름 이벤트와 맡긴 일의 끝은 개수와 목록을 바꾸지 않고, 보관을 풀면 그때의 칸에 센다",
+          arguments: OpenWork.allCases, TopicFilter.allCases)
+    func archivedTopicEventsKeepCounts(_ work: OpenWork, _ filter: TopicFilter) async {
+        let topics = await openWorkLoader(work, filter: filter)
+        await topics.apply(updated(work.applied(to: topic("t1", 1, .departed, archived: true)), .archived), projectID: "proj_1", filter: filter)
+        let archived = await topics.state
+
+        // 보고가 돌고, 담당과 이름이 바뀌고, 보고가 끝나며 맡긴 일이 없어진다. 끝을 알리는 이벤트는 상태가 그대로일 수도 있다.
+        let events = [
+            updated(work.applied(to: topic("t1", 1, .boarding, archived: true)), .status),
+            updated(work.applied(to: topic("t1", 1, .boarding, archived: true)), previous: .boarding, .responder),
+            updated(work.applied(to: topic("t1", 1, .boarding, archived: true)), previous: .boarding, .renamed),
+            updated(topic("t1", 1, .departed, archived: true), previous: .boarding, .status),
+            updated(topic("t1", 1, .departed, archived: true), .status),
+        ]
+        for event in events {
+            await topics.apply(event, projectID: "proj_1", filter: filter)
+            let state = await topics.state
+            #expect(state.items == archived.items)
+            #expect(state.counts == TopicCounts(all: 2, active: 1, done: 1))
+        }
+
+        await topics.apply(updated(topic("t1", 1, .departed), .unarchived), projectID: "proj_1", filter: filter)
+        let state = await topics.state
+        let back: [TopicFilter: [String]] = [.all: ["t1", "t2", "t3"], .active: ["t2"], .done: ["t1", "t3"]]
+        #expect(state.items.map(\.id) == back[filter])
+        #expect(state.counts == TopicCounts(all: 3, active: 1, done: 2))
+    }
+
+    @Test("주제: 상태가 DEPARTED 그대로여도 맡긴 일이 끝나면 DONE으로, 생기면 ACTIVE로 옮긴다",
+          arguments: OpenWork.allCases, TopicFilter.allCases)
+    func openWorkEndsAndStarts(_ work: OpenWork, _ filter: TopicFilter) async {
+        let topics = await openWorkLoader(work, filter: filter)
+        // 같은 이벤트가 다시 와도 한 번만 옮긴다.
+        for _ in 0..<2 {
+            await topics.apply(updated(topic("t1", 1, .departed), .status), projectID: "proj_1", filter: filter)
+        }
+        var state = await topics.state
+        let ended: [TopicFilter: [String]] = [.all: ["t1", "t2", "t3"], .active: ["t2"], .done: ["t1", "t3"]]
+        #expect(state.items.map(\.id) == ended[filter])
+        #expect(state.counts == TopicCounts(all: 3, active: 1, done: 2))
+
+        for _ in 0..<2 {
+            await topics.apply(updated(work.applied(to: topic("t1", 1, .departed)), .status), projectID: "proj_1", filter: filter)
+        }
+        state = await topics.state
+        let started: [TopicFilter: [String]] = [.all: ["t1", "t2", "t3"], .active: ["t1", "t2"], .done: ["t3"]]
+        #expect(state.items.map(\.id) == started[filter])
+        #expect(state.counts == TopicCounts(all: 3, active: 2, done: 1))
+    }
+
+    @Test("주제: 보고가 끝나 BOARDING에서 DEPARTED가 되며 기다림이 없어지면 DONE으로 한 번 옮긴다", arguments: TopicFilter.allCases)
+    func reportCompletes(_ filter: TopicFilter) async {
+        let topics = await openWorkLoader(.reporting, filter: filter)
+        await topics.apply(updated(OpenWork.reporting.applied(to: topic("t1", 1, .boarding)), .status), projectID: "proj_1", filter: filter)
+        #expect(await topics.state.counts == TopicCounts(all: 3, active: 2, done: 1))
+        await topics.apply(updated(topic("t1", 1, .departed), previous: .boarding, .status), projectID: "proj_1", filter: filter)
+        #expect(await topics.state.counts == TopicCounts(all: 3, active: 1, done: 2))
+    }
+
+    @Test("주제: 보관과 함께 맡긴 일이 끝나도 세어져 있던 ACTIVE에서 뺀다", arguments: [TopicFilter.all, .active])
+    func archivedTogetherWithWaitingEnd(_ filter: TopicFilter) async {
+        let topics = await openWorkLoader(.working, filter: filter)
+        await topics.apply(updated(topic("t1", 1, .departed, archived: true), .archived), projectID: "proj_1", filter: filter)
+        #expect(await topics.state.counts == TopicCounts(all: 2, active: 1, done: 1))
+    }
+
+    @Test("주제: 보관된 주제까지 보는 목록에서는 그 자리에서 바뀌고 개수는 그대로다")
+    func archivedTopicStaysInArchivedList() async {
+        let topics = await loader(
+            [topic("t2", 2, .boarding), OpenWork.working.applied(to: topic("t1", 1, .departed, archived: true))],
+            counts: TopicCounts(all: 1, active: 1, done: 0))
+        await topics.apply(updated(topic("t1", 1, .departed, archived: true), .status), projectID: "proj_1", includeArchived: true)
+        let state = await topics.state
+        #expect(state.items == [topic("t2", 2, .boarding), topic("t1", 1, .departed, archived: true)])
+        #expect(state.counts == TopicCounts(all: 1, active: 1, done: 0))
     }
 
     @Test("프로젝트: agent.status가 그 직원의 상태를 바꾼다")

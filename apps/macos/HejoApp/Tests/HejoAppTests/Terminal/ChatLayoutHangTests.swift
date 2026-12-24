@@ -100,7 +100,7 @@ private final class LayoutWatchdog: @unchecked Sendable {
         let root = AnyView(
             ChatView(model: m).frame(width: 520, height: 760)
                 .environment(\.palette, TerminalPalette.make(isDark: true))
-                .environment(\.hejoReduceMotion, reduceMotion))
+                .environment(\.hejoReduceMotion, reduceMotion).memoryPhotos())
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 760), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.close() }

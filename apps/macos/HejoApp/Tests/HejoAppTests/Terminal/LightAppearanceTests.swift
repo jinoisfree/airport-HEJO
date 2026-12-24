@@ -19,7 +19,7 @@ struct LightAppearanceTests {
         let connector = HejoConnector(baseURL: try #require(URL(string: "http://127.0.0.1")),
                                       transport: server, credentialStore: InMemoryCredentialStore(.sessionCookie("test")))
         let window = TerminalWindowController(dependencies: TerminalDependencies(
-            connect: { await connector.connect() }, login: { _, _, _ in fatalError("로그인 금지") }),
+            connect: { await connector.connect() }, login: { _, _, _ in fatalError("로그인 금지") }).memoryPhotos(),
             sizeSettings: settings)
         window.coverage = { _ in false }
         let panel = window.panel
@@ -82,7 +82,7 @@ struct LightAppearanceTests {
                                       transport: server, credentialStore: InMemoryCredentialStore(.sessionCookie("test")))
         let window = TerminalWindowController(dependencies: TerminalDependencies(
             connect: { await connector.connect() },
-            login: { _, _, _ in fatalError("로그인 경로 사용 금지") }), sizeSettings: settings, startsModel: false)
+            login: { _, _, _ in fatalError("로그인 경로 사용 금지") }).memoryPhotos(), sizeSettings: settings, startsModel: false)
         window.coverage = { _ in false }
         let model = window.model
         defer { window.hide(); model.shutdown() }
@@ -120,7 +120,7 @@ struct LightAppearanceTests {
                 let fit = ViewProbe.reportedSize(of: LightHeader(model: model), proposedWidth: size.width - 24, height: 138, dark: dark)
                 #expect(fit.width <= size.width - 24)
                 #expect(fit.height == 138)
-                let body = ViewProbe.reportedSize(of: ChatView(model: model).environment(\.isLightTerminal, true),
+                let body = ViewProbe.reportedSize(of: ChatView(model: model).environment(\.isLightTerminal, true).memoryPhotos(),
                                                   proposedWidth: size.width - 24, height: size.height - 230, dark: dark)
                 #expect(body.width <= size.width - 24)
                 #expect(body.height <= size.height - 230)
@@ -135,7 +135,7 @@ struct LightAppearanceTests {
         try await Task.sleep(for: .milliseconds(150))
         root.layoutSubtreeIfNeeded()
         try capture("light-multiline-380.png")
-        let fit = ViewProbe.reportedSize(of: ChatView(model: model).environment(\.isLightTerminal, true),
+        let fit = ViewProbe.reportedSize(of: ChatView(model: model).environment(\.isLightTerminal, true).memoryPhotos(),
                                          proposedWidth: 356, height: 370)
         #expect(fit.width <= 356 && fit.height <= 370)
         let original = model.draft.text

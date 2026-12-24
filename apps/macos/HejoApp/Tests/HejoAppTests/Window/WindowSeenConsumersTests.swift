@@ -86,7 +86,7 @@ import Testing
         let dependencies = TerminalDependencies(
             connect: { fatalError("연결 금지") }, login: { _, _, _ in fatalError("로그인 금지") })
         let terminal = TerminalWindowController(
-            dependencies: dependencies, sizeSettings: PetSettings(defaults: defaults), startsModel: false)
+            dependencies: dependencies.memoryPhotos(), sizeSettings: PetSettings(defaults: defaults), startsModel: false)
         terminal.coverage = { _ in false }
         return terminal
     }

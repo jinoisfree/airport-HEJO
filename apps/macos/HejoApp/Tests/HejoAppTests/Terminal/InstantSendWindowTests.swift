@@ -38,12 +38,6 @@ enum SendScreen: String, CaseIterable, Sendable {
     }
 }
 
-/// 사진 열쇠를 키체인에서 찾지 않는다.
-private struct NoPhotoKeys: AgentPhotoKeys {
-    func read(account: String) async throws -> Data? { nil }
-    func insert(_ key: Data, account: String) async throws { Issue.record("사진 키 생성 시도") }
-}
-
 /// 창에 띄운 채팅 칸 하나. 창보다 긴 지난 대화가 맨 아래에 정착한 상태로 시작한다.
 @MainActor
 private final class SendStage {
@@ -138,7 +132,7 @@ private final class SendStage {
                 .environment(\.hejoReduceMotion, false)
                 .environment(\.bubbleEntranceProbe, probe)
                 .environment(\.agentAvatars, model.avatars)
-                .environment(\.agentPhotoStore, AgentPhotoStore(keys: NoPhotoKeys())))
+                .memoryPhotos())
     }
 
     /// 목록은 맨 아래에 정착한 뒤에야 새 말풍선을 움직인다. 직원 글을 하나씩 붙여 실제로 움직인 것을 보고 정착을 확인한다

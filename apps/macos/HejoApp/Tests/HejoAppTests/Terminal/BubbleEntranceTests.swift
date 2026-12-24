@@ -172,7 +172,7 @@ import Testing
             .environment(\.palette, TerminalPalette.make(isDark: true))
             .environment(\.isLightTerminal, light)
             .environment(\.hejoReduceMotion, reduceMotion)
-            .environment(\.bubbleEntranceProbe, probe))
+            .environment(\.bubbleEntranceProbe, probe).memoryPhotos())
         window.orderFront(nil)
         return window
     }

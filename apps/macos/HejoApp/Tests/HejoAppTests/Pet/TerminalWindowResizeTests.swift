@@ -22,7 +22,7 @@ import Testing
         settings.terminalSize = saved
         let dependencies = TerminalDependencies(
             connect: { fatalError("시험에서 연결하지 않는다") }, login: { _, _, _ in fatalError("시험에서 로그인하지 않는다") })
-        controller = TerminalWindowController(dependencies: dependencies, frame: frame, sizeSettings: settings, startsModel: false)
+        controller = TerminalWindowController(dependencies: dependencies.memoryPhotos(), frame: frame, sizeSettings: settings, startsModel: false)
         controller.coverage = { _ in false }
     }
 

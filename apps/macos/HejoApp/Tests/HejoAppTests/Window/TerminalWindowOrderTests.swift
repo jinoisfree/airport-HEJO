@@ -33,7 +33,7 @@ import Testing
         let dependencies = TerminalDependencies(
             connect: { fatalError("시험에서 연결하지 않는다") }, login: { _, _, _ in fatalError("시험에서 로그인하지 않는다") })
         controller = TerminalWindowController(
-            dependencies: dependencies,
+            dependencies: dependencies.memoryPhotos(),
             frame: CGRect(x: visible.minX + 10, y: visible.maxY - minimum.height - 50, width: minimum.width + 40, height: minimum.height + 30),
             sizeSettings: settings, startsModel: false)
         controller.coverage = { [weak self] _ in

@@ -64,13 +64,13 @@ public enum TopicFilter: String, Sendable, CaseIterable {
         }
     }
 
-    /// 짝인 개발까지 본 판정(서버의 필터·개수와 같은 규칙). 반영 전인 짝이 있으면 주제 자신이 DEPARTED여도 ACTIVE다.
+    /// 맡긴 일까지 본 판정(서버의 필터·개수와 같은 규칙). 기다리는 직원이나 반영 전인 개발 짝이 있으면 주제 자신이 DEPARTED여도 ACTIVE다.
+    /// 보관 여부는 보지 않는다. 보관된 주제를 목록과 개수에서 빼는 일은 부르는 쪽이 한다.
     public func includes(_ topic: Topic) -> Bool {
-        let live = topic.devLink != nil && topic.devLink?.status != .departed
         switch self {
         case .all: return true
-        case .active: return topic.status.isActive || live
-        case .done: return topic.status == .departed && !live
+        case .active: return topic.status.isActive || topic.hasOpenWork
+        case .done: return topic.status == .departed && !topic.hasOpenWork
         }
     }
 }

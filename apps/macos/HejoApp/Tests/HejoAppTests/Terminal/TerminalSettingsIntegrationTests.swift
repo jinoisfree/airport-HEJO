@@ -9,7 +9,7 @@ import Testing
         defer { cleanup() }
         let context = navigationFixture(defaults)
         let deps = TerminalDependencies(connect: { fatalError() }, login: { _, _, _ in fatalError() })
-        let terminal = TerminalWindowController(dependencies: deps, sizeSettings: PetSettings(defaults: defaults), startsModel: false)
+        let terminal = TerminalWindowController(dependencies: deps.memoryPhotos(), sizeSettings: PetSettings(defaults: defaults), startsModel: false)
         terminal.coverage = { _ in false }
         defer { terminal.hide() }
         terminal.bindSettings(context, open: {})

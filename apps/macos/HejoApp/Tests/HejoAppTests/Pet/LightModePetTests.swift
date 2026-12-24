@@ -8,7 +8,7 @@ import Testing
         _ = NSApplication.shared
         let dependencies = TerminalDependencies(
             connect: { fatalError("연결 금지") }, login: { _, _, _ in fatalError("로그인 금지") })
-        let window = TerminalWindowController(dependencies: dependencies, sizeSettings: settings, startsModel: false)
+        let window = TerminalWindowController(dependencies: dependencies.memoryPhotos(), sizeSettings: settings, startsModel: false)
         window.coverage = { _ in false }                 // 시험하는 Mac에 떠 있는 다른 앱 창이 토글 결과를 바꾸지 않게 한다
         return window
     }

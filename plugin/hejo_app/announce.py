@@ -19,16 +19,20 @@ class Announcer:
         self.store, self.bus, self.views = store, bus, views
 
     def _snapshot(self, topic_view: dict[str, Any]) -> dict[str, Any]:
-        return {
+        snap = {
             "status": topic_view["status"],
             "pending_count": topic_view["pending_count"],
             "default_recipient": topic_view["default_recipient"],
             "agents": topic_view["agents"],
             "archived": topic_view["archived"],
         }
+        # 비어 있으면 키를 두지 않는다. 이 키가 없던 때 저장한 값과 같아야 플러그인을 올린 뒤 모든 주제에 알림이 쏟아지지 않는다
+        if "waiting_on" in topic_view:
+            snap["waiting_on"] = topic_view["waiting_on"]
+        return snap
 
     def topic(self, topic_id: str, *, takeoff_allowed: bool = True) -> bool:
-        """주제의 상태·보관·`default_recipient`·`pending_count`·`agents`가 마지막으로 알린 값과 다르면 `topic.updated`를 낸다.
+        """주제의 상태·보관·`default_recipient`·`pending_count`·`agents`·`waiting_on`이 마지막으로 알린 값과 다르면 `topic.updated`를 낸다.
 
         `takeoff_allowed=False`(고객 채널 가져오기 경로, 자동 보관 해제 포함): `DEPARTED`로 바뀌어도 이륙이 아니다
         (`takeoff: false`, `topic_departures`에 남기지 않는다. 계약 8절 이륙 예외)."""
@@ -45,7 +49,8 @@ class Announcer:
             reason = "created"
         elif prev["archived"] != snap["archived"]:
             reason = "archived" if snap["archived"] else "unarchived"
-        elif prev["status"] != snap["status"] or prev["pending_count"] != snap["pending_count"]:
+        elif (prev["status"] != snap["status"] or prev["pending_count"] != snap["pending_count"]
+                or prev.get("waiting_on") != snap.get("waiting_on")):
             reason = "status"
         else:
             reason = "responder"

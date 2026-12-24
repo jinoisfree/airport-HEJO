@@ -43,7 +43,8 @@ EXCLUDED_HTTP = {"events-subscribe.json", "app-release-archive-ok.json"}
 # 스킬 전체 목록 5개와 검색어 풀이 6개를 더했다.
 # 컴퓨터 상태 2개, 헤드 음성대화 8개, 아티팩트 30개, 음성과 아티팩트 맥락을 함께 보낸 거절 1개를 더했다.
 # 직원 단위 허용 7개와 질문 대기 시간 1개를 더했다.
-EXPECTED_HTTP_EXAMPLES = 427  # 기존 탭 연결 대기와 표시 전용 예시 포함
+# 헤드가 맡기고 기다리는 주제 1개(topics-get-waiting)를 더했다.
+EXPECTED_HTTP_EXAMPLES = 428  # 기존 탭 연결 대기와 표시 전용 예시 포함
 VOICE_ARTIFACT_EXAMPLE = "messages-send-voice-artifact-invalid.json"
 # 스킬 장터 예시의 공개 원문 대역이 준 글과, 예시마다 기대하는 (공개 원문 받기, AI) 호출 수(계약 6절: 저장된 설명·공개가 아닌 식별자·
 # 형식 오류는 둘 다 0번, 준비물 읽기는 언제나 0번).
@@ -65,7 +66,8 @@ SECURE_EXAMPLE_CARDS = {"secure-input-picture.json": "picture", "secure-input-su
                         "secure-input-done.json": "wait", "secure-input-mode-mismatch.json": "wait",
                         "secure-input-picture-image.json": "wait-image", "secure-input-picture-not-found.json": None,
                         "secure-inputs-list-auth.json": "list-auth"}
-EXPECTED_EVENT_EXAMPLES = 16  # 10종 표의 대표 10개 + 변형 6개(검색 사진 완료, 개발 작업과 짝인 주제 갱신, 끼워 넣은 글 포함)
+# 10종 표의 대표 10개 + 변형 7개(검색 사진 완료, 개발 작업과 짝인 주제·맡기고 기다리는 주제 갱신, 끼워 넣은 글 포함)
+EXPECTED_EVENT_EXAMPLES = 17
 
 
 def http_examples() -> dict[str, dict[str, Any]]:
@@ -388,6 +390,8 @@ async def _prepare(env: Env, name: str) -> None:
         seed.baseline()
     elif name == "topics-get-dev.json":
         _prepare_dev_topic(env, json.loads((PLUGIN_EXAMPLES / name).read_text(encoding="utf-8"))["response"])
+    elif name == "topics-get-waiting.json":
+        _prepare_waiting_topic(env, json.loads((PLUGIN_EXAMPLES / name).read_text(encoding="utf-8"))["response"])
     elif name == "agents-list-hermes-unavailable.json":
         env.fake.unavailable = True
     elif name in ("app-release-ok.json", "app-release-archive-changed.json"):  # 게시된 빌드 202601010000
@@ -428,6 +432,50 @@ def _prepare_dev_topic(env: Env, topic: dict[str, Any]) -> None:
     seed.baseline()
     stored = {key: value for key, value in link.items() if key != "flight"}
     env.runtime.views.dev_links = lambda head_topic_id: stored if head_topic_id == topic["id"] else None
+
+
+def _prepare_waiting_topic(env: Env, topic: dict[str, Any]) -> None:
+    """헤드가 맡기고 기다리는 주제 예시의 앞 상태(`contract_world` 위에서): 관제실 주제(헤드의 끝난 답 하나, 도는 전달 하나)와 예시의
+    `waiting_on`대로 넣은 실제 위임. `reporting` 항목의 대상은 끝났고(`stopped`면 중단으로 닫혔고) 도는 전달이 그 보고다.
+    마지막으로 알린 값은 위임을 넣기 전의 것이다."""
+    store, mem, seed = env.runtime.store, env.runtime.head.mem, Seeder(env.runtime)
+    origin = topic["id"]
+    seed.project(topic["project_id"], "관제실", lead="default", members=[("default", "Hermes", None)])
+    store.run("UPDATE projects SET kind = 'head' WHERE id = ?", (topic["project_id"],))
+    seed.topic(origin, topic["project_id"], topic["flight_no"], topic["title"], last_message_at=topic["last_message_at"])
+    seed.session("tsess_example_wait", origin, "default")
+    seed.user_message("msg_example_wait1", origin, 1, "행사 안내문을 나눠서 맡겨 줘", ["default"])
+    seed.agent_message("msg_example_wait2", origin, 2, "default", "dlv_example_wait1", "두 사람에게 맡겼어요.")
+    seed.delivery("dlv_example_wait1", "msg_example_wait1", origin, topic["project_id"], "default", "tsess_example_wait", "done",
+                  "msg_example_wait2")
+    seed.agent_message("msg_example_wait3", origin, 3, "default", "dlv_example_wait2", "", state="streaming")
+    seed.delivery("dlv_example_wait2", "msg_example_wait1", origin, topic["project_id"], "default", "tsess_example_wait", "running",
+                  "msg_example_wait3")
+    if store.one("SELECT 1 FROM topics WHERE id = 'topic_example_33'") is None:
+        seed.topic("topic_example_33", "proj_example_1", 133, "행사 사진 고르기")
+    seed.baseline()
+    for n, item in enumerate(topic["waiting_on"]):
+        target, profile, delivery = item["topic_id"], item["profile"], f"dlv_example_wait_t{n}"
+        session = store.scalar("SELECT id FROM topic_sessions WHERE topic_id = ? AND profile = ?", (target, profile))
+        if session is None:
+            session = f"tsess_example_wait_t{n}"
+            seed.session(session, target, profile)
+        seq = int(store.scalar("SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE topic_id = ?", (target,)))
+        seed.user_message(f"msg_example_wait_t{n}", target, seq, "맡은 부분을 정리해 줘", [profile])
+        project_id = store.scalar("SELECT project_id FROM topics WHERE id = ?", (target,))
+        stopped = item.get("stopped", False)
+        seed.delivery(delivery, f"msg_example_wait_t{n}", target, project_id, profile, session,
+                      "running" if item["state"] == "working" else "failed" if stopped else "done",
+                      error_code="interrupted" if stopped else None)
+        delegation = mem.delegation_add(
+            head_profile="default", origin_topic_id=origin, origin_message_id="msg_example_wait1",
+            origin_delivery_id="dlv_example_wait1", origin_session_id="tsess_example_wait", target_profile=profile,
+            target_topic_id=target, target_message_id=f"msg_example_wait_t{n}", target_delivery_id=delivery,
+            created_topic=False, digest=f"wait{n}", round=1)
+        if item["state"] == "reporting":
+            store.run("UPDATE deliveries SET head_relay = ? WHERE id = 'dlv_example_wait2'", (item["delegation_id"],))
+            assert mem.delegation_claim(delegation.id, "dlv_example_wait2")
+        store.run("UPDATE head_delegations SET id = ? WHERE id = ?", (item["delegation_id"], delegation.id))  # 예시의 id로 값까지 대조한다
 
 
 def _fake_skill_fetch(identifier: str, name: str, base: str | None = None):
@@ -979,6 +1027,10 @@ async def replay(name: str, ex: dict[str, Any], tmp_home: Path) -> list[str]:
                 assert response.json() == ex["response"], name
         if name == "topics-get-dev.json" and response.json()["dev_link"] != ex["response"]["dev_link"]:
             problems.append("dev_link 값이 예시와 다르다")
+        if name == "topics-get-waiting.json":  # 고친 시각을 빼고 값까지 같다
+            want, got = ({k: v for k, v in body.items() if k != "updated_at"} for body in (ex["response"], response.json()))
+            if want != got:
+                problems.append(f"기다리는 주제의 값이 예시와 다르다: {got}")
         if name.startswith("attachments-get-"):  # 고정 자료: contract_world의 att_example_1(screenshot.png, 8바이트 PNG 머리)·att_example_2(파일)
             if response.json() != ex["response"]:
                 problems.append("보낸 사진 읽기 응답이 예시 값과 다르다")
@@ -1267,6 +1319,30 @@ async def test_dev_topic_updated_event_matches_example(tmp_path):
     assert event.event == ex["event"] == "topic.updated"
     assert shape_diff(ex["data"], event.data) == []
     assert event.data["topic"]["dev_link"] == ex["data"]["topic"]["dev_link"]
+    assert {k: v for k, v in event.data.items() if k != "topic"} == {k: v for k, v in ex["data"].items() if k != "topic"}
+
+
+@async_test
+async def test_waiting_topic_example_replays_with_its_waiting_on(tmp_path):
+    """`topics-get-waiting.json`: 실제 위임 두 건(하나는 도는 중, 하나는 보고 중)에서 계산한 응답이 예시와 값까지 같다."""
+    ex = http_examples()["topics-get-waiting.json"]
+    assert [item["state"] for item in ex["response"]["waiting_on"]] == ["working", "reporting"]
+    assert await replay("topics-get-waiting.json", ex, tmp_path) == []
+
+
+@async_test
+async def test_waiting_topic_updated_event_matches_example(tmp_path):
+    """`event-topic-updated-waiting.json`: 기다림만 바뀐 원래 주제의 `topic.updated`가 예시와 같은 모양이고 `waiting_on`은 값까지 같다."""
+    ex = _example_event("event-topic-updated-waiting.json")
+    async with make_env(tmp_path / "h") as env:
+        contract_world(Seeder(env.runtime))
+        _prepare_waiting_topic(env, ex["data"]["topic"])
+        async with env.stream() as stream:
+            assert env.runtime.announcer.topic(ex["data"]["topic"]["id"]) is True
+            (event,) = await stream.events(1)
+    assert event.event == ex["event"] == "topic.updated"
+    assert shape_diff(ex["data"], event.data) == []
+    assert event.data["topic"]["waiting_on"] == ex["data"]["topic"]["waiting_on"]
     assert {k: v for k, v in event.data.items() if k != "topic"} == {k: v for k, v in ex["data"].items() if k != "topic"}
 
 

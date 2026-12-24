@@ -199,6 +199,15 @@ class Head:
         except Exception:  # noqa: BLE001
             log.exception("먼저 말 걸기 정산을 하지 못했습니다.")
 
+    def waiting_origins(self, delivery_id: str) -> list[str]:
+        """이 전달을 대상이나 지금 보고로 가진 위임의 원래 주제들(그 주제의 `Topic.waiting_on`이 바뀌었을 수 있다)."""
+        try:
+            found = (self.mem.delegation_by_target(delivery_id), self.mem.delegation_by_report(delivery_id))
+            return list(dict.fromkeys(d.origin_topic_id for d in found if d is not None))
+        except Exception:  # noqa: BLE001
+            log.exception("위임의 원래 주제를 찾지 못했습니다.")
+            return []
+
     def wake_text(self, wake_id: str) -> str | None:
         """깨우기 전달의 턴 글. 만들 수 없으면 `None`(엔진은 그 전달을 실패로 닫는다)."""
         try:
@@ -522,6 +531,8 @@ class HeadDesk:
             raise
         if created:
             svc.announcer.topic(topic_id)
+        if topic_id != request.origin_topic_id:  # 자기 주제에 맡기면 기다림이 없다. 여기서 알리면 사용자 글보다 상태가 먼저 나간다
+            svc.announcer.topic(request.origin_topic_id)  # 원래 주제가 기다리기 시작했다(계약 11.4절 14번)
         photos = self.head.ops.photos if request.photo else None
         if photos is not None:  # 전달이 바로 끝나도 놓치지 않게 시작을 예약하기 전에 적는다
             photos.request(delivery_ids[0])

@@ -62,7 +62,7 @@ import Testing
                 .environment(\.palette, TerminalPalette.make(isDark: true))
                 .environment(\.isLightTerminal, false)
                 .environment(\.hejoReduceMotion, reduceMotion)
-                .environment(\.latestGlideProbe, probe),
+                .environment(\.latestGlideProbe, probe).memoryPhotos(),
             size: CGSize(width: 520, height: 700))
         return LatestScene(h: h, window: window, probe: probe)
     }
