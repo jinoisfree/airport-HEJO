@@ -1005,9 +1005,9 @@ class Engine:
             try:
                 await self._call(self.runner.respond_approval, ref, str(ev.get("request_id")), "once")
             except (HermesError, HermesUnavailable):
-                # 전하지 못한 허락은 허락이 아니다. 대기로 되돌려 두면 차례가 실패로 끝날 때 다른 대기와 함께 닫히고 카드도 사라진다
-                self.store.run("UPDATE pending SET state = 'pending', resolution = NULL, resolved_by = NULL, resolved_at = NULL WHERE id = ?",
-                               (pending_id,))
+                # 전하지 못한 허락은 허락이 아니다. 대기로 되돌려 두면 차례가 실패로 끝날 때 다른 대기와 함께 닫히고 카드도 사라진다.
+                # 그 사이 차례가 이미 끝났으면(사용자 중단) 여기서 닫는다
+                self.reopen_pending(pending_id)
                 raise
             self.bus.emit(
                 "approval.resolved",
@@ -1054,6 +1054,29 @@ class Engine:
             self.resolve_timeout(row)
             self.announcer.agent(d["project_id"], d["recipient_profile"], d["topic_id"])
             self.announcer.topic(d["topic_id"])
+
+    def reopen_pending(self, pending_id: str, payload: str | None = None) -> bool | None:
+        """Hermes에 전하지 못한 응답의 대기 항목을 되돌린다. 다시 답할 수 있게 열렸으면 `True`, 닫았으면 `False`,
+        되돌릴 것이 없었으면(이미 다른 응답으로 바뀜) `None`.
+
+        응답을 보내는 사이 그 전달이 끝났으면(사용자 중단) 다시 열지 않고 끝난 턴의 다른 대기처럼 `timeout`으로 닫는다:
+        `_finish`는 그때 `resolved`이던 이 항목을 지나쳤으므로 여기서 닫지 않으면 끝난 일의 카드가 남는다.
+        `payload`를 주면 그 내용 그대로일 때만 되돌린다(그 사이 결제 제한이 붙은 요청은 건드리지 않는다).
+        """
+        with self.store.txn():
+            restored = self.store.run(
+                "UPDATE pending SET state = 'pending', resolution = NULL, resolved_by = NULL, resolved_at = NULL "
+                "WHERE id = ? AND state = 'resolved'" + ("" if payload is None else " AND payload = ?"),
+                (pending_id,) if payload is None else (pending_id, payload),
+            )
+            if restored.rowcount != 1:
+                return None
+            row = self.store.one("SELECT * FROM pending WHERE id = ?", (pending_id,))
+            state = self.store.scalar("SELECT state FROM deliveries WHERE id = ?", (row["delivery_id"],))
+            if state not in (None, "done", "failed"):
+                return True
+            self.resolve_timeout(row)
+        return False
 
     def resolve_timeout(self, row: Any) -> None:
         now = self.store.now_ts()

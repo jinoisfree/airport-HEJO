@@ -96,6 +96,18 @@ private extension RunwayPixels {
         return abs(r - Int(hex >> 16 & 0xFF)) <= tolerance && abs(g - Int(hex >> 8 & 0xFF)) <= tolerance && abs(b - Int(hex & 0xFF)) <= tolerance
     }
 
+    /// 같은 것을 다시 그려도 화소 몇 개가 한 채널에서 1씩 달라질 때가 있다(반올림). 그만큼은 같은 그림으로 본다.
+    /// 상태 색은 수십씩 다르므로 이 여유로 가려지지 않는다.
+    static let redrawNoise = 2
+
+    static func near(_ a: (Int, Int, Int, Int), _ b: (Int, Int, Int, Int)) -> Bool {
+        abs(a.0 - b.0) <= redrawNoise && abs(a.1 - b.1) <= redrawNoise && abs(a.2 - b.2) <= redrawNoise && abs(a.3 - b.3) <= redrawNoise
+    }
+
+    func matches(_ other: RunwayPixels) -> Bool {
+        bytes.count == other.bytes.count && zip(bytes, other.bytes).allSatisfy { abs(Int($0) - Int($1)) <= Self.redrawNoise }
+    }
+
     /// 그 구역에서 이 색에 가까운 화소 수.
     func count(_ hex: UInt32, x: Range<CGFloat>, y: Range<CGFloat>, tolerance: Int = 40) -> Int {
         let step = GateCard.width / CGFloat(width)
@@ -152,7 +164,7 @@ private enum GateSpot {
         #expect(five.shows(0x2B3A55, atX: GateSpot.more.x, GateSpot.more.y))
         #expect(!three.shows(0x2B3A55, atX: GateSpot.more.x, GateSpot.more.y))
         for y in 0..<144 {
-            for x in Int(GateSpot.text * 2)..<424 where three.rgba(x, y) != five.rgba(x, y) {
+            for x in Int(GateSpot.text * 2)..<424 where !RunwayPixels.near(three.rgba(x, y), five.rgba(x, y)) {
                 Issue.record("(\(x), \(y))가 다르다")
                 return
             }
@@ -177,7 +189,7 @@ private enum GateSpot {
     @Test(arguments: [ProjectStatus.departed, .open]) func restingProjectHasNoColor(_ status: ProjectStatus) throws {
         let old = try GateCard.pixels(box(status, [.delayed, .boarding, .holding, .delayed]))
         let quiet = try GateCard.pixels(box(status, [.standby, .standby, .standby, .standby]))
-        #expect(old.bytes == quiet.bytes)
+        #expect(old.matches(quiet))
         #expect(old.shows(0x2B3A55, atX: GateSpot.more.x, GateSpot.more.y))
     }
 

@@ -6,6 +6,9 @@
 
 from __future__ import annotations
 
+import asyncio
+import threading
+
 import pytest
 
 from fake_hermes import Approval, Complete, Delta, FakeHermes, Question
@@ -376,3 +379,89 @@ async def test_automatic_answer_that_never_arrives_does_not_leave_a_dead_card(he
                   if row["id"] in (e["data"].get("pending_id"), e["data"].get("pending", {}).get("id"))]
         assert [e["type"] for e in events] == ["approval.requested", "approval.resolved"]
         assert (events[1]["data"]["choice"], events[1]["data"]["resolved_by"]) == ("deny", "timeout")
+
+
+# -- 응답을 보내는 사이 작업을 멈춤 -------------------------------------------------------------------------------------
+def hold_answers(env, monkeypatch, method="respond_approval"):
+    """Hermes로 가는 응답을 붙잡아 두었다가 실패로 끝낸다. `(붙잡혔는지, 놓아주기)`를 돌려준다."""
+    held, release = threading.Event(), threading.Event()
+
+    def stuck(*_args, **_kwargs):
+        held.set()
+        release.wait(10)
+        raise HermesUnavailable("연결 끊김")
+
+    monkeypatch.setattr(env.fake, method, stuck)
+    return held, release
+
+
+async def stop_while_held(env, tid, held, release):
+    """응답이 붙잡힌 동안 그 주제를 멈추고, 멈춘 뒤에 응답을 실패로 끝낸다."""
+    await wait_for(held.is_set)
+    await env.ok(await env.post(f"/topics/{tid}/interrupt", {}))
+    release.set()
+    await env.idle()
+
+
+def kinds_of(env, pending_id, *types):
+    return [e["type"] for e in stored_events(env, *types)
+            if pending_id in (e["data"].get("pending_id"), e["data"].get("pending", {}).get("id"))]
+
+
+@pytest.mark.parametrize("by", ["agent", "topic"])
+@async_test
+async def test_stop_during_an_automatic_answer_that_fails_leaves_no_card(hermes_home, monkeypatch, by):
+    """자동 허락을 보내는 사이 사용자가 멈추고 그 응답이 실패해도, 끝난 일의 카드가 대기로 되살아나지 않는다."""
+    async with make_env(hermes_home) as env:
+        _, tid = await new_topic(env, ("mira",))
+        await respond(env, await ask(env, tid, mcp("r1")), GRANT if by == "agent" else {"choice": "allow_always_topic"})
+        await env.idle()
+
+        held, release = hold_answers(env, monkeypatch)
+        row = await ask(env, tid, mcp("r2"))
+        await stop_while_held(env, tid, held, release)
+        delivery = env.runtime.store.one("SELECT * FROM deliveries WHERE id = ?", (row["delivery_id"],))
+        assert (delivery["state"], delivery["error_code"]) == ("failed", "interrupted")
+        closed = env.runtime.store.one("SELECT * FROM pending WHERE id = ?", (row["id"],))
+        assert (closed["state"], closed["resolved_by"]) == ("resolved", "timeout")
+        assert (await env.ok(await env.get("/pending")))["items"] == []
+        assert kinds_of(env, row["id"], "approval.requested", "approval.resolved") == ["approval.requested", "approval.resolved"]
+
+
+@pytest.mark.parametrize("body", [GRANT, {"choice": "allow_once"}, {"choice": "deny"}], ids=["agent", "once", "deny"])
+@async_test
+async def test_stop_during_my_answer_that_fails_does_not_reopen_the_card(hermes_home, monkeypatch, body):
+    """내 응답을 보내는 사이 멈추고 그 응답이 실패하면, 닫힌 카드를 다시 띄우지 않고 끝난 턴의 대기처럼 닫는다."""
+    async with make_env(hermes_home) as env:
+        _, tid = await new_topic(env, ("mira",))
+        row = await ask(env, tid, mcp("r1"))
+        held, release = hold_answers(env, monkeypatch)
+        answer = asyncio.ensure_future(env.post(f"/pending/{row['id']}/respond", body))
+        await stop_while_held(env, tid, held, release)
+        error = (await env.ok(await answer, 503))["error"]
+        assert error["code"] == "hermes_unavailable"
+        closed = env.runtime.store.one("SELECT * FROM pending WHERE id = ?", (row["id"],))
+        assert (closed["state"], closed["resolved_by"]) == ("resolved", "timeout")
+        assert (await env.ok(await env.get("/pending")))["items"] == []
+        # 처음 닫은 이벤트(내 응답) 뒤에 다시 여는 이벤트가 없고, 전하지 못한 응답은 `timeout`으로 바로잡힌다
+        assert kinds_of(env, row["id"], "approval.requested", "approval.resolved") == [
+            "approval.requested", "approval.resolved", "approval.resolved"]
+        last = [e for e in stored_events(env, "approval.resolved") if e["data"]["pending_id"] == row["id"]][-1]["data"]
+        assert (last["choice"], last["resolved_by"]) == ("deny", "timeout")
+        assert len(await grants(env)) == (1 if body == GRANT else 0)  # 허용은 남는다(계약 6절 **직원 단위 허용**)
+
+
+@async_test
+async def test_stop_during_my_question_answer_that_fails_does_not_reopen_it(hermes_home, monkeypatch):
+    async with make_env(hermes_home) as env:
+        _, tid = await new_topic(env, ("mira",))
+        row = await ask(env, tid, Question(request_id="q"))
+        held, release = hold_answers(env, monkeypatch, "answer_question")
+        answer = asyncio.ensure_future(env.post(f"/pending/{row['id']}/respond", {"answers": {"q1": "월별"}}))
+        await stop_while_held(env, tid, held, release)
+        await env.ok(await answer, 503)
+        closed = env.runtime.store.one("SELECT * FROM pending WHERE id = ?", (row["id"],))
+        assert (closed["state"], closed["resolved_by"]) == ("resolved", "timeout")
+        assert (await env.ok(await env.get("/pending")))["items"] == []
+        assert kinds_of(env, row["id"], "question.requested", "question.resolved") == [
+            "question.requested", "question.resolved", "question.resolved"]

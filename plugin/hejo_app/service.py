@@ -1437,15 +1437,13 @@ class Service:
                 # 이미 전달된 거절을 다시 열지 않는다.
                 raise
             # Hermes가 응답을 받지 못했다: 대기 항목을 되돌리고 다시 알려(requested 재방출) 사용자가 다시 답하게 한다.
-            restored = self.store.run(
-                "UPDATE pending SET state = 'pending', resolution = NULL, resolved_by = NULL, resolved_at = NULL "
-                "WHERE id = ? AND state = 'resolved' AND payload = ?",
-                (pending_id, row["payload"]),
-            )
-            if restored.rowcount != 1:
+            # 그 사이 전달이 끝났으면(사용자 중단) 다시 열지 않고 닫힌다. 닫는 이벤트는 엔진이 낸다.
+            reopened = self.engine.reopen_pending(pending_id, row["payload"])
+            if reopened is None:
                 raise
-            self.bus.emit("approval.requested" if row["kind"] == "approval" else "question.requested",
-                          {"pending": self.views.pending_by_id(pending_id)})
+            if reopened:
+                self.bus.emit("approval.requested" if row["kind"] == "approval" else "question.requested",
+                              {"pending": self.views.pending_by_id(pending_id)})
             self.announcer.agent(row["project_id"], row["profile"], row["topic_id"])
             self.announcer.topic(row["topic_id"])
             raise

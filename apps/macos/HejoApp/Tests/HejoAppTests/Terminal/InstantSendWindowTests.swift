@@ -517,7 +517,7 @@ private final class SendStage {
                          "전달 줄이 보이지 않는다: \(stage.place)")
             try await stage.settledAtBottom("전달 줄이 생긴 뒤")
             // 말풍선이 올라오는 움직임(0.3초)이 끝나야 통째로 잡힌다. 응답이 빠르면 전달 줄이 그보다 먼저 자리 잡는다.
-            #expect(await waitUntil { stage.wholeBubble != nil }, "\(stage.place)")
+            #expect(await waitUntil(timeout: .seconds(2)) { stage.wholeBubble != nil }, "\(stage.place)")
         }
     }
 
