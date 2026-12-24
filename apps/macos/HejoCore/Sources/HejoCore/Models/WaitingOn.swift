@@ -8,18 +8,27 @@ public struct WaitingOn: Sendable, Equatable, Codable {
     /// 그 직원이 일하는 대상 주제(이 값을 실은 원래 주제가 아니다).
     public let topicID: String
     public let state: WaitingState
+    /// 맡은 직원이 처리하는 전달. 같은 전달의 `Message`·`Pending`·`message.activity`와 값이 같다. 예전 서버는 보내지 않는다.
+    public let deliveryID: String?
+    /// 결과 없이 멈춘 일인가(사용자가 멈췄거나 서버가 다시 시작됨). `state`는 `.reporting`이다.
+    public let stopped: Bool
 
-    public init(delegationID: String, profile: String, topicID: String, state: WaitingState) {
+    public init(
+        delegationID: String, profile: String, topicID: String, state: WaitingState, deliveryID: String? = nil, stopped: Bool = false
+    ) {
         self.delegationID = delegationID
         self.profile = profile
         self.topicID = topicID
         self.state = state
+        self.deliveryID = deliveryID
+        self.stopped = stopped
     }
 
     enum CodingKeys: String, CodingKey {
-        case profile, state
+        case profile, state, stopped
         case delegationID = "delegation_id"
         case topicID = "topic_id"
+        case deliveryID = "delivery_id"
     }
 
     /// 모르는 `state`는 `.working`으로 읽는다.
@@ -29,6 +38,19 @@ public struct WaitingOn: Sendable, Equatable, Codable {
         profile = try c.decode(String.self, forKey: .profile)
         topicID = try c.decode(String.self, forKey: .topicID)
         state = WaitingState(rawValue: try c.decode(String.self, forKey: .state)) ?? .working
+        deliveryID = try c.decodeIfPresent(String.self, forKey: .deliveryID)
+        stopped = try c.decodeIfPresent(Bool.self, forKey: .stopped) ?? false
+    }
+
+    /// 전달 번호가 없거나 멈추지 않았으면 그 키를 생략한다(계약과 같은 모양).
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(delegationID, forKey: .delegationID)
+        try c.encode(profile, forKey: .profile)
+        try c.encode(topicID, forKey: .topicID)
+        try c.encode(state, forKey: .state)
+        try c.encodeIfPresent(deliveryID, forKey: .deliveryID)
+        if stopped { try c.encode(true, forKey: .stopped) }
     }
 }
 

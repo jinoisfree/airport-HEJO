@@ -86,18 +86,37 @@ struct WaitingOnTests {
         #expect(topic.id == "topic_1" && topic.waitingOn.isEmpty)
     }
 
+    @Test("전달 번호와 멈춤은 없어도 읽고, 없거나 거짓이면 다시 내보낼 때 키를 생략한다", arguments: [
+        ("", nil, false, []),
+        (#","delivery_id":"dlv_1""#, "dlv_1", false, ["delivery_id"]),
+        (#","stopped":true"#, nil, true, ["stopped"]),
+        (#","delivery_id":"dlv_1","stopped":true"#, "dlv_1", true, ["delivery_id", "stopped"]),
+        (#","delivery_id":null,"stopped":false"#, nil, false, []),
+    ] as [(String, String?, Bool, Set<String>)])
+    func deliveryAndStopped(_ extra: String, _ deliveryID: String?, _ stopped: Bool, _ keys: Set<String>) throws {
+        let topic = try decodeTopic(waitingOn: "[\(itemJSON("dlg_1", state: "reporting").dropLast())\(extra)}]")
+        let item = try #require(topic.waitingOn.first)
+        #expect(item == WaitingOn(
+            delegationID: "dlg_1", profile: "mira", topicID: "topic_2", state: .reporting, deliveryID: deliveryID, stopped: stopped))
+        guard case .object(let object) = try encodedJSON(item) else { Issue.record("객체가 아니다"); return }
+        #expect(Set(object.keys) == keys.union(["delegation_id", "profile", "topic_id", "state"]))
+        #expect(try decode(WaitingOn.self, .object(object)) == item)
+    }
+
     @Test("계약 예시 topics-get-waiting·event-topic-updated-waiting의 waiting_on을 읽는다")
     func contractExamples() throws {
         let fromGet = try decode(Topic.self, ExampleFiles.load("plugin", "topics-get-waiting.json").response)
         #expect(fromGet.waitingOn == [
-            WaitingOn(delegationID: "dlg_example_1", profile: "mira", topicID: "topic_example_1", state: .working),
-            WaitingOn(delegationID: "dlg_example_2", profile: "atlas", topicID: "topic_example_33", state: .reporting),
+            WaitingOn(delegationID: "dlg_example_1", profile: "mira", topicID: "topic_example_1", state: .working, deliveryID: "dlv_example_wait_t0"),
+            WaitingOn(
+                delegationID: "dlg_example_2", profile: "atlas", topicID: "topic_example_33", state: .reporting,
+                deliveryID: "dlv_example_wait_t1", stopped: true),
         ])
         let data = try #require(try ExampleFiles.load("plugin", "event-topic-updated-waiting.json").object["data"])
         let event = try decode(TopicUpdatedData.self, data)
         #expect(event.reason == .status && event.previousStatus == event.topic.status && !event.takeoff)
         #expect(event.topic.waitingOn == [
-            WaitingOn(delegationID: "dlg_example_1", profile: "mira", topicID: "topic_example_1", state: .working),
+            WaitingOn(delegationID: "dlg_example_1", profile: "mira", topicID: "topic_example_1", state: .working, deliveryID: "dlv_example_wait_t0"),
         ])
         for topic in [fromGet, event.topic] {
             #expect(topic.isDelegating && topic.boardStatus == .boarding)

@@ -641,6 +641,11 @@ final class TerminalModel {
             answerSeq: replyReads.latestAnswerSeq(topicID: topic.id), endedSeq: replyReads.latestEndedSeq(topicID: topic.id))
     }
 
+    /// 한 답의 위임 줄마다 맡은 직원의 지금 상태와 단계. 고른 주제가 `headTopicID`일 때만 상태를 낸다.
+    func ticketHolders(links: [DelegationLink], headTopicID: String?) -> [TicketHolder] {
+        links.map { TicketHolder(link: $0) }
+    }
+
     func replyDisplayed(_ message: Message) {
         guard message.topicID == selectedTopicID, overlay == nil,
               message.authorKind == .agent, message.state == .completed,

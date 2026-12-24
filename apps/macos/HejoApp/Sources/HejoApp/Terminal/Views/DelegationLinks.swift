@@ -34,6 +34,8 @@ struct DelegationLinksView: View {
     let model: TerminalModel
     /// 이 답이 속한 주제(결제 후 화면을 읽는 곳). 주지 않으면 지금 고른 주제로 읽는다.
     var topicID: String? = nil
+    /// 맡긴 일의 상태를 찾을 주제(헤드의 답이 있는 주제). 주지 않으면 상태를 모르는 접힌 줄이다.
+    var headTopicID: String? = nil
     @Environment(\.palette) private var palette
 
     static let accessibilityID = "chat.delegation.link"
