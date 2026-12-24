@@ -457,24 +457,23 @@ private struct ReplyVisibility: ViewModifier {
     @Local private var inViewport = false
 
     func body(content: Content) -> some View {
-        if message.authorKind == .agent, message.state == .completed, message.deliveryID != nil {
-            content
-                .onGeometryChange(for: Bool.self) { proxy in
-                    guard let viewport = proxy.bounds(of: .scrollView) else { return false }
-                    return viewport.intersects(CGRect(origin: .zero, size: proxy.size))
-                } action: { inViewport = $0 }
-                .onChange(of: inViewport && active && model.overlay == nil, initial: true) { _, visible in
-                    if visible { model.replyDisplayed(message) }
-                }
-        } else {
-            content
-        }
+        // 완료될 때 뷰 구조가 바뀌면 행이 새로 만들어져 나타내기와 밀어 올리기가 끊기므로, 대상인지는 값으로만 가른다.
+        let counts = message.authorKind == .agent && message.state == .completed && message.deliveryID != nil
+        content
+            .onGeometryChange(for: Bool.self) { proxy in
+                guard let viewport = proxy.bounds(of: .scrollView) else { return false }
+                return viewport.intersects(CGRect(origin: .zero, size: proxy.size))
+            } action: { inViewport = $0 }
+            .onChange(of: counts && inViewport && active && model.overlay == nil, initial: true) { _, visible in
+                if visible { model.replyDisplayed(message) }
+            }
+            .environment(\.isRowVisible, inViewport)
     }
 }
 
 /// 보이는 첫 행과 하단 표식을 같은 레이아웃에서 읽는다. 미리 만든 행은 포함하지 않는다.
 /// 하단 표식(`bottom`)은 정착 보정에만 쓴다. '맨 아래에 붙어 있는가'는 실제 스크롤 위치(`ChatScrollReading`)로 정한다.
-private struct ChatViewport: PreferenceKey, Equatable, Sendable {
+struct ChatViewport: PreferenceKey, Equatable, Sendable {
     var first: ChatReadingPosition.Row?
     var bottom = false
     static let defaultValue = ChatViewport()
@@ -500,6 +499,18 @@ struct DevRoomSlot: Equatable {
     var growthMark: String { "|dev|" + (DevRoomWindow.notice(for: link) ?? "") }
 }
 
+private struct RowVisibleKey: EnvironmentKey {
+    static let defaultValue = true
+}
+
+extension EnvironmentValues {
+    /// 채팅 행이 화면에 보이는가(채팅 밖에서는 늘 참). 목록은 화면 밖의 행도 만들어 두므로, 보일 때만 해야 하는 일(사진 읽기, 화면 연결)은 이 값을 따른다.
+    var isRowVisible: Bool {
+        get { self[RowVisibleKey.self] }
+        set { self[RowVisibleKey.self] = newValue }
+    }
+}
+
 /// 개발실 창 한 줄. 팀장 이름을 여기서 읽어, 개발실 갱신이 대화 목록을 다시 그리지 않게 한다.
 private struct DevRoomRow: View {
     let slot: DevRoomSlot
@@ -510,6 +521,103 @@ private struct DevRoomRow: View {
         DevRoomWindowView(
             link: slot.link, leadName: slot.session.leadName, workspace: slot.session.workspace,
             onOpen: { slot.flip.flip(reduceMotion: reduceMotion) { model.navigation.clearFocus() } })
+    }
+}
+
+/// 채팅 행 하나를 그리는 데 목록이 넘기는 값. 행이 읽는 모델 값은 행이 스스로 관찰한다.
+private struct MessageRowKey: Equatable, Identifiable {
+    let message: Message
+    let members: [Member]
+    let gate: String
+    let cardButtons: [String]
+    /// 행 중간의 읽던 자리로 갈 때만 그 행에 표식을 단다.
+    let target: ChatReadingPosition.Row?
+
+    var id: String { message.id }
+}
+
+/// 받은 값이 같으면 다시 그리지 않는 행.
+private struct StableRow<Content: View>: View, @MainActor Equatable {
+    let key: MessageRowKey
+    @ViewBuilder let content: () -> Content
+
+    static func == (old: Self, new: Self) -> Bool { old.key == new.key }
+
+    var body: some View { content() }
+}
+
+/// 화면에 보이는 만큼만 만드는 지난 글. 값이 같으면 다시 그리지 않는다.
+/// 전혀 보이지 않는 동안에는 글의 내용이 바뀌어도 미뤄 둔다: 다시 그리면 높이를 새로 어림해 아래의 보던 자리가 크게 밀린다.
+private struct OlderMessages<Row: View>: View, @MainActor Equatable {
+    let rows: [MessageRowKey]
+    let isVisible: Bool
+    @ViewBuilder let row: (MessageRowKey) -> Row
+
+    static func == (old: Self, new: Self) -> Bool {
+        new.isVisible ? old.rows == new.rows : old.rows.map(\.id) == new.rows.map(\.id)
+    }
+
+    var body: some View {
+        LazyVStack(alignment: .leading, spacing: BubbleEntrance.rowSpacing) { ForEach(rows, content: row) }
+    }
+}
+
+/// 게으른 목록 밖의 행. 화면에서 한 화면 넘게 떨어진 채 한동안 바뀌지 않으면 잰 높이의 빈자리로 바꿔, 글이 쌓여도 장면마다 드는 일이
+/// 늘지 않게 한다. 어림이 아니라 잰 높이라 보던 자리가 밀리지 않는다.
+private struct TailRow<Row: View>: View {
+    private struct Place: Equatable {
+        let isNear: Bool
+        let width: CGFloat
+    }
+
+    private struct Change: Equatable {
+        let key: MessageRowKey
+        let keepsDrawing: Bool
+        let width: CGFloat?
+    }
+
+    let key: MessageRowKey
+    /// 글이 나타나는 중이거나 행 밖의 일로 높이가 바뀔 수 있어 그려 두어야 하는가.
+    let keepsDrawing: () -> Bool
+    /// 폭이 바뀌어 다시 쟀다.
+    let onRemeasure: () -> Void
+    @ViewBuilder let row: Row
+    @Local private var place: Place?
+    /// 마지막으로 그렸을 때 잰 크기.
+    @Local private var size: CGSize?
+    /// 높이가 더 바뀌지 않는가. 답이 끝난 뒤 사진이 붙고 작업 줄이 접히는 데 2초 남짓 걸린다.
+    @Local private var isRested = false
+
+    var body: some View {
+        let keepsDrawing = keepsDrawing()
+        VStack(alignment: .leading, spacing: 0) {
+            if isRested, !keepsDrawing, place?.isNear == false, let size {
+                Color.clear.frame(height: size.height)
+            } else {
+                row
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .onGeometryChange(for: CGSize.self) { $0.size } action: { new in
+                        let widthChanged = size.map { $0.width != new.width } ?? false
+                        size = new
+                        if widthChanged { onRemeasure() }
+                    }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onGeometryChange(for: Place.self) { proxy in
+            let near = proxy.bounds(of: .scrollView).map { $0.insetBy(dx: 0, dy: -$0.height).intersects(CGRect(origin: .zero, size: proxy.size)) }
+            return Place(isNear: near ?? true, width: proxy.size.width)
+        } action: { place = $0 }
+        .task(id: Change(key: key, keepsDrawing: keepsDrawing, width: place?.width)) {
+            // 창 크기를 끄는 동안에는 빈자리를 두고, 폭이 멈춘 뒤 한 번만 다시 잰다.
+            if isRested, size?.width != place?.width {
+                try? await Task.sleep(for: .milliseconds(300))
+                guard !Task.isCancelled else { return }
+            }
+            isRested = false
+            try? await Task.sleep(for: .seconds(3))
+            if !Task.isCancelled { isRested = true }
+        }
     }
 }
 
@@ -533,11 +641,18 @@ struct MessageList: View {
         nonmutating set { if scrollReading.pinnedToBottom != newValue { scrollReading.pinnedToBottom = newValue } }
     }
     @Local private var latestRequested = false
-    /// 이어 맞춘 횟수. 값은 쓰지 않고, 바꿔서 목록을 다시 그리는 데만 쓴다(`settle`).
+    /// 이어 맞춘 횟수. 값은 쓰지 않고, 바꿔서 목록을 다시 그리는 데만 쓴다(`settle`, 답이 다 나타났을 때).
     @Local private var followPass = 0
     /// 새 말풍선의 등장 움직임. `scrollReading`처럼 관찰하지 않는 참조 상자라 목록을 다시 그리지 않는다.
     @Local private var entrance = BubbleEntranceTracker()
+    /// 새 답을 어디까지 나타냈는가. 역시 관찰하지 않는다(장면마다 목록을 다시 그리지 않는다).
+    @Local private var reveal = AnswerRevealTracker()
+    /// 게으른 목록 밖, 목록 끝에 따로 두는 글. 역시 관찰하지 않는다.
+    @Local private var tail = MessageTail()
+    /// 지난 글이 조금이라도 보이는가.
+    @Local private var showsOlder = true
     @EffectiveReduceMotion private var reduceMotion
+    @Environment(\.bubbleEntranceProbe) private var entranceProbe
 
     var body: some View {
         let _ = followPass
@@ -548,11 +663,13 @@ struct MessageList: View {
         // 밀어 올리는 것은 글뿐이라, 글 아래에 대기 카드·통화 종료 줄·개발실 창이 있으면 겹치므로 밀지 않는다.
         let hasRowsBelow = !pending.isEmpty || ended != nil || devRoom != nil
             || (light && DeviceActivityModel.shared.request?.topicID == topic.id)
+        let canPush = (pinnedToBottom || latestRequested) && !hasRowsBelow
         // 행을 만들기 전에 판정해야 새 말풍선의 첫 장면이 움직임의 시작 모양으로 그려진다.
-        let _ = entrance.observe(
+        let arrival = entrance.observe(
             BubbleEntrance.snapshot(of: state),
             settled: MessageScrollPolicy.isSettled(topicID: topic.id, settledTopicID: settledTopicID), reduceMotion: reduceMotion,
-            canPush: (pinnedToBottom || latestRequested) && !hasRowsBelow)
+            canPush: canPush)
+        let _ = trackReveal(state, arrived: arrival.bubbles, canPush: canPush)
         let focus = model.presentation.pendingFocusTopicID == topic.id
         let destination = destination(state, pending: pending, focus: focus)
         // 통화 종료 줄은 생기고 사라지거나 이유 줄이 붙으면 높이가 바뀐다.
@@ -560,24 +677,34 @@ struct MessageList: View {
         let growth = growthSignature(state) + pending.map(\.id).joined(separator: "|") + endedMark + (devRoom?.growthMark ?? "")
         // 고객 카드 버튼은 주제의 마지막 메시지가 카드일 때 그 카드 아래에만 보인다.
         let activeButtons = CustomerCardRules.activeButtons(in: state.items, hasMoreBelow: state.hasMoreBelow)
+        // 조용한 답은 행을 만들지 않는다(카드 버튼 판정은 위처럼 전체 목록 기준 그대로).
+        let rows = SilentReply.visibleMessages(state.items).map { message in
+            MessageRowKey(
+                message: message, members: members, gate: gateCode,
+                cardButtons: activeButtons?.messageID == message.id ? (activeButtons?.labels ?? []) : [], target: target(destination, id: message.id))
+        }
+        let tailStart = tail.start(
+            in: rows.map(\.id), hasMoreBelow: state.hasMoreBelow,
+            lastGrows: rows.last.map { $0.message.authorKind == .agent && $0.message.state == .streaming } ?? false)
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: BubbleEntrance.rowSpacing) {
+                // 게으른 목록은 그리지 않은 행의 높이를 어림한다. 줄마다 자라는 답을 그 안에 두면 어림이 실제의 몇 배로 부풀어, 끝까지 내려도
+                // 빈 화면만 남는다. 모두 배치하면 여는 데 몇 배가 걸린다. 그래서 자라는 글만 목록 밖에 둔다. 지난 글은 바뀔 때만 다시 그린다
+                // (다시 그릴 때마다 새로 어림해 보던 자리가 밀린다).
+                VStack(alignment: .leading, spacing: BubbleEntrance.rowSpacing) {
                     topFooter(state)
-                    // 조용한 답은 행을 만들지 않는다(카드 버튼 판정은 위처럼 전체 목록 기준 그대로).
-                    ForEach(SilentReply.visibleMessages(state.items)) { message in
-                        MessageRow(
-                            message: message, members: members, gate: gateCode, model: model,
-                            cardButtons: activeButtons?.messageID == message.id ? (activeButtons?.labels ?? []) : [],
-                            isInstagram: topic.isCustomer && topic.origin?.source == CustomerSource.instagram, entrance: entrance)
-                            .modifier(ReplyVisibility(model: model, message: message))
-                            .background { measure(id: message.id, seq: message.seq, destination: destination) }
-                            .id(message.id)
-                            .onAppear {
-                                if !latestRequested, MessageScrollPolicy.forwardsRowAppearance(topicID: topic.id, settledTopicID: settledTopicID) {
-                                    model.submit(.messageRowAppeared(message.id))
-                                }
-                            }
+                    if tailStart > 0 {
+                        OlderMessages(rows: Array(rows[..<tailStart]), isVisible: showsOlder) { row($0, destination: destination) }
+                            .equatable()
+                            .onGeometryChange(for: Bool.self) { proxy in
+                                guard let viewport = proxy.bounds(of: .scrollView) else { return true }
+                                return viewport.minY < proxy.size.height
+                            } action: { showsOlder = $0 }
+                    }
+                    ForEach(rows[tailStart...]) { key in
+                        TailRow(
+                            key: key, keepsDrawing: { keepsDrawing(key.message) }, onRemeasure: rememberGrowth,
+                            row: { row(key, destination: destination) })
                     }
                     ForEach(pending) { item in
                         PendingCard(item: item, members: members, model: model)
@@ -609,7 +736,9 @@ struct MessageList: View {
             // 기본 고정점(`.defaultScrollAnchor(.bottom)`)은 쓰지 않는다: 빈 목록에 첫 페이지가 들어올 때 게으른 목록이 내용 높이를 짧게 잡아
             // 마지막 행들(실패 답과 '다시 시도')이 끝내 만들어지지 않는 일이 실제 앱에서 있었다(S16, `MessageScrollPolicy` 원인 2).
             .onPreferenceChange(ChatViewport.self) { value in
+                let old = scrollReading.viewport
                 scrollReading.viewport = value
+                prefetch(from: old, to: value)
                 rememberIfSettled()
                 // 보이던 글이 사라진 소식은 높이가 바뀐 소식보다 늦게 올 수 있다.
                 if !showsRows { evaluateSoon() }
@@ -624,6 +753,21 @@ struct MessageList: View {
             }
             .onChange(of: state.failure) { _, failure in
                 if failure != nil { stopFollowing() }
+            }
+            // 나타내는 중인 답은 글을 받은 때가 아니라 화면에서 줄이 늘 때 따라간다. 그 아래에 새 글이 붙은 뒤에도 같다.
+            // 다 나타나면 목록을 한 번 다시 그려 뒤이어 나오는 사진까지 따라가고, 그 뒤 사용자가 펼친 줄은 따라가지 않는다.
+            // 상자와 목록이 서로 붙잡지 않게 사라질 때 뗀다.
+            .onAppear {
+                entranceProbe?.push = entrance.push
+                reveal.onFinished = { followPass += 1 }
+                entrance.onRowGrowth = { id in
+                    guard reveal.isRevealing(id), model.presentation.pendingFocusTopicID != topic.id, !model.messages.hasMoreBelow else { return }
+                    rememberGrowth()
+                }
+            }
+            .onDisappear {
+                entrance.onRowGrowth = nil
+                reveal.onFinished = nil
             }
             .overlay(alignment: .bottom) {
                 if settledTopicID == topic.id && !focus {
@@ -644,11 +788,8 @@ struct MessageList: View {
             // 새 행이 실제 높이를 얻은 뒤에도 맨 아래를 맞춰야 하므로 모두 최초 진입과 같은 보정(`latestRequested`)을 거친다.
             // 이미 맞추는 도중에 온 증가도 버리지 않고 기억해 그 맞추기가 마저 따라가게 한다.
             .onChange(of: growth, initial: true) { _, _ in
-                guard !focus, !state.hasMoreBelow,
-                      MessageScrollPolicy.remembersGrowth(
-                        topicID: topic.id, settledTopicID: settledTopicID, pinnedToBottom: pinnedToBottom, latestRequested: latestRequested)
-                else { return }
-                followGrowth()
+                guard !focus, !state.hasMoreBelow else { return }
+                rememberGrowth()
             }
             // 사용자 자신의 새 메시지는 위로 올려 읽는 중이어도 맨 아래로 간다.
             .onChange(of: state.items.last?.id) { _, _ in
@@ -673,8 +814,56 @@ struct MessageList: View {
         return ended
     }
 
+    /// 나타내는 중인 답과, 펼친 브라우저 화면(다시 보여 달라면 펼쳐진다)이 있는 답은 높이가 바뀔 수 있다.
+    private func keepsDrawing(_ message: Message) -> Bool {
+        reveal.isRevealing(message.id) || model.browserHistory.preview(for: message)?.collapsed == false
+    }
+
+    private func row(_ key: MessageRowKey, destination: MessageScrollPolicy.Destination?) -> some View {
+        StableRow(key: key) {
+            MessageRow(
+                message: key.message, members: key.members, gate: key.gate, model: model, cardButtons: key.cardButtons,
+                isInstagram: topic.isCustomer && topic.origin?.source == CustomerSource.instagram, entrance: entrance, reveal: reveal)
+                .modifier(ReplyVisibility(model: model, message: key.message))
+                .background { measure(id: key.id, seq: key.message.seq, destination: destination) }
+        }
+        .equatable()
+        .id(key.id)
+    }
+
+    private func target(_ destination: MessageScrollPolicy.Destination?, id: String) -> ChatReadingPosition.Row? {
+        if case .row(let row) = destination, row.id == id { row } else { nil }
+    }
+
+    /// 화면이 움직여 보이는 첫 글이나 맨 아래가 바뀌면 불러오기에 알린다(끝이 가까우면 다음 페이지를 미리 받는다).
+    private func prefetch(from old: ChatViewport, to new: ChatViewport) {
+        guard !latestRequested, MessageScrollPolicy.forwardsRowAppearance(topicID: topic.id, settledTopicID: settledTopicID) else { return }
+        for id in Self.appeared(from: old, to: new, last: model.messages.hasMoreBelow ? model.messages.items.last?.id : nil) {
+            model.submit(.messageRowAppeared(id))
+        }
+    }
+
+    /// 새로 보인 글의 id. `last`는 아래에 더 받을 글이 있을 때의 마지막 글이다. 아래 페이지를 받는 동안 위쪽 페이지가 빠지면
+    /// 맨 아래가 계속 보일 수 있으므로, 그대로 보이더라도 첫 글이 바뀌면 다시 알린다.
+    static func appeared(from old: ChatViewport, to new: ChatViewport, last: String?) -> [String] {
+        let moved = new.first?.id != old.first?.id
+        var ids: [String] = []
+        // 대기 카드(순번 없음)는 불러온 글이 아니다.
+        if moved, let first = new.first, first.seq != nil { ids.append(first.id) }
+        if new.bottom, moved || !old.bottom, let last { ids.append(last) }
+        return ids
+    }
+
     /// 보이는 영역에 글이나 맨 아래 표식이 있는가.
     private var showsRows: Bool { viewport.first != nil || viewport.bottom }
+
+    /// 맨 아래에 고정된 동안이면(또는 이미 맞추는 중이면) 이번 증가를 따라간다.
+    private func rememberGrowth() {
+        guard MessageScrollPolicy.remembersGrowth(
+            topicID: topic.id, settledTopicID: settledTopicID, pinnedToBottom: pinnedToBottom, latestRequested: latestRequested)
+        else { return }
+        followGrowth()
+    }
 
     /// 따라갈 증가가 남았음을 기억하고 최신으로 맞추기를 시작한다. 이미 맞추는 중이면 기억만 남아 그 맞추기가 이어서 처리한다.
     private func followGrowth() {
@@ -693,10 +882,33 @@ struct MessageList: View {
         model.gateLabel(of: topic.projectID)
     }
 
+    /// 새로 나타난 말풍선 중 0자부터 흐르게 할 답. 가져온 고객 글(전달 없이 완료로 온다)은 바로 보인다.
+    static func flowingReplies(_ bubbles: Set<String>, in items: [Message]) -> Set<String> {
+        guard !bubbles.isEmpty else { return [] }
+        return Set(items.filter {
+            bubbles.contains($0.id) && $0.authorKind == .agent && ($0.state == .streaming || $0.deliveryID != nil)
+        }.map(\.id))
+    }
+
+    /// 새 답을 나타내기 시작하고, 나타내는 중인 마지막 답을 따라 밀게 한다. 같은 상태로 여러 번 불러도 결과가 같다.
+    private func trackReveal(_ state: ListState<Message>, arrived bubbles: Set<String>, canPush: Bool) {
+        let now = ProcessInfo.processInfo.systemUptime
+        reveal.begin(Self.flowingReplies(bubbles, in: state.items), now: now)
+        let row = revealingLast(state)
+        if let row { reveal.received(row.id, length: row.text.utf8.count, now: now) }
+        entrance.follow(last: state.items.last?.id, revealing: row != nil, canPush: canPush)
+    }
+
+    /// 마지막 글이 나타내는 중인 직원 답이면 그 답.
+    private func revealingLast(_ state: ListState<Message>) -> Message? {
+        state.items.last.flatMap { $0.authorKind == .agent && reveal.isRevealing($0.id) ? $0 : nil }
+    }
+
     private func growthSignature(_ state: ListState<Message>) -> String {
         let last = state.items.last
+        // 나타내는 중인 답의 글자 수는 아직 화면 높이가 아니므로 넣지 않는다(`onRowGrowth`가 대신 알린다).
         return MessageScrollPolicy.growthSignature(
-            lastID: last?.id, textLength: last?.text.count ?? 0, state: last.map { "\($0.state)" } ?? "", activityCount: last?.activities.count ?? 0)
+            lastID: last?.id, textLength: revealingLast(state) == nil ? last?.text.count ?? 0 : 0, state: last.map { "\($0.state)" } ?? "", activityCount: last?.activities.count ?? 0)
     }
 
     private func measure(id: String?, seq: Int?, destination: MessageScrollPolicy.Destination?) -> some View {
@@ -762,6 +974,8 @@ struct MessageList: View {
         repeat {
             try? await Task.sleep(for: MessageScrollPolicy.settleCorrectionDelay)
             guard !Task.isCancelled, model.selectedTopicID == topic.id else { return }
+            // 아직 판정하지 않은 사용자 스크롤이 있으면 끌어내리기 전에 먼저 본다.
+            if scrollReading.evaluationPending { evaluatePinned() }
             // 사용자가 위로 올려 그만둔 직후에는 task 취소가 아직 닿지 않았을 수 있다. 요청이 꺼졌으면 여기서 끝낸다.
             guard !requested || latestRequested else { return }
             if case .row(let row) = destination {
@@ -827,7 +1041,7 @@ struct MessageList: View {
 
     /// 목록이 스크롤되거나 내용 높이가 바뀌었다: 거리를 기억하고, 다음 런루프에서 맨 아래 고정을 다시 정한다.
     private func scrollChanged(_ sample: ChatScrollReading.Sample) {
-        entrance.scrolled(top: sample.top)
+        entrance.scrolled(top: sample.top, following: scrollReading.followPending)
         let reading = scrollReading
         reading.top = sample.top
         reading.distance = sample.distance
@@ -949,6 +1163,10 @@ struct MessageRow: View {
     var isInstagram = false
     /// 목록이 가진 등장 움직임 상자. 목록 밖에서 그리면 `nil`이고 움직이지 않는다.
     var entrance: BubbleEntranceTracker?
+    /// 목록이 가진 나타내기 상자. `nil`이면 글을 바로 모두 보인다.
+    var reveal: AnswerRevealTracker?
+    /// 나타내기가 끝난 뒤 이 행을 한 번 다시 그리는 데만 쓴다(검색 사진).
+    @Local private var revealFinished = false
     @Environment(\.palette) private var palette
     @Environment(\.bubbleWidthProbe) private var probe
 
@@ -1032,7 +1250,8 @@ struct MessageRow: View {
                 // 답 글이 오기 전(진행 중·빈 글)에는 빈 말풍선을 그리지 않는다(진행 상태는 작업 줄이 보여 준다).
                 textBubble
                 // 검색 사진은 완료 당시 헤드가 남긴 첨부다. 이후 헤드가 바뀌어도 그 답에 그대로 표시한다.
-                if message.state == .completed, message.card == nil,
+                // 글이 다 나타난 뒤에 보인다.
+                if message.state == .completed, message.card == nil, revealFinished || reveal?.isRevealing(message.id) != true,
                    let attachments = message.attachments, attachments.count == 1,
                    let photo = attachments.first, photo.kind == .image, photo.mime == "image/jpeg" {
                     MessageAttachmentsView(
@@ -1078,6 +1297,19 @@ struct MessageRow: View {
         .padding(.top, message.cleared ? 24 : 0)
     }
 
+    private var revealContext: AnswerRevealContext? {
+        guard let reveal else { return nil }
+        let phase: AnswerRevealPhase = switch message.state {
+        case .streaming: .streaming
+        case .completed: .completed
+        case .failed, .cancelled: .stopped
+        }
+        return AnswerRevealContext(id: message.id, phase: phase, tracker: reveal) {
+            revealFinished = true
+            reveal.onFinished?()
+        }
+    }
+
     private var textBubble: some View {
         let stateLine = AgentRowRules.stateLine(for: message)   // 실패·중단 안내는 고정 문구라 그냥 Text로 그린다
         return VStack(alignment: .leading, spacing: 4) {
@@ -1085,7 +1317,7 @@ struct MessageRow: View {
             // 스트리밍 표시(▍)는 글에 붙이면 열린 서식·표를 깨므로 두지 않는다(진행 상태는 작업 줄 H4가 보여 준다).
             MessageBodyText(
                 source: CustomerCardRules.fallbackText(for: message), isStreaming: message.state == .streaming,
-                scheme: nil, members: model.crew, model: model, artifacts: message.artifacts ?? [])
+                scheme: nil, members: model.crew, model: model, artifacts: message.artifacts ?? [], reveal: revealContext)
             if let line = stateLine { Text(line).font(.system(size: 11)).foregroundStyle(stateColor) }
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
@@ -1455,6 +1687,10 @@ struct BubbleWidthLayout: Layout {
         let x = trailing ? bounds.maxX - size.width : bounds.minX
         child.place(at: CGPoint(x: x, y: bounds.minY), anchor: .topLeading, proposal: ProposedViewSize(size))
     }
+
+    // 안의 글까지 다시 재지 않게 한다. 둘러싼 배치는 앞·위 가장자리만 맞추므로 따로 정한 기준선이 없다.
+    func explicitAlignment(of guide: HorizontalAlignment, in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGFloat? { nil }
+    func explicitAlignment(of guide: VerticalAlignment, in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGFloat? { nil }
 }
 
 /// 말풍선 배치가 실제로 정한 크기를 적는 상자(시험용, 기본은 없음). 화면 동작에는 영향이 없다.

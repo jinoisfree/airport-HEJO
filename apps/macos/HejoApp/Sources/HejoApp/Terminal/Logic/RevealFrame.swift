@@ -34,4 +34,18 @@ struct RevealedBlock: Equatable, Sendable {
     var alpha: Double = 1
     /// 이 블록 끝 글자들의 투명도. 글자마다 서식 조각이 없는 `code`와 `plain`에서만 쓴다.
     var tail: [Double] = []
+
+    /// 옅은 글자가 없다.
+    var isSharp: Bool {
+        guard alpha == 1, tail.isEmpty else { return false }
+        func sharp(_ lines: [[MarkdownInline]]) -> Bool { lines.allSatisfy { $0.allSatisfy { $0.alpha == 1 } } }
+        switch block {
+        case .heading(_, let content), .paragraph(let content): return sharp([content])
+        case .list(let items): return sharp(items.map(\.content))
+        case .quote(let meta, let lines): return sharp(lines + [meta ?? []])
+        case .callout(_, let lines): return sharp(lines)
+        case .table(let table): return sharp(table.header) && table.rows.allSatisfy(sharp)
+        case .code, .plain, .rule: return true
+        }
+    }
 }

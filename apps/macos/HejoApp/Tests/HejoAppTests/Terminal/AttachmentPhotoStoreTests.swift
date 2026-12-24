@@ -35,6 +35,28 @@ private func samplePNG(_ width: Int = 4, _ height: Int = 3) -> Data {
 
 private struct FakeFailure: Error {}
 
+/// 채팅 행의 보임 여부를 시험이 정하는 사진 타일.
+@MainActor @Observable private final class TileProbe {
+    var visible = false
+    /// 바꾸면 타일을 새로 만든다.
+    var generation = 0
+    @ObservationIgnored var height: CGFloat = 0
+}
+
+private struct TileHost: View {
+    let probe: TileProbe
+    let photos: AttachmentPhotoStore
+    let attachment: HejoCore.Attachment
+
+    var body: some View {
+        MessageAttachmentsView(attachments: [attachment], topicID: "topic_a", photos: photos)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { probe.height = $0 }
+            .environment(\.isRowVisible, probe.visible)
+            .id(probe.generation)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+}
+
 /// 가짜 사진 읽기 원본. 부른 차례를 기록하고, 문이 있으면 열릴 때까지 답하지 않는다.
 private final class FakePhotoSource: AttachmentPhotoSource, @unchecked Sendable {
     enum Reply {
@@ -629,6 +651,47 @@ struct ChatSentPhotoViewTests {
         // 실패는 기억하므로 다시 그려도 다시 묻지 않는다.
         await m.attachmentPhotos.load(key(photoID))
         #expect(h.server.sent("GET", "/topics/topic_a/attachments/att_photo").count == 1)
+    }
+
+    @Test("화면 밖의 사진은 읽지 않고, 늦게 오거나 버려져도 타일 높이가 그대로다")
+    func offscreenPhotoKeepsItsHeight() async throws {
+        let gate = MockGate()
+        let store = AttachmentPhotoStore(capacity: 1)
+        let source = FakePhotoSource(.bytes(samplePNG(300, 600)), gate: gate)
+        store.connect(source)
+        let probe = TileProbe()
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: TileHost(
+            probe: probe, photos: store, attachment: HejoCore.Attachment(id: photoID, name: "a.png", mime: "image/png", size: 1, kind: .image)))
+        window.orderFront(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+
+        #expect(await waitUntil { probe.height > 0 })
+        let placeholder = probe.height
+        #expect(source.calls.isEmpty, "보이지 않으면 읽지 않는다")
+        probe.visible = true
+        #expect(await waitUntil { source.calls.count == 1 })
+        probe.visible = false
+        try await Task.sleep(for: .milliseconds(50))
+        gate.open()
+        #expect(await waitUntil { store.image(for: key(photoID)) != nil })
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(probe.height == placeholder, "화면 밖에서 온 사진")
+
+        probe.visible = true
+        #expect(await waitUntil { probe.height == MessagePhotoTile.tileMaxSize.height })
+        probe.visible = false
+        try await Task.sleep(for: .milliseconds(50))
+        await store.load(key("att_other"))
+        #expect(store.image(for: key(photoID)) == nil, "개수 상한으로 버려졌다")
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(probe.height == MessagePhotoTile.tileMaxSize.height, "화면 밖에서 버려진 사진")
+        probe.generation += 1
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(probe.height == MessagePhotoTile.tileMaxSize.height, "행을 새로 만들었다")
+        probe.visible = true
+        #expect(await waitUntil { store.image(for: key(photoID)) != nil }, "다시 보이면 다시 읽는다")
     }
 
     @Test("연결이 끊기면 모델의 사진 저장소도 비운다")

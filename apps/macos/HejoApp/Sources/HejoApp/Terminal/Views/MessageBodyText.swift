@@ -15,8 +15,28 @@ struct MessageBodyText: View {
     var artifacts: [MessageArtifact]?
     /// 새 답을 흐르듯 나타낼 때의 상태. `nil`이면 모두 바로 보인다.
     var reveal: AnswerRevealContext?
+    @Local private var cache = AnswerRevealCache()
 
     var body: some View {
+        if let reveal, cache.isActive(for: reveal) {
+            let parts = cache.parts(source: source, isStreaming: isStreaming, artifacts: artifacts)
+            AnswerRevealText(reveal: reveal, parts: parts) { visible in
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(Array(visible.enumerated()), id: \.offset) { _, part in
+                        switch part {
+                        case .markdown(let blocks): formatted(blocks)
+                        case .chip(let chip, let alpha): artifactChip(chip).opacity(alpha)
+                        }
+                    }
+                }
+            }
+        } else {
+            whole
+        }
+    }
+
+    /// 효과 없이 모두 그린다.
+    @ViewBuilder private var whole: some View {
         let pieces = artifacts.map { ArtifactFence.pieces(source, artifacts: $0, streaming: isStreaming) } ?? [.markdown(source)]
         if case .markdown(let text)? = pieces.first, pieces.count == 1 {
             formatted(text)
@@ -26,25 +46,39 @@ struct MessageBodyText: View {
                 ForEach(Array(pieces.enumerated()), id: \.offset) { _, piece in
                     switch piece {
                     case .markdown(let text): formatted(text, isPlain: isLong)
-                    case .chip(let chip): ArtifactChip(chip: chip) { id, version in model.openArtifact(id, version: version) }
+                    case .chip(let chip): artifactChip(chip)
                     }
                 }
             }
         }
     }
 
+    private func artifactChip(_ chip: ArtifactChipModel) -> some View {
+        ArtifactChip(chip: chip) { id, version in model.openArtifact(id, version: version) }
+    }
+
+    // 렌더러는 폭을 끝까지 채우므로, 짧은 말풍선이 늘어나지 않게 글이 원하는 폭까지만 쓰도록 감싼다.
     private func formatted(_ source: String, isPlain: Bool = false) -> some View {
-        // 렌더러는 폭을 끝까지 채우므로, 짧은 말풍선이 늘어나지 않게 글이 원하는 폭까지만 쓰도록 감싼다.
         ShrinkWrapLayout {
             FormattedMessageText(
-                source: source,
-                style: MessageTextStyle(scheme: scheme, isStreaming: isStreaming, isPlain: isPlain),
-                onMention: { name in
-                    if let action = MarkdownChipRouting.action(forMention: name, members: members) { model.submit(action) }
-                },
-                onFlight: { code in
-                    if let action = MarkdownChipRouting.action(forFlight: code, topics: model.topics.items) { model.submit(action) }
-                })
+                source: source, style: MessageTextStyle(scheme: scheme, isStreaming: isStreaming, isPlain: isPlain),
+                onMention: openMention, onFlight: openFlight)
         }
+    }
+
+    private func formatted(_ blocks: [RevealedBlock]) -> some View {
+        ShrinkWrapLayout {
+            FormattedMessageText(
+                blocks: blocks, style: MessageTextStyle(scheme: scheme, isStreaming: isStreaming),
+                onMention: openMention, onFlight: openFlight)
+        }
+    }
+
+    private func openMention(_ name: String) {
+        if let action = MarkdownChipRouting.action(forMention: name, members: members) { model.submit(action) }
+    }
+
+    private func openFlight(_ code: String) {
+        if let action = MarkdownChipRouting.action(forFlight: code, topics: model.topics.items) { model.submit(action) }
     }
 }

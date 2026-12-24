@@ -67,7 +67,11 @@ struct AnswerReveal: Equatable, Sendable {
 @MainActor final class AnswerRevealTracker {
     /// 0자에서 시작할 답. 판정은 다시 하지 않고 BubbleEntrance.arrival의 결과(Arrival.bubbles)를 목록이 넘긴다.
     /// 목록은 그중 직원 답이고 (진행 중이거나 deliveryID가 있는) 것만 넘긴다(가져온 고객 글은 deliveryID가 없다).
-    func begin(_ ids: Set<String>)
+    func begin(_ ids: Set<String>, now: TimeInterval)  // 처음 그리는 때가 1초 넘게 늦으면 모두 보인다
+    /// 나타내는 중인 답이 이 길이까지 왔다. 행이 화면 밖이라 1초 넘게 그리지 못한 글은 흐르지 않고 바로 보인다.
+    func received(_ id: String, length: Int, now: TimeInterval)
+    /// 답 하나가 다 나타나 선명해졌다. 목록이 이때 한 번 다시 그린다.
+    var onFinished: (@MainActor () -> Void)?
     /// 효과를 쓸 답인가(begin을 받았거나, 주제를 연 뒤 이어 받는 중이거나, 아직 덜 나타났거나 덜 선명하다).
     func isRevealing(_ id: String) -> Bool
     /// 한 장면. total은 지금 보일 수 있는 전체 글자 수. begin을 받지 않은 답을 처음 부르면 total부터 시작한다.
@@ -102,10 +106,10 @@ struct AnswerRevealContext { let id: String; let phase: AnswerRevealPhase; let t
 // S: Terminal/Views/BubbleEntranceEffect.swift, Terminal/Logic/BubbleEntrance.swift
 // BubbleEntranceTracker:
 //   @discardableResult func observe(...) -> BubbleEntrance.Arrival   // 인자는 그대로, 판정 결과를 돌려준다
-//   func follow(row: String?, canPush: Bool)   // 목록이 그릴 때마다 부른다. row = 나타내는 중인 답
+//   func follow(last: String?, revealing: Bool, canPush: Bool)   // 목록이 그릴 때마다 부른다. last = 마지막 글, revealing = 그 글이 나타내는 중인 답
 //     canPush는 목록이 observe에 넣는 값과 같은 식이다((맨 아래 고정 || 맞추는 중) && 글 아래에 다른 줄 없음).
-//     canPush가 거짓이 되거나 row가 바뀌면 모아 둔 높이를 버리고, 미는 중이던 남은 거리도 바로 0으로 한다.
-//   var onFollowedRowGrowth: (@MainActor () -> Void)?   // 그 행 높이가 늘었다(canPush와 무관. 목록이 따라가기 여부를 정한다)
+//     canPush가 거짓이 되거나 last가 바뀌면 모아 둔 높이를 버리고, 미는 중이던 남은 거리도 바로 0으로 한다.
+//   var onRowGrowth: (@MainActor (String) -> Void)?   // 이미 잰 행의 높이가 늘었다. 목록이 나타내는 중인 답만 골라 따라간다
 //   func scrolled(top: CGFloat, following: Bool = false)
 //     following은 목록의 scrollReading.followPending(코드가 따라 내려가는 중)이다. following && canPush일 때만
 //     그 행이 늘린 높이와 실제 이동 중 작은 값만큼 되돌려 그린다. following이 아닌 이동(사용자 스크롤)은 모아 둔 높이를 버린다.
@@ -156,3 +160,26 @@ struct AnswerRevealContext { let id: String; let phase: AnswerRevealPhase; let t
 
 ## 10. 가정
 SwiftUI `Text`의 글자색 투명도를 장면마다 바꿔도 AC-07을 지킬 수 있다고 가정한다. 통합 직후 5,000자 답으로 재고, 넘으면 투명도를 16단계에서 8단계로 줄이고, 그래도 넘으면 멈추고 보고한다.
+
+## 11. 통합에서 바뀐 것
+갈래를 합친 뒤 읽기 전용 검토와 실제 창 시험에서 나온 것이다. 요구와 수락 기준은 바꾸지 않았다.
+
+| 바꾼 것 | 이유 |
+| --- | --- |
+| 10절의 가정은 처음에 틀렸다. 화면 갱신 한 번에 장면을 한 번만 만들고(`AnswerRevealTracker.shortestStep`), 다 선명해진 블록만 글자 선택을 켜고, 말풍선 배치가 정렬을 다시 재지 않게 했다 | 처음에는 장면 간격이 멈춘 창보다 24~38ms 늘었다. 투명도는 16단계 그대로다 |
+| 진행 중인 글의 마지막 줄은 닫히지 않은 서식을 닫힐 것으로 보고, 무엇이 될지 모르는 끝의 기호는 숨긴다(`MarkdownParser`의 `streaming`) | 4절의 "기호가 나타났다 사라지지 않는다"가 지켜지지 않았다 |
+| 답이 다 나타나면 목록을 한 번 다시 그린다 | 끝난 답의 도구 줄을 펼치면 맨 아래로 끌려갔다 |
+| 마지막이 아닌 답도 나타내는 동안은 따라간다. 아래에 새 글이 붙으면 이어 밀기를 바로 끝낸다 | 새 글이 화면 아래로 밀려나거나 위 답과 겹쳤다 |
+| `ReplyVisibility`가 완료 전후로 같은 뷰 구조를 쓴다 | 완료되는 순간 행이 새로 만들어져 움직임이 끊겼다 |
+| 연 뒤에 붙은 글과 열 때 쓰는 중이던 답은 게으른 목록 밖에 둔다(`MessageTail`, `OlderMessages`). 행은 값이 바뀔 때만 다시 그린다(`StableRow`) | 게으른 목록은 그리지 않은 행의 높이를 어림한다. 줄마다 자라는 답을 그 안에 두면 어림이 부풀어, 위로 올려 읽다가 끝까지 내렸을 때 빈 화면이나 답 중간에 멈췄다. 이동을 되풀이하는 복구 여섯 가지는 재현 프로그램에서 모두 실패했다. 모두 배치하면 릴리스 빌드에서 여는 시간이 글 30개는 3~4배, 300개는 10배 이상 걸렸다. 지금 구조의 여는 시간은 0.8.13과 차이가 없다 |
+| 지난 글이 전혀 보이지 않는 동안에는 바뀐 내용을 미뤄 둔다 | 다시 그리면 높이를 새로 어림해 아래의 보던 자리가 1,235pt 밀렸다(`olderRowChangeKeepsThePlace`) |
+| 화면에서 한 화면 넘게 떨어진 채 3초 동안 바뀌지 않은 새 글은 잰 높이의 빈자리로 바꾼다(`TailRow`). 폭이 바뀌면 멈춘 뒤 한 번 다시 재고, 펼친 브라우저 화면이 있는 답은 그려 둔다 | 새 글이 200개 쌓이면 같은 답의 장면이 294개에서 92개로 줄었다. 바꾼 뒤에는 275개다(디버그 빌드) |
+| 미리 받기를 행의 나타남이 아니라 보이는 첫 글과 맨 아래의 변화로 알린다(`MessageList.appeared`) | 목록 밖의 행은 처음부터 만들어지므로 나타남이 스크롤을 뜻하지 않는다 |
+| 행이 보이는지를 환경 값(`isRowVisible`)으로 알리고, 사진·직원의 기기 사진·헤드 브라우저 화면은 보일 때만 읽는다. 사진 타일은 화면 밖에서 높이를 지킨다. 브라우저 화면의 마지막 그림은 주제를 떠날 때 버린다 | 화면 밖의 행도 살아 있어, 브라우저 연결이 계속 열려 있거나 늦게 온 사진이 읽던 자리를 밀 수 있었다 |
+| `MarkdownChatWiringTests` 한 줄이 `ChatView.swift` 대신 `MessageBodyText.swift`를 읽는다 | 본문 뷰를 새 파일로 옮겼다. 기대 내용은 같다 |
+| `MessageListScrollTests`의 `s16_realFlow…`가 맨 아래에 닿을 때까지 최대 5초 기다린다 | 기준값(0.98)은 그대로다. 이동이 한 박자 늦게 끝날 수 있다 |
+| 장면 간격 단언은 `HEJO_MEASURE_FRAMES=1`일 때만 한다 | 다른 빌드가 도는 기기에서는 간격이 기기 부하를 잰다. 장면당 계산 시간(4ms)은 늘 본다 |
+
+추가로 고친 파일: `MessageAttachmentsView.swift`, `DelegationLinks.swift`, `Components.swift`(직원 사진), `BrowserPreviewView.swift`.
+
+고치지 않은 것: 입력창 위에 줄이 생겨 보이는 영역이 줄면, 맨 아래에 있어도 목록이 그만큼 따라 내려가지 않는다. 0.8.13에도 있던 동작이다.

@@ -84,4 +84,16 @@ enum BubbleEntrance {
     static func pushDistance(jump: CGFloat, growth: CGFloat) -> CGFloat {
         max(0, min(jump, growth > 0 ? growth : unknownHeightPush, maximumPush))
     }
+
+    /// 나타내는 중인 답의 줄이 늘 때 이어 미는 시간. 되튐 없는 스프링이라 미는 중에 또 늘어도 빠르기까지 이어진다.
+    /// 0.5초면 뒤처지는 정도가 시안(시정수 0.16초의 지수 감쇠)과 같다.
+    static let followDuration: Double = 0.5
+
+    /// 이어 밀 거리. 위로 간 이동은 밀지 않고, `growth`(답이 늘린 높이 중 아직 밀지 않은 것)를 넘지 않는다.
+    static func followDistance(jump: CGFloat, growth: CGFloat) -> CGFloat { max(0, min(jump, growth)) }
+
+    /// 이어 밀기로 아래로 내려 그릴 거리. `current`는 `travelled`를 따라가며 움직이는 값이다.
+    static func followShift(travelled: CGFloat, current: CGFloat, limit: CGFloat) -> CGFloat {
+        max(0, min(travelled - current, limit))
+    }
 }

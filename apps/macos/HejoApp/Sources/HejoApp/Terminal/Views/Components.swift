@@ -112,6 +112,7 @@ struct AvatarView: View {
     @Environment(\.agentPhotoClient) private var client
     @Environment(\.agentPhotoStore) private var store
     @Environment(\.agentAvatars) private var avatars
+    @Environment(\.isRowVisible) private var isRowVisible
     let profile: String
     let name: String
     var size: CGFloat = 22
@@ -124,7 +125,9 @@ struct AvatarView: View {
                 let photos = store ?? .shared
                 let session = photos.session(for: scope)
                 AvatarPhoto(session: session, fallback: serverOrInitial)
-                    .task(id: scope.account) {
+                    // 읽지 못한 사진은 행이 다시 보일 때 다시 읽는다.
+                    .task(id: isRowVisible ? scope.account : nil) {
+                        guard isRowVisible else { return }
                         // 먼저 나타난 행이 사라져도 다른 행이 공유하는 조회는 끝까지 유지한다.
                         await Task { await session.loadAvatar(profile: profile, keys: photos.keys, client: client) }.value
                     }
@@ -368,4 +371,8 @@ struct ShrinkWrapLayout: Layout {
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         subviews.first?.place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(width: bounds.width, height: bounds.height))
     }
+
+    // 안의 글까지 다시 재지 않게 한다. 둘러싼 배치는 앞·위 가장자리만 맞추므로 따로 정한 기준선이 없다.
+    func explicitAlignment(of guide: HorizontalAlignment, in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGFloat? { nil }
+    func explicitAlignment(of guide: VerticalAlignment, in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGFloat? { nil }
 }
