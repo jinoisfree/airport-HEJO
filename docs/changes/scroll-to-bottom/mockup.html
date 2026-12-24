@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>맨 아래로 가기 버튼 시안</title>
+<style>
+/* 색·글자 크기·말풍선·입력창 모양은 앱의 TerminalPalette·BubbleMetrics·SharedComposer 값 그대로다. */
+:root{--page:#0C1522;--card:#1F2126;--ink:#E4E6EB;--sub:#8B8D94;--note:#A9B4C4;--line:rgba(255,255,255,.1);--user:#3A3D46;--userInk:#F1F2F4;
+--agent:#2B2D34;--agentLine:#3A3D45;--accent:#F2B01E;--box:#2B2D34;--boxLine:#474A52;--voice:#4A4C53;
+--lift:#4A4E59;--liftInk:#fff;--liftLine:#686D7A;--shadow:0 4px 14px rgba(0,0,0,.45);--new:#75BAFF;--newInk:#0A1A2B;--band:#2A3A4D;--bandInk:#A9D4FF}
+:root[data-theme=light]{--page:#F3EFE6;--card:#F7F8FA;--ink:#171717;--sub:#6F6F75;--note:#4C586C;--line:rgba(36,50,74,.16);--user:#171717;--userInk:#fff;
+--agent:#fff;--agentLine:rgba(23,23,23,.08);--accent:#8A5C00;--box:#fff;--boxLine:rgba(23,23,23,.16);--voice:#E9E9EC;
+--lift:#fff;--liftInk:#171717;--liftLine:rgba(23,23,23,.2);--shadow:0 3px 12px rgba(23,30,45,.24);--band:#DCEBFB;--bandInk:#174A7C}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--ink);font:13.5px/1.5 -apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo",sans-serif;padding:18px 22px 24px}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;margin-bottom:14px}
+h1{font-size:18px;margin:0 auto 0 0}
+button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;padding:0}
+button:focus-visible{outline:2px solid var(--new);outline-offset:2px}
+.ctl{font-size:13px;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:7px 13px}
+.ctl.main{background:var(--new);border-color:var(--new);color:var(--newInk);font-weight:600}
+main{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px 18px}
+@media(max-width:820px){main{grid-template-columns:1fr}body{padding:14px}}
+h2{font-size:15px;margin:0;display:inline}
+.desc{color:var(--note);font-size:13px;margin:0 0 7px}
+.desc h2{color:var(--ink);margin-right:8px}
+.chat{height:max(300px,calc(50vh - 98px));background:var(--card);border:1px solid var(--line);border-radius:16px;overflow:hidden;display:flex;flex-direction:column}
+.pick .chat{border-color:var(--accent)}
+.view{position:relative;flex:1;min-height:0}
+.list{height:100%;overflow-y:auto;overflow-anchor:none;padding:10px 20px 12px;display:flex;flex-direction:column;gap:8px;scrollbar-width:thin;scrollbar-color:var(--voice) transparent}
+.list>*{flex:none}
+.me{align-self:flex-end;max-width:max(300px,74%);background:var(--user);color:var(--userInk);padding:8px 12px;border-radius:14px 14px 4px 14px}
+.read{align-self:flex-end;font-size:11px;color:var(--sub);margin-top:-6px}
+.ans{align-self:flex-start;max-width:max(300px,74%)}
+.who{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--sub);margin-bottom:4px}
+.who b{color:var(--ink);font-weight:600}
+.face{width:20px;height:20px;border-radius:50%;background:#5B7FB8;color:#fff;font-size:10.5px;font-weight:600;display:grid;place-items:center;flex:none}
+.bubble{background:var(--agent);border:1px solid var(--agentLine);padding:8px 12px;border-radius:14px 14px 14px 4px;width:fit-content}
+.bubble p{margin:0 0 6px}.bubble p:last-child{margin:0}
+.bubble .li{padding-left:15px;position:relative;margin-bottom:3px}
+.bubble .li::before{content:"•";color:var(--accent);position:absolute;left:3px}
+.come{animation:come .28s ease-out}
+@keyframes come{from{opacity:0;transform:translateY(14px)}}
+.composer{margin:0 12px 12px;background:var(--box);border:1px solid var(--boxLine);border-radius:18px;padding:10px 12px 8px 16px;display:flex;align-items:center;justify-content:space-between;color:var(--sub);font-size:14px;flex:none}
+.send{width:32px;height:32px;border-radius:50%;background:var(--voice);display:grid;place-items:center}
+svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+
+/* 버튼 */
+.go{position:absolute;bottom:12px;display:flex;align-items:center;justify-content:center;white-space:nowrap;transition:opacity .18s,transform .18s,background .18s,filter .12s}
+.go:hover{filter:brightness(1.1)}
+:root[data-theme=light] .go:hover{filter:brightness(.96)}
+.hide{opacity:0;pointer-events:none;visibility:hidden}
+.now .go{left:50%;transform:translateX(-50%);bottom:8px;gap:5px;font-size:12px;font-weight:500;padding:6px 12px;border-radius:99px;background:var(--card);border:1px solid var(--agentLine);opacity:.92;transition:none}
+.now .go.hide{opacity:0}
+.now .go svg{width:12px;height:12px}
+.round .go{height:38px;min-width:38px;padding:0 10px;border-radius:19px;background:var(--lift);color:var(--liftInk);border:1px solid var(--liftLine);box-shadow:var(--shadow);font-size:13px;font-weight:600}
+.round .go .t{max-width:0;overflow:hidden;opacity:0;transition:max-width .26s ease-out,opacity .2s,margin .26s}
+.round .go.new{background:var(--new);border-color:var(--new);color:var(--newInk)}
+.round .go.new .t{max-width:130px;opacity:1;margin:0 6px 0 4px}
+.right .go{right:20px;transform-origin:100% 100%}
+.right .go.hide{transform:translateY(8px) scale(.9)}
+.mid .go{left:50%;transform:translateX(-50%)}
+.mid .go.hide{transform:translate(-50%,8px) scale(.9)}
+.bar .view{display:flex;flex-direction:column}
+.bar .list{flex:1;height:auto;min-height:0}
+.bar .go{position:static;height:32px;flex:none;gap:6px;margin:0 12px 8px;border-radius:10px;background:var(--lift);color:var(--liftInk);font-size:13px;font-weight:600;overflow:hidden;transition:height .18s,margin .18s,opacity .18s,background .18s}
+.bar .go.new{background:var(--band);color:var(--bandInk)}
+.bar .go.hide{height:0;margin-bottom:0}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<header>
+  <h1>맨 아래로 가기 버튼</h1>
+  <button class="ctl main" id="reply">새 답 오게 하기</button>
+  <button class="ctl" id="up">모두 위로 올리기</button>
+  <button class="ctl" id="theme">라이트로 보기</button>
+</header>
+<main id="panes"></main>
+<script>
+const KINDS=[
+ {id:'now',cls:'now',name:'지금',desc:'바탕과 같은 색이라 글에 묻히고, 누르면 뚝 넘어갑니다.'},
+ {id:'a',cls:'round right pick',name:'A · 오른쪽 동그라미 (추천)',desc:'읽던 직원 답은 거의 안 가리고, 내 글 끝만 잠깐 가립니다.'},
+ {id:'b',cls:'round mid',name:'B · 가운데 동그라미',desc:'눈에 가장 먼저 띄지만 읽던 답을 조금 가립니다.'},
+ {id:'c',cls:'bar',name:'C · 입력창 위 띠',desc:'글을 전혀 가리지 않는 대신 한 줄 자리를 씁니다.'}];
+const TALK=[
+ ['me','내일 오전 회의 준비 어디까지 됐어?'],
+ ['ans','<p>자료 세 가지 중 두 가지는 끝났고, 견적서만 숫자 확인이 남았습니다.</p><p class="li"><b>발표 자료</b>: 12장으로 정리했고 표지 날짜를 내일로 바꿨어요.</p><p class="li"><b>참석자 명단</b>: 다섯 명 모두 참석한다고 답했어요.</p><p class="li"><b>견적서</b>: 운송비가 지난달 금액으로 들어 있어 고쳐야 해요.</p>'],
+ ['me','운송비는 이번 달 금액으로 고쳐 줘'],
+ ['ans','<p>고쳤습니다. 합계도 다시 계산했고, 바뀐 칸은 노란색으로 표시해 두었어요. 지난달보다 전체 금액이 조금 올라서, 회의에서 물어볼 수 있는 이유를 한 줄로 적어 두었습니다.</p>'],
+ ['me','회의실은 잡혀 있지?'],
+ ['ans','<p>네, 오전 10시부터 한 시간 예약되어 있어요. 화면 연결과 마이크도 미리 확인했고, 회의 30분 전에 다시 알려 드릴게요. 참석자에게는 장소와 자료 링크를 함께 보내 두었습니다.</p>'],
+ ['me','좋아. 회의 끝나면 결정된 것만 정리해 줘'],
+ ['ans','<p>알겠습니다. 결정된 내용, 담당자, 마감일 세 가지로 나눠서 이 대화에 남겨 드릴게요.</p>']];
+const REPLIES=['참석자 한 분이 10분 늦는다고 알려 왔어요. 순서를 바꿔 견적 이야기를 뒤로 미뤄 두었습니다.','발표 자료 마지막 장에 다음 일정도 넣었어요. 확인해 주세요.','견적서 최종본을 자료 폴더에 올려 두었습니다.'];
+const DOWN='<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3.5 8.5 8 13l4.5-4.5"/></svg>';
+const UP='<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5"/></svg>';
+const still=matchMedia('(prefers-reduced-motion:reduce)');
+const row=(kind,html)=>kind==='me'
+  ?`<div class="me">${html}</div><div class="read">비서에게 전달됨 · 읽음</div>`
+  :`<div class="ans"><div class="who"><span class="face">비</span><b>비서</b> 오전 9:41</div><div class="bubble">${html}</div></div>`;
+const panes=KINDS.map(k=>{
+  const s=document.createElement('section');s.className=k.cls;s.dataset.id=k.id;
+  s.innerHTML=`<div class="desc"><h2>${k.name}</h2>${k.desc}</div><div class="chat"><div class="view">
+  <div class="list" tabindex="0" aria-label="${k.name} 대화">${TALK.map(t=>row(...t)).join('')}</div>
+  <button class="go hide"></button></div><div class="composer"><span>비서에게 보내기</span><span class="send">${UP}</span></div></div>`;
+  document.getElementById('panes').append(s);
+  const p={k,list:s.querySelector('.list'),go:s.querySelector('.go'),unread:0,pinned:true,run:0};
+  if(k.cls.includes('round'))p.go.innerHTML=`<span class="t"></span>${DOWN}`;
+  p.list.addEventListener('scroll',()=>sync(p));
+  for(const e of ['wheel','pointerdown','keydown'])p.list.addEventListener(e,()=>{p.run++},{passive:true});
+  p.go.addEventListener('click',()=>toBottom(p));
+  return p;
+});
+const end=p=>p.list.scrollHeight-p.list.clientHeight;
+function sync(p){ // 앱과 같은 기준: 맨 아래에서 8 넘게 떨어지면 보인다
+  p.pinned=end(p)-p.list.scrollTop<=8;
+  if(p.pinned)p.unread=0;
+  draw(p);
+}
+function draw(p){
+  const n=p.unread,go=p.go;
+  go.classList.toggle('hide',p.pinned);
+  if(p.k.id==='now'){go.innerHTML=`${DOWN}최신 메시지로 이동`;return}
+  go.setAttribute('aria-label',n?`새 답 ${n}개, 맨 아래로 가기`:'맨 아래로 가기');go.title='맨 아래로 가기';
+  if(p.k.id==='c'){if(!p.pinned){go.classList.toggle('new',n>0);go.innerHTML=(n?`새 답 ${n}개 보기`:'맨 아래로 가기')+DOWN}return}
+  if(!p.pinned){go.classList.toggle('new',n>0);if(n)go.querySelector('.t').textContent=`새 답 ${n}개`}
+}
+function toBottom(p){ // 멀면 가까운 곳까지 바로 간 뒤 마지막 한 화면만 부드럽게 내려간다
+  const run=++p.run,l=p.list;
+  if(p.k.id==='now'||still.matches){l.scrollTop=end(p);return}
+  const from=Math.max(l.scrollTop,end(p)-l.clientHeight),t0=performance.now();
+  (function step(t){
+    if(run!==p.run)return;
+    const x=Math.min(1,Math.max(0,(t-t0)/320)),e=1-(1-x)**3;
+    l.scrollTop=from+(end(p)-from)*e;
+    if(x<1)requestAnimationFrame(step);
+  })(t0);
+}
+let count=0;
+document.getElementById('reply').onclick=()=>{
+  const text=REPLIES[count++%REPLIES.length];
+  for(const p of panes){
+    const follow=p.pinned;
+    p.list.insertAdjacentHTML('beforeend',row('ans',`<p>${text}</p>`));p.list.lastElementChild.classList.add('come');
+    if(follow)toBottom(p);else{p.unread++;draw(p)}
+  }
+};
+const lift=()=>{for(const p of panes){p.run++;p.list.scrollTop=Math.max(0,end(p)-250);sync(p)}};
+document.getElementById('up').onclick=lift;
+document.getElementById('theme').onclick=e=>{
+  const light=document.documentElement.dataset.theme!=='light';
+  document.documentElement.dataset.theme=light?'light':'dark';e.target.textContent=light?'다크로 보기':'라이트로 보기';
+};
+lift();
+</script>
+</body>
+</html>

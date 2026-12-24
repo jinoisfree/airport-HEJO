@@ -627,7 +627,7 @@ struct MessageList: View {
             }
             .overlay(alignment: .bottom) {
                 if settledTopicID == topic.id && !focus {
-                    LatestMessageButton(
+                    LatestMessageSlot(
                         reading: scrollReading, hasMoreBelow: state.hasMoreBelow,
                         disabled: latestRequested || state.phase != .idle) { latestRequested = true }
                 }
@@ -889,7 +889,7 @@ struct MessageList: View {
 
 /// 맨 아래에서 벗어났거나 아래에 더 받을 글이 있을 때 보이는 '최신 메시지로 이동' 단추.
 /// 맨 아래 고정을 관찰하는 유일한 뷰다(메시지 목록은 고정이 바뀌어도 다시 그리지 않는다).
-private struct LatestMessageButton: View {
+private struct LatestMessageSlot: View {
     @ObservedObject var reading: ChatScrollReading
     let hasMoreBelow: Bool
     let disabled: Bool
@@ -913,7 +913,7 @@ private struct LatestMessageButton: View {
 }
 
 /// 메시지 목록의 마지막 보이는 영역 읽기와 맨 아래 고정. 목록은 관찰하지 않는 참조 상자라 값을 바꿔도 목록을 다시 그리지 않는다.
-/// 고정(`pinnedToBottom`)만 발행하며, 그것을 관찰하는 뷰는 `LatestMessageButton`뿐이다.
+/// 고정(`pinnedToBottom`)만 발행하며, 그것을 관찰하는 뷰는 `LatestMessageSlot`뿐이다.
 @MainActor private final class ChatScrollReading: ObservableObject {
     struct Sample: Equatable {
         /// 보이는 영역 위쪽(목록 내용 좌표).
