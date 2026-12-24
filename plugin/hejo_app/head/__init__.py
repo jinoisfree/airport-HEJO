@@ -257,7 +257,8 @@ class HeadDesk:
 
         # 요청 저장소는 HeadDesk 다음에 초기화되므로 촬영·조작 시점에 조회한다.
         head.browser_preview = BrowserPreview(
-            blocked=blocks_preview, allowed=lambda target: service.secure_inputs.preview_allowed(target)
+            blocked=blocks_preview, allowed=lambda target: service.secure_inputs.preview_allowed(target),
+            touched=lambda target, active: service.secure_inputs.manual_touched(target, active)
         )
         self._assignment_lock = asyncio.Lock()
         self.loop: asyncio.AbstractEventLoop | None = None  # 대시보드 이벤트 루프(첫 요청 때 걸린다). 도구 스레드의 연결 전송에 쓴다

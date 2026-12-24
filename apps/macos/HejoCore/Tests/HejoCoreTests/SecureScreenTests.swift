@@ -404,6 +404,14 @@ struct SecureScreenTests {
         }
     }
 
+    @Test("도움 화면은 2000자와 줄바꿈을 한 요청으로 보낸다")
+    func longText() async throws {
+        success(#"{"applied":true}"#)
+        let text = String(repeating: "가", count: 1998) + "\n끝"
+        try await api.submitSecureScreen(id: "s", frameID: "f", text: text, control: .init(id: "s"))
+        #expect(server.requests.map(\.bodyJSON) == [.object(["frame_id": .string("f"), "text": .string(text)])])
+    }
+
     @Test("잘못된 값과 일반 값 제출은 한 번도 전송하지 않는다")
     func noInvalidSubmission() async {
         for key in ["", "enter", "Enter\n", "a", "Control+A", "F5"] {
@@ -426,7 +434,7 @@ struct SecureScreenTests {
             await #expect(throws: HejoError.self) { try await api.submitSecureScreen(id: "s", frameID: "f", x: bad, y: 0, control: .init(id: "s")) }
             await #expect(throws: HejoError.self) { try await api.submitSecureScreen(id: "s", frameID: "f", x: 0, y: bad, control: .init(id: "s")) }
         }
-        for bad in ["", "a\n", String(repeating: "e\u{301}", count: 33)] {
+        for bad in ["", "a\r", String(repeating: "e\u{301}", count: 1001)] {
             await #expect(throws: HejoError.self) { try await api.submitSecureScreen(id: "s", frameID: "f", text: bad, control: .init(id: "s")) }
         }
         await #expect(throws: HejoError.self) { try await api.submitSecureScreen(id: "s", frameID: "", text: "example", control: .init(id: "s")) }

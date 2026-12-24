@@ -216,6 +216,9 @@ def build_runtime(
     service.secure_screens = SecureScreens()
     service.secure_inputs = SecureInputs()  # 75차 보안 입력 요청(메모리만)
     engine.secure_inputs = service.secure_inputs  # 검색 결과 사진의 인증 화면 보호(설계 4.6)
+    from .head.result_photo import ResultPhotos
+    # 사용자가 부탁한 결과 사진(메모리만). 도구가 찍고 엔진이 답에 붙인다.
+    service.result_photos = engine.result_photos = head.ops.photos = ResultPhotos(service.secure_inputs)
     from .head.vault_requests import VaultRequests
     service.vault_requests = VaultRequests(service)
     from .skill_notes import SkillNotes

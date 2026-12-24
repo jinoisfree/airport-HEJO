@@ -67,6 +67,12 @@ final class BrowserPreview {
     }
     @ObservationIgnored private var privateInteraction = false
     private(set) var control: BrowserPreviewControl?
+    /// 확대 창이 열려 있는가. 목록 행이 사라져도 창은 남으므로 뷰가 아니라 여기에 둔다.
+    var enlarged = false
+    /// 확대 창에서 화면에 표시하거나 넘길 때 한마디를 쓰는 중인가.
+    var drafting = false
+    /// 새 답의 화면이 나와도 아직 거두면 안 되는가.
+    var holding: Bool { control != nil || (enlarged && drafting) }
     private static let controlLifetime: Duration = .seconds(15)
     private static let reconnectNotice = "화면 연결을 다시 확인하고 있습니다."
     /// AI 포인터를 새 이벤트 없이 보여 두는 시간. 요구 "AI가 동작하지 않을 때 불필요하게 … 움직이지 않는다"에 대한

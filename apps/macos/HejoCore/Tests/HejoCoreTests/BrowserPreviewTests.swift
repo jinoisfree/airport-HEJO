@@ -231,6 +231,31 @@ struct BrowserPreviewTests {
         }
     }
 
+    @Test("사이트 이름은 출처 모양일 때만 받고, 없거나 틀려도 화면은 그대로 보인다")
+    func decodesOrigin() async throws {
+        let base = #","frame_id":"frm_1","width":10,"height":10"#
+        #expect(try await frame(base + #","origin":"https://example.com:8443""#)?.origin == "https://example.com:8443")
+        #expect(try await frame(base)?.origin == nil)
+        for bad in [#""https://example.com/path""#, #""https://user@example.com""#, #""https://example.com?q=1""#,
+                    #""javascript:alert(1)""#, #""""#, "1", "null"] {
+            let result = try #require(try await frame(base + #","origin":"# + bad))
+            #expect(result.origin == nil && result.frameID == "frm_1", "\(bad)")
+        }
+    }
+
+    @Test("화면에 보내는 글은 2000자까지와 줄바꿈·탭을 받고, 보안 카드의 64자는 그대로다")
+    func screenTextLimits() async throws {
+        let longest = String(repeating: "가", count: ScreenText.maxLength - 3) + "\n\t끝"
+        #expect(ScreenText.isValid(longest))
+        #expect(try BrowserPreviewInput.text(longest).fields() == ["text": .string(longest)])
+        for bad in ["", longest + "x", "a\rb", "a\u{0}b", "a\u{2028}b", "a\u{2029}b"] {
+            #expect(!ScreenText.isValid(bad))
+            #expect(throws: HejoError.self) { try BrowserPreviewInput.text(bad).fields() }
+        }
+        #expect(!SecureInputRequest.isValidValue(String(repeating: "a", count: 65), mode: .text))
+        #expect(!SecureInputRequest.isValidValue("a\nb", mode: .text))
+    }
+
     @Test("화면 직접 누르기: 요청 본문과 성공")
     func clickRequestBody() async throws {
         server.stub { _ in .json(200, #"{"clicked":true}"#) }
@@ -319,7 +344,7 @@ struct BrowserPreviewTests {
     @Test("확대 화면은 잘못된 요청을 전송하지 않는다")
     func invalidInputs() async {
         let inputs: [BrowserPreviewInput] = [
-            .text(""), .text("a\n"), .text(String(repeating: "가", count: 65)), .key("F5"),
+            .text(""), .text("a\r"), .text(String(repeating: "가", count: 2001)), .key("F5"),
             .scroll(0, x: 0, y: 0), .scroll(801, x: 0, y: 0), .scroll(1, x: 1, y: 0), .scroll(1, x: 0, y: .nan)
         ]
         for input in inputs {

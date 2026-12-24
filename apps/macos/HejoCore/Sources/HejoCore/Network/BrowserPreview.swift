@@ -23,6 +23,24 @@ public struct BrowserPreviewControl: Sendable, CustomStringConvertible, CustomRe
     }
 }
 
+/// 화면에 직접 보내는 글의 제한(계약 6절 **확대 화면 조작**, 도움 `screen`의 `text`). 1~2000 유니코드 스칼라이고
+/// 제어 문자는 줄바꿈 `\n`과 탭만 된다. 보안 입력 카드의 값(1~64자, `SecureInputRequest.isValidValue`)과 다르다.
+public enum ScreenText {
+    public static let maxLength = 2000
+
+    public static func isValid(_ text: String) -> Bool {
+        let scalars = text.unicodeScalars
+        guard !scalars.isEmpty, scalars.count <= maxLength else { return false }
+        return !scalars.contains {
+            switch $0.properties.generalCategory {
+            case .control: return $0 != "\n" && $0 != "\t"
+            case .lineSeparator, .paragraphSeparator: return true
+            default: return false
+            }
+        }
+    }
+}
+
 /// 브라우저 미리보기 한 장. `profile`은 화면의 주인(헤드 또는 위임받은 직원)이며 서버가 생략하면 nil이다.
 /// `frameID`·`width`·`height`(73차)는 누르기·숫자 입력에 쓰며 셋이 모두 올바를 때만 채워진다(구 서버면 모두 nil).
 /// 연속 전송의 표시 전용 그림(`display`)은 `frameID` 없이 `width`·`height`·스크롤 순번만 가질 수 있다(`init(display:)`).
@@ -36,13 +54,16 @@ public struct BrowserPreviewFrame: Sendable, Equatable {
     /// 그 페이지의 보이는 영역 크기(CSS 픽셀).
     public let width: Int?
     public let height: Int?
+    /// 그 화면의 최상위 문서 출처(`https://example.com`). 표시에만 쓴다. 표시 전용 그림과 구 서버에서는 nil이다.
+    public let origin: String?
     private let scroll: ScreenScroll?
     public var scrollID: String? { scroll?.id }
     public var scrollSeq: Int? { scroll?.seq }
 
     public init(jpeg: Data, profile: String? = nil, frameID: String? = nil, width: Int? = nil, height: Int? = nil,
-                scrollID: String? = nil, scrollSeq: Int? = nil) {
+                scrollID: String? = nil, scrollSeq: Int? = nil, origin: String? = nil) {
         self.jpeg = jpeg
+        self.origin = origin
         imageFormat = .jpeg
         self.profile = profile
         // 셋 중 하나라도 없거나 틀리면 누르기를 쓰지 않는다(계약: 셋은 함께 붙는다).
@@ -66,6 +87,7 @@ public struct BrowserPreviewFrame: Sendable, Equatable {
         imageFormat = .jpeg
         self.profile = profile
         frameID = nil
+        origin = nil
         if let width, let height, width > 0, height > 0 {
             self.width = width
             self.height = height
@@ -111,8 +133,8 @@ public enum BrowserPreviewInput: Sendable, Equatable, CustomStringConvertible, C
                 throw HejoError.invalidRequest(ServerMessage(message: "지원하지 않는 특수키입니다"))
             }
         case .text(let text):
-            guard SecureInputRequest.isValidValue(text, mode: .text) else {
-                throw HejoError.invalidRequest(ServerMessage(message: "제어 문자 없는 1~64자만 입력할 수 있다"))
+            guard ScreenText.isValid(text) else {
+                throw HejoError.invalidRequest(ServerMessage(message: "줄바꿈과 탭을 뺀 제어 문자 없이 1~\(ScreenText.maxLength)자만 입력할 수 있다"))
             }
             return ["text": .string(text)]
         case let .scroll(distance, x, y):
@@ -214,13 +236,14 @@ extension PluginClient {
         var frame: String?
         var image: String?
         var profile: String?
+        var origin: String?
         var frameID: String?
         var width: Int?
         var height: Int?
         var scroll: ScreenScroll?
         var pointer: ScreenPointer?
         enum CodingKeys: String, CodingKey {
-            case kind, frame, image, profile, width, height
+            case kind, frame, image, profile, origin, width, height
             case frameID = "frame_id"
         }
         init(from decoder: Decoder) throws {
@@ -235,6 +258,7 @@ extension PluginClient {
             pointer = kind == "pointer" ? ScreenPointer.decode(decoder) : nil
             // 선택 필드는 형식이 틀려도 화면 표시를 막지 않는다. 주인 표시·누르기만 생략한다.
             profile = try? c.decodeIfPresent(String.self, forKey: .profile)
+            origin = try? c.decodeIfPresent(String.self, forKey: .origin)
             frameID = try? c.decodeIfPresent(String.self, forKey: .frameID)
             width = try? c.decodeIfPresent(Int.self, forKey: .width)
             height = try? c.decodeIfPresent(Int.self, forKey: .height)
@@ -312,7 +336,17 @@ extension PluginClient {
             return value
         }
         return BrowserPreviewFrame(jpeg: jpeg, profile: owner, frameID: frameID, width: width, height: height,
-                                   scrollID: preview.scroll?.id, scrollSeq: preview.scroll?.seq)
+                                   scrollID: preview.scroll?.id, scrollSeq: preview.scroll?.seq,
+                                   origin: preview.origin.flatMap(siteOrigin))
+    }
+
+    /// 스킴·호스트·포트만 있는 http(s) 출처만 받는다. 경로·계정·쿼리가 섞여 오면 표시하지 않는다.
+    private static func siteOrigin(_ value: String) -> String? {
+        guard value.utf8.count <= 300, isPrintable(value), let parts = URLComponents(string: value),
+              parts.scheme == "https" || parts.scheme == "http", let host = parts.host, !host.isEmpty,
+              parts.path.isEmpty, parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil
+        else { return nil }
+        return value
     }
 
     /// 미리보기 화면의 한 자리를 누른다(73차). `x`·`y`는 화면 왼쪽 위 기준 0 이상 1 이하의 비율.

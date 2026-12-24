@@ -554,6 +554,13 @@ class SecureInputs:
                     and (key, target) not in self._direct_targets
                     and not any(r.mode == "screen" for r in self._items.values()))
 
+    def manual_touched(self, target: tuple[str, str], active: bool) -> None:
+        """사용자가 그 `(cdp_url, target_id)`를 조작하기 시작했거나(참) 끝냈다(거짓)."""
+
+    def result_allowed(self, ticket: int | None, document: Any, opened_at: float) -> bool:
+        """사용자가 부탁한 결과 사진을 남겨도 되는 문서인가. `opened_at`은 그 문서가 열린 시각(초)."""
+        return False
+
     async def screen_ticket(self, cdp_url: str) -> int | None:
         """사진을 찍기 전에 부른다. 대기 중인 카드가 있거나 그 CDP 주소의 시작 표식을 아직 만들지 못했으면 None.
         처음 다루는 주소면 열린 문서 목록을 읽어 모두 표식으로 넣는다(읽지 못하면 읽을 때까지 None)."""

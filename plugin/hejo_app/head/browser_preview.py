@@ -97,8 +97,10 @@ class _Pointer:
 class BrowserPreview:
     def __init__(self, clock: Callable[[], float] = time.monotonic, *,
                  blocked: Callable[[str, str], bool] = lambda profile, topic: False,
-                 allowed: Callable[[tuple[str, str]], bool] = lambda target: True):
+                 allowed: Callable[[tuple[str, str]], bool] = lambda target: True,
+                 touched: Callable[[tuple[str, str], bool], None] = lambda target, active: None):
         self._blocked = blocked
+        self._touched = touched
         self._allowed = allowed
         self._capturing = asyncio.Lock()
         self._pressing = asyncio.Lock()
