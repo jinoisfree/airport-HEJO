@@ -250,22 +250,27 @@ final class TerminalModel {
     @ObservationIgnored var artifactReturn: (projectID: String?, topicID: String?)?
     @ObservationIgnored var artifactStart: (key: String, clientMessageID: String)?
     private(set) var projects = ListState<Project>()
-    private(set) var topics = ListState<Topic>()
+    private(set) var topics = ListState<Topic>() { didSet { syncTickets() } }
     private var instagram = InstagramActivity()
     private var replyReads = ReplyReadTracker()
     /// 주제 줄을 도는 비행기의 기억. 창 모드를 바꾸거나 다시 연결해도 남고, 다른 서버로 옮기면 비운다.
     let waitingFlights = WaitingFlightStore()
     /// 이벤트를 놓쳤을 수 있다. 다음에 읽은 목록에 없는 주제의 비행은 끝났는지 알 길이 없어 버린다.
     @ObservationIgnored private var waitingFlightsStale = false
+    /// 고른 주제에서 헤드가 맡긴 일의 탑승권 상태.
+    let tickets = DelegationTickets()
+    /// 목록을 읽는 동안 받은 고른 주제의 마지막 값. 늦은 응답이 옛 값을 되살리면 읽기가 끝난 뒤 다시 넣는다.
+    @ObservationIgnored private var topicDuringReload: Topic?
     private(set) var instagramArrivalRevision = 0
     // 아직 페이지에 없는 주제도 표시한다. 서버의 편명 순서와 페이지 커서는 그대로 둔다.
-    private var arrivalTopics: [String: Topic] = [:]
+    private var arrivalTopics: [String: Topic] = [:] { didSet { syncTickets() } }
     @ObservationIgnored private var arrivalOrder = 0
     @ObservationIgnored private var awaitingTopic: [String: (message: Message, order: Int)] = [:]
     @ObservationIgnored private var topicLookups: [String: Task<Void, Never>] = [:]
     private(set) var messages = ListState<Message>()
     private(set) var pending = PendingBoard() {
         didSet {
+            if pending.items != oldValue.items { syncTickets() }
             if !answerDrafts.isEmpty && pending.items != oldValue.items {
                 let remaining = Set(pending.items.map(\.id))
                 answerDrafts = answerDrafts.filter { remaining.contains($0.key) }
@@ -286,6 +291,7 @@ final class TerminalModel {
             browserScrollTarget = nil
             browserHistory.select(topicID: selectedTopicID)
             syncSecureInputs()
+            syncTickets()
         }
     }
     private(set) var topicFilter: TopicFilter = .all
@@ -337,7 +343,7 @@ final class TerminalModel {
     /// 앱의 시계(질문창 `다시 보내기` 기한 판정. 시험에서 바꾼다).
     @ObservationIgnored var now: @Sendable () -> Date = { Date() }
     /// 목록에 없는 주제로 바로 이동했을 때(내 답 필요) 읽어 온 주제.
-    private(set) var fallbackTopic: Topic?
+    private(set) var fallbackTopic: Topic? { didSet { syncTickets() } }
     /// 내장 금융 공간(`kind: finance`, V7.4). `GET /projects` 목록에 없어 따로 든다. 이 세션에서 금융 공간을 알기 전에는 `nil`.
     private(set) var financeProject: Project?
     /// 헤드 지정과 헤드 기억 상태(`GET /head`, V7.5). 연결한 뒤 읽고 관제실을 열 때·설정을 닫을 때 다시 읽는다. 모르면 `nil`.
@@ -643,7 +649,32 @@ final class TerminalModel {
 
     /// 한 답의 위임 줄마다 맡은 직원의 지금 상태와 단계. 고른 주제가 `headTopicID`일 때만 상태를 낸다.
     func ticketHolders(links: [DelegationLink], headTopicID: String?) -> [TicketHolder] {
-        links.map { TicketHolder(link: $0) }
+        guard let headTopicID, headTopicID == selectedTopicID else { return links.map { TicketHolder(link: $0) } }
+        return links.map(tickets.holder)
+    }
+
+    /// 탑승권이 그려지는 답의 id. 탑승권이 나타나거나 접히면 높이가 달라지므로 채팅이 맨 아래를 따라가는 신호로 쓴다.
+    func ticketMessageIDs(_ messages: [Message]) -> [String] {
+        messages.filter { message in
+            message.topicID == selectedTopicID && (message.delegations ?? []).contains { !$0.isReport && tickets.isOpen($0.id) }
+        }.map(\.id)
+    }
+
+    /// 고른 주제나 대기 항목이 바뀔 때마다 부른다. 새로 지켜볼 일이 생기면 맡은 직원의 최근 답을 한 번 읽는다.
+    private func syncTickets() {
+        readTicketSteps(tickets.sync(topicID: selectedTopicID, waitingOn: selectedTopic?.waitingOn, pending: pending.items))
+    }
+
+    /// 읽지 못하면 단계 없이 "일하고 있어요"로 두고 안내하지 않는다.
+    private func readTicketSteps(_ entries: [WaitingOn]) {
+        guard let plugin = pluginClient else { return }
+        for topicID in Set(entries.map(\.topicID)) {
+            Task { [weak self] in
+                guard let page = try? await plugin.messages(topicID: topicID),
+                      let self, self.pluginClient?.connectionID == plugin.connectionID else { return }
+                for message in page.items { self.tickets.seed(message) }
+            }
+        }
     }
 
     func replyDisplayed(_ message: Message) {
@@ -814,6 +845,8 @@ final class TerminalModel {
         drafts.removeAll()
         draftHeads.removeAll()
         readReceipts.reset()
+        tickets.reset()
+        topicDuringReload = nil
         overlay = nil
         isCopyingConversation = false
         conversationCopyStatus = nil
@@ -941,6 +974,14 @@ final class TerminalModel {
             state.counts?.subtract(topic)
         }
         state.items.removeAll { deletedTopics.contains($0.id) }
+        if state.generation != topicsGeneration || state.failure != nil {
+            // 옛 값을 화면에 한 번도 싣지 않도록 여기서 먼저 바꾸고 로더도 맞춘다.
+            if let topic = topicDuringReload, let index = state.items.firstIndex(where: { $0.id == topic.id && $0 != topic }) {
+                state.items[index] = topic
+                if let loader = topicsLoader { Task { await loader.replace(topic) } }
+            }
+            topicDuringReload = nil
+        }
         topics = state
         // 목록의 주제마다 프로젝트 사본을 갱신한다. 값이 같으면 다시 쓰지 않아 화면을 불필요하게 다시 그리지 않는다.
         var reads = replyReads
@@ -951,6 +992,7 @@ final class TerminalModel {
         }
         if state.generation != topicsGeneration {
             topicsGeneration = state.generation
+            if let id = fallbackTopic?.id, let listed = state.items.first(where: { $0.id == id }) { fallbackTopic = listed }
             takeoff.record(snapshot: state.items)
             runway.snapshot(state.items)
             if waitingFlightsStale, state.hasLoadedInitialPage {
@@ -1387,7 +1429,9 @@ final class TerminalModel {
             Task { [weak self] in
                 guard let topic = try? await clients.plugin.topic(id: id) else { return }
                 guard let self, self.selectedTopicID == id,
-                      self.pluginClient?.connectionID == clients.plugin.connectionID else { return }
+                      self.pluginClient?.connectionID == clients.plugin.connectionID,
+                      // 읽는 동안 이벤트로 받은 값이 더 새롭다.
+                      self.fallbackTopic == nil else { return }
                 self.fallbackTopic = topic
             }
         }
@@ -2826,6 +2870,8 @@ final class TerminalModel {
         await topicsLoader?.reload()
         await messagesLoader?.reload()
         await loadPendingAndSummary(plugin: plugin)
+        guard pluginClient?.connectionID == plugin.connectionID else { return }
+        readTicketSteps(tickets.watched)
     }
 
     // message.created에는 프로젝트·출처가 없다. 조회 중에도 이벤트 스트림은 계속 소비한다.
@@ -2915,7 +2961,17 @@ final class TerminalModel {
             if data.topic.projectID == selectedProjectID {
                 await topicsLoader?.apply(event, projectID: data.topic.projectID, filter: topicFilter)
             }
-            if fallbackTopic?.id == data.topic.id { fallbackTopic = data.topic }
+            if selectedTopicID == data.topic.id {
+                fallbackTopic = data.topic
+                if let loader = topicsLoader {
+                    let state = await loader.state
+                    switch state.phase {
+                    case .loadingInitial, .reloading: topicDuringReload = data.topic
+                    // 방금 넣은 값을 그 사이 끝난 읽기가 옛 값으로 바꿨을 수 있다.
+                    default: if state.items.contains(where: { $0.id == data.topic.id && $0 != data.topic }) { await loader.replace(data.topic) }
+                    }
+                }
+            }
             refreshProject(data.topic.projectID)
         case .agentStatus:
             await projectsLoader?.apply(event)
@@ -2929,10 +2985,13 @@ final class TerminalModel {
             if data.message.authorKind == .agent, let deliveryID = data.message.deliveryID {
                 readReceipts.advance(deliveryID: deliveryID, to: .running)
                 advanceDelivery(topicID: data.topicID, deliveryID: deliveryID, to: .running)
+                tickets.seed(data.message)
             }
         case .messageDelta, .messageActivity:
+            if case .messageActivity(let data) = event { tickets.apply(data) }
             if let topicID = selectedTopicID { await messagesLoader?.apply(event, topicID: topicID) }
         case .messageCompleted(let data):
+            tickets.seed(data.message)
             if data.topicID == data.message.topicID {
                 // 프로젝트를 모르면 nil로 넘겨 안 읽음은 주제 기준으로만 남긴다(틀린 프로젝트에 표시하지 않는다).
                 let project = takeoff.knownProject[data.topicID]

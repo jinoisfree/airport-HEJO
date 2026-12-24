@@ -152,12 +152,11 @@ import Testing
 
     /// 실제 `TimelineView`가 끝난 모습까지 그리고 멈추는지 본다. 창은 화면에 올리지 않는다.
     @Test func timelineReachesTheEndAndThenRests() async throws {
-        final class Ticks { var dates: [Date] = [] }
-        let ticks = Ticks()
+        let ticks = TimelineTicks()
         let end = Date().addingTimeInterval(0.3)
         let host = NSHostingView(
-            rootView: TimelineView(StubFlipSchedule(end: end)) { timeline in
-                let _ = ticks.dates.append(timeline.date)
+            rootView: TimelineView(StubFlipSchedule(end: end)) { @Sendable timeline in
+                let _ = ticks.append(timeline.date)
                 Text(verbatim: "\(timeline.date.timeIntervalSinceReferenceDate)")
             })
         host.frame = NSRect(x: 0, y: 0, width: 72, height: 40)

@@ -563,6 +563,7 @@ struct MessageList: View {
         // 통화 종료 줄은 생기고 사라지거나 이유 줄이 붙으면 높이가 바뀐다.
         let endedMark = ended.map { "|call|" + (VoiceCallText.endReason($0.reason) ?? "") } ?? ""
         let growth = growthSignature(state) + pending.map(\.id).joined(separator: "|") + endedMark + (devRoom?.growthMark ?? "")
+            + model.ticketMessageIDs(state.items).joined(separator: "|")
         // 고객 카드 버튼은 주제의 마지막 메시지가 카드일 때 그 카드 아래에만 보인다.
         let activeButtons = CustomerCardRules.activeButtons(in: state.items, hasMoreBelow: state.hasMoreBelow)
         ScrollViewReader { proxy in
@@ -1096,7 +1097,7 @@ struct MessageRow: View {
             // 헤드의 답이면 위임 줄(V7.7 `delegations`): 답 아래 위임마다 한 줄, 누르면 그 주제로 간다.
             if let links = message.delegations, !links.isEmpty {
                 // 라이트는 위임 링크만 표시한다. 빈 값은 현재 주제로 대체하지 않고 사진 읽기를 막는다.
-                DelegationLinksView(links: links, model: model, topicID: light ? "" : message.topicID)
+                DelegationLinksView(links: links, model: model, topicID: light ? "" : message.topicID, headTopicID: message.topicID)
                     .bubbleWidth(.bubble)
             }
 

@@ -7,6 +7,7 @@ struct StubFront: View {
     let width: CGFloat
     var barsMove = false
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.palette) private var palette
 
     var body: some View {
         let tone = TicketTone.color(phase, scheme: scheme)
@@ -18,6 +19,7 @@ struct StubFront: View {
                 // 높이는 제 크기로 두어야 폭이 모자랄 때만 글자가 준다.
                 Text(flightCode).font(.mono(10, .bold)).lineLimit(1).minimumScaleFactor(0.5)
                     .fixedSize(horizontal: false, vertical: true).frame(height: 10)
+                    .foregroundStyle(palette.cardInk)
             }
             if case .asking = phase {
                 StubWord(text: "PAGING", width: width)
