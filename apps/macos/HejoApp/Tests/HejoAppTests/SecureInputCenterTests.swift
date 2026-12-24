@@ -325,6 +325,75 @@ struct SecureInputCenterTests {
         #expect(server.sent("GET", screen).isEmpty)
     }
 
+    @Test("화면에 보낼 수 없는 글의 이유는 길이와 문자로 나뉜다")
+    func screenTextNotice() {
+        let longest = String(repeating: "가", count: 2000)
+        #expect(SecureInputCenter.screenTextNotice(longest) == nil)
+        #expect(SecureInputCenter.screenTextNotice("가\n\t나") == nil)
+        #expect(SecureInputCenter.screenTextNotice(longest + "가") == "한 번에 2,000자까지 붙여넣을 수 있습니다.")
+        #expect(SecureInputCenter.screenTextNotice("가\u{0}나") == "붙여넣을 수 없는 문자가 있습니다.")
+    }
+
+    @Test("붙여넣은 글은 기다리던 타자와 순서대로 모두 보내고, 보낼 수 없는 글은 하나도 보내지 않고 이유를 남긴다")
+    func pasteInQueue() async throws {
+        let center = SecureInputCenter()
+        let transport = HelpStreamServer()
+        let server = transport.server
+        let screen = "/secure-inputs/sin_example/screen"
+        server.plugin("GET", "/topics/topic/secure-inputs",
+                      .ok(#"{"items":[{"id":"sin_example","mode":"screen","label":"인증","origin":"현재 탭","expires":0}]}"#))
+        server.plugin("POST", screen, .jsonWithHeaders(200, #"{"applied":true}"#, ["Cache-Control": "no-store"]))
+        let gate = server.gate("POST", screen)
+        defer { gate.open(); center.stop() }
+        center.start(client: PluginClient(baseURL: URL(string: "https://example.com")!,
+                                          credential: .sessionCookie("sample"), transport: transport), topicID: "topic")
+        try #require(await waitUntil { center.items.count == 1 })
+        let item = try #require(center.items.first)
+        let loop = Task { await center.followScreen(item) }
+        defer { loop.cancel() }
+        transport.emit("frame0")
+        try #require(await waitUntil { center.displayFrame(item)?.frameID == "frame0" })
+        func input(_ text: String) -> Bool { center.directInput(.text(text), item: item, frameID: "frame0") }
+        let longest = String(repeating: "나", count: 2000)
+        #expect(input("앞"))
+        try #require(await waitUntil { server.writes.count == 1 })
+        // 앞의 전송이 끝나기 전에 타자·붙여넣기·타자가 이어진다. 합쳐서 2000자를 넘으면 나누어 보낸다.
+        #expect(input("가"))
+        #expect(input(longest))
+        #expect(input("다"))
+        #expect(input("\n라"))
+        #expect(center.notice == nil)
+        #expect(!input(longest + "나"))
+        #expect(center.notice == SecureInputCenter.textTooLongNotice)
+        #expect(!input("가\u{1B}"))
+        #expect(center.notice == SecureInputCenter.textNotAllowedNotice)
+        gate.open()
+        for count in 2...4 {
+            try #require(await waitUntil { center.controlling.isEmpty })
+            transport.emit("frame\(count)")
+            try #require(await waitUntil { server.writes.count == count })
+        }
+        try #require(await waitUntil { center.controlling.isEmpty })
+        transport.emit("frame5")
+        try #require(await waitUntil { center.displayFrame(item)?.frameID == "frame5" })
+        #expect(server.writes.map { $0.json?["text"] } == ["앞", "가", longest, "다\n라"].map { .string($0) })
+        // 기다리던 입력이 모두 나가도 안내는 남고, 다음 입력을 받으면 사라진다.
+        #expect(center.notice == SecureInputCenter.textNotAllowedNotice)
+        try #require(center.directInput(.key("Tab"), item: item, frameID: "frame5"))
+        #expect(center.notice == nil)
+    }
+
+    @Test("보안 카드의 글자 값은 64자까지만 보낸다")
+    func cardTextLimit() async {
+        let request = item()
+        let (center, client) = await loaded([request])
+        await center.submit(request, value: String(repeating: "1", count: 65))
+        #expect(center.notice == SecureInputCenter.invalidValueNotice)
+        #expect(client.count("submit") == 0)
+        await center.submit(request, value: String(repeating: "1", count: 64))
+        #expect(client.count("submit") == 1)
+    }
+
     private func item(_ id: String = "sin_1", mode: SecureInputMode = .text, expires: Int = 1_899_996_400,
                       image: Bool = false) -> SecureInputRequest {
         SecureInputRequest(id: id, mode: mode, label: "2단계 인증번호", origin: "https://example.com", expires: expires, image: image)
