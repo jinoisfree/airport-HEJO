@@ -21,6 +21,8 @@ struct ComposerTextView: NSViewRepresentable {
     /// nil이면 채팅 설정과 단축키 없이 기본 전송·줄바꿈·정지만 사용한다.
     var preferences: ChatPreferences? = ChatPreferences()
     var caretRequest: CaretRequest
+    /// 값이 바뀌면 이 칸에 커서를 넣는다(브라우저 큰 화면에서 사진을 붙인 뒤).
+    var focusRevision = 0
     var font: NSFont = .systemFont(ofSize: 14)
     var textColor: NSColor = .labelColor
     var maxLines = 5
@@ -71,6 +73,7 @@ struct ComposerTextView: NSViewRepresentable {
         scroll.scrollerStyle = .overlay
         scroll.documentView = textView
         context.coordinator.textView = textView
+        context.coordinator.appliedFocusRevision = focusRevision
         return scroll
     }
 
@@ -102,6 +105,15 @@ struct ComposerTextView: NSViewRepresentable {
             context.coordinator.appliedCaretID = caretRequest.id
             let length = (textView.string as NSString).length
             textView.setSelectedRange(NSRange(location: min(max(caretRequest.location, 0), length), length: 0))
+        }
+        if context.coordinator.appliedFocusRevision != focusRevision {
+            context.coordinator.appliedFocusRevision = focusRevision
+            // 다른 창이 앞에 있던 뒤라 창부터 앞으로 가져온다. 화면을 올리는 도중에는 포커스를 바꾸지 않는다.
+            DispatchQueue.main.async { [weak textView] in
+                guard let textView, let window = textView.window else { return }
+                window.makeKeyAndOrderFront(nil)
+                window.makeFirstResponder(textView)
+            }
         }
     }
 
@@ -145,6 +157,7 @@ struct ComposerTextView: NSViewRepresentable {
         var parent: ComposerTextView?
         weak var textView: ComposerNSTextView?
         var appliedCaretID = 0
+        var appliedFocusRevision = 0
         var owner: String?
         /// 마지막으로 잰 높이.
         var height: CGFloat?

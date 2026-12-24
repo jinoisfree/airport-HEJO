@@ -230,12 +230,15 @@ struct ActivityListView: View {
     }
 
     private func row(_ activity: Activity, showsContext: Bool) -> some View {
-        HStack(alignment: .top, spacing: 6) {
+        let browser = ActivityText.browserStep(activity)
+        return HStack(alignment: .top, spacing: 6) {
             Image(systemName: icon(activity.kind)).font(.system(size: 9)).foregroundStyle(palette.cardSubtle).frame(width: 12)
             VStack(alignment: .leading, spacing: 1) {
-                Text(activity.kind == .thinking ? ActivityText.line(for: activity) : (activity.label.isEmpty ? activity.name : activity.label))
+                Text(activity.kind == .thinking ? ActivityText.line(for: activity)
+                     : browser?.action ?? (activity.label.isEmpty ? activity.name : activity.label))
                     .font(.system(size: 11, weight: .medium))
-                if showsContext, activity.kind != .thinking, let context = activity.context, !context.isEmpty {
+                if showsContext, activity.kind != .thinking,
+                   let context = browser == nil ? activity.context : browser?.summary, !context.isEmpty {
                     Text(context).font(.system(size: 10)).foregroundStyle(palette.cardSubtle).lineLimit(2)
                 }
             }
