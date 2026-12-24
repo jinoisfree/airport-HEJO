@@ -729,7 +729,6 @@ class Engine:
                         self._store_usage(d["topic_session"], usage.get("used"), usage.get("limit"))
                         if ev.get("status") == "error":
                             log.warning("후속 차례가 보일 내용 없이 오류로 끝났습니다(프로필 %s).", d["recipient_profile"])
-                        self._pop_result_photo(d["id"])
                         self._drop_follow_up(d)
                         return
                     blobs = None
@@ -758,6 +757,7 @@ class Engine:
     def _drop_follow_up(self, d: Any) -> None:
         """보일 내용 없이 끝난 후속 전달의 행을 지우고, 그 사이 알린 상태를 되돌린다. 메시지 이벤트는 내지 않는다."""
         self.store.run("DELETE FROM deliveries WHERE id = ? AND follow_up_of IS NOT NULL AND reply_message_id IS NULL", (d["id"],))
+        self._pop_result_photo(d["id"])  # 전달이 닫힌 뒤에 찍힌 사진은 도구가 스스로 버린다
         self.announcer.agent(d["project_id"], d["recipient_profile"], d["topic_id"])
         self.announcer.topic(d["topic_id"])
 
@@ -1180,7 +1180,7 @@ class Engine:
         `artifacts`는 답에서 아티팩트를 찾아 저장할 때만 준다(읽어 둔 파일, 없으면 빈 dict). `photo`는 검색 결과 사진이다.
         """
         self.devices.cancel(delivery_id)
-        result_photo = self._pop_result_photo(delivery_id)  # 어떻게 끝나든 여기서 꺼내 메모리에 남기지 않는다
+        result_photo = self._pop_result_photo(delivery_id)  # 어떻게 끝나든 꺼내 메모리에 남기지 않는다
         d = self.store.one("SELECT * FROM deliveries WHERE id = ?", (delivery_id,))
         if d is None or d["state"] in ("done", "failed"):
             return
@@ -1231,6 +1231,7 @@ class Engine:
                     self.store, d["topic_id"], d["recipient_profile"], session["last_seen_seq"], d["message_id"], reply["seq"], plan
                 )
                 self.store.run("UPDATE topic_sessions SET last_seen_seq = ? WHERE id = ?", (seen, session["id"]))
+        self._pop_result_photo(delivery_id)  # 위에서 꺼낸 뒤 전달이 닫히기 전에 찍힌 사진. 닫힌 뒤의 것은 도구가 스스로 버린다
         if allowed is not None and not allowed():  # 카드는 다른 스레드에서 발급되므로 저장 뒤 한 번 더 본다
             self._drop_photo(d["topic_id"], reply["id"], photo_name)
         if artifacts is not None:  # 답 저장과 다른 트랜잭션이라 여기서 실패해도 답은 완료로 남는다

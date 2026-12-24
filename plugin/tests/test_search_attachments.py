@@ -180,7 +180,7 @@ async def test_result_photo_is_attached_to_the_completed_answer(hermes_home):
                          "size": len(FakePhotos.IMAGE), "kind": "image"}
         data = await env.ok(await env.get(f"/topics/{tid}/attachments/{photo['id']}"))
         assert base64.b64decode(data["data_base64"]) == FakePhotos.IMAGE
-        assert photos.shots == {} and photos.popped == [delivery]
+        assert photos.shots == {} and set(photos.popped) == {delivery}
         # 다음 답에는 붙지 않는다
         await send(env, tid, "고마워", [HEAD])
         await env.idle()
@@ -214,6 +214,42 @@ async def test_result_photo_is_discarded_when_the_user_stops_the_answer(hermes_h
         reply = (await messages(env, tid))[-1]
         assert reply["state"] == "cancelled" and "attachments" not in reply
         assert photos.shots == {} and _files(env) == (0, 0)
+
+
+@pytest.mark.parametrize("follow_up", [False, True])
+@async_test
+async def test_result_photo_taken_while_the_answer_is_closing_is_discarded(hermes_home, follow_up):
+    """엔진이 사진을 꺼낸 뒤 전달을 닫기 전에 촬영이 끝나도 사진이 메모리에 남지 않는다."""
+    async with make_env(hermes_home) as env:
+        _, tid = await stage(env)
+        photos = FakePhotos().install(env)
+        engine, late = env.runtime.engine, []
+        _, session, gate = await ask_head(env, tid, "예약해 줘")
+        if follow_up:
+            gate.open()
+            await env.idle()
+            gate = Gate()
+            env.fake.auto_turn(session, Wait(gate), Complete(text="예약했어요"))
+            await wait_for(lambda: env.runtime.store.scalar("SELECT id FROM deliveries WHERE follow_up_of IS NOT NULL"))
+        cancel = engine.devices.cancel
+
+        def closing(delivery_id):  # `_finish`의 첫 줄. 이 턴에서 처음 꺼내는 순간 촬영이 끝나게 한다
+            pop = photos.pop
+
+            def first(key):
+                photos.pop = pop
+                shot = pop(key)
+                late.append(tool(session, action="photo", tab=TAB)["ok"])
+                return shot
+
+            photos.pop = first
+            return cancel(delivery_id)
+
+        engine.devices.cancel = closing
+        await env.ok(await env.post(f"/topics/{tid}/interrupt", {}))
+        gate.open()
+        await env.idle()
+        assert late and all(late) and photos.shots == {} and _files(env) == (0, 0)
 
 
 @pytest.mark.parametrize("checks,names", [((True, True), ["결과 화면.jpg"]), ((True, False), []), ((False,), ["검색 결과.jpg"])])
