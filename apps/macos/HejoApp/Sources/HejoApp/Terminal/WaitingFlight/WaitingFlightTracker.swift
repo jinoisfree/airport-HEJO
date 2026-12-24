@@ -121,7 +121,7 @@ struct WaitingFlightTracker: Equatable, Sendable {
         let arrived = switch flight.kind {
         case .direct: answered
         // 헤드가 정리하던 중에 끝나고 마지막 글이 답일 때만 결과다. 건너뛴 일이나 맡겼다는 답, 멈춘 보고는 결과가 아니다.
-        case .delegation: flight.phase == .reporting && answered && latest.answerSeq >= latest.endedSeq
+        case .delegation: flight.phase == .reporting && answered && latest.endedWithAnswer
         // 개발은 답이 없어도 반영되면 끝난 것이다. 짝이 풀리기만 했으면 `kind`가 `.development`가 아니다.
         case .development: latest.kind == .development
         }

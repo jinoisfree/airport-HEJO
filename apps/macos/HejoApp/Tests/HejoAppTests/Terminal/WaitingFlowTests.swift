@@ -221,6 +221,43 @@ import Testing
         #expect(b.flight == nil)
     }
 
+    // 다시 연결해도 진행 중인 일의 비행은 그대로다. 그사이 목록에서 없어진 주제는 끝났는지 알 수 없으므로 잊는다.
+    @Test(arguments: [true, false]) func reconnectingKeepsOnlyListedFlights(stillListed: Bool) async throws {
+        let b = await board()
+        defer { b.model.shutdown(); b.h.cleanup() }
+        try await b.update("BOARDING", at: 10)
+        let flight = try #require(b.flight?.playing)
+        b.h.server.plugin("GET", "/projects/proj_a/topics", .ok(Fixture.page(
+            [Fixture.topic("topic_c", title: "새 주제", no: 4)]
+                + (stillListed ? [Fixture.topic("topic_b", title: "견적 정리", no: 2, status: "BOARDING")] : []), counts: Fixture.counts)))
+        await b.model.connectAndLoad()
+        try #require(await waitUntil { b.model.displayedTopics.contains { $0.id == "topic_c" } })
+        b.show(at: 20)
+        #expect(b.flight?.playing == (stillListed ? flight : nil))
+    }
+
+    @Test func anotherServerForgetsEveryFlight() async throws {
+        let address = ScenarioAddressStore("http://127.0.0.1:9119")
+        let b = Board(await TerminalHarness.make(address: address.load()!))
+        defer { b.model.shutdown(); b.h.cleanup() }
+        b.show(at: 0)
+        try await b.update("BOARDING", at: 10)
+        #expect(b.flight != nil)
+        address.save("http://127.0.0.1:9120")
+        let load = Task { await b.model.connectAndLoad() }
+        #expect(await waitUntil { b.store.flights.isEmpty })
+        await load.value
+    }
+
+    @Test func deletingATopicForgetsItsFlight() async throws {
+        let b = await board { $0.plugin("DELETE", "/topics/topic_b", .ok(#"{"id":"topic_b","deleted":true}"#)) }
+        defer { b.model.shutdown(); b.h.cleanup() }
+        try await b.update("BOARDING", at: 10)
+        #expect(b.flight != nil)
+        #expect(await b.model.deleteTopic(id: "topic_b"))
+        #expect(b.flight == nil)
+    }
+
     // AC-3.10: 채팅 머리도 맡기고 기다리는 동안 주제 줄과 같은 상태이고, 직접 하는 일은 서버 상태 그대로다.
     @Test func chatHeaderFollowsTheWaiting() async throws {
         let b = await board()

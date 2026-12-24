@@ -429,7 +429,7 @@ private func isClose(_ a: TimeInterval?, _ b: TimeInterval) -> Bool {
         var flight = tracker(work(.delegation, .working, seq: 4), work(.delegation, .reporting, seq: 4))
         flight.update(work(.delegation, .reporting, seq: 5), visible: true, now: 105)
         var last = gone(seq: stopped ? 5 : 7)
-        last.endedSeq = 7
+        last.endedWithAnswer = !stopped
         flight.update(last, visible: true, now: 110)
         flight.advance(now: 111)
         #expect(flight.playing?.scene == (stopped ? nil : .landing))

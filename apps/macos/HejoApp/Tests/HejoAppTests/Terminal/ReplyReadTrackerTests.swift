@@ -33,14 +33,17 @@ import Testing
     @Test func finishedTurnsAreRememberedApartFromReading() {
         var tracker = ReplyReadTracker()
         tracker.observe(reply(3), projectID: "p1", quiet: true)
-        #expect(tracker.latestAnswerSeq(topicID: "t1") == 3 && tracker.latestEndedSeq(topicID: "t1") == 3)
+        #expect(tracker.latestAnswerSeq(topicID: "t1") == 3 && tracker.endedWithAnswer(topicID: "t1"))
         #expect(!tracker.hasUnreadReply("t1") && tracker.unreadAuthors(projectID: "p1").isEmpty, "통화로 들은 답은 안 읽음이 아니다")
         var stopped = reply(5)
         stopped.state = .cancelled
         tracker.observe(stopped, projectID: "p1")
-        #expect(tracker.latestAnswerSeq(topicID: "t1") == 3 && tracker.latestEndedSeq(topicID: "t1") == 5)
+        #expect(tracker.latestAnswerSeq(topicID: "t1") == 3 && !tracker.endedWithAnswer(topicID: "t1"))
+        // 함께 돌던 글은 순번과 다른 순서로 끝난다. 나중에 끝난 것이 답이면 답이다.
+        tracker.observe(reply(4), projectID: "p1")
+        #expect(tracker.latestAnswerSeq(topicID: "t1") == 4 && tracker.endedWithAnswer(topicID: "t1"))
         tracker.remove(topicID: "t1")
-        #expect(tracker.latestAnswerSeq(topicID: "t1") == 0 && tracker.latestEndedSeq(topicID: "t1") == 0)
+        #expect(tracker.latestAnswerSeq(topicID: "t1") == 0)
     }
 
     @Test func olderEventsAndPartialReadsCannotHideANewerReply() {

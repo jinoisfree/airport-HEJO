@@ -36,7 +36,8 @@ enum WaitingFlightPainter {
 
     static func draw(_ frame: WaitingFlightFrame, paths: FlightPaths, in context: GraphicsContext) {
         var c = context
-        c.clip(to: Path(CGRect(origin: .zero, size: frame.size)))
+        let beyond = -FlightPaths.overhang
+        c.clip(to: Path(CGRect(origin: .zero, size: frame.size).insetBy(dx: beyond, dy: beyond)))
         if frame.reduceMotion {
             still(frame, paths, c)
             return

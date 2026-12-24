@@ -60,13 +60,13 @@
 - `Topic.boardStatus` 순서: 보관됨 → `status`. `devLink.attention` 있음 → `.paging`. `status`가 `.holding`·`.paging` → `status`. `waitingOn`에 `failed`가 있거나 개발이 `delayed` → `.delayed`. `isDelegating` → `.boarding`. 그 밖 → `status`. (보고가 도는 동안 원래 주제는 늘 `BOARDING`이므로 실패를 그보다 먼저 본다. 맡긴 직원이 일하는 동안은 헤드 자신의 옛 `DELAYED`보다 작업 중이 먼저다.) 비행기 장면은 이 값에서 정해 색과 글자판이 어긋나지 않게 한다. 대기 항목이 있으면 `TopicWaiting.status`가 `.paging`으로 덮는다.
 - `TopicFilter.includes(_: Topic)`(C1): ACTIVE에 `hasOpenWork`를 포함한다(서버와 같은 규칙). `isDelegating`을 쓰면 보관할 때 개수가 틀린다. `EventReducers`는 보관된 주제의 상태·담당·이름 이벤트에서 개수를 바꾸지 않게 고친다.
 - 비행기 타입(기반 커밋, `Terminal/WaitingFlight/WaitingFlightTypes.swift`). HejoCore와 앱 모델을 모른다.
-  - `struct WaitingInput: Equatable, Sendable { key: String; kind: Kind(.direct|.delegation|.development); phase: Phase(.none|.working|.asking|.reporting|.failed); settled: Bool; answerSeq: Int }`. `settled`는 직접·위임이면 `status`가 DEPARTED이고 보관되지 않음, 개발이면 짝이 `departed`. `answerSeq`는 그 주제에서 끝난 답의 마지막 순번(`ReplyReadTracker.latestAnswerSeq(topicID:)`, 없으면 0)이다. 끝난 답의 이벤트가 주제 이벤트보다 먼저 오므로 답이 왔는지를 가릴 수 있다. `phase`가 `.none`이면 `key`는 빈 글자이고 트래커가 앞서 기억한 `key`를 쓴다.
+  - `struct WaitingInput: Equatable, Sendable { key: String; kind: Kind(.direct|.delegation|.development); phase: Phase(.none|.working|.asking|.reporting|.failed); settled: Bool; answerSeq: Int; endedWithAnswer: Bool }`. `settled`는 직접·위임이면 `status`가 DEPARTED이고 보관되지 않음, 개발이면 짝이 `departed`. `answerSeq`는 그 주제에서 끝난 답의 마지막 순번(`ReplyReadTracker.latestAnswerSeq(topicID:)`, 없으면 0)이다. 끝난 답의 이벤트가 주제 이벤트보다 먼저 오므로 답이 왔는지를 가릴 수 있다. `endedWithAnswer`는 가장 나중에 끝난 직원 글이 답인지다(중단·실패한 글이면 거짓). `phase`가 `.none`이면 `key`는 빈 글자이고 트래커가 앞서 기억한 `key`를 쓴다.
   - `enum FlightCraft: CaseIterable, Sendable { liner, jet, sst }`, `enum WaitingScene: Sendable { working, asking, landing, failed }`.
   - `struct WaitingFlightPlaying: Equatable, Sendable { scene: WaitingScene; craft: FlightCraft; startedAt: TimeInterval }`(시각은 `Date.timeIntervalSinceReferenceDate`).
 - 비행기 그림(F1): `WaitingFlightLayer(playing: WaitingFlightPlaying?, anchorX: CGFloat?, visible: Bool)`. `anchorX`는 사진 중심이다. 사진이 없으면(`nil`) 내 답 필요는 사진 둘레 대신 줄 전체를 호박색으로 천천히 돌고, 착륙은 제목 칸 오른쪽 끝에 내려앉아 사라진다. 받은 장면을 시각에 맞춰 그리기만 하고 전환을 판단하지 않는다. 장면 길이는 `WaitingFlightTiming`(기반 커밋)의 상수를 쓴다: `landingFlip` 1.5초, `landingEnd`, `failureBreak` 1.2초(고장), `failureFlip` 1.9초(글자판), `failureEnd`, `reappearGrace` 0.3초. 시안에서 옮긴 값이며 F1과 T1이 같은 상수를 본다.
 - 장면 전환(T1): `struct WaitingFlightTracker: Equatable`. 순수 값이며 시각은 밖에서 넣는다.
   - `mutating func update(_ input: WaitingInput, visible: Bool, now: TimeInterval)`, `mutating func advance(now: TimeInterval)`(때가 된 전환 처리), `var playing: WaitingFlightPlaying?`, `var nextDeadline: TimeInterval?`(다음 `advance`를 부를 때), `var holdsWord: Bool`(착륙·실패 장면 동안 글자판을 앞 단어로 붙잡음).
-  - `FlightCraft.pick(for key: String) -> FlightCraft`: FNV-1a 64비트를 3으로 나눈 나머지. Swift `hashValue`는 실행마다 달라 쓰지 않는다. 트래커는 `(kind, phase)`가 바뀔 때의 `answerSeq`를 기준값으로 기억하고, 그보다 커졌으면 '답이 왔다'로 본다. 여러 명을 기다리면 처음 정한 비행기를 모두 끝날 때까지 쓴다. `reporting`은 작업 중과 같은 모습이다. 전환 표는 다음과 같다.
+  - `FlightCraft.pick(for key: String) -> FlightCraft`: FNV-1a 64비트를 3으로 나눈 나머지. Swift `hashValue`는 실행마다 달라 쓰지 않는다. 트래커는 `(kind, phase)`가 바뀔 때의 `answerSeq`를 기준값으로 기억하고, 그보다 커졌으면 '답이 왔다'로 본다. 위임은 여기에 더해 `reporting`에서 끝났고 `endedWithAnswer`여야 한다(맡겼다는 헤드의 답은 결과가 아니다). 여러 명을 기다리면 처음 정한 비행기를 모두 끝날 때까지 쓴다. `reporting`은 작업 중과 같은 모습이다. 전환 표는 다음과 같다.
 
 | 직전 | 새 상태 | 결과 |
 | --- | --- | --- |
@@ -74,15 +74,17 @@
 | 위임 `reporting` | `none`, `settled`, 답이 왔음 | 0.3초 뒤에도 없으면 착륙(재시작 때 항목이 잠깐 사라졌다 돌아오는 것을 거른다) |
 | 개발 `working`·`asking` | `none`, `settled` | 착륙 |
 | 직접 ↔ 위임 ↔ 개발 | 일이 이어짐 | 비행기를 그대로 두고 장면만 바꾼다 |
-| 직접·위임 | `none`, 답이 오지 않음(중단·건너뜀) | 비행기만 내린다 |
+| 직접·위임 | `none`, 답이 오지 않음(중단) | 비행기만 내린다 |
+| 위임 `working`·`asking` | `none`(건너뜀) | 맡겼다는 답이 왔어도 비행기만 내린다 |
 | 아무 상태 | `none`, `settled` 아님 | 비행기만 내린다(글자판이 서버 상태를 보임) |
 | 직접 `working`·`asking` | `failed`(`DELAYED`) | 실패 장면을 한 번 보이고 내린다 |
 | 없음(처음 열었을 때) | 직접 `failed` | 아무것도 재생하지 않음 |
 | `failed` | `none` | 실패 장면을 끝까지 보이고 내린다. 착륙 없음 |
+| 위임 `failed`(장면이 도는 중) | 남은 위임이 `working` | 실패 장면과 실패한 직원의 사진을 끝까지 보인 뒤 작업 중으로 돌아간다. `asking`이면 바로 바꾼다 |
 | 보이지 않는 동안의 모든 전환 | | 재생 없이 마지막 모습으로. 다시 보여도 재생하지 않음 |
 
 - 주제 → 비행기 입력(T1): `enum TopicWaiting { static func input(for: Topic, hasPending: Bool, answerSeq: Int) -> WaitingInput; static func status(for: Topic, hasPending: Bool) -> TopicStatus; static func profiles(for: Topic) -> [String] }`. `profiles`는 만든 순서로 중복 없이, 개발 짝의 팀장(`lead`)까지 담는다. `kind`는 `waiting_on` → 개발 짝 → 직접 순으로 정한다. 직접은 `status`가 `BOARDING`이면 `.working`, `hasPending`이면 `.asking`, `DELAYED`이면 `.failed`, 그 밖은 `.none`이다. 보관된 주제는 `.none`이다.
-- 줄의 비행 기억(R1): 트래커는 줄이 아니라 안내판이 주제 id별로 들고 있어(`WaitingFlightStore`) 줄이 다시 만들어져도 비행기가 바뀌지 않는다. 끝난 주제의 것은 지운다.
+- 줄의 비행 기억(R1): 트래커는 줄이 아니라 화면 모델이 주제 id별로 들고 있어(`TerminalModel.waitingFlights`) 줄이나 안내판이 다시 만들어져도, 라이트 모드에 다녀와도 비행기가 바뀌지 않는다. 끝난 주제의 것은 목록에 없더라도 `topic.updated`로 지운다. 이벤트를 놓쳤을 수 있으면(다시 연결) 새로 읽은 목록에 없는 것을 버리고, 다른 서버로 옮기면 모두 비운다.
 - 보임(R1): `창 보임(WindowVisibilityReader) && isEnabled && 스크롤 영역과 겹침`. 다른 화면이 덮을 때 채팅은 내려가지 않고 밀려나 `disabled`만 되므로 셋을 모두 본다. `TimelineView`의 멈춤도 같은 값을 쓴다. 창 보임은 안내판에서 한 번만 읽어 줄에 넘긴다.
 - 맡은 직원의 이름(R1): 원래 프로젝트의 직원이 아닐 수 있으므로 앱이 아는 직원 목록에서 찾고, 없으면 프로필 이름을 쓴다.
 - 답한 직원(T1): `ReplyReadTracker.unreadAuthors(projectID:) -> Set<String>`. 안 읽은 답의 작성자를 기억하고 읽거나 지우면 잊는다. 기반 커밋이 빈 집합을 돌려주는 자리 표시와 `TerminalModel.unreadAuthors(projectID:)`를 만든다. G1은 `GateBox`에 기본값 `[]`인 `unreadAuthors` 인자를 두고 모델 값을 넘긴다.
