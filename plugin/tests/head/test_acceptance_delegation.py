@@ -14,7 +14,7 @@ import stat
 from pathlib import Path
 from typing import Any
 
-from fake_hermes import Approval, Complete, FakeHermes, Gate, Raise, Wait
+from fake_hermes import Approval, Complete, FakeHermes, Gate, Question, Raise, Wait
 from harness import Env, async_test, make_env, messages, new_topic, parse_sse, send, wait_for
 from hejo_app import constants, runtime as rt_mod
 from hejo_app.adapter import HermesError
@@ -870,6 +870,37 @@ async def test_message_delegations_and_pending_origin_shapes(tmp_path):
         assert len(plain) == 1 and "origin" not in plain[0]
         await env.ok(await env.post(f"/pending/{plain[0]['id']}/respond", {"choice": "deny"}))
         await env.idle()
+
+
+@async_test
+async def test_head_sees_waiting_and_report_counts_denied_and_timed_out(tmp_path):
+    """승인 줄이기와 헤드 전달 REQ-04 AC-01~03: 넘긴 일의 대기가 목차·원문·연결 결과에 보이고 보고 글에 결과의 수가 있다."""
+    async with make_env(tmp_path) as env:
+        project, topic = await stage(env)
+        env.fake.script("atlas", Question(cancel_reason="timeout"), Approval(), Complete(text="발송하지 못했습니다"))
+        _, linked = await delegate(env, topic, project, title="메일 발송", instruction="메일을 보내 줘")
+        await wait_for(lambda: store_of(env).scalar("SELECT COUNT(*) FROM pending WHERE state = 'pending'") == 1)
+        pending = rows(env, "SELECT * FROM pending WHERE state = 'pending'")[0]
+        waiting = {"profile": "atlas", "kind": "approval", "since": pending["created_at"]}
+        target = linked["topic_id"]
+
+        _, session, gate = await ask_head(env, topic, "승인 어떻게 됐어?")
+        index = tool(session, action="index")
+        assert [r["waiting"] for r in index["rows"] if r.get("topic_id") == target] == [[waiting]]
+        read = tool(session, action="read", topic_id=target)
+        assert read["rows"][-1] == {"type": "waiting", **waiting}
+        again = tool(session, action="connect", profile="atlas", topic_id=target, instruction="끝나면 이것도 해 줘")
+        assert again["rows"][0]["waiting"] == [waiting]
+        shown = json.dumps([index, read, again], ensure_ascii=False)
+        assert pending["id"] not in shown and Approval.command not in shown and Approval.description not in shown
+
+        await env.ok(await env.post(f"/pending/{pending['id']}/respond", {"choice": "deny"}))
+        gate.open()
+        await env.idle()
+        denied, plain = [t for t in head_texts(env) if t.startswith(HEAD_RELAY_MARKER)]
+        assert "\n사용자가 거절한 승인 1건 · 답하지 않은 채 닫힌 승인·질문 1건\n--- 직원 답 ---\n" in denied
+        assert Approval.command not in denied and Approval.description not in denied
+        assert "거절한 승인" not in plain and "답하지 않은 채 닫힌" not in plain
 
 
 # -- 6절 롤백 -----------------------------------------------------------------------------------------------------------

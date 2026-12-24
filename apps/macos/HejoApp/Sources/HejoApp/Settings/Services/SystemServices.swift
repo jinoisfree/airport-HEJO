@@ -142,23 +142,48 @@ protocol NotificationControlling: AnyObject {
     func authorizationStatus() async -> NotificationAuthorization
     func requestAuthorization() async -> NotificationAuthorization
     func post(_ notice: SystemNotice) async
+    /// 게시한 알림을 지운다(이미 보인 것과 아직 대기 중인 것 모두). 없는 id면 아무 일도 없다.
+    func withdraw(id: String)
+    /// 사용자가 주제가 있는 알림을 누르면 그 주제 id로 부른다.
+    func onSelect(_ open: @escaping @MainActor (String) -> Void)
     func openSystemSettings()
 }
 
-/// 앱이 활성이어도 시스템 알림을 배너로 띄운다. macOS는 이 대리자가 없으면 활성 앱이 보낸 알림을 표시하지 않는다.
-/// 창을 보고 있어 배너가 필요 없는 알림은 `NotificationPolicy`가 이미 앱 안 표시로 보낸다.
-private final class ActiveAppBanner: NSObject, UNUserNotificationCenterDelegate, Sendable {
-    /// 알림 센터는 대리자를 약하게 잡으므로 여기서 붙잡아 둔다.
-    static let shared = ActiveAppBanner()
+/// 게시만 하는 구현(시험용 대역 등)의 기본값: 아무것도 하지 않는다.
+extension NotificationControlling {
+    func withdraw(id: String) {}
+    func onSelect(_ open: @escaping @MainActor (String) -> Void) {}
+}
 
+/// 알림 센터의 대리자. 알림 센터에는 대리자가 하나뿐이라 배너 표시와 누름을 함께 맡는다.
+private final class SystemNoticeDelegate: NSObject, UNUserNotificationCenterDelegate, Sendable {
+    private let open: @MainActor (String) -> Void
+    init(_ open: @escaping @MainActor (String) -> Void) { self.open = open }
+
+    /// 앱이 활성이어도 시스템 알림을 배너로 띄운다. macOS는 이 응답이 없으면 활성 앱이 보낸 알림을 표시하지 않는다.
+    /// 창을 보고 있어 배너가 필요 없는 알림은 `NotificationPolicy`가 이미 앱 안 표시로 보낸다.
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
         [.banner, .list, .sound]
+    }
+
+    /// 알림을 누르면 게시할 때 실은 주제를 연다.
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        if response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+           let topicID = SystemNotifications.topicID(in: response.notification.request.content.userInfo) {
+            Task { @MainActor [open] in open(topicID) }
+        }
+        completionHandler()
     }
 }
 
 @MainActor
 final class SystemNotifications: NotificationControlling {
     private let bundle: Bundle
+    /// 알림 센터는 대리자를 약하게 잡으므로 여기서 붙들어 둔다.
+    private var delegate: SystemNoticeDelegate?
     init(bundle: Bundle = .main) { self.bundle = bundle }
 
     private var available: Bool { bundle.bundleURL.pathExtension == "app" && bundle.bundleIdentifier != nil }
@@ -178,17 +203,39 @@ final class SystemNotifications: NotificationControlling {
 
     func post(_ notice: SystemNotice) async {
         guard available else { return }
+        let request = UNNotificationRequest(identifier: notice.id, content: Self.content(for: notice), trigger: nil)
+        try? await UNUserNotificationCenter.current().add(request)
+    }
+
+    func withdraw(id: String) {
+        guard available else { return }
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: [id])
+        center.removeDeliveredNotifications(withIdentifiers: [id])
+    }
+
+    /// 대리자를 다는 유일한 곳. 앱이 시작할 때 한 번 부르며, 그 뒤로 다른 `SystemNotifications`가 게시한 알림에도 똑같이 적용된다.
+    func onSelect(_ open: @escaping @MainActor (String) -> Void) {
+        guard available else { return }
+        let delegate = SystemNoticeDelegate(open)
+        self.delegate = delegate
+        UNUserNotificationCenter.current().delegate = delegate
+    }
+
+    static func content(for notice: SystemNotice) -> UNNotificationContent {
         let content = UNMutableNotificationContent()
         content.title = notice.title
         content.body = notice.body
         content.sound = notice.sound ? .default : nil
-        if let topicID = notice.topicID { content.userInfo = ["topic_id": topicID] }
+        if let topicID = notice.topicID { content.userInfo = [topicKey: topicID] }
         content.threadIdentifier = notice.topicID ?? notice.kind.rawValue
-        let request = UNNotificationRequest(identifier: notice.id, content: content, trigger: nil)
-        let center = UNUserNotificationCenter.current()
-        center.delegate = ActiveAppBanner.shared
-        try? await center.add(request)
+        return content
     }
+
+    private nonisolated static let topicKey = "topic_id"
+
+    /// 게시할 때 실은 주제 id.
+    nonisolated static func topicID(in userInfo: [AnyHashable: Any]) -> String? { userInfo[topicKey] as? String }
 
     func openSystemSettings() {
         if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {

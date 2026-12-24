@@ -976,6 +976,16 @@ async def put_agent_config(request: Request) -> Response:
     return _ok(await _svc().put_agent_config(_p(request, "agent_profile"), await _optional_body(request)))
 
 
+@router.get("/agents/{agent_profile}/grants", include_in_schema=False)
+async def agent_grants(request: Request) -> Response:
+    return _ok(await _svc().agent_grants(_p(request, "agent_profile")))
+
+
+@router.delete("/agents/{agent_profile}/grants/{grant_id}", include_in_schema=False)
+async def delete_agent_grant(request: Request) -> Response:
+    return _ok(await _svc().delete_agent_grant(_p(request, "agent_profile"), _p(request, "grant_id")))
+
+
 @router.put("/agents/{agent_profile}/toolsets/{name}", include_in_schema=False)
 async def put_agent_toolset(request: Request) -> Response:
     return _ok(await _svc().put_agent_toolset(_p(request, "agent_profile"), _p(request, "name"), await _body(request)))

@@ -1,0 +1,62 @@
+{
+  "method": "PUT",
+  "path": "/api/plugins/hejo_app/agents/atlas/config",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "approvals": {
+        "question_timeout": 600
+      }
+    }
+  },
+  "status": 200,
+  "response": {
+    "profile": "atlas",
+    "model": {
+      "provider": "example-provider",
+      "id": "model-example-1"
+    },
+    "reasoning": "high",
+    "approvals": {
+      "mode": "smart",
+      "timeout": 300,
+      "question_timeout": 600
+    },
+    "toolsets": [
+      {
+        "name": "web",
+        "enabled": true,
+        "configured": true,
+        "description": "웹 검색과 웹페이지 본문 가져오기"
+      },
+      {
+        "name": "browser",
+        "enabled": true,
+        "configured": true,
+        "description": "브라우저를 띄워 웹페이지를 열고 클릭·입력하기"
+      },
+      {
+        "name": "github",
+        "enabled": false,
+        "configured": false,
+        "description": ""
+      }
+    ],
+    "skills": [
+      {
+        "name": "screenshot-compare",
+        "enabled": true
+      },
+      {
+        "name": "code-review",
+        "enabled": false
+      }
+    ],
+    "format_guide": true,
+    "format_guide_set": false
+  }
+}

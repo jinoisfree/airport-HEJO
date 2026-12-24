@@ -1,0 +1,27 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/agents/atlas/grants",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1"
+    }
+  },
+  "status": 200,
+  "response": {
+    "items": [
+      {
+        "id": "agr_example_2",
+        "server": "example-notes",
+        "tool": "delete_page",
+        "created_at": "2026-01-01T00:20:00Z"
+      },
+      {
+        "id": "agr_example_1",
+        "server": "example-notes",
+        "tool": "update_page",
+        "created_at": "2026-01-01T00:10:00Z"
+      }
+    ]
+  }
+}

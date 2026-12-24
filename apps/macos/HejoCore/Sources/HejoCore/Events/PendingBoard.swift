@@ -27,12 +27,12 @@ public struct PendingBoard: Sendable, Equatable {
     public var approvalCount: Int { items.filter { $0.kind == .approval }.count }
     public var questionCount: Int { items.filter { $0.kind == .question }.count }
 
-    /// 답이 필요한 주제 id들. 대기 목록의 순서(오래된 것부터)로 처음 나온 주제들 다음에
+    /// 답이 필요한 주제 id들. 대기 목록의 순서(오래된 것부터)로 처음 나온 답할 주제들(`Pending.answerTopicID`) 다음에
     /// 카드 대기 주제들(`cardTopics` 순서, 이미 나온 주제는 건너뜀)이다.
     /// '내 답 필요 N'의 N은 `topicIDsNeedingAnswer.count`이고, 누르면 이 순서대로 이동한다.
     public var topicIDsNeedingAnswer: [String] {
         var seen = Set<String>()
-        return (items.map(\.topicID) + cardTopics.map(\.topicID)).filter { seen.insert($0).inserted }
+        return (items.map(\.answerTopicID) + cardTopics.map(\.topicID)).filter { seen.insert($0).inserted }
     }
 
     /// '내 답 필요 N'.
@@ -43,12 +43,14 @@ public struct PendingBoard: Sendable, Equatable {
         items.filter { $0.topicID == topicID || $0.origin?.topicID == topicID }
     }
 
-    /// 그 주제의 프로젝트 id(대기 항목이 먼저, 없으면 카드 대기 주제). 목록에 없으면 `nil`.
+    /// 그 주제의 프로젝트 id(대기가 생긴 주제, 대기의 원래 주제, 카드 대기 주제 순서로 찾는다). 목록에 없으면 `nil`.
     public func projectID(forTopic topicID: String) -> String? {
-        items.first { $0.topicID == topicID }?.projectID ?? cardTopics.first { $0.topicID == topicID }?.projectID
+        items.first { $0.topicID == topicID }?.projectID
+            ?? items.first { $0.answerTopicID == topicID }?.answerProjectID
+            ?? cardTopics.first { $0.topicID == topicID }?.projectID
     }
 
-    /// 이벤트를 반영한다. `approval.requested`·`question.requested`는 추가(같은 id는 무시),
+    /// 이벤트를 반영한다. `approval.requested`·`question.requested`는 추가(같은 id는 그 자리에서 교체),
     /// `approval.resolved`·`question.resolved`는 제거한다. `topic.updated`는 카드 대기 목록을 이어 간다:
     /// 보관되지 않은 주제가 "`HOLDING`이고 `pending_count == 0`"이거나 "`dev_link.attention`이 있음"(개발 결정 대기)이면
     /// 순서 자리에 넣고(이미 있으면 그대로), 그 밖이면(보관된 주제 포함) 뺀다.
@@ -83,7 +85,10 @@ public struct PendingBoard: Sendable, Equatable {
     }
 
     private mutating func add(_ pending: Pending) {
-        guard !items.contains(where: { $0.id == pending.id }) else { return }
-        items.append(pending)
+        if let index = items.firstIndex(where: { $0.id == pending.id }) {
+            items[index] = pending
+        } else {
+            items.append(pending)
+        }
     }
 }

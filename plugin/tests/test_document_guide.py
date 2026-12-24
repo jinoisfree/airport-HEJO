@@ -5,6 +5,7 @@ import pytest
 from fake_hermes import Complete, Raise
 from harness import async_test, make_env, messages, new_topic, send, without_artifact_guide
 from head.test_acceptance_delegation import HEAD, delegate, stage, turns
+from hejo_app.document_guide import GUIDE_TEXT
 from hejo_app.runner import HermesUnavailable
 from stage6_util import ok_message, upload
 from test_stage10_resume import _customer_topic
@@ -64,6 +65,14 @@ async def test_retry_and_followup_keep_document_rules_without_formatting_or_atta
                      "구조 변경", "복제·재생성·삭제", "실행 전에 사용자에게 확인", "기존 승인 절차",
                      "다시 쓰기 전에 반영 상태", "완료 전에는 재조회", "누락·중복·요청 외 변경"):
             assert rule in guide
+
+
+def test_clear_deletion_is_not_asked_twice_but_approval_stays():
+    line, = [line for line in GUIDE_TEXT.splitlines() if "삭제" in line]
+    for rule in ("요청에 없는 구조 변경(열 추가 등)·복제·재생성·삭제는 실행 전에 사용자에게 확인",
+                 "대상과 삭제를 분명히 지시했으면 말로 다시 묻지 말고 진행", "승인 카드가 뜨면 그것이 확인",
+                 "대상이 불명확한 삭제는 먼저 질문", "반드시 기존 승인 절차", "건너뛰거나 우회하지 마세요"):
+        assert rule in line, rule
 
 
 @async_test

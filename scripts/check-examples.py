@@ -416,9 +416,12 @@ def check_stage7_shapes(where, d):
         if resp["reasoning"] is not None and not isinstance(resp["reasoning"], str):
             fail(where, "AgentConfig.reasoning이 null 또는 문자열이 아니다")
         ap = resp["approvals"]
-        if not (isinstance(ap, dict) and set(ap) == {"mode", "timeout"} and ap["mode"] in APPROVAL_MODES
-                and is_int(ap["timeout"]) and 1 <= ap["timeout"] <= 3600):
-            fail(where, "AgentConfig.approvals가 {mode(manual·smart·off), timeout(1~3600 정수)}가 아니다")
+        if not (isinstance(ap, dict) and set(ap) == {"mode", "timeout", "question_timeout"}
+                and ap["mode"] in APPROVAL_MODES
+                and is_int(ap["timeout"]) and 1 <= ap["timeout"] <= 3600
+                and is_int(ap["question_timeout"]) and ap["question_timeout"] >= 0):
+            fail(where, "AgentConfig.approvals가 {mode(manual·smart·off), timeout(1~3600 정수), "
+                        "question_timeout(0 이상 정수)}가 아니다")
         for t in resp["toolsets"] if isinstance(resp["toolsets"], list) else [None]:
             if not toolset_row_ok(t):
                 fail(where, "AgentConfig.toolsets 원소가 {name, enabled, configured, description(0~120자)}가 아니다")

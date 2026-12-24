@@ -89,13 +89,13 @@ async def test_config_get_reads_everything_from_hermes_and_defaults_are_smart_30
         assert list(data) == ["profile", "model", "reasoning", "approvals", "toolsets", "skills", "format_guide", "format_guide_set"]
         assert data["profile"] == "atlas" and data["reasoning"] is None
         assert data["model"] == {"provider": "example-provider", "id": "model-example-1"}
-        assert data["approvals"] == {"mode": "smart", "timeout": 300}
+        assert data["approvals"] == {"mode": "smart", "timeout": 300, "question_timeout": 90}
         assert all(set(t) == {"name", "enabled", "configured", "description"} for t in data["toolsets"]) and data["toolsets"]
         assert all(set(s) == {"name", "enabled"} for s in data["skills"]) and data["skills"]
         assert {t["name"]: t["configured"] for t in data["toolsets"]}["code_execution"] is False
-        env.fake.profile_config["atlas"] = {"agent": {"reasoning_effort": "high"}, "approvals": {"mode": "off", "timeout": 42}}
+        env.fake.profile_config["atlas"] = {"agent": {"reasoning_effort": "high", "clarify_timeout": 0}, "approvals": {"mode": "off", "timeout": 42}}
         again = await env.ok(await env.get("/agents/atlas/config"))
-        assert again["reasoning"] == "high" and again["approvals"] == {"mode": "off", "timeout": 42}
+        assert again["reasoning"] == "high" and again["approvals"] == {"mode": "off", "timeout": 42, "question_timeout": 0}
 
 
 @async_test
@@ -125,7 +125,7 @@ async def test_put_approvals_and_reasoning_go_to_hermes_deep_merged_and_the_resp
         assert env.fake.calls_of("update_config") == [
             {"profile": "mira", "patch": {"agent": {"reasoning_effort": "xhigh"}, "approvals": {"mode": "manual", "timeout": 600}}}]
         assert env.fake.calls_of("set_model") == []  # 모델은 보내지 않았다
-        assert data["reasoning"] == "xhigh" and data["approvals"] == {"mode": "manual", "timeout": 600}
+        assert data["reasoning"] == "xhigh" and data["approvals"] == {"mode": "manual", "timeout": 600, "question_timeout": 90}
         stored = env.fake.profile_config["mira"]  # 깊게 합쳐졌다: 보내지 않은 키는 그대로
         assert stored["approvals"]["cron_mode"] == "deny" and stored["display"] == {"x": 1}
         assert data == await env.ok(await env.get("/agents/mira/config"))  # 다시 읽은 값과 같다
@@ -151,7 +151,31 @@ async def test_partial_approvals_changes_only_what_was_sent(hermes_home):
         await env.ok(await put_config(env, "mira", approvals={"mode": "off"}))
         assert env.fake.calls_of("update_config")[-1]["patch"] == {"approvals": {"mode": "off"}}  # off도 서버는 409를 내지 않는다
         data = await env.ok(await put_config(env, "mira", approvals={"timeout": 1}))
-        assert data["approvals"] == {"mode": "off", "timeout": 1}
+        assert data["approvals"] == {"mode": "off", "timeout": 1, "question_timeout": 90}
+
+
+@pytest.mark.parametrize("before, patch", [
+    ({"agent": {"clarify_timeout": 0, "max_turns": 9}}, {"agent": {"clarify_timeout": 600}}),
+    ({"agent": {"clarify_timeout": 30}, "clarify": {"timeout": 45, "x": 1}}, {"clarify": {"timeout": 600}}),
+], ids=["agent", "legacy"])
+@async_test
+async def test_question_timeout_is_written_to_the_key_hermes_reads(hermes_home, before, patch):
+    async with make_env(hermes_home) as env:
+        env.fake.profile_config["mira"] = before
+        data = await env.ok(await put_config(env, "mira", approvals={"question_timeout": 600}))
+        assert data["approvals"] == {"mode": "smart", "timeout": 300, "question_timeout": 600}
+        assert env.fake.calls_of("update_config") == [{"profile": "mira", "patch": patch}]
+        (section, value), = patch.items()
+        assert env.fake.profile_config["mira"] == {**before, section: {**before[section], **value}}  # 다른 키는 그대로
+        assert data == await env.ok(await env.get("/agents/mira/config"))
+
+
+@async_test
+async def test_question_timeout_goes_with_the_other_items_in_one_write(hermes_home):
+    async with make_env(hermes_home) as env:
+        await env.ok(await put_config(env, "mira", reasoning="high", approvals={"timeout": 60, "question_timeout": 120}))
+        assert env.fake.calls_of("update_config") == [{"profile": "mira", "patch": {
+            "agent": {"reasoning_effort": "high", "clarify_timeout": 120}, "approvals": {"timeout": 60}}}]
 
 
 @async_test
@@ -231,7 +255,7 @@ async def test_model_null_is_invalid_value_and_nothing_is_changed_or_sent_to_her
         assert env.fake.calls_of("update_config") == [] and env.fake.calls_of("set_model") == []
         assert env.fake.main_models.get("mira") == before and env.fake.profile_config.get("mira", {}) == {}
         again = await env.ok(await env.get("/agents/mira/config"))
-        assert again["reasoning"] is None and again["approvals"] == {"mode": "smart", "timeout": 300}
+        assert again["reasoning"] is None and again["approvals"] == {"mode": "smart", "timeout": 300, "question_timeout": 90}
 
 
 @async_test
@@ -301,6 +325,8 @@ async def test_model_outside_the_models_list_is_invalid_value_and_hermes_is_not_
     ({"approvals": {"timeout": 12.5}}, "invalid_value", "approvals.timeout"),
     ({"approvals": {"timeout": "30"}}, "invalid_value", "approvals.timeout"),
     ({"approvals": {"timeout": None}}, "invalid_value", "approvals.timeout"),
+    *(({"approvals": {"mode": "off", "question_timeout": bad}}, "invalid_value", "approvals.question_timeout")
+      for bad in (0, 3601, -1, True, 12.5, "30", None)),
     ({"approvals": {"mode": "auto"}}, "invalid_value", "approvals.mode"),
     ({"approvals": {"mode": "OFF"}}, "invalid_value", "approvals.mode"),
     ({"approvals": {"mode": None}}, "invalid_value", "approvals.mode"),
@@ -332,8 +358,8 @@ async def test_config_put_validation_errors_change_nothing(hermes_home, body, co
 async def test_config_put_boundaries_are_accepted(hermes_home):
     async with make_env(hermes_home) as env:
         for timeout in (1, 3600):
-            data = await env.ok(await put_config(env, "mira", approvals={"timeout": timeout}))
-            assert data["approvals"]["timeout"] == timeout
+            data = await env.ok(await put_config(env, "mira", approvals={"timeout": timeout, "question_timeout": timeout}))
+            assert data["approvals"]["timeout"] == data["approvals"]["question_timeout"] == timeout
         for mode in ("manual", "smart", "off"):
             assert (await env.ok(await put_config(env, "mira", approvals={"mode": mode})))["approvals"]["mode"] == mode
         for level in ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"):  # `none` = 추론 끔(Hermes `parse_reasoning_effort`)

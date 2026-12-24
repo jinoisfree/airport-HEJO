@@ -246,6 +246,13 @@ def test_connect_guidance_covers_failure_and_recovery():
         assert phrase in description
 
 
+def test_guidance_reuses_topics_and_answers_approval_status():
+    description = TOOL_SCHEMA["description"]
+    for phrase in ("같은 종류의 일은 새 주제를 만들지 말고 기존 주제에 이어서 넘기세요", "그 주제에서만 이어집니다",
+                   "승인 상태를 물으면 index로 확인해 답하세요", "먼저 알리는 글은 쓰지 마세요", "대리 승인하지"):
+        assert phrase in description
+
+
 @async_test
 async def test_registered_connect_from_control_room(hermes_home, finance_tools):
     """T1 등록된 도구의 목차에서 대상을 골라 실제 위임 기록과 중복·거절을 확인한다."""

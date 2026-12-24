@@ -17,7 +17,8 @@
     "reasoning": "high",
     "approvals": {
       "mode": "smart",
-      "timeout": 300
+      "timeout": 300,
+      "question_timeout": 90
     },
     "toolsets": [
       {

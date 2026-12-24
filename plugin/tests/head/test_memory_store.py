@@ -663,3 +663,26 @@ def test_delivery_state_and_reply_of(ms, seed, store):
     assert ms.reply_of(running) is None
     assert ms.reply_of(seed.delivery(m, sid, state="queued")) is None
     assert ms.reply_of("dlv_none") is None
+
+
+def test_reply_of_counts_user_denials_and_timeouts(ms, seed):
+    tid = seed.topic(seed.project("앱"))
+    sid = seed.session(tid, "atlas")
+    m = seed.user(tid, "해줘", ["atlas"])
+    done, other = seed.delivery(m, sid, state="done"), seed.delivery(m, sid, state="done")
+
+    def closed(kind, resolved_by, resolution, delivery_id=done):
+        seed.pending(tid, "atlas", kind, delivery_id=delivery_id, resolved_by=resolved_by, resolution=resolution)
+
+    closed("approval", "user", {"choice": "deny"})
+    closed("approval", "user", {"choice": "deny"})
+    closed("approval", "user", {"choice": "allow_once"})
+    closed("approval", "auto", {"choice": "allow_once"})
+    closed("approval", "auto", {"choice": "deny"})          # 플러그인이 닫은 것은 사용자의 거절이 아니다
+    closed("approval", "timeout", {"choice": "deny"})       # 답이 없던 허락도 deny로 적히지만 거절로 세지 않는다
+    closed("question", "timeout", {"answers": {"q1": None}})
+    closed("question", "timeout", {"answers": {"q1": None}})
+    closed("question", "user", {"answers": {"q1": None}})   # 건너뛴 질문
+    closed("approval", "user", {"choice": "deny"}, other)
+    assert ms.reply_of(done) == ReplyInfo("done", "", None, denied=2, timed_out=3)
+    assert ms.reply_of(other) == ReplyInfo("done", "", None, denied=1)

@@ -376,6 +376,38 @@ final class FakeSettingsAPI: SettingsServerAPI, @unchecked Sendable {
         }
     }
 
+    // MARK: 직원 단위 허용
+
+    /// 직원별 허용(최근 것부터). `nil`이면 이 경로를 모르는 옛 서버다.
+    var grants: [String: [AgentGrant]]? = [:]
+    var grantsReadFailure: SettingsAPIError?
+    var grantDeleteFailure: SettingsAPIError?
+    /// 응답을 돌려주기 전에 기다린다(늦게 온 응답 시험). 요청 글을 받으며, 값은 기다리기 전에 정해진다.
+    var grantsPause: (@Sendable (String) async -> Void)?
+
+    func agentGrants(profile: String) async throws -> [AgentGrant]? {
+        let request = "GET /agents/\(profile)/grants"
+        log(request)
+        let result = lock.withLock { grants.map { $0[profile] ?? [] } }
+        let failure = grantsReadFailure
+        if let grantsPause { await grantsPause(request) }
+        if let failure { throw failure }
+        return result
+    }
+
+    func deleteAgentGrant(profile: String, id: String) async throws -> [AgentGrant] {
+        let request = "DELETE /agents/\(profile)/grants/\(id)"
+        log(request)
+        let failure = grantDeleteFailure
+        let rest: [AgentGrant] = lock.withLock {
+            if failure == nil { grants?[profile]?.removeAll { $0.id == id } }
+            return grants?[profile] ?? []
+        }
+        if let grantsPause { await grantsPause(request) }
+        if let failure { throw failure }
+        return rest
+    }
+
     /// 다른 곳에서 바뀐 설정을 흉내 낸다.
     func setConfig(_ config: SettingsAgentConfig, for profile: String) { lock.withLock { configs[profile] = config } }
 
@@ -398,6 +430,7 @@ final class FakeSettingsAPI: SettingsServerAPI, @unchecked Sendable {
         }
         if let mode = update.approvalMode { parts.append("approvals.mode=\(mode.rawValue)") }
         if let timeout = update.approvalTimeout { parts.append("approvals.timeout=\(timeout)") }
+        if let timeout = update.questionTimeout { parts.append("approvals.question_timeout=\(timeout)") }
         switch update.formatGuide {
         case .set(let on)?: parts.append("format_guide=\(on)")
         case .clear?: parts.append("format_guide=null")
@@ -422,6 +455,10 @@ final class FakeSettingsAPI: SettingsServerAPI, @unchecked Sendable {
             if let timeout = update.approvalTimeout {
                 guard ApprovalTimeoutRule.range.contains(timeout) else { throw SettingsAPIError.invalidValue(message: "범위 밖") }
                 config.approvals.timeout = timeout
+            }
+            if let timeout = update.questionTimeout {
+                guard (1...3_600).contains(timeout) else { throw SettingsAPIError.invalidValue(message: "범위 밖") }
+                config.approvals.questionTimeout = timeout
             }
             // 직원별 값이 없으면 실제 적용 값은 앱 공통 값이다.
             switch update.formatGuide {

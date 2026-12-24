@@ -231,14 +231,17 @@ const completed = (id, topicId = 't2', extra = {}) => ['message.completed', {
 
 test('종류와 문구, 조용한 답의 표시는 맥 원본과 같다', () => {
   const policy = readFileSync(new URL('Settings/Logic/NotificationPolicy.swift', MAC), 'utf8');
-  const found = [...policy.matchAll(/id: "(\w+):" \+[^)]*?title: "\\\([\w.]+\) · ([^"]+)",\s*body: ("([^"]+)"|pending\.flightCode)/g)];
+  // id 접두는 글자 그대로이거나 상수 이름이다. 상수는 원본에 적힌 값으로 푼다.
+  const constants = new Map([...policy.matchAll(/static let (\w+) = "(\w+):"\n/g)].map(([, name, value]) => [name, value]));
+  const found = [...policy.matchAll(/id: (?:"(\w+):"|(\w+)) \+[^)]*?title: "\\\([\w.]+\) · ([^"]+)",\s*body: (?:"([^"]+)"|pending\.flightCode)/g)]
+    .map(([, literal, name, tail, body]) => ({ kind: literal ?? constants.get(name), tail, body }));
   assert.equal(found.length, 4);
-  for (const [, kind, tail, , body] of found) {
+  for (const { kind, tail, body } of found) {
     const [type, data] = kind === 'approval' ? approval('x') : kind === 'question' ? ['question.requested', approval('x')[1]] : completed('x', 't2', { state: kind });
     const { at: _, ...notice } = noticeOf({ type, data });
     assert.deepEqual(notice, { id: `${kind}:x`, kind, title: `atlas · ${tail}`, body: body ?? 'HJ108', topicId: 't2' });
   }
-  assert.deepEqual([...KINDS].sort(), found.map((item) => item[1]).sort());
+  assert.deepEqual([...KINDS].sort(), found.map((item) => item.kind).sort());
 
   const silent = readFileSync(new URL('Terminal/Logic/SilentReply.swift', MAC), 'utf8');
   const markers = JSON.parse(`[${/markers: Set<String> = \[([^\n]+)\]/.exec(silent)[1]}]`);

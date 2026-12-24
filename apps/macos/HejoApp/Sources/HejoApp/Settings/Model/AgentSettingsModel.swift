@@ -15,12 +15,20 @@ enum AgentSettingsText {
     /// 접근성 식별자(AX 스모크가 찾는다).
     static let formatGuideIdentifier = "settings.agents.formatGuide"
     static let formatGuideFollowCommonIdentifier = "settings.agents.formatGuide.followCommon"
+    static let grantsNote = "‘이 직원은 항상’으로 허용한 연결 도구예요. 취소하면 다음 요청부터 다시 물어요."
+    static let grantsEmpty = "항상 허용한 도구가 없어요. 승인 카드에서 ‘이 직원은 항상’을 누르면 여기에 보여요."
+    static let grantsUnsupported = "서버의 hejo_app 플러그인이 이 목록을 아직 몰라요. 플러그인을 업데이트하면 볼 수 있어요."
 }
 
 @MainActor
 final class AgentSettingsModel: ObservableObject {
     enum ModelOptionsState: Equatable {
         case idle, loading, loaded, failed(String)
+    }
+
+    /// '이 직원은 항상'으로 준 허용 목록. 읽지 못해도 설정의 나머지는 그대로 쓴다.
+    enum GrantsState: Equatable {
+        case loading, loaded([AgentGrant]), unsupported, failed(String)
     }
 
     private let api: any SettingsServerAPI
@@ -34,6 +42,10 @@ final class AgentSettingsModel: ObservableObject {
     @Published private(set) var modelOptionsState: ModelOptionsState = .idle
     @Published private(set) var message: String?
     @Published private(set) var busy = false
+    @Published private(set) var grants: GrantsState = .loading
+    /// 허용을 취소하지 못한 까닭. 목록 바로 아래에 보인다.
+    @Published private(set) var grantsMessage: String?
+    private var grantsRequest = UUID()
 
     private let studioConsentProvider: @MainActor () -> StudioConsentSession?
     var studioConsent: StudioConsentSession? { studioConsentProvider() }
@@ -112,6 +124,7 @@ final class AgentSettingsModel: ObservableObject {
         profile = newProfile
         config = nil; modelOptions = nil; message = nil
         modelOptionsState = .idle
+        grantsRequest = UUID(); grants = .loading; grantsMessage = nil
         guard let newProfile else { return }
         await reread(newProfile)
         guard token == selection, config != nil else { return }
@@ -184,6 +197,54 @@ final class AgentSettingsModel: ObservableObject {
     func setApprovalTimeout(_ text: String) async -> Bool {
         guard let seconds = ApprovalTimeoutRule.parse(text) else { message = "승인 시간 제한은 \(ApprovalTimeoutRule.hint)여야 해요."; return false }
         return await apply(SettingsAgentConfigUpdate(approvalTimeout: seconds)) { $0.approvals.timeout == seconds }
+    }
+
+    /// 질문 대기 시간. 제한 없음(0)을 고치지 않고 저장하면 보내지 않는다(서버는 0을 쓰기로 받지 않는다).
+    @discardableResult
+    func setQuestionTimeout(_ text: String) async -> Bool {
+        if config?.approvals.questionTimeout == 0, ["", "0"].contains(text.trimmingCharacters(in: .whitespaces)) {
+            message = nil
+            return true
+        }
+        guard let seconds = QuestionTimeoutRule.parse(text) else { message = "질문 대기 시간은 \(QuestionTimeoutRule.hint)여야 해요."; return false }
+        return await apply(SettingsAgentConfigUpdate(questionTimeout: seconds)) { $0.approvals.questionTimeout == seconds }
+    }
+
+    // MARK: 직원 단위 허용
+
+    /// 허용 목록을 읽는다. 결과는 `grants`에만 남기고 `message`·`busy`는 건드리지 않는다.
+    func loadGrants() async {
+        guard let profile else { return }
+        let request = UUID()
+        grantsRequest = request
+        grants = .loading
+        grantsMessage = nil
+        let result: GrantsState
+        do {
+            result = try await api.agentGrants(profile: profile).map { .loaded($0) } ?? .unsupported
+        } catch {
+            result = .failed(Self.text(error))
+        }
+        // 화면을 떠나 취소된 읽기는 실패로 보이지 않는다. 다시 열면 새로 읽는다.
+        guard request == grantsRequest, !Task.isCancelled else { return }
+        grants = result
+    }
+
+    /// 허용 하나를 취소하고 서버가 준 남은 목록으로 바꾼다. 실패하면 목록을 그대로 두고 알린다.
+    func removeGrant(_ id: String) async {
+        guard let profile else { return }
+        let token = selection
+        let server = studioServerGeneration
+        grantsMessage = nil
+        do {
+            let rest = try await api.deleteAgentGrant(profile: profile, id: id)
+            guard token == selection, server == studioServerGeneration else { return }
+            grantsRequest = UUID()  // 취소 전 목록을 들고 늦게 온 읽기를 버린다.
+            grants = .loaded(rest)
+        } catch {
+            guard token == selection, server == studioServerGeneration else { return }
+            grantsMessage = "허용을 취소하지 못했어요. \(Self.text(error))"
+        }
     }
 
     /// 보내고, 확인 요구(409)면 질문한 뒤 `confirm: true`로 다시 보내고, 끝나면 다시 읽어 `expected`가 맞는지 본다.

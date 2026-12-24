@@ -12,7 +12,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable, Protocol
+from typing import Any, Awaitable, Callable, Iterable, Protocol
 
 # -- 값 집합 -----------------------------------------------------------------------------------------------------------
 KIND_TOPIC_SUMMARY = "topic_summary"      # 주제마다 한 건. 고쳐 쓴다(덧붙이지 않는다)
@@ -348,6 +348,18 @@ class ReplyInfo:
     error_code: str | None
     has_vault_activity: bool = False  # 보고 안내용. 승인·실행 여부를 나타내지 않는다.
     activities_truncated: bool = False
+    denied: int = 0                  # 사용자가 거절한 허락 수
+    timed_out: int = 0               # HEJO에서 답하지 않은 채 닫힌 허락·질문 수(시간 초과·중단·재시작·다른 화면의 답)
+
+
+@dataclass(frozen=True)
+class PendingWait:
+    """사용자의 답을 기다리는 허락·질문을 (주제, 직원, 종류)로 묶은 것. 내용과 대기 id는 담지 않는다."""
+
+    topic_id: str
+    profile: str
+    kind: str                        # "approval" | "question"
+    since: str                       # 그중 가장 이른 created_at
 
 
 @dataclass(frozen=True)
@@ -691,6 +703,9 @@ class MemoryStoreP(Protocol):
         ...
     def reply_of(self, delivery_id: str) -> ReplyInfo | None:
         """끝난(done·failed) 전달의 결과. 본문은 그 전달의 답 글(`reply_message_id`)의 text. 끝나지 않았거나 없으면 None."""
+        ...
+    def waits(self, topic_ids: Iterable[str]) -> list[PendingWait]:
+        """그 주제들에서 아직 답하지 않은 허락·질문(`pending`)을 (주제, 직원, 종류)로 묶은 것, 오래된 것부터. 범위는 거르지 않는다."""
         ...
 
 

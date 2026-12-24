@@ -599,6 +599,11 @@ class Store:
             "profile TEXT NOT NULL, access_hash BLOB NOT NULL, sealed BLOB NOT NULL, "
             "PRIMARY KEY (profile, access_hash))"
         )
+        self.conn.execute(  # 직원 단위 허용. 이 표에 닿는 모듈은 `agent_grants.py`뿐이다
+            "CREATE TABLE IF NOT EXISTS agent_grants ("
+            "id TEXT PRIMARY KEY, profile TEXT NOT NULL, server TEXT NOT NULL, tool TEXT NOT NULL, "
+            "created_at TEXT NOT NULL, UNIQUE(profile, server, tool))"
+        )
         self._ensure_head()
         self._ensure_artifacts()
         self._ensure_vault()

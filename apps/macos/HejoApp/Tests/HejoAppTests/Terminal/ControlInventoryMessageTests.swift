@@ -60,6 +60,63 @@ func runningScene(_ server: MockHejoServer, secondsAgo: Int = 12) {
         #expect(await waitUntil { m.messages.items.first { $0.id == "msg_a1" }?.cleared == true })
     }
 
+    // H1: '이 직원은 항상' → {choice: allow_always_topic, scope: agent}. 직원 단위로 허용할 수 없는 요청(`agent_grant` 없음)에는 요청이 나가지 않는다.
+    // 다른 버튼의 본문에는 `scope`가 없다(d7a1a6d8 REQ-01, 계약 6절 **직원 단위 허용**).
+    @Test func h1_agentScopeIsSentOnlyForGrantableTools() async throws {
+        let grant = #","agent_grant":{"server":"example-notes","tool":"delete_page"}}"#
+        func grantable(_ id: String) -> String { String(Fixture.approval(id, topic: "topic_a").dropLast()) + grant }
+        let h = await TerminalHarness.make {
+            $0.plugin("GET", "/pending", .ok(Fixture.pendingList([
+                grantable("pnd_1"), grantable("pnd_2"), Fixture.approval("pnd_3", topic: "topic_a"),
+            ])))
+            $0.plugin("POST", "/pending/pnd_1/respond", .ok(#"{"id":"pnd_1","kind":"approval","state":"resolved","choice":"allow_always_topic","scope":"agent","resolved_by":"user","resolved_at":"2026-01-01T00:15:00Z"}"#))
+            $0.plugin("POST", "/pending/pnd_2/respond", .ok(#"{"id":"pnd_2","kind":"approval","state":"resolved","choice":"allow_always_topic","resolved_by":"user","resolved_at":"2026-01-01T00:15:00Z"}"#))
+        }
+        defer { h.cleanup() }
+        let m = h.model
+        try #require(await waitUntil { m.pendingForSelectedTopic.count == 3 })
+        let items = m.pendingForSelectedTopic
+        await m.perform(.respondApproval(items[0], .allowAlwaysTopic, scope: .agent))
+        #expect(h.server.sent("POST", "/pending/pnd_1/respond").map(\.json) == [["choice": .string("allow_always_topic"), "scope": .string("agent")]])
+        await m.perform(.respondApproval(items[1], .allowOnce, scope: .agent))
+        #expect(h.server.sent("POST", "/pending/pnd_2/respond").isEmpty)
+        await m.perform(.respondApproval(items[1], .allowAlwaysTopic))
+        #expect(h.server.sent("POST", "/pending/pnd_2/respond").map(\.json) == [["choice": .string("allow_always_topic")]])
+        await m.perform(.respondApproval(items[2], .allowAlwaysTopic, scope: .agent))
+        #expect(h.server.sent("POST", "/pending/pnd_3/respond").isEmpty)
+        #expect(m.pendingForSelectedTopic.map(\.id) == ["pnd_3"])
+    }
+
+    // H1: 버튼은 `agent_grant`가 있고 `choices`에 주제 허용이 있을 때만 하나 늘고, 나머지 버튼의 순서와 이름은 그대로다. 설명은 직원·도구·범위·취소하는 곳을 말한다.
+    @Test func h1_agentButtonAppearsOnlyWhenOffered() async {
+        func approval(_ choices: [ApprovalChoice], grant: Bool, tool: String? = nil) -> ApprovalPending {
+            var item = ApprovalPending(
+                id: "pnd", projectID: "proj_a", topicID: "topic_a", flightCode: "HJ001", profile: "atlas", deliveryID: "dlv",
+                toolName: tool, command: "cmd", description: "설명", choices: choices, createdAt: Fixture.ts)
+            if grant { item.agentGrant = AgentGrantOffer(server: "example-notes", tool: "delete_page") }
+            return item
+        }
+        func titles(_ item: ApprovalPending) -> [String] {
+            PendingCard.options(for: item).map { PendingCard.title($0.choice, scope: $0.scope, item: .approval(item), selectedTopicID: "topic_a") }
+        }
+        let all: [ApprovalChoice] = [.allowOnce, .allowAlwaysTopic, .deny]
+        #expect(titles(approval(all, grant: true)) == ["한 번 허락", "이 주제에서 항상", "이 직원은 항상", "거절"])
+        #expect(titles(approval(all, grant: false)) == ["한 번 허락", "이 주제에서 항상", "거절"])
+        #expect(titles(approval([.allowOnce, .deny], grant: true)) == ["한 번 허락", "거절"])
+        #expect(titles(approval(all, grant: true, tool: "browser_vault")) == ["거절"], "결제로 막힌 요청")
+
+        let help = PendingCard.agentGrantHelp(AgentGrantOffer(server: "example-notes", tool: "delete_page"), name: "Atlas")
+        for part in ["Atlas", "example-notes", "delete_page", "다른 대화에서도", "작업 승인", "취소"] { #expect(help.contains(part), "\(part)") }
+
+        // 버튼이 넷이어도 카드의 가장 좁은 폭을 넘지 않는다.
+        let h = await TerminalHarness.make()
+        defer { h.cleanup() }
+        let card = PendingCard(item: .approval(approval(all, grant: true)), members: [], model: h.model)
+        for width in [316, BubbleMetrics.minimumCardWidth] {
+            #expect(ViewProbe.reportedSize(of: card, proposedWidth: width).width <= width)
+        }
+    }
+
     // H2: 질문 카드 → 모든 qid를 담은 answers 전송, multi_select는 `, `로 결합, 답하지 않은 칸은 null.
     @Test func h2_questionAnswersCoverEveryQidAndJoinMultiSelect() async {
         let h = await TerminalHarness.make {

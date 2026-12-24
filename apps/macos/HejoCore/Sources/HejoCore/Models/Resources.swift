@@ -755,6 +755,8 @@ public struct ApprovalPending: Sendable, Equatable, Codable, Identifiable {
     public var createdAt: String
     /// 헤드가 넘긴 글에서 생긴 대기면 원래 주제(V7.7). 그 밖과 옛 응답은 `nil`.
     public var origin: PendingOrigin? = nil
+    /// 이 직원에게 계속 허용할 수 있는 연결 도구(계약 6절 **직원 단위 허용**). 줄 수 없는 요청과 옛 응답은 `nil`.
+    public var agentGrant: AgentGrantOffer? = nil
 
     public init(
         id: String, state: PendingState = .pending, projectID: String, topicID: String,
@@ -786,6 +788,7 @@ public struct ApprovalPending: Sendable, Equatable, Codable, Identifiable {
         case toolName = "tool_name"
         case patternKey = "pattern_key"
         case createdAt = "created_at"
+        case agentGrant = "agent_grant"
     }
 
     public init(from decoder: Decoder) throws {
@@ -808,6 +811,7 @@ public struct ApprovalPending: Sendable, Equatable, Codable, Identifiable {
         choices = try c.decode([ApprovalChoice].self, forKey: .choices)
         createdAt = try c.decode(String.self, forKey: .createdAt)
         origin = try c.decodeIfPresent(PendingOrigin.self, forKey: .origin)
+        agentGrant = try c.decodeIfPresent(AgentGrantOffer.self, forKey: .agentGrant)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -827,6 +831,7 @@ public struct ApprovalPending: Sendable, Equatable, Codable, Identifiable {
         try c.encode(choices, forKey: .choices)
         try c.encode(createdAt, forKey: .createdAt)
         try c.encodeIfPresent(origin, forKey: .origin)
+        try c.encodeIfPresent(agentGrant, forKey: .agentGrant)
     }
 }
 
@@ -963,6 +968,10 @@ public enum Pending: Sendable, Equatable, Codable, Identifiable {
         case .question(let p): return p.origin
         }
     }
+    /// 답할 주제(계약 5절 `origin`): 원래 주제가 있으면 그 주제, 없으면 이 대기의 주제.
+    public var answerTopicID: String { origin?.topicID ?? topicID }
+    /// 답할 주제의 프로젝트.
+    public var answerProjectID: String { origin?.projectID ?? projectID }
 
     private enum KindKey: String, CodingKey { case kind }
 
@@ -1037,26 +1046,29 @@ public struct PendingResolution: Sendable, Equatable, Codable {
     public var kind: PendingKind
     public var state: PendingState
     public var choice: ApprovalChoice?
+    /// 직원 단위로 허용했으면 `.agent`. 그 밖과 옛 응답은 `nil`.
+    public var scope: ApprovalScope?
     public var answers: [String: String?]?
     public var resolvedBy: ResolvedBy
     public var resolvedAt: String
 
     public init(
         id: String, kind: PendingKind, state: PendingState = .resolved,
-        choice: ApprovalChoice? = nil, answers: [String: String?]? = nil,
+        choice: ApprovalChoice? = nil, scope: ApprovalScope? = nil, answers: [String: String?]? = nil,
         resolvedBy: ResolvedBy, resolvedAt: String
     ) {
         self.id = id
         self.kind = kind
         self.state = state
         self.choice = choice
+        self.scope = scope
         self.answers = answers
         self.resolvedBy = resolvedBy
         self.resolvedAt = resolvedAt
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, kind, state, choice, answers
+        case id, kind, state, choice, scope, answers
         case resolvedBy = "resolved_by"
         case resolvedAt = "resolved_at"
     }
@@ -1067,6 +1079,7 @@ public struct PendingResolution: Sendable, Equatable, Codable {
         try c.encode(kind, forKey: .kind)
         try c.encode(state, forKey: .state)
         try c.encodeIfPresent(choice, forKey: .choice)
+        try c.encodeIfPresent(scope, forKey: .scope)
         try c.encodeIfPresent(answers, forKey: .answers)
         try c.encode(resolvedBy, forKey: .resolvedBy)
         try c.encode(resolvedAt, forKey: .resolvedAt)

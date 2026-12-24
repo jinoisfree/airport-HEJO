@@ -34,6 +34,20 @@ def test_schema_has_contract_tables_and_columns(tmp_path):
     assert store.scalar("SELECT value FROM meta WHERE key='db_epoch'") == store.epoch
 
 
+def test_agent_grants_table_is_added_to_an_existing_version_4_database(tmp_path):
+    path = tmp_path / "hejo.db"
+    old = Store(path, TestClock())
+    old.run("DROP TABLE agent_grants")  # 이 표가 없던 판의 DB
+    old.run("INSERT INTO hired_profiles(name, display_name, role, created_at) VALUES ('mira', 'Mira', 'writer', 't')")
+    old.close()
+    store = Store(path, TestClock())
+    assert [r["name"] for r in store.all("PRAGMA table_info(agent_grants)")] == ["id", "profile", "server", "tool", "created_at"]
+    assert store.schema_version == 4 and store.scalar("SELECT COUNT(*) FROM hired_profiles") == 1
+    store.run("INSERT INTO agent_grants VALUES ('g1', 'mira', 's', 't', 'x')")
+    with pytest.raises(sqlite3.IntegrityError):  # (직원, 서버, 도구) 유일
+        store.run("INSERT INTO agent_grants VALUES ('g2', 'mira', 's', 't', 'x')")
+
+
 def test_unique_constraints_protect_one_session_per_topic_and_agent(tmp_path):
     store = Store(tmp_path / "x" / "hejo.db", TestClock())
     store.run("INSERT INTO projects(id, name, created_at, updated_at) VALUES ('p', 'n', 't', 't')")

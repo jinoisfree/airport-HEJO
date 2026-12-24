@@ -29,7 +29,7 @@ public enum ContractConstants {
     public static let activityContextMax = 120
     /// 메시지 하나가 가지는 활동 최대 수.
     public static let activitiesMax = 50
-    /// 승인 대기 시간(`approvals.timeout`, 초)의 허용 범위.
+    /// 승인·질문 대기 시간(`approvals.timeout`·`approvals.question_timeout`, 초)으로 저장할 수 있는 범위.
     public static let approvalTimeoutMin = 1
     public static let approvalTimeoutMax = 3_600
     /// 직원 설정 `reasoning`이 받는 값(계약 1.5절). `nil`은 프로필 기본.

@@ -290,11 +290,13 @@ async def test_signature_is_valid_and_reused_for_hours(hermes_home):
 # -- 맥 원본과 같은 문구와 규칙 ---------------------------------------------------------------------------------------
 def test_words_and_kinds_equal_the_mac_source():
     source = (MAC / "Settings" / "Logic" / "NotificationPolicy.swift").read_text(encoding="utf-8")
+    # id 접두는 글자 그대로이거나 상수 이름이다. 상수는 원본에 적힌 값으로 푼다. 허락·질문이 여는 주제는 맥만 `answerTopicID`다(아이폰은 `topic_id`).
+    constants = dict(re.findall(r'static let (\w+) = "(\w+):"\n', source))
     found = re.findall(
-        r'NotificationNotice\(\s*id: "(\w+):" \+ [\w.]+, kind: \.(\w+), title: "\\\([\w.]+\) · ([^"]+)",\s*'
-        r'body: (?:"([^"]+)"|pending\.(flightCode)), topicID: [\w.]+\)', source)
+        r'NotificationNotice\(\s*id: (?:"(\w+):"|(\w+)) \+ [\w.]+, kind: \.(\w+), title: "\\\([\w.]+\) · ([^"]+)",\s*'
+        r'body: (?:"([^"]+)"|pending\.(flightCode)), topicID: (?:data\.topicID|Pending\.\w+\(pending\)\.answerTopicID)\)', source)
     assert len(found) == 4 == source.count("return NotificationNotice(")
-    mac = {kind: (prefix, title, body or flight) for prefix, kind, title, body, flight in found}
+    mac = {kind: (prefix or constants[name], title, body or flight) for prefix, name, kind, title, body, flight in found}
     assert set(mac) == set(KINDS) == set(rules.KINDS) and len(mac) == 4
 
     pending = {"id": "p1", "state": "pending", "profile": "mira", "flight_code": "HJ 7", "topic_id": "t1"}

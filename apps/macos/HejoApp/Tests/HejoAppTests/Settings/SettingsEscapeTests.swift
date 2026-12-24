@@ -50,6 +50,7 @@ import Testing
                                           credentialStore: InMemoryCredentialStore(.sessionCookie("sample")))
             terminal = TerminalWindowController(dependencies: TerminalDependencies(connector: connector),
                                                 sizeSettings: PetSettings(defaults: defaults), startsModel: false)
+            terminal.coverage = { _ in false }
             terminal.bindSettings(context, open: {})
             if connected { await terminal.model.connectAndLoad() }
         }

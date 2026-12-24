@@ -261,6 +261,63 @@ import Testing
         #expect(notice(PetFixtures.question(multiSelect: true)).actions == [.openTerminal])
     }
 
+    /// 헤드가 맡긴 일에서 생긴 대기(직원 주제 t1, 답할 주제 topic_head).
+    private static func delegated(_ pending: Pending) -> Pending {
+        let origin = PendingOrigin(topicID: "topic_head", projectID: "proj_head", messageID: "m1")
+        switch pending {
+        case .approval(var item): item.origin = origin; return .approval(item)
+        case .question(var item): item.origin = origin; return .question(item)
+        }
+    }
+
+    // REQ-02 AC-05: 허락·질문 말풍선의 '대화 열기'는 답할 주제를 연다. 묻는 직원과 버튼이 답하는 대기는 그대로다.
+    @Test func pendingBubbleOpensTheAnswerTopic() {
+        for pending in [PetFixtures.approval(), PetFixtures.question()] {
+            var own = PetNoticeEngine(), delegated = PetNoticeEngine()
+            own.update(PetFixtures.snapshot(pending: [pending]), now: 0, paused: false, terminalOpen: false)
+            delegated.update(PetFixtures.snapshot(pending: [Self.delegated(pending)]), now: 0, paused: false, terminalOpen: false)
+            #expect(own.notice.topicID == "t1")
+            #expect(delegated.notice.topicID == "topic_head")
+            #expect(delegated.notice.profile == "alpha" && delegated.notice.sender == "직원 A")
+            #expect(delegated.notice.actions == own.notice.actions)
+        }
+    }
+
+    @MainActor private final class ReplySource: PetTerminalHost, PetStateSource, PetActions {
+        var isVisible = false
+        var frame = CGRect(x: 100, y: 100, width: 900, height: 700)
+        var onCloseRequested: (() -> Void)?
+        var petSnapshot = PetFixtures.snapshot(last: PetFixtures.message("old"))
+        func show(makeKey: Bool) { isVisible = true }
+        func hide() { isVisible = false }
+        func respond(pendingID: String, choice: ApprovalChoice) async -> Bool { false }
+        func answer(pendingID: String, qid: String, choice: String) async -> Bool { false }
+        func sendReply(topicID: String, text: String, to recipients: [String]?, clientMessageID: String) async -> Bool { false }
+    }
+
+    // REQ-02 AC-05: 말풍선 답장은 직원 답에만 붙고 그 답을 쓴 직원의 주제로 간다. 답할 주제가 헤드여도 답장 대상이 되지 않는다.
+    @MainActor @Test func replyTargetIsUnchangedByTheAnswerTopic() throws {
+        let (defaults, _, cleanup) = TestDefaults.make("pet-reply-target")
+        defer { cleanup() }
+        let settings = PetSettings(defaults: defaults)
+        let source = ReplySource()
+        let controller = try PetController(host: source, source: source, actions: source, settings: settings,
+                                           atlas: sharedPetAtlas, threeTap: ThreeTapController(settings: settings, live: false))
+        defer { controller.tearDown() }
+        controller.uptime = { 0 }
+        controller.refresh()
+        let card = try #require(controller.pet.bubbleReply)
+        let reply = PetFixtures.message("new", seq: 2)
+        for pending in [PetFixtures.approval(), PetFixtures.question()].map(Self.delegated) {
+            source.petSnapshot = PetFixtures.snapshot(pending: [pending], last: reply)
+            controller.refresh()
+            #expect(controller.pet.bubbleNotice.topicID == "topic_head" && card.target == nil)
+        }
+        source.petSnapshot = PetFixtures.snapshot(last: reply)
+        controller.refresh()
+        #expect(card.target == BubbleReplyTarget(topicID: "t1", profile: "alpha", speaker: "직원 A"))
+    }
+
     // 규칙: 우선순위는 허락·질문 > 오류 > 답 대기(작성 중) > 답장 알림 > 도는 작업 > 쉬기다.
     @Test func priorityOrder() {
         var engine = PetNoticeEngine()

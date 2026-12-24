@@ -41,6 +41,7 @@ from hejo_app.runner import (
     Toolset,
     TurnEvent,
     TurnRequest,
+    read_question_timeout,
     voice_config_values,
 )
 
@@ -655,9 +656,11 @@ class FakeHermes:
             model = self.main_models.get(profile, ModelRef(slug, current))
         raw = (cfg.get("agent") or {}).get("reasoning_effort")
         approvals = cfg.get("approvals") or {}
+        question_timeout, question_timeout_key = read_question_timeout(cfg)
         return AgentConfigSnapshot(
             model=model, reasoning=(raw.strip() or None) if isinstance(raw, str) else None,
             approvals_mode=approvals.get("mode", "smart"), approvals_timeout=approvals.get("timeout", 300),
+            question_timeout=question_timeout, question_timeout_key=question_timeout_key,
         )
 
     def set_model(self, profile: str, provider: str, model: str, *, confirm: bool = False) -> None:

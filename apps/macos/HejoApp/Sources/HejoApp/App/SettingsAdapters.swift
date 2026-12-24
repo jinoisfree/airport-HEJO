@@ -36,6 +36,20 @@ struct PluginSettingsAPI: SettingsServerAPI {
         return try await call { Self.map(try await $0.updateAgentConfig(profile: profile, update: core, confirm: confirm)) }
     }
 
+    func agentGrants(profile: String) async throws -> [AgentGrant]? {
+        try await call { client in
+            do {
+                return try await client.agentGrants(profile: profile).items
+            } catch let error as HejoError where error.isUnsupportedByServer {
+                return nil
+            }
+        }
+    }
+
+    func deleteAgentGrant(profile: String, id: String) async throws -> [AgentGrant] {
+        try await call { try await $0.deleteAgentGrant(profile: profile, id: id).items }
+    }
+
     func setToolset(profile: String, name: String, enabled: Bool) async throws {
         try await call { _ = try await $0.setToolset(profile: profile, name: name, enabled: enabled) }
     }
@@ -261,7 +275,8 @@ struct PluginSettingsAPI: SettingsServerAPI {
             model: config.model.map { AgentModelRef(provider: $0.provider, id: $0.id) },
             reasoning: config.reasoning,
             approvals: SettingsApprovalValues(
-                mode: SettingsApprovalMode(rawValue: config.approvals.mode.rawValue) ?? .smart, timeout: config.approvals.timeout),
+                mode: SettingsApprovalMode(rawValue: config.approvals.mode.rawValue) ?? .smart, timeout: config.approvals.timeout,
+                questionTimeout: config.approvals.questionTimeout),
             toolsets: config.toolsets.map { ToolsetState(name: $0.name, enabled: $0.enabled, configured: $0.configured, description: $0.description) },
             skills: config.skills.map { SkillState(name: $0.name, enabled: $0.enabled) },
             formatGuide: config.formatGuide, formatGuideSet: config.formatGuideSet)
@@ -282,8 +297,10 @@ struct PluginSettingsAPI: SettingsServerAPI {
         case .some(.clear): core.formatGuide = .some(nil)
         case .some(.set(let on)): core.formatGuide = .some(on)
         }
-        if update.approvalMode != nil || update.approvalTimeout != nil {
-            core.approvals = ApprovalUpdate(mode: update.approvalMode.flatMap { ApprovalMode(rawValue: $0.rawValue) }, timeout: update.approvalTimeout)
+        if update.approvalMode != nil || update.approvalTimeout != nil || update.questionTimeout != nil {
+            core.approvals = ApprovalUpdate(
+                mode: update.approvalMode.flatMap { ApprovalMode(rawValue: $0.rawValue) }, timeout: update.approvalTimeout,
+                questionTimeout: update.questionTimeout)
         }
         return core
     }

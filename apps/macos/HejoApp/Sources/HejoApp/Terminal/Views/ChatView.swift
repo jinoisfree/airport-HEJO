@@ -717,10 +717,11 @@ struct MessageList: View {
                             key: key, keepsDrawing: { keepsDrawing(key.message) }, onRemeasure: rememberGrowth,
                             row: { row(key, destination: destination) })
                     }
+                    // `ForEach`·이동 대상·읽던 자리가 모두 대기 id 그대로를 쓴다. 하나라도 다르면 화면 밖의 카드로 갈 수 없다.
                     ForEach(pending) { item in
                         PendingCard(item: item, members: members, model: model)
-                            .background { measure(id: "pending-" + item.id, seq: nil, destination: destination) }
-                            .id("pending-" + item.id)
+                            .background { measure(id: item.id, seq: nil, destination: destination) }
+                            .id(item.id)
                     }
                     if light, DeviceActivityModel.shared.request?.topicID == topic.id {
                         DeviceApprovalView()
@@ -1011,7 +1012,7 @@ struct MessageList: View {
                 MessageScrollPolicy.shouldSettle(topicID: topic.id, settledTopicID: settledTopicID, hasLoadedInitialPage: state.hasLoadedInitialPage)
         else { return nil }
         let target = MessageScrollPolicy.destination(
-            state: state, saved: model.readingPositions[topic.id], pendingIDs: pending.map { "pending-" + $0.id },
+            state: state, saved: model.readingPositions[topic.id], pendingIDs: pending.map(\.id),
             focusPending: focus, latest: latestRequested)
         if case .olderPage = target, state.failure != nil { return nil }
         return MessageScrollPolicy.canStart(target, phase: state.phase) ? target : nil
@@ -1019,6 +1020,8 @@ struct MessageList: View {
 
     private func settle(_ destination: MessageScrollPolicy.Destination, proxy: ScrollViewProxy) async {
         guard model.selectedTopicID == topic.id, !Task.isCancelled else { return }
+        // 카드로 가는 이동은 끼어든 내 글로 가던 이동을 대신한다. 남겨 두면 아래에서 내 글로 간 것으로 끝나 카드로 가라는 요청이 지워지지 않는다.
+        if model.presentation.pendingFocusTopicID == topic.id { ownTarget = nil }
         switch destination {
         case .olderPage:
             await model.messagesLoader?.loadAbove()
@@ -1027,7 +1030,9 @@ struct MessageList: View {
             await model.messagesLoader?.reload()
             return
         case .row(let row):
-            proxy.scrollTo(rowID(of: row.id), anchor: .top)
+            // 카드로 가는 이동은 목록을 위로도 올린다. 따라가던 중이면 그것을 사용자가 올린 것으로 보고 이 이동을 끝맺지 못하므로 먼저 그만둔다.
+            if model.presentation.pendingFocusTopicID == topic.id { stopFollowing() }
+            if !restsAtBottom(row) { proxy.scrollTo(rowID(of: row.id), anchor: .top) }
         case .latest:
             scrollToBottomUnlessThere(proxy)
         }
@@ -1052,7 +1057,7 @@ struct MessageList: View {
                     continues = true
                     continue
                 }
-                proxy.scrollTo(row.fraction > 0 ? "reading-offset" : rowID(of: row.id), anchor: .top)
+                if !restsAtBottom(row) { proxy.scrollTo(row.fraction > 0 ? "reading-offset" : rowID(of: row.id), anchor: .top) }
                 break
             }
             scrollToBottomUnlessThere(proxy)
@@ -1062,7 +1067,7 @@ struct MessageList: View {
             // 어림 높이는 목록이 다시 그려져야 실제 높이로 고쳐지므로, 이어 맞출 때마다 한 번 다시 그린다.
             continues = MessageScrollPolicy.continuesFollowing(
                 followPending: scrollReading.followPending, attempt: scrollReading.followAttempts, distance: scrollReading.distance)
-            if !showsRows, let last = model.pendingForSelectedTopic.last.map({ "pending-" + $0.id })
+            if !showsRows, let last = model.pendingForSelectedTopic.last?.id
                 ?? model.chatRows.last(where: { !SilentReply.isSilent($0.message) })?.id {
                 // 맨 아래인데 빈 자리다. 표식 대신 마지막 글을 가리켜야 목록이 그 글을 만든다. 남은 몇 pt는 다음 번에 내린다.
                 proxy.scrollTo(last, anchor: .bottom)
@@ -1094,6 +1099,16 @@ struct MessageList: View {
         if case .row(let row) = destination,
            !MessageScrollPolicy.reachedRow(rowID: row.id, firstID: viewport.first?.id, bottomVisible: viewport.bottom) { return }
         remember()
+    }
+
+    /// 맨 아래까지 내려와 그 행이 보이는 첫 행보다 아래에 있는가(더 올릴 수 없다). 이때 부른 `scrollTo`는 처리되지 않은 목표로 남아
+    /// 사용자가 다음에 올린 스크롤을 되돌린다(`scrollToBottomUnlessThere`와 같은 까닭).
+    private func restsAtBottom(_ row: ChatReadingPosition.Row) -> Bool {
+        guard viewport.bottom, let first = viewport.first else { return false }
+        // 화면에 그린 순서로 견준다(보내는 중인 내 글과 끼어든 글 포함). `measure`가 재는 것도 화면용 id가 아니라 글 id다.
+        let order = SilentReply.visibleMessages(model.chatRows.map(\.message)).map(\.id) + model.pendingForSelectedTopic.map(\.id)
+        guard let top = order.firstIndex(of: first.id), let target = order.firstIndex(of: row.id) else { return false }
+        return top < target
     }
 
     /// 애니메이션 없이 맨 아래로 내리는 유일한 자리(정착 보정, 따라가기). 이미 맨 아래에서 부른 `scrollTo`는 처리되지 않은 목표로 남아
@@ -1693,22 +1708,54 @@ struct PendingCard: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(palette.isDark ? Color(hex: 0x1B1D22) : Color(hex: 0xF2F2F3), in: RoundedRectangle(cornerRadius: 6))
         }
-        choiceButtons {
-            ForEach(approval.availableChoices, id: \.self) { choice in
-                Button { submit(.respondApproval(item, choice)) } label: {
-                    Text(Self.title(choice, item: item, selectedTopicID: model.selectedTopicID)).font(.system(size: 12, weight: .medium))
-                        .padding(.horizontal, 10).frame(minHeight: 28)
-                        .foregroundStyle(choice == .allowOnce ? TerminalPalette.amberInk : (choice == .deny ? TerminalPalette.error : palette.cardInk))
-                        .background(choice == .allowOnce ? Color(hex: 0xF2A900) : palette.cardBackground, in: RoundedRectangle(cornerRadius: 6))
-                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(choice == .allowOnce ? .clear : palette.cardInk.opacity(0.14), lineWidth: 1))
+        let options = Self.options(for: approval)
+        choiceButtons(stacks: options.contains { $0.scope == .agent }) {
+            ForEach(options, id: \.self) { option in
+                if option.scope == .agent, let grant = approval.agentGrant {
+                    let help = Self.agentGrantHelp(grant, name: name)
+                    approvalButton(option).help(help).accessibilityHint(help)
+                } else {
+                    approvalButton(option)
                 }
-                .buttonStyle(.hejo)
-                .disabled(busy)
             }
         }
     }
 
-    static func title(_ choice: ApprovalChoice, item: Pending, selectedTopicID: String?) -> String {
+    private func approvalButton(_ option: Option) -> some View {
+        let choice = option.choice
+        return Button { submit(.respondApproval(item, choice, scope: option.scope)) } label: {
+            Text(Self.title(choice, scope: option.scope, item: item, selectedTopicID: model.selectedTopicID))
+                .font(.system(size: 12, weight: .medium))
+                .padding(.horizontal, 10).frame(minHeight: 28)
+                .foregroundStyle(choice == .allowOnce ? TerminalPalette.amberInk : (choice == .deny ? TerminalPalette.error : palette.cardInk))
+                .background(choice == .allowOnce ? Color(hex: 0xF2A900) : palette.cardBackground, in: RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(choice == .allowOnce ? .clear : palette.cardInk.opacity(0.14), lineWidth: 1))
+        }
+        .buttonStyle(.hejo)
+        .disabled(busy)
+    }
+
+    /// 허락 카드의 버튼 하나.
+    struct Option: Hashable {
+        var choice: ApprovalChoice
+        var scope: ApprovalScope?
+    }
+
+    /// 허락 카드의 버튼들. '이 직원은 항상'은 직원 단위로 허용할 수 있는 요청(`agentGrant`)에만 '항상' 바로 뒤에 붙는다.
+    static func options(for approval: ApprovalPending) -> [Option] {
+        approval.availableChoices.flatMap { choice -> [Option] in
+            choice == .allowAlwaysTopic && approval.agentGrant != nil
+                ? [Option(choice: choice), Option(choice: choice, scope: .agent)] : [Option(choice: choice)]
+        }
+    }
+
+    /// '이 직원은 항상'이 무엇을 허용하고 어디서 취소하는지.
+    static func agentGrantHelp(_ grant: AgentGrantOffer, name: String) -> String {
+        "\(name) 직원이 \(grant.server)의 \(grant.tool) 도구를 쓸 때 다른 대화에서도 묻지 않아요. 설정 › 직원의 '작업 승인'에서 취소할 수 있어요."
+    }
+
+    static func title(_ choice: ApprovalChoice, scope: ApprovalScope? = nil, item: Pending, selectedTopicID: String?) -> String {
+        if scope == .agent { return "이 직원은 항상" }
         switch choice {
         case .allowOnce: return "한 번 허락"
         case .allowAlwaysTopic:
@@ -1717,8 +1764,9 @@ struct PendingCard: View {
         }
     }
 
-    @ViewBuilder private func choiceButtons(@ViewBuilder content: () -> some View) -> some View {
-        if light {
+    /// `stacks`면 전체 창에서도 한 줄에 다 들어가지 않을 때 세로로 쌓는다(간단 창은 늘 그렇다).
+    @ViewBuilder private func choiceButtons(stacks: Bool = false, @ViewBuilder content: () -> some View) -> some View {
+        if light || stacks {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 6, content: content).fixedSize()
                 VStack(alignment: .leading, spacing: 6, content: content)

@@ -63,12 +63,16 @@ private enum CardFixture {
         m.jumpToNextAttention()
         #expect(m.selectedProjectID == "proj_b" && m.selectedTopicID == "topic_z")
         #expect(!m.navigation.showingSettings)
+        #expect(m.presentation.pendingFocusTopicID == "topic_z")  // 읽던 자리가 아니라 카드가 있는 맨 아래를 보인다
+        m.presentation.pendingFocusTopicID = nil
 
         // 그 주제가 BOARDING이 되면 빠진다.
         h.server.emit("topic.updated", id: "e-card-1", data: CardFixture.updated(
             "topic_z", project: "proj_b", title: "월 지출", no: 3, status: "BOARDING"))
         #expect(await waitUntil { m.attentionCount == 0 })
         #expect(m.petSnapshot.cardTopicIDs.isEmpty)
+        m.focusPending(topicID: "topic_z")
+        #expect(m.presentation.pendingFocusTopicID == nil)  // 답할 것이 없으면 옮기지 않는다
 
         // B(topic_z, 늦게 만들어짐)가 먼저, A(topic_b, 일찍 만들어짐)가 나중에 HOLDING·pending_count 0이 된다.
         h.server.emit("topic.updated", id: "e-card-2", data: CardFixture.updated(

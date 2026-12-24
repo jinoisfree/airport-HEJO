@@ -89,6 +89,18 @@ class Seed:
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", (did, message_id, m["topic_id"], pid, s["profile"], topic_session_id, state, now, now))
         return did
 
+    def pending(self, topic_id: str, profile: str, kind: str = "approval", *, delivery_id: str = "", payload: dict | None = None,
+                resolved_by: str | None = None, resolution: dict | None = None) -> str:
+        """허락·질문 한 건. `resolved_by`를 주면 닫힌 것이다."""
+        pid, now = self._id("pnd"), format_ts(self.clock.now())
+        self.store.run(
+            "INSERT INTO pending(id, kind, project_id, topic_id, delivery_id, profile, payload, state, resolution, resolved_by, "
+            "created_at, resolved_at) VALUES (?, ?, (SELECT project_id FROM topics WHERE id = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (pid, kind, topic_id, topic_id, delivery_id, profile, json.dumps(payload or {}),
+             "resolved" if resolved_by else "pending", json.dumps(resolution) if resolution is not None else None, resolved_by,
+             now, now if resolved_by else None))
+        return pid
+
 
 @pytest.fixture
 def seed(store, clock) -> Seed:

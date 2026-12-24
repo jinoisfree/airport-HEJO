@@ -56,6 +56,29 @@ import Testing
         #expect(PetSignals(cardsOnly).asked == false)
     }
 
+    // REQ-02(계약 6·8절): 헤드가 맡긴 일의 대기는 직원 주제가 여럿이어도 답할 주제(헤드의 원래 주제) 하나로 센다.
+    @Test func attentionCountUsesTheAnswerTopic() {
+        func delegated(_ pending: Pending) -> Pending {
+            let origin = PendingOrigin(topicID: "topic_head", projectID: "proj_head", messageID: "m1")
+            switch pending {
+            case .approval(var item): item.origin = origin; return .approval(item)
+            case .question(var item): item.origin = origin; return .question(item)
+            }
+        }
+        var snapshot = PetFixtures.snapshot(pending: [
+            delegated(PetFixtures.approval("a", topic: "t1")), delegated(PetFixtures.question("b", topic: "t2", profile: "beta")),
+        ])
+        #expect(snapshot.attentionCount == 1)
+        // 헤드 주제의 카드·인증 대기와 겹쳐도 하나다.
+        snapshot.cardTopicIDs = ["topic_head"]
+        snapshot.secureInputs = [SecureInputRequest(id: "s1", mode: .wait, label: "인증", origin: "https://example.com", expires: 0)]
+        snapshot.secureInputTopicID = "topic_head"
+        #expect(snapshot.attentionCount == 1)
+        // 사용자가 직원 주제에 직접 쓴 글의 대기는 그 주제로 센다.
+        snapshot.pending.append(PetFixtures.approval("c", topic: "t1"))
+        #expect(snapshot.attentionCount == 2)
+    }
+
     // 규칙: 보낸 직후 손 흔들기는 지금 주제에 사용자 메시지가 새로 생길 때만. 처음 읽어 온 것과 주제 바뀜은 제외.
     @Test func sendDetectorWavesOnlyForNewUserMessage() {
         var detector = PetSendDetector()

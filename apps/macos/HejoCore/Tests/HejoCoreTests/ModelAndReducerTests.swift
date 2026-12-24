@@ -178,6 +178,59 @@ struct PendingBoardTests {
         #expect(board.needsAnswerCount == 3 && !board.truncated)
         #expect(board.topicIDsNeedingAnswer == ["topic_example_1", "topic_example_3", "topic_example_11"])
     }
+
+    private func delegated(_ item: Pending, from topicID: String) -> Pending {
+        let origin = PendingOrigin(topicID: topicID, projectID: "p_head", messageID: "m")
+        switch item {
+        case .approval(var pending): pending.origin = origin; return .approval(pending)
+        case .question(var pending): pending.origin = origin; return .question(pending)
+        }
+    }
+
+    @Test("헤드가 넘긴 일의 대기는 직원 주제가 아니라 원래 주제 하나로 세고, 순서는 처음 나온 자리다")
+    func delegatedPendingCountsOnceAtOrigin() {
+        let board = PendingBoard(
+            items: [
+                approval("a1", topic: "t1"), delegated(approval("a2", topic: "t2"), from: "head"),
+                delegated(question("q1", topic: "t3"), from: "head"), question("q2", topic: "head"),
+            ],
+            cardTopics: [
+                CardTopic(projectID: "p", topicID: "head", createdAt: "2026-01-01T00:00:00Z"),
+                CardTopic(projectID: "p", topicID: "t9", createdAt: "2026-01-02T00:00:00Z"),
+            ])
+        #expect(board.topicIDsNeedingAnswer == ["t1", "head", "t9"])
+        #expect(board.needsAnswerCount == 3 && board.count == 4)
+        // 카드는 직원 주제와 원래 주제 두 곳에서 모두 보인다.
+        #expect(board.items(forTopic: "t2").map(\.id) == ["a2"])
+        #expect(board.items(forTopic: "head").map(\.id) == ["a2", "q1", "q2"])
+    }
+
+    @Test("직원 주제에 직접 생긴 대기가 함께 있으면 두 주제를 따로 센다")
+    func directAndDelegatedPendingCountSeparately() {
+        let board = PendingBoard(items: [delegated(approval("a1", topic: "t1"), from: "head"), approval("a2", topic: "t1")])
+        #expect(board.topicIDsNeedingAnswer == ["head", "t1"])
+    }
+
+    @Test("projectID(forTopic:)는 직원 주제와 원래 주제를 모두 찾고, 없는 주제는 nil이다")
+    func projectOfAgentAndOriginTopics() {
+        let board = PendingBoard(
+            items: [delegated(approval("a1", topic: "t1"), from: "head")],
+            cardTopics: [CardTopic(projectID: "p_card", topicID: "t9", createdAt: "2026-01-01T00:00:00Z")])
+        #expect(board.projectID(forTopic: "t1") == "p")
+        #expect(board.projectID(forTopic: "head") == "p_head")
+        #expect(board.projectID(forTopic: "t9") == "p_card")
+        #expect(board.projectID(forTopic: "none") == nil)
+    }
+
+    @Test("같은 id의 요청이 다시 오면 자리는 그대로 두고 새 내용으로 바꾼다")
+    func repeatedRequestReplacesInPlace() {
+        var board = PendingBoard(items: [approval("a1", topic: "t1"), approval("a2", topic: "t2")])
+        let renewed = delegated(approval("a1", topic: "t1"), from: "head")
+        guard case .approval(let pending) = renewed else { return }
+        board.apply(.approvalRequested(ApprovalRequestedData(pending: pending)))
+        #expect(board.items == [renewed, approval("a2", topic: "t2")])
+        #expect(board.topicIDsNeedingAnswer == ["head", "t2"])
+    }
 }
 
 extension Data {

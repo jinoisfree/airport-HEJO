@@ -36,6 +36,19 @@ struct AppAdaptersTests {
         #expect(off.count == 1 && off["format_guide"] as? Bool == false)
     }
 
+    @Test("질문 대기 시간: 그것만 바꿔도 보내고, 바꾸지 않으면 키가 없고, 옛 서버의 없는 값은 nil로 남는다")
+    func questionTimeoutMapping() throws {
+        let alone = try body(PluginSettingsAPI.map(SettingsAgentConfigUpdate(questionTimeout: 600)))
+        #expect(alone.count == 1 && alone["approvals"] as? [String: Int] == ["question_timeout": 600])
+        let others = try body(PluginSettingsAPI.map(SettingsAgentConfigUpdate(approvalMode: .manual, approvalTimeout: 120)))
+        #expect((others["approvals"] as? [String: Any])?.keys.sorted() == ["mode", "timeout"])
+
+        for value in [nil, 0, 90] as [Int?] {
+            let core = AgentConfig(profile: "mira", approvals: ApprovalConfig(mode: .smart, timeout: 60, questionTimeout: value))
+            #expect(PluginSettingsAPI.map(core).approvals.questionTimeout == value)
+        }
+    }
+
     @Test("서버 오류가 설정 창 오류로 옮겨진다(확인 요구·잘못된 값·없는 직원)")
     func errorMapping() {
         let confirm = HejoError.conflict(.confirmationRequired, ServerMessage(code: "confirmation_required", message: "비싼 모델이에요"))

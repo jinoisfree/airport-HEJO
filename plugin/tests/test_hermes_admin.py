@@ -102,10 +102,37 @@ def test_agent_config_defaults_and_normalization_in_the_profile_home(public, gat
     public.configs[_cfg_path(public, "atlas")] = {"model": {"provider": "anthropic", "default": "claude-x"}, "agent": {"reasoning_effort": False},
                                                   "approvals": {"mode": "WEIRD", "timeout": 120}}
     cfg = admin.get_agent_config("atlas")
-    assert cfg == type(cfg)(model=ModelRef("anthropic", "claude-x"), reasoning="none", approvals_mode="manual", approvals_timeout=120)
+    assert cfg == type(cfg)(model=ModelRef("anthropic", "claude-x"), reasoning="none", approvals_mode="manual", approvals_timeout=120,
+                            question_timeout=90, question_timeout_key=("agent", "clarify_timeout"))
     public.configs[_cfg_path(public, "atlas")]["approvals"] = {"mode": False}
     assert admin.get_agent_config("atlas").approvals_mode == "off"
     assert all(name == "hejo-profile-scope" for name in public.override_threads)  # 요청 스레드가 아니라 별도 스레드에서 범위를 바꾼다
+
+
+AGENT_KEY, LEGACY_KEY = ("agent", "clarify_timeout"), ("clarify", "timeout")
+
+
+@pytest.mark.parametrize("config, expected, key", [
+    ({}, 90, AGENT_KEY),
+    ({"agent": {"clarify_timeout": 600}}, 600, AGENT_KEY),
+    ({"agent": {"clarify_timeout": 600}, "clarify": {"timeout": 45}}, 45, LEGACY_KEY),
+    ({"agent": {"clarify_timeout": 600}, "clarify": {"timeout": None}}, 600, AGENT_KEY),
+    ({"agent": {"clarify_timeout": 600}, "clarify": None}, 600, AGENT_KEY),
+    ({"clarify": {"timeout": 0}}, 0, LEGACY_KEY),
+    ({"agent": {"clarify_timeout": -5}}, 0, AGENT_KEY),  # 0 이하는 모두 제한 없음
+    ({"agent": {"clarify_timeout": "120"}}, 120, AGENT_KEY),
+    ({"agent": {"clarify_timeout": 12.9}}, 12, AGENT_KEY),
+    ({"agent": {"clarify_timeout": "곧"}}, 90, AGENT_KEY),
+    ({"agent": {"clarify_timeout": None}}, 90, AGENT_KEY),
+    ({"agent": {"clarify_timeout": float("inf")}}, 90, AGENT_KEY),
+    ({"agent": {"clarify_timeout": 600}, "clarify": {"timeout": "곧"}}, 90, LEGACY_KEY),
+])
+def test_question_timeout_follows_the_hermes_rule(public, gateway_pool, config, expected, key):
+    """기대값은 Hermes `approval/clarify_gateway.py`의 `resolve_clarify_timeout`(실패하면 90)이다."""
+    public.configs[_cfg_path(public, "atlas")] = config
+    cfg = HermesAdminAdapter(gateway_pool).get_agent_config("atlas")
+    assert (cfg.question_timeout, cfg.question_timeout_key) == (expected, key)
+    assert public.writes == []  # 읽기는 아무것도 바꾸지 않는다
 
 
 def test_update_config_merges_blanks_cleared_keys_and_refuses_model(public, gateway_pool):

@@ -16,7 +16,7 @@ import re
 import secrets
 import sqlite3
 import stat
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import asdict, fields as dc_fields
 from datetime import datetime, timezone
@@ -62,6 +62,7 @@ from .types import (
     MemoryItem,
     MemoryLink,
     MemorySource,
+    PendingWait,
     ProactiveSettings,
     ProjectInfo,
     Reminder,
@@ -887,13 +888,24 @@ class MemoryStore:
         row = self.store.one(
             "SELECT d.state, d.error_code, m.text, m.activities_truncated, "
             "EXISTS (SELECT 1 FROM message_activities a WHERE a.message_id = m.id AND a.kind = 'tool' "
-            "AND a.name IN ('hejo_vault_request', 'hejo_vault_wait')) AS has_vault_activity "
+            "AND a.name IN ('hejo_vault_request', 'hejo_vault_wait')) AS has_vault_activity, "
+            "(SELECT COUNT(*) FROM pending p WHERE p.delivery_id = d.id AND p.kind = 'approval' AND p.resolved_by = 'user' "
+            "AND json_extract(p.resolution, '$.choice') = 'deny') AS denied, "
+            "(SELECT COUNT(*) FROM pending p WHERE p.delivery_id = d.id AND p.resolved_by = 'timeout') AS timed_out "
             "FROM deliveries d LEFT JOIN messages m ON m.id = d.reply_message_id WHERE d.id = ?", (delivery_id,))
         if row is None or row["state"] not in ("done", "failed"):
             return None
         return ReplyInfo(state=row["state"], text=row["text"] or "", error_code=row["error_code"],
                          has_vault_activity=bool(row["has_vault_activity"]),
-                         activities_truncated=bool(row["activities_truncated"]))
+                         activities_truncated=bool(row["activities_truncated"]),
+                         denied=int(row["denied"]), timed_out=int(row["timed_out"]))
+
+    def waits(self, topic_ids: Iterable[str]) -> list[PendingWait]:
+        wanted = set(topic_ids)
+        return [PendingWait(topic_id=r["topic_id"], profile=r["profile"], kind=r["kind"], since=r["since"])
+                for r in self.store.all("SELECT topic_id, profile, kind, MIN(created_at) AS since FROM pending "
+                                        "WHERE state = 'pending' GROUP BY topic_id, profile, kind ORDER BY since, MIN(seq)")
+                if r["topic_id"] in wanted]
 
     # -- 먼저 말 걸기(`head_reminders`, `meta.head_proactive`·`head_wake_*`, V7.8) ----------------------------------
     # 다시 볼 날짜의 유일한 원본은 `head_reminders`다. 시각은 모두 UTC `…Z` 문자열이라 글자 비교가 시간 비교다.

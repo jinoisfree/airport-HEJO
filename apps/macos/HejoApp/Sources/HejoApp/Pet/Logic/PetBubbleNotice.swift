@@ -322,7 +322,7 @@ struct PetNoticeEngine {
             let actions: [PetBubbleAction] = item.availableChoices.map { .approve(pendingID: item.id, choice: $0) }
             let title = item.restrictedVaultNotice == nil ? "허락이 필요해요" : "금고 요청"
             return PetNotice(kind: .approval, headline: "\(name) · \(title)", detail: item.restrictedVaultNotice ?? detail, id: item.id,
-                             topicID: item.topicID, profile: item.profile, sender: name, actions: Array(actions.prefix(maximumActions)))
+                             topicID: pending.answerTopicID, profile: item.profile, sender: name, actions: Array(actions.prefix(maximumActions)))
         case .question(let item):
             let question = item.questions.first
             var actions: [PetBubbleAction] = [.openTerminal]
@@ -331,7 +331,7 @@ struct PetNoticeEngine {
                 actions = choices.count <= maximumActions ? buttons : Array(buttons.prefix(maximumActions - 1)) + [.openTerminal]
             }
             return PetNotice(kind: .approval, headline: "\(name) · 답변이 필요해요", detail: question?.question ?? "확인할 요청이 있어요",
-                             id: item.id, topicID: item.topicID, profile: item.profile, sender: name, actions: actions)
+                             id: item.id, topicID: pending.answerTopicID, profile: item.profile, sender: name, actions: actions)
         }
     }
 

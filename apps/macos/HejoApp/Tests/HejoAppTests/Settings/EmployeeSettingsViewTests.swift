@@ -87,6 +87,23 @@ import Testing
         #expect(api.requests(containing: "GET /agents/writer/config").count == before + 1)
     }
 
+    /// 제한 없음(0)인 직원의 다른 승인 설정을 바꿔도 0을 보내지 않는다.
+    @Test func otherApprovalSavesNeverSendTheUnlimitedQuestionTimeout() async throws {
+        var config = FakeSettingsAPI.sampleConfig()
+        config.approvals.questionTimeout = 0
+        let api = FakeSettingsAPI(configs: ["mira": config])
+        let model = AgentSettingsModel(api: api, confirmation: MockConfirmation())
+        await model.loadAgents()
+        await model.setApprovalMode(.manual)
+        await model.setApprovalTimeout("120")
+        #expect(api.requests(containing: "PUT") == [
+            "PUT /agents/mira/config approvals.mode=manual confirm=false",
+            "PUT /agents/mira/config approvals.timeout=120 confirm=false",
+        ])
+        #expect(model.config?.approvals == SettingsApprovalValues(mode: .manual, timeout: 120, questionTimeout: 0))
+        #expect(model.message == nil)
+    }
+
     @Test func cancellationAndFailedSaveLeaveOtherEmployeeUnchanged() async throws {
         let initial = FakeSettingsAPI.sampleConfig()
         let api = FakeSettingsAPI(configs: ["mira": initial, "writer": initial])
