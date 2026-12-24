@@ -112,6 +112,8 @@ struct FlightPaths: Sendable {
     /// 둘레 길과 테두리가 줄 끝에서 떨어진 거리와 모서리 둥글기.
     static let inset: CGFloat = 2
     static let cornerRadius: CGFloat = 8
+    /// 비행기는 줄 가장자리를 타고 날아 바깥 날개와 빛이 줄 밖으로 나간다. 그림판을 사방으로 이만큼 더 넓힌다.
+    static let overhang: CGFloat = 9
     /// 수치를 잰 기준 너비. 회항 길은 이 너비와의 차이만큼 곧은 부분만 늘이거나 줄인다.
     private static let referenceWidth: CGFloat = 371
     /// 상태 글자판 앞에서 비행기가 멈추는 자리(줄 오른쪽 끝에서).

@@ -217,7 +217,8 @@ struct DeparturesBoard: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            columns
+            // 목록의 스크롤 영역이 위로 조금 겹치므로, 머리줄이 앞에 있어야 '모두 고르기' 단추가 온전히 눌린다.
+            columns.zIndex(1)
             list
             if let bulk = model.topicBulk { bulkBar(bulk) }
         }
@@ -391,7 +392,10 @@ struct DeparturesBoard: View {
                 if let first = topics.first { proxy.scrollTo(first.id, anchor: .top) }
             }
         }
+        // 줄 가장자리를 나는 비행기의 바깥 날개가 목록 끝에서 잘리지 않게 스크롤 영역만 넓힌다. 줄의 자리는 그대로다.
+        .contentMargins([.top, .horizontal], FlightPaths.overhang, for: .scrollContent)
         .mask(LinearGradient(stops: [.init(color: .black, location: 0.88), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom))
+        .padding([.top, .horizontal], -FlightPaths.overhang)
     }
 
     @ViewBuilder private func footer(_ state: ListState<Topic>) -> some View {

@@ -95,7 +95,7 @@ import Testing
     // MARK: 자리
 
     @Test(arguments: widths, FlightCraft.allCases)
-    func nothingIsDrawnOutsideTheRow(width: CGFloat, craft: FlightCraft) throws {
+    func nothingIsDrawnBeyondTheOverhang(width: CGFloat, craft: FlightCraft) throws {
         let margin: CGFloat = 24
         let paths = FlightPaths(width: width)
         for scene in WaitingScene.allCases {
@@ -106,6 +106,7 @@ import Testing
                 })
                 let bitmap = BeltDrawProbe.bitmap(image)
                 let row = CGRect(x: margin, y: margin, width: width, height: 40)
+                    .insetBy(dx: -FlightPaths.overhang, dy: -FlightPaths.overhang)
                 #expect(bitmap.inkedPixels > 0)
                 #expect(bitmap.inkedPixels == bitmap.count(in: row) { $0.a > 0 })
             }
@@ -169,6 +170,25 @@ import Testing
     }
 
     // MARK: 층
+
+    /// 비행기는 줄 가장자리를 타고 난다. 바깥쪽 날개도 안쪽만큼 보여야 한다(줄 크기로 자르면 반쪽만 남는다).
+    @Test(arguments: FlightCraft.allCases)
+    func bothWingsShowOnTheEdge(craft: FlightCraft) throws {
+        let margin: CGFloat = 12
+        let playing = WaitingFlightPlaying(scene: .working, craft: craft, startedAt: 0)
+        let context = try #require(CGContext(
+            data: nil, width: 395, height: 64, bitsPerComponent: 8, bytesPerRow: 395 * 4,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let view = WaitingFlightLayer(playing: playing).frame(width: 371, height: 40).padding(margin)
+            .environment(\.hejoReduceMotion, true)
+        ImageRenderer(content: view).render { _, draw in draw(context) }
+        let bitmap = BeltDrawProbe.bitmap(try #require(context.makeImage()))
+        let edge = margin + FlightPaths.inset
+        let outer = bitmap.count(in: CGRect(x: 0, y: 0, width: 395, height: edge)) { $0.isLight }
+        let inner = bitmap.count(in: CGRect(x: 0, y: edge, width: 395, height: edge)) { $0.isLight }
+        #expect(outer > 10)
+        #expect(Double(outer) > 0.6 * Double(inner))
+    }
 
     @Test func hiddenOrEmptyLayerDrawsNothing() throws {
         let playing = WaitingFlightPlaying(scene: .working, craft: .jet, startedAt: 0)

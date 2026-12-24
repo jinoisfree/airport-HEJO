@@ -22,10 +22,10 @@ final class WaitingFlightStore {
             self.profiles = profiles
         }
 
-        init(topic: Topic, hasPending: Bool, answerSeq: Int, endedSeq: Int = 0) {
+        init(topic: Topic, hasPending: Bool, answerSeq: Int, endedWithAnswer: Bool = true) {
             self.init(
                 id: topic.id,
-                input: TopicWaiting.input(for: topic, hasPending: hasPending, answerSeq: answerSeq, endedSeq: endedSeq),
+                input: TopicWaiting.input(for: topic, hasPending: hasPending, answerSeq: answerSeq, endedWithAnswer: endedWithAnswer),
                 status: TopicWaiting.status(for: topic, hasPending: hasPending),
                 profiles: topic.isDelegating ? TopicWaiting.profiles(for: topic) : [])
         }
@@ -128,7 +128,9 @@ final class WaitingFlightStore {
             // 실패가 먼저 닫혀 서버 상태가 넘어갔어도 고장 난 비행기가 보이는 동안은 실패로 둔다.
             flight.status = flight.playing?.scene == .failed ? .delayed : flight.entry.status
         }
-        if flight.entry.input.phase != .none { flight.profiles = flight.entry.profiles }
+        // 실패 장면을 마저 보이는 동안에는 실패한 직원의 사진도 남긴다. 먼저 바꾸면 다른 직원에게 오류 표시가 붙는다.
+        let phase = flight.entry.input.phase
+        if phase != .none, phase == .failed || flight.playing?.scene != .failed { flight.profiles = flight.entry.profiles }
         let next = flight.isOver ? nil : flight
         if flights[flight.entry.id] != next { flights[flight.entry.id] = next }
     }

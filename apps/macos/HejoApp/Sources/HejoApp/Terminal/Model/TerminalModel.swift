@@ -638,7 +638,7 @@ final class TerminalModel {
     func waitingEntry(_ topic: Topic) -> WaitingFlightStore.Entry {
         WaitingFlightStore.Entry(
             topic: topic, hasPending: !pending.items(forTopic: topic.id).isEmpty,
-            answerSeq: replyReads.latestAnswerSeq(topicID: topic.id), endedSeq: replyReads.latestEndedSeq(topicID: topic.id))
+            answerSeq: replyReads.latestAnswerSeq(topicID: topic.id), endedWithAnswer: replyReads.endedWithAnswer(topicID: topic.id))
     }
 
     func replyDisplayed(_ message: Message) {

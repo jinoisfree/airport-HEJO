@@ -349,18 +349,22 @@ private enum GateSpot {
             view.cacheDisplay(in: view.bounds, to: rep)
             return try #require(rep.cgImage.flatMap(RunwayPixels.init))
         }
-        /// 사진이 있는 왼쪽 칸(칸 테두리 안쪽)의 파란 점 수.
+        /// 사진 고리의 왼쪽 끝(x 8~11)에서 위아래로 이어진 파란 줄의 길이(pt). 칸 테두리는 이 자리를 가로지르기만 해 짧다.
         func ring(_ image: RunwayPixels) -> Int {
             let scale = image.width / 216
-            return stride(from: 0, to: image.height, by: 1).reduce(0) { sum, y in
-                sum + (4 * scale..<58 * scale).count { x in
+            var longest = 0, run = 0
+            for y in 0..<image.height {
+                let isBlue = (8 * scale..<11 * scale).contains { x in
                     let (r, g, b, _) = image.rgba(x, y)
                     return abs(r - 0x75) < 40 && abs(g - 0xBA) < 40 && abs(b - 0xFF) < 40
                 }
+                run = isBlue ? run + 1 : 0
+                longest = max(longest, run)
             }
+            return longest / scale
         }
         try await Task.sleep(for: .milliseconds(300))
-        let before = ring(try snapshot())
+        #expect(ring(try snapshot()) < 6)
         h.server.plugin("GET", "/projects/proj_b", .ok(Fixture.project(
             "proj_b", "가계부 자동화", lead: nil, members: [Fixture.member("nova", "Nova", role: "researcher")], status: "DEPARTED")))
         h.server.emit("topic.updated", id: "gate-1", data: #"{"topic":\#(Fixture.topic("topic_z", project: "proj_b", title: "월 지출", no: 3, recipient: "nova")),"previous_status":"BOARDING","reason":"status","takeoff":false}"#)
@@ -368,7 +372,7 @@ private enum GateSpot {
             topic: "topic_z", message: Fixture.message("reply_z", topic: "topic_z", seq: 2, profile: "nova", text: "모았어요"),
             delivery: Fixture.delivery("dlv_reply_z", message: "request_z", profile: "nova", state: "done", reply: "reply_z")))
         try #require(await waitUntil { model.unreadAuthors(projectID: "proj_b") == ["nova"] })
-        #expect(await waitUntil { ((try? snapshot()).map(ring) ?? 0) > before + 60 }, "답한 직원 사진에 고리가 없다")
+        #expect(await waitUntil { ((try? snapshot()).map(ring) ?? 0) >= 12 }, "답한 직원 사진에 고리가 없다")
         // 물결은 보이는 창에서만 되풀이된다.
         var seen: Set<[UInt8]> = []
         #expect(await waitUntil { if let image = try? snapshot() { seen.insert(image.bytes) }; return seen.count > 8 }, "움직이지 않는다")

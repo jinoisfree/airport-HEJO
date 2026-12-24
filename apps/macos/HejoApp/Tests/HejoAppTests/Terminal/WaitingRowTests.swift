@@ -409,13 +409,25 @@ extension WaitingFlightStore {
         #expect(store.flights.isEmpty, "지켜보지 않던 주제를 새로 담지 않는다")
     }
 
+    // 둘 중 하나가 실패하고 그 보고가 먼저 끝나면, 장면을 마칠 때까지 실패한 직원의 사진이 남는다.
+    @Test func aFailureKeepsItsOwnCrew() {
+        let store = WaitingFlightStore()
+        store.follow([rowValue(.working, profiles: ["mira", "nova"])], screenVisible: true, now: 100)
+        store.setInViewport("topic_a", true, now: 100)
+        store.follow([rowValue(.failed, status: .delayed, profiles: ["mira", "nova"])], screenVisible: true, now: 110)
+        store.follow([rowValue(.working, profiles: ["nova"])], screenVisible: true, now: 113)
+        #expect(store.flights["topic_a"]?.status == .delayed && store.flights["topic_a"]?.profiles == ["mira", "nova"])
+        store.follow([rowValue(.working, profiles: ["nova"])], screenVisible: true, now: 110 + WaitingFlightTiming.failureEnd)
+        #expect(store.flights["topic_a"]?.status == .boarding && store.flights["topic_a"]?.profiles == ["nova"])
+    }
+
     // 새 이벤트가 없어도 제때 깨어나 글자판을 넘기고 장면을 내린다(실제 시계).
     @Test func scenesAdvanceByThemselves() async throws {
         let store = WaitingFlightStore()
         store.follow([rowValue(.reporting, key: "a")], screenVisible: true)
         store.setInViewport("topic_a", true)
         #expect(!store.isWaiting)
-        let finished = WaitingInput(settled: true, answerSeq: 9, endedSeq: 9)
+        let finished = WaitingInput(settled: true, answerSeq: 9)
         store.follow([.init(id: "topic_a", input: finished, status: .departed)], screenVisible: true)
         #expect(store.isWaiting)
         #expect(store.flights["topic_a"]?.status == .boarding)

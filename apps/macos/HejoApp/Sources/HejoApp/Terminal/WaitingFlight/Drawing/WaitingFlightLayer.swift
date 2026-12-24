@@ -40,10 +40,15 @@ struct WaitingFlightLayer: View {
     }
 
     private func canvas(_ playing: WaitingFlightPlaying, now: TimeInterval) -> some View {
-        Canvas { context, size in
+        let beyond = FlightPaths.overhang
+        return Canvas { context, size in
+            var row = context
+            row.translateBy(x: beyond, y: beyond)
             Self.draw(
-                playing, now: now, anchorX: anchorX, reduceMotion: reduceMotion, cache: cache, size: size, in: context)
+                playing, now: now, anchorX: anchorX, reduceMotion: reduceMotion, cache: cache,
+                size: CGSize(width: size.width - 2 * beyond, height: size.height - 2 * beyond), in: row)
         }
+        .padding(-beyond)
     }
 
     static func draw(
