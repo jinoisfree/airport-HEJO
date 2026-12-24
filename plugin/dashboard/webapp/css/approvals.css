@@ -1,9 +1,8 @@
 /* 허락·질문 카드. 보이는 크기는 맥 PendingCard와 같고 누르는 영역만 44px다. 스크롤은 #cards가 맡는다. */
 #approvals { --approval-amber: #f2a900; }
 
-.approval-summary { padding: 8px 20px 0; color: var(--card-dim); font-size: 12px; }
+.approval-summary { width: fit-content; margin-bottom: 6px; padding: 4px 10px; color: var(--card-dim); font-size: 12px; }
 .approval-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
-.approval-list:not(:empty) { padding: 8px 20px; }
 
 .approval-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 10.5px;
   border: 1.5px solid var(--approval-amber); border-radius: 12px; background: var(--agent); color: var(--card-ink);
@@ -53,6 +52,6 @@
 .approval-row + .approval-input { margin-top: 6px; }
 .approval-input::placeholder { color: var(--field-dim); opacity: 1; }
 
-.approval-notice { display: flex; align-items: center; gap: 8px; padding: 8px 20px 0; }
+.approval-notice { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; padding: 8px 12px; }
 .approval-notice p { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .approval-dismiss { display: grid; flex: none; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; background: none; color: var(--card-dim); font-size: 12px; }

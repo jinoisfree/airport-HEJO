@@ -7,7 +7,7 @@
   --user: #3a3d46; --user-ink: #f1f2f4; --agent: #2b2d34; --agent-border: #3a3d45;
   --field: #2b2d34; --field-border: #474a52; --field-ink: #d4d6dc; --field-dim: #9b9da4; --hover: rgb(255 255 255 / .07);
   --code: #16181c; --shade: rgb(0 0 0 / .6);
-  --grid: rgb(140 170 210 / .15); --press: rgb(255 255 255 / .12);
+  --press: rgb(255 255 255 / .12);
   --ticket: #ffc53d; --stamp: #5fe0a0; --stamp-opacity: .5; --track: #3d4047; --arc: #a1a3aa; --voice: #4a4c53;
   /* 글자판(두 테마 공통) */
   --board: #0a0d12; --board-tile: #151a21; --board-ink: #cfd3da; --board-amber: #ffc53d; --board-green: #5fe0a0; --board-blue: #75baff;
@@ -32,7 +32,7 @@
     --user: #171717; --user-ink: #fff; --agent: #fff; --agent-border: rgb(23 23 23 / .08);
     --field: #fff; --field-border: rgb(23 23 23 / .16); --field-ink: #3f3f46; --field-dim: #6f6f76; --hover: rgb(23 23 23 / .06);
     --code: #eceef2; --shade: rgb(36 50 74 / .45);
-    --grid: rgb(36 50 74 / .07); --press: rgb(23 23 23 / .1);
+    --press: rgb(23 23 23 / .1);
     --ticket: #8a5c00; --stamp: #1a7a50; --stamp-opacity: .72; --track: #e4e4e7; --arc: #71717a; --voice: #e9e9ec;
   }
 }
@@ -50,32 +50,44 @@ button:disabled { cursor: default; opacity: .5; }
 input, textarea, select { font-size: 16px; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-#app { position: fixed; left: 0; right: 0; top: var(--app-top); height: var(--app-height); overflow: hidden; }
-/* 맥 라이트 모드의 배치에서 위 막대를 빼고 여백을 줄였다: 헤더 138, 나머지는 대화 카드 */
-#room { display: flex; flex-direction: column; height: 100%; padding: var(--safe-top) var(--safe-right) 0 var(--safe-left);
-  background: linear-gradient(var(--grid) 1px, transparent 1px) 0 0 / 32px 32px, linear-gradient(90deg, var(--grid) 1px, transparent 1px) 0 0 / 32px 32px, var(--bg); }
+#app { position: fixed; left: 0; right: 0; top: var(--app-top); height: var(--app-height); overflow: hidden; background: var(--bg); }
+/* iOS는 화면 맨 위에 맞닿은 불투명한 고정 요소가 없으면 그 자리를 흐리게 덮는다. 배경색은 iOS가 읽기만 하고 화면에는 칠하지 않는다 */
+#topedge { position: fixed; z-index: 100; top: 0; right: 0; left: 0; height: 12px; background-color: var(--bg); -webkit-background-clip: text; background-clip: text; pointer-events: none; }
+/* 맥 라이트 모드의 배치에서 위 막대와 카드 경계를 뺐다. 헤더(138) 아래의 대화가 화면 양옆과 바닥까지 닿는다 */
+#room { display: flex; flex-direction: column; height: 100%; padding: var(--safe-top) var(--safe-right) 0 var(--safe-left); }
 #header { flex: none; }
-#hero { display: grid; grid-template-columns: min(216px, calc((100% - 8px) * .47)) minmax(0, 1fr); gap: 8px; height: 152px; padding: 6px 8px 8px; }
+#hero { display: grid; grid-template-columns: min(216px, calc((100% - 8px) * .47)) minmax(0, 1fr); gap: 8px; height: 150px; padding: 4px 12px 8px; }
 #office { position: relative; min-width: 0; min-height: 0; }
 #headcol { min-width: 0; min-height: 0; }
-#card { display: flex; flex: 1 1 0; flex-direction: column; min-height: 0; margin: 0 8px max(8px, calc(var(--safe-bottom) - 18px)); overflow: hidden;
-  border: 1px solid var(--card-border); border-radius: 16px 16px 24px 24px; background: var(--card); color: var(--card-ink); }
+/* 대화 색은 이 안에서만 배경에 맞춘다. 창과 결과물 보기는 맥의 카드 색을 그대로 쓴다 */
+#card { --card: var(--bg); --agent: #172335; --agent-border: rgb(140 170 210 / .16); --user: #2c405e; --field: #22324a; --voice: #34496a;
+  position: relative; display: flex; flex: 1 1 0; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; color: var(--card-ink); }
+@media (prefers-color-scheme: light) {
+  #card { --agent: #fffdf8; --agent-border: rgb(36 50 74 / .1); --user: #24324a; --field: #fff; --voice: #e6e2d8; --card-dim: #626268; --field-dim: #626268; --error: #b82f25; }
+}
 #chathead, #voicebar, #composer { flex: none; }
-#chat { position: relative; flex: 1 1 0; min-height: 80px; }
-#cards { flex: 0 1 auto; max-height: 55%; overflow: hidden auto; overscroll-behavior: contain; }
+#chat { position: relative; flex: 1 1 0; min-height: 0; }
+/* 대화 위에 떠 있는 것들. 대화는 그 뒤로 지나간다. 차지한 높이는 chat.js가 --dock으로 알린다. 위쪽은 카드 머리(36)와 대화 80을 남긴다.
+   이 요소나 안쪽의 조상에 transform·filter를 걸면 화면에 고정된 목록(.menu)의 자리와 입력창의 유리가 깨진다 */
+#dock { position: absolute; z-index: 2; inset: 116px 0 0; display: flex; flex-direction: column; justify-content: flex-end; pointer-events: none; }
+#cards, #voicebar > :not(.voice-away), .voice-pill, .composer > * { pointer-events: auto; }
+/* 홈 막대 여백은 입력창이 갖는다. 열린 주제가 없어 입력창이 없으면 여기서 남긴다 */
+#dock:has(.composer[hidden]) { padding-bottom: max(0px, calc(var(--safe-bottom) - 16px)); }
+#cards { flex: 0 1 auto; max-height: calc(55% + 64px); overflow: hidden auto; overscroll-behavior: contain; }
+#cards:has(.approval-card, .secure-card, .approval-notice, .secure-notices:not(:empty)) { margin: 0 12px 8px; border-radius: 12px; }
+/* 대화 위에 뜨는 짧은 글의 바탕 */
+.approval-summary, .approval-notice, .secure-notices, .voice-ended { border: 1px solid var(--agent-border); border-radius: 12px; background: var(--card); }
 /* 키보드가 열리면 남은 높이를 대화와 입력에 쓴다. 높이를 움직이며 바꾸지 않는다 */
 :root[data-keyboard="open"] #header { display: none; }
-:root[data-keyboard="open"] #card { margin: 8px; }
 /* 세로로 아주 낮고 답할 카드가 있으면 카드와 입력창의 자리가 없으므로 답할 때까지 헤더를 접는다. 가로로 눕히면 헤더를 왼쪽에 둔다 */
 @media (max-height: 520px) and (orientation: portrait) {
-  #chat { min-height: 48px; }
+  #dock { top: 84px; }
   #room:has(.approval-card, .secure-card) #header { display: none; }
 }
 @media (max-height: 600px) and (orientation: landscape) {
   #room { flex-direction: row; }
   #header { width: 240px; overflow: hidden auto; }
   #hero { grid-template-columns: minmax(0, 1fr); grid-template-rows: 138px 138px; height: auto; }
-  #card { margin: 8px 8px max(8px, calc(var(--safe-bottom) - 18px)) 0; }
 }
 #artifact, #banner { position: absolute; inset: 0; pointer-events: none; }
 #artifact { z-index: 20; }

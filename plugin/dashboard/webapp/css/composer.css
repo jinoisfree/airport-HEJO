@@ -1,7 +1,22 @@
-/* 입력 카드. 여백·크기·색은 맥 SharedComposer와 같다. 위로 뜨는 목록이 대화보다 앞에 온다 */
-.composer { position: relative; z-index: 3; display: flex; flex-direction: column; gap: 8px; padding: 0 12px 12px; }
-.composer-card { position: relative; display: flex; flex-direction: column; gap: 6px; padding: 12px 12px 8px 16px; border: 1px solid var(--field-border);
-  border-radius: 18px; background: var(--field); color: var(--field-ink); }
+/* 입력 카드. 여백·크기·색은 맥 SharedComposer와 같다. 위로 뜨는 목록이 대화보다 앞에 온다. 아래는 홈 막대에 닿지 않을 만큼 띄운다 */
+.composer { position: relative; z-index: 3; display: flex; flex-direction: column; gap: 8px; padding: 0 12px max(8px, calc(var(--safe-bottom) - 8px)); }
+.composer-card { --glass-border: rgb(255 255 255 / .16); --glass-shadow: 0 8px 30px rgb(0 0 0 / .32), inset 0 1px 0 rgb(255 255 255 / .08);
+  position: relative; z-index: 0; display: flex; flex-direction: column; gap: 6px; padding: 12px 12px 8px 16px; border: 1px solid transparent; border-radius: 24px; color: var(--field-ink); }
+/* 뒤의 대화가 은은하게 비치는 유리. 카드에 직접 걸면 안쪽의 화면 고정 목록(.menu)이 카드를 기준으로 놓이므로 뒤에 한 장 깐다 */
+.composer-card::before { content: ""; position: absolute; z-index: -1; inset: -1px; border: 1px solid var(--glass-border); border-radius: inherit; background: var(--field); box-shadow: var(--glass-shadow); pointer-events: none; }
+@media (prefers-color-scheme: light) {
+  .composer-card { --glass-border: rgb(23 23 23 / .1); --glass-shadow: 0 8px 28px rgb(36 50 74 / .16), inset 0 1px 0 rgb(255 255 255 / .7); }
+}
+/* 뒤를 흐리게 못 하는 브라우저에서는 위의 불투명한 색이 남는다. 뒤가 순백·순흑이어도 글자 대비가 4.5를 넘는 값이다 */
+@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+  .composer-card { --glass: 48%; --behind: blur(9px) saturate(1.5) brightness(.42); --field-dim: #d4d7dd; --field-ink: #e6e8ed; --track: rgb(255 255 255 / .3); }
+  .composer-card::before { background: color-mix(in srgb, var(--field) var(--glass), transparent); -webkit-backdrop-filter: var(--behind); backdrop-filter: var(--behind); }
+  @media (prefers-color-scheme: light) {
+    .composer-card { --glass: 55%; --behind: blur(9px) saturate(1.4) contrast(.55) brightness(1.42); --field-dim: #3a3a40; --field-ink: #26262b; --track: rgb(23 23 23 / .22); }
+  }
+}
+/* 빨간 오류 글은 비치는 바탕에서 읽기 어렵다 */
+.composer-card:has(.setting-error, .composer-notice:not(:empty, .composer-hint), .attach-notice:not([hidden]), .attach-item[data-state="failed"])::before { background: var(--field); }
 
 /* 보내는 중이거나 실패한 글. 많아도 입력칸과 대화를 밀어내지 않는다 */
 .composer-outbox { display: grid; gap: 6px; max-height: min(200px, calc(var(--app-height) * .28)); padding: 0; list-style: none;

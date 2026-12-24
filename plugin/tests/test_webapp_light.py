@@ -1041,9 +1041,9 @@ async def test_ac1_sizes_match_the_mac_light_mode_without_its_top_bar(browser, h
         await s.page.shows(TEXT, ANSWER)
         heights = {"#office": 138, "#headcol": 138, css("header-identity"): 38, css("header-running"): 48,
                    css("header-waiting"): 48, css("voice-call"): 48, css("topic-open"): 36, css("header-new"): 36}
-        boxes = {selector: await size(s.page, selector) for selector in [*heights, "#card"]}
+        boxes = {selector: await size(s.page, selector) for selector in [*heights, "#card", "#chat", "#dock", ".composer-card"]}
         assert {selector: boxes[selector]["height"] for selector in heights} == pytest.approx(heights, abs=0.5)
-        assert boxes["#office"]["top"] == pytest.approx(SAFE_AREA["top"] + 6, abs=0.5)
+        assert boxes["#office"]["top"] == pytest.approx(SAFE_AREA["top"] + 4, abs=0.5)
         assert boxes[css("header-new")]["width"] == pytest.approx(36, abs=0.5)
         rows = [boxes[css(name)] for name in ("header-identity", "header-running", "topic-open")]
         assert [below["top"] - above["bottom"] for above, below in zip(rows, rows[1:])] == pytest.approx([8, 8], abs=0.5)
@@ -1051,11 +1051,11 @@ async def test_ac1_sizes_match_the_mac_light_mode_without_its_top_bar(browser, h
         counts = [boxes[css(name)] for name in ("header-running", "header-waiting", "voice-call")]
         assert [box["width"] for box in counts] == pytest.approx([counts[0]["width"]] * 3, abs=0.5)
         assert counts[2]["left"] - counts[1]["right"] == pytest.approx(6, abs=0.5)
-        assert HEIGHT - boxes["#card"]["bottom"] == pytest.approx(SAFE_AREA["bottom"] - 18, abs=0.5)
-        assert (await size(s.page, "#chat"))["height"] > 440  # 막대가 있던 때는 364
-        assert [boxes["#card"]["left"], WIDTH - boxes["#card"]["right"]] == pytest.approx([8, 8], abs=0.5)
-        style = "(({borderTopLeftRadius: a, borderTopRightRadius: b}) => [a, b])(getComputedStyle(document.querySelector('#card')))"
-        assert await s.page.evaluate(style) == ["16px", "16px"]
+        # 대화는 경계 없이 화면 양옆과 바닥까지 닿고, 입력창은 그 위에 떠서 홈 막대에 닿지 않는다
+        for selector in ("#card", "#chat", "#dock"):
+            assert [boxes[selector]["left"], boxes[selector]["right"], boxes[selector]["bottom"]] == pytest.approx([0, WIDTH, HEIGHT], abs=0.5)
+        composer = boxes[".composer-card"]
+        assert [composer["left"], WIDTH - composer["right"], HEIGHT - composer["bottom"]] == pytest.approx([12, 12, SAFE_AREA["bottom"] - 8], abs=0.5)
         await s.page.shot(f"light-sizes-{scheme}")
 
 
@@ -1069,8 +1069,130 @@ async def test_ac1_the_home_bar_margin_goes_when_ios_leaves_the_bottom_blank(bro
             "width": WIDTH, "height": height, "screenWidth": WIDTH, "screenHeight": HEIGHT, "deviceScaleFactor": 3, "mobile": True})
 
         async def fits() -> bool:
-            return abs(height - (await size(s.page, "#card"))["bottom"] - 8) < 0.5
+            return abs(height - (await size(s.page, ".composer-card"))["bottom"] - 8) < 0.5
         await s.page.until(fits, "아래 여백 8")
+
+
+@pytest.mark.parametrize("scheme", ["dark", "light"])
+@async_test
+async def test_ac1_the_top_edge_is_what_ios_needs_to_leave_the_status_bar_clear(browser, hermes_home, scheme):
+    """iOS 26은 맨 위에 불투명한 고정 요소가 없으면 그 자리를 흐린다. 그 요소는 보이지 않고 누름도 막지 않아야 한다."""
+    async with stage(browser, hermes_home) as s:
+        await s.page.color_scheme(scheme)
+        await s.page.shows(TEXT, ANSWER)
+        found = await s.page.evaluate("""(() => {
+            const edge = document.getElementById('topedge');
+            const style = getComputedStyle(edge);
+            const box = edge.getBoundingClientRect();
+            return [style.position, style.backgroundColor === getComputedStyle(document.body).backgroundColor, style.backgroundClip,
+                style.backdropFilter, style.opacity, box.top, box.width === innerWidth, box.height > 10, document.elementFromPoint(100, 5) !== edge];
+        })()""")
+        assert found == ["fixed", True, "text", "none", "1", 0, True, True, True]
+
+
+GLASS = """(() => {
+    const style = getComputedStyle(document.querySelector('.composer-card'), '::before');
+    const alpha = style.backgroundColor.match(/[/,] *([0-9.]+)\\)$/);
+    return [style.backdropFilter.startsWith('blur('), style.backgroundColor.startsWith('rgb(') ? 1 : Number(alpha[1])];
+})()"""
+
+
+@pytest.mark.parametrize("scheme, alpha", [("dark", 0.48), ("light", 0.55)])
+@async_test
+async def test_ac1_the_composer_is_glass_but_an_error_is_read_on_a_solid_colour(browser, hermes_home, scheme, alpha):
+    async with on_scene(browser, hermes_home, "attachments") as s:
+        await s.page.color_scheme(scheme)
+        assert await s.page.evaluate(GLASS) == [True, 1]
+    async with stage(browser, hermes_home) as s:
+        await s.page.color_scheme(scheme)
+        await s.page.shows(TEXT, ANSWER)
+        assert await s.page.evaluate(GLASS) == [True, pytest.approx(alpha, abs=0.01)]
+
+
+@async_test
+async def test_ac1_a_setting_error_in_the_composer_is_read_on_a_solid_colour(browser, hermes_home):
+    async def broken(s: Stage) -> None:
+        s.server.fail("GET", f"{API}/topics/[^/]+/agents/[^/]+/settings", 503, BUSY)
+    async with stage(browser, hermes_home, before=broken) as s:
+        await s.page.shows(".composer-card " + css("setting-error"))
+        assert await s.page.evaluate(GLASS) == [True, 1]
+
+
+@async_test
+async def test_ac1_the_chat_beside_the_call_pill_can_be_touched_and_the_pill_clears_the_home_bar(browser, hermes_home):
+    """다른 주제를 보는 동안의 통화 표시는 가운데만 보인다. 양옆에 비치는 대화가 눌리고 끌려야 한다."""
+    async with on_scene(browser, hermes_home, "voice-away") as s:
+        found = await s.page.evaluate("""(() => {
+            const box = document.querySelector('.voice-away .voice-pill').getBoundingClientRect();
+            const y = (box.top + box.bottom) / 2;
+            const at = (x) => document.elementFromPoint(x, y);
+            return [Boolean(at(40).closest('#chat')), Boolean(at(innerWidth - 40).closest('#chat')), Boolean(at(box.left + 20).closest('.voice-pill'))];
+        })()""")
+        assert found == [True, True, True]
+        # 열린 주제가 없으면 입력창이 사라지고 통화 표시가 맨 아래가 된다
+        await s.page.evaluate("document.querySelector('.composer').hidden = true")
+        pill = await size(s.page, ".voice-away .voice-pill")
+        assert HEIGHT - pill["bottom"] == pytest.approx(SAFE_AREA["bottom"] - 8, abs=0.5)
+
+
+@pytest.mark.parametrize("text", ["짧은 글", "첫 줄\n둘째 줄\n셋째 줄"])
+@async_test
+async def test_ac1_sending_slides_the_chat_up_by_exactly_what_it_scrolled(browser, hermes_home, text):
+    """보내면 입력창이 줄고 새 글이 붙는다. 줄기 전의 높이로 움직임을 걸면 대화가 아래로 떨어졌다가 올라온다."""
+    async with stage(browser, hermes_home, before=long_chat) as s:
+        await s.page.shows(TEXT, "80번 글.")
+        await s.page.evaluate("""(() => {
+            const list = document.querySelector('.chat-list');
+            const scroller = document.querySelector('.chat-scroll');
+            const animate = list.animate;
+            window.__slides = [];
+            list.animate = function (...args) {
+                const top = scroller.scrollTop;
+                requestAnimationFrame(() => window.__slides.push(scroller.scrollTop - top));
+                return animate.apply(this, args);
+            };
+        })()""")
+        gate = Gate()
+        s.fake.script(HEAD, Wait(gate), Complete(text="네."))
+        await s.page.type(INPUT, text)
+        await s.page.tap(SEND)
+
+        async def slid() -> bool:
+            return await s.page.evaluate("window.__slides.length > 0")
+        await s.page.until(slid, "새 글이 밀려 올라옴")
+        assert await s.page.evaluate("window.__slides[0]") == pytest.approx(0, abs=1)
+        gate.open()
+        await s.env.idle()
+
+
+@async_test
+async def test_ac1_the_menu_opens_just_above_the_composer_inside_the_screen(browser, hermes_home):
+    """입력 카드에 흐림이나 움직임을 걸면 화면에 고정한 목록이 카드를 기준으로 놓여 화면 밖으로 나간다."""
+    async with on_scene(browser, hermes_home, "command-menu") as s:
+        async def placed() -> bool:
+            menu, card = await size(s.page, css("menu")), await size(s.page, ".composer-card")
+            return abs(menu["bottom"] - card["top"] + 6) < 1 and abs(menu["left"] - card["left"]) < 1 and menu["top"] >= SAFE_AREA["top"]
+        await s.page.until(placed, "목록이 입력창 바로 위, 화면 안에 있음")
+
+
+@async_test
+async def test_ac1_the_last_message_stays_above_a_growing_composer(browser, hermes_home):
+    """대화는 입력창 뒤까지 이어지지만 마지막 글은 언제나 그 위에서 끝난다."""
+    async with stage(browser, hermes_home, before=long_chat) as s:
+        last = "[...document.querySelectorAll('[data-testid=\"message\"]')].at(-1).getBoundingClientRect().bottom"
+        top = "document.querySelector('.composer-card').getBoundingClientRect().top"
+        await s.page.shows(TEXT, "80번 글.")
+
+        async def above() -> bool:
+            gap = await s.page.evaluate(f"{top} - {last}")
+            return 8 <= gap <= 24
+        await s.page.until(above, "마지막 글이 입력창 바로 위에 있음")
+        before = await s.page.evaluate(top)
+        await s.page.type(INPUT, "첫 줄\n둘째 줄\n셋째 줄\n넷째 줄\n다섯째 줄")
+
+        async def grown() -> bool:
+            return await s.page.evaluate(top) < before - 60 and await above()
+        await s.page.until(grown, "입력창이 커진 만큼 마지막 글이 올라감")
 
 
 @async_test
@@ -1094,6 +1216,8 @@ async def test_ac1_each_screen_fits_and_can_be_touched(browser, hermes_home, nam
             await s.page.color_scheme(scheme)
             await s.page.shot(f"light-{name}-{scheme}")
         assert await s.page.evaluate("Math.max(document.documentElement.scrollWidth, document.querySelector('#app').scrollWidth) - innerWidth") <= 0
+        # 작은 창은 조금 작게 시작해 커지며 열린다. 그 움직임이 끝난 뒤의 크기를 잰다
+        await s.page.evaluate("Promise.all(document.getAnimations().filter((a) => a.effect.getComputedTiming().endTime !== Infinity).map((a) => a.finished.catch(() => null))).then(() => true)")
         small = await s.page.evaluate("(() => {" + FIND_BUTTONS + """
             return find(%s).map((el) => {
                 const box = el.getBoundingClientRect();

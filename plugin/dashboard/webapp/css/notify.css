@@ -32,11 +32,11 @@
 .notify-pair > .btn { flex: 1 1 0; }
 .notify-all { padding-top: 14px; border-top: 1px solid var(--agent-border); }
 
-/* 배너는 대화 카드의 머리 바로 아래에 떠서 헤더와 머리의 버튼을 가리지 않는다. 자리는 base.css의 헤더(152)와 카드 머리(33)를 따른다. 빈 곳은 누름이 지나간다 */
-.notify-stack { --down: 185px; position: absolute; top: calc(var(--safe-top) + 4px); right: calc(var(--safe-right) + 8px); left: calc(var(--safe-left) + 8px); pointer-events: none; transform: translateY(var(--down)); transition: transform .2s cubic-bezier(.2, .8, .2, 1); }
-:root[data-keyboard="open"] .notify-stack { --down: 41px; }
-@media (max-height: 520px) and (orientation: portrait) { #app:has(.approval-card, .secure-card) .notify-stack { --down: 33px; } }
-@media (max-height: 600px) and (orientation: landscape) { #app .notify-stack { --down: 41px; left: calc(var(--safe-left) + 240px); } }
+/* 배너는 대화의 머리 바로 아래에 떠서 헤더와 머리의 버튼을 가리지 않는다. 자리는 base.css의 헤더(150)와 대화 머리(36)를 따른다. 빈 곳은 누름이 지나간다 */
+.notify-stack { --down: 186px; position: absolute; top: calc(var(--safe-top) + 4px); right: calc(var(--safe-right) + 8px); left: calc(var(--safe-left) + 8px); pointer-events: none; transform: translateY(var(--down)); transition: transform .2s cubic-bezier(.2, .8, .2, 1); }
+:root[data-keyboard="open"] .notify-stack { --down: 36px; }
+@media (max-height: 520px) and (orientation: portrait) { #app:has(.approval-card, .secure-card) .notify-stack { --down: 36px; } }
+@media (max-height: 600px) and (orientation: landscape) { #app .notify-stack { --down: 36px; left: calc(var(--safe-left) + 240px); } }
 #app:not([data-phase="ready"]) .notify-stack { --down: 0px; }
 /* 결과물 보기의 머리는 56px, 가장 높이 올라온 창의 머리는 72px에서 끝난다 */
 #app .notify-stack[data-low][data-low] { --down: 72px; }

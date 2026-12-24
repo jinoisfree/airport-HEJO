@@ -38,6 +38,7 @@ export function mountChat(root, deps) {
   const latestText = h('span', {});
   const latest = h('button', { class: 'chat-latest press tap', type: 'button', testid: 'chat-latest', hidden: true, on: { click: toLatest } }, icon('arrow-down'), latestText);
   const live = h('p', { class: 'sr-only chat-live', role: 'status', 'aria-live': 'polite' });
+  const card = root.parentElement;
   root.replaceChildren(h('div', { class: 'chat' }, failure, h('div', { class: 'chat-stage' }, scroller, screen, latest)), live);
 
   const calm = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -73,6 +74,8 @@ export function mountChat(root, deps) {
   let opener = null;         // 결과물을 연 칩. 보기를 닫으면 초점을 돌려준다
   let screenKey = '';
   let olderKey = '';
+  let dock = -1;             // 대화 위에 떠 있는 것들의 높이
+  let sight = null;
   const rowsChanged = watch();
   const stateChanged = watch();
 
@@ -301,7 +304,18 @@ export function mountChat(root, deps) {
   /** 다시 지켜보기 시작하면 크기가 그대로여도 이번 배치 뒤에 한 번 불린다. */
   function placeLater() {
     resize.unobserve(body);
-    resize.observe(body);
+    resize.observe(body, { box: 'border-box' });
+  }
+
+  /** 카드·통화 줄·입력창이 가린 만큼 아래를 비운다. 그러면 본문의 크기가 바뀌어 같은 프레임에 place()가 자리를 맞춘다. */
+  function measureDock() {
+    const height = dockHeight();
+    if (height === dock) return;
+    dock = height;
+    card.style.setProperty('--dock', `${dock}px`);
+    sight?.disconnect();
+    sight = new IntersectionObserver(onSight, { root: scroller, rootMargin: `0px 0px -${dock}px 0px` });
+    if (reply) sight.observe(reply);
   }
 
   /** 새 줄만큼 내려간 거리를 되돌려 그린 뒤 제자리로 밀어 올린다. */
@@ -414,10 +428,10 @@ export function mountChat(root, deps) {
 
   function watchReply(node) {
     if (node === reply) return;
-    if (reply) sight.unobserve(reply);
+    if (reply) sight?.unobserve(reply);
     reply = node;
     isReplyVisible = false;
-    if (reply) sight.observe(reply);
+    if (reply) sight?.observe(reply);
   }
 
   /** 맥처럼 끝난 답이 실제로 보일 때만이다. 다른 창에 덮였거나 앱이 뒤에 있으면 아니다. */
@@ -427,19 +441,23 @@ export function mountChat(root, deps) {
     session.markSeen(topicId);
   }
 
+  function onSight(changes) {
+    for (const { target, isIntersecting } of changes) if (target === reply) isReplyVisible = isIntersecting;
+    markSeen();
+  }
+
   function returnFocus(artifact) {
     if (artifact) { opener ??= pressedChip; return; }
     if (opener?.isConnected) opener.focus({ preventScroll: true });
     opener = null;
   }
 
+  // 만든 순서대로 불린다. 가린 높이를 먼저 알아야 새 글만큼 밀어 올리는 거리가 맞는다.
+  const dockResize = new ResizeObserver(measureDock);
   const resize = new ResizeObserver(place);
-  const sight = new IntersectionObserver((changes) => {
-    for (const { target, isIntersecting } of changes) if (target === reply) isReplyVisible = isIntersecting;
-    markSeen();
-  }, { root: scroller });
+  for (const node of document.getElementById('dock').children) dockResize.observe(node);
   resize.observe(scroller);
-  resize.observe(body);
+  resize.observe(body, { box: 'border-box' });
   scroller.addEventListener('scroll', onScroll, { passive: true });
   scroller.addEventListener('touchstart', onTouch, { passive: true });
   list.addEventListener('click', (event) => { pressedChip = event.target.closest('[data-testid="artifact-chip"]'); });
@@ -452,7 +470,8 @@ export function mountChat(root, deps) {
     unsubscribe();
     offForget();
     resize.disconnect();
-    sight.disconnect();
+    dockResize.disconnect();
+    sight?.disconnect();
     document.removeEventListener('visibilitychange', markSeen);
     cancelAnimationFrame(fillFrame);
     clearTimeout(settling);
@@ -460,6 +479,12 @@ export function mountChat(root, deps) {
     for (const { row } of entries.values()) row.destroy();
     root.replaceChildren();
   };
+}
+
+/** 카드·통화 줄·입력창이 대화의 아래쪽을 가린 높이. 셋은 #dock의 바닥에 붙어 쌓이고, 비어 있는 것은 높이가 0이다. */
+export function dockHeight() {
+  const dock = document.getElementById('dock');
+  return Math.round(dock.getBoundingClientRect().bottom - dock.firstElementChild.getBoundingClientRect().top);
 }
 
 function spinner() {

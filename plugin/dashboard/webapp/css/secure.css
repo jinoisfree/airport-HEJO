@@ -1,10 +1,10 @@
 /* 보안 입력 카드. 크기는 맥 SecureInputCard와 같고, 휴대폰에서는 숫자판·그림의 오른쪽에 버튼을 두어 높이를 줄인다. */
-.secure-list, .secure-notices { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 6px 20px 0; }
+.secure-list, .secure-notices { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
 .secure-list:empty, .secure-notices:empty { display: none; }
-#secure > :last-child:not(:empty), .secure-list:has(+ .secure-notices:empty) { padding-bottom: 6px; }
-.secure-notices { color: var(--card-dim); font-size: 12px; }
+#approvals:has(.approval-card) + #secure > :not(:empty), .secure-list:not(:empty) + .secure-notices { margin-top: 6px; }
+.secure-notices { padding: 8px 12px; color: var(--card-dim); font-size: 12px; }
 
-.secure-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; max-width: 360px; padding: 12px;
+.secure-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; max-width: 420px; padding: 12px;
   border: 1.5px solid var(--accent); border-radius: 12px; background: var(--agent); color: var(--card-ink); font-size: 12px; overflow-wrap: anywhere; }
 .secure-card[data-mode="screen"] { padding: 10px; border: 1px solid color-mix(in srgb, var(--accent) 60%, transparent); background: var(--card); }
 .secure-head { display: flex; align-items: flex-start; gap: 6px; }

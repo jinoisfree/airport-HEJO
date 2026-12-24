@@ -2,6 +2,7 @@
 import { LIMITS, STATUS_TONE, errorText } from '../contract.js';
 import { copyConversation, copyNotice, watchCopy } from '../copytext.js';
 import { h, icon } from '../dom.js';
+import { dockHeight } from './chat.js';
 
 const BRANCHES = ['topicId', 'projectId', 'topics', 'head'];
 const NOTICE_MS = { info: 2000, error: 6000 };
@@ -63,12 +64,12 @@ export function mountChatHead(root, deps) {
     live.replaceChildren();
   }
 
-  /** 맥처럼 대화 목록의 아래쪽에 띄운다. 목록(#chat)은 이 머리 바로 아래에서 시작한다. */
+  /** 맥처럼 대화 목록의 아래쪽에, 입력창 위에 띄운다. 목록(#chat)은 이 머리 바로 아래에서 시작한다. */
   function showNotice(text, tone) {
     clearNotice();
     const node = h('p', { class: 'chathead-notice', testid: 'chathead-notice', data: { tone } }, text);
     live.append(node);
-    const space = document.getElementById('chat').offsetHeight - node.offsetHeight - NOTICE_GAP;
+    const space = document.getElementById('chat').offsetHeight - dockHeight() - node.offsetHeight - NOTICE_GAP;
     node.style.setProperty('transform', `translateY(${Math.max(0, space)}px)`);
     timer = setTimeout(() => {
       node.dataset.leaving = '';

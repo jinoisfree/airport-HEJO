@@ -49,7 +49,7 @@
 .voice-cell[data-tone="error"] { border-color: var(--error); }
 
 /* 다른 주제를 보는 동안 입력창 위에 나오는 통화 표시 */
-.voice-pill { display: flex; flex: none; align-items: center; gap: 4px; height: 30px; padding-right: 3px; border: 1px solid var(--line); border-radius: 15px; background: var(--room); color: var(--ink); font-size: 13px; font-weight: 600; white-space: nowrap; }
+.voice-pill { display: flex; flex: none; align-items: center; gap: 4px; height: 30px; padding-right: 3px; border: 1px solid var(--line); border-radius: 15px; background: var(--field); color: var(--ink); font-size: 13px; font-weight: 600; white-space: nowrap; }
 .voice-topic { display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 4px 0 11px; border: 0; border-radius: 14px; background: none; color: inherit; font-size: inherit; font-weight: inherit; }
 .voice-pill .voice-time { color: var(--dim); }
 .voice-pill .voice-round { width: 24px; height: 24px; color: var(--ink); font-size: 14px; }
@@ -98,12 +98,12 @@
 .voice-important { color: var(--card-ink); font-weight: 600; }
 
 /* 통화가 끝난 뒤 */
-.voice-ended { position: relative; padding: 4px 48px 10px; color: var(--card-dim); font-size: 12px; line-height: 17px; text-align: center; word-break: keep-all; }
+.voice-ended { position: relative; margin: 0 12px 8px; padding: 4px 36px 8px; color: var(--card-dim); font-size: 12px; line-height: 17px; text-align: center; word-break: keep-all; }
 .voice-ended-line { display: flex; align-items: center; justify-content: center; gap: 6px; height: 24px; white-space: nowrap; }
 .voice-ended-line > [data-icon] { font-size: 15px; }
 .voice-ended .voice-text { height: 24px; padding: 0 9px; border: 0; border-radius: 12px; background: var(--hover); color: var(--card-ink); font-size: 12px; }
 .voice-ended > p { margin-top: 2px; }
-.voice-ended > .voice-close { position: absolute; top: 4px; right: 14px; width: 24px; height: 24px; background: none; color: inherit; font-size: 15px; }
+.voice-ended > .voice-close { position: absolute; top: 4px; right: 8px; width: 24px; height: 24px; background: none; color: inherit; font-size: 15px; }
 
 /* 마이크 허용 방법 */
 .voice-steps { display: grid; gap: 10px; padding-left: 20px; font-size: 15px; word-break: keep-all; }

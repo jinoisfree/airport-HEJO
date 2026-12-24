@@ -90,6 +90,7 @@
   <script type="module" src="./js/main.js"></script>
 </head>
 <body>
+  <div id="topedge" aria-hidden="true"></div>
   <div id="app" data-phase="boot" hidden>
     <div id="room">
       <header id="header">
@@ -98,9 +99,11 @@
       <main id="card">
         <div id="chathead"></div>
         <div id="chat"></div>
-        <div id="cards"><div id="approvals"></div><div id="secure"></div></div>
-        <div id="voicebar"></div>
-        <div id="composer"></div>
+        <div id="dock">
+          <div id="cards"><div id="approvals"></div><div id="secure"></div></div>
+          <div id="voicebar"></div>
+          <div id="composer"></div>
+        </div>
       </main>
     </div>
     <div id="artifact"></div>
