@@ -12,10 +12,12 @@ import asyncio
 import json
 import logging
 import threading
+from collections import Counter
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Iterator
 
 from . import agent_grants, attachments, context_attach, document_guide, finance_guide, finance_space, follow_up, format_guide, ratings, routing, settings as settings_mod, topic_title, voice_guide
 from .artifacts import files as artifact_files, guide as artifact_guide, intake
@@ -99,6 +101,8 @@ class Engine:
         self._live: dict[str, asyncio.Event] = {}  # 전달 id → Hermes 턴이 시작되어 끼워 넣을 수 있게 됨(또는 끝남)
         self._steer_pending: set[str] = set()  # 만들어졌지만 아직 Hermes에 끼워 넣지 않은 steer 전달
         self._interrupting: set[str] = set()  # Hermes에 중단을 보내는 중인 전달(스트림의 `interrupted` 완료가 먼저 와도 중단으로 닫는다)
+        self._answering: Counter[str] = Counter()  # 전달 id → Hermes에 보내는 중인 허락·질문 답의 수(`answering`). 0이면 키가 없다
+        self._head_waits: set[str] = set()  # 끝났지만 보내는 중인 답이 있어 헤드에 아직 알리지 않은 전달
         self._acts: dict[str, _ActivityState] = {}
         self._plans: dict[str, context_attach.ContextPlan] = {}
         self._streams: dict[str, _ReplyStream] = {}
@@ -993,22 +997,23 @@ class Engine:
         if granted:
             # 같은 주제에서 같은 종류를 이미 `allow_always_topic`으로 허락했거나(한 주제 안의 다른 직원에게도 적용)
             # 이 직원에게 그 연결 도구를 허용함 → 묻지 않고 자동 응답.
-            self.store.run(
-                "INSERT INTO pending(id, kind, project_id, topic_id, delivery_id, profile, hermes_request_id, payload, state, "
-                "resolution, resolved_by, created_at, resolved_at) VALUES (?, 'approval', ?, ?, ?, ?, ?, ?, 'resolved', ?, 'auto', ?, ?)",
-                (pending_id, d["project_id"], topic_id, d["id"], profile, ev.get("request_id"), json.dumps(payload),
-                 json.dumps({"choice": "allow_once"}), now, now),
-            )
-            requested = self.views.pending_by_id(pending_id)
-            requested["state"] = "pending"
-            self.bus.emit("approval.requested", {"pending": requested})
-            try:
-                await self._call(self.runner.respond_approval, ref, str(ev.get("request_id")), "once")
-            except (HermesError, HermesUnavailable):
-                # 전하지 못한 허락은 허락이 아니다. 대기로 되돌려 두면 차례가 실패로 끝날 때 다른 대기와 함께 닫히고 카드도 사라진다.
-                # 그 사이 차례가 이미 끝났으면(사용자 중단) 여기서 닫는다
-                self.reopen_pending(pending_id)
-                raise
+            with self.answering(d["id"]):
+                self.store.run(
+                    "INSERT INTO pending(id, kind, project_id, topic_id, delivery_id, profile, hermes_request_id, payload, state, "
+                    "resolution, resolved_by, created_at, resolved_at) VALUES (?, 'approval', ?, ?, ?, ?, ?, ?, 'resolved', ?, 'auto', ?, ?)",
+                    (pending_id, d["project_id"], topic_id, d["id"], profile, ev.get("request_id"), json.dumps(payload),
+                     json.dumps({"choice": "allow_once"}), now, now),
+                )
+                requested = self.views.pending_by_id(pending_id)
+                requested["state"] = "pending"
+                self.bus.emit("approval.requested", {"pending": requested})
+                try:
+                    await self._call(self.runner.respond_approval, ref, str(ev.get("request_id")), "once")
+                except (HermesError, HermesUnavailable):
+                    # 전하지 못한 허락은 허락이 아니다. 대기로 되돌려 두면 차례가 실패로 끝날 때 다른 대기와 함께 닫히고 카드도 사라진다.
+                    # 그 사이 차례가 이미 끝났으면(사용자 중단) 여기서 닫는다
+                    self.reopen_pending(pending_id, resolved_at=now)
+                    raise
             self.bus.emit(
                 "approval.resolved",
                 {"pending_id": pending_id, "topic_id": topic_id, "profile": profile, "delivery_id": d["id"],
@@ -1055,19 +1060,38 @@ class Engine:
             self.announcer.agent(d["project_id"], d["recipient_profile"], d["topic_id"])
             self.announcer.topic(d["topic_id"])
 
-    def reopen_pending(self, pending_id: str, payload: str | None = None) -> bool | None:
-        """Hermes에 전하지 못한 응답의 대기 항목을 되돌린다. 다시 답할 수 있게 열렸으면 `True`, 닫았으면 `False`,
-        되돌릴 것이 없었으면(이미 다른 응답으로 바뀜) `None`.
+    @contextmanager
+    def answering(self, delivery_id: str) -> Iterator[None]:
+        """이 전달의 허락·질문에 답을 보내는 중임을 표시한다. 대기 행을 `resolved`로 적는 것부터 전송 실패의 복구
+        (`reopen_pending`)까지 감싼다.
 
+        그 사이의 `resolved`는 아직 전해졌는지 모르는 값이다. 그동안 전달이 끝나면(사용자 중단) 헤드에 알리는 일만 미뤘다가,
+        마지막 답의 결과가 정해진 뒤 한 번 알린다. 그래야 보고 글의 허락·질문 수가 저장된 결과와 같다."""
+        self._answering[delivery_id] += 1
+        try:
+            yield
+        finally:
+            self._answering[delivery_id] -= 1
+            if not self._answering[delivery_id]:
+                del self._answering[delivery_id]
+                if delivery_id in self._head_waits:
+                    self._head_waits.remove(delivery_id)
+                    self._tell_head(delivery_id)
+
+    def reopen_pending(self, pending_id: str, *, resolved_at: str, payload: str | None = None) -> bool | None:
+        """Hermes에 전하지 못한 응답의 대기 항목을 되돌린다. 다시 답할 수 있게 열렸으면 `True`, 닫았으면 `False`,
+        되돌릴 것이 없었으면 `None`.
+
+        그 응답이 적은 `resolved_at`이 그대로일 때만 되돌린다(다른 때의 응답이 정한 결과는 바꾸지 않는다).
+        `payload`를 주면 요청 내용도 그대로여야 한다(그 사이 결제 제한이 붙은 요청은 건드리지 않는다).
         응답을 보내는 사이 그 전달이 끝났으면(사용자 중단) 다시 열지 않고 끝난 턴의 다른 대기처럼 `timeout`으로 닫는다:
         `_finish`는 그때 `resolved`이던 이 항목을 지나쳤으므로 여기서 닫지 않으면 끝난 일의 카드가 남는다.
-        `payload`를 주면 그 내용 그대로일 때만 되돌린다(그 사이 결제 제한이 붙은 요청은 건드리지 않는다).
         """
         with self.store.txn():
             restored = self.store.run(
                 "UPDATE pending SET state = 'pending', resolution = NULL, resolved_by = NULL, resolved_at = NULL "
-                "WHERE id = ? AND state = 'resolved'" + ("" if payload is None else " AND payload = ?"),
-                (pending_id,) if payload is None else (pending_id, payload),
+                "WHERE id = ? AND state = 'resolved' AND resolved_at = ?" + ("" if payload is None else " AND payload = ?"),
+                (pending_id, resolved_at) if payload is None else (pending_id, resolved_at, payload),
             )
             if restored.rowcount != 1:
                 return None
@@ -1304,16 +1328,25 @@ class Engine:
             live.set()  # 끼워 넣기를 기다리던 작업을 깨운다
         self.announcer.agent(d["project_id"], d["recipient_profile"], d["topic_id"])
         self.announcer.topic(d["topic_id"])
-        # 전달이 끝났다(done·failed): 헤드가 넘긴 일이면 보고 전달을 만들고, 보고 전달이면 위임을 닫는다(6절 **위임과 자동 보고**).
-        # 헤드 쪽 실패는 이 전달의 완료에 영향이 없다. 시작 복구(`recover`)는 이벤트 루프가 없어 부르지 않고 `Head.catch_up`이 맡는다.
-        if notify_head and self.head is not None:
-            try:
-                self.head.finished(delivery_id)
-                # 원래 주제의 기다림(`Topic.waiting_on`)이 바뀌었으면 알린다. 보고 전달을 만들었으면 그 시작이 이미 알려 같은 값이다.
-                for topic_id in self.head.waiting_origins(delivery_id):
-                    self.announcer.topic(topic_id)
-            except Exception:  # noqa: BLE001
-                log.exception("위임 보고를 처리하지 못했습니다.")
+        # 시작 복구(`recover`)는 이벤트 루프가 없어 헤드에 알리지 않고 `Head.catch_up`이 맡는다.
+        if notify_head:
+            if delivery_id in self._answering:
+                self._head_waits.add(delivery_id)  # 보내는 중인 답의 결과가 정해지면 `answering`이 알린다
+            else:
+                self._tell_head(delivery_id)
+
+    def _tell_head(self, delivery_id: str) -> None:
+        """전달이 끝났다(done·failed): 헤드가 넘긴 일이면 보고 전달을 만들고, 보고 전달이면 위임을 닫는다(6절 **위임과 자동 보고**).
+        헤드 쪽 실패는 이 전달의 완료에 영향이 없다."""
+        if self.head is None:
+            return
+        try:
+            self.head.finished(delivery_id)
+            # 원래 주제의 기다림(`Topic.waiting_on`)이 바뀌었으면 알린다. 보고 전달을 만들었으면 그 시작이 이미 알려 같은 값이다.
+            for topic_id in self.head.waiting_origins(delivery_id):
+                self.announcer.topic(topic_id)
+        except Exception:  # noqa: BLE001
+            log.exception("위임 보고를 처리하지 못했습니다.")
 
     def _close_steered(self, d: Any, delivery_state: str, error_code: str | None, error_message: str | None, *, emit: bool) -> None:
         """끼워 넣은 전달을 닫는다. `emit`이면 같은 답 메시지로 `message.completed`를 한 번 더 낸다(전달만 다르다)."""

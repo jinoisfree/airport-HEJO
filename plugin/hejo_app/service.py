@@ -1378,75 +1378,76 @@ class Service:
         session = self.store.one("SELECT * FROM topic_sessions WHERE id = ?", (delivery["topic_session"],))
         ref = SessionRef(profile=row["profile"], hermes_session_id=session["hermes_session_id"])
         now = self.store.now_ts()
-        # 먼저 `resolved`로 선점해 같은 요청의 중복 응답을 막고(두 번째는 409), 그다음 Hermes로 전달한다.
-        # 조회 이후 결제 제한이 추가됐다면 이전 일반 허락으로 선점하지 않는다.
-        claimed = self.store.run(
-            "UPDATE pending SET state = 'resolved', resolution = ?, resolved_by = 'user', resolved_at = ? "
-            "WHERE id = ? AND state = 'pending' AND payload = ?",
-            (json.dumps(resolution), now, pending_id, row["payload"]),
-        )
-        if claimed.rowcount != 1:
-            current = self.store.one("SELECT * FROM pending WHERE id = ?", (pending_id,))
-            if current is None:
-                raise errors.pending_not_found(pending_id)
-            if current["state"] == "pending":
-                if (current["kind"] == "approval" and resolution.get("choice") != "deny"
-                        and requires_payment_confirmation(json.loads(current["payload"]))):
-                    raise errors.invalid_request(payment_notice)
-                raise errors.invalid_request("요청이 변경되었습니다. 다시 확인해 주세요.")
-            raise errors.ApiError(409, "already_resolved", "이미 응답된 요청입니다.",
-                                  {"resolved_by": current["resolved_by"], "resolved_at": current["resolved_at"]})
-        # 먼저 상태·이벤트를 확정한다: Hermes로 보내는 순간 직원의 턴이 이어질 수 있으므로 `resolved` 이벤트가 그 뒤 이벤트보다 앞서야 한다.
-        with self.store.txn():
-            if row["kind"] == "approval":
-                if resolution["choice"] in ("allow_once", "allow_always_topic") and delivery["reply_message_id"]:
-                    self.store.run("UPDATE messages SET cleared = 1 WHERE id = ?", (delivery["reply_message_id"],))
-                key = payload.get("pattern_key") or payload.get("tool_name")
-                if grant is not None:  # 주제 허용에는 쓰지 않는다. 취소하면 이 주제에서도 다시 묻는다
-                    agent_grants.add(self.store, row["profile"], grant)
-                elif resolution["choice"] == "allow_always_topic" and key:
-                    self.store.run(
-                        "INSERT OR IGNORE INTO topic_grants(topic_id, pattern_key, created_at) VALUES (?, ?, ?)",
-                        (row["topic_id"], key, now),
-                    )
-        self.engine.emit_resolved(pending_id)
-        self.announcer.agent(row["project_id"], row["profile"], row["topic_id"])
-        self.announcer.topic(row["topic_id"])
-        if payment:
-            # 직원 화면에서 카드 입력 확인을 거절했다. 헤드 대화창의 같은 카드를 내린다.
-            requests = getattr(self, "vault_requests", None)
-            if requests is not None:
-                requests.staff_denied(pending_id)
-        if row["kind"] == "approval" and isinstance(payload.get("hejo_vault"), dict):
-            # 이전 판이 만든 HEJO 결제 결정 행이다. Hermes 프롬프트가 없으므로 거절만 기록하고 전달하지 않는다.
-            return {"id": pending_id, "kind": row["kind"], "state": "resolved", **resolution,
-                    "resolved_by": "user", "resolved_at": now}
-        try:
-            if row["kind"] == "approval":
-                if resolution["choice"] == "allow_once" or grant is not None:  # 직원 단위 허용은 Hermes 세션에 남기지 않는다
-                    hermes_choice = "once"
-                elif resolution["choice"] == "deny":
-                    hermes_choice = "deny"
-                else:  # allow_always_topic: `choices`에 있을 때만 받으므로 Hermes가 `session`을 제공했다(REQ-HV15-09)
-                    hermes_choice = "session"
-                await self._hermes(self.runner.respond_approval, ref, row["hermes_request_id"], hermes_choice)
-            else:
-                await self._hermes(self.runner.answer_question, ref, row["hermes_request_id"], resolution["answers"])
-        except errors.ApiError:
-            if payment:
-                # 이미 전달된 거절을 다시 열지 않는다.
-                raise
-            # Hermes가 응답을 받지 못했다: 대기 항목을 되돌리고 다시 알려(requested 재방출) 사용자가 다시 답하게 한다.
-            # 그 사이 전달이 끝났으면(사용자 중단) 다시 열지 않고 닫힌다. 닫는 이벤트는 엔진이 낸다.
-            reopened = self.engine.reopen_pending(pending_id, row["payload"])
-            if reopened is None:
-                raise
-            if reopened:
-                self.bus.emit("approval.requested" if row["kind"] == "approval" else "question.requested",
-                              {"pending": self.views.pending_by_id(pending_id)})
+        with self.engine.answering(row["delivery_id"]):  # 선점부터 실패 복구까지: 그 사이 일이 멈춰도 헤드의 보고는 결과를 기다린다
+            # 먼저 `resolved`로 선점해 같은 요청의 중복 응답을 막고(두 번째는 409), 그다음 Hermes로 전달한다.
+            # 조회 이후 결제 제한이 추가됐다면 이전 일반 허락으로 선점하지 않는다.
+            claimed = self.store.run(
+                "UPDATE pending SET state = 'resolved', resolution = ?, resolved_by = 'user', resolved_at = ? "
+                "WHERE id = ? AND state = 'pending' AND payload = ?",
+                (json.dumps(resolution), now, pending_id, row["payload"]),
+            )
+            if claimed.rowcount != 1:
+                current = self.store.one("SELECT * FROM pending WHERE id = ?", (pending_id,))
+                if current is None:
+                    raise errors.pending_not_found(pending_id)
+                if current["state"] == "pending":
+                    if (current["kind"] == "approval" and resolution.get("choice") != "deny"
+                            and requires_payment_confirmation(json.loads(current["payload"]))):
+                        raise errors.invalid_request(payment_notice)
+                    raise errors.invalid_request("요청이 변경되었습니다. 다시 확인해 주세요.")
+                raise errors.ApiError(409, "already_resolved", "이미 응답된 요청입니다.",
+                                      {"resolved_by": current["resolved_by"], "resolved_at": current["resolved_at"]})
+            # 먼저 상태·이벤트를 확정한다: Hermes로 보내는 순간 직원의 턴이 이어질 수 있으므로 `resolved` 이벤트가 그 뒤 이벤트보다 앞서야 한다.
+            with self.store.txn():
+                if row["kind"] == "approval":
+                    if resolution["choice"] in ("allow_once", "allow_always_topic") and delivery["reply_message_id"]:
+                        self.store.run("UPDATE messages SET cleared = 1 WHERE id = ?", (delivery["reply_message_id"],))
+                    key = payload.get("pattern_key") or payload.get("tool_name")
+                    if grant is not None:  # 주제 허용에는 쓰지 않는다. 취소하면 이 주제에서도 다시 묻는다
+                        agent_grants.add(self.store, row["profile"], grant)
+                    elif resolution["choice"] == "allow_always_topic" and key:
+                        self.store.run(
+                            "INSERT OR IGNORE INTO topic_grants(topic_id, pattern_key, created_at) VALUES (?, ?, ?)",
+                            (row["topic_id"], key, now),
+                        )
+            self.engine.emit_resolved(pending_id)
             self.announcer.agent(row["project_id"], row["profile"], row["topic_id"])
             self.announcer.topic(row["topic_id"])
-            raise
+            if payment:
+                # 직원 화면에서 카드 입력 확인을 거절했다. 헤드 대화창의 같은 카드를 내린다.
+                requests = getattr(self, "vault_requests", None)
+                if requests is not None:
+                    requests.staff_denied(pending_id)
+            if row["kind"] == "approval" and isinstance(payload.get("hejo_vault"), dict):
+                # 이전 판이 만든 HEJO 결제 결정 행이다. Hermes 프롬프트가 없으므로 거절만 기록하고 전달하지 않는다.
+                return {"id": pending_id, "kind": row["kind"], "state": "resolved", **resolution,
+                        "resolved_by": "user", "resolved_at": now}
+            try:
+                if row["kind"] == "approval":
+                    if resolution["choice"] == "allow_once" or grant is not None:  # 직원 단위 허용은 Hermes 세션에 남기지 않는다
+                        hermes_choice = "once"
+                    elif resolution["choice"] == "deny":
+                        hermes_choice = "deny"
+                    else:  # allow_always_topic: `choices`에 있을 때만 받으므로 Hermes가 `session`을 제공했다(REQ-HV15-09)
+                        hermes_choice = "session"
+                    await self._hermes(self.runner.respond_approval, ref, row["hermes_request_id"], hermes_choice)
+                else:
+                    await self._hermes(self.runner.answer_question, ref, row["hermes_request_id"], resolution["answers"])
+            except errors.ApiError:
+                if payment:
+                    # 이미 전달된 거절을 다시 열지 않는다.
+                    raise
+                # Hermes가 응답을 받지 못했다: 대기 항목을 되돌리고 다시 알려(requested 재방출) 사용자가 다시 답하게 한다.
+                # 그 사이 전달이 끝났으면(사용자 중단) 다시 열지 않고 닫힌다. 닫는 이벤트는 엔진이 낸다.
+                reopened = self.engine.reopen_pending(pending_id, resolved_at=now, payload=row["payload"])
+                if reopened is None:
+                    raise
+                if reopened:
+                    self.bus.emit("approval.requested" if row["kind"] == "approval" else "question.requested",
+                                  {"pending": self.views.pending_by_id(pending_id)})
+                self.announcer.agent(row["project_id"], row["profile"], row["topic_id"])
+                self.announcer.topic(row["topic_id"])
+                raise
         out: dict[str, Any] = {"id": pending_id, "kind": row["kind"], "state": "resolved"}
         out.update(resolution)
         out.update({"resolved_by": "user", "resolved_at": now})
