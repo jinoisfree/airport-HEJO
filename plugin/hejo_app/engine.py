@@ -58,6 +58,15 @@ def clean_context(value: Any) -> str | None:
     return text
 
 
+def moved_replies(store: Store, message_id: str) -> list[dict[str, Any]]:
+    """이 사용자 글을 끼워 넣어 글 아래로 옮긴 답들의 `{message_id, seq}`(`seq` 오름차순, 계약 6절 `moved`). 없으면 빈 목록."""
+    rows = store.all(
+        "SELECT r.id, r.seq FROM messages u JOIN messages r ON r.topic_id = u.topic_id AND r.seq > u.seq WHERE u.id = ? "
+        "AND r.id IN (SELECT reply_message_id FROM deliveries WHERE message_id = u.id AND steer_of IS NOT NULL) ORDER BY r.seq",
+        (message_id,))
+    return [{"message_id": r["id"], "seq": r["seq"]} for r in rows]
+
+
 @dataclass
 class _ActivityState:
     """한 전달의 활동 대응: Hermes 키(tool_id, `gen:<name>`) → 활동 id, 열린 생각 구간의 활동 id."""
@@ -157,13 +166,21 @@ class Engine:
         return await asyncio.to_thread(fn, *args, **kwargs)
 
     # -- 전송 직후 ----------------------------------------------------------------------------------------------
-    def schedule_after_send(self, message_id: str, delivery_ids: list[str]) -> None:
-        """전송 응답 직후: 사용자 `message.created`·`topic.updated` 방출, 전달들을 동시에 시작."""
+    def schedule_after_send(self, message_id: str, delivery_ids: list[str], client_message_id: str | None = None) -> None:
+        """전송 응답 직후: 사용자 `message.created`·`topic.updated` 방출, 전달들을 동시에 시작.
+        `client_message_id`는 그 전송 요청이 보낸 값이고 사용자 `message.created`에만 실린다."""
+        # 여기서(저장과 같은 차례에) 읽어 둔다: 이벤트를 낼 때 읽으면 그 사이 끼워 넣은 다음 글이 답을 또 옮겨 응답과 달라질 수 있다
+        extra: dict[str, Any] = {}
+        if client_message_id is not None:
+            extra["client_message_id"] = client_message_id
+        moved = moved_replies(self.store, message_id)
+        if moved:
+            extra["moved"] = moved
         for delivery_id in delivery_ids:  # await 없이 이어서 표시해야 그 사이에 앞 전달이 끝나도 어긋나지 않는다
             row = self.store.one("SELECT state, steer_of FROM deliveries WHERE id = ?", (delivery_id,))
             if row is not None and row["steer_of"] and row["state"] == "running":
                 self._steer_pending.add(delivery_id)
-        self._spawn(self._after_send(message_id, delivery_ids))
+        self._spawn(self._after_send(message_id, delivery_ids, extra))
 
     def schedule_retry(self, delivery_id: str) -> None:
         """다시 시도한 전달: 사용자 메시지 이벤트 없이 상태만 알리고 `queue` 규칙대로(잠금 순서) 시작한다."""
@@ -175,7 +192,8 @@ class Engine:
     def session_lock(self, topic_session_id: str) -> asyncio.Lock:
         return self._lock(topic_session_id)
 
-    async def _after_send(self, message_id: str, delivery_ids: list[str]) -> None:
+    async def _after_send(self, message_id: str, delivery_ids: list[str], extra: dict[str, Any]) -> None:
+        """`extra`는 사용자 `message.created`에 더할 선택 키(`client_message_id`·`moved`)다."""
         try:
             msg = self.store.one("SELECT * FROM messages WHERE id = ?", (message_id,))
             deliveries = [self.store.one("SELECT * FROM deliveries WHERE id = ?", (d,)) for d in delivery_ids]
@@ -183,7 +201,8 @@ class Engine:
                 return  # 그 사이 프로젝트가 지워짐(대기 중이 아닐 때만 가능하므로 사실상 일어나지 않음)
             self.bus.emit(
                 "message.created",
-                {"topic_id": msg["topic_id"], "message": self.views.message(msg), "deliveries": [self.views.delivery(d) for d in deliveries]},
+                {"topic_id": msg["topic_id"], "message": self.views.message(msg),
+                 "deliveries": [self.views.delivery(d) for d in deliveries], **extra},
             )
             topic = self.store.one("SELECT project_id FROM topics WHERE id = ?", (msg["topic_id"],))
             if topic is not None:  # 사용자 메시지로 고객 카드 대기가 풀리면 그 작성자의 agent.status가 먼저(11.4절 2항)

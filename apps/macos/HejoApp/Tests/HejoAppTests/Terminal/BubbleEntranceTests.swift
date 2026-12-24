@@ -10,8 +10,12 @@ import Testing
 @Suite struct BubbleEntranceTests {
     private typealias Row = BubbleEntrance.Row
 
-    private func list(_ rows: [(String, BubbleEntrance.Content)], generation: Int = 1, below: Bool = false) -> BubbleEntrance.Snapshot {
-        .init(rows: rows.map { Row(id: $0.0, content: $0.1) }, generation: generation, hasMoreBelow: below)
+    private func list(
+        _ rows: [(String, BubbleEntrance.Content)], streaming: Set<String> = [], generation: Int = 1, below: Bool = false
+    ) -> BubbleEntrance.Snapshot {
+        .init(
+            rows: rows.map { Row(id: $0.0, content: $0.1, isStreaming: streaming.contains($0.0)) },
+            generation: generation, hasMoreBelow: below)
     }
 
     private func arrival(
@@ -81,6 +85,79 @@ import Testing
         #expect(BubbleEntrance.pushDistance(jump: 900, growth: 900) == BubbleEntrance.maximumPush)
         #expect(BubbleEntrance.pushDistance(jump: -30, growth: 48) == 0, "사용자가 위로 올림")
         #expect(BubbleEntrance.duration == 0.3)
+    }
+
+    // chat-order-instant AC-09: 쓰는 중인 답 앞에 끼어든 글은 등장만 하고 목록을 밀지 않는다.
+    @Test func interjectionBeforeStreamingRepliesEntersWithoutPushing() {
+        let old = list([("q", .bubble), ("r", .bubble)], streaming: ["r"])
+        let entered = list([("q", .bubble), ("n", .bubble), ("r", .bubble)], streaming: ["r"])
+        #expect(arrival(old, entered) == .init(bubbles: ["n"], rows: [], pushes: false))
+        #expect(arrival(entered, entered) == .init(), "보내는 중 글이 서버 글로 바뀌어도 화면용 id가 같다")
+        let again = list([("q", .bubble), ("n", .bubble), ("n2", .bubble), ("r", .bubble)], streaming: ["r"])
+        #expect(arrival(entered, again) == .init(bubbles: ["n2"], rows: [], pushes: false), "두 번째 끼어들기")
+        #expect(
+            arrival(
+                list([("q", .bubble), ("r", .blank), ("s", .blank)], streaming: ["r", "s"]),
+                list([("q", .bubble), ("n", .bubble), ("r", .blank), ("s", .blank)], streaming: ["r", "s"]))
+                == .init(bubbles: ["n"], rows: [], pushes: false), "여러 직원, 아직 글이 없는 답")
+        #expect(
+            arrival(old, list([("q", .bubble), ("n", .bubble), ("r", .bubble)])).bubbles == ["n"], "같은 갱신에서 답이 끝남")
+        #expect(
+            arrival(old, list([("q", .bubble), ("n", .bubble), ("r", .bubble), ("s", .blank)], streaming: ["r", "s"]))
+                == .init(bubbles: ["n"], rows: ["s"], pushes: false), "다른 직원의 답이 함께 붙어도 밀지 않는다")
+        #expect(arrival(old, entered, reduceMotion: true) == .init())
+        #expect(arrival(old, entered, settled: false) == .init())
+    }
+
+    // AC-09: 답이 아래로 옮겨진 것, 위쪽 페이지, 다시 불러오기, 끝난 글 앞에 채워진 글은 움직이지 않는다.
+    @Test func movedRowsAndPagesAboveDoNotMove() {
+        let none = BubbleEntrance.Arrival()
+        let old = list([("q", .bubble), ("r", .bubble), ("w", .bubble)], streaming: ["r"])
+        #expect(arrival(old, list([("q", .bubble), ("w", .bubble), ("r", .bubble)], streaming: ["r"])) == none, "답이 아래로 옮겨짐")
+        #expect(
+            arrival(old, list([("q", .bubble), ("w", .bubble), ("n", .bubble), ("r", .bubble)], streaming: ["r"]))
+                == .init(bubbles: ["n"], rows: [], pushes: false), "답이 옮겨지며 끼어든 글이 들어옴")
+        let top = list([("r", .bubble), ("w", .bubble)], streaming: ["r"])
+        #expect(arrival(top, list([("a", .bubble), ("b", .bubble), ("r", .bubble), ("w", .bubble)], streaming: ["r"])) == none, "위쪽 이전 글")
+        #expect(
+            arrival(old, list([("q", .bubble), ("n", .bubble), ("r", .bubble), ("w", .bubble)], streaming: ["r"], generation: 2)) == none,
+            "다시 불러오기")
+        #expect(arrival(old, list([("q", .bubble), ("r", .bubble), ("x", .bubble), ("w", .bubble)], streaming: ["r"])) == none, "끝난 글 앞")
+    }
+
+    @Test func snapshotUsesScreenIDsAndStreamingState() {
+        let rows = [
+            ChatRow(id: "local", message: message("server", user: true, text: "글"), isLocal: false),
+            ChatRow(id: "r", message: message("r", text: "", state: .streaming), isLocal: false),
+        ]
+        #expect(
+            BubbleEntrance.snapshot(rows: rows, generation: 3, hasMoreBelow: false)
+                == .init(rows: [Row(id: "local", content: .bubble), Row(id: "r", content: .blank, isStreaming: true)], generation: 3))
+    }
+
+    // AC-09: 미는 도중 또 밀어도 직전 자리(남은 거리)에 새로 늘어난 거리만 더해지고, 끝은 제자리다.
+    @Test func pushDuringPushContinuesFromTheSamePlace() {
+        let begin = ContinuousClock.now
+        let first = BubbleEntrance.Push(distance: 56, start: begin)
+        let middle = begin + .milliseconds(120)
+        let second = BubbleEntrance.Push(distance: 40, start: middle)
+        #expect(abs(BubbleEntrance.remainingPush([first], at: begin) - 56) < 0.01)
+        let left = BubbleEntrance.remainingPush([first], at: middle)
+        #expect(left > 0 && left < 56)
+        #expect(abs(BubbleEntrance.remainingPush([first, second], at: middle) - (left + 40)) < 0.01)
+        // 그리는 값은 새 밀기가 시작된 순간 그대로이고 합만 늘어난다.
+        let drawn = 56 - left
+        #expect(abs(BubbleEntrance.pushShift(total: 56, drawn: drawn) - left) < 0.01)
+        #expect(abs(BubbleEntrance.pushShift(total: 96, drawn: drawn) - (left + 40)) < 0.01)
+        var previous = left + 40
+        for step in 1...15 {
+            let now = BubbleEntrance.remainingPush([first, second], at: middle + .milliseconds(20 * step))
+            #expect(now <= previous, "되돌아가지 않는다")
+            previous = now
+        }
+        #expect(previous == 0, "끝은 제자리")
+        #expect(BubbleEntrance.pushShift(total: 96, drawn: 96) == 0)
+        #expect(BubbleEntrance.pushShift(total: 96, drawn: 97) == 0, "제자리보다 위로 올라가지 않는다")
     }
 }
 
@@ -166,6 +243,35 @@ import Testing
         #expect(tracker.push.step == .init(count: 1, distance: 56), "행 높이 48 + 간격 8")
         tracker.scrolled(top: 300)
         #expect(tracker.push.step.count == 1, "답이 이어 써지며 내려가는 것은 밀지 않는다")
+    }
+
+    // chat-order-instant AC-09: 미는 도중 직원 행이 붙으면 거리를 갈아 끼우지 않고 쌓는다.
+    @Test func rowArrivingDuringThePushAddsToIt() {
+        let tracker = trackerAfterArrival()
+        tracker.measured("b", height: 48)
+        tracker.scrolled(top: 156)
+        let rows = [BubbleEntrance.Row(id: "a", content: .bubble), .init(id: "b", content: .bubble)]
+        tracker.observe(
+            .init(rows: rows + [.init(id: "c", content: .blank, isStreaming: true)]), settled: true, reduceMotion: false, canPush: true)
+        tracker.measured("c", height: 32)
+        tracker.scrolled(top: 196)
+        #expect(tracker.push.step == .init(count: 2, distance: 96), "56 + 행 높이 32 + 간격 8")
+        #expect(tracker.push.remaining <= 96)
+    }
+
+    // chat-order-instant AC-09: 답 앞에 끼어든 글이 만든 이동은 밀지 않는다. 앞서 기다리던 밀기도 쓰지 않는다.
+    @Test func interjectionDoesNotPushTheList() {
+        let tracker = trackerAfterArrival()
+        let a = BubbleEntrance.Row(id: "a", content: .bubble)
+        let b = BubbleEntrance.Row(id: "b", content: .bubble)
+        let reply = BubbleEntrance.Row(id: "r", content: .blank, isStreaming: true)
+        tracker.observe(.init(rows: [a, b, reply]), settled: true, reduceMotion: false, canPush: true)
+        tracker.observe(
+            .init(rows: [a, b, .init(id: "n", content: .bubble), reply]), settled: true, reduceMotion: false, canPush: true)
+        #expect(tracker.isEntering("n"))
+        tracker.measured("n", height: 48)
+        tracker.scrolled(top: 156)
+        #expect(tracker.push.step == .init())
     }
 
     // AC-03·05·06: 사용자가 올렸거나, 올려 읽는 중(대기 카드 포함)이거나, 동작 줄이기면 밀지 않는다.

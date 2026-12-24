@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { ApiError } from '../../dashboard/webapp/js/api.js';
 import { LIMITS } from '../../dashboard/webapp/js/contract.js';
 import { createEventStream } from '../../dashboard/webapp/js/events.js';
+import { createOutbox } from '../../dashboard/webapp/js/outbox.js';
 import { createSession } from '../../dashboard/webapp/js/session.js';
 import { createStore } from '../../dashboard/webapp/js/store.js';
 
@@ -245,6 +246,78 @@ test('끊긴 동안의 빈틈은 이전 페이지로 메우고, 너무 크면 �
   };
   await env.live(true);
   assert.deepEqual([seqs(env), env.state.chat.before], [[94, 95, 96, 97, 98, 99, 100, 101], 'c94']);
+});
+
+const steered = (item, moved, clientId) => ['message.created', {
+  topic_id: item.topic_id, message: item, deliveries: [], ...(moved && { moved }), ...(clientId && { client_message_id: clientId }),
+}];
+const idsOf = (env) => env.state.chat.items.map((item) => item.id);
+
+test('이동으로 빈 번호 때문에 이전 글을 버리거나 다시 읽기를 되풀이하지 않는다', async () => {
+  // 답 10이 40으로 옮겨져 최신 페이지는 11에서 시작한다.
+  const answer = (seq) => message('t1', seq, { id: 'answer', state: 'streaming', text: '가' });
+  const before40 = [...range('t1', 1, 9), answer(10), ...range('t1', 11, 38)];
+  const env = await setup({ messages: () => page(before40, { before: 'c1' }) }).ready();
+  await env.session.selectTopic('t1');
+  const latest = [...range('t1', 11, 39), answer(40)];
+  env.on.messages = (id, { before }) => (before ? page(range(id, 1, 9), { before: 'c1' }) : page(latest, { before: 'c11' }));
+  let reads = env.count('messages');
+  env.emit(...steered(message('t1', 39, { author_kind: 'user' }), [{ message_id: 'answer', seq: 40 }]));
+  await settle();
+  assert.equal(env.count('messages'), reads);
+  await env.live(true);
+  assert.deepEqual([env.count('messages'), seqs(env).length, seqs(env)[0], idsOf(env).at(-1), env.state.chat.before], [reads + 1, 39, 1, 'answer', 'c1']);
+
+  // 이동을 모른 채 9까지만 가졌으면 빠진 글과 구분할 수 없어 이전 쪽을 한 번 더 읽고 잇는다.
+  const other = await setup({ messages: () => page(range('t1', 1, 9), { before: 'c1' }) }).ready();
+  await other.session.selectTopic('t1');
+  other.on.messages = env.on.messages;
+  reads = other.count('messages');
+  await other.live(true);
+  assert.deepEqual([other.count('messages'), seqs(other).length, other.state.chat.before], [reads + 2, 39, 'c1']);
+});
+
+test('페이지를 읽는 중에 끼워 넣어도 늦은 응답이 순서를 되돌리지 않는다', async () => {
+  const first = message('t1', 1, { author_kind: 'user' });
+  const answer = (seq) => message('t1', seq, { id: 't1_2', state: 'streaming', text: '' });
+  for (const opened of [true, false]) {
+    const wait = deferred();
+    const env = await setup({ messages: () => page([first, answer(2)]) }).ready();
+    if (opened) await env.session.selectTopic('t1');
+    env.on.messages = () => wait.promise;
+    if (opened) env.session.reload(); else env.session.selectTopic('t1');
+    env.emit(...steered(message('t1', 3, { author_kind: 'user' }), [{ message_id: 't1_2', seq: 4 }]));
+    env.emit(...delta('t1', 2, 0, '이어진 답'));
+    const reads = env.count('messages');
+    wait.resolve(page([first, answer(2)]));
+    await settle();
+    assert.deepEqual([idsOf(env), seqs(env), env.state.chat.items[2].text], [['t1_1', 't1_3', 't1_2'], [1, 3, 4], '이어진 답'], `opened ${opened}`);
+    assert.equal(env.count('messages'), reads);
+  }
+});
+
+test('보낸 글의 응답과 이벤트는 어느 쪽이 먼저 와도 대화와 대기 글이 같다', async () => {
+  for (const order of [['response', 'event'], ['event', 'response']]) {
+    const waits = [];
+    const env = await setup({
+      messages: () => page([message('t1', 1, { author_kind: 'user' }), message('t1', 2, { state: 'streaming', text: '' })]),
+      send: () => { waits.push(deferred()); return waits.at(-1).promise; },
+    }).ready();
+    await env.session.selectTopic('t1');
+    let count = 0;
+    const outbox = createOutbox({ api: env.api, store: env.store, session: env.session, now: () => 0, newId: () => `c${(count += 1)}`, onUnauthorized() {} });
+    outbox.send('t1', { text: '같은 글', to: [] });
+    outbox.send('t1', { text: '같은 글', to: [] });
+    const sent = message('t1', 3, { author_kind: 'user', text: '같은 글' });
+    const moved = [{ message_id: 't1_2', seq: 4 }];
+    const steps = {
+      event: () => env.emit(...steered(sent, moved, 'c1')),
+      response: () => waits[0].resolve({ message: sent, deliveries: [], moved }),
+    };
+    for (const step of order) { steps[step](); await settle(); }
+    assert.deepEqual(idsOf(env), ['t1_1', 't1_3', 't1_2'], order[0]);
+    assert.deepEqual(env.state.sends.map((item) => [item.id, item.maybeDelivered]), [['c2', false]], order[0]);
+  }
 });
 
 test('onReset은 한 번의 읽기로 교체하고, 새 응답 전까지 내용을 둔다', async () => {
@@ -712,6 +785,23 @@ test('다시 연 주제는 마지막 화면이 바로 보이고, 그동안의 �
   assert.deepEqual(seqs(env), [1, 2, 3, 4]);
 });
 
+test('메모리에 둔 주제에도 끼워 넣은 글의 이동이 반영되고, 늦은 페이지가 되돌리지 않는다', async () => {
+  const items = [message('t1', 1, { author_kind: 'user' }), message('t1', 2, { state: 'streaming', text: '가' })];
+  const env = await setup({ messages: (id) => page(id === 't1' ? items : [message(id, 1)]) }).ready();
+  await env.session.selectTopic('t1');
+  await env.session.selectTopic('t2');
+  env.emit(...steered(message('t1', 3, { author_kind: 'user' }), [{ message_id: 't1_2', seq: 4 }]));
+  env.emit(...delta('t1', 2, 1, '나'));
+  const wait = deferred();
+  env.on.messages = () => wait.promise;
+  const reopened = env.session.selectTopic('t1');
+  const expected = [['t1_1', 't1_3', 't1_2'], [1, 3, 4], '가나'];
+  assert.deepEqual([idsOf(env), seqs(env), env.state.chat.items[2].text], expected);
+  wait.resolve(page(items));
+  await reopened;
+  assert.deepEqual([idsOf(env), seqs(env), env.state.chat.items[2].text], expected);
+});
+
 test('메모리에는 정한 수의 주제만 두고, 로그아웃하면 모두 버린다 (AC18)', async () => {
   const total = LIMITS.recentTopics + 2;
   const all = Array.from({ length: total }, (_, i) => topic(`t${total - i}`, 'p1', total - i));
@@ -1091,6 +1181,19 @@ test('응답을 잃은 다시 시도는 이미 시작한 답이 있으면 또 �
   assert.equal(await open([message('t2', 3, { state: 'streaming', delivery_id: 'd2' })]), 1);
   assert.equal(await open([]), 2, '시작한 답이 없으면 다시 보낸다');
   assert.equal(await open([message('t2', 3, { author_profile: 'other', delivery_id: 'd2' })]), 2, '다른 직원의 답은 그 답이 아니다');
+});
+
+test('끼워 넣기로 아래로 옮겨진 답을 다시 시도의 답으로 착각하지 않는다', async () => {
+  const failed = message('t2', 2, { state: 'failed', delivery_id: 'd1' });
+  const running = (seq) => message('t2', seq, { id: 'running', state: 'streaming', delivery_id: 'd9' });
+  const env = await setup({ messages: () => page([failed, running(3)]), retryDelivery: () => { throw fail('network'); } }).ready();
+  await env.session.retryDelivery('d1');
+  const steer = message('t2', 4, { author_kind: 'user' });
+  env.emit(...steered(steer, [{ message_id: 'running', seq: 5 }]));
+  env.on.messages = () => page([failed, steer, running(5)]);
+  env.on.retryDelivery = () => ({ deliveries: [] });
+  await env.session.retryDelivery('d1');
+  assert.equal(env.count('retryDelivery'), 2);
 });
 
 test('목록에 없는 주제를 열어도 그 주제를 안다', async () => {

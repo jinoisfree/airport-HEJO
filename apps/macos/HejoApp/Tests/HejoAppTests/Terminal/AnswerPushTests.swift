@@ -182,6 +182,24 @@ import Testing
         #expect(tracker.push.remainingLimit == 0)
     }
 
+    // 쓰는 중인 답 앞에 내 글이 끼어들었다(마지막 글은 그대로 답이다). 새 행은 밀리지 않으므로 바로 제자리로 두고, 그 글이 만든 이동은 밀지 않는다.
+    @Test func interjectionStopsAtOnceAndOnlyTheAnswerIsFollowed() {
+        let tracker = pushing()
+        let question = BubbleEntrance.Row(id: "q", content: .bubble)
+        let reply = BubbleEntrance.Row(id: "r", content: .bubble, isStreaming: true)
+        tracker.observe(.init(rows: [question, reply]), settled: true, reduceMotion: false, canPush: true)
+        #expect(tracker.push.remainingLimit == 20)
+        tracker.observe(.init(rows: [question, .init(id: "n", content: .bubble), reply]), settled: true, reduceMotion: false, canPush: true)
+        tracker.follow(last: "r", revealing: true, canPush: true)
+        #expect(tracker.push.remainingLimit == 0)
+        tracker.measured("n", height: 48)
+        tracker.measured("r", height: 140)
+        tracker.scrolled(top: 596, following: true)
+        #expect(tracker.push.step == .init(), "끼어든 글은 목록을 밀지 않는다")
+        #expect(tracker.push.travelled == 40, "이동 76 중 답이 늘린 20만 더 민다")
+        #expect(tracker.push.remainingLimit == 20)
+    }
+
     // 따라갈지는 목록이 정하므로, 밀지 않는 행과 마지막이 아닌 행의 증가도 알린다.
     @Test func growthOfEveryRowIsReported() {
         let tracker = BubbleEntranceTracker()

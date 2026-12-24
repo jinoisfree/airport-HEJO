@@ -12,9 +12,10 @@
             members = []
             return ids.count
         }
-        let index = ids.firstIndex(where: members.contains)
-            ?? ids.lastIndex(where: older.contains).map { $0 + 1 }
-            ?? ids.count - (lastGrows ? 1 : 0)
+        // 지난 글과 끝쪽 글 사이에 끼어든 글(열 때부터 쓰는 중이던 답 앞의 내 글)도 연 뒤에 붙은 글이라 끝쪽에 둔다.
+        // 게으른 목록에 넣으면 높이를 다시 어림해 보던 자리가 밀린다.
+        let known = [ids.firstIndex(where: members.contains), ids.lastIndex(where: older.contains).map { $0 + 1 }].compactMap { $0 }
+        let index = known.min() ?? ids.count - (lastGrows ? 1 : 0)
         older = Set(ids[..<index])
         members = Set(ids[index...])
         return index

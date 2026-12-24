@@ -193,6 +193,55 @@ struct ArtifactIntegrationTests {
         #expect(model.artifacts.quote == nil)
     }
 
+    // 응답 전에 이어 보낸 글에는 앞 글의 고른 부분이 붙지 않는다. 보내지 못하면 고른 부분도 되돌린다.
+    @Test func pickedTextGoesWithOneMessageAndReturnsOnFailure() async throws {
+        let harness = await TerminalHarness.make {
+            Routes.install($0)
+            $0.plugin("POST", "/topics/topic_a/messages", Routes.sentReply("topic_a"))
+        }
+        defer { harness.cleanup() }
+        let model = harness.model
+        await harness.loadComposer()
+        model.openArtifacts()
+        model.artifacts.isVisible = true
+        await model.artifacts.open("doc")
+        func quotes() throws -> [JSONValue?] {
+            try harness.server.sent("POST", "/topics/topic_a/messages").map(body).map {
+                if case .object(let context)? = $0["artifact_context"] { context["quote"] } else { nil }
+            }
+        }
+
+        let gate = harness.server.gate("POST", "/topics/topic_a/messages")
+        model.artifacts.quote = "고른 글"
+        model.setDraftText("더 짧게")
+        let first = Task { await model.sendDraft() }
+        try #require(await waitUntil { model.draft.text.isEmpty })
+        #expect(model.artifacts.quote == nil)
+        model.setDraftText("제목도 바꿔")
+        let second = Task { await model.sendDraft() }
+        try #require(await waitUntil { model.draft.text.isEmpty })
+        gate.open()
+        #expect(await first.value)
+        #expect(await second.value)
+        #expect(try quotes() == [.string("고른 글"), nil])
+
+        harness.server.plugin("POST", "/topics/topic_a/messages", .error(500, code: "internal_error"))
+        model.artifacts.quote = "다시 고른 글"
+        model.setDraftText("여기 고쳐")
+        #expect(await model.sendDraft() == false)
+        #expect(model.artifacts.quote == "다시 고른 글" && model.draft.text == "여기 고쳐")
+
+        // 사실은 저장된 글이었다: 글과 함께 되돌린 고른 부분도 거둔다.
+        guard case .string(let id)? = harness.server.sent("POST", "/topics/topic_a/messages").last?.json["client_message_id"] else {
+            Issue.record("보낸 글의 id가 없다")
+            return
+        }
+        let message = Fixture.message("msg_late", topic: "topic_a", seq: 90, user: true, text: "여기 고쳐")
+        harness.server.emit("message.created", id: "e-late", data: #"{"topic_id":"topic_a","message":\#(message),"deliveries":[],"client_message_id":"\#(id)"}"#)
+        #expect(await waitUntil { model.draft.text.isEmpty })
+        #expect(model.artifacts.quote == nil)
+    }
+
     // MARK: 대화 칸
 
     private static let two = [Routes.artifact("doc", .document, version: 2), Routes.artifact("other", .document, topic: "topic_b")]
@@ -356,7 +405,7 @@ struct ArtifactIntegrationTests {
     @Test func sameTextWithAnotherContextIsAnotherMessage() {
         let context = ArtifactContext.revise(artifactID: "doc", version: 2, quote: nil)
         func print(_ artifact: ArtifactContext?) -> String {
-            SubmissionTracker.fingerprint(text: "더 짧게", to: nil, attachments: nil, mode: nil, artifact: artifact)
+            SubmissionTracker.fingerprint(text: "더 짧게", to: nil, attachments: nil, artifact: artifact)
         }
         #expect(Set([print(nil), print(context), print(.revise(artifactID: "doc", version: 3, quote: nil))]).count == 3)
         #expect(print(context) == print(context))

@@ -1848,6 +1848,8 @@ async def test_ac9_composer_steer_joins_the_answer_being_written(browser, hermes
         await s.only("POST", f"/topics/{s.topic}/messages", None, {"text": "이것도 봐 줘", "mode": "steer"})
         assert [item["text"] for item in s.fake.calls_of("steer")] == ["이것도 봐 줘"]
         await s.page.shows(TEXT, "이것도 봐 줘")
+        # 쓰고 있던 답은 끼워 넣은 글 아래로 간다(계약 6절 moved).
+        assert (await s.page.texts(TEXT))[-2:] == ["이것도 봐 줘", "생각해 볼게요."]
         assert await s.page.value(INPUT) == ""
 
 

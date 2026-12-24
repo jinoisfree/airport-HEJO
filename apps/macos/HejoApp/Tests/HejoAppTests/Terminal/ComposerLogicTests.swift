@@ -110,12 +110,167 @@ import Testing
         var tracker = SubmissionTracker()
         var counter = 0
         func make() -> String { counter += 1; return "id\(counter)" }
-        let a = SubmissionTracker.fingerprint(text: "x", to: ["mira"], attachments: nil, mode: nil)
-        let b = SubmissionTracker.fingerprint(text: "x", to: ["mira"], attachments: ["att"], mode: nil)
+        let a = SubmissionTracker.fingerprint(text: "x", to: ["mira"], attachments: nil)
+        let b = SubmissionTracker.fingerprint(text: "x", to: ["mira"], attachments: ["att"])
         #expect(tracker.id(for: a, make: make) == "id1" && tracker.id(for: a, make: make) == "id1")
         #expect(tracker.id(for: b, make: make) == "id2")
         tracker.reset()
         #expect(tracker.id(for: b, make: make) == "id3")
+    }
+
+    private func draft(_ text: String, chips: [String] = [], id: String? = nil) -> TopicDraft {
+        var draft = TopicDraft()
+        draft.text = text
+        draft.attachments = chips.map { chip($0) }
+        if let id { _ = draft.tracker.id(for: fingerprint(draft)) { id } }
+        return draft
+    }
+
+    private func chip(_ id: String) -> AttachmentChip {
+        AttachmentChip(id: id, name: id, mime: "text/plain", size: 1, kind: .file,
+                       state: .uploaded(Attachment(id: "att_\(id)", name: id, mime: "text/plain", size: 1, kind: .file)))
+    }
+
+    private func fingerprint(_ draft: TopicDraft) -> String {
+        SubmissionTracker.fingerprint(
+            text: draft.text.trimmingCharacters(in: .whitespacesAndNewlines), to: nil, attachments: draft.uploadedAttachmentIDs)
+    }
+
+    // 규칙: 보내는 순간 글·첨부·재시도 id·지난 메시지 보기를 비우고 전달 상태는 둔다. 같은 글을 이어서 또 보내면 새 id다.
+    @Test func didSendClearsDraftAtTheMomentOfSending() {
+        var current = draft("", chips: ["a"])
+        #expect(current.historyOlder(["지난 글"]) && current.text == "지난 글")
+        current.deliveries = [Delivery(id: "d", messageID: "m", recipientProfile: "mira", topicSessionID: "s", state: .running)]
+        #expect(current.tracker.id(for: fingerprint(current)) { "c1" } == "c1")
+        let snapshot = current
+        current.didSend(snapshot)
+        #expect(current.text.isEmpty && current.attachments.isEmpty && !current.isBrowsingHistory)
+        #expect(current.deliveries == snapshot.deliveries)
+        #expect(current.tracker == SubmissionTracker())
+        current.text = snapshot.text
+        current.attachments = snapshot.attachments
+        #expect(current.tracker.id(for: fingerprint(current)) { "c2" } == "c2")
+    }
+
+    // 규칙: 되돌린 글을 고치지 않고 다시 보내면 보내는 방식이 달라도 같은 id, 고치면 새 id.
+    @Test func restoredDraftReusesIDRegardlessOfMode() {
+        var current = draft("안녕", chips: ["a"], id: "c1")
+        current.deliveryMode = .steer
+        let snapshot = current
+        current.didSend(snapshot)
+        current.deliveryMode = nil
+        current.restore(snapshot)
+        #expect(current.text == "안녕" && current.attachments == snapshot.attachments)
+        #expect(current.deliveryMode == nil)
+        for mode in [SendMode.queue, .steer] {
+            current.deliveryMode = mode
+            #expect(current.tracker.id(for: fingerprint(current)) { "새 id" } == "c1")
+        }
+        current.edit("안녕!", history: [])
+        #expect(current.tracker.id(for: fingerprint(current)) { "c2" } == "c2")
+    }
+
+    // 규칙: 그 사이 쓴 글은 되돌린 글 뒤에 줄바꿈으로 잇는다. 같은 글은 겹치지 않고, 빈 쪽은 줄바꿈을 만들지 않는다.
+    @Test func restorePutsFailedTextBeforeNewText() {
+        for (written, failed, expected) in [
+            ("", "보낸 글", "보낸 글"), ("새 글", "보낸 글", "보낸 글\n새 글"), ("보낸 글", "보낸 글", "보낸 글"),
+            (" \n", "보낸 글", "보낸 글"), ("새 글", "", "새 글"),
+        ] {
+            var current = draft(written)
+            current.restore(draft(failed))
+            #expect(current.text == expected)
+        }
+        // 이어 붙은 글은 다른 내용이라 새 id로 나간다.
+        var current = draft("새 글")
+        current.restore(draft("보낸 글", id: "c1"))
+        #expect(current.tracker.id(for: fingerprint(current)) { "c2" } == "c2")
+    }
+
+    // 규칙: 여러 건을 뒤에 친 것부터 되돌리면 글과 첨부가 친 순서로 이어진다.
+    @Test func restoringSeveralFromLastKeepsTypedOrder() {
+        var current = draft("쓰던 글", chips: ["d"])
+        for failed in [draft("하나", chips: ["a"], id: "c1"), draft("둘", id: "c2"), draft("셋", chips: ["c"], id: "c3")].reversed() {
+            current.restore(failed)
+        }
+        #expect(current.text == "하나\n둘\n셋\n쓰던 글")
+        #expect(current.attachments.map(\.id) == ["a", "c", "d"])
+    }
+
+    // 규칙: 서버에 저장된 것으로 드러난 글만 빼고 뒤의 글과 첨부는 둔다. 되돌린 글을 고쳤으면 그대로 둔다.
+    @Test func removingStoredTextKeepsWhatFollows() {
+        let stored = draft("보낸 글", chips: ["a"], id: "c1")
+        for (written, isRemoved, expected) in [
+            ("보낸 글", true, ""), ("보낸 글\n둘째\n셋째", true, "둘째\n셋째"), ("보낸 글을 고침", false, "보낸 글을 고침"),
+            ("앞에 씀\n보낸 글", false, "앞에 씀\n보낸 글"),
+        ] {
+            var current = draft(written, chips: ["a", "b"], id: "c1")
+            #expect(current.removeStored(stored) == isRemoved)
+            #expect(current.text == expected)
+            #expect(current.attachments.map(\.id) == (isRemoved ? ["b"] : ["a", "b"]))
+            #expect((current.tracker.clientMessageID == nil) == isRemoved)
+        }
+        // 지난 메시지를 보는 중이면 보던 글은 두고 쓰던 글에서 뺀다.
+        var browsing = draft("보낸 글\n둘째")
+        _ = browsing.historyOlder(["예전 글"])
+        #expect(browsing.removeStored(stored) && browsing.text == "예전 글")
+        _ = browsing.historyNewer(["예전 글"])
+        #expect(browsing.text == "둘째")
+    }
+
+    // 규칙: 한글을 조합하는 중에 앞줄이 바뀌면 치던 글(아직 알리지 않은 글자 포함)을 뒤에 잇는다. 그 밖의 변경에는 끼어들지 않는다.
+    @Test func composingTextIsKeptWhenEarlierLinesChange() {
+        for (shown, reported, text, expected) in [
+            ("가", "", "보낸 글", "보낸 글\n가"), ("가", " ", "보낸 글", "보낸 글\n가"),
+            ("안녕하세요", "안녕하세", "보낸 글\n안녕하세", "보낸 글\n안녕하세요"), ("가", "가", "보낸 글\n가", "보낸 글\n가"),
+            ("보낸 글\n둘째요", "보낸 글\n둘째", "둘째", "둘째요"),
+            ("보낸 글\n가", "보낸 글\n", "", "가"), ("안녕하세요", "안녕하세", "", "요"), ("다른 글", "안녕하세", "", nil),
+            ("안녕하세요", "안녕하세", "안녕하세", nil), ("가나", "가", "다른 글", nil),
+        ] as [(String, String, String, String?)] {
+            #expect(ComposerTextView.keepingTyped(shown, reported: reported, in: text) == expected, "\(shown) / \(reported) / \(text)")
+        }
+    }
+
+    // 규칙: 첨부는 되돌린 것이 앞이고 같은 id는 한 번만. 지금의 전달 상태는 옛 초안의 것으로 바꾸지 않는다.
+    @Test func restoreMergesAttachmentsAndKeepsDeliveries() {
+        func delivery(_ id: String) -> Delivery {
+            Delivery(id: id, messageID: "m", recipientProfile: "mira", topicSessionID: "s", state: .running)
+        }
+        var current = draft("", chips: ["b", "c"])
+        current.deliveries = [delivery("지금")]
+        current.deliveryMode = .queue
+        var snapshot = draft("글", chips: ["a", "b"])
+        snapshot.deliveries = [delivery("옛")]
+        snapshot.deliveryMode = .steer
+        current.restore(snapshot)
+        #expect(current.attachments.map(\.id) == ["a", "b", "c"])
+        #expect(current.deliveries.map(\.id) == ["지금"] && current.deliveryMode == .queue)
+    }
+
+    // 규칙: 지난 메시지를 보는 중에 되돌리면 보기를 끝내고 쓰던 글 앞에 잇는다. 보내기 전의 보기 상태는 되살리지 않는다.
+    @Test func restoreWhileBrowsingHistoryKeepsWrittenText() {
+        let history = ["하나", "둘"]
+        var current = draft("쓰던 글")
+        #expect(current.historyOlder(history) && current.text == "둘")
+        current.restore(draft("보낸 글"))
+        #expect(current.text == "보낸 글\n쓰던 글" && !current.isBrowsingHistory)
+        var movedDown = current
+        #expect(!movedDown.historyNewer(history) && movedDown == current)
+
+        var browsed = TopicDraft()
+        #expect(browsed.historyOlder(history) && browsed.isBrowsingHistory)
+        var empty = TopicDraft()
+        empty.restore(browsed)
+        #expect(empty.text == "둘" && !empty.isBrowsingHistory)
+    }
+
+    // 규칙: 시간 초과로 되돌린 뒤 서버의 새 글 이벤트가 오면, 고치지 않은 초안은 `didSend`로 비울 수 있다(AC-08).
+    @Test func restoredDraftClearsWhenServerTurnsOutToHaveIt() {
+        let snapshot = draft("안녕", chips: ["a"], id: "c1")
+        var current = TopicDraft()
+        current.restore(snapshot)
+        #expect(current.tracker.clientMessageID == "c1")
+        current.didSend(current)
+        #expect(current == TopicDraft())
     }
 
     // 규칙: 첨부 한도 — 개당 16MB, 이미지 10개, 전체 20개, 빈 파일 거절. 실패한 칩은 세지 않는다.

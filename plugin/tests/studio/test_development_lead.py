@@ -685,6 +685,32 @@ def test_merged_timeline_matches_example_and_is_stable(env):
     assert [i["seq"] for i in again] == sorted({i["seq"] for i in again})
 
 
+def test_steered_message_keeps_the_running_reply_in_place(env):
+    """쓰는 중인 팀장 답의 대화 순번이 끼어든 글 뒤로 옮겨져도(계약 6절) 타임라인에서는 같은 항목, 같은 자리다."""
+    designate(env)
+    env.clock[0] = 0
+    job = create(env)
+    env.chat.add("topic_1", "agent", "만들고 있어요", at="2026-01-01T00:00:01Z", profile=LEAD)
+    order(env, job)
+    env.connector.items = [dict(seq=1, kind="tool_call", actor="parent", summary="Read", call_id="c1", status="completed",
+                                text=None, at="2026-01-01T00:00:02Z")]
+    log = env.chat.logs["topic_1"]
+    before = status(env, job)["timeline"]                              # 업데이트 전: 연결이 글 id를 주지 않아 순번이 키다
+    reply = next(i for i in before if i["text"] == "만들고 있어요")
+    for index, message in enumerate(log):
+        message["id"] = f"msg_example_{index}"
+    assert status(env, job)["timeline"] == before                      # 순번 키를 글 id 키로 옮겨 새 항목으로 보이지 않는다
+    moved = log.pop()
+    log.append(dict(id="msg_example_steer", seq=moved["seq"] + 1, author="user", profile=None, text="차트도 넣어 줘",
+                    at="2026-01-01T00:00:03Z"))
+    log.append(dict(moved, seq=moved["seq"] + 2, text="만들고 있어요. 차트도 넣을게요"))
+    after = status(env, job)["timeline"]
+    assert [i["seq"] for i in after] == [i["seq"] for i in before] + [before[-1]["seq"] + 1]
+    assert next(i for i in after if i["seq"] == reply["seq"])["text"] == "만들고 있어요. 차트도 넣을게요"
+    assert after[-1]["text"] == "차트도 넣어 줘"
+    assert status(env, job)["timeline"] == after
+
+
 def test_merge_scheme_unit():
     a = dict(kind="relay", actor="system", summary="x", call_id=None, status=None, text=None, card=None,
              at="2026-01-01T00:00:02Z")

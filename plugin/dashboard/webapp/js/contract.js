@@ -112,7 +112,7 @@ export function errorText(error) {
  * @typedef {{items: any[], page: {limit: number, before: string|null, after: string|null}}} Page
  *
  * @typedef {{id: string, topicId: string, text: string, to: string[], state: 'sending'|'failed', maybeDelivered: boolean,
- *   error: ErrorInfo|null, createdAt: number}} Send  id가 client_message_id다.
+ *   error: ErrorInfo|null, createdAt: number, attachments: Attachment[], mode: 'queue'|'steer', messageId?: string|null}} Send  id가 client_message_id다. messageId는 짝지은 서버 글의 id다.
  *
  * @typedef {{artifact_id: string, version: number, slug: string, kind: string, title: string}} MessageArtifact
  * @typedef {{state: 'saved'|'making'|'missing', kind: string, title: string, id?: string, version?: number}} ArtifactChip

@@ -5,14 +5,22 @@ import Foundation
 
 extension PageLoader where Item == Message {
     /// 메시지 이벤트를 이 주제(`topicID`)의 메시지 목록에 반영한다.
-    /// - `message.created`: 목록 끝에 추가(이미 있으면 그대로 둔다).
+    /// - `message.created`: 옮겨진 답(`moved`)을 먼저 옮기고 `seq` 자리에 추가(이미 있으면 내용은 그대로 둔다).
     /// - `message.delta`: 그 메시지 본문에 조각을 이어 붙인다.
     /// - `message.activity`: 그 메시지의 활동에 id로 합친다(`ActivityMerge`, 최대 50개). 목록에 없는 메시지면 무시한다.
-    /// - `message.completed`: 전체 본문·상태로 바꾸고, 목록에 없으면 끝에 추가한다.
+    /// - `message.completed`: 전체 본문·상태로 바꾸고, 목록에 없으면 `seq` 자리에 추가한다.
+    ///
+    /// 같은 메시지의 `seq`는 커질 때만 반영한다(계약 6절).
     public func apply(_ event: HejoEvent, topicID: String) {
         switch event {
         case .messageCreated(let data) where data.topicID == topicID:
-            if !contains(id: data.message.id) { insertAtEnd(data.message) }
+            var message = data.message
+            if var known = held(id: message.id) {
+                // 늦거나 다시 온 시작 이벤트가 이미 받은 본문을 지우지 않게 번호만 넘긴다.
+                known.seq = message.seq
+                message = known
+            }
+            place(message, moved: data.moved ?? [])
         case .messageDelta(let data) where data.topicID == topicID:
             modify(id: data.messageID) { $0.text += data.text }
         case .messageActivity(let data) where data.topicID == topicID:
@@ -21,10 +29,10 @@ extension PageLoader where Item == Message {
             var completed = data.message
             // 평가를 싣지 않는 완료 이벤트의 재전송으로 기존 선택·취소를 잃지 않는다.
             if !completed.ratingProvided,
-               let previous = state.items.first(where: { $0.id == completed.id }), previous.ratingProvided {
+               let previous = held(id: completed.id), previous.ratingProvided {
                 completed.rating = previous.rating
             }
-            insertAtEnd(completed)
+            place(completed, moved: [])
         default:
             break
         }

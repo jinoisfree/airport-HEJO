@@ -30,7 +30,8 @@ struct AttachmentChip: Identifiable, Equatable, Sendable {
 
     var isUploading: Bool { if case .uploading = state { return true } else { return false } }
     var isFailed: Bool { if case .failed = state { return true } else { return false } }
-    var uploadedID: String? { if case .uploaded(let attachment) = state { return attachment.id } else { return nil } }
+    var uploaded: Attachment? { if case .uploaded(let attachment) = state { return attachment } else { return nil } }
+    var uploadedID: String? { uploaded?.id }
 }
 
 enum AttachmentRejection: Error, Equatable, Sendable {

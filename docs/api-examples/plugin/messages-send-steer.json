@@ -49,6 +49,12 @@
         "error": null
       }
     ],
-    "recipient_rule": "mention"
+    "recipient_rule": "mention",
+    "moved": [
+      {
+        "message_id": "msg_example_22",
+        "seq": 9
+      }
+    ]
   }
 }

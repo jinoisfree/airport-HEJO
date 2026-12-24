@@ -26,6 +26,12 @@ import SwiftUI
     func observe(_ snapshot: BubbleEntrance.Snapshot, settled: Bool, reduceMotion: Bool, canPush: Bool) -> BubbleEntrance.Arrival {
         let arrival = BubbleEntrance.arrival(from: previous, to: snapshot, settled: settled, reduceMotion: reduceMotion)
         previous = snapshot
+        // 답 앞에 끼어든 글(또는 고객 카드)이 만든 이동을 앞서 기다리던 밀기로 잘못 보지 않는다.
+        // 이어 밀던 답도 바로 제자리로 둔다: 새로 만든 행은 남은 이어 밀기를 물려받지 않아, 내려가 있는 윗글이 끼어든 글을 덮는다.
+        if !arrival.pushes, !(arrival.bubbles.isEmpty && arrival.rows.isEmpty) {
+            pushDeadline = nil
+            push.stopFollowing()
+        }
         let now = ContinuousClock.now
         for id in arrival.bubbles { waiting[id] = now + BubbleEntrance.claimWindow }
         guard arrival.pushes, canPush else { return arrival }
@@ -100,19 +106,29 @@ import SwiftUI
 /// 보이는 모든 행이 함께 쓰는 밀어 올리기 값.
 @MainActor final class ListPush: ObservableObject {
     struct Step: Equatable {
+        /// 민 횟수.
         var count: Double = 0
+        /// 지금까지 민 거리의 합. 미는 도중 또 밀면 남은 거리 위에 쌓인다.
         var distance: CGFloat = 0
     }
 
     @Published private(set) var step = Step()
-
+    private var pushes: [BubbleEntrance.Push] = []
     /// 이어 밀기로 지금까지 민 거리의 합. 그리기는 움직임으로 따라간다.
     @Published private(set) var travelled: CGFloat = 0
     /// 이어 밀기로 아직 남길 수 있는 거리(움직임 없이 바로 바뀐다). 0이면 바로 제자리다.
     /// 목록을 그리는 중에 0이 될 수 있어 `@Published`로 두지 않고 `stopFollowing`이 따로 알린다.
     private(set) var remainingLimit: CGFloat = 0
 
-    func start(_ distance: CGFloat) { step = Step(count: step.count + 1, distance: distance) }
+    func start(_ distance: CGFloat) {
+        let now = ContinuousClock.now
+        pushes.removeAll { BubbleEntrance.remainingPush([$0], at: now) == 0 }
+        pushes.append(.init(distance: distance, start: now))
+        step = Step(count: step.count + 1, distance: step.distance + distance)
+    }
+
+    /// `start`로 민 것 중 지금 다른 행들이 아직 내려가 있는 거리.
+    var remaining: CGFloat { BubbleEntrance.remainingPush(pushes, at: .now) }
 
     /// 한도와 합을 같은 만큼 늘리므로, 미는 중이거나 막 멈춘 뒤여도 그리는 자리가 튀지 않는다.
     fileprivate func follow(_ distance: CGFloat) {
@@ -128,19 +144,18 @@ import SwiftUI
     }
 }
 
-/// `count`가 목표보다 모자란 만큼 아래로 그린다. 값 하나만 바꿔도 첫 장면이 옛 자리에서 시작하고 끝은 늘 제자리다.
+/// `drawn`이 `total`보다 모자란 만큼 아래로 그린다. 값 하나만 바꿔도 첫 장면이 옛 자리에서 시작하고 끝은 늘 제자리다.
 private struct PushShift: GeometryEffect {
-    var count: Double
-    let target: Double
-    let distance: CGFloat
+    var drawn: CGFloat
+    let total: CGFloat
 
-    var animatableData: Double {
-        get { count }
-        set { count = newValue }
+    var animatableData: CGFloat {
+        get { drawn }
+        set { drawn = newValue }
     }
 
     func effectValue(size: CGSize) -> ProjectionTransform {
-        ProjectionTransform(CGAffineTransform(translationX: 0, y: max(0, distance * (target - count))))
+        ProjectionTransform(CGAffineTransform(translationX: 0, y: BubbleEntrance.pushShift(total: total, drawn: drawn)))
     }
 }
 
@@ -167,18 +182,29 @@ private struct ListPushEffect: ViewModifier {
     let id: String
     let tracker: BubbleEntranceTracker
     @ObservedObject var push: ListPush
+    /// 미는 도중에 만들어진 행이 이어받는 거리. 없으면 아직 내려가 있는 윗글이 이 행을 덮는다.
+    @Local private var late: CGFloat
     @Environment(\.bubbleEntranceProbe) private var probe
 
+    init(id: String, tracker: BubbleEntranceTracker, push: ListPush) {
+        self.id = id
+        self.tracker = tracker
+        self.push = push
+        _late = Local(wrappedValue: push.remaining)
+    }
+
     func body(content: Content) -> some View {
-        let step = push.step
+        let total = push.step.distance
+        let drawn = total - late
         content
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { tracker.measured(id, height: $0) }
             .animation(.easeOut(duration: BubbleEntrance.duration)) {
-                $0.modifier(PushShift(count: step.count, target: step.count, distance: step.distance))
+                $0.modifier(PushShift(drawn: drawn, total: total))
             }
             .animation(.smooth(duration: BubbleEntrance.followDuration)) {
                 $0.modifier(FollowShift(current: push.travelled, travelled: push.travelled, limit: push.remainingLimit, log: probe?.shifts))
             }
+            .onAppear { if late != 0 { late = 0 } }
     }
 }
 

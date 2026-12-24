@@ -325,13 +325,13 @@ class ServiceChat:
 
     def _history(self, topic_id):
         rows = self.service.store.all(
-            "SELECT seq, author_kind, author_profile, text, created_at FROM (SELECT seq, author_kind, author_profile, text, "
+            "SELECT id, seq, author_kind, author_profile, text, created_at FROM (SELECT id, seq, author_kind, author_profile, text, "
             "created_at FROM messages WHERE topic_id = ? ORDER BY seq DESC LIMIT ?) ORDER BY seq", (topic_id, _CHAT_HISTORY))
-        return [dict(seq=int(r["seq"]), author="user" if r["author_kind"] == "user" else "agent",
+        return [dict(id=r["id"], seq=int(r["seq"]), author="user" if r["author_kind"] == "user" else "agent",
                      profile=r["author_profile"], text=r["text"] or "", at=r["created_at"]) for r in rows]
 
     def history(self, topic_id: str) -> list[dict]:
-        """팀장 대화 합치기용: seq, author(user·agent), profile, text, at(생성 시각)."""
+        """팀장 대화 합치기용: id, seq, author(user·agent), profile, text, at(생성 시각)."""
         return self._run(self._history, topic_id)
 
     def _topic_of_session(self, profile, hermes_session_id):

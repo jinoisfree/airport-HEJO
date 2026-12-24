@@ -380,7 +380,7 @@ import Testing
         try await withScene { scene in
             try await scene.scrollUp(by: 600)
             let push = try #require(scene.probe.push, "목록이 밀어 올리기 값을 탐침에 달지 않았다")
-            let before = push.step.count
+            let before = push.step
             try #require(scene.probe.glides.isEmpty, "누르기 전에 밀었다: \(scene.probe.glides)")
             try await scene.press()
             #expect(await scene.reachesBottom(), "\(scene.state)")
@@ -389,8 +389,8 @@ import Testing
             #expect(scene.probe.glides.count == 1, "\(scene.probe.glides)")
             let glide = try #require(scene.probe.glides.first)
             #expect(glide > 0 && glide <= 60, "민 거리 \(glide)")
-            #expect(push.step.count == before + 1)
-            #expect(push.step.distance == glide)
+            // `distance`는 지금까지 민 거리의 합이므로, 누르기 전 값에 이번 거리만 더해졌는지 본다.
+            #expect(push.step == .init(count: before.count + 1, distance: before.distance + glide))
         }
     }
 

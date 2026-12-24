@@ -27,6 +27,15 @@ import Testing
         #expect(start(ids + ["n1"]) == 39)
     }
 
+    // 열 때부터 쓰는 중이던 답에 끼어든 글도 연 뒤에 붙은 글이다. 게으른 목록에 넣으면 지난 글을 다시 그려 보던 자리가 밀린다.
+    @Test func interjectionBeforeTheOpenedReplyIsNotLazy() {
+        let older = Array(ids.dropLast())
+        #expect(start(ids, lastGrows: true) == 39)
+        #expect(start(older + ["n1", "m40"], lastGrows: true) == 39)
+        #expect(start(older + ["n1", "n2", "m40"], lastGrows: true) == 39, "두 번째 끼어들기")
+        #expect(start(["p1"] + older + ["n1", "n2", "m40"]) == 40, "위로 이어 받았다")
+    }
+
     // 연결이 끊겼다 이어지면 최신 글을 다시 받는다. 오래된 글이 빠졌거나 첫 글이 숨겨져도 남은 글은 그대로 둔다.
     @Test func rowsStayAfterReloadOrRemoval() {
         _ = start(ids)

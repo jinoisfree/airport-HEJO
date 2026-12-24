@@ -1637,7 +1637,7 @@ class JobService:
         """(원본 키, 항목) → 작업별 순번표(seqmap, lead.merge)로 seq를 정한 항목들. 순번표만 바꾼다(updated_at·revision은
         그대로: 목록 순서와 앱 명령에 영향 없음). report 카드 id는 정해진 seq로 다시 쓴다(조회마다 같다).
 
-        이전 순번표의 Paseo 키(p:{표시 seq})는 같은 항목의 원본 키로 옮긴다(업데이트 직후 새 항목으로 보이지 않게).
+        이전 순번표의 Paseo 키(p:{표시 seq})와 팀장 대화 키(m:{대화 순번})는 같은 항목의 원본 키로 옮긴다(업데이트 직후 새 항목으로 보이지 않게).
         seed면(develop 작업) 처음 보는 항목은 그 표시 seq(flow.timeline 규칙)가 지금까지의 최댓값보다 크면 그 값을
         쓴다(이전 응답의 순번과 이어지고, 창이 바뀌지 않는 한 예전과 같은 값이다).
 
@@ -1652,8 +1652,8 @@ class JobService:
                 stored = current["seqmap"] if isinstance(current["seqmap"], dict) else {}
                 table = dict(stored)
                 for key, item in entries:
-                    old = f"p:{item.get('seq')}"
-                    if key.startswith("p:") and key not in table and type(table.get(old)) is int:
+                    old = f"{key[:2]}{item.get('seq')}"
+                    if key.startswith(("p:", "m:")) and key not in table and type(table.get(old)) is int:
                         table[key] = table.pop(old)
                 timeline, seqmap, changed = leads.merge(entries, table, prefer=seed)
                 if changed or seqmap != stored:

@@ -270,8 +270,17 @@ struct ArtifactLibraryViewerTests {
         library.isVisible = true
 
         bench.server.requests = [ArtifactFixtureModel.request("m1", "가", .working, mode: .revise, artifactID: "a")]
-        library.sent(topicID: "top_a")
+        let taken = library.takeQuote()
         #expect(library.quote == nil)
+        #expect(!library.returnQuote(taken, of: .revise(artifactID: "a", version: 2, quote: nil)))
+        #expect(library.quote == nil, "다른 판을 고치던 글이다")
+        #expect(library.returnQuote(taken, of: outgoing?.context))
+        #expect(library.quote == taken && taken != nil)
+        library.quote = "새로 고른 글"
+        #expect(!library.returnQuote(taken, of: outgoing?.context))
+        #expect(library.quote == "새로 고른 글")
+        #expect(library.takeQuote() == "새로 고른 글")
+        library.sent()
         #expect(await waitUntil { library.working?.messageID == "m1" })
         #expect(library.reviseLock == "지금 고치고 있어요. 끝나면 보낼 수 있어요")
         #expect(library.outgoing(topicID: "top_a") == nil)

@@ -375,7 +375,10 @@ def proposal_view(stored: dict) -> dict:
 # ---- 타임라인 합치기 ----
 
 def lead_items(history, limit: int) -> list[tuple[str, dict]]:
-    """팀장 대화 메시지 → (원본 키, 항목). 사용자·팀장 글은 lead_message(전문), 서버 진행 알림은 relay(한 줄)다."""
+    """팀장 대화 메시지 → (원본 키, 항목). 사용자·팀장 글은 lead_message(전문), 서버 진행 알림은 relay(한 줄)다.
+
+    글이 끼어들면 쓰는 중인 답의 대화 순번이 뒤로 옮겨지므로 키는 글 id로 만든다(id가 없는 연결은 순번).
+    항목의 seq는 이전 순번표의 키(m:{대화 순번})를 옮기는 데만 쓰인다."""
     result = []
     for message in history if isinstance(history, list) else []:
         if not isinstance(message, dict) or type(message.get("seq")) is not int:
@@ -392,7 +395,7 @@ def lead_items(history, limit: int) -> list[tuple[str, dict]]:
             item = dict(kind="lead_message", actor="user" if user else "lead",
                         summary=headline(body.removeprefix(HEAD_MARK), limit), call_id=None, status=None,
                         text=body[:flows.TEXT_CHARS], card=None, at=at, origin=None)
-        result.append((f"m:{message['seq']}", item))
+        result.append((f"m:{message.get('id') or message['seq']}", dict(item, seq=message["seq"])))
     return result
 
 

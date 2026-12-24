@@ -69,7 +69,7 @@ export function createSession({ api, store, createEventStream }) {
   let rated = new Map();     // 평가 저장이 끝난 글 → 그때의 rateTime. 그 뒤에 요청한 페이지만 저장한 값을 대신한다.
   let rateTime = 0;
   let retried = new Set();   // 다시 시도한 전달. 두 번 누르면 답이 둘 생긴다.
-  let unsureRetries = new Map(); // 응답을 잃은 다시 시도 → 그때 마지막 글의 순번
+  let unsureRetries = new Map(); // 응답을 잃은 다시 시도 → 그때 마지막 글의 순번과 가진 글의 id
   let messageRun = null;
   let seenRefresh = 0;
   let pendingRun = 0;
@@ -799,14 +799,18 @@ export function createSession({ api, store, createEventStream }) {
       retried.add(id);
       putDeliveries(result.value.deliveries, { onlyKnown: true });
     } else if (['network', 'server'].includes(result.error?.kind) && !unsureRetries.has(id)) {
-      unsureRetries.set(id, chat.items.at(-1)?.seq ?? 0);
+      unsureRetries.set(id, { since: chat.items.at(-1)?.seq ?? 0, ids: new Set(chat.items.map((message) => message.id)) });
     }
     return outcome(result);
   });
 
-  /** `since` 뒤에 같은 직원이 시작한 답이고, 다른 글의 답으로 알려진 것이 아니면 그 재시도의 답이다. */
-  function isRetryOf(message, failed, since) {
-    if (message.author_kind !== 'agent' || message.author_profile !== failed.author_profile || message.seq <= since || message.follow_up) return false;
+  /**
+   * `since` 뒤에 같은 직원이 시작한 답이고, 다른 글의 답으로 알려진 것이 아니면 그 재시도의 답이다.
+   * 그때 이미 있던 답(`ids`)도 끼워 넣기로 seq가 커질 수 있다(계약 6절 moved).
+   */
+  function isRetryOf(message, failed, { since, ids }) {
+    if (message.author_kind !== 'agent' || message.author_profile !== failed.author_profile || message.follow_up) return false;
+    if (message.seq <= since || ids.has(message.id)) return false;
     const known = Object.values(store.get().deliveries);
     const owner = known.find((list) => list.some((item) => item.id === message.delivery_id));
     return !owner || owner.some((item) => item.id === failed.delivery_id);

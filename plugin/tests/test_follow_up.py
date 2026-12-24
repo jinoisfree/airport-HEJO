@@ -339,6 +339,26 @@ async def test_steer_joins_the_follow_up_reply(hermes_home):
         assert [m["text"] for m in await agent_replies(env, tid)] == ["첫 답", "반영했어요"]
 
 
+@async_test
+async def test_steer_moves_only_the_follow_up_reply_not_the_question_waiting_behind_it(hermes_home):
+    """후속 답이 진행 중이고 내 질문이 그 뒤에서 기다릴 때 끼워 넣으면, 후속 답만 그 글 아래로 간다."""
+    async with make_env(hermes_home) as env:
+        tid, _, sid = await answered(env)
+        auto_gate = Gate()
+        mine, gate = await overlapped(env, tid, sid, Delta("진행 중"), Wait(auto_gate), Complete(text="반영했어요"))
+        await wait_for(lambda: bool(follow_rows(env)) and follow_rows(env)[0]["reply_message_id"] is not None)
+        sent = await ok_message(env, tid, text="이것도", to=["mira"], mode="steer")
+        follow_reply = follow_rows(env)[0]["reply_message_id"]
+        assert sent["moved"] == [{"message_id": follow_reply, "seq": sent["message"]["seq"] + 1}]
+        await wait_for(lambda: bool(env.fake.calls_of("steer")))
+        auto_gate.open()
+        gate.open()
+        await env.idle()
+        items = await messages(env, tid)
+        assert [m["text"] for m in items] == ["시작", "첫 답", "둘째", "내 답", "이것도", "반영했어요"]
+        assert items[3]["delivery_id"] == mine and items[5]["id"] == follow_reply
+
+
 # -- 중단·재시작·종료 ---------------------------------------------------------------------------------------------------
 @pytest.mark.parametrize("visible", [False, True])
 @async_test
