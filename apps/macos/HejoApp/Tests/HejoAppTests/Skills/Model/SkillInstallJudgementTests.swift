@@ -543,19 +543,23 @@ struct SkillInstallJudgementTests {
             $0.installed["atlas"] = [InstalledSkill(name: "notes", provenance: "hub"), InstalledSkill(name: "stocks", provenance: "hub")]
             $0.search["notes"] = HubSearchResult(results: [
                 HubSkill(identifier: "notes", name: "notes", source: "clawhub", trustLevel: "community"),
-                HubSkill(identifier: "notes", name: "notes", source: "lobehub", trustLevel: "community"),
                 HubSkill(identifier: "skills-sh/example/skills/stocks", name: "stocks", source: "skills-sh", trustLevel: "community"),
             ])
+            // 같은 식별자는 한 목록에 한 번만 보이므로 다른 출처의 같은 이름은 따로 찾는다.
+            $0.search["lobe"] = HubSearchResult(results: [HubSkill(identifier: "notes", name: "notes", source: "lobehub", trustLevel: "community")])
         }
         let rig = M1Rig(hub)
         await rig.start()
-        await rig.send(.selectSource("all"))
         await rig.send(.setBrowseQuery("notes"))
+        await rig.send(.searchHermes)
         let items = rig.state.browse.groups.flatMap(\.items)
-        #expect(items.count == 3)
-        #expect(items[0].mark == .installed)
-        #expect(items[1].mark != .installed)
-        #expect(items[2].mark == .conflict)
+        #expect(items.count == 2)
+        #expect(items.first?.mark == .installed)
+        #expect(items.last?.mark == .conflict)
+        await rig.send(.setBrowseQuery("lobe"))
+        await rig.send(.searchHermes)
+        #expect(rig.browseItem("notes")?.sourceLabel == "LobeHub")
+        #expect(rig.browseItem("notes")?.mark == .conflict)
         #expect(SkillLedger.key(identifier: "notes", source: "clawhub") == "clawhub/notes")
         #expect(SkillLedger.key(identifier: "notes", source: "lobehub") == "notes")
         #expect(SkillLedger.key(identifier: "team/notes", source: "clawhub") == "team/notes")

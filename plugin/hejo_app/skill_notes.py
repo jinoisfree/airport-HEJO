@@ -355,7 +355,8 @@ def _fields(body: Any, allowed: tuple[str, ...]) -> dict[str, Any]:
     for key in body:
         if key not in allowed:
             # 모르는 칸 이름만 돌려준다(값은 넣지 않는다). 이름이 길면 자른다.
-            shown = key if len(key) <= 64 else key[:64]
+            # 짝 없는 서로게이트는 응답(UTF-8)에 담을 수 없어 `?`로 바꾼다.
+            shown = key[:64].encode("utf-8", "replace").decode("utf-8")
             raise errors.invalid_request(f"알 수 없는 필드입니다: {shown}", shown)
     return body
 

@@ -163,7 +163,35 @@ final class SkillInputNSTextView: NSTextView {
         layoutManager?.replaceTextStorage(storage)
     }
 
+    /// 글이나 조합이 바뀐 편집 하나가 끝날 때마다 부른다. 시스템은 조합 중인 글자를 `textDidChange`로 알리지 않으므로 따로 둔다.
+    var onLiveChange: (() -> Void)?
+    private var liveEditDepth = 0
+
+    /// 글 넣기는 안에서 조합 지우기·글 바꾸기를 차례로 부른다. 그 사이의 글은 알리지 않고 다 끝난 뒤 한 번만 알린다.
+    private func liveEdit(_ edit: () -> Void) {
+        liveEditDepth += 1
+        edit()
+        liveEditDepth -= 1
+        if liveEditDepth == 0 { onLiveChange?() }
+    }
+
+    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        liveEdit { super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange) }
+    }
+
+    override func unmarkText() {
+        liveEdit { super.unmarkText() }
+    }
+
+    override func insertText(_ string: Any, replacementRange: NSRange) {
+        liveEdit { super.insertText(string, replacementRange: replacementRange) }
+    }
+
     override func didChangeText() {
+        liveEdit { changeText() }
+    }
+
+    private func changeText() {
         super.didChangeText()
         guard !isMultiLine, let layoutManager, let textContainer else { return }
         // 한 줄 칸은 글이 길어지면 칸 안에서 옆으로 흘러 커서가 늘 보이게 한다.
@@ -293,9 +321,11 @@ final class SkillInputNSTextView: NSTextView {
     /// 조합 중인 글자를 그대로 확정한다(사라지거나 두 번 들어가지 않게).
     private func commitMarkedText() {
         guard hasMarkedText() else { return }
-        inputContext?.discardMarkedText()
-        unmarkText()
-        delegate?.textDidChange?(Notification(name: NSText.didChangeNotification, object: self))
+        liveEdit {
+            inputContext?.discardMarkedText()
+            unmarkText()
+            delegate?.textDidChange?(Notification(name: NSText.didChangeNotification, object: self))
+        }
     }
 
     private func moveFocus(forward: Bool) {

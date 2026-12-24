@@ -133,7 +133,8 @@ enum SkillDetailPlan {
     static let documentEmpty = "설명서가 비어 있어요."
 
     static func documentRetry(_ state: SkillDetailState) -> SkillDetailControl? {
-        guard case .failed = state.documentPhase else { return nil }
+        // 공식 스킬로 바뀌어 온 것은 다시 읽어도 같은 답이라 버튼을 두지 않는다.
+        guard case .failed(let reason) = state.documentPhase, reason != SkillInstallTarget.sameNameReason else { return nil }
         return SkillDetailControl(id: "skill.detail.document.retry", title: "다시 시도", action: .retryDocument)
     }
 

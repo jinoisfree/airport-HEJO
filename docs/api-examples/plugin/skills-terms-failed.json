@@ -1,0 +1,22 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/skills/terms",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "query": "블렌더 강좌",
+      "generate": true
+    }
+  },
+  "status": 502,
+  "response": {
+    "error": {
+      "code": "hermes_error",
+      "message": "검색어를 풀지 못했습니다."
+    }
+  }
+}

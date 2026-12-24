@@ -25,6 +25,8 @@ struct SkillInputTextArea: NSViewRepresentable {
     var onNotice: (String?) -> Void = { _ in }
     var onMaskRequest: () -> Void = {}
     var onFocusChange: (Bool) -> Void = { _ in }
+    /// 조합 중인 글자까지 든 지금 글(`SkillInputField.onLiveText`).
+    var onLiveText: ((String) -> Void)?
 
     static let verticalInset: CGFloat = 4
 
@@ -88,6 +90,7 @@ struct SkillInputTextArea: NSViewRepresentable {
         scroll.scrollerStyle = .overlay
         scroll.documentView = textView
         context.coordinator.textView = textView
+        context.coordinator.resetLiveText()
         return scroll
     }
 
@@ -122,6 +125,8 @@ struct SkillInputTextArea: NSViewRepresentable {
         textView.onNotice = { [onNotice] in onNotice($0) }
         textView.onMaskRequest = onMaskRequest
         textView.onFocusChange = onFocusChange
+        // 비밀 값은 `text` 말고 다른 길로 나가지 않는다.
+        textView.onLiveChange = onLiveText == nil || kind == .secret ? nil : { [weak coordinator] in coordinator?.liveTextDidChange() }
         textView.setAccessibilityLabel(label)
         textView.setAccessibilityHelp(accessibilityHelp)
         textView.setAccessibilityPlaceholderValue(placeholder)
@@ -150,6 +155,8 @@ struct SkillInputTextArea: NSViewRepresentable {
         private var lastAnnouncement = ""
         /// 바깥 값을 칸에 넣는 중인가. 이때 조합을 끝내며 나오는 옛 글을 바깥에 되알리면 비운 비밀 값이 되살아난다.
         private var syncing = false
+        /// `onLiveText`로 마지막에 알렸거나 바깥이 칸에 넣은 글. 같은 글을 다시 알리지 않으려고 둔다.
+        private var liveText = ""
 
         init(_ parent: SkillInputTextArea) { self.parent = parent }
 
@@ -161,6 +168,24 @@ struct SkillInputTextArea: NSViewRepresentable {
             reported.append(value)
             if reported.count > 8 { reported.removeFirst(reported.count - 8) }
             parent.text = value
+        }
+
+        /// 조합 중인 글자까지 든 지금 글을 알린다. 편집 하나가 끝난 뒤 뷰가 부른다(화면을 갱신하는 도중이 아니다).
+        func liveTextDidChange() {
+            guard let textView, !syncing else { return }
+            let value = textView.string
+            // 조합이 `textDidChange` 없이 끝났으면(취소 등) `text`부터 맞춘다. 알림을 받은 화면이 다시 그려질 때 옛 `text`가 칸을 덮지 않게 한다.
+            if !textView.hasMarkedText(), value != parent.text, value != reported.last {
+                textDidChange(Notification(name: NSText.didChangeNotification, object: textView))
+            }
+            guard value != liveText else { return }
+            liveText = value
+            parent.onLiveText?(value)
+        }
+
+        /// 바깥이 넣은 글은 쓰는 사람이 바꾼 것이 아니므로 알리지 않고 기준만 옮긴다.
+        func resetLiveText() {
+            liveText = parent.kind == .secret ? "" : textView?.string ?? ""
         }
 
         /// 바깥의 `text`를 칸에 맞춘다. 같으면 아무것도 건드리지 않는다(갱신에도 커서와 되돌리기가 남는다).
@@ -187,6 +212,7 @@ struct SkillInputTextArea: NSViewRepresentable {
             let old = textView.selectedRange()
             let wasAtEnd = old.location >= (textView.string as NSString).length
             textView.string = text
+            resetLiveText()
             // 되돌리기 기록은 옛 글의 자리를 가리키므로 버린다(비밀 값도 여기 남지 않는다).
             textView.ownUndoManager.removeAllActions()
             reported.removeAll()

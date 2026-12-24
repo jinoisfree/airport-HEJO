@@ -7,6 +7,8 @@ import Foundation
 public enum SkillHubError: Error, Equatable, Sendable {
     /// 연결한 Hermes에 장터 경로가 없다(404). 스킬 장터만 끈다.
     case marketUnavailable
+    /// 플러그인이 예전 판이라 전체 목록·검색어 풀이 경로가 없다(404, Hermes 웹앱에서는 405). 공식 장터는 그대로 쓴다.
+    case catalogUnavailable
 }
 
 /// 장터 목록·검색 결과의 한 줄.
@@ -260,6 +262,52 @@ public struct SkillExplainReply: Decodable, Sendable, Equatable {
     public init(explanation: SkillExplanation? = nil, reason: Reason? = nil) { self.explanation = explanation; self.reason = reason }
 }
 
+/// 공식을 뺀 전체 스킬 목록의 한 쪽(`POST /skills/catalog`, 계약 6절 **스킬 전체 목록과 한글 검색**).
+public struct SkillCatalogPage: Decodable, Sendable, Equatable {
+    public enum State: String, Decodable, Sendable { case ready, preparing, unavailable }
+    /// `any`는 낱말 묶음을 모두 만족하는 줄이 없어 하나라도 맞는 줄을 찾은 것이다.
+    public enum Match: String, Decodable, Sendable { case all, any }
+    public var state: State
+    public var refreshing: Bool
+    public var generatedAt: String?
+    public var items: [HubSkill]
+    /// 조건에 맞는 전체 수(이 쪽의 줄 수가 아니다). 공식은 들어 있지 않다.
+    public var total: Int
+    public var next: String?
+    public var match: Match?
+    /// 검색과 관계없는 출처별 전체 수.
+    public var sources: [SkillCatalogSource]
+
+    public init(state: State = .ready, refreshing: Bool = false, generatedAt: String? = nil, items: [HubSkill] = [], total: Int = 0,
+                next: String? = nil, match: Match? = nil, sources: [SkillCatalogSource] = []) {
+        self.state = state; self.refreshing = refreshing; self.generatedAt = generatedAt; self.items = items
+        self.total = total; self.next = next; self.match = match; self.sources = sources
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case state, refreshing, items, total, next, match, sources
+        case generatedAt = "generated_at"
+    }
+}
+
+public struct SkillCatalogSource: Decodable, Sendable, Equatable, Identifiable {
+    public var id: String
+    public var count: Int
+    public init(id: String, count: Int) { self.id = id; self.count = count }
+}
+
+/// 말하듯 쓴 검색어를 푼 낱말 묶음(`POST /skills/terms`). 묶음의 첫 낱말은 사용자가 쓴 말이다.
+public struct SkillTerms: Decodable, Sendable, Equatable {
+    public enum Origin: String, Decodable, Sendable { case words, saved, ai }
+    public var groups: [[String]]
+    public var origin: Origin
+    /// 거짓이면 풀지 못한 한글 낱말이 남아 있다(`generate: true`로 AI에 물을 수 있다).
+    public var complete: Bool
+    public init(groups: [[String]], origin: Origin = .words, complete: Bool = true) {
+        self.groups = groups; self.origin = origin; self.complete = complete
+    }
+}
+
 /// 스킬 장터가 쓰는 요청 전부. `profile`은 언제나 고른 직원이다. 실제 구현은 `SkillHubClient` 하나이고 시험은 가짜를 넣는다.
 public protocol SkillHubService: Sendable {
     /// 404면 `SkillHubError.marketUnavailable`(모르는 직원의 404는 그대로 던진다).
@@ -288,6 +336,10 @@ public protocol SkillHubService: Sendable {
     func saveKey(name: String, value: String, profile: String) async throws
     func requirements(agent: String, skillMD: String) async throws -> SkillRequirements
     func explain(identifier: String, name: String, generate: Bool) async throws -> SkillExplainReply
+    /// 공식을 뺀 전체 목록. 예전 플러그인이면 `SkillHubError.catalogUnavailable`.
+    func catalog(groups: [[String]], source: String?, cursor: String?, limit: Int) async throws -> SkillCatalogPage
+    /// 검색어 풀이. `generate`면 AI를 부를 수 있어 제한 40초. 예전 플러그인이면 `SkillHubError.catalogUnavailable`.
+    func terms(query: String, generate: Bool) async throws -> SkillTerms
     func agents() async throws -> [AgentSummary]
     func agentConfig(profile: String) async throws -> AgentConfig
     func setSkill(profile: String, name: String, enabled: Bool) async throws -> AgentSkill

@@ -1,8 +1,10 @@
-"""check-compat.sh --skills: 격리한 실제 Hermes에서 도는 스킬 장터 종단 시험(T7, docs/changes/skill-market/handoff.md 8절).
+"""check-compat.sh --skills: 격리한 실제 Hermes에서 도는 스킬 장터 종단 시험(T7, docs/changes/skill-market/handoff.md 8절,
+전체 목록과 한글 검색은 docs/changes/skill-catalog/handoff.md 9.1절 가~바).
 
 명령 셋(표준 라이브러리만):
-- `public`: 가짜 공개 원문 서버(루프백). 경로표(`routes.json`)대로 답하고, 받은 요청의 경로와 로그인 정보·쿠키 유무만 적는다.
-- `prepare`: 임시 HERMES_HOME의 플러그인 사본에서 공개 원문 주소 상수 한 줄만 그 서버로 바꾸고, 시험용 플러그인
+- `public`: 가짜 공개 서버(루프백, 스킬 원문과 공개 스킬 목록). 경로표(`routes.json`)대로 답하고, 받은 요청의 경로·헤더 이름과
+  로그인 정보·쿠키 유무만 적는다. 헤더 값은 비밀이 들지 않는 셋만 적는다.
+- `prepare`: 임시 HERMES_HOME의 플러그인 사본에서 공개 원문 주소 한 줄과 공개 목록 주소 두 줄만 그 서버로 바꾸고, 시험용 플러그인
   (`PluginLlm` 호출 확인)과 복제본 `optional-skills`의 시험 스킬을 만든다. 게이트웨이를 띄우기 전에 돈다.
 - `run --phase main|replaced`: 종단 시험. `replaced`는 플러그인 교체와 재시작 뒤에 `main`이 남긴 값과 대조한다.
 
@@ -13,6 +15,7 @@
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import json
 import os
@@ -31,13 +34,28 @@ from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import quote
 
 RAW_LINE = re.compile(r'RAW_BASE\s*=\s*"https://raw\.githubusercontent\.com"\s*')
+CATALOG_URL_LINE = re.compile(r'CATALOG_URL\s*=\s*"https://hermes-agent\.nousresearch\.com/docs/api/skills-index\.json"\s*')
+CATALOG_ORIGINS_LINE = re.compile(r'CATALOG_ORIGINS\s*=\s*\("https://hermes-agent\.nousresearch\.com",\s*"https://nousresearch\.github\.io"\)\s*')
+# 운영 주소처럼 첫 주소는 301로 넘기고 목록은 둘째 주소에서 준다.
+CATALOG_PATH, CATALOG_MOVED = "/docs/api/skills-index.json", "/hermes-agent/docs/api/skills-index.json"
+CATALOG_FILE = "skills-index.json"
+CATALOG_DELAY = 2.0  # 받는 동안(`preparing`)을 볼 수 있게 목록을 늦게 준다
+CATALOG_WAIT, CATALOG_PAUSE = 60.0, 0.3
+CATALOG_KEYS = {"state", "refreshing", "generated_at", "items", "total", "next", "match", "sources"}
+CATALOG_ITEM_KEYS = {"identifier", "name", "description", "source", "trust_level", "repo"}
+CATALOG_HEADERS = {"accept", "accept-encoding", "host", "user-agent"}
+SHOWN_HEADERS = ("accept", "accept-encoding", "user-agent")
+KNOWN_QUERY, KNOWN_WORD, KNOWN_EN = "유튜브 관련된 스킬", "유튜브", "youtube"
 PROBE_PLUGIN = "hejo_t7_probe"
 PRIVATE_MARK = "HEJO_PRIV_MARK_"
 PUBLIC_MARK = "HEJO_PUB_MARK_"
 FIXTURE_ROOTS = ("hejo-t7-one", "hejo-t7-two", "hejo-t7-new")
 TWIN, OWNED = "hejo-twin", "hejo-owned"
+SHORT_FOLDER, SHORT_NAME = "hejo-short-folder", "hejo-short-name"  # 폴더 이름과 머리말 name이 다른 공식 시험 스킬
+STAFF_NAME, PROJECT_NAME = "장터 시험", "장터 검사"
 EMPLOYEES = {"a": "hejo-sm-a", "b": "hejo-sm-b", "c": "hejo-sm-c", "d": "hejo-sm-d"}
 KEY_FILES = (".env", "config.yaml", "auth.json")
 RESERVED_NAMES = ("PATH", "PYTHONPATH", "LD_PRELOAD", "HERMES_HOME", "HERMES_CUSTOM_X_API_KEY")
@@ -131,6 +149,130 @@ def key_decision(name: str, requirement: Any, platforms: Any, env: Any) -> str:
     if row.get("category") not in ("skill", "tool"):
         return "login"
     return "set" if row.get("is_set") is not False else "save"
+
+
+def replaced_by_official(source: str, preview: Any) -> bool:
+    """전체 목록의 공식 아닌 줄인데 Hermes가 끝 이름이 같은 공식 스킬로 바꿔 답했는가(skill-catalog handoff 6.3절). 참이면 앱이 막는다."""
+    if source == "official" or not isinstance(preview, dict):
+        return False
+    return preview.get("source") == "official" or str(preview.get("identifier") or "").startswith("official/")
+
+
+# -- 공개 스킬 목록과 검색어 풀이의 판정(계약 6절 **스킬 전체 목록과 한글 검색**) ------------------------------------------------
+def coined_word() -> str:
+    """낱말표에 없고 기록에서 찾기 쉬운 한글 낱말. 가짜 모델의 SKILL_COINED와 같은 모양이다."""
+    return "뷁" + "".join(secrets.choice("쀼뜷쬲쭓휅퀡") for _ in range(6))
+
+
+def catalog_index(coined_en: str) -> tuple[dict, dict]:
+    """가짜 공개 목록과 계약대로 정리했을 때의 기대값. 이름과 글은 모두 지어낸 것이다."""
+    def row(identifier: str, name: str, description: str, source: str, trust: str = "community", repo: str | None = None) -> dict:
+        return {"identifier": identifier, "name": name, "description": description, "source": source, "trust_level": trust,
+                "repo": repo, "tags": ["sample"]}
+
+    good: list[dict] = []
+    for source, count, trusted in (("clawhub", 900, 0), ("skills.sh", 400, 20), ("github", 200, 80), ("lobehub", 70, 0), ("browse-sh", 50, 0)):
+        for index in range(count):
+            name = f"sample-{source.replace('.', '-')}-{index:04}"
+            repo = f"example/{source.replace('.', '-')}" if source in ("github", "skills.sh") else None
+            good.append(row(f"{repo}/{name}" if repo else name, name, f"Isolated catalog sample number {index}." if index % 7 else "",
+                            source, "trusted" if index < trusted else "community", repo))
+    known = [row("example/tools/video-notes", "video-notes", "Turn a YouTube video into short notes.", "github", "trusted", "example/tools"),
+             row("youtube-summary", "youtube-summary", "Summarize a transcript in plain words.", "clawhub"),
+             row("example/clips/clip-finder", "clip-finder", "Find clips on YouTube.", "skills.sh", repo="example/clips")]
+    coined = [row("rare-craft", "rare-craft", f"Shape a {coined_en} from plain notes.", "clawhub")]
+    # 스스로 공식 등급이라고 한 줄, 끝 이름이 공식 시험 스킬과 같은 줄, 설명 자리에 색인 문구만 있는 줄
+    claimed = row("claimed-official", "claimed-official", "Says it is official.", "clawhub", "builtin")
+    good += [*known, *coined, claimed, row(OWNED, OWNED, "Same last name as an official fixture.", "clawhub"),
+             row(SHORT_NAME, SHORT_NAME, "Same title as an official fixture.", "clawhub"),
+             row("example/plain/no-words", "no-words", "Indexed by skills.sh from example/plain", "skills.sh", repo="example/plain")]
+    dropped = [row(f"official/sample/kept-{index}", f"kept-{index}", "Official row.", "official", "builtin") for index in range(3)]
+    dropped += [row("long-" + "x" * 600, "long-identifier", "Identifier over the limit.", "clawhub"), dict(known[1])]
+    counts = Counter(item["source"] for item in good)
+    generated = "2026-12-24T03:00:00+00:00"
+    skills = [*dropped[:3], *good, *dropped[3:]]
+    want = {"total": len(good), "generated_at": generated,
+            "sources": [{"id": key, "count": counts[key]} for key in sorted(counts, key=lambda key: (-counts[key], key))],
+            "identifiers": {item["identifier"] for item in good},
+            "trusted": {item["identifier"] for item in good if item["trust_level"] == "trusted"},
+            "claimed": claimed["identifier"], "wordless": "example/plain/no-words",
+            "known": {item["identifier"] for item in known}, "coined": {item["identifier"] for item in coined}}
+    return {"version": 1, "generated_at": generated, "skill_count": len(skills), "skills": skills}, want
+
+
+def preparing_problems(data: Any) -> list[str]:
+    """받는 중의 첫 답이 계약 모양인가. 어긋난 칸의 이름만 돌려준다."""
+    if not isinstance(data, dict):
+        return ["응답 모양"]
+    expected = {"state": "preparing", "refreshing": True, "generated_at": None, "items": [], "total": 0, "next": None, "match": None, "sources": []}
+    return sorted(key for key in expected.keys() | data.keys() if key not in data or key not in expected or data[key] != expected[key])
+
+
+def ready_problems(data: Any, want: dict) -> list[str]:
+    """준비된 첫 쪽의 전체 수·출처별 수·만든 때가 가짜 목록과 같은가."""
+    if not isinstance(data, dict) or set(data) != CATALOG_KEYS:
+        return ["응답 모양"]
+    return ([] if data["state"] == "ready" else ["state"]) + [key for key in ("total", "sources", "generated_at") if data[key] != want[key]]
+
+
+def walk_problems(items: list, want: dict) -> list[str]:
+    """끝까지 이어 읽은 줄 전체의 판정."""
+    if any(not isinstance(item, dict) or set(item) != CATALOG_ITEM_KEYS for item in items):
+        return ["줄 모양"]
+    identifiers = [item["identifier"] for item in items]
+    trust = {item["identifier"]: item["trust_level"] for item in items}
+    found = []
+    if len(identifiers) != len(set(identifiers)):
+        found.append("겹친 줄")
+    if set(identifiers) != want["identifiers"]:
+        found.append("빠지거나 더해진 줄")
+    if any(value != ("trusted" if key in want["trusted"] else "community") for key, value in trust.items()):
+        found.append("등급")
+    if [item["trust_level"] != "trusted" for item in items] != sorted(item["trust_level"] != "trusted" for item in items):
+        found.append("신뢰 먼저 순서")
+    if any(item["description"] for item in items if item["identifier"] == want["wordless"]):
+        found.append("색인 문구가 설명으로 남음")
+    return found
+
+
+def catalog_request_problems(rows: list[dict]) -> list[str]:
+    """목록을 받은 요청이 301 한 번과 목록 한 번뿐이고 정한 헤더만 있는가. 헤더 값은 문제 글에 넣지 않는다."""
+    found = []
+    if [(row.get("path"), row.get("status")) for row in rows] != [(CATALOG_PATH, 301), (CATALOG_MOVED, 200)]:
+        found.append(f"요청 {len(rows)}건의 경로·상태")
+    if any(row.get("auth") or row.get("cookie") for row in rows):
+        found.append("로그인 정보·쿠키")
+    if any(row.get("query") for row in rows):
+        found.append("주소에 붙은 값")
+    for row in rows:
+        headers = row.get("headers") or []
+        values = {name: value for name, value in headers}
+        if sorted(name for name, _ in headers) != sorted(CATALOG_HEADERS):
+            found.append("헤더 " + ",".join(sorted({name for name, _ in headers} ^ CATALOG_HEADERS) or ["겹침"]))
+        elif values["accept-encoding"] != "gzip" or values["user-agent"] != "hejo-skill-catalog":
+            found.append("헤더 값")
+    return list(dict.fromkeys(found))
+
+
+def terms_problems(status: int, data: Any, asked: int, origin: str, word: str, english: str | None, ai: int) -> list[str]:
+    """검색어 풀이 한 번의 판정. `english`가 `None`이면 아직 풀리지 않은 답(`complete: false`)을 기대한다."""
+    if status != 200 or not isinstance(data, dict) or set(data) != {"groups", "origin", "complete"} or not isinstance(data["groups"], list):
+        return ["응답 모양"]
+    found = [] if data["origin"] == origin else ["origin"]
+    if data["complete"] is not (english is not None):
+        found.append("complete")
+    groups = data["groups"]
+    if len(groups) != 1 or not isinstance(groups[0], list) or groups[0][:1] != [word] or (english not in groups[0] if english else len(groups[0]) != 1):
+        found.append("groups")
+    if asked != ai:
+        found.append("AI 요청 수")
+    return found
+
+
+def word_forms(word: str) -> set[bytes]:
+    """기록에 남을 수 있는 표기: 글자 그대로, JSON의 \\u 표기, 주소의 % 표기(대소문자)."""
+    escaped = json.dumps(word)[1:-1]
+    return {word.encode("utf-8"), escaped.encode(), escaped.upper().replace("\\U", "\\u").encode(), quote(word).encode(), quote(word).lower().encode()}
 
 
 # -- 작은 도우미 -------------------------------------------------------------------------------------------------
@@ -235,7 +377,7 @@ class Report:
             self.add(False, ac, name, f"검사 중단({type(exc).__name__})")
 
 
-# -- 가짜 공개 원문 서버 -------------------------------------------------------------------------------------------
+# -- 가짜 공개 서버 ------------------------------------------------------------------------------------------------
 class _PublicServer(ThreadingHTTPServer):
     daemon_threads = True
 
@@ -266,11 +408,13 @@ def public_handler(directory: Path) -> type[BaseHTTPRequestHandler]:
             if route.get("drop"):
                 status = 0
             elif route.get("redirect"):
-                status = 302
+                status = int(route.get("status", 302))
             elif route and (auth or not route.get("auth_only")):
                 status = int(route.get("status", 200))
+            headers = [[name.lower(), value if name.lower() in SHOWN_HEADERS else None] for name, value in self.headers.items()]
             with lock, (directory / "requests.jsonl").open("a", encoding="utf-8") as stream:
-                stream.write(json.dumps({"path": path, "auth": auth, "cookie": cookie, "status": status}) + "\n")
+                stream.write(json.dumps({"path": path, "query": "?" in self.path, "auth": auth, "cookie": cookie, "headers": headers,
+                                         "status": status}) + "\n")
             if status == 0:
                 self.close_connection = True
                 try:
@@ -280,10 +424,16 @@ def public_handler(directory: Path) -> type[BaseHTTPRequestHandler]:
                 return
             if route.get("delay"):
                 time.sleep(float(route["delay"]))
-            body = str(route.get("body", "")).encode("utf-8") if status == 200 else b""
+            body = b""
+            if status == 200:  # 큰 목록은 경로표에 넣지 않고 같은 폴더의 파일(`file`)로 둔다
+                body = (directory / route["file"]).read_bytes() if route.get("file") else str(route.get("body", "")).encode("utf-8")
+            if route.get("gzip"):
+                body = gzip.compress(body)
             self.send_response(status)
-            if status == 302:
+            if route.get("redirect"):
                 self.send_header("Location", str(route["redirect"]))
+            if route.get("gzip"):
+                self.send_header("Content-Encoding", "gzip")
             self.send_header("Content-Type", "text/plain; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -335,19 +485,35 @@ def fixture_doc(name: str, note: str, requirements: str = "") -> str:
             f"metadata:\n  hermes:\n    tags: [Test]\n---\n\n# {name}\n\nThis fixture only exists in the isolated compatibility run ({note}).\n")
 
 
+def swap_constants(source: Path, target: Path, swaps: tuple[tuple[re.Pattern[str], str], ...]) -> str:
+    """`target`(임시 사본)의 상수 줄을 바꾼다. 하나라도 정확히 한 줄이 아니면 아무것도 쓰지 않고 까닭을 돌려준다. 바꿨으면 빈 글이다."""
+    if not source.is_file() or not target.is_file():
+        return f"{source.name} 없음"
+    lines = source.read_text(encoding="utf-8").split("\n")
+    for pattern, wanted in swaps:
+        name = wanted.split(" ", 1)[0]
+        # 같은 이름에 값을 넣는 줄을 모두 센다. 모양이 다른 둘째 줄이 바깥 주소로 되돌릴 수 있다.
+        named = [index for index, line in enumerate(lines) if re.match(rf"\s*{name}\s*(:[^=]*)?=(?!=)", line)]
+        hits = [index for index in named if pattern.fullmatch(lines[index])]
+        if len(named) != 1 or len(hits) != 1:
+            return f"{name} 상수 줄 {len(named)}개, 정한 모양 {len(hits)}개"
+        lines[hits[0]] = wanted
+    target.write_text("\n".join(lines), encoding="utf-8")
+    return ""
+
+
 def prepare(args: argparse.Namespace) -> int:
     report = Report()
     root = checked_root(args.root)
     home = root / "h/.hermes"
-    source = args.plugin_root / "hejo_app/skill_notes.py"
-    target = home / "plugins/hejo_app/hejo_app/skill_notes.py"
-    lines = source.read_text(encoding="utf-8").split("\n") if source.is_file() and target.is_file() else []
-    hits = [index for index, line in enumerate(lines) if RAW_LINE.fullmatch(line)]
-    if len(hits) == 1:
-        lines[hits[0]] = f'RAW_BASE = "http://127.0.0.1:{args.public_port}"'
-        target.write_text("\n".join(lines), encoding="utf-8")
-    report.add(len(hits) == 1, "준비", "플러그인 임시 사본에서 공개 원문 주소 상수 한 줄만 루프백으로 바꿈",
-               "" if len(hits) == 1 else f"상수 줄 {len(hits)}개" if lines else "skill_notes.py 없음")
+    base = f"http://127.0.0.1:{args.public_port}"
+    source, target = args.plugin_root / "hejo_app", home / "plugins/hejo_app/hejo_app"
+    problem = swap_constants(source / "skill_notes.py", target / "skill_notes.py", ((RAW_LINE, f'RAW_BASE = "{base}"'),))
+    report.add(not problem, "준비", "플러그인 임시 사본에서 공개 원문 주소 상수 한 줄만 루프백으로 바꿈", problem)
+    # 목록을 받는 자식은 프록시 설정도 연결 관측도 거치지 않는다. 여기서 바꾸지 못하면 바깥으로 나가므로 게이트웨이를 띄우지 않는다.
+    problem = swap_constants(source / "skill_catalog.py", target / "skill_catalog.py", (
+        (CATALOG_URL_LINE, f'CATALOG_URL = "{base}{CATALOG_PATH}"'), (CATALOG_ORIGINS_LINE, f'CATALOG_ORIGINS = ("{base}",)')))
+    report.add(not problem, "준비", "플러그인 임시 사본에서 공개 스킬 목록의 주소와 허용한 곳 두 줄만 루프백으로 바꿈", problem)
     probe = home / "plugins" / PROBE_PLUGIN
     (probe / "dashboard/dist").mkdir(parents=True, exist_ok=True)
     (probe / "plugin.yaml").write_text(f'name: {PROBE_PLUGIN}\nversion: 1.0.0\ndescription: "스킬 장터 호환 검사 전용"\n', encoding="utf-8")
@@ -362,12 +528,13 @@ def prepare(args: argparse.Namespace) -> int:
         if not optional.is_relative_to(root) or not optional.is_dir():
             report.add(False, "준비", "복제본 optional-skills에 시험 스킬 추가", "복제본 폴더 없음")
             return 1
-        for category, name, note in ((FIXTURE_ROOTS[0], TWIN, "one"), (FIXTURE_ROOTS[1], TWIN, "two"),
-                                     (FIXTURE_ROOTS[0], OWNED, "official copy")):
-            folder = optional / category / name
+        for category, folder_name, name, note in ((FIXTURE_ROOTS[0], TWIN, TWIN, "one"), (FIXTURE_ROOTS[1], TWIN, TWIN, "two"),
+                                                  (FIXTURE_ROOTS[0], OWNED, OWNED, "official copy"),
+                                                  (FIXTURE_ROOTS[0], SHORT_FOLDER, SHORT_NAME, "other folder name")):
+            folder = optional / category / folder_name
             folder.mkdir(parents=True, exist_ok=True)
             (folder / "SKILL.md").write_text(fixture_doc(name, note), encoding="utf-8")
-        report.add(True, "준비", "복제본 optional-skills에 이름이 같은 시험 스킬 둘과 비교용 스킬 추가")
+        report.add(True, "준비", "복제본 optional-skills에 이름이 같은 시험 스킬 둘과 비교용 스킬 둘 추가")
     return 1 if report.failed else 0
 
 
@@ -411,6 +578,10 @@ class Run:
         self.secrets: list[str] = []  # 저장한 키 값(끝에 기록을 뒤져 0건인지 본다)
         self.tracked: dict[str, str] = {}  # 교체 전후에 견줄 스킬 폴더(직원/이름)
         self.stored_identifier: str | None = None
+        self.word = coined_word()  # 낱말표에 없는 검색어이자 기록에서 찾을 표식
+        self.wanted: dict | None = None  # 가짜 공개 목록의 기대값. 목록이 준비됐을 때만 있다
+        self.catalog_from = 0  # 목록을 부르기 전까지 가짜 공개 서버가 받은 요청 수
+        self.catalog: dict | None = None  # 교체 뒤에 견줄 목록과 검색어 풀이
 
     # -- 공통 ---------------------------------------------------------------------------------------------------
     def home(self, profile: str) -> Path:
@@ -469,7 +640,7 @@ class Run:
         state = None
         for _ in range(180):
             time.sleep(1)
-            code, state = self.api.call("GET", f"/api/actions/{started['name']}/status", query={"lines": "50"})
+            code, state = self.api.call("GET", f"/api/actions/{started['name']}/status", query={"lines": "200"})
             if code == 200 and isinstance(state, dict) and state.get("running") is False:
                 self.report.log(f"action {started['name']} exit={state.get('exit_code')} lines={state.get('lines')}")
                 return started, state
@@ -553,7 +724,7 @@ class Run:
         self.report.add(status == 200, "준비", "플러그인 마운트 /health", "" if status == 200 else f"HTTP {status}")
         hired = []
         for name in (self.a, self.b, self.c, self.d):
-            code, _ = self.api.call("POST", "/hire", {"template": "assistant", "name": name, "display_name": "장터 시험"})
+            code, _ = self.api.call("POST", "/hire", {"template": "assistant", "name": name, "display_name": STAFF_NAME})
             hired.append(code)
         self.report.add(all(code == 201 for code in hired), "준비", "직원 넷 고용(A 설치 대상, B 비교, C 값이 같은 기존 키, D 확인 없는 비교)",
                         "" if all(code == 201 for code in hired) else "HTTP " + ",".join(map(str, hired)))
@@ -580,7 +751,7 @@ class Run:
                         "" if text is not None and all(mirrored) else "직원 설정에 model.api_key 사본이 없음")
         workspace = self.root / "h/work/skills-project"
         workspace.mkdir(parents=True, exist_ok=True)
-        code, project = self.api.call("POST", "/projects", {"name": "장터 검사", "members": [self.a, self.d], "lead": self.a,
+        code, project = self.api.call("POST", "/projects", {"name": PROJECT_NAME, "members": [self.a, self.d], "lead": self.a,
                                                            "workspace_path": str(workspace)})
         if self.report.add(code == 201, "준비", "A·D가 있는 프로젝트", "" if code == 201 else f"HTTP {code}"):
             self.project = project["id"]
@@ -998,6 +1169,151 @@ class Run:
                         and all(r.get("priv") == "no" for r in delta["rows"]), "05 AC-08",
                         "(8) 고친 장터 스킬: AI가 받은 글은 공개 원문이고 직원 폴더의 고친 본문이 아님", f"고치기 HTTP {code}, 설명 HTTP {status}, AI +{delta['ai']}")
 
+    # -- 전체 목록과 한글 검색(skill-catalog handoff 9.1절 가~마) -----------------------------------------------------------
+    def catalog_page(self, groups: list[list[str]] | None = None, cursor: str | None = None) -> dict:
+        status, data = self.api.call("POST", "/skills/catalog", {"groups": groups or [], "source": None, "cursor": cursor, "limit": 100})
+        if status != 200 or not isinstance(data, dict):
+            raise Stop(f"/skills/catalog HTTP {status}")
+        return data
+
+    def terms(self, query: str, generate: bool) -> tuple[int, Any, list[dict[str, str]]]:
+        """검색어 풀이 한 번과 그 사이에 가짜 모델이 받은 풀이 요청."""
+        offset = self.model_log.stat().st_size if self.model_log.is_file() else 0
+        status, data = self.api.call("POST", "/skills/terms", {"query": query, "generate": generate})
+        return status, data, [row for row in model_rows(self.model_log, offset) if row.get("scenario") == "skill_terms"]
+
+    def skill_files(self, profile: str) -> dict[str, str]:
+        """직원의 스킬 폴더에 있는 파일들의 해시. Hermes가 스스로 쓰는 숨은 폴더(.hub 등)는 뺀다."""
+        base = self.home(profile) / "skills"
+        return {path.relative_to(base).as_posix(): file_hash(path) for path in (sorted(base.rglob("*")) if base.is_dir() else [])
+                if path.is_file() and not any(part.startswith(".") for part in path.relative_to(base).parts)}
+
+    def catalog_ready(self) -> None:
+        from fake_model_server import SKILL_TERM_EN
+
+        index, want = catalog_index(SKILL_TERM_EN)
+        (self.public / CATALOG_FILE).write_text(json.dumps(index, ensure_ascii=False), encoding="utf-8")
+        port = (self.public / "port").read_text(encoding="utf-8").strip()
+        self.set_routes(**{CATALOG_PATH: {"redirect": f"http://127.0.0.1:{port}{CATALOG_MOVED}", "status": 301},
+                           CATALOG_MOVED: {"file": CATALOG_FILE, "gzip": True, "delay": CATALOG_DELAY}})
+        self.catalog_from = len(self.public_requests())
+        data = self.catalog_page()
+        problems = preparing_problems(data)
+        self.report.add(not problems, "가 SC-06 AC-01", "목록이 없을 때 첫 요청의 답이 preparing이고 빈 목록", ",".join(problems))
+        health: list[tuple[int, float]] = []
+        end = time.monotonic() + CATALOG_WAIT
+        while data.get("state") == "preparing" and time.monotonic() < end:
+            asked = time.monotonic()
+            status, _ = self.api.call("GET", "/health")
+            health.append((status, time.monotonic() - asked))
+            time.sleep(CATALOG_PAUSE)
+            data = self.catalog_page()
+        self.report.add(bool(health) and all(status == 200 for status, _ in health), "가 SC-02 AC-03", "목록을 받아 정리하는 동안 /health가 응답함",
+                        f"물음 {len(health)}번, 가장 느린 응답 {max((took for _, took in health), default=0):.1f}초")
+        problems = ready_problems(data, want)
+        if not self.report.add(not problems, "가 SC-06 AC-01", f"{CATALOG_WAIT:.0f}초 안에 ready가 되고 전체 수·출처별 수·만든 때가 가짜 목록과 같음",
+                               f"상태 {data.get('state')}, 전체 {data.get('total')}/{want['total']}" + (", 다른 칸 " + ",".join(problems) if problems else "")):
+            raise Stop("목록이 준비되지 않아 끝까지 읽기를 확인하지 못함")
+        self.wanted = want
+        items, pages = list(data["items"]), 1
+        cursor = data["next"]
+        while cursor is not None and pages < 40:
+            page = self.catalog_page(cursor=cursor)
+            items += page.get("items") or []
+            cursor, pages = page.get("next"), pages + 1
+        problems = walk_problems(items, want) + ([] if cursor is None else ["끝나지 않음"])
+        self.report.add(pages > 1 and not problems, "가 SC-01 AC-02",
+                        "다음 쪽과 식별자가 겹치지 않고 끝까지 읽은 줄이 가짜 목록과 같음(스스로 builtin이라고 한 줄은 community, 공식·긴 식별자 줄은 없음)",
+                        f"{pages}쪽, {len(items)}줄" + (", 어긋남 " + ",".join(problems) if problems else ""))
+
+    def catalog_find(self, ac: str, label: str, groups: Any, expected: set[str]) -> None:
+        data = self.catalog_page(groups)
+        found = [item.get("identifier") for item in data.get("items") or []]
+        self.report.add(data.get("state") == "ready" and set(found) == expected and len(found) == len(expected) == data.get("total")
+                        and data.get("match") == "all", ac, label, f"{len(found)}줄, 전체 {data.get('total')}, match {data.get('match')}")
+
+    def catalog_terms(self) -> None:
+        from fake_model_server import SKILL_TERM_EN
+
+        if self.wanted is None:
+            raise Stop("목록이 준비되지 않음")
+        status, data, rows = self.terms(KNOWN_QUERY, True)
+        problems = terms_problems(status, data, len(rows), "words", KNOWN_WORD, KNOWN_EN, 0)
+        self.report.add(not problems, "다 SC-03 AC-03", "낱말표에 있는 말은 generate:true여도 가짜 AI 요청 0건이고 바로 풀림",
+                        f"HTTP {status}, AI +{len(rows)}" + (", 어긋남 " + ",".join(problems) if problems else ""))
+        known = "낱말표로 받은 groups로 찾으면 정한 줄만 나옴"
+        if problems:
+            self.report.add(False, "다 SC-03 AC-03", known, "풀이가 어긋나 확인하지 못함")
+        else:
+            self.catalog_find("다 SC-03 AC-03", known, data["groups"], self.wanted["known"])
+        query = self.word + " 찾아줘"
+        status, data, rows = self.terms(query, False)
+        problems = terms_problems(status, data, len(rows), "words", self.word, None, 0)
+        self.report.add(not problems, "다 SC-03 AC-04", "모르는 말은 generate:false면 AI 요청 0건이고 complete가 거짓",
+                        f"HTTP {status}, AI +{len(rows)}" + (", 어긋남 " + ",".join(problems) if problems else ""))
+        status, data, rows = self.terms(query, True)
+        problems = terms_problems(status, data, len(rows), "ai", self.word, SKILL_TERM_EN, 1)
+        solved = self.report.add(not problems, "다 SC-03 AC-04", "모르는 말은 generate:true에 실제 PluginLlm으로 가짜 AI 요청 1건",
+                                 f"HTTP {status}, AI +{len(rows)}" + (", 어긋남 " + ",".join(problems) if problems else ""))
+        self.report.add(len(rows) == 1 and all(row.get("coined") == "yes" and row.get("staff") == "no" and row.get("priv") == "no"
+                                               and row.get("tools") == "0" for row in rows), "다 SC-07 AC-02",
+                        "가짜 AI가 받은 풀이 요청에 검색어가 있고 직원·프로젝트 이름과 도구가 없음", f"요청 {len(rows)}건")
+        if not solved:
+            raise Stop("모르는 말의 풀이 실패(다시 묻기와 찾기를 확인하지 못함)")
+        groups = data["groups"]
+        self.catalog_find("다 SC-03 AC-04", "AI가 푼 groups로 찾으면 정한 줄만 나옴", groups, self.wanted["coined"])
+        status, data, rows = self.terms(query, True)
+        problems = terms_problems(status, data, len(rows), "saved", self.word, SKILL_TERM_EN, 0)
+        if self.report.add(not problems and data["groups"] == groups, "다 SC-03 AC-04", "같은 말을 다시 물으면 AI 요청 0건이고 저장된 풀이가 같음",
+                           f"HTTP {status}, AI +{len(rows)}" + (", 어긋남 " + ",".join(problems) if problems else "")):
+            self.catalog = {"total": self.wanted["total"], "sources": self.wanted["sources"], "generated_at": self.wanted["generated_at"],
+                            "word": self.word, "groups": groups}
+
+    def catalog_requests(self) -> None:
+        rows = self.public_requests(self.catalog_from)
+        problems = catalog_request_problems(rows)
+        tokens = all(os.environ.get(key, "").startswith("tok_example_") for key in ("GITHUB_TOKEN", "GH_TOKEN"))
+        self.report.add(not problems and tokens, "나 SC-07 AC-01",
+                        "목록을 받은 요청은 301 한 번과 목록 한 번뿐이고 정한 헤더만 있음(환경에 가짜 GITHUB_TOKEN·GH_TOKEN을 넣고)",
+                        f"요청 {len(rows)}건" + (", 어긋남 " + ",".join(problems) if problems else "") + ("" if tokens else ", 환경에 가짜 토큰 없음"))
+
+    def catalog_official_name(self) -> None:
+        preview = self.get("/api/skills/hub/preview", self.a, identifier="clawhub/" + OWNED)
+        preview = preview if isinstance(preview, dict) else {}
+        same = preview.get("identifier") == f"official/{FIXTURE_ROOTS[0]}/{OWNED}"
+        self.report.add(preview.get("source") == "official" and same and replaced_by_official("clawhub", preview), "라 SC-01 AC-05",
+                        "끝 이름이 공식 시험 스킬과 같은 clawhub/<이름>의 미리보기가 source: official로 옴(앱이 막아야 하는 응답의 실제 모양)",
+                        f"source {preview.get('source')}, 식별자 {'그 공식 스킬' if same else '다름'}")
+
+    def catalog_short_name(self) -> None:
+        identifier, official = "clawhub/" + SHORT_NAME, f"official/{FIXTURE_ROOTS[0]}/{SHORT_FOLDER}"
+        if official not in {row.get("identifier") for row in self.get("/api/skills/hub/official", self.a).get("skills") or []}:
+            raise Stop("폴더 이름과 머리말 이름이 다른 공식 시험 스킬이 목록에 없음")
+        before = (canonical(self.ledger(self.a)), self.skill_files(self.a))
+        _, state = self.action("/api/skills/hub/install", {"identifier": identifier, "profile": self.a})
+        state = state or {}
+        code = state.get("exit_code") if state.get("running") is False else None
+        same = (canonical(self.ledger(self.a)) == before[0], self.skill_files(self.a) == before[1])
+        self.report.add(type(code) is int and all(same) and self.skill_dir(self.a, SHORT_NAME) is None, "마 SC-01 AC-05",
+                        "clawhub/<공식 시험 스킬의 머리말 이름> 설치 요청은 그 공식 스킬을 설치하지 않고 장부·스킬 폴더가 그대로",
+                        f"종료 코드 {code}, 장부 {'그대로' if same[0] else '달라짐'}, 폴더 {'그대로' if same[1] else '달라짐'}")
+        # 설치되지 않은 까닭이 명령 자체의 실패가 아님을 본다: 받은 식별자 그대로 찾으러 갔고 이름 검색(Resolving)은 하지 않았다.
+        text = "\n".join(map(str, state.get("lines") or []))
+        searched = "Resolving '" in text
+        self.report.add(identifier in text and not searched, "마 SC-01 AC-05", "그 설치 기록에 보낸 식별자가 그대로 있고 이름 검색으로 바뀌지 않음",
+                        f"식별자 {'있음' if identifier in text else '없음'}, 이름 검색 {'함' if searched else '안 함'}")
+        # 비교용(D에서만): 접두사 없는 짧은 이름이면 Hermes가 이름 검색으로 무엇을 고르는지.
+        _, state = self.action("/api/skills/hub/install", {"identifier": SHORT_NAME, "profile": self.d})
+        self.report.observed("bare_short_name_install_exit_code", (state or {}).get("exit_code"))
+        self.report.observed("bare_short_name_installs_same_titled_official", "yes" if official in self.ledger(self.d) else "no")
+
+    def word_leaks(self) -> None:
+        """표식 검색어는 대화 DB의 표 skill_words에만 있어야 한다. 그 DB 말고 기록과 목록 파일을 모두 뒤진다."""
+        blobs = {path: data for path, data in self.records().items() if not path.name.startswith("hejo.db")}
+        hits = sorted({path.name for path, data in blobs.items() if any(form in data for form in word_forms(self.word))})
+        self.report.add(bool(blobs) and not hits, "다 SC-07 AC-03", "표식 검색어가 게이트웨이 기록·Hermes 로그·플러그인 폴더(대화 DB 제외)·가짜 모델 기록에 0건",
+                        ("나온 파일 " + ",".join(hits)) if hits else f"파일 {len(blobs)}개")
+
     # -- 07 계속 보관 ----------------------------------------------------------------------------------------------
     def keep_locked(self) -> None:
         keep, prune = "hejo-keep-" + secrets.token_hex(3), "hejo-prune-" + secrets.token_hex(3)
@@ -1036,11 +1352,14 @@ class Run:
         self.tracked[f"{self.a}/{keep}"] = ""
 
     # -- 끝: 기록 검색과 교체 전 값 저장 ------------------------------------------------------------------------------
-    def leaks(self) -> None:
+    def records(self) -> dict[Path, bytes]:
         targets = [self.root / "gateway.log", self.model_log]
         for folder in (self.hh / "logs", self.hh / "hejo_app", *(self.hh / "profiles").glob("*/logs")):
             targets += [path for path in folder.rglob("*") if path.is_file()] if folder.is_dir() else []
-        blobs = {path: path.read_bytes() for path in targets if path.is_file()}
+        return {path: path.read_bytes() for path in targets if path.is_file()}
+
+    def leaks(self) -> None:
+        blobs = self.records()
         hits = sorted({path.name for path, data in blobs.items() for value in self.secrets if value.encode() in data})
         self.report.add(bool(self.secrets) and not hits, "08 AC-03·04",
                         "저장한 키 값이 플러그인 DB·게이트웨이 기록·Hermes 로그·가짜 모델 기록에 0건",
@@ -1058,7 +1377,8 @@ class Run:
             folders[key] = tree_hash(folder) if folder else "absent"
         notes = self.notes()
         self.state_path.write_text(json.dumps({"folders": folders, "notes": {key: list(value) for key, value in notes.items()},
-                                               "stored": self.stored_identifier, "official": (self.official or {}).get("name")},
+                                               "stored": self.stored_identifier, "official": (self.official or {}).get("name"),
+                                               "catalog": self.catalog},
                                               ensure_ascii=False), encoding="utf-8")
         self.report.add(bool(folders) and "absent" not in folders.values() and bool(notes), "07 AC-01",
                         "교체 전 값 저장(설치한 스킬·직접 만든 스킬의 폴더 해시와 skill_notes 행)", f"폴더 {len(folders)}개, 행 {len(notes)}개")
@@ -1078,8 +1398,14 @@ class Run:
         step("08 AC-07", "막힌 키 이름", self.blocked_keys)
         step("05 AC-02", "쉬운 설명 호출 수", self.explain_counts)
         step("05 AC-08", "공개로 확인되지 않은 본문", self.explain_private)
+        step("가 SC-06 AC-01", "전체 목록 받기와 끝까지 읽기", self.catalog_ready)
+        step("다 SC-03 AC-03·04", "한글 검색어 풀기와 찾기", self.catalog_terms)
+        step("나 SC-07 AC-01", "목록을 받은 요청", self.catalog_requests)  # 다의 검색까지 끝난 뒤에 세어 더 받지 않았음을 본다
+        step("라 SC-01 AC-05", "공식과 끝 이름이 같은 ClawHub 줄", self.catalog_official_name)
+        step("마 SC-01 AC-05", "ClawHub 식별자와 짧은 이름", self.catalog_short_name)
         step("07 AC-02", "계속 보관과 자동 정리", self.keep_locked)
         step("08 AC-03·04", "기록 검색", self.leaks)
+        step("다 SC-07 AC-03", "표식 검색어의 기록 검색", self.word_leaks)
         step("07 AC-01", "교체 전 값 저장", self.save_state)
 
     def replaced(self) -> None:
@@ -1108,6 +1434,27 @@ class Run:
                                 "07 AC-01", "교체 뒤 저장된 쉬운 설명이 AI·공개 서버 호출 없이 그대로 나옴", f"HTTP {code}")
 
         self.report.step("07 AC-01", "플러그인 교체 뒤 대조", check)
+        self.report.step("바 SC-06 AC-02·03", "플러그인 교체 뒤 전체 목록과 검색어 풀이", self.catalog_kept)
+
+    def catalog_kept(self) -> None:
+        from fake_model_server import SKILL_TERM_EN
+
+        kept = json.loads(self.state_path.read_text(encoding="utf-8")).get("catalog") if self.state_path.is_file() else None
+        if not kept:
+            raise Stop("교체 전 값 없음")
+        self.word = kept["word"]
+        before = len(self.public_requests())
+        data = self.catalog_page()
+        problems = ready_problems(data, kept) + ([] if data.get("refreshing") is False else ["refreshing"])
+        self.report.add(not problems, "바 SC-06 AC-02·03", "플러그인 교체와 재시작 뒤 첫 요청에서 목록이 바로 ready이고 수가 같음",
+                        f"상태 {data.get('state')}, 전체 {data.get('total')}/{kept['total']}" + (", 다른 칸 " + ",".join(problems) if problems else ""))
+        status, data, rows = self.terms(self.word + " 찾아줘", True)
+        problems = terms_problems(status, data, len(rows), "saved", self.word, SKILL_TERM_EN, 0)
+        self.report.add(not problems and data["groups"] == kept["groups"], "바 SC-06 AC-02·03", "교체 뒤에도 저장된 풀이가 AI 요청 0건으로 그대로 나옴",
+                        f"HTTP {status}, AI +{len(rows)}" + (", 어긋남 " + ",".join(problems) if problems else ""))
+        more = len(self.public_requests()) - before
+        self.report.add(more == 0, "바 SC-06 AC-02·03", "교체 뒤 가짜 공개 서버의 요청이 늘지 않음", f"+{more}")
+        self.word_leaks()
 
 
 def run(args: argparse.Namespace) -> int:
@@ -1126,7 +1473,7 @@ def run(args: argparse.Namespace) -> int:
         report.add(False, "준비", "HEJO 로그인", f"검사 중단({type(exc).__name__})")
         return 1
     driver = Run(args, check_compat.Api(args.base, cookie, timeout=120.0), report, check_compat)
-    sys.path.insert(0, str(Path(__file__).resolve().parent))  # explain_counts가 가짜 모델의 고정 답을 읽는다
+    sys.path.insert(0, str(Path(__file__).resolve().parent))  # 쉬운 설명·검색어 풀이 검사가 가짜 모델의 고정 답을 읽는다
     driver.main() if args.phase == "main" else driver.replaced()
     print(f"SUMMARY skills {report.total - report.failed} passed, {report.failed} failed", flush=True)
     return 1 if report.failed else 0

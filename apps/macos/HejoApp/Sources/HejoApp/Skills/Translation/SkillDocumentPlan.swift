@@ -146,7 +146,9 @@ struct SkillDocumentPlan: Equatable, Sendable {
             }
             if let open = pending {
                 // 원문이 80자쯤에서 끊어 쓴 줄은 한 문장이므로 이어서 번역한다.
-                pending = (open.prefix, open.raw + " " + text)
+                // 중국어·일본어는 낱말 사이를 띄우지 않으므로 빈칸 없이 잇는다.
+                let unspaced = SkillScript.isUnspaced(open.raw.unicodeScalars.last) && SkillScript.isUnspaced(text.unicodeScalars.first)
+                pending = (open.prefix, open.raw + (unspaced ? "" : " ") + text)
             } else {
                 inList = false
                 pending = ("", text)
@@ -188,15 +190,21 @@ struct SkillDocumentPlan: Equatable, Sendable {
     private static let listPattern = regex(#"^([ \t]*(?:[-*+•]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)(.*)$"#)
     private static let separatorPattern = regex(#"^\|?[ \t:|-]*-[ \t:|-]*$"#)
     private static let tokenPattern = regex(#"⟦\s*(\d+)\s*⟧"#)
+    private static let protectedPattern = protectedRegex(addressStops: "")
+    /// 중국어·일본어 글은 주소 뒤에 빈칸 없이 이어지므로(`打开https://…，然后`) 그 글자에서 맨 주소를 끝낸다.
+    private static let unspacedProtectedPattern = protectedRegex(addressStops: #"\u3000-\u30FF\u3400-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF"#)
+
     /// 순서대로: 인라인 코드, 그림, 링크 주소, `<주소>`, 맨 주소, `@이름`.
-    private static let protectedPattern = regex(
-        #"(`+).+?\1"#
-            + #"|!\[([^\]]*)\]\([^)]*\)"#
-            + #"|(?<=\])\((?:[^()\s]|\([^()\s]*\))+(?:\s+"[^"]*")?\)"#
-            + #"|<https?://[^>\s]+>"#
-            + #"|https?://[^\s<>"`]+"#
-            + #"|(?<![A-Za-z0-9_.\\])@[A-Za-z0-9_][A-Za-z0-9_-]*"#
-    )
+    private static func protectedRegex(addressStops: String) -> NSRegularExpression {
+        regex(
+            #"(`+).+?\1"#
+                + #"|!\[([^\]]*)\]\([^)]*\)"#
+                + #"|(?<=\])\((?:[^()\s]|\([^()\s]*\))+(?:\s+"[^"]*")?\)"#
+                + #"|<https?://[^>\s]+>"#
+                + #"|https?://[^\s<>"`"# + addressStops + "]+"
+                + #"|(?<![A-Za-z0-9_.\\])@[A-Za-z0-9_][A-Za-z0-9_-]*"#
+        )
+    }
 
     private static func regex(_ pattern: String) -> NSRegularExpression {
         // 고정된 식이라 실패하지 않는다.
@@ -247,7 +255,9 @@ struct SkillDocumentPlan: Equatable, Sendable {
             masked += "⟦\(protected.count)⟧"
             original += value
         }
-        for result in protectedPattern.matches(in: raw, range: NSRange(location: 0, length: whole.length)) {
+        let language = SkillSourceLanguage.of(raw)
+        let pattern = language == .chinese || language == .japanese ? unspacedProtectedPattern : protectedPattern
+        for result in pattern.matches(in: raw, range: NSRange(location: 0, length: whole.length)) {
             let between = whole.substring(with: NSRange(location: cursor, length: result.range.location - cursor))
             masked += between
             original += between

@@ -35,8 +35,8 @@ struct SkillMarketButtonTests {
         #expect(rig.state.selectedStaff == SkillStaff(profile: "atlas", name: "아틀라스"))
         #expect(rig.hub.calls.prefix(4).sorted() == ["agents", "installed atlas", "official atlas", "sources atlas"])
         #expect(rig.state.browse.groups.map(\.title) == ["생산성", "금융", "창작"])
-        #expect(rig.state.browse.categories.map(\.id) == ["", "productivity", "finance", "creative"])
-        #expect(rig.state.browse.categories.first?.count == 3)
+        #expect(rig.state.browse.categories.map(\.id) == ["productivity", "finance", "creative"])
+        #expect(rig.state.browse.totalCount == 3)
         rig.model.appear()
         await rig.model.settled()
         #expect(rig.hub.count("official") == 2)
@@ -135,11 +135,11 @@ struct SkillMarketButtonTests {
     @Test func REQ02_AC01_분류는_요청_없이_거르고_빈_분류는_없다() async {
         let rig = await make()
         let before = rig.hub.calls.count
-        await rig.send(.selectCategory("finance"))
+        await rig.send(.selectSection(.category("finance")))
         #expect(identifiers(rig) == [M1.stocks])
         #expect(!rig.state.browse.categories.contains { $0.count == 0 })
         #expect(!rig.state.browse.categories.contains { $0.id == "research" })
-        await rig.send(.selectCategory(""))
+        await rig.send(.selectSection(.all))
         #expect(identifiers(rig).count == 3)
         #expect(rig.hub.calls.count == before)
     }
@@ -164,47 +164,35 @@ struct SkillMarketButtonTests {
         #expect(identifiers(rig) == [expected])
     }
 
-    @Test func REQ02_AC01_공식_검색에_결과가_없으면_목록이_비어_모든_출처에서_찾기로_이어진다() async {
+    @Test func REQ02_AC01_검색에_결과가_없으면_목록이_비어_Hermes에서_직접_찾기로_이어진다() async {
         let rig = await make { $0.search["zzzz"] = HubSearchResult(results: [HubSkill(identifier: "skills-sh/a/b/zzzz", name: "zzzz", source: "skills-sh", trustLevel: "community")]) }
         await rig.send(.setBrowseQuery("zzzz"))
         #expect(rig.state.browse.groups.isEmpty)
         #expect(rig.state.browse.searching == false)
         #expect(rig.hub.count("search") == 0)
-        await rig.send(.selectSource("all"))
+        #expect(rig.state.browse.offersHermes)
+        await rig.send(.searchHermes)
         #expect(rig.hub.calls("search") == ["search zzzz all atlas"])
+        #expect(rig.state.browse.groups.map(\.title) == ["Hermes에서 찾음"])
         #expect(identifiers(rig) == ["skills-sh/a/b/zzzz"])
         #expect(rig.state.browse.groups.first?.items.first?.sourceLabel == "skills.sh")
     }
 
-    // MARK: 검색(다른 출처), 출처 고르기
+    // MARK: Hermes에서 직접 찾기
 
     private static let meeting = HubSkill(identifier: "skills-sh/example/skills/meeting-notes", name: "meeting-notes",
                                           description: "Turn a transcript into notes.", source: "skills-sh", trustLevel: "community")
 
-    @Test func REQ02_AC01_다른_출처_검색_정상_멈춘_뒤_0_4초에_묻고_시간이_넘은_출처를_알린다() async {
+    @Test func REQ02_AC01_Hermes에서_직접_찾기_정상_시간이_넘은_출처를_알린다() async {
         let rig = await make { $0.search["meeting"] = HubSearchResult(results: [Self.meeting], timedOut: ["clawhub"]) }
-        await rig.send(.selectSource("skills-sh"))
-        #expect(rig.hub.count("search") == 0)
         await rig.send(.setBrowseQuery("meeting"))
-        #expect(rig.clock.durations == [.milliseconds(400)])
-        #expect(rig.hub.calls("search") == ["search meeting skills-sh atlas"])
+        #expect(rig.hub.count("search") == 0)
+        await rig.send(.searchHermes)
+        #expect(rig.hub.calls("search") == ["search meeting all atlas"])
         #expect(identifiers(rig) == [Self.meeting.identifier])
         #expect(rig.state.browse.groups.first?.items.first?.trust == .community)
         #expect(rig.state.browse.notice?.contains("ClawHub") == true)
         #expect(rig.state.browse.searching == false)
-    }
-
-    @Test func REQ02_AC03_입력이_멈추기_전에는_묻지_않고_마지막_검색어로_한_번만_묻는다() async {
-        let rig = await make()
-        await rig.send(.selectSource("all"))
-        rig.clock.hold()
-        for query in ["m", "me", "meeting"] { rig.model.send(.setBrowseQuery(query)) }
-        #expect(await waitUntil { rig.clock.waiting == 3 })
-        #expect(rig.state.browse.searching)
-        #expect(rig.hub.count("search") == 0)
-        rig.clock.release()
-        await rig.model.settled()
-        #expect(rig.hub.calls("search") == ["search meeting all atlas"])
     }
 
     @Test func REQ02_AC01_늦게_온_옛_검색_결과는_버린다() async {
@@ -212,42 +200,25 @@ struct SkillMarketButtonTests {
             $0.search["old"] = HubSearchResult(results: [HubSkill(identifier: "skills-sh/a/b/old", name: "old", source: "skills-sh")])
             $0.search["new"] = HubSearchResult(results: [HubSkill(identifier: "skills-sh/a/b/new", name: "new", source: "skills-sh")])
         }
-        await rig.send(.selectSource("all"))
         rig.hub.hold("search")
         rig.model.send(.setBrowseQuery("old"))
+        rig.model.send(.searchHermes)
         #expect(await rig.parked("search", 1))
         rig.model.send(.setBrowseQuery("new"))
+        rig.model.send(.searchHermes)
         #expect(await rig.parked("search", 2))
         rig.hub.release("search")
         await rig.model.settled()
         #expect(identifiers(rig) == ["skills-sh/a/b/new"])
     }
 
-    @Test func REQ02_AC01_다른_출처_검색_실패_이유를_알리고_찾는_중을_끝낸다() async {
+    @Test func REQ02_AC01_Hermes에서_직접_찾기_실패_이유를_알리고_찾는_중을_끝낸다() async {
         let rig = await make { $0.failures["search"] = HejoError.connectionFailed(.timeout) }
-        await rig.send(.selectSource("all"))
         await rig.send(.setBrowseQuery("meeting"))
+        await rig.send(.searchHermes)
         #expect(rig.state.browse.notice == "찾지 못했어요. 시간이 넘었어요. 다시 해 주세요")
         #expect(rig.state.browse.searching == false)
         #expect(rig.state.browse.groups.isEmpty)
-    }
-
-    @Test func REQ02_AC01_AC02_출처_고르기_고른_출처로_다시_찾고_제한에_걸린_출처는_이유를_보인다() async {
-        let rig = await make {
-            $0.sources = [HubSource(id: "official", label: "Official catalog"), HubSource(id: "skills-sh", label: "skills.sh"),
-                          HubSource(id: "lobehub", label: "LobeHub", rateLimited: true), HubSource(id: "github", label: "GitHub", searchable: false)]
-        }
-        // 따로 검색할 수 없는 출처는 고르는 줄에 없다.
-        #expect(rig.state.browse.sources.map(\.id) == ["official", "all", "skills-sh", "lobehub"])
-        #expect(rig.state.browse.sources.last?.blockedReason != nil)
-        await rig.send(.setBrowseQuery("meeting"))
-        await rig.send(.selectSource("lobehub"))
-        await rig.send(.selectSource("nowhere"))
-        #expect(rig.state.browse.source == "official")
-        #expect(rig.hub.count("search") == 0)
-        await rig.send(.selectSource("skills-sh"))
-        await rig.send(.selectSource("skills-sh"))
-        #expect(rig.hub.calls("search") == ["search meeting skills-sh atlas"])
     }
 
     // MARK: 스킬 열기와 쉬운 설명
@@ -426,10 +397,10 @@ struct SkillMarketButtonTests {
         // 이름이 같아도 직원이 만든 스킬과 다른 출처의 스킬에는 공식 설명을 붙이지 않는다.
         #expect(rig.libraryItem("stocks")?.title == "stocks")
         #expect(rig.libraryItem("stocks")?.trust == .own)
-        await rig.send(.selectSource("all"))
         await rig.send(.setBrowseQuery("stocks"))
-        #expect(rig.state.browse.groups.first?.items.first?.title == "stocks")
-        #expect(rig.state.browse.groups.first?.items.first?.trust == .trusted)
+        await rig.send(.searchHermes)
+        #expect(rig.browseItem("skills-sh/a/b/stocks")?.title == "stocks")
+        #expect(rig.browseItem("skills-sh/a/b/stocks")?.trust == .trusted)
 
         await openOwn(rig, "notes")
         #expect(rig.detail?.explanation == .ready(M1.texts.entries["bundled/notes"]!, byAI: false))

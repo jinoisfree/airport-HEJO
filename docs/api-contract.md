@@ -90,9 +90,10 @@
 | 공개 저장 인터페이스 `persistence_assembly.open_persistence_reader`·`persistence.conversation.sessions`·`persistence.conversation.messages` | B(`CustomerSessionReader`) | 고객 세션 발견·기록 읽기(읽기 전용) | 소스·실행 | `plugin/messages-list-card.json`(읽은 결과가 만드는 모양) |
 | 프로필 홈의 `assets/avatar.png` 파일 읽기(읽기 전용, Hermes API가 아님) | B(`HermesAdmin.avatar_version`·`read_avatar`) | 직원 사진(6절 **직원 사진**). 사장이 둔 파일을 요청 때 읽기만 한다. 쓰기·복사 없음 | 해당 없음(Hermes 기능이 아니라 파일 위치 약속) | `plugin/agents-list-ok.json`, `plugin/agents-avatar-ok.json` |
 | `GET /api/skills`·`PUT /api/skills/lock`·`GET`·`PUT /api/skills/content`·`POST /api/skills` (선택) | C | 스킬 장터: 직원의 스킬 목록, 계속 보관, 본문 읽기·고치기, 새로 만들기. 장터 경로가 404면 스킬 장터만 끈다 | 소스 | `hermes/skills-list-ok.json`, `hermes/skills-content-404.json` |
-| `GET /api/skills/hub/{official,sources,search,preview,scan,updates}`·`POST /api/skills/hub/{install,uninstall,update}`·`GET /api/actions/{name}/status` (선택) | C | 스킬 장터: 목록·검색·미리보기·보안 검사·설치·제거·업데이트와 작업 상태. 요청마다 고른 직원의 `profile`을 넣는다. 종료 코드 0만으로 설치 성공으로 보지 않고 `sources`의 `installed`와 스킬 목록을 다시 읽어 판정한다. 같은 이름의 스킬이 이미 있으면 설치를 요청하지 않는다(Hermes가 덮어쓴다) | 소스 | `hermes/skills-official-ok.json`, `hermes/skills-official-404.json`, `hermes/skills-sources-ok.json`, `hermes/skills-search-ok.json`, `hermes/skills-preview-ok.json`, `hermes/skills-scan-ok.json`, `hermes/skills-scan-blocked.json`, `hermes/skills-install-ok.json`, `hermes/skills-action-status-running.json`, `hermes/skills-action-status-done.json` |
+| `GET /api/skills/hub/{official,sources,search,preview,scan,updates}`·`POST /api/skills/hub/{install,uninstall,update}`·`GET /api/actions/{name}/status` (선택) | C | 스킬 장터: 목록·검색·미리보기·보안 검사·설치·제거·업데이트와 작업 상태. 요청마다 고른 직원의 `profile`을 넣는다. `search`는 `SKILL.md`가 아닌 주소로 찾을 때와, 결과가 없거나 전체 목록(`POST /skills/catalog`)을 쓸 수 없을 때의 `Hermes에서 직접 찾기`에만 쓴다. ClawHub 줄의 `preview`·`scan`·`install`에는 짧은 이름이 아니라 `clawhub/<이름>`을 보낸다(`/`가 없는 식별자는 Hermes가 이름 검색으로 바꾼다). 종료 코드 0만으로 설치 성공으로 보지 않고 `sources`의 `installed`와 스킬 목록을 다시 읽어 판정한다. 같은 이름의 스킬이 이미 있으면 설치를 요청하지 않는다(Hermes가 덮어쓴다) | 소스 | `hermes/skills-official-ok.json`, `hermes/skills-official-404.json`, `hermes/skills-sources-ok.json`, `hermes/skills-search-ok.json`, `hermes/skills-preview-ok.json`, `hermes/skills-scan-ok.json`, `hermes/skills-scan-blocked.json`, `hermes/skills-install-ok.json`, `hermes/skills-action-status-running.json`, `hermes/skills-action-status-done.json` |
 | `GET`·`PUT /api/env`, `GET /api/messaging/platforms` (선택) | C | 스킬 장터: 스킬에 필요한 키. `PUT`은 6절 **스킬 준비물과 쉬운 설명**의 확인을 모두 지난 비어 있는 새 키만 보낸다. 이미 있는 키를 바꾸거나 지우지 않으며 `DELETE /api/env`와 `/api/env/reveal`은 부르지 않는다. 응답의 `redacted_value`는 버리고 메신저 목록은 `env_vars[].key`만 읽는다 | 소스 | `hermes/skills-env-ok.json`, `hermes/skills-messaging-platforms-ok.json` |
-| 공개 모듈 `agent.plugin_llm`(도구 없는 한 번의 AI 호출), `hermes_cli.config:validate_env_var_name_for_write`(키 이름 검사) (선택) | B(`skill_notes.py`) | 공개 스킬의 쉬운 설명, 스킬이 요구하는 키 이름 확인. 앞의 것이 없으면 설명 생성만 `503`, 뒤의 것이 없으면 모든 키를 막는다 | 소스 | `plugin/skills-explain-ok.json`, `plugin/skills-requirements-ok.json` |
+| 공개 모듈 `agent.plugin_llm`(도구 없는 한 번의 AI 호출), `hermes_cli.config:validate_env_var_name_for_write`(키 이름 검사) (선택) | B(`skill_notes.py`, 앞의 것은 `skill_words.py`도) | 공개 스킬의 쉬운 설명, 스킬 검색어 풀이, 스킬이 요구하는 키 이름 확인. 앞의 것이 없으면 설명·풀이 생성만 `503`, 뒤의 것이 없으면 모든 키를 막는다 | 소스 | `plugin/skills-explain-ok.json`, `plugin/skills-terms-ai.json`, `plugin/skills-requirements-ok.json` |
+| Hermes 공개 문서 사이트의 스킬 목록 `GET https://hermes-agent.nousresearch.com/docs/api/skills-index.json` (선택) | B(`skill_catalog.py`, 받기는 `skill_catalog_build.py`) | 스킬 장터의 전체 목록. 형식은 `{version, generated_at, skill_count, skills: [{identifier, name, description, source, trust_level, repo, tags}]}`이다. 로그인 정보 없이 하루 한 번 받는다. 없거나 모양이 다르면 전체 목록만 끈다. import나 게이트웨이 메서드가 아니므로 `hermes_surface.json`에는 넣지 않는다 | 소스·실행 | `plugin/skills-catalog-browse.json`(정리한 결과의 모양) |
 
 ### 1.2 인증과 연결 (소스)
 
@@ -617,6 +618,8 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `/hire-template` | PUT | 고용 템플릿 지정·해제 `{profile}` → `{profile}`(`""`은 해제) | `plugin/hire-template-put-ok.json`, `plugin/hire-template-put-clear.json` | `plugin/hire-template-put-profile-not-found.json`, `plugin/hire-template-put-role-conflict.json` |
 | `/skills/requirements` | POST | 스킬 머리말의 준비물 `{agent, skill_md}` → `{keys, commands}`(저장·AI 없음, 6절 **스킬 준비물과 쉬운 설명**) | `plugin/skills-requirements-ok.json`, `plugin/skills-requirements-empty.json` | `plugin/skills-requirements-invalid.json` |
 | `/skills/explain` | POST | 공개 스킬의 쉬운 한국어 설명 `{identifier, name, generate}` → `{explanation, origin, reason}`(본문을 받지 않음) | `plugin/skills-explain-ok.json`, `plugin/skills-explain-cached.json`, `plugin/skills-explain-not-public.json` | `plugin/skills-explain-invalid.json`, `plugin/skills-explain-failed.json` |
+| `/skills/catalog` | POST | 공식을 뺀 전체 스킬 목록과 검색 `{groups, source, cursor, limit}` → `{state, refreshing, generated_at, items, total, next, match, sources}`(6절 **스킬 전체 목록과 한글 검색**) | `plugin/skills-catalog-browse.json`, `plugin/skills-catalog-search.json`, `plugin/skills-catalog-preparing.json` | `plugin/skills-catalog-invalid-cursor.json`, `plugin/skills-catalog-invalid.json` |
+| `/skills/terms` | POST | 말하듯 쓴 검색어 풀이 `{query, generate}` → `{groups, origin, complete}` | `plugin/skills-terms-words.json`, `plugin/skills-terms-saved.json`, `plugin/skills-terms-partial.json`, `plugin/skills-terms-ai.json` | `plugin/skills-terms-failed.json`, `plugin/skills-terms-invalid.json` |
 | `/head` | GET | 헤드 지정과 헤드 기억 상태 → Head(V7.5) | `plugin/head-get-ok.json`, `plugin/head-get-unassigned.json` | `plugin/head-get-db-unavailable.json` |
 | `/head` | PUT | 헤드 지정·해제 `{profile, revision, memory_profile?}` → Head(`revision` +1, 툴셋 `hejo_head` 켬·끔) | `plugin/head-put-ok.json`, `plugin/head-put-memory-profile.json`, `plugin/head-put-clear.json` | `plugin/head-put-profile-not-found.json`, `plugin/head-put-revision-conflict.json`, `plugin/head-put-role-conflict.json`, `plugin/head-put-invalid.json` |
 | `/head/scope` | GET | 직원별 헤드 관리 켬/끔 목록 `{agents: [{profile, display_name, managed, head}]}` | `plugin/head-scope-get-ok.json` | `plugin/head-scope-get-hermes-unavailable.json` |
@@ -824,6 +827,18 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 - `POST /skills/explain` `{identifier, name, generate: bool}` → `200 {explanation: {title, does, uses: [str], say, needs} | null, origin: "ai" | null, reason: "not_public" | "unreachable" | null}`. 본문을 받는 칸이 없고 모르는 필드는 `400 invalid_request`다. `generate: false`는 저장된 설명만 주고 네트워크를 쓰지 않는다(없으면 셋 다 `null`). `true`는 공개 원문을 받아 저장된 해시와 비교하고, 없거나 다를 때만 AI로 한 번 만든다. 같은 식별자를 동시에 물으면 한 번만 만든다.
 - 공개 원문은 플러그인이 `https://raw.githubusercontent.com/<저장소>/HEAD/<경로>/SKILL.md`에서 로그인 정보·쿠키 없이 직접 받는다. 다른 주소로 넘기면 따르지 않고 5초·200KB로 제한한다. 경로는 `official/<경로>`면 `NousResearch/hermes-agent`의 `optional-skills/<경로>`, `<소유자>/<저장소>/<경로>`면 그 경로, `skills-sh/<소유자>/<저장소>/<이름>`이면 `skills/`·`.agents/skills/`·`.claude/skills/`·저장소 바로 아래의 `<이름>` 차례다. 그 밖의 식별자는 `not_public`이다. 조각은 `[A-Za-z0-9._-]+`만 받고 `.`과 `..`는 거절한다. 머리말의 `name`이 식별자 끝 이름이나 요청의 `name`과 같아야 한다. 404나 이름이 다르면 `not_public`, 연결하지 못하면 `unreachable`이며 둘 다 AI 호출과 저장이 없다.
 - 길이는 `title` 40자, `does` 200자, `uses` 1~3개 각 60자, `say` 100자, `needs` 200자다. 넘거나 형식이 다르면 저장하지 않고 `502 hermes_error`다. AI 실패도 `502 hermes_error`, AI 모듈이 없으면 `503 hermes_unavailable`이다. 원문과 모델의 답을 오류나 로그에 넣지 않는다.
+
+**스킬 전체 목록과 한글 검색**(스킬 장터 보조, 기존 인증과 공통 오류 적용)
+- `POST /skills/catalog` `{groups: [[str]], source: str | null, cursor: str | null, limit: int}` → `200 {state: "ready" | "preparing" | "unavailable", refreshing: bool, generated_at: str | null, items: [{identifier, name, description, source, trust_level, repo: str | null}], total: int, next: str | null, match: "all" | "any" | null, sources: [{id: str, count: int}]}`. 네 필드는 모두 있어야 하고 모르는 필드는 `400 invalid_request`다. `limit`은 1~100이다.
+- 공식 스킬(`source: "official"`)은 넣지 않는다. 그 목록의 원본은 Hermes `hub/official`이고 앱이 앞에 붙인다. `total`·`sources`도 공식을 뺀 수다. `sources`는 검색·`source`와 관계없는 전체 수이고 많은 것부터(같으면 이름순) 온다. `trust_level`은 `trusted` 또는 `community`뿐이다. 원본의 줄이 스스로 다른 등급이라고 해도 `community`로 준다. `source`가 목록에 없는 출처면 결과는 0건이다.
+- 이름은 200자, 설명은 500자까지다. 식별자가 512자를 넘거나 겹치는 줄은 뺀다. 원본에 설명이 없으면(`Indexed by skills.sh from …`만 있는 줄 포함) `description`은 `""`다.
+- `groups`가 비면 전체를 정해진 순서(신뢰 먼저, 설명 있는 것 먼저, 영어나 한글로 시작하는 이름 먼저, 이름, 식별자)로 주고 `match`는 `null`이다. 있으면 묶음 안은 하나라도, 묶음끼리는 모두 맞는 줄을 찾고(`all`), 0건이면 하나라도 맞는 줄로 한 번 더 찾는다(`any`, 묶음이 하나면 `all`). 묶음은 6개, 묶음마다 낱말 1~8개, 낱말은 1~64자다. 넘으면 `400 invalid_request`.
+- 낱말은 자료로만 다룬다. 검색 문법(`"`, `*`, `NEAR`, `OR`, `:` 등)이 들어 있어도 문법으로 해석하지 않는다. 제어 문자와 짝 없는 서로게이트는 빈칸으로 바꾼다. 글자나 숫자가 하나도 없는 낱말은 무시하고, 그래서 모든 묶음이 비면 0건이다(전체 목록이 아니다). 한글이 든 낱말과, 묶음에 하나뿐인 4자 이상 영어 낱말은 앞부분 일치, 나머지는 어간 일치다. 맞은 줄이 20,000개를 넘으면 관련 점수 대신 정해진 순서로 준다(`total`은 그대로 전체 수).
+- `cursor`는 불투명하고 목록 판·`groups`·`source`에 묶인다. 해석하지 못하거나 다른 조건·다른 판의 것이면 `400 invalid_cursor`이고 앱은 처음부터 다시 읽는다. `limit`은 묶이지 않는다.
+- `preparing`(받는 중)·`unavailable`(받지 못함)이면 `items`·`sources`는 `[]`, `total`은 0, `next`·`match`·`generated_at`은 `null`이다. 이 상태에서는 커서를 확인하지 않는다. 목록이 없거나 만든 지 24시간이 지났으면 이 요청이 뒤에서 새로 받기를 시작한다(다른 계기는 없다). `refreshing`은 지금 받는 중인지다. 새로 받는 동안과 실패했을 때는 이전 목록을 그대로 준다.
+- `POST /skills/terms` `{query: str, generate: bool}` → `200 {groups: [[str]], origin: "words" | "saved" | "ai", complete: bool}`. `groups`는 `/skills/catalog`에 그대로 넣는 값이고 언제나 그 한도 안이다. 묶음의 첫 낱말은 사용자가 쓴 말이다. `관련된`·`스킬`·`찾아줘` 같은 뺄 말은 뺀다. 뺄 말만 있으면 `groups: []`, `complete: true`다.
+- `generate: false`는 미리 넣은 낱말표(`words`)와 저장된 풀이(`saved`)만 쓴다. 표에 없는 한글 낱말이 남으면 `complete: false`다. 한글이 없는 검색어는 언제나 `complete: true`다. `generate: true`는 `complete: false`일 검색어에만 AI를 한 번 부르고 저장한다(`ai`). 이미 완전하면 AI 없이 같은 답을 준다. 같은 검색어를 동시에 물으면 한 번만 부른다.
+- `query`는 1~200자다. 비었거나(빈칸뿐인 것 포함) 넘거나 모르는 필드가 있으면 `400 invalid_request`. AI 실패·시간 초과·형식 어긋남은 `502 hermes_error`, AI 모듈이 없으면 `503 hermes_unavailable`이고 둘 다 저장하지 않는다. AI에 보내는 것은 검색어와 지시문뿐이다. 검색어와 모델의 답을 오류나 로그에 넣지 않는다.
 
 **기기 작업 교환.** 기본 OFF. 기존 인증 아래 앱은 활성 연결마다 무작위 256비트 소문자 16진 문자열 channel을 새로 생성한다. 기기 작업을 켠 경우에만 메시지 전송 본문에 선택 필드 device_channel로 보내며 플러그인이 메시지 처리 전에 분리해 새 전달에만 결합한다. 재전송으로 귀속을 덮어쓰지 않는다. 앱은 안전한 연결에서만 사용한다. 토큰·본문을 기록하지 않는다. POST /device는 쿼리 없이 JSON으로만 교환한다. 응답은 no-store. 형식 오류는 400 invalid_request.
 
@@ -1570,6 +1585,10 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 
 **쉬운 스킬 설명.** `skill_notes(identifier PRIMARY KEY, digest, note, created_at)`를 `CREATE TABLE IF NOT EXISTS`로 더한다. 스키마 번호와 기존 행은 그대로다. `digest`는 로그인 정보 없이 받은 공개 원문의 SHA-256이고, `note`는 6절 `explanation`의 JSON이다. 원문이 바뀌면 그 행을 새 설명으로 바꾼다. 스킬 본문, 공개로 확인하지 못한 스킬, 직원 이름, 키는 저장하지 않는다. `skill_notes.py`만 이 표를 읽고 쓴다.
 
+**스킬 검색어 풀이.** `skill_words(query PRIMARY KEY, words, created_at)`를 `CREATE TABLE IF NOT EXISTS`로 더한다. 스키마 번호와 기존 행은 그대로다. `query`는 정리한 검색어, `words`는 6절 `groups`의 JSON이다. AI가 푼 것만 최근 500개까지 두고 넘으면 오래된 것부터 지운다. 직원·검색 결과·낱말표로 끝난 검색어는 저장하지 않는다. `skill_words.py`만 이 표를 읽고 쓴다.
+
+**스킬 전체 목록.** `$HERMES_HOME/hejo_app/skill_catalog.db`(권한 600)는 Hermes 공개 목록의 사본이며 `hejo.db`와 다른 파일이다. 식별자·이름·설명·출처·등급·저장소 이름과 검색표만 두고 검색어·직원·설치 여부·키·스킬 본문은 두지 않는다. 새 목록이 다 만들어졌을 때만 통째로 바꾸며, 지워도 다음에 열 때 다시 만들므로 백업하지 않아도 된다. `skill_catalog.py`가 부르는 `skill_catalog_build.py`만 만든다.
+
 **스키마 3 → 4.** 기존 자료·db_epoch를 보존하고 answer_ratings 한 표만 추가한다. message_id 기본키는 messages.id 삭제에 연쇄된다. is_head, memory_ids(JSON 배열), rating과 rated_at(미평가 시 NULL), revision, notified_revision을 둔다. 전달 시작 시 실제 붙인 HEJO ID만 보존하고 본문은 저장하지 않는다. 과거 미확인 연결은 빈 배열로 둔다. 주제 삭제 시에도 글과 함께 제거한다. 기존 meta의 rating_feedback은 1 또는 0이고 없으면 켬이다.
 
 **`topic_sessions`\*** — (주제, 직원)마다 한 줄, `UNIQUE(topic_id, profile)`:
@@ -2289,6 +2308,11 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 | `plugin/finance-invalid.json` | http | false | 잘못된 금융 명령 |
 | `plugin/finance-income-invalid.json` | http | false | 존재하지 않는 입금 분류 |
 | `plugin/finance-transfer-invalid.json` | http | false | 존재하지 않는 입금의 본인 이체 요청 |
+| `plugin/skills-catalog-browse.json` | http | false | 공식을 뺀 전체 목록의 첫 쪽과 출처별 수(다음 쪽 커서 있음) |
+| `plugin/skills-catalog-invalid-cursor.json` | http | false | 다른 조건에서 받은 커서(400 invalid_cursor) |
+| `plugin/skills-catalog-invalid.json` | http | false | 낱말 묶음이 6개를 넘음(400 invalid_request) |
+| `plugin/skills-catalog-preparing.json` | http | false | 목록을 처음 받는 중(빈 목록) |
+| `plugin/skills-catalog-search.json` | http | false | 낱말 묶음으로 찾기(신뢰·커뮤니티 결과, 마지막 쪽) |
 | `plugin/skills-explain-cached.json` | http | false | 저장된 쉬운 설명만 읽기(generate: false, 네트워크·AI 없음) |
 | `plugin/skills-explain-failed.json` | http | false | AI가 답하지 못함(502 hermes_error, 저장 없음) |
 | `plugin/skills-explain-invalid.json` | http | false | 본문을 보내면 거절(400 invalid_request, 본문을 받는 칸이 없다) |
@@ -2297,6 +2321,12 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 | `plugin/skills-requirements-empty.json` | http | false | 머리말이 없으면 준비물도 없음(빈 배열) |
 | `plugin/skills-requirements-invalid.json` | http | false | 본문이 글이 아님(400 invalid_request) |
 | `plugin/skills-requirements-ok.json` | http | false | 스킬 머리말에서 필요한 키와 외부 프로그램 읽기 |
+| `plugin/skills-terms-ai.json` | http | false | 표에 없는 낱말을 AI로 한 번 풀고 저장(generate: true) |
+| `plugin/skills-terms-failed.json` | http | false | AI가 답하지 못함(502 hermes_error, 저장 없음) |
+| `plugin/skills-terms-invalid.json` | http | false | 빈 검색어(400 invalid_request) |
+| `plugin/skills-terms-partial.json` | http | false | 표에 없는 한글 낱말이 남음(complete: false, AI 없음) |
+| `plugin/skills-terms-saved.json` | http | false | 저장된 풀이로 답함(AI 없음) |
+| `plugin/skills-terms-words.json` | http | false | 뺄 말을 빼고 미리 넣은 낱말표로 풂(AI 없음) |
 | `plugin/summary-ok.json` | http | false | 오늘 DEPARTED(이륙) 수 |
 | `plugin/topics-archive-busy.json` | http | false | 진행 중인 일이 있어 보관 불가(409) |
 | `plugin/topics-archive-ok.json` | http | false | 주제 보관 |
@@ -2373,6 +2403,7 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 - **후속 답 보완(2026-12-23).** 놓친 답을 추정하지 않고 Hermes의 대기 목록·대화 기록과 대조한다. 1.1절·1.5절 `prompt.cancel`과 **대기 목록과 대화 기록**, 2절 `AutoTurn`에서 `kind`를 없애고 `at`·`resumed`를 더함·**접수 구분**·`interrupt`, 5절 `Message.follow_up?`, 6절 **후속 답**의 제한·놓친 답 채우기·재시작·한계. 예시 `hermes/ws-prompt-cancel.json`을 더했다. 경로·이벤트 종류·오류 코드·DB 열은 그대로다. 예시 파일은 모두 489개(`hermes/` 66, `plugin/` 423, 그중 `plugin/`의 http 예시 407개·이벤트 예시 15개)다.
 - **후속 답·음성·아티팩트가 만나는 규칙(2026-12-23 승인).** 6절 **아티팩트**의 **저장**(후속 답과 음성 전달의 답도 저장, 보고·깨우기에 이어진 후속 답은 제외)·**파일 사본**(후속 답은 원래 전달의 시작 시각)·**요청 상태**(후속 전달을 뺀 기준 전달)·**고치기 맥락**(`voice`와 함께면 `400`), 5절 **음성 표시 `voice`**(후속 답에는 없음), 9.9절 3번(음성 전달에는 아티팩트 안내와 고친 판을 붙이지 않음)을 정했다. 경로·필드·이벤트 종류·오류 코드·DB는 그대로다. 예시 1개(`plugin/messages-send-voice-artifact-invalid.json`)를 더해 예시 파일은 모두 490개(`hermes/` 66, `plugin/` 424, 그중 `plugin/`의 http 예시 408개·이벤트 예시 15개)다.
 - **묶음 차례와 웹앱의 아티팩트(2026-12-23 승인).** Hermes v1.0.7이 백그라운드 알림과 내 질문을 한 차례로 묶으면 질문이 끝나지 않던 문제를 고친다. 1.5절 **묶음 차례**, 2절 **접수 구분**, 6절 **후속 답**의 **내 질문과 겹칠 때**, 1.13절 6번(웹앱은 아티팩트의 웹페이지·그림을 원문으로 보인다)을 더했다. 경로·필드·이벤트 종류·오류 코드·DB·예시 파일은 그대로다.
+- **스킬 전체 목록과 한글 검색(2026-12-24 승인).** 경로 2행(`POST /skills/catalog`, `POST /skills/terms`, 경로 표 113행 → 115행)과 6절 **스킬 전체 목록과 한글 검색**, 10절 표 `skill_words`(스키마 번호 그대로)와 별도 파일 `skill_catalog.db`를 더했다. 1.1절에 플러그인이 읽는 Hermes 공개 스킬 목록을 선택 표면으로 더하고, 앱의 `hub/search` 용도를 줄였으며 ClawHub 줄에는 `clawhub/<이름>`을 보내게 했다. 예시는 `plugin/skills-catalog-*` 5개와 `plugin/skills-terms-*` 6개다(플러그인 HTTP 예시 408개 → 419개). 이벤트 종류·오류 코드·`contract_version`은 그대로다.
 
 ## 16. 구현 참고 (계약 본문이 아님)
 

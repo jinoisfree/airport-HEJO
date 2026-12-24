@@ -164,6 +164,7 @@ struct SkillDetailPlanTests {
         #expect(Plan.explanationRetry(F.state { $0.explanation = .loading }) == nil)
         #expect(Plan.documentRetry(F.state { $0.documentPhase = .failed("이유") })?.action == .retryDocument)
         #expect(Plan.documentRetry(F.state { $0.documentPhase = .ready }) == nil)
+        #expect(Plan.documentRetry(F.state { $0.documentPhase = .failed(SkillInstallTarget.sameNameReason) }) == nil)
     }
 
     @Test("쉬운 설명이 없으면(만드는 중·실패·원문) 설명서를 접지 않는다")

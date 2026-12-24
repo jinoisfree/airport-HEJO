@@ -15,7 +15,7 @@
 - `--agent-tools`에서만 HEJO_DELEGATE_10, HEJO_DELEGATE_11, HEJO_CODE_PAIR를 처리한다.
 - `--learning`에서는 복습·기억 도구·일반 대화의 학습 실측 각본만 사용한다.
 - `--skills`에서는 `[[skill-view:<이름>:<줄 해시>]]`(첫 요청에 스킬 이름이 있는지 본 뒤 `skill_view`를 부르고 결과의 줄을 대조),
-  `[[skill-llm-probe]]`와 쉬운 설명 요청(도구 없는 JSON 응답)을 처리한다. 시험 표식의 유무와 글 조각의 해시만 기록한다.
+  `[[skill-llm-probe]]`, 쉬운 설명 요청과 검색어 풀이 요청(도구 없는 JSON 응답)을 처리한다. 시험 표식의 유무와 글 조각의 해시만 기록한다.
 - `--follow-up <신호 폴더>`에서는 후속 답 각본만 사용한다. 백그라운드 명령과 붙잡은 응답은 `<이름>.go` 파일이 생겨야 진행한다.
 - `[[model]]`: 이 요청에 온 모델 이름과 추론 설정을 답 글로 돌려준다(음성 턴의 모델 확인).
 - 그 밖: 짧은 글 한 줄.
@@ -363,6 +363,11 @@ SKILL_PRIVATE_MARK = "HEJO_PRIV_MARK_"
 SKILL_NOTE = {"title": "시험용 스킬 써 보기", "does": "시험용 글을 짧게 정리해요.", "uses": ["시험이 잘 되는지 볼 때"],
               "say": "시험 스킬 써 줘", "needs": "따로 준비할 것은 없어요."}
 SKILL_EXPLAIN_DELAY_SECONDS = 0.6
+# 검색어 풀이: 시험이 지어낸 한글 낱말(compat_skills.coined_word)에 이 영어 낱말을 붙여 답한다. 가짜 공개 목록의 한 줄에만 있는 낱말이다.
+SKILL_COINED = re.compile("뷁[쀼뜷쬲쭓휅퀡]{6}")
+SKILL_TERM_EN = "glimmerforge"
+# 시험이 만든 직원·프로젝트의 이름(compat_skills와 같다). 검색어 풀이 요청에 섞였는지만 본다.
+SKILL_STAFF_WORDS = ("hejo-sm-", "장터 시험", "장터 검사")
 
 
 def _text_parts(message: dict) -> list[str]:
@@ -395,9 +400,17 @@ def _skills_plan(body: dict) -> tuple[str, dict, str] | None:
     fields += f" tools={len(tools)} rf=" + ("yes" if "response_format" in body else "no")
     if SKILL_PROBE_MARKER in joined and not tools:
         return "skill_probe", {"text": json.dumps(SKILL_PROBE_REPLY)}, fields
+    schema = json.dumps(body.get("response_format") or {})
+    if not tools and '"concepts"' in schema:
+        # 검색어 풀이 요청: 지시문은 바뀔 수 있어 응답 형식으로만 가린다. 지어낸 낱말이 없으면 받아들여지지 않을 `ko`로 답한다.
+        coined = SKILL_COINED.search(joined)
+        whole = json.dumps(body, ensure_ascii=False)
+        fields += " coined=" + ("yes" if coined else "no")
+        fields += " staff=" + ("yes" if any(word in whole for word in SKILL_STAFF_WORDS) else "no")
+        concept = {"ko": coined.group(0) if coined else "시험", "en": [SKILL_TERM_EN]}
+        return "skill_terms", {"text": json.dumps({"concepts": [concept]}, ensure_ascii=False)}, fields
     marks = sorted(set(SKILL_PUBLIC_MARK.findall(joined)))
     # 쉬운 설명 요청: 시험이 만든 글의 표식이 있거나, 계약 6절의 다섯 칸을 요구하는 JSON 응답 형식이다.
-    schema = json.dumps(body.get("response_format") or {})
     wanted = all(f'"{key}"' in schema for key in SKILL_NOTE)
     if not tools and (marks or SKILL_PRIVATE_MARK in joined or wanted):
         users = [_sha(text) for role, text in parts if role == "user"][:8]

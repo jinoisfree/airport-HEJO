@@ -7,11 +7,14 @@ struct SkillLibraryView: View {
     @Environment(\.palette) private var palette
     /// 찾기 칸의 글. 한글 조합 중에 바깥 값으로 덮어쓰지 않도록 화면이 들고, 바뀔 때만 모델에 알린다.
     @Local private var query: String
+    /// 모델에 보낸 글. 조합 중인 글자까지 들어 있어 `query`와 다를 수 있다.
+    @Local private var sentQuery: String
 
     init(state: SkillLibraryState, send: @escaping SkillSend) {
         self.state = state
         self.send = send
         _query = Local(wrappedValue: state.query)
+        _sentQuery = Local(wrappedValue: state.query)
     }
 
     var body: some View {
@@ -25,12 +28,17 @@ struct SkillLibraryView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .onChange(of: query) { _, new in
-            if new != state.query { send(.setLibraryQuery(new)) }
-        }
         .onChange(of: state.query) { _, new in
-            if new != query { query = new }
+            guard new != sentQuery else { return }
+            sentQuery = new
+            query = new
         }
+    }
+
+    private func sendQuery(_ text: String) {
+        guard text != sentQuery else { return }
+        sentQuery = text
+        send(.setLibraryQuery(text))
     }
 
     // MARK: 왼쪽 거르기 칸
@@ -81,7 +89,12 @@ struct SkillLibraryView: View {
         HStack(spacing: 8) {
             SkillInputField(kind: .singleLine, label: "설치된 것에서 찾기", text: $query, showsLabel: false,
                             placeholder: "설치된 것에서 찾기", accessibilityID: "skill.library.search",
-                            symbol: "magnifyingglass")
+                            symbol: "magnifyingglass",
+                            onCancel: {
+                                query = ""
+                                sendQuery("")
+                            },
+                            onLiveText: sendQuery)
                 .frame(minWidth: 120, maxWidth: .infinity)
             Button { send(.openCreate) } label: { SkillLibraryPill(title: "새로 만들기", symbol: "plus") }
                 .buttonStyle(.hejo)

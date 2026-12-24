@@ -66,8 +66,8 @@ extension SkillMarketModel {
         if let hub = detailContext?.hub, detailContext?.itemID == itemID { return hub }
         guard itemID.hasPrefix("hub:") else { return nil }
         let identifier = String(itemID.dropFirst(4))
-        return raw.official.first { $0.identifier == identifier } ?? raw.search.first { $0.identifier == identifier }
-            ?? detailContext?.hub.flatMap { $0.identifier == identifier ? $0 : nil }
+        return raw.official.skill(identifier) ?? raw.catalog.lines.skill(identifier) ?? raw.hermes.skill(identifier)
+            ?? [detailContext?.hub, selectedSkill].compactMap(\.self).first { $0.identifier == identifier }
     }
 
     func isCurrent(_ key: InstallKey) -> Bool {
@@ -92,6 +92,20 @@ extension SkillMarketModel {
         runs[key] = run
         if stage == .checking { updateJob(run.jobID, .checking, "확인 중") }
         render()
+    }
+
+    /// 제거의 열쇠. ClawHub 스킬은 둘러보기에서 `voice-notes`, 설치됨에서 `clawhub/voice-notes`라 장부의 이름으로 맞춘다.
+    func removeKey(_ hub: HubSkill) -> InstallKey? {
+        guard let connectionID, let profile = state.selectedStaff?.profile else { return nil }
+        return InstallKey(connectionID: connectionID, profile: profile, identifier: SkillLedger.key(identifier: hub.identifier, source: hub.source))
+    }
+
+    /// 제거의 열쇠와 같은 스킬을 가리키는 설치 기록들.
+    private func runKeys(removing key: InstallKey) -> [InstallKey] {
+        runs.filter { other, run in
+            other.connectionID == key.connectionID && other.profile == key.profile
+                && SkillLedger.key(identifier: run.skill.identifier, source: run.skill.source) == key.identifier
+        }.map(\.key)
     }
 
     func clearFinishedRuns() {
@@ -175,8 +189,14 @@ extension SkillMarketModel {
     }
 
     private func showScan(_ key: InstallKey, _ scan: SkillScanState) {
-        guard isCurrent(key), let ctx = detailContext, ctx.ownName == nil, ctx.hub?.identifier == key.identifier else { return }
+        guard showsDetail(key), detailContext?.sameAsOfficial == false else { return }
         state.detail?.scan = scan
+    }
+
+    /// 이 설치의 스킬이 지금 직원의 장터 상세로 열려 있는가.
+    private func showsDetail(_ key: InstallKey) -> Bool {
+        guard isCurrent(key), let ctx = detailContext else { return false }
+        return ctx.ownName == nil && ctx.hub?.identifier == key.identifier
     }
 
     private func runInstall(_ key: InstallKey, jobID: UUID, _ service: any SkillHubService) async -> InstallRun.Outcome? {
@@ -184,6 +204,8 @@ extension SkillMarketModel {
         let identifier = key.identifier
         let profile = key.profile
         let ledgerKey = SkillLedger.key(identifier: identifier, source: run.skill.source)
+        // 요청에는 줄의 식별자가 아니라 이 값을 보낸다(ClawHub의 짧은 이름, 6.3절).
+        let target = SkillInstallTarget.identifier(run.skill)
         let unverified = "설치 전 확인을 하지 못해 설치하지 않았어요. "
 
         // 사전 확인 1: 장부에 이미 있으면 요청하지 않는다.
@@ -198,11 +220,17 @@ extension SkillMarketModel {
                 guard let own = Self.ledgerMatch(entry, previewName: nil, identifier: identifier, in: list) else { return .unlisted }
                 return own.enabled ? .already : .disabled
             }
-            preview = try await service.preview(identifier: identifier, profile: profile)
+            preview = try await service.preview(identifier: target, profile: profile)
         } catch {
             return .failed(unverified + SkillServerText.korean(error))
         }
         guard alive(key, jobID) else { return nil }
+        if SkillInstallTarget.replacedByOfficial(run.skill, preview) {
+            // 이대로 요청하면 고른 스킬이 아니라 공식 스킬이 설치된다. 검사도 설치도 요청하지 않는다.
+            if showsDetail(key) { showSameAsOfficial() }
+            let mine = [SkillLedger.tail(identifier), preview.name]
+            return list.contains { own in mine.contains { SkillLedger.sameName($0, own.name) } } ? .conflict : .blocked(SkillInstallTarget.sameNameReason)
+        }
         runs[key]?.previewName = preview.name
 
         // 사전 확인 2: 같은 이름의 스킬이 있으면 Hermes가 덮어쓰므로 요청하지 않는다.
@@ -219,7 +247,7 @@ extension SkillMarketModel {
         showScan(key, .scanning)
         let scan: HubScan
         do {
-            scan = try await service.scan(identifier: identifier, profile: profile)
+            scan = try await service.scan(identifier: target, profile: profile)
         } catch {
             let reason = "검사하지 못해 설치하지 않았어요. " + SkillServerText.korean(error)
             showScan(key, .failed(reason))
@@ -253,7 +281,7 @@ extension SkillMarketModel {
         // 설치 요청. 응답의 작업 이름과 pid를 고정한다.
         let action: HubAction
         do {
-            action = try await service.install(identifier: identifier, profile: profile)
+            action = try await service.install(identifier: target, profile: profile)
         } catch {
             // 요청이 갔는지 모른다. 장부와 목록으로만 판정한다.
             guard SkillServerText.isConnectionProblem(error) else { return .failed("설치를 시작하지 못했어요. " + SkillServerText.korean(error)) }
@@ -324,13 +352,15 @@ extension SkillMarketModel {
 
     /// `다시 확인`: 끝난 기록의 안내를 지우고 장부와 목록을 다시 읽어 판정한다.
     func recheckInstall() {
-        let key = detailContext?.hub.flatMap(runKey)
+        let key = detailContext?.hub.flatMap(removeKey)
         state.detail?.error = nil
         let epoch = detailEpoch
         spawn {
             let failure = await self.reloadStaffLists()
             // 읽지 못했으면 앞의 안내를 그대로 둔다. 읽었으면 끝난 기록을 지우고 장부와 목록으로만 보인다.
-            if failure == nil, let key, let run = self.runs[key], !run.active { self.runs[key] = nil }
+            if failure == nil, let key {
+                for old in self.runKeys(removing: key) where self.runs[old]?.active == false { self.runs[old] = nil }
+            }
             guard epoch == self.detailEpoch else { return }
             if let failure { self.state.detail?.error = failure }
             self.render()
@@ -356,34 +386,32 @@ extension SkillMarketModel {
     /// 첫 번째는 확인 준비, 두 번째에 제거한다. 장터에서 받은 스킬만.
     func remove() {
         guard let detail = state.detail, detail.canRemove, !detail.removing,
-              let hub = detailContext?.hub, let service, let connectionID, let staff = state.selectedStaff else { return }
+              let hub = detailContext?.hub, let key = removeKey(hub), let service, let staff = state.selectedStaff else { return }
         guard detail.removeArmed else {
             state.detail?.removeArmed = true
             return
         }
         state.detail?.removeArmed = false
-        let ledgerKey = SkillLedger.key(identifier: hub.identifier, source: hub.source)
         // 제거할 이름은 장부의 이름만 쓴다. 다른 이름으로 짐작하면 엉뚱한 스킬을 지울 수 있다.
-        guard let name = raw.ledger[ledgerKey]?.name, !name.isEmpty else {
+        guard let name = raw.ledger[key.identifier]?.name, !name.isEmpty else {
             state.detail?.error = "설치 기록에서 이름을 찾지 못해 제거하지 못했어요"
             return
         }
-        let key = InstallKey(connectionID: connectionID, profile: staff.profile, identifier: hub.identifier)
-        guard !removing.contains(key), runs[key]?.active != true else { return }
+        guard !removing.contains(key), !runKeys(removing: key).contains(where: { runs[$0]?.active == true }) else { return }
         removing.insert(key)
         state.detail?.error = nil
         let jobID = addJob(.uninstall, title: detail.item.title, staffName: staff.name, detail: "제거 중")
         let epoch = detailEpoch
         render()
         spawn {
-            let failure = await self.runRemove(key, ledgerKey: ledgerKey, name: name, jobID: jobID, service)
+            let failure = await self.runRemove(key, name: name, jobID: jobID, service)
             self.removing.remove(key)
             guard self.connectionID == key.connectionID else { return }
             if let failure {
                 self.updateJob(jobID, .delayed, failure)
             } else {
                 self.updateJob(jobID, .departed, "제거 완료")
-                self.runs[key] = nil
+                for old in self.runKeys(removing: key) { self.runs[old] = nil }
             }
             if epoch == self.detailEpoch {
                 if let failure {
@@ -399,14 +427,14 @@ extension SkillMarketModel {
     }
 
     /// 실패 이유를 돌려준다. 장부에서 식별자가 사라져야 성공(`nil`)이다.
-    private func runRemove(_ key: InstallKey, ledgerKey: String, name: String, jobID: UUID, _ service: any SkillHubService) async -> String? {
+    private func runRemove(_ key: InstallKey, name: String, jobID: UUID, _ service: any SkillHubService) async -> String? {
         let action: HubAction
         do {
             action = try await service.uninstall(name: name, profile: key.profile)
         } catch {
             guard SkillServerText.isConnectionProblem(error) else { return "제거를 시작하지 못했어요. " + SkillServerText.korean(error) }
             updateJob(jobID, .checking, "확인 중")
-            return await confirmRemoved(key, ledgerKey: ledgerKey, jobID: jobID)
+            return await confirmRemoved(key, jobID: jobID)
         }
         let end = await follow(action, connectionID: key.connectionID, alive: { true }, onChecking: { self.updateJob(jobID, .checking, "확인 중") })
         switch end {
@@ -414,18 +442,18 @@ extension SkillMarketModel {
         case .exited(let code, let lines) where code != 0:
             return "제거 실패: " + (SkillServerText.lastLogLine(lines) ?? "종료 코드 \(code)")
         case .exited, .uncertain:
-            return await confirmRemoved(key, ledgerKey: ledgerKey, jobID: jobID)
+            return await confirmRemoved(key, jobID: jobID)
         }
     }
 
-    private func confirmRemoved(_ key: InstallKey, ledgerKey: String, jobID: UUID) async -> String? {
+    private func confirmRemoved(_ key: InstallKey, jobID: UUID) async -> String? {
         while true {
             guard let service = await liveService(for: key.connectionID) else { return "연결이 바뀌어 제거 결과를 확인하지 못했어요" }
             do {
                 let sources = try await service.sources(profile: key.profile)
                 let list = try await service.installedSkills(profile: key.profile)
                 applyIfCurrent(key, sources, list)
-                return sources.installed[ledgerKey] == nil ? nil : "제거하지 못했어요. 스킬이 그대로 남아 있어요"
+                return sources.installed[key.identifier] == nil ? nil : "제거하지 못했어요. 스킬이 그대로 남아 있어요"
             } catch {
                 guard SkillServerText.isConnectionProblem(error) else { return "제거 결과를 확인하지 못했어요. 다시 확인해 주세요" }
                 updateJob(jobID, .checking, "확인 중")

@@ -220,6 +220,10 @@ def build_runtime(
     service.vault_requests = VaultRequests(service)
     from .skill_notes import SkillNotes
     service.skill_notes = SkillNotes(service)  # 스킬 장터 보조(준비물·쉬운 설명)
+    from .skill_catalog import SkillCatalog
+    from .skill_words import SkillWords
+    service.skill_catalog = SkillCatalog(Path(home) / DB_RELATIVE_PATH.parent)  # 공개 스킬 전체 목록(대화 DB와 다른 파일)
+    service.skill_words = SkillWords(store)  # 한글 검색어 풀이
     engine.vault_consent = service.vault_requests.consent_from_hermes
     engine.vault_payment_finished = service.vault_requests.payment_finished
     workspace_mod.ensure_all(store)  # 작업 폴더가 없는 프로젝트(스키마 이행 직후 등)에 기본 폴더를 만든다

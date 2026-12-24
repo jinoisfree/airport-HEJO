@@ -45,6 +45,7 @@ class HejoRoute(APIRoute):
                                           get_machines,
                                           get_head_skills, get_head_usage, list_messages, put_rating, get_rating_summary,
                                           get_rating_feedback, put_rating_feedback, skill_requirements, skill_explain,
+                                          skill_catalog, skill_terms,
                                           get_head_voice, put_head_voice, delete_head_voice,
                                           list_artifacts, batch_artifacts, create_artifact_collection, rename_artifact_collection,
                                           delete_artifact_collection, get_artifact, patch_artifact,
@@ -1089,6 +1090,17 @@ async def skill_requirements(request: Request) -> Response:
 @router.post("/skills/explain", include_in_schema=False)
 async def skill_explain(request: Request) -> Response:
     return _ok(await _svc().skill_notes.explain(await _body(request)))
+
+
+# 검색어는 개인 자료라 이 둘도 민감 경로다(계약 6절 **스킬 전체 목록과 한글 검색**).
+@router.post("/skills/catalog", include_in_schema=False)
+async def skill_catalog(request: Request) -> Response:
+    return _ok(await _svc().skill_catalog.page(await _body(request)))
+
+
+@router.post("/skills/terms", include_in_schema=False)
+async def skill_terms(request: Request) -> Response:
+    return _ok(await _svc().skill_words.terms(await _body(request)))
 
 
 @router.get("/head/claude-memory", include_in_schema=False)

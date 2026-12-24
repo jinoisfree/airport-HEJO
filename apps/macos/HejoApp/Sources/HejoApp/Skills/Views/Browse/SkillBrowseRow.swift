@@ -3,20 +3,31 @@ import SwiftUI
 
 struct SkillBrowseRow: View {
     let item: SkillItem
-    let selected: Bool
     let language: SkillLanguage
     let select: () -> Void
     let install: () -> Void
 
     @Environment(\.palette) private var palette
+    @Environment(\.skillSelectedRow) private var selectedID
 
     var body: some View {
+        let korean = language == .korean
+        // 이름과 설명을 함께 받아야 `자동 번역` 표시를 한 번만 두고 VoiceOver 이름에도 번역을 넣을 수 있다.
+        SkillTranslated(text: SkillNameTranslation.source(item.name) ?? item.name, enabled: korean && item.translatesName) { name in
+            SkillTranslated(text: item.summary, enabled: korean && item.needsTranslation) { summary in
+                row(SkillBrowseRules.text(item, name: name, summary: summary))
+            }
+        }
+    }
+
+    private func row(_ text: SkillRowText) -> some View {
         let trailing = SkillBrowseRules.trailing(item.mark)
-        Button(action: select) {
+        let selected = item.id == selectedID
+        return Button(action: select) {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 0) {
-                    titleLine.frame(height: 20)
-                    summary.frame(height: 18)
+                    titleLine(text).frame(height: 20)
+                    summaryLine(text).frame(height: 18)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 switch trailing {
@@ -31,7 +42,7 @@ struct SkillBrowseRow: View {
         }
         .buttonStyle(.hejo(.row))
         .clipShape(RoundedRectangle(cornerRadius: 9))
-        .accessibilityLabel(SkillBrowseRules.rowLabel(item))
+        .accessibilityLabel(SkillBrowseRules.rowLabel(item, text: text))
         .accessibilityHint("누르면 자세한 설명을 보여요")
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier("skill.row.\(item.id)")
@@ -40,35 +51,34 @@ struct SkillBrowseRow: View {
                 Button(action: install) { installFace }
                     .buttonStyle(.hejo)
                     .help("고른 직원에게 설치해요")
-                    .accessibilityLabel(SkillBrowseRules.installLabel(item))
+                    .accessibilityLabel("\(text.title) 설치")
                     .accessibilityIdentifier("skill.install.\(item.id)")
                     .padding(.trailing, 10)
             }
         }
     }
 
-    private var titleLine: some View {
+    private func titleLine(_ text: SkillRowText) -> some View {
         HStack(spacing: 7) {
-            Text(item.title).font(.system(size: 14, weight: .semibold)).foregroundStyle(palette.ink)
+            Text(text.title).font(.system(size: 14, weight: .semibold)).foregroundStyle(palette.ink)
                 .lineLimit(1).layoutPriority(2)
-            if SkillBrowseRules.showsName(item) {
-                Text(item.name).font(.mono(11.5, .medium)).foregroundStyle(palette.dim).lineLimit(1).truncationMode(.middle)
+            if let name = text.name {
+                Text(name).font(.mono(11.5, .medium)).foregroundStyle(palette.dim).lineLimit(1).truncationMode(.middle)
             }
             if let source = item.sourceLabel, !source.isEmpty {
-                Text(source).font(.system(size: 11, weight: .medium)).foregroundStyle(palette.ink).lineLimit(1)
+                // 이름이 같은 스킬을 가르는 표시라 이름이 길어도 줄이지 않는다.
+                Text(source).font(.system(size: 11, weight: .medium)).foregroundStyle(palette.ink).lineLimit(1).fixedSize()
                     .padding(.horizontal, 6).frame(height: 17)
                     .background(palette.ink.opacity(0.11), in: RoundedRectangle(cornerRadius: 5))
-                    .layoutPriority(1)
             }
+            if text.tag == .title { SkillAutoTranslatedTag() }
         }
     }
 
-    @ViewBuilder private var summary: some View {
-        if item.needsTranslation && language == .korean {
-            SkillTranslatedText(text: item.summary, enabled: true, lineLimit: 1, showsTag: true)
-                .font(.system(size: 12.5)).foregroundStyle(palette.dim)
-        } else {
-            Text(item.summary).font(.system(size: 12.5)).foregroundStyle(palette.dim).lineLimit(1)
+    private func summaryLine(_ text: SkillRowText) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(text.summary).font(.system(size: 12.5)).foregroundStyle(palette.dim).lineLimit(1)
+            if text.tag == .summary { SkillAutoTranslatedTag() }
         }
     }
 
@@ -87,10 +97,11 @@ struct SkillBrowseRow: View {
         case .warn: SkillBrowseColors.accentInk(palette)
         }
         return HStack(spacing: 5) {
+            // 그림은 VoiceOver에서 뺀다. 체크 그림은 줄을 `선택됨`으로, 도는 그림은 줄을 버튼이 아닌 것으로 읽게 만든다.
             if busy {
-                ProgressView().controlSize(.small).scaleEffect(0.75).frame(width: 14, height: 14)
+                ProgressView().controlSize(.small).scaleEffect(0.75).frame(width: 14, height: 14).accessibilityHidden(true)
             } else if item.mark == .installed {
-                Image(systemName: "checkmark").font(.system(size: 11, weight: .bold))
+                Image(systemName: "checkmark").font(.system(size: 11, weight: .bold)).accessibilityHidden(true)
             }
             Text(text).font(.system(size: 12.5, weight: .semibold)).lineLimit(1)
         }
@@ -105,5 +116,4 @@ enum SkillBrowseColors {
     static func accentInk(_ palette: TerminalPalette) -> Color { palette.isDark ? palette.accent : Color(hex: 0x8A5C00) }
     /// 위에 붙는 묶음 제목의 바탕. 아래 줄이 비치지 않게 불투명하다.
     static func groupHeader(_ palette: TerminalPalette) -> Color { Color(hex: palette.isDark ? 0x111D2E : 0xF8F4EB) }
-    static func popup(_ palette: TerminalPalette) -> Color { Color(hex: palette.isDark ? 0x1B2A40 : 0xFFFDF8) }
 }

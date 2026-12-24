@@ -81,9 +81,12 @@ struct SkillDocumentView: View {
     private struct TaskKey: Equatable {
         let markdown: String
         let language: SkillLanguage
+        /// 언어 자료가 새로 생기면 바뀌어, 열린 설명서를 다시 해 본다.
+        let revision: Int
     }
 
     var body: some View {
+        let center = injectedCenter ?? .shared
         let plan = SkillDocumentPlanMemo.plan(for: markdown)
         let shown = SkillDocumentDisplay.resolve(markdown: markdown, language: language, original: plan.original,
                                                  result: result, originalChosenFor: originalChosenFor)
@@ -118,9 +121,8 @@ struct SkillDocumentView: View {
             .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(palette.isDark ? Color(hex: 0x3A3D45) : Color.black.opacity(0.12), lineWidth: 1))
             .accessibilityIdentifier("skill.document")
         }
-        .task(id: TaskKey(markdown: markdown, language: language)) {
+        .task(id: TaskKey(markdown: markdown, language: language, revision: center.revision.value)) {
             guard language == .korean else { return }
-            let center = injectedCenter ?? .shared
             // 번역하는 동안에는 원문이 보인다.
             guard let translated = await center.translateDocument(plan), !Task.isCancelled else { return }
             result = SkillTranslationResult(source: markdown, translated: translated)
@@ -128,32 +130,19 @@ struct SkillDocumentView: View {
     }
 }
 
-/// 짧은 영어 글 한 줄. `enabled`면 기기 번역으로 바꾸고 `자동 번역` 표시를 붙인다. 번역할 수 없으면 원문 그대로 보인다.
+/// 짧은 외국어 글 한 줄. `enabled`면 기기 번역으로 바꾸고 `자동 번역` 표시를 붙인다. 번역할 수 없으면 원문 그대로 보인다.
 struct SkillTranslatedText: View {
     let text: String
     let enabled: Bool
     var lineLimit: Int?
     var showsTag = false
 
-    @Environment(\.skillTranslationCenter) private var injectedCenter
-    @Local private var result: SkillTranslationResult?
-
-    private struct TaskKey: Equatable {
-        let text: String
-        let enabled: Bool
-    }
-
     var body: some View {
-        let center = injectedCenter ?? .shared
-        let shown = SkillLineDisplay.resolve(text: text, enabled: enabled, result: result, cached: enabled ? center.cached(text) : nil)
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(shown.text).lineLimit(lineLimit)
-            if showsTag, shown.translated { SkillAutoTranslatedTag() }
-        }
-        // 목록에서 줄이 화면 밖으로 나가면 이 일이 취소되고, 아직 보내지 않은 요청은 줄에서 빠진다.
-        .task(id: TaskKey(text: text, enabled: enabled)) {
-            guard enabled, let translated = await center.translate(text) else { return }
-            result = SkillTranslationResult(source: text, translated: translated)
+        SkillTranslated(text: text, enabled: enabled) { shown in
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(shown.text).lineLimit(lineLimit)
+                if showsTag, shown.translated { SkillAutoTranslatedTag() }
+            }
         }
     }
 }

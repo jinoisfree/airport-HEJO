@@ -150,15 +150,98 @@ enum SkillDocument {
     }
 }
 
-/// 공식 목록의 화면 거르기(REQ-SM-05 AC-06): 한글 이름, 쉬운 설명 전체, 영어 이름·설명·태그·분류 이름표.
+/// 한 스킬에서 찾을 글. 목록이 바뀔 때 한 번 만들어 둔다.
+struct SkillHay {
+    /// 접은 글 전체와, `-`·`_`를 빈칸으로 바꾼 글(두 낱말로 된 말을 찾는다).
+    fileprivate let text: String
+    fileprivate let spaced: String
+    /// 영어·숫자 낱말.
+    fileprivate let words: Set<String>
+
+    init(_ fields: [String]) {
+        text = SkillSearch.fold(fields.joined(separator: "\n"))
+        spaced = String(text.map { $0 == "-" || $0 == "_" ? " " : $0 })
+        words = Set(text.split { !SkillSearch.isEnglishLetterOrDigit($0) }.map(String.init))
+    }
+}
+
+/// 앱에 다 있는 목록(공식, `설치됨`)의 거르기와 검색어 다루기(핸드오프 6.2절).
+/// 찾는 곳: 한글 이름, 쉬운 설명 전체, 영어 이름·설명·태그·분류 이름표(REQ-SM-05 AC-06).
 enum SkillSearch {
+    /// 계약 `/skills/catalog`의 한도. 검색어는 200자.
+    static let maxGroups = 6
+    static let maxWord = 64
+    static let maxQuery = 200
+
     static func fold(_ text: String) -> String { text.precomposedStringWithCanonicalMapping.lowercased() }
 
-    static func matches(query: String, fields: [String]) -> Bool {
-        let words = fold(query).split(whereSeparator: \.isWhitespace)
-        guard !words.isEmpty else { return true }
-        let hay = fold(fields.joined(separator: "\n"))
-        return words.allSatisfy { hay.contains($0) }
+    static func isEnglishLetterOrDigit(_ character: Character) -> Bool {
+        character.isASCII && (character.isLetter || character.isNumber)
+    }
+
+    /// 서버에 보낼 검색어. 서버는 유니코드 부호 수로 길이를 센다.
+    static func clean(_ query: String) -> String {
+        query.precomposedStringWithCanonicalMapping.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func isTooLong(_ text: String) -> Bool { text.unicodeScalars.count > maxQuery }
+
+    /// 풀이가 오기 전에 쓰는 간단한 묶음: 빈칸마다 하나.
+    static func simpleGroups(_ query: String) -> [[String]] {
+        var groups: [[String]] = []
+        for part in fold(query).split(whereSeparator: \.isWhitespace) where groups.count < maxGroups {
+            let word = String(String.UnicodeScalarView(part.unicodeScalars.prefix(maxWord)))
+            if !groups.contains([word]) { groups.append([word]) }
+        }
+        return groups
+    }
+
+    /// 묶음마다 한 낱말이라도 있으면 맞는다. 3자 이하 영어는 사용자가 쓴 말(묶음의 첫 낱말)이면 낱말의 앞부분이(`ppt` → `pptx`),
+    /// 풀이로 더해진 말이면 낱말 전체가 같아야 한다(`ai`가 `email`에 걸리지 않게).
+    static func matches(_ groups: [[String]], _ hay: SkillHay) -> Bool {
+        groups.allSatisfy { group in
+            group.enumerated().contains { position, raw in
+                let word = fold(raw)
+                guard !word.isEmpty else { return false }
+                if word.count <= 3, word.allSatisfy(isEnglishLetterOrDigit) {
+                    return position == 0 ? hay.words.contains { $0.hasPrefix(word) } : hay.words.contains(word)
+                }
+                return hay.text.contains(word) || (word.contains(" ") && hay.spaced.contains(word))
+            }
+        }
+    }
+
+    static func hasHangul(_ text: String) -> Bool {
+        text.unicodeScalars.contains { (0xAC00...0xD7A3).contains($0.value) || (0x1100...0x11FF).contains($0.value) || (0x3130...0x318F).contains($0.value) }
+    }
+
+    static func isEnglish(_ word: String) -> Bool { !hasHangul(word) && word.contains { $0.isASCII && $0.isLetter } }
+
+    /// 낱말 하나가 통째로 웹 주소인가.
+    static func isAddress(_ text: String) -> Bool {
+        guard !text.contains(where: \.isWhitespace), let url = URL(string: text), let scheme = url.scheme?.lowercased() else { return false }
+        return ["http", "https"].contains(scheme) && url.host()?.isEmpty == false
+    }
+
+    /// 스킬 글(`SKILL.md`)을 바로 가리키는 주소인가.
+    static func isDocumentAddress(_ text: String) -> Bool {
+        isAddress(text) && URL(string: text)?.path().lowercased().hasSuffix(".md") == true
+    }
+
+    /// 풀이로 더해진 영어 낱말만 뽑는다. 풀리지 않은 묶음은 뺀다.
+    static func meanings(_ groups: [[String]]) -> [SkillWordMeaning] {
+        groups.compactMap { group in
+            let english = group.dropFirst().filter(isEnglish)
+            guard let word = group.first, !english.isEmpty else { return nil }
+            return SkillWordMeaning(word: word, english: english)
+        }
+    }
+
+    /// Hermes는 검색어 전체를 글자 그대로만 찾는다. 첫 묶음의 첫 영어 낱말 하나를, 없으면 뺄 말을 뗀 글을 보낸다(6.1절).
+    static func hermesWord(_ groups: [[String]], text: String) -> String {
+        if let word = groups.first?.first(where: isEnglish) { return word }
+        let plain = groups.compactMap(\.first).joined(separator: " ")
+        return plain.isEmpty ? text : plain
     }
 
     static func fields(_ skill: HubSkill, text: SkillExplanation?) -> [String] {

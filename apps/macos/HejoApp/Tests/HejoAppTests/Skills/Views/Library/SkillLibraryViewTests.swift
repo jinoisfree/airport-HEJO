@@ -219,6 +219,28 @@ struct SkillLibraryViewTests {
         #expect(log.actions == [.setLibraryQuery("엑셀")])
     }
 
+    @Test("찾기 칸은 한글을 조합하는 중에도 바로 찾고, 칸을 덮어쓰지 않으며 Esc로 비운다")
+    func searchWhileComposing() async throws {
+        let box = SkillLibraryBox(SkillLibrarySample.state())
+        let log = SkillLibraryLog()
+        let window = show(box, log)
+        defer { RowInteraction.close(window) }
+        _ = try await SkillLibraryStage.node(window, "skill.library.create")
+        try SkillLibraryStage.type(window, "엑")
+        let editor = try #require(window.firstResponder as? NSTextView)
+        let none = NSRange(location: NSNotFound, length: 0)
+        editor.setMarkedText("세", selectedRange: NSRange(location: 1, length: 0), replacementRange: none)
+        #expect(await waitUntil(timeout: .seconds(5)) { log.actions.last == .setLibraryQuery("엑세") })
+        box.value.query = "엑세"  // 모델이 받은 글이 돌아와도 조합은 끊기지 않는다
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(editor.hasMarkedText() && editor.string == "엑세")
+        editor.insertText("셀", replacementRange: none)
+        #expect(await waitUntil(timeout: .seconds(5)) { log.actions.last == .setLibraryQuery("엑셀") })
+        try SkillLibraryStage.escape(window)
+        #expect(await waitUntil(timeout: .seconds(5)) { log.actions.last == .setLibraryQuery("") })
+        #expect(await waitUntil(timeout: .seconds(5)) { editor.string.isEmpty })
+    }
+
     @Test("가운데 칸이 480pt로 좁아도 위쪽 버튼이 넘치거나 겹치지 않는다")
     func narrowToolbarFits() async throws {
         let box = SkillLibraryBox(SkillLibrarySample.state(updates: .checked(12)))

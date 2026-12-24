@@ -1,0 +1,58 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/skills/catalog",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "groups": [],
+      "source": null,
+      "cursor": null,
+      "limit": 2
+    }
+  },
+  "status": 200,
+  "response": {
+    "state": "ready",
+    "refreshing": false,
+    "generated_at": "2026-12-24T03:00:00+00:00",
+    "items": [
+      {
+        "identifier": "example/skills/video-notes",
+        "name": "video-notes",
+        "description": "Turn a YouTube video into short meeting-style notes.",
+        "source": "github",
+        "trust_level": "trusted",
+        "repo": "example/skills"
+      },
+      {
+        "identifier": "example-weekly-report",
+        "name": "weekly-report",
+        "description": "Write a weekly report from your notes.",
+        "source": "clawhub",
+        "trust_level": "community",
+        "repo": null
+      }
+    ],
+    "total": 4,
+    "next": "cur_example_skills_2",
+    "match": null,
+    "sources": [
+      {
+        "id": "clawhub",
+        "count": 2
+      },
+      {
+        "id": "github",
+        "count": 1
+      },
+      {
+        "id": "skills.sh",
+        "count": 1
+      }
+    ]
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/skills/catalog",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "groups": [
+        [
+          "youtube"
+        ]
+      ],
+      "source": null,
+      "cursor": "cur_example_skills_2",
+      "limit": 100
+    }
+  },
+  "status": 400,
+  "response": {
+    "error": {
+      "code": "invalid_cursor",
+      "message": "커서를 해석할 수 없거나 이 목록의 커서가 아닙니다."
+    }
+  }
+}
