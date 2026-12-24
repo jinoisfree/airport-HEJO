@@ -1,50 +1,30 @@
-/* 위 막대 */
-.topics-bar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line2); }
-.topics-open { display: flex; align-items: center; gap: 8px; flex: 1 1 0; min-width: 0; min-height: var(--tap); padding: 0 12px;
-  border: 1px solid var(--line); border-radius: 10px; background: var(--room); text-align: left; }
-.topics-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; font-weight: 600; }
-.topics-code { color: var(--dim); font: 500 12px/1.4 var(--mono); }
-.topics-chevron { flex: none; width: 8px; height: 8px; margin: -4px 2px 0 0; border: solid var(--dim); border-width: 0 2px 2px 0; transform: rotate(45deg); }
-.topics-stream { display: flex; align-items: center; gap: 5px; flex: none; font-size: 12px; font-weight: 500; white-space: nowrap; }
-.topics-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
-
-/* 전체 화면 목록(.layer) */
-.topics-projects { position: relative; display: flex; flex: none; gap: 8px; padding: 2px 16px 10px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }
-.topics-projects::-webkit-scrollbar { display: none; }
-.topics-chip { display: inline-flex; flex: none; align-items: center; justify-content: center; gap: 7px; min-width: 56px; max-width: 200px; min-height: var(--tap);
-  padding: 0 14px; border: 1px solid var(--line); border-radius: 22px; background: var(--room); font-size: 14px; font-weight: 600; }
-.topics-chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.topics-chip[aria-pressed="true"] { border-color: var(--ink); background: var(--ink); color: var(--bg); }
-
-.topics-find { flex: none; padding: 0 16px 10px; }
-.topics-search { width: 100%; min-height: var(--tap); padding: 0 12px; border: 1px solid var(--field-border); border-radius: var(--radius);
-  background: var(--field); color: var(--card-ink); font-size: 16px; -webkit-appearance: none; appearance: none; }
+/* 주제 선택·진행 중·확인 필요 창. 줄의 크기와 간격은 맥 LightTopicList와 같다 */
+/* 검색으로 줄이 줄어도 모든 줄이 있을 때의 높이를 지켜 검색칸이 움직이지 않게 한다. 87px은 창의 위 틈 12, 머리 60, 아래 여백 14, 테두리 1 */
+.topics[data-kind="topics"] { min-height: clamp(var(--app-height) * .5, var(--topics-count, 0) * 44px + 52px, var(--app-height) - var(--safe-top) - var(--safe-bottom) - 87px); }
+.topics-find { position: sticky; top: 0; z-index: 1; padding-bottom: 8px; background: var(--card); }
+.topics-search { width: 100%; height: var(--tap); padding: 0 12px; border: 1px solid var(--field-border); border-radius: 10px;
+  background: var(--field); color: var(--card-ink); -webkit-appearance: none; appearance: none; }
 .topics-search::placeholder { color: var(--field-dim); opacity: 1; }
 
-.topics-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 16px 16px; }
-.topics-pending { margin-bottom: 14px; padding: 10px 6px 6px; border: 1px solid var(--accent); border-radius: var(--radius); background: var(--room); }
-.topics-pending h2 { padding: 0 8px 4px; font-size: 14px; }
-.topics-note { padding: 4px 8px 6px; }
-.topics-row { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 60px; padding: 8px; border: 0;
-  border-bottom: 1px solid var(--line2); background: transparent; text-align: left; }
-.topics-row-waiting:last-child { border-bottom: 0; }
-.topics-row:active { background: var(--hover); }
-.topics-row[aria-current="true"] { border-radius: 8px; background: var(--line2); }
-.topics-row-main { display: grid; flex: 1; gap: 2px; min-width: 0; }
-.topics-row-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; font-weight: 600; }
-.topics-row-line { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
-.topics-row-line .topics-code { flex: none; }
-.topics-row-meta { overflow: hidden; color: var(--dim); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
-.topics-status { font: 600 12px/1.4 var(--mono); }
-.topics-badge { flex: none; padding: 3px 8px; border-radius: 10px; background: var(--accent); color: var(--accent-ink); font-size: 11px; font-weight: 700; }
-.topics-message { padding: 18px 8px 12px; color: var(--dim); font-size: 14px; text-align: center; word-break: keep-all; }
-.topics-message.error-text { color: var(--error); }
-.topics-scroll > .btn { display: flex; margin: 10px auto 0; }
-.topics-scroll > .topics-more { width: 100%; }
+/* 화면 밖의 줄은 브라우저가 그리지 않는다 */
+.topics-row { display: flex; align-items: center; gap: 7px; width: 100%; height: 44px; padding: 0 6px; border: 0; border-radius: 7px;
+  background: none; text-align: left; content-visibility: auto; }
+.topics-row[data-target] { background: var(--line2); }
+/* 창의 가장자리에서 초점 테두리가 잘리지 않게 안쪽에 그린다 */
+.topics-search:focus-visible, .topics-row:focus-visible { outline-offset: -2px; }
+.topics-row > [data-icon] { color: var(--ok); font-size: 13px; }
+.topics-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; }
+.topics-dot-unread { background: var(--accent); }
+.topics-text { display: grid; flex: 1; gap: 2px; min-width: 0; }
+.topics-title { overflow: hidden; font-size: 13px; font-weight: 500; line-height: 16px; text-overflow: ellipsis; white-space: nowrap; }
+.topics-detail { overflow: hidden; color: var(--card-dim); font: 11px/14px var(--mono); text-overflow: ellipsis; white-space: nowrap; }
 
-.topics-foot { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 12px; border-top: 1px solid var(--line2);
-  padding: 8px 16px calc(var(--safe-bottom) + 8px); }
-.topics-user { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.topics-foot .btn { flex: none; }
-/* 검색 중에는 낮아진 화면을 목록에 준다 */
-:root[data-keyboard="open"] .topics-foot { display: none; }
+.topics-elsewhere { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line2); }
+.topics-elsewhere h3 { padding: 0 6px 4px; color: var(--card-dim); font-size: 12px; font-weight: 600; }
+
+.topics-note { display: grid; gap: 8px; justify-items: start; padding: 8px 6px; font-size: 13px; word-break: keep-all; }
+.topics-reason { color: var(--card-dim); font-size: 12px; }
+.topics-spin { display: inline-block; width: 12px; height: 12px; margin-right: 7px; border: 2px solid var(--track); border-top-color: var(--arc);
+  border-radius: 50%; vertical-align: -1px; animation: topics-spin .8s linear infinite; }
+@keyframes topics-spin { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) { .topics-spin { animation: none; } }

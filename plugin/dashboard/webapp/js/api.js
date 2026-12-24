@@ -6,14 +6,19 @@ const PLUGIN_API = `/api/plugins/${PLUGIN_ID}`;
 
 /** 화면은 kind와 code만 쓴다. message에는 서버의 글이나 요청 내용을 넣지 않는다. */
 export class ApiError extends Error {
-  /** @param {{kind: import('./contract.js').ErrorKind, status?: number, code?: string|null, details?: object|null}} info */
-  constructor({ kind, status = 0, code = null, details = null }) {
+  /**
+   * `contract`는 HEJO 계약 오류 본문({error: {code}})이었다는 뜻이다. Hermes나 프록시의 오류는 code가 있어도 거짓이다.
+   * 이것이 참인 4xx만 서버가 아무것도 만들지 않았다고 볼 수 있다.
+   * @param {{kind: import('./contract.js').ErrorKind, status?: number, code?: string|null, details?: object|null, contract?: boolean}} info
+   */
+  constructor({ kind, status = 0, code = null, details = null, contract = false }) {
     super(code ? `${kind} (${code})` : kind);
     this.name = 'ApiError';
     this.kind = kind;
     this.status = status;
     this.code = code;
     this.details = details;
+    this.contract = contract;
   }
 }
 
@@ -51,7 +56,16 @@ function errorFrom(status, text) {
   const source = isObject(body.error) ? body.error : { code: body.error };
   const code = typeof source.code === 'string' ? source.code : null;
   const details = isObject(source.details) ? source.details : null;
-  return new ApiError({ kind: kindOf(status, code, body), status, code, details });
+  return new ApiError({ kind: kindOf(status, code, body), status, code, details, contract: isObject(body.error) && code !== null });
+}
+
+/** 통화 연결의 실패. Hermes는 이유를 detail 글로만 준다(계약 6절 요금 관문). 글은 전하지 않는다. */
+function voiceErrorFrom(status, text) {
+  const parsed = parseJson(text);
+  const detail = isObject(parsed) && typeof parsed.detail === 'string' ? parsed.detail : '';
+  if (status === 502 && detail.includes('(429:')) return new ApiError({ kind: 'rate_limited', status, code: 'voice_quota' });
+  if (status === 503 || (status === 502 && /\((?:401|403):/.test(detail))) return new ApiError({ kind: 'server', status, code: 'voice_sign_in' });
+  return errorFrom(status, text);
 }
 
 const badResponse = (status) => new ApiError({ kind: 'server', status, code: 'bad_response' });
@@ -72,7 +86,7 @@ export function createApi({ fetch, openStream = fetch, base, timeoutMs = TIMING.
    * signal은 read가 끝난 뒤에도 이어져, 넘겨준 스트림을 끊을 수 있다.
    */
   async function request(path, {
-    method = 'GET', body, accept = 'application/json', redirect = 'follow', signal, send = fetch, waitMs = timeoutMs,
+    method = 'GET', body, accept = 'application/json', redirect = 'follow', signal, send = fetch, waitMs = timeoutMs, control = null,
   } = {}, read) {
     const controller = new AbortController();
     const cancel = () => controller.abort();
@@ -83,6 +97,7 @@ export function createApi({ fetch, openStream = fetch, base, timeoutMs = TIMING.
 
     const headers = { Accept: accept };
     if (body !== undefined) headers['Content-Type'] = 'application/json';
+    if (control) headers['X-Hejo-Control'] = control;
     try {
       const response = await send(base + path, {
         method, headers, redirect,
@@ -116,6 +131,14 @@ export function createApi({ fetch, openStream = fetch, base, timeoutMs = TIMING.
   const json = (path, options) => request(path, options, readJson);
   const plugin = (path, options) => json(PLUGIN_API + path, options);
   const seg = encodeURIComponent;
+  const agentPath = (topicId, profile, name) => `/topics/${seg(topicId)}/agents/${seg(profile)}/${name}`;
+  const securePath = (id, name = '') => `/secure-inputs/${seg(id)}${name}`;
+
+  /** 음성 요청은 프로필이 빠지면 Hermes가 다른 프로필의 설정을 읽는다. 빈 채로는 보내지 않는다. */
+  function voicePath(name, profile) {
+    if (!profile) throw new ApiError({ kind: 'invalid', code: 'voice_profile_missing' });
+    return withQuery(`/api/audio/voice-live/${name}`, { profile });
+  }
 
   return {
     status: () => json('/api/status'),
@@ -176,12 +199,67 @@ export function createApi({ fetch, openStream = fetch, base, timeoutMs = TIMING.
       }
     },
 
-    send(topicId, { text, to, clientMessageId }) {
+    /** `attachments`는 첨부 id 배열. 빈 칸은 싣지 않는다. */
+    send(topicId, { text, to, clientMessageId, attachments, mode, voice }) {
       const body = { text, client_message_id: clientMessageId };
       if (to?.length) body.to = to; // 없으면 서버가 받는 직원을 정한다.
+      if (attachments?.length) body.attachments = attachments;
+      if (mode) body.mode = mode;
+      if (voice) body.voice = voice;
       return plugin(`/topics/${seg(topicId)}/messages`, { method: 'POST', body });
     },
     respond: (pendingId, body) => plugin(`/pending/${seg(pendingId)}/respond`, { method: 'POST', body }),
+    /** `profiles`가 없으면 그 주제의 진행 중인 답 전부. */
+    interrupt: (topicId, profiles) => plugin(`/topics/${seg(topicId)}/interrupt`, { method: 'POST', body: profiles ? { profiles } : {} }),
+    retryDelivery: (id) => plugin(`/deliveries/${seg(id)}/retry`, { method: 'POST', body: {} }),
+    rate: (messageId, rating) => plugin(`/messages/${seg(messageId)}/rating`, { method: 'PUT', body: { rating } }),
+
+    createTopic: (projectId, body) => plugin(`/projects/${seg(projectId)}/topics`, { method: 'POST', body }),
+    startTopic: (projectId, body) => plugin(`/projects/${seg(projectId)}/topics/start`, { method: 'POST', body, waitMs: TIMING.uploadMs }),
+    renameTopic: (id, title) => plugin(`/topics/${seg(id)}`, { method: 'PATCH', body: { title } }),
+    archiveTopic: (id) => plugin(`/topics/${seg(id)}/archive`, { method: 'POST', body: {} }),
+    deleteTopic: (id) => plugin(`/topics/${seg(id)}`, { method: 'DELETE' }),
+    uploadAttachment: (topicId, body) => plugin(`/topics/${seg(topicId)}/attachments`, { method: 'POST', body, waitMs: TIMING.uploadMs }),
+    attachment: (topicId, id) => plugin(`/topics/${seg(topicId)}/attachments/${seg(id)}`, { waitMs: TIMING.fileMs }),
+
+    agents: () => plugin('/agents'),
+    agentConfig: (profile) => plugin(`/agents/${seg(profile)}/config`),
+    /** 사진 바이트. `_version`은 부르는 쪽의 캐시 열쇠이며 보내지 않는다. @returns {Promise<Blob>} */
+    avatar: (profile, _version) => request(`${PLUGIN_API}/agents/${seg(profile)}/avatar`, { accept: 'image/png' }, async (response) => {
+      if (!response.ok) throw errorFrom(response.status, await response.text());
+      return response.blob();
+    }),
+    agentSettings: (topicId, profile) => plugin(agentPath(topicId, profile, 'settings')),
+    putAgentSettings: (topicId, profile, body) => plugin(agentPath(topicId, profile, 'settings'), { method: 'PUT', body }),
+    context: (topicId, profile) => plugin(agentPath(topicId, profile, 'context')),
+    compress: (topicId, profile) => plugin(agentPath(topicId, profile, 'compress'), { method: 'POST', body: {}, waitMs: TIMING.compressMs }),
+    models: (profile) => plugin(withQuery('/models', { agent: profile })),
+    headSkills: () => plugin('/head/skills'),
+
+    secureInputs: (topicId) => plugin(`/topics/${seg(topicId)}/secure-inputs`),
+    /** 화면 조작 카드의 완료에는 그 카드의 `control`이 있어야 한다. */
+    submitSecure: (id, body, control = null) => plugin(securePath(id), { method: 'POST', body, control }),
+    cancelSecure: (id) => plugin(securePath(id, '/cancel'), { method: 'POST', body: {} }),
+    securePicture: (id) => plugin(securePath(id, '/picture')),
+    secureScreen: (id, control) => plugin(securePath(id, '/screen'), { control }),
+    secureScreenInput: (id, control, body) => plugin(securePath(id, '/screen'), { method: 'POST', body, control }),
+
+    headVoice: () => plugin('/head/voice'),
+    enableHeadVoice: () => plugin('/head/voice', { method: 'PUT', body: {} }),
+    voiceStatus: async (profile) => json(voicePath('status', profile)),
+    voiceSession: async (profile, body) => request(voicePath('session', profile), { method: 'POST', body, waitMs: TIMING.voiceMs }, async (response) => {
+      const text = await response.text();
+      if (!response.ok) throw voiceErrorFrom(response.status, text);
+      const value = parseJson(text);
+      if (!isObject(value)) throw badResponse(response.status);
+      return value;
+    }),
+
+    pushKey: () => plugin('/push'),
+    putPush: (body) => plugin('/push/subscription', { method: 'PUT', body }),
+    deletePush: (body) => plugin('/push/subscription', { method: 'DELETE', body }),
+    pushPresence: (body) => plugin('/push/presence', { method: 'POST', body }),
+    pushTest: (body) => plugin('/push/test', { method: 'POST', body }),
 
     /** 헤더가 올 때까지만 시간을 잰다. 그 뒤의 침묵은 events.js가 판단하고 signal로 끊는다. */
     openEvents: ({ since, signal } = {}) =>

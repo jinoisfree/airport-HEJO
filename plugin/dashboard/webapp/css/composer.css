@@ -1,42 +1,82 @@
-.composer { display: flex; flex-direction: column; gap: 4px; padding: 6px 12px 8px; border-top: 1px solid var(--line2); }
+/* 입력 카드. 여백·크기·색은 맥 SharedComposer와 같다. 위로 뜨는 목록이 대화보다 앞에 온다. 아래는 홈 막대에 닿지 않을 만큼 띄운다 */
+.composer { position: relative; z-index: 3; display: flex; flex-direction: column; gap: 8px; padding: 0 12px max(8px, calc(var(--safe-bottom) - 8px)); }
+.composer-card { --glass-border: rgb(255 255 255 / .16); --glass-shadow: 0 8px 30px rgb(0 0 0 / .32), inset 0 1px 0 rgb(255 255 255 / .08);
+  position: relative; z-index: 0; display: flex; flex-direction: column; gap: 6px; padding: 12px 12px 8px 16px; border: 1px solid transparent; border-radius: 24px; color: var(--field-ink); }
+/* 뒤의 대화가 은은하게 비치는 유리. 카드에 직접 걸면 안쪽의 화면 고정 목록(.menu)이 카드를 기준으로 놓이므로 뒤에 한 장 깐다 */
+.composer-card::before { content: ""; position: absolute; z-index: -1; inset: -1px; border: 1px solid var(--glass-border); border-radius: inherit; background: var(--field); box-shadow: var(--glass-shadow); pointer-events: none; }
+@media (prefers-color-scheme: light) {
+  .composer-card { --glass-border: rgb(23 23 23 / .1); --glass-shadow: 0 8px 28px rgb(36 50 74 / .16), inset 0 1px 0 rgb(255 255 255 / .7); }
+}
+/* 뒤를 흐리게 못 하는 브라우저에서는 위의 불투명한 색이 남는다. 뒤가 순백·순흑이어도 글자 대비가 4.5를 넘는 값이다 */
+@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+  .composer-card { --glass: 48%; --behind: blur(9px) saturate(1.5) brightness(.42); --field-dim: #d4d7dd; --field-ink: #e6e8ed; --track: rgb(255 255 255 / .3); }
+  .composer-card::before { background: color-mix(in srgb, var(--field) var(--glass), transparent); -webkit-backdrop-filter: var(--behind); backdrop-filter: var(--behind); }
+  @media (prefers-color-scheme: light) {
+    .composer-card { --glass: 55%; --behind: blur(9px) saturate(1.4) contrast(.55) brightness(1.42); --field-dim: #3a3a40; --field-ink: #26262b; --track: rgb(23 23 23 / .22); }
+  }
+}
+/* 빨간 오류 글은 비치는 바탕에서 읽기 어렵다 */
+.composer-card:has(.setting-error, .composer-notice:not(:empty, .composer-hint), .attach-notice:not([hidden]), .attach-item[data-state="failed"])::before { background: var(--field); }
 
 /* 보내는 중이거나 실패한 글. 많아도 입력칸과 대화를 밀어내지 않는다 */
 .composer-outbox { display: grid; gap: 6px; max-height: min(200px, calc(var(--app-height) * .28)); padding: 0; list-style: none;
   overflow-y: auto; overscroll-behavior: contain; }
-.composer-item { padding: 6px 6px 6px 12px; border: 1px solid var(--line2); border-radius: var(--radius); background: var(--room); }
+.composer-item { padding: 8px 8px 8px 12px; border: 1px solid var(--agent-border); border-radius: 12px; background: var(--agent); }
 .composer-item[data-state="failed"] { border-color: var(--error); }
 .composer-item-text { max-height: 4.5em; overflow-y: auto; font-size: 15px; white-space: pre-wrap; overflow-wrap: anywhere;
   -webkit-user-select: text; user-select: text; }
 .composer-item-row { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; }
 .composer-item-state { flex: 1 1 140px; min-width: 0; }
 .composer-item-state .error-text { font-size: 13px; }
-.composer-small { padding: 0 10px; font-size: 14px; }
+.composer-item-note { color: var(--card-dim); font-size: 12px; }
+.composer-small { padding: 0 10px; border-color: var(--agent-border); background: var(--hover); color: inherit; font-size: 14px; }
 
-.composer-info { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.composer-meta { flex: 0 1 auto; min-width: 0; }
-.composer-hint { flex: 1 1 0; min-width: 0; color: var(--error); font-size: 13px; line-height: 1.35; }
-.composer-hint:empty { display: none; }
-.composer-name { display: block; overflow: hidden; color: var(--dim); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
-/* 보이는 칩은 작아도 누르는 높이는 44px */
-.composer-recipient { display: flex; align-items: center; max-width: 100%; min-width: var(--tap); min-height: var(--tap); padding: 0;
-  border: 0; background: none; color: var(--ink); }
-.composer-pill { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 4px 12px; border: 1px solid var(--line);
-  border-radius: 999px; background: var(--room); font-size: 13px; }
+.composer-notice { padding-right: 4px; color: var(--error); font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
+.composer-notice:empty { display: none; }
+.composer-hint { color: var(--field-dim); }
+
+/* 직원이 여럿인 프로젝트의 받는 직원 */
+.composer-pill { display: inline-flex; align-items: center; align-self: flex-start; gap: 5px; max-width: 100%; min-width: 0; height: 26px; margin-left: -4px; padding: 0 10px;
+  border: 0; border-radius: 13px; background: var(--hover); color: inherit; font-size: 13px; }
+.composer-pill-label { flex: none; color: var(--field-dim); font-size: 12px; }
 .composer-pill-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
-.composer-picker { display: flex; flex-wrap: wrap; gap: 6px; max-height: min(156px, calc(var(--app-height) * .25)); overflow-y: auto;
-  overscroll-behavior: contain; }
-.composer-chip { max-width: 100%; min-width: var(--tap); min-height: var(--tap); padding: 0 14px; overflow: hidden;
-  border: 1px solid var(--line); border-radius: 999px; background: var(--room); color: var(--ink); font-size: 14px;
-  text-overflow: ellipsis; white-space: nowrap; }
+.composer-pill > [data-icon] { color: var(--field-dim); font-size: 11px; }
+.composer-pill[aria-expanded="true"] > [data-icon] { transform: rotate(180deg); }
+.composer-picker { display: flex; flex-wrap: wrap; gap: 6px; max-height: min(156px, calc(var(--app-height) * .25)); padding: 2px 0; overflow-y: auto; overscroll-behavior: contain; }
+.composer-chip { max-width: 100%; min-width: var(--tap); min-height: var(--tap); padding: 0 14px; overflow: hidden; border: 1px solid var(--field-border); border-radius: 22px;
+  background: none; color: inherit; font-size: 14px; text-overflow: ellipsis; white-space: nowrap; }
 .composer-chip[aria-pressed="true"] { border-color: transparent; background: var(--accent); color: var(--accent-ink); font-weight: 600; }
 
-.composer-bar { display: flex; align-items: flex-end; gap: 8px; }
-/* 6줄(22px)과 위아래 여백·테두리. 낮은 화면에서는 대화가 보이게 더 줄인다 */
-.composer-input { flex: 1 1 0; display: block; min-width: 0; min-height: var(--tap); max-height: min(154px, calc(var(--app-height) * .35));
-  margin: 0; padding: 10px 12px; overflow-y: auto; overscroll-behavior: contain; resize: none; border: 1px solid var(--field-border);
-  border-radius: var(--radius); background: var(--field); color: var(--field-ink); line-height: 22px; }
-.composer-input::placeholder { color: var(--field-dim); opacity: 1; }
-.composer-send { flex: none; }
+/* 같은 글을 숨겨 깔아 입력칸의 높이를 정한다. 글자를 칠 때마다 스크립트로 높이를 재지 않는다. 여섯 줄이 넘으면 안에서 스크롤한다 */
+.composer-field { display: grid; }
+.composer-field::after, .composer-input { grid-area: 1 / 1; min-width: 0; max-height: min(140px, calc(var(--app-height) * .35)); margin: 0; padding: 4px 0; border: 0;
+  font: inherit; font-size: 16px; line-height: 22px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.composer-field::after { content: attr(data-text) " "; overflow: hidden; visibility: hidden; }
+.composer-input { width: 100%; height: 100%; overflow: hidden auto; overscroll-behavior: contain; resize: none; border-radius: 0; outline: none; background: none; color: inherit; }
+/* 글자를 16px보다 줄이면 사파리가 확대한다. 안내 글은 맥 크기로 두어야 한 줄에 들어간다 */
+.composer-input::placeholder { overflow: hidden; color: var(--field-dim); font-size: 14px; line-height: 22px; text-overflow: ellipsis; white-space: nowrap; opacity: 1; }
+
+.composer-row { display: flex; align-items: flex-end; gap: 6px; }
+.composer-settings { flex: 1 1 0; min-width: 0; padding-bottom: 2px; }
+.composer-tool, .composer-round { display: grid; flex: none; place-items: center; height: 32px; padding: 0; border: 0; }
+.composer-tool { width: 28px; background: none; color: inherit; font-size: 17px; }
+.composer-recall { z-index: 1; font-size: 15px; }
+.composer-tool:disabled { opacity: .35; }
+/* 28px 버튼 둘의 누르는 영역(44px)이 서로 겹치지 않게 벌린다 */
+.composer-attach::after { left: calc(50% - 5px); }
+.composer-recall::after { left: calc(50% + 5px); }
+
+.composer-actions { position: relative; display: flex; flex: none; gap: 6px; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+.composer-round { width: 32px; border-radius: 50%; background: #f2a900; color: #1a1400; font-size: 19px; }
+.composer-round > [data-icon] { stroke-width: 2.6; }
+.composer-send:disabled { background: var(--voice); color: var(--field-dim); opacity: 1; }
+.composer-send:not([hidden]) + .composer-stop::after { left: calc(50% + 3px); }
+.composer-send:has(+ .composer-stop:not([hidden]))::after { left: calc(50% - 3px); }
 /* 막힌 버튼을 눌러도 이벤트가 바깥으로 가서 키보드가 닫히지 않는다 */
-.composer-send:disabled { pointer-events: none; }
+.composer-card button:disabled { pointer-events: none; }
+
+.composer-steer { position: absolute; right: 0; bottom: calc(100% + 10px); display: grid; gap: 1px; min-height: var(--tap); padding: 9px 14px; border: 1px solid var(--field-border);
+  border-radius: 12px; background: var(--field); color: var(--field-ink); font-size: 14px; font-weight: 600; text-align: left; white-space: nowrap;
+  box-shadow: 0 3px 16px rgb(0 0 0 / .3); transform-origin: 100% 100%; animation: composer-rise .14s ease-out; }
+.composer-steer-note { color: var(--field-dim); font-size: 12px; font-weight: 400; }
+@keyframes composer-rise { from { opacity: 0; transform: translateY(6px) scale(.97); } }

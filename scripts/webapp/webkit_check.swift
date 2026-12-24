@@ -1,4 +1,4 @@
-// 사파리 엔진(WKWebView)으로 웹앱의 핵심 흐름을 확인한다. 대역 서버(webapp_server.py --demo)에만 쓴다.
+// 사파리 엔진(WKWebView)으로 웹앱의 핵심 흐름을 확인한다. check-webkit.sh가 띄운 대역 서버에만 쓴다.
 // 사용법: swift webkit_check.swift <주소> <아이디> <비밀번호>
 import AppKit
 import WebKit
@@ -15,15 +15,38 @@ const all = (id) => [...document.querySelectorAll(`[data-testid="${id}"]`)].filt
 const find = (id, text) => all(id).find((el) => !text || el.innerText.includes(text));
 """
 
+/// 웹앱보다 먼저 돌며 화면에 드러나지 않는 오류를 모은다.
+let recorder = """
+window.__problems = [];
+{
+  const note = (kind, text) => window.__problems.push(`${kind}: ${text}`);
+  window.addEventListener('error', (event) => note('오류', event.message || event.target?.src || event.target?.href), true);
+  window.addEventListener('unhandledrejection', (event) => note('처리하지 않은 거절', event.reason?.stack || event.reason));
+  document.addEventListener('securitypolicyviolation', (event) => note('CSP 위반', `${event.violatedDirective} ${event.blockedURI}`));
+  for (const name of ['error', 'warn']) console[name] = (...items) => note(`console.${name}`, items.join(' '));
+}
+"""
+
+/// 이 맥의 WKWebView에는 PushManager만 없다. 셋 다 없는 브라우저를 흉내 낸다.
+let withoutPush = """
+delete Navigator.prototype.serviceWorker;
+delete window.PushManager;
+delete window.Notification;
+"""
+
 @MainActor
 final class Check {
     let view: WKWebView
     private let window: NSWindow
 
-    init() {
+    init(scripts: [String]) {
         let frame = NSRect(x: 0, y: 0, width: 393, height: 852)
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
+        for script in scripts {
+            configuration.userContentController.addUserScript(
+                WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
         view = WKWebView(frame: frame, configuration: configuration)
         // 창이 없거나 화면 밖이면 WebKit이 숨은 페이지로 보고 프레임을 멈추고 타이머를 늦춘다.
         // 완전히 투명하고 클릭이 통과하며 초점을 받지 않는 창에 두면 보이는 페이지처럼 돈다.
@@ -34,6 +57,13 @@ final class Check {
         window.contentView = view
         window.orderFrontRegardless()
     }
+
+    func close() {
+        window.contentView = nil
+        window.close()
+    }
+
+    // MARK: 도구
 
     func run(_ body: String, _ arguments: [String: Any] = [:]) async throws -> Any? {
         try await view.callAsyncJavaScript(helpers + body, arguments: arguments, in: nil, contentWorld: .page)
@@ -48,7 +78,14 @@ final class Check {
             try await Task.sleep(nanoseconds: 50_000_000)
         }
         let screen = (try? await run("return document.body.innerText")) as? String ?? ""
-        throw Failure(text: "\(what)\n--- 화면 글 ---\n\(screen)")
+        let problems = (try? await run("return window.__problems")) as? [String] ?? []
+        throw Failure(text: "\(what)\n--- 화면 글 ---\n\(screen)\n--- 화면 오류 ---\n\(problems.joined(separator: "\n"))")
+    }
+
+    /// `body`가 돌려준 목록이 지금 바로 비어 있어야 한다. 있으면 무엇인지 적는다.
+    func none(_ what: String, _ body: String) async throws {
+        guard let found = try await run(body) as? [String] else { throw Failure(text: "\(what): 확인하지 못함") }
+        if !found.isEmpty { throw Failure(text: "\(what)\n\(found.prefix(5).joined(separator: "\n"))") }
     }
 
     func shows(_ id: String, _ text: String = "") async throws {
@@ -62,7 +99,7 @@ final class Check {
     func press(_ id: String, _ text: String = "") async throws {
         try await until("\(id) 누름 \(text)", """
             const el = find(id, text);
-            if (!el || el.disabled) return false;
+            if (!el?.matches('button:enabled')) return false;
             el.click();
             return true;
             """, ["id": id, "text": text])
@@ -85,6 +122,34 @@ final class Check {
         try await shows("message-text", text)
     }
 
+    func sheet(_ name: String) async throws {
+        try await until("\(name) 창 열림", "return all('sheet').some((el) => el.dataset.name === name)", ["name": name])
+    }
+
+    func closeSheet() async throws {
+        try await press("sheet-close")
+        try await gone("sheet")
+        try await shows("composer-input")
+    }
+
+    /// 믿을 수 없는 글이 실행되거나 요소로 끼어들지 않았다. SVG는 index.html의 아이콘과 내용이 똑같은 것만 된다.
+    func nothingInjected() async throws {
+        try await none("실행되거나 끼어든 것", """
+            const icons = document.getElementById('icons').content;
+            const isIcon = (svg) => [...icons.children].some((icon) => icon.dataset.icon === svg.dataset.icon && icon.innerHTML === svg.innerHTML);
+            const untrusted = '[data-testid="message-text"], [data-testid="approval-card"] pre, [data-testid="artifact-body"]';
+            const isBad = (el) => el.matches('script, img, iframe, object, embed, [src], a[href]')
+              || (el.matches('svg') && (!isIcon(el) || el.closest(untrusted)))
+              || el.getAttributeNames().some((name) => name.startsWith('on'));
+            const found = [...document.querySelectorAll('#app *')].filter(isBad).map((el) => el.outerHTML);
+            return typeof window.__pwned === 'undefined' ? found : ['글 속 스크립트가 실행됨', ...found];
+            """)
+    }
+
+    func noProblems() async throws {
+        try await none("화면 오류", "return window.__problems")
+    }
+
     func step(_ name: String, _ work: () async throws -> Void) async throws {
         do {
             try await work()
@@ -95,21 +160,32 @@ final class Check {
         }
     }
 
+    // MARK: 흐름
+
+    func signIn(url: URL, username: String, password: String) async throws {
+        view.load(URLRequest(url: url))
+        try await until("보이는 페이지로 열림(모니터가 꺼져 있거나 잠겨 있으면 안 됨)", "return document.visibilityState === 'visible'")
+        try await fill("login-username", username)
+        try await fill("login-password", password)
+        try await press("login-submit")
+        try await gone("login-form")
+    }
+
+    /// 아무것도 누르지 않아도 헤드 프로젝트의 첫 주제가 열려 있다.
+    func opensHeadTopic() async throws {
+        try await shows("header-identity", "Hermes")
+        try await shows("topic-title", "오늘 할 일")
+        try await shows("composer-input")
+        try await until("연결됨", "return find('stream-state', '')?.dataset.state === 'live'")
+        try await none("저절로 열린 창", "return all('sheet').map((el) => el.dataset.name)")
+    }
+
     func flow(url: URL, username: String, password: String) async throws {
         try await step("로그인") {
-            view.load(URLRequest(url: url))
-            try await until("보이는 페이지로 열림(모니터가 꺼져 있거나 잠겨 있으면 안 됨)", "return document.visibilityState === 'visible'")
-            try await fill("login-username", username)
-            try await fill("login-password", password)
-            try await press("login-submit")
-            try await gone("login-form")
+            try await signIn(url: url, username: username, password: password)
         }
-        try await step("주제 열기와 읽기") {
-            try await until("주제 목록", "if (find('topic-search', '')) return true; find('topic-open', '')?.click(); return false")
-            try await press("project-item", "랜딩 페이지")
-            try await press("topic-item", "주간 계획")
-            try await shows("message-text", "이번 주 할 일을 정리했어요.")
-            try await until("연결됨", "return find('stream-state', '')?.dataset.state === 'live'")
+        try await step("헤드 프로젝트의 첫 주제가 저절로 열림") {
+            try await opensHeadTopic()
         }
         try await step("전송과 실시간 답") {
             try await say("진행 상황을 알려 줘")
@@ -120,29 +196,111 @@ final class Check {
                 """)
             try await shows("message-text", "하나씩 답하는 중이에요. 다 됐어요.")
         }
+        try await step("주제 목록 창 여닫기") {
+            try await press("topic-open")
+            try await sheet("topics")
+            try await shows("topic-item", "오늘 할 일")
+            try await gone("composer-input")
+            try await closeSheet()
+        }
+        try await step("프로젝트 창 여닫기와 프로젝트 바꾸기") {
+            try await press("header-identity")
+            try await sheet("project")
+            try await shows("project-item", "랜딩 페이지")
+            try await closeSheet()
+            try await shows("topic-title", "오늘 할 일")
+
+            try await press("header-identity")
+            try await press("project-item", "랜딩 페이지")
+            try await gone("sheet")
+            try await shows("header-identity", "랜딩 페이지")
+            try await until("바꾼 프로젝트의 첫 주제", """
+                const title = find('topic-title', '')?.innerText ?? '';
+                return title.includes('주간 계획') || title.includes('헤드라인 후보');
+                """)
+            try await press("topic-open")
+            try await press("topic-item", "주간 계획")
+            try await gone("sheet")
+            try await shows("topic-title", "주간 계획")
+            try await shows("message-text", "이번 주 할 일을 정리했어요.")
+        }
         try await step("승인") {
             try await say("허락이 필요한 일을 해 줘")
             try await shows("approval-card", "rm -rf ./build")
+            // 카드가 나타난 뒤 0.4초 동안은 잘못 누름을 막으려고 누름을 받지 않는다.
+            try await Task.sleep(nanoseconds: 600_000_000)
             try await press("approval-allow_once")
             try await gone("approval-card")
             try await shows("message-text", "허락을 받아 처리했어요.")
+        }
+        try await step("결과물 보기") {
+            try await say("결과물을 만들어 줘")
+            try await press("artifact-chip", "여행 일정")
+            try await shows("artifact-view", "여행 일정")
+            try await shows("artifact-body", "해변 산책")
+            try await press("artifact-close")
+            try await gone("artifact-view")
+            // 웹페이지는 실행하지 않고 원문 글자로 보인다.
+            try await press("artifact-chip", "요금 화면")
+            try await shows("artifact-body", "<script>window.__pwned = 5</script>")
+            try await nothingInjected()
+            try await press("artifact-close")
+            try await gone("artifact-view")
+            try await shows("composer-input")
         }
         try await step("스크립트 글은 글자로만 보임") {
             try await say("스크립트가 든 글을 보여 줘")
             try await shows("message-text", "<script>window.__pwned = 1</script>")
             try await shows("message-text", "스크립트 글 끝")
-            try await until("실행·삽입 없음", """
-                const nodes = [...document.querySelectorAll('#app *')];
-                return typeof window.__pwned === 'undefined'
-                  && !nodes.some((el) => el.matches('script, img, svg, iframe, a[href]')
-                    || el.getAttributeNames().some((name) => name.startsWith('on')));
-                """)
+            try await nothingInjected()
         }
         try await step("브라우저 저장소가 비어 있음") {
-            try await until("저장소", """
-                return localStorage.length === 0 && sessionStorage.length === 0 && document.cookie === ''
-                  && (await indexedDB.databases()).length === 0;
+            try await none("저장소에 남은 것", """
+                const counts = {
+                  localStorage: localStorage.length, sessionStorage: sessionStorage.length, cookie: document.cookie.length,
+                  indexedDB: (await indexedDB.databases()).length, caches: (await caches.keys()).length,
+                  serviceWorker: (await navigator.serviceWorker.getRegistrations()).length,
+                };
+                return Object.entries(counts).filter(([, count]) => count > 0).map(([name, count]) => `${name} ${count}`);
                 """)
+        }
+        try await step("프로젝트 창에서 로그아웃") {
+            try await fill("composer-input", "보내지 않은 글")
+            try await press("header-identity")
+            try await sheet("project")
+            try await press("logout")
+            try await shows("login-form")
+            try await until("이전 대화와 쓰던 글이 지워짐", seconds: 2, """
+                const app = document.getElementById('app');
+                const written = [...app.querySelectorAll('input, textarea')].map((el) => el.value);
+                const left = [app.textContent, ...written].join(' ');
+                return !['오늘 할 일', '주간 계획', '진행 상황을 알려 줘', '보내지 않은 글'].some((text) => left.includes(text));
+                """)
+            let cookies = await view.configuration.websiteDataStore.httpCookieStore.allCookies()
+            let sessions = cookies.filter { $0.name.contains("hermes_session") }
+            if !sessions.isEmpty { throw Failure(text: "로그인 쿠키가 남음") }
+        }
+        try await step("화면 오류 없음") {
+            try await noProblems()
+        }
+    }
+
+    func flowWithoutPush(url: URL, username: String, password: String) async throws {
+        try await step("서비스 워커와 푸시가 없는 브라우저") {
+            try await signIn(url: url, username: username, password: password)
+            try await none("없어야 하는 기능", """
+                return [['serviceWorker', navigator], ['PushManager', window], ['Notification', window]]
+                  .filter(([name, owner]) => name in owner).map(([name]) => name);
+                """)
+            try await opensHeadTopic()
+            try await press("header-identity")
+            try await press("project-notify")
+            try await sheet("notify")
+            try await shows("notify-state")
+            // 다른 기기의 알림은 알림을 쓸 수 없는 브라우저에서도 끌 수 있어야 한다.
+            try await shows("notify-disable-all")
+            try await closeSheet()
+            try await noProblems()
         }
     }
 }
@@ -155,14 +313,17 @@ guard arguments.count == 4, let url = URL(string: arguments[1]), url.host == "12
 setvbuf(stdout, nil, _IOLBF, 0)
 let app = NSApplication.shared
 app.setActivationPolicy(.prohibited)  // Dock에 나타나지 않고 앞으로 나오지 않는다
-DispatchQueue.main.asyncAfter(deadline: .now() + 60) {
-    print("FAIL 1분 안에 끝나지 않음")
+DispatchQueue.main.asyncAfter(deadline: .now() + 120) {
+    print("FAIL 2분 안에 끝나지 않음")
     exit(1)
 }
 Task { @MainActor in
-    let check = Check()
     do {
+        let check = Check(scripts: [recorder])
         try await check.flow(url: url, username: arguments[2], password: arguments[3])
+        check.close()
+        let bare = Check(scripts: [recorder, withoutPush])
+        try await bare.flowWithoutPush(url: url, username: arguments[2], password: arguments[3])
         print("PASS 전체")
         exit(0)
     } catch {

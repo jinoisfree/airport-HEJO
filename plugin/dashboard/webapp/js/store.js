@@ -104,15 +104,19 @@ export function applyEvent(state, event) {
   }
 }
 
-function applyMessageEvent(state, { type, data }) {
-  const chat = state.chat;
-  if (chat.topicId === null || data.topic_id !== chat.topicId) return state;
-  let next = chat;
-  if (type === 'message.created') next = addCreated(chat, data.message);
-  else if (type === 'message.delta') next = addDelta(chat, data);
-  else if (type === 'message.activity') next = addActivity(chat, data);
-  else if (type === 'message.completed') next = putMessage(dropStream(chat, data.message.id), data.message);
-  return next === chat ? state : { ...state, chat: next };
+function applyMessageEvent(state, event) {
+  const chat = applyChatEvent(state.chat, event);
+  return chat === state.chat ? state : { ...state, chat };
+}
+
+/** 대화 하나에 메시지 이벤트를 반영한다. 열린 대화와 메모리에 둔 대화가 함께 쓴다. */
+export function applyChatEvent(chat, { type, data }) {
+  if (chat.topicId === null || data.topic_id !== chat.topicId) return chat;
+  if (type === 'message.created') return addCreated(chat, data.message);
+  if (type === 'message.delta') return addDelta(chat, data);
+  if (type === 'message.activity') return addActivity(chat, data);
+  if (type === 'message.completed') return putMessage(dropStream(chat, data.message.id), data.message);
+  return chat;
 }
 
 const isFinished = (message) => message.state !== 'streaming';
@@ -131,7 +135,12 @@ const bySeq = (a, b) => a.seq - b.seq;
 
 function putMessage(chat, message) {
   const index = chat.items.findIndex((item) => item.id === message.id);
-  if (index >= 0) return { ...chat, items: chat.items.with(index, message) };
+  if (index >= 0) {
+    // 이벤트에는 평가가 실리지 않는다(계약 5절). 알고 있던 평가를 지우지 않는다.
+    const { rating } = chat.items[index];
+    const next = rating === undefined || 'rating' in message ? message : { ...message, rating };
+    return { ...chat, items: chat.items.with(index, next) };
+  }
   // 아직 읽지 않은 이전 쪽의 메시지를 끼우면 그 사이가 빈 채로 보인다. 이전 페이지를 읽을 때 온다.
   if (chat.before && chat.items.length && message.seq < chat.items[0].seq) return chat;
   const last = chat.items.at(-1)?.seq ?? 0;
@@ -203,22 +212,31 @@ function addActivity(chat, { message_id: id, activity }) {
   return { ...chat, items: chat.items.with(at, { ...message, activities: next }) };
 }
 
+const fileKey = (files) => (files || []).map((file) => file.id).sort().join();
+
 /** 같은 글로 보이는 대기 하나를 '전달 확인 중'으로 둔다. 지우는 것은 outbox가 서버 응답으로만 한다. */
 function markDelivered(state, message, writtenAt = Infinity) {
   if (message.author_kind !== 'user') return state;
   const index = state.sends.findIndex((send) => !send.maybeDelivered && send.topicId === message.topic_id
-    && send.text.trim() === message.text.trim() && writtenAt >= send.createdAt);
+    && send.text.trim() === message.text.trim() && fileKey(send.attachments) === fileKey(message.attachments) && writtenAt >= send.createdAt);
   if (index < 0) return state;
   return { ...state, sends: state.sends.with(index, { ...state.sends[index], maybeDelivered: true }) };
 }
 
+function dropCard(state, id) {
+  const { [id]: _, ...cardProjects } = state.cardProjects;
+  return { ...state, cardTopicIds: state.cardTopicIds.filter((item) => item !== id), cardProjects };
+}
+
 function applyPendingEvent(state, { type, data }) {
   if (type === 'topic.updated') {
-    const { id, archived, status, pending_count: count } = data.topic;
-    // 허락·질문 없이 HOLDING이면 고객 카드가 답을 기다린다(계약 8절).
-    const waits = !archived && status === 'HOLDING' && count === 0;
+    const { id, project_id: projectId, archived, status, pending_count: count, dev_link: link } = data.topic;
+    // 허락·질문 없이 HOLDING이면 고객 카드가, 개발 짝에 attention이 있으면 개발 결정이 답을 기다린다(계약 8절).
+    const waits = !archived && ((status === 'HOLDING' && count === 0) || Boolean(link?.attention));
     if (waits === state.cardTopicIds.includes(id)) return state;
-    return { ...state, cardTopicIds: waits ? [...state.cardTopicIds, id] : state.cardTopicIds.filter((item) => item !== id) };
+    return waits
+      ? { ...state, cardTopicIds: [...state.cardTopicIds, id], cardProjects: { ...state.cardProjects, [id]: projectId } }
+      : dropCard(state, id);
   }
   if (type === 'approval.resolved' || type === 'question.resolved') {
     const pending = state.pending.filter((item) => item.id !== data.pending_id);
@@ -333,17 +351,24 @@ export function replayMessages(state, events) {
 }
 
 /** 연결이 끊겼던 동안의 조각은 다시 오지 않는다. 진행 중인 답은 페이지를 읽을 때까지 새 조각을 모으기만 한다. */
-export function holdStreams(state) {
+export function holdStreams(chat) {
   const streams = {};
-  for (const item of state.chat.items) {
+  for (const item of chat.items) {
     if (!isFinished(item)) streams[item.id] = { first: null, parts: [], base: item.text, waiting: true };
   }
-  return { ...state, chat: { ...state.chat, streams } };
+  return { ...chat, streams };
 }
 
 /** `GET /pending` 응답으로 바꾸고 요청 중에 온 이벤트를 다시 적용한다. */
 export function mergePending(state, result, events) {
-  const next = { ...state, pending: result.items, cardTopicIds: (result.card_topics || []).map((item) => item.topic_id) };
+  const cards = result.card_topics || [];
+  const next = {
+    ...state,
+    pending: result.items,
+    pendingInfo: { loaded: true, truncated: Boolean(result.truncated) },
+    cardTopicIds: cards.map((item) => item.topic_id),
+    cardProjects: Object.fromEntries(cards.map((item) => [item.topic_id, item.project_id])),
+  };
   return events.reduce(applyPendingEvent, next);
 }
 
@@ -356,31 +381,127 @@ export function mergeTopicPage(state, projectId, page, mode, events, open = null
   const items = new Map(mode === 'more' ? state.topics.items.map((item) => [item.id, item]) : []);
   if (open && open.project_id === projectId && !open.archived && page.page.after) items.set(open.id, open);
   for (const topic of page.items) items.set(topic.id, topic);
-  const topics = { items: [...items.values()].sort(byFlight), after: page.page.after, loading: false, error: null };
+  const { after } = page.page;
+  const topics = { items: [...items.values()].sort(byFlight), after, loading: false, error: null, complete: after === null };
   return events.filter((event) => event.type === 'topic.updated')
     .reduce((next, event) => applyTopicEvent(next, event.data.topic), { ...state, topics });
 }
 
-/** 프로젝트 목록을 바꾸고 요청 중에 온 직원 상태를 다시 적용한다. 헤드는 맨 앞에 둔다. */
-export function mergeProjects(state, projects, head, events) {
-  const next = {
-    ...state,
-    projects: head ? [head, ...projects.filter((item) => item.id !== head.id)] : projects,
-    headProjectId: head ? head.id : null,
-  };
+/**
+ * 프로젝트 목록을 바꾸고 요청 중에 온 직원 상태를 다시 적용한다.
+ * 헤드 프로젝트와 내장 공간은 `GET /projects`에 나오지 않으므로, 가진 헤드는 맨 앞에 두고 지금 보는 것은 남긴다.
+ */
+export function mergeProjects(state, projects, events) {
+  const listed = new Set(projects.map((item) => item.id));
+  const kept = state.projects.filter((item) => !listed.has(item.id) && (item.kind === 'head' || item.id === state.projectId));
+  const isHead = (item) => item.kind === 'head';
+  const next = { ...state, projects: [...kept.filter(isHead), ...projects, ...kept.filter((item) => !isHead(item))] };
   return replayAgents(next, events);
 }
 
 /** 프로젝트 하나를 새 값으로 바꾸거나 더한다. */
 export function putProject(state, project, events) {
   const at = state.projects.findIndex((item) => item.id === project.id);
-  let next;
-  if (at >= 0) next = { ...state, projects: state.projects.with(at, project) };
-  else if (project.kind === 'head') next = { ...state, projects: [project, ...state.projects], headProjectId: project.id };
-  else next = { ...state, projects: [...state.projects, project] };
-  return replayAgents(next, events);
+  let projects;
+  if (at >= 0) projects = state.projects.with(at, project);
+  else projects = project.kind === 'head' ? [project, ...state.projects] : [...state.projects, project];
+  return replayAgents({ ...state, projects }, events);
 }
 
 function replayAgents(state, events) {
   return events.filter((event) => event.type === 'agent.status').reduce((next, event) => applyAgentStatus(next, event.data), state);
 }
+
+/** 메모리에서 내보낸 대화의 전달과 평가를 버린다. */
+export function forgetMessages(state, items) {
+  const ids = new Set(items.map((item) => item.id));
+  const keep = (branch) => {
+    const left = Object.entries(branch).filter(([id]) => !ids.has(id));
+    return left.length === Object.keys(branch).length ? branch : Object.fromEntries(left);
+  };
+  const deliveries = keep(state.deliveries);
+  const ratings = keep(state.ratings);
+  return deliveries === state.deliveries && ratings === state.ratings ? state : { ...state, deliveries, ratings };
+}
+
+/** 지워진 주제의 흔적을 모두 뺀다. 열려 있었다면 대화를 닫는 것은 session이 한다. */
+export function removeTopic(state, id) {
+  const others = (items, key) => items.filter((item) => item[key] !== id);
+  const { [id]: _draft, ...drafts } = state.drafts;
+  const { [id]: _unread, ...unread } = state.unread;
+  return {
+    ...dropCard(state, id), drafts, unread,
+    topics: { ...state.topics, items: others(state.topics.items, 'id') },
+    pending: others(state.pending, 'topic_id'),
+    sends: others(state.sends, 'topicId'),
+  };
+}
+
+// ---- 전달(맥 ReadReceiptLedger.swift) ----
+// 기록이 없는 글은 이번에 열기 전의 지난 글이므로 읽은 것으로 본다. 그래서 언제 기록을 새로 만드는지가 규칙이다.
+
+const DELIVERY_RANK = Object.freeze({ queued: 0, running: 1, done: 2, failed: 2 });
+const REPLY_DELIVERY = Object.freeze({ streaming: 'running', completed: 'done', failed: 'failed', cancelled: 'failed' });
+
+/** 늦게 온 queued가 running·done을 되돌리지 않는다. */
+function putDelivery(list, delivery) {
+  const at = list.findIndex((item) => item.id === delivery.id);
+  if (at < 0) return [...list, delivery];
+  const known = list[at];
+  const isAhead = DELIVERY_RANK[delivery.state] > DELIVERY_RANK[known.state];
+  if (!isAhead && (known.reply_message_id || !delivery.reply_message_id)) return list;
+  const reply = delivery.reply_message_id || known.reply_message_id;
+  return list.with(at, { ...known, ...(isAhead ? delivery : {}), reply_message_id: reply });
+}
+
+/** 글 하나의 전달을 적는다. `onlyKnown`이면 기록이 있는 글에만 더한다(다시 시도 응답). */
+export function recordDeliveries(state, messageId, deliveries, { onlyKnown = false } = {}) {
+  const known = state.deliveries[messageId];
+  if (!known && onlyKnown) return state;
+  const next = deliveries.filter((item) => item.message_id === messageId).reduce(putDelivery, known || []);
+  return next === known ? state : { ...state, deliveries: { ...state.deliveries, [messageId]: next } };
+}
+
+/** 직원의 답이 시작했거나 끝난 만큼 아는 전달을 올린다. 끊긴 동안 놓친 이벤트도 페이지의 답으로 맞춰진다. */
+export function advanceDeliveries(state, messages) {
+  const replies = new Map(messages.filter((item) => item.author_kind === 'agent' && item.delivery_id).map((item) => [item.delivery_id, item]));
+  if (!replies.size) return state;
+  const deliveries = { ...state.deliveries };
+  let isChanged = false;
+  for (const [id, list] of Object.entries(state.deliveries)) {
+    const next = list.filter((item) => replies.has(item.id)).reduce((all, item) => {
+      const reply = replies.get(item.id);
+      return putDelivery(all, { ...item, state: REPLY_DELIVERY[reply.state], reply_message_id: reply.id });
+    }, list);
+    if (next !== list) {
+      deliveries[id] = next;
+      isChanged = true;
+    }
+  }
+  return isChanged ? { ...state, deliveries } : state;
+}
+
+/** 메시지 이벤트에 실린 전달. 모르는 글은 시작했거나 끝난 전달일 때만 새로 적는다. */
+export function applyDeliveryEvent(state, { type, data }) {
+  if (type === 'message.created') {
+    const { message } = data;
+    return message.author_kind === 'user' ? recordDeliveries(state, message.id, data.deliveries || []) : advanceDeliveries(state, [message]);
+  }
+  const delivery = type === 'message.completed' ? data.delivery : null;
+  if (!delivery) return state;
+  return recordDeliveries(state, delivery.message_id, [delivery], { onlyKnown: !['running', 'done'].includes(delivery.state) });
+}
+
+// ---- 안 읽은 답(맥 ReplyReadTracker.swift, SilentReply.swift) ----
+
+const SILENT_REPLIES = Object.freeze(['[silent]', 'silent', 'no_reply', 'no reply']);
+const SILENT_CHARS = 64;
+
+/** Hermes의 '답하지 않음' 표시뿐인 답. 말풍선을 그리지 않고 새 답으로도 세지 않는다. 실패한 답은 오류를 보여야 하므로 아니다. */
+export function isSilent(message) {
+  return message.author_kind === 'agent' && message.state !== 'failed' && !message.card
+    && message.text.length <= SILENT_CHARS && SILENT_REPLIES.includes(message.text.trim().toLowerCase());
+}
+
+/** 읽음을 세는 답: 끝까지 쓴 직원 답. 고객 채널에서 가져온 글에는 전달이 없다. */
+export const isReply = (message) => message.author_kind === 'agent' && message.state === 'completed' && Boolean(message.delivery_id);

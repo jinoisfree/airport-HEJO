@@ -29,7 +29,7 @@ export function artifactChip(chip, open) {
     h('span', { class: 'artifact-chip-title' }, chip.title), h('span', { class: 'artifact-chip-detail' }, detail)));
 }
 
-export function mountArtifact(root, { store, session }) {
+export function mountArtifact(root, { store, session, ui }) {
   let view = null;
 
   const render = () => {
@@ -41,7 +41,7 @@ export function mountArtifact(root, { store, session }) {
     }
     if (!artifact) return;
     if (!view) {
-      view = createView(artifact, session);
+      view = createView(artifact, session, ui);
       root.replaceChildren(view.node);
       view.node.focus({ preventScroll: true });
     }
@@ -57,7 +57,7 @@ export function mountArtifact(root, { store, session }) {
   };
 }
 
-function createView(artifact, session) {
+function createView(artifact, session, ui) {
   let shown;         // 지금 그린 내용이나 오류. 읽는 중이면 null
   let url = null;    // 저장하는 파일의 임시 주소. 보기를 닫을 때 버린다
   const close = () => session.closeArtifact();
@@ -81,7 +81,7 @@ function createView(artifact, session) {
 
   function answer() {
     close();
-    if (isElsewhere) session.openList();
+    if (isElsewhere) ui.open('waiting');
   }
 
   function discard() {

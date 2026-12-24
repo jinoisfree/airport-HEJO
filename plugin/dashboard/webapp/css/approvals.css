@@ -1,42 +1,57 @@
-/* 허락·질문 카드. 길어지면 이 칸 안에서 스크롤해 입력칸을 밀어내지 않는다. */
-#approvals { position: relative; max-height: calc(var(--app-height) * .45); overflow-y: auto; overscroll-behavior: contain; }
+/* 허락·질문 카드. 보이는 크기는 맥 PendingCard와 같고 누르는 영역만 44px다. 스크롤은 #cards가 맡는다. */
+#approvals { --approval-amber: #f2a900; }
 
-.approval-summary { padding: 8px 12px 0; color: var(--dim); font-size: 13px; }
+.approval-summary { width: fit-content; margin-bottom: 6px; padding: 4px 10px; color: var(--card-dim); font-size: 12px; }
 .approval-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
-.approval-list:not(:empty) { padding: 8px 12px; }
 
-.approval-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 12px;
-  border: 1.5px solid var(--accent); border-radius: var(--radius); background: var(--card); color: var(--card-ink); overflow-wrap: anywhere; }
-.approval-card .dim-text, .approval-label { color: var(--card-dim); }
-.approval-label { font-size: 13px; font-weight: 600; }
-.approval-origin { font-size: 14px; font-weight: 600; }
-.approval-title { font-weight: 700; white-space: pre-wrap; }
+.approval-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 10.5px;
+  border: 1.5px solid var(--approval-amber); border-radius: 12px; background: var(--agent); color: var(--card-ink);
+  line-height: 1.4; overflow-wrap: anywhere; animation: approval-in .16s ease-out; }
+.approval-leaving { opacity: 0; transition: opacity .12s ease-out; }
+@keyframes approval-in { from { opacity: 0; transform: translateY(6px); } }
+
+.approval-from { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 2px; font-size: 12px; font-weight: 500; }
+.approval-from p { min-width: 0; }
+.approval-visit { flex: none; padding: 0; border: 0; background: none; color: var(--accent); font-size: 11px; font-weight: 500; }
+.approval-hint { font-size: 12px; }
+.approval-head { display: flex; align-items: center; height: 14px;justify-content: space-between; gap: 8px; }
+.approval-label { min-width: 0; overflow: hidden; color: var(--ticket); font: 600 10px/1.4 var(--mono); letter-spacing: 1px; text-overflow: ellipsis; white-space: nowrap; }
+.approval-head .approval-note { flex: none; font-size: 11px; line-height: 14px; }
+.approval-title { font-size: 15px; font-weight: 700; white-space: pre-wrap; }
+.approval-question .approval-title { font-weight: 600; }
+.approval-note { color: var(--card-dim); font-size: 12px; }
+.approval-error { color: var(--error); font-size: 12px; }
 
 /* 글자 순서를 바꾸는 언어가 섞여도 명령은 원문 순서대로 보인다 */
-.approval-command { margin: 0; padding: 8px 10px; max-height: max(72px, min(180px, calc(var(--app-height) * .18))); overflow: auto;
-  border-radius: 8px; background: var(--code); font: 14px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere;
+.approval-command { margin: 0; padding: 6px 8px; max-height: max(72px, min(180px, calc(var(--app-height) * .18))); overflow: auto;
+  border-radius: 6px; background: var(--code); font: 12px/1.45 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere;
   direction: ltr; unicode-bidi: bidi-override; -webkit-user-select: text; user-select: text; }
 .approval-escape { color: var(--error); font-weight: 700; }
 
-.approval-actions { display: flex; flex-wrap: wrap; gap: 10px; }
-.approval-actions .btn { flex: 1 1 0; }
-.approval-card .btn { background: var(--field); color: var(--card-ink); }
-.approval-card .btn-primary { background: var(--accent); color: var(--accent-ink); }
-.approval-card .btn-danger { color: var(--error); }
-/* 덜 강조하고 떨어뜨려, 옆의 단추를 누르려다 눌리지 않게 한다 */
-.approval-apart { margin-top: 6px; }
-.approval-card .approval-quiet, .approval-notice .approval-quiet { border-color: transparent; background: none; font-size: 14px; font-weight: 500; }
-.approval-card .approval-quiet { padding: 0 8px; color: var(--card-dim); text-decoration: underline; text-underline-offset: 3px; }
+.approval-btn { display: inline-flex; align-items: center; min-height: 28px; padding: 3px 10px; border: 1px solid var(--field-border); border-radius: 6px;
+  background: var(--card); color: var(--card-ink); font-size: 12px; font-weight: 500; line-height: 1.4; text-align: left; transition: transform .1s ease-out, opacity .12s; }
+.approval-choice { min-height: 26px; padding: 2px 10px; font-weight: 400; }
+.approval-primary, .approval-choice[aria-pressed="true"] { border-color: transparent; background: var(--approval-amber); color: var(--accent-ink); }
+.approval-danger { color: var(--error); }
+.approval-skip { margin-right: -10px; border-color: transparent; background: none; color: var(--card-dim); }
+.approval-card button:disabled { opacity: 1; }
+.approval-card .approval-off:disabled { opacity: .5; }
 
-.approval-question { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
-.approval-question + .approval-question { padding-top: 10px; border-top: 1px solid var(--line2); }
-.approval-choices { display: flex; flex-wrap: wrap; gap: 8px; }
-.approval-card .approval-choice { max-width: 100%; padding: 8px 14px; border-color: var(--field-border); font-weight: 500; text-align: left; }
-.approval-card .approval-choice[aria-pressed="true"] { border-color: transparent; background: var(--accent); color: var(--accent-ink); font-weight: 700; }
-.approval-input { display: block; width: 100%; min-height: var(--tap); max-height: 120px; padding: 9px 12px; resize: none; field-sizing: content;
-  border: 1px solid var(--field-border); border-radius: 10px; background: var(--field); color: var(--field-ink); }
+/* 세로로 쌓이면 넓힌 누르는 영역이 이웃 버튼을 덮지 않을 만큼 띄운다 */
+.approval-row { display: flex; gap: 6px; margin: 2px 0; }
+.approval-row > * { flex: none; white-space: nowrap; }
+.approval-stack { flex-direction: column; align-items: flex-start; gap: 16px; }
+.approval-question .approval-stack { gap: 18px; }
+.approval-stack > * { max-width: 100%; white-space: normal; }
+.approval-foot { display: flex; justify-content: space-between; margin-top: 4px; }
+
+.approval-question { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+.approval-question + .approval-question { margin-top: 6px; }
+.approval-input { display: block; width: 100%; min-height: var(--tap); max-height: 120px; padding: 9px 10px; resize: none; field-sizing: content;
+  border: 1px solid var(--field-border); border-radius: 6px; background: var(--card); color: var(--field-ink); }
+.approval-row + .approval-input { margin-top: 6px; }
 .approval-input::placeholder { color: var(--field-dim); opacity: 1; }
 
-.approval-notice { display: flex; align-items: center; gap: 8px; margin: 8px 12px 0; padding: 0 4px 0 12px;
-  border: 1px solid var(--line); border-radius: var(--radius); background: var(--room); font-size: 14px; }
-.approval-notice p { flex: 1; min-width: 0; padding: 8px 0; overflow-wrap: anywhere; }
+.approval-notice { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; padding: 8px 12px; }
+.approval-notice p { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.approval-dismiss { display: grid; flex: none; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; background: none; color: var(--card-dim); font-size: 12px; }

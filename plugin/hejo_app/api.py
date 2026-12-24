@@ -49,7 +49,8 @@ class HejoRoute(APIRoute):
                                           get_head_voice, put_head_voice, delete_head_voice,
                                           list_artifacts, batch_artifacts, create_artifact_collection, rename_artifact_collection,
                                           delete_artifact_collection, get_artifact, patch_artifact,
-                                          add_artifact_version, get_artifact_version, get_artifact_file)
+                                          add_artifact_version, get_artifact_version, get_artifact_file,
+                                          get_push, put_push_subscription, delete_push_subscription, push_presence, push_test)
             try:
                 response = await original(request)
             except errors.ApiError as exc:
@@ -1270,6 +1271,36 @@ async def events(request: Request) -> Response:
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+# -- 아이폰 알림(계약 6절 **아이폰 알림**) --------------------------------------------------------------------------------
+def _push():
+    return runtime.get_runtime().push
+
+
+@router.get("/push", include_in_schema=False)
+async def get_push(request: Request) -> Response:
+    return _ok(_push().info())
+
+
+@router.put("/push/subscription", include_in_schema=False)
+async def put_push_subscription(request: Request) -> Response:
+    return _ok(_push().put(await _body(request)))
+
+
+@router.delete("/push/subscription", include_in_schema=False)
+async def delete_push_subscription(request: Request) -> Response:
+    return _ok(_push().delete(await _body(request)))
+
+
+@router.post("/push/presence", include_in_schema=False)
+async def push_presence(request: Request) -> Response:
+    return _ok(_push().presence(await _body(request)))
+
+
+@router.post("/push/test", include_in_schema=False)
+async def push_test(request: Request) -> Response:
+    return _ok(await _push().test(await _body(request)))
 
 
 @router.get("/studio/packages", include_in_schema=False)

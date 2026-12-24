@@ -16,15 +16,26 @@ export const LIMITS = Object.freeze({
   // 표 하나를 그리는 크기(줄 × 칸). 브라우저는 표를 줄 × 칸만큼의 격자로 계산하므로 글이 짧아도 여기서 막는다.
   tableCells: 20000,
   tableColumns: 200,
+  // 첨부 한도. 서버의 ATTACHMENT_*(계약 3절)와 같은 값이다.
+  attachImages: 10,
+  attachTotal: 20,
+  attachBytes: 16 * 1024 * 1024,
+  topicTitleChars: 120,
+  topicPages: 20,                    // 진행 중 개수를 확정하려고 이어 읽는 주제 목록의 최대 쪽 수
+  recentTopics: 10,                  // 대화를 메모리에 남겨 두는 주제 수
 });
 
 export const TIMING = Object.freeze({
   requestMs: 20000,
   fileMs: 120000,                    // 파일 사본은 16 MiB까지다
+  uploadMs: 120000,                  // 첨부 올리기, 새 주제
+  compressMs: 120000,
+  voiceMs: 45000,                    // 통화 연결
   streamSilenceMs: 35000,            // 서버 keepalive는 15초
   streamStaleMs: 20000,              // 화면 복귀 때 이보다 오래 조용했으면 다시 연결한다
   reconnectMs: Object.freeze([1000, 2000, 4000, 8000, 16000, 30000]),
   resendWindowMs: 23 * 60 * 60 * 1000, // 서버의 client_message_id 보관은 24시간
+  startRetryMs: 60 * 60 * 1000,      // 새 주제의 결과를 모를 때 같은 요청을 다시 보낼 수 있는 시간
 });
 
 /** 시안 v23의 상태 단어. tone은 색 토큰(base.css의 .tone-*)을 고른다. */
@@ -35,12 +46,6 @@ export const STATUS_TONE = Object.freeze({
 
 /** 결제 허락의 pattern_key. 웹앱에서는 허락하지 않는다(서버도 거절한다). */
 export const PAYMENT_PATTERN_KEY = 'vault-payment';
-
-export const CHOICE_LABEL = Object.freeze({
-  allow_once: '이번만 허락',
-  allow_always_topic: '이 주제에서 계속 허락',
-  deny: '거절',
-});
 
 /** 결과물(아티팩트)의 종류와 이름. 이름은 맥 앱과 같다. */
 export const ARTIFACT_KIND = Object.freeze({ document: '문서', table: '표', web: '웹페이지', image: '그림', file: '파일' });
@@ -64,10 +69,20 @@ const ERROR_TEXT = Object.freeze({
 const CODE_TEXT = Object.freeze({
   invalid_credentials: '아이디나 비밀번호가 맞지 않아요.',
   already_resolved: '이미 처리됐어요.',
-  no_recipient: '받을 직원을 골라 주세요.',
-  topic_archived: '보관된 주제에는 보낼 수 없어요.',
+  no_recipient: '받을 직원이 없어요. @직원으로 지정하거나 프로젝트 담당을 정해 주세요.',
+  topic_archived: '보관된 주제예요.',
   not_a_member: '이 프로젝트에 없는 직원이에요.',
   expired_send: '보낸 지 오래돼 다시 보내지 않았어요. 대화에서 전달됐는지 확인해 주세요.',
+  attachment_too_large: '파일이 너무 커요. 16MB까지 보낼 수 있어요.',
+  too_many_attachments: '사진은 10장, 파일은 모두 20개까지 보낼 수 있어요.',
+  attachment_not_found: '첨부를 찾지 못했어요. 보관 기간(7일)이 지났을 수 있어요.',
+  topic_busy: '진행 중인 일이 있어 지금은 할 수 없어요. 끝난 뒤 다시 해 주세요.',
+  topic_deleted: '지워진 주제예요. 목록을 다시 확인해 주세요.',
+  agent_busy: '답하는 중에는 압축할 수 없어요. 답이 끝난 뒤 다시 해 주세요.',
+  delivery_not_retryable: '다시 시도할 수 없는 글이에요. 대화를 다시 확인해 주세요.',
+  head_not_assigned: '헤드가 지정되지 않았어요. 맥 앱 설정에서 헤드를 정해 주세요.',
+  hermes_unavailable: 'Hermes에 연결하지 못했어요. 서버를 확인해 주세요.',
+  hermes_error: 'Hermes에서 오류가 났어요. 잠시 뒤 다시 시도해 주세요.',
 });
 
 /** 화면에 보일 한국어 오류 문구. `error`는 ApiError 또는 {kind, code}. */
@@ -114,29 +129,74 @@ export function errorText(error) {
  * @property {{user_id: string, display_name: string}|null} user
  * @property {'connecting'|'live'|'reconnecting'|'stopped'} stream
  * @property {Project[]} projects         헤드 프로젝트가 있으면 맨 앞
- * @property {string|null} headProjectId
+ * @property {{state: 'loading'|'ready'|'missing'|'error', profile: string|null, projectId: string|null}} head
+ * @property {Object<string, string|null>} photos   직원 → avatar_version. 모르거나 null이면 이니셜
  * @property {string|null} projectId
  * @property {string|null} topicId
- * @property {boolean} listOpen
- * @property {{items: Topic[], after: string|null, loading: boolean, error: ErrorInfo|null}} topics
+ * @property {{items: Topic[], after: string|null, loading: boolean, error: ErrorInfo|null, complete: boolean}} topics  complete는 끝까지 읽음
  * @property {{topicId: string|null, items: Message[], before: string|null, loading: boolean, loadingOlder: boolean, error: ErrorInfo|null}} chat
  * @property {{run: number, id: string, version: number, title: string, kind: string, content: ArtifactContent|null,
  *   error: ErrorInfo|null, saving: boolean, saveError: ErrorInfo|null}|null} artifact  열린 결과물. content와 error가 모두 null이면 읽는 중
  * @property {Pending[]} pending
+ * @property {Object<string, string>} cardProjects   카드 대기가 있는 주제(cardTopicIds) → 프로젝트 id. 모르면 없다
+ * @property {{loaded: boolean, truncated: boolean}} pendingInfo
  * @property {string[]} cardTopicIds
  * @property {Object<string, true>} responding
  * @property {Object<string, string>} notices   대기 id → 알림 문구. 카드가 사라진 뒤에도 남고 session.dismissNotice나 주제 전환으로 지운다
  * @property {Send[]} sends
- * @property {Object<string, {text: string, to: string[]}>} drafts
+ * @property {Object<string, {text: string, to: string[]}>} drafts   열쇠는 draftKey(주제 id 또는 'new:<projectId>')
+ *
+ * 아래 가지는 적힌 모듈 하나만 쓴다.
+ * @property {Object<string, true>} unread                       session.js
+ * @property {string|null} focusPending                          session.js. '확인 필요'에서 연 주제
+ * @property {Object<string, object[]>} deliveries               session.js. 메시지 id → 전달(계약 5절 Delivery)
+ * @property {Object<string, {value: string|null, saving: boolean, error: ErrorInfo|null}>} ratings   session.js
+ * @property {{name: string, arg: any}|null} sheet               ui.js
+ * @property {{id: number, text: string, tone: 'info'|'error'}|null} toast   ui.js
+ * @property {{id: number, title: string, body: string, action: string, danger: boolean}|null} confirm   ui.js
+ * @property {Object<string, {value: object|null, loading: boolean, saving: boolean, error: (ErrorInfo & {step: 'save'|'load'})|null, notice: string|null}>} settings   settings.js. 열쇠는 'topicId/profile'
+ * @property {Object<string, {items: object[], current: object|null, config: {model: object|null, reasoning: string|null}|null, loading: boolean, error: ErrorInfo|null}>} models   settings.js
+ * @property {Object<string, {value: object|null, loading: boolean, compressing: boolean, error: ErrorInfo|null}>} context   settings.js. 열쇠는 'topicId/profile'
+ * @property {Object<string, {items: {name: string, description: string}[], loading: boolean, error: ErrorInfo|null}>} skills   commands.js
+ * @property {Object<string, Upload[]>} uploads                  attach.js. 열쇠는 draftKey
+ * @property {Object<string, {state: 'sending'|'failed'|'unknown'|'expired', clientId: string, firstSentAt: number, error: ErrorInfo|null}>} starts   newtopic.js
+ * @property {{topicId: string|null, items: object[], busy: Object<string, true>, notices: Object<string, string>}} secure   secure.js. 입력값은 넣지 않는다
+ * @property {{id: string, state: 'connecting'|'waiting'|'preview'|'confirm'|'live'|'ended', origin: string|null, sending: boolean, error: string|null}|null} secureScreen   securescreen.js
+ * @property {Voice} voice                                       voice/call.js
+ * @property {Push} push                                         push.js
+ *
+ * @typedef {{id: string, name: string, mime: string, size: number, kind: 'image'|'file',
+ *   state: 'reading'|'uploading'|'ready'|'failed', attachmentId: string|null, error: ErrorInfo|null}} Upload
+ * @typedef {{phase: 'idle'|'needsSetup'|'connecting'|'listening'|'thinking'|'speaking'|'asking'|'failed', need: string|null, failure: string|null,
+ *   topicId: string|null, startedAt: number|null, muted: boolean, deepNext: boolean, deep: boolean,
+ *   caption: {role: 'user'|'assistant', text: string, final: boolean}|null,
+ *   ended: {topicId: string, endedAt: number, duration: number, reason: string}|null, settings: object|null, enabling: boolean}} Voice
+ *   값 이름은 맥 VoiceContracts.swift와 같다. 시각과 길이는 밀리초다.
+ * @typedef {{supported: boolean, installed: boolean, permission: 'default'|'granted'|'denied', available: boolean|null, enabled: boolean,
+ *   kinds: string[], saving: boolean, error: string|null, lost: boolean, test: string|null}} Push
+ *   available은 서버가 알림을 보낼 수 있는지(아직 모르면 null), lost는 켜 둔 등록이 서버에서 사라져 꺼진 것을 아직 알리지 않았음이다.
  */
 
 /** @returns {State} */
 export function initialState() {
   return {
     phase: 'boot', blockedReason: null, expired: false, logoutUnconfirmed: false, epoch: 0, user: null, stream: 'stopped',
-    projects: [], headProjectId: null, projectId: null, topicId: null, listOpen: false,
-    topics: { items: [], after: null, loading: false, error: null },
+    projects: [], head: { state: 'loading', profile: null, projectId: null }, photos: {}, projectId: null, topicId: null,
+    topics: { items: [], after: null, loading: false, error: null, complete: false },
     chat: { topicId: null, items: [], before: null, loading: false, loadingOlder: false, error: null },
-    artifact: null, pending: [], cardTopicIds: [], responding: {}, notices: {}, sends: [], drafts: {},
+    artifact: null, pending: [], pendingInfo: { loaded: false, truncated: false }, cardTopicIds: [], cardProjects: {}, responding: {}, notices: {},
+    sends: [], drafts: {}, unread: {}, focusPending: null, deliveries: {}, ratings: {},
+    sheet: null, toast: null, confirm: null,
+    settings: {}, models: {}, context: {}, skills: {}, uploads: {}, starts: {},
+    secure: { topicId: null, items: [], busy: {}, notices: {} }, secureScreen: null,
+    voice: {
+      phase: 'idle', need: null, failure: null, topicId: null, startedAt: null, muted: false, deepNext: false, deep: false,
+      caption: null, ended: null, settings: null, enabling: false,
+    },
+    push: {
+      supported: false, installed: false, permission: 'default', available: null, enabled: false, kinds: [], saving: false,
+      error: null, lost: false, test: null, banner: null, notice: null, busy: null,
+      checking: false, unsure: false, allFailed: false, testing: false,
+    },
   };
 }

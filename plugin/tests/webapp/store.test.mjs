@@ -1,7 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { initialState } from '../../dashboard/webapp/js/contract.js';
-import { applyEvent, clearPrivate, createStore, mergeMessagePage, waitingCount } from '../../dashboard/webapp/js/store.js';
+import {
+  applyEvent, clearPrivate, createStore, isSilent, mergeMessagePage, mergePending, mergeProjects, removeTopic, waitingCount,
+} from '../../dashboard/webapp/js/store.js';
 
 const T = 'topic_example_1';
 
@@ -175,6 +177,38 @@ test('주제 이벤트는 편명 내림차순을 지키고 보관되면 목록�
   assert.deepEqual(state.cardTopicIds, []);
 });
 
+test('카드 대기는 프로젝트와 함께 넣고 함께 빼며, 개발 결정을 기다리는 헤드 주제도 센다', () => {
+  const cards = (state) => [state.cardTopicIds, state.cardProjects];
+  let state = apply(initialState(), updated(topic(3, { status: 'HOLDING', project_id: 'p2' })), updated(topic(4, { status: 'DEPARTED', dev_link: { attention: 'push' } })));
+  assert.deepEqual(cards(state), [['topic_3', 'topic_4'], { topic_3: 'p2', topic_4: 'p1' }]);
+  state = apply(state, updated(topic(4, { dev_link: { attention: null } })));
+  assert.deepEqual(cards(state), [['topic_3'], { topic_3: 'p2' }]);
+  const result = { items: [], card_topics: [{ topic_id: 'topic_7', project_id: 'p3' }, { topic_id: 'topic_8', project_id: 'p1' }] };
+  state = mergePending(state, result, [updated(topic(8, { archived: true, status: 'HOLDING' })), updated(topic(9, { status: 'HOLDING' }))]);
+  assert.deepEqual(cards(state), [['topic_7', 'topic_9'], { topic_7: 'p3', topic_9: 'p1' }]);
+  assert.deepEqual(state.pendingInfo, { loaded: true, truncated: false });
+  assert.deepEqual(cards(removeTopic(state, 'topic_7')), [['topic_9'], { topic_9: 'p1' }]);
+});
+
+test('프로젝트 목록에 나오지 않는 헤드와 지금 보는 내장 공간은 남긴다', () => {
+  const projects = [{ id: 'ph', kind: 'head', members: [] }, { id: 'old', kind: 'general', members: [] }, { id: 'fin', kind: 'finance', members: [] }];
+  const state = mergeProjects({ ...initialState(), projects, projectId: 'fin' }, [{ id: 'p1', members: [] }], []);
+  assert.deepEqual(state.projects.map((item) => item.id), ['ph', 'p1', 'fin']);
+});
+
+test('평가가 없는 완료 이벤트는 알고 있던 평가를 지우지 않는다', () => {
+  let state = apply(open([message(1, { rating: 'good' })]), completed(message(1, { text: '끼워 넣은 글까지' })));
+  assert.deepEqual([textOf(state, 1), state.chat.items[0].rating], ['끼워 넣은 글까지', 'good']);
+  state = mergeMessagePage(state, T, page([message(1, { rating: null })]), 'latest');
+  assert.equal(state.chat.items[0].rating, null);
+});
+
+test('첨부가 다르면 같은 글이라도 전달로 보지 않는다', () => {
+  const state = { ...open(), sends: [send('a', '', { attachments: [{ id: 'f1' }, { id: 'f2' }] })] };
+  assert.deepEqual(flags(apply(state, created(mine(1, '')))), [false]);
+  assert.deepEqual(flags(apply(state, created(mine(1, '', { attachments: [{ id: 'f2' }, { id: 'f1' }] })))), [true]);
+});
+
 test('대기와 직원 상태 이벤트', () => {
   const pending = { id: 'pnd_1', kind: 'approval', project_id: 'p1', topic_id: T };
   let state = { ...initialState(), projects: [{ id: 'p1', members: [{ profile: 'atlas', status: 'STANDBY' }] }] };
@@ -209,6 +243,13 @@ test('알림은 모아서 한 번 오고, 프레임이 오지 않아도 멈추�
   store.update((state) => ({ ...state, topicId: 'c' }));
   await new Promise((resolve) => { setTimeout(resolve, 200); });
   assert.deepEqual(seen, ['b']);
+});
+
+test('말없는 답은 표시와 정확히 같은 직원 글뿐이고 실패한 답과 카드는 아니다', () => {
+  for (const text of ['[SILENT]', ' silent\n', 'NO_REPLY', 'no reply']) assert.equal(isSilent(message(1, { text })), true, text);
+  for (const extra of [{ text: 'silent 모드로 바꿨어요' }, { text: '' }, { author_kind: 'user' }, { state: 'failed' }, { card: {} }]) {
+    assert.equal(isSilent(message(1, { text: 'silent', ...extra })), false);
+  }
 });
 
 test('내 답 필요는 주제마다 한 번 세고, 맡긴 주제에서 답할 수 있는 것은 지금 화면의 것으로 본다', () => {

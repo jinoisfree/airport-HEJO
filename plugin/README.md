@@ -95,11 +95,26 @@ uv run --directory plugin --with pytest python -m pytest -q -rs tests/test_contr
 
 ## 웹앱 (아이폰 채팅)
 
-- 주소는 `<Hermes 주소>/dashboard-plugins/hejo_app/webapp/index.html`이다. 사파리에서 열고 '홈 화면에 추가'로 설치한다.
-- 로그인, 주제 선택, 채팅, 전송, 허락·질문 응답, 결과물 칩과 보기를 한다. 맥 앱과 같은 API와 Hermes 로그인을 쓴다(계약 1.13절). 새 주제 만들기, 첨부 올리기, 결제 허락, 알림, 결과물 고치기와 웹페이지 실행은 없다.
-- 브라우저 표준 ES 모듈과 CSS만 쓴다. `js/main.js`가 `api.js`(통신)·`xhr.js`·`events.js`(SSE)·`store.js`와 `session.js`(상태·동기화)·`outbox.js`(전송·재시도)·`views/`(화면)를 조립하고, `artifacts.js`가 답에서 결과물을 찾는다. 자료 모양은 `js/contract.js`에 있다.
+- 주소는 `<Hermes 주소>/dashboard-plugins/hejo_app/webapp/index.html`이다. 사파리에서 열고 '홈 화면에 추가'로 설치한다. 0.8.13 이하에서 추가한 아이콘은 화면 아래가 비므로 지우고 다시 추가한다.
+- 맥 앱의 라이트 모드(작은 창)와 같은 화면과 기능이다: 관제실 그림, 프로젝트와 주제, 새 주제, 첨부, 모델·추론·권한, 답 평가, `/commands`·`/skills`, 허락·질문·보안 입력, 헤드 통화, 결과물 보기, 아이폰 알림. 맥 앱과 같은 API와 Hermes 로그인을 쓴다(계약 1.13절).
+- 결제 허락과 금고는 맥 앱에서만 한다. 결과물 고치기와 웹페이지 실행도 없다.
+- 통화는 Hermes v1.0.4 이상과 HTTPS 주소가 필요하다. 화면을 잠그거나 다른 앱으로 넘어가면 끝난다.
+- 브라우저 표준 ES 모듈과 CSS만 쓴다. `js/main.js`가 `api.js`(통신)·`xhr.js`·`events.js`(SSE)·`store.js`와 `session.js`(상태·동기화)·`outbox.js`(전송·재시도)와 기능별 동작 모듈(`attach`·`newtopic`·`settings`·`commands`·`secure`·`securescreen`·`voice/`·`push`), `views/`(화면)를 조립하고, `artifacts.js`가 답에서 결과물을 찾는다. 자료 모양은 `js/contract.js`에 있다.
 - 대화·인증 정보를 브라우저에 저장하지 않고, 본문은 DOM 노드와 글자로만 그린다(`tests/test_webapp_static.py`가 검사).
-- 시험: `node --test plugin/tests/webapp/*.test.mjs`(단위), `HEJO_TEST_BROWSER=<시험용 Chromium> … pytest tests/test_webapp_browser.py`(실제 라우터 + 가짜 Hermes), `scripts/webapp/`(WebKit 확인).
+- 시험: `node --test plugin/tests/webapp/*.test.mjs`(단위), `HEJO_TEST_BROWSER=<시험용 Chromium> … pytest tests/test_webapp_browser.py tests/test_webapp_light.py`(실제 라우터 + 가짜 Hermes), `tests/test_webapp_smooth.py`(끊김 측정, 혼자 돌린다), `scripts/webapp/`(WebKit 확인).
+
+### 아이폰 알림
+
+- iOS 16.4 이상에서 **홈 화면에 추가한 앱**으로 열고, 이름 칸(직원 이름 · 연결됨) → 알림 → '알림 켜기'를 누른다. 허락 대기, 질문, 답 완료, 실패를 알리며 대화 내용은 넣지 않는다. 소리와 진동은 아이폰 설정을 따른다.
+- 꺼진 알림은 저절로 켜지지 않는다. 그 아이폰에서 '다시 켜기'를 눌러야 한다. 아이폰을 잃어버렸으면 다른 기기의 웹앱에서 '모든 기기 알림 끄기'를 누른다.
+- 서명 열쇠는 `$HERMES_HOME/hejo_app/push_vapid.pem`(권한 600)이고 처음 필요할 때 만들어진다. 백업에 들어가지 않는다. 지우면 새로 만들어지고 모든 아이폰에서 다시 켜야 한다.
+- '서버에서 알림을 쓸 수 없어요'가 보이면 `scripts/hermes/check-deps.sh`로 `httpx`와 `cryptography`를 확인하고, 열쇠 파일이 일반 파일이고 소유자가 Hermes를 돌리는 사용자이며 권한이 600인지 본다. 파일은 저절로 덮어쓰지 않는다. 내용이 깨졌으면 파일을 다른 곳으로 옮기고 Hermes를 다시 시작한 뒤 아이폰에서 다시 켠다.
+- 플러그인 DB를 예전 사본으로 되돌리면 등록도 그때로 돌아간다. 되돌린 뒤 '모든 기기 알림 끄기'를 누르고 필요한 기기만 다시 켠다.
+- 알림이 없던 이전 버전으로 되돌렸다가 다시 올릴 때는, 올리기 전에 Hermes를 멈추고 남은 등록을 비운다. 이전 버전은 로그아웃할 때 등록을 정리하지 않기 때문이다.
+
+  ```bash
+  sqlite3 "$HERMES_HOME/hejo_app/hejo.db" "DELETE FROM push_subscriptions;"
+  ```
 
 ## 설계 선택
 

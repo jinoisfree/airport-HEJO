@@ -29,6 +29,7 @@ from .engine import Engine
 from .events import EventBus
 from .format_guide import _customer_topic
 from .hire import load_templates
+from .push import Push, create_push
 from .runner import CustomerSessionReader, HermesAdmin, HermesRunner, SessionRef
 from .service import Service
 from .store import Store
@@ -62,6 +63,7 @@ class Runtime:
     tool_listener: Any = None  # 다른 프로세스의 직원 도구를 받는 통로(`tool_relay.Listener`)
     head: Any = None  # `head.Head`: 헤드 기억과 도구(작업기는 `ensure_background`에서 시작한다)
     head_caught_up: bool = False  # 위임 보고의 시작 복구를 했는가(`head_catch_up`, 한 번만)
+    push: Push | None = None  # 아이폰 알림. API는 요청 때마다 이 자리를 읽는다
     owner_pid: int = field(default_factory=os.getpid, init=False)
 
     def attach_studio(self, bridge) -> None:
@@ -76,6 +78,8 @@ class Runtime:
 
     def ensure_background(self) -> None:
         """고객 채널 발견·가져오기 주기 작업을 (아직 없으면) 이벤트 루프 안에서 시작한다. 루프 밖에서 부르면 아무것도 하지 않는다."""
+        if self.push is not None:
+            self.push.start()  # 고객 채널이 없는 설치에서도 알림은 돈다
         self.engine.bind_loop()  # 연결 스레드가 넘긴 자동 차례를 이 루프에서 돌린다(6절 **후속 답**)
         if not self.auto_poll or self.customers is None or self.customers.running:
             return
@@ -122,6 +126,8 @@ class Runtime:
     async def shutdown(self) -> None:
         # 들어오는 길(자동 차례, 직원 도구)을 먼저 막고 엔진과 저장소를 맨 뒤에 닫는다.
         # 다른 실행 환경이 같은 러너를 이어 쓰면 그쪽 연결은 건드리지 않는다. 남은 후속 답은 `engine.shutdown`이 정리한다
+        if self.push is not None:
+            await self.push.close()  # 끝내면서 생기는 이벤트로 아이폰을 울리지 않는다
         if getattr(self.runner, "auto_turn_listener", None) == self.engine.accept_auto_turn:
             self.runner.auto_turn_listener = None
         if self.tool_listener is not None:
@@ -232,7 +238,8 @@ def build_runtime(
     if recover:
         engine.recover()
     runtime = Runtime(store, bus, views, announcer, engine, service, runner, admin, clock, customers=sync,
-                      keepalive_seconds=keepalive_seconds, auto_poll=poll and customers is not None, head=head)
+                      keepalive_seconds=keepalive_seconds, auto_poll=poll and customers is not None, head=head,
+                      push=create_push(store, bus, views, clock))
     if hasattr(runner, "secure_input_listener"):
         runtime.secure_listener = _SecureInputListener(runtime, Path(home))
         runner.secure_input_listener = runtime.secure_listener

@@ -1,0 +1,172 @@
+// 새 주제 시작. 규칙은 맥 TopicStartCard.swift, TopicStart.swift(classify), RecipientDisplay.swift와 같다.
+// 결과를 모르면 처음 보낸 요청의 사본을 같은 client_message_id로만 다시 보낸다. 그래야 주제가 두 개 생기지 않는다(계약 6절 멱등).
+import { LIMITS, TIMING } from './contract.js';
+
+const DELETED_TEXT = '이 요청으로 만든 주제가 이미 삭제되어 목록을 다시 불러왔어요.';
+const BAD_RESPONSE = Object.freeze({ kind: 'server', code: 'bad_response' });
+const MENTION = /(?:^|\s)@([^\s,.;:!?()[\]{}<>"']+)/g;
+
+export const draftKey = (projectId) => `new:${projectId}`;
+
+/** 서버(파이썬 len)와 같은 코드 포인트 수. */
+export const countChars = (text) => (text.length <= LIMITS.sendTextChars ? text.length : [...text].length);
+
+export const isSendable = (text) => text.trim() !== '' && countChars(text.trim()) <= LIMITS.sendTextChars;
+
+/** 글을 쓰고 고칠 수 있는가. 확정된 거절 뒤도 그렇다. */
+export const isEditable = (state, projectId) => ['failed', undefined].includes(state.starts[projectId]?.state);
+
+/** 글이나 첨부가 있으면 바깥을 눌러도 닫지 않는다. */
+export const hasContent = (state, projectId) =>
+  Boolean(state.drafts[draftKey(projectId)]?.text || state.uploads[draftKey(projectId)]?.length);
+
+const fold = (text) => text.normalize('NFC').toLowerCase();
+
+function findMember(token, members) {
+  const typed = fold(token);
+  let best = null;
+  let length = 0;
+  for (const member of members) {
+    for (const name of [member.profile, member.display_name]) {
+      const wanted = fold(name || '');
+      // 한글 조사가 붙은 것(@아틀라스에게)은 같은 이름이고, 영문·숫자가 이어지면(@Atlasia) 다른 이름이다.
+      if (wanted.length <= length || !typed.startsWith(wanted) || /^[\w-]/.test(typed.slice(wanted.length))) continue;
+      best = member;
+      length = wanted.length;
+    }
+  }
+  return best;
+}
+
+/**
+ * 받는 직원. 글의 @이름이 유일한 지정이고 없으면 프로젝트 담당이다. members가 비면 보낼 수 없다.
+ * @returns {{state: 'mentioned'|'lead'|'unknown'|'none', members: import('./contract.js').Member[]}}
+ */
+export function recipientOf(text, project) {
+  const crew = project?.members || [];
+  const found = new Set();
+  for (const [, token] of text.matchAll(MENTION)) {
+    const member = findMember(token, crew);
+    if (!member) return { state: 'unknown', members: [] };
+    found.add(member);
+  }
+  if (found.size) return { state: 'mentioned', members: [...found] };
+  const lead = crew.find((member) => member.profile === project?.lead_profile);
+  return lead ? { state: 'lead', members: [lead] } : { state: 'none', members: [] };
+}
+
+const draftRecipient = (state, projectId) =>
+  recipientOf(state.drafts[draftKey(projectId)]?.text || '', state.projects.find((item) => item.id === projectId));
+
+/** 카드를 연 때의 헤드(owner)와 지금 헤드가 다르면 보낼 수 없는 이유. 새 헤드를 직접 지정한 글은 보낼 수 있다. */
+export function headWarning(state, projectId, owner) {
+  const { head } = state;
+  if (!owner || !head.profile || head.profile === owner || head.projectId !== projectId || !hasContent(state, projectId)) return null;
+  const { state: rule, members } = draftRecipient(state, projectId);
+  if (rule === 'mentioned' && members.length === 1 && members[0].profile === head.profile) return null;
+  if (state.starts[projectId]?.state === 'unknown') return '헤드가 바뀌어 재전송할 수 없어요. 이전 요청 결과를 확인하세요.';
+  return `헤드가 바뀌었어요. 이 초안을 보내려면 @${head.profile}로 받는 직원을 지정하세요.`;
+}
+
+/** 서버가 아무것도 만들지 않은 것이 확실한 실패. 401과 5xx를 비롯한 나머지는 만들어졌을 수 있다. */
+const isRejected = (failure) => failure?.contract === true && failure.status >= 400 && failure.status < 500;
+
+const isStarted = (value) =>
+  typeof value?.topic?.id === 'string' && typeof value.message?.id === 'string' && Array.isArray(value.deliveries);
+
+export function createStarts({ api, store, session, ui, attach, newId, now }) {
+  /** 프로젝트 id → 보낸 요청의 사본. 첨부 원본이 들어 있어 상태에 두지 않는다. */
+  const runs = new Map();
+  session.onForget(() => runs.clear());
+
+  const isCurrent = (run) => runs.get(run.projectId) === run;
+
+  function show({ projectId, clientId, firstSentAt }, state, error = null) {
+    store.update((before) => ({ ...before, starts: { ...before.starts, [projectId]: { state, clientId, firstSentAt, error } } }));
+  }
+
+  /** 내용을 두고 고칠 수 있게 한다. 사본을 버렸으므로 다음 시도는 새 번호를 쓴다. */
+  function fail(run, error) {
+    runs.delete(run.projectId);
+    show(run, 'failed', { kind: error?.kind || 'invalid', code: error?.code ?? null });
+  }
+
+  /** 카드를 닫고 글·첨부·사본을 버린다. */
+  function discard(projectId) {
+    runs.delete(projectId);
+    const { sheet } = store.get();
+    if (sheet?.name === 'newtopic' && sheet.arg?.projectId === projectId) ui.close();
+    store.update((state) => {
+      const { [projectId]: _, ...starts } = state.starts;
+      return { ...state, starts };
+    });
+    session.setDraft(draftKey(projectId), null);
+    attach.clear(draftKey(projectId));
+  }
+
+  async function send(run) {
+    let failure = null;
+    const { ok, stale, value, error } = await session.request(async () => {
+      try {
+        return await api.startTopic(run.projectId, run.body);
+      } catch (reason) {
+        failure = reason; // request의 error에는 계약 오류였는지가 남지 않는다.
+        throw reason;
+      }
+    });
+    // 그 사이 카드를 닫았으면 결과를 버린다. 만들어진 주제는 이벤트로 목록에 나타난다.
+    if (stale || !isCurrent(run)) return;
+    if (ok && isStarted(value)) {
+      discard(run.projectId);
+      session.selectTopic(value.topic.id);
+      session.noteDeliveries(value.deliveries);
+    } else if (!isRejected(failure)) {
+      show(run, 'unknown', error ?? BAD_RESPONSE);
+    } else if (failure.code === 'topic_deleted') {
+      discard(run.projectId);
+      ui.toast(DELETED_TEXT, { tone: 'error' });
+      session.reload();
+    } else {
+      fail(run, failure);
+    }
+  }
+
+  return {
+    async start(projectId) {
+      const state = store.get();
+      const text = state.drafts[draftKey(projectId)]?.text || '';
+      const { state: rule, members } = draftRecipient(state, projectId);
+      if (!isEditable(state, projectId) || !isSendable(text) || !members.length) return;
+      const run = { projectId, clientId: newId(), firstSentAt: now(), body: null };
+      runs.set(projectId, run);
+      show(run, 'sending');
+      let attachments;
+      try {
+        attachments = await attach.inline(draftKey(projectId));
+      } catch (error) {
+        if (isCurrent(run)) fail(run, error);
+        return;
+      }
+      if (!isCurrent(run)) return;
+      run.body = { text: text.trim(), client_message_id: run.clientId };
+      if (rule === 'mentioned') run.body.to = members.map((member) => member.profile); // 없으면 서버가 담당에게 보낸다.
+      if (attachments.length) run.body.attachments = attachments;
+      await send(run);
+    },
+
+    async retry(projectId) {
+      const run = runs.get(projectId);
+      if (store.get().starts[projectId]?.state !== 'unknown' || !run) return;
+      if (now() - run.firstSentAt >= TIMING.startRetryMs) {
+        runs.delete(projectId);
+        show(run, 'expired');
+        session.reload();
+        return;
+      }
+      show(run, 'sending');
+      await send(run);
+    },
+
+    cancel: discard,
+  };
+}

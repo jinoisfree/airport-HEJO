@@ -37,3 +37,12 @@ export function shortTime(value, now = new Date()) {
   const time = `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
   return date.toDateString() === now.toDateString() ? time : `${date.getMonth() + 1}월 ${date.getDate()}일 ${time}`;
 }
+
+/** index.html의 #icons 템플릿에서 그림 하나를 복제한다. 크기는 글자 크기를 따르고 색은 글자색이다. @returns {SVGElement} */
+export function icon(name) {
+  const source = document.getElementById('icons')?.content.querySelector(`[data-icon="${name}"]`);
+  if (!source) throw new Error(`icon(): ${name} 그림이 없다`);
+  const node = document.importNode(source, true);
+  node.setAttribute('aria-hidden', 'true');
+  return node;
+}

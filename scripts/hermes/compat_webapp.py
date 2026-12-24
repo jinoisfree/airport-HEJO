@@ -30,12 +30,42 @@ STATIC_FILES = (
     ("css/base.css", ("text/css",)),
     ("manifest.json", ("application/json", "application/manifest+json")),
     ("icons/icon-180.png", ("image/png",)),
+    # 자바스크립트 형식이 아니면 브라우저가 서비스 워커로 등록하지 않는다.
+    ("sw.js", SCRIPT_TYPES),
+    # 여러 단계 아래 폴더의 파일도 같은 규칙으로 나가야 한다.
+    ("js/voice/hermes/voice-live.js", SCRIPT_TYPES),
+    ("office/phone.webp", ("image/webp",)),
+    ("office/phone.json", ("application/json",)),
+    ("office/daylight/sky.png", ("image/png",)),
 )
 # dashboard 폴더 안의 서버 코드와, 폴더 밖으로 나가려는 경로
 PRIVATE_FILES = ("/plugin_api.py", "/webapp/../plugin_api.py", "/..%2Fhejo_app%2Fapi.py", "/..%2Fplugin.yaml")
-# 없는 대기에 답하면 게이트를 지난 요청만 플러그인의 404를 받고, 아무것도 기록되지 않는다.
-WRITE_PATH = PLUGIN_PREFIX + "/pending/pnd_compat_missing/respond"
-WRITE_BODY = {"choice": "deny"}
+MISSING_TOPIC = "/topics/topic_compat_missing"
+
+
+class Write(NamedTuple):
+    method: str
+    path: str
+    body: Any
+    code: str  # 게이트를 지나면 플러그인이 404와 함께 주는 오류 코드
+
+
+# 웹앱이 쓰는 방법마다 하나. 없는 대기와 주제에 보내므로 아무것도 기록되지 않는다.
+WRITES = (
+    Write("POST", "/pending/pnd_compat_missing/respond", {"choice": "deny"}, "pending_not_found"),
+    Write("PUT", MISSING_TOPIC + "/agents/default/settings", {"reasoning": "high"}, "topic_not_found"),
+    Write("PATCH", MISSING_TOPIC, {"title": "호환 검사"}, "topic_not_found"),
+    Write("DELETE", MISSING_TOPIC, None, "topic_not_found"),
+)
+# 아이폰 알림 경로(계약 6절). 없는 등록을 가리키므로 게이트가 새더라도 바뀌거나 밖으로 나가는 것이 없다.
+MISSING_DEVICE = "https://web.push.apple.com/compat-missing"
+PUSH_ROUTES = (
+    ("GET", "/push", None),
+    ("PUT", "/push/subscription", {"id": "compat-missing", "rev": 1, "kinds": []}),
+    ("DELETE", "/push/subscription", {"endpoint": MISSING_DEVICE}),
+    ("POST", "/push/presence", {"endpoint": MISSING_DEVICE, "visible": True}),
+    ("POST", "/push/test", {"id": "compat-missing"}),
+)
 SESSION_COOKIE = "hermes_session_at"
 
 
@@ -190,6 +220,11 @@ class Checks:
         status, _, _ = Browser(self.browser.origin).first_byte(PLUGIN_PREFIX + "/events", self.stream_timeout)
         expect(status == 401, f"HTTP {status}")
 
+    def push_needs_login(self) -> None:
+        for method, path, body in PUSH_ROUTES:
+            status = self.browser.request(method, PLUGIN_PREFIX + path, body=body, cookies=False).status
+            expect(status == 401, f"{method} {path} HTTP {status}")
+
     # -- 로그인 --
     def login(self) -> None:
         reply = self.browser.request("POST", "/auth/password-login", body={**self.credentials, "next": INDEX})
@@ -224,15 +259,31 @@ class Checks:
         body = reply.json()
         expect(isinstance(body, dict) and isinstance(body.get("items"), list), "프로젝트 목록 모양이 아님")
 
-    def write_same_origin(self) -> None:
+    def push_after_login(self) -> None:
+        """게이트는 없는 경로에도 401을 준다. 로그인 뒤의 답까지 봐야 경로가 실제로 있는 것을 안다."""
         self._logged_in()
-        reply = self.browser.request("POST", WRITE_PATH, body=WRITE_BODY)
-        expect(reply.status == 404 and error_code(reply) == "pending_not_found",
-               f"플러그인의 404 pending_not_found가 아님(HTTP {reply.status})")
+        reply = self.browser.request("GET", PLUGIN_PREFIX + "/push")
+        expect(reply.status == 200, f"HTTP {reply.status}")
+        body = reply.json()
+        expect(isinstance(body, dict) and body.keys() == {"public_key", "gate"}, "응답 모양이 아님")
+        expect(all(isinstance(value, str) and value for value in body.values()), "서버에서 알림을 쓸 수 없음")
 
-    def write_other_page(self, site: str, origin: str) -> None:
+    def delete_with_body(self) -> None:
+        """알림 끄기는 DELETE의 본문으로 대상을 알린다. 없는 주소라 지워지는 것은 없다."""
         self._logged_in()
-        reply = self.browser.request("POST", WRITE_PATH, body=WRITE_BODY, site=site, origin=origin)
+        reply = self.browser.request("DELETE", PLUGIN_PREFIX + "/push/subscription", body={"endpoint": MISSING_DEVICE})
+        expect(reply.status == 200, f"HTTP {reply.status}")
+        expect(reply.json() == {"removed": 0}, "응답이 {removed: 0}이 아님")
+
+    def write_same_origin(self, write: Write) -> None:
+        self._logged_in()
+        reply = self.browser.request(write.method, PLUGIN_PREFIX + write.path, body=write.body)
+        expect(reply.status == 404 and error_code(reply) == write.code,
+               f"플러그인의 404 {write.code}가 아님(HTTP {reply.status})")
+
+    def write_other_page(self, write: Write, site: str, origin: str) -> None:
+        self._logged_in()
+        reply = self.browser.request(write.method, PLUGIN_PREFIX + write.path, body=write.body, site=site, origin=origin)
         expect(reply.status == 403, f"HTTP {reply.status}")
         expect(error_code(reply) is None, "게이트가 아니라 플러그인이 답함")
 
@@ -251,21 +302,30 @@ class Checks:
         status = self.browser.request("GET", PLUGIN_PREFIX + "/projects").status
         expect(status == 401, f"로그아웃 뒤 HTTP {status}")
 
-    def items(self) -> list[tuple[str, Callable[[], None]]]:
+    def write_items(self, write: Write) -> list[tuple[str, Callable[[], None]]]:
+        label = "쓰기" if write.method == "POST" else write.method
         sibling = "http://127.0.0.1:1"  # 같은 사이트의 다른 포트
+        return [
+            (f"같은 출처 {label} 통과", lambda: self.write_same_origin(write)),
+            (f"same-site {label} 403", lambda: self.write_other_page(write, "same-site", sibling)),
+            (f"cross-site {label} 403", lambda: self.write_other_page(write, "cross-site", "https://example.com")),
+        ]
+
+    def items(self) -> list[tuple[str, Callable[[], None]]]:
         return [
             ("로그인 없이 첫 화면", self.index),
             *((f"로그인 없이 {name}", lambda name=name, kinds=kinds: self.static_file(name, kinds)) for name, kinds in STATIC_FILES),
             ("서버 코드 비공개", self.private_files),
             ("로그인 없이 API 401", self.api_needs_login),
             ("로그인 없이 이벤트 401", self.events_need_login),
+            ("로그인 없이 알림 경로 401", self.push_needs_login),
             ("비밀번호 로그인", self.login),
             ("로그인 next 유지", self.next_kept),
             ("쿠키 HttpOnly·SameSite", self.cookie_attributes),
             ("로그인 뒤 API 200", self.api_after_login),
-            ("같은 출처 쓰기 통과", self.write_same_origin),
-            ("same-site 쓰기 403", lambda: self.write_other_page("same-site", sibling)),
-            ("cross-site 쓰기 403", lambda: self.write_other_page("cross-site", "https://example.com")),
+            ("로그인 뒤 알림 열쇠", self.push_after_login),
+            *(item for write in WRITES for item in self.write_items(write)),
+            ("DELETE 본문 전달", self.delete_with_body),
             ("이벤트 첫 바이트", self.events_first_byte),
             ("로그아웃 뒤 401", self.logout),
         ]

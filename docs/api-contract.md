@@ -78,8 +78,8 @@
 | `GET /api/auth/me` | C | 현재 로그인 세션(인증 판정) | 소스 | `hermes/auth-me-ok.json`, `hermes/auth-me-gated-401.json`, `hermes/gated-session-expired-401.json` |
 | `GET /api/profiles` | C | 직원(프로필) 목록 | 소스 | `hermes/profiles-list-ok.json`, `hermes/profiles-list-unauthorized-401.json` |
 | `GET /dashboard-plugins/hejo_app/webapp/…` (공개) | 웹앱(브라우저) | 플러그인 `dashboard/` 폴더의 정적 파일(1.13절). 확장자 허용 목록, `Cache-Control: no-store`, 폴더 색인 없음 | 소스 | 없음(정적 파일) |
-| `GET /api/audio/voice-live/status?profile=` (선택, 장부 `undecided`) | C | 헤드 음성대화를 열 수 있는지와 그 프로필의 음성 계정 방식(`engines["gpt-live"]`). 음성을 켠 뒤에만 부른다 | 소스 | `hermes/voice-live-status-ok.json` |
-| `POST /api/audio/voice-live/session?profile=` (선택, 장부 `undecided`) | C | 통화 연결 정보(SDP) 교환. 계정·토큰은 Hermes 밖으로 나오지 않는다 | 소스 | `hermes/voice-live-session-ok.json`, `hermes/voice-live-session-quota-502.json` |
+| `GET /api/audio/voice-live/status?profile=` (선택, 장부 `undecided`) | C, 웹앱 | 헤드 음성대화를 열 수 있는지와 그 프로필의 음성 계정 방식(`engines["gpt-live"]`). 음성을 켠 뒤에만 부른다 | 소스 | `hermes/voice-live-status-ok.json` |
+| `POST /api/audio/voice-live/session?profile=` (선택, 장부 `undecided`) | C, 웹앱 | 통화 연결 정보(SDP) 교환. 계정·토큰은 Hermes 밖으로 나오지 않는다 | 소스 | `hermes/voice-live-session-ok.json`, `hermes/voice-live-session-quota-502.json` |
 | `/api/plugins/hejo_app/…` | C | 플러그인 마운트. 켜지 않으면 404 | 소스 | `hermes/plugin-not-enabled-404.json` |
 | `hermes gateway attach --json` (argv는 공개 `hermes_cli.chat_launch.hermes_command`) | B | 프로필별 공유 게이트웨이의 주소·1회용 티켓 받기 | 소스·실행 | 없음(출력 모양은 1.5절) |
 | `hermes machines list --json`·`hermes machines test --json` (선택, `v1.0.5`부터) | B | 등록한 SSH 컴퓨터의 이름·사용 허용·연결 여부 | 소스 | 없음(6절 **작업을 맡길 컴퓨터**) |
@@ -288,15 +288,18 @@
 
 ### 1.13 웹앱 연결 (웹앱 규칙)
 
-브라우저(아이폰 사파리의 홈 화면 앱 포함)에서 여는 웹앱이 이 계약의 API를 쓰는 규칙이다. 경로·요청·응답 모양은 새로 만들지 않고 4절 그대로 쓴다. 코드는 `plugin/dashboard/webapp/`다.
+브라우저(아이폰 사파리의 홈 화면 앱 포함)에서 여는 웹앱이 이 계약의 API를 쓰는 규칙이다. 경로·요청·응답 모양은 4절과 6절 확장 경로의 것만 쓴다. 코드는 `plugin/dashboard/webapp/`다.
 
 1. **주소.** `<기준 주소>/dashboard-plugins/hejo_app/webapp/index.html`(1.8절의 같은 기준 주소). Hermes가 로그인 없이 내보내는 정적 경로라서 이 폴더의 파일은 누구나 읽을 수 있다. 주소·계정·토큰·대화·프로젝트 이름 같은 설치별 값을 넣지 않는다.
 2. **로그인.** 1.2절의 기존 호출(`/api/status`, `/api/auth/providers`, `/auth/password-login`, `/api/auth/me`)과 `POST /auth/logout`만 쓴다. `401`이면 로그인을 다시 받고 쓰던 글은 화면이 열려 있는 동안 유지한다. 다시 로그인한 `user_id`가 다르면 이전 내용을 모두 버린다. 비밀번호를 자동으로 다시 보내지 않는다.
 3. **쿠키와 쓰기.** 세션 쿠키는 Hermes가 쓰고(HttpOnly) 웹앱은 읽지 않는다. 모든 요청은 같은 출처로만 보낸다. 다른 사이트가 보낸 쓰기는 Hermes가 `Sec-Fetch-Site`·`Origin`으로 거절한다.
-4. **저장 금지.** 대화·인증 정보를 브라우저 저장소와 서비스 워커 캐시에 두지 않는다. 화면 메모리에만 두고, 로그아웃하거나 다른 사용자로 로그인하거나 페이지가 닫히면 버린다.
+4. **저장 금지.** 대화·인증 정보를 브라우저 저장소와 서비스 워커 캐시에 두지 않는다. 화면 메모리에만 두고, 로그아웃하거나 다른 사용자로 로그인하거나 페이지가 닫히면 버린다. 서비스 워커는 `sw.js` 하나이고 아이폰 알림을 표시하고 누름을 전하는 일만 한다. 요청을 가로채거나 무엇을 저장하지 않으며, 사용자가 알림을 켤 때만 등록한다.
 5. **이벤트.** `GET /events`는 첫 바이트를 받은 뒤 목록·메시지·대기를 읽는다(서버가 첫 바이트 직전에 구독한다). `since`로 이어받은 뒤에도 열린 주제의 최신 페이지와 `GET /pending`을 다시 읽는다(`message.delta`는 재생되지 않는다, 11.1절). `410 cursor_expired`·`400 invalid_cursor`면 `since` 없이 연결하고 다시 읽는다.
 6. **본문 표시.** 서식은 1.11절을 따른다. 본문은 신뢰하지 않는 입력이라 DOM 노드와 글자로만 그리고 HTML로 해석하지 않는다. 아티팩트의 웹페이지와 그림도 실행하거나 그리지 않고 원문으로 보인다.
 7. **결제 허락.** `pattern_key`가 `vault-payment`인 허락은 웹앱에서 받지 않고 맥 앱에서 하도록 안내한다.
+8. **음성 통화.** 6절 **헤드 음성대화**와 같은 규칙이고 요금 관문도 같다. 소리만 브라우저의 WebRTC로 OpenAI와 직접 오간다. 이것이 3번(같은 출처)의 유일한 예외이며 연결 정보는 Hermes 경로로만 주고받는다. 화면이 잠기거나 다른 앱으로 넘어가거나 로그아웃하거나 헤드가 바뀌면 통화를 끝내고 마이크를 놓는다. 소리와 연결 정보는 저장하지 않는다.
+9. **보안 입력.** 6절 **보안 입력 카드**의 규칙을 그대로 따른다. 값은 입력칸에만 있고 보내면 바로 지우며 결과를 몰라도 다시 보내지 않는다. 브라우저 조작 화면은 사용자가 "화면 열기"를 누른 뒤에만 읽는다(먼저 연 기기가 제어권을 갖는다). 화면 그림은 canvas에만 그리고 닫으면 지운다.
+10. **아이폰 알림.** 홈 화면에 추가한 웹앱이 표준 Web Push를 쓴다(6절 **아이폰 알림**). 등록은 사용자가 그 기기에서 켜기를 누를 때만 만든다. 등록이 서버에서 사라졌으면 다시 만들지 않고 꺼짐으로 보인다. 로그아웃하거나 다른 사용자로 로그인하면 등록을 지운다.
 
 ## 2. HermesRunner 인터페이스 (플러그인 ↔ Hermes)
 
@@ -888,6 +891,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 - 입력 또는 모든 누름을 확인하면 `200 {"state":"entered"}`다. `wait`의 `{"action":"done"}`은 브라우저에 아무것도 넣지 않고 `200 {"state":"done"}`이다. 전송 전에 중지한 경우 대상 변경은 `409 secure_input_stale`, 입력 제한은 `409 secure_input_rejected`, 숫자 버튼을 확정할 수 없으면 `409 keypad_not_found`이며 도구는 `failed`다. 전송을 시작한 뒤 차단·잘림·일부 누름·문서 변경·응답 유실 등으로 전체 결과를 확인하지 못하면 `409 secure_input_unconfirmed`이며 도구는 `unconfirmed`다. 처리 중 기다림이 끝나거나 중계가 실제 요청을 보냈을 수 있는 시점 이후 결과를 확인하지 못해도 도구는 `unconfirmed`다.
 - 앱은 서버 응답을 받은 뒤에 카드를 닫고, 같은 카드의 전송이 진행 중이면 다시 보내지 않는다. 중복 전송과 늦은 목록으로 닫힌 카드를 되살리지 않는다. 입력 확인·전송 전 미입력·결과 불명을 구분한다. "전달되지 않았습니다"는 선점 전 거부가 확정된 응답(`400`, `secure_input_stale`, `secure_input_rejected`, `keypad_not_found`)에만 쓴다. `404`는 처리 중·종료·없음을 모두 뜻하므로 미입력으로 단정하지 않고 "요청이 이미 닫혔습니다"로 안내하며, `404`와 결과 불명에는 재전송을 권하지 않는다. 응답 유실·시간 초과 뒤에는 목록을 새로 읽어 그 카드가 아직 대기 중으로 남아 있을 때만 카드를 유지해 사용자가 직접 다시 보낼 수 있게 하고(서버의 한 번 선점이 중복 입력을 막는다), 목록에 없거나 읽지 못하면 결과 불명으로 안내한다. 자동 재전송은 하지 않는다. 눌렀는데 아무 안내도 없는 경우를 두지 않는다. 사용자의 취소 처리는 제출과 구별한다. 앱은 헤드 전달이 진행 중이면 채팅 화면이 보이지 않아도 이 목록을 읽어 카드와 펫 말풍선을 보인다. 말풍선에는 값·그림을 싣지 않고, 완료·취소 동작은 `image`가 없는 `wait`에만 둔다.
 - `POST /secure-inputs/{secure_input_id}/cancel` → `200 {"state": "cancelled"}`. 없는·끝난 요청은 `404 secure_input_not_found`.
+- **웹앱.** 웹앱은 도움 요청이 와도 화면을 자동으로 열지 않는다. 사용자가 "화면 열기"를 눌러야 첫 화면 GET을 보낸다. 아래의 앱 자동 확대 규칙은 맥 앱의 것이다.
 - **브라우저 제어권과 화면 중계.** 작업 시작부터 서버가 한 브라우저와 탭을 관리한다. 앱은 현재 채팅에 새 화면 도움 요청이 도착하면 기존 미리보기를 요청별 한 번만 자동 확대하고 사용자 조작을 활성화한다. 별도 인증 창을 열지 않는다. 도움 요청은 화면 연결보다 먼저 알릴 수 있으며 기존 screen 통신을 같은 확대 화면에서 사용한다. 연결을 확인하기 전에는 입력을 차단한다. 기본 화면 크기는 850×480이며 가로·세로·모서리로 조절한다. 조작 중에는 화면 GET 연결 하나로 최신 화면을 수신한다. 단건 JSON으로 응답하는 서버에서만 GET을 순차 반복한다. 서버는 화면 조회와 입력을 직렬화한다. 사용자 입력 중에는 새 화면으로 편집 중인 글을 지우지 않는다. 인증 화면은 일반 미리보기·완료 화면·대화·로그·디스크에 남기지 않는다.
 - 앱은 요청마다 새로 만든 32바이트 난수를 소문자 16진수 64자로 인코딩한 `X-Hejo-Control` 헤더를 화면 GET·POST와 화면 완료에 한 번씩 포함한다. 최초 인증된 화면 GET이 해당 요청의 제어권을 선점한다. 서버는 소유권 증명을 메모리에서만 검증한다. 별도 기기와 헤더 누락·중복·불일치, 선점 전 입력은 409 secure_input_stale로 거절한다. 동일 기기의 유효한 화면 GET은 첫 화면 준비 중이거나 탭 검증이 지연되어도 연결을 갱신한다. 다른 기기의 요청 및 거절된 입력은 갱신하지 않는다. 마지막 연결 이후 15초간 단절되면 제어권과 요청을 폐기하고 screen 도구는 `disconnected`를 반환한다. 첫 기기가 연결되지 않은 요청만 발급 300초 후 `expired`로 정리한다. 연결 후에는 입력 여부와 관계없이 같은 기기가 조회하는 동안 입력 시한을 두지 않는다. 입력 전송 가능성이 남으면 어느 경우든 `unconfirmed`가 우선한다. 종료·취소·단절 시 권한을 재사용하지 않고 입력을 자동 반복하지 않는다. 취소는 기존 인증된 취소 경로를 유지한다.
 - **기존 브라우저 크게 보기(`screen`).** 현재 전달에서 확인한 기존 브라우저의 활성 HTTPS 탭을 고정한다. 확장 설치, 새 브라우저 실행, 주소 재접속, 페이지 내용·숫자판 분석은 하지 않는다. 탭·문서·출처·표시 상태를 확인한 뒤 화면을 보여준다. 입력에는 초점과 입력 대상 검증도 필요하다. 탭이 바뀌거나 대상이 불명확하면 조작을 중지한다. 사용자가 채팅에서 직접 조작하는 동안 해당 AI 작업은 기다린다. AI의 화면 열람은 허용하며 별도 연결을 독점한다고 보장하지 않는다. 입력값·좌표·인증 화면은 대화, 미리보기 기록, 로그에 저장하지 않는다.
@@ -1222,7 +1226,7 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 - `PUT /head/voice` `{model?: {provider: str, id: str} | null, voice?: str, instructions?: str}` → `200 HeadVoice`. **앱에서 사용자가 영향 안내를 보고 '음성대화 켜기'를 누른 때와 켠 뒤 설정을 바꿀 때만 부른다.** 본문이 `{}`여도 `voice.gpt_live.auth`를 `subscription`으로 쓴다. 헤드 프로필에서 바꾸는 값은 `voice.gpt_live`의 `auth`·`voice`·`instructions`와 `auxiliary.voice_chat`의 `provider`·`model` 다섯 개뿐이고, 본문에 없는 값은 그대로 둔다. `model: null`은 모델 지정을 비운다. 모르는 키, 틀린 형, 목록 밖의 `voice`, 빈 `provider`·`id`, 한도를 넘는 `instructions`는 `400 invalid_request`(`details.field`)이고 저장값은 그대로다.
 - **영향 범위.** `auxiliary.voice_chat`은 그 프로필의 모든 Hermes 음성 턴(CLI 음성 입력, 데스크톱·TUI 음성대화, 메신저 음성 메모)에, `voice.gpt_live`는 그 프로필로 여는 Hermes 데스크톱 통화에도 적용된다. 글 대화와 다른 프로필에는 영향이 없다.
 - **되돌리기.** 어떤 값을 처음 바꾸기 전에 그 값의 이전 값(없었으면 없음)과 새로 쓸 값을 `head_voice_prior`(10절)에 먼저 저장한다. 저장하지 못하면 설정을 쓰지 않는다. `DELETE /head/voice`(본문 없음)는 기록이 있는 모든 프로필에서, 지금 값이 HEJO가 마지막으로 쓴 값과 같은 항목만 이전 값으로 돌린다. 사용자가 그 뒤 고친 값은 그대로 둔다. 없던 값은 빈 값으로 돌리며 Hermes는 이를 기본값으로 읽는다. 끝난 프로필의 기록만 지우므로 중간에 실패하면 다시 부르면 된다. Hermes에서 사라진 프로필의 기록은 지운다. 응답 `{voice}`는 되돌린 뒤 헤드의 HeadVoice이고, 헤드가 없으면 `null`이다. 되돌릴 것이 없어도 `200`이다.
-- **요금 관문(앱).** ChatGPT 계정이 아닌 유료 경로로 통화하지 않기 위해 세 가지를 모두 확인한다. 값이 없거나 모르는 모양이면 통과가 아니다. (1) `GET /head/voice`의 `ready`가 참이고 `profile`이 지금의 헤드다. (2) 세션 요청 직전마다 `GET /api/audio/voice-live/status?profile=<헤드>`의 `engines["gpt-live"]`가 `auth: "subscription"`, `available: true`다. (3) 세션 답이 `protocol: "frameless_bidi"`이고 `auth_fallback`·`release_id`가 없다. 하나라도 어긋나면 받은 SDP를 쓰지 않는다. 두 Hermes 요청 모두 `profile` 쿼리가 필수다(빠지면 Hermes가 시작 프로필의 설정을 읽는다). 한도 초과(502, `detail`에 `(429:`)는 안내하고 다시 시도하지 않는다.
+- **요금 관문(맥 앱과 웹앱).** ChatGPT 계정이 아닌 유료 경로로 통화하지 않기 위해 세 가지를 모두 확인한다. 값이 없거나 모르는 모양이면 통과가 아니다. (1) `GET /head/voice`의 `ready`가 참이고 `profile`이 지금의 헤드다. (2) 세션 요청 직전마다 `GET /api/audio/voice-live/status?profile=<헤드>`의 `engines["gpt-live"]`가 `auth: "subscription"`, `available: true`다. (3) 세션 답이 `protocol: "frameless_bidi"`이고 `auth_fallback`·`release_id`가 없다. 하나라도 어긋나면 받은 SDP를 쓰지 않는다. 두 Hermes 요청 모두 `profile` 쿼리가 필수다(빠지면 Hermes가 시작 프로필의 설정을 읽는다). 한도 초과(502, `detail`에 `(429:`)는 안내하고 다시 시도하지 않는다.
 - **알림 상태.** 다시 볼 날짜가 붙은 항목마다 한 행이다(10절 `head_reminders`). 상태는 `pending`(대기) → `sending`(깨우기 전달에 묶임) → `sent`(보냄) 또는 `failed`(시도 한도에 닿아 닫힘)다. `Memory.remind_at`은 대기인 행의 날짜다. 기억 항목·주제·프로젝트가 지워지면 함께 지워진다.
 - **시작 조건.** 헤드 작업 루프가 `HEAD_WAKE_TICK_SECONDS`마다 본다. 다음이 모두 참일 때만 깨우기 전달을 만든다. 하나라도 거짓이면 전달·주제를 만들지 않고 항목은 대기 그대로이며 시도 횟수도 늘지 않는다. (가) 헤드가 지정돼 있고 설정이 켜져 있으며 조용한 시간 밖이다 (나) 도구 관문이 준비됐다: 헤드 프로필의 `pre_tool_call` 훅 등록이 성공했다(1.9.1절 **도구 관문**). 아니면 `hold: "guard_unavailable"` (다) 실패 뒤 간격이 지났다. 아니면 `hold: "retry_wait"` (라) 깨우기 전달이 대기·실행 중이 아니다. 기록·대화 중 제안·날짜 적기와 보통 대화는 이 조건과 무관하게 동작한다.
 - **고르기.** 대기이고 다시 볼 날짜가 지났고 현재 항목(`active`·`stale`)이며 관리 범위 안인 것을, 부탁한 것 먼저·날짜 이른 순·항목 id 순으로 최대 `HEAD_WAKE_MAX_ITEMS`건. 후보는 `HEAD_WAKE_PAGE`건씩 읽으며 범위 밖을 걸러 필요한 수를 채우거나 후보가 끝날 때까지 읽는다. 오늘(`HEAD_TIMEZONE` 날짜) 한도에 센 깨우기 수가 `daily_limit` 이상이면 부탁한 것만 고른다. 깨우기 글이 `HEAD_WAKE_TEXT_MAX_CHARS`를 넘으면 들어가는 앞 항목까지만 묶고(최소 1건) 나머지는 대기로 둔다. 고른 것이 없으면 아무것도 만들지 않는다.
@@ -1232,6 +1236,21 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 - **정산(멱등).** 판정의 근거는 저장된 전달의 상태 하나다. `sending`인 깨우기마다 그 전달을 읽어 `done`이면 `sent`(헤드가 `[SILENT]`로 답해도 같다), `queued`·`running`이면 그대로, `failed`이거나 전달이 없으면 `pending`으로 되돌리고 시도 +1이다(`HEAD_WAKE_MAX_ATTEMPTS`에 닿으면 `failed`로 닫는다). `sending`이고 그 깨우기 id인 행만 바꾸므로 몇 번을 해도 결과와 시도 횟수가 같다. 전달 완료 알림, 플러그인 시작, 매 틱의 첫 일로 한다.
 - **실패 뒤 간격.** 정산이 행을 실제로 실패로 바꾸면 그 시각부터 `HEAD_WAKE_RETRY_MINUTES` 동안 새 깨우기 전달을 만들지 않는다(턴 실패, 사용자 중단, 플러그인이 다시 시작하며 끊긴 것, 턴 직전 확인 실패 모두 같다). 간격이 지나고 다른 시작 조건을 만족한 첫 틱에 다시 나간다. 성공으로 정산되면 간격이 없어진다.
 - **한계.** 도구 관문은 훅이 꺼지는 Hermes 안전 모드 세션에서는 불리지 않는다(플러그인은 그런 세션을 만들지 않는다). 턴이 끝난 뒤 Hermes가 스스로 하는 배경 검토는 모든 턴에 공통이며 이 기능이 바꾸지 않는다. 새 이벤트 종류와 새 오류 코드는 없다.
+
+**아이폰 알림.** 홈 화면에 추가한 웹앱에 허락 대기·질문·답 완료·실패를 알린다(1.13절 10번). 플러그인이 이벤트를 보고 등록된 기기마다 RFC 8291(`aes128gcm`)로 암호화하고 RFC 8292(VAPID, ES256)로 서명해 Apple 알림 서버(`*.push.apple.com`)로 보낸다. 로그인이 필요하고, 모르는 키·틀린 형은 `400 invalid_request`다. 새 이벤트 종류와 새 오류 코드는 없다.
+- GET /push → `{public_key: str | null, gate: str | null}`. `public_key`는 압축하지 않은 P-256 공개 열쇠의 base64url이다. 서버에서 알림을 쓸 수 없으면(서명 열쇠 파일의 권한·모양이 틀림, 필요한 라이브러리 없음) 둘 다 `null`이다.
+- PUT /push/subscription → `{id, kinds, rev}`. 본문은 둘 중 하나다.
+  - **켜기** `{gate: str, endpoint: str, p256dh: str, auth: str, kinds: [kind]}`. `kinds`는 1개 이상이다. `gate`가 지금 값과 같을 때만 저장한다. 같은 `endpoint`가 있으면 그 줄을 바꾼다. `id`는 언제나 새로 만들고 `rev`는 1이다. `gate`가 다르면 저장하지 않고 `{id: null, kinds: null, rev: null}`을 준다.
+  - **종류 바꾸기** `{id: str, rev: int, kinds: [kind]}`. 그 `id`의 줄에서 `rev`가 저장된 값과 같을 때만 바꾸고 `rev`를 1 늘린다. `rev`가 다르면 바꾸지 않고 저장된 값을 준다. 줄이 없으면 만들지 않고 셋 다 `null`을 준다. `kinds`는 빈 배열도 된다.
+- DELETE /push/subscription → `{removed: int}`. 본문은 `{endpoint: str}` 또는 `{all: true}` 중 하나다. `all`은 모든 등록을 지우고 `gate`를 새로 만드는 것을 한 트랜잭션으로 한다(지울 줄이 없어도 `gate`를 바꾼다). 없는 등록을 지워도 `200`이다.
+- POST /push/presence → `{id, kinds, rev}`. 본문은 `{endpoint: str, visible: bool}`이다. 등록이 있으면 마지막으로 본 시각만 고치고 저장된 값을 준다. 없으면 셋 다 `null`이고 아무것도 만들지 않는다.
+- POST /push/test → `{sent: bool, reason: null | "unknown" | "rejected" | "unreachable"}`. 본문은 `{id: str}`이다. 바로 한 번 보내고 결과를 기다려 답한다. `unknown`은 그 `id`의 등록이 없음이다.
+- `DELETE /push/subscription`과 `POST /push/presence`는 서버에서 알림을 쓸 수 없는 상태에서도 동작한다.
+- **등록은 켜기 요청으로만 생긴다.** 보임 알리기, 종류 바꾸기, 서명 열쇠 교체, 재시작, 로그인은 등록을 만들거나 되살리지 않는다. `gate`는 전체 끄기와 서명 열쇠 교체 때 바뀌므로, 그 전에 떠난 켜기 요청은 늦게 도착해도 저장되지 않는다.
+- `kind`는 `approval`·`question`·`completed`·`failed`다. 문구는 맥 앱의 알림과 같다. 알림 본문은 직원 이름, 편명, 정해진 문구, 주제 id, 답할 대기의 수뿐이고 대화 내용과 주제 제목을 넣지 않는다. 말없는 답, 사용자가 멈춘 답, 고객 채널에서 가져온 글은 알리지 않는다.
+- **보내는 때.** 마지막 보임 소식이 `visible: true`인 등록(새 등록은 만든 때부터)은 최대 40초 붙잡는다. 그 사이 `visible: true`가 다시 오면 버리고, `visible: false`가 오거나 40초가 지나면 보낸다. 보내기 직전마다 그 등록이 남아 있고 그 종류가 켜져 있는지, 허락·질문이 아직 대기 중인지 확인하고 아니면 버린다. 시험 알림만 붙잡지 않고 종류도 보지 않는다.
+- `endpoint`는 HTTPS 표준 포트이고 호스트가 `.push.apple.com`으로 끝나는 것만 받는다(아니면 `400 invalid_request`, `details.field: "endpoint"`). 넘겨주기를 따르지 않는다. 주소·열쇠·본문을 로그·이벤트·다른 응답에 넣지 않는다.
+- **정리.** Apple이 404·410으로 답한 등록, 90일 동안 보임 소식이 없는 등록, 서명 열쇠가 바뀌기 전의 등록을 지운다. 등록은 10대까지이고 넘으면 가장 오래 열리지 않은 것을 지운다.
 
 **헤드 저장소 (V7.7)** — 헤드만 쓰는 파일 보관소다. 개인 칸이고 암호화하지 않는다. 파일은 `$HERMES_HOME/hejo_app/head_files/<file_id>`(폴더 권한 700, 파일 600), 목록은 10절 `head_files`다. 관제실의 "작업 폴더 없음"은 그대로다(저장소는 작업 폴더가 아니고 Hermes 세션의 작업 폴더로 주지 않는다).
 - **들어오는 길.** (1) 받는 직원에 지금의 헤드가 들어 있는 사용자 글(메시지 전송·주제 시작)의 첨부는 그 글의 헤드 전달이 시작될 때 사본이 저장소에 들어간다(첨부 하나에 한 번만, `source: "upload"`. 전달을 다시 시도해도 다시 넣지 않는다). 실패해도 전송 응답과 전달은 그대로다. 진행 중인 답에 끼워 넣은(`mode: "steer"`) 글의 첨부는 그 턴에 그대로 전달되지만 저장소에는 들어가지 않는다(끼워 넣기에는 저장소 줄을 붙일 자리가 없다. 진행 중인 답이 없어 `queue`처럼 처리되면 들어간다). (2) 헤드 도구 `file_save`(`source: "head"`).
@@ -1630,6 +1649,8 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 **스키마 3 안의 열 추가(브라우저 사용 표시, 번호는 올리지 않는다).** `deliveries.browser_used`(`INTEGER NOT NULL DEFAULT 0`)가 스키마 번호 `3`을 그대로 둔 채 더해진다. 그 전달이 브라우저 도구를 시작한 적이 있으면 1이고(6절 **헤드 브라우저 미리보기**) 한번 1이 되면 0으로 돌아가지 않는다. 이행은 `deliveries.tokens`와 같은 방식이고 기존 행은 0으로 읽힌다. 되돌리기: 이전 판 코드는 이 열을 읽지도 쓰지도 않는다. 열은 지우지 않는다.
 
 **스키마 3 안의 열 추가(V7.4 금융 총괄 대화, 번호는 올리지 않는다).** `projects.kind`(`TEXT NOT NULL DEFAULT 'general'`, 5절 `Project.kind`), `topic_sessions.finance_guide_sent_at`(`TEXT`, `NULL` 허용, 9.6절), `messages.finance_context`(`TEXT`, `NULL` 허용, 6절 `finance_context`의 JSON 문자열)가 스키마 번호 `3`을 그대로 둔 채 더해진다. 이행은 `format_guide_sent_at`과 같은 방식이다(시작할 때마다 열 유무를 보고 없으면 추가, 기존 행은 `general`·`NULL`·`NULL`). 번호를 올리지 않으므로 이 변경을 되돌린 옛 플러그인도 같은 DB를 연다(그때 금융 공간 행은 일반 프로젝트로 보일 뿐 자료는 그대로다). `kind = 'finance'` 행은 많아야 하나다. 그 행의 id는 `meta` 키 `finance_project_id`에도 둔다.
+
+**아이폰 알림 등록.** `push_subscriptions(id PRIMARY KEY, endpoint UNIQUE, p256dh, auth, key_id, kinds, rev, created_at, seen_at, last_ok_at, last_error)`를 `CREATE TABLE IF NOT EXISTS`로 더한다. 스키마 번호 4와 기존 행은 그대로다. `kinds`는 JSON 배열, `rev`는 종류를 바꿀 때마다 1씩 느는 수, `key_id`는 등록 때 쓴 서명 공개 열쇠의 SHA-256 앞 16자, `last_error`는 정해진 낱말뿐이다. 켜기 요청을 가리는 `gate`의 무작위 값은 `meta.push_gate`에 둔다. 서명 열쇠는 DB가 아니라 `$HERMES_HOME/hejo_app/push_vapid.pem`(권한 600)에 두고 처음 필요할 때 만들며 덮어쓰지 않는다. 사용자 이름·기기 이름·대화 내용·보낸 알림은 저장하지 않는다.
 
 **스키마 4 안의 열 추가(헤드 음성대화, 번호는 올리지 않는다).** `messages.voice`(`TEXT`, `NULL` 허용). 사용자 글에는 `{"route", "context"?}` JSON, 그 답에는 `{"route"}`만 둔다(후속 답은 `NULL`, 5절). 시작할 때마다 열 유무를 보고 없으면 더한다. 기존 행은 `NULL`(음성 아님)이다. 글·주제와 함께 지워지고, 소리와 계정 정보는 담지 않는다.
 
