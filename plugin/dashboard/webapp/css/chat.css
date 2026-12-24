@@ -7,10 +7,10 @@
 .chat-scroll { position: absolute; inset: 0; overflow: hidden auto; overflow-anchor: none; overscroll-behavior: contain; scroll-padding-bottom: calc(var(--dock, 120px) + 52px); }
 /* 글이 카드 머리 밑과 홈 막대 뒤에서 서서히 사라진다. 스크롤하는 동안 다시 그리지 않게 mask 대신 배경색을 덮는다 */
 .chat-stage::before, .chat-stage::after { content: ""; position: absolute; z-index: 1; right: 0; left: 0; pointer-events: none; }
-.chat-stage::before { top: 0; height: 14px; background: linear-gradient(var(--card), transparent); }
+.chat-stage::before { top: 0; height: 6px; background: linear-gradient(var(--card), transparent); }
 .chat-stage::after { bottom: 0; height: 116px; background: linear-gradient(to top, var(--card) 6px, color-mix(in srgb, var(--card) 55%, transparent) 26px, transparent); }
 /* 밀어 올리는 움직임이 스크롤 길이에 들어가지 않게 자른다 */
-.chat-body { padding: 10px 16px calc(var(--dock, 120px) + 12px); overflow: clip; }
+.chat-body { padding: 6px 16px calc(var(--dock, 120px) + 12px); overflow: clip; }
 /* 위아래로 쌓기만 하므로 flex보다 가벼운 블록 배치를 쓴다 */
 .chat-list > * + * { margin-top: 8px; }
 

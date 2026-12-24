@@ -1051,6 +1051,12 @@ async def test_ac1_sizes_match_the_mac_light_mode_without_its_top_bar(browser, h
         counts = [boxes[css(name)] for name in ("header-running", "header-waiting", "voice-call")]
         assert [box["width"] for box in counts] == pytest.approx([counts[0]["width"]] * 3, abs=0.5)
         assert counts[2]["left"] - counts[1]["right"] == pytest.approx(6, abs=0.5)
+        # 편명 줄은 위의 상자와 아래 첫 글의 한가운데에 선다
+        row, first = await size(s.page, ".chathead-row"), await size(s.page, css("message"))
+        assert row["top"] - boxes["#office"]["bottom"] == pytest.approx(13, abs=0.5)
+        assert first["top"] - row["bottom"] == pytest.approx(13, abs=0.5)
+        centers = {(box["top"] + box["bottom"]) / 2 for box in [await size(s.page, f".chathead-{name}") for name in ("code", "tiles", "copy", "menu")]}
+        assert max(centers) - min(centers) < 1
         # 대화는 경계 없이 화면 양옆과 바닥까지 닿고, 입력창은 그 위에 떠서 홈 막대에 닿지 않는다
         for selector in ("#card", "#chat", "#dock"):
             assert [boxes[selector]["left"], boxes[selector]["right"], boxes[selector]["bottom"]] == pytest.approx([0, WIDTH, HEIGHT], abs=0.5)

@@ -104,6 +104,13 @@ def test_index_has_the_fixed_policy_and_nothing_inline(index):
     assert [tag for tag, a in index.tags if tag == "style" or "style" in a or any(name.startswith("on") for name in a)] == []
 
 
+def test_the_home_screen_name_ends_with_a_period(index):
+    """홈 화면 이름은 마침표까지 'HEJO.'다. 아이폰은 index.html을, 다른 기기는 manifest를 읽는다."""
+    manifest = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["name"] == manifest["short_name"] == "HEJO."
+    assert '<meta name="apple-mobile-web-app-title" content="HEJO.">' in (ROOT / "index.html").read_text(encoding="utf-8")
+
+
 def test_index_and_manifest_references_exist(index):
     linked = [a.get("src") or a.get("href") for _, a in index.tags if a.get("src") or a.get("href")]
     manifest = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))

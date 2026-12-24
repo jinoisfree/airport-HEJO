@@ -210,8 +210,7 @@ const spoken = ({ title, state }) => (state && state !== title ? `${title}, ${st
 /** @param {HTMLElement} root #callbutton */
 export function mountCallButton(root, deps) {
   const { store, voice } = deps;
-  const label = h('button', { class: 'box press-row header-count voice-cell voice-start', type: 'button', testid: 'voice-call', 'aria-label': '헤드와 통화', on: { click: () => voice.start() } },
-    h('span', {}, '헤드 통화'), icon('phone'));
+  const label = h('button', { class: 'box press-row header-count voice-cell voice-start', type: 'button', testid: 'voice-call', 'aria-label': '헤드와 통화', on: { click: () => voice.start() } }, icon('phone'));
   const cell = createCell(deps);
   let shown = null;
   let shownTopicId = null;
@@ -438,7 +437,7 @@ export const sheets = {
       append(body, [
         h('ol', { class: 'voice-steps' },
           h('li', {}, 'HEJO를 완전히 닫았다가 다시 열어 주세요.'),
-          h('li', {}, "'헤드 통화'를 누르고, 마이크를 써도 되는지 물으면 '허용'을 눌러 주세요."),
+          h('li', {}, "위쪽의 전화 그림 버튼을 누르고, 마이크를 써도 되는지 물으면 '허용'을 눌러 주세요."),
           h('li', {}, "묻지 않고 계속 막히면 아이폰의 설정 › 앱 › Safari › 마이크에서 '묻기'나 '허용'을 골라 주세요. iOS 17 이하는 설정 › Safari › 마이크예요.")),
         h('p', { class: 'voice-steps-note' }, '마이크는 통화할 때만 켜져요.'),
       ]);

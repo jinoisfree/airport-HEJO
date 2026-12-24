@@ -41,7 +41,7 @@
 
 /* 헤더의 통화 칸. 옆의 개수 칸(.header-count)과 같은 상자다 */
 #callbutton { display: flex; }
-.voice-cell > [data-icon] { color: var(--ok); font-size: 19px; }
+.voice-cell > [data-icon] { color: var(--ok); font-size: 25px; }
 .voice-cell:disabled { opacity: 1; }
 .voice-start:disabled { opacity: .5; }
 .voice-cell > .voice-wave { height: 19px; }

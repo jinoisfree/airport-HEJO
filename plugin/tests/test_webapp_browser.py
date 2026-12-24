@@ -643,7 +643,7 @@ async def test_artifact_becomes_a_chip_and_opens_that_version(browser, hermes_ho
             "이번 주 계획을 알려 줘", "이번 주 할 일을 정리했어요.", "일정을 짜 줘", "일정을 정리했어요.\n\n여행 일정\n문서\n\n더 필요하면 말해 주세요."]
         assert await page.attrs(CHIP, "aria-label") == ["여행 일정, 문서, 열기"]
         box = await page.box(CHIP)
-        assert box["height"] == making["height"] >= 44
+        assert box["height"] == pytest.approx(making["height"], abs=0.1) and box["height"] >= 44  # 놓인 자리에 따라 소수점 아래가 조금 다르다
         assert await page.evaluate("document.querySelector('.chat-live').textContent") == "Mira: 일정을 정리했어요.\n여행 일정, 문서\n더 필요하면 말해 주세요."
         await answer(server, page, TRIP.replace("1일 차", "고친 1일 차"), "조금 고쳐 줘")
         await page.shows(CHIP, "문서, 2판")
