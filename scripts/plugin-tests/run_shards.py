@@ -13,7 +13,6 @@ import concurrent.futures
 import json
 import os
 import re
-import select
 import signal
 import subprocess
 import sys
@@ -25,7 +24,6 @@ ROOT = Path(__file__).resolve().parents[2]
 PLUGIN = ROOT / "plugin"
 GROUPS_PER_JOB = 3  # 묶음을 동시 실행 수보다 잘게 나눠, 먼저 끝난 자리가 남은 묶음을 가져가게 한다.
 GROUP_TIMEOUT = 900
-HEARTBEAT_TIMEOUT = 30  # 보내는 쪽은 5초마다 한 줄을 쓴다.
 # 불러올 때마다 새 UUID로 이름을 짓는 시험이 있어, 이름을 대조할 때는 UUID를 같은 글자로 바꾼다.
 UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 OUTCOMES = {"passed": "통과", "failed": "실패", "error": "오류", "skipped": "건너뜀",
@@ -107,15 +105,6 @@ def kill(process: subprocess.Popen) -> None:
         pass
 
 
-def watch_sender(pool: Pool) -> None:
-    """시험을 맡긴 컴퓨터가 사라지면 멈춘다. 잠들었다 깨어난 경우도 여기서 걸린다."""
-    while True:
-        ready, _, _ = select.select([0], [], [], HEARTBEAT_TIMEOUT)
-        if not ready or not os.read(0, 4096):
-            pool.abort("시험을 맡긴 컴퓨터와 연결이 끊겼다")
-            return
-
-
 def split(files: list[Path], groups: int) -> list[list[str]]:
     """큰 파일부터 가장 가벼운 묶음에 넣는다."""
     loads: list[tuple[int, list[str]]] = [(0, []) for _ in range(min(groups, len(files)))]
@@ -129,15 +118,12 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--jobs", type=int, required=True)
-    parser.add_argument("--watch-stdin", action="store_true")
     options = parser.parse_args()
 
     started = time.monotonic()
     pool = Pool(options.work)
     for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(number, lambda *_: threading.Thread(target=pool.abort, args=("중단 요청을 받았다",)).start())
-    if options.watch_stdin:
-        threading.Thread(target=watch_sender, args=(pool,), daemon=True).start()
 
     files = [*(PLUGIN / "tests").rglob("test_*.py"), *(PLUGIN / "tests").rglob("*_test.py")]
     groups = split(sorted(set(files)), options.jobs * GROUPS_PER_JOB)
