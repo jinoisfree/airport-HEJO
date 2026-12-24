@@ -234,4 +234,45 @@ struct BrowserPreviewRequestTests {
         #expect(sent[0].json["client_message_id"] != nil)
         #expect(sent[0].json["client_message_id"] == sent[1].json["client_message_id"])
     }
+
+    enum NoteEnd: CaseIterable { case closed, reconnected }
+
+    /// 답을 받지 못한 한마디를 창을 닫아 버린 뒤 쓴 말은 문구가 같아도 새 번호로 간다(옛 번호면 서버가 처음 응답만 돌려주고 헤드는 받지 못한다).
+    /// 글이 남아 있는 동안 다시 보내면 같은 번호다.
+    @Test(arguments: NoteEnd.allCases) func noteAfterLostOneUsesNewNumber(_ end: NoteEnd) async throws {
+        let h = await room()
+        defer { h.cleanup() }
+        let model = h.model
+        let preview = BrowserPreview()
+        func open() -> BrowserPreviewDraft { BrowserPreviewDraft(preview: preview, onNoteGone: { model.forgetBrowserNote() }) }
+        func handOff(_ draft: BrowserPreviewDraft) async {
+            await draft.handOff(release: { true }, send: { await model.sendBrowserNote($0, topicID: topic) })
+        }
+        var draft = open()
+        h.server.plugin("POST", path, .failure(.timedOut))
+        draft.note = "로그인했어"
+        for _ in 0..<2 {
+            await handOff(draft)
+            #expect(draft.note == "로그인했어" && draft.failure != nil)
+        }
+
+        switch end {
+        case .closed:
+            draft.close()
+            draft = open()
+        case .reconnected:
+            await model.connectAndLoad()
+            await h.waitReady()
+            #expect(await model.enterHead())
+            try #require(await waitUntil { model.selectedTopic?.id == topic && model.messages.items.first?.id == "answer" })
+        }
+        h.server.plugin("POST", path, .created(Fixture.sendResult(
+            message: Fixture.message("note", topic: topic, seq: 3, user: true, text: "로그인했어"), deliveries: [])))
+        draft.note = "로그인했어"
+        await handOff(draft)
+        #expect(draft.note.isEmpty && draft.failure == nil)
+        let ids = h.server.sent("POST", path).map { $0.json["client_message_id"] }
+        try #require(ids.count == 3)
+        #expect(ids[0] != nil && ids[0] == ids[1] && ids[1] != ids[2])
+    }
 }

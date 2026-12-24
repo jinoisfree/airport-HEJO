@@ -22,6 +22,17 @@ const ACTIONS = new Map([
   ['write_file', '파일 쓰기'], ['patch', '파일 수정'], ['search_files', '파일 검색'], ['terminal', '명령 실행'],
   ['execute_code', '코드 실행'], ['delegate_task', '작업 위임'],
 ]);
+/**
+ * 주소나 코드로 보는 모양(맥 ActivityText.rawBrowserPatterns와 같은 순서). 한국어 설명 속 괄호·따옴표는 걸리지 않게 영문에 붙은 것만 본다.
+ * 공백은 이미 한 칸으로 정리돼 있어 빈칸 하나로 견준다. 맥의 \d는 모든 글자의 숫자라 \p{Nd}로 쓴다.
+ */
+const RAW_BROWSER_PATTERNS = [
+  /:\/\/|^\/|^[a-z][a-z0-9+.-]*:[^ ]/,                            // 스킴·경로·localhost:8080
+  /\.[A-Za-z]{2,}[/?]|\.\p{Nd}+(:\p{Nd}|\/[A-Za-z0-9])/u,         // example.com/path, 127.0.0.1:80
+  /^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/,                            // example.com
+  /[;{}=`]|[a-z_$][([]|[A-Za-z]_[A-Za-z]/,                        // 문장 끝·대입·호출·첨자·snake_case
+  /^["'][^"']*["']$|(^| )[#.@][A-Za-z]|[A-Za-z]#[A-Za-z]/,        // 따옴표로 감싼 값, 선택자(#id, .class, @e5)
+];
 const STATE_LABEL = { running: '진행', done: '완료', failed: '실패' };
 const GATE_LABEL = { running: '실행 중', done: '완료', failed: '실패' };
 const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
@@ -692,7 +703,13 @@ function browserStep({ kind, name, context }) {
   if (kind !== 'tool' || !name.startsWith('browser_')) return null;
   if (name === 'browser_vault') return { action: '저장된 로그인·카드 입력', summary: null };
   // browser_type의 context는 설명이 아니라 화면에 입력한 글이다.
-  return { action: '브라우저 조작', summary: name === 'browser_type' ? null : context };
+  return { action: '브라우저 조작', summary: name === 'browser_type' ? null : browserSummary(context) };
+}
+
+/** 사람이 읽을 설명만 고른다. 첫 줄 주석은 표시를 떼고, 코드 원문이나 주소로 보이면 null(맥 ActivityText.browserSummary). */
+function browserSummary(context) {
+  const text = (context ?? '').split(/\p{White_Space}+/u).filter(Boolean).join(' ').replace(/^(#+|\/\/)( |$)/, '');
+  return !text || RAW_BROWSER_PATTERNS.some((pattern) => pattern.test(text)) ? null : text;
 }
 
 /** `<스킬 이름> → <파일 경로>`에서 이름은 40자까지만. */

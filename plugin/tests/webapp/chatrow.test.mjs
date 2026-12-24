@@ -576,6 +576,42 @@ test('브라우저에 입력한 글과 저장된 로그인·카드의 설명은 
     [['브라우저 조작'], ['저장된 로그인·카드 입력'], ['브라우저 조작', '날짜 고르기'], ['terminal', 'ls']]);
 });
 
+/** 브라우저 단계 하나가 단계 줄, 접은 상태 글, 사용 목록에 보이는 글. */
+function browserTexts(context, name = 'browser_exec') {
+  const { row: open } = setup();
+  const running = open(agent({ state: 'streaming', activities: [activity('a', name, 'running', { context })] }));
+  const step = byClass(running, 'chatrow-step-text')[0].textContent;
+  byClass(running, 'chatrow-fold')[0].click();
+  const used = open(agent({ activities: [activity('a', name, 'done', { context })] }));
+  one(used, 'message-activity').firstChild.click();
+  return { step, folded: text(running, 'message-state'), used: byClass(used, 'chatrow-used-text')[0].childNodes.map((line) => line.textContent) };
+}
+const summarized = (summary) => ({
+  step: `브라우저 조작 중 · ${summary}`, folded: `브라우저 조작 중 · ${summary}`, used: ['브라우저 조작', summary],
+});
+
+// 아래 세 시험의 예시는 맥 WorkLineTests·FlightStepTests와 같다.
+test('브라우저 단계의 코드 원문·주소·선택자는 단계 줄에도 사용 목록에도 보이지 않는다', () => {
+  for (const context of [
+    'https://example.com', 'example.com', 'example.com/path?q=1', '예약 화면 example.com/path 열기', '127.0.0.1:80/a', 'localhost:8080',
+    'about:blank', '# https://example.com/path', "new_tab('https://example.com')", 'print(page_info())', 'x = 3', 'a; b', 'wait_for_load',
+    'document.title[0]', '"확인"', '#submit', '.price', '@e5', 'button#submit', '//div/a', '  ', '#', null,
+  ]) assert.deepEqual(browserTexts(context), { step: '브라우저 조작 중', folded: '브라우저 조작 중', used: ['브라우저 조작'] }, String(context));
+  assert.deepEqual(browserTexts('https://example.com/path', 'browser_navigate').used, ['브라우저 조작']);
+});
+
+test('브라우저 단계의 읽을 수 있는 설명은 괄호·따옴표가 있어도 그대로 보인다', () => {
+  for (const context of [
+    '날짜 고르는 중', '3월 5일 (왕복) 선택', "'다음' 버튼 누르기", 'KTX(서울) 예매 화면 여는 중', 'example.com에서 가격 비교', '[MacBook] 날짜 고르는 중',
+    'Pick a date', "Check today's price",
+  ]) assert.deepEqual(browserTexts(context), summarized(context), context);
+  assert.deepEqual(browserTexts('  날짜\n 고르는\t중 '), summarized('날짜 고르는 중'), '공백은 한 칸으로 줄인다');
+});
+
+test('브라우저 단계의 첫 줄 주석은 표시를 떼고 보인다', () => {
+  for (const mark of ['#', '##', '//']) assert.deepEqual(browserTexts(`${mark} 날짜 고르기`), summarized('날짜 고르기'), mark);
+});
+
 test('destroy는 남은 타이머를 모두 거둔다', async () => {
   const lab = setup();
   const running = lab.row(agent({ state: 'streaming' }));

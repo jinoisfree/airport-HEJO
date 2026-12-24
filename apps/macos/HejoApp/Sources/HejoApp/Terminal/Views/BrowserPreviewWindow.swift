@@ -8,6 +8,8 @@ final class BrowserPreviewDraft {
     static let releaseFailure = "권한을 넘기지 못해 한마디를 보내지 않았습니다."
 
     @ObservationIgnored private let preview: BrowserPreview
+    /// 창을 닫아 쓰던 한마디를 버릴 때 부른다. 다음 한마디는 문구가 같아도 새 말이다.
+    @ObservationIgnored private let onNoteGone: (@MainActor () -> Void)?
     @ObservationIgnored private var closed = false
     /// 표시하려고 멈춘 그림.
     private(set) var markup: CGImage? { didSet { updateDrafting() } }
@@ -16,7 +18,10 @@ final class BrowserPreviewDraft {
     /// 한마디를 보내지 못한 이유.
     private(set) var failure: String?
 
-    init(preview: BrowserPreview) { self.preview = preview }
+    init(preview: BrowserPreview, onNoteGone: (@MainActor () -> Void)? = nil) {
+        self.preview = preview
+        self.onNoteGone = onNoteGone
+    }
 
     var message: String { note.trimmingCharacters(in: .whitespacesAndNewlines) }
     var tooLong: Bool { SkillInputField.overflow(note, limit: ContractConstants.sendTextMaxChars) > 0 }
@@ -52,6 +57,7 @@ final class BrowserPreviewDraft {
         markup = nil
         note = ""
         closed = true
+        onNoteGone?()
     }
 
     /// 쓰는 동안에는 새 답의 화면이 나와도 이 화면을 거두지 않는다.
@@ -73,7 +79,8 @@ struct BrowserPreviewWindowSlot: View {
                 client: client, topicID: entry.topicID, deliveryID: entry.deliveryID, preview: entry.preview,
                 displayName: { StaffNames.displayName(of: $0, model: model) }, headProfile: model.head?.profile,
                 onAttach: { await model.attachBrowserPhoto($0, topicID: entry.topicID) },
-                onHandOff: { await model.sendBrowserNote($0, topicID: entry.topicID) })
+                onHandOff: { await model.sendBrowserNote($0, topicID: entry.topicID) },
+                onNoteGone: { model.forgetBrowserNote() })
                 .id(ObjectIdentifier(entry.preview))
         }
     }
@@ -92,12 +99,15 @@ struct BrowserPreviewWindowHost: View {
     var onAttach: (@MainActor (PendingFile) async -> String?)?
     /// 한마디를 헤드에게 보낸다. 보냈으면 nil, 못 보냈으면 이유.
     var onHandOff: (@MainActor (String) async -> String?)?
+    /// 쓰던 한마디가 사라졌다.
+    var onNoteGone: (@MainActor () -> Void)?
     @Local private var draft: BrowserPreviewDraft
 
     init(client: PluginClient, topicID: String, deliveryID: String, preview: BrowserPreview,
          displayName: @escaping @MainActor (String) -> String = { $0 }, headProfile: String? = nil,
          onAttach: (@MainActor (PendingFile) async -> String?)? = nil,
-         onHandOff: (@MainActor (String) async -> String?)? = nil) {
+         onHandOff: (@MainActor (String) async -> String?)? = nil,
+         onNoteGone: (@MainActor () -> Void)? = nil) {
         self.client = client
         self.topicID = topicID
         self.deliveryID = deliveryID
@@ -106,7 +116,8 @@ struct BrowserPreviewWindowHost: View {
         self.headProfile = headProfile
         self.onAttach = onAttach
         self.onHandOff = onHandOff
-        _draft = Local(wrappedValue: BrowserPreviewDraft(preview: preview))
+        self.onNoteGone = onNoteGone
+        _draft = Local(wrappedValue: BrowserPreviewDraft(preview: preview, onNoteGone: onNoteGone))
     }
 
     var body: some View {
@@ -141,7 +152,7 @@ struct BrowserPreviewWindowHost: View {
     /// 쓰던 것을 버리고 권한을 돌려준다. 이어받을 행이 없으면 화면도 비운다.
     private func close() {
         draft.close()
-        draft = BrowserPreviewDraft(preview: preview)
+        draft = BrowserPreviewDraft(preview: preview, onNoteGone: onNoteGone)
         if preview.inRow || preview.finished { preview.endInteraction() } else { preview.clear() }
     }
 }

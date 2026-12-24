@@ -962,6 +962,7 @@ final class TerminalModel {
         isCompressing = false
         expandedCards = []
         cardButtonTrackers = [:]
+        browserNoteTracker.reset()
     }
 
     /// 대기 목록을 바꾼다. 목록을 읽는 중이면 바꾼 일을 모아 두었다가 새 목록에도 다시 적용한다.
@@ -2462,6 +2463,9 @@ final class TerminalModel {
         browserNoteTracker.reset()
         return nil
     }
+
+    /// 쓰던 한마디가 사라졌다. 다음에 같은 문구를 보내도 새 말이므로 재시도 번호를 버린다.
+    func forgetBrowserNote() { browserNoteTracker.reset() }
 
     func attachGeneratedToTopicStart(_ file: PendingFile) {
         guard topicStart?.isEditable == true else { return }

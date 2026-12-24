@@ -11,6 +11,7 @@ const ARRIVE_PX = 40;     // 답이 늘어나는 동안에는 손가락으로 �
 const PRELOAD_PX = 600;   // 맨 위에 닿기 전에 이전 글을 미리 읽는다
 const FIRST_ROWS = 12;    // 주제를 열 때 바로 그리는 줄. 나머지는 프레임마다 STEP_ROWS씩 붙여 화면이 멈추지 않게 한다
 const STEP_ROWS = 6;
+const HOLD_PX = 6;        // 끼어든 내 글을 두는 자리. 카드 머리 밑의 옅어지는 띠(chat.css)에 가리지 않는다
 const SETTLE_MS = 120;    // 이만큼 스크롤이 없으면 관성이 끝난 것으로 본다
 const ENTER = { duration: 300, easing: 'ease-out' };
 const PUSH_PX = 160;
@@ -133,6 +134,7 @@ export function mountChat(root, deps) {
     }
 
     const lastId = items.at(-1)?.id;
+    const drawnSeq = range.findLast(({ id }) => entries.has(id))?.seq ?? -1; // 이미 그려 둔 줄 가운데 마지막 순번
     let cursor = list.firstChild;
     shown = range.map((message) => {
       let entry = entries.get(message.id);
@@ -144,7 +146,7 @@ export function mountChat(root, deps) {
       row.update(message, contextOf(message, state, message.id === lastId));
       if (row.node === cursor) cursor = cursor.nextSibling;
       else list.insertBefore(row.node, cursor);
-      if (loaded && before !== message) arrive(entry, before, { hadText, isLast: message.id === lastId, state });
+      if (loaded && before !== message) arrive(entry, before, { hadText, isLast: message.id === lastId, isInserted: message.seq < drawnSeq, state });
       return entry;
     });
 
@@ -186,23 +188,26 @@ export function mountChat(root, deps) {
   }
 
   /** 끝에 새로 붙었거나 바뀐 글: 따라갈지 정하고, 나타나는 움직임을 걸고, 화면 낭독기에 알린다. */
-  function arrive({ row, message }, before, { hadText, isLast, state }) {
+  function arrive({ row, message }, before, { hadText, isLast, isInserted, state }) {
     const isMine = message.author_kind === 'user';
     const isNew = !before && message.seq > lastSeq;
-    if (isNew && isMine && !message.route) pin();
+    // 쓰는 중인 답 앞에 끼어든 내 글은 맨 아래로 가면 답에 밀려 보이지 않는다. 그 글을 화면 위쪽에 둔다.
+    const isHeld = isNew && isMine && !message.route && isInserted;
+    if (isHeld) hold(message, HOLD_PX);
+    else if (isNew && isMine && !message.route) pin();
     if (isNew) hasArrival = true;
     if ((isNew || (before && isLast)) && !stick) unseen = true;
-    if (isNew || (before && !hadText && row.pieces.length > 0)) enter(row.node, isMine);
+    if (isNew || (before && !hadText && row.pieces.length > 0)) enter(row.node, isMine, isHeld);
     if (!isMine && message.state === 'completed' && message.text && (isNew || before?.state === 'streaming')) {
       const said = row.pieces.map(({ text, chip }) => (chip ? `${chip.title}, ${artifactDetail(chip)}` : text)).join('\n');
       live.textContent = `${nameOf(message.author_profile, state)}: ${said.slice(0, ANNOUNCE_CHARS)}`;
     }
   }
 
-  /** 맥 BubbleEntrance와 같은 값. 내 글은 줄 전체가, 직원 글은 말풍선만 움직인다. */
-  function enter(node, isMine) {
+  /** 맥 BubbleEntrance와 같은 값. 내 글은 줄 전체가, 직원 글은 말풍선만 움직인다. 자리를 맞출 줄(isHeld)은 위아래로 움직이면 자리가 어긋나게 읽힌다. */
+  function enter(node, isMine, isHeld) {
     if (calm.matches) return;
-    const from = isMine ? 'translateY(16px) scaleX(1.12)' : 'translateY(10px)';
+    const from = isHeld ? 'scaleX(1.12)' : isMine ? 'translateY(16px) scaleX(1.12)' : 'translateY(10px)';
     const target = isMine ? node : node.querySelector('[data-testid="message-text"]');
     target?.animate([{ transform: from, transformOrigin: '100% 100%', opacity: 0 }, { transform: 'none', transformOrigin: '100% 100%', opacity: 1 }], ENTER);
   }
@@ -282,12 +287,15 @@ export function mountChat(root, deps) {
   function place() {
     const before = lastTop;
     lastTop = scroller.scrollTop;
-    if (!stick) {
-      const node = anchorNode();
-      if (node) moveTo(topIn(node) - (entries.has(anchor.id) ? anchor.offset : 0));
-    } else if (!touching) {
+    const bottom = scroller.scrollHeight - scroller.clientHeight;
+    const node = stick ? null : anchorNode();
+    const top = node ? topIn(node) - (entries.has(anchor.id) ? anchor.offset : 0) : lastTop;
+    // 끼어든 내 글 뒤의 답이 짧아 맨 아래까지 함께 보이면 평소처럼 따라간다.
+    if (node && hasArrival && top >= bottom) { pin(); showLatest(); }
+    if (!stick) moveTo(top);
+    else if (!touching) {
       // 손가락이 닿아 있는 동안에는 끌어내리지 않는다(답이 이어질 때 위로 올릴 수 있게).
-      moveTo(scroller.scrollHeight - scroller.clientHeight);
+      moveTo(bottom);
       if (hasArrival) push(lastTop - before);
       unseen = false;
     }
@@ -342,8 +350,13 @@ export function mountChat(root, deps) {
       if (topIn(node) + node.offsetHeight > lastTop) to = middle; else from = middle + 1;
     }
     const entry = shown[from];
-    if (!entry) return;
-    anchor = { id: entry.message.id, seq: entry.message.seq, offset: topIn(entry.row.node) - lastTop };
+    if (entry) hold(entry.message, topIn(entry.row.node) - lastTop);
+  }
+
+  /** 맨 아래를 따라가지 않고 이 글을 화면 위에서 offset만큼 내려온 자리에 둔다. */
+  function hold({ id, seq }, offset) {
+    stick = false;
+    anchor = { id, seq, offset };
     places.set(topicId, anchor);
   }
 
