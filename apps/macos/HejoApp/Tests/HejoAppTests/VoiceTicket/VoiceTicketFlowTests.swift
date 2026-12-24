@@ -315,4 +315,173 @@ private final class TicketFlow {
         f.update([])
         #expect(await waitUntil { mark().isEmpty })
     }
+
+    // 보고가 실패해 접혔다가 다시 시도하면 같은 위임의 탑승권이 돌아오고, 이미 보인 뒤집힘은 되풀이하지 않는다(AC-1.1·1.6).
+    @Test func retriedReportDoesNotFlipTwice() async {
+        let f = await TicketFlow([Entry()])
+        defer { f.close() }
+        #expect(await f.reaches(.working))
+        var memory = Set<String>()
+        func draw(_ tracker: TicketTracker, _ time: TimeInterval) -> TicketTracker {
+            let next = tracker.updated(
+                holders: [f.holder()], showsTools: true, visible: true, reduceMotion: false, pressedID: nil, seen: memory,
+                now: Date(timeIntervalSinceReferenceDate: time))
+            memory.formUnion(next.shown)
+            return next
+        }
+        let working = draw(TicketTracker(), 0)
+        f.update([Entry(state: "reporting")])
+        #expect(await f.reaches(.arrived))
+        #expect(draw(working, 5).flippedAt != nil)
+        f.update([])
+        #expect(await f.reaches(nil))
+        f.update([Entry(state: "reporting")])
+        #expect(await f.reaches(.arrived))
+        #expect(draw(TicketTracker(), 20).flippedAt == nil)
+    }
+
+    // 가벼운 창은 `topicID`를 비워 결제 후 화면을 읽지 않지만, 상태는 `headTopicID`로 찾아 같은 탑승권을 보인다(AC-3.4).
+    @Test func lightWindowShowsTheSameTicket() async {
+        let f = await TicketFlow([Entry()])
+        defer { f.close() }
+        #expect(await f.reaches(.working))
+        func height(_ headTopicID: String?) -> CGFloat {
+            ViewProbe.fittingHeight(
+                of: DelegationLinksView(links: [TicketScene.link()], model: f.model, topicID: "", headTopicID: headTopicID).memoryPhotos(), width: 448)
+        }
+        #expect(height("topic_a") == VoiceTicketCard.height)
+        #expect(height("topic_b") == ClosedDelegationRow.height)
+        #expect(height(nil) == ClosedDelegationRow.height)
+    }
+}
+
+
+/// 실제 채팅 창에서 탑승권이 나타나고 접힐 때의 스크롤 자리와 누르기(AC-3.2, AC-1.8).
+@Suite(.serialized, .oneWindow) @MainActor struct VoiceTicketWindowTests {
+    private typealias Entry = TicketScene.Entry
+    private static let tolerance: CGFloat = 8
+
+    private func flow(_ entries: [Entry], count: Int) async -> TicketFlow {
+        await TicketFlow(entries, count: count) { server in
+            var items = (1...40).map { seq in
+                Fixture.message("m\(seq)", seq: seq, user: seq % 2 == 1, text: "지난 대화 \(seq)입니다. 창보다 긴 목록을 만들려고 한 줄을 조금 길게 씁니다.")
+            }
+            items.append(TicketScene.answer(seq: 41, count: count))
+            server.plugin("GET", "/topics/topic_a/messages", .ok(Fixture.page(items)))
+        }
+    }
+
+    private func show(_ model: TerminalModel) -> NSWindow {
+        RowInteraction.show(TerminalRootView(model: model).environment(\.ticketFlipMemory, TicketFlipMemory()), size: CGSize(width: 1280, height: 768))
+    }
+
+    private func scrollView(_ view: NSView?) -> NSScrollView? {
+        guard let view else { return nil }
+        if let scroll = view as? NSScrollView, (scroll.documentView?.frame.height ?? 0) > 1000 { return scroll }
+        return view.subviews.lazy.compactMap { scrollView($0) }.first
+    }
+
+    /// 문서 높이, 보이는 영역의 위 끝, 맨 아래까지 남은 거리(목록 하단 여백 12를 뺀다).
+    private func place(_ window: NSWindow) -> (height: CGFloat, top: CGFloat, distance: CGFloat)? {
+        guard let scroll = scrollView(window.contentView), let document = scroll.documentView else { return nil }
+        let (visible, height) = (scroll.documentVisibleRect, document.frame.height)
+        let top = document.isFlipped ? visible.minY : height - visible.maxY
+        return (height, top, height - 12 - top - visible.height)
+    }
+
+    private func settle(_ window: NSWindow) async throws -> (height: CGFloat, top: CGFloat, distance: CGFloat) {
+        #expect(await waitUntil(timeout: .seconds(8)) { (place(window)?.distance ?? .infinity) <= Self.tolerance })
+        try await Task.sleep(for: .milliseconds(900))
+        return try #require(place(window))
+    }
+
+    // 새 메시지 없이 접히거나 나타나도 맨 아래에 머문다. 한 명은 낮아지고 세 명은 줄이 늘어 높아진다.
+    @Test(arguments: [1, 3]) func stayingAtTheBottom(_ count: Int) async throws {
+        let entries = (1...count).map { Entry(n: $0, state: "reporting") }
+        let f = await flow(entries, count: count)
+        defer { f.close() }
+        let window = show(f.model)
+        defer { RowInteraction.close(window) }
+        let ticket = try await settle(window)
+        #expect(ticket.distance <= Self.tolerance)
+
+        f.update([])
+        #expect(await f.reaches(nil))
+        #expect(await waitUntil(timeout: .seconds(5)) { (place(window)?.height ?? ticket.height) != ticket.height })
+        let folded = try await settle(window)
+        #expect(folded.distance <= Self.tolerance)
+        let rows = CGFloat(count) * ClosedDelegationRow.height + CGFloat(count - 1) * 5
+        #expect(abs(folded.height - ticket.height - (rows - VoiceTicketCard.height)) <= 1)
+
+        f.update(entries)
+        #expect(await f.reaches(.arrived))
+        #expect(await waitUntil(timeout: .seconds(5)) { place(window)?.height == ticket.height })
+        #expect(try await settle(window).distance <= Self.tolerance)
+    }
+
+    // 위를 읽는 중이고 탑승권이 보이는 영역이나 그 아래에 있으면 보던 첫 줄이 움직이지 않는다.
+    @Test(arguments: [40.0, 500.0]) func readingAboveStaysPut(_ amount: CGFloat) async throws {
+        let f = await flow([Entry(state: "reporting")], count: 1)
+        defer { f.close() }
+        let window = show(f.model)
+        defer { RowInteraction.close(window) }
+        let start = try await settle(window)
+        let scroll = try #require(scrollView(window.contentView))
+        let document = try #require(scroll.documentView)
+        let top = start.top - amount
+        let y = document.isFlipped ? top : document.frame.height - scroll.contentView.bounds.height - top
+        scroll.contentView.scroll(to: NSPoint(x: scroll.contentView.bounds.origin.x, y: y))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        try await Task.sleep(for: .milliseconds(300))
+        let moved = try #require(place(window))
+        try #require(moved.distance > Self.tolerance)
+
+        f.update([])
+        #expect(await f.reaches(nil))
+        try await Task.sleep(for: .milliseconds(900))
+        #expect(abs(try #require(place(window)).top - moved.top) <= 1)
+        f.update([Entry()])
+        #expect(await f.reaches(.working))
+        try await Task.sleep(for: .milliseconds(900))
+        #expect(abs(try #require(place(window)).top - moved.top) <= 1)
+    }
+
+    // 탑승권을 누르면 그 직원의 주제로 간다. 접힌 줄도 같다.
+    @Test(arguments: ["reporting", nil]) func pressingOpensTheTopic(_ state: String?) async throws {
+        let f = await flow(state.map { [Entry(state: $0)] } ?? [], count: 1)
+        defer { f.close() }
+        let window = show(f.model)
+        defer { RowInteraction.close(window) }
+        _ = try await settle(window)
+        let nodes = RowInteraction.find(window, identifier: DelegationLinksView.accessibilityID)
+        #expect(nodes.count == 1)
+        await RowInteraction.click(window, try #require(nodes.first))
+        #expect(await waitUntil { f.model.selectedTopicID == "topic_z" })
+    }
+
+    // 여러 명이면 앞 직원의 자리는 그 직원, 작은 사진은 그 사진의 직원을 연다. 실제 조각을 넣어도 높이와 폭은 그대로다.
+    @Test(arguments: [300.0, 470.0]) func pressingFrontAndMates(_ width: CGFloat) async throws {
+        var opened: [String] = []
+        let holders = [
+            TicketHolder(link: TicketScene.link(1), phase: .working), TicketHolder(link: TicketScene.link(2), phase: .arrived),
+            TicketHolder(link: TicketScene.link(3), phase: nil),
+        ]
+        let card = VoiceTicketCard(holders: holders, showsTools: true, displayName: { _ in "Nova" }) { opened.append($0.id) }
+            .environment(\.ticketFlipMemory, TicketFlipMemory()).memoryPhotos()
+        #expect(ViewProbe.fittingHeight(of: card, width: width) == VoiceTicketCard.height)
+        let window = RowInteraction.show(card, size: CGSize(width: width, height: VoiceTicketCard.height))
+        defer { RowInteraction.close(window) }
+        try await Task.sleep(for: .milliseconds(300))
+        func click(_ x: CGFloat) async {
+            await RowInteraction.click(window, screenPoint: window.convertPoint(toScreen: CGPoint(x: x, y: 22)))
+        }
+        await click(20)
+        #expect(await waitUntil(timeout: .seconds(5)) { opened == ["dlg_2"] })
+        opened = []
+        // 앞자리부터 오른쪽으로 훑는다. 맡긴 순서대로 작은 사진 둘이 있고, 조각은 다시 앞 직원이다.
+        for x in stride(from: 20, to: width, by: 6) { await click(x) }
+        let order = opened.reduce(into: [String]()) { if $0.last != $1 { $0.append($1) } }.filter { $0 != "dlg_2" }
+        #expect(order == ["dlg_1", "dlg_3"])
+        #expect(opened.first == "dlg_2" && opened.last == "dlg_2")
+    }
 }

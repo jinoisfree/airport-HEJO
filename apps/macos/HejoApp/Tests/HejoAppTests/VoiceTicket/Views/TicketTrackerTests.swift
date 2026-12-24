@@ -26,15 +26,6 @@ enum TicketSample {
     static func name(_ profile: String) -> String { people.first { $0.profile == profile }?.name ?? profile }
 }
 
-/// `TimelineView`가 그린 시각들. 어느 스레드에서든 적을 수 있다.
-private final class ClockTicks: @unchecked Sendable {
-    private let lock = NSLock()
-    private var recorded: [Date] = []
-
-    var dates: [Date] { lock.withLock { recorded } }
-    func append(_ date: Date) { lock.withLock { recorded.append(date) } }
-}
-
 @MainActor
 @Suite("말하는 탑승권: 앞자리, 말, 한 번만 뒤집기")
 struct TicketTrackerTests {
@@ -220,9 +211,8 @@ struct TicketTrackerTests {
 
     @Test("실제 시계가 깨울 때에 다시 그린다")
     func clockReallyWakes() async throws {
-        let ticks = ClockTicks()
+        let ticks = TimelineTicks()
         let wake = Date.now.addingTimeInterval(0.3)
-        // SwiftUI가 이 클로저를 메인 밖에서 부를 수 있다.
         let host = NSHostingView(rootView: TimelineView(TicketClock(takesTurns: false, wake: wake)) { @Sendable timeline in
             let _ = ticks.append(timeline.date)
             Color.clear
