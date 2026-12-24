@@ -1071,6 +1071,23 @@ async def test_direct_tab_normalizes_https_authority_without_changing_origin():
                 await asyncio.to_thread(browser_cdp.DirectTab, url, ("P1", "L1"), lambda: True)
 
 
+@pytest.mark.parametrize("value, expected", [
+    ("https://example.com", "https://example.com"), ("http://127.0.0.1:8080", "http://127.0.0.1:8080"),
+    (None, None), ("null", None), ("://", None), (7, None), ("file://", None), ("chrome://settings", None),
+    ("https://example.com/pay?id=1", None), ("https://user@example.com", None), ("https://example.com:x", None),
+])
+@async_test
+async def test_view_carries_only_the_top_origin_and_never_fails_for_it(value, expected):
+    """출처를 읽지 못하면 필드만 없고 화면과 입력 대상은 그대로다."""
+    cdp = DirectBrowser()
+    cdp.trees[None]["frame"]["url"] = "https://example.com/pay?id=1#secret"
+    async with cdp.running() as url:
+        cdp.trees[None]["frame"]["securityOrigin"] = value
+        view = await browser_cdp.capture_view(url)
+    assert view is not None and view.jpeg == JPEG and view.loader_id == "L1"
+    assert view.origin == expected
+
+
 @async_test
 async def test_preview_rejects_navigation_during_capture():
     class NavigatingBrowser(DirectBrowser):

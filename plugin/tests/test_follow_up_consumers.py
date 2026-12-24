@@ -128,14 +128,18 @@ def test_secure_input_origin_keeps_ambiguity_checks(mem, seed, store, scene):  #
 
 
 def test_preview_skips_only_a_follow_up_without_reply(mem, store, scene):  # noqa: F811
+    """답이 없는 후속 전달은 끝나면 행이 지워진다. 그동안 밀어내면 앞선 화면이 사라졌다가 되살아난다."""
     add_follow_up(store, scene.base)
-    assert mem.preview_latest_head(scene.topic, scene.waiting, "mira")
-    assert not mem.preview_latest_head(scene.topic, "auto", "mira")
+    store.run("UPDATE deliveries SET browser_used = 1 WHERE id IN (?, 'auto')", (scene.waiting,))
+    assert mem.preview_head_turn(scene.topic, scene.waiting, "mira")
+    assert not mem.preview_head_turn(scene.topic, "auto", "mira")
+    assert not mem.preview_superseded(scene.topic, scene.waiting, "mira")
     add_reply(store, "auto")
-    assert mem.preview_latest_head(scene.topic, "auto", "mira")
-    close(store, "auto")
-    assert mem.preview_latest_head(scene.topic, "auto", "mira")
-    assert not mem.preview_latest_head(scene.topic, scene.waiting, "mira")
+    for _ in range(2):
+        assert mem.preview_head_turn(scene.topic, "auto", "mira")
+        assert not mem.preview_superseded(scene.topic, "auto", "mira")
+        assert mem.preview_superseded(scene.topic, scene.waiting, "mira")
+        close(store, "auto")
 
 
 # -- 금고 ------------------------------------------------------------------------------------------------------------

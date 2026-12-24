@@ -1,6 +1,8 @@
-"""헤드 브라우저 미리보기: 그 주제의 가장 최근 헤드 전달이면(상태 무관, `queued` 제외) 헤드를, 그 전달의 위임을 받은
+"""헤드 브라우저 미리보기: 밀려나지 않은 헤드 전달이면(상태 무관, `queued` 제외) 헤드를, 그 전달의 위임을 받은
 직원 전달이 수행 중이면(우선) 그 직원을 고르고, 고른 전달이 브라우저 도구를 시작한 적이 있을 때만 그 화면을 요청마다
 읽는다(판정은 `head.mem.preview_browser_used`). 시작한 적이 없으면 다른 후보로 대체하지 않고 화면이 없다.
+뒤의 헤드 전달이나 그 전달이 맡긴 직원이 브라우저를 시작하면 밀려난다(`head.mem.preview_superseded`). 사용자가 조작 중인
+화면에는 권한을 돌려준 뒤 적용한다.
 
 화면은 그 프로필의 Hermes 브라우저 설정이 가리키는 CDP 주소에서 읽고(`browser_cdp`), 메모리에서만 다룬다.
 (주제, 전달)마다 마지막으로 내준 화면 한 장의 `frame_id`와 그 화면을 찍은 대상 페이지를 메모리에 두고, 그 화면을 누르는 요청(73차
@@ -10,6 +12,9 @@
 
 연속 전송(`records`)은 움직이는 동안 스크린캐스트 그림을 입력 불가 `display` 레코드로 바로 보내고, 움직임이 멈추면 단건 캡처
 한 장을 기존과 같은 검사로 `verified`(입력 가능, `frame_id`) 레코드로 발급한다. AI 포인터는 사용자 제어가 없을 때만 싣는다.
+
+사용자가 탭을 만지는 구간은 `touched(대상, 참/거짓)`로 알린다. 조작 권한은 가져온 때부터 끝날 때까지, 권한 없는 누르기·입력은
+전송하는 동안이다. 참과 거짓은 늘 짝이 맞는다.
 """
 
 from __future__ import annotations
@@ -18,6 +23,7 @@ import asyncio
 import base64
 import hashlib
 import hmac
+import logging
 import secrets
 import time
 from collections.abc import AsyncIterator
@@ -32,6 +38,8 @@ from .browser_control import BrowserControl, ScrollGrant, take_browser
 from .browser_stream import Record
 from .secure_screen_protocol import ScreenStale
 from .types import DELEGATION_OPEN
+
+log = logging.getLogger(__name__)
 
 _EMPTY = {"frame": None}
 FRAME_TTL = 30.0
@@ -125,7 +133,17 @@ class BrowserPreview:
             if manual.timer:
                 manual.timer.cancel()
                 manual.timer = None
+            self._touch(manual.target, False)
             manual.stream.close()
+
+    def _touch(self, target: tuple[str, str, str], active: bool) -> None:
+        """시작을 알리지 못하면 조작하지 않는다. 종료를 알리지 못해도 권한 회수는 계속한다."""
+        try:
+            self._touched(target[:2], active)
+        except Exception as exc:  # noqa: BLE001 - 원인 문구(주소가 섞일 수 있음)는 남기지 않는다
+            if active:
+                raise PreviewStale from None
+            log.warning("화면 조작 종료를 기록하지 못했습니다: %s", type(exc).__name__)
 
     def close_stream(self, stream: browser_cdp.PreviewStream) -> None:
         with self._lock:
@@ -246,6 +264,11 @@ class BrowserPreview:
             self._shots = {key: shot}
             self._pointer_epoch += 1
             self._manual = _Manual(key, shot.owner, shot.target, proof, stream)
+            try:
+                self._touch(shot.target, True)
+            except BaseException:
+                self._release()
+                raise
             self._schedule(self._manual)
             if self._manual is None:
                 raise PreviewStale
@@ -277,12 +300,15 @@ class BrowserPreview:
         return owner
 
     def _candidate(self, head, topic_id: str, delivery_id: str) -> tuple[str, str, str] | None:
-        """선택 규칙의 주인. 위임받은 직원 전달이 수행 중이면 가장 최근 위임의 것을, 아니면 그 전달이 주제의 가장 최근
-        헤드 전달(`queued` 제외)일 때 헤드. 브라우저 사용 여부는 `_owner`가 본다."""
+        """선택 규칙의 주인. 밀려난 전달이면 없음. 위임받은 직원 전달이 수행 중이면 가장 최근 위임의 것을, 아니면 그 전달이
+        주제의 헤드 전달(`queued` 제외)일 때 헤드. 브라우저 사용 여부는 `_owner`가 본다."""
         profile = head.scope.head()
         # 인증 중에는 위임 화면으로도 대체하지 않는다. 캡처 후와 입력 직전에도 검사한다.
         if not profile or self._blocked(profile, topic_id):
             self._shots.pop((topic_id, delivery_id), None)
+            return None
+        held = self._manual is not None and self._manual.key == (topic_id, delivery_id)
+        if not held and head.mem.preview_superseded(topic_id, delivery_id, profile):
             return None
         delegations = [d for kind, d in head.mem.delegations_linked(delivery_id)
                        if kind == "sent" and d.origin_delivery_id == delivery_id and d.origin_topic_id == topic_id
@@ -294,8 +320,8 @@ class BrowserPreview:
                     self._shots.pop((topic_id, delivery_id), None)
                     return None
                 return d.target_profile, d.target_topic_id, d.target_delivery_id
-        # 헤드 화면은 그 주제의 가장 최근 헤드 전달이면 상태와 관계없이 고른다(74차: 답을 기다리는 동안에도 누른다).
-        if head.mem.preview_latest_head(topic_id, delivery_id, profile):
+        # 헤드 화면은 상태와 관계없이 고른다(74차: 답을 기다리는 동안에도 누른다).
+        if head.mem.preview_head_turn(topic_id, delivery_id, profile):
             return profile, topic_id, delivery_id
         return None
 
@@ -408,6 +434,8 @@ class BrowserPreview:
                 with self._lock:
                     self._pending = None
         header = {"profile": owner[0], "frame_id": frame_id, "width": view.width, "height": view.height, **scroll}
+        if view.origin:
+            header["origin"] = view.origin
         return header, view.jpeg, owner
 
     # -- 연속 전송 -----------------------------------------------------------------------------------------------
@@ -659,10 +687,14 @@ class BrowserPreview:
         return shot
 
     @contextmanager
-    def _sending(self, key: tuple[str, str], control: str | None):
+    def _sending(self, key: tuple[str, str], control: str | None, shot: _Shot):
         """전송 중에는 요청 시작 시점부터 잠금을 유지한다. 실패한 요청은 기한을 연장하지 않는다."""
         if control is None:
-            yield
+            try:
+                self._touch(shot.target, True)
+                yield
+            finally:
+                self._touch(shot.target, False)
             return
         with self._lock:
             manual = self._access(key, control)
@@ -703,7 +735,7 @@ class BrowserPreview:
                 if self._pending == "capture":
                     self._pending = "scroll"
             try:
-                with self._sending(key, control):
+                with self._sending(key, control, current):
                     await stream.wheel(current.target, (current.target_id, current.loader_id), current.focus, body)
             except BaseException as exc:
                 with self._lock:
@@ -722,8 +754,10 @@ class BrowserPreview:
                 await self._wheel(head, (topic_id, delivery_id), body, control)
                 return {"applied": True}
             shot = self._current(head, topic_id, delivery_id, body["frame_id"], consume=True, control=control)
-            with self._sending((topic_id, delivery_id), control):
-                if not shot.loader_id or not await browser_cdp.preview_input(
+            if not shot.loader_id:
+                raise PreviewStale()
+            with self._sending((topic_id, delivery_id), control, shot):
+                if not await browser_cdp.preview_input(
                         shot.cdp_url, shot.target_id, shot.ws_url, shot.loader_id, body, focus=shot.focus):
                     raise PreviewStale()
         return {"applied": True}
@@ -735,7 +769,7 @@ class BrowserPreview:
             shot = self._current(head, topic_id, delivery_id, frame_id, consume=control is not None, control=control)
             if control is not None and not shot.loader_id:
                 raise PreviewStale
-            with self._sending((topic_id, delivery_id), control):
+            with self._sending((topic_id, delivery_id), control, shot):
                 if not await browser_cdp.click(shot.cdp_url, shot.target_id, shot.ws_url, x * shot.width, y * shot.height,
                                                **({"loader_id": shot.loader_id} if shot.loader_id else {})):
                     raise PreviewStale()
@@ -749,8 +783,9 @@ class BrowserPreview:
             if control is not None:
                 raise PreviewStale
             shot = self._current(head, topic_id, delivery_id, frame_id)
-            pressed = await browser_cdp.press_digits(shot.cdp_url, shot.target_id, shot.ws_url, digits,
-                                                     shot.width, shot.height)
+            with self._sending((topic_id, delivery_id), None, shot):
+                pressed = await browser_cdp.press_digits(shot.cdp_url, shot.target_id, shot.ws_url, digits,
+                                                         shot.width, shot.height)
         if pressed is None:
             raise PreviewStale()
         if pressed == browser_cdp.KEYPAD_NOT_FOUND:

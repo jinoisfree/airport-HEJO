@@ -3,15 +3,22 @@
 import asyncio
 import threading
 import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
 from harness import MOUNT_PREFIX, async_test, make_env
+from hejo_app.head import browser_cdp
 from hejo_app.head.browser_stream import MEDIA_TYPE
-from hejo_app.head.secure_input import SecureInputs, validate_result
+from hejo_app.head.secure_input import ENTERED, SecureInputs, validate_result
 from hejo_app.head.secure_screen_protocol import ScreenStale, ScreenUnconfirmed
 
 PNG = "aW1hZ2U="  # 그림 대역(Base64)
+# 화면의 현재 초점에 보내는 글(미리보기와 도움 화면 공용): 1~2000자, 제어 문자는 줄바꿈·탭만.
+GOOD_TEXTS = ["첫 줄\n\t둘째 줄\n", "가" * 2000, "😀" * 2000, "\n", "\t"]
+BAD_TEXTS = ["", True, None, "a" * 2001, "😀" * 2001, "a\r\nb", "a\rb", "\0", "\x1b", "\x7f", "\x85", "a\u2028b", "a\u2029b",
+             "a\n\x07"]
 
 
 def decode(data: bytes):
@@ -335,7 +342,7 @@ async def test_screen_validation_before_apply(hermes_home):
                      {"frame_id": frame, "scroll": 40, "x": 0},
                      *[{"frame_id": frame, "scroll": 20, "x": 0, "y": v} for v in (True, -1, 1, None)],
                      *[{"frame_id": frame, "scroll": v} for v in (0, 801, -801, True, "1", 1.0, None)],
-                     *[dict(good, text=t) for t in ("", True, "a\n", "a" * 65, "\x7f")],
+                     *[dict(good, text=t) for t in BAD_TEXTS],
                      *[{"frame_id": frame, "x": x, "y": 0} for x in (1, -.01, True, "0", None)]]:
             response = await env.post(path, body)
             assert response.status_code == 400 and response.json()["error"]["code"] == "invalid_request"
@@ -345,8 +352,42 @@ async def test_screen_validation_before_apply(hermes_home):
                     '{"start":"a","start":"b"}']:
             assert (await env.client.post(MOUNT_PREFIX + path, content=raw)).status_code == 400
         assert screen.calls == []
-        assert (await env.post(path, good)).status_code == 200
+        for text in GOOD_TEXTS:
+            body = {"frame_id": (await env.get(path)).json()["frame_id"], "text": text}
+            # 글자마다 \u 표기로 불어난 본문도 통과한다.
+            assert (await env.client.post(MOUNT_PREFIX + path, content=json.dumps(body))).status_code == 200
+        assert [call["text"] for call in screen.calls] == GOOD_TEXTS
         assert (await env.post(path.removesuffix("/screen") + "/cancel", {})).status_code == 200
+
+
+@async_test
+async def test_preview_text_shares_the_screen_rule(hermes_home, caplog):
+    async with make_env(hermes_home) as env:
+        path = "/topics/topic_1/deliveries/dlv_1/browser-preview/input"
+        send = env.runtime.service.head.browser_preview.input = AsyncMock(return_value={"applied": True})
+        for text in BAD_TEXTS:
+            response = await env.post(path, {"frame_id": "sample", "text": text})
+            assert response.status_code == 400 and response.json()["error"]["code"] == "invalid_request"
+        send.assert_not_awaited()
+        for text in GOOD_TEXTS:
+            response = await env.client.post(MOUNT_PREFIX + path, content=json.dumps({"frame_id": "sample", "text": text}))
+            assert response.status_code == 200
+        assert [call.args[3]["text"] for call in send.await_args_list] == GOOD_TEXTS
+        assert GOOD_TEXTS[0] not in caplog.text
+
+
+@async_test
+async def test_text_card_keeps_64_characters_on_one_line(hermes_home, monkeypatch):
+    async with make_env(hermes_home) as env:
+        send = AsyncMock(return_value=ENTERED)
+        monkeypatch.setattr(browser_cdp, "insert_text", send)
+        request = card(env, SimpleNamespace(origin="https://example.com"), mode="text")
+        for value in ("가" * 65, "a\nb", "a\tb", "a\u2028b", ""):
+            response = await env.post(f"/secure-inputs/{request.id}", {"value": value})
+            assert response.status_code == 400 and response.json()["error"]["code"] == "invalid_request"
+        send.assert_not_awaited()
+        assert (await env.post(f"/secure-inputs/{request.id}", {"value": "가" * 64})).status_code == 200
+        send.assert_awaited_once()
 
 
 @pytest.mark.parametrize("reason", ["cancel", "expire", "lost", "abandon"])

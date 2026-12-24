@@ -16,7 +16,7 @@ async def test_reserved_direct_tab_blocks_other_topics_before_card(hermes_home, 
         service = env.runtime.service
         head = service.head
         monkeypatch.setattr(head.scope, "head", lambda: "chief")
-        monkeypatch.setattr(head.mem, "preview_latest_head", lambda *_: True)
+        monkeypatch.setattr(head.mem, "preview_head_turn", lambda *_: True)
         # 브라우저를 쓴 전달이어도 인증 탭 예약 때문에 화면을 내주지 않는다.
         monkeypatch.setattr(head.mem, "preview_browser_used", lambda *_: True)
         monkeypatch.setattr(head.mem, "delegations_linked", lambda *_: [])
@@ -40,7 +40,7 @@ async def test_direct_target_stays_private_after_cancel(hermes_home, monkeypatch
         head = service.head
         preview = head.browser_preview
         monkeypatch.setattr(head.scope, "head", lambda: "chief")
-        monkeypatch.setattr(head.mem, "preview_latest_head", lambda *_: True)
+        monkeypatch.setattr(head.mem, "preview_head_turn", lambda *_: True)
         monkeypatch.setattr(head.mem, "preview_browser_used", lambda *_: True)
         monkeypatch.setattr(head.mem, "delegations_linked", lambda *_: [])
         view = browser_cdp.View(b"frame", "http://localhost:9", "same", "ws://localhost:9", 10, 10,
@@ -82,7 +82,7 @@ async def test_isolated_topic_suppresses_shared_preview(hermes_home, monkeypatch
         head = service.head
         preview = head.browser_preview
         monkeypatch.setattr(head.scope, "head", lambda: "chief")
-        monkeypatch.setattr(head.mem, "preview_latest_head", lambda *_: True)
+        monkeypatch.setattr(head.mem, "preview_head_turn", lambda *_: True)
         delegation = SimpleNamespace(origin_topic_id="topic", origin_delivery_id="delivery", head_profile="chief",
                                      target_profile="atlas", target_topic_id="staff_topic",
                                      target_delivery_id="staff_delivery", state="sent")

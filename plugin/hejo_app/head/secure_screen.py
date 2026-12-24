@@ -40,11 +40,16 @@ _EDITABLE = """(() => {
 
 # 브라우저 전역의 현재 초점에 비동기 키를 보내면 그 사이 다른 문서로 전달될 수 있다.
 # 격리 세계에서 같은 노드와 초점을 검사하고 한 번에 입력한다. 입력값은 반환하지 않는다.
-_INSERT = """function (value) {
-    if (this !== """ + _EDITABLE + """) return 'stale';
-    let inserted = false;
+# Chromium은 여러 줄을 줄마다 나눠 넣고 줄바꿈의 data는 null이다. 한 줄 입력칸에는 줄바꿈 대신 공백을 넣는다.
+# 들어간 조각을 이은 글이 보낸 글과 같을 때만 성공이다.
+_INSERT = r"""function (value) {
+    if (this !== """ + _EDITABLE + r""") return 'stale';
+    const expected = this.tagName === 'INPUT' ? value.replaceAll('\n', ' ') : value;
+    let text = '', inserted = false;
     const received = e => {
-        if (e.isTrusted && e.target === this && e.data === value) inserted = true;
+        if (!e.isTrusted || e.target !== this) return;
+        text += e.data ?? '\n';
+        if (text === expected) inserted = true;
     };
     this.addEventListener('input', received, true);
     try {
