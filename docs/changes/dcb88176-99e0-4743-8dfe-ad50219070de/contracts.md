@@ -36,8 +36,9 @@
 - 창의 `sheets` 항목은 `{title: 글자|(arg, deps) → 글자, kind, head?: false, mount(body, arg, deps) → cleanup, canClose?, onBlocked?}`다. `canClose`가 거짓일 때 사용자가 닫으려 하면 `onBlocked(deps, arg)`를 부르고, 없으면 "아직 처리 중이에요"를 보인다. `head: false`면 머리(제목·`sheet-close`)가 없으므로 닫는 버튼을 스스로 둔다. `cleanup`은 듣기·타이머만 끊는다. DOM은 닫히는 움직임이 끝난 뒤 창 부품이 치운다. 초점은 창에 간다. 입력칸에 바로 초점을 두려면 `mount` 안에서 `focus()`를 부른다. `arg`는 연 뒤 바뀌지 않으며, 창 안에서 다른 창으로 갈 때는 `ui.open`을 그대로 부른다.
 - `popover`는 누른 버튼 옆에 폭 320으로 뜨고, 버튼을 모르면(명령으로 연 경우) 아래쪽 가운데에 뜬다.
 - `store.subscribe`의 알림은 다음 프레임에 한 번 온다. 화면은 자기가 쓰는 가지의 참조가 바뀌었을 때만 그린다.
-- `#card`와 창은 카드 색(`--card`, `--card-ink`, `--card-dim`), `#header`는 바탕 색(`--ink`, `--dim`, `--room`, `--line`)이다. 새 변수: `--grid --bar --press --ticket --stamp --stamp-opacity --track --arc --voice --board --board-tile --board-ink --board-amber --board-green --board-blue --board-dim --board-error`.
-- `#cards`는 카드 높이의 55%까지만 쓰고 넘으면 안에서 스크롤한다. 키보드가 열리면 `#header`가 사라진다.
+- `#card`와 창은 카드 색(`--card`, `--card-ink`, `--card-dim`), `#header`는 바탕 색(`--ink`, `--dim`, `--room`, `--line`)이다. 새 변수: `--bar --press --ticket --stamp --stamp-opacity --track --arc --voice --board --board-tile --board-ink --board-amber --board-green --board-blue --board-dim --board-error`.
+- `#cards`, `#voicebar`, `#composer`는 `#dock` 안에서 대화 위에 뜬다. 세 요소와 그 조상에 `transform`·`filter`·`backdrop-filter`를 걸지 않는다. 가린 높이는 `#card`의 `--dock`과 `views/chat.js`의 `dockHeight()`로 읽는다.
+- `#cards`는 `#card` 높이의 55%까지만 쓰고 넘으면 안에서 스크롤한다. 키보드가 열리면 `#header`가 사라진다.
 - **시험용 이름은 `testid:` 자리에 글자 그대로 적는다**(`testid: isOn ? 'a' : 'b'`는 되고, 변수로 넘기거나 `dataset.testid = …`는 안 된다). 템플릿은 `approval-${choice}` 하나뿐이다. 정적 시험이 이 자리의 글자를 모은다.
 - `store.js`의 `waitingCount(state)`는 `views/artifact.js`가 쓰므로 이름과 모양을 유지한다.
 
