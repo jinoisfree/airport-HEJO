@@ -130,8 +130,10 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
     var recipients: [String: String] = [:]
     /// 열려 있는 등록·부여 시트의 제안.
     var granting: StudioDevProposal?
-    /// 개발실 화면이 보이는 중인가. 보이는 주제의 주의 변화는 알리지 않는다.
+    /// 개발실 화면이 떠 있는 중인가. 창이 가려지거나 최소화돼도 참이다.
     var visible = true
+    /// 사용자가 창을 보고 있는가(맨 앞). `visible`과 함께 참일 때만 고른 주제의 주의 변화를 알리지 않는다.
+    @ObservationIgnored var windowSeen: @MainActor () -> Bool = { true }
     /// 작업마다 마지막으로 본 attention(""은 없음). 처음 본 값은 기준으로만 쓰고 알리지 않는다.
     @ObservationIgnored var attentions: [String: String] = [:]
     @ObservationIgnored let notifier: any StudioAttentionNotifier

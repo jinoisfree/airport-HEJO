@@ -17,6 +17,7 @@ import Testing
         let dependencies = TerminalDependencies(
             connect: { fatalError("시험에서 연결하지 않는다") }, login: { _, _, _ in fatalError("시험에서 로그인하지 않는다") })
         controller = TerminalWindowController(dependencies: dependencies, frame: frame, sizeSettings: settings, startsModel: false)
+        controller.coverage = { _ in false }
     }
 
     func cleanUp() {
@@ -57,7 +58,7 @@ import Testing
             #expect(panel.isFloatingPanel == floating)
             #expect(panel.level == level)
         }
-        check("full", floating: true, level: .floating)
+        check("full", floating: false, level: .normal)
         #expect(panel.frame == full)
         try #require(controller.model.switchTerminalMode())
         rig.layOut()
@@ -78,7 +79,7 @@ import Testing
         #expect(panel.frame == light)
         #expect(rig.settings.terminalFrame(for: .light) == light)
         try #require(controller.model.switchTerminalMode())
-        check("full-return", floating: true, level: .floating)
+        check("full-return", floating: false, level: .normal)      // 라이트의 고정이 남아 있어도 전체는 높이지 않는다
         #expect(panel.frame == full && panel.minSize == MinimumRig.minimum)
         #expect(rig.settings.lightPinned)
         try #require(controller.model.switchTerminalMode())
@@ -265,8 +266,8 @@ import Testing
         #expect(rig.settings.terminalSize == saved)
     }
 
-    // T7: 이전 크기(노란 점) → 사용자 저장 크기와 최대화 전 왼쪽 위 모서리로 돌아가고, 기억한 프레임은 비운다.
-    @Test func t7_restoreReturnsToSavedSizeAtPreMaximizeTopLeft() async throws {
+    // T6: 초록 점을 두 번 → 사용자 저장 크기와 최대화 전 왼쪽 위 모서리로 돌아가고, 기억한 프레임은 비운다.
+    @Test func t6_secondPressReturnsToSavedSizeAtPreMaximizeTopLeft() async throws {
         let visible = try #require(MinimumRig.visible)
         let minimum = MinimumRig.minimum
         guard visible.width >= minimum.width + 80, visible.height >= minimum.height + 80 else { return }
@@ -279,7 +280,7 @@ import Testing
         rig.layOut()
 
         await rig.controller.model.perform(.maximizeTerminal)
-        await rig.controller.model.perform(.restoreTerminalSize)
+        await rig.controller.model.perform(.maximizeTerminal)
         let frame = rig.controller.frame
         #expect(frame.size == saved)
         #expect(frame.minX == start.minX && frame.maxY == start.maxY)
@@ -287,8 +288,39 @@ import Testing
         #expect(rig.controller.preMaximizeFrame == nil)
     }
 
-    // T7 계산(순수): 최대화 전 프레임이 있으면 그 왼쪽 위 모서리, 없으면 지금 창 가운데. 최소 이상, 보이는 영역 안.
-    @Test func t7_restoredFrameUsesPreviousTopLeftOrCurrentCenter() {
+    // T6: 최대화한 뒤 창을 옮기거나 줄였으면 최대화 상태가 아니다. 다음 누름은 되돌리지 않고 다시 최대화하고, 그다음에 옮긴 자리로 돌아간다.
+    @Test func t6_pressAfterMovingAMaximizedWindowMaximizesAgain() async throws {
+        let visible = try #require(MinimumRig.visible)
+        let minimum = MinimumRig.minimum
+        guard visible.width >= minimum.width + 80, visible.height >= minimum.height + 80 else { return }
+        let rig = MinimumRig(frame: MinimumRig.startFrame(in: visible))
+        defer { rig.cleanUp() }
+        rig.controller.show()
+        rig.layOut()
+
+        await rig.controller.model.perform(.maximizeTerminal)
+        let maximized = rig.controller.frame
+        let moved = CGRect(x: visible.minX + 30, y: visible.maxY - minimum.height - 40, width: minimum.width + 20, height: minimum.height + 10)
+        rig.controller.panel.setFrame(moved, display: true)     // 사용자가 끈 것과 같다
+        #expect(rig.controller.preMaximizeFrame != nil)
+        await rig.controller.model.perform(.maximizeTerminal)
+        #expect(rig.controller.frame == maximized)
+        #expect(rig.controller.preMaximizeFrame == moved)
+        await rig.controller.model.perform(.maximizeTerminal)
+        #expect(rig.controller.frame == moved)
+    }
+
+    // T6 계산(순수): 한 픽셀 안의 차이는 같은 프레임으로 본다.
+    @Test func t6_framesWithinOnePixelMatch() {
+        let frame = CGRect(x: 10, y: 20, width: 1300, height: 700)
+        #expect(TerminalWindowSizing.matches(frame, frame, pixel: 0.5))
+        #expect(TerminalWindowSizing.matches(frame, frame.offsetBy(dx: 0.4, dy: -0.4), pixel: 0.5))
+        #expect(!TerminalWindowSizing.matches(frame, frame.offsetBy(dx: 0.5, dy: 0), pixel: 0.5))
+        #expect(!TerminalWindowSizing.matches(frame, CGRect(x: 10, y: 20, width: 1300, height: 701), pixel: 0.5))
+    }
+
+    // T6 계산(순수): 최대화 전 프레임이 있으면 그 왼쪽 위 모서리, 없으면 지금 창 가운데. 최소 이상, 보이는 영역 안.
+    @Test func t6_restoredFrameUsesPreviousTopLeftOrCurrentCenter() {
         let visible = CGRect(x: 0, y: 0, width: 2000, height: 1200)
         let minimum = CGSize(width: 1000, height: 600)
         let user = CGSize(width: 1300, height: 800)
@@ -315,8 +347,8 @@ import Testing
         #expect(pushed == CGRect(x: 700, y: 0, width: 1300, height: 800))
     }
 
-    // T7 계산(순수): 저장 크기가 보이는 영역보다 크면 영역 크기로 줄여 영역 안에 둔다(저장 값은 계산이 바꾸지 않는다).
-    @Test func t7_restoredFrameShrinksSavedSizeLargerThanVisibleFrame() {
+    // T6 계산(순수): 저장 크기가 보이는 영역보다 크면 영역 크기로 줄여 영역 안에 둔다(저장 값은 계산이 바꾸지 않는다).
+    @Test func t6_restoredFrameShrinksSavedSizeLargerThanVisibleFrame() {
         let visible = CGRect(x: 0, y: 25, width: 1440, height: 875)
         let minimum = CGSize(width: 1000, height: 600)
         let huge = CGSize(width: 3000, height: 2000)

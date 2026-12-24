@@ -13,6 +13,9 @@ import Testing
 
 @MainActor private final class DockHost: PetTerminalHost {
     var isVisible = false
+    /// 다른 앱 창이 덮고 있다(창은 그대로 화면에 있다).
+    var covered = false
+    var windowState: TerminalWindowState { isVisible ? (covered ? .covered : .front) : .closed }
     private var stored = CGRect(x: 0, y: 0, width: 1000, height: 600)
     /// 펫 쪽이 쓴 프레임들(알림이 되돌아와 다시 쓰면 여기에 쌓인다).
     var writes: [CGRect] = []
@@ -93,7 +96,7 @@ import Testing
             return self.sprite
         }
         docking.persistPetPosition = { [unowned self] in self.persisted += 1 }
-        docking.isOpen = { [unowned self] in self.flow.isOpenOrOpening }
+        docking.isOpen = { [unowned self] in self.flow.isSeen }
         flow.onWillOpen = { [unowned self] in self.host.prepare(docking: self.docking) }
         flow.onShown = { [unowned self] in self.docking.attachToWindow() }
         host.onFrameChanged = { [unowned self] in self.docking.hostFrameChanged($0) }
@@ -606,7 +609,7 @@ private func contentClear(of frame: CGRect, body: CGRect) -> Bool {
         #expect(rig.placeCalls.isEmpty && close(rig.sprite.minX, petStart.x + 30))
     }
 
-    // 규칙: 창 단추(최대화 T6·이전 크기 T7)가 바꾼 크기는 펫은 따라 앉되 사용자 크기로 저장하지 않는다.
+    // 규칙: 창 단추(최대화 ↔ 이전 크기 T6)가 바꾼 크기는 펫은 따라 앉되 사용자 크기로 저장하지 않는다.
     @Test func windowCommandResizeDoesNotPersistSize() {
         let rig = DockRig(pet: CGPoint(x: 700, y: 650))
         rig.open()
@@ -667,6 +670,32 @@ private func contentClear(of frame: CGRect, body: CGRect) -> Bool {
         #expect(!rig.docking.drag(to: CGPoint(x: petStart.x + 50, y: petStart.y)))
         #expect(rig.host.writes.isEmpty && rig.host.frame == frame)
         #expect(!rig.docking.isDocked)
+    }
+
+    // 규칙(AC11): 다른 앱 창에 가려진 창은 화면에 있어도 붙어 있지 않다. 끄는 도중 가려지면 창은 그 자리에 남고 창 자리를 저장하지 않으며,
+    // 다시 앞에 온 뒤의 끌기는 그때 자리에서 새로 시작한다.
+    @Test func coveredWindowStaysWhileThePetIsDragged() {
+        let rig = DockRig(pet: CGPoint(x: 700, y: 650))
+        rig.open()
+        var commits = 0
+        rig.docking.commitPetDrag = { commits += 1 }
+        let origin = rig.sprite.origin
+        #expect(rig.docking.drag(to: CGPoint(x: origin.x + 30, y: origin.y)))
+        let frame = rig.host.frame
+        rig.host.covered = true
+        rig.host.writes = []
+        #expect(!rig.docking.isDocked && !rig.docking.drag(to: CGPoint(x: origin.x + 80, y: origin.y)))
+        rig.docking.endDrag()
+        rig.docking.refit()
+        #expect(rig.host.writes.isEmpty && rig.host.frame == frame && commits == 0)
+
+        rig.host.covered = false
+        rig.docking.attachToWindow()
+        let seated = rig.sprite.origin
+        #expect(rig.docking.drag(to: CGPoint(x: seated.x + 20, y: seated.y)))
+        #expect(same(rig.host.frame, frame.offsetBy(dx: 20, dy: 0)))
+        rig.docking.endDrag()
+        #expect(commits == 1)
     }
 
     // 규칙: 닫힌 터미널은 붙어 있지 않다. 펫을 끌어도 창을 건드리지 않고, 다시 열 때 펫 자리에서 새로 계산한다.

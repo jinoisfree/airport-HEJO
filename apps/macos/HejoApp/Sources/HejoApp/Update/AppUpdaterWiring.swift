@@ -24,8 +24,9 @@ extension AppUpdater {
         hasUnsentWork = { Self.hasUnsentWork(isSending: model.isSending, drafts: Array(model.drafts.values)) }
         canInstallQuietly = { [weak terminal, weak self] in
             guard let terminal, let self else { return false }
+            // 최소화한 창은 보이지 않아도 닫은 것이 아니다. 다시 꺼내려는 창을 앱째 끝내지 않는다.
             return Self.isQuietMoment(
-                terminalVisible: terminal.isVisible, settingsVisible: settingsVisible(), unsentWork: self.hasUnsentWork())
+                terminalVisible: terminal.isOpen, settingsVisible: settingsVisible(), unsentWork: self.hasUnsentWork())
         }
         let confirmation = AlertConfirmation()
         confirm = { title, message, confirmTitle in
@@ -33,7 +34,7 @@ extension AppUpdater {
         }
         presentNotice = { [weak pet] text in
             Task { @MainActor in
-                // 펫이 자리를 잡은 뒤 말풍선으로 보인다. 말풍선을 못 띄우면(쉬는 중·터미널 열림) 시스템 알림으로 보낸다.
+                // 펫이 자리를 잡은 뒤 말풍선으로 보인다. 말풍선을 못 띄우면(쉬는 중·터미널이 맨 앞) 시스템 알림으로 보낸다.
                 try? await Task.sleep(for: .seconds(3))
                 if pet?.showNotice(id: "app-update-result", title: "HEJO 업데이트", body: text) == true { return }
                 let notifications = SystemNotifications()

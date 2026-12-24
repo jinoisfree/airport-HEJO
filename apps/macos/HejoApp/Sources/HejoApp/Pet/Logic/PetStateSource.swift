@@ -6,7 +6,16 @@ import HejoCore
 /// 터미널 창 쪽 접점(`TerminalWindowController`가 따른다). 시험에서는 가짜로 바꾼다.
 @MainActor
 protocol PetTerminalHost: AnyObject {
+    /// 창이 화면에 있다(가려져 있어도 참). 자리 저장·전환처럼 창의 수명을 볼 때만 쓴다.
     var isVisible: Bool { get }
+    /// 사용자에게 창이 어떻게 놓여 있는가(마지막으로 계산한 값). 토글·펫·말풍선은 이 값을 본다.
+    var windowState: TerminalWindowState { get }
+    /// 창 상태를 지금 다시 계산한다.
+    func refreshWindowState()
+    /// 창 상태가 바뀌었을 때만 부른다.
+    var onWindowStateChanged: (() -> Void)? { get set }
+    /// 앞으로 올렸는데도 다른 앱 창에 계속 가려져 있다. 이때 토글은 창을 닫는다.
+    var raiseFailed: Bool { get }
     /// 창 프레임(화면 좌표). 설정하면 위치·크기가 바뀐다(10단계 추가 2: 펫이 열 때·끌 때 창을 함께 옮긴다).
     var frame: CGRect { get set }
     /// 창이 줄어들 수 있는 최소 크기.
@@ -15,10 +24,11 @@ protocol PetTerminalHost: AnyObject {
     var windowLevel: NSWindow.Level { get }
     /// 전체 화면 창이다. 전체 화면이면 펫과 붙어 다니지 않는다.
     var isFullScreen: Bool { get }
-    /// 창 단추(최대화 T6·이전 크기 T7)가 프레임을 바꾸는 중이다. 이때 바뀐 크기는 사용자가 맞춘 크기가 아니라 저장하지 않는다.
+    /// 창 단추(최대화 ↔ 이전 크기 T6)가 프레임을 바꾸는 중이다. 이때 바뀐 크기는 사용자가 맞춘 크기가 아니라 저장하지 않는다.
     var isWindowCommandResize: Bool { get }
     /// 창이 옮겨지거나 크기가 바뀔 때마다(사용자가 끌어도, `frame`을 설정해도) 새 프레임과 함께 부른다.
     var onFrameChanged: ((CGRect) -> Void)? { get set }
+    /// 창을 앞에 보인다. 닫혀 있으면 자리를 정해 열고, 최소화돼 있으면 자리와 모드를 그대로 되살리고, 가려져 있으면 앞으로 올린다.
     func show(makeKey: Bool)
     func hide()
     /// 나타남·사라짐 한 장면을 창에 입힌다(불투명도·펫 쪽 기준 크기).
@@ -28,6 +38,13 @@ protocol PetTerminalHost: AnyObject {
 
 /// 새 요소의 기본값(창 배치를 모르는 호스트는 기존처럼 동작한다). 터미널 창 컨트롤러와 시험용 가짜 호스트가 필요한 것만 바꾼다.
 extension PetTerminalHost {
+    var windowState: TerminalWindowState { isVisible ? .front : .closed }
+    func refreshWindowState() {}
+    var onWindowStateChanged: (() -> Void)? {
+        get { nil }
+        set {}
+    }
+    var raiseFailed: Bool { false }
     var minimumSize: CGSize { .zero }
     var windowLevel: NSWindow.Level { .floating }
     var isFullScreen: Bool { false }

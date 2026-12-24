@@ -26,7 +26,11 @@ enum MenuBarCommand: String, CaseIterable, Sendable {
 enum TerminalToggle: Equatable, Sendable {
     case show, hide
 
-    static func next(isVisible: Bool) -> TerminalToggle { isVisible ? .hide : .show }
+    /// 맨 앞에 있으면 숨기고, 닫혔거나 최소화됐거나 가려져 있으면 보인다(보이지 않는 창을 닫는 헛누름을 막는다).
+    /// 앞으로 올려도 가려지는 창은 숨긴다. 그러지 않으면 닫을 길이 없다.
+    static func next(_ state: TerminalWindowState, raiseFailed: Bool = false) -> TerminalToggle {
+        state == .front || (state == .covered && raiseFailed) ? .hide : .show
+    }
 }
 
 /// 메뉴 항목이 눌렸을 때 부를 동작 묶음. `App/`의 `AppDelegate`가 창·펫 컨트롤러 동작으로 채운다.

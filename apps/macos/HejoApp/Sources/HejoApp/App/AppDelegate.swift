@@ -66,9 +66,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let updater = AppUpdater.live(store: store, logFolder: AppInfo.defaultLogFolder)
         self.updater = updater
         updateMenu = UpdateMenuItems(updater: updater)
+        // 알림과 개발실은 창이 열려 있는지가 아니라 사용자가 보고 있는지를 물어 알림을 줄인다.
+        let presentation = model.presentation
+        let terminalSeen: @MainActor () -> Bool = { presentation.windowSeen() }
+        StudioSystemAttentionNotifier.windowSeen = terminalSeen
         let environment = SettingsEnvironment(
             store: store,
-            services: SettingsServices.system(makeStatusMenu: { [weak self] in self?.makeStatusMenu() ?? NSMenu() }),
+            services: SettingsServices.system(
+                makeStatusMenu: { [weak self] in self?.makeStatusMenu() ?? NSMenu() }, terminalSeen: terminalSeen),
             api: api,
             switching: TerminalConnectionSwitcher(model: model, openTerminal: { [weak terminal] in
                 terminal?.model.navigation.showChat()
@@ -122,6 +127,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func attachForTesting(terminal: TerminalWindowController, pet: PetController?) {
         self.terminal = terminal
         self.pet = pet
+    }
+
+    /// 이미 켜진 앱을 Finder·Dock에서 다시 열었을 때. 가려지거나 최소화된 창은 앞으로 가져오고, 나머지는 기본 동작에 맡긴다.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard let terminal else { return true }
+        terminal.refreshWindowState()
+        switch terminal.windowState {
+        case .covered, .minimized:
+            if let pet { pet.openTerminal() } else { terminal.show(makeKey: true) }
+            return false
+        case .closed, .front:
+            return true
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {

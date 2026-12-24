@@ -39,6 +39,7 @@ import Testing
         let dependencies = TerminalDependencies(
             connect: { fatalError("시험에서 연결하지 않는다") }, login: { _, _, _ in fatalError("시험에서 로그인하지 않는다") })
         terminal = TerminalWindowController(dependencies: dependencies, sizeSettings: settings, startsModel: false)
+        terminal.coverage = { _ in false }                              // 시험하는 Mac에 떠 있는 다른 앱 창에 결과가 흔들리지 않게 한다
         pet = try PetController(host: terminal, source: RealSource(), actions: RealActions(), settings: settings,
                                 atlas: sharedPetAtlas, threeTap: ThreeTapController(settings: settings, live: false))
         pet.pet.animationsAllowed = false
@@ -318,6 +319,37 @@ private func near(_ a: CGFloat, _ b: CGFloat, _ tolerance: CGFloat = 1) -> Bool 
         rig.settle()
         #expect(rig.terminal.isVisible && rig.terminal.appearanceState.opacity == 1 && rig.terminal.appearanceState.scale == 1)
         #expect(rig.panel == rig.sprite.insetBy(dx: -12, dy: -12).integral)
+    }
+
+    // 규칙(AC3·6·9): 창은 다른 앱과 같은 높이에 있고 펫은 그보다 높다. 창이 가려지면 숨었던 펫이 말풍선 자리와 함께 나타나고, 다시 열면
+    // 여는 효과 없이 같은 자리에서 앞으로 와 키 창이 된다.
+    @Test func pet_staysAboveTheWindowAndReturnsWhenItIsCovered() throws {
+        guard let rig = try RealRig() else { return }
+        defer { rig.cleanUp() }
+        rig.pet.reducedMotion = { true }
+        rig.pet.controlRoomVisible = { true }
+        rig.open()
+        func petIsAbove() -> Bool {
+            rig.pet.panel.level.rawValue >= NSWindow.Level.floating.rawValue && rig.pet.panel.level.rawValue > rig.terminal.windowLevel.rawValue
+        }
+        #expect(rig.terminal.windowLevel == .normal && petIsAbove())
+        #expect(rig.pet.panel.alphaValue == 0 && rig.pet.pet.concealed)
+        let frame = rig.window
+
+        // 막 앞으로 온 창은 잠깐 앞에 있는 것으로 친다. 그 확인이 끝난 뒤에 가려져도 1초 타이머가 스스로 알아챈다.
+        rig.spin(0.4)
+        rig.terminal.coverage = { _ in true }
+        let covered = rig.spin(until: { rig.terminal.windowState == .covered }, timeout: 2.5)
+        #expect(covered && rig.terminal.isVisible)
+        #expect(petIsAbove() && rig.pet.panel.alphaValue == 1 && !rig.pet.pet.concealed)
+        #expect(rig.panel.height > rig.sprite.height + 24 + 40)      // 접힌 말풍선 자리가 있다
+
+        rig.pet.openTerminal()                                         // 아직 가려진 창이라 앞으로 가져오는 길을 탄다
+        rig.terminal.coverage = { _ in false }
+        #expect(rig.terminal.windowState == .front && !rig.pet.flow.isAnimating && rig.window == frame)
+        #expect(rig.terminal.appearanceState.opacity == 1 && rig.terminal.appearanceState.scale == 1)
+        #expect(petIsAbove() && rig.pet.panel.alphaValue == 0 && rig.pet.pet.concealed)
+        #expect(rig.spin(until: { rig.terminal.panel.isKeyWindow }, timeout: 2))
     }
 
     // 규칙(AC-04): 동작 줄이기에서는 움직임 없이 바로 제 모양으로 보이고 바로 숨는다.

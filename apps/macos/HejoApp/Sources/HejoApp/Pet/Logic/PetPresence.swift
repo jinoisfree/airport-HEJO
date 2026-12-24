@@ -1,5 +1,5 @@
-// 바깥 펫 숨김 규칙(갈래 P). 터미널 창이 열려 있거나 열리는 중이고 창 안 관제실 칸이 보이면, 관제실 칸 안에 펫이 이미 있으므로
-// 바탕화면의 바깥 펫 패널을 0.25초 동안 페이드로 감춘다. 터미널을 닫으면 다시 페이드로 나타난다.
+// 바깥 펫 숨김 규칙(갈래 P). 사용자가 터미널 창을 보고 있고(맨 앞이거나 열리는 중) 창 안 관제실 칸이 보이면, 관제실 칸 안에 펫이 이미
+// 있으므로 바탕화면의 바깥 펫 패널을 0.25초 동안 페이드로 감춘다. 터미널을 닫거나 창이 가려지거나 최소화되면 다시 페이드로 나타난다.
 // 불투명도가 0이면 창 서버가 클릭을 아래 창으로 통과시키고, 페이드 중에는 `PetView.concealed`가 누름을 무시한다.
 // 패널은 내리지 않는다(`orderOut` 금지). 세 손가락 탭 허용 판정이 `panel.isVisible`을 쓰기 때문이다. 동작 줄이기에서는 페이드 없이 바로 바꾼다.
 // 이 파일은 화면을 모르는 순수 계산만 둔다. 실제 패널 반영은 `PetController`가 한다.
@@ -11,6 +11,7 @@ enum PetPresence {
     static let fadeDuration: TimeInterval = 0.25
 
     /// 라이트는 관제실 그림이 항상 있고, 전체에서만 관제실 칸 설정을 따른다.
+    /// - Parameter terminalOpen: 사용자가 창을 보고 있다(`PetTerminalFlow.isSeen`). 가려졌거나 최소화된 창은 거짓이다.
     static func hidden(terminalOpen: Bool, controlRoomVisible: Bool, mode: TerminalMode = .full) -> Bool {
         terminalOpen && (mode == .light || controlRoomVisible)
     }

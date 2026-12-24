@@ -230,7 +230,7 @@ struct TopBarView: View {
 
     var body: some View {
         HStack(spacing: 16) {
-            // 빨강(닫기 T2)·노랑(이전 크기 T7)·초록(최대화 T6). macOS 신호등과 같은 순서이고 원끼리 8pt다.
+            // 빨강(닫기 T2)·노랑(최소화 T7)·초록(최대화 ↔ 이전 크기 T6). macOS 신호등과 같은 순서이고 원끼리 8pt다.
             HStack(spacing: 8) {
                 Button { model.submit(.closeTerminal) } label: {
                     Circle().fill(Color(hex: 0xFF5F57)).frame(width: 12, height: 12)
@@ -239,19 +239,19 @@ struct TopBarView: View {
                 .help("터미널 닫기")
                 .accessibilityLabel("터미널 닫기")
 
-                Button { model.submit(.restoreTerminalSize) } label: {
+                Button { model.submit(.minimizeTerminal) } label: {
                     Circle().fill(Color(hex: 0xFEBC2E)).frame(width: 12, height: 12)
                 }
                 .buttonStyle(.hejo)
-                .help("이전 크기로")
-                .accessibilityLabel("이전 크기로")
+                .help("창 최소화")
+                .accessibilityLabel("창 최소화")
 
                 Button { model.submit(.maximizeTerminal) } label: {
                     Circle().fill(Color(hex: 0x28C840)).frame(width: 12, height: 12)
                 }
                 .buttonStyle(.hejo)
-                .help("창 최대화")
-                .accessibilityLabel("창 최대화")
+                .help("창 최대화·이전 크기")
+                .accessibilityLabel("창 최대화·이전 크기")
             }
 
             HStack(spacing: 0) {

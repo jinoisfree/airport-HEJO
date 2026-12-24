@@ -27,6 +27,8 @@ final class TerminalPresentation {
     @ObservationIgnored var onPin: ((Bool) -> Void)?
     @ObservationIgnored var onWillShow: (() -> Void)?
     @ObservationIgnored var onHide: (() -> Void)?
+    /// 사용자가 지금 창을 보고 있는가(맨 앞). 읽을 때마다 새로 계산한다. 창 컨트롤러가 잇는다.
+    @ObservationIgnored var windowSeen: () -> Bool = { true }
     @ObservationIgnored var onModeChanged: (() -> Void)?
     @ObservationIgnored var settings: PetSettings?
     @ObservationIgnored private(set) var generation = UUID()

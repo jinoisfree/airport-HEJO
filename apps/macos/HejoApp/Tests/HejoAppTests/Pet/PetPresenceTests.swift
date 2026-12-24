@@ -10,11 +10,13 @@ import Testing
 // MARK: 모의 부품
 
 @MainActor private final class PresenceHost: PetTerminalHost {
-    var isVisible = false
+    var windowState = TerminalWindowState.closed { didSet { if windowState != oldValue { onWindowStateChanged?() } } }
+    var isVisible: Bool { windowState == .covered || windowState == .front }
+    var onWindowStateChanged: (() -> Void)?
     var frame = CGRect(x: 100, y: 100, width: 1280, height: 800)
     var onCloseRequested: (() -> Void)?
-    func show(makeKey: Bool) { isVisible = true }
-    func hide() { isVisible = false }
+    func show(makeKey: Bool) { windowState = .front }
+    func hide() { windowState = .closed }
 }
 
 @MainActor private final class PresenceSource: PetStateSource {
@@ -30,7 +32,7 @@ import Testing
 // MARK: 순수 규칙
 
 @Suite struct PetPresenceRuleTests {
-    // 규칙(B1·B3): 터미널이 열려 있거나 열리는 중이고 관제실 칸이 보일 때만 숨는다(네 가지 경우).
+    // 규칙(B1·B3): 사용자가 창을 보고 있고(맨 앞이거나 열리는 중) 관제실 칸이 보일 때만 숨는다(네 가지 경우).
     @Test func hiddenConditionTable() {
         #expect(PetPresence.hidden(terminalOpen: true, controlRoomVisible: true))
         #expect(!PetPresence.hidden(terminalOpen: true, controlRoomVisible: false))
@@ -95,6 +97,28 @@ import Testing
         #expect(!host.isVisible)
         #expect(!controller.presence.hidden)
         #expect(controller.panel.alphaValue == 1 && !controller.pet.concealed)
+        #expect(controller.panel.isVisible)
+    }
+
+    // 규칙(AC9): 창이 가려지거나 최소화되면 관제실 칸도 보이지 않으므로 바깥 펫이 나타나 누름을 받고, 창이 앞으로 돌아오면 다시 숨는다.
+    @Test(arguments: [TerminalWindowState.covered, .minimized])
+    func coveredOrMinimizedWindowBringsThePetBack(state: TerminalWindowState) throws {
+        let (defaults, _, cleanup) = TestDefaults.make("pet-presence-covered")
+        defer { cleanup() }
+        let host = PresenceHost()
+        let controller = try makeController(host: host, defaults: defaults, controlRoom: { true })
+        defer { controller.tearDown() }
+        controller.show()
+        controller.openTerminal()
+        #expect(controller.presence.hidden && controller.panel.alphaValue == 0)
+
+        host.windowState = state
+        #expect(!controller.presence.hidden && controller.panel.alphaValue == 1 && !controller.pet.concealed)
+        controller.refresh()                                                  // 1초 갱신이 돌아도 그대로 보인다
+        #expect(!controller.presence.hidden && controller.panel.alphaValue == 1)
+
+        host.windowState = .front
+        #expect(controller.presence.hidden && controller.panel.alphaValue == 0 && controller.pet.concealed)
         #expect(controller.panel.isVisible)
     }
 

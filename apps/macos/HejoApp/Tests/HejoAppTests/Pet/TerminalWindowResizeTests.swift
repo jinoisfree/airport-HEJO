@@ -23,6 +23,7 @@ import Testing
         let dependencies = TerminalDependencies(
             connect: { fatalError("시험에서 연결하지 않는다") }, login: { _, _, _ in fatalError("시험에서 로그인하지 않는다") })
         controller = TerminalWindowController(dependencies: dependencies, frame: frame, sizeSettings: settings, startsModel: false)
+        controller.coverage = { _ in false }
     }
 
     func cleanUp() {
@@ -35,7 +36,7 @@ import Testing
     static var visible: CGRect? { NSScreen.main?.visibleFrame }
 }
 
-@Suite(.serialized) @MainActor struct TerminalWindowResizeTests {
+@Suite(.serialized, .oneWindow) @MainActor struct TerminalWindowResizeTests {
     // 규칙: 패널은 크기 조절이 되는 제목 막대 있는 창이고(제목 막대는 내용 위에 겹친다) 포커스를 빼앗지 않는 패널이다. 
     @Test func l1_styleMaskIsResizableTitledFullSizeNonactivating() {
         let rig = WindowRig()
@@ -55,13 +56,13 @@ import Testing
         }
     }
 
-    // 규칙: 지금 모양은 그대로다: 투명 배경, 그림자, 떠 있는 패널, 입력할 때만 키 창.
+    // 규칙: 지금 모양은 그대로다: 투명 배경, 그림자, 입력할 때만 키 창. 다른 앱 창처럼 가려지도록 떠 있는 패널은 아니고, 앱을 옮겨도 사라지지 않는다.
     @Test func l1_lookAndFocusBehaviourAreKept() {
         let rig = WindowRig()
         defer { rig.cleanUp() }
         let panel = rig.controller.panel
         #expect(!panel.isOpaque && panel.backgroundColor == .clear && panel.hasShadow)
-        #expect(panel.isFloatingPanel && panel.becomesKeyOnlyIfNeeded && !panel.hidesOnDeactivate)
+        #expect(!panel.isFloatingPanel && panel.level == .normal && panel.becomesKeyOnlyIfNeeded && !panel.hidesOnDeactivate)
         #expect(!panel.canBecomeMain && panel.canBecomeKey)
         rig.controller.setKeyInputAllowed(false)
         #expect(!panel.canBecomeKey)

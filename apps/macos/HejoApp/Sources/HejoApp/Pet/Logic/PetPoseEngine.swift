@@ -24,7 +24,7 @@ struct PetPoseInput {
     var reducedMotion = false
     /// 답이 도착해 점프를 한 번 하라는 요청.
     var replyJump = false
-    /// 터미널이 열려 있으면 졸지 않는다(원본의 대화창 펼침과 같은 처리).
+    /// 사용자가 창을 보고 있으면 졸지 않는다(원본의 대화창 펼침과 같은 처리). 가려졌거나 최소화된 창은 거짓이다.
     var terminalOpen = false
 }
 
