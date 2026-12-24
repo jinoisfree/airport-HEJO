@@ -564,17 +564,20 @@ struct MessagePlacementTests {
         #expect(await ids(loader) == names([1, 4, 2, 3]))
     }
 
-    @Test("이동과 새 글을 한 번에 발행한다")
+    @Test("이동과 새 글을 한 번에 발행한다", .timeLimit(.minutes(1)))
     func publishesOnce() async {
         let loader = makeLoader(FakeMessages(1...2, pageSize: 10))
         await loader.loadInitial()
         let stream = await loader.states()
+        let (subscribed, signal) = AsyncStream.makeStream(of: Void.self)
         let next = Task {
             var iterator = stream.makeAsyncIterator()
             _ = await iterator.next()          // 구독 즉시 오는 지금 상태
+            signal.finish()
             return await iterator.next()?.items.map(\.id)
         }
         // 기다리는 구독자는 첫 발행을 그대로 받는다. 이동만 반영된 중간 상태가 있으면 여기서 드러난다.
+        for await _ in subscribed {}
         for _ in 0..<50 { await Task.yield() }
         await loader.place(message(3, nil, "", .completed), moved: [MessageMove(messageID: "m2", seq: 4)])
         #expect(await next.value == ["m1", "m3", "m2"])
