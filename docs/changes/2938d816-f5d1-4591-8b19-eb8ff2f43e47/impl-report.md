@@ -2,7 +2,8 @@
 
 - 계획: [handoff.md](handoff.md). 계획 검토: [plan-review.md](plan-review.md). 브랜치 조사: [branch-audit.md](branch-audit.md).
 - 통합 브랜치: `hejo/integrate-0814`(원격 `main` `23c24826cdd4d32303aa97b7ddade85a6e56c7b3` 기준).
-- 전체 점검을 돌린 커밋: `952db1a46cd6627444e9980ace8c2aabb0dbf60b`. 이 문서를 더한 커밋은 그 뒤의 문서 커밋이며, 둘 사이의 차이는 8절에 적는다.
+- 전체 점검을 돌린 커밋: `6f8fce4e561c1c8601a5eaf5fd9f8241a5923194`. 이 문서를 고친 커밋은 그 뒤의 문서 커밋이며, 둘 사이의 차이는 8절에 적는다.
+- 이 문서는 둘째 판이다. 첫 판(`db311c02`)은 건너뛴 시험을 통과로 적었고, 독립 검증이 그것을 지적했다(3절 V-02). 이 판은 통과·실패·건너뜀을 나눠 적는다.
 - 진행 방식은 병렬개발이다. 이 문서의 점검은 자체 점검이며, 독립 검증(AT-15)의 판정은 [verdict.md](verdict.md)에 따로 적는다.
 
 ## 1. 한 일
@@ -33,6 +34,8 @@
 | `40587b45` | 영역별 검토의 지적을 고쳤다(3절) |
 | `3c9b5b47` | 위 수정을 다시 검토해 나온 지적을 고쳤다(3절) |
 | `952db1a4` | 전체 점검에서 실패한 두 곳을 고쳤다(5절) |
+| `db311c02` | 결과 문서(첫 판). 독립 검증이 이 커밋을 보았다 |
+| `6f8fce4e` | 독립 검증의 차단 지적 V-01을 고치고 시험 두 곳을 바로잡았다(3절, 5절) |
 
 ## 2. 합친 뒤 맞춘 것(`71c530db`)
 
@@ -61,20 +64,30 @@
 | 웹앱에서 '이 직원은 항상'으로 자동 허락될 때 배너와 카드가 잠깐 뜬다 | 고치지 않음. 6절 알려진 한계 |
 | `noteAfterLostOneUsesNewNumber`가 실제 화면 연결(창 → 초안)을 지나지 않는다 | 고치지 않음. 6절 |
 
+**독립 검증(Codex)의 지적과 처분.** 판정 원문과 재확인은 [verdict.md](verdict.md)에 있다.
+
+| 지적 | 처분 |
+| --- | --- |
+| V-01(차단) 응답을 Hermes로 보내는 사이 사용자가 일을 멈추고 그 응답이 실패하면, 끝난 일의 승인 카드가 대기로 되살아난다. 자동 허락과 내 허락 양쪽 | 고침(`6f8fce4e`). 대기를 되돌리는 곳을 `Engine.reopen_pending` 하나로 모으고, 그 전달이 이미 끝났으면 다시 열지 않고 끝난 턴의 다른 대기처럼 `resolved_by: "timeout"`으로 닫는다(같은 DB 처리 안에서 판단). 자동 허락, 내 허락, 질문 응답 세 길이 함께 쓴다. 계약의 글은 바꾸지 않았다(6절 **직원 단위 허용**의 '전달이 실패로 끝날 때 다른 대기처럼 닫힌다'와 같은 뜻이다). 시험 6개를 더했고(`test_agent_grants.py`의 `test_stop_during_…`), 고치기 전 코드에서는 6개 모두 실패한다 |
+| V-02(차단) 결과 문서가 건너뛴 시험을 통과로 세고, 건너뛴 까닭을 한 가지로 묶고, 목록에 없던 실패를 재실행만으로 넘겼다 | 문서를 고침(이 판의 4절). 실패했던 그림 시험은 원인을 찾아 고쳤다(5절) |
+| V-03(권고) 미리보기의 답 순서가 같은 초에 만들어진 두 답에서는 `seq`로 돌아간다 | 고치지 않음. 6절 알려진 한계 |
+| V-04(권고) 아이폰 알림이 여는 주제가 계약과 다르다 | 고치지 않음. 사용자 결정이 필요하다(6절) |
+| V-05(권고) 말풍선 등장을 기다리는 시험의 제한이 20초다 | 고침(`6f8fce4e`). 2초로 줄였다 |
+
 ## 4. 수락 시험 결과
 
-모두 통합 작업 사본의 깨끗한 작업 트리에서 커밋 `952db1a46cd6627444e9980ace8c2aabb0dbf60b`로 돌렸다(시작과 끝의 `git status --porcelain`이 비어 있고 HEAD가 같다). 로그는 저장소 밖 `hejo-logs/integrate-0814/final4/`에 있고, `summary.txt`에 명령별 종료 코드가 있다. 화면이 필요 없는 AT-05·AT-06은 시험용 컴퓨터 도구로, 창·브라우저 시험은 서버에서 돌렸다.
+모두 통합 작업 사본의 깨끗한 작업 트리에서 커밋 `6f8fce4e561c1c8601a5eaf5fd9f8241a5923194`로 돌렸다(시작과 끝의 `git status --porcelain`이 비어 있고 HEAD가 같다). 로그는 저장소 밖 `hejo-logs/integrate-0814/final5/`에 있고, `summary.txt`에 명령별 종료 코드가 있다. 화면이 필요 없는 AT-05·AT-06은 시험용 컴퓨터 도구로, 창·브라우저 시험은 서버에서 돌렸다.
 
 | ID | 명령 | 종료 | 결과 | 로그 |
 | --- | --- | --- | --- | --- |
 | AT-01 | 아홉 끝 커밋마다 `git merge-base --is-ancestor <끝> HEAD` | 0 | 아홉 모두 조상 | `at01-ancestors.log` |
 | AT-02 | 계획 8절의 충돌 표식 검색 | 1 | 찾은 것 없음(종료 1이 합격) | `at02-markers.log` |
-| AT-03 | 줄 대조 스크립트(브랜치별 두 방향) | 0 | 통합본에 없는 줄 190, 되살아난 줄 3. 모두 분류함(아래) | `at03-lines.log`, `line-audit/` |
-| AT-04 | `bash scripts/test-app.sh` | 1 | 3,929개 중 실패 1(`GatePresentationTests.restingProjectHasNoColor`). 같은 커밋에서 다시 돌린 결과는 표 아래 | `at04-app.log` |
-| AT-05 | `swift test --disable-sandbox --package-path apps/macos/HejoCore` | 0 | 526개 통과 | `at05-core.log` |
-| AT-06 | `bash scripts/test-plugin.sh` | 0 | 통과 7,780, 실패 0, 건너뜀 465(브라우저가 필요한 시험. AT-07에서 브라우저를 지정해 따로 돌림) | `at06-plugin.log` |
+| AT-03 | 줄 대조 스크립트(브랜치별 두 방향) | 0 | 통합본에 없는 줄 195, 되살아난 줄 3. 모두 분류함(아래) | `at03-lines.log`, `line-audit/` |
+| AT-04 | `bash scripts/test-app.sh` | 1 | 3,929개 실행: 실패 2, 건너뜀 6, 나머지 3,921개 통과. 건너뛴 시험은 표 아래 | `at04-app.log` |
+| AT-05 | `swift test --disable-sandbox --package-path apps/macos/HejoCore` | 0 | 526개 실행: 실패 0, 건너뜀 1("게이트 모드: 비인증은 막히고, 틀린 비밀번호는 거부되고, 로그인하면 고용·전송·이벤트까지 된다"), 나머지 525개 통과 | `at05-core.log` |
+| AT-06 | `bash scripts/test-plugin.sh` | 0 | 통과 7,786, 실패 0, 건너뜀 465. 건너뛴 까닭은 표 아래 | `at06-plugin.log` |
 | AT-07 | `node --test plugin/tests/webapp/*.test.mjs` | 0 | 677개 통과 | `at07-node.log` |
-| AT-07 | 브라우저 시험(`HEJO_TEST_BROWSER` 지정, `test_webapp_smooth.py` 제외). `test_webapp_light.py`는 세 묶음으로 나눔 | 0 | 154 + 64 + 130 = 348개 통과, 나머지 파일 775개 통과 | `at07-browser-light-0..2.log`, `at07-browser-rest.log` |
+| AT-07 | 브라우저 시험(`HEJO_TEST_BROWSER` 지정, `test_webapp_smooth.py` 제외). `test_webapp_light.py`는 세 묶음으로 나눔 | 0 | 154 + 64 + 130 = 348개 통과, 나머지 파일 775개 통과(건너뜀 0) | `at07-browser-light-0..2.log`, `at07-browser-rest.log` |
 | AT-07 | `bash scripts/webapp/check-webkit.sh` | 0 | 통과 | `at07-webkit.log` |
 | AT-07b | `test_webapp_smooth.py`만 따로 | 1 | 14건 중 6건 실패. M5 기록(6건)과 같다. **미충족(환경 한계)** 으로 보고한다 | `at07b-smooth.log` |
 | AT-08 | `bash scripts/test-voice.sh` | 0 | 통과 | `at08-voice.log` |
@@ -88,7 +101,23 @@
 | AT-13 | `bash scripts/hermes/check-compat.sh --hermes-ref v1.0.7`와 모드 여덟 | 아래 | 기본·`agent-tools`는 알려진 두 건만 실패, 나머지 일곱은 실패 0 | `compat/` |
 | (추가) | `tests/acceptance/*.py`(계획 범위 밖) | 1 | 45개 중 실패 2. 둘 다 원격 `main`에서도 실패한다(5절) | `at07-acceptance.log` |
 
-**AT-04 다시 돌림.** 첫 실행에서 `GatePresentationTests.restingProjectHasNoColor` 한 건이 실패했다(두 그림의 화소가 같아야 한다는 단정). 그 시험만 다섯 번 돌려 모두 통과했고, 같은 커밋 `952db1a4`에서 코드를 바꾸지 않고 전체를 다시 돌려 **종료 0, 3,929개 모두 통과**했다(`at04-app-rerun.log`, `summary-rerun.txt`, 끝난 뒤 작업 트리 깨끗함). AT-04의 합격 근거는 이 재실행이다. 자세한 내용은 5절에 있다.
+**AT-04 첫 실행의 실패와 재실행.** 첫 실행(`at04-app.log`)은 종료 1이고 두 시험이 실패했다: `MessageFollowScrollTests.ac8_scrollingUpWhileFollowingStopsFollowing`과 `SecureScreenTests`의 '확대 창에서 ⌘V…'(`pasteInWindow`). 두 시험만 다섯 번씩 따로 돌려 모두 통과했다(`flaky-ac8-1..5.log`, `flaky-paste-1..5.log`). 같은 커밋에서 코드를 바꾸지 않고 전체를 다시 돌린 결과는 **종료 0**: 3,929개 실행, 실패 0, 건너뜀 5, 나머지 3,924개 통과(`at04-app-rerun.log`, `summary-rerun.txt`, 끝난 뒤 작업 트리 깨끗함). 재실행에서 건너뛴 시험: `writeTableShots()`, `sideBySide()`, `pet_openCloseTiming(): "HEJO_PET_TIMING=1일 때만 잰다"`, `writeComparisonImages()`, `"밝은·어두운 화면 그림을 남긴다"`. 두 시험의 성격과 처분은 5절에 있다.
+
+**AT-04 첫 실행에서 건너뛴 시험(6건).** 통과로 세지 않는다.
+- `sideBySide()`
+- `writeTableShots()`
+- `pet_openCloseTiming(): "HEJO_PET_TIMING=1일 때만 잰다"`
+- `writeComparisonImages()`
+- `openingPutsTheWindowAboveOtherWindows(makeKeySteps:): "활성인 다른 앱의 일반 창이 화면에 있어야 한다"`
+- `"밝은·어두운 화면 그림을 남긴다"`
+
+그림 파일을 남기는 시험과 시간을 재는 시험은 환경 변수를 줄 때만 도는 도구용 시험이다. `openingPutsTheWindowAboveOtherWindows`는 다른 앱의 일반 창이 화면에 있을 때만 돈다(M2의 창 순서 시험). 이 목록에 있으면 이번 실행에서는 확인하지 못한 것이고, 목록에 없으면 실행돼 통과한 것이다. 이번 커밋에서는 첫 실행에서 건너뛰었고, 재실행(`at04-app-rerun.log`)에서는 실행돼 두 경우 모두 통과했다.
+
+**AT-05에서 건너뛴 시험(1건).** `GateE2E` 묶음은 시험 대시보드 환경 변수가 있을 때만 돈다. 이 점검에서는 실행하지 않았다.
+
+**AT-06에서 건너뛴 시험(465건).** 로그의 `SKIPPED` 줄 기준이다(같은 줄은 한 번만 찍혀 사유별 합은 463이다).
+- 브라우저를 지정하지 않아 건너뜀(`HEJO_TEST_BROWSER 미지정`, `시험용 Chromium 미지정`): 461건. 이 파일들은 AT-07에서 브라우저를 지정해 따로 돌렸다.
+- `tests/test_stage10_format.py` 2건: 실제 Hermes 소스 폴더(`HEJO_HERMES_AGENT_DIR`)가 없어 건너뜀. 이 점검에서는 실행하지 않았고 AT-07에서도 돌지 않는다. **미실행**으로 남는다.
 
 **AT-13 모드별 결과(Hermes v1.0.7).**
 
@@ -104,9 +133,9 @@
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | 117 | 428 | 420 | 446 | 17 | 7 | 512 | 11 |
 
-**AT-03 분류.** 통합본에 글자 그대로 없는 줄 190개와 되살아난 줄 3개는 모두 아래 가운데 하나다.
+**AT-03 분류.** 통합본에 글자 그대로 없는 줄 195개와 되살아난 줄 3개는 모두 아래 가운데 하나다.
 - 아홉 병합에서 생긴 것(없는 줄 147, 되살아난 줄 2): 병합 사유와 계획의 약속(P2·P5·P7·P8·P9 등)으로 분류했다. 묶음별 이유는 [at03-classification.md](at03-classification.md)에 있다. 줄 목록은 로그의 `line-audit/<브랜치>.json`이다.
-- 병합 뒤 커밋에서 생긴 것(없는 줄 43, 되살아난 줄 1). 모두 2·3절의 수정이 브랜치의 줄을 바꾼 것이다.
+- 병합 뒤 커밋에서 생긴 것(없는 줄 48, 되살아난 줄 1). 모두 2·3·5절의 수정이 브랜치의 줄을 바꾼 것이다.
 
 | 브랜치 | 파일 | 줄 수 | 이유 |
 | --- | --- | --- | --- |
@@ -120,6 +149,8 @@
 | M5 | `chat.js` | 14 | 끼어든 내 글 맞춤(`40587b45`, `3c9b5b47`) |
 | M5 | `chatrow.js` | 8 | 사진 이름표와 브라우저 단계 가리기(`71c530db`, `40587b45`) |
 | M5 | `plugin/README.md` | 1 | 저장 목록을 보강하며 문장이 바뀜(`71c530db`) |
+| M7 | `engine.py` | 3 | 대기를 되돌리는 문장을 `reopen_pending` 호출로 바꿈(`6f8fce4e`, V-01) |
+| M9 | `GatePresentationTests.swift` | 2 | 그림 비교에 다시 그릴 때의 오차를 허용(`6f8fce4e`) |
 
 **AT-11 약속 확인(요약).** 항목별 근거는 [promise-checks.md](promise-checks.md)에 있다(갈래 열 개가 `72286f9b`에서 읽거나 돌려 확인한 기록이며, 줄 번호는 그때 기준이다. '고침'은 `71c530db`에 들어갔다).
 
@@ -135,7 +166,7 @@
 | P8 채팅 목록 한 벌 | `"pending-"` 접두는 `ChatView.swift`의 `frontRequests` 한 줄뿐이다(최종 커밋에서 검색). 각 브랜치의 창 시험(`LatestMessageFlowTests`, `AnswerRevealWindowTests`, `InstantSendWindowTests`, `PendingDeliveryTests`, `VoiceTicketFlowTests`)이 AT-04에 들어 있다. P8-7b(미리보기 높이 항)는 원래 동작으로 남겼다(6절) |
 | P9 `TerminalModel` | 갈래 MODEL이 읽어 확인하고 맞춤 |
 | P10 `seq`는 커질 수 있다 | 갈래 CORE·SERVER·MODEL·PANEL이 사용처를 읽음. 미리보기 순서 한 곳을 고침(2절) |
-| P11 서버의 순서 | 갈래 SERVER·HEAD가 읽고 각 브랜치의 서버 시험이 AT-06에서 통과 |
+| P11 서버의 순서 | 갈래 SERVER·HEAD가 읽고 각 브랜치의 서버 시험이 AT-06에서 통과. 승인 응답 실패와 멈춤이 겹치는 순서는 독립 검증이 찾아 `6f8fce4e`에서 고쳤다 |
 | P12 웹앱 | 갈래 WEBAPP이 읽고 M5·M6의 웹앱 시험이 AT-07에서 통과 |
 | P13 아이폰 알림 규칙 | `test_push.py` 통과. 맥과의 차이는 6절 |
 | P14 변경 기록 | `[Unreleased]`에 아홉 브랜치의 줄이 병합 차례로 있다. `VERSION`은 고치지 않았다 |
@@ -145,14 +176,23 @@
 **`InstantSendWindowTests.ac10_bottomIsKeptWhenTheVisibleHeightChanges`(시험을 고침).** 계획의 '기록에 있는 흔들림' 목록에 없던 시험이다. 숨기지 않고 적는다.
 - 그 시험만 되풀이한 결과: M6 브랜치 끝(`e0a133d9`) 13번 중 실패 0, 아홉 병합 직후(`72286f9b`) 9번 중 실패 2, `3c9b5b47` 약 13번 중 실패 3.
 - 실패한 단정은 마지막 줄 '새 말풍선이 통째로 보인다'였다. 진단용으로 값을 찍어 25번 돌렸더니, 처음에 말풍선이 잡히지 않은 4번 모두 0.30~0.36초 뒤에는 온전히 잡혔다. 새 말풍선이 올라오는 움직임(0.3초)이 끝나기 전에 재서 생긴 일이다. 병합으로 응답이 빨라져 전달 줄이 움직임보다 먼저 자리 잡는 경우가 생겼다.
-- 제품 동작은 같다(같은 파일의 `ac03…`은 계속 통과). 시험이 같은 파일의 다른 시험처럼 움직임이 끝나기를 기다린 뒤 재도록 고쳤다(`952db1a4`). 고친 뒤 그 시험만 6번 돌려 모두 통과했다.
+- 제품 동작은 같다(같은 파일의 `ac03…`은 계속 통과). 시험이 같은 파일의 다른 시험처럼 움직임이 끝나기를 기다린 뒤 재도록 고쳤다(`952db1a4`). 고친 뒤 그 시험만 6번 돌려 모두 통과했다. 기다리는 제한은 2초다(`6f8fce4e`, 독립 검증 V-05).
 - 병합 뒤 달라진 시점 때문에 시험을 고친 것이므로, 계획 7절의 '기대값을 바꾸지 않는다'에서 벗어나는 곳이다. 기대값(말풍선이 통째로 보인다)은 그대로이고 재는 때만 바꿨다.
 
-**`GatePresentationTests.restingProjectHasNoColor`(고치지 않음).** 마지막 전체 점검의 첫 실행에서 한 번 실패했다. 계획의 '기록에 있는 흔들림' 목록에 없던 시험이다.
-- 쉬는 프로젝트의 칸을 두 번 그려 화소가 모두 같은지 본다. 혼자 돌리면 0.05초에 끝나는데, 실패한 전체 실행에서는 7.75초가 걸렸다.
-- 시험 파일과 그리는 코드(`GatesView.swift`, `FlightGate.swift`)는 M9 브랜치 끝과 같다. `Components.swift`만 M3의 `isRowVisible` 인자 때문에 9줄 다르다.
-- 그 시험만 5번 돌려 모두 통과했고, 같은 커밋에서 전체를 다시 돌려 통과했다. 직전 전체 점검(`3c9b5b47`)에서도 통과했다. 네 번의 전체 실행 가운데 한 번 실패한 것이다.
-- 원인은 찾지 못했다. 컴퓨터가 바쁠 때 두 그림 사이에 시간에 따라 달라지는 것이 끼는 것으로 추측한다. 다음에도 흔들릴 수 있다.
+**`MessageFollowScrollTests.ac8_scrollingUpWhileFollowingStopsFollowing`(고치지 않음, 기록에 있는 흔들림).** `6f8fce4e` 전체 점검의 첫 실행에서 실패했다. 계획 8절의 목록에 있는 시험이다(`MessageFollowScrollTests`의 한 건, 원격 `main`의 기록). 그 시험만 5번 돌려 모두 통과했고 전체 재실행에서 통과했다.
+
+**`SecureScreenTests`의 `pasteInWindow`(고치지 않음, 기록에 없는 흔들림).** 같은 첫 실행에서 한 번 실패했다(두 크기 가운데 하나). 계획의 목록에 없는 시험이라 계획대로라면 흔들림으로 넘길 수 없다. 숨기지 않고 적는다.
+- 실패한 단정: 2,001자를 붙여넣은 뒤 '한 번에 2,000자까지' 안내가 떠야 하는데 뜨지 않았다. 안내가 없으니 그림도 달라지지 않았다(두 번째 단정).
+- 붙여넣기는 편집 메뉴를 거쳐 키 창의 입력 뷰로 가고, 입력 뷰는 키보드가 켜져 있을 때만 받는다(`BrowserInputReceiver.paste`의 `keyboardActive`). 실패한 순간 로그에는 다른 창 시험(`newBubblesMoveOnceInEveryTerminal`, `tapsAndClicksRestoreTheLastModeAndClosingShowsThePet`, `panelRestoresEachFrameAndCommitsOnlyTheFinishedPetDrag` 등)이 함께 돌고 있었다. 다른 시험의 창이 키 창을 가져가 입력 뷰의 키보드가 꺼진 것으로 **추측**한다. 재현하지는 못했다.
+- 시험과 대상 코드는 M8 브랜치의 것이고 `6f8fce4e`는 이 파일들을 바꾸지 않았다. `3c9b5b47`, `952db1a4`(두 번)의 전체 실행에서는 통과했다. 그 시험만 5번 돌려 모두 통과했고 전체 재실행에서 통과했다.
+- 처분: 제품 결함의 증거는 없다고 보고 재실행 결과를 AT-04의 근거로 쓴다. 계획의 조건(기록에 있는 시험)에서 벗어난 처리이므로 독립 검증과 사용자에게 그대로 알린다.
+
+**`GatePresentationTests.restingProjectHasNoColor`(시험을 고침).** `952db1a4`의 전체 점검 첫 실행에서 한 번 실패했다. 계획의 '기록에 있는 흔들림' 목록에 없던 시험이다.
+- 쉬는 프로젝트의 칸을 직원 상태만 달리해 두 번 그리고, 두 그림의 바이트가 모두 같은지 보는 시험이다.
+- 실패한 실행의 로그에 찍힌 두 그림을 견줬다. 화소 61,056개 가운데 11개가 달랐고, 다른 화소는 모두 한 채널에서 값이 1 달랐다(예: `[17, 28, 45]`와 `[17, 28, 46]`). 자리도 글자와 사진에 흩어져 있다. 직원 상태 색이 새어 나오면 수십씩 다르므로, 이것은 같은 그림을 다시 그릴 때의 반올림 차이다.
+- 그리는 코드(`GatesView.swift`, `FlightGate.swift`)와 시험은 M9 브랜치 끝과 같았다. 통합으로 생긴 결함이 아니라, 시험이 그릴 때의 오차까지 같기를 요구한 것이다.
+- 처분: 두 그림을 견줄 때 채널마다 2까지의 차이는 같은 그림으로 본다(`6f8fce4e`, 같은 파일의 사진 수 비교 시험도 같은 기준). 상태 색을 직접 보는 시험(`ringsFollowEachMembersStateInBothThemes`)은 그대로다.
+- 계획 8절은 기록에 없는 시험의 실패를 흔들림으로 넘기지 못하게 한다. 그래서 재실행 통과로 넘기지 않고 원인을 찾아 시험을 고친 뒤 전체를 다시 돌렸다.
 
 **`plugin/tests/test_webapp_static.py::test_no_external_address`(제품 주석을 고침).** `40587b45`가 웹앱 `chatrow.js`의 정규식 옆 주석에 예시 주소를 적어 외부 주소 검사에 걸렸다. 주석을 말로 바꿨다(`952db1a4`).
 
@@ -173,7 +213,6 @@
 
 서버:
 - `browser_type`의 입력 글이 활동 설명으로 DB에 최대 120자 저장되고 전달된다. 화면에서만 가린다(원래 동작).
-- 자동 허락을 전하지 못한 뒤 멈추는 순서에서 대기 카드가 남을 수 있다(읽어서 본 추측이며 재현하지 않았다).
 
 맥 앱:
 - 따라가기 신호 `growth`에 미리보기 높이 항이 없다(P8-7b, 원래 동작. 나타나는 중에는 행 높이 증가로 따라간다).
@@ -181,8 +220,13 @@
 - 라이트 창의 주제 목록이 `topic.status`를 그대로 보인다.
 - 앱 업데이트의 '보내지 않은 일' 판정에 큰 화면의 한마디가 들어 있지 않다.
 - 큰 화면에서 글을 지웠다가 같은 문구를 다시 보내면 같은 번호가 나간다.
+- 미리보기의 답 순서는 `(createdAt, seq)`인데 서버 시각이 초 단위라, 같은 초에 만들어진 두 답 가운데 앞선 답에 글이 끼어들면 순서가 뒤집힐 수 있다(독립 검증 V-03, 실제로 그 순서가 생기는지는 확인하지 못했다).
 - 주제가 없는 알림을 눌렀을 때 창이 올라오는지는 확인하지 못했다.
 - `noteAfterLostOneUsesNewNumber`는 모델만 지나고 화면 연결은 지나지 않는다.
+
+시험:
+- `tests/test_stage10_format.py`의 실제 Hermes 스킬 조회 2건, `GateE2E` 1건, 앱의 도구용 시험은 이 점검에서 돌지 않았다(4절).
+- 응답 전송 실패와 멈춤이 겹치는 순서는 서버 시험으로만 확인했다. 실제 Hermes로는 재현하지 않았다.
 
 도구·문서:
 - 설치 스크립트와 README에 게이트웨이를 다시 시작하는 단계가 없다. 이번 게시에서는 운영 명령에 직접 넣는다.
@@ -200,8 +244,7 @@
 
 ## 8. 문서 커밋과 시험한 커밋의 차이
 
-문서 커밋은 아래 파일만 바꾼다. 제품 코드, 시험, 시험 실행 도구는 `952db1a4`와 같다. 커밋 뒤 `git diff --name-only 952db1a4 HEAD`로 확인하고, AT-02와 AT-12를 다시 돌린 결과는 [verdict.md](verdict.md)의 첫머리에 적는다.
+문서 커밋은 아래 파일만 바꾼다. 제품 코드, 시험, 시험 실행 도구는 `6f8fce4e`와 같다. 커밋 뒤 `git diff --name-only 6f8fce4e HEAD`로 확인하고, AT-02와 AT-12를 다시 돌린 결과는 [verdict.md](verdict.md)에 적는다.
 
-- `CHANGELOG.md`: `[Unreleased]`의 세 줄을 고쳤다. 헤드가 맡긴 일의 승인이 헤드 대화로 모이는 것은 맥 앱이고 아이폰 웹앱은 직원 대화에 보인다는 것, 끼어든 글이 위쪽에 보이는 것과 브라우저 단계를 쉬운 말로 보이는 것이 아이폰 웹앱에도 해당한다는 것.
-- `docs/changes/2938d816-f5d1-4591-8b19-eb8ff2f43e47/impl-report.md`, `at03-classification.md`, `promise-checks.md`.
-
+- `docs/changes/2938d816-f5d1-4591-8b19-eb8ff2f43e47/impl-report.md`(이 문서, 둘째 판). `verdict.md`(독립 검증 판정과 처분)는 재확인이 끝난 뒤 따로 커밋한다.
+- `CHANGELOG.md`는 `6f8fce4e`에서 V-01 수정 한 줄을 더했고, 그 뒤로 바꾸지 않았다.
