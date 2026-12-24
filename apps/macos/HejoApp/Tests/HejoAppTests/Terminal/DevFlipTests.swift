@@ -887,7 +887,7 @@ private struct FlipHost: View {
         let card = try SourceFiles.terminalView("DevFlipCard.swift")
         #expect(!card.contains("            .transaction") && !card.contains("            .animation("))
         let chat = try SourceFiles.terminalView("ChatView.swift")
-        let list = try slice(chat, from: "struct MessageList: View {", to: "private struct LatestMessageButton")
+        let list = try slice(chat, from: "struct MessageList: View {", to: "private struct LatestMessageSlot")
         for name in ["flip.", "devRooms", "vaultApproval", "secureInputs"] { #expect(!list.contains(name), "\(name)") }
     }
 }
