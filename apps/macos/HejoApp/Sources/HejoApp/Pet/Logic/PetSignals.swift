@@ -81,6 +81,12 @@ struct PetSnapshot: Equatable {
     var lastMessage: Message?
     /// 지금 주제의 가장 최근 내 글 id(없으면 `nil`). 끼어든 글은 답보다 위에 있어 마지막 메시지가 아니다.
     var lastUserMessageID: String?
+    /// 그 글의 순번. 새로 보낸 글과 위쪽에서 이어 받은 옛 글을 가른다.
+    var lastUserMessageSeq: Int?
+    /// 새 주제를 만들며 보낸 첫 글 id. 첫 페이지에 이미 들어 있어도 방금 보낸 글이다.
+    var startedMessageID: String?
+    /// 지금 주제의 첫 페이지를 읽었다. 아직 읽는 중인 빈 목록과 정말 빈 주제를 가른다.
+    var messagesLoaded = false
     /// 지금 주제에 쓰는 중인 직원 답이 있다.
     var hasStreamingMessage = false
     /// 알림용 이륙(있으면). 활주로가 장면을 만들지 않은 이륙도 여기에 온다.
@@ -143,20 +149,37 @@ struct PetSignals: Equatable {
     var taskState: PetWorkState { failed ? .failed : working ? .running : .idle }
 }
 
-/// 보낸 직후 손 흔들기 판단: 지금 주제의 마지막 사용자 메시지가 새로 생겼는가(처음 읽어 온 것·주제 바뀜은 제외).
+/// 보낸 직후 손 흔들기 판단: 지금 주제에 내 글이 새로 생겼는가(처음 읽어 온 것·주제 바뀜은 제외).
+/// 서버는 새 글에 늘 가장 큰 순번을 주므로, 이미 본 순번보다 큰 내 글만 새로 보낸 글이다(위쪽 옛 글 이어 받기는 더 작다).
 struct PetSendDetector {
     private var topicID: String?
     private var lastUserMessageID: String?
+    /// 이 주제에서 이미 본 순번. 첫 페이지를 읽기 전에는 `nil`.
+    private var seenSeq: Int?
+    /// 이미 흔든 새 주제의 첫 글. 그 주제를 다시 열어도 되풀이하지 않는다.
+    private var greetedMessageID: String?
 
     /// 새로 보냈으면 `true`.
     mutating func update(_ snapshot: PetSnapshot) -> Bool {
-        let last = snapshot.lastMessage
-        let userID = last?.fromUser == true ? last?.id : nil
-        defer {
+        if snapshot.selectedTopicID != topicID {
             topicID = snapshot.selectedTopicID
-            if topicID == nil || userID != nil { lastUserMessageID = userID ?? lastUserMessageID }
+            lastUserMessageID = nil
+            seenSeq = nil
         }
-        guard snapshot.selectedTopicID != nil, snapshot.selectedTopicID == topicID, let userID else { return false }
-        return userID != lastUserMessageID
+        // 목록이 잠깐 비면(다시 읽는 중) 본 것을 그대로 둔다.
+        guard topicID != nil, snapshot.messagesLoaded else { return false }
+        guard let seen = seenSeq else {
+            // 첫 페이지에 내 글이 없으면 마지막 메시지까지를 본 것으로 친다. 빈 주제는 0이라 첫 글에 흔든다.
+            seenSeq = snapshot.lastUserMessageSeq ?? snapshot.lastMessage?.seq ?? 0
+            lastUserMessageID = snapshot.lastUserMessageID
+            guard let started = snapshot.startedMessageID, started == lastUserMessageID, started != greetedMessageID else { return false }
+            greetedMessageID = started
+            return true
+        }
+        guard let id = snapshot.lastUserMessageID, let seq = snapshot.lastUserMessageSeq,
+              id != lastUserMessageID, seq > seen else { return false }
+        lastUserMessageID = id
+        seenSeq = seq
+        return true
     }
 }

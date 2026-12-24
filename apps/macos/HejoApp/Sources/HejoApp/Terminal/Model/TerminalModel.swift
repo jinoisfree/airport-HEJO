@@ -378,8 +378,16 @@ final class TerminalModel {
     private var topicStartHead: String?
     private(set) var recallChat: RecallChatSession?
     @ObservationIgnored var recallIntentInference: @MainActor (String) async -> String? = RecallChatImport.localPrediction
-    /// 보내는 중(응답을 기다리는 중). 중복 전송을 막는다.
-    private(set) var isSending = false
+    /// 응답을 기다리는 내 글이 있다(주제와 상관없이).
+    var isSending: Bool { isSendingCard || outgoing.isSending(topicID: nil) }
+    /// 고객 카드 버튼을 보내는 중. 중복 전송을 막는다.
+    private var isSendingCard = false
+    /// 주제별로 보내기를 기다리는 글(친 순서). 맨 앞이 지금 보내는 글이다.
+    @ObservationIgnored private var sendQueues: [String: [QueuedSend]] = [:]
+    /// 응답보다 먼저 온 새 글 이벤트의 전달들(`client_message_id` → 전달).
+    @ObservationIgnored private var earlyDeliveries: [String: [Delivery]] = [:]
+    /// 보내지 못했다고 보고 입력칸에 되돌린 주제별 마지막 글. 늦은 이벤트로 서버가 받았음을 알면 입력칸에서 뺀다.
+    @ObservationIgnored private var returnedSends: [String: ReturnedSend] = [:]
     /// 사용자가 중지를 요청한 직원(작업 줄이 '중지를 요청했어요'로 바뀐다). 그 직원의 답이 끝나면 지운다.
     private(set) var stopRequested: Set<String> = []
     /// 펼친 '도구·스킬 사용' 목록의 메시지 id.
@@ -392,6 +400,8 @@ final class TerminalModel {
     /// 팝오버 아래 '새 직원 고용은 설정 › 직원에서' 링크가 부른다. 인자는 설정 창 탭 이름(`CrewManagerText.agentsSettingsTab` = "agents").
     /// 설정 창을 여는 일은 앱 진입점이 이어 준다(터미널은 설정 창을 직접 알지 못한다).
     @ObservationIgnored var onOpenSettings: (@MainActor (_ tab: String) -> Void)?
+    /// 방금 새 주제를 만들며 보낸 첫 글. 처음 읽은 목록에 이미 들어 있어 펫이 '방금 보낸 글'로 알아보는 데 쓴다.
+    private(set) var startedMessageID: String?
     /// 이미 '다시 시도'를 요청한 실패 전달(같은 버튼을 다시 누르지 못하게 한다).
     private(set) var retriedDeliveries: Set<String> = []
     /// 이미 '되돌리기 요청'을 보낸 중지된 답의 메시지 id.
@@ -791,6 +801,7 @@ final class TerminalModel {
         drafts.removeAll()
         draftHeads.removeAll()
         readReceipts.reset()
+        dropSends()
         overlay = nil
         isCopyingConversation = false
         conversationCopyStatus = nil
@@ -863,7 +874,8 @@ final class TerminalModel {
         stopRequested = []
         expandedActivities = []
         settingsChangedWhileRunning = false
-        isSending = false
+        isSendingCard = false
+        startedMessageID = nil
         agentInfoPanel = nil
         retriedDeliveries = []
         undoRequested = []
@@ -1345,6 +1357,7 @@ final class TerminalModel {
                 }
                 guard let self, self.selectedTopicID == id else { break }
                 self.messages = ListState(state)
+                self.pruneOutgoing()
                 self.syncBrowserHistory()
             }
         }
@@ -1489,19 +1502,31 @@ final class TerminalModel {
 
     private func submit(
         text: String, to recipients: [String]?, topicID explicitTopicID: String?, mode: SendMode?,
-        attachments: [String]?, clientMessageID: String, artifactContext: ArtifactContext? = nil
+        attachments: [String]?, clientMessageID: String
     ) async -> SendResult? {
-        guard let clients, let topicID = explicitTopicID ?? selectedTopicID else { return nil }
+        guard let topicID = explicitTopicID ?? selectedTopicID else { return nil }
         notice = nil
         let context = financeContext(topicID: topicID)
+        let result = await post(
+            text: text, to: recipients, topicID: topicID, mode: mode, attachments: attachments, clientMessageID: clientMessageID,
+            financeContext: context)
+        if result != nil { financeContextSent(context) }
+        return result
+    }
+
+    private func post(
+        text: String, to recipients: [String]?, topicID: String, mode: SendMode?, attachments: [String]?, clientMessageID: String,
+        financeContext context: FinanceContext?, artifactContext: ArtifactContext? = nil
+    ) async -> SendResult? {
+        guard let clients else { return nil }
         do {
             let result = try await clients.plugin.sendMessage(
                 topicID: topicID, text: text, to: recipients, clientMessageID: clientMessageID,
                 attachments: attachments, mode: mode, financeContext: context, artifactContext: artifactContext)
             guard pluginClient?.connectionID == clients.plugin.connectionID, !deletedTopics.contains(topicID) else { return nil }
-            financeContextSent(context)
             readReceipts.record(messageID: result.message.id, topicID: topicID, deliveries: result.deliveries)
-            if selectedTopicID == topicID { await messagesLoader?.insertAtEnd(result.message) }
+            outgoing.accept(id: clientMessageID, as: result.message)
+            if selectedTopicID == topicID { await messagesLoader?.place(result.message, moved: result.moved ?? []) }
             guard pluginClient?.connectionID == clients.plugin.connectionID, !deletedTopics.contains(topicID) else { return nil }
             return result
         } catch {
@@ -1750,6 +1775,7 @@ final class TerminalModel {
             return
         }
         let topic = result.topic
+        startedMessageID = result.message.id
         if selectedProjectID == topic.projectID, let loader = topicsLoader {
             var inserted: Topic?
             if await !loader.contains(id: topic.id) {
@@ -1765,7 +1791,7 @@ final class TerminalModel {
             selectProject(topic.projectID, topic: topic.id)
         }
         readReceipts.record(messageID: result.message.id, topicID: topic.id, deliveries: result.deliveries)
-        if selectedTopicID == topic.id { await messagesLoader?.insertAtEnd(result.message) }
+        if selectedTopicID == topic.id { await messagesLoader?.place(result.message, moved: []) }
         mutateDraft(topic.id) { draft in
             draft.deliveries = result.deliveries
             draft.deliveryMode = nil
@@ -1920,7 +1946,7 @@ final class TerminalModel {
 
     /// 보낼 수 있는가: 받는 직원이 정해졌고, 본문이 있고, 업로드가 끝났고(실패한 첨부도 없고), 보관된 주제가 아니다.
     var canSendDraft: Bool {
-        guard presentation.mode == .full || lightReady, let topic = selectedTopic, !topic.archived, !isSending, !isHeadSpaceReadOnly else { return false }
+        guard presentation.mode == .full || lightReady, let topic = selectedTopic, !topic.archived, !isSendingCard, !isHeadSpaceReadOnly else { return false }
         let draft = draft
         return draftHeadWarning == nil && composerRecipient.canSend && !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !draft.hasUploading && !draft.hasFailedAttachment
@@ -1930,8 +1956,8 @@ final class TerminalModel {
     func setDraftText(_ text: String) {
         guard presentation.mode == .full || lightReady, let topicID = selectedTopicID else { return }
         if text != draft.text { editRecallChat() }
-        let messages = messages.items
-        mutateDraft(topicID) { $0.edit(text, history: TopicDraft.history(from: messages)) }
+        let history = sentHistory
+        mutateDraft(topicID) { $0.edit(text, history: history) }
     }
 
     /// 후보 직원을 골라 본문의 `@조각`을 `@프로필 `로 바꾼다. 새 커서 위치를 돌려준다.
@@ -1943,7 +1969,8 @@ final class TerminalModel {
     }
 
     /// 입력창 글로 보낸다(I1·I3·I5). 진행 중이면 `mode`로 대기(`queue`)나 끼워 넣기(`steer`), 아니면 방식을 보내지 않는다.
-    /// 성공하면 글·첨부를 비우고 전달 상태를 남긴다. 실패하면 글·첨부·`client_message_id`를 그대로 둔다(재시도가 같은 값을 쓴다).
+    /// 응답을 기다리지 않고 말풍선을 붙이고 입력칸을 비운다. 한 주제의 글은 친 순서대로 하나씩 보내고, 응답을 받으면 `true`를 돌려준다.
+    /// 실패하면 말풍선을 빼고 글·첨부·`client_message_id`를 입력칸에 되돌린다(재시도가 같은 값을 쓴다).
     @discardableResult
     func sendDraft(mode explicit: SendMode? = nil) async -> Bool {
         guard presentation.mode == .full || lightReady, canSendDraft, let topicID = selectedTopicID else { return false }
@@ -1956,7 +1983,7 @@ final class TerminalModel {
             return true
         }
         let requested = explicit ?? chatPreferences.defaultSendMode   // S14: 방식을 정하지 않으면 설정의 기본(대기·끼워 넣기)
-        let snapshot = draft
+        var snapshot = draft
         let body = snapshot.text.trimmingCharacters(in: .whitespacesAndNewlines)
         // 아티팩트 화면에서 보내는 글은 그 결과물을 만든 직원에게 고치기 맥락과 함께 간다. 앱 안의 명령으로 해석하지 않는다.
         let artifact = inArtifacts ? artifacts.outgoing(topicID: topicID) : nil
@@ -1982,38 +2009,207 @@ final class TerminalModel {
             return true
         }
         let attachments = ids.isEmpty ? nil : ids
-        // 질문 카드가 열려 있으면 직원의 턴이 답을 기다리며 멈춰 있다. 대기열에 두지 않고 끼워 넣은 뒤 카드를 닫는다.
-        // 아티팩트 고치기는 늘 새 전달이라(서버가 끼워 넣기를 거절한다) 카드의 답으로 보지 않고 방식도 보내지 않는다.
-        let questions = artifact != nil ? [] : QuestionAnswers.answeredByReply(
-            pending.items, topicID: topicID, recipients: recipients ?? [selectedTopic?.defaultRecipient?.profile].compactMap { $0 })
-        let mode: SendMode? = !questions.isEmpty ? .steer : artifact == nil && isRunning ? requested : nil
-        let fingerprint = SubmissionTracker.fingerprint(
-            text: body, to: recipients, attachments: attachments, artifact: artifact?.context)
+        let fingerprint = SubmissionTracker.fingerprint(text: body, to: recipients, attachments: attachments, artifact: artifact?.context)
         let make = makeClientMessageID
         var clientID = ""
         mutateDraft(topicID) { clientID = $0.tracker.id(for: fingerprint, make: make) }
-        let generation = avatars.generation
-        isSending = true
-        defer { if generation == avatars.generation { isSending = false } }
-        guard let result = await submit(
-            text: body, to: recipients, topicID: topicID, mode: mode, attachments: attachments, clientMessageID: clientID,
-            artifactContext: artifact?.context)
-        else { return false }
-        if artifact != nil { artifacts.sent(topicID: topicID) }
+        snapshot = draft
+        let defaultProfile = selectedTopic?.defaultRecipient?.profile
+        let targets = recipients ?? [defaultProfile].compactMap { $0 }
+        let finance = financeContext(topicID: topicID)
+        let focus = finance?.focus == nil ? nil : financeFocus
+        // 끼어든 글은 그 글까지 반영할 답의 위에 놓인다(계약 6절 **끼워 넣은 글의 순서**).
+        let steers = artifact == nil && (requested == .steer || !openQuestions(topicID: topicID, recipients: targets).isEmpty)
+        let now = Date.now.formatted(.iso8601)
+        let message = Message(
+            id: clientID, topicID: topicID, seq: (messages.items.last?.seq ?? 0) + 1, authorKind: .user, text: body, state: .completed,
+            recipients: targets, createdAt: now, completedAt: now,
+            attachments: ids.isEmpty ? nil : snapshot.attachments.compactMap(\.uploaded))
+        let owner = draftHeads[topicID]
+        notice = nil
+        if returnedSends[topicID]?.id == clientID { returnedSends[topicID] = nil }
+        // 읽음 장부에 먼저 적어야 아직 보내지 않은 글이 '읽음'으로 보이지 않는다.
+        readReceipts.record(messageID: clientID, topicID: topicID, deliveries: [])
+        let local = OutgoingMessage(
+            id: clientID, topicID: topicID, snapshot: snapshot, message: message, before: steers ? streamingReplies(of: targets) : [])
+        outgoing.add(local)
+        mutateDraft(topicID) { $0.didSend(snapshot) }
+        financeContextSent(finance)
+        let quote = artifact == nil ? nil : artifacts.takeQuote()
+        return await withCheckedContinuation { finish in
+            let first = sendQueues[topicID] == nil
+            sendQueues[topicID, default: []].append(QueuedSend(
+                local: local, text: body, recipients: recipients, targets: targets, attachments: attachments, artifact: artifact?.context,
+                quote: quote, finance: finance, financeFocus: focus, requested: requested, wasRunning: isRunning, draftHead: owner, finish: finish))
+            if first { Task { await sendQueued(topicID: topicID) } }
+        }
+    }
+
+    /// 입력칸에 되돌린 글과, 함께 되돌린 표시들.
+    private struct ReturnedSend {
+        let message: OutgoingMessage
+        let isArtifact: Bool
+        var quote: String?
+        var focus: FinanceFocus?
+        var id: String { message.id }
+    }
+
+    /// 보내기를 기다리는 글 하나.
+    private struct QueuedSend {
+        let local: OutgoingMessage
+        let text: String
+        let recipients: [String]?
+        /// 받는 직원을 정하지 않았으면 그때의 기본 수신자.
+        let targets: [String]
+        let attachments: [String]?
+        let artifact: ArtifactContext?
+        /// 붙여 보낸 결과물의 고른 부분. 실패하면 되돌린다.
+        let quote: String?
+        let finance: FinanceContext?
+        /// 붙여 보낸 금융 항목 표시. 실패하면 되돌린다.
+        let financeFocus: FinanceFocus?
+        let requested: SendMode
+        /// 글을 친 때 진행 중인 답이 있었는가. 다른 주제로 옮겨 가 지금 상태를 모를 때 쓴다.
+        let wasRunning: Bool
+        let draftHead: String?
+        let finish: CheckedContinuation<Bool, Never>
+        /// `client_message_id`.
+        var id: String { local.id }
+    }
+
+    /// 주제 하나의 글을 친 순서대로 보낸다. 하나가 실패하면 뒤에 기다리던 글도 보내지 않고 모두 입력칸에 되돌린다.
+    private func sendQueued(topicID: String) async {
+        while let next = sendQueues[topicID]?.first {
+            let sent = await deliver(next, topicID: topicID)
+            // 그 사이 연결이 바뀌었거나 주제를 지웠으면 `dropSends`가 이미 정리했다.
+            guard sendQueues[topicID]?.first?.id == next.id else { return }
+            if sent {
+                sendQueues[topicID]?.removeFirst()
+                if sendQueues[topicID]?.isEmpty == true { sendQueues[topicID] = nil }
+                next.finish.resume(returning: true)
+            } else {
+                let unsent = sendQueues.removeValue(forKey: topicID) ?? []
+                for item in unsent.reversed() { giveBack(item, topicID: topicID) }
+                for item in unsent { item.finish.resume(returning: false) }
+            }
+        }
+    }
+
+    private func deliver(_ item: QueuedSend, topicID: String) async -> Bool {
+        // 질문 카드가 열려 있으면 직원의 턴이 답을 기다리며 멈춰 있다. 대기열에 두지 않고 끼워 넣은 뒤 카드를 닫는다.
+        // 아티팩트 고치기는 늘 새 전달이라(서버가 끼워 넣기를 거절한다) 카드의 답으로 보지 않고 방식도 보내지 않는다.
+        let questions = item.artifact == nil ? openQuestions(topicID: topicID, recipients: item.targets) : []
+        // 다른 주제에 갔다가 막 돌아왔으면 목록이 아직 비어 있어 지금 상태를 모른다.
+        let isKnown = selectedTopicID == topicID && messages.hasLoadedInitialPage
+        let running = isKnown ? isRunning : item.wasRunning
+        let mode: SendMode? = !questions.isEmpty ? .steer : item.artifact == nil && running ? item.requested : nil
+        // 앞 글을 보내는 사이 답이 시작됐거나 끝났으면 말풍선도 서버가 놓을 자리로 맞춘다.
+        if isKnown {
+            let before = mode == .steer ? streamingReplies(of: item.targets) : []
+            if before != item.local.before {
+                let local = item.local
+                outgoing.add(OutgoingMessage(id: local.id, topicID: topicID, snapshot: local.snapshot, message: local.message, before: before))
+            }
+        }
+        let connection = pluginClient?.connectionID
+        let result = await post(
+            text: item.text, to: item.recipients, topicID: topicID, mode: mode, attachments: item.attachments, clientMessageID: item.id,
+            financeContext: item.finance, artifactContext: item.artifact)
+        let early = earlyDeliveries.removeValue(forKey: item.id)
+        guard pluginClient?.connectionID == connection, sendQueues[topicID]?.first?.id == item.id,
+              let deliveries = early ?? result?.deliveries else { return false }
+        // 이벤트로 받은 전달은 그 뒤의 소식까지 담고 있어 응답보다 새것이다.
+        // 응답은 놓쳤지만 새 글 이벤트로 서버가 받았음을 알았다.
+        if result == nil { notice = nil }
+        if item.artifact != nil { artifacts.sent() }
         mutateDraft(topicID) { draft in
-            draft.didSend(snapshot)
-            draft.deliveries = result.deliveries
+            draft.deliveries = deliveries
             draft.deliveryMode = mode
         }
-        await closeQuestions(questions, text: body, after: result.deliveries)
+        await closeQuestions(questions, text: item.text, after: result?.deliveries ?? deliveries)
         return true
     }
+
+    /// 지금 주제에서 이 직원들이 쓰는 중인 답의 id.
+    private func streamingReplies(of profiles: [String]) -> [String] {
+        messages.items.filter { $0.authorKind == .agent && $0.state == .streaming && profiles.contains($0.authorProfile ?? "") }.map(\.id)
+    }
+
+    private func openQuestions(topicID: String, recipients: [String]) -> [QuestionPending] {
+        QuestionAnswers.answeredByReply(pending.items, topicID: topicID, recipients: recipients)
+    }
+
+    /// 보내지 못한 글의 말풍선을 빼고 입력칸에 되돌린다.
+    private func giveBack(_ item: QueuedSend, topicID: String) {
+        guard let message = outgoing.fail(id: item.id) else { return }
+        var returned = ReturnedSend(message: message, isArtifact: item.artifact != nil)
+        mutateDraft(topicID) { $0.restore(message.snapshot) }
+        if let head = item.draftHead { draftHeads[topicID] = head }
+        // 항목 표시는 주제가 아니라 금융 공간에 붙어 있다.
+        if let focus = item.financeFocus, financeFocus == nil, isFinanceSelected {
+            financeFocus = focus
+            returned.focus = focus
+        }
+        if artifacts.returnQuote(item.quote, of: item.artifact) { returned.quote = item.quote }
+        returnedSends[topicID] = returned
+    }
+
+    /// 새 글 이벤트에 내가 붙인 번호가 있다: 응답을 기다리지 않고 서버가 받은 것으로 본다.
+    private func receivedOwnMessage(_ data: MessageCreatedData) {
+        guard let id = data.clientMessageID else { return }
+        if sendQueues[data.topicID]?.first?.id == id { earlyDeliveries[id] = data.deliveries }
+        outgoing.accept(id: id, as: data.message)
+        // 시간 초과로 되돌린 글이 사실은 저장됐다. 고치지 않고 남아 있으면 입력칸에서 뺀다. 함께 되돌린 뒤의 글은 둔다.
+        guard let returned = returnedSends[data.topicID], returned.id == id else { return }
+        returnedSends[data.topicID] = nil
+        guard drafts[data.topicID] != nil else { return }
+        var isRemoved = false
+        var isCleared = false
+        mutateDraft(data.topicID) { draft in
+            guard draft.removeStored(returned.message.snapshot) else { return }
+            draft.deliveries = data.deliveries
+            isRemoved = true
+            isCleared = draft.text.isEmpty
+        }
+        guard isRemoved else { return }
+        if isCleared { notice = nil }
+        // 그 글에 붙어 이미 간 표시가 다음 글에 또 붙지 않게 한다.
+        if let quote = returned.quote, artifacts.quote == quote { artifacts.quote = nil }
+        if let focus = returned.focus, financeFocus == focus { financeFocus = nil }
+        if returned.isArtifact { artifacts.sent() }
+    }
+
+    /// 목록에 들어온 내 글의 로컬 사본을 치운다. 바뀐 것이 없으면 대입하지 않아 화면을 다시 그리지 않는다.
+    private func pruneOutgoing() {
+        guard let topicID = selectedTopicID else { return }
+        var next = outgoing
+        next.prune(topicID: topicID, items: messages.items, isLoaded: messages.hasLoadedInitialPage)
+        if next != outgoing { outgoing = next }
+    }
+
+    /// 보내기를 기다리던 글을 버린다. 연결이 바뀌면 전부, 주제를 지우면 그 주제만.
+    private func dropSends(topicID: String? = nil) {
+        let dropped = topicID.map { [sendQueues.removeValue(forKey: $0) ?? []] } ?? Array(sendQueues.values)
+        if let topicID {
+            outgoing.forget(topicID: topicID)
+            returnedSends[topicID] = nil
+        } else {
+            sendQueues.removeAll()
+            earlyDeliveries.removeAll()
+            returnedSends.removeAll()
+            outgoing.reset()
+        }
+        for item in dropped.joined() { item.finish.resume(returning: false) }
+    }
+
+    /// 이 주제에서 보낸 지난 글(보내는 중인 글 포함).
+    private var sentHistory: [String] { TopicDraft.history(from: chatRows.map(\.message)) }
 
     /// 지난 메시지를 한 칸 불러온다(빈 입력에서 ↑, I8).
     @discardableResult
     func historyOlder() -> Bool {
         guard let topicID = selectedTopicID else { return false }
-        let history = TopicDraft.history(from: messages.items)
+        let history = sentHistory
         var moved = false
         mutateDraft(topicID) { moved = $0.historyOlder(history) }
         return moved
@@ -2022,7 +2218,7 @@ final class TerminalModel {
     @discardableResult
     func historyNewer() -> Bool {
         guard let topicID = selectedTopicID else { return false }
-        let history = TopicDraft.history(from: messages.items)
+        let history = sentHistory
         var moved = false
         mutateDraft(topicID) { moved = $0.historyNewer(history) }
         return moved
@@ -2178,13 +2374,29 @@ final class TerminalModel {
         drafts[topicID] = draft.isEmpty ? nil : draft
     }
 
+    /// 응답을 기다리는 동안 온 전달 소식을 `earlyDeliveries`에도 반영한다. 응답을 잃으면 이 값이 전달 줄이 된다.
+    private func updateEarly(_ deliveryID: String, _ change: (inout [Delivery], Int) -> Void) {
+        for (id, deliveries) in earlyDeliveries {
+            guard let index = deliveries.firstIndex(where: { $0.id == deliveryID }) else { continue }
+            var next = deliveries
+            change(&next, index)
+            earlyDeliveries[id] = next
+        }
+    }
+
     private func updateDelivery(topicID: String, _ delivery: Delivery) {
+        updateEarly(delivery.id) { list, index in
+            if delivery.state == .done { list.remove(at: index) } else { list[index] = delivery }
+        }
         guard var draft = drafts[topicID], let index = draft.deliveries.firstIndex(where: { $0.id == delivery.id }) else { return }
         if delivery.state == .done { draft.deliveries.remove(at: index) } else { draft.deliveries[index] = delivery }
         drafts[topicID] = draft.isEmpty ? nil : draft
     }
 
     private func advanceDelivery(topicID: String, deliveryID: String, to state: DeliveryState) {
+        updateEarly(deliveryID) { list, index in
+            if list[index].state == .queued { list[index].state = state }
+        }
         guard var draft = drafts[topicID], let index = draft.deliveries.firstIndex(where: { $0.id == deliveryID }),
               draft.deliveries[index].state == .queued else { return }
         draft.deliveries[index].state = state
@@ -2594,7 +2806,7 @@ final class TerminalModel {
 
     /// 메시지 본문을 클립보드에 복사한다(요청 없음).
     func copyMessage(id: String) {
-        guard let message = messages.items.first(where: { $0.id == id && $0.topicID == selectedTopicID }) else {
+        guard let message = chatRows.lazy.map(\.message).first(where: { $0.id == id && $0.topicID == selectedTopicID }) else {
             notice = "복사할 메시지를 찾지 못했어요."
             return
         }
@@ -2894,6 +3106,7 @@ final class TerminalModel {
             if data.message.authorKind == .user {
                 readReceipts.record(messageID: data.message.id, topicID: data.message.topicID, deliveries: data.deliveries)
             }
+            if data.message.authorKind == .user { receivedOwnMessage(data) }
             if let topicID = selectedTopicID { await messagesLoader?.apply(event, topicID: topicID) }
             if data.message.authorKind == .agent, let deliveryID = data.message.deliveryID {
                 readReceipts.advance(deliveryID: deliveryID, to: .running)
@@ -2978,7 +3191,7 @@ final class TerminalModel {
     /// 지금 보는 주제에서 고객 카드 버튼을 누를 수 있는가(보내는 중이 아니고 보관된 주제가 아니다).
     var canPressCardButton: Bool {
         guard let topic = selectedTopic else { return false }
-        return !topic.archived && !isSending
+        return !topic.archived && !isSendingCard && !outgoing.isSending(topicID: topic.id)
     }
 
     /// 고객 카드 `next` 버튼: 그 **글자를 그대로** 사용자 메시지로 보낸다(`POST /topics/{id}/messages {text}`).
@@ -2996,8 +3209,8 @@ final class TerminalModel {
         let clientID = tracker.id(for: fingerprint, make: makeClientMessageID)
         cardButtonTrackers[topicID] = tracker
         let generation = avatars.generation
-        isSending = true
-        defer { if generation == avatars.generation { isSending = false } }
+        isSendingCard = true
+        defer { if generation == avatars.generation { isSendingCard = false } }
         guard let result = await submit(
             text: label, to: nil, topicID: topicID, mode: mode, attachments: nil, clientMessageID: clientID)
         else { return false }
@@ -3200,6 +3413,7 @@ extension TerminalModel: TopicDeletionObserver {
         attachmentPhotos.remove(topicID: id)
         drafts[id] = nil
         draftHeads[id] = nil
+        dropSends(topicID: id)
         cardButtonTrackers[id] = nil
         topics.items.removeAll { $0.id == id }
         if let topic, topic.projectID == selectedProjectID { topics.counts?.subtract(topic) }
@@ -3365,7 +3579,7 @@ extension TerminalModel {
     }
 
     private func recentRecallTurns(_ session: RecallChatSession) -> [String] {
-        session.start ? [] : TopicDraft.history(from: messages.items.filter { $0.topicID == session.topicID })
+        session.start ? [] : TopicDraft.history(from: chatRows.map(\.message).filter { $0.topicID == session.topicID })
     }
 
     private func routeRecallChat(_ session: RecallChatSession) async {

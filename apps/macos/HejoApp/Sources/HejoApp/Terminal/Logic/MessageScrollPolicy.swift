@@ -58,6 +58,11 @@ enum MessageScrollPolicy {
         return state.hasMoreBelow ? .reloadLatest : .latest
     }
 
+    /// 지금 그 이동을 시작할 수 있는가. 다른 페이지를 받는 중에는 최신 다시 읽기를 부탁해도 무시되므로, 끝난 뒤에 시작한다.
+    static func canStart(_ target: Destination, phase: PageLoadPhase) -> Bool {
+        target != .reloadLatest || (phase != .loadingAbove && phase != .loadingBelow)
+    }
+
     /// LazyVStack이 미리 만든 행을 제외하고 실제 보이는 영역과 겹치는 행만 사용한다.
     static func visibleFraction(height: CGFloat, viewport: CGRect?) -> CGFloat? {
         guard let viewport, viewport.height > 0, height > 0,

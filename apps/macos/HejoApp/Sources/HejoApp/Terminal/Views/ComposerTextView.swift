@@ -87,22 +87,61 @@ struct ComposerTextView: NSViewRepresentable {
         textView.onPasteImage = onPasteImage
         textView.onPasteURLs = onPasteURLs
         textView.pasteboard = pasteboard
-        if textView.string != text, !textView.hasMarkedText() {
-            textView.string = text
-            // 되돌리기 기록은 옛 글의 자리를 가리킨다. 남기면 ⌘Z가 없는 자리를 바꾸려다 앱이 꺼진다.
-            context.coordinator.undo.removeAllActions()
-            textView.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
-            textView.scrollRangeToVisible(textView.selectedRange())
-        }
-        if context.coordinator.owner != owner {  // 두 주제의 글이 같으면(둘 다 비었으면) 위에서 비우지 않는다
+        if context.coordinator.owner != owner {
+            // 다른 주제의 글이다. 조합하던 글자가 넘어가지 않게 끝내고 통째로 바꾼다. 두 주제의 글이 같아도 되돌리기 기록은 비운다.
             context.coordinator.owner = owner
-            context.coordinator.undo.removeAllActions()
+            endComposing(textView, context.coordinator)
+            replace(textView, with: text, context.coordinator)
+        } else if textView.hasMarkedText() {
+            // 치던 한글을 확정해 새 글에 잇는다. 미루면 다음 글자가 옛 내용을 알려 되돌린 글을 덮어쓴다.
+            if let merged = Self.keepingTyped(textView.string, reported: context.coordinator.reported, in: text) {
+                endComposing(textView, context.coordinator)
+                replace(textView, with: merged, context.coordinator)
+                if merged != text { onTextChange(merged, textView.selectedRange().location) }
+            }
+        } else if textView.string != text {
+            replace(textView, with: text, context.coordinator)
         }
         if context.coordinator.appliedCaretID != caretRequest.id {
             context.coordinator.appliedCaretID = caretRequest.id
             let length = (textView.string as NSString).length
             textView.setSelectedRange(NSRange(location: min(max(caretRequest.location, 0), length), length: 0))
         }
+    }
+
+    private func endComposing(_ textView: NSTextView, _ coordinator: Coordinator) {
+        guard textView.hasMarkedText() else { return }
+        coordinator.isApplying = true
+        textView.unmarkText()
+        textView.inputContext?.discardMarkedText()
+        coordinator.isApplying = false
+    }
+
+    private func replace(_ textView: NSTextView, with text: String, _ coordinator: Coordinator) {
+        coordinator.reported = text
+        // 되돌리기 기록은 옛 글의 자리를 가리킨다. 남기면 ⌘Z가 없는 자리를 바꾸려다 앱이 꺼진다.
+        coordinator.undo.removeAllActions()
+        let old = textView.string
+        guard old != text else { return }
+        // 앞줄만 바뀌었으면 치던 자리를 지킨다. 그 밖에는 맨 끝으로 간다.
+        let isSameTail = text.hasSuffix("\n" + old) || old.hasSuffix("\n" + text)
+        let tail = isSameTail ? (old as NSString).length - NSMaxRange(textView.selectedRange()) : 0
+        textView.string = text
+        textView.setSelectedRange(NSRange(location: max(0, (text as NSString).length - tail), length: 0))
+        textView.scrollRangeToVisible(textView.selectedRange())
+    }
+
+    /// 한글을 조합하는 중에 앞부분만 바뀌었을 때(보내지 못한 글을 앞에 되돌리거나, 보낸 글을 뺄 때) 입력칸에 둘 글. 그 밖에는 `nil`.
+    /// 조합 중인 글자는 아직 알리지 않은 것이라 `text`에 없을 수 있다. `shown`은 보이는 글, `reported`는 마지막으로 알린 글이다.
+    static func keepingTyped(_ shown: String, reported: String, in text: String) -> String? {
+        guard text != reported else { return nil }
+        if text.isEmpty { return shown.dropping(reported) }
+        if reported.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return text + "\n" + shown }
+        if text.hasSuffix("\n" + reported) {
+            return String(String.UnicodeScalarView(text.unicodeScalars.dropLast(reported.unicodeScalars.count))) + shown
+        }
+        guard reported.hasSuffix("\n" + text) else { return nil }
+        return shown.dropping(String(String.UnicodeScalarView(reported.unicodeScalars.dropLast(text.unicodeScalars.count))))
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
@@ -146,6 +185,10 @@ struct ComposerTextView: NSViewRepresentable {
         weak var textView: ComposerNSTextView?
         var appliedCaretID = 0
         var owner: String?
+        /// 마지막으로 알렸거나 받아서 보인 글.
+        var reported = ""
+        /// 화면이 글을 바꾸는 중이다. 사용자가 고친 것으로 알리지 않는다.
+        var isApplying = false
         /// 마지막으로 잰 높이.
         var height: CGFloat?
         /// 이 칸만의 되돌리기 기록(창의 것을 함께 쓰면 비울 때 다른 칸의 기록까지 지워진다).
@@ -154,7 +197,8 @@ struct ComposerTextView: NSViewRepresentable {
         func undoManager(for view: NSTextView) -> UndoManager? { undo }
 
         func textDidChange(_ notification: Notification) {
-            guard let textView else { return }
+            guard let textView, !isApplying else { return }
+            reported = textView.string
             parent?.onTextChange(textView.string, textView.selectedRange().location)
         }
 
@@ -162,6 +206,14 @@ struct ComposerTextView: NSViewRepresentable {
             guard let textView else { return }
             parent?.onCaretChange(textView.selectedRange().location)
         }
+    }
+}
+
+private extension String {
+    /// 앞의 `prefix`를 뺀 글. 그 글로 시작하지 않으면 `nil`.
+    func dropping(_ prefix: String) -> String? {
+        guard unicodeScalars.starts(with: prefix.unicodeScalars) else { return nil }
+        return String(String.UnicodeScalarView(unicodeScalars.dropFirst(prefix.unicodeScalars.count)))
     }
 }
 

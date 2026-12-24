@@ -73,6 +73,13 @@ extension TerminalModel {
                 id: last.id, topicID: last.topicID, seq: last.seq, fromUser: last.authorKind == .user,
                 profile: last.authorProfile, text: last.text, state: last.state, hasCard: last.card != nil, followUp: last.followUp)
         }
+        // 손 흔들기용 내 글: 서버가 받은 목록만 본다. 보내는 중인 글은 실패할 수 있어 넣지 않는다.
+        snapshot.startedMessageID = startedMessageID
+        snapshot.messagesLoaded = messages.hasLoadedInitialPage
+        if let mine = messages.items.last(where: { $0.authorKind == .user }) {
+            snapshot.lastUserMessageID = mine.id
+            snapshot.lastUserMessageSeq = mine.seq
+        }
         // 이륙 알림: 활주로 장면과 별개로 이륙 이벤트마다 하나씩, 도착 순서대로 차례가 오는 알림용 이륙
         // (번호가 바뀌면 펫이 새 알림으로 본다).
         if let notice = takeoff.currentNotice { snapshot.takeoff = PetSnapshot.Takeoff(id: notice.id, flightCode: notice.flightCode) }

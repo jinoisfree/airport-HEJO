@@ -3,7 +3,8 @@ import Foundation
 import HejoCore
 
 /// 같은 시도의 재시도가 같은 `client_message_id`를 쓰게 한다(멱등 전송).
-/// 보낼 내용(본문·받는 직원·첨부)이 같으면 같은 값을, 하나라도 달라지면 새 UUID를 준다. 성공하면 비운다.
+/// 보낼 내용(본문·받는 직원·첨부)이 같으면 같은 값을, 하나라도 달라지면 새 UUID를 준다. 보내는 방식은 보지 않는다.
+/// 입력창은 보내는 순간 비우고 실패하면 초안과 함께 되돌린다.
 struct SubmissionTracker: Equatable, Sendable {
     private(set) var fingerprint: String?
     private(set) var clientMessageID: String?
@@ -88,7 +89,8 @@ struct TopicDraft: Equatable, Sendable {
         return true
     }
 
-    /// 전송 요청 이후 새로 입력한 글과 추가한 첨부는 다음 전송을 위해 남긴다.
+    /// 보내는 순간(응답을 기다리기 전)에 부른다. 보낸 글과 첨부, 재시도 id를 비우고 전달 상태는 둔다.
+    /// `snapshot`과 다른 글이나 첨부는 다음 전송을 위해 남긴다. 보내지 못하면 `restore`로 되돌린다.
     mutating func didSend(_ snapshot: TopicDraft) {
         if text == snapshot.text { text = "" }
         let sent = Set(snapshot.attachments.map(\.id))
@@ -98,11 +100,41 @@ struct TopicDraft: Equatable, Sendable {
         tracker.reset()
     }
 
-    /// 보내지 못한 초안을 되돌린다. 그 사이 쓴 글이 있으면 그 앞에 붙인다.
+    /// 보내지 못한 초안을 되돌린다. 그 사이 쓴 글과 첨부는 되돌린 것 뒤에 잇는다. 여러 건은 뒤에 친 것부터 부른다.
+    /// `tracker`도 되돌려, 고치지 않고 다시 보내면 같은 id를 쓴다(내용이 달라지면 지문이 달라 새 id가 된다).
     mutating func restore(_ snapshot: TopicDraft) {
-        text = snapshot.text
-        attachments = snapshot.attachments
+        // 지난 메시지를 보는 중이면 화면의 글은 불러온 것이고 쓰던 글은 따로 있다. 보기를 끝내지 않으면 되돌린 글이 사라진다.
+        let written = isBrowsingHistory ? stashed : text
+        historyOffset = nil
+        stashed = ""
+        if written == snapshot.text || written.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            text = snapshot.text
+        } else if snapshot.text.isEmpty {
+            text = written
+        } else {
+            text = snapshot.text + "\n" + written
+        }
+        let restored = Set(snapshot.attachments.map(\.id))
+        attachments = snapshot.attachments + attachments.filter { !restored.contains($0.id) }
         tracker = snapshot.tracker
+    }
+
+    /// 되돌린 글이 사실은 서버에 저장돼 있었다: 그 글과 첨부만 뺀다. 뒤에 이은 글은 두고, 되돌린 글을 고쳤으면 `false`를 돌려주고 그대로 둔다.
+    mutating func removeStored(_ snapshot: TopicDraft) -> Bool {
+        let written = isBrowsingHistory ? stashed : text
+        let rest: String
+        if written == snapshot.text {
+            rest = ""
+        } else if written.hasPrefix(snapshot.text + "\n") {
+            rest = String(String.UnicodeScalarView(written.unicodeScalars.dropFirst(snapshot.text.unicodeScalars.count + 1)))
+        } else {
+            return false
+        }
+        if isBrowsingHistory { stashed = rest } else { text = rest }
+        let stored = Set(snapshot.attachments.map(\.id))
+        attachments.removeAll { stored.contains($0.id) }
+        tracker.reset()
+        return true
     }
 
     /// 이 주제에서 사용자가 보낸 지난 메시지(오래된 것부터, 연속 중복 제외, 최대 `historyMax`).

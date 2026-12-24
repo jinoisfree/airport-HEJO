@@ -535,6 +535,8 @@ struct MessageList: View {
     @Local private var latestRequested = false
     /// 이어 맞춘 횟수. 값은 쓰지 않고, 바꿔서 목록을 다시 그리는 데만 쓴다(`settle`).
     @Local private var followPass = 0
+    /// 쓰는 중인 답 앞에 끼어든 내 글(화면용 id). 그 글이 화면 위로 밀려나지 않게 맞추는 동안만 있다.
+    @Local private var ownTarget: String?
     /// 새 말풍선의 등장 움직임. `scrollReading`처럼 관찰하지 않는 참조 상자라 목록을 다시 그리지 않는다.
     @Local private var entrance = BubbleEntranceTracker()
     @EffectiveReduceMotion private var reduceMotion
@@ -542,6 +544,7 @@ struct MessageList: View {
     var body: some View {
         let _ = followPass
         let state = model.messages
+        let rows = model.chatRows
         let members = model.crew
         let pending = model.pendingForSelectedTopic
         let ended = endedCall
@@ -550,14 +553,14 @@ struct MessageList: View {
             || (light && DeviceActivityModel.shared.request?.topicID == topic.id)
         // 행을 만들기 전에 판정해야 새 말풍선의 첫 장면이 움직임의 시작 모양으로 그려진다.
         let _ = entrance.observe(
-            BubbleEntrance.snapshot(rows: model.chatRows, generation: state.generation, hasMoreBelow: state.hasMoreBelow),
+            BubbleEntrance.snapshot(rows: rows, generation: state.generation, hasMoreBelow: state.hasMoreBelow),
             settled: MessageScrollPolicy.isSettled(topicID: topic.id, settledTopicID: settledTopicID), reduceMotion: reduceMotion,
             canPush: (pinnedToBottom || latestRequested) && !hasRowsBelow)
         let focus = model.presentation.pendingFocusTopicID == topic.id
-        let destination = destination(state, pending: pending, focus: focus)
+        let destination = destination(state, rows: rows, pending: pending, focus: focus)
         // 통화 종료 줄은 생기고 사라지거나 이유 줄이 붙으면 높이가 바뀐다.
         let endedMark = ended.map { "|call|" + (VoiceCallText.endReason($0.reason) ?? "") } ?? ""
-        let growth = growthSignature(state) + pending.map(\.id).joined(separator: "|") + endedMark + (devRoom?.growthMark ?? "")
+        let growth = growthSignature(rows.last?.message) + pending.map(\.id).joined(separator: "|") + endedMark + (devRoom?.growthMark ?? "")
         // 고객 카드 버튼은 주제의 마지막 메시지가 카드일 때 그 카드 아래에만 보인다.
         let activeButtons = CustomerCardRules.activeButtons(in: state.items, hasMoreBelow: state.hasMoreBelow)
         ScrollViewReader { proxy in
@@ -565,16 +568,18 @@ struct MessageList: View {
                 LazyVStack(alignment: .leading, spacing: BubbleEntrance.rowSpacing) {
                     topFooter(state)
                     // 조용한 답은 행을 만들지 않는다(카드 버튼 판정은 위처럼 전체 목록 기준 그대로).
-                    ForEach(SilentReply.visibleMessages(state.items)) { message in
+                    ForEach(rows.filter { !SilentReply.isSilent($0.message) }) { row in
+                        let message = row.message
                         MessageRow(
                             message: message, members: members, gate: gateCode, model: model,
                             cardButtons: activeButtons?.messageID == message.id ? (activeButtons?.labels ?? []) : [],
-                            isInstagram: topic.isCustomer && topic.origin?.source == CustomerSource.instagram, entrance: entrance)
+                            isInstagram: topic.isCustomer && topic.origin?.source == CustomerSource.instagram, entrance: entrance,
+                            rowID: row.id, isLocal: row.isLocal)
                             .modifier(ReplyVisibility(model: model, message: message))
                             .background { measure(id: message.id, seq: message.seq, destination: destination) }
-                            .id(message.id)
+                            .id(row.id)
                             .onAppear {
-                                if !latestRequested, MessageScrollPolicy.forwardsRowAppearance(topicID: topic.id, settledTopicID: settledTopicID) {
+                                if !row.isLocal, !latestRequested, MessageScrollPolicy.forwardsRowAppearance(topicID: topic.id, settledTopicID: settledTopicID) {
                                     model.submit(.messageRowAppeared(message.id))
                                 }
                             }
@@ -587,7 +592,7 @@ struct MessageList: View {
                     if light, DeviceActivityModel.shared.request?.topicID == topic.id {
                         DeviceApprovalView()
                     }
-                    bottomState(state)
+                    bottomState(state, isEmpty: rows.isEmpty)
                     // 통화 종료 줄과 개발실 창은 읽던 위치 후보(`measure(id:)`)에 넣지 않는다.
                     if let ended { VoiceEndedRow(record: ended, calling: model.voiceCall) }
                     if let devRoom { DevRoomRow(slot: devRoom, model: model) }
@@ -598,7 +603,7 @@ struct MessageList: View {
                 // 패딩 전 스택의 높이 = 기준선(맨 아래 표식의 아래 끝). 거리 = 기준선 − 보이는 영역 아래 끝(하단 여백 제외).
                 .onGeometryChange(for: ChatScrollReading.Sample?.self) { proxy in
                     guard let visible = proxy.bounds(of: .scrollView) else { return nil }
-                    return ChatScrollReading.Sample(top: visible.minY, distance: proxy.size.height - visible.maxY)
+                    return ChatScrollReading.Sample(top: visible.minY, distance: proxy.size.height - visible.maxY, height: visible.height)
                 } action: { sample in
                     if let sample { scrollChanged(sample) }
                 }
@@ -620,7 +625,7 @@ struct MessageList: View {
             .onChange(of: model.browserScrollRevision) { _, _ in
                 guard let target = model.browserScrollTarget, topic.id == model.selectedTopicID else { return }
                 pinnedToBottom = false
-                proxy.scrollTo(target, anchor: .bottom)
+                proxy.scrollTo(rowID(of: target), anchor: .bottom)
             }
             .onChange(of: state.failure) { _, failure in
                 if failure != nil { stopFollowing() }
@@ -628,8 +633,11 @@ struct MessageList: View {
             .overlay(alignment: .bottom) {
                 if settledTopicID == topic.id && !focus {
                     LatestMessageButton(
-                        reading: scrollReading, hasMoreBelow: state.hasMoreBelow,
-                        disabled: latestRequested || state.phase != .idle) { latestRequested = true }
+                        reading: scrollReading, hasMoreBelow: state.hasMoreBelow, isMoving: latestRequested,
+                        disabled: latestRequested || state.phase != .idle) {
+                            ownTarget = nil
+                            latestRequested = true
+                        }
                 }
             }
             // 위로 이어 받아 목록 앞에 항목이 붙어도 보던 자리를 지킨다(정착 뒤 사용자가 위로 올린 경우만).
@@ -637,7 +645,7 @@ struct MessageList: View {
                 if !focus, !latestRequested,
                    MessageScrollPolicy.keepsPositionOnPrepend(topicID: topic.id, settledTopicID: settledTopicID, previousFirstID: old),
                    let old, state.items.contains(where: { $0.id == old }) {
-                    proxy.scrollTo(viewport.first?.id ?? old, anchor: .top)
+                    proxy.scrollTo(rowID(of: viewport.first?.id ?? old), anchor: .top)
                 }
             }
             // 새 글·대기 카드·진행 중 답의 높이 변화는 맨 아래에 고정된 동안만 따라간다(올려 읽는 중 직원의 새 메시지엔 자리를 지킨다).
@@ -648,20 +656,40 @@ struct MessageList: View {
                       MessageScrollPolicy.remembersGrowth(
                         topicID: topic.id, settledTopicID: settledTopicID, pinnedToBottom: pinnedToBottom, latestRequested: latestRequested)
                 else { return }
-                followGrowth()
+                if ownTarget == nil { followGrowth() } else { scrollReading.followPending = true }
             }
-            // 사용자 자신의 새 메시지는 위로 올려 읽는 중이어도 맨 아래로 간다.
-            .onChange(of: state.items.last?.id) { _, _ in
+            .onChange(of: rows.last?.id) { _, _ in
                 guard !focus, !latestRequested, !state.hasMoreBelow,
                       MessageScrollPolicy.scrollsToNewLastMessage(
-                        topicID: topic.id, settledTopicID: settledTopicID, pinnedToBottom: pinnedToBottom, author: state.items.last?.authorKind)
+                        topicID: topic.id, settledTopicID: settledTopicID, pinnedToBottom: pinnedToBottom, author: rows.last?.message.authorKind)
                 else { return }
                 followGrowth()
+            }
+            // 사용자 자신의 새 메시지는 위로 올려 읽는 중이어도 보여 준다. 쓰는 중인 답 앞에 끼어들었으면 마지막 줄이 아니므로 그 글을 따로 맞춘다.
+            .onChange(of: OwnMessageScroll.newestOwnRowID(rows)) { old, id in
+                // 맞추던 글이 보내지 못해 빠졌으면 그만둔다.
+                if let target = ownTarget, !rows.contains(where: { $0.id == target }) { ownTarget = nil }
+                guard let id, !focus, MessageScrollPolicy.isSettled(topicID: topic.id, settledTopicID: settledTopicID),
+                      let index = rows.lastIndex(where: { $0.id == id }), rows[index].isLocal || !state.hasMoreBelow else { return }
+                // 보내지 못한 글이 빠져 예전 글이 다시 마지막이 된 것이면 그대로 둔다.
+                guard old == nil || rows.contains(where: { $0.id == old }) else { return }
+                let after = rows[(index + 1)...]
+                // 위쪽 옛 글을 이어 받아 처음 나온 내 글은 새 글이 아니다.
+                guard after.allSatisfy({ $0.message.state == .streaming || $0.message.authorKind == .user }) else { return }
+                if after.isEmpty || state.hasMoreBelow {
+                    ownTarget = nil
+                    followGrowth()
+                } else {
+                    // 맨 아래를 따라가던 중이면 그만둔다. 남겨 두면 위로 가는 이 이동을 사용자가 올린 것으로 보고 도중에 멈춘다.
+                    stopFollowing()
+                    ownTarget = id
+                }
             }
             // 새 대기 카드(허락·질문)는 사용자 결정이 필요하므로 위로 올려 읽는 중이어도 맨 아래로 간다.
             .onChange(of: pending.count) { old, new in
                 guard new > old, !focus, !latestRequested, !state.hasMoreBelow,
                       MessageScrollPolicy.isSettled(topicID: topic.id, settledTopicID: settledTopicID) else { return }
+                ownTarget = nil
                 followGrowth()
             }
         }
@@ -693,9 +721,13 @@ struct MessageList: View {
         model.gateLabel(of: topic.projectID)
     }
 
-    private func growthSignature(_ state: ListState<Message>) -> String {
-        let last = state.items.last
-        return MessageScrollPolicy.growthSignature(
+    /// 보내는 중에 붙은 줄은 서버 글이 된 뒤에도 화면용 id를 쓴다. 읽던 자리처럼 글 id로 아는 곳을 줄로 바꾼다.
+    private func rowID(of messageID: String) -> String {
+        model.chatRows.first { $0.message.id == messageID }?.id ?? messageID
+    }
+
+    private func growthSignature(_ last: Message?) -> String {
+        MessageScrollPolicy.growthSignature(
             lastID: last?.id, textLength: last?.text.count ?? 0, state: last.map { "\($0.state)" } ?? "", activityCount: last?.activities.count ?? 0)
     }
 
@@ -730,7 +762,12 @@ struct MessageList: View {
         }
     }
 
-    private func destination(_ state: ListState<Message>, pending: [Pending], focus: Bool) -> MessageScrollPolicy.Destination? {
+    private func destination(
+        _ state: ListState<Message>, rows: [ChatRow], pending: [Pending], focus: Bool
+    ) -> MessageScrollPolicy.Destination? {
+        if !focus, let ownTarget, let own = rows.first(where: { $0.id == ownTarget }) {
+            return .row(.init(id: own.message.id, seq: nil, fraction: 0))
+        }
         guard state.hasLoadedInitialPage, focus || latestRequested ||
                 MessageScrollPolicy.shouldSettle(topicID: topic.id, settledTopicID: settledTopicID, hasLoadedInitialPage: state.hasLoadedInitialPage)
         else { return nil }
@@ -738,7 +775,7 @@ struct MessageList: View {
             state: state, saved: model.readingPositions[topic.id], pendingIDs: pending.map { "pending-" + $0.id },
             focusPending: focus, latest: latestRequested)
         if case .olderPage = target, state.failure != nil { return nil }
-        return target
+        return MessageScrollPolicy.canStart(target, phase: state.phase) ? target : nil
     }
 
     private func settle(_ destination: MessageScrollPolicy.Destination, proxy: ScrollViewProxy) async {
@@ -751,7 +788,7 @@ struct MessageList: View {
             await model.messagesLoader?.reload()
             return
         case .row(let row):
-            proxy.scrollTo(row.id, anchor: .top)
+            proxy.scrollTo(rowID(of: row.id), anchor: .top)
         case .latest:
             scrollToBottomUnlessThere(proxy)
         }
@@ -769,12 +806,12 @@ struct MessageList: View {
                 // 막 만든 목록은 앱이 바쁘면 배치 전에 받은 이동을 흘려버린다. 그 글이 실제로 보일 때까지 다시 옮긴다.
                 // 그 글이 그려지기 전에는 행 중간의 읽던 자리 표식(`reading-offset`)도 없어 아래 이동이 아무 일도 하지 않는다.
                 if MessageScrollPolicy.shouldRetryRow(attempt: attempt, rowID: row.id, firstID: viewport.first?.id, bottomVisible: viewport.bottom) {
-                    proxy.scrollTo(row.id, anchor: .top)
+                    proxy.scrollTo(rowID(of: row.id), anchor: .top)
                     followPass += 1
                     continues = true
                     continue
                 }
-                proxy.scrollTo(row.fraction > 0 ? "reading-offset" : row.id, anchor: .top)
+                proxy.scrollTo(row.fraction > 0 ? "reading-offset" : rowID(of: row.id), anchor: .top)
                 break
             }
             scrollToBottomUnlessThere(proxy)
@@ -785,7 +822,7 @@ struct MessageList: View {
             continues = MessageScrollPolicy.continuesFollowing(
                 followPending: scrollReading.followPending, attempt: scrollReading.followAttempts, distance: scrollReading.distance)
             if !showsRows, let last = model.pendingForSelectedTopic.last.map({ "pending-" + $0.id })
-                ?? SilentReply.visibleMessages(model.messages.items).last?.id {
+                ?? model.chatRows.last(where: { !SilentReply.isSilent($0.message) })?.id {
                 // 맨 아래인데 빈 자리다. 표식 대신 마지막 글을 가리켜야 목록이 그 글을 만든다. 남은 몇 pt는 다음 번에 내린다.
                 proxy.scrollTo(last, anchor: .bottom)
                 // 이 이동으로 위쪽 좌표가 줄어도 사용자가 올린 것으로 보지 않게 견줄 자리를 지운다.
@@ -797,6 +834,15 @@ struct MessageList: View {
         } while continues || MessageScrollPolicy.shouldRetrySettle(attempt: attempt, bottomVisible: viewport.bottom)
         settledTopicID = topic.id
         latestRequested = false
+        if ownTarget != nil {
+            ownTarget = nil
+            // 답이 화면보다 짧아 맨 아래까지 보이면 계속 따라가고, 길면 내 글을 위쪽에 둔 채 멈춘다.
+            let atBottom = (scrollReading.distance ?? 0) <= MessageScrollPolicy.bottomTolerance
+            pinnedToBottom = atBottom
+            if atBottom, scrollReading.followPending { followGrowth() } else { scrollReading.followPending = false }
+            remember()
+            return
+        }
         scrollReading.followPending = MessageScrollPolicy.staysPending(
             followPending: scrollReading.followPending, distance: scrollReading.distance)
         if destination == .latest { pinnedToBottom = true }
@@ -831,6 +877,13 @@ struct MessageList: View {
         let reading = scrollReading
         reading.top = sample.top
         reading.distance = sample.distance
+        if OwnMessageScroll.followsHeightChange(previous: reading.height, current: sample.height, pinnedToBottom: pinnedToBottom) {
+            reading.heightChanged = true
+            reading.height = sample.height
+        } else if reading.height == nil || !pinnedToBottom {
+            // 고정된 동안의 작은 변화는 기준을 그대로 두어 쌓이면 알아채게 한다.
+            reading.height = sample.height
+        }
         evaluateSoon()
     }
 
@@ -849,10 +902,21 @@ struct MessageList: View {
         let reading = scrollReading
         reading.evaluationPending = false
         guard let top = reading.top, let distance = reading.distance else { return }
+        // 맨 아래를 보던 중 입력칸이나 전달 줄이 목록의 보이는 높이를 바꿨다: 고정을 풀지 않고 다시 맨 아래로 맞춘다.
+        if reading.heightChanged {
+            reading.heightChanged = false
+            if settledTopicID == topic.id, model.presentation.pendingFocusTopicID != topic.id, ownTarget == nil, !model.messages.hasMoreBelow,
+               distance > MessageScrollPolicy.alreadyAtBottomEpsilon {
+                reading.evaluatedTop = top
+                followGrowth()
+                return
+            }
+        }
         let previousTop = reading.evaluatedTop
         let moved = previousTop != top
         reading.evaluatedTop = top
-        if reading.followPending {
+        // 끼어든 내 글로 올라가는 이동은 사용자가 올린 것이 아니다.
+        if reading.followPending, ownTarget == nil {
             switch MessageScrollPolicy.followStep(
                 latestRequested: latestRequested, pinnedToBottom: pinnedToBottom, previousTop: previousTop, top: top, distance: distance) {
             case .wait: break
@@ -879,8 +943,8 @@ struct MessageList: View {
         }
     }
 
-    @ViewBuilder private func bottomState(_ state: ListState<Message>) -> some View {
-        if state.items.isEmpty && state.hasLoadedInitialPage && state.failure == nil {
+    @ViewBuilder private func bottomState(_ state: ListState<Message>, isEmpty: Bool) -> some View {
+        if isEmpty && state.hasLoadedInitialPage && state.failure == nil {
             Text("아직 대화가 없어요. 아래에서 첫 메시지를 보내 보세요.")
                 .font(.system(size: 12)).foregroundStyle(palette.cardSubtle).frame(maxWidth: .infinity).padding(.top, 24)
         }
@@ -892,12 +956,14 @@ struct MessageList: View {
 private struct LatestMessageButton: View {
     @ObservedObject var reading: ChatScrollReading
     let hasMoreBelow: Bool
+    /// 이미 맨 아래로 맞추는 중. 그동안 고정이 잠깐 풀려도 단추가 깜빡이지 않게 숨긴다.
+    let isMoving: Bool
     let disabled: Bool
     let action: () -> Void
     @Environment(\.palette) private var palette
 
     var body: some View {
-        if !reading.pinnedToBottom || hasMoreBelow {
+        if (!reading.pinnedToBottom && !isMoving) || hasMoreBelow {
             Button(action: action) {
                 Label("최신 메시지로 이동", systemImage: "arrow.down")
                     .font(.system(size: 12, weight: .medium))
@@ -920,6 +986,8 @@ private struct LatestMessageButton: View {
         var top: CGFloat
         /// 기준선 − 보이는 영역 아래 끝.
         var distance: CGFloat
+        /// 보이는 영역의 높이.
+        var height: CGFloat
     }
 
     @Published var pinnedToBottom = false
@@ -927,6 +995,9 @@ private struct LatestMessageButton: View {
     var viewport = ChatViewport()
     var top: CGFloat?
     var distance: CGFloat?
+    var height: CGFloat?
+    /// 맨 아래에 고정된 동안 보이는 높이가 바뀌었다.
+    var heightChanged = false
     /// 고정을 마지막으로 정할 때의 위쪽 좌표.
     var evaluatedTop: CGFloat?
     var evaluationPending = false
@@ -995,6 +1066,10 @@ struct MessageRow: View {
     var isInstagram = false
     /// 목록이 가진 등장 움직임 상자. 목록 밖에서 그리면 `nil`이고 움직이지 않는다.
     var entrance: BubbleEntranceTracker?
+    /// 목록의 화면용 id. 보내는 중인 글이 서버 글로 바뀌어도 그대로라 움직임을 되풀이하지 않는다. 없으면 글 id.
+    var rowID: String?
+    /// 서버 목록에 아직 없는 내 글.
+    var isLocal = false
     @Environment(\.palette) private var palette
     @Environment(\.bubbleWidthProbe) private var probe
 
@@ -1006,7 +1081,7 @@ struct MessageRow: View {
             case .agent: agentRow
             }
         }
-        .pushedByNewBubble(id: message.id, tracker: entrance)
+        .pushedByNewBubble(id: rowID ?? message.id, tracker: entrance)
     }
 
     private var userRow: some View {
@@ -1030,6 +1105,8 @@ struct MessageRow: View {
             let receipt = ReadReceiptLine(
                 messageID: message.id, delivered: RecipientResolver.receiptText(recipients: message.recipients, members: members),
                 model: model)
+                // 아직 보내는 중이면 '전달됨'이 아니다. 자리는 비워 둬 행 높이를 지킨다.
+                .opacity(isLocal ? 0 : 1).accessibilityHidden(isLocal)
             // 음성이 아닌 글의 행은 통화 기능이 없을 때와 같은 모양으로 둔다. 행 높이가 달라지면 읽던 자리가 어긋난다.
             if message.voice != nil {
                 HStack(spacing: 6) {
@@ -1040,7 +1117,7 @@ struct MessageRow: View {
                 receipt
             }
         }
-        .bubbleEntrance(id: message.id, mine: true, tracker: entrance)
+        .bubbleEntrance(id: rowID ?? message.id, mine: true, tracker: entrance)
         .frame(maxWidth: .infinity, alignment: .trailing)
     }
 
@@ -1159,7 +1236,7 @@ struct MessageRow: View {
             }
         }
         .bubbleWidth(.bubble, probe: probe)
-        .bubbleEntrance(id: message.id, mine: false, tracker: entrance)
+        .bubbleEntrance(id: rowID ?? message.id, mine: false, tracker: entrance)
     }
 
     /// 설정 창 '메시지 버튼 표시'(S16)를 입힌, 이 메시지 아래 보일 버튼(다시 시도만. 복사 버튼은 10단계에서 없앴다).

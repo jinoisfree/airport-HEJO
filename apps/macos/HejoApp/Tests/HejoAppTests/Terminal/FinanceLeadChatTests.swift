@@ -350,6 +350,26 @@ enum FinanceScene {
         #expect(third.json["finance_context"] == .object(["month": .string(month), "page": .string("changes")]))
     }
 
+    // 보내는 사이 금융의 다른 주제로 옮겨 가도, 보내지 못하면 붙였던 항목 표시를 되돌린다.
+    @Test func failedMessageReturnsTheFocusEvenFromAnotherTopic() async throws {
+        let opened = try await open()
+        defer { opened.harness.cleanup() }
+        let (model, server) = (opened.model, opened.server)
+        let path = "/topics/\(FinanceScene.topicID)/messages"
+        server.plugin("POST", path, .error(500, code: "internal_error"))
+        let gate = server.gate("POST", path)
+        opened.desk.ask(FinanceFocus(kind: .transaction, id: "tx-1", label: "거래"))
+        model.setDraftText("이거 식비로 바꿔")
+        let send = Task { await model.sendDraft() }
+        try #require(await waitUntil { server.sent("POST", path).count == 1 })
+        #expect(model.financeFocus == nil)
+        model.submit(.selectTopic(FinanceScene.newTopicID))
+        try #require(await waitUntil { model.selectedTopicID == FinanceScene.newTopicID })
+        gate.open()
+        #expect(await send.value == false)
+        #expect(model.financeFocus?.id == "tx-1")
+    }
+
     // AC-7.3: 일반 프로젝트 주제로 보내는 글에는 finance_context 키 자체가 없다.
     @Test func generalTopicMessagesNeverCarryFinanceContext() async throws {
         let opened = try await open()

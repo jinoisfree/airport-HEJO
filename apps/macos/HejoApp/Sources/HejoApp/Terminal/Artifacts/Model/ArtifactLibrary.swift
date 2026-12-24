@@ -808,9 +808,23 @@ final class ArtifactLibrary: ArtifactScreenModel {
         return (.revise(artifactID: artifact.id, version: artifact.version, quote: isBlank ? nil : picked), artifact.profile)
     }
 
-    /// `outgoing`을 붙인 글이 서버에 닿았다: 고른 부분을 비우고 '고치는 중'을 읽는다.
-    func sent(topicID: String) {
-        if opened?.artifact.topicID == topicID { quote = nil }
+    /// `outgoing`의 맥락을 글에 실었다: 다음 글에 또 붙지 않게 고른 부분을 비운다. 보내지 못하면 `returnQuote`로 되돌린다.
+    func takeQuote() -> String? {
+        defer { quote = nil }
+        return quote
+    }
+
+    /// 보내지 못한 글이 가져간 고른 부분을 되돌린다. 그 사이 다른 곳을 골랐거나 다른 결과물·판을 열었으면 두지 않는다.
+    /// 되돌렸으면 `true`.
+    func returnQuote(_ taken: String?, of context: ArtifactContext?) -> Bool {
+        guard quote == nil, let taken, case .revise(let id, let version, _)? = context,
+              let artifact = opened?.artifact, artifact.id == id, artifact.version == version else { return false }
+        quote = taken
+        return true
+    }
+
+    /// `outgoing`을 붙인 글이 서버에 닿았다: '고치는 중'을 읽는다.
+    func sent() {
         Task {
             await self.refresh()
             await self.reloadOpened()

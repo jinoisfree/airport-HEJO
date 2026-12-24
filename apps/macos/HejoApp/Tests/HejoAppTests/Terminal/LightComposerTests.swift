@@ -124,7 +124,9 @@ struct LightComposerTests {
             deliveries: [Fixture.delivery("dlv_queue", message: "msg_queue", profile: "default", state: "queued")])
         h.server.plugin("POST", messages, .created(result))
         editor.onKeyAction?(.send(.queue))
-        try #require(await waitUntil { model.draft.text.isEmpty })
+        // 입력칸은 보내기 전에 비워진다. 요청이 서버에 닿고 응답까지 온 뒤에 센다.
+        try #require(await waitUntil { h.server.sent("POST", messages).count == 2 && !model.isSending })
+        #expect(model.draft.text.isEmpty)
         let posts = h.server.sent("POST", messages)
         let ids = posts.compactMap { $0.json["client_message_id"] }
         #expect(ids.count == 2 && ids.first == ids.last)
