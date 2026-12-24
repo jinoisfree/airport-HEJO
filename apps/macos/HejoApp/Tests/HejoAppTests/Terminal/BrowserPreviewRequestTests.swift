@@ -40,7 +40,7 @@ struct BrowserPreviewRequestTests {
         history.sync(topicID: topic, messages: [row], headProfile: "default")
         // 더 새 답이 화면을 내야 앞선 화면이 보관된다.
         let next = Message(id: "next", topicID: topic, seq: row.seq + 1, authorKind: .agent, authorProfile: "default",
-                           deliveryID: "delivery-next", text: "", state: .streaming, createdAt: "")
+                           deliveryID: "delivery-next", text: "", state: .streaming, createdAt: row.createdAt)
         history.sync(topicID: topic, messages: [row, next], headProfile: "default")
         await history.preview(for: next)?.refreshFrame {
             BrowserPreviewFrame(jpeg: jpeg, frameID: "frm_r.2", width: 4, height: 2)
@@ -138,6 +138,7 @@ struct BrowserPreviewRequestTests {
             : RowInteraction.show(
                 HStack { ChatView(model: model); ChatView(model: model) }
                     .background { BrowserPreviewWindowSlot(model: model) }
+                    .memoryPhotos()
                     .environment(\.palette, TerminalPalette.make(isDark: true)),
                 size: CGSize(width: 900, height: 600))
         defer { RowInteraction.close(chat) }
@@ -212,5 +213,25 @@ struct BrowserPreviewRequestTests {
         #expect(await h.model.sendBrowserNote("로그인했어", topicID: topic) == nil)
         let ids = h.server.sent("POST", path).map { $0.json["client_message_id"] }
         #expect(ids.count == 3 && ids[0] == ids[1] && ids[1] != ids[2])
+    }
+
+    /// 보내지 못한 사이 헤드가 답을 시작해 끼워 넣기로 바뀌어도 같은 번호를 쓴다(서버에 같은 말이 두 번 남지 않는다).
+    @Test func noteRetryReusesNumberWhenHeadStarts() async throws {
+        let h = await room()
+        defer { h.cleanup() }
+        let model = h.model
+        h.server.plugin("POST", path, .error(503, code: "hermes_unavailable"))
+        #expect(await model.sendBrowserNote("로그인했어", topicID: topic)?.isEmpty == false)
+        let reply = Fixture.message("reply", topic: topic, seq: 3, profile: "default", text: "", state: "streaming")
+        h.server.emit("message.created", id: "e-reply", data: #"{"topic_id":"\#(topic)","message":\#(reply),"deliveries":[]}"#)
+        try #require(await waitUntil { model.runningProfiles == ["default"] })
+        h.server.plugin("POST", path, .created(Fixture.sendResult(
+            message: Fixture.message("note", topic: topic, seq: 4, user: true, text: "로그인했어"), deliveries: [])))
+        #expect(await model.sendBrowserNote("로그인했어", topicID: topic) == nil)
+        let sent = h.server.sent("POST", path)
+        try #require(sent.count == 2)
+        #expect(sent[0].json["mode"] == nil && sent[1].json["mode"] == .string("steer"))
+        #expect(sent[0].json["client_message_id"] != nil)
+        #expect(sent[0].json["client_message_id"] == sent[1].json["client_message_id"])
     }
 }

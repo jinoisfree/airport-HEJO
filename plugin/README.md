@@ -27,6 +27,10 @@ plugin/                       ← 설치 때 이 폴더 전체를 $HERMES_HOME/p
     artifacts/                아티팩트: 답의 울타리 해석, 파일 사본, 저장·판·묶음·요청 상태(`repo.py`만 DB에 닿는다), 경로
     voice_guide.py            헤드 음성 전달의 요청 검사와 맥락 블록
     machines.py               '작업을 맡길 컴퓨터' 상태 읽기
+    skill_catalog.py skill_catalog_build.py 스킬 전체 목록의 조회·검색 / 받기와 만들기(`$HERMES_HOME/hejo_app/skill_catalog.db`, 지워도 다시 만든다)
+    skill_words.py            말하듯 쓴 검색어 풀이(낱말표 `skill_words_ko.json`, 표 `skill_words`)
+    approval_text.py agent_grants.py 연결 도구 승인 문구 알아보기 / 직원 단위 허용(표 `agent_grants`)
+    push/                     아이폰 알림(표 `push_subscriptions`, `meta` 키 `push_gate`, 서명 열쇠 `push_vapid.pem`. 아래 절)
     store.py                  SQLite 저장소(스키마 버전 표, db_epoch, 이행)
     pages.py  events.py       페이지·커서·바이트 상한 / 이벤트 id·보관·재생·SSE
     routing.py status.py      받는 직원·편명 / 주제·직원·프로젝트 상태 판정
@@ -97,7 +101,7 @@ uv run --directory plugin --with pytest python -m pytest -q -rs tests/test_contr
 
 - 주소는 `<Hermes 주소>/dashboard-plugins/hejo_app/webapp/index.html`이다. 사파리에서 열고 '홈 화면에 추가'로 설치한다. 0.8.13 이하에서 추가한 아이콘은 화면 아래가 비므로 지우고 다시 추가한다.
 - 맥 앱의 라이트 모드(작은 창)와 같은 화면과 기능이다: 관제실 그림, 프로젝트와 주제, 새 주제, 첨부, 모델·추론·권한, 답 평가, `/commands`·`/skills`, 허락·질문·보안 입력, 헤드 통화, 결과물 보기, 아이폰 알림. 맥 앱과 같은 API와 Hermes 로그인을 쓴다(계약 1.13절).
-- 결제 허락과 금고는 맥 앱에서만 한다. 결과물 고치기와 웹페이지 실행도 없다.
+- 결제 허락과 금고는 맥 앱에서만 한다. 결과물 고치기와 웹페이지 실행도 없다. 도구를 직원 단위로 계속 허용하기와 헤드가 맡긴 일을 기다리는 표시도 맥 앱에만 있다.
 - 통화는 Hermes v1.0.4 이상과 HTTPS 주소가 필요하다. 화면을 잠그거나 다른 앱으로 넘어가면 끝난다.
 - 브라우저 표준 ES 모듈과 CSS만 쓴다. `js/main.js`가 `api.js`(통신)·`xhr.js`·`events.js`(SSE)·`store.js`와 `session.js`(상태·동기화)·`outbox.js`(전송·재시도)와 기능별 동작 모듈(`attach`·`newtopic`·`settings`·`commands`·`secure`·`securescreen`·`voice/`·`push`), `views/`(화면)를 조립하고, `artifacts.js`가 답에서 결과물을 찾는다. 자료 모양은 `js/contract.js`에 있다.
 - 대화·인증 정보를 브라우저에 저장하지 않고, 본문은 DOM 노드와 글자로만 그린다(`tests/test_webapp_static.py`가 검사).

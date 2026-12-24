@@ -21,9 +21,23 @@ final class BrowserPreviewHistory {
         }
     }
 
+    /// 답이 만들어진 순서. 글이 끼어들면 진행 중인 답의 `seq`는 맨 끝 번호로 커지지만(계약 6절 **끼워 넣은 글의 순서**)
+    /// 서버는 화면 주인을 전달이 생긴 순서로 정하므로, 바뀌지 않는 `createdAt`을 먼저 보고 같을 때만 `seq`를 본다.
+    private struct Order {
+        let createdAt: String
+        let seq: Int
+
+        init(_ row: Message) {
+            createdAt = row.createdAt
+            seq = row.seq
+        }
+
+        static func < (a: Order, b: Order) -> Bool { (a.createdAt, a.seq) < (b.createdAt, b.seq) }
+    }
+
     private struct Entry {
         let key: Key
-        let seq: Int
+        let order: Order
         let preview: BrowserPreview
         var state: MessageState
         var bytes = 0
@@ -40,7 +54,7 @@ final class BrowserPreviewHistory {
     private static let blankLimit: Duration = .seconds(3)
     private var selected: String?
     private var screenActive = false
-    /// 살아 있는 답. 메시지 순서대로 둔다.
+    /// 살아 있는 답. 답이 만들어진 순서대로 둔다.
     private var live: [Entry] = []
     private var completed: [Entry] = []
     @ObservationIgnored private var newest: Key?
@@ -133,7 +147,7 @@ final class BrowserPreviewHistory {
         let rows = messages.compactMap { row -> (key: Key, message: Message)? in
             guard row.topicID == topicID, let key = Key(row), key.profile == headProfile else { return nil }
             return (key, row)
-        }.sorted { $0.message.seq < $1.message.seq }
+        }.sorted { Order($0.message) < Order($1.message) }
         let keys = Set(rows.map(\.key))
         purge { $0.topic == topicID && !keys.contains($0) }
         newest = rows.last?.key
@@ -149,8 +163,8 @@ final class BrowserPreviewHistory {
                     discard(live.remove(at: index))
                 }
             } else if chosen.contains(key) {
-                let entry = Entry(key: key, seq: message.seq, preview: openPreview(key), state: message.state)
-                live.insert(entry, at: live.firstIndex { $0.seq > entry.seq } ?? live.endIndex)
+                let entry = Entry(key: key, order: Order(message), preview: openPreview(key), state: message.state)
+                live.insert(entry, at: live.firstIndex { entry.order < $0.order } ?? live.endIndex)
             } else if let index = completed.firstIndex(where: { $0.key == key && $0.wasLiveOnExit }) {
                 completed[index].wasLiveOnExit = false
                 ended.insert(key)
@@ -183,11 +197,11 @@ final class BrowserPreviewHistory {
     /// 실제로 화면을 내줄 답은 서버가 정한다. 닫은 답과 보관으로 끝난 답 대신 더 옛 답을 고르지 않는다.
     private func liveKeys(in rows: [(key: Key, message: Message)]) -> Set<Key> {
         guard let newest = rows.last else { return [] }
-        let used = rows.dropLast().last { shown.contains($0.key) || Self.usedBrowser($0.message) }
-        let delegated = rows.last {
-            $0.message.seq > (used?.message.seq ?? .min) && $0.message.delegations?.contains { $0.role == "sent" } == true
+        let used = rows.dropLast().lastIndex { shown.contains($0.key) || Self.usedBrowser($0.message) }
+        let delegated = rows[(used.map { $0 + 1 } ?? 0)...].last {
+            $0.message.delegations?.contains { $0.role == "sent" } == true
         }
-        return Set([newest, used, delegated].compactMap { $0?.key }.filter { !ended.contains($0) && !isDismissed($0) })
+        return Set([newest, used.map { rows[$0] }, delegated].compactMap { $0?.key }.filter { !ended.contains($0) && !isDismissed($0) })
     }
 
     private static func usedBrowser(_ message: Message) -> Bool {

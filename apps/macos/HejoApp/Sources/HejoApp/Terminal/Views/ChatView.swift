@@ -530,7 +530,7 @@ private struct DevRoomRow: View {
 }
 
 /// 채팅 행 하나를 그리는 데 목록이 넘기는 값. 행이 읽는 모델 값은 행이 스스로 관찰한다.
-private struct MessageRowKey: Equatable, Identifiable {
+struct MessageRowKey: Equatable, Identifiable {
     /// 화면용 id, 글, 아직 보내는 중인가.
     let row: ChatRow
     let members: [Member]
@@ -541,6 +541,16 @@ private struct MessageRowKey: Equatable, Identifiable {
 
     var id: String { row.id }
     var message: Message { row.message }
+
+    /// 직원의 답 수(`replyCount`)만 빼고 모두 견준다. 답이 끝날 때마다 늘지만 행은 읽지 않는다. 필드를 더하면 여기에도 더한다.
+    static func == (old: Self, new: Self) -> Bool {
+        old.row == new.row && old.gate == new.gate && old.cardButtons == new.cardButtons && old.target == new.target
+            && old.members.elementsEqual(new.members) { old, new in
+                var old = old
+                old.replyCount = new.replyCount
+                return old == new
+            }
+    }
 }
 
 /// 받은 값이 같으면 다시 그리지 않는 행.

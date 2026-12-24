@@ -469,6 +469,31 @@ struct SendRig {
         #expect(rig.posts.allSatisfy { $0.json["attachments"] == .array([.string("att_a.txt")]) })
     }
 
+    // 브라우저 사진은 이름이 늘 같다. 새 사진을 올리는 사이 보내지 못한 글의 사진이 되돌아와도, 새 사진의 실패를 알리고 그 칩만 치운다.
+    @Test func ac07_returnedPhotoIsNotTakenForTheNewOne() async throws {
+        let rig = await SendRig.make(running: false)
+        defer { rig.close() }
+        let model = rig.model
+        let photo = PendingFile(name: "브라우저 화면.png", mime: "image/png", data: Data([1]))
+        let path = "/topics/topic_a/attachments"
+        rig.h.server.plugin("POST", path, .created(#"{"id":"att_first","name":"photo.png","mime":"image/png","size":1,"kind":"image"}"#))
+        try #require(await model.attachBrowserPhoto(photo, topicID: "topic_a") == nil)
+
+        rig.talk.script(.error(500, code: "internal_error"))
+        let posts = rig.holdPosts()
+        let send = try await rig.press("사진글")
+        rig.h.server.plugin("POST", path, .error(500, code: "internal_error"))
+        let uploads = rig.h.server.gate("POST", path)
+        let attach = Task { await model.attachBrowserPhoto(photo, topicID: "topic_a") }
+        try #require(await waitUntil { model.draft.attachments.count == 1 })
+        posts.open()
+        #expect(await send.value == false)
+        #expect(model.draft.attachments.count == 2)
+        uploads.open()
+        #expect(await attach.value != nil, "올리지 못한 사진을 붙였다고 알렸다")
+        #expect(model.draft.attachments.count == 1 && model.draft.uploadedAttachmentIDs == ["att_first"])
+    }
+
     // 서버는 저장했는데 응답만 잃었다. 그 사이 답이 끝나 전송 방식이 달라져도 같은 키로 다시 보내 한 번만 저장된다.
     @Test func ac07_resendingAfterATimeoutStoresTheTextOnce() async throws {
         let rig = await SendRig.make()

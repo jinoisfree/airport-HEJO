@@ -2431,13 +2431,12 @@ final class TerminalModel {
         guard clients != nil, selectedTopicID == topicID, let topic = selectedTopic, !topic.archived, !isHeadSpaceReadOnly else {
             return "지금은 이 대화에 사진을 붙일 수 없어요."
         }
-        let existing = draft.attachments
-        if let rejection = AttachmentRules.check(name: file.name, mime: file.mime, size: file.data.count, existing: existing) {
+        if let rejection = AttachmentRules.check(name: file.name, mime: file.mime, size: file.data.count, existing: draft.attachments) {
             return rejection.text
         }
-        let before = Set(existing.map(\.id))
-        await uploadOrdinary([file], target: topicID)
-        guard let chip = drafts[topicID]?.attachments.first(where: { !before.contains($0.id) && $0.name == file.name }) else {
+        // 올리는 사이 보내지 못한 글의 같은 이름 사진이 입력칸으로 되돌아올 수 있어, 이번에 붙인 칩을 id로 찾는다.
+        let added = await uploadOrdinary([file], target: topicID)
+        guard let chip = drafts[topicID]?.attachments.first(where: { added.contains($0.id) }) else {
             return "사진을 붙이지 못했어요."
         }
         if case .failed(let reason) = chip.state {
@@ -2469,9 +2468,11 @@ final class TerminalModel {
         topicStart?.add([file], makeID: { UUID().uuidString })
     }
 
-    private func uploadOrdinary(_ files: [PendingFile], target: String? = nil) async {
+    /// 이번에 붙인 칩의 id를 돌려준다(한도를 넘어 붙이지 않은 파일은 빠진다).
+    @discardableResult
+    private func uploadOrdinary(_ files: [PendingFile], target: String? = nil) async -> [String] {
         guard let plugin = clients?.plugin, let topicID = target ?? selectedTopicID,
-              !deletedTopics.contains(topicID), topicID != selectedTopicID || selectedTopic?.archived != true else { return }
+              !deletedTopics.contains(topicID), topicID != selectedTopicID || selectedTopic?.archived != true else { return [] }
         if topicID == selectedTopicID { notice = nil }
         var accepted: [(chip: AttachmentChip, file: PendingFile)] = []
         for file in files {
@@ -2492,18 +2493,20 @@ final class TerminalModel {
                 self.drafts[topicID]?.attachments[index].previewPNG = png
             }
         }
+        let added = accepted.map(\.chip.id)
         for (chip, file) in accepted {
-            guard pluginClient?.connectionID == plugin.connectionID, !deletedTopics.contains(topicID) else { return }
+            guard pluginClient?.connectionID == plugin.connectionID, !deletedTopics.contains(topicID) else { return added }
             do {
                 let uploaded = try await plugin.uploadAttachment(topicID: topicID, name: file.name, mime: file.mime, data: file.data)
-                guard pluginClient?.connectionID == plugin.connectionID else { return }
+                guard pluginClient?.connectionID == plugin.connectionID else { return added }
                 setChipState(topicID: topicID, chipID: chip.id, .uploaded(uploaded))
             } catch {
-                guard pluginClient?.connectionID == plugin.connectionID, !deletedTopics.contains(topicID) else { return }
+                guard pluginClient?.connectionID == plugin.connectionID, !deletedTopics.contains(topicID) else { return added }
                 setChipState(topicID: topicID, chipID: chip.id, .failed(TerminalErrorText.text(error)))
                 if topicID == selectedTopicID { notice = "\(file.name): \(TerminalErrorText.text(error))" }
             }
         }
+        return added
     }
 
     /// 파일 경로로 첨부한다(＋ 파일 선택·끌어 놓기·Finder에서 복사한 파일 붙여넣기). 읽기는 화면 밖에서 한다.

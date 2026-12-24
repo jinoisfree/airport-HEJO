@@ -56,9 +56,13 @@ struct WorkLine: View {
     var clock: Date?
     var onDepartureEnd: () -> Void = {}
     @Environment(\.palette) private var palette
+    @Environment(\.isRowVisible) private var isRowVisible
     @EffectiveReduceMotion private var reduceMotion
     @Local private var expanded = true
     @Local private var appeared = Date.now
+
+    /// 행이 보이지 않아 시계를 쉬는가. 끝난 답은 보이지 않아도 출발까지 마쳐야 줄이 접히고 행 높이가 정해진다.
+    static func rests(isRowVisible: Bool, finishedAt: Date?) -> Bool { !isRowVisible && finishedAt == nil }
 
     var body: some View {
         let rows = FlightStep.rows(message: message, preferences: preferences)
@@ -84,7 +88,9 @@ struct WorkLine: View {
                 }
                 ForEach(visible) { step in stepRow(step) }
             }
-            TimelineView(.animation(minimumInterval: reduceMotion || hidden ? 1 : 1.0 / 30, paused: clock != nil)) { tick in
+            TimelineView(.animation(
+                minimumInterval: reduceMotion || hidden ? 1 : 1.0 / 30,
+                paused: clock != nil || Self.rests(isRowVisible: isRowVisible, finishedAt: finishedAt))) { tick in
                 let now = clock ?? tick.date
                 let phase = FlightPhase(now: now, finishedAt: finishedAt)
                 HStack(spacing: 6) {
@@ -130,7 +136,8 @@ struct WorkLine: View {
         let tint = step.state == .failed ? TerminalPalette.error
             : step.state == .running ? palette.cardInk : palette.cardSubtle
         return HStack(spacing: 8) {
-            FlightGate(number: step.number, state: step.state, reduceMotion: reduceMotion)
+            // 보이지 않는 행의 번호판은 테두리 빛을 돌리지 않는다.
+            FlightGate(number: step.number, state: step.state, reduceMotion: reduceMotion || !isRowVisible)
             TrailingTagLayout {
                 Text(step.text).font(.system(size: 12)).lineLimit(1)
                 if !step.trailing.isEmpty {

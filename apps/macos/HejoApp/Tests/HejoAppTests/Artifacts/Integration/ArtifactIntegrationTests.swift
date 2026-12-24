@@ -321,7 +321,7 @@ struct ArtifactIntegrationTests {
         let model = harness.model
         model.selectTopic("topic_b")
         model.openArtifacts()
-        let panel = HostedPanel(ArtifactsPanel(terminal: model))
+        let panel = HostedPanel(ArtifactsPanel(terminal: model).memoryPhotos())
         defer { panel.close() }
         await model.artifacts.open("doc", version: nil)
         #expect(await waitUntil { model.artifactTopicFailed })
@@ -528,14 +528,14 @@ struct ArtifactIntegrationTests {
         defer { harness.cleanup() }
         let model = harness.model
 
-        let chat = HostedPanel(ChatView(model: model), size: CGSize(width: 480, height: 700))
+        let chat = HostedPanel(ChatView(model: model).memoryPhotos(), size: CGSize(width: 480, height: 700))
         #expect(await waitUntil { model.messages.items.count == 2 })
         try await Task.sleep(for: .milliseconds(300))
         #expect(chat.count(WKWebView.self) == 0)
         chat.close()
 
         model.openArtifacts()
-        let panel = HostedPanel(ArtifactsPanel(terminal: model))
+        let panel = HostedPanel(ArtifactsPanel(terminal: model).memoryPhotos())
         #expect(await waitUntil { model.artifacts.phase == .ready })
         await model.artifacts.open("svg", version: nil)
         try await Task.sleep(for: .milliseconds(300))

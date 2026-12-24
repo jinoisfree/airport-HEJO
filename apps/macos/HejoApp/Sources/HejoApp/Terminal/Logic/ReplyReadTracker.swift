@@ -9,7 +9,7 @@ struct ReplyReadTracker: Equatable {
     private var unreadAuthorOf: [String: [Int: String]] = [:]
     private var projectOf: [String: String] = [:]
     /// 주제별로 끝난 답의 마지막 순번과, 가장 나중에 끝난 직원 글이 답이었는지. 읽음과 무관하다.
-    /// 순번은 글이 시작될 때 정해지므로 여럿이 함께 답하면 끝난 순서와 다르다.
+    /// 순번은 글이 시작될 때 정해지고 쓰는 중에 글이 끼어들면 뒤로 옮겨지므로, 여럿이 함께 답하면 끝난 순서와 다르다.
     private var finished: [String: Finished] = [:]
     private struct Finished: Equatable { var answer = 0, endedWithAnswer = true }
 

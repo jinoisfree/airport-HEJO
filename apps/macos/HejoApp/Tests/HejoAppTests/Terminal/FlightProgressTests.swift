@@ -29,6 +29,14 @@ import Testing
         #expect(phase(2.140).ended)
     }
 
+    /// 보이지 않는 행은 쓰는 동안만 시계를 쉰다. 끝난 답은 보이지 않아도 출발을 마치고 접혀야 한다.
+    @Test func hiddenRowRestsOnlyWhileWriting() {
+        #expect(WorkLine.rests(isRowVisible: false, finishedAt: nil))
+        #expect(!WorkLine.rests(isRowVisible: false, finishedAt: origin))
+        #expect(!WorkLine.rests(isRowVisible: true, finishedAt: nil))
+        #expect(!WorkLine.rests(isRowVisible: true, finishedAt: origin))
+    }
+
     @Test func liveCompletionKeepsRowsThenCollapsesOnce() async {
         let h = await TerminalHarness.make()
         defer { h.cleanup() }

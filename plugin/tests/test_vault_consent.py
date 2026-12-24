@@ -111,6 +111,9 @@ def test_approve_sends_once_exactly_once(consent):
     _reject(consent, body)
     assert len(consent.sent) == 1
     assert _items(consent) == []
+    # 서명한 동의는 이번 한 번뿐이다. 다음 결제를 자동으로 허락할 주제·직원 단위 허용을 남기지 않는다.
+    for table in ("topic_grants", "agent_grants"):
+        assert consent.service.store.scalar(f"SELECT COUNT(*) FROM {table}") == 0
 
 
 def test_deny_sends_deny(consent):

@@ -102,7 +102,7 @@ function piecesOf(message) {
 
 function mountMine(node, body, deps) {
   const { session } = deps;
-  const files = createFiles(deps, '보낸 사진');
+  const files = createFiles(deps, () => '보낸 사진');
   const route = h('div', { class: 'chatrow-route', role: 'group' });
   const receipt = h('p', { class: 'chatrow-receipt' });
   node.append(route, h('div', { class: 'chatrow-frame chatrow-bubble' }, h('span', { class: 'sr-only' }, '내가 쓴 글'), body.node, files.node), receipt);
@@ -155,7 +155,8 @@ function receiverText({ recipients }, context) {
 
 function mountAgent(node, body, deps, profile) {
   const { session, ui, outbox, window, timers } = deps;
-  const files = createFiles(deps, '검색 결과 화면');
+  // 부탁한 결과 사진과 검색 결과 사진은 이름으로 구별한다(맥 MessageAttachmentsView).
+  const files = createFiles(deps, (name) => (name === '결과 화면.jpg' ? '결과 화면' : '검색 결과 화면'));
   const flight = createFlight(deps);
   const avatar = createAvatar(deps, profile || '');
   const name = h('span', { class: 'chatrow-name' });
@@ -404,7 +405,7 @@ function createFiles(deps, photoLabel) {
     return [
       ...attachments.map((attachment) => {
         if (attachment.kind !== 'image') return fileChip(attachment);
-        const { button, watcher } = photoChip(attachment, topicId, box, photoLabel, deps);
+        const { button, watcher } = photoChip(attachment, topicId, box, photoLabel(attachment.name), deps);
         watchers.push(watcher);
         return button;
       }),
@@ -663,22 +664,35 @@ function createUsage() {
 }
 
 function usageLine(activity) {
-  const { kind, name, label, context, state } = activity;
+  const { kind, name, label, state } = activity;
   const isThinking = kind === 'thinking';
+  const browser = browserStep(activity);
+  const context = browser ? browser.summary : activity.context;
   return h('div', { class: 'chatrow-used', data: { state } },
     isThinking ? icon('brain') : kind === 'skill' ? icon('file') : icon('sliders'),
-    h('div', { class: 'chatrow-used-text' }, h('p', {}, label || (isThinking ? '생각 중' : name)),
+    h('div', { class: 'chatrow-used-text' }, h('p', {}, browser?.action || label || (isThinking ? '생각 중' : name)),
       !isThinking && context && h('p', { class: 'chatrow-used-context' }, context)),
     h('span', { class: 'chatrow-used-state' }, [STATE_LABEL[state], durationText(activity)].filter(Boolean).join(' · ')));
 }
 
 /** 단계의 글(맥 FlightStep). */
-function stepText({ name, kind, state, context }) {
+function stepText(activity) {
+  const { name, kind, state, context } = activity;
   const isSkillRead = name === 'skill_view' || name === 'skill_manage';
-  const action = isSkillRead ? (name === 'skill_view' ? '스킬 읽기' : '스킬 관리') : ACTIONS.get(name) || (kind === 'skill' ? '스킬 확인' : '도구 사용');
-  const summary = isSkillRead ? skillText(context) : context;
+  const browser = browserStep(activity);
+  const action = isSkillRead ? (name === 'skill_view' ? '스킬 읽기' : '스킬 관리')
+    : browser?.action || ACTIONS.get(name) || (kind === 'skill' ? '스킬 확인' : '도구 사용');
+  const summary = isSkillRead ? skillText(context) : browser ? browser.summary : context;
   const title = state === 'running' ? `${action} 중` : action;
   return summary ? `${title} · ${summary}` : title;
+}
+
+/** 브라우저 도구의 동작 이름과 보일 설명(맥 ActivityText.browserStep). 다른 도구면 null. */
+function browserStep({ kind, name, context }) {
+  if (kind !== 'tool' || !name.startsWith('browser_')) return null;
+  if (name === 'browser_vault') return { action: '저장된 로그인·카드 입력', summary: null };
+  // browser_type의 context는 설명이 아니라 화면에 입력한 글이다.
+  return { action: '브라우저 조작', summary: name === 'browser_type' ? null : context };
 }
 
 /** `<스킬 이름> → <파일 경로>`에서 이름은 40자까지만. */

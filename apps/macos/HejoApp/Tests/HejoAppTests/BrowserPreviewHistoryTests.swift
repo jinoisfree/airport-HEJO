@@ -417,6 +417,44 @@ struct BrowserPreviewHistoryTests {
         #expect(liveIDs() == [a.id, b.id])
     }
 
+    /// 끼어든 글이 들어오면 먼저 시작한 답의 번호가 뒤에 시작한 답보다 커진다. 만들어진 순서는 그대로다.
+    @Test("글이 끼어들어 앞선 답의 번호가 커져도 만들어진 순서로 고르고 다시 연다")
+    mutating func movedReplyKeepsItsPlace() async throws {
+        add(state: .streaming)
+        rows[0].createdAt = "2026-01-01T00:00:01Z"
+        sync("a")
+        let old = try #require(history.preview(for: rows[0]))
+        await old.refresh { Data(count: 1) }
+        add(state: .streaming)
+        rows[1].createdAt = "2026-01-01T00:00:02Z"
+        sync("a")
+        #expect(liveIDs() == ["1", "2"])
+        let new = try #require(history.preview(for: rows[1]))
+
+        // 끼어든 글이 3번이 되고 앞선 답은 4번으로 옮겨진다.
+        rows[0].seq = 4
+        rows[0].state = .completed
+        sync("a")
+        #expect(liveIDs() == ["1", "2"])
+        #expect(history.preview(for: rows[0]) === old && history.preview(for: rows[1]) === new)
+        await new.refresh { Data(count: 2) }
+        sync("a")
+        #expect(old.finished && old.collapsed && liveIDs() == ["2"])
+        #expect(history.reopen(topicID: "a", past: false) == "2")
+        #expect(history.reopen(topicID: "a", past: true) == "1")
+        #expect(old.frame?.height == 1)
+
+        add(state: .streaming)
+        rows[2].seq = 5
+        rows[2].createdAt = "2026-01-01T00:00:03Z"
+        sync("a")
+        #expect(liveIDs() == ["2", "3"] && history.preview(for: rows[1]) === new)
+        sync("b")
+        sync("a")
+        #expect(liveIDs() == ["2", "3"])
+        #expect(history.reopen(topicID: "a", past: true) == "1")
+    }
+
     // MARK: 앞선 답의 보관
 
     @Test("새 답의 첫 화면만으로 앞선 답이 보관되고 다시 살아나지 않는다")

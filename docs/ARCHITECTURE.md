@@ -55,7 +55,7 @@ Hermes 웹앱 ─ 표준 API(/api/status, /api/profiles …)
 - 인증 정보: 키체인에만 저장한다. UserDefaults·파일·로그에 쓰지 않는다. 펫 설정은 UserDefaults에 둘 수 있지만 인증 정보는 금지다.
 - 펫과 터미널 연결: 앱 진입점(공유 파일)이 펫 컨트롤러와 터미널 창 컨트롤러를 만들어 서로 연결한다. 펫은 터미널 창의 공개 메서드(보이기·숨기기·화면 캡처·프레임)만 쓴다.
 - 플러그인은 Hermes 모듈을 얇은 어댑터에서만 지연 import하고, 나머지는 `HermesRunner` 인터페이스 뒤에서 가짜 Hermes로 시험한다(계약 2절).
-- 스킬 장터 흐름: 앱의 스킬 장터 화면 → `SkillMarketModel`(상태와 설치 판정의 유일한 자리) → `SkillHubClient` → Hermes 장터·작업·키 경로. 스킬 파일과 키는 Hermes가 소유하고 HEJO는 직접 쓰지 않는다. 플러그인은 준비물 해석과 쉬운 설명만 맡는다(`skill_notes.py`). AI가 읽는 글은 플러그인이 로그인 정보 없이 공개 주소에서 직접 받은 원문뿐이다. 키 값은 입력칸에만 있다가 보내고, 비어 있는 새 키만 저장한다(계약 6절 **스킬 준비물과 쉬운 설명**).
+- 스킬 장터 흐름: 앱의 스킬 장터 화면 → `SkillMarketModel`(상태와 설치 판정의 유일한 자리) → `SkillHubClient` → Hermes 장터·작업·키 경로. 스킬 파일과 키는 Hermes가 소유하고 HEJO는 직접 쓰지 않는다. 플러그인은 준비물 해석과 쉬운 설명(`skill_notes.py`), 전체 목록과 검색어 풀이(다음 줄)만 맡는다. 쉬운 설명을 만들 때 AI가 읽는 글은 플러그인이 로그인 정보 없이 공개 주소에서 직접 받은 원문뿐이다. 키 값은 입력칸에만 있다가 보내고, 비어 있는 새 키만 저장한다(계약 6절 **스킬 준비물과 쉬운 설명**).
 - 스킬 전체 목록 흐름: 앱이 목록을 열면 플러그인 `skill_catalog.py`가 `skill_catalog.db`를 읽어 준다. 파일이 없거나 하루가 지났으면 `skill_catalog_build.py`를 별도 프로세스로 띄워 Hermes 공개 목록을 로그인 정보 없이 받아 새로 만들고, 다 만들어졌을 때만 바꾼다. 공식 스킬은 이 목록에 없고 Hermes `hub/official`이 원본이다. 한글 검색어는 `skill_words.py`가 낱말표(`skill_words_ko.json`)로 풀고, 모르는 낱말만 AI에 한 번 묻는다(계약 6절 **스킬 전체 목록과 한글 검색**).
 - **Hermes 경계 원칙:** 플러그인은 Hermes를 문서화된 공개 표면 두 종류로만 만난다. (1) 공개 플러그인 API(`hermes_cli/data/plugin_api.json`의 import 이름), (2) 문서화된 CLI·프로토콜(`hermes gateway attach --json`, `/api/ws`의 `hermes-gateway-v1`). 기대는 표면 목록의 원본은 `plugin/hejo_app/hermes_surface.json` 하나이고 경계 시험·실행 중 호환 확인(`/health`의 `hermes`)·업데이트 전 검사기(`scripts/hermes/check-compat.sh`)가 그 파일을 읽는다(계약 1.7절).
 - **경계 원칙의 선택 기능 예외:** 설정의 컴퓨터 상태 조회만 공식 문서에서 설명을 찾지 못한 `hermes machines list --json`·`hermes machines test --json`을 쓴다. `hermes_surface.json`에 `required: false`로 선언하고 `machines.py`만 실행한다. 명령이 없거나 출력이 바뀌면 그 카드만 안내로 바뀐다(계약 1장, 6절 **작업을 맡길 컴퓨터**).
@@ -126,6 +126,7 @@ Hermes 웹앱 ─ 표준 API(/api/status, /api/profiles …)
 | 쉬운 스킬 설명 (개인) | 플러그인 DB의 skill_notes. 원본은 GitHub의 공개 원문이고 이 표는 다시 만들 수 있는 사본이다 | 공개 스킬의 식별자·원문 해시·쉬운 한국어 설명 | 스킬 본문, 직접 만들었거나 직원이 익힌 스킬, 공개로 확인하지 못한 스킬, 직원 이름, 대화, 키 | 플러그인 `skill_notes.py`만 | 플러그인 DB와 같음. 공개 원문이 바뀌면 그 행을 교체 |
 | 스킬 전체 목록 (공개 자료의 사본) | `$HERMES_HOME/hejo_app/skill_catalog.db`(600). 원본은 Hermes 공개 목록 | 식별자·이름·설명·출처·등급·저장소 이름·검색표 | 직원, 설치 여부, 검색어, 키, 스킬 본문 | `skill_catalog.py`가 부른 `skill_catalog_build.py`만 | 새 목록이 만들어지면 통째로 교체. 지워도 다음에 열 때 다시 만든다. 백업하지 않아도 된다 |
 | 스킬 검색어 풀이 (개인) | 플러그인 DB의 skill_words | 정리한 검색어와 AI가 푼 낱말, 최근 500개 | 직원, 검색 결과, 낱말표로 끝난 검색어 | 플러그인 `skill_words.py`만 | 500개를 넘으면 오래된 것부터 삭제. 플러그인 DB와 같음 |
+| 스킬 화면 설정 (개인, UserDefaults) | `hejo.skills.translationHintClosed`·`hejo.skills.language` | 번역 언어 안내를 닫았는지, 한국어로 볼지 원문으로 볼지 | 검색어, 스킬 이름과 본문, 키 | 앱(HejoApp/Skills) | 앱 설정을 지울 때까지 |
 | 직원 사진 (서버 개인) | 플러그인 DB의 agent_photos | 프로필과 기기별 접근값 해시로 구분한 암호문 | 원본, 경로, 열쇠, 접근값 원문 | 플러그인 | 같은 기기에서 교체·삭제할 때까지. 열쇠를 잃으면 예전 암호문은 남고 재등록한다. |
 | 직원 사진 열쇠 (기기 개인) | 동기화하지 않는 이 기기의 macOS 키체인 | 서버·프로필별 임의 열쇠 | 사진, 원본 경로 | 사진 편집기 | 기기 키체인에서 제거할 때까지. 앱은 사진을 메모리에서만 처리하고 다른 기기로 보내지 않는다. |
 | 개발실 프로세스 신뢰 기준 (서버 개인) | 시스템 관리 영역의 사용자별 trust.v1 | 서버 식별 해시, 앱·플러그인의 감사 토큰과 실행 코드 해시, 서명 인증서 지문, 만료 시각 | 인증 비밀, 동의 원문, 프로필 설정 | 외부 실행 관리자만 발급·교체·삭제, 앱과 플러그인은 읽기 전용 | 만료까지 최대 300초만 허용, 재시작 시 새 기준 필요 |

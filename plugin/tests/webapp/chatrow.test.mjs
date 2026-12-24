@@ -437,6 +437,15 @@ test('사진은 보일 때 읽어 그리고 누르면 크게 본다. 파일은 �
   assert.ok(row.node.textContent.includes('파일 이름만 확인할 수 있어요'));
 });
 
+test('답의 사진은 부탁한 결과 화면과 검색 결과 화면을 이름으로 구별한다', () => {
+  const lab = setup();
+  const labels = ['결과 화면.jpg', '검색 결과.jpg'].map((name) => {
+    const row = lab.row(agent({ attachments: [{ id: 'x1', name, mime: 'image/jpeg', size: 3, kind: 'image' }] }));
+    return one(row, 'attachment-chip').getAttribute('aria-label');
+  });
+  assert.deepEqual(labels, ['결과 화면 결과 화면.jpg', '검색 결과 화면 검색 결과.jpg']);
+});
+
 test('읽지 못한 사진은 그렇다고 적고, 줄이 사라지면 지켜보기를 멈춘다', async () => {
   const lab = setup();
   lab.deps.attach.image = async () => { throw new Error('없음'); };
@@ -539,6 +548,32 @@ test('쓴 도구 한 줄을 누르면 한 일이 펼쳐지고 다시 누르면 �
   assert.ok(one(row, 'message-activity').textContent.endsWith('오래된 활동은 생략됐어요'));
   toggle().click();
   assert.equal(byClass(row, 'chatrow-used').length, 0);
+});
+
+test('브라우저에 입력한 글과 저장된 로그인·카드의 설명은 단계 줄에도 사용 목록에도 보이지 않는다', () => {
+  const { row: open } = setup();
+  const activities = (state) => [
+    activity('a', 'browser_type', state, { context: '홍길동' }), activity('b', 'browser_vault', state, { context: '내 카드' }),
+    activity('c', 'browser_exec', state, { context: '날짜 고르기' }), activity('d', 'terminal', state, { context: 'ls' }),
+  ];
+  const steps = (state) => {
+    const row = open(agent({ state: 'streaming', activities: activities(state) }));
+    assert.doesNotMatch(row.node.textContent, /홍길동|내 카드/);
+    return byClass(row, 'chatrow-step-text').map((node) => node.textContent);
+  };
+  assert.deepEqual(steps('running'), ['브라우저 조작 중', '저장된 로그인·카드 입력 중', '브라우저 조작 중 · 날짜 고르기', '명령 실행 중 · ls']);
+  assert.deepEqual(steps('done'), ['저장된 로그인·카드 입력', '브라우저 조작 · 날짜 고르기', '명령 실행 · ls'], '끝난 단계는 최근 3개다');
+
+  for (const [item, title] of [[activities('running')[0], '브라우저 조작 중'], [activities('running')[1], '저장된 로그인·카드 입력 중']]) {
+    const folded = open(agent({ state: 'streaming', activities: [item] }));
+    byClass(folded, 'chatrow-fold')[0].click();
+    assert.equal(text(folded, 'message-state'), title, '단계를 접은 상태 글도 같다');
+  }
+
+  const used = open(agent({ activities: activities('done') }));
+  one(used, 'message-activity').firstChild.click();
+  assert.deepEqual(byClass(used, 'chatrow-used-text').map((node) => node.childNodes.map((line) => line.textContent)),
+    [['브라우저 조작'], ['저장된 로그인·카드 입력'], ['브라우저 조작', '날짜 고르기'], ['terminal', 'ls']]);
 });
 
 test('destroy는 남은 타이머를 모두 거둔다', async () => {

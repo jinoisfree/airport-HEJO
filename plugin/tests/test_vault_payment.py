@@ -208,6 +208,44 @@ async def test_ordinary_request_with_payment_words_can_be_allowed(hermes_home, t
         assert [call["choice"] for call in fake.calls_of("respond_approval")] == ["once"]
 
 
+@pytest.mark.parametrize("payment", [
+    {"tool_name": "browser_vault", "command": CARD_COMMAND, "description": CARD_DESCRIPTION, "pattern_key": CARD_DESCRIPTION},
+    {"tool_name": "browser_vault"}, {"tool_name": "browser_vault", "pattern_key": "vault-payment"},
+    {"pattern_key": CARD_DESCRIPTION},
+], ids=["card", "tool", "consent", "pattern"])
+@async_test
+async def test_agent_wide_grant_never_covers_a_payment(hermes_home, payment):
+    """'이 직원은 항상'으로 허용한 연결 도구의 문구를 그대로 달고 와도 결제 단서가 있으면 사람에게 묻고 그 버튼도 주지 않는다."""
+    from hejo_app import agent_grants
+    from hejo_app.approval_text import McpRequest
+
+    ordinary = {"tool_name": "mcp_notion_update_page", "command": MCP_COMMAND + "{}", "description": MCP_DESCRIPTION,
+                "pattern_key": None}
+    fake = FakeHermes.with_team()
+    async with make_env(hermes_home, fake=fake) as env:
+        _, tid = await new_topic(env, members=("mira",), lead="mira")
+        store = env.runtime.store
+        agent_grants.add(store, "mira", McpRequest("notion", "update-page"))
+        # 앞의 일반 요청은 이 허용으로 자동 응답된다. 그래서 뒤의 결제가 멈추는 까닭은 결제 단서뿐이다.
+        fake.script("mira", Approval(request_id="ordinary", **ordinary),
+                    Approval(request_id="card", **(ordinary | payment)), Complete())
+        await ok_message(env, tid, text="test", to=["mira"])
+        await wait_for(lambda: store.scalar("SELECT COUNT(*) FROM pending WHERE hermes_request_id='card'") == 1)
+        (item,) = (await env.ok(await env.get("/pending", topic_id=tid)))["items"]
+        assert item["choices"] == ["allow_once", "deny"] and "agent_grant" not in item
+
+        path = f"/pending/{item['id']}/respond"
+        response = await env.post(path, {"choice": "allow_always_topic", "scope": "agent"})
+        assert response.status_code == 400 and response.json()["error"]["code"] == "invalid_request"
+        assert store.scalar("SELECT state FROM pending WHERE hermes_request_id='card'") == "pending"
+        assert store.scalar("SELECT COUNT(*) FROM agent_grants") == 1
+        assert store.scalar("SELECT COUNT(*) FROM topic_grants") == 0
+        await env.ok(await env.post(path, {"choice": "deny"}))
+        await env.idle()
+        assert [(call["request_id"], call["choice"]) for call in fake.calls_of("respond_approval")] == [
+            ("ordinary", "once"), ("card", "deny")]
+
+
 @pytest.mark.parametrize("existing_grant", [False, True])
 @async_test
 async def test_payment_refuses_unsigned_choices_and_still_accepts_deny(hermes_home, existing_grant):
