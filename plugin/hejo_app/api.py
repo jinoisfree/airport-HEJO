@@ -494,6 +494,7 @@ async def browser_preview_keypad(request: Request) -> Response:
 
 # -- 보안 입력 카드(75차, 계약 6절) ----------------------------------------------------------------------------------
 _SECURE_TEXT_MAX = 64
+_SCREEN_TEXT_MAX = 2000
 _SECURE_IMAGE_MAX = 512 * 1024  # 대기 카드 표시 그림(PNG) 상한(계약 6절 **대기 카드**)
 
 
@@ -515,12 +516,21 @@ def _secure_store():
     return getattr(svc, "secure_inputs", None), svc.head
 
 
-def _secure_text(value: str) -> bool:
-    """제어 문자(줄바꿈·탭 포함) 없는 1~64자."""
+def _plain_text(value: str) -> bool:
+    """제어 문자·대리 코드·U+2028·U+2029가 없는 글."""
     import unicodedata
 
-    return 0 < len(value) <= _SECURE_TEXT_MAX and not any(unicodedata.category(c) in ("Cc", "Cs", "Zl", "Zp")
-                                                           for c in value)
+    return not any(unicodedata.category(c) in ("Cc", "Cs", "Zl", "Zp") for c in value)
+
+
+def _secure_text(value: str) -> bool:
+    """제어 문자(줄바꿈·탭 포함) 없는 1~64자."""
+    return 0 < len(value) <= _SECURE_TEXT_MAX and _plain_text(value)
+
+
+def _screen_text(value: str) -> bool:
+    """화면의 현재 초점에 보낼 1~2000자. 제어 문자는 줄바꿈과 탭만 받는다."""
+    return 0 < len(value) <= _SCREEN_TEXT_MAX and _plain_text(value.replace("\n", "").replace("\t", ""))
 
 
 @router.get("/topics/{topic_id}/secure-inputs", include_in_schema=False)
@@ -670,7 +680,7 @@ async def _screen_body(request: Request) -> dict:
                         and type(body["scroll"]) is int
                         and 0 < abs(body["scroll"]) <= 800):
                     return body
-                if fields == {"frame_id", "text"} and isinstance(body["text"], str) and _secure_text(body["text"]):
+                if fields == {"frame_id", "text"} and isinstance(body["text"], str) and _screen_text(body["text"]):
                     return body
                 if fields == {"frame_id", "x", "y"} and all(
                         type(v) in (int, float) and 0 <= v < 1 for v in (body["x"], body["y"])):

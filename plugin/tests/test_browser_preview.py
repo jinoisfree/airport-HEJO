@@ -64,9 +64,19 @@ class Mem:
     def preview_running(self, topic_id, delivery_id, profile):
         return (topic_id, delivery_id, profile) in self.running
 
-    def preview_latest_head(self, topic_id, delivery_id, profile):
-        ids = [t[1] for t in self.turns if t[0] == topic_id and t[2] == profile and t[3] != "queued"]
-        return bool(ids) and ids[-1] == delivery_id
+    def _head_turns(self, topic_id, profile):
+        return [t[1] for t in self.turns if t[0] == topic_id and t[2] == profile and t[3] != "queued"]
+
+    def preview_head_turn(self, topic_id, delivery_id, profile):
+        return delivery_id in self._head_turns(topic_id, profile)
+
+    def preview_superseded(self, topic_id, delivery_id, profile):
+        order = [t[1] for t in self.turns]
+        later = [d for d in self._head_turns(topic_id, profile)
+                 if delivery_id in order and order.index(d) > order.index(delivery_id)]
+        return any(self.preview_browser_used(topic_id, d, profile) for d in later) or any(
+            self.preview_browser_used(d.target_topic_id, d.target_delivery_id, d.target_profile)
+            for d in self.delegations if d.origin_delivery_id in later)
 
     def delegations_linked(self, delivery_id):
         return [("sent", d) for d in self.delegations if d.origin_delivery_id == delivery_id]
@@ -328,13 +338,15 @@ async def test_control_expiry_renews_only_after_valid_request(head, shots):
 async def test_manual_lock_expires_without_polling(head, shots, monkeypatch):
     monkeypatch.setattr(browser_control, "IDLE_SECONDS", 0.2)
     head.mem.turn()
-    preview = BrowserPreview()
+    log = []
+    preview = BrowserPreview(touched=lambda target, active: log.append(active))
     args = (head, "topic", "delivery")
     frame = (await preview.read(*args))["frame_id"]
     preview.control(*args, {"action": "take", "frame_id": frame}, control=CONTROL)
     try:
         assert not await asyncio.wait_for(asyncio.to_thread(browser_control.wait_for_browser, "chief"), 3)
         assert browser_control.wait_for_browser("chief")
+        assert log == [True, False]
     finally:
         preview.revoke("chief", "topic")
 
@@ -385,12 +397,21 @@ def test_latest_head_turn_shown_and_pressable_after_it_ends(head, shots, presses
     assert shown(read(preview, head), "chief")
 
 
-def test_newer_head_turn_makes_old_turn_empty_and_stale(head, shots, presses):
+def test_newer_head_turn_replaces_old_turn_only_when_it_uses_the_browser(head, shots, presses):
     head.mem.turn()
     preview = BrowserPreview()
     frame_id = read(preview, head)["frame_id"]
     head.mem.set_state("delivery", "done")
     head.mem.turn(delivery="d_new")
+    head.mem.unused.add(("topic", "d_new", "chief"))
+    # 새 답이 브라우저를 쓰기 전까지 이전 화면이 살아 있고 조작도 된다. 새 답에는 화면이 없다.
+    assert click(preview, head, frame_id) == {"clicked": True}
+    assert keypad(preview, head, frame_id, "123456") == {"pressed": 6}
+    assert read(preview, head, delivery="d_new") == EMPTY
+    frame_id = read(preview, head)["frame_id"]
+    presses[0].reset_mock()
+    presses[1].reset_mock()
+    head.mem.unused.clear()
     with pytest.raises(PreviewStale):
         click(preview, head, frame_id)
     with pytest.raises(PreviewStale):
@@ -399,10 +420,106 @@ def test_newer_head_turn_makes_old_turn_empty_and_stale(head, shots, presses):
     assert shown(read(preview, head, delivery="d_new"), "chief")
     presses[0].assert_not_awaited()
     presses[1].assert_not_awaited()
-    # 다른 주제의 헤드 전달이나 다른 프로필의 전달은 이 주제의 가장 최근을 바꾸지 않는다
+    # 다른 주제의 헤드 전달이나 다른 프로필의 전달은 이 주제의 화면을 밀어내지 않는다
     head.mem.turn(topic="other", delivery="d_other")
     head.mem.turn(delivery="d_staff", profile="atlas")
     assert shown(read(preview, head, delivery="d_new"), "chief")
+    # 그 뒤에 브라우저를 쓰지 않는 답이 또 생겨도 처음 답은 되살아나지 않는다
+    head.mem.turn(delivery="d_last")
+    head.mem.unused.add(("topic", "d_last", "chief"))
+    assert read(preview, head) == EMPTY
+    assert shown(read(preview, head, delivery="d_new"), "chief")
+
+
+@pytest.mark.parametrize("case", ["running", "finished", "old_staff_running"])
+def test_staff_of_a_newer_turn_supersedes_old_turn(head, shots, case):
+    """새 답이 맡긴 직원이 브라우저를 시작하면 끝난 뒤에도 밀려난 채다. 이전 답의 직원이 아직 수행 중이어도 같다."""
+    head.mem.turn(state="done")
+    preview = BrowserPreview()
+    if case == "old_staff_running":
+        head.mem.delegations.append(Dlg("atlas", "t_atlas", "d_atlas"))
+        head.mem.running.add(("t_atlas", "d_atlas", "atlas"))
+    head.mem.turn(delivery="d_new")
+    staff = "t_mira", "d_mira", "mira"
+    head.mem.unused |= {("topic", "d_new", "chief"), staff}
+    task = Dlg("mira", "t_mira", "d_mira", origin_delivery_id="d_new")
+    head.mem.delegations.append(task)
+    head.mem.running.add(staff)
+    assert shown(read(preview, head), "atlas" if case == "old_staff_running" else "chief")
+    head.mem.unused.discard(staff)
+    if case == "finished":
+        head.mem.running.discard(staff)
+        task.state = "reported"
+    shots.reset_mock()
+    assert read(preview, head) == EMPTY
+    shots.assert_not_awaited()
+    assert read(preview, head, delivery="d_new") == EMPTY if case == "finished" else shown(
+        read(preview, head, delivery="d_new"), "mira")
+
+
+async def _taken(preview, head):
+    args = head, "topic", "delivery"
+    frame = (await preview.read(*args))["frame_id"]
+    await preview.control_async(*args, {"action": "take", "frame_id": frame}, control=CONTROL)
+    return args
+
+
+@pytest.mark.parametrize("newer", ["head", "staff"])
+@async_test
+async def test_manual_control_outlives_newer_browser_use_until_release(head, shots, presses, send_input, activate,
+                                                                      newer):
+    head.mem.turn(state="done")
+    preview = BrowserPreview()
+    args = await _taken(preview, head)
+    try:
+        head.mem.turn(delivery="d_new")
+        if newer == "staff":
+            head.mem.unused.add(("topic", "d_new", "chief"))
+            head.mem.delegations.append(Dlg("mira", "t_mira", "d_mira", origin_delivery_id="d_new"))
+            head.mem.running.add(("t_mira", "d_mira", "mira"))
+        for act in (lambda frame: preview.click(*args, frame, .5, .5, control=CONTROL),
+                    lambda frame: preview.input(*args, {"frame_id": frame, "text": "가"}, control=CONTROL)):
+            frame = await preview.read(*args, control=CONTROL)
+            assert shown(frame, "chief")
+            await act(frame["frame_id"])
+        assert preview._recheck(head, args[1:], CONTROL, preview._manual) == ("chief", "topic", "delivery")
+        presses[0].assert_awaited_once()
+        send_input.assert_awaited_once()
+        with pytest.raises(PreviewStale):  # 조작 중에는 새 답의 화면을 열지 않는다
+            await preview.read(head, "topic", "d_new")
+    finally:
+        assert await preview.control_async(*args, {"action": "release"}, control=CONTROL) == {"owner": "ai"}
+    assert await preview.read(*args) == EMPTY
+    assert shown(await preview.read(head, "topic", "d_new"), "chief" if newer == "head" else "mira")
+
+
+@pytest.mark.parametrize("change", ["staff", "head", "blocked", "queued"])
+@async_test
+async def test_manual_control_still_ends_when_its_own_screen_is_taken_over(head, shots, send_input, activate, change):
+    """조작 중에는 밀려남만 미룬다. 같은 답의 직원, 헤드 변경, 인증, 전달 자격 상실은 권한을 끝낸다."""
+    blocked = set()
+    head.mem.turn(state="done")
+    preview = BrowserPreview(blocked=lambda profile, topic: (profile, topic) in blocked)
+    args = await _taken(preview, head)
+    head.mem.turn(delivery="d_new")
+    frame = (await preview.read(*args, control=CONTROL))["frame_id"]
+    if change == "staff":
+        head.mem.delegations.append(Dlg("atlas", "staff", "task"))
+        head.mem.running.add(("staff", "task", "atlas"))
+    elif change == "head":
+        head.scope.head.return_value = "other"
+    elif change == "blocked":
+        blocked.add(("chief", "topic"))
+    else:
+        head.mem.set_state("delivery", "queued")
+    try:
+        with pytest.raises(PreviewStale):
+            await preview.input(*args, {"frame_id": frame, "text": "가"}, control=CONTROL)
+        with pytest.raises(PreviewStale):
+            await preview.read(*args, control=CONTROL)
+        send_input.assert_not_awaited()
+    finally:
+        preview.revoke("chief", "topic")
 
 
 def test_queued_turn_is_empty_and_does_not_hide_previous(head, shots):
@@ -410,7 +527,7 @@ def test_queued_turn_is_empty_and_does_not_hide_previous(head, shots):
     head.mem.turn(delivery="d_queued", state="queued")
     preview = BrowserPreview()
     assert read(preview, head, delivery="d_queued") == EMPTY
-    assert shown(read(preview, head), "chief")  # 아직 시작하지 않은 전달은 가장 최근 후보가 아니다
+    assert shown(read(preview, head), "chief")  # 아직 시작하지 않은 전달은 밀어내지 않는다
     head.mem.set_state("d_queued", "running")
     assert read(preview, head) == EMPTY
     assert shown(read(preview, head, delivery="d_queued"), "chief")
@@ -732,12 +849,12 @@ def test_within_ttl_ok_then_owner_changed_or_superseded_is_stale(head, shots, pr
     head.mem.running.add(("t_atlas", "d_atlas", "atlas"))
     with pytest.raises(PreviewStale):
         click(preview, head, frame_id)
-    # 위임이 끝나고 헤드 전달도 끝났어도(답을 기다림) 가장 최근 헤드 전달이면 같은 주인이므로 누른다
+    # 위임이 끝나고 헤드 전달도 끝났어도(답을 기다림) 밀려나지 않았으면 같은 주인이므로 누른다
     head.mem.delegations = []
     head.mem.running.clear()
     head.mem.set_state("delivery", "done")
     assert keypad(preview, head, frame_id) == {"pressed": 6}
-    # 같은 주제에 새 헤드 전달이 시작되면 지난 화면
+    # 같은 주제의 새 헤드 전달이 브라우저를 시작하면 지난 화면
     head.mem.turn(delivery="d_new")
     with pytest.raises(PreviewStale):
         keypad(preview, head, frame_id)
@@ -802,7 +919,8 @@ def _staff(head, owner, spec, blocked):
         blocked.add((profile, topic))
 
 
-# 열: 표 번호, 헤드 있음, 헤드 차단, S2, S1(먼저 위임), 최근 헤드 전달, 헤드 썼음, 새 주인(표에서 옮긴 값).
+# 열: 표 번호, 헤드 있음, 헤드 차단, S2, S1(먼저 위임), 밀려나지 않음, 헤드 썼음, 새 주인(표에서 옮긴 값).
+# 16행은 2026-12-24 '밀려남' 규칙으로 바꿨다: 뒤의 답이 브라우저를 쓰면 앞선 답의 직원 화면도 주지 않는다.
 OWNER_TABLE = [
     (1, False, False, "run_used", "", True, True, None),
     (2, True, True, "run_used", "", True, True, None),
@@ -819,7 +937,7 @@ OWNER_TABLE = [
     (13, True, False, "idle_used", "run_used", True, True, ("s1", "t_s1", "d_s1")),
     (14, True, False, "idle_used", "run_unused", True, True, None),
     (15, True, False, "idle_used", "run_used_blocked", True, True, None),
-    (16, True, False, "run_used", "", False, False, ("s2", "t_s2", "d_s2")),
+    (16, True, False, "run_used", "", False, False, None),
     (17, True, False, "run_used_blocked", "run_used", True, True, None),
     (18, True, False, "closed_used", "", True, True, ("chief", "topic", "delivery")),
     (19, True, False, "run_unused", "", False, False, None),
@@ -855,7 +973,7 @@ def test_owner_table(head, shots, row, has_head, head_blocked, s2, s1, latest, h
 
 @pytest.mark.parametrize("state", ["running", "done"])
 def test_latest_head_turn_without_browser_is_empty_and_never_captured(head, shots, state):
-    """AC-1: 가장 최근 헤드 전달이라도 브라우저 도구를 시작한 적이 없으면 화면을 찍지 않는다."""
+    """AC-1: 밀려나지 않은 헤드 전달이라도 브라우저 도구를 시작한 적이 없으면 화면을 찍지 않는다."""
     head.mem.turn(state=state)
     head.mem.unused.add(("topic", "delivery", "chief"))
     assert read(BrowserPreview(), head) == EMPTY
@@ -920,8 +1038,8 @@ async def test_operation_after_browser_use_lost_is_stale_and_never_sent(head, sh
         preview.revoke("chief", "topic")
 
 
-# -- 74차: 실제 DB에서 가장 최근 헤드 전달 판정 ------------------------------------------------------------------------
-def test_memory_store_preview_latest_head(tmp_path):
+# -- 실제 DB에서 헤드 전달과 밀려남 판정 --------------------------------------------------------------------------------
+def test_memory_store_preview_head_turn_and_superseded(tmp_path):
     from harness import TestClock
     from hejo_app.head.memory_store import MemoryStore
     from hejo_app.store import Store
@@ -951,23 +1069,50 @@ def test_memory_store_preview_latest_head(tmp_path):
         def state(did, value):
             store.run("UPDATE deliveries SET state = ? WHERE id = ?", (value, did))
 
-        assert not mem.preview_latest_head("t1", "nope", "chief")
+        def used(did, value=1):
+            store.run("UPDATE deliveries SET browser_used = ? WHERE id = ?", (value, did))
+
+        def delegate(origin, target, state):
+            store.run("INSERT INTO head_delegations(id, head_profile, origin_topic_id, origin_message_id, origin_delivery_id, "
+                      "origin_session_id, target_profile, target_topic_id, target_message_id, target_delivery_id, digest, state, "
+                      "created_at) VALUES (?, 'chief', 't1', 'm1', ?, 's', 'atlas', 't2', 'm1', ?, 'x', ?, ?)",
+                      ("dlg_" + target, origin, target, state, t0))
+
+        def turn(did, topic="t1", profile="chief"):
+            return mem.preview_head_turn(topic, did, profile)
+
+        def superseded(did, topic="t1", profile="chief"):
+            return mem.preview_superseded(topic, did, profile)
+
+        assert not turn("nope") and not superseded("nope")
         first = delivery("t1", "chief", "failed")
-        assert mem.preview_latest_head("t1", first, "chief")  # 끝난(실패한) 전달도 가장 최근이면 준다
-        assert not mem.preview_latest_head("t2", first, "chief")
-        assert not mem.preview_latest_head("t1", first, "atlas")
+        used(first)
+        assert turn(first) and not superseded(first)  # 끝난(실패한) 전달도 준다
+        assert not turn(first, topic="t2") and not turn(first, profile="atlas")
         queued = delivery("t1", "chief", "queued")
-        assert not mem.preview_latest_head("t1", queued, "chief")
-        assert mem.preview_latest_head("t1", first, "chief")  # 대기 중인 전달은 후보가 아니다
-        delivery("t1", "atlas", "running")  # 다른 프로필의 전달
-        delivery("t2", "chief", "running")  # 다른 주제의 헤드 전달
-        steer = delivery("t1", "chief", "running", steer_of=first)  # 끼어들기는 후보가 아니다
-        assert mem.preview_latest_head("t1", first, "chief")
-        assert not mem.preview_latest_head("t1", steer, "chief")
+        used(queued)
+        assert not turn(queued) and not superseded(first)  # 대기 중인 전달은 후보도 아니고 밀어내지도 않는다
+        used(delivery("t1", "atlas", "running"))  # 다른 프로필의 전달
+        used(delivery("t2", "chief", "running"))  # 다른 주제의 헤드 전달
+        steer = delivery("t1", "chief", "running", steer_of=first)
+        used(steer)
+        assert not turn(steer) and not superseded(first)  # 끼워 넣은 전달도 같다
+        used(queued, 0)
         state(queued, "running")
-        assert mem.preview_latest_head("t1", queued, "chief") and not mem.preview_latest_head("t1", first, "chief")
+        assert turn(first) and turn(queued) and not superseded(first)  # 브라우저를 쓰지 않은 답은 밀어내지 않는다
+        used(queued)
+        assert superseded(first) and not superseded(queued)
         state(queued, "done")
-        assert mem.preview_latest_head("t1", queued, "chief")
+        assert superseded(first)
+        # 새 답이 맡긴 위임은 상태와 관계없이, 대상 전달이 브라우저를 시작했을 때만 밀어낸다
+        for value in ("sent", "reporting", "reported", "skipped"):
+            before = delivery("t1", "chief", "done")
+            later = delivery("t1", "chief", "done")
+            staff = delivery("t2", "atlas", "done")
+            delegate(later, staff, value)
+            assert not superseded(before)
+            used(staff)
+            assert superseded(before) and not superseded(later)
     finally:
         store.close()
 
@@ -1032,7 +1177,10 @@ async def test_failed_activation_rolls_back_exclusive_control(head, shots, activ
         if failure == "cancel":
             raise asyncio.CancelledError
         if failure == "owner":
+            # 새 답이 브라우저를 쓴 것은 조작 중에는 권한을 끝내지 않는다. 같은 답의 직원이 넘겨받으면 끝난다.
             head.mem.turn(delivery="other")
+            head.mem.delegations.append(Dlg("atlas", "staff", "task"))
+            head.mem.running.add(("staff", "task", "atlas"))
             return True
         return False
 
@@ -1042,6 +1190,160 @@ async def test_failed_activation_rolls_back_exclusive_control(head, shots, activ
     with browser_control.take_browser("chief"):
         with pytest.raises(PreviewStale):
             await preview.read(*args, control=CONTROL)
+
+
+@async_test
+async def test_newer_browser_use_during_activation_keeps_control(head, shots, activate):
+    """밀려남은 권한을 가져온 때부터 미룬다. 작업 탭을 활성화하는 사이에 새 답이 브라우저를 시작해도 권한이 남는다."""
+    head.mem.turn()
+    preview = BrowserPreview()
+    shots.return_value = replace(VIEW, loader_id="doc")
+
+    async def newer(*_):
+        head.mem.turn(delivery="other")
+        return True
+
+    activate.side_effect = newer
+    args = await _taken(preview, head)
+    assert shown(await preview.read(*args, control=CONTROL), "chief")
+    preview.revoke("chief", "topic")
+
+
+# -- 조작 기록: 사용자가 만진 탭의 시작과 끝 ---------------------------------------------------------------------------
+TAB = (CDP, "P1")
+ONCE = [(TAB, True), (TAB, False)]
+
+
+@pytest.mark.parametrize("end", ["release", "revoke", "expire", "activation", "cancel", "schedule"])
+@async_test
+async def test_control_records_one_start_and_one_end(head, shots, presses, activate, monkeypatch, end):
+    log = []
+    head.mem.turn()
+    clock = Clock()
+    preview = BrowserPreview(clock, touched=lambda *event: log.append(event))
+    args = head, "topic", "delivery"
+    shots.return_value = replace(VIEW, loader_id="doc")
+    take = {"action": "take", "frame_id": (await preview.read(*args))["frame_id"]}
+    assert log == []
+    if end in ("activation", "cancel"):
+        activate.side_effect = asyncio.CancelledError if end == "cancel" else None
+        activate.return_value = False
+    elif end == "schedule":
+        monkeypatch.setattr("hejo_app.head.browser_preview.Timer", Mock(side_effect=lambda *_: Mock(
+            start=Mock(side_effect=RuntimeError))))
+    if end in ("activation", "cancel", "schedule"):
+        with pytest.raises(asyncio.CancelledError if end == "cancel" else PreviewStale):
+            await preview.control_async(*args, take, control=CONTROL)
+    else:
+        await preview.control_async(*args, take, control=CONTROL)
+        assert log == [(TAB, True)]
+        frame = (await preview.read(*args, control=CONTROL))["frame_id"]
+        await preview.click(*args, frame, .5, .5, control=CONTROL)
+        assert log == [(TAB, True)]  # 권한이 있는 동안의 누르기는 따로 기록하지 않는다
+        if end == "release":
+            await preview.control_async(*args, {"action": "release"}, control=CONTROL)
+        elif end == "revoke":
+            preview.revoke("chief", "topic")
+        else:
+            clock.now += browser_control.IDLE_SECONDS
+            with pytest.raises(PreviewStale):
+                await preview.read(*args, control=CONTROL)
+    assert log == ONCE
+    preview.revoke("chief", "topic")  # 권한이 없을 때의 회수는 기록하지 않는다
+    assert log == ONCE and preview._manual is None
+
+
+@pytest.mark.parametrize("action", ["click", "input", "keypad"])
+@pytest.mark.parametrize("outcome", ["sent", "refused", "cancelled"])
+@async_test
+async def test_uncontrolled_send_is_recorded_around_the_dispatch(head, shots, presses, send_input, action, outcome):
+    log = []
+    head.mem.turn()
+    preview = BrowserPreview(touched=lambda *event: log.append(event))
+    args = head, "topic", "delivery"
+    frame = (await preview.read(*args))["frame_id"]
+    calls = {"click": (presses[0], lambda f: preview.click(*args, f, .5, .5)),
+             "input": (send_input, lambda f: preview.input(*args, {"frame_id": f, "text": "가"})),
+             "keypad": (presses[1], lambda f: preview.keypad(*args, f, "123456"))}
+    fake, call = calls[action]
+    with pytest.raises(PreviewStale):
+        await call("frm_old")
+    assert log == []  # 보내기 전에 거절하면 만지지 않은 것이다
+
+    async def dispatch(*_, **__):
+        assert log == [(TAB, True)]
+        if outcome == "cancelled":
+            raise asyncio.CancelledError
+        return (6 if action == "keypad" else True) if outcome == "sent" else (None if action == "keypad" else False)
+
+    fake.side_effect = dispatch
+    if outcome == "sent":
+        await call(frame)
+    else:
+        with pytest.raises(PreviewStale if outcome == "refused" else asyncio.CancelledError):
+            await call(frame)
+    fake.assert_awaited_once()
+    assert log == ONCE
+
+
+@pytest.mark.parametrize("broken", [True, False], ids=["start", "end"])
+@async_test
+async def test_failed_record_blocks_the_start_but_never_the_end(head, shots, presses, activate, caplog, broken):
+    """시작을 남기지 못하면 만지지 않고, 끝을 남기지 못해도 권한 회수와 전송 결과는 그대로다."""
+    log = []
+
+    def touched(target, active):
+        log.append((target, active))
+        if active is broken:
+            raise RuntimeError(CDP)
+
+    head.mem.turn()
+    preview = BrowserPreview(touched=touched)
+    args = head, "topic", "delivery"
+    shots.return_value = replace(VIEW, loader_id="doc")
+    frame = (await preview.read(*args))["frame_id"]
+    take = {"action": "take", "frame_id": frame}
+    if broken:
+        with pytest.raises(PreviewStale):
+            await preview.click(*args, frame, .5, .5)
+        with pytest.raises(PreviewStale):
+            await preview.control_async(*args, take, control=CONTROL)
+        presses[0].assert_not_awaited()
+    else:
+        assert await preview.click(*args, frame, .5, .5) == {"clicked": True}
+        await preview.control_async(*args, take, control=CONTROL)
+        assert await preview.control_async(*args, {"action": "release"}, control=CONTROL) == {"owner": "ai"}
+    assert log == ONCE * 2 and preview._manual is None
+    with browser_control.take_browser("chief"):
+        pass  # AI가 다시 브라우저를 쓸 수 있다
+    assert CDP not in caplog.text
+
+
+# -- 사이트 이름 ---------------------------------------------------------------------------------------------------
+@async_test
+async def test_origin_is_optional_and_only_on_verified_frames(head, shots):
+    head.mem.turn()
+    preview = BrowserPreview()
+    args = head, "topic", "delivery"
+    assert "origin" not in await preview.read(*args)
+    shots.return_value = replace(VIEW, loader_id="doc", origin="https://example.com")
+    assert (await preview.read(*args))["origin"] == "https://example.com"
+    stream = FakeStream(shots.return_value)
+    queue: asyncio.Queue = asyncio.Queue()
+    pump = asyncio.create_task(collect(preview.records(*args, control=None, stream=stream), queue))
+    try:
+        first = await next_record(queue)
+        assert first.kind == "verified" and first.header["origin"] == "https://example.com"
+        await stream.events.put(moved(1))
+        display = await next_record(queue)
+        assert display.kind == "display" and "origin" not in display.header
+        assert (await next_record(queue)).header["origin"] == "https://example.com"
+        stream.view = None
+        stream.alerted = True
+        state = await next_record(queue)
+        assert state.kind == "state" and state.header == EMPTY
+    finally:
+        pump.cancel()
 
 
 @async_test

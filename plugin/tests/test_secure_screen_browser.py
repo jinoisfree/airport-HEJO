@@ -103,6 +103,66 @@ def test_pixels_trusted_iframe_canvas_click_and_text(page):
         screen.capture()
 
 
+LINES = "가 나\n\n\t다\n  라"
+FIELDS = {
+    "textarea": ("<textarea id=field style='width:180px;height:40px'></textarea>", "field.value", LINES),
+    # Chromium은 한 줄 입력칸에 줄바꿈 대신 공백을 넣는다.
+    "input": ("<input id=field>", "field.value", LINES.replace("\n", " ")),
+    "editable": ("<div id=field contenteditable style='width:180px;height:40px;white-space:pre-wrap'></div>",
+                 "[...field.childNodes].map(n=>n.textContent).join('\\n')", LINES),
+}
+
+
+def _use_field(page, markup):
+    screen, evaluate, _, _ = page
+    assert evaluate(f"field.outerHTML = `{markup}`; document.getElementById('field') !== null")
+    screen.apply(click(screen.capture(), 120))
+    return screen, evaluate
+
+
+@pytest.mark.parametrize("kind", FIELDS)
+def test_lines_and_tabs_are_applied_once(page, kind):
+    markup, read, expected = FIELDS[kind]
+    screen, evaluate = _use_field(page, markup)
+    request = {"frame_id": screen.capture()["frame_id"], "text": LINES}
+    screen.apply(request)
+    assert evaluate(read) == expected
+    with pytest.raises(ScreenStale):
+        screen.apply(request)
+    assert evaluate(read) == expected
+
+
+@pytest.mark.parametrize("kind", ["textarea", "editable"])
+def test_longest_text_is_applied(page, kind):
+    markup, read, _ = FIELDS[kind]
+    screen, evaluate = _use_field(page, markup)
+    text = "가\n나\t" * 500
+    screen.apply({"frame_id": screen.capture()["frame_id"], "text": text})
+    # 편집 문서의 마지막 줄바꿈은 빈 줄 하나로 남는다.
+    assert len(text) == 2000 and evaluate(read) == text
+
+
+@pytest.mark.parametrize("markup, left", [
+    ("<textarea id=field maxlength=5 style='width:180px;height:40px'></textarea>", "ab\ncd"),   # 끝이 잘린다
+    ("<textarea id=field maxlength=2 style='width:180px;height:40px'></textarea>", "ab"),       # 줄바꿈부터 잘린다
+    ("<input id=field maxlength=5>", "ab cd"),
+    ("<input id=field type=number>", ""),                                                        # 하나도 들어가지 않는다
+])
+def test_partly_entered_lines_are_never_reported_as_applied(page, markup, left):
+    screen, evaluate = _use_field(page, markup)
+    with pytest.raises(ScreenUnconfirmed):
+        screen.apply({"frame_id": screen.capture()["frame_id"], "text": "ab\ncd\nef"})
+    assert evaluate("field.value") == left
+
+
+def test_lines_stay_in_the_field_when_the_page_moves_focus(page):
+    """Chromium은 모든 줄을 넣은 뒤에 `input`을 알린다. 사이트가 그때 초점을 옮겨도 줄이 갈라지지 않는다."""
+    screen, evaluate = _use_field(page, "<textarea id=field style='width:180px;height:40px' oninput='other.focus()'>"
+                                        "</textarea><textarea id=other></textarea>")
+    screen.apply({"frame_id": screen.capture()["frame_id"], "text": "ab\ncd"})
+    assert evaluate("[field.value, other.value, document.activeElement.id]") == ["ab\ncd", "", "other"]
+
+
 def test_changed_focus_never_receives_text(page):
     screen, evaluate, _, _ = page
     screen.apply(click(screen.capture(), 120))

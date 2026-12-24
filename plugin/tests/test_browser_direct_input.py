@@ -169,6 +169,27 @@ def _exercise(ws, endpoint, pid):
     assert not preview(view, text="x")
     assert preview(asyncio.run(capture_view(endpoint)), text="가")
     assert evaluate("a.value==='ab' && b.value==='가'")
+    view = asyncio.run(capture_view(endpoint))
+    assert view.origin == "https://example.com"
+    # 여러 줄과 탭이 든 글을 미리보기와 도움 화면의 같은 전송으로 넣는다. 한 줄 입력칸에는 줄바꿈 대신 공백이 들어간다.
+    lines, longest = "가 나\n\n\t다\n  라", "가\n나\t" * 500
+    assert len(longest) == 2000
+    rich = "[...field.childNodes].map(n=>n.textContent).join('\\n')"
+    style = "style='height:80px;width:120px;caret-color:transparent;outline:none;white-space:pre-wrap;overflow:hidden'"
+    for markup, read, text, expected in (
+            (f"<textarea id=field {style}></textarea>", "field.value", lines, lines),
+            (f"<textarea id=field {style}></textarea>", "field.value", longest, longest),
+            ("<input id=field>", "field.value", lines, lines.replace("\n", " ")),
+            (f"<div id=field contenteditable {style}></div>", rich, lines, lines),
+            (f"<div id=field contenteditable {style}></div>", rich, longest, longest)):
+        for direct in (False, True):
+            assert evaluate(f"b.insertAdjacentHTML('afterend', `{markup}`), field.focus(), document.activeElement===field")
+            if direct:
+                tab.apply({"frame_id": tab.capture()["frame_id"], "text": text})
+            else:
+                assert preview(asyncio.run(capture_view(endpoint)), text=text)
+            assert evaluate(read) == expected
+            assert evaluate("field.remove(), true")
     evaluate("window.onwheel=e=>window.wheelPoint=[e.clientX,e.clientY]; true")
     tab.apply({"frame_id": tab.capture()["frame_id"], "scroll": -40, "x": .25, "y": .75})
     deadline = time.monotonic() + 3

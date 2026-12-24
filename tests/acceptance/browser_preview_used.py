@@ -1,7 +1,8 @@
 """수락 시험: 브라우저 도구를 실제로 시작한 전달에서만 일반 미리보기를 연다.
 
 기대값의 출처는 `docs/changes/1095f6b5-fde3-4b76-a0fc-21d01a54cc9d/handoff.md` 2절의 수락 기준(AC-1~8)과 8절의 수락 시험 명세,
-계약 6절 **헤드 브라우저 미리보기**다. 공개 HTTP 경로와 대역 Hermes(게이트웨이 프레임 → 활동 사건)로 본다. 화면 촬영과 브라우저
+계약 6절 **헤드 브라우저 미리보기**다. 이어 물은 답의 화면(밀려남)은 `docs/changes/565b4e38-3a14-4d87-a9e8-38c98452280c/handoff.md`의
+AC-2.1~2.3이다. 공개 HTTP 경로와 대역 Hermes(게이트웨이 프레임 → 활동 사건)로 본다. 화면 촬영과 브라우저
 전송은 대역으로 바꾸고 호출 횟수를 센다. DB를 직접 고치는 곳은 자격 상실 주입(`lose`) 하나뿐이다.
 
 실행: `cd plugin && PYTHONPATH=".:tests:../tests/acceptance" uv run pytest ../tests/acceptance/browser_preview_used.py`
@@ -143,7 +144,7 @@ async def test_answer_without_browser_tool_never_opens_preview(tmp_path, cdp):
 
 # -- 2. 브라우저 답 (AC-2) -----------------------------------------------------------------------------------------
 @async_test
-async def test_answer_with_browser_tool_keeps_preview_until_a_newer_head_turn(tmp_path, cdp):
+async def test_answer_with_browser_tool_keeps_preview_until_a_newer_turn_uses_the_browser(tmp_path, cdp):
     async with make_env(tmp_path) as env:
         _, topic = await stage(env)
         first = await head_turn(env, topic, [ToolStart("b1", "browser_exec")], [ToolEnd("b1", "browser_exec")])
@@ -153,18 +154,50 @@ async def test_answer_with_browser_tool_keeps_preview_until_a_newer_head_turn(tm
         await first.step(1)
         await assert_frame(env, first, HEAD)
         await first.finish()
-        await assert_frame(env, first, HEAD)  # 답이 끝난 뒤에도 가장 최근 헤드 전달인 동안
+        await assert_frame(env, first, HEAD)  # 답이 끝난 뒤에도
 
         second = await head_turn(env, topic, [])
         await second.step(0)
         await assert_empty(env, second, cdp)  # 새 전달은 브라우저를 쓰지 않았다
-        await assert_empty(env, first, cdp)  # 이전 전달은 가장 최근이 아니다(지금과 같음)
+        frame = await assert_frame(env, first, HEAD)  # 이어 물어도 보던 화면이 살아 있고 조작된다
+        assert await env.ok(await _click(env, first, frame)) == {"clicked": True}
         await second.finish()
 
         failed = await head_turn(env, topic, [ToolStart("b2", "browser_cdp"), ToolEnd("b2", "browser_cdp", error="boom")])
+        frame = await assert_frame(env, first, HEAD)  # 아직 도구가 시작되지 않았다
         await failed.step(0)
         await assert_frame(env, failed, HEAD)  # 실패한 도구도 시작한 것이다
+        sent = cdp.sent()
+        assert (await _click(env, first, frame)).status_code == 409 and cdp.sent() == sent
+        await assert_empty(env, first, cdp)
         await failed.finish()
+
+        last = await head_turn(env, topic, [])
+        await last.finish()
+        await assert_empty(env, first, cdp)  # 한번 밀려나면 되살아나지 않는다
+        await assert_frame(env, failed, HEAD)
+
+
+@async_test
+async def test_control_survives_a_newer_turn_using_the_browser_until_released(tmp_path, cdp):
+    async with make_env(tmp_path) as env:
+        _, topic = await stage(env)
+        first = await head_turn(env, topic, BROWSER)
+        await first.finish()
+        frame = await assert_frame(env, first, HEAD)
+        assert await env.ok(await _take(env, first, frame)) == {"owner": "user"}
+        second = await head_turn(env, topic, BROWSER)
+        await second.step(0)
+        env.client.headers["X-Hejo-Control"] = "ab" * 32
+        try:
+            frame = await assert_frame(env, first, HEAD)
+            assert await env.ok(await _input(env, first, frame)) == {"applied": True}
+        finally:
+            assert await env.ok(await env.post(first.preview + "/control", {"action": "release"})) == {"owner": "ai"}
+            del env.client.headers["X-Hejo-Control"]
+        await assert_empty(env, first, cdp)
+        await assert_frame(env, second, HEAD)
+        await second.finish()
 
 
 @async_test
@@ -342,6 +375,35 @@ async def test_delegated_staff_preview_needs_that_staff_to_use_the_browser(tmp_p
         await atlas.finish()
         await assert_frame(env, head, HEAD)
         await head.finish()
+
+
+@async_test
+async def test_staff_of_a_newer_turn_replaces_the_old_preview(tmp_path, cdp):
+    """이전 답의 직원이 아직 일하는 중이어도 새 답의 직원이 브라우저를 시작하면 새 답으로 옮겨 간다."""
+    async with make_env(tmp_path) as env:
+        project, topic = await stage(env)
+        first = await head_turn(env, topic, BROWSER)
+        await first.step(0)
+        atlas = Turn(env, "atlas", [BROWSER])
+        _connect(turns(env, HEAD)[-1]["session"], project, "atlas")
+        await atlas.started()
+        await atlas.step(0)
+        await first.finish()
+        await assert_frame(env, first, "atlas")
+
+        second = await head_turn(env, topic, [])
+        mira = Turn(env, "mira", [BROWSER])
+        _connect(turns(env, HEAD)[-1]["session"], project, "mira")
+        await mira.started()
+        await assert_frame(env, first, "atlas")
+        await mira.step(0)
+        await assert_empty(env, first, cdp)
+        await assert_frame(env, second, "mira")
+        await second.finish()
+        await mira.finish()
+        await assert_empty(env, first, cdp)  # 새 답의 직원이 끝난 뒤에도
+        await atlas.finish()
+        await assert_empty(env, first, cdp)
 
 
 @async_test
