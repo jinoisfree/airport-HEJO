@@ -92,6 +92,43 @@ async def delegate(env: Env, topic: str, project: str, *, text: str = "atlas에�
     return origin, linked["rows"][0]
 
 
+class FakePhotos:
+    """`head.result_photo.ResultPhotos` 대역. `shots`는 아직 답에 붙지 않은 사진, `wanted`는 아직 읽지 않은 위임 요청이다."""
+
+    IMAGE = b"\xff\xd8\xffresult-pixels\xff\xd9"
+
+    def __init__(self, reason: str | None = None):
+        self.reason, self.check = reason, lambda: True
+        self.taken: list[tuple[str, str, str]] = []
+        self.shots: dict[str, tuple[bytes, Any]] = {}
+        self.popped: list[str] = []
+        self.requests: list[str] = []
+        self.wanted: set[str] = set()
+
+    def install(self, env: Env) -> "FakePhotos":
+        env.runtime.service.result_photos = env.runtime.engine.result_photos = env.runtime.head.ops.photos = self
+        return self
+
+    def take(self, profile: str, delivery_id: str, tab: str) -> str | None:
+        self.taken.append((profile, delivery_id, tab))
+        if self.reason is None:
+            self.shots[delivery_id] = (self.IMAGE, lambda: self.check())
+        return self.reason
+
+    def pop(self, delivery_id: str) -> tuple[bytes, Any] | None:
+        self.popped.append(delivery_id)
+        return self.shots.pop(delivery_id, None)
+
+    def request(self, delivery_id: str) -> None:
+        self.requests.append(delivery_id)
+        self.wanted.add(delivery_id)
+
+    def requested(self, delivery_id: str) -> bool:
+        found = delivery_id in self.wanted
+        self.wanted.discard(delivery_id)
+        return found
+
+
 async def crash(env: Env, runtime: Any = None) -> None:
     """꺼짐 흉내: 끝내기를 막고 엔진 작업을 버린다. DB에는 그때의 `queued`·`running` 전달이 그대로 남는다."""
     runtime = runtime or env.runtime
@@ -448,6 +485,61 @@ async def test_same_call_returns_first_and_any_difference_creates_new(tmp_path):
         assert counts()[3] == 4
         gate.open()
         await env.idle()
+
+
+# -- 위임의 결과 사진 요청(계약 1.9.1절 **결과 사진**) ----------------------------------------------------------------------
+@async_test
+async def test_photo_request_is_registered_before_the_target_can_finish(tmp_path, monkeypatch):
+    async with make_env(tmp_path) as env:
+        project, topic = await stage(env)
+        photos, engine = FakePhotos().install(env), env.runtime.engine
+        _, session, gate = await ask_head(env, topic, "예약하고 화면을 사진으로 남겨 줘")
+        base = dict(action="connect", profile="atlas", project_id=project, title="예약")
+        at_finish: list[bool] = []
+
+        def finish_at_once(message_id: str, delivery_ids: list[str]) -> None:
+            """대상 전달이 예약되자마자 끝난 것처럼 만든다. 요청은 전달이 끝날 때 한 번 읽힌다."""
+            for delivery_id in delivery_ids:
+                engine._mark_running(engine.store.one("SELECT * FROM deliveries WHERE id = ?", (delivery_id,)))
+                at_finish.append(photos.requested(delivery_id))
+                engine._finish(delivery_id, message_state="completed", delivery_state="done", error_code=None,
+                               error_message=None, text="예약했어요")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(engine, "schedule_after_send", finish_at_once)
+            first = tool(session, photo=True, **base)
+            assert first["ok"] and at_finish == [True]
+            assert photos.requests == [delegations(env)[0]["target_delivery_id"]]
+            # 같은 연결을 다시 부르면 처음 결과이고 이미 읽힌 요청을 되살리지 않는다
+            assert tool(session, photo=True, **base) == first
+            assert len(photos.requests) == 1 and photos.wanted == set()
+            # 사진을 부탁하지 않은 연결은 다른 연결이고 요청이 없다
+            assert tool(session, **base)["rows"][0]["message_id"] != first["rows"][0]["message_id"]
+            assert at_finish == [True, False] and len(photos.requests) == 1
+
+        def broken(message_id: str, delivery_ids: list[str]) -> None:
+            raise RuntimeError("예약 실패")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(engine, "schedule_after_send", broken)
+            assert tool(session, photo=True, **{**base, "title": "둘째 예약"})["ok"] is False
+            assert len(photos.requests) == 2 and photos.wanted == set()  # 시작하지 못한 전달의 요청은 남지 않는다
+        gate.open()
+        await env.idle()
+
+
+@async_test
+async def test_photo_guidance_is_only_on_answers_to_the_user(tmp_path):
+    async with make_env(tmp_path) as env:
+        project, topic = await stage(env)
+        await delegate(env, topic, project, instruction="예약해 줘")
+        await env.idle()
+        answer, report = turns(env, HEAD)
+        (staff,) = turns(env, "atlas")
+        block = answer["context_block"]
+        for phrase in ("사진을 부탁했을 때만", "HEJO_TAB 줄을 그대로 hejo_head의 photo의 tab에", "connect에 photo: true",
+                       "새로고침하거나 다시 제출하지 말고 사유를", "붙였다고 말하지 마세요", "짧은 한국어 주석"):
+            assert phrase in block and all(phrase not in (t["context_block"] or "") for t in (report, staff)), phrase
 
 
 # -- REQ-HDG-03 자동 보고 -----------------------------------------------------------------------------------------------
