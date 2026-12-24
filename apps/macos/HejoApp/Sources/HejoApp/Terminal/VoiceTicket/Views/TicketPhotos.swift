@@ -88,6 +88,8 @@ struct TicketMates: View {
     let compact: Bool
     let displayName: (String) -> String
     let open: (DelegationLink) -> Void
+    /// 작은 사진을 누르고 있는지. 누르는 동안 앞자리가 바뀌면 누르던 사진이 없어진다.
+    var pressing: (Bool) -> Void = { _ in }
     @Environment(\.colorScheme) private var scheme
     @Environment(\.palette) private var palette
 
@@ -110,7 +112,8 @@ struct TicketMates: View {
                         .background { if let phase = mate.phase { ring(TicketTone.color(phase, scheme: scheme)) } }
                         .contentShape(Circle())
                 }
-                .buttonStyle(.hejo)
+                .buttonStyle(TicketPressStyle(shrinks: true, pressing: pressing))
+                .onDisappear { pressing(false) }
             }
             if hidden > 0 {
                 Text("+\(hidden)")

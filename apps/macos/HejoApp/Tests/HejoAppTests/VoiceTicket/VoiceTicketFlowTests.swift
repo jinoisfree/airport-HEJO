@@ -283,6 +283,43 @@ private final class TicketFlow {
         #expect(f.model.topics.items.first { $0.id == "topic_a" }?.waitingOn.isEmpty == true)
     }
 
+    // 목록을 읽는 동안 다른 주제로 옮긴 뒤 온 마지막 알림도 지킨다. 돌아왔을 때 끝난 일이 되살아나지 않는다.
+    @Test func lateListResponseKeepsTheLastUpdateAfterLeaving() async throws {
+        let f = await TicketFlow([Entry()])
+        defer { f.close() }
+        #expect(await f.reaches(.working))
+        let gate = f.h.server.gate("GET", "/projects/proj_a/topics")
+        f.model.setFilter(.active)
+        try await Task.sleep(for: .milliseconds(300))
+        f.update([Entry(state: "reporting")])
+        #expect(await f.reaches(.arrived))
+        f.model.selectTopic("topic_b")
+        f.update([])
+        try await Task.sleep(for: .milliseconds(300))
+        f.h.server.plugin("GET", "/projects/proj_a/topics", TicketScene.topics([]))
+        gate.open()
+        try #require(await waitUntil { f.model.topics.hasLoadedInitialPage })
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(f.model.topics.items.first { $0.id == "topic_a" }?.waitingOn.isEmpty == true)
+    }
+
+    // 필터를 바꿔 내용이 0.3초 넘게 비었다 같은 값으로 돌아와도 하던 말을 잃지 않는다.
+    @Test func filterChangeKeepsTheStep() async throws {
+        let f = await TicketFlow([Entry()], work: [TicketScene.work([TicketScene.running("act_1", "web_search")])])
+        defer { f.close() }
+        #expect(await waitUntil { f.step == "web_search" })
+        // 다시 읽어서가 아니라 지켜서 남아야 한다.
+        f.h.server.plugin("GET", "/topics/topic_z/messages", .ok(Fixture.page([])))
+        let gate = f.h.server.gate("GET", "/projects/proj_a/topics")
+        f.model.setFilter(.active)
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(f.phase == .working && f.step == "web_search")
+        gate.open()
+        try #require(await waitUntil { f.model.topics.hasLoadedInitialPage })
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(f.phase == .working && f.step == "web_search")
+    }
+
     // 내용이 늦게 와도 처음부터 허락을 기다리는 탑승권이다.
     @Test func lateTopicOpensAsAsking() async throws {
         let f = await TicketFlow([]) {
@@ -335,9 +372,12 @@ private final class TicketFlow {
         #expect(draw(working, 5).flippedAt != nil)
         f.update([])
         #expect(await f.reaches(nil))
+        f.update([Entry()])
+        #expect(await f.reaches(.working))
+        let again = draw(TicketTracker(), 20)
         f.update([Entry(state: "reporting")])
         #expect(await f.reaches(.arrived))
-        #expect(draw(TicketTracker(), 20).flippedAt == nil)
+        #expect(draw(again, 25).flippedAt == nil)
     }
 
     // 가벼운 창은 `topicID`를 비워 결제 후 화면을 읽지 않지만, 상태는 `headTopicID`로 찾아 같은 탑승권을 보인다(AC-3.4).
@@ -457,6 +497,84 @@ private final class TicketFlow {
         #expect(nodes.count == 1)
         await RowInteraction.click(window, try #require(nodes.first))
         #expect(await waitUntil { f.model.selectedTopicID == "topic_z" })
+    }
+
+    // 창이 보이고, 다른 화면이 덮지 않고, 스크롤 안에 있을 때만 움직인다. 보인 결과 도착은 기억에 남는다(AC-1.6·3.3).
+    @Test(arguments: ["보임", "가려진 창", "덮은 화면", "스크롤 밖"]) func movesOnlyWhileVisible(_ place: String) async throws {
+        let memory = TicketFlipMemory()
+        let card = VoiceTicketCard(
+            holders: [TicketHolder(link: TicketScene.link(), phase: .arrived)], showsTools: true, displayName: { _ in "Nova" }, open: { _ in })
+        let view = ScrollView {
+            VStack(spacing: 0) { Color.clear.frame(height: place == "스크롤 밖" ? 400 : 0); card }
+        }
+        .disabled(place == "덮은 화면").environment(\.ticketFlipMemory, memory).memoryPhotos()
+        let window = CoverableWindow(
+            contentRect: NSRect(x: 80, y: 80, width: 448, height: 100), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.isCovered = place == "가려진 창"
+        window.contentView = NSHostingView(rootView: view)
+        window.orderFront(nil)
+        defer { RowInteraction.close(window) }
+        if place == "보임" {
+            #expect(await waitUntil(timeout: .seconds(8)) { memory.seen == ["dlg_1"] })
+        } else {
+            try await Task.sleep(for: .seconds(1))
+            #expect(memory.seen.isEmpty)
+        }
+    }
+
+    // 가벼운 창의 실제 채팅에서도 접힌 줄이 아니라 탑승권이다(AC-3.4).
+    @Test func lightChatShowsTheTicket() async throws {
+        let f = await TicketFlow([Entry()])
+        defer { f.close() }
+        #expect(await f.reaches(.working))
+        let window = RowInteraction.show(
+            ChatView(model: f.model).environment(\.isLightTerminal, true).memoryPhotos(), size: CGSize(width: 448, height: 700))
+        defer { RowInteraction.close(window) }
+        #expect(await waitUntil(timeout: .seconds(8)) {
+            RowInteraction.find(window, identifier: DelegationLinksView.accessibilityID).contains { $0.label?.hasSuffix(TicketSpeech.idle) == true }
+        })
+    }
+
+    // 작은 사진을 누르는 사이 3초 교대가 와도 누르던 직원의 주제가 열린다(AC-1.8).
+    @Test func pressingAMateOutlastsTheTurn() async throws {
+        var opened: [String] = []
+        let holders = [1, 2].map { TicketHolder(link: TicketScene.link($0), phase: .working) }
+        let card = VoiceTicketCard(holders: holders, showsTools: true, displayName: { _ in "Nova" }) { opened.append($0.id) }
+            .environment(\.ticketFlipMemory, TicketFlipMemory()).memoryPhotos()
+        let window = CoverableWindow(
+            contentRect: NSRect(x: 80, y: 80, width: 470, height: 44), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: card)
+        window.orderFront(nil)
+        defer { RowInteraction.close(window) }
+        func send(_ type: NSEvent.EventType, _ x: CGFloat) throws {
+            window.sendEvent(try #require(NSEvent.mouseEvent(
+                with: type, location: CGPoint(x: x, y: 22), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0)))
+        }
+        func turn() -> Double { Date.timeIntervalSinceReferenceDate / TicketTracker.turnLength }
+        try await Task.sleep(for: .milliseconds(500))
+        // 작은 사진의 자리를 찾는다. 앞자리가 바뀌어도 자리는 같다.
+        var spot: CGFloat?
+        for x in stride(from: CGFloat(150), to: 420, by: 5) where spot == nil {
+            // 교대 바로 앞에서는 누른 직원과 앞자리를 견줄 수 없다.
+            while turn().truncatingRemainder(dividingBy: 1) > 0.8 { try await Task.sleep(for: .milliseconds(50)) }
+            opened = []
+            let front = Int(turn().rounded(.down)) % 2
+            try send(.leftMouseDown, x); try await Task.sleep(for: .milliseconds(30)); try send(.leftMouseUp, x)
+            try await Task.sleep(for: .milliseconds(30))
+            if let id = opened.first, id != holders[front].id { spot = x + 5 }
+        }
+        let x = try #require(spot)
+        while !(0.75..<0.9).contains(turn().truncatingRemainder(dividingBy: 1)) { try await Task.sleep(for: .milliseconds(20)) }
+        let mate = holders[1 - Int(turn().rounded(.down)) % 2].id
+        opened = []
+        try send(.leftMouseDown, x)
+        try await Task.sleep(for: .seconds(1.2))
+        try send(.leftMouseUp, x)
+        #expect(await waitUntil(timeout: .seconds(3)) { !opened.isEmpty })
+        #expect(opened == [mate])
     }
 
     // 여러 명이면 앞 직원의 자리는 그 직원, 작은 사진은 그 사진의 직원을 연다. 실제 조각을 넣어도 높이와 폭은 그대로다.

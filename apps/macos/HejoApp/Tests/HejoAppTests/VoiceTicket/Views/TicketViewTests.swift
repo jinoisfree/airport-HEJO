@@ -135,6 +135,14 @@ struct TicketCardTests {
                 #expect(index < min(people, limit + 1) ? pixels > 60 : pixels < 30, "\(people)명 중 \(index)번째: \(pixels)")
             }
         }
+        // `+N`이 실제로 그려지고 숫자가 사람 수를 따른다.
+        func mates(_ people: Int) throws -> RGBAImage {
+            let view = TicketMates(mates: crew(people, .working), compact: limit == 2, displayName: TicketSample.name, open: { _ in })
+            return try TicketProbe.image(view, width: 110)
+        }
+        let more = TicketMates.width(count: limit, compact: limit == 2)..<110
+        #expect(!TicketProbe.same(try mates(limit), try mates(limit + 1), x: Int(more.lowerBound)..<110))
+        #expect(!TicketProbe.same(try mates(limit + 1), try mates(limit + 2), x: Int(more.lowerBound)..<110))
         #expect(TicketMates.width(count: 0, compact: false) == 0)
         #expect(TicketMates.width(count: 4, compact: false) == TicketMates.width(count: 9, compact: false))
         #expect(TicketMates.width(count: 4, compact: true) == 65)

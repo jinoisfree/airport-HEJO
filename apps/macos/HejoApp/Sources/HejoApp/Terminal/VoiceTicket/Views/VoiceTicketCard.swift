@@ -141,7 +141,7 @@ struct TicketRow: View {
         .buttonStyle(TicketPressStyle { pressedID = $0 ? front.id : nil })
         .overlay(alignment: .trailing) {
             if !mates.isEmpty {
-                TicketMates(mates: mates, compact: compact, displayName: displayName, open: open)
+                TicketMates(mates: mates, compact: compact, displayName: displayName, open: open) { pressedID = $0 ? front.id : nil }
                     .padding(.trailing, stubWidth + Self.trailing)
             }
         }
@@ -213,13 +213,14 @@ private struct TicketSpeechText: View {
 }
 
 /// 공용 단추 반응에 누르고 있는지를 알리는 일을 더한다.
-private struct TicketPressStyle: ButtonStyle {
+struct TicketPressStyle: ButtonStyle {
+    /// 누를 때 줄어드는가. 앞자리는 작은 사진이 단추 밖에 있어 함께 줄지 않으므로 끈다.
+    var shrinks = false
     let pressing: (Bool) -> Void
 
     func makeBody(configuration: Configuration) -> some View {
         HejoButtonStyle().makeBody(configuration: configuration)
-            // 작은 사진은 이 단추 밖에 있어 함께 줄지 않으므로 크기 반응을 끈다.
-            .environment(\.hejoReduceMotion, true)
+            .transformEnvironment(\.hejoReduceMotion) { if !shrinks { $0 = true } }
             .onChange(of: configuration.isPressed) { _, pressed in pressing(pressed) }
     }
 }

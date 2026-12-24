@@ -2958,6 +2958,8 @@ final class TerminalModel {
                 runway.topicUpdated(data.topic, takeoff: observed.takeoff != nil)
                 if observed.takeoff != nil { advanceTakeoffNotices() }
             }
+            // 그 사이 다른 주제를 골랐거나 읽기가 막 끝났어도, 기억한 값이 이보다 옛것으로 남지 않게 한다.
+            if topicDuringReload?.id == data.topic.id { topicDuringReload = data.topic }
             if data.topic.projectID == selectedProjectID {
                 await topicsLoader?.apply(event, projectID: data.topic.projectID, filter: topicFilter)
             }
