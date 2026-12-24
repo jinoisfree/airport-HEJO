@@ -99,7 +99,6 @@ extension TopicDraft { mutating func restore(_ snapshot: TopicDraft) }
 // M: Terminal/Logic/OwnMessageScroll.swift
 enum OwnMessageScroll {
     static func newestOwnRowID(_ rows: [ChatRow]) -> String?       // 가장 최근 내 글의 화면용 id
-    static func showsRowTop(rowID: String, rows: [ChatRow], firstVisibleID: String?) -> Bool  // 맨 아래로 간 뒤 그 글이 화면 위로 벗어났는가
     static func followsHeightChange(previous: CGFloat?, current: CGFloat, pinnedToBottom: Bool) -> Bool
 }
 // M: BubbleEntrance.snapshot(rows: [ChatRow], generation: Int, hasMoreBelow: Bool), Row에 isStreaming 추가
