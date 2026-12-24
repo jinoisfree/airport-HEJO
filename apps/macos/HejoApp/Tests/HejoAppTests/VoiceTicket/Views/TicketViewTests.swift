@@ -39,8 +39,9 @@ enum TicketProbe {
         }
     }
 
+    /// 같은 그림도 다시 그리면 색이 한 단계 다를 때가 있어 두 단계까지는 같다고 본다.
     static func same(_ a: RGBAImage, _ b: RGBAImage, x: Range<Int>) -> Bool {
-        (0..<a.height).allSatisfy { row in x.allSatisfy { a.rgb($0, row) == b.rgb($0, row) } }
+        (0..<a.height).allSatisfy { row in x.allSatisfy { RGBAImage.close(a.rgb($0, row), b.rgb($0, row), tolerance: 2) } }
     }
 }
 

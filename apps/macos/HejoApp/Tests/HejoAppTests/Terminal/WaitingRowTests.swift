@@ -52,9 +52,12 @@ import Testing
         return total
     }
 
+    /// 같은 그림도 다시 그리면 색이 한 단계 다를 때가 있어 두 단계까지는 같다고 본다.
     private func same(_ a: RGBAImage, _ b: RGBAImage, x: Range<Int>? = nil) -> Bool {
         guard a.width == b.width, a.height == b.height else { return false }
-        for row in 0..<a.height { for column in x ?? 0..<a.width where a.rgb(column, row) != b.rgb(column, row) { return false } }
+        for row in 0..<a.height {
+            for column in x ?? 0..<a.width where !RGBAImage.close(a.rgb(column, row), b.rgb(column, row), tolerance: 2) { return false }
+        }
         return true
     }
 
