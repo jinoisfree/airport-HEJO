@@ -114,8 +114,7 @@ final class BrowserPreviewHistory {
     }
 
     /// 현재 주제의 원본 목록과 대조한다. 화면을 그리는 뷰의 수명과 전달의 수명은 다르다.
-    /// `latestLiveDeliveryID`는 쓰지 않는다(통합 때 호출부와 함께 지운다).
-    func sync(topicID: String, messages: [Message], headProfile: String?, latestLiveDeliveryID: String? = nil) {
+    func sync(topicID: String, messages: [Message], headProfile: String?) {
         guard !screenActive, selected == topicID else { return }
         let rows = messages.compactMap { row -> (key: Key, message: Message)? in
             guard row.topicID == topicID, let key = Key(row), key.profile == headProfile else { return nil }
