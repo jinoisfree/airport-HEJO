@@ -376,7 +376,7 @@ struct SecureInputCenterTests {
         try #require(await waitUntil { center.controlling.isEmpty })
         transport.emit("frame5")
         try #require(await waitUntil { center.displayFrame(item)?.frameID == "frame5" })
-        #expect(server.writes.map { $0.json?["text"] } == ["앞", "가", longest, "다\n라"].map { .string($0) })
+        #expect(server.writes.map { $0.json["text"] } == ["앞", "가", longest, "다\n라"].map { .string($0) })
         // 기다리던 입력이 모두 나가도 안내는 남고, 다음 입력을 받으면 사라진다.
         #expect(center.notice == SecureInputCenter.textNotAllowedNotice)
         try #require(center.directInput(.key("Tab"), item: item, frameID: "frame5"))
