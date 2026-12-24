@@ -96,7 +96,6 @@ struct ChatView: View {
             .environment(\.agentPhotoClient, model.pluginClient)
             .frame(maxWidth: .infinity, maxHeight: .infinity)   // 머리·입력창을 뺀 높이를 모두 쓴다
             .overlay(alignment: .bottom) { copiedToast(topic) }
-            .background { browserWindow(topic) }
         if let notice = dropNotice ?? model.notice {
             noticeLine(notice)
         } else if !topic.archived, let hint = model.draft.attachmentTextHint {
@@ -125,18 +124,6 @@ struct ChatView: View {
         voiceBar(topic.id)
         ComposerView(model: model, topic: topic)
             .disabled(composerSlot.lock != nil)
-    }
-
-    /// 브라우저 큰 화면. 목록의 줄이 화면 밖으로 밀려나 사라져도 창과 권한이 남도록 스크롤 바깥에 둔다.
-    @ViewBuilder private func browserWindow(_ topic: Topic) -> some View {
-        if !light, let entry = model.browserHistory.enlargedEntry, entry.topicID == topic.id, let client = model.pluginClient {
-            BrowserPreviewWindowHost(
-                client: client, topicID: entry.topicID, deliveryID: entry.deliveryID, preview: entry.preview,
-                displayName: { StaffNames.displayName(of: $0, model: model) }, headProfile: model.head?.profile,
-                onAttach: { await model.attachBrowserPhoto($0, topicID: entry.topicID) },
-                onHandOff: { await model.sendBrowserNote($0, topicID: entry.topicID) })
-                .id(ObjectIdentifier(entry.preview))
-        }
     }
 
     /// 실패 안내 한 줄. 앞면과 뒷면이 같은 모양을 쓴다.
@@ -1116,7 +1103,8 @@ struct MessageRow: View {
                        let deliveryID = message.deliveryID, let client = model.pluginClient,
                        let preview = model.browserHistory.preview(for: message) {
                         BrowserPreviewView(client: client, topicID: message.topicID, deliveryID: deliveryID,
-                                           preview: preview, displayName: { StaffNames.displayName(of: $0, model: model) })
+                                           preview: preview, history: model.browserHistory,
+                                           displayName: { StaffNames.displayName(of: $0, model: model) })
                             .id(ObjectIdentifier(preview))
                     }
                     if message.topicID == model.selectedTopicID, let deliveryID = message.deliveryID,

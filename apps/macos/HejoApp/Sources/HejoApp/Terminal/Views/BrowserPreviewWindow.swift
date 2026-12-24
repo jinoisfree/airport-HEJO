@@ -62,6 +62,23 @@ final class BrowserPreviewDraft {
     }
 }
 
+/// 고른 주제의 확대 창. 금융·아티팩트 화면은 가려 둔 본 채팅 위에 같은 채팅을 하나 더 그리므로, 채팅이 아니라 전체 화면에 한 번만 붙인다.
+struct BrowserPreviewWindowSlot: View {
+    let model: TerminalModel
+
+    var body: some View {
+        if let entry = model.browserHistory.enlargedEntry, entry.topicID == model.selectedTopic?.id,
+           let client = model.pluginClient {
+            BrowserPreviewWindowHost(
+                client: client, topicID: entry.topicID, deliveryID: entry.deliveryID, preview: entry.preview,
+                displayName: { StaffNames.displayName(of: $0, model: model) }, headProfile: model.head?.profile,
+                onAttach: { await model.attachBrowserPhoto($0, topicID: entry.topicID) },
+                onHandOff: { await model.sendBrowserNote($0, topicID: entry.topicID) })
+                .id(ObjectIdentifier(entry.preview))
+        }
+    }
+}
+
 /// 확대 창과 창이 열린 동안의 연결을 소유한다. 게으른 목록의 행이 사라져도 남도록 목록 밖에 붙인다.
 struct BrowserPreviewWindowHost: View {
     let client: PluginClient

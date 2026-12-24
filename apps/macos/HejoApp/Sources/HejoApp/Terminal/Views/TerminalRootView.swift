@@ -18,6 +18,7 @@ struct TerminalRootView: View {
                 fullTerminal
                     .frame(minWidth: TerminalWindowPolicy.minimumContentSize().width,
                            minHeight: TerminalWindowPolicy.minimumContentSize().height)
+                    .background { BrowserPreviewWindowSlot(model: model) }
             }
         }
         .alert("Hermes에 연결한 뒤 가계부를 열 수 있어요.", isPresented: $showConnectionNotice) {

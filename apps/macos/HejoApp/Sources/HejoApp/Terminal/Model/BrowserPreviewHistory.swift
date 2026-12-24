@@ -113,6 +113,20 @@ final class BrowserPreviewHistory {
         (live + completed).first { $0.preview.enlarged }.map { ($0.key.topic, $0.key.delivery, $0.preview) }
     }
 
+    /// 조작하거나 그리거나 한마디를 쓰는 다른 큰 화면이 있으면 그 창을 지킨다.
+    func canEnlarge(_ preview: BrowserPreview) -> Bool {
+        !(live + completed).contains { $0.preview !== preview && $0.preview.enlarged && $0.preview.holding }
+    }
+
+    /// 큰 화면은 하나만 연다. 보기만 하던 다른 창은 닫는다.
+    func enlarge(_ preview: BrowserPreview) {
+        guard canEnlarge(preview) else { return }
+        for entry in live + completed where entry.preview !== preview && entry.preview.enlarged {
+            entry.preview.enlarged = false
+        }
+        preview.enlarged = true
+    }
+
     /// 현재 주제의 원본 목록과 대조한다. 화면을 그리는 뷰의 수명과 전달의 수명은 다르다.
     func sync(topicID: String, messages: [Message], headProfile: String?) {
         guard !screenActive, selected == topicID else { return }
@@ -242,10 +256,9 @@ final class BrowserPreviewHistory {
     }
 
     /// 화면을 보인 뒤 없어졌는가. 접거나 일시정지한 것과 조작·그리기 중인 것은 세지 않는다.
-    /// 서버가 화면 없음으로 답하면 안내가 비고, 다른 조작 때문에 거절하면(`preview_stale`) 안내가 남으므로 거절도 빠진다.
+    /// 서버가 화면 없음으로 답한 것만 센다. 다른 조작 때문에 거절되면(`preview_stale`) 안내가 남으므로 빠진다.
     private static func isBlank(_ preview: BrowserPreview) -> Bool {
-        preview.hasShownFrame && preview.streaming && !preview.holding && !preview.hasImage
-            && !preview.reconnecting && preview.notice == nil
+        preview.hasShownFrame && preview.screenGone && preview.streaming && !preview.holding && preview.notice == nil
     }
 
     private func updateBlankTimers() {
@@ -260,16 +273,10 @@ final class BrowserPreviewHistory {
         }
     }
 
-    /// 목록 밖으로 밀려난 행은 조회를 멈추고 그림을 비운다. 조회 중이면 화면 없음을 받을 때마다 모델이 비워져
-    /// `interactionGeneration`이 는다. 기다리는 동안 늘지 않았으면 조회하지 않은 것이므로 다시 기다린다.
     private func waitWhileBlank(_ key: Key, _ preview: BrowserPreview) -> Task<Void, Never> {
         Task { [weak self, weak preview, blankWait] in
-            guard let started = preview?.interactionGeneration else { return }
-            repeat {
-                do { try await blankWait(Self.blankLimit) } catch { return }
-                guard !Task.isCancelled else { return }
-            } while preview?.interactionGeneration == started
-            guard let self, let preview else { return }
+            do { try await blankWait(Self.blankLimit) } catch { return }
+            guard !Task.isCancelled, let self, let preview else { return }
             self.blankTimers[key] = nil
             if Self.isBlank(preview) { self.retire(key) }
         }

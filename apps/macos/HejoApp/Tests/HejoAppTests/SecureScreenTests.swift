@@ -44,18 +44,21 @@ struct SecureScreenTests {
         let previousMenu = NSApp.mainMenu
         MainMenu.install(on: NSApp)
         let board = NSPasteboard(name: NSPasteboard.Name("hejo.test.securescreen." + UUID().uuidString))
-        let controller = BrowserControlWindow()
+        // 앱을 활성화하지 않고도 키 창이 되는 패널을 쓴다. 편집 메뉴는 키 창에만 명령을 보낸다.
+        let window = TerminalPanel(contentRect: NSRect(origin: NSPoint(x: 120, y: 120), size: size),
+                                   styleMask: TerminalWindowPolicy.styleMask, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
         defer {
-            controller.dismiss()
+            window.close()
+            window.contentView = nil
             center.stop()
             NSApp.mainMenu = previousMenu
             board.releaseGlobally()
         }
         let item = try await opened()
-        controller.update(title: "HEJO", isPresented: .constant(true),
-                          content: BrowserHelpPreview(center: center, item: item, enlarged: .constant(true)))
-        let window = try #require(controller.window)
-        let host = try #require(window.contentView)
+        let host = NSHostingView(rootView: BrowserHelpPreview(center: center, item: item, enlarged: .constant(true)))
+        host.sizingOptions = []
+        window.contentView = host
         window.setContentSize(size)
         window.makeKeyAndOrderFront(nil)
         func receiver(_ node: NSView) -> BrowserInputEventView? {

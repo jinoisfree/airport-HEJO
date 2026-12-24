@@ -38,7 +38,16 @@ struct BrowserPreviewRequestTests {
         await preview.refreshFrame { BrowserPreviewFrame(jpeg: jpeg, frameID: "frm_r.1", width: 4, height: 2) }
         row.state = .completed
         history.sync(topicID: topic, messages: [row], headProfile: "default")
-        if !preview.collapsed { preview.toggleCollapse() }
+        // 더 새 답이 화면을 내야 앞선 화면이 보관된다.
+        let next = Message(id: "next", topicID: topic, seq: row.seq + 1, authorKind: .agent, authorProfile: "default",
+                           deliveryID: "delivery-next", text: "", state: .streaming, createdAt: "")
+        history.sync(topicID: topic, messages: [row, next], headProfile: "default")
+        await history.preview(for: next)?.refreshFrame {
+            BrowserPreviewFrame(jpeg: jpeg, frameID: "frm_r.2", width: 4, height: 2)
+        }
+        history.sync(topicID: topic, messages: [row, next], headProfile: "default")
+        history.sync(topicID: topic, messages: [row], headProfile: "default")
+        #expect(preview.finished && preview.collapsed)
         return preview
     }
 
@@ -117,6 +126,30 @@ struct BrowserPreviewRequestTests {
     }
 
     private var screenshot: PendingFile { PendingFile(name: "브라우저 화면.png", mime: "image/png", data: Data([1, 2, 3])) }
+
+    /// 금융·아티팩트 화면에서는 같은 채팅이 둘 그려진다. 그래도 큰 화면은 하나만 뜬다.
+    @Test(.oneWindow, arguments: [false, true]) func chatsOpenOneWindow(wholeScreen: Bool) async throws {
+        let h = await room()
+        defer { h.cleanup() }
+        let model = h.model
+        let preview = try await remember(model)
+        let chat = wholeScreen
+            ? RowInteraction.show(TerminalRootView(model: model), size: CGSize(width: 1280, height: 800))
+            : RowInteraction.show(
+                HStack { ChatView(model: model); ChatView(model: model) }
+                    .background { BrowserPreviewWindowSlot(model: model) }
+                    .environment(\.palette, TerminalPalette.make(isDark: true)),
+                size: CGSize(width: 900, height: 600))
+        defer { RowInteraction.close(chat) }
+        func windows() -> Int { NSApp.windows.filter { $0.title == "브라우저 직접 조작" && $0.isVisible }.count }
+        preview.toggleCollapse()
+        model.browserHistory.enlarge(preview)
+        #expect(await waitUntil { windows() > 0 })
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(windows() == 1 && preview.enlarged)
+        preview.enlarged = false
+        #expect(await waitUntil { windows() == 0 })
+    }
 
     /// 큰 화면에서 붙인 사진은 쓰던 글과 첨부를 그대로 두고 더해지기만 한다. 보내지 않는다.
     @Test func attachKeepsDraft() async throws {

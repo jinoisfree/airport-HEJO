@@ -73,6 +73,7 @@ private final class PreviewScene {
     var showsRow = true
     var showsHost = true
     @ObservationIgnored let dismissals = BrowserPreviewDismissals()
+    @ObservationIgnored let history = BrowserPreviewHistory()
 }
 
 private struct PreviewSceneView: View {
@@ -87,7 +88,7 @@ private struct PreviewSceneView: View {
         VStack {
             if scene.showsRow {
                 BrowserPreviewView(client: client, topicID: "top_1", deliveryID: "dlv_1", preview: preview,
-                                   dismissals: scene.dismissals)
+                                   history: scene.history, dismissals: scene.dismissals)
             }
             Spacer(minLength: 0)
         }
@@ -111,7 +112,7 @@ private final class PreviewWindowRig {
     private let chat: NSWindow
 
     init(headProfile: String? = nil, onAttach: (@MainActor (PendingFile) async -> String?)? = nil,
-         onHandOff: (@MainActor (String) async -> String?)? = nil) throws {
+         onHandOff: (@MainActor (String, PreviewServer) async -> String?)? = nil) throws {
         let bitmap = try #require(NSBitmapImageRep(
             bitmapDataPlanes: nil, pixelsWide: 64, pixelsHigh: 36, bitsPerSample: 8,
             samplesPerPixel: 3, hasAlpha: false, isPlanar: false, colorSpaceName: .deviceRGB,
@@ -119,9 +120,14 @@ private final class PreviewWindowRig {
         server = PreviewServer(jpeg: try #require(bitmap.representation(using: .jpeg, properties: [:])))
         let client = PluginClient(baseURL: URL(string: "https://example.com")!, credential: .sessionCookie("sample"),
                                   transport: server)
+        var handOff: (@MainActor (String) async -> String?)?
+        if let onHandOff {
+            let server = server
+            handOff = { text in await onHandOff(text, server) }
+        }
         chat = RowInteraction.show(
             PreviewSceneView(scene: scene, client: client, preview: preview, headProfile: headProfile,
-                             onAttach: onAttach, onHandOff: onHandOff),
+                             onAttach: onAttach, onHandOff: handOff),
             size: CGSize(width: 480, height: 400))
     }
 
@@ -168,15 +174,26 @@ private final class PreviewWindowRig {
         return window?.contentView.flatMap(search)
     }
 
-    /// 확대 창에 키를 하나 보낸다.
-    func key(_ characters: String, code: UInt16, _ modifiers: NSEvent.ModifierFlags = []) throws {
+    private func event(_ characters: String, code: UInt16, _ modifiers: NSEvent.ModifierFlags = []) throws -> NSEvent {
         let target = try #require(window)
-        if !target.isKeyWindow { target.makeKeyAndOrderFront(nil) }
-        let event = try #require(NSEvent.keyEvent(
+        return try #require(NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime,
             windowNumber: target.windowNumber, context: nil, characters: characters,
             charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code))
-        NSApp.sendEvent(event)
+    }
+
+    /// 확대 창에 키를 하나 보낸다. 시험 앱은 활성화하지 않으므로 창에 직접 넣는다.
+    func key(_ characters: String, code: UInt16) throws {
+        let target = try #require(window)
+        target.sendEvent(try event(characters, code: code))
+    }
+
+    /// ⌘A. 창 안의 뷰가 가로채지 않으면 편집 메뉴가 첫 응답자부터 명령을 넘긴다.
+    func selectAll() throws {
+        let target = try #require(window)
+        let shortcut = try event("a", code: KeyCode.a, .command)
+        #expect(!target.performKeyEquivalent(with: shortcut))
+        #expect(target.firstResponder?.tryToPerform(#selector(NSText.selectAll(_:)), with: nil) == true)
     }
 }
 
@@ -255,7 +272,7 @@ struct BrowserPreviewWindowTests {
     @Test("권한을 가져오면 표시 버튼이 사라지고 한마디 칸이 생긴다. 주인이 헤드가 아니면 남길 말이라고 쓴다",
           arguments: ["atlas", "head"])
     func controlSwapsMarkForNote(_ head: String) async throws {
-        let rig = try PreviewWindowRig(headProfile: head, onAttach: { _ in nil }, onHandOff: { _ in nil })
+        let rig = try PreviewWindowRig(headProfile: head, onAttach: { _ in nil }, onHandOff: { _, _ in nil })
         try await rig.enlarge()
         try #require(await waitUntil { !rig.nodes("chat.browserPreview.mark").isEmpty })
         #expect(rig.note == nil)
@@ -269,24 +286,20 @@ struct BrowserPreviewWindowTests {
     @Test("한마디 칸의 키는 원격 화면으로 가지 않고, 조합 중인 글자까지 반환 뒤에 보낸다")
     func noteKeepsKeysAndSendsComposedText() async throws {
         var sent: [String] = []
-        var rig: PreviewWindowRig!
-        rig = try PreviewWindowRig(onHandOff: { text in
-            #expect(rig.server.actions == ["take", "release", "release"], "반환이 확인된 뒤에만 보낸다")
+        let rig = try PreviewWindowRig(onHandOff: { text, server in
+            #expect(server.actions == ["take", "release", "release"], "반환이 확인된 뒤에만 보낸다")
             sent.append(text)
             return sent.count == 1 ? "보내지 못했습니다." : nil
         })
         try await rig.enlarge()
         try await rig.take()
-        let menu = NSApp.mainMenu
-        MainMenu.install(on: NSApp)
-        defer { NSApp.mainMenu = menu }
         try #require(await waitUntil { rig.note != nil })
         let note = try #require(rig.note)
         rig.window?.makeFirstResponder(note)
         note.insertText("첫 줄", replacementRange: NSRange(location: NSNotFound, length: 0))
         try rig.key("\r", code: KeyCode.returnKey)
         #expect(note.string == "첫 줄\n" && rig.preview.drafting)
-        try rig.key("a", code: KeyCode.a, .command)
+        try rig.selectAll()
         #expect(note.selectedRange() == NSRange(location: 0, length: 4))
         note.setSelectedRange(NSRange(location: 4, length: 0))
         note.compose(["ㅎ", "해", "해주", "해줘"])

@@ -50,12 +50,14 @@ final class BrowserPreview {
     /// 이 전달에서 화면을 한 번이라도 받았다(74차). 받은 뒤로는 화면이 없어도 상자를 "화면 없음"으로 남기고,
     /// 받기 전에는 상자를 숨긴다(브라우저를 쓰지 않는 헤드 답마다 빈 상자가 생기지 않게).
     private(set) var hasShownFrame = false
+    /// 서버가 화면 없음이라고 답했고 그 뒤로 연결이 이어져 있는가. 끊기거나 목록 밖으로 밀려나 그림을 비운 것은 아니다.
+    private(set) var screenGone = false
     /// 권한 변경이나 단발성 입력 중에는 새 요청을 받지 않고 화면 연결도 쉰다.
     private(set) var busy = false
     /// 누르기·숫자 입력 결과 안내. 숫자 값은 담지 않는다.
     private(set) var notice: String?
     @ObservationIgnored private var generation = 0
-    @ObservationIgnored private(set) var interactionGeneration = 0
+    @ObservationIgnored private var interactionGeneration = 0
     @ObservationIgnored private let decode: @Sendable (Data) -> CGImage?
     @ObservationIgnored private var sequence = 0
     @ObservationIgnored private var archiveSink: ArchiveSink?
@@ -408,6 +410,7 @@ final class BrowserPreview {
         generation += 1
         invalidateFrame()
         if profile != nil { profile = nil }
+        if screenGone { screenGone = false }
         endInteraction()
     }
 
@@ -538,6 +541,7 @@ final class BrowserPreview {
         // 일시정지 중에도 전용 탭 종료나 권한 상실을 반영한다.
         guard let result = fetched else {
             handleReadFailure()
+            screenGone = true
             return
         }
         // 같은 일회 권한은 동일한 그림의 연결 확인에도 쓰인다(다시 풀지 않는다).
@@ -564,6 +568,7 @@ final class BrowserPreview {
             paused = false
         }
         if !hasShownFrame { hasShownFrame = true }
+        if screenGone { screenGone = false }
         guard !paused else { return }
         freezeTimer?.cancel()
         freezeTimer = nil
@@ -740,6 +745,8 @@ struct BrowserPreviewView: View {
     let topicID: String
     let deliveryID: String
     let preview: BrowserPreview
+    /// 큰 화면을 하나만 열게 한다.
+    let history: BrowserPreviewHistory
     /// 프로필을 표시 이름으로 바꾼다. 호출하는 쪽이 넘기지 않으면 프로필 그대로 보인다.
     var displayName: @MainActor (String) -> String = { $0 }
     var dismissals: BrowserPreviewDismissals = .shared
@@ -825,12 +832,14 @@ struct BrowserPreviewView: View {
             }
             BrowserPreviewStatus(preview: preview, displayName: displayName)
             if !preview.collapsed {
-                Button { preview.enlarged = true } label: {
+                let available = history.canEnlarge(preview)
+                Button { history.enlarge(preview) } label: {
                     Label("크게 보기", systemImage: "arrow.up.left.and.arrow.down.right")
                         .font(.caption).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help("크게 보기")
+                .disabled(!available)
+                .help(available ? "크게 보기" : "쓰고 있는 큰 화면을 먼저 닫아 주세요")
                 .accessibilityIdentifier("chat.browserPreview.enlarge")
             }
             if !preview.finished {

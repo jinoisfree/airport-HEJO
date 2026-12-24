@@ -465,7 +465,7 @@ struct BrowserPreviewHistoryTests {
         await old.releaseControl { _ in }
         #expect(await waitUntil { old.finished })
         #expect(history.preview(for: a) == nil)
-        #expect(history.reopen(topicID: "a", past: true) == nil)
+        #expect(history.reopen(topicID: "a", past: true) == b.id)
         sync("a")
         #expect(history.preview(for: a) == nil)
     }
@@ -591,6 +591,7 @@ struct BrowserPreviewHistoryTests {
         try await Task.sleep(for: .milliseconds(20))
         #expect(gate.started == 1)
         preview.toggleCollapse()
+        await preview.refresh { nil }
         #expect(await waitUntil { gate.started == 2 })
         preview.paused = true
         #expect(await waitUntil { gate.cancelled == 2 })
@@ -600,15 +601,73 @@ struct BrowserPreviewHistoryTests {
         try await Task.sleep(for: .milliseconds(20))
         let count = gate.started
 
-        // 목록 밖으로 밀려난 행은 모델을 비우고 조회를 멈춘다. 다시 조회해 화면 없음을 받은 뒤에만 보관한다.
+        // 목록 밖으로 밀려난 행은 모델을 비우고 조회를 멈춘다. 다시 조회해 화면 없음을 받은 뒤에만 기다린다.
         preview.clear()
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(gate.started == count)
+        await preview.refresh { nil }
         #expect(await waitUntil { gate.started == count + 1 })
+        #expect(preview.polling && history.preview(for: a) === preview)
         gate.passes = 1
-        #expect(await waitUntil { gate.started == count + 2 })
+        #expect(await waitUntil { preview.finished })
+    }
+
+    @Test("연결이 끊긴 동안에는 앞선 답을 보관하지 않고, 다시 이어지면 같은 화면이 살아난다")
+    mutating func lostConnectionKeepsOlderReply() async throws {
+        _ = try await start()
+        let a = finish()
+        let preview = try #require(history.preview(for: a))
+        add()
+        sync("a")
+        let gate = self.gate
+        gate.passes = 5
+        for _ in 0..<3 {
+            await preview.refresh { throw URLError(.networkConnectionLost) }
+            sync("a")
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(!preview.hasImage && !preview.reconnecting && preview.notice == nil)
+        #expect(gate.started == 0 && preview.polling && history.preview(for: a) === preview)
+        await preview.refresh { Data(count: 2) }
+        #expect(preview.frame?.height == 2)
+
+        // 화면 없음을 받은 뒤 끊기면 다시 이어져 화면 없음을 받을 때부터 새로 기다린다.
+        gate.passes = 0
+        await preview.refresh { nil }
+        await preview.refresh { nil }
+        #expect(await waitUntil { gate.started == 1 })
+        await preview.refresh { throw URLError(.networkConnectionLost) }
+        #expect(await waitUntil { gate.cancelled == 1 })
         #expect(preview.polling && history.preview(for: a) === preview)
         await preview.refresh { nil }
         gate.passes = 1
         #expect(await waitUntil { preview.finished })
+    }
+
+    @Test("큰 화면은 하나만 열리고, 조작하거나 그리는 창은 다른 답이 밀어내지 않는다")
+    mutating func onlyOneEnlarged() async throws {
+        _ = try await start()
+        let old = try #require(history.preview(for: finish()))
+        let next = add()
+        sync("a")
+        let new = try #require(history.preview(for: next))
+        #expect(old.polling && new.polling && history.canEnlarge(old) && history.canEnlarge(new))
+        history.enlarge(old)
+        #expect(old.enlarged && history.canEnlarge(new))
+        history.enlarge(new)
+        #expect(!old.enlarged && new.enlarged && history.enlargedEntry?.preview === new)
+
+        history.enlarge(old)
+        old.drafting = true
+        #expect(!history.canEnlarge(new) && history.canEnlarge(old))
+        history.enlarge(new)
+        #expect(old.enlarged && !new.enlarged && history.enlargedEntry?.preview === old)
+        old.drafting = false
+        await old.takeControl(BrowserPreviewControl(topicID: "a", deliveryID: "delivery-1")) { _, _ in }
+        #expect(old.control != nil && !history.canEnlarge(new))
+        await old.releaseControl { _ in }
+        history.enlarge(new)
+        #expect(!old.enlarged && new.enlarged)
     }
 
     @Test("살아 있는 화면과 기다림이 있어도 이력이 해제된다")
