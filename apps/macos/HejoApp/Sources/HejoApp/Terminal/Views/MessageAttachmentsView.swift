@@ -18,7 +18,7 @@ struct MessageAttachmentsView: View {
                         attachment: attachment,
                         key: AttachmentPhotoStore.Key(topicID: topicID, attachmentID: attachment.id),
                         photos: photos,
-                        label: isSearchResult ? "검색 결과 화면" : "보낸 사진 \(attachment.name)")
+                        label: photoLabel(attachment.name))
                 } else {
                     MessageFileChip(attachment: attachment)
                 }
@@ -29,6 +29,12 @@ struct MessageAttachmentsView: View {
                     .accessibilityIdentifier("chat.attachment.metadataOnly")
             }
         }
+    }
+
+    /// 답에 붙은 사진은 부탁한 결과 사진(`결과 화면.jpg`)과 검색 결과 사진을 이름으로 구별한다.
+    private func photoLabel(_ name: String) -> String {
+        guard isSearchResult else { return "보낸 사진 \(name)" }
+        return name == "결과 화면.jpg" ? "결과 화면" : "검색 결과 화면"
     }
 }
 

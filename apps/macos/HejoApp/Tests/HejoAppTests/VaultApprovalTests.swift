@@ -1365,7 +1365,7 @@ struct VaultConsentTimeTextTests {
 }
 
 @MainActor
-@Suite("위임 보고 줄의 결제 후 화면")
+@Suite("위임 보고 줄의 작업 후 화면")
 struct VaultDelegationScreenTests {
     private func link(role: String, screen: String?) -> DelegationLink {
         DelegationLink(id: "dlg_1", role: role, profile: "kite", projectID: "proj_b", topicID: "topic_z",
@@ -1383,9 +1383,9 @@ struct VaultDelegationScreenTests {
     }
 
     @Test func tileWording() {
-        #expect(DelegationScreenTile.title == "결제 후 화면")
+        #expect(DelegationScreenTile.title == "작업 후 화면")
         #expect(DelegationScreenTile.failedText == "화면을 불러오지 못했습니다")
-        #expect(DelegationScreenTile.label(failed: true) == "결제 후 화면, 화면을 불러오지 못했습니다")
-        #expect(DelegationScreenTile.label(failed: false) == "결제 후 화면")
+        #expect(DelegationScreenTile.label(failed: true) == "작업 후 화면, 화면을 불러오지 못했습니다")
+        #expect(DelegationScreenTile.label(failed: false) == "작업 후 화면")
     }
 }

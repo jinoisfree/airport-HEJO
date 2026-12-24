@@ -28,17 +28,17 @@ enum StaffNames {
 }
 
 /// 헤드의 답 아래 위임 줄(위임마다 한 줄). 누르면 그 위임의 주제로 간다(`TerminalModel.openTopic(id:)`).
-/// 보고 줄에 결제 후 화면(`screenAttachmentID`)이 있으면 줄 아래에 작은 사진을 보인다.
+/// 보고 줄에 작업 후 화면(`screenAttachmentID`, 결제 후 화면이나 부탁한 결과 사진)이 있으면 줄 아래에 작은 사진을 보인다.
 struct DelegationLinksView: View {
     let links: [DelegationLink]
     let model: TerminalModel
-    /// 이 답이 속한 주제(결제 후 화면을 읽는 곳). 주지 않으면 지금 고른 주제로 읽는다.
+    /// 이 답이 속한 주제(작업 후 화면을 읽는 곳). 주지 않으면 지금 고른 주제로 읽는다.
     var topicID: String? = nil
     @Environment(\.palette) private var palette
 
     static let accessibilityID = "chat.delegation.link"
 
-    /// 결제 후 화면을 읽을 첨부 열쇠. 보고 줄이 아니거나 첨부 id·주제가 없으면 nil.
+    /// 작업 후 화면을 읽을 첨부 열쇠. 보고 줄이 아니거나 첨부 id·주제가 없으면 nil.
     static func screenKey(for link: DelegationLink, topicID: String?) -> AttachmentPhotoStore.Key? {
         guard link.isReport, let attachment = link.screenAttachmentID, !attachment.isEmpty,
               let topicID, !topicID.isEmpty else { return nil }
@@ -81,11 +81,11 @@ struct DelegationLinksView: View {
     }
 }
 
-/// 보고 줄의 "결제 후 화면" 작은 사진. 그 답의 주제에서 보낸 사진 읽기 API로 읽고(`AttachmentPhotoStore`),
-/// 그림은 메모리에만 둔다. 누르면 말풍선 사진과 같은 방식으로 크게 본다. 결제 완료를 보증하지 않는다.
+/// 보고 줄의 "작업 후 화면" 작은 사진. 그 답의 주제에서 보낸 사진 읽기 API로 읽고(`AttachmentPhotoStore`),
+/// 그림은 메모리에만 둔다. 누르면 말풍선 사진과 같은 방식으로 크게 본다. 결제나 작업의 완료를 보증하지 않는다.
 struct DelegationScreenTile: View {
     static let identifier = "chat.delegation.screen"
-    static let title = "결제 후 화면"
+    static let title = "작업 후 화면"
     static let failedText = "화면을 불러오지 못했습니다"
     static let tileMaxSize = CGSize(width: 200, height: 130)
 
