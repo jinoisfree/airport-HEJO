@@ -524,13 +524,17 @@ struct MessageList: View {
     @Local private var settledTopicID: String?
     /// 마지막으로 읽은 보이는 영역(보이는 첫 행, 하단 표식, 위쪽 좌표, 거리)과 맨 아래 고정. 목록을 다시 그리지 않게 참조 상자에 둔다.
     /// 스크롤하거나 고정이 바뀔 때마다 목록을 다시 그리면 게으른 목록이 보이지 않는 행 높이를 다시 어림해,
-    /// 긴 답 끝에서 문서 높이가 크게 튀고 문서 끝까지 내린 자리를 잃는다. 고정은 '최신 메시지로 이동' 단추만 관찰한다.
+    /// 긴 답 끝에서 문서 높이가 크게 튀고 문서 끝까지 내린 자리를 잃는다. 고정과 새 답 수는 '맨 아래로 가기' 버튼만 관찰한다.
     @Local private var scrollReading = ChatScrollReading()
     private var viewport: ChatViewport { scrollReading.viewport }
-    /// 실제 스크롤 위치로 정한 맨 아래 고정(`MessageScrollPolicy.pinnedToBottom`). 따라가기·읽던 위치 지우기·최신 이동 단추의 조건이다.
+    /// 실제 스크롤 위치로 정한 맨 아래 고정(`MessageScrollPolicy.pinnedToBottom`). 따라가기·읽던 위치 지우기·'맨 아래로 가기' 버튼의 조건이다.
     private var pinnedToBottom: Bool {
         get { scrollReading.pinnedToBottom }
-        nonmutating set { if scrollReading.pinnedToBottom != newValue { scrollReading.pinnedToBottom = newValue } }
+        nonmutating set {
+            guard scrollReading.pinnedToBottom != newValue else { return }
+            scrollReading.pinnedToBottom = newValue
+            if newValue { scrollReading.clearReplies() }
+        }
     }
     @Local private var latestRequested = false
     /// 이어 맞춘 횟수. 값은 쓰지 않고, 바꿔서 목록을 다시 그리는 데만 쓴다(`settle`).
@@ -538,6 +542,7 @@ struct MessageList: View {
     /// 새 말풍선의 등장 움직임. `scrollReading`처럼 관찰하지 않는 참조 상자라 목록을 다시 그리지 않는다.
     @Local private var entrance = BubbleEntranceTracker()
     @EffectiveReduceMotion private var reduceMotion
+    @Environment(\.latestGlideProbe) private var glideProbe
 
     var body: some View {
         let _ = followPass
@@ -625,18 +630,33 @@ struct MessageList: View {
             .onChange(of: state.failure) { _, failure in
                 if failure != nil { stopFollowing() }
             }
-            .overlay(alignment: .bottom) {
-                if settledTopicID == topic.id && !focus {
+            .onAppear { glideProbe?.push = entrance.push }
+            // 버튼 때문에 목록이 다시 그려지지 않게, 새 답은 목록이 바뀐 뒤에 센다.
+            .onChange(of: UnseenReplies.snapshot(of: state), initial: true) { _, snapshot in
+                scrollReading.observeReplies(
+                    snapshot, counting: MessageScrollPolicy.isSettled(topicID: topic.id, settledTopicID: settledTopicID)
+                        && !pinnedToBottom && !latestRequested)
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if LatestMessageRules.isMounted(
+                    settled: settledTopicID == topic.id, focusing: focus,
+                    hasLoadedInitialPage: state.hasLoadedInitialPage, failed: state.failure != nil) {
                     LatestMessageSlot(
-                        reading: scrollReading, hasMoreBelow: state.hasMoreBelow,
-                        disabled: latestRequested || state.phase != .idle) { latestRequested = true }
+                        reading: scrollReading, hasMoreBelow: state.hasMoreBelow, phase: state.phase, following: latestRequested) {
+                        if !reduceMotion, !hasRowsBelow, !state.hasMoreBelow { scrollReading.glide.arm(now: .now) }
+                        latestRequested = true
+                    }
+                    .padding(.trailing, BubbleMetrics.listHorizontalPadding).padding(.bottom, 12)
                 }
             }
-            // 위로 이어 받아 목록 앞에 항목이 붙어도 보던 자리를 지킨다(정착 뒤 사용자가 위로 올린 경우만).
+            // 위로 이어 받아 목록 앞에 항목이 붙어도 보던 자리를 지킨다. 맨 아래를 보고 있거나 맨 아래로 가는 중이면 맨 아래를 지킨다.
             .onChange(of: state.items.first?.id) { old, _ in
-                if !focus, !latestRequested,
-                   MessageScrollPolicy.keepsPositionOnPrepend(topicID: topic.id, settledTopicID: settledTopicID, previousFirstID: old),
-                   let old, state.items.contains(where: { $0.id == old }) {
+                guard !focus,
+                      MessageScrollPolicy.keepsPositionOnPrepend(topicID: topic.id, settledTopicID: settledTopicID, previousFirstID: old),
+                      let old, state.items.contains(where: { $0.id == old }) else { return }
+                if pinnedToBottom || latestRequested, !state.hasMoreBelow {
+                    followGrowth()
+                } else if !latestRequested {
                     proxy.scrollTo(viewport.first?.id ?? old, anchor: .top)
                 }
             }
@@ -827,8 +847,14 @@ struct MessageList: View {
 
     /// 목록이 스크롤되거나 내용 높이가 바뀌었다: 거리를 기억하고, 다음 런루프에서 맨 아래 고정을 다시 정한다.
     private func scrollChanged(_ sample: ChatScrollReading.Sample) {
-        entrance.scrolled(top: sample.top)
         let reading = scrollReading
+        let pushes = entrance.push.step.count
+        entrance.scrolled(top: sample.top)
+        if let distance = reading.glide.take(
+            from: reading.top, to: sample.top, alreadyPushed: entrance.push.step.count != pushes, now: .now) {
+            entrance.push.start(distance)
+            glideProbe?.record(distance)
+        }
         reading.top = sample.top
         reading.distance = sample.distance
         evaluateSoon()
@@ -860,8 +886,10 @@ struct MessageList: View {
             case .resume: latestRequested = true
             }
         }
-        let pinned = MessageScrollPolicy.pinnedToBottom(previous: pinnedToBottom, viewportMoved: moved, distance: distance)
-        if settledTopicID == topic.id, model.presentation.pendingFocusTopicID != topic.id, !latestRequested, !model.messages.hasMoreBelow,
+        // 정착 전에는 직전 값을 믿지 않는다: 빈 목록에서 참이 된 고정이, 글이 들어와도 위쪽 좌표가 그대로라 남는다(지난 글을 못 불러와 맨 위에 멈춘 때).
+        let settled = MessageScrollPolicy.isSettled(topicID: topic.id, settledTopicID: settledTopicID)
+        let pinned = MessageScrollPolicy.pinnedToBottom(previous: pinnedToBottom, viewportMoved: moved || !settled, distance: distance)
+        if settled, model.presentation.pendingFocusTopicID != topic.id, !latestRequested, !model.messages.hasMoreBelow,
            MessageScrollPolicy.lostBottom(pinnedToBottom: pinned, showsRows: showsRows) {
             followGrowth()
         }
@@ -887,33 +915,27 @@ struct MessageList: View {
     }
 }
 
-/// 맨 아래에서 벗어났거나 아래에 더 받을 글이 있을 때 보이는 '최신 메시지로 이동' 단추.
-/// 맨 아래 고정을 관찰하는 유일한 뷰다(메시지 목록은 고정이 바뀌어도 다시 그리지 않는다).
+/// '맨 아래로 가기' 버튼의 자리. 맨 아래 고정과 새 답 수를 관찰하는 유일한 뷰다(메시지 목록은 이 값이 바뀌어도 다시 그리지 않는다).
 private struct LatestMessageSlot: View {
     @ObservedObject var reading: ChatScrollReading
     let hasMoreBelow: Bool
-    let disabled: Bool
+    let phase: PageLoadPhase
+    /// 맨 아래로 가는 중이다.
+    let following: Bool
     let action: () -> Void
-    @Environment(\.palette) private var palette
 
     var body: some View {
-        if !reading.pinnedToBottom || hasMoreBelow {
-            Button(action: action) {
-                Label("최신 메시지로 이동", systemImage: "arrow.down")
-                    .font(.system(size: 12, weight: .medium))
-                    .padding(.horizontal, 12).padding(.vertical, 7)
-                    .background(palette.cardBackground, in: Capsule())
-                    .overlay(Capsule().strokeBorder(palette.agentBubbleBorder, lineWidth: 1))
-            }
-            .buttonStyle(.hejo).padding(.bottom, 8)
-            .disabled(disabled)
-            .accessibilityIdentifier("chat.latest")
-        }
+        LatestMessageButton(
+            newReplies: reading.newReplies,
+            visible: LatestMessageRules.isVisible(
+                pinnedToBottom: reading.pinnedToBottom, hasMoreBelow: hasMoreBelow, following: following),
+            enabled: LatestMessageRules.isEnabled(phase: phase, hasMoreBelow: hasMoreBelow, following: following),
+            action: action)
     }
 }
 
 /// 메시지 목록의 마지막 보이는 영역 읽기와 맨 아래 고정. 목록은 관찰하지 않는 참조 상자라 값을 바꿔도 목록을 다시 그리지 않는다.
-/// 고정(`pinnedToBottom`)만 발행하며, 그것을 관찰하는 뷰는 `LatestMessageSlot`뿐이다.
+/// 고정(`pinnedToBottom`)과 새 답 수(`newReplies`)만 발행하며, 그것을 관찰하는 뷰는 `LatestMessageSlot`뿐이다.
 @MainActor private final class ChatScrollReading: ObservableObject {
     struct Sample: Equatable {
         /// 보이는 영역 위쪽(목록 내용 좌표).
@@ -934,6 +956,25 @@ private struct LatestMessageSlot: View {
     var followPending = false
     /// 마지막 증가 뒤 최신으로 맞추며 보정한 횟수(이어 맞추기의 한도).
     var followAttempts = 0
+    /// 버튼을 눌러 맨 아래로 갈 때의 밀어 올리기.
+    var glide = LatestGlide()
+    /// 올려 읽는 동안 온 새 답 수.
+    @Published private(set) var newReplies = 0
+    private var replies = UnseenReplies()
+
+    func observeReplies(_ snapshot: UnseenReplies.Snapshot, counting: Bool) {
+        replies.observe(snapshot, counting: counting)
+        publishReplies()
+    }
+
+    func clearReplies() {
+        replies.clear()
+        publishReplies()
+    }
+
+    private func publishReplies() {
+        if newReplies != replies.count { newReplies = replies.count }
+    }
 }
 
 /// 메시지 본문(직원 답·사용자 메시지·고객 카드 markdown 대체 글)을 서식으로 그린다(10단계 추가 7).
