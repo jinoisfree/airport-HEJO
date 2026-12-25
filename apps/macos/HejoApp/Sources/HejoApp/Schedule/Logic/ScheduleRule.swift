@@ -169,6 +169,7 @@ enum ScheduleRule {
 
     /// `0 9-21/3`과 `*/30 9-18`.
     private static func windowed(minute: String, hour: String) -> ScheduleRuleDraft? {
+        guard !hour.contains(",") else { return nil }
         let halves = hour.split(separator: "/")
         let bounds = halves[0].split(separator: "-").compactMap { Int($0) }
         let window: ScheduleRuleDraft.Window
@@ -176,7 +177,7 @@ enum ScheduleRule {
             window = .init(from: 0, to: 23)
         } else if bounds.count == 2, bounds[0] < bounds[1] {
             window = .init(from: bounds[0], to: bounds[1])
-        } else if bounds.count == 1, halves.count == 1, !hour.contains(",") {
+        } else if bounds.count == 1, halves.count == 1 {
             window = .init(from: bounds[0], to: bounds[0])
         } else {
             return nil

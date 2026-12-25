@@ -131,7 +131,19 @@ import Testing
         #expect(!cell.spec.bold && cell.spec.size == 12.5)
         // 구분 줄이 없으면 표가 아니다. 칸 안의 `\|`와 코드 안의 `|`는 칸 경계가 아니다.
         if case .paragraph = firstBlock("| a | b |\n| c | d |") {} else { Issue.record("문단이어야 함") }
-        #expect(MarkdownParser.splitCells("| a \\| b | `x|y` | c |") == ["a | b", "`x|y`", "c"])
+        #expect(MarkdownInlineParser.splitCells("| a \\| b | `x|y` | c |") == ["a | b", "`x|y`", "c"])
+    }
+
+    @Test func tableKeepsPipesInsideMatchingBacktickRuns() throws {
+        #expect(MarkdownInlineParser.splitCells("| ``미완 | 끝 |") == ["``미완", "끝"])
+        let source = "앞\n| 코드 | 값 |\n| --- | --- |\n| ``a|b`` | 끝 |\n| ``a`|b`` | 다음 |"
+        let blocks = MarkdownParser.parse(source)
+        try #require(blocks.count == 2)
+        guard case .table(let table) = blocks[1] else { Issue.record("표가 아님"); return }
+        #expect(table.rows == [
+            [[MarkdownInline(text: "a|b", code: true)], [MarkdownInline(text: "끝")]],
+            [[MarkdownInline(text: "a`|b", code: true)], [MarkdownInline(text: "다음")]],
+        ])
     }
 
     // 서식 8. 글자 색 5색(기존 hejo와 같은 값을 바탕에 맞게 보정).

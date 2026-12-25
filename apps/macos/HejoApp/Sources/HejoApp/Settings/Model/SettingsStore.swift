@@ -92,9 +92,11 @@ final class SettingsStore: ObservableObject, @unchecked Sendable {
     }
     var hotKeyCombo: HotKeyCombo {
         get {
-            guard let code = defaults.object(forKey: SettingsKeys.hotKeyCode) as? Int, code >= 0,
-                  let modifiers = defaults.object(forKey: SettingsKeys.hotKeyModifiers) as? Int, modifiers >= 0 else { return .default }
-            return HotKeyCombo(keyCode: UInt32(code), modifiers: HotKeyModifiers(rawValue: UInt32(modifiers)))
+            guard let code = defaults.object(forKey: SettingsKeys.hotKeyCode) as? Int,
+                  let modifiers = defaults.object(forKey: SettingsKeys.hotKeyModifiers) as? Int,
+                  let keyCode = UInt32(exactly: code),
+                  let mask = UInt32(exactly: modifiers) else { return .default }
+            return HotKeyCombo(keyCode: keyCode, modifiers: HotKeyModifiers(rawValue: mask))
         }
         set {
             defaults.set(Int(newValue.keyCode), forKey: SettingsKeys.hotKeyCode)

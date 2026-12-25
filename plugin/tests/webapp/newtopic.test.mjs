@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ApiError, createApi } from '../../dashboard/webapp/js/api.js';
 import { initialState } from '../../dashboard/webapp/js/contract.js';
-import { createStarts, hasContent, headWarning, isSendable, recipientOf } from '../../dashboard/webapp/js/newtopic.js';
+import { countChars, createStarts, hasContent, headWarning, isSendable, recipientOf } from '../../dashboard/webapp/js/newtopic.js';
 import { createSession } from '../../dashboard/webapp/js/session.js';
 import { createStore } from '../../dashboard/webapp/js/store.js';
 import { sheets } from '../../dashboard/webapp/js/views/newtopic.js';
@@ -326,6 +326,13 @@ test('첨부를 읽지 못하면 보내지 않고 고칠 수 있게 한다', asy
   const env = await sent({ inline: async () => { throw Object.assign(new Error('x'), { kind: 'invalid', code: 'attachment_too_large' }); } });
   assert.equal(env.calls.length, 0);
   assert.deepEqual([env.start().state, env.start().error], ['failed', { kind: 'invalid', code: 'attachment_too_large' }]);
+});
+
+test('글자 수는 전송 한도 안에서도 이모지를 코드 포인트로 센다', () => {
+  assert.equal(countChars(''), 0);
+  assert.equal(countChars('가🙂e\u0301'), 4);
+  assert.equal(countChars('🙂'.repeat(10000)), 10000);
+  assert.equal(countChars('🙂'.repeat(20000) + '가'), 20001);
 });
 
 test('빈 글, 20,000자를 넘는 글, 받을 직원이 없는 글은 보내지 않는다', async () => {

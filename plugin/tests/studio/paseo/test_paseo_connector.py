@@ -175,6 +175,15 @@ def test_oversize_frame_is_unavailable(home, daemon):
 
 
 # ---- 목록 ----
+def test_catalog_ignores_malformed_options(conn, daemon):
+    daemon.models = [{"id": "a", "thinkingOptions": True},
+                     {"id": "b", "contextWindowMaxTokens": float("inf")}]
+    assert [(m["id"], m["reasoning"], m["context_max"]) for m in conn.catalog()] == [
+        ("a", [], None), ("b", [], None)]
+    daemon.models = 42
+    assert conn.catalog() == []
+
+
 def test_catalog_shape(conn):
     assert conn.catalog() == [
         {"id": "opus", "label": "Opus", "reasoning": [{"id": "low", "label": "Low"}, {"id": "high", "label": "High"}],

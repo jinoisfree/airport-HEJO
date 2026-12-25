@@ -288,6 +288,20 @@ struct PageLoaderTests {
         #expect(ids(state) == Array(1...8))
     }
 
+    @Test("첫 페이지를 내린 뒤에도 보이는 페이지와 새 페이지가 상한보다 우선한다")
+    func protectsViewportAfterEviction() async {
+        let list = FakeList(count: 12, pageSize: 4)
+        let loader = makeLoader(list, prefetch: 0, cap: 6)
+        await loader.loadInitial()
+        await loader.viewportChanged(firstVisible: 1, lastVisible: 2)
+        await loader.loadBelow()
+        await loader.viewportChanged(firstVisible: 5, lastVisible: 6)
+        await loader.loadBelow()
+        let state = await loader.state
+        #expect(ids(state) == Array(5...12))
+        #expect(state.hasMoreAbove && !state.hasMoreBelow)
+    }
+
     @Test("cursor_expired: 보이는 내용을 지우지 않고 처음부터 다시 불러와 성공하면 교체한다")
     func cursorExpiredReloadsWithoutClearing() async {
         let list = FakeList(count: 20, pageSize: 4)

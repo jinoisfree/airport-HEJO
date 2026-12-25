@@ -607,6 +607,7 @@ final class HeadMemoryModel {
         if selectedID == id {
             selectedID = nil
             detail = nil
+            detailLoading = false
             draft = nil
         }
     }

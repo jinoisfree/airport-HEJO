@@ -166,8 +166,19 @@ def parse_limit(raw: str | None, default: int, maximum: int) -> int:
     return min(value, maximum)
 
 
-def _items_bytes(items: list[dict[str, Any]]) -> int:
-    return len(json.dumps(items, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+def _page_count(items: list[dict[str, Any]], from_end: bool) -> int:
+    """앵커 쪽부터 한 번씩만 직렬화한다. 첫 항목은 단독으로 상한을 넘겨도 담는다."""
+    if len(items) < 2:
+        return len(items)
+    size = 2  # 배열 양쪽 대괄호
+    ordered = reversed(items) if from_end else items
+    for index, item in enumerate(ordered):
+        if index:
+            size += 1  # 항목 사이 쉼표
+        size += len(json.dumps(item, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+        if size > PAGE_MAX_BYTES:
+            return max(index, 1)
+    return len(items)
 
 
 def build_page(
@@ -201,20 +212,11 @@ def build_page(
         rows = source.first(limit)
 
     items = [render(r) for r in rows]
-    bytes_capped = False
-    # 항목 하나가 단독으로 상한을 넘으면 그 하나만 담는다. 아니면 앵커에 이어지는 쪽부터 상한까지 담는다.
-    if len(items) > 1 and _items_bytes(items) > PAGE_MAX_BYTES:
-        bytes_capped = True
-        if fetched_before:
-            kept = len(items) - 1
-            while kept > 1 and _items_bytes(items[len(items) - kept:]) > PAGE_MAX_BYTES:
-                kept -= 1
-            rows, items = rows[len(rows) - kept:], items[len(items) - kept:]
-        else:
-            kept = len(items) - 1
-            while kept > 1 and _items_bytes(items[:kept]) > PAGE_MAX_BYTES:
-                kept -= 1
-            rows, items = rows[:kept], items[:kept]
+    kept = _page_count(items, fetched_before)
+    bytes_capped = kept < len(items)
+    if bytes_capped:
+        window = slice(-kept, None) if fetched_before else slice(kept)
+        rows, items = rows[window], items[window]
 
     if not rows:
         before_cursor = after_cursor = None

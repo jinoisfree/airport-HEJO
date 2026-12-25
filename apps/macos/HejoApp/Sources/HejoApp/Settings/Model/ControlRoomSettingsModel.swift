@@ -257,7 +257,7 @@ final class ControlRoomSettingsModel: ObservableObject {
             head = try await api.head()
             headMessage = nil
         } catch {
-            headMessage = Self.text(error)
+            headMessage = SettingsAPIError.displayText(for: error)
         }
     }
 
@@ -270,7 +270,7 @@ final class ControlRoomSettingsModel: ObservableObject {
             scope = try await api.headScope()
             scopeMessage = nil
         } catch {
-            scopeMessage = Self.text(error)
+            scopeMessage = SettingsAPIError.displayText(for: error)
         }
     }
 
@@ -279,7 +279,7 @@ final class ControlRoomSettingsModel: ObservableObject {
             hireTemplate = try await api.hireTemplateProfile()
             hireTemplateMessage = nil
         } catch {
-            hireTemplateMessage = Self.text(error)
+            hireTemplateMessage = SettingsAPIError.displayText(for: error)
         }
     }
 
@@ -294,7 +294,7 @@ final class ControlRoomSettingsModel: ObservableObject {
             ratingFeedback = try await api.ratingFeedback()
         } catch {
             ratingFeedback = nil
-            ratingFeedbackMessage = Self.text(error)
+            ratingFeedbackMessage = SettingsAPIError.displayText(for: error)
         }
     }
 
@@ -306,7 +306,7 @@ final class ControlRoomSettingsModel: ObservableObject {
             ratingFeedback = try await api.setRatingFeedback(enabled: enabled)
             ratingFeedbackMessage = nil
         } catch {
-            ratingFeedbackMessage = Self.text(error)
+            ratingFeedbackMessage = SettingsAPIError.displayText(for: error)
         }
     }
 
@@ -346,7 +346,7 @@ final class ControlRoomSettingsModel: ObservableObject {
             claudeMessage = notice
         } catch {
             guard request == claudeRequest else { return }
-            claudeMessage = Self.text(error)
+            claudeMessage = SettingsAPIError.displayText(for: error)
         }
     }
 
@@ -364,7 +364,7 @@ final class ControlRoomSettingsModel: ObservableObject {
             if result.isEmpty { claudeMessage = "추가할 기억 폴더를 찾지 못했어요." }
         } catch {
             guard request == claudeRequest else { return }
-            claudeMessage = Self.text(error)
+            claudeMessage = SettingsAPIError.displayText(for: error)
         }
     }
 
@@ -410,7 +410,7 @@ final class ControlRoomSettingsModel: ObservableObject {
             await loadClaudeMemory(notice: "다른 곳에서 클로드 기억 설정을 바꿨어요. 새 설정을 확인하고 다시 시도해 주세요.")
         } catch {
             guard request == claudeRequest else { return }
-            claudeMessage = Self.text(error)
+            claudeMessage = SettingsAPIError.displayText(for: error)
         }
     }
 
@@ -429,7 +429,7 @@ final class ControlRoomSettingsModel: ObservableObject {
             proactiveMessage = notice
         } catch {
             guard request == proactiveRequest else { return }
-            proactiveMessage = Self.text(error)
+            proactiveMessage = SettingsAPIError.displayText(for: error)
         }
     }
 
@@ -484,7 +484,7 @@ final class ControlRoomSettingsModel: ObservableObject {
             await loadProactive(notice: ControlRoomSettingsText.proactiveConflict)
         } catch {
             guard request == proactiveRequest else { return }
-            proactiveMessage = Self.text(error)
+            proactiveMessage = SettingsAPIError.displayText(for: error)
             // 화면 값(토글·스테퍼·시각)은 마지막으로 읽은 서버 값으로 되돌린다.
             objectWillChange.send()
         }
@@ -587,11 +587,11 @@ final class ControlRoomSettingsModel: ObservableObject {
                 await loadHead()
                 set(ControlRoomSettingsText.profileMissing, field)
             default:
-                set(error.displayText, field)
                 await loadHead()
+                set(error.displayText, field)
             }
         } catch {
-            set(Self.text(error), field)
+            set(SettingsAPIError.displayText(for: error), field)
         }
     }
 
@@ -637,7 +637,7 @@ final class ControlRoomSettingsModel: ObservableObject {
             scopeMessage = message
             return false
         } catch {
-            scopeMessage = Self.text(error)
+            scopeMessage = SettingsAPIError.displayText(for: error)
             return false
         }
     }
@@ -671,7 +671,7 @@ final class ControlRoomSettingsModel: ObservableObject {
             }
             return false
         } catch {
-            memoryMessage = Self.text(error)
+            memoryMessage = SettingsAPIError.displayText(for: error)
             return false
         }
     }
@@ -710,13 +710,9 @@ final class ControlRoomSettingsModel: ObservableObject {
             hireTemplateMessage = message
             return false
         } catch {
-            hireTemplateMessage = Self.text(error)
+            hireTemplateMessage = SettingsAPIError.displayText(for: error)
             return false
         }
-    }
-
-    private static func text(_ error: Error) -> String {
-        (error as? SettingsAPIError)?.displayText ?? "서버에 요청하지 못했어요."
     }
 }
 

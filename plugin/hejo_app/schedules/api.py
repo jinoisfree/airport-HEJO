@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-import json
 import re
 from dataclasses import asdict
 from datetime import datetime
@@ -20,6 +19,7 @@ from ..constants import (FINANCE_PROJECT_KIND, HEAD_PROJECT_KIND, SCHEDULE_NOTE_
                          SCHEDULE_REASON_MAX_CHARS)
 from ..format_guide import _customer_topic
 from ..hermes_cron import CronConflict, CronNotFound
+from ..request_body import required_body
 
 _JOB_ID = re.compile(r"[0-9a-f]{12}")
 _UNSAFE = re.compile("[\x00\ud800-\udfff]")  # DB와 명령 인자에 넣을 수 없는 글자
@@ -28,13 +28,7 @@ _LINK_FIELDS = {"name", "topic_id", "pause_note", "paused_at", "seen_execution_i
 
 # -- 요청 읽기 ---------------------------------------------------------------------------------------------------------
 async def _fields(request: Request, allowed: set[str]) -> dict[str, Any]:
-    raw = await request.body()
-    if not raw.strip():
-        raise errors.invalid_request("요청 본문이 필요합니다.")
-    try:
-        body = json.loads(raw)
-    except (ValueError, UnicodeDecodeError):
-        raise errors.invalid_request("요청 본문이 올바른 JSON이 아닙니다.") from None
+    body = await required_body(request)
     if not isinstance(body, dict):
         raise errors.invalid_request("요청 본문은 JSON 객체여야 합니다.")
     for key in body:

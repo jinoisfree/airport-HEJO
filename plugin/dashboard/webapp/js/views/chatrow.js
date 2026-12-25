@@ -2,7 +2,7 @@
 import { chatPieces } from '../artifacts.js';
 import { LIMITS, errorText } from '../contract.js';
 import { buttonState, layoutOf, sendIdOf, summaryOf } from '../customercard.js';
-import { h, icon, shortTime } from '../dom.js';
+import { avatarColor, h, icon, setText, shortTime } from '../dom.js';
 import { markdownUpdater } from '../markdown.js';
 import { artifactChip } from './artifact.js';
 import { createCard } from './card.js';
@@ -10,7 +10,6 @@ import { createSettingChanges } from './settingchanges.js';
 
 const COPIED_MS = 1500;
 const AVATAR_PX = 66;                 // 지름 22px을 3배 화면에 그리는 크기
-const AVATAR_COLORS = 5;              // 맥 AvatarPalette의 색 수. 색은 chatrow.css의 data-color에 있다
 const PHOTO_BOX = { width: 220, height: 160 };
 const PHOTO_SMALL = { width: 136, height: 102 }; // 여러 장이면 한 줄에 둘. chatrow.css와 같은 값이다
 const PAST_STEPS = 3;
@@ -341,7 +340,7 @@ function delegationText({ role, profile, flight_code: code, title }, context) {
   return `${role === 'report' ? '자세히 보기' : '넘긴 작업'} · ${nameOf(profile, context)}의 ${[code, title?.trim()].filter(Boolean).join(' ')}`;
 }
 
-function nameOf(profile, { projects, projectId }) {
+export function nameOf(profile, { projects, projectId }) {
   const current = projects.find((project) => project.id === projectId);
   for (const project of [current, ...projects]) {
     const member = project?.members?.find((item) => item.profile === profile);
@@ -409,13 +408,6 @@ function createAvatar(deps, profile) {
   };
 }
 
-/** 맥 AvatarPalette와 같은 색 번호(FNV-1a 32비트). */
-function avatarColor(profile) {
-  let hash = 2166136261;
-  for (const byte of new TextEncoder().encode(profile)) hash = Math.imul(hash ^ byte, 16777619) >>> 0;
-  return hash % AVATAR_COLORS;
-}
-
 /** 그림의 가운데를 잘라 칸을 채운다. */
 function drawCover(canvas, picture) {
   const scale = Math.max(canvas.width / picture.width, canvas.height / picture.height);
@@ -452,10 +444,11 @@ function createFiles(deps, photoLabel) {
 
 /** 이름이 길면 가운데를 줄인다. 확장자는 남긴다. */
 function fileChip({ id, name }) {
-  const dot = name.lastIndexOf('.');
-  const cut = dot > 0 && name.length - dot <= 8 ? Math.max(0, dot - 3) : name.length;
+  const chars = [...name];
+  const dot = chars.lastIndexOf('.');
+  const cut = dot > 0 && chars.length - dot <= 8 ? Math.max(0, dot - 3) : chars.length;
   return h('div', { class: 'chatrow-file', testid: 'attachment-chip', data: { attachmentId: id }, role: 'img', 'aria-label': `첨부 파일 ${name}` },
-    icon('file'), h('span', { class: 'chatrow-file-name' }, h('span', {}, name.slice(0, cut)), h('span', {}, name.slice(cut))));
+    icon('file'), h('span', { class: 'chatrow-file-name' }, h('span', {}, chars.slice(0, cut).join('')), h('span', {}, chars.slice(cut).join(''))));
 }
 
 /** 사진은 보일 때 읽는다. 칸의 크기를 미리 정해 두어 그림이 와도 대화가 밀리지 않는다. */
@@ -767,8 +760,4 @@ function slot(node, build) {
     shown = key;
     node.replaceChildren(...[build(...values)].flat(Infinity).filter(Boolean));
   };
-}
-
-function setText(node, text) {
-  if (node.textContent !== text) node.textContent = text;
 }

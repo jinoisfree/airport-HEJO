@@ -92,13 +92,8 @@ enum AttachmentRules {
 
     /// 칩에 보이는 크기(`1.2MB`).
     static func sizeText(_ bytes: Int) -> String {
-        if bytes >= 1024 * 1024 { return trimmed(Double(bytes) / (1024 * 1024)) + "MB" }
-        if bytes >= 1024 { return trimmed(Double(bytes) / 1024) + "KB" }
+        if bytes >= 1024 * 1024 { return TerminalFormat.oneDecimal(Double(bytes) / (1024 * 1024)) + "MB" }
+        if bytes >= 1024 { return TerminalFormat.oneDecimal(Double(bytes) / 1024) + "KB" }
         return "\(bytes)B"
-    }
-
-    private static func trimmed(_ value: Double) -> String {
-        let rounded = (value * 10).rounded() / 10
-        return rounded == rounded.rounded() ? String(Int(rounded)) : String(rounded)
     }
 }

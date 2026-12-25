@@ -85,11 +85,13 @@ enum SkillServerText {
         if text.contains("already exists") { return "같은 이름의 스킬이 이미 있어요" }
         if text.contains("already running") || text.contains("in progress") { return "다른 작업이 진행 중이에요. 끝난 뒤에 다시 해 주세요" }
         if text.contains("rate limit") { return "요청 제한에 걸렸어요. 잠시 뒤에 다시 해 주세요" }
-        if text.contains("locked") || text.contains("pinned") { return "계속 보관을 켠 스킬은 바꿀 수 없어요" }
+        if text.split(whereSeparator: { !$0.isLetter }).contains(where: { $0 == "locked" || $0 == "pinned" }) {
+            return "계속 보관을 켠 스킬은 바꿀 수 없어요"
+        }
         if text.contains("frontmatter") || text.contains("front matter") { return "머리말(name·description)이 올바르지 않아요" }
         if text.contains("exceed") || text.contains("too long") || text.contains("too large") { return "글이 너무 길어요" }
         if text.contains("name") && (text.contains("invalid") || text.contains("must") || text.contains("required")) {
-            return "이름은 영어 소문자·숫자·-(붙임표)로 64자까지 쓸 수 있어요"
+            return "이름은 " + SkillSheetDraft.nameRule + " (최대 \(SkillSheetDraft.nameLimit)자)"
         }
         if text.contains("description") && (text.contains("required") || text.contains("must") || text.contains("missing")) {
             return "설명을 적어 주세요(1,024자까지)"

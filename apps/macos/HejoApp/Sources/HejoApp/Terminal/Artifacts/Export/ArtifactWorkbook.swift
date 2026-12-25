@@ -24,17 +24,8 @@ enum ArtifactWorkbook {
             && text.utf8.count(where: { (48...57).contains($0) }) <= 15
     }
 
-    static func column(_ index: Int) -> String {
-        var name = "", rest = index + 1
-        while rest > 0 {
-            name = String(UnicodeScalar(UInt8(65 + (rest - 1) % 26))) + name
-            rest = (rest - 1) / 26
-        }
-        return name
-    }
-
     private static func sheet(_ table: ArtifactTable) -> String {
-        let columns = (0..<table.columnCount).map(column)
+        let columns = (0..<table.columnCount).map(ArtifactTable.letters)
         var xml = #"<worksheet xmlns="\#(main)"><sheetViews><sheetView workbookViewId="0">"#
             + #"<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><sheetData>"#
         for (row, cells) in table.rows.enumerated() {

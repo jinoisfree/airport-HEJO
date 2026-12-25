@@ -114,7 +114,7 @@ enum MarkdownParser {
         let line = lines[i]
         let trimmed = line.trimmingCharacters(in: .whitespaces)
         return trimmed.hasPrefix("```") || parseHeading(trimmed) != nil || isRule(trimmed) || isQuoteLine(line)
-            || ListLine(line) != nil || parseTable(lines, at: i) != nil
+            || ListLine(line) != nil || tableHeader(lines, at: i) != nil
     }
 
     private static func parseHeading(_ trimmed: String) -> (level: Int, text: String)? {
@@ -286,14 +286,19 @@ enum MarkdownParser {
 
     // MARK: 표
 
-    private static func parseTable(_ lines: [String], at i: Int, openLine: Int = -1) -> (table: MarkdownTable, next: Int)? {
-        guard i + 1 < lines.count, lines[i].contains("|") else { return nil }
-        let header = splitCells(lines[i])
+    static func tableHeader(_ lines: [String], at i: Int) -> (cells: [String], alignments: [MarkdownColumnAlignment])? {
+        guard i + 1 < lines.count, lines[i].contains("|"), lines[i + 1].contains("-") else { return nil }
+        let header = MarkdownInlineParser.splitCells(lines[i])
         guard header.count >= 1, let alignments = separator(lines[i + 1]), alignments.count == header.count else { return nil }
+        return (header, alignments)
+    }
+
+    private static func parseTable(_ lines: [String], at i: Int, openLine: Int = -1) -> (table: MarkdownTable, next: Int)? {
+        guard let (header, alignments) = tableHeader(lines, at: i) else { return nil }
         var rows: [[[MarkdownInline]]] = []
         var j = i + 2
         while j < lines.count, lines[j].contains("|"), !lines[j].trimmingCharacters(in: .whitespaces).isEmpty {
-            var cells = splitCells(lines[j])
+            var cells = MarkdownInlineParser.splitCells(lines[j])
             if cells.count > header.count { cells = Array(cells.prefix(header.count)) }
             let openCell = j == openLine && !lines[j].hasSuffix("|") ? cells.count - 1 : -1
             while cells.count < header.count { cells.append("") }
@@ -304,7 +309,7 @@ enum MarkdownParser {
     }
 
     private static func separator(_ line: String) -> [MarkdownColumnAlignment]? {
-        let cells = splitCells(line)
+        let cells = MarkdownInlineParser.splitCells(line)
         guard !cells.isEmpty else { return nil }
         var result: [MarkdownColumnAlignment] = []
         for cell in cells {
@@ -318,25 +323,5 @@ enum MarkdownParser {
             }
         }
         return result
-    }
-
-    /// `|`로 칸을 가른다. 앞뒤 `|`는 비고, `\|`와 백틱 안의 `|`는 칸 경계가 아니다.
-    static func splitCells(_ line: String) -> [String] {
-        var cells: [String] = []
-        var current = ""
-        var inCode = false
-        let chars = Array(line.trimmingCharacters(in: .whitespaces))
-        var i = 0
-        while i < chars.count {
-            let c = chars[i]
-            if c == "\\", i + 1 < chars.count, chars[i + 1] == "|" { current.append("|"); i += 2; continue }
-            if c == "`" { inCode.toggle() }
-            if c == "|", !inCode { cells.append(current); current = "" } else { current.append(c) }
-            i += 1
-        }
-        cells.append(current)
-        if line.trimmingCharacters(in: .whitespaces).hasPrefix("|"), !cells.isEmpty { cells.removeFirst() }
-        if line.trimmingCharacters(in: .whitespaces).hasSuffix("|"), !cells.isEmpty, cells.last?.trimmingCharacters(in: .whitespaces).isEmpty == true { cells.removeLast() }
-        return cells.map { $0.trimmingCharacters(in: .whitespaces) }
     }
 }

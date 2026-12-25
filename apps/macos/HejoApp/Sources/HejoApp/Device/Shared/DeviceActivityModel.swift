@@ -3,7 +3,7 @@ import HejoCore
 import Observation
 
 @MainActor @Observable
-final class DeviceActivityModel: PreviewSource {
+final class DeviceActivityModel {
     static let shared = DeviceActivityModel()
     private(set) var profiles: [String] = []
     private(set) var workspace = "auto"

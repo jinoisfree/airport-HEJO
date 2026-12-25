@@ -377,6 +377,22 @@ private func makeModel(_ server: FakeHeadMemoryServer, log: HeadConsolidationLog
         #expect(headChanged == 1)
     }
 
+    @Test func missingDetailEndsLoadingAndAllowsAnotherSelection() async {
+        let server = FakeHeadMemoryServer(memories: sample)
+        let model = makeModel(server)
+        await model.start()
+        await server.fail("detail", with: .http(status: 404, ServerMessage(code: "memory_not_found")))
+        await model.select("mem_a")
+        #expect(!model.detailLoading)
+        #expect(model.selectedID == nil && model.detail == nil)
+        #expect(model.items.map(\.id) == ["mem_b", "mem_c", "mem_old"])
+        #expect(model.total == 3)
+        #expect(model.error == "이미 지워졌거나 없는 기억이에요.")
+        await server.fail("detail", with: nil)
+        await model.select("mem_b")
+        #expect(!model.detailLoading && model.detail?.memory.id == "mem_b")
+    }
+
     // 이미 지워진 항목(404 memory_not_found)도 목록에서 빼고 안내한다.
     @Test func deleteNotFoundExplainsAndForgets() async {
         let server = FakeHeadMemoryServer(memories: sample)

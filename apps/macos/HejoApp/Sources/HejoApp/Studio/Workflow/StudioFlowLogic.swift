@@ -39,7 +39,7 @@ enum StudioFlowNames {
 
     /// "Claude Code · 모델 · 추론"(general-agent.ts generalAgentLabel).
     static func workerLabel(provider: String, model: String, thinking: String?) -> String {
-        let product = provider == "claude" ? "Claude Code" : "Codex"
+        let product = Self.provider(provider)
         let model = model.isEmpty ? "현재 모델" : model
         let thinking = (thinking ?? "").isEmpty ? "모델 기본값" : thinking!
         return "\(product) · \(model) · \(thinking)"

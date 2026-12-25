@@ -272,12 +272,19 @@ function splitCells(line) {
   const text = line.trim();
   const cells = [];
   let current = '';
-  let inCode = false;
+  const codeAt = text.includes('`') ? indexCode(text) : null;
+  let codeEnd = 0;
   for (let i = 0; i < text.length; i += 1) {
     const c = text[i];
     if (c === '\\' && text[i + 1] === '|') { current += '|'; i += 1; continue; }
-    if (c === '`') inCode = !inCode;
-    if (c === '|' && !inCode) { cells.push(current.trim()); current = ''; } else current += c;
+    if (c === '`' && i >= codeEnd) {
+      const end = runEnd(text, i);
+      codeEnd = codeAt(i)?.next ?? end;
+      current += text.slice(i, end);
+      i = end - 1;
+      continue;
+    }
+    if (c === '|' && i >= codeEnd) { cells.push(current.trim()); current = ''; } else current += c;
   }
   cells.push(current.trim());
   if (text.startsWith('|')) cells.shift();
@@ -312,11 +319,8 @@ function listOf(map, key) {
   return map.get(key);
 }
 
-/**
- * 짝을 한 번 훑어 미리 찾는다. 여는 표시마다 뒤를 다시 뒤지면 악성 글에서 길이의 제곱으로 느려진다.
- * - closers: `**` 같은 구분자 → 닫을 수 있는 자리들, pairs: `[`·`(` → 닫는 자리, tags: 여는 태그 자리 → 짝
- */
-function indexPairs(text) {
+// 표와 본문 모두 같은 길이의 닫는 백틱이 있을 때만 인라인 코드로 읽는다.
+function indexCode(text) {
   const ticks = new Map();
   const newlines = [];
   for (let i = 0; i < text.length;) {
@@ -326,14 +330,21 @@ function indexPairs(text) {
     listOf(ticks, end - i).push(i);
     i = end;
   }
-  const codeAt = (i) => {
+  return (i) => {
     const start = runEnd(text, i);
     const size = start - i;
     const close = firstFrom(ticks.get(size), start);
     if (close === undefined || close > (firstFrom(newlines, start) ?? text.length)) return null;
     return text.slice(start, close).trim() ? { start, close, next: close + size } : null;
   };
+}
 
+/**
+ * 짝을 한 번 훑어 미리 찾는다. 여는 표시마다 뒤를 다시 뒤지면 악성 글에서 길이의 제곱으로 느려진다.
+ * - closers: `**` 같은 구분자 → 닫을 수 있는 자리들, pairs: `[`·`(` → 닫는 자리, tags: 여는 태그 자리 → 짝
+ */
+function indexPairs(text) {
+  const codeAt = indexCode(text);
   const closers = new Map();
   const pairs = new Map();
   const tags = new Map();

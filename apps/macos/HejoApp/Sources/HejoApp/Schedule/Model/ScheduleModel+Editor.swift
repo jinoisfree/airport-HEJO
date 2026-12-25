@@ -9,7 +9,6 @@ extension ScheduleModel {
     func newSchedule(text: String, profile: String?) {
         var draft = ScheduleDraft()
         draft.text = text
-        draft.ask = text
         let scope = scope
         work { [self] in
             // 헤드와 받을 대화를 알아야 기본값을 정할 수 있다.

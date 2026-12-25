@@ -10,6 +10,20 @@ struct RecallScreenTests {
     private let item = RecallItem(id: "a", source: "sample", conversation: "group", branch: "main",
                                   role: "user", at: "", text: "합성 대화")
 
+    @Test func searchUsesServerCharacterLimit() {
+        let model = RecallScreenModel()
+        model.query = "  대화\n"
+        #expect(model.searchRequest == RecallRequest(op: "search", query: "대화", limit: 100))
+        model.filter = source.id
+        let boundary = String(repeating: "🇰🇷", count: 256)
+        model.query = boundary
+        #expect(model.searchRequest == RecallRequest(op: "search", source: source.id, query: boundary, limit: 100))
+        for invalid in [boundary + "가", "a\0b", " \n", ""] {
+            model.query = invalid
+            #expect(model.searchRequest == nil)
+        }
+    }
+
     @Test func separatePermissions() {
         var entry = RecallRegistration(source: source.id, device: source.device, kind: source.kind)
         #expect(entry.request(revision: 3) == nil)

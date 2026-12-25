@@ -63,14 +63,14 @@ async def _query(service: Service, topic: str, profile: str, text: str) -> str |
                 "내일부터 매일 오전 9시에 뉴스 검색해서 요약해줘 · 예약 목록 · 예약 취소 번호")
     if asks(r"프로젝트|주제|이 프로젝트|프로젝트 정보|대기|내 답이 필요한 일"):
         pid = service.get_topic(topic)["project_id"]
-        if text.startswith("주제") or "주제 목록" in text:
+        if "주제" in text:
             page = service.list_topics(pid, {})
             return "최근 주제\n" + "\n".join(f"{t['title']} · {t['status']}" for t in page["items"])
         if "대기" in text or "내 답" in text:
             pending = service.list_pending({"project_id": pid})
             return (f"이 프로젝트의 허락·질문 {pending['count']}건, 대기 카드 주제 {len(pending['card_topics'])}개"
                     + (" 이상" if pending["truncated"] else ""))
-        if "목록" in text:
+        if "목록" in text or "리스트" in text:
             return "최근 프로젝트\n" + "\n".join(p["name"] for p in service.list_projects({})["items"])
         project = service.get_project(pid)
         members = ", ".join(m["profile"] for m in project["members"])

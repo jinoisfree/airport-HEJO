@@ -141,12 +141,13 @@ function setup(t, { height }) {
     chat: { ...emptyChat('t1'), loading: false, items: [mine('m1', 1), agent('m2', 2), writing('m3', 3)] }, sends: [], sentSeq: {},
   };
   const sent = [];
+  let olderCalls = 0;
   let lab = null;
   const root = new FakeElement('div');
   new FakeElement('div').append(root);
   const unmount = mountChat(root, {
     store: { get: () => state, subscribe: (fn) => { render = fn; return () => {}; } }, ui: {}, api: {},
-    session: { onForget: () => () => {}, markSeen() {}, currentTopic: () => lab?.unlisted ?? null },
+    session: { onForget: () => () => {}, markSeen() {}, currentTopic: () => lab?.unlisted ?? null, loadOlder() { olderCalls++; } },
     // 진짜 outbox처럼 바로 대기줄에 넣는다. 화면은 다음 프레임에야 다시 그린다.
     outbox: { send: (topicId, item) => { sent.push([topicId, item]); state = { ...state, sends: [...state.sends, { ...item, topicId, state: 'sending' }] }; } },
     now: () => Date.parse(MESSAGE.created_at), timers: { set: () => 1, clear() {} }, window: globalThis.window,
@@ -154,6 +155,7 @@ function setup(t, { height }) {
   t.after(unmount);
   const scroller = find(root, 'chat-scroll');
   lab = {
+    get olderCalls() { return olderCalls; },
     sent, unlisted: null,   // 목록에는 없지만 session이 가진 열린 주제
     /** 글 목록 밖의 상태를 바꾼다. */
     change(values) { state = { ...state, ...values }; lab.frame(); },
@@ -193,6 +195,21 @@ function setup(t, { height }) {
 }
 
 const MOVED = [{ message_id: 'm3', seq: 5 }];
+
+test('최근 페이지가 모두 숨은 답이면 앞 페이지를 읽고, 앞 페이지가 없을 때만 빈 대화로 보인다', (t) => {
+  const lab = setup(t, { height: 60 });
+  const chat = { ...emptyChat('t1'), loading: false, items: [agent('m3', 3, { text: '[silent]' })] };
+  lab.change({ chat: { ...chat, before: 'cursor', error: { kind: 'network' } } });
+  assert.equal(lab.olderCalls, 0);
+  assert.equal(lab.seen('chat-reload').length, 1);
+  lab.change({ chat: { ...chat, before: 'cursor' } });
+  assert.deepEqual(lab.order, []);
+  assert.equal(lab.olderCalls, 1);
+  assert.equal(lab.seen('chat-empty').length, 0);
+  lab.change({ chat });
+  assert.equal(lab.seen('chat-empty').length, 1);
+  assert.equal(lab.olderCalls, 1);
+});
 
 // ── 내 글이 왔을 때 ──
 

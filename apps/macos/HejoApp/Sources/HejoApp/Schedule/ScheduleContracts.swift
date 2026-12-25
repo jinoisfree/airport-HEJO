@@ -510,6 +510,7 @@ struct ScheduleCheckState: Equatable {
     var canLoadMore = false
     /// 예약을 읽지 못한 직원의 이름.
     var unreadable: [String] = []
+    var noFindingsText: String { unreadable.isEmpty ? "고칠 것이 없어요" : "읽은 예약 가운데 고칠 것은 없어요" }
     /// 아직 Hermes로 옮기지 못한 매일 예약의 수.
     var moving = 0
 }

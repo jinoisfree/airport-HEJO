@@ -111,7 +111,8 @@ def split(files: list[Path], groups: int) -> list[list[str]]:
     for size, name in sorted(((file.stat().st_size, str(file.relative_to(PLUGIN))) for file in files), reverse=True):
         index = min(range(len(loads)), key=lambda i: loads[i][0])
         loads[index] = (loads[index][0] + size, [*loads[index][1], name])
-    return [names for _, names in loads]
+    # 크기가 0인 파일이 여러 개면 빈 묶음이 남을 수 있다. 인자 없는 pytest는 전체를 다시 실행한다.
+    return [names for _, names in loads if names]
 
 
 def main() -> int:

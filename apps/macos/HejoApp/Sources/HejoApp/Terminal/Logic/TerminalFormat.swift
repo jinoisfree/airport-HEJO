@@ -29,18 +29,20 @@ enum TerminalFormat {
     static func contextPercent(used: Int?, limit: Int?, percent: Int?) -> Int? {
         if let percent { return min(100, max(0, percent)) }
         guard let used, let limit, limit > 0 else { return nil }
-        return min(100, max(0, Int((Double(used) / Double(limit) * 100).rounded())))
+        let fraction = Double(min(limit, max(0, used))) / Double(limit)
+        return Int((fraction * 100).rounded())
     }
 
     /// 토큰 수를 `72K` 모양으로.
     static func tokens(_ value: Int?) -> String {
         guard let value else { return "알 수 없음" }
-        if value >= 1_000_000 { return trimmed(Double(value) / 1_000_000) + "M" }
-        if value >= 1_000 { return trimmed(Double(value) / 1_000) + "K" }
+        if value >= 1_000_000 { return oneDecimal(Double(value) / 1_000_000) + "M" }
+        if value >= 1_000 { return oneDecimal(Double(value) / 1_000) + "K" }
         return String(value)
     }
 
-    private static func trimmed(_ value: Double) -> String {
+    /// 토큰과 첨부 크기는 소수 첫째 자리까지 표시하고 끝의 .0은 생략한다.
+    static func oneDecimal(_ value: Double) -> String {
         let rounded = (value * 10).rounded() / 10
         return rounded == rounded.rounded() ? String(Int(rounded)) : String(rounded)
     }

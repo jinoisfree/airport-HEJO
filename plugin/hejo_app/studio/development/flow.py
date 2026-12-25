@@ -45,8 +45,8 @@ def line(value, limit: int = LINE_CHARS) -> str:
     return text.split("\n", 1)[0].strip()[:limit]
 
 
-def instant(value) -> float | None:
-    """원본 시각 문자열(ISO 8601, Z·오프셋·소수 초 허용) → UTC 초. 읽지 못하면 None."""
+def _parse_time(value) -> datetime | None:
+    """ISO 8601 시각을 읽는다. 시간대가 없는 서버 저장 값은 UTC다."""
     if not isinstance(value, str) or not value.strip() or len(value) > 64:
         return None
     text = value.strip()
@@ -56,8 +56,14 @@ def instant(value) -> float | None:
         found = datetime.fromisoformat(text)
     except ValueError:
         return None
-    if found.tzinfo is None:
-        found = found.replace(tzinfo=timezone.utc)      # 시간대가 없는 값은 UTC로 읽는다(서버 저장 형식)
+    return found if found.tzinfo is not None else found.replace(tzinfo=timezone.utc)
+
+
+def instant(value) -> float | None:
+    """원본 시각을 UTC 초로 읽는다. 읽지 못하면 None."""
+    found = _parse_time(value)
+    if found is None:
+        return None
     try:
         return found.timestamp()
     except (OverflowError, OSError, ValueError):
@@ -66,10 +72,14 @@ def instant(value) -> float | None:
 
 def stamp(value) -> str | None:
     """timeline 항목의 at: 원본 시각을 UTC "YYYY-MM-DDTHH:MM:SSZ"로 맞춘다. 모르면 None."""
-    seconds = instant(value)
-    if seconds is None:
+    found = _parse_time(value)
+    if found is None:
         return None
-    return datetime.fromtimestamp(seconds, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    try:
+        utc = found.astimezone(timezone.utc)
+    except OverflowError:
+        return None
+    return utc.isoformat(timespec="seconds").removesuffix("+00:00") + "Z"
 
 
 def _str(value, default=None):
@@ -342,17 +352,32 @@ def questions(raw) -> list[dict]:
 
 # ---- 선택지 ----
 
+def _options(value) -> list:
+    return value if isinstance(value, list) else []
+
+
 def _thinking(options) -> list[dict]:
     return [{"id": t["id"], "label": safe(t.get("label"), 100) or t["id"], "is_default": _bool(t.get("isDefault"))}
-            for t in options or [] if isinstance(t, dict) and isinstance(t.get("id"), str)]
+            for t in _options(options) if isinstance(t, dict) and isinstance(t.get("id"), str)]
+
+
+def _models(value, *, review: bool = False) -> list[dict]:
+    result = []
+    for m in _options(value):
+        if not isinstance(m, dict) or not isinstance(m.get("id"), str):
+            continue
+        item = {"id": m["id"], "label": safe(m.get("label"), 200) or m["id"],
+                "is_default": _bool(m.get("isDefault")), "thinking": _thinking(m.get("thinkingOptions"))}
+        if review:
+            item["reason"] = line(m["reason"]) if isinstance(m.get("reason"), str) else None
+        result.append(item)
+    return result
 
 
 def models(output) -> dict:
     """workflow.models 출력 → {models: [id, label, is_default, thinking], error}."""
     output = output if isinstance(output, dict) else {}
-    items = [{"id": m["id"], "label": safe(m.get("label"), 200) or m["id"], "is_default": _bool(m.get("isDefault")),
-              "thinking": _thinking(m.get("thinkingOptions"))}
-             for m in output.get("models") or [] if isinstance(m, dict) and isinstance(m.get("id"), str)]
+    items = _models(output.get("models"))
     error = output.get("error")
     return {"models": items, "error": line(error) if isinstance(error, str) else None}
 
@@ -361,16 +386,12 @@ def review_options(output) -> dict:
     """workflow.review-options 출력 → {providers: [provider, mode, reason, models]}."""
     output = output if isinstance(output, dict) else {}
     providers = []
-    for p in output.get("providers") or []:
+    for p in _options(output.get("providers")):
         if not isinstance(p, dict) or p.get("provider") not in PROVIDERS:
             continue
-        found = [{"id": m["id"], "label": safe(m.get("label"), 200) or m["id"], "is_default": _bool(m.get("isDefault")),
-                  "thinking": _thinking(m.get("thinkingOptions")),
-                  "reason": line(m["reason"]) if isinstance(m.get("reason"), str) else None}
-                 for m in p.get("models") or [] if isinstance(m, dict) and isinstance(m.get("id"), str)]
         providers.append({"provider": p["provider"], "mode": safe(p.get("mode"), 40),
                           "reason": line(p["reason"]) if isinstance(p.get("reason"), str) else None,
-                          "models": found})
+                          "models": _models(p.get("models"), review=True)})
     return {"providers": providers}
 
 

@@ -174,6 +174,10 @@ enum SettingsAPIError: Error, Equatable, Sendable {
     /// `request_conflict`·`hire_template_missing`, V7.5). `role`은 `role_conflict`의 `details.role`(모르는 값은 글자 그대로).
     case conflict(code: String, message: String, role: String? = nil)
 
+    static func displayText(for error: Error) -> String {
+        (error as? SettingsAPIError)?.displayText ?? "서버에 요청하지 못했어요."
+    }
+
     var displayText: String {
         switch self {
         case .confirmationRequired(let message): return message

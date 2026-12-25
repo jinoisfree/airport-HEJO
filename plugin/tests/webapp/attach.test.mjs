@@ -357,6 +357,17 @@ test('HEIC의 크기 한도는 바뀐 크기로, 개수 한도는 고를 때 본
   assert.deepEqual(env.refused(), ['t3', '빔.heic: 빈 파일은 올릴 수 없어요.']);
 });
 
+test('새 주제의 첨부 합계에 변환 대기 중인 HEIC 원본 크기를 더하지 않는다', async () => {
+  const env = setup();
+  env.jpegSize = 4 * MIB;
+  await env.add([heic('a.heic', 14 * MIB), heic('b.heic', 14 * MIB), paper('c.pdf', 8 * MIB)], NEW);
+  assert.deepEqual(env.states(NEW), ['a.jpg:ready', 'b.jpg:ready', 'c.pdf:ready']);
+  assert.deepEqual(env.refused(), [NEW, '']);
+  await env.add([paper('d.pdf', 1)], NEW);
+  assert.equal(env.chips(NEW).length, 3);
+  assert.deepEqual(env.refused(), [NEW, 'd.pdf: 한 번에 보내는 첨부는 모두 합쳐 16MB까지예요.']);
+});
+
 test('HEIC를 바꾸는 사이 지우거나 로그아웃하면 결과를 버린다', async () => {
   const env = setup();
   env.saving = [];

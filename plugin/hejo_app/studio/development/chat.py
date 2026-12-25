@@ -25,7 +25,7 @@ class ChatPort(Protocol):
         """지금 답하는 중인지."""
 
     def messages(self, topic_id: str) -> list[dict]:
-        """[{"seq": int, "author": "user" | "agent", "text": str}]"""
+        """[{"seq": int, "author": "user" | "agent", "text": str}]. 생성 시각이 있으면 at도 전한다."""
 
 
 def notice(readiness: dict) -> str:

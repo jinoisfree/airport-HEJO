@@ -37,7 +37,12 @@ struct TopicStartCardView: View {
             }
             input(card, recipient: recipient, mention: mention)
                 .overlay(alignment: .topLeading) {
-                    if let mention { mentionList(mention.members, query: mention.query).alignmentGuide(.top) { $0[.bottom] + 6 } }
+                    if let mention {
+                        ComposerMentionList(members: mention.members, mentionIndex: mentionIndex) {
+                            accept($0, mention.query)
+                        }
+                        .alignmentGuide(.top) { $0[.bottom] + 6 }
+                    }
                 }
                 .zIndex(1)
             if let notice = card.notice {
@@ -125,30 +130,6 @@ struct TopicStartCardView: View {
         caret = location
         caretRequest = CaretRequest(id: caretRequest.id + 1, location: location)
         mentionIndex = 0
-    }
-
-    private func mentionList(_ members: [Member], query: MentionQuery) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            ForEach(Array(members.enumerated()), id: \.element.id) { index, member in
-                Button { accept(member, query) } label: {
-                    HStack(spacing: 8) {
-                        AvatarView(profile: member.profile, name: member.displayNameOrProfile, size: 18)
-                        Text(member.displayNameOrProfile).font(.system(size: 12, weight: .medium))
-                        Text("@" + member.profile).font(.mono(11)).foregroundStyle(palette.composerDim)
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.horizontal, 8).frame(height: 26)
-                    .background(index == mentionIndex ? palette.composerHover : .clear, in: RoundedRectangle(cornerRadius: 6))
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.hejo(.row))
-                .accessibilityLabel("멘션 \(member.displayNameOrProfile)")
-            }
-        }
-        .padding(6).frame(width: 240)
-        .background(palette.composerBackground, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(palette.composerBorder, lineWidth: 1))
-        .shadow(color: .black.opacity(0.25), radius: 8, y: 3)
     }
 
     // MARK: 첨부 표시(이름·지우기)

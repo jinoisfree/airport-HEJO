@@ -190,6 +190,8 @@ enum FlowFixture {
         let cross = StudioDevFlowChoice(method: "cross", build: "parallel", model: nil, review: nil, placement: "wait")
         #expect(StudioFlowNames.choiceLabel(cross) == "교차개발 · 병렬모델구현")
         #expect(StudioFlowNames.workerLabel(StudioDevWorker(provider: "claude", model: "", thinking: nil)) == "Claude Code · 현재 모델 · 모델 기본값")
+        #expect(StudioFlowNames.workerLabel(provider: "codex", model: "m", thinking: "low") == "Codex · m · low")
+        #expect(StudioFlowNames.workerLabel(provider: "other", model: "m", thinking: nil) == "other · m · 모델 기본값")
         #expect(StudioFlowNames.methodLabel(F.flow()) == "방식 미정")
         #expect(StudioFlowNames.methodLabel(F.flow(brainstorm: true)) == "브레인스토밍")
         #expect(StudioFlowNames.methodLabel(F.flow(mode: "federated", method: "parallel")) == "병렬개발")

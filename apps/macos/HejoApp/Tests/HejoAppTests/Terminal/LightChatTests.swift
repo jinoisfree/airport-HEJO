@@ -95,12 +95,12 @@ import Testing
         #expect(model.switchTerminalMode())
         try #require(await waitUntil { model.lightReady && model.pendingForSelectedTopic.count == 2 })
         let items = model.pendingForSelectedTopic
-        model.updateAnswers(["q1": "월별"], for: items[1])
+        model.updateAnswers(["q1": ["월별"]], for: items[1])
         try #require(model.switchTerminalMode())
         #expect(model.pendingForSelectedTopic.isEmpty)
         try #require(model.switchTerminalMode())
         try #require(await waitUntil { model.lightReady && model.pendingForSelectedTopic == items })
-        #expect(model.answers(for: items[1]) == ["q1": "월별"])
+        #expect(model.answers(for: items[1]) == ["q1": ["월별"]])
         let a = h.server.gate("POST", approval)
         let q = h.server.gate("POST", question)
         let first = Task { await model.perform(.respondApproval(items[0], .deny)) }

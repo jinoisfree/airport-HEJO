@@ -386,6 +386,21 @@ struct ScheduleModelSaveTests {
 
     // MARK: 창
 
+    @Test func emptyListExampleOpensWithItsSchedule() async throws {
+        let rig = await ScheduleRig().open()
+        let example = try #require(ScheduleEmptyView.examples.first { $0.title == "아침 브리핑" })
+        await rig.send(.newSchedule(text: example.text, profile: nil))
+        let initial = try #require(rig.state.editor?.initial)
+        var desk = ScheduleEditorDesk(isNew: true, initial: initial, now: ScheduleFixture.now, zone: ScheduleFixture.seoul)
+        #expect(!desk.isDirty)
+        #expect(desk.payload.rule.kind == .daily)
+        #expect(desk.payload.rule.time == 420)
+        #expect(desk.payload.ask == "오늘 일정, 날씨, 급한 메일을 정리해 줘")
+        desk.write("매일 9시에 뉴스를 알려 줘", now: ScheduleFixture.now)
+        #expect(desk.payload.rule.kind == nil)
+        #expect(desk.hint?.matched == false)
+    }
+
     /// 맡길 직원: 정해 준 직원, 고른 직원, 헤드 순서. 받을 대화는 헤드면 관제실, 아니면 그 직원이 있는 프로젝트의 새 대화.
     @Test func defaultStaffAndDestination() async {
         let rig = await ScheduleRig().open()

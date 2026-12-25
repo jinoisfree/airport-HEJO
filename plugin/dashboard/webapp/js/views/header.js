@@ -1,6 +1,6 @@
 // 관제실 그림 오른쪽 칸: 이름·연결, 진행 중·확인 필요·통화, 주제·새 주제. 모양과 문구는 맥 LightHeader와 같고, 통화는 대화 자리를 넓히려고 맥의 위 막대에서 옮겨 왔다.
 import { topicSummary } from '../counts.js';
-import { h, icon } from '../dom.js';
+import { h, icon, setText } from '../dom.js';
 
 const BRANCHES = ['phase', 'expired', 'stream', 'head', 'projects', 'projectId', 'topicId', 'topics', 'pending', 'pendingInfo', 'cardTopicIds', 'cardProjects'];
 
@@ -118,8 +118,4 @@ export function mountHeader({ column, call }, { store, ui }) {
     unsubscribe();
     column.replaceChildren(call);
   };
-}
-
-function setText(node, text) {
-  if (node.textContent !== text) node.textContent = text;
 }

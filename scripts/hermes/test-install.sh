@@ -23,6 +23,13 @@ cat > "$HERMES_BIN" <<'STUB'
 set -eu
 case "$*" in
   "--run-module pip freeze") echo "stub==1"; exit ;;
+  "--run-module httpx")
+    case "${PROBE:-}" in
+      missing) echo "No module named 'httpx'" >&2; exit 1 ;;
+      package) echo "No module named httpx.__main__; 'httpx' is a package" >&2; exit 1 ;;
+      silent) exit 1 ;;
+    esac
+    exit 0 ;;
   --run-module*) exit 0 ;;
   "gateway run --listen 127.0.0.1:"*)
     CALLS=$(dirname "$(dirname "$0")")/calls
@@ -60,6 +67,17 @@ test -n "$HEJO_E2E_PASSWORD" && echo swift >> "$CALLS"
 STUB
 chmod +x "$T/bin/"*
 fail=0
+for probe in missing package silent unavailable; do
+  bin=$HERMES_BIN
+  if [ "$probe" = unavailable ]; then bin="$T/bin/absent"; fi
+  rc=0
+  PROBE="$probe" HERMES_BIN="$bin" bash "$HERE/check-deps.sh" > "$T/out" 2>&1 || rc=$?
+  case "$probe" in
+    package) [ "$rc" = 0 ] && grep -qx '있음: httpx' "$T/out" ;;
+    missing) [ "$rc" = 1 ] && grep -qx '없음: httpx' "$T/out" ;;
+    *) [ "$rc" = 1 ] && grep -q 'Hermes 모듈 확인 실패' "$T/out" && ! grep -qx '있음: httpx' "$T/out" ;;
+  esac && echo "통과: 모듈 확인 $probe" || { echo "실패: 모듈 확인 $probe"; fail=1; }
+done
 if bash "$HERE/install.sh" > "$T/out" 2>&1 &&
    grep -qx -- '-p default plugins disable hejo' "$CALLS" &&
    grep -qx -- '-p kai plugins disable hejo' "$CALLS" &&

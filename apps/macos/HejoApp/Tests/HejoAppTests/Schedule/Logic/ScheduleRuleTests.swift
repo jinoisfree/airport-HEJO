@@ -78,6 +78,7 @@ struct ScheduleRuleTests {
     @Test(arguments: [
         "0 9 1 1 *", "0 9 1,15 * *", "0 9 1 * 1", "0 9-17 * * 1-5", "5 9-17/2 * * *", "*/7 9-17 * * *", "0 9-9/3 * * *", "0 22-6/2 * * *",
         "0 9 */20 * *", "0  9 L * *", "0 9 * * * 30", "0,30 9 * * *", "0 9 * * L5",
+        "0 9-11,15-17 * * *", "*/30 9-11,15-17 * * *", "0 9-11/2,15-17/2 * * *",
     ])
     func keepsForeignCronUntouched(_ expression: String) {
         let rule = ScheduleRule.draft(of: ScheduleFixture.job(cron: expression))

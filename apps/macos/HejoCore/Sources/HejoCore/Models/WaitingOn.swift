@@ -63,13 +63,6 @@ public enum WaitingState: String, Sendable, Codable, CaseIterable {
     case failed
 }
 
-/// 목록에서 읽지 못한 항목 하나가 목록 전체의 읽기를 실패시키지 않게 한다.
-struct Lenient<Value: Decodable>: Decodable {
-    let value: Value?
-
-    init(from decoder: Decoder) throws { value = try? Value(from: decoder) }
-}
-
 extension Topic {
     /// 맡긴 일이 남아 있는가(보관 여부를 보지 않는다. 서버의 ACTIVE 필터·개수와 같은 규칙).
     public var hasOpenWork: Bool {

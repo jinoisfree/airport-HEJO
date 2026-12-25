@@ -508,6 +508,27 @@ def test_flow_plugin_rejection_and_unavailable(env):
     assert odd["result"] == {"ok": False, "detail": FLOW_REJECTED}
 
 
+def test_timeline_utc_year_boundaries():
+    rows = flows.timeline([
+        {"kind": "user_message", "seq": 1, "at": "0001-01-01T00:00:00+01:00"},
+        {"kind": "assistant_message", "seq": 2, "at": "9999-12-31T23:59:59.999999Z"},
+        {"kind": "assistant_message", "seq": 3, "at": "2026-01-01T01:00:00.123+09:00"},
+    ], 100)
+    assert [item["at"] for item in rows] == [None, "9999-12-31T23:59:59Z", "2025-12-31T16:00:00Z"]
+
+
+def test_flow_options_ignore_malformed_lists():
+    assert flows.models({"models": 1, "error": "오류"}) == {"models": [], "error": "오류"}
+    assert flows.review_options({"providers": True}) == {"providers": []}
+    providers = flows.review_options({"providers": [
+        {"provider": "claude", "models": 1},
+        {"provider": "codex", "models": [{"id": "m", "thinkingOptions": 1, "reason": "설명"}]},
+    ]})["providers"]
+    assert providers[0]["models"] == []
+    assert providers[1]["models"] == [
+        {"id": "m", "label": "m", "is_default": False, "thinking": [], "reason": "설명"}]
+
+
 def test_flow_options(env):
     job = create(env)
     env.connector.replies["workflow.models"] = {

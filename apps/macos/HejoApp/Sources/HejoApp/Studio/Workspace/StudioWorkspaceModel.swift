@@ -986,7 +986,11 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
 
     /// 새 탭 취소: 적던 첫 글도 버린다(보낸 것은 없다).
     func cancelNewTab() {
-        if let id = composingTab { texts[id + "|new"] = nil }
+        if let id = composingTab {
+            let key = id + "|new"
+            texts[key] = nil
+            photoDrafts[key] = nil
+        }
         composingTab = nil
     }
 
@@ -1474,6 +1478,14 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
 
     /// 압축 타임라인 항목의 결과. 시작·진행 중 항목은 nil(아직 기다림)이다.
     nonisolated static func compactionOutcome(_ item: StudioDevTimelineItem) -> StudioCompaction? {
+        // Paseo의 summary는 압축을 시작한 이유이고 결과는 status에 있다.
+        switch item.status?.lowercased() {
+        case "loading", "running": return nil
+        case "failed", "error": return .failed
+        case "cancelled", "canceled": return .cancelled
+        case "completed": return .completed
+        default: break
+        }
         let text = (item.kind + " " + item.summary).lowercased()
         if ["fail", "error", "실패"].contains(where: text.contains) { return .failed }
         if ["cancel", "취소"].contains(where: text.contains) { return .cancelled }

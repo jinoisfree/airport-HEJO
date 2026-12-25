@@ -262,12 +262,14 @@ def test_list_memory_paging(env):
     assert [i["id"] for i in r["items"]] == newest[1:3]
     assert (r["total"], r["limit"], r["offset"]) == (5, 2, 1)
     assert env.api.list_memory({"offset": "10"})["items"] == []
+    assert env.api.list_memory({"limit": "0" * 5000 + "2"})["limit"] == 2
 
 
 @pytest.mark.parametrize("query, field", [
     ({"status": "removed"}, "status"), ({"kind": "nope"}, "kind"),
     ({"limit": "0"}, "limit"), ({"limit": "101"}, "limit"), ({"limit": "x"}, "limit"), ({"limit": "-1"}, "limit"),
     ({"offset": "-1"}, "offset"), ({"offset": "1.5"}, "offset"),
+    ({"limit": "9" * 5000}, "limit"),
 ])
 def test_list_memory_invalid(env, query, field):
     with pytest.raises(ApiError) as ei:
@@ -414,7 +416,10 @@ def test_patch_remind_at_with_content_fields(env):
     assert (r["body"], r["version"], "remind_at" in r) == ("새 본문", 3, False)
 
 
-@pytest.mark.parametrize("value", ["내일", "", "  ", "2026-13-01", "2026-01-09T25:00:00Z", 20260109, 1.5, True, [], {}])
+@pytest.mark.parametrize("value", [
+    "내일", "", "  ", "2026-13-01", "2026-01-09T25:00:00Z", 20260109, 1.5, True, [], {},
+    "0001-01-01T00:00:00+09:00", "9999-12-31T23:59:59-01:00",
+])
 @pytest.mark.parametrize("extra", [{}, {"line": "같이 고칠 줄"}, {"keywords": ["새"]}])
 def test_patch_remind_at_invalid_changes_nothing(env, value, extra):
     a = env.add("결정 A")
@@ -550,8 +555,7 @@ def test_list_record_matches_contract_example(env):
     item = dict(want["items"][0], sources=[{"topic_id": want["items"][0]["topic_id"], "seq_from": 1, "seq_to": 2,
                                             "profiles": ["atlas", "mira"]}])
     _seed_example_item(env.mem.store, item)
-    # 예시의 요청 쿼리에는 limit이 없지만 응답은 limit 2다(계약 예시 불일치, 보고). 응답 값을 맞추려고 limit 2로 부른다
-    got = env.api.list_memory({**ex["request"]["query"], "limit": str(want["limit"])})
+    got = env.api.list_memory({key: str(value) for key, value in ex["request"]["query"].items()})
     assert json.dumps(got, ensure_ascii=False) == json.dumps(want, ensure_ascii=False)
 
 

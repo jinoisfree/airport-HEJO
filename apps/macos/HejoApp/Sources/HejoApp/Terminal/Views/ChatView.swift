@@ -1657,7 +1657,7 @@ struct PendingCard: View {
     @Environment(\.palette) private var palette
     @Environment(\.isLightTerminal) private var light
     @Local private var busy = false
-    private var answers: [String: String] {
+    private var answers: [String: [String]] {
         get { model.answers(for: item) }
         nonmutating set { model.updateAnswers(newValue, for: item) }
     }
@@ -1813,7 +1813,7 @@ struct PendingCard: View {
                 if let choices = entry.choices, !choices.isEmpty {
                     choiceButtons {
                         ForEach(choices, id: \.self) { choice in
-                            let selected = isSelected(entry, choice)
+                            let selected = QuestionAnswers.isSelected(current: answers[entry.qid], choice: choice)
                             Button { toggle(entry, choice) } label: {
                                 Text(choice).font(.system(size: 12))
                                     .padding(.horizontal, 10).frame(minHeight: 26)
@@ -1825,7 +1825,7 @@ struct PendingCard: View {
                         }
                     }
                 } else {
-                    TextField("답", text: Binding(get: { answers[entry.qid] ?? "" }, set: { answers[entry.qid] = $0 }))
+                    TextField("답", text: Binding(get: { answers[entry.qid]?.first ?? "" }, set: { answers[entry.qid] = [$0] }))
                         .textFieldStyle(.roundedBorder).font(.system(size: 12))
                 }
             }
@@ -1835,10 +1835,6 @@ struct PendingCard: View {
                 .foregroundStyle(TerminalPalette.amberInk).background(Color(hex: 0xF2A900), in: RoundedRectangle(cornerRadius: 6))
         }
         .buttonStyle(.hejo).disabled(busy)
-    }
-
-    private func isSelected(_ entry: PendingQuestion, _ choice: String) -> Bool {
-        QuestionAnswers.isSelected(current: answers[entry.qid], choice: choice)
     }
 
     private func toggle(_ entry: PendingQuestion, _ choice: String) {

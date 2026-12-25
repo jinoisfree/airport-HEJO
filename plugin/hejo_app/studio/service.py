@@ -313,15 +313,8 @@ class ServiceChat:
     def busy(self, topic_id: str) -> bool:
         return bool(self._run(self._busy, topic_id))
 
-    def _messages(self, topic_id):
-        rows = self.service.store.all(
-            "SELECT seq, author_kind, text FROM (SELECT seq, author_kind, text FROM messages WHERE topic_id = ? "
-            "ORDER BY seq DESC LIMIT ?) ORDER BY seq", (topic_id, _CHAT_HISTORY))
-        return [dict(seq=int(r["seq"]), author="user" if r["author_kind"] == "user" else "agent", text=r["text"] or "")
-                for r in rows]
-
     def messages(self, topic_id: str) -> list[dict]:
-        return self._run(self._messages, topic_id)
+        return [{k: row[k] for k in ("seq", "author", "text", "at")} for row in self.history(topic_id)]
 
     def _history(self, topic_id):
         rows = self.service.store.all(

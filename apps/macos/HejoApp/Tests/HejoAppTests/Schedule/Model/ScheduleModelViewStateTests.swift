@@ -219,6 +219,18 @@ struct ScheduleModelViewStateTests {
 
     // MARK: 점검
 
+    @Test func recheckReportsOnlyWhatWasRead() async {
+        let rig = await ScheduleRig().open()
+        await rig.send(.selectTab(.check))
+        rig.cron.gate.breaks("jobs mira", ScheduleFakeCron.refusal(503, "busy"))
+        await rig.send(.recheck)
+        #expect(rig.state.check.unreadable == ["미라"])
+        #expect(rig.state.toast?.text == "읽은 예약 가운데 고칠 것은 없어요.")
+        rig.cron.gate.breaks("jobs mira", nil)
+        await rig.send(.recheck)
+        #expect(rig.state.toast?.text == "고칠 것이 없어요.")
+    }
+
     @Test func checkTab() async {
         let rig = ScheduleRig([
             ScheduleFixture.job { $0.nextRunAt = Self.at(25, 9); $0.heartbeatAge = 8 },

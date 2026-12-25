@@ -83,8 +83,10 @@ struct TopicDraft: Equatable, Sendable {
             text = stashed
             stashed = ""
         } else {
-            historyOffset = offset - 1
-            text = history[history.count - (offset - 1)]
+            // 대화 페이지를 다시 읽어 지난 글이 줄었다면 남은 범위에서 이어 본다.
+            let next = min(offset - 1, history.count)
+            historyOffset = next
+            text = history[history.count - next]
         }
         return true
     }

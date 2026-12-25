@@ -3344,7 +3344,6 @@ class JobService:
             keyed = flows.timeline_keyed(raw_items, SUMMARY, preserve_time=True) if items_ok else []
         except Exception:
             keyed, items_ok = [], False
-        items = [i for _, i in keyed]
         relays = job["relays"]
         decisions = job["decisions"]
         failures = decisions.get("failures") if type(decisions.get("failures")) is int else 0

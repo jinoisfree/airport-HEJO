@@ -3,6 +3,26 @@ import Testing
 
 @MainActor
 struct FinanceInboxTests {
+    @Test func paymentNoticesShowMovementAndFundingUnit() {
+        let points = FinanceInboxView.Entry(row: [
+            "source": "네이버페이", "kind": "earn", "funding": "points", "currency": "KRW", "amount": "50"
+        ])
+        #expect(points.kind == "포인트 적립")
+        #expect(points.amountText == "50P")
+        for (kind, title) in [("refund", "환불"), ("topup", "페이 충전"), ("payment", "카드대금 납부"),
+                              ("approve", "승인"), ("cancel", "취소")] {
+            let entry = FinanceInboxView.Entry(row: [
+                "source": "네이버페이", "kind": kind, "currency": "KRW", "amount": "50"
+            ])
+            #expect(entry.kind == title)
+            #expect(entry.amountText == "50 KRW")
+        }
+        let bank = FinanceInboxView.Entry(row: ["source": "예시은행", "direction": "deposit", "amount": "50"])
+        #expect(bank.kind == "입금")
+        #expect(bank.amountText == "50 (통화 미확인)")
+        #expect(FinanceInboxView.Entry(row: [:]).amountText == nil)
+    }
+
     @Test func moaAnswersUseOnlyActiveSourceBanks() throws {
         let row = ["type": "question", "id": "deposit", "account_id": "to", "amount": "500"]
         let accounts = [["id": "to", "kind": "bank"], ["id": "from", "kind": "bank"],

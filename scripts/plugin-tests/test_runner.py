@@ -145,6 +145,14 @@ def test_without_the_tool_tests_run_here(project):
     assert project.run()[:2] == (3, NO_TOOL + "\n")
 
 
+def test_empty_files_do_not_run_the_entire_suite_again(project):
+    project.write("plugin/tests/test_empty.py", "")
+    project.write("plugin/tests/test_blank.py", "")
+    code, out, err = project.run("--jobs", "2")
+    assert code == 0, out + err
+    assert "전체 3개 중 3개 실행" in out
+
+
 def test_lost_tests_are_a_failure(project):
     project.write("plugin/tests/test_crash.py", "import os\ndef test_x(): os._exit(0)\ndef test_y(): pass\n")
     code, out, _ = project.run()

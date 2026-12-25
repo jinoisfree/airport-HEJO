@@ -60,8 +60,10 @@ function refusal(file, uploads, isTogether) {
   if (kindOf(file) === 'image' && live.filter((item) => item.kind === 'image').length >= LIMITS.attachImages) {
     return `이미지는 한 메시지에 ${LIMITS.attachImages}개까지 붙일 수 있어요.`;
   }
-  const total = live.reduce((sum, item) => sum + item.size, size);
-  if (isTogether && isSized && total > LIMITS.attachBytes) return `${name}: 한 번에 보내는 첨부는 모두 합쳐 ${LIMIT_TEXT}까지예요.`;
+  if (isTogether && isSized) {
+    const total = live.reduce((sum, item) => isHeic(item) ? sum : sum + item.size, size);
+    if (total > LIMITS.attachBytes) return `${name}: 한 번에 보내는 첨부는 모두 합쳐 ${LIMIT_TEXT}까지예요.`;
+  }
   return '';
 }
 

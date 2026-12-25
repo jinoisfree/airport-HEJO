@@ -129,6 +129,18 @@ test('7 표: 정렬, 모자란 칸과 넘치는 칸, 칸 안의 |', () => {
   assert.equal(line('| a | b |\n| c | d |'), '| a | b |\n| c | d |');
 });
 
+test('표 안의 인라인 코드는 여는 백틱과 같은 수로 닫힐 때까지 한 칸에 남는다', () => {
+  const table = renderMarkdown('| 코드 | 뒤 |\n|---|---|\n| ``a|b`` | 1 |\n| ``a`|b`` | 2 |');
+  const cells = elements(table).filter((node) => node.tag === 'td');
+  assert.deepEqual(cells.map((node) => node.textContent), ['a|b', '1', 'a`|b', '2']);
+});
+
+test('닫히지 않은 백틱은 다음 표 열을 가리지 않는다', () => {
+  const table = renderMarkdown('| 코드 | 뒤 |\n|---|---|\n| ``a | 1 |\n| `b | 2 |');
+  const cells = elements(table).filter((node) => node.tag === 'td');
+  assert.deepEqual(cells.map((node) => node.textContent), ['``a', '1', '`b', '2']);
+});
+
 test('8 글자 색 다섯 가지만', () => {
   assert.equal(line('<span color="빨강">가</span><span color=\'주황\'>나</span><span color="초록">다</span><span color="파랑">라</span><span color="보라">**마**</span>'),
     '<span.md-color-red>가</span><span.md-color-orange>나</span><span.md-color-green>다</span><span.md-color-blue>라</span><span.md-color-purple><strong>마</strong></span>');

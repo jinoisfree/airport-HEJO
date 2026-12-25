@@ -10,11 +10,24 @@ import json
 
 import pytest
 
-from fake_hermes import Complete, Delta, FakeHermes, Gate, Wait
+from fake_hermes import Complete, Delta, FakeHermes, Gate, Usage, Wait
 from harness import TestClock, async_test, make_env, new_topic, parse_sse, send, wait_for
 from hejo_app.errors import ApiError
 from hejo_app.events import EVENT_TYPES, EventBus, encode_data, format_sse_event
 from hejo_app.store import Store
+
+
+@async_test
+async def test_context_percent_tracks_partial_usage_events(hermes_home):
+    fake = FakeHermes.with_team()
+    async with make_env(hermes_home, fake=fake) as env:
+        _, tid = await new_topic(env, ("mira",))
+        for usage, expected in ((Usage(10, 100), 10), (Usage(75, None), 75), (Usage(0, None), 0)):
+            fake.script("mira", usage, Complete("답"))
+            await send(env, tid, "요청", ["mira"])
+            await env.idle()
+            context = await env.ok(await env.get(f"/topics/{tid}/agents/mira/context"))
+            assert (context["used"], context["limit"], context["percent"]) == (usage.used, 100, expected)
 
 
 # -- SSE 형식 ---------------------------------------------------------------------------------------------------

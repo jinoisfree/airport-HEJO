@@ -275,18 +275,17 @@ final class TerminalModel {
     private(set) var messages = ListState<Message>()
     private(set) var pending = PendingBoard() {
         didSet {
-            if pending.items != oldValue.items {
-                syncTickets()
-                schedules.resultsChanged()
-            }
-            if !answerDrafts.isEmpty && pending.items != oldValue.items {
+            guard pending.items != oldValue.items else { return }
+            syncTickets()
+            schedules.resultsChanged()
+            if !answerDrafts.isEmpty {
                 let remaining = Set(pending.items.map(\.id))
                 answerDrafts = answerDrafts.filter { remaining.contains($0.key) }
             }
         }
     }
     // 같은 질문 카드를 다시 그릴 때에도 작성 중인 답은 요청 단위로 메모리에만 유지한다.
-    private var answerDrafts: [String: [String: String]] = [:]
+    private var answerDrafts: [String: [String: [String]]] = [:]
     // 같은 대기 카드가 헤드와 직원 대화, 펫에 함께 보일 수 있다.
     @ObservationIgnored private var respondingIDs: Set<String> = []
     /// 대기 목록 읽기가 실패한 뒤 다시 읽기까지 기다리는 초. 다 쓰면 다음 재연결 때 다시 읽는다.
@@ -758,11 +757,11 @@ final class TerminalModel {
         return pending.items(forTopic: id)
     }
 
-    func answers(for item: Pending) -> [String: String] {
+    func answers(for item: Pending) -> [String: [String]] {
         answerDrafts[item.id] ?? [:]
     }
 
-    func updateAnswers(_ answers: [String: String], for item: Pending) {
+    func updateAnswers(_ answers: [String: [String]], for item: Pending) {
         guard item.kind == .question, pendingForSelectedTopic.contains(item),
               presentation.mode == .full || lightReady else { return }
         answerDrafts[item.id] = answers.isEmpty ? nil : answers
@@ -1359,28 +1358,30 @@ final class TerminalModel {
         Task { await loadPendingAndSummary(plugin: plugin) }
     }
 
-    /// 보던 화면을 떠난다. 스킬·예약에서 쓰던 글이 있으면 먼저 묻고(그만두면 `go`를 부르지 않는다), 아티팩트·예약이면 들어오기 전 대화로 되돌린다.
-    private func leaveScreen(then go: @escaping @MainActor () -> Void) {
+    /// 스킬·예약에서 쓰던 글이 있으면 먼저 묻는다. 갈 대화를 따로 고르지 않았으면 들어오기 전 대화로 되돌린다.
+    private func leaveScreen(restoreConversation: Bool = true, then go: @escaping @MainActor () -> Void) {
         switch navigation.screen {
         // 연결이 끊기면 스킬 화면이 내려가 쓰던 글도 물을 창도 없다.
         case .skills where phase.isConnected: skillMarket?.requestLeave(go)
-        case .artifacts: leaveArtifacts(); go()
+        case .artifacts:
+            if restoreConversation { leaveArtifacts() }
+            go()
         case .schedule:
             schedules.requestLeave { [weak self] in
-                self?.leaveSchedule()
+                if restoreConversation { self?.leaveSchedule() }
                 go()
             }
         case .chat, .settings, .skills: go()
         }
     }
 
-    /// 고른 대화를 채팅에서 연다. 스킬에서 쓰던 글을 묻는 동안에는 옮기지 않고 거짓을 돌려준다. 버리기를 고르면 그때 옮긴다.
+    /// 고른 대화를 채팅에서 연다. 스킬·예약에서 쓰던 글을 묻는 동안에는 원래 대화로 돌아갈 자리를 유지한다.
     @discardableResult
     func openInChat(_ select: @escaping @MainActor (TerminalModel) -> Void) -> Bool {
-        let before = deskReturn
-        deskReturn = nil  // 갈 대화가 정해졌으므로 아티팩트나 예약에 들어오기 전 대화를 다시 읽지 않는다
-        navigation.leave { [weak self] in
+        leaveScreen(restoreConversation: false) { [weak self] in
             guard let self else { return }
+            let before = deskReturn
+            deskReturn = nil
             navigation.showChat()
             select(self)
             // 금융 대화로 갔으면 금융을 나갈 때 돌아갈 곳은 결과물의 대화가 아니라 아티팩트에 들어오기 전 대화다.
@@ -3519,8 +3520,8 @@ final class TerminalModel {
             // 내 글은 목록에 붙기 전에 읽음 장부에 적는다(펫 답장·다른 기기의 글은 이 이벤트로만 온다).
             if data.message.authorKind == .user {
                 readReceipts.record(messageID: data.message.id, topicID: data.message.topicID, deliveries: data.deliveries)
+                receivedOwnMessage(data)
             }
-            if data.message.authorKind == .user { receivedOwnMessage(data) }
             if data.message.schedule != nil { schedules.resultsChanged() }
             if let topicID = selectedTopicID { await messagesLoader?.apply(event, topicID: topicID) }
             if data.message.authorKind == .agent, let deliveryID = data.message.deliveryID {

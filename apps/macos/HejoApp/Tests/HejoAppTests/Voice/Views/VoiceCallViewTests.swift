@@ -303,6 +303,20 @@ struct VoiceCallViewTests {
         #expect(nodes.contains { $0.label == "자막, 일정 알려 줘" || $0.value == "자막, 일정 알려 줘" })
     }
 
+    @Test("끊긴 통화의 상단 버튼은 진행 중이라고 읽지 않는다")
+    func failedCallAccessibility() async throws {
+        let calling = FakeVoiceCalling(.failed(.connectionLost))
+        let window = RowInteraction.show(Self.styled(VoiceCallButton(calling: calling, compact: false, showsControls: true)),
+                                         size: CGSize(width: 460, height: 120))
+        defer { RowInteraction.close(window) }
+        try #require(await waitUntil(timeout: .seconds(5)) {
+            RowInteraction.find(window, identifier: "voice.open").contains { $0.label == "통화 끊김" }
+        })
+        let nodes = RowInteraction.nodes(window)
+        #expect(!nodes.contains { $0.label == "진행 중인 통화" || $0.title == "진행 중인 통화" })
+        #expect(!nodes.contains { $0.identifier == "voice.hangUp" })
+    }
+
     // MARK: 그림
 
     @Test("라이트·다크와 모든 상태를 그린다")

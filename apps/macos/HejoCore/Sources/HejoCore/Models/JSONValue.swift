@@ -1,5 +1,12 @@
 import Foundation
 
+/// 목록에서 읽지 못한 항목 하나가 목록 전체의 읽기를 실패시키지 않게 한다.
+struct Lenient<Value: Decodable>: Decodable {
+    let value: Value?
+
+    init(from decoder: Decoder) throws { value = try? Value(from: decoder) }
+}
+
 /// 모양을 미리 알 수 없는 JSON 값(오류 `details` 등)을 담는 값 타입.
 public enum JSONValue: Sendable, Hashable, Codable {
     case null

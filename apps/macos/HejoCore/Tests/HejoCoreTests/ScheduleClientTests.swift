@@ -166,6 +166,12 @@ struct ScheduleClientExampleTests {
         await #expect(throws: ScheduleError.profileMismatch) { try await scheduleClient(other).answer(profile: "atlas", runID: "s1") }
     }
 
+    @Test("예약 실패 표식은 첫 줄에만 떼고 나머지 줄바꿈을 보존한다", arguments: [#"\r\n"#, #"\r"#])
+    func failureMarkerWithCarriageReturn(newline: String) async throws {
+        let transport = ScheduleFakeTransport(json: #"{"messages":[{"role":"assistant","content":"[CRON_FAILURE]\#(newline)첫째\r\n둘째"}]}"#)
+        #expect(try await scheduleClient(transport).answer(profile: "atlas", runID: "s1") == "첫째\r\n둘째")
+    }
+
     @Test("만들기 예시: 언제나 멈춘 채, 이유와 함께 보낸다")
     func create() async throws {
         let example = try ExampleFiles.load("hermes", "cron-create-ok.json")

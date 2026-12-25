@@ -70,19 +70,16 @@ enum NameRules {
 
 /// 질문 카드의 선택·제출 규칙(H2).
 enum QuestionAnswers {
-    /// 선택지를 눌렀을 때의 새 답. 여러 개 고르기(`multi_select`)는 `, `로 이어 한 문자열로 만든다(형식은 계약의 [미확인] 항목).
-    static func toggled(current: String?, choice: String, multiSelect: Bool) -> String {
-        var values = (current ?? "").components(separatedBy: ", ").filter { !$0.isEmpty }
-        if multiSelect {
-            if let index = values.firstIndex(of: choice) { values.remove(at: index) } else { values.append(choice) }
-        } else {
-            values = [choice]
-        }
-        return values.joined(separator: ", ")
+    /// 선택지에도 쉼표가 들어갈 수 있어 제출할 때까지 원문과 선택 순서를 유지한다.
+    static func toggled(current: [String]?, choice: String, multiSelect: Bool) -> [String] {
+        guard multiSelect else { return [choice] }
+        var values = current ?? []
+        if let index = values.firstIndex(of: choice) { values.remove(at: index) } else { values.append(choice) }
+        return values
     }
 
-    static func isSelected(current: String?, choice: String) -> Bool {
-        (current ?? "").components(separatedBy: ", ").contains(choice)
+    static func isSelected(current: [String]?, choice: String) -> Bool {
+        current?.contains(choice) == true
     }
 
     /// 카드 대신 대화창에 직접 답했을 때 카드에 넣는 답. 끼워 넣은 글이 늦게 닿아도 답을 잃지 않게 글을 그대로 담고,
@@ -100,9 +97,9 @@ enum QuestionAnswers {
     }
 
     /// 제출 본문: 모든 `qid`를 담고, 답하지 않은 것은 `nil`(건너뜀).
-    static func payload(for question: QuestionPending, answers: [String: String]) -> [String: String?] {
+    static func payload(for question: QuestionPending, answers: [String: [String]]) -> [String: String?] {
         Dictionary(uniqueKeysWithValues: question.questions.map { entry in
-            let value = answers[entry.qid] ?? ""
+            let value = answers[entry.qid]?.joined(separator: ", ") ?? ""
             return (entry.qid, value.isEmpty ? nil : value)
         })
     }

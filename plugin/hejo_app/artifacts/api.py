@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import json
 import re
 from typing import Any
 
@@ -14,18 +13,9 @@ from fastapi import Request, Response
 from fastapi.responses import JSONResponse
 
 from .. import errors
+from ..request_body import required_body as _body
 from . import files
 from .repo import ArtifactRepo
-
-
-async def _body(request: Request) -> Any:
-    raw = await request.body()
-    if not raw.strip():
-        raise errors.invalid_request("요청 본문이 필요합니다.")
-    try:
-        return json.loads(raw)
-    except (ValueError, UnicodeDecodeError):
-        raise errors.invalid_request("요청 본문이 올바른 JSON이 아닙니다.") from None
 
 
 def _artifact_id(request: Request) -> str:

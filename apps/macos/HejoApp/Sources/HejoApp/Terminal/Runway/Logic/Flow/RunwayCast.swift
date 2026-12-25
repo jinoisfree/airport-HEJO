@@ -3,53 +3,34 @@
 import CoreGraphics
 
 enum RunwayCast {
-    static let skins: [UInt32] = [0xF6C9A8, 0xEDB590, 0xD29A72, 0xB97F5A]
-    static let hairs: [UInt32] = [0x23262E, 0x3B2A20, 0x6B4526, 0x8C6A3F, 0xB9B4AC]
-    static let pants: [UInt32] = [0x2D3A5A, 0x46506A, 0x6B5140, 0x1F2937, 0x7A8399]
-    static let bright: [UInt32] = [0xF26B4E, 0x2F80ED, 0xF2C94C, 0x27AE60, 0x9B6BDF, 0xE86AA6, 0x3FB6C9, 0xF4F1EA]
-    static let bags: [UInt32] = [0xF2B01E, 0xFF7B72, 0x4CC38A, 0x5B8DEF, 0xB79CFF, 0xD9C7A0, 0x3FB6C9]
-
     /// 승객 생김새와 크기(시안 `mkPax`). 아이·은발·정장, 가끔 재미있는 캐릭터. 특공대는 나오지 않는다.
     static func passenger(_ rng: inout SeededRandom) -> (look: PersonLook, size: Double) {
         var look = PersonLook()
         look.bag = rng.pick([PersonBag.carrier, .backpack, .handbag, .handbag])
-        look.bagColor = rng.pick(bags)
-        look.shirt = rng.pick(bright)
-        look.pants = rng.pick(pants)
-        look.skin = rng.pick(skins)
-        look.hair = rng.pick(hairs)
+        look.bagColor = rng.pick(BeltColors.bags)
+        look.shirt = rng.pick(BeltColors.bright)
+        look.pants = rng.pick(BeltColors.pants)
+        look.skin = rng.pick(BeltColors.skin)
+        look.hair = rng.pick(BeltColors.hair)
         look.longHair = rng.next() < 0.4
         look.skirt = rng.next() < 0.25
         look.cap = rng.next() < 0.15
         look.suit = false
-        look.capColor = rng.pick(bags)
+        look.capColor = rng.pick(BeltColors.bags)
         look.phase = rng.next()
         var size = 0.86 + rng.next() * 0.1
         let k = rng.next()
         if k < 0.12 {
             size *= 0.7; look.bag = .backpack; look.skirt = false
         } else if k < 0.22 {
-            look.hair = 0xC9C5BD; look.longHair = false
+            look.hair = BeltColors.elderHair; look.longHair = false
         } else if k < 0.32 {
             look.suit = true; look.skirt = false; look.shirt = 0x2B3350
         } else if k < 0.40 {
-            applyFun(&look, rng.pick(FunCharacter.allCases)); size = 0.9
+            look.dress(as: rng.pick(FunCharacter.allCases)); size = 0.9
         }
         if look.bag == .carrier { look.bag = .handbag }                        // 계단에서는 가방을 들고 오른다
         return (look, size)
-    }
-
-    /// 재미있는 캐릭터의 옷(시안 `FUNS`).
-    static func applyFun(_ look: inout PersonLook, _ fun: FunCharacter) {
-        look.role = .fun(fun)
-        look.skirt = false; look.longHair = false; look.suit = false; look.cap = false
-        switch fun {
-        case .astronaut: look.shirt = 0xEEF2F8; look.pants = 0xDCE3EE; look.bag = .backpack; look.bagColor = 0xC9D2E3
-        case .nightHero: look.shirt = 0x8E929C; look.pants = 0x23262E; look.bag = .none
-        case .blueHero: look.shirt = 0x3B8FE8; look.pants = 0x3B8FE8; look.hair = 0x1F2A44; look.bag = .none
-        case .fighter: look.skin = 0xF6C9A8; look.bag = .none
-        case .dino: look.shirt = 0x3DBE6B; look.pants = 0x3DBE6B; look.bag = .carrier; look.bagColor = 0xFF7B72
-        }
     }
 
     /// 정비사(시안 `mkMech`). 0 엔진, 1 꼬리날개 작업대, 2 앞바퀴.
@@ -76,7 +57,7 @@ enum RunwayCast {
         look.role = .swat(RunwayTuning.swatBuilds[i])
         look.skin = [0xF6C9A8, 0xC98A63, 0xEDB590, 0xD29A72, 0xF6C9A8][i]
         look.hair = 0x23262E
-        look.shirt = 0x566D99; look.pants = 0x485C85; look.capColor = 0x141824
+        look.shirt = StaffOutfit.swatShirt; look.pants = StaffOutfit.swatPants; look.capColor = StaffOutfit.swatCap
         look.phase = Double(i) * 0.31
         return look
     }
@@ -87,7 +68,7 @@ enum RunwayCast {
         var look = PersonLook()
         look.shirt = rng.pick([0x2B3E9A, 0x2B3E9A, 0x1F2937])
         look.pants = 0x15181F
-        look.skin = rng.pick(skins)
+        look.skin = rng.pick(BeltColors.skin)
         look.hair = 0x15181F
         look.capColor = 0
         look.bagColor = 0

@@ -17,21 +17,8 @@ struct DevicePreview: Sendable {
 
 enum DeviceRunState: Equatable { case idle, pending, running, stopping }
 
-struct ResourceHandle: Sendable {
-    let id: UUID
-    let generation: UUID
-}
-
 protocol DeviceExecutor: Sendable {
     func execute(_ request: DeviceRequest) async throws -> String
-}
-
-protocol ResourceOwner {
-    func release(_ handle: ResourceHandle) throws
-}
-
-@MainActor protocol PreviewSource {
-    var preview: DevicePreview? { get }
 }
 
 @MainActor protocol AccessPolicy {

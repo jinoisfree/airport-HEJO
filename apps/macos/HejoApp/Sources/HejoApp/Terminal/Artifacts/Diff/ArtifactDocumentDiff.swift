@@ -112,7 +112,7 @@ enum ArtifactDocumentDiff {
                 i = lines[i...].firstIndex { MarkdownParser.closesFence($0, opened: line) }.map { $0 + 1 } ?? lines.count
                 // 코드 안의 공백은 뜻이 있어 원문 그대로 견준다.
                 add(.block, from: start, key: lines[start..<i].joined(separator: "\n"))
-            } else if let header = tableHeader(lines, at: start) {
+            } else if let header = MarkdownParser.tableHeader(lines, at: start)?.cells {
                 i += 1
                 while i < lines.count, lines[i].contains("|"), !isBlank(lines[i]) { i += 1 }
                 let rows = [header] + lines[(start + 2)..<i].map { cells($0, count: header.count) }
@@ -144,7 +144,7 @@ enum ArtifactDocumentDiff {
 
     private static func startsBlock(_ lines: [String], at i: Int) -> Bool {
         isFence(lines[i]) || isHeading(lines[i]) || isRule(lines[i]) || isQuote(lines[i])
-            || MarkdownParser.ListLine(lines[i]) != nil || tableHeader(lines, at: i) != nil
+            || MarkdownParser.ListLine(lines[i]) != nil || MarkdownParser.tableHeader(lines, at: i) != nil
     }
 
     private static func isBlank(_ line: String) -> Bool { line.allSatisfy(\.isWhitespace) }
@@ -165,21 +165,9 @@ enum ArtifactDocumentDiff {
 
     private static func isQuote(_ line: String) -> Bool { line.drop { $0 == " " }.hasPrefix(">") }
 
-    private static func tableHeader(_ lines: [String], at i: Int) -> [String]? {
-        guard i + 1 < lines.count, lines[i].contains("|"), lines[i + 1].contains("-") else { return nil }
-        let header = MarkdownParser.splitCells(lines[i])
-        let marks = MarkdownParser.splitCells(lines[i + 1])
-        guard !header.isEmpty, marks.count == header.count else { return nil }
-        let isMark = { (cell: String) in
-            let core = cell.trimmingCharacters(in: CharacterSet(charactersIn: ":"))
-            return !core.isEmpty && core.allSatisfy { $0 == "-" }
-        }
-        return marks.allSatisfy(isMark) ? header : nil
-    }
-
     /// 파서처럼 머리의 칸 수에 맞춘다.
     private static func cells(_ line: String, count: Int) -> [String] {
-        let cells = MarkdownParser.splitCells(line).prefix(count)
+        let cells = MarkdownInlineParser.splitCells(line).prefix(count)
         return cells + Array(repeating: "", count: count - cells.count)
     }
 

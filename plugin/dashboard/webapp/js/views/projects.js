@@ -1,7 +1,7 @@
 // 프로젝트 창: 맥 라이트 모드의 헤드 정보(이름, Hermes 연결, 실시간 상태)에 프로젝트 목록·알림·로그아웃을 더한다.
 import { STATUS_TONE, errorText } from '../contract.js';
 import { topicSummary } from '../counts.js';
-import { h, icon } from '../dom.js';
+import { h, icon, setText } from '../dom.js';
 import { answerTopic } from '../store.js';
 
 const BRANCHES = ['stream', 'head', 'projects', 'projectId', 'topics', 'pending', 'pendingInfo', 'cardTopicIds', 'cardProjects', 'push', 'user'];
@@ -160,8 +160,4 @@ function pushWord({ supported, installed, available, permission, enabled }) {
   if (available === false || (installed && !supported)) return '사용 불가';
   if (enabled) return '켜짐';
   return permission === 'denied' ? '거부됨' : '꺼짐';
-}
-
-function setText(node, text) {
-  if (node.textContent !== text) node.textContent = text;
 }

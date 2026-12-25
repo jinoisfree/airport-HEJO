@@ -1,17 +1,10 @@
 // 입력칸 위에 뜨는 @직원·/명령·/스킬 목록(맥 ComposerMentionList)과 도움말·스킬 창. 찾기와 실행은 commands.js가 한다.
 import { COMMANDS, prepareSkills, suggest } from '../commands.js';
 import { errorText } from '../contract.js';
-import { h } from '../dom.js';
+import { avatarColor, h } from '../dom.js';
 
 const GAP = 6;
 const NAMES = Object.freeze({ mention: '직원 고르기', command: '명령 고르기', skill: '스킬 고르기' });
-
-/** 맥 AvatarPalette의 다섯 색 가운데 하나(FNV-1a). 색 값은 menu.css에 있다. */
-function avatarColor(profile) {
-  let hash = 2166136261;
-  for (const byte of new TextEncoder().encode(profile)) hash = Math.imul(hash ^ byte, 16777619) >>> 0;
-  return hash % 5;
-}
 
 function rowContent(kind, { id, label, alias, detail }) {
   if (kind === 'mention') {

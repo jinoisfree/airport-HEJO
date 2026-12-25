@@ -184,6 +184,8 @@ async def test_chat_mode_uses_general_chat_once_and_never_touches_paseo(hermes_h
         assert store.scalar("SELECT COUNT(*) FROM deliveries WHERE topic_id = ?", (job["topic_id"],)) == 1
         status = (await env.post("/studio/jobs", dict(command="status", job_id=job["job_id"]))).json()
         assert [i["actor"] for i in status["timeline"]][:2] == ["user", "parent"]
+        times = store.all("SELECT created_at FROM messages WHERE topic_id = ? ORDER BY seq", (job["topic_id"],))
+        assert [i["at"] for i in status["timeline"]] == [row["created_at"] for row in times]
         assert status["job"]["state"] == "waiting" and "complete" in status["job"]["capabilities"]
         assert status["changes"] == {"files": [], "commits": []}
         refused = await env.post("/studio/jobs", dict(command="prepare_push", request_id="req_chat_2", job_id=job["job_id"],

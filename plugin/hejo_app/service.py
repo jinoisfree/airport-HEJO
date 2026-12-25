@@ -1601,7 +1601,6 @@ class Service:
         session = self.store.one("SELECT * FROM topic_sessions WHERE topic_id = ? AND profile = ?", (topic_id, profile))
         used = session["context_used"] if session else None
         limit = session["context_limit"] if session else None
-        percent = session["context_percent"] if session else None
         updated_at = session["context_updated_at"] if session else None
         source = "hermes_usage" if (used is not None or limit is not None) else None
         estimated: bool | None = False if source else None
@@ -1610,8 +1609,8 @@ class Service:
             if window is not None:
                 limit = window
                 source = source or "model_info"
-        if percent is None and used is not None and limit:
-            percent = round(used * 100 / limit)
+        # 사용량과 한도가 각각 갱신되면 저장된 비율은 이전 값일 수 있다.
+        percent = round(used * 100 / limit) if used is not None and limit else None
         return {
             "topic_id": topic_id, "profile": profile, "used": used, "limit": limit, "percent": percent,
             "estimated": estimated, "source": source, "updated_at": updated_at,

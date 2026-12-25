@@ -19,7 +19,7 @@ final class ProjectSettingsModel: ObservableObject {
     }
 
     func load() async {
-        do { workspaceRoot = try await api.workspaceRoot(); message = nil } catch { message = Self.text(error) }
+        do { workspaceRoot = try await api.workspaceRoot(); message = nil } catch { message = SettingsAPIError.displayText(for: error) }
         await loadArchived()
     }
 
@@ -37,7 +37,7 @@ final class ProjectSettingsModel: ObservableObject {
                 message = workspaceRoot == saved ? nil : "저장했지만 서버 값이 달라요."
                 return true
             } catch {
-                message = Self.text(error)
+                message = SettingsAPIError.displayText(for: error)
                 return false
             }
         }
@@ -46,7 +46,7 @@ final class ProjectSettingsModel: ObservableObject {
     // MARK: S24 보관한 주제
 
     func loadArchived() async {
-        do { archived = try await api.archivedTopics() } catch { archived = []; message = Self.text(error) }
+        do { archived = try await api.archivedTopics() } catch { archived = []; message = SettingsAPIError.displayText(for: error) }
     }
 
     /// `POST /topics/{id}/unarchive` 뒤 목록을 다시 읽는다.
@@ -55,11 +55,7 @@ final class ProjectSettingsModel: ObservableObject {
             try await api.unarchive(topicID: topic.id)
             message = nil
             onTopicRestored?(topic)
-        } catch { message = Self.text(error) }
+        } catch { message = SettingsAPIError.displayText(for: error) }
         await loadArchived()
-    }
-
-    private static func text(_ error: Error) -> String {
-        (error as? SettingsAPIError)?.displayText ?? "서버에 요청하지 못했어요."
     }
 }

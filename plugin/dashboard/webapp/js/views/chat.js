@@ -5,7 +5,7 @@ import { buttonState } from '../customercard.js';
 import { h, icon } from '../dom.js';
 import { isReply, isSilent } from '../store.js';
 import { artifactDetail } from './artifact.js';
-import { createRow, openTopicOf } from './chatrow.js';
+import { createRow, nameOf, openTopicOf } from './chatrow.js';
 
 const LEAVE_PX = 8;       // 맥의 맨 아래 판정. 이보다 위로 올리면 따라가지 않는다
 const ARRIVE_PX = 40;     // 답이 늘어나는 동안에는 손가락으로 끝에 딱 닿기 어렵다
@@ -108,6 +108,8 @@ export function mountChat(root, deps) {
     renderOlder(chat);
     renderFailure(chat ? chat.error : null);
     renderScreen(screenOf(state, chat));
+    // 숨은 답만 있는 첫 페이지는 높이가 바뀌지 않아 place()가 불리지 않을 수 있다.
+    if (!shown.length && chat?.before) loadOlder(true);
     showLatest();
     markSeen();
   }
@@ -243,7 +245,8 @@ export function mountChat(root, deps) {
     if (topicId !== null) {
       if (shown.length) return '';
       if (!chat || chat.loading) return 'reading';
-      return chat.error ? '' : 'none';
+      if (chat.error) return '';
+      return chat.before ? 'reading' : 'none';
     }
     const { projectId, head, stream, topics } = state;
     const isHead = projectId === null || projectId === head.projectId;
@@ -554,13 +557,4 @@ function contextOf(message, { projects, projectId, photos, ratings, settingAnswe
     deliveries: deliveries[id] ?? NONE,
     retryable: message.author_kind === 'agent' && message.state === 'failed' && Boolean(deliveryId) && !message.follow_up,
   };
-}
-
-function nameOf(profile, { projects, projectId }) {
-  const current = projects.find((project) => project.id === projectId);
-  for (const project of [current, ...projects]) {
-    const member = project?.members?.find((item) => item.profile === profile);
-    if (member) return member.display_name || profile;
-  }
-  return profile || '직원';
 }

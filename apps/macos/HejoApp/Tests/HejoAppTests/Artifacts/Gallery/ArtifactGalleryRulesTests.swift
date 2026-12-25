@@ -129,6 +129,7 @@ struct ArtifactGalleryRulesTests {
     // MARK: 작은 종이
 
     @Test func 문서의_앞부분을_덩어리로_나눈다() {
+        #expect(ArtifactSketch.blocks(markdown: #"|| ``a|b`` | c\|d |"#) == [.table([["", "a|b", "c|d"]])])
         let blocks = ArtifactSketch.blocks(markdown: """
         # 제주 **일정표**
 

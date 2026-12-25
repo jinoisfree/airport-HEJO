@@ -2,7 +2,8 @@
 // textarea는 한 번만 만든다(다시 만들면 한글 조합이 깨진다).
 import { parseCommand } from '../commands.js';
 import { LIMITS, errorText } from '../contract.js';
-import { h, icon } from '../dom.js';
+import { h, icon, setText } from '../dom.js';
+import { countChars } from '../newtopic.js';
 import { canRetry } from '../outbox.js';
 import { mountStrip } from './attachments.js';
 import { createMenu } from './menu.js';
@@ -14,8 +15,6 @@ const EMPTY_DRAFT = Object.freeze({ text: '', to: Object.freeze([]) });
 const NOBODY = Object.freeze({ known: false, members: [], mentioned: [], unknown: [], chosen: [], to: [], fallback: null, missing: false, profile: null, title: '' });
 
 const nameOf = (member) => member.display_name || member.profile;
-/** 서버(파이썬 len)와 같은 코드 포인트 수. */
-const countChars = (text) => (text.length <= LIMITS.sendTextChars ? text.length : [...text].length);
 
 // -- 순수한 계산 ---------------------------------------------------------------------------------------------------
 
@@ -193,7 +192,6 @@ function outboxItem(send, outbox) {
       }, '지우기')));
 }
 
-const setText = (node, text) => { if (node.textContent !== text) node.textContent = text; };
 const setAttr = (node, name, value) => { if (node.getAttribute(name) !== value) node.setAttribute(name, value); };
 
 export function mountComposer(root, deps) {

@@ -60,6 +60,25 @@ struct SSEParserTests {
         #expect(parser.retryMilliseconds == nil)
     }
 
+    @Test("잘못된 retry는 초기값과 직전 유효값, 같은 블록의 이벤트를 보존한다",
+          arguments: ["-1", "+1", "", " 2", "2 ", "12x", "１２", "\(Int.max)0"], ["\n", "\r", "\r\n"])
+    func retryRequiresASCIIDigits(value: String, newline: String) {
+        let invalid = "retry: \(value)\(newline)"
+        #expect(parse(invalid, chunk: 1).parser.retryMilliseconds == nil)
+
+        let block = ["retry: 3000", "id: a", "retry: \(value)", "data: 한글", "", ""].joined(separator: newline)
+        let (messages, parser) = parse(block, chunk: 1)
+        #expect(parser.retryMilliseconds == 3000)
+        #expect(parser.lastEventID == "a")
+        #expect(messages == [SSEMessage(id: "a", data: "한글")])
+    }
+
+    @Test("retry는 0과 Int 최댓값을 포함한다", arguments: [0, Int.max])
+    func retryBounds(milliseconds: Int) {
+        let (_, parser) = parse("retry: 0\(milliseconds)\n", chunk: 1)
+        #expect(parser.retryMilliseconds == milliseconds)
+    }
+
     @Test("빈 줄로 닫히지 않은 마지막 이벤트는 내지 않는다(표준 동작)")
     func unterminatedEventIsDropped() {
         let (messages, _) = parse("id: x-1\ndata: 끝나지 않음\n", chunk: 2)
