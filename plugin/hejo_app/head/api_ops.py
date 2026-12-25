@@ -129,10 +129,16 @@ def _query_int(query: dict[str, str], key: str, default: int, low: int, high: in
     raw = query.get(key)
     if raw is None or raw == "":
         return default
-    if not isinstance(raw, str) or not _DIGITS_RE.fullmatch(raw) or int(raw) < low or (high is not None and int(raw) > high):
+    value = None
+    if isinstance(raw, str) and _DIGITS_RE.fullmatch(raw):
+        try:
+            value = int(raw.lstrip("0") or "0")
+        except ValueError:  # 파이썬의 십진수 변환 자릿수 한도를 넘은 경우
+            pass
+    if value is None or value < low or (high is not None and value > high):
         span = f"{low}~{high} 사이의 정수" if high is not None else f"{low} 이상의 정수"
         raise errors.invalid_request(f"{key}는 {span}여야 합니다.", key)
-    return int(raw)
+    return value
 
 
 def _query_text(query: dict[str, str], key: str) -> str | None:

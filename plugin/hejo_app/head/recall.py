@@ -300,8 +300,15 @@ class Recall:
         full = render({t.id for t in ordered}, facts, False)
         if len(full) <= HEAD_INDEX_MAX_CHARS:
             return full
-        # 한도 초과: 프로젝트 줄은 모두, 그다음 최근 활동 순의 주제 줄, 남으면 사용자 사실
-        used = _size(head + [pline(projects[pid]) for pid in pids] + [INDEX_MORE_LINE])
+        # 안내를 남겨 두고 프로젝트, 최근 활동 순의 주제, 사용자 사실 순으로 채운다.
+        used = _size(head + [INDEX_MORE_LINE])
+        project_lines = []
+        for pid in pids:
+            line = pline(projects[pid])
+            used += len(line) + 1
+            if used > HEAD_INDEX_MAX_CHARS:
+                return "\n".join(head + project_lines + [INDEX_MORE_LINE])
+            project_lines.append(line)
         keep_topics: set[str] = set()
         keep_facts: list[MemoryItem] = []
         full_stop = False

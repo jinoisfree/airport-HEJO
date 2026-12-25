@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from hejo_app.customer_channel import row_to_message
 from hejo_app.customer_reader import PersistenceCustomerSessions
 from hejo_app.hermes_gateway import HermesCompat
 from hejo_app.runner import CustomerSessionsUnavailable
@@ -176,6 +177,15 @@ def test_history_walks_the_lineage_skips_summaries_and_dedupes_by_message_uid(st
     card = rows[2]
     assert card.display_metadata == {"customer_delivery_id": "cd_1"} and card.tool_calls[0]["function"]["name"] == "conduit_show"
     assert all(view.value == "display" for _, view in store.store.reads)  # 압축으로 보관된 행도 읽는다
+
+
+def test_unreadable_nested_card_does_not_block_later_messages(store):
+    card = _card("nested")
+    card.tool_calls[0]["function"]["arguments"] = "[" * 100_000
+    store.store.transcripts["root"] = [card, Row(11, "assistant", "다음 문의", "next")]
+    rows = PersistenceCustomerSessions().read_history("black-cow", "root")
+    assert [row_to_message(row) for row in rows] == [
+        ("카드를 읽지 못했어요", None, "invalid_json"), ("다음 문의", None, None)]
 
 
 def test_missing_store_is_empty_not_an_error(store):

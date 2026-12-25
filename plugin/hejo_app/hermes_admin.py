@@ -170,7 +170,7 @@ class HermesAdminAdapter:
 
     # -- 고용 --------------------------------------------------------------------------------------------------
     def create_profile(self, name: str, *, description: str | None, clone_from: str | None = "default") -> None:
-        if not valid_profile_name(name) or name != name.strip() or name == "default":
+        if not valid_profile_name(name) or name == "default":
             raise HermesError("새 프로필 이름이 Hermes 규칙에 맞지 않습니다.")
         params: dict[str, Any] = {"name": name}
         if clone_from is not None:

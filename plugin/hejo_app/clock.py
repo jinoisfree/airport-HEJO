@@ -49,11 +49,11 @@ def normalize_ts(text: object, zone: str) -> str | None:
         raw = raw[:-1] + "+00:00"
     try:
         value = datetime.fromisoformat(raw)
-    except ValueError:
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=in_zone(datetime.now(timezone.utc), zone).tzinfo)
+        return format_ts(value)
+    except (ValueError, OverflowError):  # UTC 변환으로 표현 가능한 연도 범위를 벗어날 수 있다.
         return None
-    if value.tzinfo is None:
-        value = value.replace(tzinfo=in_zone(datetime.now(timezone.utc), zone).tzinfo)
-    return format_ts(value)
 
 
 __all__ = ["Clock", "SystemClock", "format_ts", "parse_ts", "local_date", "in_zone", "normalize_ts", "time"]

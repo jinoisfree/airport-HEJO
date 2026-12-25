@@ -67,7 +67,7 @@ def parse_board(arguments: Any) -> tuple[dict[str, Any] | None, str | None]:
     if isinstance(arguments, str):
         try:
             obj = json.loads(arguments)
-        except ValueError:
+        except (ValueError, RecursionError):
             return None, "invalid_json"
     elif isinstance(arguments, dict):
         obj = arguments

@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import sys
 
-from harness import REPO_ROOT
+from harness import REPO_ROOT, async_test, make_env
 from hejo_app.hermes_admin import HermesAdminAdapter
 from hejo_app.hire import (
     LEAD_TEMPLATE, TEMPLATE_IDS, ToolsetPlan, load_templates, notify_hired, plan_toolsets, plugin_toolsets,
@@ -17,6 +17,19 @@ from hejo_app.hire import (
 )
 from hejo_app.runner import Skill, Toolset
 from test_hermes_admin import PublicModules
+
+
+@async_test
+async def test_profile_name_must_match_in_full_before_creating_any_profile(hermes_home):
+    async with make_env(hermes_home) as env:
+        name = "a" * 64
+        for invalid in ("atlas2\n", name + "\n", name + "a"):
+            response = await env.post("/hire", {"template": "developer", "name": invalid})
+            assert response.status_code == 400
+            assert response.json()["error"]["details"] == {"field": "name"}
+        assert env.fake.calls_of("create_profile") == []
+        hired = await env.ok(await env.post("/hire", {"template": "developer", "name": name}), 201)
+        assert hired["profile"]["name"] == name
 
 
 def test_public_skill_fields_only(tmp_path, monkeypatch, gateway_pool, caplog):

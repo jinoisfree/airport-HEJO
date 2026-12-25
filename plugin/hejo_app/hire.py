@@ -168,4 +168,4 @@ def notify_hired(hook: HiredHook | None, template_id: str, profile: str) -> bool
 
 
 def valid_profile_name(name: Any) -> bool:
-    return isinstance(name, str) and _NAME.match(name) is not None
+    return isinstance(name, str) and _NAME.fullmatch(name) is not None

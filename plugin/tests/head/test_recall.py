@@ -320,6 +320,17 @@ def test_index_over_limit_keeps_project_lines_first(world, monkeypatch):
     assert len(plan.block.split("\n\n")[1]) <= 120
 
 
+def test_index_keeps_only_whole_project_lines_that_fit_with_notice(world, monkeypatch):
+    header = HEAD_INDEX_MARKER + REF
+    notice = "(나머지는 도구 index로 확인)"
+    expected = "\n".join([header, "■ 홈서버 — 집 서버 운영", notice])
+    monkeypatch.setattr(recall_mod, "HEAD_INDEX_MAX_CHARS", len(expected))
+    assert world["rc"].plan(_flags(world), "").block.split("\n\n")[1] == expected
+
+    monkeypatch.setattr(recall_mod, "HEAD_INDEX_MAX_CHARS", len(expected) - 1)
+    assert world["rc"].plan(_flags(world), "").block.split("\n\n")[1] == "\n".join([header, notice])
+
+
 def test_hidden_removed_archived_items_not_in_index(world):
     w = world
     mem, m = w["mem"], w["m"]
