@@ -86,7 +86,10 @@ public struct SSEParser: Sendable {
         case "data": dataLines.append(value)
         case "event": eventName = value
         case "id": if !value.contains("\0") { idBuffer = value }
-        case "retry": if !value.isEmpty, value.allSatisfy(\.isASCII), let ms = Int(value) { retryMilliseconds = ms }
+        case "retry":
+            if value.allSatisfy({ $0.isASCII && $0.isNumber }), let ms = Int(value) {
+                retryMilliseconds = ms
+            }
         default: break
         }
     }

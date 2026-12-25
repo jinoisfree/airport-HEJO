@@ -64,20 +64,22 @@ public struct SkillHubClient: SkillHubService {
 
     public func install(identifier: String, profile: String) async throws -> HubAction {
         struct Body: Encodable { let identifier: String; let profile: String }
-        return try await write(
-            HubAction.self, "POST", "/api/skills/hub/install",
-            Body(identifier: identifier, profile: try Self.chosen(profile)))
+        return try await core.sendJSON(
+            HubAction.self, method: "POST", path: "/api/skills/hub/install",
+            body: Body(identifier: identifier, profile: try Self.chosen(profile)))
     }
 
     public func uninstall(name: String, profile: String) async throws -> HubAction {
         struct Body: Encodable { let name: String; let profile: String }
-        return try await write(
-            HubAction.self, "POST", "/api/skills/hub/uninstall", Body(name: name, profile: try Self.chosen(profile)))
+        return try await core.sendJSON(
+            HubAction.self, method: "POST", path: "/api/skills/hub/uninstall",
+            body: Body(name: name, profile: try Self.chosen(profile)))
     }
 
     public func updateAll(profile: String) async throws -> HubAction {
         struct Body: Encodable { let profile: String }
-        return try await write(HubAction.self, "POST", "/api/skills/hub/update", Body(profile: try Self.chosen(profile)))
+        return try await core.sendJSON(
+            HubAction.self, method: "POST", path: "/api/skills/hub/update", body: Body(profile: try Self.chosen(profile)))
     }
 
     public func updates(profile: String) async throws -> [HubUpdate] {
@@ -87,8 +89,8 @@ public struct SkillHubClient: SkillHubService {
 
     /// 작업 로그는 직원별이 아니라 작업 이름별이다. 그래서 `profile`을 붙이지 않는다.
     public func actionStatus(name: String) async throws -> HubActionStatus {
-        let response = try await send(
-            core, "GET", "/api/actions/\(pathSegment(name))/status", query: [("lines", String(Self.statusLines))])
+        let response = try await core.execute(
+            method: "GET", path: "/api/actions/\(pathSegment(name))/status", query: [("lines", String(Self.statusLines))])
         return try core.decode(HubActionStatus.self, from: response)
     }
 
@@ -100,8 +102,8 @@ public struct SkillHubClient: SkillHubService {
 
     public func setLocked(name: String, locked: Bool, profile: String) async throws {
         struct Body: Encodable { let name: String; let locked: Bool; let profile: String }
-        _ = try await send(
-            core, "PUT", "/api/skills/lock",
+        _ = try await core.execute(
+            method: "PUT", path: "/api/skills/lock",
             body: try HTTPCore.encodeBody(Body(name: name, locked: locked, profile: try Self.chosen(profile))))
     }
 
@@ -119,15 +121,15 @@ public struct SkillHubClient: SkillHubService {
 
     public func updateContent(name: String, content: String, profile: String) async throws {
         struct Body: Encodable { let name: String; let content: String; let profile: String }
-        _ = try await send(
-            core, "PUT", "/api/skills/content",
+        _ = try await core.execute(
+            method: "PUT", path: "/api/skills/content",
             body: try HTTPCore.encodeBody(Body(name: name, content: content, profile: try Self.chosen(profile))))
     }
 
     public func createSkill(name: String, content: String, category: String?, profile: String) async throws {
         struct Body: Encodable { let name: String; let content: String; let category: String?; let profile: String }
-        _ = try await send(
-            core, "POST", "/api/skills",
+        _ = try await core.execute(
+            method: "POST", path: "/api/skills",
             body: try HTTPCore.encodeBody(
                 Body(name: name, content: content, category: category, profile: try Self.chosen(profile))))
     }
@@ -177,17 +179,16 @@ public struct SkillHubClient: SkillHubService {
             let skillMD: String
             enum CodingKeys: String, CodingKey { case agent, skillMD = "skill_md" }
         }
-        let response = try await send(
-            plugin.core, "POST", "/skills/requirements",
-            body: try HTTPCore.encodeBody(Body(agent: agent, skillMD: skillMD)))
-        return try plugin.core.decode(SkillRequirements.self, from: response)
+        return try await plugin.core.sendJSON(
+            SkillRequirements.self, method: "POST", path: "/skills/requirements",
+            body: Body(agent: agent, skillMD: skillMD))
     }
 
     /// 본문을 보내는 칸이 없다. AI가 읽는 글은 플러그인이 직접 받은 공개 원문뿐이다(핸드오프 4.3절).
     public func explain(identifier: String, name: String, generate: Bool) async throws -> SkillExplainReply {
         struct Body: Encodable { let identifier: String; let name: String; let generate: Bool }
-        let response = try await send(
-            plugin.core, "POST", "/skills/explain",
+        let response = try await plugin.core.execute(
+            method: "POST", path: "/skills/explain",
             body: try HTTPCore.encodeBody(Body(identifier: identifier, name: name, generate: generate)),
             timeout: generate ? Self.slowTimeout : HTTPCore.requestTimeout)
         return try plugin.core.decode(SkillExplainReply.self, from: response)
@@ -229,7 +230,7 @@ public struct SkillHubClient: SkillHubService {
     ) async throws -> T {
         let response: HTTPResponse
         do {
-            response = try await send(plugin.core, "POST", path, body: try HTTPCore.encodeBody(body), timeout: timeout)
+            response = try await plugin.core.execute(method: "POST", path: path, body: try HTTPCore.encodeBody(body), timeout: timeout)
         } catch HejoError.http(let status, let message)
             where message.code == nil && (status == 405 || (status == 404 && Self.isMissingRoute(message.message))) {
             throw SkillHubError.catalogUnavailable
@@ -251,35 +252,13 @@ public struct SkillHubClient: SkillHubService {
 
     // MARK: 전송
 
-    /// 요청별 제한 시간으로 보내고 2xx가 아니면 계약대로 분류한 `HejoError`를 던진다.
-    private func send(
-        _ core: HTTPCore, _ method: String, _ path: String, query: HTTPCore.Query = [], body: Data? = nil,
-        timeout: TimeInterval = HTTPCore.requestTimeout
-    ) async throws -> HTTPResponse {
-        let request = try core.makeRequest(method: method, path: path, query: query, body: body, timeout: timeout)
-        let response: HTTPResponse
-        do {
-            response = try await core.transport.send(request)
-        } catch {
-            throw HejoError.fromTransport(error)
-        }
-        guard (200..<300).contains(response.status) else {
-            throw HejoError.classify(status: response.status, body: response.body)
-        }
-        return response
-    }
-
     private func get<T: Decodable>(
         _ type: T.Type, _ path: String, _ query: HTTPCore.Query, profile: String,
         timeout: TimeInterval = HTTPCore.requestTimeout
     ) async throws -> T {
-        let response = try await send(
-            core, "GET", path, query: query + [("profile", try Self.chosen(profile))], timeout: timeout)
+        let response = try await core.execute(
+            method: "GET", path: path, query: query + [("profile", try Self.chosen(profile))], timeout: timeout)
         return try core.decode(type, from: response)
-    }
-
-    private func write<T: Decodable, B: Encodable>(_ type: T.Type, _ method: String, _ path: String, _ body: B) async throws -> T {
-        try core.decode(type, from: try await send(core, method, path, body: try HTTPCore.encodeBody(body)))
     }
 
     /// 빈 직원 이름으로는 보내지 않는다. Hermes는 `profile`이 비면 기본 직원을 대상으로 삼는다.

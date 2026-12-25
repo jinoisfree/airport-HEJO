@@ -18,12 +18,12 @@ public struct ScheduleClient: ScheduleService {
 
     public func jobs(profile: String) async throws -> [ScheduleJob] {
         let response = try await send("GET", "/api/cron/jobs", profile: profile)
-        return try core.decode([ScheduleLossy<JobReply>].self, from: response)
+        return try core.decode([Lenient<JobReply>].self, from: response)
             .compactMap(\.value?.job).filter { $0.profile == profile }
     }
 
     public func runs(profile: String, jobID: String, limit: Int) async throws -> [ScheduleRun] {
-        struct Reply: Decodable { let runs: [ScheduleLossy<RunReply>] }
+        struct Reply: Decodable { let runs: [Lenient<RunReply>] }
         let response = try await send(
             "GET", try Self.path(jobID, "/runs"), profile: profile, query: [("limit", String(min(max(limit, 1), 100)))])
         let rows = try core.decode(Reply.self, from: response).runs.compactMap(\.value)
@@ -39,7 +39,7 @@ public struct ScheduleClient: ScheduleService {
             let kind: String?
             enum CodingKeys: String, CodingKey { case role, content, kind = "display_kind" }
         }
-        struct Reply: Decodable { let profile: String?; let messages: [ScheduleLossy<Row>] }
+        struct Reply: Decodable { let profile: String?; let messages: [Lenient<Row>] }
         let response = try await send(
             "GET", "/api/sessions/\(try scheduleSegment(runID))/messages", profile: profile,
             query: [("limit", "50"), ("order", "latest"), ("inline_images", "false")])
@@ -57,20 +57,20 @@ public struct ScheduleClient: ScheduleService {
     /// 직원이 Hermes에게 남긴 표시는 보이지 않는다. 알릴 것이 없다는 표시만 있으면 답이 없는 것이다.
     private static func shown(_ text: String) -> String? {
         if text.uppercased() == "[SILENT]" { return nil }
-        let lines = text.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+        let lines = text.split(maxSplits: 1, omittingEmptySubsequences: false, whereSeparator: \.isNewline)
         guard lines[0].trimmingCharacters(in: .whitespaces) == "[CRON_FAILURE]" else { return text }
         let reason = lines.dropFirst().joined().trimmingCharacters(in: .whitespacesAndNewlines)
         return reason.isEmpty ? nil : reason
     }
 
     public func targets(profile: String) async throws -> [DeliveryTarget] {
-        struct Reply: Decodable { let targets: [ScheduleLossy<TargetReply>] }
+        struct Reply: Decodable { let targets: [Lenient<TargetReply>] }
         let response = try await send("GET", "/api/cron/delivery-targets", profile: profile)
         return try core.decode(Reply.self, from: response).targets.compactMap(\.value?.target)
     }
 
     public func blueprints(profile: String) async throws -> [ScheduleBlueprint] {
-        struct Reply: Decodable { let blueprints: [ScheduleLossy<BlueprintReply>] }
+        struct Reply: Decodable { let blueprints: [Lenient<BlueprintReply>] }
         let response = try await send("GET", "/api/cron/blueprints", profile: profile)
         return try core.decode(Reply.self, from: response).blueprints.compactMap(\.value?.blueprint)
     }
@@ -189,12 +189,6 @@ func scheduleSegment(_ value: String) throws -> String {
         throw HejoError.unexpected("경로에 넣을 수 없는 값")
     }
     return pathSegment(value)
-}
-
-/// 목록의 한 칸. 읽지 못한 칸은 `nil`이 되어 나머지를 막지 않는다.
-struct ScheduleLossy<Value: Decodable>: Decodable {
-    let value: Value?
-    init(from decoder: Decoder) throws { value = try? Value(from: decoder) }
 }
 
 // MARK: - 응답 해독

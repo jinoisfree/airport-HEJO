@@ -324,17 +324,14 @@ public actor PageLoader<Item: Identifiable & Sendable> where Item.ID: Sendable {
         let known = Set(segments.flatMap { $0.items.map(\.id) })
         let fresh = Self.unique(page.items).compactMap { known.contains($0.id) ? joinHeld($0) : $0 }
         let segment = Segment(items: fresh, before: page.page.before, after: page.page.after)
-        let justLoaded: Int
         if direction == .above {
             segments.insert(segment, at: 0)
-            justLoaded = 0
         } else {
             segments.append(segment)
-            justLoaded = segments.count - 1
         }
         if let counts = page.counts { snapshot.counts = counts }
         reapplyRequestChanges()
-        evictIfNeeded(protecting: justLoaded)
+        evictIfNeeded(protecting: direction)
         finishMerge()
     }
 
@@ -358,9 +355,10 @@ public actor PageLoader<Item: Identifiable & Sendable> where Item.ID: Sendable {
     }
 
     /// 보관 상한을 넘으면 화면에서 먼 쪽 끝 페이지부터 내린다. 보이는 범위가 든 페이지는 내리지 않는다.
-    private func evictIfNeeded(protecting justLoaded: Int) {
+    private func evictIfNeeded(protecting direction: PageLoadDirection) {
         func total() -> Int { segments.reduce(0) { $0 + $1.items.count } }
         while total() > configuration.maxRetainedItems, segments.count > 1 {
+            let justLoaded = direction == .above ? 0 : segments.count - 1
             var protectedFirst = justLoaded
             var protectedLast = justLoaded
             if let viewport {

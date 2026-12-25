@@ -15,7 +15,7 @@ public struct ScheduleLinkClient: ScheduleLinkService {
     // MARK: 대화 연결
 
     public func links() async throws -> ScheduleLinks {
-        struct Reply: Decodable { let schedules: [ScheduleLossy<ScheduleLink>]; let moving: Int }
+        struct Reply: Decodable { let schedules: [Lenient<ScheduleLink>]; let moving: Int }
         let reply = try await core.getJSON(Reply.self, path: "/schedules")
         return ScheduleLinks(schedules: reply.schedules.compactMap(\.value), moving: reply.moving)
     }
