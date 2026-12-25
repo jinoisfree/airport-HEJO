@@ -9,6 +9,7 @@
 쓰기 명령은 `--home`을 명시해야 하고 게이트웨이가 멈춰 있어야 한다(`gateway.lock`을 끝까지 잡는다).
 키·세션 id·scope·이름은 출력하지 않는다. 예외 글에는 값이 섞일 수 있어 종류만 적는다.
 종료 코드: 0 성공, 1 실행 실패(DB의 기록은 그대로), 2 사용법 오류 또는 거부(아무것도 쓰지 않음).
+DB에 반영한 뒤 결과 출력만 실패하면 0으로 끝내고 표준 오류에 알린다.
 """
 
 from __future__ import annotations
@@ -20,13 +21,14 @@ import json
 import math
 import os
 import re
+import signal
 import sqlite3
 import stat
 import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Iterator, NamedTuple, Optional
+from typing import Callable, Iterator, NamedTuple, NoReturn, Optional
 
 PLATFORM = "hejo"
 KEY_RE = re.compile(rf"^agent:[^:]+:{PLATFORM}:")
@@ -128,6 +130,28 @@ def print_counts(found: Scan) -> None:
     print(f"ambiguous={found.ambiguous}", flush=True)
 
 
+def warn(text: str) -> None:
+    with contextlib.suppress(OSError, ValueError):
+        print(text, file=sys.stderr, flush=True)
+
+
+def discard_stdout() -> None:
+    """끊긴 표준 출력을 버린다. 그대로 두면 파이썬이 끝나면서 다시 쓰다가 종료 코드를 바꾼다."""
+    with contextlib.suppress(OSError, ValueError, AttributeError):
+        fd = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(fd, sys.stdout.fileno())
+        os.close(fd)
+
+
+def print_result(**counts: int) -> None:
+    """DB에 반영한 뒤의 결과. 출력하지 못해도 이미 끝난 일이므로 실패로 끝내지 않는다."""
+    try:
+        print("\n".join(f"{name}={count}" for name, count in counts.items()), flush=True)
+    except (OSError, ValueError):
+        discard_stdout()
+        warn("DB 반영은 끝났지만 결과를 출력하지 못했다(조회로 확인한다)")
+
+
 # -- 파일과 DB ----------------------------------------------------------------------------------------------------
 def open_db(path: Path, params: str) -> sqlite3.Connection:
     """URI로 연다. `mode=ro`·`mode=rw`는 없는 파일을 만들지 않는다. 트랜잭션은 직접 연다."""
@@ -153,17 +177,23 @@ def begin_immediate(conn: sqlite3.Connection) -> None:
     conn.execute(f"PRAGMA busy_timeout = {int(DB_WAIT_SECONDS * 1000)}")
 
 
-@contextlib.contextmanager
-def write_transaction(path: Path) -> Iterator[sqlite3.Connection]:
-    with contextlib.closing(open_db(path, "mode=rw")) as conn:
+def write_transaction(path: Path, work: Callable[[sqlite3.Connection], int]) -> int:
+    """`work`를 한 트랜잭션에서 돌리고 그 값을 돌려준다. 커밋한 뒤에는 예외를 내지 않는다."""
+    conn = open_db(path, "mode=rw")
+    try:
         begin_immediate(conn)
         try:
-            yield conn
+            result = work(conn)
+            signal.signal(signal.SIGINT, signal.SIG_IGN)  # 커밋한 뒤 Ctrl-C로 실패 코드가 나가지 않게 한다
             conn.execute("COMMIT")
         except BaseException:
             if conn.in_transaction:
                 conn.execute("ROLLBACK")
             raise
+        return result
+    finally:
+        with contextlib.suppress(sqlite3.Error):
+            conn.close()
 
 
 @contextlib.contextmanager
@@ -286,7 +316,7 @@ def cmd_show(home: Path) -> None:
         print_counts(scan(conn, read_mirror(home)))
 
 
-def cmd_apply(home: Path, expect: int, backup: Path) -> None:
+def cmd_apply(home: Path, expect: int, backup: str) -> None:
     db = home / "state.db"
     with gateway_lock(home):
         # 읽기 전용 연결로 읽고 백업한다. 읽기 트랜잭션 하나로 묶어 rows.json과 DB 사본의 시점을 맞춘다.
@@ -301,8 +331,9 @@ def cmd_apply(home: Path, expect: int, backup: Path) -> None:
                 raise Refused("대상 수가 --expect와 다르다")
             if os.path.lexists(backup):
                 raise Refused("백업 폴더가 이미 있다")
-            write_backup(backup, conn, found.rows, mirror)
-        with write_transaction(db) as conn:
+            write_backup(resolve(backup), conn, found.rows, mirror)
+
+        def remove(conn: sqlite3.Connection) -> int:
             _, rows, ambiguous = read_rows(conn)
             if rows != found.rows or ambiguous != found.db_ambiguous:
                 raise Failed("연결 기록이 백업한 뒤 바뀌었다")
@@ -314,12 +345,14 @@ def cmd_apply(home: Path, expect: int, backup: Path) -> None:
             if deleted != len(rows):
                 raise Failed("지운 수가 대상 수와 다르다")
             replace_mirror(mirror_path(home), mirror, found.mirror_keys)
-    print(f"deleted_db={deleted}")
-    print(f"deleted_mirror={len(found.mirror_keys)}")
+            return deleted
+
+        deleted = write_transaction(db, remove)
+    print_result(deleted_db=deleted, deleted_mirror=len(found.mirror_keys))
 
 
 def read_backup_rows(folder: Path) -> list:
-    """`rows.json`의 모양을 모두 확인한 행. 하나라도 어긋나면 거부한다."""
+    """`rows.json`의 모양을 모두 확인한 행. 하나라도 어긋나거나 대상이 아니면 거부한다."""
     try:
         data = json.loads((folder / "rows.json").read_bytes().decode("utf-8"))
         if not isinstance(data, list):
@@ -331,7 +364,7 @@ def read_backup_rows(folder: Path) -> list:
             if isinstance(item["updated_at"], int):
                 item["updated_at"] = float(item["updated_at"])
             row = tuple(item[field] for field in FIELDS)
-            if not restorable(row):
+            if not restorable(row) or classify(row[1], parse_entry(row[2])) != TARGET:
                 raise ValueError
             for text in row[:3]:
                 text.encode("utf-8")  # DB에 넣을 수 없는 글자를 미리 거른다
@@ -347,18 +380,23 @@ def cmd_restore(home: Path, folder: Path) -> None:
         rows = read_backup_rows(folder)
         with contextlib.closing(open_db(db, "mode=ro")) as conn:
             print_counts(scan(conn, read_mirror(home)))
-        with write_transaction(db) as conn:
-            restored = 0
-            for row in rows:
-                restored += conn.execute(
-                    f"INSERT OR IGNORE INTO gateway_routing ({', '.join(FIELDS)}) VALUES (?, ?, ?, ?)", row
-                ).rowcount
-    print(f"restored_db={restored}")
+
+        def insert(conn: sqlite3.Connection) -> int:
+            query = f"INSERT OR IGNORE INTO gateway_routing ({', '.join(FIELDS)}) VALUES (?, ?, ?, ?)"
+            return sum(conn.execute(query, row).rowcount for row in rows)
+
+        restored = write_transaction(db, insert)
+    print_result(restored_db=restored)
 
 
 # -- 명령줄 -------------------------------------------------------------------------------------------------------
+class Parser(argparse.ArgumentParser):
+    def error(self, message: str) -> NoReturn:  # argparse의 글에는 잘못 준 인자 값이 그대로 들어간다
+        raise Refused("명령줄 인자가 잘못됐다(--help로 확인한다)")
+
+
 def parse_args(argv: list) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
+    parser = Parser(
         prog="clean_legacy_routes.py", allow_abbrev=False, description="옛 hejo 플러그인의 연결 기록을 조회하고 정리한다."
     )
     parser.add_argument("--home", metavar="DIR", help="Hermes 홈(조회의 기본값은 $HERMES_HOME, 없으면 ~/.hermes)")
@@ -369,42 +407,44 @@ def parse_args(argv: list) -> argparse.Namespace:
     parser.add_argument("--backup-dir", metavar="DIR", help="새로 만들 백업 폴더")
     args = parser.parse_args(argv)
     if "" in (args.home, args.restore, args.backup_dir):
-        parser.error("빈 경로는 쓸 수 없다")
+        raise Refused("빈 경로는 쓸 수 없다")
     if (args.apply or args.restore is not None) and args.home is None:
-        parser.error("쓰기 명령에는 --home이 필요하다")
+        raise Refused("쓰기 명령에는 --home이 필요하다")
     if args.apply and (args.expect is None or args.backup_dir is None):
-        parser.error("--apply에는 --expect와 --backup-dir이 필요하다")
+        raise Refused("--apply에는 --expect와 --backup-dir이 필요하다")
     if not args.apply and (args.expect is not None or args.backup_dir is not None):
-        parser.error("--expect와 --backup-dir은 --apply와 함께만 쓴다")
+        raise Refused("--expect와 --backup-dir은 --apply와 함께만 쓴다")
     return args
 
 
-def absolute(path: str) -> Path:
-    return Path(os.path.abspath(path))
+def resolve(path: str) -> Path:
+    """심볼릭 링크를 먼저 풀고 `..`를 적용한다(운영체제와 같은 순서). abspath는 다른 폴더를 가리킬 수 있다."""
+    return Path(os.path.realpath(path))
 
 
 def main(argv: list) -> int:
-    args = parse_args(argv)  # 사용법 오류는 argparse가 코드 2로 끝낸다
     os.umask(0o077)
     try:
-        home = absolute(args.home or os.environ.get("HERMES_HOME") or os.path.expanduser("~/.hermes"))
+        args = parse_args(argv)
+        home = resolve(args.home or os.environ.get("HERMES_HOME") or os.path.expanduser("~/.hermes"))
         if args.apply:
-            cmd_apply(home, args.expect, absolute(args.backup_dir))
+            cmd_apply(home, args.expect, args.backup_dir)
         elif args.restore is not None:
-            cmd_restore(home, absolute(args.restore))
+            cmd_restore(home, resolve(args.restore))
         else:
             cmd_show(home)
+        return EXIT_OK
     except Refused as exc:
-        print(f"거부: {exc}", file=sys.stderr)
-        return EXIT_REFUSED
+        code, reason = EXIT_REFUSED, f"거부: {exc}"
     except Failed as exc:
-        print(f"실패: {exc}", file=sys.stderr)
-        return EXIT_FAIL
+        code, reason = EXIT_FAIL, f"실패: {exc}"
     except (Exception, KeyboardInterrupt) as exc:  # noqa: BLE001 - 예외 글에는 기록의 값이 섞일 수 있다
-        reason = os.strerror(exc.errno) if isinstance(exc, OSError) and exc.errno else type(exc).__name__
-        print(f"실패: 실행 도중 오류({reason})", file=sys.stderr)
-        return EXIT_FAIL
-    return EXIT_OK
+        kind = os.strerror(exc.errno) if isinstance(exc, OSError) and exc.errno else type(exc).__name__
+        code, reason = EXIT_FAIL, f"실패: 실행 도중 오류({kind})"
+        if isinstance(exc, BrokenPipeError):
+            discard_stdout()
+    warn(reason)
+    return code
 
 
 if __name__ == "__main__":

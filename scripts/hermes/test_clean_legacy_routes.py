@@ -45,6 +45,20 @@ CREATE TABLE gateway_routing (
 """
 OMIT = object()
 
+# 도구를 그대로 돌리되 COMMIT만 실패하게 한다.
+COMMIT_FAILS = """
+import runpy, sqlite3, sys
+connect = sqlite3.connect
+class Connection(sqlite3.Connection):
+    def execute(self, sql, *values):
+        if sql == "COMMIT":
+            raise sqlite3.OperationalError("disk I/O error")
+        return super().execute(sql, *values)
+sqlite3.connect = lambda *args, **options: connect(*args, factory=Connection, **options)
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
 
 # 자료 -----------------------------------------------------------------------
 
@@ -350,14 +364,14 @@ class Sandbox:
     def restore_args(self, folder):
         return ["--home", self.home, "--restore", folder]
 
-    def start(self, args, hermes_home=OMIT, umask=0o022):
+    def start(self, args, hermes_home=OMIT, umask=0o022, wrapper=()):
         env = {name: value for name, value in os.environ.items() if not name.startswith("HERMES")}
         env.update(HOME=str(self.user), TMPDIR=str(self.tmp))
         # 기본값은 빈 폴더다. --home 대신 환경 변수를 쓰면 바로 드러난다.
         if hermes_home is not None:
             env["HERMES_HOME"] = str(self.decoy if hermes_home is OMIT else hermes_home)
         process = subprocess.Popen(
-            [sys.executable, "-I", str(TOOL), *map(str, args)], cwd=self.work, env=env, umask=umask,
+            [sys.executable, "-I", *wrapper, str(TOOL), *map(str, args)], cwd=self.work, env=env, umask=umask,
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             encoding="utf-8", errors="replace")
         process.started = time.monotonic()
@@ -372,6 +386,19 @@ class Sandbox:
 
     def run(self, args, **options):
         return self.finish(self.start(args, **options))
+
+    @staticmethod
+    def finish_without_stdout(process, lines):
+        """몇 줄만 읽고 표준 출력을 끊는다. 돌려준 함수를 부르면 끝날 때까지 기다린다."""
+        out = "".join(process.stdout.readline() for _ in range(lines))
+        process.stdout.close()
+        process.stdout = None
+
+        def finish():
+            _, err = process.communicate(timeout=RUN_TIMEOUT)
+            finished = time.monotonic()
+            return Result(process.returncode, out, err, finished - process.started, finished)
+        return finish
 
     def wait_for_backup(self, process):
         """백업 세 파일이 생길 때까지 기다린다. DB 쓰기 잠금을 쥔 채 부르면 도구는 4단계에서 멈춰 있다."""
@@ -559,6 +586,27 @@ class CleanLegacyRoutesTest(unittest.TestCase):
             "대상 0건에 --expect 0": apply(lambda: Data(targets=False)),
         })
 
+    def test_ac2_home_with_symlink_and_parent(self):
+        """`링크/..`는 링크가 가리키는 폴더의 위다. 글자만 줄이면 엉뚱한 홈을 정리한다."""
+        with Sandbox() as box:
+            (box.root / "links").mkdir()
+            (box.root / "real" / "inner").mkdir(parents=True)
+            (box.root / "links" / "to").symlink_to(box.root / "real" / "inner")
+            box.home = box.root / "links" / "hermes"
+            box.build(Data())
+            wrong = box.home / "state.db"
+            wrong_rows = dump_db_file(wrong)
+            box.home = box.root / "real" / "hermes"
+            data = Data()
+            box.build(data)
+            before = box.snapshot()
+            path = f"{box.root}/links/to/../hermes"
+            result = box.run(["--home", path, "--apply", "--expect", data.expect,
+                              "--backup-dir", f"{path}/backups/legacy-test"])
+            self.assert_applied(box, data, before, result)
+            self.assertEqual(dump_db_file(wrong), wrong_rows)
+            self.assertTrue((box.backup / "state.db").is_file())
+
     # AC-3
 
     def test_ac3_usage_errors(self):
@@ -588,7 +636,8 @@ class CleanLegacyRoutesTest(unittest.TestCase):
                 lambda box, data, _: ["--home", box.home, "--apply", "--backup-dir", box.backup]),
             "--backup-dir 없는 --apply": refuse(
                 lambda box, data, _: ["--home", box.home, "--apply", "--expect", data.expect]),
-            "수가 아닌 --expect": refuse(lambda box, data, _: box.apply_args("many")),
+            "수가 아닌 --expect": refuse(lambda box, data, _: box.apply_args(MARK)),
+            "모르는 인자": refuse(lambda box, data, _: box.apply_args(data.expect) + ["--" + MARK, MARK]),
             "--apply와 --restore 동시 사용": refuse(
                 lambda box, data, saved: box.apply_args(data.expect) + ["--restore", saved]),
         })
@@ -821,7 +870,15 @@ class CleanLegacyRoutesTest(unittest.TestCase):
             del rows[-1]["entry_json"]
             return rows
 
+        def change_last(**values):
+            return refuse(lambda rows: rows[:-1] + [dict(rows[-1], **values)])
+
+        telegram = route_key("telegram", "42")
         self.run_cases({
+            "마지막 행의 entry_json이 깨짐": change_last(entry_json="{broken"),
+            "마지막 행의 entry_json이 객체가 아님": change_last(entry_json="[]"),
+            "마지막 행의 platform이 다름": change_last(entry_json=raw_json(entry(route_key("hejo", "r3:t3"), "telegram"))),
+            "마지막 행이 다른 플랫폼": change_last(session_key=telegram, entry_json=raw_json(entry(telegram, "telegram"))),
             "최상위가 객체": refuse(lambda rows: {"rows": rows}),
             "마지막 행에 필드 없음": refuse(drop_last_field),
             "마지막 행이 객체가 아님": refuse(lambda rows: rows[:-1] + [7]),
@@ -991,6 +1048,55 @@ class CleanLegacyRoutesTest(unittest.TestCase):
             "백업 폴더를 만들 수 없음": fail(lambda box: box.backup.parent),
             "sessions.json을 바꿀 수 없음": fail(lambda box: box.mirror.parent),
         })
+
+    def test_ac6_commit_failure_keeps_rows_and_can_run_again(self):
+        with Sandbox() as box:
+            data = Data()
+            box.build(data)
+            before = box.snapshot()
+            result = box.run(box.apply_args(data.expect), wrapper=("-c", COMMIT_FAILS))
+            self.assert_failed(result, 1)
+            self.assertEqual(box.snapshot().db, before.db)
+            self.assertEqual((box.backup / "sessions.json").read_bytes(), data.mirror_bytes())
+            # 사본은 이미 바뀌었지만 DB가 원본이다. 새 백업 폴더로 다시 정리할 수 있다.
+            self.assert_ok(box.run(box.query_args()), dict(data.counts(), mirror_target=0))
+            args = box.apply_args(data.expect)[:-1] + [box.home / "backups" / "again"]
+            self.assert_ok(box.run(args), dict(
+                data.counts(deleted_db=len(data.target_rows), deleted_mirror=0), mirror_target=0))
+
+    def test_ac6_broken_stdout(self):
+        """출력이 끊기면, 커밋 전에는 아무것도 바꾸지 않고 1로, 커밋 뒤에는 정리를 마치고 0으로 끝난다."""
+        def before_commit(box):
+            data = Data()
+            box.build(data)
+            before = box.snapshot()
+            with box.gateway_lock() as release:
+                finish = box.finish_without_stdout(box.start(box.apply_args(data.expect)), 0)
+                release()
+                result = finish()
+            self.assert_failed(result, 1)
+            self.assert_unchanged(box, before)
+
+        def after_commit(restore):
+            def check(box):
+                data = Data(targets=not restore)
+                box.build(data)
+                rows = Data().target_rows
+                args = box.restore_args(box.write_backup(rows)) if restore else box.apply_args(data.expect)
+                with box.db_write_lock() as connection:
+                    finish = box.finish_without_stdout(box.start(args), 4)
+                    connection.execute("ROLLBACK")
+                    result = finish()
+                self.assertEqual(result.code, 0, result.err)
+                self.assert_private(result)
+                self.assertTrue(result.err.strip(), "출력하지 못했다는 안내가 없다")
+                self.assertNotIn("Traceback", result.err)
+                self.assertEqual(box.snapshot().db["gateway_routing"],
+                                 table_rows(data.rows + rows if restore else data.other_rows))
+            return check
+
+        self.run_cases({"커밋 전": before_commit, "커밋 뒤: 정리": after_commit(False),
+                        "커밋 뒤: 되돌리기": after_commit(True)})
 
     # 기다리는 시험(AC-3의 잠금 거부, AC-6). 한꺼번에 돌려 전체가 10초 남짓에 끝난다.
 
