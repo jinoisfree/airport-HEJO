@@ -121,6 +121,18 @@ struct StudioDevelopmentClientTests {
         #expect(again == job as NSDictionary)
     }
 
+    @Test("finished: 키가 없으면 거짓이고 다시 싣을 때도 칸이 없으며, true는 그대로 복원된다")
+    func finishedJob() throws {
+        var job = try #require((try example("studio-jobs-post-ok.json")["response"] as? [String: Any])?["job"] as? [String: Any])
+        for finished in [false, true] {
+            if finished { job["finished"] = true } else { job.removeValue(forKey: "finished") }
+            let decoded = try JSONDecoder().decode(StudioDevJob.self, from: JSONSerialization.data(withJSONObject: job))
+            #expect(decoded.finished == finished)
+            let again = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(decoded)) as? NSDictionary)
+            #expect(again == job as NSDictionary)
+        }
+    }
+
     @Test("보관·탭 응답: archived와 tabs가 복원되고 탭 조회에만 tab·tab_questions가 있다")
     func archiveAndTabs() throws {
         let archived = try #require(try example("studio-jobs-post-archive.json")["response"] as? [String: Any])

@@ -93,9 +93,12 @@ public enum DevAttention: Sendable, Equatable {
     }
 }
 
-/// 개발 진행 단계(진행 순서대로).
+/// 개발 진행 단계(진행 순서대로). `done`은 푸시할 것 없이 끝난 작업이다.
 public enum DevStage: String, Sendable, CaseIterable {
-    case intake, plan, build, review, push, landed
+    case intake, plan, build, review, push, landed, done
+
+    /// 진행 순서의 여섯 칸. `done`은 이 순서의 한 칸이 아니라서 넣지 않는다.
+    public static let allCases: [DevStage] = [.intake, .plan, .build, .review, .push, .landed]
 }
 
 /// 개발 작업의 상태. 화면의 상태 단어는 이 값의 대문자다.

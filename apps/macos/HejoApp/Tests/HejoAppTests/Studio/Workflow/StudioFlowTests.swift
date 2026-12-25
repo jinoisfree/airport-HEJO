@@ -546,6 +546,140 @@ enum FlowFixture {
     }
 }
 
+/// 확인만으로 끝난 작업(`no_push`)의 시작 카드. 실제 창에 띄워 보이는 것과 누른 결과를 본다.
+@MainActor
+@Suite(.serialized, .oneWindow) struct StudioFinishedStartTests {
+    typealias F = FlowFixture
+    static let finished = "studio.flow.start.finished", resume = "studio.flow.start.resume"
+    static let begin = "studio.flow.start.begin", solo = "studio.flow.start.method.solo"
+    static let chosen = #"{"method":"solo","build":null,"model":null,"review":null,"placement":"wait"}"#
+
+    /// 크기를 정해 둔 자리. 카드 높이가 바뀔 때 창이 따라 움직이면 누를 곳이 어긋난다.
+    private struct Slot: View {
+        let job: StudioDevJob
+        let actions: FakeFlowActions
+        var body: some View {
+            StudioFlowStartCard(job: job, actions: actions, card: "c1").frame(width: 480, height: 640, alignment: .top)
+        }
+    }
+
+    @MainActor
+    private final class Card {
+        let fake = FakeFlowActions()
+        let window: NSWindow
+        private let host: NSHostingView<Slot>
+
+        init(_ job: StudioDevJob) throws {
+            window = RowInteraction.show(Slot(job: job, actions: fake), size: CGSize(width: 480, height: 640))
+            host = try #require(window.contentView as? NSHostingView<Slot>)
+        }
+        func close() { RowInteraction.close(window) }
+        /// 같은 자리의 카드가 새로 받은 작업을 그린다.
+        func update(_ job: StudioDevJob) { host.rootView = Slot(job: job, actions: fake) }
+
+        var texts: [String] { RowInteraction.nodes(window).compactMap(\.text) }
+        /// 화면에 있는 시작 카드 부품의 식별자.
+        var parts: Set<String> {
+            Set(RowInteraction.nodes(window).compactMap(\.identifier).filter { $0.hasPrefix("studio.flow") })
+        }
+        func shows(_ identifier: String) async -> Bool {
+            await waitFor { host.layoutSubtreeIfNeeded(); return parts.contains(identifier) }
+        }
+        /// 부하로 누름이 유실되면 다시 누른다.
+        func press(_ identifier: String, until done: () -> Bool) async throws {
+            for _ in 0..<5 where !done() {
+                await RowInteraction.click(window, try #require(RowInteraction.find(window, identifier: identifier).first))
+                for _ in 0..<100 where !done() {
+                    try await Task.sleep(for: .milliseconds(10))
+                    host.layoutSubtreeIfNeeded()
+                }
+            }
+            try #require(done())
+        }
+        func expand() async throws {
+            try #require(await shows(StudioFinishedStartTests.resume))
+            try await press(StudioFinishedStartTests.resume) { parts.contains(StudioFinishedStartTests.begin) }
+        }
+    }
+
+    private static func job(_ progress: String, choice: String = "null", id: String = "job_example_1") -> StudioDevJob {
+        let job = F.job(F.flow(progress: progress, choice: choice),
+                        recommendation: #"{"method":"solo","build":null,"model":null,"reason":"작은 작업입니다."}"#)
+        // swiftlint:disable:next force_try
+        let json = String(decoding: try! JSONEncoder().encode(job), as: UTF8.self)
+        return F.decode(StudioDevJob.self, json.replacingOccurrences(of: "job_example_1", with: id))
+    }
+
+    @Test("T-1.1 푸시할 것 없이 끝났으면 완료 상자와 단추만 보인다")
+    func finishedCardShowsOnlyNoticeAndButton() async throws {
+        let card = try Card(Self.job("no_push"))
+        defer { card.close() }
+        #expect(await card.shows(Self.resume))
+        #expect(card.parts == [Self.finished, Self.resume])
+        #expect(card.texts.contains("확인 완료 · 푸시할 것이 없어요"), "\(card.texts)")
+        #expect(card.texts.contains("이어서 개발 시작"), "\(card.texts)")
+    }
+
+    @Test("T-1.2a 단추를 누르면 시작 화면이 나오고 아무 명령도 가지 않는다")
+    func resumeOpensStartFormWithoutSending() async throws {
+        let card = try Card(Self.job("no_push"))
+        defer { card.close() }
+        try #require(await card.shows(Self.resume))
+        #expect(card.fake.flows.isEmpty)
+        try await card.expand()
+        #expect(card.parts.isSuperset(of: ["studio.flow.start", Self.solo, "studio.flow.start.scope", Self.begin]))
+        #expect(card.parts.isDisjoint(with: [Self.finished, Self.resume]))
+        #expect(card.fake.flows.isEmpty && card.fake.options.isEmpty && card.fake.answers.isEmpty && card.fake.pushOpened == 0)
+    }
+
+    @Test("T-1.2b 이어서 시작하면 begin_development가 지금과 같은 내용으로 한 번 간다")
+    func resumedStartSendsSameCommandOnce() async throws {
+        let card = try Card(Self.job("no_push"))
+        defer { card.close() }
+        try await card.expand()
+        try await card.press(Self.begin) { !card.fake.flows.isEmpty }
+        #expect(await card.shows("studio.flow.start.saved"))                    // 받아들여지면 완료 상자로 돌아가지 않는다
+        #expect(card.fake.flows.map(\.action) == ["begin_development"])
+        #expect(card.fake.flows.first?.input == ["method": .string("solo"), "build": .null, "model": .null, "review": .null,
+                                                 "placement": .string("wait"), "scope": .string("엑셀 파일을 분석하는 도구를 만들어 줘")])
+    }
+
+    @Test("T-1.3 no_push가 아니면 시작 화면이, 이미 골랐으면 그 선택이 바로 보인다", arguments: ["plan", "active", "done"])
+    func otherProgressAndChosenStartAreUnchanged(progress: String) async throws {
+        let card = try Card(Self.job(progress))
+        defer { card.close() }
+        #expect(await card.shows(Self.begin))
+        #expect(card.parts.isDisjoint(with: [Self.finished, Self.resume]))
+        for value in [progress, "no_push"] {
+            let chosen = try Card(Self.job(value, choice: Self.chosen))
+            defer { chosen.close() }
+            #expect(await chosen.shows("studio.flow.start.saved"))
+            #expect(chosen.parts.isDisjoint(with: [Self.finished, Self.resume, Self.begin]))
+        }
+    }
+
+    @Test("펼친 시작 화면은 다시 끝나거나 다른 작업이 되면 남지 않는다")
+    func expansionEndsWithItsWork() async throws {
+        let card = try Card(Self.job("no_push"))
+        defer { card.close() }
+        try await card.expand()
+        card.update(Self.job("no_push"))                                        // 같은 상태를 다시 받은 것으로는 닫히지 않는다
+        #expect(await card.shows(Self.begin))
+        #expect(!card.parts.contains(Self.finished))
+
+        card.update(Self.job("active"))
+        #expect(await card.shows(Self.begin))
+        card.update(Self.job("no_push"))
+        #expect(await card.shows(Self.finished))
+        #expect(!card.parts.contains(Self.begin))
+
+        try await card.expand()
+        card.update(Self.job("no_push", id: "job_example_2"))
+        #expect(await card.shows(Self.finished))
+        #expect(!card.parts.contains(Self.begin))
+    }
+}
+
 /// T-A11(REQ-5): 계약 12 시작 화면의 '개발 시작'은 flow.start.wait(이전 카드용 판정)를 보지 않는다.
 @MainActor
 @Suite struct StudioFlowStartButtonTests {

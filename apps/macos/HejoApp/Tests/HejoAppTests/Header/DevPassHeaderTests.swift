@@ -214,6 +214,17 @@ import Testing
         #expect(count(0x75BAFF, in: image, x: 26..<358, y: 58..<69) > 30)
     }
 
+    // T-2.1c: 푸시할 것 없이 끝난 짝은 "완료"이고 여섯 칸이 모두 지나온 칸이다(첫 칸이 지금 칸이 되지 않는다).
+    @Test func dp_doneShowsFinishedWithEverySegmentPassed() throws {
+        let value = link(stage: .done, status: .departed)
+        #expect(DevPassPresentation.stageName(value.stage) == "완료")
+        #expect(DevPassPresentation.segments(value.stage) == Array(repeating: .done, count: 6))
+        #expect(DevPassPresentation.accessibilityLabel(value) == "개발 탑승권 HJ042, 답 복사 버튼 추가, DEPARTED, 완료")
+        #expect(HeaderProbe.fittingHeight(of: header(value), width: Self.narrow) == BoardingPassMetrics.headerHeight)
+        // 진행 선(단계 이름 왼쪽)에 상태색인 지금 칸이 없다.
+        #expect(count(0x75BAFF, in: try render(value), x: 26..<310, y: 58..<69) == 0)
+    }
+
     // MARK: 접근성·두지 않는 것
 
     @Test func dp_accessibilityReadsStatusStageAndWaiting() {

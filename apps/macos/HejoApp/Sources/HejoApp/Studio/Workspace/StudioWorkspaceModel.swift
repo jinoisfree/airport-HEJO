@@ -207,7 +207,7 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
             let mark = archived ? nil : Self.attentionLabel(job.attention)
             return TopicRowData(id: job.jobID, title: job.title,
                                 preview: mark.map { $0 + " · " + job.preview } ?? job.preview,
-                                completed: job.completed, busy: !archived && (job.busy || (mark != nil && !job.completed)),
+                                completed: job.completed || job.finished, busy: !archived && (job.busy || (mark != nil && !job.completed)),
                                 archived: archived)
         }
     }
@@ -1537,6 +1537,9 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
         }
     }
 
+    /// 계약 6절 **발주 전 대상 사본 확인**의 409 문장 앞부분. 코드는 다른 409와 같은 conflict라 문장으로 가린다.
+    private nonisolated static let syncingPrefix = "작업 사본을 최신으로 맞추는 중"
+
     nonisolated static func message(_ error: Error) -> String {
         guard let error = error as? HejoError else { return "요청 결과를 확인하지 못했어요. 다시 보내면 같은 요청으로 확인해요." }
         switch error {
@@ -1545,6 +1548,8 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
         case .unauthorized: return "다시 로그인해야 해요."
         case .forbidden: return "이 작업을 할 권한이 없어요."
         case .notFound: return "작업을 찾지 못했어요."
+        // 발주가 작업 사본을 맞추는 동안의 거절은 작업이 바뀐 것이 아니라 잠시 뒤 다시 하면 되므로 서버 문장을 보인다.
+        case .conflict(_, let server) where server.message?.hasPrefix(syncingPrefix) == true: return server.message ?? ""
         case .conflict, .http(409, _): return "작업 상태가 바뀌었어요. 최신 상태를 확인해 주세요."
         case .hermesUnavailable, .http(503, _): return "개발 세션에 연결할 수 없어요."
         case .invalidRequest, .invalidValue, .http(422, _): return "서버가 이 요청을 받지 않았어요."
