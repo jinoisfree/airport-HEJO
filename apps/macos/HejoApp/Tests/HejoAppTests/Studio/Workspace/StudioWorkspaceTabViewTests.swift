@@ -126,7 +126,7 @@ import Testing
         #expect(view.contains(".disabled(workspace.leadBusy)"))
         #expect(StudioWorkspaceModel.pinSuffix == " · 고정")
         let lead = try StudioSources.read("Studio/Workspace/StudioLeadWorkspace.swift")
-        #expect(!lead.contains("기존 직원 지정"))                                        // 지정 입구는 담당 메뉴 하나
+        #expect(!lead.contains("기존 직원 지정"))                                        // 옛 지정 메뉴의 이름은 쓰지 않는다
     }
 
     // MARK: T-A10 고정 뒤 담당 이동
@@ -150,7 +150,7 @@ import Testing
         #expect(await studio.fake.count("lead_set") == 1)
     }
 
-    @Test func setupNoticeHasNoDesignateMenu() async throws {
+    @Test func setupNoticeHasDesignateMenu() async throws {
         let studio = try await StudioHost(jobs: [F.paseo("p")]) { fake in
             await fake.setReadiness(F.readiness("ready", message: "준비됐어요.", guide: nil))
         }
@@ -158,8 +158,8 @@ import Testing
         await studio.settle { studio.nodes.contains { $0.identifier == "studio.lead.offer" } }
         let nodes = studio.nodes
         #expect(nodes.contains { $0.identifier == "studio.lead.hire" })
-        #expect(!nodes.contains { $0.identifier == "studio.lead.designate" })
+        #expect(nodes.first { $0.identifier == "studio.lead.designate" }?.label == "개발팀장 선택")
         #expect(!studio.labels.contains("기존 직원 지정"))
-        #expect(studio.labels.contains { $0.contains("개발팀장으로 고정") }, "\(studio.labels)")
+        #expect(studio.labels.contains(StudioLeadSetupNotice.offerText), "\(studio.labels)")
     }
 }

@@ -175,7 +175,7 @@ struct StudioWorkspaceChat: View {
                 StudioReadinessNotice(workspace: workspace)
                 Divider()
             }
-            // 팀장이 없으면 고용을 권하는 작은 안내(그동안은 Paseo 직접으로 동작한다).
+            // 팀장이 없으면 직원 선택·고용을 권하는 작은 안내. 개발 준비가 안 됐어도 보인다.
             if !hosted, workspace.leadSetup != .hidden {
                 StudioLeadSetupNotice(workspace: workspace,
                                       hire: hire == nil ? nil : { beginHire() },
@@ -281,14 +281,33 @@ struct StudioWorkspaceChat: View {
             .disabled(model.agents.isEmpty)
             .accessibilityLabel("개발 담당")
             .accessibilityIdentifier("studio.developer")
-            if pinned { pinMark }
+            if pinned {
+                // 담당 이름이 길어 글자까지 들어가지 않으면 핀만 둔다. Push는 줄이지 않는다.
+                ViewThatFits(in: .horizontal) {
+                    leadMark
+                    pinMark
+                }
+                .layoutPriority(1)
+            }
             Spacer(minLength: 4)
-            pushButton
+            pushButton.fixedSize()
         }
     }
 
-    private var pinMark: some View {
-        Image(systemName: "pin.fill")
+    /// 개발실 머리의 고정 표시: 핀과 "개발팀장" 글자. 접근성에서는 한 요소로 읽는다.
+    private var leadMark: some View {
+        pinLabeled(HStack(spacing: 3) {
+            Image(systemName: "pin.fill")
+            Text("개발팀장").lineLimit(1).fixedSize()
+        }
+        .accessibilityElement(children: .ignore))
+    }
+
+    /// 핀만 있는 고정 표시: 헤드 채팅 안, 또는 개발실 머리에 글자 자리가 없을 때.
+    private var pinMark: some View { pinLabeled(Image(systemName: "pin.fill")) }
+
+    private func pinLabeled(_ mark: some View) -> some View {
+        mark
             .font(.caption).foregroundStyle(palette.accent)
             .help("개발팀장으로 고정된 담당이에요")
             .accessibilityLabel("개발팀장 고정")

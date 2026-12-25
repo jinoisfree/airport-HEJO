@@ -60,11 +60,14 @@ struct StudioWorkspaceLeadTests {
 
         let old = await make(FakeStudioSessionClient(), jobs: [], lead: nil, readiness: nil)
         #expect(old.leadSetup == .hidden)                                    // 이전 서버(준비 상태 모름)는 안내 없음
-        let notReady = await make(FakeStudioSessionClient(), jobs: [], lead: nil,
-                                  readiness: F.readiness("paseo_missing"))
-        #expect(notReady.leadSetup == .hidden)
-
         let other = StudioDevLead(profile: "other", displayName: "다른 직원")
+        for state in ["paseo_missing", "paseo_denied"] {                     // 준비되지 않아도 팀장은 정할 수 있다
+            let notReady = await make(FakeStudioSessionClient(), jobs: [], lead: nil, readiness: F.readiness(state))
+            #expect(notReady.leadSetup == .offer, "\(state)")
+            let away = await make(FakeStudioSessionClient(), jobs: [], lead: other, readiness: F.readiness(state))
+            #expect(away.leadSetup == .elsewhere(other), "\(state)")
+        }
+
         let elsewhere = await make(FakeStudioSessionClient(), jobs: [], lead: other)
         #expect(elsewhere.leadSetup == .elsewhere(other))
         #expect(!elsewhere.talksToLead)

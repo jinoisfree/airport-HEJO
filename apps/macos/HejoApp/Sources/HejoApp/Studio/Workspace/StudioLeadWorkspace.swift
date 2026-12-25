@@ -119,18 +119,18 @@ extension StudioWorkspaceModel {
 
 extension StudioWorkspaceModel {
     enum LeadSetup: Equatable {
-        /// 안내 없음(팀장이 담당이거나, 준비 전이거나, 이전 서버이거나, 닫았다).
+        /// 안내 없음(팀장이 담당이거나, 이전 서버이거나, 닫았다).
         case hidden
-        /// 팀장이 없다: 고용을 권하고, 기존 직원은 담당 메뉴의 "개발팀장으로 고정"으로 지정한다고 알린다.
-        /// 그동안 개발실은 Paseo 직접(v8)으로 동작한다.
+        /// 팀장이 없다: 기존 직원을 고르거나 새로 고용하게 한다.
+        /// 그동안 개발실은 Paseo 직접(v8)으로, 준비되지 않았으면 일반 대화로 동작한다.
         case offer
         /// 팀장은 있지만 지금 담당이 아니다.
         case elsewhere(StudioDevLead)
     }
 
-    /// 채팅 칸의 팀장 안내. readiness를 받은 뒤(준비됨)에만 보인다.
+    /// 채팅 칸의 팀장 안내. 팀장 지정에는 준비 조건이 없으므로 준비되지 않아도 보이고, readiness를 모르면(이전 서버) 숨긴다.
     var leadSetup: LeadSetup {
-        guard developer != nil, readiness?.isReady == true, !leadSetupDismissed else { return .hidden }
+        guard developer != nil, readiness != nil, !leadSetupDismissed else { return .hidden }
         guard let lead else { return .offer }
         return lead.profile == developer ? .hidden : .elsewhere(lead)
     }
@@ -164,7 +164,8 @@ extension StudioWorkspaceModel {
 
 // MARK: 화면
 
-/// 채팅 칸 위쪽의 작은 팀장 안내. 고용은 기존 고용 시트(템플릿 dev_lead)로 하고, 이미 있는 직원은 담당 메뉴의 "개발팀장으로 고정" 하나로 정한다.
+/// 채팅 칸 위쪽의 작은 팀장 안내. 고용은 기존 고용 시트(템플릿 dev_lead)로 하고, 이미 있는 직원은 "개발팀장 선택" 메뉴로 정한다.
+/// 메뉴는 담당 메뉴의 "개발팀장으로 고정"과 같은 확인 알림을 띄울 뿐 스스로 지정하지 않는다.
 struct StudioLeadSetupNotice: View {
     let workspace: StudioWorkspaceModel
     /// 기존 고용 시트를 여는 동작. 없으면(고용 모델이 연결되지 않음) 버튼을 끄고 이유를 보인다.
@@ -174,22 +175,29 @@ struct StudioLeadSetupNotice: View {
 
     static let hireUnavailable = "설정의 직원 탭에서 '개발팀장' 템플릿으로 고용할 수 있어요."
     static let offerText = "개발팀장을 두면 요청서 작성과 진행 설명을 맡길 수 있어요. "
-        + "기존 직원은 위 담당 메뉴의 '개발팀장으로 고정'에서 지정해요. 결정은 계속 카드로 직접 해요."
+        + "기존 직원을 고르거나 새로 고용하세요."
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
             Image(systemName: "person.badge.key").foregroundStyle(palette.accent).accessibilityHidden(true)
             switch workspace.leadSetup {
             case .hidden:
                 EmptyView()
             case .offer:
-                Text(Self.offerText)
-                    .lineLimit(3).frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityIdentifier("studio.lead.offer")
-                Button("개발팀장 고용") { hire?() }
-                    .disabled(hire == nil || workspace.leadBusy)
-                    .help(hire == nil ? Self.hireUnavailable : "기존 고용 화면을 '개발팀장' 템플릿으로 열어요")
-                    .accessibilityIdentifier("studio.lead.hire")
+                // 좁은 칸에서도 문구와 두 단추가 자리를 다투지 않게 두 줄로 쌓는다.
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(Self.offerText)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityIdentifier("studio.lead.offer")
+                    HStack(spacing: 8) {
+                        designate
+                        Button("개발팀장 고용") { hire?() }
+                            .disabled(hire == nil || workspace.leadBusy)
+                            .help(hire == nil ? Self.hireUnavailable : "기존 고용 화면을 '개발팀장' 템플릿으로 열어요")
+                            .accessibilityIdentifier("studio.lead.hire")
+                    }
+                }
             case .elsewhere(let lead):
                 Text("개발팀장은 \(lead.displayName)이에요. 팀장과 대화하려면 담당을 바꾸세요.")
                     .lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
@@ -209,6 +217,19 @@ struct StudioLeadSetupNotice: View {
         .font(.caption).controlSize(.small)
         .foregroundStyle(palette.cardSubtle)
         .padding(.horizontal, 12).padding(.vertical, 8)
+    }
+
+    /// 고르면 확인 알림만 뜬다. 확인·지정·담당 이동은 담당 메뉴의 고정과 같은 길이다.
+    private var designate: some View {
+        Menu("개발팀장 선택") {
+            ForEach(workspace.agents) { agent in
+                Button(agent.displayName) { workspace.requestPin(agent.profile) }
+            }
+        }
+        .fixedSize()
+        .disabled(workspace.leadBusy)
+        .help("이미 있는 직원을 개발팀장으로 정해요")
+        .accessibilityIdentifier("studio.lead.designate")
     }
 }
 

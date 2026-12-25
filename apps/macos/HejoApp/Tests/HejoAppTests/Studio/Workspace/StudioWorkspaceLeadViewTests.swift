@@ -60,7 +60,7 @@ import Testing
         #expect(labels.contains { $0.contains("Paseo 앱에서 직접 지시했어요") }, "\(labels)")
     }
 
-    /// 기존 직원 지정은 담당 메뉴의 "개발팀장으로 고정" 하나로 옮겼다(REQ-2). 안내 줄에는 고용만 남는다.
+    /// 팀장이 없으면 안내 줄에 기존 직원 선택과 고용이 나란히 있다.
     @Test func setupNoticeOffersHireWhenNoLead() async throws {
         let studio = try await StudioHost(jobs: [F.paseo("p")]) { fake in
             await fake.setReadiness(F.readiness("ready", message: "준비됐어요.", guide: nil))
@@ -70,10 +70,113 @@ import Testing
         let nodes = studio.nodes
         let hire = nodes.first { $0.identifier == "studio.lead.hire" }
         #expect(hire != nil && hire?.enabled == false)                  // 고용 모델이 연결되지 않으면 버튼을 끈다
-        #expect(!nodes.contains { $0.identifier == "studio.lead.designate" })
+        #expect(nodes.first { $0.identifier == "studio.lead.designate" }?.enabled == true)
         #expect(studio.workspace.paseoJob?.jobID == "p")                // 그동안 개발실은 Paseo 직접 그대로
         studio.workspace.leadSetupDismissed = true
         await studio.settle { !studio.nodes.contains { $0.identifier == "studio.lead.offer" } }
         #expect(!studio.nodes.contains { $0.identifier == "studio.lead.offer" })
+    }
+
+    // MARK: T-8 안내 줄에서 개발팀장 선택(AC-2.1·2.2·2.5)
+
+    /// 팀장이 없는 개발실. 담당은 관리 화면 선택인 dev다.
+    private func leaderless(_ state: String, stored: [String: Double] = [:]) async throws -> StudioHost {
+        let studio = try await StudioHost(jobs: [], stored: stored) { fake in
+            await fake.setReadiness(F.readiness(state, guide: nil))
+        }
+        let shown = await studio.settle {
+            studio.settings.studioAssignment.profile == "dev" && studio.nodes.contains { $0.identifier == "studio.lead.designate" }
+        }
+        if !shown { Issue.record("\(state): 개발팀장 선택 메뉴가 없음") }
+        return studio
+    }
+
+    /// 안내 줄의 메뉴를 실제로 열어 직원을 고르고, 뜬 확인 알림을 돌려준다.
+    private func choose(_ name: String, in studio: StudioHost) async throws -> NSWindow {
+        let menu = try #require(RowInteraction.find(studio.window, identifier: "studio.lead.designate").first)
+        let hand = try await ScheduleMenuHand.open(studio.window, menu, choose: [name])
+        #expect(hand.titles == studio.settings.agents.map(\.displayName))
+        try #require(await waitUntil(timeout: .seconds(5)) { studio.window.attachedSheet?.contentView != nil }, "확인 알림")
+        return try #require(studio.window.attachedSheet)
+    }
+
+    private func press(_ title: String, in alert: NSWindow, of studio: StudioHost) async throws {
+        let buttons = studio.descendants(alert.contentView).compactMap { $0 as? NSButton }
+        try #require(buttons.first { $0.title == title }, "\(title) 버튼").performClick(nil)
+        try #require(await waitUntil(timeout: .seconds(5)) { studio.window.attachedSheet == nil }, "알림이 닫혀야 한다")
+    }
+
+    @Test(arguments: ["paseo_denied", "ready"])
+    func choosingLeadAsksFirstThenMovesAssignment(state: String) async throws {
+        let studio = try await leaderless(state)
+        defer { studio.close() }
+        #expect(studio.nodes.contains { $0.identifier == "studio.lead.hire" })
+        #expect(studio.nodes.contains { $0.identifier == "studio.readiness.message" } == (state != "ready"))
+        await studio.fake.scriptLead(.success(StudioDevLead(profile: "helper", displayName: "Helper")))
+
+        // 취소하면 아무것도 보내지 않는다.
+        try await press("취소", in: try await choose("Helper", in: studio), of: studio)
+        await studio.settle()
+        #expect(await studio.fake.count("lead_set") == 0)
+        #expect(studio.workspace.lead == nil && studio.settings.studioAssignment.profile == "dev")
+
+        let alert = try await choose("Helper", in: studio)
+        #expect(studio.workspace.pinCandidate?.profile == "helper")
+        #expect(await studio.fake.count("lead_set") == 0)                           // 확인 전에는 보내지 않는다
+        try await press("바꾸기", in: alert, of: studio)
+        await studio.settle {
+            studio.settings.studioAssignment.profile == "helper" && studio.nodes.contains { $0.identifier == "studio.developer.pinned" }
+        }
+        #expect(await studio.fake.calls.filter { $0.command == "lead_set" }.map(\.profile) == ["helper"])
+        #expect(studio.workspace.lead?.profile == "helper")
+        #expect(studio.settings.studioAssignment.profile == "helper")                // 담당도 새 팀장으로
+        #expect(studio.nodes.contains { $0.identifier == "studio.developer.pinned" })
+        #expect(!studio.nodes.contains { $0.identifier == "studio.lead.offer" })
+    }
+
+    @Test(arguments: ["paseo_denied", "ready"])
+    func failedLeadChoiceKeepsEverythingAndShowsError(state: String) async throws {
+        let studio = try await leaderless(state)
+        defer { studio.close() }
+        await studio.fake.scriptLead(.failure(F.refused))
+        try await press("바꾸기", in: try await choose("Helper", in: studio), of: studio)
+        let message = StudioWorkspaceModel.message(F.refused)
+        await studio.settle { studio.labels.contains(message) }
+        #expect(await studio.fake.count("lead_set") == 1)
+        #expect(studio.labels.contains(message), "\(studio.labels)")
+        #expect(studio.workspace.lead == nil && studio.workspace.pinned == nil)
+        #expect(studio.settings.studioAssignment.profile == "dev")
+        #expect(studio.nodes.first { $0.identifier == "studio.lead.designate" }?.enabled == true)   // 다시 고를 수 있다
+    }
+
+    @Test func leadChoiceIsOffWhileRequestIsInFlight() async throws {
+        let studio = try await leaderless("paseo_denied")
+        defer { studio.close() }
+        let gate = StudioGate()
+        await studio.fake.hold("lead_set", gate)
+        await studio.fake.scriptLead(.failure(F.refused))
+        let request = Task { await studio.workspace.confirmPin("helper") }
+        await studio.settle { studio.nodes.first { $0.identifier == "studio.lead.designate" }?.enabled == false }
+        #expect(studio.nodes.first { $0.identifier == "studio.lead.designate" }?.enabled == false)
+        await gate.open()
+        _ = await request.value
+    }
+
+    /// 가장 좁은 채팅 칸(380)에서도 문구와 단추가 칸 안에 있고 서로 겹치지 않는다.
+    @Test func narrowNoticeKeepsTextAndButtonsApart() async throws {
+        let studio = try await leaderless("paseo_denied", stored: ["studio.chat.width": 380])
+        defer { studio.close() }
+        let right = studio.window.frame.maxX, left = right - 380
+        let nodes = studio.nodes
+        let ids = ["studio.lead.offer", "studio.lead.designate", "studio.lead.hire", "studio.lead.dismiss"]
+        let frames = try ids.map { id in
+            try #require(nodes.first { $0.identifier == id }.flatMap { StudioViewLabels.frame($0.element) }, "\(id) 없음")
+        }
+        for (index, frame) in frames.enumerated() {
+            #expect(frame.width > 0 && frame.minX >= left - 0.5 && frame.maxX <= right + 0.5, "\(ids[index]) \(frame)")
+            for other in frames[(index + 1)...] {
+                #expect(!frame.insetBy(dx: 0.5, dy: 0.5).intersects(other), "\(ids[index]) \(frame) / \(other)")
+            }
+        }
     }
 }

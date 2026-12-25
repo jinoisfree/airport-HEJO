@@ -108,7 +108,7 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
     private(set) var composingTab: String?
     /// "진행 중인 작업을 멈추고 보관할까요?" 확인을 기다리는 주제.
     private(set) var archiveConfirmation: String?
-    /// "개발팀장으로 고정" 확인을 기다리는 직원.
+    /// "개발팀장으로 고정"·"개발팀장 선택" 확인을 기다리는 직원.
     var pinCandidate: SettingsAgentSummary?
     /// 마지막으로 성공한 팀장 고정. 화면은 이 값이 바뀌면 담당을 새 팀장으로 바꾼다.
     private(set) var pinned: StudioPin?
@@ -1340,7 +1340,7 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
         }
     }
 
-    /// 담당 메뉴의 "개발팀장으로 고정": 확인 알림을 띄울 직원을 정한다. 아무것도 보내지 않는다.
+    /// 담당 메뉴의 "개발팀장으로 고정"과 팀장 안내의 "개발팀장 선택": 확인 알림을 띄울 직원을 정한다. 아무것도 보내지 않는다.
     func requestPin(_ profile: String) {
         guard !leadBusy, let agent = agents.first(where: { $0.profile == profile }) else { return }
         pinCandidate = agent

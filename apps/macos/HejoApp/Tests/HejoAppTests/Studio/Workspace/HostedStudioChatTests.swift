@@ -29,11 +29,16 @@ import Testing
         private let host: NSView
 
         init(hosted: Bool, job: StudioDevJob = HostedStudioChatTests.leadJob(), width: CGFloat = HostedStudioChatTests.narrow,
-             prepare: (FakeStudioSessionClient) async -> Void = { _ in }) async {
+             leadName: String? = nil, prepare: (FakeStudioSessionClient) async -> Void = { _ in }) async {
             if !NSApplication.shared.isRunning { NSApplication.shared.finishLaunching() }
-            settings = AgentSettingsModel(
-                api: FakeSettingsAPI(configs: ["dev": FakeSettingsAPI.sampleConfig(), "helper": FakeSettingsAPI.sampleConfig()]),
-                confirmation: MockConfirmation())
+            let api = FakeSettingsAPI(configs: ["dev": FakeSettingsAPI.sampleConfig(), "helper": FakeSettingsAPI.sampleConfig()])
+            if let leadName {
+                api.agentListOverride = {
+                    [SettingsAgentSummary(profile: "dev", displayName: leadName),
+                     SettingsAgentSummary(profile: "helper", displayName: "Helper")]
+                }
+            }
+            settings = AgentSettingsModel(api: api, confirmation: MockConfirmation())
             await settings.loadAgents()
             settings.studioAssignment.reconcile(serverID: "server-1", profiles: ["dev", "helper"], preferred: "helper")
             await fake.setJobs([job])
@@ -128,6 +133,61 @@ import Testing
         await chat.settle { chat.nodes.first { $0.identifier == "studio.topic.completion" }?.enabled == false }
         #expect(chat.has("studio.beneficiary") == !hosted)
         #expect(chat.has("studio.target") == !hosted)
+    }
+
+    // MARK: T-10 안내가 없는 화면(AC-2.4)
+
+    /// 준비 상태가 없는 이전 서버와, 준비 상태와 관계없이 헤드 채팅 안의 화면에는 팀장 안내가 없다.
+    @Test(arguments: [(false, nil), (true, nil), (true, "ready"), (true, "paseo_denied")] as [(Bool, String?)])
+    func noLeadSetupForOldServerOrHosted(hosted: Bool, state: String?) async throws {
+        let chat = await Host(hosted: hosted) { fake in
+            await fake.setReadiness(state.map { F.readiness($0, guide: nil) })
+        }
+        defer { chat.close() }
+        #expect(chat.workspace.leadSetup == (state == nil ? .hidden : .offer))
+        #expect(!chat.nodes.contains { $0.identifier.hasPrefix("studio.lead.") })
+    }
+
+    // MARK: T-9 팀장 담당 표시(AC-2.3)
+
+    /// 담당이 팀장일 때만 이름 옆에 핀과 "개발팀장" 글자가 선다. 헤드 채팅 안에서는 핀만 있다.
+    @Test func leadMarkShowsWordOnlyForLeadInDevelopmentRoom() async throws {
+        let word = ViewProbe.naturalWidth(of: Text("개발팀장").font(.caption))
+        let width: CGFloat = 380
+        let chat = await Host(hosted: false, width: width)
+        defer { chat.close() }
+        #expect(!chat.has("studio.developer.pinned"))                             // 담당(helper)이 팀장이 아니다
+        chat.settings.studioAssignment.assign("dev")
+        await chat.settle { chat.has("studio.developer.pinned") }
+        #expect(chat.nodes.first { $0.identifier == "studio.developer.pinned" }?.label == "개발팀장 고정")
+        #expect(try #require(chat.frame("studio.developer.pinned")).width > word)
+        let left = chat.window.frame.minX
+        _ = try expectRow(chat, ["studio.developer", "studio.developer.pinned", "studio.push"], left: left, right: left + width)
+        chat.settings.studioAssignment.assign("helper")
+        await chat.settle { !chat.has("studio.developer.pinned") }
+        #expect(!chat.has("studio.developer.pinned"))
+
+        let hosted = await Host(hosted: true)
+        defer { hosted.close() }
+        #expect(try #require(hosted.frame("studio.developer.pinned")).width < word)
+    }
+
+    /// 이름이 길어 글자 자리가 없으면 핀만 남고, Push는 제 크기로 칸 안에 있다.
+    @Test func longLeadNameKeepsPinAndPushInside() async throws {
+        let word = ViewProbe.naturalWidth(of: Text("개발팀장").font(.caption))
+        let width: CGFloat = 380
+        var pushWidths: [CGFloat] = []
+        for (name, showsWord) in [("Dev", true), ("가나다라마바사아자차카타파하", false)] {
+            let chat = await Host(hosted: false, width: width, leadName: name)
+            defer { chat.close() }
+            chat.settings.studioAssignment.assign("dev")
+            await chat.settle { chat.has("studio.developer.pinned") }
+            #expect((try #require(chat.frame("studio.developer.pinned")).width > word) == showsWord, "\(name)")
+            let left = chat.window.frame.minX
+            pushWidths.append(try expectRow(chat, ["studio.developer", "studio.developer.pinned", "studio.push"],
+                                            left: left, right: left + width).width)
+        }
+        #expect(abs(pushWidths[0] - pushWidths[1]) < 0.5, "\(pushWidths)")
     }
 
     // MARK: AC-12 담당 설정과 분리
