@@ -42,7 +42,10 @@ class Schedules:
         """점검 한 번(`SCHEDULE_POLL_SECONDS`마다). 만들기 쪽의 실패가 결과 넣기를 막지 않는다."""
         try:
             for notice in await asyncio.to_thread(self.maker.step):
-                self.results.say(notice.topic_id, notice.profile, notice.text)
+                try:
+                    self.results.say(notice)
+                except Exception as exc:  # noqa: BLE001 - 안내는 남아 있어 다음 점검 때 다시 한다
+                    log.warning("예약 안내를 넣지 못함: %s", type(exc).__name__)
         except Exception as exc:  # noqa: BLE001 - 할 일이 섞일 수 있어 종류만 남긴다
             log.warning("예약 만들기·옮기기 점검 실패: %s", type(exc).__name__)
         try:

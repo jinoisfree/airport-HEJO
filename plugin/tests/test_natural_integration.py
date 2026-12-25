@@ -7,6 +7,7 @@ import threading
 import pytest
 
 from fake_hermes import Complete
+from finance_agent_util import assign, finance_session
 from harness import async_test, make_env, messages, new_topic, send
 from hejo_app.runner import HermesError, HermesUnavailable
 from seed import Seeder
@@ -317,6 +318,39 @@ async def test_a_cancel_that_cannot_be_confirmed_is_not_called_done(hermes_home)
         assert "확인하지 못했어요" in reply and "취소했습니다" not in reply
         assert job_id in await ask(env, topic, "예약 목록")
         assert "취소했습니다" in await ask(env, topic, f"예약 취소 {job_id}") and env.cron.stored == {}
+
+
+# -- 도구가 대화의 세션에 묶인 직원 ----------------------------------------------------------------------------------------
+@async_test
+async def test_finance_reservations_run_in_the_finance_topic(hermes_home):
+    """가계부 도구는 금융 주제의 세션에서만 되므로 Hermes 예약으로 만들지 않는다."""
+    async with make_env(hermes_home) as env:
+        await assign(env, "mira")
+        topic, _ = await finance_session(env, "mira")
+        preview = await ask(env, topic, "매일 오전 10시에 어제 쓴 돈을 알려 줘")
+        assert FRESH not in preview
+        saved = await ask(env, topic, re.search(r"예약 확인 [0-9]{6}", preview)[0])
+        old_id = re.search(r"예약 취소 ([0-9a-f]{10})’", saved)[1]
+        assert "첫 실행 2026-01-01 10:00 (한국)" in saved and FRESH not in saved and old_id in await ask(env, topic, "예약 목록")
+        for _ in range(25):
+            env.clock.advance(3600)
+            await env.runtime.service.schedules.tick()
+            await env.runtime.service.tick_daily()
+            await env.idle()
+        asked = [m for m in await messages(env, topic) if m["text"].startswith(f"[HEJO 매일 실행 {old_id}]")]
+        assert len(asked) == 2 and env.cron.calls == []
+        assert "취소했습니다" in await ask(env, topic, f"예약 취소 {old_id}") and old_count(env) == 0
+
+
+@async_test
+async def test_the_head_is_told_what_a_reservation_cannot_do(hermes_home):
+    async with make_env(hermes_home) as env:
+        _, topic = await new_topic(env)
+        assert "헤드 기억" not in await ask(env, topic, PLAIN)
+        revision = (await env.ok(await env.get("/head")))["revision"]
+        await env.ok(await env.put("/head", {"profile": "mira", "revision": revision}))
+        preview = await ask(env, topic, PLAIN)
+        assert FRESH in preview and "헤드 기억" in preview
 
 
 # -- 관리 입력이 아닌 것 --------------------------------------------------------------------------------------------------

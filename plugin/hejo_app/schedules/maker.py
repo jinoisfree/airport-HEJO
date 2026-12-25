@@ -13,7 +13,7 @@ import os
 import re
 import sqlite3
 import threading
-from collections import defaultdict, deque
+from collections import defaultdict
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, fields
@@ -21,7 +21,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from ..clock import Clock, format_ts, in_zone, normalize_ts, parse_ts
-from ..constants import HEAD_TIMEZONE, SCHEDULE_MOVE_GUARD_MINUTES
+from ..constants import FINANCE_PROJECT_KIND, HEAD_TIMEZONE, SCHEDULE_MOVE_GUARD_MINUTES
 from ..hermes_cron import CronConflict, CronDraft, CronJob, CronNotFound, HermesCron
 from ..runner import HermesError, HermesUnavailable, HermesUnsupported
 from ..store import Store
@@ -32,9 +32,10 @@ log = logging.getLogger("hejo_app")
 _MOVE = "daily:"                          # 옮기기 `key`의 앞머리. 뒤는 `daily_jobs.id`
 _DAY = timedelta(days=1)
 _GUARD = timedelta(minutes=SCHEDULE_MOVE_GUARD_MINUTES)
-_LOST = timedelta(minutes=5)              # 만들어졌는지 모르는 예약을 목록에서 찾아보는 시간
+_LOST = timedelta(minutes=5)              # 만들어졌는지 모르는 예약을 목록에서 찾아보는 시간. 그동안은 다시 만들지 않는다
 _SWEEP = timedelta(minutes=10)            # 사라진 예약을 찾는 간격, Hermes가 거절한 옮기기를 다시 해 보는 간격
 _FAILURES = (HermesError, HermesUnavailable, CronNotFound, CronConflict)
+_DAILY = re.compile(r"(\d{1,2}) (\d{1,2}) \* \* \*")
 _SOURCE_LINE = "웹 검색으로 확인하고 출처 링크를 함께 적어 줘"
 
 
@@ -47,6 +48,7 @@ class Made:
 
 @dataclass(frozen=True)
 class Notice:
+    key: str                 # 이 말을 남긴 예약. 대화에 넣으면 `book.told`로 지운다
     topic_id: str
     profile: str
     text: str
@@ -78,6 +80,10 @@ def _draft(row: Row) -> dict[str, Any]:
     return row.draft or {}
 
 
+def _daily(row: Row) -> bool:
+    return _DAILY.fullmatch(_draft(row)["schedule"]) is not None
+
+
 def _when(ts: str) -> str:
     return f"{in_zone(parse_ts(ts), HEAD_TIMEZONE):%Y-%m-%d %H:%M} (한국)"
 
@@ -92,7 +98,6 @@ class Maker:
         self.store, self.book, self.cron, self.clock = store, book, cron, clock
         self._turn = threading.Condition()
         self._busy: set[str] = set()             # 지금 다루는 `key`
-        self._notices: deque[Notice] = deque()   # 다음 점검이 돌려줄 말
         self._missing: dict[str, int] = {}       # 목록에 연속으로 없던 횟수
         self._retry: dict[str, datetime] = {}    # Hermes가 거절한 옮기기를 다시 해 볼 시각
         self._swept: datetime | None = None
@@ -118,7 +123,8 @@ class Maker:
             return Made(row.job_id, self._next_run(row, job), fresh)
 
     def cancel(self, row: Row) -> None:
-        """Hermes에서 지우고 행도 지운다. Hermes에 이미 없으면 행만 지운다."""
+        """Hermes에서 지우고(실행 중이면 그 실행도 멈춘다) 행도 지운다. Hermes에 이미 없으면 행만 지운다.
+        대화에 아직 넣지 않은 결과가 있으면 행을 남긴다. 결과를 넣은 뒤 사라진 예약 정리가 지운다."""
         with self._hold(row.key):
             now = self.book.by_key(row.key)
             if now is None:
@@ -130,11 +136,14 @@ class Maker:
             self._remove(now, job_id)
 
     def moving(self) -> int:
-        """아직 옮기지 못한 매일 예약의 수(아티팩트 예약 제외)."""
-        return int(self.store.scalar("SELECT COUNT(*) FROM daily_jobs WHERE artifact_id IS NULL", default=0))
+        """아직 옮기지 못한 매일 예약의 수. 옮기지 않는 것(아티팩트 예약, 금융 공간의 예약)은 빼고 센다."""
+        return int(self.store.scalar(
+            "SELECT COUNT(*) FROM daily_jobs d JOIN topics t ON t.id = d.topic_id JOIN projects p ON p.id = t.project_id "
+            "WHERE d.artifact_id IS NULL AND p.kind <> ?", (FINANCE_PROJECT_KIND,), default=0))
 
     def step(self) -> list[Notice]:
-        """점검 한 번: 끝나지 않은 만들기 이어 가기, 옮기기, 대화가 지워진 예약과 사라진 예약 정리."""
+        """점검 한 번: 끝나지 않은 만들기 이어 가기, 옮기기, 대화가 지워진 예약과 사라진 예약 정리.
+        대화에 알릴 말을 돌려준다. 부르는 쪽이 대화에 넣고 `book.told`로 지울 때까지 같은 말을 다시 돌려준다."""
         now = self.clock.now()
         sweep = self._swept is None or now - self._swept >= _SWEEP
         down: set[str] = set()  # 이번 점검에서 닿지 못한 직원. 남은 일은 다음 점검으로 넘긴다
@@ -151,7 +160,7 @@ class Maker:
         if sweep:
             self._swept = now
             self._sweep(down)
-        return [self._notices.popleft() for _ in range(len(self._notices))]
+        return [Notice(row.key, row.topic_id, row.profile, _draft(row)["tell"]) for row in self.book.untold() if row.topic_id]
 
     # -- 같은 `key`를 하나씩 --------------------------------------------------------------------------------------
     @contextmanager
@@ -216,6 +225,8 @@ class Maker:
             raise
         if found is not None:
             return found.id
+        if not began and self._fresh(row):
+            raise MakeUnconfirmed("예약이 만들어졌는지 확인하지 못했습니다.")
         try:
             return self._create(row)
         except _FAILURES as exc:
@@ -227,6 +238,10 @@ class Maker:
                 self.book.drop(row.key)
                 raise exc
             return found.id
+
+    def _fresh(self, row: Row) -> bool:
+        """만들기를 시작한 지 얼마 되지 않았다. HEJO가 그사이 꺼졌어도 Hermes의 만들기 명령은 아직 돌고 있을 수 있다."""
+        return self.clock.now() - parse_ts(row.since) <= _LOST
 
     def _created(self, row: Row, job_id: str) -> bool:
         """예약 번호를 적는다. 옮기기는 옛 행이 그대로이고 아직 옮겨도 되는 때에만 옛 행을 지우며 함께 적는다. 못 적었으면 거짓."""
@@ -241,12 +256,15 @@ class Maker:
 
     def _start(self, row: Row) -> CronJob | None:
         """`created` 행의 예약을 켜고 `ready`로 바꾼다. 첫 실행일이 멀면 멈춘 채 까닭만 적는다. 지금 예약의 모습을 돌려준다."""
-        waits = self._waits(row)
-        if waits:
-            self.book.waiting(row.key, f"첫 실행일을 기다리고 있어요. 첫 실행은 {_when(_draft(row)['first'])}이에요.")
         job = self._job(row)
         if job is None:
             return None  # 사용자가 지웠다. 행은 사라진 예약 정리가 지운다
+        row = self._retimed(row, job)
+        waits = self._waits(row)
+        if waits:
+            first = _when(_draft(row)["first"])
+            self.book.waiting(row.key, "첫 실행일을 기다리고 있어요. "
+                              + (f"첫 실행은 {first}이에요." if _daily(row) else f"{first.split()[0]}부터 실행해요."))
         if _untouched(row, job):
             if waits:
                 return job
@@ -255,24 +273,36 @@ class Maker:
             except (HermesError, CronConflict):
                 if not self._expired(row):
                     raise
-                self.book.ready(row.key)  # 지난 한 번짜리는 다시 해도 켜지지 않는다
-                self._tell(row, "정한 시각이 지나서 예약을 실행하지 못했어요. 새 시각을 정해 주세요.")
+                # 지난 한 번짜리는 다시 해도 켜지지 않는다
+                self.book.ready(row.key, tell="정한 시각이 지나서 예약을 실행하지 못했어요. 새 시각을 정해 주세요.")
                 return job
             job = self._job(row)
             if job is None:
                 return None
             if _untouched(row, job):
                 raise HermesError("예약이 켜지지 않았습니다.")
-        skipped = self._skipped(row, job)
-        self.book.ready(row.key)
-        if skipped:
-            self._tell(row, skipped)
+        self.book.ready(row.key, tell=self._skipped(row, job))
         return job
 
+    def _retimed(self, row: Row, job: CronJob) -> Row:
+        """첫 실행일을 기다리는 동안 사용자가 일정을 고쳤으면 첫 실행 시각도 그 일정에 맞춘다. 첫 실행일은 그대로다."""
+        saved = _draft(row)
+        if not saved.get("first") or job.schedule == saved["schedule"]:
+            return row
+        first = in_zone(parse_ts(saved["first"]), HEAD_TIMEZONE)
+        daily = _DAILY.fullmatch(job.schedule)
+        minute, hour = (int(daily[1]), int(daily[2])) if daily else (0, 0)
+        self.book.retime(row.key, job.schedule, format_ts(first.replace(hour=hour, minute=minute, second=0, microsecond=0)))
+        return self.book.by_key(row.key) or row
+
     def _waits(self, row: Row) -> bool:
-        """첫 실행일이 다음 차례보다 뒤다. 매일 예약이므로 하루 앞이 지나야 다음 차례가 첫 실행일이 된다."""
-        first = _draft(row).get("first")
-        return bool(first) and self.clock.now() <= parse_ts(first) - _DAY
+        """첫 실행일이 다음 차례보다 뒤다. 매일 예약은 하루 앞의 차례가 지나야 다음 차례가 첫 실행일이 된다. 사용자가 다른 일정으로
+        고친 것은 첫 실행일이 될 때까지 기다린다."""
+        saved, now = _draft(row), self.clock.now()
+        if not saved.get("first"):
+            return False
+        first = parse_ts(saved["first"])
+        return now <= first - _DAY if _daily(row) else now < first
 
     def _expired(self, row: Row) -> bool:
         saved = _draft(row)
@@ -282,7 +312,7 @@ class Maker:
     def _skipped(self, row: Row, job: CronJob) -> str | None:
         """켜기가 늦어 첫 실행을 놓쳤을 때의 안내."""
         first, now = _draft(row).get("first"), self.clock.now()
-        if not first or not job.enabled or not job.next_run_at or parse_ts(first) > now or job.next_run_at <= first:
+        if not first or not _daily(row) or not job.enabled or not job.next_run_at or parse_ts(first) > now or job.next_run_at <= first:
             return None
         try:
             if any(run.started_at >= first for run in self.cron.runs(row.profile, job.id)):
@@ -297,10 +327,6 @@ class Maker:
             return job.next_run_at if job.enabled else None
         first = _draft(row).get("first")
         return first if first and parse_ts(first) > self.clock.now() else None
-
-    def _tell(self, row: Row, text: str) -> None:
-        if row.topic_id:
-            self._notices.append(Notice(row.topic_id, row.profile, text))
 
     # -- 점검이 하는 일 -------------------------------------------------------------------------------------------
     def _settle(self, key: str, sweep: bool) -> None:
@@ -319,7 +345,7 @@ class Maker:
             return
         found = self._find(row)
         if found is None:
-            if self.clock.now() - parse_ts(row.since) > _LOST:
+            if not self._fresh(row):
                 self.book.drop(key)
         elif orphan or is_move:
             self._remove(row, found.id)  # 그사이 대화를 지웠거나 옛 예약을 취소했다
@@ -330,12 +356,14 @@ class Maker:
             self._start(row)
 
     def _movable(self, old_id: str | None = None) -> list[sqlite3.Row]:
-        """옮길 수 있는 매일 예약. 보관한 주제, 고객 주제, 빠진 직원의 것은 옛 실행기도 건너뛰므로 그대로 둔다."""
+        """옮길 수 있는 매일 예약. 보관한 주제, 고객 주제, 빠진 직원의 것은 옛 실행기도 건너뛰므로 그대로 둔다. 금융 공간의 것은
+        옮기지 않는다: 가계부 도구는 그 주제의 세션에서만 되고 Hermes 예약은 새 세션에서 돈다(계약 1.9.1절)."""
         return self.store.all(
             "SELECT d.* FROM daily_jobs d JOIN topics t ON t.id = d.topic_id "
+            "JOIN projects p ON p.id = t.project_id AND p.kind <> ? "
             "JOIN project_members m ON m.project_id = t.project_id AND m.profile = d.profile "
             "WHERE d.artifact_id IS NULL AND t.archived = 0 AND COALESCE(t.origin, '') = '' AND d.id = COALESCE(?, d.id) ORDER BY d.due",
-            (old_id,))
+            (FINANCE_PROJECT_KIND, old_id))
 
     def _open(self, due: str) -> bool:
         """지금 옮겨도 되는가: `due`가 바로 다음 차례이고, 앞뒤 차례의 `SCHEDULE_MOVE_GUARD_MINUTES`분 밖이다."""
@@ -346,6 +374,9 @@ class Maker:
         if old is None or not self._open(old["due"]):
             return
         draft = daily_draft(old["prompt"], parse_ts(old["due"]), project_folder(self.store, old["topic_id"]))
+        before = self.book.by_key(key)
+        if before is not None and self._fresh(before) and self._find(before) is None:
+            return  # 앞서 시작한 만들기가 아직 돌고 있을 수 있다. 지금 또 만들면 예약이 둘이 된다
         with self.store.txn():
             self.book.drop(key)  # 번호를 적기 전에 끊긴 행이면 그사이 넘어간 `due`로 새로 적는다
             row = self.book.begin(key, profile=old["profile"], owner="chat", name=draft.name,
@@ -370,11 +401,15 @@ class Maker:
     def _remove(self, row: Row, job_id: str | None) -> None:
         if job_id:
             self._delete(row.profile, job_id)
-        with self.store.txn():
-            if row.key.startswith(_MOVE):
-                self.store.run("DELETE FROM daily_jobs WHERE id = ?", (row.key.removeprefix(_MOVE),))
+        if row.key.startswith(_MOVE):
+            self.store.run("DELETE FROM daily_jobs WHERE id = ?", (row.key.removeprefix(_MOVE),))
+        try:
+            keep = self._has_result(row)
+        except _FAILURES:
+            keep = True  # 예약은 지웠다. 남은 결과가 있는지는 다음 정리 때 다시 본다
+        if not keep:
             self.book.drop(row.key)
-        self._missing.pop(row.key, None)
+            self._missing.pop(row.key, None)
 
     def _sweep(self, down: set[str]) -> None:
         """Hermes에서 사라진 예약의 행을 지운다: 완전한 목록에서 두 번 연속 없고 넣지 않은 결과도 없을 때."""

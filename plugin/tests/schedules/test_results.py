@@ -17,6 +17,7 @@ from hejo_app.constants import PAGE_MAX_BYTES
 from hejo_app.hermes_cron import CronDraft
 from hejo_app.push import rules
 from hejo_app.runner import HermesError, HermesUnavailable
+from hejo_app.schedules.maker import Notice
 from hejo_app.schedules.results import silent
 
 NEWS = CronDraft("아침 정리", "어제 소식을 정리해 줘", "0 9 * * *", timezone="Asia/Seoul")
@@ -468,18 +469,64 @@ async def test_the_head_room_takes_other_employees_results_and_the_head_knows_th
         assert turn["profile"] == "atlas" and "mira: 소식 세 가지" in turn["context_block"]
 
 
+@async_test
+async def test_a_result_finished_just_before_the_cancel_still_arrives(hermes_home):
+    async with make_env(hermes_home) as env:
+        desk = Desk(env)
+        _, topic = await new_topic(env)
+        job_id = desk.job(topic)
+        desk.finish(job_id, "마지막 결과")
+        desk.schedules.cancel(desk.book.get("mira", job_id))
+        assert desk.cron.stored == {}
+        await desk.tick()
+        assert await desk.texts(topic) == ["마지막 결과"]
+
+
+@async_test
+async def test_a_notice_that_fails_is_said_at_the_next_check_and_does_not_stop_others(hermes_home):
+    async with make_env(hermes_home) as env:
+        desk = Desk(env)
+        _, topic = await new_topic(env)
+        for key in ("msg:1", "msg:2"):
+            desk.book.begin(key, profile="mira", owner="chat", name="아침 정리", draft={}, topic_id=topic)
+            desk.book.ready(key, tell=f"안내 {key}")
+        real, failures = desk.schedules.results._write, [RuntimeError("x")]
+
+        def write(*args):
+            if failures:
+                raise failures.pop()
+            real(*args)
+
+        desk.schedules.results._write = write
+        await desk.tick()
+        assert await desk.texts(topic) == ["안내 msg:2"]
+        await desk.tick()
+        await desk.tick()
+        assert await desk.texts(topic) == ["안내 msg:2", "안내 msg:1"]
+
+
 # -- 안내 글 --------------------------------------------------------------------------------------------------------
 @async_test
 async def test_say_adds_a_plain_message_only_to_an_open_topic(hermes_home):
     async with make_env(hermes_home) as env:
         desk = Desk(env)
         _, topic = await new_topic(env)
-        desk.schedules.results.say(topic, "mira", "오늘 예약은 건너뛰었어요.")
+
+        def say(to, text):
+            """`key`의 예약이 대화에 알릴 말을 남긴 뒤 점검이 대화에 넣는다."""
+            if desk.book.by_key("msg:1") is None:
+                desk.book.begin("msg:1", profile="mira", owner="chat", name="아침 정리", draft={}, topic_id=topic)
+            desk.book.ready("msg:1", tell=text)
+            for _ in range(2):  # 두 번 불러도 한 번만 넣는다
+                desk.schedules.results.say(Notice("msg:1", to, "mira", text))
+            assert desk.book.untold() == []
+
+        say(topic, "오늘 예약은 건너뛰었어요.")
         [message] = await messages(env, topic)
         assert message["text"] == "오늘 예약은 건너뛰었어요." and message["author_profile"] == "mira" and "schedule" not in message
         created = [e.data["message"] for e in env.runtime.bus.replay_after(0) if e.type == "message.created"]
         assert created == [message] and rules.notice("message.created", {"topic_id": topic, "message": message, "deliveries": []}) is None
         await env.ok(await env.post(f"/topics/{topic}/archive"))
-        desk.schedules.results.say(topic, "mira", "보관한 대화")
-        desk.schedules.results.say("topic_none", "mira", "없는 대화")
+        say(topic, "보관한 대화")
+        say("topic_none", "없는 대화")
         assert desk.store.scalar("SELECT COUNT(*) FROM messages") == 1

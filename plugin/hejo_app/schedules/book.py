@@ -22,7 +22,8 @@ class Row:
     owner: str                   # chat | head | app
     state: str                   # making | created | ready
     name: str
-    draft: dict[str, Any] | None  # 만들 내용. 옮긴 예약은 `moved`에 옛 행의 원문이 있고, 예약 화면에서만 다룬 예약은 없거나 `topic_chosen`뿐이다
+    draft: dict[str, Any] | None  # 만들 내용. 옮긴 예약은 `moved`에 옛 행의 원문이, 대화에 알릴 말이 남았으면 `tell`이 있다.
+    #                               예약 화면에서만 다룬 예약은 없거나 `topic_chosen`뿐이다
     wants_topic: bool
     topic_id: str | None
     since: str                   # 이 시각 뒤에 시작한 실행만 대화에 넣는다
@@ -42,6 +43,10 @@ def _row(row: sqlite3.Row) -> Row:
     return Row(row["key"], row["profile"], row["job_id"], row["owner"], row["state"], row["name"],
                json.loads(row["draft"]) if row["draft"] else None, bool(row["wants_topic"]), row["topic_id"], row["since"],
                row["pause_note"], row["paused_at"], row["seen_execution_id"])
+
+
+def _json(draft: dict[str, Any] | None) -> str | None:
+    return None if draft is None else json.dumps(draft, ensure_ascii=False)
 
 
 def result_messages(store: Store, topic_id: str) -> set[str]:
@@ -87,13 +92,17 @@ class Book:
         """채팅에서 만들었는데 그 대화가 지워진 예약."""
         return self._all("owner = 'chat' AND wants_topic = 1 AND topic_id IS NULL")
 
+    def untold(self) -> list[Row]:
+        """대화에 알릴 말이 남은 예약."""
+        return self._all("state = 'ready' AND json_extract(draft, '$.tell') IS NOT NULL")
+
     # -- 만들기 단계 ---------------------------------------------------------------------------------------------
     def begin(self, key: str, *, profile: str, owner: str, name: str, draft: dict[str, Any], topic_id: str | None) -> Row:
         """만들 내용을 적는다. 같은 `key`가 이미 있으면 그 행을 그대로 돌려준다."""
         self.store.run(
             "INSERT OR IGNORE INTO schedule_jobs(key, profile, owner, state, name, draft, wants_topic, topic_id, since) "
             "VALUES (?, ?, ?, 'making', ?, ?, ?, ?, ?)",
-            (key, profile, owner, name, json.dumps(draft, ensure_ascii=False), int(topic_id is not None), topic_id, self.store.now_ts()))
+            (key, profile, owner, name, _json(draft), int(topic_id is not None), topic_id, self.store.now_ts()))
         row = self.by_key(key)
         assert row is not None
         return row
@@ -115,15 +124,29 @@ class Book:
                     (int(linked.wants_topic), linked.topic_id, linked.since, other.pause_note, other.paused_at, other.seen_execution_id, key))
             self.store.run("UPDATE schedule_jobs SET job_id = ?, state = 'created' WHERE key = ?", (job_id, key))
 
-    def ready(self, key: str) -> None:
-        """만들기가 끝났다. 첫 실행일을 기다리는 동안 적어 둔 안내(`waiting`)는 지운다."""
+    def ready(self, key: str, tell: str | None = None) -> None:
+        """만들기가 끝났다. 첫 실행일을 기다리는 동안 적어 둔 안내(`waiting`)는 지운다. `tell`은 대화에 알릴 말이다(`told`까지 남는다)."""
         with self.store.txn():
             row = self.by_key(key)
             if row is None:
                 return
-            self.store.run("UPDATE schedule_jobs SET state = 'ready' WHERE key = ?", (key,))
+            draft = row.draft if tell is None else dict(row.draft or {}, tell=tell)
+            self.store.run("UPDATE schedule_jobs SET state = 'ready', draft = ? WHERE key = ?", (_json(draft), key))
             if row.draft and row.draft.get("waiting") and row.pause_note == row.draft["waiting"]:
                 self.store.run("UPDATE schedule_jobs SET pause_note = NULL, paused_at = NULL WHERE key = ?", (key,))
+
+    def told(self, key: str) -> bool:
+        """알릴 말을 대화에 넣었다. 남은 말이 없었으면(이미 넣었거나 예약을 지웠으면) 거짓."""
+        return self.store.run("UPDATE schedule_jobs SET draft = json_remove(draft, '$.tell') "
+                              "WHERE key = ? AND json_extract(draft, '$.tell') IS NOT NULL", (key,)).rowcount == 1
+
+    def retime(self, key: str, schedule: str, first: str) -> None:
+        """첫 실행일을 기다리는 동안 사용자가 고친 일정과 그에 맞춘 첫 실행 시각."""
+        with self.store.txn():
+            row = self.by_key(key)
+            if row is not None:
+                self.store.run("UPDATE schedule_jobs SET draft = ? WHERE key = ?",
+                               (_json(dict(row.draft or {}, schedule=schedule, first=first)), key))
 
     def waiting(self, key: str, note: str) -> None:
         """첫 실행일까지 멈춰 두는 까닭을 예약 화면에 보인다."""
@@ -133,7 +156,7 @@ class Book:
                 return
             draft = dict(row.draft or {}, waiting=note)
             self.store.run("UPDATE schedule_jobs SET draft = ?, pause_note = ?, paused_at = ? WHERE key = ?",
-                           (json.dumps(draft, ensure_ascii=False), note, self.store.now_ts(), key))
+                           (_json(draft), note, self.store.now_ts(), key))
 
     # -- 고치기·지우기 -------------------------------------------------------------------------------------------
     def put(self, profile: str, job_id: str, changes: dict[str, Any]) -> Row:

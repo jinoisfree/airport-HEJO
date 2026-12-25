@@ -12,6 +12,7 @@ import pytest
 
 from harness import TestClock, async_test, make_env, new_topic
 from hejo_app.clock import format_ts, in_zone, parse_ts
+from hejo_app.constants import FINANCE_PROJECT_KIND
 from hejo_app.hermes_cron import CronDraft, CronNotFound
 from hejo_app.runner import HermesError, HermesUnavailable
 from hejo_app.schedules.maker import Maker, MakeUnconfirmed, daily_draft
@@ -71,7 +72,9 @@ class World:
         return [r["id"] for r in self.store.all("SELECT id FROM daily_jobs ORDER BY id")]
 
     def step(self) -> list:
+        """점검 한 번. 알릴 말은 대화에 넣은 것으로 적는다."""
         found = self.maker.step()
+        assert all([self.book.told(notice.key) for notice in found])
         self.notices += found
         return found
 
@@ -497,8 +500,56 @@ async def test_make_cut_anywhere_then_repeated_makes_one(hermes_home, owner, nam
             w.make()
         w.restart()
         w.step()
-        made = w.make()
+        try:
+            made = w.make()
+        except MakeUnconfirmed:  # 끊긴 만들기가 Hermes에서 아직 돌고 있을 수 있는 동안은 또 만들지 않는다
+            assert w.cron.stored == {}
+            w.clock.advance(301)
+            made = w.make()
         assert made.job_id == w.job().id and w.job().enabled and w.book.by_key("msg:1").state == "ready"
+
+
+@pytest.mark.parametrize("moving", [True, False])
+@async_test
+async def test_a_create_that_outlives_hejo_does_not_become_two(hermes_home, moving):
+    """만들기 명령은 HEJO가 꺼져도 끝까지 돈다. 다시 켠 HEJO가 그사이 하나 더 만들지 않는다."""
+    async with world(hermes_home, "2026-01-05T07:00:00") as w:
+        real, late = w.cron.create, []
+
+        def create(*args):
+            late.append(args)
+            raise Cut
+
+        w.cron.create = create
+        if moving:
+            w.old("2026-01-05T09:00:00")
+        work = w.step if moving else w.make
+        with pytest.raises(Cut):
+            work()
+        w.cron.create = real
+        w.restart()
+        if moving:
+            w.step()
+            assert w.olds() == [OLD]  # 그동안은 옛 실행기가 맡는다
+        else:
+            with pytest.raises(MakeUnconfirmed):
+                w.make()
+        assert w.cron.stored == {}
+        w.clock.advance(20)
+        job_id = real(*late[0])
+        work()
+        assert w.job().id == job_id and w.job().enabled and w.olds() == []
+
+
+@async_test
+async def test_a_finance_reservation_stays_with_the_old_runner(hermes_home):
+    """가계부 도구는 금융 주제의 세션에서만 된다(계약 1.9.1절)."""
+    async with world(hermes_home, "2026-01-05T07:00:00") as w:
+        w.store.run("UPDATE projects SET kind = ? WHERE id = (SELECT project_id FROM topics WHERE id = ?)", (FINANCE_PROJECT_KIND, w.topic))
+        w.old("2026-01-05T09:00:00")
+        assert w.maker.moving() == 0
+        await w.live("2026-01-06T12:00:00", minutes=10)
+        assert w.olds() == [OLD] and w.cron.calls == [] and w.runs() == {"01-05": 1, "01-06": 1}
 
 
 @async_test
@@ -564,6 +615,41 @@ async def test_days_missed_while_waiting_are_told_once(hermes_home):
         assert w.step() == []
 
 
+@pytest.mark.parametrize("schedule, runs", [
+    ("0 20 * * *", {"01-06": 1, "01-07": 1}),   # 늦췄다
+    ("0 6 * * *", {"01-06": 1, "01-07": 1}),    # 앞당겼다
+    ("0 20 * * 1,3", {"01-07": 1}),             # 월·수: 오늘(월)은 돌지 않는다
+])
+@async_test
+async def test_a_time_changed_while_waiting_keeps_the_first_day(hermes_home, schedule, runs):
+    async with world(hermes_home, "2026-01-05T07:00:00") as w:
+        made = w.make(first=ts("2026-01-06T09:00:00"))
+        w.cron.edit("mira", made.job_id, {"schedule": schedule})
+        await w.live("2026-01-07T23:00:00")
+        assert w.runs() == runs and w.notices == []
+
+
+@async_test
+async def test_the_waiting_note_follows_a_changed_time(hermes_home):
+    async with world(hermes_home, "2026-01-05T07:00:00") as w:
+        made = w.make(first=ts("2026-01-06T09:00:00"))
+        for schedule, note in (("0 20 * * *", "첫 실행은 2026-01-06 20:00 (한국)이에요."), ("0 20 * * 1,3", "2026-01-06부터 실행해요.")):
+            w.cron.edit("mira", made.job_id, {"schedule": schedule})
+            w.clock.advance(600)
+            w.step()
+            assert w.book.by_key("msg:1").pause_note == f"첫 실행일을 기다리고 있어요. {note}" and not w.job().enabled
+
+
+@async_test
+async def test_what_is_not_told_yet_survives_a_restart(hermes_home):
+    async with world(hermes_home, "2026-01-05T07:00:00") as w:
+        w.make(first=ts("2026-01-06T09:00:00"))
+        w.at("2026-01-08T12:00:00")
+        [notice] = w.maker.step()  # 대화에 넣기 전에 꺼졌다
+        w.restart()
+        assert w.step() == [notice] and w.step() == []
+
+
 @async_test
 async def test_a_one_time_job_whose_time_passed_is_not_retried_forever(hermes_home):
     async with world(hermes_home, "2026-01-05T07:00:00") as w:
@@ -599,6 +685,24 @@ async def test_cancel(hermes_home):
             w.step()
         w.maker.cancel(w.book.by_key(f"daily:{OLD}"))
         assert w.cron.stored == {} and w.olds() == [] and w.book.by_key(f"daily:{OLD}") is None
+
+
+@pytest.mark.parametrize("unread", [False, True])
+@async_test
+async def test_cancel_keeps_a_result_not_read_yet(hermes_home, unread):
+    async with world(hermes_home, "2026-01-05T07:00:00") as w:
+        job_id = w.make().job_id
+        w.clock.advance(60)
+        key = w.cron.finish("mira", job_id, "정리했어요")
+        if unread:
+            w.cron.fail("runs", HermesUnavailable("x"))  # 지운 뒤 결과가 남았는지 읽지 못했다
+        w.maker.cancel(w.book.by_key("msg:1"))
+        assert w.cron.stored == {} and w.book.by_key("msg:1").topic_id == w.topic
+        w.book.record(profile="mira", run_key=key, job_id=job_id, topic_id=w.topic, message_id=None, name="아침 정리", ok=True)
+        for _ in range(2):
+            w.step()
+            w.clock.advance(600)
+        assert w.book.by_key("msg:1") is None
 
 
 @async_test

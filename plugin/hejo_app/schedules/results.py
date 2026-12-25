@@ -20,6 +20,7 @@ from ..ids import new_id
 from ..store import Store
 from ..views import Views
 from .book import Book, Row
+from .maker import Notice
 
 log = logging.getLogger("hejo_app")
 
@@ -47,14 +48,17 @@ class Results:
                 except Exception as exc:  # noqa: BLE001 - 다음 점검 때 다시 한다
                     log.warning("예약 결과를 넣지 못함(예약 %s, 실행 %s): %s", job_id, run.key, type(exc).__name__)
 
-    def say(self, topic_id: str, profile: str, text: str) -> None:
-        """예약 결과가 아닌 안내 글(그 직원의 글)을 대화에 넣는다. 보관했거나 없는 대화에는 넣지 않는다."""
+    def say(self, notice: Notice) -> None:
+        """예약 결과가 아닌 안내 글(그 직원의 글)을 대화에 한 번만 넣는다. 보관했거나 없는 대화에는 넣지 않고 지나간다."""
+        topic_id, profile = notice.topic_id, notice.profile
         with self.store.txn():
+            if not self.book.told(notice.key):
+                return
             project_id = self._open_project(topic_id, profile)
             if project_id is None:
                 return
             message_id = new_id("message")
-            self._write(message_id, topic_id, profile, text, self.store.now_ts())
+            self._write(message_id, topic_id, profile, notice.text, self.store.now_ts())
         self._announce(message_id, topic_id, project_id, profile)
 
     # -- 읽기(작업 스레드) ----------------------------------------------------------------------------------------

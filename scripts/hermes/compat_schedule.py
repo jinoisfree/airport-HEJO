@@ -350,8 +350,9 @@ class Probe:
             {"name": name, "prompt": prompt, "expr": "0 9 * * *", "timezone": ZONE, "grace_minutes": 30, "workdir": self.work,
              "deliver": "local", "enabled": False, "state": "paused", "paused_reason": reason}, flat(self.raw(job_id))))
         listed = self.job(job_id)
-        self.check("목록: 멈춘 예약과 이유", listed is not None and (listed.name, listed.enabled, listed.state, listed.paused_reason)
-                   == (name, False, "paused", reason), "목록에 없거나 값이 다름")
+        self.check("목록: 멈춘 예약과 이유", listed is not None
+                   and (listed.name, listed.schedule, listed.enabled, listed.state, listed.paused_reason)
+                   == (name, "0 9 * * *", False, "paused", reason), "목록에 없거나 값이 다름")
         name, prompt = "고친 이름", "--고친 할 일\n- 둘째 줄 [[cron:basic]]"
         self.cron.edit(EMPLOYEE, job_id, {"name": name, "prompt": prompt, "schedule": "30 10 * * *", "timezone": "UTC"})
         self.same("고치기: 이름·할 일·일정·시간대", mismatch(
@@ -407,6 +408,7 @@ class Probe:
         self.check("중지: 도는 실행이 없으면 거짓", said == {"cancelled": False}, json.dumps(said))
         self.cron.pause(EMPLOYEE, job_id)
         self.same("멈추기", mismatch({"enabled": False, "state": "paused"}, flat(self.raw(job_id))))
+        ran = [run.key for run in self.runs(job_id)]
         self.cron.remove(EMPLOYEE, job_id)
         gone = self.job(job_id) is None
         try:
@@ -415,6 +417,9 @@ class Probe:
         except CronNotFound:
             missing = True
         self.check("지우기: 목록에서 사라지고 다시 지우면 없는 예약", gone and missing, f"사라짐 {gone}, 없는 예약 {missing}")
+        left = {run.key: self.cron.run_status(EMPLOYEE, job_id, run.key) for run in self.runs(job_id)}
+        self.check("지우기: 끝난 실행의 기록과 상태는 계속 읽힘", len(ran) == 2 and list(left) == ran and left[ran[0]] == "cancelled",
+                   f"지우기 전 {len(ran)}개, 지운 뒤 {len(left)}개")
 
     def notepad(self):
         job_id = self.make("메모 예약", "[[cron:note]]")

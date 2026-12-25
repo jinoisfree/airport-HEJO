@@ -84,6 +84,7 @@ from .views import Views, approval_choices
 log = logging.getLogger("hejo_app")
 _INTERNAL_ROLES = {HIRE_PROFILE: "hire_template", MEMORY_PROFILE: "memory_profile"}
 _FRESH_EACH_DAY = "매번 새로 시작하므로 이 대화의 앞 내용은 몰라요."
+_HEAD_EACH_DAY = "헤드 기억을 찾거나 다른 직원에게 맡기는 일도 예약에서는 할 수 없어요."
 _UNCONFIRMED = "예약이 됐는지 확인하고 있어요. 다시 요청하지 말고 잠시 뒤 ‘예약 목록’으로 확인해 주세요."
 
 
@@ -408,6 +409,8 @@ class Service:
             if self.clock.now() >= daily.first:
                 return "첫 실행 시각이 지났습니다. 시각을 다시 지정해 주세요.", ""
             self._require_member(topic["project_id"], profile)
+            if finance_space.is_finance(self.store, topic["project_id"]):
+                return self._keep_daily(*key, daily), ""
             return await self._make_schedule(*key, message["id"], daily), ""
         try:
             daily = parse_daily(text, now)
@@ -425,7 +428,7 @@ class Service:
             code = f"{secrets.randbelow(1000000):06d}"
             self.daily_offers[key] = (code, now + timedelta(minutes=5), daily, enable_web)
             return (f"{profile} · 이 주제에 {daily.first:%Y-%m-%d %H:%M} (한국)부터 매일 답합니다.\n"
-                    f"{daily.prompt}\n{_FRESH_EACH_DAY}\n{notice}5분 안에 ‘예약 확인 {code}’라고 입력해 주세요."), ""
+                    f"{daily.prompt}\n{self._each_day(topic['project_id'], profile)}{notice}5분 안에 ‘예약 확인 {code}’라고 입력해 주세요."), ""
         result = await self.control.handle(self, *key, text)
         if result is None and re.search(r"검색|뉴스|기사|예약|도구", text):
             try:
@@ -435,6 +438,21 @@ class Service:
         return result, ""
 
     # -- 채팅의 매일 예약(계약 1.12절). 막히는 호출은 다른 스레드에서 한다 ----------------------------------------------------
+    def _each_day(self, project_id: str, profile: str) -> str:
+        """확인할 때 알리는, 예약에서 달라지는 점. 금융 공간의 예약은 그 대화에서 이어 돌므로 없다."""
+        if finance_space.is_finance(self.store, project_id):
+            return ""
+        head = self.head is not None and self.head.mem.state().profile == profile
+        return f"{_FRESH_EACH_DAY}\n" + (f"{_HEAD_EACH_DAY}\n" if head else "")
+
+    def _keep_daily(self, topic_id: str, profile: str, daily: Daily) -> str:
+        """금융 공간의 매일 예약은 옛 실행기에 둔다. 가계부 도구는 그 대화의 세션에서만 된다(계약 1.9.1절, 1.12절)."""
+        args = (topic_id, profile, daily.prompt, format_ts(daily.first))
+        self.store.run("INSERT OR IGNORE INTO daily_jobs(id, topic_id, profile, prompt, due) VALUES (?, ?, ?, ?, ?)",
+                       (secrets.token_hex(5), *args))
+        job = self.store.scalar("SELECT id FROM daily_jobs WHERE topic_id=? AND profile=? AND prompt=? AND due=?", args)
+        return f"매일 예약 {job} · 첫 실행 {_seoul(args[-1])} (한국). 취소하려면 ‘예약 취소 {job}’"
+
     async def _make_schedule(self, topic_id: str, profile: str, message_id: str, daily: Daily) -> str:
         first = format_ts(daily.first)
         draft = daily_draft(daily.prompt, daily.first, project_folder(self.store, topic_id))
@@ -465,9 +483,8 @@ class Service:
 
     async def _cancel_schedule(self, topic_id: str, profile: str, number: str) -> str:
         """`number`는 Hermes 예약 번호나 옮기기 전에 알려 준 번호다. 옛 행을 먼저 지우면 옮기던 쪽이 새 예약을 거둔다."""
-        done = "다음 실행부터 취소했습니다."
         if self.store.run("DELETE FROM daily_jobs WHERE topic_id=? AND profile=? AND id=?", (topic_id, profile, number)).rowcount:
-            return done
+            return "다음 실행부터 취소했습니다."
         row = self.schedules.book.get(profile, number) or self.schedules.book.by_key(f"daily:{number}")
         if row is None or (row.topic_id, row.profile) != (topic_id, profile):
             return "해당 예약이 없습니다."
@@ -476,10 +493,10 @@ class Service:
         except (HermesError, HermesUnavailable, CronConflict) as exc:
             log.warning("채팅 예약을 취소하지 못함(예약 %s): %s", row.job_id, type(exc).__name__)
             return "예약을 취소했는지 확인하지 못했어요. ‘예약 목록’에 남아 있으면 다시 취소해 주세요."
-        return done
+        return "예약을 취소했습니다. 실행 중이었다면 그 일도 멈춥니다."
 
     async def tick_daily(self):
-        """옛 실행기: 아티팩트 예약과 아직 Hermes로 옮기지 못한 매일 예약, 금고 기록 정리."""
+        """옛 실행기: 아티팩트 예약, 금융 공간의 매일 예약, 아직 Hermes로 옮기지 못한 매일 예약, 금고 기록 정리."""
         now = self.clock.now().astimezone(ZoneInfo("Asia/Seoul"))
         for job in self.store.all("SELECT * FROM daily_jobs WHERE due<=?", (format_ts(now),)):
             due = parse_ts(job["due"]).astimezone(now.tzinfo)

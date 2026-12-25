@@ -70,6 +70,7 @@ class FakeCron:
     def __init__(self, clock) -> None:
         self.clock = clock
         self.stored: dict[tuple[str, str], Stored] = {}
+        self.left: dict[tuple[str, str], list[CronRun]] = {}  # 지운 예약의 실행 기록
         self.incident_rows: dict[str, list[CronIncident]] = defaultdict(list)
         self.calls: list[tuple[str, str, str | None]] = []
         self.cancelled: list[tuple[str, str, str]] = []
@@ -178,7 +179,7 @@ class FakeCron:
 
     def remove(self, profile, job_id):
         def work():
-            self._get(profile, job_id)
+            self.left[profile, job_id] = self._get(profile, job_id).runs
             del self.stored[profile, job_id]
 
         return self._call("remove", profile, job_id, work)
@@ -243,6 +244,7 @@ class FakeCron:
         return self._call("run_status", profile, job_id, lambda: self.statuses.get(key, "completed"))
 
     def runs(self, profile, job_id, limit=20):
-        """실제처럼 없는 예약에는 빈 목록을 준다."""
+        """실제처럼 지운 예약의 실행도 남아 있고, 모르는 예약에는 빈 목록을 준다."""
         entry = self.stored.get((profile, job_id))
-        return self._call("runs", profile, job_id, lambda: list(entry.runs[:limit]) if entry else [])
+        kept = entry.runs if entry else self.left.get((profile, job_id), [])
+        return self._call("runs", profile, job_id, lambda: list(kept[:limit]))
