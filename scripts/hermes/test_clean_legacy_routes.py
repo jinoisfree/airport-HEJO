@@ -59,6 +59,25 @@ sys.argv = sys.argv[1:]
 runpy.run_path(sys.argv[0], run_name="__main__")
 """
 
+# 도구를 그대로 돌리되 게이트웨이 잠금 파일을 닫은 직후 오류를 낸다.
+LOCK_CLOSE_FAILS = """
+import os, pathlib, runpy, sys  # Python 3.9의 pathlib은 불러올 때 os.open을 가져가므로 먼저 불러온다
+real_open, real_close, locks = os.open, os.close, set()
+def fake_open(path, *args, **options):
+    fd = real_open(path, *args, **options)
+    if str(path).endswith("gateway.lock"):
+        locks.add(fd)
+    return fd
+def fake_close(fd):
+    real_close(fd)
+    if fd in locks:
+        locks.discard(fd)
+        raise OSError(5, "close")
+os.open, os.close = fake_open, fake_close
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
 
 # 자료 -----------------------------------------------------------------------
 
@@ -364,7 +383,7 @@ class Sandbox:
     def restore_args(self, folder):
         return ["--home", self.home, "--restore", folder]
 
-    def start(self, args, hermes_home=OMIT, umask=0o022, wrapper=()):
+    def start(self, args, hermes_home=OMIT, umask=0o022, wrapper=(), stderr=subprocess.PIPE):
         env = {name: value for name, value in os.environ.items() if not name.startswith("HERMES")}
         env.update(HOME=str(self.user), TMPDIR=str(self.tmp))
         # 기본값은 빈 폴더다. --home 대신 환경 변수를 쓰면 바로 드러난다.
@@ -372,7 +391,7 @@ class Sandbox:
             env["HERMES_HOME"] = str(self.decoy if hermes_home is OMIT else hermes_home)
         process = subprocess.Popen(
             [sys.executable, "-I", *wrapper, str(TOOL), *map(str, args)], cwd=self.work, env=env, umask=umask,
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=stderr,
             encoding="utf-8", errors="replace")
         process.started = time.monotonic()
         self._processes.append(process)
@@ -397,7 +416,7 @@ class Sandbox:
         def finish():
             _, err = process.communicate(timeout=RUN_TIMEOUT)
             finished = time.monotonic()
-            return Result(process.returncode, out, err, finished - process.started, finished)
+            return Result(process.returncode, out, err or "", finished - process.started, finished)
         return finish
 
     def wait_for_backup(self, process):
@@ -608,6 +627,30 @@ class CleanLegacyRoutesTest(unittest.TestCase):
             self.assertTrue((box.backup / "state.db").is_file())
 
     # AC-3
+
+    def test_ac3_unusable_paths(self):
+        """글자로 풀면 진짜 홈이 되지만 운영체제는 열 수 없는 경로."""
+        def refuse(prefix, option):
+            def check(box):
+                data = Data(targets=option != "--restore")
+                box.build(data)
+                saved = box.write_backup(Data().target_rows)
+                (box.home / "file").write_bytes(b"")
+                (box.home / "loop").symlink_to("loop")
+                (box.home / "dangling").symlink_to("nowhere")
+                bad = f"{box.home}/{prefix}/.."
+                args = box.restore_args(saved) if option == "--restore" else box.apply_args(data.expect)
+                for name in ("--home", option) if option == "--restore" else ("--home", "--backup-dir"):
+                    changed = list(args)
+                    index = changed.index(name) + 1
+                    changed[index] = bad + str(changed[index])[len(str(box.home)):]
+                    self.assert_refused(box, changed)
+            return check
+
+        self.run_cases({f"{option}: {name}": refuse(prefix, option)
+                        for option in ("--apply", "--restore")
+                        for name, prefix in (("없는 폴더", "missing"), ("일반 파일", "file"),
+                                             ("순환 링크", "loop"), ("끊긴 링크", "dangling"))})
 
     def test_ac3_usage_errors(self):
         def refuse(make_args, hermes_home=OMIT, default_home=False):
@@ -1077,26 +1120,47 @@ class CleanLegacyRoutesTest(unittest.TestCase):
             self.assert_failed(result, 1)
             self.assert_unchanged(box, before)
 
-        def after_commit(restore):
+        def after_commit(restore, stderr=subprocess.PIPE, wrapper=()):
             def check(box):
                 data = Data(targets=not restore)
                 box.build(data)
                 rows = Data().target_rows
                 args = box.restore_args(box.write_backup(rows)) if restore else box.apply_args(data.expect)
                 with box.db_write_lock() as connection:
-                    finish = box.finish_without_stdout(box.start(args), 4)
+                    finish = box.finish_without_stdout(box.start(args, stderr=stderr, wrapper=wrapper), 4)
                     connection.execute("ROLLBACK")
                     result = finish()
                 self.assertEqual(result.code, 0, result.err)
                 self.assert_private(result)
-                self.assertTrue(result.err.strip(), "출력하지 못했다는 안내가 없다")
+                if stderr == subprocess.PIPE:
+                    self.assertTrue(result.err.strip(), "출력하지 못했다는 안내가 없다")
                 self.assertNotIn("Traceback", result.err)
                 self.assertEqual(box.snapshot().db["gateway_routing"],
                                  table_rows(data.rows + rows if restore else data.other_rows))
             return check
 
         self.run_cases({"커밋 전": before_commit, "커밋 뒤: 정리": after_commit(False),
-                        "커밋 뒤: 되돌리기": after_commit(True)})
+                        "커밋 뒤: 되돌리기": after_commit(True),
+                        "커밋 뒤, 표준 오류도 끊김: 정리": after_commit(False, subprocess.STDOUT),
+                        "커밋 뒤, 표준 오류도 끊김: 되돌리기": after_commit(True, subprocess.STDOUT)})
+
+    def test_ac6_lock_close_error_after_commit(self):
+        def apply(box):
+            data = Data()
+            box.build(data)
+            before = box.snapshot()
+            self.assert_applied(box, data, before, box.run(
+                box.apply_args(data.expect), wrapper=("-c", LOCK_CLOSE_FAILS)))
+
+        def restore(box):
+            data, rows = Data(targets=False), Data().target_rows
+            box.build(data)
+            args = box.restore_args(box.write_backup(rows))
+            before = box.snapshot()
+            result = box.run(args, wrapper=("-c", LOCK_CLOSE_FAILS))
+            self.assert_restored(box, before, result, data.counts(), len(rows), data.rows + rows)
+
+        self.run_cases({"정리": apply, "되돌리기": restore})
 
     # 기다리는 시험(AC-3의 잠금 거부, AC-6). 한꺼번에 돌려 전체가 10초 남짓에 끝난다.
 

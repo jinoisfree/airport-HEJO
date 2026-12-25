@@ -131,24 +131,15 @@ def print_counts(found: Scan) -> None:
 
 
 def warn(text: str) -> None:
-    with contextlib.suppress(OSError, ValueError):
+    with contextlib.suppress(Exception):
         print(text, file=sys.stderr, flush=True)
-
-
-def discard_stdout() -> None:
-    """끊긴 표준 출력을 버린다. 그대로 두면 파이썬이 끝나면서 다시 쓰다가 종료 코드를 바꾼다."""
-    with contextlib.suppress(OSError, ValueError, AttributeError):
-        fd = os.open(os.devnull, os.O_WRONLY)
-        os.dup2(fd, sys.stdout.fileno())
-        os.close(fd)
 
 
 def print_result(**counts: int) -> None:
     """DB에 반영한 뒤의 결과. 출력하지 못해도 이미 끝난 일이므로 실패로 끝내지 않는다."""
     try:
         print("\n".join(f"{name}={count}" for name, count in counts.items()), flush=True)
-    except (OSError, ValueError):
-        discard_stdout()
+    except Exception:  # noqa: BLE001 - 커밋한 뒤에는 어떤 오류도 실패 코드로 나가면 안 된다
         warn("DB 반영은 끝났지만 결과를 출력하지 못했다(조회로 확인한다)")
 
 
@@ -217,7 +208,8 @@ def gateway_lock(home: Path) -> Iterator[None]:
             time.sleep(LOCK_RETRY_SECONDS)
         yield
     finally:
-        os.close(fd)
+        with contextlib.suppress(OSError):  # 커밋한 뒤일 수 있다. 잠금은 프로세스가 끝나면 풀린다
+            os.close(fd)
 
 
 def mirror_path(home: Path) -> Path:
@@ -267,7 +259,6 @@ def dump_json(value: object) -> bytes:
 
 # -- 정리와 되돌리기 ----------------------------------------------------------------------------------------------
 def write_backup(folder: Path, conn: sqlite3.Connection, rows: list, mirror: Mirror) -> None:
-    folder.parent.mkdir(parents=True, exist_ok=True)
     try:
         folder.mkdir(mode=0o700)
     except FileExistsError:
@@ -331,7 +322,9 @@ def cmd_apply(home: Path, expect: int, backup: str) -> None:
                 raise Refused("대상 수가 --expect와 다르다")
             if os.path.lexists(backup):
                 raise Refused("백업 폴더가 이미 있다")
-            write_backup(resolve(backup), conn, found.rows, mirror)
+            parent, name = os.path.split(backup.rstrip("/"))
+            folder = resolve(parent or ".") / name
+            write_backup(folder, conn, found.rows, mirror)
 
         def remove(conn: sqlite3.Connection) -> int:
             _, rows, ambiguous = read_rows(conn)
@@ -418,8 +411,14 @@ def parse_args(argv: list) -> argparse.Namespace:
 
 
 def resolve(path: str) -> Path:
-    """심볼릭 링크를 먼저 풀고 `..`를 적용한다(운영체제와 같은 순서). abspath는 다른 폴더를 가리킬 수 있다."""
-    return Path(os.path.realpath(path))
+    """운영체제가 실제로 여는 폴더의 정식 경로. 글자로 풀었을 때만 있는 경로는 거부한다."""
+    try:
+        real = os.path.realpath(path)
+        if stat.S_ISDIR(os.stat(path).st_mode) and os.path.samefile(path, real):
+            return Path(real)
+    except (OSError, ValueError):
+        pass
+    raise Refused("지정한 폴더를 열 수 없다")
 
 
 def main(argv: list) -> int:
@@ -441,11 +440,13 @@ def main(argv: list) -> int:
     except (Exception, KeyboardInterrupt) as exc:  # noqa: BLE001 - 예외 글에는 기록의 값이 섞일 수 있다
         kind = os.strerror(exc.errno) if isinstance(exc, OSError) and exc.errno else type(exc).__name__
         code, reason = EXIT_FAIL, f"실패: 실행 도중 오류({kind})"
-        if isinstance(exc, BrokenPipeError):
-            discard_stdout()
     warn(reason)
     return code
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    exit_code = main(sys.argv[1:])
+    for stream in (sys.stdout, sys.stderr):
+        with contextlib.suppress(Exception):
+            stream.flush()
+    os._exit(exit_code)  # 파이썬의 마무리 단계가 끊긴 출력을 다시 쓰다가 종료 코드를 바꾸지 못하게 한다
