@@ -45,7 +45,17 @@ struct FinanceInboxView: View {
                 default: return nil
                 }
             }
-            return row["kind"].map { $0 == "cancel" ? "취소" : "승인" }
+            guard let kind = row["kind"] else { return nil }
+            switch kind {
+            case "approve": return "승인"
+            case "cancel": return "취소"
+            default: return MovementKind(rawValue: kind)?.title
+            }
+        }
+        var amountText: String? {
+            guard let amount = row["amount"] else { return nil }
+            if row["funding"] == "points" { return (Int(amount)?.formatted() ?? amount) + "P" }
+            return row["currency"] == nil ? "\(amount) (통화 미확인)" : payment(row)
         }
         @MainActor func duplicates(candidates: [[String: String]], movements: [String: [String: String]],
                         accounts: [[String: String]]) -> [Duplicate] {
@@ -161,9 +171,7 @@ struct FinanceInboxView: View {
             HStack {
                 if let kind = entry.kind { Text(kind) }
                 Text(item["merchant"] ?? "").lineLimit(1)
-                if let amount = item["amount"] {
-                    Text(item["currency"] == nil ? "\(amount) (통화 미확인)" : payment(item)).monospacedDigit()
-                }
+                if let amount = entry.amountText { Text(amount).monospacedDigit() }
                 Spacer()
                 Button(entry.read ? "안 읽음으로" : "읽음으로") {
                     Task { await model.run(["action": "read", "id": entry.id, "read": String(!entry.read)]) }

@@ -97,7 +97,7 @@ struct VoiceCallButton: View {
         .background(palette.room, in: Capsule())
         .overlay(Capsule().strokeBorder(pill.tone == .error ? tone : palette.line, lineWidth: 1))
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("진행 중인 통화")
+        .accessibilityLabel(calling.phase.isInCall ? "진행 중인 통화" : "음성 통화")
     }
 
     /// 막대에는 '통화 중'만 보여도 읽을 때는 지금 상태까지 알린다.
