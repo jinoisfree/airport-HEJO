@@ -171,7 +171,7 @@ extension ScheduleModel {
             let known = Set(try await stay(await host.topics()).map(\.id))
             making.askedTopics[project] = (title, known)
             do {
-                id = try await stay(await host.createTopic(project, title))
+                id = try await stay(await host.makeTopic(project, title))
             } catch is CancellationError {
                 throw CancellationError()
             } catch {

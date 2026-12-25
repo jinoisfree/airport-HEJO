@@ -93,8 +93,10 @@ private let agentsJSON = #"{"items":[{"profile":"mira","display_name":"Mira","ro
         defer { h.cleanup() }
         let m = h.model
         #expect(m.crewManager == nil)
+        #expect(await waitUntil { m.schedules.state.phase != .loading })  // 연결 직후 예약 배지도 직원을 읽는다
+        let before = h.server.sent("GET", "/agents").count
         await m.perform(.showCrewManager)
-        #expect(h.server.sent("GET", "/agents").count == 1)
+        #expect(h.server.sent("GET", "/agents").count == before + 1)
         guard case .loaded(let agents)? = m.crewManager?.phase else { Issue.record("목록을 읽지 못했다"); return }
         #expect(agents.map(\.profile) == ["mira", "nova", "atlas", "juno"])
         // 이 프로젝트 멤버는 mira·nova·atlas, juno는 밖이다.

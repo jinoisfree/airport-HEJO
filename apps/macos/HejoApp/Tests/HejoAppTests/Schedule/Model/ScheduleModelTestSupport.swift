@@ -434,7 +434,7 @@ final class ScheduleRig {
         host.staff = { [self] in staff }
         host.topics = { [self] in topics }
         host.projects = { Self.projects }
-        host.createTopic = { [self] project, title in
+        host.makeTopic = { [self] project, title in
             let failure = topicFailure
             topicFailure = nil
             if let failure, !failure.applied { throw failure.error }

@@ -45,7 +45,7 @@ extension TerminalModel {
             guard let self, let topic = try? await pluginClient?.topic(id: id) else { return nil }
             return scheduleChoice(topic)
         }
-        host.createTopic = { [weak self] projectID, title in
+        host.makeTopic = { [weak self] projectID, title in
             guard let plugin = self?.pluginClient else { throw HejoError.unexpected("연결되어 있지 않음") }
             return try await plugin.createTopic(projectID: projectID, title: title).id
         }

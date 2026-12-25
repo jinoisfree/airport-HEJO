@@ -669,7 +669,7 @@ struct ScheduleHost {
     /// 목록에 없는 대화 하나의 이름. 찾지 못하면 `nil`.
     var topic: @MainActor (String) async -> ScheduleTopicChoice? = { _ in nil }
     /// 새 대화를 만들고 번호를 돌려준다.
-    var createTopic: @MainActor (_ projectID: String, _ title: String) async throws -> String = { _, _ in throw CancellationError() }
+    var makeTopic: @MainActor (_ projectID: String, _ title: String) async throws -> String = { _, _ in throw CancellationError() }
     var skills: @MainActor (_ profile: String) async throws -> [String] = { _ in [] }
     var models: @MainActor (_ profile: String) async throws -> [ModelOption] = { _ in [] }
     var toolsets: @MainActor (_ profile: String) async throws -> [AgentToolset] = { _ in [] }
