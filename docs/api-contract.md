@@ -2619,13 +2619,13 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 | `plugin/workspace-settings-put-format-guide.json` | http | false | 서식 안내만 끄기(부분 저장, 안 보낸 `workspace_root`는 그대로) |
 | `plugin/workspace-settings-put-invalid.json` | http | false | 홈 밖의 기본 폴더 위치(400 invalid_workspace) |
 | `plugin/workspace-settings-put-ok.json` | http | false | 기본 폴더 위치 바꾸기(`~`가 펼쳐진 절대 경로가 돌아옴, `format_guide`는 그대로) |
-| `plugin/app-settings-get-invalid.json` | http | false | `device_id`가 없음(400) |
+| `plugin/app-settings-get-invalid.json` | http | false | `device_id`가 빔(400) |
 | `plugin/app-settings-get-ok.json` | http | false | 맥 앱에 바라는 값 하나와 화면 열기 요청 없음 |
-| `plugin/app-settings-put-invalid.json` | http | false | `seen_revision`이 정수가 아님(400) |
+| `plugin/app-settings-put-invalid.json` | http | false | 보고에 `device_id`가 빔(400) |
 | `plugin/app-settings-put-ok.json` | http | false | 맥 앱의 지금 값과 적용 성공 보고 |
 | `plugin/head-setting-card-apply-ok.json` | http | false | 카드의 두 줄 중 하나만 바꾸기(다른 줄은 `denied`) |
 | `plugin/head-setting-card-deny-ok.json` | http | false | 카드 취소 |
-| `plugin/head-setting-card-invalid.json` | http | false | 모르는 `action`(400) |
+| `plugin/head-setting-card-invalid.json` | http | false | 그 카드에 없는 줄을 고름(400) |
 | `plugin/head-setting-card-not-found.json` | http | false | 없는 카드(404) |
 | `plugin/head-setting-change-conflict.json` | http | false | 되돌릴 수 없는 줄(409) |
 | `plugin/head-setting-change-not-found.json` | http | false | 없는 변경(404) |

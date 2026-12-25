@@ -15,8 +15,7 @@
   "response": {
     "error": {
       "code": "setting_conflict",
-      "message": "이미 처리됐거나 되돌릴 수 없는 변경입니다.",
-      "details": null
+      "message": "이미 처리됐거나 되돌릴 수 없는 변경입니다."
     }
   }
 }

@@ -15,8 +15,7 @@
   "response": {
     "error": {
       "code": "setting_not_found",
-      "message": "이 설정 변경을 찾을 수 없습니다.",
-      "details": null
+      "message": "이 설정 변경을 찾을 수 없습니다."
     }
   }
 }

@@ -8,9 +8,9 @@
       "Content-Type": "application/json"
     },
     "body": {
-      "device_id": "mac-example-1",
+      "device_id": "",
       "active_at": "2026-01-02T11:05:00Z",
-      "seen_revision": "1",
+      "seen_revision": 1,
       "values": {},
       "results": []
     }
@@ -19,8 +19,7 @@
   "response": {
     "error": {
       "code": "invalid_request",
-      "message": "seen_revision은 0 이상의 정수여야 합니다.",
-      "details": null
+      "message": "device_id가 필요합니다."
     }
   }
 }

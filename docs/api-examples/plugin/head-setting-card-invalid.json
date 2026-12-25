@@ -8,15 +8,17 @@
       "Content-Type": "application/json"
     },
     "body": {
-      "action": "later"
+      "action": "apply",
+      "only": [
+        "set_example_9"
+      ]
     }
   },
   "status": 400,
   "response": {
     "error": {
       "code": "invalid_request",
-      "message": "action은 apply 또는 deny여야 합니다.",
-      "details": null
+      "message": "이 카드에 없는 변경입니다."
     }
   }
 }
