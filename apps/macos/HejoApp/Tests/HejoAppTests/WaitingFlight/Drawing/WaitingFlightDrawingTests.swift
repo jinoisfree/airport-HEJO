@@ -92,6 +92,57 @@ import Testing
         #expect(lit.differingPixels(from: dark, outside: parking) == 0)
     }
 
+    // MARK: 윤곽선과 꼬리
+
+    /// 몸통 밖의 색은 상태 색 윤곽선 한 겹뿐이고 멀리 번지지 않는다. 엔진 불꽃은 빛이 아니어서 끄고 본다.
+    @Test(arguments: FlightCraft.allCases, [false, true])
+    func onlyOneThinOutlineSurroundsTheCraft(craft: FlightCraft, isBroken: Bool) throws {
+        // 1pt를 16화소로 키워 본다. 가장 큰 비행기에 옛 빛(5pt)이 붙어도 끝에서 잘리지 않는 크기다.
+        let zoom: CGFloat = 16
+        let size = CGSize(width: 36 * zoom, height: 26 * zoom)
+        // 기종마다 두 배율과 네 상태 색을 모두 지난다.
+        let looks: [(scale: CGFloat, scene: WaitingScene)] = [
+            (craft.scale, isBroken ? .landing : .working), (FlightCraftArt.circlingScale, isBroken ? .failed : .asking),
+        ]
+        for look in looks {
+            let image = try #require(BeltDrawProbe.image(size: size) { context, _ in
+                context.scaleBy(x: zoom, y: zoom)
+                // 가운데 축을 화소 한가운데에 둔다. 경계에 걸치면 뾰족한 코끝이 두 줄로 나뉘어 몸통으로 읽히지 않는다.
+                let center = FlightPoint(x: 18 + 0.5 / zoom, y: 13 + 0.5 / zoom)
+                FlightCraftArt.draw(
+                    craft, at: center, scale: look.scale, tint: look.scene.tint, thrust: nil, isBroken: isBroken, time: 0, in: context)
+            })
+            let around = BeltDrawProbe.bitmap(image).surroundings(colour: look.scene.expected, awayFrom: 8)
+            // 가장 작은 비행기도 몸통이 1만 화소를 넘고, 0.5pt 밖의 윤곽선이 5천 화소쯤 된다.
+            #expect(around.bodyPixels > 5000)
+            #expect(around.colouredPixels > 2000)
+            // 윤곽선 1pt(16화소)에 가장자리 다듬기와 코끝의 오차를 더해 1.5pt까지 본다. 옛 고장 빛은 2pt(32화소)였다.
+            #expect(around.farthest <= 24)
+            // 불투명도 0.5는 한 겹이면 128, 두 겹이면 191이다.
+            #expect(around.strongestAlpha <= 140)
+        }
+    }
+
+    /// 여객기 꼬리는 폭 2pt 줄 하나다. 밑에 더 넓은 빛을 깔지 않는다.
+    @Test func linerTrailIsOneNarrowLine() throws {
+        let zoom: CGFloat = 4
+        let track = FlightTrack(Path { path in
+            path.move(to: CGPoint(x: 0, y: 12))
+            path.addLine(to: CGPoint(x: 240, y: 12))
+        })
+        let image = try #require(BeltDrawProbe.image(size: CGSize(width: 240 * zoom, height: 24 * zoom)) { context, _ in
+            context.scaleBy(x: zoom, y: zoom)
+            FlightCraftArt.trail(.liner, on: track, at: 230, tint: WaitingScene.working.tint, in: context)
+        })
+        let bitmap = BeltDrawProbe.bitmap(image)
+        // 줄은 가운데에서 1pt까지 나가고 0.5pt는 가장자리 다듬기의 여유다. 옛 밑줄은 폭 6pt라 3pt까지 나갔다.
+        let line = CGRect(x: 0, y: 10.5 * zoom, width: 240 * zoom, height: 3 * zoom)
+        #expect(bitmap.inkedPixels == bitmap.count(in: line) { $0.a > 0 })
+        // 가운데 두 화소 줄. 길이 210pt(840화소)에서 뒤쪽 3분의 1 남짓은 너무 옅어 색을 읽지 않으므로 줄마다 500화소쯤 남는다.
+        let middle = CGRect(x: 0, y: 12 * zoom - 1, width: 240 * zoom, height: 2)
+        #expect(bitmap.count(in: middle) { $0.matches(WaitingScene.working.expected) } > 800)
+    }
+
     // MARK: 자리
 
     @Test(arguments: widths, FlightCraft.allCases)
@@ -313,7 +364,66 @@ private struct FlightPixel {
     }
 }
 
+/// 몸통과 그 둘레의 색을 잰 값. 거리는 화소 단위다.
+private struct BodySurroundings {
+    var bodyPixels = 0
+    /// 색이 있는 화소에서 가장 가까운 몸통까지의 거리 가운데 가장 먼 것.
+    var farthest = 0.0
+    /// 몸통에서 정한 거리보다 멀리 떨어진 화소 가운데 상태 색인 것의 수와, 떨어진 화소의 가장 큰 알파.
+    var colouredPixels = 0
+    var strongestAlpha = 0
+}
+
 extension BeltBitmap {
+    /// 알파 250 이상을 몸통으로 보고 둘레의 색을 잰다. `margin`화소보다 멀리 떨어진 화소만 상태 색과 알파를 본다.
+    /// 먼저 위아래로 한 번씩 훑어 같은 열의 몸통까지 거리를 적어 두고, 색이 있는 화소만 좌우 열을 비교한다.
+    /// 좌우는 40화소까지만 보므로 40화소까지의 거리는 정확하고, 그보다 먼 화소도 40화소보다 멀다고 나온다.
+    fileprivate func surroundings(colour: UInt32, awayFrom margin: Int) -> BodySurroundings {
+        let reach = 40
+        var result = BodySurroundings()
+        var farthest = 0
+        var columnGaps = [Int](repeating: 10_000, count: width * height)
+        bytes.withUnsafeBufferPointer { bytes in
+            columnGaps.withUnsafeMutableBufferPointer { gaps in
+                for y in 0..<height {
+                    for x in 0..<width {
+                        let i = y * width + x
+                        if bytes[i * 4 + 3] >= 250 {
+                            gaps[i] = 0
+                            result.bodyPixels += 1
+                        } else if y > 0 {
+                            gaps[i] = gaps[i - width] + 1
+                        }
+                    }
+                }
+                for i in (0..<(height - 1) * width).reversed() where gaps[i + width] + 1 < gaps[i] {
+                    gaps[i] = gaps[i + width] + 1
+                }
+                for y in 0..<height {
+                    for x in 0..<width {
+                        let i = y * width + x
+                        let alpha = Int(bytes[i * 4 + 3])
+                        guard alpha > 0, gaps[i] > 0 else { continue }
+                        // 거리의 제곱으로 비교한다.
+                        var nearest = gaps[i] * gaps[i]
+                        var step = 1
+                        while step <= reach, step * step < nearest {
+                            if x >= step { nearest = min(nearest, step * step + gaps[i - step] * gaps[i - step]) }
+                            if x + step < width { nearest = min(nearest, step * step + gaps[i + step] * gaps[i + step]) }
+                            step += 1
+                        }
+                        farthest = max(farthest, nearest)
+                        guard nearest > margin * margin else { continue }
+                        result.strongestAlpha = max(result.strongestAlpha, alpha)
+                        if pixel(x, y).matches(colour) { result.colouredPixels += 1 }
+                    }
+                }
+            }
+        }
+        result.farthest = Double(farthest).squareRoot()
+        return result
+    }
+
     fileprivate func count(in rect: CGRect? = nil, where matches: (FlightPixel) -> Bool) -> Int {
         let area = rect ?? CGRect(x: 0, y: 0, width: width, height: height)
         var count = 0

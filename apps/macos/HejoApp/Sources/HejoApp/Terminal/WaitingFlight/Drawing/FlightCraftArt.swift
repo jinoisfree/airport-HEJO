@@ -75,11 +75,8 @@ enum FlightCraftArt {
         c.scaleBy(x: scale, y: scale)
 
         let shape = silhouette(craft)
-        // 그림자 효과 대신 옅은 선을 겹쳐 둘레 빛을 낸다(줄마다 매 프레임 그리므로 가벼워야 한다).
-        let glow: [CGFloat] = isBroken ? [2, 4] : [2, 4, 6, 8, 10]
-        for width in glow {
-            c.stroke(shape, with: .color(tint.opacity(0.13)), style: StrokeStyle(lineWidth: width / scale, lineJoin: .round))
-        }
+        // 비행기에서도 상태 색을 알아보게 윤곽선을 한 번만 긋는다. 안쪽 절반은 몸통이 덮어 밖으로 1pt만 보이고 번지지 않는다.
+        c.stroke(shape, with: .color(tint.opacity(0.5)), style: StrokeStyle(lineWidth: 2 / scale, lineJoin: .round))
         if let thrust { flame(craft, thrust: thrust, tint: tint, time: time, in: c) }
         c.fill(shape, with: .color(isBroken ? brokenBody : body))
         switch craft {
@@ -95,7 +92,6 @@ enum FlightCraftArt {
     ) {
         switch craft {
         case .liner:
-            streak(track, to: distance, length: 210, width: 6, tint: tint, opacity: 0.1, in: context)
             streak(track, to: distance, length: 210, width: 2, tint: tint, in: context)
         case .jet:
             for side in [-2.6, 2.6] {
