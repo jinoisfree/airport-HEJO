@@ -11,12 +11,19 @@ import asyncio
 import json
 from types import SimpleNamespace
 
-from harness import async_test, make_env, messages, new_topic, settle
+import pytest
+
+from fake_hermes import Complete, Gate, Raise, Wait
+from harness import async_test, make_env, messages, new_topic, send, settle, wait_for
+from head.test_acceptance_delegation import crash, delegations, reopen, reports, turns
 from hejo_app import runtime
+from hejo_app.adapter import HermesError
+from hejo_app.constants import HEAD_RELAY_MARKER
 from hejo_app.errors import ApiError
 from hejo_app.studio.development import JobService
 from hejo_app.studio.development.lead import HEAD_MARK
 from hejo_app.studio.development import Caller
+from hejo_app.studio.service import build_jobs
 
 SERVER = "local"
 LEAD = "atlas"
@@ -261,3 +268,286 @@ async def test_refused_instruction_to_a_candidate_leaves_no_pair(hermes_home, tm
         except ApiError as exc:
             assert (exc.status, exc.code, exc.details.get("head")) == (409, "topic_archived", "refused")
         assert job_row(env, head) is None and (await topic_of(env, head))["dev_link"] is None
+
+
+# -- 개발 결과의 보고(계약 6절 **끝남 알림**, **위임과 자동 보고**의 개발 결과) ------------------------------------------------------
+NOTICE = "[개발 알림] 맡긴 확인이 끝났습니다"
+ANSWER = "빌드번호는 42입니다"
+
+
+class Stopped(Exception):
+    """그 지점에서 서버가 꺼진 것을 흉내 낸다."""
+
+
+async def entrusted(env, tmp_path):
+    """헤드가 사용자 글에 답하며 개발을 맡겼고 팀장의 첫 답까지 끝난 상태. (헤드 주제, 사용자 글, 팀장 대화 주제)."""
+    service, _jobs = await attached(env, tmp_path)
+    env.fake.toolset_configured["hejo_head"] = True
+    await appoint(env, HEAD_PROFILE)
+    _pid, head = await new_topic(env, members=(HEAD_PROFILE, LEAD, "nova"), title="관제실")
+    origin = (await send(env, head, "개발실에서 빌드번호 확인해 줘", to=[HEAD_PROFILE]))["message"]["id"]
+    await env.idle()
+    lead = (await start(service, head, origin=origin))["topic_id"]
+    await env.idle()
+    return head, origin, lead
+
+
+async def appoint(env, profile):
+    revision = (await env.ok(await env.get("/head")))["revision"]
+    await env.ok(await env.put("/head", {"profile": profile, "revision": revision}))
+
+
+async def ended(env, lead, head, origin, key="ended_1"):
+    """개발 작업 서비스의 감시처럼 작업 스레드에서 끝남 알림을 보낸다."""
+    chat = env.runtime.service.studio_chat
+    await asyncio.to_thread(lambda: chat.send_ended(lead, LEAD, NOTICE, key, head_topic_id=head, head_message_id=origin))
+
+
+def notices(env, lead):
+    return env.runtime.store.scalar("SELECT COUNT(*) FROM messages WHERE topic_id = ? AND author_kind = 'user' AND text = ?",
+                                    (lead, NOTICE))
+
+
+def told(env):
+    """헤드가 받은 보고 글들."""
+    return [t["text"] for t in turns(env, HEAD_PROFILE) if t["text"].startswith(HEAD_RELAY_MARKER)]
+
+
+@async_test
+async def test_ended_notice_is_reported_to_the_origin_message_once(hermes_home, tmp_path):
+    """AC-3.1·3.2, 계약 11.4절 14번: 알림 1건, 원래 주제의 맡긴 일 표시, 팀장 답이 끝나면 원래 글에 보고 1건."""
+    async with make_env(hermes_home) as env:
+        head, origin, lead = await entrusted(env, tmp_path)
+        gate = Gate()
+        env.fake.script(LEAD, Wait(gate), Complete(text=ANSWER))
+        seq = env.runtime.bus.last_seq
+        await ended(env, lead, head, origin)
+
+        (row,) = delegations(env)
+        assert (row["head_profile"], row["origin_topic_id"], row["origin_message_id"], row["target_profile"],
+                row["target_topic_id"], row["round"], row["state"]) == (HEAD_PROFILE, head, origin, LEAD, lead, 1, "sent")
+        waiting = (await topic_of(env, head))["waiting_on"]
+        assert waiting == [{"delegation_id": row["id"], "profile": LEAD, "topic_id": lead, "state": "working",
+                            "delivery_id": row["target_delivery_id"]}]
+        await wait_for(lambda: turns(env, LEAD)[-1]["text"] == NOTICE)
+        seen = [(e.type, e.data) for e in env.runtime.bus.replay_after(seq)]
+        waits = [i for i, (kind, data) in enumerate(seen)
+                 if kind == "topic.updated" and data["topic"]["id"] == head and data["topic"].get("waiting_on") == waiting]
+        sent = [i for i, (kind, data) in enumerate(seen) if kind == "message.created" and data["message"]["topic_id"] == lead]
+        assert len(waits) == 1 and waits[0] < sent[0]                      # 원래 주제의 기다림이 팀장 대화의 글보다 먼저다
+        assert reports(env) == []
+
+        gate.open()
+        await env.idle()
+        await ended(env, lead, head, origin)                                # 정리하지 못해 다시 보낸 것과 같다
+        await env.idle()
+        assert notices(env, lead) == 1 and [d["state"] for d in delegations(env)] == ["reported"]
+        (report,) = reports(env)
+        assert (report["message_id"], report["topic_id"], report["recipient_profile"], report["state"]) == (
+            origin, head, HEAD_PROFILE, "done")
+        (text,) = told(env)
+        assert ANSWER in text
+        assert "waiting_on" not in await topic_of(env, head)
+
+
+@pytest.mark.parametrize("answered", [True, False], ids=["lead_done", "lead_running"])
+@pytest.mark.parametrize("at", ["message", "delegation"])
+@async_test
+async def test_restart_between_notice_and_report_keeps_one_of_each(hermes_home, tmp_path, at, answered):
+    """T-3.1c: 글 저장 직후와 위임 저장 직후에 꺼졌다가 다시 만들어져도 글 1건, 위임 1건, 보고 1건이다."""
+    async with make_env(hermes_home) as env:
+        head, origin, lead = await entrusted(env, tmp_path)
+
+        def stop(*_args, **_kwargs):
+            raise Stopped()
+
+        if at == "message":
+            env.runtime.service.head_desk.follow = stop
+        else:
+            env.runtime.head.relay.completed = stop
+        gate = Gate()
+        env.fake.script(LEAD, *([] if answered else [Wait(gate)]), Complete(text=ANSWER))
+        with pytest.raises(Stopped):
+            await ended(env, lead, head, origin)
+        await wait_for(lambda: turns(env, LEAD)[-1]["text"] == NOTICE)
+        if answered:
+            await env.idle()
+        await crash(env)
+        assert (notices(env, lead), len(delegations(env)), len(reports(env))) == (1, int(at == "delegation"), 0)
+
+        env.runtime = again = reopen(env)
+        try:
+            runtime._attach_local_studio(again)
+            again.service.studio_chat.loop = asyncio.get_running_loop()
+            again.head_catch_up()
+            for _ in range(2):
+                await ended(env, lead, head, origin)
+                await env.idle()
+            assert notices(env, lead) == 1
+            (row,) = delegations(env)
+            assert (row["state"], row["origin_message_id"]) == ("reported", origin)
+            assert [r["state"] for r in reports(env)] == ["done"]
+            (text,) = told(env)
+            assert (ANSWER in text) is answered                             # 끊긴 답은 실패로 보고된다
+        finally:
+            await again.shutdown()
+
+
+@async_test
+async def test_failed_follow_is_retried_in_the_same_process(hermes_home, tmp_path):
+    """T-3.1c의 다시 부르기: 위임을 적지 못하면 부른 쪽에 예외가 가고, 팀장 답이 끝난 뒤 다시 불러도 보고가 1건 생긴다."""
+    async with make_env(hermes_home) as env:
+        head, origin, lead = await entrusted(env, tmp_path)
+        mem = env.runtime.head.mem
+        add = mem.delegation_add
+
+        def busy(**_kwargs):
+            raise OSError("busy")
+
+        mem.delegation_add = busy
+        env.fake.script(LEAD, Complete(text=ANSWER))
+        with pytest.raises(OSError):
+            await ended(env, lead, head, origin)
+        await env.idle()
+        assert (notices(env, lead), delegations(env)) == (1, [])
+        mem.delegation_add = add
+        await ended(env, lead, head, origin)
+        await env.idle()
+        assert notices(env, lead) == 1 and [d["state"] for d in delegations(env)] == ["reported"]
+        assert [r["state"] for r in reports(env)] == ["done"] and ANSWER in told(env)[0]
+
+
+@async_test
+async def test_catch_up_reports_a_delegation_left_alone(hermes_home, tmp_path):
+    """T-R.3: 위임만 만들어진 채 꺼졌으면(알림을 다시 보내지 않아도) 기존 시작 복구가 보고 1건을 만든다."""
+    async with make_env(hermes_home) as env:
+        head, origin, lead = await entrusted(env, tmp_path)
+        gate = Gate()
+        env.fake.script(LEAD, Wait(gate), Complete(text=ANSWER))
+        await ended(env, lead, head, origin)
+
+        def stop(_delivery_id):
+            raise Stopped()
+
+        env.runtime.head.relay.completed = stop                            # 팀장 답은 저장됐지만 보고를 만들기 전에 꺼진다
+        gate.open()
+        await env.idle()
+        await crash(env)
+        assert [d["state"] for d in delegations(env)] == ["sent"] and reports(env) == []
+
+        env.runtime = again = reopen(env)
+        try:
+            assert again.head.relay.catch_up() == 1
+            await env.idle()
+            assert again.head.relay.catch_up() == 0
+            assert [d["state"] for d in delegations(env)] == ["reported"]
+            assert [(r["message_id"], r["state"]) for r in reports(env)] == [(origin, "done")]
+            assert ANSWER in told(env)[0]
+        finally:
+            await again.shutdown()
+
+
+@pytest.mark.parametrize("case", ["no_pair", "message_deleted", "topic_deleted", "topic_archived", "head_changed",
+                                  "managed_off", "managed_off_after"])
+@async_test
+async def test_ended_notice_without_a_reportable_origin_goes_to_the_lead_only(hermes_home, tmp_path, case):
+    """T-3.3: 보고할 곳이 없으면 팀장 알림 1건만 가고 헤드 보고는 없으며 오류도 없다."""
+    async with make_env(hermes_home) as env:
+        head, origin, lead = await entrusted(env, tmp_path)
+        to = (head, origin)
+        if case == "no_pair":
+            to = (None, None)
+        elif case == "message_deleted":
+            env.runtime.store.run("DELETE FROM messages WHERE id = ?", (origin,))
+        elif case == "topic_deleted":
+            await env.ok(await env.delete(f"/topics/{head}"))
+        elif case == "topic_archived":
+            await env.ok(await env.post(f"/topics/{head}/archive"))
+        elif case == "head_changed":
+            await appoint(env, "nova")
+        elif case == "managed_off":
+            await env.ok(await env.put(f"/head/scope/{LEAD}", {"managed": False}))
+        gate = Gate()
+        env.fake.script(LEAD, Wait(gate), Complete(text=ANSWER))
+        await ended(env, lead, *to)
+        if case == "managed_off_after":
+            await env.ok(await env.put(f"/head/scope/{LEAD}", {"managed": False}))
+        gate.open()
+        await env.idle()
+        await ended(env, lead, *to)
+        await env.idle()
+
+        assert notices(env, lead) == 1
+        assert (await messages(env, lead))[-1]["text"] == ANSWER
+        assert reports(env) == [] and told(env) == []
+        skipped = case in ("topic_archived", "managed_off", "managed_off_after")  # 기존 건너뛰기 규칙이 닫는 경우
+        assert [d["state"] for d in delegations(env)] == (["skipped"] if skipped else [])
+        if case != "topic_deleted":
+            assert "waiting_on" not in await topic_of(env, head)
+
+
+@async_test
+async def test_delivery_open_follows_the_deliveries_of_that_message(hermes_home, tmp_path):
+    """AC-2.2·5.2의 지시 대기: 그 글의 전달만 본다. 대기·실행은 참, 성공·실패는 거짓, 없는 글은 None, 읽지 못하면 예외."""
+    async with make_env(hermes_home) as env:
+        _head, _origin, lead = await entrusted(env, tmp_path)
+        chat = env.runtime.service.studio_chat
+
+        async def opened(key):
+            return await asyncio.to_thread(chat.delivery_open, lead, key)
+
+        first, second, again = Gate(), Gate(), Gate()
+        env.fake.script(LEAD, Wait(first), Complete(text="첫 답"))
+        env.fake.script(LEAD, Wait(second), Raise(HermesError("agent_error", "실패")))
+        env.fake.script(LEAD, Wait(again), Complete(text="다시 한 답"))
+        await asyncio.to_thread(chat.send, lead, LEAD, "첫 지시", "key_1")
+        await asyncio.to_thread(chat.send, lead, LEAD, "둘째 지시", "key_2")
+        store = env.runtime.store
+
+        def states(text):
+            return [r["state"] for r in store.all("SELECT d.state FROM deliveries d JOIN messages m ON m.id = d.message_id "
+                                                  "WHERE m.topic_id = ? AND m.text = ? ORDER BY d.seq", (lead, text))]
+
+        await wait_for(lambda: states("첫 지시") == ["running"])
+        assert states("둘째 지시") == ["queued"]
+        assert (await opened("key_1"), await opened("key_2"), await opened("key_none")) == (True, True, None)
+        first.open()
+        await wait_for(lambda: states("둘째 지시") == ["running"])
+        assert (await opened("key_1"), await opened("key_2")) == (False, True)   # 다른 글에 답하는 중인 것은 상관없다
+        second.open()
+        await env.idle()
+        assert states("둘째 지시") == ["failed"] and await opened("key_2") is False
+
+        failed = store.scalar("SELECT id FROM deliveries WHERE topic_id = ? AND state = 'failed'", (lead,))
+        await env.ok(await env.post(f"/deliveries/{failed}/retry"), 201)
+        await wait_for(lambda: states("둘째 지시") == ["failed", "running"])
+        assert await opened("key_2") is True                                # 다시 시도한 전달이 열려 있다
+        again.open()
+        await env.idle()
+        assert await opened("key_2") is False
+
+        chat.loop = None
+        with pytest.raises(ApiError):
+            await opened("key_2")
+
+
+def test_job_service_connector_opens_the_shared_context_of_the_discovery(tmp_path):
+    """REQ-6의 고리: 공유 문맥은 연결부를 찾지 않고 찾는 쪽의 것을 그대로 연다. 그것이 없으면 아무 일도 하지 않는다."""
+    opened = []
+
+    class Shared:
+        def __enter__(self):
+            opened.append("in")
+
+        def __exit__(self, *_exc):
+            opened.append("out")
+
+    def absent():
+        raise AssertionError("연결부를 찾았다")
+
+    plain = dict(connector=absent, helper=lambda: None, readiness=lambda: READY)
+    with build_jobs(tmp_path / "a.db", None, {}, discovery=SimpleNamespace(**plain, shared=Shared)).connector.shared():
+        assert opened == ["in"]
+    assert opened == ["in", "out"]
+    with build_jobs(tmp_path / "b.db", None, {}, discovery=SimpleNamespace(**plain)).connector.shared():
+        pass

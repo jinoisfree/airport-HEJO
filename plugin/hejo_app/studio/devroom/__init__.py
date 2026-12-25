@@ -17,6 +17,7 @@ from typing import Any
 from ...constants import PROFILE_NAME_PATTERN
 from ...errors import ApiError, RelayError
 from ..development.headlink import HOLD_TEXT
+from ..development.jobs import SYNCING
 
 # 로컬 개발실 호출자의 서버 id(api.py의 Caller(server_id="local")와 같다).
 LOCAL_SERVER_ID = "local"
@@ -323,7 +324,8 @@ class DevroomOps:
                 return ok(op, self._run(op, a, job, session))
             except ApiError as exc:
                 if op == "tell" and exc.status == 409:
-                    raise Refusal(TELL_BLOCKED) from None
+                    # 작업 사본을 맞추는 중이면 사용자 결정과 상관없이 잠시 뒤 다시 보내면 된다.
+                    raise Refusal(SYNCING if exc.message == SYNCING else TELL_BLOCKED) from None
                 raise
         except Refusal as exc:
             return refuse(str(exc))

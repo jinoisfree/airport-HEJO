@@ -909,6 +909,14 @@ class MemoryStore:
             return self.store.run("UPDATE head_delegations SET state = ? WHERE id = ? AND state IN (?, ?)",
                                   (DELEGATION_SKIPPED, delegation_id, *DELEGATION_OPEN)).rowcount > 0
 
+    def answered_by(self, profile: str, topic_id: str, message_id: str) -> tuple[str, str] | None:
+        """그 주제의 그 글에 `profile`이 답한 전달과 세션 id(다시 시도했으면 마지막 것). 그 글을 빌려 쓰는 보고·깨우기·후속 전달은 뺀다."""
+        row = self.store.one(
+            "SELECT id, topic_session FROM deliveries WHERE recipient_profile = ? AND topic_id = ? AND message_id = ? "
+            "AND head_relay IS NULL AND head_wake IS NULL AND follow_up_of IS NULL ORDER BY seq DESC LIMIT 1",
+            (profile, topic_id, message_id))
+        return (row["id"], row["topic_session"]) if row else None
+
     def delivery_state(self, delivery_id: str) -> tuple[str, str | None] | None:
         row = self.store.one("SELECT state, error_code FROM deliveries WHERE id = ?", (delivery_id,))
         return (row["state"], row["error_code"]) if row else None

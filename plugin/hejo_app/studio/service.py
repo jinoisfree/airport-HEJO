@@ -3,6 +3,7 @@
 import copy
 import json
 import re
+from contextlib import nullcontext
 
 from ..errors import ApiError
 from .dispatch import Dispatcher
@@ -303,6 +304,35 @@ class ServiceChat:
         """그 주제에 그 보낸 쪽 id의 글이 저장됐는가. 전달이 시간 초과로 끊겼을 때 실제로 갔는지 확인한다. 읽지 못하면 예외다."""
         return bool(self._run(self._delivered, topic_id, client_message_id))
 
+    def _delivery_open(self, topic_id, client_message_id):
+        store = self.service.store
+        saved = store.one("SELECT response FROM client_messages WHERE topic_id = ? AND client_message_id = ?",
+                          (topic_id, client_message_id))
+        if saved is None:
+            return None
+        return store.one("SELECT 1 FROM deliveries WHERE message_id = ? AND state IN ('queued','running') LIMIT 1",
+                         (json.loads(saved["response"])["message"]["id"],)) is not None
+
+    def delivery_open(self, topic_id: str, client_message_id: str) -> bool | None:
+        """그 글의 전달이 대기·실행 중인가(다시 시도까지 하나라도). 끝났으면(성공·실패) 거짓, 그 글이 없으면 None. 읽지 못하면 예외다."""
+        return self._run(self._delivery_open, topic_id, client_message_id)
+
+    def _send_ended(self, topic_id, developer, text, client_message_id, head_topic_id, head_message_id):
+        # 이미 보낸 글이면 처음 응답이 그대로 온다. 두 일 사이에 await가 없어 팀장의 답이 먼저 시작하거나 끝나지 않는다.
+        sent = self.service.send_message(topic_id, dict(text=text, to=[developer], client_message_id=client_message_id))
+        desk = self.service.head_desk
+        if head_topic_id is None or head_message_id is None or desk is None:
+            return
+        desk.follow(head_topic_id=head_topic_id, head_message_id=head_message_id, target_profile=developer,
+                    target_topic_id=topic_id, target_message_id=sent["message"]["id"],
+                    target_delivery_id=sent["deliveries"][0]["id"])
+
+    def send_ended(self, topic_id: str, developer: str, text: str, client_message_id: str, *,
+                   head_topic_id: str | None, head_message_id: str | None) -> None:
+        """개발의 끝남 알림을 팀장에게 보내고, 헤드가 맡긴 일이면 그 답을 헤드에게 보고하게 잇는다. 어디서 실패해도 예외를 올린다:
+        같은 client_message_id로 다시 부르면 글도 위임도 하나뿐이므로 부른 쪽이 다음 주기에 다시 부른다."""
+        self._run(self._send_ended, topic_id, developer, text, client_message_id, head_topic_id, head_message_id)
+
     def interrupt(self, topic_id: str, developer: str) -> None:
         self._run(self.service.interrupt, topic_id, dict(profiles=[developer]))
 
@@ -394,6 +424,11 @@ def build_jobs(db_path, consent, environ=None, *, chat=None, user_home=None, dis
 
     class _Lazy:
         """찾은 루프백 데몬에만 붙는다. 못 찾으면 모든 호출이 연결 불가다."""
+
+        def shared(self):
+            """조회 한 번 동안 접속을 함께 쓰는 문맥(`Discovery.shared`). 연결부가 아니라 찾는 쪽이 갖는다."""
+            share = getattr(discovery, "shared", None)
+            return nullcontext() if share is None else share()
 
         def __getattr__(self, name):
             if name == "supports_compact":

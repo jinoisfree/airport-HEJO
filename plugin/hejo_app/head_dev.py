@@ -15,7 +15,7 @@ LOCAL_SERVER = "local"  # 로컬 개발 작업의 서버 id(`api.py`의 `Caller(
 
 
 class HeadDev:
-    """`jobs`·`start`·`tell`. 거절은 개발 작업 서비스의 `ApiError`를 그대로 올린다(문장은 헤드 도구가 고른다)."""
+    """`is_lead`·`jobs`·`start`·`tell`. 거절은 개발 작업 서비스의 `ApiError`를 그대로 올린다(문장은 헤드 도구가 고른다)."""
 
     def __init__(self, service, server_id: str = LOCAL_SERVER):
         self.service = service
@@ -35,6 +35,11 @@ class HeadDev:
 
     def _with_flight(self, row: dict) -> dict:
         return dict(row, flight=self._flight(row.get("topic_id")))
+
+    def is_lead(self, profile: str) -> bool:
+        """`connect`를 막을 개발팀장인가. 개발 작업 서비스가 없거나 팀장이 없거나 Paseo가 설치되지 않았으면 거짓."""
+        jobs = getattr(self.service, "studio_jobs", None)
+        return jobs is not None and jobs.routes_lead(self.server_id, profile)
 
     def jobs(self, head_topic_id: str) -> list[dict]:
         return [self._with_flight(row) for row in self._jobs().head_jobs(self.server_id, head_topic_id)]

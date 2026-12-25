@@ -773,6 +773,27 @@ private struct FlipHost: View {
         #expect(composers(chat.window.contentView).count == 1)
     }
 
+    // T-2.1c: 보던 개발이 푸시 없이 끝나도(done·departed) 뒷면과 초안이 그대로이고, '내 답 필요'에서는 빠진다.
+    @Test func finishedPairKeepsTheBackSideAndNeedsNoAnswer() async throws {
+        let chat = await PairedChat()
+        defer { chat.close() }
+        try #require(await chat.openDevSide(draft: "쓰다 만 글"))
+        func update(_ id: String, _ link: String) {
+            let topic = PairedChat.topic().replacingOccurrences(
+                of: #""attention":null,"hold":null,"stage":"build","status":"boarding""#, with: link)
+            chat.h.server.emit("topic.updated", id: id, data:
+                #"{"topic":\#(topic),"previous_status":"BOARDING","reason":"status","takeoff":false}"#)
+        }
+        update("waiting", #""attention":"start","hold":null,"stage":"plan","status":"paging""#)
+        try #require(await waitUntil { chat.h.model.attentionCount == 1 })
+        update("finished", #""attention":null,"hold":null,"stage":"done","status":"departed""#)
+        // 머리 카드가 끝난 모양으로 다시 그려진 뒤에 면을 본다.
+        #expect(await waitUntil { StudioViewLabels.collect(chat.window).contains { $0.hasSuffix("DEPARTED, 완료") } })
+        #expect(chat.side == .dev)
+        #expect(chat.h.model.attentionCount == 0)
+        #expect(chat.kept === chat.session && chat.session.workspace.text == "쓰다 만 글")
+    }
+
     // AC-30: 머리 카드의 명령이 실패한 안내가 뒷면에서도 보인다.
     @Test func noticeIsShownOnTheBackSide() async throws {
         let chat = await PairedChat()

@@ -14,10 +14,12 @@ import json
 import os
 import re
 import stat
+import threading
 import time
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from . import policy as _policy
 from .ws import Endpoint, WebSocket, WebSocketClosed, WebSocketError, WebSocketTimeout, parse_endpoint
@@ -79,6 +81,10 @@ TAB_TITLE_CHARS = 200
 _SLOW_TIMEOUT = 60.0
 # 보관 취소 뒤 다시 불러오는 닫힌 세션 수 상한(한 주제의 탭 수 한도와 같다).
 _RELOAD_LIMIT = 20
+# 공유 문맥(shared) 하나가 읽기를 위해 접속을 시도하는 횟수. 실패한 시도도 센다.
+SHARED_ATTEMPTS = 2
+# 이 코드로 끝난 읽기의 접속은 다시 쓰지 않는다.
+_BROKEN_CODES = ("unavailable", "protocol", "timeout")
 # 질문(AskUserQuestion) 닫기. Paseo 앱의 질문 양식 닫기와 같은 응답을 보낸다.
 DISMISS_ACTION = {"id": "dismiss", "label": "닫기", "behavior": "deny"}
 _QUESTION_ANSWER_CHARS = 4000
@@ -256,6 +262,46 @@ class _Connection:
         self.ws.close(1000)
 
 
+class _SharedReads:
+    """공유 문맥 하나의 읽기 접속. 첫 읽기 때 열고, 실패한 시도까지 세어 SHARED_ATTEMPTS번만 접속한다."""
+
+    def __init__(self, connect: Callable[[], _Connection]):
+        self._connect = connect
+        self._conn: _Connection | None = None
+        self._left = SHARED_ATTEMPTS
+
+    def run(self, fn: Callable[[_Connection], Any]) -> Any:
+        retried = False
+        while True:
+            conn = self._conn or self._open(retried)
+            try:
+                return fn(conn)
+            except PaseoUnavailable as exc:
+                if exc.code not in _BROKEN_CODES:
+                    raise                          # 데몬의 거절: 접속은 멀쩡하다
+                self.close()                       # 늦게 온 응답이 다음 읽기에 섞이지 않게 버린다
+                if exc.code != "unavailable" or retried or not self._left:
+                    raise
+            retried = True
+
+    def _open(self, retried: bool) -> _Connection:
+        try:
+            if not self._left:
+                raise PaseoUnavailable("shared connection attempts are used up")
+            self._left -= 1
+            self._conn = self._connect()
+        except PaseoUnavailable as exc:
+            if not retried:                        # 다시 하는 읽기는 앞 접속에 이미 실어 보냈다
+                exc.phase = "connect"
+            raise
+        return self._conn
+
+    def close(self) -> None:
+        conn, self._conn = self._conn, None
+        if conn is not None:
+            conn.close()
+
+
 class PaseoConnector:
     # 격리 세션 조건(슬래시 명령 끔)에서는 "/compact"가 거절되는 것을 격리 데몬에서 확인했다.
     # 확인된 압축 경로가 생길 때까지 압축을 지원한다고 밝히지 않는다.
@@ -271,6 +317,7 @@ class PaseoConnector:
                 raise PaseoUnavailable(str(exc), code="endpoint") from None
         self._timeout = float(timeout)
         self._client_id = f"hejo-studio-{uuid.uuid4().hex}"
+        self._local = threading.local()            # WebSocket은 스레드 안전하지 않아 공유 접속도 스레드별이다
 
     # ---- 연결 ----
     def _resolve(self) -> tuple[Path, Endpoint]:
@@ -418,6 +465,25 @@ class PaseoConnector:
         finally:
             conn.close()
 
+    @contextmanager
+    def shared(self) -> Iterator[None]:
+        """이 스레드의 읽기가 문맥 안에서 접속 하나를 함께 쓴다. 첫 읽기 때 접속하고 나갈 때 닫는다.
+        겹쳐 열면 바깥 문맥을 쓴다. 쓰기는 문맥 안에서도 호출마다 따로 접속한다."""
+        if getattr(self._local, "reads", None) is not None:
+            yield
+            return
+        reads = self._local.reads = _SharedReads(self._connect)
+        try:
+            yield
+        finally:
+            self._local.reads = None
+            reads.close()
+
+    def _read(self, fn: Callable[[_Connection], Any]) -> Any:
+        """읽기 전용. 끊기면 fn을 처음부터 다시 부를 수 있으므로 쓰기에는 쓰지 않는다."""
+        reads = getattr(self._local, "reads", None)
+        return self._with(fn) if reads is None else reads.run(fn)
+
     # ---- 공통 조회 ----
     @staticmethod
     def _fetch_agent(conn: _Connection, session: str) -> dict | None:
@@ -482,7 +548,7 @@ class PaseoConnector:
                     "context_max": int(ctx) if _num(ctx) and ctx > 0 else None,
                 })
             return out
-        return self._with(run)
+        return self._read(run)
 
     def ensure_session(self, request_id: str, *, cwd: str, title: str, model: str | None,
                        reasoning: str | None, guest_tool: dict) -> dict:
@@ -568,6 +634,7 @@ class PaseoConnector:
         """화면에는 보관되지 않은 세션만 제한된 수로 보여 준다.
 
         삭제 확인 때는 보관된 세션도 필요하다. 목록이 불완전하면 None으로 거절한다.
+        include_archived=True의 항목에만 archived(보관 여부)를 싣는다.
         """
         if not isinstance(workspace, str) or not 1 <= len(workspace) <= 512:
             return None
@@ -633,9 +700,10 @@ class PaseoConnector:
                         tab["state"] = "closed"
                     # 형식을 해석할 수 없는 권한 요청도 삭제를 막는다.
                     tab["pending"] = len(agent["pendingPermissions"])
+                    tab["archived"] = bool(agent.get("archivedAt"))
             return tabs
         try:
-            return self._with(run)
+            return self._read(run)
         except PaseoUnavailable:
             return None
 
@@ -693,14 +761,13 @@ class PaseoConnector:
                 try:
                     out[t] = self._archived_one(conn, kind, tid)
                 except PaseoUnavailable as exc:
+                    if exc.code in _BROKEN_CODES:
+                        raise       # 연결이 끊겼거나 응답이 없다: 읽지 못한 나머지는 None으로 남는다
                     out[t] = None
-                    if exc.code in ("timeout", "unavailable", "protocol"):
-                        return      # 연결이 끊겼거나 응답이 없다: 나머지도 None으로 둔다
         try:
-            self._with(run)
+            self._read(run)
         except PaseoUnavailable:
-            for t, _, _ in checked:
-                out[t] = None
+            pass
         return out
 
     def archive(self, target: tuple[str, str]) -> None:
@@ -908,7 +975,7 @@ class PaseoConnector:
                 "usage": usage_of(agent.get("lastUsage")),
                 "compacting": _compacting(self._parent_entries(conn, session, 50)),
             }
-        return self._with(run)
+        return self._read(run)
 
     def timeline(self, session: str, limit: int = 200) -> list[dict]:
         _check_agent_id(session)
@@ -932,7 +999,7 @@ class PaseoConnector:
                                      timeline_item(item, seq, "child", at=r.get("timestamp"))))
             rows.sort(key=lambda t: (t[0], t[1], t[2]))
             return [t[3] for t in rows[-limit:]]
-        return self._with(run)
+        return self._read(run)
 
     def image(self, session: str, image_id: str) -> dict | None:
         """세션 기록(상위 대화)의 user_message 사진 중 id가 image_id인 것 하나를 읽는다.
@@ -952,7 +1019,7 @@ class PaseoConnector:
                         if isinstance(raw, dict) and raw.get("id") == image_id:
                             found = raw
             return found
-        raw = self._with(run)
+        raw = self._read(run)
         if raw is None:
             return None
         shown = _image_of(raw)
@@ -977,7 +1044,7 @@ class PaseoConnector:
                 if tool_use_id in _call_ids(self._sub_rows(conn, session, sub["id"], 0)):
                     return {"actor": "child", "subagent": sub["id"]}
             return None
-        return self._with(run)
+        return self._read(run)
 
     def scope_proposal(self, session: str) -> dict | None:
         """상위 세션(개발 담당 본인) 기록에서 마지막 guest 도구 호출 중 op == "propose_scope"인 것.
@@ -988,7 +1055,7 @@ class PaseoConnector:
         def run(conn: _Connection) -> dict | None:
             # 하위 에이전트 기록은 읽지 않는다. 읽기 전용이다.
             return _latest_scope_proposal(self._parent_entries(conn, session, 0))
-        return self._with(run)
+        return self._read(run)
 
     def workflow(self, session: str) -> dict | None:
         _check_agent_id(session)
@@ -1004,7 +1071,7 @@ class PaseoConnector:
                     return None
                 raise
             return _workflow_entry(out.get("output"), session)
-        return self._with(run)
+        return self._read(run)
 
     # ---- Paseo 개발 흐름(role-workflow) ----
     @staticmethod
@@ -1044,7 +1111,7 @@ class PaseoConnector:
                 reason = fed.get("reason")
                 result["federation"] = {"available": fed["available"], "reason": reason if isinstance(reason, str) else None}
             return result
-        return self._with(run)
+        return self._read(run)
 
     def flow_invoke(self, method: str, payload: dict) -> Any:
         """role-workflow 플러그인 호출 하나. 허용 목록(FLOW_METHODS) 밖의 이름은 연결 전에 ValueError.
@@ -1075,7 +1142,7 @@ class PaseoConnector:
         def run(conn: _Connection) -> list[dict]:
             agent = self._fetch_agent(conn, session)
             return pending_of(agent) if agent is not None else []
-        return self._with(run)
+        return self._read(run)
 
     def answer_question(self, session: str, question_id: str, *, answers: dict[str, str] | None = None,
                         action_id: str | None = None) -> None:

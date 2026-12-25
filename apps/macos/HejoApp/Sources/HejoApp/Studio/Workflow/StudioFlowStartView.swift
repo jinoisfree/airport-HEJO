@@ -14,22 +14,49 @@ struct StudioFlowStartCard: View {
 
     var body: some View {
         if let flow = job.flow {
-            if flow.contract < 11 {
-                StudioLegacyModePicker(flow: flow, actions: actions)
-            } else if let choice = flow.start.choice ?? saved {
-                StudioStartedView(choice: choice, flow: flow, actions: actions)
-            } else if flow.mode != "undecided" || flow.status == "completed" {
-                StudioFlowBox(identifier: "studio.flow.start.closed") {
-                    StudioFlowNote(text: "진행 방식 · " + StudioFlowNames.methodLabel(flow))
-                }
-            } else {
-                let key = StudioCardDraftKey(job: job.jobID, kind: .start, card: card, workflow: flow.workflowID)
-                StudioStartForm(job: job, flow: flow, actions: actions, key: key) { saved = $0 }
+            let key = StudioCardDraftKey(job: job.jobID, kind: .start, card: card, workflow: flow.workflowID)
+            if saved == nil && flow.progress == "no_push" && StudioStartDraft.accepts(flow) {
+                StudioFinishedStart { start(flow, key: key) }
                     .id(key)
+            } else {
+                start(flow, key: key)
             }
         } else {
             StudioFlowBox(identifier: "studio.flow.start.missing") {
                 StudioFlowNote(text: "개발 흐름 상태를 불러오는 중…")
+            }
+        }
+    }
+
+    @ViewBuilder private func start(_ flow: StudioDevFlow, key: StudioCardDraftKey) -> some View {
+        if flow.contract < 11 {
+            StudioLegacyModePicker(flow: flow, actions: actions)
+        } else if let choice = flow.start.choice ?? saved {
+            StudioStartedView(choice: choice, flow: flow, actions: actions)
+        } else if flow.mode != "undecided" || flow.status == "completed" {
+            StudioFlowBox(identifier: "studio.flow.start.closed") {
+                StudioFlowNote(text: "진행 방식 · " + StudioFlowNames.methodLabel(flow))
+            }
+        } else {
+            StudioStartForm(job: job, flow: flow, actions: actions, key: key) { saved = $0 }
+                .id(key)
+        }
+    }
+}
+
+/// 시작을 고르지 않고 확인만으로 끝난 작업의 카드. 단추를 누르면 그 자리에 시작 화면을 펼친다(보내는 것은 없다).
+/// 펼침은 이 뷰에만 있어, 작업이 바뀌거나 다시 진행 중이 되면 뷰와 함께 사라진다.
+struct StudioFinishedStart<Start: View>: View {
+    @ViewBuilder let start: () -> Start
+    @Local private var resuming = false
+
+    var body: some View {
+        if resuming {
+            start()
+        } else {
+            StudioFlowBox(identifier: "studio.flow.start.finished") {
+                Text("확인 완료 · 푸시할 것이 없어요")
+                StudioFlowChip(label: "이어서 개발 시작", identifier: "studio.flow.start.resume") { resuming = true }
             }
         }
     }

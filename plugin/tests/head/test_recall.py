@@ -106,6 +106,16 @@ def test_guide_text_explains_delegation_flow():
     assert "http" not in GUIDE_TEXT and "$HERMES_HOME" not in GUIDE_TEXT
 
 
+def test_guide_text_explains_when_to_send_to_the_dev_room():
+    """T-4.1a: 바로 보낼 때, 먼저 물을 때, 직접 답할 때와 개발 결과가 보고로 오는 것."""
+    for phrase in ("직접 말하면 되묻지 않고 보냅니다", "맡길 일을 한 줄로 보이고 먼저 묻습니다",
+                   "아니라고 하면 할 수 있는 데까지 직접 답합니다", "간단한 질문은 바로 답합니다", "진행 중이면 묻지 않고 잇습니다",
+                   "짝이 끝났을 때(ended가 true)는 이 대화에서 dev_start로 새로 맡기고",
+                   f"끝난 결과와 푸시 완료는 {HEAD_RELAY_MARKER} 보고로 옵니다", "사용자가 물으면 dev_list로 상태를 읽어 답합니다"):
+        assert phrase in GUIDE_TEXT, phrase
+    assert "자동으로 오지 않고" not in GUIDE_TEXT
+
+
 def test_guide_text_explains_proactive_head():
     """REQ-B6DB-03 AC-01: 근거를 짚는 제안, 기록 적기, 다시 볼 날짜, 깨우기 턴의 말만 하기."""
     for phrase in ("묻지 않아도 언제 어떤 일이었는지 근거를 먼저 짚고", "지금 값이 달라졌을 수 있으면",

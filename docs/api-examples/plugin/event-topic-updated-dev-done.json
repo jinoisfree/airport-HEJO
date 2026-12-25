@@ -1,0 +1,41 @@
+{
+  "event": "topic.updated",
+  "id": "a1b2-231",
+  "data": {
+    "topic": {
+      "id": "topic_example_30",
+      "project_id": "proj_example_head",
+      "title": "지금 빌드 번호 확인하기",
+      "flight_no": 7,
+      "flight_code": "HJ007",
+      "status": "DEPARTED",
+      "archived": false,
+      "agents": [
+        "default"
+      ],
+      "default_recipient": {
+        "profile": "default",
+        "reason": "last_responder"
+      },
+      "pending_count": 0,
+      "created_at": "2026-01-01T00:00:00Z",
+      "updated_at": "2026-01-01T00:10:00Z",
+      "last_message_at": "2026-01-01T00:10:00Z",
+      "origin": null,
+      "dev_link": {
+        "job_id": "job_example_3",
+        "topic_id": "topic_example_31",
+        "flight": "HJ012",
+        "title": "지금 빌드 번호 확인하기",
+        "lead": "devlead",
+        "attention": null,
+        "stage": "done",
+        "status": "departed",
+        "hold": null
+      }
+    },
+    "previous_status": "DEPARTED",
+    "reason": "status",
+    "takeoff": false
+  }
+}

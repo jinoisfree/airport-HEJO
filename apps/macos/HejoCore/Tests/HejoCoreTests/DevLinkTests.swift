@@ -117,6 +117,26 @@ struct DevLinkTests {
         #expect(try decode(Topic.self, ExampleFiles.load("plugin", "topics-get-ok.json").response).devLink == nil)
     }
 
+    @Test("T-2.1c done을 읽고 다시 내보내며, 진행 순서 여섯 칸에는 끼지 않고, 모르는 값은 intake다")
+    func doneStage() throws {
+        let done = try decode(DevLink.self, linkJSON(#","stage":"done","status":"departed""#))
+        #expect(done.stage == .done && done.status == .departed)
+        #expect(try encodedJSON(done)["stage"] == .string("done"))
+        #expect(!DevStage.allCases.contains(.done) && DevStage.allCases.count == 6)
+        #expect(try decode(DevLink.self, linkJSON(#","stage":"finished""#)).stage == .intake)
+    }
+
+    @Test("T-2.1c 계약 예시 event-topic-updated-dev-done: done·departed로 읽고 끝난 주제로 보이며, 예전 앱 모양으로도 읽힌다")
+    func doneContractExample() throws {
+        let data = try #require(try ExampleFiles.load("plugin", "event-topic-updated-dev-done.json").object["data"])
+        let topic = try decode(TopicUpdatedData.self, data).topic
+        let link = try #require(topic.devLink)
+        #expect(link.stage == .done && link.status == .departed && link.attention == nil && link.hold == nil)
+        #expect(topic.boardStatus == .departed)
+        #expect(TopicFilter.done.includes(topic) && !TopicFilter.active.includes(topic))
+        #expect(try decode(LegacyTopicUpdated.self, data).topic.id == topic.id)
+    }
+
     // MARK: - 호환
 
     @Test("AC-17 예전 앱(aa6b9d9)의 Topic 모양으로 dev_link가 든 새 응답을 읽어도 실패하지 않는다")

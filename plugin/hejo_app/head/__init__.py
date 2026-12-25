@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import hashlib
 import json
 import logging
 from typing import Any, Awaitable, Callable
@@ -549,6 +550,31 @@ class HeadDesk:
             raise
         return ConnectResult(topic_id=topic_id, message_id=message_id, delivery_id=delivery_ids[0], created_topic=created,
                              delegation_id=delegation.id)
+
+    # -- 개발 결과(`studio/service.py`의 `ServiceChat.send_ended`가 부른다. 이벤트 루프 안에서만) ----------------------------------
+    def follow(self, *, head_topic_id: str, head_message_id: str, target_profile: str, target_topic_id: str,
+               target_message_id: str, target_delivery_id: str) -> bool:
+        """이미 보낸 개발 끝남 알림의 전달을, 그 일을 맡긴 헤드 글의 위임으로 적는다(계약 6절 **위임과 자동 보고**의 개발 결과).
+        그 전달의 위임이 있으면(방금 만들었거나 이미 있었으면) 참. 원래 글이나 대상 전달이 없거나 지금 헤드가 그 글에 답한 적이
+        없으면 아무것도 만들지 않고 거짓. 여러 번 불러도 위임과 보고는 하나다."""
+        svc = self.service
+        mem = self.head.mem
+        with svc.store.txn():
+            delegation = mem.delegation_by_target(target_delivery_id)
+            if delegation is None:
+                head = self.head.scope.head()
+                answered = mem.answered_by(head, head_topic_id, head_message_id) if head else None
+                if answered is None or mem.delivery_state(target_delivery_id) is None:
+                    return False
+                delegation = mem.delegation_add(
+                    head_profile=head, origin_topic_id=head_topic_id, origin_message_id=head_message_id,
+                    origin_delivery_id=answered[0], origin_session_id=answered[1], target_profile=target_profile,
+                    target_topic_id=target_topic_id, target_message_id=target_message_id,
+                    target_delivery_id=target_delivery_id, created_topic=False,
+                    digest=hashlib.sha256(target_delivery_id.encode("utf-8")).hexdigest(), round=1)
+        self.head.relay.completed(target_delivery_id)  # 위임을 적기 전에 답이 끝났으면 엔진이 다시 알려 주지 않는다
+        svc.announcer.topic(delegation.origin_topic_id)  # 원래 주제의 기다림이 바뀌었으면 알린다(계약 11.4절 14번)
+        return True
 
     # -- 보고 전달(`relay.Relay`와 전달 다시 시도가 부른다. 이벤트 루프 안에서만) ----------------------------------------------
     def report(self, request: RelayRequest) -> str | None:

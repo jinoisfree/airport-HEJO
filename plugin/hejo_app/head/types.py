@@ -818,6 +818,9 @@ class ConnectorP(Protocol):
 class DevP(Protocol):
     """개발 작업 서비스의 헤드 쪽 어댑터(조립이 만든다). 행에는 `flight`가 붙어 있다. 거절은 `errors.ApiError`."""
 
+    def is_lead(self, profile: str) -> bool:
+        """`connect` 대신 `dev_*`로만 맡길 개발팀장인가. 개발실이 없거나 팀장이 지정되지 않았으면 거짓."""
+        ...
     def jobs(self, head_topic_id: str) -> list[dict[str, Any]]: ...
     def start(self, *, head_profile: str, head_topic_id: str, origin_key: str, title: str,
               instruction: str) -> dict[str, Any]: ...

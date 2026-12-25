@@ -525,7 +525,7 @@ def check_topic_origin_value(where, origin, topic_id):
 
 DEV_LINK_KEYS = {"job_id", "topic_id", "flight", "title", "lead", "attention", "stage", "status", "hold"}
 DEV_ATTENTIONS = ("start", "question", "review", "push")
-DEV_STAGES = ("intake", "plan", "build", "review", "push", "landed")
+DEV_STAGES = ("intake", "plan", "build", "review", "push", "landed", "done")
 DEV_STATUSES = ("boarding", "paging", "departed", "delayed")
 DEV_HOLDS = ("base_dirty", "base_diverged", "base_busy", "base_branch", "base_unreachable", "base_failed", "not_ready",
              "order_failed")

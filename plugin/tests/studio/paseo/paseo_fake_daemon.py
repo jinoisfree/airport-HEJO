@@ -151,6 +151,11 @@ class FakeDaemon:
         ]
         # 시나리오 조작
         self.drop_response: dict[str, int] = {}   # 이 종류를 처리한 뒤 응답 없이 끊는다(n회)
+        self.hold_response: dict[str, int] = {}    # 이 종류의 응답을 release까지 붙잡는다(n회)
+        self.release = threading.Event()
+        self.refuse = False                        # 받은 연결을 인사 전에 바로 끊는다
+        self._open = 0                             # 지금 열려 있는 소켓 수
+        self._open_changed = threading.Condition()
         self.delay: dict[str, float] = {}          # 응답 전 지연
         self.ping_first = False                    # 응답 전에 ping 프레임을 보낸다
         self.fragment = False                      # 응답을 조각 프레임으로 보낸다
@@ -187,8 +192,19 @@ class FakeDaemon:
         self._probes += 1
         return len(self._accepted) - self._probes
 
+    def wait_open(self, count: int, timeout: float = 5.0) -> bool:
+        """열려 있는 소켓이 count개가 될 때까지 기다린다(닫힘은 데몬에 조금 늦게 보인다)."""
+        with self._open_changed:
+            return self._open_changed.wait_for(lambda: self._open == count, timeout)
+
+    def _count_open(self, step: int) -> None:
+        with self._open_changed:
+            self._open += step
+            self._open_changed.notify_all()
+
     def stop(self) -> None:
         self._stop = True
+        self.release.set()
         try:
             self._srv.close()
         except OSError:
@@ -252,6 +268,10 @@ class FakeDaemon:
                 return
             if self.unix_path is None:
                 self._accepted.append(peer[1])
+            if self.refuse:
+                sock.close()
+                continue
+            self._count_open(1)
             threading.Thread(target=self._serve, args=(sock,), daemon=True).start()
 
     def _handshake(self, peer: _Peer) -> bool:
@@ -321,6 +341,7 @@ class FakeDaemon:
                 sock.close()
             except OSError:
                 pass
+            self._count_open(-1)
 
     def _hello(self, peer: _Peer, msg: dict) -> bool:
         auth = msg.get("auth") or {}
@@ -349,6 +370,9 @@ class FakeDaemon:
     def _reply(self, peer: _Peer, typ: str, payload: dict, req_type: str) -> bool:
         if self.delay.get(req_type):
             time.sleep(self.delay[req_type])
+        if self.hold_response.get(req_type):
+            self.hold_response[req_type] -= 1
+            self.release.wait(30.0)
         if self.drop_response.get(req_type):
             self.drop_response[req_type] -= 1
             peer.sock.shutdown(socket.SHUT_RDWR)

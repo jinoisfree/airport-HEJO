@@ -320,6 +320,50 @@ struct StudioWorkspaceLeadTests {
         #expect(!StudioWorkspaceModel.needsPolling(F.leadJob("L", completed: true)))
     }
 
+    // MARK: 푸시할 것 없이 끝난 작업
+
+    /// 서버가 끝남(`finished`)을 실은 팀장 작업. `state`와 `completed`는 진행 중일 때와 같다.
+    private static func finished(_ job: StudioDevJob) throws -> StudioDevJob {
+        var object = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(job)) as? [String: Any])
+        object["finished"] = true
+        return try JSONDecoder().decode(StudioDevJob.self, from: JSONSerialization.data(withJSONObject: object))
+    }
+
+    @Test("T-2.1b 끝난 작업은 목록에 완료로 보이고 완료 거르기에 나온다")
+    func finishedJobIsListedAsCompleted() async throws {
+        let fake = FakeStudioSessionClient()
+        let capabilities = F.leadCapabilities + ["complete"]
+        let done = try Self.finished(F.leadJob("L", capabilities: capabilities, session: "ses-1"))
+        let model = await make(fake, jobs: [done, F.leadJob("M", session: "ses-2")])
+        let row = try #require(model.rows.first { $0.id == "L" })
+        let card = TopicCard(row: row, selected: false, compact: false, narrow: false)
+        #expect(card.statusText == "완료" && card.statusAccessibilityLabel == "완료" && !card.working)
+        #expect(TopicResults(model.rows, search: "").rows(.completed).map(\.id) == ["L"])
+        #expect(TopicResults(model.rows, search: "").rows(.active).map(\.id) == ["M"])
+
+        // 서버에서는 아직 진행 중인 작업이라 이어서 보내고, 다시 열기가 아니라 완료 처리를 하며, 다시 움직이는지 계속 확인한다.
+        #expect(model.selectedID == "L" && model.sendBlocker == nil && model.completionBlocker == nil)
+        #expect(StudioWorkspaceModel.needsPolling(done))
+
+        await fake.setJobs([F.leadJob("L", capabilities: capabilities, session: "ses-1"), F.leadJob("M", session: "ses-2")])
+        await model.reload()
+        #expect(TopicResults(model.rows, search: "").rows(.completed).isEmpty)
+        #expect(TopicResults(model.rows, search: "").rows(.active).map(\.id) == ["L", "M"])
+    }
+
+    /// 발주가 작업 사본을 맞추는 동안의 409(AC-2.5)는 서버 문장을, 그 밖의 409는 지금의 안내를 보인다.
+    @Test func syncingConflictShowsServerSentence() async {
+        let sentence = "작업 사본을 최신으로 맞추는 중입니다. 잠시 뒤 다시 하세요."
+        let fake = FakeStudioSessionClient()
+        let model = await make(fake, jobs: [F.leadJob("L", session: "ses-1")])
+        await fake.script("flow", .failure(HejoError.conflict(.other, ServerMessage(code: "conflict", message: sentence))))
+        #expect(await model.flow("begin_development", input: ["method": .string("solo")]) == nil)
+        #expect(model.error == sentence)
+        await fake.script("flow", .failure(HejoError.conflict(.other, ServerMessage(code: "conflict", message: "개발실 목록을 다시 확인하세요."))))
+        #expect(await model.flow("begin_development", input: ["method": .string("solo")]) == nil)
+        #expect(model.error == "작업 상태가 바뀌었어요. 최신 상태를 확인해 주세요.")
+    }
+
     // MARK: 일반 채팅 초안
 
     @Test func inboxDraftFillsNewProjectWithoutSending() async {

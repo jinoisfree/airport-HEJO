@@ -60,13 +60,14 @@ enum DevPassPresentation {
         case .review: return "검토"
         case .push: return "푸시"
         case .landed: return "반영"
+        case .done: return "완료"
         }
     }
 
-    /// 진행 선 여섯 칸: 지나온 칸, 지금 칸 하나, 남은 칸.
+    /// 진행 선 여섯 칸: 지나온 칸, 지금 칸 하나, 남은 칸. 여섯 칸에 없는 `done`은 모두 지나온 칸이다.
     static func segments(_ stage: DevStage) -> [Segment] {
         let stages = DevStage.allCases
-        let current = stages.firstIndex(of: stage) ?? 0
+        let current = stages.firstIndex(of: stage) ?? stages.endIndex
         return stages.indices.map { $0 < current ? .done : $0 == current ? .now : .todo }
     }
 
@@ -143,9 +144,10 @@ enum DevPassPresentation {
         }
     }
 
-    /// `개발 탑승권 HJ042, 제목, PAGING, 계획 단계`, 결정 대기면 뒤에 `, 결정 대기`.
+    /// `개발 탑승권 HJ042, 제목, PAGING, 계획 단계`, 결정 대기면 뒤에 `, 결정 대기`. 끝난 작업은 `단계` 없이 `완료`다.
     static func accessibilityLabel(_ link: DevLink) -> String {
-        let base = "개발 탑승권 \(link.flight), \(link.title), \(statusWord(link.status)), \(stageName(link.stage)) 단계"
+        let stage = link.stage == .done ? stageName(link.stage) : "\(stageName(link.stage)) 단계"
+        let base = "개발 탑승권 \(link.flight), \(link.title), \(statusWord(link.status)), \(stage)"
         return link.attention == nil ? base : base + ", " + waitingText
     }
 }

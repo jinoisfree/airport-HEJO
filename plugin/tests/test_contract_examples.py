@@ -13,6 +13,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from app_release_util import publish
 from fake_hermes import Approval, Complete, Delta, Question, ToolEnd, ToolStart, Usage
 from harness import (
@@ -68,8 +70,8 @@ SECURE_EXAMPLE_CARDS = {"secure-input-picture.json": "picture", "secure-input-su
                         "secure-input-done.json": "wait", "secure-input-mode-mismatch.json": "wait",
                         "secure-input-picture-image.json": "wait-image", "secure-input-picture-not-found.json": None,
                         "secure-inputs-list-auth.json": "list-auth"}
-# 10종 표의 대표 10개 + 변형 8개(예약 결과 글, 검색 사진 완료, 개발 작업과 짝인 주제·맡기고 기다리는 주제 갱신, 끼워 넣은 글 포함)
-EXPECTED_EVENT_EXAMPLES = 18
+# 10종 표의 대표 10개 + 변형 9개(예약 결과 글, 검색 사진 완료, 개발 작업과 짝인 주제·개발이 끝난 주제·맡기고 기다리는 주제 갱신, 끼워 넣은 글 포함)
+EXPECTED_EVENT_EXAMPLES = 19
 
 
 def http_examples() -> dict[str, dict[str, Any]]:
@@ -1392,12 +1394,13 @@ async def test_dev_topic_example_replays_with_its_dev_link(tmp_path):
     assert await replay("topics-get-dev.json", ex, tmp_path) == []
 
 
+@pytest.mark.parametrize("name", ["event-topic-updated-dev.json", "event-topic-updated-dev-done.json"])
 @async_test
-async def test_dev_topic_updated_event_matches_example(tmp_path):
-    """`event-topic-updated-dev.json`: 짝의 값이 바뀔 때 내는 `topic.updated`가 예시와 같은 모양이고 `dev_link`는 값까지 같다."""
+async def test_dev_topic_updated_event_matches_example(tmp_path, name):
+    """`event-topic-updated-dev.json`, `event-topic-updated-dev-done.json`: 짝의 값이 바뀔 때 내는 `topic.updated`가 예시와 같은 모양이고 `dev_link`는 값까지 같다."""
     from hejo_app.dev_announce import emit_dev
 
-    ex = _example_event("event-topic-updated-dev.json")
+    ex = _example_event(name)
     async with make_env(tmp_path / "h") as env:
         _prepare_dev_topic(env, ex["data"]["topic"])
         async with env.stream() as stream:
