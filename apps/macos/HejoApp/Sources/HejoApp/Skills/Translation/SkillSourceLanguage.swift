@@ -16,7 +16,7 @@ enum SkillSourceLanguage: String, CaseIterable, Sendable {
     ///   가나가 한자의 10분의 1보다 적으면 중국어로 본다.
     static func of(_ text: String) -> SkillSourceLanguage? {
         var run = 0, words = 0, han = 0, kana = 0
-        var hasWord = false, inAddress = false
+        var inAddress = false
         var last: UInt32 = 0, beforeLast: UInt32 = 0
         for scalar in text.unicodeScalars {
             let value = scalar.value
@@ -37,7 +37,7 @@ enum SkillSourceLanguage: String, CaseIterable, Sendable {
             case .hangul: return nil
             case .latin:
                 run += 1
-                if run == 2 { words += 1; hasWord = true }
+                if run == 2 { words += 1 }
                 continue
             case .han: han += 1
             case .kana: kana += 1
@@ -46,7 +46,7 @@ enum SkillSourceLanguage: String, CaseIterable, Sendable {
             run = 0
         }
         if han + kana > 0, han + kana >= words { return kana > 0 && kana * 10 >= han ? .japanese : .chinese }
-        return hasWord ? .english : nil
+        return words > 0 ? .english : nil
     }
 }
 

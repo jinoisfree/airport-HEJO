@@ -17,7 +17,7 @@ final class ChatSettingsModel: ObservableObject {
     init(api: any SettingsServerAPI) { self.api = api }
 
     func load() async {
-        do { formatGuide = try await api.formatGuide(); message = nil } catch { message = Self.text(error) }
+        do { formatGuide = try await api.formatGuide(); message = nil } catch { message = SettingsAPIError.displayText(for: error) }
     }
 
     /// S27. 화면 값을 먼저 바꾸고 `PUT /settings {format_guide}`를 보낸다. 서버가 돌려준 값을 쓰고, 실패하면 이전 값으로 되돌린다.
@@ -31,12 +31,8 @@ final class ChatSettingsModel: ObservableObject {
             return true
         } catch {
             formatGuide = previous
-            message = "서식 안내 설정을 저장하지 못했어요. \(Self.text(error))"
+            message = "서식 안내 설정을 저장하지 못했어요. \(SettingsAPIError.displayText(for: error))"
             return false
         }
-    }
-
-    private static func text(_ error: Error) -> String {
-        (error as? SettingsAPIError)?.displayText ?? "서버에 요청하지 못했어요."
     }
 }

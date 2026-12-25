@@ -86,6 +86,21 @@ import Testing
         #expect(model.head?.projectID == "p_head")
     }
 
+    @Test func failedAssignmentKeepsErrorAfterRefreshingHead() async {
+        let (api, _, model) = fixture()
+        await model.loadHead()
+        api.headWriteFailure = .failed(message: "지정 실패")
+        api.headState.profile = "default"
+        await model.assignHead("writer")
+        #expect(model.head?.profile == "default")
+        #expect(model.headMessage == "지정 실패")
+        #expect(!model.busy)
+
+        api.headWriteFailure = nil
+        await model.assignHead("writer")
+        #expect(model.head?.profile == "writer" && model.headMessage == nil)
+    }
+
     @Test func revisionConflictRereadsHeadAndExplains() async throws {
         let (api, _, model) = fixture()
         await model.load()

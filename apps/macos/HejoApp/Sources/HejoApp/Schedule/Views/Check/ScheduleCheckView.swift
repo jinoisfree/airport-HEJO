@@ -91,7 +91,7 @@ struct ScheduleCheckView: View {
             if state.checking {
                 ScheduleCheckNote("예약을 검사하고 있어요")
             } else {
-                ScheduleCheckNote(state.unreadable.isEmpty ? "고칠 것이 없어요" : "읽은 예약 가운데 고칠 것은 없어요", ink: palette.ok)
+                ScheduleCheckNote(state.noFindingsText, ink: palette.ok)
             }
         }
     }

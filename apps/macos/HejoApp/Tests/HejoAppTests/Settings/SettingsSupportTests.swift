@@ -31,6 +31,20 @@ import Testing
         #expect(defaults.dictionaryRepresentation().keys.filter { $0.hasPrefix("hejo.settings.") }.allSatisfy(SettingsKeys.all.contains))
     }
 
+    @Test func invalidHotKeyIntegersFallBackToDefault() {
+        let (defaults, cleanup) = makeDefaults()
+        defer { cleanup() }
+        let store = SettingsStore(defaults: defaults, center: NotificationCenter())
+        let valid = HotKeyCombo(keyCode: 49, modifiers: [.command])
+        for key in [SettingsKeys.hotKeyCode, SettingsKeys.hotKeyModifiers] {
+            for invalid in [-1, Int(UInt32.max) + 1, Int.max] {
+                store.hotKeyCombo = valid
+                defaults.set(invalid, forKey: key)
+                #expect(store.hotKeyCombo == .default)
+            }
+        }
+    }
+
     // 규칙: 값이 바뀌면 `hejoSettingsDidChange`가 바뀐 키와 함께 온다(터미널·펫이 다시 그린다).
     @Test func changesPostNotification() throws {
         let (defaults, cleanup) = makeDefaults(); defer { cleanup() }

@@ -7,6 +7,17 @@ import Testing
 @Suite("스킬 장터 모델: 버튼과 목록")
 @MainActor
 struct SkillMarketButtonTests {
+    @Test(arguments: [
+        ("Skill is locked.", "계속 보관을 켠 스킬은 바꿀 수 없어요"),
+        ("Pinned", "계속 보관을 켠 스킬은 바꿀 수 없어요"),
+        ("Blocked by policy", "서버가 이 요청을 받지 않았어요"),
+        ("Invalid name", "이름은 영어 소문자나 숫자로 시작하고, 소문자·숫자·-·_·. 만 쓸 수 있어요 (최대 64자)"),
+    ])
+    func 서버_오류는_보관과_차단을_구분하고_입력칸과_같은_이름_규칙을_안내한다(message: String, expected: String) {
+        let error = HejoError.invalidRequest(ServerMessage(message: message))
+        #expect(SkillServerText.korean(error) == expected)
+    }
+
     private func make(_ setup: (inout M1Script) -> Void = { _ in }) async -> M1Rig {
         let rig = M1Rig(M1FakeHub(setup))
         await rig.start()

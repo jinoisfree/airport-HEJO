@@ -205,7 +205,7 @@ extension ScheduleModel {
             state.check.checking = false
             render()
             let count = state.check.findings.count
-            say(count == 0 ? "고칠 것이 없어요." : "고칠 것이 \(count)개 있어요.")
+            say(count == 0 ? state.check.noFindingsText + "." : "고칠 것이 \(count)개 있어요.")
         }
     }
 }

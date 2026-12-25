@@ -180,6 +180,10 @@ async def test_queries_and_unrelated_messages(hermes_home):
         assert "model-example-2" in await chat("쓸 수 있는 모델 알려줘")
         assert "이 주제" in await chat("기본 모델은?")
         assert "미상" in await chat("맥락이 얼마나 남았어?")
+        assert "최근 주제\n시험" in await chat("현재 주제 리스트")
+        assert "최근 주제\n시험" in await chat("지금 주제목록 보여줘")
+        assert "최근 프로젝트\n예시" in await chat("프로젝트 리스트")
+        assert "예시 · 담당" in await chat("프로젝트 정보")
         for text in ("글을 써 줘", "‘도구 web 켜줘’", "도구 web 켜줘\n다음", "도구 web 켜지 마", "매주 보고 예약해"):
             assert await chat(text) is None
         assert "직접" in await chat("승인 꺼줘")

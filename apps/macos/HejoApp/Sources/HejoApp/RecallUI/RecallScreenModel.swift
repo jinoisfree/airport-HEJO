@@ -66,6 +66,13 @@ final class RecallScreenModel: ObservableObject {
     @Published var registration = RecallRegistration()
     private(set) var operation: Task<Void, Never>?
 
+    var searchRequest: RecallRequest? {
+        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        // 서버의 Python len은 화면에 보이는 글자 대신 유니코드 코드 포인트를 센다.
+        guard !text.isEmpty, text.unicodeScalars.count <= 512, !text.utf8.contains(0) else { return nil }
+        return RecallRequest(op: "search", source: filter.isEmpty ? nil : filter, query: text, limit: 100)
+    }
+
     func selectionFailed() {
         message = "파일의 출처와 형식을 확인할 수 없어요. 직접 참여한 완전한 자료를 다시 선택하세요."
     }

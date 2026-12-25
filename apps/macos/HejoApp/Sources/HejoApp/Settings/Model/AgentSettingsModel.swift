@@ -114,7 +114,7 @@ final class AgentSettingsModel: ObservableObject {
             guard request == listRequest, selection == selected, server == studioServerGeneration else { return }
             agents = []
             await select(nil)
-            message = Self.text(error)
+            message = SettingsAPIError.displayText(for: error)
         }
     }
 
@@ -136,7 +136,7 @@ final class AgentSettingsModel: ObservableObject {
             modelOptionsState = .loaded
         } catch {
             guard token == selection else { return }
-            modelOptionsState = .failed(Self.text(error))
+            modelOptionsState = .failed(SettingsAPIError.displayText(for: error))
         }
     }
 
@@ -160,7 +160,7 @@ final class AgentSettingsModel: ObservableObject {
             let value = try await api.agentConfig(profile: profile)
             if token == selection { config = value }
         } catch {
-            if token == selection { message = Self.text(error) }
+            if token == selection { message = SettingsAPIError.displayText(for: error) }
         }
     }
 
@@ -223,7 +223,7 @@ final class AgentSettingsModel: ObservableObject {
         do {
             result = try await api.agentGrants(profile: profile).map { .loaded($0) } ?? .unsupported
         } catch {
-            result = .failed(Self.text(error))
+            result = .failed(SettingsAPIError.displayText(for: error))
         }
         // 화면을 떠나 취소된 읽기는 실패로 보이지 않는다. 다시 열면 새로 읽는다.
         guard request == grantsRequest, !Task.isCancelled else { return }
@@ -243,7 +243,7 @@ final class AgentSettingsModel: ObservableObject {
             grants = .loaded(rest)
         } catch {
             guard token == selection, server == studioServerGeneration else { return }
-            grantsMessage = "허용을 취소하지 못했어요. \(Self.text(error))"
+            grantsMessage = "허용을 취소하지 못했어요. \(SettingsAPIError.displayText(for: error))"
         }
     }
 
@@ -272,7 +272,7 @@ final class AgentSettingsModel: ObservableObject {
             return true
         } catch {
             guard token == selection else { return false }
-            message = Self.text(error)
+            message = SettingsAPIError.displayText(for: error)
             await reread(profile)
             return false
         }
@@ -297,7 +297,7 @@ final class AgentSettingsModel: ObservableObject {
         do {
             try await api.setToolset(profile: profile, name: name, enabled: enabled)
             message = nil
-        } catch { message = Self.text(error) }
+        } catch { message = SettingsAPIError.displayText(for: error) }
         await reread(profile)
     }
 
@@ -306,11 +306,7 @@ final class AgentSettingsModel: ObservableObject {
         do {
             try await api.setSkill(profile: profile, name: name, enabled: enabled)
             message = nil
-        } catch { message = Self.text(error) }
+        } catch { message = SettingsAPIError.displayText(for: error) }
         await reread(profile)
-    }
-
-    private static func text(_ error: Error) -> String {
-        (error as? SettingsAPIError)?.displayText ?? "서버에 요청하지 못했어요."
     }
 }

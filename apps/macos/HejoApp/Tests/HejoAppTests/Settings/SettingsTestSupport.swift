@@ -218,6 +218,7 @@ final class FakeSettingsAPI: SettingsServerAPI, @unchecked Sendable {
     /// 프로젝트 구성원(정리 담당·고용 템플릿이 될 수 없다).
     var members: Set<String> = []
     var headReadFailure: SettingsAPIError?
+    var headWriteFailure: SettingsAPIError?
     var hireTemplateReadFailure: SettingsAPIError?
     /// 다음 `PUT /head` 직전에 다른 곳(채팅 등)이 지정을 바꾼 것처럼 판을 올린다.
     var bumpRevisionBeforeNextPut = false
@@ -236,6 +237,7 @@ final class FakeSettingsAPI: SettingsServerAPI, @unchecked Sendable {
     func setHead(profile: String, revision: Int, memoryProfile: String?) async throws -> Head {
         log("PUT /head {profile=\(profile), revision=\(revision)\(memoryProfile.map { ", memory_profile=\($0)" } ?? "")}")
         return try lock.withLock {
+            if let headWriteFailure { throw headWriteFailure }
             if bumpRevisionBeforeNextPut {
                 bumpRevisionBeforeNextPut = false
                 headState.profile = "elsewhere"

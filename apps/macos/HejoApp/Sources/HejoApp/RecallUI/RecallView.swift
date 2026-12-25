@@ -146,7 +146,7 @@ struct RecallView: View {
                     }
                     Button("반출…") {
                         prompt = Approval(title: "\(source.id) 사본을 내보낼까요?",
-                                          detail: "대화 \(source.count)건을 암호화하지 않은 JSON으로 저장합니다. 개인 위치에 새 이름으로 저장하세요. 해제해도 이 파일은 남습니다.",
+                                          detail: "자료 \(source.count)건을 암호화하지 않은 JSON으로 저장합니다. 개인 위치에 새 이름으로 저장하세요. 해제해도 이 파일은 남습니다.",
                                           action: "저장 위치 선택") {
                             let panel = NSSavePanel()
                             panel.allowedContentTypes = [.json]
@@ -230,7 +230,7 @@ struct RecallView: View {
     }
 
     @ViewBuilder private func search(_ state: RecallResponse) -> some View {
-        let query = screen.query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let request = screen.searchRequest
         HStack {
             Picker("출처", selection: $screen.filter) {
                 Text("전체").tag("")
@@ -238,15 +238,15 @@ struct RecallView: View {
             }.fixedSize()
             TextField("승인한 대화 검색", text: $screen.query)
                 .autocorrectionDisabled()
-                .onSubmit { searchFor(query) }
-            Button("검색") { searchFor(query) }.disabled(query.isEmpty || query.count > 512)
+                .onSubmit { searchFor(request) }
+            Button("검색") { searchFor(request) }.disabled(request == nil)
         }
         if let item = screen.detail {
             Text(verbatim: "\(item.source) · \(item.role) · \(item.at.isEmpty ? "시각 미확인" : item.at)")
             Text(verbatim: "대화 \(item.conversation) · 분기 \(item.branch)").font(.caption)
             Text(verbatim: item.text).textSelection(.enabled)
             HStack {
-                Button("다시 검색") { searchFor(query) }
+                Button("다시 검색") { searchFor(request) }.disabled(request == nil)
                 Button("HEJO 사본 삭제…", role: .destructive) {
                     prompt = Approval(title: "\(item.source)의 이 메시지를 지울까요?",
                                       detail: "원본은 유지합니다. 사본을 삭제하고 재수집과 백업에서의 복원을 차단합니다.",
@@ -271,9 +271,7 @@ struct RecallView: View {
         }
     }
 
-    private func searchFor(_ query: String) {
-        guard !query.isEmpty, query.count <= 512 else { return }
-        screen.send(RecallRequest(op: "search", source: screen.filter.isEmpty ? nil : screen.filter,
-                                  query: query, limit: 100), using: call)
+    private func searchFor(_ request: RecallRequest?) {
+        if let request { screen.send(request, using: call) }
     }
 }

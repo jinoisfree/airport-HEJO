@@ -40,7 +40,7 @@ final class AgentHireModel: ObservableObject {
             templates = try await api.hireTemplates()
             selectedTemplate = templates.first?.id
         } catch {
-            failure = Self.text(error)
+            failure = SettingsAPIError.displayText(for: error)
         }
         loaded = true
     }
@@ -61,11 +61,7 @@ final class AgentHireModel: ObservableObject {
             await agents.loadAgents()
             if agents.agents.contains(where: { $0.profile == hired.profile }) { await agents.select(hired.profile) }
         } catch {
-            failure = Self.text(error)
+            failure = SettingsAPIError.displayText(for: error)
         }
-    }
-
-    private static func text(_ error: Error) -> String {
-        (error as? SettingsAPIError)?.displayText ?? "서버에 요청하지 못했어요."
     }
 }

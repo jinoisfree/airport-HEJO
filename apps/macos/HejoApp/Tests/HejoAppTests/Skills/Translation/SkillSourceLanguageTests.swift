@@ -5,6 +5,7 @@ import Testing
 @Suite struct SkillSourceLanguageTests {
     @Test(arguments: [
         ("Find flights quickly.", SkillSourceLanguage.english),
+        ("Read https://example.com", .english),
         ("快速查找航班", .chinese),
         ("視頻摘要工具", .chinese),
         ("動画を要約する", .japanese),
@@ -35,7 +36,8 @@ import Testing
         #expect(SkillSourceLanguage.of(text) == language)
     }
 
-    @Test(arguments: ["", "  ", "12 / 34", "a 1 b", "🎬 !!", "항공권을 찾아요 flights", "视频 요약", "ㅋㅋ video"])
+    @Test(arguments: ["", "  ", "12 / 34", "a 1 b", "🎬 !!", "항공권을 찾아요 flights", "视频 요약", "ㅋㅋ video",
+                      "https://example.com/path", "12 https://example.com 34"])
     func 한글이_있거나_옮길_낱말이_없으면_번역하지_않는다(text: String) {
         #expect(SkillSourceLanguage.of(text) == nil)
         #expect(!SkillTranslatable.check(text))
