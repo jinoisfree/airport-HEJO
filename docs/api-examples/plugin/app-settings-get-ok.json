@@ -1,0 +1,23 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/app-settings",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1"
+    },
+    "query": {
+      "device_id": "mac-example-1"
+    }
+  },
+  "status": 200,
+  "response": {
+    "revision": 1,
+    "values": {
+      "app.theme": {
+        "value": "dark",
+        "revision": 1
+      }
+    }
+  }
+}

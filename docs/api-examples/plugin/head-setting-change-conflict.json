@@ -1,0 +1,22 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/head/setting-changes/set_example_3",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "action": "undo"
+    }
+  },
+  "status": 409,
+  "response": {
+    "error": {
+      "code": "setting_conflict",
+      "message": "이미 처리됐거나 되돌릴 수 없는 변경입니다.",
+      "details": null
+    }
+  }
+}

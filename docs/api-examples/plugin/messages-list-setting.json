@@ -1,0 +1,117 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/topics/topic_example_40/messages",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1"
+    }
+  },
+  "status": 200,
+  "response": {
+    "items": [
+      {
+        "id": "msg_example_60",
+        "topic_id": "topic_example_40",
+        "seq": 1,
+        "author_kind": "user",
+        "author_profile": null,
+        "delivery_id": null,
+        "text": "atlas 추론을 높음으로, 테마는 다크로 바꾸고 atlas 승인 방식은 스마트로, web 도구도 켜 줘",
+        "state": "completed",
+        "recipients": [
+          "default"
+        ],
+        "cleared": false,
+        "error": null,
+        "created_at": "2026-01-02T10:59:00Z",
+        "completed_at": "2026-01-02T10:59:00Z",
+        "activities": [],
+        "activities_truncated": false,
+        "card": null
+      },
+      {
+        "id": "msg_example_61",
+        "topic_id": "topic_example_40",
+        "seq": 2,
+        "author_kind": "agent",
+        "author_profile": "default",
+        "delivery_id": "dlv_example_60",
+        "text": "추론은 바꿨고 테마는 맥 앱에 보냈어요. 승인 방식과 web 도구는 아래 카드를 눌러 주세요.",
+        "state": "completed",
+        "recipients": null,
+        "cleared": false,
+        "error": null,
+        "created_at": "2026-01-02T10:59:00Z",
+        "completed_at": "2026-01-02T11:00:00Z",
+        "activities": [],
+        "activities_truncated": false,
+        "card": null,
+        "setting_changes": [
+          {
+            "id": "set_example_1",
+            "card_id": null,
+            "key": "agent.reasoning",
+            "label": "추론",
+            "target_label": "atlas",
+            "before_label": "보통",
+            "after_label": "높음",
+            "area": "server",
+            "state": "applied",
+            "can_undo": true,
+            "created_at": "2026-01-02T11:00:00Z",
+            "resolved_at": "2026-01-02T11:00:00Z"
+          },
+          {
+            "id": "set_example_2",
+            "card_id": null,
+            "key": "app.theme",
+            "label": "테마",
+            "target_label": "",
+            "before_label": "알 수 없음",
+            "after_label": "다크",
+            "area": "app",
+            "state": "sent",
+            "can_undo": false,
+            "created_at": "2026-01-02T11:00:00Z",
+            "resolved_at": null
+          },
+          {
+            "id": "set_example_3",
+            "card_id": "scd_example_1",
+            "key": "agent.approval_mode",
+            "label": "승인 방식",
+            "target_label": "atlas",
+            "before_label": "항상 묻기",
+            "after_label": "스마트",
+            "area": "server",
+            "state": "waiting",
+            "can_undo": false,
+            "created_at": "2026-01-02T11:00:00Z",
+            "resolved_at": null
+          },
+          {
+            "id": "set_example_4",
+            "card_id": "scd_example_1",
+            "key": "agent.toolset/web",
+            "label": "도구 켜기·끄기: web",
+            "target_label": "atlas",
+            "before_label": "끔",
+            "after_label": "켬",
+            "area": "server",
+            "state": "waiting",
+            "can_undo": false,
+            "created_at": "2026-01-02T11:00:00Z",
+            "resolved_at": null
+          }
+        ]
+      }
+    ],
+    "page": {
+      "limit": 50,
+      "before": null,
+      "after": null,
+      "bytes_capped": false
+    }
+  }
+}

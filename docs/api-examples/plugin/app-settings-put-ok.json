@@ -1,0 +1,37 @@
+{
+  "method": "PUT",
+  "path": "/api/plugins/hejo_app/app-settings",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "device_id": "mac-example-1",
+      "active_at": "2026-01-02T11:05:00Z",
+      "seen_revision": 1,
+      "values": {
+        "app.theme": "dark",
+        "app.pet_size": 100
+      },
+      "results": [
+        {
+          "key": "app.theme",
+          "revision": 1,
+          "ok": true
+        }
+      ]
+    }
+  },
+  "status": 200,
+  "response": {
+    "revision": 1,
+    "values": {
+      "app.theme": {
+        "value": "dark",
+        "revision": 1
+      }
+    }
+  }
+}

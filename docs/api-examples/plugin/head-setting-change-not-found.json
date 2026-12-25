@@ -1,0 +1,22 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/head/setting-changes/set_example_9",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "action": "undo"
+    }
+  },
+  "status": 404,
+  "response": {
+    "error": {
+      "code": "setting_not_found",
+      "message": "이 설정 변경을 찾을 수 없습니다.",
+      "details": null
+    }
+  }
+}

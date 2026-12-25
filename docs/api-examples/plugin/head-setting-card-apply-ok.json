@@ -1,0 +1,72 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/head/setting-cards/scd_example_1",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "action": "apply",
+      "only": [
+        "set_example_3"
+      ]
+    }
+  },
+  "status": 200,
+  "response": {
+    "changes": [
+      {
+        "id": "set_example_3",
+        "card_id": "scd_example_1",
+        "key": "agent.approval_mode",
+        "label": "승인 방식",
+        "target_label": "atlas",
+        "before_label": "항상 묻기",
+        "after_label": "스마트",
+        "area": "server",
+        "state": "applied",
+        "can_undo": true,
+        "created_at": "2026-01-02T11:00:00Z",
+        "resolved_at": "2026-01-02T11:05:00Z"
+      },
+      {
+        "id": "set_example_4",
+        "card_id": "scd_example_1",
+        "key": "agent.toolset/web",
+        "label": "도구 켜기·끄기: web",
+        "target_label": "atlas",
+        "before_label": "끔",
+        "after_label": "켬",
+        "area": "server",
+        "state": "denied",
+        "can_undo": false,
+        "created_at": "2026-01-02T11:00:00Z",
+        "resolved_at": "2026-01-02T11:05:00Z"
+      }
+    ],
+    "topic": {
+      "id": "topic_example_40",
+      "project_id": "proj_example_head",
+      "title": "설정 바꾸기",
+      "flight_no": 9,
+      "flight_code": "HJ009",
+      "status": "DEPARTED",
+      "archived": false,
+      "agents": [
+        "default"
+      ],
+      "default_recipient": {
+        "profile": "default",
+        "reason": "last_responder"
+      },
+      "pending_count": 0,
+      "created_at": "2026-01-02T10:59:00Z",
+      "updated_at": "2026-01-02T11:00:00Z",
+      "last_message_at": "2026-01-02T11:00:00Z",
+      "origin": null,
+      "dev_link": null
+    }
+  }
+}
