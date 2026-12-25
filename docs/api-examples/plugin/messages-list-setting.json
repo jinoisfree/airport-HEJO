@@ -108,7 +108,7 @@
       }
     ],
     "page": {
-      "limit": 50,
+      "limit": 30,
       "before": null,
       "after": null,
       "bytes_capped": false

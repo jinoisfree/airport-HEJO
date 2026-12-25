@@ -238,7 +238,7 @@
   | `schedule_run` | `job_id`, `profile?` | `{"job_id", "profile", "started": true}`. 실행을 시작만 하고 끝을 기다리지 않는다. 멈춘 예약은 거절한다 |
   | `schedule_stop` | `job_id`, `profile?`, `reason?`(200자 이하) | `{"job_id", "profile", "cancelled": bool}` |
   | `schedule_remove` | `job_id`, `profile?` | `{"job_id", "profile", "status": "removed"}` |
-  | `settings_list` | `area?`(`studio`·`agent`·`head`·`project`·`topic`·`app`), `profile?`, `project_id?` | 설정 줄 `{"key", "label", "area", "target"?, "value", "value_label", "choices", "card": bool}`. 항목이 딸린 줄은 `value`·`value_label` 대신 `"items": [{"item", "value", "value_label"}]`를 싣는다. 아래 **설정 다루기** |
+  | `settings_list` | `area?`(`studio`·`agent`·`head`·`project`·`topic`·`app`), `profile?`, `project_id?` | 설정 줄 `{"key", "label", "area", "target"?, "value", "value_label", "choices", "card": bool}`. 항목이 딸린 줄은 `value`·`value_label` 대신 `"items": [{"item", "label"?, "value", "value_label"}]`를 싣는다(`label`은 보이는 이름이 `item`과 다를 때만). 아래 **설정 다루기** |
   | `settings_set` | `key`, `value`(JSON 값 아무거나), `profile?`, `project_id?`, `topic_id?` | 바꾼 결과 `{"change_id", "key", "label", "target", "before", "after", "state", "note"?}`. `before`·`after`는 사용자에게 보이는 표시다 |
   | `settings_open` | `screen` | 맥 앱 화면을 열어 준 결과 `{"screen", "label", "place", "opened": bool}`. `place`는 사용자에게 말할 위치(예: `설정 > 금고`)다 |
 
@@ -247,7 +247,7 @@
   - **대상.** `profile`이 없으면 헤드 자신, `project_id`·`topic_id`가 없으면 지금 주제와 그 프로젝트다. `key`에 `/`가 있으면 뒤는 항목 이름이다(예: `agent.toolset/web`). 고용 템플릿과 정리 담당 같은 내부 프로필은 없는 직원과 같다. 관리를 끈 직원도 설정 대상이다(설정은 그 직원의 글이나 기억을 읽지 않는다).
   - **`state`.** `applied`(다시 읽어 바뀐 것을 확인함), `same`(이미 그 값이라 아무것도 하지 않음, `change_id`는 `null`), `waiting`(대화의 확인 카드를 사용자가 눌러야 함), `sent`(맥 앱에 보냈고 적용은 아직 확인하지 못함), `failed`, `unconfirmed`(결과를 모름. 다시 시도하지 않는다). 바꿨다고 말해도 되는 것은 `applied`와 `same`뿐이다.
   - **턴 조건.** `settings_set`·`settings_open`은 사용자 글에 답하는 턴에서만 받는다. 깨우기 턴, 개인 대화를 참고한 턴, 직원 보고에 답하는 턴, 후속 답 턴, 사용자 원문이 없는 턴에서는 거절하고 변경 기록도 화면 열기 요청도 만들지 않는다. 헤드가 대신 쓴 글을 받은 직원은 이 도구가 없다.
-  - **재시도.** 같은 사용자 글에서 같은 `key`·대상·값을 다시 부르면 처음 만든 줄을 돌려준다.
+  - **재시도.** 같은 사용자 글에서 같은 `key`·대상·값을 다시 부르면 처음 만든 줄을 돌려준다. 그 사이 같은 항목을 다른 값으로 다시 바꿨으면 거절한다(처음 결과는 지금 값과 다르다).
   - **헤드가 하지 않는 것.** 비밀 값 다루기, 금고·결제·허락 요청의 대리 승인, 푸시 승인, 카드 대신 누르기. 로그인, 금고, macOS 권한, 공유 라이브러리 부여와 계정 연결, 직원 사진은 `settings_open`으로 화면만 연다.
 - **다시 볼 날짜 (V7.8).** `remind_at`은 ISO-8601 시각이다(오프셋이 없으면 `HEAD_TIMEZONE`으로 읽고 UTC로 저장한다). `requested`는 사용자가 알려 달라고 직접 부탁한 알림이면 `true`다(기본 `false`, 하루 한도 예외, 6절 **먼저 말 걸기**). 날짜를 붙일 수 있는 종류는 `decision`·`open_item`·`user_fact`·`record`이고 요약(`topic_summary`·`project_summary`)과 `conflict`는 거절한다. 날짜를 정하면 같은 트랜잭션에서 그 항목이 사용자 확인 항목(`user_confirmed: true`)이 된다(정리 담당이 만든 항목도 같다). 날짜를 바꾸면 알림 상태가 대기로 돌아가고 시도 횟수가 0이 된다. 지워도 사용자 확인 표시는 그대로다. 형식이 틀린 시각, 클로드 기억 id, 없는 항목은 거절한다.
 - **깨우기 턴의 거절 (V7.8).** 깨우기 전달(6절 **먼저 말 걸기**)이 실행 중인 턴에서는 `index`·`search`·`read`·`files`만 받고 나머지 action(`connect`·`photo`·`note`·`remind`·`forget`·`file_save`·`file_delete`·`dev_list`·`dev_start`·`dev_tell`·`schedule_*`·`settings_*`)은 `{"ok": false, "error": …}`로 거절한다(`dev_list`는 읽기지만 깨우기 턴에서는 받지 않는다). 주제·글·전달·기억·파일·위임 기록을 만들거나 바꾸지 않는다.
@@ -305,7 +305,7 @@
 
 ### 1.12 채팅 관리와 매일 예약
 
-일반 주제의 로그인 사용자 원문 한 건을 직원 한 명에게 보낼 때만 관리 요청을 해석한다. 첨부, 고객 채널, 직원 답변, 자동 실행은 관리 입력이 아니다. 직원 설정은 기존 관리 API와 같은 서비스에서 조회하고 변경 대상·범위를 보여 준 뒤 같은 주제·직원의 일회성 확인을 받는다. 기기 설정은 앱 안에서 확인하고 적용한다. 메시지 전송의 201은 접수만 뜻하며 결과는 기존 직원 답변으로 확인한다. 지금 헤드의 `hejo_head` 툴셋 끄기 요청은 확인번호를 내지 않고(이미 꺼져 있어도 같다) "헤드 지정을 해제해야 이 도구를 끌 수 있습니다."로 답한다. 확인번호를 낸 뒤 그 프로필이 헤드가 되어 적용 단계에서 `409 head_tool_required`로 거절돼도 같은 문구로 답하고, 다른 오류의 문구는 그대로다(6절 **직원 툴셋·스킬 켜기**).
+일반 주제의 로그인 사용자 원문 한 건을 직원 한 명에게 보낼 때만 관리 요청을 해석한다. 첨부, 고객 채널, 직원 답변, 자동 실행은 관리 입력이 아니다. 직원 설정은 기존 관리 API와 같은 서비스에서 조회하고 변경 대상·범위를 보여 준 뒤 같은 주제·직원의 일회성 확인을 받는다. 기기 설정은 앱 안에서 확인하고 적용한다. 메시지 전송의 201은 접수만 뜻하며 결과는 기존 직원 답변으로 확인한다. 지금 헤드에게 보낸 글은 아래 **헤드에게 보낸 글**을 따른다. 요청을 처리하는 사이에 그 프로필이 헤드가 되면 `hejo_head` 툴셋 끄기는 확인번호를 내지 않고 "헤드 지정을 해제해야 이 도구를 끌 수 있습니다."로 답한다. 확인번호를 낸 뒤 그 프로필이 헤드가 되어 적용 단계에서 `409 head_tool_required`로 거절돼도 같은 문구로 답하고, 다른 오류의 문구는 그대로다(6절 **직원 툴셋·스킬 켜기**).
 
 **매일 예약은 Hermes 예약으로 만든다.** 서울 시각으로 첫 실행일과 시각, 작업, 수신 주제와 직원을 보여 주고 확인 후 등록한다. 확인번호는 5분 동안 유효하다. 등록하면 그 직원의 Hermes 예약이 만들어지고 결과는 그 주제에 들어온다(6절 **예약**). 매번 새 Hermes 세션에서 실행하므로 이전 대화의 맥락을 모른다는 것을 확인할 때 알린다. 헤드에게는 `hejo_head`를 쓸 수 없다는 것도 알린다(주제 세션이 아니다, 1.9.1절). 같은 주제·직원에서 ‘예약 목록’, ‘예약 취소 번호’를 쓴다. 취소하면 Hermes 예약을 지우며 실행 중이던 것도 멈춘다. 번호는 Hermes 예약 번호(16진수 12자)이고, 옮기기 전에 알려 준 번호(16진수 10자)로도 취소된다. 검색 작업은 직원의 웹 도구 연결과 활성 여부를 확인한다. 권한을 자동으로 확대하지 않는다. Hermes 예약을 만들 수 없으면 등록하지 않고 이유를 답한다.
 
@@ -1315,7 +1315,7 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 
 - **음성 주제.** 앱이 관제실에 날마다 하나씩 `POST /projects/{project_id}/topics`로 만든다. 서버가 특별히 다루지 않는 보통 주제다.
 - `GET /head/voice` → `200 HeadVoice`(5절). 헤드가 없으면 `409 head_not_assigned`. Hermes 설정을 읽지 못하면 `502 hermes_error` 또는 `503 hermes_unavailable`. 읽기만 하고 아무것도 바꾸지 않는다.
-- `PUT /head/voice` `{model?: {provider: str, id: str} | null, voice?: str, instructions?: str}` → `200 HeadVoice`. **앱에서 사용자가 영향 안내를 보고 '음성대화 켜기'를 누른 때와 켠 뒤 설정을 바꿀 때만 부른다.** 본문이 `{}`여도 `voice.gpt_live.auth`를 `subscription`으로 쓴다. 헤드 프로필에서 바꾸는 값은 `voice.gpt_live`의 `auth`·`voice`·`instructions`와 `auxiliary.voice_chat`의 `provider`·`model` 다섯 개뿐이고, 본문에 없는 값은 그대로 둔다. `model: null`은 모델 지정을 비운다. 모르는 키, 틀린 형, 목록 밖의 `voice`, 빈 `provider`·`id`, 한도를 넘는 `instructions`는 `400 invalid_request`(`details.field`)이고 저장값은 그대로다.
+- `PUT /head/voice` `{model?: {provider: str, id: str} | null, voice?: str, instructions?: str}` → `200 HeadVoice`. **앱에서 사용자가 영향 안내를 보고 '음성대화 켜기'를 누른 때와 켠 뒤 설정을 바꿀 때만 부른다.** 헤드가 바꾸는 설정(`head.voice`)도 사용자가 켜 달라고 쓴 글에 답하는 턴에서만 같은 함수를 부르고, 같은 영향 안내를 그 줄의 `note`에 싣는다. 본문이 `{}`여도 `voice.gpt_live.auth`를 `subscription`으로 쓴다. 헤드 프로필에서 바꾸는 값은 `voice.gpt_live`의 `auth`·`voice`·`instructions`와 `auxiliary.voice_chat`의 `provider`·`model` 다섯 개뿐이고, 본문에 없는 값은 그대로 둔다. `model: null`은 모델 지정을 비운다. 모르는 키, 틀린 형, 목록 밖의 `voice`, 빈 `provider`·`id`, 한도를 넘는 `instructions`는 `400 invalid_request`(`details.field`)이고 저장값은 그대로다.
 - **영향 범위.** `auxiliary.voice_chat`은 그 프로필의 모든 Hermes 음성 턴(CLI 음성 입력, 데스크톱·TUI 음성대화, 메신저 음성 메모)에, `voice.gpt_live`는 그 프로필로 여는 Hermes 데스크톱 통화에도 적용된다. 글 대화와 다른 프로필에는 영향이 없다.
 - **되돌리기.** 어떤 값을 처음 바꾸기 전에 그 값의 이전 값(없었으면 없음)과 새로 쓸 값을 `head_voice_prior`(10절)에 먼저 저장한다. 저장하지 못하면 설정을 쓰지 않는다. `DELETE /head/voice`(본문 없음)는 기록이 있는 모든 프로필에서, 지금 값이 HEJO가 마지막으로 쓴 값과 같은 항목만 이전 값으로 돌린다. 사용자가 그 뒤 고친 값은 그대로 둔다. 없던 값은 빈 값으로 돌리며 Hermes는 이를 기본값으로 읽는다. 끝난 프로필의 기록만 지우므로 중간에 실패하면 다시 부르면 된다. Hermes에서 사라진 프로필의 기록은 지운다. 응답 `{voice}`는 되돌린 뒤 헤드의 HeadVoice이고, 헤드가 없으면 `null`이다. 되돌릴 것이 없어도 `200`이다.
 - **요금 관문(맥 앱과 웹앱).** ChatGPT 계정이 아닌 유료 경로로 통화하지 않기 위해 세 가지를 모두 확인한다. 값이 없거나 모르는 모양이면 통과가 아니다. (1) `GET /head/voice`의 `ready`가 참이고 `profile`이 지금의 헤드다. (2) 세션 요청 직전마다 `GET /api/audio/voice-live/status?profile=<헤드>`의 `engines["gpt-live"]`가 `auth: "subscription"`, `available: true`다. (3) 세션 답이 `protocol: "frameless_bidi"`이고 `auth_fallback`·`release_id`가 없다. 하나라도 어긋나면 받은 SDP를 쓰지 않는다. 두 Hermes 요청 모두 `profile` 쿼리가 필수다(빠지면 Hermes가 시작 프로필의 설정을 읽는다). 한도 초과(502, `detail`에 `(429:`)는 안내하고 다시 시도하지 않는다.
@@ -1343,7 +1343,7 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 **맥 앱 설정** — 실제 값의 원본은 맥마다 있는 앱 설정이다. 서버는 바라는 값과 맥별 마지막 보고만 갖는다.
 
 - `GET /app-settings?device_id=<id>` → `200 AppSettings`. `device_id`는 앱이 처음 켜질 때 만든 임의의 값(영문·숫자·`-`, 64자 이하)이고 없거나 틀리면 `400 invalid_request`. 새 맥(보고한 적이 없거나 30일이 지나 보고가 지워진 맥)에는 아직 어느 맥에도 적용되지 않은 값만 준다. `mac_only` 값과 `open`은 그 맥에만 준다.
-- `PUT /app-settings` `{device_id, active_at ts, seen_revision int, values {key: value}, results: [{key, revision, ok bool, reason? str}], opened? str}` → `200 AppSettings`(GET과 같은 규칙). `values`는 아래 표의 항목(맥 전용 실행 제외)의 지금 값이다. 모르는 `key`는 버린다. `active_at`은 사용자가 그 맥에서 앱을 마지막으로 쓴 때다. `opened`는 연 화면 요청의 id다. `reason`은 200자까지의 한국어 한 문장이고 경로·주소·비밀을 담지 않는다. 같은 보고를 다시 보내도 결과가 같다.
+- `PUT /app-settings` `{device_id, active_at ts, seen_revision int, values {key: value}, results: [{key, revision, ok bool, reason? str}], opened? str}` → `200 AppSettings`(GET과 같은 규칙). `values`는 아래 표의 항목(맥 전용 실행 제외)의 지금 값이다. 모르는 `key`는 버린다. `active_at`은 사용자가 그 맥에서 앱을 마지막으로 쓴 때다. `opened`는 연 화면 요청의 id다. `reason`은 200자까지의 한국어 한 문장이고 경로·주소·비밀을 담지 않는다. 같은 보고를 다시 보내도 결과가 같다. `seen_revision`이 서버의 번호보다 크면(서버 DB를 옛 백업으로 되돌린 경우) 서버는 번호를 그 값부터 이어 간다.
 - **맥이 하는 일.** 연결했을 때와 `app_request`가 `true`인 `topic.updated`를 받았을 때 `GET`을 읽는다. `seen_revision`보다 큰 번호만 번호 순서로 적용하며, 적용하기 전에 그 번호를 본 것으로 저장하고 적용한 뒤 다시 읽어 결과를 보고한다. 그래서 같은 요청을 두 번 적용하지 않고, 그 뒤 사용자가 직접 바꾼 값을 덮지 않는다. 보내지 못한 결과는 저장해 두었다가 다음 연결 때 보낸다. `PUT`은 연결했을 때, 적용한 뒤, 사용자가 값을 바꾼 뒤, 앱이 앞으로 왔을 때(1분에 한 번까지) 보낸다. 본 번호와 보내지 못한 결과는 서버마다 따로 둔다.
 - **결과 판정.** 하나라도 성공을 보고하면 `applied`이고 뒤에 다른 맥이 실패해도 그대로다. 알려진 맥(마지막 보고가 `APP_MAC_KEEP_DAYS` 안인 맥, 꺼져 있어도 센다)이 모두 실패를 보고하면 `failed`, 아직 보고하지 않은 맥이 있으면 `sent`다. `failed` 뒤에 다른 맥이 성공하면 `applied`로 바뀐다. 오래된 맥의 보고를 지우면 남은 맥으로 다시 판정하고, 남은 맥이 없으면 `sent`로 둔다.
 - **이전 값.** `active_at`이 가장 늦은 맥의 값이다. 보고한 맥이 없으면 모르는 값이다.
@@ -1369,7 +1369,7 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 | `app.theme` | `system`·`light`·`dark` |
 | `app.reduce_motion` | `followSystem`·`alwaysOn` |
 | `app.menu_bar`, `app.hot_key`, `app.login_item`, `app.auto_update` | bool(메뉴 막대 아이콘, 전역 단축키, 로그인할 때 열기, 자동 업데이트) |
-| `app.hot_key_combo` | `control`·`option`·`shift`·`command` 중 하나 이상(이 순서)과 글쇠 하나(`A`~`Z`, `0`~`9`, `Space`, `F1`~`F12`)를 `+`로 이은 문자열. 예: `control+option+H`. 표의 글쇠가 아닌 조합은 값을 보고하지 않는다 |
+| `app.hot_key_combo` | `control`·`option`·`shift`·`command`를 이 순서로(`shift`만으로는 안 된다) 하나 이상 쓰고 글쇠 하나(`A`~`Z`, `0`~`9`, `Space`)를 `+`로 이은 문자열. 예: `control+option+H`. 표의 글쇠가 아닌 조합은 값을 보고하지 않는다 |
 | `app.voice_greeting`, `app.voice_keeps` | bool(연결되면 먼저 인사, 터미널을 닫아도 통화 유지) |
 | `app.voice_idle_minutes` | `1`·`3`·`5`·`10` |
 | `app.server_add`, `app.server_switch`, `app.server_remove` | 서버 주소 문자열. 맥 전용 실행 |
