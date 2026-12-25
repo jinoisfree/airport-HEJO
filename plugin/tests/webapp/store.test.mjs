@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { initialState } from '../../dashboard/webapp/js/contract.js';
 import {
-  applyEvent, clearPrivate, createStore, hasGap, isSilent, mergeMessagePage, mergePending, mergeProjects, removeTopic, waitingCount,
+  answerTopic, applyEvent, clearPrivate, createStore, hasGap, isAnswerableIn, isSilent, mergeMessagePage, mergePending, mergeProjects, removeTopic, waitingCount,
 } from '../../dashboard/webapp/js/store.js';
 
 const T = 'topic_example_1';
@@ -383,11 +383,34 @@ test('말없는 답은 표시와 정확히 같은 직원 글뿐이고 실패한 
   }
 });
 
-test('내 답 필요는 주제마다 한 번 세고, 맡긴 주제에서 답할 수 있는 것은 지금 화면의 것으로 본다', () => {
-  const waits = (topicId, origin) => ({ id: `${topicId}-${Math.random()}`, topic_id: topicId, origin: origin && { topic_id: origin } });
-  const count = (pending, cardTopicIds = []) => waitingCount({ topicId: T, pending, cardTopicIds });
-  assert.deepEqual(count([]), { here: 0, elsewhere: 0 });
-  assert.deepEqual(count([waits(T), waits(T)], [T]), { here: 1, elsewhere: 0 });
-  assert.deepEqual(count([waits('b'), waits('c', T)], ['b', 'd']), { here: 1, elsewhere: 2 });
-  assert.deepEqual(waitingCount({ topicId: null, pending: [waits('b')], cardTopicIds: [] }), { here: 0, elsewhere: 1 });
+const waits = (topicId, from = null) => ({
+  id: `ask_${topicId}`, topic_id: topicId, project_id: 'p_staff', ...(from && { origin: { topic_id: from, project_id: 'p_head', message_id: 'm' } }),
+});
+
+test('답할 주제는 origin이 있으면 맡긴 대화이고, 카드는 직원 주제에서도 답한다 (AC-8, AC-9)', () => {
+  assert.deepEqual(answerTopic(waits('b')), { topicId: 'b', projectId: 'p_staff' });
+  assert.deepEqual(answerTopic(waits('b', T)), { topicId: T, projectId: 'p_head' });
+  assert.deepEqual([T, 'b', 'c', null].map((id) => isAnswerableIn(waits('b', T), id)), [true, true, false, false]);
+});
+
+test('내 답 필요는 답할 주제마다 한 번 세고, 지금 화면에서 답할 수 있는지는 직원 주제도 본다', () => {
+  const count = (pending, cardTopicIds = [], topicId = T) => waitingCount({ topicId, pending, cardTopicIds });
+  assert.deepEqual(count([]), { count: 0, isHere: false });
+  assert.deepEqual(count([waits(T), waits(T)], [T]), { count: 1, isHere: true });
+  assert.deepEqual(count([waits('b'), waits('c', T), waits('d', T)], ['b', 'e']), { count: 3, isHere: true });
+  assert.deepEqual(count([waits('c', T)], [], 'c'), { count: 1, isHere: true });
+  assert.deepEqual(count([waits('c', T)], ['e'], 'b'), { count: 2, isHere: false });
+  assert.deepEqual(count([waits('b')], [], null), { count: 1, isHere: false });
+});
+
+test('맡긴 대화가 보관되거나 지워지면 대기는 남고 직원 주제에서 답한다', () => {
+  const state = { ...initialState(), pending: [waits('b', T), waits('c', 'other')] };
+  const wanted = ['b', 'other'];
+  const answers = (next) => next.pending.map((item) => answerTopic(item).topicId);
+  const topic = { id: T, project_id: 'p_head', status: 'DEPARTED', pending_count: 0, archived: true };
+  assert.deepEqual(answers(apply(state, { type: 'topic.updated', data: { topic } })), wanted);
+  assert.deepEqual(answers(apply(state, { type: 'topic.updated', data: { topic: { ...topic, archived: false } } })), [T, 'other']);
+  assert.deepEqual(answers(removeTopic(state, T)), wanted);
+  // 직원 주제가 지워지면 대기도 없다.
+  assert.deepEqual(answers(removeTopic(state, 'b')), ['other']);
 });

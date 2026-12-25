@@ -28,6 +28,7 @@ import pytest
 from fake_customers import card_board
 from fake_hermes import Approval, Complete, Delta, Gate, Question, ToolEnd, ToolStart, Wait
 from harness import async_test, send, wait_for
+from hejo_app import runtime as rt_mod
 from hejo_app.runner import ModelOption
 from test_secure_input_browser import _executable
 from webapp_cdp import HEIGHT, SAFE_AREA, WIDTH, Page, css, launch, open_page
@@ -1540,6 +1541,75 @@ async def test_ac3_approval_of_another_project_shows_a_dot_and_a_row(browser, he
         await s.page.gone(SHEET)
         await s.page.shows(css("header-identity"), "랜딩 페이지")
         await s.page.shows(css("approval-card"))
+
+
+async def delegate_approval(s: Stage) -> None:
+    """헤드가 관제실 대화에서 atlas에게 맡긴 일이 랜딩 페이지에서 허락을 기다린다. 화면은 거치지 않는다."""
+    gate = Gate()
+    s.fake.script(HEAD, Wait(gate), Complete(text="맡겼어요."))
+    s.fake.script("atlas", Approval(request_id="req_delegated"), Complete(text="처리했어요."))
+    before = len(s.fake.calls_of("run_turn"))
+    await send(s.env, s.topic, "atlas에게 맡겨 줘")
+    await wait_for(lambda: len(s.fake.calls_of("run_turn")) > before)
+    linked = json.loads(rt_mod.dispatch_head(HEAD, s.fake.calls_of("run_turn")[-1]["session"], {"command": {
+        "action": "connect", "profile": "atlas", "project_id": s.world.project_id, "title": "넘긴 일", "instruction": "빌드를 정리해 줘"}}))
+    assert linked["ok"], linked
+    gate.open()
+    await wait_for(lambda: s.rows("SELECT id FROM pending WHERE state = 'pending'") != [])
+
+
+@pytest.mark.parametrize("way", ["waiting-list", "notification", "staff-topic"])
+@async_test
+async def test_delegated_approval_opens_and_answers_in_the_head_topic(browser, hermes_home, way):
+    """맡긴 일의 허락은 맡긴 대화의 것이다. 숫자·목록·알림이 그 대화를 열고, 직원 주제를 바로 열어도 답할 수 있다."""
+    async with stage(browser, hermes_home, push="on") as s:
+        page = s.page
+        await open_topic(s, s.world.topic_id)
+        await hide(page, s.server)
+        await delegate_approval(s)
+        [pending] = (await s.env.ok(await s.env.get("/pending")))["items"]
+        assert pending["topic_id"] != s.topic and pending["project_id"] == s.world.project_id
+        assert (pending["origin"]["topic_id"], pending["origin"]["project_id"]) == (s.topic, s.project)
+        sent = await s.server.apple.wait(1)
+        await page.show()
+
+        await page.shows(css("header-elsewhere"))  # 지금 보는 랜딩 페이지가 아니라 관제실의 일이다
+        await page.shows(css("header-waiting"), "0")
+        if way == "waiting-list":
+            await open_sheet(page, "header-identity", "project")
+            await page.shows(css("project-item", project_id=s.project), "확인 필요 1")
+            [staff] = await page.texts(css("project-item", project_id=s.world.project_id))
+            assert "확인 필요" not in staff
+            await close_sheet(page)
+            await open_sheet(page, "header-waiting", "waiting")
+            assert await page.attrs(css("pending-topic"), "data-topic-id") == [s.topic]
+            await page.shows(css("pending-topic"), "Atlas")
+            await page.tap(css("pending-topic"))
+        elif way == "notification":
+            [notice] = [item.payload for item in sent if item.payload["kind"] == "approval"]
+            assert notice["topic_id"] == s.topic
+            await page.push(notice)
+            [shown] = await page.notifications()
+            await page.press_notification(shown["tag"])
+        else:
+            await open_sheet(page, "topic-open", "topics")
+            await page.tap(css("topic-item", topic_id=pending["topic_id"]))
+        await page.gone(SHEET)
+        if way == "staff-topic":
+            await page.shows(css("header-identity"), "랜딩 페이지")
+        else:
+            await page.shows(css("header-identity"), "Hermes")
+            await page.shows(css("topic-title"), "오늘 할 일")
+            await page.shows(css("header-waiting"), "1")
+            assert await page.count(css("header-elsewhere")) == 0
+
+        await page.shows(css("approval-card"), "Atlas")
+        await page.tap(css("approval-allow_once"))
+        await s.only("POST", f"/pending/{pending['id']}/respond", {"choice": "allow_once"})
+        await page.gone(css("approval-card"))
+        await page.shows(css("header-waiting"), "0")
+        await page.gone(css("header-elsewhere"))
+        assert [(c["profile"], c["choice"]) for c in s.fake.calls_of("respond_approval")] == [("atlas", "once")]
 
 
 @pytest.mark.parametrize("when", ["before-login", "while-open"])

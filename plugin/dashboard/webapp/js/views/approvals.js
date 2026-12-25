@@ -1,6 +1,7 @@
 // 지금 주제에서 답을 기다리는 허락·질문 카드(맥 PendingCard). 답을 보내는 규칙과 결과는 session이 가진다.
 import { PAYMENT_PATTERN_KEY } from '../contract.js';
 import { h, icon } from '../dom.js';
+import { isAnswerableIn } from '../store.js';
 
 // 카드가 나타나거나 자리가 바뀐 직후의 누름은 다른 것을 누르려던 것일 수 있어 잠시 받지 않는다.
 const ARM_MS = 400;
@@ -40,7 +41,7 @@ const byCreated = (a, b) => {
 
 function visibleItems({ topicId, pending }) {
   if (!topicId) return [];
-  return pending.filter((item) => item.topic_id === topicId || item.origin?.topic_id === topicId).sort(byCreated);
+  return pending.filter((item) => isAnswerableIn(item, topicId)).sort(byCreated);
 }
 
 const isCovered = (state) => state.phase !== 'ready' || state.expired || Boolean(state.sheet || state.confirm || state.artifact);

@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import threading
 
 import pytest
@@ -357,6 +358,28 @@ async def test_failed_delivery_reopens_the_card_and_keeps_one_grant(hermes_home)
         assert sent_choices(env) == {"r1": "once", "r2": "once", "r3": "deny"}
 
 
+@pytest.mark.parametrize("seconds", [0, 1], ids=["same-second", "later"])
+@async_test
+async def test_late_restore_does_not_undo_an_answer_that_arrived(hermes_home, seconds):
+    """전하지 못한 첫 응답 뒤에 다시 거절해 전해졌으면, 첫 응답의 늦은 복구는 요청 내용이 같아도 그 거절을 바꾸지 않는다."""
+    async with make_env(hermes_home) as env:
+        _, tid = await new_topic(env, ("mira",))
+        row = await ask(env, tid, mcp("r1"))
+        env.fake.unavailable = True
+        await respond(env, row, {"choice": "allow_once"}, 503)
+        env.fake.unavailable = False
+        first, = [e["data"]["resolved_at"] for e in stored_events(env, "approval.resolved")]
+        env.clock.advance(seconds)
+        await respond(env, row, {"choice": "deny"})
+        await env.idle()
+        query = "SELECT * FROM pending WHERE id = ?"
+        settled = dict(env.runtime.store.one(query, (row["id"],)))
+        assert (settled["resolved_by"], json.loads(settled["resolution"])) == ("user", {"choice": "deny"})
+        late = {"resolution": json.dumps({"choice": "allow_once"}), "resolved_at": first, "payload": row["payload"]}
+        assert env.runtime.engine.reopen_pending(row["id"], **late) is None
+        assert dict(env.runtime.store.one(query, (row["id"],))) == settled
+
+
 @pytest.mark.parametrize("by", ["agent", "topic"])
 @async_test
 async def test_automatic_answer_that_never_arrives_does_not_leave_a_dead_card(hermes_home, monkeypatch, by):
@@ -382,14 +405,17 @@ async def test_automatic_answer_that_never_arrives_does_not_leave_a_dead_card(he
 
 
 # -- 응답을 보내는 사이 작업을 멈춤 -------------------------------------------------------------------------------------
-def hold_answers(env, monkeypatch, method="respond_approval"):
-    """Hermes로 가는 응답을 붙잡아 두었다가 실패로 끝낸다. `(붙잡혔는지, 놓아주기)`를 돌려준다."""
+def hold_answers(env, monkeypatch, method="respond_approval", *, error=HermesUnavailable):
+    """Hermes로 가는 응답을 붙잡아 두었다가 `error`로(`None`이면 성공으로) 끝낸다. `(붙잡혔는지, 놓아주기)`를 돌려준다."""
     held, release = threading.Event(), threading.Event()
+    real = getattr(env.fake, method)
 
-    def stuck(*_args, **_kwargs):
+    def stuck(*args, **kwargs):
         held.set()
         release.wait(10)
-        raise HermesUnavailable("연결 끊김")
+        if error is None:
+            return real(*args, **kwargs)
+        raise error("연결 끊김")
 
     monkeypatch.setattr(env.fake, method, stuck)
     return held, release
