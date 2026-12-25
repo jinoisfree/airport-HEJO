@@ -9,9 +9,21 @@ const MENTION = /(?:^|\s)@([^\s,.;:!?()[\]{}<>"']+)/g;
 export const draftKey = (projectId) => `new:${projectId}`;
 
 /** 서버(파이썬 len)와 같은 코드 포인트 수. */
-export const countChars = (text) => (text.length <= LIMITS.sendTextChars ? text.length : [...text].length);
+export function countChars(text) {
+  let count = text.length;
+  for (let at = 0; at < text.length; at += 1) {
+    if (text.codePointAt(at) > 0xffff) {
+      count -= 1;
+      at += 1;
+    }
+  }
+  return count;
+}
 
-export const isSendable = (text) => text.trim() !== '' && countChars(text.trim()) <= LIMITS.sendTextChars;
+export function isSendable(text) {
+  const trimmed = text.trim();
+  return trimmed !== '' && (trimmed.length <= LIMITS.sendTextChars || countChars(trimmed) <= LIMITS.sendTextChars);
+}
 
 /** 글을 쓰고 고칠 수 있는가. 확정된 거절 뒤도 그렇다. */
 export const isEditable = (state, projectId) => ['failed', undefined].includes(state.starts[projectId]?.state);

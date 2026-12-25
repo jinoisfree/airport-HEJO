@@ -1,5 +1,5 @@
 // 헤더의 통화 칸과 입력창 위의 통화 줄. 문구와 버튼은 맥 VoiceCallText와 같고, 맥 설정으로 가던 곳만 아이폰에서 할 방법으로 바꿨다.
-import { append, h, icon } from '../dom.js';
+import { append, h, icon, setText } from '../dom.js';
 
 const DEEP = '고급';
 const IN_CALL = new Set(['connecting', 'listening', 'thinking', 'speaking', 'asking']);
@@ -115,10 +115,6 @@ function durationText(ms) {
 function arrange(parent, nodes) {
   for (const child of [...parent.children]) if (!nodes.includes(child)) child.remove();
   nodes.forEach((node, index) => { if (parent.children[index] !== node) parent.insertBefore(node, parent.children[index] ?? null); });
-}
-
-function setText(node, text) {
-  if (node.textContent !== text) node.textContent = text;
 }
 
 const createWave = () => h('span', { class: 'voice-wave', 'aria-hidden': 'true' }, Array.from({ length: 5 }, () => h('span')));

@@ -1,4 +1,15 @@
-// DOM 노드만 만드는 도우미. 문자열은 항상 글자(textContent)로 들어가고 HTML로 해석되지 않는다.
+// DOM 표시 도우미. 문자열은 항상 글자(textContent)로 들어가고 HTML로 해석되지 않는다.
+
+export function setText(node, text) {
+  if (node.textContent !== text) node.textContent = text;
+}
+
+/** 맥 AvatarPalette와 같은 다섯 색의 번호(FNV-1a 32비트). 색은 base.css의 data-color에 있다. */
+export function avatarColor(profile) {
+  let hash = 2166136261;
+  for (const byte of new TextEncoder().encode(profile)) hash = Math.imul(hash ^ byte, 16777619) >>> 0;
+  return hash % 5;
+}
 
 /**
  * h('button', {class: 'btn', testid: 'composer-send', on: {click: fn}, type: 'button'}, '보내기')

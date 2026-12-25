@@ -1,6 +1,6 @@
 // 새 주제 카드 "무엇을 할까요?"(맥 TopicStartCardView). 입력칸은 한 번만 만든다(다시 만들면 한글 조합이 깨진다).
 import { LIMITS, errorText } from '../contract.js';
-import { h, icon } from '../dom.js';
+import { h, icon, setText } from '../dom.js';
 import { countChars, draftKey, hasContent, headWarning, isEditable, isSendable, recipientOf } from '../newtopic.js';
 import { mountStrip } from './attachments.js';
 import { createMenu } from './menu.js';
@@ -20,10 +20,6 @@ function noticeOf(start, text, projectId) {
     return `${LIMITS.sendTextChars.toLocaleString('ko')}자까지 보낼 수 있어요. 지금 ${count.toLocaleString('ko')}자예요.`;
   }
   return start?.state === 'failed' ? errorText(start.error) : '';
-}
-
-function setText(node, text) {
-  if (node.textContent !== text) node.textContent = text;
 }
 
 function mount(body, { projectId }, deps) {

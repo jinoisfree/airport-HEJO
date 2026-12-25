@@ -1,5 +1,5 @@
 // 알림 창과 위쪽 안내(앱 안 배너, 짧은 안내). 등록과 배너의 규칙은 push.js가 가진다.
-import { h, icon } from '../dom.js';
+import { h, icon, setText } from '../dom.js';
 import { KINDS, bannerOf } from '../push.js';
 
 const LEAVE_MS = 180;
@@ -26,10 +26,6 @@ function stateOf({ installed, supported, available, permission, enabled, unsure 
   if (permission === 'denied') return 'denied';
   if (enabled) return 'on';
   return available === null || unsure ? 'checking' : 'off';
-}
-
-function setText(node, text) {
-  if (node.textContent !== text) node.textContent = text;
 }
 
 // ---- 알림 창 ----

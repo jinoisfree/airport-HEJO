@@ -8,11 +8,6 @@
 .menu-item[aria-current="true"] { background: var(--hover); }
 
 .menu-avatar { display: grid; flex: none; place-items: center; width: 20px; height: 20px; border-radius: 50%; color: #fff; font-size: 9px; font-weight: 600; line-height: 1; }
-.menu-avatar[data-color="0"] { background: #b86a4b; }
-.menu-avatar[data-color="1"] { background: #3d8f82; }
-.menu-avatar[data-color="2"] { background: #4a78b5; }
-.menu-avatar[data-color="3"] { background: #8a6fb0; }
-.menu-avatar[data-color="4"] { background: #7d8a3c; }
 .menu-label { flex: 0 1 auto; min-width: 0; overflow: hidden; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
 .menu-mono { flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--field-dim); font-family: var(--mono); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .menu-detail { flex: 0 1 auto; min-width: 0; margin-left: auto; overflow: hidden; color: var(--field-dim); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }

@@ -546,6 +546,13 @@ test('사진은 보일 때 읽어 그리고 누르면 크게 본다. 파일은 �
   assert.ok(row.node.textContent.includes('파일 이름만 확인할 수 있어요'));
 });
 
+test('첨부 이름 가운데를 줄일 때 이모지를 두 조각으로 나누지 않는다', () => {
+  const { row: open } = setup();
+  const row = open(mine({ attachments: [{ id: 'x1', name: '보고서😀최종.pdf', kind: 'file' }] }));
+  const [name] = byClass(row, 'chatrow-file-name');
+  assert.deepEqual(name.childNodes.map((part) => part.textContent), ['보고서', '😀최종.pdf']);
+});
+
 test('답의 사진은 부탁한 결과 화면과 검색 결과 화면을 이름으로 구별한다', () => {
   const lab = setup();
   const labels = ['결과 화면.jpg', '검색 결과.jpg'].map((name) => {

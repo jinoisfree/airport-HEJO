@@ -131,6 +131,12 @@ input, textarea, select { font-size: 16px; }
 .dim-text { color: var(--dim); font-size: 13px; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
+/* 직원 사진이 없을 때 쓰는 색 */
+:is(.chatrow-avatar, .menu-avatar)[data-color="0"] { background: #b86a4b; }
+:is(.chatrow-avatar, .menu-avatar)[data-color="1"] { background: #3d8f82; }
+:is(.chatrow-avatar, .menu-avatar)[data-color="2"] { background: #4a78b5; }
+:is(.chatrow-avatar, .menu-avatar)[data-color="3"] { background: #8a6fb0; }
+:is(.chatrow-avatar, .menu-avatar)[data-color="4"] { background: #7d8a3c; }
 /* 상태 색: 점이나 상태 단어에 붙인다 */
 .tone-waiting { color: var(--accent); }
 .tone-running { color: var(--ok); }
