@@ -178,7 +178,7 @@ def test_target_and_decision_fields_are_invalid(d, field):
 
 
 def test_description_and_guide_explain_the_pair_rule():
-    assert HEAD_GUIDE_GEN == 7  # 안내문의 뜻이 바뀌었다: 대화 중인 헤드 세션도 새 안내를 받는다
+    assert HEAD_GUIDE_GEN == 8  # 안내문의 뜻이 바뀌었다: 대화 중인 헤드 세션도 새 안내를 받는다
     for text in (TOOL_SCHEMA["description"], GUIDE_TEXT):
         for phrase in ("connect 대신 dev_list·dev_start·dev_tell", "저장소는 airport-HEJO 하나이며 고를 수 없습니다",
                        "헤드 주제 하나는 개발 하나와 짝입니다", "먼저 dev_list를 봅니다", "같은 개발의 지시는 dev_tell로 잇고",

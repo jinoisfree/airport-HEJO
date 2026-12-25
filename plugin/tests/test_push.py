@@ -295,8 +295,10 @@ def test_words_and_kinds_equal_the_mac_source():
     found = re.findall(
         r'NotificationNotice\(\s*id: (?:"(\w+):"|(\w+)) \+ [\w.]+, kind: \.(\w+), title: "\\\([\w.]+\) · ([^"]+)",\s*'
         r'body: (?:"([^"]+)"|pending\.(flightCode)), topicID: (?:data\.topicID|Pending\.\w+\(pending\)\.answerTopicID)\)', source)
-    assert len(found) == 4 == source.count("return NotificationNotice(")
-    mac = {kind: (prefix or constants[name], title, body or flight) for prefix, name, kind, title, body, flight in found}
+    assert len(found) == 6 == source.count("return NotificationNotice(")
+    rows = [(kind, (prefix or constants[name], title, body or flight)) for prefix, name, kind, title, body, flight in found]
+    scheduled = {kind: row for kind, row in rows if row[0] == "schedule"}
+    mac = {kind: row for kind, row in rows if row[0] != "schedule"}
     assert set(mac) == set(KINDS) == set(rules.KINDS) and len(mac) == 4
 
     pending = {"id": "p1", "state": "pending", "profile": "mira", "flight_code": "HJ 7", "topic_id": "t1"}
@@ -308,6 +310,15 @@ def test_words_and_kinds_equal_the_mac_source():
         assert notice.title == f"mira · {title}"
         assert notice.body == ("HJ 7" if body == "flightCode" else body)
     assert [notice.kind for notice in ours] == KINDS
+
+    # 예약 결과(계약 5절 `Message.schedule`)는 `message.created`로 온다. 표시가 없는 글은 알리지 않는다
+    assert set(scheduled) == {"completed", "failed"}
+    for ok, kind in ((True, "completed"), (False, "failed")):
+        message = {"id": "m1", "schedule": {"profile": "mira", "job_id": "a1b2c3d4e5f6", "name": "아침 정리", "ok": ok}}
+        notice = rules.notice("message.created", {"topic_id": "t1", "message": message, "deliveries": []})
+        prefix, title, body = scheduled[kind]
+        assert (notice.id, notice.kind, notice.title, notice.body, notice.topic_id) == (f"{prefix}:m1", kind, f"mira · {title}", body, "t1")
+    assert rules.notice("message.created", {"topic_id": "t1", "message": {"id": "m1"}, "deliveries": []}) is None
 
 
 def test_silent_marks_equal_the_mac_source():

@@ -121,5 +121,5 @@ def test_surface_file_shape():
     assert optional == {
         "client.capabilities", "profiles.describe", "profiles.configure", "projects.for_cwd", "projects.create",
         "vault.list", "vault.add", "vault.update", "vault.remove", "vault.sources", "vault.source.set",
-        "vault.lock", "vault.unlock",
+        "vault.lock", "vault.unlock", "cron.manage",
     }

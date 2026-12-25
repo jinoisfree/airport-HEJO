@@ -1,4 +1,4 @@
-// 화면 전환: 채팅·설정·아티팩트·스킬·금융 가운데 늘 하나만 보이고, 어느 길로 떠나도 쓰던 글과 보던 대화를 지킨다. 모의 서버만 쓴다.
+// 화면 전환: 채팅·설정·아티팩트·예약·스킬·금융 가운데 늘 하나만 보이고, 어느 길로 떠나도 쓰던 글과 보던 대화를 지킨다. 모의 서버만 쓴다.
 import AppKit
 import HejoCore
 import SwiftUI
@@ -8,7 +8,7 @@ import Testing
 
 private typealias Screen = TerminalNavigation.Screen
 
-/// 네 화면을 모두 열 수 있는 모델. 답을 기다리는 주제는 `topic_b` 하나다.
+/// 다섯 화면을 모두 열 수 있는 모델. 답을 기다리는 주제는 `topic_b` 하나다.
 @MainActor
 private final class SwitchScene {
     let harness: TerminalHarness
@@ -37,6 +37,7 @@ private final class SwitchScene {
         case .chat: navigation.leave { navigation.showChat() }
         case .settings: navigation.openSettings()
         case .artifacts: model.openArtifacts()
+        case .schedule: model.openSchedule()
         case .skills: model.openSkillMarket()
         }
     }
@@ -51,7 +52,7 @@ private final class SwitchScene {
 @MainActor
 @Suite("화면 전환 · 모델")
 struct ScreenSwitchTests {
-    private static let screens: [Screen] = [.chat, .settings, .artifacts, .skills]
+    private static let screens: [Screen] = [.chat, .settings, .artifacts, .schedule, .skills]
 
     @Test("어떤 순서로 열어도 한 화면만 켜지고, 채팅의 통화 줄은 채팅에서만 보이는 것으로 친다")
     func onlyOneScreenIsOn() async {
@@ -65,6 +66,7 @@ struct ScreenSwitchTests {
                 #expect(navigation.screen == next, "\(first) → \(next)")
                 #expect(navigation.showingSettings == (next == .settings))
                 #expect(navigation.showingArtifacts == (next == .artifacts))
+                #expect(navigation.showingSchedule == (next == .schedule))
                 #expect(navigation.showingSkillMarket == (next == .skills))
                 #expect(TopBarView(model: scene.model).callBarVisible == (next == .chat), "\(next)의 통화 줄")
             }
@@ -129,7 +131,7 @@ struct ScreenSwitchTests {
         #expect(model.selectedTopicID == "topic_a")
         scene.open(next)
         #expect(model.navigation.screen == next && model.selectedTopicID == "topic_b")
-        let forgotten = model.artifactReturn == nil
+        let forgotten = model.deskReturn == nil
         #expect(forgotten)
     }
 

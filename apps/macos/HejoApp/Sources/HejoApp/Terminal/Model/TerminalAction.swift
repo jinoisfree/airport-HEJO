@@ -353,7 +353,7 @@ extension TerminalModel {
         case .openAgentSettings: openAgentSettings()
         case .setFilter(let filter): setFilter(filter)
         case .selectTopic(let id):
-            if id != selectedTopicID { stayInChat() }  // 아티팩트 옆 대화의 편명 칩
+            if id != selectedTopicID { stayInChat() }  // 아티팩트·예약 옆 대화의 편명 칩
             selectTopic(id)
         case .topicRowAppeared(let id): topicRowAppeared(id)
         case .retryTopics: retryTopics()

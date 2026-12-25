@@ -189,6 +189,18 @@ def hire_template_missing(profile: str) -> ApiError:
     return ApiError(409, "hire_template_missing", "지정된 고용 템플릿 프로필이 Hermes에 없습니다.", {"profile": profile})
 
 
+def not_found(message: str) -> ApiError:
+    return ApiError(404, "not_found", message)
+
+
+def conflict(message: str) -> ApiError:
+    return ApiError(409, "conflict", message)
+
+
+def topic_archived(topic_id: str) -> ApiError:
+    return ApiError(409, "topic_archived", "보관한 주제입니다. 보관을 풀고 다시 시도해 주세요.", {"topic_id": topic_id})
+
+
 def artifact_not_found(artifact_id: str) -> ApiError:
     return ApiError(404, "artifact_not_found", "아티팩트를 찾을 수 없습니다.", {"artifact_id": artifact_id})
 

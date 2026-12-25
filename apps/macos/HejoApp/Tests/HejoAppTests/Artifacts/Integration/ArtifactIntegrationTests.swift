@@ -349,7 +349,7 @@ struct ArtifactIntegrationTests {
         await model.artifacts.open("doc", version: nil)
         #expect(await waitUntil { !AttentionNavigator.targets(from: model.pending).isEmpty })
         model.jumpToNextAttention()
-        #expect(!model.navigation.showingArtifacts && model.artifactReturn == nil)
+        #expect(!model.navigation.showingArtifacts && model.deskReturn == nil)
     }
 
     // 오른쪽 대화의 편명 칩. 화면에 남으면 결과물의 대화로 도로 돌아간다.
@@ -363,7 +363,7 @@ struct ArtifactIntegrationTests {
         await model.perform(.selectTopic("topic_a"))
         #expect(model.navigation.showingArtifacts)
         await model.perform(.selectTopic("topic_b"))
-        #expect(!model.navigation.showingArtifacts && model.artifactReturn == nil && model.selectedTopicID == "topic_b")
+        #expect(!model.navigation.showingArtifacts && model.deskReturn == nil && model.selectedTopicID == "topic_b")
     }
 
     // MARK: 연결

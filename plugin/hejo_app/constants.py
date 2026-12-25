@@ -113,7 +113,14 @@ HEAD_USAGE_DAYS = 30
 RATING_DAYS = 90
 RATING_MIN_COUNT = 10
 
-HEAD_GUIDE_GEN = 7                               # 헤드 안내문의 판 번호. 안내문 뜻을 바꿀 때 올린다(저장된 값과 다르면 다시 붙인다)
+# 예약(계약 6절 **예약**)
+SCHEDULE_POLL_SECONDS = 30                       # 연결된 예약의 끝난 실행을 읽고 만들기를 이어 가는 간격
+SCHEDULE_NOTE_KEY_MAX_CHARS = 128
+SCHEDULE_NOTE_MAX_BYTES = 16384
+SCHEDULE_REASON_MAX_CHARS = 200
+SCHEDULE_MOVE_GUARD_MINUTES = 10                 # 예정 시각 앞뒤 이만큼은 매일 예약을 옮기지 않는다
+
+HEAD_GUIDE_GEN = 8                               # 헤드 안내문의 판 번호. 안내문 뜻을 바꿀 때 올린다(저장된 값과 다르면 다시 붙인다)
 HEAD_GUIDE_GEN_META_KEY = "head_guide_gen"       # `meta`에 적어 두는, 마지막으로 맞춘 안내문 판 번호
 HEAD_INDEX_MARKER = "[HEJO 기억 목차]"           # 목차 블록의 첫 줄
 HEAD_RECALL_MARKER = "[HEJO 기억]"               # 턴별 관련 기억 블록의 첫 줄

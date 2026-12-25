@@ -24,6 +24,7 @@ from starlette.background import BackgroundTask
 from . import agent_photo, errors, ratings, runtime
 from . import machines
 from .artifacts import api as artifacts_api
+from .schedules import api as schedules_api
 from .runner import HermesError, HermesUnavailable
 from .store import StoreError
 
@@ -50,7 +51,9 @@ class HejoRoute(APIRoute):
                                           list_artifacts, batch_artifacts, create_artifact_collection, rename_artifact_collection,
                                           delete_artifact_collection, get_artifact, patch_artifact,
                                           add_artifact_version, get_artifact_version, get_artifact_file,
-                                          get_push, put_push_subscription, delete_push_subscription, push_presence, push_test)
+                                          get_push, put_push_subscription, delete_push_subscription, push_presence, push_test,
+                                          get_schedules, put_schedule, get_schedule_notepad, put_schedule_notepad,
+                                          cancel_schedule_run, rearm_schedule, get_schedule_incidents, ack_schedule_incident)
             try:
                 response = await original(request)
             except errors.ApiError as exc:
@@ -1454,3 +1457,44 @@ async def get_artifact_version(request: Request) -> Response:
 @router.get("/artifacts/{artifact_id}/versions/{version}/file", include_in_schema=False)
 async def get_artifact_file(request: Request) -> Response:
     return await artifacts_api.get_file(request, _svc())
+
+
+# -- 예약(계약 6절 **예약**). 처리는 `schedules/api.py`가 한다 ------------------------------------------------------------
+@router.get("/schedules", include_in_schema=False)
+async def get_schedules(request: Request) -> Response:
+    return await schedules_api.get_schedules(request, _svc())
+
+
+@router.get("/schedules/{agent_profile}/incidents", include_in_schema=False)
+async def get_schedule_incidents(request: Request) -> Response:
+    return await schedules_api.get_incidents(request, _svc())
+
+
+@router.post("/schedules/{agent_profile}/incidents/{incident_id}/ack", include_in_schema=False)
+async def ack_schedule_incident(request: Request) -> Response:
+    return await schedules_api.ack_incident(request, _svc())
+
+
+@router.put("/schedules/{agent_profile}/{job_id}", include_in_schema=False)
+async def put_schedule(request: Request) -> Response:
+    return await schedules_api.put_schedule(request, _svc())
+
+
+@router.get("/schedules/{agent_profile}/{job_id}/notepad", include_in_schema=False)
+async def get_schedule_notepad(request: Request) -> Response:
+    return await schedules_api.get_notepad(request, _svc())
+
+
+@router.put("/schedules/{agent_profile}/{job_id}/notepad", include_in_schema=False)
+async def put_schedule_notepad(request: Request) -> Response:
+    return await schedules_api.put_notepad(request, _svc())
+
+
+@router.post("/schedules/{agent_profile}/{job_id}/cancel", include_in_schema=False)
+async def cancel_schedule_run(request: Request) -> Response:
+    return await schedules_api.cancel(request, _svc())
+
+
+@router.post("/schedules/{agent_profile}/{job_id}/rearm", include_in_schema=False)
+async def rearm_schedule(request: Request) -> Response:
+    return await schedules_api.rearm(request, _svc())

@@ -17,6 +17,7 @@ import httpx
 from fastapi import FastAPI
 
 from fake_customers import FakeCustomerSessions
+from fake_cron import FakeCron
 from fake_hermes import FakeHermes
 from hejo_app import runtime as rt_mod
 from hejo_app.artifacts import guide as artifact_guide
@@ -118,6 +119,7 @@ class Env:
     clock: TestClock
     home: Path
     customers: FakeCustomerSessions
+    cron: FakeCron
 
     async def request(self, method: str, path: str, *, body: Any = None, query: dict[str, Any] | None = None,
                       headers: dict[str, str] | None = None) -> httpx.Response:
@@ -160,11 +162,13 @@ async def make_env(
     keepalive_seconds: float = 15,
     install: bool = True,
     customers: FakeCustomerSessions | None = None,
+    cron: FakeCron | None = None,
 ) -> AsyncIterator[Env]:
     fake = fake or FakeHermes.with_team()
     clock = clock or TestClock()
+    cron = cron or FakeCron(clock)  # Hermes 예약 대역(점검은 시험이 `runtime.service.schedules.tick()`으로 부른다)
     customers = customers or FakeCustomerSessions()  # 고객 세션 읽기 대역(주기 작업은 켜지 않고 시험이 `runtime.customers.run_once()`를 부른다)
-    kwargs: dict[str, Any] = {"clock": clock, "keepalive_seconds": keepalive_seconds, "customers": customers}
+    kwargs: dict[str, Any] = {"clock": clock, "keepalive_seconds": keepalive_seconds, "customers": customers, "cron": cron}
     if retention is not None:
         kwargs["retention"] = retention
     runtime = build_runtime(home, fake, fake, **kwargs)
@@ -173,7 +177,7 @@ async def make_env(
     app = mounted_app()
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:9119") as client:
-        env = Env(app=app, client=client, runtime=runtime, fake=fake, clock=clock, home=home, customers=customers)
+        env = Env(app=app, client=client, runtime=runtime, fake=fake, clock=clock, home=home, customers=customers, cron=cron)
         try:
             yield env
         finally:

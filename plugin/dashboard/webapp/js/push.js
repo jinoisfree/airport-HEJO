@@ -5,6 +5,7 @@ import { isSilent } from './store.js';
 /** 종류와 문구는 맥 NotificationPolicy.swift와 같다. */
 export const KINDS = Object.freeze(['approval', 'question', 'completed', 'failed']);
 const TITLE = Object.freeze({ approval: '허락이 필요해요', question: '질문이 있어요', completed: '답이 끝났어요', failed: '답하지 못했어요' });
+const SCHEDULE_TITLE = Object.freeze({ completed: '예약 결과가 왔어요', failed: '예약을 마치지 못했어요' });
 
 const PRESENCE_MS = 25000;
 const RETRY_MS = 5000;
@@ -43,6 +44,12 @@ export function noticeOf({ type, data }) {
     if (pending.state !== 'pending') return null;
     const kind = type.slice(0, type.indexOf('.'));
     return { id: `${kind}:${pending.id}`, kind, title: `${pending.profile} · ${TITLE[kind]}`, body: pending.flight_code, topicId: pending.topic_id, at: pending.created_at };
+  }
+  if (type === 'message.created' && data.message.schedule) {
+    // 예약 결과는 전달 없이 들어오므로 message.completed가 오지 않는다.
+    const { message } = data;
+    const kind = message.schedule.ok ? 'completed' : 'failed';
+    return { id: `schedule:${message.id}`, kind, title: `${message.schedule.profile} · ${SCHEDULE_TITLE[kind]}`, body: '대화를 열어 확인하세요', topicId: data.topic_id, at: message.completed_at };
   }
   if (type !== 'message.completed') return null;
   const { message, delivery, topic_id: topicId } = data;

@@ -4,16 +4,17 @@ import Observation
 @MainActor @Observable
 final class TerminalNavigation {
     /// 채팅 자리에 보이는 화면. 값이 하나라 둘이 함께 켜지지 않는다. 금융 창은 채팅 상태에서만 뜬다.
-    enum Screen { case chat, settings, artifacts, skills }
+    enum Screen { case chat, settings, artifacts, schedule, skills }
 
     weak var context: SettingsContext?
     private(set) var screen = Screen.chat
     var showingSettings: Bool { screen == .settings }
     var showingArtifacts: Bool { screen == .artifacts }
+    var showingSchedule: Bool { screen == .schedule }
     var showingSkillMarket: Bool { screen == .skills }
     @ObservationIgnored var prepareSettings: () -> Bool = { true }
     @ObservationIgnored var clearFocus: () -> Void = {}
-    /// 보던 화면을 떠나도 되면 받은 일을 한다. 스킬에서 쓰던 글을 묻고 아티팩트에 들어오기 전 대화로 되돌리는 일은 모델이 건다.
+    /// 보던 화면을 떠나도 되면 받은 일을 한다. 스킬·예약에서 쓰던 글을 묻고 아티팩트·예약에 들어오기 전 대화로 되돌리는 일은 모델이 건다.
     @ObservationIgnored var leave: @MainActor (@escaping @MainActor () -> Void) -> Void = { $0() }
 
     func openSettings(_ tab: SettingsTab? = nil, target: SettingsAnchor? = nil) {
