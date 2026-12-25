@@ -97,6 +97,17 @@ enum ScheduleListPlan {
     /// 아래쪽 `N개 더`가 덮는 높이.
     static let moreHeight: CGFloat = 46
 
+    /// 목록에서 줄 하나의 자리. 예약이 다른 묶음으로 옮겨 가면 다른 자리다. 예약 번호만 쓰면 `LazyVStack`이 옮겨 간 줄을 옛 내용
+    /// 그대로 두고 다시 그리지 않는다.
+    struct Place: Identifiable {
+        struct ID: Hashable { let kind: ScheduleSection.Kind, schedule: ScheduleID }
+        let kind: ScheduleSection.Kind
+        let row: ScheduleRow
+        var id: ID { ID(kind: kind, schedule: row.id) }
+    }
+
+    static func places(_ section: ScheduleSection) -> [Place] { section.rows.map { Place(kind: section.kind, row: $0) } }
+
     /// 고른 줄이 위에 붙은 묶음 제목이나 아래의 `N개 더`에 가려졌으면 옮겨 놓을 자리, 다 보이면 `nil`.
     static func anchor(for id: ScheduleID, in sections: [ScheduleSection], top: CGFloat, height: CGFloat) -> UnitPoint? {
         var y: CGFloat = 0

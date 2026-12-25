@@ -178,7 +178,7 @@ def add_topic(project_id, title):
     number = 100 + len(TOPICS)
     members = next(m for i, _, _, m in PROJECTS if i == project_id)
     topic = {**base.example("plugin/topics-list-ok.json")["response"]["items"][0], "id": "topic_" + secrets.token_hex(4), "project_id": project_id, "title": title,
-             "flight_no": number, "flight_code": f"HJ{number}", "status": "STANDBY", "agents": members[:1], "created_at": stamp(now()), "updated_at": stamp(now()),
+             "flight_no": number, "flight_code": f"HJ{number}", "status": "DEPARTED", "agents": members[:1], "created_at": stamp(now()), "updated_at": stamp(now()),
              "last_message_at": stamp(now()), "default_recipient": {"profile": members[0], "reason": "last_responder"}}
     TOPICS[topic["id"]] = topic
     MESSAGES[topic["id"]] = []
@@ -190,7 +190,7 @@ def project(row):
     shape = base.example("plugin/projects-get-head.json" if kind == "head" else "plugin/projects-get-ok.json")["response"]
     names = dict(base.AGENTS)
     member = {**base.example("plugin/projects-list-ok.json")["response"]["items"][0]["members"][0], "status": "STANDBY"}
-    return {**shape, "id": ident, "name": name, "kind": kind, "status": "STANDBY", "customer_channel": None, "topic_count": len(TOPICS),
+    return {**shape, "id": ident, "name": name, "kind": kind, "status": "DEPARTED", "customer_channel": None, "topic_count": len(TOPICS),
             "members": [{**member, "profile": m, "display_name": names[m]} for m in members], "lead_profile": members[0]}
 
 
@@ -249,6 +249,11 @@ class Handler(base.Handler):
             return self.reply(400 if unknown else 200, {"unknown": sorted(unknown)} if unknown else {**CTL, "refuse": base.CTL["refuse"]})
         return super().route(method)
 
+    def note(self, method, path, body):
+        """앱이 보낸 예약 쓰기 요청을 한 줄로 남긴다(단추가 실제로 요청을 보내는지 볼 때)."""
+        if method != "GET":
+            print(method, path, json.dumps(body, ensure_ascii=False), flush=True)
+
     # -- Hermes 예약 경로 ----------------------------------------------------------------------------------------
     def hermes(self, method, path, query, body):
         match = re.fullmatch(r"/api/sessions/([^/]+)/messages", path)
@@ -257,6 +262,7 @@ class Handler(base.Handler):
             return self.reply(200, {"session_id": match[1], "profile": query.get("profile"), "messages": rows, "count": len(rows)})
         if not path.startswith("/api/cron/"):
             return super().hermes(method, path, query, body)
+        self.note(method, path, body)
         if not CTL["cron"]:
             return self.reply(404, {"detail": "Not Found"})
         profile = query.get("profile")
@@ -364,6 +370,8 @@ class Handler(base.Handler):
                 return self.reply(200, {**base.example("plugin/messages-list-ok.json")["response"], "items": MESSAGES[match[1]], "page": page})
         if path == "/models" or re.fullmatch(r"/agents/[^/]+/models", path):
             return self.reply(200, base.example("plugin/models-ok.json")["response"])
+        if path == "/pending":
+            return self.reply(200, {"items": [], "count": 0, "truncated": False, "card_topics": []})
         if path == "/artifacts":
             return self.reply(200, {**base.example("plugin/artifacts-list-ok.json")["response"], "items": [], "page": page})
         if path == "/events":
@@ -388,6 +396,7 @@ class Handler(base.Handler):
         self.close_connection = True
 
     def schedules(self, method, path, body):
+        self.note(method, path, body)
         gone = base.example("plugin/schedules-cancel-not-found.json")["response"]
         if path == "/schedules":
             return self.reply(200, {"schedules": [{**link, "name": JOBS[key[1]]["name"]} for key, link in LINKS.items() if key[1] in JOBS], "moving": 0})

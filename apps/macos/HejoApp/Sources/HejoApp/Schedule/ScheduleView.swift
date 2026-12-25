@@ -23,8 +23,11 @@ struct ScheduleView: View {
                     .accessibilityAddTraits(.isModal)
             }
         }
-        .overlay(alignment: .bottom) {
-            if let toast = state.toast { ScheduleToastView(toast: toast, send: model.send).id(toast.id).padding(.bottom, 20) }
+        // 창이 열려 있으면 창 아래쪽의 단추를 가리지 않게 위에 띄운다.
+        .overlay(alignment: state.editor == nil ? .bottom : .top) {
+            if let toast = state.toast {
+                ScheduleToastView(toast: toast, send: model.send).id(toast.id).padding(.bottom, state.editor == nil ? 20 : 0)
+            }
         }
         .onAppear { model.setVisible(true) }
         .onDisappear { model.setVisible(false) }

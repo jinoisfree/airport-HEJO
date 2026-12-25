@@ -514,7 +514,7 @@ class Probe:
         self.cron.run(EMPLOYEE, made)
         self.same("옮긴 예약: 실행 결과가 원래 대화에 한 번", judge_results(self.shown(topic, 1), made, ["HEJO_CRON_DONE_broken"]))
         said = self.answer(topic, f"예약 취소 {old}")
-        self.check("옮긴 예약: 옛 번호로 취소됨", said == "다음 실행부터 취소했습니다." and self.job(made) is None
+        self.check("옮긴 예약: 옛 번호로 취소됨", said == "예약을 취소했습니다. 실행 중이었다면 그 일도 멈춥니다." and self.job(made) is None
                    and self.schedules.book.by_key(f"daily:{old}") is None, "답이 다르거나 예약이 남음")
 
     def chat(self):

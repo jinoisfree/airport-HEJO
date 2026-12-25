@@ -60,7 +60,8 @@ struct ScheduleListView: View {
                     LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
                         ForEach(state.sections) { section in
                             Section {
-                                ForEach(section.rows) { row in
+                                ForEach(ScheduleListPlan.places(section)) { place in
+                                    let row = place.row
                                     ScheduleListRow(row: row, selected: row.id == selected, now: now, canChange: canChange, text: text, select: {
                                         focused = true
                                         clicked = row.id
@@ -113,10 +114,10 @@ struct ScheduleListView: View {
     private func more(_ proxy: ScrollViewProxy, height: CGFloat) -> some View {
         let ground = SkillBrowseColors.groupHeader(palette)
         return Button {
-            let rows = state.sections.flatMap(\.rows)
-            guard rows.indices.contains(rows.count - below) else { return }
+            let places = state.sections.flatMap(ScheduleListPlan.places)
+            guard places.indices.contains(places.count - below) else { return }
             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
-                proxy.scrollTo(rows[rows.count - below].id, anchor: ScheduleListPlan.underHeader(height: height))
+                proxy.scrollTo(places[places.count - below].id, anchor: ScheduleListPlan.underHeader(height: height))
             }
         } label: {
             Text("아래에 \(below)개 더").font(.system(size: 12, weight: .semibold))
@@ -133,8 +134,9 @@ struct ScheduleListView: View {
 
     /// 고른 줄이 가려져 있으면 보이게 옮긴다.
     private func reveal(_ id: ScheduleID?, _ proxy: ScrollViewProxy, height: CGFloat) {
-        guard let id, let anchor = ScheduleListPlan.anchor(for: id, in: state.sections, top: scrolled.top, height: height) else { return }
-        proxy.scrollTo(id, anchor: anchor)
+        guard let place = state.sections.flatMap(ScheduleListPlan.places).first(where: { $0.row.id == id }),
+              let anchor = ScheduleListPlan.anchor(for: place.row.id, in: state.sections, top: scrolled.top, height: height) else { return }
+        proxy.scrollTo(place.id, anchor: anchor)
     }
 }
 

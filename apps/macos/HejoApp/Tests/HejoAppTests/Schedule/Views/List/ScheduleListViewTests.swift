@@ -140,6 +140,46 @@ struct ScheduleListViewTests {
         try await press(window, "schedule.row.atlas.brief", box, .select(ScheduleSample.id("brief")))
     }
 
+    @Test("다른 묶음으로 옮겨 간 줄은 새 내용으로 바뀐다", arguments: [false, true])
+    func movedRowShowsItsNewContent(selected: Bool) async throws {
+        let box = ListBox()
+        let id = ScheduleSample.list.sections[0].rows[2].id
+        if selected { box.selected = id }
+        box.state.sections[0].rows[2].busy = true  // 누른 단추의 요청이 가는 중
+        let window = show(box)
+        defer { RowInteraction.close(window) }
+        _ = try await SkillLibraryStage.node(window, "schedule.row.\(id.token)")
+
+        var row = box.state.sections[0].rows.remove(at: 2)
+        (row.problem, row.quick, row.last, row.busy) = (nil, nil, .ok, false)
+        box.state.sections[1].rows.append(row)
+        try await expectRow(window, row)
+        #expect(SkillLibraryStage.isEnabled(try await SkillLibraryStage.node(window, "schedule.switch.\(id.token)")))
+
+        // 옮겨 간 뒤의 변화도 보인다
+        box.state.sections[1].rows.removeLast()
+        (row.condition, row.isOn, row.next) = (.paused, false, nil)
+        box.state.sections[2].rows.append(row)
+        try await expectRow(window, row)
+        #expect(isOn(try await SkillLibraryStage.node(window, "schedule.switch.\(id.token)")) == false)
+    }
+
+    private func isOn(_ node: AXNode) -> Bool? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(node.element, kAXValueAttribute as CFString, &value) == .success else { return nil }
+        return (value as? NSNumber)?.boolValue
+    }
+
+    private func expectRow(_ window: NSWindow, _ row: ScheduleRow) async throws {
+        let words = ScheduleRowWords(row, now: ScheduleFixture.now, text: ScheduleFixture.text).spoken
+        var label: String?
+        for _ in 0..<50 where label != words {
+            label = try await SkillLibraryStage.node(window, "schedule.row.\(row.id.token)").label
+            if label != words { try await Task.sleep(for: .milliseconds(50)) }
+        }
+        #expect(label == words)
+    }
+
     @Test("요청 중이거나 실행 중이면 빠른 단추가 없고, 요청 중인 스위치는 잠긴다")
     func progress() async throws {
         let box = ListBox()
