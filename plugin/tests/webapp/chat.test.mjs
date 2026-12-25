@@ -310,6 +310,22 @@ test('읽던 글을 아직 받지 못한 동안 읽던 자리를 잃지 않는�
   assert.ok(lab.hasButton);
 });
 
+// ── 설정 카드 ──
+
+test('설정 카드는 답 아래에 보이고, 글이 그대로여도 체크와 보내는 상태가 바뀌면 다시 그린다', (t) => {
+  const { items } = JSON.parse(readFileSync(new URL('../../../docs/api-examples/plugin/messages-list-setting.json', import.meta.url), 'utf8')).response;
+  const lab = setup(t, { height: 60 });
+  lab.change({ settingAnswers: {} });
+  lab.open('t1', items);
+  const look = () => [lab.seen('change-check').map(({ checked }) => checked), lab.seen('change-apply')[0].textContent, lab.seen('change-apply')[0].disabled];
+  assert.deepEqual([lab.seen('change-line').length, look()], [2, [[true, true], '모두 바꾸기', false]]);
+  const answer = { skipped: ['set_example_4'], sending: false, undoSent: false };
+  lab.change({ settingAnswers: { scd_example_1: answer } });
+  assert.deepEqual(look(), [[true, false], '고른 것만 바꾸기', false]);
+  lab.change({ settingAnswers: { scd_example_1: { ...answer, sending: true } } });
+  assert.equal(look()[2], true);
+});
+
 // ── 고객 카드 ──
 
 const { card: CARD } = JSON.parse(readFileSync(new URL('../../../docs/api-examples/plugin/messages-list-card.json', import.meta.url), 'utf8')).response.items[1];

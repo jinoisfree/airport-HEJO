@@ -63,7 +63,9 @@ class Row:
     write: Callable[[Ctx, At, Any, bool], Awaitable[None]] | None = None   # 마지막 값은 카드 확인 여부. 맥 앱 줄은 None
     needs: tuple[Need, ...] = ()                                 # 꼭 있어야 하는 대상
     parse: Callable[[Ctx, At, Any], Awaitable[Any]] = _same      # 들어온 값을 저장할 모양으로 바꾼다. 틀리면 Refused
-    items: Callable[[Ctx, At], Awaitable[list[str]]] | None = None   # 항목이 있는 줄의 항목 이름들
+    # 항목이 있는 줄: 항목 → (사용자에게 보이는 이름, 지금 값). 목록에 없는 항목도 받을 수 있다(새 이름). 맞는지는 read·parse가 본다
+    items: Callable[[Ctx, At], Awaitable[dict[str, tuple[str, Any]]]] | None = None
+    same: Callable[[Any, Any], bool] = lambda now, after: now == after   # (다시 읽은 값, 새 값) → 이미 그 값인가. 적용 확인에도 쓴다
     card: Callable[[Any, Any], bool] = lambda before, after: False   # (지금 값, 새 값) → 확인 카드가 필요한가
     undo: Callable[[Any, Any], bool] = lambda before, after: True    # (지금 값, 새 값) → 되돌릴 수 있는가
     note: Callable[[Any, Any], str | None] = lambda before, after: None   # 카드와 줄에 덧붙일 한 문장

@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import pytest
 
+from harness import async_test, make_env
 from hejo_app.head.natural import HeadCommand, describe, parse
-from hejo_app.natural_control import _HIRE, _LEAD, _RENAME, _SET, _TOGGLE
+from hejo_app.natural_control import _HIRE, _LEAD, _RENAME, _SET, _TOGGLE, NaturalControl
+from seed import Seeder
 
 ASSIGN = [
     "atlas를 헤드로 지정해줘",
@@ -131,6 +133,30 @@ def test_head_phrases_do_not_hit_existing_patterns(text):
     cleaned = text.strip().rstrip("?!。.")
     for pattern in (_SET, _TOGGLE, _HIRE, _RENAME, _LEAD):
         assert pattern.fullmatch(cleaned) is None, (pattern.pattern, text)
+
+
+@async_test
+async def test_head_chat_keeps_only_status_and_rebuild(hermes_home):
+    """계약 1.12절 **헤드에게 보낸 글**: 헤드 문구 가운데 상태 조회와 기억 다시 만들기만 남고 나머지는 헤드에게 간다."""
+    async with make_env(hermes_home) as env:
+        await env.ok(await env.put("/head", {"profile": "mira", "revision": 0}))
+        seed = Seeder(env.runtime)
+        seed.project("p", "예시", members=[("mira", "Mira", None), ("atlas", "Atlas", None)])
+        seed.topic("t", "p", 1, "시험")
+        control = NaturalControl()
+
+        async def chat(profile, text):
+            return await control.handle(env.runtime.service, "t", profile, text)
+
+        for text in ASSIGN + CLEAR + SCOPE_OFF + SCOPE_ON:
+            assert await chat("mira", text) is None, text
+            assert await chat("atlas", text), text
+        for text in STATUS:
+            assert (await chat("mira", text)).startswith("헤드 mira"), text
+            assert await chat("mira", text) == await chat("atlas", text), text
+        for text in REBUILD:
+            for profile in ("mira", "atlas"):
+                assert "설정 확인 " in await chat(profile, text), (profile, text)
 
 
 def test_describe():

@@ -833,5 +833,40 @@
  "card-reply-copy": {
   "branch": "CARD",
   "data": []
+ },
+ "change-line": {
+  "branch": "HST",
+  "data": [
+   "changeId",
+   "state"
+  ]
+ },
+ "change-state": {
+  "branch": "HST",
+  "data": []
+ },
+ "change-undo": {
+  "branch": "HST",
+  "data": []
+ },
+ "change-card": {
+  "branch": "HST",
+  "data": [
+   "cardId"
+  ]
+ },
+ "change-check": {
+  "branch": "HST",
+  "data": [
+   "changeId"
+  ]
+ },
+ "change-apply": {
+  "branch": "HST",
+  "data": []
+ },
+ "change-deny": {
+  "branch": "HST",
+  "data": []
  }
 }

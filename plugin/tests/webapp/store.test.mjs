@@ -304,6 +304,17 @@ test('카드 대기는 프로젝트와 함께 넣고 함께 빼며, 개발 결�
   assert.deepEqual(cards(removeTopic(state, 'topic_7')), [['topic_9'], { topic_9: 'p1' }]);
 });
 
+test('설정 카드가 기다리는 보관되지 않은 주제도 카드 대기로 세고, 맥 앱이 읽을 표시(app_request)는 보지 않는다', () => {
+  const cards = (state) => state.cardTopicIds;
+  let state = apply(initialState(), updated(topic(3, { status: 'DEPARTED', setting_waiting: true })), updated(topic(4, { status: 'DEPARTED', app_request: true })));
+  assert.deepEqual(cards(state), ['topic_3']);
+  assert.equal(waitingCount(state).count, 1);
+  assert.deepEqual(cards(apply(state, updated(topic(3, { status: 'DEPARTED' })))), []);
+  assert.deepEqual(cards(apply(state, updated(topic(3, { status: 'DEPARTED', setting_waiting: true, archived: true })))), []);
+  state = apply(state, updated(topic(3, { status: 'DEPARTED', setting_waiting: true })));
+  assert.deepEqual(cards(state), ['topic_3']);
+});
+
 test('프로젝트 목록에 나오지 않는 헤드와 지금 보는 내장 공간은 남긴다', () => {
   const projects = [{ id: 'ph', kind: 'head', members: [] }, { id: 'old', kind: 'general', members: [] }, { id: 'fin', kind: 'finance', members: [] }];
   const state = mergeProjects({ ...initialState(), projects, projectId: 'fin' }, [{ id: 'p1', members: [] }], []);
@@ -381,6 +392,10 @@ test('말없는 답은 표시와 정확히 같은 직원 글뿐이고 실패한 
   for (const extra of [{ text: 'silent 모드로 바꿨어요' }, { text: '' }, { author_kind: 'user' }, { state: 'failed' }, { card: {} }]) {
     assert.equal(isSilent(message(1, { text: 'silent', ...extra })), false);
   }
+});
+
+test('설정 카드가 붙은 답은 글이 답하지 않음 표시뿐이어도 숨기지 않는다', () => {
+  assert.equal(isSilent(message(1, { text: 'silent', setting_changes: [{ id: 'set_example_1' }] })), false);
 });
 
 const waits = (topicId, from = null) => ({

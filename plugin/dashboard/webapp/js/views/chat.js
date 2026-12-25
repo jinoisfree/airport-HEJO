@@ -86,7 +86,7 @@ export function mountChat(root, deps) {
     const state = store.get();
     const isNewTopic = state.topicId !== topicId;
     const topic = openTopicOf(state, session);
-    if (!stateChanged(state.topicId, state.chat, state.projects, state.projectId, state.photos, state.ratings, state.deliveries, state.sends, state.sentSeq, topic,
+    if (!stateChanged(state.topicId, state.chat, state.projects, state.projectId, state.photos, state.ratings, state.settingAnswers, state.deliveries, state.sends, state.sentSeq, topic,
       state.focusPending, state.head, state.stream, state.topics, state.artifact, state.unread, state.sheet, state.confirm, state.expired, retrying)
       && !fillFrame && !hasMoreAbove) return;
     cancelAnimationFrame(fillFrame);
@@ -103,7 +103,7 @@ export function mountChat(root, deps) {
     const items = chat ? chat.items : NONE;
     buttons = buttonsOf(state, topic, items.at(-1), buttons);
     const isInstagram = topic?.origin?.kind === 'customer' && topic.origin.source === 'instagram';
-    if (rowsChanged(topicId, items, state.projects, state.projectId, state.photos, state.ratings, state.deliveries, buttons, isInstagram)
+    if (rowsChanged(topicId, items, state.projects, state.projectId, state.photos, state.ratings, state.settingAnswers, state.deliveries, buttons, isInstagram)
       || hasMoreAbove || high !== Infinity) renderRows(items, state, chat, isInstagram);
     renderOlder(chat);
     renderFailure(chat ? chat.error : null);
@@ -544,12 +544,13 @@ function buttonsOf(state, topic, message, before) {
 }
 
 /** 줄이 쓰는 값. 바뀐 줄만 다시 그리도록 상태의 참조나 참·거짓만 넘긴다. */
-function contextOf(message, { projects, projectId, photos, ratings, deliveries }, buttons, isInstagram) {
+function contextOf(message, { projects, projectId, photos, ratings, settingAnswers, deliveries }, buttons, isInstagram) {
   const { id, delivery_id: deliveryId } = message;
   return {
     projects, projectId, buttons, isInstagram,
     photo: photos[message.author_profile] ?? null,
     rating: ratings[id] ?? null,
+    settingAnswers: message.setting_changes ? settingAnswers : null,
     deliveries: deliveries[id] ?? NONE,
     retryable: message.author_kind === 'agent' && message.state === 'failed' && Boolean(deliveryId) && !message.follow_up,
   };

@@ -659,6 +659,73 @@ def test_start_is_refused_when_public_is_not_in_the_policy(dev):
     assert rows(dev) == [] and dev.chat.opened == []
 
 
+# ---- 거절 표시(details["head"]): 헤드 도구가 까닭을 가른다 ----
+
+FORBIDDEN = ("forbidden", "개발실 권한이 없습니다.")
+UNAVAILABLE = ("studio_unavailable", "개발실 연결을 확인하세요.")
+
+
+def undesignate(env):
+    with sqlite3.connect(env.service.db_path) as db:
+        db.execute("DELETE FROM studio_leads")
+
+
+def unchatted(env):
+    env.service = env.make(**dict(env.options, chat=None))
+
+
+@pytest.mark.parametrize("spoil, code, words, mark", [
+    (undesignate, 403, FORBIDDEN, "no_lead"),
+    (lambda env: env.admin.names.pop(LEAD), 403, FORBIDDEN, "no_lead"),       # 지정된 직원이 없어졌다
+    (lambda env: env.targets.pop("public"), 403, FORBIDDEN, "no_target"),
+    (unchatted, 503, UNAVAILABLE, "lead_chat"),
+])
+def test_start_refusal_is_marked_and_creates_nothing(dev, spoil, code, words, mark):
+    spoil(dev)
+    error = denied(code, start, dev)
+    assert (error.code, error.message) == words and error.details == {"head": mark}
+    assert rows(dev) == [] and dev.chat.opened == [] and dev.chat.sent == [] and dev.told == []
+
+
+@pytest.mark.parametrize("raised, code, details", [
+    (TimeoutError("open"), 503, {"head": "lead_chat"}),
+    (ApiError(409, "role_conflict", "거절", {"role": "head"}), 409, {"role": "head", "head": "lead_chat"}),
+    (ApiError(404, "profile_not_found", "거절"), 404, {"head": "lead_chat"}),
+])
+def test_unopened_lead_chat_is_marked_and_keeps_the_error(dev, raised, code, details):
+    def refuse(*args, **kwargs):
+        raise raised
+
+    dev.chat.open = refuse
+    error = denied(code, start, dev)
+    words = (raised.code, raised.message) if isinstance(raised, ApiError) else UNAVAILABLE
+    assert (error.code, error.message) == words and error.details == details
+    assert dev.chat.topics == {} and dev.chat.sent == [] and shown(dev) is None and listed(dev) == []
+
+
+def test_other_start_refusals_are_not_marked(dev):
+    dev.ready[0] = "daemon_stopped"
+    assert denied(503, start, dev).details == {"reason": "daemon_stopped"}
+    dev.ready[0] = "ready"
+    assert denied(422, start, dev, title=" ").details == {}
+    for fail, code in (("rejected", 409), ("lost", 503)):                     # 주제는 열렸고 첫 글이 실패했다
+        dev.chat.fail = fail
+        assert denied(code, start, dev, origin=f"msg_{fail}").details == {}
+    dev.chat.fail = None
+    assert denied(409, start, dev, origin="msg_new").details == {}            # 이미 짝이 있다
+
+
+@pytest.mark.parametrize("spoil, code", [
+    (lambda env: env.targets.pop("public"), 403),
+    (unchatted, 503),
+    (lambda env: setattr(env.chat, "fail", "open"), 503),
+])
+def test_devroom_create_errors_carry_no_head_mark(dev, spoil, code):
+    spoil(dev)
+    error = denied(code, create, dev, target="public")
+    assert (error.code, error.message) == (FORBIDDEN if code == 403 else UNAVAILABLE) and error.details == {}
+
+
 # ---- AC-23 푸시 완료 ----
 
 PUSH_ID = "00000000-0000-4000-8000-000000000001"

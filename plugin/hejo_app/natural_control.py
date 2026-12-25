@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import secrets
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from .constants import AGENT_REASONING_VALUES, REASONING_VALUES
@@ -34,6 +34,7 @@ _SET = re.compile(
     rf"(모델|추론(?:\s*(?:수준|강도))?)(?:을|를|은|는)?\s+({_NAME})"
     r"(?:으로|로)?\s*(?:바꿔|변경해?|설정해?|돌려|해)\s*(?:줘|주세요|줄래|요)?"
 )
+_CONFIRM = re.compile(r"설정\s*확인\s+([0-9]+)")
 _EFFORT = {"최소": "minimal", "낮게": "low", "낮음": "low", "보통": "medium", "중간": "medium",
            "높게": "high", "높음": "high", "최대": "max", "끔": "none"}
 
@@ -231,6 +232,25 @@ class NaturalControl:
             prompt += f"\n추가 비용 확인이 필요합니다. {warning}"
         return prompt + f"\n2분 안에 ‘설정 확인 {number}’ 또는 ‘설정 취소’를 보내 주세요."
 
+    def _left_to_head(self, service: Service, key: tuple[str, str], text: str) -> bool:
+        """받는 직원이 지금의 헤드라서 헤드에게 넘길 글인가(계약 1.12절 **헤드에게 보낸 글**). 이 판정은 여기서만 한다.
+        여기 남는 것은 헤드 상태 조회와 기억 다시 만들기, 확인번호 입력, 기다리는 번호가 있을 때의 취소다."""
+        if not service._is_head(key[1]):
+            return False
+        pending = self._pending.get(key)
+        if text == "설정 취소":
+            return pending is None
+        if _CONFIRM.fullmatch(text):
+            if pending and pending.change.field == "head" and pending.change.after.kind == "rebuild":
+                # 헤드로 지정되면 지정 판(revision)이 오른다. 하는 일은 같으므로 지금 판에 맞춰 그대로 실행되게 한다.
+                change = replace(pending.change, before=service.head.mem.state().revision)
+                self._pending[key] = replace(pending, change=change)
+            else:  # 헤드가 되기 전에 받은 번호는 버린다. 그러면 handle이 만료 문장으로 답한다.
+                self._pending.pop(key, None)
+            return False
+        command = head_natural.parse(text) if service.head_desk is not None else None
+        return command is None or command.kind not in ("status", "rebuild")
+
     async def handle(self, service: Service, topic_id: str, profile: str, text: str) -> str | None:
         text = text.strip()
         if len(text) > 256 or len(text.splitlines()) != 1:
@@ -238,10 +258,12 @@ class NaturalControl:
         key = (topic_id, profile)
         now = time.monotonic()
         self._pending = {k: p for k, p in self._pending.items() if p.deadline > now}
+        if self._left_to_head(service, key, text):
+            return None
         if text == "설정 취소":
             return "설정 변경을 취소했습니다." if self._pending.pop(key, None) else "대기 중인 설정 변경이 없습니다."
         try:
-            confirm = re.fullmatch(r"설정\s*확인\s+([0-9]+)", text)
+            confirm = _CONFIRM.fullmatch(text)
             if confirm:
                 pending = self._pending.pop(key, None)  # 첫 await 전에 소비해 중복 실행을 막는다.
                 if not pending or pending.number != confirm[1]:
@@ -252,7 +274,7 @@ class NaturalControl:
                 try:
                     return await self._apply(service, key, pending)
                 except ApiError as error:
-                    if error.code == "head_tool_required":  # 확인번호를 낸 뒤 그 프로필이 헤드가 됐다(계약 1.12절)
+                    if error.code == "head_tool_required":  # 번호를 확인하는 사이에 그 프로필이 헤드가 됐다(계약 1.12절)
                         return error.message
                     raise
             text = text.rstrip("?!。.")
@@ -276,7 +298,7 @@ class NaturalControl:
                     return change
                 if (change.field == "toolsets" and service.head_desk is not None
                         and service.head_desk.turns_off_head_tool(profile, change.item, change.after)):
-                    return errors.head_tool_required(profile).message  # 이미 꺼져 있어도 확인번호 없이 거절(계약 1.12절)
+                    return errors.head_tool_required(profile).message  # 글을 읽는 사이에 헤드가 됐다. 번호를 내지 않는다
                 if change.before == change.after:
                     return f"이미 요청한 값입니다.\n{change.describe(profile)}"
                 return self._offer(key, text, change)

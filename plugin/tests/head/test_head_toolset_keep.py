@@ -20,6 +20,7 @@ from seed import Seeder
 HEAD = "mira"
 OTHER = "atlas"
 REFUSAL = errors.head_tool_required(HEAD).message
+EXPIRED = "확인번호가 다르거나 만료되었습니다. 변경을 다시 요청해 주세요."
 OFF_PATH = "/agents/{}/toolsets/" + HEAD_TOOLSET
 
 
@@ -208,7 +209,8 @@ async def test_turning_off_head_tool_of_head_is_refused(hermes_home):
 # -- AC6: 채팅 관리 ------------------------------------------------------------------------------------------------------
 @pytest.mark.parametrize("already_off", [False, True])
 @async_test
-async def test_chat_refuses_head_tool_off_without_confirmation(hermes_home, already_off):
+async def test_chat_leaves_head_tool_off_to_head_without_confirmation(hermes_home, already_off):
+    """헤드에게 보낸 끄기 글은 헤드에게 넘어간다(None). 확인번호도 쓰기도 없다(계약 1.12절 **헤드에게 보낸 글**)."""
     async with make_env(hermes_home) as env:
         env.fake.toolset_configured[HEAD_TOOLSET] = True
         await assign(env, HEAD)
@@ -216,9 +218,8 @@ async def test_chat_refuses_head_tool_off_without_confirmation(hermes_home, alre
             env.fake.profile_toolsets[HEAD].discard(HEAD_TOOLSET)
         clear_calls(env)
         chat = chat_for(env, HEAD)
-        reply = await chat(f"도구 {HEAD_TOOLSET} 꺼줘")
-        assert reply == REFUSAL
-        assert "설정 확인" not in reply
+        assert await chat(f"도구 {HEAD_TOOLSET} 꺼줘") is None
+        assert await chat("설정 취소") is None  # 기다리는 번호가 없다
         for number in ("000000", "123456", "999999"):
             assert "만료" in await chat(f"설정 확인 {number}")
         assert writes(env) == []
@@ -226,21 +227,61 @@ async def test_chat_refuses_head_tool_off_without_confirmation(hermes_home, alre
         assert env.runtime.head.scope.head() == HEAD
 
 
+@pytest.mark.parametrize("already_off", [False, True])
 @async_test
-async def test_chat_confirm_after_target_became_head_is_refused_in_apply(hermes_home, monkeypatch):
-    """AC6(b): 확인번호를 받은 뒤 대상이 헤드가 되면 적용 단계(`put_tool`)에서 같은 문구로 거절한다."""
+async def test_chat_refuses_head_tool_off_when_target_becomes_head_while_reading(hermes_home, monkeypatch, already_off):
+    """글을 읽는 사이(도구 목록 조회 중)에 헤드가 되면 확인번호 없이 거절 문구로 답한다."""
+    async with make_env(hermes_home) as env:
+        env.fake.toolset_configured[HEAD_TOOLSET] = True
+        chat = chat_for(env, HEAD)
+        service = env.runtime.service
+        agent_info = service.agent_info
+
+        async def becomes_head(profile):
+            await assign(env, HEAD)
+            if already_off:
+                env.fake.profile_toolsets[HEAD].discard(HEAD_TOOLSET)
+            return await agent_info(profile)
+
+        monkeypatch.setattr(service, "agent_info", becomes_head)
+        assert await chat(f"도구 {HEAD_TOOLSET} 꺼줘") == REFUSAL
+        assert await chat("설정 취소") is None  # 번호를 만들지 않았다
+        assert (HEAD, False) not in writes(env)
+
+
+@async_test
+async def test_chat_number_from_before_becoming_head_is_dropped(hermes_home):
+    """AC6(b): 확인번호를 받은 뒤 그 직원이 헤드가 되면 실행하지 않고 만료 문구로 답한다. 헤드에서 풀려도 되살아나지 않는다."""
     async with make_env(hermes_home) as env:
         env.fake.toolset_configured[HEAD_TOOLSET] = True
         env.fake.profile_toolsets.setdefault(HEAD, set()).add(HEAD_TOOLSET)
         chat = chat_for(env, HEAD)
         number = confirm_of(await chat(f"도구 {HEAD_TOOLSET} 꺼줘"))
         await assign(env, HEAD)
-        assert is_on(env, HEAD)
+        clear_calls(env)
+        assert await chat(number) == EXPIRED
+        assert writes(env) == [] and is_on(env, HEAD)
+        await assign(env, "")
+        env.fake.profile_toolsets[HEAD].add(HEAD_TOOLSET)
+        clear_calls(env)
+        assert await chat(number) == EXPIRED
+        assert writes(env) == []
+
+
+@async_test
+async def test_chat_target_becoming_head_while_confirming_is_refused_in_apply(hermes_home, monkeypatch):
+    """AC6(b): 번호를 확인하는 사이에 헤드가 되면 적용 단계(`put_tool`)의 `409 head_tool_required`를 같은 문구로 답한다."""
+    async with make_env(hermes_home) as env:
+        env.fake.toolset_configured[HEAD_TOOLSET] = True
+        env.fake.profile_toolsets.setdefault(HEAD, set()).add(HEAD_TOOLSET)
+        chat = chat_for(env, HEAD)
+        number = confirm_of(await chat(f"도구 {HEAD_TOOLSET} 꺼줘"))
         desk = env.runtime.service.head_desk
         put_tool = desk.put_tool
         guarded = []
 
         async def spy(profile, enabled, write):
+            await assign(env, HEAD)
             guarded.append((profile, enabled))
             return await put_tool(profile, enabled, write)
 

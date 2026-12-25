@@ -112,9 +112,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.onOpenSettings = { [weak model] tab in
             model?.navigation.openSettings(SettingsTab(rawValue: tab) ?? .agents)
         }
+        var movePet: (@MainActor (CGPoint) -> Void)?
+        if let pet { movePet = { [weak pet] point in pet?.movePet(to: point) } }
         remoteSettings = RemoteSettingsSync(
-            client: { [weak model] in model?.pluginClient }, server: { [weak context] in context?.connection.activeAddress },
-            values: RemoteSettingValues(context: context),
+            client: { [weak model] in model?.pluginClient }, server: { [weak model] in model?.currentAddress },
+            values: RemoteSettingValues(context: context, movePet: movePet),
             actions: RemoteSettingActions(context: context, openScreen: { [weak terminal, weak pet, weak model] anchor in
                 if let pet { pet.openTerminal() } else { terminal?.show(makeKey: true) }
                 model?.navigation.openSettings(anchor.tab, target: anchor)

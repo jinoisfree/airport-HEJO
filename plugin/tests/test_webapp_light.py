@@ -216,6 +216,21 @@ async def ask_approval(s: Stage, **options: Any) -> None:
     await s.page.shows(css("approval-card"))
 
 
+async def head_settings(s: Stage) -> None:
+    """헤드가 답하는 중에 추론은 바로 바꾸고, 승인 방식과 도구 켜기는 한 카드로 묻는다."""
+    gate = Gate()
+    s.fake.script(HEAD, Wait(gate), Complete(text="추론은 바꿨어요. 나머지는 아래 카드를 눌러 주세요."))
+    await send(s.env, s.topic, "atlas 추론은 높음, 승인은 묻지 않기로, web 도구도 켜 줘")
+    await wait_for(lambda: s.rows("SELECT id FROM deliveries WHERE topic_id = ? AND state = 'running'", s.topic) != [])
+    turn = s.rows("SELECT id, message_id FROM deliveries WHERE topic_id = ? AND state = 'running'", s.topic)[0]
+    s.env.runtime.service.head_desk.loop = asyncio.get_running_loop()
+    for key, value in (("agent.reasoning", "high"), ("agent.approval_mode", "off"), ("agent.toolset/web", True)):
+        await asyncio.to_thread(lambda: s.env.runtime.service.head_settings.set(
+            head_profile=HEAD, topic_id=s.topic, delivery_id=turn["id"], origin_key=turn["message_id"], key=key, value=value, profile="atlas"))
+    gate.open()
+    await s.env.idle()
+
+
 def png(width: int = 60, height: int = 40) -> bytes:
     def chunk(name: bytes, data: bytes) -> bytes:
         return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
@@ -819,6 +834,11 @@ async def _approval(s: Stage) -> None:
     await ask_approval(s)
 
 
+@scene("setting-card", "change-undo", "change-check", "change-apply", "change-deny", within=".change", before=head_settings)
+async def _setting_card(s: Stage) -> None:
+    await s.page.shows(css("change-card"), "승인 방식")
+
+
 @scene("approval-origin", "approval-origin", within="#approvals", before=approval_from_origin)
 async def _approval_origin(s: Stage) -> None:
     await s.page.shows(css("approval-card"))
@@ -1072,7 +1092,7 @@ NOT_BUTTONS = {
     "context-usage", "setting-notice", "setting-error", "menu", "skill-empty", "approval-card", "payment-guide", "question-card",
     "question-answer", "pending-notice", "secure-card", "secure-input", "secure-picture", "secure-notice", "screen-view", "screen-canvas",
     "screen-origin", "screen-text", "screen-error", "card-reply-text", "voice-bar", "voice-caption", "voice-ended", "voice-error", "notify-state",
-    "notify-result", "banner", "toast",
+    "notify-result", "banner", "toast", "change-line", "change-state", "change-card",
 }
 
 
@@ -1083,6 +1103,30 @@ def test_ac2_every_named_button_has_a_scene():
     pressed = {"approval-*" if re.fullmatch("approval-(allow_once|allow_always_topic|deny)", button) else button for button in pressed}
     assert pressed & NOT_BUTTONS == set()
     assert pressed | NOT_BUTTONS == named
+
+
+@async_test
+async def test_setting_card_applies_only_the_checked_line(browser, hermes_home):
+    """헤드 설정 카드: 체크를 끈 줄은 취소되고 남긴 줄만 서버에서 바뀐다. 바로 적용한 줄은 되돌리면 이전 값이 된다."""
+    async def config(s: Stage) -> dict[str, Any]:
+        return await s.env.ok(await s.env.get("/agents/atlas/config"))
+
+    async with stage(browser, hermes_home, before=head_settings) as s:
+        before = await config(s)
+        assert before["reasoning"] == "high" and before["approvals"]["mode"] != "off"
+        await s.page.shows(css("change-card"), "승인 방식")
+        changes = {row["key"]: row["id"] for row in s.rows("SELECT key, id FROM head_setting_changes")}
+        await s.page.tap(css("change-check", **{"change-id": changes["agent.toolset/web"]}))
+        await s.page.shows(css("change-apply"), "고른 것만 바꾸기")
+        await s.page.tap(css("change-apply"))
+        await s.page.gone(css("change-card"))
+        after = await config(s)
+        assert after["approvals"]["mode"] == "off" and after["toolsets"] == before["toolsets"]
+        await s.page.shows(css("change-line", state="denied"), "취소함")
+        await s.page.tap(css("change-undo"))
+        await s.page.shows(css("change-line", state="undone"), "되돌림")
+        assert (await config(s))["reasoning"] != "high"
+        await s.page.shot("setting-card-done")
 
 
 # -- AC 1: 치수와 화면 ----------------------------------------------------------------------------------------------
@@ -1283,7 +1327,7 @@ async def test_ac1_each_screen_fits_and_can_be_touched(browser, hermes_home, nam
         await s.page.evaluate("Promise.all(document.getAnimations().filter((a) => a.effect.getComputedTiming().endTime !== Infinity).map((a) => a.finished.catch(() => null))).then(() => true)")
         small = await s.page.evaluate("(() => {" + FIND_BUTTONS + """
             return find(%s).map((el) => {
-                const box = el.getBoundingClientRect();
+                const box = (el.closest('label') ?? el).getBoundingClientRect();  // 체크 상자는 감싼 줄 전체가 누르는 자리다
                 const after = getComputedStyle(el, '::after');
                 const grown = after.content !== 'none' && after.position === 'absolute' ? after : {width: '0', height: '0'};
                 return [label(el), Math.max(box.width, parseFloat(grown.width) || 0), Math.max(box.height, parseFloat(grown.height) || 0)];

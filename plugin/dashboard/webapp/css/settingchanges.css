@@ -1,0 +1,20 @@
+/* 답 아래의 바뀐 설정 줄과 확인 카드. 줄은 위임 줄(chatrow.css), 카드의 머리·글·단추는 허락 카드(approvals.css)의 모양을 쓴다. */
+.change { --approval-amber: #f2a900; display: flex; flex-direction: column; gap: 6px; width: 100%; max-width: var(--chatrow-max); color: var(--card-ink); font-size: 12px; line-height: 16px; }
+.change-list { display: flex; flex-direction: column; gap: 4px; }
+.change-list:empty { display: none; }
+
+.change-line { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; padding: 5px 10px; border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); border-radius: 8px; background: color-mix(in srgb, var(--accent) 6%, transparent); }
+/* 이웃한 줄의 넓힌 누르는 영역이 겹치지 않는 높이 */
+.change-line-undo { min-height: var(--tap); }
+.change-name { font-weight: 600; }
+.change-name, .change-values { min-width: 0; }
+.change-state, .change-note { color: var(--card-dim); }
+.change-line[data-state="failed"] > .change-state { color: var(--error); }
+.change-line > .change-note { flex: 1 0 100%; }
+.change-line > button { margin-left: auto; }
+
+.change-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 10.5px; border: 1.5px solid var(--approval-amber); border-radius: 12px; background: var(--agent); }
+.change-pick { display: flex; align-items: center; gap: 10px; min-height: var(--tap); -webkit-user-select: none; user-select: none; }
+.change-check { flex: none; width: 20px; height: 20px; margin: 0; accent-color: var(--approval-amber); }
+.change-text { display: flex; flex: 1 1 0; flex-direction: column; min-width: 0; }
+.change-mac { color: var(--ticket); font-weight: 500; }

@@ -1,13 +1,14 @@
 // 로그인, 스트림과 다시 읽기의 순서, 사용자의 선택과 동작. 상태를 바꾸는 규칙은 store.js에 있다.
 import { ApiError } from './api.js';
 import { LIMITS, errorText } from './contract.js';
+import { openSettingSeq } from './settingchanges.js';
 import {
   advanceDeliveries, answerTopic, applyChatEvent, applyDeliveryEvent, applyEvent, clearPrivate, dropOrigins, emptyChat, forgetMessages, hasGap, holdStreams,
   isReply, isSilent, mergeMessagePage, mergePending, mergeProjects, mergeTopicPage, putProject, recordDeliveries, removeTopic,
   replayMessages,
 } from './store.js';
 
-/** 끊긴 동안의 빈틈을 메우려고 더 읽는 이전 페이지 수. 넘으면 최신 페이지로 바꾼다. */
+/** 최신 페이지에 이어 더 읽는 이전 페이지 수. 이만큼 읽어도 끊긴 동안의 빈틈이 남으면 최신 페이지로 바꾼다. */
 const GAP_PAGES = 3;
 const PENDING_RETRY_MS = 5000;
 /** 로그아웃 전에 할 일(알림 등록 해제)을 기다리는 시간. 늦어도 로그아웃은 한다. */
@@ -289,8 +290,13 @@ export function createSession({ api, store, createEventStream }) {
       const changed = previous !== topic.status || ['created', 'archived', 'unarchived'].includes(reason);
       if (changed || !store.get().projects.some((item) => item.id === topic.project_id)) refreshProject(topic.project_id);
       openFirst();
+      // 설정 줄의 상태가 바뀌어도 이 이벤트만 온다. 바뀔 줄이 남아 있을 때만 읽는다(계약 6절 헤드가 바꾸는 설정).
+      const { chat, settingAnswers } = store.get();
+      if (chat.topicId === topic.id && openSettingSeq(chat.items, settingAnswers) !== Infinity) readMessages();
     }
     if (!messageRun && store.get().chat.refresh !== seenRefresh) readMessages();
+    // 카드 없이 바로 바꾼 설정은 답이 끝날 때 이 이벤트로만 안다.
+    if (type === 'message.completed') reloadChanged(data.message.setting_changes ?? []);
     notify(eventListeners, event);
   }
 
@@ -493,16 +499,19 @@ export function createSession({ api, store, createEventStream }) {
     return selectTopic(topics.items[0].id);
   }
 
-  /** 열린 주제의 최신 페이지를 읽는다. 한 번에 하나만 돌고, 도는 중에 다시 부르면 끝난 뒤 한 번 더 읽는다. */
-  function readMessages({ replace = false, restart = false } = {}) {
+  /** 열린 주제의 최신 페이지를 읽는다. 한 번에 하나만 돌고, 도는 중에 다시 부르면 끝난 뒤 한 번 더 읽는다. `reach`는 꼭 다시 읽을 글의 순번이다. */
+  function readMessages({ replace = false, restart = false, reach = Infinity } = {}) {
     const { topicId } = store.get().chat;
     if (topicId === null) return Promise.resolve();
     const current = messageRun?.topicId === topicId ? messageRun : null;
     if (current && !restart) {
       current.again = true;
+      current.reach = Math.min(current.reach, reach);
       return current.done;
     }
-    const run = { topicId, replace: replace || Boolean(current?.replace), again: false, done: null };
+    const run = {
+      topicId, replace: replace || Boolean(current?.replace), reach: Math.min(reach, current?.reach ?? Infinity), again: false, done: null,
+    };
     messageRun = run;
     if (!store.get().chat.items.length) patchChat({ loading: true });
     run.done = pumpMessages(run);
@@ -538,10 +547,18 @@ export function createSession({ api, store, createEventStream }) {
     store.update((state) => ({ ...state, ratings: fresh.reduce(without, state.ratings) }));
   }
 
-  /** 최신 페이지. 가진 대화와 사이가 비면 이전 페이지를 이어 읽는다. 끝내 못 메우면 mergeMessagePage가 교체한다. */
-  async function latestPage({ topicId, replace }) {
+  /**
+   * 최신 페이지. 가진 대화와 사이가 비거나 상태가 바뀔 설정 줄이 더 앞에 있으면 이전 페이지를 이어 읽는다.
+   * 빈틈을 끝내 못 메우면 mergeMessagePage가 교체한다.
+   */
+  async function latestPage({ topicId, replace, reach }) {
+    const isShort = (page) => {
+      const { chat, settingAnswers } = store.get();
+      if (hasGap(chat.items, page)) return true;
+      return page.page.before !== null && page.items[0]?.seq > Math.min(reach, openSettingSeq(chat.items, settingAnswers));
+    };
     let page = await api.messages(topicId, { limit: LIMITS.messages });
-    for (let count = 0; !replace && count < GAP_PAGES && hasGap(store.get().chat.items, page); count += 1) {
+    for (let count = 0; !replace && count < GAP_PAGES && isShort(page); count += 1) {
       let older;
       try {
         older = await api.messages(topicId, { before: page.page.before, limit: LIMITS.messages });
@@ -847,6 +864,64 @@ export function createSession({ api, store, createEventStream }) {
     return outcome(result);
   }
 
+  // ---- 헤드가 바꾼 설정(계약 6절) ----
+
+  function patchAnswer(key, values) {
+    store.update((state) => {
+      const known = state.settingAnswers[key] ?? { skipped: [], sending: false, undoSent: false };
+      return { ...state, settingAnswers: { ...state.settingAnswers, [key]: { ...known, ...values } } };
+    });
+  }
+
+  /** 카드에서 줄 하나의 체크를 끄거나 켠다. 상태에 두어 다시 그리거나 주제를 옮겨도 남는다. */
+  function skipSetting(cardId, changeId, isSkipped) {
+    const others = (store.get().settingAnswers[cardId]?.skipped ?? []).filter((id) => id !== changeId);
+    patchAnswer(cardId, { skipped: isSkipped ? [...others, changeId] : others });
+  }
+
+  const answerSettingCard = (message, cardId, body) => changeSettings(message, cardId, () => api.answerSettingCard(cardId, body));
+  const undoSetting = (message, changeId) => changeSettings(message, changeId, () => api.undoSetting(changeId));
+
+  /** `message`는 그 줄이 붙은 답, `key`는 카드 id 또는 변경 id다. 보내는 중에 다시 누르면 보내지 않는다. */
+  async function changeSettings({ topic_id: topicId, seq }, key, call) {
+    if (store.get().settingAnswers[key]?.sending) return { ok: false, error: null };
+    patchAnswer(key, { sending: true });
+    const result = await request(call);
+    if (result.stale) return outcome(result);
+    if (result.ok) {
+      const { changes, topic } = result.value;
+      const undoSent = changes.some(({ id, state }) => id === key && state === 'applied');
+      if (undoSent) patchAnswer(key, { sending: false, undoSent });
+      else store.update((state) => ({ ...state, settingAnswers: without(state.settingAnswers, key) }));
+      takeSettings(topicId, changes, topic);
+    } else {
+      patchAnswer(key, { sending: false });
+      const isOutdated = ['not_found', 'conflict'].includes(result.error.kind);
+      if (isOutdated && store.get().chat.topicId === topicId) readMessages({ reach: seq });
+    }
+    return outcome(result);
+  }
+
+  function takeSettings(topicId, changes, topic) {
+    // 카드가 이 주제를 지웠다. 삭제에는 이벤트가 없다.
+    if (topic === null) dropTopic(topicId);
+    else {
+      // 응답보다 먼저 떠난 페이지 요청이 옛 상태를 되살리지 않도록 이벤트로 남긴다.
+      const event = { type: 'setting.changed', data: { topic_id: topicId, changes } };
+      for (const events of journals) events.push(event);
+      store.update((state) => applyEvent(state, event));
+      const kept = recent.get(topicId);
+      if (kept) kept.chat = applyChatEvent(kept.chat, event);
+      changeTopic(topicId, { setting_waiting: topic.setting_waiting });
+    }
+    reloadChanged(changes);
+  }
+
+  /** 헤드 교체와 프로젝트 만들기·바꾸기·지우기에는 이벤트가 없다. 서버에서 바뀐 것이 있으면 목록을 다시 읽는다. */
+  function reloadChanged(changes) {
+    if (changes.some(({ area, state }) => area === 'server' && ['applied', 'undone'].includes(state))) reload();
+  }
+
   // ---- 안 읽은 답(맥 ReplyReadTracker.swift) ----
 
   function noteReply(topicId, { latest = 0, read = 0 }) {
@@ -958,7 +1033,7 @@ export function createSession({ api, store, createEventStream }) {
   return {
     boot, login, logout, onUnauthorized, request, reload,
     selectProject, selectTopic, openFromLink, clearFocus, refreshHead, loadMoreTopics, loadOlder, setDraft,
-    renameTopic, archiveTopic, deleteTopic, interrupt, retryDelivery, rate, markSeen,
+    renameTopic, archiveTopic, deleteTopic, interrupt, retryDelivery, rate, skipSetting, answerSettingCard, undoSetting, markSeen,
     noteDeliveries: (deliveries) => putDeliveries(deliveries),
     /** 열린 주제의 최신 값. 보관한 주제는 topics.items에 없다. 주제가 없거나 아직 읽지 못했으면 null. */
     currentTopic: () => (openTopic?.id === store.get().topicId ? openTopic : null),

@@ -211,6 +211,17 @@ def _held(code: str, **details) -> ApiError:
     return ApiError(503, "studio_unavailable", "개발실 연결을 확인하세요.", dict(details, hold=code))
 
 
+def _head_forbidden(mark: str) -> ApiError:
+    """require(…, 403)과 같은 거절에 헤드 도구가 까닭을 가를 표시를 더한 것."""
+    return ApiError(403, "forbidden", "개발실 권한이 없습니다.", {"head": mark})
+
+
+def _head_marked(exc: ApiError, mark: str) -> ApiError:
+    """헤드가 부르는 길에서만 쓴다: 기존 상세는 두고 까닭의 표시(head)를 더한다."""
+    exc.details = {**(exc.details if isinstance(exc.details, dict) else {}), "head": mark}
+    return exc
+
+
 class _Db(sqlite3.Connection):
     """_txn의 연결. 커밋 뒤 알릴 헤드 주제를 모은다(_update)."""
 
@@ -1137,6 +1148,8 @@ class JobService:
         head(헤드 주제 id, 사용자 글 id)가 있으면 행을 만드는 트랜잭션에서 그 주제와 짝짓는다(head_start).
         """
         targets = self._targets()
+        if head is not None and body["target"] not in targets:
+            raise _head_forbidden("no_target")
         authorize(caller, None, "create", body, targets, mode="lead")
         digest = self._digest(body)
         if existing is not None:
@@ -1153,7 +1166,7 @@ class JobService:
                     require(models, 503)
                     self._check_model(models, body.get("model"), body.get("reasoning"))
                 if self.chat is None:
-                    raise _ChatUnavailable()
+                    raise _ChatUnavailable() if head is None else _head_marked(_ChatUnavailable(), "lead_chat")
                 base = self.read_head(checkout, branch) if os.path.isdir(checkout) else None
                 with self._txn() as db:
                     job = self._row(db, caller.server_id, request_id=body["request_id"])
@@ -1238,7 +1251,10 @@ class JobService:
                 if not isinstance(exc, ApiError) or isinstance(exc, _ChatUnavailable):
                     raise _ChatUnavailable() from None  # 시간 초과 등: 글이 뒤늦게 저장될 수 있다
             self._unpair_unstarted(job)
-            raise exc if isinstance(exc, ApiError) else _ChatUnavailable() from None
+            refusal = exc if isinstance(exc, ApiError) else _ChatUnavailable()
+            if job["topic_id"] is None:                # 팀장 대화 주제를 열지 못했다
+                _head_marked(refusal, "lead_chat")
+            raise refusal from None
 
     def _delivered(self, job) -> bool:
         found = self._chat("delivered", job["topic_id"], self._message_id(job["server_id"], "create", job["request_id"]))
@@ -1332,7 +1348,8 @@ class JobService:
                                    (server_id, origin_key, key)).fetchone() is None, 409)
         if existing is None:
             found = self._lead_info(server_id, refresh=True)
-            require(found is not None, 403)
+            if found is None:
+                raise _head_forbidden("no_lead")
             developer, state = found["profile"], self.readiness()["state"]
             if state != "ready":
                 raise ApiError(503, "studio_unavailable", "개발실 연결을 확인하세요.", {"reason": state})
@@ -1386,7 +1403,7 @@ class JobService:
                 if before is not None:
                     self._unpair_refused(before, head_topic_id, origin_key, key)
                 # 지시 자체의 거절임을 밝힌다. 헤드 도구가 위의 409(같은 글의 두 번째 지시)와 가른다.
-                exc.details = {**(exc.details if isinstance(exc.details, dict) else {}), "head": "refused"}
+                _head_marked(exc, "refused")
                 raise
         return {"topic_id": job["topic_id"], "title": job["title"], "reopened": reopen in job["commands"]}
 

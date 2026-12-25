@@ -480,7 +480,12 @@ final class PetController: NSObject {
 
     private func movePetToDefault() {
         let screen = displays().first ?? PetDisplay.nearest(to: .zero, in: [])
-        placePet(at: PetLayout.defaultOrigin(visible: screen.visible, scale: pet.petScale))
+        movePet(to: PetLayout.defaultOrigin(visible: screen.visible, scale: pet.petScale))
+    }
+
+    /// 화면 밖이면 안으로 당겨 놓는다. 저장된 자리는 바꾸지 않는다.
+    func movePet(to origin: CGPoint) {
+        placePet(at: origin)
         docking.refit()
     }
 

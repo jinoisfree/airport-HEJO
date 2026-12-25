@@ -21,7 +21,6 @@ from hejo_app.head.tool import (
     DEV_LEAD_TOPIC,
     DEV_LIST_FAILED,
     DEV_LONG_INSTRUCTION,
-    DEV_NO_LEAD,
     DEV_NO_ORIGIN,
     DEV_NO_PAIR,
     DEV_NOT_FOUND,
@@ -165,7 +164,7 @@ def test_schema_has_no_target_or_decision_fields():
     assert set(props) == {
         "action", "project_id", "query", "refresh", "kind", "include_old", "limit", "memory_id", "topic_id", "seq_from", "seq_to",
         "profile", "title", "memory_ids", "note", "instruction", "file_ids", "path", "name", "file_id", "line", "body", "replaces",
-        "remind_at", "requested", "photo", "tab", "prompt", "when", "job_id", "reason"}
+        "remind_at", "requested", "photo", "tab", "prompt", "when", "job_id", "reason", "area", "key", "value", "screen"}
     assert [a for a in props["action"]["enum"] if a.startswith("dev")] == ["dev_list", "dev_start", "dev_tell"]
 
 
@@ -178,7 +177,7 @@ def test_target_and_decision_fields_are_invalid(d, field):
 
 
 def test_description_and_guide_explain_the_pair_rule():
-    assert HEAD_GUIDE_GEN == 8  # 안내문의 뜻이 바뀌었다: 대화 중인 헤드 세션도 새 안내를 받는다
+    assert HEAD_GUIDE_GEN == 9  # 안내문의 뜻이 바뀌었다: 대화 중인 헤드 세션도 새 안내를 받는다
     for text in (TOOL_SCHEMA["description"], GUIDE_TEXT):
         for phrase in ("connect 대신 dev_list·dev_start·dev_tell", "저장소는 airport-HEJO 하나이며 고를 수 없습니다",
                        "헤드 주제 하나는 개발 하나와 짝입니다", "먼저 dev_list를 봅니다", "같은 개발의 지시는 dev_tell로 잇고",
@@ -386,9 +385,9 @@ def test_tell_without_a_pair(d):
     (503, None, DEV_UNCONFIRMED, DEV_UNCONFIRMED),
     (503, {"reason": "daemon_stopped"}, DEV_NOT_READY, DEV_NOT_READY),
     (503, {"hold": "not_ready"}, DEV_NOT_READY, DEV_NOT_READY),
-    (403, None, DEV_NO_LEAD, DEV_NOT_LINKABLE),   # dev_start: 팀장 미지정, 대상 정책에 public 없음(AC-16)
-    (404, None, DEV_NO_LEAD, DEV_NOT_FOUND),
-    (422, None, DEV_NO_LEAD, DEV_NOT_LINKABLE),
+    (403, None, DEV_REJECTED, DEV_NOT_LINKABLE),  # dev_start: 표시가 없으면 원인을 지어내지 않는다
+    (404, None, DEV_REJECTED, DEV_NOT_FOUND),
+    (422, None, DEV_REJECTED, DEV_NOT_LINKABLE),
     (500, None, DEV_REJECTED, DEV_REJECTED),
 ])
 def test_reason_by_error_status(d, status, details, start, tell):

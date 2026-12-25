@@ -440,6 +440,19 @@ final class TerminalModel {
     private(set) var isCompressing = false
     /// 펼친 고객 카드의 메시지 id(기본은 접힘. 길지 않은 카드는 접히지 않는다).
     private(set) var expandedCards: Set<String> = []
+    /// 응답을 기다리는 설정 카드와 되돌리기의 id. 같은 것을 두 번 보내지 않고 화면의 단추도 끈다.
+    private(set) var settingsInFlight: Set<String> = []
+    /// 설정 카드에서 뺀 줄의 id. 카드가 화면 밖에 나갔다 와도 남는다.
+    private(set) var skippedSettings: Set<String> = []
+    /// 되돌리기를 보냈고 맥의 결과를 기다리는 줄의 id. 서버는 그때까지 `applied`로 준다.
+    private(set) var undoingSettings: Set<String> = []
+    /// 상태와 상관없이 다시 읽을 메시지의 id(카드 답이 404·409로 거절됐을 때).
+    @ObservationIgnored private var staleSettingMessages: Set<String> = []
+    @ObservationIgnored private var settingRead: Task<Void, Never>?
+    /// 헤드가 서버 설정을 바꾼 뒤의 목록 다시 읽기. 읽는 사이 또 바뀌면 한 번 더 읽는다.
+    @ObservationIgnored private var listReload: Task<Void, Never>?
+    @ObservationIgnored private var needsListReload = false
+    @ObservationIgnored private var needsHeadReload = false
     /// 대화 복사(H9)가 전체 기록을 읽는 중이다(버튼 비활성, 중복 누름 방지).
     private(set) var isCopyingConversation = false
     /// 대화 복사가 끝난 뒤 약 2초 보이는 안내('대화 N개를 복사했어요'). 그 주제를 보고 있을 때만 화면에 나온다.
@@ -972,6 +985,16 @@ final class TerminalModel {
         undoRequested = []
         isCompressing = false
         expandedCards = []
+        settingsInFlight = []
+        skippedSettings = []
+        undoingSettings = []
+        staleSettingMessages = []
+        settingRead?.cancel()
+        settingRead = nil
+        listReload?.cancel()
+        listReload = nil
+        needsListReload = false
+        needsHeadReload = false
         cardButtonTrackers = [:]
         browserNoteTracker.reset()
     }
@@ -1777,6 +1800,137 @@ final class TerminalModel {
         }
     }
 
+    // MARK: 헤드가 바꾼 설정(계약 6절 **헤드가 바꾸는 설정**)
+
+    func toggleSetting(_ id: String) {
+        if skippedSettings.remove(id) == nil { skippedSettings.insert(id) }
+    }
+
+    /// 확인 카드에 답한다. 바꾸기는 언제나 화면에 보인 줄 중 고른 것만 적어 보낸다. 그 사이 카드에 더해진 줄이 보지 않은 채 바뀌면 안 된다.
+    func answerSettingCard(_ card: SettingCard, in message: Message, action: SettingCardAction) async {
+        let picked = card.picked(skipping: skippedSettings)
+        guard action == .deny || !picked.isEmpty else { return }
+        let only = action == .apply ? picked : nil
+        let device = RemoteDevice.id(defaults: settingsDefaults)
+        await changeSettings(id: card.id, in: message, failure: action == .apply ? "설정을 바꾸지 못했어요" : "취소하지 못했어요") {
+            try await $0.answerSettingCard(id: card.id, action: action, only: only, deviceID: device)
+        }
+    }
+
+    func undoSettingChange(_ change: SettingChange, in message: Message) async {
+        await changeSettings(id: change.id, in: message, failure: "되돌리지 못했어요") { try await $0.undoSettingChange(id: change.id) }
+    }
+
+    private func changeSettings(
+        id: String, in message: Message, failure: String, _ call: (PluginClient) async throws -> SettingChangeResult
+    ) async {
+        guard let plugin = clients?.plugin, settingsInFlight.insert(id).inserted else { return }
+        let generation = avatars.generation
+        defer { if generation == avatars.generation { settingsInFlight.remove(id) } }
+        notice = nil
+        do {
+            let result = try await call(plugin)
+            guard generation == avatars.generation, !deletedTopics.contains(message.topicID) else { return }
+            // 되돌리기를 받았는데 아직 `applied`면 맥이 결과를 보고할 때까지 기다린다.
+            undoingSettings.formUnion(result.changes.filter { $0.id == id && $0.state == .applied }.map(\.id))
+            let changes = Dictionary(result.changes.map { ($0.id, $0) }, uniquingKeysWith: { $1 })
+            let update: @Sendable (inout Message) -> Void = { $0.settingChanges = $0.settingChanges?.map { changes[$0.id] ?? $0 } }
+            // 목록의 발행은 한 박자 늦다. 그 사이 옛 카드를 또 누르지 못하게 화면의 값도 바로 바꾼다.
+            if let index = messages.items.firstIndex(where: { $0.id == message.id }) { update(&messages.items[index]) }
+            await messagesLoader?.modify(id: message.id, update)
+            // 답하기 전에 시작한 읽기는 옛 상태일 수 있다.
+            if settingRead != nil { refreshSettingChanges() }
+            reloadAfterSettings(result.changes)
+            guard let topic = result.topic else {
+                // 카드가 이 주제를 지웠다. 삭제에는 이벤트가 없다.
+                recordDeletion(message.topicID, projectID: nil, connectionID: plugin.connectionID)
+                return
+            }
+            applyToPending(.topicUpdated(TopicUpdatedData(topic: topic, previousStatus: topic.status, reason: .status, takeoff: false)))
+            reconcileArrival(topic)
+            if fallbackTopic?.id == topic.id { fallbackTopic = topic }
+            await topicsLoader?.replace(topic)
+        } catch {
+            guard generation == avatars.generation, !deletedTopics.contains(message.topicID) else { return }
+            let error = hejoError(error)
+            let isMissing = error.serverMessage?.code == "setting_not_found"
+            notice = "\(failure): \(isMissing ? "이 설정 변경을 찾지 못했어요." : describe(error))"
+            switch error {
+            case .conflict, .notFound, .http(status: 404, _):
+                staleSettingMessages.insert(message.id)
+                refreshSettingChanges()
+            default: break
+            }
+        }
+    }
+
+    /// 결과를 기다리는 설정 줄의 상태를 다시 읽는다. 답이 끝난 뒤의 변화는 `topic.updated`로만 알 수 있다.
+    /// 목록을 통째로 다시 받으면 위로 올려 읽던 글이 빠지고 쓰는 중인 글도 바뀌므로, 같은 조회에서 설정 줄만 옮겨 적는다.
+    /// 이벤트와 사용자 조작만 이 읽기를 시작한다. 앞의 읽기가 남아 있으면 버리고 새로 읽는다.
+    private func refreshSettingChanges() {
+        settingRead?.cancel()
+        settingRead = Task { [weak self] in
+            await self?.readSettingChanges()
+            if !Task.isCancelled { self?.settingRead = nil }
+        }
+    }
+
+    private func readSettingChanges() async {
+        guard let plugin = pluginClient, let loader = messagesLoader, let topicID = selectedTopicID else { return }
+        let isOpen = { (change: SettingChange) in
+            [.waiting, .sent].contains(change.state) || self.undoingSettings.contains(change.id)
+        }
+        var wanted: [String: Message] = [:]
+        for message in await loader.state.items
+        where staleSettingMessages.contains(message.id) || message.settingChanges?.contains(where: isOpen) == true {
+            wanted[message.id] = message
+        }
+        var cursor: String?
+        while let oldest = wanted.values.map(\.seq).min(), !Task.isCancelled {
+            guard let page = try? await plugin.messages(topicID: topicID, before: cursor), !Task.isCancelled, messagesLoader === loader
+            else { return }
+            for message in page.items {
+                guard let old = wanted.removeValue(forKey: message.id) else { continue }
+                let changes = message.settingChanges
+                await loader.modify(id: message.id) { $0.settingChanges = changes }
+                staleSettingMessages.remove(message.id)
+                undoingSettings.subtract((changes ?? []).filter { $0.state != .applied || $0.canUndo }.map(\.id))
+                // 웹앱에서 누른 카드도 여기서 처음 안다.
+                reloadAfterSettings((changes ?? []).filter { old.settingChanges?.contains($0) != true })
+            }
+            guard let next = page.page.before, let first = page.items.first, first.seq > oldest else { return }
+            cursor = next
+        }
+    }
+
+    /// 헤드가 서버 설정을 바꿨으면 목록을 다시 읽는다. 프로젝트 만들기·삭제와 헤드 교체에는 이벤트가 없다. 지난 대화를 불러올 때는 부르지 않는다.
+    private func reloadAfterSettings(_ changes: [SettingChange]) {
+        let changed = changes.filter { $0.area == "server" && [.applied, .undone].contains($0.state) }
+        guard !changed.isEmpty else { return }
+        needsListReload = true
+        // 간단 창은 헤드를 다시 읽는 동안 대화를 가리므로 헤드가 바뀌었을 때만 읽는다.
+        if presentation.mode == .full || changed.contains(where: { $0.key == "head.profile" }) { needsHeadReload = true }
+        guard listReload == nil else { return }
+        listReload = Task { [weak self] in
+            while let self, self.needsListReload, !Task.isCancelled { await self.reloadLists() }
+            if !Task.isCancelled { self?.listReload = nil }
+        }
+    }
+
+    private func reloadLists() async {
+        guard let plugin = pluginClient else { return needsListReload = false }
+        let readsHead = needsHeadReload
+        needsListReload = false
+        needsHeadReload = false
+        await projectsLoader?.reload()
+        guard !Task.isCancelled else { return }
+        if readsHead { await refreshHead() }
+        // 관제실을 보고 있으면 헤드를 읽을 때 그 주제 목록도 함께 읽는다.
+        if !readsHead || !isHeadSelected { await topicsLoader?.reload() }
+        guard !Task.isCancelled else { return }
+        await loadPendingAndSummary(plugin: plugin)
+    }
+
     // MARK: 만들기
 
     /// 새 프로젝트. 실패 안내 문구를 돌려준다(성공이면 `nil`).
@@ -2178,9 +2332,9 @@ final class TerminalModel {
         let artifact = inArtifacts ? artifacts.outgoing(topicID: topicID) : nil
         let recipients = artifact.map { [$0.profile] } ?? composerRecipient.explicitRecipients
         let ids = snapshot.uploadedAttachmentIDs
-        if artifact == nil, presentation.mode == .full, ids.isEmpty, recipients == nil, head?.isAssigned == true,
-           selectedTopic?.defaultRecipient?.profile == head?.profile,
-           let request = BrowserPreviewRequest(body) {
+        // 멘션 없이 보내는 글을 지금의 헤드가 받는가.
+        let toHead = recipients == nil && head?.isAssigned == true && selectedTopic?.defaultRecipient?.profile == head?.profile
+        if artifact == nil, presentation.mode == .full, ids.isEmpty, toHead, let request = BrowserPreviewRequest(body) {
             if let id = browserHistory.reopen(topicID: topicID, past: request.past) {
                 browserScrollTarget = id
                 browserScrollRevision += 1
@@ -2191,7 +2345,8 @@ final class TerminalModel {
             mutateDraft(topicID) { $0.didSend(snapshot) }
             return true
         }
-        if artifact == nil, ids.isEmpty, recipients?.isEmpty != false, let context = navigation.context,
+        // 헤드는 설정을 스스로 다룬다. 조회와 변경 모두 앱이 가로채지 않고 헤드에게 보낸다(계약 1.12절 **헤드에게 보낸 글**).
+        if artifact == nil, ids.isEmpty, recipients?.isEmpty != false, !toHead, let context = navigation.context,
            let response = NaturalControl.handle(body, context: context) {
             notice = response
             mutateDraft(topicID) { $0.didSend(snapshot) }
@@ -3350,6 +3505,7 @@ final class TerminalModel {
                     default: if state.items.contains(where: { $0.id == data.topic.id && $0 != data.topic }) { await loader.replace(data.topic) }
                     }
                 }
+                refreshSettingChanges()
             }
             refreshProject(data.topic.projectID)
             // 보관할 때 뺀 `origin`은 서버만 안다.
@@ -3377,6 +3533,8 @@ final class TerminalModel {
             if let topicID = selectedTopicID { await messagesLoader?.apply(event, topicID: topicID) }
         case .messageCompleted(let data):
             tickets.seed(data.message)
+            // 카드 없이 바로 바꾼 서버 설정은 이 이벤트로만 알 수 있다.
+            reloadAfterSettings(data.message.settingChanges ?? [])
             if data.topicID == data.message.topicID {
                 // 프로젝트를 모르면 nil로 넘겨 안 읽음은 주제 기준으로만 남긴다(틀린 프로젝트에 표시하지 않는다).
                 let project = takeoff.knownProject[data.topicID]

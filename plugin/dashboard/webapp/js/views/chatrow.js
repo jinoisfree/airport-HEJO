@@ -6,6 +6,7 @@ import { h, icon, shortTime } from '../dom.js';
 import { markdownUpdater } from '../markdown.js';
 import { artifactChip } from './artifact.js';
 import { createCard } from './card.js';
+import { createSettingChanges } from './settingchanges.js';
 
 const COPIED_MS = 1500;
 const AVATAR_PX = 66;                 // 지름 22px을 3배 화면에 그리는 크기
@@ -209,9 +210,10 @@ function mountAgent(node, body, deps, profile, card) {
   const stamp = h('div', { class: 'chatrow-slot' });
   const frame = h('div', { class: 'chatrow-frame' }, body.node, state, stamp);
   const links = h('div', { class: 'chatrow-links' });
+  const settings = createSettingChanges(deps);
   const recovery = h('div', { class: 'chatrow-recovery' });
   node.append(h('div', { class: 'chatrow-head' }, avatar.node, h('span', { class: 'chatrow-who' }, name, time), deep, rating, copy),
-    rateError, frame, card.actions, files.node, links, h('div', { class: 'chatrow-foot' }, flight.node, recovery));
+    rateError, frame, card.actions, files.node, links, settings.node, h('div', { class: 'chatrow-foot' }, flight.node, recovery));
 
   let message = null;
   let context = null;
@@ -310,6 +312,7 @@ function mountAgent(node, body, deps, profile, card) {
       card.update({ card: message.card, buttons: context.buttons, isInstagram: context.isInstagram });
       files.update(message);
       drawLinks((message.delegations || []).map((item) => ({ topicId: item.topic_id, isReport: item.role === 'report', text: delegationText(item, context) })));
+      settings.update(message, context.settingAnswers ?? {});
       flight.update(message);
       renderRecovery();
     },

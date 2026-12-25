@@ -109,6 +109,7 @@ export function applyEvent(state, event) {
     case 'message.delta':
     case 'message.activity':
     case 'message.completed':
+    case 'setting.changed': // 서버의 이벤트가 아니다. 설정 카드의 응답을 session이 이 모양으로 넣는다
       return applyMessageEvent(state, event);
     case 'approval.requested':
     case 'question.requested':
@@ -136,7 +137,17 @@ export function applyChatEvent(chat, { type, data }) {
   if (type === 'message.delta') return addDelta(chat, data);
   if (type === 'message.activity') return addActivity(chat, data);
   if (type === 'message.completed') return putMessage(dropStream(chat, data.message.id), data.message);
+  if (type === 'setting.changed') return putSettings(chat, data.changes);
   return chat;
+}
+
+/** 답에 붙은 설정 변경을 id로 맞춰 새 값으로 바꾼다. */
+function putSettings(chat, changes) {
+  const fresh = new Map(changes.map((change) => [change.id, change]));
+  const has = (message) => message.setting_changes?.some(({ id }) => fresh.has(id));
+  if (!chat.items.some(has)) return chat;
+  return { ...chat, items: chat.items.map((message) => (has(message)
+    ? { ...message, setting_changes: message.setting_changes.map((change) => fresh.get(change.id) ?? change) } : message)) };
 }
 
 const isFinished = (message) => message.state !== 'streaming';
@@ -289,9 +300,9 @@ function dropCard(state, id) {
 
 function applyPendingEvent(state, { type, data }) {
   if (type === 'topic.updated') {
-    const { id, project_id: projectId, archived, status, pending_count: count, dev_link: link } = data.topic;
-    // 허락·질문 없이 HOLDING이면 고객 카드가, 개발 짝에 attention이 있으면 개발 결정이 답을 기다린다(계약 8절).
-    const waits = !archived && ((status === 'HOLDING' && count === 0) || Boolean(link?.attention));
+    const { id, project_id: projectId, archived, status, pending_count: count, dev_link: link, setting_waiting: isSetting } = data.topic;
+    // 허락·질문 없이 HOLDING이면 고객 카드가, 개발 짝에 attention이 있으면 개발 결정이, setting_waiting이면 설정 카드가 답을 기다린다(계약 8절).
+    const waits = !archived && ((status === 'HOLDING' && count === 0) || Boolean(link?.attention) || isSetting === true);
     const next = archived ? dropOrigins(state, new Set([id])) : state;
     if (waits === next.cardTopicIds.includes(id)) return next;
     return waits
@@ -577,9 +588,9 @@ export function applyDeliveryEvent(state, { type, data }) {
 const SILENT_REPLIES = Object.freeze(['[silent]', 'silent', 'no_reply', 'no reply']);
 const SILENT_CHARS = 64;
 
-/** Hermes의 '답하지 않음' 표시뿐인 답. 말풍선을 그리지 않고 새 답으로도 세지 않는다. 실패한 답은 오류를 보여야 하므로 아니다. */
+/** Hermes의 '답하지 않음' 표시뿐인 답. 말풍선을 그리지 않고 새 답으로도 세지 않는다. 실패한 답은 오류를, 설정 줄이 붙은 답은 카드를 보여야 하므로 아니다. */
 export function isSilent(message) {
-  return message.author_kind === 'agent' && message.state !== 'failed' && !message.card
+  return message.author_kind === 'agent' && message.state !== 'failed' && !message.card && !message.setting_changes
     && message.text.length <= SILENT_CHARS && SILENT_REPLIES.includes(message.text.trim().toLowerCase());
 }
 

@@ -18,6 +18,8 @@
   문장·상세는 옮기지 않는다. 시작 선택·질문 답·검토·푸시와 저장소 선택은 여기에 없다(사용자가 카드로 한다).
 - `schedule_*`은 Hermes 예약을 보고 만들고 바꾼다. 여기서는 인자·턴 조건·관리 범위만 보고 나머지는 주입받은 창구(`schedules()`,
   `types.ScheduleP`)가 맡는다. `schedule_list`가 아니면 사용자 글에 답하는 턴에서만 받는다(계약 1.9.1절 **예약 다루기**).
+- `settings_*`은 HEJO 설정을 보고 바꾸고 맥 앱 화면을 연다. 여기서는 인자·턴 조건만 보고 어떤 설정이 있고 무엇이 확인 카드를
+  받는지는 주입받은 창구(`settings()`, `types.SettingsP`)가 정한다(계약 1.9.1절 **설정 다루기**).
 """
 
 from __future__ import annotations
@@ -39,6 +41,7 @@ from ..constants import (
     SCHEDULE_REASON_MAX_CHARS,
 )
 from ..errors import ApiError, RelayError
+from ..head_settings.row import AREAS
 from ..routing import flight_code
 from .claude_memory import is_claude_id
 from .connect import EMPTY_INSTRUCTION, PRIVATE_SESSION
@@ -50,8 +53,10 @@ from .recall import (
     MAIL_DELEGATION_GUIDE,
     RECALL_BODY_MAX_CHARS,
     SCHEDULE_GUIDE,
+    SETTINGS_GUIDE,
 )
 from .types import (
+    AnsweringTurn,
     ClaudeMemoryP,
     CURRENT_STATUSES,
     DevP,
@@ -140,6 +145,15 @@ TOOL_SCHEMA = {
         "false면 실행 중이 아니었습니다. "
         "schedule_*의 profile이 없으면 헤드 자신의 예약입니다. schedule_list 말고는 사용자 글에 답하는 턴에서만 됩니다. "
         f"{SCHEDULE_GUIDE} "
+        "settings_list {area?, profile?, project_id?}: 바꿀 수 있는 설정과 지금 값, 고를 수 있는 값(choices), 확인 카드 여부(card). "
+        "items가 있는 줄은 key 뒤에 /와 item을 붙여 바꿉니다(예: agent.toolset/web). "
+        "settings_set {key, value, profile?, project_id?, topic_id?}: 설정 하나를 바꿉니다. value는 꼭 주고 null도 값입니다. "
+        "settings_*의 profile이 없으면 헤드 자신, project_id·topic_id가 없으면 지금 프로젝트와 주제입니다. "
+        "settings_open {screen}: 맥 앱의 설정 화면을 엽니다. screen은 vault(금고), login(로그인), permission(macOS 알림 권한), "
+        "studioAccounts(계정 연결), employee(직원 사진·공유 라이브러리), preview(펫 미리보기), headMemory(관제 기록부) 등입니다. "
+        "opened가 false면 열리지 않은 것이니 place의 위치를 말해 줍니다. "
+        "settings_set과 settings_open은 사용자 글에 답하는 턴에서만 됩니다. "
+        f"{SETTINGS_GUIDE} "
         "files {}: 헤드 저장소 파일 목록(최근 것부터). "
         "file_save {path, name?}: 헤드가 만든 파일(절대 경로)을 저장소에 넣고 file_id를 받습니다. "
         "file_delete {file_id}: 저장소 파일을 지웁니다. "
@@ -164,7 +178,8 @@ TOOL_SCHEMA = {
                                                           "files", "file_save", "file_delete",
                                                           "dev_list", "dev_start", "dev_tell",
                                                           "schedule_list", "schedule_add", "schedule_change", "schedule_pause",
-                                                          "schedule_resume", "schedule_run", "schedule_stop", "schedule_remove"]},
+                                                          "schedule_resume", "schedule_run", "schedule_stop", "schedule_remove",
+                                                          "settings_list", "settings_set", "settings_open"]},
                     "project_id": {"type": "string"},
                     "query": {"type": "string"},
                     "refresh": {"type": "boolean"},
@@ -175,7 +190,8 @@ TOOL_SCHEMA = {
                     "topic_id": {"type": "string"},
                     "seq_from": {"type": "integer", "minimum": 0},
                     "seq_to": {"type": "integer", "minimum": 0},
-                    "profile": {"type": "string", "description": "connect 대상 직원 프로필, schedule_*에서는 예약을 실행하는 직원"},
+                    "profile": {"type": "string", "description": "connect 대상 직원 프로필, schedule_*에서는 예약을 실행하는 직원, "
+                                                                 "settings_*에서는 설정을 바꿀 직원"},
                     "title": {"type": "string", "description": "connect로 새 주제를 만들 때 또는 dev_start의 제목"},
                     "memory_ids": {"type": "array", "items": {"type": "string"}},
                     "note": {"type": "string", "description": "connect 브리핑에 붙일 헤드 메모"},
@@ -191,6 +207,10 @@ TOOL_SCHEMA = {
                     "when": {"type": "string", "description": "예약 일정. cron식 다섯 칸, ISO-8601 날짜와 시각, every 3h 가운데 하나"},
                     "job_id": {"type": "string", "description": "schedule_list가 준 예약 번호"},
                     "reason": {"type": "string", "description": "schedule_stop으로 멈추는 이유"},
+                    "area": {"type": "string", "enum": list(AREAS), "description": "settings_list로 볼 설정 묶음"},
+                    "key": {"type": "string", "description": "settings_list가 준 설정 key"},
+                    "value": {"description": "settings_set의 새 값. choices에 맞는 JSON 값(글·숫자·참거짓·목록·객체·null)"},
+                    "screen": {"type": "string", "description": "settings_open으로 열 화면 이름"},
                     "file_id": {"type": "string", "description": "file_delete로 지울 저장소 file_id"},
                     "line": {"type": "string"},
                     "body": {"type": "string"},
@@ -232,7 +252,11 @@ DEV_NOT_LINKABLE = "이 헤드 주제에서 이어 갈 수 없는 개발입니�
 DEV_NO_PAIR = "이 헤드 주제와 짝인 개발이 없습니다. dev_list의 후보를 topic_id로 고르거나 dev_start로 새로 시작하세요."
 DEV_NOT_FOUND = "그 개발을 찾을 수 없습니다. dev_list로 다시 확인하세요."
 DEV_NOT_READY = "개발 준비가 끝나지 않았습니다. AI 개발실의 연결 상태를 확인하라고 사용자에게 알리세요."
-DEV_NO_LEAD = "개발팀장이나 개발 저장소가 지정되지 않아 맡길 수 없습니다. AI 개발실의 설정을 확인하라고 사용자에게 알리세요."
+DEV_NO_LEAD = ("개발팀장이 없어 맡길 수 없습니다. 개발팀장은 settings_set의 studio.lead로 지정할 수 있습니다. 사용자가 부탁한 직원이 "
+               "있으면 그 직원으로 지정하고, 없으면 누구로 할지 사용자에게 물으세요.")
+DEV_NO_TARGET = ("개발할 저장소가 등록되지 않아 맡길 수 없습니다. 서버 관리자가 서버에서 등록하는 값이라 헤드와 앱 설정에서는 바꿀 수 "
+                 "없다고 사용자에게 알리세요.")
+DEV_LEAD_CHAT = "개발팀장과의 대화를 열지 못해 맡기지 못했습니다. 잠시 뒤 다시 시도하세요."
 DEV_UNCONFIRMED = ("AI 개발실의 응답을 확인하지 못했습니다. 지시가 이미 전달됐을 수 있으니 dev_list로 확인하고, 다시 보낼 때는 같은 "
                    "내용으로 보내세요.")
 DEV_LIST_FAILED = "지금 AI 개발실의 상태를 읽지 못했습니다. 잠시 뒤 다시 확인하세요."
@@ -241,6 +265,9 @@ DEV_LEAD_TOPIC = ("이 주제는 개발팀장과의 대화라 여기서는 개�
                   "알리세요.")
 DEV_LEAD_ARCHIVED = ("그 개발의 팀장 대화가 보관돼 있어 지시를 보낼 수 없습니다. dev_list의 다른 후보를 고르거나 dev_start로 "
                      "새로 시작하세요.")
+# 개발 작업 서비스가 상세의 `head`로 밝힌 원인 → 문장
+DEV_MARKED = {"no_lead": DEV_NO_LEAD, "no_target": DEV_NO_TARGET, "lead_chat": DEV_LEAD_CHAT,
+              "lead_topic": DEV_LEAD_TOPIC}  # lead_topic: 헤드 주제가 팀장 대화 주제 자신이다
 
 # 예약(schedule_*)의 거절 사유. 일정·주제·Hermes 쪽 사유는 창구(`head_schedule`)가 준다
 SCHEDULE_UNAVAILABLE = "예약 기능이 준비되지 않았습니다."
@@ -251,6 +278,11 @@ SCHEDULE_BAD_NAME = f"예약 이름은 1~{SCHEDULE_NAME_MAX_CHARS}자여야 합�
 SCHEDULE_BAD_PROMPT = f"예약한 할 일은 1~{SCHEDULE_PROMPT_MAX_CHARS}자여야 합니다."
 SCHEDULE_LONG_REASON = f"멈추는 이유는 {SCHEDULE_REASON_MAX_CHARS}자를 넘을 수 없습니다."
 
+# 설정(settings_*)의 거절 사유. 모르는 설정·값·화면의 사유는 창구(`head_settings.desk`)가 준다
+SETTINGS_UNAVAILABLE = "설정 기능이 준비되지 않았습니다."
+SETTINGS_NO_ORIGIN = "지금 답하고 있는 사용자 글이 없어 설정을 바꾸거나 화면을 열 수 없습니다."
+SETTINGS_RELAY_TURN = "직원 보고에 답하는 턴에서는 설정을 바꾸거나 화면을 열 수 없습니다. 사용자의 글을 받은 뒤에 하세요."
+
 # 헤드에게 보이는 개발 행의 필드. 그 밖의 값(작업 id 등)은 어댑터가 주어도 내보내지 않는다
 DEV_LIST_ROW = ("topic_id", "flight", "title", "state", "attention", "stage", "status", "hold", "updated_at", "linked")
 DEV_START_ROW = ("topic_id", "flight", "title", "created")
@@ -260,7 +292,7 @@ NOTE_KINDS = (KIND_DECISION, KIND_OPEN_ITEM, KIND_USER_FACT, KIND_TOPIC_SUMMARY,
 # 깨우기 턴(계약 1.9.1절 **깨우기 턴의 거절**)에서 받는 읽기 action
 WAKE_ACTIONS = ("index", "search", "read", "files")
 
-# action → (필수 필드, 선택 필드). 값은 기대하는 형
+# action → (필수 필드, 선택 필드). 값은 기대하는 형(object는 아무 JSON 값)
 _FIELDS: dict[str, tuple[dict[str, type], dict[str, type]]] = {
     "index": ({}, {"project_id": str}),
     "search": ({"query": str}, {"kind": str, "include_old": bool, "limit": int, "refresh": bool}),
@@ -286,10 +318,13 @@ _FIELDS: dict[str, tuple[dict[str, type], dict[str, type]]] = {
     "schedule_run": ({"job_id": str}, {"profile": str}),
     "schedule_stop": ({"job_id": str}, {"profile": str, "reason": str}),
     "schedule_remove": ({"job_id": str}, {"profile": str}),
+    "settings_list": ({}, {"area": str, "profile": str, "project_id": str}),
+    "settings_set": ({"key": str, "value": object}, {"profile": str, "project_id": str, "topic_id": str}),
+    "settings_open": ({"screen": str}, {}),
 }
 _UNSAFE = re.compile("[\x00\ud800-\udfff]")  # DB와 명령 인자에 넣을 수 없는 글자
-# action → null 값이 "없는 필드"가 아니라 값 자체인 필드(remind의 remind_at: null은 날짜 지우기)
-_NULLABLE: dict[str, tuple[str, ...]] = {"remind": ("remind_at",)}
+# action → null 값이 "없는 필드"가 아니라 값 자체인 필드(remind의 remind_at: null은 날짜 지우기, settings_set의 value)
+_NULLABLE: dict[str, tuple[str, ...]] = {"remind": ("remind_at",), "settings_set": ("value",)}
 
 log = logging.getLogger("hejo_app")
 
@@ -370,6 +405,17 @@ def _schedule_prompt(prompt: str) -> str:
     return prompt
 
 
+def _settings_safe(value: Any) -> None:
+    """설정 값(아무 JSON 값) 안의 글에도 DB에 넣을 수 없는 글자가 없어야 한다."""
+    if isinstance(value, str) and _UNSAFE.search(value):
+        raise _BadArgs
+    if isinstance(value, dict):
+        value = [*value, *value.values()]
+    if isinstance(value, list):
+        for part in value:
+            _settings_safe(part)
+
+
 class HeadOps:
     """같은 프로세스의 헤드 모듈로 도구 호출 하나를 처리한다."""
 
@@ -407,6 +453,8 @@ class HeadOps:
                     return refuse(WAKE_TURN)
             if action in ("note", "file_save") and self.external is not None and self.external.is_private(flags):
                 return refuse(PRIVATE_SESSION)
+            if action in ("settings_set", "settings_open"):
+                fields["turn"] = self._settings_turn(flags, session)
             return _ok(getattr(self, "_" + action)(flags, **fields))
         except _BadArgs:
             return refuse(INVALID_ARGS)
@@ -678,8 +726,8 @@ class HeadOps:
             raise Refused(DEV_UNAVAILABLE)
         return dev
 
-    def _user_origin(self, flags: SessionFlags, no_origin: str, relay_turn: str) -> str:
-        """개발·예약 쓰기의 턴 조건을 보고, 헤드가 답하고 있는 사용자 글의 메시지 id를 돌려준다(깨우기 턴은 `handle`이 막는다)."""
+    def _user_turn(self, flags: SessionFlags, no_origin: str, relay_turn: str) -> AnsweringTurn:
+        """개발·예약·설정 쓰기의 턴 조건을 보고, 헤드가 사용자 글에 답하고 있는 전달을 돌려준다(깨우기 턴은 `handle`이 막는다)."""
         if self.external is not None and self.external.is_private(flags):
             raise Refused(PRIVATE_SESSION)
         turn = self.mem.answering_turn(flags.topic_session_id)
@@ -689,7 +737,11 @@ class HeadOps:
             raise Refused(relay_turn)
         if turn.message.author_kind != "user":
             raise Refused(no_origin)
-        return turn.message.id
+        return turn
+
+    def _user_origin(self, flags: SessionFlags, no_origin: str, relay_turn: str) -> str:
+        """`_user_turn`의 사용자 글의 메시지 id."""
+        return self._user_turn(flags, no_origin, relay_turn).message.id
 
     def _dev_origin(self, flags: SessionFlags) -> str:
         return self._user_origin(flags, DEV_NO_ORIGIN, DEV_RELAY_TURN)
@@ -752,18 +804,18 @@ class HeadOps:
 
     @staticmethod
     def _dev_marked(exc: ApiError) -> str | None:
-        """개발 작업 서비스가 상세의 `head`로 종류를 밝힌 거절의 문장. 표시가 없으면 None."""
+        """개발 작업 서비스가 상세의 `head`로 종류를 밝힌 거절과 503의 문장. 그 밖이면 None."""
         details = exc.details if isinstance(exc.details, dict) else {}
-        if details.get("head") == "lead_topic":
-            return DEV_LEAD_TOPIC          # 헤드 주제가 팀장 대화 주제 자신이다
+        if details.get("head") in DEV_MARKED:  # 원인을 밝혔으면 503이어도 그 문장이다
+            return DEV_MARKED[details["head"]]
+        if exc.status == 503:
+            return HeadOps._dev_unavailable(exc)
         if details.get("head") == "refused":
             # 지시 자체가 거절됐다(같은 글의 두 번째 지시가 아니다)
             return DEV_LEAD_ARCHIVED if exc.code == "topic_archived" else DEV_REJECTED
         return None
 
     def _dev_start_refusal(self, dev: DevP, flags: SessionFlags, exc: ApiError) -> str:
-        if exc.status == 503:
-            return self._dev_unavailable(exc)
         marked = self._dev_marked(exc)
         if marked is not None:
             return marked
@@ -772,12 +824,9 @@ class HeadOps:
             if found is None:
                 return DEV_REJECTED
             return DEV_PAIRED.format(name=self._dev_name(found[0])) if found[0] else DEV_SECOND_WRITE
-        # 제목·지시문은 이미 검사했으므로 남는 거절은 팀장 지정이나 대상 정책이다
-        return DEV_NO_LEAD if exc.status in (403, 404, 422) else DEV_REJECTED
+        return DEV_REJECTED  # 표시가 없으면 원인을 짐작하지 않는다
 
     def _dev_tell_refusal(self, dev: DevP, flags: SessionFlags, exc: ApiError, topic_id: str | None) -> str:
-        if exc.status == 503:
-            return self._dev_unavailable(exc)
         marked = self._dev_marked(exc)
         if marked is not None:
             return marked
@@ -862,6 +911,40 @@ class HeadOps:
     def _schedule_remove(self, flags: SessionFlags, job_id: str, profile: str | None = None) -> list[dict[str, Any]]:
         desk, staff, _ = self._schedule_write(flags, profile)
         return [desk.remove(staff, job_id)]
+
+    # -- 설정(HEJO 설정) ---------------------------------------------------------------------------------------------
+    def _settings_desk(self) -> SettingsP:
+        desk = self.settings() if self.settings is not None else None
+        if desk is None:
+            raise Refused(SETTINGS_UNAVAILABLE)
+        return desk
+
+    def _settings_turn(self, flags: SessionFlags, session: str) -> AnsweringTurn:
+        """설정을 바꾸거나 화면을 열어도 되는 전달. 개발·예약의 조건에 더해, 사용자가 직접 쓴 글에 답하는 차례여야 한다: 후속 답
+        차례와 헤드가 넘긴 글(`route`)에 답하는 차례는 보안 입력과 같은 판정으로 거절한다."""
+        turn = self._user_turn(flags, SETTINGS_NO_ORIGIN, SETTINGS_RELAY_TURN)
+        found = self.mem.secure_input_origin(flags.profile, session, turn.delivery_id)
+        if found is None or found[1] is None:
+            raise Refused(SETTINGS_NO_ORIGIN)
+        return turn
+
+    def _settings_list(self, flags: SessionFlags, area: str | None = None, profile: str | None = None,
+                       project_id: str | None = None) -> list[dict[str, Any]]:
+        if area is not None and area not in AREAS:
+            raise _BadArgs
+        _settings_safe([profile, project_id])
+        return self._settings_desk().list(topic_id=flags.topic_id, area=area, profile=profile, project_id=project_id)
+
+    def _settings_set(self, flags: SessionFlags, turn: AnsweringTurn, key: str, value: Any, profile: str | None = None,
+                      project_id: str | None = None, topic_id: str | None = None) -> list[dict[str, Any]]:
+        _settings_safe([key, value, profile, project_id, topic_id])
+        return [self._settings_desk().set(
+            head_profile=flags.profile, topic_id=flags.topic_id, delivery_id=turn.delivery_id, origin_key=turn.message.id,
+            key=key, value=value, profile=profile, project_id=project_id, target_topic_id=topic_id)]
+
+    def _settings_open(self, flags: SessionFlags, turn: AnsweringTurn, screen: str) -> list[dict[str, Any]]:
+        _settings_safe(screen)
+        return [self._settings_desk().open(screen=screen, topic_id=flags.topic_id, origin_key=turn.message.id)]
 
     # -- note ------------------------------------------------------------------------------------------------------
     def _note(self, flags: SessionFlags, kind: str, line: str, body: str = "", topic_id: str | None = None,

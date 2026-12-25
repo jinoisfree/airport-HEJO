@@ -986,8 +986,11 @@ struct MessageList: View {
 
     private func growthSignature(_ last: Message?) -> String {
         // 나타내는 중인 답의 글자 수는 아직 화면 높이가 아니므로 넣지 않는다(`onRowGrowth`가 대신 알린다).
-        MessageScrollPolicy.growthSignature(
+        let text = MessageScrollPolicy.growthSignature(
             lastID: last?.id, textLength: revealingReply(last) == nil ? last?.text.count ?? 0 : 0, state: last.map { "\($0.state)" } ?? "", activityCount: last?.activities.count ?? 0)
+        // 설정 줄은 카드가 처리되거나 실패 까닭이 붙으면 높이가 바뀐다.
+        let settings = (last?.settingChanges ?? []).map { "|set|\($0.state)" }.joined()
+        return text + settings
     }
 
     private func measure(id: String?, seq: Int?, destination: MessageScrollPolicy.Destination?) -> some View {
@@ -1428,6 +1431,11 @@ struct MessageRow: View {
                 // 라이트는 위임 링크만 표시한다. 빈 값은 현재 주제로 대체하지 않고 사진 읽기를 막는다.
                 DelegationLinksView(links: links, model: model, topicID: light ? "" : message.topicID, headTopicID: message.topicID)
                     .bubbleWidth(.bubble)
+            }
+
+            // 헤드가 바꾼 설정(계약 5절 `setting_changes`): 줄마다 이전 값과 새 값, 답을 기다리는 줄은 확인 카드.
+            if let changes = message.settingChanges, !changes.isEmpty {
+                SettingChangesView(message: message, changes: changes, name: name, model: model)
             }
 
             // H4 종료 연출까지 같은 메시지 뷰를 유지한 뒤 H5 사용 목록으로 접는다.

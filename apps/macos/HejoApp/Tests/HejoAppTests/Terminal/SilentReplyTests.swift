@@ -48,6 +48,17 @@ private let someCard = CustomerCard(cards: [])
         #expect(!SilentReply.isSilent(authorKind: .agent, text: "[SILENT]", hasCard: true))
     }
 
+    // 규칙: 헤드가 설정만 바꾸고 조용히 답해도 확인 카드와 바뀐 줄은 보여야 한다.
+    @Test func settingChangesAreNeverSilent() {
+        var reply = message("m1", seq: 1, text: "[SILENT]")
+        reply.settingChanges = []
+        #expect(SilentReply.isSilent(reply))
+        reply.settingChanges = [SettingChange(
+            id: "set_example_1", key: "app.theme", label: "테마", targetLabel: "", beforeLabel: "시스템", afterLabel: "다크",
+            area: "app", state: .waiting, canUndo: false, createdAt: "2026-01-01T00:00:00Z")]
+        #expect(!SilentReply.isSilent(reply))
+    }
+
     // 규칙: 쓰는 중인 답도 지금까지의 글이 표시와 같으면 숨기고, 글이 더 붙으면 보인다.
     // 실패한 답은 표시와 같은 글이어도 보인다. 긴 글은 표시로 끝나더라도 판정 대상이 아니다.
     @Test func failedRepliesAndLongTextsStayVisible() {

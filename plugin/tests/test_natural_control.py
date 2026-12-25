@@ -4,6 +4,8 @@ import asyncio
 import re
 from types import SimpleNamespace
 
+import pytest
+
 from harness import async_test, make_env
 from hejo_app import natural_control
 from hejo_app.natural_control import NaturalControl
@@ -24,6 +26,145 @@ def _chat(env):
 
 def _confirm(reply):
     return re.search(r"설정 확인 [0-9]{6}", reply)[0]
+
+
+HEAD = "mira"
+OTHER = "atlas"
+REBUILD = "헤드 기억 다시 만들어줘"
+EXPIRED = "확인번호가 다르거나 만료되었습니다. 변경을 다시 요청해 주세요."
+NOTHING_WAITING = "대기 중인 설정 변경이 없습니다."
+WRITES = {"set_toolset", "set_skill", "set_model", "update_config"}
+# 헤드에게는 넘어가고(None) 다른 직원에게는 예전처럼 답하는 글과 그 답의 일부.
+LEFT_TO_HEAD = [
+    ("nova를 헤드로 지정해줘", "헤드를 nova로 지정합니다."),
+    ("헤드 해제해줘", "헤드 지정을 해제합니다."),
+    ("nova 헤드 관리 꺼줘", "nova를 헤드 관리에서 뺍니다."),
+    ("nova 헤드 관리 켜줘", "이미 그 상태입니다."),
+    ("mira 헤드 관리 꺼줘", "헤드 자신은 헤드 관리에서 뺄 수 없습니다."),
+    ("기본 모델을 model-example-2로 바꿔 줘", "2분 안에 ‘설정 확인 "),
+    ("이 주제에서만 추론을 중간으로 바꿔줘", "2분 안에 ‘설정 확인 "),
+    ("추론 높게 해줘", "변경 범위를 지정해 주세요."),
+    ("승인 꺼줘", "승인 해제는 앱에서 직접 확인해 주세요."),
+    ("이 주제 승인 해제해줘", "승인 해제는 앱에서 직접 확인해 주세요."),
+    ("브라우저 켜줘", "도구 browser 끔 → 켬"),
+    ("browser 도구 꺼줘", "이미 요청한 값입니다."),
+    ("스킬 arxiv 켜줘", "스킬 arxiv 끔 → 켬"),
+    ("도구 unknown 켜줘", "목록에서 정확한 이름 하나를 골라 주세요."),
+    ("리서처 example2 고용해줘", "example2 프로필을 새로 만들어 배치합니다."),
+    ("주제 제목을 새이름으로 바꿔줘", "주제 제목 시험 → 새이름"),
+    ("프로젝트 이름을 새이름으로 바꿔줘", "프로젝트 이름 예시 → 새이름"),
+    ("atlas를 담당자로 지정해줘","프로젝트 담당 "),
+    ("지금 설정 알려줘", "이 주제 모델 "),
+    ("승인 설정 알려줘", "이 주제 모델 "),
+    ("직원 목록 알려줘", "nova"),
+    ("도구와 스킬 목록 보여줘", "스킬 "),
+    ("프로젝트 정보", "예시 · 담당 "),
+    ("채팅 관리 도움말", "직원 목록 · 고용 템플릿"),
+]
+
+
+async def _assign(env, profile):
+    revision = env.runtime.head.mem.state().revision
+    view = await env.ok(await env.put("/head", {"profile": profile, "revision": revision}))
+    assert view["profile"] == profile
+    env.fake.calls.clear()
+
+
+def _wrote(env):
+    return [call for call in env.fake.calls if call[0] in WRITES]
+
+
+def _rebuilds(env):
+    return env.runtime.store.scalar("SELECT COUNT(*) FROM head_jobs WHERE kind = 'rebuild'")
+
+
+@pytest.mark.parametrize("text,old_reply", LEFT_TO_HEAD)
+@async_test
+async def test_head_gets_management_text_and_others_keep_old_reply(hermes_home, text, old_reply):
+    """계약 1.12절 **헤드에게 보낸 글**: 넘기는 글은 번호를 만들지도, 기다리던 번호를 지우지도 않는다."""
+    async with make_env(hermes_home) as env:
+        chat = _chat(env)
+        await _assign(env, HEAD)
+        assert await chat(text, profile=HEAD) is None
+        assert await chat("설정 취소", profile=HEAD) is None  # 번호를 만들지 않았다
+        rebuild = _confirm(await chat(REBUILD, profile=HEAD))
+        assert await chat(text, profile=HEAD) is None
+        assert not _wrote(env)
+        assert "시작했습니다" in await chat(rebuild, profile=HEAD)  # 기다리던 번호가 그대로 남았다
+
+        reply = await chat(text, profile=OTHER)
+        assert old_reply in reply
+        waiting = "‘설정 확인 " in reply and "이미 요청한 값" not in reply
+        assert await chat("설정 취소", profile=OTHER) == ("설정 변경을 취소했습니다." if waiting else NOTHING_WAITING)
+
+
+@async_test
+async def test_head_cancel_only_with_waiting_number(hermes_home):
+    async with make_env(hermes_home) as env:
+        chat = _chat(env)
+        await _assign(env, HEAD)
+        assert await chat("설정 취소", profile=HEAD) is None
+        number = _confirm(await chat(REBUILD, profile=HEAD))
+        assert await chat("설정 취소", profile=HEAD) == "설정 변경을 취소했습니다."
+        assert await chat("설정 취소", profile=HEAD) is None
+        assert await chat(number, profile=HEAD) == EXPIRED
+        assert _rebuilds(env) == 0
+        assert await chat("설정 취소", profile=OTHER) == NOTHING_WAITING
+
+
+@pytest.mark.parametrize("text", ["기본 추론을 최대로 변경해", "도구 browser 켜줘", "주제 제목을 새이름으로 바꿔줘",
+                                  "리서처 example2 고용해줘", "nova 헤드 관리 꺼줘", "nova를 헤드로 지정해줘"])
+@async_test
+async def test_number_from_before_becoming_head_is_dropped(hermes_home, text):
+    async with make_env(hermes_home) as env:
+        chat = _chat(env)
+        number = _confirm(await chat(text))
+        await _assign(env, OTHER)
+        assert await chat(number) == EXPIRED
+        assert await chat("설정 취소") is None  # 번호를 버렸다
+        assert not _wrote(env)
+        assert env.runtime.service.get_topic("t")["title"] == "시험"
+        assert "example2" not in env.fake.profiles
+        scope = env.runtime.head.scope
+        assert scope.head() == OTHER and scope.is_managed("nova")
+
+
+@async_test
+async def test_rebuild_number_from_before_becoming_head_still_runs(hermes_home):
+    async with make_env(hermes_home) as env:
+        chat = _chat(env)
+        await _assign(env, HEAD)
+        number = _confirm(await chat(REBUILD))
+        await _assign(env, OTHER)
+        assert "시작했습니다" in await chat(number)
+        assert _rebuilds(env) == 1
+        assert await chat(number) == EXPIRED  # 한 번만 쓴다
+        assert _rebuilds(env) == 1
+
+
+@async_test
+async def test_rebuild_number_in_other_chat_still_stops_when_head_changed(hermes_home):
+    """헤드가 아닌 직원의 대화에서는 예전 그대로 헤드 지정이 바뀌면 다시 묻는다."""
+    async with make_env(hermes_home) as env:
+        chat = _chat(env)
+        await _assign(env, HEAD)
+        number = _confirm(await chat(REBUILD))
+        await _assign(env, "nova")
+        assert await chat(number) == "대상이나 현재 값이 바뀌었거나 시간이 지났습니다. 다시 요청해 주세요."
+        assert _rebuilds(env) == 0
+
+
+@async_test
+async def test_server_without_head_feature_is_unchanged(hermes_home, monkeypatch):
+    async with make_env(hermes_home) as env:
+        chat = _chat(env)
+        service = env.runtime.service
+        monkeypatch.setattr(service, "head", None)
+        monkeypatch.setattr(service, "head_desk", None)
+        assert await chat("설정 취소") == NOTHING_WAITING
+        assert await chat("승인 꺼줘") == "승인 해제는 앱에서 직접 확인해 주세요."
+        assert "켬" in await chat(_confirm(await chat("도구 browser 켜줘")))
+        assert await chat("헤드 상태") is None
 
 
 @async_test

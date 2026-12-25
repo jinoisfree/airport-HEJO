@@ -402,6 +402,8 @@ async def _prepare(env: Env, name: str) -> None:
         store.run("DELETE FROM messages WHERE topic_id = 'topic_example_11' AND seq > 2")
         store.run("DELETE FROM deliveries WHERE topic_id = 'topic_example_11'")
         store.run("UPDATE topics SET last_message_at = '2026-01-01T00:01:00Z' WHERE id = 'topic_example_11'")
+    elif name.startswith(SETTING_EXAMPLES):
+        _prepare_settings(env, name)
     elif name.startswith("head-") or name.startswith(("hire-template-get-", "hire-template-put-")) or name in (
             "hire-template-missing.json", "messages-list-route.json", "messages-list-search.json",
             "messages-list-delegation.json", "pending-list-origin.json"):
@@ -480,6 +482,49 @@ def _prepare_waiting_topic(env: Env, topic: dict[str, Any]) -> None:
             store.run("UPDATE deliveries SET head_relay = ? WHERE id = 'dlv_example_wait2'", (item["delegation_id"],))
             assert mem.delegation_claim(delegation.id, "dlv_example_wait2")
         store.run("UPDATE head_delegations SET id = ? WHERE id = ?", (item["delegation_id"], delegation.id))  # 예시의 id로 값까지 대조한다
+
+
+SETTING_EXAMPLES = ("app-settings-", "head-setting-card-", "head-setting-change-", "messages-list-setting.json", "topics-get-setting.json")
+
+
+def _prepare_settings(env: Env, name: str) -> None:
+    """헤드가 바꾸는 설정 예시의 앞 상태: 관제실 주제의 답 하나와 그 답의 설정 줄 넷(`messages-list-setting.json`의 값 그대로).
+    줄은 표에 직접 넣고, 맥에 바라는 값은 실제 `AppSync`가 만든다."""
+    from hejo_app.head.types import HeadState
+
+    store, seed, topic = env.runtime.store, Seeder(env.runtime), "topic_example_40"
+    rows = json.loads((PLUGIN_EXAMPLES / "messages-list-setting.json").read_text(encoding="utf-8"))["response"]["items"]
+    seed.project("proj_example_head", "관제실", lead="default", members=[("default", "Hermes", None)])
+    store.run("UPDATE projects SET kind = 'head' WHERE id = 'proj_example_head'")
+    env.runtime.head.mem.save_state(HeadState(profile="default", revision=3))
+    seed.topic(topic, "proj_example_head", 9, "설정 바꾸기", last_message_at=rows[1]["completed_at"])
+    seed.session("tsess_example_set", topic, "default")
+    seed.user_message(rows[0]["id"], topic, 1, rows[0]["text"], ["default"])
+    seed.agent_message(rows[1]["id"], topic, 2, "default", rows[1]["delivery_id"], rows[1]["text"])
+    seed.delivery(rows[1]["delivery_id"], rows[0]["id"], topic, "proj_example_head", "default", "tsess_example_set", "done", rows[1]["id"])
+    values = {"agent.reasoning": ("medium", "high"), "app.theme": (None, "dark"), "agent.approval_mode": ("manual", "smart"),
+              "agent.toolset/web": (False, True)}
+    if name == "head-setting-change-undo-ok.json":  # 되돌리려면 지금 값이 바꾼 값과 같아야 한다
+        env.runtime.service.admin.update_config("atlas", {"agent": {"reasoning_effort": "high"}})
+    env.runtime.service.admin.update_config("atlas", {"approvals": {"mode": "manual"}})  # 카드의 이전 값
+    kept = (("set_example_3", "set_example_4") if name.startswith("head-setting-card-") else
+            ("set_example_1",) if name == "head-setting-change-undo-ok.json" else None)  # 카드·되돌리기 예시는 그 줄만 있는 주제다
+    for change in rows[1]["setting_changes"]:
+        if kept and change["id"] not in kept:
+            continue
+        before, after = values[change["key"]]
+        at = {} if change["area"] == "app" else {"profile": "atlas", **({"item": "web"} if "/" in change["key"] else {})}
+        store.run(
+            "INSERT INTO head_setting_changes(id, card_id, head_profile, topic_id, delivery_id, origin_key, digest, key, area, at, label, "
+            "target_label, before_value, after_value, before_label, after_label, undoable, state, created_at, sent_at, resolved_at) "
+            "VALUES (?, ?, 'default', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (change["id"], change["card_id"], topic, rows[1]["delivery_id"], rows[0]["id"], change["id"], change["key"], change["area"],
+             json.dumps(at), change["label"], change["target_label"], None if change["area"] == "app" else json.dumps(before),
+             json.dumps(after), change["before_label"], change["after_label"], int(change["area"] != "app"), change["state"],
+             change["created_at"], change["created_at"] if change["state"] == "sent" else None, change["resolved_at"]))
+    if not kept:
+        env.runtime.service.head_settings.app.want("app.theme", "dark", change_id="set_example_2")
+    seed.baseline()
 
 
 def _fake_skill_fetch(identifier: str, name: str, base: str | None = None):
@@ -1062,6 +1107,8 @@ async def replay(name: str, ex: dict[str, Any], tmp_home: Path) -> list[str]:
             want, got = ({k: v for k, v in body.items() if k != "updated_at"} for body in (ex["response"], response.json()))
             if want != got:
                 problems.append(f"기다리는 주제의 값이 예시와 다르다: {got}")
+        if name.startswith(SETTING_EXAMPLES) and response.json() != _same_times(ex["response"], response.json()):
+            problems.append(f"설정 응답의 값이 예시와 다르다: {response.json()}")
         if name.startswith("attachments-get-"):  # 고정 자료: contract_world의 att_example_1(screenshot.png, 8바이트 PNG 머리)·att_example_2(파일)
             if response.json() != ex["response"]:
                 problems.append("보낸 사진 읽기 응답이 예시 값과 다르다")
@@ -1082,6 +1129,15 @@ async def replay(name: str, ex: dict[str, Any], tmp_home: Path) -> list[str]:
             if _sent_rows(env) != rows_before:
                 problems.append(f"거절한 요청이 저장됐다: {rows_before} -> {_sent_rows(env)}")
     return problems
+
+
+def _same_times(want: Any, got: Any, key: str = "") -> Any:
+    """예시에서 시각만 실제 값으로 바꾼다(없음은 없음이어야 한다). 나머지는 값까지 같아야 한다."""
+    if isinstance(want, dict) and isinstance(got, dict):
+        return {k: _same_times(v, got.get(k), k) for k, v in want.items()}
+    if isinstance(want, list) and isinstance(got, list) and len(want) == len(got):
+        return [_same_times(w, g, key) for w, g in zip(want, got)]
+    return got if key.endswith("_at") and want and got else want
 
 
 def _same_ids(want: Any, got: Any, key: str = "") -> Any:
