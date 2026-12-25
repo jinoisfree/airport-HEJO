@@ -120,7 +120,7 @@ SCHEDULE_NOTE_MAX_BYTES = 16384
 SCHEDULE_REASON_MAX_CHARS = 200
 SCHEDULE_MOVE_GUARD_MINUTES = 10                 # 예정 시각 앞뒤 이만큼은 매일 예약을 옮기지 않는다
 
-HEAD_GUIDE_GEN = 9                               # 헤드 안내문의 판 번호. 안내문 뜻을 바꿀 때 올린다(저장된 값과 다르면 다시 붙인다)
+HEAD_GUIDE_GEN = 10                              # 헤드 안내문의 판 번호. 안내문 뜻을 바꿀 때 올린다(저장된 값과 다르면 다시 붙인다)
 HEAD_GUIDE_GEN_META_KEY = "head_guide_gen"       # `meta`에 적어 두는, 마지막으로 맞춘 안내문 판 번호
 HEAD_SETTING_CARD_HOURS = 24                     # 헤드가 부탁받은 설정의 확인 카드가 유효한 시간. 맥에 보낸 실행의 결과를 기다리는 시간도 같다
 HEAD_SETTING_TIMEOUT_SECONDS = 60                # 도구 스레드가 설정 적용을 기다리는 상한(도구 통로 기한 90초보다 짧다)
