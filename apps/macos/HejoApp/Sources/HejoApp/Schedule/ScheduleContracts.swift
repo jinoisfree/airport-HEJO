@@ -193,12 +193,22 @@ struct ScheduleFact: Identifiable, Equatable {
 }
 
 struct ScheduleRunRow: Identifiable, Equatable {
+    /// 직원의 답. 기록에는 오지 않아 펼칠 때 읽는다.
+    enum Answer: Equatable {
+        case unread, loading
+        case text(String)
+        /// 답 없이 끝났다.
+        case empty
+        case failed(String)
+    }
     let id: String
     let at: Date
     let mark: ScheduleMark
     var duration: TimeInterval?
-    /// 답의 앞부분이나 실패한 까닭.
+    /// 실패하거나 쉰 까닭. 잘 끝났으면 없다.
     var text: String?
+    /// 답이 있을 수 없는 실행(놓침, 시작 실패, 실행 중)이면 `nil`.
+    var answer: Answer?
     /// 결과가 들어간 대화가 있다. `대화에서 보기`를 보인다.
     var opensTopic = false
 }
@@ -275,6 +285,8 @@ struct ScheduleDetailState: Equatable {
     var runsPhase: ScheduleLoadPhase = .idle
     var runs: [ScheduleRunRow] = []
     var canLoadMoreRuns = false
+    /// 점검에서 고른 실행의 번호. 그 기록을 펼치고 보이는 자리로 옮긴다. 다른 예약을 고르면 비운다.
+    var openRun: String?
     var primary: Primary = .run
     var secondary: Secondary = .edit
     var menu: [MenuItem] = []
@@ -606,6 +618,8 @@ enum ScheduleAction: Equatable {
     case setPauseNote(ScheduleID, String)
     case loadMoreRuns
     case retryRuns
+    /// 실행 하나의 답을 읽는다.
+    case readAnswer(runID: String)
     case openPane(ScheduleDetailState.MenuItem)
     case openStopPane
     case closePane

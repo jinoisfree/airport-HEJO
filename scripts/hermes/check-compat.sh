@@ -13,6 +13,7 @@
 #   --learning 은 학습 동작을 관측한다.
 #   --skills 는 격리 직원으로 스킬 장터 종단 시험(T7)을 돈다.
 #   --follow-up [--plugin-src <HEJO 저장소>] 는 백그라운드 완료 뒤의 후속 답(F1~F10)만 검사한다. --plugin-src는 여기서만 쓴다.
+#   --schedule 은 예약(플러그인의 HermesCron·Schedules, 앱이 쓰는 웹앱의 /api/cron)만 검사한다. 실제 예정 시각을 기다려 15분 넘게 걸린다.
 #
 # 1. 후보 받기: 태그를 임시 폴더에 얕게 복제한다(--hermes-src면 그 폴더를 읽기만 한다).
 # 2. 정적 검사(check_compat.py static): 선언 파일(plugin/hejo_app/hermes_surface.json) 대 후보의 공개 API·OpenRPC·메서드 장부·소스.
@@ -31,7 +32,7 @@ PLUGIN="$ROOT/plugin"   # 검사할 HEJO 플러그인. 복사와 선언 파일�
 REPO_URL="https://github.com/NousResearch/hermes-agent.git"
 REF="" SRC="" STATIC_ONLY=0 REPORT="" LOGDIR="" PLUGIN_SRC=""
 MODE=""   # 처음 고른 추가 검사의 이름
-VAULT=0 AGENT_TOOLS=0 BRIDGE=0 DEVROOM=0 LEARNING=0 SKILLS=0 FOLLOW=0
+VAULT=0 AGENT_TOOLS=0 BRIDGE=0 DEVROOM=0 LEARNING=0 SKILLS=0 FOLLOW=0 SCHEDULE=0
 VAULT_ARGS=()
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -48,6 +49,7 @@ while [ $# -gt 0 ]; do
     --learning) LEARNING=1; MODE="${MODE:-$1}"; shift ;;
     --skills) SKILLS=1; MODE="${MODE:-$1}"; shift ;;
     --follow-up) FOLLOW=1; MODE="${MODE:-$1}"; shift ;;
+    --schedule) SCHEDULE=1; MODE="${MODE:-$1}"; shift ;;
     --plugin-src) PLUGIN_SRC="${2:-}"; shift 2 ;;
     --hermes-src) SRC="${2:-}"; shift 2 ;;
     --static-only) STATIC_ONLY=1; shift ;;
@@ -60,7 +62,7 @@ done
 [ -n "$REF" ] || [ -n "$SRC" ] || { echo "--hermes-ref 또는 --hermes-src가 필요합니다" >&2; exit 2; }
 
 # 추가 검사는 가짜 모델의 각본과 임시 홈의 구성이 서로 달라 한 번에 하나만 돈다. 원문 기록을 남기지 않는 새 복제본에서만 돈다.
-if [ -n "$MODE" ] && { [ $((VAULT + AGENT_TOOLS + BRIDGE + DEVROOM + LEARNING + SKILLS + FOLLOW)) -gt 1 ] ||
+if [ -n "$MODE" ] && { [ $((VAULT + AGENT_TOOLS + BRIDGE + DEVROOM + LEARNING + SKILLS + FOLLOW + SCHEDULE)) -gt 1 ] ||
      [ -n "$SRC" ] || [ "$STATIC_ONLY" = 1 ] || [ -n "$LOGDIR" ]; }; then
   echo "$MODE 검사는 --hermes-src, --static-only, --log-dir나 다른 추가 검사와 함께 쓸 수 없습니다" >&2
   exit 2
@@ -197,6 +199,7 @@ if [ "$AGENT_TOOLS" = 1 ]; then MODEL_ARGS+=(--agent-tools); fi
 if [ "$LEARNING" = 1 ]; then MODEL_ARGS+=(--learning); fi
 if [ "$SKILLS" = 1 ]; then MODEL_ARGS+=(--skills); fi
 if [ "$FOLLOW" = 1 ]; then mkdir -p "$T/signals"; MODEL_ARGS+=(--follow-up "$T/signals"); fi
+if [ "$SCHEDULE" = 1 ]; then mkdir -p "$T/signals"; MODEL_ARGS+=(--schedule "$T/signals"); fi
 nohup python3 -I "$ROOT/scripts/hermes/fake_model_server.py" "${MODEL_ARGS[@]}" >/dev/null 2>&1 &
 PIDS+=($!)
 for _ in $(seq 1 50); do [ -s "$T/model.port" ] && break; sleep 0.1; done
@@ -341,7 +344,7 @@ if [ "$BRIDGE" = 1 ]; then
   finish "$BRIDGE_RC"
 fi
 
-if [ "$LEARNING" = 0 ] && [ "$DEVROOM" = 0 ] && [ "$SKILLS" = 0 ] && [ "$FOLLOW" = 0 ]; then
+if [ "$LEARNING" = 0 ] && [ "$DEVROOM" = 0 ] && [ "$SKILLS" = 0 ] && [ "$FOLLOW" = 0 ] && [ "$SCHEDULE" = 0 ]; then
   # 1) 옛 경로 세션(공유 게이트웨이가 뜨기 전, 옛 HEJO가 쓰던 tui_gateway 처리기로)
   LEGACY="$(cd "$H/work" && "${ENVV[@]}" "$VPY" "$ROOT/scripts/hermes/compat_continuity.py" legacy-create "$H/work" 2>"$T/legacy.err" | tail -1)" || LEGACY=""
   LEGACY_ID="$(printf '%s' "$LEGACY" | python3 -c 'import json,sys
@@ -381,6 +384,19 @@ if "${ENVV[@]}" "$VPY" "$ROOT/scripts/hermes/check_compat.py" attach >/dev/null 
 else
   note "FAIL gateway attach --json(공개 hermes_command argv): 종료 $?"
 fi
+
+# 운영과 같은 배치: 웹앱을 게이트웨이와 다른 프로세스로 띄운다. 화면은 보지 않으므로 웹 화면을 빌드하지 않는다.
+start_web() {
+  WP="$(free_port)"
+  mkdir -p "$T/web" && echo '<!doctype html>' >"$T/web/index.html"
+  (cd "$H/work" && exec "${ENVV[@]}" HERMES_WEB_DIST="$T/web" HERMES_DASHBOARD_PUBLIC_URL=http://hejo-compat.example.com \
+    "$HERMES_BIN" dashboard --no-open --skip-build --isolated --host 127.0.0.1 --port "$WP") >"$T/web.log" 2>&1 &
+  WEB_PID=$!
+  PIDS+=("$WEB_PID")
+  for _ in $(seq 1 120); do
+    curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$WP/api/status" 2>/dev/null | grep -q 200 && break; sleep 1
+  done
+}
 
 CHECK_RC=0
 if [ "$LEARNING" = 1 ]; then
@@ -441,6 +457,13 @@ elif [ "$FOLLOW" = 1 ]; then
     --home "$HH" --work "$H/work" --signals "$T/signals" --model-log "$T/model.log" || CHECK_RC=1
   grep -E '^PASS ' "$T/items" || true
   grep -E '^OBSERVED follow-up ' "$T/items" | tee -a "$OUT" || true
+elif [ "$SCHEDULE" = 1 ]; then
+  # 웹앱에는 표준 경로 /api/cron만 부른다. HEJO 본체는 compat_schedule.py가 띄운 사본 하나뿐이다.
+  start_web
+  run_check "예약" "${ENVV[@]}" "$VPY" -B "$ROOT/scripts/hermes/compat_schedule.py" --src "$SRC" --home "$HH" --work "$H/work" \
+    --signals "$T/signals" --model-log "$T/model.log" --base "http://127.0.0.1:$WP" --username hejo --password-file "$T/pw" || CHECK_RC=1
+  grep -E '^PASS ' "$T/items" || true
+  grep -E '^OBSERVED 예약 ' "$T/items" | tee -a "$OUT" || true
 else
   # 3) 세션 연속성: 옛 경로 세션을 새 경로가 이어 쓴다(AC-05)
   if [ -n "$LEGACY_ID" ]; then
@@ -454,15 +477,7 @@ else
 
   # 4) 운영과 같은 배치: HEJO 본체가 있는 웹앱을 게이트웨이와 다른 프로세스로 띄워 헤드 전달을 본다.
   #    본체는 한 번에 하나만 살아 있어야 하므로, 게이트웨이의 HEJO를 처음 부르는 5)보다 먼저 하고 끝나면 웹앱을 내린다.
-  WP="$(free_port)"
-  mkdir -p "$T/web" && echo '<!doctype html>' >"$T/web/index.html"   # 화면은 보지 않으므로 웹 화면을 빌드하지 않는다
-  (cd "$H/work" && exec "${ENVV[@]}" HERMES_WEB_DIST="$T/web" HERMES_DASHBOARD_PUBLIC_URL=http://hejo-compat.example.com \
-    "$HERMES_BIN" dashboard --no-open --skip-build --isolated --host 127.0.0.1 --port "$WP") >"$T/web.log" 2>&1 &
-  WEB_PID=$!
-  PIDS+=("$WEB_PID")
-  for _ in $(seq 1 120); do
-    curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$WP/api/status" 2>/dev/null | grep -q 200 && break; sleep 1
-  done
+  start_web
   run_check "헤드 전달" python3 -I "$ROOT/scripts/hermes/check_compat.py" scenario --head --base "http://127.0.0.1:$WP" --username hejo \
     --password-file "$T/pw" --workspace "$H/work/head" --employee hejo-staff || CHECK_RC=1
   kill "$WEB_PID" 2>/dev/null

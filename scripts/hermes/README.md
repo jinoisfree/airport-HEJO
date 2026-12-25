@@ -49,9 +49,10 @@ bash scripts/hermes/check-compat.sh --hermes-ref v1.0.6 --learning --report <저
 bash scripts/hermes/check-compat.sh --hermes-ref <태그> --devroom-profile  # 개발팀장 도구 프로필 대조만 관측
 bash scripts/hermes/check-compat.sh --hermes-ref v1.0.6 --skills --report <저장소 밖 보고서 파일>
 bash scripts/hermes/check-compat.sh --hermes-ref v1.0.6 --follow-up [--plugin-src <HEJO 저장소 폴더>] --report <저장소 밖 보고서 파일>
+bash scripts/hermes/check-compat.sh --hermes-ref v1.0.6 --schedule --report <저장소 밖 보고서 파일>
 ```
 
-- **추가 검사 고르기:** `--vault`(또는 `--vault-rpc-only`)·`--agent-tools`·`--bridge-events`·`--devroom-profile`·`--learning`·`--skills`·`--follow-up`은 한 번에 하나만 고른다.
+- **추가 검사 고르기:** `--vault`(또는 `--vault-rpc-only`)·`--agent-tools`·`--bridge-events`·`--devroom-profile`·`--learning`·`--skills`·`--follow-up`·`--schedule`은 한 번에 하나만 고른다.
   공식 복제본의 격리 실행이라 `--hermes-ref`와 `--report`만 함께 쓸 수 있다(`--plugin-src`는 `--follow-up`에서만). `--hermes-src`·`--static-only`·`--log-dir`나 다른 추가 검사와 함께 주면
   임시 폴더를 만들기 전에 종료 2로 끝난다.
 - **학습 실측**은 `--learning`을 지정한다.
@@ -112,6 +113,13 @@ bash scripts/hermes/check-compat.sh --hermes-ref v1.0.6 --follow-up [--plugin-sr
   일으키려던 일이 원본 이벤트에 없으면 `FAIL … 조건 미발생`이다. 후보 Hermes의 침묵 표식 목록이 `follow_up.py`의 목록과 다르면 `침묵 목록`이 실패한다.
   `OBSERVED follow-up` 줄에는 접수별 순서(`a1`, `a2`…), 전달 상태, 고정 표식, `display_kind`, 장면별 걸린 시간만 남긴다.
   후속 답 기능이 없는 플러그인에서는 F1·F3이, 놓친 답을 채우지 않는 플러그인에서는 F6·F8·F9·F10이 `조건 미발생`이 아닌 이유로 실패해야 한다. 판정 함수 자체 시험은 `python3 -I scripts/hermes/test_follow_up_compat.py`.
+- **예약 검사**는 `--schedule`을 지정한 경우에만 실행한다. 실제 예정 시각을 기다리는 항목이 있어 15분 넘게 걸린다.
+  `compat_schedule.py`가 복사한 플러그인을 별도 웹 프로세스로 띄워 `service.schedules`와 예약 REST를 부르고, 앱이 쓰는 표준 경로 `/api/cron/…`은 운영과 같은 웹앱(`hermes dashboard`)에 부른다.
+  - 플러그인: 만들기·목록·고치기·켜기·지금 실행·중지·지우기, 결과가 대화에 한 번 들어오고 답장 요청에 들어 있는지, 메모장, 문제 기록, 되살리기, 채팅 예약, 띄운 프로세스가 갑자기 죽은 뒤의 실행.
+  - 옮기기: 옛 `daily_jobs` 행이 Hermes 예약 하나가 되고 예정 시각에 한 번만 도는지, 도중에 끊긴 것을 이어 가는지, 예정 시각이 가까운 것은 옛 실행기가 그날 한 번 돌린 뒤 옮겨지는지.
+  - 앱 REST: 이유를 적어 멈춘 채 만들기, 나중에 붙이는 일곱 칸(`failure_deliver`·`reasoning_effort`·`pinned`·`monitor_script`·`monitor_url`·`interpreter`·`attach_to_session`), 켜기, 지금 실행, 중지, 삭제, 받을 곳, 견본.
+  - 나머지 실행은 `hermes cron run`으로 앞당긴다. 장면이 중단되면 그 장면이 `FAIL`이고 뒤 항목은 확인하지 못한 것이다. `OBSERVED 예약` 줄에는 응답 시점·상태·사유 코드만 남긴다.
+  - 증명하지 못하는 것: launchd가 웹앱을 끝낼 때의 실행, 메신저로 보내기, 실제 모델의 답. 판정 함수 자체 시험은 `python3 -I scripts/hermes/test_schedule_compat.py`.
 - **정적 검사**(`check_compat.py static`, 표준 라이브러리만): 선언 파일 `plugin/hejo_app/hermes_surface.json`의 공개 import가 후보의
   `hermes_cli/data/plugin_api.json`에 있고 정의가 있는지, 게이트웨이 메서드의 표본 파라미터가 후보 OpenRPC 명세(`apps/shared/src/gateway-contract.openrpc.json`)를
   통과하는지, 필수 메서드의 장부 결정(`tests/hermes_cli/serve_handler_ledger.json`)이 `authority`·`keep-host-wide`인지, 필수 기능·프로토콜·`gateway attach --json`·

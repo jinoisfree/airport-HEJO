@@ -13,19 +13,19 @@ import unicodedata
 SILENCE_MARKERS = frozenset({
     "[SILENT]", "SILENT", "NO_REPLY", "NO REPLY", "[静默]", "静默", "[沉默]", "沉默", "[审核]", "审核",
 })
-_MARKER_MAX_CHARS = 64  # 이보다 긴 글은 표식으로 보지 않는다(Hermes와 같은 값)
+MARKER_MAX_CHARS = 64  # 이보다 긴 글은 표식으로 보지 않는다(Hermes와 같은 값)
 
 
-def _visible(text: str) -> str:
+def visible(text: str) -> str:
     """보이지 않는 서식 문자(폭 없는 공백, BOM 등)를 뺀다."""
     return "".join(ch for ch in text if unicodedata.category(ch) != "Cf")
 
 
 def is_blank(text: str) -> bool:
-    return not _visible(text).strip()
+    return not visible(text).strip()
 
 
-def _strip_edges(text: str) -> str:
+def strip_edges(text: str) -> str:
     """바깥 문장부호를 뗀다. 대괄호는 표식의 일부라 남긴다."""
     def edge(ch: str) -> bool:
         return ch not in "[]" and unicodedata.category(ch).startswith("P")
@@ -38,17 +38,19 @@ def _strip_edges(text: str) -> str:
     return text[start:end].strip()
 
 
+def canonical(text: str) -> str:
+    """표식과 비교할 모양: 대문자, 한 칸 공백, 대괄호 안쪽 공백 없음."""
+    joined = " ".join(visible(text).strip().upper().split())
+    return re.sub(r"\s+\]", "]", re.sub(r"\[\s+", "[", joined))
+
+
 def _forms(text: str) -> tuple[str, ...]:
     """표식과 비교할 모양(그대로, 바깥 문장부호를 뗀 것). 너무 길거나 비었으면 없다."""
     stripped = text.strip()
-    if not 0 < len(stripped) <= _MARKER_MAX_CHARS:
+    if not 0 < len(stripped) <= MARKER_MAX_CHARS:
         return ()
 
-    def canonical(form: str) -> str:
-        joined = " ".join(_visible(form).strip().upper().split())
-        return re.sub(r"\s+\]", "]", re.sub(r"\[\s+", "[", joined))
-
-    return canonical(stripped), canonical(_strip_edges(stripped))
+    return canonical(stripped), canonical(strip_edges(stripped))
 
 
 def is_silence(text: str) -> bool:
@@ -110,8 +112,8 @@ class SilenceHold:
         """아직 보일 수 없는가. 문장부호만 온 글(`*NO_REPLY*`의 첫 글자)도 기다린다."""
         if is_blank(text) or is_partial_marker(text):
             return True
-        stripped = _visible(text).strip()
-        return len(stripped) <= _MARKER_MAX_CHARS and not _strip_edges(stripped)
+        stripped = visible(text).strip()
+        return len(stripped) <= MARKER_MAX_CHARS and not strip_edges(stripped)
 
     def _release(self, upto: int) -> str:
         out = self._buf[self._sent:upto]

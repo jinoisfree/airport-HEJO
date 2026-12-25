@@ -22,7 +22,7 @@ class Row:
     owner: str                   # chat | head | app
     state: str                   # making | created | ready
     name: str
-    draft: dict[str, Any] | None  # 만들 내용. 옮긴 예약은 `moved`에 옛 행의 원문이 있다
+    draft: dict[str, Any] | None  # 만들 내용. 옮긴 예약은 `moved`에 옛 행의 원문이 있고, 예약 화면에서만 다룬 예약은 없거나 `topic_chosen`뿐이다
     wants_topic: bool
     topic_id: str | None
     since: str                   # 이 시각 뒤에 시작한 실행만 대화에 넣는다
@@ -99,7 +99,8 @@ class Book:
         return row
 
     def created(self, key: str, job_id: str) -> None:
-        """Hermes에 생긴 예약의 번호를 적는다. 그사이 예약 화면이 같은 예약에 적어 둔 것이 있으면 그 값을 이어받는다."""
+        """Hermes에 생긴 예약의 번호를 적는다. 그사이 예약 화면이 같은 예약에 적어 둔 것이 있으면 그 값을 이어받는다.
+        받을 대화는 화면에서 고르거나 끊었을 때만 바뀐다."""
         with self.store.txn():
             mine = self.by_key(key)
             if mine is None:
@@ -107,10 +108,11 @@ class Book:
             other = self.get(mine.profile, job_id)
             if other is not None and other.key != key:
                 self.drop(other.key)
+                linked = other if (other.draft or {}).get("topic_chosen") else mine
                 self.store.run(
                     "UPDATE schedule_jobs SET owner = 'app', wants_topic = ?, topic_id = ?, since = ?, pause_note = ?, paused_at = ?, "
                     "seen_execution_id = ? WHERE key = ?",
-                    (int(other.wants_topic), other.topic_id, other.since, other.pause_note, other.paused_at, other.seen_execution_id, key))
+                    (int(linked.wants_topic), linked.topic_id, linked.since, other.pause_note, other.paused_at, other.seen_execution_id, key))
             self.store.run("UPDATE schedule_jobs SET job_id = ?, state = 'created' WHERE key = ?", (job_id, key))
 
     def ready(self, key: str) -> None:
@@ -150,6 +152,8 @@ class Book:
                 values.update(topic_id=topic_id, wants_topic=int(topic_id is not None))
                 if topic_id != row.topic_id:
                     values["since"] = now  # 새 대화에는 이제부터 시작한 실행만 넣는다
+                if row.draft is None:
+                    values["draft"] = '{"topic_chosen": true}'  # 만드는 중인 예약과 합쳐질 때(`created`) 고른 것을 지킨다
             self.store.run(f"UPDATE schedule_jobs SET {', '.join(f'{k} = ?' for k in values)} WHERE key = ?", (*values.values(), row.key))
             saved = self.by_key(row.key)
             assert saved is not None

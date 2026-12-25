@@ -1929,8 +1929,8 @@ let excludedHermesExamples: Set<String> = [
     "ws-session-steer.json", "ws-unknown-method.json",
 ]
 
-/// 예약 통신을 넣는 동안 보류한 예시. 통신이 들어오면 `pluginCases`·`hermesCases`로 옮기고 비운다.
-let pendingPluginExamples: Set<String> = [
+/// 예약 예시. 요청과 결과의 대조는 `ScheduleLinkClientTests`(plugin)와 `ScheduleClientTests`(hermes)가 한다.
+let schedulePluginExamples: Set<String> = [
     "schedules-cancel-not-found.json",
     "schedules-cancel-ok.json",
     "schedules-incident-ack-not-found.json",
@@ -1948,7 +1948,7 @@ let pendingPluginExamples: Set<String> = [
     "schedules-rearm-conflict.json",
     "schedules-rearm-ok.json",
 ]
-let pendingHermesExamples: Set<String> = [
+let scheduleHermesExamples: Set<String> = [
     "cron-blueprints-ok.json",
     "cron-cancel-ok.json",
     "cron-create-invalid-400.json",
@@ -1959,6 +1959,7 @@ let pendingHermesExamples: Set<String> = [
     "cron-jobs-404.json",
     "cron-jobs-ok.json",
     "cron-resume-ok.json",
+    "cron-run-answer-ok.json",
     "cron-runs-ok.json",
     "cron-targets-ok.json",
     "cron-trigger-busy-409.json",
@@ -2215,25 +2216,25 @@ struct ContractExampleTests {
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
-        let covered = Set(pluginCases.keys).union(vaultCases).union(events).union(["events.sse"]).union(pendingPluginExamples)
+        let covered = Set(pluginCases.keys).union(vaultCases).union(events).union(["events.sse"]).union(schedulePluginExamples)
         #expect(onDisk.count == 463)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 18)
         #expect(pluginCases.count == 420)
         #expect(vaultCases.count == 8)
-        #expect(pluginCases.count + vaultCases.count + events.count + 1 + pendingPluginExamples.count == onDisk.count)
+        #expect(pluginCases.count + vaultCases.count + events.count + 1 + schedulePluginExamples.count == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")
         #expect(covered.subtracting(onDisk).isEmpty, "표에만 있고 파일이 없는 예시: \(covered.subtracting(onDisk).sorted())")
     }
 
-    @Test("확인한 예시 수 + 이름으로 제외한 수 = hermes 폴더 파일 수(80 = 30 + 제외 36 + 보류 14)")
+    @Test("확인한 예시 수 + 이름으로 제외한 수 = hermes 폴더 파일 수(81 = 30 + 제외 36 + 예약 15)")
     func hermesFolderIsFullyAccountedFor() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "hermes"))
         let tested = Set(hermesCases.keys).union(["plugin-not-enabled-404.json", "gated-session-expired-401.json"])
-        #expect(onDisk.count == 80)
+        #expect(onDisk.count == 81)
         #expect(tested.count == 30)
         #expect(excludedHermesExamples.count == 36)
         #expect(tested.isDisjoint(with: excludedHermesExamples))
-        #expect(tested.union(excludedHermesExamples).union(pendingHermesExamples) == onDisk,
+        #expect(tested.union(excludedHermesExamples).union(scheduleHermesExamples) == onDisk,
                 "분류되지 않은 예시: \(onDisk.subtracting(tested).subtracting(excludedHermesExamples).sorted())")
     }
 
@@ -2254,7 +2255,7 @@ struct ContractExampleTests {
         #expect(rows.count == 125, "경로 표 행 수")
 
         var examples: [(method: String, path: String)] = []
-        for name in Array(pluginCases.keys) + vaultCases + pendingPluginExamples {
+        for name in Array(pluginCases.keys) + vaultCases + schedulePluginExamples {
             let example = try ExampleFiles.load("plugin", name)
             examples.append((example.method, String(example.path.dropFirst(ContractConstants.pluginMountPath.count))))
         }

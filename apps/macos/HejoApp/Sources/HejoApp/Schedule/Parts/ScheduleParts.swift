@@ -5,8 +5,8 @@ import SwiftUI
 extension ScheduleMark {
     func color(_ palette: TerminalPalette) -> Color {
         switch self {
-        case .failed, .undelivered: TerminalPalette.error
-        case .missed, .needsAnswer, .sending: palette.accent
+        case .failed, .undelivered: palette.skillRed
+        case .missed, .needsAnswer, .sending: SkillBrowseColors.accentInk(palette)
         case .running, .ok: palette.ok
         case .next, .stopped, .unknown: palette.cardSubtle
         }
@@ -31,13 +31,14 @@ struct SchedulePill: View {
                 Text(title).lineLimit(1)
             }
             .font(.system(size: 12.5, weight: .semibold))
-            .foregroundStyle(prominent ? TerminalPalette.amberInk : destructive ? TerminalPalette.error : palette.ink)
+            .foregroundStyle(prominent ? TerminalPalette.amberInk : destructive ? palette.skillRed : palette.ink)
             .padding(.horizontal, 12).frame(height: 28)
             .background(prominent ? palette.accent : .clear, in: Capsule())
             .overlay(Capsule().strokeBorder(prominent ? .clear : palette.line))
             .contentShape(Capsule())
         }
         .buttonStyle(.hejo)
+        .opacity(isEnabled ? 1 : 0.45)
         .fixedSize()
         .accessibilityIdentifier(id)
     }
@@ -50,18 +51,20 @@ struct ScheduleChoice<Label: View>: View {
     let action: () -> Void
     @ViewBuilder let label: Label
     @Environment(\.palette) private var palette
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         Button(action: action) {
             label
                 .font(.system(size: 12.5, weight: selected ? .semibold : .regular))
-                .foregroundStyle(selected ? palette.accent : palette.cardInk)
+                .foregroundStyle(selected ? SkillBrowseColors.accentInk(palette) : palette.cardInk)
                 .padding(.horizontal, 11).frame(minHeight: 28)
                 .background(selected ? palette.accent.opacity(0.14) : .clear, in: RoundedRectangle(cornerRadius: 8))
                 .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(selected ? palette.accent : palette.composerBorder))
                 .contentShape(RoundedRectangle(cornerRadius: 8))
         }
         .buttonStyle(.hejo)
+        .opacity(isEnabled ? 1 : 0.45)
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier(id)
     }
@@ -155,7 +158,7 @@ struct ScheduleMessageMark: View {
                 Text("예약 · \(schedule.name)").lineLimit(1).truncationMode(.tail)
             }
             .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(schedule.ok ? palette.cardSubtle : TerminalPalette.error)
+            .foregroundStyle(schedule.ok ? palette.cardSubtle : palette.skillRed)
         }
         .buttonStyle(.hejo)
         .help("예약 화면에서 보기")

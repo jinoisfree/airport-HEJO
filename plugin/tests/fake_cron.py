@@ -73,6 +73,7 @@ class FakeCron:
         self.incident_rows: dict[str, list[CronIncident]] = defaultdict(list)
         self.calls: list[tuple[str, str, str | None]] = []
         self.cancelled: list[tuple[str, str, str]] = []
+        self.statuses: dict[str, str] = {}  # 실행 번호 → 장부 상태. 없으면 `completed`
         self._failures: dict[str, list[tuple[Exception, bool]]] = defaultdict(list)
 
     # -- 시험이 쓰는 것 ------------------------------------------------------------------------------------------
@@ -184,7 +185,8 @@ class FakeCron:
 
     def run(self, profile, job_id):
         def work():
-            self._get(profile, job_id)
+            if not self._get(profile, job_id).job.enabled:
+                raise CronConflict(job_id)
             self.start(profile, job_id)
 
         return self._call("run", profile, job_id, work)
@@ -237,5 +239,10 @@ class FakeCron:
 
         return self._call("ack", profile, None, work)
 
+    def run_status(self, profile, job_id, key):
+        return self._call("run_status", profile, job_id, lambda: self.statuses.get(key, "completed"))
+
     def runs(self, profile, job_id, limit=20):
-        return self._call("runs", profile, job_id, lambda: list(self._get(profile, job_id).runs[:limit]))
+        """실제처럼 없는 예약에는 빈 목록을 준다."""
+        entry = self.stored.get((profile, job_id))
+        return self._call("runs", profile, job_id, lambda: list(entry.runs[:limit]) if entry else [])

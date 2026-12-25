@@ -139,6 +139,7 @@ public struct ScheduleRun: Sendable, Equatable, Identifiable {
     /// `cron`이면 직원 세션, `cron_output`이면 세션 없는 실행(놓침, 시작 실패, 스크립트만).
     public var source: String
     public var title: String?
+    /// 직원 세션이면 답이 아니라 할 일의 앞부분이다. 스크립트만 돌린 실행이면 출력의 앞부분이다.
     public var preview: String?
     public var startedAt: Date?
     public var endedAt: Date?
@@ -276,6 +277,8 @@ public protocol ScheduleService: Sendable {
     func jobs(profile: String) async throws -> [ScheduleJob]
     /// 새것부터. `limit`은 1~100.
     func runs(profile: String, jobID: String, limit: Int) async throws -> [ScheduleRun]
+    /// 직원 세션(`source`가 `cron`)의 마지막 답. 답이 없으면 `nil`.
+    func answer(profile: String, runID: String) async throws -> String?
     /// 언제나 멈춘 채 만든다. `ScheduleField.updateOnly` 칸이 들어 있으면 보내지 않고 던진다.
     func create(profile: String, fields: ScheduleChanges, pausedReason: String) async throws -> ScheduleJob
     func update(profile: String, jobID: String, changes: ScheduleChanges) async throws -> ScheduleJob
@@ -407,7 +410,7 @@ public struct ScheduleNote: Sendable, Equatable, Codable, Identifiable {
 /// 문제 기록 한 건.
 public struct ScheduleIncident: Sendable, Equatable, Codable, Identifiable {
     public var id: String
-    /// `open`, `alerted`, `resolved`, `closed`. 모르는 값도 그대로 둔다.
+    /// `detected`, `alerted`, `resolved`, `closed`. 모르는 값도 그대로 둔다.
     public var state: String
     public var jobID: String?
     public var failureType: String?

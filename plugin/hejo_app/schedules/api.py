@@ -1,43 +1,184 @@
 """예약 경로 처리(계약 6절 **예약**). 등록과 오류 모양·no-store는 `hejo_app/api.py`가 맡는다.
 
-`service.schedules`가 `Schedules`다. Hermes 호출은 작업 스레드에서 한다."""
+`service.schedules`가 `Schedules`다. Hermes 호출은 작업 스레드에서 한다. 이유·메모 내용은 로그에 남기지 않는다."""
 
 from __future__ import annotations
 
-from typing import Any
+import json
+import re
+from dataclasses import asdict
+from datetime import datetime
+from typing import Any, Callable
 
 from fastapi import Request, Response
+from fastapi.responses import JSONResponse
 
-from .. import errors
+from .. import errors, routing
+from ..builtin_space import kind_of
+from ..clock import format_ts
+from ..constants import (FINANCE_PROJECT_KIND, HEAD_PROJECT_KIND, SCHEDULE_NOTE_KEY_MAX_CHARS, SCHEDULE_NOTE_MAX_BYTES,
+                         SCHEDULE_REASON_MAX_CHARS)
+from ..format_guide import _customer_topic
+from ..hermes_cron import CronConflict, CronNotFound
+
+_JOB_ID = re.compile(r"[0-9a-f]{12}")
+_UNSAFE = re.compile("[\x00\ud800-\udfff]")  # DB와 명령 인자에 넣을 수 없는 글자
+_LINK_FIELDS = {"name", "topic_id", "pause_note", "paused_at", "seen_execution_id"}
 
 
+# -- 요청 읽기 ---------------------------------------------------------------------------------------------------------
+async def _fields(request: Request, allowed: set[str]) -> dict[str, Any]:
+    raw = await request.body()
+    if not raw.strip():
+        raise errors.invalid_request("요청 본문이 필요합니다.")
+    try:
+        body = json.loads(raw)
+    except (ValueError, UnicodeDecodeError):
+        raise errors.invalid_request("요청 본문이 올바른 JSON이 아닙니다.") from None
+    if not isinstance(body, dict):
+        raise errors.invalid_request("요청 본문은 JSON 객체여야 합니다.")
+    for key in body:
+        if key not in allowed:
+            raise errors.invalid_request("알 수 없는 필드입니다.", key)
+    return body
+
+
+def _text(value: Any, field: str, *, blank: bool = False) -> str:
+    if not isinstance(value, str) or _UNSAFE.search(value) or not (blank or value.strip()):
+        raise errors.invalid_request(f"{field}는 {'' if blank else '비어 있지 않은 '}문자열이어야 합니다.", field)
+    return value
+
+
+def _reason(value: Any, field: str) -> str:
+    text = _text(value, field, blank=True)
+    if len(text) > SCHEDULE_REASON_MAX_CHARS:
+        raise errors.invalid_request(f"이유는 {SCHEDULE_REASON_MAX_CHARS}자 이하로 적어 주세요.", field)
+    return text
+
+
+def _moment(value: Any) -> datetime | None:
+    """시간대가 붙은 ISO-8601 시각(초 아래는 버린다). 그렇게 읽을 수 없으면 `None`."""
+    try:
+        moment = datetime.fromisoformat(value).replace(microsecond=0)
+        format_ts(moment)  # UTC로 바꿀 수 없는 끝자락의 시각을 거른다
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return moment if moment.tzinfo is not None else None
+
+
+def _target(request: Request) -> tuple[str, str]:
+    """경로의 (직원, 예약 번호). Hermes 명령은 이름도 받으므로 번호 모양이 아니면 여기서 없는 예약으로 끝낸다."""
+    job_id = request.path_params["job_id"]
+    if not _JOB_ID.fullmatch(job_id):
+        raise errors.not_found("예약을 찾을 수 없습니다.")
+    return request.path_params["agent_profile"], job_id
+
+
+async def _hermes(service: Any, profile: str, work: Callable[..., Any], *args: Any, missing: str = "예약을 찾을 수 없습니다.",
+                  refused: str = "지금 상태에서는 할 수 없습니다.") -> Any:
+    """직원을 확인하고 `HermesCron`을 작업 스레드에서 부른다. 503·502는 `service._hermes`가 맡는다."""
+    await service._known_profile(profile)
+    try:
+        return await service._hermes(work, profile, *args)
+    except CronNotFound:
+        raise errors.not_found(missing) from None
+    except CronConflict:
+        raise errors.conflict(refused) from None
+
+
+# -- 연결 정보 ---------------------------------------------------------------------------------------------------------
 async def get_schedules(request: Request, service: Any) -> Response:
-    raise errors.hermes_unavailable()
+    schedules = service.schedules
+    return JSONResponse({"schedules": [row.link() for row in schedules.book.links()], "moving": schedules.maker.moving()})
+
+
+def check_topic(service: Any, topic_id: str, profile: str) -> None:
+    """결과를 받을 수 있는 대화인지(계약 6절 **연결 정보**). 관제실은 어느 직원의 결과든 받는다."""
+    topic = service._topic_row(topic_id)
+    kind = kind_of(service.store, topic["project_id"])
+    if kind == FINANCE_PROJECT_KIND or _customer_topic(service.store, topic_id):
+        raise errors.conflict("고객 채널과 금융 공간의 대화로는 예약 결과를 받을 수 없습니다.")
+    if kind != HEAD_PROJECT_KIND and profile not in routing.project_members(service.store, topic["project_id"]):
+        raise errors.invalid_value("이 직원이 구성원인 프로젝트의 대화를 골라 주세요.", "topic_id")
+    if topic["archived"]:
+        raise errors.topic_archived(topic_id)
 
 
 async def put_schedule(request: Request, service: Any) -> Response:
-    raise errors.hermes_unavailable()
+    """Hermes를 부르지 않으므로 직원과 예약이 실제로 있는지는 보지 않는다(계약 6절)."""
+    profile, job_id = _target(request)
+    changes = await _fields(request, _LINK_FIELDS)
+    if not changes:
+        raise errors.invalid_request("바꿀 값을 하나 이상 보내 주세요.")
+    if "name" in changes:
+        _text(changes["name"], "name")
+    if changes.get("pause_note") is not None:
+        _reason(changes["pause_note"], "pause_note")
+    if changes.get("paused_at") is not None:
+        paused_at = _moment(changes["paused_at"])
+        if paused_at is None:
+            raise errors.invalid_request("paused_at은 시간대가 있는 ISO 8601 시각이어야 합니다.", "paused_at")
+        changes["paused_at"] = format_ts(paused_at)
+    if changes.get("seen_execution_id") is not None:
+        _text(changes["seen_execution_id"], "seen_execution_id")
+    if changes.get("topic_id") is not None:
+        check_topic(service, _text(changes["topic_id"], "topic_id"), profile)
+    return JSONResponse(service.schedules.book.put(profile, job_id, changes).link())
 
 
+# -- 메모장 ------------------------------------------------------------------------------------------------------------
 async def get_notepad(request: Request, service: Any) -> Response:
-    raise errors.hermes_unavailable()
+    profile, job_id = _target(request)
+    notes = await _hermes(service, profile, service.schedules.cron.notes, job_id)
+    return JSONResponse({"notes": [asdict(note) for note in notes]})
 
 
 async def put_notepad(request: Request, service: Any) -> Response:
-    raise errors.hermes_unavailable()
+    profile, job_id = _target(request)
+    body = await _fields(request, {"key", "value"})
+    key, value = body.get("key"), body.get("value")
+    if not isinstance(key, str) or not 1 <= len(key) <= SCHEDULE_NOTE_KEY_MAX_CHARS:
+        raise errors.invalid_request(f"메모 이름을 1~{SCHEDULE_NOTE_KEY_MAX_CHARS}자로 적어 주세요.", "key")
+    if _UNSAFE.search(key) or key.splitlines() != [key]:
+        raise errors.invalid_request("메모 이름에는 줄바꿈을 넣을 수 없습니다.", "key")
+    if "value" not in body:
+        raise errors.invalid_request("value가 필요합니다. 지우려면 null을 보내 주세요.", "value")
+    if value is not None and len(_text(value, "value", blank=True).encode()) > SCHEDULE_NOTE_MAX_BYTES:
+        raise errors.invalid_request(f"메모는 {SCHEDULE_NOTE_MAX_BYTES}바이트까지 적을 수 있습니다.", "value")
+    cron = service.schedules.cron
+
+    def write(profile: str) -> list[Any]:
+        cron.set_note(profile, job_id, key, value)
+        return cron.notes(profile, job_id)
+
+    return JSONResponse({"notes": [asdict(note) for note in await _hermes(service, profile, write)]})
 
 
+# -- 중지와 되살리기 -----------------------------------------------------------------------------------------------------
 async def cancel(request: Request, service: Any) -> Response:
-    raise errors.hermes_unavailable()
+    profile, job_id = _target(request)
+    reason = _reason((await _fields(request, {"reason"})).get("reason", ""), "reason")
+    return JSONResponse({"cancelled": await _hermes(service, profile, service.schedules.cron.cancel, job_id, reason)})
 
 
 async def rearm(request: Request, service: Any) -> Response:
-    raise errors.hermes_unavailable()
+    profile, job_id = _target(request)
+    at = _moment((await _fields(request, {"at"})).get("at"))
+    if at is None or at <= service.clock.now():
+        raise errors.invalid_value("at은 시간대가 있는 지금 이후의 시각이어야 합니다.", "at")
+    next_run_at = await _hermes(service, profile, service.schedules.cron.rearm, job_id, at.isoformat(),
+                                refused="끝난 한 번짜리 예약만 되살릴 수 있습니다.")
+    return JSONResponse({"next_run_at": next_run_at})
 
 
+# -- 문제 기록 ----------------------------------------------------------------------------------------------------------
 async def get_incidents(request: Request, service: Any) -> Response:
-    raise errors.hermes_unavailable()
+    incidents = await _hermes(service, request.path_params["agent_profile"], service.schedules.cron.incidents)
+    return JSONResponse({"incidents": [asdict(incident) for incident in incidents]})
 
 
 async def ack_incident(request: Request, service: Any) -> Response:
-    raise errors.hermes_unavailable()
+    incident_id = request.path_params["incident_id"]
+    await _hermes(service, request.path_params["agent_profile"], service.schedules.cron.ack, incident_id,
+                  missing="문제 기록을 찾을 수 없거나 이미 확인했습니다.")
+    return JSONResponse({"id": incident_id, "state": "closed"})

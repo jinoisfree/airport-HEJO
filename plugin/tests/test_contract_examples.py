@@ -34,11 +34,6 @@ CONTRACT = REPO_ROOT / "docs" / "api-contract.md"
 # (구독 요청 자체와 SSE 출력은 `test_events_subscribe_example_request`·`test_sse_scenario_emits_all_nine_events`가, 앱 압축 파일
 # 내려받기는 `test_app_release_archive_example_request`가 따로 확인한다.)
 EXCLUDED_HTTP = {"events-subscribe.json", "app-release-archive-ok.json"}
-# 예약 구현과 합칠 때까지 이름으로 보류하는 예시. 합친 뒤에는 비어 있어야 한다.
-PENDING_HTTP = {f"schedules-{name}.json" for name in (
-    "cancel-not-found", "cancel-ok", "incident-ack-not-found", "incident-ack-ok", "incidents-ok", "incidents-profile-not-found",
-    "list-ok", "notepad-hermes-error", "notepad-ok", "notepad-put-invalid", "notepad-put-ok", "put-ok", "put-topic-archived",
-    "rearm-conflict", "rearm-ok", "list-db-unavailable")}
 # plugin/ 폴더의 HTTP 예시 수(event-*.json과 events.sse 제외). 개발실 보관·탭 예시 7개(archive·unarchive·tab-create·
 # tab-stop·status-tab·archived-message 409·tab-not-found 404)와 금융 총괄 대화 V7.4의 순증 2개, 헤드·고용 템플릿 V7.5의 43개,
 # 개발실 사진 3개(message-images·image·image-not-found 404), 보낸 사진 읽기 3개(attachments-get-image-ok·not-found 404·not-image 400)를 더했다.
@@ -417,6 +412,8 @@ async def _prepare(env: Env, name: str) -> None:
         env.replay_first = sent.json()  # type: ignore[attr-defined]
     elif name.startswith("skills-"):
         _prepare_skills(env, name)
+    elif name.startswith("schedules-"):
+        _prepare_schedules(env, name)
     env.runtime.announcer.baseline_topic("topic_example_1")
 
 
@@ -489,6 +486,33 @@ def _fake_skill_fetch(identifier: str, name: str, base: str | None = None):
     _skill_calls["fetch"] += 1
     assert (identifier, name) == (SKILL_EXAMPLE_ID, "meeting-notes"), "예시에 없는 식별자로 공개 원문을 받으려 했다"
     return SKILL_EXAMPLE_TEXT.encode(), None
+
+
+def _prepare_schedules(env: Env, name: str) -> None:
+    """예약 예시의 앞 상태. atlas에게 예약 하나가 있고 메모와 문제 기록이 하나씩 있다. Hermes는 `FakeCron` 대역이다."""
+    from dataclasses import replace
+
+    from hejo_app.hermes_cron import CronDraft, CronIncident, CronNote
+    from hejo_app.runner import HermesUnsupported
+
+    job_id, cron = "a1b2c3d4e5f6", env.cron
+    made = cron.create("atlas", CronDraft("아침 뉴스 정리", "할 일", "0 9 * * *"), "예시")
+    entry = cron.stored["atlas", job_id] = cron.stored.pop(("atlas", made))
+    entry.job = replace(entry.job, id=job_id, **({"state": "completed"} if name == "schedules-rearm-ok.json" else {}))
+    entry.notes["last_topic"] = CronNote("last_topic", "어제는 반도체 소식을 다뤘다", "2026-01-02T00:01:00Z")
+    cron.incident_rows["atlas"] = [CronIncident("inc_example_1", "alerted", job_id, "timeout", "2026-01-01T00:00:00Z",
+                                                "2026-01-02T00:00:00Z", "provider timeout")]
+    if name == "schedules-list-ok.json":
+        book = env.runtime.service.schedules.book
+        book.put("atlas", job_id, {"name": "아침 뉴스 정리", "topic_id": "topic_example_1"})
+        book.put("atlas", "b1b2c3d4e5f6", {"name": "서버 점검", "pause_note": "점검 기간이라 쉬는 중",
+                                           "paused_at": "2026-01-02T03:00:00Z", "seen_execution_id": "exec_example_4"})
+    elif name == "schedules-put-topic-archived.json":
+        Seeder(env.runtime).topic("topic_example_archived", "proj_example_1", 99, "지난 뉴스", archived=True)
+    elif name == "schedules-cancel-ok.json":
+        cron.start("atlas", job_id)
+    elif name == "schedules-notepad-hermes-error.json":
+        cron.fail("notes", HermesUnsupported("이 Hermes에서는 지원하지 않습니다."))
 
 
 def _prepare_skills(env: Env, name: str) -> None:
@@ -844,7 +868,7 @@ async def replay(name: str, ex: dict[str, Any], tmp_home: Path) -> list[str]:
     if name in ("health-db-unavailable.json", "workspace-settings-get-db-unavailable.json", "head-get-db-unavailable.json",
                 "hire-template-get-db-unavailable.json", "head-claude-memory-get-db-unavailable.json",
                 "head-proactive-get-db-unavailable.json", "machines-db-unavailable.json",
-                "head-voice-delete-db-unavailable.json"):
+                "head-voice-delete-db-unavailable.json", "schedules-list-db-unavailable.json"):
         blocked = tmp_home / f"blocked_home_{name}"
         blocked.mkdir()
         (blocked / "hejo_app").write_text("디렉터리가 있어야 할 자리에 파일이 있어 DB를 만들 수 없다")
@@ -1220,7 +1244,7 @@ async def test_every_http_example_replays_through_the_public_router(tmp_path, mo
     examples = http_examples()
     assert len(examples) == EXPECTED_HTTP_EXAMPLES, f"plugin/ http 예시 수가 달라졌다: {len(examples)}"
     assert EXCLUDED_HTTP <= set(examples) and len(EXCLUDED_HTTP) == 2
-    targets = {n: ex for n, ex in examples.items() if n not in EXCLUDED_HTTP | PENDING_HTTP}
+    targets = {n: ex for n, ex in examples.items() if n not in EXCLUDED_HTTP}
     checked: list[str] = []
     failures: dict[str, list[str]] = {}
     for name, ex in targets.items():
@@ -1229,7 +1253,7 @@ async def test_every_http_example_replays_through_the_public_router(tmp_path, mo
         if problems:
             failures[name] = problems
         rt_mod.reset()
-    assert len(checked) == len(targets) == EXPECTED_HTTP_EXAMPLES - len(EXCLUDED_HTTP) - len(PENDING_HTTP), "확인한 예시 수가 시험 대상 수와 다르다"
+    assert len(checked) == len(targets) == EXPECTED_HTTP_EXAMPLES - len(EXCLUDED_HTTP), "확인한 예시 수가 시험 대상 수와 다르다"
     assert set(checked) == set(targets)
     assert not failures, "\n".join(f"{n}: {p}" for n, p in failures.items())
 

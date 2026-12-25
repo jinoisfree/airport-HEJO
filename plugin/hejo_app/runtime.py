@@ -297,16 +297,19 @@ def _build_head(store: Store, runner: HermesRunner, clock: Clock, service: Servi
     from .finance_lead import current
     from .finance_store import state_for
     from .head import Head, HeadDesk
+    from .head_schedule import HeadSchedule
 
     def finance_lead() -> str:
         with state_for(store, read_only=True) as state:
             return current(state)[0]
 
+    head_schedule = HeadSchedule(service)
     head = Head(store, runner, clock, send=lambda request: service.head_desk.send(request), finance_lead=finance_lead,
                 post=lambda request: service.head_desk.report(request),
                 wake=lambda request: service.head_desk.wake(request),
                 guard_ready=guard_ready, wake_enter=wake_enter, wake_exit=wake_exit,
-                dev=lambda: getattr(service, "head_dev", None))  # 개발 작업 서비스는 헤드보다 늦게 붙는다
+                dev=lambda: getattr(service, "head_dev", None),  # 개발 작업 서비스는 헤드보다 늦게 붙는다
+                schedules=lambda: head_schedule)
     head.worker.admin = service.admin
     head.worker.internal_conflicts = service.internal_conflicts
     service.head_desk = HeadDesk(service, head)
