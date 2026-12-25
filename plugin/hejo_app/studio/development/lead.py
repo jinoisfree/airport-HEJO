@@ -45,10 +45,12 @@ def lead_guide() -> str:
         "2. 발주 전에 hejo_devroom의 library·history로 이미 있거나 진행 중인 비슷한 작업이 없는지 확인합니다.",
         "3. hejo_devroom의 order로 이 작업의 Paseo 세션에 한 번 발주합니다(제목, 대상 tool·skill·public, 결과를 쓸 직원, 요청서).",
         "   HEJO 자체(앱·서버 플러그인)를 바꾸는 일은 대상 public으로 발주합니다.",
+        "   확인만 하면 되는 일은 요청서에 '확인만 하고 고치거나 푸시하지 않습니다'라고 적습니다.",
         "4. 진행은 status·read로 확인하고 사용자에게 쉬운 한국어로 짧게 설명합니다. 원문 대신 요약을 전합니다.",
         "5. 진행 방식(단독·병렬·교차)과 모델은 recommend로 이유와 함께 추천합니다. 추천은 카드에 미리 표시될 뿐입니다.",
         "6. 끝나면 라이브러리 등록·부여(grant)나 결과를 쓸 직원의 시험 과제(trial)를 propose로 제안합니다.",
         f"7. 대화에 '{RELAY_PREFIX}'로 시작하는 글은 서버가 보낸 진행 알림입니다. 사용자에게 무엇을 해야 하는지 쉽게 알려 주세요.",
+        "   일이 끝났다는 알림에는 read로 확인한 사실만 답합니다. 그 답이 일을 맡긴 쪽에 결과로 전해집니다.",
         "하지 않을 일: 시작 방법 선택, Paseo 질문에 대한 답, 계획·후속 검토 선택, 푸시, 등록·부여·동의는 모두 사용자가 "
         "카드에서 직접 합니다. 도구나 tell로 대신 고르거나 답하지 말고, 사용자에게 카드를 눌러 달라고 안내하세요.",
     ))
@@ -155,6 +157,75 @@ def review_pending(flow: dict | None) -> bool:
 def review_mark(flow: dict) -> str:
     """검토 대기 사건의 표시(진행 알림 키 review:{mark}). 같은 검토 대기는 같은 값이다."""
     return key_hash([flow["workflow_id"], flow["follow_up"], flow["plan_review"]])
+
+
+# ---- 끝남(계약 6절 **끝남**) ----
+
+SETTLE_SECONDS = 120          # 다시 움직이는 명령이나 헤드의 지시를 보낸 뒤, 그것이 보이기를 기다리는 시간(초)
+PUSHING = ("prepared", "running", "checking", "unknown")
+
+
+def last_answer(keyed: list[tuple[str, dict]]) -> dict:
+    """주 세션 기록(flow.timeline_keyed)의 마지막 답 {key(원본 키), at(초, 모르면 None), text}. 답이 없으면 빈 사전이다."""
+    reports = {key: item["card"]["data"]["summary"] for key, item in keyed
+               if item["kind"] == "card" and item["card"]["kind"] == "report"}
+    for key, item in reversed(keyed):
+        if item["kind"] != "assistant_message" or item["actor"] != "parent":
+            continue
+        report = reports.get(f"{key}/report")          # 상태 블록만 있는 답은 본문이 비어 있다
+        text = (item["text"] or "").strip() or report
+        if text or report is not None:
+            return {"key": key, "at": flows.instant(item["at"]), "text": text or ""}
+    return {}
+
+
+def at_rest(facts: dict) -> bool:
+    """흐름·주 세션·질문만 보아 끝났을 수 있는지. 거짓이면 탭 전체와 기록은 읽을 필요가 없다."""
+    flow = facts["flow"] or {}
+    return (flow.get("progress") == "no_push" and flow.get("status") != "error" and facts["state"] == "waiting"
+            and facts["questions"] == [] and not review_pending(flow) and not facts["targets"]
+            and flow.get("push_state") not in PUSHING and facts["push_state"] not in PUSHING)
+
+
+def _tabs_at_rest(tabs: list, session: str) -> bool:
+    """주 세션이 있고 셀 탭이 모두 쉬는지. 닫혔거나 보관된 탭은 돌고 있을 때만 센다."""
+    counted = [t for t in tabs if t.get("state") in ("queued", "running")
+               or not (t.get("state") == "closed" or t.get("archived") is True)]
+    return (any(t.get("id") == session for t in tabs)
+            and all(t.get("state") == "waiting" and t.get("pending") == 0 for t in counted))
+
+
+def ending(facts: dict) -> str:
+    """할 일이 끝났는지: yes, no, unknown(하나라도 읽지 못함).
+
+    facts: flow(계약 flow, 흐름이 없으면 빈 사전), state(주 세션 화면 상태), questions, targets(푸시 대상), push_state(작업 행),
+    session, tabs(작업 공간의 탭 전체), answer(last_answer), resumed(다시 움직인 시각), now. 읽지 못한 값은 None이다.
+    """
+    if facts["flow"] is None or facts["questions"] is None or facts["state"] in (None, "unknown"):
+        return "unknown"
+    if not at_rest(facts):
+        return "no"
+    tabs, answer, resumed = facts["tabs"], facts["answer"], facts["resumed"]
+    if tabs is None or answer is None:
+        return "unknown"
+    # 명령을 보낸 직후에는 Paseo가 아직 옛 대기 상태를 보여 준다. 새 답이 오거나 시간이 지나야 믿는다.
+    settled = resumed is None or facts["now"] - resumed >= SETTLE_SECONDS or (
+        answer.get("at") is not None and answer["at"] > resumed)
+    return "yes" if answer and settled and _tabs_at_rest(tabs, facts["session"]) else "no"
+
+
+def ended_relay(kind: str, detail: str | None = None) -> str:
+    """끝남·푸시 완료를 팀장에게 알리는 글. detail은 마지막 답의 앞부분이다."""
+    if kind == "pushed_external":
+        return relay_text("Paseo 앱에서 푸시했어요",
+                          "사용자가 Paseo 앱에서 직접 푸시해 결과가 대상 저장소에 올라갔고, 이 작업을 완료로 "
+                          "표시했어요. 사용자에게 결과를 알려 주고, 필요하면 propose로 라이브러리 등록·부여나 "
+                          "시험 과제를 제안하세요.")
+    if kind == "pushed":
+        return relay_text("푸시가 끝났어요", "결과가 대상 저장소에 올라갔어요. 사용자에게 알려 주고, "
+                                       "필요하면 propose로 라이브러리 등록·부여나 시험 과제를 제안하세요.")
+    return relay_text("맡긴 일이 끝났어요", "푸시할 것 없이 끝났어요. read로 확인한 사실만 짧게 정리해 결과를 알려 주세요."
+                      + (f"\n마지막 답:\n{detail}" if detail else ""))
 
 
 # ---- Paseo 앱과 함께 쓰기(사용자 지시 U13) ----

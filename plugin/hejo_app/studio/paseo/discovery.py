@@ -13,9 +13,10 @@ import shutil
 import stat
 import threading
 import time
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Iterator, Mapping, Sequence
 
 from .connector import PaseoConnector, PaseoUnavailable, stat_quietly
 from .ws import WebSocketError, parse_endpoint
@@ -208,6 +209,7 @@ class Discovery:
         self.ttl = float(ttl)
         self._cache: tuple[float, dict] | None = None
         self._lock = threading.Lock()
+        self._local = threading.local()            # shared() 문맥과 고정한 연결부(스레드별)
 
     # ---- 위치 ----
 
@@ -283,10 +285,33 @@ class Discovery:
         return path if stat.S_ISREG(st.st_mode) else None
 
     def connector(self):
+        """데몬 연결부. shared() 안에서는 같은 스레드에 늘 같은 연결부를 돌려준다."""
+        pinned = getattr(self._local, "pinned", None)
+        if pinned is not None:
+            return pinned
         location = self.locate()
         if location is None:
             raise PaseoUnavailable("paseo daemon is not located", code="not_configured")
-        return self._connect(location.home, location.endpoint)
+        connector = self._connect(location.home, location.endpoint)
+        contexts = getattr(self._local, "contexts", None)
+        if contexts is not None and hasattr(connector, "shared"):
+            contexts.enter_context(connector.shared())
+            self._local.pinned = connector
+        return connector
+
+    @contextmanager
+    def shared(self) -> Iterator[None]:
+        """이 스레드에서 connector()로 하는 읽기가 접속 하나를 함께 쓴다. 겹쳐 열면 바깥 문맥을 쓴다.
+        연결부는 처음 찾았을 때 고정하므로, 위치를 찾지 못해도 여기서는 실패하지 않고 connector()가 실패한다."""
+        if getattr(self._local, "contexts", None) is not None:
+            yield
+            return
+        with ExitStack() as contexts:
+            self._local.contexts = contexts
+            try:
+                yield
+            finally:
+                self._local.contexts = self._local.pinned = None
 
     # ---- 준비 상태 ----
 

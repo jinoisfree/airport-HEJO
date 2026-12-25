@@ -126,6 +126,7 @@ class Chat:
     def __init__(self, clock):
         self.clock = clock
         self.topics, self.opened, self.sent, self.interrupts = {}, [], [], []
+        self.ended: list[tuple] = []                    # 끝남 알림이 헤드 보고에 넘긴 출처(글 id, 헤드 주제, 헤드 글)
         self.logs: dict[str, list] = {}
         self.ids: set[str] = set()
         self.busy_topics: set[str] = set()
@@ -144,6 +145,10 @@ class Chat:
         self.add(topic_id, "user", text)
         if self.respond:
             self.busy_topics.add(topic_id)
+
+    def send_ended(self, topic_id, developer, text, client_message_id, *, head_topic_id, head_message_id):
+        self.send(topic_id, developer, text, client_message_id)
+        self.ended.append((client_message_id, head_topic_id, head_message_id))
 
     def add(self, topic_id, author, text, at=None, profile=None):
         log = self.logs.setdefault(topic_id, [])

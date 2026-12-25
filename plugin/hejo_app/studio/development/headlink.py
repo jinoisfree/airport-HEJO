@@ -17,7 +17,6 @@ HOLD_TEXT: dict[str, str] = {
     "order_failed": "개발 세션을 열지 못했습니다.",
 }
 _STORED_STAGES = ("intake", "plan", "build", "review", "push")
-_PUSHING = ("prepared", "running", "checking", "unknown")
 _ASKING_STAGE = {"start": "plan", "review": "review", "push": "push"}
 
 
@@ -35,19 +34,22 @@ def stored(row: dict) -> dict:
 def values(row: dict) -> dict:
     """작업 행 → {attention, stage, status, hold(코드)}. 반영은 작업 행의 state·push_state로만 정한다.
 
-    끝난 작업에 적어 둔 결정 대기·실패는 끝나기 전 값이라 쓰지 않는다.
+    완료된 작업에 적어 둔 결정 대기·실패는 완료 전 값이라 쓰지 않는다. 푸시할 것 없이 끝난 작업(finished)은 done이다.
     """
     found, hold = stored(row), row.get("head_hold")
     ended = row["state"] in ("completed", "cancelled")
     landed = row["state"] == "completed" and row["push_state"] == "pushed"
     attention = None if ended else found["attention"]
+    stage = "landed" if landed else found["stage"]
     if attention is not None:
         status = "paging"
     elif hold is not None or (found["failed"] and not ended):
         status = "delayed"
+    elif not ended and row.get("finished") == 1:
+        stage, status = "done", "departed"
     else:
         status = "departed" if landed else "boarding"
-    return {"attention": attention, "stage": "landed" if landed else found["stage"], "status": status, "hold": hold}
+    return {"attention": attention, "stage": stage, "status": status, "hold": hold}
 
 
 def view(row: dict | None) -> dict | None:
@@ -76,7 +78,7 @@ def progress(shown: dict, state: str) -> dict:
     elif leads.review_pending(flow):
         stage = "review"                               # 질문이 함께 있어 attention은 question이다
     else:
-        stage = "push" if flow["push_state"] in _PUSHING else "build"
+        stage = "push" if flow["push_state"] in leads.PUSHING else "build"
     return {"attention": attention, "stage": stage, "failed": state == "failed"}
 
 

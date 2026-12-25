@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from hejo_app.errors import ApiError
+from hejo_app.studio.development.jobs import SYNCING
 from hejo_app.studio.devroom import (
     LOCAL_SERVER_ID, NO_LEAD_JOB, OPS, TOOL_SCHEMA, DevroomOps, Refusal, make_handler, tell_key, validate,
 )
@@ -278,6 +279,15 @@ def test_tell_conflict_explains_waiting_for_user_decision():
             raise ApiError(409, "conflict", "/private/example 상태", {})
     body, _ = run({"op": "tell", "text": "단독개발로 진행해"}, jobs=Busy())
     assert body["ok"] is False and "사용자 결정" in body["error"] and "/private" not in json.dumps(body, ensure_ascii=False)
+
+
+def test_tell_while_the_copy_is_being_aligned_says_try_again():
+    """작업 사본을 맞추는 동안의 거절은 사용자 결정을 기다리는 것이 아니라 잠시 뒤 다시 보내면 된다고 알린다."""
+    class Aligning(FakeJobs):
+        def lead_tell(self, *a, **k):
+            raise ApiError(409, "conflict", SYNCING, {})
+    body, _ = run({"op": "tell", "text": "이어서 확인해"}, jobs=Aligning())
+    assert body["ok"] is False and body["error"] == SYNCING
 
 
 _HOME = "/" + "Users"   # 개인정보 검사가 실제 홈 경로로 보지 않게 나눠 쓴다(시험 값은 가짜 이름).

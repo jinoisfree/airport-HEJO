@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -17,6 +18,7 @@ from hejo_app.head.connect import EMPTY_INSTRUCTION, PRIVATE_SESSION
 from hejo_app.head.recall import GUIDE_TEXT
 from hejo_app.head.tool import (
     DEV_BAD_TITLE,
+    DEV_CONNECT,
     DEV_LEAD_ARCHIVED,
     DEV_LEAD_TOPIC,
     DEV_LIST_FAILED,
@@ -39,12 +41,14 @@ from hejo_app.head.tool import (
     WAKE_TURN,
     HeadOps,
 )
+from hejo_app.head_dev import HeadDev
 
 from .test_tool import World, _db_snapshot, clean
 
 SECRET_PATH = "/" + "work/secret/checkout"
 JOB_ID = "job_0123456789abcdef"
-LIST_KEYS = {"topic_id", "flight", "title", "state", "attention", "stage", "status", "hold", "updated_at", "linked"}
+LIST_KEYS = {"topic_id", "flight", "title", "state", "attention", "stage", "status", "hold", "updated_at", "linked",
+             "ended"}
 START = {"action": "dev_start", "title": "채팅 검색 고치기", "instruction": "검색 결과의 순서를 고쳐 주세요"}
 TELL = {"action": "dev_tell", "instruction": "시험도 더해 주세요"}
 
@@ -66,7 +70,7 @@ class FakeDev:
 
     def add(self, topic_id: str, title: str, *, head: str | None = None, **values) -> None:
         self.rows[topic_id] = {"topic_id": topic_id, "flight": f"HJ{len(self.rows) + 101}", "title": title, "state": "active",
-                               "attention": None, "stage": "intake", "status": "boarding", "hold": None,
+                               "attention": None, "stage": "intake", "status": "boarding", "hold": None, "ended": False,
                                "updated_at": "2026-01-01T00:00:00Z", "job_id": JOB_ID, "checkout": SECRET_PATH, **values}
         if head is not None:
             self.pairs[head] = topic_id
@@ -123,7 +127,7 @@ class FakeDev:
             self.pairs[head_topic_id] = target
             row = self.rows[target]
             reopened = row["state"] == "completed"
-            row["state"] = "active"
+            row.update(state="active", ended=False)
             return self._row(target, reopened=reopened)
 
         return self._once(head_topic_id, origin_key, ("tell", instruction, topic_id), act)
@@ -177,13 +181,19 @@ def test_target_and_decision_fields_are_invalid(d, field):
 
 
 def test_description_and_guide_explain_the_pair_rule():
-    assert HEAD_GUIDE_GEN == 9  # 안내문의 뜻이 바뀌었다: 대화 중인 헤드 세션도 새 안내를 받는다
+    """T-4.1a: 보내는 기준 (가)~(마), 짝 규칙, 결과가 보고로 오는 것을 안내문과 도구 설명이 같이 말한다."""
+    assert HEAD_GUIDE_GEN == 10  # 안내문의 뜻이 바뀌었다: 대화 중인 헤드 세션도 새 안내를 받는다
     for text in (TOOL_SCHEMA["description"], GUIDE_TEXT):
         for phrase in ("connect 대신 dev_list·dev_start·dev_tell", "저장소는 airport-HEJO 하나이며 고를 수 없습니다",
+                       "개발실·개발팀·개발팀장을 직접 말하면 되묻지 않고 보냅니다", "맡길 일을 한 줄로 보이고 먼저 묻습니다",
+                       "아니라고 하면 할 수 있는 데까지 직접 답합니다", "간단한 질문은 바로 답합니다",
                        "헤드 주제 하나는 개발 하나와 짝입니다", "먼저 dev_list를 봅니다", "같은 개발의 지시는 dev_tell로 잇고",
-                       "다른 개발이면 새 헤드 주제에서 시작하라고", "없으면 dev_start", "고르기 어려우면 사용자에게 묻습니다",
-                       "시작 선택·질문 답·검토·푸시는 사용자가 카드로", "자동으로 오지 않고"):
+                       "진행 중이면 묻지 않고 잇습니다", "ended가 true)는 이 대화에서 dev_start로 새로 맡기고",
+                       "아직 진행 중이면 새 헤드 주제에서 시작하라고", "없으면 dev_start", "고르기 어려우면 사용자에게 묻습니다",
+                       "시작 선택·질문 답·검토·푸시는 사용자가 카드로", "끝난 결과와 푸시 완료는 [HEJO 위임 결과] 보고로",
+                       "그 밖의 개발 소식은 오지 않으니"):
             assert phrase in text, phrase
+        assert "자동으로 오지 않고" not in text
     for phrase in ("dev_list {}", "dev_start {title, instruction}", "dev_tell {instruction, topic_id?}"):
         assert phrase in TOOL_SCHEMA["description"]
 
@@ -242,7 +252,7 @@ def test_list_shows_status_and_hold_and_only_known_fields(d):
     out = d.call({"action": "dev_list"})
     assert out == {"ok": True, "rows": [
         {"topic_id": "t_lead", "flight": "HJ101", "title": "알림 고치기", "state": "active", "attention": None, "stage": "plan",
-         "status": "delayed", "hold": hold, "updated_at": "2026-01-01T00:00:00Z", "linked": True}]}
+         "status": "delayed", "hold": hold, "updated_at": "2026-01-01T00:00:00Z", "linked": True, "ended": False}]}
     assert set(out["rows"][0]) == LIST_KEYS
     d.dev.rows["t_lead"].update(attention="push", stage="push", status="paging", hold=None)
     row = d.call({"action": "dev_list"})["rows"][0]
@@ -252,6 +262,68 @@ def test_list_shows_status_and_hold_and_only_known_fields(d):
 
 def test_list_is_empty_without_candidates(d):
     assert d.call({"action": "dev_list"}) == {"ok": True, "rows": []}
+
+
+def test_ended_pair_is_listed_and_tell_continues_it(d):
+    """T-5.4: 끝난 짝은 dev_list의 `ended`로 알 수 있고, dev_tell은 같은 작업에 지시 한 건을 잇는다."""
+    d.dev.add("t_lead", "알림 고치기", head=d.t_head, stage="done", status="departed", ended=True)
+    row, = d.call({"action": "dev_list"})["rows"]
+    assert (row["topic_id"], row["linked"], row["ended"], row["stage"], row["status"]) == ("t_lead", True, True, "done", "departed")
+    assert d.call(TELL)["rows"][0]["topic_id"] == "t_lead"
+    assert d.dev.writes_called() == [("tell", "hera", d.t_head, d.origin, TELL["instruction"], None)]
+    assert len(d.dev.rows) == 1 and d.call({"action": "dev_list"})["rows"][0]["ended"] is False
+
+
+# -- 개발팀장에게 가는 connect(AC-4.2·4.3) -----------------------------------------------------------------------------------
+class Jobs:
+    """개발 작업 서비스의 대역. `lead`는 connect를 막을 팀장(팀장이 없거나 Paseo가 설치되지 않았으면 None), 예외면 올린다."""
+
+    def __init__(self, lead):
+        self.lead = lead
+
+    def routes_lead(self, server_id, profile):
+        assert server_id == "local"
+        if isinstance(self.lead, Exception):
+            raise self.lead
+        return profile == self.lead
+
+
+def connect_with(d, jobs, profile="mira") -> dict:
+    d.dev = HeadDev(SimpleNamespace(studio_jobs=jobs))
+    return d.call({"action": "connect", "profile": profile, "topic_id": d.t_work})
+
+
+@pytest.mark.parametrize("jobs", [None, Jobs(None), Jobs("nova")], ids=["no-service", "no-lead-or-paseo", "other-staff"])
+def test_connect_is_unchanged_without_a_routing_lead_or_to_other_staff(d, jobs):
+    """T-4.3: 개발 작업 서비스가 없거나, 팀장이나 Paseo가 없거나, 팀장이 아닌 직원이면 지금처럼 연결된다."""
+    out = connect_with(d, jobs)
+    assert out["ok"] is True and out["rows"][0]["topic_id"] == d.t_work
+    assert [r.target_profile for r in d.sent] == ["mira"]
+
+
+def test_connect_works_when_the_dev_adapter_is_missing(d):
+    """T-4.3: 개발 창구가 붙지 않은 서버에서도 지금과 같다."""
+    d.dev = None
+    assert d.call({"action": "connect", "profile": "mira", "topic_id": d.t_work})["ok"] is True
+
+
+def test_connect_to_the_lead_is_refused_before_target_checks(d):
+    """T-4.2·4.3: Paseo가 잠깐 꺼져 있어도 팀장은 그대로라 거절한다. 대상이 틀려도 dev_*를 먼저 안내하고 아무것도 만들지 않는다."""
+    before = _db_snapshot(d)
+    reason = refused(connect_with(d, Jobs("mira")))
+    assert reason == DEV_CONNECT and all(p in reason for p in ("dev_start", "dev_tell", "먼저 사용자에게 물으세요"))
+    for target in ({"topic_id": "t_none"}, {"topic_id": d.t_arch}, {}):
+        assert refused(d.call({"action": "connect", "profile": "mira", **target})) == DEV_CONNECT
+    assert d.sent == [] and _db_snapshot(d) == before
+
+
+@pytest.mark.parametrize("error", [api_error(503), RuntimeError(f"{SECRET_PATH} {JOB_ID}")], ids=["api", "unexpected"])
+def test_connect_is_refused_when_the_lead_cannot_be_read(d, caplog, error):
+    """팀장인지 모르면 연결하지 않는다(개발팀장에게 새는 것보다 거절이 낫다)."""
+    before = _db_snapshot(d)
+    assert refused(connect_with(d, Jobs(error))) == UNAVAILABLE
+    assert d.sent == [] and _db_snapshot(d) == before
+    assert SECRET_PATH not in caplog.text and JOB_ID not in caplog.text
 
 
 # -- 신원과 턴 조건(AC-03) ------------------------------------------------------------------------------------------------

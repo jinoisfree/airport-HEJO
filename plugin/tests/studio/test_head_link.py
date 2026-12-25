@@ -19,7 +19,7 @@ from hejo_app.studio.development import lead as leads
 from hejo_app.studio.development.basesync import REASONS
 from hejo_app.studio.paseo import PaseoUnavailable
 from test_development_lead import (  # noqa: F401 (env는 fixture)
-    CHOICE, FOLLOW, LEAD, ME, WORKFLOW, Chat, create, command, denied, designate, env, git, order, raw_view, run, status,
+    CHOICE, FOLLOW, LEAD, ME, WORKFLOW, Chat, Native, create, command, denied, designate, env, git, order, raw_view, run, status,
 )
 
 SERVER = ME.server_id
@@ -32,10 +32,12 @@ QUESTION = dict(id="q1", kind="question", title="어떤 형식?", actions=[], qu
 
 class HeadChat(Chat):
     """첫 전달의 실패 모양을 고르는 대화. fail: open(주제를 못 엶), rejected(서비스가 거절), lost(글 없이 시간 초과),
-    stored(글은 저장되고 시간 초과). delivered는 글의 보낸 쪽 id로 답하고 blind면 읽지 못한다."""
+    stored(글은 저장되고 시간 초과). delivered는 글의 보낸 쪽 id로 답하고 blind면 읽지 못한다.
+    delivery는 마지막 지시에 대한 팀장의 답이다: done(끝남), open(대기·실행), none(그 글이 없음), down(읽지 못함)."""
 
     def __init__(self, clock):
         super().__init__(clock)
+        self.delivery = "done"
         self.fail = None
         self.blind = False
         self.checks = []
@@ -59,6 +61,14 @@ class HeadChat(Chat):
         if self.blind:
             raise TimeoutError("down")
         return client_message_id in self.ids
+
+    def delivery_open(self, topic_id, client_message_id):
+        if self.delivery == "down":
+            raise TimeoutError("down")
+        if self.delivery == "none" or client_message_id not in self.ids:
+            return None
+        last = [s[3] for s in self.sent if s[0] == topic_id and leads.HEAD_MARK in s[2]][-1:]
+        return self.delivery == "open" and last == [client_message_id]        # 앞선 지시에는 이미 답했다
 
 
 @pytest.fixture
@@ -188,7 +198,7 @@ def test_start_makes_one_lead_job_with_one_delivery_and_pairs_it(dev):
     assert dev.told == [HEAD]
     [item] = listed(dev)
     assert item == {"topic_id": "topic_1", "title": "표 만들기", "state": "waiting", "attention": None, "stage": "intake",
-                    "status": "boarding", "hold": None, "updated_at": row["updated_at"], "linked": True}
+                    "status": "boarding", "hold": None, "updated_at": row["updated_at"], "linked": True, "ended": False}
 
 
 def test_start_is_refused_when_the_head_topic_is_already_paired(dev):
@@ -570,7 +580,10 @@ def test_head_methods_cannot_decide_for_the_user(dev):
     after = rows(dev)[0]
     assert dev.connector.invokes == [] and dev.connector.pending == [QUESTION] and dev.connector.sent == []
     assert dev.chat.sent[-1][0] == "topic_1"
-    assert {k for k in after if after[k] != before[k]} <= {"commands", "revision", "updated_at", "head_origin", "relays"}
+    assert {k for k in after if after[k] != before[k]} <= {"commands", "revision", "updated_at", "head_origin", "relays",
+                                                          "decisions"}
+    noted, was = json.loads(after["decisions"]), json.loads(before["decisions"])
+    assert {k for k in noted if noted[k] != was.get(k)} == {"told"}             # 결정 기록이 아니라 이번 지시의 기록만 는다
     assert values(dev)["attention"] == "question"
 
 
@@ -1184,6 +1197,257 @@ def test_new_start_settles_a_lost_pair_first(dev):
     dev.chat.blind = False
     assert start(dev, origin="msg_2")["topic_id"] == "topic_2"
     assert [r["head_topic_id"] for r in rows(dev)] == [None, HEAD]
+
+
+# ---- 끝난 짝(AC-5.1~5.3) ----
+
+class Paseo(Native):
+    """개발 세션마다 흐름·기록·탭을 따로 갖는 연결부 대역. 보내기와 명령을 받아도 스스로 돌기 시작하지 않는다: 명령을 받은 직후
+    실제 Paseo가 아직 보여 주는 옛 대기 상태와 같다. fail은 {메서드 이름 또는 (메서드 이름, 세션·작업 공간): 올릴 예외}, hooks는
+    {메서드 이름: 그 호출에서 한 번 끼어들 일}이다."""
+
+    def __init__(self, repo):
+        super().__init__(repo)
+        self.works, self.keys = {}, {}
+        self.writes, self.archived = [], set()
+        self.fail, self.hooks = {}, {}
+
+    def _enter(self, name, target=None):
+        hook = self.hooks.pop(name, None)
+        if hook is not None:
+            hook()
+        for key in (name, (name, target)):
+            if key in self.fail:
+                raise self.fail[key]
+
+    def _write(self, name, target=None):
+        self.writes.append(name)
+        self._enter(name, target)
+
+    def ensure_workspace_session(self, request_id, *, cwd, title, model, reasoning, prompt, message_id):
+        self._write("ensure_workspace_session")
+        created = request_id not in self.keys
+        if created:
+            n = len(self.works) + 1
+            session = self.keys[request_id] = f"ses_example_{n}"
+            self.works[session] = SimpleNamespace(session=session, workspace=f"ws_example_{n}", status="idle", items=[],
+                                                  pending=[], tabs=[], raw=raw_view(session, self.repo, id=f"wf_example_{n}"))
+        one = self.works[self.keys[request_id]]
+        return {"workspace": one.workspace, "session": one.session, "created": created}
+
+    def ensure_tab(self, request_id, *, workspace, cwd, title, model, reasoning, prompt, message_id):
+        self._write("ensure_tab", workspace)
+        [one] = [w for w in self.works.values() if w.workspace == workspace]
+        one.tabs.append(dict(id=f"tab_{request_id}"[:60], state="waiting", pending=0, archived=False))
+        return {"session": one.tabs[-1]["id"], "created": True}
+
+    def send(self, session, text, *, message_id, model=None, reasoning=None):
+        self._write("send", session)
+        super().send(session, text, message_id=message_id)
+
+    def flow_invoke(self, method, payload):
+        self._write("flow_invoke")
+        return super().flow_invoke(method, payload)
+
+    def tabs(self, workspace, *, include_archived=False):
+        self._enter("tabs", workspace)
+        [one] = [w for w in self.works.values() if w.workspace == workspace]
+        if one.tabs is None:
+            return None                                                       # 목록이 불완전하다
+        main = dict(id=one.session, state={"idle": "waiting", "error": "failed"}.get(one.status, one.status),
+                    pending=len(one.pending), archived=False)
+        found = [dict(t, title="탭", created_at=f"2026-01-01T00:00:{n:02d}Z") for n, t in enumerate([main, *one.tabs])]
+        if include_archived:
+            return found
+        return [{k: v for k, v in t.items() if k != "archived"} for t in found if not t["archived"]]
+
+    def snapshot(self, session):
+        self._enter("snapshot", session)
+        one = self.works.get(session)                                         # 주 세션이 아닌 탭은 쉬고 있다
+        return dict(exists=True, status=one.status if one is not None else "idle", model="model-example", reasoning="medium",
+                    usage=None, compacting=False)
+
+    def timeline(self, session, limit=200):
+        self._enter("timeline", session)
+        return [dict(i) for i in self.works[session].items]
+
+    def flow_state(self, session):
+        self._enter("flow_state", session)
+        raw = self.works[session].raw
+        return {"plugin": "running", "workflow": json.loads(json.dumps(raw)) if raw else None}
+
+    def pending_questions(self, session):
+        self._enter("pending_questions", session)
+        return json.loads(json.dumps(self.works[session].pending))
+
+    def archived_of(self, targets):
+        return {t: t in self.archived for t in targets}
+
+    def archive(self, target):
+        self.archived.add(target)
+
+    def unarchive(self, target):
+        self.archived.discard(target)
+
+
+T0 = 1767225600                                                               # 2026-01-01T00:00:00Z
+
+
+def iso(seconds):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))
+
+
+@pytest.fixture
+def paseo(dev):
+    """세션마다 따로 도는 연결부를 붙인 개발 작업 서비스. 시계는 2026-01-01T00:00:00Z에서 시작한다."""
+    dev.connector = Paseo(dev.repo)
+    dev.clock[0] = T0
+    dev.service = dev.make(**dev.options)
+    return dev
+
+
+def record(env, topic):
+    """작업 행. JSON 열은 푼다."""
+    [found] = [r for r in rows(env) if r["topic_id"] == topic]
+    for key in ("decisions", "relays", "endings"):
+        found[key] = json.loads(found[key]) if found[key] else None
+    return found
+
+
+def work(env, topic):
+    return env.connector.works[record(env, topic)["session"]]
+
+
+def begun(env, head=HEAD, origin="msg_1", title="빌드번호 확인"):
+    """헤드가 맡겨 팀장이 발주까지 한 작업의 팀장 대화 주제."""
+    topic = start(env, head, origin, title)["topic_id"]
+    place(env, job_of(env, topic))
+    env.clock[0] += 5
+    return topic
+
+
+def answered(env, topic, text="빌드번호는 12예요."):
+    """개발 세션이 새 답을 쓰고 푸시할 것 없이 끝났다."""
+    env.clock[0] += 5
+    one = work(env, topic)
+    one.status = "idle"
+    if one.raw is not None:
+        one.raw["progress"] = "no_push"
+    one.items.append(dict(seq=len(one.items) + 1, kind="assistant_message", actor="parent", summary=text, call_id=None,
+                          status=None, text=text, at=iso(env.clock[0]), origin=None))
+    env.clock[0] += 1
+
+
+def ended(env, **changes):
+    topic = begun(env, **changes)
+    answered(env, topic)
+    env.service.tick()
+    return topic
+
+
+def land(env, topic):
+    """Paseo 앱에서 푸시까지 끝냈다."""
+    work(env, topic).raw.update(startChoice=CHOICE, phase="execute", managedPush=managed(env, "pushed"))
+    env.service.tick()
+
+
+def nudge(env, topic, key="k1"):
+    """팀장이 Paseo 세션에 이어서 시킨다."""
+    return env.service.lead_tell(record(env, topic)["job_id"], "이어서 해 주세요", key)
+
+
+@pytest.mark.parametrize("how", ["finished", "pushed", "completed"])
+def test_new_start_replaces_an_ended_pair(paseo, how):
+    """T-5.1 끝난 짝, 푸시 완료 짝, 사용자가 완료한 짝에서 dev_start: 새 작업이 짝이고 옛 작업은 다른 헤드 주제의 후보로 남는다."""
+    old = ended(paseo) if how == "finished" else begun(paseo)
+    if how == "pushed":
+        land(paseo, old)
+        assert record(paseo, old)["push_state"] == "pushed"
+    if how == "completed":
+        run(paseo, job_of(paseo, old), "complete", "req_done")
+    paseo.service.tick()
+    kept, said = {k: v for k, v in record(paseo, old).items() if k not in ("head_topic_id", "head_view")}, \
+        list(paseo.chat.logs[old])
+    new = start(paseo, origin="msg_2", title="다른 일")["topic_id"]
+    assert new != old and [i["topic_id"] for i in listed(paseo)] == [new]
+    assert record(paseo, new)["head_topic_id"] == HEAD and record(paseo, old)["head_topic_id"] is None
+    assert {k: v for k, v in record(paseo, old).items() if k in kept} == kept and paseo.chat.logs[old] == said
+    assert len(rows(paseo)) == 2
+    found = {i["topic_id"]: i for i in listed(paseo, OTHER)}
+    assert set(found) == {old} and found[old]["ended"] is True and found[old]["linked"] is False
+
+
+def unread(env, topic):
+    env.connector.fail["flow_state"] = PaseoUnavailable("down", code="timeout")
+
+
+def running(env, topic):
+    work(env, topic).status = "running"
+
+
+def waiting_answer(state):
+    def change(env, topic):
+        tell(env)
+        env.chat.delivery = state
+    return change
+
+
+@pytest.mark.parametrize("change", [running, unread, waiting_answer("open"), waiting_answer("down")],
+                         ids=["running", "unread", "answer_open", "answer_unread"])
+def test_new_start_is_refused_unless_the_pair_is_ended_now(paseo, change):
+    """T-5.2a 저장값이 끝남이어도 지금 돌거나 모르면, 또는 앞선 지시에 대한 팀장의 답이 끝나지 않았거나 모르면 거절한다."""
+    old = ended(paseo)
+    assert record(paseo, old)["finished"] == 1
+    change(paseo, old)
+    sent = len(paseo.chat.sent)
+    denied(409, start, paseo, origin="msg_3")
+    assert len(rows(paseo)) == 1 and record(paseo, old)["head_topic_id"] == HEAD and len(paseo.chat.sent) == sent
+
+
+def test_new_start_is_refused_while_the_pair_is_in_progress(paseo):
+    """T-5.2a 진행 중인 짝."""
+    old = begun(paseo)
+    paseo.service.tick()
+    denied(409, start, paseo, origin="msg_3")
+    assert len(rows(paseo)) == 1 and record(paseo, old)["head_topic_id"] == HEAD
+
+
+@pytest.mark.parametrize("race", [lambda env, topic: nudge(env, topic), lambda env, topic: tell(env)],
+                         ids=["resumed", "told"])
+def test_the_pair_is_checked_again_when_it_is_replaced(paseo, race):
+    """T-5.2b 끝났다고 확인한 뒤 짝을 바꾸기 전에 옛 작업이 다시 움직이거나 새 지시를 받으면 409이고 짝은 그대로다."""
+    old = ended(paseo)
+    real, once = paseo.admin.display_name, []
+
+    def racing(profile):                                                      # 확인 뒤에 팀장이 있는지 다시 읽는 때
+        if not once:
+            once.append(1)
+            race(paseo, old)
+        return real(profile)
+
+    paseo.admin.display_name = racing
+    denied(409, start, paseo, origin="msg_3")
+    assert once and len(rows(paseo)) == 1 and record(paseo, old)["head_topic_id"] == HEAD
+
+
+def test_two_new_starts_at_once_make_one_pair(paseo):
+    """T-5.3 다른 글의 dev_start 둘을 동시에: 하나만 짝이 된다. 같은 글의 재시도는 처음 결과다."""
+    old = ended(paseo)
+    found = together(lambda: start(paseo, origin="msg_2"), lambda: start(paseo, origin="msg_3"))
+    assert outcomes(found) == ["409", "ok"]
+    assert [r["topic_id"] for r in rows(paseo) if r["head_topic_id"] == HEAD] == [f"topic_{len(rows(paseo))}"] != [old]
+    assert len(rows(paseo)) == 2
+    [won] = [n for n, f in enumerate(found) if isinstance(f, dict)]
+    assert start(paseo, origin=f"msg_{won + 2}") == found[won] and len(rows(paseo)) == 2
+
+
+def test_ended_pair_is_listed_and_still_takes_instructions(paseo):
+    """T-5.4 끝난 짝: dev_list의 ended가 참이고 dev_tell은 같은 작업에 지시 한 건을 보낸다."""
+    old = ended(paseo)
+    assert [(i["topic_id"], i["linked"], i["ended"]) for i in listed(paseo)] == [(old, True, True)]
+    sent = len(paseo.chat.sent)
+    assert tell(paseo)["topic_id"] == old and len(paseo.chat.sent) == sent + 1 and len(rows(paseo)) == 1
+    assert listed(paseo)[0]["ended"] is False
 
 
 def test_new_start_is_refused_when_the_first_message_did_arrive(dev):

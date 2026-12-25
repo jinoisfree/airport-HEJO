@@ -1,15 +1,18 @@
 """헤드 연결(`head.connect.Connector`)의 지시문·파일·차수·중복 판정 단위 시험(REQ-HDG-02, REQ-HDG-03.AC-04).
 
-기억 저장소·범위·저장소·전송은 이 파일 안의 작은 대역이다(실제 DB를 쓰지 않는다).
+기억 저장소·범위·저장소·전송은 이 파일 안의 작은 대역이다(실제 DB를 쓰지 않는다). 개발팀장에게 가는 연결의 거절(T-4.2)만 실제
+조립에서 본다.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+from types import SimpleNamespace
 
 import pytest
 
+from harness import async_test, make_env, new_topic
 from hejo_app.constants import (
     ATTACHMENT_MAX_IMAGES,
     ATTACHMENT_MAX_TOTAL,
@@ -43,6 +46,9 @@ from hejo_app.head.types import (
     SessionFlags,
     TopicInfo,
 )
+from hejo_app.head_dev import HeadDev
+
+from .test_acceptance_delegation import ask_head, rows, stage, tool, turns
 
 AUTHORED = "이 글은 헤드 hera가 사용자 요청을 대신 전달한 글입니다(사용자가 직접 쓴 글이 아닙니다)."
 MISSING = "파일을 찾을 수 없습니다."
@@ -385,3 +391,41 @@ def test_connect_digest_differs_by_project_and_title(w):
     w.connect(project_id="p2", title="새 일")
     w.connect(project_id="p1", title="다른 일")
     assert len({r.digest for r in w.sent}) == 3
+
+
+# -- 개발팀장에게 가는 연결(AC-4.2) ---------------------------------------------------------------------------------------
+CREATED_TABLES = ("topics", "messages", "deliveries", "head_delegations", "attachments", "head_files")
+
+
+@async_test
+async def test_connect_to_the_dev_lead_creates_nothing(tmp_path):
+    """T-4.2: 원문·지시문·새 주제·파일 모두 거절되고 주제·글·전달·위임·첨부가 그대로다. 같은 연결이 다른 직원에게는 된다."""
+    async with make_env(tmp_path) as env:
+        project, topic = await stage(env)
+        _, work = await new_topic(env, members=("default", "atlas", "mira"), title="기존 일")
+        jobs = SimpleNamespace(routes_lead=lambda server_id, profile: (server_id, profile) == ("local", "atlas"))
+        env.runtime.service.head_dev = HeadDev(SimpleNamespace(studio_jobs=jobs))
+        _, session, gate = await ask_head(env, topic, "개발팀장에게 맡겨 줘")
+        made = tmp_path / "made.txt"
+        made.write_bytes(b"made")
+        file_id = tool(session, action="file_save", path=str(made))["rows"][0]["file_id"]
+        targets = [dict(topic_id=work), dict(topic_id=work, instruction="고쳐 주세요"),
+                   dict(project_id=project, title="새 일", instruction="고쳐 주세요"),
+                   dict(topic_id=work, instruction="고쳐 주세요", file_ids=[file_id])]
+
+        def snapshot():
+            return {t: rows(env, f"SELECT * FROM {t}") for t in CREATED_TABLES}
+
+        before = snapshot()
+        for target in targets:
+            out = tool(session, action="connect", profile="atlas", **target)
+            assert out["ok"] is False
+            for phrase in ("dev_start", "dev_tell", "먼저 사용자에게 물으세요"):
+                assert phrase in out["error"], phrase
+        assert snapshot() == before
+
+        for target in targets:
+            assert tool(session, action="connect", profile="mira", **target)["ok"] is True
+        gate.open()
+        await env.idle()
+        assert turns(env, "atlas") == [] and len(turns(env, "mira")) == len(targets)

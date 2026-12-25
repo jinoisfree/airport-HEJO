@@ -111,7 +111,7 @@ TOOL_SCHEMA = {
         "그 직원 주제에 지시문이 글로 가고 '헤드가 대신 쓴 글'로 표시됩니다. 안 주면 사용자 원문 그대로 갑니다. file_ids는 헤드 "
         "저장소 파일을 그 직원 주제의 첨부로 함께 보냅니다. memory_ids는 브리핑으로 붙일 기억, note는 짧은 헤드 메모입니다. "
         "photo는 사용자가 끝난 화면의 사진을 부탁했을 때만 true로 주며, 찍히면 직원의 보고에 붙습니다. "
-        "모든 업무의 직원 위임은 hejo_head의 connect로만 합니다. 연결 실패 때도 단발 실행이나 권한 우회를 시도하거나 안내하지 마세요. "
+        "모든 업무의 직원 위임은 hejo_head의 connect로만 합니다(개발팀장은 예외로 dev_*만 씁니다). 연결 실패 때도 단발 실행이나 권한 우회를 시도하거나 안내하지 마세요. "
         "먼저 index로 직원의 profile과 소속 프로젝트를 확인하세요. 기존 주제는 topic_id만, 새 주제는 project_id와 title만 지정하세요. "
         "같은 종류의 일은 새 주제를 만들지 말고 기존 주제에 이어서 넘기세요. 사용자가 주제 단위로 허용한 승인은 그 주제에서만 이어집니다. "
         "연결이 거절되면 원래 관제실 주제에서 거절 사유와 가능한 다음 행동을 설명하세요. "
@@ -127,7 +127,7 @@ TOOL_SCHEMA = {
         "photo {tab}: 사용자가 끝난 화면의 사진을 부탁했을 때만 그 탭을 찍어 지금 답에 한 장 붙입니다. tab은 작업 탭 확인으로 출력된 "
         "HEJO_TAB 줄 그대로입니다. 사용자 글에 답하는 턴에서만 되고, 거절되면 사유를 알리세요. "
         "dev_list {}: 이 헤드 주제와 짝인 개발 하나(linked가 true), 짝이 없으면 이어 갈 수 있는 기존 개발 목록. status와 hold(멈춤 사유)로 "
-        "지금 상태를 봅니다. "
+        "지금 상태를 보고, ended가 true면 끝난 개발입니다. "
         f"dev_start {{title, instruction}}: 개발팀장에게 새 개발을 맡깁니다(title {DEV_TITLE_MAX_CHARS}자, instruction "
         f"{DEV_INSTRUCTION_MAX_CHARS}자 이하). "
         "dev_tell {instruction, topic_id?}: 짝인 개발의 팀장에게 이어서 지시합니다. topic_id는 짝이 없는 주제에서 dev_list의 기존 개발을 "
@@ -238,6 +238,8 @@ PHOTO_RELAY_TURN = "직원 보고에 답하는 턴에서는 사진을 찍을 수
 
 # 개발(dev_*)의 거절 사유. 어댑터가 올린 오류의 문장·상세는 옮기지 않고 여기의 문장만 쓴다
 DEV_UNAVAILABLE = "AI 개발실이 준비되지 않았습니다."
+DEV_CONNECT = ("개발팀장에게는 connect로 넘길 수 없습니다. 사용자가 개발실을 직접 말했거나 진행 중인 개발이면 dev_start·dev_tell을 "
+               "쓰고, 헤드의 판단이면 맡길 일을 한 줄로 보이고 먼저 사용자에게 물으세요.")
 DEV_NO_ORIGIN = "지금 답하고 있는 사용자 글이 없어 개발을 맡길 수 없습니다."
 DEV_RELAY_TURN = "직원 보고에 답하는 턴에서는 개발을 맡길 수 없습니다. 사용자의 글을 받은 뒤에 하세요."
 DEV_BAD_TITLE = f"개발 제목은 1~{DEV_TITLE_MAX_CHARS}자여야 합니다."
@@ -284,7 +286,8 @@ SETTINGS_NO_ORIGIN = "지금 답하고 있는 사용자 글이 없어 설정을 
 SETTINGS_RELAY_TURN = "직원 보고에 답하는 턴에서는 설정을 바꾸거나 화면을 열 수 없습니다. 사용자의 글을 받은 뒤에 하세요."
 
 # 헤드에게 보이는 개발 행의 필드. 그 밖의 값(작업 id 등)은 어댑터가 주어도 내보내지 않는다
-DEV_LIST_ROW = ("topic_id", "flight", "title", "state", "attention", "stage", "status", "hold", "updated_at", "linked")
+DEV_LIST_ROW = ("topic_id", "flight", "title", "state", "attention", "stage", "status", "hold", "updated_at", "linked",
+                "ended")
 DEV_START_ROW = ("topic_id", "flight", "title", "created")
 DEV_TELL_ROW = ("topic_id", "flight", "title", "reopened")
 
@@ -668,6 +671,10 @@ class HeadOps:
                  title: str | None = None, memory_ids: list[str] | None = None, note: str = "",
                  instruction: str | None = None, file_ids: list[str] | None = None,
                  photo: bool = False) -> list[dict[str, Any]]:
+        dev = self.dev() if self.dev is not None else None
+        # 팀장인지 읽지 못한 오류는 `handle`이 UNAVAILABLE로 거절한다: 모르는 채로 연결하지 않는다
+        if dev is not None and dev.is_lead(profile):
+            raise Refused(DEV_CONNECT)
         result = self.connector.connect(flags, profile=profile, topic_id=topic_id, project_id=project_id, title=title,
                                         memory_ids=tuple(memory_ids or ()), note=note, instruction=instruction,
                                         file_ids=tuple(file_ids or ()), photo=photo)
