@@ -813,5 +813,25 @@
   "data": [
    "tone"
   ]
+ },
+ "card-next": {
+  "branch": "CARD",
+  "data": []
+ },
+ "card-fold": {
+  "branch": "CARD",
+  "data": []
+ },
+ "card-reply": {
+  "branch": "CARD",
+  "data": []
+ },
+ "card-reply-text": {
+  "branch": "CARD",
+  "data": []
+ },
+ "card-reply-copy": {
+  "branch": "CARD",
+  "data": []
  }
 }

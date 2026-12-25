@@ -3,7 +3,10 @@ import { RETRYABLE_KINDS, TIMING } from './contract.js';
 
 const EXPIRED_SEND = Object.freeze({ kind: 'expired', code: 'expired_send' });
 
-const canRetry = (item) => item.state === 'failed' && RETRYABLE_KINDS.includes(item.error?.kind);
+/** 카드 버튼으로 보낸 글(isOnce)은 다시 보내지 않는다. 그 사이 새 카드가 왔으면 보지 않은 답장을 승인하게 된다. */
+export const canRetry = (item) => item.state === 'failed' && !item.isOnce && RETRYABLE_KINDS.includes(item.error?.kind);
+/** 다시 보내지 않는 글인데 이미 대화에 와 있다. 더 할 일이 없다. */
+const isArrived = (item) => item.isOnce && item.maybeDelivered && item.state === 'failed';
 
 export function createOutbox({ api, store, session, onUnauthorized, newId, now }) {
   const running = new Map(); // 주제 id → 지금 보내고 있는 세션 세대. 주제마다 한 번에 하나만 보낸다.
@@ -15,9 +18,19 @@ export function createOutbox({ api, store, session, onUnauthorized, newId, now }
   const patch = (matches, values) =>
     setSends((sends) => sends.map((item) => (matches(item) ? { ...item, ...values } : item)));
 
-  function remove(id) {
+  /** 대기 글을 치운다. 서버가 받은 글이면 그 seq도 한 번에 적는다. 나누면 그 사이에 카드 버튼이 다시 켜진다. */
+  function remove(id, topicId, seq) {
     autoRetried.delete(id);
-    setSends((sends) => sends.filter((item) => item.id !== id));
+    store.update((state) => ({
+      ...state,
+      sends: state.sends.filter((item) => item.id !== id),
+      sentSeq: Number.isFinite(seq)
+        ? { ...state.sentSeq, [topicId]: Math.max(state.sentSeq[topicId] ?? 0, seq) } : state.sentSeq,
+    }));
+  }
+
+  function clearArrived() {
+    for (const { id } of store.get().sends.filter(isArrived)) remove(id);
   }
 
   /** 한 주제의 'sending' 글을 보낸 순서대로 하나씩 보낸다. */
@@ -47,18 +60,19 @@ export function createOutbox({ api, store, session, onUnauthorized, newId, now }
             continue;
           }
           // 기다리는 사이 연결이 이미 돌아왔으면 다음 onLive가 오지 않을 수 있어 지금 자동 재시도를 쓴다.
-          if (error.kind !== 'unauthorized' && liveCount !== liveBefore && !autoRetried.has(item.id)) {
+          if (!item.isOnce && error.kind !== 'unauthorized' && liveCount !== liveBefore && !autoRetried.has(item.id)) {
             autoRetried.add(item.id);
             continue;
           }
           // 뒤에 기다리던 글을 먼저 보내면 순서가 뒤집히므로 함께 멈춘다.
           patch((entry) => entry.topicId === topicId && entry.state === 'sending', { state: 'failed', error });
+          clearArrived();
           if (error.kind === 'unauthorized') onUnauthorized();
           return;
         }
         // 보낸 글은 스트림이 대화에 넣는다. 여기서 합치면 최신 페이지와의 빈틈을 알 수 없다.
         if (store.get().epoch !== epoch) return;
-        remove(item.id);
+        remove(item.id, topicId, result?.message?.seq);
         session.noteDeliveries(result.deliveries);
       }
     } finally {
@@ -67,10 +81,15 @@ export function createOutbox({ api, store, session, onUnauthorized, newId, now }
   }
 
   return {
-    /** `attachments`는 이미 올린 첨부. `mode`가 'steer'면 쓰고 있는 답에 끼워 넣고, 'queue'면 그 답 뒤에 간다. */
-    send(topicId, { text, to, attachments = [], mode = 'queue' }) {
+    /**
+     * `attachments`는 이미 올린 첨부. `mode`가 'steer'면 쓰고 있는 답에 끼워 넣고, 'queue'면 그 답 뒤에 간다.
+     * `id`는 다시 눌러도 같은 글이어야 할 때(카드 버튼)만 준다. 같은 id가 대기줄에 남아 있으면 아무것도 하지 않는다.
+     * 그런 글은 실패해도 다시 보내지 않는다. 지우고, 카드가 아직 마지막 글일 때 버튼을 다시 누른다.
+     */
+    send(topicId, { text, to, attachments = [], mode = 'queue', id = null }) {
+      if (id !== null && store.get().sends.some((entry) => entry.id === id)) return;
       const item = {
-        id: newId(), topicId, text, to: [...(to || [])], attachments: [...attachments], mode,
+        id: id ?? newId(), topicId, text, to: [...(to || [])], attachments: [...attachments], mode, isOnce: id !== null,
         state: 'sending', maybeDelivered: false, error: null, createdAt: now(),
       };
       setSends((sends) => [...sends, item]);
@@ -91,6 +110,7 @@ export function createOutbox({ api, store, session, onUnauthorized, newId, now }
 
     onLive() {
       liveCount += 1;
+      clearArrived();
       const waiting = store.get().sends.filter((item) => canRetry(item) && !autoRetried.has(item.id));
       if (!waiting.length) return;
       for (const item of waiting) autoRetried.add(item.id);

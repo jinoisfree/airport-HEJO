@@ -17,6 +17,7 @@ import { bindViewport } from './viewport.js';
 import { mountApprovals } from './views/approvals.js';
 import { mountArtifact } from './views/artifact.js';
 import { sheets as attachmentSheets } from './views/attachments.js';
+import { sheets as cardSheets } from './views/card.js';
 import { mountChat } from './views/chat.js';
 import { mountChatHead, sheets as chatheadSheets } from './views/chathead.js';
 import { mountComposer } from './views/composer.js';
@@ -38,7 +39,7 @@ import { xhrFetch } from './xhr.js';
 
 const SHEETS = {
   ...projectSheets, ...notifySheets, ...topicSheets, ...newtopicSheets, ...chatheadSheets, ...settingSheets,
-  ...menuSheets, ...attachmentSheets, ...screenSheets, ...voiceSheets,
+  ...menuSheets, ...attachmentSheets, ...cardSheets, ...screenSheets, ...voiceSheets,
 };
 
 const BLOCKED_TEXT = {

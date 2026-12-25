@@ -512,6 +512,51 @@ async def photo_broken(s: Stage) -> None:
     s.server.fail("GET", f"{API}/topics/{s.topic}/attachments/.*", 503, BUSY, times=2)  # 대화의 작은 그림과 크게 보기
 
 
+REPLY = ("안녕하세요, 고객 A님. 주문을 확인한 뒤 영업일 기준 2일 안에 발송해 드립니다. 발송되면 송장 번호를 바로 알려 드릴게요. " * 5).strip()
+
+
+def long_board() -> dict[str, Any]:
+    """접히는 길이의 문의와 답장이 있는 인스타그램 승인 카드."""
+    question = "배송은 언제 시작되나요? 지난주에 주문했는데 아직 소식이 없어서 여쭤봐요."
+    board = card_board(markdown=f"승인 대기 · 인스타그램 DM · 고객 A\n\n고객 (1개)\n\n{question}\n\n보낼 답장\n{REPLY}\n\n근거: 배송 안내 문서 3항")
+    board["cards"][0]["sections"] += [
+        {"items": [{"kind": "text", "role": "caption", "text": "고객 (1개)"}, {"kind": "text", "role": "body", "text": question}]},
+        {"items": [{"kind": "divider"}, {"kind": "text", "role": "caption", "text": "보낼 답장"}, {"kind": "text", "role": "body", "text": REPLY}]},
+        {"items": [{"kind": "text", "role": "caption", "text": "근거: 배송 안내 문서 3항"}]},
+    ]
+    return board
+
+
+async def add_customer_card(s: Stage, board: dict[str, Any] | None = None) -> str:
+    """랜딩 페이지의 고객 주제에 승인을 기다리는 카드가 온다. 그 주제의 id."""
+    project = await s.env.ok(await s.env.get(f"/projects/{s.world.project_id}"))
+    await s.env.ok(await s.env.put(f"/projects/{project['id']}/customer-channel", {"profile": "mira", "sources": ["instagram"]}))
+    root, now = "instagram_" + "1".zfill(32), s.env.clock.now().timestamp()
+    s.env.customers.add_session("mira", root, cwd=project["workspace_path"], title="고객 A")
+    s.env.customers.add_card("mira", root, board or card_board(), ts=now + 1)
+    await s.env.runtime.customers.run_once()
+    return customer_topic(s)
+
+
+def customer_topic(s: Stage) -> str:
+    return s.rows("SELECT id FROM topics WHERE origin_session_id IS NOT NULL")[0]["id"]
+
+
+async def customer_card(s: Stage) -> None:
+    await add_customer_card(s, long_board())
+
+
+async def open_customer_card(s: Stage) -> str:
+    """다른 프로젝트에서 '확인 필요'를 눌러 카드가 있는 주제를 연다."""
+    topic = customer_topic(s)
+    await s.page.shows(css("header-elsewhere"))
+    await open_sheet(s.page, "header-waiting", "waiting")
+    await s.page.tap(css("pending-topic", topic_id=topic))
+    await s.page.gone(SHEET)
+    await s.page.shows(css("card-next"), "승인")
+    return topic
+
+
 async def nothing(_: Stage) -> None:
     pass
 
@@ -894,6 +939,17 @@ async def _artifact_unread(s: Stage) -> None:
     await s.page.tap(css("artifact-chip", state="saved"))
 
 
+@scene("customer-card", "card-next", "card-fold", "card-reply", within=".chatrow-agent", before=customer_card)
+async def _customer_card(s: Stage) -> None:
+    await open_customer_card(s)
+
+
+@scene("customer-card-reply", "card-reply-copy", "sheet-close", within=SHEET, before=customer_card)
+async def _customer_card_reply(s: Stage) -> None:
+    await open_customer_card(s)
+    await open_sheet(s.page, "card-reply", "cardreply")
+
+
 @scene("notify-off", "notify-enable", "notify-disable-all", "sheet-close", within=SHEET, push="ready")
 async def _notify_off(s: Stage) -> None:
     await open_notify(s.page)
@@ -1015,7 +1071,7 @@ NOT_BUTTONS = {
     "composer-input", "composer-notice", "outbox-item", "attach-input", "attach-item", "attach-error", "photo-view", "photo-error",
     "context-usage", "setting-notice", "setting-error", "menu", "skill-empty", "approval-card", "payment-guide", "question-card",
     "question-answer", "pending-notice", "secure-card", "secure-input", "secure-picture", "secure-notice", "screen-view", "screen-canvas",
-    "screen-origin", "screen-text", "screen-error", "voice-bar", "voice-caption", "voice-ended", "voice-error", "notify-state",
+    "screen-origin", "screen-text", "screen-error", "card-reply-text", "voice-bar", "voice-caption", "voice-ended", "voice-error", "notify-state",
     "notify-result", "banner", "toast",
 }
 
@@ -1616,24 +1672,148 @@ async def test_delegated_approval_opens_and_answers_in_the_head_topic(browser, h
 @async_test
 async def test_ac3_customer_card_of_another_project_shows_a_dot_and_a_row(browser, hermes_home, when):
     """허락·질문이 아니라 고객 카드의 승인을 기다리는 주제. 목록 읽기와 이벤트의 두 길이 같다."""
-    async def card(s: Stage) -> None:
-        project = await s.env.ok(await s.env.get(f"/projects/{s.world.project_id}"))
-        await s.env.ok(await s.env.put(f"/projects/{project['id']}/customer-channel", {"profile": "mira", "sources": ["instagram"]}))
-        root, now = "instagram_" + "1".zfill(32), s.env.clock.now().timestamp()
-        s.env.customers.add_session("mira", root, cwd=project["workspace_path"], title="고객 A")
-        s.env.customers.add_card("mira", root, card_board(), ts=now + 1)
-        await s.env.runtime.customers.run_once()
-
-    async with stage(browser, hermes_home, before=card if when == "before-login" else None) as s:
+    async with stage(browser, hermes_home, before=add_customer_card if when == "before-login" else None) as s:
         if when == "while-open":
             await s.page.shows(css("header-waiting"), "0")
             assert await s.page.count(css("header-elsewhere")) == 0
-            await card(s)
+            await add_customer_card(s)
         await s.page.shows(css("header-elsewhere"))
         await open_sheet(s.page, "header-waiting", "waiting")
-        topic = s.rows("SELECT id FROM topics WHERE origin_session_id IS NOT NULL")[0]["id"]
-        await s.page.shows(css("pending-topic", topic_id=topic), "랜딩 페이지")
+        await s.page.shows(css("pending-topic", topic_id=customer_topic(s)), "랜딩 페이지")
         assert await s.page.count(css("pending-topic")) == 1
+
+
+# -- 고객 카드 -----------------------------------------------------------------------------------------------------
+CARD_BUTTONS = ["승인", "거절", "의견", "종결"]
+
+
+def user_texts(s: Stage, topic: str) -> list[str]:
+    return [row["text"] for row in s.rows("SELECT text FROM messages WHERE topic_id = ? AND author_kind = 'user' ORDER BY seq", topic)]
+
+
+async def card_buttons(page: Page, *, on: bool) -> None:
+    """네 버튼이 모두 켜져 있거나 모두 꺼져 있다."""
+    async def check() -> bool:
+        return await page.evaluate(f"[...document.querySelectorAll({json.dumps(css('card-next'))})].map((el) => [el.innerText.trim(), !el.matches(':disabled')])") == [
+            [label, on] for label in CARD_BUTTONS]
+
+    await page.until(check, f"카드 버튼 4개가 {'켜짐' if on else '꺼짐'}", 10)
+
+
+@async_test
+async def test_card_scene_shows_the_board_and_unfolds(browser, hermes_home):
+    """글 말풍선이 아니라 카드로 보이고, 접힌 글을 펼칠 수 있으며, 답장은 원문 그대로 따로 볼 수 있다."""
+    async with on_scene(browser, hermes_home, "customer-card") as s:
+        await card_buttons(s.page, on=True)
+        shown = (await s.page.texts(TEXT))[-1]
+        assert "승인 대기" in shown and "인스타그램 DM · 고객 A" in shown and "보낼 답장" in shown
+        assert "맥" not in shown
+        folded = await size(s.page, TEXT)
+        assert folded["width"] == pytest.approx(min(360, WIDTH - 32), abs=0.5)  # 말풍선보다 넓은 카드 폭
+        assert (await size(s.page, ".card-folded"))["height"] == pytest.approx(190, abs=0.5)  # 맥 CustomerCardLayout.foldedHeight
+        await s.page.tap(css("card-fold"), "더 보기")
+        await s.page.shows(css("card-fold"), "접기")
+        await asyncio.sleep(SETTLE)
+        opened = await size(s.page, TEXT)
+        assert opened["height"] > folded["height"]
+        assert opened["top"] == pytest.approx(folded["top"], abs=1)  # 펼쳐도 읽던 자리에 있다
+        await s.page.tap(css("card-reply"))
+        await s.page.shows(css("sheet", name="cardreply"))
+        assert (await s.page.texts(css("card-reply-text")))[0].strip() == REPLY
+        await s.page.tap(css("card-reply-copy"))
+
+        async def copied() -> bool:
+            return await s.page.clipboard() == REPLY
+
+        await s.page.until(copied, "답장 원문이 복사됨")
+        assert user_texts(s, customer_topic(s)) == []
+
+
+@pytest.mark.parametrize("label", CARD_BUTTONS)
+@async_test
+async def test_card_button_sends_label_once(browser, hermes_home, label):
+    async with stage(browser, hermes_home, before=add_customer_card) as s:
+        topic = await open_customer_card(s)
+        s.fake.script("mira", Complete(text="버튼을 받았어요."))
+        await s.page.tap(css("card-next"), label)
+        await s.page.shows(TEXT, "버튼을 받았어요.")
+        await s.page.gone(css("card-next"))  # 마지막 글이 카드가 아니다
+        await s.only("POST", f"/topics/{topic}/messages", {"text": label})
+        assert user_texts(s, topic) == [label]
+        assert [turn["text"] for turn in s.fake.calls_of("run_turn")].count(label) == 1
+
+
+@async_test
+async def test_card_button_from_another_project(browser, hermes_home):
+    """주제가 너무 많아 목록에서 아직 읽지 못한 고객 주제도 버튼이 보이고 전송된다."""
+    async def buried(s: Stage) -> None:
+        await add_customer_card(s)
+        await s.server.fill(s.world.project_id, topics=605, messages=1)
+
+    async with stage(browser, hermes_home, before=buried) as s:
+        topic = await open_customer_card(s)
+        await card_buttons(s.page, on=True)
+        s.fake.script("mira", Complete(text="버튼을 받았어요."))
+        await s.page.tap(css("card-next"), "승인")
+        await s.page.shows(TEXT, "버튼을 받았어요.")
+        await s.only("POST", f"/topics/{topic}/messages", {"text": "승인"})
+        assert user_texts(s, topic) == ["승인"]
+
+
+@async_test
+async def test_card_button_lost_reply_is_saved_once(browser, hermes_home):
+    """승인이 저장됐는데 응답을 잃었다. 실패한 글을 지우고 다시 눌러도 승인은 한 번이다."""
+    async with stage(browser, hermes_home, before=add_customer_card) as s:
+        topic = await open_customer_card(s)
+        s.fake.script("mira", Complete(text="버튼을 받았어요."))
+        s.server.stall_streams()  # 저장됐다는 이벤트가 오지 않는다
+        s.server.drop_sends = 1
+        await s.page.tap(css("card-next"), "승인")
+        await s.page.shows(css("outbox-discard"))
+        assert await s.page.count(css("outbox-retry")) == 0
+        await card_buttons(s.page, on=False)
+        await s.page.tap(css("outbox-discard"))
+        await s.page.gone(css("outbox-item"))
+        await card_buttons(s.page, on=True)
+        await s.page.tap(css("card-next"), "승인")
+        first, second = await s.only("POST", f"/topics/{topic}/messages", {"text": "승인"}, {"text": "승인"})
+        assert first == second
+        assert user_texts(s, topic) == ["승인"]
+
+
+@async_test
+async def test_card_button_of_an_old_card_never_approves_the_next_one(browser, hermes_home):
+    """승인이 서버에 닿지 못한 사이 새 카드가 왔다. 연결이 돌아와도 옛 승인은 가지 않는다."""
+    async with stage(browser, hermes_home, before=add_customer_card) as s:
+        topic = await open_customer_card(s)
+        s.server.fail("POST", f"{API}/topics/{topic}/messages", 503, BUSY)
+        await s.page.tap(css("card-next"), "승인")
+        await s.page.shows(css("outbox-discard"))
+        s.env.customers.add_card("mira", "instagram_" + "1".zfill(32), card_board("새 카드"), delivery_id="dlv-2", ts=s.env.clock.now().timestamp() + 2)
+        await s.env.runtime.customers.run_once()
+        await s.page.shows(TEXT, "새 카드")
+        s.server.cut_streams()
+        await live(s.page)
+        await asyncio.sleep(SETTLE)
+        assert s.server.count("POST", f"{API}/topics/{topic}/messages") == 1
+        assert user_texts(s, topic) == []
+        assert await s.page.count(css("outbox-retry")) == 0
+
+
+@async_test
+async def test_card_buttons_wait_for_the_new_message(browser, hermes_home):
+    """전송은 끝났는데 새 글이 아직 오지 않은 동안 다른 버튼을 누를 수 없다."""
+    async with stage(browser, hermes_home, before=add_customer_card) as s:
+        topic = await open_customer_card(s)
+        s.fake.script("mira", Complete(text="버튼을 받았어요."))
+        s.server.stall_streams()
+        await s.page.tap(css("card-next"), "승인")
+        await s.only("POST", f"/topics/{topic}/messages", {"text": "승인"})
+        await s.page.gone(css("outbox-item"))
+        await card_buttons(s.page, on=False)
+        await asyncio.sleep(SETTLE)
+        await card_buttons(s.page, on=False)
+        assert user_texts(s, topic) == ["승인"]
 
 
 @async_test

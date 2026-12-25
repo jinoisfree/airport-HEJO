@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { initialState } from '../../dashboard/webapp/js/contract.js';
 import { createOutbox } from '../../dashboard/webapp/js/outbox.js';
+import { clearPrivate } from '../../dashboard/webapp/js/store.js';
 
 const HOUR = 60 * 60 * 1000;
 const settle = () => new Promise((resolve) => setImmediate(resolve));
@@ -13,12 +14,16 @@ function setup() {
     calls,
     clock: 1000,
     unauthorized: 0,
-    store: { get: () => state, update(fn) { state = fn(state); } },
+    seen: [], // 갱신마다의 상태. 화면이 볼 수 있는 중간 모습이다.
+    store: { get: () => state, update(fn) { state = fn(state); env.seen.push(state); } },
     api: {
       send: (topicId, body) => new Promise((resolve, reject) => {
         calls.push({
           topicId, ...body,
-          ok: async (deliveries = []) => { resolve({ message: { id: 'msg_1', topic_id: topicId }, deliveries }); await settle(); },
+          ok: async (deliveries = [], seq = undefined) => {
+            resolve({ message: { id: 'msg_1', topic_id: topicId, seq }, deliveries });
+            await settle();
+          },
           fail: async (kind, code = null) => { reject(Object.assign(new Error(kind), { kind, code })); await settle(); },
         });
       }),
@@ -27,7 +32,7 @@ function setup() {
     brief: () => state.sends.map((item) => [item.id, item.state, item.error?.kind ?? null]),
     ids: () => calls.map((call) => call.clientMessageId),
     // 로그아웃·다른 사용자: 세대를 올리고 비운다.
-    clear: () => { state = { ...initialState(), epoch: state.epoch + 1 }; },
+    clear: () => { state = clearPrivate(state); },
   };
   let count = 0;
   env.noted = [];
@@ -42,7 +47,7 @@ test('보내면 바로 대기 글이 생기고 성공하면 사라진다', async
   const env = setup();
   assert.equal(env.outbox.send('t1', { text: '안녕', to: ['mira'] }), undefined);
   assert.deepEqual(env.sends(), [{
-    id: 'c1', topicId: 't1', text: '안녕', to: ['mira'], attachments: [], mode: 'queue',
+    id: 'c1', topicId: 't1', text: '안녕', to: ['mira'], attachments: [], mode: 'queue', isOnce: false,
     state: 'sending', maybeDelivered: false, error: null, createdAt: 1000,
   }]);
   const { topicId, text, to, clientMessageId } = env.calls[0];
@@ -196,6 +201,98 @@ test('만료되면 실패로 남기고 알린 뒤, 다시 로그인하면 같은
   assert.deepEqual(env.brief(), [['c1', 'failed', 'unauthorized']]);
   env.outbox.onLive();
   assert.deepEqual(env.ids(), ['c1', 'c1']);
+});
+
+test('성공하면 대기 글이 사라지는 그 갱신에서 보낸 글의 seq도 적힌다', async () => {
+  const env = setup();
+  env.outbox.send('t1', { text: '승인', to: [], id: 'card-m1-0' });
+  env.seen.length = 0;
+  await env.calls[0].ok([], 7);
+  assert.deepEqual(env.seen.map((state) => [state.sends.length, state.sentSeq]), [[0, { t1: 7 }]]);
+});
+
+test('보낸 글의 seq는 주제마다 큰 값을 남기고, 숫자가 아니면 그대로 둔다', async () => {
+  const env = setup();
+  for (const [topicId, seq, expected] of [
+    ['t1', 7, { t1: 7 }], ['t1', 5, { t1: 7 }], ['t2', 3, { t1: 7, t2: 3 }], ['t1', 9, { t1: 9, t2: 3 }],
+    ['t1', undefined, { t1: 9, t2: 3 }], ['t1', null, { t1: 9, t2: 3 }], ['t1', '12', { t1: 9, t2: 3 }],
+  ]) {
+    env.outbox.send(topicId, { text: '글', to: [] });
+    await env.calls.at(-1).ok([], seq);
+    assert.deepEqual([env.sends(), env.store.get().sentSeq], [[], expected]);
+  }
+});
+
+test('응답을 잃은 글을 지우고 같은 id로 다시 보내면 같은 번호로, 다른 id는 새 글로 간다', async () => {
+  const env = setup();
+  const press = (id, text) => env.outbox.send('t1', { text, to: [], id });
+  press('card-m1-0', '승인');
+  await env.calls[0].fail('network');
+  assert.deepEqual(env.store.get().sentSeq, {});
+  env.outbox.discard('card-m1-0');
+  press('card-m1-0', '승인');
+  await env.calls[1].fail('network');
+  env.outbox.discard('card-m1-0');
+  press('card-m1-1', '거절');
+  assert.deepEqual(env.calls.map((call) => [call.clientMessageId, call.text]),
+    [['card-m1-0', '승인'], ['card-m1-0', '승인'], ['card-m1-1', '거절']]);
+  await env.calls[2].ok([], 8);
+  env.outbox.send('t1', { text: '글', to: [] });
+  assert.equal(env.ids().at(-1), 'c1');
+});
+
+test('같은 id가 대기줄에 남아 있으면 보내는 중이든 실패했든 다시 넣지 않는다', async () => {
+  const env = setup();
+  const press = () => env.outbox.send('t1', { text: '승인', to: [], id: 'card-m1-0' });
+  press();
+  press();
+  assert.deepEqual(env.brief(), [['card-m1-0', 'sending', null]]);
+  await env.calls[0].fail('network');
+  press();
+  assert.deepEqual(env.brief(), [['card-m1-0', 'failed', 'network']]);
+  assert.equal(env.calls.length, 1);
+});
+
+test('카드 버튼으로 보낸 글은 연결이 돌아와도, 다시 보내기를 불러도 다시 가지 않는다', async () => {
+  // 끊긴 사이 새 카드가 오면, 늦게 간 '승인'이 보지 않은 답장을 승인한다.
+  for (const kind of ['network', 'server', 'unauthorized']) {
+    const env = setup();
+    env.outbox.send('t1', { text: '승인', to: [], id: 'card-m1-0' });
+    env.outbox.onLive(); // 응답을 기다리는 사이에 돌아온 연결도 마찬가지다
+    await env.calls[0].fail(kind);
+    env.outbox.onLive();
+    env.outbox.retry('card-m1-0');
+    env.outbox.send('t1', { text: '뒤에 쓴 글', to: [] });
+    assert.deepEqual(env.calls.map((call) => call.text), ['승인', '뒤에 쓴 글'], kind);
+    assert.deepEqual(env.brief()[0], ['card-m1-0', 'failed', kind]);
+  }
+});
+
+test('응답을 잃은 카드 버튼의 글이 대화에 와 있으면 실패로 남기지 않는다', async () => {
+  const arrive = (env) => env.store.update((state) => ({ ...state, sends: state.sends.map((item) => ({ ...item, maybeDelivered: true })) }));
+  const press = (env) => env.outbox.send('t1', { text: '승인', to: [], id: 'card-m1-0' });
+  const before = setup();
+  press(before);
+  arrive(before);
+  await before.calls[0].fail('network');
+  assert.deepEqual(before.sends(), []);
+  const after = setup();
+  press(after);
+  await after.calls[0].fail('network');
+  arrive(after);
+  after.outbox.onLive();
+  assert.deepEqual([after.sends(), after.calls.length], [[], 1]);
+});
+
+test('로그아웃하면 보낸 글의 seq를 비우고, 늦은 응답이 다시 채우지 않는다', async () => {
+  const env = setup();
+  env.outbox.send('t1', { text: '1', to: [] });
+  await env.calls[0].ok([], 7);
+  env.outbox.send('t1', { text: '2', to: [] });
+  env.clear();
+  assert.deepEqual(env.store.get().sentSeq, {});
+  await env.calls[1].ok([], 8);
+  assert.deepEqual(env.store.get().sentSeq, {});
 });
 
 test('세션이 바뀐 뒤 늦은 응답은 버리고 새 세션의 글은 기다리지 않는다', async () => {

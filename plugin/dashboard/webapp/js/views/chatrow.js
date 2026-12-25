@@ -1,9 +1,11 @@
 // 말풍선 한 줄. 모양과 문구는 맥 MessageRow와 같다. 글이 써지는 동안 프레임마다 불리므로 바뀐 칸만 다시 그린다.
 import { chatPieces } from '../artifacts.js';
 import { LIMITS, errorText } from '../contract.js';
+import { buttonState, layoutOf, sendIdOf, summaryOf } from '../customercard.js';
 import { h, icon, shortTime } from '../dom.js';
 import { markdownUpdater } from '../markdown.js';
 import { artifactChip } from './artifact.js';
+import { createCard } from './card.js';
 
 const COPIED_MS = 1500;
 const AVATAR_PX = 66;                 // 지름 22px을 3배 화면에 그리는 크기
@@ -45,10 +47,11 @@ const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', '
 export function createRow(first, deps) {
   const isMine = first.author_kind === 'user';
   const node = h('article', { class: `chatrow ${isMine ? 'chatrow-mine' : 'chatrow-agent'}`, testid: 'message', data: { messageId: first.id } });
-  const body = createBody(deps);
-  const view = (isMine ? mountMine : mountAgent)(node, body, deps, first.author_profile);
   let shown = null;
   let given = {};
+  const card = isMine ? null : createCard({ onPress: (label) => pressCard(shown, label, deps), onReply: (text) => deps.ui.open('cardreply', { text }) });
+  const body = createBody(deps, card?.body);
+  const view = (isMine ? mountMine : mountAgent)(node, body, deps, first.author_profile, card);
 
   function update(message, context) {
     if (shown === message && Object.keys(context).every((key) => context[key] === given[key])) return;
@@ -63,12 +66,24 @@ export function createRow(first, deps) {
   return { node, get pieces() { return body.pieces; }, update, destroy: view.destroy };
 }
 
+/** 열린 주제. 목록에 아직 없거나('확인 필요'에서 연 주제) 보관됐으면 session이 따로 가진 것을 본다. 모르면 null. */
+export const openTopicOf = ({ topics, topicId }, session) => topics.items.find(({ id }) => id === topicId) ?? session.currentTopic();
+
+/** 카드의 버튼 글자를 그대로 보낸다. 다시 그리기 전에 상태가 바뀌었을 수 있어 누른 순간에 다시 판정한다. */
+function pressCard(message, label, { store, session, outbox }) {
+  const state = store.get();
+  if (!buttonState(state, openTopicOf(state, session), message).enabled) return;
+  outbox.send(message.topic_id, { text: label, to: [], mode: 'queue', id: sendIdOf(message, label) });
+}
+
 // ── 본문 ──
 
-function createBody({ store, session }) {
+/** `card`는 고객 카드의 노드(내 글에는 없다). 그릴 수 있는 카드면 글 대신 보인다. */
+function createBody({ store, session }, card) {
   const node = h('div', { class: 'chatrow-text', testid: 'message-text', on: { click: openFlight } });
   let pieces = [];
   let views = [];    // 조각마다 {node, key 또는 update}
+  let hasCard = false;
 
   /** 편명을 누르면 불러온 주제 가운데 그 편명을 연다. 없으면 맥처럼 아무 일도 없다. */
   function openFlight(event) {
@@ -78,6 +93,15 @@ function createBody({ store, session }) {
   }
 
   function update(message) {
+    hasCard = Boolean(card && layoutOf(message.card));
+    if (hasCard) {
+      pieces = [{ text: summaryOf(message.card) }];
+      views = [];
+      node.hidden = false;
+      if (node.firstChild !== card) node.replaceChildren(card);
+      return;
+    }
+    card?.remove();
     pieces = piecesOf(message);
     const isLong = pieces.reduce((total, { text = '' }) => total + text.length, 0) >= LIMITS.renderPlainChars;
     views = pieces.map(({ text, chip }, index) => {
@@ -93,7 +117,7 @@ function createBody({ store, session }) {
     while (node.childNodes.length > views.length) node.lastChild.remove();
     node.hidden = !pieces.length;
   }
-  return { node, get pieces() { return pieces; }, update };
+  return { node, get pieces() { return pieces; }, get hasCard() { return hasCard; }, update };
 }
 
 function textView(message) {
@@ -102,10 +126,10 @@ function textView(message) {
   return { node, update: markdownUpdater(node) };
 }
 
-/** 본문의 조각. 내 글은 결과물 모양이 있어도 글로 둔다. */
+/** 본문의 조각. 내 글은 결과물 모양이 있어도 글로 둔다. 그릴 수 없는 카드는 어떤 모양일지 몰라 글자인지 본다. */
 function piecesOf(message) {
-  const text = message.text || message.card?.markdown || '';
-  if (!text) return [];
+  const text = message.text || message.card?.markdown;
+  if (!text || typeof text !== 'string') return [];
   return message.author_kind === 'user' ? [{ text }] : chatPieces(text, message.artifacts, message.state === 'streaming');
 }
 
@@ -164,7 +188,7 @@ function receiverText({ recipients }, context) {
 
 // ── 직원 글 ──
 
-function mountAgent(node, body, deps, profile) {
+function mountAgent(node, body, deps, profile, card) {
   const { session, ui, outbox, window, timers } = deps;
   // 부탁한 결과 사진과 검색 결과 사진은 이름으로 구별한다(맥 MessageAttachmentsView).
   const files = createFiles(deps, (name) => (name === '결과 화면.jpg' ? '결과 화면' : '검색 결과 화면'));
@@ -187,7 +211,7 @@ function mountAgent(node, body, deps, profile) {
   const links = h('div', { class: 'chatrow-links' });
   const recovery = h('div', { class: 'chatrow-recovery' });
   node.append(h('div', { class: 'chatrow-head' }, avatar.node, h('span', { class: 'chatrow-who' }, name, time), deep, rating, copy),
-    rateError, frame, files.node, links, h('div', { class: 'chatrow-foot' }, flight.node, recovery));
+    rateError, frame, card.actions, files.node, links, h('div', { class: 'chatrow-foot' }, flight.node, recovery));
 
   let message = null;
   let context = null;
@@ -237,12 +261,9 @@ function mountAgent(node, body, deps, profile) {
 
   const drawState = slot(state, (line, kind) => line && h('p', { class: `chatrow-state chatrow-state-${kind}`, testid: 'message-state', data: { state: kind } }, line));
   const drawStamp = slot(stamp, (gate, at) => gate && stampNode(gate, at));
-  const drawLinks = slot(links, (items, needsMac) => [
-    ...items.map(({ topicId, isReport, text }) => h('button', {
-      class: 'chatrow-link press tap', type: 'button', testid: 'message-delegation', data: { topicId }, on: { click: () => session.selectTopic(topicId) },
-    }, isReport ? icon('search') : icon('reply'), h('span', {}, text))),
-    needsMac && h('p', { class: 'chatrow-note' }, '승인·거절은 맥 앱에서 해 주세요'),
-  ]);
+  const drawLinks = slot(links, (items) => items.map(({ topicId, isReport, text }) => h('button', {
+    class: 'chatrow-link press tap', type: 'button', testid: 'message-delegation', data: { topicId }, on: { click: () => session.selectTopic(topicId) },
+  }, isReport ? icon('search') : icon('reply'), h('span', {}, text))));
   const drawRecovery = slot(recovery, (retryState, undoState) => [
     retryState && h('button', { class: 'chatrow-again press tap', type: 'button', testid: 'message-retry', disabled: retryState === 'done', on: { click: retry } },
       icon('retry'), retryState === 'done' ? '다시 시도 요청함' : '다시 시도'),
@@ -279,16 +300,16 @@ function mountAgent(node, body, deps, profile) {
       context = nextContext;
       renderHead();
       const line = stateLine(message);
-      // 바탕은 글에 칠해 둔다. 안내 줄이 붙으면 둘을 함께 감싸는 쪽으로 옮긴다.
-      frame.classList.toggle('chatrow-bubble', line !== '');
-      body.node.classList.toggle('chatrow-bubble', line === '');
+      // 바탕은 글에 칠해 둔다. 안내 줄이 붙으면 둘을 함께 감싸는 쪽으로 옮긴다. 고객 카드는 자기 바탕이 있다.
+      frame.classList.toggle('chatrow-bubble', line !== '' && !body.hasCard);
+      body.node.classList.toggle('chatrow-bubble', line === '' && !body.hasCard);
       frame.hidden = !body.pieces.length && line === '';
       node.classList.toggle('chatrow-cleared', Boolean(message.cleared) && !frame.hidden);
       drawState(line, message.state);
       drawStamp(message.cleared ? gateOf(context) : null, message.completed_at || message.created_at);
+      card.update({ card: message.card, buttons: context.buttons, isInstagram: context.isInstagram });
       files.update(message);
-      drawLinks((message.delegations || []).map((item) => ({ topicId: item.topic_id, isReport: item.role === 'report', text: delegationText(item, context) })),
-        context.isLast && Boolean(message.card?.next?.length));
+      drawLinks((message.delegations || []).map((item) => ({ topicId: item.topic_id, isReport: item.role === 'report', text: delegationText(item, context) })));
       flight.update(message);
       renderRecovery();
     },

@@ -112,7 +112,7 @@ export function errorText(error) {
  * @typedef {{items: any[], page: {limit: number, before: string|null, after: string|null}}} Page
  *
  * @typedef {{id: string, topicId: string, text: string, to: string[], state: 'sending'|'failed', maybeDelivered: boolean,
- *   error: ErrorInfo|null, createdAt: number, attachments: Attachment[], mode: 'queue'|'steer', messageId?: string|null}} Send  id가 client_message_id다. messageId는 짝지은 서버 글의 id다.
+ *   error: ErrorInfo|null, createdAt: number, attachments: Attachment[], mode: 'queue'|'steer', isOnce: boolean, messageId?: string|null}} Send  id가 client_message_id다. isOnce(카드 버튼)는 다시 보내지 않는다. messageId는 짝지은 서버 글의 id다.
  *
  * @typedef {{artifact_id: string, version: number, slug: string, kind: string, title: string}} MessageArtifact
  * @typedef {{state: 'saved'|'making'|'missing', kind: string, title: string, id?: string, version?: number}} ArtifactChip
@@ -147,6 +147,7 @@ export function errorText(error) {
  * @property {Object<string, {text: string, to: string[]}>} drafts   열쇠는 draftKey(주제 id 또는 'new:<projectId>')
  *
  * 아래 가지는 적힌 모듈 하나만 쓴다.
+ * @property {Object<string, number>} sentSeq                    outbox.js. 주제 id → 내가 보낸 마지막 글의 seq
  * @property {Object<string, true>} unread                       session.js
  * @property {string|null} focusPending                          session.js. '확인 필요'에서 연 주제
  * @property {Object<string, object[]>} deliveries               session.js. 메시지 id → 전달(계약 5절 Delivery)
@@ -185,7 +186,7 @@ export function initialState() {
     topics: { items: [], after: null, loading: false, error: null, complete: false },
     chat: { topicId: null, items: [], before: null, loading: false, loadingOlder: false, error: null },
     artifact: null, pending: [], pendingInfo: { loaded: false, truncated: false }, cardTopicIds: [], cardProjects: {}, responding: {}, notices: {},
-    sends: [], drafts: {}, unread: {}, focusPending: null, deliveries: {}, ratings: {},
+    sends: [], sentSeq: {}, drafts: {}, unread: {}, focusPending: null, deliveries: {}, ratings: {},
     sheet: null, toast: null, confirm: null,
     settings: {}, models: {}, context: {}, skills: {}, uploads: {}, starts: {},
     secure: { topicId: null, items: [], busy: {}, notices: {} }, secureScreen: null,

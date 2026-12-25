@@ -1,8 +1,9 @@
 // 입력 카드: 글, 받는 직원, 첨부·설정 줄, 보내기와 정지, 보내는 중인 글.
 // textarea는 한 번만 만든다(다시 만들면 한글 조합이 깨진다).
 import { parseCommand } from '../commands.js';
-import { LIMITS, RETRYABLE_KINDS, errorText } from '../contract.js';
+import { LIMITS, errorText } from '../contract.js';
 import { h, icon } from '../dom.js';
+import { canRetry } from '../outbox.js';
 import { mountStrip } from './attachments.js';
 import { createMenu } from './menu.js';
 import { mountSettingChips } from './settings.js';
@@ -182,8 +183,9 @@ function outboxItem(send, outbox) {
         !send.maybeDelivered && !failed && h('p', { class: 'composer-item-note' }, '보내는 중…'),
         failed && h('p', { class: 'error-text' }, errorText(send.error)),
         failed && send.maybeDelivered && h('p', { class: 'composer-item-note' }, '지워도 여기서만 사라져요. 보낸 글은 취소되지 않아요.'),
+        failed && send.isOnce && !send.maybeDelivered && h('p', { class: 'composer-item-note' }, '지운 뒤 카드의 버튼을 다시 눌러 주세요.'),
         count > 0 && !send.maybeDelivered && h('p', { class: 'composer-item-note' }, `첨부 ${count}개`)),
-      failed && RETRYABLE_KINDS.includes(send.error?.kind) && h('button', {
+      canRetry(send) && h('button', {
         class: 'btn composer-small', type: 'button', testid: 'outbox-retry', on: { click: () => outbox.retry(send.id) },
       }, '다시 보내기'),
       failed && h('button', {

@@ -1,10 +1,11 @@
 // 대화 목록과 스크롤. 한 줄의 모양은 chatrow.js가 맡고, 여기서는 줄을 맞추고 보는 자리를 지킨다.
 // 자리는 배치가 끝난 뒤(ResizeObserver) place() 한곳에서만 고친다. 그리는 동안에는 높이와 위치를 읽지 않는다.
 import { errorText } from '../contract.js';
+import { buttonState } from '../customercard.js';
 import { h, icon } from '../dom.js';
 import { isReply, isSilent } from '../store.js';
 import { artifactDetail } from './artifact.js';
-import { createRow } from './chatrow.js';
+import { createRow, openTopicOf } from './chatrow.js';
 
 const LEAVE_PX = 8;       // 맥의 맨 아래 판정. 이보다 위로 올리면 따라가지 않는다
 const ARRIVE_PX = 40;     // 답이 늘어나는 동안에는 손가락으로 끝에 딱 닿기 어렵다
@@ -52,6 +53,7 @@ export function mountChat(root, deps) {
   let low = null;            // 그린 범위의 첫 순번과 마지막 순번. 끝까지 그렸으면 high는 Infinity
   let high = Infinity;
   let drawn = NONE;          // 마지막으로 그린 chat.items
+  let buttons = null;        // 마지막 글인 고객 카드의 버튼 상태
   let hasMoreAbove = false;  // 받아 두었지만 아직 붙이지 않은 앞의 글이 있다
   let fillFrame = 0;
   let loaded = false;        // 이 주제의 첫 페이지를 그렸는가
@@ -83,7 +85,8 @@ export function mountChat(root, deps) {
   function render() {
     const state = store.get();
     const isNewTopic = state.topicId !== topicId;
-    if (!stateChanged(state.topicId, state.chat, state.projects, state.projectId, state.photos, state.ratings, state.deliveries,
+    const topic = openTopicOf(state, session);
+    if (!stateChanged(state.topicId, state.chat, state.projects, state.projectId, state.photos, state.ratings, state.deliveries, state.sends, state.sentSeq, topic,
       state.focusPending, state.head, state.stream, state.topics, state.artifact, state.unread, state.sheet, state.confirm, state.expired, retrying)
       && !fillFrame && !hasMoreAbove) return;
     cancelAnimationFrame(fillFrame);
@@ -98,8 +101,10 @@ export function mountChat(root, deps) {
     // 주제를 막 바꾼 순간에는 chat이 아직 이전 주제의 것일 수 있다.
     const chat = topicId !== null && state.chat.topicId === topicId ? state.chat : null;
     const items = chat ? chat.items : NONE;
-    if (rowsChanged(topicId, items, state.projects, state.projectId, state.photos, state.ratings, state.deliveries)
-      || hasMoreAbove || high !== Infinity) renderRows(items, state, chat);
+    buttons = buttonsOf(state, topic, items.at(-1), buttons);
+    const isInstagram = topic?.origin?.kind === 'customer' && topic.origin.source === 'instagram';
+    if (rowsChanged(topicId, items, state.projects, state.projectId, state.photos, state.ratings, state.deliveries, buttons, isInstagram)
+      || hasMoreAbove || high !== Infinity) renderRows(items, state, chat, isInstagram);
     renderOlder(chat);
     renderFailure(chat ? chat.error : null);
     renderScreen(screenOf(state, chat));
@@ -122,7 +127,7 @@ export function mountChat(root, deps) {
 
   // ── 줄 ──
 
-  function renderRows(items, state, chat) {
+  function renderRows(items, state, chat, isInstagram) {
     const visible = items.filter((message) => !isSilent(message));
     const range = extend(visible);
     const kept = new Set(range.map((message) => message.id));
@@ -143,7 +148,7 @@ export function mountChat(root, deps) {
       const { row } = entry;
       const hadText = row.pieces.length > 0;
       entry.message = message;
-      row.update(message, contextOf(message, state, message.id === lastId));
+      row.update(message, contextOf(message, state, message.id === lastId ? buttons : null, isInstagram));
       if (row.node === cursor) cursor = cursor.nextSibling;
       else list.insertBefore(row.node, cursor);
       if (loaded && before !== message) arrive(entry, before, { hadText, isLast: message.id === lastId, isInserted: message.seq < drawnSeq, state });
@@ -199,7 +204,7 @@ export function mountChat(root, deps) {
     if (isNew) hasArrival = true;
     if ((isNew || (before && isLast)) && !stick) unseen = true;
     if (isNew || (before && !hadText && row.pieces.length > 0)) enter(row.node, isMine, isHeld);
-    if (!isMine && message.state === 'completed' && message.text && (isNew || before?.state === 'streaming')) {
+    if (!isMine && message.state === 'completed' && (message.text || row.pieces.length) && (isNew || before?.state === 'streaming')) {
       const said = row.pieces.map(({ text, chip }) => (chip ? `${chip.title}, ${artifactDetail(chip)}` : text)).join('\n');
       live.textContent = `${nameOf(message.author_profile, state)}: ${said.slice(0, ANNOUNCE_CHARS)}`;
     }
@@ -403,6 +408,14 @@ export function mountChat(root, deps) {
     if (hasMoreAbove && settling === null) renderNext();
   }
 
+  function onPress({ target }) {
+    pressedChip = target.closest('[data-testid="artifact-chip"]');
+    // 펼친 카드는 따라가지 않는다. 끝으로 내리면 읽던 줄이 화면 밖으로 나간다.
+    if (!stick || !target.closest('[data-testid="card-fold"]')) return;
+    remember();
+    showLatest();
+  }
+
   function toLatest() {
     pin();
     place();
@@ -475,7 +488,7 @@ export function mountChat(root, deps) {
   resize.observe(body, { box: 'border-box' });
   scroller.addEventListener('scroll', onScroll, { passive: true });
   scroller.addEventListener('touchstart', onTouch, { passive: true });
-  list.addEventListener('click', (event) => { pressedChip = event.target.closest('[data-testid="artifact-chip"]'); });
+  list.addEventListener('click', onPress);
   document.addEventListener('visibilitychange', markSeen);
   const offForget = session.onForget(() => places.clear());
 
@@ -523,11 +536,18 @@ function nearest(messages, seq) {
   return best;
 }
 
+/** 마지막 글이 버튼 있는 고객 카드면 그 버튼 상태, 아니면 null. 값이 그대로면 `before`를 돌려주어 줄을 다시 그리지 않는다. */
+function buttonsOf(state, topic, message, before) {
+  const next = message && buttonState(state, topic, message);
+  if (!next?.visible) return null;
+  return JSON.stringify(next) === JSON.stringify(before) ? before : next;
+}
+
 /** 줄이 쓰는 값. 바뀐 줄만 다시 그리도록 상태의 참조나 참·거짓만 넘긴다. */
-function contextOf(message, { projects, projectId, photos, ratings, deliveries }, isLast) {
+function contextOf(message, { projects, projectId, photos, ratings, deliveries }, buttons, isInstagram) {
   const { id, delivery_id: deliveryId } = message;
   return {
-    projects, projectId, isLast,
+    projects, projectId, buttons, isInstagram,
     photo: photos[message.author_profile] ?? null,
     rating: ratings[id] ?? null,
     deliveries: deliveries[id] ?? NONE,

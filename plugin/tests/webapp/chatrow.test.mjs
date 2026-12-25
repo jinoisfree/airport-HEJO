@@ -1,5 +1,6 @@
 // 말풍선 한 줄의 공개 결과(보이는 칸과 글자, 누르면 부르는 것)를 확인한다. 브라우저는 작은 대역으로 채운다.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 class FakeNode {
@@ -101,7 +102,7 @@ const PROJECTS = [
   { id: 'head', name: '관제실', kind: 'head', members: [{ profile: 'jarvis', display_name: '자비스' }] },
   { id: 'web', name: '웹앱', kind: 'team', members: [{ profile: 'mina', display_name: '미나' }, { profile: 'dodo', display_name: '도도' }] },
 ];
-const CONTEXT = { projects: PROJECTS, photo: null, projectId: 'head', isLast: false, rating: null, deliveries: [], retryable: false };
+const CONTEXT = { projects: PROJECTS, photo: null, projectId: 'head', buttons: null, isInstagram: false, rating: null, deliveries: [], retryable: false };
 const START = Date.parse('2026-12-23T13:00:00Z');
 const MESSAGE = {
   id: 'm1', topic_id: 't1', seq: 1, state: 'completed', recipients: ['jarvis'], cleared: false, error: null, delivery_id: 'd1',
@@ -123,7 +124,7 @@ function setup(own = {}) {
   let clock = START;
   let nextTimer = 0;
   const lab = {
-    calls, waiting, watched, isCalm: false, forget: null,
+    calls, waiting, watched, isCalm: false, forget: null, state: { topics: { items: [{ id: 't9', flight_code: 'HJ009' }] } },
     named: (name) => calls.filter(([key]) => key === name).map(([, ...values]) => values),
     /** 시간을 보내며 때가 된 타이머를 순서대로 부른다. */
     pass(ms) {
@@ -143,10 +144,10 @@ function setup(own = {}) {
   lab.deps = {
     now: () => clock,
     timers: { set: (fn, ms) => { nextTimer += 1; waiting.set(nextTimer, { fn, at: clock + ms }); return nextTimer; }, clear: (id) => { waiting.delete(id); } },
-    store: { get: () => ({ topics: { items: [{ id: 't9', flight_code: 'HJ009' }] } }) },
+    store: { get: () => lab.state },
     api: { avatar: note('avatar', (profile, version) => ({ profile, version })) },
     session: {
-      request: async (call) => ({ ok: true, stale: false, value: await call(), error: null }), onForget: (fn) => { lab.forget = fn; },
+      request: async (call) => ({ ok: true, stale: false, value: await call(), error: null }), onForget: (fn) => { lab.forget = fn; }, currentTopic: () => null,
       selectTopic: note('selectTopic'), rate: note('rate'), openArtifact: note('openArtifact'), retryDelivery: note('retry', async () => ({ ok: true, error: null })),
     },
     ui: { toast: note('toast'), open: note('open') },
@@ -409,6 +410,114 @@ test('CLEARED 도장은 허락을 받은 답에만 있고 게이트와 날짜를
   assert.ok(web.startsWith('CLEARED · HEJO TERMINAL · GATE G1 ·'), web);
   const day = new Date(MESSAGE.completed_at);
   assert.ok(web.includes(`${day.getDate()} DEC · ${String(day.getHours()).padStart(2, '0')}:00`), web);
+});
+
+// ── 고객 카드 ──
+
+const { card: CARD } = JSON.parse(readFileSync(new URL('../../../docs/api-examples/plugin/messages-list-card.json', import.meta.url), 'utf8')).response.items[1];
+const LABELS = ['승인', '거절', '의견', '종결'];
+const ON = { visible: true, enabled: true, labels: LABELS };
+const posted = (more) => agent({ delivery_id: null, text: CARD.markdown, card: CARD, ...more });
+const boardOf = (text) => ({ cards: [{ type: 'composed', sections: [{ items: [{ kind: 'text', role: 'body', text }] }] }], next: [], markdown: text });
+const bubbles = (row) => byClass(row, 'chatrow-bubble').length;
+
+test('고객 카드는 말풍선 바탕 없이 본문 자리에 보이고 버튼 줄은 그 아래에 있다', () => {
+  const { row: open } = setup();
+  const row = open(posted(), { buttons: ON, isInstagram: true });
+  const body = one(row, 'message-text');
+  assert.deepEqual(body.childNodes.map((node) => [node.className, node.hidden]), [['card-box', false]]);
+  assert.equal(bubbles(row), 0);
+  assert.deepEqual(row.pieces, [{ text: '고객 카드, 인스타그램 DM · 고객 A, 승인 대기, 고객 (1개), 배송은 언제 시작되나요?' }]);
+  assert.deepEqual(all(row, 'card-next').map((node) => node.textContent), LABELS);
+  assert.ok(![...within(body)].some((node) => node.dataset.testid === 'card-next'));
+  const [frame] = byClass(row, 'chatrow-frame');
+  assert.equal(row.node.childNodes[row.node.childNodes.indexOf(frame) + 1], byClass(row, 'card-actions')[0]);
+  assert.doesNotMatch(row.node.textContent, /맥 앱/);
+  row.update(posted({ text: '' }), CONTEXT);
+  assert.equal(one(row, 'message-text'), body, '글이 비어도 카드는 보인다');
+  assert.deepEqual(all(row, 'card-next'), []);
+});
+
+test('카드에 상태 줄이 붙어도 말풍선 바탕을 겹치지 않는다', () => {
+  const { row: open } = setup();
+  const row = open(posted({ state: 'cancelled' }));
+  assert.equal(bubbles(row), 0);
+  assert.equal(text(row, 'message-state'), '중단됨');
+  assert.equal(byClass(row, 'card-box').length, 1);
+});
+
+test('그릴 수 없는 카드는 글로 보이고 버튼이 없다', () => {
+  const { row: open } = setup();
+  for (const card of [{ cards: [], next: LABELS }, { cards: [{ type: 'gallery' }], next: LABELS }, { cards: 'x', next: 'y' }, { cards: [{ type: 'composed', sections: {} }] }, [], 'x', 7]) {
+    const row = open(posted({ card, text: '승인 대기 글' }));
+    assert.equal(text(row, 'message-text'), '승인 대기 글', JSON.stringify(card));
+    assert.equal(bubbles(row), 1);
+    assert.deepEqual([byClass(row, 'card-box').length, all(row, 'card-next').length], [0, 0]);
+    assert.doesNotMatch(row.node.textContent, /맥 앱/);
+  }
+  assert.equal(text(open(posted({ card: { cards: [], markdown: '대신 보일 글' }, text: '' })), 'message-text'), '대신 보일 글');
+  for (const markdown of [undefined, 7, {}, ['글']]) assert.equal(one(open(posted({ card: { cards: [], markdown }, text: '' })), 'message-text'), null);
+});
+
+test('같은 글이 글에서 카드로, 다시 글로 바뀌어도 하나만 보인다', () => {
+  const { row: open } = setup();
+  const row = open(agent({ text: '첫 문단' }));
+  row.update(posted(), CONTEXT);
+  assert.deepEqual(one(row, 'message-text').childNodes.map((node) => node.className), ['card-box']);
+  row.update(agent({ text: '다시 글' }), CONTEXT);
+  assert.deepEqual(one(row, 'message-text').childNodes.map((node) => node.className), ['md']);
+  assert.equal(text(row, 'message-text'), '다시 글');
+  assert.equal(bubbles(row), 1);
+});
+
+test('카드 버튼은 누른 순간의 상태로 다시 판정해 켜졌을 때만 보낸다', () => {
+  const lab = setup();
+  const message = posted();
+  const topic = { id: 't1', archived: false };
+  const ready = { topicId: 't1', topics: { items: [topic] }, chat: { items: [message], loading: false }, sends: [], sentSeq: {}, stream: 'live' };
+  const row = lab.row(message, { buttons: ON });
+  const [approve, , , close] = all(row, 'card-next');
+  for (const change of [
+    { stream: 'reconnecting' }, { chat: { items: [message], loading: true } }, { chat: { items: [message, mine({ id: 'm2', seq: 2 })], loading: false } },
+    { topics: { items: [{ ...topic, archived: true }] } }, { topics: { items: [] } }, { sends: [{ topicId: 't1' }] }, { sentSeq: { t1: 2 } },
+  ]) {
+    lab.state = { ...ready, ...change };
+    approve.click();
+    assert.deepEqual(lab.named('send'), [], JSON.stringify(change));
+  }
+  lab.state = ready;
+  approve.click();
+  assert.deepEqual(lab.named('send'), [['t1', { text: '승인', to: [], mode: 'queue', id: 'card-m1-0' }]]);
+
+  // '확인 필요'에서 연 주제는 목록에 없고 session만 안다.
+  lab.state = { ...ready, topics: { items: [] } };
+  lab.deps.session.currentTopic = () => topic;
+  close.click();
+  assert.deepEqual(lab.named('send')[1], ['t1', { text: '종결', to: [], mode: 'queue', id: 'card-m1-3' }]);
+
+  row.update(message, { ...CONTEXT, buttons: { ...ON, enabled: false } });
+  approve.click();
+  assert.equal(lab.named('send').length, 2);
+});
+
+test('답장 미리보기는 창으로 열고, 답 복사는 카드의 글을 그대로 쓴다', () => {
+  const lab = setup();
+  const row = lab.row(posted(), { isInstagram: true });
+  one(row, 'card-reply').click();
+  assert.deepEqual(lab.named('open'), [['cardreply', { text: '안녕하세요, 고객 A님. 주문 확인 후 영업일 기준 2일 안에 발송해 드립니다.' }]]);
+  one(row, 'message-copy').click();
+  assert.deepEqual(lab.named('write'), [[CARD.markdown]]);
+  assert.equal(one(lab.row(posted()), 'card-reply'), null);
+});
+
+test('펼친 카드는 줄을 다시 그려도 펼친 채다', () => {
+  const { row: open } = setup();
+  const card = boardOf('가\n'.repeat(11));
+  const row = open(posted({ card }), { buttons: ON });
+  one(row, 'card-fold').click();
+  row.update(posted({ card: structuredClone(card), rating: 'good' }), { ...CONTEXT, buttons: { ...ON, enabled: false } });
+  assert.equal(one(row, 'card-fold').getAttribute('aria-expanded'), 'true');
+  assert.equal(byClass(row, 'card-folded').length, 0);
 });
 
 // ── 첨부 ──

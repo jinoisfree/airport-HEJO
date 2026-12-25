@@ -1,5 +1,6 @@
 // 새 글이 왔을 때 대화 목록이 보는 자리를 확인한다. 줄의 높이는 시험이 정하고, 배치는 위에서 아래로 쌓기만 하는 작은 대역이 맡는다.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 const VIEW = 500;     // 스크롤 칸의 처음 높이
@@ -87,6 +88,15 @@ function find(node, name) {
   return null;
 }
 
+/** 보이는 노드 가운데 testid가 같은 것. 감춘 노드의 안쪽은 보지 않는다. */
+function* shownIn(node, id) {
+  for (const child of node.childNodes) {
+    if (!(child instanceof FakeElement) || child.hidden) continue;
+    if (child.dataset.testid === id) yield child;
+    yield* shownIn(child, id);
+  }
+}
+
 const dock = new FakeElement('div');
 dock.append(new FakeElement('div'));
 dock.children = dock.childNodes;
@@ -128,17 +138,29 @@ function setup(t, { height }) {
   let state = {
     topicId: 't1', projectId: 'head', projects: PROJECTS, photos: {}, ratings: {}, deliveries: {}, focusPending: null, unread: {}, sheet: null,
     head: { state: 'ready', projectId: 'head' }, stream: 'open', topics: { items: [], loading: false, error: null }, artifact: null, confirm: null, expired: false,
-    chat: { ...emptyChat('t1'), loading: false, items: [mine('m1', 1), agent('m2', 2), writing('m3', 3)] },
+    chat: { ...emptyChat('t1'), loading: false, items: [mine('m1', 1), agent('m2', 2), writing('m3', 3)] }, sends: [], sentSeq: {},
   };
+  const sent = [];
+  let lab = null;
   const root = new FakeElement('div');
   new FakeElement('div').append(root);
   const unmount = mountChat(root, {
-    store: { get: () => state, subscribe: (fn) => { render = fn; return () => {}; } }, session: { onForget: () => () => {}, markSeen() {} }, ui: {}, api: {},
+    store: { get: () => state, subscribe: (fn) => { render = fn; return () => {}; } }, ui: {}, api: {},
+    session: { onForget: () => () => {}, markSeen() {}, currentTopic: () => lab?.unlisted ?? null },
+    // 진짜 outbox처럼 바로 대기줄에 넣는다. 화면은 다음 프레임에야 다시 그린다.
+    outbox: { send: (topicId, item) => { sent.push([topicId, item]); state = { ...state, sends: [...state.sends, { ...item, topicId, state: 'sending' }] }; } },
     now: () => Date.parse(MESSAGE.created_at), timers: { set: () => 1, clear() {} }, window: globalThis.window,
   });
   t.after(unmount);
   const scroller = find(root, 'chat-scroll');
-  const lab = {
+  lab = {
+    sent, unlisted: null,   // 목록에는 없지만 session이 가진 열린 주제
+    /** 글 목록 밖의 상태를 바꾼다. */
+    change(values) { state = { ...state, ...values }; lab.frame(); },
+    /** 글 목록은 그대로 두고 대화를 읽는 중인지만 바꾼다. */
+    read(loading) { lab.change({ chat: { ...state.chat, loading } }); },
+    seen: (id) => [...shownIn(root, id)],
+    get said() { return find(root, 'chat-live').textContent; },
     /** 줄의 자리를 배치한 뒤 크기가 바뀐 소식을 보낸다. */
     layout() { for (const fn of observers) fn(); },
     receive(message, moved) {
@@ -286,4 +308,113 @@ test('읽던 글을 아직 받지 못한 동안 읽던 자리를 잃지 않는�
   assert.deepEqual(lab.order, ['m1', 'm2', 'm3']);
   assert.equal(lab.top, 10);
   assert.ok(lab.hasButton);
+});
+
+// ── 고객 카드 ──
+
+const { card: CARD } = JSON.parse(readFileSync(new URL('../../../docs/api-examples/plugin/messages-list-card.json', import.meta.url), 'utf8')).response.items[1];
+const LABELS = ['승인', '거절', '의견', '종결'];
+const TOPIC = { id: 't1', project_id: 'head', archived: false, origin: { kind: 'customer', source: 'instagram' } };
+const listed = (...items) => ({ topics: { items, loading: false, error: null } });
+const posted = (id, seq, more) => agent(id, seq, { delivery_id: null, card: CARD, text: CARD.markdown, ...more });
+
+/** 마지막 글이 고객 카드이고 버튼이 켜진 대화. */
+function setupCard(t) {
+  const lab = setup(t, { height: 60 });
+  lab.open('t1', [mine('m1', 1), agent('m2', 2), posted('m3', 3)]);
+  lab.change({ stream: 'live', ...listed(TOPIC) });
+  assert.deepEqual(look(lab), LABELS.map((label) => [label, true]));
+  return lab;
+}
+const look = (lab) => lab.seen('card-next').map((button) => [button.textContent, !button.disabled]);
+/** 네 버튼이 모두 켜졌는가. 하나라도 다르거나 보이지 않으면 실패한다. */
+function isOn(lab) {
+  const buttons = look(lab);
+  assert.deepEqual(buttons.map(([label]) => label), LABELS);
+  assert.equal(new Set(buttons.map(([, on]) => on)).size, 1);
+  return buttons[0][1];
+}
+
+test('글 목록이 그대로여도 연결·읽기·보관·전송이 바뀌면 카드 버튼이 꺼지고 켜진다', (t) => {
+  const lab = setupCard(t);
+  const other = { id: 'x', topicId: 't2', state: 'sending' };
+  for (const [name, off, on] of [
+    ['연결', () => lab.change({ stream: 'reconnecting' }), () => lab.change({ stream: 'live' })],
+    ['읽는 중', () => lab.read(true), () => lab.read(false)],
+    ['보관', () => lab.change(listed({ ...TOPIC, archived: true })), () => lab.change(listed(TOPIC))],
+    ['보내는 글', () => lab.change({ sends: [other, { ...other, topicId: 't1', state: 'failed' }] }), () => lab.change({ sends: [other] })],
+    ['보낸 글의 순번', () => lab.change({ sentSeq: { t1: 4 } }), () => lab.change({ sentSeq: { t1: 3, t2: 9 } })],
+  ]) {
+    off();
+    assert.equal(isOn(lab), false, name);
+    on();
+    assert.equal(isOn(lab), true, name);
+  }
+});
+
+test('글이 먼저 오고 주제가 나중에 오면 그때 버튼이 켜지고 미리보기가 보인다', (t) => {
+  const lab = setup(t, { height: 60 });
+  lab.open('t1', [posted('m3', 3)]);
+  lab.change({ stream: 'live' });
+  assert.equal(isOn(lab), false);
+  assert.equal(lab.seen('card-reply').length, 0);
+
+  lab.unlisted = TOPIC; // 목록에 없는 주제는 session만 안다
+  lab.frame();
+  assert.equal(isOn(lab), true);
+  assert.equal(lab.seen('card-reply').length, 1);
+  lab.unlisted = { ...TOPIC, archived: true };
+  lab.frame();
+  assert.equal(isOn(lab), false);
+});
+
+test('답장 미리보기는 인스타그램 고객 주제에만 있다', (t) => {
+  const lab = setupCard(t);
+  assert.equal(lab.seen('card-reply').length, 1);
+  for (const origin of [{ kind: 'customer', source: 'naver_talk' }, { kind: 'other', source: 'instagram' }, null, undefined]) {
+    lab.change(listed({ ...TOPIC, origin }));
+    assert.equal(lab.seen('card-reply').length, 0, JSON.stringify(origin));
+    assert.equal(isOn(lab), true);
+  }
+});
+
+test('새 글이 오면 앞 카드의 버튼은 사라지고 카드는 남는다', (t) => {
+  for (const next of [mine('m4', 4), agent('m4', 4), posted('m4', 4, { card: { ...CARD, next: [] } })]) {
+    const lab = setupCard(t);
+    lab.receive(next);
+    assert.deepEqual(look(lab), []);
+    assert.equal(lab.seen('card-reply').length, next.card ? 2 : 1);
+    assert.ok(lab.isAtBottom, '버튼 줄이 사라져도 맨 아래를 따라간다');
+  }
+  const lab = setupCard(t);
+  lab.receive(posted('m4', 4));
+  assert.equal(isOn(lab), true, '버튼은 마지막 카드에만 있다');
+});
+
+test('카드 버튼을 연달아 눌러도 글자 그대로 한 번만 보내고 모든 버튼이 꺼진다', (t) => {
+  const lab = setupCard(t);
+  const [approve, reject] = lab.seen('card-next');
+  for (const button of [approve, approve, reject]) button.fire('click');
+  assert.deepEqual(lab.sent, [['t1', { text: '승인', to: [], mode: 'queue', id: 'card-m3-0' }]]);
+  lab.frame();
+  assert.equal(isOn(lab), false);
+});
+
+test('버튼의 값이 그대로면 연결이나 전송이 바뀌어도 줄을 다시 그리지 않는다', (t) => {
+  const lab = setupCard(t);
+  const rows = lab.seen('message');
+  const names = rows.slice(1).map((row) => find(row, 'chatrow-name'));
+  for (const name of names) name.textContent = '손댄 이름';
+  lab.change({ sends: [{ id: 'x', topicId: 't2', state: 'sending' }], sentSeq: { t2: 9 } });
+  lab.change(listed({ ...TOPIC }));
+  assert.deepEqual(names.map((name) => name.textContent), ['손댄 이름', '손댄 이름']);
+
+  lab.change({ stream: 'reconnecting' });
+  assert.deepEqual(names.map((name) => name.textContent), ['손댄 이름', '자비스'], '마지막 카드만 다시 그린다');
+});
+
+test('글이 빈 카드도 새로 오면 화면 낭독기에 한 줄로 알린다', (t) => {
+  const lab = setup(t, { height: 60 });
+  lab.receive(posted('m4', 4, { text: '' }));
+  assert.match(lab.said, /^자비스: 고객 카드, 인스타그램 DM · 고객 A, 승인 대기/);
 });
