@@ -41,7 +41,8 @@ enum StudioPhotoRules {
     static func thumbnail(_ data: Data, max: CGFloat = 320) -> NSImage? {
         guard let image = NSImage(data: data), image.size.width > 0, image.size.height > 0 else { return nil }
         let scale = min(1, max / Swift.max(image.size.width, image.size.height))
-        let size = NSSize(width: (image.size.width * scale).rounded(), height: (image.size.height * scale).rounded())
+        let size = NSSize(width: Swift.max(1, (image.size.width * scale).rounded()),
+                          height: Swift.max(1, (image.size.height * scale).rounded()))
         let small = NSImage(size: size)
         small.lockFocus()
         image.draw(in: NSRect(origin: .zero, size: size))

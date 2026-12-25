@@ -185,7 +185,7 @@ def _paseo_images(images: Any) -> list[dict]:
 
 
 def _creation_error(error: Any, creation: dict, what: str) -> PaseoUnavailable:
-    """생성 응답의 error·outcomeUnknown → 기존 _create_once와 같은 코드 분류."""
+    """작업 공간과 세션 생성 응답의 오류를 공통 코드로 분류한다."""
     text = str(error or "")
     if "outcome_unknown" in text or creation.get("outcomeUnknown"):
         return PaseoUnavailable(f"{what} creation outcome is unknown", code="outcome_unknown")
@@ -463,11 +463,15 @@ class PaseoConnector:
             if p.get("error"):
                 raise PaseoUnavailable("model catalog failed", code="rejected")
             out = []
-            for m in p.get("models") or []:
+            models = p.get("models")
+            if not isinstance(models, list):
+                return []
+            for m in models:
                 if not isinstance(m, dict) or not isinstance(m.get("id"), str):
                     continue
+                options = m.get("thinkingOptions")
                 reasoning = [{"id": t["id"], "label": str(t.get("label", t["id"]))}
-                             for t in (m.get("thinkingOptions") or [])
+                             for t in (options if isinstance(options, list) else [])
                              if isinstance(t, dict) and isinstance(t.get("id"), str)]
                 ctx = m.get("contextWindowMaxTokens")
                 out.append({
@@ -475,7 +479,7 @@ class PaseoConnector:
                     "label": str(m.get("label", m["id"])),
                     "reasoning": reasoning,
                     "default_reasoning": m.get("defaultThinkingOptionId") if isinstance(m.get("defaultThinkingOptionId"), str) else None,
-                    "context_max": int(ctx) if isinstance(ctx, (int, float)) and not isinstance(ctx, bool) and ctx > 0 else None,
+                    "context_max": int(ctx) if _num(ctx) and ctx > 0 else None,
                 })
             return out
         return self._with(run)
@@ -799,12 +803,7 @@ class PaseoConnector:
         error = p.get("error")
         creation = p.get("creation") if isinstance(p.get("creation"), dict) else {}
         if error or creation.get("outcomeUnknown"):
-            text = str(error or "")
-            if "outcome_unknown" in text or creation.get("outcomeUnknown"):
-                raise PaseoUnavailable("session creation outcome is unknown", code="outcome_unknown")
-            if "key_conflict" in text:
-                raise PaseoUnavailable("request id was used with a different session config", code="conflict")
-            raise PaseoUnavailable("session creation failed", code="rejected")
+            raise _creation_error(error, creation, "session")
         agent = p.get("agent")
         agent_id = agent.get("id") if isinstance(agent, dict) else None
         if not isinstance(agent_id, str):
@@ -995,16 +994,7 @@ class PaseoConnector:
         _check_agent_id(session)
 
         def run(conn: _Connection) -> dict | None:
-            try:
-                listed = conn.request({"type": "plugin.list.request"}, "plugin.list.response")
-            except PaseoUnavailable as exc:
-                if exc.code == "rejected":
-                    return None
-                raise
-            plugins = listed.get("plugins") if isinstance(listed.get("plugins"), list) else []
-            present = any(isinstance(p, dict) and p.get("id") == ROLE_WORKFLOW_PLUGIN_ID and p.get("enabled") is True
-                          and p.get("status") == "running" for p in plugins)
-            if not present:
+            if not self._flow_plugin_running(conn):
                 return None
             try:
                 out = conn.request({"type": "plugin.rpc.invoke.request", "pluginId": ROLE_WORKFLOW_PLUGIN_ID,

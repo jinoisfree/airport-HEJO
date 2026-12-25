@@ -292,6 +292,18 @@ struct StudioWorkspaceModelTests {
         #expect(StudioWorkspaceModel.compactionOutcome(item("compaction", "loading")) == nil)
     }
 
+    @Test func paseoCompactionUsesStatusInsteadOfTrigger() {
+        func outcome(_ status: String) -> StudioCompaction? {
+            StudioWorkspaceModel.compactionOutcome(StudioDevTimelineItem(
+                seq: 1, kind: "compaction", actor: "parent", summary: "compaction manual", status: status))
+        }
+        #expect(outcome("loading") == nil)
+        #expect(outcome("failed") == .failed)
+        #expect(outcome("error") == .failed)
+        #expect(outcome("cancelled") == .cancelled)
+        #expect(outcome("completed") == .completed)
+    }
+
     @Test func refusedCompactionFails() async {
         let fake = FakeStudioSessionClient()
         let model = await make(fake)

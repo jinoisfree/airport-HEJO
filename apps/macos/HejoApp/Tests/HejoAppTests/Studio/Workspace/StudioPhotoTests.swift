@@ -22,11 +22,22 @@ struct StudioPhotoTests {
     }
 
     /// 실제로 그릴 수 있는 작은 PNG.
-    private static let png: Data = {
-        let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 2, pixelsHigh: 2, bitsPerSample: 8, samplesPerPixel: 4,
+    private static let png = makePNG(width: 2, height: 2)
+
+    private static func makePNG(width: Int, height: Int) -> Data {
+        let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8, samplesPerPixel: 4,
                                    hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
         return rep.representation(using: .png, properties: [:])!
-    }()
+    }
+
+    @Test func thumbnailsKeepBothDimensionsDrawable() {
+        #expect(StudioPhotoRules.thumbnail(Self.png, max: 96)?.size == NSSize(width: 2, height: 2))
+        let wide = Self.makePNG(width: 1024, height: 1)
+        let tall = Self.makePNG(width: 1, height: 1024)
+        #expect(StudioPhotoRules.thumbnail(wide, max: 96)?.size == NSSize(width: 96, height: 1))
+        #expect(StudioPhotoRules.thumbnail(tall, max: 96)?.size == NSSize(width: 1, height: 96))
+        #expect(StudioPhotoRules.thumbnail(Data(), max: 96) == nil)
+    }
 
     private func file(_ mime: String = "image/png", name: String = "붙여넣은 이미지.png", data: Data = png) -> PendingFile {
         PendingFile(name: name, mime: mime, data: data)
@@ -150,6 +161,23 @@ struct StudioPhotoTests {
         let (isolated, _) = await make([F.job("i1")])
         let bindings = isolated.composerBindings { _ in }
         #expect(bindings.attach == nil && bindings.disabledReason == StudioWorkspaceModel.unsupportedNote)
+    }
+
+    @Test func cancellingNewTabDiscardsOnlyItsOwnPhotosAndText() async {
+        let job = F.paseo("j1", capabilities: F.paseoCapabilities + ["tab_create"])
+        let (model, fake) = await make([job])
+        model.text = "기존 초안"
+        model.addPhotos([file(name: "main.png")])
+        let existing = model.photos
+        model.beginNewTab()
+        model.text = "새 초안"
+        model.addPhotos([file(name: "new.png")])
+        #expect(model.photos.map(\.name) == ["new.png"])
+        model.cancelNewTab()
+        #expect(model.text == "기존 초안" && model.photos == existing)
+        model.beginNewTab()
+        #expect(model.text.isEmpty && model.photos.isEmpty)
+        #expect(await fake.photoCalls.isEmpty)
     }
 
     @Test func newTabSendsItsPhotosWithTheFirstRequest() async {
