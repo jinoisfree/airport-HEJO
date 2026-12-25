@@ -211,7 +211,9 @@ def test_schema_is_one_command_object():
     command = params["properties"]["command"]
     assert command["properties"]["action"]["enum"] == [
         "index", "search", "read", "connect", "photo", "note", "remind", "forget", "files", "file_save", "file_delete",
-        "dev_list", "dev_start", "dev_tell"]
+        "dev_list", "dev_start", "dev_tell",
+        "schedule_list", "schedule_add", "schedule_change", "schedule_pause", "schedule_resume", "schedule_run", "schedule_stop",
+        "schedule_remove"]
     assert command["properties"]["photo"]["type"] == "boolean" and command["properties"]["tab"]["type"] == "string"
     for field in ("instruction", "file_ids", "path", "name", "file_id", "remind_at", "requested"):
         assert field in command["properties"]

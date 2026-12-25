@@ -69,7 +69,7 @@
 
 ### 1.1 사용 범위 표
 
-이 표는 검사기가 읽지 않는다. `확인` 열은 0.1절의 표시다. `선택`은 `hermes_surface.json`에서 `required: false`인 표면이다(Hermes 메서드 장부 `tests/hermes_cli/serve_handler_ledger.json`의 결정이 `undecided`인 옛 처리기 경로). 선택 표면이 `-32601`이면 그 기능만 "이 Hermes에서 지원 안 함"(`hermes_error`, 502)으로 끝나고 다른 기능은 영향이 없다. 앱이 직접 부르는 음성 경로 두 개는 `404`가 같은 뜻이며 `hermes_surface.json`에는 적지 않는다(플러그인이 쓰는 표면이 아니다).
+이 표는 검사기가 읽지 않는다. `확인` 열은 0.1절의 표시다. `선택`은 `hermes_surface.json`에서 `required: false`인 표면이다(Hermes 메서드 장부 `tests/hermes_cli/serve_handler_ledger.json`의 결정이 `undecided`인 옛 처리기 경로). 선택 표면이 `-32601`이면 그 기능만 "이 Hermes에서 지원 안 함"(`hermes_error`, 502)으로 끝나고 다른 기능은 영향이 없다. 앱이 직접 부르는 음성 경로 두 개와 예약 경로(`/api/cron/…`)는 경로 자체의 `404`(`{"detail": "Not Found"}`)가 같은 뜻이며 `hermes_surface.json`에는 적지 않는다(플러그인이 쓰는 표면이 아니다).
 
 | Hermes 경로·호출 | 쓰는 쪽 | 용도 | 확인 | 예시 |
 | --- | --- | --- | --- | --- |
@@ -95,6 +95,10 @@
 | `GET`·`PUT /api/env`, `GET /api/messaging/platforms` (선택) | C | 스킬 장터: 스킬에 필요한 키. `PUT`은 6절 **스킬 준비물과 쉬운 설명**의 확인을 모두 지난 비어 있는 새 키만 보낸다. 이미 있는 키를 바꾸거나 지우지 않으며 `DELETE /api/env`와 `/api/env/reveal`은 부르지 않는다. 응답의 `redacted_value`는 버리고 메신저 목록은 `env_vars[].key`만 읽는다 | 소스 | `hermes/skills-env-ok.json`, `hermes/skills-messaging-platforms-ok.json` |
 | 공개 모듈 `agent.plugin_llm`(도구 없는 한 번의 AI 호출), `hermes_cli.config:validate_env_var_name_for_write`(키 이름 검사) (선택) | B(`skill_notes.py`, 앞의 것은 `skill_words.py`도) | 공개 스킬의 쉬운 설명, 스킬 검색어 풀이, 스킬이 요구하는 키 이름 확인. 앞의 것이 없으면 설명·풀이 생성만 `503`, 뒤의 것이 없으면 모든 키를 막는다 | 소스 | `plugin/skills-explain-ok.json`, `plugin/skills-terms-ai.json`, `plugin/skills-requirements-ok.json` |
 | Hermes 공개 문서 사이트의 스킬 목록 `GET https://hermes-agent.nousresearch.com/docs/api/skills-index.json` (선택) | B(`skill_catalog.py`, 받기는 `skill_catalog_build.py`) | 스킬 장터의 전체 목록. 형식은 `{version, generated_at, skill_count, skills: [{identifier, name, description, source, trust_level, repo, tags}]}`이다. 로그인 정보 없이 하루 한 번 받는다. 없거나 모양이 다르면 전체 목록만 끈다. import나 게이트웨이 메서드가 아니므로 `hermes_surface.json`에는 넣지 않는다 | 소스·실행 | `plugin/skills-catalog-browse.json`(정리한 결과의 모양) |
+| `GET`·`POST /api/cron/jobs`, `PUT`·`DELETE /api/cron/jobs/{job_id}`, `POST …/{pause,resume,trigger,cancel}`, `GET …/runs`, `GET /api/sessions/{run_id}/messages`, `GET /api/cron/delivery-targets`, `GET /api/cron/blueprints` (선택) | C | 예약 화면(6절 **예약**): 목록, 만들기, 고치기, 멈추기, 켜기, 지금 실행, 중지, 지우기, 최근 실행, 그 실행의 마지막 답, 받을 곳, 견본. 직원 세션인 실행의 `preview`는 답이 아니라 할 일의 앞부분이므로 답으로 보이지 않는다. 모든 요청에 `profile` 쿼리를 넣는다 | 소스 | `hermes/cron-jobs-ok.json`, `hermes/cron-jobs-404.json`, `hermes/cron-job-gone-404.json`, `hermes/cron-runs-ok.json`, `hermes/cron-run-answer-ok.json`, `hermes/cron-create-ok.json`, `hermes/cron-create-saved-424.json`, `hermes/cron-create-invalid-400.json`, `hermes/cron-update-ok.json`, `hermes/cron-resume-ok.json`, `hermes/cron-trigger-busy-409.json`, `hermes/cron-cancel-ok.json`, `hermes/cron-delete-ok.json`, `hermes/cron-targets-ok.json`, `hermes/cron-blueprints-ok.json` |
+| `cron.manage`의 `list` (선택, 장부 `undecided`) | B(`hermes_cron.py`) | 직원 한 명의 예약 목록 | 소스 | 없음 |
+| `hermes cron create`·`edit`·`pause`·`resume`(`--at` 포함)·`remove`·`run`·`cancel`·`runs`·`notepad`·`incidents` (선택, 공식 명령) | B(`hermes_cron.py`) | 채팅·헤드가 만드는 예약, 매일 예약 옮기기, 메모장, 문제 기록, 이유를 적은 중지, 끝난 한 번짜리 되살리기, 실행 장부의 상태(답 없이 끝난 실행을 사용자가 중지했는지 가릴 때만). `--json`이 없어 출력 글자를 읽는다. 종료 코드만으로 성공으로 보지 않고 목록을 다시 읽거나 정해진 문구를 확인한다 | 소스 | 없음(6절 **예약**) |
+| 공개 저장 인터페이스의 `store.sessions.list_cron_job_runs` (선택) | B(`hermes_cron.py`) | 끝난 예약 실행과 그 답 읽기(읽기 전용) | 소스 | `plugin/event-message-created-schedule.json`(읽은 결과가 만드는 모양) |
 
 ### 1.2 인증과 연결 (소스)
 
@@ -227,9 +231,17 @@
   | `dev_list` | 없음 | 개발 작업 `{"topic_id", "flight", "title", "state", "attention", "stage", "status", "hold", "updated_at", "linked"}`. 이 헤드 주제의 짝이 있으면 그 작업 하나(`linked: true`), 없으면 짝으로 삼을 수 있는 후보 최근 30개(`linked: false`). 아래 **개발** |
   | `dev_start` | `title`(120자 이하), `instruction`(8000자 이하) | 새로 만든 개발 작업 `{"topic_id", "flight", "title", "created"}` |
   | `dev_tell` | `instruction`(8000자 이하), `topic_id?`(짝이 있으면 생략한다. 짝이 없는 주제에서 기존 작업을 짝으로 삼을 때만 필요하다) | 지시를 보낸 개발 작업 `{"topic_id", "flight", "title", "reopened"}`. `reopened`는 완료된 작업을 다시 열었는지다 |
+  | `schedule_list` | `profile?` | 예약 `{"job_id", "profile", "name", "when", "next_run_at", "state", "last_status", "topic_id"}`. `profile`이 없으면 관리 범위 안의 모든 직원. 아래 **예약 다루기** |
+  | `schedule_add` | `name`(120자 이하), `prompt`(8000자 이하), `when`, `profile?`, `topic_id?` | 만든 예약 `{"job_id", "profile", "name", "when", "next_run_at", "topic_id", "created"}` |
+  | `schedule_change` | `job_id`, `profile?`, `name?`, `prompt?`, `when?`(셋 중 하나 이상) | 바뀐 예약(`schedule_list`와 같은 모양) |
+  | `schedule_pause`·`schedule_resume` | `job_id`, `profile?` | 바뀐 예약(같은 모양) |
+  | `schedule_run` | `job_id`, `profile?` | `{"job_id", "profile", "started": true}`. 실행을 시작만 하고 끝을 기다리지 않는다. 멈춘 예약은 거절한다 |
+  | `schedule_stop` | `job_id`, `profile?`, `reason?`(200자 이하) | `{"job_id", "profile", "cancelled": bool}` |
+  | `schedule_remove` | `job_id`, `profile?` | `{"job_id", "profile", "status": "removed"}` |
 
+- **예약 다루기.** 예약은 Hermes 예약이고 6절 **예약**의 규칙을 따른다. `when`은 cron식 다섯 칸, ISO-8601 시각(오프셋이 없으면 `HEAD_TIMEZONE`), `every <숫자><m·h·d>` 중 하나이고 시간대는 `HEAD_TIMEZONE`이다. `profile`이 없으면 헤드 자신, `topic_id`가 없으면 지금 주제다. `schedule_list`를 뺀 동작은 사용자 글에 답하는 전달에서만 받는다. 보고 전달, 깨우기 턴, 헤드가 대신 쓴 글의 전달에서는 거절한다. 등록 여부를 다시 묻지 않고 첫 실행 시각을 답한다. 같은 사용자 글에서 같은 내용으로 다시 부르면 이미 만든 예약을 돌려준다(`created: false`). HEJO가 쓰는 예약(`hejo-recall`로 시작하는 이름)은 바꾸거나 지울 수 없다. 헤드 관리 범위 밖의 직원은 없는 직원과 같다.
 - **다시 볼 날짜 (V7.8).** `remind_at`은 ISO-8601 시각이다(오프셋이 없으면 `HEAD_TIMEZONE`으로 읽고 UTC로 저장한다). `requested`는 사용자가 알려 달라고 직접 부탁한 알림이면 `true`다(기본 `false`, 하루 한도 예외, 6절 **먼저 말 걸기**). 날짜를 붙일 수 있는 종류는 `decision`·`open_item`·`user_fact`·`record`이고 요약(`topic_summary`·`project_summary`)과 `conflict`는 거절한다. 날짜를 정하면 같은 트랜잭션에서 그 항목이 사용자 확인 항목(`user_confirmed: true`)이 된다(정리 담당이 만든 항목도 같다). 날짜를 바꾸면 알림 상태가 대기로 돌아가고 시도 횟수가 0이 된다. 지워도 사용자 확인 표시는 그대로다. 형식이 틀린 시각, 클로드 기억 id, 없는 항목은 거절한다.
-- **깨우기 턴의 거절 (V7.8).** 깨우기 전달(6절 **먼저 말 걸기**)이 실행 중인 턴에서는 `index`·`search`·`read`·`files`만 받고 나머지 action(`connect`·`photo`·`note`·`remind`·`forget`·`file_save`·`file_delete`·`dev_list`·`dev_start`·`dev_tell`)은 `{"ok": false, "error": …}`로 거절한다(`dev_list`는 읽기지만 깨우기 턴에서는 받지 않는다). 주제·글·전달·기억·파일·위임 기록을 만들거나 바꾸지 않는다.
+- **깨우기 턴의 거절 (V7.8).** 깨우기 전달(6절 **먼저 말 걸기**)이 실행 중인 턴에서는 `index`·`search`·`read`·`files`만 받고 나머지 action(`connect`·`photo`·`note`·`remind`·`forget`·`file_save`·`file_delete`·`dev_list`·`dev_start`·`dev_tell`·`schedule_*`)은 `{"ok": false, "error": …}`로 거절한다(`dev_list`는 읽기지만 깨우기 턴에서는 받지 않는다). 주제·글·전달·기억·파일·위임 기록을 만들거나 바꾸지 않는다.
 - **도구 관문 (V7.8).** 플러그인은 Hermes의 문서화된 공개 플러그인 훅 `PluginContext.register_hook`으로 `pre_tool_call` 하나를 등록한다(플러그인이 쓰는 공개 표면 목록에 더한다). 호출한 프로필·세션에 깨우기 전달이 실행 중이면 `hejo_head`가 아닌 모든 도구 호출을 `{"action": "block", "message": …}`로 거부한다(Hermes 기본 도구와 MCP 도구 포함). 그 밖의 턴에서는 아무것도 막지 않는다. 판정은 예외를 밖으로 내지 않는다. 같은 턴에서 플러그인의 다른 도구 진입점(`hejo_device`·금고 요청·`hejo_studio`·`hejo_finance`·`hejo_devroom`)도 거절한다(헤드가 다른 역할을 겸해도 같다). 이 Hermes가 훅을 지원하지 않거나 등록이 실패하면 등록을 건너뛰고 기존 기능은 그대로이며, 먼저 말 걸기만 동작하지 않는다(6절 **먼저 말 걸기**의 시작 조건).
 - **결과 사진 (사용자 결정 2026-12-24).** 사용자가 끝난 화면을 사진으로 남겨 달라고 부탁했을 때만 쓴다.
   - `photo`의 `tab`은 헤드가 자기 브라우저에서 **작업 탭 확인**(6절)과 같은 코드로 출력한 한 줄 `HEJO_TAB <frameId> <loaderId>`다(두 id는 32자리 16진수). 그 탭의 그 문서만 찍고 다른 탭으로 대체하지 않는다. 헤드가 사용자 글에 답하는 턴에서만 받고 깨우기 턴과 보고 턴은 거절한다. 같은 답에서 다시 부르면 마지막에 성공한 한 장만 남는다.
@@ -286,11 +298,15 @@
 
 일반 주제의 로그인 사용자 원문 한 건을 직원 한 명에게 보낼 때만 관리 요청을 해석한다. 첨부, 고객 채널, 직원 답변, 자동 실행은 관리 입력이 아니다. 직원 설정은 기존 관리 API와 같은 서비스에서 조회하고 변경 대상·범위를 보여 준 뒤 같은 주제·직원의 일회성 확인을 받는다. 기기 설정은 앱 안에서 확인하고 적용한다. 메시지 전송의 201은 접수만 뜻하며 결과는 기존 직원 답변으로 확인한다. 지금 헤드의 `hejo_head` 툴셋 끄기 요청은 확인번호를 내지 않고(이미 꺼져 있어도 같다) "헤드 지정을 해제해야 이 도구를 끌 수 있습니다."로 답한다. 확인번호를 낸 뒤 그 프로필이 헤드가 되어 적용 단계에서 `409 head_tool_required`로 거절돼도 같은 문구로 답하고, 다른 오류의 문구는 그대로다(6절 **직원 툴셋·스킬 켜기**).
 
-1.7절 공개 표면에는 예약 생성·조회와 HEJO 주제 전달이 없다. 1.8절 fire는 사용하지 않는다. HEJO가 플러그인 DB에 주제·직원별 매일 예약을 보관하고 Hermes의 기존 직원 턴으로 실행한다. 서울 시각으로 첫 실행일과 시각, 작업, 수신 주제와 직원을 보여 주고 확인 후 등록한다. 같은 주제·직원에서 ‘예약 목록’, ‘예약 취소 번호’를 쓴다. 검색 작업은 직원의 웹 도구 연결과 활성 여부를 확인한다. 권한을 자동으로 확대하지 않는다.
+**매일 예약은 Hermes 예약으로 만든다.** 서울 시각으로 첫 실행일과 시각, 작업, 수신 주제와 직원을 보여 주고 확인 후 등록한다. 확인번호는 5분 동안 유효하다. 등록하면 그 직원의 Hermes 예약이 만들어지고 결과는 그 주제에 들어온다(6절 **예약**). 매번 새 Hermes 세션에서 실행하므로 이전 대화의 맥락을 모른다는 것을 확인할 때 알린다. 헤드에게는 `hejo_head`를 쓸 수 없다는 것도 알린다(주제 세션이 아니다, 1.9.1절). 같은 주제·직원에서 ‘예약 목록’, ‘예약 취소 번호’를 쓴다. 취소하면 Hermes 예약을 지우며 실행 중이던 것도 멈춘다. 번호는 Hermes 예약 번호(16진수 12자)이고, 옮기기 전에 알려 준 번호(16진수 10자)로도 취소된다. 검색 작업은 직원의 웹 도구 연결과 활성 여부를 확인한다. 권한을 자동으로 확대하지 않는다. Hermes 예약을 만들 수 없으면 등록하지 않고 이유를 답한다.
 
-**아티팩트 매일 새로 만들기.** 같은 예약 표와 실행기를 쓴다. `PATCH /artifacts/{artifact_id}` `{daily: true}`가 서울 `ARTIFACT_DAILY_TIME`의 예약 한 줄을 만들고(글은 `아티팩트 새로 만들기 <아티팩트 id>: <제목>`) `false`가 지운다. 켜짐은 그 줄이 있는지로만 판단하므로 채팅의 ‘예약 취소’로 지워도 화면이 맞는다. 실행할 때 9.8절의 고치기 블록을 붙인다. 지운 아티팩트, 보관된 주제, 프로젝트에서 빠진 직원이면 실행하지 않고 다음 날로 넘긴다.
+**금융 공간의 매일 예약.** Hermes 예약으로 만들지도 옮기지도 않고 아래의 옛 실행기에 둔다. 도구 `hejo_finance`는 금융 주제의 세션에서만 되고(1.9.1절) 금융 주제는 예약 결과를 받지 않기 때문이다(6절 **예약**). 번호는 16진수 10자이고 예약 화면에는 나오지 않는다.
 
-플러그인이 가동 중일 때만 실행한다. 같은 날 늦게 기동하면 한 번 실행하고 지난 날짜는 건너뛴다. 발송 시점에 주제와 멤버십을 재확인하고 원래 주제에만 전달한다. 취소는 미래 실행에만 적용된다. 실행 요청과 다음 시각을 같은 트랜잭션에 기록한다. 외부 메시지를 보내는 기능은 제공하지 않는다.
+**이전 매일 예약 옮기기.** 플러그인 DB의 `daily_jobs`에 있던 매일 예약(아티팩트 예약과 금융 공간의 예약 제외)은 Hermes 예약으로 옮긴다. 옮긴 행은 같은 트랜잭션에서 옛 표에서 빠지므로 한 예약을 두 실행기가 함께 갖지 않는다. 아직 옮기지 못한 행은 아래의 옛 실행기가 계속 실행한다.
+
+**아티팩트 매일 새로 만들기.** Hermes 예약이 아니라 플러그인 DB의 예약 표와 실행기를 쓴다. `PATCH /artifacts/{artifact_id}` `{daily: true}`가 서울 `ARTIFACT_DAILY_TIME`의 예약 한 줄을 만들고(글은 `아티팩트 새로 만들기 <아티팩트 id>: <제목>`) `false`가 지운다. 켜짐은 그 줄이 있는지로만 판단하므로 채팅의 ‘예약 취소’로 지워도 화면이 맞는다. 채팅의 ‘예약 목록’에도 함께 보인다. 실행할 때 9.8절의 고치기 블록을 붙인다. 지운 아티팩트, 보관된 주제, 프로젝트에서 빠진 직원이면 실행하지 않고 다음 날로 넘긴다.
+
+아래는 플러그인의 옛 실행기(아티팩트 예약, 금융 공간의 매일 예약, 아직 옮기지 못한 매일 예약) 규칙이다. 플러그인이 가동 중일 때만 실행한다. 같은 날 늦게 기동하면 한 번 실행하고 지난 날짜는 건너뛴다. 발송 시점에 주제와 멤버십을 재확인하고 원래 주제에만 전달한다. 취소는 미래 실행에만 적용된다. 실행 요청과 다음 시각을 같은 트랜잭션에 기록한다. 외부 메시지를 보내는 기능은 제공하지 않는다.
 
 헤드(V7.5)도 같은 방식(대상·범위를 보여 준 뒤 같은 주제·직원의 일회성 확인 뒤 실행)으로 네 가지를 관리 요청으로 받는다: 헤드 지정·해제, 직원의 헤드 관리 켬/끔, 헤드 상태 조회, 기억 다시 만들기. 각각 6절 `PUT /head`, `PUT /head/scope/{profile}`, `GET /head`, `POST /head/memory/rebuild`와 같은 서비스로 처리한다. 고용 템플릿은 관리 요청으로 받지 않는다(`PUT /hire-template`으로만 정한다). 문구가 맞지 않으면 일반 직원 턴이다.
 
@@ -492,7 +508,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
   | `HEAD_MEMORY_GEN` | 2 | 정리 방식 세대. 정리 물음이나 답 형식을 바꿀 때 올린다 |
   | `HEAD_REQUEST_ID_MAX_CHARS` | 64 | `POST /head/memory/rebuild`의 `request_id` 최대 글자 수(1자 이상) |
   | `HEAD_TIMEZONE` | `Asia/Seoul` | "서로 다른 날"을 세는 시간대(1.12절 예약 기능과 같다) |
-  | `HEAD_GUIDE_GEN` | 7 | 헤드 안내문의 판 번호. 안내문의 뜻을 바꿀 때 올린다(9.7절 6번, V7.7) |
+  | `HEAD_GUIDE_GEN` | 8 | 헤드 안내문의 판 번호. 안내문의 뜻을 바꿀 때 올린다(9.7절 6번, V7.7) |
   | `HEAD_WAKE_MARKER` | `[HEJO 챙길 일]` | 깨우기 턴 글의 첫 줄(6절 **먼저 말 걸기**, V7.8) |
   | `HEAD_WAKE_TOPIC_TITLE` | `챙길 일` | 깨우기 글이 쌓이는 관제실 주제의 제목 |
   | `HEAD_WAKE_TICK_SECONDS` | 60 | 깨우기 틱 간격(초) |
@@ -540,6 +556,10 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
   | `ARTIFACTS_LIMIT_MAX` | 40 | `GET /artifacts` 최대 `limit` |
   | `ARTIFACT_TRASH_DAYS` | 30 | 지운 아티팩트를 되살릴 수 있는 날 수 |
   | `ARTIFACT_DAILY_TIME` | `08:00` | 매일 새로 만들기 시각(서울) |
+  | `SCHEDULE_POLL_SECONDS` | 30 | 연결된 예약의 끝난 실행을 읽는 간격(6절 **예약**) |
+  | `SCHEDULE_NOTE_KEY_MAX_CHARS` / `SCHEDULE_NOTE_MAX_BYTES` | 128 / 16384 | 메모장 이름의 최대 글자 수 / 값의 최대 크기(UTF-8). Hermes 한도와 같다 |
+  | `SCHEDULE_REASON_MAX_CHARS` | 200 | 중지·멈춤 이유의 최대 글자 수 |
+  | `SCHEDULE_MOVE_GUARD_MINUTES` | 10 | 매일 예약을 옮기지 않는 예정 시각 앞뒤의 시간 |
   | `ARTIFACT_GUIDE_MARKER` | `[HEJO 아티팩트 안내]` | 아티팩트 안내의 첫 줄(9.8절) |
   | `ARTIFACT_GUIDE_MAX_LINES` | 8 | 아티팩트 안내 최대 줄 수 |
 
@@ -625,6 +645,14 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `/settings` | GET | 앱 공통 설정 조회 `{workspace_root, format_guide}`(새 프로젝트 기본 폴더의 부모, 직원 답 서식 안내 켬) | `plugin/workspace-settings-get-ok.json` | `plugin/workspace-settings-get-db-unavailable.json` |
 | `/settings` | PUT | 앱 공통 설정 부분 저장 `{workspace_root?, format_guide?}`(하나 이상) → 둘 다 든 같은 모양(홈 아래 폴더, 없으면 만듦) | `plugin/workspace-settings-put-ok.json`, `plugin/workspace-settings-put-format-guide.json` | `plugin/workspace-settings-put-invalid.json`, `plugin/workspace-settings-put-format-guide-invalid.json` |
 | `/machines` | GET | Hermes에 등록한 SSH 컴퓨터의 상태(읽기 전용) `{supported, items: [{name, allowed, reachable}]}` | `plugin/machines-ok.json` | `plugin/machines-db-unavailable.json` |
+| `/schedules` | GET | HEJO가 아는 예약의 연결 정보 → `{schedules: [ScheduleLink], moving}`(6절 **예약**) | `plugin/schedules-list-ok.json` | `plugin/schedules-list-db-unavailable.json` |
+| `/schedules/{profile}/{job_id}` | PUT | 결과를 받을 대화, 멈춘 이유, 넘긴 실행 부분 저장 → ScheduleLink | `plugin/schedules-put-ok.json` | `plugin/schedules-put-topic-archived.json` |
+| `/schedules/{profile}/{job_id}/notepad` | GET | 예약의 메모장 → `{notes}` | `plugin/schedules-notepad-ok.json` | `plugin/schedules-notepad-hermes-error.json` |
+| `/schedules/{profile}/{job_id}/notepad` | PUT | 메모 하나 적기·지우기 `{key, value}` → `{notes}` | `plugin/schedules-notepad-put-ok.json` | `plugin/schedules-notepad-put-invalid.json` |
+| `/schedules/{profile}/{job_id}/cancel` | POST | 이유를 적어 실행 중지 `{reason}` → `{cancelled}` | `plugin/schedules-cancel-ok.json` | `plugin/schedules-cancel-not-found.json` |
+| `/schedules/{profile}/{job_id}/rearm` | POST | 끝난 한 번짜리 예약 되살리기 `{at}` → `{next_run_at}` | `plugin/schedules-rearm-ok.json` | `plugin/schedules-rearm-conflict.json` |
+| `/schedules/{profile}/incidents` | GET | 직원의 예약 문제 기록 → `{incidents}` | `plugin/schedules-incidents-ok.json` | `plugin/schedules-incidents-profile-not-found.json` |
+| `/schedules/{profile}/incidents/{incident_id}/ack` | POST | 문제 기록 확인함 → `{id, state}` | `plugin/schedules-incident-ack-ok.json` | `plugin/schedules-incident-ack-not-found.json` |
 | `/hire/templates` | GET | 고용 템플릿 목록(도구 연결 여부 포함) | `plugin/hire-templates-ok.json` | `plugin/hire-templates-hermes-unavailable.json` |
 | `/hire` | POST | 역할 템플릿으로 Hermes 프로필 생성(복제 원본은 고용 템플릿 프로필, 미지정이면 `default`) + 도구·스킬 지급 + (선택) 프로젝트 배치 | `plugin/hire-ok.json` | `plugin/hire-profile-exists.json`, `plugin/hire-template-not-found.json`, `plugin/hire-invalid-name.json`, `plugin/hire-template-missing.json` |
 | `/hire-template` | GET | 고용 템플릿(새 직원의 복제 원본 프로필) 조회 `{profile}`(V7.5) | `plugin/hire-template-get-ok.json` | `plugin/hire-template-get-db-unavailable.json` |
@@ -734,6 +762,11 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 **대신 쓴 글 표시 `route.authored` (V7.7)** — `route`의 선택 키 `authored?: "head"`. 헤드가 `connect`의 `instruction`으로 본문을 쓴 글에만 있고 값은 `"head"` 하나다. 원문 그대로 연결한 글에는 키가 없다. 클라이언트는 키가 없거나 모르는 값이면 원문 그대로 연결한 글로 본다.
 
 **음성 표시 `voice`** — 헤드 음성대화로 보낸 사용자 글과 그 글의 직원 답에만 있는 선택 필드 `voice?: {route: "fast" | "deep"}`다. `fast`는 가벼운 음성 모델, `deep`은 사용자가 요청한 고급 답(헤드의 원래 모델)이다. 음성 글에 이어진 후속 답(6절 **후속 답**)과 그 밖의 메시지에는 키가 없다(`null`로 보내지 않는다). `Message`를 싣는 모든 응답·이벤트에서 같은 모양이다. 통화 맥락 `context`는 어떤 응답·이벤트에도 싣지 않는다. 클라이언트는 모르는 `route`를 `fast`로 본다.
+
+**예약 결과 표시 `schedule`** — 예약 결과로 들어온 직원 글에만 있는 선택 필드 `schedule?: {profile str, job_id str, name str, ok bool}`다. `profile`은 예약을 실행한 직원, `name`은 들어온 때의 예약 이름, `ok`는 실행이 성공했는지다. 예약이 나중에 지워져도 남는다. 그 밖의 메시지에는 키가 없다(`null`로 보내지 않는다). `Message`를 싣는 모든 응답·이벤트에서 같은 모양이다. 이 글은 `delivery_id`가 `null`이고 `state`가 `completed`다. 클라이언트는 이 키가 있는 `message.created`를 새 답으로 알린다(실패면 실패로 알린다). 키를 모르는 클라이언트에는 보통 직원 글이다.
+
+**ScheduleLink**
+`profile str`, `job_id str`(Hermes 예약 번호), `name str`(HEJO가 마지막으로 안 이름), `destination`(`topic`: 결과를 `topic_id`의 대화로 받음, `none`: HEJO 대화로 받지 않음, `lost`: 받던 대화가 지워짐), `topic_id str | null`(`topic`일 때만 값이 있다), `pause_note str | null`과 `paused_at ts | null`(사용자가 적은 멈춘 이유와 그때 시각), `seen_execution_id str | null`(사용자가 `이번은 넘어가기`로 확인한 실행 번호).
 
 **HeadVoice**
 `profile str`(지금의 헤드), `ready bool`(`auth`가 `subscription`이면 `true`. `false`면 통화를 열지 않는다), `auth str`(그 프로필의 지금 음성 계정 방식 `auto`·`subscription`·`api_key`·`nous`. 없거나 모르는 값은 Hermes처럼 `auto`), `model {provider, id} | null`(빠른 답의 모델. 정하지 않았으면 `null`이고 헤드의 원래 모델이 답한다), `voice str`(`HEAD_VOICES` 중 하나, 기본 음성이면 `""`. 목록 밖의 값도 `""`), `voices str[]`(`HEAD_VOICES`), `instructions str`(말투), `restorable bool`(되돌릴 이전 값이 남아 있으면 `true`).
@@ -1403,6 +1436,39 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 
 **웹페이지 격리(앱 규칙).** `web` 내용은 아티팩트 화면과 그 미리보기 그림에서만, 쿠키·저장소를 남기지 않는 별도 웹 보기에서 실행한다. 스크립트는 돌지만 네트워크·파일·다른 화면으로의 이동·새 창·앱 기능·로그인 정보에 닿지 못한다. 막는 규칙을 준비하지 못하면 실행하지 않고 원문 코드만 보인다. `image`는 스크립트를 실행하지 않는 그림으로만 그린다.
 
+### 예약
+
+예약의 원본은 Hermes(그 직원의 예약 저장소)다. HEJO는 결과를 받을 대화, 멈춘 이유, 넘긴 실행처럼 Hermes에 없는 값만 플러그인 DB에 둔다. 앱은 목록·만들기·고치기·실행을 Hermes 경로(1.1절)로 직접 하고, 그 밖의 것만 플러그인으로 한다.
+
+**앱이 Hermes 경로를 쓰는 규칙.**
+
+- 항상 예약의 `id`와 `profile`을 보내고 이름으로 부르지 않는다. 목록은 직원마다 따로 부른다(`all`은 읽지 못한 직원을 조용히 뺀다). 예약에 관한 응답의 `profile`이 보낸 값과 다르면 버린다.
+- 만들기는 한 가지 순서다: `paused: true`와 `paused_reason: "HEJO app:<한 번 쓰는 번호>"`로 만들고, 만들 때 받지 않는 칸(`failure_deliver`, `reasoning_effort`, `pinned`, `monitor_script`, `monitor_url`, `interpreter`, `attach_to_session`)을 `PUT`으로 더하고, 결과를 받을 대화를 골랐으면 `PUT /schedules/{profile}/{job_id}`로 연결하고, 모두 성공한 뒤에 `resume`한다. 어느 단계가 실패해도 켜지 않은 예약이 남고 같은 예약으로 이어 간다. 응답을 받지 못하면 목록에서 같은 이유의 예약을 찾아 이어 간다. 자동으로 다시 만들지 않는다. `424`는 저장된 것이다.
+- 고칠 때는 바꾼 칸만 보낸다. 화면이 모르는 값은 그대로 둔다. `enabled`, `schedule: null`, `repeat: 0`은 보내지 않는다. 스킬을 비울 때는 `[]`, cron식이 아닌 일정으로 바꿀 때는 `grace_minutes: null`을 함께 보낸다. `pinned`는 저장되는 값이 아니라 지금 모델 이름을 적는 동작이므로 `model`과 한 요청에 넣지 않는다. 예약을 베껴 한 번짜리를 만들 때는 `grace_minutes`, `origin`, `monitor_state`를 옮기지 않는다.
+- 지난 한 번짜리에는 `resume`을 부르지 않는다. `trigger`는 실행이 끝난 뒤에야 답할 수 있으므로 시간 초과를 실패로 보지 않고 목록의 `live_execution`·`latest_execution`으로 판정한다. 자동으로 다시 부르지 않는다. `cancel`은 접수이고, 같은 실행이 `cancelled`로 끝났을 때 중지된 것이다.
+- 경로가 없는 `404`와 예약이 없는 `404`(`Job not found`), 직원이 없는 `404`를 구별한다. 첫 번째일 때만 예약 화면을 끈다.
+- `hermes_home`과 실행 기록의 `system_prompt`, `model_config`, `cwd`, `origin_json`, `user_id`, `chat_id`는 해독하지 않는다. `origin`은 있는지만 본다.
+
+**연결 정보.** `GET /schedules`는 HEJO가 기록을 가진 예약만 준다. 기록이 없는 예약은 `destination: "none"`과 같다. `moving`은 아직 Hermes로 옮기지 못한 매일 예약의 수다(1.12절. 옮기지 않는 아티팩트·금융 공간의 예약은 세지 않는다).
+
+`PUT /schedules/{profile}/{job_id}`의 본문은 `{name?, topic_id?: str | null, pause_note?: str | null, paused_at?: ts | null, seen_execution_id?: str | null}` 가운데 하나 이상이다. 보내지 않은 값은 그대로다. `topic_id: null`은 대화 연결을 끊는다. 대화는 그 직원이 구성원인 프로젝트의 주제이거나 관제실 주제여야 한다(아니면 `400 invalid_value`, `details.field: topic_id`). 고객 채널·금융 공간의 주제는 `409 conflict`, 보관한 주제는 `409 topic_archived`, 없는 주제는 `404 topic_not_found`다. 연결을 새로 맺거나 바꾸면 그 뒤에 시작한 실행부터 받는다. Hermes를 부르지 않는다.
+
+**결과 넣기.** 플러그인은 `SCHEDULE_POLL_SECONDS`마다 대화에 연결된 예약의 끝난 실행을 읽어 그 직원의 글로 한 번만 넣는다(`Message.schedule`). 재시작, 같은 실행을 두 번 읽음, 사용자가 그 글을 지운 뒤에도 다시 넣지 않는다. 정상으로 끝난 실행(`cron_complete`)은 마지막 답을 넣고, 그 답을 Hermes가 예약의 침묵으로 보면(`[SILENT]`·`NO_REPLY` 같은 표시가 답 전체이거나 첫 줄·마지막 줄이거나, 괄호로 된 표시로 시작하는 답) 넣지 않는다. 답이 비어 있으면 실패로 넣는다. 글의 `created_at`은 실행이 끝난 시각이다. 첫 줄이 `[CRON_FAILURE]`인 답과 답 없이 끝난 실행(`cron_incomplete_no_output`, 또는 `cron_complete`이면서 마지막 줄이 Hermes가 실패한 차례를 닫은 안내문(`display_kind: "failed_turn"`)인 것)은 `ok: false`로 넣고 그 안내문은 옮기지 않는다. 답 없이 끝난 실행 가운데 사용자가 중지한 것(실행 장부의 `cancelled`)은 넣지 않는다. 조건이 맞지 않아 직원이 일하지 않은 실행(`cron_suppressed`)과 끝난 까닭을 모르는 실행은 넣지 않는다. 보관한 대화, 고객 주제, 그 직원이 구성원에서 빠진 프로젝트(관제실 제외)에는 넣지 않고 나중에도 넣지 않는다. 세션이 없는 실행(시작하지 못한 실패, 놓침, 스크립트만 실행)은 넣지 않으며 예약 화면에서 본다. 새 이벤트 종류는 없고 `message.created`(`deliveries: []`)와 `agent.status`·`topic.updated`로 알린다.
+
+**메모장.** `notes`의 항목은 `{key str, value str, updated_at ts | null, editable bool}`이다. 값은 메모마다 따로 읽는다. 목록과 맞지 않아 정확히 되돌려 쓸 수 없는 메모는 `editable: false`다. `PUT …/notepad`는 메모 하나를 적거나(`value: str`) 지우고(`value: null`) 목록 전체를 돌려준다. 이름은 1~`SCHEDULE_NOTE_KEY_MAX_CHARS`자이고 줄바꿈을 넣을 수 없다. 값은 `SCHEDULE_NOTE_MAX_BYTES`까지다.
+
+**중지와 되살리기.** `POST …/cancel`의 `reason`은 `SCHEDULE_REASON_MAX_CHARS`자까지이고 비워도 된다. 실행 중이 아니면 `cancelled: false`다. `POST …/rearm`은 끝난 한 번짜리 예약에만 된다(아니면 `409 conflict`). `at`은 오프셋이 있는 지금 이후의 시각이다(아니면 `400 invalid_value`).
+
+**문제 기록.** 항목은 `{id, state: detected | alerted | resolved | closed, job_id, failure_type, first_seen_at ts | null, last_seen_at ts | null, error}`다. `error`는 Hermes가 줄여 준 글이다. 확인하면 `closed`가 되고 같은 오류는 모양이 바뀔 때까지 Hermes가 다시 알리지 않는다. 없거나 이미 닫힌 기록은 `404 not_found`다.
+
+**오류.** 없는 직원은 `404 profile_not_found`, Hermes에 없는 예약은 `404 not_found`, Hermes가 거절하거나 이 Hermes에 없는 기능이면 `502 hermes_error`, 연결하지 못하면 `503 hermes_unavailable`이다. 명령의 출력, 할 일, 메모 내용은 로그에 남기지 않는다.
+
+**만들기 순서(플러그인).** 채팅, 헤드, 매일 예약 옮기기는 같은 순서로 만들고 같은 요청은 예약 하나만 만든다: 만들 내용을 DB에 적음 → Hermes에 멈춘 채 만듦(이유 `HEJO <요청 번호>`, 이미 같은 이유의 예약이 있으면 그것을 씀) → 다시 읽어 확인 → 예약 번호를 적음(옮기기면 같은 트랜잭션에서 옛 행을 뺌) → 켬. 첫 실행일이 다음 차례보다 뒤이면(‘내일부터’) 그날이 될 때까지 멈춘 채 두었다가 켠다. 그사이 사용자가 시각을 고치면 첫 실행일은 그대로 두고 고친 시각에 맞춘다. 어느 단계에서 멈춰도 다음 점검 때 이어 간다. 만들기를 시작한 지 5분 안에는 예약이 보이지 않아도 다시 만들지 않는다(HEJO가 꺼져도 Hermes의 만들기 명령은 끝까지 돌 수 있다). 첫 실행을 건너뛰었다는 안내는 대화에 넣을 때까지 DB에 남는다. 옮기기는 예정 시각 앞뒤 `SCHEDULE_MOVE_GUARD_MINUTES`분과 첫 실행일이 되기 전에는 시작하지 않는다.
+
+**예약을 지웠을 때.** 채팅과 헤드로 지우면 연결도 지운다. 아직 대화에 넣지 않은 결과가 있으면 그것을 넣은 뒤에 연결을 지운다.
+
+**대화를 지웠을 때.** 채팅에서 만든 매일 예약은 그 대화를 지우면 Hermes에서도 지운다. 예약 화면에서 한 번이라도 연결 정보를 고친 예약과 헤드·예약 화면에서 만든 예약은 지우지 않고 `destination: "lost"`가 된다.
+
 ### HEJO Vault (선택 기능)
 
 1.1절과 2절의 GatewayRunner 경계에서 Hermes v1.0.2, v1.0.6, v1.0.7의 공개 OpenRPC 선택 메서드만 사용한다. 메서드 장부의 undecided 항목은 필수 호환 판정에 넣지 않는다. 검증하지 않은 버전, 알 수 없는 프로필, 지원하지 않는 메서드는 해당 작업만 거절한다. 직원별 연결에서 재전송하지 않는다. 비밀을 포함한 프레임과 본문·예외를 기록하지 않는다.
@@ -1536,6 +1602,7 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 - 한 줄에 한 발화 `작성자: 본문` 형식, 오래된 것부터.
 - 블록 전체가 `CONTEXT_ATTACH_MAX_CHARS`(4000, 유니코드 코드포인트)를 넘으면 **오래된 발화부터** 통째로 버리고, 가장 최근 발화 하나가 혼자 넘으면 그 발화를 앞에서 잘라 한도에 맞춘다.
 - 고객 주제에서 가져온 직원 메시지는 작성자가 수신자 본인(연결 프로필)이라 이 블록에 들어가지 않는다(그 세션은 이미 그 카드를 Hermes 기록으로 가지고 있다). 사용자 본문 `text`는 블록 뒤에 그대로 붙고 잘리지 않는다. 전달이 끝나면 `last_seen_seq`를 그 직원 답의 `seq`로 올린다. 다만 그 사이 동시에 진행 중인 다른 답이 더 작은 `seq`를 가진 채 아직 끝나지 않았다면 그 답을 놓치지 않도록 **그 앞까지만** 올린다.
+- **예약 결과는 예외다.** `Message.schedule`이 있는 글은 작성자가 수신자 본인이어도 이 블록에 넣는다(실행이 다른 Hermes 세션에서 끝나 이 세션이 그 내용을 모른다). 다른 직원의 예약 결과는 지금 규칙대로 들어간다.
 
 ### 9.4 첫 전달 서식 안내 (10단계 추가 7)
 
@@ -1639,6 +1706,15 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 **쉬운 스킬 설명.** `skill_notes(identifier PRIMARY KEY, digest, note, created_at)`를 `CREATE TABLE IF NOT EXISTS`로 더한다. 스키마 번호와 기존 행은 그대로다. `digest`는 로그인 정보 없이 받은 공개 원문의 SHA-256이고, `note`는 6절 `explanation`의 JSON이다. 원문이 바뀌면 그 행을 새 설명으로 바꾼다. 스킬 본문, 공개로 확인하지 못한 스킬, 직원 이름, 키는 저장하지 않는다. `skill_notes.py`만 이 표를 읽고 쓴다.
 
 **스킬 검색어 풀이.** `skill_words(query PRIMARY KEY, words, created_at)`를 `CREATE TABLE IF NOT EXISTS`로 더한다. 스키마 번호와 기존 행은 그대로다. `query`는 정리한 검색어, `words`는 6절 `groups`의 JSON이다. AI가 푼 것만 최근 500개까지 두고 넘으면 오래된 것부터 지운다. 직원·검색 결과·낱말표로 끝난 검색어는 저장하지 않는다. `skill_words.py`만 이 표를 읽고 쓴다.
+
+**예약.** 스키마 번호 4를 그대로 두고 표 두 개를 `CREATE TABLE IF NOT EXISTS`로 더한다. `schedules/book.py`만 읽고 쓴다. 이전 판 코드는 읽지도 쓰지도 않으며, 이전 판으로 되돌려도 같은 DB가 열린다.
+
+| 표 | 열 | 뜻 |
+| --- | --- | --- |
+| `schedule_jobs` | `key`(PK), `profile`, `job_id`(만드는 중이면 `NULL`), `owner`(`chat`·`head`·`app`), `state`(`making`·`created`·`ready`), `name`, `draft`(만들 내용 JSON. 옮긴 예약은 옛 행의 원문도, 대화에 알릴 말이 남았으면 `tell`도 담는다. 예약 화면에서만 다룬 예약은 받을 대화를 고르거나 끊었다는 표시 `topic_chosen`만 담는다), `wants_topic`, `topic_id`(→ `topics`, SET NULL), `since`, `pause_note`, `paused_at`, `seen_execution_id`, UNIQUE(`profile`, `job_id`) | HEJO가 아는 예약. `wants_topic`인데 `topic_id`가 없으면 받을 대화가 지워진 것이다 |
+| `schedule_results` | `profile`·`run_key`(PK 둘), `job_id`, `topic_id`(→ `topics`, CASCADE), `message_id`(외래 키 없음), `name`, `ok`, `at` | 처리한 실행. 글을 지워도 행이 남아 같은 실행을 다시 넣지 않는다 |
+
+`daily_jobs` 표는 지우지 않는다. 아티팩트 예약, 금융 공간의 매일 예약, 아직 옮기지 못한 매일 예약이 남는다.
 
 **스킬 전체 목록.** `$HERMES_HOME/hejo_app/skill_catalog.db`(권한 600)는 Hermes 공개 목록의 사본이며 `hejo.db`와 다른 파일이다. 식별자·이름·설명·출처·등급·저장소 이름과 검색표만 두고 검색어·직원·설치 여부·키·스킬 본문은 두지 않는다. 새 목록이 다 만들어졌을 때만 통째로 바꾸며, 지워도 다음에 열 때 다시 만들므로 백업하지 않아도 된다. `skill_catalog.py`가 부르는 `skill_catalog_build.py`만 만든다.
 
@@ -1832,7 +1908,7 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 | `unsupported_setting` | 400 | 설정에 모르는 필드 | 요청 오류 |
 | `invalid_cursor` | 400 | 커서·`since` 형식 오류, 다른 목록의 커서, 필터 불일치 | 첫 페이지부터 다시 |
 | `project_not_found` / `topic_not_found` / `pending_not_found` / `template_not_found` | 404 | 없는 id | 없음(목록 새로 고침) |
-| `profile_not_found` | 404 | Hermes에 없는 프로필(멤버 추가·`/models`·직원 정보·직원 설정·툴셋·스킬·직원 사진·헤드 지정·헤드 관리 범위·고용 템플릿) | 요청 오류 |
+| `profile_not_found` | 404 | Hermes에 없는 프로필(멤버 추가·`/models`·직원 정보·직원 설정·툴셋·스킬·직원 사진·헤드 지정·헤드 관리 범위·고용 템플릿·예약) | 요청 오류 |
 | `avatar_not_found` | 404 | 그 직원에게 읽을 수 있는 사진이 없음(`assets/avatar.png`가 없음·비었음·`AVATAR_MAX_BYTES` 초과·PNG 아님·`assets` 밖을 가리키는 링크·읽기 실패, `details.profile`). 아무것도 저장 안 함 | 사진 없음(색 이니셜로 그림) |
 | `attachment_not_found` | 404 | 전송의 `attachments`에 없는 id이거나 다른 주제의 첨부(`details.attachment_id`). 아무것도 저장 안 함. 보낸 사진 읽기(`GET /topics/{topic_id}/attachments/{attachment_id}`)에서는 보관 기간이 지났거나 파일이 없거나 읽을 수 없는 첨부도 포함 | 전송: 요청 오류(첨부 다시 올리기). 사진 읽기: 말풍선에 "사진을 불러오지 못했어요" |
 | `artifact_not_found` | 404 | 없거나 완전히 지워진 아티팩트(`details.artifact_id`) | 없음(목록 새로 고침) |
@@ -1877,8 +1953,8 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 | `no_recipient` | 422 | 받는 직원 없음(멘션·마지막 답 직원·담당 모두 없음). 아무것도 저장 안 함 | 받는 직원 없음 |
 | `not_a_member` | 422 | 멘션·담당·설정 대상·고객 채널 연결 직원이 프로젝트 멤버가 아님. 아무것도 저장 안 함 | 멤버 아님 |
 | `cursor_expired` | 410 | 페이지 커서 또는 이벤트 `since` 만료(`details.reason`: `ttl`·`epoch`·`retention`) | 만료: 이미 보인 내용은 두고 처음부터 다시 |
-| `not_found` | 404 | 클로드 기억 또는 개발실 항목이 없음(개발 작업의 없는 작업·직원, 그 작업의 현재 `tabs`에 없는 `tab`) | 없음(목록 새로 고침) |
-| `conflict` | 409 | 개발실 항목의 revision·상태·모드가 요청과 맞지 않음(대화 모드 작업의 개발 전용 명령, 보관된 작업의 허용되지 않은 명령과 삭제된 작업 생성 요청의 재전송 포함) | 목록 다시 확인 |
+| `not_found` | 404 | 클로드 기억 또는 개발실 항목이 없음(개발 작업의 없는 작업·직원, 그 작업의 현재 `tabs`에 없는 `tab`), 예약 또는 예약의 문제 기록이 없음 | 없음(목록 새로 고침) |
+| `conflict` | 409 | 개발실 항목의 revision·상태·모드가 요청과 맞지 않음(대화 모드 작업의 개발 전용 명령, 보관된 작업의 허용되지 않은 명령과 삭제된 작업 생성 요청의 재전송 포함), 예약 결과를 받을 수 없는 종류의 주제, 되살릴 수 없는 예약 | 목록 다시 확인 |
 | `studio_unavailable` | 503 | 개발실 중계 불가(개발 작업은 `details.reason`에 개발 준비 상태) | 개발실 연결 확인 |
 | `hermes_unavailable` | 503 | 플러그인이 Hermes 표준 API·세션에 연결 못 함 | 서버 연결 문제 |
 | `hermes_error` | 502 | Hermes가 오류로 응답 | 서버 오류 |
@@ -1921,6 +1997,21 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 | `hermes/auth-password-login-ok.json` | http | false | 게이트 모드: 비밀번호 로그인, 세션 쿠키가 설정됨 |
 | `hermes/auth-providers-none-503.json` | http | false | 로그인 제공자가 없음(503). 앱은 게이트가 꺼진 Hermes(auth_required: false)에는 이 호출 전에 password_login_required로 멈춘다 |
 | `hermes/auth-providers-ok.json` | http | false | 게이트 모드: 로그인 방식 목록 |
+| `hermes/cron-jobs-ok.json` | http | false | 예약: 직원 한 명의 예약 목록(발췌). 실행 중이면 `live_execution`이 있다 |
+| `hermes/cron-jobs-404.json` | http | false | 예약 경로가 없는 Hermes(404). 예약 화면만 끈다 |
+| `hermes/cron-job-gone-404.json` | http | false | 예약: 이미 지워진 예약(404). 경로가 없는 것과 구별한다 |
+| `hermes/cron-runs-ok.json` | http | false | 예약: 최근 실행(발췌). 세션이 있는 실행과 세션 없이 놓친 실행 |
+| `hermes/cron-run-answer-ok.json` | http | false | 예약: 실행 하나의 마지막 답(발췌) |
+| `hermes/cron-create-ok.json` | http | false | 예약: 멈춘 채 만들기. 이유에 적은 표시로 같은 예약을 다시 찾는다 |
+| `hermes/cron-create-saved-424.json` | http | false | 예약: 저장은 됐지만 실행기 등록에 실패(424). 다시 만들지 않는다 |
+| `hermes/cron-create-invalid-400.json` | http | false | 예약: 잘못된 일정(400) |
+| `hermes/cron-update-ok.json` | http | false | 예약: 고치기. 보낸 칸만 바뀐다 |
+| `hermes/cron-resume-ok.json` | http | false | 예약: 켜기 |
+| `hermes/cron-trigger-busy-409.json` | http | false | 예약: 이미 실행 중(409) |
+| `hermes/cron-cancel-ok.json` | http | false | 예약: 중지 요청 접수. 실제로 멈춘 것은 목록에서 확인한다 |
+| `hermes/cron-delete-ok.json` | http | false | 예약: 지우기 |
+| `hermes/cron-targets-ok.json` | http | false | 예약: 결과를 받을 곳 |
+| `hermes/cron-blueprints-ok.json` | http | false | 예약: 견본 목록(발췌) |
 | `hermes/forbidden-403.json` | http | false | 403 분류용 대표 예시(HEJO가 부르는 경로에서는 정상 흐름에 나오지 않음): 권한 문제 |
 | `hermes/gated-session-expired-401.json` | http | false | 게이트 모드: 만료된 세션 쿠키로 플러그인을 부르면 401(session_expired, login_url) |
 | `hermes/plugin-not-enabled-404.json` | http | false | plugins.enabled에 없어 마운트되지 않은 플러그인(404, 인증은 통과한 요청) |
@@ -2172,6 +2263,22 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 | `plugin/secure-screen-stale.json` | http | false | 전용 인증 화면 screen-stale |
 | `plugin/secure-input-done.json` | http | false | 대기 카드 완료 |
 | `plugin/secure-input-mode-mismatch.json` | http | false | 모드와 맞지 않는 본문 거부(400) |
+| `plugin/schedules-list-ok.json` | http | false | HEJO가 아는 예약의 연결 정보 |
+| `plugin/schedules-list-db-unavailable.json` | http | false | 플러그인 DB를 열 수 없음(503) |
+| `plugin/schedules-put-ok.json` | http | false | 예약 결과를 받을 대화 정하기 |
+| `plugin/schedules-put-topic-archived.json` | http | false | 보관한 대화는 고를 수 없음(409) |
+| `plugin/schedules-notepad-ok.json` | http | false | 예약의 메모장 읽기 |
+| `plugin/schedules-notepad-hermes-error.json` | http | false | 메모장을 읽을 수 없는 Hermes(502) |
+| `plugin/schedules-notepad-put-ok.json` | http | false | 메모 적기 |
+| `plugin/schedules-notepad-put-invalid.json` | http | false | 빈 메모 이름(400) |
+| `plugin/schedules-cancel-ok.json` | http | false | 이유를 적어 실행 중지 |
+| `plugin/schedules-cancel-not-found.json` | http | false | 없는 예약(404) |
+| `plugin/schedules-rearm-ok.json` | http | false | 끝난 한 번짜리 예약을 새 시각으로 되살리기 |
+| `plugin/schedules-rearm-conflict.json` | http | false | 반복 예약은 되살리기 대상이 아님(409) |
+| `plugin/schedules-incidents-ok.json` | http | false | 직원의 예약 문제 기록 |
+| `plugin/schedules-incidents-profile-not-found.json` | http | false | 없는 직원(404) |
+| `plugin/schedules-incident-ack-ok.json` | http | false | 문제 기록 확인함 |
+| `plugin/schedules-incident-ack-not-found.json` | http | false | 없거나 이미 닫힌 문제 기록(404) |
 | `plugin/event-agent-status.json` | event | false | 직원 상태가 바뀜 |
 | `plugin/event-approval-requested.json` | event | false | 허락 요청이 들어옴 |
 | `plugin/event-approval-requested-origin.json` | event | false | 헤드가 넘긴 글에서 생긴 허락 요청의 approval.requested(10종 표 밖의 변형 예시: `pending.origin` 있음, V7.7) |
@@ -2181,6 +2288,7 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 | `plugin/event-message-completed-search.json` | event | false | 검색 결과 사진 한 장이 있는 헤드의 완료 답변 |
 | `plugin/event-message-created-card.json` | event | false | 고객 채널에서 가져온 카드 메시지의 message.created(10종 표 밖의 변형 예시: state completed, deliveries 빈 배열, card 있음) |
 | `plugin/event-message-created-steer.json` | event | false | 끼워 넣은 사용자 글의 message.created(10종 표 밖의 변형 예시: client_message_id와 옮겨진 답의 moved) |
+| `plugin/event-message-created-schedule.json` | event | false | 예약 결과 글의 message.created(10종 표 밖의 변형 예시: schedule) |
 | `plugin/event-message-created.json` | event | false | 직원 답 메시지가 시작됨(스트리밍 상태, 본문 비어 있음) |
 | `plugin/event-message-delta.json` | event | false | 답변 조각(재생되지 않는 실시간 전용 이벤트) |
 | `plugin/event-question-requested.json` | event | false | 직원의 질문이 들어옴 |
@@ -2477,6 +2585,8 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 - **미리보기 활용(2026-12-24 승인).** 6절 **헤드 브라우저 미리보기**의 화면 주인을 '가장 최근 헤드 전달'에서 **밀려남** 규칙으로 바꾸고(이어 물어도 화면 유지, 조작 중 유지) 선택 필드 `origin`을 더했다. 화면 직접 입력 `text`는 1~2000자와 `\n`·`\t`(보안 입력 카드의 `text`는 64자 그대로). 1.9.1절 `hejo_head`에 `photo`와 `connect`의 `photo`, **결과 사진**, 6절 **인증 화면과 저장 사진의 분리**에 결과 사진 조건. `vault.consent`의 화면은 확인 문구와 출처가 같은 탭이 하나로 확정될 때만 찍는다. 9.7절 5번 브라우저 안내에 사진과 단계 설명 문장. 경로·이벤트·DB·예시 변화는 없다.
 - **헤드가 맡기고 기다리는 표시(2026-12-24 승인).** 경로·이벤트 종류·`reason`·오류 코드·저장 표는 늘지 않는다. 5절 선택 필드 `Topic.waiting_on`(없으면 키 생략)과 리소스 `WaitingOn`, 항상 있는 키 `Member.reply_count`. 6절 주제 목록의 `filter`·`counts`가 `waiting_on`을 진행 중으로 센다. 6절 **위임과 자동 보고**의 알림 시점, 8절 상태 단어의 순서(클라이언트 규칙), 11.3절 `topic.updated`가 나가는 값, 11.4절 14번. 예시 2개(`plugin/topics-get-waiting.json`, `plugin/event-topic-updated-waiting.json`)를 더했고 `Member`가 든 예시 16개에 `reply_count`를 더했다. 예시 파일은 모두 512개(`hermes/` 66, `plugin/` 446, 그중 `plugin/`의 http 예시 428개·이벤트 예시 17개)다. `plugin/events.sse`는 새 이벤트를 넣지 않는다. 설계 근거와 수락 기준은 `docs/changes/head-wait-flight/handoff.md`.
 - **기다리는 직원의 전달 번호와 멈춤(2026-12-24 승인).** 경로·이벤트·저장 표·예시 파일 수는 늘지 않는다. 5절 **WaitingOn**에 선택 필드 `delivery_id`와 `stopped`(거짓이면 키 생략)를 더했고, `state`의 값과 뜻은 그대로다. 예시 2개(`plugin/topics-get-waiting.json`, `plugin/event-topic-updated-waiting.json`)에 `delivery_id`를, 앞의 예시의 `reporting` 항목에 `stopped`를 더했다. 설계 근거와 수락 기준은 `docs/changes/head-voice-ticket/handoff.md`.
+
+- **예약(2026-12-25 승인).** 경로 8행(`/schedules…`, 경로 표 117행 → 125행), 리소스 `ScheduleLink`와 선택 필드 `Message.schedule`, 6절 **예약**, 10절 표 두 개(스키마 번호 그대로), 상수 5개를 더했다. 1.1절에 앱이 부르는 Hermes 예약 경로와 플러그인이 쓰는 `cron.manage`·`hermes cron` 명령·`list_cron_job_runs`를 모두 선택 표면으로 더했다. 1.9.1절 `hejo_head`에 `schedule_*` 동작 8개를 더하고 `HEAD_GUIDE_GEN`을 8로 올렸다. 9.3절에 예약 결과의 예외를 넣었다. **1.12절의 매일 예약은 뜻이 바뀐다**: 플러그인 DB 대신 Hermes 예약으로 만들고 이전 예약을 옮긴다(아티팩트 매일 새로 만들기와 금융 공간의 매일 예약은 그대로). 이벤트 종류·오류 코드·`contract_version`은 그대로다. 예시 32개를 더해 예시 파일은 모두 544개(`hermes/` 81, `plugin/` 463)다.
 
 ## 16. 구현 참고 (계약 본문이 아님)
 

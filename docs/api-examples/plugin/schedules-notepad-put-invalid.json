@@ -1,0 +1,25 @@
+{
+  "method": "PUT",
+  "path": "/api/plugins/hejo_app/schedules/atlas/a1b2c3d4e5f6/notepad",
+  "request": {
+    "headers": {
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Accept": "application/json",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "key": "",
+      "value": "내용"
+    }
+  },
+  "status": 400,
+  "response": {
+    "error": {
+      "code": "invalid_request",
+      "message": "메모 이름을 1~128자로 적어 주세요.",
+      "details": {
+        "field": "key"
+      }
+    }
+  }
+}

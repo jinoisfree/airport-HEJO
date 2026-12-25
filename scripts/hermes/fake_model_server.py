@@ -17,6 +17,7 @@
 - `--skills`에서는 `[[skill-view:<이름>:<줄 해시>]]`(첫 요청에 스킬 이름이 있는지 본 뒤 `skill_view`를 부르고 결과의 줄을 대조),
   `[[skill-llm-probe]]`, 쉬운 설명 요청과 검색어 풀이 요청(도구 없는 JSON 응답)을 처리한다. 시험 표식의 유무와 글 조각의 해시만 기록한다.
 - `--follow-up <신호 폴더>`에서는 후속 답 각본만 사용한다. 백그라운드 명령과 붙잡은 응답은 `<이름>.go` 파일이 생겨야 진행한다.
+- `--schedule <신호 폴더>`에서는 예약 각본만 사용한다. 예약 실행의 답과, 그 결과가 답장 요청에 들어 있는지(`seen`)를 처리한다.
 - `[[model]]`: 이 요청에 온 모델 이름과 추론 설정을 답 글로 돌려준다(음성 턴의 모델 확인).
 - 그 밖: 짧은 글 한 줄.
 
@@ -54,6 +55,7 @@ _log_path: str | None = None
 _agent_tools = False
 _learning = False
 _skills = False
+_schedule = False
 _signals: Path | None = None
 
 SKILL_NAME = "hejo-probe-skill"
@@ -517,6 +519,30 @@ def _follow_plan(body: dict) -> tuple[str, dict]:
     return name + "_" + step[0], {"tool": ("terminal", args)}
 
 
+def _schedule_plan(body: dict) -> tuple[str, dict, str]:
+    """예약 각본(`--schedule`). 예약의 할 일 `[[cron:이름]]`과, 결과를 받은 대화의 답장 `[[cron-ask:이름]]`에 답한다."""
+    messages = body.get("messages") or []
+    names = {(item.get("function") or {}).get("name") for item in body.get("tools") or [] if isinstance(item, dict)}
+    if "terminal" not in names:  # 제목 짓기 같은 보조 요청
+        return "cron_aux", {"text": "보조 응답"}, ""
+    text = _message_text(next((m for m in reversed(messages) if m.get("role") == "user"), {}))
+    asked = re.findall(r"\[\[cron-ask:(\w+)\]\]", text)
+    if asked:
+        seen = any(f"HEJO_CRON_DONE_{asked[-1]}" in _message_text(m) for m in messages)
+        return "cron_ask_" + asked[-1], {"text": f"HEJO_CRON_{'SEEN' if seen else 'MISSING'}_{asked[-1]}"}, "seen=" + ("yes" if seen else "no")
+    jobs = re.findall(r"\[\[cron:(\w+)\]\]", text)
+    if not jobs:
+        return "cron_other", {"text": "HEJO_CRON_OTHER"}, ""
+    if jobs[-1] == "fail":  # Hermes가 실패 선언으로 읽는 첫 줄
+        return "cron_fail", {"text": "[CRON_FAILURE]\nHEJO_CRON_EVIDENCE"}, ""
+    if jobs[-1] == "down":  # 모델 제공자가 요청을 거절한 실행
+        return "cron_down", {"status": 400}, ""
+    plan = {"text": f"HEJO_CRON_DONE_{jobs[-1]}"}
+    if jobs[-1].startswith("hold"):
+        plan["hold"] = jobs[-1]
+    return "cron_" + jobs[-1], plan, ""
+
+
 def _hold(name: str) -> None:
     """응답을 붙잡았다고 알리고(`<이름>.held`) `<이름>.go`가 생길 때까지 기다린다."""
     assert _signals is not None
@@ -704,9 +730,11 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             self._json(400, {"error": {"message": "bad json"}})
             return
-        # 학습과 후속 답은 자기 각본만 쓰고, 장터 검사는 자기 요청이 아니면 기본 각본으로 넘긴다.
+        # 학습, 예약, 후속 답은 자기 각본만 쓰고, 장터 검사는 자기 요청이 아니면 기본 각본으로 넘긴다.
         if _learning:
             name, plan, fields = _learning_plan(body, self.headers.get("Authorization", ""))
+        elif _schedule:
+            name, plan, fields = _schedule_plan(body)
         elif _signals:
             name, plan = _follow_plan(body)
             fields = ""
@@ -725,6 +753,9 @@ class Handler(BaseHTTPRequestHandler):
         _log(f"{line} {fields}" if fields else line)
         if "hold" in plan:
             _hold(plan["hold"])
+        if "status" in plan:
+            self._json(plan["status"], {"error": {"message": "HEJO_CRON_MODEL_DOWN"}})
+            return
         model = str(body.get("model") or MODEL_IDS[0])
         if stream:
             self._stream(model, plan)
@@ -795,7 +826,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main() -> int:
-    global _log_path, _agent_tools, _learning, _skills, _signals
+    global _log_path, _agent_tools, _learning, _skills, _schedule, _signals
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--port", type=int, default=0, help="0이면 임의 포트")
     parser.add_argument("--port-file", required=True, help="실제 포트를 적을 파일")
@@ -804,12 +835,14 @@ def main() -> int:
     parser.add_argument("--learning", action="store_true", help="학습 실측 각본 사용")
     parser.add_argument("--skills", action="store_true", help="스킬 장터 검사 각본 사용")
     parser.add_argument("--follow-up", type=Path, metavar="신호 폴더", help="후속 답 각본 사용")
+    parser.add_argument("--schedule", type=Path, metavar="신호 폴더", help="예약 각본 사용")
     args = parser.parse_args()
     _log_path = args.log
     _agent_tools = args.agent_tools
     _learning = args.learning
     _skills = args.skills
-    _signals = args.follow_up
+    _schedule = args.schedule is not None
+    _signals = args.schedule or args.follow_up
     server = _Server(("127.0.0.1", args.port), Handler)
     with open(args.port_file, "w", encoding="utf-8") as handle:
         handle.write(str(server.server_address[1]))

@@ -1,0 +1,77 @@
+{
+  "method": "PUT",
+  "path": "/api/cron/jobs/a1b2c3d4e5f6",
+  "request": {
+    "headers": {
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Accept": "application/json",
+      "Content-Type": "application/json"
+    },
+    "query": {
+      "profile": "atlas"
+    },
+    "body": {
+      "updates": {
+        "reasoning_effort": "low",
+        "failure_deliver": "local"
+      }
+    }
+  },
+  "status": 200,
+  "response": {
+    "id": "a1b2c3d4e5f6",
+    "name": "아침 뉴스 정리",
+    "prompt": "어제 나온 AI 소식을 세 줄로 정리해 줘",
+    "skills": [
+      "news"
+    ],
+    "skill": "news",
+    "model": null,
+    "provider": null,
+    "base_url": null,
+    "script": null,
+    "no_agent": false,
+    "monitor_script": null,
+    "monitor_url": null,
+    "monitor_state": null,
+    "context_from": [
+      "self"
+    ],
+    "schedule": {
+      "kind": "cron",
+      "expr": "0 9 * * *",
+      "display": "0 9 * * *"
+    },
+    "schedule_display": "0 9 * * *",
+    "repeat": {
+      "times": null,
+      "completed": 4
+    },
+    "enabled": true,
+    "state": "scheduled",
+    "paused_at": null,
+    "paused_reason": null,
+    "created_at": "2026-01-01T00:00:00+00:00",
+    "next_run_at": "2026-01-03T09:00:00+09:00",
+    "last_run_at": "2026-01-02T09:01:10+09:00",
+    "last_status": "ok",
+    "last_error": null,
+    "last_delivery_error": null,
+    "last_delivery_unverified": null,
+    "last_failure": null,
+    "failure_streak": 0,
+    "deliver": "local",
+    "origin": null,
+    "enabled_toolsets": null,
+    "workdir": null,
+    "timezone": "Asia/Seoul",
+    "grace_minutes": 60,
+    "catch_up": true,
+    "profile": "atlas",
+    "profile_name": "atlas",
+    "is_default_profile": false,
+    "scheduler_heartbeat_age_s": 12.5,
+    "reasoning_effort": "low",
+    "failure_deliver": "local"
+  }
+}

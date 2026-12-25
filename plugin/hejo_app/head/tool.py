@@ -16,12 +16,15 @@
 - `dev_list`·`dev_start`·`dev_tell`은 AI 개발실의 개발팀장 작업을 보고 맡기고 잇는다. 여기서는 인자·신원·턴 조건만 보고 작업과
   짝은 주입받은 어댑터(`dev()`, `types.DevP`)가 맡는다. 쓰기는 사용자 글에 답하는 턴에서만 받고, 어댑터가 올린 오류의
   문장·상세는 옮기지 않는다. 시작 선택·질문 답·검토·푸시와 저장소 선택은 여기에 없다(사용자가 카드로 한다).
+- `schedule_*`은 Hermes 예약을 보고 만들고 바꾼다. 여기서는 인자·턴 조건·관리 범위만 보고 나머지는 주입받은 창구(`schedules()`,
+  `types.ScheduleP`)가 맡는다. `schedule_list`가 아니면 사용자 글에 답하는 턴에서만 받는다(계약 1.9.1절 **예약 다루기**).
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import re
 from itertools import zip_longest
 from typing import Any, Callable, Iterable
 
@@ -33,6 +36,7 @@ from ..constants import (
     HEAD_SEARCH_LIMIT_MAX,
     HEAD_TIMEZONE,
     HEAD_TOOLSET,
+    SCHEDULE_REASON_MAX_CHARS,
 )
 from ..errors import ApiError, RelayError
 from ..routing import flight_code
@@ -45,6 +49,7 @@ from .recall import (
     LEARNING_GUIDE,
     MAIL_DELEGATION_GUIDE,
     RECALL_BODY_MAX_CHARS,
+    SCHEDULE_GUIDE,
 )
 from .types import (
     ClaudeMemoryP,
@@ -67,6 +72,7 @@ from .types import (
     MemorySource,
     MemoryStoreP,
     Refused,
+    ScheduleP,
     ScopeP,
     SearchP,
     SessionFlags,
@@ -74,6 +80,8 @@ from .types import (
 
 DEV_TITLE_MAX_CHARS = 120
 DEV_INSTRUCTION_MAX_CHARS = 8000
+SCHEDULE_NAME_MAX_CHARS = 120
+SCHEDULE_PROMPT_MAX_CHARS = 8000
 
 TOOL_SCHEMA = {
     "name": HEAD_TOOLSET,
@@ -119,6 +127,18 @@ TOOL_SCHEMA = {
         "dev_tell {instruction, topic_id?}: 짝인 개발의 팀장에게 이어서 지시합니다. topic_id는 짝이 없는 주제에서 dev_list의 기존 개발을 "
         "골라 짝으로 삼을 때만 줍니다. dev_start와 dev_tell은 사용자 글에 답하는 턴에서만, 글 하나에 한 번만 됩니다. "
         f"{DEV_GUIDE} {DEV_DECISION_GUIDE} "
+        "schedule_list {profile?}: 예약 목록. profile이 없으면 관리하는 모든 직원의 예약입니다. "
+        f"schedule_add {{name, prompt, when, profile?, topic_id?}}: 예약을 만들고 켭니다(name {SCHEDULE_NAME_MAX_CHARS}자, prompt "
+        f"{SCHEDULE_PROMPT_MAX_CHARS}자 이하). when은 cron식 다섯 칸(0 9 * * 1-5), ISO-8601 날짜와 시각(한 번만), 주기(every 30m·3h·1d) "
+        "가운데 하나이고 한국 시간입니다. created가 false면 같은 글에서 이미 만든 예약입니다. next_run_at이 null이면 아직 켜지지 않은 "
+        "것입니다. "
+        "schedule_change {job_id, profile?, name?, prompt?, when?}: 준 것만 고칩니다. "
+        "schedule_pause·schedule_resume·schedule_remove {job_id, profile?}: 멈추기·켜기·지우기. "
+        "schedule_run {job_id, profile?}: 지금 한 번 실행을 시작만 하고 끝을 기다리지 않습니다. "
+        f"schedule_stop {{job_id, profile?, reason?}}: 실행 중인 것을 멈춥니다(reason {SCHEDULE_REASON_MAX_CHARS}자 이하). cancelled가 "
+        "false면 실행 중이 아니었습니다. "
+        "schedule_*의 profile이 없으면 헤드 자신의 예약입니다. schedule_list 말고는 사용자 글에 답하는 턴에서만 됩니다. "
+        f"{SCHEDULE_GUIDE} "
         "files {}: 헤드 저장소 파일 목록(최근 것부터). "
         "file_save {path, name?}: 헤드가 만든 파일(절대 경로)을 저장소에 넣고 file_id를 받습니다. "
         "file_delete {file_id}: 저장소 파일을 지웁니다. "
@@ -141,7 +161,9 @@ TOOL_SCHEMA = {
                 "properties": {
                     "action": {"type": "string", "enum": ["index", "search", "read", "connect", "photo", "note", "remind", "forget",
                                                           "files", "file_save", "file_delete",
-                                                          "dev_list", "dev_start", "dev_tell"]},
+                                                          "dev_list", "dev_start", "dev_tell",
+                                                          "schedule_list", "schedule_add", "schedule_change", "schedule_pause",
+                                                          "schedule_resume", "schedule_run", "schedule_stop", "schedule_remove"]},
                     "project_id": {"type": "string"},
                     "query": {"type": "string"},
                     "refresh": {"type": "boolean"},
@@ -152,7 +174,7 @@ TOOL_SCHEMA = {
                     "topic_id": {"type": "string"},
                     "seq_from": {"type": "integer", "minimum": 0},
                     "seq_to": {"type": "integer", "minimum": 0},
-                    "profile": {"type": "string", "description": "connect 대상 직원 프로필"},
+                    "profile": {"type": "string", "description": "connect 대상 직원 프로필, schedule_*에서는 예약을 실행하는 직원"},
                     "title": {"type": "string", "description": "connect로 새 주제를 만들 때 또는 dev_start의 제목"},
                     "memory_ids": {"type": "array", "items": {"type": "string"}},
                     "note": {"type": "string", "description": "connect 브리핑에 붙일 헤드 메모"},
@@ -163,7 +185,11 @@ TOOL_SCHEMA = {
                     "photo": {"type": "boolean", "description": "connect로 맡긴 일이 끝난 화면의 사진을 사용자가 부탁했으면 true"},
                     "tab": {"type": "string", "description": "photo로 찍을 탭. 작업 탭 확인으로 출력된 HEJO_TAB 줄 그대로"},
                     "path": {"type": "string", "description": "file_save로 넣을 파일의 절대 경로"},
-                    "name": {"type": "string", "description": "file_save로 넣을 때의 파일 이름"},
+                    "name": {"type": "string", "description": "file_save로 넣을 때의 파일 이름 또는 예약 이름"},
+                    "prompt": {"type": "string", "description": "예약한 때마다 직원이 받을 할 일"},
+                    "when": {"type": "string", "description": "예약 일정. cron식 다섯 칸, ISO-8601 날짜와 시각, every 3h 가운데 하나"},
+                    "job_id": {"type": "string", "description": "schedule_list가 준 예약 번호"},
+                    "reason": {"type": "string", "description": "schedule_stop으로 멈추는 이유"},
                     "file_id": {"type": "string", "description": "file_delete로 지울 저장소 file_id"},
                     "line": {"type": "string"},
                     "body": {"type": "string"},
@@ -215,6 +241,15 @@ DEV_LEAD_TOPIC = ("이 주제는 개발팀장과의 대화라 여기서는 개�
 DEV_LEAD_ARCHIVED = ("그 개발의 팀장 대화가 보관돼 있어 지시를 보낼 수 없습니다. dev_list의 다른 후보를 고르거나 dev_start로 "
                      "새로 시작하세요.")
 
+# 예약(schedule_*)의 거절 사유. 일정·주제·Hermes 쪽 사유는 창구(`head_schedule`)가 준다
+SCHEDULE_UNAVAILABLE = "예약 기능이 준비되지 않았습니다."
+SCHEDULE_NO_ORIGIN = "지금 답하고 있는 사용자 글이 없어 예약을 만들거나 바꿀 수 없습니다."
+SCHEDULE_RELAY_TURN = "직원 보고에 답하는 턴에서는 예약을 만들거나 바꿀 수 없습니다. 사용자의 글을 받은 뒤에 하세요."
+SCHEDULE_NO_STAFF = "그 직원을 찾을 수 없습니다. index나 schedule_list에서 직원의 profile을 확인하세요."
+SCHEDULE_BAD_NAME = f"예약 이름은 1~{SCHEDULE_NAME_MAX_CHARS}자여야 합니다."
+SCHEDULE_BAD_PROMPT = f"예약한 할 일은 1~{SCHEDULE_PROMPT_MAX_CHARS}자여야 합니다."
+SCHEDULE_LONG_REASON = f"멈추는 이유는 {SCHEDULE_REASON_MAX_CHARS}자를 넘을 수 없습니다."
+
 # 헤드에게 보이는 개발 행의 필드. 그 밖의 값(작업 id 등)은 어댑터가 주어도 내보내지 않는다
 DEV_LIST_ROW = ("topic_id", "flight", "title", "state", "attention", "stage", "status", "hold", "updated_at", "linked")
 DEV_START_ROW = ("topic_id", "flight", "title", "created")
@@ -242,7 +277,16 @@ _FIELDS: dict[str, tuple[dict[str, type], dict[str, type]]] = {
     "dev_list": ({}, {}),
     "dev_start": ({"title": str, "instruction": str}, {}),
     "dev_tell": ({"instruction": str}, {"topic_id": str}),
+    "schedule_list": ({}, {"profile": str}),
+    "schedule_add": ({"name": str, "prompt": str, "when": str}, {"profile": str, "topic_id": str}),
+    "schedule_change": ({"job_id": str}, {"profile": str, "name": str, "prompt": str, "when": str}),
+    "schedule_pause": ({"job_id": str}, {"profile": str}),
+    "schedule_resume": ({"job_id": str}, {"profile": str}),
+    "schedule_run": ({"job_id": str}, {"profile": str}),
+    "schedule_stop": ({"job_id": str}, {"profile": str, "reason": str}),
+    "schedule_remove": ({"job_id": str}, {"profile": str}),
 }
+_UNSAFE = re.compile("[\x00\ud800-\udfff]")  # DB와 명령 인자에 넣을 수 없는 글자
 # action → null 값이 "없는 필드"가 아니라 값 자체인 필드(remind의 remind_at: null은 날짜 지우기)
 _NULLABLE: dict[str, tuple[str, ...]] = {"remind": ("remind_at",)}
 
@@ -311,15 +355,30 @@ def _dev_instruction(instruction: str) -> str:
     return text
 
 
+def _schedule_name(name: str) -> str:
+    name = " ".join(name.split())
+    if not 1 <= len(name) <= SCHEDULE_NAME_MAX_CHARS:
+        raise Refused(SCHEDULE_BAD_NAME)
+    return name
+
+
+def _schedule_prompt(prompt: str) -> str:
+    prompt = prompt.strip()
+    if not 1 <= len(prompt) <= SCHEDULE_PROMPT_MAX_CHARS:
+        raise Refused(SCHEDULE_BAD_PROMPT)
+    return prompt
+
+
 class HeadOps:
     """같은 프로세스의 헤드 모듈로 도구 호출 하나를 처리한다."""
 
     def __init__(self, mem: MemoryStoreP, scope: ScopeP, search: SearchP, connector: ConnectorP,  # connect.Connector
                  clean: Callable[[str, str, Iterable[str]], tuple[str, str, tuple[str, ...]] | None], *,
                  files: FileStoreP | None = None, claude: ClaudeMemoryP | None = None, external=None,
-                 dev: Callable[[], DevP | None] | None = None):
+                 dev: Callable[[], DevP | None] | None = None, schedules: Callable[[], ScheduleP | None] | None = None):
         self.mem, self.scope, self.search, self.connector, self.clean = mem, scope, search, connector, clean
         self.dev = dev  # 부를 때마다 찾는다(헤드가 개발 작업 서비스보다 먼저 만들어진다)
+        self.schedules = schedules
         self.files = files
         self.claude = claude
         self.external = external
@@ -616,18 +675,21 @@ class HeadOps:
             raise Refused(DEV_UNAVAILABLE)
         return dev
 
-    def _dev_origin(self, flags: SessionFlags) -> str:
-        """개발 쓰기의 턴 조건을 보고, 헤드가 답하고 있는 사용자 글의 메시지 id를 돌려준다(깨우기 턴은 `handle`이 막는다)."""
+    def _user_origin(self, flags: SessionFlags, no_origin: str, relay_turn: str) -> str:
+        """개발·예약 쓰기의 턴 조건을 보고, 헤드가 답하고 있는 사용자 글의 메시지 id를 돌려준다(깨우기 턴은 `handle`이 막는다)."""
         if self.external is not None and self.external.is_private(flags):
             raise Refused(PRIVATE_SESSION)
         turn = self.mem.answering_turn(flags.topic_session_id)
         if turn is None:
-            raise Refused(DEV_NO_ORIGIN)
+            raise Refused(no_origin)
         if turn.relay_id is not None:
-            raise Refused(DEV_RELAY_TURN)
+            raise Refused(relay_turn)
         if turn.message.author_kind != "user":
-            raise Refused(DEV_NO_ORIGIN)
+            raise Refused(no_origin)
         return turn.message.id
+
+    def _dev_origin(self, flags: SessionFlags) -> str:
+        return self._user_origin(flags, DEV_NO_ORIGIN, DEV_RELAY_TURN)
 
     def _dev_list(self, flags: SessionFlags) -> list[dict[str, Any]]:
         try:
@@ -731,6 +793,72 @@ class HeadOps:
         if exc.status == 409 and (pair is not None or any(r["topic_id"] == topic_id for r in rows)):
             return DEV_SECOND_WRITE  # 이을 수 있는 개발인데 거절됐다
         return DEV_NOT_LINKABLE if pair is None else DEV_REJECTED
+
+    # -- 예약(Hermes 예약) --------------------------------------------------------------------------------------------
+    def _schedule_desk(self) -> ScheduleP:
+        desk = self.schedules() if self.schedules is not None else None
+        if desk is None:
+            raise Refused(SCHEDULE_UNAVAILABLE)
+        return desk
+
+    def _schedule_staff(self, desk: ScheduleP, flags: SessionFlags, profile: str | None) -> str:
+        """예약의 직원. 안 적으면 헤드 자신이고, 관리 범위 밖의 직원은 없는 직원과 같다."""
+        name = flags.profile if profile is None else profile
+        if not self.scope.is_managed(name) or name not in desk.staff():
+            raise Refused(SCHEDULE_NO_STAFF)
+        return name
+
+    def _schedule_write(self, flags: SessionFlags, profile: str | None, *texts: str | None) -> tuple[ScheduleP, str, str]:
+        """예약을 만들거나 바꿔도 되는 턴인지 보고 (창구, 직원, 답하고 있는 사용자 글의 id)를 준다. `texts`는 받은 글이다."""
+        origin = self._user_origin(flags, SCHEDULE_NO_ORIGIN, SCHEDULE_RELAY_TURN)
+        if any(text is not None and _UNSAFE.search(text) for text in texts):
+            raise _BadArgs
+        desk = self._schedule_desk()
+        if desk.authored(origin):
+            raise Refused(SCHEDULE_NO_ORIGIN)
+        return desk, self._schedule_staff(desk, flags, profile), origin
+
+    def _schedule_list(self, flags: SessionFlags, profile: str | None = None) -> list[dict[str, Any]]:
+        desk = self._schedule_desk()
+        if profile is not None:
+            return desk.jobs([self._schedule_staff(desk, flags, profile)])
+        return desk.jobs([name for name in desk.staff() if self.scope.is_managed(name)])
+
+    def _schedule_add(self, flags: SessionFlags, name: str, prompt: str, when: str, profile: str | None = None,
+                      topic_id: str | None = None) -> list[dict[str, Any]]:
+        desk, staff, origin = self._schedule_write(flags, profile, name, prompt)
+        return [desk.add(origin_key=origin, profile=staff, topic_id=flags.topic_id if topic_id is None else topic_id,
+                         name=_schedule_name(name), prompt=_schedule_prompt(prompt), when=when)]
+
+    def _schedule_change(self, flags: SessionFlags, job_id: str, profile: str | None = None, name: str | None = None,
+                         prompt: str | None = None, when: str | None = None) -> list[dict[str, Any]]:
+        if name is None and prompt is None and when is None:
+            raise _BadArgs
+        desk, staff, _ = self._schedule_write(flags, profile, name, prompt)
+        return [desk.change(staff, job_id, name=None if name is None else _schedule_name(name),
+                            prompt=None if prompt is None else _schedule_prompt(prompt), when=when)]
+
+    def _schedule_pause(self, flags: SessionFlags, job_id: str, profile: str | None = None) -> list[dict[str, Any]]:
+        desk, staff, _ = self._schedule_write(flags, profile)
+        return [desk.pause(staff, job_id)]
+
+    def _schedule_resume(self, flags: SessionFlags, job_id: str, profile: str | None = None) -> list[dict[str, Any]]:
+        desk, staff, _ = self._schedule_write(flags, profile)
+        return [desk.resume(staff, job_id)]
+
+    def _schedule_run(self, flags: SessionFlags, job_id: str, profile: str | None = None) -> list[dict[str, Any]]:
+        desk, staff, _ = self._schedule_write(flags, profile)
+        return [desk.run(staff, job_id)]
+
+    def _schedule_stop(self, flags: SessionFlags, job_id: str, profile: str | None = None, reason: str = "") -> list[dict[str, Any]]:
+        desk, staff, _ = self._schedule_write(flags, profile, reason)
+        if len(reason) > SCHEDULE_REASON_MAX_CHARS:
+            raise Refused(SCHEDULE_LONG_REASON)
+        return [desk.stop(staff, job_id, reason)]
+
+    def _schedule_remove(self, flags: SessionFlags, job_id: str, profile: str | None = None) -> list[dict[str, Any]]:
+        desk, staff, _ = self._schedule_write(flags, profile)
+        return [desk.remove(staff, job_id)]
 
     # -- note ------------------------------------------------------------------------------------------------------
     def _note(self, flags: SessionFlags, kind: str, line: str, body: str = "", topic_id: str | None = None,

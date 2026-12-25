@@ -3,12 +3,13 @@ import SwiftUI
 
 struct TerminalNavigationRail: View {
     enum Item: String {
-        case chat, artifacts, finance, skills, settings
+        case chat, artifacts, schedule, finance, skills, settings
 
         var label: String {
             switch self {
             case .chat: "채팅"
             case .artifacts: "아티팩트"
+            case .schedule: "예약"
             case .finance: "가계부"
             case .skills: "스킬 장터"
             case .settings: "설정"
@@ -19,16 +20,24 @@ struct TerminalNavigationRail: View {
             switch self {
             case .chat: "bubble.left.and.bubble.right"
             case .artifacts: "suitcase"
+            case .schedule: "clock"
             case .finance: "creditcard"
             case .skills: "storefront"
             case .settings: "gearshape"
             }
+        }
+
+        /// 배지 숫자를 VoiceOver로 읽는 말.
+        func badgeText(_ count: Int) -> String {
+            self == .schedule ? "확인이 필요한 예약 \(count)개" : "새 결과물 \(count)개"
         }
     }
 
     let selection: Item
     /// 아직 안 열어 본 결과물 수. 0이면 배지가 없다.
     var unreadArtifacts = 0
+    /// 확인이 필요한 예약 수.
+    var scheduleAttention = 0
     let select: (Item) -> Void
     @Environment(\.palette) private var palette
     @Environment(\.displayScale) private var displayScale
@@ -37,6 +46,7 @@ struct TerminalNavigationRail: View {
         VStack(spacing: 8) {
             button(.chat)
             button(.artifacts, badge: unreadArtifacts)
+            button(.schedule, badge: scheduleAttention)
             button(.finance)
             button(.skills)
             Spacer(minLength: 8)
@@ -101,7 +111,7 @@ private struct RailButton: NSViewRepresentable {
         button.activate = activate
         button.isEnabled = context.environment.isEnabled
         button.setAccessibilitySelected(selected)
-        button.setAccessibilityValue(badge > 0 ? "새 결과물 \(badge)개" : nil)
+        button.setAccessibilityValue(badge > 0 ? item.badgeText(badge) : nil)
         button.image = NSImage(systemSymbolName: item.symbol + (selected ? ".fill" : ""), accessibilityDescription: item.label)?
             .withSymbolConfiguration(.init(pointSize: 16, weight: .medium))
         button.contentTintColor = NSColor(selected ? TerminalPalette.amberInk : palette.ink)

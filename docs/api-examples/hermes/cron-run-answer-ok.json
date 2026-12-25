@@ -1,0 +1,59 @@
+{
+  "method": "GET",
+  "path": "/api/sessions/cron_example_session_2/messages",
+  "request": {
+    "headers": {
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Accept": "application/json"
+    },
+    "query": {
+      "profile": "atlas",
+      "limit": "50",
+      "order": "latest",
+      "inline_images": "false"
+    }
+  },
+  "status": 200,
+  "response": {
+    "session_id": "cron_example_session_2",
+    "profile": "atlas",
+    "messages": [
+      {
+        "id": 41,
+        "session_id": "cron_example_session_2",
+        "role": "user",
+        "content": "어제 나온 뉴스를 세 줄로 정리해 줘",
+        "timestamp": 1767312003.4
+      },
+      {
+        "id": 42,
+        "session_id": "cron_example_session_2",
+        "role": "assistant",
+        "content": "",
+        "timestamp": 1767312010.0
+      },
+      {
+        "id": 43,
+        "session_id": "cron_example_session_2",
+        "role": "tool",
+        "content": "{\"ok\": true}",
+        "timestamp": 1767312020.0
+      },
+      {
+        "id": 44,
+        "session_id": "cron_example_session_2",
+        "role": "assistant",
+        "content": "어제 소식 세 가지입니다.\n1. 예시 소식",
+        "timestamp": 1767312070.0
+      }
+    ],
+    "pagination": {
+      "limit": 50,
+      "offset": 0,
+      "order": "latest",
+      "returned": 4,
+      "has_more": false,
+      "next_cursor": null
+    }
+  }
+}

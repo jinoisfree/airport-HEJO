@@ -1,0 +1,26 @@
+{
+  "method": "PUT",
+  "path": "/api/plugins/hejo_app/schedules/atlas/a1b2c3d4e5f6",
+  "request": {
+    "headers": {
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Accept": "application/json",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "name": "아침 뉴스 정리",
+      "topic_id": "topic_example_1"
+    }
+  },
+  "status": 200,
+  "response": {
+    "profile": "atlas",
+    "job_id": "a1b2c3d4e5f6",
+    "name": "아침 뉴스 정리",
+    "destination": "topic",
+    "topic_id": "topic_example_1",
+    "pause_note": null,
+    "paused_at": null,
+    "seen_execution_id": null
+  }
+}

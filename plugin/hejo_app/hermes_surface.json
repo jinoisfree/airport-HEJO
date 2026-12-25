@@ -40,7 +40,16 @@
   "cli": [
     {"name": "gateway attach --json", "argv": ["gateway", "attach", "--json"], "required": true},
     {"name": "machines list --json", "argv": ["machines", "list", "--json"], "required": false},
-    {"name": "machines test --json", "argv": ["machines", "test", "--json"], "required": false}
+    {"name": "machines test --json", "argv": ["machines", "test", "--json"], "required": false},
+    {"name": "cron create", "argv": ["cron", "create"], "required": false},
+    {"name": "cron edit", "argv": ["cron", "edit"], "required": false},
+    {"name": "cron pause", "argv": ["cron", "pause"], "required": false},
+    {"name": "cron resume", "argv": ["cron", "resume"], "required": false},
+    {"name": "cron remove", "argv": ["cron", "remove"], "required": false},
+    {"name": "cron run", "argv": ["cron", "run"], "required": false},
+    {"name": "cron cancel", "argv": ["cron", "cancel"], "required": false},
+    {"name": "cron notepad", "argv": ["cron", "notepad"], "required": false},
+    {"name": "cron incidents", "argv": ["cron", "incidents"], "required": false}
   ],
   "gateway": {
     "protocol": "hermes-gateway-v1",
@@ -77,7 +86,8 @@
       {"name": "profiles.describe", "required": false, "sample_params": {"name": "kai"}},
       {"name": "profiles.configure", "required": false, "sample_params": {"name": "kai", "model": "model-example-1", "provider": "example-provider", "confirm_expensive_model": false}},
       {"name": "projects.for_cwd", "required": false, "sample_params": {"cwd": "/example/workspace"}},
-      {"name": "projects.create", "required": false, "sample_params": {"name": "웹사이트 개편", "primary_path": "/example/workspace"}}
+      {"name": "projects.create", "required": false, "sample_params": {"name": "웹사이트 개편", "primary_path": "/example/workspace"}},
+      {"name": "cron.manage", "required": false, "sample_params": {"action": "list", "include_disabled": true, "profile": "kai"}}
     ]
   }
 }

@@ -7,6 +7,8 @@ import pytest
 from harness import async_test, make_env
 from hejo_app import attachments, topic_title
 from hejo_app.finance_store import state_for
+from hejo_app.hermes_cron import CronDraft
+from hejo_app.runner import HermesUnavailable
 from seed import Seeder, T0
 
 
@@ -102,6 +104,30 @@ async def test_archived_topic_exact_cascade_and_independent_copies(hermes_home):
         with state_for(store, read_only=True) as ledger:
             assert ledger["transactions"] == [{"id": "entry", "amount": 1200}]
         assert store.all("PRAGMA foreign_key_check") == []
+
+
+@async_test
+async def test_deleting_a_topic_removes_only_its_untouched_chat_reservations(hermes_home):
+    """계약 6절 **예약**의 대화를 지웠을 때. 지우기는 Hermes를 기다리지 않고 다음 점검이 정리한다."""
+    async with make_env(hermes_home) as env:
+        seed_pair(env)
+        schedules = env.runtime.service.schedules
+        made = {}
+        for name, topic, owner in (("chat", "topic_1", "chat"), ("edited", "topic_1", "chat"), ("head", "topic_1", "head"),
+                                   ("other", "topic_10", "chat")):
+            made[name] = schedules.make(f"msg:{name}", profile="mira", draft=CronDraft(name, "정리", "0 9 * * *"),
+                                        topic_id=topic, owner=owner).job_id
+        schedules.book.put("mira", made["edited"], {"name": "고친 이름"})
+        calls = list(env.cron.calls)
+        await env.ok(await env.delete("/topics/topic_1"))
+        assert env.cron.calls == calls
+        env.cron.fail("remove", HermesUnavailable("끊김"))
+        await schedules.tick()
+        assert ("mira", made["chat"]) in env.cron.stored  # 지우지 못했으면 다음 점검이 다시 한다
+        await schedules.tick()
+        assert {job_id for _, job_id in env.cron.stored} == {made["edited"], made["head"], made["other"]}
+        links = {row.job_id: row.link()["destination"] for row in schedules.book.links()}
+        assert links == {made["edited"]: "lost", made["head"]: "lost", made["other"]: "topic"}
 
 
 @async_test

@@ -1,0 +1,24 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/schedules/atlas/incidents",
+  "request": {
+    "headers": {
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Accept": "application/json"
+    }
+  },
+  "status": 200,
+  "response": {
+    "incidents": [
+      {
+        "id": "inc_example_1",
+        "state": "alerted",
+        "job_id": "a1b2c3d4e5f6",
+        "failure_type": "timeout",
+        "first_seen_at": "2026-01-01T00:00:00Z",
+        "last_seen_at": "2026-01-02T00:00:00Z",
+        "error": "provider timeout"
+      }
+    ]
+  }
+}

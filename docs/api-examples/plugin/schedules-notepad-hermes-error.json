@@ -1,0 +1,17 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/schedules/atlas/a1b2c3d4e5f6/notepad",
+  "request": {
+    "headers": {
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Accept": "application/json"
+    }
+  },
+  "status": 502,
+  "response": {
+    "error": {
+      "code": "hermes_error",
+      "message": "이 Hermes에서는 지원하지 않습니다."
+    }
+  }
+}

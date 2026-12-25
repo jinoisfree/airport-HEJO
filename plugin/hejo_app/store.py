@@ -491,6 +491,39 @@ _ARTIFACT_TRIGGER = (
     "AND EXISTS (SELECT 1 FROM meta WHERE key = 'recall.topic.' || OLD.id); END"
 )
 
+# 계약 10절 **예약**. 번호는 올리지 않는다. 이 두 표에 닿는 모듈은 `schedules/book.py`뿐이다.
+_SCHEDULE_TABLES = """
+CREATE TABLE IF NOT EXISTS schedule_jobs (
+  key               TEXT PRIMARY KEY,
+  profile           TEXT NOT NULL,
+  job_id            TEXT,
+  owner             TEXT NOT NULL CHECK (owner IN ('chat','head','app')),
+  state             TEXT NOT NULL CHECK (state IN ('making','created','ready')),
+  name              TEXT NOT NULL,
+  draft             TEXT,
+  wants_topic       INTEGER NOT NULL DEFAULT 0,
+  topic_id          TEXT REFERENCES topics(id) ON DELETE SET NULL,
+  since             TEXT NOT NULL,
+  pause_note        TEXT,
+  paused_at         TEXT,
+  seen_execution_id TEXT,
+  UNIQUE(profile, job_id)
+);
+CREATE TABLE IF NOT EXISTS schedule_results (
+  profile    TEXT NOT NULL,
+  run_key    TEXT NOT NULL,
+  job_id     TEXT NOT NULL,
+  topic_id   TEXT REFERENCES topics(id) ON DELETE CASCADE,
+  message_id TEXT,
+  name       TEXT NOT NULL,
+  ok         INTEGER NOT NULL,
+  at         TEXT NOT NULL,
+  PRIMARY KEY (profile, run_key)
+);
+CREATE INDEX IF NOT EXISTS schedule_results_message ON schedule_results(message_id);
+CREATE INDEX IF NOT EXISTS schedule_results_topic ON schedule_results(topic_id);
+"""
+
 # 계약 10절 **아이폰 알림 등록**. 번호는 올리지 않는다. 이 표에 닿는 모듈은 `push/book.py`뿐이다.
 _PUSH_TABLE = """
 CREATE TABLE IF NOT EXISTS push_subscriptions (
@@ -608,6 +641,7 @@ class Store:
         self._ensure_artifacts()
         self._ensure_vault()
         self._ensure_push()
+        self._ensure_schedules()
 
     def _ensure_push(self) -> None:
         """계약 10절 **아이폰 알림 등록**: 번호를 올리지 않는 표 추가. 있는 표와 등록은 건드리지 않는다."""
@@ -615,6 +649,15 @@ class Store:
             self.conn.execute(_PUSH_TABLE)
         except sqlite3.Error as exc:
             raise StoreError(f"스키마 이행 실패(아이폰 알림 표): {type(exc).__name__}") from exc
+
+    def _ensure_schedules(self) -> None:
+        """계약 10절 **예약**: 번호를 올리지 않는 표 추가. 있는 표와 행은 건드리지 않는다."""
+        try:
+            for statement in _SCHEDULE_TABLES.split(";"):
+                if statement.strip():
+                    self.conn.execute(statement)
+        except sqlite3.Error as exc:
+            raise StoreError(f"스키마 이행 실패(예약 표): {type(exc).__name__}") from exc
 
     def _ensure_vault(self) -> None:
         # 버전 3의 기존 표는 변경하지 않는다. 이름이 같은 다른 구조는 사용하지 않는다.

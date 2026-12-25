@@ -98,11 +98,13 @@ private let agentsJSON = #"{"items":[{"profile":"mira","display_name":"Mira","ro
     @Test func g3m_loadsEveryAgentForTheList() async {
         let h = await TerminalHarness.make { $0.plugin("GET", "/agents", .ok(agentsJSON)) }
         defer { h.cleanup() }
+        #expect(await waitUntil { h.model.schedules.state.phase != .loading })  // 연결 직후 예약 배지도 직원을 읽는다
+        let before = h.server.sent("GET", "/agents").count
         await h.model.perform(.showOverlay(.newProject))
         guard case .success(let agents) = await h.model.loadProjectAgents() else { Issue.record("직원 목록을 읽지 못했다"); return }
         #expect(agents.map(\.profile) == ["mira", "nova", "atlas", "juno"])
         #expect(await h.model.perform(.loadProjectAgents) == nil)
-        #expect(h.server.sent("GET", "/agents").count == 2)
+        #expect(h.server.sent("GET", "/agents").count == before + 2)
     }
 
     // 고른 직원과 담당이 요청 본문에 그대로 들어간다(고른 순서). 만든 뒤 직원 줄에 고른 직원이 바로 보인다.

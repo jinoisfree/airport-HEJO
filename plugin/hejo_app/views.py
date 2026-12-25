@@ -46,6 +46,8 @@ class Views:
         self.dev_links: Callable[[str], dict[str, Any] | None] | None = None
         self.dev_waits: Callable[[], list[str]] | None = None
         self.artifacts: ArtifactRepo | None = None  # runtime이 만든 뒤 넣는다
+        # 예약 결과로 들어온 글의 표시(계약 5절 `Message.schedule`). 조립 코드가 `schedules/book.py`의 읽기를 넣는다
+        self.schedule_mark: Callable[[str], dict[str, Any] | None] | None = None
 
     # -- 메시지·전달 ----------------------------------------------------------------------------------------
     def rated_message(self, row: sqlite3.Row) -> dict[str, Any]:
@@ -109,6 +111,10 @@ class Views:
             saved = self.artifacts.refs(row["id"])
             if saved:
                 message["artifacts"] = saved
+        if row["author_kind"] == "agent" and not row["delivery_id"] and self.schedule_mark is not None:
+            schedule = self.schedule_mark(row["id"])
+            if schedule:  # 예약 결과 글에만. 다른 메시지에는 키가 없다
+                message["schedule"] = schedule
         return message
 
     def _delegations(self, delivery_id: str, topic_id: str | None = None) -> list[dict[str, Any]]:

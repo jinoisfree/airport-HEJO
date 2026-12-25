@@ -15,7 +15,7 @@ import re
 import secrets
 from zoneinfo import ZoneInfo
 from .natural_control import NaturalControl
-from .natural_schedule import parse_daily
+from .natural_schedule import Daily, parse_daily
 from .hire import capability_guide
 from datetime import datetime, timedelta, timezone
 from typing import Any, AsyncIterator, Callable
@@ -31,7 +31,7 @@ from .announce import Announcer
 from .customer_channel import mark_deleted_messages
 from .app_release import AppRelease, AppReleases, ReleaseInvalid, valid_build
 from .approval_text import McpRequest
-from .clock import Clock, format_ts, local_date, parse_ts
+from .clock import Clock, format_ts, in_zone, local_date, parse_ts
 from .constants import (
     ACTIVE_TOPIC_STATUSES,
     APP_RELEASE_CHUNK_BYTES,
@@ -73,6 +73,9 @@ from .runner import (
     HermesAdmin, HermesConfirmationRequired, HermesError, HermesProfile, HermesProfileExists, HermesRunner, HermesUnavailable, HermesUnsupported,
     SessionRef,
 )
+from .hermes_cron import CronConflict, CronJob, CronNotFound
+from .schedules import MakeUnconfirmed, Row, Schedules
+from .schedules.maker import daily_draft, project_folder
 from .store import Store
 from .studio.development import JobService
 from .views import Views, approval_choices
@@ -80,6 +83,28 @@ from .views import Views, approval_choices
 
 log = logging.getLogger("hejo_app")
 _INTERNAL_ROLES = {HIRE_PROFILE: "hire_template", MEMORY_PROFILE: "memory_profile"}
+_FRESH_EACH_DAY = "매번 새로 시작하므로 이 대화의 앞 내용은 몰라요."
+_HEAD_EACH_DAY = "헤드 기억을 찾거나 다른 직원에게 맡기는 일도 예약에서는 할 수 없어요."
+_UNCONFIRMED = "예약이 됐는지 확인하고 있어요. 다시 요청하지 말고 잠시 뒤 ‘예약 목록’으로 확인해 주세요."
+
+
+def _seoul(ts: str) -> str:
+    return f"{in_zone(parse_ts(ts), 'Asia/Seoul'):%Y-%m-%d %H:%M}"
+
+
+def _schedule_line(row: Row, job: CronJob, now: datetime) -> str:
+    """채팅 `예약 목록`의 한 줄. 첫 실행일을 기다리느라 멈춘 예약은 그날을 보인다."""
+    at = job.next_run_at
+    if not job.enabled:
+        first = (row.draft or {}).get("first")
+        at = first if first and row.key in (job.paused_reason or "") and parse_ts(first) > now else None
+    if at:
+        when = f"다음 실행 {_seoul(at)} (한국)"
+    elif job.state == "completed":
+        when = "끝남"
+    else:
+        when = "다음 실행 시각 모름" if job.enabled else "멈춤"
+    return f"{job.id} · {when} · {job.name}"
 
 
 def _parse_since(value: Any) -> datetime:
@@ -243,6 +268,7 @@ class Service:
         self.head = None       # `head.Head`(runtime이 만든 뒤 넣는다). 없으면 헤드 기능 전체가 없다
         self.artifacts: ArtifactRepo | None = None  # runtime이 만든 뒤 넣는다
         self.head_desk = None  # `head.HeadDesk`
+        self.schedules: Schedules | None = None  # runtime이 만든 뒤 넣는다
         self.daily_offers = {}
         engine.natural = self.natural
         engine.tick_daily = self.tick_daily
@@ -345,21 +371,29 @@ class Service:
         now = self.clock.now().astimezone(ZoneInfo("Asia/Seoul"))
         self.daily_offers = {k: v for k, v in self.daily_offers.items() if v[1] > now}
         if re.fullmatch(r"(?:내\s*)?예약(?:된\s*작업)?\s*(?:목록|조회)?\s*(?:보여|알려)?\s*(?:줘|주세요)?[.!?]?", text):
-            jobs = self.store.all("SELECT * FROM daily_jobs WHERE topic_id=? AND profile=? ORDER BY due", key)
-            return "\n".join(f"{j['id']} · 매일 {parse_ts(j['due']).astimezone(now.tzinfo):%Y-%m-%d %H:%M}부터 (한국) · {j['prompt']}"
-                             for j in jobs) or "이 직원에게 등록한 예약이 없습니다.", ""
+            # 번호가 없는 것부터 읽는다. 그사이 옮기거나 만들기를 마친 예약이 목록에서 빠지지 않는다
+            lines = [f"{j['id']} · 매일 {_seoul(j['due'])}부터 (한국) · {j['prompt']}"
+                     for j in self.store.all("SELECT * FROM daily_jobs WHERE topic_id=? AND profile=? ORDER BY due", key)]
+            book = self.schedules.book
+            lines += [f"확인 중 · {row.name} · 예약이 됐는지 확인하고 있어요." for row in book.unfinished()
+                      if (row.topic_id, row.profile) == key and row.job_id is None and not row.key.startswith("daily:")]
+            lines += await self._schedule_lines(profile, book.in_topic(*key))
+            return "\n".join(lines) or "이 직원에게 등록한 예약이 없습니다.", ""
         if re.fullmatch(r"예약\s*취소(?:해)?\s*(?:줘|주세요)?", text):
             if self.daily_offers.pop(key, None):
                 return "확인 대기 중인 예약을 취소했습니다.", ""
             return "예약 목록에서 번호를 확인한 뒤 ‘예약 취소 번호’로 요청해 주세요.", ""
-        cancel = re.fullmatch(r"예약\s*취소\s*([0-9a-f]{10})", text)
+        cancel = re.fullmatch(r"예약\s*취소\s*([0-9a-f]{10}|[0-9a-f]{12})", text)
         if cancel:
-            count = self.store.run("DELETE FROM daily_jobs WHERE topic_id=? AND profile=? AND id=?",
-                                   (*key, cancel[1])).rowcount
-            return ("다음 실행부터 취소했습니다." if count else "해당 예약이 없습니다."), ""
-        if text.startswith("예약 확인"):
+            return await self._cancel_schedule(*key, cancel[1]), ""
+        confirm = re.fullmatch(r"예약\s*확인\s*([0-9]*)", text)
+        if confirm:
+            made = self.schedules.book.by_key(f"msg:{message['id']}")
+            if made is not None:  # 만드는 중에 끊긴 전달을 다시 시도했다. 이미 만든 것을 답한다
+                lines = await self._schedule_lines(profile, [made]) if made.job_id else [_UNCONFIRMED]
+                return "\n".join(lines) or "해당 예약이 없습니다.", ""
             offer = self.daily_offers.get(key)
-            if not offer or text != "예약 확인 " + offer[0] or now >= offer[1]:
+            if not offer or confirm[1] != offer[0]:
                 return "예약 확인 번호가 다르거나 만료됐습니다.", ""
             _, _, daily, enable_web = self.daily_offers.pop(key)
             if now >= daily.first:
@@ -375,13 +409,9 @@ class Service:
             if self.clock.now() >= daily.first:
                 return "첫 실행 시각이 지났습니다. 시각을 다시 지정해 주세요.", ""
             self._require_member(topic["project_id"], profile)
-            args = (*key, daily.prompt, format_ts(daily.first))
-            self.store.run("INSERT OR IGNORE INTO daily_jobs(id,topic_id,profile,prompt,due) VALUES(?,?,?,?,?)",
-                           (secrets.token_hex(5), *args))
-            job = self.store.scalar("SELECT id FROM daily_jobs WHERE topic_id=? AND profile=? AND prompt=? AND due=?", args)
-            if not job:
-                return "저장을 확인하지 못했습니다. 예약 목록을 조회해 주세요.", ""
-            return f"매일 예약 {job} · 첫 실행 {daily.first:%Y-%m-%d %H:%M} (한국). 취소하려면 ‘예약 취소 {job}’", ""
+            if finance_space.is_finance(self.store, topic["project_id"]):
+                return self._keep_daily(*key, daily), ""
+            return await self._make_schedule(*key, message["id"], daily), ""
         try:
             daily = parse_daily(text, now)
         except ValueError as exc:
@@ -398,7 +428,7 @@ class Service:
             code = f"{secrets.randbelow(1000000):06d}"
             self.daily_offers[key] = (code, now + timedelta(minutes=5), daily, enable_web)
             return (f"{profile} · 이 주제에 {daily.first:%Y-%m-%d %H:%M} (한국)부터 매일 답합니다.\n"
-                    f"{daily.prompt}\n{notice}5분 안에 ‘예약 확인 {code}’라고 입력해 주세요."), ""
+                    f"{daily.prompt}\n{self._each_day(topic['project_id'], profile)}{notice}5분 안에 ‘예약 확인 {code}’라고 입력해 주세요."), ""
         result = await self.control.handle(self, *key, text)
         if result is None and re.search(r"검색|뉴스|기사|예약|도구", text):
             try:
@@ -407,7 +437,66 @@ class Service:
                 return None, capability_guide(None)
         return result, ""
 
+    # -- 채팅의 매일 예약(계약 1.12절). 막히는 호출은 다른 스레드에서 한다 ----------------------------------------------------
+    def _each_day(self, project_id: str, profile: str) -> str:
+        """확인할 때 알리는, 예약에서 달라지는 점. 금융 공간의 예약은 그 대화에서 이어 돌므로 없다."""
+        if finance_space.is_finance(self.store, project_id):
+            return ""
+        head = self.head is not None and self.head.mem.state().profile == profile
+        return f"{_FRESH_EACH_DAY}\n" + (f"{_HEAD_EACH_DAY}\n" if head else "")
+
+    def _keep_daily(self, topic_id: str, profile: str, daily: Daily) -> str:
+        """금융 공간의 매일 예약은 옛 실행기에 둔다. 가계부 도구는 그 대화의 세션에서만 된다(계약 1.9.1절, 1.12절)."""
+        args = (topic_id, profile, daily.prompt, format_ts(daily.first))
+        self.store.run("INSERT OR IGNORE INTO daily_jobs(id, topic_id, profile, prompt, due) VALUES (?, ?, ?, ?, ?)",
+                       (secrets.token_hex(5), *args))
+        job = self.store.scalar("SELECT id FROM daily_jobs WHERE topic_id=? AND profile=? AND prompt=? AND due=?", args)
+        return f"매일 예약 {job} · 첫 실행 {_seoul(args[-1])} (한국). 취소하려면 ‘예약 취소 {job}’"
+
+    async def _make_schedule(self, topic_id: str, profile: str, message_id: str, daily: Daily) -> str:
+        first = format_ts(daily.first)
+        draft = daily_draft(daily.prompt, daily.first, project_folder(self.store, topic_id))
+        try:
+            made = await asyncio.to_thread(self.schedules.make, f"msg:{message_id}", profile=profile, draft=draft,
+                                           topic_id=topic_id, owner="chat", first=first)
+        except MakeUnconfirmed:
+            return _UNCONFIRMED
+        except HermesUnavailable:
+            return "Hermes에 연결하지 못해 예약을 만들지 못했어요. 잠시 뒤 다시 요청해 주세요."
+        except (HermesError, CronNotFound, CronConflict) as exc:
+            log.warning("채팅 예약을 만들지 못함(글 %s): %s", message_id, type(exc).__name__)
+            reason = str(exc) if isinstance(exc, HermesError) else ""
+            return f"예약을 만들지 못했어요. {reason or 'Hermes가 받지 않았습니다.'}"
+        return (f"매일 예약 {made.job_id} · 첫 실행 {_seoul(made.next_run_at or first)} (한국). "
+                f"취소하려면 ‘예약 취소 {made.job_id}’\n{_FRESH_EACH_DAY}")
+
+    async def _schedule_lines(self, profile: str, rows: list[Row]) -> list[str]:
+        """`예약 목록`의 Hermes 예약. Hermes에서 이미 지운 것은 뺀다."""
+        if not rows:
+            return []
+        try:
+            jobs = {job.id: job for job in await asyncio.to_thread(self.schedules.cron.jobs, profile)}
+        except (HermesError, HermesUnavailable) as exc:
+            log.warning("채팅의 예약 목록 읽기 실패: %s", type(exc).__name__)
+            return [f"{row.job_id} · {row.name} · 지금 상태를 확인하지 못했어요." for row in rows]
+        return [_schedule_line(row, jobs[row.job_id], self.clock.now()) for row in rows if row.job_id in jobs]
+
+    async def _cancel_schedule(self, topic_id: str, profile: str, number: str) -> str:
+        """`number`는 Hermes 예약 번호나 옮기기 전에 알려 준 번호다. 옛 행을 먼저 지우면 옮기던 쪽이 새 예약을 거둔다."""
+        if self.store.run("DELETE FROM daily_jobs WHERE topic_id=? AND profile=? AND id=?", (topic_id, profile, number)).rowcount:
+            return "다음 실행부터 취소했습니다."
+        row = self.schedules.book.get(profile, number) or self.schedules.book.by_key(f"daily:{number}")
+        if row is None or (row.topic_id, row.profile) != (topic_id, profile):
+            return "해당 예약이 없습니다."
+        try:
+            await asyncio.to_thread(self.schedules.cancel, row)
+        except (HermesError, HermesUnavailable, CronConflict) as exc:
+            log.warning("채팅 예약을 취소하지 못함(예약 %s): %s", row.job_id, type(exc).__name__)
+            return "예약을 취소했는지 확인하지 못했어요. ‘예약 목록’에 남아 있으면 다시 취소해 주세요."
+        return "예약을 취소했습니다. 실행 중이었다면 그 일도 멈춥니다."
+
     async def tick_daily(self):
+        """옛 실행기: 아티팩트 예약, 금융 공간의 매일 예약, 아직 Hermes로 옮기지 못한 매일 예약, 금고 기록 정리."""
         now = self.clock.now().astimezone(ZoneInfo("Asia/Seoul"))
         for job in self.store.all("SELECT * FROM daily_jobs WHERE due<=?", (format_ts(now),)):
             due = parse_ts(job["due"]).astimezone(now.tzinfo)
