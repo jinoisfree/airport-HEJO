@@ -7,8 +7,11 @@ set -euo pipefail
 missing=0
 # httpx와 cryptography는 아이폰 알림이 쓴다. 버전은 plugin/pyproject.toml의 dependencies에 적혀 있다.
 for module in fastapi starlette httpx cryptography; do
-  out=$("$HERMES_BIN" --run-module "$module" 2>&1 || true)
-  if printf '%s\n' "$out" | grep -Eq "No module named '?$module'?\$"; then
+  rc=0
+  out=$("$HERMES_BIN" --run-module "$module" 2>&1) || rc=$?
+  if [ "$rc" -eq 126 ] || [ "$rc" -eq 127 ] || { [ "$rc" -ne 0 ] && [ -z "$out" ]; }; then
+    die "Hermes 모듈 확인 실패: $module (종료 $rc)"
+  elif printf '%s\n' "$out" | grep -Eq "No module named '?$module'?\$"; then
     echo "없음: $module"
     missing=1
   else
