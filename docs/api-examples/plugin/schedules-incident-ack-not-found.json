@@ -1,0 +1,17 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/schedules/atlas/incidents/inc_example_9/ack",
+  "request": {
+    "headers": {
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Accept": "application/json"
+    }
+  },
+  "status": 404,
+  "response": {
+    "error": {
+      "code": "not_found",
+      "message": "문제 기록을 찾을 수 없거나 이미 확인했습니다."
+    }
+  }
+}

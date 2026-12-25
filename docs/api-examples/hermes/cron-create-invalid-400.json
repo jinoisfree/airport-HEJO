@@ -1,0 +1,27 @@
+{
+  "method": "POST",
+  "path": "/api/cron/jobs",
+  "request": {
+    "headers": {
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Accept": "application/json",
+      "Content-Type": "application/json"
+    },
+    "query": {
+      "profile": "atlas"
+    },
+    "body": {
+      "name": "아침 뉴스 정리",
+      "prompt": "어제 나온 AI 소식을 세 줄로 정리해 줘",
+      "schedule": "99 9 * * *",
+      "timezone": "Asia/Seoul",
+      "deliver": "local",
+      "paused": true,
+      "paused_reason": "HEJO app:draft_example_1"
+    }
+  },
+  "status": 400,
+  "response": {
+    "detail": "Invalid cron expression '99 9 * * *': minute out of range"
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/schedules/atlas/incidents/inc_example_1/ack",
+  "request": {
+    "headers": {
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Accept": "application/json"
+    }
+  },
+  "status": 200,
+  "response": {
+    "id": "inc_example_1",
+    "state": "closed"
+  }
+}

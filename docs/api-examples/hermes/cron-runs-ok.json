@@ -1,0 +1,51 @@
+{
+  "method": "GET",
+  "path": "/api/cron/jobs/a1b2c3d4e5f6/runs",
+  "request": {
+    "headers": {
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Accept": "application/json"
+    },
+    "query": {
+      "profile": "atlas",
+      "limit": "20"
+    }
+  },
+  "status": 200,
+  "response": {
+    "runs": [
+      {
+        "id": "cron_example_session_2",
+        "source": "cron",
+        "title": "아침 뉴스 정리",
+        "preview": "어제 소식 세 가지입니다.",
+        "started_at": 1767312003.2,
+        "ended_at": 1767312070.4,
+        "last_active": 1767312070.4,
+        "message_count": 6,
+        "tool_call_count": 3,
+        "input_tokens": 5200,
+        "output_tokens": 410,
+        "model": "model-example-1",
+        "is_active": false,
+        "cron_job_id": "a1b2c3d4e5f6",
+        "cron_execution_id": "exec_example_2",
+        "profile": "atlas",
+        "execution_outcome": {
+          "status": "completed",
+          "delivery_outcome": "suppressed"
+        }
+      },
+      {
+        "id": "cron_output:a1b2c3d4e5f6:exec:0",
+        "source": "cron_output",
+        "title": "MISSED · skipped, catch-up off",
+        "preview": null,
+        "started_at": 1767225600.0,
+        "ended_at": 1767225600.0,
+        "last_active": 1767225600.0
+      }
+    ],
+    "limit": 20
+  }
+}
