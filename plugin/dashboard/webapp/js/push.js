@@ -1,6 +1,6 @@
 // 아이폰 알림의 등록과 해제, 보임 알리기, 앱 안 배너(계약 6절 아이폰 알림).
 // 등록은 사용자가 켜기를 누를 때만 만든다. 앱을 열거나 다시 연결하거나 종류를 바꾸는 일은 등록을 만들거나 되살리지 않는다.
-import { isSilent } from './store.js';
+import { answerTopic, isAnswerableIn, isSilent } from './store.js';
 
 /** 종류와 문구는 맥 NotificationPolicy.swift와 같다. */
 export const KINDS = Object.freeze(['approval', 'question', 'completed', 'failed']);
@@ -43,7 +43,7 @@ export function noticeOf({ type, data }) {
     const { pending } = data;
     if (pending.state !== 'pending') return null;
     const kind = type.slice(0, type.indexOf('.'));
-    return { id: `${kind}:${pending.id}`, kind, title: `${pending.profile} · ${TITLE[kind]}`, body: pending.flight_code, topicId: pending.topic_id, at: pending.created_at };
+    return { id: `${kind}:${pending.id}`, kind, title: `${pending.profile} · ${TITLE[kind]}`, body: pending.flight_code, topicId: answerTopic(pending).topicId, at: pending.created_at };
   }
   if (type === 'message.created' && data.message.schedule) {
     // 예약 결과는 전달 없이 들어오므로 message.completed가 오지 않는다.
@@ -459,7 +459,8 @@ export function createPush({ api, store, session, ui, window, now, timers }) {
   const isInCall = ({ voice }, topicId) => (voice.phase === 'connecting' || voice.startedAt !== null) && voice.topicId === topicId;
 
   function hear(event) {
-    const { banner, enabled, kinds } = store.get().push;
+    const state = store.get();
+    const { banner, enabled, kinds } = state.push;
     if (event.type === 'approval.resolved' || event.type === 'question.resolved') {
       if (banner && banner.id.slice(banner.id.indexOf(':') + 1) === event.data.pending_id) closeBanner();
       return;
@@ -468,8 +469,11 @@ export function createPush({ api, store, session, ui, window, now, timers }) {
     if (!notice || handled.has(notice.id)) return;
     handled.add(notice.id);
     if (handled.size > HANDLED) handled.delete(handled.values().next().value);
-    if (!isVisible() || (enabled && !kinds.includes(notice.kind)) || isOnScreen(store.get(), notice.topicId)) return;
-    if (notice.kind === 'completed' && !event.data.message.follow_up && isInCall(store.get(), notice.topicId)) return;
+    // 대기가 생긴 직원 주제를 보고 있어도 카드가 보인다.
+    const { pending } = event.data;
+    const seenIn = pending && isAnswerableIn(pending, state.topicId) ? state.topicId : notice.topicId;
+    if (!isVisible() || (enabled && !kinds.includes(notice.kind)) || isOnScreen(state, seenIn)) return;
+    if (notice.kind === 'completed' && !event.data.message.follow_up && isInCall(state, notice.topicId)) return;
     if (enabled && Date.parse(notice.at) < missedUntil) return;
     const { at, ...shown } = notice;
     showBanner(shown);

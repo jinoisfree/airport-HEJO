@@ -2,6 +2,7 @@
 import { STATUS_TONE, errorText } from '../contract.js';
 import { topicSummary } from '../counts.js';
 import { h, icon } from '../dom.js';
+import { answerTopic } from '../store.js';
 
 const BRANCHES = ['stream', 'head', 'projects', 'projectId', 'topics', 'pending', 'pendingInfo', 'cardTopicIds', 'cardProjects', 'push', 'user'];
 
@@ -132,18 +133,20 @@ function headProblem({ state }) {
  * 프로젝트 하나의 '확인 필요'와 '진행 중'. 개수를 모르면(null) 하나 이상인 것이 확실할 때 이름만 보인다.
  * 다른 프로젝트의 주제 목록은 읽지 않으므로 진행 중은 서버의 요약 상태로만 안다.
  */
-function marksOf(project, state, summary) {
+export function marksOf(project, state, summary) {
   if (state.stream !== 'live') return { waiting: '', running: '' };
   const isCurrent = project.id === state.projectId;
   // 허락·질문과 카드가 함께 기다리는 주제는 한 번만 센다. 프로젝트를 모르는 카드는 세지 않는다.
   const asked = new Set([
-    ...state.pending.filter((item) => item.project_id === project.id).map((item) => item.topic_id),
+    ...state.pending.map(answerTopic).filter((item) => item.projectId === project.id).map((item) => item.topicId),
     ...state.cardTopicIds.filter((topicId) => state.cardProjects[topicId] === project.id),
   ]).size;
   const tone = STATUS_TONE[project.status];
   const elsewhere = asked && !state.pendingInfo.truncated ? asked : null;
+  // 서버의 요약 상태는 직원 주제의 것이라, 다른 프로젝트에서 답할 대기만 있어도 waiting이다. 대기를 다 알면 쓰지 않는다.
+  const isKnown = state.pendingInfo.loaded && !state.pendingInfo.truncated && state.cardTopicIds.every((topicId) => state.cardProjects[topicId]);
   return {
-    waiting: markText('확인 필요', isCurrent ? summary.waitingCount : elsewhere, asked > 0 || tone === 'waiting'),
+    waiting: markText('확인 필요', isCurrent ? summary.waitingCount : elsewhere, asked > 0 || (tone === 'waiting' && !isKnown)),
     running: markText('진행 중', isCurrent ? summary.runningCount : null, tone === 'running'),
   };
 }

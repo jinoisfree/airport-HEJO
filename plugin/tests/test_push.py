@@ -18,7 +18,7 @@ import re
 import secrets
 import sys
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from pathlib import Path
 from typing import Any, AsyncIterator
@@ -36,7 +36,7 @@ from hejo_app import push as push_mod
 from hejo_app.clock import format_ts
 from hejo_app.events import EVENT_TYPES
 from hejo_app.push import book, create_push, crypto, rules, sender
-from hejo_app.runtime import build_runtime
+from hejo_app.runtime import build_runtime, dispatch_head
 from hejo_app.store import Store
 
 MAC = REPO_ROOT / "apps" / "macos" / "HejoApp" / "Sources" / "HejoApp"
@@ -290,7 +290,7 @@ async def test_signature_is_valid_and_reused_for_hours(hermes_home):
 # -- 맥 원본과 같은 문구와 규칙 ---------------------------------------------------------------------------------------
 def test_words_and_kinds_equal_the_mac_source():
     source = (MAC / "Settings" / "Logic" / "NotificationPolicy.swift").read_text(encoding="utf-8")
-    # id 접두는 글자 그대로이거나 상수 이름이다. 상수는 원본에 적힌 값으로 푼다. 허락·질문이 여는 주제는 맥만 `answerTopicID`다(아이폰은 `topic_id`).
+    # id 접두는 글자 그대로이거나 상수 이름이다. 상수는 원본에 적힌 값으로 푼다. 허락·질문이 여는 주제는 맥의 `answerTopicID`와 같은 답할 주제다(아래 시험).
     constants = dict(re.findall(r'static let (\w+) = "(\w+):"\n', source))
     found = re.findall(
         r'NotificationNotice\(\s*id: (?:"(\w+):"|(\w+)) \+ [\w.]+, kind: \.(\w+), title: "\\\([\w.]+\) · ([^"]+)",\s*'
@@ -319,6 +319,19 @@ def test_words_and_kinds_equal_the_mac_source():
         prefix, title, body = scheduled[kind]
         assert (notice.id, notice.kind, notice.title, notice.body, notice.topic_id) == (f"{prefix}:m1", kind, f"mira · {title}", body, "t1")
     assert rules.notice("message.created", {"topic_id": "t1", "message": {"id": "m1"}, "deliveries": []}) is None
+
+
+@pytest.mark.parametrize("kind", ["approval", "question"])
+def test_a_request_opens_the_topic_to_answer_in(kind):
+    """계약 5절 `origin`: 원래 주제가 있으면 그 주제, 없으면 대기의 주제. 나머지는 같다."""
+    source = (MAC / "Settings" / "Logic" / "NotificationPolicy.swift").read_text(encoding="utf-8")
+    assert f"topicID: Pending.{kind}(pending).answerTopicID)" in source
+    pending = {"id": "p1", "state": "pending", "profile": "mira", "flight_code": "HJ 7", "topic_id": "t_work", "project_id": "proj_work"}
+    origin = {"topic_id": "t_head", "project_id": "proj_head", "message_id": "m1"}
+    plain, handed = (rules.notice(f"{kind}.requested", {"pending": item}) for item in (pending, {**pending, "origin": origin}))
+    assert plain.topic_id == "t_work" and handed == replace(plain, topic_id="t_head")
+    for empty in (None, {}, {"topic_id": None}):
+        assert rules.notice(f"{kind}.requested", {"pending": {**pending, "origin": empty}}) == plain
 
 
 def test_silent_marks_equal_the_mac_source():
@@ -380,6 +393,42 @@ async def test_a_conversation_reaches_the_phone_without_its_content(hermes_home)
             assert sent.headers["Content-Encoding"] == "aes128gcm"
         row = w.rows()[0]
         assert row["last_ok_at"] == format_ts(w.env.clock.now()) and row["last_error"] is None
+
+
+@async_test
+async def test_requests_of_delegated_work_open_the_head_conversation(hermes_home):
+    """헤드가 맡긴 일의 허락·질문은 원래 주제를 연다. 그 주제를 보관하면 `origin`이 빠져 직원 주제를 연다."""
+    fake = FakeHermes.with_team()
+    fake.toolset_configured["hejo_head"] = True
+    async with world(hermes_home, fake=fake) as w:
+        await w.hidden(kinds=["approval", "question"])
+        revision = (await w.env.ok(await w.env.get("/head")))["revision"]
+        await w.env.ok(await w.env.put("/head", {"profile": "default", "revision": revision}))
+        project, topic = await new_topic(w.env, ("default", "atlas"), lead="atlas", title="비밀 제목")
+        gate = Gate()
+        fake.script("default", Wait(gate), Complete())
+        fake.script("atlas", Approval(command="비밀 명령"), Question(), Question(request_id="srv_q2"), Complete())
+        await send(w.env, topic, "비밀 부탁", ["default"])
+        await wait_for(lambda: bool(fake.calls_of("run_turn")))
+        linked = json.loads(dispatch_head("default", fake.calls_of("run_turn")[0]["session"], {"command": {
+            "action": "connect", "profile": "atlas", "project_id": project, "title": "비밀 일", "instruction": "비밀 지시"}}))
+        assert linked["ok"], linked
+        work = linked["rows"][0]["topic_id"]
+        gate.open()
+        flight = (await w.env.ok(await w.env.get(f"/topics/{work}")))["flight_code"]
+        for count, answer in ((1, {"choice": "allow_once"}), (2, {"answers": {"q1": "월별"}}), (3, {"answers": {"q1": "월별"}})):
+            await wait_for(lambda: len(w.apple.sent) == count)
+            pending = w.store.one("SELECT id, topic_id FROM pending WHERE state = 'pending'")
+            assert pending["topic_id"] == work != topic
+            if count == 2:
+                w.store.run("UPDATE topics SET archived = 1 WHERE id = ?", (topic,))
+            await w.env.ok(await w.env.post(f"/pending/{pending['id']}/respond", answer))
+        await w.env.idle()
+        assert [(sent.payload["kind"], sent.payload["title"], sent.payload["body"], sent.payload["topic_id"]) for sent in w.apple.sent] == [
+            ("approval", "atlas · 허락이 필요해요", flight, topic),
+            ("question", "atlas · 질문이 있어요", flight, topic),
+            ("question", "atlas · 질문이 있어요", flight, work),
+        ]
 
 
 @async_test

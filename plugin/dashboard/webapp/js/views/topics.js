@@ -2,6 +2,7 @@
 import { errorText } from '../contract.js';
 import { topicSummary } from '../counts.js';
 import { h, icon } from '../dom.js';
+import { answerTopic } from '../store.js';
 
 const TITLE = { topics: '주제 선택', running: '진행 중', waiting: '확인 필요' };
 const EMPTY = { topics: '주제가 없어요.', running: '진행 중인 주제가 없어요.', waiting: '확인이 필요한 주제가 없어요.' };
@@ -190,17 +191,23 @@ const topicEntry = (topic) => ({ id: topic.id, title: topic.title || '제목 없
 function askedOutside(state, summary) {
   const listed = new Set(summary.waiting.map((topic) => topic.id));
   const away = new Map(summary.cardsElsewhere.map((card) => [card.topicId, card.projectId]));
-  const topics = new Map();   // 주제 id → 허락·질문. 카드 대기만 있으면 비어 있다
-  for (const item of state.pending) if (!listed.has(item.topic_id)) topics.set(item.topic_id, [...(topics.get(item.topic_id) || []), item]);
+  const topics = new Map();   // 답할 주제 id → 허락·질문. 카드 대기만 있으면 비어 있다
+  for (const item of state.pending) {
+    const { topicId } = answerTopic(item);
+    if (!listed.has(topicId)) topics.set(topicId, [...(topics.get(topicId) || []), item]);
+  }
   for (const id of state.cardTopicIds) if (!listed.has(id) && !topics.has(id)) topics.set(id, []);
+  // 직원과 편명은 대기가 생긴 주제의 것이다. 답할 주제의 프로젝트에는 그 직원이 없을 수 있다.
+  const nameOf = (item) => state.projects.find((project) => project.id === item.project_id)
+    ?.members.find((member) => member.profile === item.profile)?.display_name || item.profile;
   const result = { here: [], others: [] };
   for (const [id, items] of topics) {
-    const projectId = items.length ? items[0].project_id : away.get(id);
+    const projectId = items.length ? answerTopic(items[0]).projectId : away.get(id);
     const isAway = items.length ? projectId !== state.projectId : away.has(id);
     const project = state.projects.find((item) => item.id === projectId);
-    const code = items.length ? [items[0].flight_code] : [];
+    const code = items.length ? [unique(items.map((item) => item.flight_code))] : [];
     const asks = items.length ? [
-      unique(items.map((item) => project?.members.find((member) => member.profile === item.profile)?.display_name || item.profile)),
+      unique(items.map(nameOf)),
       unique(items.map((item) => (item.kind === 'question' ? '질문' : '허락 요청'))),
     ] : ['답할 것이 있어요'];
     if (isAway) result.others.push({ id, title: project?.name || '다른 프로젝트', details: [...code, ...asks] });

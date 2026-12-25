@@ -952,6 +952,19 @@ test('끈 종류, 숨은 동안의 일, 보고 있는 대화의 일은 배너로
   assert.equal(env.state.banner.id, 'approval:p5');
 });
 
+test('맡긴 일의 허락은 맡긴 대화를 열고, 카드가 보이는 두 대화에서는 배너로 알리지 않는다', async () => {
+  const env = await openApp(createServer(), createDevice()).login();
+  const delegated = (id) => approval(id, 't9', { origin: { topic_id: 't2', project_id: 'p1', message_id: 'm1' } });
+  for (const topicId of ['t2', 't9']) {
+    await env.patch({ topicId });
+    env.emit(...delegated(`seen-${topicId}`));
+    assert.equal(env.state.banner, null, topicId);
+  }
+  await env.patch({ topicId: 't3' });
+  env.emit(...delegated('p1'));
+  assert.deepEqual([env.state.banner.id, env.state.banner.topicId, env.state.banner.body], ['approval:p1', 't2', 'HJ108']);
+});
+
 test('통화로 들은 답은 배너로 또 알리지 않는다. 후속 답·실패·허락·질문과 다른 주제의 일은 알린다', async () => {
   const env = await openApp(createServer(), createDevice()).login();
   const call = (phase) => env.patch({ voice: { ...env.store.get().voice, phase, topicId: 't2', startedAt: phase === 'connecting' ? null : START } });
