@@ -284,5 +284,5 @@ python3 scripts/hermes/test_clean_legacy_routes.py -v                           
 
 - 실제 호스트에서 쓰는 도구는 `customer-channel.sh status`(읽기 전용)와 `check-projects-db.sh`(읽기 전용)뿐이다. 가짜 서버·가짜 `launchctl` 시험과 호환 검사기는
   실제 `~/.hermes`·키체인·서비스를 쓰지 않는다.
-  예외: `clean_legacy_routes.py`는 삭제한 옛 `hejo` 플러그인의 연결 기록을 지우려고 2026-12-25 사용자가 실제 호스트에 한 번 쓰도록 승인했다. 다시 쓰려면 새 승인이 필요하며 설치·업데이트 스크립트에서 부르지 않는다.
+  예외: `clean_legacy_routes.py`는 삭제한 옛 `hejo` 플러그인의 연결 기록을 지우려고 2026-12-25 사용자 승인으로 실제 호스트에 한 번 썼다. 다시 쓰려면 새 승인이 필요하며 설치·업데이트 스크립트에서 부르지 않는다.
 - 플러그인은 직원 설정 저장에 `model` 키를 넣지 않는다. 대상 주소는 루프백(`127.0.0.1`)만 허용한다.
