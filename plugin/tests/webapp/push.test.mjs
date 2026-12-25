@@ -235,13 +235,21 @@ test('종류와 문구, 조용한 답의 표시는 맥 원본과 같다', () => 
   const constants = new Map([...policy.matchAll(/static let (\w+) = "(\w+):"\n/g)].map(([, name, value]) => [name, value]));
   const found = [...policy.matchAll(/id: (?:"(\w+):"|(\w+)) \+[^)]*?title: "\\\([\w.]+\) · ([^"]+)",\s*body: (?:"([^"]+)"|pending\.flightCode)/g)]
     .map(([, literal, name, tail, body]) => ({ kind: literal ?? constants.get(name), tail, body }));
-  assert.equal(found.length, 4);
-  for (const { kind, tail, body } of found) {
+  assert.equal(found.length, 6);
+  const schedules = found.filter((item) => item.kind === 'schedule');
+  assert.deepEqual(schedules.map((item) => item.tail), ['예약 결과가 왔어요', '예약을 마치지 못했어요']);
+  for (const [index, { tail, body }] of schedules.entries()) {
+    const schedule = { profile: 'atlas', job_id: 'j1', name: '비밀 예약', ok: index === 0 };
+    const { at: _, ...notice } = noticeOf({ type: 'message.created', data: completed('x', 't2', { schedule })[1] });
+    assert.deepEqual(notice, { id: 'schedule:x', kind: index === 0 ? 'completed' : 'failed', title: `atlas · ${tail}`, body, topicId: 't2' });
+  }
+  const answers = found.filter((item) => item.kind !== 'schedule');
+  for (const { kind, tail, body } of answers) {
     const [type, data] = kind === 'approval' ? approval('x') : kind === 'question' ? ['question.requested', approval('x')[1]] : completed('x', 't2', { state: kind });
     const { at: _, ...notice } = noticeOf({ type, data });
     assert.deepEqual(notice, { id: `${kind}:x`, kind, title: `atlas · ${tail}`, body: body ?? 'HJ108', topicId: 't2' });
   }
-  assert.deepEqual([...KINDS].sort(), found.map((item) => item.kind).sort());
+  assert.deepEqual([...KINDS].sort(), answers.map((item) => item.kind).sort());
 
   const silent = readFileSync(new URL('Terminal/Logic/SilentReply.swift', MAC), 'utf8');
   const markers = JSON.parse(`[${/markers: Set<String> = \[([^\n]+)\]/.exec(silent)[1]}]`);

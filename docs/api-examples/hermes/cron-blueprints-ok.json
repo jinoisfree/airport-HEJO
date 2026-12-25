@@ -1,0 +1,51 @@
+{
+  "method": "GET",
+  "path": "/api/cron/blueprints",
+  "request": {
+    "headers": {
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Accept": "application/json"
+    },
+    "query": {
+      "profile": "atlas"
+    }
+  },
+  "status": 200,
+  "response": {
+    "blueprints": [
+      {
+        "key": "morning-brief",
+        "title": "Morning brief",
+        "description": "A short daily brief.",
+        "category": "daily",
+        "tags": [
+          "news"
+        ],
+        "fields": [
+          {
+            "name": "time",
+            "type": "time",
+            "label": "Time",
+            "default": "08:00",
+            "options": [],
+            "optional": false,
+            "strict": true,
+            "help": ""
+          }
+        ],
+        "source": "builtin",
+        "plugin": null,
+        "schedule": "{time}",
+        "scheduleHuman": "every day",
+        "command": "/blueprint morning-brief",
+        "appUrl": null,
+        "prefill": {
+          "prompt": "Write a short brief.",
+          "schedule": "0 8 * * *",
+          "name": "Morning brief",
+          "deliver": "local"
+        }
+      }
+    ]
+  }
+}

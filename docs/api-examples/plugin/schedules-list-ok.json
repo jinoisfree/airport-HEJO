@@ -1,0 +1,36 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/schedules",
+  "request": {
+    "headers": {
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Accept": "application/json"
+    }
+  },
+  "status": 200,
+  "response": {
+    "schedules": [
+      {
+        "profile": "atlas",
+        "job_id": "a1b2c3d4e5f6",
+        "name": "아침 뉴스 정리",
+        "destination": "topic",
+        "topic_id": "topic_example_1",
+        "pause_note": null,
+        "paused_at": null,
+        "seen_execution_id": null
+      },
+      {
+        "profile": "atlas",
+        "job_id": "b1b2c3d4e5f6",
+        "name": "서버 점검",
+        "destination": "none",
+        "topic_id": null,
+        "pause_note": "점검 기간이라 쉬는 중",
+        "paused_at": "2026-01-02T03:00:00Z",
+        "seen_execution_id": "exec_example_4"
+      }
+    ],
+    "moving": 0
+  }
+}

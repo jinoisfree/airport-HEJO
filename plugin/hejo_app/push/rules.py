@@ -13,6 +13,7 @@ TITLES = {
     "failed": "답하지 못했어요",
 }
 KINDS = tuple(TITLES)
+SCHEDULE_TITLES = {"completed": "예약 결과가 왔어요", "failed": "예약을 마치지 못했어요"}
 OPEN_BODY = "대화를 열어 확인하세요"
 
 # 조용한 답(Hermes의 '답하지 않음' 표시)
@@ -58,6 +59,13 @@ def notice(event_type: str, data: dict[str, Any]) -> Notice | None:
         answer_topic = (pending.get("origin") or {}).get("topic_id") or pending["topic_id"]
         return Notice(f"{kind}:{pending['id']}", kind, f"{pending['profile']} · {TITLES[kind]}", pending["flight_code"],
                       answer_topic, pending["id"])
+    if event_type == "message.created":
+        message = data["message"]
+        schedule = message.get("schedule")
+        if schedule is None:
+            return None
+        kind = "completed" if schedule["ok"] else "failed"
+        return Notice(f"schedule:{message['id']}", kind, f"{schedule['profile']} · {SCHEDULE_TITLES[kind]}", OPEN_BODY, data["topic_id"])
     if event_type != "message.completed":
         return None
     message = data["message"]

@@ -1,0 +1,22 @@
+{
+  "method": "POST",
+  "path": "/api/cron/jobs/a1b2c3d4e5f6/cancel",
+  "request": {
+    "headers": {
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Accept": "application/json"
+    },
+    "query": {
+      "profile": "atlas"
+    }
+  },
+  "status": 200,
+  "response": {
+    "success": true,
+    "cancelled": true,
+    "execution_id": "exec_example_5",
+    "status": "running",
+    "detail": "Cancel requested; the run stops at its next cancel check.",
+    "job_id": "a1b2c3d4e5f6"
+  }
+}

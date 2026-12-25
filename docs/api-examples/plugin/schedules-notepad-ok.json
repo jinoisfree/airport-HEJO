@@ -1,0 +1,21 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/schedules/atlas/a1b2c3d4e5f6/notepad",
+  "request": {
+    "headers": {
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Accept": "application/json"
+    }
+  },
+  "status": 200,
+  "response": {
+    "notes": [
+      {
+        "key": "last_topic",
+        "value": "어제는 반도체 소식을 다뤘다",
+        "updated_at": "2026-01-02T00:01:00Z",
+        "editable": true
+      }
+    ]
+  }
+}

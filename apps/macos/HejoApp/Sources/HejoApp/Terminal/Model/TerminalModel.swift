@@ -244,10 +244,15 @@ final class TerminalModel {
     private(set) var eventStream: EventStreamStatus = .idle { didSet { if eventStream != oldValue { syncArtifactConnection() } } }
     /// 아티팩트 화면의 상태와 보기 방식. 메뉴를 오가도 남고 연결이 바뀌면 비운다(`ArtifactDesk.swift`).
     let artifacts = ArtifactLibrary(host: nil)
+    /// 예약 화면의 상태. 메뉴 배지에도 쓰므로 연결되면 바로 읽기 시작한다.
+    let schedules = ScheduleModel()
     let artifactScreen = ArtifactScreenState()
     /// 열어 둔 결과물의 대화를 불러오지 못했다.
     var artifactTopicFailed = false
-    @ObservationIgnored var artifactReturn: (projectID: String?, topicID: String?)?
+    /// 예약 화면의 오른쪽 대화를 불러오지 못했다.
+    var scheduleTalkFailed = false
+    /// 아티팩트나 예약 화면에 들어오기 전에 보던 대화.
+    @ObservationIgnored var deskReturn: (projectID: String?, topicID: String?)?
     @ObservationIgnored var artifactStart: (key: String, clientMessageID: String)?
     private(set) var projects = ListState<Project>()
     private(set) var topics = ListState<Topic>() { didSet { syncTickets() } }
@@ -270,7 +275,10 @@ final class TerminalModel {
     private(set) var messages = ListState<Message>()
     private(set) var pending = PendingBoard() {
         didSet {
-            if pending.items != oldValue.items { syncTickets() }
+            if pending.items != oldValue.items {
+                syncTickets()
+                schedules.resultsChanged()
+            }
             if !answerDrafts.isEmpty && pending.items != oldValue.items {
                 let remaining = Set(pending.items.map(\.id))
                 answerDrafts = answerDrafts.filter { remaining.contains($0.key) }
@@ -440,7 +448,7 @@ final class TerminalModel {
     // MARK: 내부 상태
 
     @ObservationIgnored private let dependencies: TerminalDependencies
-    @ObservationIgnored private var clients: HejoClients?
+    @ObservationIgnored private(set) var clients: HejoClients?
     @ObservationIgnored private var projectsLoader: PageLoader<Project>?
     @ObservationIgnored private var topicsLoader: PageLoader<Topic>?
     @ObservationIgnored private(set) var messagesLoader: PageLoader<Message>?
@@ -504,6 +512,7 @@ final class TerminalModel {
         self.voicePreferences = voicePreferences
         voiceCall = VoiceCallModel(preferences: voicePreferences, makeEngine: makeVoiceEngine)
         artifacts.host = self
+        hostSchedules()
         navigation.leave = { [weak self] go in self?.leaveScreen(then: go) }
         TopicDeletionNotice.observe(self)
         chatWidthPreference = TerminalLayoutPreferences(defaults: settingsDefaults).chatWidth
@@ -838,6 +847,7 @@ final class TerminalModel {
         avatars.connect(clients.plugin)
         attachmentPhotos.connect(clients.plugin)
         connectSkillMarket()
+        connectSchedules()
         notice = nil
         let loader = PageLoader.projects(client: clients.plugin)
         projectsLoader = loader
@@ -931,6 +941,7 @@ final class TerminalModel {
         head = nil
         headProject = nil
         skillMarket?.connect(nil, connectionID: nil)
+        schedules.connect(nil, links: nil, serverID: nil)
         financeFocus = nil
         generalReturn = GeneralSelection()
         composer = ComposerState()
@@ -1325,12 +1336,17 @@ final class TerminalModel {
         Task { await loadPendingAndSummary(plugin: plugin) }
     }
 
-    /// 보던 화면을 떠난다. 스킬에서 쓰던 글이 있으면 먼저 묻고(그만두면 `go`를 부르지 않는다), 아티팩트면 들어오기 전 대화로 되돌린다.
+    /// 보던 화면을 떠난다. 스킬·예약에서 쓰던 글이 있으면 먼저 묻고(그만두면 `go`를 부르지 않는다), 아티팩트·예약이면 들어오기 전 대화로 되돌린다.
     private func leaveScreen(then go: @escaping @MainActor () -> Void) {
         switch navigation.screen {
         // 연결이 끊기면 스킬 화면이 내려가 쓰던 글도 물을 창도 없다.
         case .skills where phase.isConnected: skillMarket?.requestLeave(go)
         case .artifacts: leaveArtifacts(); go()
+        case .schedule:
+            schedules.requestLeave { [weak self] in
+                self?.leaveSchedule()
+                go()
+            }
         case .chat, .settings, .skills: go()
         }
     }
@@ -1338,8 +1354,8 @@ final class TerminalModel {
     /// 고른 대화를 채팅에서 연다. 스킬에서 쓰던 글을 묻는 동안에는 옮기지 않고 거짓을 돌려준다. 버리기를 고르면 그때 옮긴다.
     @discardableResult
     func openInChat(_ select: @escaping @MainActor (TerminalModel) -> Void) -> Bool {
-        let before = artifactReturn
-        artifactReturn = nil  // 갈 대화가 정해졌으므로 아티팩트에 들어오기 전 대화를 다시 읽지 않는다
+        let before = deskReturn
+        deskReturn = nil  // 갈 대화가 정해졌으므로 아티팩트나 예약에 들어오기 전 대화를 다시 읽지 않는다
         navigation.leave { [weak self] in
             guard let self else { return }
             navigation.showChat()
@@ -2148,6 +2164,9 @@ final class TerminalModel {
         // 라이트 모드에서는 아티팩트 화면이 보이지 않으므로 상관없다.
         let inArtifacts = navigation.showingArtifacts && presentation.mode == .full
         guard !inArtifacts || artifacts.opened == nil || showsArtifactTopic else { return false }
+        if navigation.showingSchedule, presentation.mode == .full {
+            guard let talk = schedules.state.talk, showsScheduleTalk(talk) else { return false }
+        }
         if let session = recallChat {
             await routeRecallChat(session)
             return true
@@ -3346,6 +3365,7 @@ final class TerminalModel {
                 readReceipts.record(messageID: data.message.id, topicID: data.message.topicID, deliveries: data.deliveries)
             }
             if data.message.authorKind == .user { receivedOwnMessage(data) }
+            if data.message.schedule != nil { schedules.resultsChanged() }
             if let topicID = selectedTopicID { await messagesLoader?.apply(event, topicID: topicID) }
             if data.message.authorKind == .agent, let deliveryID = data.message.deliveryID {
                 readReceipts.advance(deliveryID: deliveryID, to: .running)

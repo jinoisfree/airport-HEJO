@@ -1,0 +1,30 @@
+{
+  "method": "GET",
+  "path": "/api/cron/delivery-targets",
+  "request": {
+    "headers": {
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Accept": "application/json"
+    },
+    "query": {
+      "profile": "atlas"
+    }
+  },
+  "status": 200,
+  "response": {
+    "targets": [
+      {
+        "id": "local",
+        "name": "Local (save only)",
+        "home_target_set": true,
+        "home_env_var": null
+      },
+      {
+        "id": "telegram",
+        "name": "Telegram",
+        "home_target_set": false,
+        "home_env_var": "TELEGRAM_HOME_CHANNEL"
+      }
+    ]
+  }
+}

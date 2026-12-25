@@ -1383,6 +1383,9 @@ struct MessageRow: View {
                                 AgentMessageHeader(profile: profile, name: name, time: TerminalFormat.clock(iso: message.createdAt))
                     .lineLimit(1)
                 if message.voice?.route == .deep { VoiceMessageMark(deep: true).fixedSize() }
+                if let schedule = message.schedule {
+                    ScheduleMessageMark(schedule: schedule) { model.openSchedule(of: schedule) }
+                }
                 if AnswerRatingModel.canRate(message) {
                     AnswerRatingView(message: message, model: model, rating: rating)
                         .fixedSize()

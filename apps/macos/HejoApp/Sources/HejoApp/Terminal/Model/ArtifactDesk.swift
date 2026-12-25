@@ -10,7 +10,7 @@ extension TerminalModel {
         guard ensureFullMode(), !navigation.showingArtifacts else { return }
         navigation.leave { [weak self] in
             guard let self else { return }
-            artifactReturn = (selectedProjectID, selectedTopicID)
+            deskReturn = (selectedProjectID, selectedTopicID)
             navigation.show(.artifacts)
             Task {
                 await self.artifacts.refresh()
@@ -23,18 +23,32 @@ extension TerminalModel {
     /// 아티팩트 화면을 나가며 들어오기 전에 보던 대화로 되돌린다.
     func leaveArtifacts() {
         guard navigation.showingArtifacts else { return }
-        let back = artifactReturn
-        artifactReturn = nil
+        leaveDesk()
+    }
+
+    func leaveSchedule() {
+        guard navigation.showingSchedule else { return }
+        leaveDesk()
+    }
+
+    private func leaveDesk() {
         navigation.showChat()
+        restoreDeskReturn()
+        deskReturn = nil
+    }
+
+    /// 들어오기 전에 보던 대화를 다시 고른다.
+    func restoreDeskReturn() {
+        let back = deskReturn
         guard let projectID = back?.projectID,
               projectID == headProject?.id || projects.items.contains(where: { $0.id == projectID }) else { return }
         selectProject(projectID, topic: back?.topicID)
     }
 
-    /// 다른 대화로 가려고 아티팩트 화면을 나간다. 들어오기 전 대화로는 되돌리지 않는다.
+    /// 다른 대화로 가려고 아티팩트나 예약 화면을 나간다. 들어오기 전 대화로는 되돌리지 않는다.
     func stayInChat() {
-        guard navigation.showingArtifacts else { return }
-        artifactReturn = nil
+        guard navigation.showingArtifacts || navigation.showingSchedule else { return }
+        deskReturn = nil
         navigation.showChat()
     }
 

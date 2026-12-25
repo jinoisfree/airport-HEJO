@@ -47,6 +47,7 @@ struct TerminalRootView: View {
         switch model.navigation.screen {
         case .chat: finance == nil ? .chat : .finance
         case .artifacts: .artifacts
+        case .schedule: .schedule
         case .skills: .skills
         case .settings: .settings
         }
@@ -81,7 +82,8 @@ struct TerminalRootView: View {
                         }
                     }
                     HStack(alignment: .top, spacing: 0) {
-                        TerminalNavigationRail(selection: shown, unreadArtifacts: model.artifacts.counts.unread, select: select)
+                        TerminalNavigationRail(selection: shown, unreadArtifacts: model.artifacts.counts.unread,
+                                              scheduleAttention: model.schedules.state.attentionCount, select: select)
                             .disabled(blocked)
                             .padding(.vertical, 16)
                         ZStack {
@@ -109,6 +111,11 @@ struct TerminalRootView: View {
                                     .padding(.bottom, 24)
                             } else if shown == .artifacts, model.phase.isConnected || (model.artifacts.phase == .offline && !model.needsLogin) {
                                 ArtifactsPanel(terminal: model)
+                            } else if shown == .schedule, model.phase.isConnected || (model.schedules.state.phase == .ready && !model.needsLogin) {
+                                ScheduleView(terminal: model, model: model.schedules)
+                                    .padding(.top, 16)
+                                    .padding(.trailing, TerminalColumnLayout.rightInset)
+                                    .padding(.bottom, 24)
                             } else {
                                 ConnectionGateView(model: model)
                             }
@@ -150,6 +157,7 @@ struct TerminalRootView: View {
         switch item {
         case .chat: navigation.leave { navigation.showChat() }
         case .artifacts: model.openArtifacts()
+        case .schedule: model.openSchedule()
         case .skills: model.openSkillMarket()
         case .settings: navigation.openSettings()
         case .finance:
@@ -281,6 +289,8 @@ struct TopBarView: View {
                     Text("금융").foregroundStyle(palette.accent)
                 } else if model.navigation.showingArtifacts {
                     ArtifactsCrumb(title: model.artifacts.opened?.artifact.title)
+                } else if model.navigation.showingSchedule {
+                    Text("예약").foregroundStyle(palette.accent)
                 } else if model.navigation.showingSkillMarket {
                     Text("스킬 장터").foregroundStyle(palette.accent)
                 } else if model.navigation.showingSettings, let context = model.navigation.context {
@@ -315,7 +325,7 @@ struct TopBarView: View {
     }
 
     /// 채팅의 통화 줄이 보이는가. 보이지 않으면 막대에서 음소거·끊기를 할 수 있게 한다.
-    /// 아티팩트 옆 대화는 다른 탭이나 좁은 창에 가려질 수 있어 보이지 않는 것으로 친다. 라이트 창은 덮는 화면 없이 관제실만 보인다.
+    /// 아티팩트·예약 옆 대화는 다른 탭이나 좁은 창에 가려질 수 있어 보이지 않는 것으로 친다. 라이트 창은 덮는 화면 없이 관제실만 보인다.
     var callBarVisible: Bool {
         let chatVisible = model.presentation.mode == .light ? model.lightReady : model.navigation.screen == .chat && !showingFinance
         return chatVisible && VoiceCallPlacement.showsBar(model.voiceCall, topicID: model.selectedTopicID)
@@ -325,8 +335,8 @@ struct TopBarView: View {
         let light = model.presentation.mode == .light
         let title = light ? "전체 모드로 전환" : "라이트 모드로 전환"
         return Button {
-            // 라이트 창에는 스킬 화면이 없어 쓰던 글이 사라진다.
-            if !light, model.navigation.showingSkillMarket {
+            // 라이트 창에는 스킬·예약 화면이 없어 쓰던 글이 사라진다.
+            if !light, model.navigation.showingSkillMarket || model.navigation.showingSchedule {
                 model.navigation.leave { model.submit(.switchTerminalMode) }
             } else {
                 model.submit(.switchTerminalMode)

@@ -11,6 +11,7 @@ import sqlite3
 from dataclasses import dataclass, field
 
 from .constants import CONTEXT_ATTACH_MAX_CHARS
+from .schedules.book import result_messages
 from .store import Store
 
 USER_LABEL = "사용자"
@@ -36,15 +37,16 @@ def plan_context(store: Store, topic_id: str, profile: str, last_seen_seq: int, 
     """(주제, 직원) 세션의 `last_seen_seq`보다 `seq`가 큰, 작성자가 수신자 본인이 아닌 완료 메시지를 모은다.
 
     포함: 다른 직원의 답, 이 직원에게 보내지 않은 사용자 메시지. 제외: 이번 전달의 사용자 메시지, 이 직원이 쓴 답,
-    이 직원이 받았던 사용자 메시지(이미 그 세션 안에 있다), 완료되지 않은 답.
+    이 직원이 받았던 사용자 메시지(이미 그 세션 안에 있다), 완료되지 않은 답. 예약 결과는 다른 세션에서 끝나므로 본인 글이어도 넣는다.
     """
     rows = store.all(
         "SELECT * FROM messages WHERE topic_id = ? AND seq > ? AND id <> ? AND state = 'completed' ORDER BY seq",
         (topic_id, last_seen_seq, own_message_id),
     )
+    results = result_messages(store, topic_id)
     candidates = [
         r for r in rows
-        if r["author_profile"] != profile
+        if (r["author_profile"] != profile or r["id"] in results)
         and not (r["author_kind"] == "user" and _sent_to(r, profile))
         and r["text"].strip()
     ]
@@ -73,8 +75,9 @@ def next_last_seen_seq(
         "SELECT * FROM messages WHERE topic_id = ? AND seq > ? AND seq < ? AND id <> ? AND state IN ('completed','streaming') ORDER BY seq",
         (topic_id, old_last_seen, reply_seq, own_message_id),
     )
+    results = result_messages(store, topic_id)
     for r in rows:
-        if r["author_profile"] == profile or r["id"] in plan.seen_ids:
+        if (r["author_profile"] == profile and r["id"] not in results) or r["id"] in plan.seen_ids:
             continue
         if r["state"] == "completed" and not r["text"].strip():
             continue  # 본문 없는 완료 메시지는 맥락으로 붙지 않으므로 막지 않는다

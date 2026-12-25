@@ -1,0 +1,17 @@
+{
+  "method": "POST",
+  "path": "/api/cron/jobs/a1b2c3d4e5f6/trigger",
+  "request": {
+    "headers": {
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Accept": "application/json"
+    },
+    "query": {
+      "profile": "atlas"
+    }
+  },
+  "status": 409,
+  "response": {
+    "detail": "Job is already running or was claimed by another scheduler"
+  }
+}

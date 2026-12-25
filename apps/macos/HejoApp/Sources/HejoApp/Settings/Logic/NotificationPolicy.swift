@@ -96,6 +96,17 @@ enum NotificationEventMapper {
             case .streaming, .cancelled:
                 return nil
             }
+        case .messageCreated(let data):
+            // 예약 결과는 전달 없이 들어오므로 `message.completed`가 오지 않는다(계약 5절 `Message.schedule`).
+            guard let schedule = data.message.schedule else { return nil }
+            if schedule.ok {
+                return NotificationNotice(
+                    id: "schedule:" + data.message.id, kind: .completed, title: "\(schedule.profile) · 예약 결과가 왔어요",
+                    body: "대화를 열어 확인하세요", topicID: data.topicID)
+            }
+            return NotificationNotice(
+                id: "schedule:" + data.message.id, kind: .failed, title: "\(schedule.profile) · 예약을 마치지 못했어요",
+                body: "대화를 열어 확인하세요", topicID: data.topicID)
         default:
             return nil
         }

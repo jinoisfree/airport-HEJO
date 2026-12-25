@@ -24,13 +24,16 @@ from .announce import Announcer
 from .artifacts.repo import ArtifactRepo
 from .clock import Clock, SystemClock, format_ts
 from .customer_channel import CustomerChannelSync
-from .constants import EVENT_RETENTION_COUNT, FOLLOW_UP_WATCH_HOURS, FOLLOW_UP_WATCH_MAX_SESSIONS, SSE_KEEPALIVE_SECONDS, SSE_RETRY_MS
+from .constants import (EVENT_RETENTION_COUNT, FOLLOW_UP_WATCH_HOURS, FOLLOW_UP_WATCH_MAX_SESSIONS, SCHEDULE_POLL_SECONDS,
+                        SSE_KEEPALIVE_SECONDS, SSE_RETRY_MS)
 from .engine import Engine
 from .events import EventBus
 from .format_guide import _customer_topic
 from .hire import load_templates
 from .push import Push, create_push
+from .hermes_cron import HermesCron
 from .runner import CustomerSessionReader, HermesAdmin, HermesRunner, SessionRef
+from .schedules import Schedules
 from .service import Service
 from .store import Store
 from .views import Views
@@ -56,6 +59,7 @@ class Runtime:
     finance_task: asyncio.Task | None = None
     studio_task: asyncio.Task | None = None
     vault_task: asyncio.Task | None = None
+    schedule_task: asyncio.Task | None = None
     secure_listener: _SecureInputListener | None = None
     secure_toolset_task: asyncio.Task | None = None  # 시작 때 헤드의 hejo_head·보안 입력 툴셋을 맞추는 한 번짜리 작업
     receiver: object | None = None
@@ -101,6 +105,8 @@ class Runtime:
             self.studio_task = asyncio.create_task(_studio_ticks(self.service))
         if self.vault_task is None and getattr(self.service, "vault_staff", None) is not None:
             self.vault_task = asyncio.create_task(_staff_ticks(self.service.vault_staff))
+        if self.schedule_task is None:
+            self.schedule_task = asyncio.create_task(_schedule_ticks(self.service.schedules))
         if self.finance_task is None:
             from . import finance
             self.finance_task = asyncio.create_task(finance.scheduler(self.store, self.runner))
@@ -158,6 +164,10 @@ class Runtime:
             self.vault_task.cancel()
             await asyncio.gather(self.vault_task, return_exceptions=True)
             self.vault_task = None
+        if self.schedule_task is not None:
+            self.schedule_task.cancel()
+            await asyncio.gather(self.schedule_task, return_exceptions=True)
+            self.schedule_task = None
         if self.finance_task is not None:
             self.finance_task.cancel()
             await asyncio.gather(self.finance_task, return_exceptions=True)
@@ -198,12 +208,14 @@ def build_runtime(
     poll_seconds: float | None = None,
     hermes_status: Callable[[], dict[str, Any]] | None = None,
     studio_bridge=None,
+    cron: HermesCron | None = None,
 ) -> Runtime:
     """`home`(시작 프로필의 `$HERMES_HOME`) 아래 DB를 열어(없으면 만들고, 있으면 이행) 실행 환경을 만든다.
 
     `customers`는 고객 세션 읽기 구현(10단계). 없으면 고객 채널 발견·가져오기를 하지 않는다. `poll`이 참이면 첫 `get_runtime()`에서
     주기 작업이 시작된다(시험은 거짓으로 두고 `runtime.customers.run_once()`를 직접 부른다). `hermes_status`는 `GET /health`의
-    `hermes`(계약 6절)를 주는 함수다. 없으면 `runner.compat_report`, 그것도 없으면 `unknown`."""
+    `hermes`(계약 6절)를 주는 함수다. 없으면 `runner.compat_report`, 그것도 없으면 `unknown`. `cron`은 Hermes 예약의 접점이다(없으면 예약
+    기능만 `hermes_unavailable`)."""
     clock = clock or SystemClock()
     store = Store(db_path_for(home), clock)
     bus = EventBus(store, retention=retention)
@@ -217,6 +229,8 @@ def build_runtime(
         hermes_status=hermes_status or getattr(runner, "compat_report", None) or _unknown_hermes,
     )
     engine.artifacts = service.artifacts = views.artifacts = ArtifactRepo(store)
+    service.schedules = Schedules(store, cron or HermesCron(None), clock, bus, views, announcer)
+    views.schedule_mark = service.schedules.book.mark
     head = _build_head(store, runner, clock, service)
     engine.head = service.head = head
     from .head.secure_input import SecureInputs
@@ -283,16 +297,19 @@ def _build_head(store: Store, runner: HermesRunner, clock: Clock, service: Servi
     from .finance_lead import current
     from .finance_store import state_for
     from .head import Head, HeadDesk
+    from .head_schedule import HeadSchedule
 
     def finance_lead() -> str:
         with state_for(store, read_only=True) as state:
             return current(state)[0]
 
+    head_schedule = HeadSchedule(service)
     head = Head(store, runner, clock, send=lambda request: service.head_desk.send(request), finance_lead=finance_lead,
                 post=lambda request: service.head_desk.report(request),
                 wake=lambda request: service.head_desk.wake(request),
                 guard_ready=guard_ready, wake_enter=wake_enter, wake_exit=wake_exit,
-                dev=lambda: getattr(service, "head_dev", None))  # 개발 작업 서비스는 헤드보다 늦게 붙는다
+                dev=lambda: getattr(service, "head_dev", None),  # 개발 작업 서비스는 헤드보다 늦게 붙는다
+                schedules=lambda: head_schedule)
     head.worker.admin = service.admin
     head.worker.internal_conflicts = service.internal_conflicts
     service.head_desk = HeadDesk(service, head)
@@ -500,7 +517,8 @@ def get_runtime() -> Runtime:
             compat.read_version()
             pool = GatewayPool(compat=compat)
             _current = build_runtime(process_hermes_home(), GatewayRunner(pool), HermesAdminAdapter(pool),
-                                     customers=PersistenceCustomerSessions(compat), poll=True, hermes_status=compat.report)
+                                     customers=PersistenceCustomerSessions(compat), poll=True, hermes_status=compat.report,
+                                     cron=HermesCron(pool))
             _attach_local_studio(_current)
             _attach_staff(_current)
             _attach_tools(_current, process_hermes_home())
@@ -541,6 +559,12 @@ def _attach_staff(runtime):
                                                 all_managed=mode == "managed")
     runtime.runner.vault_requests = runtime.service.vault_requests
     runtime.runner.vault_relay = VaultRelay()
+
+
+async def _schedule_ticks(schedules: Schedules) -> None:
+    while True:
+        await schedules.tick()  # 실패는 안에서 막고 종류만 남긴다
+        await asyncio.sleep(SCHEDULE_POLL_SECONDS)
 
 
 async def _staff_ticks(sync):
