@@ -231,7 +231,14 @@ struct ArtifactExportTests {
         #expect(numbers == ["A4": "219", "B4": "-3.5", "B6": "0"])
         #expect(try sheet.nodes(forXPath: "//*[local-name()='f']").isEmpty)
         #expect(try sheet.nodes(forXPath: "//*[local-name()='pane'][@state='frozen']").count == 1)
-        #expect([0, 25, 26, 701, 702].map(ArtifactWorkbook.column) == ["A", "Z", "AA", "ZZ", "AAA"])
+        var wide = Array(repeating: "", count: 703)
+        for column in [0, 25, 26, 701, 702] { wide[column] = "값" }
+        let wideURL = box.root.appendingPathComponent("열.xlsx")
+        try ArtifactWorkbook.make(ArtifactTable(rows: [wide])).write(to: wideURL)
+        let wideEntries = try Self.unzip(wideURL)
+        let wideSheet = try XMLDocument(data: #require(wideEntries["xl/worksheets/sheet1.xml"]))
+        let addresses = try wideSheet.nodes(forXPath: "//*[local-name()='c']/@r").compactMap(\.stringValue)
+        #expect(addresses == ["A1", "Z1", "AA1", "ZZ1", "AAA1"])
 
         let saved = try await box.run(.excel, .table, "모델,가격\nA,219")
         #expect(saved.url?.lastPathComponent == "제목.xlsx")

@@ -25,6 +25,33 @@ struct MarkdownInlineParser {
         return merge(parser.parse(0..<parser.chars.count, Style(), inLink: false))
     }
 
+    /// 표의 칸을 나눌 때도 인라인 코드와 같은 길이의 백틱 쌍만 인정한다.
+    static func splitCells(_ line: String) -> [String] {
+        let parser = MarkdownInlineParser(line.trimmingCharacters(in: .whitespaces), growing: false)
+        let chars = parser.chars
+        var cells: [String] = []
+        var current = ""
+        var codeEnd = 0
+        var i = 0
+        while i < chars.count {
+            let c = chars[i]
+            if c == "\\", i + 1 < chars.count, chars[i + 1] == "|" { current.append("|"); i += 2; continue }
+            if c == "`", i >= codeEnd {
+                let count = parser.runLength(of: c, at: i, end: chars.count)
+                if let close = parser.findBacktickRun(count, from: i + count, end: chars.count) { codeEnd = close + count }
+                current.append(contentsOf: chars[i..<(i + count)])
+                i += count
+                continue
+            }
+            if c == "|", i >= codeEnd { cells.append(current); current = "" } else { current.append(c) }
+            i += 1
+        }
+        cells.append(current)
+        if chars.first == "|" { cells.removeFirst() }
+        if chars.last == "|", cells.last?.isEmpty == true { cells.removeLast() }
+        return cells.map { $0.trimmingCharacters(in: .whitespaces) }
+    }
+
     private static func merge(_ runs: [MarkdownInline]) -> [MarkdownInline] {
         var result: [MarkdownInline] = []
         for run in runs where !run.text.isEmpty {

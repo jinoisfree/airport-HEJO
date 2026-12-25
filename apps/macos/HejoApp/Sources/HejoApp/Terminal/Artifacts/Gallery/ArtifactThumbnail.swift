@@ -112,8 +112,7 @@ enum ArtifactSketch {
         for raw in markdown.split(whereSeparator: \.isNewline) {
             let line = raw.trimmingCharacters(in: .whitespaces)
             if line.hasPrefix("|") {
-                let cells = line.trimmingCharacters(in: CharacterSet(charactersIn: "|")).components(separatedBy: "|")
-                    .map { plain($0.trimmingCharacters(in: .whitespaces)) }
+                let cells = MarkdownInlineParser.splitCells(line).map(plain)
                 if !cells.allSatisfy({ !$0.isEmpty && $0.allSatisfy { "-: ".contains($0) } }) { table.append(cells) }
                 continue
             }
