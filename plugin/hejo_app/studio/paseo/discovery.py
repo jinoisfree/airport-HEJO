@@ -1,11 +1,12 @@
 """Paseo 데몬 위치와 개발 준비 상태 판정.
 
-Paseo 파일(`paseo.pid`, `local-credential`)은 읽기만 하고 쓰거나 고치지 않는다. 설치·데몬 시작·설정 변경도
-하지 않는다. 판정 결과(state, message, guide_url)에는 경로·포트·호스트 이름·인증 정보를 싣지 않는다.
+Paseo 파일(`paseo.pid`, `worker-owner-endpoint.json`, `local-credential`)은 읽기만 하고 쓰거나 고치지 않는다.
+설치·데몬 시작·설정 변경도 하지 않는다. 판정 결과(state, message, guide_url)에는 경로·포트·호스트 이름·인증 정보를 싣지 않는다.
 """
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import shutil
@@ -16,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-from .connector import PaseoConnector, PaseoUnavailable
+from .connector import PaseoConnector, PaseoUnavailable, stat_quietly
 from .ws import WebSocketError, parse_endpoint
 
 GUIDE_DOWNLOAD = "https://paseo.sh/download"
@@ -84,7 +85,7 @@ def _pid_alive(pid: int) -> bool:
 @dataclass(frozen=True)
 class Location:
     home: Path
-    endpoint: str   # "ws://127.0.0.1:PORT" 또는 "ws://[::1]:PORT"
+    endpoint: str   # 전용 소켓 "unix:///경로", 구버전 "ws://127.0.0.1:PORT" 또는 "ws://[::1]:PORT"
 
 
 def _loopback(listen: Any) -> str | None:
@@ -115,10 +116,67 @@ def _read_json(path: Path) -> Any:
         return None
     finally:
         os.close(fd)
+    return _decode(data)
+
+
+def _decode(data: bytes) -> Any:
     try:
         return json.loads(data.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
         return None
+
+
+# ---- 새 방식(전용 소켓) ----
+# 아래 실패는 모두 PaseoUnavailable로 올린다. 구형 인증이나 TCP로 넘어가지 않는다.
+
+def _refuse(message: str, code: str) -> PaseoUnavailable:
+    error = PaseoUnavailable(message, code=code)
+    error.phase = "connect"                        # 데몬에 붙기도 전이라 보낸 요청이 없다
+    return error
+
+
+def _socket_endpoint(value: Any) -> str:
+    """`/절대/경로` 또는 `unix:///절대/경로`만 받아 `unix://` 주소로 바꾼다."""
+    path = value.removeprefix("unix://") if isinstance(value, str) else ""
+    # 앞뒤 공백은 주소 해석에서 잘려 다른 경로가 되므로 받지 않는다.
+    if not path.startswith("/") or path != path.strip() or "\0" in path:
+        raise _refuse("owner endpoint format is not supported", "unsupported")
+    return f"unix://{path}"
+
+
+def _read_worker_bytes(path: Path) -> bytes | None:
+    """작업자 기록 원문(크기 상한 + 1바이트까지). 안전한 파일이 아니거나 읽지 못하면 None."""
+    try:
+        # O_NONBLOCK: 조회 뒤 FIFO로 바뀌어도 여는 데서 멈추지 않는다.
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) & 0o022:
+            return None
+        return os.read(fd, _PID_FILE_LIMIT + 1)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def _worker_record(home: Path) -> dict | None:
+    """작업자가 남긴 전용 소켓 기록. 파일이 아예 없을 때(ENOENT)만 None이고, 있는데 쓸 수 없으면 거절한다."""
+    path = home / "worker-owner-endpoint.json"
+    st, error = stat_quietly(os.lstat, path)
+    if error == errno.ENOENT:
+        return None
+    data = _read_worker_bytes(path) if st is not None and stat.S_ISREG(st.st_mode) else None
+    if data is None:
+        raise _refuse("worker endpoint record is not trusted", "auth")
+    record = _decode(data) if len(data) <= _PID_FILE_LIMIT else None
+    if not (isinstance(record, dict)
+            and all(type(record.get(key)) is int for key in ("pid", "supervisorPid"))
+            and all(isinstance(record.get(key), str) for key in ("serverId", "ownerEndpoint", "startedAt"))):
+        raise _refuse("worker endpoint record is not supported", "unsupported")
+    return record
 
 
 def _credential_ok(home: Path) -> bool:
@@ -165,7 +223,14 @@ class Discovery:
         return Path(env) if env else self.user_home / ".paseo"
 
     def locate(self) -> Location | None:
-        """운영자 지정 값이 둘 다 있으면 그대로 쓰고, 없으면 `<home>/paseo.pid`에서 살아 있는 루프백 데몬을 찾는다."""
+        """데몬 위치와 접속 방식을 정한다. 데몬이 없거나 준비 전이면 None이다.
+
+        1. 운영자 지정 값이 둘 다 있으면 그대로 쓴다(TCP만).
+        2. `<home>/paseo.pid`에서 살아 있는 이 사용자의 데몬을 찾는다.
+        3. `ownerEndpoint` 키가 있으면 그 전용 소켓만, 4. 없고 작업자 기록이 있으면 그 기록의 소켓만 쓴다.
+           이 둘은 내용이 틀려도 새 방식이므로 PaseoUnavailable로 끝내고 5로 가지 않는다.
+        5. 둘 다 없는 구버전만 루프백 TCP를 쓴다.
+        """
         override = self._override()
         if override is not None:
             home, endpoint = override
@@ -180,18 +245,31 @@ class Discovery:
         record = _read_json(home / "paseo.pid")
         if not isinstance(record, dict):
             return None
-        endpoint = _loopback(record.get("listen"))
-        pid = record.get("pid")
-        if endpoint is None or type(pid) is not int or pid <= 0:
+        listen, pid = record.get("listen"), record.get("pid")
+        if not isinstance(listen, str) or not listen.strip():
             return None
         if "uid" in record and (type(record["uid"]) is not int or record["uid"] != os.getuid()):
             return None
-        try:
-            if not self.pid_alive(pid):
-                return None
-        except Exception:
+        if not self._running(pid):
             return None
-        return Location(home, endpoint)
+        if "ownerEndpoint" in record:
+            return Location(home, _socket_endpoint(record["ownerEndpoint"]))
+        worker = _worker_record(home)
+        if worker is not None:
+            if (worker["supervisorPid"] != pid or worker["serverId"] != record.get("serverId")
+                    or not self._running(worker["pid"])):
+                raise _refuse("worker endpoint record is stale", "unavailable")
+            return Location(home, _socket_endpoint(worker["ownerEndpoint"]))
+        endpoint = _loopback(listen)
+        return Location(home, endpoint) if endpoint is not None else None
+
+    def _running(self, pid: Any) -> bool:
+        if type(pid) is not int or pid <= 0:
+            return False
+        try:
+            return bool(self.pid_alive(pid))
+        except Exception:
+            return False
 
     def helper(self) -> str | None:
         """서명된 격리 실행 도구 위치. 절대 경로의 일반 파일(심볼릭 링크 아님)일 때만 돌려준다."""
@@ -238,12 +316,13 @@ class Discovery:
         home = self._home()
         if not self._installed(home):
             return "paseo_missing"
-        location = self.locate()
-        if location is None:
-            return "daemon_stopped"
-        if not _credential_ok(location.home):
-            return "paseo_denied"
         try:
+            location = self.locate()
+            if location is None:
+                return "daemon_stopped"
+            # 로컬 자격은 구버전(TCP)에서만 쓴다. 전용 소켓일 때는 파일을 조회하지도 않는다.
+            if not location.endpoint.startswith("unix://") and not _credential_ok(location.home):
+                return "paseo_denied"
             models = self._connect(location.home, location.endpoint).catalog()
         except PaseoUnavailable as exc:
             return _BY_CODE.get(getattr(exc, "code", None), "daemon_stopped")

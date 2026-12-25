@@ -1,11 +1,14 @@
 """Paseo 데몬 연결부 D. 데몬 WebSocket(JSON 텍스트 프레임)만 쓴다.
 
-로컬 자격은 연결할 때 `<home>/local-credential`에서 읽어 hello에만 싣고 보관하지 않는다.
+유닉스 주소(Paseo 전용 소켓)는 소켓 권한이 인증이므로 접속 직전에 소유자·권한을 확인하고 hello에 인증을 싣지 않는다.
+TCP 주소(구버전 Paseo)는 연결할 때 `<home>/local-credential`에서 로컬 자격을 읽어 hello에만 싣고 보관하지 않는다.
+한 번의 접속에서 둘 중 하나만 쓰고, 실패해도 다른 쪽으로 넘어가지 않는다.
 압축 프레임 코덱·바이너리 청크는 광고하지 않는다(루프백 연결은 공식 클라이언트도 광고하지 않는다).
 """
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -17,7 +20,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import policy as _policy
-from .ws import Endpoint, WebSocket, WebSocketClosed, WebSocketError, parse_endpoint
+from .ws import Endpoint, WebSocket, WebSocketClosed, WebSocketError, WebSocketTimeout, parse_endpoint
 
 PROTOCOL_VERSION = 1
 ROLE_WORKFLOW_PLUGIN_ID = "role-workflow"
@@ -105,6 +108,16 @@ class PaseoUnavailable(Exception):
         self.phase: str | None = None
         # rpc_error의 데몬 원문(내부 판단용). 사용자에게 그대로 보이지 않는다.
         self.detail = detail
+
+
+def stat_quietly(call: Callable[[Any], os.stat_result], path: Any) -> tuple[os.stat_result | None, int | None]:
+    """(결과, None) 또는 (None, errno). OSError에는 경로가 들어 있어 예외 체인에 남지 않게 여기서 끝낸다."""
+    try:
+        return call(path), None
+    except OSError as exc:
+        return None, exc.errno
+    except ValueError:                             # 경로에 쓸 수 없는 문자
+        return None, errno.EINVAL
 
 
 def _check_agent_id(session: str) -> str:
@@ -302,26 +315,48 @@ class PaseoConnector:
             raise PaseoUnavailable("local credential is unavailable", code="auth")
         return token
 
+    @staticmethod
+    def _check_socket(path: str) -> None:
+        """전용 소켓이 이 사용자만 쓸 수 있는 진짜 소켓인지 본다. 소켓이 없으면 unavailable, 그 밖은 auth다."""
+        st, error = stat_quietly(os.lstat, path)
+        if error == errno.ENOENT:
+            raise PaseoUnavailable("daemon socket is missing")
+        if st is None:
+            raise PaseoUnavailable("daemon socket could not be checked", code="auth")
+        if not stat.S_ISSOCK(st.st_mode):          # lstat이므로 심볼릭 링크도 여기서 걸린다
+            raise PaseoUnavailable("daemon socket is not a socket", code="auth")
+        if st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) & 0o077:
+            raise PaseoUnavailable("daemon socket is not private to this user", code="auth")
+        # 부모 폴더를 다른 사용자가 쓸 수 있으면 확인한 소켓이 접속 전에 바뀔 수 있다.
+        parent, _ = stat_quietly(os.stat, os.path.dirname(path))
+        if parent is None or parent.st_uid != os.getuid() or stat.S_IMODE(parent.st_mode) & 0o022:
+            raise PaseoUnavailable("daemon socket folder is not private to this user", code="auth")
+
     def _connect(self) -> _Connection:
         home, endpoint = self._resolve()
+        owner_socket = endpoint.kind == "unix"
+        if owner_socket:
+            self._check_socket(endpoint.path)
         try:
             ws = WebSocket.connect(endpoint, timeout=self._timeout)
-        except WebSocketError:
-            raise PaseoUnavailable("daemon is unreachable") from None
+        except WebSocketError as exc:
+            timed_out = owner_socket and isinstance(exc, WebSocketTimeout)
+            raise PaseoUnavailable("daemon is unreachable", code="timeout" if timed_out else "unavailable") from None
         try:
             hello = {
                 "type": "hello",
                 "clientId": self._client_id,
                 "clientType": "cli",
                 "protocolVersion": PROTOCOL_VERSION,
-                "auth": {"kind": "localCredential", "token": self._read_credential(home)},
                 "capabilities": dict(HELLO_CAPABILITIES),
                 "clientInfo": {"name": "hejo-studio", "appKind": "cli"},
             }
+            if not owner_socket:
+                hello["auth"] = {"kind": "localCredential", "token": self._read_credential(home)}
             try:
                 ws.send_text(json.dumps(hello))
             finally:
-                hello["auth"] = None
+                hello.pop("auth", None)
                 del hello
             info = self._await_server_info(ws)
         except BaseException:

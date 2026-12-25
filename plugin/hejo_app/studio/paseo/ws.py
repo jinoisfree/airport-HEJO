@@ -32,6 +32,10 @@ class WebSocketError(Exception):
     """연결·프레임 오류. 메시지에는 주고받은 본문을 넣지 않는다."""
 
 
+class WebSocketTimeout(WebSocketError):
+    """연결이나 핸드셰이크가 제한 시간 안에 끝나지 않았다."""
+
+
 class WebSocketClosed(WebSocketError):
     def __init__(self, code: int | None, reason: str = ""):
         super().__init__(f"connection closed ({code})")
@@ -190,7 +194,7 @@ class WebSocket:
             while b"\r\n\r\n" not in raw:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    raise WebSocketError("handshake timed out")
+                    raise WebSocketTimeout("handshake timed out")
                 sock.settimeout(remaining)
                 chunk = sock.recv(4096)
                 if not chunk:
@@ -203,6 +207,9 @@ class WebSocket:
         except WebSocketError:
             sock.close()
             raise
+        except TimeoutError:
+            sock.close()
+            raise WebSocketTimeout("connection timed out") from None
         except (OSError, UnicodeError):
             sock.close()
             raise WebSocketError("connection failed") from None

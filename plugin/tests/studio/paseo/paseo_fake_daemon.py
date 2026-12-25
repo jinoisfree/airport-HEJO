@@ -1,4 +1,6 @@
-"""시험용 가짜 Paseo 데몬(표준 라이브러리, 스레드). 임의 루프백 포트에서만 연다.
+"""시험용 가짜 Paseo 데몬(표준 라이브러리, 스레드). 임의 루프백 포트나 지정한 유닉스 소켓에서만 연다.
+
+유닉스 소켓(unix_path)에서는 새 Paseo의 전용 소켓처럼 인증 없는 hello만 받고, auth 키가 있으면 거절한다.
 
 @getpaseo/server 0.21.1의 봉투를 흉내 낸다: 클라이언트 → {"type":"hello",…} / {"type":"session","message":{…,"requestId"}},
 데몬 → {"type":"session","message":{"type":"status","payload":{"status":"server_info",…}}} 와
@@ -11,6 +13,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 import socket
 import struct
 import threading
@@ -93,9 +96,18 @@ class _Peer:
 
 
 class FakeDaemon:
-    def __init__(self, token: str, *, local_credential_auth: bool = True, features: dict | None = None):
+    def __init__(self, token: str, *, local_credential_auth: bool | None = True, features: dict | None = None,
+                 unix_path: str | None = None, reject_hello: bool = False, mute: str | None = None):
+        """local_credential_auth None이면 server_info에서 그 필드를 뺀다. mute는 연결만 받고 "handshake" 또는
+        "hello"부터 답하지 않는다."""
         self.token = token
         self.local_credential_auth = local_credential_auth
+        self.unix_path = unix_path
+        self.reject_hello = reject_hello
+        self.mute = mute
+        self.hello_auth_present: list[bool] = []   # 받은 hello 원문마다 auth 키가 있었는지
+        self._accepted: list[int] = []             # 받은 TCP 연결의 상대 포트(받은 순서)
+        self._probes = 0
         self.features = {
             "creationLifecycle": True, "toolPolicyEvaluation": True, "providerOptionControls": True,
             "nonAgentMessageQueue": True, "providerSubagents": True, "projectedSubagentTimeline": True,
@@ -143,18 +155,37 @@ class FakeDaemon:
         self.ping_first = False                    # 응답 전에 ping 프레임을 보낸다
         self.fragment = False                      # 응답을 조각 프레임으로 보낸다
         self.oversize_next = 0                     # 다음 응답 앞에 이 크기의 텍스트 프레임을 보낸다
-        self._srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self._srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self._srv.bind(("127.0.0.1", 0))
+        if unix_path is not None:
+            self._srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self._srv.bind(unix_path)
+            os.chmod(unix_path, 0o600)
+            self.port = 0
+        else:
+            self._srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            self._srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            self._srv.bind(("127.0.0.1", 0))
+            self.port = self._srv.getsockname()[1]
         self._srv.listen(16)
-        self.port = self._srv.getsockname()[1]
         self._stop = False
         self._thread = threading.Thread(target=self._accept, daemon=True)
         self._thread.start()
 
     @property
     def endpoint(self) -> str:
-        return f"127.0.0.1:{self.port}"
+        return f"unix://{self.unix_path}" if self.unix_path is not None else f"127.0.0.1:{self.port}"
+
+    def tcp_connections(self) -> int:
+        """지금까지 받은 TCP 연결 수. 대기열에 남은 연결을 놓치지 않도록, 확인용 연결을 하나 넣고 그것이 받아질
+        때까지 기다린 뒤 센다(받는 순서는 들어온 순서다). 확인용 연결은 세지 않는다."""
+        before = len(self._accepted)
+        with socket.create_connection(("127.0.0.1", self.port), timeout=5.0) as probe:
+            port = probe.getsockname()[1]
+            deadline = time.monotonic() + 5.0
+            while port not in self._accepted[before:]:
+                assert time.monotonic() < deadline, "probe connection was not accepted"
+                time.sleep(0.005)
+        self._probes += 1
+        return len(self._accepted) - self._probes
 
     def stop(self) -> None:
         self._stop = True
@@ -216,9 +247,11 @@ class FakeDaemon:
     def _accept(self) -> None:
         while not self._stop:
             try:
-                sock, _ = self._srv.accept()
+                sock, peer = self._srv.accept()
             except OSError:
                 return
+            if self.unix_path is None:
+                self._accepted.append(peer[1])
             threading.Thread(target=self._serve, args=(sock,), daemon=True).start()
 
     def _handshake(self, peer: _Peer) -> bool:
@@ -244,6 +277,10 @@ class FakeDaemon:
     def _serve(self, sock: socket.socket) -> None:
         peer = _Peer(sock)
         try:
+            if self.mute == "handshake":
+                while sock.recv(4096):
+                    pass
+                return
             if not self._handshake(peer):
                 return
             hello_done = False
@@ -289,14 +326,21 @@ class FakeDaemon:
         auth = msg.get("auth") or {}
         ok = auth.get("kind") == "localCredential" and auth.get("token") == self.token
         record = dict(msg, auth={"kind": auth.get("kind"), "matched": ok})
+        if self.unix_path is not None:
+            ok = "auth" not in msg                 # 전용 소켓은 소켓 권한이 인증이다
         with self.lock:
             self.hellos.append(record)
-        if not ok:
+            self.hello_auth_present.append("auth" in msg)
+        if self.mute == "hello":
+            return True
+        if not ok or self.reject_hello:
             peer.send_json({"type": "hello.rejected", "reason": "incorrect_password", "accepts": ["password"]})
             peer.close(4401, "Incorrect password")
             return False
         info = {"status": "server_info", "protocolVersion": 1, "serverId": "srv-fake", "hostname": "fake",
                 "version": "0.21.1", "localCredentialAuth": self.local_credential_auth, "features": self.features}
+        if self.local_credential_auth is None:
+            del info["localCredentialAuth"]
         peer.send_json({"type": "session", "message": {"type": "status", "payload": info}})
         # 요청하지 않은 방송도 섞어 보낸다(연결부는 무시해야 한다).
         peer.send_json({"type": "session", "message": {"type": "status", "payload": {"status": "noise"}}})
