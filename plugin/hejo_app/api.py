@@ -24,6 +24,7 @@ from starlette.background import BackgroundTask
 from . import agent_photo, errors, ratings, runtime
 from . import machines
 from .artifacts import api as artifacts_api
+from .request_body import optional_body as _optional_body, required_body as _body
 from .schedules import api as schedules_api
 from .runner import HermesError, HermesUnavailable
 from .store import StoreError
@@ -109,24 +110,6 @@ async def finance(request: Request):
     except ValueError:
         raise errors.invalid_request("가계부 입력값과 거래 상태를 확인해 주세요.") from None
     return JSONResponse({"rows": result})
-
-
-async def _body(request: Request) -> Any:
-    raw = await request.body()
-    if not raw.strip():
-        raise errors.invalid_request("요청 본문이 필요합니다.")
-    try:
-        return json.loads(raw)
-    except (ValueError, UnicodeDecodeError):
-        raise errors.invalid_request("요청 본문이 올바른 JSON이 아닙니다.") from None
-
-
-async def _optional_body(request: Request) -> Any:
-    """본문이 비어 있어도 되는 요청(`interrupt`): 비면 `None`."""
-    raw = await request.body()
-    if not raw.strip():
-        return None
-    return await _body(request)
 
 
 def _query(request: Request) -> dict[str, str]:
