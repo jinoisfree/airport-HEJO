@@ -128,13 +128,51 @@ func runningScene(_ server: MockHejoServer, secondsAgo: Int = 12) {
         guard case .question(let question) = m.pendingForSelectedTopic[0] else { Issue.record("질문이 아니다"); return }
         var answer = QuestionAnswers.toggled(current: nil, choice: "월별", multiSelect: true)
         answer = QuestionAnswers.toggled(current: answer, choice: "카테고리별", multiSelect: true)
-        #expect(answer == "월별, 카테고리별")
         let payload = QuestionAnswers.payload(for: question, answers: ["q1": answer])
+        #expect(payload["q1"] == "월별, 카테고리별")
         await m.perform(.respondQuestion(m.pendingForSelectedTopic[0], answers: payload))
         let post = h.server.sent("POST", "/pending/pnd_q/respond")
         #expect(post.count == 1)
         #expect(post[0].json["answers"] == .object(["q1": .string("월별, 카테고리별"), "q2": .null]))
         #expect(m.pendingForSelectedTopic.isEmpty)
+    }
+
+    @Test func h2_singleChoiceWithCommaIsOneOption() {
+        let answer = QuestionAnswers.toggled(current: nil, choice: "서울, 부산", multiSelect: false)
+        #expect(QuestionAnswers.isSelected(current: answer, choice: "서울, 부산"))
+        #expect(!QuestionAnswers.isSelected(current: answer, choice: "서울"))
+        #expect(QuestionAnswers.toggled(current: answer, choice: "대전", multiSelect: false) == ["대전"])
+    }
+
+    @Test func h2_multiChoiceWithCommaSurvivesTopicSwitchAndDeselectsAsOne() async throws {
+        let h = await TerminalHarness.make { server in
+            let card = Fixture.question("pnd_q", topic: "topic_a")
+                .replacingOccurrences(of: #""월별","카테고리별""#, with: #""서울, 부산","서울","대전""#)
+            server.plugin("GET", "/pending", .ok(Fixture.pendingList([card])))
+            server.plugin("POST", "/pending/pnd_q/respond", .ok(#"{"id":"pnd_q","kind":"question","state":"resolved","answers":{"q1":"대전","q2":"메모, 그대로"},"resolved_by":"user","resolved_at":"2026-01-01T00:15:00Z"}"#))
+        }
+        defer { h.cleanup() }
+        let model = h.model
+        try #require(await waitUntil { model.pendingForSelectedTopic.count == 1 })
+        let item = try #require(model.pendingForSelectedTopic.first)
+        guard case .question(let question) = item else { Issue.record("질문이 아니다"); return }
+        let first = QuestionAnswers.toggled(current: nil, choice: "서울, 부산", multiSelect: true)
+        let cleared = QuestionAnswers.toggled(current: first, choice: "서울, 부산", multiSelect: true)
+        #expect(QuestionAnswers.payload(for: question, answers: ["q1": cleared, "q2": [""]]) == ["q1": nil, "q2": nil])
+        let both = QuestionAnswers.toggled(current: first, choice: "대전", multiSelect: true)
+        model.updateAnswers(["q1": both, "q2": ["메모, 그대로"]], for: item)
+        await model.perform(.selectTopic("topic_b"))
+        #expect(model.pendingForSelectedTopic.isEmpty)
+        await model.perform(.selectTopic("topic_a"))
+        try #require(await waitUntil { model.pendingForSelectedTopic == [item] })
+        var answers = model.answers(for: item)
+        #expect(QuestionAnswers.isSelected(current: answers["q1"], choice: "서울, 부산"))
+        #expect(!QuestionAnswers.isSelected(current: answers["q1"], choice: "서울"))
+        answers["q1"] = QuestionAnswers.toggled(current: answers["q1"], choice: "서울, 부산", multiSelect: true)
+        await model.perform(.respondQuestion(item, answers: QuestionAnswers.payload(for: question, answers: answers)))
+        let posts = h.server.sent("POST", "/pending/pnd_q/respond")
+        #expect(posts.map(\.json) == [["answers": .object(["q1": .string("대전"), "q2": .string("메모, 그대로")])]])
+        #expect(model.pendingForSelectedTopic.isEmpty)
     }
 
     // H2: 카드가 열린 채 대화창에 직접 답하면 글을 끼워 넣고 그 글을 카드의 답으로 보내 카드를 닫는다.

@@ -138,6 +138,30 @@ struct ScheduleDeskTests {
         #expect(left && !model.navigation.showingSchedule && model.schedules.state.editor == nil)
     }
 
+    @Test("예약 작성 중 대화 이동을 취소하면 복귀할 곳이 유지되고, 확인하면 선택한 대화로 간다", arguments: [true, false])
+    func changingChatWhileWriting(cancel: Bool) async throws {
+        let harness = await opened()
+        defer { harness.cleanup() }
+        let model = harness.model
+        model.selectTopic("topic_b")
+        model.openSchedule()
+        model.schedules.send(.talkToHead)
+        try #require(await waitUntil { model.selectedTopicID == ControlRoomScene.topicID })
+        model.schedules.send(.newSchedule(text: "", profile: nil))
+        try #require(await waitUntil { model.schedules.state.editor != nil })
+        model.schedules.send(.setEditorDirty(true))
+        let moved = model.openInChat { $0.selectProject("proj_a", topic: "topic_a") }
+        #expect(!moved && model.schedules.state.prompt == .discardDraft)
+        if cancel {
+            model.schedules.send(.cancelPrompt)
+            #expect(model.navigation.showingSchedule && model.deskReturn?.topicID == "topic_b")
+            model.navigation.leave { model.navigation.showChat() }
+        }
+        model.schedules.send(.confirmPrompt)
+        let destination = cancel ? "topic_b" : "topic_a"
+        #expect(await waitUntil { model.navigation.screen == .chat && model.selectedTopicID == destination })
+    }
+
     @Test("받을 대화 목록은 관제실이 맨 앞이고 보관한 대화와 고객 대화는 없다")
     func topicChoices() async {
         let harness = await TerminalHarness.make { server in

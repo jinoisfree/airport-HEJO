@@ -105,6 +105,20 @@ import Testing
         #expect(!TopicDraft().isBrowsingHistory && { var d = TopicDraft(); return !d.historyOlder([]) }())
     }
 
+    @Test func historyNewerStaysInRangeWhenVisibleHistoryShrinks() {
+        var draft = TopicDraft()
+        draft.text = "쓰던 글"
+        let history = ["하나", "둘", "셋"]
+        for _ in history { #expect(draft.historyOlder(history) == true) }
+        var cleared = draft
+        #expect(cleared.historyNewer([]) == true)
+        #expect(cleared.text == "쓰던 글" && !cleared.isBrowsingHistory)
+        #expect(draft.historyNewer(["셋"]) == true)
+        #expect(draft.text == "셋")
+        #expect(draft.historyNewer(["셋"]) == true)
+        #expect(draft.text == "쓰던 글" && !draft.isBrowsingHistory)
+    }
+
     // 규칙: 같은 내용의 재시도는 같은 ID, 내용이 바뀌면 새 ID, 성공 뒤에는 새 ID.
     @Test func submissionTrackerReusesIDForSameContent() {
         var tracker = SubmissionTracker()

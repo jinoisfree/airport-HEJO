@@ -38,6 +38,11 @@ import Testing
         #expect(TerminalFormat.contextPercent(used: 300_000, limit: 200_000, percent: nil) == 100)
     }
 
+    @Test func contextPercentClampsBeforeConvertingToInt() {
+        #expect(TerminalFormat.contextPercent(used: Int.max, limit: 1, percent: nil) == 100)
+        #expect(TerminalFormat.contextPercent(used: Int.min, limit: 1, percent: nil) == 0)
+    }
+
     @Test func tokensAreAbbreviated() {
         #expect(TerminalFormat.tokens(72_000) == "72K")
         #expect(TerminalFormat.tokens(200_000) == "200K")
