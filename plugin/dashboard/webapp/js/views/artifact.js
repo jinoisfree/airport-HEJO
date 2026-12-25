@@ -105,11 +105,11 @@ function createView(artifact, session, ui) {
 
   return {
     run: artifact.run, node, discard,
-    update({ content, error, saving, saveError: failed }, { here, elsewhere }) {
-      isElsewhere = here === 0;
-      waiting.hidden = here + elsewhere === 0;
-      const count = String(here + elsewhere);
-      if (waitingValue.textContent !== count) waitingValue.textContent = count;
+    update({ content, error, saving, saveError: failed }, { count, isHere }) {
+      isElsewhere = !isHere;
+      waiting.hidden = count === 0;
+      const value = String(count);
+      if (waitingValue.textContent !== value) waitingValue.textContent = value;
       const next = error || content;
       if (next !== shown) {
         shown = next;

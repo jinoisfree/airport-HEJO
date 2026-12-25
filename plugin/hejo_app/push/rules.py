@@ -49,14 +49,15 @@ def silent(message: dict[str, Any]) -> bool:
 
 
 def notice(event_type: str, data: dict[str, Any]) -> Notice | None:
-    """이벤트 → 알림. 알림거리가 아니면 `None`. 대화 내용과 주제 제목은 담지 않는다."""
+    """이벤트 → 알림. 알림거리가 아니면 `None`. 대화 내용과 주제 제목은 담지 않는다. 허락·질문은 답할 주제(계약 5절 `origin`)를 연다."""
     if event_type in ("approval.requested", "question.requested"):
         pending = data["pending"]
         if pending["state"] != "pending":
             return None
         kind = event_type.partition(".")[0]
+        answer_topic = (pending.get("origin") or {}).get("topic_id") or pending["topic_id"]
         return Notice(f"{kind}:{pending['id']}", kind, f"{pending['profile']} · {TITLES[kind]}", pending["flight_code"],
-                      pending["topic_id"], pending["id"])
+                      answer_topic, pending["id"])
     if event_type != "message.completed":
         return None
     message = data["message"]

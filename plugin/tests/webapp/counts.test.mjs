@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { initialState } from '../../dashboard/webapp/js/contract.js';
 import { topicSummary } from '../../dashboard/webapp/js/counts.js';
-import { waitingCount } from '../../dashboard/webapp/js/store.js';
+import { marksOf } from '../../dashboard/webapp/js/views/projects.js';
 
 const HEAD = 'proj_example_head';
 const OTHER = 'proj_example_other';
@@ -114,16 +114,46 @@ test('지금 프로젝트의 카드 대기인데 목록에 없으면 다른 곳�
   assert.deepEqual(summary.cardsElsewhere, []);
 });
 
-test('맡긴 주제의 요청은 맡긴 대화를 연 동안만 다른 곳의 일이 아니다', () => {
-  const pending = [ask('x', OTHER, { origin: { topic_id: 'a', project_id: HEAD, message_id: 'msg_example' } })];
+/** 헤드가 `from` 대화에서 다른 프로젝트의 `topicId` 주제에 맡긴 일의 허락 요청. */
+const delegated = (topicId, from, extra = {}) => ask(topicId, OTHER, { origin: { topic_id: from, project_id: HEAD, message_id: 'msg_example' }, ...extra });
+
+test('맡긴 일의 요청은 어느 대화를 열어 두었든 맡긴 대화와 그 프로젝트의 것이다 (AC-8)', () => {
+  const pending = [delegated('x', 'a'), delegated('y', 'a')];
   const items = [topic('b'), topic('a')];
-  const near = state(items, { topicId: 'a', pending });
-  const far = state(items, { topicId: 'b', pending });
-  assert.equal(topicSummary(near).elsewhere, 0);
-  assert.equal(topicSummary(far).elsewhere, 1);
-  // 맥과 같이 맡긴 쪽 프로젝트의 개수에는 넣지 않는다.
-  assert.equal(topicSummary(near).waitingCount, 0);
-  for (const each of [near, far]) assert.equal(topicSummary(each).elsewhere, waitingCount(each).elsewhere);
+  for (const topicId of ['a', 'b', null]) {
+    const summary = topicSummary(state(items, { topicId, pending }));
+    assert.deepEqual([ids(summary.waiting), summary.waitingCount, summary.elsewhere], [['a'], 1, 0], topicId);
+  }
+  // 직원의 프로젝트에서 보면 다른 프로젝트의 주제 하나다.
+  const away = topicSummary(state([topic('x', 'HOLDING', { project_id: OTHER })], { projectId: OTHER, topicId: 'x', pending }));
+  assert.deepEqual([ids(away.waiting), away.waitingCount, away.elsewhere], [[], 0, 1]);
+});
+
+test('맡긴 대화와 직원 주제가 다른 까닭으로도 기다리면 저마다 한 번씩 센다 (AC-8)', () => {
+  const summary = topicSummary(state([topic('a', 'PAGING')], {
+    pending: [ask('a'), delegated('x', 'a'), delegated('y', 'a')], cardTopicIds: ['a', 'x'], cardProjects: { a: HEAD, x: OTHER },
+  }));
+  assert.deepEqual([ids(summary.waiting), summary.waitingCount], [['a'], 1]);
+  // x에는 직원 주제의 고객 카드도 기다린다.
+  assert.deepEqual([summary.cardsElsewhere, summary.elsewhere], [[{ topicId: 'x', projectId: OTHER }], 1]);
+});
+
+test('맡긴 대화를 아직 읽지 못했으면 확인 필요를 확정하지 않는다 (AC-8)', () => {
+  const summary = topicSummary(state([topic('b')], { pending: [delegated('x', 'a')] }));
+  assert.deepEqual([ids(summary.waiting), summary.waitingCount, summary.elsewhere], [[], null, 0]);
+});
+
+test('프로젝트 창의 확인 필요도 답할 주제의 프로젝트에 붙는다 (AC-8)', () => {
+  const marks = (extra) => {
+    const now = state([], { projectId: 'proj_example_third', pending: [delegated('x', 'a'), delegated('y', 'a')], ...extra });
+    // 서버의 요약 상태는 직원 주제가 있는 프로젝트에 남는다.
+    return [[HEAD, 'DEPARTED'], [OTHER, 'HOLDING']].map(([id, status]) => marksOf({ id, status }, now, topicSummary(now)).waiting);
+  };
+  assert.deepEqual(marks(), ['확인 필요 1', '']);
+  assert.deepEqual(marks({ cardTopicIds: ['x'], cardProjects: { x: OTHER } }), ['확인 필요 1', '확인 필요 1']);
+  // 대기를 다 알지 못하면 요약 상태로 안다.
+  assert.deepEqual(marks({ pendingInfo: { loaded: true, truncated: true } }), ['확인 필요', '확인 필요']);
+  assert.deepEqual(marks({ pending: [], pendingInfo: { loaded: false, truncated: false } }), ['', '확인 필요']);
 });
 
 test('프로젝트를 고르기 전에는 다른 프로젝트도 없다', () => {

@@ -2,7 +2,7 @@
 import { ApiError } from './api.js';
 import { LIMITS, errorText } from './contract.js';
 import {
-  advanceDeliveries, applyChatEvent, applyDeliveryEvent, applyEvent, clearPrivate, emptyChat, forgetMessages, hasGap, holdStreams,
+  advanceDeliveries, answerTopic, applyChatEvent, applyDeliveryEvent, applyEvent, clearPrivate, dropOrigins, emptyChat, forgetMessages, hasGap, holdStreams,
   isReply, isSilent, mergeMessagePage, mergePending, mergeProjects, mergeTopicPage, putProject, recordDeliveries, removeTopic,
   replayMessages,
 } from './store.js';
@@ -277,7 +277,7 @@ export function createSession({ api, store, createEventStream }) {
     const topicId = data.topic_id ?? data.topic?.id ?? data.pending?.topic_id ?? null;
     if (type !== 'agent.status' && deleted.has(topicId)) return;
     for (const events of journals) events.push(event);
-    store.update((state) => applyEvent(state, event));
+    store.update((state) => dropOrigins(applyEvent(state, event), deleted));
     const kept = recent.get(topicId);
     if (kept) kept.chat = applyChatEvent(kept.chat, event);
     if (kept || topicId === store.get().topicId) store.update((state) => applyDeliveryEvent(state, event));
@@ -588,7 +588,8 @@ export function createSession({ api, store, createEventStream }) {
     if (stale || run !== pendingRun) return;
     if (ok) {
       const left = (items) => (items || []).filter((item) => !deleted.has(item.topic_id));
-      store.update((state) => mergePending(state, { ...value, items: left(value.items), card_topics: left(value.card_topics) }, events));
+      const list = { ...value, items: left(value.items), card_topics: left(value.card_topics) };
+      store.update((state) => dropOrigins(mergePending(state, list, events), deleted));
     } else {
       store.update((state) => ({ ...state, pendingInfo: { ...state.pendingInfo, loaded: false } }));
     }
@@ -656,9 +657,9 @@ export function createSession({ api, store, createEventStream }) {
     openTopic = known;
     patch({ topicId: id, chat: kept?.chat || emptyChat(id), focusPending, notices: {}, artifact: null });
     const jobs = [readMessages({ restart: true })];
+    // 대기가 생긴 직원 주제를 바로 열 수도 있으므로 답할 주제와 함께 찾는다.
     const waiting = pending.find((item) => item.topic_id === id);
-    const origin = pending.find((item) => item.origin?.topic_id === id)?.origin;
-    const target = known?.project_id || waiting?.project_id || origin?.project_id;
+    const target = known?.project_id || waiting?.project_id || pending.map(answerTopic).find((item) => item.topicId === id)?.projectId;
     if (target && target !== projectId) jobs.push(showProject(target));
     if (!known) jobs.push(findTopic(id));
     await Promise.all(jobs);

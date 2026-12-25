@@ -1,5 +1,6 @@
 // 보안 입력 요청을 읽고 답을 보낸다. 규칙은 계약 6절 '보안 입력 카드', 문구는 맥 SecureInputCenter와 같다.
 // 입력값·그림·키 번호는 함수의 인자와 결과로만 지나간다. 상태, 오류, 안내에 넣지 않는다.
+import { isAnswerableIn } from './store.js';
 
 const POLL_MS = 1500;
 const MODES = ['text', 'keypad', 'picture', 'wait', 'screen'];
@@ -180,7 +181,7 @@ export function createSecure({ api, store, session, timers, window, now }) {
     const { topicId } = state;
     if (topicId === null || state.focusPending !== topicId || !state.pendingInfo.loaded || state.head.state === 'loading') return;
     if (watched === topicId && (!hasRead || state.secure.items.length)) return;
-    if (state.pending.some((item) => item.topic_id === topicId || item.origin?.topic_id === topicId)) return;
+    if (state.pending.some((item) => isAnswerableIn(item, topicId))) return;
     session.clearFocus(topicId);
   }
 

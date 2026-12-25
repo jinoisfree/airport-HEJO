@@ -70,12 +70,32 @@ export function emptyChat(topicId) {
   return { topicId, items: [], before: null, loading: topicId !== null, loadingOlder: false, error: null, streams: {}, refresh: 0 };
 }
 
-/** 내 답을 기다리는 주제의 수. 위임된 대기는 맡긴 주제(origin)에서도 답할 수 있으므로 지금 화면(`here`)의 대기로 본다. */
+/**
+ * 대기의 답할 주제와 그 프로젝트(계약 5절 origin). 헤드가 맡긴 일의 대기는 맡긴 대화다. 목록·숫자·알림이 모두 이것을 연다.
+ * @param {import('./contract.js').Pending} item
+ */
+export function answerTopic({ origin, topic_id: topicId, project_id: projectId }) {
+  return origin ? { topicId: origin.topic_id, projectId: origin.project_id } : { topicId, projectId };
+}
+
+/** 그 주제의 화면에 카드를 보이고 답을 받는 대기인가. 답할 주제뿐 아니라 대기가 생긴 직원 주제에서도 보인다. */
+export const isAnswerableIn = (item, topicId) => item.topic_id === topicId || answerTopic(item).topicId === topicId;
+
+/** 내 답을 기다리는 주제의 수와, 그중 지금 화면에서 답할 수 있는 것이 있는지. */
 export function waitingCount({ topicId, pending, cardTopicIds }) {
-  const ids = new Set([...pending.map((item) => item.topic_id), ...cardTopicIds]);
-  const near = new Set([topicId, ...pending.filter((item) => item.origin?.topic_id === topicId).map((item) => item.topic_id)]);
-  const here = [...ids].filter((id) => near.has(id)).length;
-  return { here, elsewhere: ids.size - here };
+  const ids = new Set([...pending.map((item) => answerTopic(item).topicId), ...cardTopicIds]);
+  return { count: ids.size, isHere: ids.has(topicId) || pending.some((item) => isAnswerableIn(item, topicId)) };
+}
+
+/** 원래 주제가 지워졌거나 보관된 대기에서 서버의 새 응답처럼 origin을 뺀다(계약 5절). 답할 주제가 직원 주제가 된다. @param {Set<string>} topicIds */
+export function dropOrigins(state, topicIds) {
+  const isGone = ({ origin }) => Boolean(origin) && topicIds.has(origin.topic_id);
+  if (!state.pending.some(isGone)) return state;
+  return { ...state, pending: state.pending.map((item) => {
+    if (!isGone(item)) return item;
+    const { origin: _, ...rest } = item;
+    return rest;
+  }) };
 }
 
 // ---- 이벤트 ----
@@ -272,10 +292,11 @@ function applyPendingEvent(state, { type, data }) {
     const { id, project_id: projectId, archived, status, pending_count: count, dev_link: link } = data.topic;
     // 허락·질문 없이 HOLDING이면 고객 카드가, 개발 짝에 attention이 있으면 개발 결정이 답을 기다린다(계약 8절).
     const waits = !archived && ((status === 'HOLDING' && count === 0) || Boolean(link?.attention));
-    if (waits === state.cardTopicIds.includes(id)) return state;
+    const next = archived ? dropOrigins(state, new Set([id])) : state;
+    if (waits === next.cardTopicIds.includes(id)) return next;
     return waits
-      ? { ...state, cardTopicIds: [...state.cardTopicIds, id], cardProjects: { ...state.cardProjects, [id]: projectId } }
-      : dropCard(state, id);
+      ? { ...next, cardTopicIds: [...next.cardTopicIds, id], cardProjects: { ...next.cardProjects, [id]: projectId } }
+      : dropCard(next, id);
   }
   if (type === 'approval.resolved' || type === 'question.resolved') {
     const pending = state.pending.filter((item) => item.id !== data.pending_id);
@@ -483,7 +504,7 @@ export function forgetMessages(state, items) {
   return deliveries === state.deliveries && ratings === state.ratings ? state : { ...state, deliveries, ratings };
 }
 
-/** 지워진 주제의 흔적을 모두 뺀다. 열려 있었다면 대화를 닫는 것은 session이 한다. */
+/** 지워진 주제의 흔적을 모두 뺀다. 그 주제가 맡긴 일의 대기는 직원 주제에 남는다. 열려 있었다면 대화를 닫는 것은 session이 한다. */
 export function removeTopic(state, id) {
   const others = (items, key) => items.filter((item) => item[key] !== id);
   const { [id]: _draft, ...drafts } = state.drafts;
@@ -491,7 +512,7 @@ export function removeTopic(state, id) {
   return {
     ...dropCard(state, id), drafts, unread,
     topics: { ...state.topics, items: others(state.topics.items, 'id') },
-    pending: others(state.pending, 'topic_id'),
+    pending: others(dropOrigins(state, new Set([id])).pending, 'topic_id'),
     sends: others(state.sends, 'topicId'),
   };
 }

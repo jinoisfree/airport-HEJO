@@ -5,7 +5,7 @@ import { LIMITS } from '../../dashboard/webapp/js/contract.js';
 import { createEventStream } from '../../dashboard/webapp/js/events.js';
 import { createOutbox } from '../../dashboard/webapp/js/outbox.js';
 import { createSession } from '../../dashboard/webapp/js/session.js';
-import { createStore } from '../../dashboard/webapp/js/store.js';
+import { answerTopic, createStore } from '../../dashboard/webapp/js/store.js';
 
 const settle = async () => { for (let i = 0; i < 3; i += 1) await new Promise((resolve) => { setImmediate(resolve); }); };
 const fail = (kind, code = null) => new ApiError({ kind, code });
@@ -153,6 +153,28 @@ test('다른 프로젝트의 대기 주제를 열면 프로젝트를 맞춘다',
   const env = await setup({ pending: () => pendings(approval('pnd', 't9', 'p2')) }).ready();
   await env.session.selectTopic('t9');
   assert.deepEqual([env.state.projectId, env.state.topicId, env.state.topics.items.map((item) => item.id)], ['p2', 't9', ['t9']]);
+});
+
+test('알림이 가리킨 맡긴 대화를 열면 그 프로젝트로 옮긴다 (AC-10)', async () => {
+  const origin = { topic_id: 't9', project_id: 'p2', message_id: 't9_1' };
+  const env = await setup({ pending: () => pendings(approval('pnd', 't1', 'p1', { origin })) }).ready();
+  assert.equal(env.state.projectId, 'p1');
+  const opened = env.session.openFromLink({ topicId: 't9' });
+  assert.deepEqual([env.state.topicId, env.state.projectId], ['t9', 'p2'], '주제를 따로 읽기 전에 대기로 안다');
+  await opened;
+  assert.deepEqual([env.state.projectId, env.state.topicId, env.state.pending.length], ['p2', 't9', 1]);
+});
+
+test('맡긴 대화를 지운 뒤에는 늦게 온 대기도 직원 주제의 것이다', async () => {
+  const waiting = approval('pnd', 't9', 'p2', { origin: { topic_id: 't2', project_id: 'p1', message_id: 't2_1' } });
+  const env = await setup({ pending: () => pendings(waiting) }).ready();
+  await env.session.deleteTopic('t2');
+  const targets = () => env.state.pending.map((item) => [item.id, answerTopic(item).topicId]);
+  assert.deepEqual(targets(), [['pnd', 't9']]);
+  env.emit('approval.requested', { pending: { ...waiting, id: 'late' } });
+  assert.deepEqual(targets(), [['pnd', 't9'], ['late', 't9']]);
+  await env.live(true);
+  assert.deepEqual(targets(), [['pnd', 't9']]);
 });
 
 test('프로젝트를 바꾸면 그 프로젝트의 첫 주제를 열고, 열린 주제와 프로젝트는 늘 맞는다 (AC3)', async () => {
