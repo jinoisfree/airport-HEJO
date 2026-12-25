@@ -65,6 +65,25 @@ import Testing
         #expect([9, 10].contains(later.frame.row) && later.looking)
     }
 
+    // 따라보는 동안 방향 경계와 몸통 중심에서 직전 시선을 유지하고, 추적이 끊기면 잊는다.
+    @Test func lookDirectionPersistsOnlyWhileTracking() {
+        var engine = PetPoseEngine(now: 0)
+        func point(_ time: TimeInterval, _ dx: CGFloat, _ dy: CGFloat) -> PetAnimationFrame {
+            engine.update(input(time) {
+                $0.pointer = CGPoint(x: body.midX + dx, y: body.midY + dy)
+                $0.reducedMotion = true
+            }).frame
+        }
+        let up = PetAnimationFrame(row: 9, column: 0)
+        let next = PetAnimationFrame(row: 9, column: 1)
+        #expect(point(1, 0, 40) == up)
+        #expect(point(2, 8.5, 40) == up) // 약 12°
+        #expect(point(3, 10, 40) == next) // 약 14°
+        #expect(point(4, 0, 0) == next)
+        _ = point(5, 1000, 1000)
+        #expect(point(6, 0, 0).row == 0)
+    }
+
     // 규칙: 따라보기는 들어온 뒤 10초 동안 이어지고(몸통을 벗어나도), 10초가 되면 끝난다. 거리 반경은 없다.
     @Test func lookingLastsTenSeconds() {
         var engine = PetPoseEngine(now: 0)

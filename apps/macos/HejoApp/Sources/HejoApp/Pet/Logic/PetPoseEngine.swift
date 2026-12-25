@@ -41,6 +41,7 @@ struct PetPoseEngine {
     private(set) var activity: PetActivity
     private var doze = PetDoze()
     private var pointer = PetPointerInteraction()
+    private var previousLook: PetAnimationFrame?
     private var playback = PetChatPlayback()
     private var currentAnimation = PetAnimation.idle
     private var animationStarted: TimeInterval
@@ -59,7 +60,8 @@ struct PetPoseEngine {
     mutating func update(_ input: PetPoseInput) -> PetPoseOutput {
         let now = input.now
         var activityPose = activity.pose(now: now, asked: input.asked, typing: input.typing, failed: input.failed, paused: input.paused)
-        if input.terminalOpen && activityPose == .doze { activityPose = .idle }
+        let lastLook = previousLook
+        previousLook = nil
         if input.paused {
             let still = PetAnimationTimeline.frame(for: .idle, elapsed: now, reducedMotion: true)
             return PetPoseOutput(frame: still, activityPose: .idle, jumpElapsed: nil, looking: false, animation: .idle)
@@ -96,7 +98,8 @@ struct PetPoseEngine {
             var isLooking = input.previewLook
             if case .looking = phase { isLooking = true }
             if isLooking {
-                frame = PetAnimationTimeline.lookFrame(from: center, toward: input.pointer, previous: frame) ?? frame
+                previousLook = PetAnimationTimeline.lookFrame(from: center, toward: input.pointer, previous: lastLook)
+                frame = previousLook ?? frame
                 looking = true
             }
         }

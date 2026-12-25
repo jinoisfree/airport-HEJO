@@ -291,12 +291,6 @@ struct BeltSimulation: Sendable {
         return brushed
     }
 
-    private func wrap(_ d: CGFloat) -> CGFloat {
-        let s = span
-        let r = d.truncatingRemainder(dividingBy: s)
-        return r < 0 ? r + s : r
-    }
-
     // MARK: 추격과 검거 (시안의 plan·stepArrest)
 
     /// 다음 추격을 정한다: 인원, 결과(넘어짐 30%, 넘어지지 않으면 4/7이 검거), 시작 지점.
