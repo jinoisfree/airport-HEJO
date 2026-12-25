@@ -11,6 +11,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var activityPanel: DeviceActivityPanel?
     private var pet: PetController?
     private var settingsContext: SettingsContext?
+    /// 헤드가 바꾼 이 맥의 설정을 받아 적용하고 보고한다.
+    private var remoteSettings: RemoteSettingsSync?
     private var updater: AppUpdater?
     private var updateMenu: UpdateMenuItems?
     private var statusItem: (any StatusItemControlling)?
@@ -110,6 +112,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.onOpenSettings = { [weak model] tab in
             model?.navigation.openSettings(SettingsTab(rawValue: tab) ?? .agents)
         }
+        remoteSettings = RemoteSettingsSync(
+            client: { [weak model] in model?.pluginClient }, server: { [weak context] in context?.connection.activeAddress },
+            values: RemoteSettingValues(context: context),
+            actions: RemoteSettingActions(context: context, openScreen: { [weak terminal, weak pet, weak model] anchor in
+                if let pet { pet.openTerminal() } else { terminal?.show(makeKey: true) }
+                model?.navigation.openSettings(anchor.tab, target: anchor)
+            }))
         connectNotifications(environment.services.notifications, dispatcher: context.notificationDispatcher)
         updater.attach(terminal: terminal, pet: pet, settingsVisible: { [weak terminal] in
             guard let terminal else { return false }
@@ -143,7 +152,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// 연결된 서버의 이벤트를 알림 정책으로 보내고(허락·질문·완료·실패), 시스템 알림을 누르면 터미널에서 그 주제를 연다.
     func connectNotifications(_ notifications: any NotificationControlling, dispatcher: NotificationDispatcher) {
         guard let model = terminal?.model else { return }
-        model.onEvent = { [weak model, weak dispatcher] event in
+        model.onEvent = { [weak self, weak model, weak dispatcher] event in
+            self?.remoteSettings?.handle(event)
             let connection = model?.pluginClient?.connectionID
             dispatcher?.connectionChanged(to: connection)
             Task { [weak model, weak dispatcher] in
@@ -179,8 +189,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         dispatcher.connectionChanged(to: connected ? model.pluginClient?.connectionID : nil)
+        remoteSettings?.connectionChanged(connected: connected)
         openPressedTopic(model)
     }
+
+    func applicationDidBecomeActive(_ notification: Notification) { remoteSettings?.appBecameActive() }
 
     func applicationWillTerminate(_ notification: Notification) {
         terminal?.model.voiceCall.shutDown()

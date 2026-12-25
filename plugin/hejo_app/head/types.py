@@ -847,6 +847,22 @@ class ScheduleP(Protocol):
     def remove(self, profile: str, job_id: str) -> dict[str, Any]: ...
 
 
+class SettingsP(Protocol):
+    """HEJO 설정의 헤드 쪽 창구(`head_settings.desk.SettingsDesk`). 거절은 `Refused`다. 서버의 이벤트 루프를 기다리는 막히는 호출이라
+    도구 스레드에서만 부른다. 턴 조건은 부르는 쪽(도구)이 먼저 본다. 행은 계약 1.9.1절 **설정 다루기**의 모양 그대로다."""
+
+    def list(self, *, topic_id: str, area: str | None = None, profile: str | None = None,
+             project_id: str | None = None) -> list[dict[str, Any]]:
+        """`topic_id`는 헤드가 답하고 있는 주제. 대상을 안 주면 그 주제와 그 프로젝트, 헤드 자신을 본다."""
+        ...
+    def set(self, *, head_profile: str, topic_id: str, delivery_id: str, origin_key: str, key: str, value: Any,
+            profile: str | None = None, project_id: str | None = None,
+            target_topic_id: str | None = None) -> dict[str, Any]:
+        """`topic_id`·`delivery_id`·`origin_key`는 헤드가 답하고 있는 주제·전달·사용자 글. 같은 글의 같은 부탁이면 처음 행을 돌려준다."""
+        ...
+    def open(self, *, screen: str, topic_id: str, origin_key: str) -> dict[str, Any]: ...
+
+
 class FileStoreP(Protocol):
     """`files.HeadFiles(mem, root, private_root)`: 헤드 저장소의 디스크 쪽. `root`는 저장소 폴더, `private_root`는 플러그인 개인
     폴더(`$HERMES_HOME/hejo_app`, 이 안의 경로는 `save`가 거절한다)."""

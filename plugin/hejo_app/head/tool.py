@@ -76,6 +76,7 @@ from .types import (
     ScopeP,
     SearchP,
     SessionFlags,
+    SettingsP,
 )
 
 DEV_TITLE_MAX_CHARS = 120
@@ -375,10 +376,12 @@ class HeadOps:
     def __init__(self, mem: MemoryStoreP, scope: ScopeP, search: SearchP, connector: ConnectorP,  # connect.Connector
                  clean: Callable[[str, str, Iterable[str]], tuple[str, str, tuple[str, ...]] | None], *,
                  files: FileStoreP | None = None, claude: ClaudeMemoryP | None = None, external=None,
-                 dev: Callable[[], DevP | None] | None = None, schedules: Callable[[], ScheduleP | None] | None = None):
+                 dev: Callable[[], DevP | None] | None = None, schedules: Callable[[], ScheduleP | None] | None = None,
+                 settings: Callable[[], SettingsP | None] | None = None):
         self.mem, self.scope, self.search, self.connector, self.clean = mem, scope, search, connector, clean
         self.dev = dev  # 부를 때마다 찾는다(헤드가 개발 작업 서비스보다 먼저 만들어진다)
         self.schedules = schedules
+        self.settings = settings  # 부를 때마다 찾는다(설정 창구는 헤드보다 늦게 만들어진다)
         self.files = files
         self.claude = claude
         self.external = external

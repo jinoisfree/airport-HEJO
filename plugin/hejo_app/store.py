@@ -354,7 +354,44 @@ CREATE TABLE IF NOT EXISTS head_reminders (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS head_reminders_due ON head_reminders(state, due_at)
+CREATE INDEX IF NOT EXISTS head_reminders_due ON head_reminders(state, due_at);
+CREATE TABLE IF NOT EXISTS head_setting_changes (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  card_id TEXT,
+  head_profile TEXT NOT NULL,
+  topic_id TEXT NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+  delivery_id TEXT NOT NULL,
+  origin_key TEXT NOT NULL,
+  digest TEXT NOT NULL,
+  key TEXT NOT NULL,
+  area TEXT NOT NULL,
+  at TEXT NOT NULL,
+  label TEXT NOT NULL,
+  target_label TEXT NOT NULL DEFAULT '',
+  before_value TEXT,
+  after_value TEXT NOT NULL,
+  before_label TEXT NOT NULL,
+  after_label TEXT NOT NULL,
+  note TEXT,
+  mac_only INTEGER NOT NULL DEFAULT 0,
+  undoable INTEGER NOT NULL DEFAULT 0,
+  state TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  sent_at TEXT,
+  resolved_at TEXT,
+  UNIQUE(topic_id, origin_key, digest)
+);
+CREATE INDEX IF NOT EXISTS head_setting_changes_delivery ON head_setting_changes(delivery_id);
+CREATE INDEX IF NOT EXISTS head_setting_changes_state ON head_setting_changes(state);
+CREATE TABLE IF NOT EXISTS app_settings (
+  kind TEXT NOT NULL CHECK(kind IN ('want', 'mac')),
+  id TEXT NOT NULL,
+  revision INTEGER NOT NULL DEFAULT 0,
+  body TEXT NOT NULL,
+  seen_at TEXT NOT NULL,
+  PRIMARY KEY(kind, id)
+)
 """.strip()
 
 # (표, 열, 정의). `messages.head_route`는 연결된 글의 `route`(JSON), `messages.head_brief`는 그 글의 전달에만 붙는 브리핑이다.

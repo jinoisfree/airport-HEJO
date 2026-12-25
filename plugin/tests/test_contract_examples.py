@@ -45,7 +45,8 @@ EXCLUDED_HTTP = {"events-subscribe.json", "app-release-archive-ok.json"}
 # 직원 단위 허용 7개와 질문 대기 시간 1개를 더했다.
 # 헤드가 맡기고 기다리는 주제 1개(topics-get-waiting)를 더했다.
 # 예약 16개를 더했다.
-EXPECTED_HTTP_EXAMPLES = 444  # 기존 탭 연결 대기와 표시 전용 예시 포함
+# 헤드가 바꾸는 설정과 맥 앱 설정 13개를 더했다.
+EXPECTED_HTTP_EXAMPLES = 457  # 기존 탭 연결 대기와 표시 전용 예시 포함
 VOICE_ARTIFACT_EXAMPLE = "messages-send-voice-artifact-invalid.json"
 # 스킬 장터 예시의 공개 원문 대역이 준 글과, 예시마다 기대하는 (공개 원문 받기, AI) 호출 수(계약 6절: 저장된 설명·공개가 아닌 식별자·
 # 형식 오류는 둘 다 0번, 준비물 읽기는 언제나 0번).
@@ -131,7 +132,7 @@ def test_registered_routes_equal_contract_route_table():
     """라우터가 실제로 등록한 (메서드, 경로)와 계약 4절 경로 표 및 6절 확장 경로가 양방향으로 같다(1단계 C7이 못 잡는 행 삭제 보완)."""
     table = contract_route_table()
     registered = registered_routes()
-    assert len(table) == 125  # 예약 8행, 직원 단위 허용 2행, 전용 인증 화면 GET·POST, 스킬 장터 보조 POST 넷, 컴퓨터 1행, 헤드 음성대화 3행, 아티팩트 10행 포함
+    assert len(table) == 129  # 헤드가 바꾸는 설정·맥 앱 설정 4행, 예약 8행, 직원 단위 허용 2행, 전용 인증 화면 GET·POST, 스킬 장터 보조 POST 넷, 컴퓨터 1행, 헤드 음성대화 3행, 아티팩트 10행 포함
     section = CONTRACT.read_text(encoding="utf-8").split("## 6. 경로별 규칙", 1)[1].split("## 7.", 1)[0]
     extra = {(method, path) for methods, path in re.findall(
         r"^- (GET·PUT|GET|PUT|POST|DELETE) (/(?:head/usage|head/skills|messages/\{id\}/rating|ratings/summary|ratings/feedback"

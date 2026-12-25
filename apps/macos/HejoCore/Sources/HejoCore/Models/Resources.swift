@@ -225,13 +225,18 @@ public struct Topic: Sendable, Equatable, Codable, Identifiable {
     public var devLink: DevLink?
     /// 이 주제에서 헤드가 맡기고 결과를 기다리는 직원(맡긴 순서). 없으면 빈 목록이고, 다시 내보낼 때 키를 생략한다.
     public var waitingOn: [WaitingOn]
+    /// 이 주제에 사용자를 기다리는 설정 확인 카드가 있다. 거짓이면 키가 없다.
+    public var settingWaiting: Bool
+    /// 맥 앱이 `GET /app-settings`를 읽을 일이 있다. 거짓이면 키가 없다.
+    public var appRequest: Bool
 
     public init(
         id: String, projectID: String, title: String, flightNo: Int, flightCode: String,
         status: TopicStatus, archived: Bool = false, agents: [String] = [],
         defaultRecipient: DefaultRecipient? = nil, pendingCount: Int = 0,
         createdAt: String, updatedAt: String, lastMessageAt: String? = nil,
-        origin: TopicOrigin? = nil, devLink: DevLink? = nil, waitingOn: [WaitingOn] = []
+        origin: TopicOrigin? = nil, devLink: DevLink? = nil, waitingOn: [WaitingOn] = [],
+        settingWaiting: Bool = false, appRequest: Bool = false
     ) {
         self.id = id
         self.projectID = projectID
@@ -249,6 +254,8 @@ public struct Topic: Sendable, Equatable, Codable, Identifiable {
         self.origin = origin
         self.devLink = devLink
         self.waitingOn = waitingOn
+        self.settingWaiting = settingWaiting
+        self.appRequest = appRequest
     }
 
     /// 글자판 5칸 표시 문자열. `flightNo`가 1보다 작은 비정상 값이면 `FlightNumber.invalidBoardText`.
@@ -269,6 +276,8 @@ public struct Topic: Sendable, Equatable, Codable, Identifiable {
         case origin
         case devLink = "dev_link"
         case waitingOn = "waiting_on"
+        case settingWaiting = "setting_waiting"
+        case appRequest = "app_request"
     }
 
     /// `origin`·`dev_link` 키가 없는 응답(이전 서버)은 `nil`, `waiting_on`이 없으면 빈 목록으로 읽는다.
@@ -291,6 +300,8 @@ public struct Topic: Sendable, Equatable, Codable, Identifiable {
         // 관대하게 읽는다: 객체를 읽지 못해도 `nil`이고 주제 읽기는 실패하지 않는다.
         devLink = (try? c.decodeIfPresent(DevLink.self, forKey: .devLink)).flatMap { $0 }
         waitingOn = (try? c.decodeIfPresent([Lenient<WaitingOn>].self, forKey: .waitingOn))?.compactMap(\.value) ?? []
+        settingWaiting = try c.decodeIfPresent(Bool.self, forKey: .settingWaiting) ?? false
+        appRequest = try c.decodeIfPresent(Bool.self, forKey: .appRequest) ?? false
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -311,6 +322,8 @@ public struct Topic: Sendable, Equatable, Codable, Identifiable {
         try c.encode(origin, forKey: .origin)
         try c.encode(devLink, forKey: .devLink)
         if !waitingOn.isEmpty { try c.encode(waitingOn, forKey: .waitingOn) }
+        if settingWaiting { try c.encode(true, forKey: .settingWaiting) }
+        if appRequest { try c.encode(true, forKey: .appRequest) }
     }
 }
 
@@ -366,6 +379,8 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
     public var artifacts: [MessageArtifact]?
     /// 예약 결과로 들어온 글의 표시. 그 밖의 메시지는 `nil`.
     public var schedule: MessageSchedule?
+    /// 헤드가 이 답에서 바꾸거나 카드로 물은 설정(만든 순서). 없거나 읽지 못하면 `nil`.
+    public var settingChanges: [SettingChange]?
     public var rating: AnswerRating? {
         didSet { ratingProvided = true }
     }
@@ -381,7 +396,7 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
         card: CustomerCard? = nil, attachments: [Attachment]? = nil,
         route: MessageRoute? = nil, delegations: [DelegationLink]? = nil, followUp: Bool = false,
         rating: AnswerRating? = nil, voice: MessageVoice? = nil, artifacts: [MessageArtifact]? = nil,
-        schedule: MessageSchedule? = nil
+        schedule: MessageSchedule? = nil, settingChanges: [SettingChange]? = nil
     ) {
         self.id = id
         self.topicID = topicID
@@ -406,6 +421,7 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
         self.voice = voice
         self.artifacts = artifacts
         self.schedule = schedule
+        self.settingChanges = settingChanges
         self.rating = rating
         self.ratingProvided = rating != nil
     }
@@ -421,6 +437,7 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
         case completedAt = "completed_at"
         case activitiesTruncated = "activities_truncated"
         case followUp = "follow_up"
+        case settingChanges = "setting_changes"
     }
 
     /// `activities`·`activities_truncated` 키가 없는 응답(이전 서버)도 `[]`/`false`로 읽는다.
@@ -450,6 +467,8 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
         voice = try c.decodeIfPresent(MessageVoice.self, forKey: .voice)
         artifacts = try c.decodeIfPresent([MessageArtifact].self, forKey: .artifacts)
         schedule = try c.decodeIfPresent(MessageSchedule.self, forKey: .schedule)
+        // 설정 줄은 덧붙임이라 읽지 못해도 메시지는 보인다.
+        settingChanges = (try? c.decodeIfPresent([SettingChange].self, forKey: .settingChanges)).flatMap { $0 }
         rating = try c.decodeIfPresent(AnswerRating.self, forKey: .rating)
         ratingProvided = c.contains(.rating)
     }
@@ -488,6 +507,7 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
             try c.encode(artifacts, forKey: .artifacts)
         }
         try c.encodeIfPresent(schedule, forKey: .schedule)
+        if let settingChanges, !settingChanges.isEmpty { try c.encode(settingChanges, forKey: .settingChanges) }
     }
 }
 

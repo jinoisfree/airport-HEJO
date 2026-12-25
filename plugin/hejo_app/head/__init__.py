@@ -36,7 +36,7 @@ from .scope import Scope
 from .search import Search
 from .summarizer import Summarizer
 from .tool import HeadOps
-from .types import JOB_REBUILD, ConnectRequest, ConnectResult, DevP, RecallPlan, Refused, RelayRequest, ScheduleP, SessionFlags
+from .types import JOB_REBUILD, ConnectRequest, ConnectResult, DevP, RecallPlan, Refused, RelayRequest, ScheduleP, SessionFlags, SettingsP
 from .worker import Worker
 
 log = logging.getLogger("hejo_app")
@@ -61,7 +61,8 @@ class Head:
                  wake_enter: Callable[[str, str], None] = lambda profile, session_id: None,
                  wake_exit: Callable[[str, str], None] = lambda profile, session_id: None,
                  dev: "Callable[[], DevP | None] | None" = None,
-                 schedules: "Callable[[], ScheduleP | None] | None" = None):
+                 schedules: "Callable[[], ScheduleP | None] | None" = None,
+                 settings: "Callable[[], SettingsP | None] | None" = None):
         self.mem = MemoryStore(store)
         # 먼저 말 걸기(계약 6절): 도구 관문 준비 판정과 깨우기 세션 표시는 runtime(프로세스 메모리)이 갖고 조립 때 넣는다
         self.guard_ready, self.wake_enter, self.wake_exit = guard_ready, wake_enter, wake_exit
@@ -85,7 +86,7 @@ class Head:
         self.relay = Relay(self.mem, self.scope, post, screen.mask)
         self.ops = HeadOps(self.mem, self.scope, self.search, self.connector, screen.clean_item,
                            files=self.files, claude=self.claude, external=self.external, dev=dev,
-                           schedules=schedules)
+                           schedules=schedules, settings=settings)
         self.api = HeadApi(self.mem, self.scope, self.search, self.worker, self.consolidator, screen.clean_item)
         self.reminders = Reminders(self.mem, self.scope, clock, wake, lambda profile: self.guard_ready(profile), screen.mask)
         self.worker.tick = self.reminders.tick  # 작업 루프가 HEAD_WAKE_TICK_SECONDS마다 부른다
@@ -408,6 +409,8 @@ class HeadDesk:
         except BaseException:
             await self._revert(profile if turned_on else "", previous if turned_off else "")
             raise
+        if profile != previous and self.service.head_settings is not None:
+            self.service.head_settings.head_changed(previous)
         await self._sync_space(known)
         return previous
 

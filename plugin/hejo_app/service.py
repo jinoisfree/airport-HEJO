@@ -268,6 +268,7 @@ class Service:
         self.head = None       # `head.Head`(runtime이 만든 뒤 넣는다). 없으면 헤드 기능 전체가 없다
         self.artifacts: ArtifactRepo | None = None  # runtime이 만든 뒤 넣는다
         self.head_desk = None  # `head.HeadDesk`
+        self.head_settings = None  # `head_settings.desk.SettingsDesk`(runtime이 넣는다)
         self.schedules: Schedules | None = None  # runtime이 만든 뒤 넣는다
         self.daily_offers = {}
         engine.natural = self.natural
@@ -346,6 +347,9 @@ class Service:
 
     async def _web(self, profile: str):
         return next((t for t in await self._toolsets(profile) if t.name == "web"), None)
+
+    def _is_head(self, profile: str) -> bool:
+        return self.head is not None and bool(profile) and self.head.scope.head() == profile
 
     async def natural(self, topic, profile, message):
         """원문만 관리 입력으로 쓴다. 예약 실행은 일반 직원 턴으로 보낸다.
@@ -432,9 +436,9 @@ class Service:
         result = await self.control.handle(self, *key, text)
         if result is None and re.search(r"검색|뉴스|기사|예약|도구", text):
             try:
-                return None, capability_guide(await self._toolsets(profile))
+                return None, capability_guide(await self._toolsets(profile), head=self._is_head(profile))
             except errors.ApiError:
-                return None, capability_guide(None)
+                return None, capability_guide(None, head=self._is_head(profile))
         return result, ""
 
     # -- 채팅의 매일 예약(계약 1.12절). 막히는 호출은 다른 스레드에서 한다 ----------------------------------------------------
@@ -1121,6 +1125,8 @@ class Service:
             if self._topic_busy(topic_id):
                 raise errors.ApiError(409, "topic_busy", "대기 중이거나 실행 중인 전달·허락·질문이 있어 보관할 수 없습니다.")
             self.store.run("UPDATE topics SET archived = 1 WHERE id = ?", (topic_id,))
+            if self.head_settings is not None:
+                self.head_settings.topic_archived(topic_id)  # 기다리는 설정 카드를 닫는다(아래 알림이 바뀐 값을 싣는다)
             self.announcer.card_author(topic_id)  # 고객 카드 대기 주제면 작성자가 HOLDING에서 빠진다: agent.status가 먼저(11.4절 7항)
             self.announcer.topic(topic_id)
         return self.views.topic_by_id(topic_id)
@@ -1405,15 +1411,17 @@ class Service:
         return {"items": items, "count": len(items), "truncated": truncated, "card_topics": card_topics[:PENDING_MAX_ITEMS]}
 
     def _card_topics(self, project_id: str | None, topic_id: str | None) -> list[dict[str, str]]:
-        """고객 카드 대기 주제에 개발 결정 대기가 있는 헤드 주제를 합친다(보관 제외, 주제당 한 번, created_at·topic_id 오름차순, 자르기 전)."""
+        """고객 카드 대기 주제에 개발 결정 대기와 설정 확인 카드가 있는 헤드 주제를 합친다(보관 제외, 주제당 한 번, created_at·topic_id
+        오름차순, 자르기 전)."""
         found = status.pending_card_topics(self.store, project_id, topic_id)
-        if self.views.dev_waits is None:
-            return found
-        try:
-            waiting = set(self.views.dev_waits())
-        except Exception as exc:  # 개발 쪽 읽기 실패가 기존 대기 목록을 막지 않는다
-            log.warning("개발 결정 대기 읽기 실패: %s", type(exc).__name__)
-            return found
+        waiting: set[str] = set()
+        for read in (self.views.dev_waits, self.views.setting_waits):
+            if read is None:
+                continue
+            try:
+                waiting.update(read())
+            except Exception as exc:  # 한쪽 읽기 실패가 기존 대기 목록을 막지 않는다
+                log.warning("카드 대기 읽기 실패: %s", type(exc).__name__)
         for waiting_id in waiting - {c["topic_id"] for c in found}:
             row = self.store.one("SELECT id, project_id, created_at FROM topics WHERE id = ? AND archived = 0", (waiting_id,))
             if row is None or (project_id and row["project_id"] != project_id) or (topic_id and row["id"] != topic_id):

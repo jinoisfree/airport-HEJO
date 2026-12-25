@@ -25,8 +25,8 @@ TEMPLATE_IDS = ("researcher", "writer", "developer", "assistant", "analyst", "de
 _NAME = re.compile(PROFILE_NAME_PATTERN)
 
 
-def capability_guide(toolsets: Iterable[Toolset] | None) -> str:
-    """역할이나 고용 시점에 관계없이 현재 직원의 Hermes 설정만 안내한다."""
+def capability_guide(toolsets: Iterable[Toolset] | None, *, head: bool = False) -> str:
+    """역할이나 고용 시점에 관계없이 현재 직원의 Hermes 설정만 안내한다. 헤드는 꺼진 도구를 스스로 켤 수 있다(확인 카드)."""
     states: dict[str, list[str]] = {"사용 가능": [], "꺼짐": [], "연결 필요": [], "연결 필요·꺼짐": []}
     for tool in toolsets or ():
         # 도구 이름은 모델에게 전달되는 데이터다. 자유 형식 설명이나 지시문은 섞지 않는다.
@@ -41,13 +41,15 @@ def capability_guide(toolsets: Iterable[Toolset] | None) -> str:
     lines = [f"{state}: {', '.join(names)}" for state, names in states.items() if names]
     if not lines:
         lines.append("도구 설정 확인 불가")
+    ask = "꺼진 도구는 hejo_head의 settings_set으로 켜고(사용자가 확인 카드를 누른다), " if head else (
+        "꺼진 도구는 ‘도구 이름 켜줘’로 요청하도록, ")
     return "\n".join([
         "[HEJO 직원 도구]",
         *lines,
         "현재 세션에 실제로 제공된 도구와 권한을 확인하세요. 웹 검색을 요청받으면 검색 도구를 사용하고 출처를 제시하세요. "
         "매일 예약은 ‘내일부터 오전 9시에 매일 뉴스 검색해서 알려줘’ 형식으로 안내하세요. 중복 등록하지 마세요. "
         "매일 예약은 매번 새로 시작해 이 대화의 앞 내용을 모르므로 필요한 내용을 할 일에 모두 적도록 안내하세요. "
-        "도구의 성공 결과를 확인한 뒤에만 검색 결과나 예약 완료를 알리세요. 꺼진 도구는 ‘도구 이름 켜줘’로 요청하도록, "
+        "도구의 성공 결과를 확인한 뒤에만 검색 결과나 예약 완료를 알리세요. " + ask +
         "연결이 필요한 도구는 Hermes에서 연결하도록 안내하세요. 권한을 임의로 바꾸지 마세요.",
     ])
 

@@ -60,6 +60,7 @@ class Runtime:
     studio_task: asyncio.Task | None = None
     vault_task: asyncio.Task | None = None
     schedule_task: asyncio.Task | None = None
+    settings_task: asyncio.Task | None = None  # 헤드가 바꾼 설정의 만료(`head_settings`)
     secure_listener: _SecureInputListener | None = None
     secure_toolset_task: asyncio.Task | None = None  # 시작 때 헤드의 hejo_head·보안 입력 툴셋을 맞추는 한 번짜리 작업
     receiver: object | None = None
@@ -107,6 +108,8 @@ class Runtime:
             self.vault_task = asyncio.create_task(_staff_ticks(self.service.vault_staff))
         if self.schedule_task is None:
             self.schedule_task = asyncio.create_task(_schedule_ticks(self.service.schedules))
+        if self.settings_task is None and self.service.head_settings is not None:
+            self.settings_task = asyncio.create_task(_settings_ticks(self.service.head_settings))
         if self.finance_task is None:
             from . import finance
             self.finance_task = asyncio.create_task(finance.scheduler(self.store, self.runner))
@@ -168,6 +171,10 @@ class Runtime:
             self.schedule_task.cancel()
             await asyncio.gather(self.schedule_task, return_exceptions=True)
             self.schedule_task = None
+        if self.settings_task is not None:
+            self.settings_task.cancel()
+            await asyncio.gather(self.settings_task, return_exceptions=True)
+            self.settings_task = None
         if self.finance_task is not None:
             self.finance_task.cancel()
             await asyncio.gather(self.finance_task, return_exceptions=True)
@@ -298,6 +305,7 @@ def _build_head(store: Store, runner: HermesRunner, clock: Clock, service: Servi
     from .finance_store import state_for
     from .head import Head, HeadDesk
     from .head_schedule import HeadSchedule
+    from .head_settings.desk import SettingsDesk
 
     def finance_lead() -> str:
         with state_for(store, read_only=True) as state:
@@ -309,12 +317,17 @@ def _build_head(store: Store, runner: HermesRunner, clock: Clock, service: Servi
                 wake=lambda request: service.head_desk.wake(request),
                 guard_ready=guard_ready, wake_enter=wake_enter, wake_exit=wake_exit,
                 dev=lambda: getattr(service, "head_dev", None),  # 개발 작업 서비스는 헤드보다 늦게 붙는다
-                schedules=lambda: head_schedule)
+                schedules=lambda: head_schedule,
+                settings=lambda: service.head_settings)
     head.worker.admin = service.admin
     head.worker.internal_conflicts = service.internal_conflicts
     service.head_desk = HeadDesk(service, head)
     service.views.head_links = head.relay.links  # 헤드 답의 위임 줄(계약 5절 `Message.delegations`)
     service.views.head_waiting = head.mem.waiting_on  # 헤드가 맡기고 기다리는 직원(계약 5절 `Topic.waiting_on`)
+    settings = service.head_settings = SettingsDesk(service)
+    service.views.setting_changes = settings.message_changes
+    service.views.setting_marks = settings.topic_marks
+    service.views.setting_waits = settings.waiting_topics
     try:
         head.files.sweep()  # 헤드 저장소의 행 없는 파일(쓰다 만 것) 정리(시작 때)
     except Exception:  # noqa: BLE001 - 저장소 정리 실패가 시작을 막지 않는다
@@ -565,6 +578,12 @@ async def _schedule_ticks(schedules: Schedules) -> None:
     while True:
         await schedules.tick()  # 실패는 안에서 막고 종류만 남긴다
         await asyncio.sleep(SCHEDULE_POLL_SECONDS)
+
+
+async def _settings_ticks(desk) -> None:
+    while True:
+        await desk.tick()  # 실패는 안에서 막는다
+        await asyncio.sleep(60)
 
 
 async def _staff_ticks(sync):

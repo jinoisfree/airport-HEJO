@@ -1171,6 +1171,31 @@ async def put_head_proactive(request: Request) -> Response:
     return _ok(_proactive().put(await _body(request)))
 
 
+def _settings():
+    """헤드가 바꾸는 설정의 창구(계약 6절 **헤드가 바꾸는 설정**)."""
+    return _svc().head_settings
+
+
+@router.post("/head/setting-changes/{change_id}", include_in_schema=False)
+async def post_setting_change(request: Request) -> Response:
+    return _ok(await _settings().act_change(_p(request, "change_id"), await _body(request)))
+
+
+@router.post("/head/setting-cards/{card_id}", include_in_schema=False)
+async def post_setting_card(request: Request) -> Response:
+    return _ok(await _settings().act_card(_p(request, "card_id"), await _body(request)))
+
+
+@router.get("/app-settings", include_in_schema=False)
+async def get_app_settings(request: Request) -> Response:
+    return _ok(_settings().get_app(_query(request)))
+
+
+@router.put("/app-settings", include_in_schema=False)
+async def put_app_settings(request: Request) -> Response:
+    return _ok(await _settings().put_app(await _body(request)))
+
+
 def _voice():
     """헤드 음성대화 설정 창구(계약 6절 **헤드 음성대화**)."""
     from .head.voice_settings import VoiceSettings

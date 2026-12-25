@@ -18,6 +18,9 @@ PREFIXES = {
     "artifact": "art_",
     "artifact_collection": "acol_",
     "agent_grant": "agr_",
+    "setting_change": "set_",
+    "setting_card": "scd_",
+    "app_open": "opn_",
 }
 
 

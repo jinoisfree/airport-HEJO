@@ -165,6 +165,14 @@ def head_tool_required(profile: str) -> ApiError:
     return ApiError(409, "head_tool_required", "헤드 지정을 해제해야 이 도구를 끌 수 있습니다.", {"profile": profile})
 
 
+def setting_not_found() -> ApiError:
+    return ApiError(404, "setting_not_found", "이 설정 변경을 찾을 수 없습니다.")
+
+
+def setting_conflict(message: str = "이미 처리됐거나 되돌릴 수 없는 변경입니다.") -> ApiError:
+    return ApiError(409, "setting_conflict", message)
+
+
 def head_not_assigned() -> ApiError:
     return ApiError(409, "head_not_assigned", "헤드가 지정되어 있지 않습니다.")
 

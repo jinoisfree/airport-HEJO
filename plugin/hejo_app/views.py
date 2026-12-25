@@ -45,6 +45,11 @@ class Views:
         # 조립 코드가 개발 작업 서비스의 읽기를 넣는다. 둘 다 저장된 작업 행만 읽고 외부를 부르지 않는다
         self.dev_links: Callable[[str], dict[str, Any] | None] | None = None
         self.dev_waits: Callable[[], list[str]] | None = None
+        # 헤드가 바꾼 설정(계약 6절 **헤드가 바꾸는 설정**): 답 아래의 줄, 주제별 표시, 확인 카드가 기다리는 주제들.
+        # 조립 코드가 `head_settings/desk.py`의 읽기를 넣는다
+        self.setting_changes: Callable[[str], list[dict[str, Any]]] | None = None
+        self.setting_marks: Callable[[list[str]], dict[str, set[str]]] | None = None
+        self.setting_waits: Callable[[], list[str]] | None = None
         self.artifacts: ArtifactRepo | None = None  # runtime이 만든 뒤 넣는다
         # 예약 결과로 들어온 글의 표시(계약 5절 `Message.schedule`). 조립 코드가 `schedules/book.py`의 읽기를 넣는다
         self.schedule_mark: Callable[[str], dict[str, Any] | None] | None = None
@@ -107,6 +112,10 @@ class Views:
             delegations = self._delegations(row["delivery_id"], row["topic_id"])
             if delegations:
                 message["delegations"] = delegations
+        if row["author_kind"] == "agent" and row["delivery_id"] and self.setting_changes is not None:
+            changes = self._setting_changes(row["delivery_id"])
+            if changes:  # 헤드가 설정을 바꾼 답에만. 다른 메시지에는 키가 없다
+                message["setting_changes"] = changes
         if row["author_kind"] == "agent" and row["state"] == "completed" and self.artifacts is not None:
             saved = self.artifacts.refs(row["id"])
             if saved:
@@ -138,6 +147,20 @@ class Views:
                     entry["screen_attachment_id"] = screen
             out.append(entry)
         return out
+
+    def _setting_changes(self, delivery_id: str) -> list[dict[str, Any]]:
+        try:
+            return self.setting_changes(delivery_id)
+        except Exception:  # 설정 줄은 덧붙임이다. 실패해도 메시지 자체는 그대로 낸다
+            return []
+
+    def _setting_marks(self, topic_id: str) -> set[str]:
+        if self.setting_marks is None:
+            return set()
+        try:
+            return self.setting_marks([topic_id]).get(topic_id, set())
+        except Exception:  # 표시는 덧붙임이다. 실패해도 주제 자체는 그대로 낸다
+            return set()
 
     def _payment_screen(self, topic_id: str, delegation_id: str) -> str | None:
         """그 위임에서 카드 입력을 허용한 뒤 찍은 결제 후 화면(보관 기간 안의 첨부)."""
@@ -293,6 +316,11 @@ class Views:
         }
         if waiting:  # 기다리는 직원이 있을 때만 키가 있다(계약 5절)
             view["waiting_on"] = waiting
+        marks = self._setting_marks(row["id"])  # 표시가 있을 때만 키가 있다(계약 5절)
+        if "waiting" in marks:
+            view["setting_waiting"] = True
+        if "app" in marks:
+            view["app_request"] = True
         return view
 
     def waiting_on(self, topic_ids: list[str]) -> dict[str, list[dict[str, Any]]]:

@@ -769,6 +769,11 @@ private let baseCases: [String: ExampleCase] = [
     "topics-get-ok.json": .plugin { .model(try await $0.topic(id: "topic_example_1")) },
     "topics-get-dev.json": .plugin { .model(try await $0.topic(id: "topic_example_30")) },
     "topics-get-waiting.json": .plugin { .model(try await $0.topic(id: "topic_example_32")) },
+    "topics-get-setting.json": .plugin {
+        let topic = try await $0.topic(id: "topic_example_40")
+        #expect(topic.settingWaiting && topic.appRequest, "topics-get-setting: 두 표시")
+        return .model(topic)
+    },
     "topics-get-not-found.json": .plugin(.notFound(.topic)) { .model(try await $0.topic(id: "topic_missing")) },
     "topics-delete-ok.json": .plugin { .model(try await $0.deleteTopic(id: "topic_example_2")) },
     "topics-delete-busy.json": .plugin(.conflict(.topicBusy)) { .model(try await $0.deleteTopic(id: "topic_example_1")) },
@@ -809,6 +814,14 @@ private let baseCases: [String: ExampleCase] = [
         report.role = "report"
         #expect(page.items.map(\.delegations) == [nil, [link], [report]], "messages-list-delegation: 위임 줄")
         #expect(page.items.last?.delegations?.first?.isReport == true)
+        return .model(page)
+    },
+    // 헤드의 답에만 설정 줄이 있다. 같은 카드의 줄은 card_id가 같다.
+    "messages-list-setting.json": .plugin {
+        let page = try await $0.messages(topicID: "topic_example_40")
+        #expect(page.items.first?.settingChanges == nil)
+        #expect(page.items.last?.settingChanges?.map(\.state) == [.applied, .sent, .waiting, .waiting], "messages-list-setting: 상태")
+        #expect(page.items.last?.settingChanges?.map(\.cardID) == [nil, nil, "scd_example_1", "scd_example_1"])
         return .model(page)
     },
     "messages-list-search.json": .plugin {
@@ -1506,6 +1519,47 @@ private let baseCases: [String: ExampleCase] = [
         .model(try await $0.updateHeadProactive(revision: 0, dailyLimit: 21))
     },
 
+    // 헤드가 바꾸는 설정과 맥 앱 설정.
+    "head-setting-card-apply-ok.json": .plugin {
+        let result = try await $0.answerSettingCard(id: "scd_example_1", action: .apply, only: ["set_example_3"])
+        #expect(result.changes.map(\.state) == [.applied, .denied] && result.topic?.id == "topic_example_40")
+        return .model(result)
+    },
+    "head-setting-card-deny-ok.json": .plugin { .model(try await $0.answerSettingCard(id: "scd_example_1", action: .deny)) },
+    "head-setting-card-not-found.json": .plugin(.code(404, "setting_not_found")) {
+        .model(try await $0.answerSettingCard(id: "scd_example_9", action: .apply))
+    },
+    "head-setting-card-invalid.json": .plugin(.invalidRequest) {
+        .model(try await $0.answerSettingCard(id: "scd_example_1", action: .apply, only: ["set_example_9"]))
+    },
+    "head-setting-change-undo-ok.json": .plugin {
+        let result = try await $0.undoSettingChange(id: "set_example_1")
+        #expect(result.changes.map(\.state) == [.undone] && result.changes.allSatisfy { !$0.canUndo })
+        return .model(result)
+    },
+    "head-setting-change-not-found.json": .plugin(.code(404, "setting_not_found")) {
+        .model(try await $0.undoSettingChange(id: "set_example_9"))
+    },
+    "head-setting-change-conflict.json": .plugin(.code(409, "setting_conflict")) {
+        .model(try await $0.undoSettingChange(id: "set_example_3"))
+    },
+    "app-settings-get-ok.json": .plugin {
+        let settings = try await $0.appSettings(deviceID: "mac-example-1")
+        #expect(settings.values == ["app.theme": .init(value: .string("dark"), revision: 1)] && settings.open == nil)
+        return .model(settings)
+    },
+    "app-settings-get-invalid.json": .plugin(.invalidRequest) { .model(try await $0.appSettings(deviceID: "")) },
+    "app-settings-put-ok.json": .plugin {
+        .model(try await $0.reportAppSettings(AppSettingsReport(
+            deviceID: "mac-example-1", activeAt: "2026-01-02T11:05:00Z", seenRevision: 1,
+            values: ["app.theme": .string("dark"), "app.pet_size": .number(100)],
+            results: [.init(key: "app.theme", revision: 1, ok: true)])))
+    },
+    "app-settings-put-invalid.json": .plugin(.invalidRequest) {
+        .model(try await $0.reportAppSettings(AppSettingsReport(
+            deviceID: "", activeAt: "2026-01-02T11:05:00Z", seenRevision: 1, values: [:])))
+    },
+
     // V7.5 헤드 관리 범위.
     "head-scope-get-ok.json": .plugin {
         let agents = try await $0.headScope()
@@ -2183,7 +2237,7 @@ struct ContractExampleTests {
         }
     }
 
-    @Test("plugin/ HTTP 예시 420개로 PluginClient·SkillHubClient 요청·응답 재인코드와 오류 타입 확인")
+    @Test("plugin/ HTTP 예시 433개로 PluginClient·SkillHubClient 요청·응답 재인코드와 오류 타입 확인")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -2193,7 +2247,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 420)
+        #expect(checked == 433)
     }
 
     @Test("hermes/ 예시 30개를 HermesClient·PluginClient·SkillHubClient로 재생")
@@ -2212,14 +2266,14 @@ struct ContractExampleTests {
         #expect(checked == 30)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 444 + 이벤트 18 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 457 + 이벤트 18 + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(vaultCases).union(events).union(["events.sse"]).union(schedulePluginExamples)
-        #expect(onDisk.count == 463)
+        #expect(onDisk.count == 476)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 18)
-        #expect(pluginCases.count == 420)
+        #expect(pluginCases.count == 433)
         #expect(vaultCases.count == 8)
         #expect(pluginCases.count + vaultCases.count + events.count + 1 + schedulePluginExamples.count == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")
@@ -2252,7 +2306,7 @@ struct ContractExampleTests {
             guard cells.count >= 2, cells[0].hasPrefix("`/") else { continue }
             rows.append((cells[1], String(cells[0].dropFirst().dropLast())))
         }
-        #expect(rows.count == 125, "경로 표 행 수")
+        #expect(rows.count == 129, "경로 표 행 수")
 
         var examples: [(method: String, path: String)] = []
         for name in Array(pluginCases.keys) + vaultCases + schedulePluginExamples {
