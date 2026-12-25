@@ -18,7 +18,7 @@
         "id": "cron_example_session_2",
         "source": "cron",
         "title": "아침 뉴스 정리",
-        "preview": "어제 소식 세 가지입니다.",
+        "preview": "어제 나온 뉴스를 세 줄로 정리해 줘",
         "started_at": 1767312003.2,
         "ended_at": 1767312070.4,
         "last_active": 1767312070.4,
