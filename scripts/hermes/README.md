@@ -265,8 +265,24 @@ bash scripts/hermes/customer-channel.sh --self-test
 - **`--self-test`**: 임시 홈의 가짜 정책·금고·`state.db`(일반·WAL)로 `status` 출력(값 없음·파일 불변·새 파일 없음), `enable`→`status`→`disable` 왕복(복원 sha256 일치·권한), 원래 없던 파일·JSON 모양 파일, 실제 호스트 거부(HOME을 임시 폴더로 바꿔 그 안의 `.hermes`를 '실제 홈'으로 보는 방식 — 실제 `~/.hermes`는 열지 않는다)를 단정한다.
   - 한계: 사용자 행(`role=user`)은 임시 `state.db`에 쓰지 않는다(Hermes `SessionDB`가 user 행을 읽으면 에이전트 모듈 부트스트랩이 따라와 이 별개 프로세스에서 실제 홈을 열려 한다 — 가드가 막는다). 그래서 사용자 턴은 가짜 게이트웨이가 받은 `prompt.submit` 글·세션으로 단정한다. 어댑터의 프로필·모델 목록처럼 Hermes 웹앱(fastapi)을 거치는 읽기는 가짜 관리자가 한다.
 
+## 옛 hejo 연결 기록 정리 — `clean_legacy_routes.py`
+
+```
+python3 -I scripts/hermes/clean_legacy_routes.py [--home <HERMES_HOME>]                                                  # 조회만(읽기 전용)
+python3 -I scripts/hermes/clean_legacy_routes.py --home <HERMES_HOME> --apply --expect <건수> --backup-dir <새 폴더>      # 정리
+python3 -I scripts/hermes/clean_legacy_routes.py --home <HERMES_HOME> --restore <백업 폴더>                              # 되돌리기
+python3 scripts/hermes/test_clean_legacy_routes.py -v                                                                  # 임시 폴더에서 도는 시험
+```
+
+삭제한 옛 `hejo` 플러그인이 `state.db`의 `gateway_routing`과 사본 `sessions/sessions.json`에 남긴 연결 기록만 지운다. 이 기록이 있으면 게이트웨이가 시작할 때마다 `'hejo' is not a valid Platform` 경고를 남긴다. 대화 내용과 다른 플랫폼의 기록은 지우지 않는다.
+
+- 정리와 되돌리기는 `--home`을 명시해야 하고 게이트웨이가 멈춰 있어야 한다(`gateway.lock`으로 확인). 대상 수가 `--expect`와 다르거나 애매한 기록이 하나라도 있으면 아무것도 바꾸지 않는다.
+- 백업 폴더(700, 파일 600)에는 지운 행(`rows.json`), `sessions.json` 사본, `state.db` 전체 사본이 들어간다. 개인 대화가 있으므로 저장소에 넣지 않는다. 되돌리기는 `rows.json`의 행만 다시 넣는다.
+- 출력은 건수뿐이다. 종료 코드: 0 성공, 1 실행 실패, 2 사용법 오류 또는 안전 조건에 따른 거부.
+
 ## 안전 규칙(F4·고객 채널·호환 검사 공통)
 
 - 실제 호스트에서 쓰는 도구는 `customer-channel.sh status`(읽기 전용)와 `check-projects-db.sh`(읽기 전용)뿐이다. 가짜 서버·가짜 `launchctl` 시험과 호환 검사기는
   실제 `~/.hermes`·키체인·서비스를 쓰지 않는다.
+  예외: `clean_legacy_routes.py`는 삭제한 옛 `hejo` 플러그인의 연결 기록을 지우려고 2026-12-25 사용자가 실제 호스트에 한 번 쓰도록 승인했다. 다시 쓰려면 새 승인이 필요하며 설치·업데이트 스크립트에서 부르지 않는다.
 - 플러그인은 직원 설정 저장에 `model` 키를 넣지 않는다. 대상 주소는 루프백(`127.0.0.1`)만 허용한다.
