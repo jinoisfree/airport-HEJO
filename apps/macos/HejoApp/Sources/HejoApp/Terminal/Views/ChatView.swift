@@ -463,15 +463,16 @@ private struct ReplyVisibility: ViewModifier {
 
     func body(content: Content) -> some View {
         // 완료될 때 뷰 구조가 바뀌면 행이 새로 만들어져 나타내기와 밀어 올리기가 끊기므로, 대상인지는 값으로만 가른다.
-        let counts = message.authorKind == .agent && message.state == .completed && message.deliveryID != nil
+        let counts = message.authorKind == .agent && message.state == .completed
         content
             .onGeometryChange(for: Bool.self) { proxy in
                 guard let viewport = proxy.bounds(of: .scrollView) else { return false }
                 return viewport.intersects(CGRect(origin: .zero, size: proxy.size))
             } action: { inViewport = $0 }
             .onChange(of: counts && inViewport && active && model.overlay == nil, initial: true) { _, visible in
-                if visible { model.replyDisplayed(message) }
+                if visible { model.replyDisplayed(message) } else { model.replyHidden(message) }
             }
+            .onDisappear { model.replyHidden(message) }
             .environment(\.isRowVisible, inViewport)
     }
 }

@@ -259,6 +259,12 @@ public struct PluginClient: Sendable {
             Topic.self, method: "POST", path: "/topics/\(pathSegment(id))/unarchive")
     }
 
+    /// 그 순번까지 읽었다고 적는다(멱등, 서버의 읽은 자리는 앞으로만 간다). 이벤트는 없다.
+    public func markTopicRead(id: String, through seq: Int) async throws {
+        _ = try await core.execute(
+            method: "POST", path: "/topics/\(pathSegment(id))/read", body: try HTTPCore.encodeBody(["seq": seq]))
+    }
+
     // MARK: messages
 
     public func messages(topicID: String, limit: Int? = nil, before: String? = nil, after: String? = nil) async throws -> Page<Message> {

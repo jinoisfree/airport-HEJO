@@ -24,7 +24,7 @@ from typing import Any, AsyncIterator, Callable
 import logging
 
 from . import attachments as attachments_mod, errors, format_guide, pages, routing, settings as settings_mod, status, topic_title, workspace as workspace_mod
-from . import agent_grants, agent_photo, builtin_space, dev_announce, finance_guide, finance_lead, finance_space, hire_template, toolset_guide, voice_guide
+from . import agent_grants, agent_photo, builtin_space, dev_announce, finance_guide, finance_lead, finance_space, hire_template, reads, toolset_guide, voice_guide
 from .finance_store import state_for
 from .artifacts import guide as artifact_guide
 from .artifacts.repo import ArtifactContext, ArtifactRepo
@@ -992,6 +992,20 @@ class Service:
             "items": [self.views.topic(r, projects[r["project_id"]], state_of(r), waiting.get(r["id"], [])) for r in shown],
             "truncated": len(picked) > limit,
         }
+
+    def unread_topics(self) -> dict[str, Any]:
+        """새 글이 있는 주제들(계약 6절 `GET /unread-topics`). 읽기만 한다."""
+        return {"items": reads.unread_topics(self.store)}
+
+    def mark_topic_read(self, topic_id: str, body: Any) -> dict[str, Any]:
+        """화면에서 읽은 자리를 적는다(계약 6절 `POST /topics/{topic_id}/read`). 이벤트는 내지 않는다."""
+        self._topic_row(topic_id)
+        body = _require_object(body)
+        _only_fields(body, {"seq"})
+        seq = body.get("seq")
+        if not isinstance(seq, int) or isinstance(seq, bool) or seq < 1:
+            raise errors.invalid_request("seq는 1 이상의 정수여야 합니다.", "seq")
+        return {"topic_id": topic_id, "seq": reads.mark_read(self.store, topic_id, seq)}
 
     def _developing_topics(self) -> set[str]:
         """반영 전인 개발 작업과 짝인 헤드 주제들. 읽기 실패는 짝 없음으로 본다(`Views._dev_link`와 같다)."""

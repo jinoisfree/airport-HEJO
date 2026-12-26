@@ -199,6 +199,7 @@ struct TerminalHarness {
         let model = TerminalModel(dependencies: dependencies, settingsDefaults: settings, settingsCenter: center, makeVoiceEngine: makeVoiceEngine)
         model.clipboard = RecordingClipboard()
         model.fileRevealer = RecordingRevealer()
+        model.readReporter.idle = { 0 } // 이 Mac의 실제 입력 시각에 따라 요청 수가 달라지지 않게 한다
         model.start()
         let harness = TerminalHarness(server: server, model: model, settings: settings, center: center, cleanup: cleanup)
         if ready { await harness.waitReady() }

@@ -204,6 +204,16 @@ async def recent_topics(request: Request) -> Response:
     return _ok(_svc().recent_topics(_query(request)))
 
 
+@router.get("/unread-topics", include_in_schema=False)
+async def unread_topics(request: Request) -> Response:
+    return _ok(_svc().unread_topics())
+
+
+@router.post("/topics/{topic_id}/read", include_in_schema=False)
+async def mark_topic_read(request: Request) -> Response:
+    return _ok(_svc().mark_topic_read(_p(request, "topic_id"), await _body(request)))
+
+
 @router.post("/projects/{project_id}/topics", include_in_schema=False)
 async def create_topic(request: Request) -> Response:
     return _ok(_svc().create_topic(_p(request, "project_id"), await _body(request)), 201)

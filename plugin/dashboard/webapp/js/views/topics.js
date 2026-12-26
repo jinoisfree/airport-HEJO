@@ -40,7 +40,7 @@ function mountWaiting(body, _arg, { store, session, ui }) {
       update(entry, state) {
         const isUnread = Boolean(state.unread[topicId]);
         const isOpen = state.topicId === topicId;
-        const next = [entry.title, ...entry.details, isUnread && '읽지 않은 답'].filter(Boolean).join(', ');
+        const next = [entry.title, ...entry.details, isUnread && '새 글'].filter(Boolean).join(', ');
         if (next !== label) {
           label = next;
           title.textContent = entry.title;

@@ -651,7 +651,7 @@ export function applyDeliveryEvent(state, { type, data }) {
   return recordDeliveries(state, delivery.message_id, [delivery], { onlyKnown: !['running', 'done'].includes(delivery.state) });
 }
 
-// ---- 안 읽은 답(맥 ReplyReadTracker.swift, SilentReply.swift) ----
+// ---- 새 글(침묵 판정은 맥 SilentReply.swift) ----
 
 const SILENT_REPLIES = Object.freeze(['[silent]', 'silent', 'no_reply', 'no reply']);
 const SILENT_CHARS = 64;
@@ -662,5 +662,5 @@ export function isSilent(message) {
     && message.text.length <= SILENT_CHARS && SILENT_REPLIES.includes(message.text.trim().toLowerCase());
 }
 
-/** 읽음을 세는 답: 끝까지 쓴 직원 답. 고객 채널에서 가져온 글에는 전달이 없다. */
-export const isReply = (message) => message.author_kind === 'agent' && message.state === 'completed' && Boolean(message.delivery_id);
+/** 읽음을 세는 글: 끝까지 쓴 직원 글. 고객 채널에서 가져온 글과 예약 결과처럼 전달이 없는 글도 센다(계약 6절 GET /unread-topics). */
+export const isReply = (message) => message.author_kind === 'agent' && message.state === 'completed';

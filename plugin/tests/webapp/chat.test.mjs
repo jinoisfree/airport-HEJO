@@ -406,13 +406,39 @@ test('서랍이나 창이 열렸다 닫혀도 따라가기와 읽던 자리가 �
   }
 });
 
-test('서랍에 덮인 답은 서랍을 닫아야 본 것이 된다', (t) => {
+const UNREAD = { t1: { projectId: 'head' } };
+
+test('다른 것에 덮인 답은 그것을 닫아야, 앱이 뒤에 있으면 앞으로 와야 본 것이 된다 (AC-3.4)', (t) => {
+  t.after(() => { document.visibilityState = 'visible'; });
+  for (const [key, open, shut] of [['drawer', true, false], ['sheet', { name: 'x', arg: null }, null], ['confirm', {}, null], ['artifact', {}, null], ['expired', true, false]]) {
+    const lab = setup(t, { height: 60 });
+    sight.fn([{ target: sight.target, isIntersecting: true }]);
+    lab.change({ [key]: open, unread: UNREAD });
+    assert.deepEqual(lab.seenTopics, [], key);
+    lab.change({ [key]: shut });
+    assert.deepEqual(lab.seenTopics, ['t1'], key);
+  }
   const lab = setup(t, { height: 60 });
   sight.fn([{ target: sight.target, isIntersecting: true }]);
-  lab.change({ drawer: true, unread: { t1: 1 } });
-  assert.deepEqual(lab.seenTopics, []);
-  lab.change({ drawer: false });
-  assert.deepEqual(lab.seenTopics, ['t1']);
+  document.visibilityState = 'hidden';
+  lab.change({ unread: UNREAD });
+  assert.deepEqual(lab.seenTopics, [], '앱이 뒤에 있음');
+  document.visibilityState = 'visible';
+  lab.change({ stream: 'live' });
+  assert.deepEqual(lab.seenTopics, ['t1'], '앱이 앞에 있음');
+});
+
+test('전달이 없는 고객 카드와 예약 결과도 마지막 글이 보이면 본 것이 된다 (AC-3.4)', (t) => {
+  for (const more of [{ card: CARD, text: CARD.markdown }, { text: '아침 보고' }]) {
+    const lab = setup(t, { height: 60 });
+    lab.change({ unread: UNREAD });
+    lab.receive(agent('m4', 4, { delivery_id: null, ...more }));
+    assert.equal(sight.target.dataset.messageId, 'm4');
+    sight.fn([{ target: sight.target, isIntersecting: false }]);
+    assert.deepEqual(lab.seenTopics, [], '아직 화면 밖');
+    sight.fn([{ target: sight.target, isIntersecting: true }]);
+    assert.deepEqual(lab.seenTopics, ['t1']);
+  }
 });
 
 // ── 머리를 접는 때 ──

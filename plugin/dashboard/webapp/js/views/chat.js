@@ -144,8 +144,7 @@ export function mountChat(root, deps) {
     }
 
     const lastId = items.at(-1)?.id;
-    // 고객 채널에서 가져온 답에는 전달이 없어 isReply로 찾지 않는다.
-    const latestId = visible.findLast(({ author_kind: kind, state: step }) => kind === 'agent' && step === 'completed')?.id;
+    const latestId = visible.findLast(isReply)?.id;
     const solo = soloOf(state);
     const drawnSeq = range.findLast(({ id }) => entries.has(id))?.seq ?? -1; // 이미 그려 둔 줄 가운데 마지막 순번
     let cursor = list.firstChild;

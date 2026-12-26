@@ -238,15 +238,17 @@ test('4줄 이하면 더 보기가 없다', (t) => {
   assert.equal(setup(t, { items: FIVE.slice(0, 4) }).one('drawer-more'), null);
 });
 
-test('줄에는 제목, 프로젝트와 때, 알림표, 새 답의 점이 보인다', async (t) => {
-  const lab = setup(t, { items: [topic('a', 0, { title: '' }), topic('b', 8, { project_id: 'web', status: 'HOLDING' }), topic('c', 20, { status: 'BOARDING' }), topic('d', 1500, { project_id: 'new' })], unread: { d: true } });
+const hasDot = (row) => [...within(row)].some((node) => node.classList.contains('drawer-dot-on'));
+
+test('줄에는 제목, 프로젝트와 때, 알림표, 새 글의 점이 보인다', async (t) => {
+  const lab = setup(t, { items: [topic('a', 0, { title: '' }), topic('b', 8, { project_id: 'web', status: 'HOLDING' }), topic('c', 20, { status: 'BOARDING' }), topic('d', 1500, { project_id: 'new' })], unread: { d: { projectId: null } } });
   const text = (id) => lab.row(id).textContent;
   assert.equal(text('a'), '제목 없음관제실 · 방금');
   assert.equal(text('b'), '주제 b랜딩 페이지 · 8분 전확인 필요');
   assert.equal(text('c'), '주제 c관제실 · 20분 전진행 중');
   assert.equal(text('d'), '주제 d어제', '아직 이름을 모르는 프로젝트는 때만 보인다');
-  const hasDot = (id) => [...within(lab.row(id))].some((node) => node.classList.contains('drawer-dot-on'));
-  assert.deepEqual(['a', 'b', 'c', 'd'].map(hasDot), [false, true, false, true]);
+  assert.deepEqual(['a', 'b', 'c', 'd'].map((id) => hasDot(lab.row(id))), [false, true, false, true]);
+  assert.deepEqual(['a', 'b', 'd'].map((id) => lab.row(id).getAttribute('aria-label')), ['제목 없음, 관제실, 방금', '주제 b, 랜딩 페이지, 8분 전, 확인 필요', '주제 d, 어제, 새 글']);
   assert.equal(lab.row('a').getAttribute('aria-current'), 'true');
   assert.equal(lab.row('b').getAttribute('aria-current'), null);
   await lab.change({ projects: [...PROJECTS, { id: 'new', name: '새 일', status: 'STANDBY', members: [] }] });
@@ -275,14 +277,33 @@ test('보관하거나 지운 줄은 열린 동안에도 바로 빠진다', async
   assert.equal(document.activeElement, lab.panel, '초점이 서랍 밖으로 새지 않는다');
 });
 
+test('열 때마다 목록을 다시 읽고, 연결이 끊긴 동안에는 읽지 않는다', async (t) => {
+  const lab = setup(t);
+  const count = () => lab.named('readRecents').length;
+  await lab.open();
+  assert.equal(count(), 1);
+  await lab.change({ unread: { a: { projectId: 'head' } } });
+  assert.equal(count(), 1, '열린 동안의 변화로 되풀이하지 않는다');
+  await lab.close();
+  assert.equal(count(), 1);
+  await lab.change({ stream: 'reconnecting' });
+  await lab.open();
+  assert.equal(count(), 1);
+  await lab.close();
+  await lab.change({ stream: 'live' });
+  await lab.open();
+  assert.equal(count(), 2);
+});
+
 test('읽는 중, 실패, 비어 있음을 구분하고 실패해도 있던 줄은 남긴다', async (t) => {
   const lab = setup(t, { recents: read([], { loaded: false, loading: true }) });
   await lab.open();
   assert.match(lab.scroll.textContent, /불러오는 중/);
   await lab.change({ recents: read([], { loaded: false, error: { kind: 'network', code: null } }) });
   assert.match(lab.scroll.textContent, /최근 대화를 읽지 못했어요\.서버에 연결하지 못했어요/);
+  const before = lab.named('readRecents').length;
   lab.one('drawer-reload').click();
-  assert.equal(lab.named('readRecents').length, 1);
+  assert.equal(lab.named('readRecents').length, before + 1);
   await lab.change({ recents: read(FIVE) });
   assert.equal(lab.titles(), 'abcd', '열린 채로 처음 읽은 목록은 바로 보인다');
   await lab.change({ recents: read(FIVE, { error: { kind: 'server', code: null } }) });
@@ -369,6 +390,24 @@ test('마우스 오른쪽과 자판의 메뉴 키로도 같은 창이 열린다'
 });
 
 // ── 프로젝트 ──
+
+test('새 글이 있는 프로젝트의 줄에 점이 보인다. 최근 대화에 없는 주제의 것도, 연결이 끊긴 동안에도 보인다 (AC-3.1)', async (t) => {
+  const lab = setup(t, { unread: { customer: { projectId: 'web' }, unknown: { projectId: null } } });
+  await lab.open();
+  const rows = lab.all('project-item');
+  const look = () => rows.map((row) => [hasDot(row), row.getAttribute('aria-label')]);
+  assert.deepEqual(look(), [[false, '관제실'], [true, '랜딩 페이지, 새 글']]);
+  const [dot] = [...within(rows[1])].filter((node) => node.classList.contains('drawer-dot'));
+  assert.equal(dot.getAttribute('aria-hidden'), 'true');
+  assert.equal(dot.nextSibling.dataset.icon, 'chevron-right');
+  await lab.change({ stream: 'reconnecting' });
+  assert.deepEqual(look(), [[false, '관제실'], [true, '랜딩 페이지, 새 글']]);
+  await lab.change({ stream: 'live', cardTopicIds: ['x'], cardProjects: { x: 'web' } });
+  assert.deepEqual(look()[1], [true, '랜딩 페이지, 확인 필요 1, 새 글']);
+  await lab.change({ unread: { a: { projectId: 'head' } } });
+  assert.deepEqual(look(), [[true, '관제실, 새 글'], [false, '랜딩 페이지, 확인 필요 1']]);
+  assert.deepEqual(lab.all('project-item'), rows, '줄은 그대로다');
+});
 
 test('프로젝트를 누르면 그 안의 주제가 나오고 뒤로 가면 원래 목록과 스크롤 자리다', async (t) => {
   const lab = setup(t);

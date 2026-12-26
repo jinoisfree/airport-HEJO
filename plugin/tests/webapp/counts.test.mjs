@@ -146,7 +146,24 @@ test('프로젝트 줄의 확인 필요도 답할 주제의 프로젝트에 붙�
   assert.deepEqual(marks({ pending: [], pendingInfo: { loaded: false, truncated: false } }), ['', '확인 필요']);
 });
 
-test('프로젝트를 고르기 전에는 다른 프로젝트도 없다', () => {
+test('프로젝트 줄의 새 글은 그 프로젝트의 것만이고 연결이 끊겨도 남는다 (AC-3.1)', () => {
+  const marks = (extra) => {
+    const now = state([topic('a', 'BOARDING')], { pending: [ask('a')], ...extra });
+    return [HEAD, OTHER].map((id) => marksOf({ id, status: 'STANDBY' }, now, topicSummary(now)));
+  };
+  const isNew = (unread) => marks({ unread }).map((item) => item.isNew);
+  assert.deepEqual(isNew({}), [false, false]);
+  assert.deepEqual(isNew({ x: { projectId: OTHER }, y: { projectId: OTHER } }), [false, true], '목록에 없는 주제');
+  assert.deepEqual(isNew({ x: { projectId: OTHER }, a: { projectId: HEAD } }), [true, true]);
+  assert.deepEqual(isNew({ x: { projectId: null } }), [false, false], '아직 프로젝트를 모른다');
+  const unread = { a: { projectId: HEAD } };
+  assert.deepEqual(marks({ unread })[0], { waiting: '확인 필요 1', running: '진행 중 1', isNew: true });
+  for (const stream of ['connecting', 'reconnecting', 'stopped']) {
+    assert.deepEqual(marks({ unread, stream }), [{ waiting: '', running: '', isNew: true }, { waiting: '', running: '', isNew: false }], stream);
+  }
+});
+
+test('프로젝트를 고르기 전에는 다른 프로젝트도 없다',() => {
   const summary = topicSummary(state([], { projectId: null, pending: [ask('x', OTHER)], cardTopicIds: ['z'], cardProjects: { z: OTHER } }));
   assert.deepEqual(summary.cardsElsewhere, []);
   assert.deepEqual(summary.waiting, []);

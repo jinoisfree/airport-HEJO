@@ -25,6 +25,8 @@ const RESPOND_TEXT = Object.freeze({
 
 const toInfo = (error) => ({ kind: error?.kind || 'server', code: typeof error?.code === 'string' ? error.code : null });
 const isGone = (error) => error?.code === GONE.code;
+/** 새 글로 세는 이벤트인가. 가져온 글과 예약 결과는 끝난 채로 만들어지고 completed 이벤트가 따로 없다. */
+const isArrival = ({ type, data }) => ['message.created', 'message.completed'].includes(type) && isReply(data.message) && !isSilent(data.message);
 /** 동작 함수가 돌려주는 값. 로그아웃한 뒤의 응답은 실패이지만 알릴 오류가 없다. */
 const outcome = ({ ok, stale, error }) => ({ ok: ok && !stale, error: stale ? null : error });
 const without = (object, key) => {
@@ -66,7 +68,7 @@ export function createSession({ api, store, createEventStream }) {
   let openTopic = null;      // 열린 주제. 목록의 첫 쪽에 없어도 제목과 받는 직원을 보인다.
   let recent = new Map();    // 최근에 본 주제: id → {topic, chat}. 뒤가 최근이다. 이벤트를 계속 반영해 다시 열면 바로 보인다.
   let deleted = new Set();   // 지워진 주제. 늦게 온 목록이 되살리지 못하게 한다.
-  let replies = new Map();   // 주제 id → {latest, read}. 이벤트로 받은 마지막 답과 화면에 보인 마지막 답의 순번
+  let replies = new Map();   // 주제 id → {latest, read}. 이벤트나 목록으로 안 마지막 새 글과 이 화면이 아는 읽은 자리의 순번
   let rated = new Map();     // 평가 저장이 끝난 글 → 그때의 rateTime. 그 뒤에 요청한 페이지만 저장한 값을 대신한다.
   let rateTime = 0;
   let retried = new Set();   // 다시 시도한 전달. 두 번 누르면 답이 둘 생긴다.
@@ -82,8 +84,9 @@ export function createSession({ api, store, createEventStream }) {
   let headSeen = 0;          // 반영한 헤드 응답 중 가장 늦게 요청한 것
   let headReads = 0;
   let syncRun = 0;
-  let recentsRun = null;     // 진행 중인 최근 대화 읽기
-  let recentsTimer = null;   // 목록에 없던 주제의 새 글을 모으는 중
+  let listRuns = new Map();  // 진행 중인 최근 대화 읽기와 새 글 목록 읽기
+  let dueLists = new Set();  // 새 글을 모으는 중이다. 때가 되면 읽을 목록
+  let listTimer = null;
   let foundRun = 0;
   let unsure = new Map();    // 응답을 잃은 승인: 대기 id → {topicId, error}
 
@@ -113,8 +116,8 @@ export function createSession({ api, store, createEventStream }) {
     projectsRun += 1;
     projectRuns = new Map();
     syncRun += 1;
-    recentsRun = null;
-    stopRecentsTimer();
+    listRuns = new Map();
+    stopListTimer();
     foundRun += 1;
     unsure = new Map();
     store.update(clearPrivate);
@@ -289,12 +292,14 @@ export function createSession({ api, store, createEventStream }) {
     const kept = recent.get(topicId);
     if (kept) kept.chat = applyChatEvent(kept.chat, event);
     if (kept || topicId === store.get().topicId) store.update((state) => applyDeliveryEvent(state, event));
-    if (type === 'message.completed') countReply(data);
+    countReply(event);
     // 주제의 상태가 그대로면 topic.updated가 따라오지 않으므로 새 글만으로 목록에 올린다(계약 11절).
-    if (type === 'message.created' && !store.get().recents.items.some((item) => item.id === topicId)) queueRecents();
+    if (type === 'message.created' && !store.get().recents.items.some((item) => item.id === topicId)) queueList(loadRecents);
     if (type === 'topic.updated') {
       const { topic, previous_status: previous, reason } = data;
       keepTopic(topic);
+      // 보관하면서 뺀 새 글이 아직 새 글인지는 서버가 안다.
+      if (reason === 'unarchived') queueList(loadUnread);
       // 프로젝트의 요약 상태와 주제 수에는 이벤트가 없다(계약 8절).
       const changed = previous !== topic.status || ['created', 'archived', 'unarchived'].includes(reason);
       if (changed || !store.get().projects.some((item) => item.id === topic.project_id)) refreshProject(topic.project_id);
@@ -309,11 +314,12 @@ export function createSession({ api, store, createEventStream }) {
     notify(eventListeners, event);
   }
 
-  /** 목록 밖에 따로 가진 주제도 새 값으로 바꾼다. */
+  /** 목록 밖에 따로 가진 주제도 새 값으로 바꾼다. 보관한 주제에는 새 글 표시를 두지 않는다. */
   function keepTopic(topic) {
     if (openTopic?.id === topic.id) openTopic = topic;
     const kept = recent.get(topic.id);
     if (kept) kept.topic = topic;
+    if (topic.archived) dropReply(topic.id);
   }
 
   // ---- 읽기 ----
@@ -323,7 +329,7 @@ export function createSession({ api, store, createEventStream }) {
     linked = null;
     const jobs = [readPending(), start(full)];
     const { topicId, found } = store.get();
-    // 서랍의 두 목록은 대화를 여는 데 필요하지 않아 기다리지 않는다.
+    // 서랍의 목록과 새 글 표시는 대화를 여는 데 필요하지 않아 기다리지 않는다.
     readRecents({ restart: true });
     if (found) findTopics(found);
     if (link !== null) jobs.push(selectTopic(link));
@@ -637,41 +643,80 @@ export function createSession({ api, store, createEventStream }) {
   const isAlive = ({ data }) => !deleted.has(data.topic?.id ?? data.topic_id);
   const livingRows = ({ value, events }) => [{ ...value, items: value.items.filter((item) => !deleted.has(item.id)) }, events.filter(isAlive)];
 
-  function stopRecentsTimer() {
-    clearTimeout(recentsTimer);
-    recentsTimer = null;
+  function stopListTimer() {
+    clearTimeout(listTimer);
+    listTimer = null;
+    dueLists = new Set();
   }
 
-  function queueRecents() {
-    recentsTimer ??= setTimeout(readRecents, TIMING.recentsMs);
+  function queueList(load) {
+    dueLists.add(load);
+    listTimer ??= setTimeout(() => readLists([...dueLists]), TIMING.listsMs);
   }
 
-  /** 최근 대화를 다시 읽는다. 도는 중에 다시 부르면 끝난 뒤 한 번 더 읽는다. `restart`면 앞의 응답을 버리고 새로 읽는다. */
-  function readRecents({ restart = false } = {}) {
+  /** 최근 대화와 새 글 목록을 다시 읽는다. 둘은 서로의 응답을 기다리지 않는다. `restart`면 앞의 응답을 버리고 새로 읽는다. */
+  const readRecents = ({ restart = false } = {}) => readLists([loadRecents, loadUnread], restart);
+
+  async function readLists(loads, restart = false) {
     // 모으던 글은 지금 시작하거나 이어서 할 읽기에 들어 있다.
-    stopRecentsTimer();
+    stopListTimer();
     const { phase, expired } = store.get();
-    if (phase !== 'ready' || expired) return Promise.resolve();
-    if (recentsRun && !restart) {
-      recentsRun.again = true;
-      return recentsRun.done;
+    if (phase !== 'ready' || expired) return;
+    await Promise.all(loads.map((load) => readList(load, restart)));
+  }
+
+  /** 목록 하나를 읽는다. 도는 중에 다시 부르면 끝난 뒤 한 번 더 읽는다. */
+  function readList(load, restart) {
+    const current = listRuns.get(load);
+    if (current && !restart) {
+      current.again = true;
+      return current.done;
     }
     const run = { again: false, done: null };
-    recentsRun = run;
-    run.done = pumpRecents(run);
+    listRuns.set(load, run);
+    run.done = pumpList(load, run);
     return run.done;
   }
 
-  async function pumpRecents(run) {
+  async function pumpList(load, run) {
+    const isCurrent = () => listRuns.get(load) === run;
     do {
       run.again = false;
-      patchRecents({ loading: true, error: null });
-      const result = await request(() => api.recentTopics({ limit: LIMITS.recents }));
-      if (result.stale || recentsRun !== run) return;
-      if (result.ok) store.update((state) => mergeRecents(state, ...livingRows(result)));
-      else patchRecents({ loading: false, error: shownError(result.error) });
+      await load(run, isCurrent);
+      if (!isCurrent()) return;
     } while (run.again && !store.get().expired);
-    recentsRun = null;
+    listRuns.delete(load);
+  }
+
+  async function loadRecents(_run, isCurrent) {
+    patchRecents({ loading: true, error: null });
+    const result = await request(() => api.recentTopics({ limit: LIMITS.recents }));
+    if (result.stale || !isCurrent()) return;
+    if (result.ok) store.update((state) => mergeRecents(state, ...livingRows(result)));
+    else patchRecents({ loading: false, error: shownError(result.error) });
+  }
+
+  /** 읽지 못하면 있던 표시를 그대로 둔다. 표시일 뿐이라 오류는 알리지 않는다. */
+  async function loadUnread(run, isCurrent) {
+    const { ok, stale, value, events } = await request(() => api.unreadTopics());
+    if (!ok || stale || !isCurrent()) return;
+    const listed = new Set(value.items.map((item) => item.topic_id));
+    const arrived = new Set(events.filter(isArrival).map(({ data }) => data.topic_id));
+    // 읽는 사이 보관했으면 응답에 남아 있어도 되살리지 않는다. 그 사이 풀렸으면 다시 읽을 차례가 잡혀 있다.
+    const archived = new Set(events.filter(({ type, data }) => type === 'topic.updated' && data.topic.archived).map(({ data }) => data.topic.id));
+    for (const { topic_id: id, project_id: projectId, seq } of value.items) {
+      if (deleted.has(id) || archived.has(id)) continue;
+      noteReply(id, { latest: seq, projectId });
+      const { read } = replies.get(id);
+      // 앞서 보낸 읽음이 실패했거나 아직 닿지 않았다.
+      if (seq <= read) sendRead(id, read);
+    }
+    for (const [id, { latest, read }] of replies) {
+      if (latest <= read || listed.has(id)) continue;
+      // 응답이 그 글보다 먼저 만들어졌는지, 다른 기기가 벌써 읽었는지 알 수 없다. 한 번 더 읽으면 안다.
+      if (arrived.has(id)) run.again = true;
+      else dropReply(id);
+    }
   }
 
   /** 프로젝트 안 목록이나 검색. 마지막 요청만 반영한다. 같은 것을 다시 찾으면 줄을 둔 채 다시 읽는다. */
@@ -1005,25 +1050,52 @@ export function createSession({ api, store, createEventStream }) {
     if (changes.some(({ area, state }) => area === 'server' && ['applied', 'undone'].includes(state))) reload();
   }
 
-  // ---- 안 읽은 답(맥 ReplyReadTracker.swift) ----
+  // ---- 새 글(계약 6절 GET /unread-topics). 읽은 자리의 원본은 서버이고 여기는 그 사본과 이벤트다 ----
 
-  function noteReply(topicId, { latest = 0, read = 0 }) {
-    const known = replies.get(topicId) || { latest: 0, read: 0 };
-    const next = { latest: Math.max(known.latest, latest), read: Math.max(known.read, read) };
+  function putReply(topicId, next, projectId = null) {
     replies.set(topicId, next);
-    const isUnread = next.latest > next.read;
     store.update((state) => {
-      if (isUnread === Boolean(state.unread[topicId])) return state;
-      return { ...state, unread: isUnread ? { ...state.unread, [topicId]: true } : without(state.unread, topicId) };
+      const shown = state.unread[topicId];
+      if (next.latest <= next.read) return shown ? { ...state, unread: without(state.unread, topicId) } : state;
+      const known = projectId ?? shown?.projectId ?? null;
+      return shown?.projectId === known ? state : { ...state, unread: { ...state.unread, [topicId]: { projectId: known } } };
     });
   }
 
-  function countReply({ topic_id: topicId, message }) {
-    if (!isReply(message) || isSilent(message)) return;
-    // 통화 중인 음성 주제의 답은 소리로 들었다. 소리로 읽지 않는 후속 답은 센다(맥 VoiceQuietRules.swift).
-    const { voice } = store.get();
-    if (IN_CALL.includes(voice.phase) && voice.topicId === topicId && !message.follow_up) return;
-    noteReply(topicId, { latest: message.seq });
+  function noteReply(topicId, { latest = 0, read = 0, projectId = null }) {
+    const known = replies.get(topicId) || { latest: 0, read: 0 };
+    putReply(topicId, { latest: Math.max(known.latest, latest), read: Math.max(known.read, read) }, projectId);
+  }
+
+  /** 새 글 표시를 뺀다. 이 화면에서 읽은 것은 아니므로 읽은 자리는 올리지 않는다. 올리면 서버가 다시 새 글이라고 해도 읽음을 보내 버린다. */
+  function dropReply(topicId) {
+    const known = replies.get(topicId);
+    if (known) putReply(topicId, { ...known, latest: known.read });
+  }
+
+  /** 실패해도 바로 다시 보내지 않는다. 새 글 목록을 다음에 읽을 때 loadUnread가 보낸다. */
+  const sendRead = (topicId, seq) => request(() => api.markRead(topicId, seq));
+
+  /** 여기까지 읽었다. 읽은 자리가 앞으로 갈 때만 서버에 알린다. */
+  function readReply(topicId, seq) {
+    if (seq <= (replies.get(topicId)?.read ?? 0)) return;
+    noteReply(topicId, { read: seq });
+    sendRead(topicId, seq);
+  }
+
+  function countReply(event) {
+    if (!isArrival(event)) return;
+    const { topic_id: topicId, message } = event.data;
+    // 통화 중인 음성 주제의 답은 소리로 들었다. 후속 답과 전달 없는 글(예약 결과)은 소리로 읽지 않는다(맥 VoiceQuietRules.swift).
+    const { voice, cardProjects } = store.get();
+    const isSpoken = message.delivery_id && !message.follow_up;
+    if (IN_CALL.includes(voice.phase) && voice.topicId === topicId && isSpoken) return readReply(topicId, message.seq);
+    const topic = topicOf(topicId);
+    if (topic?.archived) return;
+    noteReply(topicId, { latest: message.seq, projectId: topic?.project_id ?? cardProjects[topicId] ?? null });
+    // 이어받으며 다시 온 지난 글이면 다른 기기에서 벌써 읽었을 수 있다. 프로젝트를 모르는 주제도 서버가 안다.
+    const { unread, topicId: openId } = store.get();
+    if (unread[topicId] && topicId !== openId) queueList(loadUnread);
   }
 
   /** 열린 대화의 답이 화면에 보였다. 완료 이벤트보다 먼저 불러도 뒤에 온 이벤트가 되돌리지 않는다. */
@@ -1031,7 +1103,7 @@ export function createSession({ api, store, createEventStream }) {
     const { chat } = store.get();
     if (topicId === null || chat.topicId !== topicId) return;
     const last = chat.items.findLast(isReply);
-    if (last) noteReply(topicId, { read: last.seq });
+    if (last) readReply(topicId, last.seq);
   }
 
   // ---- 결과물 보기 ----
