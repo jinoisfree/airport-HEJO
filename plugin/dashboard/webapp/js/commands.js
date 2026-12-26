@@ -16,7 +16,7 @@ export const COMMANDS = Object.freeze([
   { id: 'copy', name: '복사', detail: '대화 전체 복사' },
   { id: 'call', name: '통화', detail: '헤드와 통화' },
   { id: 'archive', name: '보관', detail: '확인 뒤 주제 보관' },
-  { id: 'help', name: '도움말', detail: '명령 목록', alias: 'commands' }, // 입력칸의 안내 글이 /commands라고 적는다.
+  { id: 'help', name: '도움말', detail: '명령 목록', alias: 'commands' },
   { id: 'skills', name: '스킬', detail: '켜진 스킬 골라 넣기', takesText: true },
 ]);
 
@@ -222,7 +222,7 @@ export function createCommands({ deps }) {
   }
 
   async function archive(_, { topicId }) {
-    const topic = store.get().topics.items.find((item) => item.id === topicId);
+    const topic = session.topicOf(topicId);
     const agreed = await ui.confirm({
       title: '이 주제를 보관할까요?',
       body: `${topic ? `${topic.flight_code} · ${topic.title}\n\n` : ''}목록에서 빠지고 대화는 지우지 않아요. 맥 앱 설정의 ‘보관한 주제’에서 복원할 수 있어요.`,
@@ -244,7 +244,7 @@ export function createCommands({ deps }) {
 
   const actions = {
     new: () => ui.open('newtopic', { projectId: store.get().projectId }),
-    project: () => ui.open('project'),
+    project: () => ui.openDrawer(),
     model: openWindow('model'),
     effort: openWindow('reasoning'),
     permission: openWindow('permission'),
@@ -252,7 +252,7 @@ export function createCommands({ deps }) {
     context: openWindow('context'),
     compress: withAgent(compress),
     rename: inTopic(rename),
-    copy: inTopic((_, { topicId }) => copyConversation(deps, topicId)), // 결과는 대화 카드 머리가 보인다.
+    copy: inTopic((_, { topicId }) => copyConversation(deps, topicId)), // 결과는 header.js가 짧은 안내로 보인다.
     call,
     archive: inTopic(archive),
     help: (_, where) => ui.open('help', where),

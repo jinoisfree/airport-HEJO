@@ -8,7 +8,7 @@ const BANNER_ICON = Object.freeze({
   approval: 'shield', question: 'question', completed: 'check', failed: 'warning', lost: 'bell-off', open: 'bell',
 });
 
-/** 창의 상태마다 그림, 제목, 안내. 제목의 낱말은 프로젝트 창의 알림 줄과 같다. */
+/** 창의 상태마다 그림, 제목, 안내. 제목의 낱말은 서랍의 알림 버튼과 같다. */
 const STATE = Object.freeze({
   on: ['bell', '켜짐', '앱을 닫거나 화면을 잠가도 이 아이폰으로 알려 드려요.'],
   off: ['bell-off', '꺼짐', '켜면 앱을 닫거나 화면을 잠가도 이 아이폰으로 알려 드려요.'],

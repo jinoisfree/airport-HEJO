@@ -13,6 +13,7 @@ import binascii
 import json
 import re
 import secrets
+import unicodedata
 from zoneinfo import ZoneInfo
 from .natural_control import NaturalControl
 from .natural_schedule import Daily, parse_daily
@@ -78,14 +79,25 @@ from .schedules import MakeUnconfirmed, Row, Schedules
 from .schedules.maker import daily_draft, project_folder
 from .store import Store
 from .studio.development import JobService
-from .views import Views, approval_choices
+from .views import Views, approval_choices, topic_flight_code
 
 
 log = logging.getLogger("hejo_app")
+RECENT_QUERY_MAX_CHARS = 80  # 최근 대화 검색어(`q`)의 글자 수. 자모를 모은 뒤에 센다
 _INTERNAL_ROLES = {HIRE_PROFILE: "hire_template", MEMORY_PROFILE: "memory_profile"}
 _FRESH_EACH_DAY = "매번 새로 시작하므로 이 대화의 앞 내용은 몰라요."
 _HEAD_EACH_DAY = "헤드 기억을 찾거나 다른 직원에게 맡기는 일도 예약에서는 할 수 없어요."
 _UNCONFIRMED = "예약이 됐는지 확인하고 있어요. 다시 요청하지 말고 잠시 뒤 ‘예약 목록’으로 확인해 주세요."
+
+
+def _search_form(text: str) -> str:
+    """검색 비교용 글: 한글 자모를 모으고(NFC) 소문자로 바꾼다."""
+    return unicodedata.normalize("NFC", text).lower()
+
+
+def _from_customer(topic: Any) -> bool:
+    """고객 주제(`origin.kind`가 `customer`)인지."""
+    return bool(topic["origin"]) and json.loads(topic["origin"]).get("kind") == "customer"
 
 
 def _seoul(ts: str) -> str:
@@ -937,6 +949,49 @@ class Service:
         )
         result["counts"] = counts
         return result
+
+    def recent_topics(self, query: dict[str, str]) -> dict[str, Any]:
+        """웹앱 서랍의 최근 대화(계약 6절 `GET /recent-topics`). 읽기만 한다."""
+        limit = pages.parse_limit(query.get("limit"), TOPICS_LIMIT_DEFAULT, TOPICS_LIMIT_MAX)
+        q = unicodedata.normalize("NFC", query.get("q", "").strip())
+        if len(q) > RECENT_QUERY_MAX_CHARS:
+            raise errors.invalid_request(f"q는 {RECENT_QUERY_MAX_CHARS}자 이하여야 합니다.", "q")
+        needle = _search_form(q)
+        project_id = query.get("project_id")
+        if project_id is None:
+            where, param = "project_id IN (SELECT id FROM projects WHERE kind <> ?)", FINANCE_PROJECT_KIND
+        elif self._project_row(project_id)["kind"] == FINANCE_PROJECT_KIND:
+            raise errors.invalid_request("내장 금융 공간의 주제는 이 목록에 없습니다.", "project_id")
+        else:
+            where, param = "project_id = ?", project_id
+        rows = self.store.all(
+            f"SELECT * FROM topics WHERE archived = 0 AND {where} "
+            "ORDER BY COALESCE(last_message_at, created_at) DESC, seq DESC", (param,))
+        states: dict[str, dict[str, str]] = {}  # 프로젝트별 주제 상태. 고객 주제를 만났거나 내보낼 줄이 있는 프로젝트만 읽는다
+
+        def state_of(row: Any) -> str:
+            pid = row["project_id"]
+            if pid not in states:
+                states[pid] = status.topic_status_map(self.store, pid)
+            return states[pid][row["id"]]
+
+        waiting_customers_only = project_id is None and not needle
+        picked: list[Any] = []
+        for row in rows:
+            if needle and needle not in _search_form(row["title"]) and needle not in _search_form(topic_flight_code(row)):
+                continue
+            if waiting_customers_only and _from_customer(row) and state_of(row) not in ("HOLDING", "PAGING"):
+                continue
+            picked.append(row)
+            if len(picked) > limit:  # 하나 더 있으면 넘친 것이다. 나머지는 보지 않는다
+                break
+        shown = picked[:limit]
+        projects = {pid: self._project_row(pid) for pid in {r["project_id"] for r in shown}}
+        waiting = self.views.waiting_on([r["id"] for r in shown])
+        return {
+            "items": [self.views.topic(r, projects[r["project_id"]], state_of(r), waiting.get(r["id"], [])) for r in shown],
+            "truncated": len(picked) > limit,
+        }
 
     def _developing_topics(self) -> set[str]:
         """반영 전인 개발 작업과 짝인 헤드 주제들. 읽기 실패는 짝 없음으로 본다(`Views._dev_link`와 같다)."""

@@ -3,16 +3,17 @@
 /* 글이 늘어나도 바깥 배치를 다시 계산하지 않게 가둔다 */
 .chat-stage { position: relative; flex: 1 1 0; min-height: 0; contain: strict; }
 /* 위치 보정은 chat.js가 한다. 브라우저의 자동 보정과 겹치지 않게 끈다.
-   초점을 따라 저절로 맞추는 자리는 아래에 뜬 것들(#dock)과 버튼(.chat-latest)에 가려지지 않게 한다 */
-.chat-scroll { position: absolute; inset: 0; overflow: hidden auto; overflow-anchor: none; overscroll-behavior: contain; scroll-padding-bottom: calc(var(--dock, 120px) + 52px); }
-/* 글이 카드 머리 밑과 홈 막대 뒤에서 서서히 사라진다. 스크롤하는 동안 다시 그리지 않게 mask 대신 배경색을 덮는다 */
-.chat-stage::before, .chat-stage::after { content: ""; position: absolute; z-index: 1; right: 0; left: 0; pointer-events: none; }
-.chat-stage::before { top: 0; height: 6px; background: linear-gradient(var(--card), transparent); }
-.chat-stage::after { bottom: 0; height: 116px; background: linear-gradient(to top, var(--card) 6px, color-mix(in srgb, var(--card) 55%, transparent) 26px, transparent); }
-/* 밀어 올리는 움직임이 스크롤 길이에 들어가지 않게 자른다 */
-.chat-body { padding: 6px 16px calc(var(--dock, 120px) + 12px); overflow: clip; }
+   초점을 따라 저절로 맞추는 자리는 지금 머리, 아래에 뜬 것들(#dock), 버튼(.chat-latest)에 가려지지 않게 한다.
+   scroll-margin-top은 이 상자에는 효과가 없고, 접힌 머리의 높이를 chat.js에 px로 알리는 데만 쓴다 */
+.chat-scroll { position: absolute; inset: 0; overflow: hidden auto; overflow-anchor: none; overscroll-behavior: contain;
+  scroll-margin-top: calc(var(--head-fold) + 6px); scroll-padding-top: calc(var(--head-now) + 6px); scroll-padding-bottom: calc(var(--dock, 120px) + 52px); }
+/* 글이 홈 막대 뒤에서 서서히 사라진다. 스크롤하는 동안 다시 그리지 않게 mask 대신 배경색을 덮는다. 위쪽은 머리가 덮는다 */
+.chat-stage::after { content: ""; position: absolute; z-index: 1; right: 0; bottom: 0; left: 0; height: 116px; pointer-events: none;
+  background: linear-gradient(to top, var(--card) 6px, color-mix(in srgb, var(--card) 55%, transparent) 26px, transparent); }
+/* 위 여백은 늘 펼친 머리만큼이다. 머리가 접힐 때 바꾸면 읽던 자리가 흔들린다. 밀어 올리는 움직임이 스크롤 길이에 들어가지 않게 자른다 */
+.chat-body { padding: calc(var(--head-open) + 13px) 12px calc(var(--dock, 120px) + 12px); overflow: clip; }
 /* 위아래로 쌓기만 하므로 flex보다 가벼운 블록 배치를 쓴다 */
-.chat-list > * + * { margin-top: 8px; }
+.chat-list > * + * { margin-top: 14px; }
 
 .chat-older { display: flex; align-items: center; gap: 6px; width: fit-content; height: 28px; margin: 0 auto 8px; padding: 0 10px; border: 0; background: none;
   color: var(--card-dim); font-size: 12px; }
@@ -21,12 +22,17 @@
   border: 1px solid var(--agent-border); border-radius: 999px; background: var(--card); color: var(--card-ink); font-size: 12px; font-weight: 500; line-height: 15px; }
 .chat-live { -webkit-user-select: none; user-select: none; }
 
-.chat-failure { flex: none; display: flex; align-items: center; gap: 8px; margin: 8px 12px 0; padding: 8px; font-size: 11px; line-height: 1.4; }
+/* 지금 머리의 옅어지는 띠(16px) 바로 아래에 뜬다. 맨 위까지 올리면 첫 줄과 '이전 글 보기'가 가려지지 않게 그만큼 위를 더 비운다 */
+.chat-failure { position: absolute; z-index: 2; top: calc(var(--head-now) + 16px); right: 12px; left: 12px; display: flex; align-items: center; gap: 8px; padding: 8px;
+  border: 1.5px solid var(--line); border-radius: 10px; background: var(--card); font-size: 11px; line-height: 1.4; }
+.chat-failure:not([hidden]) ~ .chat-stage .chat-body { padding-top: calc(var(--head-open) + 88px); }
 .chat-failure > [data-icon] { color: var(--error); font-size: 13px; }
 .chat-failure p { flex: 1 1 auto; min-width: 0; color: var(--dim); overflow-wrap: anywhere; }
 .chat-retry { flex: none; padding: 4px 6px; border: 0; background: none; color: var(--ink); font-size: 11px; font-weight: 600; }
 
-.chat-screen { position: absolute; inset: 0 0 var(--dock, 120px); overflow: hidden auto; }
+/* 자리가 모자라면 안에서 넘겨 본다. 키보드가 열리면 접힌 머리 아래를 모두 쓴다 */
+.chat-screen { position: absolute; inset: var(--head-open) 0 var(--dock, 120px); overflow: hidden auto; overscroll-behavior: contain; }
+:root[data-keyboard="open"] .chat-screen { top: var(--head-now); }
 .chat-screen:empty { display: none; }
 .chat-card { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; min-height: 100%; padding: 16px; color: var(--card-ink); font-size: 13px; text-align: center; }
 .chat-card > [data-icon] { color: var(--card-dim); font-size: 28px; }

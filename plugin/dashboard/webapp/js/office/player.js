@@ -250,7 +250,7 @@ export function createOfficePlayer({ canvas, base, now, date, random, seed, onFr
     }
   }
 
-  // 키보드가 열려 헤더가 접히면 크기가 0이 된다.
+  // 칸이 가려져 크기가 0이면 멈춘다.
   const resizes = new ResizeObserver(([{ contentRect }]) => {
     place = null;
     isVisible = contentRect.width > 0 && contentRect.height > 0;

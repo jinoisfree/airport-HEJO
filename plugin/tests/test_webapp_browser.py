@@ -30,7 +30,7 @@ API = "/api/plugins/hejo_app"
 INPUT, SEND, STOP = css("composer-input"), css("composer-send"), css("composer-stop")
 MESSAGE_TEXT = css("message-text")
 LOGIN = css("login-form")
-SHEET = css("sheet")
+DRAWER = css("drawer")
 
 
 @pytest.fixture(scope="module")
@@ -65,35 +65,38 @@ async def sign_in(page: Page, user: User = OWNER) -> None:
     await page.gone(LOGIN)
 
 
-async def open_projects(page: Page) -> None:
-    """이름 칸을 누르면 뜨는 창. 프로젝트와 로그아웃이 여기에 있다."""
-    await page.tap(css("header-identity"))
+async def open_drawer(page: Page) -> None:
+    """머리의 그림이나 제목을 누르면 나오는 왼쪽 서랍. 최근 대화와 프로젝트, 로그아웃이 여기에 있다."""
+    await page.tap(css("header-open"))
     await page.shows(css("project-item"))
 
 
+async def close_drawer(page: Page) -> None:
+    """서랍 오른쪽에 남은 바깥을 누른다."""
+    await page.shows(css("drawer-shade"))
+    await page._touch("touchStart", WIDTH - 20, HEIGHT / 2)
+    await page._touch("touchEnd")
+    await page.gone(DRAWER)
+
+
 async def pick_project(page: Page, project: str) -> None:
-    await open_projects(page)
+    """서랍 안에서 그 프로젝트의 주제 목록을 연다. 주제를 누르기 전에는 보던 대화가 그대로다."""
+    await open_drawer(page)
     await page.tap(css("project-item"), project)
-    await page.gone(SHEET)
-
-
-async def open_list(page: Page) -> None:
-    await page.tap(css("topic-open"))
-    await page.shows(css("topic-search"))
-
-
-async def close_sheet(page: Page) -> None:
-    await page.tap(css("sheet-close"))
-    await page.gone(SHEET)
+    await page.shows(css("drawer-back"))
 
 
 async def open_topic(page: Page, topic_id: str, project: str = "랜딩 페이지") -> None:
-    """프로젝트를 고르면 그 첫 주제가 저절로 열린다. 볼 주제는 목록에서 다시 고른다."""
     await pick_project(page, project)
-    await open_list(page)
     await page.tap(css("topic-item", topic_id=topic_id))
-    await page.gone(css("topic-search"))
+    await page.gone(DRAWER)
     await page.shows(INPUT)
+
+
+async def open_account(page: Page) -> None:
+    await open_drawer(page)
+    await page.tap(css("drawer-account"))
+    await page.shows(css("logout"))
 
 
 async def quiet(server: WebappServer) -> None:
@@ -221,10 +224,9 @@ async def test_login_read_send_live_answer_and_approve(browser, hermes_home):
         await page.gone(LOGIN)
 
         await pick_project(page, "랜딩 페이지")
-        await open_list(page)
         await page.shows(css("topic-item", topic_id=world.topic_id), "주간 계획")
         await page.shot("02-topics")
-        await close_sheet(page)
+        await close_drawer(page)
         await open_topic(page, world.topic_id)
         await page.shows(css("topic-title"), "주간 계획")
         await same_as_saved(server, page, world.topic_id)
@@ -274,7 +276,7 @@ async def test_logout_clears_the_screen_and_a_late_response_does_not_bring_it_ba
         await asyncio.wait_for(late.reached.wait(), 10)
         assert "늦게 도착할 글" not in await page.evaluate("document.body.innerText")
 
-        await open_projects(page)
+        await open_account(page)
         await page.tap(css("logout"))
         await page.shows(LOGIN)
         await wait_for(lambda: not server.sessions)
@@ -299,7 +301,7 @@ async def test_unconfirmed_logout_is_told_and_can_be_retried(browser, hermes_hom
     async with opened(browser, hermes_home, "logout-offline") as (server, page, world):
         await open_topic(page, world.topic_id)
         await page.shows(MESSAGE_TEXT, "이번 주 할 일을 정리했어요.")
-        await open_projects(page)
+        await open_account(page)
         server.go_offline()
         await page.tap(css("logout"))
         await page.shows(LOGIN)
@@ -327,6 +329,20 @@ async def assert_input_inside(page: Page, top: float, bottom: float) -> None:
     await page.until(check, f"입력칸과 보내기가 {top}~{bottom} 안에 있음")
 
 
+HEAD_OPEN, HEAD_FOLD = SAFE_AREA["top"] + 144, SAFE_AREA["top"] + 52  # base.css의 --head-open과 --head-fold
+
+
+async def assert_head(page: Page, height: float, top: float = 0) -> None:
+    """머리가 보이는 화면의 맨 위부터 `height`까지다. 서랍을 여는 단추와 제목, ⋯는 늘 보이고 상태 막대에 가리지 않는다."""
+    async def check() -> bool:
+        opener = await page.box(css("header-open"))
+        parts = [await page.box(css(name)) for name in ("topic-title", "chathead-menu")]
+        return (opener["top"], opener["bottom"]) == pytest.approx((top, top + height), abs=0.5) and all(
+            box["top"] >= top + SAFE_AREA["top"] and box["bottom"] <= top + height for box in parts)
+
+    await page.until(check, f"머리가 {top}부터 {height}만큼")
+
+
 @async_test
 async def test_input_stays_visible_with_keyboard_notch_and_home_bar(browser, hermes_home):
     async with opened(browser, hermes_home, "viewport") as (server, page, world):
@@ -335,7 +351,7 @@ async def test_input_stays_visible_with_keyboard_notch_and_home_bar(browser, her
         await server.env.idle()
         await open_topic(page, world.topic_id)
         await page.shows(MESSAGE_TEXT, "긴 대화 11")
-        assert (await page.box(css("topic-open")))["top"] >= SAFE_AREA["top"]
+        await assert_head(page, HEAD_OPEN)
         await assert_input_inside(page, SAFE_AREA["top"], HEIGHT - SAFE_AREA["bottom"])
 
         # 아이폰: 키보드가 열리면 배치 높이는 그대로이고 보이는 영역만 줄거나 밀린다.
@@ -348,28 +364,26 @@ async def test_input_stays_visible_with_keyboard_notch_and_home_bar(browser, her
                 visualViewport.dispatchEvent(new Event('resize'));
             }})()""")
             await assert_input_inside(page, offset, offset + height)
-            # 키보드가 열리면 헤더를 접으므로(contracts 1절) 맨 위에는 대화 카드의 머리가 온다.
-            await page.gone(css("topic-open"))
-            await page.shows(css("chathead-menu"))
-            assert (await page.box(css("chathead-menu")))["top"] >= offset
+            await assert_head(page, HEAD_FOLD, offset)  # 키보드가 열리면 그림만 접힌다
         await page.evaluate("(() => { delete visualViewport.height; delete visualViewport.offsetTop; visualViewport.dispatchEvent(new Event('resize')); })()")
         await assert_input_inside(page, SAFE_AREA["top"], HEIGHT - SAFE_AREA["bottom"])
-        assert (await page.box(css("topic-open")))["top"] >= SAFE_AREA["top"]
+        await assert_head(page, HEAD_OPEN)
 
         # 배치 높이까지 줄어드는 브라우저
         await page.resize(480)
         await assert_input_inside(page, SAFE_AREA["top"], 480)
         await page.shot("07-short-screen")
-        await page.shows(css("topic-open"))  # 낮아도 주제를 바꾸는 길은 남는다
+        await assert_head(page, HEAD_OPEN)  # 낮아도 주제를 바꾸는 길은 남는다
         server.fake.script("mira", Approval(request_id="req_short", command="\n".join(f"echo {n}" for n in range(60))), Complete())
         await write(page, "긴 명령을 실행해 줘")
         await page.shows(css("approval-card"))
         await assert_input_inside(page, SAFE_AREA["top"], 480)  # 긴 카드가 입력칸을 밀어내지 않는다
         assert await page.evaluate("[scrollX, scrollY, document.documentElement.scrollWidth]") == [0, 0, WIDTH]
+        await assert_head(page, HEAD_FOLD)
         await page.shot("07-short-screen-card")
         await page.tap(css("approval-deny"))
         await page.gone(css("approval-card"))
-        await page.shows(css("topic-open"))
+        await assert_head(page, HEAD_OPEN)
 
 
 # -- AC3 ----------------------------------------------------------------------------------------------------------
@@ -697,6 +711,10 @@ async def test_every_kind_of_artifact_is_shown_without_running_it(browser, herme
         assert (await page.texts(f"{MESSAGE_TEXT} pre"))[-1] == "<div>조각</div>"
         await page.shot("19-artifact-kinds")
 
+        # 맨 아래를 볼 때 첫 결과물은 펼친 머리 뒤에 있다. 조금 올리면 머리가 접히고 드러난다.
+        await assert_head(page, HEAD_OPEN)
+        await page.swipe("#chat", 0, 200)
+        await assert_head(page, HEAD_FOLD)
         await open_chip(page, "요금표", "항목")
         assert await page.evaluate("[...document.querySelectorAll('.artifact-paper tr')].map((row) => [...row.cells].map((cell) => [cell.tagName, cell.textContent]))") == [
             [["TH", "항목"], ["TH", "값, 원"]], [["TD", "두\n줄"], ["TD", "1000"]], [["TD", "짧음"], ["TD", ""]]]
@@ -804,7 +822,7 @@ async def test_artifact_view_survives_only_the_same_user(browser, hermes_home):
         await open_chip(page, "비밀 계획", "아무도 모르는 내용")
         await close_view(page)
         assert "아무도 모르는 내용" not in await page.evaluate("document.documentElement.textContent")
-        await open_projects(page)
+        await open_account(page)
         await page.tap(css("logout"))
         await page.shows(LOGIN)
         assert "계획" not in await page.evaluate("document.documentElement.textContent")
@@ -842,15 +860,16 @@ async def test_long_answers_and_big_artifacts_stay_light(browser, hermes_home):
 @async_test
 async def test_head_conversation_is_first_and_works(browser, hermes_home):
     async with opened(browser, hermes_home, "head", login=False) as (server, page, world):
-        _, topic_id = await assign_head(server.env)
+        project_id, topic_id = await assign_head(server.env)
         await sign_in(page)
         await page.shows(css("topic-title"), "오늘 할 일")  # 고르지 않아도 헤드 프로젝트의 첫 주제가 열린다
         await page.shows(INPUT)
-        await open_projects(page)
-        await page.shows(css("project-item"), "헤드")
-        assert "헤드" in (await page.texts(css("project-item")))[0]
-        await close_sheet(page)
-        await open_topic(page, topic_id, "헤드")
+        await open_drawer(page)
+        await page.shows(css("project-item"), "관제실")
+        assert (await page.attrs(css("project-item"), "data-project-id"))[0] == project_id
+        assert (await page.attrs(css("project-item", project_id=project_id), "aria-current")) == ["true"]
+        await close_drawer(page)
+        await open_topic(page, topic_id, "관제실")
         gate = Gate()
         server.fake.script(HEAD, Delta("일정을 "), Wait(gate), Delta("정리했어요."), Complete())
         await write(page, "오늘 할 일을 알려 줘")
@@ -875,10 +894,12 @@ async def test_projects_work_without_the_head(browser, hermes_home, head):
         await sign_in(page)
         await open_topic(page, world.topic_id)
         assert await page.count(css("blocked")) == 0
-        await open_projects(page)
+        await open_drawer(page)
         await page.shows(css("project-item"), "랜딩 페이지")
+        await page.shows(DRAWER, "헤드를 확인하지 못했어요" if head == "unavailable" else "헤드가 지정되지 않았어요")
         assert not any("헤드" in text for text in await page.texts(css("project-item")))
-        await close_sheet(page)
+        await close_drawer(page)
+        await page.shows(css("stream-state"), "랜딩 페이지 · ")  # 머리에는 헤드의 상태가 아니라 이 프로젝트가 보인다
         await write(page, "헤드 없이 보낸 글")
         await page.shows(MESSAGE_TEXT, "mira의 답: 헤드 없이 보낸 글")
         await server.env.idle()
@@ -1059,7 +1080,7 @@ async def test_delegated_request_can_be_answered_from_the_origin_topic(browser, 
         env = server.env
         _, topic_id = await assign_head(env)
         await sign_in(page)
-        await open_topic(page, topic_id, "헤드")
+        await open_topic(page, topic_id, "관제실")
         gate = Gate()
         env.fake.script(HEAD, Wait(gate), Complete(text="맡겼어요."))
         env.fake.script("atlas", Approval(request_id="req_origin"), Complete(text="처리했어요."))

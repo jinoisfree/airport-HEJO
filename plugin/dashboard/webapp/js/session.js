@@ -1,11 +1,11 @@
 // 로그인, 스트림과 다시 읽기의 순서, 사용자의 선택과 동작. 상태를 바꾸는 규칙은 store.js에 있다.
 import { ApiError } from './api.js';
-import { LIMITS, errorText } from './contract.js';
+import { LIMITS, TIMING, errorText } from './contract.js';
 import { openSettingSeq } from './settingchanges.js';
 import {
-  advanceDeliveries, answerTopic, applyChatEvent, applyDeliveryEvent, applyEvent, clearPrivate, dropOrigins, emptyChat, forgetMessages, hasGap, holdStreams,
-  isReply, isSilent, mergeMessagePage, mergePending, mergeProjects, mergeTopicPage, putProject, recordDeliveries, removeTopic,
-  replayMessages,
+  advanceDeliveries, answerTopic, applyChatEvent, applyDeliveryEvent, applyEvent, clearPrivate, dropOrigins, dropRows, emptyChat, forgetMessages, hasGap,
+  holdStreams, isReply, isSilent, mergeFound, mergeMessagePage, mergePending, mergeProjects, mergeRecents, mergeTopicPage, putProject, recordDeliveries,
+  removeTopic, replayMessages,
 } from './store.js';
 
 /** 최신 페이지에 이어 더 읽는 이전 페이지 수. 이만큼 읽어도 끊긴 동안의 빈틈이 남으면 최신 페이지로 바꾼다. */
@@ -82,11 +82,15 @@ export function createSession({ api, store, createEventStream }) {
   let headSeen = 0;          // 반영한 헤드 응답 중 가장 늦게 요청한 것
   let headReads = 0;
   let syncRun = 0;
+  let recentsRun = null;     // 진행 중인 최근 대화 읽기
+  let recentsTimer = null;   // 목록에 없던 주제의 새 글을 모으는 중
+  let foundRun = 0;
   let unsure = new Map();    // 응답을 잃은 승인: 대기 id → {topicId, error}
 
   const patch = (values) => store.update((state) => ({ ...state, ...values }));
   const patchChat = (values) => store.update((state) => ({ ...state, chat: { ...state.chat, ...values } }));
   const patchTopics = (values) => store.update((state) => ({ ...state, topics: { ...state.topics, ...values } }));
+  const patchRecents = (values) => store.update((state) => ({ ...state, recents: { ...state.recents, ...values } }));
 
   function forget() {
     stream?.stop();
@@ -109,6 +113,9 @@ export function createSession({ api, store, createEventStream }) {
     projectsRun += 1;
     projectRuns = new Map();
     syncRun += 1;
+    recentsRun = null;
+    stopRecentsTimer();
+    foundRun += 1;
     unsure = new Map();
     store.update(clearPrivate);
     notify(forgetListeners);
@@ -283,6 +290,8 @@ export function createSession({ api, store, createEventStream }) {
     if (kept) kept.chat = applyChatEvent(kept.chat, event);
     if (kept || topicId === store.get().topicId) store.update((state) => applyDeliveryEvent(state, event));
     if (type === 'message.completed') countReply(data);
+    // 주제의 상태가 그대로면 topic.updated가 따라오지 않으므로 새 글만으로 목록에 올린다(계약 11절).
+    if (type === 'message.created' && !store.get().recents.items.some((item) => item.id === topicId)) queueRecents();
     if (type === 'topic.updated') {
       const { topic, previous_status: previous, reason } = data;
       keepTopic(topic);
@@ -313,7 +322,10 @@ export function createSession({ api, store, createEventStream }) {
     const link = linked;
     linked = null;
     const jobs = [readPending(), start(full)];
-    const { topicId } = store.get();
+    const { topicId, found } = store.get();
+    // 서랍의 두 목록은 대화를 여는 데 필요하지 않아 기다리지 않는다.
+    readRecents({ restart: true });
+    if (found) findTopics(found);
     if (link !== null) jobs.push(selectTopic(link));
     if (link === null || link === topicId) {
       jobs.push(readMessages({ replace: reset, restart: true }));
@@ -426,7 +438,9 @@ export function createSession({ api, store, createEventStream }) {
 
   /** 다른 곳에서 지운 프로젝트. 보고 있었다면 시작 프로젝트로 간다. */
   function dropProject(id) {
-    store.update((state) => ({ ...state, projects: state.projects.filter((item) => item.id !== id) }));
+    store.update((state) => ({
+      ...dropRows(state, (topic) => topic.project_id === id), projects: state.projects.filter((item) => item.id !== id),
+    }));
     if (store.get().projectId !== id) return;
     leaveTopic();
     listed = null;
@@ -618,6 +632,73 @@ export function createSession({ api, store, createEventStream }) {
     }, PENDING_RETRY_MS);
   }
 
+  // ---- 서랍의 목록 ----
+
+  const isAlive = ({ data }) => !deleted.has(data.topic?.id ?? data.topic_id);
+  const livingRows = ({ value, events }) => [{ ...value, items: value.items.filter((item) => !deleted.has(item.id)) }, events.filter(isAlive)];
+
+  function stopRecentsTimer() {
+    clearTimeout(recentsTimer);
+    recentsTimer = null;
+  }
+
+  function queueRecents() {
+    recentsTimer ??= setTimeout(readRecents, TIMING.recentsMs);
+  }
+
+  /** 최근 대화를 다시 읽는다. 도는 중에 다시 부르면 끝난 뒤 한 번 더 읽는다. `restart`면 앞의 응답을 버리고 새로 읽는다. */
+  function readRecents({ restart = false } = {}) {
+    // 모으던 글은 지금 시작하거나 이어서 할 읽기에 들어 있다.
+    stopRecentsTimer();
+    const { phase, expired } = store.get();
+    if (phase !== 'ready' || expired) return Promise.resolve();
+    if (recentsRun && !restart) {
+      recentsRun.again = true;
+      return recentsRun.done;
+    }
+    const run = { again: false, done: null };
+    recentsRun = run;
+    run.done = pumpRecents(run);
+    return run.done;
+  }
+
+  async function pumpRecents(run) {
+    do {
+      run.again = false;
+      patchRecents({ loading: true, error: null });
+      const result = await request(() => api.recentTopics({ limit: LIMITS.recents }));
+      if (result.stale || recentsRun !== run) return;
+      if (result.ok) store.update((state) => mergeRecents(state, ...livingRows(result)));
+      else patchRecents({ loading: false, error: shownError(result.error) });
+    } while (run.again && !store.get().expired);
+    recentsRun = null;
+  }
+
+  /** 프로젝트 안 목록이나 검색. 마지막 요청만 반영한다. 같은 것을 다시 찾으면 줄을 둔 채 다시 읽는다. */
+  async function findTopics({ projectId = null, q = '' } = {}) {
+    const { phase, found } = store.get();
+    if (phase !== 'ready') return;
+    const run = ++foundRun;
+    const kept = found?.projectId === projectId && found.q === q ? found : { projectId, q, items: [], truncated: false };
+    patch({ found: { ...kept, loading: true, error: null } });
+    const result = await request(() => api.recentTopics({ projectId, q, limit: LIMITS.found }));
+    if (result.stale || run !== foundRun) return;
+    if (result.ok) store.update((state) => mergeFound(state, ...livingRows(result)));
+    else patch({ found: { ...store.get().found, loading: false, error: shownError(result.error) } });
+  }
+
+  function clearFound() {
+    foundRun += 1;
+    patch({ found: null });
+  }
+
+  /** 아는 주제의 최신 값. 다른 프로젝트의 것도 찾고, 모르면 null이다. */
+  function topicOf(id) {
+    const { topics, recents, found } = store.get();
+    const row = (list) => list?.items.find((item) => item.id === id);
+    return row(topics) ?? row(recents) ?? row(found) ?? (openTopic?.id === id ? openTopic : recent.get(id)?.topic) ?? null;
+  }
+
   // ---- 선택 ----
 
   /** 열린 대화를 메모리에 두고 비운다. 아직 읽지 못한 대화는 두지 않는다. */
@@ -666,11 +747,11 @@ export function createSession({ api, store, createEventStream }) {
   }
 
   async function openChat(id, focusPending) {
-    const { topics, pending, projectId } = store.get();
+    const { pending, projectId } = store.get();
+    const known = topicOf(id);
     const kept = recent.get(id);
     recent.delete(id);
     keepChat();
-    const known = topics.items.find((item) => item.id === id) || kept?.topic || null;
     openTopic = known;
     patch({ topicId: id, chat: kept?.chat || emptyChat(id), focusPending, notices: {}, artifact: null });
     const jobs = [readMessages({ restart: true })];
@@ -734,12 +815,14 @@ export function createSession({ api, store, createEventStream }) {
 
   /** 바뀐 칸만 고친다. 응답의 주제 전체로 덮으면 그 사이 이벤트로 온 상태를 되돌릴 수 있다. */
   function changeTopic(id, values) {
-    const known = store.get().topics.items.find((item) => item.id === id)
-      || (openTopic?.id === id ? openTopic : recent.get(id)?.topic);
+    const known = topicOf(id);
     if (!known) return;
     const topic = { ...known, ...values };
     keepTopic(topic);
-    store.update((state) => applyEvent(state, { type: 'topic.updated', data: { topic } }));
+    // 먼저 떠난 목록 요청이 옛 제목이나 보관한 줄을 되살리지 않도록 이벤트로 남긴다.
+    const event = { type: 'topic.updated', data: { topic } };
+    for (const events of journals) events.push(event);
+    store.update((state) => applyEvent(state, event));
   }
 
   async function renameTopic(id, title) {
@@ -779,10 +862,10 @@ export function createSession({ api, store, createEventStream }) {
   function dropTopic(id) {
     if (deleted.has(id)) return;
     deleted.add(id);
-    const { topicId, chat, topics } = store.get();
+    const { topicId, chat } = store.get();
     const isOpen = topicId === id;
     const kept = recent.get(id);
-    const topic = topics.items.find((item) => item.id === id) || (isOpen ? openTopic : kept?.topic);
+    const topic = topicOf(id);
     recent.delete(id);
     replies.delete(id);
     store.update((state) => forgetMessages(removeTopic(state, id), (isOpen ? chat : kept?.chat)?.items || []));
@@ -1037,6 +1120,7 @@ export function createSession({ api, store, createEventStream }) {
     noteDeliveries: (deliveries) => putDeliveries(deliveries),
     /** 열린 주제의 최신 값. 보관한 주제는 topics.items에 없다. 주제가 없거나 아직 읽지 못했으면 null. */
     currentTopic: () => (openTopic?.id === store.get().topicId ? openTopic : null),
+    readRecents: () => readRecents(), findTopics, clearFound, topicOf,
     openArtifact, closeArtifact, readArtifactFile, respond,
     dismissNotice: (pendingId) => store.update((state) => ({ ...state, notices: without(state.notices, pendingId) })),
     /** 화면이 다시 보이거나 네트워크가 돌아왔다. 헤드 변경은 이벤트로 오지 않는다. */

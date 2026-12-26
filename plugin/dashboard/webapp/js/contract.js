@@ -23,6 +23,8 @@ export const LIMITS = Object.freeze({
   topicTitleChars: 120,
   topicPages: 20,                    // 진행 중 개수를 확정하려고 이어 읽는 주제 목록의 최대 쪽 수
   recentTopics: 10,                  // 대화를 메모리에 남겨 두는 주제 수
+  recents: 30,                       // 서랍의 최근 대화
+  found: 100,                        // 서랍의 프로젝트 안 목록과 검색 결과. 서버의 TOPICS_LIMIT_MAX와 같다
 });
 
 export const TIMING = Object.freeze({
@@ -37,6 +39,7 @@ export const TIMING = Object.freeze({
   reconnectMs: Object.freeze([1000, 2000, 4000, 8000, 16000, 30000]),
   resendWindowMs: 23 * 60 * 60 * 1000, // 서버의 client_message_id 보관은 24시간
   startRetryMs: 60 * 60 * 1000,      // 새 주제의 결과를 모를 때 같은 요청을 다시 보낼 수 있는 시간
+  recentsMs: 1000,                   // 최근 대화에 없던 주제의 새 글을 이만큼 모아 한 번 읽는다
 });
 
 /** 시안 v23의 상태 단어. tone은 색 토큰(base.css의 .tone-*)을 고른다. */
@@ -101,7 +104,8 @@ export function errorText(error) {
  * @typedef {{profile: string, display_name: string, role: string|null, status: string}} Member
  * @typedef {{id: string, name: string, kind: string, lead_profile: string|null, status: string, members: Member[]}} Project
  * @typedef {{id: string, project_id: string, title: string, flight_code: string, status: string, archived: boolean,
- *   default_recipient: {profile: string, reason: string}|null, pending_count: number, updated_at: string}} Topic
+ *   default_recipient: {profile: string, reason: string}|null, pending_count: number, created_at: string, updated_at: string,
+ *   last_message_at: string|null, origin: {kind: string}|null}} Topic
  * @typedef {{id: string, name: string, mime: string, size: number, kind: 'image'|'file'}} Attachment
  * @typedef {{id: string, kind: string, name: string, label: string, context: string|null, state: 'running'|'done'|'failed'}} Activity
  * @typedef {{id: string, topic_id: string, seq: number, author_kind: 'user'|'agent', author_profile: string|null, text: string,
@@ -140,6 +144,10 @@ export function errorText(error) {
  * @property {string|null} projectId
  * @property {string|null} topicId
  * @property {{items: Topic[], after: string|null, loading: boolean, error: ErrorInfo|null, complete: boolean}} topics  complete는 끝까지 읽음
+ * @property {{items: Topic[], truncated: boolean, loaded: boolean, loading: boolean, error: ErrorInfo|null}} recents
+ *   모든 프로젝트의 최근 대화. 마지막 글의 최근순. loaded는 한 번이라도 읽음이고, 다시 읽는 동안과 실패한 뒤에도 줄은 남는다
+ * @property {{projectId: string|null, q: string, items: Topic[], truncated: boolean, loading: boolean, error: ErrorInfo|null}|null} found
+ *   프로젝트 안 목록이나 검색 결과. 순서는 recents와 같다
  * @property {{topicId: string|null, items: Message[], before: string|null, loading: boolean, loadingOlder: boolean, error: ErrorInfo|null}} chat
  * @property {{run: number, id: string, version: number, title: string, kind: string, content: ArtifactContent|null,
  *   error: ErrorInfo|null, saving: boolean, saveError: ErrorInfo|null}|null} artifact  열린 결과물. content와 error가 모두 null이면 읽는 중
@@ -161,6 +169,7 @@ export function errorText(error) {
  * @property {Object<string, {skipped: string[], sending: boolean, undoSent: boolean}>} settingAnswers   session.js. 열쇠는 설정 카드 id(답하기) 또는 변경 id(되돌리기).
  *   skipped는 카드에서 체크를 끈 줄, undoSent는 맥 앱에 되돌리기를 보내고 결과를 기다림
  * @property {{name: string, arg: any}|null} sheet               ui.js
+ * @property {boolean} drawer                                    ui.js. 왼쪽 서랍이 열려 있음
  * @property {{id: number, text: string, tone: 'info'|'error'}|null} toast   ui.js
  * @property {{id: number, title: string, body: string, action: string, danger: boolean}|null} confirm   ui.js
  * @property {Object<string, {value: object|null, loading: boolean, saving: boolean, error: (ErrorInfo & {step: 'save'|'load'})|null, notice: string|null}>} settings   settings.js. 열쇠는 'topicId/profile'
@@ -192,10 +201,11 @@ export function initialState() {
     phase: 'boot', blockedReason: null, expired: false, logoutUnconfirmed: false, epoch: 0, user: null, stream: 'stopped',
     projects: [], head: { state: 'loading', profile: null, projectId: null }, photos: {}, projectId: null, topicId: null,
     topics: { items: [], after: null, loading: false, error: null, complete: false },
+    recents: { items: [], truncated: false, loaded: false, loading: false, error: null }, found: null,
     chat: { topicId: null, items: [], before: null, loading: false, loadingOlder: false, error: null },
     artifact: null, pending: [], pendingInfo: { loaded: false, truncated: false }, cardTopicIds: [], cardProjects: {}, responding: {}, notices: {},
     sends: [], sentSeq: {}, drafts: {}, unread: {}, focusPending: null, deliveries: {}, ratings: {}, settingAnswers: {},
-    sheet: null, toast: null, confirm: null,
+    sheet: null, drawer: false, toast: null, confirm: null,
     settings: {}, models: {}, context: {}, skills: {}, uploads: {}, starts: {},
     secure: { topicId: null, items: [], busy: {}, notices: {} }, secureScreen: null,
     voice: {

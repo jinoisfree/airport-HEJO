@@ -1,0 +1,1438 @@
+"""웹앱의 왼쪽 서랍과 새 대화 화면(수준 2): 실제 플러그인 라우터 + 가짜 직원 + 시험 전용 Chromium.
+
+목록의 원본은 `docs/changes/webapp-drawer/design.md` 2절이고 시험 이름의 `ac2_1`은 그 표의 번호다. 실행 조건은 test_webapp_browser.py와 같다.
+시험마다 서버와 브라우저 컨텍스트를 새로 만들므로 순서에 기대지 않고, 나눠서 동시에 돌려도 된다.
+
+"일어나지 않음"은 그 일이 일어나면 반드시 남는 자취(`never_opens`의 기록, 옮겨 그린 횟수)를 세고, 바로 뒤나 앞에 같은 방법으로 일어나는 것을 함께 본다.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import os
+import re
+import secrets
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from datetime import timedelta
+from pathlib import Path
+from typing import Any, AsyncIterator, Awaitable, Callable, Iterable
+
+import pytest
+
+from fake_customers import card_board
+from fake_hermes import Approval, Complete, Delta, Gate, Question, Wait
+from harness import async_test, send, wait_for
+from hejo_app.clock import format_ts
+from test_secure_input_browser import _executable
+from webapp_cdp import HEIGHT, SAFE_AREA, WIDTH, Page, css, launch, open_page
+from webapp_server import COOKIE, HEAD, OWNER, WebappServer, World, assign_head, build_world, webapp_server
+
+API = "/api/plugins/hejo_app"
+RECENT = API + "/recent-topics"
+DRAWER, SHADE, OPEN, SHEET = css("drawer"), css("drawer-shade"), css("header-open"), css("sheet")
+SEARCH, ROW, PROJECT, MORE = css("drawer-search"), css("topic-item"), css("project-item"), css("drawer-more")
+NAME = ROW + " .drawer-name"
+INPUT, SEND, TEXT, TITLE = css("composer-input"), css("composer-send"), css("message-text"), css("topic-title")
+SCROLLER = "document.querySelector('.chat-scroll')"
+BUSY = {"error": {"code": "hermes_unavailable", "message": "시험용 장애", "details": {}}}
+PIC_H, HEAD_OPEN, HEAD_FOLD = SAFE_AREA["top"] + 115, SAFE_AREA["top"] + 144, SAFE_AREA["top"] + 52  # base.css의 머리 변수
+LANDSCAPE = {"width": HEIGHT, "height": WIDTH, "insets": {"top": 0, "bottom": 21, "left": 59, "right": 59}}
+
+NARROW = "표가 좁아요. [안내 문서](https://example.com/guide)를 봐 주세요.\n\n| 때 | 할 일 |\n| --- | --- |\n| 오전 | 회의 |\n| 오후 | 초안 |"
+WIDE = ("표가 넓어요.\n\n| 날짜 | 담당 | 할 일 | 장소 | 준비물 | 비고 |\n| --- | --- | --- | --- | --- | --- |\n"
+        + "| 2026년 1월 5일 | 헤르메스 담당 | 분기 회의 준비 | 본관 삼층 회의실 | 발표 자료와 명찰 | 점심 포함 일정 |\n" * 2
+        + "\n```\n" + "echo 아주-긴-명령-줄 " * 8 + "\n```")
+ANSWER = "오늘은 회의가 두 개예요."
+LONG = "이번 주에 할 일을 정리했어요. 랜딩 페이지의 첫 문장을 다듬고, 사진을 새로 고르고, 문의 양식의 글자를 확인해요."
+
+
+# -- 무대 ---------------------------------------------------------------------------------------------------------
+@pytest.fixture(scope="module")
+def browser(tmp_path_factory):
+    with launch(_executable(), tmp_path_factory.mktemp("browser")) as endpoint:
+        yield endpoint
+
+
+@dataclass
+class Room:
+    server: WebappServer
+    world: World     # '랜딩 페이지'(mira 담당, atlas): '주간 계획'과 빈 '헤드라인 후보'
+    project: str     # 관제실
+    topic: str       # 관제실의 '오늘 할 일'. 열면 이 대화가 보인다
+    page: Page = None  # type: ignore[assignment]  # 서버를 준비하는 동안에는 없다
+
+    @property
+    def env(self) -> Any:
+        return self.server.env
+
+    @property
+    def fake(self) -> Any:
+        return self.server.fake
+
+    def one(self, sql: str, *params: Any) -> Any:
+        return self.server.store.scalar(sql, params)
+
+    def topic_id(self, title: str) -> str:
+        return self.one("SELECT id FROM topics WHERE title = ?", title)
+
+    def aged(self, topic_id: str, minutes: int) -> None:
+        """마지막 글을 그만큼 전의 것으로 만든다."""
+        at = format_ts(self.env.clock.now() - timedelta(minutes=minutes))
+        self.server.store.run("UPDATE topics SET last_message_at = ? WHERE id = ?", (at, topic_id))
+
+    async def add_project(self, name: str, *members: str) -> str:
+        return (await self.env.ok(await self.env.post("/projects", {"name": name, "members": list(members), "lead": members[0]}), 201))["id"]
+
+    async def add_topic(self, project_id: str, title: str, minutes: int) -> str:
+        topic = await self.env.ok(await self.env.post(f"/projects/{project_id}/topics", {"title": title}), 201)
+        self.aged(topic["id"], minutes)
+        return topic["id"]
+
+    async def answer(self, text: str = ANSWER, ask: str = "오늘 일정을 알려 줘", *, topic: str | None = None, profile: str = HEAD) -> None:
+        """화면을 거치지 않고 글 하나를 주고받는다."""
+        self.fake.script(profile, Complete(text=text))
+        await send(self.env, topic or self.topic, ask, [profile])
+        await self.env.idle()
+
+    async def waits(self, topic: str, profile: str, step: Any) -> None:
+        """그 주제에서 허락이나 질문이 내 답을 기다린다."""
+        count = "SELECT count(*) FROM pending WHERE state = 'pending'"
+        before = self.one(count)
+        self.fake.script(profile, step, Complete(text="처리했어요."))
+        await send(self.env, topic, "이어서 해 줘", [profile])
+        await wait_for(lambda: self.one(count) > before)
+
+
+@asynccontextmanager
+async def opened(browser: str, home: Path, *, before: Callable[[Room], Awaitable[None]] | None = None, answers: Iterable[str] = (ANSWER,),
+                 screen: dict[str, Any] | None = None, scheme: str = "dark", still: bool = False, voice: bool = False) -> AsyncIterator[Room]:
+    """서버, 앞 상태, 로그인한 아이폰 하나. 로그인 화면은 test_webapp_browser.py가 보므로 여기서는 쿠키로 지나간다."""
+    async with webapp_server(home) as server:
+        world = await build_world(server.env)
+        s = Room(server, world, *await assign_head(server.env))
+        for text in answers:
+            await s.answer(text)
+        if voice:
+            await s.env.ok(await s.env.put("/head/voice", {}))
+        if before:
+            await before(s)
+        async with open_page(browser, server.origin) as page:
+            s.page = page
+            token = secrets.token_hex(8)
+            server.sessions[token] = OWNER
+            await page.call("Network.setCookie", {"name": COOKIE, "value": token, "url": server.origin, "httpOnly": True, "sameSite": "Lax"})
+            await page.call("Emulation.setEmulatedMedia", {"features": [
+                {"name": "prefers-color-scheme", "value": scheme}, {"name": "prefers-reduced-motion", "value": "reduce" if still else ""}]})
+            if screen:
+                await resize(page, **screen)
+            if voice:
+                await page.fake_voice()
+            try:
+                await page.goto(server.url)
+                await page.shows(css("stream-state", state="live"), timeout=20)
+                await page.shows(TITLE, "오늘 할 일")
+                await settled(page)
+                yield s
+                await page.assert_clean()
+            except BaseException:
+                with contextlib.suppress(Exception):
+                    name = re.sub(r"[^\w-]+", "-", os.environ.get("PYTEST_CURRENT_TEST", "test").split("::")[-1].split(" ")[0])
+                    await page.shot(f"failed-{name}")
+                raise
+
+
+async def seeded(s: Room) -> None:
+    """세 프로젝트에 섞인 여섯 주제. 최근순: 오늘 할 일, 영수증 모으기, 주간 계획, 내일 할 일, 헤드라인 후보, 분기 계획."""
+    s.aged(s.topic, 2)
+    s.aged(s.world.topic_id, 10)
+    s.aged(s.world.other_topic_id, 30)
+    accounts = await s.add_project("회계 정리", "nova")
+    await s.add_topic(accounts, "영수증 모으기", 5)
+    await s.add_topic(accounts, "분기 계획", 40)
+    later = await s.add_topic(s.project, "내일 할 일", 20)
+    s.server.store.run("UPDATE topics SET flight_no = 0 WHERE id = ?", (later,))  # 편명이 가장 큰 '오늘 할 일'이 저절로 열린다
+
+
+SEEDED = ["오늘 할 일", "영수증 모으기", "주간 계획", "내일 할 일", "헤드라인 후보", "분기 계획"]
+
+
+async def long_chat(s: Room) -> None:
+    """관제실의 '오늘 할 일'에 화면을 여러 번 넘기는 글을 넣는다."""
+    [filled] = await s.server.fill(s.project, topics=1, messages=30)
+    with s.server.store.txn():
+        s.server.store.run("DELETE FROM messages WHERE topic_id = ?", (s.topic,))
+        s.server.store.run("UPDATE messages SET topic_id = ? WHERE topic_id = ?", (s.topic, filled))
+    await s.env.ok(await s.env.post(f"/topics/{filled}/archive"))
+
+
+async def resize(page: Page, width: int = WIDTH, height: int = HEIGHT, insets: dict[str, int] | None = None) -> None:
+    await page.call("Emulation.setDeviceMetricsOverride", {"width": width, "height": height, "deviceScaleFactor": 2, "mobile": True})
+    await page.call("Emulation.setSafeAreaInsetsOverride", {"insets": insets or SAFE_AREA})
+
+
+# -- 보기 ---------------------------------------------------------------------------------------------------------
+async def frames(page: Page, count: int = 2) -> None:
+    await page.evaluate(f"(async () => {{ for (let i = 0; i < {count}; i += 1) await new Promise(requestAnimationFrame); }})()")
+
+
+async def becomes(page: Page, expression: str, wanted: Any, what: str, timeout: float = 5) -> None:
+    last: list[Any] = [None]
+
+    async def check() -> bool:
+        last[0] = await page.evaluate(expression)
+        return last[0] == wanted
+
+    try:
+        await page.until(check, what, timeout)
+    except AssertionError as error:
+        raise AssertionError(f"{what}: {last[0]!r} != {wanted!r}\n{error}") from None
+
+
+async def settled(page: Page) -> None:
+    """끝이 있는 움직임이 모두 끝났다. 답을 쓰는 동안 오가는 비행기는 1초짜리를 이어 붙인 것이라 뺀다."""
+    await frames(page)
+    await becomes(page, "document.getAnimations().filter(({playState, effect}) => playState === 'running' && !effect.target?.matches('.chatrow-taxi') "
+                  "&& effect.getComputedTiming().endTime !== Infinity).length", 0, "움직임이 끝남")
+
+
+async def panel(page: Page) -> dict[str, Any]:
+    return await page.evaluate("""(() => {
+        const layer = document.querySelector('.drawer'), panel = layer.querySelector('.drawer-panel');
+        const {left, width} = panel.getBoundingClientRect();
+        return {shown: 'shown' in layer.dataset, open: 'open' in layer.dataset, part: 1 + left / width, width,
+            shade: Number(getComputedStyle(layer.querySelector('.drawer-shade')).opacity)};
+    })()""")
+
+
+async def is_open(page: Page) -> None:
+    """다 열려 멈췄고 뒤의 대화는 눌리지 않는다."""
+    await page.shows(DRAWER)
+    await settled(page)
+    now = await panel(page)
+    assert (now["open"], now["part"], now["shade"]) == (True, 1, 1), now
+    assert await page.evaluate("[document.getElementById('room').inert, document.getElementById('drawer').inert]") == [True, False]
+
+
+async def is_closed(page: Page) -> None:
+    await page.gone(DRAWER)
+    await settled(page)
+    now = await panel(page)
+    assert (now["shown"], now["open"], now["part"], now["shade"]) == (False, False, 0, 0), now
+    assert await page.evaluate("[document.getElementById('room').inert, document.getElementById('drawer').inert]") == [False, True]
+
+
+async def names(page: Page) -> list[str]:
+    return await page.texts(NAME)
+
+
+async def lists(page: Page, *titles: str) -> None:
+    """서랍에 보이는 주제가 이 순서로 이것뿐이 된다."""
+    async def check() -> bool:
+        return await names(page) == list(titles)
+
+    try:
+        await page.until(check, f"서랍의 줄 {titles}", 6)
+    except AssertionError as error:
+        raise AssertionError(f"{await names(page)} != {list(titles)}\n{error}") from None
+
+
+async def status_is(page: Page, text: str, timeout: float = 10) -> None:
+    """제목 아래의 상태 글. 칸이 나뉘어 있어 innerText에는 줄바꿈이 섞인다."""
+    await becomes(page, f"document.querySelector({json.dumps(css('stream-state'))}).textContent", text, "상태 글", timeout)
+
+
+async def head_bottom(page: Page) -> float:
+    return await page.evaluate(f"document.querySelector({json.dumps(OPEN)}).getBoundingClientRect().bottom")
+
+
+async def folds(page: Page, isFolded: bool) -> None:
+    """머리가 접히거나 펴진 모양으로 멈췄다."""
+    await becomes(page, "getComputedStyle(document.getElementById('app')).getPropertyValue('--fold').trim()", str(int(isFolded)), "접힘")
+    await settled(page)
+
+
+# -- 손가락 --------------------------------------------------------------------------------------------------------
+async def touch(page: Page, kind: str, *points: tuple[float, float]) -> None:
+    await page.call("Input.dispatchTouchEvent", {"type": kind, "touchPoints": [{"x": x, "y": y, "id": n} for n, (x, y) in enumerate(points)]})
+
+
+async def spot(page: Page, selector: str, text: str | None = None) -> tuple[float, float]:
+    x, y = await page._point(selector, text)
+    return x, y
+
+
+async def move(page: Page, start: tuple[float, float], dx: float, dy: float, ms: float, fingers: int = 1, lifts: bool = False) -> None:
+    """이미 댄 손가락을 `ms` 동안 고르게 옮긴다. 화면이 바빠도 손가락은 제 빠르기로 움직인다. `lifts`면 멈추지 않고 뗀다."""
+    loop = asyncio.get_running_loop()
+    begin, steps, sent = loop.time(), max(2, round(ms / 16)), []
+    for step in range(1, steps + 1):
+        await asyncio.sleep(max(0, begin + ms / 1000 * step / steps - loop.time()))
+        x, y = start[0] + dx * step / steps, start[1] + dy * step / steps
+        sent.append(asyncio.create_task(touch(page, "touchMove", *((x, y + 60 * n) for n in range(fingers)))))
+    if lifts:
+        sent.append(asyncio.create_task(touch(page, "touchEnd")))
+    await asyncio.gather(*sent)
+
+
+async def drag(page: Page, start: tuple[float, float], dx: float, dy: float = 0, *, ms: float = 250, calm: bool = True) -> None:
+    """한 손가락으로 밀고 뗀다. `calm`이면 잠깐 멈췄다 떼어 튕긴 것으로 읽히지 않게 한다.
+
+    밀기는 알아본 자리부터 센다. 화면이 바빠 앞의 움직임이 한 번에 몰리면 그만큼 짧아지므로 첫 12px이 전해진 뒤에 마저 움직인다.
+    """
+    first = 12 / max(abs(dx), abs(dy))
+    await touch(page, "touchStart", start)
+    await move(page, start, dx * first, dy * first, 32)
+    await frames(page, 1)
+    await move(page, (start[0] + dx * first, start[1] + dy * first), dx * (1 - first), dy * (1 - first), ms, lifts=not calm)
+    if calm:
+        await asyncio.sleep(0.1)
+        await touch(page, "touchEnd")
+
+
+async def tap_at(page: Page, x: float, y: float) -> None:
+    await touch(page, "touchStart", (x, y))
+    await touch(page, "touchEnd")
+
+
+@asynccontextmanager
+async def never_opens(page: Page, what: str) -> AsyncIterator[None]:
+    """안의 동작 동안 서랍이 한 프레임도 나오지 않는다. 나오면 `data-shown`이 붙으므로 그 기록을 센다."""
+    await settled(page)
+    assert (await panel(page))["shown"] is False
+    await page.evaluate("""(() => {
+        window.__seen = 0;
+        window.__watch?.disconnect();
+        window.__watch = new MutationObserver(() => { window.__seen += 1; });
+        window.__watch.observe(document.querySelector('.drawer'), {attributes: true, attributeFilter: ['data-shown', 'data-open', 'data-dragging']});
+    })()""")
+    yield
+    await frames(page, 3)
+    assert await page.evaluate("window.__seen") == 0, f"서랍이 나왔다: {what}"
+
+
+async def open_drawer(page: Page) -> None:
+    await tap_at(page, 60, HEAD_FOLD + 20 if await head_bottom(page) > HEAD_FOLD + 40 else HEAD_FOLD - 20)
+    await is_open(page)
+
+
+async def close_drawer(page: Page) -> None:
+    box = await page.box(DRAWER)
+    await tap_at(page, box["right"] + 20, 400)
+    await is_closed(page)
+
+
+async def press(page: Page, key: str, *, shift: bool = False) -> None:
+    code = {"Escape": 27, "Enter": 13, "Tab": 9}[key]
+    for kind in ("keyDown", "keyUp"):
+        await page.call("Input.dispatchKeyEvent", {"type": kind, "key": key, "code": key, "windowsVirtualKeyCode": code, "modifiers": 8 * shift})
+
+
+async def keyboard(page: Page, height: int | None) -> None:
+    """아이폰은 키보드가 열려도 배치 높이를 줄이지 않고 보이는 영역만 줄인다. None이면 닫는다."""
+    await page.evaluate("""((height) => {
+        if (height === null) delete visualViewport.height;
+        else Object.defineProperty(visualViewport, 'height', {configurable: true, get: () => height});
+        visualViewport.dispatchEvent(new Event('resize'));
+    })(%s)""" % json.dumps(height))
+
+
+# -- REQ-2 서랍 열고 닫기 -------------------------------------------------------------------------------------------
+@async_test
+async def test_ac2_1_the_drawer_follows_the_finger_and_settles_by_distance_or_speed(browser, hermes_home):
+    async with opened(browser, hermes_home, answers=(NARROW, ANSWER)) as s:
+        page = s.page
+        bubble = await spot(page, TEXT, ANSWER)
+        width = (await panel(page))["width"]
+        assert width == 328
+
+        # 손가락을 따라 나온다. 시작을 알아본 자리(12px)부터 센다.
+        await touch(page, "touchStart", bubble)
+        await move(page, bubble, 12, 0, 32)
+        await frames(page)
+        for at, to in ((12, 100), (100, 40)):  # 되돌아가는 손가락도 따라간다
+            await move(page, (bubble[0] + at, bubble[1]), to - at, 0, 150)
+            await frames(page)
+            half = await panel(page)
+            assert half["shown"] and not half["open"] and half["part"] * width == pytest.approx(to - 12, abs=1), half
+            assert half["shade"] == pytest.approx(half["part"], abs=0.01)
+        await asyncio.sleep(0.1)
+        await touch(page, "touchEnd")
+        await is_closed(page)
+
+        await drag(page, bubble, 110)  # 너비의 40%(131px)를 넘지 않았다
+        await is_closed(page)
+        await drag(page, bubble, 170)
+        await is_open(page)
+        await drag(page, (300, 500), -90)  # 40%를 넘지 않으면 열린 채로 돌아온다
+        await is_open(page)
+        await drag(page, (300, 500), -170)
+        await is_closed(page)
+        await drag(page, bubble, 60, ms=64, calm=False)  # 짧아도 빠르게 튕기면 열린다
+        await is_open(page)
+        await drag(page, (360, 500), -60, ms=64, calm=False)  # 막 위에서 왼쪽으로 튕긴다
+        await is_closed(page)
+
+        # 대화 아무 데서나: 넘치지 않는 표, 말풍선 옆의 빈 곳, 머리의 그림
+        blank = await page.evaluate("""(() => {
+            for (let y = innerHeight - 200; y > 230; y -= 4) {
+                const node = document.elementFromPoint(20, y);
+                if (node?.closest('.chat-scroll') && !node.closest('.chatrow-bubble, button')) return [20, y];
+            }
+            return null;
+        })()""")
+        for start in (await spot(page, ".md-table"), blank, (120, 130)):
+            await drag(page, start, 170, ms=120)
+            await is_open(page)
+            await close_drawer(page)
+        assert await page.count(css("rate-good")) == 1  # 밀기는 누름이 아니라 지난 답의 도구를 꺼내지 않는다
+
+
+async def artifact_chat(s: Room) -> None:
+    await s.answer('만들었어요.\n\n````hejo-artifact id="trip" type="document" title="여행 일정"\n# 1일 차\n````\n')
+
+
+@async_test
+async def test_ac2_2_places_and_gestures_that_must_not_open_the_drawer(browser, hermes_home):
+    async with opened(browser, hermes_home, answers=(LONG, LONG, NARROW, WIDE, ANSWER)) as s:
+        page = s.page
+        table = "[data-wide].md-table"
+        await page.shows(table)
+        for selector in (table, ".md-code pre[data-wide]"):
+            left = f"document.querySelector({json.dumps(selector)}).scrollLeft"
+            start = await spot(page, selector)
+            async with never_opens(page, selector):
+                await drag(page, start, 170)   # 이미 왼쪽 끝이다
+                await drag(page, start, -120)
+                await page.until(lambda left=left: page.evaluate(left + " > 60"), "표나 코드만 옆으로 넘어감")
+                await drag(page, start, 60)
+        assert await page.evaluate("[document.querySelector('.chat-scroll').scrollLeft, scrollX]") == [0, 0]
+
+        await page.type(INPUT, "쓰던 글")
+        async with never_opens(page, "입력칸"):
+            await drag(page, (140, (await spot(page, INPUT))[1]), 170)
+        await page.evaluate("document.activeElement.blur()")
+
+        await page.evaluate(f"{SCROLLER}.scrollTop = {SCROLLER}.scrollHeight")
+        await settled(page)
+        bubble = await spot(page, TEXT, ANSWER)
+        top = await page.evaluate(SCROLLER + ".scrollTop")
+        async with never_opens(page, "세로 스크롤"):
+            await drag(page, bubble, 60, 220)
+            await page.until(lambda: page.evaluate(f"{SCROLLER}.scrollTop < {top} - 60"), "세로로 움직임")
+        await page.evaluate(f"{SCROLLER}.scrollTop = {SCROLLER}.scrollHeight")
+        await settled(page)
+
+        bubble = await spot(page, TEXT, ANSWER)
+        async with never_opens(page, "글자를 고른 상태"):
+            await page.evaluate("getSelection().selectAllChildren([...document.querySelectorAll('.chatrow-text')].at(-1))")
+            await drag(page, bubble, 170)
+            await page.evaluate("getSelection().removeAllRanges()")
+        async with never_opens(page, "두 손가락"):
+            both = (bubble, (bubble[0], bubble[1] + 60))
+            await touch(page, "touchStart", *both)
+            await move(page, bubble, 170, 0, 250, fingers=2)
+            await touch(page, "touchEnd")
+        async with never_opens(page, "오래 누른 뒤의 움직임"):
+            await touch(page, "touchStart", bubble)
+            await asyncio.sleep(0.6)
+            await page.evaluate("getSelection().removeAllRanges()")  # 고른 글자가 아니라 누른 시간으로 막는 것을 본다
+            await move(page, bubble, 170, 0, 250)
+            await touch(page, "touchEnd")
+        await page.evaluate("getSelection().removeAllRanges()")
+        async with never_opens(page, "왼쪽 밀기"):
+            await drag(page, bubble, -150)
+
+        await drag(page, bubble, 170)  # 같은 자리에서 같은 손짓이면 열린다
+        await is_open(page)
+
+
+@async_test
+async def test_ac2_2_nothing_slides_out_over_sheets_confirms_results_and_the_secure_screen(browser, hermes_home):
+    async with opened(browser, hermes_home, before=artifact_chat) as s:
+        page = s.page
+        start = await spot(page, TEXT, "만들었어요.")
+
+        async def blocked(what: str, cover: str) -> None:
+            await page.shows(cover)
+            await settled(page)
+            async with never_opens(page, what):
+                await drag(page, start, 170, ms=100)
+            await page.shows(cover)
+
+        await page.tap(css("chathead-menu"))
+        await blocked("작은 창", css("sheet", name="topicmenu"))
+        await page.tap(css("topicmenu-archive"))
+        await blocked("확인", css("confirm"))
+        await page.tap(css("confirm-cancel"))
+        await page.tap(css("setting-model"))
+        await blocked("아래 창", css("sheet", name="model"))
+        await page.tap(css("sheet-close"))
+        await page.gone(SHEET)
+        await page.tap(css("artifact-chip"))
+        await blocked("결과물", css("artifact-view"))
+        await page.tap(css("artifact-close"))
+        await page.gone(css("artifact-view"))
+        s.server.secure.add(s.topic, "screen")
+        await page.tap(css("secure-open"))
+        await blocked("보안 화면", css("screen-view"))
+        await page.tap(css("screen-close"))
+        await page.gone(css("screen-view"))
+        await drag(page, await spot(page, TEXT, "만들었어요."), 170)
+        await is_open(page)
+
+
+@async_test
+async def test_ac2_3_tapping_the_picture_or_the_title_opens_and_every_way_out_returns_the_focus(browser, hermes_home):
+    async with opened(browser, hermes_home) as s:
+        page = s.page
+        focus = "document.activeElement?.dataset?.testid ?? null"
+        assert await page.attrs(OPEN, "aria-expanded") == ["false"]
+        title = await page.box(TITLE)
+        ways = (
+            ("그림", (120, 140), lambda: press(page, "Escape")),
+            ("제목", (title["x"] + 20, title["y"] + title["height"] / 2), lambda: tap_at(page, 370, 600)),
+            ("상태 글", (250, title["y"] + title["height"] / 2), lambda: drag(page, (250, 600), -200)),
+        )
+        for name, point, leave in ways:
+            await tap_at(page, *point)
+            await is_open(page)
+            assert await page.evaluate(focus) == "drawer", name  # 검색칸에 초점이 가면 키보드가 뜬다
+            assert await page.evaluate(f"document.querySelector({json.dumps(OPEN)}).getAttribute('aria-expanded')") == "true"
+            await leave()
+            await is_closed(page)
+            assert await page.evaluate(focus) == "header-open", name
+        assert s.server.count("GET", RECENT) == 1  # 여닫기만으로 다시 읽지 않는다
+
+
+@async_test
+async def test_ac2_4_opening_keeps_the_place_the_draft_and_following_and_closes_the_keyboard(browser, hermes_home):
+    async with opened(browser, hermes_home, before=long_chat) as s:
+        page = s.page
+        await page.shows(TEXT, "30번 글.")
+        await page.type(INPUT, "쓰던 글")
+        await keyboard(page, 480)
+        await folds(page, True)
+        await drag(page, (60, 250), 170)
+        await is_open(page)
+        assert await page.evaluate("document.activeElement.dataset.testid") == "drawer"  # 입력칸의 초점이 빠져 키보드가 닫힌다
+        await keyboard(page, None)
+        await close_drawer(page)
+
+        await page.evaluate(f"{SCROLLER}.scrollTop -= 900")
+        await folds(page, True)
+        state =f"[{SCROLLER}.scrollTop, {SCROLLER}.scrollHeight, document.querySelector({json.dumps(INPUT)}).value]"
+        before = await page.evaluate(state)
+        assert before[2] == "쓰던 글"
+        await drag(page, (60, 400), 170)
+        await is_open(page)
+        assert await page.evaluate(state) == before
+        await drag(page, (300, 500), -170)
+        await is_closed(page)
+        assert await page.evaluate(state) == before and await page.count(css("chat-latest")) == 1
+
+        # 답을 따라가는 중이면 서랍이 덮은 동안에도 따라간다.
+        await page.tap(css("chat-latest"))
+        first, second = Gate(), Gate()
+        s.fake.script(HEAD, Delta("하나.\n\n" * 6), Wait(first), Delta("둘.\n\n" * 12), Wait(second), Delta("셋.\n\n" * 12), Complete())
+        await send(s.env, s.topic, "길게 써 줘")
+        await page.shows(TEXT, "하나.")
+        bottom = f"Math.round({SCROLLER}.scrollHeight - {SCROLLER}.clientHeight - {SCROLLER}.scrollTop)"
+        await open_drawer(page)
+        first.open()
+        await becomes(page, "[...document.querySelectorAll('.chatrow-text')].at(-1).innerText.includes('둘.')", True, "가려진 동안 늘어남")
+        await becomes(page, bottom, 0, "가려진 동안 맨 아래")
+        await close_drawer(page)
+        second.open()
+        await page.shows(TEXT, "셋.")
+        await s.env.idle()
+        await becomes(page, bottom, 0, "닫은 뒤에도 맨 아래")
+        assert await page.value(INPUT) == "쓰던 글"
+
+
+@async_test
+async def test_ac2_1_the_drawer_opens_during_a_call(browser, hermes_home):
+    """통화 단추의 동작은 전과 같고(AC-4.5), 통화는 서랍을 막지 않는다."""
+    async with opened(browser, hermes_home, voice=True) as s:
+        page = s.page
+        await page.tap(css("voice-call"))
+        await page.shows(css("voice-topic"), "통화 중")
+        assert len(s.server.voice.sessions) == 1
+        await drag(page, await spot(page, TEXT, ANSWER), 170)
+        await is_open(page)
+        assert (await page.voice_state())["live_tracks"] == 1
+        await close_drawer(page)
+        await page.tap(css("voice-topic"))
+        await page.shows(css("voice-bar"))
+        await drag(page, (60, 300), 170)
+        await is_open(page)
+        await close_drawer(page)
+        await page.tap(css("voice-hangup"))
+        await page.shows(css("voice-call"))
+
+
+@async_test
+async def test_ac7_2_the_drawer_works_with_reduced_motion(browser, hermes_home):
+    async with opened(browser, hermes_home, still=True) as s:
+        page = s.page
+        assert await page.evaluate("matchMedia('(prefers-reduced-motion: reduce)').matches")
+        times = "[...document.querySelectorAll('.drawer-panel, .drawer-shade, .office, .header-line')].map((el) => parseFloat(getComputedStyle(el).transitionDuration) < .001)"
+        assert await page.evaluate(times) == [True] * 4
+        await open_drawer(page)
+        await press(page, "Escape")
+        await is_closed(page)
+        await drag(page, await spot(page, TEXT, ANSWER), 170)
+        await is_open(page)
+        await drag(page, (300, 500), -170)
+        await is_closed(page)
+
+
+# -- REQ-3 서랍 내용 ------------------------------------------------------------------------------------------------
+async def customers(s: Room) -> None:
+    """랜딩 페이지에 고객 대화 둘: 하나는 내 답을 기다리고 하나는 끝났다."""
+    await seeded(s)
+    project = await s.env.ok(await s.env.get(f"/projects/{s.world.project_id}"))
+    await s.env.ok(await s.env.put(f"/projects/{project['id']}/customer-channel", {"profile": "mira", "sources": ["instagram"]}))
+    now = s.env.clock.now().timestamp()
+    for number, name in enumerate(("고객 A", "고객 B"), 1):
+        root = "instagram_" + str(number).zfill(32)
+        s.env.customers.add_session("mira", root, cwd=project["workspace_path"], title=name)
+        s.env.customers.add_text("mira", root, "문의", ts=now + 1)
+    s.env.customers.add_card("mira", "instagram_" + "1".zfill(32), card_board(), ts=now + 2)
+    await s.env.runtime.customers.run_once()
+    for number, name in enumerate(("고객 A", "고객 B"), 1):
+        s.server.store.run("UPDATE topics SET title = ? WHERE origin_session_id = ?", (name, "instagram_" + str(number).zfill(32)))
+        s.aged(s.topic_id(name), number)
+
+
+@async_test
+async def test_ac3_1_recent_topics_of_every_project_and_opening_one_in_another_project(browser, hermes_home):
+    async with opened(browser, hermes_home, before=customers) as s:
+        page = s.page
+        await open_drawer(page)
+        await lists(page, "고객 A", *SEEDED[:3])  # AC-3.8: 처음에는 4줄이다. 끝난 고객 대화(고객 B)는 없다
+        rows = await page.texts(ROW)
+        assert [row.split("\n")[1:] for row in rows] == [
+            ["랜딩 페이지 · 1분 전", "확인 필요"], ["관제실 · 2분 전"], ["회계 정리 · 5분 전"], ["랜딩 페이지 · 10분 전"]], rows
+        current = f"[...document.querySelectorAll({json.dumps(ROW + '[aria-current=true]')})].map((el) => el.dataset.topicId)"
+        assert await page.evaluate(current) == [s.topic]
+        await page.shot("drawer-dark")
+
+        await page.tap(MORE)
+        await lists(page, "고객 A", *SEEDED)
+        await page.gone(MORE)
+
+        await page.tap(PROJECT, "랜딩 페이지")  # 프로젝트 안에는 끝난 고객 대화도 있다
+        await lists(page, "고객 A", "고객 B", "주간 계획", "헤드라인 후보")
+        await page.tap(css("drawer-back"))
+
+        await page.tap(ROW, "영수증 모으기")
+        await is_closed(page)
+        await page.shows(TITLE, "영수증 모으기")
+        await status_is(page, "회계 정리 · 쉬는 중")
+        await page.shows(css("chat-empty"))
+        await open_drawer(page)
+        await lists(page, "고객 A", *SEEDED[:3])  # 닫았다 열면 다시 4줄이다
+        assert await page.evaluate(current) == [s.topic_id("영수증 모으기")]
+        await page.tap(ROW, "주간 계획")
+        await is_closed(page)
+        await page.shows(TEXT, "이번 주 할 일을 정리했어요.")
+
+
+@async_test
+async def test_ac3_8_no_more_button_with_four_topics(browser, hermes_home):
+    async with opened(browser, hermes_home) as s:
+        await s.add_topic(s.project, "내일 할 일", 20)
+        await open_drawer(s.page)
+        await s.page.until(lambda: _count_is(s.page, ROW, 4), "네 줄")
+        assert await s.page.count(MORE) == 0
+        await close_drawer(s.page)
+        await s.add_topic(s.project, "모레 할 일", 30)
+        await open_drawer(s.page)
+        await s.page.shows(MORE)
+        assert await s.page.count(ROW) == 4
+
+
+async def _count_is(page: Page, selector: str, count: int) -> bool:
+    return await page.count(selector) == count
+
+
+async def crowded(s: Room) -> None:
+    await seeded(s)
+    for number in range(1, 15):
+        await s.add_project(f"보기 프로젝트 {number}", "nova")
+
+
+@async_test
+async def test_ac3_2_inside_a_project_and_back_to_the_same_place(browser, hermes_home):
+    async with opened(browser, hermes_home, before=crowded) as s:
+        page = s.page
+        top = "document.querySelector('.drawer-scroll').scrollTop"
+        await open_drawer(page)
+        await page.tap(MORE)
+        await lists(page, *SEEDED)
+        await page.shows(PROJECT, "보기 프로젝트 14")
+        await page.evaluate(top + " = 330")
+        await frames(page)
+        assert await page.evaluate(top) == 330
+        await page.tap(PROJECT, "회계 정리")
+        await lists(page, "영수증 모으기", "분기 계획")
+        assert await page.evaluate(top) == 0 and await page.count(PROJECT) == 0
+        assert (await page.texts(ROW))[0].split("\n")[1].startswith("5분 전 · ")  # 이 안에서는 프로젝트 이름 대신 편명을 보인다
+        await page.tap(css("drawer-back"))
+        await lists(page, *SEEDED)
+        assert await page.evaluate(top) == 330
+
+        # 새 주제(＋)는 지금 보는 프로젝트에 만든다(AC-3.6).
+        await page.tap(PROJECT, "회계 정리")
+        await lists(page, "영수증 모으기", "분기 계획")
+        assert await page.attrs(css("drawer-new"), "aria-label") == ["회계 정리에 새 주제"]
+        await page.tap(css("drawer-new"))
+        await page.shows(css("newtopic"))
+        await page.tap(css("newtopic-cancel"))
+        await page.gone(SHEET)
+        await page.shows(css("drawer-back"))  # 그만두면 보던 목록 그대로다
+        await page.tap(css("drawer-new"))
+        await page.type(css("newtopic-input"), "세금 신고 준비")
+        await page.tap(css("newtopic-send"))
+        await is_closed(page)
+        await page.shows(TEXT, "세금 신고 준비")
+        await page.shows(css("stream-state"), "회계 정리")
+        made = s.one("SELECT p.name FROM messages m JOIN topics t ON t.id = m.topic_id JOIN projects p ON p.id = t.project_id "
+                     "WHERE m.text = '세금 신고 준비'")
+        assert made == "회계 정리"
+
+
+@async_test
+async def test_ac3_3_search_across_projects(browser, hermes_home):
+    async with opened(browser, hermes_home, before=seeded) as s:
+        page, note = s.page, ".drawer-note"
+        await open_drawer(page)
+        await page.tap(SEARCH)
+        await page.call("Input.imeSetComposition", {"text": "계", "selectionStart": 1, "selectionEnd": 1})  # 조합이 끝나지 않은 글자도 찾는다
+        await lists(page, "주간 계획", "분기 계획")
+        assert await page.value(SEARCH) == "계"
+        await page.compose(SEARCH, ["계호", "계획"], "계획")
+        await lists(page, "주간 계획", "분기 계획")
+        assert await page.value(SEARCH) == "계획"
+        assert await page.count(PROJECT) == 0
+
+        held = s.server.hold("GET", RECENT, times=1)
+        await page.type(SEARCH, " 없음")
+        await asyncio.wait_for(held.reached.wait(), 5)
+        await page.shows(note, "찾는 중")
+        held.release()
+        await page.shows(css("drawer-empty"), "검색 결과가 없어요.")
+
+        await page.tap("[aria-label='검색어 지우기']")
+        await lists(page, *SEEDED[:4])
+        assert await page.value(SEARCH) == "" and await page.count(PROJECT) == 3
+        assert await page.evaluate("document.activeElement.dataset.testid") == "drawer-search"
+
+        # 늦게 온 이전 검색의 답이 새 답을 덮지 않는다.
+        late = s.server.hold("GET", RECENT, times=1)
+        await page.type(SEARCH, "분기")
+        await asyncio.wait_for(late.reached.wait(), 5)
+        await page.evaluate(f"document.querySelector({json.dumps(SEARCH)}).select()")
+        await page.call("Input.insertText", {"text": "헤드라인"})
+        await lists(page, "헤드라인 후보")
+        done = sum(r.path == RECENT and r.status == 200 for r in s.server.requests)
+        late.release()
+        await wait_for(lambda: sum(r.path == RECENT and r.status == 200 for r in s.server.requests) > done)
+        await asyncio.sleep(0.3)
+        assert await names(page) == ["헤드라인 후보"]
+
+        s.server.fail("GET", RECENT, 503, BUSY)
+        await page.evaluate(f"document.querySelector({json.dumps(SEARCH)}).select()")
+        await page.call("Input.insertText", {"text": "영수증"})
+        await page.shows(note, "검색하지 못했어요.")
+        assert await page.count(css("drawer-empty")) == 0
+        await page.tap(css("drawer-reload"))
+        await lists(page, "영수증 모으기")
+        await page.gone(note)
+        await page.tap(ROW, "영수증 모으기")
+        await is_closed(page)
+        await page.shows(TITLE, "영수증 모으기")
+
+
+@async_test
+async def test_ac3_4_long_press_renames_archives_and_deletes_a_topic_of_another_project(browser, hermes_home):
+    async with opened(browser, hermes_home, before=seeded) as s:
+        page = s.page
+        receipt, weekly = s.topic_id("영수증 모으기"), s.world.topic_id
+        await open_drawer(page)
+
+        async def hold(topic_id: str) -> None:
+            await page.long_press(css("topic-item", topic_id=topic_id))
+            await page.shows(css("sheet", name="topicmenu"))
+            await frames(page, 3)
+            assert await page.texts(TITLE) == ["오늘 할 일"]  # 손을 떼도 그 주제가 열리지 않는다
+            assert await page.count(css("sheet", name="topicmenu")) == 1 and (await panel(page))["open"]
+            assert await page.count(css("chathead-copy")) == await page.count(css("chathead-shield")) == 0  # 열린 대화의 것이다
+
+        await hold(receipt)
+        await page.tap(css("topicmenu-rename"))
+        await page.shows(css("rename-input"))
+        assert await page.value(css("rename-input")) == "영수증 모으기"
+        await page.call("Input.insertText", {"text": "영수증 정리"})  # 열 때 글이 모두 골라져 있어 바뀐다
+        await page.tap(css("rename-save"))
+        await page.gone(SHEET)
+        await lists(page, "오늘 할 일", "영수증 정리", "주간 계획", "내일 할 일")
+        assert s.one("SELECT title FROM topics WHERE id = ?", receipt) == "영수증 정리"
+        assert await page.evaluate("document.activeElement.dataset.topicId") == receipt  # 초점은 누른 줄로 돌아온다
+
+        await hold(receipt)
+        await page.tap(css("topicmenu-archive"))
+        await page.shows(css("confirm"), "영수증 정리")
+        await page.tap(css("confirm-cancel"))
+        await page.gone(css("confirm"))
+        assert s.one("SELECT archived FROM topics WHERE id = ?", receipt) == 0
+        await hold(receipt)
+        await page.tap(css("topicmenu-archive"))
+        await page.tap(css("confirm-ok"))
+        await lists(page, "오늘 할 일", "주간 계획", "내일 할 일", "헤드라인 후보")  # 빠진 자리는 다음 줄이 채운다
+        assert s.one("SELECT archived FROM topics WHERE id = ?", receipt) == 1
+
+        await hold(weekly)
+        await page.tap(css("topicmenu-delete"))
+        await page.tap(css("confirm-ok"))
+        await lists(page, "오늘 할 일", "내일 할 일", "헤드라인 후보", "분기 계획")
+        assert s.one("SELECT count(*) FROM topics WHERE id = ?", weekly) == 0
+        await is_open(page)  # 창이 닫혀도 서랍은 열린 채이고 뒤의 대화도 그대로다
+        assert await page.texts(TITLE) == ["오늘 할 일"]
+
+        # 움직이다 멈춘 손가락은 길게 누른 것이 아니다.
+        row = await spot(page, ROW, "헤드라인 후보")
+        await touch(page, "touchStart", row)
+        await move(page, row, 0, 16, 60)
+        await asyncio.sleep(0.6)
+        await touch(page, "touchEnd")
+        await frames(page, 3)
+        assert await page.count(SHEET) == 0 and (await panel(page))["open"]
+
+
+@async_test
+async def test_ac3_5_the_order_stays_while_open_and_only_the_marks_change(browser, hermes_home):
+    async with opened(browser, hermes_home, before=seeded) as s:
+        page = s.page
+        await open_drawer(page)
+        await page.tap(MORE)
+        await lists(page, *SEEDED)
+        weekly = css("topic-item", topic_id=s.world.topic_id)
+        assert await page.texts(weekly + " .drawer-badge") == []
+
+        gate = Gate()
+        s.fake.script("mira", Delta("쓰는 중"), Wait(gate), Complete())
+        await send(s.env, s.world.topic_id, "이어서 해 줘", ["mira"])
+        await page.shows(weekly + " .drawer-badge", "진행 중")
+        await page.shows(weekly, "방금")
+        assert await names(page) == SEEDED
+        gate.open()
+        await s.env.idle()
+        await page.gone(weekly + " .drawer-badge")
+        await page.until(lambda: page.evaluate(f"document.querySelector({json.dumps(weekly)}).ariaLabel.includes('읽지 않은 답')"), "읽지 않은 답")
+        last = s.one("SELECT last_message_at FROM topics WHERE id = ?", s.world.topic_id)
+        await wait_for(lambda: format_ts(s.env.clock.now()) > last)  # 때는 초까지만 적힌다. 같은 초면 순서를 가릴 수 없다
+        await s.waits(s.topic_id("분기 계획"), "nova", Approval(request_id="req_quarter"))
+        await page.shows(css("topic-item", topic_id=s.topic_id("분기 계획")), "확인 필요")
+        assert await names(page) == SEEDED
+
+        await s.env.ok(await s.env.post(f"/topics/{s.topic_id('내일 할 일')}/archive"))  # 다른 기기에서 보관했다. 삭제는 알리는 이벤트가 없다(계약 6절)
+        await lists(page, "오늘 할 일", "영수증 모으기", "주간 계획", "헤드라인 후보", "분기 계획")
+        await close_drawer(page)
+        await open_drawer(page)
+        await lists(page, "분기 계획", "주간 계획", "오늘 할 일", "영수증 모으기")  # 다시 열면 새 순서다
+
+
+@async_test
+async def test_ac3_3_and_3_6_failed_reading_and_a_lost_connection_can_be_retried(browser, hermes_home):
+    async def fails(s: Room) -> None:
+        await seeded(s)
+        s.server.fail("GET", RECENT, 503, BUSY)
+
+    async with opened(browser, hermes_home, before=fails) as s:
+        page = s.page
+        await open_drawer(page)
+        await page.shows(".drawer-note", "최근 대화를 읽지 못했어요.")
+        assert await page.count(ROW) == 0 and await page.count(PROJECT) == 3  # 프로젝트로는 들어갈 수 있다
+        await page.tap(css("drawer-reload"))
+        await lists(page, *SEEDED[:4])
+        await page.gone(css("drawer-reload"))
+
+        await page.shows(css("drawer-stream"), "연결됨")
+        assert await page.count(css("drawer-reconnect")) == 0
+        # 스스로 다시 잇는 타이머를 멀리 미뤄, 이어지면 단추가 한 일이다.
+        await page.evaluate("""(() => {
+            const real = window.setTimeout;
+            window.setTimeout = (fn, ms = 0, ...rest) => real(fn, ms >= 700 && ms <= 40000 ? ms * 100 : ms, ...rest);
+        })()""")
+        s.server.go_offline()
+        await page.shows(css("drawer-stream"), "재연결 중")
+        await page.shows(css("drawer-reconnect"))
+        await lists(page, *SEEDED[:4])  # 끊겨도 받은 목록은 남는다
+        s.server.go_online()
+        streams = s.server.count("GET", API + "/events")
+        await asyncio.sleep(1.5)
+        assert s.server.count("GET", API + "/events") == streams
+        await page.tap(css("drawer-reconnect"))
+        await page.shows(css("toast"), "다시 연결하고 있어요.")
+        await page.shows(css("drawer-stream"), "연결됨")
+        await page.gone(css("drawer-reconnect"))
+
+
+@async_test
+async def test_ac3_6_notifications_account_and_a_fresh_drawer_after_closing(browser, hermes_home):
+    async with opened(browser, hermes_home, before=crowded) as s:
+        page = s.page
+        await open_drawer(page)
+        assert await page.count(css("drawer-user")) == await page.count(css("logout")) == 0
+        await page.tap(css("drawer-notify"))
+        await page.shows(css("sheet", name="notify"))
+        await page.tap(css("sheet-close"))
+        await page.gone(SHEET)
+        assert (await panel(page))["open"] and await page.evaluate("document.activeElement.dataset.testid") == "drawer-notify"
+
+        # 펼치고 내리고 들어가고 찾은 것은 닫으면 모두 처음으로 돌아간다.
+        await page.tap(css("drawer-account"))
+        await page.shows(css("drawer-user"), OWNER.display_name)
+        await page.tap(MORE)
+        await page.tap(PROJECT, "보기 프로젝트 9")
+        await page.shows(css("drawer-empty"), "주제가 없어요.")
+        await page.type(SEARCH, "계획")
+        await lists(page, "주간 계획", "분기 계획")
+        await close_drawer(page)
+        await open_drawer(page)
+        await lists(page, *SEEDED[:4])
+        assert await page.value(SEARCH) == "" and await page.count(css("drawer-back")) == await page.count(css("logout")) == 0
+        assert await page.evaluate("document.querySelector('.drawer-scroll').scrollTop") == 0
+
+        await page.tap(css("drawer-account"))
+        await page.tap(css("logout"))
+        await page.shows(css("login-form"))
+        await wait_for(lambda: s.server.sessions == {})
+        left = await page.evaluate("document.documentElement.outerHTML")
+        assert [word for word in (*SEEDED, "보기 프로젝트", OWNER.display_name) if word in left] == []
+
+
+async def banner_arrives(s: Room) -> tuple[dict[str, float], dict[str, float]]:
+    """다른 주제의 답이 끝나 뜬 배너와 검색칸의 자리"""
+    await s.answer("끝났어요.", topic=s.world.topic_id, profile="mira")
+    await s.page.shows(css("banner", kind="completed"))
+    await settled(s.page)
+    return await s.page.box(css("banner")), await s.page.box(SEARCH)
+
+
+@async_test
+async def test_ac3_3_a_banner_over_the_open_drawer_leaves_the_search_free(browser, hermes_home):
+    async with opened(browser, hermes_home, before=seeded) as s:
+        page = s.page
+        await open_drawer(page)
+        assert await page.count(".drawer canvas") == 0  # 관제실 그림은 머리에만 있다
+        banner, field = await banner_arrives(s)
+        assert banner["top"] >= field["bottom"], (banner, field)
+        await page.shot("drawer-banner")
+        await page.tap(css("banner-close"))
+        await page.gone(css("banner"))
+
+        await page.tap(SEARCH)
+        await keyboard(page, 480)
+        banner, field = await banner_arrives(s)
+        assert banner["top"] >= field["bottom"], (banner, field)
+        await spot(page, SEARCH)
+
+
+OFFICE_TEXT = "document.querySelector('.office').getAttribute('aria-label').replace('관제실, ', '')"
+
+
+# -- REQ-4 머리 ---------------------------------------------------------------------------------------------------
+async def head_line(page: Page) -> dict[str, float]:
+    return await page.evaluate("""(() => {
+        const box = (name) => document.querySelector(name).getBoundingClientRect();
+        const pill = box('.header-pill'), title = box('.header-title'), tools = box('#headtools');
+        return {picture: box('.office').top, desk: box('.office-canvas').bottom, title: title.top, titleRight: title.right,
+            titleMiddle: (title.top + title.bottom) / 2, pillMiddle: (pill.top + pill.bottom) / 2, tools: tools.left, button: box('.header-open').bottom};
+    })()""")
+
+
+async def is_unfolded(page: Page) -> None:
+    await folds(page, False)
+    line = await head_line(page)
+    assert (line["picture"], line["desk"], line["button"]) == (0, PIC_H, HEAD_OPEN), line
+    assert PIC_H <= line["title"] < HEAD_OPEN, line
+
+
+async def is_folded(page: Page, bottom: float = HEAD_FOLD) -> None:
+    await folds(page, True)
+    line = await head_line(page)
+    assert line["button"] == bottom, line
+    assert abs(line["titleMiddle"] - line["pillMiddle"]) < 2 and line["titleRight"] <= line["tools"], line
+
+
+SAMPLE = """(async (jump) => {
+    const scroller = document.querySelector('.chat-scroll'), body = scroller.querySelector('.chat-body'), row = body.querySelector('.chatrow');
+    scroller.scrollTop = jump === null ? scroller.scrollHeight : scroller.scrollHeight - scroller.clientHeight - jump;
+    const app = document.getElementById('app'), seen = new Set(), folds = new Set();
+    for (const end = performance.now() + 450; performance.now() < end;) {
+        seen.add([scroller.scrollTop, scroller.scrollHeight, body.offsetHeight, row.getBoundingClientRect().top].join());
+        folds.add(getComputedStyle(app).getPropertyValue('--fold').trim());
+        await new Promise(requestAnimationFrame);
+    }
+    return {places: seen.size, folds: [...folds]};
+})(%s)"""
+
+
+@async_test
+async def test_ac4_2_the_head_folds_for_each_reason_without_moving_the_chat(browser, hermes_home):
+    async with opened(browser, hermes_home, before=long_chat) as s:
+        page = s.page
+        await page.shows(TEXT, "30번 글.")
+        await is_unfolded(page)
+        assert await page.evaluate(SAMPLE % 40) == {"places": 1, "folds": ["0"]}  # 48px까지는 맨 아래로 본다
+        moved = await page.evaluate(SAMPLE % 70)
+        assert moved["places"] == 1 and moved["folds"][-1] == "1", moved  # 접히는 동안 자리와 높이가 한 값이다
+        await is_folded(page)
+        moved = await page.evaluate(SAMPLE % "null")
+        assert moved["places"] == 1 and moved["folds"][-1] == "0", moved
+        await is_unfolded(page)
+        await page.swipe(".chat-scroll", 0, 300)  # 손가락으로 지난 글을 본다
+        await is_folded(page)
+        await page.tap(css("chat-latest"))
+        await is_unfolded(page)
+
+        await page.tap(INPUT)
+        await keyboard(page, 480)
+        await is_folded(page)
+        await page.evaluate("document.activeElement.blur()")
+        await keyboard(page, None)
+        await is_unfolded(page)
+
+        await s.waits(s.topic, HEAD, Approval(request_id="req_here"))
+        await page.shows(css("approval-card"))
+        await is_folded(page)
+        await page.tap(css("approval-allow_once"))
+        await page.gone(css("approval-card"))
+        await s.env.idle()
+        await is_unfolded(page)
+
+        await resize(page, 700, 900, {"top": 0, "bottom": 0, "left": 0, "right": 0})  # 넓으면 그림만 폰 크기로 가운데에 둔다
+        await folds(page, False)
+        office = await page.box(".office")
+        assert (office["left"], office["top"], office["width"]) == (140, 0, 420), office
+        await resize(page, **LANDSCAPE)
+        await is_folded(page, 52)
+        assert await page.evaluate("getComputedStyle(document.querySelector('.chat-body')).paddingTop") == "65px"  # 접힌 52 + 13. 펼친 만큼 비우지 않는다
+
+
+async def many_chips(s: Room) -> None:
+    await s.answer("\n\n".join(f'````hejo-artifact id="part-{n}" type="document" title="자료 {n}"\n# {n}\n````' for n in range(1, 11)))
+
+
+@async_test
+async def test_ac4_1_keyboard_focus_never_stays_behind_the_open_head(browser, hermes_home):
+    async with opened(browser, hermes_home, before=many_chips) as s:
+        page, chips = s.page, "[...document.querySelectorAll('.artifact-chip')]"
+        await page.shows(css("artifact-chip", state="saved"), "자료 10")
+        await is_unfolded(page)
+        # 맨 아래에서 위쪽이 머리 아래로 나온 첫 칩에 초점을 둔다. 바로 앞의 칩은 위쪽이 머리 뒤에 있다.
+        at = await page.evaluate(f"(() => {{ const at = {chips}.findIndex((el) => el.getBoundingClientRect().top >= {HEAD_OPEN}); {chips}[at].focus({{preventScroll: true}}); return at; }})()")
+        top = f"{chips}[{at - 1}].getBoundingClientRect().top"
+        assert at > 0 and await page.evaluate(top) < HEAD_OPEN
+        # 접힌 머리만 피하던 때에는 접힌 머리와 펼친 머리 사이에 그대로 남았다. 그 자리의 칩으로 본다.
+        await page.evaluate(f"{SCROLLER}.scrollTop += {await page.evaluate(top)} - {HEAD_FOLD + 40}")
+        await is_unfolded(page)
+        assert HEAD_FOLD + 6 < await page.evaluate(top) < HEAD_OPEN - 6
+        await press(page, "Tab", shift=True)
+        assert await page.evaluate(f"{chips}.indexOf(document.activeElement)") == at - 1
+        await settled(page)
+        edge = await page.evaluate("""(() => {
+            const probe = document.createElement('div');
+            probe.style.cssText = 'position: absolute; visibility: hidden; height: var(--head-now)';
+            document.getElementById('app').append(probe);
+            const { height } = probe.getBoundingClientRect();
+            probe.remove();
+            return height;
+        })()""")
+        assert edge in (HEAD_OPEN, HEAD_FOLD) and await page.evaluate(top) > edge
+
+
+@pytest.mark.parametrize("scheme", ["dark", "light"])
+@async_test
+async def test_ac4_1_the_chat_passes_behind_the_head_without_showing_through(browser, hermes_home, scheme):
+    async with opened(browser, hermes_home, before=long_chat, scheme=scheme) as s:
+        page = s.page
+        await page.shows(TEXT, "30번 글.")
+        await page.hide()  # 관제실 그림을 멈춰 두 그림을 견줄 수 있게 한다
+        await page.evaluate("document.activeElement?.blur()")
+
+        async def look(top: float, height: float) -> str:
+            clip = {"x": 0, "y": top, "width": WIDTH, "height": height, "scale": 1}
+            return (await page.call("Page.captureScreenshot", {"format": "png", "clip": clip}))["data"]
+
+        async def show_chat(isShown: bool) -> None:
+            await page.evaluate(f"document.querySelector('.chat-list').style.visibility = {json.dumps('' if isShown else 'hidden')}")
+            await frames(page)
+
+        for name, scroll in (("open", 20), ("fold", 700)):
+            await page.evaluate(f"{SCROLLER}.scrollTop = {SCROLLER}.scrollHeight - {SCROLLER}.clientHeight - {scroll}")
+            await folds(page, name == "fold")
+            await page.shot(f"head-{name}-{scheme}")
+            bottom = await head_bottom(page)
+            behind = "[...document.querySelectorAll('.chatrow')].filter((el) => { const {top, bottom} = el.getBoundingClientRect(); return top < %s && bottom > 0; }).length"
+            assert await page.evaluate(behind % bottom) > 0, "머리 뒤에 글이 있어야 뜻이 있다"
+            shown = await look(0, bottom - 1), await look(bottom + 16, 120)
+            await show_chat(False)
+            hidden = await look(0, bottom - 1), await look(bottom + 16, 120)
+            await show_chat(True)
+            assert shown[0] == hidden[0], f"{name}: 머리에 대화가 비친다"
+            assert shown[1] != hidden[1], f"{name}: 머리 바로 아래에는 대화가 보인다"
+        await page.show()
+
+
+@async_test
+async def test_ac4_3_and_4_4_the_status_line_and_the_waiting_count(browser, hermes_home):
+    async with opened(browser, hermes_home, before=seeded) as s:
+        page, status, waiting = s.page, css("stream-state"), css("header-waiting")
+        assert await page.texts(status) == [await page.evaluate(OFFICE_TEXT)]  # 헤드 대화는 관제실의 상태다
+        assert await page.count(waiting) == 0
+
+        await s.waits(s.world.topic_id, "mira", Approval(request_id="req_week"))
+        await page.shows(waiting, "확인 1")
+        await page.tap(waiting)  # 하나면 바로 그 주제를 연다
+        await page.shows(TITLE, "주간 계획")
+        await page.shows(css("approval-card"))
+        assert await page.count(SHEET) == 0
+        await status_is(page, "랜딩 페이지 · 허락 대기")
+
+        await s.waits(s.topic, HEAD, Question(request_id="req_ask"))
+        await page.shows(waiting, "확인 2")
+        await page.tap(waiting)  # 여럿이면 목록을 연다
+        await page.shows(css("sheet", name="waiting"))
+        assert sorted(await page.attrs(css("pending-topic"), "data-topic-id")) == sorted([s.topic, s.world.topic_id])
+        await page.tap(css("pending-topic", topic_id=s.topic))
+        await page.gone(SHEET)
+        await page.shows(css("question-card"))
+        await page.tap(css("question-skip"))
+        await page.shows(waiting, "확인 1")
+        await page.tap(waiting)
+        await page.tap(css("approval-allow_once"))
+        await page.gone(waiting)
+        await s.env.idle()
+        await status_is(page, "랜딩 페이지 · 쉬는 중")
+
+        s.server.go_offline()
+        await page.shows(status, "재연결 중")  # 연결 문제가 먼저다
+        assert "랜딩 페이지" not in (await page.texts(status))[0]
+        s.server.go_online()
+        await status_is(page, "랜딩 페이지 · 쉬는 중", 20)
+
+
+@async_test
+async def test_ac4_5_everything_in_the_topic_menu_works(browser, hermes_home):
+    async with opened(browser, hermes_home, before=seeded) as s:
+        page = s.page
+
+        async def menu(name: str) -> None:
+            await page.tap(css("chathead-menu"))
+            await page.shows(css("sheet", name="topicmenu"))
+            await page.tap(css(name))
+
+        await page.tap(css("chathead-menu"))
+        await page.shows(css("chathead-code"))
+        code = s.one("SELECT flight_no FROM topics WHERE id = ?", s.topic)
+        shown = (await page.texts(css("chathead-code")))[0]
+        assert shown.endswith(str(code)) and await page.attrs(css("chathead-status"), "aria-label") == ["DEPARTED"]
+        await page.tap(css("sheet-close"))
+        await page.gone(SHEET)
+        assert await page.evaluate("document.activeElement.dataset.testid") == "chathead-menu"
+
+        await menu("chathead-copy")
+        await page.shows(css("toast"), "복사")
+        copied = await page.clipboard()
+        assert ANSWER in copied and "오늘 일정을 알려 줘" in copied and shown in copied
+        await menu("chathead-shield")
+        await page.shows(css("shield-guide"), "맥 앱에서만")
+        await page.tap(css("sheet-close"))
+        await page.gone(SHEET)
+        await menu("topicmenu-rename")
+        await page.shows(css("rename-input"))
+        await page.call("Input.insertText", {"text": "오늘 일정 정리"})
+        await page.tap(css("rename-save"))
+        await page.shows(TITLE, "오늘 일정 정리")
+        assert s.one("SELECT title FROM topics WHERE id = ?", s.topic) == "오늘 일정 정리"
+        await menu("topicmenu-archive")
+        await page.tap(css("confirm-ok"))
+        await wait_for(lambda: s.one("SELECT archived FROM topics WHERE id = ?", s.topic) == 1)
+        await page.until(lambda: _title_is_not(page, "오늘 일정 정리"), "보관한 주제가 닫힘")
+
+        await open_drawer(page)
+        await page.tap(ROW, "주간 계획")
+        await is_closed(page)
+        await page.shows(TITLE, "주간 계획")
+        await page.tap(css("chathead-menu"))
+        await page.shows(css("chathead-copy"))
+        assert await page.count(css("chathead-shield")) == 0  # 금고는 헤드 프로젝트에만 있다
+        await page.tap(css("topicmenu-delete"))
+        await page.shows(css("confirm"), "영구 삭제")
+        await page.tap(css("confirm-ok"))
+        await wait_for(lambda: s.one("SELECT count(*) FROM topics WHERE id = ?", s.world.topic_id) == 0)
+        await page.until(lambda: _title_is_not(page, "주간 계획"), "지운 주제가 닫힘")
+
+
+async def _title_is_not(page: Page, title: str) -> bool:
+    return title not in await page.texts(TITLE)
+
+
+# -- REQ-5 대화 ---------------------------------------------------------------------------------------------------
+NAMES = """[...document.querySelectorAll('.chatrow-agent')].map((row) => {
+    const name = row.querySelector('.chatrow-name'), head = name.parentElement, face = row.querySelector('[data-testid="message-avatar"]');
+    const {width, height} = head.getBoundingClientRect();
+    return {name: name.textContent, seen: width > 20 && height > 10, face: face.checkVisibility() && face.getBoundingClientRect().width > 10,
+        read: head.checkVisibility() && head.closest('[aria-hidden="true"], [inert]') === null};
+})"""
+
+
+async def staffed(s: Room) -> None:
+    """혼자 남은 프로젝트에 나간 직원의 글이 섞여 있고, 랜딩 페이지에는 두 직원이 답했다."""
+    await s.answer("아틀라스가 확인했어요.", "아틀라스도 봐 줘", topic=s.world.topic_id, profile="atlas")
+    accounts = await s.add_project("회계 정리", "nova", "atlas")
+    topic = await s.add_topic(accounts, "영수증 모으기", 5)
+    await s.answer("나간 직원의 답이에요.", topic=topic, profile="atlas")
+    await s.answer("남은 직원의 답이에요.", topic=topic, profile="nova")
+    assert (await s.env.delete(f"/projects/{accounts}/members/atlas")).status_code < 300
+
+
+@async_test
+async def test_ac5_1_names_and_faces_only_where_they_tell_something(browser, hermes_home):
+    async with opened(browser, hermes_home, before=staffed) as s:
+        page = s.page
+        quiet = {"seen": False, "face": False, "read": True}
+        told = {"seen": True, "face": True, "read": True}
+        assert await page.evaluate(NAMES) == [{"name": "Hermes", **quiet}]
+        await open_drawer(page)
+        await page.tap(ROW, "영수증 모으기")
+        await page.shows(TEXT, "남은 직원의 답이에요.")
+        assert await page.evaluate(NAMES) == [{"name": "Atlas", **told}, {"name": "Nova", **quiet}]
+        await open_drawer(page)
+        await page.tap(ROW, "주간 계획")
+        await page.shows(TEXT, "아틀라스가 확인했어요.")
+        assert await page.evaluate(NAMES) == [{"name": "Mira", **told}, {"name": "Atlas", **told}]
+
+
+@async_test
+async def test_ac5_2_and_5_4_tools_of_a_past_answer_and_the_width_of_an_answer(browser, hermes_home):
+    async with opened(browser, hermes_home, answers=(NARROW, LONG, ANSWER)) as s:
+        page = s.page
+        ids = [row["id"] for row in s.server.store.all("SELECT id FROM messages WHERE topic_id = ? AND author_kind = 'agent' ORDER BY seq", (s.topic,))]
+        linked, past, last = (css("message", message_id=id) for id in ids)
+        tools = [css(name) for name in ("rate-good", "rate-neutral", "rate-bad", "message-copy")]
+
+        async def shown(row: str) -> list[int]:
+            return [await page.count(f"{row} {tool}") for tool in tools]
+
+        async def height(row: str) -> float:
+            return (await page.box(row))["height"]
+
+        assert (await page.box(f"{past} .chatrow-bubble"))["width"] >= 369
+        for row in (linked, past, last):  # 시각과 도구는 답 아래에 있다
+            assert (await page.box(f"{row} .chatrow-tail"))["top"] >= (await page.box(f"{row} .chatrow-frame"))["bottom"]
+            assert await page.count(f"{row} .chatrow-time") == 1
+        assert await shown(last) == [1] * 4 and await shown(past) == await shown(linked) == [0] * 4
+
+        before = await height(past)
+        await page.tap(f"{past} {TEXT}")
+        await page.shows(f"{past} {tools[0]}")
+        assert await shown(past) == [1] * 4 and await height(past) == before
+        await page.tap(f"{past} {tools[0]}")
+        await wait_for(lambda: s.one("SELECT rating FROM answer_ratings WHERE message_id = ?", ids[1]) == "good")
+        await page.tap(f"{past} {tools[3]}")
+        await page.until(lambda: _copied(page, LONG), "복사")
+        assert await shown(past) == [1] * 4  # 도구를 눌러도 닫히지 않는다
+        await page.tap(f"{past} {TEXT}")
+        await page.gone(f"{past} {tools[0]}")
+        assert await height(past) == before
+
+        # 링크를 누르거나 고른 글자를 푸는 누름에는 나오지 않는다. 새 창은 뜨지 않게 막는다.
+        await page.evaluate("""(() => {
+            window.__links = 0;
+            window.addEventListener('click', (event) => { if (event.target.closest('a')) { window.__links += 1; event.preventDefault(); } }, true);
+        })()""")
+        await page.tap(f"{linked} .md-link")
+        assert await page.evaluate("window.__links") == 1
+        await frames(page, 3)
+        assert await shown(linked) == [0] * 4
+        spot_ = await spot(page, f"{past} {TEXT}")
+        await page.evaluate(f"getSelection().selectAllChildren(document.querySelector({json.dumps(f'{past} {TEXT}')}))")
+        await tap_at(page, *spot_)
+        await frames(page, 3)
+        assert await shown(past) == [0] * 4
+        await page.evaluate("getSelection().removeAllRanges()")
+        await page.tap(f"{linked} .md-p")
+        await page.shows(f"{linked} {tools[0]}")
+        await page.tap(f"{last} {TEXT}")
+        await frames(page, 3)
+        assert await shown(last) == [1] * 4  # 마지막 답의 도구는 늘 보인다
+
+
+async def _copied(page: Page, text: str) -> bool:
+    return await page.clipboard() == text
+
+
+TABLES = """[...document.querySelectorAll('.md-table')].map((box) => {
+    const table = box.querySelector('table'), bubble = box.closest('.chatrow-bubble'), style = getComputedStyle(bubble);
+    const side = (cell, name) => parseFloat(getComputedStyle(cell)[`border${name}Width`]);
+    const cells = [...table.querySelectorAll('th, td')], last = [...table.rows].at(-1);
+    return {
+        fills: Math.abs(box.clientWidth - (bubble.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight))) < 1 && table.offsetWidth >= box.clientWidth,
+        bubble: bubble.getBoundingClientRect().width,
+        upright: cells.filter((cell) => side(cell, 'Left') || side(cell, 'Right') || side(cell, 'Top')).length,
+        lines: cells.filter((cell) => side(cell, 'Bottom')).length === cells.length - last.cells.length,
+        wide: box.scrollWidth > box.clientWidth,
+    };
+})"""
+
+
+@async_test
+async def test_ac5_3_tables_fill_the_bubble_with_rows_only_and_scroll_by_themselves(browser, hermes_home):
+    async with opened(browser, hermes_home, answers=(NARROW, WIDE)) as s:
+        page = s.page
+        await page.shows(".md-table[data-wide]")
+        shape = {"fills": True, "bubble": WIDTH - 24, "upright": 0, "lines": True}
+        assert await page.evaluate(TABLES) == [{**shape, "wide": False}, {**shape, "wide": True}]
+        start = await spot(page, ".md-table[data-wide]")
+        await drag(page, start, -150)
+        await page.until(lambda: page.evaluate("document.querySelector('.md-table[data-wide]').scrollLeft > 60"), "표만 옆으로 넘어감")
+        assert await page.evaluate(f"[{SCROLLER}.scrollLeft, {SCROLLER}.scrollWidth, scrollX]") == [0, WIDTH, 0]
+
+
+# -- REQ-6 입력창 --------------------------------------------------------------------------------------------------
+@async_test
+async def test_ac6_1_the_plus_list_keeps_the_keyboard_and_every_item_works(browser, hermes_home):
+    async with opened(browser, hermes_home) as s:
+        page, plus = s.page, css("composer-plus")
+        settings = f"{API}/topics/{s.topic}/agents/{HEAD}/settings"
+        focus = "document.activeElement.dataset.testid"
+        items = ["composer-attach", "composer-recall", "setting-reasoning", "setting-permission"]
+        await page.shows(css("setting-context"))
+        assert await page.attrs("#composer button", "data-testid") == ["composer-plus", "setting-model", "setting-context", "composer-send"]
+
+        await page.tap(INPUT)
+        await page.tap(plus)
+        assert await page.evaluate(focus) == "composer-input"
+        assert await page.evaluate("[...document.querySelectorAll('[role=menu] [role=menuitem]')].filter((el) => el.checkVisibility()).map((el) => el.dataset.testid)") == items
+        assert all(len(text.split("\n")) > 1 for text in await page.texts(f"{css('setting-reasoning')}, {css('setting-permission')}"))  # 지금 값
+        await page.tap(css("composer-recall"))
+        assert await page.value(INPUT) == "오늘 일정을 알려 줘" and await page.evaluate(focus) == "composer-input"
+        await press(page, "Escape")
+        await page.gone(css("composer-attach"))
+        assert await page.evaluate(focus) == "composer-input"
+        await page.tap(plus)
+        await tap_at(page, 200, 400)  # 바깥
+        await page.gone(css("composer-attach"))
+
+        note = s.env.home / "보고서.txt"
+        note.write_text("ok", encoding="utf-8")
+        await page.tap(plus)
+        await page.attach(css("composer-attach"), [note])
+        await page.shows(css("attach-item", state="ready"), "보고서.txt")
+        await page.gone(css("composer-attach"))
+
+        for name, value in (("reasoning", "High"), ("permission", "Plan")):
+            await page.tap(plus)
+            await page.tap(css(f"setting-{name}"))
+            await page.shows(css("sheet", name=name))
+            await page.tap(css(f"{name}-option", value=value))
+            await wait_for(lambda name=name, value=value: {name: value} in s.server.sent("PUT", settings))
+            await page.gone(SHEET)  # 고르면 스스로 닫힌다
+            assert await page.evaluate(focus) == "composer-plus"
+            await page.tap(plus)
+            await page.shows(css(f"setting-{name}"), value)
+            await page.tap(plus)
+            await page.gone(css("composer-attach"))
+
+
+# -- REQ-7 크기 ---------------------------------------------------------------------------------------------------
+# 단추마다 가운데에서 네 쪽으로 어디까지 그 단추가 눌리는지 잰다. 다른 단추가 덮으면 그만큼 짧아지므로 44px과 겹침을 함께 본다.
+REACH = """((area) => {
+    const edge = document.querySelector('.header-open').getBoundingClientRect().bottom + 16, dock = document.querySelector('.composer-card').getBoundingClientRect().top;
+    const found = [...document.querySelectorAll(`${area} button`)].filter((el) => {
+        const box = el.getBoundingClientRect(), list = el.closest('.chat-list, .drawer-scroll');
+        if (!box.width || el.disabled || !el.checkVisibility({visibilityProperty: true, opacityProperty: true}) || el.matches('.header-open')) return false;
+        if (el.closest('.chat-list') && (box.top - 10 < edge || box.bottom + 10 > dock - 60)) return false; // 스크롤해야 다 보이는 것
+        const pane = el.closest('.drawer-scroll')?.getBoundingClientRect();
+        return !pane || (box.top >= pane.top && box.bottom <= pane.bottom);
+    });
+    const problems = [], label = (el) => el.dataset.testid ?? el.getAttribute('aria-label') ?? el.innerText;
+    for (const el of found) {
+        const box = el.getBoundingClientRect(), x = box.x + box.width / 2, y = box.y + box.height / 2;
+        const isMine = (dx, dy) => { const hit = document.elementFromPoint(x + dx, y + dy); return hit !== null && el.contains(hit); };
+        const reach = (dx, dy) => { let far = 0; while (far < 60 && isMine(dx * far, dy * far)) far += .5; return far; };
+        const wide = reach(-1, 0) + reach(1, 0), tall = reach(0, -1) + reach(0, 1);
+        // 답의 도구(평가·복사)는 자리가 8px씩 겹쳐 가로로 36px만 눌린다. 정한 폭(4.5절)이라 도구끼리의 가로 겹침은 보지 않는다.
+        if (tall < 43.5 || wide < (el.matches('.chatrow-tool') ? 35 : 43.5)) problems.push(`${label(el)} ${wide}x${tall}`);
+        if (box.left < 0 || box.right > innerWidth || box.bottom > innerHeight) problems.push(`${label(el)} 화면 밖`);
+    }
+    for (const [at, one] of found.entries()) for (const two of found.slice(at + 1)) {
+        const a = one.getBoundingClientRect(), b = two.getBoundingClientRect();
+        if (Math.min(a.right, b.right) - Math.max(a.left, b.left) > .5 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > .5) problems.push(`${label(one)} / ${label(two)} 겹침`);
+    }
+    const wider = [document.documentElement, ...document.querySelectorAll('.chat-scroll, .drawer-scroll, #app')].filter((el) => el.scrollWidth > el.clientWidth);
+    if (wider.length || scrollX) problems.push(`가로 넘침 ${wider.map((el) => el.className || el.id)}`);
+    const title = document.querySelector('.header-title').getBoundingClientRect(), tools = document.getElementById('headtools').getBoundingClientRect();
+    if (title.right > tools.left && title.bottom > tools.top && title.top < tools.bottom) problems.push('제목과 단추 겹침');
+    return {found: found.map((el) => el.dataset.testid), problems};
+})(%s)"""
+
+
+async def busy_room(s: Room) -> None:
+    await seeded(s)
+    s.server.store.run("UPDATE topics SET title = ? WHERE id = ?", ("오늘 할 일과 이번 주 회의 준비를 모두 적은 아주 긴 제목", s.topic))
+    await s.waits(s.world.topic_id, "mira", Approval(request_id="req_week"))
+
+
+SIZES = {"320": {"width": 320, "height": 693}, "375": {"width": 375, "height": 812}, "393": {}, "430": {"width": 430, "height": 932}, "landscape": LANDSCAPE}
+
+
+@pytest.mark.parametrize("size", SIZES)
+@async_test
+async def test_ac7_1_every_button_can_be_pressed_and_nothing_overflows(browser, hermes_home, size):
+    async with opened(browser, hermes_home, before=busy_room, answers=(LONG, NARROW, WIDE, ANSWER), screen=SIZES[size], voice=True) as s:
+        page = s.page
+        await page.shows(css("header-waiting"), "확인 1")
+        await page.type(INPUT, "쓰던 글")  # 보내기가 켜진다
+        await settled(page)
+
+        async def fits(where: str, *wanted: str, area: str = "#room") -> None:
+            await settled(page)
+            found = await page.evaluate(REACH % json.dumps(area))
+            assert found["problems"] == [], f"{size} {where}"
+            assert set(wanted) <= set(found["found"]), f"{size} {where}: {found['found']}"
+
+        head = ("header-waiting", "voice-call", "chathead-menu", "composer-plus", "composer-send", "setting-model", "setting-context")
+        await fits("맨 아래", *head)
+        await page.shot(f"room-{size}")
+        await page.tap(css("composer-plus"))
+        assert await page.evaluate("""(() => {
+            const {left, right, top} = document.querySelector('[role=menu]').getBoundingClientRect();
+            return left >= 0 && right <= innerWidth && top >= document.querySelector('.header-open').getBoundingClientRect().bottom;
+        })()""")
+        await page.tap(css("composer-plus"))
+        await page.gone(css("composer-attach"))
+        await page.evaluate(f"{SCROLLER}.scrollTop -= 150")
+        await folds(page, True)
+        await fits("지난 글", "chat-latest", *head)
+        await page.shot(f"folded-{size}")
+
+        title = await page.box(TITLE)
+        await tap_at(page, title["x"] + 10, title["y"] + title["height"] / 2)
+        await is_open(page)
+        await fits("서랍", "drawer-new", "drawer-notify", "drawer-account", "topic-item", area="#drawer")
+        await page.shot(f"drawer-{size}")
+        width = (await page.box(DRAWER))["width"]
+        assert width == min(328 + (59 if size == "landscape" else 0), (SIZES[size] or {"width": WIDTH})["width"] - 52)
+        await page.tap(PROJECT, "랜딩 페이지")
+        await page.tap(ROW, "헤드라인 후보")
+        await is_closed(page)
+        await page.shows(css("recipient"), "Mira")
+        await fits("여러 직원", "recipient", *(name for name in head if name != "composer-send"))

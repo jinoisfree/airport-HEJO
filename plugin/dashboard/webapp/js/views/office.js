@@ -1,11 +1,11 @@
-// 관제실 칸. 헤드가 일하는 장면과 상태 글을 보인다. 모양과 규칙은 맥 ControlRoomBox의 라이트 모드와 같다.
+// 화면 맨 위의 관제실 그림. 헤드가 일하는 장면을 그리고 상태 글은 제목 줄에 알린다. 규칙은 맥 ControlRoomBox와 같다.
 import { h } from '../dom.js';
 import { statusText } from '../office/motion.js';
 import { createOfficePlayer } from '../office/player.js';
 
 const BASE = new URL('../../office/', import.meta.url).href;
 const SETUP_TEXT = '헤드를 지정하세요';
-const BRANCHES = ['phase', 'expired', 'pending', 'secure', 'projects', 'projectId', 'head', 'topics', 'topicId', 'chat', 'sheet', 'confirm', 'artifact'];
+const BRANCHES = ['phase', 'expired', 'pending', 'secure', 'projects', 'head', 'topics', 'topicId', 'chat', 'sheet', 'confirm', 'artifact'];
 
 const isConnected = ({ phase, expired }) => phase === 'ready' && !expired;
 
@@ -23,29 +23,32 @@ export function officeSignals(state) {
   };
 }
 
-/** @param {HTMLElement} root #office */
+/**
+ * @param {HTMLElement} root #office
+ * @returns {{onStatus: (fn: (status: {text: string, motion: string}) => void) => () => void, destroy: () => void}}
+ *   onStatus는 바로 한 번, 그 뒤 동작이 바뀔 때마다 부른다
+ */
 export function mountOffice(root, { store, now, window }) {
   const { document } = window;
+  const listeners = new Set();
+  let status = { text: statusText.look, motion: 'look' };
+
   const canvas = h('canvas', { class: 'office-canvas', testid: 'office-canvas' });
-  const status = h('span', {}, statusText.look);
   const setup = h('p', { class: 'office-setup', testid: 'office-setup', hidden: true }, SETUP_TEXT);
-  const box = h('div', { class: 'office', role: 'img', testid: 'office', data: { motion: 'look', index: 0 } },
-    canvas,
-    h('p', { class: 'office-tower', testid: 'office-tower' }, h('span', { class: 'office-code' }, 'TWR'), status),
-    setup);
+  const box = h('div', { class: 'office office-off', role: 'img', testid: 'office', data: { motion: status.motion, index: 0 } }, canvas, setup);
   root.append(box);
 
-  const label = () => {
-    box.setAttribute('aria-label', `관제실, ${status.textContent}${setup.hidden ? '' : `. ${SETUP_TEXT}`}`);
-  };
+  const label = () => box.setAttribute('aria-label', `관제실, ${status.text}${setup.hidden ? '' : `. ${SETUP_TEXT}`}`);
+
   const player = createOfficePlayer({
     canvas, base: BASE, now: () => window.performance.now(), date: now, random: Math.random, seed: Math.floor(Math.random() * 100000),
     onFrame({ motion, index }) {
       box.dataset.index = index;
-      if (motion === box.dataset.motion) return;
+      if (motion === status.motion) return;
       box.dataset.motion = motion;
-      status.textContent = statusText[motion];
+      status = { motion, text: statusText[motion] };
       label();
+      for (const fn of [...listeners]) fn(status);
     },
   });
 
@@ -64,10 +67,9 @@ export function mountOffice(root, { store, now, window }) {
   function render(state = store.get()) {
     if (last && BRANCHES.every((name) => state[name] === last[name])) return;
     last = state;
-    const { head, projectId } = state;
+    const { head } = state;
     player.setSignals(officeSignals(state));
     box.classList.toggle('office-off', !isConnected(state) || head.state !== 'ready');
-    box.classList.toggle('office-chosen', projectId !== null && projectId === head.projectId);
     const isSetupHidden = !isConnected(state) || head.state !== 'missing';
     if (setup.hidden !== isSetupHidden) {
       setup.hidden = isSetupHidden;
@@ -81,18 +83,26 @@ export function mountOffice(root, { store, now, window }) {
   const release = (event) => { if (event.isPrimary) player.setPointer(null); };
   const refresh = () => activate(store.get());
   const room = root.closest('#room');
-  const listeners = [
+  const bindings = [
     [room, 'pointerdown', follow], [room, 'pointermove', follow], [room, 'pointerup', release], [room, 'pointercancel', release],
     [document, 'visibilitychange', refresh],
   ];
-  for (const [target, type, fn] of listeners) target.addEventListener(type, fn, { passive: true });
+  for (const [target, type, fn] of bindings) target.addEventListener(type, fn, { passive: true });
 
   label();
   render();
   const off = store.subscribe(render);
-  return () => {
-    off();
-    for (const [target, type, fn] of listeners) target.removeEventListener(type, fn);
-    player.destroy();
+  return {
+    onStatus(fn) {
+      listeners.add(fn);
+      fn(status);
+      return () => { listeners.delete(fn); };
+    },
+    destroy() {
+      off();
+      for (const [target, type, fn] of bindings) target.removeEventListener(type, fn);
+      player.destroy();
+      listeners.clear();
+    },
   };
 }

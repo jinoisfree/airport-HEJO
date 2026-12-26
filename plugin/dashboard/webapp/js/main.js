@@ -19,15 +19,15 @@ import { mountArtifact } from './views/artifact.js';
 import { sheets as attachmentSheets } from './views/attachments.js';
 import { sheets as cardSheets } from './views/card.js';
 import { mountChat } from './views/chat.js';
-import { mountChatHead, sheets as chatheadSheets } from './views/chathead.js';
+import { sheets as chatheadSheets } from './views/chathead.js';
 import { mountComposer } from './views/composer.js';
+import { mountDrawer } from './views/drawer.js';
 import { mountHeader } from './views/header.js';
 import { mountLogin } from './views/login.js';
 import { sheets as menuSheets } from './views/menu.js';
 import { sheets as newtopicSheets } from './views/newtopic.js';
 import { mountBanner, sheets as notifySheets } from './views/notify.js';
 import { mountOffice } from './views/office.js';
-import { sheets as projectSheets } from './views/projects.js';
 import { mountSecure } from './views/secure.js';
 import { sheets as screenSheets } from './views/securescreen.js';
 import { sheets as settingSheets } from './views/settings.js';
@@ -38,7 +38,7 @@ import { createVoice } from './voice/call.js';
 import { xhrFetch } from './xhr.js';
 
 const SHEETS = {
-  ...projectSheets, ...notifySheets, ...topicSheets, ...newtopicSheets, ...chatheadSheets, ...settingSheets,
+  ...notifySheets, ...topicSheets, ...newtopicSheets, ...chatheadSheets, ...settingSheets,
   ...menuSheets, ...attachmentSheets, ...cardSheets, ...screenSheets, ...voiceSheets,
 };
 
@@ -68,17 +68,19 @@ function mountNotice(root, { store, session }) {
   return store.subscribe(render);
 }
 
-/** 위에 덮은 것이 있으면 그 아래를 조작하지 못하게 한다. 위에서부터 로그인, 확인 창, 창, 결과물, 대화 화면이다. */
+/** 위에 덮은 것이 있으면 그 아래를 조작하지 못하게 한다. 위에서부터 로그인, 확인 창, 창, 결과물, 서랍, 대화 화면이다. */
 function bindLayers(app, byId, { store, ui }) {
   const apply = () => {
-    const { phase, expired, sheet, artifact, confirm } = store.get();
+    const { phase, expired, sheet, artifact, drawer, confirm } = store.get();
     app.dataset.phase = phase;
     const isCovered = phase !== 'ready' || expired;
     byId('confirm').inert = isCovered;
     byId('banner').inert = isCovered;
     byId('sheet').inert = isCovered || confirm !== null;
     byId('artifact').inert = isCovered || confirm !== null || sheet !== null;
-    byId('room').inert = isCovered || confirm !== null || sheet !== null || artifact !== null;
+    const isUnder = isCovered || confirm !== null || sheet !== null || artifact !== null;
+    byId('drawer').inert = isUnder || !drawer;
+    byId('room').inert = isUnder || drawer;
   };
   apply();
   ui.onChange(apply); // 창 부품보다 먼저 등록한다. 뒤 화면이 풀린 다음에 초점이 돌아간다.
@@ -123,17 +125,17 @@ function start() {
 
   bindLayers(app, byId, deps);
   mountNotice(byId('notice'), deps);
-  mountHeader({ column: byId('headcol'), call: byId('callbutton') }, deps);
+  const office = mountOffice(byId('office'), deps);
+  mountHeader({ bar: byId('headbar'), tools: byId('headtools'), call: byId('callbutton') }, deps, { office });
   mountCallButton(byId('callbutton'), deps);
-  mountOffice(byId('office'), deps);
-  mountChatHead(byId('chathead'), deps);
   mountChat(byId('chat'), deps);
   mountApprovals(byId('approvals'), deps);
   mountSecure(byId('secure'), deps);
   mountVoiceBar(byId('voicebar'), deps);
   deps.composer = mountComposer(byId('composer'), deps);
   mountArtifact(byId('artifact'), deps);
-  mountSheet(byId('sheet'), deps, SHEETS, { confirmRoot: byId('confirm'), app, room: byId('room') });
+  mountSheet(byId('sheet'), deps, SHEETS, { confirmRoot: byId('confirm'), app, room: byId('room'), drawer: byId('drawer') });
+  mountDrawer(byId('drawer'), deps, { room: byId('room') });
   mountBanner(byId('banner'), deps);
   mountLogin(byId('login'), deps);
   bindViewport({ window, root: document.documentElement });

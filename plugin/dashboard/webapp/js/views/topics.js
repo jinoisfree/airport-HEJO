@@ -1,64 +1,29 @@
-// 주제 선택·진행 중·확인 필요 창. 줄의 모양, 문구, 안내의 차례는 맥 LightTopicList와 같다.
+// '확인 필요' 창. 줄의 모양, 문구, 안내의 차례는 맥 LightTopicList와 같다.
 import { errorText } from '../contract.js';
 import { topicSummary } from '../counts.js';
 import { h, icon } from '../dom.js';
 import { answerTopic } from '../store.js';
 
-const TITLE = { topics: '주제 선택', running: '진행 중', waiting: '확인 필요' };
-const EMPTY = { topics: '주제가 없어요.', running: '진행 중인 주제가 없어요.', waiting: '확인이 필요한 주제가 없어요.' };
 /** 이 가지의 참조가 바뀔 때만 다시 그린다. */
 const WATCHED = ['topics', 'pending', 'pendingInfo', 'cardTopicIds', 'cardProjects', 'unread', 'topicId', 'projectId', 'projects', 'head', 'stream'];
 
-const list = (kind) => ({ title: TITLE[kind], kind: 'sheet', mount: (body, _arg, deps) => mountList(body, kind, deps) });
+export const sheets = {
+  waiting: { title: '확인 필요', kind: 'sheet', mount: mountWaiting },
+};
 
-export const sheets = { topics: list('topics'), running: list('running'), waiting: list('waiting') };
-
-function mountList(body, kind, { store, session, ui }) {
-  const rows = new Map();   // 주제 id → 줄. 검색으로 빠진 줄도 두었다가 다시 쓴다
-  let term = '';
+function mountWaiting(body, _arg, { store, session, ui }) {
+  const rows = new Map();   // 주제 id → 줄
   let drawn = null;         // 마지막으로 그린 상태
-  let count = 0;            // 검색 전의 줄 수. 창 높이를 정한다
   let noteKey = null;
-  let target = null;        // 검색 중 Return으로 열 첫 줄
 
-  const search = kind === 'topics' && h('input', {
-    class: 'topics-search', testid: 'topic-search', type: 'search', placeholder: '주제 제목 또는 편명 검색', 'aria-label': '주제 제목 또는 편명 검색',
-    autocomplete: 'off', autocapitalize: 'none', autocorrect: 'off', spellcheck: 'false', enterkeyhint: 'go',
-    on: { input: applySearch, keydown: submitSearch },
-  });
-  const here = h('div', { class: 'topics-rows' });
+  const here = h('div');
   const note = h('div', { class: 'topics-note', role: 'status' });
-  const others = h('div', { class: 'topics-rows' });
+  const others = h('div');
   const elsewhere = h('section', { class: 'topics-elsewhere', 'aria-label': '다른 프로젝트', hidden: true }, h('h3', {}, '다른 프로젝트'), others);
-  const root = h('div', { class: 'topics', data: { kind } }, search && h('div', { class: 'topics-find' }, search), here, note, elsewhere);
-  body.append(root);
-
-  /** 입력칸의 값은 읽기만 한다. 다시 쓰면 조합 중인 한글이 끊긴다. */
-  function applySearch() {
-    const next = normalize(search.value);
-    if (next === term) return;
-    term = next;
-    body.scrollTop = 0;
-    draw(store.get());
-  }
-
-  function submitSearch(event) {
-    // 사파리는 조합을 끝내는 Return을 isComposing 없이 229로 보낸다.
-    if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return;
-    if (target) target.click();
-    else search.blur();
-  }
-
-  function clearSearch() {
-    search.blur(); // 조합 중이던 글자를 먼저 끝내야 지운 칸에 다시 들어오지 않는다.
-    search.value = '';
-    search.focus();
-    applySearch();
-  }
+  body.append(h('div', {}, here, note, elsewhere));
 
   function choose(topicId) {
-    if (kind === 'waiting') session.selectTopic(topicId, { focusPending: true });
-    else session.selectTopic(topicId);
+    session.selectTopic(topicId, { focusPending: true });
     ui.close();
   }
 
@@ -66,7 +31,7 @@ function mountList(body, kind, { store, session, ui }) {
     const dot = h('span', { class: 'topics-dot', 'aria-hidden': 'true' });
     const title = h('span', { class: 'topics-title' });
     const detail = h('span', { class: 'topics-detail' });
-    const node = h('button', { class: 'topics-row press-row', type: 'button', testid: kind === 'waiting' ? 'pending-topic' : 'topic-item', data: { topicId }, on: { click: () => choose(topicId) } },
+    const node = h('button', { class: 'topics-row press-row', type: 'button', testid: 'pending-topic', data: { topicId }, on: { click: () => choose(topicId) } },
       dot, h('span', { class: 'topics-text' }, title, detail));
     let label = null;
     let check = null;
@@ -112,33 +77,18 @@ function mountList(body, kind, { store, session, ui }) {
       if (node === next) next = next.nextSibling;
       else container.insertBefore(node, next);
     }
-    return nodes;
   }
 
   function draw(state) {
     drawn = state;
     const hadFocus = body.contains(document.activeElement);
     const summary = topicSummary(state);
-    const asked = kind === 'waiting' ? askedOutside(state, summary) : { here: [], others: [] };
-    const found = term ? summary.topics.filter((topic) => normalize(topic.title).includes(term) || normalize(topic.flight_code).includes(term)) : summary[kind];
-
-    if (summary.topics.length !== count) {
-      count = summary.topics.length;
-      root.style.setProperty('--topics-count', String(count));
-    }
-    const nodes = place(here, [...found.map(topicEntry), ...asked.here], state);
-    if (kind === 'waiting') {
-      place(others, asked.others, state);
-      elsewhere.hidden = asked.others.length === 0;
-    }
-
-    const first = term ? nodes[0] ?? null : null;
-    if (first !== target) {
-      target?.removeAttribute('data-target');
-      first?.setAttribute('data-target', '');
-      target = first;
-    }
-    drawNote(noteFor(state, summary, nodes.length + asked.others.length === 0));
+    const asked = askedOutside(state, summary);
+    const entries = [...summary.waiting.map(topicEntry), ...asked.here];
+    place(here, entries, state);
+    place(others, asked.others, state);
+    elsewhere.hidden = asked.others.length === 0;
+    drawNote(noteFor(state, summary, entries.length + asked.others.length === 0));
     // 초점이 있던 줄이나 버튼이 사라졌으면 창에 둔다. 그래야 Esc와 Tab이 계속 이 창에서 움직인다.
     if (hadFocus && !body.contains(document.activeElement)) body.closest('[role="dialog"]')?.focus({ preventScroll: true });
   }
@@ -154,12 +104,10 @@ function mountList(body, kind, { store, session, ui }) {
       return { text: '프로젝트가 없어요. 맥 앱에서 먼저 만들어 주세요.' };
     }
     if (isUnloaded && !isLost) return { text: '주제 확인 중', isBusy: true };
-    if (kind === 'waiting' && state.pendingInfo.truncated) return { text: '대기 목록의 일부만 받았어요. 맥 앱에서 확인해 주세요.' };
+    if (state.pendingInfo.truncated) return { text: '대기 목록의 일부만 받았어요. 맥 앱에서 확인해 주세요.' };
     if (!complete && !isUnloaded) return { text: '불러온 주제만 표시해요.', action: 'more' };
-    if (isUnloaded || summary[`${kind}Count`] === null) return { text: '최신 상태를 확인할 수 없어요.', action: 'reload' };
-    if (!isEmpty) return null;
-    if (term && summary.topics.length) return { text: '검색 결과가 없어요.', action: 'clear', isEmpty };
-    return { text: EMPTY[kind], action: kind === 'topics' ? 'create' : null, isEmpty };
+    if (isUnloaded || summary.waitingCount === null) return { text: '최신 상태를 확인할 수 없어요.', action: 'reload' };
+    return isEmpty ? { text: '확인이 필요한 주제가 없어요.', isEmpty } : null;
   }
 
   function drawNote(next) {
@@ -177,8 +125,6 @@ function mountList(body, kind, { store, session, ui }) {
   const ACTIONS = {
     reload: () => h('button', { class: 'btn press', type: 'button', testid: 'topic-reload', on: { click: () => session.reload() } }, '다시 읽기'),
     more: () => h('button', { class: 'btn press', type: 'button', testid: 'topic-more', on: { click: () => session.loadMoreTopics() } }, '더 보기'),
-    clear: () => h('button', { class: 'btn press', type: 'button', on: { click: clearSearch } }, '검색어 지우기'),
-    create: () => h('button', { class: 'btn press', type: 'button', testid: 'topics-new', on: { click: () => ui.open('newtopic', { projectId: store.get().projectId }) } }, '새 주제'),
   };
 
   draw(store.get());
@@ -217,6 +163,3 @@ function askedOutside(state, summary) {
 }
 
 const unique = (names) => [...new Set(names)].join(', ');
-
-/** 맥에서 온 제목은 한글 자모가 풀려 있을 수 있어 모아서 비교한다. */
-const normalize = (text) => String(text || '').normalize('NFC').trim().toLowerCase();

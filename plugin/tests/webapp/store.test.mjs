@@ -2,7 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { initialState } from '../../dashboard/webapp/js/contract.js';
 import {
-  answerTopic, applyEvent, clearPrivate, createStore, hasGap, isAnswerableIn, isSilent, mergeMessagePage, mergePending, mergeProjects, removeTopic, waitingCount,
+  answerTopic, applyEvent, clearPrivate, createStore, dropRows, hasGap, isAnswerableIn, isSilent, mergeFound, mergeMessagePage, mergePending, mergeProjects,
+  mergeRecents, removeTopic, waitingCount, waitingTopicIds,
 } from '../../dashboard/webapp/js/store.js';
 
 const T = 'topic_example_1';
@@ -416,6 +417,91 @@ test('내 답 필요는 답할 주제마다 한 번 세고, 지금 화면에서 
   assert.deepEqual(count([waits('c', T)], [], 'c'), { count: 1, isHere: true });
   assert.deepEqual(count([waits('c', T)], ['e'], 'b'), { count: 2, isHere: false });
   assert.deepEqual(count([waits('b')], [], null), { count: 1, isHere: false });
+});
+
+test('답할 주제의 id는 허락·질문 다음에 카드이고, 모든 프로젝트에서 한 번씩이며 수와 같다 (AC-4.4)', () => {
+  const state = { ...initialState(), topicId: T, pending: [waits('b'), waits('c', T), waits('b')], cardTopicIds: ['e', T, 'd'] };
+  assert.deepEqual(waitingTopicIds(state), ['b', T, 'e', 'd']);
+  assert.equal(waitingCount(state).count, waitingTopicIds(state).length);
+  assert.deepEqual(waitingTopicIds(initialState()), []);
+});
+
+const at = (minute) => `2026-01-01T00:${String(minute).padStart(2, '0')}:00Z`;
+const row = (no, minute, extra = {}) => topic(no, { created_at: at(0), last_message_at: minute === null ? null : at(minute), origin: null, ...extra });
+const posted = (no, minute) => created(message(1, { topic_id: `topic_${no}`, created_at: at(minute) }));
+const nos = (list) => list.items.map((item) => item.id.replace('topic_', ''));
+const customer = { origin: { kind: 'customer' } };
+
+function listed(rows, projects = [{ id: 'p1', kind: 'general' }, { id: 'p2', kind: 'general' }, { id: 'fin', kind: 'finance' }]) {
+  return mergeRecents({ ...initialState(), projects }, { items: rows, truncated: false }, []);
+}
+
+test('최근 대화는 주제 이벤트로 바뀌고 들어오고 빠지며 마지막 글의 최근순이다 (AC-3.5)', () => {
+  let state = listed([row(1, 30), row(2, 20)]);
+  assert.deepEqual([state.recents.loaded, state.recents.loading], [true, false]);
+  state = apply(state, updated(row(2, 20, { status: 'HOLDING', title: '새 제목' })));
+  assert.deepEqual([nos(state.recents), state.recents.items[1].status, state.recents.items[1].title], [['1', '2'], 'HOLDING', '새 제목'], '상태만 바뀌면 자리는 그대로다');
+  state = apply(state, updated(row(3, 25, { project_id: 'p2' })), updated(row(4, null, { created_at: at(40) })));
+  assert.deepEqual(nos(state.recents), ['4', '1', '3', '2'], '글이 없으면 만든 때로 놓는다');
+  state = apply(state, updated(row(1, 30, { archived: true })));
+  assert.deepEqual(nos(state.recents), ['4', '3', '2']);
+  const { recents } = state;
+  state = apply(state, updated(row(5, 50, { project_id: 'unknown' })), updated(row(6, 50, { project_id: 'fin' })), updated(row(7, 50, { archived: true })));
+  assert.equal(state.recents, recents, '모르는 프로젝트와 금융 공간, 보관한 주제는 넣지 않는다');
+});
+
+test('때가 같으면 나중에 만든 주제가 앞이다', () => {
+  const state = apply(listed([row(1, 30, { created_at: at(1) })]), updated(row(2, 30, { created_at: at(5) })), updated(row(3, 30, { created_at: at(3) })));
+  assert.deepEqual(nos(state.recents), ['2', '3', '1']);
+});
+
+test('고객 주제는 답을 기다릴 때만 최근 대화에 있다', () => {
+  let state = apply(listed([row(1, 30)]), updated(row(2, 40, { ...customer, status: 'DEPARTED' })));
+  assert.deepEqual(nos(state.recents), ['1']);
+  for (const status of ['HOLDING', 'PAGING']) {
+    state = apply(state, updated(row(2, 40, { ...customer, status })));
+    assert.deepEqual(nos(state.recents), ['2', '1'], status);
+    state = apply(state, updated(row(2, 40, { ...customer, status: 'BOARDING' })));
+    assert.deepEqual(nos(state.recents), ['1'], status);
+  }
+});
+
+test('새 글은 목록에 있는 주제를 올리고, 늦게 온 옛 글과 주제 값은 내리지 않는다 (AC-3.9)', () => {
+  let state = listed([row(1, 30), row(2, 20)]);
+  state = apply({ ...state, found: { projectId: 'p1', q: '', items: state.recents.items } }, posted(2, 40));
+  assert.deepEqual([nos(state.recents), nos(state.found), state.recents.items[0].last_message_at], [['2', '1'], ['2', '1'], at(40)]);
+  const { recents } = state;
+  assert.equal(apply(state, posted(2, 35), posted(9, 50)).recents, recents);
+  state = apply(state, updated(row(2, 20, { title: '옛 때' })));
+  assert.deepEqual([nos(state.recents), state.recents.items[0].title, state.recents.items[0].last_message_at], [['2', '1'], '옛 때', at(40)]);
+});
+
+test('최근 대화는 30줄까지만 두고 넘치면 더 있다고 알린다', () => {
+  const rows = Array.from({ length: 30 }, (_, i) => row(i + 1, 59 - i));
+  let state = apply(listed(rows), updated(row(2, 58, { status: 'HOLDING' })));
+  assert.deepEqual([state.recents.items.length, state.recents.truncated], [30, false]);
+  state = apply(state, updated(row(99, 59, { created_at: at(1) })));
+  assert.deepEqual([state.recents.items.length, state.recents.truncated, nos(state.recents)[0], nos(state.recents).includes('30')], [30, true, '99', false]);
+});
+
+test('찾은 목록에는 검색어가 없고 같은 프로젝트일 때만 새로 넣고, 고객 주제도 남긴다', () => {
+  const found = (projectId, q) => mergeFound({ ...listed([]), found: { projectId, q, items: [], truncated: false, loading: true, error: null } },
+    { items: [row(1, 10, customer)], truncated: true }, [updated(row(2, 20))]);
+  assert.deepEqual(['p1', 'p2', null].map((id) => nos(found(id, '').found)), [['2', '1'], ['1'], ['1']]);
+  let state = found('p1', '주제');
+  assert.deepEqual([nos(state.found), state.found.truncated, state.found.loading, state.found.q], [['1'], true, false, '주제']);
+  state = apply(state, updated(row(1, 10, { ...customer, status: 'DEPARTED' })));
+  assert.deepEqual([nos(state.found), state.found.items[0].status], [['1'], 'DEPARTED']);
+  assert.deepEqual(nos(apply(state, updated(row(1, 10, { archived: true }))).found), []);
+});
+
+test('지운 주제와 지운 프로젝트의 줄은 두 목록에서 빠진다', () => {
+  const rows = [row(1, 30), row(2, 20, { project_id: 'p2' }), row(3, 10)];
+  const state = { ...listed(rows), found: { projectId: null, q: '주제', items: rows } };
+  const left = (next) => [nos(next.recents), nos(next.found)];
+  assert.deepEqual(left(removeTopic(state, 'topic_1')), [['2', '3'], ['2', '3']]);
+  assert.deepEqual(left(dropRows(state, (item) => item.project_id === 'p2')), [['1', '3'], ['1', '3']]);
+  assert.equal(removeTopic({ ...state, found: null }, 'topic_1').found, null);
 });
 
 test('맡긴 대화가 보관되거나 지워지면 대기는 남고 직원 주제에서 답한다', () => {

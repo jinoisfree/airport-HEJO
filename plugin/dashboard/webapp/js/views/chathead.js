@@ -1,13 +1,7 @@
-// 대화 카드 머리: 편명, 상태 글자판, 방패, 대화 복사, 주제 관리. 모양과 문구는 맥 ChatBoardingPass의 라이트 모드와 같다.
+// 주제의 ⋯ 창(편명, 상태 글자판, 대화 복사, 금고, 이름 바꾸기·보관·삭제)과 거기서 여는 창. 문구는 맥 ChatBoardingPass와 같다.
 import { LIMITS, STATUS_TONE, errorText } from '../contract.js';
-import { copyConversation, copyNotice, watchCopy } from '../copytext.js';
-import { h, icon } from '../dom.js';
-import { dockHeight } from './chat.js';
-
-const BRANCHES = ['topicId', 'projectId', 'topics', 'head'];
-const NOTICE_MS = { info: 2000, error: 6000 };
-const NOTICE_FADE_MS = 200;
-const NOTICE_GAP = 10;
+import { copyConversation, watchCopy } from '../copytext.js';
+import { h, icon, setText } from '../dom.js';
 
 /** 맥 FlapCell: 글자가 바뀐 칸만 .08초씩 넘어갔다가 내려앉는다. */
 const FLIP_MS = 160;
@@ -18,108 +12,16 @@ const FLIP = [
   { offset: 1, transform: 'perspective(16px) rotateX(0deg)' },
 ];
 
-/** 마지막으로 보인 열린 주제. 다른 기기에서 보관했거나 알림으로 보관된 주제를 열어 목록에 없어도 머리와 메뉴에는 남긴다. */
-let opened = null;
-
-const listed = (state, id) => state.topics.items.find((item) => item.id === id) ?? null;
-const topicOf = (state, id) => listed(state, id) ?? (opened?.id === id ? opened : null);
-
-export function mountChatHead(root, deps) {
-  const { store, session, ui, window } = deps;
-  const stillness = window.matchMedia('(prefers-reduced-motion: reduce)');
-  const copyIcon = icon('copy');
-  const waitIcon = icon('hourglass');
-  let last = null;
-  let timer = null;
-
-  const openWith = (name) => () => ui.open(name, { topicId: store.get().topicId });
-  const code = h('span', { class: 'chathead-code', testid: 'chathead-code' });
-  const tiles = h('span', { class: 'chathead-tiles', testid: 'chathead-status', role: 'img' });
-  const shield = h('button', { class: 'chathead-button chathead-shield press tap', type: 'button', testid: 'chathead-shield', 'aria-label': '금고 및 잠금 요청', 'aria-haspopup': 'dialog', on: { click: openWith('shield') } },
-    icon('shield-lock'));
-  const copy = h('button', { class: 'chathead-button chathead-copy press tap', type: 'button', testid: 'chathead-copy', 'aria-label': '대화 복사', on: { click: () => copyConversation(deps, store.get().topicId) } },
-    copyIcon);
-  const menu = h('button', { class: 'chathead-button chathead-menu press tap', type: 'button', testid: 'chathead-menu', 'aria-label': '주제 관리', 'aria-haspopup': 'dialog', on: { click: openWith('topicmenu') } },
-    icon('more'));
-  const row = h('div', { class: 'chathead-row' }, code, tiles, h('span', { class: 'chathead-space' }), shield, copy, menu);
-  const live = h('div', { role: 'status' });
-  const head = h('div', { class: 'chathead' }, row, live);
-
-  function showStatus(status) {
-    if (tiles.getAttribute('aria-label') === status) return;
-    tiles.setAttribute('aria-label', status);
-    tiles.dataset.tone = STATUS_TONE[status] ?? 'idle';
-    [...status].forEach((letter, index) => {
-      const cell = tiles.children[index];
-      if (!cell) return tiles.append(h('span', { class: 'chathead-cell' }, letter));
-      if (cell.textContent === letter) return;
-      cell.textContent = letter;
-      if (!stillness.matches) cell.animate(FLIP, FLIP_MS);
-    });
-    while (tiles.childElementCount > status.length) tiles.lastElementChild.remove();
-  }
-
-  function clearNotice() {
-    clearTimeout(timer);
-    live.replaceChildren();
-  }
-
-  /** 맥처럼 대화 목록의 아래쪽에, 입력창 위에 띄운다. 목록(#chat)은 이 머리 바로 아래에서 시작한다. */
-  function showNotice(text, tone) {
-    clearNotice();
-    const node = h('p', { class: 'chathead-notice', testid: 'chathead-notice', data: { tone } }, text);
-    live.append(node);
-    const space = document.getElementById('chat').offsetHeight - dockHeight() - node.offsetHeight - NOTICE_GAP;
-    node.style.setProperty('transform', `translateY(${Math.max(0, space)}px)`);
-    timer = setTimeout(() => {
-      node.dataset.leaving = '';
-      timer = setTimeout(clearNotice, NOTICE_FADE_MS);
-    }, NOTICE_MS[tone]);
-  }
-
-  function onCopy({ topicId, result }) {
-    copy.disabled = result === null;
-    copy.replaceChildren(result === null ? waitIcon : copyIcon);
-    if (result === null) return clearNotice();
-    const text = copyNotice(result);
-    // 다른 주제로 옮긴 뒤에는 실패만 알린다. 클립보드에 이전 것이 남아 있기 때문이다.
-    if (text && (!result.ok || topicId === store.get().topicId)) showNotice(text, result.ok ? 'info' : 'error');
-  }
-
-  function render() {
-    const state = store.get();
-    const isWaiting = state.topicId !== null && !opened; // 목록에 없는 주제는 읽힌 뒤에 알게 된다
-    if (last && !isWaiting && BRANCHES.every((key) => state[key] === last[key])) return;
-    if (last && last.topicId !== state.topicId) clearNotice();
-    last = state;
-    opened = topicOf(state, state.topicId) ?? session.currentTopic();
-    head.hidden = state.topicId === null;
-    // 주제를 읽기 전에도 자리는 남겨 대화가 밀리지 않게 한다.
-    row.hidden = opened === null;
-    if (!opened) return;
-    if (code.textContent !== opened.flight_code) code.textContent = opened.flight_code;
-    showStatus(opened.status);
-    shield.hidden = state.projectId !== state.head.projectId;
-  }
-
-  root.replaceChildren(head);
-  render();
-  const offs = [store.subscribe(render), watchCopy(onCopy)];
-  return () => {
-    for (const off of offs) off();
-    clearNotice();
-    opened = null;
-    root.replaceChildren();
-  };
-}
-
-// ---- 주제 관리 ----
-
+/** 창의 인자는 모두 `{topicId, from?}`다. from은 창이 닫힌 뒤 초점이 돌아갈 요소다. */
 export const sheets = {
   topicmenu: { title: '주제 관리', kind: 'popover', mount: mountMenu },
   rename: { title: '주제 제목 바꾸기', kind: 'sheet', mount: mountRename },
   shield: { title: '금고 및 잠금 요청', kind: 'popover', mount: mountShield },
 };
+
+/** 복사는 한 번에 하나다. 창을 다시 열어도 진행 중인지 알 수 있게 여기서 기억한다. */
+let isCopying = false;
+watchCopy(({ result }) => { isCopying = result === null; });
 
 const nameLine = (topic) => `${topic.flight_code} · ${topic.title}`;
 
@@ -147,38 +49,81 @@ function report(ui, { ok, error }) {
   if (!ok && error) ui.toast(errorText(error), { tone: 'error' });
 }
 
-function mountMenu(body, { topicId }, deps) {
-  const { store, ui } = deps;
+/** 상태를 한 글자씩 넘기는 글자판. 처음 그릴 때는 넘어가지 않는다. */
+function createTiles(window) {
+  const stillness = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const node = h('span', { class: 'chathead-tiles', testid: 'chathead-status', role: 'img' });
+  return {
+    node,
+    show(status) {
+      if (node.getAttribute('aria-label') === status) return;
+      node.setAttribute('aria-label', status);
+      node.dataset.tone = STATUS_TONE[status] ?? 'idle';
+      [...status].forEach((letter, index) => {
+        const cell = node.children[index];
+        if (!cell) return node.append(h('span', { class: 'chathead-cell' }, letter));
+        if (cell.textContent === letter) return;
+        cell.textContent = letter;
+        if (!stillness.matches) cell.animate(FLIP, FLIP_MS);
+      });
+      while (node.childElementCount > status.length) node.lastElementChild.remove();
+    },
+  };
+}
+
+function mountMenu(body, arg, deps) {
+  const { topicId } = arg;
+  const { store, session, ui, window } = deps;
+  const code = h('span', { class: 'chathead-code', testid: 'chathead-code' });
+  const tiles = createTiles(window);
+  const info = h('div', { class: 'chathead-info' }, code, tiles.node);
+
+  const item = (name, text, click, props) => h('button', { class: 'chathead-item press-row', type: 'button', on: { click }, ...props }, icon(name), text);
   /** 맥 메뉴처럼 창을 먼저 닫고 묻는다. */
   const ask = (action) => () => {
-    const topic = topicOf(store.get(), topicId);
+    const topic = session.topicOf(topicId);
     ui.close();
     if (topic) action(deps, topic);
   };
-  const rename = h('button', { class: 'chathead-item press-row', type: 'button', testid: 'topicmenu-rename', on: { click: () => ui.open('rename', { topicId }) } },
-    icon('pencil'), '제목 바꾸기…');
-  const keep = h('button', { class: 'chathead-item press-row', type: 'button', testid: 'topicmenu-archive', on: { click: ask(archive) } },
-    icon('archive'), '주제 보관');
-  const erase = h('button', { class: 'chathead-item chathead-erase press-row', type: 'button', testid: 'topicmenu-delete', on: { click: ask(remove) } },
-    icon('trash'), '주제 삭제…');
-  /** 보관된 주제는 삭제만 할 수 있다. 목록에는 보관하지 않은 주제만 있다. */
-  const render = () => {
-    const isArchived = listed(store.get(), topicId) === null;
-    rename.disabled = isArchived;
-    keep.disabled = isArchived;
-  };
+  const copy = item('copy', '대화 복사', () => {
+    copyConversation(deps, topicId); // 결과는 header.js가 알린다.
+    ui.close();
+  }, { testid: 'chathead-copy' });
+  const shield = item('shield-lock', '금고 및 잠금 요청', () => ui.open('shield', arg), { testid: 'chathead-shield' });
+  const rename = item('pencil', '제목 바꾸기…', () => ui.open('rename', arg), { testid: 'topicmenu-rename' });
+  const keep = item('archive', '주제 보관', ask(archive), { testid: 'topicmenu-archive' });
+  const erase = item('trash', '주제 삭제…', ask(remove), { testid: 'topicmenu-delete', class: 'chathead-item chathead-erase press-row' });
+
+  function render() {
+    const state = store.get();
+    const topic = session.topicOf(topicId);
+    const isOpen = topicId === state.topicId;
+    copy.hidden = !isOpen;
+    copy.disabled = isCopying;
+    shield.hidden = !isOpen || state.projectId !== state.head.projectId;
+    // 보관된 주제는 삭제만 할 수 있다. 창이 열린 사이 사라진 주제는 아무것도 할 수 없다.
+    rename.disabled = !topic || topic.archived;
+    keep.disabled = rename.disabled;
+    erase.disabled = !topic;
+    info.hidden = !topic && !code.textContent;
+    if (!topic) return;
+    setText(code, topic.flight_code);
+    tiles.show(topic.status);
+  }
+
   render();
-  body.append(rename, keep, erase);
-  return store.subscribe(render);
+  body.append(info, copy, shield, rename, keep, erase);
+  const offs = [store.subscribe(render), watchCopy(render)];
+  return () => { for (const off of offs) off(); };
 }
 
-function mountRename(body, { topicId }, { store, session, ui }) {
+function mountRename(body, { topicId }, { session, ui }) {
   let busy = false;
   let isClosed = false;
 
   const input = h('input', {
     class: 'chathead-input', type: 'text', testid: 'rename-input', 'aria-label': '주제 제목', placeholder: '주제 제목', autocomplete: 'off', enterkeyhint: 'done',
-    value: topicOf(store.get(), topicId)?.title ?? '', on: { input: update },
+    value: session.topicOf(topicId)?.title ?? '', on: { input: update },
   });
   const count = h('p', { class: 'chathead-count' });
   const failure = h('p', { class: 'chathead-failure error-text', testid: 'rename-error', role: 'alert', hidden: true });

@@ -129,7 +129,82 @@ final class Check {
     func closeSheet() async throws {
         try await press("sheet-close")
         try await gone("sheet")
+    }
+
+    /// 머리를 눌러 서랍을 열고, 다 나올 때까지 기다린다. 뒤의 대화는 막힌다.
+    func openDrawer() async throws {
+        try await press("header-open")
+        try await until("서랍이 다 열림", "return Math.abs(find('drawer', '')?.getBoundingClientRect().left ?? 1) < 0.5")
+        try await gone("composer-input")
+    }
+
+    /// 서랍의 바깥을 눌러 닫는다. 초점은 서랍을 연 단추로 돌아간다.
+    func closeDrawer() async throws {
+        try await until("서랍 바깥 누름", """
+            const shade = find('drawer-shade', '');
+            shade?.click();
+            return Boolean(shade);
+            """)
+        try await until("서랍이 다 닫힘", "return !document.querySelector('.drawer[data-shown]')")
         try await shows("composer-input")
+        try await until("연 단추로 초점이 돌아감", "return document.activeElement === find('header-open', '')")
+    }
+
+    /// 서랍에서 프로젝트로 들어가 주제를 연다.
+    func openTopic(_ title: String, in project: String) async throws {
+        try await openDrawer()
+        try await press("project-item", project)
+        try await shows("drawer-back")
+        try await press("topic-item", title)
+        try await gone("drawer")
+        try await shows("topic-title", title)
+        try await shows("composer-input")
+    }
+
+    /// 지난 글을 읽으면 머리가 접히고 맨 아래로 오면 펴진다. 그동안 대화의 스크롤 자리와 높이, 글의 자리는 그대로다.
+    func headFolds() async throws {
+        let tools = """
+            const scroller = document.querySelector('.chat-scroll');
+            const spot = () => [scroller.scrollTop, scroller.scrollHeight, scroller.clientHeight, all('message').at(-1).getBoundingClientRect().top];
+            const fold = () => Number(getComputedStyle(document.getElementById('office'), '::after').opacity);
+            const headHeight = () => find('header-open', '').getBoundingClientRect().height;
+            const moved = () => {
+              const now = spot();
+              return window.__spot.flatMap((before, index) => (Math.abs(now[index] - before) < 0.01 ? [] : [`${['스크롤 자리', '글 높이', '보이는 높이', '마지막 글의 자리'][index]} ${before} → ${now[index]}`]));
+            };
+
+            """
+        try await gone("composer-stop")
+        for _ in 0..<4 {
+            let isLong = try await run(tools + "return scroller.scrollHeight - scroller.clientHeight > 260") as? Bool
+            if isLong == true { break }
+            try await say("이어서 알려 줘")
+            try await gone("composer-stop")
+        }
+        try await until("맨 아래에서 펴진 머리", tools + """
+            if (fold() !== 0 || scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop > 1) return false;
+            // 새 글이 밀려 올라오는 동안 재면 접힘과 상관없이 자리가 달라진다.
+            if (scroller.getAnimations({subtree: true}).some(({effect}) => effect.getComputedTiming().endTime !== Infinity)) return false;
+            window.__headHeight = headHeight();
+            return true;
+            """)
+        try await until("지난 글로 올림", tools + """
+            scroller.scrollTop = Math.round(scroller.scrollHeight - scroller.clientHeight - 200);
+            window.__spot = spot();
+            return true;
+            """)
+        try await until("머리가 접힘", tools + "return fold() === 1 && headHeight() < window.__headHeight")
+        try await none("머리가 접히며 움직인 것", tools + "return moved()")
+        try await openDrawer()
+        try await closeDrawer()
+        try await none("서랍을 여닫으며 움직인 것", tools + "return moved()")
+        try await until("맨 아래로 내림", tools + """
+            scroller.scrollTop = scroller.scrollHeight;
+            window.__spot = spot();
+            return true;
+            """)
+        try await until("머리가 펴짐", tools + "return fold() === 0 && headHeight() === window.__headHeight")
+        try await none("머리가 펴지며 움직인 것", tools + "return moved()")
     }
 
     /// 믿을 수 없는 글이 실행되거나 요소로 끼어들지 않았다. SVG는 index.html의 아이콘과 내용이 똑같은 것만 된다.
@@ -173,11 +248,12 @@ final class Check {
 
     /// 아무것도 누르지 않아도 헤드 프로젝트의 첫 주제가 열려 있다.
     func opensHeadTopic() async throws {
-        try await shows("header-identity", "Hermes")
+        try await shows("header-open", "오늘 할 일")
         try await shows("topic-title", "오늘 할 일")
         try await shows("composer-input")
+        try await until("헤드에게 보내는 입력칸", "return find('composer-input', '').placeholder.includes('Hermes')")
         try await until("연결됨", "return find('stream-state', '')?.dataset.state === 'live'")
-        try await none("저절로 열린 창", "return all('sheet').map((el) => el.dataset.name)")
+        try await none("저절로 열린 창", "return [...all('sheet').map((el) => el.dataset.name), ...all('drawer').map(() => '서랍')]")
     }
 
     func flow(url: URL, username: String, password: String) async throws {
@@ -196,32 +272,25 @@ final class Check {
                 """)
             try await shows("message-text", "하나씩 답하는 중이에요. 다 됐어요.")
         }
-        try await step("주제 목록 창 여닫기") {
-            try await press("topic-open")
-            try await sheet("topics")
+        try await step("서랍 여닫기와 최근 대화") {
+            try await openDrawer()
             try await shows("topic-item", "오늘 할 일")
-            try await gone("composer-input")
-            try await closeSheet()
-        }
-        try await step("프로젝트 창 여닫기와 프로젝트 바꾸기") {
-            try await press("header-identity")
-            try await sheet("project")
+            try await shows("topic-item", "주간 계획")
             try await shows("project-item", "랜딩 페이지")
-            try await closeSheet()
+            try await closeDrawer()
+            try await shows("topic-title", "오늘 할 일")
+        }
+        try await step("서랍에서 다른 프로젝트의 주제 열기") {
+            // 프로젝트에 들어가기만 하면 보던 대화가 그대로다.
+            try await openDrawer()
+            try await press("project-item", "랜딩 페이지")
+            try await shows("drawer-back")
+            try await shows("topic-item", "헤드라인 후보")
+            try await closeDrawer()
             try await shows("topic-title", "오늘 할 일")
 
-            try await press("header-identity")
-            try await press("project-item", "랜딩 페이지")
-            try await gone("sheet")
-            try await shows("header-identity", "랜딩 페이지")
-            try await until("바꾼 프로젝트의 첫 주제", """
-                const title = find('topic-title', '')?.innerText ?? '';
-                return title.includes('주간 계획') || title.includes('헤드라인 후보');
-                """)
-            try await press("topic-open")
-            try await press("topic-item", "주간 계획")
-            try await gone("sheet")
-            try await shows("topic-title", "주간 계획")
+            try await openTopic("주간 계획", in: "랜딩 페이지")
+            try await shows("stream-state", "랜딩 페이지")
             try await shows("message-text", "이번 주 할 일을 정리했어요.")
         }
         try await step("승인") {
@@ -254,6 +323,9 @@ final class Check {
             try await shows("message-text", "스크립트 글 끝")
             try await nothingInjected()
         }
+        try await step("머리가 접히고 펴져도 대화의 자리가 그대로임") {
+            try await headFolds()
+        }
         try await step("브라우저 저장소가 비어 있음") {
             try await none("저장소에 남은 것", """
                 const counts = {
@@ -264,10 +336,10 @@ final class Check {
                 return Object.entries(counts).filter(([, count]) => count > 0).map(([name, count]) => `${name} ${count}`);
                 """)
         }
-        try await step("프로젝트 창에서 로그아웃") {
+        try await step("서랍에서 로그아웃") {
             try await fill("composer-input", "보내지 않은 글")
-            try await press("header-identity")
-            try await sheet("project")
+            try await openDrawer()
+            try await press("drawer-account")
             try await press("logout")
             try await shows("login-form")
             try await until("이전 대화와 쓰던 글이 지워짐", seconds: 2, """
@@ -293,13 +365,14 @@ final class Check {
                   .filter(([name, owner]) => name in owner).map(([name]) => name);
                 """)
             try await opensHeadTopic()
-            try await press("header-identity")
-            try await press("project-notify")
+            try await openDrawer()
+            try await press("drawer-notify")
             try await sheet("notify")
             try await shows("notify-state")
             // 다른 기기의 알림은 알림을 쓸 수 없는 브라우저에서도 끌 수 있어야 한다.
             try await shows("notify-disable-all")
             try await closeSheet()
+            try await closeDrawer()
             try await noProblems()
         }
     }

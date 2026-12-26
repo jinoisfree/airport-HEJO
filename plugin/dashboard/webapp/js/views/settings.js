@@ -1,4 +1,4 @@
-// 입력창 아래의 모델·추론·허용 칩과 사용량 원, 그리고 각각의 선택 창. 모양과 문구는 맥의 SharedComposer·ComposerPickers·ContextPopover와 같다.
+// 입력창 아래의 모델 칩과 사용량 원, 더하기 목록의 추론·허용 줄, 그리고 각각의 선택 창. 모양과 문구는 맥의 SharedComposer·ComposerPickers·ContextPopover와 같다.
 import { errorText } from '../contract.js';
 import { h, icon } from '../dom.js';
 import {
@@ -50,10 +50,12 @@ function createLines(onRetry) {
 
 // ---- 칩 ----
 
-function createChip(button) {
-  const label = h('span', { class: 'setting-label' });
+/** 그림과 지금 값을 보이는 버튼. `caption`이 있으면 이름과 값을 나란히 두는 목록의 줄이다. */
+function createFace(button, caption = null) {
+  const label = h('span', { class: caption === null ? 'setting-label' : 'composer-plus-value' });
   let glyph = null;
-  button.append(label, icon('chevron-down'));
+  if (caption === null) button.append(label, icon('chevron-down'));
+  else button.append(h('span', { class: 'composer-plus-name' }, caption), label);
   return (nextGlyph, title, name) => {
     if (glyph !== nextGlyph) {
       if (glyph !== null) button.firstChild.remove();
@@ -65,24 +67,29 @@ function createChip(button) {
   };
 }
 
-/** `read() → {topicId, profile}|null`은 입력창이 지금 가리키는 주제와 직원이다. */
-export function mountSettingChips(root, { store, ui, settings }, read) {
+/**
+ * 모델 칩과 사용량 원은 root에 그리고, 추론과 허용은 더하기 목록에 넣을 줄(`items`)로 돌려준다. 읽기는 넷이 함께 쓴다.
+ * `read() → {topicId, profile}|null`은 입력창이 지금 가리키는 주제와 직원이다. `opener`는 목록을 연 버튼이다.
+ * 목록은 고르면 사라지므로 추론·허용 창은 이 버튼 옆에 뜨고, 닫히면 초점이 이 버튼으로 돌아온다.
+ * @returns {{items: HTMLElement[], destroy: () => void}}
+ */
+export function mountSettingChips(root, { store, ui, settings }, read, opener) {
   let target = null;
   let seen = null;
   let wasLive = false;
   let isCut = false;
 
   const open = (name) => () => ui.open(name, target);
+  const openFromList = (name) => () => ui.open(name, { ...target, from: opener });
   const model = h('button', { class: 'chip press tap setting-chip setting-model', type: 'button', testid: 'setting-model', 'aria-haspopup': 'dialog', on: { click: open('model') } });
-  const reasoning = h('button', { class: 'chip press tap setting-chip setting-wide', type: 'button', testid: 'setting-reasoning', 'aria-haspopup': 'dialog', on: { click: open('reasoning') } });
-  const permission = h('button', { class: 'chip press tap setting-chip setting-wide', type: 'button', testid: 'setting-permission', 'aria-haspopup': 'dialog', on: { click: open('permission') } });
-  const options = h('button', { class: 'chip press tap setting-options', type: 'button', testid: 'setting-options', 'aria-haspopup': 'dialog', on: { click: open('options') } }, icon('sliders'));
+  const reasoning = h('button', { class: 'composer-plus-item press-row', type: 'button', role: 'menuitem', tabindex: '-1', testid: 'setting-reasoning', 'aria-haspopup': 'dialog', on: { click: openFromList('reasoning') } });
+  const permission = h('button', { class: 'composer-plus-item press-row', type: 'button', role: 'menuitem', tabindex: '-1', testid: 'setting-permission', 'aria-haspopup': 'dialog', on: { click: openFromList('permission') } });
   const ring = h('span', { class: 'setting-ring' });
   const context = h('button', { class: 'chip press tap setting-context', type: 'button', testid: 'setting-context', 'aria-haspopup': 'dialog', on: { click: open('context') } }, ring);
-  const buttons = [model, reasoning, permission, options, context];
-  const drawModel = createChip(model);
-  const drawReasoning = createChip(reasoning);
-  const drawPermission = createChip(permission);
+  const buttons = [model, reasoning, permission, context];
+  const drawModel = createFace(model);
+  const drawReasoning = createFace(reasoning, '추론 능력');
+  const drawPermission = createFace(permission, '허용 정도');
   const lines = createLines(() => target && readAll());
 
   function readAll({ quiet = false } = {}) {
@@ -126,7 +133,6 @@ export function mountSettingChips(root, { store, ui, settings }, read) {
     drawModel(modelGlyph(view.models, choice.model), choice.modelTitle, `AI 모델 ${choice.modelTitle}`);
     drawReasoning('brain', choice.reasoningTitle, `추론 능력 ${choice.reasoningTitle}`);
     drawPermission(permissionGlyph(choice.permission), choice.permissionTitle, `허용 정도 ${choice.permissionTitle}`);
-    options.setAttribute('aria-label', `추론 ${choice.reasoningTitle} · 권한 ${choice.permissionTitle}`);
     const { percent, percentText } = contextSummary(view.context?.value);
     ring.style.setProperty('--used', String(percent ?? 0));
     ring.classList.toggle('is-empty', !percent);
@@ -136,15 +142,18 @@ export function mountSettingChips(root, { store, ui, settings }, read) {
     lines.update({ error: problemText(view), notice: noticeText(view) });
   }
 
-  const bar = h('div', { class: 'setting-bar' }, model, reasoning, permission, options, context);
+  const bar = h('div', { class: 'setting-bar' }, model, context);
   root.classList.add('setting-root');
   root.replaceChildren(lines.node, bar);
   render();
   const off = store.subscribe(render);
-  return () => {
-    off();
-    root.classList.remove('setting-root');
-    root.replaceChildren();
+  return {
+    items: [reasoning, permission],
+    destroy() {
+      off();
+      root.classList.remove('setting-root');
+      root.replaceChildren();
+    },
   };
 }
 
@@ -287,15 +296,15 @@ function buildModels(body, { topicId, profile }, { ui, settings }) {
   return draw;
 }
 
-/** 추론·허용 창. 하나만 고르는 창은 고르면 닫히고, 함께 고르는 창은 열어 둔다. */
-const buildChoices = (rowsOf, { staysOpen = false } = {}) => (body, { topicId, profile }, { ui, settings }) => {
+/** 추론·허용 창. 고르면 닫힌다. */
+const buildChoices = (rowsOf) => (body, { topicId, profile }, { ui, settings }) => {
   const lines = createLines(() => {
     settings.load(topicId, profile);
     settings.loadModels(profile);
   });
   const rows = createRows({
     onPick({ change }) {
-      if (!staysOpen) ui.close();
+      ui.close();
       settings.save(topicId, profile, change);
     },
   });
@@ -356,9 +365,5 @@ export const sheets = {
   model: windowOf('AI 모델', buildModels),
   reasoning: windowOf('추론 능력', buildChoices((choice) => [...currentText(choice.reasoning, choice.reasoningTitle), ...reasoningRows(choice)])),
   permission: windowOf('허용 정도', buildChoices((choice) => [...currentText(choice.permission, choice.permissionTitle), ...permissionRows(choice)])),
-  options: windowOf('추론 · 권한', buildChoices((choice) => [
-    { id: 'section:reasoning', kind: 'section', title: `추론 능력 · ${choice.reasoningTitle}` }, ...reasoningRows(choice),
-    { id: 'section:permission', kind: 'section', title: `허용 정도 · ${choice.permissionTitle}` }, ...permissionRows(choice),
-  ], { staysOpen: true })),
   context: windowOf('컨텍스트', buildContext),
 };

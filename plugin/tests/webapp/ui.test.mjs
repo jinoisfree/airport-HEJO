@@ -27,6 +27,38 @@ test('창은 한 번에 하나이고 바뀐 순간 등록한 차례로 알린다
   assert.deepEqual(seen, [['가', 'topics'], ['나', 'topics'], ['가', 'model'], ['가', null]]);
 });
 
+test('서랍은 바뀐 그 순간 한 번씩 알리고, 그 위에 창을 열어도 닫히지 않는다', () => {
+  const { store, ui } = setup();
+  const seen = [];
+  ui.onChange((state) => seen.push([state.drawer, state.sheet?.name ?? null]));
+  ui.openDrawer();
+  assert.equal(store.get().drawer, false, '로그인 전에는 열리지 않는다');
+  store.update((state) => ({ ...state, phase: 'ready' }));
+  ui.openDrawer();
+  ui.openDrawer();
+  ui.open('topicmenu', { topicId: 't' });
+  ui.close();
+  ui.closeDrawer();
+  ui.closeDrawer();
+  assert.deepEqual(seen, [[true, null], [true, 'topicmenu'], [true, null], [false, null]]);
+});
+
+test('창·확인·결과물이 열려 있으면 서랍은 열리지 않고, 로그아웃하면 닫힌다', () => {
+  for (const blocked of [{ sheet: { name: 'model', arg: null } }, { confirm: { id: 1 } }, { artifact: { run: 1 } }, { phase: 'blocked' }]) {
+    const { store, ui } = setup();
+    let calls = 0;
+    ui.onChange(() => { calls += 1; });
+    store.update((state) => ({ ...state, phase: 'ready', ...blocked }));
+    ui.openDrawer();
+    assert.deepEqual([store.get().drawer, calls], [false, 0], JSON.stringify(blocked));
+  }
+  const { store, ui } = setup();
+  store.update((state) => ({ ...state, phase: 'ready' }));
+  ui.openDrawer();
+  store.update(clearPrivate);
+  assert.equal(store.get().drawer, false);
+});
+
 test('안내는 저절로 사라지고, 새 안내의 시간을 앞 안내가 줄이지 않는다', () => {
   const { store, ui, timers } = setup();
   ui.toast('하나');

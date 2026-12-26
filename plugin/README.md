@@ -105,7 +105,7 @@ uv run --directory plugin --with pytest python -m pytest -q -rs tests/test_contr
 - 통화는 Hermes v1.0.4 이상과 HTTPS 주소가 필요하다. 화면을 잠그거나 다른 앱으로 넘어가면 끝난다.
 - 브라우저 표준 ES 모듈과 CSS만 쓴다. `js/main.js`가 `api.js`(통신)·`xhr.js`·`events.js`(SSE)·`store.js`와 `session.js`(상태·동기화)·`outbox.js`(전송·재시도)와 기능별 동작 모듈(`attach`·`newtopic`·`settings`·`commands`·`secure`·`securescreen`·`voice/`·`push`), `views/`(화면)를 조립하고, `artifacts.js`가 답에서 결과물을 찾는다. 자료 모양은 `js/contract.js`에 있다.
 - 대화·인증 정보를 브라우저에 저장하지 않고, 본문은 DOM 노드와 글자로만 그린다(`tests/test_webapp_static.py`가 검사).
-- 시험: `node --test plugin/tests/webapp/*.test.mjs`(단위), `HEJO_TEST_BROWSER=<시험용 Chromium> … pytest tests/test_webapp_browser.py tests/test_webapp_light.py`(실제 라우터 + 가짜 Hermes), `tests/test_webapp_smooth.py`(끊김 측정, 혼자 돌린다), `scripts/webapp/`(WebKit 확인).
+- 시험: `node --test plugin/tests/webapp/*.test.mjs`(단위), `HEJO_TEST_BROWSER=<시험용 Chromium> … pytest tests/test_webapp_browser.py tests/test_webapp_light.py tests/test_webapp_drawer.py`(실제 라우터 + 가짜 Hermes), `tests/test_webapp_smooth.py`(끊김 측정, 혼자 돌린다), `scripts/webapp/`(WebKit 확인).
 
 ### 아이폰 알림
 

@@ -1,4 +1,4 @@
-/* 헤더의 통화 칸과 입력창 위의 통화 줄(맥 VoiceCallParts, VoiceCallButton, VoiceCallBar) */
+/* 머리 알약의 통화 단추와 입력창 위의 통화 줄(맥 VoiceCallParts, VoiceCallButton, VoiceCallBar) */
 
 /* 소리 물결 다섯 줄. 가장 긴 줄(19px)을 줄여 높이를 나타낸다 */
 .voice-wave { display: flex; flex: none; align-items: center; justify-content: space-between; width: 25px; height: 20px; }
@@ -39,14 +39,14 @@
 .voice-soft, .voice-filled:disabled { border-color: transparent; background: var(--hover); }
 .voice-soft[aria-pressed="true"], .voice-filled:enabled { border-color: transparent; background: #f2a900; color: #1a1400; }
 
-/* 헤더의 통화 칸. 옆의 개수 칸(.header-count)과 같은 상자다 */
+/* 머리의 알약 안. 통화 중에는 단추 대신 두 줄(상태, 시간이나 물결)이 온다 */
 #callbutton { display: flex; }
-.voice-cell > [data-icon] { color: var(--ok); font-size: 25px; }
+.voice-cell { display: flex; flex-direction: column; align-items: center; justify-content: center; min-width: 38px; height: 40px; padding: 0 8px; border: 0; border-radius: 20px;
+  background: none; color: inherit; font-size: 11px; font-weight: 600; line-height: 14px; white-space: nowrap; }
 .voice-cell:disabled { opacity: 1; }
-.voice-start:disabled { opacity: .5; }
-.voice-cell > .voice-wave { height: 19px; }
-.voice-cell .voice-time { color: var(--ok); font-size: 12px; line-height: 19px; }
-.voice-cell[data-tone="error"] { border-color: var(--error); }
+.voice-cell > .voice-wave { height: 16px; }
+.voice-cell .voice-time { color: var(--ok); font-size: 12px; line-height: 16px; }
+.voice-cell[data-tone="error"] { color: var(--error); }
 
 /* 다른 주제를 보는 동안 입력창 위에 나오는 통화 표시 */
 .voice-pill { display: flex; flex: none; align-items: center; gap: 4px; height: 30px; padding-right: 3px; border: 1px solid var(--line); border-radius: 15px; background: var(--field); color: var(--ink); font-size: 13px; font-weight: 600; white-space: nowrap; }

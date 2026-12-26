@@ -1022,15 +1022,17 @@ test('꺼짐 안내는 닫을 때까지 남고 그 사이 온 알림이 잠시 �
 
 // ---- 대화 열기 ----
 
-test('열기: 열린 창과 결과물 보기를 닫고 그 대화로 간다', async () => {
+test('열기: 열린 서랍과 창과 결과물 보기를 닫고 그 대화로 간다', async () => {
   const env = await openApp(createServer(), createDevice()).login();
+  env.ui.openDrawer();
   env.ui.open('notify');
   const asked = env.ui.confirm({ title: '지울까요?', action: '지우기' });
   await env.patch({ artifact: { run: 1 } });
   env.emit(...approval('p1', 't7'));
   env.push.openBanner();
   assert.equal(await asked, false);
-  assert.deepEqual([env.store.get().sheet, env.store.get().confirm, env.store.get().artifact, env.state.banner], [null, null, null, null]);
+  const { drawer, sheet, confirm, artifact } = env.store.get();
+  assert.deepEqual([drawer, sheet, confirm, artifact, env.state.banner], [false, null, null, null, null]);
   assert.deepEqual(env.sent('openFromLink'), [{ topicId: 't7' }]);
   env.push.open(null); // 시험 알림은 앱만 앞으로 가져온다.
   assert.equal(env.count('openFromLink'), 1);

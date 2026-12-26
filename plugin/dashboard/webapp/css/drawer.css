@@ -1,0 +1,80 @@
+/* 왼쪽 서랍. 여닫을 때 transform과 opacity만 움직인다. 층(z-index)은 base.css의 #drawer가 갖는다 */
+.drawer { --side: 14px; --left: calc(var(--side) + var(--safe-left)); position: absolute; inset: 0; overflow: hidden; visibility: hidden; }
+.drawer[data-shown] { visibility: visible; }
+.drawer[data-shown] > * { pointer-events: auto; will-change: transform, opacity; }
+.drawer-shade { position: absolute; inset: 0; background: rgb(20 28 44 / .42); opacity: 0; transition: opacity .26s cubic-bezier(.2, .8, .2, 1); }
+.drawer-panel { position: absolute; top: 0; bottom: 0; left: 0; display: flex; flex-direction: column; width: min(calc(328px + var(--safe-left)), 100% - 52px);
+  padding: max(14px, calc(var(--safe-top) + 1px)) 0 max(8px, calc(var(--safe-bottom) - 16px)); border-radius: 0 22px 22px 0; background: var(--bg); color: var(--ink); outline: none;
+  box-shadow: 0 0 0 1px var(--line2), 12px 0 40px rgb(0 0 0 / .28); font-size: 15px; transform: translateX(-100%); transition: transform .26s cubic-bezier(.2, .8, .2, 1); }
+.drawer[data-open] > .drawer-shade { opacity: 1; }
+.drawer[data-open] > .drawer-panel { transform: none; }
+.drawer[data-dragging] > * { transition: none; }
+/* 가로 밀기는 swipe.js가 받는다 */
+.drawer-shade, .drawer-panel, .drawer-scroll { touch-action: pan-y pinch-zoom; }
+.drawer-scroll { flex: 1 1 0; min-height: 0; overflow: hidden auto; overscroll-behavior: contain; padding: 0 var(--side) 12px var(--left); }
+
+/* 검색칸은 목록을 내려도 남는다. 보이는 높이는 40px, 누르는 높이는 44px이다 */
+.drawer-top { position: sticky; z-index: 1; top: 0; margin: 0 calc(-1 * var(--side)) 0 calc(-1 * var(--left)); padding: 10px var(--side) 12px var(--left); background: var(--bg); }
+.drawer-tools { display: flex; align-items: center; gap: 8px; }
+.drawer-field { position: relative; display: flex; flex: 1 1 0; align-items: center; min-width: 0; height: 44px; color: var(--dim); }
+.drawer-field::before { content: ""; position: absolute; inset: 2px 0; border-radius: 12px; background: var(--room); box-shadow: inset 0 0 0 1px var(--line2); }
+.drawer-field:focus-within::before { box-shadow: inset 0 0 0 1.5px var(--accent); }
+.drawer-field > * { position: relative; }
+.drawer-field > [data-icon] { flex: none; margin-left: 12px; font-size: 15px; pointer-events: none; }
+.drawer-search { flex: 1 1 0; min-width: 0; height: 100%; padding: 0 12px 0 8px; border: 0; background: none; color: var(--ink); outline: none; -webkit-appearance: none; appearance: none; }
+.drawer-search::placeholder { color: var(--dim); font-size: 14px; opacity: 1; }
+.drawer-search::-webkit-search-cancel-button { display: none; }
+.drawer-erase { display: grid; flex: none; place-items: center; width: 24px; height: 24px; margin-right: 10px; padding: 0; border: 0; border-radius: 50%; background: var(--hover); color: var(--dim); font-size: 13px; }
+.drawer-new { display: grid; flex: none; place-items: center; width: 40px; height: 40px; padding: 0; border: 0; border-radius: 12px; background: #f2a900; color: #1a1400; font-size: 20px; }
+.drawer-path { display: flex; align-items: center; min-height: 44px; margin: 4px 0 -8px; }
+.drawer-back { display: grid; flex: none; place-items: center; width: 44px; height: 44px; margin-left: -10px; padding: 0; border: 0; border-radius: 12px; background: none; color: var(--ink); font-size: 20px; }
+.drawer-back > [data-icon] { transform: rotate(180deg); }
+.drawer-path-name { min-width: 0; padding: 0 4px; overflow: hidden; font-size: 16px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
+
+.drawer-heading { margin: 0 4px 4px; color: var(--dim); font-size: 12px; font-weight: 600; }
+.drawer-projects { margin-top: 10px; }
+.drawer-projects::before { content: ""; display: block; height: 1px; margin: 0 4px 10px; background: var(--line2); }
+
+/* 길게 누르면 우리 창이 열리므로 아이폰의 복사 메뉴와 글자 고르기를 끈다 */
+.drawer-row { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 50px; padding: 4px 10px; border: 0; border-radius: 12px; background: none; text-align: left;
+  -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+.drawer-row:focus-visible, .drawer-more:focus-visible, .drawer-back:focus-visible { outline-offset: -2px; }
+.drawer-row:not(.drawer-project)[aria-current="true"] { background: var(--room); box-shadow: inset 0 0 0 1px var(--line2); }
+.drawer-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; }
+.drawer-dot-on { background: var(--accent); }
+.drawer-text { display: grid; flex: 1 1 0; min-width: 0; line-height: 1.3; }
+.drawer-name { overflow: hidden; font-size: 15px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+/* 프로젝트 이름이 길어도 때('2025. 12. 31.'까지)는 남는다 */
+.drawer-detail { overflow: hidden; color: var(--dim); font-size: 12px; white-space: pre; }
+.drawer-front { display: inline-block; max-width: calc(100% - 92px); overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+.drawer-badge { flex: none; padding: 3px 8px; border-radius: 10px; background: color-mix(in srgb, var(--ok) 16%, transparent); color: var(--ok); font-size: 11.5px; font-weight: 700; line-height: 1.55; white-space: nowrap; }
+.drawer-badge[data-tone="waiting"] { background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--ticket); }
+
+/* 표시가 생겨도 높이가 그대로라 아래 줄이 밀리지 않는다 */
+.drawer-project { min-height: 44px; }
+.drawer-project > [data-icon] { color: var(--dim); font-size: 17px; }
+.drawer-marks { display: flex; gap: 10px; min-width: 0; font-size: 12px; font-weight: 600; white-space: nowrap; }
+.drawer-marks > :empty { display: none; }
+.drawer-waiting { color: var(--ticket); }
+.drawer-running { color: var(--ok); }
+
+.drawer-more { width: 100%; min-height: 44px; padding: 0 10px 0 27px; border: 0; border-radius: 12px; background: none; color: var(--dim); font-size: 13px; font-weight: 600; text-align: left; }
+.drawer-note { display: grid; gap: 8px; justify-items: start; padding: 10px 10px 12px; color: var(--dim); font-size: 14px; line-height: 1.45; word-break: keep-all; overflow-wrap: anywhere; }
+.drawer-note > .btn { font-size: 14px; }
+.drawer-reason { font-size: 13px; }
+
+/* 연결·알림·계정 */
+.drawer-foot { flex: none; margin: 0 var(--side) 0 var(--left); border-top: 1px solid var(--line2); color: var(--dim); font-size: 13px; }
+.drawer-problem { padding: 8px 6px 0; line-height: 1.4; word-break: keep-all; overflow-wrap: anywhere; }
+.drawer-person { display: flex; align-items: center; gap: 10px; padding: 8px 0 4px 6px; }
+.drawer-user { flex: 1 1 0; min-width: 0; overflow: hidden; color: var(--ink); font-size: 15px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.drawer-person > .btn { flex: none; font-size: 14px; }
+.drawer-line { display: flex; align-items: center; min-height: 44px; margin-right: -6px; padding-left: 6px; }
+/* 좁으면 다시 연결이 상태 글 아래로 내려간다 */
+.drawer-link { display: flex; flex: 1 1 0; flex-wrap: wrap; align-items: center; gap: 2px 10px; min-width: 0; padding: 4px 0; }
+.drawer-stream { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+.drawer-stream::before { content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--dim); }
+.drawer-stream[data-state="live"]::before { background: var(--ok); }
+.drawer-stream:is([data-state="reconnecting"], [data-state="stopped"])::before { background: var(--accent); }
+.drawer-reconnect { height: 30px; padding: 0 10px; border: 0; border-radius: 10px; background: var(--room); box-shadow: inset 0 0 0 1px var(--line2); color: var(--ink); font-size: 13px; font-weight: 600; white-space: nowrap; }
+.drawer-tool { display: grid; flex: none; place-items: center; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 12px; background: none; color: var(--ink); font-size: 19px; }

@@ -3,7 +3,7 @@
   --md-heading: #fff; --md-subheading: #c9d1e3; --md-meta: #a9aebb;
   --md-quote: #cfd6e6; --md-quote-bg: #222b40; --md-quote-bar: #5b8def;
   --md-code: #ffd27a; --md-code-bg: #20232b;
-  --md-line: #4a5170; --md-head-bg: #383f55;
+  --md-line: #4a5170; --md-row-line: rgb(140 170 210 / .2);
   --md-link: #8fb8ff; --md-chip: #b7ceff; --md-chip-bg: #26365e; --md-accent: #f2b01e; --md-done: #4cc38a;
   --md-caution: #ffc94d; --md-caution-bg: #3a2f12; --md-caution-line: #6b5420;
   --md-note: #8fb8ff; --md-note-bg: #1b2a44; --md-note-line: #35507f;
@@ -20,7 +20,7 @@
     --md-heading: #000; --md-subheading: #3b4558; --md-meta: #5f6675;
     --md-quote: #3a4256; --md-quote-bg: #e9effb; --md-quote-bar: #3b6fd8;
     --md-code: #8a5c00; --md-code-bg: #efe6cc;
-    --md-line: #b8c0d2; --md-head-bg: #eceff5;
+    --md-line: #b8c0d2; --md-row-line: rgb(36 50 74 / .12);
     --md-link: #1b5bd0; --md-chip: #1b3f8f; --md-chip-bg: #dce6fb; --md-accent: #8a5c00; --md-done: #187548;
     --md-caution: #7a5200; --md-caution-bg: #fff4d6; --md-caution-line: #e0b850;
     --md-note: #1b4fb0; --md-note-bg: #e7f0ff; --md-note-line: #9db8ea;
@@ -56,7 +56,8 @@
 
 .md-list { padding: 0; list-style: none; }
 .md-item { display: flex; gap: 4px; }
-.md-item + .md-item { margin-top: calc(3px + 2 * var(--md-trim)); }
+/* 항목 사이는 한 항목 안의 줄 사이보다 조금 넓다 */
+.md-item + .md-item { margin-top: calc(7px + 2 * var(--md-trim)); }
 .md-depth-1 { margin-left: 20px; }
 .md-depth-2 { margin-left: 40px; }
 .md-marker { flex: none; min-width: 18px; color: var(--md-accent); font-variant-numeric: tabular-nums; text-align: right; }
@@ -84,10 +85,14 @@
 .md-code-lang + pre { padding-top: 14px; }
 .md-code code { font: inherit; }
 
+/* 가로줄만 있는 표. 말풍선 폭을 채우고, 넘칠 때만 표가 옆으로 넘어간다.
+   칸의 폭은 글의 길이를 따르므로 짧은 글은 한 줄이고, 긴 글만 최대 폭에서 줄을 바꾼다 */
 .md-table { overflow-x: auto; overscroll-behavior-x: contain; }
-.md-table table { width: max-content; border-collapse: collapse; font-size: .92em; line-height: 1.4; }
-.md-table th, .md-table td { max-width: 220px; padding: 5px 8px; border: 1px solid var(--md-line); text-align: left; vertical-align: top; }
-.md-table th { background: var(--md-head-bg); color: var(--md-heading); font-weight: 700; }
+.md-table table { width: max-content; min-width: 100%; border-collapse: collapse; font-size: .92em; line-height: 1.4; }
+.md-table th, .md-table td { max-width: 220px; padding: 8px 6px; border-bottom: 1px solid var(--md-row-line); text-align: left; vertical-align: top; }
+.md-table :is(th, td):first-child { padding-left: 0; }
+.md-table th { color: var(--md-meta); font-size: .9em; font-weight: 600; }
+.md-table tbody > tr:last-child > td { border-bottom: 0; }
 .md-table .md-cell-center { text-align: center; }
 .md-table .md-cell-right { text-align: right; }
 

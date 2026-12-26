@@ -1,4 +1,4 @@
-// 창(state.sheet), 짧은 안내(state.toast), 확인(state.confirm)을 여닫는다. 그리기는 views/sheet.js와 views/notify.js가 맡는다.
+// 창(state.sheet), 서랍(state.drawer), 짧은 안내(state.toast), 확인(state.confirm)을 여닫는다. 그리기는 views/의 sheet.js, drawer.js, notify.js가 맡는다.
 
 const TOAST_MS = { info: 4000, error: 6000 };
 
@@ -15,8 +15,10 @@ export function createUi({ store, setTimeout = globalThis.setTimeout, clearTimeo
     const before = store.get();
     store.update(change);
     const now = store.get();
-    if (now.sheet !== before.sheet || now.confirm !== before.confirm) for (const fn of [...listeners]) fn(now);
+    if (['sheet', 'confirm', 'drawer'].some((key) => now[key] !== before[key])) for (const fn of [...listeners]) fn(now);
   }
+
+  const canDraw = ({ phase, sheet, confirm, artifact }) => phase === 'ready' && !sheet && !confirm && !artifact;
 
   function settle(value) {
     const { resolve } = asking;
@@ -30,6 +32,10 @@ export function createUi({ store, setTimeout = globalThis.setTimeout, clearTimeo
   return {
     open: (name, arg = null) => apply((state) => ({ ...state, sheet: { name, arg } })),
     close: () => apply((state) => (state.sheet ? { ...state, sheet: null } : state)),
+
+    /** 왼쪽 서랍. 창·확인·결과물이 덮고 있거나 로그인 전이면 열리지 않는다. 열린 서랍 위에 창을 여는 것은 된다. */
+    openDrawer: () => apply((state) => (!state.drawer && canDraw(state) ? { ...state, drawer: true } : state)),
+    closeDrawer: () => apply((state) => (state.drawer ? { ...state, drawer: false } : state)),
 
     toast(text, { tone = 'info' } = {}) {
       const id = nextId++;
@@ -58,7 +64,7 @@ export function createUi({ store, setTimeout = globalThis.setTimeout, clearTimeo
     /** 지금 창을 닫아도 되는가. 새 주제를 보내는 중처럼 결과를 기다릴 때는 false다. */
     canClose: () => guard(),
     setGuard(fn) { guard = fn; },
-    /** 창이나 확인이 바뀐 직후 동기로 부른다. 먼저 등록한 것이 먼저 불린다. */
+    /** 창이나 확인, 서랍이 바뀐 직후 동기로 부른다. 먼저 등록한 것이 먼저 불린다. */
     onChange(fn) {
       listeners.add(fn);
       return () => { listeners.delete(fn); };

@@ -9,10 +9,10 @@ import { createRow, nameOf, openTopicOf } from './chatrow.js';
 
 const LEAVE_PX = 8;       // 맥의 맨 아래 판정. 이보다 위로 올리면 따라가지 않는다
 const ARRIVE_PX = 40;     // 답이 늘어나는 동안에는 손가락으로 끝에 딱 닿기 어렵다
-const PRELOAD_PX = 600;   // 맨 위에 닿기 전에 이전 글을 미리 읽는다
+const READING_PX = 48;    // 맨 아래에서 이보다 멀리서 읽으면 머리를 접는다
+const PRELOAD_PX = 720;   // 맨 위에 닿기 전에 이전 글을 미리 읽는다. 머리 뒤로 비워 둔 위 여백을 지나는 거리까지 더한 값이다
 const FIRST_ROWS = 12;    // 주제를 열 때 바로 그리는 줄. 나머지는 프레임마다 STEP_ROWS씩 붙여 화면이 멈추지 않게 한다
 const STEP_ROWS = 6;
-const HOLD_PX = 6;        // 끼어든 내 글을 두는 자리. 카드 머리 밑의 옅어지는 띠(chat.css)에 가리지 않는다
 const SETTLE_MS = 120;    // 이만큼 스크롤이 없으면 관성이 끝난 것으로 본다
 const ENTER = { duration: 300, easing: 'ease-out' };
 const PUSH_PX = 160;
@@ -31,7 +31,7 @@ export function mountChat(root, deps) {
   const { store, session, ui } = deps;
   const failureText = h('p', {});
   const failureRetry = h('button', { class: 'chat-retry press tap', type: 'button', testid: 'chat-reload', on: { click: retry } }, '재시도');
-  const failure = h('div', { class: 'chat-failure box', role: 'alert', hidden: true }, icon('warning'), failureText, failureRetry);
+  const failure = h('div', { class: 'chat-failure', role: 'alert', hidden: true }, icon('warning'), failureText, failureRetry);
   const older = h('button', { class: 'chat-older press tap', type: 'button', testid: 'older', hidden: true, on: { click: () => loadOlder(false) } });
   const list = h('div', { class: 'chat-list' });
   const body = h('div', { class: 'chat-body' }, older, list);
@@ -41,6 +41,7 @@ export function mountChat(root, deps) {
   const latest = h('button', { class: 'chat-latest press tap', type: 'button', testid: 'chat-latest', hidden: true, on: { click: toLatest } }, icon('arrow-down'), latestText);
   const live = h('p', { class: 'sr-only chat-live', role: 'status', 'aria-live': 'polite' });
   const card = root.parentElement;
+  const room = root.closest('#room');
   root.replaceChildren(h('div', { class: 'chat' }, failure, h('div', { class: 'chat-stage' }, scroller, screen, latest)), live);
 
   const calm = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -77,7 +78,9 @@ export function mountChat(root, deps) {
   let opener = null;         // 결과물을 연 칩. 보기를 닫으면 초점을 돌려준다
   let screenKey = '';
   let olderKey = '';
+  let head = 0;              // 접힌 머리가 가린 높이. 끼어든 내 글을 그 바로 아래에 둔다
   let dock = -1;             // 대화 위에 떠 있는 것들의 높이
+  let isReading = false;     // 방에 data-reading을 달아 두었는가
   let sight = null;
   const rowsChanged = watch();
   const stateChanged = watch();
@@ -87,7 +90,7 @@ export function mountChat(root, deps) {
     const isNewTopic = state.topicId !== topicId;
     const topic = openTopicOf(state, session);
     if (!stateChanged(state.topicId, state.chat, state.projects, state.projectId, state.photos, state.ratings, state.settingAnswers, state.deliveries, state.sends, state.sentSeq, topic,
-      state.focusPending, state.head, state.stream, state.topics, state.artifact, state.unread, state.sheet, state.confirm, state.expired, retrying)
+      state.focusPending, state.head, state.stream, state.topics, state.artifact, state.unread, state.sheet, state.drawer, state.confirm, state.expired, retrying)
       && !fillFrame && !hasMoreAbove) return;
     cancelAnimationFrame(fillFrame);
     fillFrame = 0;
@@ -141,6 +144,9 @@ export function mountChat(root, deps) {
     }
 
     const lastId = items.at(-1)?.id;
+    // 고객 채널에서 가져온 답에는 전달이 없어 isReply로 찾지 않는다.
+    const latestId = visible.findLast(({ author_kind: kind, state: step }) => kind === 'agent' && step === 'completed')?.id;
+    const solo = soloOf(state);
     const drawnSeq = range.findLast(({ id }) => entries.has(id))?.seq ?? -1; // 이미 그려 둔 줄 가운데 마지막 순번
     let cursor = list.firstChild;
     shown = range.map((message) => {
@@ -150,7 +156,10 @@ export function mountChat(root, deps) {
       const { row } = entry;
       const hadText = row.pieces.length > 0;
       entry.message = message;
-      row.update(message, contextOf(message, state, message.id === lastId ? buttons : null, isInstagram));
+      row.update(message, contextOf(message, state, {
+        isInstagram, buttons: message.id === lastId ? buttons : null,
+        isSolo: solo !== null && message.author_profile === solo, isLatest: message.id === latestId,
+      }));
       if (row.node === cursor) cursor = cursor.nextSibling;
       else list.insertBefore(row.node, cursor);
       if (loaded && before !== message) arrive(entry, before, { hadText, isLast: message.id === lastId, isInserted: message.seq < drawnSeq, state });
@@ -201,7 +210,7 @@ export function mountChat(root, deps) {
     // 쓰는 중인 답 앞에 끼어든 내 글은 맨 아래로 가면 답에 밀려 보이지 않는다. 그 글을 화면 위쪽에 둔다.
     // 손가락이 닿아 있는 동안에는 자리를 옮기지 않으므로 맞추지 않는다.
     const isHeld = isNew && isMine && !message.route && isInserted && !touching;
-    if (isHeld) hold(message, HOLD_PX);
+    if (isHeld) hold(message, head);
     else if (isNew && isMine && !message.route) pin();
     if (isNew) hasArrival = true;
     if ((isNew || (before && isLast)) && !stick) unseen = true;
@@ -267,7 +276,7 @@ export function mountChat(root, deps) {
     else if (key === 'topic') {
       screen.replaceChildren(h('div', { class: 'chat-card', testid: 'chat-empty' }, icon('airplane'),
         h('p', { class: 'chat-dim' }, '주제를 고르거나 새 주제를 만드세요'),
-        h('button', { class: 'btn press', type: 'button', on: { click: () => ui.open('topics') } }, '주제 고르기')));
+        h('button', { class: 'btn press', type: 'button', on: { click: () => ui.openDrawer() } }, '주제 고르기')));
     } else {
       const isTopics = key === 'topics';
       const state = isTopics ? 'error' : key;
@@ -310,7 +319,19 @@ export function mountChat(root, deps) {
       unseen = false;
     }
     if (!touching) hasArrival = false;
+    showReading(bottom - lastTop);
     autoOlder();
+  }
+
+  /** 맨 아래에서 떨어져 지난 글을 읽는 동안 방에 표시한다. 머리의 그림만 접히고(base.css) 대화의 자리와 높이는 그대로다. */
+  function showReading(distance) {
+    setReading(!stick && shown.length > 0 && distance > READING_PX);
+  }
+
+  function setReading(isOn) {
+    if (isOn === isReading) return;
+    isReading = isOn;
+    if (isOn) room.dataset.reading = ''; else delete room.dataset.reading;
   }
 
   function moveTo(top) {
@@ -325,14 +346,19 @@ export function mountChat(root, deps) {
     resize.observe(body, { box: 'border-box' });
   }
 
-  /** 카드·통화 줄·입력창이 가린 만큼 아래를 비운다. 그러면 본문의 크기가 바뀌어 같은 프레임에 place()가 자리를 맞춘다. */
-  function measureDock() {
-    const height = dockHeight();
-    if (height === dock) return;
-    dock = height;
+  /**
+   * 대화를 가린 높이를 잰다. 카드·통화 줄·입력창이 가린 만큼 아래를 비우면 본문의 크기가 바뀌어 같은 프레임에 place()가 자리를 맞춘다.
+   * 접힌 머리의 높이는 chat.css의 scroll-margin-top이 정하고, 화면 크기가 바뀔 때만 달라진다.
+   */
+  function measureCover() {
+    const above = parseFloat(getComputedStyle(scroller).scrollMarginTop) || 0;
+    const below = dockHeight();
+    if (above === head && below === dock) return;
+    head = above;
+    dock = below;
     card.style.setProperty('--dock', `${dock}px`);
     sight?.disconnect();
-    sight = new IntersectionObserver(onSight, { root: scroller, rootMargin: `0px 0px -${dock}px 0px` });
+    sight = new IntersectionObserver(onSight, { root: scroller, rootMargin: `-${head}px 0px -${dock}px 0px` });
     if (reply) sight.observe(reply);
   }
 
@@ -350,14 +376,14 @@ export function mountChat(root, deps) {
     return (entries.get(anchor.id) || shown[nearest(shown.map(({ message }) => message), anchor.seq)]).row.node;
   }
 
-  /** 보이는 첫 줄을 기억한다. 반씩 좁혀 찾아 긴 목록에서도 몇 줄만 읽는다. */
+  /** 접힌 머리 아래로 보이는 첫 줄을 기억한다. 반씩 좁혀 찾아 긴 목록에서도 몇 줄만 읽는다. */
   function remember() {
     let from = 0;
     let to = shown.length - 1;
     while (from < to) {
       const middle = (from + to) >> 1;
       const { node } = shown[middle].row;
-      if (topIn(node) + node.offsetHeight > lastTop) to = middle; else from = middle + 1;
+      if (topIn(node) + node.offsetHeight > lastTop + head) to = middle; else from = middle + 1;
     }
     const entry = shown[from];
     if (entry) hold(entry.message, topIn(entry.row.node) - lastTop);
@@ -387,6 +413,7 @@ export function mountChat(root, deps) {
     if (!stick) remember();
     clearTimeout(settling);
     settling = setTimeout(settle, SETTLE_MS);
+    showReading(distance);
     showLatest();
     autoOlder();
   }
@@ -467,8 +494,8 @@ export function mountChat(root, deps) {
 
   /** 맥처럼 끝난 답이 실제로 보일 때만이다. 다른 창에 덮였거나 앱이 뒤에 있으면 아니다. */
   function markSeen() {
-    const { unread, sheet, confirm, artifact, expired } = store.get();
-    if (!isReplyVisible || !unread[topicId] || sheet || confirm || artifact || expired || document.visibilityState !== 'visible') return;
+    const { unread, sheet, drawer, confirm, artifact, expired } = store.get();
+    if (!isReplyVisible || !unread[topicId] || sheet || drawer || confirm || artifact || expired || document.visibilityState !== 'visible') return;
     session.markSeen(topicId);
   }
 
@@ -484,9 +511,10 @@ export function mountChat(root, deps) {
   }
 
   // 만든 순서대로 불린다. 가린 높이를 먼저 알아야 새 글만큼 밀어 올리는 거리가 맞는다.
-  const dockResize = new ResizeObserver(measureDock);
+  const coverResize = new ResizeObserver(measureCover);
   const resize = new ResizeObserver(place);
-  for (const node of document.getElementById('dock').children) dockResize.observe(node);
+  for (const node of document.getElementById('dock').children) coverResize.observe(node);
+  coverResize.observe(scroller);
   resize.observe(scroller);
   resize.observe(body, { box: 'border-box' });
   scroller.addEventListener('scroll', onScroll, { passive: true });
@@ -501,8 +529,9 @@ export function mountChat(root, deps) {
     unsubscribe();
     offForget();
     resize.disconnect();
-    dockResize.disconnect();
+    coverResize.disconnect();
     sight?.disconnect();
+    setReading(false);
     document.removeEventListener('visibilitychange', markSeen);
     cancelAnimationFrame(fillFrame);
     clearTimeout(settling);
@@ -546,11 +575,17 @@ function buttonsOf(state, topic, message, before) {
   return JSON.stringify(next) === JSON.stringify(before) ? before : next;
 }
 
+/** 지금 프로젝트의 멤버가 한 명이면 그 직원, 아니면 null. */
+function soloOf({ projects, projectId }) {
+  const members = projects.find(({ id }) => id === projectId)?.members ?? NONE;
+  return members.length === 1 ? members[0].profile : null;
+}
+
 /** 줄이 쓰는 값. 바뀐 줄만 다시 그리도록 상태의 참조나 참·거짓만 넘긴다. */
-function contextOf(message, { projects, projectId, photos, ratings, settingAnswers, deliveries }, buttons, isInstagram) {
+function contextOf(message, { projects, projectId, photos, ratings, settingAnswers, deliveries }, more) {
   const { id, delivery_id: deliveryId } = message;
   return {
-    projects, projectId, buttons, isInstagram,
+    ...more, projects, projectId,
     photo: photos[message.author_profile] ?? null,
     rating: ratings[id] ?? null,
     settingAnswers: message.setting_changes ? settingAnswers : null,

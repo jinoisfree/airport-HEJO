@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { LIMITS } from '../../dashboard/webapp/js/contract.js';
+import { createStore } from '../../dashboard/webapp/js/store.js';
 import {
-  blockReason, createTyping, isTypingMention, mentionsIn, pastTexts, pastedFiles, placeholderFor, recipientsOf, sendState,
+  blockReason, createTyping, isTypingMention, mentionsIn, mountComposer, pastTexts, pastedFiles, placeholderFor, recipientsOf, sendState,
 } from '../../dashboard/webapp/js/views/composer.js';
 
 const ATLAS = { profile: 'atlas', display_name: '아틀라스' };
@@ -163,8 +164,8 @@ test('목록에 없는 주제는 고른 대로 보내고 서버 규칙에 맡긴
 });
 
 test('안내 글은 받는 직원을 부르고, 보관된 주제와 받을 직원이 없는 때를 알린다', () => {
-  assert.equal(placeholderFor(TOPIC, receive(''), NO_HEAD), '아틀라스에게 메시지 · @직원, /commands, /skills');
-  assert.equal(placeholderFor(null, recipientsOf({ projects: [] }, null, { text: '', to: [] }), NO_HEAD), '메시지 · @직원, /commands, /skills');
+  assert.equal(placeholderFor(TOPIC, receive(''), NO_HEAD), '아틀라스에게 메시지');
+  assert.equal(placeholderFor(null, recipientsOf({ projects: [] }, null, { text: '', to: [] }), NO_HEAD), '메시지');
   assert.equal(placeholderFor({ ...TOPIC, archived: true }, receive(''), NO_HEAD), '보관된 주제예요');
   assert.equal(placeholderFor(TOPIC, receive('', { topic: { ...TOPIC, default_recipient: null } }), NO_HEAD), '받을 직원이 없어요 · @직원으로 지정하세요');
 });
@@ -230,4 +231,231 @@ test('붙여넣은 파일은 첨부하고, 글과 함께 온 그림은 글로 �
   assert.deepEqual(pastedFiles(clipboard([image], '표의 글')), []);
   assert.deepEqual(pastedFiles(clipboard([pdf], '회의록.pdf')), [pdf]);
   assert.deepEqual([pastedFiles(clipboard([], '글')), pastedFiles(null)], [[], []]);
+});
+
+// -- 더하기 목록 --
+
+/** 이벤트를 듣고 부모로 올려 보낸다. document도 이것이다. */
+class FakeTarget {
+  constructor() { this.heard = []; this.parent = null; }
+  addEventListener(type, fn, options) { this.heard.push({ type, fn, capture: options === true || Boolean(options?.capture) }); }
+  removeEventListener(type, fn) { this.heard = this.heard.filter((item) => item.type !== type || item.fn !== fn); }
+}
+
+/** 입력창이 쓰는 만큼만 흉내 낸 노드. */
+class FakeNode extends FakeTarget {
+  constructor(tag, text = '') {
+    super();
+    Object.assign(this, { tag, text, children: [], dataset: {}, attributes: {}, className: '', disabled: false, value: '', selectionStart: 0 });
+    this.classList = { add() {}, remove() {}, toggle() {} };
+    this.style = { setProperty() {}, removeProperty() {} };
+  }
+  get textContent() { return this.text + this.children.map((child) => child.textContent).join(''); }
+  set textContent(text) { this.replaceChildren(); this.text = text; }
+  get hidden() { return 'hidden' in this.attributes; }
+  set hidden(isHidden) { if (isHidden) this.attributes.hidden = ''; else delete this.attributes.hidden; }
+  get firstChild() { return this.children[0] ?? null; }
+  get isConnected() { return this === page.root || Boolean(this.parent?.isConnected); }
+  append(...nodes) { for (const node of nodes) { node.remove(); node.parent = this; this.children.push(node); } }
+  prepend(node) { node.remove(); node.parent = this; this.children.unshift(node); }
+  replaceChildren(...nodes) { for (const child of [...this.children]) child.remove(); this.append(...nodes); }
+  remove() { if (this.parent) this.parent.children = this.parent.children.filter((child) => child !== this); this.parent = null; }
+  setAttribute(name, value) { this.attributes[name] = value; }
+  getAttribute(name) { return this.attributes[name] ?? null; }
+  removeAttribute(name) { delete this.attributes[name]; }
+  contains(node) { return node === this || this.children.some((child) => child.contains(node)); }
+  closest() { return null; }
+  setSelectionRange(start) { this.selectionStart = start; }
+  focus() { page.activeElement = this; }
+  blur() { page.activeElement = null; }
+  click() { fire(this, 'click'); }
+  ids(testid) { return [...(this.dataset.testid === testid ? [this] : []), ...this.children.flatMap((child) => child.ids(testid))]; }
+}
+
+const page = Object.assign(new FakeTarget(), {
+  root: new FakeNode('div'), activeElement: null,
+  createElement: (tag) => new FakeNode(tag),
+  createTextNode: (text) => new FakeNode('#text', text),
+  importNode: (node) => node,
+  getElementById: (id) => (id === 'icons' ? { content: { querySelector: () => new FakeNode('svg') } } : page.root),
+});
+globalThis.Node = FakeNode;
+globalThis.document = page;
+globalThis.ResizeObserver = class { observe() {} disconnect() {} };
+
+function fire(target, type, more = {}) {
+  let stopped = false;
+  const event = { type, target, prevented: false, preventDefault() { event.prevented = true; }, stopPropagation() { stopped = true; }, ...more };
+  for (const { type: name, fn, capture } of [...page.heard]) if (name === type && capture) fn(event);
+  for (let node = target; node && !stopped; node = node.parent) for (const { type: name, fn } of [...node.heard]) if (name === type) fn(event);
+  return event;
+}
+
+const LIVE = { ...NO_HEAD, state: 'ready' };
+const mine = (id, text) => ({ id, author_kind: 'user', text });
+
+function composer({ topic = TOPIC, members = [ATLAS], items = [mine('m1', '첫 글'), mine('m2', '둘째 글')], head = LIVE } = {}) {
+  const store = createStore();
+  const log = { reads: [], opened: [], picks: 0, sent: [] };
+  store.update((state) => ({
+    ...state, phase: 'ready', topicId: topic.id, projects: [{ id: 'p1', members }], head,
+    topics: { ...state.topics, items: [topic] }, chat: { ...state.chat, topicId: topic.id, items },
+    settings: {
+      't1/atlas': {
+        value: { model: { value: null }, reasoning: { value: 'High' }, permission: { value: 'Smart' } },
+        loading: false, saving: false, error: null, notice: null,
+      },
+    },
+  }));
+  const root = new FakeNode('div');
+  page.root.replaceChildren(root);
+  const read = (name) => (...args) => { log.reads.push([name, ...args.slice(0, 2)]); };
+  const view = mountComposer(root, {
+    store,
+    session: {
+      currentTopic: () => null,
+      setDraft: (id, draft) => store.update((state) => ({ ...state, drafts: { ...state.drafts, [id]: draft } })),
+    },
+    outbox: { send: (id, { text }) => log.sent.push(text) },
+    attach: { ready: () => true, take: () => [], onRefuse: () => () => {} },
+    commands: { run() {} },
+    ui: { open: (name, arg) => log.opened.push([name, arg]) },
+    settings: { load: read('load'), loadModels: read('models'), loadContext: read('context') },
+  });
+  const get = (testid) => root.ids(testid)[0];
+  get('attach-input').addEventListener('click', () => { log.picks += 1; });
+  const input = get('composer-input');
+  input.focus();
+  const press = (node) => {
+    const down = fire(node, 'pointerdown', { button: 0 });
+    fire(node, 'mousedown');
+    if (!node.disabled) node.click();
+    return down;
+  };
+  return {
+    store, log, view, input, get, press,
+    list: get('composer-attach').parent,
+    key: (key, target = page.activeElement) => fire(target, 'keydown', { key }),
+    write(text) { Object.assign(input, { value: text, selectionStart: text.length }); fire(input, 'input', { inputType: 'insertText' }); },
+  };
+}
+
+test('더하기를 누르면 네 가지가 지금 값과 함께 나오고 초점은 입력칸에 남는다', () => {
+  const { list, get, press, input, view } = composer();
+  const plus = get('composer-plus');
+  assert.deepEqual([list.hidden, plus.attributes['aria-haspopup'], plus.attributes['aria-expanded']], [true, 'menu', 'false']);
+  assert.equal(press(plus).prevented, true, '누를 때 초점이 빠지지 않는다');
+  assert.deepEqual([list.hidden, list.attributes.role, plus.attributes['aria-expanded'], page.activeElement === input], [false, 'menu', 'true', true]);
+  assert.deepEqual(list.children.map((row) => [row.dataset.testid, row.attributes.role, row.textContent, row.disabled]), [
+    ['composer-attach', 'menuitem', '파일 첨부', false], ['composer-recall', 'menuitem', '지난 글 불러오기', false],
+    ['setting-reasoning', 'menuitem', '추론 능력High', false], ['setting-permission', 'menuitem', '허용 정도Smart', false],
+  ]);
+  press(plus);
+  assert.deepEqual([list.hidden, plus.attributes['aria-expanded']], [true, 'false']);
+  view.destroy();
+  assert.equal(page.heard.length, 0);
+});
+
+test('파일 첨부는 누른 그 동작 안에서 고르기를 열고 목록을 닫는다', () => {
+  const { list, get, press, log } = composer();
+  press(get('composer-plus'));
+  press(get('composer-attach'));
+  assert.deepEqual([log.picks, list.hidden], [1, true]);
+});
+
+test('지난 글은 목록을 연 채 이어 눌러 더 앞의 글로 간다. 쓰기 시작하면 목록이 닫힌다', () => {
+  const { list, get, press, input, write } = composer();
+  press(get('composer-plus'));
+  const seen = [];
+  for (let count = 0; count < 3; count += 1) {
+    press(get('composer-recall'));
+    seen.push([input.value, list.hidden, page.activeElement === input]);
+  }
+  assert.deepEqual(seen, [['둘째 글', false, true], ['첫 글', false, true], ['', false, true]]);
+  write('새 글');
+  assert.equal(list.hidden, true);
+  press(get('composer-plus'));
+  assert.equal(get('composer-recall').disabled, true, '쓰던 글을 덮지 않는다');
+});
+
+test('추론과 허용은 그 직원의 창을 더하기 버튼 옆에 열고 목록을 닫는다', () => {
+  const { list, get, press, log } = composer();
+  for (const name of ['reasoning', 'permission']) {
+    press(get('composer-plus'));
+    press(get(`setting-${name}`));
+    assert.deepEqual(log.opened.pop(), [name, { topicId: 't1', profile: 'atlas', from: get('composer-plus') }]);
+    assert.equal(list.hidden, true);
+  }
+  assert.deepEqual(log.reads, [['load', 't1', 'atlas'], ['context', 't1', 'atlas'], ['models', 'atlas']], '설정은 한 번만 읽는다');
+});
+
+test('바깥을 누르거나 Esc를 누르거나 주제가 바뀌면 닫힌다. 목록의 여백을 누르면 그대로다', () => {
+  const { list, get, press, key, store, input, view } = composer();
+  press(get('composer-plus'));
+  press(list);
+  assert.equal(list.hidden, false);
+  press(page.root);
+  assert.equal(list.hidden, true);
+  press(get('composer-plus'));
+  assert.deepEqual([key('Escape').prevented, list.hidden, page.activeElement === input], [true, true, true]);
+  assert.equal(key('Escape').prevented, false, '닫힌 뒤의 키는 가로채지 않는다');
+  press(get('composer-plus'));
+  store.update((state) => ({ ...state, topicId: 't2' }));
+  view.setText('');
+  assert.equal(list.hidden, true);
+});
+
+test('키보드로 열면 첫 줄로 가고 화살표는 막힌 줄을 건너뛰며, 닫으면 초점이 있던 곳으로 돌아온다', () => {
+  const { list, get, key } = composer({ items: [] });
+  const plus = get('composer-plus');
+  plus.focus();
+  plus.click();
+  const focused = () => page.activeElement.dataset.testid;
+  const seen = [focused()];
+  for (const name of ['ArrowDown', 'ArrowDown', 'ArrowDown', 'ArrowUp']) {
+    key(name);
+    seen.push(focused());
+  }
+  assert.deepEqual(seen, ['composer-attach', 'setting-reasoning', 'setting-permission', 'composer-attach', 'setting-permission']);
+  key('Tab');
+  assert.deepEqual([list.hidden, focused()], [true, 'composer-plus']);
+});
+
+test('보관된 주제와 받을 직원이 없는 주제에서는 할 수 없는 줄만 막힌다', () => {
+  const blocked = (options) => {
+    const { list, get, press } = composer(options);
+    press(get('composer-plus'));
+    return list.children.filter((row) => row.disabled).map((row) => row.dataset.testid);
+  };
+  assert.deepEqual(blocked({ topic: { ...TOPIC, archived: true } }), ['composer-attach', 'composer-recall']);
+  assert.deepEqual(blocked({ items: [] }), ['composer-recall']);
+  assert.deepEqual(blocked({ topic: { ...TOPIC, default_recipient: null }, members: [ATLAS, NOVA] }), ['setting-reasoning', 'setting-permission']);
+  assert.deepEqual(blocked({ head: { state: 'missing', projectId: 'p1', profile: null } }), ['composer-attach']);
+});
+
+test('받는 직원 고르기, 끼워 넣기, 명령 목록은 더하기 목록과 함께 열리지 않는다', () => {
+  const { list, get, press, write, log } = composer({
+    members: [ATLAS, NOVA], items: [mine('m1', '첫 글'), { id: 'm2', author_kind: 'agent', author_profile: 'atlas', state: 'streaming', text: '' }],
+  });
+  const pill = () => get('composer-plus').parent.parent.ids('recipient').find((node) => !node.hidden);
+  press(pill());
+  assert.equal(pill().attributes['aria-expanded'], 'true');
+  press(get('composer-plus'));
+  assert.deepEqual([pill().attributes['aria-expanded'], list.hidden], ['false', false]);
+  press(pill());
+  assert.deepEqual([pill().attributes['aria-expanded'], list.hidden], ['true', true]);
+
+  write('이어서');
+  press(get('composer-plus'));
+  fire(get('composer-send'), 'contextmenu');
+  assert.deepEqual([get('composer-steer').hidden, list.hidden], [false, true]);
+  press(get('composer-plus'));
+  assert.deepEqual([get('composer-steer').hidden, list.hidden], [true, false]);
+  press(get('composer-send'));
+  assert.deepEqual([log.sent, list.hidden], [['이어서'], true]);
+
+  write('@아');
+  assert.ok(get('menu'));
+  press(get('composer-plus'));
+  assert.deepEqual([get('menu'), list.hidden], [undefined, false]);
 });

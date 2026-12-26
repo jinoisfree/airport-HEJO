@@ -1,6 +1,6 @@
 // 화면 상태와 그 상태를 바꾸는 순수 규칙. 통신과 순서는 session.js가 맡는다.
 // 상태는 불변이다. 바뀐 가지만 새 객체로 만들고, 바뀐 것이 없으면 받은 상태를 그대로 돌려준다.
-import { initialState } from './contract.js';
+import { LIMITS, initialState } from './contract.js';
 
 const ACTIVITIES_MAX = 50;
 const FRAME_FALLBACK_MS = 100;
@@ -81,10 +81,15 @@ export function answerTopic({ origin, topic_id: topicId, project_id: projectId }
 /** 그 주제의 화면에 카드를 보이고 답을 받는 대기인가. 답할 주제뿐 아니라 대기가 생긴 직원 주제에서도 보인다. */
 export const isAnswerableIn = (item, topicId) => item.topic_id === topicId || answerTopic(item).topicId === topicId;
 
+/** 모든 프로젝트에서 내 답을 기다리는 주제의 id. 허락·질문(오래된 순) 다음에 카드다. @returns {string[]} */
+export function waitingTopicIds({ pending, cardTopicIds }) {
+  return [...new Set([...pending.map((item) => answerTopic(item).topicId), ...cardTopicIds])];
+}
+
 /** 내 답을 기다리는 주제의 수와, 그중 지금 화면에서 답할 수 있는 것이 있는지. */
 export function waitingCount({ topicId, pending, cardTopicIds }) {
-  const ids = new Set([...pending.map((item) => answerTopic(item).topicId), ...cardTopicIds]);
-  return { count: ids.size, isHere: ids.has(topicId) || pending.some((item) => isAnswerableIn(item, topicId)) };
+  const ids = waitingTopicIds({ pending, cardTopicIds });
+  return { count: ids.length, isHere: ids.includes(topicId) || pending.some((item) => isAnswerableIn(item, topicId)) };
 }
 
 /** 원래 주제가 지워졌거나 보관된 대기에서 서버의 새 응답처럼 origin을 뺀다(계약 5절). 답할 주제가 직원 주제가 된다. @param {Set<string>} topicIds */
@@ -105,7 +110,7 @@ export function applyEvent(state, event) {
   const { type, data } = event;
   switch (type) {
     case 'message.created':
-      return applyMessageEvent(settleSend(state, data), event);
+      return applyRowEvent(applyMessageEvent(settleSend(state, data), event), event);
     case 'message.delta':
     case 'message.activity':
     case 'message.completed':
@@ -117,7 +122,7 @@ export function applyEvent(state, event) {
     case 'question.resolved':
       return applyPendingEvent(state, event);
     case 'topic.updated':
-      return applyPendingEvent(applyTopicEvent(state, data.topic), event);
+      return applyRowEvent(applyPendingEvent(applyTopicEvent(state, data.topic), event), event);
     case 'agent.status':
       return applyAgentStatus(state, data);
     default:
@@ -328,6 +333,69 @@ function applyTopicEvent(state, topic) {
   return { ...state, topics: { ...state.topics, items } };
 }
 
+// 최근 대화(recents)와 찾은 목록(found)의 줄. 넣고 빼는 규칙과 순서는 서버와 같다(계약 6절 GET /recent-topics).
+
+const CUSTOMER_WAITS = Object.freeze(['HOLDING', 'PAGING']);
+const descending = (a, b) => (a < b ? 1 : a > b ? -1 : 0);
+const byRecent = (a, b) => descending(a.last_message_at ?? a.created_at, b.last_message_at ?? b.created_at) || descending(a.created_at, b.created_at);
+
+/** 줄 하나를 넣거나 새 값으로 바꾸고 다시 정렬한다. 마지막 글의 때는 뒤로 가지 않는다. */
+function putRow(items, topic) {
+  const at = items.findIndex((item) => item.id === topic.id);
+  if (at < 0) return [topic, ...items].sort(byRecent);
+  const { last_message_at: last } = items[at];
+  return items.with(at, (last ?? '') > (topic.last_message_at ?? '') ? { ...topic, last_message_at: last } : topic).sort(byRecent);
+}
+
+/** 이벤트 하나를 줄에 반영한다. 목록에 없던 주제는 `canAdd(topic)`일 때만 넣는다. 바뀐 것이 없으면 받은 배열을 그대로 돌려준다. */
+function changeRows(items, { type, data }, canAdd, isHidden = () => false) {
+  const id = type === 'topic.updated' ? data.topic.id : data.topic_id;
+  const known = items.find((item) => item.id === id);
+  if (type === 'message.created') {
+    const { created_at: at } = data.message;
+    return known && at > (known.last_message_at ?? '') ? putRow(items, { ...known, last_message_at: at }) : items;
+  }
+  if (type !== 'topic.updated') return items;
+  if (data.topic.archived || isHidden(data.topic)) return known ? items.filter((item) => item !== known) : items;
+  return known || canAdd(data.topic) ? putRow(items, data.topic) : items;
+}
+
+function applyRecentEvent(state, event) {
+  const { recents, projects } = state;
+  const isQuietCustomer = (topic) => topic.origin?.kind === 'customer' && !CUSTOMER_WAITS.includes(topic.status);
+  // 내장 금융 공간은 보고 있을 때 projects에 들어 있을 수 있지만 최근 대화에는 나오지 않는다.
+  const canAdd = (topic) => projects.some((item) => item.id === topic.project_id && item.kind !== 'finance');
+  const items = changeRows(recents.items, event, canAdd, isQuietCustomer);
+  if (items === recents.items) return state;
+  const isOver = items.length > LIMITS.recents;
+  return { ...state, recents: { ...recents, items: isOver ? items.slice(0, LIMITS.recents) : items, truncated: recents.truncated || isOver } };
+}
+
+function applyFoundEvent(state, event) {
+  const { found } = state;
+  if (!found) return state;
+  const items = changeRows(found.items, event, (topic) => !found.q && topic.project_id === found.projectId);
+  return items === found.items ? state : { ...state, found: { ...found, items } };
+}
+
+const applyRowEvent = (state, event) => applyFoundEvent(applyRecentEvent(state, event), event);
+
+/** `GET /recent-topics` 응답으로 바꾸고 요청 중에 온 이벤트를 다시 적용한다. */
+export function mergeRecents(state, { items, truncated }, events) {
+  return events.reduce(applyRecentEvent, { ...state, recents: { items, truncated: Boolean(truncated), loaded: true, loading: false, error: null } });
+}
+
+/** 위와 같다. 무엇을 찾던 것인지(projectId, q)는 그대로 둔다. */
+export function mergeFound(state, { items, truncated }, events) {
+  return events.reduce(applyFoundEvent, { ...state, found: { ...state.found, items, truncated: Boolean(truncated), loading: false, error: null } });
+}
+
+/** 두 목록에서 `isGone(topic)`인 줄을 뺀다. */
+export function dropRows(state, isGone) {
+  const left = (list) => list && { ...list, items: list.items.filter((topic) => !isGone(topic)) };
+  return { ...state, recents: left(state.recents), found: left(state.found) };
+}
+
 function applyAgentStatus(state, { project_id: projectId, profile, status }) {
   const at = state.projects.findIndex((project) => project.id === projectId);
   const member = at < 0 ? -1 : state.projects[at].members.findIndex((item) => item.profile === profile);
@@ -521,7 +589,7 @@ export function removeTopic(state, id) {
   const { [id]: _draft, ...drafts } = state.drafts;
   const { [id]: _unread, ...unread } = state.unread;
   return {
-    ...dropCard(state, id), drafts, unread,
+    ...dropCard(dropRows(state, (topic) => topic.id === id), id), drafts, unread,
     topics: { ...state.topics, items: others(state.topics.items, 'id') },
     pending: others(dropOrigins(state, new Set([id])).pending, 'topic_id'),
     sends: others(state.sends, 'topicId'),

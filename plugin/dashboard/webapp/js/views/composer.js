@@ -1,4 +1,4 @@
-// 입력 카드: 글, 받는 직원, 첨부·설정 줄, 보내기와 정지, 보내는 중인 글.
+// 입력 카드: 글, 받는 직원, 더하기 목록(첨부·지난 글·추론·허용), 모델과 사용량, 보내기와 정지, 보내는 중인 글.
 // textarea는 한 번만 만든다(다시 만들면 한글 조합이 깨진다).
 import { parseCommand } from '../commands.js';
 import { LIMITS, errorText } from '../contract.js';
@@ -10,6 +10,7 @@ import { createMenu } from './menu.js';
 import { mountSettingChips } from './settings.js';
 
 const LONG_PRESS_MS = 450;
+const PLUS_MIN_PX = 120; // 카드 위에 더하기 목록이 두 줄 반도 못 들어가면 카드를 덮고 띄운다
 const HISTORY_MAX = 50;
 const EMPTY_DRAFT = Object.freeze({ text: '', to: Object.freeze([]) });
 const NOBODY = Object.freeze({ known: false, members: [], mentioned: [], unknown: [], chosen: [], to: [], fallback: null, missing: false, profile: null, title: '' });
@@ -73,7 +74,7 @@ export function placeholderFor(topic, { known, missing, title }, head) {
   if (topic?.archived) return '보관된 주제예요';
   if (isHeadless(topic, head)) return '헤드가 지정되지 않아 보낼 수 없어요 · 지난 대화는 볼 수 있어요';
   if (missing) return '받을 직원이 없어요 · @직원으로 지정하세요';
-  return `${known ? `${title}에게 ` : ''}메시지 · @직원, /commands, /skills`;
+  return `${known ? `${title}에게 ` : ''}메시지`;
 }
 
 /** 보낼 수 없는 이유. 없으면 빈 글. owner는 이 초안을 쓰기 시작할 때의 헤드다. */
@@ -201,9 +202,10 @@ export function mountComposer(root, deps) {
   let topic = null;         // 다른 프로젝트 목록을 보는 동안에도 열린 주제의 정보를 기억한다
   let view = null;          // 지금 보이는 것의 계산 결과
   let recalled = 0;         // 불러온 지난 글의 차례. 1이 가장 최근, 0이면 보고 있지 않다
-  let pickerOpen = false;
-  let steerOpen = false;
-  let stopping = null;      // 멈추기를 요청한 주제
+  let popup = null;         // 열린 것 하나: 'picker'(받는 직원), 'steer'(끼워 넣기), 'plus'(더하기 목록)
+  let beforePlus = null;    // 더하기 목록을 열 때 초점이 있던 곳
+  let pointed = false;      // 마지막에 더하기 버튼을 손가락이나 마우스로 눌렀다
+  let stopping = null;    // 멈추기를 요청한 주제
   let holdTimer = null;
   let held = false;         // 길게 눌러 끼워 넣기를 열었다. 손을 뗄 때 오는 누름은 보내기가 아니다
   let seen = [];
@@ -220,19 +222,24 @@ export function mountComposer(root, deps) {
   const pillText = h('span', { class: 'composer-pill-text' });
   const pill = h('button', {
     class: 'composer-pill press tap', type: 'button', testid: 'recipient', hidden: true,
-    on: { click: () => { pickerOpen = !(pickerOpen || view.recipients.missing); render(); } },
+    on: { click: () => show(popup === 'picker' || view.recipients.missing ? null : 'picker') },
   }, h('span', { class: 'composer-pill-label' }, '받는 직원'), pillText, icon('chevron-down'));
   const picker = h('div', { class: 'composer-picker', role: 'group', 'aria-label': '받는 직원 고르기', hidden: true });
   const stripRoot = h('div', { class: 'composer-strip' });
   const input = h('textarea', { class: 'composer-input', testid: 'composer-input', rows: 1, 'aria-label': '메시지 입력', enterkeyhint: 'enter' });
   const field = h('div', { class: 'composer-field' }, input);
-  const attachButton = h('button', {
-    class: 'composer-tool composer-attach press tap', type: 'button', testid: 'composer-attach', 'aria-label': '파일 첨부',
-    on: { click: () => strip.pick() },
+  const plusButton = h('button', {
+    class: 'composer-plus press tap', type: 'button', testid: 'composer-plus', 'aria-label': '더하기', 'aria-haspopup': 'menu', 'aria-expanded': 'false',
+    on: { click: togglePlus },
   }, icon('plus'));
+  const attachButton = h('button', {
+    class: 'composer-plus-item press-row', type: 'button', role: 'menuitem', tabindex: '-1', testid: 'composer-attach', on: { click: () => strip.pick() },
+  }, icon('attach'), h('span', { class: 'composer-plus-name' }, '파일 첨부'));
   const recallButton = h('button', {
-    class: 'composer-tool composer-recall press tap', type: 'button', testid: 'composer-recall', 'aria-label': '지난 글 불러오기', on: { click: recall },
-  }, icon('history'));
+    class: 'composer-plus-item press-row', type: 'button', role: 'menuitem', tabindex: '-1', testid: 'composer-recall', on: { click: recall },
+  }, icon('history'), h('span', { class: 'composer-plus-name' }, '지난 글 불러오기'));
+  const plusList = h('div', { class: 'composer-plus-list', role: 'menu', 'aria-label': '더하기', hidden: true, on: { click: chosen } }, attachButton, recallButton);
+  const plusSize = new ResizeObserver(placePlus);
   const settingsRoot = h('div', { class: 'composer-settings' });
   const steerButton = h('button', {
     class: 'composer-steer press', type: 'button', testid: 'composer-steer', hidden: true, on: { click: () => submit('steer') },
@@ -243,7 +250,7 @@ export function mountComposer(root, deps) {
   }, icon('stop'));
   const actions = h('div', { class: 'composer-actions' }, steerButton, sendButton, stopButton);
   const card = h('div', { class: 'composer-card' }, notice, only, pill, picker, h('div', {}, stripRoot, field),
-    h('div', { class: 'composer-row' }, attachButton, recallButton, settingsRoot, actions));
+    h('div', { class: 'composer-row' }, plusButton, plusList, settingsRoot, actions));
   const panel = h('div', { class: 'composer', hidden: true }, list, card);
   root.replaceChildren(panel);
 
@@ -296,12 +303,12 @@ export function mountComposer(root, deps) {
     render();
     if (topicId === null || !view.canSend) return;
     const { text, command, recipients } = view;
+    popup = null;
     if (command) {
       setInput('');
       return runCommand(command.name, command.arg);
     }
     outbox.send(topicId, { text: text.trim(), to: [...recipients.to], attachments: attach.take(topicId), mode });
-    pickerOpen = false;
     recalled = 0;
     typing.write('');
     saveDraft({ text: '', to: [] });
@@ -319,14 +326,61 @@ export function mountComposer(root, deps) {
 
   function choose(profile) {
     const { to } = draftOf(store.get());
-    pickerOpen = true; // 여러 명을 이어서 고를 수 있게 열어 둔다.
+    popup = 'picker'; // 여러 명을 이어서 고를 수 있게 열어 둔다.
     saveDraft({ to: profile === '' ? [] : to.includes(profile) ? to.filter((item) => item !== profile) : [...to, profile] });
   }
 
   function openSteer() {
-    if (view?.mode !== 'queue' || !view.canSend) return;
-    steerOpen = true;
+    if (view?.mode === 'queue' && view.canSend) show('steer');
+  }
+
+  function show(name) {
+    popup = name;
     render();
+  }
+
+  // -- 더하기 목록 --
+
+  /**
+   * 손가락이나 마우스로 열면 초점은 입력칸에 남는다. 키보드로 열면 첫 줄로 간다. pointerdown을 막은 누름은
+   * click의 detail이 0이기도 해서 앞서 누른 것이 있었는지로 가른다.
+   */
+  function togglePlus() {
+    show(popup === 'plus' ? null : 'plus');
+    if (popup === 'plus' && !pointed) movePlus(1);
+    pointed = false;
+  }
+
+  function movePlus(step) {
+    const rows = [...plusList.children].filter((row) => !row.disabled);
+    const at = rows.indexOf(document.activeElement);
+    rows[at < 0 ? (step > 0 ? 0 : rows.length - 1) : (at + step + rows.length) % rows.length]?.focus();
+  }
+
+  /** 고르면 닫는다. 지난 글은 이어 눌러 더 앞의 글로 가므로 열어 둔다. 줄의 일은 여기보다 먼저 끝난다. */
+  function chosen({ target }) {
+    if (target !== plusList && !recallButton.contains(target)) show(null);
+  }
+
+  /** 목록이 화면 위로 넘치지 않게 딛고 선 자리를 알린다. 크기가 바뀔 때만, 배치가 끝난 뒤 그리기 전에 불린다. */
+  function placePlus() {
+    const { top } = document.getElementById('app').getBoundingClientRect();
+    const box = card.getBoundingClientRect();
+    const stand = (edge) => plusList.style.setProperty('--plus-edge', `${edge - top}px`);
+    stand(box.top);
+    const isLow = parseFloat(getComputedStyle(plusList).maxHeight) < PLUS_MIN_PX;
+    if (isLow) stand(box.bottom);
+    plusList.toggleAttribute('data-low', isLow);
+  }
+
+  function plusKey(event) {
+    const { key } = event;
+    if (key === 'Tab') return show(null); // 초점이 제자리로 돌아온 뒤 다음 버튼으로 간다.
+    if (key !== 'Escape' && key !== 'ArrowDown' && key !== 'ArrowUp') return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (key === 'Escape') show(null);
+    else movePlus(key === 'ArrowDown' ? 1 : -1);
   }
 
   // -- 그리기 --
@@ -350,7 +404,7 @@ export function mountComposer(root, deps) {
   /** 맥은 받는 직원을 안내 글로만 알린다. 직원이 여럿인 프로젝트에서만 고르는 버튼을 더 보인다. */
   function renderRecipients({ members, mentioned, to, fallback, missing, title }) {
     const isMany = members.length > 1;
-    const isOpen = isMany && (pickerOpen || missing);
+    const isOpen = isMany && (popup === 'picker' || missing);
     only.hidden = isMany || !title;
     setText(only, isMany || !title ? '' : `받는 직원 ${title}`);
     pill.hidden = !isMany;
@@ -377,7 +431,23 @@ export function mountComposer(root, deps) {
     const now = [topicId, input.value, input.selectionStart, view.recipients.members, view.recipients.profile, state.skills];
     if (now.every((value, index) => value === shownMenu[index])) return;
     shownMenu = now;
-    menu.update();
+    if (popup !== 'plus') menu.update();
+  }
+
+  function renderPlus() {
+    const isOpen = popup === 'plus';
+    if (isOpen !== plusList.hidden) return;
+    if (isOpen) {
+      beforePlus = document.activeElement;
+      menu.close();
+      plusSize.observe(card);
+      plusSize.observe(document.getElementById('app'));
+    } else {
+      plusSize.disconnect();
+      if (plusList.contains(document.activeElement)) beforePlus?.focus({ preventScroll: true });
+    }
+    plusList.hidden = !isOpen;
+    setAttr(plusButton, 'aria-expanded', String(isOpen));
   }
 
   /** 열린 주제나 사용자가 바뀌었으면 입력칸을 그 주제의 초안으로 바꾼다. @returns {boolean} 바뀌었는지 */
@@ -393,8 +463,7 @@ export function mountComposer(root, deps) {
     topicId = state.topicId;
     topic = null;
     recalled = 0;
-    pickerOpen = false;
-    steerOpen = false;
+    popup = null;
     shownSends = null;
     typing.write(draftOf(store.get()).text);
     return true;
@@ -429,13 +498,14 @@ export function mountComposer(root, deps) {
       field.dataset.text = '';
       setText(notice, '');
       renderRecipients(NOBODY);
+      renderPlus();
       menu?.close();
       return;
     }
     topic = state.topics.items.find((item) => item.id === topicId) || session.currentTopic() || topic;
     noteOwner(state);
     view = look(state);
-    steerOpen &&= view.mode === 'queue' && view.canSend;
+    if (popup === 'steer' && !(view.mode === 'queue' && view.canSend)) popup = null;
 
     if (field.dataset.text !== view.text) field.dataset.text = view.text;
     setAttr(input, 'placeholder', placeholderFor(topic, view.recipients, state.head));
@@ -445,14 +515,14 @@ export function mountComposer(root, deps) {
     notice.classList.toggle('composer-hint', !view.isError);
     attachButton.disabled = !view.canAttach;
     recallButton.disabled = !view.canRecall;
-    recallButton.hidden = view.showsSend && view.showsStop && !view.canRecall; // 버튼이 둘 서면 모델 이름이 보일 자리를 내준다.
+    renderPlus();
     sendButton.hidden = !view.showsSend;
     sendButton.disabled = !view.canSend;
     sendButton.dataset.mode = view.mode;
     setAttr(sendButton, 'aria-label', view.mode === 'queue' ? '대기열에 보내기, 길게 누르면 끼워 넣기' : '보내기');
     stopButton.hidden = !view.showsStop;
     stopButton.disabled = stopping === topicId;
-    steerButton.hidden = !steerOpen;
+    steerButton.hidden = popup !== 'steer';
     if (menu) renderMenu(state);
   }
 
@@ -467,7 +537,10 @@ export function mountComposer(root, deps) {
 
   input.addEventListener('compositionstart', typing.start);
   input.addEventListener('compositionend', typing.end);
-  input.addEventListener('input', (event) => edit(() => typing.input(event.inputType)));
+  input.addEventListener('input', (event) => {
+    if (popup === 'plus') popup = null; // 다시 쓰기 시작했다.
+    edit(() => typing.input(event.inputType));
+  });
   input.addEventListener('keydown', (event) => {
     if (event.isComposing || event.keyCode === 229) return; // 조합 중에는 어떤 키도 가로채지 않는다.
     if (menu.handleKey(event) || event.key !== 'Enter' || !(event.metaKey || event.ctrlKey)) return;
@@ -495,20 +568,27 @@ export function mountComposer(root, deps) {
   });
   for (const type of ['pointerup', 'pointercancel', 'pointerleave']) sendButton.addEventListener(type, release);
   sendButton.addEventListener('click', () => {
-    if (!held || !steerOpen) submit('queue');
+    if (!held || popup !== 'steer') submit('queue');
     held = false;
   });
   sendButton.addEventListener('contextmenu', (event) => {
     event.preventDefault();
     openSteer();
   });
-  const closeSteer = (event) => {
-    if (!steerOpen || (event.type === 'keydown' ? event.key !== 'Escape' : actions.contains(event.target))) return;
-    steerOpen = false;
-    render();
+  /** 끼워 넣기와 더하기 목록은 바깥을 누르면 닫힌다. */
+  const pressed = ({ target }) => {
+    pointed = plusButton.contains(target);
+    if (popup === 'steer' && !actions.contains(target)) show(null);
+    else if (popup === 'plus' && !plusList.contains(target) && !plusButton.contains(target)) show(null);
   };
-  document.addEventListener('pointerdown', closeSteer, true);
-  document.addEventListener('keydown', closeSteer, true);
+  const typed = (event) => {
+    pointed = false;
+    if (event.isComposing || event.keyCode === 229) return;
+    if (popup === 'plus') plusKey(event);
+    else if (popup === 'steer' && event.key === 'Escape') show(null);
+  };
+  document.addEventListener('pointerdown', pressed, true);
+  document.addEventListener('keydown', typed, true);
 
   // 버튼을 눌러도 입력칸의 초점과 키보드를 유지한다. 대기 글의 본문은 골라 복사할 수 있게 둔다.
   const keepFocus = (event) => {
@@ -521,10 +601,11 @@ export function mountComposer(root, deps) {
   render();
   const unsubscribe = store.subscribe(refresh); // 아래 부품들보다 먼저 그려 그들이 새 view를 읽게 한다.
   const strip = mountStrip(stripRoot, deps, () => topicId);
-  const unmountSettings = mountSettingChips(settingsRoot, deps, () => {
+  const chosenSettings = mountSettingChips(settingsRoot, deps, () => {
     const profile = topicId === null ? null : view.recipients.profile;
     return profile === null ? null : { topicId, profile };
-  });
+  }, plusButton);
+  plusList.append(...chosenSettings.items);
   menu = createMenu(card, {
     read: () => ({
       text: input.value, caret: input.selectionStart, members: view?.recipients.members ?? [],
@@ -544,10 +625,11 @@ export function mountComposer(root, deps) {
       release();
       menu.destroy();
       strip.destroy();
-      unmountSettings();
+      chosenSettings.destroy();
+      plusSize.disconnect();
       document.removeEventListener('selectionchange', caretMoved);
-      document.removeEventListener('pointerdown', closeSteer, true);
-      document.removeEventListener('keydown', closeSteer, true);
+      document.removeEventListener('pointerdown', pressed, true);
+      document.removeEventListener('keydown', typed, true);
       root.replaceChildren();
     },
   };
