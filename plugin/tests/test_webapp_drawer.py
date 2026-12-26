@@ -1,4 +1,4 @@
-"""웹앱의 왼쪽 서랍과 새 대화 화면(수준 2): 실제 플러그인 라우터 + 가짜 직원 + 시험 전용 Chromium.
+"""웹앱의 서랍과 새 대화 화면(수준 2): 실제 플러그인 라우터 + 가짜 직원 + 시험 전용 Chromium.
 
 목록의 원본은 `docs/changes/webapp-drawer/design.md` 2절이고 시험 이름의 `ac2_1`은 그 표의 번호다. 실행 조건은 test_webapp_browser.py와 같다.
 시험마다 서버와 브라우저 컨텍스트를 새로 만들므로 순서에 기대지 않고, 나눠서 동시에 돌려도 된다.
@@ -201,8 +201,8 @@ async def settled(page: Page) -> None:
 async def panel(page: Page) -> dict[str, Any]:
     return await page.evaluate("""(() => {
         const layer = document.querySelector('.drawer'), panel = layer.querySelector('.drawer-panel');
-        const {left, width} = panel.getBoundingClientRect();
-        return {shown: 'shown' in layer.dataset, open: 'open' in layer.dataset, part: 1 + left / width, width,
+        const {left, right, width} = panel.getBoundingClientRect(), side = layer.dataset.side ?? 'left';
+        return {shown: 'shown' in layer.dataset, open: 'open' in layer.dataset, side, part: 1 - (side === 'left' ? -left : right - innerWidth) / width, width,
             shade: Number(getComputedStyle(layer.querySelector('.drawer-shade')).opacity)};
     })()""")
 
@@ -272,18 +272,21 @@ async def move(page: Page, start: tuple[float, float], dx: float, dy: float, ms:
 
 
 async def drag(page: Page, start: tuple[float, float], dx: float, dy: float = 0, *, ms: float = 250, calm: bool = True) -> None:
-    """한 손가락으로 밀고 뗀다. `calm`이면 잠깐 멈췄다 떼어 튕긴 것으로 읽히지 않게 한다.
+    """한 손가락으로 밀고 뗀다. `calm`이면 잠깐 멈췄다 떼어 튕긴 것으로 읽히지 않게 하고, 아니면 멈춤 없이 한 번에 튕긴다.
 
-    밀기는 알아본 자리부터 센다. 화면이 바빠 앞의 움직임이 한 번에 몰리면 그만큼 짧아지므로 첫 12px이 전해진 뒤에 마저 움직인다.
+    천천히 밀 때는 첫 12px이 전해진 뒤에 마저 움직인다. 튕길 때 그렇게 기다리면 그 멈춤이 빠르기에 섞여 느린 밀기가 된다.
     """
+    if not calm:
+        await touch(page, "touchStart", start)
+        await move(page, start, dx, dy, ms, lifts=True)
+        return
     first = 12 / max(abs(dx), abs(dy))
     await touch(page, "touchStart", start)
     await move(page, start, dx * first, dy * first, 32)
     await frames(page, 1)
-    await move(page, (start[0] + dx * first, start[1] + dy * first), dx * (1 - first), dy * (1 - first), ms, lifts=not calm)
-    if calm:
-        await asyncio.sleep(0.1)
-        await touch(page, "touchEnd")
+    await move(page, (start[0] + dx * first, start[1] + dy * first), dx * (1 - first), dy * (1 - first), ms)
+    await asyncio.sleep(0.1)
+    await touch(page, "touchEnd")
 
 
 async def tap_at(page: Page, x: float, y: float) -> None:
@@ -384,6 +387,112 @@ async def test_ac2_1_the_drawer_follows_the_finger_and_settles_by_distance_or_sp
         assert await page.count(css("rate-good")) == 1  # 밀기는 누름이 아니라 지난 답의 도구를 꺼내지 않는다
 
 
+# -- 오른쪽 서랍: 지금 프로젝트의 주제 --------------------------------------------------------------------------------
+async def many_topics(s: Room) -> None:
+    """관제실에 주제가 서른 개 있고, 다른 프로젝트에도 섞여 있다."""
+    await seeded(s)
+    for n in range(28):
+        topic = await s.add_topic(s.project, f"상담 {n + 1:02}", 60 + n)
+        s.server.store.run("UPDATE topics SET flight_no = ? WHERE id = ?", (-1 - n, topic))
+
+
+CALLS = ["오늘 할 일", "내일 할 일", *(f"상담 {n + 1:02}" for n in range(28))]
+LIST_TOP = "document.querySelector('.drawer-scroll').scrollTop"
+
+
+@async_test
+async def test_ac2_5_the_right_drawer_lists_the_topics_of_this_project_and_keeps_its_place(browser, hermes_home):
+    async with opened(browser, hermes_home, before=many_topics) as s:
+        page = s.page
+        bubble = await spot(page, TEXT, ANSWER)
+        await touch(page, "touchStart", (380, bubble[1]))
+        await move(page, (380, bubble[1]), -12, 0, 32)
+        await frames(page)
+        await move(page, (368, bubble[1]), -88, 0, 150)
+        await frames(page)
+        half = await panel(page)
+        assert half["side"] == "right" and half["shown"] and not half["open"] and half["part"] * half["width"] == pytest.approx(88, abs=1), half
+        await asyncio.sleep(0.1)
+        await touch(page, "touchEnd")
+        await is_closed(page)
+
+        await drag(page, bubble, -170)
+        await is_open(page)
+        await lists(page, *CALLS)
+        assert [await page.count(what) for what in (PROJECT, SEARCH, css("drawer-back"), css("drawer-account"))] == [0, 0, 0, 0]
+        assert await page.attrs(css("drawer-new"), "aria-label") == ["관제실에 새 주제"]
+        box = await page.box(DRAWER)
+        assert (box["left"], box["right"]) == (WIDTH - 328, WIDTH), box
+        await page.shot("drawer-right")
+
+        # 고르면 바로 열리고, 다시 밀면 보던 자리다.
+        await page.evaluate(LIST_TOP + " = 700")
+        await frames(page)
+        await page.tap(ROW, "상담 15")
+        await is_closed(page)
+        await page.shows(TITLE, "상담 15")
+        middle = (300, 500)
+        await drag(page, middle, -60, ms=64, calm=False)
+        await is_open(page)
+        await lists(page, *CALLS)
+        assert await page.evaluate(LIST_TOP) == 700
+        assert await page.texts(ROW + '[aria-current="true"] .drawer-name') == ["상담 15"]
+        await drag(page, (150, 500), 170)
+        await is_closed(page)
+
+        # 왼쪽 서랍은 전처럼 최근 대화와 프로젝트다.
+        await drag(page, (60, 500), 170)
+        await is_open(page)
+        assert (await panel(page))["side"] == "left"
+        await lists(page, *SEEDED[:4])
+        await page.shows(PROJECT, "회계 정리")
+        await close_drawer(page)
+
+        # 닫혀 있는 동안 온 주제도 다시 열면 맨 위에 있다. 바깥을 누르거나 Esc로도 닫힌다.
+        await s.add_topic(s.project, "새 손님", 0)
+        await drag(page, middle, -170)
+        await is_open(page)
+        await lists(page, "새 손님", *CALLS)
+        await tap_at(page, 20, 400)
+        await is_closed(page)
+        await drag(page, middle, -170)
+        await is_open(page)
+        await press(page, "Escape")
+        await is_closed(page)
+
+        # 다른 프로젝트로 옮기면 그 프로젝트의 주제다.
+        await open_drawer(page)
+        await page.tap(ROW, "영수증 모으기")
+        await is_closed(page)
+        await page.shows(TITLE, "영수증 모으기")
+        await drag(page, middle, -170)
+        await is_open(page)
+        await lists(page, "영수증 모으기", "분기 계획")
+        assert await page.evaluate(LIST_TOP) == 0
+
+
+@async_test
+@pytest.mark.parametrize("name, screen", [
+    ("top0", {"width": WIDTH, "height": HEIGHT - 59, "insets": {"top": 0, "bottom": 34, "left": 0, "right": 0}}), ("small", {"width": 320, "height": 568}),
+    ("landscape", LANDSCAPE)])
+async def test_ac2_5_the_right_drawer_fits_every_screen(browser, hermes_home, name, screen):
+    async with opened(browser, hermes_home, before=many_topics, screen=screen, scheme="light") as s:
+        page = s.page
+        await drag(page, (screen["width"] - 80, screen["height"] / 2), -170)
+        await is_open(page)
+        await lists(page, *CALLS)
+        await page.shot(f"drawer-right-{name}")
+        safe = (screen.get("insets") or SAFE_AREA)
+        fits = await page.evaluate("""(() => {
+            const panel = document.querySelector('.drawer-panel').getBoundingClientRect(), scroll = document.querySelector('.drawer-scroll');
+            const inside = [...document.querySelectorAll('.drawer-new, .drawer-path-name, .drawer-row')].filter((node) => node.getClientRects().length).map((node) => node.getBoundingClientRect());
+            return {left: panel.left, right: Math.max(...inside.map((box) => box.right)), start: Math.min(...inside.map((box) => box.left)), wide: scroll.scrollWidth - scroll.clientWidth,
+                name: document.querySelector('.drawer-path-name').getBoundingClientRect().right, add: document.querySelector('.drawer-new').getBoundingClientRect().left};
+        })()""")
+        assert fits["left"] >= 52 and fits["wide"] == 0 and fits["start"] >= fits["left"] + 14 and fits["name"] <= fits["add"], fits
+        assert fits["right"] <= screen["width"] - safe["right"] - 14, fits
+
+
 async def artifact_chat(s: Room) -> None:
     await s.answer('만들었어요.\n\n````hejo-artifact id="trip" type="document" title="여행 일정"\n# 1일 차\n````\n')
 
@@ -407,6 +516,7 @@ async def test_ac2_2_places_and_gestures_that_must_not_open_the_drawer(browser, 
         await page.type(INPUT, "쓰던 글")
         async with never_opens(page, "입력칸"):
             await drag(page, (140, (await spot(page, INPUT))[1]), 170)
+            await drag(page, (240, (await spot(page, INPUT))[1]), -170)
         await page.evaluate("document.activeElement.blur()")
 
         await page.evaluate(f"{SCROLLER}.scrollTop = {SCROLLER}.scrollHeight")
@@ -423,6 +533,8 @@ async def test_ac2_2_places_and_gestures_that_must_not_open_the_drawer(browser, 
         async with never_opens(page, "글자를 고른 상태"):
             await page.evaluate("getSelection().selectAllChildren([...document.querySelectorAll('.chatrow-text')].at(-1))")
             await drag(page, bubble, 170)
+            await page.evaluate("getSelection().selectAllChildren([...document.querySelectorAll('.chatrow-text')].at(-1))")
+            await drag(page, bubble, -110)
             await page.evaluate("getSelection().removeAllRanges()")
         async with never_opens(page, "두 손가락"):
             both = (bubble, (bubble[0], bubble[1] + 60))
@@ -436,8 +548,6 @@ async def test_ac2_2_places_and_gestures_that_must_not_open_the_drawer(browser, 
             await move(page, bubble, 170, 0, 250)
             await touch(page, "touchEnd")
         await page.evaluate("getSelection().removeAllRanges()")
-        async with never_opens(page, "왼쪽 밀기"):
-            await drag(page, bubble, -150)
 
         await drag(page, bubble, 170)  # 같은 자리에서 같은 손짓이면 열린다
         await is_open(page)
@@ -1119,6 +1229,14 @@ async def test_ac3_3_a_banner_over_the_open_drawer_leaves_the_search_free(browse
         banner, field = await banner_arrives(s)
         assert banner["top"] >= field["bottom"], (banner, field)
         await spot(page, SEARCH)
+        await keyboard(page, None)
+        await page.tap(css("banner-close"))
+        await page.gone(css("banner"))
+
+        await page.tap(PROJECT, "회계 정리")  # 프로젝트 안에서는 '뒤로'도 가리지 않는다
+        await page.shows(css("drawer-back"))
+        banner, _ = await banner_arrives(s)
+        assert banner["top"] >= (await page.box(css("drawer-back")))["bottom"], banner
 
 
 OFFICE_TEXT = "document.querySelector('.office').getAttribute('aria-label').replace('관제실, ', '')"

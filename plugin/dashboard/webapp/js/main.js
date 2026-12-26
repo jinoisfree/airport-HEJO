@@ -80,7 +80,7 @@ function bindLayers(app, byId, { store, ui }) {
     byId('artifact').inert = isCovered || confirm !== null || sheet !== null;
     const isUnder = isCovered || confirm !== null || sheet !== null || artifact !== null;
     byId('drawer').inert = isUnder || !drawer;
-    byId('room').inert = isUnder || drawer;
+    byId('room').inert = isUnder || Boolean(drawer);
   };
   apply();
   ui.onChange(apply); // 창 부품보다 먼저 등록한다. 뒤 화면이 풀린 다음에 초점이 돌아간다.

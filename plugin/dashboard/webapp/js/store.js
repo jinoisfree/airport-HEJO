@@ -339,7 +339,8 @@ function applyTopicEvent(state, topic) {
 
 const CUSTOMER_WAITS = Object.freeze(['HOLDING', 'PAGING']);
 const descending = (a, b) => (a < b ? 1 : a > b ? -1 : 0);
-const byRecent = (a, b) => descending(a.last_message_at ?? a.created_at, b.last_message_at ?? b.created_at) || descending(a.created_at, b.created_at);
+/** 마지막 글의 최근순 */
+export const byRecent = (a, b) => descending(a.last_message_at ?? a.created_at, b.last_message_at ?? b.created_at) || descending(a.created_at, b.created_at);
 
 /** 줄 하나를 넣거나 새 값으로 바꾸고 다시 정렬한다. 마지막 글의 때는 뒤로 가지 않는다. */
 function putRow(items, topic) {

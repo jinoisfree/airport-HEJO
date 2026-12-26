@@ -84,7 +84,7 @@ export function mountHeader({ bar, tools, call }, { store, session, ui, window }
     // 프로젝트를 모르는 글은 아직 서버에 묻는 중이다. 세지 않는 금융 대화일 수 있어 알 때까지 켜지 않는다.
     dot.hidden = !Object.entries(state.unread).some(([id, { projectId }]) => id !== state.topicId && projectId !== null);
     open.setAttribute('aria-label', `${name}, ${status.textContent}${dot.hidden ? '' : ', 다른 대화에 새 글'}. 대화 목록 열기`);
-    open.setAttribute('aria-expanded', String(state.drawer));
+    open.setAttribute('aria-expanded', String(state.drawer === 'left'));
   }
 
   function renderWaiting(state) {

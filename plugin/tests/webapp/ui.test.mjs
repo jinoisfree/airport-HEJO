@@ -40,7 +40,18 @@ test('서랍은 바뀐 그 순간 한 번씩 알리고, 그 위에 창을 열어
   ui.close();
   ui.closeDrawer();
   ui.closeDrawer();
-  assert.deepEqual(seen, [[true, null], [true, 'topicmenu'], [true, null], [false, null]]);
+  assert.deepEqual(seen, [['left', null], ['left', 'topicmenu'], ['left', null], [false, null]]);
+});
+
+test('오른쪽 서랍은 열린 프로젝트가 있을 때만 열리고, 열린 서랍은 다른 쪽으로 바뀌지 않는다', () => {
+  const { store, ui } = setup();
+  store.update((state) => ({ ...state, phase: 'ready' }));
+  ui.openDrawer('right');
+  assert.equal(store.get().drawer, false);
+  store.update((state) => ({ ...state, projectId: 'p' }));
+  ui.openDrawer('right');
+  ui.openDrawer('left');
+  assert.equal(store.get().drawer, 'right');
 });
 
 test('창·확인·결과물이 열려 있으면 서랍은 열리지 않고, 로그아웃하면 닫힌다', () => {

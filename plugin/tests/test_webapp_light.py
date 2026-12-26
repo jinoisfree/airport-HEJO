@@ -809,6 +809,14 @@ async def _drawer_project(s: Stage) -> None:
     await pick_project(s.page, s.world.project_id)
 
 
+@scene("drawer-right", "drawer-new", "topic-item", within=DRAWER)
+async def _drawer_right(s: Stage) -> None:
+    await s.env.ok(await s.env.post(f"/projects/{s.project}/topics", {"title": "내일 할 일"}), 201)
+    await s.page.swipe(".chat-scroll", -200, 0)
+    await s.page.shows(css("topic-item"), "내일 할 일")
+    await s.page.until(lambda: s.page.evaluate("document.querySelector('.drawer-panel').getBoundingClientRect().right === innerWidth"), "오른쪽 서랍이 다 열림")
+
+
 @scene("drawer-empty", "drawer-back", "drawer-new", within=".drawer-scroll", before=no_topic)
 async def _drawer_empty(s: Stage) -> None:
     await pick_project(s.page, s.project)

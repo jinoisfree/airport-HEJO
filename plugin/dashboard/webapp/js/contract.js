@@ -174,7 +174,7 @@ export function errorText(error) {
  *   skipped는 카드에서 체크를 끈 줄, undoSent는 맥 앱에 되돌리기를 보내고 결과를 기다림
  * @property {Object<string, 'send'|'deny'>} smsAnswers           session.js. 문자 카드 id → 눌러서 결과를 기다리는 단추
  * @property {{name: string, arg: any}|null} sheet               ui.js
- * @property {boolean} drawer                                    ui.js. 왼쪽 서랍이 열려 있음
+ * @property {'left'|'right'|false} drawer                       ui.js. 열려 있는 서랍의 쪽
  * @property {{id: number, text: string, tone: 'info'|'error'}|null} toast   ui.js
  * @property {{id: number, title: string, body: string, action: string, danger: boolean}|null} confirm   ui.js
  * @property {Object<string, {value: object|null, loading: boolean, saving: boolean, error: (ErrorInfo & {step: 'save'|'load'})|null, notice: string|null}>} settings   settings.js. 열쇠는 'topicId/profile'

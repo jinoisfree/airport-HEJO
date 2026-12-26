@@ -1,9 +1,9 @@
-// 왼쪽 서랍: 검색과 새 주제, 최근 대화, 프로젝트, 연결·알림·계정.
+// 서랍. 왼쪽은 검색과 새 주제, 최근 대화, 프로젝트, 연결·알림·계정이고 오른쪽은 지금 프로젝트의 주제다. 한 번에 한쪽만 나오므로 같은 판을 쓴다.
 // 밀기의 판정은 swipe.js, 열렸는지는 state.drawer, 목록의 내용은 state.recents와 state.found가 갖는다. 여기서는 그리고 움직인다.
 import { STATUS_TONE, errorText } from '../contract.js';
 import { marksOf, topicSummary } from '../counts.js';
 import { h, icon, setText } from '../dom.js';
-import { waitingTopicIds } from '../store.js';
+import { byRecent, waitingTopicIds } from '../store.js';
 import { bindSwipe } from '../swipe.js';
 
 const FIRST_ROWS = 4;
@@ -96,15 +96,15 @@ function recentsNote({ recents, projects, projectId, stream, head }) {
   return !loading && isLost({ stream }) ? { text: '최신 상태를 확인할 수 없어요.', canReload: true } : { text: '불러오는 중' };
 }
 
-/** 검색 결과나 프로젝트 안 목록의 안내. */
-function foundNote(found, isSearch) {
-  if (!found || (found.loading && !found.items.length)) return { text: isSearch ? '찾는 중' : '불러오는 중' };
-  const { items, loading, error, truncated } = found;
+/** 검색 결과나 프로젝트 안 목록의 안내. count는 지금 보이는 줄 수다. */
+function foundNote(found, { isSearch, side, count }) {
+  if (!found || found.loading) return count ? null : { text: isSearch ? '찾는 중' : '불러오는 중' };
+  const { items, error, truncated } = found;
   if (error) return { text: isSearch ? '검색하지 못했어요.' : '주제를 읽지 못했어요.', reason: errorText(error), canReload: true };
-  if (loading) return null;
   if (!items.length) return { text: isSearch ? '검색 결과가 없어요.' : '주제가 없어요.', isEmpty: true };
   if (!truncated) return null;
-  return { text: isSearch ? `최근 ${items.length}개만 보여요. 검색어를 더 적어 보세요.` : `최근 ${items.length}개만 보여요. 오래된 주제는 검색으로 찾아 주세요.` };
+  const advice = isSearch ? '검색어를 더 적어 보세요.' : side === 'right' ? '오래된 주제는 왼쪽 서랍에서 검색해 주세요.' : '오래된 주제는 검색으로 찾아 주세요.';
+  return { text: `최근 ${items.length}개만 보여요. ${advice}` };
 }
 
 /**
@@ -117,7 +117,8 @@ export function mountDrawer(root, { store, session, ui, timers, now, window }, {
 
   let drawn = null;        // 마지막으로 그린 상태
   let { epoch } = store.get();
-  let isOpen = false;      // 마지막으로 맞춘 state.drawer
+  let opened = false;      // 마지막으로 맞춘 state.drawer
+  let side = 'left';       // 보이는 쪽. 닫혀 있으면 왼쪽이다
   let isShown = false;     // 조금이라도 보이는가. 닫히는 움직임이 끝나야 거짓이 된다
   let closing = null;      // 닫히는 움직임을 기다리는 타이머
   let shift = null;        // 끄는 중이면 손가락의 값에 더할 양. 움직이던 서랍을 잡아도 그 자리에서 이어진다
@@ -125,7 +126,8 @@ export function mountDrawer(root, { store, session, ui, timers, now, window }, {
   let opener = null;
 
   let query = '';          // 찾고 있는 말. 비면 검색이 아니다
-  let inProject = null;    // 서랍 안에서 들어간 프로젝트
+  let inProject = null;    // 서랍 안에서 들어간 프로젝트. 오른쪽 서랍은 늘 그 안이다
+  let spot = null;         // 오른쪽 서랍을 닫을 때 보던 자리 {projectId, top}
   let isAll = false;       // '더 보기'를 눌렀다
   let homeTop = 0;         // 처음 화면의 스크롤 자리
   let typing = null;       // 검색 입력이 멈추기를 기다리는 타이머
@@ -316,6 +318,14 @@ export function mountDrawer(root, { store, session, ui, timers, now, window }, {
 
   const find = () => session.findTopics(query ? { q: query } : { projectId: inProject });
 
+  /** 프로젝트 안이나 검색 결과의 줄. 오른쪽 서랍은 다 읽기 전에도 이미 가진 주제를 보인다. */
+  function foundRows({ found: list, projectId, topics }) {
+    if (isHome()) return [];
+    const isWaiting = !list || (!list.items.length && (list.loading || list.error));
+    if (side === 'right' && isWaiting && inProject === projectId) return topics.items.toSorted(byRecent);
+    return list?.items ?? [];
+  }
+
   /** 처음 화면·프로젝트 안·검색 사이를 옮긴다. 처음 화면은 떠날 때의 스크롤 자리로 돌아온다. */
   function moveTo(next) {
     if (isHome()) homeTop = scroll.scrollTop;
@@ -430,13 +440,13 @@ export function mountDrawer(root, { store, session, ui, timers, now, window }, {
 
   // ---- 그리기 ----
 
-  const top = h('div', { class: 'drawer-top' },
-    h('div', { class: 'drawer-tools' }, h('label', { class: 'drawer-field' }, icon('search'), search, erase), create), path);
+  const field = h('label', { class: 'drawer-field' }, icon('search'), search, erase);
+  const top = h('div', { class: 'drawer-top' }, h('div', { class: 'drawer-tools' }, field, create), path);
   const scroll = h('div', { class: 'drawer-scroll' }, top, home, results);
+  const foot = h('div', { class: 'drawer-foot' }, problem, person,
+    h('div', { class: 'drawer-line' }, h('div', { class: 'drawer-link' }, stream, reconnect), notify, account));
   const shade = h('div', { class: 'drawer-shade', testid: 'drawer-shade', on: { click: () => ui.closeDrawer() } });
-  const panel = h('section', { class: 'drawer-panel', testid: 'drawer', role: 'dialog', 'aria-modal': 'true', 'aria-label': '대화 목록', tabindex: '-1' },
-    scroll, h('div', { class: 'drawer-foot' }, problem, person,
-      h('div', { class: 'drawer-line' }, h('div', { class: 'drawer-link' }, stream, reconnect), notify, account)));
+  const panel = h('section', { class: 'drawer-panel', testid: 'drawer', role: 'dialog', 'aria-modal': 'true', tabindex: '-1' }, scroll, foot);
   const layer = h('div', { class: 'drawer' }, shade, panel);
 
   function draw() {
@@ -456,10 +466,14 @@ export function mountDrawer(root, { store, session, ui, timers, now, window }, {
     home.hidden = !isHome();
     results.hidden = isHome();
     path.hidden = isHome();
-    back.hidden = Boolean(query);
-    setText(pathName, query ? '검색 결과' : state.projects.find((project) => project.id === inProject)?.name ?? '');
-    found.draw(isHome() ? [] : list?.items ?? [], { isRead: Boolean(list) && !list.loading && !list.error }, context);
-    foundNotes.draw(isHome() ? null : foundNote(list, Boolean(query)));
+    back.hidden = Boolean(query) || side === 'right';
+    field.hidden = side === 'right';
+    foot.hidden = side === 'right';
+    const name = state.projects.find((project) => project.id === inProject)?.name ?? '';
+    setText(pathName, query ? '검색 결과' : name);
+    panel.setAttribute('aria-label', side === 'right' ? `${name} 주제` : '대화 목록');
+    const shown = found.draw(foundRows(state), { isRead: Boolean(list) && !list.loading && !list.error }, context);
+    foundNotes.draw(isHome() ? null : foundNote(list, { isSearch: Boolean(query), side, count: shown }));
 
     const project = state.projects.find((item) => item.id === target(state));
     create.setAttribute('aria-label', project ? `${project.name}에 새 주제` : '새 주제');
@@ -489,11 +503,24 @@ export function mountDrawer(root, { store, session, ui, timers, now, window }, {
 
   // ---- 여닫기 ----
 
-  function show() {
+  /** 판을 그쪽 바깥에 둔다. 움직임을 끄고 옮겨야 화면을 가로질러 날아가지 않는다. */
+  function turn(next) {
+    side = next;
+    layer.dataset.dragging = '';
+    layer.dataset.side = next;
+    panel.getBoundingClientRect();
+    delete layer.dataset.dragging;
+  }
+
+  function show(next) {
     timers.clear(closing);
     closing = null;
-    if (isShown) return;
+    if (isShown && side === next) return;
+    if (isShown) hide(); // 다른 쪽이 아직 닫히는 중이다
+    if (side !== next) turn(next);
+    if (next === 'right') inProject = store.get().projectId;
     draw(); // 때의 글까지 지금 값으로 바꾼 뒤에 보인다
+    if (next === 'right') scroll.scrollTop = spot?.projectId === inProject ? spot.top : 0;
     isShown = true;
     layer.inert = false;
     layer.dataset.shown = '';
@@ -505,42 +532,48 @@ export function mountDrawer(root, { store, session, ui, timers, now, window }, {
     isShown = false;
     layer.inert = true;
     delete layer.dataset.shown;
+    if (side === 'right') {
+      spot = { projectId: inProject, top: scroll.scrollTop };
+      turn('left');
+    }
     reset();
   }
 
   /** state.drawer가 말하는 자리로 보낸다. 끌던 자리에서 이어서 움직이는 것은 CSS가 한다. */
   function settle() {
     shift = null;
-    if (isOpen) show();
+    if (opened) show(opened);
     delete layer.dataset.dragging;
-    if (isOpen) layer.dataset.open = '';
+    if (opened) layer.dataset.open = '';
     else delete layer.dataset.open;
     panel.style.removeProperty('transform');
     shade.style.removeProperty('opacity');
-    if (!isOpen && isShown) closing ??= timers.set(hide, CLOSE_MS);
+    if (!opened && isShown) closing ??= timers.set(hide, CLOSE_MS);
   }
 
   /** 지금 화면에 보이는 정도(0~1). 여닫히는 중이면 그 사이 값이다. */
   function shownPart() {
     const { left, width } = panel.getBoundingClientRect();
-    return width ? clamp(1 + (left - layer.getBoundingClientRect().left) / width) : Number(isOpen);
+    const place = layer.getBoundingClientRect();
+    const hidden = side === 'left' ? place.left - left : left + width - place.left - place.width;
+    return width ? clamp(1 - hidden / width) : Number(Boolean(opened));
   }
 
-  function onDrag(progress) {
+  function onDrag(progress, next) {
     if (shift === null) {
       dropHold();
-      if (!isOpen && room.contains(document.activeElement)) document.activeElement.blur(); // 키보드를 닫는다
-      show();
-      shift = shownPart() - Number(isOpen);
+      if (!opened && room.contains(document.activeElement)) document.activeElement.blur(); // 키보드를 닫는다
+      show(next);
+      shift = shownPart() - Number(Boolean(opened));
       layer.dataset.dragging = '';
     }
     const part = clamp(progress + shift);
-    panel.style.setProperty('transform', `translateX(${(part - 1) * 100}%)`);
+    panel.style.setProperty('transform', `translateX(${(side === 'left' ? part - 1 : 1 - part) * 100}%)`);
     shade.style.setProperty('opacity', String(part));
   }
 
-  function onEnd(open) {
-    if (open) ui.openDrawer();
+  function onEnd(open, next) {
+    if (open) ui.openDrawer(next);
     else ui.closeDrawer();
     settle(); // 상태가 그대로여도 끌던 자리에서 돌아가야 한다
   }
@@ -557,10 +590,10 @@ export function mountDrawer(root, { store, session, ui, timers, now, window }, {
   /** ui가 바뀐 직후와 store의 알림 때 부른다. */
   function sync() {
     const { drawer, head, stream } = store.get();
-    if (drawer === isOpen) return;
-    isOpen = drawer;
+    if (drawer === opened) return;
+    opened = drawer;
     settle();
-    if (!isOpen) {
+    if (!opened) {
       dropHold();
       timers.clear(typing); // 닫히는 사이에 찾기 시작하지 않는다
       returnFocus();
@@ -568,6 +601,10 @@ export function mountDrawer(root, { store, session, ui, timers, now, window }, {
     }
     opener = pressed;
     panel.focus({ preventScroll: true }); // 검색칸에 두면 키보드가 뜬다
+    if (opened === 'right') {
+      find();
+      return;
+    }
     if (head.state === 'error') session.refreshHead();
     // 다른 기기에서 읽은 것은 이벤트로 오지 않는다. 연결이 끊겼으면 다시 이어질 때 읽는다.
     if (stream === 'live') session.readRecents();
@@ -583,18 +620,22 @@ export function mountDrawer(root, { store, session, ui, timers, now, window }, {
     logout.disabled = false;
     setText(logout, '로그아웃');
     if (!state.drawer) hide();
+    spot = null;
   }
 
   function render() {
     const state = store.get();
     if (state.epoch !== epoch) {
-      isOpen = state.drawer;
+      opened = state.drawer;
       settle();
       startOver(state);
     }
     sync();
     watchMaking(state);
-    if (inProject !== null && !state.projects.some((project) => project.id === inProject)) moveTo({ inProject: null });
+    if (inProject !== null && !state.projects.some((project) => project.id === inProject)) {
+      if (side === 'left') moveTo({ inProject: null });
+      else ui.closeDrawer();
+    }
     if (BRANCHES.some((key) => state[key] !== drawn[key])) draw();
   }
 
@@ -610,7 +651,7 @@ export function mountDrawer(root, { store, session, ui, timers, now, window }, {
     if (event.key !== 'Escape') return;
     event.preventDefault();
     if (search.value) eraseSearch();
-    else if (inProject !== null) leave();
+    else if (side === 'left' && inProject !== null) leave();
     else ui.closeDrawer();
   }
 
@@ -630,6 +671,8 @@ export function mountDrawer(root, { store, session, ui, timers, now, window }, {
     return !drawer && secureScreen !== null;
   };
 
+  const canOpen = (next) => next === 'left' || store.get().projectId !== null;
+
   layer.inert = true;
   root.replaceChildren(layer);
   openAccount(false);
@@ -637,7 +680,7 @@ export function mountDrawer(root, { store, session, ui, timers, now, window }, {
 
   const offs = [
     ui.onChange(sync), store.subscribe(render),
-    bindSwipe({ room, panel, shade, window, isOpen: () => store.get().drawer, isBlocked, onDrag, onEnd }),
+    bindSwipe({ room, panel, shade, window, opened: () => store.get().drawer, canOpen, isBlocked, onDrag, onEnd }),
   ];
   const listeners = [
     [room, 'click', (event) => { pressed = event.target.closest?.('button') ?? null; }, true],

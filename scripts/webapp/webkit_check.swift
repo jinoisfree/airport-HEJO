@@ -196,6 +196,26 @@ final class Check {
         try await openDrawer()
         try await closeDrawer()
         try await none("서랍을 여닫으며 움직인 것", tools + "return moved()")
+        try await slideTopics()
+        try await none("오른쪽 서랍을 여닫으며 움직인 것", tools + "return moved()")
+    }
+
+    /// 대화를 왼쪽으로 밀면 오른쪽에서 지금 프로젝트의 주제가 나온다. 손가락 대신 같은 포인터 이벤트를 보낸다.
+    func slideTopics() async throws {
+        _ = try await run("""
+            const target = document.querySelector('.chat-scroll');
+            for (const [type, clientX] of [['pointerdown', 340], ['pointermove', 320], ['pointermove', 60], ['pointerup', 60]]) {
+              target.dispatchEvent(new PointerEvent(type, {bubbles: true, cancelable: true, isPrimary: true, pointerId: 7, pointerType: 'touch', button: 0, clientX, clientY: 400}));
+            }
+            return true;
+            """)
+        try await until("오른쪽 서랍이 다 열림", """
+            const panel = document.querySelector('.drawer[data-side="right"][data-open] > .drawer-panel');
+            return panel !== null && Math.abs(panel.getBoundingClientRect().right - innerWidth) < 0.5;
+            """)
+        try await shows("topic-item")
+        try await none("오른쪽 서랍에 없어야 하는 것", "return ['project-item', 'drawer-search', 'drawer-back', 'drawer-account'].filter((id) => find(id, ''))")
+        try await closeDrawer()
     }
 
     /// 믿을 수 없는 글이 실행되거나 요소로 끼어들지 않았다. SVG는 index.html의 아이콘과 내용이 똑같은 것만 된다.

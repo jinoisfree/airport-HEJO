@@ -37,6 +37,8 @@
 #app:not([data-phase="ready"]) .notify-stack { --down: 0px; }
 /* 서랍이 열리면 검색칸 아래에 뜬다 */
 #app:has(.drawer[data-open]) .notify-stack { --down: 60px; }
+/* 왼쪽 서랍의 프로젝트 안에서는 '뒤로' 줄도 비운다 */
+#app:has(.drawer[data-open]:where(:not([data-side="right"])) :where(.drawer-path:not([hidden]))) .notify-stack { --down: 108px; }
 /* 결과물 보기의 머리는 56px, 가장 높이 올라온 창의 머리는 72px에서 끝난다 */
 #app .notify-stack[data-low][data-low] { --down: 72px; }
 .notify-place { display: grid; justify-items: center; }

@@ -9,18 +9,22 @@ const SPEED_MS = 80;
 const FLICK_PX_PER_MS = 0.3;
 const TURN = 0.4;
 const CLICK_MS = 400; // 손을 뗀 뒤 click이 늦게 오는 만큼
+const WAY = { left: 1, right: -1 }; // 서랍이 열릴 때 손가락이 가는 쪽
 const NO_SWIPE = 'input, textarea, [contenteditable], [data-swipe="off"]';
 
-/** 누른 뒤 (dx, dy)만큼 움직였다. 'drop'이면 이 손가락은 뗄 때까지 보지 않는다. ms는 누른 뒤 지난 시간이다. */
-export function judgeStart({ dx, dy, ms, isOpen }) {
-  const ahead = isOpen ? -dx : dx;
+/**
+ * 누른 뒤 (dx, dy)만큼 움직였다. 'drop'이면 이 손가락은 뗄 때까지 보지 않는다. ms는 누른 뒤 지난 시간이다.
+ * opened는 열려 있는 서랍의 쪽이거나 false다. 닫혔으면 양쪽으로, 열렸으면 그 서랍이 들어가는 쪽으로만 시작한다.
+ */
+export function judgeStart({ dx, dy, ms, opened }) {
+  const ahead = opened ? -dx * WAY[opened] : Math.abs(dx);
   const across = Math.abs(dy);
   if (ms > HOLD_MS || ahead < -SLOP_PX) return 'drop';
   if (across > SLOP_PX && across >= ahead) return 'drop';
   return ahead > SLOP_PX && ahead > across * SIDEWAYS ? 'start' : 'wait';
 }
 
-/** 끌기로 보는 거리를 지나 moved만큼 움직였을 때 열린 정도(0~1) */
+/** 끌기로 보는 거리를 지나 열리는 쪽으로 moved만큼 움직였을 때 열린 정도(0~1) */
 export function progressAt({ isOpen, moved, width }) {
   return Math.min(1, Math.max(0, (isOpen ? 1 : 0) + moved / width));
 }
@@ -39,7 +43,7 @@ export function speedOf(points) {
   return last.time > time ? (last.x - x) / (last.time - time) : 0;
 }
 
-/** 놓았을 때 열릴지. isOpen은 끌기 전의 상태다. */
+/** 놓았을 때 열릴지. isOpen은 끌기 전의 상태이고 speed는 열리는 쪽이 양수다. */
 export function judgeEnd({ isOpen, progress, speed }) {
   if (Math.abs(speed) > FLICK_PX_PER_MS) return speed > 0;
   const isTurned = (isOpen ? 1 - progress : progress) > TURN;
@@ -59,15 +63,16 @@ export function rootOf(target, roots, window) {
 }
 
 /**
- * @param {{room: HTMLElement, panel: HTMLElement, shade: HTMLElement, window: Window, isOpen: () => boolean, isBlocked: () => boolean,
- *   onDrag: (progress: number) => void, onEnd: (open: boolean) => void}} options
- *   닫혔으면 room에서 오른쪽으로, 열렸으면 panel과 shade에서 왼쪽으로 민다.
+ * @typedef {'left'|'right'} Side 서랍이 나오는 쪽
+ * @param {{room: HTMLElement, panel: HTMLElement, shade: HTMLElement, window: Window, opened: () => Side|false, canOpen: (side: Side) => boolean, isBlocked: () => boolean,
+ *   onDrag: (progress: number, side: Side) => void, onEnd: (open: boolean, side: Side) => void}} options
+ *   닫혔으면 room에서 오른쪽으로 밀어 왼쪽 서랍을, 왼쪽으로 밀어 오른쪽 서랍을 연다. 열렸으면 panel과 shade에서 반대로 밀어 닫는다.
  *   onDrag는 끄는 동안 프레임마다 한 번 부른다. 아주 빨리 튕기면 onDrag 없이 onEnd만 올 수 있다.
  *   onEnd는 끌기마다 한 번 부른다. 취소면 끌기 전 상태를 준다. off 뒤에는 둘 다 부르지 않는다.
  * @returns {() => void}
  */
-export function bindSwipe({ room, panel, shade, window, isOpen, isBlocked, onDrag, onEnd }) {
-  let finger = null; // {id, root, isOpen, x, y, time, points, drag: {x, width, progress} | null}
+export function bindSwipe({ room, panel, shade, window, opened, canOpen, isBlocked, onDrag, onEnd }) {
+  let finger = null; // {id, root, opened, x, y, time, points, drag: {side, x, width, progress} | null}
   let frame = null;
   let isEating = false;
   let eatTimer = null;
@@ -85,12 +90,14 @@ export function bindSwipe({ room, panel, shade, window, isOpen, isBlocked, onDra
 
   function begin(event) {
     const width = panel.offsetWidth;
-    if (!width || window.getSelection()?.isCollapsed === false) {
+    const way = Math.sign(event.clientX - finger.x);
+    const side = finger.opened || (way > 0 ? 'left' : 'right');
+    if (!width || window.getSelection()?.isCollapsed === false || (!finger.opened && !canOpen(side))) {
       finger = null;
       return;
     }
     // 누른 자리부터 잰다. 화면이 바빠 첫 움직임이 몰려 와도 서랍이 손가락보다 뒤처지지 않는다.
-    finger.drag = { x: finger.x + (finger.isOpen ? -GRIP_PX : GRIP_PX), width, progress: 0 };
+    finger.drag = { side, x: finger.x + way * GRIP_PX, width, progress: 0 };
     follow(event);
     isEating = true;
     try {
@@ -102,35 +109,35 @@ export function bindSwipe({ room, panel, shade, window, isOpen, isBlocked, onDra
 
   function follow(event) {
     const { drag } = finger;
-    drag.progress = progressAt({ isOpen: finger.isOpen, moved: event.clientX - drag.x, width: drag.width });
+    drag.progress = progressAt({ isOpen: Boolean(finger.opened), moved: (event.clientX - drag.x) * WAY[drag.side], width: drag.width });
   }
 
   function draw() {
     frame = null;
-    onDrag(finger.drag.progress);
+    onDrag(finger.drag.progress, finger.drag.side);
   }
 
   function finish(open) {
-    const wasDragging = finger?.drag;
+    const drag = finger?.drag;
     finger = null;
-    if (!wasDragging) return;
+    if (!drag) return;
     if (frame !== null) window.cancelAnimationFrame(frame);
     frame = null;
     eatTimer = window.setTimeout(stopEating, CLICK_MS);
-    onEnd(open);
+    onEnd(open, drag.side);
   }
 
-  const cancel = () => finish(finger?.isOpen);
+  const cancel = () => finish(Boolean(finger?.opened));
 
   function down(event) {
     cancel();
     stopEating();
     if (!event.isPrimary || event.button !== 0 || !['touch', 'pen'].includes(event.pointerType) || isBlocked()) return;
-    const open = isOpen();
-    const root = rootOf(event.target, open ? [panel, shade] : [room], window);
+    const side = opened();
+    const root = rootOf(event.target, side ? [panel, shade] : [room], window);
     if (!root) return;
     const { pointerId: id, clientX: x, clientY: y, timeStamp: time } = event;
-    finger = { id, root, isOpen: open, x, y, time, points: [{ x, time }], drag: null };
+    finger = { id, root, opened: side, x, y, time, points: [{ x, time }], drag: null };
   }
 
   function move(event) {
@@ -139,7 +146,7 @@ export function bindSwipe({ room, panel, shade, window, isOpen, isBlocked, onDra
     add(event);
     if (finger.drag) follow(event);
     else {
-      const verdict = judgeStart({ dx: event.clientX - finger.x, dy: event.clientY - finger.y, ms: event.timeStamp - finger.time, isOpen: finger.isOpen });
+      const verdict = judgeStart({ dx: event.clientX - finger.x, dy: event.clientY - finger.y, ms: event.timeStamp - finger.time, opened: finger.opened });
       if (verdict === 'drop') finger = null;
       else if (verdict === 'start') begin(event);
     }
@@ -151,7 +158,8 @@ export function bindSwipe({ room, panel, shade, window, isOpen, isBlocked, onDra
     if (!finger.drag || isBlocked()) return cancel();
     add(event);
     follow(event);
-    finish(judgeEnd({ isOpen: finger.isOpen, progress: finger.drag.progress, speed: speedOf(finger.points) }));
+    const { side, progress } = finger.drag;
+    finish(judgeEnd({ isOpen: Boolean(finger.opened), progress, speed: speedOf(finger.points) * WAY[side] }));
   }
 
   function lost(event) {

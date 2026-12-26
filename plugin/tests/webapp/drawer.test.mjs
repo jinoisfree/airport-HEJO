@@ -1,4 +1,4 @@
-// 왼쪽 서랍의 공개 결과(보이는 줄과 글자, 부르는 동작, 여닫힘)를 확인한다. 브라우저는 작은 대역으로 채우고 store·ui·swipe는 진짜를 쓴다.
+// 서랍의 공개 결과(보이는 줄과 글자, 부르는 동작, 여닫힘)를 확인한다. 브라우저는 작은 대역으로 채우고 store·ui·swipe는 진짜를 쓴다.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
@@ -172,7 +172,7 @@ function setup(t, { items = FIVE, ...own } = {}) {
     titles: () => all('topic-item').map((node) => node.dataset.topicId).join(''),
     row: (id) => all('topic-item').find((node) => node.dataset.topicId === id),
     async change(values) { patch(values); await settle(); },
-    async open() { ui.openDrawer(); await settle(); },
+    async open(side) { ui.openDrawer(side); await settle(); },
     /** 닫히는 움직임까지 끝낸다. */
     async close() { ui.closeDrawer(); lab.pass(300); await settle(); },
     pass(ms) {
@@ -431,7 +431,7 @@ test('프로젝트를 누르면 그 안의 주제가 나오고 뒤로 가면 원
   assert.equal(lab.titles(), 'abcde', '펼친 것도 그대로다');
   assert.equal(lab.scroll.scrollTop, 240);
   assert.equal(lab.store.get().found, null);
-  assert.equal(lab.store.get().drawer, true);
+  assert.equal(lab.store.get().drawer, 'left');
 });
 
 test('Esc는 검색, 프로젝트 화면, 서랍 순으로 하나씩 닫는다', async (t) => {
@@ -446,7 +446,7 @@ test('Esc는 검색, 프로젝트 화면, 서랍 순으로 하나씩 닫는다',
   assert.ok(lab.one('drawer-back'));
   escape();
   assert.equal(lab.one('drawer-back'), null);
-  assert.equal(lab.store.get().drawer, true);
+  assert.equal(lab.store.get().drawer, 'left');
   escape();
   assert.equal(lab.store.get().drawer, false);
 });
@@ -456,7 +456,7 @@ test('위에 창이 있으면 자판을 그 창에 맡긴다', async (t) => {
   await lab.open();
   lab.ui.open('notify');
   fire(lab.panel, 'keydown', { key: 'Escape' });
-  assert.equal(lab.store.get().drawer, true);
+  assert.equal(lab.store.get().drawer, 'left');
 });
 
 test('보던 프로젝트가 지워지면 처음 화면으로 돌아온다', async (t) => {
@@ -474,9 +474,9 @@ test('새 주제가 만들어지면 닫히고, 취소하거나 다른 기기 때
   assert.deepEqual(lab.store.get().sheet.arg, { projectId: 'head' });
   lab.ui.close();
   await lab.settle();
-  assert.equal(lab.store.get().drawer, true, '취소');
+  assert.equal(lab.store.get().drawer, 'left', '취소');
   await lab.change({ topicId: 'c' });
-  assert.equal(lab.store.get().drawer, true, '다른 기기');
+  assert.equal(lab.store.get().drawer, 'left', '다른 기기');
   lab.one('drawer-new').click();
   await lab.settle();
   lab.ui.close();
@@ -611,7 +611,7 @@ test('아주 빨리 튕겨 끄는 소식 없이 끝나도 열린다', async (t) 
   fire(lab.room, 'pointerdown');
   drag(lab.room, 160, 20);
   fire(lab.room, 'pointerup', { clientX: 180, timeStamp: 30 });
-  assert.equal(lab.store.get().drawer, true);
+  assert.equal(lab.store.get().drawer, 'left');
   assert.equal(lab.isVisible, true);
 });
 
@@ -629,7 +629,7 @@ test('보안 화면에서는 밀어서 열리지 않고, 열린 서랍은 밀어
   fire(lab.room, 'pointerdown');
   drag(lab.room, 160, 20);
   fire(lab.room, 'pointerup', { clientX: 180, timeStamp: 30 });
-  assert.equal(lab.store.get().drawer, true);
+  assert.equal(lab.store.get().drawer, 'left');
   lab.patch({ secureScreen: { id: 's' } });
   await lab.settle();
   fire(lab.panel, 'pointerdown', { clientX: 300 });
@@ -647,6 +647,127 @@ test('밀기가 시작되면 길게 누르기를 버린다', async (t) => {
   window.frame();
   lab.pass(500);
   assert.equal(lab.store.get().sheet, null);
+});
+
+// ── 오른쪽 서랍: 지금 프로젝트의 주제 ──
+
+const listed = (items) => ({ items, after: null, loading: false, error: null, complete: true });
+const CUSTOMERS = [topic('x', 50, { project_id: 'web' }), topic('y', 5, { project_id: 'web' }), topic('z', 30, { project_id: 'web' })];
+const right = (t, own) => setup(t, { projectId: 'web', topicId: 'y', topics: listed(CUSTOMERS), ...own });
+
+test('오른쪽 서랍에는 지금 프로젝트의 이름, 새 주제, 주제만 있다. 읽는 동안에도 가진 주제를 최근순으로 보인다', async (t) => {
+  const lab = right(t);
+  await lab.open('right');
+  assert.deepEqual(lab.named('findTopics'), [[{ projectId: 'web' }]]);
+  assert.equal(lab.layer.dataset.side, 'right');
+  assert.equal(lab.titles(), 'yzx');
+  assert.match(lab.panel.textContent, /^랜딩 페이지/);
+  assert.equal(lab.panel.getAttribute('aria-label'), '랜딩 페이지 주제');
+  for (const id of ['project-item', 'drawer-search', 'drawer-back', 'drawer-account', 'drawer-stream']) assert.equal(lab.one(id), null, id);
+  assert.doesNotMatch(lab.panel.textContent.replace(/검색 결과/g, ''), /불러오는 중/);
+  assert.equal(lab.row('y').getAttribute('aria-current'), 'true');
+  await lab.found({ items: [topic('n', 1, { project_id: 'web' }), CUSTOMERS[1], CUSTOMERS[2], CUSTOMERS[0]] });
+  assert.equal(lab.titles(), 'nyzx');
+  lab.one('drawer-new').click();
+  assert.deepEqual(lab.store.get().sheet, { name: 'newtopic', arg: { projectId: 'web' } });
+});
+
+test('오른쪽 서랍에서 고르면 닫히고, 다시 열면 보던 자리다. 프로젝트가 바뀌면 처음부터다', async (t) => {
+  const lab = right(t);
+  await lab.open('right');
+  await lab.found({ items: CUSTOMERS });
+  lab.scroll.scrollTop = 120;
+  lab.row('z').click();
+  assert.deepEqual(lab.named('selectTopic'), [['z']]);
+  assert.equal(lab.store.get().drawer, false);
+  lab.pass(300);
+  await lab.settle();
+  assert.equal(lab.store.get().found, null);
+
+  await lab.open(); // 왼쪽 서랍은 전처럼 처음 화면이다
+  assert.equal(lab.layer.dataset.side, 'left');
+  assert.equal(lab.titles(), 'abcd');
+  assert.equal(lab.all('project-item').length, 2);
+  assert.notEqual(lab.one('drawer-search'), null);
+  assert.equal(lab.scroll.scrollTop, 0);
+  await lab.close();
+
+  await lab.open('right');
+  assert.equal(lab.scroll.scrollTop, 120);
+  await lab.close();
+  await lab.change({ projectId: 'head', topicId: 'a', topics: listed([topic('a', 0)]) });
+  await lab.open('right');
+  assert.equal(lab.scroll.scrollTop, 0);
+  assert.equal(lab.titles(), 'a');
+});
+
+test('오른쪽 서랍: 읽지 못해도 가진 주제와 다시 읽기가 있고, 비면 비었다고, 넘치면 어디서 찾는지 알린다', async (t) => {
+  const lab = right(t);
+  await lab.open('right');
+  await lab.found({ error: { code: 'network', kind: 'network' } });
+  assert.equal(lab.titles(), 'yzx');
+  assert.match(lab.panel.textContent, /주제를 읽지 못했어요/);
+  lab.one('drawer-reload').click();
+  assert.equal(lab.named('findTopics').length, 2);
+  await lab.found({ items: CUSTOMERS, truncated: true });
+  assert.match(lab.panel.textContent, /최근 3개만 보여요\. 오래된 주제는 왼쪽 서랍에서 검색해 주세요\./);
+  await lab.change({ topics: listed([]) });
+  await lab.found({ items: [], truncated: false });
+  assert.match(lab.one('drawer-empty').textContent, /주제가 없어요/);
+});
+
+test('오른쪽 서랍은 Esc 한 번이나 프로젝트가 지워지면 닫힌다', async (t) => {
+  const lab = right(t);
+  await lab.open('right');
+  fire(lab.panel, 'keydown', { key: 'Escape' });
+  assert.equal(lab.store.get().drawer, false);
+  await lab.close();
+  await lab.open('right');
+  await lab.change({ projects: [PROJECTS[0]] });
+  assert.equal(lab.store.get().drawer, false);
+});
+
+test('왼쪽으로 밀면 오른쪽에서 따라 나오고 오른쪽으로 밀면 닫힌다', async (t) => {
+  const lab = right(t);
+  lab.panel.left = WIDTH; // 화면의 폭도 WIDTH인 대역이라 오른쪽 바깥이다
+  fire(lab.room, 'pointerdown', { clientX: 390 });
+  drag(lab.room, 379, 20);
+  drag(lab.room, 379 - WIDTH / 2, 40);
+  window.frame();
+  assert.equal(lab.panel.styles.transform, 'translateX(50%)');
+  assert.equal(lab.one('drawer-shade').styles.opacity, '0.5');
+  assert.equal(lab.titles(), 'yzx');
+  fire(lab.room, 'pointerup', { clientX: 379 - WIDTH / 2, timeStamp: 200 });
+  assert.equal(lab.store.get().drawer, 'right');
+  lab.panel.left = 0;
+  fire(lab.panel, 'pointerdown', { clientX: 100, timeStamp: 1000 });
+  drag(lab.panel, 111, 1020);
+  drag(lab.panel, 111 + WIDTH / 2, 1040);
+  window.frame();
+  assert.equal(lab.panel.styles.transform, 'translateX(50%)');
+  fire(lab.panel, 'pointerup', { clientX: 111 + WIDTH / 2, timeStamp: 1200 });
+  assert.equal(lab.store.get().drawer, false);
+});
+
+test('한쪽이 닫히는 사이에 다른 쪽을 열면 그쪽 내용으로 바뀐다', async (t) => {
+  const lab = right(t);
+  await lab.open('right');
+  lab.ui.closeDrawer();
+  await lab.open('left');
+  assert.deepEqual([lab.layer.dataset.side, lab.titles()], ['left', 'abcd']);
+  lab.pass(300);
+  assert.equal(lab.isVisible, true); // 앞의 닫힘이 새로 연 것을 숨기지 않는다
+  lab.ui.closeDrawer();
+  await lab.open('right');
+  assert.deepEqual([lab.layer.dataset.side, lab.titles()], ['right', 'yzx']);
+});
+
+test('열린 프로젝트가 없으면 왼쪽으로 밀어도 나오지 않는다', (t) => {
+  const lab = right(t, { projectId: null, topicId: null, topics: listed([]) });
+  fire(lab.room, 'pointerdown', { clientX: 390 });
+  drag(lab.room, 300, 20);
+  fire(lab.room, 'pointerup', { clientX: 200, timeStamp: 40 });
+  assert.deepEqual([lab.store.get().drawer, lab.isVisible], [false, false]);
 });
 
 // ── 아래 줄 ──

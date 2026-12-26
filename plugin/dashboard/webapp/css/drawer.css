@@ -1,20 +1,26 @@
-/* 왼쪽 서랍. 여닫을 때 transform과 opacity만 움직인다. 층(z-index)은 base.css의 #drawer가 갖는다 */
-.drawer { --side: 14px; --left: calc(var(--side) + var(--safe-left)); position: absolute; inset: 0; overflow: hidden; visibility: hidden; }
+/* 서랍. 왼쪽과 오른쪽(data-side)이 같은 판을 쓴다. 여닫을 때 transform과 opacity만 움직인다. 층(z-index)은 base.css의 #drawer가 갖는다 */
+.drawer { --side: 14px; --left: calc(var(--side) + var(--safe-left)); --right: var(--side); position: absolute; inset: 0; overflow: hidden; visibility: hidden; }
 .drawer[data-shown] { visibility: visible; }
 .drawer[data-shown] > * { pointer-events: auto; will-change: transform, opacity; }
 .drawer-shade { position: absolute; inset: 0; background: rgb(20 28 44 / .42); opacity: 0; transition: opacity .26s cubic-bezier(.2, .8, .2, 1); }
 .drawer-panel { position: absolute; top: 0; bottom: 0; left: 0; display: flex; flex-direction: column; width: min(calc(328px + var(--safe-left)), 100% - 52px);
-  padding: max(14px, calc(var(--safe-top) + 1px)) 0 max(8px, calc(var(--safe-bottom) - 16px)); border-radius: 0 22px 22px 0; background: var(--bg); color: var(--ink); outline: none;
+  padding: max(14px, calc(var(--safe-top) + 1px)) 0 max(8px, calc(var(--safe-bottom) - 16px)); border-radius: 0 22px 22px 0; overflow: clip; background: var(--bg); color: var(--ink); outline: none;
   box-shadow: 0 0 0 1px var(--line2), 12px 0 40px rgb(0 0 0 / .28); font-size: 15px; transform: translateX(-100%); transition: transform .26s cubic-bezier(.2, .8, .2, 1); }
+/* 오른쪽 서랍: 프로젝트 이름과 ＋가 한 줄이고 그 아래가 주제 목록이다 */
+.drawer[data-side="right"] { --left: var(--side); --right: calc(var(--side) + var(--safe-right)); }
+.drawer[data-side="right"] > .drawer-panel { right: 0; left: auto; width: min(calc(328px + var(--safe-right)), 100% - 52px); border-radius: 22px 0 0 22px;
+  box-shadow: 0 0 0 1px var(--line2), -12px 0 40px rgb(0 0 0 / .28); transform: translateX(100%); }
+.drawer[data-side="right"] .drawer-top { display: flex; align-items: center; gap: 8px; }
+.drawer[data-side="right"] .drawer-path { flex: 1 1 0; order: -1; min-width: 0; margin: 0; }
 .drawer[data-open] > .drawer-shade { opacity: 1; }
 .drawer[data-open] > .drawer-panel { transform: none; }
 .drawer[data-dragging] > * { transition: none; }
 /* 가로 밀기는 swipe.js가 받는다 */
 .drawer-shade, .drawer-panel, .drawer-scroll { touch-action: pan-y pinch-zoom; }
-.drawer-scroll { flex: 1 1 0; min-height: 0; overflow: hidden auto; overscroll-behavior: contain; padding: 0 var(--side) 12px var(--left); }
+.drawer-scroll { flex: 1 1 0; min-height: 0; overflow: hidden auto; overscroll-behavior: contain; padding: 0 var(--right) 12px var(--left); }
 
 /* 검색칸은 목록을 내려도 남는다. 보이는 높이는 40px, 누르는 높이는 44px이다 */
-.drawer-top { position: sticky; z-index: 1; top: 0; margin: 0 calc(-1 * var(--side)) 0 calc(-1 * var(--left)); padding: 10px var(--side) 12px var(--left); background: var(--bg); }
+.drawer-top { position: sticky; z-index: 1; top: 0; margin: 0 calc(-1 * var(--right)) 0 calc(-1 * var(--left)); padding: 10px var(--right) 12px var(--left); background: var(--bg); }
 .drawer-tools { display: flex; align-items: center; gap: 8px; }
 .drawer-field { position: relative; display: flex; flex: 1 1 0; align-items: center; min-width: 0; height: 44px; color: var(--dim); }
 .drawer-field::before { content: ""; position: absolute; inset: 2px 0; border-radius: 12px; background: var(--room); box-shadow: inset 0 0 0 1px var(--line2); }
