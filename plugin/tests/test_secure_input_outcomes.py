@@ -1,12 +1,51 @@
 """T11b. CDP 대상과 전송 경계의 고장 주입. 요청 값을 다시 보내거나 성공으로 추정하지 않는다."""
 
 import asyncio
+import logging
+from contextlib import asynccontextmanager
 
 import pytest
 
 from harness import async_test
-from hejo_app.head import browser_cdp as cdp
-from test_secure_input import FakePage, PAGE
+from hejo_app.head import auth_watch, browser_cdp as cdp
+from hejo_app.head.secure_input import TTL_SECONDS, SecureInputs
+from test_auth_watch import Fake, snap
+from test_secure_input import Clock, FakePage, PAGE
+
+
+@pytest.mark.parametrize("end, status", [("gone", "done"), ("cancel", "cancelled"), ("expire", "expired"),
+                                         ("gone_cancel", "cancelled"), ("gone_expire", "expired")])
+def test_wait_card_survives_failed_node_lookups(monkeypatch, caplog, end, status):
+    """노드 조회가 두 번 실패해도 카드는 기다리고, 세 번째 조회 때의 사건(실제 소멸·취소·만료)으로만 끝난다."""
+    caplog.set_level(logging.DEBUG)
+    browser, clock, secret, seen = Fake(), Clock(), "synthetic-secret-sample", []
+
+    @asynccontextmanager
+    async def opener(cdp_url):
+        yield browser
+
+    monkeypatch.setattr(auth_watch, "_open", opener)
+    store = SecureInputs(clock, poll_seconds=0.01)
+    card = store.create(profile="h", session="s", topic_id="t", mode="wait", label="승인", watch=snap("#qr"),
+                        origin="https://example.com", image=True, live=lambda: True)
+
+    def lookup(fake):
+        seen.append(card.state)
+        if len(seen) < 3:
+            return
+        if "gone" in end:
+            fake.refuse.clear()
+            fake.alive.clear()
+        if "cancel" in end:
+            assert store.cancel(card.id)
+        if "expire" in end:
+            clock.now += TTL_SECONDS
+
+    browser.refuse["DOM.resolveNode"] = secret
+    browser.on["DOM.resolveNode"] = lookup
+    assert store.wait(card) == {"status": status}
+    assert seen == ["waiting"] * 3                                        # 끝난 뒤에는 더 조회하지 않는다
+    assert store.list("t") == [] and secret not in caplog.text
 
 
 @pytest.mark.parametrize("change", ["missing", "duplicate", "socket", "loader", "parent"])

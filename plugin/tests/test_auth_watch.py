@@ -18,6 +18,9 @@ _ORIGIN = "https://example.com"
 _NODE = 7
 _SECRET = "synthetic-qr-sample"
 _BLUE, _RED = (0, 0, 255), (255, 0, 0)
+# 시험용 Chromium 145의 `DOM.resolveNode`에서 확인한 오류 문구.
+NODE_MISSING = "No node with given id found"
+NODE_OUTSIDE = "Node with given id does not belong to the document"
 
 
 def _chunk(kind, body):
@@ -103,6 +106,7 @@ class Fake:
         self.inside = {_NODE}
         self.shots = []          # 비어 있으면 현재 상자 자리에 빨간 사각형을 그린 화면을 준다
         self.fail: dict[str, BaseException] = {}
+        self.refuse: dict[str, str] = {}   # 메서드 → 브라우저가 돌려주는 오류 문구(실제 응답 해석을 거친다)
         self.on: dict[str, object] = {}
         self.slow: set[str] = set()
         self.calls: list[tuple[str, dict]] = []
@@ -118,6 +122,8 @@ class Fake:
             hook(self)
         if method in self.fail:
             raise self.fail[method]
+        if method in self.refuse:
+            return await self._refuse(method, params, session, self.refuse[method])
         if method == "Target.getTargets":
             return {"targetInfos": [dict(p) for p in self.pages]}
         if method == "Target.attachToTarget":
@@ -149,7 +155,7 @@ class Fake:
         if method == "DOM.resolveNode":
             assert params["executionContextId"] == 5
             if params["backendNodeId"] not in self.alive:
-                raise _CdpError(method)
+                return await self._refuse(method, params, session, NODE_MISSING)
             return {"object": {"objectId": f"obj:{params['backendNodeId']}"}}
         if method == "DOM.getNodeForLocation":
             assert params["ignorePointerEventsNone"] is True
@@ -161,6 +167,11 @@ class Fake:
             image = self.shots.pop(0) if self.shots else self.screen()
             return {"data": base64.b64encode(image).decode() if isinstance(image, bytes) else image}
         raise AssertionError(method)
+
+    @staticmethod
+    async def _refuse(method, params, session, message):
+        reply = {"id": 1, "sessionId": session, "error": {"code": -32000, "message": message}}
+        return await auth_watch._Cdp(_Socket([reply])).call(method, params, session)
 
     def _function(self, params):
         function = params["functionDeclaration"]
@@ -423,12 +434,33 @@ def test_popup_opened_after_snapshot_then_closed(fake):
 
 @pytest.mark.parametrize("method", ["Target.getTargets", "Target.attachToTarget", "Page.getFrameTree",
                                     "Page.getNavigationHistory", "Page.createIsolatedWorld",
-                                    "Runtime.callFunctionOn"])
+                                    "DOM.resolveNode", "Runtime.callFunctionOn"])
 @pytest.mark.parametrize("error", [_CdpError("x"), ConnectionError(), asyncio.TimeoutError(), OSError()])
 def test_transient_errors_keep_waiting(fake, method, error):
     watch = snap("#qr")
     fake.fail[method] = error
     assert changed(watch) is False
+
+
+@pytest.mark.parametrize("message", ["Session with given id not found.", "Internal error",
+                                     "Cannot find context with specified id", "", None, ["x"]])
+def test_failed_node_lookup_is_checked_again(fake, message):
+    watch = snap("#qr")
+    fake.refuse["DOM.resolveNode"] = message
+    assert changed(watch) is False
+    fake.refuse.clear()
+    assert changed(watch) is False                                        # 회복했고 노드는 그대로다
+    fake.alive.clear()
+    assert changed(watch) is True                                         # 회복한 뒤 실제 소멸을 확인했다
+
+
+def test_node_outside_document_counts_only_while_the_context_is_alive(fake):
+    """다른 문서로 옮겨진 노드와 사라진 격리 문맥은 같은 오류로 온다. 문맥이 살아 있을 때만 변화다."""
+    watch = snap("#qr")
+    fake.refuse = {"DOM.resolveNode": NODE_OUTSIDE, "Runtime.evaluate": "Cannot find context with specified id"}
+    assert changed(watch) is False
+    del fake.refuse["Runtime.evaluate"]
+    assert changed(watch) is True
 
 
 def test_malformed_replies_keep_waiting(fake):

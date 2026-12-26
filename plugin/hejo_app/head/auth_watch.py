@@ -80,6 +80,19 @@ class _CdpError(Exception):
     """CDP가 오류로 답했다. 연결 끊김·시간 초과와 구별한다."""
 
 
+class _NodeMissing(_CdpError):
+    """브라우저가 그 노드가 없다고 답했다."""
+
+
+class _NodeOutside(_CdpError):
+    """노드가 그 문맥의 문서에 속하지 않는다고 답했다. 격리 문맥이 사라졌을 때도 같은 답이 온다."""
+
+
+# Chromium은 노드 없음과 다른 실패에 같은 코드(-32000)를 주므로 고정된 문구로만 가린다. 모르는 문구는 조회 실패다.
+_NODE_ERRORS = (("No node with given id found", _NodeMissing),
+                ("Node with given id does not belong to the document", _NodeOutside))
+
+
 @dataclass(frozen=True)
 class Watch:
     """대기 카드가 지켜보는 탭. 공개 값은 불변이며 연결마다 달라지는 세션·객체 ID는 담지 않는다.
@@ -129,7 +142,9 @@ class _Cdp:
                 continue
             result = reply.get("result")
             if reply.get("sessionId") != session or "error" in reply or not isinstance(result, dict):
-                raise _CdpError(method)
+                error = reply.get("error")
+                message = error.get("message") if isinstance(error, dict) else None
+                raise next((kind for text, kind in _NODE_ERRORS if message == text), _CdpError)(method)
             return result
 
 
@@ -230,7 +245,8 @@ async def _call(conn: _Cdp, session: str, obj: str, function: str, *args: dict) 
 
 
 async def _resolve(conn: _Cdp, session: str, context: int, backend: int) -> str:
-    """노드를 격리 세계의 객체로 얻는다. 노드가 없어졌으면 `_CdpError`."""
+    """노드를 격리 세계의 객체로 얻는다. 노드가 없어졌으면 `_NodeMissing`, 문서 밖이면 `_NodeOutside`, 그 밖의 조회
+    실패는 `_CdpError`."""
     resolved = await conn.call("DOM.resolveNode", {"backendNodeId": backend, "executionContextId": context}, session)
     obj = (resolved.get("object") or {}).get("objectId")
     if not isinstance(obj, str) or not obj:
@@ -399,8 +415,11 @@ async def _changed(watch: Watch) -> bool:
         context = await _world(conn, session, state.frame_id)
         try:
             obj = await _resolve(conn, session, context, watch.node)
-        except _CdpError:
+        except _NodeMissing:
             return True                                   # 같은 문서에서 노드를 찾을 수 없다(소멸)
+        except _NodeOutside:
+            await _self_origin(conn, session, context)    # 문맥이 사라진 것이면 여기서 `_CdpError`(다시 확인)
+            return True                                   # 문맥이 살아 있으므로 노드가 다른 문서로 옮겨졌다
         return await _call(conn, session, obj, _ATTACHED_FN) is False   # 떨어져 나갔거나 다른 노드로 교체됐다
 
 
