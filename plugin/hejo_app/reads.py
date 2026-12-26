@@ -4,18 +4,18 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Callable
 
 from .constants import FINANCE_PROJECT_KIND
 from .push.rules import SILENT_MAX_BYTES, silent
 from .store import Store
 
 
-def unread_topics(store: Store) -> list[dict[str, Any]]:
-    """새 글이 있는 주제와 그 마지막 새 글의 순번. 읽은 자리 뒤의 글만 한 번 훑는다."""
+def unread_topics(store: Store, sms_cards: Callable[[str], list[Any]]) -> list[dict[str, Any]]:
+    """새 글이 있는 주제와 그 마지막 새 글의 순번. 읽은 자리 뒤의 글만 한 번 훑는다. `sms_cards`는 전달에 붙은 문자 카드를 준다."""
     # 침묵 표시인지만 알면 되므로 본문은 표시보다 길다는 것이 드러날 만큼만, 카드는 있는지만 읽는다.
     rows = store.all(
-        "SELECT t.id AS topic_id, t.project_id, m.seq, m.author_kind, m.state, substr(m.text, 1, ?) AS text, "
+        "SELECT t.id AS topic_id, t.project_id, m.seq, m.author_kind, m.state, m.delivery_id, substr(m.text, 1, ?) AS text, "
         "CASE WHEN m.card IS NOT NULL THEN 1 END AS card "
         "FROM topics t JOIN projects p ON p.id = t.project_id LEFT JOIN topic_reads r ON r.topic_id = t.id "
         "JOIN messages m ON m.topic_id = t.id AND m.seq > COALESCE(r.read_seq, 0) "
@@ -24,7 +24,8 @@ def unread_topics(store: Store) -> list[dict[str, Any]]:
         "ORDER BY t.seq, m.seq", (SILENT_MAX_BYTES + 1, FINANCE_PROJECT_KIND))
     found: dict[str, dict[str, Any]] = {}
     for row in rows:
-        if not silent(row):
+        # 문자 카드는 다른 표에 있어 표시뿐인 글일 때만 찾는다.
+        if not silent(dict(row)) or (row["delivery_id"] and sms_cards(row["delivery_id"])):
             found[row["topic_id"]] = {"topic_id": row["topic_id"], "project_id": row["project_id"], "seq": row["seq"]}
     return list(found.values())
 

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>app.hejo.messages</string>
+	<key>CFBundleName</key>
+	<string>HejoMessages</string>
+	<key>CFBundleExecutable</key>
+	<string>HejoMessages</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>헤드가 준비한 문자를 확인 카드에서 허락하면 메시지 앱으로 보냅니다.</string>
+</dict>
+</plist>

@@ -872,5 +872,24 @@
  "change-deny": {
   "branch": "HST",
   "data": []
+ },
+ "sms-card": {
+  "branch": "SMS",
+  "data": [
+   "cardId",
+   "state"
+  ]
+ },
+ "sms-state": {
+  "branch": "SMS",
+  "data": []
+ },
+ "sms-send": {
+  "branch": "SMS",
+  "data": []
+ },
+ "sms-deny": {
+  "branch": "SMS",
+  "data": []
  }
 }

@@ -2,6 +2,7 @@
 import { ApiError } from './api.js';
 import { LIMITS, TIMING, errorText } from './contract.js';
 import { openSettingSeq } from './settingchanges.js';
+import { openSmsSeq } from './smscards.js';
 import {
   advanceDeliveries, answerTopic, applyChatEvent, applyDeliveryEvent, applyEvent, clearPrivate, dropOrigins, dropRows, emptyChat, forgetMessages, hasGap,
   holdStreams, isReply, isSilent, mergeFound, mergeMessagePage, mergePending, mergeProjects, mergeRecents, mergeTopicPage, putProject, recordDeliveries,
@@ -33,6 +34,8 @@ const without = (object, key) => {
   const { [key]: _, ...rest } = object;
   return rest;
 };
+/** 앞으로 상태가 바뀔 설정 줄이나 문자 카드가 있는 가장 앞 글의 순번. 없으면 Infinity. */
+const openSeq = ({ chat, settingAnswers }) => Math.min(openSettingSeq(chat.items, settingAnswers), openSmsSeq(chat.items));
 const listen = (listeners) => (fn) => {
   listeners.add(fn);
   return () => { listeners.delete(fn); };
@@ -304,9 +307,9 @@ export function createSession({ api, store, createEventStream }) {
       const changed = previous !== topic.status || ['created', 'archived', 'unarchived'].includes(reason);
       if (changed || !store.get().projects.some((item) => item.id === topic.project_id)) refreshProject(topic.project_id);
       openFirst();
-      // 설정 줄의 상태가 바뀌어도 이 이벤트만 온다. 바뀔 줄이 남아 있을 때만 읽는다(계약 6절 헤드가 바꾸는 설정).
-      const { chat, settingAnswers } = store.get();
-      if (chat.topicId === topic.id && openSettingSeq(chat.items, settingAnswers) !== Infinity) readMessages();
+      // 설정 줄이나 문자 카드의 상태가 바뀌어도 이 이벤트만 온다. 바뀔 것이 남아 있을 때만 읽는다(계약 6절 헤드가 바꾸는 설정, 헤드 문자).
+      const state = store.get();
+      if (state.chat.topicId === topic.id && openSeq(state) !== Infinity) readMessages();
     }
     if (!messageRun && store.get().chat.refresh !== seenRefresh) readMessages();
     // 카드 없이 바로 바꾼 설정은 답이 끝날 때 이 이벤트로만 안다.
@@ -568,14 +571,14 @@ export function createSession({ api, store, createEventStream }) {
   }
 
   /**
-   * 최신 페이지. 가진 대화와 사이가 비거나 상태가 바뀔 설정 줄이 더 앞에 있으면 이전 페이지를 이어 읽는다.
+   * 최신 페이지. 가진 대화와 사이가 비거나 상태가 바뀔 설정 줄·문자 카드가 더 앞에 있으면 이전 페이지를 이어 읽는다.
    * 빈틈을 끝내 못 메우면 mergeMessagePage가 교체한다.
    */
   async function latestPage({ topicId, replace, reach }) {
     const isShort = (page) => {
-      const { chat, settingAnswers } = store.get();
-      if (hasGap(chat.items, page)) return true;
-      return page.page.before !== null && page.items[0]?.seq > Math.min(reach, openSettingSeq(chat.items, settingAnswers));
+      const state = store.get();
+      if (hasGap(state.chat.items, page)) return true;
+      return page.page.before !== null && page.items[0]?.seq > Math.min(reach, openSeq(state));
     };
     let page = await api.messages(topicId, { limit: LIMITS.messages });
     for (let count = 0; !replace && count < GAP_PAGES && isShort(page); count += 1) {
@@ -1021,7 +1024,8 @@ export function createSession({ api, store, createEventStream }) {
       const undoSent = changes.some(({ id, state }) => id === key && state === 'applied');
       if (undoSent) patchAnswer(key, { sending: false, undoSent });
       else store.update((state) => ({ ...state, settingAnswers: without(state.settingAnswers, key) }));
-      takeSettings(topicId, changes, topic);
+      takeAnswer(topicId, 'setting.changed', { changes }, topic);
+      reloadChanged(changes);
     } else {
       patchAnswer(key, { sending: false });
       const isOutdated = ['not_found', 'conflict'].includes(result.error.kind);
@@ -1030,19 +1034,37 @@ export function createSession({ api, store, createEventStream }) {
     return outcome(result);
   }
 
-  function takeSettings(topicId, changes, topic) {
-    // 카드가 이 주제를 지웠다. 삭제에는 이벤트가 없다.
-    if (topic === null) dropTopic(topicId);
-    else {
-      // 응답보다 먼저 떠난 페이지 요청이 옛 상태를 되살리지 않도록 이벤트로 남긴다.
-      const event = { type: 'setting.changed', data: { topic_id: topicId, changes } };
-      for (const events of journals) events.push(event);
-      store.update((state) => applyEvent(state, event));
-      const kept = recent.get(topicId);
-      if (kept) kept.chat = applyChatEvent(kept.chat, event);
-      changeTopic(topicId, { setting_waiting: topic.setting_waiting });
-    }
-    reloadChanged(changes);
+  /** 설정·문자 카드의 응답을 대화와 주제에 반영한다. */
+  function takeAnswer(topicId, type, values, topic) {
+    // 이 주제가 지워졌다(설정 카드가 지우기도 한다). 삭제에는 이벤트가 없다.
+    if (topic === null) return dropTopic(topicId);
+    // 응답보다 먼저 떠난 페이지 요청이 옛 상태를 되살리지 않도록 이벤트로 남긴다.
+    const event = { type, data: { topic_id: topicId, ...values } };
+    for (const events of journals) events.push(event);
+    store.update((state) => applyEvent(state, event));
+    const kept = recent.get(topicId);
+    if (kept) kept.chat = applyChatEvent(kept.chat, event);
+    changeTopic(topicId, { setting_waiting: topic.setting_waiting });
+  }
+
+  // ---- 헤드가 보낼 문자(계약 6절 헤드 문자) ----
+
+  /**
+   * `message`는 카드가 붙은 답, `action`은 'send'나 'deny'다. 결과를 기다리는 동안 다시 누르면 보내지 않는다.
+   * 실패하면 문자가 나갔는지 모른다. 다시 보내지 않고, 대화를 다시 읽을 때까지 단추를 잠가 둔다.
+   */
+  async function answerSmsCard({ topic_id: topicId, seq }, cardId, action) {
+    if (store.get().smsAnswers[cardId]) return { ok: false, error: null };
+    store.update((state) => ({ ...state, smsAnswers: { ...state.smsAnswers, [cardId]: action } }));
+    const unlock = () => store.update((state) => ({ ...state, smsAnswers: without(state.smsAnswers, cardId) }));
+    const result = await request(() => api.answerSmsCard(cardId, action));
+    if (result.stale) return outcome(result);
+    if (result.ok) {
+      unlock();
+      takeAnswer(topicId, 'sms.changed', { card: result.value.card }, result.value.topic);
+    } else if (store.get().chat.topicId === topicId) readMessages({ reach: seq }).finally(unlock);
+    else unlock();
+    return outcome(result);
   }
 
   /** 헤드 교체와 프로젝트 만들기·바꾸기·지우기에는 이벤트가 없다. 서버에서 바뀐 것이 있으면 목록을 다시 읽는다. */
@@ -1188,7 +1210,7 @@ export function createSession({ api, store, createEventStream }) {
   return {
     boot, login, logout, onUnauthorized, request, reload,
     selectProject, selectTopic, openFromLink, clearFocus, refreshHead, loadMoreTopics, loadOlder, setDraft,
-    renameTopic, archiveTopic, deleteTopic, interrupt, retryDelivery, rate, skipSetting, answerSettingCard, undoSetting, markSeen,
+    renameTopic, archiveTopic, deleteTopic, interrupt, retryDelivery, rate, skipSetting, answerSettingCard, undoSetting, answerSmsCard, markSeen,
     noteDeliveries: (deliveries) => putDeliveries(deliveries),
     /** 열린 주제의 최신 값. 보관한 주제는 topics.items에 없다. 주제가 없거나 아직 읽지 못했으면 null. */
     currentTopic: () => (openTopic?.id === store.get().topicId ? openTopic : null),

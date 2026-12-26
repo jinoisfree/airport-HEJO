@@ -1,0 +1,49 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/head/sms-cards/smc_example_1",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "action": "send"
+    }
+  },
+  "status": 200,
+  "response": {
+    "card": {
+      "id": "smc_example_1",
+      "name": "김하나",
+      "handle": "+821000000001",
+      "is_group": false,
+      "text": "내일 오후 3시에 뵐게요.",
+      "state": "sent",
+      "created_at": "2026-01-02T11:00:00Z",
+      "resolved_at": "2026-01-02T11:05:00Z"
+    },
+    "topic": {
+      "id": "topic_example_40",
+      "project_id": "proj_example_head",
+      "title": "문자 보내기",
+      "flight_no": 9,
+      "flight_code": "HJ009",
+      "status": "DEPARTED",
+      "archived": false,
+      "agents": [
+        "default"
+      ],
+      "default_recipient": {
+        "profile": "default",
+        "reason": "last_responder"
+      },
+      "pending_count": 0,
+      "created_at": "2026-01-02T10:59:00Z",
+      "updated_at": "2026-01-02T11:00:00Z",
+      "last_message_at": "2026-01-02T11:00:00Z",
+      "origin": null,
+      "dev_link": null
+    }
+  }
+}

@@ -1184,6 +1184,12 @@ async def post_setting_card(request: Request) -> Response:
     return _ok(await _settings().act_card(_p(request, "card_id"), await _body(request)))
 
 
+@router.post("/head/sms-cards/{card_id}", include_in_schema=False)
+async def post_sms_card(request: Request) -> Response:
+    """헤드가 보낼 문자의 확인 카드(계약 6절 **헤드 문자**)."""
+    return _ok(await _svc().head_sms.act_card(_p(request, "card_id"), await _body(request)))
+
+
 @router.get("/app-settings", include_in_schema=False)
 async def get_app_settings(request: Request) -> Response:
     return _ok(_settings().get_app(_query(request)))

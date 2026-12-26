@@ -866,6 +866,23 @@ class SettingsP(Protocol):
     def open(self, *, screen: str, topic_id: str, origin_key: str) -> dict[str, Any]: ...
 
 
+class SmsP(Protocol):
+    """문자의 헤드 쪽 창구(`sms.desk.SmsDesk`). 거절은 `Refused`이고 문장은 그대로 헤드에게 간다. 도우미를 기다리는 막히는 호출이라 도구
+    스레드에서만 부른다. 턴 조건은 부르는 쪽(도구)이 먼저 본다. `wake_id`는 문자 알림 턴이면 그 깨우기 id(`swk_…`), 아니면 None이고,
+    있으면 그 알림에 든 대화만 받는다. 행은 계약 1.9.1절 **문자 다루기**의 모양 그대로다."""
+
+    def chats(self, *, query: str | None, unread: bool, limit: int) -> list[dict[str, Any]]: ...
+    def read(self, *, chat_id: int, limit: int, before: int | None, wake_id: str | None) -> list[dict[str, Any]]: ...
+    def search(self, *, query: str, limit: int) -> list[dict[str, Any]]: ...
+    def send(self, *, head_profile: str, topic_id: str, delivery_id: str, origin_key: str, wake_id: str | None,
+             chat_id: int | None, to: str | None, text: str) -> dict[str, Any]:
+        """카드만 만든다: `{"card_id", "state"}`. `origin_key`는 사용자 글의 id, 문자 알림 턴이면 깨우기 id."""
+        ...
+    def remind(self, *, chat_id: int, message_id: int, remind_at: str | None, wake_id: str | None) -> dict[str, Any]:
+        """`remind_at`은 도구가 UTC로 바꾼 시각(`format_ts` 모양). `wake_id`가 없으면 사용자가 부탁한 것이다."""
+        ...
+
+
 class FileStoreP(Protocol):
     """`files.HeadFiles(mem, root, private_root)`: 헤드 저장소의 디스크 쪽. `root`는 저장소 폴더, `private_root`는 플러그인 개인
     폴더(`$HERMES_HOME/hejo_app`, 이 안의 경로는 `save`가 거절한다)."""

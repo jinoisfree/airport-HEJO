@@ -50,6 +50,9 @@ class Views:
         self.setting_changes: Callable[[str], list[dict[str, Any]]] | None = None
         self.setting_marks: Callable[[list[str]], dict[str, set[str]]] | None = None
         self.setting_waits: Callable[[], list[str]] | None = None
+        # 문자 확인 카드(`sms/desk.py`): 답 하나의 카드들, 기다리는 카드가 있는 주제들
+        self.sms_cards: Callable[[str], list[dict[str, Any]]] | None = None
+        self.sms_waits: Callable[[], list[str]] | None = None
         self.artifacts: ArtifactRepo | None = None  # runtime이 만든 뒤 넣는다
         # 예약 결과로 들어온 글의 표시(계약 5절 `Message.schedule`). 조립 코드가 `schedules/book.py`의 읽기를 넣는다
         self.schedule_mark: Callable[[str], dict[str, Any] | None] | None = None
@@ -116,6 +119,10 @@ class Views:
             changes = self._setting_changes(row["delivery_id"])
             if changes:  # 헤드가 설정을 바꾼 답에만. 다른 메시지에는 키가 없다
                 message["setting_changes"] = changes
+        if row["author_kind"] == "agent" and row["delivery_id"]:
+            cards = self.sms_cards_of(row["delivery_id"])
+            if cards:  # 헤드가 문자 카드를 만든 답에만. 다른 메시지에는 키가 없다
+                message["sms_cards"] = cards
         if row["author_kind"] == "agent" and row["state"] == "completed" and self.artifacts is not None:
             saved = self.artifacts.refs(row["id"])
             if saved:
@@ -153,6 +160,19 @@ class Views:
             return self.setting_changes(delivery_id)
         except Exception:  # 설정 줄은 덧붙임이다. 실패해도 메시지 자체는 그대로 낸다
             return []
+
+    def sms_cards_of(self, delivery_id: str) -> list[dict[str, Any]]:
+        """이 전달의 답에 붙은 문자 카드(계약 5절 `SmsCard`)."""
+        try:
+            return self.sms_cards(delivery_id) if self.sms_cards is not None else []
+        except Exception:  # 카드는 덧붙임이다. 실패해도 메시지 자체는 그대로 낸다
+            return []
+
+    def _sms_waiting(self, topic_id: str) -> bool:
+        try:
+            return self.sms_waits is not None and topic_id in self.sms_waits()
+        except Exception:  # 표시는 덧붙임이다. 실패해도 주제 자체는 그대로 낸다
+            return False
 
     def _setting_marks(self, topic_id: str) -> set[str]:
         if self.setting_marks is None:
@@ -317,7 +337,7 @@ class Views:
         if waiting:  # 기다리는 직원이 있을 때만 키가 있다(계약 5절)
             view["waiting_on"] = waiting
         marks = self._setting_marks(row["id"])  # 표시가 있을 때만 키가 있다(계약 5절)
-        if "waiting" in marks:
+        if "waiting" in marks or self._sms_waiting(row["id"]):
             view["setting_waiting"] = True
         if "app" in marks:
             view["app_request"] = True

@@ -14,10 +14,11 @@ import concurrent.futures
 import hashlib
 import json
 import logging
-from typing import Any, Awaitable, Callable
+from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from .. import attachments as attachments_mod, errors, head_space, hire_template, routing
-from ..constants import HEAD_FILES_DIR, HEAD_GUIDE_GEN, HEAD_TOOLSET, HEAD_WAKE_TOPIC_INTRO, HEAD_WAKE_TOPIC_TITLE
+from ..constants import (HEAD_FILES_DIR, HEAD_GUIDE_GEN, HEAD_SMS_WAKE_PREFIX, HEAD_TOOLSET, HEAD_WAKE_TOPIC_INTRO,
+                         HEAD_WAKE_TOPIC_TITLE)
 from ..ids import new_id
 from . import natural as head_natural, screen, secure_input_tool
 from .api_ops import HeadApi, parse_head_put, parse_hire_template, parse_scope_put
@@ -39,6 +40,9 @@ from .summarizer import Summarizer
 from .tool import HeadOps
 from .types import JOB_REBUILD, ConnectRequest, ConnectResult, DevP, RecallPlan, Refused, RelayRequest, ScheduleP, SessionFlags, SettingsP
 from .worker import Worker
+
+if TYPE_CHECKING:
+    from ..sms.desk import SmsDesk
 
 log = logging.getLogger("hejo_app")
 
@@ -63,7 +67,8 @@ class Head:
                  wake_exit: Callable[[str, str], None] = lambda profile, session_id: None,
                  dev: "Callable[[], DevP | None] | None" = None,
                  schedules: "Callable[[], ScheduleP | None] | None" = None,
-                 settings: "Callable[[], SettingsP | None] | None" = None):
+                 settings: "Callable[[], SettingsP | None] | None" = None,
+                 sms: "Callable[[], SmsDesk | None]" = lambda: None):
         self.mem = MemoryStore(store)
         # 먼저 말 걸기(계약 6절): 도구 관문 준비 판정과 깨우기 세션 표시는 runtime(프로세스 메모리)이 갖고 조립 때 넣는다
         self.guard_ready, self.wake_enter, self.wake_exit = guard_ready, wake_enter, wake_exit
@@ -87,7 +92,8 @@ class Head:
         self.relay = Relay(self.mem, self.scope, post, screen.mask)
         self.ops = HeadOps(self.mem, self.scope, self.search, self.connector, screen.clean_item,
                            files=self.files, claude=self.claude, external=self.external, dev=dev,
-                           schedules=schedules, settings=settings)
+                           schedules=schedules, settings=settings, sms=sms)
+        self.sms = sms
         self.api = HeadApi(self.mem, self.scope, self.search, self.worker, self.consolidator, screen.clean_item)
         self.reminders = Reminders(self.mem, self.scope, clock, wake, lambda profile: self.guard_ready(profile), screen.mask)
         self.worker.tick = self.reminders.tick  # 작업 루프가 HEAD_WAKE_TICK_SECONDS마다 부른다
@@ -202,6 +208,12 @@ class Head:
             self.reminders.completed(delivery_id)  # 예외를 내지 않는다
         except Exception:  # noqa: BLE001
             log.exception("먼저 말 걸기 정산을 하지 못했습니다.")
+        desk = self.sms()
+        if desk is not None:
+            try:
+                desk.watch.settle()
+            except Exception as exc:  # noqa: BLE001
+                log.warning("문자 알림 정산을 하지 못했습니다: %s", type(exc).__name__)
 
     def waiting_origins(self, delivery_id: str) -> list[str]:
         """이 전달을 대상이나 지금 보고로 가진 위임의 원래 주제들(그 주제의 `Topic.waiting_on`이 바뀌었을 수 있다)."""
@@ -212,10 +224,14 @@ class Head:
             log.exception("위임의 원래 주제를 찾지 못했습니다.")
             return []
 
+    def _waker(self, wake_id: str) -> Any:
+        """깨우기 id의 앞머리로 나눈다: 문자 알림(`swk_`)과 기억 알림(`wake_`)."""
+        return self.sms().watch if wake_id.startswith(HEAD_SMS_WAKE_PREFIX) else self.reminders
+
     def wake_text(self, wake_id: str) -> str | None:
         """깨우기 전달의 턴 글. 만들 수 없으면 `None`(엔진은 그 전달을 실패로 닫는다)."""
         try:
-            return self.reminders.text(wake_id)
+            return self._waker(wake_id).text(wake_id)
         except Exception as exc:  # noqa: BLE001 - 본문을 로그에 남기지 않는다
             log.warning("깨우기 글을 만들지 못했습니다: %s", type(exc).__name__)
             return None
@@ -223,7 +239,7 @@ class Head:
     def wake_query(self, wake_id: str) -> str:
         """깨우기 전달의 관련 기억 검색어(항목들의 한 줄). 실패하면 ""."""
         try:
-            return self.reminders.query(wake_id)
+            return self._waker(wake_id).query(wake_id)
         except Exception as exc:  # noqa: BLE001
             log.warning("깨우기 검색어를 만들지 못했습니다: %s", type(exc).__name__)
             return ""
@@ -412,6 +428,8 @@ class HeadDesk:
             raise
         if profile != previous and self.service.head_settings is not None:
             self.service.head_settings.head_changed(previous)
+        if profile != previous and self.service.head_sms is not None:
+            self.service.head_sms.head_changed()
         await self._sync_space(known)
         return previous
 
@@ -622,11 +640,25 @@ class HeadDesk:
         (3) 헤드에게 가는 `queued` 전달(`message_id` = 그 주제의 가장 최근 글, `head_wake` = 깨우기 id)을 넣고 (4) 고른 알림 상태를
         보내는 중으로 바꾼다(`counted`면 오늘 수 +1). 헤드 미지정·관제실 없음·고른 항목이 더는 대기가 아님이면 아무것도 만들지 않고
         `None`. 새 사용자 메시지와 사용자 `message.created`는 만들지 않는다. 그 턴의 글은 엔진이 `Head.wake_text`로 만든다."""
+        mem = self.head.mem
+
+        def claim() -> bool:
+            mem.wake_claim(request.wake_id, list(request.memory_ids), request.counted, request.day)
+            return bool(mem.wake_items(request.wake_id))  # 그 사이 항목이 대기가 아니게 됐으면 전달·주제를 남기지 않는다
+
+        return self._wake_delivery(request.wake_id, claim) if request.memory_ids else None
+
+    def wake_sms(self, wake_id: str) -> str | None:
+        """문자 알림의 깨우기 전달(계약 6절 **헤드 문자**). 묶음은 `sms/watch.py`가 이미 적어 두었다."""
+        return self._wake_delivery(wake_id, lambda: True)
+
+    def _wake_delivery(self, wake_id: str, claim: Callable[[], bool]) -> str | None:
+        """`챙길 일` 주제·세션·전달을 한 트랜잭션으로 맞춘다. `claim`이 거짓이면 모두 되돌리고 `None`."""
         svc = self.service
         store = svc.store
         mem = self.head.mem
         head = self.head.scope.head()
-        if not head or not request.memory_ids:
+        if not head:
             return None
         project_id = head_space.project_id(store)
         if project_id is None:
@@ -662,10 +694,9 @@ class HeadDesk:
                 store.run(
                     "INSERT INTO deliveries(id, message_id, topic_id, project_id, recipient_profile, topic_session, state, "
                     "created_at, head_wake) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?)",
-                    (new_delivery, anchor, topic_id, project_id, head, session, now, request.wake_id))
-                mem.wake_claim(request.wake_id, list(request.memory_ids), request.counted, request.day)
-                if not mem.wake_items(request.wake_id):
-                    raise _NotClaimed()  # 그 사이 항목이 대기가 아니게 됐다: 전달·주제를 남기지 않는다
+                    (new_delivery, anchor, topic_id, project_id, head, session, now, wake_id))
+                if not claim():
+                    raise _NotClaimed()
         except _NotClaimed:
             return None
         if created:

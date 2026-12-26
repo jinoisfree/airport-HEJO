@@ -173,6 +173,10 @@ def setting_conflict(message: str = "이미 처리됐거나 되돌릴 수 없는
     return ApiError(409, "setting_conflict", message)
 
 
+def sms_card_not_found() -> ApiError:
+    return ApiError(404, "sms_card_not_found", "이 문자 카드를 찾을 수 없습니다.")
+
+
 def head_not_assigned() -> ApiError:
     return ApiError(409, "head_not_assigned", "헤드가 지정되어 있지 않습니다.")
 

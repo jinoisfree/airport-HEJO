@@ -43,7 +43,7 @@ class Notice:
 
 def silent(message: dict[str, Any]) -> bool:
     """맥이 말풍선도 알림도 만들지 않는 답. 실패한 답과 카드가 붙은 답은 숨기지 않는다."""
-    if message["state"] == "failed" or message["author_kind"] != "agent" or message["card"] is not None:
+    if message["state"] == "failed" or message["author_kind"] != "agent" or message["card"] is not None or message.get("sms_cards"):
         return False
     text = message["text"]
     return len(text.encode("utf-8", "replace")) <= SILENT_MAX_BYTES and text.strip(_BLANK).lower() in SILENT_MARKERS

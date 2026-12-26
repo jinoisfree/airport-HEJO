@@ -59,6 +59,23 @@ private let someCard = CustomerCard(cards: [])
         #expect(!SilentReply.isSilent(reply))
     }
 
+    // 규칙: 문자 카드가 붙은 답도 숨기지 않는다. 표시 글자는 그리지 않고, 흐르며 나타낼 답에서도 뺀다.
+    @Test @MainActor func smsCardsAreNeverSilent() {
+        var reply = message("m1", seq: 1, text: "[SILENT]")
+        reply.smsCards = []
+        #expect(SilentReply.isSilent(reply))
+        reply.smsCards = [SmsCard(
+            id: "smc_1", name: "김하나", handle: "+821000000001", text: "내일 봬요", state: .sent, createdAt: "2026-01-01T00:00:00Z")]
+        #expect(!SilentReply.isSilent(reply) && SilentReply.isMarkerOnly(reply))
+        #expect(SilentReply.visibleMessages([reply]).map(\.id) == ["m1"])
+        #expect(NotificationEventMapper.notice(for: completedEvent(reply))?.kind == .completed)
+        var spoken = reply
+        spoken.id = "m2"
+        spoken.text = "카드를 확인해 주세요."
+        #expect(!SilentReply.isMarkerOnly(spoken))
+        #expect(MessageList.flowingReplies(["m1", "m2"], in: [reply, spoken]) == ["m2"])
+    }
+
     // 규칙: 쓰는 중인 답도 지금까지의 글이 표시와 같으면 숨기고, 글이 더 붙으면 보인다.
     // 실패한 답은 표시와 같은 글이어도 보인다. 긴 글은 표시로 끝나더라도 판정 대상이 아니다.
     @Test func failedRepliesAndLongTextsStayVisible() {

@@ -301,8 +301,9 @@ def test_every_setting_on_screen_is_covered():
 
 
 def test_cards_are_only_for_the_agreed_settings():
-    """사용자가 정한 확인 카드 목록(2026-12-25)과 표가 같다. 카드가 늘거나 줄면 여기서 걸린다."""
+    """사용자가 정한 확인 카드 목록(2026-12-25, 문자는 2026-12-26)과 표가 같다. 카드가 늘거나 줄면 여기서 걸린다."""
     agreed = {"agent.model", "agent.approval_mode", "agent.toolset", "agent.hire", "head.profile", "project.delete", "topic.delete",
-              "app.server_add", "app.server_switch", "app.server_remove", "app.logout", "app.update"}
+              "app.server_add", "app.server_switch", "app.server_remove", "app.logout", "app.update",
+              "head.sms", "head.sms_alerts"}
     risky = {row.key for row in all_rows() if any(row.card(a, b) for a, b in ((False, True), ("a", "b"), ("a", None), (False, None)))}
     assert risky == agreed

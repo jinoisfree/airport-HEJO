@@ -33,7 +33,8 @@
 - 흐름: 펫/터미널(HejoApp) → HejoCore → Hermes 웹앱(표준 API + `/api/plugins/hejo_app/…`) → 플러그인 `hejo_app` → (`HermesRunner` 뒤) Hermes. 대화 원본은 플러그인 DB, 직원의 추론 맥락은 그 직원의 Hermes 세션이다.
 - 웹앱: `plugin/dashboard/webapp/`의 정적 파일(빌드 없음)이 브라우저에서 같은 로그인과 같은 API를 쓴다(계약 1.13절). 로그인 없이 공개되는 폴더라 설치별 값을 넣지 않고, 대화·인증 정보를 브라우저에 저장하지 않는다.
 - 헤드가 익힌 요령은 개인 칸이며 Hermes 소유다. HEJO는 공개 이름과 설명만 읽고 새 표시는 메모리에만 둔다. 답 평가는 개인 칸의 플러그인 DB에서 ratings.py가 다루고 글·주제와 함께 지워진다.
-- 헤드: 지정된 프로필 하나(헤드)가 HEJO 대화 전체에서 만든 헤드 기억(플러그인 DB의 `head_*` 표, 개인 칸)을 갖는다. 헤드 기능은 `plugin/hejo_app/head/`가 소유하고, DB에는 `head/memory_store.py`만, 범위 판정(직원별 헤드 관리 켬/끔)은 `head/scope.py`만 닿는다. 대화 메시지가 원본이고 헤드 기억은 다시 만들 수 있는 사본이다. 헤드 저장소의 디스크는 `head/files.py`만, 위임 보고의 판정은 `head/relay.py`만 맡고, 보고 전달을 만드는 길은 `HeadDesk.report` 하나다(계약 6절 **헤드 저장소**·**위임과 자동 보고**).
+- 헤드: 지정된 프로필 하나(헤드)가 HEJO 대화 전체에서 만든 헤드 기억(플러그인 DB의 `head_*` 표, 개인 칸)을 갖는다. 헤드 기능은 `plugin/hejo_app/head/`가 소유하고, DB에는 `head/memory_store.py`만(예외: `head_sms_*` 표는 `sms/cards.py`와 `sms/watch.py`가 맡는다), 범위 판정(직원별 헤드 관리 켬/끔)은 `head/scope.py`만 닿는다. 대화 메시지가 원본이고 헤드 기억은 다시 만들 수 있는 사본이다. 헤드 저장소의 디스크는 `head/files.py`만, 위임 보고의 판정은 `head/relay.py`만 맡고, 보고 전달을 만드는 길은 `HeadDesk.report` 하나다(계약 6절 **헤드 저장소**·**위임과 자동 보고**).
+- 헤드 문자: 메시지 앱의 기록은 도우미(`apps/macos/HejoMessages`)만 읽고 플러그인의 `sms/`가 기능 전체를 갖는다. 받은 문자의 본문을 DB와 로그에 남기지 않는다. 문자는 사용자가 확인 카드를 눌러야만 나간다. 개발과 시험에서 실제 `~/Library/Messages`를 읽거나 실제 문자를 보내지 않는다.
 - 클로드 기억 폴더는 개인 칸이며 Claude가 소유한다. 헤드 모듈 중 `head/claude_memory.py`만 원본 디스크를 읽는다. HEJO는 파일을 수정하거나 내용을 별도로 저장하지 않는다.
 - 컴퓨터 등록부(`hermes machines`)는 개인 칸이며 Hermes가 소유한다. HEJO는 `machines.py`에서 명령으로 상태만 읽고, 파일을 직접 읽거나 고치거나 결과를 보관하지 않는다.
 - 계약 원본은 `docs/api-contract.md` 하나이고 `docs/api-examples/`는 그 일부다. 둘이 다르면 계약 오류다.
@@ -55,4 +56,4 @@
 - 테스트는 임시 `HERMES_HOME`에서만 돈다. 실제 `~/.hermes`, 실제 키체인, 실제 트랙패드에 의존하지 않는다.
 - `~/.hermes` 접근 허용 범위: 계약 조사 때는 `~/.hermes/hermes-agent/` 아래 소스 읽기만 허용한다. 그 밖의 `~/.hermes` 접근, 호스트의 `hermes` 명령 실행, 호스트 Hermes 웹앱 실행은 금지다. 구현·시험 단계에서는 임시 `HERMES_HOME`만 쓴다.
 - Hermes 실행 예외(업데이트 전 호환 검사, 2026-12-12 사용자 승인): `bash scripts/hermes/check-compat.sh`만 Hermes를 실행할 수 있다. 조건은 셋이다. (1) 공식 저장소에서 새로 내려받은 복제본을 임시 폴더의 가상 환경에 설치해 쓴다. (2) 임시 `HOME`·`HERMES_HOME`에서 가짜 모델 서버(`scripts/hermes/fake_model_server.py`)로만 돌린다. (3) 임의 루프백 포트를 쓰고 9119는 쓰지 않는다. 실제 `~/.hermes`·실제 키체인·호스트 서비스(`launchctl`)·호스트 게이트웨이는 건드리지 않고, 외부 네트워크 호출은 막거나 보고서에 적으며, 임시 폴더는 `trap`으로 지운다.
-- 문서 대역 표기에는 `$HERMES_HOME`, `127.0.0.1`, `localhost`, `example.com`, `user@example.com`만 쓴다. 사설·CGNAT 대역은 '사설 대역'처럼 말로 쓴다.
+- 문서 대역 표기에는 `$HERMES_HOME`, `127.0.0.1`, `localhost`, `example.com`, `user@example.com`만 쓴다. 문자 기능의 가짜 전화번호는 `010-0000-0000`과 `+821000000000`~`+821000000009`만 쓴다. 사설·CGNAT 대역은 '사설 대역'처럼 말로 쓴다.

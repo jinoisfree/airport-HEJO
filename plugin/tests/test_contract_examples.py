@@ -48,7 +48,7 @@ EXCLUDED_HTTP = {"events-subscribe.json", "app-release-archive-ok.json"}
 # 헤드가 맡기고 기다리는 주제 1개(topics-get-waiting)를 더했다.
 # 예약 16개를 더했다.
 # 헤드가 바꾸는 설정과 맥 앱 설정 13개를 더했다.
-EXPECTED_HTTP_EXAMPLES = 457  # 기존 탭 연결 대기와 표시 전용 예시 포함
+EXPECTED_HTTP_EXAMPLES = 462  # 기존 탭 연결 대기와 표시 전용 예시 포함
 VOICE_ARTIFACT_EXAMPLE = "messages-send-voice-artifact-invalid.json"
 # 스킬 장터 예시의 공개 원문 대역이 준 글과, 예시마다 기대하는 (공개 원문 받기, AI) 호출 수(계약 6절: 저장된 설명·공개가 아닌 식별자·
 # 형식 오류는 둘 다 0번, 준비물 읽기는 언제나 0번).
@@ -134,7 +134,7 @@ def test_registered_routes_equal_contract_route_table():
     """라우터가 실제로 등록한 (메서드, 경로)와 계약 4절 경로 표 및 6절 확장 경로가 양방향으로 같다(1단계 C7이 못 잡는 행 삭제 보완)."""
     table = contract_route_table()
     registered = registered_routes()
-    assert len(table) == 129  # 헤드가 바꾸는 설정·맥 앱 설정 4행, 예약 8행, 직원 단위 허용 2행, 전용 인증 화면 GET·POST, 스킬 장터 보조 POST 넷, 컴퓨터 1행, 헤드 음성대화 3행, 아티팩트 10행 포함
+    assert len(table) == 130  # 헤드 문자 1행, 헤드가 바꾸는 설정·맥 앱 설정 4행, 예약 8행, 직원 단위 허용 2행, 전용 인증 화면 GET·POST, 스킬 장터 보조 POST 넷, 컴퓨터 1행, 헤드 음성대화 3행, 아티팩트 10행 포함
     section = CONTRACT.read_text(encoding="utf-8").split("## 6. 경로별 규칙", 1)[1].split("## 7.", 1)[0]
     extra = {(method, path) for methods, path in re.findall(
         r"^- (GET·PUT|GET|PUT|POST|DELETE) (/(?:head/usage|head/skills|messages/\{id\}/rating|ratings/summary|ratings/feedback"
@@ -406,6 +406,8 @@ async def _prepare(env: Env, name: str) -> None:
         store.run("UPDATE topics SET last_message_at = '2026-01-01T00:01:00Z' WHERE id = 'topic_example_11'")
     elif name.startswith(SETTING_EXAMPLES):
         _prepare_settings(env, name)
+    elif name.startswith(SMS_EXAMPLES):
+        _prepare_sms(env)
     elif name.startswith("head-") or name.startswith(("hire-template-get-", "hire-template-put-")) or name in (
             "hire-template-missing.json", "messages-list-route.json", "messages-list-search.json",
             "messages-list-delegation.json", "pending-list-origin.json"):
@@ -526,6 +528,33 @@ def _prepare_settings(env: Env, name: str) -> None:
              change["created_at"], change["created_at"] if change["state"] == "sent" else None, change["resolved_at"]))
     if not kept:
         env.runtime.service.head_settings.app.want("app.theme", "dark", change_id="set_example_2")
+    seed.baseline()
+
+
+SMS_EXAMPLES = ("head-sms-card-", "messages-list-sms.json")
+
+
+def _prepare_sms(env: Env) -> None:
+    """문자 카드 예시의 앞 상태: 관제실 주제의 답 하나와 기다리는 카드 하나(`messages-list-sms.json`의 값 그대로). 도우미는 대역이다."""
+    from hejo_app.head.types import HeadState
+
+    runtime, seed, topic = env.runtime, Seeder(env.runtime), "topic_example_40"
+    asked, answer = json.loads((PLUGIN_EXAMPLES / "messages-list-sms.json").read_text(encoding="utf-8"))["response"]["items"]
+    seed.project("proj_example_head", "관제실", lead="default", members=[("default", "Hermes", None)])
+    runtime.store.run("UPDATE projects SET kind = 'head' WHERE id = 'proj_example_head'")
+    runtime.head.mem.save_state(HeadState(profile="default", revision=3))
+    seed.topic(topic, "proj_example_head", 9, "문자 보내기", last_message_at=answer["completed_at"])
+    seed.session("tsess_example_sms", topic, "default")
+    seed.user_message(asked["id"], topic, 1, asked["text"], ["default"])
+    seed.agent_message(answer["id"], topic, 2, "default", answer["delivery_id"], answer["text"])
+    seed.delivery(answer["delivery_id"], asked["id"], topic, "proj_example_head", "default", "tsess_example_sms", "done", answer["id"])
+    desk, card = runtime.service.head_sms, answer["sms_cards"][0]
+    desk.link.call = lambda method, **_params: {"sent": True}
+    desk.watch.set_enabled(True)
+    runtime.store.run(
+        "INSERT INTO head_sms_cards(id, head_profile, topic_id, delivery_id, origin_key, target, name, handle, is_group, text, state, "
+        "created_at) VALUES (?, 'default', ?, ?, ?, '{\"chat_id\": 1}', ?, ?, 0, ?, 'waiting', ?)",
+        (card["id"], topic, answer["delivery_id"], asked["id"], card["name"], card["handle"], card["text"], card["created_at"]))
     seed.baseline()
 
 
@@ -1109,7 +1138,7 @@ async def replay(name: str, ex: dict[str, Any], tmp_home: Path) -> list[str]:
             want, got = ({k: v for k, v in body.items() if k != "updated_at"} for body in (ex["response"], response.json()))
             if want != got:
                 problems.append(f"기다리는 주제의 값이 예시와 다르다: {got}")
-        if name.startswith(SETTING_EXAMPLES) and response.json() != _same_times(ex["response"], response.json()):
+        if name.startswith((*SETTING_EXAMPLES, *SMS_EXAMPLES)) and response.json() != _same_times(ex["response"], response.json()):
             problems.append(f"설정 응답의 값이 예시와 다르다: {response.json()}")
         if name.startswith("attachments-get-"):  # 고정 자료: contract_world의 att_example_1(screenshot.png, 8바이트 PNG 머리)·att_example_2(파일)
             if response.json() != ex["response"]:

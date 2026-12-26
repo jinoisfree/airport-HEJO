@@ -1,0 +1,21 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/head/sms-cards/smc_example_9",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "action": "send"
+    }
+  },
+  "status": 404,
+  "response": {
+    "error": {
+      "code": "sms_card_not_found",
+      "message": "이 문자 카드를 찾을 수 없습니다."
+    }
+  }
+}

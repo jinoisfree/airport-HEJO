@@ -89,7 +89,7 @@ export function mountChat(root, deps) {
     const state = store.get();
     const isNewTopic = state.topicId !== topicId;
     const topic = openTopicOf(state, session);
-    if (!stateChanged(state.topicId, state.chat, state.projects, state.projectId, state.photos, state.ratings, state.settingAnswers, state.deliveries, state.sends, state.sentSeq, topic,
+    if (!stateChanged(state.topicId, state.chat, state.projects, state.projectId, state.photos, state.ratings, state.settingAnswers, state.smsAnswers, state.deliveries, state.sends, state.sentSeq, topic,
       state.focusPending, state.head, state.stream, state.topics, state.artifact, state.unread, state.sheet, state.drawer, state.confirm, state.expired, retrying)
       && !fillFrame && !hasMoreAbove) return;
     cancelAnimationFrame(fillFrame);
@@ -106,7 +106,7 @@ export function mountChat(root, deps) {
     const items = chat ? chat.items : NONE;
     buttons = buttonsOf(state, topic, items.at(-1), buttons);
     const isInstagram = topic?.origin?.kind === 'customer' && topic.origin.source === 'instagram';
-    if (rowsChanged(topicId, items, state.projects, state.projectId, state.photos, state.ratings, state.settingAnswers, state.deliveries, buttons, isInstagram)
+    if (rowsChanged(topicId, items, state.projects, state.projectId, state.photos, state.ratings, state.settingAnswers, state.smsAnswers, state.deliveries, buttons, isInstagram)
       || hasMoreAbove || high !== Infinity) renderRows(items, state, chat, isInstagram);
     renderOlder(chat);
     renderFailure(chat ? chat.error : null);
@@ -215,7 +215,7 @@ export function mountChat(root, deps) {
     if ((isNew || (before && isLast)) && !stick) unseen = true;
     if (isNew || (before && !hadText && row.pieces.length > 0)) enter(row.node, isMine, isHeld);
     if (!isMine && message.state === 'completed' && (message.text || row.pieces.length) && (isNew || before?.state === 'streaming')) {
-      const said = row.pieces.map(({ text, chip }) => (chip ? `${chip.title}, ${artifactDetail(chip)}` : text)).join('\n');
+      const said = row.pieces.map(({ text, chip }) => (chip ? `${chip.title}, ${artifactDetail(chip)}` : text)).join('\n') || (message.sms_cards ? '문자 확인 카드' : '');
       live.textContent = `${nameOf(message.author_profile, state)}: ${said.slice(0, ANNOUNCE_CHARS)}`;
     }
   }
@@ -581,13 +581,14 @@ function soloOf({ projects, projectId }) {
 }
 
 /** 줄이 쓰는 값. 바뀐 줄만 다시 그리도록 상태의 참조나 참·거짓만 넘긴다. */
-function contextOf(message, { projects, projectId, photos, ratings, settingAnswers, deliveries }, more) {
+function contextOf(message, { projects, projectId, photos, ratings, settingAnswers, smsAnswers, deliveries }, more) {
   const { id, delivery_id: deliveryId } = message;
   return {
     ...more, projects, projectId,
     photo: photos[message.author_profile] ?? null,
     rating: ratings[id] ?? null,
     settingAnswers: message.setting_changes ? settingAnswers : null,
+    smsAnswers: message.sms_cards ? smsAnswers : null,
     deliveries: deliveries[id] ?? NONE,
     retryable: message.author_kind === 'agent' && message.state === 'failed' && Boolean(deliveryId) && !message.follow_up,
   };

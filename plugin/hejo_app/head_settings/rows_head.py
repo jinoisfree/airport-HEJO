@@ -11,6 +11,7 @@ from ..head.api_ops import parse_hire_template
 from ..head.proactive_api import ProactiveApi, parse_proactive_put
 from ..head.types import Refused
 from ..head.voice_settings import VoiceSettings, parse_voice_put
+from ..sms import HELP, SMS_ALERTS_ON_NOTE, SMS_ON_NOTE
 from .row import At, Ctx, Row, on_off
 
 _INTERNAL_NOTE = "정한 프로필은 직원 목록과 프로젝트 구성원 후보에 나오지 않아요."
@@ -218,6 +219,33 @@ async def _write_claude(ctx: Ctx, at: At, value: bool, _confirmed: bool) -> None
     await asyncio.to_thread(ctx.service.head_desk.head.claude_api.put, body)
 
 
+# -- 문자 ----------------------------------------------------------------------------------------------------------------
+def _sms_row(key: str, field: str, label: str, on_note: str) -> Row:
+    """켤 때만 카드를 받는다. 끈 것은 되돌리지 못한다(카드 없이 다시 켜지지 않게)."""
+    alerts = field == "alerts"
+
+    def ready(ctx: Ctx) -> Any:
+        if ctx.service.head_sms is None:
+            raise Refused(HELP["unavailable"])
+        return ctx.service.head_sms
+
+    async def read(ctx: Ctx, _at: At) -> bool:
+        return ctx.service.head_sms is not None and (await ctx.service.head_sms.settings())[field]
+
+    async def parse(ctx: Ctx, at: At, value: Any) -> bool:
+        """켤 수 없는 까닭은 카드를 만들기 전에 알린다."""
+        if await _parse_bool(ctx, at, value):
+            await ready(ctx).check(alerts=alerts)
+        return value
+
+    async def write(ctx: Ctx, _at: At, value: bool, _confirmed: bool) -> None:
+        await (ready(ctx).set_alerts if alerts else ready(ctx).set_enabled)(value)
+
+    return Row(key=key, label=label, area="head", read=read, write=write, parse=parse, choices=_on_off_choices, show=on_off,
+               card=lambda before, after: after is True, undo=lambda before, after: after is True,
+               note=lambda before, after: on_note if after else None)
+
+
 ROWS: tuple[Row, ...] = (
     Row(key="head.profile", label="헤드", area="head", read=_read_head, write=_write_head, parse=_parse_head, choices=_head_choices,
         show=lambda v: v or "지정 안 함", card=lambda before, after: True, last=True,
@@ -245,4 +273,6 @@ ROWS: tuple[Row, ...] = (
         note=lambda before, after: _INTERNAL_NOTE if after else None),
     Row(key="head.claude_memory", label="클로드 기억 폴더", area="head", read=_read_claude, write=_write_claude, parse=_parse_bool,
         items=_claude_items, choices=_on_off_choices, show=on_off),
+    _sms_row("head.sms", "enabled", "문자 사용", SMS_ON_NOTE),
+    _sms_row("head.sms_alerts", "alerts", "중요한 문자 알림", SMS_ALERTS_ON_NOTE),
 )

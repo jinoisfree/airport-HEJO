@@ -395,8 +395,9 @@ test('말없는 답은 표시와 정확히 같은 직원 글뿐이고 실패한 
   }
 });
 
-test('설정 카드가 붙은 답은 글이 답하지 않음 표시뿐이어도 숨기지 않는다', () => {
+test('설정 카드나 문자 카드가 붙은 답은 글이 답하지 않음 표시뿐이어도 숨기지 않는다', () => {
   assert.equal(isSilent(message(1, { text: 'silent', setting_changes: [{ id: 'set_example_1' }] })), false);
+  assert.equal(isSilent(message(1, { text: '[SILENT]', sms_cards: [{ id: 'smc_example_1' }] })), false);
 });
 
 test('읽음을 세는 글은 끝까지 쓴 직원 글이고, 전달이 없는 고객 채널 글과 예약 결과도 그렇다', () => {
