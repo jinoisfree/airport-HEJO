@@ -5,6 +5,96 @@ import Testing
 
 @testable import HejoApp
 
+/// 중단 요청도 붙잡을 수 있는 서버. 나머지는 `FakeVoiceServer`에 넘긴다.
+@MainActor
+private final class HeldStopServer: VoiceCallServer {
+    let base = FakeVoiceServer()
+    var stopGate: VoiceTestGate?
+
+    func settings() async throws -> HeadVoice { try await base.settings() }
+    func enable() async throws -> HeadVoice { try await base.enable() }
+    func check(head: String) async throws -> HeadVoice { try await base.check(head: head) }
+    func openSession(head: String, sdp: String, history: [VoiceHistoryItem]) async throws -> VoiceSessionAnswer {
+        try await base.openSession(head: head, sdp: sdp, history: history)
+    }
+    func topic(id: String) async throws -> Topic { try await base.topic(id: id) }
+    func createVoiceTopic(projectID: String, title: String) async throws -> Topic {
+        try await base.createVoiceTopic(projectID: projectID, title: title)
+    }
+    func recentMessages(topicID: String) async throws -> [Message] { try await base.recentMessages(topicID: topicID) }
+    func send(
+        topicID: String, head: String, text: String, clientMessageID: String, voice: VoiceSend, mode: SendMode?
+    ) async throws -> SendResult {
+        try await base.send(topicID: topicID, head: head, text: text, clientMessageID: clientMessageID, voice: voice, mode: mode)
+    }
+    func interrupt(topicID: String, head: String) async throws {
+        try await base.interrupt(topicID: topicID, head: head)
+        await stopGate?.pass()
+    }
+}
+
+/// 통화 모델 없이 `VoiceTurnDesk`만 세워, 서버를 기다리는 사이에 끊어 본다.
+@MainActor
+private final class DeskBench {
+    let time = ManualVoiceClock()
+    let server = HeldStopServer()
+    private(set) var desk: VoiceTurnDesk!
+    private(set) var updates: [VoiceTurnUpdate] = []
+    private(set) var work = 0
+    /// 끊을 때 기다리던 요청이 받은 답.
+    private(set) var reply: VoiceEngineReply?
+    private let gate = VoiceTestGate()
+
+    init() { desk = makeDesk() }
+
+    func makeDesk() -> VoiceTurnDesk {
+        VoiceTurnDesk(
+            topicID: "MARK-topic-1", head: VoiceBench.head, server: server, clock: time.clock,
+            makeMessageID: { UUID().uuidString }, post: { [unowned self] in updates.append($0) }, onWork: { [unowned self] in work += 1 })
+    }
+
+    /// 첫 요청의 답이 시작된 데까지 간다.
+    func begin() async {
+        #expect(await desk.delegate(prompt: "하나", context: "", route: .fast, action: .new) == .turn(id: "t1"))
+        desk.handle(VoiceBench.began("MARK-m", delivery: "MARK-dlv-1"))
+    }
+
+    /// '옛말'을 넘기고 서버를 기다리는 사이에 끊는다.
+    func hangUp(during waiting: VoiceCallTurnTests.Waiting) async {
+        await begin()
+        if waiting == .stop { server.stopGate = gate } else { server.base.sendGate = gate }
+        server.base.sendResults = switch waiting {
+        case .stop: []
+        case .refusedSteer: [.failure(HejoError.invalidRequest(ServerMessage(code: "invalid_request")))]
+        case .unsureSteer, .retry: [.failure(HejoError.connectionFailed(.timeout))]
+        case .acceptedSteer: [.success(VoiceBench.sent("MARK-steer", state: .running, reply: "MARK-m"))]
+        }
+        let action: VoiceEngineMessage.Action = switch waiting {
+        case .stop: .replace
+        case .refusedSteer, .unsureSteer, .acceptedSteer: .append
+        case .retry: .new
+        }
+        Task { reply = await desk.delegate(prompt: "옛말", context: "", route: .fast, action: action) }
+        #expect(await waitUntil { self.gate.arrivals == 1 })
+        if waiting == .retry {
+            gate.open()
+            #expect(await waitUntil { self.time.isSleeping(atLeast: VoiceTurnDesk.retryDelay) })
+        }
+        // 기다리는 사이 앞 답이 끝나도, 끊은 뒤에 턴을 닫으며 알리지 않아야 한다.
+        desk.handle(VoiceBench.completed("MARK-m", delivery: "MARK-dlv-1", text: "첫 답"))
+        desk.close()
+    }
+
+    /// 기다리던 것을 풀고 그 요청이 끝날 때까지 시계를 돌린다.
+    func release() async -> Bool {
+        gate.open()
+        return await waitUntil {
+            self.time.advance(VoiceTurnDesk.retryDelay)
+            return self.reply != nil
+        }
+    }
+}
+
 @MainActor
 struct VoiceCallTurnTests {
     private func connected() async -> VoiceBench {
@@ -329,6 +419,49 @@ struct VoiceCallTurnTests {
         #expect(bench.server.count("interrupt") == 0 && bench.engine.commands.count == count)
         #expect(bench.model.topicID == "MARK-topic-1")
         #expect(await bench.delegate() == .refused(code: "ended"))
+    }
+
+    /// 끊는 순간에 기다리던 것.
+    enum Waiting: CaseIterable {
+        /// 앞의 답을 멈추는 중
+        case stop
+        /// 끼워 넣는 중. 끊은 뒤 거절·모르는 실패·성공으로 끝난다
+        case refusedSteer, unsureSteer, acceptedSteer
+        /// 결과를 모르는 전송을 다시 보내기 전
+        case retry
+    }
+
+    @Test("서버를 기다리는 사이 끊으면 더 보내지도 알리지도 않고, 바로 건 새 통화에는 새 말만 나간다", arguments: Waiting.allCases)
+    func hangUpWhileWaiting(_ waiting: Waiting) async {
+        let bench = DeskBench()
+        await bench.hangUp(during: waiting)
+        let sent = bench.server.base.sent.map(\.text), updates = bench.updates.count, work = bench.work
+        #expect(sent == (waiting == .stop ? ["하나"] : ["하나", "옛말"]))
+        let next = bench.makeDesk()
+
+        #expect(await bench.release())
+        #expect(bench.server.base.sent.map(\.text) == sent)
+        #expect(bench.updates.count == updates && bench.work == work)
+        #expect(bench.reply == .refused(code: waiting == .stop ? "ended" : "send_failed"))
+
+        #expect(await next.delegate(prompt: "새말", context: "", route: .fast, action: .new) == .turn(id: "t1"))
+        #expect(bench.server.base.sent.map(\.text) == sent + ["새말"])
+    }
+
+    @Test("끊은 뒤에는 기다리던 턴을 닫거나 늦은 이벤트를 알리지 않는다")
+    func hangUpBeforeTurnCloses() async {
+        let bench = DeskBench()
+        await bench.begin()
+        bench.server.base.sendResults = [.success(VoiceBench.sent("MARK-steer", state: .running, reply: "MARK-m"))]
+        #expect(await bench.desk.delegate(prompt: "그것도", context: "", route: .fast, action: .append) == .turn(id: "t1"))
+        bench.desk.handle(VoiceBench.completed("MARK-m", delivery: "MARK-dlv-1", text: "첫 답"))
+        #expect(await waitUntil { bench.time.isSleeping(atLeast: VoiceTurnDesk.steerGrace) })
+        bench.desk.close()
+        let updates = bench.updates.count, work = bench.work
+        bench.time.advance(VoiceTurnDesk.steerGrace)
+        #expect(!(await waitUntil(timeout: .milliseconds(300)) { bench.work != work }))
+        bench.desk.handle(VoiceBench.completed("MARK-m", delivery: "MARK-steer", text: "늦은 답", primary: "MARK-dlv-1"))
+        #expect(bench.updates.count == updates && bench.work == work)
     }
 
     // MARK: 알림 억제

@@ -131,12 +131,14 @@ final class VoiceTurnDesk {
     private func submit(_ text: String, voice: VoiceSend, action: VoiceEngineMessage.Action) async -> VoiceEngineReply {
         guard !closed else { return .refused(code: "ended") }
         if action == .replace { await stop(turns) }
+        guard !closed else { return .refused(code: "ended") }  // 앞의 답을 멈추는 사이 끊었다.
         let target = action == .append ? turns.last : nil
         target?.holds += 1
         sending = true
         onWork()
         let result = await send(text, voice: voice, steer: target != nil)
         sending = false
+        guard !closed else { return .refused(code: "send_failed") }  // 끊은 통화의 턴은 더 잇지 않는다.
         target?.holds -= 1
         let waiting = early
         early = []
@@ -180,10 +182,12 @@ final class VoiceTurnDesk {
                 return try await server.send(
                     topicID: topicID, head: head, text: text, clientMessageID: id, voice: voice, mode: steer ? .steer : nil)
             } catch {
+                guard !closed else { return nil }  // 기다리는 사이 끊었으면 새 글로도 다시 보내지 않는다.
                 guard HeadRebuildRequests.outcomeUnknown(error) else {
                     return steer ? await send(text, voice: voice, steer: false) : nil
                 }
                 if attempt == 0 { try? await clock.sleep(Self.retryDelay) }
+                guard !closed else { return nil }
             }
         }
         return nil
@@ -202,6 +206,7 @@ final class VoiceTurnDesk {
 
     /// 이 주제의 이벤트만 받는다.
     func handle(_ event: HejoEvent) {
+        guard !closed else { return }
         let working = isWorking
         work.observe(event)
         route(event, keepUnknown: sending)
@@ -292,7 +297,7 @@ final class VoiceTurnDesk {
         let replies = turn.replies.count
         Task { [weak self] in
             try? await self?.clock.sleep(Self.steerGrace)
-            guard let self, turn.holds == 0, turn.replies.count == replies,
+            guard let self, !self.closed, turn.holds == 0, turn.replies.count == replies,
                   let outcome = turn.outcome, self.turns.contains(where: { $0 === turn }) else { return }
             self.finish(turn, outcome)
         }
