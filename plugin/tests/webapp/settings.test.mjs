@@ -465,6 +465,44 @@ test('로그아웃한 뒤의 늦은 답은 다음 사용자의 상태에 들어�
   assert.equal(env.setting.value.reasoning.value, 'High');
 });
 
+/** 두 세션의 모델 읽기가 끝날 수 있는 모든 차례. 로그아웃, 로그인, 새 요청의 답은 이 차례로만 온다. */
+const orders = (steps) => (steps.length ? steps.flatMap((step) => orders(steps.filter((item) => item !== step)).map((rest) => [step, ...rest])) : [[]]);
+const MODEL_ORDERS = orders(['old models', 'old config', 'logout', 'login', 'new models', 'new config']).filter((order) => {
+  const at = (step) => order.indexOf(step);
+  return at('logout') < at('login') && at('login') < Math.min(at('new models'), at('new config'));
+});
+
+test('모델 읽기의 두 답이 로그아웃과 어떤 차례로 끝나도 새 세션의 모델 상태가 바뀌지 않는다', async () => {
+  const list = example('models-ok').response;
+  const answers = {
+    'old models': { models: claude('claude-opus-4-1'), current: ref('claude-opus-4-1') }, 'old config': { model: ref('claude-opus-4-1'), reasoning: 'low' },
+    'new models': list, 'new config': { model: list.current, reasoning: 'high' },
+  };
+  const loaded = { items: list.models, current: list.current, loading: false, error: null, config: { model: list.current, reasoning: 'high' } };
+  assert.equal(MODEL_ORDERS.length, 60);
+  for (const failed of [[], ['old models'], ['old config'], ['old models', 'old config']]) {
+    for (const order of MODEL_ORDERS) {
+      // 견줄 쪽에는 옛 요청의 답이 끝내 오지 않는다.
+      const [env, control] = [setup(), setup()];
+      for (const { settings } of [env, control]) settings.loadModels('atlas');
+      const seen = [];
+      for (const step of order) {
+        seen.push(step);
+        const [age, name] = step.split(' ');
+        for (const target of age === 'old' ? [env] : [env, control]) {
+          if (step === 'logout') await target.forget();
+          else if (step === 'login') target.settings.loadModels('atlas');
+          else if (failed.includes(step)) await target.call(name, 0).fail('server', 'hermes_unavailable');
+          else await target.call(name, age === 'old' ? 0 : 1).ok(answers[step]);
+        }
+        const where = `${seen.join(' → ')} (실패: ${failed.join(', ') || '없음'})`;
+        if (seen.includes('logout')) assert.deepEqual(env.store.get().models, control.store.get().models, where);
+      }
+      assert.deepEqual(env.models, loaded, order.join(' → '));
+    }
+  }
+});
+
 test('응답을 잃은 저장이 서버에 되어 있으면 고른 값을 보이고 실패 안내를 거둔다', async () => {
   const env = setup();
   await env.open(settingsOf({ reasoning: 'Low' }));

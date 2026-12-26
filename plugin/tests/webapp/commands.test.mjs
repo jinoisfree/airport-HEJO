@@ -147,11 +147,10 @@ function setup(change = {}) {
       onForget: (fn) => { env.forget = fn; },
       topicOf: (id) => state.topics.items.find((topic) => topic.id === id) ?? null,
       async request(call) {
-        try {
-          return { ok: true, stale: false, value: await call(), error: null };
-        } catch (error) {
-          return { ok: false, stale: false, value: null, error };
-        }
+        const { epoch } = state;
+        const result = { ok: false, stale: false, value: null, error: null };
+        try { Object.assign(result, { value: await call(), ok: true }); } catch (error) { result.error = error; }
+        return { ...result, stale: state.epoch !== epoch };
       },
       interrupt: log('interrupt', async () => env.result), renameTopic: log('renameTopic', async () => env.result), archiveTopic: log('archiveTopic', async () => env.result),
     },
@@ -281,6 +280,65 @@ test('칠 때마다 불러도 스킬 요청은 되풀이되지 않는다', async
   env.forget();
   await env.commands.loadSkills('mira');
   assert.equal(env.calls.length, 4);
+});
+
+/** 두 세션의 스킬 읽기가 끝날 수 있는 모든 차례. 로그아웃, 로그인, 새 요청의 답은 이 차례로만 온다. */
+const orders = (steps) => (steps.length ? steps.flatMap((step) => orders(steps.filter((item) => item !== step)).map((rest) => [step, ...rest])) : [[]]);
+const SKILL_ORDERS = orders(['old config', 'old guide', 'logout', 'login', 'new config', 'new guide']).filter((order) => {
+  const at = (step) => order.indexOf(step);
+  return at('logout') < at('login') && at('login') < Math.min(at('new config'), at('new guide'));
+});
+
+/** 헤드의 스킬 읽기. 요청의 답은 `answer`를 불러야 온다. */
+function setupSkillReads() {
+  const env = setup();
+  const waiting = { config: [], guide: [] };
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  const later = (name) => () => new Promise((resolve, reject) => { waiting[name].push({ resolve, reject }); });
+  Object.assign(env.api, { agentConfig: later('config'), headSkills: later('guide') });
+  return {
+    get skills() { return env.store.get().skills; },
+    login() {
+      env.store.update((state) => ({ ...state, head: { state: 'ready', profile: 'atlas', projectId: 'p1' } }));
+      env.commands.loadSkills('atlas');
+    },
+    logout() {
+      env.store.update((state) => ({ ...initialState(), epoch: state.epoch + 1 }));
+      env.forget();
+    },
+    async answer(name, index, value) {
+      if (value) waiting[name][index].resolve(value);
+      else waiting[name][index].reject({ kind: 'server', code: null });
+      await settle();
+    },
+  };
+}
+
+test('스킬 읽기의 두 답이 로그아웃과 어떤 차례로 끝나도 새 세션의 스킬 상태가 바뀌지 않는다', async () => {
+  const answers = {
+    'old config': { skills: [{ name: 'old-skill', enabled: true }] }, 'old guide': { items: [{ name: 'old-skill', description: '옛 설명' }] },
+    'new config': { skills: [{ name: 'code-review', enabled: true }] }, 'new guide': { items: [{ name: 'code-review', description: '코드 살펴보기' }] },
+  };
+  assert.equal(SKILL_ORDERS.length, 60);
+  for (const failed of [[], ['old config'], ['old guide'], ['old config', 'old guide']]) {
+    for (const order of SKILL_ORDERS) {
+      // 견줄 쪽에는 옛 요청의 답이 끝내 오지 않는다.
+      const [env, control] = [setupSkillReads(), setupSkillReads()];
+      for (const target of [env, control]) target.login();
+      const seen = [];
+      for (const step of order) {
+        seen.push(step);
+        const [age, name] = step.split(' ');
+        for (const target of age === 'old' ? [env] : [env, control]) {
+          if (step === 'logout' || step === 'login') target[step]();
+          else await target.answer(name, age === 'old' ? 0 : 1, failed.includes(step) ? null : answers[step]);
+        }
+        const where = `${seen.join(' → ')} (실패: ${failed.join(', ') || '없음'})`;
+        if (seen.includes('logout')) assert.deepEqual(env.skills, control.skills, where);
+      }
+      assert.deepEqual(env.skills, { atlas: { items: [{ name: 'code-review', description: '코드 살펴보기' }], loading: false, error: null } }, order.join(' → '));
+    }
+  }
 });
 
 test('이름을 붙인 /스킬은 바로 넣고, 모르는 이름이면 창을 연다', async () => {

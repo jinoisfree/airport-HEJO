@@ -378,7 +378,8 @@ export function createSettings({ api, store, session, ui }) {
     const [list, config] = await Promise.all([
       session.request(() => api.models(profile)), session.request(() => api.agentConfig(profile)),
     ]);
-    if (list.stale || run !== modelRuns.get(profile)) return;
+    // 로그아웃 전에 끝난 답은 stale이 아니므로 둘 다 본다.
+    if (list.stale || config.stale || run !== modelRuns.get(profile)) return;
     patch('models', profile, {
       loading: false, error: readError(list),
       ...(list.ok && { items: list.value.models, current: list.value.current }),

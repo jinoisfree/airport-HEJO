@@ -163,7 +163,8 @@ export function createCommands({ deps }) {
       session.request(() => api.agentConfig(profile)),
       isHead ? session.request(() => api.headSkills()) : null,
     ]);
-    if (config.stale) return;
+    // 로그아웃 전에 끝난 답은 stale이 아니므로 둘 다 본다.
+    if (config.stale || guide?.stale) return;
     if (!config.ok) return putSkills(profile, { loading: false, error: config.error });
     const details = new Map(guide?.ok ? guide.value.items.map((item) => [item.name, item.description]) : []);
     const items = config.value.skills.filter((skill) => skill.enabled).map(({ name }) => ({ name, description: details.get(name) || '' }));
