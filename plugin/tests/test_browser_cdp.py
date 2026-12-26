@@ -271,6 +271,10 @@ def test_cdp_url_for_reads_profile_then_env(profiles, monkeypatch):
     assert browser_cdp.cdp_url_for("Bad Name") is None
     monkeypatch.setattr(sys.modules["agent.secret_scope"], "refresh_installed_secret_scope", lambda home: False)
     assert browser_cdp.cdp_url_for("atlas") is None and browser_cdp.cdp_url_for("mira") is None
+    monkeypatch.delattr(sys.modules["agent.secret_scope"], "refresh_installed_secret_scope")
+    assert browser_cdp.cdp_url_for("atlas") is None
+    monkeypatch.setitem(sys.modules, "agent.secret_scope", None)
+    assert browser_cdp.cdp_url_for("atlas") is None
 
 
 def test_cdp_url_for_without_hermes_falls_back_to_env(monkeypatch):

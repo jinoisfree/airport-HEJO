@@ -49,8 +49,9 @@ def _in_profile_home(profile: str, work: Callable[[Path], Any]) -> Any:
 
     def run() -> None:
         try:
-            from agent.secret_scope import refresh_installed_secret_scope, reset_secret_scope, set_secret_scope  # type: ignore[import-not-found]
             from hermes_constants import reset_hermes_home_override, set_hermes_home_override  # type: ignore[import-not-found]
+
+            from agent.secret_scope import refresh_installed_secret_scope, reset_secret_scope, set_secret_scope  # type: ignore[import-not-found]
         except ImportError as exc:
             box["error"] = unavailable("Hermes를 import할 수 없습니다.", "hermes_import_failed")
             box["error"].__cause__ = exc
