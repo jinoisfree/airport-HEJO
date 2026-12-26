@@ -39,7 +39,7 @@ export const TIMING = Object.freeze({
   reconnectMs: Object.freeze([1000, 2000, 4000, 8000, 16000, 30000]),
   resendWindowMs: 23 * 60 * 60 * 1000, // 서버의 client_message_id 보관은 24시간
   startRetryMs: 60 * 60 * 1000,      // 새 주제의 결과를 모를 때 같은 요청을 다시 보낼 수 있는 시간
-  recentsMs: 1000,                   // 최근 대화에 없던 주제의 새 글을 이만큼 모아 한 번 읽는다
+  listsMs: 1000,                     // 새 글을 이만큼 모아 최근 대화나 새 글 목록을 한 번 읽는다
 });
 
 /** 시안 v23의 상태 단어. tone은 색 토큰(base.css의 .tone-*)을 고른다. */
@@ -162,7 +162,7 @@ export function errorText(error) {
  *
  * 아래 가지는 적힌 모듈 하나만 쓴다.
  * @property {Object<string, number>} sentSeq                    outbox.js. 주제 id → 내가 보낸 마지막 글의 seq
- * @property {Object<string, true>} unread                       session.js
+ * @property {Object<string, {projectId: string|null}>} unread   session.js. 주제 id → 새 글이 있는 주제. projectId는 아직 모르면 null
  * @property {string|null} focusPending                          session.js. '확인 필요'에서 연 주제
  * @property {Object<string, object[]>} deliveries               session.js. 메시지 id → 전달(계약 5절 Delivery)
  * @property {Object<string, {value: string|null, saving: boolean, error: ErrorInfo|null}>} ratings   session.js

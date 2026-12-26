@@ -679,6 +679,20 @@ class Store:
         self._ensure_vault()
         self._ensure_push()
         self._ensure_schedules()
+        self._ensure_topic_reads()
+
+    def _ensure_topic_reads(self) -> None:
+        """계약 10절 **읽은 자리**: 번호를 올리지 않는 표 추가. 표를 처음 만들 때만 그때 있던 글을 모두 읽은 것으로 채운다."""
+        try:
+            with self.txn():
+                if self.one("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'topic_reads'"):
+                    return
+                self.run("CREATE TABLE topic_reads ("
+                         "topic_id TEXT PRIMARY KEY REFERENCES topics(id) ON DELETE CASCADE, read_seq INTEGER NOT NULL)")
+                self.run("INSERT INTO topic_reads(topic_id, read_seq) "
+                         "SELECT t.id, MAX(m.seq) FROM topics t JOIN messages m ON m.topic_id = t.id GROUP BY t.id")
+        except sqlite3.Error as exc:
+            raise StoreError(f"스키마 이행 실패(읽은 자리 표): {type(exc).__name__}") from exc
 
     def _ensure_push(self) -> None:
         """계약 10절 **아이폰 알림 등록**: 번호를 올리지 않는 표 추가. 있는 표와 등록은 건드리지 않는다."""

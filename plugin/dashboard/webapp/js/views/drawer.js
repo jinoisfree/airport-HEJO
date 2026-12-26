@@ -203,7 +203,7 @@ export function mountDrawer(root, { store, session, ui, timers, now, window }, {
         badge.hidden = !mark;
         if (mark) badge.dataset.tone = mark.tone;
         dot.classList.toggle('drawer-dot-on', isUnread || isAsked);
-        node.setAttribute('aria-label', [name, ...details, mark?.text, isUnread && '읽지 않은 답'].filter(Boolean).join(', '));
+        node.setAttribute('aria-label', [name, ...details, mark?.text, isUnread && '새 글'].filter(Boolean).join(', '));
         if (state.topicId === topicId) node.setAttribute('aria-current', 'true');
         else node.removeAttribute('aria-current');
       },
@@ -267,8 +267,9 @@ export function mountDrawer(root, { store, session, ui, timers, now, window }, {
     const label = h('span', { class: 'drawer-name' });
     const waiting = h('span', { class: 'drawer-waiting' });
     const running = h('span', { class: 'drawer-running' });
+    const dot = h('span', { class: 'drawer-dot', 'aria-hidden': 'true' });
     const node = h('button', { class: 'drawer-row drawer-project press-row', type: 'button', testid: 'project-item', data: { projectId: id }, on: { click: () => enter(id) } },
-      icon('folder'), h('span', { class: 'drawer-text' }, label, h('span', { class: 'drawer-marks' }, waiting, running)), icon('chevron-right'));
+      icon('folder'), h('span', { class: 'drawer-text' }, label, h('span', { class: 'drawer-marks' }, waiting, running)), dot, icon('chevron-right'));
     return {
       node,
       update(project, state, summary) {
@@ -276,7 +277,8 @@ export function mountDrawer(root, { store, session, ui, timers, now, window }, {
         setText(label, project.name);
         setText(waiting, marks.waiting);
         setText(running, marks.running);
-        node.setAttribute('aria-label', [project.name, marks.waiting, marks.running].filter(Boolean).join(', '));
+        dot.classList.toggle('drawer-dot-on', marks.isNew);
+        node.setAttribute('aria-label', [project.name, marks.waiting, marks.running, marks.isNew && '새 글'].filter(Boolean).join(', '));
         if (id === state.projectId) node.setAttribute('aria-current', 'true');
         else node.removeAttribute('aria-current');
       },
@@ -554,7 +556,7 @@ export function mountDrawer(root, { store, session, ui, timers, now, window }, {
 
   /** ui가 바뀐 직후와 store의 알림 때 부른다. */
   function sync() {
-    const { drawer, head } = store.get();
+    const { drawer, head, stream } = store.get();
     if (drawer === isOpen) return;
     isOpen = drawer;
     settle();
@@ -567,6 +569,8 @@ export function mountDrawer(root, { store, session, ui, timers, now, window }, {
     opener = pressed;
     panel.focus({ preventScroll: true }); // 검색칸에 두면 키보드가 뜬다
     if (head.state === 'error') session.refreshHead();
+    // 다른 기기에서 읽은 것은 이벤트로 오지 않는다. 연결이 끊겼으면 다시 이어질 때 읽는다.
+    if (stream === 'live') session.readRecents();
   }
 
   /** 로그아웃했거나 다른 사용자다. 움직임을 기다리지 않고 비운다. */

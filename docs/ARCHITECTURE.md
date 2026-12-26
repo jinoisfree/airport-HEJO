@@ -20,7 +20,7 @@
 | 입국 도장(CLEARED) | 사용자가 허락한 일(`allow_once`·`allow_always_topic`) | 메시지의 `cleared` / 말풍선 위 원형 도장 |
 | 직원 | Hermes 프로필 | `$HERMES_HOME/profiles/<name>/`(Hermes 소유) |
 | 직원 고용 | Hermes 프로필 생성 + 기본 도구·스킬 지급 + 프로젝트 배치 | 플러그인 `hire` → Hermes 표준 API |
-| 관제 방송 | 허락 요청·직원 질문·고객 카드 승인 대기(내 답 필요) | 플러그인 DB `pending`(허락·질문), 고객 카드 대기는 마지막 메시지에서 판정(계약 8절) / 위쪽 막대 '내 답 필요 N', 펫 말풍선(허락·질문)과 숫자 배지 |
+| 관제 방송 | 허락 요청·직원 질문·답을 기다리는 고객 카드(내 답 필요) | 플러그인 DB `pending`(허락·질문), 고객 카드 대기는 마지막 메시지에서 판정(계약 8절) / 위쪽 막대 '내 답 필요 N', 펫 말풍선(허락·질문)과 숫자 배지 |
 
 ## 3. 책임 흐름
 
@@ -38,7 +38,7 @@ Hermes 웹앱 ─ 표준 API(/api/status, /api/profiles …)
               head(헤드 지정·관리 범위·헤드 기억·도구 hejo_head, 7절)
 ```
 
-- 웹앱(브라우저) → Hermes 정적 경로(`/dashboard-plugins/hejo_app/webapp/`)·같은 로그인·같은 `/api/plugins/hejo_app/…`. 맥 앱과 같은 API를 쓰고, 알림(`hejo_app/push/`)과 서랍의 최근 대화 목록(`GET /recent-topics`)을 빼면 서버 쪽 코드는 따로 없다(계약 1.13절). 색과 문구는 맥 앱의 라이트 모드를 따르고, 배치는 아이폰에 맞춘 것이다(위쪽 관제실 배경, 왼쪽 서랍). 관제실 그림(`webapp/office/`)과 통화 코드(`webapp/js/voice/`)는 맥 앱 자원에서 만든 사본이고 원본은 맥 쪽이다(`scripts/webapp/build_office.py`·`sync_voice.py`의 `--check`가 어긋남을 찾는다).
+- 웹앱(브라우저) → Hermes 정적 경로(`/dashboard-plugins/hejo_app/webapp/`)·같은 로그인·같은 `/api/plugins/hejo_app/…`. 맥 앱과 같은 API를 쓰고, 알림(`hejo_app/push/`)과 서랍의 최근 대화 목록(`GET /recent-topics`)·새 글 목록(`GET /unread-topics`)을 빼면 서버 쪽 코드는 따로 없다(계약 1.13절). 색과 문구는 맥 앱의 라이트 모드를 따르고, 배치는 아이폰에 맞춘 것이다(위쪽 관제실 배경, 왼쪽 서랍). 관제실 그림(`webapp/office/`)과 통화 코드(`webapp/js/voice/`)는 맥 앱 자원에서 만든 사본이고 원본은 맥 쪽이다(`scripts/webapp/build_office.py`·`sync_voice.py`의 `--check`가 어긋남을 찾는다).
 - 아이폰 알림 흐름: 플러그인의 `EventBus` → `push/rules.py`(종류와 문구, 원본은 맥의 `NotificationPolicy`) → 등록된 기기마다 `push/crypto.py`로 암호화·서명 → `push/sender.py`가 Apple 알림 서버로 → 아이폰의 `sw.js`가 표시. 답 처리와 분리된 작업이라 알림이 실패해도 대화는 영향이 없다. 등록은 사용자가 켜기를 누를 때만 생기고, 꺼진 등록은 저절로 되살아나지 않는다(계약 6절 **아이폰 알림**).
 - 대화 원본: 주제의 메시지 목록은 플러그인 DB, 직원의 추론 맥락은 그 직원의 Hermes 세션이다. 저장 관계(`topic_sessions`·`messages`·`deliveries`)는 계약 10절.
 - 문서 수정 안내는 `document_guide.py`가 관리하고 `engine.py`가 고객 채널을 제외한 턴의 맥락에 붙인다(계약 9.4~9.7절). 외부 문서 도구가 실제로 바꾼 내용은 재조회로 확인해야 한다. 위임에는 `hejo_head.connect`를 쓰고, 원래 주제의 승인·질문 카드도 직원 주제와 같은 대기 건에 응답한다.
@@ -159,6 +159,7 @@ Hermes 웹앱 ─ 표준 API(/api/status, /api/profiles …)
 | 웹앱 로그인 쿠키 (개인, Hermes 소유) | 그 브라우저의 쿠키 저장소(홈 화면 앱은 사파리와 별도일 수 있음) | Hermes 세션 쿠키(HttpOnly) | 비밀번호. 웹앱 코드는 쿠키를 읽지도 쓰지도 못한다 | Hermes 응답의 `Set-Cookie`만 | Hermes 만료·로그아웃까지. 사용자가 웹 데이터를 지우면 삭제 |
 | 웹앱 화면 메모리 (개인) | 열린 페이지의 JS 메모리 | 대화·목록·대기의 사본, 열린 결과물 하나, 쓰던 글, 재전송 대기 글, 주제별로 마지막에 보낸 글의 순번, 최근 10개 주제의 대화, 올리는 중인 첨부, 통화 상태. 원본은 플러그인 DB | 디스크 저장(localStorage·sessionStorage·IndexedDB·Cache API), 로그 출력, 비밀번호(전송 뒤 입력칸을 비움), 보안 입력값과 브라우저 조작 그림(입력칸과 canvas에만) | `store.js`(가지마다 정해진 동작 모듈 하나만) | 페이지가 닫힐 때까지. 로그아웃, 다른 `user_id` 로그인 때 즉시 폐기. 세션 만료만으로는 지우지 않는다 |
 | 아이폰 알림 등록 (서버 개인) | 플러그인 DB의 `push_subscriptions`와 meta 키 `push_gate` | 기기마다 Apple 알림 주소, 그 기기의 공개 열쇠와 인증값, 켠 종류와 그 변경 번호(`rev`), 서명 열쇠 지문, 등록·마지막 열림·마지막 성공 시각, 정해진 오류 낱말. 전체 끄기 때마다 바뀌는 `gate` 값 하나 | 사용자 이름·이메일, 기기 이름, 대화 내용, 보낸 알림의 기록, 주소의 로그·이벤트·응답 출력 | 플러그인 `hejo_app/push/book.py`만. 등록은 사용자가 켜기를 누를 때만, 해제는 로그인한 웹앱의 요청으로 | 알림 끄기·로그아웃·사용자 변경·모든 기기 끄기, Apple의 404·410, 90일 동안 열지 않음, 서명 열쇠 교체, 10대 초과 때 삭제 |
+| 읽은 자리 (서버 개인) | 플러그인 DB의 `topic_reads` | 주제마다 사용자가 읽은 마지막 메시지의 순번 하나 | 글의 내용, 읽은 시각, 어느 기기에서 읽었는지 | 플러그인 `hejo_app/reads.py`만(표와 첫 채우기는 `store.py`). 맥 앱과 웹앱은 화면에 보인 글의 순번을 `POST /topics/{topic_id}/read`로 알리고, 새 글 판정은 서버가 한다(계약 6절·10절) | 주제·프로젝트와 함께 지워진다 |
 | 알림 서명 열쇠 (서버 개인) | `$HERMES_HOME/hejo_app/push_vapid.pem` (권한 600) | 이 서버가 보낸 알림임을 증명하는 P-256 개인 열쇠 하나 | 저장소, 백업, 로그, 응답(공개 열쇠만 내보낸다) | 플러그인 `hejo_app/push/`가 처음 한 번 만든다. 덮어쓰지 않는다 | 사용자가 지울 때까지. 잃으면 새로 만들고 등록을 모두 지운다. 각 아이폰에서 사용자가 다시 켜야 한다 |
 | 아이폰의 알림 등록과 `sw.js` (기기, iOS 소유) | 홈 화면 앱의 웹 데이터 | 알림 등록, 알림 표시와 누름만 하는 서비스 워커 | 대화·인증 정보, 캐시, 요청 가로채기 | iOS. 등록과 해제는 `js/push.js` | 알림 끄기·로그아웃·홈 화면 앱 삭제까지 |
 | Hermes 세션·프로필 (개인, Hermes 소유) | `$HERMES_HOME/profiles/<name>/`, `$HERMES_HOME`의 `state.db` 등 | 직원의 추론 맥락(세션), 프로필 설정·SOUL·기술 | HEJO가 직접 쓰는 파일(표준 API·`HermesRunner`로만 접근) | Hermes | 사용자가 Hermes에서 지울 때까지 |

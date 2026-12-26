@@ -2,8 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { initialState } from '../../dashboard/webapp/js/contract.js';
 import {
-  answerTopic, applyEvent, clearPrivate, createStore, dropRows, hasGap, isAnswerableIn, isSilent, mergeFound, mergeMessagePage, mergePending, mergeProjects,
-  mergeRecents, removeTopic, waitingCount, waitingTopicIds,
+  answerTopic, applyEvent, clearPrivate, createStore, dropRows, hasGap, isAnswerableIn, isReply, isSilent, mergeFound, mergeMessagePage, mergePending,
+  mergeProjects, mergeRecents,removeTopic, waitingCount, waitingTopicIds,
 } from '../../dashboard/webapp/js/store.js';
 
 const T = 'topic_example_1';
@@ -397,6 +397,18 @@ test('말없는 답은 표시와 정확히 같은 직원 글뿐이고 실패한 
 
 test('설정 카드가 붙은 답은 글이 답하지 않음 표시뿐이어도 숨기지 않는다', () => {
   assert.equal(isSilent(message(1, { text: 'silent', setting_changes: [{ id: 'set_example_1' }] })), false);
+});
+
+test('읽음을 세는 글은 끝까지 쓴 직원 글이고, 전달이 없는 고객 채널 글과 예약 결과도 그렇다', () => {
+  for (const extra of [{ delivery_id: 'd1' }, { delivery_id: null }, { delivery_id: null, card: {} }]) assert.equal(isReply(message(1, extra)), true);
+  for (const extra of [{ state: 'streaming' }, { state: 'failed' }, { state: 'cancelled' }, { author_kind: 'user' }]) {
+    assert.equal(isReply(message(1, { delivery_id: 'd1', ...extra })), false);
+  }
+});
+
+test('지운 주제의 새 글 표시만 뺀다', () => {
+  const state = { ...initialState(), unread: { [T]: { projectId: 'p1' }, other: { projectId: null } } };
+  assert.deepEqual(removeTopic(state, T).unread, { other: { projectId: null } });
 });
 
 const waits = (topicId, from = null) => ({

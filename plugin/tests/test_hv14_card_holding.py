@@ -1,11 +1,12 @@
-"""hejo-v1-4 수락 시험(인계서 8절 T-P1~T-P8, T-P10, T-P11): 고객 카드 승인 대기를 `HOLDING`으로.
+"""고객 카드 대기를 `HOLDING`으로(hejo-v1-4 인계서 8절 T-P1~T-P8, T-P10, T-P11, customer-waits AC-1.1~1.4).
 
-**고객 카드 대기**(계약 8절): 주제의 마지막 메시지(가장 큰 seq)의 `card.next`에 `승인`이 정확히 있다. 임시 HERMES_HOME과 대역
-(`FakeCustomerSessions`·`FakeHermes`)으로만 돈다. 기대값은 인계서 표 그대로다.
+**고객 카드 대기**(계약 8절): 주제의 마지막 메시지(가장 큰 seq)의 `card.next`에 `승인`이나 `의견`이 정확히 있다. 임시 HERMES_HOME과
+대역(`FakeCustomerSessions`·`FakeHermes`)으로만 돈다.
 """
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
@@ -13,10 +14,12 @@ import pytest
 from fake_customers import card_board
 from fake_hermes import Approval, Complete, Delta, Gate, Wait
 from harness import async_test, make_env, settle, wait_for
-from hejo_app.constants import CUSTOMER_CARD_APPROVE_LABEL, PENDING_MAX_ITEMS
+from hejo_app.constants import CUSTOMER_CARD_ASK_LABELS, PENDING_MAX_ITEMS
 from seed import Seeder
 
 APPROVE = ("승인", "거절", "의견", "종결")  # 승인 카드의 버튼(team-kit customer_card 모양)
+OPINION = ("의견", "종결")  # 답변 방향을 묻는 의견 카드의 버튼
+both_cards = pytest.mark.parametrize("buttons", [APPROVE, OPINION], ids=["approve", "opinion"])
 T0 = 1767225600.0  # 2026-01-01T00:00:00Z(시험 시계 시작 = 연결 시각)
 
 
@@ -69,26 +72,27 @@ def card_entry(topic: dict[str, Any]) -> dict[str, str]:
     return {"project_id": topic["project_id"], "topic_id": topic["id"], "created_at": topic["created_at"]}
 
 
-async def holding_topic(env) -> tuple[str, str, str]:
-    """고객 주제 하나를 글 행으로 만든 뒤(DEPARTED) 승인 카드를 가져와 HOLDING으로 만든다. (project_id, topic_id, workspace)."""
+async def holding_topic(env, buttons: tuple[str, ...] = APPROVE) -> tuple[str, str, str]:
+    """고객 주제 하나를 글 행으로 만든 뒤(DEPARTED) 답을 기다리는 카드를 가져와 HOLDING으로 만든다. (project_id, topic_id, workspace)."""
     pid, ws = await connect(env)
     env.customers.add_session("mira", sid(1), cwd=ws, title="고객 A")
     env.customers.add_text("mira", sid(1), "고객 A님이 배송 일정을 문의했어요.", uid="u-text", ts=at(10))
     await env.runtime.customers.run_once()
-    env.customers.add_card("mira", sid(1), card_board("승인 대기", next_buttons=APPROVE), uid="u-card", ts=at(20))
+    env.customers.add_card("mira", sid(1), card_board("카드", next_buttons=buttons), uid="u-card", ts=at(20))
     await env.runtime.customers.run_once()
     tid = (await only_topic(env, pid))["id"]
     assert (await topic_of(env, tid))["status"] == "HOLDING"
     return pid, tid, ws
 
 
-def test_approve_label_constant():
-    assert CUSTOMER_CARD_APPROVE_LABEL == "승인"
+def test_ask_labels_constant():
+    assert CUSTOMER_CARD_ASK_LABELS == ("승인", "의견")
 
 
 # -- T-P1 (AC-01) -------------------------------------------------------------------------------------------------
+@both_cards
 @async_test
-async def test_tp1_approval_card_makes_topic_and_project_holding_and_moves_counts(tmp_path):
+async def test_tp1_waiting_card_makes_topic_project_and_author_holding_and_moves_counts(tmp_path, buttons):
     async with make_env(tmp_path / "h") as env:
         pid, ws = await connect(env)
         env.customers.add_session("mira", sid(1), cwd=ws, title="고객 A")
@@ -98,12 +102,15 @@ async def test_tp1_approval_card_makes_topic_and_project_holding_and_moves_count
         tid = (await only_topic(env, pid))["id"]
         assert (await topic_of(env, tid))["status"] == "DEPARTED"
 
-        env.customers.add_card("mira", sid(1), card_board("승인 대기", next_buttons=APPROVE), uid="u-card", ts=at(20))
+        env.customers.add_card("mira", sid(1), card_board("카드", next_buttons=buttons), uid="u-card", ts=at(20))
         await env.runtime.customers.run_once()
 
         topic = await topic_of(env, tid)
         assert topic["status"] == "HOLDING" and topic["pending_count"] == 0
         assert (await env.ok(await env.get(f"/projects/{pid}")))["status"] == "HOLDING"
+        assert await members_of(env, pid) == {"mira": "HOLDING", "atlas": "STANDBY"}
+        listed = await pending(env)
+        assert listed["card_topics"] == [card_entry(topic)] and listed["items"] == []
         after = (await env.ok(await env.get(f"/projects/{pid}/topics")))["counts"]
         assert after["active"] == before["active"] + 1 and after["done"] == before["done"] - 1
         active = [t["id"] for t in (await env.ok(await env.get(f"/projects/{pid}/topics", filter="active")))["items"]]
@@ -112,15 +119,15 @@ async def test_tp1_approval_card_makes_topic_and_project_holding_and_moves_count
 
 
 # -- T-P2 (AC-02) -------------------------------------------------------------------------------------------------
-@pytest.mark.parametrize("case", ["opinion_close_card", "empty_next_card", "text_only", "unreadable_board"])
+@pytest.mark.parametrize("case", ["close_only_card", "empty_next_card", "text_only", "unreadable_board"])
 @async_test
-async def test_tp2_last_message_without_approve_button_is_departed(tmp_path, case):
+async def test_tp2_last_message_that_asks_nothing_is_departed(tmp_path, case):
     async with make_env(tmp_path / "h") as env:
         pid, ws = await connect(env)
         env.customers.add_session("mira", sid(1), cwd=ws, title="고객 A")
         env.customers.add_card("mira", sid(1), card_board("승인 대기", next_buttons=APPROVE), uid="u-first", ts=at(10))
-        if case == "opinion_close_card":
-            env.customers.add_card("mira", sid(1), card_board("검토", next_buttons=("의견", "종결")), uid="u-last", ts=at(20))
+        if case == "close_only_card":
+            env.customers.add_card("mira", sid(1), card_board("검토", next_buttons=("종결",)), uid="u-last", ts=at(20))
         elif case == "empty_next_card":
             env.customers.add_card("mira", sid(1), card_board("보냄", next_buttons=()), uid="u-last", ts=at(20))
         elif case == "text_only":
@@ -130,6 +137,20 @@ async def test_tp2_last_message_without_approve_button_is_departed(tmp_path, cas
         await env.runtime.customers.run_once()
         topic = await only_topic(env, pid)
         assert topic["status"] == "DEPARTED"
+
+
+@async_test
+async def test_tp2_labels_match_exactly_and_odd_next_values_do_not_raise(tmp_path):
+    async with make_env(tmp_path / "h") as env:
+        _pid, tid, _ws = await holding_topic(env)
+        store = env.runtime.store
+        for nxt, status in (
+            ([{"label": "의견"}, ["승인"], None, 1], "DEPARTED"), (["의견 ", "승인하기"], "DEPARTED"), ("의견", "DEPARTED"), (None, "DEPARTED"),
+            ([{"label": "종결"}, None, "의견"], "HOLDING"),
+        ):
+            card = json.dumps({**card_board("카드"), "next": nxt}, ensure_ascii=False)
+            store.run("UPDATE messages SET card = ? WHERE topic_id = ? AND card IS NOT NULL", (card, tid))
+            assert (await topic_of(env, tid))["status"] == status, nxt
 
 
 @async_test
@@ -164,14 +185,15 @@ async def test_tp3_event_order_when_import_makes_card_waiting(tmp_path):
 
 
 # -- T-P4 (AC-04) -------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("buttons,text", [(APPROVE, "승인"), (OPINION, "의견"), (OPINION, "종결")], ids=["approve", "opinion", "close"])
 @async_test
-async def test_tp4_sending_approve_boards_then_departs_with_takeoff_and_later_buttonless_card_changes_nothing(tmp_path):
+async def test_tp4_answering_boards_then_departs_with_takeoff_and_later_buttonless_card_changes_nothing(tmp_path, buttons, text):
     async with make_env(tmp_path / "h") as env:
-        pid, tid, _ws = await holding_topic(env)
+        pid, tid, _ws = await holding_topic(env, buttons)
         env.fake.bind_session(sid(1), "mira")
         gate = Gate()
         env.fake.script("mira", Wait(gate), Delta("답장을 보냈어요."), Complete())
-        await env.ok(await env.post(f"/topics/{tid}/messages", {"text": "승인"}), 201)
+        await env.ok(await env.post(f"/topics/{tid}/messages", {"text": text}), 201)
         await wait_for(lambda: env.runtime.store.scalar("SELECT COUNT(*) FROM deliveries WHERE topic_id = ? AND state = 'running'", (tid,)) == 1)
         await settle(env)
         assert (await topic_of(env, tid))["status"] == "BOARDING"
@@ -210,15 +232,19 @@ async def test_sending_to_card_waiting_topic_emits_agent_status_before_boarding(
 
 
 # -- T-P5 (AC-05) -------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("buttons,released_by", [(APPROVE, "text"), (OPINION, "buttonless_card")])
 @async_test
-async def test_tp5_import_from_holding_to_departed_is_not_a_takeoff(tmp_path):
+async def test_tp5_import_from_holding_to_departed_is_not_a_takeoff(tmp_path, buttons, released_by):
     async with make_env(tmp_path / "h") as env:
-        pid, tid, _ws = await holding_topic(env)
+        pid, tid, _ws = await holding_topic(env, buttons)
         departed_before = await departed_today(env)
         rows_before = env.runtime.store.scalar("SELECT COUNT(*) FROM topic_departures")
         seq = env.runtime.bus.last_seq
 
-        env.customers.add_text("mira", sid(1), "고객 A님이 다시 문의했어요.", uid="u-text2", ts=at(30))
+        if released_by == "text":
+            env.customers.add_text("mira", sid(1), "고객 A님이 다시 문의했어요.", uid="u-next", ts=at(30))
+        else:
+            env.customers.add_card("mira", sid(1), card_board("자동 전송", next_buttons=()), uid="u-next", ts=at(30))
         await env.runtime.customers.run_once()
         assert (await topic_of(env, tid))["status"] == "DEPARTED"
         updates = [e for e in events_after(env, seq) if e.type == "topic.updated"]
@@ -256,13 +282,17 @@ async def test_tp6_approval_card_during_delivery_is_holding_and_stays_holding_wi
 
 
 # -- T-P7 (AC-07) -------------------------------------------------------------------------------------------------
+@both_cards
 @async_test
-async def test_tp7_member_holding_archive_and_unarchive(tmp_path):
+async def test_tp7_waiting_topic_refuses_delete_but_archives_and_unarchives(tmp_path, buttons):
     async with make_env(tmp_path / "h") as env:
-        pid, tid, _ws = await holding_topic(env)
-        assert await members_of(env, pid) == {"mira": "HOLDING", "atlas": "STANDBY"}
+        pid, tid, _ws = await holding_topic(env, buttons)
 
         seq = env.runtime.bus.last_seq
+        refused = await env.delete(f"/topics/{tid}")
+        assert refused.status_code == 409 and refused.json()["error"]["code"] == "topic_busy"
+        assert await members_of(env, pid) == {"mira": "HOLDING", "atlas": "STANDBY"}
+
         archived = await env.ok(await env.post(f"/topics/{tid}/archive"))
         assert archived["status"] == "HOLDING" and archived["archived"] is True
         assert await members_of(env, pid) == {"mira": "STANDBY", "atlas": "STANDBY"}

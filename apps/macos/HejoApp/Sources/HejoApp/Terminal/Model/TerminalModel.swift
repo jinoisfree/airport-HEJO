@@ -258,6 +258,8 @@ final class TerminalModel {
     private(set) var topics = ListState<Topic>() { didSet { syncTickets() } }
     private var instagram = InstagramActivity()
     private var replyReads = ReplyReadTracker()
+    /// 읽은 순번을 서버에 알린다. 이 앱의 새 글 표시에는 쓰지 않는다.
+    @ObservationIgnored private(set) lazy var readReporter = makeReadReporter()
     /// 주제 줄을 도는 비행기의 기억. 창 모드를 바꾸거나 다시 연결해도 남고, 다른 서버로 옮기면 비운다.
     let waitingFlights = WaitingFlightStore()
     /// 이벤트를 놓쳤을 수 있다. 다음에 읽은 목록에 없는 주제의 비행은 끝났는지 알 길이 없어 버린다.
@@ -727,9 +729,20 @@ final class TerminalModel {
 
     func replyDisplayed(_ message: Message) {
         guard message.topicID == selectedTopicID, overlay == nil,
-              message.authorKind == .agent, message.state == .completed,
-              message.deliveryID != nil else { return }
-        replyReads.markRead(topicID: message.topicID, through: message.seq)
+              message.authorKind == .agent, message.state == .completed else { return }
+        readReporter.shown(topicID: message.topicID, seq: message.seq)
+        // 고객 채널에서 가져온 글과 예약 결과에는 전달이 없다. 이 앱의 새 글 표시는 이들을 세지 않는다.
+        if message.deliveryID != nil { replyReads.markRead(topicID: message.topicID, through: message.seq) }
+    }
+
+    func replyHidden(_ message: Message) {
+        readReporter.hidden(topicID: message.topicID, seq: message.seq)
+    }
+
+    private func makeReadReporter() -> ReadReporter {
+        ReadReporter(
+            isOpen: { [weak self] in self?.selectedTopicID == $0 && self?.overlay == nil },
+            send: { [weak self] in try await self?.pluginClient?.markTopicRead(id: $0, through: $1) })
     }
 
     var selectedTopic: Topic? {
@@ -924,6 +937,7 @@ final class TerminalModel {
         arrivalTopics.removeAll()
         instagram = InstagramActivity()
         replyReads = ReplyReadTracker()
+        readReporter.reset()
         eventTask?.cancel()
         eventTask = nil
         composerTask?.cancel()
@@ -3543,6 +3557,9 @@ final class TerminalModel {
                     ?? arrivalTopics[data.topicID]?.projectID
                     ?? pending.projectID(forTopic: data.topicID)
                 replyReads.observe(data.message, projectID: project, quiet: quiet)
+                if quiet, data.message.authorKind == .agent, data.message.state == .completed {
+                    readReporter.heard(topicID: data.topicID, seq: data.message.seq)
+                }
             }
             if let topicID = selectedTopicID { await messagesLoader?.apply(event, topicID: topicID) }
             if data.topicID == selectedTopicID {
@@ -3831,6 +3848,7 @@ extension TerminalModel: TopicDeletionObserver {
         discardArrivalTopic(id)
         instagram.remove(topicID: id)
         replyReads.remove(topicID: id)
+        readReporter.remove(topicID: id)
         waitingFlights.forget(id)
         pending = withoutDeletedTopics(pending)
         readingPositions.remove(topicID: id)

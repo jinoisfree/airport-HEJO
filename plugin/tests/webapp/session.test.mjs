@@ -43,6 +43,8 @@ function setup(overrides = {}) {
     messages: (id) => page([message(id, 1)]),
     pending: () => pendings(),
     recentTopics: () => rows(),
+    unreadTopics: () => ({ items: [] }),
+    markRead: (id, seq) => ({ topic_id: id, seq }),
     respond: () => ({ state: 'resolved' }),
     renameTopic: (id, title) => ({ ...topic(id, 'p1', Number(id.slice(1))), title }),
     archiveTopic: (id) => ({ ...topic(id, 'p1', Number(id.slice(1))), archived: true }),
@@ -1004,45 +1006,285 @@ test('평가: 저장하는 동안 읽은 새 페이지도 고른 값을 지우�
   assert.deepEqual(env.state.ratings.t2_1, { value: 'bad', saving: false, error: { kind: 'server', code: 'internal_error' } });
 });
 
-// ---- 안 읽은 답 ----
+// ---- 새 글 ----
 
-test('안 읽음: 끝난 직원 답만 세고, 화면에 보이면 지우며, 늦게 온 완료가 되살리지 않는다', async () => {
+const P1 = { projectId: 'p1' };
+const P2 = { projectId: 'p2' };
+const news = (...items) => ({ items: items.map(([id, projectId, seq]) => ({ topic_id: id, project_id: projectId, seq })) });
+const replied = (id, seq, extra = {}) => ['message.completed', { topic_id: id, message: message(id, seq, { delivery_id: `d${seq}`, ...extra }) }];
+const sentReads = (env) => env.calls.filter(([name]) => name === 'markRead').map(([, id, seq]) => [id, seq]);
+const calling = (env, phase) => env.store.update((state) => ({ ...state, voice: { ...state.voice, phase, topicId: 't1' } }));
+
+test('새 글: 끝난 직원 답만 세고, 화면에 보이면 지우며, 늦게 온 완료가 되살리지 않는다', async () => {
   const env = await setup().ready();
-  const reply = (topicId, seq, extra = {}) => env.emit('message.completed', { topic_id: topicId, message: message(topicId, seq, { delivery_id: `d${seq}`, ...extra }) });
+  const reply = (...args) => env.emit(...replied(...args));
   reply('t1', 2, { state: 'failed' });
   reply('t1', 3, { state: 'cancelled' });
-  reply('t1', 4, { delivery_id: null });
   reply('t1', 5, { text: ' NO_REPLY ' });
   assert.deepEqual(env.state.unread, {});
   reply('t1', 6);
-  assert.deepEqual(env.state.unread, { t1: true });
+  assert.deepEqual(env.state.unread, { t1: P1 });
   // 여는 것만으로는 읽은 것이 아니다. 다른 주제의 화면이 지우지도 못한다.
   env.session.markSeen('t1');
   env.on.messages = () => page([message('t1', 1), message('t1', 6, { delivery_id: 'd6' })]);
   await env.session.selectTopic('t1');
-  assert.deepEqual(env.state.unread, { t1: true });
+  assert.deepEqual([env.state.unread, sentReads(env)], [{ t1: P1 }, []]);
   env.session.markSeen('t1');
   assert.deepEqual(env.state.unread, {});
   reply('t1', 6);
   assert.deepEqual(env.state.unread, {});
+  env.session.markSeen('t1');
+  assert.deepEqual(sentReads(env), [['t1', 6]], '읽은 자리가 앞으로 갈 때만 보낸다');
   reply('t1', 7);
-  assert.deepEqual(env.state.unread, { t1: true });
+  assert.deepEqual(env.state.unread, { t1: P1 });
+  env.session.markSeen('t1');
+  assert.deepEqual(sentReads(env), [['t1', 6], ['t1', 7]]);
 });
 
-test('안 읽음: 통화 중인 음성 주제의 답은 빼고, 소리로 읽지 않는 후속 답은 센다', async () => {
+test('새 글: 끝난 채로 만들어진 글(고객 채널, 예약 결과)도 세고, 쓰기 시작한 글과 침묵 표시는 세지 않는다', async () => {
   const env = await setup().ready();
-  const reply = (seq, extra) => env.emit('message.completed', { topic_id: 't1', message: message('t1', seq, { delivery_id: `d${seq}`, ...extra }) });
-  const call = (phase) => env.store.update((state) => ({ ...state, voice: { ...state.voice, phase, topicId: 't1' } }));
-  call('speaking');
-  reply(2);
+  env.emit(...created(message('t1', 2, { state: 'streaming', text: '', delivery_id: 'd2' })));
+  env.emit(...created(message('t1', 3, { text: '[SILENT]', delivery_id: null })));
   assert.deepEqual(env.state.unread, {});
-  reply(3, { follow_up: true });
-  assert.deepEqual(env.state.unread, { t1: true });
+  env.emit(...created(message('t1', 4, { delivery_id: null, card: { cards: [], next: ['의견', '종결'] } })));
+  assert.deepEqual(env.state.unread, { t1: P1 });
+});
+
+test('새 글: 뒤에 사용자 글이 있어도 화면에서 보지 않은 답은 새 글이다', async () => {
+  const env = await setup().ready();
+  const mine = (seq) => env.emit(...created(message('t1', seq, { author_kind: 'user', author_profile: null })));
+  env.emit(...replied('t1', 2));
+  mine(3); // 헤드가 대신 넣은 글도 사용자 글이다
+  assert.deepEqual([env.state.unread, sentReads(env)], [{ t1: P1 }, []]);
+
+  const queued = await setup().ready();
+  queued.emit(...created(message('t1', 3, { author_kind: 'user', author_profile: null })));
+  queued.emit(...replied('t1', 2)); // 답을 쓰는 중에 다음 글을 보냈다
+  assert.deepEqual(queued.state.unread, { t1: P1 });
+});
+
+test('새 글: 연결할 때마다 목록을 읽어, 닫은 사이 온 글은 보이고 다른 기기에서 읽은 글은 사라진다 (AC-3.3, AC-3.6)', async () => {
+  const env = await setup({ unreadTopics: () => news(['t9', 'p2', 5], ['t1', 'p1', 3]) }).ready();
+  assert.deepEqual([env.count('unreadTopics'), env.state.unread], [1, { t9: P2, t1: P1 }]);
+  env.on.unreadTopics = () => news(['t9', 'p2', 5]);
+  await env.live(true);
+  assert.deepEqual([env.count('unreadTopics'), env.state.unread], [2, { t9: P2 }]);
+  env.on.unreadTopics = () => news();
+  await env.session.readRecents();
+  assert.deepEqual([env.count('unreadTopics'), env.state.unread, sentReads(env)], [3, {}, []], '다른 기기가 읽은 것을 다시 알리지 않는다');
+  env.emit(...replied('t9', 6));
+  assert.deepEqual(Object.keys(env.state.unread), ['t9']);
+});
+
+test('새 글: 목록과 최근 대화는 서로의 실패와 느린 응답에 매이지 않고, 실패하면 있던 표시를 둔다 (AC-3.5)', async () => {
+  const env = await setup({ unreadTopics: () => news(['t9', 'p2', 5]) }).ready();
+  env.on.unreadTopics = () => { throw fail('network'); };
+  env.on.recentTopics = () => rows(talked('t1', 'p1', 10));
+  await env.session.readRecents();
+  assert.deepEqual([env.state.unread, rowIds(env.state.recents), env.state.recents.error, env.state.toast], [{ t9: P2 }, ['t1'], null, null]);
+
+  env.on.unreadTopics = () => news(['t1', 'p1', 3]);
+  env.on.recentTopics = () => { throw fail('server'); };
+  await env.session.readRecents();
+  assert.deepEqual([env.state.unread, env.state.recents.error.kind], [{ t1: P1 }, 'server']);
+
+  const slow = await setup({ unreadTopics: () => new Promise(() => {}) }).ready();
+  assert.deepEqual([slow.state.topicId, seqs(slow), slow.state.recents.loaded], ['t2', [1], true], '대화를 여는 일은 기다리지 않는다');
+});
+
+test('새 글: 목록을 읽는 사이 온 글의 점을 늦은 응답이 지우지 않고, 한 번 더 읽어 맞춘다 (AC-3.5)', async () => {
+  const env = await setup({ unreadTopics: () => news(['t1', 'p1', 3]) }).ready();
+  const waits = [deferred(), deferred()];
+  env.on.unreadTopics = () => waits[0].promise;
+  const reading = env.session.readRecents();
+  env.emit(...replied('t2', 4));
+  env.on.unreadTopics = () => waits[1].promise;
+  waits[0].resolve(news());
+  await settle();
+  assert.deepEqual([env.state.unread, env.count('unreadTopics')], [{ t2: P1 }, 3], '읽기 전부터 있던 t1만 지운다');
+  // 이어받으며 다시 받은 이벤트의 글을 다른 기기가 벌써 읽었을 수도 있다.
+  waits[1].resolve(news());
+  await reading;
+  assert.deepEqual([env.state.unread, env.count('unreadTopics')], [{}, 3]);
+});
+
+test('새 글: 읽는 중에 다시 부르면 끝난 뒤 한 번만 더 읽고, 다시 연결하면 앞의 응답을 버린다', async () => {
+  const env = await setup().ready();
+  const wait = deferred();
+  env.on.unreadTopics = () => wait.promise;
+  env.session.readRecents();
+  env.session.readRecents();
+  const reading = env.session.readRecents();
+  assert.equal(env.count('unreadTopics'), 2);
+  env.on.unreadTopics = () => news(['t9', 'p2', 5]);
+  wait.resolve(news());
+  await reading;
+  assert.deepEqual([env.count('unreadTopics'), env.state.unread], [3, { t9: P2 }]);
+
+  const old = deferred();
+  env.on.unreadTopics = () => old.promise;
+  env.session.readRecents();
+  env.on.unreadTopics = () => news(['t1', 'p1', 3]);
+  await env.live(true);
+  old.resolve(news(['t9', 'p2', 5]));
+  await settle();
+  assert.deepEqual(env.state.unread, { t1: P1 });
+});
+
+test('새 글: 읽음을 보내다 실패하면 점을 되살리지 않고, 다음에 목록을 읽을 때 다시 보낸다 (AC-3.5)', async () => {
+  for (const error of [fail('network'), fail('not_found', 'topic_not_found')]) {
+    const env = await setup({
+      unreadTopics: () => news(['t1', 'p1', 1]), markRead: () => { throw error; },
+    }).ready();
+    await env.session.selectTopic('t1');
+    env.session.markSeen('t1');
+    await settle();
+    assert.deepEqual([env.state.unread, sentReads(env), env.state.topicId], [{}, [['t1', 1]], 't1'], error.kind);
+    assert.deepEqual(env.state.topics.items.map((item) => item.id), ['t2', 't1'], '읽음의 404로는 대화를 지우지 않는다');
+    env.on.markRead = () => ({});
+    await env.session.readRecents();
+    assert.deepEqual([env.state.unread, sentReads(env)], [{}, [['t1', 1], ['t1', 1]]]);
+    env.on.unreadTopics = () => news();
+    await env.session.readRecents();
+    assert.equal(sentReads(env).length, 2);
+    // 읽은 자리 뒤의 글은 다시 새 글이다.
+    env.on.unreadTopics = () => news(['t1', 'p1', 2]);
+    await env.session.readRecents();
+    assert.deepEqual([env.state.unread, sentReads(env).length], [{ t1: P1 }, 2]);
+  }
+});
+
+test('새 글: 읽음의 401은 로그인 만료로 처리한다', async () => {
+  const env = await setup({ markRead: () => { throw fail('unauthorized'); } }).ready();
+  env.session.markSeen('t2');
+  await settle();
+  assert.equal(env.state.expired, true);
+});
+
+test('새 글: 통화 중에 들은 답은 읽었다고 알려 다시 읽은 뒤에도 점이 없고, 소리로 읽지 않는 글은 센다 (AC-3.4)', async () => {
+  const env = await setup().ready();
+  calling(env, 'speaking');
+  env.on.markRead = () => { throw fail('network'); };
+  env.emit(...replied('t1', 2));
+  assert.deepEqual([env.state.unread, sentReads(env)], [{}, [['t1', 2]]]);
+  await settle();
+  env.on.markRead = () => ({});
+  env.on.unreadTopics = () => news(['t1', 'p1', 2]);
+  await env.session.readRecents();
+  assert.deepEqual([env.state.unread, sentReads(env)], [{}, [['t1', 2], ['t1', 2]]]);
+
+  env.emit(...replied('t2', 3));
+  assert.deepEqual(env.state.unread, { t2: P1 }, '통화하는 주제가 아니다');
+  env.emit(...replied('t1', 3, { follow_up: true }));
+  assert.deepEqual(env.state.unread, { t1: P1, t2: P1 });
+  env.on.messages = (id) => page(range(id, 1, 3));
   await env.session.selectTopic('t1');
   env.session.markSeen('t1');
-  call('idle');
-  reply(4);
-  assert.deepEqual(env.state.unread, { t1: true });
+  assert.deepEqual(env.state.unread, { t2: P1 });
+  env.emit(...created(message('t1', 4, { delivery_id: null })));
+  assert.deepEqual(env.state.unread, { t1: P1, t2: P1 }, '예약 결과는 소리로 읽지 않는다');
+  env.session.markSeen('t1');
+  calling(env, 'idle');
+  env.emit(...replied('t1', 5));
+  assert.deepEqual([env.state.unread, sentReads(env).at(-1)], [{ t1: P1, t2: P1 }, ['t1', 4]]);
+});
+
+test('새 글: 이벤트로 켠 점은 1초 모아 서버에 확인해, 모르는 프로젝트를 알고 다른 기기에서 읽은 지난 글의 점은 끈다', async (t) => {
+  const env = await setup().ready();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  env.on.unreadTopics = () => news(['t9', 'p2', 5]);
+  env.emit(...replied('t9', 4));
+  env.emit(...replied('t9', 5));
+  assert.deepEqual(env.state.unread, { t9: { projectId: null } });
+  t.mock.timers.tick(999);
+  assert.equal(env.count('unreadTopics'), 1);
+  t.mock.timers.tick(1);
+  await settle();
+  assert.deepEqual([env.count('unreadTopics'), env.state.unread], [2, { t9: P2 }]);
+  // 이어받은 연결에서는 목록을 읽은 뒤에도 지난 이벤트가 다시 올 수 있다.
+  const recents = env.count('recentTopics');
+  env.emit(...replied('t1', 6));
+  assert.deepEqual(env.state.unread, { t9: P2, t1: P1 });
+  t.mock.timers.tick(1000);
+  await settle();
+  assert.deepEqual([env.count('unreadTopics'), env.state.unread, env.count('recentTopics')], [3, { t9: P2 }, recents]);
+  t.mock.timers.tick(5000);
+  await settle();
+  assert.equal(env.count('unreadTopics'), 3);
+});
+
+test('새 글: 열린 대화의 답은 화면이 읽음을 알리므로 목록을 다시 읽지 않는다', async (t) => {
+  const env = await setup().ready();
+  await env.session.selectTopic('t1');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const before = env.count('unreadTopics');
+  env.emit(...replied('t1', 6));
+  assert.deepEqual(env.state.unread, { t1: P1 });
+  t.mock.timers.tick(1000);
+  await settle();
+  assert.equal(env.count('unreadTopics'), before);
+});
+
+test('새 글: 보관하면 바로 빼고 늦은 응답도 되살리지 못하며, 풀리면 다시 읽어 읽지 않은 것만 보인다 (AC-3.6)', async (t) => {
+  const env = await setup({ unreadTopics: () => news(['t9', 'p2', 5], ['t1', 'p1', 3]) }).ready();
+  const wait = deferred();
+  env.on.unreadTopics = () => wait.promise;
+  const reading = env.session.readRecents();
+  env.emit(...updated({ ...topic('t9', 'p2', 9), archived: true }, 'archived'));
+  assert.deepEqual(env.state.unread, { t1: P1 });
+  await env.session.archiveTopic('t1');
+  assert.deepEqual(env.state.unread, {});
+  wait.resolve(news(['t9', 'p2', 5], ['t1', 'p1', 3]));
+  await reading;
+  assert.deepEqual(env.state.unread, {});
+
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  env.on.unreadTopics = () => news(['t9', 'p2', 5]);
+  const before = env.count('unreadTopics');
+  env.emit(...updated(topic('t9', 'p2', 9), 'unarchived'));
+  t.mock.timers.tick(1000);
+  await settle();
+  assert.deepEqual([env.count('unreadTopics'), env.state.unread, sentReads(env)], [before + 1, { t9: P2 }, []], '읽지 않은 글을 읽었다고 보내지 않는다');
+});
+
+test('새 글: 다른 기기에서 읽은 것으로 안 뒤에도, 서버가 다시 새 글이라고 하면 믿는다', async () => {
+  const env = await setup({ unreadTopics: () => news(['t9', 'p2', 5]) }).ready();
+  env.on.unreadTopics = () => news();
+  await env.session.readRecents();
+  env.on.unreadTopics = () => news(['t9', 'p2', 5]);
+  await env.session.readRecents();
+  assert.deepEqual([env.state.unread, sentReads(env)], [{ t9: P2 }, []]);
+});
+
+test('새 글: 보관한 주제에 온 글은 세지 않는다', async () => {
+  const env = await setup().ready();
+  env.on.topic = () => ({ ...topic('t7', 'p1', 7), archived: true });
+  await env.session.selectTopic('t7');
+  await env.session.selectTopic('t1');
+  env.emit(...created(message('t7', 5, { delivery_id: null })));
+  assert.deepEqual(env.state.unread, {});
+});
+
+test('새 글: 지운 주제는 늦은 목록이 되살리지 못하고, 로그아웃하면 모두 버린다 (AC-3.6)', async () => {
+  const env = await setup({ unreadTopics: () => news(['t1', 'p1', 3], ['t9', 'p2', 5]) }).ready();
+  let wait = deferred();
+  env.on.unreadTopics = () => wait.promise;
+  let reading = env.session.readRecents();
+  await env.session.deleteTopic('t1');
+  assert.deepEqual(env.state.unread, { t9: P2 });
+  wait.resolve(news(['t1', 'p1', 3], ['t9', 'p2', 5]));
+  await reading;
+  assert.deepEqual([env.state.unread, sentReads(env)], [{ t9: P2 }, []]);
+
+  wait = deferred();
+  reading = env.session.readRecents();
+  await env.session.logout();
+  assert.deepEqual(env.state.unread, {});
+  wait.resolve(news(['t9', 'p2', 5]));
+  await reading;
+  const reads = env.count('unreadTopics');
+  await env.session.readRecents();
+  assert.deepEqual([env.state.unread, env.count('unreadTopics')], [{}, reads]);
 });
 
 // ---- 알림에서 열기 ----

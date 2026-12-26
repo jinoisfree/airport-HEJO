@@ -1,9 +1,9 @@
-// 대화 위에 뜨는 머리: 그림과 제목 전체를 덮는 단추(서랍), 제목과 상태, 확인 N, 통화와 ⋯의 알약. 접히는 모양은 CSS가 --fold만 보고 그린다.
+// 대화 위에 뜨는 머리: 그림과 제목 전체를 덮는 단추(서랍), 제목과 새 글의 점과 상태, 확인 N, 통화와 ⋯의 알약. 접히는 모양은 CSS가 --fold만 보고 그린다.
 import { copyNotice, watchCopy } from '../copytext.js';
 import { h, icon, setText } from '../dom.js';
 import { waitingTopicIds } from '../store.js';
 
-const BRANCHES = ['phase', 'expired', 'stream', 'head', 'projects', 'projectId', 'topicId', 'pending', 'cardTopicIds', 'drawer'];
+const BRANCHES = ['phase', 'expired', 'stream', 'head', 'projects', 'projectId', 'topicId', 'pending', 'cardTopicIds', 'unread', 'drawer'];
 
 const STREAM = {
   connecting: ['연결 중', 'idle'],
@@ -53,11 +53,12 @@ export function mountHeader({ bar, tools, call }, { store, session, ui, window }
   let scene = null;     // 관제실의 {text, motion}
 
   const title = h('span', { class: 'header-title', testid: 'topic-title' });
+  const dot = h('span', { class: 'header-dot', 'aria-hidden': 'true', hidden: true });
   const place = h('span', { class: 'header-place' });
   const text = h('span', { class: 'header-text' });
   const status = h('span', { class: 'header-status', testid: 'stream-state' }, place, text);
   const open = h('button', { class: 'header-open', type: 'button', testid: 'header-open', 'aria-haspopup': 'dialog', on: { click: () => ui.openDrawer() } },
-    h('span', { class: 'header-line' }, title, status));
+    h('span', { class: 'header-line' }, title, dot, status));
 
   const waiting = h('button', { class: 'header-waiting press tap', type: 'button', testid: 'header-waiting', on: { click: answer } });
   const menu = h('button', {
@@ -80,7 +81,9 @@ export function mountHeader({ bar, tools, call }, { store, session, ui, window }
     setText(text, words);
     status.dataset.tone = tone;
     status.dataset.state = state.stream;
-    open.setAttribute('aria-label', `${name}, ${status.textContent}. 대화 목록 열기`);
+    // 프로젝트를 모르는 글은 아직 서버에 묻는 중이다. 세지 않는 금융 대화일 수 있어 알 때까지 켜지 않는다.
+    dot.hidden = !Object.entries(state.unread).some(([id, { projectId }]) => id !== state.topicId && projectId !== null);
+    open.setAttribute('aria-label', `${name}, ${status.textContent}${dot.hidden ? '' : ', 다른 대화에 새 글'}. 대화 목록 열기`);
     open.setAttribute('aria-expanded', String(state.drawer));
   }
 

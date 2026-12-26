@@ -504,7 +504,7 @@ async def test_ac2_3_tapping_the_picture_or_the_title_opens_and_every_way_out_re
             await leave()
             await is_closed(page)
             assert await page.evaluate(focus) == "header-open", name
-        assert s.server.count("GET", RECENT) == 1  # 여닫기만으로 다시 읽지 않는다
+        assert s.server.count("GET", RECENT) == 1 + len(ways)  # 연결할 때와 열 때마다 한 번. 닫을 때는 읽지 않는다
 
 
 @async_test
@@ -590,21 +590,34 @@ async def test_ac7_2_the_drawer_works_with_reduced_motion(browser, hermes_home):
 
 
 # -- REQ-3 서랍 내용 ------------------------------------------------------------------------------------------------
-async def customers(s: Room) -> None:
-    """랜딩 페이지에 고객 대화 둘: 하나는 내 답을 기다리고 하나는 끝났다."""
+CUSTOMERS = {"고객 A": "instagram_" + "1".zfill(32), "고객 B": "instagram_" + "2".zfill(32)}
+
+
+async def customer_card(s: Room, name: str, label: str = "승인 대기", buttons: tuple[str, ...] = ("승인", "거절", "의견", "종결")) -> None:
+    s.env.customers.add_card("mira", CUSTOMERS[name], card_board(label, next_buttons=buttons), delivery_id=f"dlv-{label}", ts=s.env.clock.now().timestamp() + 2)
+    await s.env.runtime.customers.run_once()
+
+
+async def quiet_customers(s: Room) -> None:
+    """랜딩 페이지에 끝난 고객 대화 둘. 모든 대화의 글을 이미 읽었다."""
     await seeded(s)
     project = await s.env.ok(await s.env.get(f"/projects/{s.world.project_id}"))
     await s.env.ok(await s.env.put(f"/projects/{project['id']}/customer-channel", {"profile": "mira", "sources": ["instagram"]}))
-    now = s.env.clock.now().timestamp()
-    for number, name in enumerate(("고객 A", "고객 B"), 1):
-        root = "instagram_" + str(number).zfill(32)
+    for name, root in CUSTOMERS.items():
         s.env.customers.add_session("mira", root, cwd=project["workspace_path"], title=name)
-        s.env.customers.add_text("mira", root, "문의", ts=now + 1)
-    s.env.customers.add_card("mira", "instagram_" + "1".zfill(32), card_board(), ts=now + 2)
+        s.env.customers.add_text("mira", root, "문의", ts=s.env.clock.now().timestamp() + 1)
     await s.env.runtime.customers.run_once()
-    for number, name in enumerate(("고객 A", "고객 B"), 1):
-        s.server.store.run("UPDATE topics SET title = ? WHERE origin_session_id = ?", (name, "instagram_" + str(number).zfill(32)))
-        s.aged(s.topic_id(name), number)
+    for minutes, (name, root) in enumerate(CUSTOMERS.items(), 1):
+        s.server.store.run("UPDATE topics SET title = ? WHERE origin_session_id = ?", (name, root))
+        s.aged(s.topic_id(name), minutes)
+    await read_elsewhere(s, "주간 계획", *CUSTOMERS)
+
+
+async def customers(s: Room) -> None:
+    """고객 대화 둘 가운데 하나(고객 A)는 내 답을 기다린다."""
+    await quiet_customers(s)
+    await customer_card(s, "고객 A")
+    s.aged(s.topic_id("고객 A"), 1)
 
 
 @async_test
@@ -832,7 +845,7 @@ async def test_ac3_5_the_order_stays_while_open_and_only_the_marks_change(browse
         gate.open()
         await s.env.idle()
         await page.gone(weekly + " .drawer-badge")
-        await page.until(lambda: page.evaluate(f"document.querySelector({json.dumps(weekly)}).ariaLabel.includes('읽지 않은 답')"), "읽지 않은 답")
+        await page.until(lambda: page.evaluate(f"document.querySelector({json.dumps(weekly)}).ariaLabel.includes('새 글')"), "새 글")
         last = s.one("SELECT last_message_at FROM topics WHERE id = ?", s.world.topic_id)
         await wait_for(lambda: format_ts(s.env.clock.now()) > last)  # 때는 초까지만 적힌다. 같은 초면 순서를 가릴 수 없다
         await s.waits(s.topic_id("분기 계획"), "nova", Approval(request_id="req_quarter"))
@@ -850,7 +863,7 @@ async def test_ac3_5_the_order_stays_while_open_and_only_the_marks_change(browse
 async def test_ac3_3_and_3_6_failed_reading_and_a_lost_connection_can_be_retried(browser, hermes_home):
     async def fails(s: Room) -> None:
         await seeded(s)
-        s.server.fail("GET", RECENT, 503, BUSY)
+        s.server.fail("GET", RECENT, 503, BUSY, times=2)  # 연결할 때와 서랍을 열 때
 
     async with opened(browser, hermes_home, before=fails) as s:
         page = s.page
@@ -914,6 +927,170 @@ async def test_ac3_6_notifications_account_and_a_fresh_drawer_after_closing(brow
         await wait_for(lambda: s.server.sessions == {})
         left = await page.evaluate("document.documentElement.outerHTML")
         assert [word for word in (*SEEDED, "보기 프로젝트", OWNER.display_name) if word in left] == []
+
+
+# -- 확인 필요와 새 글(docs/changes/customer-waits/design.md 3절) ---------------------------------------------------------
+# 점은 읽어 주지 않으므로 켜진 점과 이름표의 '새 글'이 늘 함께인지도 본다.
+NEWS = """[...document.querySelectorAll('.drawer [data-testid="topic-item"], .drawer [data-testid="project-item"]')].filter((row) => row.checkVisibility()).flatMap((row) => {
+    const name = row.querySelector('.drawer-name').textContent, isLit = row.querySelector('.drawer-dot').matches('.drawer-dot-on');
+    const isSaid = row.ariaLabel.split(', ').includes('새 글');
+    return isLit !== isSaid ? [`${name}: 점 ${isLit}, 말 ${isSaid}`] : isLit ? [name] : [];
+})"""
+HEAD_NEWS = """[document.querySelector('.header-dot').checkVisibility(), document.querySelector('.header-open').ariaLabel.includes('다른 대화에 새 글')]"""
+
+
+async def news(page: Page, *rows: str) -> None:
+    """서랍에서 새 글이 있다고 하는 줄이 위에서부터 이것뿐이 된다."""
+    await becomes(page, NEWS, list(rows), "새 글이 있는 줄")
+
+
+async def head_news(page: Page, isNew: bool) -> None:
+    await becomes(page, HEAD_NEWS, [isNew, isNew], "머리의 새 글 점")
+
+
+async def read_elsewhere(s: Room, *titles: str) -> None:
+    """다른 기기에서 그 대화를 끝까지 읽었다."""
+    for topic_id in map(s.topic_id, titles):
+        await s.env.ok(await s.env.post(f"/topics/{topic_id}/read", {"seq": s.one("SELECT max(seq) FROM messages WHERE topic_id = ?", topic_id)}))
+
+
+def is_read(s: Room, title: str) -> bool:
+    """서버에 저장된 읽은 자리가 마지막 글이다."""
+    return s.one("SELECT r.read_seq = (SELECT max(seq) FROM messages WHERE topic_id = t.id) FROM topics t JOIN topic_reads r ON r.topic_id = t.id WHERE t.id = ?",
+                 s.topic_id(title)) == 1
+
+
+@async_test
+async def test_ac1_5_a_card_that_asks_waits_until_it_is_closed_and_an_auto_answer_is_only_new(browser, hermes_home):
+    async with opened(browser, hermes_home, before=quiet_customers) as s:
+        page, waiting, badge = s.page, css("header-waiting"), css("topic-item", topic_id=s.topic_id("고객 A")) + " .drawer-badge"
+        await head_news(page, False)
+        await customer_card(s, "고객 B", "자동 전송", ())
+        await head_news(page, True)
+        await customer_card(s, "고객 A", "확인 필요", ("의견", "종결"))
+        await page.shows(waiting, "확인 1")
+        await page.shot("ask-head")
+
+        await open_drawer(page)
+        await page.shows(badge, "확인 필요")
+        await news(page, "고객 A", "랜딩 페이지")  # 끝난 고객 대화는 최근 대화에 없고 프로젝트 줄이 대신 알린다
+        assert await page.texts(".drawer-badge") == ["확인 필요"]
+        assert await page.texts(css("project-item", project_id=s.world.project_id) + " .drawer-waiting") == ["확인 필요 1"]
+        await page.shot("ask-drawer")
+        await page.tap(PROJECT, "랜딩 페이지")
+        await news(page, "고객 A", "고객 B")
+        assert await page.texts(".drawer-badge") == ["확인 필요"]
+        await page.shot("ask-project")
+        await close_drawer(page)
+
+        assert await page.texts(waiting) == ["확인 1"]  # 두 카드가 모두 온 뒤에도 자동답변은 세지 않았다
+        await page.tap(waiting)
+        await page.shows(TITLE, "고객 A")
+        s.fake.script("mira", Complete(text="종결했어요."))
+        await page.tap(css("card-next"), "종결")
+        await page.gone(waiting)
+        await page.shows(TEXT, "종결했어요.")
+        await open_drawer(page)
+        await news(page, "랜딩 페이지")  # 남은 것은 고객 B의 자동답변이다
+        assert await page.count(".drawer-badge") == 0
+
+
+@async_test
+async def test_ac3_3_messages_that_came_while_closed_are_marked_until_the_topic_is_opened(browser, hermes_home):
+    async with opened(browser, hermes_home, before=quiet_customers) as s:
+        page = s.page
+
+        async def reopen() -> None:
+            await page.goto(s.server.url)
+            await page.shows(css("stream-state", state="live"), timeout=20)
+            await page.shows(TITLE, "오늘 할 일")
+
+        await open_drawer(page)
+        await news(page)
+        await page.goto("about:blank")
+        await s.answer("닫은 사이 정리했어요.", topic=s.world.topic_id, profile="mira")
+        await s.answer("닫은 사이 모았어요.", topic=s.topic_id("영수증 모으기"), profile="nova")
+        await customer_card(s, "고객 B", "자동 전송", ())
+
+        await reopen()
+        await head_news(page, True)
+        await settled(page)
+        await page.shot("news-head")
+        await open_drawer(page)
+        await becomes(page, f"{NEWS}.sort()", sorted(["주간 계획", "영수증 모으기", "랜딩 페이지", "회계 정리"]), "새 글이 있는 줄")  # 두 답은 같은 초라 순서를 가릴 수 없다
+        await page.shot("news-drawer")
+
+        await page.tap(ROW, "주간 계획")
+        await is_closed(page)
+        await page.shows(TEXT, "닫은 사이 정리했어요.")
+        await wait_for(lambda: is_read(s, "주간 계획"))
+        await open_drawer(page)
+        await news(page, "영수증 모으기", "랜딩 페이지", "회계 정리")
+        await page.tap(PROJECT, "랜딩 페이지")
+        await news(page, "고객 B")
+        await page.tap(ROW, "고객 B")
+        await is_closed(page)
+        await wait_for(lambda: is_read(s, "고객 B"))
+
+        await reopen()
+        await head_news(page, True)  # 새 글 목록을 다 읽은 뒤다
+        await open_drawer(page)
+        await news(page, "영수증 모으기", "회계 정리")  # 읽은 둘은 돌아오지 않는다
+        await page.tap(ROW, "영수증 모으기")
+        await is_closed(page)
+        await head_news(page, False)
+        await wait_for(lambda: is_read(s, "영수증 모으기"))
+
+
+@async_test
+async def test_ac3_6_a_topic_read_on_another_device_loses_its_mark_when_the_drawer_opens(browser, hermes_home):
+    async def two_new(s: Room) -> None:
+        await seeded(s)
+        await s.answer("모았어요.", topic=s.topic_id("영수증 모으기"), profile="nova")
+
+    async with opened(browser, hermes_home, before=two_new) as s:
+        page = s.page
+        streams = s.server.count("GET", API + "/events")
+        await open_drawer(page)
+        await news(page, "영수증 모으기", "주간 계획", "랜딩 페이지", "회계 정리")
+        await close_drawer(page)
+        await read_elsewhere(s, "주간 계획")
+        await open_drawer(page)
+        await news(page, "영수증 모으기", "회계 정리")
+        await close_drawer(page)
+        await read_elsewhere(s, "영수증 모으기")
+        await head_news(page, True)  # 읽음에는 이벤트가 없어 열 때까지는 남는다
+        await open_drawer(page)
+        await news(page)
+        await head_news(page, False)
+        assert s.server.count("GET", API + "/events") == streams  # 다시 연결해서 안 것이 아니다
+
+
+@async_test
+async def test_ac3_2_and_3_4_the_open_topic_never_lights_the_head_and_is_read_only_when_uncovered(browser, hermes_home):
+    async with opened(browser, hermes_home, before=quiet_customers) as s:
+        page = s.page
+        await head_news(page, False)
+        await page.evaluate("""(() => {
+            const dot = document.querySelector('.header-dot');
+            window.__lit = false;
+            new MutationObserver(() => { window.__lit ||= !dot.hidden; }).observe(dot, {attributes: true, attributeFilter: ['hidden']});
+        })()""")  # 잠깐이라도 켜지면 남는다
+        await s.answer("보는 동안 끝났어요.")
+        await page.shows(TEXT, "보는 동안 끝났어요.")
+        await wait_for(lambda: is_read(s, "오늘 할 일"))
+
+        await open_drawer(page)
+        await s.answer("가려진 동안 끝났어요.")
+        await news(page, "오늘 할 일", "관제실")  # 서랍이 덮은 답은 읽은 것이 아니다
+        assert not is_read(s, "오늘 할 일")
+        await close_drawer(page)
+        await wait_for(lambda: is_read(s, "오늘 할 일"))
+        assert await page.evaluate("window.__lit") is False
+
+        await customer_card(s, "고객 B", "자동 전송", ())  # 다른 대화의 글이면 켜진다
+        await head_news(page, True)
+        assert await page.evaluate("window.__lit") is True
 
 
 async def banner_arrives(s: Room) -> tuple[dict[str, float], dict[str, float]]:
@@ -1388,6 +1565,7 @@ REACH = """((area) => {
 async def busy_room(s: Room) -> None:
     await seeded(s)
     s.server.store.run("UPDATE topics SET title = ? WHERE id = ?", ("오늘 할 일과 이번 주 회의 준비를 모두 적은 아주 긴 제목", s.topic))
+    await s.answer("모았어요.", topic=s.topic_id("영수증 모으기"), profile="nova")  # 머리와 서랍에 새 글의 점도 있다
     await s.waits(s.world.topic_id, "mira", Approval(request_id="req_week"))
 
 

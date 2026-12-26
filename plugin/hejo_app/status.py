@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from typing import Any, NamedTuple
 
-from .constants import CUSTOMER_CARD_APPROVE_LABEL, PROJECT_STATUS_PRIORITY
+from .constants import CUSTOMER_CARD_ASK_LABELS, PROJECT_STATUS_PRIORITY
 from .store import Store
 
 
@@ -23,7 +23,8 @@ class CardWait(NamedTuple):
     created_at: str  # 주제의 created_at
 
 
-def _asks_approval(card_json: str | None) -> bool:
+def _asks_owner(card_json: str | None) -> bool:
+    """사장의 답을 기다리는 카드인가: 초안의 승인을 기다리거나(`승인`) 답변 방향을 묻는다(`의견`). `종결`만으로는 아니다."""
     if not card_json:
         return False
     try:
@@ -31,11 +32,11 @@ def _asks_approval(card_json: str | None) -> bool:
     except ValueError:
         return False
     nxt = card.get("next") if isinstance(card, dict) else None
-    return isinstance(nxt, list) and CUSTOMER_CARD_APPROVE_LABEL in nxt
+    return isinstance(nxt, list) and any(label in nxt for label in CUSTOMER_CARD_ASK_LABELS)
 
 
 def card_waits(store: Store, project_id: str | None = None, topic_id: str | None = None) -> list[CardWait]:
-    """고객 카드 대기(계약 8절)인 주제들: 마지막 메시지(가장 큰 seq)의 `card`가 있고 그 `next`에 `승인`이 정확히 있다.
+    """고객 카드 대기(계약 8절)인 주제들: 마지막 메시지(가장 큰 seq)의 `card`가 있고 그 `next`에 `승인`이나 `의견`이 정확히 있다.
 
     보관 여부와 무관하게 판정한다(보관 여부는 결과에 담아 부르는 쪽이 쓴다). 범위(전체·프로젝트·주제 하나)를 한 번의 조회로 판정한다."""
     where, params = ["m.card IS NOT NULL", "m.seq = (SELECT MAX(seq) FROM messages WHERE topic_id = t.id)"], []
@@ -53,7 +54,7 @@ def card_waits(store: Store, project_id: str | None = None, topic_id: str | None
     )
     return [
         CardWait(r["topic_id"], r["project_id"], r["author_profile"], bool(r["archived"]), r["created_at"])
-        for r in rows if _asks_approval(r["card"])
+        for r in rows if _asks_owner(r["card"])
     ]
 
 

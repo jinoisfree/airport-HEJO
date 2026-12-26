@@ -61,6 +61,7 @@ test('각 호출의 방법과 주소', async () => {
     [(api) => api.recentTopics(), 'GET', `${P}/recent-topics`],
     [(api) => api.recentTopics({ projectId: null, q: '', limit: 30 }), 'GET', `${P}/recent-topics?limit=30`],
     [(api) => api.recentTopics({ projectId: 'p/1', q: '50% 할인&', limit: 100 }), 'GET', `${P}/recent-topics?limit=100&project_id=p%2F1&q=50%25+%ED%95%A0%EC%9D%B8%26`],
+    [(api) => api.unreadTopics(), 'GET', `${P}/unread-topics`],
     [(api) => api.topic('t#1'), 'GET', `${P}/topics/t%231`],
     [(api) => api.messages('t/1', { before: 'c1', limit: 5 }), 'GET', `${P}/topics/t%2F1/messages?limit=5&before=c1`],
     [(api) => api.pending(), 'GET', `${P}/pending`],
@@ -261,6 +262,7 @@ test('새 화면이 쓰는 요청의 방법, 주소, 본문', async () => {
   const body = { any: 1 };
   const cases = [
     [(api) => api.renameTopic('t/1', '제목'), 'PATCH', '/topics/t%2F1', { title: '제목' }],
+    [(api) => api.markRead('t/1', 7), 'POST', '/topics/t%2F1/read', { seq: 7 }],
     [(api) => api.archiveTopic('t'), 'POST', '/topics/t/archive', {}],
     [(api) => api.deleteTopic('t'), 'DELETE', '/topics/t', undefined],
     [(api) => api.interrupt('t'), 'POST', '/topics/t/interrupt', {}],

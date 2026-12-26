@@ -7,7 +7,7 @@ public struct PendingBoard: Sendable, Equatable {
     public private(set) var items: [Pending]
     /// 서버가 `PENDING_MAX_ITEMS`로 잘랐는가.
     public private(set) var truncated: Bool
-    /// 카드 대기 주제(고객 카드 승인 대기, 개발 결정 대기, 설정 확인 카드). 항상 (`createdAt`, `topicID`) 오름차순이고 주제마다 하나다.
+    /// 카드 대기 주제(답을 기다리는 고객 카드, 개발 결정 대기, 설정 확인 카드). 항상 (`createdAt`, `topicID`) 오름차순이고 주제마다 하나다.
     public private(set) var cardTopics: [CardTopic]
 
     public init(items: [Pending] = [], truncated: Bool = false, cardTopics: [CardTopic] = []) {

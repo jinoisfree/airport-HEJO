@@ -8,6 +8,7 @@ import unicodedata
 
 import pytest
 
+from fake_customers import card_board
 from harness import Env, async_test, make_env
 from hejo_app import finance_space, head_space, status
 from stage6_util import dump_database_text
@@ -44,14 +45,14 @@ async def rejected(env: Env, code: int, name: str, field: str | None, **query) -
         assert error["details"]["field"] == field
 
 
-async def add_customers(env: Env) -> tuple[str, dict[str, str]]:
-    """상태가 서로 다른 고객 주제 다섯. (project_id, {상태: 주제 id}). 제목은 상태 이름과 같다."""
+async def add_customers(env: Env, buttons: tuple[str, ...] = ("승인", "거절", "의견", "종결")) -> tuple[str, dict[str, str]]:
+    """상태가 서로 다른 고객 주제 다섯. (project_id, {상태: 주제 id}). 제목은 상태 이름과 같다. `buttons`는 HOLDING 주제의 카드 버튼."""
     pid, workspace = await connect(env)
     states = ("HOLDING", "PAGING", "BOARDING", "DELAYED", "DEPARTED")
     for no, state in enumerate(states, 1):
         env.customers.add_session("mira", sid(no), cwd=workspace, title=state)
         env.customers.add_text("mira", sid(no), "문의", ts=env.clock.now().timestamp() + 30)
-    env.customers.add_card("mira", sid(1))
+    env.customers.add_card("mira", sid(1), card_board(next_buttons=buttons))
     await env.runtime.customers.run_once()
     store = env.runtime.store
     now = store.now_ts()
@@ -114,10 +115,11 @@ async def test_includes_the_control_room_but_never_the_finance_space(hermes_home
 
 
 # -- AC-1.2 고객 주제 ----------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("buttons", [("승인", "거절", "의견", "종결"), ("의견", "종결")], ids=["approve", "opinion"])
 @async_test
-async def test_customer_topics_appear_only_while_waiting_unless_asked_for(hermes_home):
+async def test_customer_topics_appear_only_while_waiting_unless_asked_for(hermes_home, buttons):
     async with make_env(hermes_home) as env:
-        pid, ids = await add_customers(env)
+        pid, ids = await add_customers(env, buttons)
         everyone = set(ids)
         assert set(await titles(env)) == {"HOLDING", "PAGING"}
         assert set(await titles(env, q="  ")) == {"HOLDING", "PAGING"}  # 빈 검색어는 없는 것과 같다

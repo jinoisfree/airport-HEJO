@@ -1,4 +1,4 @@
-// 프로젝트의 진행 중과 확인 필요. 서랍의 프로젝트 줄(views/drawer.js)과 '확인 필요' 창(views/topics.js)이 함께 쓴다. 규칙은 맥 LightTopicSummary와 같다.
+// 프로젝트의 진행 중, 확인 필요, 새 글. 서랍의 프로젝트 줄(views/drawer.js)과 '확인 필요' 창(views/topics.js)이 함께 쓴다. 규칙은 맥 LightTopicSummary와 같다.
 // 다 읽지 못한 목록에서도 읽은 줄은 보이지만 개수는 확정하지 않는다. 거짓 0은 허락 요청을 놓치게 한다.
 import { STATUS_TONE } from './contract.js';
 import { answerTopic } from './store.js';
@@ -41,11 +41,14 @@ export function topicSummary({ projectId, topics: page, pending, pendingInfo, ca
 }
 
 /**
- * 프로젝트 하나의 '확인 필요'와 '진행 중'. 개수를 모르면(null) 하나 이상인 것이 확실할 때 이름만 보인다.
+ * 프로젝트 하나의 '확인 필요'와 '진행 중', 새 글. 개수를 모르면(null) 하나 이상인 것이 확실할 때 이름만 보인다.
  * 다른 프로젝트의 주제 목록은 읽지 않으므로 진행 중은 서버의 요약 상태로만 안다.
+ * 새 글이 있는지(isNew)는 연결이 끊겨도 이미 아는 대로 남긴다.
+ * @returns {{waiting: string, running: string, isNew: boolean}}
  */
 export function marksOf(project, state, summary) {
-  if (state.stream !== 'live') return { waiting: '', running: '' };
+  const isNew = Object.values(state.unread).some(({ projectId }) => projectId === project.id);
+  if (state.stream !== 'live') return { waiting: '', running: '', isNew };
   const isCurrent = project.id === state.projectId;
   // 허락·질문과 카드가 함께 기다리는 주제는 한 번만 센다. 프로젝트를 모르는 카드는 세지 않는다.
   const asked = new Set([
@@ -59,6 +62,7 @@ export function marksOf(project, state, summary) {
   return {
     waiting: markText('확인 필요', isCurrent ? summary.waitingCount : elsewhere, asked > 0 || (tone === 'waiting' && !isKnown)),
     running: markText('진행 중', isCurrent ? summary.runningCount : null, tone === 'running'),
+    isNew,
   };
 }
 

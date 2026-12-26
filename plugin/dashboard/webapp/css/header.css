@@ -14,6 +14,8 @@
   transform: translateY(calc(var(--fold) * (var(--safe-top) + 10px - var(--pic-h)))); transition: transform .2s; }
 .header-open:active > .header-line { opacity: .6; }
 .header-title { flex: 0 1 auto; min-width: 0; overflow: hidden; font-size: calc(19px - 2px * var(--fold)); font-weight: 700; letter-spacing: -.3px; text-overflow: ellipsis; }
+/* 다른 대화에 새 글이 있다. 글자가 없어 밑줄이 아니라 줄의 가운데에 맞춘다 */
+.header-dot { flex: none; align-self: center; width: 8px; height: 8px; margin-left: -2px; border-radius: 50%; background: var(--accent); }
 /* 자리가 모자라면 제목, 프로젝트 이름 순으로 줄고 상태는 남는다 */
 .header-status { display: flex; flex: none; min-width: 0; max-width: 55%; color: color-mix(in srgb, var(--ink) 80%, transparent); font-size: 13px; font-weight: 600; }
 .header-status[data-tone="working"] { color: var(--ok); }
