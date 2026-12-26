@@ -1,0 +1,24 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/head/sms-cards/smc_example_1",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "action": "apply"
+    }
+  },
+  "status": 400,
+  "response": {
+    "error": {
+      "code": "invalid_request",
+      "message": "action은 send, deny 중 하나여야 합니다.",
+      "details": {
+        "field": "action"
+      }
+    }
+  }
+}
