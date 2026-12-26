@@ -18,7 +18,7 @@
     {"module": "hermes_cli.config", "name": "atomic_config_write", "required": true},
     {"module": "hermes_cli.config", "name": "validate_env_var_name_for_write", "required": false},
     {"module": "agent.plugin_llm", "name": "PluginLlm", "required": false},
-    {"module": "agent.secret_scope", "name": "build_profile_secret_scope", "required": true},
+    {"module": "agent.secret_scope", "name": "refresh_installed_secret_scope", "required": true},
     {"module": "agent.secret_scope", "name": "set_secret_scope", "required": true},
     {"module": "agent.secret_scope", "name": "reset_secret_scope", "required": true},
     {"module": "hermes_cli.version_info", "name": "hermes_user_agent", "required": true},

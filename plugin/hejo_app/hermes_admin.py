@@ -49,7 +49,7 @@ def _in_profile_home(profile: str, work: Callable[[Path], Any]) -> Any:
 
     def run() -> None:
         try:
-            from agent.secret_scope import build_profile_secret_scope, reset_secret_scope, set_secret_scope  # type: ignore[import-not-found]
+            from agent.secret_scope import refresh_installed_secret_scope, reset_secret_scope, set_secret_scope  # type: ignore[import-not-found]
             from hermes_constants import reset_hermes_home_override, set_hermes_home_override  # type: ignore[import-not-found]
         except ImportError as exc:
             box["error"] = unavailable("Hermes를 import할 수 없습니다.", "hermes_import_failed")
@@ -61,21 +61,27 @@ def _in_profile_home(profile: str, work: Callable[[Path], Any]) -> Any:
             box["error"] = HermesError(f"프로필 범위를 지정하지 못했습니다: {type(exc).__name__}")
             return
         try:
+            # 홈만 정하면 프로필이 여럿인 서버에서 툴셋 연결 검사가 비밀값을 읽지 못한다(계약 2절 직원 설정 어댑터).
+            # 빈 범위를 정하고 Hermes가 채우게 한다: 서버를 켠 프로필만 서버의 환경 변수도 받는데, 그 판정은 Hermes가 한다.
             try:
-                # 홈만 정하면 프로필이 여럿인 서버에서 툴셋 연결 검사가 비밀값을 읽지 못한다(계약 2절 직원 설정 어댑터).
-                secrets = build_profile_secret_scope(home)
-                if home.resolve() == process_hermes_home().resolve():
-                    secrets = {**os.environ, **secrets}  # 서버를 켠 프로필은 `.env` 없이 환경 변수로만 받은 값도 쓴다.
-                secret_token = set_secret_scope(secrets, profile_home=str(home))
+                secret_token = set_secret_scope({}, profile_home=str(home))
             except Exception as exc:  # noqa: BLE001 - 종류만 남긴다(값·경로는 올리지 않는다)
                 box["error"] = HermesError(f"프로필 범위를 지정하지 못했습니다: {type(exc).__name__}")
                 return
             try:
-                box["value"] = work(home)
+                try:
+                    filled, reason = refresh_installed_secret_scope(home), "비밀 범위 없음"
+                except Exception as exc:  # noqa: BLE001 - 위와 같다
+                    filled, reason = False, type(exc).__name__
+                if filled:
+                    box["value"] = work(home)
+                else:
+                    box["error"] = HermesError(f"프로필 범위를 지정하지 못했습니다: {reason}")
             except BaseException as exc:  # noqa: BLE001 - 호출한 스레드에서 다시 올린다
                 box["error"] = exc
             finally:
                 reset_secret_scope(secret_token)
+                del secret_token  # 올린 예외는 이 프레임도 들고 간다. 비밀값에 닿는 것을 남기지 않는다.
         finally:
             reset_hermes_home_override(token)
 

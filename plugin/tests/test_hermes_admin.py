@@ -50,7 +50,6 @@ class PublicModules:
         constants = types.ModuleType("hermes_constants")
         constants.PROFILE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
         constants.get_default_hermes_root = lambda: state.root
-        constants.get_process_hermes_home = lambda: state.root
 
         def set_override(path):
             state.override_threads.append(threading.current_thread().name)
@@ -73,7 +72,13 @@ class PublicModules:
             _SECRETS.reset(token)
             state.scope_log.append("reset secrets")
 
-        secret_scope.build_profile_secret_scope = lambda home: {"EXAMPLE_API_KEY": f"fake:{home}"}
+        def refresh_installed_secret_scope(home):
+            mapping, stamp = _SECRETS.get()
+            assert stamp == str(home)
+            mapping["EXAMPLE_API_KEY"] = f"fake:{home}"
+            return True
+
+        secret_scope.refresh_installed_secret_scope = refresh_installed_secret_scope
         secret_scope.set_secret_scope = set_secret_scope
         secret_scope.reset_secret_scope = reset_secret_scope
         config = types.ModuleType("hermes_cli.config")
@@ -156,23 +161,11 @@ def test_work_runs_in_that_profiles_home_and_secret_scope(public, profile):
             return home, _HOME.get(), _SECRETS.get()
 
         home = public.root if profile == "default" else public.root / "profiles" / profile
-        assert _in_profile_home(profile, work)[:2] == (home, str(home))
-        secrets, stamp = _in_profile_home(profile, lambda _home: _SECRETS.get())
-        assert (secrets["EXAMPLE_API_KEY"], stamp) == (f"fake:{home}", str(home))
-        assert public.scope_log == SCOPED + [step for step in SCOPED if step != "work"]
+        assert _in_profile_home(profile, work) == (home, str(home), ({"EXAMPLE_API_KEY": f"fake:{home}"}, str(home)))
+        assert public.scope_log == SCOPED
         assert _HOME.get() is None and _SECRETS.get() == ({"EXAMPLE_API_KEY": "request"}, "request-home")
     finally:
         _SECRETS.reset(outer)
-
-
-def test_only_the_profile_that_started_the_server_also_sees_its_environment(public, monkeypatch):
-    monkeypatch.setenv("SERVER_ONLY_KEY", "fake-server")
-    monkeypatch.setenv("EXAMPLE_API_KEY", "fake-server")
-    started = _in_profile_home("default", lambda _home: _SECRETS.get()[0])
-    assert started["SERVER_ONLY_KEY"] == "fake-server"
-    assert started["EXAMPLE_API_KEY"] == f"fake:{public.root}"  # `.env`가 환경 변수보다 앞선다
-    other = _in_profile_home("atlas", lambda _home: _SECRETS.get()[0])
-    assert other == {"EXAMPLE_API_KEY": f"fake:{public.root / 'profiles' / 'atlas'}"}  # 다른 직원에게는 새지 않는다
 
 
 def test_failed_work_still_restores_both_scopes(public):
@@ -188,7 +181,7 @@ def test_failed_work_still_restores_both_scopes(public):
     assert public.scope_log == SCOPED
 
 
-@pytest.mark.parametrize("step", ["build_profile_secret_scope", "set_secret_scope"])
+@pytest.mark.parametrize("step", ["set_secret_scope", "refresh_installed_secret_scope"])
 def test_secret_scope_failure_restores_the_home_and_names_only_the_error_type(public, monkeypatch, step):
     def fail(*_args, **_kwargs):
         raise PermissionError("fake-secret-value")
@@ -198,7 +191,29 @@ def test_secret_scope_failure_restores_the_home_and_names_only_the_error_type(pu
         _in_profile_home("atlas", lambda _home: public.scope_log.append("work"))
     assert str(caught.value) == "프로필 범위를 지정하지 못했습니다: PermissionError"
     assert caught.value.__cause__ is None and caught.value.__context__ is None  # 원래 오류(값·경로)가 딸려 가지 않는다
-    assert public.scope_log == ["home", "reset home"]
+    assert public.scope_log == (["home", "reset home"] if step == "set_secret_scope" else ["home", "secrets", "reset secrets", "reset home"])
+
+
+def test_work_does_not_run_when_hermes_fills_no_secret_scope(public, monkeypatch):
+    monkeypatch.setattr(sys.modules["agent.secret_scope"], "refresh_installed_secret_scope", lambda _home: False)
+    with pytest.raises(HermesError):
+        _in_profile_home("atlas", lambda _home: public.scope_log.append("work"))
+    assert public.scope_log == ["home", "secrets", "reset secrets", "reset home"]
+
+
+def test_the_error_of_failed_work_carries_no_secret(public):
+    def work(_home):
+        raise RuntimeError("work boom")
+
+    with pytest.raises(RuntimeError) as caught:
+        _in_profile_home("atlas", work)
+    tb, seen = caught.value.__traceback__, []
+    while tb:
+        if tb.tb_frame.f_code.co_name in {"run", "work"}:
+            seen.append(tb.tb_frame.f_code.co_name)
+            assert "EXAMPLE_API_KEY" not in repr(tb.tb_frame.f_locals) and "secret_token" not in tb.tb_frame.f_locals
+        tb = tb.tb_next
+    assert seen == ["run", "work"]
 
 
 def test_failed_secret_reset_still_restores_the_home(public, monkeypatch):

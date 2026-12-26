@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from ..runner import HermesUnavailable
 from .browser_cast import CastClosed, CastCommandError, CastFrame, CastSession, PointerEvent
 from .browser_control import IDLE_SECONDS
 from .secure_input import ENTERED, UNCONFIRMED
@@ -3037,8 +3038,11 @@ def cdp_url_for(profile: str) -> str | None:
             return section.get("cdp_url") if isinstance(section, dict) else None
 
         value = _in_profile_home(profile, work)
-    except Exception as exc:  # noqa: BLE001 - 설정을 읽지 못하면 화면이 없을 뿐이다
+    except HermesUnavailable:
+        pass
+    except Exception as exc:  # noqa: BLE001 - 설정을 읽지 못하면 화면이 없을 뿐이다(공통 주소는 다른 직원의 브라우저일 수 있다)
         log.debug("프로필 브라우저 설정을 읽지 못했습니다: %s", type(exc).__name__)
+        return None
     url = value.strip() if isinstance(value, str) else ""
     if not url:
         url = os.environ.get("BROWSER_CDP_URL", "").strip()

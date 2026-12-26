@@ -241,7 +241,7 @@ def profiles(tmp_path, monkeypatch):
     cli = types.ModuleType("hermes_cli")
     cli.config = config
     secret_scope = types.ModuleType("agent.secret_scope")
-    secret_scope.build_profile_secret_scope = lambda home: {}
+    secret_scope.refresh_installed_secret_scope = lambda home: True
     secret_scope.set_secret_scope = lambda secrets, *, profile_home=None: None
     secret_scope.reset_secret_scope = lambda token: None
     for name, module in {"hermes_constants": constants, "hermes_cli": cli, "hermes_cli.config": config,
@@ -267,6 +267,10 @@ def test_cdp_url_for_reads_profile_then_env(profiles, monkeypatch):
     monkeypatch.setenv("BROWSER_CDP_URL", "http://127.0.0.1:9444")
     assert browser_cdp.cdp_url_for("atlas") == "http://127.0.0.1:9333"
     assert browser_cdp.cdp_url_for("mira") == "http://127.0.0.1:9444"
+    # 설정을 읽지 못한 것은 주소가 없는 것과 다르다. 공통 주소로 넘어가지 않는다.
+    assert browser_cdp.cdp_url_for("Bad Name") is None
+    monkeypatch.setattr(sys.modules["agent.secret_scope"], "refresh_installed_secret_scope", lambda home: False)
+    assert browser_cdp.cdp_url_for("atlas") is None and browser_cdp.cdp_url_for("mira") is None
 
 
 def test_cdp_url_for_without_hermes_falls_back_to_env(monkeypatch):
