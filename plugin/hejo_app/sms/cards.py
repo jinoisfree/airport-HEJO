@@ -18,7 +18,7 @@ from ..clock import format_ts
 from ..constants import HEAD_SMS_CARD_HOURS
 from ..ids import new_id
 from ..store import Store
-from . import HELP
+from . import CHANGED, HELP
 from .client import Link, LinkError
 
 log = logging.getLogger("hejo_app")
@@ -31,6 +31,13 @@ def _view(card: dict[str, Any]) -> dict[str, Any]:
     if card["note"]:
         view["note"] = card["note"]
     return view
+
+
+def target_of(chat: dict[str, Any]) -> dict[str, Any]:
+    """도우미의 대화 → 카드의 받는 사람."""
+    handles = chat["handles"]
+    handle = f"{len(handles)}명" if chat["is_group"] else (handles[0] if handles else chat["name"])
+    return {"chat_id": chat["chat_id"], "name": chat["name"], "handle": handle, "is_group": chat["is_group"]}
 
 
 class Cards:
@@ -102,9 +109,13 @@ class Cards:
         return card["created_at"] > self._cutoff() and card["head_profile"] == self.head() and self.enabled()
 
     def _send(self, card: dict[str, Any]) -> tuple[str, str | None]:
-        """도우미를 한 번 부르고 (상태, 바꿀 note)를 준다. 보내지 못한 것이 확실할 때만 `failed`다."""
+        """도우미로 한 번 보내고 (상태, 바꿀 note)를 준다. 보내지 못한 것이 확실할 때만 `failed`다."""
+        target = json.loads(card["target"])
+        refused = self._refusal(card, target)
+        if refused is not None:
+            return "failed", refused
         try:
-            if self.link.call("send", **json.loads(card["target"]), text=card["text"]).get("sent") is True:
+            if self.link.call("send", **target, text=card["text"]).get("sent") is True:
                 return "sent", None
             log.warning("문자 보내기 결과를 확인하지 못했습니다: 모르는 답")
         except LinkError as exc:
@@ -114,6 +125,23 @@ class Cards:
         except Exception as exc:  # noqa: BLE001 - 보냈는지 모른다. 오류 글에는 문자 내용이 있을 수 있어 종류만 적는다
             log.warning("문자 보내기 결과를 확인하지 못했습니다: %s", type(exc).__name__)
         return "unconfirmed", None
+
+    def _refusal(self, card: dict[str, Any], target: dict[str, Any]) -> str | None:
+        """보내면 안 되는 까닭. 메시지 앱의 기록이 새로 만들어지면 대화 번호가 다른 사람의 것이 되므로 보내기 직전에 상대를 다시 본다."""
+        if "chat_id" not in target:
+            return None
+        try:
+            now = target_of(self.link.call("chats", limit=1, unread_only=False, **target)["chats"][0])
+        except LinkError as exc:
+            log.warning("문자를 보내지 못했습니다: %s", exc.code)
+            return HELP.get(exc.code, HELP["failed"])
+        except Exception as exc:  # noqa: BLE001 - 아직 보내지 않았다. 오류 글에는 문자 내용이 있을 수 있어 종류만 적는다
+            log.warning("문자를 보낼 대화를 확인하지 못했습니다: %s", type(exc).__name__)
+            return HELP["failed"]
+        same = now["handle"] == card["handle"] and now["is_group"] == bool(card["is_group"])
+        if now["is_group"]:  # 단체의 `handle`은 사람 수뿐이다
+            same = same and now["name"] == card["name"]
+        return None if same else CHANGED
 
     def _move(self, card: dict[str, Any], before: str, state: str, note: str | None = None) -> dict[str, Any]:
         """상태가 아직 `before`인 행만 바꾸고 지금 카드를 준다. 그 사이 주제가 지워져 행이 없으면 마지막 상태를 준다."""

@@ -12,7 +12,7 @@ import pytest
 from harness import TestClock
 
 from hejo_app.errors import ApiError
-from hejo_app.sms import HELP
+from hejo_app.sms import CHANGED, HELP
 from hejo_app.sms.cards import Cards
 from hejo_app.sms.client import LinkError
 from hejo_app.store import Store
@@ -30,8 +30,14 @@ class FakeLink:
 
     def __init__(self):
         self.calls, self.outcome, self.during = [], {"sent": True}, lambda: None
+        self.chat = {"chat_id": 7, "name": "김하나", "handles": ["+821000000001"], "is_group": False}  # 보내기 직전에 다시 보는 상대
 
     def call(self, method, **params):
+        if method == "chats":
+            assert params == {"limit": 1, "unread_only": False, "chat_id": 7}
+            if isinstance(self.chat, Exception):
+                raise self.chat
+            return {"chats": [self.chat]}
         self.calls.append((method, params))
         self.during()
         if isinstance(self.outcome, Exception):
@@ -76,6 +82,38 @@ def world(tmp_path):
     w = World(tmp_path / "hejo.db")
     yield w
     w.store.close()
+
+
+# -- 보내기 직전의 상대 확인 ------------------------------------------------------------------------------------------------
+GROUP = {"chat_id": 7, "name": "가족", "handles": ["+821000000001", "+821000000002"], "is_group": True}
+
+
+@pytest.mark.parametrize("target,now,note", [
+    (HANA, {"handles": ["+821000000009"]}, CHANGED),
+    (HANA, {"handles": ["+821000000001", "+821000000002"], "is_group": True}, CHANGED),
+    ({**HANA, "name": "가족", "handle": "2명", "is_group": True}, {**GROUP, "name": "동창"}, CHANGED),
+    ({**HANA, "name": "가족", "handle": "2명", "is_group": True}, {**GROUP, "handles": ["+821000000001"] * 3}, CHANGED),
+    (HANA, LinkError("not_found", False), HELP["not_found"]),
+    (HANA, LinkError("unavailable", True), HELP["unavailable"]),
+    (HANA, {"handles": 1}, HELP["failed"]),
+])
+def test_a_card_never_goes_to_someone_else(world, target, now, note):
+    """기록이 새로 만들어져 대화 번호의 주인이 바뀌었거나 확인하지 못하면 보내지 않는다."""
+    card = world.add(target)
+    world.link.chat = now if isinstance(now, Exception) else {**world.link.chat, **now}
+    assert world.press(card) == {**card, "state": "failed", "note": note, "resolved_at": START}
+    world.press(card)
+    assert world.link.calls == []
+
+
+@pytest.mark.parametrize("target,now", [
+    (HANA, {"name": "하나 (회사)"}),  # 연락처 이름만 고쳤다
+    ({**HANA, "name": "가족", "handle": "2명", "is_group": True}, GROUP),
+])
+def test_the_same_person_or_group_still_gets_it(world, target, now):
+    card = world.add(target)
+    world.link.chat = {**world.link.chat, **now}
+    assert world.press(card)["state"] == "sent" and [name for name, _ in world.link.calls] == ["send"]
 
 
 # -- 만들기 -------------------------------------------------------------------------------------------------------------

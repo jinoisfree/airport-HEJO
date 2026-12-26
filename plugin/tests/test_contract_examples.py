@@ -549,7 +549,8 @@ def _prepare_sms(env: Env) -> None:
     seed.agent_message(answer["id"], topic, 2, "default", answer["delivery_id"], answer["text"])
     seed.delivery(answer["delivery_id"], asked["id"], topic, "proj_example_head", "default", "tsess_example_sms", "done", answer["id"])
     desk, card = runtime.service.head_sms, answer["sms_cards"][0]
-    desk.link.call = lambda method, **_params: {"sent": True}
+    chat = {"chat_id": 1, "name": card["name"], "handles": [card["handle"]], "is_group": False}
+    desk.link.call = lambda method, **_params: {"chats": [chat]} if method == "chats" else {"sent": True}
     desk.watch.set_enabled(True)
     runtime.store.run(
         "INSERT INTO head_sms_cards(id, head_profile, topic_id, delivery_id, origin_key, target, name, handle, is_group, text, state, "

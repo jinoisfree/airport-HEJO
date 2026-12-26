@@ -17,7 +17,7 @@ from head.test_acceptance_delegation import ask_head
 from head.test_acceptance_head import HEAD, assign
 from hejo_app import runtime as rt_mod
 from hejo_app.clock import format_ts
-from hejo_app.constants import HEAD_WAKE_MARKER, HEAD_WAKE_TOPIC_TITLE
+from hejo_app.constants import HEAD_SMS_RETRY_MINUTES, HEAD_WAKE_MARKER, HEAD_WAKE_TOPIC_TITLE
 from hejo_app.push import rules
 from hejo_app.sms import ALERTS_NEED_SMS, FIRST_TIME, HELP, NOT_IN_ALERT, SMS_OFF
 from hejo_app.sms.client import LinkError
@@ -91,6 +91,11 @@ class Office:
 
     async def ok(self, **command):
         out = await self.call(**command)
+        assert out["ok"], out
+        return out["rows"]
+
+    async def ok_in(self, session, **command):
+        out = await self.call(session, **command)
         assert out["ok"], out
         return out["rows"]
 
@@ -309,6 +314,27 @@ async def test_an_unimportant_message_stays_quiet_and_is_read_once(hermes_home):
             o.env.clock.advance(600)
             await o.desk.tick()
         assert len(o.wakes()) == 1
+
+
+@async_test
+async def test_a_retried_alert_leaves_one_pressable_card(hermes_home):
+    """카드를 만든 뒤 실패한 알림을 다시 해도 같은 답장이 두 번 나가지 않는다."""
+    async with office(hermes_home, alerts=True) as o:
+        o.helper.text("내일 몇 시에 볼까?")
+        made = []
+        for text, last in (("3시 어때?", Raise(RuntimeError("x"))), ("3시 어때?", Raise(RuntimeError("x"))), ("4시 어때?", Complete())):
+            gate = Gate()
+            count = len(o.wakes())
+            await o.alert(Wait(gate), Delta("[SILENT]"), last)
+            await wait_for(lambda: len(o.wakes()) == count + 1 and o.wakes()[-1]["state"] == "running")
+            session = o.env.runtime.store.scalar("SELECT hermes_session_id FROM topic_sessions WHERE id = ?", (o.wakes()[-1]["topic_session"],))
+            made.append((await o.ok_in(session, action="sms_send", chat_id=7, text=text))[0]["card_id"])
+            gate.open()
+            await o.env.idle()
+            o.env.clock.advance(HEAD_SMS_RETRY_MINUTES * 60)
+        assert made[0] == made[1] != made[2]
+        rows = o.env.runtime.store.all("SELECT id, state FROM head_sms_cards ORDER BY seq")
+        assert [tuple(r) for r in rows] == [(made[0], "stale"), (made[2], "waiting")]
 
 
 @async_test

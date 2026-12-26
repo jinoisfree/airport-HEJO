@@ -17,7 +17,7 @@ from .. import errors
 from ..dev_announce import emit_dev
 from ..head.types import Refused
 from . import ALERTS_NEED_SMS, CLOSED, FIRST_TIME, HELP, NOT_IN_ALERT, SMS_OFF
-from .cards import Cards
+from .cards import Cards, target_of
 from .client import Link, LinkError
 from .watch import Watch
 
@@ -74,6 +74,8 @@ class SmsDesk:
         self._need_on()
         self._need_in_alert(wake_id, chat_id)
         target, note = self._chat(chat_id) if chat_id is not None else self._address(to or "")
+        if wake_id is not None:  # 실패해서 다시 하는 알림은 처음 알림과 같은 부탁이다. 옛 카드가 함께 남지 않는다
+            origin_key = self.watch.origin_of(wake_id)
         store = self.service.store
         with store.txn():  # 도우미를 기다리는 사이 보관·헤드 교체·끔이 있었으면 닫을 차례를 지난 카드가 생긴다
             self._need_on()
@@ -95,13 +97,13 @@ class SmsDesk:
         chats = self._call("chats", limit=1, unread_only=False, chat_id=chat_id)["chats"]
         if not chats:
             raise Refused(HELP["not_found"])
-        return _target(chats[0]), None
+        return target_of(chats[0]), None
 
     def _address(self, to: str) -> tuple[dict[str, Any], str | None]:
         """번호나 메일. 이미 대화가 있으면 그 대화로 보낸다. 이름만 비슷한 대화를 고르지 않게 번호를 다시 맞춰 본다."""
         for chat in self._call("chats", limit=50, unread_only=False, query=to)["chats"]:
             if not chat["is_group"] and any(_same(to, handle) for handle in chat["handles"]):
-                return _target(chat), None
+                return target_of(chat), None
         contact = next((c for c in self._call("find_contact", name=to)["contacts"] if _same(to, c["handle"])), None)
         return {"to": to, "name": contact["name"] if contact else to, "handle": contact["handle"] if contact else to,
                 "is_group": False}, FIRST_TIME
@@ -245,9 +247,3 @@ class SmsDesk:
 
 def _help(code: str) -> str:
     return HELP.get(code, HELP["failed"])
-
-
-def _target(chat: dict[str, Any]) -> dict[str, Any]:
-    handles = chat["handles"]
-    handle = f"{len(handles)}명" if chat["is_group"] else (handles[0] if handles else chat["name"])
-    return {"chat_id": chat["chat_id"], "name": chat["name"], "handle": handle, "is_group": chat["is_group"]}

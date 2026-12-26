@@ -876,7 +876,7 @@ class SmsP(Protocol):
     def search(self, *, query: str, limit: int) -> list[dict[str, Any]]: ...
     def send(self, *, head_profile: str, topic_id: str, delivery_id: str, origin_key: str, wake_id: str | None,
              chat_id: int | None, to: str | None, text: str) -> dict[str, Any]:
-        """카드만 만든다: `{"card_id", "state"}`. `origin_key`는 사용자 글의 id, 문자 알림 턴이면 깨우기 id."""
+        """카드만 만든다: `{"card_id", "state"}`. `origin_key`는 사용자 글의 id, 문자 알림 턴이면 깨우기 id(다시 하는 알림은 받는 쪽이 처음 id로 바꾼다)."""
         ...
     def remind(self, *, chat_id: int, message_id: int, remind_at: str | None, wake_id: str | None) -> dict[str, Any]:
         """`remind_at`은 도구가 UTC로 바꾼 시각(`format_ts` 모양). `wake_id`가 없으면 사용자가 부탁한 것이다."""

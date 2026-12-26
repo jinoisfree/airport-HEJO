@@ -206,6 +206,7 @@ class Watch:
                 return None
             self._save(batch=json.dumps({
                 "wake_id": wake_id,
+                "origin": batch["origin"] if batch else wake_id,  # 다시 하는 묶음이면 처음 알림
                 "through": left[0]["id"] - 1 if left else end,  # 싣지 못한 첫 문자 바로 앞까지
                 "messages": [m["id"] for m in shown],
                 "chats": sorted({m["chat_id"] for m in shown}),
@@ -334,6 +335,11 @@ class Watch:
         """보내는 중인 그 알림에 든 대화."""
         batch = _batch(self._state())
         return set(batch["chats"]) if batch and batch["wake_id"] == wake_id else set()
+
+    def origin_of(self, wake_id: str) -> str:
+        """그 알림이 처음 시작된 깨우기 id. 실패해서 다시 하는 알림이면 앞의 것이다."""
+        batch = _batch(self._state())
+        return batch["origin"] if batch and batch["wake_id"] == wake_id else wake_id
 
 
 # -- 판정 ----------------------------------------------------------------------------------------------------------------
