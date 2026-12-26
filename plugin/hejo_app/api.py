@@ -199,6 +199,11 @@ async def list_topics(request: Request) -> Response:
     return _ok(_svc().list_topics(_p(request, "project_id"), _query(request)))
 
 
+@router.get("/recent-topics", include_in_schema=False)
+async def recent_topics(request: Request) -> Response:
+    return _ok(_svc().recent_topics(_query(request)))
+
+
 @router.post("/projects/{project_id}/topics", include_in_schema=False)
 async def create_topic(request: Request) -> Response:
     return _ok(_svc().create_topic(_p(request, "project_id"), await _body(request)), 201)
