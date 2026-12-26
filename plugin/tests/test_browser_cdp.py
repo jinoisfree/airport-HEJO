@@ -277,6 +277,14 @@ def test_cdp_url_for_reads_profile_then_env(profiles, monkeypatch):
     assert browser_cdp.cdp_url_for("atlas") is None
 
 
+@pytest.mark.parametrize("name", ["PROFILE_ID_RE", "get_default_hermes_root", "set_hermes_home_override", "reset_hermes_home_override"])
+def test_cdp_url_for_does_not_fall_back_when_hermes_lacks_a_name(profiles, monkeypatch, name):
+    profiles("atlas", {"browser": {"cdp_url": "http://127.0.0.1:9333"}})
+    monkeypatch.setenv("BROWSER_CDP_URL", "http://127.0.0.1:9444")
+    monkeypatch.delattr(sys.modules["hermes_constants"], name)
+    assert browser_cdp.cdp_url_for("atlas") is None
+
+
 def test_cdp_url_for_without_hermes_falls_back_to_env(monkeypatch):
     monkeypatch.setitem(sys.modules, "hermes_constants", None)
     monkeypatch.delenv("BROWSER_CDP_URL", raising=False)

@@ -3039,7 +3039,8 @@ def cdp_url_for(profile: str) -> str | None:
 
         value = _in_profile_home(profile, work)
     except HermesUnavailable as exc:
-        if getattr(exc.__cause__, "name", None) != "hermes_constants":
+        cause = exc.__cause__
+        if not (isinstance(cause, ModuleNotFoundError) and cause.name == "hermes_constants"):
             return None  # Hermes는 있는데 일부 기능만 없다. 아래와 같이 읽지 못한 것이다.
     except Exception as exc:  # noqa: BLE001 - 설정을 읽지 못하면 화면이 없을 뿐이다(공통 주소는 다른 직원의 브라우저일 수 있다)
         log.debug("프로필 브라우저 설정을 읽지 못했습니다: %s", type(exc).__name__)
