@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { ART_NAMES } from '../../dashboard/webapp/js/office/daylight.js';
 import { durationsMilliseconds } from '../../dashboard/webapp/js/office/motion.js';
 import { cellTables, createOfficePlayer } from '../../dashboard/webapp/js/office/player.js';
-import { officeSignals } from '../../dashboard/webapp/js/views/office.js';
+import { mountOffice, officeSignals } from '../../dashboard/webapp/js/views/office.js';
 import { initialState } from '../../dashboard/webapp/js/contract.js';
 
 const GRID = [27, 20];
@@ -72,7 +72,7 @@ function setup({ random = () => 0.1, reduced = false, date = () => NOON, fails =
     ResizeObserver: class { constructor(fn) { observe = (width, height) => fn([{ contentRect: { width, height } }]); } observe() {} disconnect() {} },
     document: { createElement: make },
     async fetch(url) {
-      const name = url.replace('/app/office/', '');
+      const name = url.replace(/^.*\/office\//, '');
       log.requests.push(name);
       const held = holds.find((item) => item.pattern.test(name));
       if (held) await held.promise;
@@ -117,6 +117,42 @@ function setup({ random = () => 0.1, reduced = false, date = () => NOON, fails =
     picture: () => scene.cells.get(CELLS - 1)?.split(':')[0],
     asked: (name) => log.requests.filter((item) => item === name).length,
   };
+}
+
+/** views/office.js가 쓰는 만큼만 흉내 낸 요소. 화면의 모양은 브라우저 시험이 본다. */
+function fakeElement() {
+  const names = new Set();
+  const attributes = {};
+  const node = {
+    dataset: {}, children: [], hidden: false, names, attributes,
+    classList: { toggle: (name, isOn) => (isOn ? names.add(name) : names.delete(name)) },
+    set className(value) { for (const name of value.split(' ')) names.add(name); },
+    append(...nodes) { for (const child of nodes) { child.parentElement = node; node.children.push(child); } },
+    setAttribute(name, value) { if (name === 'hidden') node.hidden = true; else attributes[name] = value; },
+    addEventListener() {}, removeEventListener() {},
+    closest: () => node,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 393, height: 174 }),
+  };
+  return node;
+}
+
+/** 화면에 붙인 관제실. 그림은 setup의 가짜 시계와 받기로 돈다. */
+function mounted() {
+  const { clock, log, run } = setup();
+  const make = () => Object.assign(fakeCanvas(log), {
+    dataset: {}, ownerDocument: globalThis.document, setAttribute() {}, getBoundingClientRect: () => ({ left: 0, top: 0, width: 393, height: 281 }),
+  });
+  Object.assign(globalThis.document, { createElement: (tag) => (tag === 'canvas' ? make() : fakeElement()), createTextNode: (data) => ({ data }) });
+  globalThis.Node = Object;
+  let state = { ...initialState(), phase: 'ready', head: { state: 'ready', profile: 'h', projectId: 'p-head' } };
+  let render;
+  const root = fakeElement();
+  const office = mountOffice(root, {
+    store: { get: () => state, subscribe: (fn) => { render = fn; return () => { render = null; }; } }, now: () => NOON,
+    window: { document: Object.assign(fakeElement(), { visibilityState: 'visible' }), performance: { now: () => clock.now } },
+  });
+  const [box] = root.children;
+  return { office, box, setupNote: box.children[1], run, set(change) { state = { ...state, ...change }; render?.(state); } };
 }
 
 const SIGNALS = { asked: false, awaitingReply: false, working: false };
@@ -334,6 +370,34 @@ test('손가락 쪽을 보고, 손을 떼고 2.5초가 지나면 평소 모습�
   office.player.setPointer(null);
   await office.run(2700);
   assert.equal(office.picture(), 'phone');
+});
+
+test('상태 글은 듣기 시작할 때 바로, 그 뒤에는 동작이 바뀔 때만 알린다', async () => {
+  const { office, box, setupNote, run, set } = mounted();
+  const seen = [];
+  const off = office.onStatus((status) => seen.push(status));
+  assert.deepEqual(seen, [{ text: '쉬는 중', motion: 'look' }]);
+  await run(1000);
+  assert.equal(seen.length, 1, '컷만 바뀌면 알리지 않는다');
+
+  set({ projects: [{ id: 'p2', status: 'BOARDING' }] });
+  await run(300);
+  assert.deepEqual(seen.slice(1), [{ text: '작업 중', motion: 'work' }]);
+  assert.equal(box.attributes['aria-label'], '관제실, 작업 중');
+
+  set({ head: { state: 'missing', profile: null, projectId: null } });
+  assert.equal(box.names.has('office-off'), true);
+  assert.equal(setupNote.hidden, false);
+  assert.match(box.attributes['aria-label'], /헤드를 지정하세요$/);
+
+  set({ expired: true });
+  assert.equal(setupNote.hidden, true, '연결이 끊긴 때에는 헤드 안내를 보이지 않는다');
+
+  const { length } = seen;
+  off();
+  set({ expired: false, head: { state: 'ready', profile: 'h', projectId: 'p-head' } });
+  assert.equal(seen.length, length);
+  office.destroy();
 });
 
 test('신호는 모든 프로젝트의 대기와 보안 입력, 열린 주제의 답, 헤드 밖 프로젝트의 작업에서 정한다', () => {

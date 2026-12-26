@@ -16,6 +16,10 @@ const PAST_STEPS = 3;
 const SKILL_NAME_CHARS = 40;
 const FLIP_MS = 640;                  // 번호판이 뒤집히는 시간. 이 뒤에 비행기가 뜬다
 const DEPART_MS = 1500;
+const DRAG_PX = 10;                   // 이보다 움직였다 떼면 누른 것이 아니라 민 것이다
+/** 말풍선 안에서 스스로 할 일이 있는 것. 여기를 누르면 도구를 여닫지 않는다. */
+const CONTROLS = 'a, button, input, textarea, select, label, summary, img, canvas, .md-chip, .artifact-chip';
+const SCROLLERS = '.md-table, .md-code pre';   // 넘치면 옆으로 넘어가는 칸
 const STAMP_RING = 'CLEARED · HEJO TERMINAL · GATE ';
 const UNDO_TEXT = '이미 바꾼 것을 먼저 목록으로 보여 주고, 확인 뒤 되돌려 줘';
 
@@ -63,7 +67,7 @@ export function createRow(first, deps) {
     given = context;
     view.update(message, context);
   }
-  return { node, get pieces() { return body.pieces; }, update, destroy: view.destroy };
+  return { node, get pieces() { return body.pieces; }, update, destroy() { body.destroy(); view.destroy(); } };
 }
 
 /** 열린 주제. 목록에 아직 없거나('확인 필요'에서 연 주제) 보관됐으면 session이 따로 가진 것을 본다. 모르면 null. */
@@ -79,11 +83,12 @@ function pressCard(message, label, { store, session, outbox }) {
 // ── 본문 ──
 
 /** `card`는 고객 카드의 노드(내 글에는 없다). 그릴 수 있는 카드면 글 대신 보인다. */
-function createBody({ store, session }, card) {
+function createBody({ store, session, window }, card) {
   const node = h('div', { class: 'chatrow-text', testid: 'message-text', on: { click: openFlight } });
   let pieces = [];
   let views = [];    // 조각마다 {node, key 또는 update}
   let hasCard = false;
+  let isWatched = false;
 
   /** 편명을 누르면 불러온 주제 가운데 그 편명을 연다. 없으면 맥처럼 아무 일도 없다. */
   function openFlight(event) {
@@ -92,7 +97,22 @@ function createBody({ store, session }, card) {
     if (topic) session.selectTopic(topic.id);
   }
 
-  function update(message) {
+  /** 표시도 뗀다. 남아 있으면 이어 그릴 때 다른 노드로 보고 통째로 바꿔, 고른 글자와 옆으로 민 자리가 풀린다. */
+  function unwatch() {
+    if (!isWatched) return;
+    wideWatcherOf(window).unobserve(node);
+    for (const box of node.querySelectorAll(SCROLLERS)) delete box.dataset.wide;
+    isWatched = false;
+  }
+
+  /** 다시 지켜보기 시작하면 크기가 그대로여도 다음 배치 뒤에 한 번 불린다. 높이가 같은 채 길어진 코드 줄도 놓치지 않는다. */
+  function watch() {
+    if (!node.querySelector(SCROLLERS)) return;
+    wideWatcherOf(window).observe(node);
+    isWatched = true;
+  }
+
+  function draw(message) {
     hasCard = Boolean(card && layoutOf(message.card));
     if (hasCard) {
       pieces = [{ text: summaryOf(message.card) }];
@@ -117,7 +137,22 @@ function createBody({ store, session }, card) {
     while (node.childNodes.length > views.length) node.lastChild.remove();
     node.hidden = !pieces.length;
   }
-  return { node, get pieces() { return pieces; }, get hasCard() { return hasCard; }, update };
+  return { node, get pieces() { return pieces; }, get hasCard() { return hasCard; }, update(message) { unwatch(); draw(message); watch(); }, destroy: unwatch };
+}
+
+/** window → 본문의 크기를 지켜보는 것. 모든 줄이 하나를 함께 쓴다. */
+const wideWatchers = new WeakMap();
+
+function wideWatcherOf(window) {
+  if (!wideWatchers.has(window)) wideWatchers.set(window, new window.ResizeObserver(markWide));
+  return wideWatchers.get(window);
+}
+
+/** 정말 옆으로 넘치는 칸만 표시한다. 나머지 위의 가로 움직임은 서랍 밀기가 쓴다(chatrow.css). 배치가 끝난 뒤에 불리므로 재어도 다시 배치하지 않는다. */
+function markWide(entries) {
+  const boxes = entries.flatMap(({ target }) => [...target.querySelectorAll(SCROLLERS)]);
+  const wide = boxes.map((box) => box.scrollWidth > box.clientWidth);
+  boxes.forEach((box, index) => { if (wide[index]) box.dataset.wide = ''; else delete box.dataset.wide; });
 }
 
 function textView(message) {
@@ -195,6 +230,7 @@ function mountAgent(node, body, deps, profile, card) {
   const flight = createFlight(deps);
   const avatar = createAvatar(deps, profile || '');
   const name = h('span', { class: 'chatrow-name' });
+  const head = h('div', {}, avatar.node, name);
   const time = h('time', { class: 'chatrow-time' });
   const deep = h('span', { class: 'chatrow-deep', testid: 'message-deep', role: 'img', 'aria-label': '고급 모델 답' }, icon('sparkles'), '고급');
   const rates = {
@@ -205,21 +241,49 @@ function mountAgent(node, body, deps, profile, card) {
   const rating = h('span', { class: 'chatrow-rating' }, Object.values(rates));
   const copy = tool({ testid: 'message-copy', 'aria-label': '답 복사' }, icon('copy'), copyText);
   const rateError = h('p', { class: 'chatrow-error', testid: 'rate-error', role: 'alert', hidden: true }, '평가를 저장하지 못했어요.');
+  const tools = h('span', { class: 'chatrow-tools' }, rating, copy);
+  // 지난 답에서만 시각을 감싼다. 말풍선을 누를 수 없는 화면 낭독기와 키보드가 도구를 꺼내는 길이다.
+  const toggle = h('button', { class: 'chatrow-when press tap', type: 'button', on: { click: () => fold(!isOpen) } });
+  const toggleHint = h('span', { class: 'sr-only' }, ' 답 평가와 복사');
+  const tail = h('div', { class: 'chatrow-tail' }, time, deep, tools);
   const state = h('div', { class: 'chatrow-slot' });
   const stamp = h('div', { class: 'chatrow-slot' });
-  const frame = h('div', { class: 'chatrow-frame' }, body.node, state, stamp);
+  const frame = h('div', { class: 'chatrow-frame', on: { pointerdown: beginPress, click: pressBubble } }, body.node, state, stamp);
   const links = h('div', { class: 'chatrow-links' });
   const settings = createSettingChanges(deps);
   const recovery = h('div', { class: 'chatrow-recovery' });
-  node.append(h('div', { class: 'chatrow-head' }, avatar.node, h('span', { class: 'chatrow-who' }, name, time), deep, rating, copy),
-    rateError, frame, card.actions, files.node, links, settings.node, h('div', { class: 'chatrow-foot' }, flight.node, recovery));
+  node.append(head, frame, card.actions, files.node, links, settings.node, h('div', { class: 'chatrow-foot' }, flight.node, recovery), tail, rateError);
 
   let message = null;
   let context = null;
+  let isOpen = false;   // 지난 답의 도구를 꺼냈다
+  let press = null;     // 손가락을 댄 자리와 그때 글자를 고르고 있었는지
   let copiedTimer = null;
   let retrying = false;
   let retried = null;   // 다시 시도를 요청한 전달
   let isUndone = false;
+
+  const isSelecting = () => window.getSelection()?.isCollapsed === false;
+  const isPast = () => time.parentNode === toggle;
+
+  function beginPress({ clientX, clientY }) {
+    press = { x: clientX, y: clientY, isSelecting: isSelecting() };
+  }
+
+  /** 고른 글자를 푸는 누름은 떼는 순간에는 이미 풀려 있어 댄 순간의 것도 본다. */
+  function pressBubble({ target, clientX, clientY }) {
+    const from = press;
+    press = null;
+    if (!isPast() || target.closest(CONTROLS) || from?.isSelecting || isSelecting()) return;
+    if (from && Math.hypot(clientX - from.x, clientY - from.y) > DRAG_PX) return;
+    fold(!isOpen);
+  }
+
+  function fold(open) {
+    isOpen = open;
+    toggle.setAttribute('aria-expanded', String(open));
+    tools.hidden = isPast() && !open;
+  }
 
   function rate(choice) {
     if (!context.rating?.saving) session.rate(message.id, ratingOf(message, context) === choice ? null : choice);
@@ -279,10 +343,18 @@ function mountAgent(node, body, deps, profile, card) {
 
   function renderHead() {
     const displayName = nameOf(message.author_profile, context);
-    avatar.update(displayName, context.photo ?? null);
+    const isSolo = Boolean(context.isSolo);
+    // 혼자 있는 직원의 답은 이름을 화면 낭독기에만 남긴다.
+    head.className = isSolo ? 'sr-only' : 'chatrow-head';
+    avatar.node.hidden = isSolo;
+    avatar.update(displayName, isSolo ? null : context.photo ?? null);
     setText(name, displayName);
+  }
+
+  /** 시각은 늘 보인다. 도구는 마지막 답에는 늘, 지난 답에는 꺼냈을 때만 보인다. */
+  function renderTail() {
     // 맥처럼 시각만 보인다. 날짜는 기계가 읽는 값에 있다.
-    setText(time, ` · ${shortTime(message.created_at, new Date(message.created_at))}`);
+    setText(time, shortTime(message.created_at, new Date(message.created_at)));
     time.setAttribute('datetime', message.created_at);
     deep.hidden = message.voice?.route !== 'deep';
     rating.hidden = message.state === 'streaming';
@@ -293,6 +365,12 @@ function mountAgent(node, body, deps, profile, card) {
     }
     rateError.hidden = rating.hidden || !context.rating?.error;
     copy.hidden = !message.text.trim();
+
+    const canFold = !context.isLatest && !(rating.hidden && copy.hidden);
+    if (canFold !== isPast()) {
+      if (canFold) { time.replaceWith(toggle); toggle.replaceChildren(time, toggleHint); } else toggle.replaceWith(time);
+    }
+    fold(canFold && isOpen);
   }
 
   return {
@@ -300,6 +378,7 @@ function mountAgent(node, body, deps, profile, card) {
       message = nextMessage;
       context = nextContext;
       renderHead();
+      renderTail();
       const line = stateLine(message);
       // 바탕은 글에 칠해 둔다. 안내 줄이 붙으면 둘을 함께 감싸는 쪽으로 옮긴다. 고객 카드는 자기 바탕이 있다.
       frame.classList.toggle('chatrow-bubble', line !== '' && !body.hasCard);

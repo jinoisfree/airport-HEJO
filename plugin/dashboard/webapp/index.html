@@ -36,7 +36,7 @@
   <link rel="stylesheet" href="./css/menu.css">
   <link rel="stylesheet" href="./css/artifact.css">
   <link rel="stylesheet" href="./css/sheet.css">
-  <link rel="stylesheet" href="./css/projects.css">
+  <link rel="stylesheet" href="./css/drawer.css">
   <link rel="stylesheet" href="./css/topics.css">
   <link rel="stylesheet" href="./css/newtopic.css">
   <link rel="stylesheet" href="./css/notify.css">
@@ -55,6 +55,7 @@
   <link rel="modulepreload" href="./js/settingchanges.js">
   <link rel="modulepreload" href="./js/settings.js">
   <link rel="modulepreload" href="./js/store.js">
+  <link rel="modulepreload" href="./js/swipe.js">
   <link rel="modulepreload" href="./js/ui.js">
   <link rel="modulepreload" href="./js/viewport.js">
   <link rel="modulepreload" href="./js/views/approvals.js">
@@ -70,7 +71,7 @@
   <link rel="modulepreload" href="./js/views/newtopic.js">
   <link rel="modulepreload" href="./js/views/notify.js">
   <link rel="modulepreload" href="./js/views/office.js">
-  <link rel="modulepreload" href="./js/views/projects.js">
+  <link rel="modulepreload" href="./js/views/drawer.js">
   <link rel="modulepreload" href="./js/views/secure.js">
   <link rel="modulepreload" href="./js/views/securescreen.js">
   <link rel="modulepreload" href="./js/views/settingchanges.js">
@@ -100,10 +101,11 @@
   <div id="app" data-phase="boot" hidden>
     <div id="room">
       <header id="header">
-        <div id="hero"><div id="office"></div><div id="headcol"><div id="callbutton"></div></div></div>
+        <div id="office"></div>
+        <div id="headbar"></div>
+        <div id="headtools"><div id="callbutton"></div></div>
       </header>
       <main id="card">
-        <div id="chathead"></div>
         <div id="chat"></div>
         <div id="dock">
           <div id="cards"><div id="approvals"></div><div id="secure"></div></div>
@@ -112,6 +114,7 @@
         </div>
       </main>
     </div>
+    <div id="drawer"></div>
     <div id="artifact"></div>
     <div id="sheet"></div>
     <div id="confirm"></div>

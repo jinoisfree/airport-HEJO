@@ -142,9 +142,10 @@ function setup(change = {}) {
   env.store = { get: () => state, update: (fn) => { state = fn(state); } };
   const deps = {
     api: env.api, store: env.store, now: () => env.clock, window: {},
-    ui: { open: log('open'), toast: (text, { tone = 'info' } = {}) => env.toasts.push([tone, text]), confirm: log('confirm', async () => env.answer) },
+    ui: { open: log('open'), openDrawer: log('openDrawer'), toast: (text, { tone = 'info' } = {}) => env.toasts.push([tone, text]), confirm: log('confirm', async () => env.answer) },
     session: {
       onForget: (fn) => { env.forget = fn; },
+      topicOf: (id) => state.topics.items.find((topic) => topic.id === id) ?? null,
       async request(call) {
         try {
           return { ok: true, stale: false, value: await call(), error: null };
@@ -170,7 +171,7 @@ test('창을 여는 명령은 그 창을 연다', async () => {
   const env = setup();
   for (const id of ['new', 'project', 'model', 'effort', 'permission', 'context', 'rename', 'help', 'skills']) await env.commands.run(id, '', WHERE);
   assert.deepEqual(env.calls, [
-    ['open', 'newtopic', { projectId: 'p1' }], ['open', 'project'], ['open', 'model', WHERE], ['open', 'reasoning', WHERE], ['open', 'permission', WHERE],
+    ['open', 'newtopic', { projectId: 'p1' }], ['openDrawer'], ['open', 'model', WHERE], ['open', 'reasoning', WHERE], ['open', 'permission', WHERE],
     ['open', 'context', WHERE], ['open', 'rename', { topicId: 't1' }], ['open', 'help', WHERE], ['open', 'skills', WHERE],
   ]);
   assert.deepEqual(env.toasts, []);

@@ -6,6 +6,7 @@ import {
   contextSummary, createSettings, currentChoice, modelDetail, modelGlyph, modelName, modelRows, modelSections, openedFamily,
   permissionRows, reasoningRows, settingErrorText,
 } from '../../dashboard/webapp/js/settings.js';
+import { sheets } from '../../dashboard/webapp/js/views/settings.js';
 
 const example = (name) => JSON.parse(readFileSync(new URL(`../../../docs/api-examples/plugin/${name}.json`, import.meta.url), 'utf8'));
 const settle = () => new Promise((resolve) => setImmediate(resolve));
@@ -158,6 +159,12 @@ test('추론과 허용의 줄, 되돌리기와 읽기 전의 잠금', () => {
     ['Plan', '계획만 세우고 실행 안 함', 'shield', false], ['Bypass', '허락 없이 모두 실행', 'shield-off', false],
   ]);
   assert.ok(permissionRows(currentChoice(null, undefined)).every((row) => row.isDisabled && !row.isCurrent));
+});
+
+test('추론과 허용은 저마다 창이 있고 둘을 묶은 창은 없다', () => {
+  assert.deepEqual(Object.entries(sheets).map(([name, { title, kind }]) => [name, title, kind]), [
+    ['model', 'AI 모델', 'popover'], ['reasoning', '추론 능력', 'popover'], ['permission', '허용 정도', 'popover'], ['context', '컨텍스트', 'popover'],
+  ]);
 });
 
 test('사용량은 percent를 먼저 쓰고 모르는 값은 알 수 없음이다', () => {

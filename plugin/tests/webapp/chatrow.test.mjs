@@ -53,8 +53,14 @@ class FakeElement extends FakeNode {
     };
   }
   setAttribute(name, value) { this.attributes[name] = String(value); }
-  getAttribute(name) { return name === 'class' ? this.className : this.attributes[name] ?? null; }
-  getAttributeNames() { return [...(this.className ? ['class'] : []), ...Object.keys(this.attributes)]; }
+  getAttribute(name) { return name === 'class' ? this.className : name.startsWith('data-') ? this.dataset[name.slice(5)] ?? null : this.attributes[name] ?? null; }
+  getAttributeNames() { return [...(this.className ? ['class'] : []), ...Object.keys(this.attributes), ...Object.keys(this.dataset).map((name) => `data-${name}`)]; }
+  /** 표와 코드 상자만 찾는다. */
+  querySelectorAll(selector) {
+    assert.equal(selector, '.md-table, .md-code pre');
+    return [...within(this)].filter((node) => node.classList.contains('md-table') || (node.nodeName === 'PRE' && node.closest('.md-code')));
+  }
+  querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
   get hidden() { return 'hidden' in this.attributes; }
   set hidden(value) { if (value) this.attributes.hidden = ''; else delete this.attributes.hidden; }
   get disabled() { return this.isDisabled; }
@@ -65,14 +71,18 @@ class FakeElement extends FakeNode {
   focus() {}
   addEventListener(name, fn) { (this.listeners[name] ??= []).push(fn); }
   closest(selector) {
-    for (let node = this; node instanceof FakeElement; node = node.parentNode) if (node.classList.contains(selector.slice(1))) return node;
+    const names = selector.split(', ');
+    const isMatch = (node) => names.some((name) => (name.startsWith('.') ? node.classList.contains(name.slice(1)) : node.nodeName === name.toUpperCase()));
+    for (let node = this; node instanceof FakeElement; node = node.parentNode) if (isMatch(node)) return node;
     return null;
   }
-  /** 비활성 버튼은 눌러지지 않고, 누름은 바깥으로 올라간다. */
-  click() {
-    if (this.disabled) return;
-    for (let node = this; node; node = node.parentNode) for (const fn of node.listeners.click ?? []) fn({ target: this, currentTarget: node });
+  fire(name, more) {
+    const path = [];
+    for (let node = this; node; node = node.parentNode) path.push(node);
+    for (const node of path) for (const fn of node.listeners[name] ?? []) fn({ target: this, currentTarget: node, clientX: 0, clientY: 0, ...more });
   }
+  /** 비활성 버튼은 눌러지지 않고, 누름은 바깥으로 올라간다. */
+  click(more) { if (!this.disabled) this.fire('click', more); }
 }
 globalThis.Node = FakeNode;
 globalThis.document = {
@@ -102,7 +112,7 @@ const PROJECTS = [
   { id: 'head', name: '관제실', kind: 'head', members: [{ profile: 'jarvis', display_name: '자비스' }] },
   { id: 'web', name: '웹앱', kind: 'team', members: [{ profile: 'mina', display_name: '미나' }, { profile: 'dodo', display_name: '도도' }] },
 ];
-const CONTEXT = { projects: PROJECTS, photo: null, projectId: 'head', buttons: null, isInstagram: false, rating: null, deliveries: [], retryable: false };
+const CONTEXT = { projects: PROJECTS, photo: null, projectId: 'head', buttons: null, isInstagram: false, rating: null, deliveries: [], retryable: false, isSolo: false, isLatest: true };
 const START = Date.parse('2026-12-23T13:00:00Z');
 const MESSAGE = {
   id: 'm1', topic_id: 't1', seq: 1, state: 'completed', recipients: ['jarvis'], cleared: false, error: null, delivery_id: 'd1',
@@ -124,7 +134,7 @@ function setup(own = {}) {
   let clock = START;
   let nextTimer = 0;
   const lab = {
-    calls, waiting, watched, isCalm: false, forget: null, state: { topics: { items: [{ id: 't9', flight_code: 'HJ009' }] } },
+    calls, waiting, watched, isCalm: false, isSelecting: false, forget: null, state: { topics: { items: [{ id: 't9', flight_code: 'HJ009' }] } },
     named: (name) => calls.filter(([key]) => key === name).map(([, ...values]) => values),
     /** 시간을 보내며 때가 된 타이머를 순서대로 부른다. */
     pass(ms) {
@@ -138,6 +148,9 @@ function setup(own = {}) {
       }
       clock = end;
     },
+    sized: [],
+    /** 배치가 끝났다. 새로 지켜보거나 크기가 바뀐 본문을 알린다. */
+    layOut(nodes) { for (const { fn, fresh } of lab.sized) { const found = nodes ?? [...fresh]; fresh.clear(); if (found.length) fn(found.map((target) => ({ target }))); } },
     /** 지켜보던 것이 화면에 들어왔다. */
     appear() { for (const item of watched.filter(({ isOn }) => isOn)) item.fn([{ isIntersecting: true }]); },
   };
@@ -154,8 +167,13 @@ function setup(own = {}) {
     outbox: { send: note('send') },
     attach: { image: note('image', async () => ({ width: 400, height: 200 })) },
     window: {
-      devicePixelRatio: 3, matchMedia: () => ({ matches: lab.isCalm }), navigator: { clipboard: { writeText: note('write', async () => {}) } },
+      devicePixelRatio: 3, matchMedia: () => ({ matches: lab.isCalm }), getSelection: () => ({ isCollapsed: !lab.isSelecting }), navigator: { clipboard: { writeText: note('write', async () => {}) } },
       createImageBitmap: async () => ({ width: 100, height: 100, close: note('close') }),
+      ResizeObserver: class {
+        constructor(fn) { Object.assign(this, { fn, nodes: new Set(), fresh: new Set() }); lab.sized.push(this); }
+        observe(node) { this.nodes.add(node); this.fresh.add(node); }
+        unobserve(node) { this.nodes.delete(node); this.fresh.delete(node); }
+      },
       IntersectionObserver: class {
         constructor(fn) { this.item = { fn, isOn: false }; watched.push(this.item); }
         observe() { this.item.isOn = true; }
@@ -226,6 +244,52 @@ test('본문의 편명을 누르면 불러온 주제를 연다. 모르는 편명
   const [known, unknown] = byClass(row, 'md-chip');
   known.click(); unknown.click();
   assert.deepEqual(named('selectTopic'), [['t9']]);
+});
+
+/** 재는 횟수를 세며 상자의 폭을 정한다. */
+function sizeBox(box, content, room) {
+  const size = { content, room, reads: 0 };
+  Object.defineProperties(box, { scrollWidth: { get() { size.reads += 1; return size.content; } }, clientWidth: { get: () => size.room } });
+  return size;
+}
+const boxesOf = (row) => one(row, 'message-text').querySelectorAll('.md-table, .md-code pre');
+const isWide = (box) => 'wide' in box.dataset;
+const TABLE = '| 가 | 나 |\n|---|---|\n| 1 | 2 |';
+
+test('옆으로 넘치는 표와 코드에만 표시가 있고, 폭이 바뀌면 다시 정한다', () => {
+  const lab = setup();
+  const rows = [lab.row(agent({ text: `${TABLE}\n\n글\n\n\`\`\`\n코드\n\`\`\`` })), lab.row(mine({ text: TABLE })), lab.row(agent())];
+  const [table, code] = boxesOf(rows[0]);
+  const sizes = [sizeBox(table, 500, 300), sizeBox(code, 300, 300), sizeBox(boxesOf(rows[1])[0], 200, 200)];
+  assert.deepEqual(sizes.map(({ reads }) => reads), [0, 0, 0], '그리는 동안에는 재지 않는다');
+  lab.layOut();
+  assert.deepEqual([table, code, boxesOf(rows[1])[0]].map(isWide), [true, false, false]);
+  assert.deepEqual([lab.sized.length, lab.sized[0].nodes.size], [1, 2], '하나를 함께 쓰고, 표나 코드가 없는 글은 보지 않는다');
+
+  sizes[0].room = 500;
+  sizes[1].room = 250;
+  lab.layOut([one(rows[0], 'message-text')]);
+  assert.deepEqual([table, code].map(isWide), [false, true]);
+
+  for (const row of rows) row.destroy();
+  assert.equal(lab.sized[0].nodes.size, 0, '줄이 지워지면 지켜보기를 끊는다');
+});
+
+test('답이 이어지는 동안 넘치는 표의 노드를 그대로 쓰고, 배치마다 한 번만 잰다', () => {
+  const lab = setup();
+  const row = lab.row(agent({ state: 'streaming', text: TABLE }));
+  const [table] = boxesOf(row);
+  const size = sizeBox(table, 500, 300);
+  lab.layOut();
+  for (const cell of ['3', '34']) {
+    row.update(agent({ state: 'streaming', text: `${TABLE}\n| ${cell} |` }), CONTEXT);
+    assert.equal(boxesOf(row)[0], table, '통째로 바꾸면 고른 글자와 옆으로 민 자리가 풀린다');
+    const { reads } = size;
+    lab.layOut();
+    assert.deepEqual([isWide(table), size.reads], [true, reads + 1]);
+  }
+  row.update(agent({ text: '표가 없는 글' }), CONTEXT);
+  assert.equal(lab.sized[0].nodes.size, 0);
 });
 
 // ── 내 글 ──
@@ -334,6 +398,131 @@ test('사진을 읽지 못하면 첫 글자로 두고, 다음 줄에서 다시 �
   lab.row(agent({ id: 'm2' }), { photo: 'v1' });
   await settle();
   assert.equal(lab.named('avatar').length, 2);
+});
+
+test('혼자 있는 직원의 답은 이름을 화면 낭독기에만 남기고, 아니면 이름과 얼굴을 답 위에 보인다', async () => {
+  const lab = setup();
+  const message = agent();
+  const row = lab.row(message, { isSolo: true, photo: 'v1' });
+  const [head] = row.node.childNodes;
+  assert.equal(head.className, 'sr-only');
+  assert.equal(head.textContent, '자자비스');
+  assert.equal(head.hidden, false, '감추면 화면 낭독기도 읽지 못한다');
+  assert.equal(one(row, 'message-avatar'), null);
+  await settle();
+  assert.deepEqual(lab.named('avatar'), [], '보이지 않는 사진은 읽지 않는다');
+
+  // 같은 프로젝트에 섞인 다른 직원의 글
+  const other = lab.row(agent({ author_profile: 'mina' }), { isSolo: false });
+  assert.equal(byClass(other, 'chatrow-head')[0].childNodes[1].textContent, '미나');
+  assert.ok(one(other, 'message-avatar'));
+
+  row.update(message, { ...CONTEXT, isSolo: false, photo: 'v1' });
+  assert.equal(byClass(row, 'chatrow-head')[0], head, '직원이 늘면 이름이 나온다');
+  await settle();
+  assert.equal(one(row, 'message-avatar').firstChild.nodeName, 'CANVAS');
+});
+
+// ── 직원 글의 아래 줄 ──
+
+const TOOLS = ['rate-good', 'rate-neutral', 'rate-bad', 'message-copy'];
+const toolsOf = (row) => TOOLS.filter((id) => one(row, id));
+const toggleOf = (row) => byClass(row, 'chatrow-when')[0] ?? null;
+const clockOf = (message) => { const at = new Date(message.created_at); return `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`; };
+
+test('시각·고급 표시·평가·복사는 답 아래에 그 순서로 있고, 마지막 답에서는 늘 보인다', () => {
+  const { row: open } = setup();
+  const message = agent({ voice: { route: 'deep' }, activities: [activity('a', 'terminal')] });
+  for (const isSolo of [true, false]) {
+    const row = open(message, { isSolo });
+    const [tail] = byClass(row, 'chatrow-tail');
+    const order = [...within(row.node)];
+    assert.ok(order.indexOf(tail) > order.indexOf(one(row, 'message-text')));
+    assert.ok(order.indexOf(tail) > order.indexOf(one(row, 'message-activity')));
+    assert.deepEqual([...within(tail)].filter((node) => node.nodeName === 'TIME' || node.dataset.testid).map((node) => node.dataset.testid ?? node.textContent),
+      [clockOf(message), 'message-deep', ...TOOLS]);
+    assert.equal(toggleOf(row), null, '늘 보이는 답에는 꺼내는 단추가 없다');
+    one(row, 'message-text').firstChild.click();
+    assert.deepEqual(toolsOf(row), TOOLS, '눌러도 숨지 않는다');
+  }
+});
+
+test('지난 답은 시각만 보이고, 말풍선이나 시각을 누르면 도구가 나오고 다시 누르면 숨는다', () => {
+  const { row: open } = setup();
+  const message = agent({ rating: 'good' });
+  const row = open(message, { isLatest: false });
+  const body = one(row, 'message-text').firstChild.firstChild;
+  assert.deepEqual(toolsOf(row), [], '평가가 있어도 숨긴다');
+  assert.equal(byClass(row, 'chatrow-time')[0].textContent, clockOf(message));
+  assert.equal(toggleOf(row).nodeName, 'BUTTON');
+  assert.equal(toggleOf(row).textContent, `${clockOf(message)} 답 평가와 복사`);
+  for (const target of [body, toggleOf(row)]) {
+    target.click();
+    assert.deepEqual(toolsOf(row), TOOLS);
+    assert.equal(toggleOf(row).getAttribute('aria-expanded'), 'true');
+    target.click();
+    assert.deepEqual(toolsOf(row), []);
+    assert.equal(toggleOf(row).getAttribute('aria-expanded'), 'false');
+  }
+  body.click();
+  row.update({ ...message, rating: 'bad' }, { ...CONTEXT, isLatest: false });
+  assert.deepEqual(toolsOf(row), TOOLS, '다시 그려도 꺼낸 채다');
+});
+
+test('링크·단추·칩을 누르거나 글자를 고르거나 민 것은 도구를 바꾸지 않는다', () => {
+  const lab = setup();
+  const source = '[문서](https://example.com) HJ009 HJ777\n\n````hejo-artifact id="a" type="document" title="보고서"\n내용\n````';
+  const saved = [{ artifact_id: 'art', version: 1, slug: 'a', kind: 'document', title: '보고서' }];
+  const row = lab.row(agent({ text: source, artifacts: saved }), { isLatest: false });
+  const making = lab.row(agent({ text: source, state: 'streaming' }), { isLatest: false });
+  const card = lab.row(posted({ card: boardOf('가\n'.repeat(11)) }), { isLatest: false });
+  for (const [from, target] of [
+    [row, byClass(row, 'md-link')[0]], [row, byClass(row, 'md-chip')[0]], [row, byClass(row, 'md-chip')[1]], [row, one(row, 'artifact-chip').firstChild],
+    [making, one(making, 'artifact-chip')], [card, one(card, 'card-fold')],
+  ]) {
+    target.click();
+    assert.deepEqual(toolsOf(from), [], target.className);
+  }
+
+  const body = one(row, 'message-text').firstChild.firstChild;
+  lab.isSelecting = true;
+  body.click();
+  assert.deepEqual(toolsOf(row), [], '글자를 고르는 중');
+  body.fire('pointerdown');
+  lab.isSelecting = false;
+  body.click();
+  assert.deepEqual(toolsOf(row), [], '고른 글자를 푸는 누름');
+  body.fire('pointerdown', { clientX: 100 });
+  body.click({ clientX: 60 });
+  assert.deepEqual(toolsOf(row), [], '표를 옆으로 민 뒤');
+  body.fire('pointerdown', { clientX: 100 });
+  body.click({ clientX: 103 });
+  assert.deepEqual(toolsOf(row), TOOLS, '손끝이 조금 흔들린 누름');
+});
+
+test('마지막 답이 지난 답이 되면 도구가 숨고, 다시 마지막이 되면 보인다', () => {
+  const { row: open } = setup();
+  const message = agent();
+  const row = open(message);
+  const [tail] = byClass(row, 'chatrow-tail');
+  row.update(message, { ...CONTEXT, isLatest: false });
+  assert.deepEqual(toolsOf(row), []);
+  assert.equal(tail.firstChild, toggleOf(row));
+  toggleOf(row).click();
+  assert.deepEqual(toolsOf(row), TOOLS);
+  row.update(message, CONTEXT);
+  assert.deepEqual(toolsOf(row), TOOLS);
+  assert.equal(tail.firstChild.nodeName, 'TIME');
+  row.update(message, { ...CONTEXT, isLatest: false });
+  assert.deepEqual(toolsOf(row), [], '전에 꺼냈어도 다시 숨는다');
+});
+
+test('꺼낼 도구가 없는 글은 시각이 단추가 아니다', () => {
+  const { row: open } = setup();
+  assert.equal(toggleOf(open(agent({ state: 'streaming', text: '' }), { isLatest: false })), null);
+  const writing = open(agent({ state: 'streaming', text: '쓰는' }));
+  assert.deepEqual(toolsOf(writing), ['message-copy']);
+  assert.equal(toggleOf(open(mine(), { isLatest: false })), null);
 });
 
 test('고급 모델 답에만 표시가 있다', () => {

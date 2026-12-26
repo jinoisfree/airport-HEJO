@@ -17,14 +17,15 @@ const FOCUSABLE = 'button:not(:disabled), input:not(:disabled), textarea:not(:di
  * @param {HTMLElement} root #sheet
  * @param {object} deps
  * @param {Object<string, SheetSpec>} sheets
- * @param {{confirmRoot: HTMLElement, app: HTMLElement, room: HTMLElement}} places
+ *   여는 쪽이 arg.from에 요소를 주면 누른 버튼 대신 그것을 연 버튼으로 본다(길게 누르기는 click이 없다)
+ * @param {{confirmRoot: HTMLElement, app: HTMLElement, room: HTMLElement, drawer: HTMLElement}} places
  */
-export function mountSheet(root, deps, sheets, { confirmRoot, app, room }) {
+export function mountSheet(root, deps, sheets, { confirmRoot, app, room, drawer }) {
   const { store, ui } = deps;
   let shown = null;     // {state, spec, node, panel, cleanup}
   let asked = null;     // {id, node}
-  let opener = null;    // 창을 연 #room 안의 버튼
-  let pressed = null;   // 마지막으로 누른 #room 안의 버튼. 사파리는 누른 버튼에 초점을 주지 않는다
+  let opener = null;    // 창을 연 버튼. 대화 화면이나 서랍 안에 있다
+  let pressed = null;   // 마지막으로 누른 버튼. 사파리는 누른 버튼에 초점을 주지 않는다
   let beforeConfirm = null;
 
   const canClose = () => !shown || (shown.spec.canClose?.(deps, shown.state.arg) ?? true);
@@ -37,13 +38,14 @@ export function mountSheet(root, deps, sheets, { confirmRoot, app, room }) {
   }
 
   const remember = (event) => { pressed = event.target.closest?.('button, textarea') ?? null; };
-  room.addEventListener('click', remember, true);
+  const grounds = [room, drawer];
+  for (const ground of grounds) ground.addEventListener('click', remember, true);
   // 작은 창의 자리는 열 때 정한다. 돌리면 화면 밖에 남으므로 닫는다.
   const turned = () => { if (shown?.spec.kind === 'popover') ui.close(); };
   window.addEventListener('orientationchange', turned);
 
   function currentOpener() {
-    const active = room.contains(document.activeElement) ? document.activeElement : null;
+    const active = grounds.some((ground) => ground.contains(document.activeElement)) ? document.activeElement : null;
     return pressed?.isConnected ? pressed : active;
   }
 
@@ -51,7 +53,7 @@ export function mountSheet(root, deps, sheets, { confirmRoot, app, room }) {
     let target = opener;
     opener = null;
     // 다시 그려져 사라진 버튼이면 같은 이름의 버튼으로 돌아간다.
-    if (target && !target.isConnected && target.dataset.testid) target = room.querySelector(`[data-testid="${target.dataset.testid}"]`);
+    if (target && !target.isConnected && target.dataset.testid) target = app.querySelector(`[data-testid="${target.dataset.testid}"]`);
     if (target?.isConnected) target.focus({ preventScroll: true });
   }
 
@@ -195,7 +197,7 @@ export function mountSheet(root, deps, sheets, { confirmRoot, app, room }) {
     const { sheet, confirm, phase } = store.get();
     if (shown?.state !== (sheet ?? undefined)) {
       const wasShown = shown !== null;
-      if (sheet && !wasShown) opener = currentOpener();
+      if (sheet && !wasShown) opener = sheet.arg?.from ?? currentOpener();
       if (wasShown) dismiss(!sheet && phase === 'ready');
       if (sheet) open(sheet);
       else if (wasShown && phase === 'ready') returnFocus();
@@ -211,7 +213,7 @@ export function mountSheet(root, deps, sheets, { confirmRoot, app, room }) {
   const offs = [ui.onChange(render), store.subscribe(render)];
   return () => {
     for (const off of offs) off();
-    room.removeEventListener('click', remember, true);
+    for (const ground of grounds) ground.removeEventListener('click', remember, true);
     window.removeEventListener('orientationchange', turned);
     if (shown) dismiss(false);
     if (asked) closeConfirm();

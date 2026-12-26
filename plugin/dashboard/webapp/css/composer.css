@@ -1,7 +1,7 @@
 /* 입력 카드. 여백·크기·색은 맥 SharedComposer와 같다. 위로 뜨는 목록이 대화보다 앞에 온다. 아래는 홈 막대에 닿지 않을 만큼 띄운다 */
 .composer { position: relative; z-index: 3; display: flex; flex-direction: column; gap: 8px; padding: 0 12px max(8px, calc(var(--safe-bottom) - 8px)); }
 .composer-card { --glass-border: rgb(255 255 255 / .16); --glass-shadow: 0 8px 30px rgb(0 0 0 / .32), inset 0 1px 0 rgb(255 255 255 / .08);
-  position: relative; z-index: 0; display: flex; flex-direction: column; gap: 6px; padding: 12px 12px 8px 16px; border: 1px solid transparent; border-radius: 24px; color: var(--field-ink); }
+  position: relative; z-index: 0; display: flex; flex-direction: column; gap: 6px; padding: 13px 10px 9px 18px; border: 1px solid transparent; border-radius: 28px; color: var(--field-ink); }
 /* 뒤의 대화가 은은하게 비치는 유리. 카드에 직접 걸면 안쪽의 화면 고정 목록(.menu)이 카드를 기준으로 놓이므로 뒤에 한 장 깐다 */
 .composer-card::before { content: ""; position: absolute; z-index: -1; inset: -1px; border: 1px solid var(--glass-border); border-radius: inherit; background: var(--field); box-shadow: var(--glass-shadow); pointer-events: none; }
 @media (prefers-color-scheme: light) {
@@ -56,22 +56,33 @@
 /* 글자를 16px보다 줄이면 사파리가 확대한다. 안내 글은 맥 크기로 두어야 한 줄에 들어간다 */
 .composer-input::placeholder { overflow: hidden; color: var(--field-dim); font-size: 14px; line-height: 22px; text-overflow: ellipsis; white-space: nowrap; opacity: 1; }
 
-.composer-row { display: flex; align-items: flex-end; gap: 6px; }
-.composer-settings { flex: 1 1 0; min-width: 0; padding-bottom: 2px; }
-.composer-tool, .composer-round { display: grid; flex: none; place-items: center; height: 32px; padding: 0; border: 0; }
-.composer-tool { width: 28px; background: none; color: inherit; font-size: 17px; }
-.composer-recall { z-index: 1; font-size: 15px; }
-.composer-tool:disabled { opacity: .35; }
-/* 28px 버튼 둘의 누르는 영역(44px)이 서로 겹치지 않게 벌린다 */
-.composer-attach::after { left: calc(50% - 5px); }
-.composer-recall::after { left: calc(50% + 5px); }
+.composer-row { display: flex; align-items: flex-end; gap: 6px; margin-left: -8px; }
+.composer-settings { flex: 1 1 0; min-width: 0; }
+.composer-plus, .composer-round { display: grid; flex: none; place-items: center; width: 36px; height: 36px; padding: 0; border: 0; border-radius: 50%; }
+.composer-plus { background: none; color: inherit; font-size: 17px; }
+.composer-plus[aria-expanded="true"] { background: var(--hover); }
+
+/* 더하기 목록. 카드 바로 위에 뜨고 머리 아래까지만 커진다. --plus-edge는 목록이 딛고 선 자리의 화면 속 높이다(composer.js) */
+.composer-plus-list { position: absolute; z-index: 1; bottom: calc(100% + 8px); left: 0; display: grid; width: min(280px, 100%); max-height: max(0px, calc(var(--plus-edge, 100vh) - var(--head-now, 0px) - 24px));
+  padding: 6px; overflow: hidden auto; overscroll-behavior: contain; border: 1px solid var(--field-border); border-radius: 16px; background: var(--field); color: var(--field-ink);
+  box-shadow: 0 3px 16px rgb(0 0 0 / .3); transform-origin: 0 100%; animation: composer-rise .14s ease-out; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+/* 키보드가 열린 가로 화면처럼 카드 위에 자리가 없으면 더하기 버튼 옆에 카드를 덮고 뜬다 */
+.composer-plus-list[data-low] { bottom: 8px; left: 54px; width: min(280px, calc(100% - 62px)); }
+.composer-plus-item { display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0; min-height: var(--tap); padding: 0 10px; border: 0; border-radius: 10px; background: none; font-size: 15px; text-align: left; }
+.composer-plus-item > * { pointer-events: none; }
+.composer-plus-item > [data-icon] { font-size: 17px; }
+.composer-plus-item:focus-visible { outline-offset: -2px; }
+.composer-plus-item:disabled { opacity: .35; }
+.composer-plus-name { flex: none; }
+.composer-plus-value { flex: 1 1 0; min-width: 0; overflow: hidden; color: var(--field-dim); font-size: 13px; text-align: right; text-overflow: ellipsis; white-space: nowrap; }
 
 .composer-actions { position: relative; display: flex; flex: none; gap: 6px; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
-.composer-round { width: 32px; border-radius: 50%; background: #f2a900; color: #1a1400; font-size: 19px; }
+.composer-round { background: #f2a900; color: #1a1400; font-size: 19px; }
 .composer-round > [data-icon] { stroke-width: 2.6; }
 .composer-send:disabled { background: var(--voice); color: var(--field-dim); opacity: 1; }
-.composer-send:not([hidden]) + .composer-stop::after { left: calc(50% + 3px); }
-.composer-send:has(+ .composer-stop:not([hidden]))::after { left: calc(50% - 3px); }
+/* 둘이 나란히 서면 누르는 영역(44px)이 서로 겹치지 않게 벌린다 */
+.composer-send:not([hidden]) + .composer-stop::after { left: calc(50% + 1px); }
+.composer-send:has(+ .composer-stop:not([hidden]))::after { left: calc(50% - 1px); }
 /* 막힌 버튼을 눌러도 이벤트가 바깥으로 가서 키보드가 닫히지 않는다 */
 .composer-card button:disabled { pointer-events: none; }
 

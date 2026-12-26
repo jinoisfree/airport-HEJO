@@ -1,8 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { initialState } from '../../dashboard/webapp/js/contract.js';
-import { topicSummary } from '../../dashboard/webapp/js/counts.js';
-import { marksOf } from '../../dashboard/webapp/js/views/projects.js';
+import { marksOf, topicSummary } from '../../dashboard/webapp/js/counts.js';
 
 const HEAD = 'proj_example_head';
 const OTHER = 'proj_example_other';
@@ -25,17 +24,14 @@ test('진행 중은 BOARDING만, 확인 필요는 허락·질문 다음에 카�
     [topic('e', 'BOARDING'), topic('d', 'HOLDING'), topic('c', 'PAGING'), topic('b', 'BOARDING'), topic('a')],
     { pending: [ask('c'), ask('b'), ask('c', HEAD, { id: 'second' })], cardTopicIds: ['c', 'd'] },
   ));
-  assert.deepEqual(ids(summary.topics), ['e', 'd', 'c', 'b', 'a']);
-  assert.deepEqual(ids(summary.running), ['e', 'b']);
   assert.deepEqual(ids(summary.waiting), ['c', 'b', 'd']);
   assert.equal(summary.runningCount, 2);
   assert.equal(summary.waitingCount, 3);
-  assert.equal(summary.elsewhere, 0);
+  assert.deepEqual(summary.cardsElsewhere, []);
 });
 
 test('보관된 주제와 다른 프로젝트의 주제는 세지 않는다', () => {
   const summary = topicSummary(state([topic('a', 'BOARDING', { archived: true }), topic('b', 'BOARDING', { project_id: OTHER }), topic('c', 'BOARDING')]));
-  assert.deepEqual(ids(summary.topics), ['c']);
   assert.equal(summary.runningCount, 1);
 });
 
@@ -54,10 +50,10 @@ test('끝까지 읽기 전, 다시 읽는 중, 읽기 실패, 실시간이 끊�
     { projectId: null },
   ];
   for (const extra of unsure) {
-    const summary = topicSummary(state(items, extra));
+    const summary = topicSummary(state(items, { pending: [ask('b')], ...extra }));
     assert.equal(summary.runningCount, null, JSON.stringify(extra));
     assert.equal(summary.waitingCount, null, JSON.stringify(extra));
-    if (extra.projectId !== null) assert.deepEqual(ids(summary.running), ['b']);
+    if (extra.projectId !== null) assert.deepEqual(ids(summary.waiting), ['b']);
   }
 });
 
@@ -74,43 +70,37 @@ test('기다리는 주제가 읽은 목록에 없으면 확인 필요를 확정�
   const summary = topicSummary(state([topic('a', 'PAGING')], { pending: [ask('a'), ask('unread')] }));
   assert.deepEqual(ids(summary.waiting), ['a']);
   assert.equal(summary.waitingCount, null);
-  assert.equal(summary.elsewhere, 0);
 });
 
-test('다른 프로젝트의 대기는 개수에 넣지 않고 elsewhere로 주제마다 한 번 센다', () => {
+test('다른 프로젝트의 대기는 개수에 넣지 않고 카드 대기만 있는 주제를 따로 준다', () => {
   const summary = topicSummary(state([topic('a', 'PAGING')], {
     pending: [ask('a'), ask('x', OTHER), ask('x', OTHER, { id: 'second' }), ask('y', OTHER)], cardTopicIds: ['y', 'z'],
   }));
   assert.equal(summary.waitingCount, 1);
-  assert.equal(summary.elsewhere, 3);
+  assert.deepEqual(summary.cardsElsewhere, [{ topicId: 'z', projectId: null }]);
 });
 
 test('프로젝트를 모르는 카드 대기는 목록을 끝까지 읽은 뒤에만 다른 곳으로 본다', () => {
   const extra = { cardTopicIds: ['z'] };
-  const seen = (items, more) => {
-    const { elsewhere, cardsElsewhere } = topicSummary(state(items, { ...extra, ...more }));
-    return [elsewhere, cardsElsewhere];
-  };
-  assert.deepEqual(seen([topic('a')], { topics: { complete: false } }), [0, []]);
-  assert.deepEqual(seen([topic('a')]), [1, [{ topicId: 'z', projectId: null }]]);
-  assert.deepEqual(seen([topic('z', 'HOLDING')]), [0, []]);
+  const seen = (items, more) => topicSummary(state(items, { ...extra, ...more })).cardsElsewhere;
+  assert.deepEqual(seen([topic('a')], { topics: { complete: false } }), []);
+  assert.deepEqual(seen([topic('a')]), [{ topicId: 'z', projectId: null }]);
+  assert.deepEqual(seen([topic('z', 'HOLDING')]), []);
 });
 
-test('프로젝트를 아는 다른 곳의 카드 대기는 지금 목록을 다 읽기 전에도 세고 주제와 프로젝트를 준다', () => {
+test('프로젝트를 아는 다른 곳의 카드 대기는 지금 목록을 다 읽기 전에도 주제와 프로젝트를 준다', () => {
   const summary = topicSummary(state([topic('a', 'HOLDING')], {
     topics: { complete: false }, cardTopicIds: ['z', 'a', 'y', 'x', 'unknown'], cardProjects: { z: OTHER, a: HEAD, y: OTHER, x: OTHER },
     pending: [ask('x', OTHER)],
   }));
   assert.deepEqual(ids(summary.waiting), ['a']);
-  // x는 허락 요청으로 이미 보이므로 카드 목록에서 빼고, 개수에는 한 번만 넣는다.
+  // x는 허락 요청으로 이미 보이므로 카드 목록에서 뺀다.
   assert.deepEqual(summary.cardsElsewhere, [{ topicId: 'z', projectId: OTHER }, { topicId: 'y', projectId: OTHER }]);
-  assert.equal(summary.elsewhere, 3);
 });
 
-test('지금 프로젝트의 카드 대기인데 목록에 없으면 다른 곳으로 세지 않고 개수를 확정하지 않는다', () => {
+test('지금 프로젝트의 카드 대기인데 목록에 없으면 다른 곳으로 보지 않고 개수를 확정하지 않는다', () => {
   const summary = topicSummary(state([topic('a')], { cardTopicIds: ['z'], cardProjects: { z: HEAD } }));
   assert.equal(summary.waitingCount, null);
-  assert.equal(summary.elsewhere, 0);
   assert.deepEqual(summary.cardsElsewhere, []);
 });
 
@@ -122,11 +112,11 @@ test('맡긴 일의 요청은 어느 대화를 열어 두었든 맡긴 대화와
   const items = [topic('b'), topic('a')];
   for (const topicId of ['a', 'b', null]) {
     const summary = topicSummary(state(items, { topicId, pending }));
-    assert.deepEqual([ids(summary.waiting), summary.waitingCount, summary.elsewhere], [['a'], 1, 0], topicId);
+    assert.deepEqual([ids(summary.waiting), summary.waitingCount], [['a'], 1], topicId);
   }
-  // 직원의 프로젝트에서 보면 다른 프로젝트의 주제 하나다.
+  // 직원의 프로젝트에서 보면 다른 프로젝트의 대기다.
   const away = topicSummary(state([topic('x', 'HOLDING', { project_id: OTHER })], { projectId: OTHER, topicId: 'x', pending }));
-  assert.deepEqual([ids(away.waiting), away.waitingCount, away.elsewhere], [[], 0, 1]);
+  assert.deepEqual([ids(away.waiting), away.waitingCount], [[], 0]);
 });
 
 test('맡긴 대화와 직원 주제가 다른 까닭으로도 기다리면 저마다 한 번씩 센다 (AC-8)', () => {
@@ -135,15 +125,15 @@ test('맡긴 대화와 직원 주제가 다른 까닭으로도 기다리면 저�
   }));
   assert.deepEqual([ids(summary.waiting), summary.waitingCount], [['a'], 1]);
   // x에는 직원 주제의 고객 카드도 기다린다.
-  assert.deepEqual([summary.cardsElsewhere, summary.elsewhere], [[{ topicId: 'x', projectId: OTHER }], 1]);
+  assert.deepEqual(summary.cardsElsewhere, [{ topicId: 'x', projectId: OTHER }]);
 });
 
 test('맡긴 대화를 아직 읽지 못했으면 확인 필요를 확정하지 않는다 (AC-8)', () => {
   const summary = topicSummary(state([topic('b')], { pending: [delegated('x', 'a')] }));
-  assert.deepEqual([ids(summary.waiting), summary.waitingCount, summary.elsewhere], [[], null, 0]);
+  assert.deepEqual([ids(summary.waiting), summary.waitingCount], [[], null]);
 });
 
-test('프로젝트 창의 확인 필요도 답할 주제의 프로젝트에 붙는다 (AC-8)', () => {
+test('프로젝트 줄의 확인 필요도 답할 주제의 프로젝트에 붙는다 (AC-8)', () => {
   const marks = (extra) => {
     const now = state([], { projectId: 'proj_example_third', pending: [delegated('x', 'a'), delegated('y', 'a')], ...extra });
     // 서버의 요약 상태는 직원 주제가 있는 프로젝트에 남는다.
@@ -158,7 +148,6 @@ test('프로젝트 창의 확인 필요도 답할 주제의 프로젝트에 붙�
 
 test('프로젝트를 고르기 전에는 다른 프로젝트도 없다', () => {
   const summary = topicSummary(state([], { projectId: null, pending: [ask('x', OTHER)], cardTopicIds: ['z'], cardProjects: { z: OTHER } }));
-  assert.equal(summary.elsewhere, 0);
   assert.deepEqual(summary.cardsElsewhere, []);
-  assert.deepEqual(summary.topics, []);
+  assert.deepEqual(summary.waiting, []);
 });

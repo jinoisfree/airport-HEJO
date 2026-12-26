@@ -122,6 +122,7 @@ class Hold:
     before: bool = False
     reached: asyncio.Event = field(default_factory=asyncio.Event)
     released: asyncio.Event = field(default_factory=asyncio.Event)
+    left: int | None = None  # 더 붙잡을 요청의 수. None이면 release까지 맞는 요청을 모두 붙잡는다
 
     def release(self) -> None:
         self.released.set()
@@ -655,8 +656,9 @@ class WebappServer:
         """모든 로그인을 무효로 한다. 열린 스트림은 Hermes처럼 그대로 둔다(게이트는 요청이 들어올 때만 본다)."""
         self.sessions.clear()
 
-    def hold(self, method: str, pattern: str, *, before: bool = False) -> Hold:
-        hold = Hold(method, pattern, before)
+    def hold(self, method: str, pattern: str, *, before: bool = False, times: int | None = None) -> Hold:
+        """`times`를 주면 맞는 요청을 그만큼만 붙잡고 그 뒤의 것은 보낸다(먼저 보낸 요청의 답이 나중에 오게 할 때)."""
+        hold = Hold(method, pattern, before, left=times)
         self._holds.append(hold)
         return hold
 
@@ -827,8 +829,12 @@ class WebappServer:
 
     # -- 장애 층 --------------------------------------------------------------------------------------------------
     def _held(self, method: str, path: str, *, before: bool) -> list[Hold]:
-        return [hold for hold in self._holds if hold.before == before and hold.method == method
-                and not hold.released.is_set() and re.fullmatch(hold.pattern, path)]
+        held = [hold for hold in self._holds if hold.before == before and hold.method == method
+                and hold.left != 0 and not hold.released.is_set() and re.fullmatch(hold.pattern, path)]
+        for hold in held:
+            if hold.left is not None:
+                hold.left -= 1
+        return held
 
     async def _handle(self, scope: Message, body: bytes, receive: Callable, connection: _Connection, gone: asyncio.Event) -> None:
         method, path = scope["method"], scope["path"]

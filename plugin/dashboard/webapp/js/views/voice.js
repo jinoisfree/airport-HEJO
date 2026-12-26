@@ -1,4 +1,4 @@
-// 헤더의 통화 칸과 입력창 위의 통화 줄. 문구와 버튼은 맥 VoiceCallText와 같고, 맥 설정으로 가던 곳만 아이폰에서 할 방법으로 바꿨다.
+// 머리 알약의 통화 단추와 입력창 위의 통화 줄. 문구와 버튼은 맥 VoiceCallText와 같고, 맥 설정으로 가던 곳만 아이폰에서 할 방법으로 바꿨다.
 import { append, h, icon, setText } from '../dom.js';
 
 const DEEP = '고급';
@@ -79,7 +79,7 @@ function callContent({ phase, muted, deepNext, deep, caption }) {
   }
 }
 
-/** 헤더 칸과 다른 주제에서 보는 통화 표시. null이면 '헤드 통화' 버튼이다. 돌아갈 주제가 없는 실패는 통화 줄이 이유를 보인다. */
+/** 머리 알약과 다른 주제에서 보는 통화 표시. null이면 '헤드와 통화' 버튼이다. 돌아갈 주제가 없는 실패는 통화 줄이 이유를 보인다. */
 function pillContent(voice) {
   const { phase, failure, topicId, muted } = voice;
   if (phase === 'failed') return topicId === null ? null : { title: failure === 'connectionLost' ? '통화 끊김' : '통화 안 됨', tone: 'error', wave: 'still' };
@@ -175,14 +175,14 @@ const closeButton = (close) => h('button', {
   class: 'voice-round voice-close press tap', type: 'button', testid: 'voice-dismiss', 'aria-label': '닫기', on: { click: close },
 }, icon('close'));
 
-// ---- 헤더의 통화 칸 ----
+// ---- 머리 알약의 통화 ----
 
-/** 통화 중의 칸. 개수 칸처럼 이름 아래에 값을 두고, 시간이 없는 동안은 물결을 보인다. 음소거와 끊기는 입력창 위에 늘 있다. */
+/** 통화 중의 칸. 상태 아래에 시간을 두고, 시간이 없는 동안은 물결을 보인다. 음소거와 끊기는 입력창 위에 늘 있다. */
 function createCell({ voice, now }) {
   const title = h('span');
   const wave = createWave();
   const clock = createClock(now);
-  const node = h('button', { class: 'box press-row header-count voice-cell', type: 'button', testid: 'voice-topic', on: { click: () => voice.openTopic() } },
+  const node = h('button', { class: 'voice-cell press tap', type: 'button', testid: 'voice-topic', on: { click: () => voice.openTopic() } },
     title, wave, clock.node);
   return {
     node,
@@ -206,7 +206,7 @@ const spoken = ({ title, state }) => (state && state !== title ? `${title}, ${st
 /** @param {HTMLElement} root #callbutton */
 export function mountCallButton(root, deps) {
   const { store, voice } = deps;
-  const label = h('button', { class: 'box press-row header-count voice-cell voice-start', type: 'button', testid: 'voice-call', 'aria-label': '헤드와 통화', on: { click: () => voice.start() } }, icon('phone'));
+  const label = h('button', { class: 'header-button press tap', type: 'button', testid: 'voice-call', 'aria-label': '헤드와 통화', on: { click: () => voice.start() } }, icon('phone'));
   const cell = createCell(deps);
   let shown = null;
   let shownTopicId = null;

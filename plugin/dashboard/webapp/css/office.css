@@ -1,19 +1,26 @@
-/* 관제실 칸. 크기와 색은 맥 ControlRoomBox의 값이다 */
-.office { --chip: rgb(12 21 34 / .72); position: relative; height: 100%; overflow: hidden; border-radius: 12px; background: var(--room); }
-/* 테두리는 그림 위에 겹쳐 그린다 */
-.office::after { content: ""; position: absolute; inset: 0; border: 1.5px solid var(--line); border-radius: inherit; pointer-events: none; }
-.office-chosen::after, .office[data-motion="phone"]::after { border-color: var(--accent); }
-.office[data-motion="phone"] { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
+/* 화면 맨 위까지 이어지는 관제실 그림. 높이는 base.css의 --pic-h, 접힘은 --fold를 따른다 */
+.office { --chip: rgb(12 21 34 / .72); position: absolute; top: 0; right: 0; left: 0; height: var(--pic-h); overflow: hidden;
+  clip-path: inset(0 0 calc(var(--fold) * (var(--pic-h) - var(--head-fold))) 0); transition: clip-path .2s; }
+/* 위는 시계가 읽히게 덮고, 아래 끝은 배경에 녹인다. 배경이 불투명한 한 색이라 mask 없이 배경색을 겹쳐도 같다 */
+.office::after { --edge: linear-gradient(transparent 94%, var(--bg)); content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(color-mix(in srgb, var(--bg) 88%, transparent) 30%, transparent) 0 0 / 100% calc(var(--safe-top) + 15px) no-repeat, var(--edge); }
+/* 넓은 화면에서 폭을 다 채우면 고양이 머리가 잘리므로 가운데에 폰 크기로 두고 양옆을 녹인다 */
+@media (min-width: 601px) {
+  .office { right: calc(50% - 210px); left: calc(50% - 210px); }
+  .office::after { --edge: linear-gradient(transparent 94%, var(--bg)), linear-gradient(90deg, var(--bg), transparent 60px calc(100% - 60px), var(--bg)); }
+}
+/* 접히면 그림을 흐린 막으로 덮는다. 흐림 값은 그대로 두고 겹침 투명도만 움직인다. 막의 아래 끝은 배경색이다 */
+#office::after { content: ""; position: absolute; top: 0; right: 0; left: 0; height: var(--head-fold); pointer-events: none;
+  background: linear-gradient(color-mix(in srgb, var(--bg) 62%, transparent) calc(100% - 26px), var(--bg));
+  -webkit-backdrop-filter: blur(5px); backdrop-filter: blur(5px); opacity: var(--fold); transition: opacity .2s; }
 
 /* 좁으면 양옆을, 넓으면 위쪽(하늘)을 자른다. 비율은 맥 OfficeLayout.sourceSize */
-.office-canvas { --width: max(100%, 138px * 1482 / 1062); position: absolute; bottom: 0; left: calc(50% - var(--width) / 2); width: var(--width); height: auto; aspect-ratio: 1482 / 1062; }
+.office-canvas { --width: max(100%, var(--pic-h) * 1482 / 1062); position: absolute; bottom: 0; left: calc(50% - var(--width) / 2); width: var(--width); height: auto; aspect-ratio: 1482 / 1062; }
 .office-off .office-canvas { opacity: .45; filter: saturate(.2) blur(1.5px); }
 
-.office-tower { position: absolute; top: 6px; left: 6px; display: flex; align-items: center; gap: 5px; padding: 2px 7px 2px 2px; border-radius: 6px;
-  background: var(--chip); color: #fff; font-size: 10.5px; font-weight: 600; line-height: 1.2; white-space: nowrap; }
-.office-code { padding: 2px 4px; border-radius: 4px; background: #f2b01e; color: var(--accent-ink); font: 700 9px/1.2 var(--mono); }
-.office-setup { position: absolute; top: 50%; left: 50%; padding: 5px 10px; border-radius: 8px; background: var(--chip); color: #fff;
-  font-size: 12px; font-weight: 600; line-height: 1.2; white-space: nowrap; transform: translate(-50%, -50%); }
+/* 알약 아래에 둔다 */
+.office-setup { position: absolute; bottom: 24px; left: 50%; padding: 5px 10px; border-radius: 8px; background: var(--chip); color: #fff;
+  font-size: 12px; font-weight: 600; line-height: 1.2; white-space: nowrap; transform: translateX(-50%); }
 
 @media (prefers-color-scheme: light) {
   .office { --chip: rgb(36 50 74 / .78); }

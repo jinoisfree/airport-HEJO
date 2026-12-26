@@ -181,6 +181,8 @@ export function createApi({ fetch, openStream = fetch, base, timeoutMs = TIMING.
 
     topics: (projectId, { before, after, limit = LIMITS.topics } = {}) =>
       plugin(withQuery(`/projects/${seg(projectId)}/topics`, { limit, before, after })),
+    /** 모든 프로젝트(또는 그 프로젝트)의 주제를 마지막 글의 최근순으로. 빈 `q`는 싣지 않는다. @returns {Promise<{items: object[], truncated: boolean}>} */
+    recentTopics: ({ projectId, q, limit } = {}) => plugin(withQuery('/recent-topics', { limit, project_id: projectId, q: q || null })),
     topic: (id) => plugin(`/topics/${seg(id)}`),
     messages: (topicId, { before, after, limit = LIMITS.messages } = {}) =>
       plugin(withQuery(`/topics/${seg(topicId)}/messages`, { limit, before, after })),

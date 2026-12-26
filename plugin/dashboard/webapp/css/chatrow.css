@@ -1,19 +1,26 @@
-/* 말풍선 한 줄. 크기와 색은 맥 MessageRow와 같다. 본문의 서식은 markdown.css에 있다. */
-.chatrow { --chatrow-max: min(100%, clamp(300px, 74%, 860px)); --chatrow-plane: path("M1 7 3 7 7 11 11 11 8 1 11 1 17 11 22 11Q27 13 22 15L17 15 11 25 8 25 11 15 7 15 3 19 1 19 3 13Z");
-  position: relative; display: flex; flex-direction: column; isolation: isolate; font-size: 15px; line-height: 1.5; word-break: keep-all; overflow-wrap: anywhere;
+/* 말풍선 한 줄. 본문의 서식은 markdown.css에 있다. */
+.chatrow { --chatrow-max: min(100%, 860px); --chatrow-plane: path("M1 7 3 7 7 11 11 11 8 1 11 1 17 11 22 11Q27 13 22 15L17 15 11 25 8 25 11 15 7 15 3 19 1 19 3 13Z");
+  position: relative; display: flex; flex-direction: column; isolation: isolate; font-size: 15.5px; line-height: 1.55; word-break: keep-all; overflow-wrap: anywhere;
   -webkit-user-select: text; user-select: text; }
 .chatrow-mine { align-items: flex-end; }
 .chatrow-agent { align-items: flex-start; gap: 4px; }
-/* 도장이 말풍선 위로 나온 만큼 비운다. 짧은 답에서도 도장이 다음 글이나 목록 끝에 잘리지 않는다 */
-.chatrow-cleared { min-height: 110px; padding-top: 24px; }
+/* 도장이 말풍선 위로 나온 만큼 비운다. 이름 줄이 있으면 그 높이(26)를 뺀다. 짧은 답에서도 도장이 시각을 덮지 않는다 */
+.chatrow-cleared { padding-top: 34px; }
+.chatrow-cleared:has(> .chatrow-head) { padding-top: 8px; }
+.chatrow-cleared > .chatrow-frame { min-height: 62px; }
 .chatrow :where(button[class^="chatrow-"]) { border: 0; background: none; padding: 0; text-align: left; -webkit-user-select: none; user-select: none; }
 
 /* 말풍선 */
 .chatrow-frame { position: relative; max-width: var(--chatrow-max); }
+/* 표가 있는 답은 폭을 다 써서 긴 칸의 줄바꿈을 줄인다 */
+.chatrow-agent > .chatrow-frame:has(.md-table) { width: 100%; }
+/* 넘치지 않는 표와 코드는 가로 움직임을 가져가지 않는다. 그 위에서도 서랍을 밀어 열 수 있다. 넘치는지는 chatrow.js가 표시한다 */
+.chatrow :is(.md-table, .md-code pre):not([data-wide]) { touch-action: pan-y pinch-zoom; }
 .chatrow-text { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-.chatrow-bubble { padding: 8px 12px; }
-.chatrow-mine > .chatrow-bubble { border-radius: 14px 14px 4px 14px; background: var(--user); color: var(--user-ink); }
-.chatrow-agent .chatrow-bubble { padding: 7px 11px; border: 1px solid var(--agent-border); border-radius: 14px 14px 14px 4px; background: var(--agent); color: var(--card-ink); }
+.chatrow-mine > .chatrow-bubble { max-width: min(82%, 860px); padding: 9px 15px; border-radius: 20px 20px 6px 20px; background: var(--user); color: var(--user-ink); }
+/* 작은 사진 둘(136 + 4 + 136)이 한 줄에 놓이는 폭은 남긴다 */
+.chatrow-mine > .chatrow-bubble:has(.chatrow-photo-small) { max-width: min(100%, max(82%, 306px)); }
+.chatrow-agent .chatrow-bubble { padding: 11px 15px 12px; border-radius: 20px 20px 20px 6px; background: var(--agent); color: var(--card-ink); box-shadow: var(--soft); }
 .chatrow-state { color: var(--card-dim); font-size: 11px; line-height: 14px; }
 .chatrow-state-failed { color: var(--error); }
 .chatrow-text:not([hidden]) + .chatrow-slot > .chatrow-state { margin-top: 6px; }
@@ -25,29 +32,34 @@
 .chatrow-tower { flex: none; padding: 1px 5px; border-radius: 4px; background: var(--accent); color: var(--accent-ink); font: 700 10px/14px var(--mono); }
 .chatrow-caption { min-width: 0; }
 .chatrow .chatrow-origin { flex: none; color: var(--ticket); font-size: 11px; font-weight: 500; }
-.chatrow-receipt { display: flex; align-items: center; justify-content: flex-end; gap: 7px; max-width: var(--chatrow-max); min-height: 14px; margin-top: 2px; color: var(--card-dim); font-size: 11px; line-height: 14px; }
+.chatrow-receipt { display: flex; align-items: center; justify-content: flex-end; gap: 7px; max-width: var(--chatrow-max); min-height: 14px; margin: 2px 6px 0; color: var(--card-dim); font-size: 11px; line-height: 14px; }
 .chatrow-voice { display: inline-flex; flex: none; align-items: center; gap: 7px; }
 .chatrow-voice > [data-icon] { font-size: 13px; }
 .chatrow-delivery { white-space: pre-wrap; }
 .chatrow-unread { opacity: 0; }
 .chatrow-read-new { animation: chatrow-appear .3s ease-out; }
 
-/* 직원 글의 머리 */
-.chatrow-head { display: flex; align-items: center; max-width: 100%; height: 22px; }
+/* 직원 글의 이름과 얼굴. 혼자 있는 직원이면 화면 낭독기용으로만 남는다(chatrow.js) */
+.chatrow-head { display: flex; align-items: center; max-width: 100%; height: 22px; padding-left: 2px; }
 .chatrow-avatar { position: relative; display: grid; flex: none; place-items: center; width: 22px; height: 22px; margin-right: 6px; overflow: hidden; border-radius: 50%; color: #fff; font-size: 9.24px; font-weight: 600; line-height: 1;
   -webkit-user-select: none; user-select: none; }
 .chatrow-avatar > canvas { display: block; width: 100%; height: 100%; }
-.chatrow-who { display: flex; align-items: baseline; min-width: 0; margin-right: 4px; line-height: 16px; white-space: pre; }
-.chatrow-name { overflow: hidden; color: var(--card-ink); font-size: 12px; font-weight: 600; text-overflow: ellipsis; }
-.chatrow-time { flex: none; color: var(--card-dim); font-size: 11px; }
-.chatrow-deep { display: inline-flex; flex: none; align-items: center; gap: 3px; margin: 0 2px; color: var(--ticket); font-size: 11px; font-weight: 600; line-height: 16px; }
+.chatrow-name { min-width: 0; overflow: hidden; color: var(--card-ink); font-size: 12px; font-weight: 600; line-height: 16px; text-overflow: ellipsis; white-space: pre; }
+
+/* 답의 아래 줄. 도구가 숨어도 높이가 같아 읽던 자리가 움직이지 않는다. 누르는 자리(44)는 이 줄 위아래로 10px씩 넘친다 */
+.chatrow-tail { display: flex; align-items: center; height: 24px; margin-left: 6px; }
+.chatrow-time { flex: none; color: var(--card-dim); font-size: 11.5px; line-height: 24px; }
+.chatrow .chatrow-when { display: flex; flex: none; height: 24px; }
+.chatrow-deep { display: inline-flex; flex: none; align-items: center; gap: 3px; margin-left: 8px; color: var(--ticket); font-size: 11px; font-weight: 600; line-height: 16px; }
+.chatrow-tools { display: flex; flex: none; margin-left: 10px; }
 .chatrow-rating { display: flex; flex: none; }
-/* 보이는 그림은 맥 크기다. 손가락으로 누르므로 간격만 넓혔다 */
-.chatrow .chatrow-tool { display: grid; flex: none; place-items: center; width: 34px; height: 22px; color: var(--card-dim); font-size: 16px; }
-.chatrow .chatrow-tool:disabled { opacity: 1; }
-.chatrow .chatrow-tool[aria-pressed="true"], .chatrow .chatrow-copied { color: var(--ticket); }
+.chatrow .chatrow-tool { display: grid; flex: none; place-items: center; width: 36px; height: 24px; color: var(--card-dim); font-size: 16px; opacity: .8; }
+.chatrow .chatrow-tool[aria-pressed="true"], .chatrow .chatrow-copied { color: var(--ticket); opacity: 1; }
+/* 바로 위에도 단추가 있으면 둘의 누르는 자리가 겹치지 않을 만큼 띄운다 */
+.chatrow-agent:has(> :is(.chatrow-links:not(:empty), .card-actions:not([hidden]))) > .chatrow-tail { margin-top: 6px; }
+.chatrow-foot:has(> .chatrow-recovery:not(:empty), .chatrow-usage-toggle:only-child) + .chatrow-tail { margin-top: 17px; }
 .chatrow-tool[aria-pressed="true"] > [data-icon] { fill: currentColor; fill-opacity: .35; }
-.chatrow-error { color: var(--error); font-size: 11px; line-height: 14px; }
+.chatrow-error { margin-left: 6px; color: var(--error); font-size: 11px; line-height: 14px; }
 
 /* 첨부 */
 .chatrow-files { display: flex; flex-wrap: wrap; gap: 4px; max-width: 100%; }
@@ -73,10 +85,11 @@
 .chatrow-link > span { display: -webkit-box; min-width: 0; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .chatrow-foot { display: flex; flex-direction: column; gap: 4px; width: 100%; }
 .chatrow-recovery { display: flex; gap: 8px; }
+.chatrow-flight:has(> .chatrow-usage > .chatrow-usage-toggle:only-child) + .chatrow-recovery:not(:empty) { margin-top: 22px; }
 .chatrow .chatrow-again { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px; border: 1px solid color-mix(in srgb, var(--card-ink) 20%, transparent); border-radius: 6px; color: var(--card-ink); font-size: 11px; font-weight: 500; }
 
-/* CLEARED 도장(맥 ClearedStamp의 100칸 그림을 104px로) */
-.chatrow-stamp { --u: 1.04px; position: absolute; z-index: 1; top: -34px; right: -26px; width: calc(100 * var(--u)); height: calc(100 * var(--u)); border: calc(2.6 * var(--u)) solid; border-radius: 50%; color: var(--stamp); font-family: var(--mono);
+/* CLEARED 도장(맥 ClearedStamp의 100칸 그림을 104px로). 말풍선 오른쪽으로 26px 나오되, 아주 짧거나 폭을 다 쓴 답에서도 화면 밖으로 잘리지 않는다 */
+.chatrow-stamp { --u: 1.04px; position: absolute; z-index: 1; top: -34px; right: min(-8px, 100% - 96px, max(-26px, 100% - 300px)); width: calc(100 * var(--u)); height: calc(100 * var(--u)); border: calc(2.6 * var(--u)) solid; border-radius: 50%; color: var(--stamp); font-family: var(--mono);
   opacity: var(--stamp-opacity); mix-blend-mode: screen; pointer-events: none; transform: rotate(-14deg) scale(.966); -webkit-user-select: none; user-select: none; }
 .chatrow-stamp::before, .chatrow-stamp::after { content: ""; position: absolute; border-style: solid; border-radius: 50%; }
 .chatrow-stamp::before { inset: calc(3.4 * var(--u)); border-width: var(--u); }

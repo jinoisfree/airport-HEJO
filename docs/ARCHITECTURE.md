@@ -38,7 +38,7 @@ Hermes 웹앱 ─ 표준 API(/api/status, /api/profiles …)
               head(헤드 지정·관리 범위·헤드 기억·도구 hejo_head, 7절)
 ```
 
-- 웹앱(브라우저) → Hermes 정적 경로(`/dashboard-plugins/hejo_app/webapp/`)·같은 로그인·같은 `/api/plugins/hejo_app/…`. 맥 앱과 같은 API를 쓰고, 알림(`hejo_app/push/`)을 빼면 서버 쪽 코드는 따로 없다(계약 1.13절). 화면은 맥 앱의 라이트 모드를 따른다. 관제실 그림(`webapp/office/`)과 통화 코드(`webapp/js/voice/`)는 맥 앱 자원에서 만든 사본이고 원본은 맥 쪽이다(`scripts/webapp/build_office.py`·`sync_voice.py`의 `--check`가 어긋남을 찾는다).
+- 웹앱(브라우저) → Hermes 정적 경로(`/dashboard-plugins/hejo_app/webapp/`)·같은 로그인·같은 `/api/plugins/hejo_app/…`. 맥 앱과 같은 API를 쓰고, 알림(`hejo_app/push/`)과 서랍의 최근 대화 목록(`GET /recent-topics`)을 빼면 서버 쪽 코드는 따로 없다(계약 1.13절). 색과 문구는 맥 앱의 라이트 모드를 따르고, 배치는 아이폰에 맞춘 것이다(위쪽 관제실 배경, 왼쪽 서랍). 관제실 그림(`webapp/office/`)과 통화 코드(`webapp/js/voice/`)는 맥 앱 자원에서 만든 사본이고 원본은 맥 쪽이다(`scripts/webapp/build_office.py`·`sync_voice.py`의 `--check`가 어긋남을 찾는다).
 - 아이폰 알림 흐름: 플러그인의 `EventBus` → `push/rules.py`(종류와 문구, 원본은 맥의 `NotificationPolicy`) → 등록된 기기마다 `push/crypto.py`로 암호화·서명 → `push/sender.py`가 Apple 알림 서버로 → 아이폰의 `sw.js`가 표시. 답 처리와 분리된 작업이라 알림이 실패해도 대화는 영향이 없다. 등록은 사용자가 켜기를 누를 때만 생기고, 꺼진 등록은 저절로 되살아나지 않는다(계약 6절 **아이폰 알림**).
 - 대화 원본: 주제의 메시지 목록은 플러그인 DB, 직원의 추론 맥락은 그 직원의 Hermes 세션이다. 저장 관계(`topic_sessions`·`messages`·`deliveries`)는 계약 10절.
 - 문서 수정 안내는 `document_guide.py`가 관리하고 `engine.py`가 고객 채널을 제외한 턴의 맥락에 붙인다(계약 9.4~9.7절). 외부 문서 도구가 실제로 바꾼 내용은 재조회로 확인해야 한다. 위임에는 `hejo_head.connect`를 쓰고, 원래 주제의 승인·질문 카드도 직원 주제와 같은 대기 건에 응답한다.

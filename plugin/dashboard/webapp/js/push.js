@@ -521,6 +521,7 @@ export function createPush({ api, store, session, ui, window, now, timers }) {
     }
     closeBanner();
     ui.close();
+    ui.closeDrawer();
     if (store.get().artifact) session.closeArtifact();
     session.openFromLink({ topicId });
   }

@@ -1,20 +1,14 @@
-/* 입력창 아래 줄의 모델·추론·허용 칩과 사용량 원. 크기는 맥 SharedComposer의 값이다 */
-.setting-root { display: flex; flex: 1 1 0; flex-direction: column; align-items: stretch; justify-content: center; gap: 6px; min-width: 0; container-type: inline-size; }
-.setting-bar { display: flex; align-items: center; gap: 6px; min-width: 0; }
+/* 입력창 아래 줄의 모델 칩과 사용량 원. 크기는 맥 SharedComposer의 값이고 줄의 높이는 양옆 버튼(36)과 같다 */
+.setting-root { display: flex; flex: 1 1 0; flex-direction: column; align-items: stretch; justify-content: center; gap: 6px; min-width: 0; }
+.setting-bar { display: flex; align-items: center; gap: 6px; min-width: 0; height: 36px; }
 .setting-chip { flex: 0 1 auto; gap: 5px; min-width: 28px; padding: 0 6px; }
 /* 글이나 그림이 바뀌어도 누르는 대상은 버튼 하나다 */
 .setting-bar button > * { pointer-events: none; }
 .setting-label { overflow: hidden; text-overflow: ellipsis; }
 .setting-chip > [data-icon="chevron-down"] { color: var(--field-dim); font-size: 10px; stroke-width: 2.6; }
-.setting-wide { display: none; flex-shrink: 0; }
-.setting-options, .setting-context { flex: none; justify-content: center; width: 28px; padding: 0; }
-.setting-options { font-size: 16px; }
-.setting-context { margin-left: auto; }
-/* 휴대폰 세로 화면에서는 추론과 허용을 한 버튼으로 묶는다(맥 라이트 모드의 좁은 창과 같다) */
-@container (min-width: 400px) {
-  .setting-wide { display: inline-flex; }
-  .setting-options { display: none; }
-}
+.setting-context { flex: none; justify-content: center; width: 28px; margin-left: auto; padding: 0; }
+/* 누르는 영역(44px)이 오른쪽의 보내기 버튼과 겹치지 않게 왼쪽으로 민다 */
+.setting-context::after { left: calc(50% - 7px); }
 
 /* 사용량 원: 지름 16에 두께 2.2인 선, 끝은 둥글다 */
 .setting-ring { position: relative; width: 18.2px; height: 18.2px; border-radius: 50%;

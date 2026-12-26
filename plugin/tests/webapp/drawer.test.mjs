@@ -1,0 +1,648 @@
+// 왼쪽 서랍의 공개 결과(보이는 줄과 글자, 부르는 동작, 여닫힘)를 확인한다. 브라우저는 작은 대역으로 채우고 store·ui·swipe는 진짜를 쓴다.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+process.env.TZ = 'Asia/Seoul';
+
+const WIDTH = 328;
+
+class FakeNode {
+  constructor() { this.childNodes = []; this.parentNode = null; }
+  get firstChild() { return this.childNodes[0] ?? null; }
+  get parentElement() { return this.parentNode instanceof FakeElement ? this.parentNode : null; }
+  get nextSibling() { return this.parentNode?.childNodes[this.parentNode.childNodes.indexOf(this) + 1] ?? null; }
+  get isConnected() { return document.body.contains(this); }
+  contains(node) { for (let item = node; item; item = item.parentNode) if (item === this) return true; return false; }
+  insertBefore(node, next) {
+    node.remove();
+    node.parentNode = this;
+    this.childNodes.splice(next ? this.childNodes.indexOf(next) : this.childNodes.length, 0, node);
+  }
+  append(...nodes) { for (const item of nodes) this.insertBefore(item instanceof FakeNode ? item : new FakeText(item), null); }
+  remove() {
+    if (this.contains(document.activeElement)) document.activeElement = document.body;
+    if (this.parentNode) this.parentNode.childNodes.splice(this.parentNode.childNodes.indexOf(this), 1);
+    this.parentNode = null;
+  }
+  replaceChildren(...nodes) { for (const child of [...this.childNodes]) child.remove(); this.append(...nodes); }
+  get textContent() { return this.childNodes.map((node) => node.textContent).join(''); }
+  set textContent(value) { this.replaceChildren(new FakeText(value)); }
+}
+class FakeText extends FakeNode {
+  constructor(value) { super(); this.data = String(value); }
+  get textContent() { return this.data; }
+}
+class FakeElement extends FakeNode {
+  constructor(tag) {
+    super();
+    this.tag = tag; this.attributes = {}; this.dataset = {}; this.className = ''; this.listeners = []; this.styles = {}; this.value = ''; this.scrollTop = 0;
+    this.scrollWidth = 0; this.clientWidth = 0; this.offsetWidth = WIDTH; this.disabled = false; this.inert = false;
+    this.style = { setProperty: (name, value) => { this.styles[name] = value; }, removeProperty: (name) => { delete this.styles[name]; } };
+    const names = () => this.className.split(' ').filter(Boolean);
+    this.classList = {
+      toggle: (name, on) => { this.className = [...names().filter((item) => item !== name), ...(on ? [name] : [])].join(' '); },
+      contains: (name) => names().includes(name),
+    };
+  }
+  setAttribute(name, value) { this.attributes[name] = String(value); }
+  getAttribute(name) { return this.attributes[name] ?? null; }
+  removeAttribute(name) { delete this.attributes[name]; }
+  get hidden() { return 'hidden' in this.attributes; }
+  set hidden(value) { if (value) this.attributes.hidden = ''; else delete this.attributes.hidden; }
+  addEventListener(type, fn, options) { this.listeners.push([type, fn, Boolean(options?.capture ?? options)]); }
+  removeEventListener(type, fn, options) {
+    this.listeners = this.listeners.filter((item) => item[0] !== type || item[1] !== fn || item[2] !== Boolean(options?.capture ?? options));
+  }
+  matches(selector) {
+    return selector.split(',').some((one) => {
+      const [, name] = /^([a-z]+)(:not\(:disabled\))?$/.exec(one.trim()) ?? [];
+      return name === this.tag && !this.disabled;
+    });
+  }
+  closest(selector) { for (let node = this; node; node = node.parentElement) if (node.matches(selector)) return node; return null; }
+  querySelector(selector) { const [, id] = /data-testid="(.+)"/.exec(selector); return [...within(this)].find((node) => node.dataset.testid === id) ?? null; }
+  querySelectorAll(selector) { return [...within(this)].filter((node) => node.matches(selector)); }
+  getClientRects() { return isShown(this) ? [{}] : []; }
+  getBoundingClientRect() { return { left: this.left ?? 0, width: WIDTH }; }
+  setPointerCapture() {}
+  focus() { if (this.isConnected) document.activeElement = this; }
+  blur() { if (document.activeElement === this) document.activeElement = document.body; }
+  click() { if (!this.disabled) fire(this, 'click', { detail: 0 }); }
+}
+
+function* within(node) {
+  for (const child of node.childNodes) if (child instanceof FakeElement) { yield child; yield* within(child); }
+}
+function isShown(node) {
+  for (let item = node; item; item = item.parentNode) if (item.hidden) return false;
+  return true;
+}
+
+/** 진짜 차례대로 부른다: window부터 내려가고(capture) 다시 올라온다. */
+function fire(target, type, more = {}) {
+  let isStopped = false;
+  const event = {
+    type, target, detail: 1, isPrimary: true, button: 0, pointerId: 1, pointerType: 'touch', clientX: 100, clientY: 300, timeStamp: 0, defaultPrevented: false, ...more,
+    preventDefault() { event.defaultPrevented = true; }, stopPropagation() { isStopped = true; }, stopImmediatePropagation() { isStopped = true; },
+  };
+  const path = [];
+  for (let node = target; node; node = node.parentNode) path.push(node);
+  path.push(document, globalThis.window);
+  for (const [nodes, isCapture] of [[[...path].reverse(), true], [path, false]]) {
+    for (const node of nodes) {
+      if (isStopped) return event;
+      event.currentTarget = node;
+      for (const [, fn] of node.listeners.filter((item) => item[0] === type && item[2] === isCapture)) if (!isStopped) fn(event);
+    }
+  }
+  return event;
+}
+
+globalThis.Node = FakeNode;
+globalThis.document = Object.assign(new FakeElement('document'), {
+  createElement: (tag) => new FakeElement(tag),
+  createTextNode: (value) => new FakeText(value),
+  importNode: ({ name }) => Object.assign(new FakeElement('svg'), { dataset: { icon: name } }),
+  getElementById: () => ({ content: { querySelector: (selector) => ({ name: /data-icon="(.+)"/.exec(selector)[1] }) } }),
+});
+document.body = new FakeElement('body');
+document.activeElement = document.body;
+globalThis.window = Object.assign(new FakeElement('window'), {
+  document, setTimeout: () => 0, clearTimeout() {}, getSelection: () => null, getComputedStyle: () => ({ overflowX: 'visible' }),
+  requestAnimationFrame: (fn) => { window.frame = fn; return 1; }, cancelAnimationFrame: () => { window.frame = null; },
+});
+
+const { badgeOf, mountDrawer, whenText } = await import('../../dashboard/webapp/js/views/drawer.js');
+const { createStore } = await import('../../dashboard/webapp/js/store.js');
+const { createUi } = await import('../../dashboard/webapp/js/ui.js');
+
+// ── 도우미 ──
+
+const NOW = new Date('2026-12-26T12:00:00+09:00');
+const ago = (minutes) => new Date(NOW - minutes * 60000).toISOString();
+const topic = (id, minutes, more = {}) => ({
+  id, project_id: 'head', title: `주제 ${id}`, flight_code: `HJ-${id}`, status: 'DEPARTED', archived: false, created_at: ago(9000), last_message_at: ago(minutes), origin: null, ...more,
+});
+const PROJECTS = [
+  { id: 'head', name: '관제실', kind: 'head', status: 'STANDBY', members: [] },
+  { id: 'web', name: '랜딩 페이지', kind: 'team', status: 'STANDBY', members: [] },
+];
+const FIVE = [topic('a', 0), topic('b', 8, { project_id: 'web' }), topic('c', 20), topic('d', 130), topic('e', 2000)];
+const read = (items, more) => ({ items, truncated: false, loaded: true, loading: false, error: null, ...more });
+
+function setup(t, { items = FIVE, ...own } = {}) {
+  const calls = [];
+  const store = createStore();
+  const ui = createUi({ store, setTimeout: () => 0, clearTimeout() {} });
+  const patch = (values) => store.update((state) => ({ ...state, ...values }));
+  patch({ phase: 'ready', stream: 'live', projects: PROJECTS, projectId: 'head', topicId: 'a', head: { state: 'ready', profile: 'jarvis', projectId: 'head' }, recents: read(items), ...own });
+
+  const waiting = new Map();
+  let clock = 0;
+  let next = 1;
+  const timers = { set(fn, ms) { waiting.set(next, { fn, at: clock + ms }); return next++; }, clear: (id) => waiting.delete(id) };
+  const note = (name, run) => (...values) => { calls.push([name, ...values]); return run?.(...values); };
+  const session = {
+    selectTopic: note('selectTopic', (id) => { patch({ topicId: id }); return Promise.resolve({ ok: true, error: null }); }),
+    findTopics: note('findTopics', ({ projectId = null, q = '' }) => patch({ found: { projectId, q, items: [], truncated: false, loading: true, error: null } })),
+    clearFound: note('clearFound', () => patch({ found: null })),
+    readRecents: note('readRecents'), refreshHead: note('refreshHead'), wake: note('wake'), logout: note('logout'),
+  };
+  const room = new FakeElement('div');
+  const root = new FakeElement('div');
+  const opener = new FakeElement('button');
+  opener.dataset.testid = 'header-open';
+  opener.addEventListener('click', () => ui.openDrawer());
+  room.append(opener);
+  document.body.replaceChildren(room, root);
+  document.activeElement = document.body;
+  const unmount = mountDrawer(root, { store, session, ui, timers, now: () => NOW.getTime(), window }, { room });
+
+  /** store의 알림은 다음 프레임에 온다. */
+  const settle = async () => { for (let count = 0; count < 3; count += 1) await new Promise((resolve) => { setTimeout(resolve); }); };
+  const all = (id) => [...within(root)].filter((node) => node.dataset.testid === id && isShown(node));
+  const lab = {
+    calls, store, ui, session, room, root, opener, settle, patch, all,
+    one: (id) => all(id)[0] ?? null,
+    layer: root.firstChild,
+    get panel() { return lab.one('drawer'); },
+    get scroll() { return lab.panel.firstChild; },
+    get isVisible() { return 'shown' in lab.layer.dataset && !lab.layer.inert; },
+    named: (name) => calls.filter(([key]) => key === name).map(([, ...values]) => values),
+    titles: () => all('topic-item').map((node) => node.dataset.topicId).join(''),
+    row: (id) => all('topic-item').find((node) => node.dataset.topicId === id),
+    async change(values) { patch(values); await settle(); },
+    async open() { ui.openDrawer(); await settle(); },
+    /** 닫히는 움직임까지 끝낸다. */
+    async close() { ui.closeDrawer(); lab.pass(300); await settle(); },
+    pass(ms) {
+      clock += ms;
+      for (const [id, { fn, at }] of [...waiting]) if (at <= clock && waiting.delete(id)) fn();
+    },
+    type(text) { lab.one('drawer-search').value = text; fire(lab.one('drawer-search'), 'input'); },
+    found: (values) => lab.change({ found: { ...store.get().found, loading: false, ...values } }),
+  };
+  t.after(unmount);
+  return lab;
+}
+
+// ── 순수 규칙 ──
+
+test('때: 방금, 분, 시간, 어제, 올해의 날짜, 다른 해의 날짜', () => {
+  const at = (value, now = NOW) => whenText(value, new Date(now));
+  assert.deepEqual([0, 0.9, 1, 59.9, 60, 61, 719].map((minutes) => at(ago(minutes))), ['방금', '방금', '1분 전', '59분 전', '1시간 전', '1시간 전', '11시간 전']);
+  assert.equal(at(ago(721)), '어제');
+  assert.equal(at('2026-12-24T23:59:00+09:00'), '12월 24일');
+  assert.equal(at('2025-12-31T10:00:00+09:00'), '2025. 12. 31.');
+  assert.equal(at(ago(-5)), '방금', '서버보다 늦은 시계');
+  assert.deepEqual([null, undefined, '', '아님'].map((value) => at(value)), ['', '', '', '']);
+});
+
+test('때: 날짜는 이 기기의 시간대로 센다', () => {
+  // 협정 세계시로는 같은 날이지만 서울에서는 자정을 넘었다.
+  assert.equal(whenText('2026-12-25T14:00:00Z', new Date('2026-12-25T16:30:00Z')), '어제');
+  // 협정 세계시로는 다른 날이지만 서울에서는 같은 날이다.
+  assert.equal(whenText('2026-12-25T23:00:00Z', new Date('2026-12-26T03:00:00Z')), '4시간 전');
+  assert.equal(whenText('2026-12-25T14:50:00Z', new Date('2026-12-25T15:10:00Z')), '20분 전', '자정을 넘겨도 한 시간 안이면 분이다');
+});
+
+test('때: 새해 첫날에 본 지난해의 글', () => {
+  const now = new Date('2027-01-01T09:00:00+09:00');
+  assert.equal(whenText('2026-12-31T20:00:00+09:00', now), '어제');
+  assert.equal(whenText('2026-12-30T20:00:00+09:00', now), '2026. 12. 30.');
+});
+
+test('알림표: 답할 것이 먼저이고 그다음이 진행 중이다', () => {
+  const text = (status, asked = []) => badgeOf(topic('a', 0, { status }), new Set(asked))?.text ?? null;
+  assert.deepEqual(['HOLDING', 'PAGING', 'BOARDING', 'DEPARTED', 'DELAYED', 'OPEN'].map((status) => text(status)), ['확인 필요', '확인 필요', '진행 중', null, null, null]);
+  assert.equal(text('BOARDING', ['a']), '확인 필요');
+  assert.equal(text('DEPARTED', ['b']), null);
+});
+
+// ── 최근 대화 ──
+
+test('처음에는 4줄이고 더 보기를 누르면 모두 나온다. 닫았다 열면 다시 4줄이다', async (t) => {
+  const lab = setup(t);
+  assert.equal(lab.titles(), 'abcd', '열기 전에 이미 그려져 있다');
+  assert.equal(lab.isVisible, false);
+  await lab.open();
+  assert.equal(lab.isVisible, true);
+  lab.one('drawer-more').click();
+  assert.equal(lab.titles(), 'abcde');
+  assert.equal(lab.one('drawer-more'), null);
+  await lab.close();
+  assert.equal(lab.titles(), 'abcd');
+});
+
+test('4줄 이하면 더 보기가 없다', (t) => {
+  assert.equal(setup(t, { items: FIVE.slice(0, 4) }).one('drawer-more'), null);
+});
+
+test('줄에는 제목, 프로젝트와 때, 알림표, 새 답의 점이 보인다', async (t) => {
+  const lab = setup(t, { items: [topic('a', 0, { title: '' }), topic('b', 8, { project_id: 'web', status: 'HOLDING' }), topic('c', 20, { status: 'BOARDING' }), topic('d', 1500, { project_id: 'new' })], unread: { d: true } });
+  const text = (id) => lab.row(id).textContent;
+  assert.equal(text('a'), '제목 없음관제실 · 방금');
+  assert.equal(text('b'), '주제 b랜딩 페이지 · 8분 전확인 필요');
+  assert.equal(text('c'), '주제 c관제실 · 20분 전진행 중');
+  assert.equal(text('d'), '주제 d어제', '아직 이름을 모르는 프로젝트는 때만 보인다');
+  const hasDot = (id) => [...within(lab.row(id))].some((node) => node.classList.contains('drawer-dot-on'));
+  assert.deepEqual(['a', 'b', 'c', 'd'].map(hasDot), [false, true, false, true]);
+  assert.equal(lab.row('a').getAttribute('aria-current'), 'true');
+  assert.equal(lab.row('b').getAttribute('aria-current'), null);
+  await lab.change({ projects: [...PROJECTS, { id: 'new', name: '새 일', status: 'STANDBY', members: [] }] });
+  assert.equal(text('d'), '주제 d새 일 · 어제');
+});
+
+test('열린 동안 순서는 그대로이고 값만 바뀐다. 다시 열면 새 순서다', async (t) => {
+  const lab = setup(t);
+  await lab.open();
+  const node = lab.row('c');
+  await lab.change({ recents: read([topic('new', 0), topic('c', 0, { status: 'BOARDING' }), ...FIVE.filter(({ id }) => id !== 'c')]) });
+  assert.equal(lab.titles(), 'abcd', '새로 생긴 주제도 넣지 않는다');
+  assert.equal(lab.row('c'), node, '누르던 줄이 갈리지 않는다');
+  assert.match(node.textContent, /방금진행 중/);
+  await lab.close();
+  await lab.open();
+  assert.deepEqual(lab.all('topic-item').map((row) => row.dataset.topicId), ['new', 'c', 'a', 'b']);
+});
+
+test('보관하거나 지운 줄은 열린 동안에도 바로 빠진다', async (t) => {
+  const lab = setup(t);
+  await lab.open();
+  lab.row('b').focus();
+  await lab.change({ recents: read(FIVE.filter(({ id }) => id !== 'b')) });
+  assert.equal(lab.titles(), 'acde');
+  assert.equal(document.activeElement, lab.panel, '초점이 서랍 밖으로 새지 않는다');
+});
+
+test('읽는 중, 실패, 비어 있음을 구분하고 실패해도 있던 줄은 남긴다', async (t) => {
+  const lab = setup(t, { recents: read([], { loaded: false, loading: true }) });
+  await lab.open();
+  assert.match(lab.scroll.textContent, /불러오는 중/);
+  await lab.change({ recents: read([], { loaded: false, error: { kind: 'network', code: null } }) });
+  assert.match(lab.scroll.textContent, /최근 대화를 읽지 못했어요\.서버에 연결하지 못했어요/);
+  lab.one('drawer-reload').click();
+  assert.equal(lab.named('readRecents').length, 1);
+  await lab.change({ recents: read(FIVE) });
+  assert.equal(lab.titles(), 'abcd', '열린 채로 처음 읽은 목록은 바로 보인다');
+  await lab.change({ recents: read(FIVE, { error: { kind: 'server', code: null } }) });
+  assert.equal(lab.titles(), 'abcd');
+  assert.ok(lab.one('drawer-reload'));
+  await lab.change({ recents: read([]) });
+  assert.equal(lab.one('drawer-empty').textContent, '최근 대화가 없어요.');
+});
+
+test('프로젝트가 하나도 없으면 맥 앱에서 만들라고 알린다', (t) => {
+  const lab = setup(t, { items: [], projects: [], projectId: null, topicId: null });
+  assert.equal(lab.one('drawer-empty').textContent, '프로젝트가 없어요. 맥 앱에서 먼저 만들어 주세요.');
+});
+
+test('줄을 누르면 그 주제를 열고 서랍을 닫는다. 답할 것이 있으면 그 자리로 간다', async (t) => {
+  const lab = setup(t, { cardTopicIds: ['b'] });
+  await lab.open();
+  lab.row('b').click();
+  assert.equal(lab.store.get().drawer, false);
+  lab.row('c').click();
+  assert.deepEqual(lab.named('selectTopic'), [['b', { focusPending: true }]], '닫히는 중에 누른 줄은 열지 않는다');
+  await lab.close();
+  await lab.open();
+  lab.row('c').click();
+  assert.deepEqual(lab.named('selectTopic').at(-1), ['c']);
+});
+
+test('지워진 주제라 열리지 않으면 이유를 알린다', async (t) => {
+  const lab = setup(t);
+  lab.session.selectTopic = () => Promise.resolve({ ok: false, error: { kind: 'not_found', code: 'topic_not_found' } });
+  await lab.open();
+  lab.row('b').click();
+  await lab.settle();
+  assert.deepEqual([lab.store.get().toast.text, lab.store.get().toast.tone], ['대상을 찾지 못했어요. 지워졌을 수 있어요.', 'error']);
+});
+
+// ── 길게 누르기 ──
+
+test('0.5초 누르면 주제 관리가 열리고 손을 뗄 때 주제는 열리지 않는다', async (t) => {
+  const lab = setup(t);
+  await lab.open();
+  const row = lab.row('b');
+  fire(row, 'pointerdown');
+  lab.pass(499);
+  assert.equal(lab.store.get().sheet, null);
+  lab.pass(1);
+  assert.deepEqual(lab.store.get().sheet, { name: 'topicmenu', arg: { topicId: 'b', from: row } });
+  assert.equal(fire(row, 'contextmenu').defaultPrevented, true);
+  fire(row, 'pointerup');
+  assert.equal(fire(row, 'click').defaultPrevented, true);
+  assert.deepEqual(lab.named('selectTopic'), []);
+  lab.ui.close();
+  fire(row, 'pointerdown');
+  fire(row, 'pointerup');
+  fire(row, 'click');
+  assert.deepEqual(lab.named('selectTopic'), [['b']], '다음 누름은 막지 않는다');
+});
+
+test('10px 넘게 움직이거나 먼저 떼면 길게 누르기가 아니다', async (t) => {
+  const lab = setup(t);
+  await lab.open();
+  const row = lab.row('b');
+  fire(row, 'pointerdown');
+  fire(row, 'pointermove', { clientY: 311 });
+  lab.pass(500);
+  assert.equal(lab.store.get().sheet, null);
+  for (const type of ['pointerup', 'pointercancel']) {
+    fire(row, 'pointerdown');
+    fire(row, type);
+    lab.pass(500);
+    assert.equal(lab.store.get().sheet, null, type);
+  }
+  fire(row, 'pointerdown');
+  fire(row, 'pointermove', { clientY: 310 });
+  lab.pass(500);
+  assert.equal(lab.store.get().sheet?.name, 'topicmenu', '10px까지는 떨림이다');
+});
+
+test('마우스 오른쪽과 자판의 메뉴 키로도 같은 창이 열린다', async (t) => {
+  const lab = setup(t);
+  await lab.open();
+  assert.equal(fire(lab.row('c'), 'contextmenu').defaultPrevented, true);
+  assert.equal(lab.store.get().sheet.arg.topicId, 'c');
+});
+
+// ── 프로젝트 ──
+
+test('프로젝트를 누르면 그 안의 주제가 나오고 뒤로 가면 원래 목록과 스크롤 자리다', async (t) => {
+  const lab = setup(t);
+  await lab.open();
+  lab.one('drawer-more').click();
+  lab.scroll.scrollTop = 240;
+  lab.all('project-item')[1].click();
+  assert.deepEqual(lab.named('findTopics'), [[{ projectId: 'web' }]]);
+  assert.match(lab.scroll.textContent, /불러오는 중/);
+  await lab.found({ items: [topic('x', 3, { project_id: 'web' }), topic('b', 8, { project_id: 'web' })] });
+  assert.equal(lab.titles(), 'xb');
+  assert.equal(lab.row('x').textContent, '주제 x3분 전 · HJ-x');
+  assert.equal(lab.scroll.scrollTop, 0);
+  await lab.found({ items: [topic('y', 0, { project_id: 'web' }), topic('b', 0, { project_id: 'web' }), topic('x', 3, { project_id: 'web' })] });
+  assert.equal(lab.titles(), 'xb', '여기서도 순서를 지킨다');
+  lab.one('drawer-new').click();
+  assert.deepEqual(lab.store.get().sheet, { name: 'newtopic', arg: { projectId: 'web' } });
+  lab.ui.close();
+  await lab.settle();
+  lab.one('drawer-back').click();
+  assert.equal(lab.titles(), 'abcde', '펼친 것도 그대로다');
+  assert.equal(lab.scroll.scrollTop, 240);
+  assert.equal(lab.store.get().found, null);
+  assert.equal(lab.store.get().drawer, true);
+});
+
+test('Esc는 검색, 프로젝트 화면, 서랍 순으로 하나씩 닫는다', async (t) => {
+  const lab = setup(t);
+  await lab.open();
+  const escape = () => fire(document.activeElement, 'keydown', { key: 'Escape' });
+  lab.all('project-item')[1].click();
+  lab.type('보고');
+  lab.pass(250);
+  escape();
+  assert.deepEqual(lab.named('findTopics').at(-1), [{ projectId: 'web' }]);
+  assert.ok(lab.one('drawer-back'));
+  escape();
+  assert.equal(lab.one('drawer-back'), null);
+  assert.equal(lab.store.get().drawer, true);
+  escape();
+  assert.equal(lab.store.get().drawer, false);
+});
+
+test('위에 창이 있으면 자판을 그 창에 맡긴다', async (t) => {
+  const lab = setup(t);
+  await lab.open();
+  lab.ui.open('notify');
+  fire(lab.panel, 'keydown', { key: 'Escape' });
+  assert.equal(lab.store.get().drawer, true);
+});
+
+test('보던 프로젝트가 지워지면 처음 화면으로 돌아온다', async (t) => {
+  const lab = setup(t);
+  await lab.open();
+  lab.all('project-item')[1].click();
+  await lab.change({ projects: PROJECTS.slice(0, 1) });
+  assert.equal(lab.titles(), 'abcd');
+});
+
+test('새 주제가 만들어지면 닫히고, 취소하거나 다른 기기 때문에 주제가 바뀌면 그대로다', async (t) => {
+  const lab = setup(t);
+  await lab.open();
+  lab.one('drawer-new').click();
+  assert.deepEqual(lab.store.get().sheet.arg, { projectId: 'head' });
+  lab.ui.close();
+  await lab.settle();
+  assert.equal(lab.store.get().drawer, true, '취소');
+  await lab.change({ topicId: 'c' });
+  assert.equal(lab.store.get().drawer, true, '다른 기기');
+  lab.one('drawer-new').click();
+  await lab.settle();
+  lab.ui.close();
+  await lab.change({ topicId: 'made' });
+  assert.equal(lab.store.get().drawer, false, '만들어짐');
+});
+
+// ── 검색 ──
+
+test('입력이 0.25초 멈추면 모든 프로젝트에서 한 번 찾는다', async (t) => {
+  const lab = setup(t);
+  await lab.open();
+  lab.all('project-item')[1].click();
+  lab.type('보');
+  lab.pass(200);
+  lab.type(' 보고 ');
+  lab.pass(249);
+  assert.equal(lab.named('findTopics').length, 1);
+  lab.pass(1);
+  assert.deepEqual(lab.named('findTopics').slice(1), [[{ q: '보고' }]]);
+  assert.match(lab.scroll.textContent, /찾는 중/);
+  await lab.found({ items: [topic('b', 8, { project_id: 'web' })] });
+  assert.equal(lab.row('b').textContent, '주제 b랜딩 페이지 · 8분 전');
+  await lab.found({ items: [] });
+  assert.equal(lab.one('drawer-empty').textContent, '검색 결과가 없어요.');
+  await lab.found({ items: [], error: { kind: 'server', code: null } });
+  lab.one('drawer-reload').click();
+  assert.deepEqual(lab.named('findTopics').at(-1), [{ q: '보고' }]);
+});
+
+test('자모가 풀린 붙여넣기도 모아서 찾고, 모두 지우면 바로 원래 목록이다', async (t) => {
+  const lab = setup(t);
+  await lab.open();
+  lab.type('보고'.normalize('NFD'));
+  lab.pass(250);
+  assert.deepEqual(lab.named('findTopics'), [[{ q: '보고' }]]);
+  lab.type('');
+  assert.equal(lab.titles(), 'abcd');
+  lab.type('   ');
+  lab.pass(250);
+  assert.equal(lab.named('findTopics').length, 1, '빈칸만으로는 찾지 않는다');
+});
+
+test('Enter는 첫 결과를 연다. 한글 조합을 끝내는 Enter는 무시한다', async (t) => {
+  const lab = setup(t);
+  await lab.open();
+  const enter = (more) => fire(lab.one('drawer-search'), 'keydown', { key: 'Enter', ...more });
+  lab.type('보고');
+  enter({ isComposing: true });
+  enter({ keyCode: 229 });
+  assert.equal(lab.named('findTopics').length, 0);
+  enter();
+  assert.equal(lab.named('findTopics').length, 1, '기다리지 않고 바로 찾는다');
+  lab.pass(250);
+  assert.equal(lab.named('findTopics').length, 1);
+  await lab.found({ items: [topic('c', 20), topic('b', 30)] });
+  enter({ keyCode: 229 });
+  assert.equal(lab.named('selectTopic').length, 0);
+  enter();
+  assert.deepEqual(lab.named('selectTopic'), [['c']]);
+});
+
+test('닫으면 검색과 기다리던 입력을 버린다', async (t) => {
+  const lab = setup(t);
+  await lab.open();
+  lab.type('보고');
+  lab.pass(250);
+  lab.type('보고서');
+  lab.ui.closeDrawer();
+  lab.pass(300);
+  await lab.settle();
+  assert.equal(lab.one('drawer-search').value, '');
+  assert.equal(lab.store.get().found, null);
+  lab.pass(1000);
+  assert.equal(lab.named('findTopics').length, 1);
+  assert.equal(lab.titles(), 'abcd');
+});
+
+// ── 여닫기 ──
+
+test('열면 초점이 서랍에, 닫으면 연 단추에 간다. 다 닫힌 뒤에 숨긴다', async (t) => {
+  const lab = setup(t);
+  fire(lab.opener, 'click');
+  assert.equal(document.activeElement, lab.panel);
+  fire(lab.one('drawer-shade'), 'click');
+  assert.equal(document.activeElement, lab.opener);
+  assert.equal(lab.isVisible, true);
+  lab.pass(300);
+  assert.equal(lab.isVisible, false);
+});
+
+const drag = (target, x, timeStamp) => fire(target, 'pointermove', { clientX: x, timeStamp });
+
+test('밀면 키보드를 닫고 손가락을 따라오며, 취소되면 상태는 그대로이고 제자리로 간다', async (t) => {
+  const lab = setup(t);
+  const field = new FakeElement('textarea');
+  lab.room.append(field);
+  field.focus();
+  lab.panel.left = -WIDTH;
+  fire(lab.room, 'pointerdown');
+  drag(lab.room, 111, 20);
+  drag(lab.room, 111 + WIDTH / 2, 40);
+  window.frame();
+  assert.equal(document.activeElement, document.body);
+  assert.equal(lab.isVisible, true);
+  assert.equal(lab.titles(), 'abcd');
+  assert.equal(lab.panel.styles.transform, 'translateX(-50%)');
+  assert.equal(lab.one('drawer-shade').styles.opacity, '0.5');
+  assert.equal(lab.store.get().drawer, false);
+  fire(lab.room, 'pointercancel');
+  assert.equal(lab.panel.styles.transform, undefined);
+  assert.equal(lab.store.get().drawer, false);
+  lab.pass(300);
+  assert.equal(lab.isVisible, false);
+});
+
+test('여닫히는 중에 다시 잡으면 보이던 자리에서 이어진다', async (t) => {
+  const lab = setup(t);
+  await lab.open();
+  lab.panel.left = -WIDTH * 0.25;
+  fire(lab.panel, 'pointerdown', { clientX: 300 });
+  drag(lab.panel, 289, 20);
+  window.frame();
+  assert.equal(lab.panel.styles.transform, 'translateX(-25%)');
+  drag(lab.panel, 289 - WIDTH / 4, 40);
+  window.frame();
+  assert.equal(lab.panel.styles.transform, 'translateX(-50%)');
+});
+
+test('아주 빨리 튕겨 끄는 소식 없이 끝나도 열린다', async (t) => {
+  const lab = setup(t);
+  fire(lab.room, 'pointerdown');
+  drag(lab.room, 160, 20);
+  fire(lab.room, 'pointerup', { clientX: 180, timeStamp: 30 });
+  assert.equal(lab.store.get().drawer, true);
+  assert.equal(lab.isVisible, true);
+});
+
+test('보안 화면에서는 밀어서 열리지 않고, 열린 서랍은 밀어서 닫힌다. 통화 중에는 밀어서 연다', async (t) => {
+  const lab = setup(t);
+  const { voice } = lab.store.get();
+  for (const values of [{ secureScreen: { id: 's' } }, { expired: true }, { artifact: {} }]) {
+    lab.patch({ secureScreen: null, expired: false, artifact: null, ...values });
+    fire(lab.room, 'pointerdown');
+    drag(lab.room, 160, 20);
+    fire(lab.room, 'pointerup', { clientX: 180, timeStamp: 30 });
+    assert.equal(lab.store.get().drawer, false, Object.keys(values)[0]);
+  }
+  lab.patch({ artifact: null, voice: { ...voice, phase: 'listening' } });
+  fire(lab.room, 'pointerdown');
+  drag(lab.room, 160, 20);
+  fire(lab.room, 'pointerup', { clientX: 180, timeStamp: 30 });
+  assert.equal(lab.store.get().drawer, true);
+  lab.patch({ secureScreen: { id: 's' } });
+  await lab.settle();
+  fire(lab.panel, 'pointerdown', { clientX: 300 });
+  drag(lab.panel, 240, 20);
+  fire(lab.panel, 'pointerup', { clientX: 220, timeStamp: 30 });
+  assert.equal(lab.store.get().drawer, false);
+});
+
+test('밀기가 시작되면 길게 누르기를 버린다', async (t) => {
+  const lab = setup(t);
+  await lab.open();
+  const row = lab.row('b');
+  fire(row, 'pointerdown');
+  drag(lab.panel, 89, 20);
+  window.frame();
+  lab.pass(500);
+  assert.equal(lab.store.get().sheet, null);
+});
+
+// ── 아래 줄 ──
+
+test('연결 상태와 다시 연결, 알림의 켜짐, 헤드 읽기 실패를 보인다', async (t) => {
+  const lab = setup(t, { head: { state: 'error', profile: null, projectId: null } });
+  assert.equal(lab.one('drawer-stream').textContent, '연결됨');
+  assert.equal(lab.one('drawer-reconnect'), null);
+  assert.equal(lab.one('drawer-notify').getAttribute('aria-label'), '알림, 꺼짐');
+  assert.equal(lab.named('refreshHead').length, 0);
+  await lab.open();
+  assert.equal(lab.named('refreshHead').length, 1);
+  assert.match(lab.panel.textContent, /헤드를 확인하지 못했어요/);
+  await lab.change({ stream: 'reconnecting', push: { ...lab.store.get().push, enabled: true } });
+  assert.equal(lab.one('drawer-stream').textContent, '재연결 중');
+  assert.equal(lab.one('drawer-notify').getAttribute('aria-label'), '알림, 켜짐');
+  lab.one('drawer-reconnect').click();
+  assert.equal(lab.named('wake').length, 1);
+  assert.equal(lab.store.get().toast.text, '다시 연결하고 있어요.');
+});
+
+test('계정을 누르면 이름과 로그아웃이 나오고, 로그아웃하면 개인 내용이 바로 사라진다', async (t) => {
+  const lab = setup(t, { user: { user_id: 'user', display_name: '사용자' } });
+  await lab.open();
+  assert.equal(lab.one('logout'), null);
+  lab.one('drawer-account').click();
+  assert.equal(lab.one('drawer-user').textContent, '사용자');
+  assert.equal(lab.one('drawer-account').getAttribute('aria-expanded'), 'true');
+  lab.one('logout').click();
+  lab.one('logout').click();
+  assert.equal(lab.named('logout').length, 1);
+  await lab.change({ phase: 'login', epoch: 1, drawer: false, user: null, projects: [], projectId: null, topicId: null, recents: read([], { loaded: false }) });
+  assert.equal(lab.isVisible, false);
+  assert.doesNotMatch(lab.root.textContent, /주제 a|관제실관제실|랜딩 페이지|사용자/);
+  lab.one('drawer-account').click();
+  assert.equal(lab.one('logout').disabled, false);
+  assert.equal(lab.one('logout').textContent, '로그아웃');
+});

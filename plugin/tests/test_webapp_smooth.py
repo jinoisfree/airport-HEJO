@@ -1,4 +1,4 @@
-"""웹앱 부드러움 시험(수준 2): 393×852, CPU 4배 느리게에서 다섯 장면을 5초씩 잰다(spec "부드러움 기준" 2번).
+"""웹앱 부드러움 시험(수준 2): 393×852, CPU 4배 느리게에서 일곱 장면을 5초씩 잰다(spec "부드러움 기준" 2번).
 
 **이 파일은 혼자 돌린다.** 다른 시험이나 빌드와 동시에 돌리면 컴퓨터가 바빠 값이 흔들린다.
 
@@ -22,7 +22,7 @@ import pytest
 
 from harness import async_test
 from test_secure_input_browser import _executable
-from webapp_cdp import Frames, Page, css, launch, open_page
+from webapp_cdp import WIDTH, Frames, Page, css, launch, open_page
 from webapp_server import OWNER, WebappServer, assign_head, webapp_server
 
 SECONDS = 5
@@ -125,7 +125,8 @@ class Stage:
 async def opened(browser: str, home: Any) -> AsyncIterator[Stage]:
     """빈 페이지를 잰 뒤 같은 페이지에서 앱을 열고 로그인한다. 준비하는 동안에는 CPU를 늦추지 않는다."""
     async with webapp_server(home) as server:
-        project_id, _ = await assign_head(server.env)
+        project_id, empty = await assign_head(server.env)
+        await server.env.ok(await server.env.post(f"/topics/{empty}/archive"))  # 서랍의 최근 대화가 긴 주제로만 찬다
         topics = await server.fill(project_id, topics=12, messages=MESSAGES + 90)  # 200개를 펼친 뒤에도 읽어 올 글이 남는다
         async with open_page(browser, server.origin) as page:
             await page.slow_cpu(SLOW_CPU)
@@ -146,12 +147,13 @@ async def opened(browser: str, home: Any) -> AsyncIterator[Stage]:
 
 
 async def open_topic(stage: Stage, topic_id: str) -> None:
-    page, item = stage.page, css("topic-item", topic_id=topic_id)
-    await page.tap(css("topic-open"))
-    await page.shows(item)
-    await asyncio.sleep(MOVING)
-    await page.tap(item)
-    await page.gone(css("sheet"))
+    """서랍에서 헤드 프로젝트로 들어가 고른다. 최근 대화에는 처음에 네 주제만 있다."""
+    page = stage.page
+    await page.tap(css("header-open"))
+    await page.tap(css("project-item"))
+    await page.shows(css("drawer-back"))
+    await page.tap(css("topic-item", topic_id=topic_id))
+    await page.gone(css("drawer"))
     last = stage.server.store.scalar("SELECT id FROM messages WHERE topic_id = ? ORDER BY seq DESC LIMIT 1", (topic_id,))
     await page.shows(css("message", message_id=last))
 
@@ -172,14 +174,14 @@ async def press(page: Page, point: Point) -> None:
     await touch(page, "touchEnd")
 
 
-async def drag(page: Page, start: Point, dy: float, seconds: float = 0.16) -> None:
+async def drag(page: Page, start: Point, dx: float, dy: float, seconds: float = 0.16) -> None:
     """화면이 바빠도 손가락은 초당 60번 제 빠르기로 움직인다. 처리됐다는 답은 나중에 모아 받는다."""
     loop = asyncio.get_running_loop()
     await touch(page, "touchStart", start)
     began, steps, moves = loop.time(), round(seconds * FULL_RATE), []
     for step in range(1, steps + 1):
         await asyncio.sleep(began + seconds * step / steps - loop.time())
-        moves.append(asyncio.create_task(touch(page, "touchMove", (start[0], start[1] + dy * step / steps))))
+        moves.append(asyncio.create_task(touch(page, "touchMove", (start[0] + dx * step / steps, start[1] + dy * step / steps))))
     await asyncio.sleep(0)
     await asyncio.gather(*moves, touch(page, "touchEnd"))
 
@@ -193,7 +195,7 @@ async def repeat(until: float, seconds: float, steps: Any) -> None:
         await step()
 
 
-# -- 다섯 장면 -----------------------------------------------------------------------------------------------------
+# -- 일곱 장면 -----------------------------------------------------------------------------------------------------
 # 장면은 화면을 준비하고 (움직이는 함수, 일어났는지 보는 함수)를 돌려준다. 일어난 일은 페이지 안의 듣기가 `__seen`에 적어 두고
 # 다 잰 뒤에 읽는다. 듣기는 바뀐 때만 불리고, 프레임을 늦추지 않게 배치를 새로 계산시키지 않는다.
 SCROLLER = """(() => {
@@ -233,7 +235,7 @@ async def scroll(stage: Stage) -> tuple[Act, Missing]:
     async def act(until: float) -> None:
         def move(dy: float) -> Callable[[], Awaitable[None]]:
             async def step() -> None:
-                await drag(page, (x, y - dy / 2), dy)
+                await drag(page, (x, y - dy / 2), 0, dy)
                 await asyncio.sleep(0.25)
             return step
         await repeat(until, 0.45, itertools.cycle([move(240)] * 4 + [move(-240)] * 4))
@@ -250,10 +252,13 @@ async def scroll(stage: Stage) -> tuple[Act, Missing]:
 
 
 async def sheets(stage: Stage) -> tuple[Act, Missing]:
-    """프로젝트 창을 열고, 닫기 버튼과 끌어내리기로 번갈아 닫는다."""
+    """열린 서랍에서 알림 창을 열고, 닫기 버튼과 끌어내리기로 번갈아 닫는다."""
     page = stage.page
-    opener = await middle(page, css("header-identity"))
-    await page.tap(css("header-identity"))
+    await page.tap(css("header-open"))
+    await page.shows(css("drawer-notify"))
+    await asyncio.sleep(MOVING)
+    opener = await middle(page, css("drawer-notify"))
+    await page.tap(css("drawer-notify"))
     await page.shows(css("sheet"))
     await asyncio.sleep(MOVING)
     close, grip = await middle(page, css("sheet-close")), await middle(page, css("sheet-grip"))
@@ -281,7 +286,7 @@ async def sheets(stage: Stage) -> tuple[Act, Missing]:
                 await shut()
                 await asyncio.sleep(0.35)
             return step
-        await repeat(until, 0.95, itertools.cycle([turn(lambda: press(page, close)), turn(lambda: drag(page, grip, 200))]))
+        await repeat(until, 0.95, itertools.cycle([turn(lambda: press(page, close)), turn(lambda: drag(page, grip, 0, 200))]))
 
     async def missing() -> list[str]:
         seen = await page.evaluate("window.__seen")
@@ -291,17 +296,20 @@ async def sheets(stage: Stage) -> tuple[Act, Missing]:
 
 
 async def topics(stage: Stage) -> tuple[Act, Missing]:
-    """목록을 열어 다른 주제로 옮긴다. 처음 여는 주제와 이미 본 주제가 섞여 있다."""
+    """서랍의 최근 대화에서 다른 주제로 옮긴다. 처음 여는 주제와 이미 본 주제, '더 보기'를 눌러야 나오는 주제가 섞여 있다."""
     page = stage.page
-    first, *others = reversed(stage.topics[-5:])
+    first, *near, far = reversed(stage.topics[-5:])
     await open_topic(stage, first)
-    opener = await middle(page, css("topic-open"))
-    await page.tap(css("topic-open"))
-    await page.shows(css("topic-item", topic_id=others[-1]))
+    opener = await middle(page, css("header-open"))
+    await page.tap(css("header-open"))
+    await page.shows(css("topic-item", topic_id=near[-1]))
     await asyncio.sleep(MOVING)
-    items = [await middle(page, css("topic-item", topic_id=topic_id)) for topic_id in others]
-    await page.tap(css("sheet-close"))
-    await page.gone(css("sheet"))
+    items = [await middle(page, css("topic-item", topic_id=topic_id)) for topic_id in near]
+    more = await middle(page, css("drawer-more"))
+    await page.tap(css("drawer-more"))
+    hidden = await middle(page, css("topic-item", topic_id=far))
+    await press(page, (WIDTH - 20, more[1]))  # 서랍의 바깥
+    await page.gone(css("drawer"))
     await page.evaluate("""(() => {
         const chat = document.getElementById('chat');
         const seen = window.__seen = [];
@@ -319,19 +327,91 @@ async def topics(stage: Stage) -> tuple[Act, Missing]:
     })()""")
 
     async def act(until: float) -> None:
-        def move(item: Point) -> Callable[[], Awaitable[None]]:
+        def move(item: Point, *, is_far: bool = False) -> Callable[[], Awaitable[None]]:
             async def step() -> None:
                 await press(page, opener)
                 await asyncio.sleep(0.4)
+                if is_far:
+                    await press(page, more)
+                    await asyncio.sleep(0.1)
                 await press(page, item)
                 await asyncio.sleep(0.5)
             return step
-        await repeat(until, 0.95, [move(items[at]) for at in (0, 1, 0, 2, 3)])
+        await repeat(until, 0.95, [move(items[0]), move(items[1]), move(items[0]), move(hidden, is_far=True), move(items[2])])
 
     async def missing() -> list[str]:
         ids = await page.evaluate("window.__seen")
         rows = stage.server.store.all(f"SELECT DISTINCT topic_id FROM messages WHERE id IN ({', '.join('?' * len(ids))})", ids)
         return [] if len(rows) >= 3 else [f"마지막 글까지 보인 주제가 {len(rows)}개다"]
+
+    return act, missing
+
+
+async def drawer(stage: Stage) -> tuple[Act, Missing]:
+    """긴 대화에서 손가락으로 서랍을 밀어 열고 닫는다. 서랍의 관제실 그림도 함께 움직인다."""
+    page = stage.page
+    await open_topic(stage, stage.topics[-1])
+    _, y = await middle(page, "#chat")
+    await page.evaluate(f"""(() => {{
+        const panel = document.querySelector({css('drawer')!r});
+        const seen = window.__seen = {{ opened: 0, closed: 0, followed: 0 }};
+        let isUp = false;
+        new IntersectionObserver((entries) => {{
+            for (const {{ isIntersecting }} of entries) {{
+                if (isIntersecting === isUp) continue;
+                isUp = isIntersecting;
+                seen[isUp ? 'opened' : 'closed'] += 1;
+            }}
+        }}, {{ threshold: 0.5 }}).observe(panel);
+        new MutationObserver(() => {{ if (panel.style.transform) seen.followed += 1; }}).observe(panel, {{ attributeFilter: ['style'] }});
+    }})()""")
+
+    async def act(until: float) -> None:
+        def turn(x: float, dx: float) -> Callable[[], Awaitable[None]]:
+            async def step() -> None:
+                await drag(page, (x, y), dx, 0, 0.2)
+                await asyncio.sleep(0.4)  # 마저 움직이고, 닫힌 서랍을 비우는 것까지
+            return step
+        await repeat(until, 0.6, itertools.cycle([turn(60, 260), turn(300, -260)]))
+
+    async def missing() -> list[str]:
+        seen, found = await page.evaluate("window.__seen"), []
+        if min(seen["opened"], seen["closed"]) < 3:
+            found.append(f"서랍이 절반 넘게 보였다가 사라진 것이 3번이 안 된다 {seen}")
+        if seen["followed"] < 30:
+            found.append(f"서랍이 손가락을 따라 움직이지 않았다 {seen}")
+        return found
+
+    return act, missing
+
+
+async def fold(stage: Stage) -> tuple[Act, Missing]:
+    """긴 대화에서 위로 밀어 머리가 접히고, 맨 아래로 돌아와 펴진다."""
+    page = stage.page
+    await open_topic(stage, stage.topics[-1])
+    x, y = await middle(page, "#chat")
+    await page.evaluate("""(() => {
+        const room = document.getElementById('room');
+        const seen = window.__seen = { folded: 0, unfolded: 0, moved: 0 };
+        new MutationObserver(() => { seen['reading' in room.dataset ? 'folded' : 'unfolded'] += 1; }).observe(room, { attributeFilter: ['data-reading'] });
+        document.getElementById('office').addEventListener('transitionend', ({ propertyName }) => { if (propertyName === 'clip-path') seen.moved += 1; });
+    })()""")
+
+    async def act(until: float) -> None:
+        def move(dy: float) -> Callable[[], Awaitable[None]]:
+            async def step() -> None:
+                await drag(page, (x, y - dy / 2), 0, dy)
+                await asyncio.sleep(0.45)
+            return step
+        await repeat(until, 0.65, itertools.cycle([move(200), move(-300)]))
+
+    async def missing() -> list[str]:
+        seen, found = await page.evaluate("window.__seen"), []
+        if min(seen["folded"], seen["unfolded"]) < 3:
+            found.append(f"머리가 접혔다가 펴진 것이 3번이 안 된다 {seen}")
+        if seen["moved"] < 6:
+            found.append(f"머리의 그림이 움직여 접히고 펴진 것이 모두 6번이 안 된다 {seen}")
+        return found
 
     return act, missing
 
@@ -403,7 +483,8 @@ async def office(stage: Stage) -> tuple[Act, Missing]:
     return still, missing
 
 
-SCENES = {"스크롤(메시지 200개)": scroll, "창 여닫기": sheets, "주제 전환": topics, "초당 30조각 답": answer, "관제실 재생": office}
+SCENES = {"스크롤(메시지 200개)": scroll, "창 여닫기": sheets, "주제 전환": topics, "초당 30조각 답": answer, "관제실 재생": office,
+          "서랍 밀어 여닫기": drawer, "머리 접힘과 펴짐": fold}
 
 
 @pytest.mark.parametrize("name", SCENES, ids=[scene.__name__ for scene in SCENES.values()])
