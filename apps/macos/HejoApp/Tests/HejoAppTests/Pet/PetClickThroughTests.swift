@@ -27,7 +27,7 @@ import Testing
     func sendReply(topicID: String, text: String, to recipients: [String]?, clientMessageID: String) async -> Bool { false }
 }
 
-/// 화면 가운데에 띄운 진짜 펫 패널. 관제실 칸은 늘 보이는 것으로 둔다(터미널을 열면 펫이 숨는다).
+/// 화면 가운데(시스템 확인창이 있으면 그 옆)에 띄운 진짜 펫 패널. 관제실 칸은 늘 보이는 것으로 둔다(터미널을 열면 펫이 숨는다).
 @MainActor private final class ClickRig {
     let controller: PetController
     private let removeDefaults: () -> Void
@@ -47,7 +47,26 @@ import Testing
         controller.pet.pointerLocation = { CGPoint(x: -100_000, y: -100_000) }
         let visible = NSScreen.main?.visibleFrame ?? PetDisplay.nearest(to: .zero, in: []).visible
         let size = PetLayout(scale: controller.pet.petScale).spriteSize
-        controller.placePet(at: CGPoint(x: (visible.midX - size.width / 2).rounded(), y: (visible.midY - size.height / 2).rounded()))
+        func place(_ ratio: CGFloat) {
+            controller.placePet(at: CGPoint(x: (visible.minX + visible.width * ratio - size.width / 2).rounded(), y: (visible.midY - size.height / 2).rounded()))
+        }
+        // 권한 확인창이 가운데에 떠 있으면 옆자리를 쓴다. 비킬 자리가 없으면 가운데에 두고 판정이 실패로 알린다.
+        let prompts = Self.systemPromptFrames()
+        let clear = [0.5, 0.2, 0.8].first { ratio in
+            place(ratio)
+            return !prompts.contains { $0.intersects(controller.panel.frame) }
+        }
+        if clear == nil { place(0.5) }
+    }
+
+    /// 화면에 떠 있는 macOS 확인창(권한 요청 등)의 자리. 이 창은 높이가 더 낮아도 클릭을 먼저 받아서 `raise()`로 이길 수 없다.
+    private static func systemPromptFrames() -> [CGRect] {
+        let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+        let top = NSScreen.screens.first?.frame.maxY ?? 0
+        return windows.filter { $0[kCGWindowOwnerName as String] as? String == "UserNotificationCenter" }.compactMap { window in
+            guard let bounds = window[kCGWindowBounds as String] as? NSDictionary, let rect = CGRect(dictionaryRepresentation: bounds) else { return nil }
+            return CGRect(x: rect.minX, y: top - rect.maxY, width: rect.width, height: rect.height)
+        }
     }
 
     func cleanUp() { controller.tearDown(); removeDefaults() }
@@ -81,7 +100,7 @@ import Testing
         NSWindow.windowNumber(at: screenPoint, belowWindowWithWindowNumber: 0) == panel.windowNumber
     }
 
-    /// 다른 창이 펫을 덮어 결과가 달라지지 않게 패널을 맨 위로 올린다. 배치·여닫기가 높이를 다시 정하므로 판정 직전마다 부른다.
+    /// 다른 창이 펫을 덮어 결과가 달라지지 않게 패널을 맨 위로 올린다(시스템 확인창은 `init`에서 비켜 둔다). 배치·여닫기가 높이를 다시 정하므로 판정 직전마다 부른다.
     func raise() { if panel.level != .screenSaver { panel.level = .screenSaver } }
 
     /// 조건을 기다린다. 기다리는 동안 메인 스레드를 양보해 함께 도는 시험을 막지 않는다. 한도를 넘으면 `false`.
