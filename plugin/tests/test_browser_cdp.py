@@ -240,7 +240,12 @@ def profiles(tmp_path, monkeypatch):
     config.load_config = load_config
     cli = types.ModuleType("hermes_cli")
     cli.config = config
-    for name, module in {"hermes_constants": constants, "hermes_cli": cli, "hermes_cli.config": config}.items():
+    secret_scope = types.ModuleType("agent.secret_scope")
+    secret_scope.build_profile_secret_scope = lambda home: {}
+    secret_scope.set_secret_scope = lambda secrets, *, profile_home=None: None
+    secret_scope.reset_secret_scope = lambda token: None
+    for name, module in {"hermes_constants": constants, "hermes_cli": cli, "hermes_cli.config": config,
+                         "agent": types.ModuleType("agent"), "agent.secret_scope": secret_scope}.items():
         monkeypatch.setitem(sys.modules, name, module)
     monkeypatch.delenv("BROWSER_CDP_URL", raising=False)
 

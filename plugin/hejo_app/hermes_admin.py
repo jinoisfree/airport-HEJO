@@ -1,8 +1,8 @@
 """실제 Hermes 관리 어댑터: `HermesAdmin`(runner.py)을 공개 모듈과 공유 게이트웨이 RPC로 구현한다(계약 1.4절·2절).
 
 - 고용: 게이트웨이 `profiles.create`(장부 `keep-host-wide`).
-- 직원 설정 읽기·쓰기·스킬: 공개 `hermes_cli.config`·`tools.skills_tool`. 그 프로필의 홈을 `hermes_constants.set_hermes_home_override`로
-  지정한 **별도 스레드**에서 부른다(요청 스레드의 범위를 건드리지 않는다).
+- 직원 설정 읽기·쓰기·스킬: 공개 `hermes_cli.config`·`tools.skills_tool`. 그 프로필의 홈을 `hermes_constants.set_hermes_home_override`로,
+  비밀 범위를 `agent.secret_scope`로 지정한 **별도 스레드**에서 부른다(요청 스레드의 범위를 건드리지 않는다).
 - 툴셋·직원 기본 모델·Hermes 프로젝트 등록: 선택 표면(`profiles.describe`·`profiles.configure`·`projects.for_cwd`·`projects.create`,
   장부 `undecided`). `-32601`이면 `HermesUnsupported`(그 기능만 '이 Hermes에서 지원 안 함').
 
@@ -43,12 +43,13 @@ DEFAULT_APPROVAL_TIMEOUT = 300       # Hermes 기본값(config_defaults `approva
 
 
 def _in_profile_home(profile: str, work: Callable[[Path], Any]) -> Any:
-    """`work(홈)`을 그 프로필 홈 범위의 새 스레드에서 부른다. 새 스레드는 요청 스레드의 문맥 변수를 물려받지 않는다."""
+    """`work(홈)`을 그 프로필의 홈·비밀 범위를 정한 새 스레드에서 부른다. 새 스레드는 요청 스레드의 문맥 변수를 물려받지 않는다."""
     home = profile_home(profile)
     box: dict[str, Any] = {}
 
     def run() -> None:
         try:
+            from agent.secret_scope import build_profile_secret_scope, reset_secret_scope, set_secret_scope  # type: ignore[import-not-found]
             from hermes_constants import reset_hermes_home_override, set_hermes_home_override  # type: ignore[import-not-found]
         except ImportError as exc:
             box["error"] = unavailable("Hermes를 import할 수 없습니다.", "hermes_import_failed")
@@ -60,9 +61,21 @@ def _in_profile_home(profile: str, work: Callable[[Path], Any]) -> Any:
             box["error"] = HermesError(f"프로필 범위를 지정하지 못했습니다: {type(exc).__name__}")
             return
         try:
-            box["value"] = work(home)
-        except BaseException as exc:  # noqa: BLE001 - 호출한 스레드에서 다시 올린다
-            box["error"] = exc
+            try:
+                # 홈만 정하면 프로필이 여럿인 서버에서 툴셋 연결 검사가 비밀값을 읽지 못한다(계약 2절 직원 설정 어댑터).
+                secrets = build_profile_secret_scope(home)
+                if home.resolve() == process_hermes_home().resolve():
+                    secrets = {**os.environ, **secrets}  # 서버를 켠 프로필은 `.env` 없이 환경 변수로만 받은 값도 쓴다.
+                secret_token = set_secret_scope(secrets, profile_home=str(home))
+            except Exception as exc:  # noqa: BLE001 - 종류만 남긴다(값·경로는 올리지 않는다)
+                box["error"] = HermesError(f"프로필 범위를 지정하지 못했습니다: {type(exc).__name__}")
+                return
+            try:
+                box["value"] = work(home)
+            except BaseException as exc:  # noqa: BLE001 - 호출한 스레드에서 다시 올린다
+                box["error"] = exc
+            finally:
+                reset_secret_scope(secret_token)
         finally:
             reset_hermes_home_override(token)
 

@@ -1,4 +1,4 @@
-"""관리 어댑터(HV15-04.T1·T2): 공개 모듈(`hermes_constants`·`hermes_cli.config`·`tools.skills_tool`·`tools.registry`)과 공유 게이트웨이
+"""관리 어댑터(HV15-04.T1·T2): 공개 모듈(`hermes_constants`·`hermes_cli.config`·`tools.skills_tool`·`tools.registry`·`agent.secret_scope`)과 공유 게이트웨이
 RPC(`profiles.create`·`profiles.describe`·`profiles.configure`·`projects.*`)로 `HermesAdmin`을 구현한다.
 
 공개 모듈은 시험용 대역 모듈(`sys.modules`)로 끼운다. 대역은 공개 이름과 시그니처만 흉내 내고, 홈 범위는 `set_hermes_home_override`가
@@ -19,10 +19,18 @@ import pytest
 
 from harness import async_test, make_env
 from fake_hermes import FakeHermes
-from hejo_app.hermes_admin import HermesAdminAdapter
-from hejo_app.runner import HermesConfirmationRequired, HermesError, HermesProfileExists, HermesUnsupported, ModelRef
+from hejo_app.hermes_admin import HermesAdminAdapter, _in_profile_home
+from hejo_app.runner import (
+    HermesConfirmationRequired,
+    HermesError,
+    HermesProfileExists,
+    HermesUnavailable,
+    HermesUnsupported,
+    ModelRef,
+)
 
 _HOME: contextvars.ContextVar[str | None] = contextvars.ContextVar("fake_hermes_home", default=None)
+_SECRETS: contextvars.ContextVar[tuple | None] = contextvars.ContextVar("fake_secret_scope", default=None)  # (비밀값, 홈)
 
 
 class PublicModules:
@@ -34,6 +42,7 @@ class PublicModules:
         self.skills: dict[str, list[str]] = {}
         self.available = {"terminal": True, "web": False}
         self.override_threads: list[str] = []
+        self.scope_log: list[str] = []
         self.writes: list[tuple[str, dict]] = []
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -41,13 +50,32 @@ class PublicModules:
         constants = types.ModuleType("hermes_constants")
         constants.PROFILE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
         constants.get_default_hermes_root = lambda: state.root
+        constants.get_process_hermes_home = lambda: state.root
 
         def set_override(path):
             state.override_threads.append(threading.current_thread().name)
+            state.scope_log.append("home")
             return _HOME.set(str(path))
 
+        def reset_override(token):
+            _HOME.reset(token)
+            state.scope_log.append("reset home")
+
         constants.set_hermes_home_override = set_override
-        constants.reset_hermes_home_override = lambda token: _HOME.reset(token)
+        constants.reset_hermes_home_override = reset_override
+        secret_scope = types.ModuleType("agent.secret_scope")
+
+        def set_secret_scope(secrets, *, profile_home=None):
+            state.scope_log.append("secrets")
+            return _SECRETS.set((secrets, profile_home))
+
+        def reset_secret_scope(token):
+            _SECRETS.reset(token)
+            state.scope_log.append("reset secrets")
+
+        secret_scope.build_profile_secret_scope = lambda home: {"EXAMPLE_API_KEY": f"fake:{home}"}
+        secret_scope.set_secret_scope = set_secret_scope
+        secret_scope.reset_secret_scope = reset_secret_scope
         config = types.ModuleType("hermes_cli.config")
 
         def current() -> str:
@@ -75,10 +103,17 @@ class PublicModules:
         skills_tool = types.ModuleType("tools.skills_tool")
         skills_tool.find_all_skills = lambda *, skip_disabled=False: [{"name": n, "description": "", "category": ""} for n in state.skills.get(_HOME.get() or "", [])]
         registry_mod = types.ModuleType("tools.registry")
-        registry_mod.registry = types.SimpleNamespace(get_available_toolsets=lambda: {k: {"available": v} for k, v in state.available.items()})
+
+        def get_available_toolsets():
+            # 프로필이 여럿인 서버처럼 그 홈의 비밀 범위가 없으면 연결 검사가 모두 실패한다.
+            scoped = (_SECRETS.get() or (None, None))[1] == _HOME.get()
+            return {k: {"available": v and scoped} for k, v in state.available.items()}
+
+        registry_mod.registry = types.SimpleNamespace(get_available_toolsets=get_available_toolsets)
         tools = types.ModuleType("tools")
         for name, module in {"hermes_constants": constants, "hermes_cli": cli, "hermes_cli.config": config, "tools": tools,
-                             "tools.skills_tool": skills_tool, "tools.registry": registry_mod}.items():
+                             "tools.skills_tool": skills_tool, "tools.registry": registry_mod,
+                             "agent": types.ModuleType("agent"), "agent.secret_scope": secret_scope}.items():
             monkeypatch.setitem(sys.modules, name, module)
 
 
@@ -107,6 +142,81 @@ def test_agent_config_defaults_and_normalization_in_the_profile_home(public, gat
     public.configs[_cfg_path(public, "atlas")]["approvals"] = {"mode": False}
     assert admin.get_agent_config("atlas").approvals_mode == "off"
     assert all(name == "hejo-profile-scope" for name in public.override_threads)  # 요청 스레드가 아니라 별도 스레드에서 범위를 바꾼다
+
+
+SCOPED = ["home", "secrets", "work", "reset secrets", "reset home"]
+
+
+@pytest.mark.parametrize("profile", ["default", "atlas"])
+def test_work_runs_in_that_profiles_home_and_secret_scope(public, profile):
+    outer = _SECRETS.set(({"EXAMPLE_API_KEY": "request"}, "request-home"))  # 요청 스레드에 이미 있는 범위
+    try:
+        def work(home):
+            public.scope_log.append("work")
+            return home, _HOME.get(), _SECRETS.get()
+
+        home = public.root if profile == "default" else public.root / "profiles" / profile
+        assert _in_profile_home(profile, work)[:2] == (home, str(home))
+        secrets, stamp = _in_profile_home(profile, lambda _home: _SECRETS.get())
+        assert (secrets["EXAMPLE_API_KEY"], stamp) == (f"fake:{home}", str(home))
+        assert public.scope_log == SCOPED + [step for step in SCOPED if step != "work"]
+        assert _HOME.get() is None and _SECRETS.get() == ({"EXAMPLE_API_KEY": "request"}, "request-home")
+    finally:
+        _SECRETS.reset(outer)
+
+
+def test_only_the_profile_that_started_the_server_also_sees_its_environment(public, monkeypatch):
+    monkeypatch.setenv("SERVER_ONLY_KEY", "fake-server")
+    monkeypatch.setenv("EXAMPLE_API_KEY", "fake-server")
+    started = _in_profile_home("default", lambda _home: _SECRETS.get()[0])
+    assert started["SERVER_ONLY_KEY"] == "fake-server"
+    assert started["EXAMPLE_API_KEY"] == f"fake:{public.root}"  # `.env`가 환경 변수보다 앞선다
+    other = _in_profile_home("atlas", lambda _home: _SECRETS.get()[0])
+    assert other == {"EXAMPLE_API_KEY": f"fake:{public.root / 'profiles' / 'atlas'}"}  # 다른 직원에게는 새지 않는다
+
+
+def test_failed_work_still_restores_both_scopes(public):
+    boom = RuntimeError("work boom")
+
+    def work(_home):
+        public.scope_log.append("work")
+        raise boom
+
+    with pytest.raises(RuntimeError) as caught:
+        _in_profile_home("atlas", work)
+    assert caught.value is boom
+    assert public.scope_log == SCOPED
+
+
+@pytest.mark.parametrize("step", ["build_profile_secret_scope", "set_secret_scope"])
+def test_secret_scope_failure_restores_the_home_and_names_only_the_error_type(public, monkeypatch, step):
+    def fail(*_args, **_kwargs):
+        raise PermissionError("fake-secret-value")
+
+    monkeypatch.setattr(sys.modules["agent.secret_scope"], step, fail)
+    with pytest.raises(HermesError) as caught:
+        _in_profile_home("atlas", lambda _home: public.scope_log.append("work"))
+    assert str(caught.value) == "프로필 범위를 지정하지 못했습니다: PermissionError"
+    assert caught.value.__cause__ is None and caught.value.__context__ is None  # 원래 오류(값·경로)가 딸려 가지 않는다
+    assert public.scope_log == ["home", "reset home"]
+
+
+def test_failed_secret_reset_still_restores_the_home(public, monkeypatch):
+    def fail(_token):
+        raise RuntimeError("reset boom")
+
+    monkeypatch.setattr(sys.modules["agent.secret_scope"], "reset_secret_scope", fail)
+    monkeypatch.setattr(threading, "excepthook", lambda _args: None)
+    _in_profile_home("atlas", lambda _home: None)
+    assert public.scope_log == ["home", "secrets", "reset home"]
+
+
+def test_missing_secret_scope_module_is_unavailable_before_any_scope(public, monkeypatch):
+    monkeypatch.setitem(sys.modules, "agent.secret_scope", None)
+    with pytest.raises(HermesUnavailable) as caught:
+        _in_profile_home("atlas", lambda _home: public.scope_log.append("work"))
+    assert caught.value.reason == "hermes_import_failed"
+    assert public.scope_log == []
 
 
 AGENT_KEY, LEGACY_KEY = ("agent", "clarify_timeout"), ("clarify", "timeout")
