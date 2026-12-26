@@ -3622,8 +3622,8 @@ class JobService:
                     break
                 with self._txn() as db:
                     latest = self._row(db, server_id, job_id=job_id)
-                if latest is None or latest["archived"]:
-                    break                              # 삭제·보관된 작업에는 알리지 않는다
+                if latest is None or latest["archived"] or latest["state"] == "cancelled":
+                    break                              # 삭제·보관·취소된 작업에는 알리지 않는다
                 self.chat.send(job["topic_id"], job["lead"], text,
                                client_message_id=self._message_id(server_id, "relay", job_id, key))
                 with self._txn() as db:

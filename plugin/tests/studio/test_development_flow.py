@@ -10,10 +10,12 @@ from types import SimpleNamespace
 
 import pytest
 
+import test_development_lead as lead_flow
 from hejo_app.errors import ApiError
 from hejo_app.studio.consent import OneTimeConsent, fingerprint
 from hejo_app.studio.development import Caller, JobService
 from hejo_app.studio.development import flow as flows
+from hejo_app.studio.development import lead as leads
 from hejo_app.studio.development.jobs import FLOW_REJECTED
 from hejo_app.studio.paseo import PaseoUnavailable
 
@@ -955,6 +957,105 @@ def test_tick_absorb_skips_locked_job_and_swallows_errors(env):
     env.connector.broken.clear()
     service.tick()
     assert stored(env, first)["state"] == "completed"
+
+
+@pytest.fixture
+def leading(env):
+    """발주한 팀장 작업 하나. 다음 주기에 알릴 사건이 둘(질문, 보고) 있다."""
+    env.chat, env.admin = lead_flow.Chat(env.clock), lead_flow.Admin()
+    env.reopen = lambda: env.make(chat=env.chat, admin=env.admin)       # 같은 DB로 다시 시작한 서비스
+    env.service = env.reopen()
+    lead_flow.designate(env)
+    env.job = lead_flow.create(env)
+    lead_flow.order(env, env.job)
+    env.connector.pending = [dict(id="q1", kind="question", title="형식", actions=[], questions=[
+        dict(question="출력 형식은?", options=[dict(label="표")])])]
+    env.connector.items = [dict(seq=5, kind="assistant_message", actor="parent", summary="", at=None,
+                                text='<paseo-workflow>{"status":"done","summary":"구현 끝"}</paseo-workflow>')]
+    return env
+
+
+def relay_titles(env, topic="topic_1"):
+    return [text.split("\n")[0].removeprefix(leads.RELAY_PREFIX).strip() for text in lead_flow.relays(env, topic)]
+
+
+def recorded(env):
+    """보낸 것으로 적힌 사건 수."""
+    db = sqlite3.connect(env.service.db_path)
+    try:
+        [value] = db.execute("SELECT relays FROM studio_jobs WHERE job_id=?", (env.job["job_id"],)).fetchone()
+    finally:
+        db.close()
+    return len(json.loads(value or "{}"))
+
+
+def cancel_lead(env):
+    job = lead_flow.status(env, env.job)["job"]
+    assert lead_flow.run(env, job, "cancel", "req_cancel")["job"]["state"] == "cancelled"
+
+
+def cancel_before_send(env, monkeypatch, after):
+    """사건을 모은 뒤, 알림 after개를 보내고 다음 알림의 전송 잠금을 잡기 직전에 사용자가 취소한다."""
+    armed, remember, busy = [], env.service._remember, env.chat.busy
+
+    def remembered(job, notes):
+        remember(job, notes)
+        armed.append(True)
+
+    def checked(topic_id):
+        if armed and len(relay_titles(env)) == after:
+            armed.clear()
+            monkeypatch.undo()
+            cancel_lead(env)
+        return busy(topic_id)
+
+    monkeypatch.setattr(env.service, "_remember", remembered)
+    monkeypatch.setattr(env.chat, "busy", checked)
+
+
+@pytest.mark.parametrize("after", [0, 1])
+def test_tick_sends_nothing_once_the_job_is_cancelled(leading, monkeypatch, after):
+    """모아 둔 알림은 전송 직전에 취소됐으면 보내지 않는다. 다음 주기와 재시작 뒤에도 나가지 않고 다른 작업의 알림을 막지 않는다."""
+    env = leading
+    cancel_before_send(env, monkeypatch, after)
+    assert env.service.tick() == after
+    assert stored(env, env.job)["state"] == "cancelled"
+    expected = ["Paseo가 질문했어요", "새 보고가 왔어요"][:after]
+    assert relay_titles(env) == expected
+    assert recorded(env) == after                                      # 보낸 것만 보낸 것으로 남는다
+    assert env.service.tick() == 0 and env.reopen().tick() == 0
+    assert relay_titles(env) == expected
+    other = lead_flow.create(env, request_id="req_other")
+    lead_flow.order(env, other)
+    assert env.service.tick() == 2 and env.service.tick() == 0
+    assert relay_titles(env, other["topic_id"]) == ["Paseo가 질문했어요", "새 보고가 왔어요"]
+    assert relay_titles(env) == expected
+
+
+@pytest.mark.parametrize("saved", [False, True])
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_tick_retries_a_failed_relay_unless_cancelled(leading, monkeypatch, saved, cancelled):
+    """전달에 실패한 알림은 다음 주기에 같은 글 id로 다시 보내 하나씩만 남는다(저장되고 응답만 잃은 때도). 그사이 취소했으면 다시 보내지 않는다."""
+    env, send = leading, leading.chat.send
+
+    def failing(topic_id, developer, text, client_message_id):
+        if saved:
+            send(topic_id, developer, text, client_message_id)
+        raise TimeoutError("lost")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(env.chat, "send", failing)
+        assert env.service.tick() == 0
+    assert recorded(env) == 0
+    first = ["Paseo가 질문했어요"] if saved else []
+    assert relay_titles(env) == first
+    if cancelled:
+        cancel_lead(env)
+        assert env.service.tick() == 0 and env.reopen().tick() == 0
+        assert relay_titles(env) == first
+        return
+    assert env.service.tick() == 2 and env.service.tick() == 0 and env.reopen().tick() == 0
+    assert relay_titles(env) == ["Paseo가 질문했어요", "새 보고가 왔어요"]
 
 
 def test_timeline_seq_stable_when_child_rows_leave_window(env):
