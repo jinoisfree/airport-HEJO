@@ -12,9 +12,11 @@ import copy
 import hashlib
 import json
 import secrets
+from fractions import Fraction
 from typing import Any, Callable
 
 from .constants import FINANCE_CHANGE_LOG_MAX, FINANCE_CHANGE_UNDO_MAX
+from .finance_reports import _display
 from .finance_store import NON_LEDGER
 
 KEY = "finance_changes"
@@ -96,13 +98,16 @@ def _diff(before: dict, after: dict) -> list[dict]:
 
 
 # -- 요약 -------------------------------------------------------------------------------------------------------
-def _amount(row: dict | None) -> str:
+def _amount(source: dict, row: dict | None) -> str:
+    """결산 보고와 같은 금액 표시. 포인트 여부는 자금 이동의 계좌(`source`의 accounts)로 안다."""
+    row = row or {}
     try:
-        value = int((row or {}).get("amount", ""))
-    except (TypeError, ValueError):
+        value = int(row.get("amount", ""))
+        if (_find(source, "accounts", row.get("account_id")) or {}).get("kind") == "points":
+            return f"{value:,}P"
+        return _display(row.get("currency") or "KRW", Fraction(value))
+    except (KeyError, TypeError, ValueError):  # 금액이 없거나 소수 자리를 모르는 통화: 표시 때문에 장부 명령을 막지 않는다
         return ""
-    currency = (row or {}).get("currency", "KRW") or "KRW"
-    return f"{value:,}원" if currency == "KRW" else f"{currency} {value:,}"
 
 
 def _find(source: dict, key: str, ident: Any) -> dict | None:
@@ -123,10 +128,10 @@ def _summary(action: str, cmd: dict, before: dict, state: dict) -> str:
     if action == "save":
         row = _find(state, "transactions", ident) if ident else _added(before, state, "transactions")
         label = "거래 수정" if ident else ("취소 기록" if (row or {}).get("kind") == "cancel" else "거래 추가")
-        text = f"{label}: {(row or {}).get('merchant', '')} {_amount(row)}"
+        text = f"{label}: {(row or {}).get('merchant', '')} {_amount(state, row)}"
     elif action == "delete":
         row = _find(before, "transactions", ident)
-        text = f"거래 삭제: {(row or {}).get('merchant', '')} {_amount(row)}"
+        text = f"거래 삭제: {(row or {}).get('merchant', '')} {_amount(before, row)}"
     elif action == "account":
         row = _find(state, "accounts", ident) if ident else _added(before, state, "accounts")
         text = f"{'계좌 수정' if ident else '계좌 등록'}: {(row or {}).get('name', '')}"
@@ -136,16 +141,16 @@ def _summary(action: str, cmd: dict, before: dict, state: dict) -> str:
     elif action == "movement":
         row = _find(state, "movements", ident) if ident else _added(before, state, "movements")
         kind = (row or {}).get("kind", "")
-        text = f"자금 이동 {'수정' if ident else '기록'}: {_MOVEMENT_KINDS.get(kind, kind)} {_amount(row)}"
+        text = f"자금 이동 {'수정' if ident else '기록'}: {_MOVEMENT_KINDS.get(kind, kind)} {_amount(state, row)}"
     elif action == "movement_delete":
         row = _find(before, "movements", ident)
         kind = (row or {}).get("kind", "")
-        text = f"자금 이동 삭제: {_MOVEMENT_KINDS.get(kind, kind)} {_amount(row)}"
+        text = f"자금 이동 삭제: {_MOVEMENT_KINDS.get(kind, kind)} {_amount(before, row)}"
     elif action == "deposit_transfer":
-        text = f"입금 {_amount(_find(before, 'movements', ident))}을 내 계좌 간 이체로 처리"
+        text = f"입금 {_amount(before, _find(before, 'movements', ident))}을 내 계좌 간 이체로 처리"
     elif action == "answer":
         answer = cmd.get("answer", "")
-        text = f"미분류 입금 {_amount(_find(before, 'movements', ident))} 응답: {_ANSWERS.get(answer, answer)}"
+        text = f"미분류 입금 {_amount(before, _find(before, 'movements', ident))} 응답: {_ANSWERS.get(answer, answer)}"
     elif action == "budget":
         text = f"월 예산 변경: {cmd.get('month', '')}"
     elif action in ("rule", "unrule"):

@@ -283,6 +283,78 @@ async def test_tool_changes_match_the_screen_and_tool_undo_only_flips_that_recor
         assert [t["merchant"] for t in books(env)["transactions"]] == ["구름별문구", "세 번째 가게"]
 
 
+# -- 요약의 금액 표시: 결산 보고와 같은 규칙 ----------------------------------------------------------------------------
+async def summaries(env) -> list[str]:
+    """오래된 것부터."""
+    return [row["summary"] for row in reversed(await finance(env, "changes"))]
+
+
+@pytest.mark.parametrize("fields, added, edited, canceled", [
+    (dict(currency="USD", amount="1250"), "USD 12.50", "USD 1,234.05", "USD 0.05"),
+    (dict(currency="USD", amount="1250", rate="1300"), "USD 12.50", "USD 1,234.05", "USD 0.05"),  # 환율이 있어도 원래 통화로
+    (dict(currency="JPY", amount="1250"), "JPY 1,250", "JPY 123,405", "JPY 5"),
+    (dict(currency="KRW", amount="1250"), "1,250원", "123,405원", "5원"),
+], ids=["usd", "usd_rate", "jpy", "krw"])
+@async_test
+async def test_transaction_summaries_show_the_amount_in_the_currency_unit(hermes_home, monkeypatch, finance_tools,
+                                                                         fields, added, edited, canceled):
+    async with lead_env(hermes_home, monkeypatch) as (env, session):
+        purchase = dict(SAVE, **fields)
+        (saved,) = await ok(finance_tools, session, **purchase)
+        assert saved["amount"] == "1250"  # 저장은 최소 단위 그대로
+        await ok(finance_tools, session, **dict(purchase, id=saved["id"], amount="123405"))
+        (cancel,) = await ok(finance_tools, session, action="save", kind="cancel", original_id=saved["id"], amount="5",
+                             occurred_at=LATER)
+        before = books(env)
+        await ok(finance_tools, session, action="delete", id=cancel["id"])
+        expected = [f"거래 추가: 구름별문구 {added}", f"거래 수정: 구름별문구 {edited}", f"취소 기록: 구름별문구 {canceled}",
+                    f"거래 삭제: 구름별문구 {canceled}"]
+        assert await summaries(env) == expected
+
+        # 되돌리기는 요약 글이 아니라 보관한 전 값을 쓰고 요약을 고치지 않는다
+        await finance(env, "change_undo", id=(await finance(env, "changes"))[0]["id"])
+        assert books(env) == before and await summaries(env) == expected
+
+
+@async_test
+async def test_point_movement_summaries_show_points_and_bank_movements_stay_in_won(hermes_home, monkeypatch, finance_tools):
+    async with lead_env(hermes_home, monkeypatch) as (env, session):
+        points, bank = await account(env, "points", "네이버페이", "1000"), await account(env, "bank", "우리은행", "5000")
+        for account_id, kind in ((points, "earn"), (bank, "deposit")):
+            known = {row["id"] for row in books(env)["movements"]}
+            await ok(finance_tools, session, action="movement", account_id=account_id, kind=kind, amount="50", occurred_at=AT)
+            (key,) = {row["id"] for row in books(env)["movements"]} - known
+            await ok(finance_tools, session, action="movement", id=key, amount="1200")
+            await ok(finance_tools, session, action="movement_delete", id=key)
+        amounts = [summary.rsplit(" ", 1)[1] for summary in await summaries(env)]
+        assert amounts == ["50P", "1,200P", "1,200P", "50원", "1,200원", "1,200원"]
+
+
+@async_test
+async def test_answered_and_transferred_deposits_keep_the_won_summary(hermes_home, monkeypatch, finance_tools):
+    async with lead_env(hermes_home, monkeypatch) as (env, session):
+        key, source = await deposit(env)
+        await ok(finance_tools, session, action="answer", id=key, answer="other")
+        await finance(env, "change_undo", id=(await finance(env, "changes"))[0]["id"])
+        await ok(finance_tools, session, action="deposit_transfer", id=key, account_id=source)
+        assert await summaries(env) == ["미분류 입금 3,000원 응답: 기타 수입", "입금 3,000원을 내 계좌 간 이체로 처리"]
+
+
+@pytest.mark.parametrize("fields, shown", [
+    (dict(currency="USD", amount="-1250"), " USD -12.50"), (dict(currency="USD", amount="-5"), " USD -0.05"),
+    (dict(currency="USD", amount="0"), " USD 0.00"), (dict(currency="JPY", amount="-1250"), " JPY -1,250"),
+    (dict(currency="KRW", amount="-1250"), " -1,250원"), (dict(currency="KRW", amount="0"), " 0원"),
+    (dict(amount="1250"), " 1,250원"), (dict(currency="", amount="1250"), " 1,250원"),  # 통화 칸이 없던 행은 원화
+    (dict(currency="XXX", amount="1250"), ""),  # 소수 자리를 모르는 통화는 틀린 금액 대신 비우고, 명령은 막지 않는다
+    (dict(currency="USD", amount=""), ""),
+])
+def test_summary_amount_edge_values_follow_the_report_display(fields, shown):
+    before, state = {"transactions": [dict(id="t1", merchant="가게", **fields)]}, {"transactions": []}
+    finance_changes.record(state, before, actor="nova", cmd=dict(action="delete", id="t1"), at=AT)
+    (item,) = state[finance_changes.KEY]
+    assert item["summary"] == f"거래 삭제: 가게{shown}"
+
+
 # -- T5: 옛 금융 채팅 명령은 없다 -----------------------------------------------------------------------------------
 REMOVED = {
     "chat_new": dict(revision="0"),
