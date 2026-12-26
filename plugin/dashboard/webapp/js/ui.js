@@ -33,8 +33,12 @@ export function createUi({ store, setTimeout = globalThis.setTimeout, clearTimeo
     open: (name, arg = null) => apply((state) => ({ ...state, sheet: { name, arg } })),
     close: () => apply((state) => (state.sheet ? { ...state, sheet: null } : state)),
 
-    /** 왼쪽 서랍. 창·확인·결과물이 덮고 있거나 로그인 전이면 열리지 않는다. 열린 서랍 위에 창을 여는 것은 된다. */
-    openDrawer: () => apply((state) => (!state.drawer && canDraw(state) ? { ...state, drawer: true } : state)),
+    /**
+     * 서랍. 'left'는 최근 대화와 프로젝트, 'right'는 지금 프로젝트의 주제라 열린 프로젝트가 없으면 열리지 않는다.
+     * 창·확인·결과물이 덮고 있거나 로그인 전에도 열리지 않는다. 열린 서랍 위에 창을 여는 것은 된다.
+     */
+    openDrawer: (side = 'left') => apply((state) => (
+      !state.drawer && canDraw(state) && (side === 'left' || state.projectId !== null) ? { ...state, drawer: side } : state)),
     closeDrawer: () => apply((state) => (state.drawer ? { ...state, drawer: false } : state)),
 
     toast(text, { tone = 'info' } = {}) {

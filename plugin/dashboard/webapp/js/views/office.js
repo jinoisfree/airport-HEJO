@@ -1,4 +1,4 @@
-// 화면 맨 위의 관제실 그림. 헤드가 일하는 장면을 그리고 상태 글은 제목 줄에 알린다. 규칙은 맥 ControlRoomBox와 같다.
+// 머리 왼쪽의 관제실 창. 헤드가 일하는 장면을 그리고 상태 글은 머리에 알린다. 규칙은 맥 ControlRoomBox와 같다.
 import { h } from '../dom.js';
 import { statusText } from '../office/motion.js';
 import { createOfficePlayer } from '../office/player.js';

@@ -13,6 +13,7 @@ function node(tag, parentElement = null, { overflowX = 'visible', scrollWidth = 
   return { tag, parentElement, overflowX, scrollWidth, clientWidth, matches };
 }
 
+/** open은 열려 있는 서랍의 쪽이거나 false다. */
 function setup({ open = false } = {}) {
   const listeners = new Map();
   const frames = new Map();
@@ -42,12 +43,13 @@ function setup({ open = false } = {}) {
   let widthReads = 0;
   let width = WIDTH;
   Object.defineProperty(panel, 'offsetWidth', { get: () => { widthReads += 1; return width; } });
-  const state = { open, blocked: false };
+  const state = { open, blocked: false, sides: ['left', 'right'] };
   const log = [];
+  const sides = [];
   const off = bindSwipe({
     room, panel, shade, window,
-    isOpen: () => state.open, isBlocked: () => state.blocked,
-    onDrag: (progress) => log.push(Number(progress.toFixed(3))), onEnd: (value) => log.push(value ? '열림' : '닫힘'),
+    opened: () => state.open, canOpen: (side) => state.sides.includes(side), isBlocked: () => state.blocked,
+    onDrag: (progress, side) => { log.push(Number(progress.toFixed(3))); sides.push(side); }, onEnd: (value, side) => { log.push(value ? '열림' : '닫힘'); sides.push(side); },
   });
 
   let at = { x: 100, y: 400, time: 0, target: room };
@@ -57,7 +59,7 @@ function setup({ open = false } = {}) {
   };
   const run = (map) => { const all = [...map.values()]; map.clear(); for (const fn of all) fn(); };
   const ui = {
-    window, room, panel, shade, state, log, captured, off, fire,
+    window, room, panel, shade, state, log, sides, captured, off, fire,
     size: (value) => { width = value; },
     widthReads: () => widthReads,
     count: () => [...listeners.values()].flat().length,
@@ -93,16 +95,18 @@ function setup({ open = false } = {}) {
   return ui;
 }
 
-const start = (dx, dy = 0, { ms = 50, isOpen = false } = {}) => judgeStart({ dx, dy, ms, isOpen });
+const start = (dx, dy = 0, { ms = 50, opened = false } = {}) => judgeStart({ dx, dy, ms, opened });
 
 // -- 판정 ----------------------------------------------------------------------------------------------------------
 test('가로로 10px을 넘어야 시작한다', () => {
   assert.deepEqual([9, 10, 11].map((dx) => start(dx)), ['wait', 'wait', 'start']);
-  assert.deepEqual([-9, -10, -11].map((dx) => start(dx, 0, { isOpen: true })), ['wait', 'wait', 'start']);
+  for (const opened of [false, 'left']) assert.deepEqual([-9, -10, -11].map((dx) => start(dx, 0, { opened })), ['wait', 'wait', 'start']);
+  assert.deepEqual([9, 10, 11].map((dx) => start(dx, 0, { opened: 'right' })), ['wait', 'wait', 'start']);
 });
 
 test('세로의 1.5배를 넘어야 시작한다', () => {
-  assert.deepEqual([[14, 10], [15, 10], [16, 10], [16, -10], [15, -10]].map(([dx, dy]) => start(dx, dy)), ['wait', 'wait', 'start', 'start', 'wait']);
+  assert.deepEqual([[14, 10], [15, 10], [16, 10], [16, -10], [15, -10], [-15, 10], [-16, 10]].map(([dx, dy]) => start(dx, dy)),
+    ['wait', 'wait', 'start', 'start', 'wait', 'wait', 'start']);
 });
 
 test('세로가 먼저 10px을 넘으면 포기한다', () => {
@@ -110,9 +114,9 @@ test('세로가 먼저 10px을 넘으면 포기한다', () => {
     ['wait', 'drop', 'drop', 'drop', 'drop', 'wait']);
 });
 
-test('반대쪽으로 10px을 넘으면 포기한다', () => {
-  assert.deepEqual([-10, -11].map((dx) => start(dx)), ['wait', 'drop']);
-  assert.deepEqual([10, 11].map((dx) => start(dx, 0, { isOpen: true })), ['wait', 'drop']);
+test('열린 서랍이 나온 쪽으로 10px을 넘으면 포기한다', () => {
+  assert.deepEqual([10, 11].map((dx) => start(dx, 0, { opened: 'left' })), ['wait', 'drop']);
+  assert.deepEqual([-10, -11].map((dx) => start(dx, 0, { opened: 'right' })), ['wait', 'drop']);
 });
 
 test('0.5초를 넘게 누르고 있었으면 포기한다', () => {
@@ -190,7 +194,7 @@ test('천천히 놓으면 너비의 40%가 가른다', () => {
     assert.deepEqual(ui.log, [part, end]);
   }
   for (const [part, end] of [[0.39, '열림'], [0.41, '닫힘']]) {
-    const ui = setup({ open: true });
+    const ui = setup({ open: 'left' });
     ui.slide(-part * WIDTH, ui.panel);
     assert.deepEqual(ui.log, [Number((1 - part).toFixed(3)), end]);
   }
@@ -229,30 +233,63 @@ test('반대로 돌아가면 0과 1 사이에서 따라간다', () => {
   assert.deepEqual(ui.log, [0, 0.2, 1, 0.1, 0]);
 });
 
-test('열렸으면 서랍과 막에서 왼쪽으로만 닫는다', () => {
+test('왼쪽 서랍은 서랍과 막에서 왼쪽으로만 닫는다', () => {
   for (const name of ['panel', 'shade']) {
-    const ui = setup({ open: true });
+    const ui = setup({ open: 'left' });
     ui.slide(200, node('p', ui[name]));
     assert.deepEqual(ui.log, [], name);
     ui.slide(-200, node('p', ui[name]));
     assert.deepEqual(ui.log, [0.333, '닫힘'], name);
     assert.deepEqual(ui.captured, [[name, 1]]);
   }
-  const ui = setup({ open: true });
+  const ui = setup({ open: 'left' });
   ui.slide(-200, ui.room);
   ui.slide(200, ui.room);
   assert.deepEqual(ui.log, []);
 });
 
-test('닫혔으면 방에서 오른쪽으로만 연다', () => {
+test('닫혔으면 방에서만 연다. 오른쪽으로 밀면 왼쪽, 왼쪽으로 밀면 오른쪽 서랍이다', () => {
   const ui = setup();
-  ui.slide(-200);
-  for (const target of [ui.panel, ui.shade]) ui.slide(200, target);
+  for (const target of [ui.panel, ui.shade]) for (const moved of [200, -200]) ui.slide(moved, target);
   assert.deepEqual(ui.log, []);
+  for (const [moved, side] of [[200, 'left'], [-200, 'right']]) {
+    ui.slide(moved);
+    assert.deepEqual([ui.log.splice(0), ui.sides.splice(0)], [[0.667, '열림'], [side, side]]);
+  }
 });
 
-test('세로나 반대쪽으로 먼저 간 손가락은 끝까지 보지 않는다', () => {
-  for (const [dx, dy] of [[0, 11], [2, -11], [-11, 0]]) {
+test('오른쪽 서랍은 왼쪽으로 튕기면 열리고 오른쪽으로 밀거나 튕기면 닫힌다', () => {
+  const ui = setup();
+  ui.down();
+  ui.by(-40);
+  ui.up(4);
+  assert.deepEqual([ui.log, ui.sides], [['열림'], ['right']]);
+  ui.down();
+  for (const dx of [-20, -250, 40]) ui.by(dx, 0, 80);
+  ui.up();
+  assert.deepEqual([ui.log.at(-1), ui.sides.at(-1)], ['닫힘', 'right']); // 많이 열었어도 닫는 쪽으로 튕겼다
+  const opened = setup({ open: 'right' });
+  opened.slide(-200, opened.panel);
+  assert.deepEqual(opened.log, []);
+  opened.slide(200, opened.shade);
+  assert.deepEqual([opened.log.splice(0), opened.sides], [[0.333, '닫힘'], ['right', 'right']]);
+  opened.down(opened.panel);
+  opened.by(40);
+  opened.up(4);
+  assert.deepEqual(opened.log, ['닫힘']);
+});
+
+test('열 수 없는 쪽으로는 시작하지 않는다', () => {
+  const ui = setup();
+  ui.state.sides = ['left'];
+  ui.slide(-200);
+  assert.deepEqual([ui.log, ui.captured, ui.click()], [[], [], '지나감']);
+  ui.slide(200);
+  assert.deepEqual(ui.log, [0.667, '열림']);
+});
+
+test('세로로 먼저 간 손가락은 끝까지 보지 않는다', () => {
+  for (const [dx, dy] of [[0, 11], [2, -11], [-2, 11]]) {
     const ui = setup();
     ui.down();
     ui.by(dx, dy);
@@ -306,7 +343,7 @@ test('마우스와 두 번째 손가락은 시작하지 않는다', () => {
 });
 
 test('끌다가 두 번째 손가락이 닿으면 시작 전으로 돌아간다', () => {
-  for (const open of [false, true]) {
+  for (const open of [false, 'left']) {
     const ui = setup({ open });
     const way = open ? -1 : 1;
     ui.down(open ? ui.panel : ui.room);
@@ -349,7 +386,7 @@ test('브라우저가 손가락을 가져가면 시작 전으로 돌아간다', 
   ui.fire('pointercancel');
   ui.frame();
   assert.deepEqual(ui.log, ['닫힘']);
-  const opened = setup({ open: true });
+  const opened = setup({ open: 'left' });
   opened.down(opened.shade);
   opened.by(-11);
   opened.by(-250);

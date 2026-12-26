@@ -9,7 +9,6 @@ import { createRow, nameOf, openTopicOf } from './chatrow.js';
 
 const LEAVE_PX = 8;       // 맥의 맨 아래 판정. 이보다 위로 올리면 따라가지 않는다
 const ARRIVE_PX = 40;     // 답이 늘어나는 동안에는 손가락으로 끝에 딱 닿기 어렵다
-const READING_PX = 48;    // 맨 아래에서 이보다 멀리서 읽으면 머리를 접는다
 const PRELOAD_PX = 720;   // 맨 위에 닿기 전에 이전 글을 미리 읽는다. 머리 뒤로 비워 둔 위 여백을 지나는 거리까지 더한 값이다
 const FIRST_ROWS = 12;    // 주제를 열 때 바로 그리는 줄. 나머지는 프레임마다 STEP_ROWS씩 붙여 화면이 멈추지 않게 한다
 const STEP_ROWS = 6;
@@ -41,7 +40,6 @@ export function mountChat(root, deps) {
   const latest = h('button', { class: 'chat-latest press tap', type: 'button', testid: 'chat-latest', hidden: true, on: { click: toLatest } }, icon('arrow-down'), latestText);
   const live = h('p', { class: 'sr-only chat-live', role: 'status', 'aria-live': 'polite' });
   const card = root.parentElement;
-  const room = root.closest('#room');
   root.replaceChildren(h('div', { class: 'chat' }, failure, h('div', { class: 'chat-stage' }, scroller, screen, latest)), live);
 
   const calm = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -78,9 +76,8 @@ export function mountChat(root, deps) {
   let opener = null;         // 결과물을 연 칩. 보기를 닫으면 초점을 돌려준다
   let screenKey = '';
   let olderKey = '';
-  let head = 0;              // 접힌 머리가 가린 높이. 끼어든 내 글을 그 바로 아래에 둔다
+  let head = 0;              // 머리가 가린 높이. 끼어든 내 글을 그 바로 아래에 둔다
   let dock = -1;             // 대화 위에 떠 있는 것들의 높이
-  let isReading = false;     // 방에 data-reading을 달아 두었는가
   let sight = null;
   const rowsChanged = watch();
   const stateChanged = watch();
@@ -318,19 +315,7 @@ export function mountChat(root, deps) {
       unseen = false;
     }
     if (!touching) hasArrival = false;
-    showReading(bottom - lastTop);
     autoOlder();
-  }
-
-  /** 맨 아래에서 떨어져 지난 글을 읽는 동안 방에 표시한다. 머리의 그림만 접히고(base.css) 대화의 자리와 높이는 그대로다. */
-  function showReading(distance) {
-    setReading(!stick && shown.length > 0 && distance > READING_PX);
-  }
-
-  function setReading(isOn) {
-    if (isOn === isReading) return;
-    isReading = isOn;
-    if (isOn) room.dataset.reading = ''; else delete room.dataset.reading;
   }
 
   function moveTo(top) {
@@ -347,7 +332,7 @@ export function mountChat(root, deps) {
 
   /**
    * 대화를 가린 높이를 잰다. 카드·통화 줄·입력창이 가린 만큼 아래를 비우면 본문의 크기가 바뀌어 같은 프레임에 place()가 자리를 맞춘다.
-   * 접힌 머리의 높이는 chat.css의 scroll-margin-top이 정하고, 화면 크기가 바뀔 때만 달라진다.
+   * 머리의 높이는 chat.css의 scroll-margin-top이 정하고, 화면 크기가 바뀔 때만 달라진다.
    */
   function measureCover() {
     const above = parseFloat(getComputedStyle(scroller).scrollMarginTop) || 0;
@@ -375,7 +360,7 @@ export function mountChat(root, deps) {
     return (entries.get(anchor.id) || shown[nearest(shown.map(({ message }) => message), anchor.seq)]).row.node;
   }
 
-  /** 접힌 머리 아래로 보이는 첫 줄을 기억한다. 반씩 좁혀 찾아 긴 목록에서도 몇 줄만 읽는다. */
+  /** 머리 아래로 보이는 첫 줄을 기억한다. 반씩 좁혀 찾아 긴 목록에서도 몇 줄만 읽는다. */
   function remember() {
     let from = 0;
     let to = shown.length - 1;
@@ -412,7 +397,6 @@ export function mountChat(root, deps) {
     if (!stick) remember();
     clearTimeout(settling);
     settling = setTimeout(settle, SETTLE_MS);
-    showReading(distance);
     showLatest();
     autoOlder();
   }
@@ -530,7 +514,6 @@ export function mountChat(root, deps) {
     resize.disconnect();
     coverResize.disconnect();
     sight?.disconnect();
-    setReading(false);
     document.removeEventListener('visibilitychange', markSeen);
     cancelAnimationFrame(fillFrame);
     clearTimeout(settling);

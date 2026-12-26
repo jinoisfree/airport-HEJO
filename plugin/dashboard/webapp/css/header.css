@@ -1,33 +1,30 @@
-/* 대화 위에 뜨는 머리. 펼치면 제목이 그림 아래에, 접히면(--fold: 1) 단추들과 같은 줄에 온다. 자리는 base.css의 머리 변수만 따른다 */
+/* 대화 위에 뜨는 머리 한 줄: 관제실 창(office.css), 제목과 상태, 단추들. 높이는 base.css의 --head-h만 따른다 */
 
 /* 머리의 바탕. 불투명해서 지나가는 글자가 비치지 않고, 아래 끝부터 16px에 걸쳐 대화가 사라진다 */
-#header::before { content: ""; position: absolute; top: 0; right: 0; left: 0; height: calc(var(--head-open) + 16px); pointer-events: none;
-  background: linear-gradient(var(--bg) calc(100% - 16px), transparent);
-  transform: translateY(calc(var(--fold) * (var(--head-fold) - var(--head-open)))); transition: transform .2s; }
+#header::before { content: ""; position: absolute; top: 0; right: 0; left: 0; height: calc(var(--head) + 16px); pointer-events: none;
+  background: linear-gradient(var(--bg) calc(100% - 16px), transparent); }
 
-/* 그림과 제목을 덮는 단추. 높이는 움직이지 않고 바로 바뀌어, 접힌 자리의 누름은 곧 대화로 간다 */
-.header-open { position: absolute; top: 0; right: 0; left: 0; height: var(--head-now); padding: 0; border: 0; background: none; color: var(--ink); text-align: left; pointer-events: auto; }
+/* 관제실 창과 제목을 덮는 단추 */
+.header-open { position: absolute; top: 0; right: 0; left: 0; height: var(--head); padding: 0; border: 0; background: none; color: var(--ink); text-align: left; pointer-events: auto; }
 .header-open:focus-visible { outline-offset: -4px; }
-/* 글자 크기는 한 번에 바꾸고 자리만 옮긴다. 크기를 늘이고 줄이면 옮기는 동안 글자가 떨린다 */
-.header-line { position: absolute; top: var(--pic-h); left: calc(var(--safe-left) + 16px); right: calc(var(--safe-right) + 16px + var(--fold) * (var(--tools, 84px) + 10px));
-  display: flex; align-items: baseline; gap: 8px; height: 28px; line-height: 28px; white-space: nowrap;
-  transform: translateY(calc(var(--fold) * (var(--safe-top) + 10px - var(--pic-h)))); transition: transform .2s; }
+/* 관제실 창 옆의 두 줄. 창과 가운데를 맞춘다 */
+.header-line { position: absolute; top: calc(var(--safe-top) + 3px); left: calc(var(--safe-left) + 26px + (var(--head-h) - 9px) * 84 / 59); right: calc(var(--safe-right) + 24px + var(--tools, 84px));
+  display: flex; flex-direction: column; justify-content: center; height: calc(var(--head-h) - 9px); white-space: nowrap; }
+.header-name { display: flex; align-items: center; gap: 7px; min-width: 0; line-height: 22px; }
 .header-open:active > .header-line { opacity: .6; }
-.header-title { flex: 0 1 auto; min-width: 0; overflow: hidden; font-size: calc(19px - 2px * var(--fold)); font-weight: 700; letter-spacing: -.3px; text-overflow: ellipsis; }
-/* 다른 대화에 새 글이 있다. 글자가 없어 밑줄이 아니라 줄의 가운데에 맞춘다 */
-.header-dot { flex: none; align-self: center; width: 8px; height: 8px; margin-left: -2px; border-radius: 50%; background: var(--accent); }
-/* 자리가 모자라면 제목, 프로젝트 이름 순으로 줄고 상태는 남는다 */
-.header-status { display: flex; flex: none; min-width: 0; max-width: 55%; color: color-mix(in srgb, var(--ink) 80%, transparent); font-size: 13px; font-weight: 600; }
-.header-status[data-tone="working"] { color: var(--ok); }
+.header-title { flex: 0 1 auto; min-width: 0; overflow: hidden; font-size: 17px; font-weight: 700; letter-spacing: -.2px; text-overflow: ellipsis; }
+/* 다른 대화에 새 글이 있다 */
+.header-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+/* 자리가 모자라면 프로젝트 이름이 줄고 상태는 남는다 */
+.header-status { display: flex; min-width: 0; color: color-mix(in srgb, var(--ink) 80%, transparent); font-size: 12.5px; font-weight: 500; line-height: 17px; }
+.header-status[data-tone="working"] { color: var(--ok); font-weight: 600; }
 .header-status[data-tone="waiting"] { color: var(--ticket); }
 .header-status[data-tone="error"] { color: var(--error); }
 .header-place, .header-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .header-place { flex: 0 1 auto; white-space: pre; }
 .header-text { flex: none; max-width: 100%; }
-/* 좁은 화면에서 접히면 프로젝트 이름을 감춰 제목에 자리를 준다 */
-@media (max-width: 374px) { .header-place { max-width: calc((1 - var(--fold)) * 100%); } }
 
-#headtools { position: absolute; top: calc(var(--safe-top) + 4px); right: calc(var(--safe-right) + 14px); display: flex; align-items: center; gap: 8px; }
+#headtools { position: absolute; top: calc(var(--safe-top) + (var(--head-h) - 43px) / 2); right: calc(var(--safe-right) + 14px); display: flex; align-items: center; gap: 8px; }
 .header-waiting { height: 40px; padding: 0 13px; border: 0; border-radius: 20px; background: #f2a900; box-shadow: 0 2px 10px rgb(0 0 0 / .16); color: #1a1400; font-size: 13px; font-weight: 700; white-space: nowrap; pointer-events: auto; }
 .header-pill { display: flex; align-items: center; height: 40px; padding: 0 4px; border-radius: 20px; background: rgb(30 44 68 / .88); box-shadow: inset 0 0 0 .5px rgb(255 255 255 / .2), var(--soft); color: var(--ink); pointer-events: auto; }
 /* 알약 안의 그림 단추. voice.js의 통화 단추도 쓴다 */

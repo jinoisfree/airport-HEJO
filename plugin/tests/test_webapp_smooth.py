@@ -385,37 +385,6 @@ async def drawer(stage: Stage) -> tuple[Act, Missing]:
     return act, missing
 
 
-async def fold(stage: Stage) -> tuple[Act, Missing]:
-    """긴 대화에서 위로 밀어 머리가 접히고, 맨 아래로 돌아와 펴진다."""
-    page = stage.page
-    await open_topic(stage, stage.topics[-1])
-    x, y = await middle(page, "#chat")
-    await page.evaluate("""(() => {
-        const room = document.getElementById('room');
-        const seen = window.__seen = { folded: 0, unfolded: 0, moved: 0 };
-        new MutationObserver(() => { seen['reading' in room.dataset ? 'folded' : 'unfolded'] += 1; }).observe(room, { attributeFilter: ['data-reading'] });
-        document.getElementById('office').addEventListener('transitionend', ({ propertyName }) => { if (propertyName === 'clip-path') seen.moved += 1; });
-    })()""")
-
-    async def act(until: float) -> None:
-        def move(dy: float) -> Callable[[], Awaitable[None]]:
-            async def step() -> None:
-                await drag(page, (x, y - dy / 2), 0, dy)
-                await asyncio.sleep(0.45)
-            return step
-        await repeat(until, 0.65, itertools.cycle([move(200), move(-300)]))
-
-    async def missing() -> list[str]:
-        seen, found = await page.evaluate("window.__seen"), []
-        if min(seen["folded"], seen["unfolded"]) < 3:
-            found.append(f"머리가 접혔다가 펴진 것이 3번이 안 된다 {seen}")
-        if seen["moved"] < 6:
-            found.append(f"머리의 그림이 움직여 접히고 펴진 것이 모두 6번이 안 된다 {seen}")
-        return found
-
-    return act, missing
-
-
 async def answer(stage: Stage) -> tuple[Act, Missing]:
     """초당 30조각으로 오는 답을 그린다."""
     page, topic_id = stage.page, stage.topics[-1]
@@ -484,7 +453,7 @@ async def office(stage: Stage) -> tuple[Act, Missing]:
 
 
 SCENES = {"스크롤(메시지 200개)": scroll, "창 여닫기": sheets, "주제 전환": topics, "초당 30조각 답": answer, "관제실 재생": office,
-          "서랍 밀어 여닫기": drawer, "머리 접힘과 펴짐": fold}
+          "서랍 밀어 여닫기": drawer}
 
 
 @pytest.mark.parametrize("name", SCENES, ids=[scene.__name__ for scene in SCENES.values()])

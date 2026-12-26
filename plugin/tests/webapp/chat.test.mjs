@@ -8,7 +8,7 @@ const VIEW = 500;     // 스크롤 칸의 처음 높이
 let view = VIEW;      // 지금 높이. 키보드가 닫히면 커진다
 const TOP = 192;      // 본문의 위 여백(펼친 머리만큼)과 줄 사이 간격(chat.css)
 const GAP = 14;
-const HEAD = 58;      // 접힌 머리가 가린 높이(chat.css의 scroll-margin-top)
+const HEAD = 58;      // 머리가 가린 높이(chat.css의 scroll-margin-top)
 let head = HEAD;
 const heights = new Map();   // 메시지 id → 줄 높이
 let observers = [];          // 만든 순서대로 불리는 ResizeObserver
@@ -179,10 +179,7 @@ function setup(t, { height }) {
   let lab = null;
   const root = new FakeElement('div');
   const card = new FakeElement('main');
-  const room = new FakeElement('div');
-  room.setAttribute('id', 'room');
   card.append(root);
-  room.append(card);
   const unmount = mountChat(root, {
     store: { get: () => state, subscribe: (fn) => { render = fn; return () => {}; } }, ui: { openDrawer() { drawerCalls++; } }, api: {},
     session: { onForget: () => () => {}, markSeen: (id) => seenTopics.push(id), currentTopic: () => lab?.unlisted ?? null, loadOlder() { olderCalls++; } },
@@ -195,7 +192,6 @@ function setup(t, { height }) {
   lab = {
     get olderCalls() { return olderCalls; },
     get drawerCalls() { return drawerCalls; },
-    get isReading() { return 'reading' in room.dataset; },
     unmount, seenTopics,
     sent, unlisted: null,   // 목록에는 없지만 session이 가진 열린 주제
     /** 글 목록 밖의 상태를 바꾼다. */
@@ -258,8 +254,7 @@ test('쓰는 중인 답 앞에 끼어든 내 글은 맨 아래로 내려가지 �
   const lab = setup(t, { height: 900 });
   lab.receive(mine('m4', 4), MOVED);
   assert.deepEqual(lab.order, ['m1', 'm2', 'm4', 'm3']);
-  assert.equal(lab.topOf('m4'), HEAD, '접힌 머리 바로 아래에 온다');
-  assert.ok(lab.isReading, '머리가 접혀야 그 글이 보인다');
+  assert.equal(lab.topOf('m4'), HEAD, '머리 바로 아래에 온다');
   assert.ok(lab.hasButton, '아래에 이어지는 답으로 갈 수 있다');
 
   lab.grow(1400);
@@ -306,7 +301,6 @@ test('답이 화면을 조금 넘는 상태로 끼어든 뒤 화면이 커지면
 
   lab.resize(700);
   assert.equal(lab.hasButton, false);
-  assert.equal(lab.isReading, false);
   assert.ok(lab.isAtBottom);
   lab.grow(900);
   assert.ok(lab.isAtBottom, '답이 자라도 따라간다');
@@ -402,7 +396,7 @@ test('서랍이나 창이 열렸다 닫혀도 따라가기와 읽던 자리가 �
     lab.change({ [key]: open });
     lab.resize(700);   // 키보드가 닫힌다
     lab.change({ [key]: shut });
-    assert.deepEqual([lab.top, lab.isReading, lab.hasButton], [300, true, true], key);
+    assert.deepEqual([lab.top, lab.hasButton], [300, true], key);
   }
 });
 
@@ -441,55 +435,14 @@ test('전달이 없는 고객 카드와 예약 결과도 마지막 글이 보이
   }
 });
 
-// ── 머리를 접는 때 ──
-
-test('맨 아래에서 48px 넘게 떨어져 읽을 때만 방에 표시한다', (t) => {
-  const lab = setup(t, { height: 900 });
-  assert.equal(lab.isReading, false, '따라가는 동안에는 없다');
-  const steps = [[9, false],[48, false], [49, true], [600, true], [49, true], [48, false], [60, true], [0, false]];
-  for (const [distance, isOn] of steps) {
-    const top = lab.bottom - distance;
-    lab.scroll(top);
-    lab.layout();
-    assert.deepEqual([lab.isReading, lab.top], [isOn, top], `${distance}px`);
-  }
-});
-
-test('따라가는 동안 답이 자라거나 손이 닿아 끝에서 멀어져도 표시하지 않는다', (t) => {
-  const lab = setup(t, { height: 900 });
-  lab.touch(true);
-  lab.grow(1200);
-  assert.ok(lab.bottom - lab.top > 48);
-  assert.equal(lab.isReading, false);
-  lab.touch(false);
-  assert.equal(lab.isReading, false);
-});
-
-test('끝 가까이에서 멈춰 읽는 동안 답이 자라 48px을 넘으면 표시하고, 내 글을 보내면 뗀다', (t) => {
-  const lab = setup(t, { height: 900 });
-  lab.scroll(lab.bottom - 20);
-  assert.equal(lab.isReading, false);
-  lab.grow(929);
-  assert.ok(lab.isReading);
-  lab.receive(mine('m4', 4));
-  assert.ok(lab.isAtBottom);
-  assert.equal(lab.isReading, false);
-});
-
-test('주제를 바꾸거나 닫거나 화면을 내리면 표시를 떼고, 읽던 주제로 돌아오면 다시 단다', (t) => {
+test('다른 주제에 다녀와도 읽던 자리로 돌아온다', (t) => {
   const lab = setup(t, { height: 900 });
   const items = [mine('m1', 1), agent('m2', 2), writing('m3', 3)];
-  const read = () => { lab.open('t1', items); lab.scroll(300); assert.ok(lab.isReading); };
-  read();
-  lab.open('t2', []);
-  assert.equal(lab.isReading, false, '다른 주제');
   lab.open('t1', items);
-  assert.deepEqual([lab.isReading, lab.top], [true, 300], '읽던 주제');
-  lab.change({ topicId: null, chat: emptyChat(null) });
-  assert.equal(lab.isReading, false, '열린 주제 없음');
-  read();
-  lab.unmount();
-  assert.equal(lab.isReading, false, '화면을 내림');
+  lab.scroll(300);
+  lab.open('t2', []);
+  lab.open('t1', items);
+  assert.equal(lab.top, 300);
 });
 
 // ── 줄에 넘기는 값 ──

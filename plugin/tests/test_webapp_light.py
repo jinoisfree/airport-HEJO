@@ -809,6 +809,14 @@ async def _drawer_project(s: Stage) -> None:
     await pick_project(s.page, s.world.project_id)
 
 
+@scene("drawer-right", "drawer-new", "topic-item", within=DRAWER)
+async def _drawer_right(s: Stage) -> None:
+    await s.env.ok(await s.env.post(f"/projects/{s.project}/topics", {"title": "내일 할 일"}), 201)
+    await s.page.swipe(".chat-scroll", -200, 0)
+    await s.page.shows(css("topic-item"), "내일 할 일")
+    await s.page.until(lambda: s.page.evaluate("document.querySelector('.drawer-panel').getBoundingClientRect().right === innerWidth"), "오른쪽 서랍이 다 열림")
+
+
 @scene("drawer-empty", "drawer-back", "drawer-new", within=".drawer-scroll", before=no_topic)
 async def _drawer_empty(s: Stage) -> None:
     await pick_project(s.page, s.project)
@@ -1301,23 +1309,22 @@ async def size(page: Page, selector: str) -> dict[str, float]:
 @pytest.mark.parametrize("scheme", ["dark", "light"])
 @async_test
 async def test_ac1_sizes_match_the_design(browser, hermes_home, scheme):
-    """답할 것이 하나 있을 때의 펼친 머리. 값은 docs/changes/webapp-drawer/design.md 4.3~4.6절의 것이다."""
+    """답할 것이 하나 있을 때의 머리. 값은 docs/changes/webapp-drawer/design.md 4.3~4.6절의 것이다."""
     async with stage(browser, hermes_home, before=approval_elsewhere) as s:
         await s.page.color_scheme(scheme)
         await s.page.shows(TEXT, ANSWER)
         await s.page.shows(css("header-waiting"), "확인 1")
-        picture = SAFE_AREA["top"] + 115
-        heights = {css("office"): picture, css("header-open"): picture + 29, ".header-line": 28, ".header-pill": 40,
+        heights = {css("office"): 59, css("header-open"): SAFE_AREA["top"] + 68, ".header-line": 59, ".header-pill": 40,
                    css("header-waiting"): 40, css("voice-call"): 40, css("chathead-menu"): 40, css("composer-plus"): 36, SEND: 36}
         boxes = {selector: await size(s.page, selector) for selector in [*heights, "#card", "#chat", "#dock", ".composer-card"]}
         assert {selector: boxes[selector]["height"] for selector in heights} == pytest.approx(heights, abs=0.5)
-        # 그림은 화면 맨 위와 양옆에 닿고, 제목은 그 바로 아래에 있다
+        # 관제실 창은 시계 아래 왼쪽에 있고, 제목은 그 옆에 있다
         office, line = boxes[css("office")], boxes[".header-line"]
-        assert [office["left"], office["top"], office["right"]] == pytest.approx([0, 0, WIDTH], abs=0.5)
-        assert [line["left"], line["top"] - office["bottom"]] == pytest.approx([16, 0], abs=0.5)
+        assert [office["left"], office["top"], office["width"]] == pytest.approx([12, SAFE_AREA["top"] + 3, 84], abs=0.5)
+        assert [line["left"] - office["right"], line["top"] - office["top"]] == pytest.approx([14, 0], abs=0.5)
         # 확인 1, 통화, ⋯는 시계 아래의 한 줄이다
         pill, waiting = boxes[".header-pill"], boxes[css("header-waiting")]
-        assert [pill["top"], waiting["top"]] == pytest.approx([SAFE_AREA["top"] + 4] * 2, abs=0.5)
+        assert [pill["top"], waiting["top"]] == pytest.approx([SAFE_AREA["top"] + 12.5] * 2, abs=0.5)
         assert [WIDTH - pill["right"], pill["left"] - waiting["right"]] == pytest.approx([14, 8], abs=0.5)
         assert [boxes[css(name)]["width"] for name in ("voice-call", "chathead-menu")] == pytest.approx([38, 38], abs=0.5)
         first = await size(s.page, css("message"))
@@ -1473,7 +1480,7 @@ async def test_ac1_the_banner_leaves_the_header_and_the_chat_head_free(browser, 
 
         async def settled() -> bool:
             return (await size(s.page, css("banner")))["top"] >= (await size(s.page, css("header-open")))["bottom"]
-        await s.page.until(settled, "배너가 머리의 그림과 제목 아래에 있음")
+        await s.page.until(settled, "배너가 머리 아래에 있음")
         await s.page.shot("light-banner-place")
 
 

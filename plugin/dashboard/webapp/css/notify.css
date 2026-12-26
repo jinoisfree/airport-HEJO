@@ -32,11 +32,13 @@
 .notify-pair > .btn { flex: 1 1 0; }
 .notify-all { padding-top: 14px; border-top: 1px solid var(--agent-border); }
 
-/* 배너는 머리(base.css의 --head-now) 바로 아래에 떠서 제목과 버튼을 가리지 않는다. 빈 곳은 누름이 지나간다 */
-.notify-stack { --down: calc(var(--head-now) - var(--safe-top) + 4px); position: absolute; top: calc(var(--safe-top) + 4px); right: calc(var(--safe-right) + 8px); left: calc(var(--safe-left) + 8px); pointer-events: none; transform: translateY(var(--down)); transition: transform .2s cubic-bezier(.2, .8, .2, 1); }
+/* 배너는 머리(base.css의 --head) 바로 아래에 떠서 제목과 버튼을 가리지 않는다. 빈 곳은 누름이 지나간다 */
+.notify-stack { --down: calc(var(--head) - var(--safe-top) + 4px); position: absolute; top: calc(var(--safe-top) + 4px); right: calc(var(--safe-right) + 8px); left: calc(var(--safe-left) + 8px); pointer-events: none; transform: translateY(var(--down)); transition: transform .2s cubic-bezier(.2, .8, .2, 1); }
 #app:not([data-phase="ready"]) .notify-stack { --down: 0px; }
 /* 서랍이 열리면 검색칸 아래에 뜬다 */
 #app:has(.drawer[data-open]) .notify-stack { --down: 60px; }
+/* 왼쪽 서랍의 프로젝트 안에서는 '뒤로' 줄도 비운다 */
+#app:has(.drawer[data-open]:where(:not([data-side="right"])) :where(.drawer-path:not([hidden]))) .notify-stack { --down: 108px; }
 /* 결과물 보기의 머리는 56px, 가장 높이 올라온 창의 머리는 72px에서 끝난다 */
 #app .notify-stack[data-low][data-low] { --down: 72px; }
 .notify-place { display: grid; justify-items: center; }

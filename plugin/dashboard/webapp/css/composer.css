@@ -63,7 +63,7 @@
 .composer-plus[aria-expanded="true"] { background: var(--hover); }
 
 /* 더하기 목록. 카드 바로 위에 뜨고 머리 아래까지만 커진다. --plus-edge는 목록이 딛고 선 자리의 화면 속 높이다(composer.js) */
-.composer-plus-list { position: absolute; z-index: 1; bottom: calc(100% + 8px); left: 0; display: grid; width: min(280px, 100%); max-height: max(0px, calc(var(--plus-edge, 100vh) - var(--head-now, 0px) - 24px));
+.composer-plus-list { position: absolute; z-index: 1; bottom: calc(100% + 8px); left: 0; display: grid; width: min(280px, 100%); max-height: max(0px, calc(var(--plus-edge, 100vh) - var(--head, 0px) - 24px));
   padding: 6px; overflow: hidden auto; overscroll-behavior: contain; border: 1px solid var(--field-border); border-radius: 16px; background: var(--field); color: var(--field-ink);
   box-shadow: 0 3px 16px rgb(0 0 0 / .3); transform-origin: 0 100%; animation: composer-rise .14s ease-out; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
 /* 키보드가 열린 가로 화면처럼 카드 위에 자리가 없으면 더하기 버튼 옆에 카드를 덮고 뜬다 */
