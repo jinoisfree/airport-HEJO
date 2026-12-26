@@ -82,7 +82,11 @@ function setup() {
         if (next instanceof Error) throw next;
         return { message: {}, deliveries: [next ?? delivery(`MARK-dlv-${number}`)], recipient_rule: 'mention' };
       },
-      async interrupt(...args) { env.log.push('interrupt'); assert.deepEqual(args, [TOPIC, [HEAD]]); },
+      async interrupt(...args) {
+        env.log.push('interrupt');
+        assert.deepEqual(args, [TOPIC, [HEAD]]);
+        await env.stopHold?.promise;
+      },
       async messages(topicId, options) {
         env.log.push('messages');
         assert.deepEqual([topicId, options], [TOPIC, { limit: 30 }]);
@@ -459,4 +463,85 @@ test('헤드를 확인하는 사이 끊으면 보내지 않는다', async () => 
   await asked;
   await settle();
   assert.deepEqual([env.sent, env.log], [[], []]);
+});
+
+/** 답이 시작된 통화에서 `action`으로 말을 넘기고, 서버의 응답을 기다리는 사이에 끊는다. */
+async function hangUpWhileWaiting(action) {
+  const env = setup();
+  await env.ask('하나');
+  env.on(began('MARK-m', 'MARK-dlv-1'));
+  await env.flush();
+  const waiting = hold();
+  if (action === 'replace') env.stopHold = waiting;
+  else env.sendHold = waiting;
+  const asked = env.ask('옛말', { action });
+  await settle();
+  // 기다리는 사이 앞 답이 끝나도, 끊은 뒤에 턴을 닫으며 알리지 않아야 한다.
+  env.on(completed('MARK-m', 'MARK-dlv-1', '첫 답'));
+  env.desk.close();
+  const seen = () => ({ sent: env.sent.map((item) => item.text), updates: env.updates.length, work: env.work });
+  const before = seen();
+  return {
+    env, asked,
+    async release() {
+      waiting.open();
+      await env.clock.advance(10_000);
+      await asked;
+      assert.deepEqual(seen(), before, '끊은 뒤에는 보내지도 알리지도 않는다');
+    },
+  };
+}
+
+test('앞의 답을 멈추는 사이 끊으면 보내지 않는다', async () => {
+  const { env, asked, release } = await hangUpWhileWaiting('replace');
+  await release();
+  assert.deepEqual(await asked, { error: 'ended' });
+  assert.deepEqual(env.log, ['send', 'interrupt']);
+});
+
+test('끼워 넣는 사이 끊으면 결과가 무엇이든 다시 보내지 않는다', async () => {
+  const outcomes = [
+    failure('invalid', 'invalid_request'), failure('network', 'timeout'),
+    delivery('MARK-steer', { state: 'running', reply: 'MARK-m' }), delivery('MARK-late'),
+  ];
+  for (const outcome of outcomes) {
+    const { env, release } = await hangUpWhileWaiting('append');
+    env.replies = [outcome];
+    await release();
+    assert.deepEqual(env.log, ['send', 'steer']);
+  }
+});
+
+test('끊고 바로 건 새 통화로 옛 통화의 말이 나가지 않는다', async () => {
+  for (const action of ['replace', 'append']) {
+    const { env, release } = await hangUpWhileWaiting(action);
+    const updates = [];
+    const next = createDesk({
+      topicId: TOPIC, head: HEAD, api: env.api, session: env.session, timers: env.clock.timers,
+      newId: () => 'next', confirmHead: async () => true, post: (update) => updates.push(update), onWork: () => {},
+    });
+    const count = env.sent.length;
+    env.replies = action === 'append' ? [failure('invalid', 'invalid_request')] : [];
+    await release();
+    assert.deepEqual(await next.delegate({ prompt: '새말', context: '', route: 'fast', action: 'new' }), { turnId: 't1' });
+    await env.clock.advance(10_000);
+    assert.deepEqual(env.sent.slice(count).map((item) => item.text), ['새말']);
+    assert.deepEqual(updates.map((item) => [item.id, item.state]), [['t1', 'queued']]);  }
+});
+
+test('끊은 뒤에는 기다리던 턴을 닫거나 놓친 글을 다시 읽지 않는다', async () => {
+  const env = setup();
+  env.replies = [delivery('MARK-first'), delivery('MARK-steer', { state: 'running', reply: 'MARK-m' })];
+  await env.ask('하나');
+  env.on(began('MARK-m', 'MARK-first'));
+  await env.ask('그것도', { action: 'append' });
+  env.on(completed('MARK-m', 'MARK-first', '첫 답'));
+  env.messages = failure('network');
+  env.desk.recover();
+  await settle();
+  env.desk.close();
+  const { work } = env;
+  await env.clock.advance(10_000);
+  assert.equal(env.work, work);
+  assert.equal(env.count('messages'), 1);
 });

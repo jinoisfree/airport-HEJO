@@ -65,12 +65,14 @@ export function createDesk({ topicId, head, api, session, timers, newId, confirm
     if (closed) return refused('ended');
     if (!(await confirmHead()) || closed) return refused('ended'); // 확인하는 사이 끊었으면 보내지 않는다.
     if (action === 'replace') await stop(turns);
+    if (closed) return refused('ended'); // 앞의 답을 멈추는 사이 끊었다.
     const target = action === 'append' ? turns.at(-1) : undefined;
     if (target) target.holds += 1; // 덧붙이는 동안은 답이 끝나도 닫지 않는다.
     sending = true;
     onWork();
     const result = await send(text, voice, Boolean(target));
     sending = false;
+    if (closed) return refused('send_failed'); // 끊은 통화의 턴은 더 잇지 않는다.
     if (target) target.holds -= 1;
     const waiting = early;
     early = [];
@@ -136,6 +138,7 @@ export function createDesk({ topicId, head, api, session, timers, newId, confirm
         session.noteDeliveries(value.deliveries);
         return value;
       }
+      if (closed) return null; // 기다리는 사이 끊었으면 새 글로도 다시 보내지 않는다.
       if (!UNSURE_KINDS.includes(error.kind)) return steer ? send(text, voice, false) : null;
     }
     return null;
@@ -244,7 +247,7 @@ export function createDesk({ topicId, head, api, session, timers, newId, confirm
 
   /** 남은 전달이 없으면 턴을 닫는다. 끼워 넣은 전달만 남았으면 따로 답이 시작되는지 잠깐 본다. */
   async function settle(turn) {
-    const canClose = () => turn.holds === 0 && turn.outcome !== null && turns.includes(turn);
+    const canClose = () => !closed && turn.holds === 0 && turn.outcome !== null && turns.includes(turn);
     if (!canClose()) return;
     if (!turn.deliveries.size) return finish(turn, turn.outcome);
     if ([...turn.deliveries.values()].includes(false)) return;
@@ -265,8 +268,9 @@ export function createDesk({ topicId, head, api, session, timers, newId, confirm
   /** 이벤트가 끊겼다 이어졌다. 진행 중인 턴을 최근 글과 맞춘다. */
   async function recover() {
     if (sending) missedWhileSending = true;
-    for (let attempt = 0; attempt < RECOVER_ATTEMPTS && !closed; attempt += 1) {
+    for (let attempt = 0; attempt < RECOVER_ATTEMPTS; attempt += 1) {
       if (attempt > 0) await sleep(RECOVER_MS);
+      if (closed) return;
       for (const turn of turns) for (const reply of turn.replies) reply.text.willFetch();
       const { ok, value } = await session.request(() => api.messages(topicId, { limit: RECENT_MESSAGES }));
       if (closed) return;
