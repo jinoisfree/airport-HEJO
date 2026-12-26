@@ -18,7 +18,7 @@
 
 | 영역 | 결정 |
 |---|---|
-| 관제실 그림 | 화면 맨 위까지 이어지는 전체 배경. 책상 끝까지 보이고 제목과 상태는 그림 바로 아래에 둔다. 크기는 나중에 쉽게 바꿀 수 있게 한다 |
+| 관제실 그림 | 머리 왼쪽의 둥근 네모 창(84×59). 제목과 상태는 그 옆에 둔다. 2026-12-26 실제 아이폰 화면을 보고 바꿨다. 처음에는 화면 맨 위까지 이어지는 배경이었는데, 홈 화면 앱은 상태 막대 아래에서 시작해 그림의 윗부분이 잘렸다(까닭은 3절) |
 | 대화 | 최대한 깔끔하고 넓게. 헤드와 1:1이면 답의 이름과 얼굴을 뺀다. 직원이 여럿이면 남긴다. 시각·평가·복사는 답 아래에 두고, 지난 답은 누르면 나온다 |
 | 단추 | 통화와 ⋯는 한 알약. `확인 N`은 답할 것이 있을 때만. ☰ 단추는 없다. 편명·상태판·대화 복사·금고는 ⋯ 안에 둔다 |
 | 입력창 | ＋, 모델, 사용량, 보내기만 보인다. 추론·허용·지난 글 불러오기는 ＋ 안에 둔다 |
@@ -33,7 +33,6 @@
 
 에이전트가 정하고 사용자에게 알린 것:
 
-- 지난 글을 볼 때와 키보드가 열릴 때 그림이 얇게 접히고, 맨 아래로 오면 펼쳐진다.
 - 헤드가 아닌 직원이라도 혼자 있는 프로젝트의 답에는 이름과 얼굴을 뺀다. "직원이 여럿이면 남긴다"의 반대쪽이고, 제목 줄에 프로젝트 이름이 보인다. 그 한 명이 아닌 직원의 글이 섞여 있으면 그 글에는 이름과 얼굴을 보인다.
 
 ## 2. 요구와 수락 기준
@@ -63,11 +62,12 @@
 | AC-3.7 | (뺌) 서랍에는 관제실 그림을 두지 않는다. 검색칸부터 시작한다 | web |
 | AC-3.8 | 최근 대화는 처음에 4줄이고 `더 보기`를 누르면 받은 것(30줄까지)이 모두 나온다. 4줄 이하면 단추가 없다 | node, web |
 | REQ-4 머리 | | |
-| AC-4.1 | 맨 아래를 볼 때 그림은 화면 맨 위부터 책상 끝까지 보이고, 제목과 상태는 그 아래에 있다. 대화는 그 뒤로 지나가며 글자가 비치지 않는다 | web(낮·밤 그림 확인) |
-| AC-4.2 | 위의 글을 볼 때, 키보드가 열렸을 때, 답할 카드가 있을 때, 가로 화면에서는 접힌다. 접히고 펴질 때 대화의 스크롤 자리와 본문 높이는 0px 바뀐다 | web, 손 |
+| AC-4.1 | 관제실 창, 제목과 상태, 단추들이 한 줄에 가운데를 맞춰 선다. 일하는 동안에만 창에 초록 테두리가 있다. 대화는 머리 뒤로 지나가며 글자가 비치지 않는다 | web(낮·밤 그림 확인) |
+| AC-4.2 | 지난 글을 볼 때, 키보드가 열렸을 때, 답할 카드가 있을 때에도 머리의 높이와 대화의 스크롤 자리가 그대로다. 폭 374px 이하나 높이 520px 이하에서만 낮아진다 | web, webkit |
 | AC-4.3 | 상태 글은 연결 문제가 먼저다. 헤드 대화면 관제실 상태, 다른 프로젝트면 프로젝트 이름과 상태다 | web |
 | AC-4.4 | `확인 N`은 모든 프로젝트에서 답할 주제의 수이고 0이면 없다. 하나면 바로 그 주제를, 여럿이면 목록을 연다 | web, node `store.test.mjs` |
 | AC-4.5 | ⋯ 안에 편명·상태·대화 복사·금고(헤드 프로젝트만)·이름 바꾸기·보관·삭제가 있고 모두 동작한다. 통화 단추의 동작은 전과 같다 | web |
+| AC-4.6 | 손으로 쓰는 동안 단추에 초점 테두리가 보이지 않는다. 자판의 Tab으로 옮겨 다닐 때와 글 쓰는 칸에는 보인다 | web |
 | REQ-5 대화 | | |
 | AC-5.1 | 멤버가 한 명인 프로젝트에서 그 직원의 답에는 이름과 얼굴이 보이지 않는다. 화면 낭독기에는 이름이 남는다. 멤버가 둘 이상이거나 다른 직원의 글이면 보인다 | node `chatrow.test.mjs`, web |
 | AC-5.2 | 시각·평가·복사는 답 아래에 있다. 마지막 답은 늘 보이고 지난 답은 누르면 나온다. 링크·단추를 누르거나 글자를 고르는 중에는 바뀌지 않는다 | node, web |
@@ -77,7 +77,7 @@
 | AC-6.1 | 보이는 것은 ＋, 모델, 사용량, 보내기(또는 멈춤)다. ＋를 눌러도 키보드가 닫히지 않으며 파일 첨부·지난 글 불러오기·추론·허용이 모두 동작한다 | node `composer.test.mjs`, web |
 | REQ-7 품질 | | |
 | AC-7.1 | 대화 화면의 모든 단추는 44px 이상 누를 수 있고 320·375·393·430px, 가로 화면에서 겹치거나 넘치지 않는다 | web |
-| AC-7.2 | 서랍을 여닫고 접힐 때 `transform`·`opacity`·`clip-path`만 움직인다. 느린 기기 시험에서 이전의 화면 부드러움 기준을 지킨다. 움직임 줄이기 설정을 따른다 | web `test_webapp_smooth.py`, webkit |
+| AC-7.2 | 서랍을 여닫을 때 `transform`·`opacity`만 움직인다. 느린 기기 시험에서 이전의 화면 부드러움 기준을 지킨다. 움직임 줄이기 설정을 따른다 | web `test_webapp_smooth.py`, webkit |
 | AC-7.3 | 기존 기능 시험이 새 화면에서도 통과한다. 화면 구조가 바뀐 부분만 고치고 기능 기대값은 낮추지 않는다 | 전체 |
 
 ## 3. 구조와 대안
@@ -85,7 +85,8 @@
 - **서랍은 대화를 덮는다.** 대화를 옆으로 밀어내는 안은 뺐다. 대화의 조상에 `transform`을 걸면 `.menu`의 고정 자리와 입력창의 유리가 깨진다.
 - **최근 목록은 서버가 고른다.** 앱이 프로젝트마다 주제를 읽어 모으는 안은 프로젝트 수만큼 요청이 늘고 편명순 쪽수 나눔과 맞지 않아 뺐다.
 - **밀기는 `touch-action: pan-y`와 포인터 이벤트로 받는다.** 막을 수 있는 `touchmove`를 거는 안은 세로 스크롤이 매번 코드를 기다리므로 뺐다.
-- **머리는 대화 위에 뜬다.** 접힘은 머리의 그림만 바꾸고 대화의 여백은 늘 펼친 높이로 둔다. 접힐 때 대화의 높이를 바꾸는 안은 읽던 자리가 흔들려 뺐다.
+- **머리는 대화 위에 뜨고 높이가 바뀌지 않는다.** 얇아서 접을 필요가 없다. 지난 글을 볼 때 접던 처음 구조(`--fold`, `data-reading`)는 없앴다.
+- **그림을 화면 맨 위까지 잇지 않는다.** 그러려면 `black-translucent`로 아이콘을 다시 추가해야 하고, iOS 27.3에서도 고쳐지지 않은 결함(WebKit 313800) 때문에 화면 맨 아래에 쓰지 못하는 띠가 남는다.
 
 자료 흐름: `GET /recent-topics` → session.js(`readRecents`, `findTopics`) → store의 `recents`·`found` → drawer.js. 이벤트 `topic.updated`·`message.created`가 두 목록을 갱신한다. 주제 열기·이름·보관·삭제는 기존 session 함수를 그대로 쓴다.
 
@@ -171,34 +172,28 @@ mountDrawer(byId('drawer'), deps, { room: byId('room'), office });
 - `#room`과 그 안의 스크롤 상자는 `touch-action: pan-y pinch-zoom`이다.
 - sheet.js: 창의 인자에 `from`(요소)이 있으면 그것을 연 단추로 삼는다. 서랍 안의 누름도 기억하고 초점을 돌려준다.
 
-CSS 변수(base.css의 `:root`와 `#app`):
+CSS 변수(base.css의 `:root`):
 
 | 이름 | 값 | 뜻 |
 |---|---|---|
-| `--pic-h` | `max(150px, calc(var(--safe-top) + 115px))` | 그림 높이. 크기를 바꿀 때 이 줄만 고친다 |
-| `--head-open` | `calc(var(--pic-h) + 29px)` | 펼친 머리의 아래 끝(화면 맨 위부터) |
-| `--head-fold` | `calc(var(--safe-top) + 52px)` | 접힌 머리의 아래 끝 |
-| `--fold` | 0 또는 1 | 접힘. 접는 조건은 base.css 한 곳에만 있다 |
-| `--head-now` | 위 셋으로 계산 | 지금 머리의 아래 끝 |
+| `--head-h` | 68px. 폭 374px 이하나 높이 520px 이하에서는 52px | 머리의 높이. 관제실 창과 제목의 크기도 이 값을 따른다 |
+| `--head` | `calc(var(--safe-top) + var(--head-h))` | 머리의 아래 끝(화면 맨 위부터) |
 | `--soft` | 낮 `0 1px 2px rgb(36 50 74 / .07), 0 4px 16px rgb(36 50 74 / .06)`, 밤 `0 1px 2px rgb(0 0 0 / .2), 0 4px 16px rgb(0 0 0 / .18)` | 옅은 그림자 |
-
-접는 조건: `:root[data-keyboard="open"]`, `#room[data-reading]`, `.approval-card`나 `.secure-card`가 있음, 높이 600px 이하의 가로 화면(이때 `--head-open`도 접힌 값이다. 왼쪽 240px 칸은 없앤다). `data-reading`은 chat.js가 단다.
 
 ### 4.4 머리 (H)
 
-- 그림: 너비는 `max(100%, 그림 높이에 맞는 폭)`, 바닥 맞춤, 마스크 `linear-gradient(#000 94%, transparent)`, 둥근 모서리·테두리·TWR 표는 없다. 맨 위 74px에 배경색 88%(30% 지점)에서 투명으로 가는 막을 덮어 시계가 읽히게 한다. 폭이 600px보다 넓으면 그림 폭을 420px로 묶어 가운데에 두고 양옆을 흐린다(600px로 두면 고양이 머리가 잘린다).
-- 제목 줄: 왼쪽 16px(안전영역 더함). 펼침은 제목 19px·상태 13px이 그림 아래에, 접힘은 제목 17px이 알약과 같은 줄에 온다. 긴 제목은 한 줄로 줄이고 `확인 N`이나 알약과 겹치지 않는다.
-- 알약: 안전영역에서 4px 아래, 오른쪽 14px, 높이 40px, 반경 20px, 단추 38×40, 아이콘 19px. 바탕은 낮 `#fff` 88%, 밤 `rgb(30 44 68 / .88)`. 누르는 자리는 44px.
+- 관제실 창: 왼쪽 12px, 위 3px(안전영역 더함), 84×59, 반경 18px, 옅은 그림자. 그림의 폭은 창의 159.5%이고 왼쪽 -15.5%, 아래 -5%로 잘라 고양이와 노트북이 차게 한다. 일하는 동작(`work`·`glasses`)이면 배경색 1px 밖에 `--ok` 2px 테두리를 두른다.
+- 제목과 상태: 창에서 14px 오른쪽의 두 줄. 제목 17px 굵게와 새 글의 점, 그 아래 상태 12.5px. 긴 제목은 한 줄로 줄이고 `확인 N`이나 알약과 겹치지 않는다.
+- 알약: 창과 가운데를 맞춤, 오른쪽 14px, 높이 40px, 반경 20px, 단추 38×40, 아이콘 19px. 바탕은 낮 `#fff` 88%, 밤 `rgb(30 44 68 / .88)`. 누르는 자리는 44px.
 - `확인 N`: 알약 왼쪽 옆, 높이 40px, 바탕 `#f2a900`, 글자 `#1a1400` 13px 굵게.
-- 접힘: 그림을 옅게 흐린 막(배경색 62%, 5px 흐림)을 겹침 투명도로 나타내고, 아래쪽은 `clip-path`로 자른다. 흐림 값은 움직이지 않는다. 0.2초. 머리의 아래 끝에서 16px에 걸쳐 대화가 사라진다. 이 막은 머리가 그리며 대화에는 mask를 쓰지 않는다.
+- 머리의 아래 끝에서 16px에 걸쳐 대화가 사라진다. 이 막은 머리가 그리며 대화에는 mask를 쓰지 않는다.
 - 일하는 중(`BOARDING`이거나 관제실이 일하는 동작)이면 상태 글이 `--ok` 색이다.
 - 대화 복사의 결과는 `ui.toast`로 알린다. `topicmenu`의 인자는 `{ topicId, from? }`다. 복사와 금고는 `topicId`가 열린 주제일 때만 보인다. 주제는 `session.topicOf`로 찾고 보관 여부는 `topic.archived`로 본다.
 
 ### 4.5 대화와 말풍선 (C, R)
 
-- `.chat-body` 여백: 위 `calc(var(--head-open) + 13px)`, 좌우 12px. 접혀도 바꾸지 않는다. `.chat-stage::before`의 위쪽 막은 없앤다.
-- `.chat-scroll`에 `scroll-padding-top: calc(var(--head-fold) + 6px)`. chat.js의 `HOLD_PX`는 이 계산값으로 바꾼다. 보임 판정(`sight`)의 위쪽도 접힌 머리만큼 뺀다. 읽기 실패 줄은 `--head-now` 아래에, 빈 화면은 `--head-open` 아래에 둔다.
-- `#room[data-reading]`: 따라가지 않고 맨 아래에서 48px 넘게 떨어졌을 때 단다. 따라가기 시작하거나 주제가 바뀌거나 주제가 없으면 뗀다.
+- `.chat-body` 여백: 위 `calc(var(--head) + 13px)`, 좌우 12px. `.chat-stage::before`의 위쪽 막은 없앤다.
+- `.chat-scroll`에 `scroll-padding-top: calc(var(--head) + 6px)`. chat.js의 `HOLD_PX`는 이 계산값으로 바꾼다. 보임 판정(`sight`)의 위쪽도 머리만큼 뺀다. 읽기 실패 줄과 빈 화면은 `--head` 아래에 둔다.
 - C는 `row.update(message, context)`의 context에 `isSolo`(그 프로젝트의 멤버가 한 명이고 글쓴이가 그 직원)와 `isLatest`(마지막 답)를 넘긴다. R이 그것으로 그린다.
 - 말풍선: 글자 15.5px, 줄 1.55, 줄 간격 14px. 답은 여백 11px 15px 12px, 테두리 없음, 반경 20/20/20/6, `--soft`. 내 글은 여백 9px 15px, 반경 20/20/6/20, 최대 82%. 시각 11.5px, 도구 폭 36px.
 - 표: 폭 100%, 칸 여백 8px 6px, 첫 칸 왼쪽 0, 가로줄만, 마지막 줄은 줄 없음, 머리글은 옅은 색 0.9em, `nowrap`. 긴 글이 든 칸은 최대 폭을 두어 줄을 바꾼다.
@@ -256,7 +251,7 @@ bindSwipe({ room, panel, shade, window, isOpen, isBlocked, onDrag, onEnd }) → 
 | S | 최근 목록 경로 | `plugin/hejo_app/api.py`, `plugin/hejo_app/service.py`, `plugin/tests/test_recent_topics.py`(새), `plugin/tests/test_contract_examples.py`(정규식과 11→12) |
 | D | 상태와 통신 | `W/js/contract.js`, `api.js`, `store.js`, `session.js`, `ui.js`, `N/api·store·session·ui.test.mjs` |
 | H | 머리·관제실·⋯ | `W/js/views/header.js`, `office.js`, `chathead.js`, `voice.js`, `W/js/office/player.js`, `W/css/header·office·chathead·voice.css`, `N/office-player.test.mjs` |
-| C | 대화 스크롤과 접힘 | `W/js/views/chat.js`, `W/css/chat.css`, `N/chat.test.mjs` |
+| C | 대화 스크롤 | `W/js/views/chat.js`, `W/css/chat.css`, `N/chat.test.mjs` |
 | R | 말풍선과 표 | `W/js/views/chatrow.js`, `W/css/chatrow.css`, `W/css/markdown.css`, `N/chatrow.test.mjs` |
 | I | 입력창 | `W/js/views/composer.js`, `W/js/views/settings.js`, `W/css/composer.css`, `W/css/settings.css`, `N/composer.test.mjs`, `N/settings.test.mjs` |
 | G | 밀기 | `W/js/swipe.js`(새), `N/swipe.test.mjs`(새) |
@@ -286,7 +281,7 @@ bindSwipe({ room, panel, shade, window, isOpen, isBlocked, onDrag, onEnd }) → 
 2. 서버 시험: `test_recent_topics.py`, `test_contract_examples.py`, `test_ac4_projects_topics.py`, `test_webapp_static.py`, 그다음 플러그인 전체
 3. 화면 시험: `test_webapp_drawer.py`, `test_webapp_light.py`, `test_webapp_browser.py`, `test_webapp_office.py`. `test_webapp_smooth.py`는 다른 시험이 끝난 뒤 이 대화가 혼자 돌린다
 4. `bash scripts/webapp/check-webkit.sh`. 모니터가 켜져 있고 잠겨 있지 않아야 한다. 못 돌리면 미실행으로 적는다
-5. 낮·밤, 펼침·접힘, 서랍, ＋ 목록, 여러 직원, 긴 표, 320px, 가로 화면을 그림으로 뽑아 시안과 맞춰 본다
+5. 낮·밤, 서랍, ＋ 목록, 여러 직원, 긴 표, 320px, 가로 화면을 그림으로 뽑아 시안과 맞춰 본다
 6. `python3 -I scripts/check-examples.py`, `bash scripts/check-private.sh`
 7. 플러그인 전체 시험은 공용 시험 실행 도구로 돌리고, 화면 시험은 이 컴퓨터에서 돌린다
 
@@ -296,7 +291,7 @@ bindSwipe({ room, panel, shade, window, isOpen, isBlocked, onDrag, onEnd }) → 
 
 | 위험 | 대응 |
 |---|---|
-| 실제 아이폰에서만 알 수 있는 것: 밀기의 손맛, 사파리 탭의 뒤로 가기, 맨 위 띠(`#topedge`)와 그림의 충돌, 접힘의 부드러움 | 배포 뒤 사용자가 확인할 목록으로 보고한다. 값은 한곳에 모아 바로 고칠 수 있게 한다 |
+| 실제 아이폰에서만 알 수 있는 것: 밀기의 손맛, 사파리 탭의 뒤로 가기 | 배포 뒤 사용자가 확인할 목록으로 보고한다. 값은 한곳에 모아 바로 고칠 수 있게 한다 |
 | 아직 main에 없는 `hejo/head-sms`가 웹앱 파일과 화면 시험 17개를 고쳤다 | 먼저 들어간 쪽을 나중에 합치는 쪽이 받는다. 시작과 커밋 직전에 origin/main을 다시 확인한다 |
 | `test_webapp_light.py`가 커서 T1이 가장 오래 걸릴 수 있다 | 도우미(`open_sheet`, `pick_project`, `open_topic`, `live`)를 먼저 고쳐 나머지 참조를 줄인다 |
 | 되돌리기 | 저장 형식이 그대로라 커밋을 되돌리면 이전 화면으로 돌아간다 |

@@ -38,7 +38,7 @@ NAME = ROW + " .drawer-name"
 INPUT, SEND, TEXT, TITLE = css("composer-input"), css("composer-send"), css("message-text"), css("topic-title")
 SCROLLER = "document.querySelector('.chat-scroll')"
 BUSY = {"error": {"code": "hermes_unavailable", "message": "시험용 장애", "details": {}}}
-PIC_H, HEAD_OPEN, HEAD_FOLD = SAFE_AREA["top"] + 115, SAFE_AREA["top"] + 144, SAFE_AREA["top"] + 52  # base.css의 머리 변수
+HEAD_BOTTOM = SAFE_AREA["top"] + 68  # base.css의 --head
 LANDSCAPE = {"width": HEIGHT, "height": WIDTH, "insets": {"top": 0, "bottom": 21, "left": 59, "right": 59}}
 
 NARROW = "표가 좁아요. [안내 문서](https://example.com/guide)를 봐 주세요.\n\n| 때 | 할 일 |\n| --- | --- |\n| 오전 | 회의 |\n| 오후 | 초안 |"
@@ -248,12 +248,6 @@ async def head_bottom(page: Page) -> float:
     return await page.evaluate(f"document.querySelector({json.dumps(OPEN)}).getBoundingClientRect().bottom")
 
 
-async def folds(page: Page, isFolded: bool) -> None:
-    """머리가 접히거나 펴진 모양으로 멈췄다."""
-    await becomes(page, "getComputedStyle(document.getElementById('app')).getPropertyValue('--fold').trim()", str(int(isFolded)), "접힘")
-    await settled(page)
-
-
 # -- 손가락 --------------------------------------------------------------------------------------------------------
 async def touch(page: Page, kind: str, *points: tuple[float, float]) -> None:
     await page.call("Input.dispatchTouchEvent", {"type": kind, "touchPoints": [{"x": x, "y": y, "id": n} for n, (x, y) in enumerate(points)]})
@@ -314,7 +308,7 @@ async def never_opens(page: Page, what: str) -> AsyncIterator[None]:
 
 
 async def open_drawer(page: Page) -> None:
-    await tap_at(page, 60, HEAD_FOLD + 20 if await head_bottom(page) > HEAD_FOLD + 40 else HEAD_FOLD - 20)
+    await tap_at(page, 50, await head_bottom(page) - 30)
     await is_open(page)
 
 
@@ -489,10 +483,11 @@ async def test_ac2_3_tapping_the_picture_or_the_title_opens_and_every_way_out_re
     async with opened(browser, hermes_home) as s:
         page = s.page
         focus = "document.activeElement?.dataset?.testid ?? null"
+        ring = "getComputedStyle(document.activeElement).outlineStyle"
         assert await page.attrs(OPEN, "aria-expanded") == ["false"]
         title = await page.box(TITLE)
         ways = (
-            ("그림", (120, 140), lambda: press(page, "Escape")),
+            ("관제실 창", (50, SAFE_AREA["top"] + 30), lambda: press(page, "Escape")),
             ("제목", (title["x"] + 20, title["y"] + title["height"] / 2), lambda: tap_at(page, 370, 600)),
             ("상태 글", (250, title["y"] + title["height"] / 2), lambda: drag(page, (250, 600), -200)),
         )
@@ -504,7 +499,13 @@ async def test_ac2_3_tapping_the_picture_or_the_title_opens_and_every_way_out_re
             await leave()
             await is_closed(page)
             assert await page.evaluate(focus) == "header-open", name
+            assert await page.evaluate(ring) == "none", name  # 손으로 쓰는 동안에는 머리에 테두리가 생기지 않는다
         assert s.server.count("GET", RECENT) == 1 + len(ways)  # 연결할 때와 열 때마다 한 번. 닫을 때는 읽지 않는다
+        await press(page, "Tab")
+        await press(page, "Tab", shift=True)
+        assert [await page.evaluate(focus), await page.evaluate(ring)] == ["header-open", "solid"]  # 자판으로 옮겨 다닐 때는 보인다
+        await tap_at(page, 200, 500)
+        assert await page.evaluate(f"getComputedStyle(document.querySelector({json.dumps(OPEN)})).outlineStyle") == "none"
 
 
 @async_test
@@ -514,7 +515,7 @@ async def test_ac2_4_opening_keeps_the_place_the_draft_and_following_and_closes_
         await page.shows(TEXT, "30번 글.")
         await page.type(INPUT, "쓰던 글")
         await keyboard(page, 480)
-        await folds(page, True)
+        await settled(page)
         await drag(page, (60, 250), 170)
         await is_open(page)
         assert await page.evaluate("document.activeElement.dataset.testid") == "drawer"  # 입력칸의 초점이 빠져 키보드가 닫힌다
@@ -522,7 +523,7 @@ async def test_ac2_4_opening_keeps_the_place_the_draft_and_following_and_closes_
         await close_drawer(page)
 
         await page.evaluate(f"{SCROLLER}.scrollTop -= 900")
-        await folds(page, True)
+        await settled(page)
         state =f"[{SCROLLER}.scrollTop, {SCROLLER}.scrollHeight, document.querySelector({json.dumps(INPUT)}).value]"
         before = await page.evaluate(state)
         assert before[2] == "쓰던 글"
@@ -1124,82 +1125,79 @@ OFFICE_TEXT = "document.querySelector('.office').getAttribute('aria-label').repl
 
 
 # -- REQ-4 머리 ---------------------------------------------------------------------------------------------------
-async def head_line(page: Page) -> dict[str, float]:
-    return await page.evaluate("""(() => {
-        const box = (name) => document.querySelector(name).getBoundingClientRect();
-        const pill = box('.header-pill'), title = box('.header-title'), tools = box('#headtools');
-        return {picture: box('.office').top, desk: box('.office-canvas').bottom, title: title.top, titleRight: title.right,
-            titleMiddle: (title.top + title.bottom) / 2, pillMiddle: (pill.top + pill.bottom) / 2, tools: tools.left, button: box('.header-open').bottom};
+async def head_stays(page: Page, height: int = 68, top: int = SAFE_AREA["top"], left: int = 12) -> None:
+    """관제실 창, 제목과 상태, 단추들이 한 줄에 가운데를 맞춰 서고 겹치지 않는다."""
+    await settled(page)
+    box = await page.evaluate("""(() => {
+        const box = (name) => document.querySelector(name).getBoundingClientRect(), middle = ({top, bottom}) => (top + bottom) / 2;
+        const office = box('.office'), line = box('.header-line'), pill = box('.header-pill'), tools = box('#headtools');
+        return {button: box('.header-open').bottom, office: [office.left, office.top, office.width, office.height],
+            middles: [office, line, pill].map(middle), gaps: [line.left - office.right, tools.left - box('.header-title').right, tools.left - box('.header-status').right]};
     })()""")
+    assert box["button"] == top + height, box
+    assert box["office"] == pytest.approx([left, top + 3, (height - 9) * 84 / 59, height - 9], abs=0.5), box
+    assert max(box["middles"]) - min(box["middles"]) < 1 and min(box["gaps"]) >= 9, box
 
 
-async def is_unfolded(page: Page) -> None:
-    await folds(page, False)
-    line = await head_line(page)
-    assert (line["picture"], line["desk"], line["button"]) == (0, PIC_H, HEAD_OPEN), line
-    assert PIC_H <= line["title"] < HEAD_OPEN, line
-
-
-async def is_folded(page: Page, bottom: float = HEAD_FOLD) -> None:
-    await folds(page, True)
-    line = await head_line(page)
-    assert line["button"] == bottom, line
-    assert abs(line["titleMiddle"] - line["pillMiddle"]) < 2 and line["titleRight"] <= line["tools"], line
-
-
-SAMPLE = """(async (jump) => {
+SAMPLE = """(async (distance) => {
     const scroller = document.querySelector('.chat-scroll'), body = scroller.querySelector('.chat-body'), row = body.querySelector('.chatrow');
-    scroller.scrollTop = jump === null ? scroller.scrollHeight : scroller.scrollHeight - scroller.clientHeight - jump;
-    const app = document.getElementById('app'), seen = new Set(), folds = new Set();
+    scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight - distance;
+    const seen = new Set();
     for (const end = performance.now() + 450; performance.now() < end;) {
-        seen.add([scroller.scrollTop, scroller.scrollHeight, body.offsetHeight, row.getBoundingClientRect().top].join());
-        folds.add(getComputedStyle(app).getPropertyValue('--fold').trim());
+        seen.add([scroller.scrollTop, scroller.scrollHeight, body.offsetHeight, row.getBoundingClientRect().top, document.querySelector('.header-open').offsetHeight].join());
         await new Promise(requestAnimationFrame);
     }
-    return {places: seen.size, folds: [...folds]};
+    return seen.size;
 })(%s)"""
 
 
 @async_test
-async def test_ac4_2_the_head_folds_for_each_reason_without_moving_the_chat(browser, hermes_home):
+async def test_ac4_2_the_head_keeps_its_place_and_never_moves_the_chat(browser, hermes_home):
     async with opened(browser, hermes_home, before=long_chat) as s:
         page = s.page
         await page.shows(TEXT, "30번 글.")
-        await is_unfolded(page)
-        assert await page.evaluate(SAMPLE % 40) == {"places": 1, "folds": ["0"]}  # 48px까지는 맨 아래로 본다
-        moved = await page.evaluate(SAMPLE % 70)
-        assert moved["places"] == 1 and moved["folds"][-1] == "1", moved  # 접히는 동안 자리와 높이가 한 값이다
-        await is_folded(page)
-        moved = await page.evaluate(SAMPLE % "null")
-        assert moved["places"] == 1 and moved["folds"][-1] == "0", moved
-        await is_unfolded(page)
+        await head_stays(page)
+        for distance in (40, 70, 700, 0):
+            assert await page.evaluate(SAMPLE % distance) == 1, distance  # 지난 글을 보아도 머리와 대화의 자리가 한 값이다
         await page.swipe(".chat-scroll", 0, 300)  # 손가락으로 지난 글을 본다
-        await is_folded(page)
+        await head_stays(page)
         await page.tap(css("chat-latest"))
-        await is_unfolded(page)
 
         await page.tap(INPUT)
         await keyboard(page, 480)
-        await is_folded(page)
+        await head_stays(page)
         await page.evaluate("document.activeElement.blur()")
         await keyboard(page, None)
-        await is_unfolded(page)
 
         await s.waits(s.topic, HEAD, Approval(request_id="req_here"))
         await page.shows(css("approval-card"))
-        await is_folded(page)
+        await head_stays(page)
         await page.tap(css("approval-allow_once"))
         await page.gone(css("approval-card"))
         await s.env.idle()
-        await is_unfolded(page)
 
-        await resize(page, 700, 900, {"top": 0, "bottom": 0, "left": 0, "right": 0})  # 넓으면 그림만 폰 크기로 가운데에 둔다
-        await folds(page, False)
-        office = await page.box(".office")
-        assert (office["left"], office["top"], office["width"]) == (140, 0, 420), office
+        await resize(page, 700, 900, {"top": 0, "bottom": 0, "left": 0, "right": 0})
+        await head_stays(page, top=0)
+        await resize(page, 320, 693)  # 아주 좁거나 낮으면 줄어든다
+        await head_stays(page, 52)
         await resize(page, **LANDSCAPE)
-        await is_folded(page, 52)
-        assert await page.evaluate("getComputedStyle(document.querySelector('.chat-body')).paddingTop") == "65px"  # 접힌 52 + 13. 펼친 만큼 비우지 않는다
+        await head_stays(page, 52, top=0, left=71)
+        assert await page.evaluate("getComputedStyle(document.querySelector('.chat-body')).paddingTop") == "65px"  # 머리 52 + 13
+
+
+@async_test
+async def test_ac4_1_the_window_is_ringed_only_while_the_head_works(browser, hermes_home):
+    async with opened(browser, hermes_home) as s:
+        page, ring = s.page, "getComputedStyle(document.querySelector('.office')).boxShadow.includes('0px 0px 0px 3px')"
+        await becomes(page, ring, False, "쉴 때의 테두리")
+        gate = Gate()
+        s.fake.script(HEAD, Delta("살펴보고 있어요."), Wait(gate), Complete(text="다 봤어요."))
+        await send(s.env, s.topic, "일정을 정리해 줘")
+        await becomes(page, ring, True, "일할 때의 테두리", 15)
+        assert await page.attrs(css("stream-state"), "data-tone") == ["working"]
+        gate.open()
+        await s.env.idle()
+        await becomes(page, ring, False, "다시 쉴 때의 테두리", 15)
 
 
 async def many_chips(s: Room) -> None:
@@ -1207,31 +1205,22 @@ async def many_chips(s: Room) -> None:
 
 
 @async_test
-async def test_ac4_1_keyboard_focus_never_stays_behind_the_open_head(browser, hermes_home):
+async def test_ac4_1_keyboard_focus_never_stays_behind_the_head(browser, hermes_home):
     async with opened(browser, hermes_home, before=many_chips) as s:
         page, chips = s.page, "[...document.querySelectorAll('.artifact-chip')]"
         await page.shows(css("artifact-chip", state="saved"), "자료 10")
-        await is_unfolded(page)
-        # 맨 아래에서 위쪽이 머리 아래로 나온 첫 칩에 초점을 둔다. 바로 앞의 칩은 위쪽이 머리 뒤에 있다.
-        at = await page.evaluate(f"(() => {{ const at = {chips}.findIndex((el) => el.getBoundingClientRect().top >= {HEAD_OPEN}); {chips}[at].focus({{preventScroll: true}}); return at; }})()")
+        await settled(page)
+        # 위쪽이 머리 아래로 나온 첫 칩에 초점을 두고, 바로 앞의 칩을 머리 뒤에 반쯤 숨긴다.
+        at = await page.evaluate(f"(() => {{ const at = {chips}.findIndex((el) => el.getBoundingClientRect().top >= {HEAD_BOTTOM}); {chips}[at].focus({{preventScroll: true}}); return at; }})()")
         top = f"{chips}[{at - 1}].getBoundingClientRect().top"
-        assert at > 0 and await page.evaluate(top) < HEAD_OPEN
-        # 접힌 머리만 피하던 때에는 접힌 머리와 펼친 머리 사이에 그대로 남았다. 그 자리의 칩으로 본다.
-        await page.evaluate(f"{SCROLLER}.scrollTop += {await page.evaluate(top)} - {HEAD_FOLD + 40}")
-        await is_unfolded(page)
-        assert HEAD_FOLD + 6 < await page.evaluate(top) < HEAD_OPEN - 6
+        assert at > 0
+        await page.evaluate(f"{SCROLLER}.scrollTop += {await page.evaluate(top)} - {HEAD_BOTTOM - 20}")
+        await settled(page)
+        assert await page.evaluate(top) < HEAD_BOTTOM
         await press(page, "Tab", shift=True)
         assert await page.evaluate(f"{chips}.indexOf(document.activeElement)") == at - 1
         await settled(page)
-        edge = await page.evaluate("""(() => {
-            const probe = document.createElement('div');
-            probe.style.cssText = 'position: absolute; visibility: hidden; height: var(--head-now)';
-            document.getElementById('app').append(probe);
-            const { height } = probe.getBoundingClientRect();
-            probe.remove();
-            return height;
-        })()""")
-        assert edge in (HEAD_OPEN, HEAD_FOLD) and await page.evaluate(top) > edge
+        assert await page.evaluate(top) > HEAD_BOTTOM
 
 
 @pytest.mark.parametrize("scheme", ["dark", "light"])
@@ -1251,9 +1240,9 @@ async def test_ac4_1_the_chat_passes_behind_the_head_without_showing_through(bro
             await page.evaluate(f"document.querySelector('.chat-list').style.visibility = {json.dumps('' if isShown else 'hidden')}")
             await frames(page)
 
-        for name, scroll in (("open", 20), ("fold", 700)):
+        for name, scroll in (("end", 20), ("past", 700)):
             await page.evaluate(f"{SCROLLER}.scrollTop = {SCROLLER}.scrollHeight - {SCROLLER}.clientHeight - {scroll}")
-            await folds(page, name == "fold")
+            await settled(page)
             await page.shot(f"head-{name}-{scheme}")
             bottom = await head_bottom(page)
             behind = "[...document.querySelectorAll('.chatrow')].filter((el) => { const {top, bottom} = el.getBoundingClientRect(); return top < %s && bottom > 0; }).length"
@@ -1598,9 +1587,8 @@ async def test_ac7_1_every_button_can_be_pressed_and_nothing_overflows(browser, 
         await page.tap(css("composer-plus"))
         await page.gone(css("composer-attach"))
         await page.evaluate(f"{SCROLLER}.scrollTop -= 150")
-        await folds(page, True)
         await fits("지난 글", "chat-latest", *head)
-        await page.shot(f"folded-{size}")
+        await page.shot(f"past-{size}")
 
         title = await page.box(TITLE)
         await tap_at(page, title["x"] + 10, title["y"] + title["height"] / 2)

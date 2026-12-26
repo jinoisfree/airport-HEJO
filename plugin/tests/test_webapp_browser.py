@@ -329,7 +329,7 @@ async def assert_input_inside(page: Page, top: float, bottom: float) -> None:
     await page.until(check, f"입력칸과 보내기가 {top}~{bottom} 안에 있음")
 
 
-HEAD_OPEN, HEAD_FOLD = SAFE_AREA["top"] + 144, SAFE_AREA["top"] + 52  # base.css의 --head-open과 --head-fold
+HEAD_BOTTOM, LOW_HEAD_BOTTOM = SAFE_AREA["top"] + 68, SAFE_AREA["top"] + 52  # base.css의 --head. 높이가 520px 이하면 낮아진다
 
 
 async def assert_head(page: Page, height: float, top: float = 0) -> None:
@@ -351,7 +351,7 @@ async def test_input_stays_visible_with_keyboard_notch_and_home_bar(browser, her
         await server.env.idle()
         await open_topic(page, world.topic_id)
         await page.shows(MESSAGE_TEXT, "긴 대화 11")
-        await assert_head(page, HEAD_OPEN)
+        await assert_head(page, HEAD_BOTTOM)
         await assert_input_inside(page, SAFE_AREA["top"], HEIGHT - SAFE_AREA["bottom"])
 
         # 아이폰: 키보드가 열리면 배치 높이는 그대로이고 보이는 영역만 줄거나 밀린다.
@@ -364,26 +364,26 @@ async def test_input_stays_visible_with_keyboard_notch_and_home_bar(browser, her
                 visualViewport.dispatchEvent(new Event('resize'));
             }})()""")
             await assert_input_inside(page, offset, offset + height)
-            await assert_head(page, HEAD_FOLD, offset)  # 키보드가 열리면 그림만 접힌다
+            await assert_head(page, HEAD_BOTTOM, offset)
         await page.evaluate("(() => { delete visualViewport.height; delete visualViewport.offsetTop; visualViewport.dispatchEvent(new Event('resize')); })()")
         await assert_input_inside(page, SAFE_AREA["top"], HEIGHT - SAFE_AREA["bottom"])
-        await assert_head(page, HEAD_OPEN)
+        await assert_head(page, HEAD_BOTTOM)
 
         # 배치 높이까지 줄어드는 브라우저
         await page.resize(480)
         await assert_input_inside(page, SAFE_AREA["top"], 480)
         await page.shot("07-short-screen")
-        await assert_head(page, HEAD_OPEN)  # 낮아도 주제를 바꾸는 길은 남는다
+        await assert_head(page, LOW_HEAD_BOTTOM)  # 낮아도 주제를 바꾸는 길은 남는다
         server.fake.script("mira", Approval(request_id="req_short", command="\n".join(f"echo {n}" for n in range(60))), Complete())
         await write(page, "긴 명령을 실행해 줘")
         await page.shows(css("approval-card"))
         await assert_input_inside(page, SAFE_AREA["top"], 480)  # 긴 카드가 입력칸을 밀어내지 않는다
         assert await page.evaluate("[scrollX, scrollY, document.documentElement.scrollWidth]") == [0, 0, WIDTH]
-        await assert_head(page, HEAD_FOLD)
+        await assert_head(page, LOW_HEAD_BOTTOM)
         await page.shot("07-short-screen-card")
         await page.tap(css("approval-deny"))
         await page.gone(css("approval-card"))
-        await assert_head(page, HEAD_OPEN)
+        await assert_head(page, LOW_HEAD_BOTTOM)
 
 
 # -- AC3 ----------------------------------------------------------------------------------------------------------
@@ -711,10 +711,8 @@ async def test_every_kind_of_artifact_is_shown_without_running_it(browser, herme
         assert (await page.texts(f"{MESSAGE_TEXT} pre"))[-1] == "<div>조각</div>"
         await page.shot("19-artifact-kinds")
 
-        # 맨 아래를 볼 때 첫 결과물은 펼친 머리 뒤에 있다. 조금 올리면 머리가 접히고 드러난다.
-        await assert_head(page, HEAD_OPEN)
+        # 맨 아래를 볼 때 첫 결과물은 머리 뒤에 있다. 조금 올리면 드러난다.
         await page.swipe("#chat", 0, 200)
-        await assert_head(page, HEAD_FOLD)
         await open_chip(page, "요금표", "항목")
         assert await page.evaluate("[...document.querySelectorAll('.artifact-paper tr')].map((row) => [...row.cells].map((cell) => [cell.tagName, cell.textContent]))") == [
             [["TH", "항목"], ["TH", "값, 원"]], [["TD", "두\n줄"], ["TD", "1000"]], [["TD", "짧음"], ["TD", ""]]]

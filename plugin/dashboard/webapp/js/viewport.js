@@ -58,3 +58,17 @@ export function bindViewport({ window, root }) {
     reset();
   };
 }
+
+/**
+ * 자판으로 옮겨 다니는 동안만 `data-keys`를 둔다. 서랍이나 창을 닫으며 초점을 돌려주면 사파리는 손으로 닫았어도 초점 테두리를 그린다.
+ */
+export function bindKeys({ document, root }) {
+  const onKey = (event) => { if (event.key === 'Tab') root.dataset.keys = ''; };
+  const onPress = () => { delete root.dataset.keys; };
+  document.addEventListener('keydown', onKey, true);
+  document.addEventListener('pointerdown', onPress, true);
+  return () => {
+    document.removeEventListener('keydown', onKey, true);
+    document.removeEventListener('pointerdown', onPress, true);
+  };
+}

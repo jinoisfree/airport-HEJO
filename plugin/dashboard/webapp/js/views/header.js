@@ -1,4 +1,4 @@
-// 대화 위에 뜨는 머리: 그림과 제목 전체를 덮는 단추(서랍), 제목과 새 글의 점과 상태, 확인 N, 통화와 ⋯의 알약. 접히는 모양은 CSS가 --fold만 보고 그린다.
+// 대화 위에 뜨는 머리: 관제실 창과 제목 전체를 덮는 단추(서랍), 제목과 새 글의 점, 그 아래의 상태, 확인 N, 통화와 ⋯의 알약.
 import { copyNotice, watchCopy } from '../copytext.js';
 import { h, icon, setText } from '../dom.js';
 import { waitingTopicIds } from '../store.js';
@@ -28,7 +28,7 @@ function connectionOf({ phase, expired, stream }) {
   return STREAM[stream];
 }
 
-/** 제목 옆의 글: 연결 문제, 헤드의 대화면 관제실의 상태, 다른 프로젝트면 그 이름과 상태 순이다. @returns {{place: string, text: string, tone: string}} */
+/** 제목 아래의 글: 연결 문제, 헤드의 대화면 관제실의 상태, 다른 프로젝트면 그 이름과 상태 순이다. @returns {{place: string, text: string, tone: string}} */
 function statusOf(state, topic, office) {
   const line = ([text, tone], place = '') => ({ place, text, tone });
   const connection = connectionOf(state);
@@ -58,7 +58,7 @@ export function mountHeader({ bar, tools, call }, { store, session, ui, window }
   const text = h('span', { class: 'header-text' });
   const status = h('span', { class: 'header-status', testid: 'stream-state' }, place, text);
   const open = h('button', { class: 'header-open', type: 'button', testid: 'header-open', 'aria-haspopup': 'dialog', on: { click: () => ui.openDrawer() } },
-    h('span', { class: 'header-line' }, title, dot, status));
+    h('span', { class: 'header-line' }, h('span', { class: 'header-name' }, title, dot), status));
 
   const waiting = h('button', { class: 'header-waiting press tap', type: 'button', testid: 'header-waiting', on: { click: answer } });
   const menu = h('button', {
@@ -77,7 +77,7 @@ export function mountHeader({ bar, tools, call }, { store, session, ui, window }
     const { place: where, text: words, tone } = statusOf(state, opened, scene);
     setText(title, name);
     setText(place, where && `${where} · `);
-    place.hidden = !where; // 빈 칸이 남으면 상태 글이 제목과 다른 밑줄에 선다
+    place.hidden = !where;
     setText(text, words);
     status.dataset.tone = tone;
     status.dataset.state = state.stream;
@@ -116,7 +116,7 @@ export function mountHeader({ bar, tools, call }, { store, session, ui, window }
 
   bar.replaceChildren(h('h1', { class: 'sr-only' }, 'HEJO 터미널'), open);
   tools.replaceChildren(waiting, h('div', { class: 'header-pill' }, call, menu));
-  // 접힌 제목은 단추들과 같은 줄에 온다. 통화와 확인 N에 따라 달라지는 폭만큼 비켜선다.
+  // 제목과 상태는 단추들과 같은 줄에 있다. 통화와 확인 N에 따라 달라지는 폭만큼 비켜선다.
   const sizes = new window.ResizeObserver(() => bar.style.setProperty('--tools', `${tools.offsetWidth}px`));
   sizes.observe(tools);
 

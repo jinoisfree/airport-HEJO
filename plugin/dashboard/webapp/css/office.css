@@ -1,27 +1,14 @@
-/* 화면 맨 위까지 이어지는 관제실 그림. 높이는 base.css의 --pic-h, 접힘은 --fold를 따른다 */
-.office { --chip: rgb(12 21 34 / .72); position: absolute; top: 0; right: 0; left: 0; height: var(--pic-h); overflow: hidden;
-  clip-path: inset(0 0 calc(var(--fold) * (var(--pic-h) - var(--head-fold))) 0); transition: clip-path .2s; }
-/* 위는 시계가 읽히게 덮고, 아래 끝은 배경에 녹인다. 배경이 불투명한 한 색이라 mask 없이 배경색을 겹쳐도 같다 */
-.office::after { --edge: linear-gradient(transparent 94%, var(--bg)); content: ""; position: absolute; inset: 0; pointer-events: none;
-  background: linear-gradient(color-mix(in srgb, var(--bg) 88%, transparent) 30%, transparent) 0 0 / 100% calc(var(--safe-top) + 15px) no-repeat, var(--edge); }
-/* 넓은 화면에서 폭을 다 채우면 고양이 머리가 잘리므로 가운데에 폰 크기로 두고 양옆을 녹인다 */
-@media (min-width: 601px) {
-  .office { right: calc(50% - 210px); left: calc(50% - 210px); }
-  .office::after { --edge: linear-gradient(transparent 94%, var(--bg)), linear-gradient(90deg, var(--bg), transparent 60px calc(100% - 60px), var(--bg)); }
-}
-/* 접히면 그림을 흐린 막으로 덮는다. 흐림 값은 그대로 두고 겹침 투명도만 움직인다. 막의 아래 끝은 배경색이다 */
-#office::after { content: ""; position: absolute; top: 0; right: 0; left: 0; height: var(--head-fold); pointer-events: none;
-  background: linear-gradient(color-mix(in srgb, var(--bg) 62%, transparent) calc(100% - 26px), var(--bg));
-  -webkit-backdrop-filter: blur(5px); backdrop-filter: blur(5px); opacity: var(--fold); transition: opacity .2s; }
-
-/* 좁으면 양옆을, 넓으면 위쪽(하늘)을 자른다. 비율은 맥 OfficeLayout.sourceSize */
-.office-canvas { --width: max(100%, var(--pic-h) * 1482 / 1062); position: absolute; bottom: 0; left: calc(50% - var(--width) / 2); width: var(--width); height: auto; aspect-ratio: 1482 / 1062; }
+/* 머리 왼쪽의 관제실 창. 헤드가 일하는 장면을 그린다. 크기는 base.css의 --head-h만 따른다 */
+.office { --chip: rgb(12 21 34 / .72); --high: calc(var(--head-h) - 9px); position: absolute; top: calc(var(--safe-top) + 3px); left: calc(var(--safe-left) + 12px);
+  width: calc(var(--high) * 84 / 59); height: var(--high); overflow: hidden; border-radius: calc(var(--high) * .3); box-shadow: 0 2px 10px rgb(0 0 0 / .3); transition: box-shadow .2s; }
+/* 일하는 동안 초록 테두리를 두른다 */
+.office:is([data-motion="work"], [data-motion="glasses"]):not(.office-off) { box-shadow: 0 0 0 1px var(--bg), 0 0 0 3px var(--ok); }
+/* 고양이와 노트북이 창에 차게 그림의 가운데만 보인다. 비율은 맥 OfficeLayout.sourceSize */
+.office-canvas { position: absolute; bottom: -5%; left: -15.5%; width: 159.5%; height: auto; aspect-ratio: 1482 / 1062; }
 .office-off .office-canvas { opacity: .45; filter: saturate(.2) blur(1.5px); }
-
-/* 알약 아래에 둔다 */
-.office-setup { position: absolute; bottom: 24px; left: 50%; padding: 5px 10px; border-radius: 8px; background: var(--chip); color: #fff;
-  font-size: 12px; font-weight: 600; line-height: 1.2; white-space: nowrap; transform: translateX(-50%); }
+.office-setup { position: absolute; right: 0; bottom: 0; left: 0; padding: 3px 0; background: var(--chip); color: #fff;
+  font-size: 9px; font-weight: 600; line-height: 1.2; letter-spacing: -.3px; text-align: center; white-space: nowrap; }
 
 @media (prefers-color-scheme: light) {
-  .office { --chip: rgb(36 50 74 / .78); }
+  .office { --chip: rgb(36 50 74 / .78); box-shadow: 0 2px 10px rgb(36 50 74 / .2); }
 }

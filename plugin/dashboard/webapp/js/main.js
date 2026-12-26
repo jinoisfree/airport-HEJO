@@ -13,7 +13,7 @@ import { createSession } from './session.js';
 import { createSettings } from './settings.js';
 import { createStore } from './store.js';
 import { createUi } from './ui.js';
-import { bindViewport } from './viewport.js';
+import { bindKeys, bindViewport } from './viewport.js';
 import { mountApprovals } from './views/approvals.js';
 import { mountArtifact } from './views/artifact.js';
 import { sheets as attachmentSheets } from './views/attachments.js';
@@ -139,6 +139,7 @@ function start() {
   mountBanner(byId('banner'), deps);
   mountLogin(byId('login'), deps);
   bindViewport({ window, root: document.documentElement });
+  bindKeys({ document, root: document.documentElement });
 
   // 화면 잠금·앱 전환에서 돌아오거나 네트워크가 돌아오면 스트림을 바로 확인한다.
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') session.wake(); });

@@ -18,8 +18,8 @@
   --mono: ui-monospace, "SF Mono", Menlo, monospace;
   --safe-top: env(safe-area-inset-top, 0px); --safe-bottom: env(safe-area-inset-bottom, 0px);
   --safe-left: env(safe-area-inset-left, 0px); --safe-right: env(safe-area-inset-right, 0px);
-  /* 머리. 관제실 그림의 크기는 --pic-h 하나로 바꾼다. 나머지는 화면 맨 위부터 잰 머리의 아래 끝이다 */
-  --pic-h: max(150px, calc(var(--safe-top) + 115px)); --head-open: calc(var(--pic-h) + 29px); --head-fold: calc(var(--safe-top) + 52px);
+  /* 머리의 높이. 관제실 창과 제목의 크기도 이 값을 따른다. --head는 화면 맨 위부터 잰 머리의 아래 끝이다 */
+  --head-h: 68px; --head: calc(var(--safe-top) + var(--head-h));
   --soft: 0 1px 2px rgb(0 0 0 / .2), 0 4px 16px rgb(0 0 0 / .18);
   /* viewport.js가 보이는 화면에 맞춰 바꾼다 */
   --app-height: 100dvh; --app-top: 0px;
@@ -53,15 +53,12 @@ button:disabled { cursor: default; opacity: .5; }
 /* 16px보다 작으면 사파리가 입력할 때 화면을 확대한다 */
 input, textarea, select { font-size: 16px; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* 손으로 쓰는 동안에는 단추에 초점 테두리를 그리지 않는다(viewport.js의 bindKeys). 글 쓰는 칸은 어디에 쓰는지 보여야 하므로 남긴다 */
+:root:not([data-keys]) :focus-visible:not(input, textarea, select) { outline: none; }
 
-#app { position: fixed; left: 0; right: 0; top: var(--app-top); height: var(--app-height); overflow: hidden; background: var(--bg);
-  --fold: 0; --head-now: calc(var(--head-open) - var(--fold) * (var(--head-open) - var(--head-fold))); }
-/* 머리를 접는 때는 여기서만 정한다: 키보드가 열림, 지난 글을 봄(chat.js), 답할 카드가 있음, 낮은 가로 화면 */
-:root[data-keyboard="open"] #app, #app:has(#room[data-reading]), #app:has(#cards :is(.approval-card, .secure-card)) { --fold: 1; }
-@media (max-height: 600px) and (orientation: landscape) {
-  :root { --head-open: var(--head-fold); }
-  #app { --fold: 1; }
-}
+#app { position: fixed; left: 0; right: 0; top: var(--app-top); height: var(--app-height); overflow: hidden; background: var(--bg); }
+/* 아주 좁거나 낮은 화면(가로 화면, 작은 폰)에서는 머리를 줄인다 */
+@media (max-width: 374px), (max-height: 520px) { :root { --head-h: 52px; } }
 /* iOS는 화면 맨 위에 맞닿은 불투명한 고정 요소가 없으면 그 자리를 흐리게 덮는다. 배경색은 iOS가 읽기만 하고 화면에는 칠하지 않는다 */
 #topedge { position: fixed; z-index: 100; top: 0; right: 0; left: 0; height: 12px; background-color: var(--bg); -webkit-background-clip: text; background-clip: text; pointer-events: none; }
 /* 대화가 화면 맨 위부터 바닥까지 차지하고 머리는 그 위에 뜬다. 머리의 빈 곳은 누름이 대화로 지나간다.
@@ -77,9 +74,9 @@ input, textarea, select { font-size: 16px; }
 }
 #voicebar, #composer { flex: none; }
 #chat { position: relative; flex: 1 1 0; min-height: 0; }
-/* 대화 위에 떠 있는 것들. 대화는 그 뒤로 지나간다. 차지한 높이는 chat.js가 --dock으로 알린다. 위쪽은 접힌 머리와 대화 80을 남긴다.
+/* 대화 위에 떠 있는 것들. 대화는 그 뒤로 지나간다. 차지한 높이는 chat.js가 --dock으로 알린다. 위쪽은 머리와 대화 80을 남긴다.
    이 요소나 안쪽의 조상에 transform·filter를 걸면 화면에 고정된 목록(.menu)의 자리와 입력창의 유리가 깨진다 */
-#dock { position: absolute; z-index: 2; inset: calc(var(--head-fold) + 80px) 0 0; display: flex; flex-direction: column; justify-content: flex-end; pointer-events: none; }
+#dock { position: absolute; z-index: 2; inset: calc(var(--head) + 80px) 0 0; display: flex; flex-direction: column; justify-content: flex-end; pointer-events: none; }
 #cards, #voicebar > :not(.voice-away), .voice-pill, .composer > * { pointer-events: auto; }
 /* 홈 막대 여백은 입력창이 갖는다. 열린 주제가 없어 입력창이 없으면 여기서 남긴다 */
 #dock:has(.composer[hidden]) { padding-bottom: max(0px, calc(var(--safe-bottom) - 16px)); }
@@ -88,7 +85,7 @@ input, textarea, select { font-size: 16px; }
 /* 대화 위에 뜨는 짧은 글의 바탕 */
 .approval-summary, .approval-notice, .secure-notices, .voice-ended { border: 1px solid var(--agent-border); border-radius: 12px; background: var(--card); }
 /* 세로로 아주 낮으면 카드와 입력창의 자리를 조금 더 준다 */
-@media (max-height: 520px) and (orientation: portrait) { #dock { top: calc(var(--head-fold) + 48px); } }
+@media (max-height: 520px) and (orientation: portrait) { #dock { top: calc(var(--head) + 48px); } }
 #drawer { position: absolute; z-index: 30; inset: 0; pointer-events: none; }
 #artifact, #banner { position: absolute; inset: 0; pointer-events: none; }
 #artifact { z-index: 20; }

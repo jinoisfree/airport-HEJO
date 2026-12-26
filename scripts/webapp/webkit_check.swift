@@ -161,16 +161,15 @@ final class Check {
         try await shows("composer-input")
     }
 
-    /// 지난 글을 읽으면 머리가 접히고 맨 아래로 오면 펴진다. 그동안 대화의 스크롤 자리와 높이, 글의 자리는 그대로다.
-    func headFolds() async throws {
+    /// 지난 글을 읽거나 서랍을 여닫아도 머리의 높이, 대화의 스크롤 자리와 높이, 글의 자리는 그대로다.
+    func headStays() async throws {
         let tools = """
             const scroller = document.querySelector('.chat-scroll');
-            const spot = () => [scroller.scrollTop, scroller.scrollHeight, scroller.clientHeight, all('message').at(-1).getBoundingClientRect().top];
-            const fold = () => Number(getComputedStyle(document.getElementById('office'), '::after').opacity);
+            const spot = () => [scroller.scrollTop, scroller.scrollHeight, scroller.clientHeight, all('message').at(-1).getBoundingClientRect().top, headHeight()];
             const headHeight = () => find('header-open', '').getBoundingClientRect().height;
             const moved = () => {
               const now = spot();
-              return window.__spot.flatMap((before, index) => (Math.abs(now[index] - before) < 0.01 ? [] : [`${['스크롤 자리', '글 높이', '보이는 높이', '마지막 글의 자리'][index]} ${before} → ${now[index]}`]));
+              return window.__spot.flatMap((before, index) => (Math.abs(now[index] - before) < 0.01 ? [] : [`${['스크롤 자리', '글 높이', '보이는 높이', '마지막 글의 자리', '머리의 높이'][index]} ${before} → ${now[index]}`]));
             };
 
             """
@@ -181,11 +180,11 @@ final class Check {
             try await say("이어서 알려 줘")
             try await gone("composer-stop")
         }
-        try await until("맨 아래에서 펴진 머리", tools + """
-            if (fold() !== 0 || scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop > 1) return false;
-            // 새 글이 밀려 올라오는 동안 재면 접힘과 상관없이 자리가 달라진다.
+        try await until("맨 아래에서 멈춤", tools + """
+            if (scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop > 1) return false;
+            // 새 글이 밀려 올라오는 동안 재면 자리가 달라진다.
             if (scroller.getAnimations({subtree: true}).some(({effect}) => effect.getComputedTiming().endTime !== Infinity)) return false;
-            window.__headHeight = headHeight();
+            window.__head = headHeight();
             return true;
             """)
         try await until("지난 글로 올림", tools + """
@@ -193,18 +192,10 @@ final class Check {
             window.__spot = spot();
             return true;
             """)
-        try await until("머리가 접힘", tools + "return fold() === 1 && headHeight() < window.__headHeight")
-        try await none("머리가 접히며 움직인 것", tools + "return moved()")
+        try await until("머리의 높이가 그대로임", tools + "return headHeight() === window.__head")
         try await openDrawer()
         try await closeDrawer()
         try await none("서랍을 여닫으며 움직인 것", tools + "return moved()")
-        try await until("맨 아래로 내림", tools + """
-            scroller.scrollTop = scroller.scrollHeight;
-            window.__spot = spot();
-            return true;
-            """)
-        try await until("머리가 펴짐", tools + "return fold() === 0 && headHeight() === window.__headHeight")
-        try await none("머리가 펴지며 움직인 것", tools + "return moved()")
     }
 
     /// 믿을 수 없는 글이 실행되거나 요소로 끼어들지 않았다. SVG는 index.html의 아이콘과 내용이 똑같은 것만 된다.
@@ -323,8 +314,8 @@ final class Check {
             try await shows("message-text", "스크립트 글 끝")
             try await nothingInjected()
         }
-        try await step("머리가 접히고 펴져도 대화의 자리가 그대로임") {
-            try await headFolds()
+        try await step("지난 글을 읽어도 머리와 대화의 자리가 그대로임") {
+            try await headStays()
         }
         try await step("브라우저 저장소가 비어 있음") {
             try await none("저장소에 남은 것", """
