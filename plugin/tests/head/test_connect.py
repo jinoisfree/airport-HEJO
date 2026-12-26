@@ -6,12 +6,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
+import threading
 from types import SimpleNamespace
 
 import pytest
 
+import hejo_app.head as head_pkg
 from harness import async_test, make_env, new_topic
 from hejo_app.constants import (
     ATTACHMENT_MAX_IMAGES,
@@ -391,6 +394,54 @@ def test_connect_digest_differs_by_project_and_title(w):
     w.connect(project_id="p2", title="새 일")
     w.connect(project_id="p1", title="다른 일")
     assert len({r.digest for r in w.sent}) == 3
+
+
+# -- 전송을 넘기는 루프(`HeadDesk.send`) -----------------------------------------------------------------------------------
+class SendDesk(head_pkg.HeadDesk):
+    """전송 본문만 대역이다. 불린 스레드를 적고 정한 결과를 돌려주거나 정한 오류를 낸다."""
+
+    def __init__(self, error: Exception | None = None):
+        super().__init__(SimpleNamespace(), SimpleNamespace())
+        self.error, self.result, self.threads = error, object(), []
+
+    def _send(self, request):
+        self.threads.append(threading.get_ident())
+        if self.error is not None:
+            raise self.error
+        return self.result
+
+
+@pytest.mark.parametrize("error", [None, RuntimeError("전송 실패")])
+@pytest.mark.parametrize("from_thread", [False, True])
+@async_test
+async def test_send_runs_once_on_the_loop(monkeypatch, from_thread, error):
+    """루프 안에서 부르든 도구 스레드에서 부르든 전송은 루프 스레드에서 한 번이고, 전송이 낸 RuntimeError도 그대로 올라온다."""
+    monkeypatch.setattr(head_pkg, "CONNECT_TIMEOUT_SECONDS", 1)
+    desk = SendDesk(error)
+    desk.loop = asyncio.get_running_loop()
+
+    async def send():
+        return await asyncio.to_thread(desk.send, None) if from_thread else desk.send(None)
+
+    if error is None:
+        assert await send() is desk.result
+    else:
+        with pytest.raises(RuntimeError) as e:
+            await send()
+        assert e.value is error
+    await asyncio.sleep(0)  # 루프에 잘못 남긴 두 번째 전송이 있으면 여기서 돈다
+    assert desk.threads == [threading.get_ident()]
+
+
+@pytest.mark.parametrize("closed", [False, True])
+def test_send_without_a_loop_is_refused(closed):
+    desk = SendDesk()
+    if closed:
+        desk.loop = asyncio.new_event_loop()
+        desk.loop.close()
+    with pytest.raises(RuntimeError, match="연결을 전송할 이벤트 루프가 없습니다"):
+        desk.send(None)
+    assert desk.threads == []
 
 
 # -- 개발팀장에게 가는 연결(AC-4.2) ---------------------------------------------------------------------------------------

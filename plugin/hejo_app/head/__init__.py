@@ -490,9 +490,10 @@ class HeadDesk:
         (선례: `studio/service.py`의 `run_coroutine_threadsafe`). 이미 그 루프 안이면 바로 한다."""
         try:
             asyncio.get_running_loop()
-            return self._send(request)
         except RuntimeError:
             pass
+        else:
+            return self._send(request)  # try 밖이다. 전송이 낸 RuntimeError를 루프가 없는 것으로 읽지 않는다
         loop = self.loop
         if loop is None or loop.is_closed():
             raise RuntimeError("연결을 전송할 이벤트 루프가 없습니다.")
