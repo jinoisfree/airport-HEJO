@@ -446,9 +446,11 @@ final class TerminalModel {
     private(set) var skippedSettings: Set<String> = []
     /// 되돌리기를 보냈고 맥의 결과를 기다리는 줄의 id. 서버는 그때까지 `applied`로 준다.
     private(set) var undoingSettings: Set<String> = []
-    /// 상태와 상관없이 다시 읽을 메시지의 id(카드 답이 404·409로 거절됐을 때).
-    @ObservationIgnored private var staleSettingMessages: Set<String> = []
-    @ObservationIgnored private var settingRead: Task<Void, Never>?
+    /// 눌러서 결과를 기다리는 문자 카드의 id와 누른 단추. 같은 카드를 두 번 보내지 않고 화면의 단추도 끈다.
+    private(set) var answeringSmsCards: [String: SmsCardAction] = [:]
+    /// 상태와 상관없이 다시 읽을 메시지의 id(설정 카드 답이 404·409로 거절됐거나 문자 카드 답이 실패했을 때).
+    @ObservationIgnored private var staleCardMessages: Set<String> = []
+    @ObservationIgnored private var cardRead: Task<Void, Never>?
     /// 헤드가 서버 설정을 바꾼 뒤의 목록 다시 읽기. 읽는 사이 또 바뀌면 한 번 더 읽는다.
     @ObservationIgnored private var listReload: Task<Void, Never>?
     @ObservationIgnored private var needsListReload = false
@@ -988,9 +990,10 @@ final class TerminalModel {
         settingsInFlight = []
         skippedSettings = []
         undoingSettings = []
-        staleSettingMessages = []
-        settingRead?.cancel()
-        settingRead = nil
+        answeringSmsCards = [:]
+        staleCardMessages = []
+        cardRead?.cancel()
+        cardRead = nil
         listReload?.cancel()
         listReload = nil
         needsListReload = false
@@ -1834,22 +1837,10 @@ final class TerminalModel {
             // 되돌리기를 받았는데 아직 `applied`면 맥이 결과를 보고할 때까지 기다린다.
             undoingSettings.formUnion(result.changes.filter { $0.id == id && $0.state == .applied }.map(\.id))
             let changes = Dictionary(result.changes.map { ($0.id, $0) }, uniquingKeysWith: { $1 })
-            let update: @Sendable (inout Message) -> Void = { $0.settingChanges = $0.settingChanges?.map { changes[$0.id] ?? $0 } }
-            // 목록의 발행은 한 박자 늦다. 그 사이 옛 카드를 또 누르지 못하게 화면의 값도 바로 바꾼다.
-            if let index = messages.items.firstIndex(where: { $0.id == message.id }) { update(&messages.items[index]) }
-            await messagesLoader?.modify(id: message.id, update)
-            // 답하기 전에 시작한 읽기는 옛 상태일 수 있다.
-            if settingRead != nil { refreshSettingChanges() }
             reloadAfterSettings(result.changes)
-            guard let topic = result.topic else {
-                // 카드가 이 주제를 지웠다. 삭제에는 이벤트가 없다.
-                recordDeletion(message.topicID, projectID: nil, connectionID: plugin.connectionID)
-                return
+            await applyCardAnswer(to: message, topic: result.topic, connectionID: plugin.connectionID) {
+                $0.settingChanges = $0.settingChanges?.map { changes[$0.id] ?? $0 }
             }
-            applyToPending(.topicUpdated(TopicUpdatedData(topic: topic, previousStatus: topic.status, reason: .status, takeoff: false)))
-            reconcileArrival(topic)
-            if fallbackTopic?.id == topic.id { fallbackTopic = topic }
-            await topicsLoader?.replace(topic)
         } catch {
             guard generation == avatars.generation, !deletedTopics.contains(message.topicID) else { return }
             let error = hejoError(error)
@@ -1857,32 +1848,80 @@ final class TerminalModel {
             notice = "\(failure): \(isMissing ? "이 설정 변경을 찾지 못했어요." : describe(error))"
             switch error {
             case .conflict, .notFound, .http(status: 404, _):
-                staleSettingMessages.insert(message.id)
-                refreshSettingChanges()
+                staleCardMessages.insert(message.id)
+                refreshHeadCards()
             default: break
             }
         }
     }
 
-    /// 결과를 기다리는 설정 줄의 상태를 다시 읽는다. 답이 끝난 뒤의 변화는 `topic.updated`로만 알 수 있다.
-    /// 목록을 통째로 다시 받으면 위로 올려 읽던 글이 빠지고 쓰는 중인 글도 바뀌므로, 같은 조회에서 설정 줄만 옮겨 적는다.
-    /// 이벤트와 사용자 조작만 이 읽기를 시작한다. 앞의 읽기가 남아 있으면 버리고 새로 읽는다.
-    private func refreshSettingChanges() {
-        settingRead?.cancel()
-        settingRead = Task { [weak self] in
-            await self?.readSettingChanges()
-            if !Task.isCancelled { self?.settingRead = nil }
+    /// 문자 확인 카드에 답한다(계약 6절 **헤드 문자**). 문자는 되돌릴 수 없어, 실패하면 다시 보내지 않고 카드의 실제 상태를 읽는다.
+    /// 다 읽을 때까지 단추를 잠가 둔다.
+    func answerSmsCard(_ card: SmsCard, in message: Message, action: SmsCardAction) async {
+        guard let plugin = clients?.plugin, answeringSmsCards[card.id] == nil else { return }
+        answeringSmsCards[card.id] = action
+        let generation = avatars.generation
+        defer { if generation == avatars.generation { answeringSmsCards[card.id] = nil } }
+        notice = nil
+        do {
+            let result = try await plugin.answerSmsCard(id: card.id, action: action)
+            guard generation == avatars.generation, !deletedTopics.contains(message.topicID) else { return }
+            let answered = result.card
+            await applyCardAnswer(to: message, topic: result.topic, connectionID: plugin.connectionID) {
+                $0.smsCards = $0.smsCards?.map { $0.id == answered.id ? answered : $0 }
+            }
+        } catch {
+            guard generation == avatars.generation, !deletedTopics.contains(message.topicID) else { return }
+            // 답을 받지 못했을 뿐 문자는 나갔을 수 있다. 보내지 못했다고 말하지 않는다.
+            let failure = action == .send ? "문자 보내기 결과를 확인하지 못했어요" : "문자 취소 결과를 확인하지 못했어요"
+            let isMissing = hejoError(error).serverMessage?.code == "sms_card_not_found"
+            notice = "\(failure): \(isMissing ? "이 문자 카드를 찾지 못했어요." : describe(error))"
+            staleCardMessages.insert(message.id)
+            refreshHeadCards()
+            // 그 사이 이벤트로 새 읽기가 시작되면 그것까지 기다린다.
+            while generation == avatars.generation, let read = cardRead { await read.value }
         }
     }
 
-    private func readSettingChanges() async {
+    /// 설정·문자 카드의 응답을 그 답과 주제에 반영한다.
+    private func applyCardAnswer(
+        to message: Message, topic: Topic?, connectionID: UUID, _ update: @Sendable (inout Message) -> Void
+    ) async {
+        // 목록의 발행은 한 박자 늦다. 그 사이 옛 카드를 또 누르지 못하게 화면의 값도 바로 바꾼다.
+        if let index = messages.items.firstIndex(where: { $0.id == message.id }) { update(&messages.items[index]) }
+        await messagesLoader?.modify(id: message.id, update)
+        // 답하기 전에 시작한 읽기는 옛 상태일 수 있다.
+        if cardRead != nil { refreshHeadCards() }
+        guard let topic else {
+            // 이 주제가 지워졌다(설정 카드가 지우기도 한다). 삭제에는 이벤트가 없다.
+            recordDeletion(message.topicID, projectID: nil, connectionID: connectionID)
+            return
+        }
+        applyToPending(.topicUpdated(TopicUpdatedData(topic: topic, previousStatus: topic.status, reason: .status, takeoff: false)))
+        reconcileArrival(topic)
+        if fallbackTopic?.id == topic.id { fallbackTopic = topic }
+        await topicsLoader?.replace(topic)
+    }
+
+    /// 결과를 기다리는 설정 줄과 문자 카드의 상태를 다시 읽는다. 답이 끝난 뒤의 변화는 `topic.updated`로만 알 수 있다.
+    /// 목록을 통째로 다시 받으면 위로 올려 읽던 글이 빠지고 쓰는 중인 글도 바뀌므로, 같은 조회에서 설정 줄과 문자 카드만 옮겨 적는다.
+    /// 이벤트와 사용자 조작만 이 읽기를 시작한다. 앞의 읽기가 남아 있으면 버리고 새로 읽는다.
+    private func refreshHeadCards() {
+        cardRead?.cancel()
+        cardRead = Task { [weak self] in
+            await self?.readHeadCards()
+            if !Task.isCancelled { self?.cardRead = nil }
+        }
+    }
+
+    private func readHeadCards() async {
         guard let plugin = pluginClient, let loader = messagesLoader, let topicID = selectedTopicID else { return }
-        let isOpen = { (change: SettingChange) in
-            [.waiting, .sent].contains(change.state) || self.undoingSettings.contains(change.id)
+        let isOpen = { (message: Message) in
+            message.settingChanges?.contains { [.waiting, .sent].contains($0.state) || self.undoingSettings.contains($0.id) } == true
+                || message.smsCards?.contains { [.waiting, .sending].contains($0.state) } == true
         }
         var wanted: [String: Message] = [:]
-        for message in await loader.state.items
-        where staleSettingMessages.contains(message.id) || message.settingChanges?.contains(where: isOpen) == true {
+        for message in await loader.state.items where staleCardMessages.contains(message.id) || isOpen(message) {
             wanted[message.id] = message
         }
         var cursor: String?
@@ -1891,9 +1930,12 @@ final class TerminalModel {
             else { return }
             for message in page.items {
                 guard let old = wanted.removeValue(forKey: message.id) else { continue }
-                let changes = message.settingChanges
-                await loader.modify(id: message.id) { $0.settingChanges = changes }
-                staleSettingMessages.remove(message.id)
+                let changes = message.settingChanges, smsCards = message.smsCards
+                await loader.modify(id: message.id) {
+                    $0.settingChanges = changes
+                    $0.smsCards = smsCards
+                }
+                staleCardMessages.remove(message.id)
                 undoingSettings.subtract((changes ?? []).filter { $0.state != .applied || $0.canUndo }.map(\.id))
                 // 웹앱에서 누른 카드도 여기서 처음 안다.
                 reloadAfterSettings((changes ?? []).filter { old.settingChanges?.contains($0) != true })
@@ -3505,7 +3547,7 @@ final class TerminalModel {
                     default: if state.items.contains(where: { $0.id == data.topic.id && $0 != data.topic }) { await loader.replace(data.topic) }
                     }
                 }
-                refreshSettingChanges()
+                refreshHeadCards()
             }
             refreshProject(data.topic.projectID)
             // 보관할 때 뺀 `origin`은 서버만 안다.

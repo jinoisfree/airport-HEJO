@@ -26,7 +26,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable
 import pytest
 
 from fake_customers import card_board
-from fake_hermes import Approval, Complete, Delta, Gate, Question, ToolEnd, ToolStart, Wait
+from fake_hermes import Approval, Complete, Delta, Gate, Question, ToolEnd, ToolStart, Wait, example
 from harness import async_test, send, wait_for
 from hejo_app import runtime as rt_mod
 from hejo_app.runner import ModelOption
@@ -229,6 +229,22 @@ async def head_settings(s: Stage) -> None:
             head_profile=HEAD, topic_id=s.topic, delivery_id=turn["id"], origin_key=turn["message_id"], key=key, value=value, profile="atlas"))
     gate.open()
     await s.env.idle()
+
+
+SMS_TEXT = "내일 오후 3시에 뵐게요.\n\n" + "주차는 건물 뒤쪽에 하시면 돼요. " * 12 + "끝."
+
+
+async def sms_card(s: Stage) -> None:
+    """답하지 않음 표시뿐인 답에 문자 카드가 붙었다. 웹앱만 보는 시험이라 서버의 답 대신 계약 예시의 카드를 준다. 문자는 나가지 않는다."""
+    await answer(s, "잠깐만요.", "하나에게 문자 보내 줘")
+    messages = await s.env.ok(await s.env.get(f"/topics/{s.topic}/messages"))
+    reply = messages["items"][-1]
+    waiting = {**example("plugin/messages-list-sms.json")["response"]["items"][-1]["sms_cards"][0], "text": SMS_TEXT, "note": "처음 보내는 번호예요."}
+    reply.update(text="[SILENT]", sms_cards=[waiting])
+    topic = await s.env.ok(await s.env.get(f"/topics/{s.topic}"))
+    s.server.fail("GET", f"{API}/topics/{s.topic}/messages", 200, messages, times=1000)
+    done = example("plugin/head-sms-card-send-ok.json")["response"]["card"]
+    s.server.fail("POST", f"{API}/head/sms-cards/{waiting['id']}", 200, {"card": {**waiting, "state": done["state"], "resolved_at": done["resolved_at"]}, "topic": topic})
 
 
 def png(width: int = 60, height: int = 40) -> bytes:
@@ -839,6 +855,11 @@ async def _setting_card(s: Stage) -> None:
     await s.page.shows(css("change-card"), "승인 방식")
 
 
+@scene("sms-card", "sms-send", "sms-deny", within=".sms", before=sms_card)
+async def _sms_card(s: Stage) -> None:
+    await s.page.shows(css("sms-card", state="waiting"), "내일 오후 3시에")
+
+
 @scene("approval-origin", "approval-origin", within="#approvals", before=approval_from_origin)
 async def _approval_origin(s: Stage) -> None:
     await s.page.shows(css("approval-card"))
@@ -1092,7 +1113,7 @@ NOT_BUTTONS = {
     "context-usage", "setting-notice", "setting-error", "menu", "skill-empty", "approval-card", "payment-guide", "question-card",
     "question-answer", "pending-notice", "secure-card", "secure-input", "secure-picture", "secure-notice", "screen-view", "screen-canvas",
     "screen-origin", "screen-text", "screen-error", "card-reply-text", "voice-bar", "voice-caption", "voice-ended", "voice-error", "notify-state",
-    "notify-result", "banner", "toast", "change-line", "change-state", "change-card",
+    "notify-result", "banner", "toast", "change-line", "change-state", "change-card", "sms-card", "sms-state",
 }
 
 
@@ -1127,6 +1148,19 @@ async def test_setting_card_applies_only_the_checked_line(browser, hermes_home):
         await s.page.shows(css("change-line", state="undone"), "되돌림")
         assert (await config(s))["reasoning"] != "high"
         await s.page.shot("setting-card-done")
+
+
+@async_test
+async def test_sms_card_shows_the_whole_text_and_is_sent_once(browser, hermes_home):
+    """헤드 문자 카드: 보낼 글이 잘리지 않고, 조용한 답의 표시는 보이지 않으며, 보내기는 요청 하나다."""
+    async with on_scene(browser, hermes_home, "sms-card") as s:
+        assert await s.page.evaluate("(() => { const el = document.querySelector('.sms-text'); return [el.textContent, el.scrollHeight <= el.clientHeight, el.scrollWidth <= el.clientWidth]; })()") == [SMS_TEXT, True, True]
+        assert "SILENT" not in await s.page.evaluate("document.body.innerText")
+        await s.page.tap(css("sms-send"))
+        await s.page.shows(css("sms-card", state="sent"), "보냄")
+        await s.page.gone(css("sms-send"))
+        await s.only("POST", "/head/sms-cards/[^/]+", {"action": "send"})
+        await s.page.shot("sms-card-done")
 
 
 # -- AC 1: 치수와 화면 ----------------------------------------------------------------------------------------------

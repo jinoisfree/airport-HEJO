@@ -86,9 +86,11 @@ extension TerminalModel {
             snapshot.activity = ActivityLine.latest(in: streaming.activities)
         }
         if let last = messages.items.last {
+            // 문자 카드만 붙은 조용한 답은 글이 `[SILENT]`다. 펫은 그 글자 대신 카드가 왔다고 알린다.
+            let isSmsOnly = SilentReply.isMarkerOnly(last) && last.smsCards?.isEmpty == false
             snapshot.lastMessage = PetSnapshot.Message(
                 id: last.id, topicID: last.topicID, seq: last.seq, fromUser: last.authorKind == .user,
-                profile: last.authorProfile, text: last.text, state: last.state, hasCard: last.card != nil, followUp: last.followUp)
+                profile: last.authorProfile, text: isSmsOnly ? "보낼 문자를 확인해 주세요" : last.text, state: last.state, hasCard: last.card != nil, followUp: last.followUp)
         }
         // 손 흔들기용 내 글: 서버가 받은 목록만 본다. 보내는 중인 글은 실패할 수 있어 넣지 않는다.
         snapshot.startedMessageID = startedMessageID

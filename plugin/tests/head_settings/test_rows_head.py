@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
 from harness import async_test
@@ -10,6 +12,7 @@ from hejo_app.head.proactive_api import ProactiveApi
 from hejo_app.head.types import Refused
 from hejo_app.head_settings.row import At
 from hejo_app.head_settings.rows_head import ROWS
+from hejo_app.sms import ALERTS_NEED_SMS, HELP, SMS_ALERTS_ON_NOTE, SMS_ON_NOTE
 
 from .conftest import HEAD, settings_env, write_then_read
 
@@ -17,6 +20,7 @@ ROW = {row.key: row for row in ROWS}
 HERE = At()
 CLAUDE = "/head/claude-memory"
 VOICE_KEYS = {"head.voice_model": "model", "head.voice_voice": "voice", "head.voice_tone": "instructions"}
+SMS = {"head.sms": "enabled", "head.sms_alerts": "alerts"}
 
 
 async def screen(env, path: str) -> dict:
@@ -45,18 +49,19 @@ def test_table():
     assert list(ROW) == [
         "head.profile", "head.memory_profile", "head.proactive_enabled", "head.proactive_daily_limit", "head.proactive_quiet_start",
         "head.proactive_quiet_end", "head.voice", "head.voice_model", "head.voice_voice", "head.voice_tone", "head.rating_feedback",
-        "head.hire_template", "head.claude_memory"]
-    assert all(row.area == "head" and row.needs == () and row.undo("이전", "새") for row in ROWS)
+        "head.hire_template", "head.claude_memory", *SMS]
+    assert all(row.area == "head" and row.needs == () for row in ROWS)
+    assert all(row.undo("이전", "새") for row in ROWS if row.key not in SMS)
     assert [row.key for row in ROWS if row.items] == ["head.claude_memory"]
 
 
-def test_only_the_head_change_needs_a_card():
+def test_only_the_head_change_and_sms_need_a_card():
     head = ROW["head.profile"]
     for before, after in (("default", "atlas"), ("default", None), (None, "atlas")):
         assert head.card(before, after) is True
     assert [row.key for row in ROWS if row.last] == ["head.profile"]
     for row in ROWS:
-        if row is not head:
+        if row is not head and row.key not in SMS:
             assert not any(row.card(before, after) for before, after in ((True, False), (False, True), (None, "nova"), ("nova", None)))
 
 
@@ -248,6 +253,119 @@ async def test_claude_folder_refusals(hermes_home, folders):
             assert isinstance(error, Refused) and folders[0]["path"] not in str(error)
         await refused(ctx, "head.claude_memory", "켬", At(item=saved["folders"][0]["id"]))
         assert await screen(env, CLAUDE) == saved
+
+
+# -- 문자 ----------------------------------------------------------------------------------------------------------------
+class FakeSms:
+    """`SmsDesk`에서 설정 줄이 쓰는 네 함수의 대역. `why`가 있으면 켤 수 없다."""
+
+    def __init__(self, why: str | None = None) -> None:
+        self.now = {"enabled": False, "alerts": False}
+        self.why = why
+        self.calls: list[tuple[str, bool]] = []
+
+    async def settings(self) -> dict:
+        return dict(self.now)
+
+    async def check(self, *, alerts: bool) -> None:
+        self.calls.append(("check", alerts))
+        if self.why:
+            raise Refused(self.why)
+
+    async def set_enabled(self, on: bool) -> None:
+        self.calls.append(("enabled", on))
+        self.now = {"enabled": on, "alerts": on and self.now["alerts"]}
+
+    async def set_alerts(self, on: bool) -> None:
+        self.calls.append(("alerts", on))
+        self.now["alerts"] = on
+
+
+async def ask(ctx, key: str, value, origin: str) -> dict:
+    """헤드 도구처럼 다른 스레드에서 실제 설정 창구에 부탁한다."""
+    return await asyncio.to_thread(ctx.service.head_settings.set, head_profile=HEAD, topic_id=ctx.head_topic_id, delivery_id="dlv_1",
+                                   origin_key=origin, key=key, value=value)
+
+
+def recorded(ctx) -> list[dict]:
+    return ctx.service.head_settings.message_changes("dlv_1")
+
+
+def test_sms_labels_and_notes():
+    assert [ROW[key].label for key in SMS] == ["문자 사용", "중요한 문자 알림"]
+    for key, note in (("head.sms", SMS_ON_NOTE), ("head.sms_alerts", SMS_ALERTS_ON_NOTE)):
+        row = ROW[key]
+        assert row.note(False, True) == note and row.note(True, False) is None
+        assert (row.card(False, True), row.card(True, False)) == (True, False)
+        assert (row.undo(False, True), row.undo(True, False)) == (True, False)
+    for part in ("AI 모델로 전달", "헤르메스 대화 기록에 남", "인증번호도 가리지 않", "연락처의 이름과 번호도 읽", "거짓 지시", "늘 카드로 묻"):
+        assert part in SMS_ON_NOTE
+    for part in ("AI 모델이 읽고", "광고와 인증번호를 뺀", "늘 카드로 묻"):
+        assert part in SMS_ALERTS_ON_NOTE
+
+
+@pytest.mark.parametrize("key", SMS)
+@async_test
+async def test_sms_turns_on_by_card_and_off_at_once(hermes_home, key):
+    """처음에는 꺼져 있고, 켜기는 카드를 눌러야 되고, 끄기는 바로 되며 되돌려 켤 수 없다."""
+    async with settings_env(hermes_home) as (env, ctx):
+        sms = ctx.service.head_sms = FakeSms()
+        field = SMS[key]
+        sms.now["enabled"] = field == "alerts"  # 알림은 문자 사용이 켜져 있어야 켠다
+        assert await ROW[key].read(ctx, HERE) is False
+
+        on = await ask(ctx, key, True, "msg_1")
+        assert (on["state"], on["before"], on["after"], on["note"]) == ("waiting", "끔", "켬", ROW[key].note(False, True))
+        assert sms.calls == [("check", field == "alerts")] and sms.now[field] is False
+        card = recorded(ctx)[0]["card_id"]
+        await env.ok(await env.post(f"/head/setting-cards/{card}", {"action": "apply"}))
+        assert await ROW[key].read(ctx, HERE) is True and sms.calls[1:] == [(field, True)]
+
+        # 켠 것은 되돌려 끌 수 있다
+        assert recorded(ctx)[0]["can_undo"] is True
+        await env.ok(await env.post(f"/head/setting-changes/{on['change_id']}", {"action": "undo"}))
+        assert await ROW[key].read(ctx, HERE) is False
+
+        sms.now[field], sms.why = True, HELP["unavailable"]  # 도우미가 없어도 끈다
+        off = await ask(ctx, key, False, "msg_2")
+        assert off["state"] == "applied" and "note" not in off and sms.now[field] is False
+        assert next(c for c in recorded(ctx) if c["id"] == off["change_id"])["can_undo"] is False
+        await env.ok(await env.post(f"/head/setting-changes/{off['change_id']}", {"action": "undo"}), 409)
+        assert sms.now[field] is False
+
+
+@pytest.mark.parametrize("key, why", [*(("head.sms", why) for why in HELP.values()), ("head.sms_alerts", ALERTS_NEED_SMS)])
+@async_test
+async def test_sms_refusal_comes_before_the_card(hermes_home, key, why):
+    async with settings_env(hermes_home) as (_env, ctx):
+        sms = ctx.service.head_sms = FakeSms(why)
+        with pytest.raises(Refused) as caught:
+            await ask(ctx, key, True, "msg_1")
+        assert str(caught.value) == why
+        assert recorded(ctx) == [] and sms.now == {"enabled": False, "alerts": False}
+
+
+@pytest.mark.parametrize("key", SMS)
+@async_test
+async def test_sms_takes_only_on_or_off(hermes_home, key):
+    async with settings_env(hermes_home) as (_env, ctx):
+        sms = ctx.service.head_sms = FakeSms()
+        for value in ("켬", 1, 0, None):
+            assert isinstance(await refused(ctx, key, value), Refused)
+        assert sms.calls == []
+
+
+@pytest.mark.parametrize("key", SMS)
+@async_test
+async def test_sms_without_the_desk(hermes_home, key):
+    async with settings_env(hermes_home) as (_env, ctx):
+        ctx.service.head_sms = None
+        assert await ROW[key].read(ctx, HERE) is False
+        with pytest.raises(Refused) as caught:
+            await ask(ctx, key, True, "msg_1")
+        assert str(caught.value) == HELP["unavailable"]
+        assert (await ask(ctx, key, False, "msg_2"))["state"] == "same"
+        assert recorded(ctx) == []
 
 
 # -- 판 번호 충돌: 줄이 번호를 읽은 직후에 화면이 먼저 저장한다 --------------------------------------------------------------

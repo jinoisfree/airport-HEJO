@@ -104,6 +104,7 @@ Hermes v1.0.2, v1.0.6, v1.0.7에서 지원한다. HEJO 앱과 플러그인을 �
 
 - Hermes Agent 공식 정식 릴리스 **`v1.0.2` 이상**(수정본에 기대지 않는다). 플러그인은 Hermes의 문서화된 공개 표면만 쓴다(목록 원본 `plugin/hejo_app/hermes_surface.json`, 계약 [1.7절](docs/api-contract.md)).
 - 헤드와의 음성대화는 Hermes **`v1.0.4` 이상**, Hermes의 ChatGPT 로그인, 마이크 권한이 있어야 한다. 통화 중 음성은 OpenAI로 직접 전송되고 HEJO에 저장되지 않는다([ARCHITECTURE 6절](docs/ARCHITECTURE.md)).
+- 헤드의 문자 기능은 선택이다. 서버 Mac의 메시지 앱에 문자가 보여야 하고, `bash scripts/messages/install.sh`로 도우미를 설치한 뒤 그 도우미에만 전체 디스크 접근 권한을 켠다. Hermes 웹앱은 `scripts/hermes/service.sh`로 등록돼 있어야 한다.
 - Hermes에서 비밀번호 로그인(게이트 모드)을 켠다. 앱은 그 방식으로만 접속한다.
 - Hermes를 올리기 전에는 후보 버전으로 `bash scripts/hermes/check-compat.sh --hermes-ref <정식 태그>`를 돌려 통과를 확인한다(절차는 [scripts/hermes/README.md](scripts/hermes/README.md)). 설치 뒤에는 플러그인 `GET /health`의 `hermes.status`가 `ok`인지 본다.
 
@@ -112,6 +113,7 @@ Hermes v1.0.2, v1.0.6, v1.0.7에서 지원한다. HEJO 앱과 플러그인을 �
 ```
 apps/macos/HejoCore/   앱 모델·Hermes 감지·인증·HTTP·SSE·페이지 로더 (UI 없음)
 apps/macos/HejoApp/    터미널 화면·창·펫 (SwiftUI·AppKit)
+apps/macos/HejoMessages/  서버 Mac의 문자 도우미 (LaunchAgent)
 plugin/                Hermes 플러그인 hejo_app (Python, uv + pytest)
 scripts/               개인정보 검사, 계약 예시 정합 검사, Hermes 업데이트 전 호환 검사(scripts/hermes/)
 docs/                  구조·계약 문서와 계약 예시
@@ -132,3 +134,5 @@ design-drafts/         확정 시안(hejo-mockup-v23.html)
 ## 라이선스
 
 All rights reserved. 이 저장소의 코드·문서·그림은 공개되어 있지만 저작권자의 허락 없이 사용·복제·수정·배포할 수 없다. 펫 그림은 `Resources/Pet/LICENSE`를 따른다.
+
+문자 도우미는 [imsg](https://github.com/steipete/imsg)(MIT, Copyright (c) Peter Steinberger)를 빌드할 때 받아 쓴다. 이 저장소에는 그 소스가 들어 있지 않다. 고지문은 그 저장소의 `LICENSE`에 있다.

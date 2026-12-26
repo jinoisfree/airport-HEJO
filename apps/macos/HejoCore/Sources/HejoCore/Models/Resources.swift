@@ -381,6 +381,8 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
     public var schedule: MessageSchedule?
     /// 헤드가 이 답에서 바꾸거나 카드로 물은 설정(만든 순서). 없거나 읽지 못하면 `nil`.
     public var settingChanges: [SettingChange]?
+    /// 헤드가 이 답에서 만든 문자 확인 카드(만든 순서). 없거나 읽지 못하면 `nil`.
+    public var smsCards: [SmsCard]?
     public var rating: AnswerRating? {
         didSet { ratingProvided = true }
     }
@@ -396,7 +398,7 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
         card: CustomerCard? = nil, attachments: [Attachment]? = nil,
         route: MessageRoute? = nil, delegations: [DelegationLink]? = nil, followUp: Bool = false,
         rating: AnswerRating? = nil, voice: MessageVoice? = nil, artifacts: [MessageArtifact]? = nil,
-        schedule: MessageSchedule? = nil, settingChanges: [SettingChange]? = nil
+        schedule: MessageSchedule? = nil, settingChanges: [SettingChange]? = nil, smsCards: [SmsCard]? = nil
     ) {
         self.id = id
         self.topicID = topicID
@@ -422,6 +424,7 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
         self.artifacts = artifacts
         self.schedule = schedule
         self.settingChanges = settingChanges
+        self.smsCards = smsCards
         self.rating = rating
         self.ratingProvided = rating != nil
     }
@@ -438,6 +441,7 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
         case activitiesTruncated = "activities_truncated"
         case followUp = "follow_up"
         case settingChanges = "setting_changes"
+        case smsCards = "sms_cards"
     }
 
     /// `activities`·`activities_truncated` 키가 없는 응답(이전 서버)도 `[]`/`false`로 읽는다.
@@ -467,8 +471,9 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
         voice = try c.decodeIfPresent(MessageVoice.self, forKey: .voice)
         artifacts = try c.decodeIfPresent([MessageArtifact].self, forKey: .artifacts)
         schedule = try c.decodeIfPresent(MessageSchedule.self, forKey: .schedule)
-        // 설정 줄은 덧붙임이라 읽지 못해도 메시지는 보인다.
+        // 설정 줄과 문자 카드는 덧붙임이라 읽지 못해도 메시지는 보인다.
         settingChanges = (try? c.decodeIfPresent([SettingChange].self, forKey: .settingChanges)).flatMap { $0 }
+        smsCards = (try? c.decodeIfPresent([SmsCard].self, forKey: .smsCards)).flatMap { $0 }
         rating = try c.decodeIfPresent(AnswerRating.self, forKey: .rating)
         ratingProvided = c.contains(.rating)
     }
@@ -508,6 +513,7 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
         }
         try c.encodeIfPresent(schedule, forKey: .schedule)
         if let settingChanges, !settingChanges.isEmpty { try c.encode(settingChanges, forKey: .settingChanges) }
+        if let smsCards, !smsCards.isEmpty { try c.encode(smsCards, forKey: .smsCards) }
     }
 }
 

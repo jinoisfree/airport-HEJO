@@ -279,6 +279,7 @@ test('새 화면이 쓰는 요청의 방법, 주소, 본문', async () => {
     [(api) => api.headSkills(), 'GET', '/head/skills', undefined],
     [(api) => api.answerSettingCard('c/1', body), 'POST', '/head/setting-cards/c%2F1', body],
     [(api) => api.undoSetting('s/1'), 'POST', '/head/setting-changes/s%2F1', { action: 'undo' }],
+    [(api) => api.answerSmsCard('c/1', 'send'), 'POST', '/head/sms-cards/c%2F1', { action: 'send' }],
     [(api) => api.secureInputs('t'), 'GET', '/topics/t/secure-inputs', undefined],
     [(api) => api.cancelSecure('s'), 'POST', '/secure-inputs/s/cancel', {}],
     [(api) => api.securePicture('s'), 'GET', '/secure-inputs/s/picture', undefined],

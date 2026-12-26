@@ -31,6 +31,7 @@ export const TIMING = Object.freeze({
   uploadMs: 120000,                  // 첨부 올리기, 새 주제
   compressMs: 120000,
   settingMs: 120000,                 // 설정 카드. 서버가 한 줄씩 적용한다
+  smsMs: 60000,                      // 문자 카드. 서버가 문자 도우미를 30초까지 기다린다
   voiceMs: 45000,                    // 통화 연결
   streamSilenceMs: 35000,            // 서버 keepalive는 15초
   streamStaleMs: 20000,              // 화면 복귀 때 이보다 오래 조용했으면 다시 연결한다
@@ -84,6 +85,7 @@ const CODE_TEXT = Object.freeze({
   head_not_assigned: '헤드가 지정되지 않았어요. 맥 앱 설정에서 헤드를 정해 주세요.',
   setting_conflict: '이미 처리됐거나 그 사이 값이 바뀌어 되돌릴 수 없어요.',
   setting_not_found: '이 설정 변경을 찾지 못했어요. 지워졌을 수 있어요.',
+  sms_card_not_found: '이 문자 카드를 찾지 못했어요. 지워졌을 수 있어요.',
   hermes_unavailable: 'Hermes에 연결하지 못했어요. 서버를 확인해 주세요.',
   hermes_error: 'Hermes에서 오류가 났어요. 잠시 뒤 다시 시도해 주세요.',
 });
@@ -108,7 +110,9 @@ export function errorText(error) {
  *   state: 'completed'|'streaming'|'failed'|'cancelled', recipients: string[]|null, cleared: boolean,
  *   error: {code: string, message: string}|null, created_at: string, completed_at: string|null,
  *   activities: Activity[], attachments?: Attachment[], artifacts?: MessageArtifact[], route?: object, card: object|null,
- *   setting_changes?: SettingChange[]}} Message
+ *   setting_changes?: SettingChange[], sms_cards?: SmsCard[]}} Message
+ * @typedef {{id: string, name: string, handle: string, is_group: boolean, text: string, state: string, note?: string,
+ *   created_at: string, resolved_at: string|null}} SmsCard
  * @typedef {{id: string, card_id: string|null, key: string, label: string, target_label: string, before_label: string, after_label: string,
  *   area: string, state: string, can_undo: boolean, mac_only?: true, note?: string}} SettingChange
  * @typedef {{id: string, kind: 'approval'|'question', project_id: string, topic_id: string, flight_code: string, profile: string,
@@ -160,6 +164,7 @@ export function errorText(error) {
  * @property {Object<string, {value: string|null, saving: boolean, error: ErrorInfo|null}>} ratings   session.js
  * @property {Object<string, {skipped: string[], sending: boolean, undoSent: boolean}>} settingAnswers   session.js. 열쇠는 설정 카드 id(답하기) 또는 변경 id(되돌리기).
  *   skipped는 카드에서 체크를 끈 줄, undoSent는 맥 앱에 되돌리기를 보내고 결과를 기다림
+ * @property {Object<string, 'send'|'deny'>} smsAnswers           session.js. 문자 카드 id → 눌러서 결과를 기다리는 단추
  * @property {{name: string, arg: any}|null} sheet               ui.js
  * @property {{id: number, text: string, tone: 'info'|'error'}|null} toast   ui.js
  * @property {{id: number, title: string, body: string, action: string, danger: boolean}|null} confirm   ui.js
@@ -194,7 +199,7 @@ export function initialState() {
     topics: { items: [], after: null, loading: false, error: null, complete: false },
     chat: { topicId: null, items: [], before: null, loading: false, loadingOlder: false, error: null },
     artifact: null, pending: [], pendingInfo: { loaded: false, truncated: false }, cardTopicIds: [], cardProjects: {}, responding: {}, notices: {},
-    sends: [], sentSeq: {}, drafts: {}, unread: {}, focusPending: null, deliveries: {}, ratings: {}, settingAnswers: {},
+    sends: [], sentSeq: {}, drafts: {}, unread: {}, focusPending: null, deliveries: {}, ratings: {}, settingAnswers: {}, smsAnswers: {},
     sheet: null, toast: null, confirm: null,
     settings: {}, models: {}, context: {}, skills: {}, uploads: {}, starts: {},
     secure: { topicId: null, items: [], busy: {}, notices: {} }, secureScreen: null,

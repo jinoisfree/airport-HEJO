@@ -391,6 +391,46 @@ CREATE TABLE IF NOT EXISTS app_settings (
   body TEXT NOT NULL,
   seen_at TEXT NOT NULL,
   PRIMARY KEY(kind, id)
+);
+CREATE TABLE IF NOT EXISTS head_sms_cards (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  head_profile TEXT NOT NULL,
+  topic_id TEXT NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+  delivery_id TEXT NOT NULL,
+  origin_key TEXT NOT NULL,
+  target TEXT NOT NULL,
+  name TEXT NOT NULL,
+  handle TEXT NOT NULL,
+  is_group INTEGER NOT NULL DEFAULT 0,
+  text TEXT NOT NULL,
+  note TEXT,
+  state TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  resolved_at TEXT
+);
+CREATE INDEX IF NOT EXISTS head_sms_cards_delivery ON head_sms_cards(delivery_id);
+CREATE INDEX IF NOT EXISTS head_sms_cards_topic ON head_sms_cards(topic_id, origin_key);
+CREATE INDEX IF NOT EXISTS head_sms_cards_state ON head_sms_cards(state);
+CREATE TABLE IF NOT EXISTS head_sms_state (
+  id INTEGER PRIMARY KEY CHECK(id = 1),
+  enabled INTEGER NOT NULL DEFAULT 0,
+  alerts INTEGER NOT NULL DEFAULT 0,
+  cursor INTEGER,
+  generation TEXT,
+  batch TEXT,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  last_wake_at TEXT,
+  retry_at TEXT
+);
+CREATE TABLE IF NOT EXISTS head_sms_reminders (
+  message_id INTEGER PRIMARY KEY,
+  chat_id INTEGER NOT NULL,
+  remind_at TEXT NOT NULL,
+  requested INTEGER NOT NULL DEFAULT 0,
+  count INTEGER NOT NULL DEFAULT 0,
+  wake_id TEXT,
+  created_at TEXT NOT NULL
 )
 """.strip()
 

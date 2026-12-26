@@ -1,0 +1,11 @@
+/* 답 아래의 문자 확인 카드. 머리와 단추는 허락 카드(approvals.css)의 모양을 쓴다. 보낼 글은 접거나 자르지 않는다. */
+.sms { --approval-amber: #f2a900; display: flex; flex-direction: column; gap: 6px; width: 100%; max-width: var(--chatrow-max); color: var(--card-ink); font-size: 12px; line-height: 16px; }
+.sms-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 10.5px; border: 1.5px solid color-mix(in srgb, var(--accent) 45%, transparent); border-radius: 12px; background: var(--agent); }
+.sms-card[data-state="waiting"] { border-color: var(--approval-amber); }
+.sms-to { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; }
+.sms-name { min-width: 0; font-size: 15px; font-weight: 700; line-height: 20px; }
+.sms-handle { min-width: 0; color: var(--card-dim); }
+.sms-text { padding: 8px 10px; border-radius: 8px; background: var(--code); font-size: 14px; line-height: 20px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.sms-note, .sms-state { color: var(--card-dim); }
+.sms-state:empty { display: none; }
+.sms-card[data-state="failed"] > .sms-state, .sms-card[data-state="unconfirmed"] > .sms-state { color: var(--error); }

@@ -962,10 +962,12 @@ struct MessageList: View {
     }
 
     /// 새로 나타난 말풍선 중 0자부터 흐르게 할 답. 가져온 고객 글(전달 없이 완료로 온다)은 바로 보인다.
+    /// 카드만 보이는 조용한 답은 글을 그리지 않아 나타내기가 끝나지 않으므로 뺀다.
     static func flowingReplies(_ bubbles: Set<String>, in items: [Message]) -> Set<String> {
         guard !bubbles.isEmpty else { return [] }
         return Set(items.filter {
             bubbles.contains($0.id) && $0.authorKind == .agent && ($0.state == .streaming || $0.deliveryID != nil)
+                && !SilentReply.isMarkerOnly($0)
         }.map(\.id))
     }
 
@@ -988,9 +990,10 @@ struct MessageList: View {
         // 나타내는 중인 답의 글자 수는 아직 화면 높이가 아니므로 넣지 않는다(`onRowGrowth`가 대신 알린다).
         let text = MessageScrollPolicy.growthSignature(
             lastID: last?.id, textLength: revealingReply(last) == nil ? last?.text.count ?? 0 : 0, state: last.map { "\($0.state)" } ?? "", activityCount: last?.activities.count ?? 0)
-        // 설정 줄은 카드가 처리되거나 실패 까닭이 붙으면 높이가 바뀐다.
+        // 설정 줄과 문자 카드는 처리되거나 실패 까닭이 붙으면 높이가 바뀐다.
         let settings = (last?.settingChanges ?? []).map { "|set|\($0.state)" }.joined()
-        return text + settings
+        let sms = (last?.smsCards ?? []).map { "|sms|\($0.state)" }.joined()
+        return text + settings + sms
     }
 
     private func measure(id: String?, seq: Int?, destination: MessageScrollPolicy.Destination?) -> some View {
@@ -1394,8 +1397,10 @@ struct MessageRow: View {
                         .fixedSize()
                 }
                 if AgentRowRules.showsCopyButton(for: message) {
-                    MessageCopyButton(message: message, model: model, feedback: copyFeedback)
-                        .fixedSize()
+                    if !SilentReply.isMarkerOnly(message) {
+                        MessageCopyButton(message: message, model: model, feedback: copyFeedback)
+                            .fixedSize()
+                    }
                 }
             }
             if rating.failed && AnswerRatingModel.canRate(message) {
@@ -1413,7 +1418,8 @@ struct MessageRow: View {
                     .bubbleWidth(.card)
             } else if AgentRowRules.showsTextBubble(for: message) {
                 // 답 글이 오기 전(진행 중·빈 글)에는 빈 말풍선을 그리지 않는다(진행 상태는 작업 줄이 보여 준다).
-                textBubble
+                // 카드만 붙은 조용한 답은 `[SILENT]` 글자를 보이지 않는다.
+                if !SilentReply.isMarkerOnly(message) { textBubble }
                 // 검색 사진은 완료 당시 헤드가 남긴 첨부다. 이후 헤드가 바뀌어도 그 답에 그대로 표시한다.
                 // 글이 다 나타난 뒤에 보인다.
                 if message.state == .completed, message.card == nil, revealFinished || reveal?.isRevealing(message.id) != true,
@@ -1436,6 +1442,11 @@ struct MessageRow: View {
             // 헤드가 바꾼 설정(계약 5절 `setting_changes`): 줄마다 이전 값과 새 값, 답을 기다리는 줄은 확인 카드.
             if let changes = message.settingChanges, !changes.isEmpty {
                 SettingChangesView(message: message, changes: changes, name: name, model: model)
+            }
+
+            // 헤드가 보낼 문자(계약 5절 `sms_cards`): 사용자가 '보내기'를 눌러야 나간다.
+            ForEach(message.smsCards ?? []) { card in
+                SmsCardView(card: card, message: message, name: name, model: model).bubbleWidth(.card)
             }
 
             // H4 종료 연출까지 같은 메시지 뷰를 유지한 뒤 H5 사용 목록으로 접는다.

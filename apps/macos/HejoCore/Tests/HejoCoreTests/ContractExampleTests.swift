@@ -824,6 +824,13 @@ private let baseCases: [String: ExampleCase] = [
         #expect(page.items.last?.settingChanges?.map(\.cardID) == [nil, nil, "scd_example_1", "scd_example_1"])
         return .model(page)
     },
+    // 헤드의 답에만 문자 카드가 있다.
+    "messages-list-sms.json": .plugin {
+        let page = try await $0.messages(topicID: "topic_example_40")
+        #expect(page.items.first?.smsCards == nil)
+        #expect(page.items.last?.smsCards?.map(\.state) == [.waiting], "messages-list-sms: 상태")
+        return .model(page)
+    },
     "messages-list-search.json": .plugin {
         .model(try await $0.messages(topicID: "topic_example_78", limit: 2))
     },
@@ -1543,6 +1550,26 @@ private let baseCases: [String: ExampleCase] = [
     "head-setting-change-conflict.json": .plugin(.code(409, "setting_conflict")) {
         .model(try await $0.undoSettingChange(id: "set_example_3"))
     },
+    // 헤드가 보낼 문자의 확인 카드.
+    "head-sms-card-send-ok.json": .plugin {
+        let result = try await $0.answerSmsCard(id: "smc_example_1", action: .send)
+        #expect(result.card.state == .sent && result.topic?.id == "topic_example_40")
+        return .model(result)
+    },
+    "head-sms-card-deny-ok.json": .plugin {
+        let result = try await $0.answerSmsCard(id: "smc_example_1", action: .deny)
+        #expect(result.card.state == .denied)
+        return .model(result)
+    },
+    "head-sms-card-not-found.json": .plugin(.code(404, "sms_card_not_found")) {
+        .model(try await $0.answerSmsCard(id: "smc_example_9", action: .send))
+    },
+    // 모르는 action은 `SmsCardAction`으로 만들 수 없어 원시 호출로 보낸다.
+    "head-sms-card-invalid.json": .plugin(.invalidRequest) {
+        _ = try await $0.core.execute(
+            method: "POST", path: "/head/sms-cards/smc_example_1", body: try exampleBody("head-sms-card-invalid.json"))
+        return .verified
+    },
     "app-settings-get-ok.json": .plugin {
         let settings = try await $0.appSettings(deviceID: "mac-example-1")
         #expect(settings.values == ["app.theme": .init(value: .string("dark"), revision: 1)] && settings.open == nil)
@@ -2237,7 +2264,7 @@ struct ContractExampleTests {
         }
     }
 
-    @Test("plugin/ HTTP 예시 433개로 PluginClient·SkillHubClient 요청·응답 재인코드와 오류 타입 확인")
+    @Test("plugin/ HTTP 예시 438개로 PluginClient·SkillHubClient 요청·응답 재인코드와 오류 타입 확인")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -2247,7 +2274,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 433)
+        #expect(checked == 438)
     }
 
     @Test("hermes/ 예시 30개를 HermesClient·PluginClient·SkillHubClient로 재생")
@@ -2266,14 +2293,14 @@ struct ContractExampleTests {
         #expect(checked == 30)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 457 + 이벤트 18 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 462 +이벤트 18 + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(vaultCases).union(events).union(["events.sse"]).union(schedulePluginExamples)
-        #expect(onDisk.count == 476)
+        #expect(onDisk.count == 481)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 18)
-        #expect(pluginCases.count == 433)
+        #expect(pluginCases.count == 438)
         #expect(vaultCases.count == 8)
         #expect(pluginCases.count + vaultCases.count + events.count + 1 + schedulePluginExamples.count == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")
@@ -2306,7 +2333,7 @@ struct ContractExampleTests {
             guard cells.count >= 2, cells[0].hasPrefix("`/") else { continue }
             rows.append((cells[1], String(cells[0].dropFirst().dropLast())))
         }
-        #expect(rows.count == 129, "경로 표 행 수")
+        #expect(rows.count == 130,"경로 표 행 수")
 
         var examples: [(method: String, path: String)] = []
         for name in Array(pluginCases.keys) + vaultCases + schedulePluginExamples {

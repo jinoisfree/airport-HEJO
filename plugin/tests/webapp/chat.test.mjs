@@ -326,6 +326,17 @@ test('설정 카드는 답 아래에 보이고, 글이 그대로여도 체크와
   assert.equal(look()[2], true);
 });
 
+test('문자 카드는 답 아래에 보이고, 글이 그대로여도 누른 상태가 바뀌면 다시 그린다', (t) => {
+  const { items } = JSON.parse(readFileSync(new URL('../../../docs/api-examples/plugin/messages-list-sms.json', import.meta.url), 'utf8')).response;
+  const lab = setup(t, { height: 60 });
+  lab.change({ settingAnswers: {}, smsAnswers: {} });
+  lab.open('t1', items);
+  const look = () => [lab.seen('sms-send')[0].disabled, lab.seen('sms-state')[0].textContent];
+  assert.deepEqual(look(), [false, '']);
+  lab.change({ smsAnswers: { smc_example_1: 'send' } });
+  assert.deepEqual(look(), [true, '보내는 중']);
+});
+
 // ── 고객 카드 ──
 
 const { card: CARD } = JSON.parse(readFileSync(new URL('../../../docs/api-examples/plugin/messages-list-card.json', import.meta.url), 'utf8')).response.items[1];

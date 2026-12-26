@@ -269,6 +269,7 @@ class Service:
         self.artifacts: ArtifactRepo | None = None  # runtime이 만든 뒤 넣는다
         self.head_desk = None  # `head.HeadDesk`
         self.head_settings = None  # `head_settings.desk.SettingsDesk`(runtime이 넣는다)
+        self.head_sms = None  # `sms.desk.SmsDesk`(runtime이 넣는다)
         self.schedules: Schedules | None = None  # runtime이 만든 뒤 넣는다
         self.daily_offers = {}
         engine.natural = self.natural
@@ -1127,6 +1128,8 @@ class Service:
             self.store.run("UPDATE topics SET archived = 1 WHERE id = ?", (topic_id,))
             if self.head_settings is not None:
                 self.head_settings.topic_archived(topic_id)  # 기다리는 설정 카드를 닫는다(아래 알림이 바뀐 값을 싣는다)
+            if self.head_sms is not None:
+                self.head_sms.topic_archived(topic_id)
             self.announcer.card_author(topic_id)  # 고객 카드 대기 주제면 작성자가 HOLDING에서 빠진다: agent.status가 먼저(11.4절 7항)
             self.announcer.topic(topic_id)
         return self.views.topic_by_id(topic_id)
@@ -1411,11 +1414,11 @@ class Service:
         return {"items": items, "count": len(items), "truncated": truncated, "card_topics": card_topics[:PENDING_MAX_ITEMS]}
 
     def _card_topics(self, project_id: str | None, topic_id: str | None) -> list[dict[str, str]]:
-        """고객 카드 대기 주제에 개발 결정 대기와 설정 확인 카드가 있는 헤드 주제를 합친다(보관 제외, 주제당 한 번, created_at·topic_id
+        """고객 카드 대기 주제에 개발 결정 대기와 설정·문자 확인 카드가 있는 헤드 주제를 합친다(보관 제외, 주제당 한 번, created_at·topic_id
         오름차순, 자르기 전)."""
         found = status.pending_card_topics(self.store, project_id, topic_id)
         waiting: set[str] = set()
-        for read in (self.views.dev_waits, self.views.setting_waits):
+        for read in (self.views.dev_waits, self.views.setting_waits, self.views.sms_waits):
             if read is None:
                 continue
             try:

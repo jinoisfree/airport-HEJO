@@ -239,6 +239,8 @@ export function createApi({ fetch, openStream = fetch, base, timeoutMs = TIMING.
     /** 설정 확인 카드에 답한다. `device_id`는 싣지 않는다. 그래서 맥 앱 전용 줄은 서버가 적용하지 않는다(계약 6절). */
     answerSettingCard: (id, body) => plugin(`/head/setting-cards/${seg(id)}`, { method: 'POST', body, waitMs: TIMING.settingMs }),
     undoSetting: (id) => plugin(`/head/setting-changes/${seg(id)}`, { method: 'POST', body: { action: 'undo' }, waitMs: TIMING.settingMs }),
+    /** `action`은 'send'나 'deny'다. 실제 문자가 나가므로 결과를 몰라도 다시 보내지 않는다. */
+    answerSmsCard: (id, action) => plugin(`/head/sms-cards/${seg(id)}`, { method: 'POST', body: { action }, waitMs: TIMING.smsMs }),
 
     secureInputs: (topicId) => plugin(`/topics/${seg(topicId)}/secure-inputs`),
     /** 화면 조작 카드의 완료에는 그 카드의 `control`이 있어야 한다. */

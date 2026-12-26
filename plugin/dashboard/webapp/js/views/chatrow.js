@@ -4,9 +4,11 @@ import { LIMITS, errorText } from '../contract.js';
 import { buttonState, layoutOf, sendIdOf, summaryOf } from '../customercard.js';
 import { h, icon, shortTime } from '../dom.js';
 import { markdownUpdater } from '../markdown.js';
+import { isSmsOnly } from '../store.js';
 import { artifactChip } from './artifact.js';
 import { createCard } from './card.js';
 import { createSettingChanges } from './settingchanges.js';
+import { createSmsCards } from './smscards.js';
 
 const COPIED_MS = 1500;
 const AVATAR_PX = 66;                 // 지름 22px을 3배 화면에 그리는 크기
@@ -130,7 +132,7 @@ function textView(message) {
 /** 본문의 조각. 내 글은 결과물 모양이 있어도 글로 둔다. 그릴 수 없는 카드는 어떤 모양일지 몰라 글자인지 본다. */
 function piecesOf(message) {
   const text = message.text || message.card?.markdown;
-  if (!text || typeof text !== 'string') return [];
+  if (!text || typeof text !== 'string' || isSmsOnly(message)) return [];
   return message.author_kind === 'user' ? [{ text }] : chatPieces(text, message.artifacts, message.state === 'streaming');
 }
 
@@ -211,9 +213,10 @@ function mountAgent(node, body, deps, profile, card) {
   const frame = h('div', { class: 'chatrow-frame' }, body.node, state, stamp);
   const links = h('div', { class: 'chatrow-links' });
   const settings = createSettingChanges(deps);
+  const sms = createSmsCards(deps);
   const recovery = h('div', { class: 'chatrow-recovery' });
   node.append(h('div', { class: 'chatrow-head' }, avatar.node, h('span', { class: 'chatrow-who' }, name, time), deep, rating, copy),
-    rateError, frame, card.actions, files.node, links, settings.node, h('div', { class: 'chatrow-foot' }, flight.node, recovery));
+    rateError, frame, card.actions, files.node, links, settings.node, sms.node, h('div', { class: 'chatrow-foot' }, flight.node, recovery));
 
   let message = null;
   let context = null;
@@ -293,7 +296,7 @@ function mountAgent(node, body, deps, profile, card) {
       button.setAttribute('aria-pressed', String(value === choice));
     }
     rateError.hidden = rating.hidden || !context.rating?.error;
-    copy.hidden = !message.text.trim();
+    copy.hidden = !message.text.trim() || isSmsOnly(message);
   }
 
   return {
@@ -313,6 +316,7 @@ function mountAgent(node, body, deps, profile, card) {
       files.update(message);
       drawLinks((message.delegations || []).map((item) => ({ topicId: item.topic_id, isReport: item.role === 'report', text: delegationText(item, context) })));
       settings.update(message, context.settingAnswers ?? {});
+      sms.update(message, context.smsAnswers ?? {});
       flight.update(message);
       renderRecovery();
     },

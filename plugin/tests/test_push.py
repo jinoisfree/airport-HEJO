@@ -225,10 +225,10 @@ class World:
 
 
 def completed(id: str = "msg_1", *, state: str = "completed", text: str = "비밀 대화", card: Any = None,
-              author: str | None = "mira", topic: str = "topic_1") -> dict[str, Any]:
+              author: str | None = "mira", topic: str = "topic_1", **more: Any) -> dict[str, Any]:
     return {"topic_id": topic, "context": None, "delivery": {"id": "dlv_1", "recipient_profile": "atlas"},
             "message": {"id": id, "topic_id": topic, "author_kind": "agent", "author_profile": author, "state": state, "text": text,
-                        "card": card}}
+                        "card": card, **more}}
 
 
 @asynccontextmanager
@@ -346,6 +346,7 @@ def test_silent_marks_equal_the_mac_source():
     ({"text": "[SILENT]"}, True), ({"text": " \n No_Reply\t"}, True), ({"text": "\u200bno reply\u3000"}, True), ({"text": "silent" + " " * 58}, True),
     ({"text": "silent" + " " * 59}, False), ({"text": "\x1csilent"}, False), ({"text": "[silent] 그리고 더"}, False), ({"text": ""}, False),
     ({"text": "silent", "state": "failed"}, False), ({"text": "silent", "card": {"next": None}}, False),
+    ({"text": "[SILENT]", "sms_cards": [{"id": "smc_1", "state": "waiting"}]}, False),
     ({"state": "cancelled"}, True), ({"state": "streaming"}, True),
 ])
 def test_silent_and_stopped_answers_are_not_notified(changes, quiet):

@@ -24,7 +24,8 @@ from .announce import Announcer
 from .artifacts.repo import ArtifactRepo
 from .clock import Clock, SystemClock, format_ts
 from .customer_channel import CustomerChannelSync
-from .constants import (EVENT_RETENTION_COUNT, FOLLOW_UP_WATCH_HOURS, FOLLOW_UP_WATCH_MAX_SESSIONS, SCHEDULE_POLL_SECONDS,
+from .constants import (EVENT_RETENTION_COUNT, FOLLOW_UP_WATCH_HOURS, FOLLOW_UP_WATCH_MAX_SESSIONS, HEAD_SMS_TICK_SECONDS,
+                        SCHEDULE_POLL_SECONDS,
                         SSE_KEEPALIVE_SECONDS, SSE_RETRY_MS)
 from .engine import Engine
 from .events import EventBus
@@ -61,6 +62,7 @@ class Runtime:
     vault_task: asyncio.Task | None = None
     schedule_task: asyncio.Task | None = None
     settings_task: asyncio.Task | None = None  # 헤드가 바꾼 설정의 만료(`head_settings`)
+    sms_task: asyncio.Task | None = None  # 문자 카드의 만료와 새 문자 알림(`sms`)
     secure_listener: _SecureInputListener | None = None
     secure_toolset_task: asyncio.Task | None = None  # 시작 때 헤드의 hejo_head·보안 입력 툴셋을 맞추는 한 번짜리 작업
     receiver: object | None = None
@@ -110,6 +112,8 @@ class Runtime:
             self.schedule_task = asyncio.create_task(_schedule_ticks(self.service.schedules))
         if self.settings_task is None and self.service.head_settings is not None:
             self.settings_task = asyncio.create_task(_settings_ticks(self.service.head_settings))
+        if self.sms_task is None and self.service.head_sms is not None:
+            self.sms_task = asyncio.create_task(_sms_ticks(self.service.head_sms))
         if self.finance_task is None:
             from . import finance
             self.finance_task = asyncio.create_task(finance.scheduler(self.store, self.runner))
@@ -129,6 +133,7 @@ class Runtime:
         made = 0
         try:
             origins = dict.fromkeys(d.origin_topic_id for d in self.head.mem.delegations_open())
+            self.service.head_sms.recover()
             made = self.head.catch_up()
             for topic_id in origins:
                 self.announcer.topic(topic_id)
@@ -175,6 +180,10 @@ class Runtime:
             self.settings_task.cancel()
             await asyncio.gather(self.settings_task, return_exceptions=True)
             self.settings_task = None
+        if self.sms_task is not None:
+            self.sms_task.cancel()
+            await asyncio.gather(self.sms_task, return_exceptions=True)
+            self.sms_task = None
         if self.finance_task is not None:
             self.finance_task.cancel()
             await asyncio.gather(self.finance_task, return_exceptions=True)
@@ -306,6 +315,7 @@ def _build_head(store: Store, runner: HermesRunner, clock: Clock, service: Servi
     from .head import Head, HeadDesk
     from .head_schedule import HeadSchedule
     from .head_settings.desk import SettingsDesk
+    from .sms.desk import SmsDesk
 
     def finance_lead() -> str:
         with state_for(store, read_only=True) as state:
@@ -318,7 +328,8 @@ def _build_head(store: Store, runner: HermesRunner, clock: Clock, service: Servi
                 guard_ready=guard_ready, wake_enter=wake_enter, wake_exit=wake_exit,
                 dev=lambda: getattr(service, "head_dev", None),  # 개발 작업 서비스는 헤드보다 늦게 붙는다
                 schedules=lambda: head_schedule,
-                settings=lambda: service.head_settings)
+                settings=lambda: service.head_settings,
+                sms=lambda: service.head_sms)
     head.worker.admin = service.admin
     head.worker.internal_conflicts = service.internal_conflicts
     service.head_desk = HeadDesk(service, head)
@@ -328,6 +339,9 @@ def _build_head(store: Store, runner: HermesRunner, clock: Clock, service: Servi
     service.views.setting_changes = settings.message_changes
     service.views.setting_marks = settings.topic_marks
     service.views.setting_waits = settings.waiting_topics
+    sms = service.head_sms = SmsDesk(service, guard_ready)
+    service.views.sms_cards = sms.message_cards
+    service.views.sms_waits = sms.waiting_topics
     try:
         head.files.sweep()  # 헤드 저장소의 행 없는 파일(쓰다 만 것) 정리(시작 때)
     except Exception:  # noqa: BLE001 - 저장소 정리 실패가 시작을 막지 않는다
@@ -584,6 +598,12 @@ async def _settings_ticks(desk) -> None:
     while True:
         await desk.tick()  # 실패는 안에서 막는다
         await asyncio.sleep(60)
+
+
+async def _sms_ticks(desk) -> None:
+    while True:
+        await desk.tick()  # 실패는 안에서 막는다
+        await asyncio.sleep(HEAD_SMS_TICK_SECONDS)
 
 
 async def _staff_ticks(sync):

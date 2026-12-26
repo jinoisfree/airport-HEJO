@@ -1,0 +1,50 @@
+{
+  "originHash" : "2905f5706117d1c3e446470d2711040becee06bf11c91eee40d9a8a7e74ef8b5",
+  "pins" : [
+    {
+      "identity" : "commander",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/steipete/Commander.git",
+      "state" : {
+        "revision" : "7da79f8f62735eb06d60315e59494624913a83a9",
+        "version" : "0.5.0"
+      }
+    },
+    {
+      "identity" : "csqlite",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/jberkel/CSQLite",
+      "state" : {
+        "revision" : "f76209818f69b30eb85bb2fb9833f5374dd6f2cb",
+        "version" : "3.54.0"
+      }
+    },
+    {
+      "identity" : "imsg",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/steipete/imsg",
+      "state" : {
+        "revision" : "44083727c6179bd30695b5180ea09c42aec21117"
+      }
+    },
+    {
+      "identity" : "phonenumberkit",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/PhoneNumberKit/PhoneNumberKit.git",
+      "state" : {
+        "revision" : "485c9e190406e61f5a34124ba21975e1b4386107",
+        "version" : "5.1.1"
+      }
+    },
+    {
+      "identity" : "sqlite.swift",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/stephencelis/SQLite.swift.git",
+      "state" : {
+        "revision" : "d89a552d616700b566a6d237a41f2895b80eed5a",
+        "version" : "0.18.0"
+      }
+    }
+  ],
+  "version" : 3
+}

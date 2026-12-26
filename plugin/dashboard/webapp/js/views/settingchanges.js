@@ -40,7 +40,7 @@ export function createSettingChanges({ store, session, ui }) {
 }
 
 /** 내용이 그대로인 칸은 노드를 그대로 두고 답하는 상태만 바꾼다. 다시 만들면 누르던 체크의 초점이 끊긴다. */
-function keyed(container, create) {
+export function keyed(container, create) {
   let views = new Map();
   return (items, answers) => {
     const next = new Map(items.map((item) => {
