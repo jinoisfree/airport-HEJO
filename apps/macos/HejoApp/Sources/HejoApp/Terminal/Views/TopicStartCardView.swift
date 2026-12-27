@@ -51,9 +51,15 @@ struct TopicStartCardView: View {
                     .accessibilityIdentifier("topicstart.notice")
             }
             HStack {
+                if model.offersSecretTopic { secretToggle(card) }
                 if card.isSending { ProgressView().controlSize(.small) }
                 Spacer()
                 ForEach(card.buttons, id: \.self) { button(for: $0, card: card) }
+            }
+            if card.secret {
+                Text(TopicStartText.secretGuide).font(.system(size: 11)).foregroundStyle(palette.composerDim)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("topicstart.secret.guide")
             }
         }
         .chatDrop(enabled: card.isEditable, cornerRadius: 18) { urls in
@@ -159,6 +165,14 @@ struct TopicStartCardView: View {
     }
 
     // MARK: 단추
+
+    private func secretToggle(_ card: TopicStartCard) -> some View {
+        Toggle(TopicStartText.secret, isOn: Binding(get: { card.secret }, set: { model.setTopicStartSecret($0) }))
+            .toggleStyle(.switch).controlSize(.small).font(.system(size: 12)).fixedSize()
+            .disabled(!card.isEditable)
+            .accessibilityLabel(TopicStartText.secret)
+            .accessibilityIdentifier("topicstart.secret")
+    }
 
     @ViewBuilder private func button(for kind: TopicStartButton, card: TopicStartCard) -> some View {
         switch kind {

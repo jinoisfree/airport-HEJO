@@ -2129,6 +2129,21 @@ final class TerminalModel {
         topicStart?.edit(text)
     }
 
+    /// 새 주제 카드에 시크릿 모드를 보이는가. 금융 공간에서는 시크릿 대화를 만들 수 없다(계약 6절 **시크릿 대화**).
+    var offersSecretTopic: Bool { !isFinanceSelected }
+
+    func setTopicStartSecret(_ on: Bool) {
+        guard offersSecretTopic else { return }
+        topicStart?.setSecret(on)
+    }
+
+    /// 시크릿 대화에 파일을 붙이려 했으면 이유를 보이고 `true`를 돌려준다. 외부 대화 가져오기 안내보다 먼저 부른다.
+    private func refuseSecretFiles(start: Bool) -> Bool {
+        guard start ? topicStart?.secret == true : selectedTopic?.secret == true else { return false }
+        if start { topicStart?.notice = TopicStartText.secretFiles } else { notice = TopicStartText.secretFiles }
+        return true
+    }
+
     /// 후보 직원을 골라 질문창 글의 `@조각`을 `@프로필 `로 바꾼다. 새 커서 위치를 돌려준다.
     @discardableResult
     func applyTopicStartMention(_ member: Member, query: MentionQuery) -> Int {
@@ -2141,7 +2156,7 @@ final class TerminalModel {
     /// 읽어 둔 파일을 질문창 첨부로 붙인다(올리지 않고 보낼 때까지 메모리에 든다). 한도를 넘는 것은 받지 않고 이유를 카드에 보인다.
     func attachToTopicStart(_ files: [PendingFile]) {
         guard topicStart?.isEditable == true else { return }
-        if holdRecall(files, start: true) { return }
+        if refuseSecretFiles(start: true) || holdRecall(files, start: true) { return }
         topicStart?.notice = nil
         topicStart?.add(files, makeID: { UUID().uuidString })
     }
@@ -2150,7 +2165,7 @@ final class TerminalModel {
     /// 읽기는 화면 밖에서 하고, 읽은 바이트는 디스크에 쓰지 않는다.
     func attachURLsToTopicStart(_ urls: [URL]) async {
         guard topicStart?.isEditable == true else { return }
-        if holdRecall(urls, start: true) { return }
+        if refuseSecretFiles(start: true) || holdRecall(urls, start: true) { return }
         let project = selectedProjectID
         let card = topicStart?.clientMessageID
         let split = ChatDropFiles.split(urls)
@@ -2216,7 +2231,7 @@ final class TerminalModel {
             outcome = .success(try await plugin.startTopic(
                 projectID: request.projectID, text: request.text, to: request.to,
                 attachments: request.files.map { TopicStartAttachment(name: $0.name, mime: $0.mime, data: $0.data) },
-                clientMessageID: key, financeContext: context))
+                clientMessageID: key, financeContext: context, secret: request.secret))
             financeContextSent(context)
         } catch let failure as TopicStartFailure {
             outcome = .failure(failure)
@@ -2402,7 +2417,10 @@ final class TerminalModel {
 
     /// 질문창에 쓰던 글을 지금 보낼 수 없는 까닭. 한 번 보낸 요청은 프로젝트가 정해져 있어 헤드만 본다.
     var topicStartWarning: String? {
-        guard let card = topicStart, card.hasContent else { return nil }
+        guard let card = topicStart else { return nil }
+        // 시크릿 모드를 켜기 전에 붙인 파일은 뺄 때까지 막는다. 가져오기를 고르던 파일도 같다.
+        if card.isEditable, card.secret, !card.attachments.isEmpty || recallChat != nil { return TopicStartText.secretFiles }
+        guard card.hasContent else { return nil }
         if card.isEditable, let opened = card.projectID, let selectedProjectID, opened != selectedProjectID { return TopicStartText.otherProject }
         guard let owner = card.head, let warning = changedHeadWarning(previous: owner, recipient: topicStartRecipient) else { return nil }
         return card.phase == .unknownResult ? "헤드가 바뀌어 재전송할 수 없어요. 이전 요청 결과를 확인하세요." : warning
@@ -2735,18 +2753,22 @@ final class TerminalModel {
     /// 읽어 둔 파일을 올린다. 한도(개당 16MB·이미지 10개·전체 20개)를 넘는 것은 올리지 않고 `notice`로 알린다.
     /// 칩은 올리는 동안 `uploading`이고 보내기는 막힌다.
     func attach(_ files: [PendingFile]) async {
-        if holdRecall(files, start: false) { return }
+        if refuseSecretFiles(start: false) || holdRecall(files, start: false) { return }
         await uploadOrdinary(files)
     }
 
     /// 앱이 만든 파일(아티팩트)을 붙인다. 사용자가 고른 파일이 아니므로 기억 가져오기로 해석하지 않는다.
-    func attachGenerated(_ file: PendingFile) async { await uploadOrdinary([file]) }
+    func attachGenerated(_ file: PendingFile) async {
+        if refuseSecretFiles(start: false) { return }
+        await uploadOrdinary([file])
+    }
 
     /// 브라우저 큰 화면의 사진을 그 주제의 초안에 붙인다. 보내지는 않는다. 성공하면 `nil`, 못 붙이면 이유를 돌려주고 실패한 칩은 남기지 않는다.
     func attachBrowserPhoto(_ file: PendingFile, topicID: String) async -> String? {
         guard clients != nil, selectedTopicID == topicID, let topic = selectedTopic, !topic.archived, !isHeadSpaceReadOnly else {
             return "지금은 이 대화에 사진을 붙일 수 없어요."
         }
+        if topic.secret { return TopicStartText.secretFiles }
         if let rejection = AttachmentRules.check(name: file.name, mime: file.mime, size: file.data.count, existing: draft.attachments) {
             return rejection.text
         }
@@ -2831,7 +2853,7 @@ final class TerminalModel {
 
     /// 파일 경로로 첨부한다(＋ 파일 선택·끌어 놓기·Finder에서 복사한 파일 붙여넣기). 읽기는 화면 밖에서 한다.
     func attach(urls: [URL]) async {
-        if holdRecall(urls, start: false) { return }
+        if refuseSecretFiles(start: false) || holdRecall(urls, start: false) { return }
         await readOrdinary(urls)
     }
 
@@ -3853,7 +3875,7 @@ extension TerminalModel: TopicDeletionObserver {
         let address = currentAddress
         var confirming = false
         return TopicDeletionTarget(
-            id: topic.id, title: topic.title, detail: topic.flightCode,
+            id: topic.id, title: topic.title, detail: topic.flightCode, secret: topic.secret,
             note: { [weak self] in await self?.keptArtifactsText(topicIDs: [topic.id]) }
         ) { [weak self] in
             guard !confirming else { return }
@@ -4160,7 +4182,9 @@ extension TerminalModel {
               recipient.primaryProfile == session.owner.profile,
               recipient.explicitRecipients.map({ $0 == [session.owner.profile] }) ?? true,
               session.start == (topicStart != nil) else { return false }
-        if session.start { return topicStart?.isEditable == true && topicStart?.attachments.isEmpty == true }
+        if session.start {
+            return topicStart?.isEditable == true && topicStart?.attachments.isEmpty == true && topicStart?.secret == false
+        }
         return session.topicID == selectedTopicID && selectedTopic?.archived == false
             && selectedTopic?.projectID == selectedProjectID && draft.attachments.isEmpty
     }
