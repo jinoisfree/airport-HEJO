@@ -156,7 +156,8 @@ class Submission:
 
     delivery: str
     admission: str | None = None  # 영수증이나 대기 목록의 행을 보기 전에는 모른다
-    stop: bool = False            # 사용자가 중단했다. 접수번호를 알면 바로 취소하고, 다시 접수하거나 기다리지 않는다
+    stop: bool = False            # 영수증을 받으면 바로 취소한다
+    stopped: bool = False         # 중단에 성공했다. 화면에서는 이미 끝난 전달이다
     heard: bool = True            # `run_turn`이 아직 듣고 있다
 
 
@@ -182,6 +183,10 @@ class Session:
     mark: float = 0.0           # 이 시각까지 끝난 차례는 이미 보았거나 넘겼다
     open: _Open | None = None
     sent: dict[tuple, asyncio.Future] = field(default_factory=dict)  # 보낸 중단·취소와 그 응답
+
+    def queued(self, delivery: str) -> str | None:
+        """대기 목록에서 아직 시작하지 않은 그 전달의 접수번호."""
+        return next((key for key, row in self.rows.items() if row.get("input_id") == delivery and row.get("status") == "queued"), None)
 
 
 class AutoTurns:
@@ -331,17 +336,22 @@ class AutoTurns:
             raise HermesError("session.interrupt: 실행 세대를 모릅니다.")
         s = self.session(profile, stored)
         heard = [own for own in s.issued.values() if own.heard]
-        marked = [own for own in heard if not own.stop]
+        for own in heard:  # 영수증을 잃었어도 줄에 보이면 취소를 확인해야 한다
+            own.admission = own.admission or s.queued(own.delivery)
+        queued = [own for own in heard if own.admission not in s.past]
+        marked = [own for own in queued if own.admission is None and not own.stop]
         for own in marked:
             own.stop = True
         calls = [self.once(profile, stored, "prompt.cancel", session_id=state.effective_id, admission_id=own.admission)
-                 for own in heard if own.admission is not None and own.admission not in s.past]
+                 for own in queued if own.admission is not None]
         calls.append(self.once(profile, stored, "session.interrupt", session_id=state.effective_id, execution_generation=state.generation))
         for result in await asyncio.gather(*calls, return_exceptions=True):  # 하나가 실패해도 나머지는 멈춘다
             if isinstance(result, BaseException):
                 for own in marked:
                     own.stop = False
                 raise result
+        for own in heard:
+            own.stopped = True
 
     async def once(self, profile: str, stored: str, method: str, **params: Any) -> Any:
         """같은 요청은 한 번만 보낸다. 다음 호출은 앞 호출의 결과를 같이 받고, 실패했으면 다시 보낼 수 있다."""

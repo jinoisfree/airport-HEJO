@@ -550,10 +550,11 @@ class GatewayRunner:
             except (HermesUnavailable, HermesError) as exc:
                 if not patient:
                     return ended("error", error=error)
-                if own.stop:  # 화면에서는 이미 끝났다. 기록을 읽을 때까지 기다리면 다음 글이 막힌다. 줄에 남은 것이 보이면 취소한다
-                    left = (row["admission_id"] for row in self._turns.session(profile, stored).rows.values() if row.get("input_id") == own.delivery)
-                    await self.pool.wait(self._admit(profile, stored, state, own, own.admission or next(left, None)))
-                    return ended("interrupted")
+                if own.stopped:  # 화면에서는 이미 끝났다. 기록을 읽을 때까지 기다리면 다음 글이 막힌다. 줄에 보이는 것만 취소를 확인한다
+                    left = self._turns.session(profile, stored).queued(own.delivery)
+                    if left is None or await self.pool.wait(self._withdraw(profile, stored, state.effective_id, left)):
+                        return ended("interrupted")
+                    continue
                 if exc.reason == "not_found":
                     return ended("error", error="이 주제의 Hermes 대화가 없어졌습니다. 새 주제를 열어 주세요.")
                 if isinstance(exc, HermesUnavailable) and await self._dismissed(profile):

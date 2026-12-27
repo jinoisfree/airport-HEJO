@@ -1181,7 +1181,89 @@ async def test_interrupted_question_ends_even_if_its_record_cannot_be_read(fake_
                 continue
         assert ends(await turn) == [("interrupted", "", None)]
     assert runs(s.session) == (sent == "lost") and s.session.queue == []
-    assert len(fake_gateway.calls_of("prompt.cancel")) == (sent != "never")
+    assert len(fake_gateway.calls_of("prompt.cancel")) == (sent == "queued")
+
+
+@async_test
+async def test_interrupt_fails_while_a_question_seen_in_the_queue_cannot_be_cancelled(fake_gateway, gateway_pool):
+    """영수증을 잃은 글이 줄에 보이는데 취소가 거절된다. 중단했다고 하면 나중에 실행되므로 중단이 실패하고, 전달은 그 답을 받는다."""
+    s = await Scene.open(fake_gateway, gateway_pool)
+    gate = s.gate()
+    await s.auto(Hold(gate))
+    await s.running()
+    fake_gateway.script("mira", Complete("내 답"))
+    fake_gateway.troubles["session.resume"] = [(Refusal(4001, "storage_unavailable"), False)] * 1000
+    fake_gateway.trouble("prompt.submit", "storage_unavailable", after=True)
+    fake_gateway.trouble("prompt.cancel", "storage_unavailable")
+    turn = asyncio.create_task(collect(s.runner, s.ref, "dlv_1"))
+    async with asyncio.timeout(10):
+        await until(lambda: s.session.queue and fake_gateway.calls_of("session.resume"))
+        with pytest.raises(HermesError):
+            await asyncio.to_thread(s.runner.interrupt, s.ref)
+        assert not turn.done()
+        fake_gateway.troubles.clear()
+        gate.set()
+        assert ends(await turn) == [("complete", "내 답", None)]
+
+
+@async_test
+async def test_question_stopped_before_its_lost_receipt_ends_only_after_its_cancel_is_confirmed(fake_gateway, gateway_pool, monkeypatch):
+    """영수증을 기다리다 중단에 성공했는데 그 영수증을 잃고 기록도 읽히지 않는다. 줄에 보이는 접수의 취소를 확인한 뒤에 끝난다."""
+    s = await Scene.open(fake_gateway, gateway_pool)
+    release, original = asyncio.Event(), fake_gateway._call  # noqa: SLF001
+    await s.auto(Hold(s.gate()))
+    await s.running()
+
+    async def call(ws, profile, method, params):
+        if method == "session.interrupt":  # 도는 차례가 남아 줄이 그대로인 때를 본다
+            return {"status": "interrupted"}
+        if method == "prompt.submit":
+            await until(release.is_set)
+            await original(ws, profile, method, params)
+            raise Refusal(4001, "storage_unavailable")
+        return await original(ws, profile, method, params)
+
+    monkeypatch.setattr(fake_gateway, "_call", call)
+    fake_gateway.troubles["session.resume"] = [(Refusal(4001, "storage_unavailable"), False)] * 1000
+    fake_gateway.troubles["prompt.cancel"] = [(Refusal(4001, "storage_unavailable"), False)] * 3
+    turn = asyncio.create_task(collect(s.runner, s.ref, "dlv_1"))
+    async with asyncio.timeout(10):
+        await until(lambda: fake_gateway.calls_of("prompt.submit"))
+        await asyncio.to_thread(s.runner.interrupt, s.ref)
+        release.set()
+        assert ends(await turn) == [("interrupted", "", None)]
+    assert len(fake_gateway.calls_of("prompt.cancel")) == 4 and s.session.queue == [] and runs(s.session) == 0
+
+
+@async_test
+async def test_question_goes_on_when_its_interrupt_is_refused(fake_gateway, gateway_pool, monkeypatch):
+    """기록이 읽히지 않는 동안 중단을 눌렀고 그 응답이 늦다가 거절됐다. 응답을 기다리는 사이 중단된 것으로 닫지 않는다."""
+    s = await Scene.open(fake_gateway, gateway_pool)
+    release, original = asyncio.Event(), fake_gateway._call  # noqa: SLF001
+
+    async def call(ws, profile, method, params):
+        if method == "session.interrupt":
+            await until(release.is_set)
+            raise Refusal(4001, "storage_unavailable")
+        return await original(ws, profile, method, params)
+
+    monkeypatch.setattr(fake_gateway, "_call", call)
+    fake_gateway.script("mira", Complete("내 답"))
+    fake_gateway.trouble("prompt.submit", "storage_unavailable")
+    fake_gateway.troubles["session.resume"] = [(Refusal(4001, "storage_unavailable"), False)] * 1000
+    turn = asyncio.create_task(collect(s.runner, s.ref, "dlv_1"))
+    async with asyncio.timeout(10):
+        while not fake_gateway.calls_of("session.interrupt"):  # 놓친 이벤트를 잇는 순간이면 닿지 않는 것으로 답한다
+            stopping = asyncio.create_task(asyncio.to_thread(s.runner.interrupt, s.ref))
+            await until(lambda: stopping.done() or fake_gateway.calls_of("session.interrupt"))
+        tries = len(fake_gateway.calls_of("session.resume"))
+        await until(lambda: turn.done() or len(fake_gateway.calls_of("session.resume")) > tries + 2)
+        assert not turn.done()
+        release.set()
+        with pytest.raises(HermesError):
+            await stopping
+        fake_gateway.troubles.clear()
+        assert ends(await turn) == [("complete", "내 답", None)]
 
 
 @async_test
@@ -1213,7 +1295,7 @@ async def test_interrupt_before_a_receipt_that_is_then_lost_still_cancels(fake_g
 @pytest.mark.parametrize("behind", [False, True])
 @async_test
 async def test_interrupt_before_the_receipt_cancels_the_question(fake_gateway, gateway_pool, monkeypatch, behind):
-    """제출의 응답을 기다리는 중에 중단했다. 접수번호를 받자마자 취소하고, 앞에서 도는 차례도 멈춘다."""
+    """제출의 응답을 기다리는 중에 중단했다. 줄에 보이면 바로, 아니면 접수번호를 받자마자 한 번 취소하고, 앞에서 도는 차례도 멈춘다."""
     s = await Scene.open(fake_gateway, gateway_pool)
     release, original = asyncio.Event(), fake_gateway._call  # noqa: SLF001
     if behind:
@@ -1232,7 +1314,6 @@ async def test_interrupt_before_the_receipt_cancels_the_question(fake_gateway, g
         turn = asyncio.create_task(collect(s.runner, s.ref, "dlv_1"))
         await until(lambda: fake_gateway.calls_of("prompt.submit"))
         await asyncio.to_thread(s.runner.interrupt, s.ref)
-        assert fake_gateway.calls_of("prompt.cancel") == []
         release.set()
         events = await turn
     assert events[-1]["status"] == "interrupted" and len(fake_gateway.calls_of("prompt.cancel")) == 1

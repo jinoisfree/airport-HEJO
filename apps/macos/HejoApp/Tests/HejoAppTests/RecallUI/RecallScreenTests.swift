@@ -24,20 +24,22 @@ struct RecallScreenTests {
         window.contentView = host
         window.orderFront(nil)
         defer { window.close() }
-        // 저장소 안내는 응답을 받은 뒤에만 나온다.
-        for _ in 0..<200 {
+        var labels: [String] = []
+        // 저장소 안내는 응답을 받은 뒤에만 나온다. 나란히 도는 시험의 터미널이 연결을 끊으면 이 화면도 비워지므로 사용자처럼 다시 읽는다.
+        try #require(await waitUntil {
             host.layoutSubtreeIfNeeded()
-            let labels = StudioViewLabels.collect(window)
-            if labels.contains("전용 SSD를 확인할 수 없어 대화 기억을 중단했어요.") {
-                return labels.filter { $0.hasPrefix("HEJO 자료") || $0 == trouble }
+            let nodes = StudioViewLabels.nodes(window)
+            labels = nodes.map(\.label)
+            if labels.contains("전용 SSD를 확인할 수 없어 대화 기억을 중단했어요.") { return true }
+            if let reload = nodes.first(where: { $0.label == "연결 상태 다시 읽기" }) {
+                inNestedRunLoop { _ = AXUIElementPerformAction(reload.element, kAXPressAction as CFString) }
             }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        Issue.record("대화 기억 화면이 그려지지 않음")
-        return []
+            return false
+        })
+        return labels.filter { $0.hasPrefix("HEJO 자료") || $0 == trouble }
     }
 
-    @Test func dataBackupIsShownAsTheServerSentIt() async throws {
+    @Test(.oneWindow) func dataBackupIsShownAsTheServerSentIt() async throws {
         let trouble = "전용 SSD를 쓸 수 없어요. 연결과 준비 상태를 확인해 주세요"
         #expect(try await backupLines(
             #","data_backup":{"day":"2026-12-26","cloud":null,"trouble":"\#(trouble)"}"#, trouble: trouble)
