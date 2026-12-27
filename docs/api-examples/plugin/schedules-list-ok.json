@@ -18,7 +18,8 @@
         "topic_id": "topic_example_1",
         "pause_note": null,
         "paused_at": null,
-        "seen_execution_id": null
+        "seen_execution_id": null,
+        "unread_since": "2026-01-02T00:00:00Z"
       },
       {
         "profile": "atlas",
