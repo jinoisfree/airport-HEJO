@@ -131,7 +131,7 @@ function start() {
   const app = document.getElementById('app');
   const byId = (id) => document.getElementById(id);
   const deps = createDeps();
-  const { session, push, ui } = deps;
+  const { store, session, push, ui } = deps;
 
   bindLayers(app, byId, deps);
   mountNotice(byId('notice'), deps);
