@@ -941,7 +941,9 @@ class MemoryStore:
             "AND a.name IN ('hejo_vault_request', 'hejo_vault_wait')) AS has_vault_activity, "
             "(SELECT COUNT(*) FROM pending p WHERE p.delivery_id = d.id AND p.kind = 'approval' AND p.resolved_by = 'user' "
             "AND json_extract(p.resolution, '$.choice') = 'deny') AS denied, "
-            "(SELECT COUNT(*) FROM pending p WHERE p.delivery_id = d.id AND p.resolved_by = 'timeout') AS timed_out "
+            "(SELECT COUNT(*) FROM pending p WHERE p.delivery_id = d.id AND p.resolved_by = 'timeout' "
+            "AND NOT EXISTS (SELECT 1 FROM pending again WHERE again.delivery_id = p.delivery_id "  # 다시 시작한 뒤 다시 물은 것
+            "AND again.hermes_request_id = p.hermes_request_id AND again.seq > p.seq)) AS timed_out "
             "FROM deliveries d LEFT JOIN messages m ON m.id = d.reply_message_id WHERE d.id = ?", (delivery_id,))
         if row is None or row["state"] not in ("done", "failed"):
             return None

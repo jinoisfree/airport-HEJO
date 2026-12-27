@@ -350,7 +350,7 @@ class ReplyInfo:
     has_vault_activity: bool = False  # 보고 안내용. 승인·실행 여부를 나타내지 않는다.
     activities_truncated: bool = False
     denied: int = 0                  # 사용자가 거절한 허락 수
-    timed_out: int = 0               # HEJO에서 답하지 않은 채 닫힌 허락·질문 수(시간 초과·중단·재시작·다른 화면의 답)
+    timed_out: int = 0               # HEJO에서 답하지 않은 채 닫힌 허락·질문 수(시간 초과·중단·다른 화면의 답). 재시작 뒤 다시 물은 것은 뺀다
 
 
 @dataclass(frozen=True)

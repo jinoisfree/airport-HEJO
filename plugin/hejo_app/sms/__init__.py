@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+# 새 문자를 10분 넘게 읽지 못할 때의 정해진 글. 한 고장에 한 번만 남도록 주기마다 바뀌는 값을 넣지 않는다
+TROUBLE = "{since}부터 새 문자를 확인하지 못하고 있어요. {help}"
 # `LinkError.code` 또는 `status`의 `database` → 무엇을 해야 하는지 한 문장
 HELP: dict[str, str] = {
     "unavailable": "문자 도우미가 실행 중이 아닙니다. 서버 Mac의 HEJO 폴더에서 bash scripts/messages/install.sh로 설치해 주세요.",

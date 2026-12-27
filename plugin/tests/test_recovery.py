@@ -217,6 +217,7 @@ async def test_request_waiting_for_the_user_is_asked_again(hermes_home):
         assert await shown(env, tid) == [("지웠어요", "completed")]
         assert delivery(env, mine)["state"] == "done" and run_counts(env) == [1]
         assert [c["choice"] for c in fake.calls_of("respond_approval")] == ["once"]
+        assert env.runtime.head.mem.reply_of(mine).timed_out == 0  # 다시 물어 답한 것은 '답하지 않음'이 아니다
 
 
 @async_test

@@ -423,8 +423,8 @@ async def test_restart_after_saved_outcome_settles_once(tmp_path, outcome):
 
 
 @async_test
-async def test_restart_during_wake_turn_counts_one_failure_and_waits(tmp_path):
-    """AC-08·15·20: 실행 중 꺼짐 → 다시 시작에서 대기·시도 1·간격 적용, 간격 안 0건, 간격이 지난 첫 틱에 정확히 1건."""
+async def test_wake_turn_cut_by_restarts_is_heard_to_the_end_once(tmp_path):
+    """AC-08·15·20: 실행 중 꺼짐 → 몇 번을 다시 시작해도 실패로 세지 않고 새로 깨우지 않으며, 이어 들은 답 하나로 끝난다."""
     async with make_env(tmp_path) as env:
         project, topic = await stage(env)
         rt = env.runtime
@@ -437,30 +437,22 @@ async def test_restart_during_wake_turn_counts_one_failure_and_waits(tmp_path):
         await crash(rt)
         assert wakes(rt)[0]["state"] == "running"
 
-        restarted = [reopen(env)]
-        after = restarted[0]
-        assert wakes(after)[0]["state"] == "failed" and wakes(after)[0]["error_code"] == "interrupted"
-        assert state(after, item) == (REMIND_PENDING, 1)
-        retry_at = after.head.mem.wake_retry_at()
-        assert retry_at is not None
-        first = snapshot(after, item)
+        first = snapshot(rt, item)
         for _ in range(3):
-            rt_n = reopen(env)
-            restarted.append(rt_n)
-            rt_n.head.reminders.tick()
-            rt_n.head.finished(wakes(rt_n)[0]["id"])
-            assert snapshot(rt_n, item) == first
-        last = restarted[-1]
-        env.clock.advance(HEAD_WAKE_RETRY_MINUTES * 60 - 1)
-        assert last.head.reminders.tick() is None and len(wakes(last)) == 1
-        env.clock.advance(1)
-        assert last.head.reminders.tick() is not None
+            after = reopen(env)
+            after.engine.bind_loop()
+            await wait_for(lambda: env.fake.active_turns == 1)
+            env.clock.advance(HEAD_WAKE_RETRY_MINUTES * 60)
+            assert after.head.reminders.tick() is None and snapshot(after, item) == first
+            await crash(after)
+        last = reopen(env)
+        gate.open()
         await idle(last)
-        assert len(wakes(last)) == 2 and wakes(last)[1]["state"] == "done"
-        assert state(last, item) == (REMIND_SENT, 1)
-        assert last.head.reminders.tick() is None and len(wakes(last)) == 2
-        for r in restarted:
-            await r.shutdown()
+        assert [w["state"] for w in wakes(last)] == ["done"] and len(wake_turns(env)) == 1
+        assert state(last, item) == (REMIND_SENT, 0)
+        assert (await messages(env, last.head.mem.wake_topic_id()))[-1]["text"] == "곧 알릴게요"
+        assert last.head.reminders.tick() is None and len(wakes(last)) == 1
+        await last.shutdown()
 
 
 # -- REQ-04 AC-18 ------------------------------------------------------------------------------------------------------

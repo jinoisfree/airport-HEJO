@@ -32,7 +32,7 @@ from ..head.remind import in_quiet
 from ..head.types import Refused
 from ..ids import new_id
 from ..store import Store
-from . import ALERTS_NEED_SMS, HELP, NOT_IN_ALERT, SMS_OFF
+from . import ALERTS_NEED_SMS, HELP, NOT_IN_ALERT, SMS_OFF, TROUBLE
 from .client import Link, LinkError
 
 log = logging.getLogger("hejo_app")
@@ -187,7 +187,8 @@ class Watch:
             except LinkError as exc:
                 self.trouble = (exc.code, self.trouble[1] if self.trouble else now)
                 if now - self.trouble[1] > timedelta(minutes=10):
-                    self.tell(_trouble_text(*self.trouble))
+                    since = in_zone(self.trouble[1], HEAD_TIMEZONE).strftime("%Y-%m-%d %H:%M")
+                    self.tell(TROUBLE.format(since=since, help=HELP[exc.code]))
                 raise
             self.trouble = None
             if read is None:
@@ -403,12 +404,6 @@ def _settled(messages: list[dict[str, Any]], now: datetime) -> bool:
 
 
 # -- 글 ------------------------------------------------------------------------------------------------------------------
-def _trouble_text(code: str, since: datetime) -> str:
-    """새 문자를 읽지 못한다는 정해진 글. 한 고장에 한 번만 남도록 주기마다 바뀌는 값을 넣지 않는다."""
-    at = in_zone(since, HEAD_TIMEZONE).strftime("%Y-%m-%d %H:%M")
-    return f"{at}부터 새 문자를 확인하지 못하고 있어요. {HELP[code]}"
-
-
 def _line(text: str, limit: int) -> str:
     """한 줄로 펴고 자른다. 줄바꿈과 이어진 `-`를 없애 항목 구분선을 흉내 낼 수 없게 한다."""
     flat = re.sub(r"-{2,}", "—", " ".join(text.split()))
