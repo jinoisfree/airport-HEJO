@@ -225,9 +225,9 @@ class _GatewayBackedHermes(FakeHermes):
         async for event in self.adapter.run_turn(request):
             yield event
 
-    def steer(self, session: SessionRef, text: str, attachments: tuple = ()) -> None:
+    def steer(self, session: SessionRef, text: str, attachments: tuple = (), *sending) -> None:
         self._record("steer", profile=session.profile)
-        self.adapter.steer(session, text, attachments)
+        self.adapter.steer(session, text, attachments, *sending)
 
 
 # -- 실제 어댑터 + 가짜 공유 게이트웨이 -------------------------------------------------------------------------------

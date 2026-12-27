@@ -224,11 +224,13 @@ class AutoTurns:
         elif admission and admission not in s.past:
             if done and payload.get("status") is None:  # 줄에서 취소된 접수다. 돈 적이 없다
                 s.past.add(admission)
-                return
-            s.early = {admission: [*s.early.get(admission, []), (params, tokens)]}
-            self._decide(s, admission)
-        if done and admission in s.past and payload.get("status") is not None:
-            s.mark = max(s.mark, time.time())
+            else:
+                s.early = {admission: [*s.early.get(admission, []), (params, tokens)]}
+                self._decide(s, admission)
+        if done and admission in s.past:
+            s.rows.pop(admission, None)  # 이 행을 뺀 목록은 나중에 온다
+            if payload.get("status") is not None:
+                s.mark = max(s.mark, time.time())
 
     def _decide(self, s: Session, admission: str) -> None:
         """시작된 것을 안 접수의 임자를 정하고 모아 둔 이벤트를 흘린다. 행을 아직 못 봤으면 다음 이벤트나 목록 때 다시 본다."""

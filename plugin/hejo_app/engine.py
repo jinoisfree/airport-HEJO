@@ -533,11 +533,8 @@ class Engine:
                         if not text:
                             continue
                     self._emit_delta(d, st, text)
-                elif kind == "approval" and wake:  # 깨우기 턴: 거절로 답하고 사용자 카드를 만들지 않는다(정리 턴과 같다)
-                    await self._call(self.runner.respond_approval, ref, str(ev.get("request_id", "")), "deny")
-                elif kind == "question" and wake:  # 깨우기 턴: 질문은 답 없이 건너뛴다(카드·이벤트 없음)
-                    answers = {str(q.get("qid")): None for q in ev.get("questions") or []}
-                    await self._call(self.runner.answer_question, ref, str(ev.get("request_id", "")), answers)
+                elif kind in ("approval", "question") and wake:  # 깨우기 턴은 사용자 카드를 만들지 않는다
+                    await self._decline(ref, ev)
                 elif kind == "completed":
                     ev = self._release_mark(d, st, ev)
                     # 이어 들은 답이 글 없이 끝나면 꺼지기 전에 받은 앞부분이 답이다
@@ -677,7 +674,7 @@ class Engine:
             log.warning("버리는 자동 차례를 끝까지 읽지 못했습니다: %s", type(exc).__name__)
 
     async def _decline(self, session: SessionRef, ev: dict[str, Any]) -> None:
-        """아무에게도 보이지 않는 허락·질문은 거절하고 건너뛴다. 두면 그 세션의 다음 질문까지 막힌다."""
+        """카드로 보이지 않는 허락·질문은 거절하고 건너뛴다. 두면 그 세션의 다음 질문까지 막힌다."""
         try:
             if ev.get("type") == "approval":
                 await self._call(self.runner.respond_approval, session, ev["request_id"], "deny")
@@ -1054,10 +1051,12 @@ class Engine:
                 try:
                     await self._call(self.runner.respond_approval, ref, str(ev.get("request_id")), "once")
                 except Exception:
-                    # 전하지 못한 허락은 허락이 아니다. 대기로 되돌려 두면 차례가 실패로 끝날 때 다른 대기와 함께 닫히고 카드도 사라진다.
+                    # 전하지 못한 허락은 허락이 아니다. 차례는 Hermes에서 계속 기다리므로 카드를 되돌려 사용자가 답하게 한다.
                     # 그 사이 차례가 이미 끝났으면(사용자 중단) 여기서 닫는다
                     self.reopen_pending(pending_id, resolution=resolution, resolved_at=now)
-                    raise
+                    self.announcer.agent(d["project_id"], profile, topic_id)
+                    self.announcer.topic(topic_id)
+                    return
                 self.bus.emit(
                     "approval.resolved",
                     {"pending_id": pending_id, "topic_id": topic_id, "profile": profile, "delivery_id": d["id"],
@@ -1459,9 +1458,11 @@ class Engine:
             ref = SessionRef(profile=d["recipient_profile"], hermes_session_id=session["hermes_session_id"])
             try:
                 files = self._runner_attachments(user_msg)
-                # 보내기 직전에 적는다: 비어 있으면 아직 보내지 않은 것이다(`recover`)
-                self.store.run("UPDATE deliveries SET started_at = ? WHERE id = ?", (self.store.now_ts(), delivery_id))
-                await self._call(self.runner.steer, ref, user_msg["text"], files)
+
+                def sending() -> None:  # 비어 있으면 아직 보내지 않은 것이다(`recover`)
+                    self.store.run("UPDATE deliveries SET started_at = ? WHERE id = ?", (self.store.now_ts(), delivery_id))
+
+                await self._call(self.runner.steer, ref, user_msg["text"], files, sending)
             except HermesError:
                 if self._is_open(delivery_id):  # 보내는 사이 중단되지 않았다
                     self._detach_steer(delivery_id)

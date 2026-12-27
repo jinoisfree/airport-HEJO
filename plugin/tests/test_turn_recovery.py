@@ -23,6 +23,7 @@ from test_auto_turns import Direct, Listener, read, row
 from test_turn_admission import collect, open_ref
 
 CRASHED = "Hermes가 갑자기 꺼져 작업을 끝내지 못했습니다"
+BLOCKED = "다른 화면의 멈춘 작업 때문에 보내지 못했습니다"
 
 
 class Scene:
@@ -502,24 +503,30 @@ def test_question_of_a_former_process_is_never_handed_but_is_what_the_next_auto_
 
 
 # -- 내 질문 ----------------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("connected", [False, True])
 @pytest.mark.parametrize("refused", [False, True])
 @async_test
-async def test_question_in_a_stuck_queue_is_closed_only_when_its_cancel_is_confirmed(fake_gateway, gateway_pool, refused):
-    """멈춘 대기열에 남은 내 질문은 취소를 확인한 때만 실패로 닫는다. 확인하지 못하면 닫지 않고 되풀이한다(닫으면 나중에 실행된다)."""
+async def test_question_in_a_stuck_queue_is_closed_only_when_its_cancel_is_confirmed(fake_gateway, gateway_pool, refused, connected):
+    """앞 차례가 도는 동안 다른 화면이 대기열을 멈췄다. 거기 남은 내 질문은 취소를 확인한 때만 실패로 닫는다. 확인하지 못하면 닫지 않고
+    되풀이한다(닫으면 나중에 실행된다)."""
     s = await Scene.open(fake_gateway, gateway_pool)
+    gate = s.gate()
+    await s.auto(Hold(gate))
+    await s.running()
     fake_gateway.script("mira", Complete("실행되면 안 된다"))
-    await asyncio.to_thread(fake_gateway.hold_queue, s.session.id)
     turn = asyncio.create_task(collect(s.runner, s.ref, "dlv_1"))
-    await until(lambda: s.session.queue)
+    await until(lambda: s.admission() and s.session.queue)
     for _ in range(5 if refused else 0):
         fake_gateway.trouble("prompt.cancel", "storage_unavailable")
     async with asyncio.timeout(10):
-        await s.gap()
+        held = asyncio.to_thread(fake_gateway.hold_queue, s.session.id)
+        await (held if connected else s.gap(held))
         if refused:
             await until(lambda: len(fake_gateway.calls_of("prompt.cancel")) == 5)
             assert not turn.done() and s.session.queue
         events = await turn
-        assert ends(events) == [("error", "", CRASHED)] and not s.session.queue and s.listener.turns == []
+        assert ends(events) == [("error", "", BLOCKED)] and not s.session.queue
+        gate.set()
         await asyncio.to_thread(fake_gateway.hold_queue, s.session.id, False)
         fake_gateway.script("mira", Complete("다음 답"))
         assert (await collect(s.runner, s.ref, "dlv_2"))[-1]["text"] == "다음 답"
@@ -1000,7 +1007,7 @@ async def test_question_blocked_by_another_screens_lost_turn_never_runs_after_it
             await s.settled(other)
             assert ends(await turn) == [("complete", "내 답", None)]
         else:
-            assert ends(await turn) == [("error", "", CRASHED)]
+            assert ends(await turn) == [("error", "", BLOCKED)]
             await s.settled(other)
             await s.idle()
     assert runs(s.session) == refused and fake_gateway.calls_of("prompt.resolve_unknown") == []
@@ -1091,6 +1098,62 @@ async def test_interrupt_while_rejoining_does_not_wait_for_hermes(fake_gateway, 
     assert fake_gateway.calls_of("session.interrupt") == fake_gateway.calls_of("prompt.cancel") == []
     attach.set()
     gate.set()
+
+
+@pytest.mark.parametrize("mine", [False, True])
+@async_test
+async def test_interrupt_does_not_wait_for_events_missed_on_a_live_connection(fake_gateway, gateway_pool, monkeypatch, mine):
+    """연결은 살아 있고 놓친 이벤트를 잇는 응답만 늦다. 내 질문이 돌든 자동 차례가 돌든 중단은 바로 돌아온다."""
+    s = await Scene.open(fake_gateway, gateway_pool)
+    release, original = asyncio.Event(), fake_gateway._call  # noqa: SLF001
+
+    async def call(ws, profile, method, params):
+        if method == "session.events.since":
+            await until(release.is_set)
+        return await original(ws, profile, method, params)
+
+    if mine:
+        fake_gateway.trouble("prompt.submit", "storage_unavailable")
+        fake_gateway.script("mira", Complete("답"))
+        monkeypatch.setattr(fake_gateway, "_call", call)
+        turn = asyncio.create_task(collect(s.runner, s.ref, "dlv_1"))
+    else:
+        await s.auto(Delta("알림"), Hold(s.gate()))
+        await until(lambda: s.listener.events and s.listener.events[0])
+        monkeypatch.setattr(fake_gateway, "_call", call)
+        turn = None
+        await asyncio.to_thread(fake_gateway.drop_all)
+    async with asyncio.timeout(10):
+        await until(lambda: s.pool._states[("mira", s.session.id)].gate.locked())  # noqa: SLF001
+        started = time.monotonic()
+        with pytest.raises(HermesUnavailable):
+            await asyncio.to_thread(s.runner.interrupt, s.ref)
+        assert time.monotonic() - started < 1
+        release.set()
+        if mine:
+            assert ends(await turn) == [("complete", "답", None)]
+
+
+@async_test
+async def test_interrupted_question_that_never_arrived_is_not_sent_again(fake_gateway, gateway_pool):
+    """접수가 계속 거절되는 동안 중단했다. 다시 보내지 않고 끝나 다음 글이 풀린다."""
+    s = await Scene.open(fake_gateway, gateway_pool)
+    fake_gateway.troubles["prompt.submit"] = [(Refusal(4001, "storage_unavailable"), False)] * 1000
+    turn = asyncio.create_task(collect(s.runner, s.ref, "dlv_1"))
+    async with asyncio.timeout(10):
+        await until(lambda: len(fake_gateway.calls_of("prompt.submit")) > 1)
+        while True:  # 놓친 이벤트를 잇는 순간이면 닿지 않는 것으로 답한다
+            try:
+                await asyncio.to_thread(s.runner.interrupt, s.ref)
+                break
+            except HermesUnavailable:
+                continue
+        assert ends(await turn) == [("interrupted", "", None)]
+        sent = len(fake_gateway.calls_of("prompt.submit"))
+        fake_gateway.troubles.clear()
+        fake_gateway.script("mira", Complete("다음 답"))
+        assert ends(await collect(s.runner, s.ref, "dlv_2")) == [("complete", "다음 답", None)]
+    assert len(fake_gateway.calls_of("prompt.submit")) == sent + 1 and runs(s.session) == 0
 
 
 @async_test

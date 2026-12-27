@@ -160,7 +160,7 @@ function start() {
 
   app.hidden = false;
   push.start();
-  watchVersion({ session, ui, readVersion, reopen: () => window.location.reload() });
+  watchVersion({ store, session, ui, readVersion, reopen: () => window.location.reload() });
   session.boot();
 }
 

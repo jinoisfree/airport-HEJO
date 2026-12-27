@@ -19,7 +19,7 @@ import json
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, AsyncIterator
+from typing import Any, AsyncIterator, Callable
 
 from hejo_app.gateway_frames import FrameTranslator
 from hejo_app.runner import (
@@ -629,8 +629,10 @@ class FakeHermes:
         self._record("compress", profile=session.profile, session=session.hermes_session_id)
         return self.compress_result
 
-    def steer(self, session: SessionRef, text: str, attachments: tuple[RunnerAttachment, ...] = ()) -> None:
+    def steer(self, session: SessionRef, text: str, attachments: tuple[RunnerAttachment, ...] = (),
+              sending: Callable[[], None] = lambda: None) -> None:
         self._check_up()
+        sending()
         if self.steer_error is not None:
             raise self.steer_error
         self._record(

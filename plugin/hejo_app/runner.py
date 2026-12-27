@@ -209,7 +209,10 @@ class HermesRunner(Protocol):
 
     def interrupt(self, session: SessionRef) -> None: ...
 
-    def steer(self, session: SessionRef, text: str, attachments: tuple[RunnerAttachment, ...] = ()) -> None: ...
+    def steer(self, session: SessionRef, text: str, attachments: tuple[RunnerAttachment, ...] = (),
+              sending: Callable[[], None] = lambda: None) -> None:
+        """진행 중인 차례에 글을 끼워 넣는다. `sending`은 첨부까지 준비하고 보내기 직전에 한 번 부른다."""
+        ...
 
     def set_cwd(self, session: SessionRef, path: str) -> None:
         """쉬고 있는 세션의 작업 폴더를 옮긴다(Hermes `session.mutate operation=workspace`). 진행 중이면 Hermes가 거절한다."""

@@ -5,12 +5,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import threading
 from contextlib import asynccontextmanager
 
 import pytest
 
-from fake_gateway import Complete, Delta, Hold
+from fake_gateway import Approve, Complete, Delta, Hold
 from fake_hermes import FakeHermes
 from harness import TestClock, async_test, make_env, new_topic, send, wait_for
 from hejo_app.adapter import GatewayRunner
@@ -141,3 +142,105 @@ async def test_message_lost_in_a_hermes_crash_fails_and_can_be_sent_again(server
         await env.idle()
         assert (await answers(env, tid))[-1] == ("다시 한 답", "completed")
         assert left(env) == [] and len(server.asked()) == 2  # 처음 것과 사용자가 다시 시도한 것
+
+
+async def card(env):
+    """떠 있는 허락 카드 하나."""
+    rows = env.runtime.store.all("SELECT id FROM pending WHERE state = 'pending'")
+    return rows[0]["id"] if len(rows) == 1 else None
+
+
+@pytest.mark.parametrize("arrived", [False, True])
+@async_test
+async def test_automatic_approval_cut_by_a_disconnect_keeps_the_answer(server, arrived):
+    """이미 허용한 요청에 자동으로 답하는 순간 끊겼다. 답이 닿지 않았으면 카드로 묻고, 어느 쪽이든 그 차례의 답을 끝까지 받는다."""
+    server.gateway.script("mira", Approve("make"), Complete(text="첫 답"))
+    server.gateway.script("mira", Delta("앞"), Approve("make"), Complete(text="둘째 답"))
+    async with server.run() as env:
+        _, tid = await new_topic(env, ("mira",))
+        await send(env, tid, "하나", ["mira"])
+        await wait_for(lambda: env.runtime.store.one("SELECT 1 FROM pending WHERE state = 'pending'") is not None)
+        await env.ok(await env.post(f"/pending/{await card(env)}/respond", {"choice": "allow_always_topic"}))
+        await env.idle()
+        server.gateway.trouble("approval.respond", after=arrived)
+        await send(env, tid, "둘", ["mira"])
+        if not arrived:
+            await wait_for(lambda: env.runtime.store.one("SELECT 1 FROM pending WHERE state = 'pending'") is not None)
+            await env.ok(await env.post(f"/pending/{await card(env)}/respond", {"choice": "allow_once"}))
+        await env.idle()
+        assert await answers(env, tid) == [("첫 답", "completed"), ("둘째 답", "completed")]
+        assert left(env) == [] and await card(env) is None and len(server.asked()) == 2
+
+
+@pytest.mark.parametrize("restarted", [False, True])
+@async_test
+async def test_turn_stopped_only_on_screen_does_not_block_the_next_message(server, restarted):
+    """화면에서만 멈춘 차례가 Hermes에서 허락을 기다린다. 다음 글을 보내면 그 차례부터 취소한다."""
+    server.gateway.script("mira", Delta("앞"), Approve("rm"), Complete(text="늦은 답"))
+    server.gateway.script("mira", Complete(text="다음 답"))
+    async with server.run() as env:
+        _, tid = await new_topic(env, ("mira",))
+        await send(env, tid, "하나", ["mira"])
+        await wait_for(lambda: env.runtime.store.one("SELECT 1 FROM pending WHERE state = 'pending'") is not None)
+        server.gateway.attach_fail = True
+        server.gateway.drop_all()
+        await env.ok(await env.post(f"/topics/{tid}/interrupt", {"profiles": ["mira"]}))
+        await env.idle()
+        server.gateway.attach_fail = False
+        if not restarted:
+            await send(env, tid, "둘", ["mira"])
+            await env.idle()
+            assert (await answers(env, tid))[-1] == ("다음 답", "completed") and left(env) == []
+    if restarted:
+        async with server.run() as env:
+            await send(env, tid, "둘", ["mira"])
+            await env.idle()
+            assert (await answers(env, tid))[-1] == ("다음 답", "completed") and left(env) == []
+    assert len(server.gateway.calls_of("prompt.cancel")) == 1
+
+
+@async_test
+async def test_steer_reaches_a_quiet_turn_heard_again_after_a_restart_and_is_not_sent_twice(server):
+    gate = threading.Event()
+    server.gateway.script("mira", Delta("앞"), Hold(gate), Complete(text="함께 한 답"))
+    async with server.run() as env:
+        _, tid = await new_topic(env, ("mira",))
+        await send(env, tid, "하나", ["mira"])
+        await server.started()
+    async with server.run() as env:
+        await ok_message(env, tid, text="이것도", to=["mira"], mode="steer")
+        await wait_for(lambda: server.gateway.calls_of("session.steer"), timeout=10)
+    async with server.run() as env:
+        gate.set()
+        await env.idle()
+        assert await answers(env, tid) == [("함께 한 답", "completed")] and left(env) == []
+        assert len(server.asked()) == len(server.gateway.calls_of("session.steer")) == 1
+
+
+@async_test
+async def test_steer_cut_while_its_file_was_uploading_is_sent_after_the_answer(server, monkeypatch):
+    gate, uploading, original = threading.Event(), threading.Event(), server.gateway._call  # noqa: SLF001
+    server.gateway.script("mira", Delta("앞"), Hold(gate), Complete(text="첫 답"))
+    server.gateway.script("mira", Complete(text="파일을 본 답"))
+
+    async def stuck(ws, profile, method, params):
+        if method in ("file.attach", "image.attach_bytes"):
+            uploading.set()
+            await asyncio.Event().wait()
+        return await original(ws, profile, method, params)
+
+    async with server.run() as env:
+        _, tid = await new_topic(env, ("mira",))
+        await send(env, tid, "하나", ["mira"])
+        await server.started()
+        file = (await upload(env, tid))["id"]
+        with monkeypatch.context() as patch:
+            patch.setattr(server.gateway, "_call", stuck)
+            await ok_message(env, tid, text="이 파일도", to=["mira"], mode="steer", attachments=[file])
+            await wait_for(uploading.is_set, timeout=10)
+            await env.runtime.engine.shutdown()
+    async with server.run() as env:
+        gate.set()
+        await env.idle()
+        assert await answers(env, tid) == [("첫 답", "completed"), ("파일을 본 답", "completed")]
+        assert left(env) == [] and server.gateway.calls_of("session.steer") == []

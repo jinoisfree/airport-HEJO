@@ -259,8 +259,8 @@ class Head:
         self.relay.stopped(delivery_id, stopped)
 
     def catch_up(self) -> int:
-        """시작 복구(`engine.recover` 뒤, 이벤트 루프 안): 저장된 상태만 보고 빠진 보고를 만들고, 보내는 중인 깨우기를 정산한다
-        (엔진이 끊긴 깨우기 전달을 `failed`로 닫은 뒤라 실패 정산이 된다)."""
+        """시작 복구(`engine.recover` 뒤, 이벤트 루프 안): 저장된 상태만 보고 빠진 보고를 만들고, 보내는 중이던 깨우기를 정산한다
+        (엔진이 이어 듣는 깨우기는 그대로 둔다)."""
         made = self.relay.catch_up()
         self.reminders.recover()  # 예외를 내지 않는다
         return made
@@ -300,7 +300,7 @@ class HeadDesk:
             touched=lambda target, active: service.secure_inputs.manual_touched(target, active)
         )
         self._assignment_lock = asyncio.Lock()
-        self.loop: asyncio.AbstractEventLoop | None = None  # 대시보드 이벤트 루프(첫 요청 때 걸린다). 도구 스레드의 연결 전송에 쓴다
+        self.loop: asyncio.AbstractEventLoop | None = None  # 대시보드 이벤트 루프(본체가 켜질 때 걸린다). 도구 스레드의 연결 전송에 쓴다
 
     # -- 헤드 지정 ---------------------------------------------------------------------------------------------------------
     async def _tool(self) -> str:

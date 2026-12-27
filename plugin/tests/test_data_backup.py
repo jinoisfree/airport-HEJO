@@ -159,6 +159,30 @@ def test_old_copies_stay_until_the_new_one_is_checked(store, ssd, calendar, faul
     assert server.data.trouble is None
 
 
+def test_file_left_by_a_killed_server_is_gone_after_the_next_copy(store, ssd, calendar):
+    """쓰던 중에 꺼지면 임시 파일을 지울 틈이 없다. 지운 대화가 들어 있을 수 있어 다음 사본을 만들 때 치운다."""
+    with patch.object(os, "replace", side_effect=OSError), patch.object(os, "unlink", side_effect=FileNotFoundError):
+        started(store).tick()
+    left, = os.listdir(ssd.backups)
+    assert left.endswith(".tmp") and (ssd.backups / left).stat().st_size > 32
+    calendar(1)
+    started(store).tick()
+    assert sorted(os.listdir(ssd.backups)) == ["data-2026-03-02.bin", "data.json"]
+
+
+def test_copy_without_its_upload_order_is_ordered_the_same_day(store, ssd, calendar):
+    """사본은 저장됐는데 iCloud에 올릴 지시를 쓰지 못했다. 다음 주기에 다시 한다."""
+    server = started(store)
+    server.tick()
+    calendar(1)
+    with patch.object(recall_backup.RecallBackup, "_advertise", side_effect=OSError(errno.ENOSPC, "full")):
+        server.tick()
+    assert (ssd.backups / "data-2026-03-02.bin").is_file() and server.data.trouble == "SSD에 남은 공간이 없어요"
+    server.tick()
+    order, copy = json.loads((ssd.backups / "data.json").read_bytes()), ssd.backups / "data-2026-03-02.bin"
+    assert order == {"name": copy.name, "sha256": hashlib.sha256(copy.read_bytes()).hexdigest()} and server.data.trouble is None
+
+
 def test_broken_conversation_store_does_not_stop_it(store, ssd, calendar):
     """외부 대화의 저장소가 깨졌고 그쪽 일이 잠금을 쥐고 있어도 HEJO 자료는 백업된다."""
     recall = ssd.folder / "recall"
@@ -225,7 +249,7 @@ def test_missing_volume_writes_nowhere_and_tells_once(store, ssd, calendar, monk
         server.tick()
         texts.append(server.told)
         assert server.service.status()["data_backup"] == {
-            "day": None, "cloud": None, "trouble": "전용 SSD가 연결되어 있지 않아요"}
+            "day": None, "cloud": None, "trouble": "전용 SSD를 쓸 수 없어요. 연결과 준비 상태를 확인해 주세요"}
     assert everything(ssd.mount) == before
     assert {path.name for path in store.path.parent.iterdir()} <= {"hejo.db", "hejo.db-wal", "hejo.db-shm"}
     since = "2026-03-01" if gone == "settings lost" else "2026-03-02"  # 뒤의 것은 처음 시도한 날

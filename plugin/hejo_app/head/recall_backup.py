@@ -100,9 +100,23 @@ class RecallBackup:
         except FileNotFoundError:
             return []
 
+    def advertised(self) -> str | None:
+        """업로드 지시가 가리키는, 지금 있는 사본."""
+        try:
+            with self._directory() as folder:
+                name = json.loads(_read(folder, self._manifest))["name"]
+                return name if name in _entries(folder, self._kinds) else None
+        except (FileNotFoundError, ValueError):
+            return None
+
     def _publish(self, folder: int, name: str, payload: bytes) -> None:
-        temp = f".{uuid4().hex}.tmp"
+        # 한 자료는 한 번에 하나만 쓴다. 이름이 늘 같아야 쓰다 꺼져 남은 파일을 다음 번에 치운다(지운 대화가 들어 있을 수 있다).
+        temp = f".{self._kinds[0]}.tmp"
         self._check()
+        try:
+            os.unlink(temp, dir_fd=folder)
+        except FileNotFoundError:
+            pass
         fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=folder)
         try:
             with os.fdopen(fd, "wb") as stream:

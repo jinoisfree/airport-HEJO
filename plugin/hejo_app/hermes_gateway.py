@@ -857,10 +857,10 @@ class GatewayPool:
             self.kick(profile, now=added)
 
     def heard(self, profile: str, stored_id: str) -> bool:
-        """지금 살아 있는 연결이 그 세션을 듣고 있는가. 연결 계층 루프에서 부른다."""
+        """지금 살아 있는 연결이 그 세션을 듣고 있는가(놓친 것을 잇는 중이면 아직 아니다). 연결 계층 루프에서 부른다."""
         conn = self._conns.get(profile)
         state = conn.state(stored_id) if conn is not None and conn.alive else None
-        return state is not None and state.subscribed
+        return state is not None and state.subscribed and not state.gate.locked()
 
     def _unheard(self, profile: str) -> list[str]:
         """감시가 다시 이을 세션. 턴이 듣고 있는 세션은 빼고, 기한이 지난 세션은 감시에서 지운다."""

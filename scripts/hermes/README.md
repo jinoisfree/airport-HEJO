@@ -220,6 +220,12 @@ bash scripts/hermes/check-compat.sh --hermes-ref v1.0.6 --schedule --report <저
 
 전용 SSD를 정해 두면(`gate.env`의 `HEJO_RECALL_VOLUME_UUID`와 `HEJO_RECALL_MOUNT`) 서버가 하루에 한 벌씩 `<SSD>/hejo_app/recall/backups/data-<날짜>.bin`을 만들고 7일 동안 둔다. 서버 맥의 앱에서 iCloud 백업을 켜면 암호로 잠근 사본 `hejo-data-<번호>.hejo`를 주간 2개, 월간 12개월까지 둔다. **iCloud 사본의 복구 암호는 이 맥이 아닌 곳에 적어 둔다.** 암호를 잃으면 iCloud 사본을 열 수 없다.
 
+SSD는 처음 쓸 때 한 번 준비한다. 아래 셋 가운데 하나라도 빠지면 백업을 만들지 않고, 설정에 '전용 SSD를 쓸 수 없어요'로 보인다.
+
+1. 암호화한 외장 SSD를 쓴다(디스크 유틸리티의 'APFS(암호화)').
+2. `sudo diskutil enableOwnership "/Volumes/<SSD 이름>"`을 실행한다. 이 설정은 맥에 저장되므로, 쓰던 SSD를 다른 맥에 꽂았을 때도 다시 한다.
+3. `<SSD>/hejo_app` 폴더가 없으면 `mkdir -m 700 "/Volumes/<SSD 이름>/hejo_app"`으로 만든다.
+
 | 담는 것 | 담지 않는 것 |
 | --- | --- |
 | 대화·주제·프로젝트·헤드 기억·아티팩트·예약·개발실 기록(`hejo.db`) | 로그인 설정(`gate.env`), Hermes의 `.env`, 알림 서명 열쇠 |
@@ -275,7 +281,7 @@ bash scripts/hermes/check-compat.sh --hermes-ref v1.0.6 --schedule --report <저
    ```
 
 7. 로그인을 정하고 서비스를 켠다. 아래 [게이트 모드 켜기](#게이트-모드-켜기다른-mac에서-tailscale-https로-접속)의 1~4번을 그대로 따라 한다. 맥 주소가 바뀌므로 `gate.env`를 옮겼어도 한 번 해야 한다.
-8. 백업 SSD를 새 맥에 연결한다. `gate.env`에 아래 두 줄이 없으면 텍스트 편집기로 더한다. UUID는 `diskutil info "/Volumes/<SSD 이름>"`의 `Volume UUID`다. 휴대폰 가계부를 쓰면 `HEJO_FINANCE_PORT=<포트 번호>`도 있어야 한다. 고친 뒤 `bash scripts/hermes/service.sh restart`를 실행한다.
+8. 백업 SSD를 새 맥에 연결하고 위의 SSD 준비 1~3번을 확인한다(2번은 새 맥에서 꼭 다시 한다). `gate.env`에 아래 두 줄이 없으면 텍스트 편집기로 더한다. UUID는 `diskutil info "/Volumes/<SSD 이름>"`의 `Volume UUID`다. 휴대폰 가계부를 쓰면 `HEJO_FINANCE_PORT=<포트 번호>`도 있어야 한다. 고친 뒤 `bash scripts/hermes/service.sh restart`를 실행한다.
 
    ```
    HEJO_RECALL_VOLUME_UUID=<Volume UUID>

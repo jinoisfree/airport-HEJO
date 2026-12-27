@@ -6,6 +6,7 @@ import { createEventStream } from '../../dashboard/webapp/js/events.js';
 import { createOutbox } from '../../dashboard/webapp/js/outbox.js';
 import { createSession, watchVersion } from '../../dashboard/webapp/js/session.js';
 import { answerTopic, createStore } from '../../dashboard/webapp/js/store.js';
+import { createUi } from '../../dashboard/webapp/js/ui.js';
 
 const settle = async () => { for (let i = 0; i < 3; i += 1) await new Promise((resolve) => { setImmediate(resolve); }); };
 const fail = (kind, code = null) => new ApiError({ kind, code });
@@ -25,8 +26,8 @@ const at = (minute) => `2026-01-01T00:${String(minute).padStart(2, '0')}:00Z`;
 const talked = (id, projectId, minute, extra = {}) => ({ ...topic(id, projectId, Number(id.slice(1))), created_at: at(0), last_message_at: at(minute), origin: null, ...extra });
 const pendings = (...items) => ({ items, count: items.length, truncated: false, card_topics: [] });
 
-/** 대역. `on.이름`을 바꾸면 그 호출의 답이 바뀐다. */
-function setup(overrides = {}) {
+/** 대역. `on.이름`을 바꾸면 그 호출의 답이 바뀐다. `makeUi`를 주면 확인 창을 대역 대신 그것으로 띄운다. */
+function setup(overrides = {}, makeUi = null) {
   const calls = [];
   const on = {
     status: () => ({ auth_required: true }),
@@ -63,7 +64,7 @@ function setup(overrides = {}) {
   const copied = [];
   const clipboard = { writeText: async (text) => { copied.push(text); } };
   const store = createStore();
-  const ui = {
+  const ui = makeUi ? makeUi(store) : {
     /** 확인 창. `agree()`나 `refuse()`로 답한다. */
     confirm: (question) => new Promise((resolve) => { asked.push({ ...question, agree: () => resolve(true), refuse: () => resolve(false) }); }),
     toast: () => {},
@@ -967,11 +968,48 @@ test('지워진 주제에 쓰던 글이 없으면 묻지 않고, 닫으면 복�
   assert.deepEqual([other.asked.length, other.copied], [1, []]);
 });
 
+test('지워진 주제의 글 창은 새 판 안내나 다른 지워진 주제가 겹쳐도 글을 잃지 않는다', async () => {
+  const env = await setup({}, (store) => createUi({ store, setTimeout: () => 0, clearTimeout() {} })).ready();
+  let version = '"1"';
+  watchVersion({ store: env.store, session: env.session, ui: env.ui, readVersion: async () => version, reopen: () => {} });
+  await settle();
+  env.session.setDraft('t1', { text: '첫째 글', to: [] });
+  env.session.setDraft('t2', { text: '둘째 글', to: [] });
+  env.on.topics = () => page([topic('t3', 'p1', 3)]);
+  env.on.topic = env.on.messages = (id) => { if (id === 't3') return page([message(id, 1)]); throw fail('not_found', 'topic_not_found'); };
+  version = '"2"';
+  await env.live(true);
+  assert.equal(env.state.confirm.title, '주제가 지워졌어요');
+  for (const text of ['첫째 글', '둘째 글']) assert.equal(env.state.confirm.body.split(text).length, 2, env.state.confirm.body);
+  env.ui.answer(true);
+  await settle();
+  assert.deepEqual([env.copied.length, env.state.confirm, env.state.drafts], [1, null, {}]);
+  for (const text of ['첫째 글', '둘째 글']) assert.ok(env.copied[0].includes(text));
+  await env.live(true);
+  assert.equal(env.state.confirm.title, '새 판이 있어요', '미룬 안내는 다음에 이어질 때 묻는다');
+});
+
+test('열려 있지 않은 주제가 목록에서 빠지면 쓰던 글이 있을 때만 지워졌는지 읽어 본다', async () => {
+  const env = await setup().ready();
+  env.session.setDraft('t1', { text: '쓰던 글', to: [] });
+  env.on.topics = () => page([topic('t2', 'p1', 2)]);
+  env.on.topic = (id) => ({ ...topic(id, 'p1', 1), archived: true });
+  await env.live(true);
+  assert.deepEqual([env.state.topicId, env.asked, env.state.drafts.t1.text], ['t2', [], '쓰던 글'], '보관한 주제의 글은 그대로 둔다');
+  env.on.topic = () => { throw fail('not_found', 'topic_not_found'); };
+  await env.live(true);
+  assert.deepEqual([env.asked.length, env.state.topicId, env.state.drafts], [1, 't2', {}]);
+  assert.ok(env.asked[0].body.endsWith('\n\n쓰던 글'));
+  const reads = env.count('topic');
+  await env.live(true);
+  assert.equal(env.count('topic'), reads, '쓰던 글이 없으면 읽지 않는다');
+});
+
 test('서버의 판이 바뀌면 다시 이어질 때 판마다 한 번 묻고, 같거나 읽지 못하면 묻지 않는다', async () => {
   const env = setup();
   let version = '"1"';
   let reopened = 0;
-  watchVersion({ session: env.session, ui: env.ui, readVersion: async () => version, reopen: () => { reopened += 1; } });
+  watchVersion({ store: env.store, session: env.session, ui: env.ui, readVersion: async () => version, reopen: () => { reopened += 1; } });
   await env.ready();
   await env.live(true);
   version = null;
@@ -1000,7 +1038,7 @@ test('서버의 판이 바뀌면 다시 이어질 때 판마다 한 번 묻고, 
 test('처음에 판을 읽지 못했으면 그 뒤 처음 읽은 판을 기준으로 삼는다', async () => {
   const env = setup();
   let version = null;
-  watchVersion({ session: env.session, ui: env.ui, readVersion: async () => version, reopen: () => {} });
+  watchVersion({ store: env.store, session: env.session, ui: env.ui, readVersion: async () => version, reopen: () => {} });
   await env.ready();
   version = '"1"';
   await env.live(true);

@@ -383,8 +383,8 @@ async def test_late_restore_does_not_undo_an_answer_that_arrived(hermes_home, se
 
 @pytest.mark.parametrize("by", ["agent", "topic"])
 @async_test
-async def test_automatic_answer_that_never_arrives_does_not_leave_a_dead_card(hermes_home, monkeypatch, by):
-    """자동 허락을 전하지 못해 차례가 실패하면 그 카드도 이벤트로 닫힌다. 허락했다고 남지 않는다."""
+async def test_automatic_answer_that_never_arrives_is_asked_on_the_card(hermes_home, monkeypatch, by):
+    """자동 허락을 전하지 못했다. 직원은 계속 기다리므로 차례를 닫지 않고, 되돌아온 카드에 사용자가 답한다."""
     async with make_env(hermes_home) as env:
         _, tid = await new_topic(env, ("mira",))
         await respond(env, await ask(env, tid, mcp("r1")), GRANT if by == "agent" else {"choice": "allow_always_topic"})
@@ -393,16 +393,18 @@ async def test_automatic_answer_that_never_arrives_does_not_leave_a_dead_card(he
         def down(*_args, **_kwargs):
             raise HermesUnavailable("연결 끊김")
 
-        monkeypatch.setattr(env.fake, "respond_approval", down)
-        row = await ask(env, tid, mcp("r2"))
+        with monkeypatch.context() as patch:
+            patch.setattr(env.fake, "respond_approval", down)
+            row = await ask(env, tid, mcp("r2"))
+            await wait_for(lambda: env.runtime.store.scalar("SELECT state FROM pending WHERE id = ?", (row["id"],)) == "pending")
+        assert [item["id"] for item in (await env.ok(await env.get("/pending")))["items"]] == [row["id"]]
+        await respond(env, row, {"choice": "allow_once"})
         await env.idle()
-        closed = env.runtime.store.one("SELECT * FROM pending WHERE id = ?", (row["id"],))
-        assert (closed["state"], closed["resolved_by"]) == ("resolved", "timeout")
-        assert (await env.ok(await env.get("/pending")))["items"] == []
+        assert env.runtime.store.scalar("SELECT state FROM deliveries WHERE id = ?", (row["delivery_id"],)) == "done"
         events = [e for e in stored_events(env, "approval.requested", "approval.resolved")
                   if row["id"] in (e["data"].get("pending_id"), e["data"].get("pending", {}).get("id"))]
         assert [e["type"] for e in events] == ["approval.requested", "approval.resolved"]
-        assert (events[1]["data"]["choice"], events[1]["data"]["resolved_by"]) == ("deny", "timeout")
+        assert (events[1]["data"]["choice"], events[1]["data"]["resolved_by"]) == ("allow_once", "user")
 
 
 # -- 응답을 보내는 사이 작업을 멈춤 -------------------------------------------------------------------------------------

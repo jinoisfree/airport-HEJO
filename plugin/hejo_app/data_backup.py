@@ -134,14 +134,14 @@ class DataBackup:
             return None
 
     def _ensure(self, today: date) -> str | None:
-        """오늘 사본이 없으면 만든다. 되지 않으면 까닭을 돌려준다."""
+        """오늘 사본과 그 업로드 지시가 없으면 만든다. 되지 않으면 까닭을 돌려준다."""
         try:
-            if f"data-{today}.bin" not in self._backups.names():
+            if self._backups.advertised() != f"data-{today}.bin":
                 self._backups.create(0)
         except Exception as exc:  # noqa: BLE001 - 무엇이 잘못돼도 까닭을 적고 다음 주기에 다시 한다
             log.warning("HEJO 자료 백업을 만들지 못했습니다: %s", type(exc).__name__)
             if not self._guard():
-                return "전용 SSD가 연결되어 있지 않아요"
+                return "전용 SSD를 쓸 수 없어요. 연결과 준비 상태를 확인해 주세요"
             if isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
                 return "SSD에 남은 공간이 없어요"
             return "백업을 만들지 못했어요"
