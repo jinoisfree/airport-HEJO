@@ -316,6 +316,7 @@ async def test_hire_that_fails_halfway_still_drops_the_old_grant(hermes_home, mo
     `create_profile`은 프로필을 만든 뒤의 확인에서도 실패할 수 있다."""
     async with make_env(hermes_home) as env:
         agent_grants.add(env.runtime.store, "scout", McpRequest("notes", "delete_page"))
+        env.fake.add_profile("hejo-hire", "hejo-hire")  # 고용 원본은 준비돼 있고 새 직원을 만드는 단계에서 실패한다
         real = getattr(env.fake, step)
 
         def done_then_down(*args, **kwargs):

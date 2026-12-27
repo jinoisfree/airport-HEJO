@@ -2,6 +2,8 @@
 
 import asyncio
 
+import pytest
+
 from harness import async_test, make_env, new_topic
 from hejo_app.runner import HermesError
 from hejo_app.studio.service import ServiceChat, StudioAdmin
@@ -20,28 +22,35 @@ async def test_auto_hire_recreates_missing_source_and_keeps_settings_unset(herme
             body = await env.ok(await env.post("/hire", {"template": "developer", "name": name}), 201)
             assert "fallback_reason" not in body
             assert body["needs_connection"] == [{"toolset": "code_execution"}]
-        assert [(call["name"], call["clone_from"]) for call in env.fake.calls_of("create_profile")] == [
-            ("hejo-hire", None), ("first", "hejo-hire"), ("second", "hejo-hire"),
-            ("hejo-hire", None), ("third", "hejo-hire"),
+        blank = ("blank_profile", "hejo-hire", None)
+        assert [(kind, call["name"], call.get("clone_from")) for kind, call in env.fake.calls
+                if kind in ("create_profile", "blank_profile")] == [
+            ("create_profile", "hejo-hire", "default"), blank, ("create_profile", "first", "hejo-hire"),
+            blank, ("create_profile", "second", "hejo-hire"),
+            ("create_profile", "hejo-hire", "default"), blank, ("create_profile", "third", "hejo-hire"),
         ]
         assert await env.ok(await env.get("/hire-template")) == {"profile": ""}
 
 
+@pytest.mark.parametrize("step", ["create_profile", "blank_profile"])
 @async_test
-async def test_auto_hire_failure_reports_only_safe_reason(hermes_home, monkeypatch):
+async def test_auto_hire_fails_without_a_new_agent_when_the_source_is_not_ready(hermes_home, monkeypatch, step):
     async with make_env(hermes_home) as env:
-        create = env.fake.create_profile
+        real = getattr(env.fake, step)
 
         def fail_source(name, **kwargs):
             if name == "hejo-hire":
                 raise HermesError("private-error")
-            create(name, **kwargs)
+            real(name, **kwargs)
 
-        monkeypatch.setattr(env.fake, "create_profile", fail_source)
+        monkeypatch.setattr(env.fake, step, fail_source)
         response = await env.post("/hire", {"template": "writer", "name": "first"})
-        assert (await env.ok(response, 201))["fallback_reason"] == "internal_profile_unavailable"
-        assert "private-error" not in response.text
-        assert env.fake.calls_of("create_profile")[-1]["clone_from"] == "default"
+        assert response.status_code == 502
+        assert response.json()["error"] == {
+            "code": "hermes_error",
+            "message": "새 직원의 원본을 준비하지 못해 고용하지 않았어요. 잠시 뒤 다시 하거나 설정에서 고용 템플릿을 고르세요."}
+        assert "first" not in env.fake.profiles
+        assert "first" not in {row["profile"] for row in (await env.ok(await env.get("/agents")))["items"]}
 
 
 @async_test
@@ -92,6 +101,12 @@ async def test_existing_assignments_are_not_claimed_as_internal_profiles(hermes_
                   ("hejo-memory", "기존 직원", "writer", store.now_ts()))
         names = {row["profile"] for row in (await env.ok(await env.get("/agents")))["items"]}
         assert {"hejo-hire", "hejo-memory"} <= names
-        body = await env.ok(await env.post("/hire", {"template": "writer", "name": "first"}), 201)
-        assert body["fallback_reason"] == "internal_profile_unavailable"
-        assert env.fake.calls_of("create_profile")[-1]["clone_from"] == "default"
+        response = await env.post("/hire", {"template": "writer", "name": "first"})
+        assert (response.status_code, response.json()["error"]["code"]) == (502, "hermes_error")
+        assert not env.fake.calls_of("create_profile") and not env.fake.calls_of("blank_profile")
+        # 고용 템플릿을 고르면 그 원본으로 고용할 수 있다.
+        env.fake.add_profile("base", "base")
+        await env.ok(await env.put("/hire-template", {"profile": "base"}))
+        await env.ok(await env.post("/hire", {"template": "writer", "name": "first"}), 201)
+        assert [call["clone_from"] for call in env.fake.calls_of("create_profile")] == ["base"]
+        assert not env.fake.calls_of("blank_profile")
