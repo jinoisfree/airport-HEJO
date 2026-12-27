@@ -22,6 +22,7 @@ import pytest
 
 from app_release_util import releases_dir
 from harness import REPO_ROOT, async_test, make_env
+from hejo_app.running_record import write_running_record
 
 SCRIPT = REPO_ROOT / "scripts" / "package" / "publish-app.sh"
 BUILD_SCRIPT = REPO_ROOT / "scripts" / "package" / "build-app.sh"
@@ -70,8 +71,7 @@ def _same_commit(root: Path, home: Path) -> tuple[Path, str]:
     installed = home / "plugins" / "hejo_app"
     installed.mkdir(parents=True, exist_ok=True)
     (installed / ".installed-commit").write_text(full + "\n")
-    (home / "hejo_app").mkdir(parents=True, exist_ok=True)
-    (home / "hejo_app" / "running.json").write_text(json.dumps({"commit": full, "pid": os.getpid(), "started_at": "2026-01-01T00:00:00Z"}))
+    assert write_running_record(home, installed)  # 본체가 켜질 때 쓰는 그대로
     return repo, short
 
 
