@@ -67,7 +67,7 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
     @ObservationIgnored private var ticks = 0
     @ObservationIgnored private var connectionID: UUID?
     /// connectionID로 확인한 서버의 DB 번호. 다시 연결한 곳이 같은 서버인지 이 값으로 정한다.
-    @ObservationIgnored private var dbEpoch: String?
+    @ObservationIgnored private(set) var dbEpoch: String?
     // 주제와 작업은 어느 쪽의 삭제 알림이 먼저 와도 이전 목록·명령 응답에 다시 나타나지 않는다.
     @ObservationIgnored private var deletedJobs = Set<String>()
     @ObservationIgnored private var deletedTopics = Set<String>()

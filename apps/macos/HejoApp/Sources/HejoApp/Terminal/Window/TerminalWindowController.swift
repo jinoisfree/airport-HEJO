@@ -311,7 +311,7 @@ final class TerminalWindowController: NSObject, NSWindowDelegate {
             show(makeKey: true)
             guard model.ensureFullMode() else { return false }
             // 확인 카드 또는 시트에서 진행 중인 작업을 덮지 않는다.
-            return model.overlay == nil && panel.attachedSheet == nil
+            return !model.isOverlayShown && panel.attachedSheet == nil
         }
         context.navigation.closeTerminal = { [weak self] in self?.model.closeHandler?() }
         context.navigation.openHeadMemory = { [weak self] in self?.model.openHeadMemory() }

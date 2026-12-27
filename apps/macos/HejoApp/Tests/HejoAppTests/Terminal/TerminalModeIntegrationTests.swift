@@ -315,6 +315,53 @@ struct TerminalModeIntegrationTests {
         #expect(model.selectedTopicID == "topic_new")
     }
 
+    @Test("새 로그인 쿠키를 받은 뒤 끊겼다 이어져도 새 쿠키로 요청하고 쓰던 글이 남는다(C-02·C-03)")
+    func reconnectUsesTheNewCookieAndKeepsTheDraft() async throws {
+        let h = await TerminalHarness.make()
+        defer { h.model.shutdown(); h.cleanup() }
+        let model = prepare(h)
+        #expect(h.server.requests.last?.cookie == "hermes_session_at=tok_example_1")
+        h.server.plugin("GET", "/topics/topic_b/messages", .jsonWithHeaders(
+            200, Fixture.page([]), ["set-cookie": "hermes_session_at=tok_example_2; Path=/; HttpOnly"]))
+        model.selectTopic("topic_b")
+        try #require(await waitUntil { model.messages.hasLoadedInitialPage })
+        model.setDraftText("쓰던 글")
+
+        h.server.route("GET", "/api/status", .failure(.cannotConnectToHost))
+        model.waitBeforePendingRetry = { _ in await Task.yield() }
+        await model.connectAndLoad()
+        #expect(!model.phase.isConnected)
+        let before = h.server.requests.count
+        Fixture.installStandard(h.server)
+        try #require(await waitUntil { model.phase.isConnected && model.selectedTopicID == "topic_b" && model.messages.hasLoadedInitialPage })
+        let cookies = Set(h.server.requests.dropFirst(before).filter { $0.path.hasPrefix(MockHejoServer.mount) }.map(\.cookie))
+        #expect(cookies == ["hermes_session_at=tok_example_2"])
+        #expect(model.draft.text == "쓰던 글")
+    }
+
+    @Test("새 주제 카드를 쓰다 끊겨도 연결 설정을 열 수 있고, 다시 이어지면 쓰던 글이 그대로 있다")
+    func hiddenCardDoesNotBlockTheConnectionSettings() async throws {
+        let h = await TerminalHarness.make { ControlRoomScene.install($0) }
+        defer { h.model.shutdown(); h.cleanup() }
+        let model = prepare(h)
+        try #require(await waitUntil { model.headProject != nil })
+        try #require(model.switchTerminalMode())
+        try #require(await waitUntil { model.lightReady })
+        model.overlay = .newTopic
+        model.setTopicStartText("첫 글")
+        #expect(!model.ensureFullMode(), "보이는 카드는 창 전환으로 덮지 않는다")
+
+        h.server.route("GET", "/api/status", .failure(.cannotConnectToHost))
+        model.waitBeforePendingRetry = { _ in await Task.yield() }
+        await model.connectAndLoad()
+        #expect(!model.phase.isConnected)
+        #expect(model.ensureFullMode())
+        Fixture.installStandard(h.server)
+        ControlRoomScene.install(h.server)
+        try #require(await waitUntil { model.phase.isConnected })
+        #expect(model.overlay == .newTopic && model.topicStart?.text == "첫 글")
+    }
+
     @Test("보던 프로젝트가 서버에서 사라졌으면 다시 이어진 뒤 첫 프로젝트로 간다")
     func missingProjectFallsBackToTheFirst() async throws {
         let h = await TerminalHarness.make()

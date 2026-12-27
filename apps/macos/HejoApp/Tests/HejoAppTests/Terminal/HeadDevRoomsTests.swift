@@ -160,6 +160,28 @@ struct HeadDevRoomsTests {
         #expect(kept(h.model.devRooms, "topic_a", "L") == nil)
     }
 
+    /// 개발실 창은 따로 연결하지만 로그아웃은 터미널에서 한다. 다시 이어질 때는 비우지 않는다.
+    @Test func shutdownEmptiesTheStudioOfThatServerOnly() async {
+        let epoch = UUID().uuidString // 다른 시험의 터미널이 이 개발실을 비우지 않게 한다
+        let h = await TerminalHarness.make { $0.plugin("GET", "/health", .ok(Fixture.health(epoch: epoch))) }
+        defer { h.model.shutdown(); h.cleanup() }
+        let mine = await studio(epoch: epoch), other = await studio(epoch: UUID().uuidString)
+        await h.model.connectAndLoad()
+        #expect(mine.hasUnsentWork && other.hasUnsentWork)
+        h.model.shutdown()
+        #expect(!mine.hasUnsentWork && mine.jobs.isEmpty && other.hasUnsentWork)
+    }
+
+    private func studio(epoch: String) async -> StudioWorkspaceModel {
+        let fake = FakeStudioSessionClient()
+        await fake.setEpoch(.success(epoch))
+        await fake.setJobs([StudioFixture.job("j1")])
+        let model = StudioWorkspaceModel(client: fake)
+        await model.configure(developer: "dev", server: "http://127.0.0.1:9119")
+        model.text = "쓰던 지시"
+        return model
+    }
+
     @Test func deletedTopicDropsOnlyItsRoom() async throws {
         let h = await TerminalHarness.make()
         defer { h.model.shutdown(); h.cleanup() }

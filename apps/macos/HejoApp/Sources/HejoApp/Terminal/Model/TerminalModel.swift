@@ -339,6 +339,8 @@ final class TerminalModel {
     private(set) var composer = ComposerState()
     /// 작업(전송·응답·생성) 실패 안내. 다음 작업을 시작하면 지운다.
     private(set) var notice: String?
+    /// 떠 있는 카드가 화면을 막는가. 연결이 끊긴 동안에는 카드를 그리지 않고 쓰던 글만 남긴다.
+    var isOverlayShown: Bool { overlay != nil && phase.isConnected }
     var overlay: TerminalOverlay? {
         didSet {
             if oldValue != overlay { cancelRecallChat() }
@@ -932,6 +934,9 @@ final class TerminalModel {
     /// 쓰던 것과 보던 자리를 비운다. 같은 주제 ID라도 다른 서버에서는 다른 대화이므로,
     /// 연결한 서버의 `dbEpoch`가 전과 다를 때와 연결을 해제하거나 끝낼 때만 부른다.
     private func dropWork() {
+        if let workEpoch {
+            for studio in TopicDeletionNotice.studios where studio.dbEpoch == workEpoch { studio.dropWork() }
+        }
         presentation.resetSession()
         drafts.removeAll()
         draftHeads.removeAll()

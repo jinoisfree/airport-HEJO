@@ -26,6 +26,7 @@ struct MockRequest: Sendable {
     let path: String
     let query: [String: String]
     let host: String?
+    let cookie: String?
     let body: Data
 
     /// 플러그인 마운트(`/api/plugins/hejo_app`)를 뺀 경로. 마운트 밖이면 경로 그대로.
@@ -165,6 +166,6 @@ final class MockHejoServer: HTTPTransport, @unchecked Sendable {
         for item in items { query[item.name] = item.value ?? "" }
         return MockRequest(
             method: method ?? request.httpMethod ?? "GET", path: url?.path ?? "", query: query, host: url?.host,
-            body: request.httpBody ?? Data())
+            cookie: request.value(forHTTPHeaderField: "Cookie"), body: request.httpBody ?? Data())
     }
 }
