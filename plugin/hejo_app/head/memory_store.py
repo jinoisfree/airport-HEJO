@@ -26,6 +26,7 @@ from typing import Any
 
 from .. import constants, errors
 from ..ids import new_id
+from ..secret import is_secret
 from ..store import Store
 from .screen import mask
 from .types import (
@@ -87,8 +88,9 @@ _PROACTIVE_KEYS = ("enabled", "daily_limit", "quiet_start", "quiet_end")  # `sav
 _REMIND_COLS = "r.memory_id, r.due_at, r.state, r.requested, r.attempts, r.wake_id, r.sent_at"
 _REMIND_KEY = "(CASE WHEN r.requested != 0 THEN 0 ELSE 1 END)"  # 정렬 키의 첫 자리(부탁한 것 먼저)
 
-# 끝난 대화 글: 사용자 글 또는 완료된 직원 답, 지워지지 않았고 비어 있지 않은 것
-_DONE_MSG = ("cleared = 0 AND text != '' AND (author_kind = 'user' OR (author_kind = 'agent' AND state = 'completed'))")
+# 헤드가 볼 수 있는 끝난 대화 글: 사용자 글 또는 완료된 직원 답, 지워지지 않았고 비어 있지 않으며 시크릿 주제의 글이 아닌 것
+_DONE_MSG = ("cleared = 0 AND text != '' AND (author_kind = 'user' OR (author_kind = 'agent' AND state = 'completed')) "
+             "AND topic_id NOT IN (SELECT id FROM topics WHERE secret = 1)")
 _MSG_COLS = "id, topic_id, seq, author_kind, author_profile, recipients, text, created_at"
 # 미리보기를 줄 수 있는 전달. 상태는 묻지 않되 대기 중인 전달, 끼워 넣은 전달, 답이 아직 없는 후속 전달은 뺀다.
 _PREVIEW_TURN = "steer_of IS NULL AND state != 'queued' AND (follow_up_of IS NULL OR reply_message_id IS NOT NULL)"
@@ -179,7 +181,7 @@ class MemoryStore:
                            "ON CONFLICT(profile) DO UPDATE SET managed = excluded.managed, updated_at = excluded.updated_at",
                            (profile, int(managed), self.now()))
 
-    # -- 대화 읽기 ----------------------------------------------------------------------------------------
+    # -- 대화 읽기(시크릿 주제는 없는 것으로 본다) ---------------------------------------------------------
     def _project_info(self, row: Any) -> ProjectInfo:
         members = tuple(r["profile"] for r in self.store.all(
             "SELECT profile FROM project_members WHERE project_id = ? ORDER BY joined_at, rowid", (row["id"],)))
@@ -200,22 +202,23 @@ class MemoryStore:
                          last_message_at=row["last_message_at"])
 
     def topics(self, project_id: str | None = None, *, include_archived: bool = True) -> list[TopicInfo]:
-        where, params = [], []
+        where, params = ["t.secret = 0"], []
         if project_id is not None:
             where.append("t.project_id = ?")
             params.append(project_id)
         if not include_archived:
             where.append("t.archived = 0")
-        sql = f"SELECT {_TOPIC_COLS} FROM topics t LEFT JOIN projects p ON p.id = t.project_id"
-        if where:
-            sql += " WHERE " + " AND ".join(where)
-        sql += " ORDER BY t.last_message_at IS NULL, t.last_message_at DESC, t.seq DESC"
+        sql = (f"SELECT {_TOPIC_COLS} FROM topics t LEFT JOIN projects p ON p.id = t.project_id WHERE {' AND '.join(where)} "
+               "ORDER BY t.last_message_at IS NULL, t.last_message_at DESC, t.seq DESC")
         return [self._topic_info(r) for r in self.store.all(sql, params)]
 
     def topic(self, topic_id: str) -> TopicInfo | None:
-        row = self.store.one(f"SELECT {_TOPIC_COLS} FROM topics t LEFT JOIN projects p ON p.id = t.project_id WHERE t.id = ?",
-                             (topic_id,))
+        row = self.store.one(f"SELECT {_TOPIC_COLS} FROM topics t LEFT JOIN projects p ON p.id = t.project_id "
+                             "WHERE t.id = ? AND t.secret = 0", (topic_id,))
         return self._topic_info(row) if row else None
+
+    def secret_topic(self, topic_id: str) -> bool:
+        return is_secret(self.store, topic_id)
 
     @staticmethod
     def _conv(row: Any) -> ConvMessage:
