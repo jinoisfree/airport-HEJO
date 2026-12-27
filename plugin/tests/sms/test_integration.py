@@ -353,6 +353,31 @@ async def test_a_failed_alert_comes_back_later(hermes_home):
         assert [w["state"] for w in o.wakes()] == ["failed", "done"]
 
 
+@async_test
+async def test_a_long_trouble_is_left_once_without_a_turn(hermes_home):
+    """새 문자를 10분 넘게 읽지 못하면 `챙길 일`에 정해진 글이 한 번 남는다. AI는 부르지 않는다."""
+    async with office(hermes_home, alerts=True) as o:
+        o.helper.text("비밀 이야기 하나")
+        o.helper.broken = "no_permission"
+        for _ in range(11):  # 처음 실패는 09:01, 마지막은 꼭 10분 뒤다
+            o.env.clock.advance(60)
+            await o.desk.tick()
+        await o.env.idle()
+        assert o.wakes() == []
+        for _ in range(5):
+            o.env.clock.advance(60)
+            await o.desk.tick()
+            await o.env.idle()
+        note, = o.wakes()
+        assert (note["state"], note["recipient_profile"], note["head_wake"][:5]) == ("done", HEAD, "note_")
+        assert o.env.runtime.store.scalar("SELECT title FROM topics WHERE id = ?", (note["topic_id"],)) == HEAD_WAKE_TOPIC_TITLE
+        last = (await messages(o.env, note["topic_id"]))[-1]
+        assert (last["author_profile"], last["state"], last["text"]) == (
+            HEAD, "completed", "2026-01-01 09:01부터 새 문자를 확인하지 못하고 있어요. " + HELP["no_permission"])
+        assert o.env.fake.calls_of("run_turn") == []
+        assert await o.desk.settings() == {"enabled": True, "alerts": True}
+
+
 # -- 남는 것 --------------------------------------------------------------------------------------------------------------
 @async_test
 async def test_received_text_is_not_stored_and_cards_go_with_the_topic(hermes_home):

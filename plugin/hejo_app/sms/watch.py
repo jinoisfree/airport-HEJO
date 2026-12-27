@@ -64,9 +64,11 @@ _CODE_NUMBER = re.compile(r"(?<!\d)(?<!\d-)\d{4,8}(?!-?\d)")  # 전화번호나 
 
 class Watch:
     def __init__(self, store: Store, link: Link, clock: Clock, *, ready: Callable[[], bool],
-                 quiet: Callable[[], tuple[str, str]], post: Callable[[str], str | None]) -> None:
+                 quiet: Callable[[], tuple[str, str]], post: Callable[[str], str | None], tell: Callable[[str], None]) -> None:
         self.store, self.link, self.clock = store, link, clock
         self.ready, self.quiet, self.post = ready, quiet, post
+        self.tell = tell                                # 정해진 글을 남기는 쪽. 같은 글은 그쪽이 한 번만 남긴다
+        self.trouble: tuple[str, datetime] | None = None  # 새 문자를 읽지 못하는 (까닭, 처음 시각)
         self._sent: tuple[str, str, str] | None = None  # (깨우기 id, 알림 글, 보낸 사람 이름들)
         self._posting: str | None = None                # 전달을 만드는 중인 깨우기 id. 전달이 아직 없어도 정산하지 않는다
 
@@ -96,6 +98,7 @@ class Watch:
                 if not self.enabled():
                     raise Refused(ALERTS_NEED_SMS)
                 self._save(alerts=1, cursor=latest["rowid"], generation=latest["generation"])
+                self.trouble = None  # 끄기 전의 고장을 이어 세지 않는다
                 return
             self._save(alerts=0, cursor=None, batch=None, attempts=0, retry_at=None)
             self.store.run("DELETE FROM head_sms_reminders WHERE requested = 0")
@@ -179,7 +182,14 @@ class Watch:
         fresh: list[dict[str, Any]] = []
         end: int | None = None
         if state["alerts"]:
-            read = self._read(state)
+            try:
+                read = self._read(state)
+            except LinkError as exc:
+                self.trouble = (exc.code, self.trouble[1] if self.trouble else now)
+                if now - self.trouble[1] > timedelta(minutes=10):
+                    self.tell(_trouble_text(*self.trouble))
+                raise
+            self.trouble = None
             if read is None:
                 return None
             messages, end = read
@@ -393,6 +403,12 @@ def _settled(messages: list[dict[str, Any]], now: datetime) -> bool:
 
 
 # -- 글 ------------------------------------------------------------------------------------------------------------------
+def _trouble_text(code: str, since: datetime) -> str:
+    """새 문자를 읽지 못한다는 정해진 글. 한 고장에 한 번만 남도록 주기마다 바뀌는 값을 넣지 않는다."""
+    at = in_zone(since, HEAD_TIMEZONE).strftime("%Y-%m-%d %H:%M")
+    return f"{at}부터 새 문자를 확인하지 못하고 있어요. {HELP[code]}"
+
+
 def _line(text: str, limit: int) -> str:
     """한 줄로 펴고 자른다. 줄바꿈과 이어진 `-`를 없애 항목 구분선을 흉내 낼 수 없게 한다."""
     flat = re.sub(r"-{2,}", "—", " ".join(text.split()))

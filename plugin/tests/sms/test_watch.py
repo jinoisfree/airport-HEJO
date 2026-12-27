@@ -77,6 +77,7 @@ class Bench:
     def __init__(self, store: Store, clock: TestClock):
         self.store, self.clock, self.link = store, clock, FakeLink(clock)
         self.is_ready, self.quiet, self.posts, self.on_post = True, ("22:00", "08:00"), [], None
+        self.tells: list[str] = []
         now = format_ts(clock.now())
         store.run("INSERT INTO projects(id, name, created_at, updated_at) VALUES ('p', '관제실', ?, ?)", (now, now))
         store.run("INSERT INTO topics(id, project_id, flight_no, title, created_at, updated_at) VALUES ('t', 'p', 1, '챙길 일', ?, ?)",
@@ -88,7 +89,8 @@ class Bench:
 
     def boot(self) -> None:
         """서버 시작(메모리가 비어 있다)."""
-        self.w = Watch(self.store, self.link, self.clock, ready=lambda: self.is_ready, quiet=lambda: self.quiet, post=self.post)
+        self.w = Watch(self.store, self.link, self.clock, ready=lambda: self.is_ready, quiet=lambda: self.quiet, post=self.post,
+                       tell=self.tells.append)
 
     def on(self) -> "Bench":
         self.w.set_enabled(True)
@@ -586,6 +588,82 @@ def test_helper_errors_are_contained(bench, caplog):
         assert bench.wait(60)
         bench.end()
     assert SECRET not in caplog.text and NAME not in caplog.text
+
+
+def trouble(since: str, code: str) -> str:
+    return f"{since}부터 새 문자를 확인하지 못하고 있어요. {HELP[code]}"
+
+
+@pytest.mark.parametrize("code", sorted(HELP))
+def test_trouble_is_told_after_ten_minutes_with_the_same_text(bench, code):
+    """같은 글은 받는 쪽이 한 번만 남기므로 주기마다 글이 같아야 한다. 까닭은 DB에 적지 않는다."""
+    bench.on().link.add(SECRET, sender=NUMBER)
+    bench.link.error, before = code, bench.dump()
+    for _ in range(11):  # 처음 실패는 09:01, 마지막은 꼭 10분 뒤다
+        assert bench.wait(60) is None
+    assert bench.tells == []
+    for _ in range(3):
+        assert bench.wait(60) is None
+    assert bench.tells == [trouble("2026-01-01 09:01", code)] * 3
+    assert bench.dump() == before
+
+
+def test_a_good_read_ends_the_trouble(bench):
+    bench.on().link.error = "unavailable"
+    bench.wait(60)
+    bench.wait(601)
+    assert bench.tells == [trouble("2026-01-01 09:01", "unavailable")]
+    bench.link.error = None
+    bench.wait(60)
+    bench.link.error = "unavailable"
+    bench.wait(60)  # 09:13:01
+    bench.wait(600)
+    assert len(bench.tells) == 1
+    bench.wait(1)
+    assert bench.tells[1:] == [trouble("2026-01-01 09:13", "unavailable")]
+
+
+def test_trouble_tells_the_present_reason_from_the_first_time(bench):
+    """도우미를 다시 켠 뒤 권한이 없는 것처럼 까닭이 바뀌면 지금 할 일을 알린다."""
+    bench.on().link.error = "unavailable"
+    bench.wait(60)
+    bench.link.error = "no_permission"
+    bench.wait(601)
+    assert bench.tells == [trouble("2026-01-01 09:01", "no_permission")]
+
+
+def test_trouble_over_the_night_is_told_when_the_next_read_fails(bench):
+    """읽지 않은 주기에는 알리지 않는다. 밤을 넘기면 어느 날부터인지 알 수 있다."""
+    bench.on().link.error = "unavailable"
+    bench.wait(13 * 3600 - 60)  # 21:59
+    for _ in range(10):  # 07:59까지
+        bench.wait(3600)
+    assert bench.tells == []
+    bench.wait(60)
+    assert bench.tells == [trouble("2026-01-01 21:59", "unavailable")]
+
+
+def test_turning_alerts_on_again_starts_a_new_count(bench):
+    bench.on().link.error = "unavailable"
+    bench.wait(60)
+    bench.w.set_alerts(False)
+    bench.wait(3600)
+    bench.link.error = None
+    bench.w.set_alerts(True)
+    bench.link.error = "unavailable"
+    bench.wait(60)
+    bench.wait(600)
+    assert bench.tells == []
+
+
+def test_trouble_is_not_told_while_alerts_are_off(bench):
+    bench.w.set_enabled(True)
+    mid = bench.link.add()
+    bench.w.remind(chat_id=1, message_id=mid, remind_at=bench.at(1), wake_id=None)
+    bench.link.error = "unavailable"
+    for _ in range(15):
+        bench.wait(60)
+    assert bench.link.calls.count("history") == 16 and bench.tells == []
 
 
 def test_nothing_personal_is_stored(bench):
