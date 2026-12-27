@@ -105,6 +105,25 @@ def test_folder_replaced_during_verification(hermes_home, volume, monkeypatch):
     assert not guard()
 
 
+def test_same_volume_plugged_in_again_with_another_device_number(hermes_home, volume, monkeypatch):
+    mount, _, identity, meta = volume
+    _, guard = resolve_volume(hermes_home, identity, str(mount))
+    assert guard()
+
+    def renumbered(read):
+        def call(path):
+            info = read(path)
+            return SimpleNamespace(st_dev=info.st_dev + 1, st_ino=info.st_ino, st_uid=info.st_uid, st_mode=info.st_mode,
+                                   st_birthtime=info.st_birthtime)
+        return call
+
+    monkeypatch.setattr(Path, "stat", renumbered(os.stat))
+    monkeypatch.setattr(Path, "lstat", renumbered(os.lstat))
+    assert guard()
+    meta["VolumeUUID"] = str(uuid4())
+    assert not guard()
+
+
 @pytest.mark.parametrize("child", [False, True])
 def test_folder_on_different_device(hermes_home, volume, monkeypatch, child):
     mount, folder, identity, _ = volume

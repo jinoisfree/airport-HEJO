@@ -55,7 +55,8 @@ def _private_folder(parent: Path, mount: Path):
         if (not stat.S_ISDIR(recall.st_mode) or recall.st_uid != os.getuid()
                 or stat.S_IMODE(recall.st_mode) != 0o700 or recall.st_dev != root.st_dev):
             raise OSError
-    return root.st_dev, root.st_ino, info.st_ino, getattr(info, "st_birthtime", None)
+    # 장치 번호는 다시 꽂으면 달라지므로 넣지 않는다. 같은 볼륨인지는 매번 UUID로 본다.
+    return root.st_ino, info.st_ino, getattr(info, "st_birthtime", None)
 
 
 def volume_guard(parent: Path, identity: str | None, mount: Path | None = None) -> Callable[[], bool]:

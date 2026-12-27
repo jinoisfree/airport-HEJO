@@ -86,6 +86,34 @@ def test_unchanged_snapshot_ages_out_only_after_replacement(vault):
         assert (folder / current).read_bytes() == store.snapshot(1)
 
 
+def test_the_other_data_in_the_folder_is_never_touched(vault):
+    """HEJO 자료(`data`)와 외부 대화(`auto`·`manual`)는 서로의 목록, 복원, 7일 정리, 업로드 지시에 들어가지 않는다."""
+    store, backup, folder = vault
+
+    class Data:
+        root = store.root
+        snapshot = staticmethod(lambda revision: os.urandom(40))
+        verify_snapshot = staticmethod(lambda payload: True)
+
+    data = RecallBackup(store.root, Data, lambda: True, kinds=("data",), manifest="data.json")
+    with patch.object(recall_backup, "date", wraps=date) as clock:
+        clock.today.return_value = date(2026, 1, 1)
+        manual, first = backup.create(1, manual=True), backup.create(1)
+        ours = data.create(0)
+        assert ours == "data-2026-01-01.bin"
+        assert backup.names() == [manual, first] and data.names() == [ours]
+        with pytest.raises(ValueError):
+            backup.restore(1, ours)
+        clock.today.return_value = date(2026, 1, 9)
+        latest = data.create(0)
+        assert set(os.listdir(folder)) == {manual, first, latest, "current.json", "data.json"}
+        clock.today.return_value = date(2026, 1, 20)
+        renewed = backup.create(1)
+        assert set(os.listdir(folder)) == {manual, renewed, latest, "current.json", "data.json"}
+    backup.invalidate()
+    assert set(os.listdir(folder)) == {manual, renewed, latest, "data.json"}
+
+
 def test_reject_corruption_foreign_key_and_links(vault, tmp_path):
     store, backup, folder = vault
     name = backup.create(1)

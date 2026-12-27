@@ -1,4 +1,6 @@
-"""등록 SSD의 외부 대화 복구본. 서명과 복원 시점의 권한 판정은 RecallStore가 소유한다."""
+"""등록 SSD의 복구본 폴더. 외부 대화와 HEJO 자료(`data_backup.py`)가 이름만 다른 파일로 함께 쓴다.
+
+서명과 복원 시점의 권한 판정은 RecallStore가 소유한다."""
 
 import hashlib
 import json
@@ -14,7 +16,7 @@ from uuid import uuid4
 from .memory_store import RecallStore
 
 
-_NAME = re.compile(r"(?:auto-[0-9-]{10}|manual-[0-9-]{10}-[a-f0-9]{32})\.bin")
+_NAME = re.compile(r"(?:(?:auto|data)-[0-9-]{10}|manual-[0-9-]{10}-[a-f0-9]{32})\.bin")
 _DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 _RETENTION = timedelta(days=7)
 
@@ -27,10 +29,10 @@ def _regular(info: os.stat_result) -> bool:
     return _private(info) and stat.S_ISREG(info.st_mode) and info.st_nlink == 1
 
 
-def _entries(folder: int) -> dict[str, date]:
+def _entries(folder: int, kinds: tuple[str, ...]) -> dict[str, date]:
     entries = {}
     for name in os.listdir(folder):
-        if not _NAME.fullmatch(name):
+        if not _NAME.fullmatch(name) or name.split("-", 1)[0] not in kinds:
             continue
         try:
             day = date.fromisoformat(name.split("-", 1)[1][:10])
@@ -51,10 +53,16 @@ def _read(folder: int, name: str) -> bytes:
 
 
 class RecallBackup:
-    def __init__(self, root: Path, store: RecallStore, guard: Callable[[], bool]):
+    """한 자료의 사본만 다룬다. `store`는 담을 바이트를 주고 확인하는 쪽(`root`·`snapshot`·`verify_snapshot`), `kinds`는 그 자료의
+    파일 앞 이름(첫째가 하루 한 벌의 자동본), `manifest`는 업로드 지시 파일이다."""
+
+    def __init__(self, root: Path, store: RecallStore, guard: Callable[[], bool],
+                 kinds: tuple[str, ...] = ("auto", "manual"), manifest: str = "current.json"):
         self._root = root
         self._store = store
         self._guard = guard
+        self._kinds = kinds
+        self._manifest = manifest
 
     def _check(self) -> None:
         if not self._guard() or not self._root.is_absolute() or self._root != self._store.root:
@@ -64,6 +72,8 @@ class RecallBackup:
     def _directory(self, *, create: bool = False) -> Iterator[int]:
         # 볼륨 경로가 바뀌어도 열린 폴더 밖에는 파일을 만들지 않는다.
         self._check()
+        if create:
+            self._root.mkdir(mode=0o700, exist_ok=True)  # 외부 대화를 승인한 적이 없으면 아직 없다
         with ExitStack() as stack:
             root = os.open(self._root, _DIRECTORY)
             stack.callback(os.close, root)
@@ -85,7 +95,7 @@ class RecallBackup:
     def names(self) -> list[str]:
         try:
             with self._directory() as folder:
-                entries = _entries(folder)
+                entries = _entries(folder, self._kinds)
                 return sorted(entries, key=lambda n: (entries[n], n), reverse=True)
         except FileNotFoundError:
             return []
@@ -112,14 +122,14 @@ class RecallBackup:
         """철회나 수정에 앞서 기기가 읽을 수 있는 업로드 지시부터 지운다."""
         try:
             with self._directory() as folder:
-                os.unlink("current.json", dir_fd=folder)
+                os.unlink(self._manifest, dir_fd=folder)
                 os.fsync(folder)
         except FileNotFoundError:
             pass
 
     def _advertise(self, folder: int, name: str, payload: bytes) -> None:
         manifest = {"name": name, "sha256": hashlib.sha256(payload).hexdigest()}
-        self._publish(folder, "current.json", json.dumps(manifest).encode())
+        self._publish(folder, self._manifest, json.dumps(manifest).encode())
 
     def create(self, revision: int, manual: bool = False) -> str:
         self._check()
@@ -132,8 +142,8 @@ class RecallBackup:
                 name = f"manual-{today}-{uuid4().hex}.bin"
                 self._publish(folder, name, payload)
                 return name
-            name = f"auto-{today}.bin"
-            automatic = {n: d for n, d in _entries(folder).items() if n.startswith("auto-")}
+            name = f"{self._kinds[0]}-{today}.bin"
+            automatic = _entries(folder, self._kinds[:1])
             if name in os.listdir(folder) and name not in automatic:
                 raise OSError
             reuse = False
@@ -158,7 +168,7 @@ class RecallBackup:
 
     def restore(self, revision: int, name: str) -> None:
         with self._directory() as folder:
-            if name not in _entries(folder):
+            if name not in _entries(folder, self._kinds):
                 raise ValueError
             payload = _read(folder, name)
         self._check()

@@ -1,10 +1,14 @@
-"""서버 현지 일요일 03시 갱신과 승인된 자료의 일별 복구본을 관리한다."""
+"""서버 현지 일요일 03시 갱신, 승인된 자료의 일별 복구본, HEJO 자료 백업의 주기를 관리한다."""
+from __future__ import annotations
+
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
+from typing import TYPE_CHECKING
 
-from ..errors import ApiError
-from .recall_service import RecallService
+if TYPE_CHECKING:
+    from .recall_service import RecallService
 
 
 def _last_sunday(now: datetime) -> datetime:
@@ -20,31 +24,31 @@ def _last_sunday(now: datetime) -> datetime:
 class RecallSync:
     def __init__(self, service: RecallService):
         self.service = service
-        self._task: asyncio.Task | None = None
+        self._tasks: list[asyncio.Task] = []
         self._stop = asyncio.Event()
         self._backup_key = None
 
     def start(self) -> None:
-        if self.service.enabled and (self._task is None or self._task.done()):
+        if not self._tasks:
             self._stop = asyncio.Event()
             self.invalidate_backup()
-            self._task = asyncio.create_task(self._run())
+            self._tasks = [asyncio.create_task(self._run(self.service.data.tick, 3600)),
+                           asyncio.create_task(self._run(self.tick, 60))]
 
     async def stop(self) -> None:
         # 진행 중인 디스크 작업이 끝난 뒤 저장소를 닫을 수 있게 한다.
         self._stop.set()
-        if self._task is not None:
-            await self._task
-            self._task = None
+        await asyncio.gather(*self._tasks)
+        self._tasks = []
 
-    async def _run(self) -> None:
+    async def _run(self, work: Callable[[], Awaitable[None]], seconds: float) -> None:
         while not self._stop.is_set():
             try:
-                await self.tick()
-            except (ApiError, OSError, ValueError):
-                logging.getLogger(__name__).warning("대화 기억 예약 작업을 다음 주기에 재시도합니다.")
+                await work()
+            except Exception as exc:  # noqa: BLE001 - 한 자료의 고장이 다른 자료나 종료로 번지지 않는다
+                logging.getLogger(__name__).warning("기억·백업 예약 작업을 다음 주기에 재시도합니다: %s", type(exc).__name__)
             try:
-                await asyncio.wait_for(self._stop.wait(), timeout=60)
+                await asyncio.wait_for(self._stop.wait(), timeout=seconds)
             except TimeoutError:
                 continue
 
