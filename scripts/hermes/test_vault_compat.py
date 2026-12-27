@@ -574,10 +574,24 @@ class VaultCompatTests(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "darwin", "macOS 실행 제한")
     def test_sandbox_denies_unlisted_executable(self):
-        policy = probe.sandbox(self.home)
+        # 실행 제한이 /Users를 읽지 못하게 하므로 그 아래의 파이썬으로는 허용한 대역도 켜지지 않는다.
+        for python in (sys.executable, "/opt/homebrew/bin/python3", "/usr/local/bin/python3",
+                       "/Library/Developer/CommandLineTools/usr/bin/python3"):
+            if not Path(python).is_file():
+                continue
+            executable, prefix = subprocess.run(
+                [python, "-Ic", "import sys; print(sys.executable, sys.base_prefix, sep='\\n')"],
+                check=True, capture_output=True, text=True).stdout.splitlines()
+            if not any(Path(path).is_relative_to("/Users")
+                       for path in (executable, Path(executable).resolve(), Path(prefix).resolve())):
+                break
+        else:
+            self.skipTest("/Users 밖에 파이썬이 없어 실행 제한을 확인할 수 없음")
         profile = self.home / "probe/.hermes/profiles/alpha"
         profile.mkdir(parents=True)
-        probe.install_managers(profile, "sample")
+        with patch.multiple(sys, executable=executable, base_prefix=prefix):
+            policy = probe.sandbox(self.home)
+            probe.install_managers(profile, "sample")
         allowed = subprocess.run(policy + [str(profile / "op"), "signin"], input=b"sample", capture_output=True)
         denied = subprocess.run(policy + ["/usr/bin/true"], capture_output=True)
         self.assertEqual(allowed.returncode, 0)
