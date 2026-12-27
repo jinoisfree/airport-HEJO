@@ -265,7 +265,7 @@ bash scripts/hermes/check-compat.sh --hermes-ref v1.0.6 --schedule --report <저
    mv "$HERMES_HOME/hejo_app.new" "$HERMES_HOME/hejo_app"
    ```
 
-5. 옛 `hejo_app` 폴더가 있으면(4번의 `hejo_app.old`나 옛 맥의 폴더) 3번이 보여 준 것과 `gate.env`를 새 폴더의 같은 자리로 복사한다. 없으면 넘어간다. 휴대폰 가계부와 아이폰 알림을 나중에 다시 등록하면 된다.
+5. 옛 `hejo_app` 폴더가 있으면(4번의 `hejo_app.old`나 옛 맥의 폴더) 3번이 보여 준 것을 새 폴더의 같은 자리로 복사한다. 없으면 넘어간다. 휴대폰 가계부와 아이폰 알림을 나중에 다시 등록하면 된다.
 6. 플러그인을 설치한다.
 
    ```bash

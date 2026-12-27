@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """HEJO 자료 백업을 새 폴더에 되살린다. 혼자 도는 파일이라 새 맥에도 이 파일 하나만 있으면 된다.
 
-  hejo-data.py restore <파일> <새 폴더>
+  uv run --no-project --python 3.14 --with cryptography python scripts/hermes/hejo-data.py restore <파일> <새 폴더>
 
 - <파일>은 SSD의 `recall/backups/data-<날짜>.bin`이나 iCloud 폴더에서 받은 `hejo-data-<번호>.hejo`(암호를 묻는다)다.
 - 이미 있는 폴더는 건드리지 않는다. 되살리지 못하면 새 폴더를 남기지 않는다.
-- Hermes의 가상 환경에 든 파이썬으로 부른다. macOS의 파이썬에는 tarfile의 안전한 풀기와 cryptography가 없을 수 있다.
+- macOS의 파이썬에는 tarfile의 안전한 풀기와 cryptography가 없을 수 있어 uv로 부른다. 전체 순서는 README.md의 '새 맥에서 되살리는 순서'다.
 
 종료 코드: 0 성공, 1 되살리지 못함, 2 사용법 오류
 """
@@ -27,15 +27,15 @@ from pathlib import Path
 
 MAGIC = b"HEJO-RECALL-1"  # 맥 앱의 `RecallArchive`: 표지 | 소금 16 | 논스 12 | AES-GCM 암호문과 꼬리표
 STAMP = "%Y-%m-%dT%H:%M:%SZ"
-USE_HERMES = "Hermes의 가상 환경에 든 파이썬으로 다시 실행해 주세요."
+USE_UV = "`uv run --no-project --python 3.14 --with cryptography python`으로 다시 실행해 주세요."
 GUIDE = """
-옛 hejo_app 폴더가 있으면 백업에 담기지 않은 것을 새 폴더로 옮겨 주세요.
+옛 hejo_app 폴더가 있으면 백업에 담기지 않은 것을 새 폴더의 같은 자리로 복사해 주세요.
+- gate.env (로그인·SSD·가계부 포트 설정. 없으면 새로 정해요)
 - finance/devices.db (가계부 기기 인증. 없으면 휴대폰을 다시 등록해요)
 - attachments/ (최근 7일의 첨부. 없으면 첨부가 있던 글은 파일을 다시 붙여 보내요)
 - vault-devices.json, vault-staff-mode (금고를 쓰는 기기와 직원)
 - push_vapid.pem (아이폰 알림의 서명 열쇠. 알림은 아이폰에서 다시 켜요)
 - app-releases/ (맥 앱의 업데이트 파일)
-로그인 설정과 SSD 설정은 이 폴더 밖에 있어 새 맥에서는 다시 정해야 해요.
 
 새 맥에서는 HEJO와 Hermes를 같은 시점으로 되살려 주세요. Hermes가 더 옛 시점이면 줄 서 있던 글이 다시 실행될 수 있어요."""
 
@@ -49,7 +49,7 @@ def unlock(data: bytes) -> bytes:
         from cryptography.exceptions import InvalidTag
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM
     except ImportError:
-        raise Stop(f"이 파이썬에는 암호를 푸는 cryptography가 없어요. {USE_HERMES}") from None
+        raise Stop(f"이 파이썬에는 암호를 푸는 cryptography가 없어요. {USE_UV}") from None
     end = len(MAGIC) + 16
     password = getpass.getpass("복구 암호(입력해도 보이지 않아요): ")
     key = hashlib.pbkdf2_hmac("sha256", password.encode(), data[len(MAGIC):end], 600_000)
@@ -86,7 +86,7 @@ def restore(source: Path, folder: Path) -> list[str]:
     if os.path.lexists(folder):
         raise Stop("이미 있는 폴더예요. 새 폴더 이름을 적어 주세요.")
     if not hasattr(tarfile, "data_filter"):
-        raise Stop(f"이 파이썬은 너무 오래됐어요. {USE_HERMES}")
+        raise Stop(f"이 파이썬은 너무 오래됐어요. {USE_UV}")
     data = source.read_bytes()
     if data.startswith(MAGIC):
         data = unlock(data)
