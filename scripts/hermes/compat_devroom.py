@@ -143,9 +143,11 @@ def check_separation(api: Api, report: Report, home: Path, seeded: dict[str, byt
 def check_default_model(api: Api, report: Report) -> None:
     """이름 있는 제공자의 모델을 새 직원의 기본 모델로 저장한다(이름 없는 `custom` 끝점은 Hermes가 프로필에 고정하지 않는다)."""
     status, models = api.call("GET", "/models", query={"agent": EMPLOYEE})
-    current = ((models or {}).get("current") or {}).get("provider")
-    target = next((m for m in (models or {}).get("models") or [] if m.get("provider") not in ("custom", current)), None)
-    if not report.add(target is not None, "Devroom 고용: 새 직원의 모델 목록", f"HTTP {status}"):
+    listed = (models or {}).get("models") or []
+    current = (models or {}).get("current") or {}
+    target = next((m for m in listed if m.get("provider") != "custom"
+                   and (m.get("provider"), m.get("id")) != (current.get("provider"), current.get("id"))), None)
+    if not report.add(target is not None, "Devroom 고용: 새 직원의 모델 목록", f"HTTP {status} {len(listed)}개"):
         return
     body = {"model": {"provider": target["provider"], "id": target["id"]}}
     status, _ = api.call("PUT", f"/agents/{EMPLOYEE}/config", body)
