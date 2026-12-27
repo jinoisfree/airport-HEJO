@@ -8,6 +8,7 @@ const VIEW = 500;     // 스크롤 칸의 처음 높이
 let view = VIEW;      // 지금 높이. 키보드가 닫히면 커진다
 const TOP = 192;      // 본문의 위 여백(펼친 머리만큼)과 줄 사이 간격(chat.css)
 const GAP = 14;
+const DAY = 16;       // 날짜 줄의 높이(chat.css)
 const HEAD = 58;      // 머리가 가린 높이(chat.css의 scroll-margin-top)
 let head = HEAD;
 const heights = new Map();   // 메시지 id → 줄 높이
@@ -70,7 +71,7 @@ class FakeElement extends FakeNode {
   animate() { return { playState: 'finished', pause() {}, play() {} }; }
 
   // ── 배치 ──
-  get offsetHeight() { return heights.get(this.dataset.messageId) ?? 0; }
+  get offsetHeight() { return this.classList.contains('chat-day') ? DAY : heights.get(this.dataset.messageId) ?? 0; }
   get offsetTop() { return this.classList.contains('chat-list') ? TOP : 0; }
   get clientHeight() { return view; }
   get scrollHeight() {
@@ -159,7 +160,7 @@ const agent = (id, seq, more) => ({ ...MESSAGE, id, seq, author_kind: 'agent', a
 const writing = (id, seq) => agent(id, seq, { state: 'streaming', completed_at: null });
 
 /** 지난 글 둘과 높이가 `height`인 쓰는 중인 답을 맨 아래에서 보고 있는 대화. */
-function setup(t, { height }) {
+function setup(t, { height, now = MESSAGE.created_at }) {
   view = VIEW;
   head = HEAD;
   given.clear();
@@ -185,7 +186,7 @@ function setup(t, { height }) {
     session: { onForget: () => () => {}, markSeen: (id) => seenTopics.push(id), currentTopic: () => lab?.unlisted ?? null, loadOlder() { olderCalls++; } },
     // 진짜 outbox처럼 바로 대기줄에 넣는다. 화면은 다음 프레임에야 다시 그린다.
     outbox: { send: (topicId, item) => { sent.push([topicId, item]); state = { ...state, sends: [...state.sends, { ...item, topicId, state: 'sending' }] }; } },
-    now: () => Date.parse(MESSAGE.created_at), timers: { set: () => 1, clear() {} }, window: globalThis.window,
+    now: () => Date.parse(lab?.now ?? now), timers: { set: () => 1, clear() {} }, window: globalThis.window,
   });
   t.after(unmount);
   const scroller = find(root, 'chat-scroll');
@@ -194,6 +195,7 @@ function setup(t, { height }) {
     get drawerCalls() { return drawerCalls; },
     unmount, seenTopics,
     sent, unlisted: null,   // 목록에는 없지만 session이 가진 열린 주제
+    now,                    // 지금 시각. 켜 둔 채 날이 지난 것처럼 바꿀 수 있다
     /** 글 목록 밖의 상태를 바꾼다. */
     change(values) { state = { ...state, ...values }; lab.frame(); },
     /** 글 목록은 그대로 두고 대화를 읽는 중인지만 바꾼다. */
@@ -218,7 +220,10 @@ function setup(t, { height }) {
     },
     /** 나눠 그리는 줄을 한 번 더 붙인다. */
     frame() { render(); lab.layout(); },
-    get order() { return find(root, 'chat-list').childNodes.map((row) => row.dataset.messageId); },
+    list: find(root, 'chat-list'),
+    get order() { return lab.list.childNodes.map((row) => row.dataset.messageId).filter(Boolean); },
+    /** 그려진 차례. 글은 id이고 날짜 줄은 그 글자다. */
+    get lines() { return lab.list.childNodes.map((row) => row.dataset.messageId ?? row.textContent); },
     get isAtBottom() { return scroller.scrollTop === scroller.scrollHeight - view; },
     get bottom() { return scroller.scrollHeight - view; },
     get top() { return scroller.scrollTop; },
@@ -376,7 +381,7 @@ test('읽던 글을 아직 받지 못한 동안 읽던 자리를 잃지 않는�
 
 test('머리 뒤에 가린 줄이 자라도 보이는 첫 줄은 제자리다', (t) => {
   const lab = setup(t, { height: 900 });
-  lab.scroll(TOP + 200 - HEAD + 10); // m1의 아래 끝이 접힌 머리보다 10px 위에 있다
+  lab.scroll(TOP + DAY + GAP + 200 - HEAD + 10); // m1의 아래 끝이 접힌 머리보다 10px 위에 있다
   const before = lab.topOf('m2');
   heights.set('m1', 260);
   lab.layout();
@@ -443,6 +448,89 @@ test('다른 주제에 다녀와도 읽던 자리로 돌아온다', (t) => {
   lab.open('t2', []);
   lab.open('t1', items);
   assert.equal(lab.top, 300);
+});
+
+// ── 날짜 줄 ──
+
+const { cases: DAY_CASES } = JSON.parse(readFileSync(new URL('../../../docs/chat-day-cases.json', import.meta.url), 'utf8'));
+
+for (const { name, tz, now, messages, expected } of DAY_CASES) {
+  test(`날짜 줄: ${name} (AC-2.1, AC-2.3, AC-2.5)`, (t) => {
+    const { TZ } = process.env;
+    t.after(() => { if (TZ === undefined) delete process.env.TZ; else process.env.TZ = TZ; });
+    process.env.TZ = tz;
+    const lab = setup(t, { height: 60, now });
+    lab.open('t2', messages.map(({ id, at, silent }, index) => ({
+      ...(index % 2 && !silent ? mine : agent)(id, index + 1), created_at: at, ...(silent && { text: '[SILENT]' }),
+    })));
+    assert.deepEqual(lab.lines, expected);
+  });
+}
+
+// 하루씩 떨어진 같은 시각이라 어느 시간대에서도 날짜가 다르다.
+const on = (day, message) => ({ ...message, created_at: `2026-12-${day}T05:00:00Z` });
+/** 그려진 차례에서 날짜 줄은 자리만 본다. */
+const marks = (lab) => lab.lines.map((line) => (line.includes('월') ? '날짜' : line));
+
+test('움직이는 중에 이전 글이 와도 스크롤 자리와 날짜 줄이 그대로이고, 멈춘 뒤 붙을 때 줄이 그날 첫 글 앞으로 간다 (AC-2.4)', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const items = [on(24, mine('m1', 11)), on(24, agent('m2', 12)), on(24, agent('m3', 13))];
+  const sameDay = [on(24, mine('o2', 9)), on(24, agent('o3', 10))];
+  const older = [on(23, agent('o1', 8)), ...sameDay];
+  for (const [name, move, stop] of [
+    ['스크롤 직후', () => {}, () => t.mock.timers.tick(120)],
+    ['손을 댄 동안', (lab) => { t.mock.timers.tick(120); lab.touch(true); }, (lab) => lab.touch(false)],
+  ]) {
+    for (const [received, expected] of [[sameDay, ['날짜', 'o2', 'o3']], [older, ['날짜', 'o1', '날짜', 'o2', 'o3']]]) {
+      const lab = setup(t, { height: 900 });
+      for (const [id, value] of [['o1', 300], ['o2', 120], ['o3', 80]]) heights.set(id, value);
+      lab.open('t2', items);
+      lab.scroll(300);
+      move(lab);
+      const before = lab.topOf('m2');
+      lab.open('t2', [...received, ...items]);
+      lab.frame();
+      assert.deepEqual([lab.top, marks(lab)], [300, ['날짜', 'm1', 'm2', 'm3']], name);
+
+      stop(lab);
+      lab.frame();
+      assert.deepEqual(marks(lab), [...expected, 'm1', 'm2', 'm3'], name);
+      assert.ok(Math.abs(lab.topOf('m2') - before) <= 1, `${name}: 보던 글이 움직이지 않는다`);
+    }
+  }
+});
+
+test('내용만 바뀐 갱신에서는 글도 날짜 줄도 다시 끼우지 않는다 (AC-2.4)', (t) => {
+  const lab = setup(t, { height: 60 });
+  const items = [on(22, mine('m1', 1)), on(23, agent('m2', 2)), on(23, writing('m3', 3))];
+  lab.open('t1', items);
+  let count = 0;
+  lab.list.insertBefore = (...nodes) => { count += 1; FakeNode.prototype.insertBefore.apply(lab.list, nodes); };
+  lab.open('t1', [...items.slice(0, 2), { ...items[2], text: '이어서 쓴 답' }]);
+  assert.equal(lab.seen('message-text').at(-1).textContent, '이어서 쓴 답');
+  assert.equal(count, 0);
+
+  lab.receive(on(23, mine('m4', 4)));
+  assert.equal(count, 1, '새 글만 끼운다');
+  lab.receive(on(24, mine('m5', 5)));
+  assert.equal(count, 3, '날이 바뀌면 줄과 글을 끼운다');
+  assert.deepEqual(marks(lab), ['날짜', 'm1', '날짜', 'm2', 'm3', 'm4', '날짜', 'm5']);
+});
+
+test('그날의 유일한 글이 조용한 답으로 끝나면 날짜 줄도 사라지고, 켜 둔 채 해가 바뀌면 지난해 날짜에 해가 붙는다 (AC-2.1, AC-2.3)', (t) => {
+  const { TZ } = process.env;
+  t.after(() => { if (TZ === undefined) delete process.env.TZ; else process.env.TZ = TZ; });
+  process.env.TZ = 'Asia/Seoul';
+  const lab = setup(t, { height: 60, now: '2026-12-31T06:00:00Z' });
+  const first = on(30, mine('m1', 1));
+  lab.open('t1', [first, on(31, writing('m2', 2))]);
+  assert.deepEqual(lab.lines, ['12월 30일 수요일', 'm1', '12월 31일 목요일', 'm2']);
+  lab.open('t1', [first, on(31, agent('m2', 2, { text: '[SILENT]' }))]);
+  assert.deepEqual(lab.lines, ['12월 30일 수요일', 'm1']);
+
+  lab.now = '2027-01-01T06:00:00Z';
+  lab.receive({ ...agent('m4', 4), created_at: '2027-01-01T05:00:00Z' });
+  assert.deepEqual(lab.lines, ['2026년 12월 30일 수요일', 'm1', '1월 1일 금요일', 'm4']);
 });
 
 // ── 줄에 넘기는 값 ──

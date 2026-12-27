@@ -1,4 +1,4 @@
-// 첨부 고르기·올리기와 보낸 사진 읽기. 상태에는 칩만 두고 파일 원본과 그림은 여기 메모리에만 둔다.
+// 첨부 고르기·올리기와 사진(보낸 것, 파일 결과물) 읽기. 상태에는 칩만 두고 파일 원본과 그림은 여기 메모리에만 둔다.
 // 요청 모양과 한도의 원본은 docs/api-contract.md 3·6절, 거절 문구는 맥 AttachmentRules.swift다.
 import { LIMITS, errorText } from './contract.js';
 
@@ -8,6 +8,7 @@ const EXTENSION_CHARS = 16;
 const PREVIEW_SIDE = 168;          // 56px 칸을 3배 화면에 그리는 크기
 const PHOTO_SIDE = 2048;           // 확대해도 또렷하고, 여덟 장이 100MB를 넘지 않는 크기
 const PHOTOS = 8;
+const PHOTO_PIXELS = 50_000_000;   // 아이폰의 4,800만 화소 사진은 열고, 작은 파일에 수억 화소를 담은 것은 풀지 않는다
 const READ_BYTES = 1536 * 1024;  // 파일을 한 번에 읽는 크기. 3의 배수여야 base64를 그대로 이을 수 있다
 const DECODE_CHARS = 512 * 1024;   // base64를 한 번에 푸는 글자 수. 4의 배수여야 한다
 const JPEG = 'image/jpeg';
@@ -19,6 +20,9 @@ const LOCKED = ['sending', 'unknown', 'expired'];
 const UNREADABLE = Object.freeze({ kind: 'invalid', code: 'file_unreadable' });
 const UNDECODABLE = Object.freeze({ kind: 'invalid', code: 'photo_undecodable' });
 const UNSUPPORTED = Object.freeze({ kind: 'invalid', code: 'photo_unsupported' });
+const DAMAGED = Object.freeze({ kind: 'invalid', code: 'photo_damaged' });
+const TOO_LARGE = Object.freeze({ kind: 'invalid', code: 'photo_too_large' });
+const PNG_HEAD = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]; // 서명과 첫 구간(IHDR)의 길이·이름
 
 /** @typedef {import('./contract.js').Upload} Upload */
 /** @typedef {import('./contract.js').Attachment} Attachment */
@@ -68,6 +72,25 @@ function refusal(file, uploads, isTogether) {
 }
 
 const failure = ({ kind, code }) => Object.assign(new Error(code || kind), { kind, code });
+
+/** PNG·JPEG 파일의 머리에 적힌 가로와 세로. 그림을 풀지 않는다. 읽을 수 없으면 null. @param {Uint8Array} bytes */
+export function photoSize(bytes) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const sized = (width, height) => (width && height ? { width, height } : null);
+  try {
+    if (PNG_HEAD.every((byte, at) => bytes[at] === byte)) return sized(view.getUint32(16), view.getUint32(20));
+    if (view.getUint16(0) !== 0xFFD8) return null;
+    // 구간은 FF, 종류, 길이(2바이트) 순이다. 내용은 건너뛴다. EXIF 안에 다른 크기의 작은 사진이 들어 있다.
+    for (let at = 2; ; at += 2 + view.getUint16(at + 2)) {
+      while (view.getUint16(at) === 0xFFFF) at += 1; // 구간 사이는 FF로 채울 수 있다
+      const kind = view.getUint16(at) - 0xFF00;
+      if (kind < 0xC0 || (kind >= 0xD0 && kind <= 0xDA)) return null; // 크기보다 먼저 올 수 없다
+      if (kind <= 0xCF && ![0xC4, 0xC8, 0xCC].includes(kind)) return sized(view.getUint16(at + 7), view.getUint16(at + 5));
+    }
+  } catch {
+    return null; // 크기가 나오기 전에 파일이 끝났다
+  }
+}
 
 export function createAttach({ api, store, session, newId, window, timers }) {
   const listeners = new Set();
@@ -277,6 +300,19 @@ export function createAttach({ api, store, session, newId, window, timers }) {
     return bitmap;
   }
 
+  async function readFileImage({ id, version, mime }) {
+    const { ok, stale, value, error } = await session.request(() => api.artifactFile(id, version));
+    if (stale || !ok) throw failure(error ?? DAMAGED);
+    const size = photoSize(value.bytes);
+    if (!size) throw failure(DAMAGED);
+    if (size.width * size.height > PHOTO_PIXELS) throw Object.assign(failure(TOO_LARGE), size);
+    try {
+      return await decodeNext(() => shrink(new Blob([value.bytes], { type: mime }), PHOTO_SIDE));
+    } catch {
+      throw failure(DAMAGED);
+    }
+  }
+
   session.onForget(() => {
     for (const { preview } of held.values()) preview?.then((bitmap) => bitmap?.close());
     for (const bitmap of photos.values()) bitmap.close();
@@ -363,6 +399,13 @@ export function createAttach({ api, store, session, newId, window, timers }) {
       if (!mine.has(key)) mine.set(key, readPhoto(key, topicId, id).finally(() => mine.delete(key)));
       return mine.get(key);
     },
+
+    /**
+     * 파일 결과물의 PNG·JPG 사진. 간직하지 않으므로 받은 쪽이 close한다. 실패는 image와 같다.
+     * photo_damaged는 풀 수 없는 파일이고, photo_too_large는 풀지 않은 큰 사진이며 width와 height가 있다.
+     * @param {{id: string, version: number, mime: string}} file @returns {Promise<ImageBitmap>}
+     */
+    fileImage: readFileImage,
 
     /** 고른 그림의 축소본. 그림이 아니거나 풀 수 없으면 null. @returns {Promise<ImageBitmap|null>} */
     preview: (id) => held.get(id)?.preview ?? Promise.resolve(null),

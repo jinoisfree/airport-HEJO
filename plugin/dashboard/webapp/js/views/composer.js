@@ -1,4 +1,4 @@
-// 입력 카드: 글, 받는 직원, 더하기 목록(첨부·지난 글·추론·허용), 모델과 사용량, 보내기와 정지, 보내는 중인 글.
+// 입력 카드: 글, 받는 직원, 더하기 목록(첨부·지난 글), 모델·추론과 사용량, 보내기와 정지, 보내는 중인 글.
 // textarea는 한 번만 만든다(다시 만들면 한글 조합이 깨진다).
 import { parseCommand } from '../commands.js';
 import { LIMITS, errorText } from '../contract.js';
@@ -604,8 +604,7 @@ export function mountComposer(root, deps) {
   const chosenSettings = mountSettingChips(settingsRoot, deps, () => {
     const profile = topicId === null ? null : view.recipients.profile;
     return profile === null ? null : { topicId, profile };
-  }, plusButton);
-  plusList.append(...chosenSettings.items);
+  });
   menu = createMenu(card, {
     read: () => ({
       text: input.value, caret: input.selectionStart, members: view?.recipients.members ?? [],

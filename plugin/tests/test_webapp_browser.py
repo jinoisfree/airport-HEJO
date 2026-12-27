@@ -349,6 +349,7 @@ async def test_input_stays_visible_with_keyboard_notch_and_home_bar(browser, her
         for number in range(12):
             await send(server.env, world.topic_id, f"긴 대화 {number}")
         await server.env.idle()
+        await page.tap(css("banner-close"))
         await open_topic(page, world.topic_id)
         await page.shows(MESSAGE_TEXT, "긴 대화 11")
         await assert_head(page, HEAD_BOTTOM)
@@ -727,8 +728,9 @@ async def test_every_kind_of_artifact_is_shown_without_running_it(browser, herme
             await page.shot(f"21-artifact-{'web' if content is web else 'image'}")
             await close_view(page)
 
-        await open_chip(page, "사진", "미리 볼 수 없는 파일이에요")
+        await open_chip(page, "사진", "사진을 열 수 없어요")
         await page.shows(BODY, "PNG 파일, 2KB")
+        assert await page.count(css("photo-retry")) == 0
         await close_view(page)
         await open_chip(page, "보고서", "report.csv")
         assert await page.evaluate("[...document.querySelectorAll('.artifact-paper td')].map((cell) => cell.textContent)") == ["이름", "값", "가", "1"]

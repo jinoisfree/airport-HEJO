@@ -1,28 +1,35 @@
-/* 서랍. 왼쪽과 오른쪽(data-side)이 같은 판을 쓴다. 여닫을 때 transform과 opacity만 움직인다. 층(z-index)은 base.css의 #drawer가 갖는다 */
-.drawer { --side: 14px; --left: calc(var(--side) + var(--safe-left)); --right: var(--side); position: absolute; inset: 0; overflow: hidden; visibility: hidden; }
+/* 서랍. 왼쪽과 오른쪽(data-side)이 같은 판을 쓴다. 여닫을 때 transform과 opacity만 움직인다. 층(z-index)은 base.css의 #drawer가 갖는다. --lift는 ＋가 목록의 아래 끝에서 뜨는 높이다 */
+.drawer { --side: 14px; --left: calc(var(--side) + var(--safe-left)); --right: var(--side); --lift: 14px; position: absolute; inset: 0; overflow: hidden; visibility: hidden; }
 .drawer[data-shown] { visibility: visible; }
 .drawer[data-shown] > * { pointer-events: auto; will-change: transform, opacity; }
 .drawer-shade { position: absolute; inset: 0; background: rgb(20 28 44 / .42); opacity: 0; transition: opacity .26s cubic-bezier(.2, .8, .2, 1); }
 .drawer-panel { position: absolute; top: 0; bottom: 0; left: 0; display: flex; flex-direction: column; width: min(calc(328px + var(--safe-left)), 100% - 52px);
   padding: max(14px, calc(var(--safe-top) + 1px)) 0 max(8px, calc(var(--safe-bottom) - 16px)); border-radius: 0 22px 22px 0; overflow: clip; background: var(--bg); color: var(--ink); outline: none;
   box-shadow: 0 0 0 1px var(--line2), 12px 0 40px rgb(0 0 0 / .28); font-size: 15px; transform: translateX(-100%); transition: transform .26s cubic-bezier(.2, .8, .2, 1); }
-/* 오른쪽 서랍: 프로젝트 이름과 ＋가 한 줄이고 그 아래가 주제 목록이다 */
-.drawer[data-side="right"] { --left: var(--side); --right: calc(var(--side) + var(--safe-right)); }
+/* 오른쪽 서랍: 프로젝트 이름과 그 아래의 주제 목록이다. 아래 줄이 없으므로 ＋가 홈 막대를 스스로 피한다 */
+.drawer[data-side="right"] { --left: var(--side); --right: calc(var(--side) + var(--safe-right)); --lift: max(14px, var(--safe-bottom)); }
 .drawer[data-side="right"] > .drawer-panel { right: 0; left: auto; width: min(calc(328px + var(--safe-right)), 100% - 52px); border-radius: 22px 0 0 22px;
   box-shadow: 0 0 0 1px var(--line2), -12px 0 40px rgb(0 0 0 / .28); transform: translateX(100%); }
-.drawer[data-side="right"] .drawer-top { display: flex; align-items: center; gap: 8px; }
-.drawer[data-side="right"] .drawer-path { flex: 1 1 0; order: -1; min-width: 0; margin: 0; }
+.drawer[data-side="right"] .drawer-path { margin: 0; }
 .drawer[data-open] > .drawer-shade { opacity: 1; }
 .drawer[data-open] > .drawer-panel { transform: none; }
 .drawer[data-dragging] > * { transition: none; }
 /* 가로 밀기는 swipe.js가 받는다 */
 .drawer-shade, .drawer-panel, .drawer-scroll { touch-action: pan-y pinch-zoom; }
-.drawer-scroll { flex: 1 1 0; min-height: 0; overflow: hidden auto; overscroll-behavior: contain; padding: 0 var(--right) 12px var(--left); }
+.drawer-scroll { flex: 1 1 0; min-height: 0; overflow: hidden auto; overscroll-behavior: contain; padding: 0 var(--right) calc(var(--lift) + 70px) var(--left); }
+/* ＋는 높이 0인 칸에서 위로 떠서 아래 줄의 높이가 바뀌면 함께 움직인다. 목록의 아래 여백(＋ 56px과 틈 14px)이 있어 끝까지 내리면 마지막 줄이 가리지 않는다 */
+.drawer-seat { position: relative; flex: none; height: 0; }
+.drawer-new { position: absolute; right: calc(var(--right) + 2px); bottom: var(--lift); display: grid; place-items: center; width: 56px; height: 56px; padding: 0; border: 0; border-radius: 50%;
+  background: #f2a900; box-shadow: 0 6px 18px rgb(0 0 0 / .28), 0 1px 3px rgb(0 0 0 / .2); color: #1a1400; font-size: 26px; }
+/* 가로 화면에서 키보드가 열리면 ＋가 검색칸 밑으로 들어간다. 자리가 모자란 동안은 숨기고 목록의 여백도 거둔다 */
+@media (max-height: 520px) {
+  :root[data-keyboard="open"] .drawer-new { display: none; }
+  :root[data-keyboard="open"] .drawer-scroll { padding-bottom: 12px; }
+}
 
 /* 검색칸은 목록을 내려도 남는다. 보이는 높이는 40px, 누르는 높이는 44px이다 */
 .drawer-top { position: sticky; z-index: 1; top: 0; margin: 0 calc(-1 * var(--right)) 0 calc(-1 * var(--left)); padding: 10px var(--right) 12px var(--left); background: var(--bg); }
-.drawer-tools { display: flex; align-items: center; gap: 8px; }
-.drawer-field { position: relative; display: flex; flex: 1 1 0; align-items: center; min-width: 0; height: 44px; color: var(--dim); }
+.drawer-field { position: relative; display: flex; align-items: center; height: 44px; color: var(--dim); }
 .drawer-field::before { content: ""; position: absolute; inset: 2px 0; border-radius: 12px; background: var(--room); box-shadow: inset 0 0 0 1px var(--line2); }
 .drawer-field:focus-within::before { box-shadow: inset 0 0 0 1.5px var(--accent); }
 .drawer-field > * { position: relative; }
@@ -31,7 +38,6 @@
 .drawer-search::placeholder { color: var(--dim); font-size: 14px; opacity: 1; }
 .drawer-search::-webkit-search-cancel-button { display: none; }
 .drawer-erase { display: grid; flex: none; place-items: center; width: 24px; height: 24px; margin-right: 10px; padding: 0; border: 0; border-radius: 50%; background: var(--hover); color: var(--dim); font-size: 13px; }
-.drawer-new { display: grid; flex: none; place-items: center; width: 40px; height: 40px; padding: 0; border: 0; border-radius: 12px; background: #f2a900; color: #1a1400; font-size: 20px; }
 .drawer-path { display: flex; align-items: center; min-height: 44px; margin: 4px 0 -8px; }
 .drawer-back { display: grid; flex: none; place-items: center; width: 44px; height: 44px; margin-left: -10px; padding: 0; border: 0; border-radius: 12px; background: none; color: var(--ink); font-size: 20px; }
 .drawer-back > [data-icon] { transform: rotate(180deg); }

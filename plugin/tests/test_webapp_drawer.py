@@ -487,10 +487,14 @@ async def test_ac2_5_the_right_drawer_fits_every_screen(browser, hermes_home, na
             const panel = document.querySelector('.drawer-panel').getBoundingClientRect(), scroll = document.querySelector('.drawer-scroll');
             const inside = [...document.querySelectorAll('.drawer-new, .drawer-path-name, .drawer-row')].filter((node) => node.getClientRects().length).map((node) => node.getBoundingClientRect());
             return {left: panel.left, right: Math.max(...inside.map((box) => box.right)), start: Math.min(...inside.map((box) => box.left)), wide: scroll.scrollWidth - scroll.clientWidth,
-                name: document.querySelector('.drawer-path-name').getBoundingClientRect().right, add: document.querySelector('.drawer-new').getBoundingClientRect().left};
+                add: document.querySelector('.drawer-new').getBoundingClientRect().toJSON()};
         })()""")
-        assert fits["left"] >= 52 and fits["wide"] == 0 and fits["start"] >= fits["left"] + 14 and fits["name"] <= fits["add"], fits
+        assert fits["left"] >= 52 and fits["wide"] == 0 and fits["start"] >= fits["left"] + 14, fits
         assert fits["right"] <= screen["width"] - safe["right"] - 14, fits
+        # ＋는 서랍의 오른쪽 아래에 떠 있고 노치와 홈 막대를 피한다
+        add = fits["add"]
+        assert [add["width"], add["height"], add["right"]] == pytest.approx([56, 56, screen["width"] - safe["right"] - 16], abs=0.5), fits
+        assert screen["height"] / 2 < add["top"] and add["bottom"] <= screen["height"] - safe["bottom"], fits
 
 
 async def artifact_chat(s: Room) -> None:
@@ -572,7 +576,7 @@ async def test_ac2_2_nothing_slides_out_over_sheets_confirms_results_and_the_sec
         await blocked("확인", css("confirm"))
         await page.tap(css("confirm-cancel"))
         await page.tap(css("setting-model"))
-        await blocked("아래 창", css("sheet", name="model"))
+        await blocked("아래 창", css("sheet", name="agent"))
         await page.tap(css("sheet-close"))
         await page.gone(SHEET)
         await page.tap(css("artifact-chip"))
@@ -1597,7 +1601,7 @@ async def test_ac6_1_the_plus_list_keeps_the_keyboard_and_every_item_works(brows
         page, plus = s.page, css("composer-plus")
         settings = f"{API}/topics/{s.topic}/agents/{HEAD}/settings"
         focus = "document.activeElement.dataset.testid"
-        items = ["composer-attach", "composer-recall", "setting-reasoning", "setting-permission"]
+        items = ["composer-attach", "composer-recall"]
         await page.shows(css("setting-context"))
         assert await page.attrs("#composer button", "data-testid") == ["composer-plus", "setting-model", "setting-context", "composer-send"]
 
@@ -1605,7 +1609,6 @@ async def test_ac6_1_the_plus_list_keeps_the_keyboard_and_every_item_works(brows
         await page.tap(plus)
         assert await page.evaluate(focus) == "composer-input"
         assert await page.evaluate("[...document.querySelectorAll('[role=menu] [role=menuitem]')].filter((el) => el.checkVisibility()).map((el) => el.dataset.testid)") == items
-        assert all(len(text.split("\n")) > 1 for text in await page.texts(f"{css('setting-reasoning')}, {css('setting-permission')}"))  # 지금 값
         await page.tap(css("composer-recall"))
         assert await page.value(INPUT) == "오늘 일정을 알려 줘" and await page.evaluate(focus) == "composer-input"
         await press(page, "Escape")
@@ -1622,18 +1625,17 @@ async def test_ac6_1_the_plus_list_keeps_the_keyboard_and_every_item_works(brows
         await page.shows(css("attach-item", state="ready"), "보고서.txt")
         await page.gone(css("composer-attach"))
 
-        for name, value in (("reasoning", "High"), ("permission", "Plan")):
-            await page.tap(plus)
-            await page.tap(css(f"setting-{name}"))
-            await page.shows(css("sheet", name=name))
-            await page.tap(css(f"{name}-option", value=value))
-            await wait_for(lambda name=name, value=value: {name: value} in s.server.sent("PUT", settings))
-            await page.gone(SHEET)  # 고르면 스스로 닫힌다
-            assert await page.evaluate(focus) == "composer-plus"
-            await page.tap(plus)
-            await page.shows(css(f"setting-{name}"), value)
-            await page.tap(plus)
-            await page.gone(css("composer-attach"))
+        # 추론과 허용 정도는 칩이 여는 창에서 고른다. 고르는 동안 창은 열려 있다
+        await page.tap(css("setting-model"))
+        await page.tap(css("permission-option", value="Plan"))
+        await wait_for(lambda: s.server.sent("PUT", settings) == [{"permission": "Plan"}])
+        bar = await page.box(".agent-bar")
+        await tap_at(page, bar["right"] - 10, bar["top"] + 10)
+        await wait_for(lambda: s.server.sent("PUT", settings) == [{"permission": "Plan"}, {"reasoning": "Max"}])
+        await page.shows(css("setting-model"), "Max")
+        await page.tap(css("sheet-close"))
+        await page.gone(SHEET)
+        assert await page.evaluate(focus) == "setting-model"
 
 
 # -- REQ-7 크기 ---------------------------------------------------------------------------------------------------
@@ -1657,7 +1659,9 @@ REACH = """((area) => {
         if (tall < 43.5 || wide < (el.matches('.chatrow-tool') ? 35 : 43.5)) problems.push(`${label(el)} ${wide}x${tall}`);
         if (box.left < 0 || box.right > innerWidth || box.bottom > innerHeight) problems.push(`${label(el)} 화면 밖`);
     }
+    const isAfloat = (one, two) => one.matches('.drawer-new') && two.closest('.drawer-scroll') !== null; // ＋는 목록 위에 뜬다
     for (const [at, one] of found.entries()) for (const two of found.slice(at + 1)) {
+        if (isAfloat(one, two) || isAfloat(two, one)) continue;
         const a = one.getBoundingClientRect(), b = two.getBoundingClientRect();
         if (Math.min(a.right, b.right) - Math.max(a.left, b.left) > .5 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > .5) problems.push(`${label(one)} / ${label(two)} 겹침`);
     }
