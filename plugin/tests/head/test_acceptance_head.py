@@ -1035,6 +1035,47 @@ async def test_t11_5_6_resummarize_after_many_rewrites_and_retention(tmp_path, m
         assert mem.job(done_job) is None       # 끝난 지 오래된 작업 기록은 지운다
 
 
+@async_test
+async def test_daily_run_fails_with_the_model_stage_but_not_with_one_resummary(tmp_path):
+    """H-02: 하루 정리를 작업기가 끝까지 돌린다. 모델 단계의 실패만 그 실행의 실패다."""
+    async with make_env(tmp_path) as env:
+        _, _, items = await _seeded(env)
+        head = env.runtime.head
+        jobs = lambda: [(r["state"], r["error_code"]) for r in env.runtime.store.all(  # noqa: E731
+            "SELECT state, error_code FROM head_jobs WHERE kind = 'consolidate' ORDER BY seq")]
+
+        async def daily() -> None:
+            head.worker._maybe_consolidate()
+            await head.worker.drain()
+
+        env.fake.script(SCRIBE, Complete(text='{"ops": []}'))
+        env.clock.advance(DAY)
+        await daily()
+        good = head.mem.state().last_consolidated_at
+        assert jobs() == [("done", None)] and good
+
+        env.clock.advance(DAY)
+        for wait in (0, 60, 300):
+            env.fake.script(SCRIBE, Complete(status="error", error="모델 오류"))
+            env.clock.advance(wait)
+            await daily()
+        assert jobs() == [("done", None), ("failed", "hermes_error")]
+        assert head.mem.state().last_consolidated_at == good
+        env.clock.advance(DAY - 1)
+        await daily()
+        assert len(jobs()) == 2
+
+        summary_id = items["정리 시간 요약"]["id"]
+        head.mem.update(summary_id, rewrites=21)
+        env.fake.script(SCRIBE, Complete(text='{"ops": []}'))
+        env.fake.script(SCRIBE, Complete(status="error", error="모델 오류"))
+        env.clock.advance(1)
+        await daily()
+        assert jobs() == [("done", None), ("done", None)]  # 성공하면 실패 기록을 지운다
+        assert head.mem.state().last_consolidated_at > good
+        assert head.mem.get(summary_id).line == "정리 시간 요약"
+
+
 # -- REQ-HEAD-12 채팅 자연어 제어 ---------------------------------------------------------------------------------------
 async def _say(env: Env, topic: str, text: str) -> str:
     await talk(env, topic, text, ["mira"])

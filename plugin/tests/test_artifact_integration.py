@@ -1,12 +1,14 @@
 """아티팩트가 엔진과 서비스에 붙은 자리: 안내·요청 블록의 자리, 답 저장과 이벤트 순서, 파일 사본, 매일 새로 만들기."""
 
 import os
+import re
 from pathlib import Path
 
 from fake_hermes import Complete, Delta, Gate, Raise, Wait
 from harness import async_test, make_env, messages, new_topic, send, settle, wait_for
 from hejo_app.artifacts import files, intake
 from hejo_app.constants import ARTIFACT_GUIDE_MARKER, FORMAT_GUIDE_MARKER, HEAD_RELAY_MARKER
+from hejo_app.head.recall import GUIDE_TEXT
 from head.test_acceptance_delegation import ask_head, delegate, stage, tool
 from test_stage10_resume import _customer_topic
 from test_voice_turn import room
@@ -249,7 +251,9 @@ async def test_only_files_made_during_this_reply_are_copied(hermes_home):
 
 
 def pdf_line(path: str) -> str:
-    return f'만들었어요.\n\n````hejo-artifact id="report" type="file" title="보고서" path="{path}"\n````\n'
+    """헤드 안내에 적힌 예시 줄에 받은 file_id만 바꿔 넣은 답."""
+    line, = re.findall(r'````hejo-artifact [^`]*path="받은 file_id"', GUIDE_TEXT)
+    return f"만들었어요.\n\n{line.replace('받은 file_id', path)}\n````\n"
 
 
 @async_test

@@ -326,6 +326,7 @@ def _build_head(store: Store, runner: HermesRunner, clock: Clock, service: Servi
     head.worker.admin = service.admin
     head.worker.internal_conflicts = service.internal_conflicts
     service.head_desk = HeadDesk(service, head)
+    head.external.data.tell = service.head_desk.leave_note
     service.views.head_links = head.relay.links  # 헤드 답의 위임 줄(계약 5절 `Message.delegations`)
     service.views.head_waiting = head.mem.waiting_on  # 헤드가 맡기고 기다리는 직원(계약 5절 `Topic.waiting_on`)
     settings = service.head_settings = SettingsDesk(service)

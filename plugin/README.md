@@ -139,7 +139,7 @@ uv run --directory plugin --with pytest python -m pytest -q -rs tests/test_contr
   고객 채널이 턴 밖에서 붙인 카드·글(`display_metadata.customer_delivery_id`가 있는 assistant 행)을 직원 메시지로 가져온다(`messages.hermes_message_uid`로 중복 방지).
   **연결 시점 기준(보완 1)**: 서버가 연결할 때 정한 `connected_at`(`projects.customer_connected_at`) 이후(`timestamp ≥ connected_at`)의 고객 행이 하나 이상 있는 세션만 주제가 되고, 그 시각 이후의 행만 가져온다.
   같은 프로필의 재PUT은 값을 옮기지 않고, 프로필 변경·끊은 뒤 재연결은 새로 정한다. 열은 시작할 때마다 열 유무로 보고 더한다(`Store._ensure_customer_connected_at`).
-- 주기 작업은 이벤트 루프 안에서 도는 asyncio 작업이다. 실제 어댑터 경로에서는 `get_runtime()`을 이벤트 루프 안에서 처음 부르는 순간(= 첫 요청) 시작하며 바로 한 번 돌고
+- 주기 작업은 이벤트 루프 안에서 도는 asyncio 작업이다. 실제 어댑터 경로에서는 HEJO 웹 서비스가 켜질 때(그 밖의 프로세스에서는 첫 플러그인 요청 때) 시작하며 바로 한 번 돌고
   그 뒤 주기로 돈다. 읽기는 스레드(`asyncio.to_thread`)에서, 플러그인 DB 쓰기·이벤트 방출은 루프 스레드에서 `await` 없이 한다. 한 주기·한 프로젝트·한 주제의 실패는 가둔다.
 - 사장의 글·버튼은 기존 `POST /topics/{id}/messages` 그대로다. 묶인 (주제, 직원) 세션은 어댑터가 그 프로필의 게이트웨이 연결에서 `session.resume {session_id: <뿌리 id>}`로 이어 쓴다.
 - 로그에는 고객 이름·제목·글을 쓰지 않는다(세션 id 앞 8자·행 id·개수·사유 코드만).
@@ -203,8 +203,8 @@ uv run --directory plugin --with pytest python -m pytest -q -rs tests/test_contr
 | 역할 | 프로필 | 정하는 곳 | 지정하지 않으면 |
 | --- | --- | --- | --- |
 | 헤드 | Hermes 기본 프로필(`default`). 가장 좋은 모델을 둔다 | `PUT /head`의 `profile` | 헤드 기능이 꺼져 있다 |
-| 고용 템플릿 | 새 직원이 복제할 깨끗한 프로필 | `PUT /hire-template {profile}` | 기본 프로필을 복제한다. 그러면 헤드의 성격·기억이 새 직원에게 복사된다 |
-| 정리 담당 | 기억 정리 턴만 도는 프로필. Hermes에서 빠른 모델, 도구 끔, 턴 뒤 자동 검토 끔(`auxiliary.background_review.enabled: false`), 기본 기억 끔으로 둔다 | `PUT /head`의 `memory_profile` | 헤드 프로필에서 돈다. 정리 세션이 헤드의 대화 검색에 보이고 가장 비싼 모델을 쓴다 |
+| 고용 템플릿 | 새 직원이 복제할 깨끗한 프로필 | `PUT /hire-template {profile}` | 기억·성격·담당 전용 도구를 비운 전용 프로필 `hejo-hire`를 복제한다. 준비하지 못하면 고용이 실패하고 새 직원을 만들지 않는다 |
+| 정리 담당 | 기억 정리 턴만 도는 프로필. Hermes에서 빠른 모델, 도구 끔, 턴 뒤 자동 검토 끔(`auxiliary.background_review.enabled: false`), 기본 기억 끔으로 둔다 | `PUT /head`의 `memory_profile` | 전용 프로필 `hejo-memory`를 만들어 쓴다. 준비하지 못하거나 답하지 못하면 헤드 프로필에 묻는다 |
 
 - 고용 템플릿과 정리 담당 프로필은 직원 목록·구성원 추가·받는 직원·헤드 관리 범위에 나오지 않는다. 프로젝트 구성원이나 다른 역할(헤드·금융 총괄·개발팀장)인 프로필은 지정할 수 없다.
 - 지정한 프로필이 Hermes에서 사라지면 고용은 `hire_template_missing`으로 거절되고, 정리는 일시 정지된다(`GET /head`에 사유). 다른 프로필로 대신 돌리지 않는다.

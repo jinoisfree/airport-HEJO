@@ -404,16 +404,22 @@ else
 fi
 
 # 운영과 같은 배치: 웹앱을 게이트웨이와 다른 프로세스로 띄운다. 화면은 보지 않으므로 웹 화면을 빌드하지 않는다.
+# 인자는 그 프로세스에만 더할 `이름=값`이다.
 start_web() {
   WP="$(free_port)"
   mkdir -p "$T/web" && echo '<!doctype html>' >"$T/web/index.html"
-  (cd "$H/work" && exec "${ENVV[@]}" HERMES_WEB_DIST="$T/web" HERMES_DASHBOARD_PUBLIC_URL=http://hejo-compat.example.com \
+  (cd "$H/work" && exec "${ENVV[@]}" HERMES_WEB_DIST="$T/web" HERMES_DASHBOARD_PUBLIC_URL=http://hejo-compat.example.com "$@" \
     "$HERMES_BIN" dashboard --no-open --skip-build --isolated --host 127.0.0.1 --port "$WP") >"$T/web.log" 2>&1 &
   WEB_PID=$!
   PIDS+=("$WEB_PID")
   for _ in $(seq 1 120); do
     curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$WP/api/status" 2>/dev/null | grep -q 200 && break; sleep 1
   done
+}
+
+stop_web() {
+  kill "$WEB_PID" 2>/dev/null
+  wait "$WEB_PID" 2>/dev/null
 }
 
 CHECK_RC=0
@@ -494,10 +500,20 @@ else
   # 4) 운영과 같은 배치: HEJO 본체가 있는 웹앱을 게이트웨이와 다른 프로세스로 띄워 헤드 전달을 본다.
   #    본체는 한 번에 하나만 살아 있어야 하므로, 게이트웨이의 HEJO를 처음 부르는 5)보다 먼저 하고 끝나면 웹앱을 내린다.
   start_web
+  RUNNING="$HH/hejo_app/running.json"
+  if [ ! -e "$RUNNING" ]; then note "PASS 본체 켜기: 요청이 없으면 게이트웨이와 이름 없는 웹앱에서는 켜지지 않음"
+  else note "FAIL 본체 켜기: 요청이 없는데 HEJO 웹 서비스가 아닌 곳에서 켜짐"; CHECK_RC=1; fi
   run_check "헤드 전달" python3 -I "$ROOT/scripts/hermes/check_compat.py" scenario --head --base "http://127.0.0.1:$WP" --username hejo \
     --password-file "$T/pw" --workspace "$H/work/head" --employee hejo-staff || CHECK_RC=1
-  kill "$WEB_PID" 2>/dev/null
-  wait "$WEB_PID" 2>/dev/null
+  stop_web
+
+  # 4-1) HEJO 웹 서비스의 이름으로 켜면 플러그인 요청이 없어도 본체가 켜져 실행 기록을 쓴다(`/api/status`만 부른다).
+  rm -f "$RUNNING"
+  start_web XPC_SERVICE_NAME=app.hejo.hermes-web
+  for _ in $(seq 1 30); do [ -e "$RUNNING" ] && break; sleep 1; done
+  if [ -e "$RUNNING" ]; then note "PASS 본체 켜기: HEJO 웹 서비스가 켜질 때 함께 켜짐"
+  else note "FAIL 본체 켜기: HEJO 웹 서비스가 켜졌는데 본체가 켜지지 않음"; CHECK_RC=1; fi
+  stop_web
 
   # 5) HEJO 시나리오(HEJO REST, 비밀번호 로그인)
   # 씨앗은 후보 Hermes 코드라 시나리오 도구(호스트 환경)가 불러도 임시 홈만 보게 한다.
