@@ -392,6 +392,56 @@ test('쓴 글이 있으면 닫지 않고, 이유는 보내는 중에만 알린�
   }
 });
 
+/** 카드를 그릴 만큼만 있는 대역. 실제 모양과 누르기는 test_webapp_newbutton.py가 본다. */
+class FakeNode {
+  constructor(text = '') { Object.assign(this, { text, children: [], dataset: {}, hidden: false, classList: { toggle() {} } }); }
+  append(...nodes) { this.children.push(...nodes); }
+  replaceChildren(...nodes) { this.children = nodes; }
+  get textContent() { return this.text + this.children.map((node) => node.textContent).join(''); }
+  set textContent(value) { Object.assign(this, { text: value, children: [] }); }
+  setAttribute(name) { if (name === 'hidden') this.hidden = true; }
+  addEventListener() {}
+  focus() {}
+}
+
+test('카드의 제목 바로 아래에 만들 프로젝트의 이름이 있다. 프로젝트가 없으면 그 줄이 없다', (t) => {
+  const globals = {
+    Node: FakeNode,
+    ResizeObserver: class {},
+    document: {
+      createElement: () => new FakeNode(), createTextNode: (text) => new FakeNode(text), importNode: () => new FakeNode(),
+      getElementById: () => ({ content: { querySelector: () => true } }),
+    },
+  };
+  Object.assign(globalThis, globals);
+  t.after(() => { for (const name of Object.keys(globals)) delete globalThis[name]; });
+
+  const draw = (projectId, projects) => {
+    let state = { ...initialState(), projects };
+    const listeners = [];
+    const body = new FakeNode();
+    const store = { get: () => state, subscribe(fn) { listeners.push(fn); return () => {}; } };
+    sheets.newtopic.mount(body, { projectId }, { store, session: {}, starts: {}, attach: { ready: () => true, onRefuse: () => () => {} } });
+    const { children } = body.children[0];
+    return {
+      /** 보이는 줄의 글자. 제목부터 두 줄이다. */
+      read: () => children.filter((node) => !node.hidden).slice(0, 2).map((node) => node.textContent),
+      place: children.find((node) => node.dataset.testid === 'newtopic-place'),
+      change(next) { state = { ...state, projects: next }; for (const fn of listeners) fn(); },
+    };
+  };
+
+  const other = { ...PROJECT, id: 'p2', name: '회계 정리' };
+  assert.deepEqual(draw('p2', [PROJECT, other]).read(), ['무엇을 할까요?', '회계 정리']);
+  const card = draw('p1', [PROJECT, other]);
+  assert.deepEqual(card.read(), ['무엇을 할까요?', '랜딩']);
+  card.change([{ ...PROJECT, name: '새 랜딩' }, other]);
+  assert.deepEqual(card.read(), ['무엇을 할까요?', '새 랜딩'], '열려 있는 사이 이름이 바뀌었다');
+  card.change([other]);
+  assert.equal(card.place.hidden, true, '열려 있는 사이 지워졌다');
+  assert.equal(draw(null, []).place.hidden, true, '프로젝트가 하나도 없다');
+});
+
 test('글이나 첨부가 있으면 내용이 있는 카드다', () => {
   const state = initialState();
   assert.equal(hasContent(state, 'p1'), false);

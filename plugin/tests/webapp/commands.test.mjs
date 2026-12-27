@@ -170,7 +170,7 @@ test('창을 여는 명령은 그 창을 연다', async () => {
   const env = setup();
   for (const id of ['new', 'project', 'model', 'effort', 'permission', 'context', 'rename', 'help', 'skills']) await env.commands.run(id, '', WHERE);
   assert.deepEqual(env.calls, [
-    ['open', 'newtopic', { projectId: 'p1' }], ['openDrawer'], ['open', 'model', WHERE], ['open', 'reasoning', WHERE], ['open', 'permission', WHERE],
+    ['open', 'newtopic', { projectId: 'p1' }], ['openDrawer'], ['open', 'agent', { ...WHERE, page: 'models' }], ['open', 'agent', WHERE], ['open', 'agent', WHERE],
     ['open', 'context', WHERE], ['open', 'rename', { topicId: 't1' }], ['open', 'help', WHERE], ['open', 'skills', WHERE],
   ]);
   assert.deepEqual(env.toasts, []);

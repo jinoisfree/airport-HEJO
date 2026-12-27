@@ -241,14 +241,14 @@ export function createCommands({ deps }) {
   const inTopic = (action) => (arg, where) => (where.topicId ? action(arg, where) : warn('주제를 먼저 열어 주세요.'));
   /** 주제와 받는 직원이 모두 있어야 하는 명령. */
   const withAgent = (action) => inTopic((arg, where) => (where.profile ? action(arg, where) : warn(errorText({ code: 'no_recipient' }))));
-  const openWindow = (name) => withAgent((_, where) => ui.open(name, where));
+  const openWindow = (name, more) => withAgent((_, where) => ui.open(name, { ...where, ...more }));
 
   const actions = {
     new: () => ui.open('newtopic', { projectId: store.get().projectId }),
     project: () => ui.openDrawer(),
-    model: openWindow('model'),
-    effort: openWindow('reasoning'),
-    permission: openWindow('permission'),
+    model: openWindow('agent', { page: 'models' }),
+    effort: openWindow('agent'),
+    permission: openWindow('agent'),
     stop: inTopic(stop),
     context: openWindow('context'),
     compress: withAgent(compress),
