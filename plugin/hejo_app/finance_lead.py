@@ -95,10 +95,11 @@ class FinanceLead:
             return []
         # 툴셋: 새 총괄에 켜고 이전 총괄에서 끈 뒤 지정을 바꾼다(개발팀장 지정과 같은 순서). Hermes가 이 툴셋을 보여 주지 않으면
         # (도구 미지원) 건너뛴다: 지정과 대화는 되고 도구만 없다. 이전 총괄이 Hermes에서 사라졌으면 끌 대상이 없다.
+        # 이전 총괄의 목록을 먼저 읽는다: 읽지 못하면 새 총괄에 아무것도 켜지 않고 실패한다.
+        turned_off = bool(previous) and previous in known and await self._listed(previous)
         turned_on = bool(profile) and await self._listed(profile)
         if turned_on:
             await svc._hermes(svc.admin.set_toolset, profile, FINANCE_TOOLSET, True)
-        turned_off = bool(previous) and previous in known and await self._listed(previous)
         if turned_off:
             try:
                 await svc._hermes(svc.admin.set_toolset, previous, FINANCE_TOOLSET, False)

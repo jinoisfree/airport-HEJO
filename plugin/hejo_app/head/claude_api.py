@@ -32,12 +32,14 @@ class ClaudeMemoryApi:
             raise _invalid("revision")
         if not isinstance(body["folders"], list) or len(body["folders"]) > HEAD_CLAUDE_MAX_FOLDERS:
             raise _invalid("folders")
+        # 저장된 경로는 다시 검사하지 않는다. 폴더가 사라져도 끄거나 뺄 수 있고, 안전 검사는 읽을 때마다 한다.
+        saved = [f["path"] for f in self.mem.claude_settings()["folders"]]
         folders = []
         for folder in body["folders"]:
             if (not isinstance(folder, dict) or set(folder) != {"path", "enabled"}
                     or not isinstance(folder["enabled"], bool)):
                 raise _invalid("folders")
-            path = self.reader.normalize(folder["path"])
+            path = folder["path"] if folder["path"] in saved else self.reader.normalize(folder["path"])
             if path is None or any(f["path"] == path for f in folders):
                 raise _invalid("folders")
             folders.append({"path": path, "enabled": folder["enabled"]})
