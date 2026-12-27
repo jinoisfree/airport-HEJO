@@ -80,7 +80,7 @@
 
 | 곳 | 방법 |
 | --- | --- |
-| 헤드가 보는 대화 | `MemoryStore`의 `topics`·`topic`·`hejo_candidates`가 시크릿 주제를 없는 것으로 본다. `messages`·`max_seq`·`waits`는 늘 여기서 걸러진 id로만 불리므로 고치지 않는다 |
+| 헤드가 보는 대화 | `MemoryStore`가 시크릿 주제와 그 글을 없는 것으로 본다(`topics`·`topic`과, 글을 읽는 곳이 함께 쓰는 조건 `_DONE_MSG`). 정리 모델이 답에 적은 주제 번호는 거르지 않고 `messages`에 넘어가므로 글을 읽는 조건에서 막는다. `waits`는 걸러진 id로만 불린다. 헤드의 설정 변경(`head_settings/desk.py`)도 시크릿 주제를 없는 주제로 본다 |
 | 헤드 도구 | `HeadOps.handle`이 시크릿 주제의 세션이면 `WAKE_ACTIONS`(읽기)만 받는다. 깨우기 턴의 기존 갈림에 조건 하나를 더한다 |
 | 끼워 넣기(`mode: steer`) | 시크릿 주제에서는 대기열로 보낸다(`_insert_user_message`의 조건 하나). Hermes가 끼워 넣은 글의 원문을 로그에 적기 때문이다 |
 | 음성 글(`voice`) | `send_message`가 `400`으로 거절. 음성대화는 늘 따로 여는 일반 주제를 쓰므로 화면에서 고를 일은 없고, 서버에서 막아 둔다 |

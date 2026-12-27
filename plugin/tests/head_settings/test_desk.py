@@ -309,6 +309,19 @@ async def test_unusable_requests_are_refused_without_a_record(hermes_home):
 
 
 @async_test
+async def test_a_secret_topic_is_refused_like_a_topic_that_does_not_exist(hermes_home):
+    async with world_env(hermes_home) as world:
+        hidden = await world.new_topic()
+        world.service.store.run("UPDATE topics SET secret = 1 WHERE id = ?", (hidden,))
+        said = []
+        for target in (hidden, "topic_none"):
+            with pytest.raises(Refused) as refused:
+                await world.set("topic.note", "b", target_topic_id=target)
+            said.append(str(refused.value))
+        assert said[0] == said[1] and world.writes == []
+
+
+@async_test
 async def test_result_follows_the_value_read_back(hermes_home, caplog):
     """쓰기가 예외로 끝나도 다시 읽은 값으로 정한다: 새 값이면 applied, 이전 값이면 failed, 모르면 unconfirmed."""
     async with world_env(hermes_home) as world:
