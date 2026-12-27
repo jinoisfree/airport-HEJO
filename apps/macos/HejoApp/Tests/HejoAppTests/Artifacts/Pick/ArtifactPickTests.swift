@@ -196,6 +196,50 @@ struct ArtifactPickTests {
         #expect(await rig.until { model.calls == ["restore art_room"] })
     }
 
+    @Test func 처리하지_못하면_고른_것이_남는다() async throws {
+        model.succeeds = false
+        model.selection = ["art_jeju", "art_room"]
+        let bar = ArtifactPickRig(ArtifactSelectionBar(model: model, state: state).padding(40))
+        for id in ["pin", "trash", "restore"] {
+            model.query.scope = id == "restore" ? .trash : nil
+            #expect(await bar.until { bar.node("artifact.bulk.\(id)")?.enabled == true }, "\(id)")
+            model.calls = []
+            await bar.press("artifact.bulk.\(id)")
+            #expect(await bar.until { model.calls == ["\(id) art_jeju,art_room"] }, "\(id)")
+            bar.spin()
+            #expect(model.selection == ["art_jeju", "art_room"], "\(id)")
+        }
+        bar.close()
+        model.calls = []
+        let menu = ArtifactPickRig(
+            VStack { ArtifactCollectionMenu(ids: ["art_jeju", "art_room"], model: model, state: state) }, size: CGSize(width: 240, height: 160))
+        defer { menu.close() }
+        await menu.press("artifact.collect.acol_1")
+        #expect(await menu.until { model.calls == ["collect art_jeju,art_room acol_1"] })
+        menu.spin()
+        #expect(model.selection == ["art_jeju", "art_room"])
+    }
+
+    @Test func 내보내면_고르기가_끝나고_내보내지_못하면_남는다() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("hejo-pick-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        model.selection = ["art_laptop"]
+        let rig = ArtifactPickRig(
+            ArtifactSelectionBar(model: model, state: state, exporter: ArtifactExporter(folder: folder)).padding(40))
+        defer { rig.close() }
+        // 내용을 읽지 못하면 넣을 것이 없다.
+        await rig.press("artifact.bulk.export")
+        #expect(await rig.until { model.notice != nil })
+        #expect(model.selection == ["art_laptop"])
+        model.contents[1] = ArtifactFixtureModel.detail(ArtifactFixtureModel.standardItems[1], content: ArtifactFixtureModel.table).latest
+        #expect(await rig.until { rig.node("artifact.bulk.export")?.enabled == true })
+        await rig.press("artifact.bulk.export")
+        #expect(await rig.until { model.selection == nil })
+        #expect(model.notice?.text == "1개를 압축 파일로 저장했어요")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).count == 1)
+    }
+
     // MARK: 메뉴
 
     private func itemMenu(_ artifact: Artifact, inViewer: Bool = false) -> ArtifactPickRig {

@@ -19,7 +19,9 @@ struct LightTopicSummary {
     init(projectID: String?, page: ListState<Topic>, pending: PendingBoard?, stream: EventStreamStatus) {
         var seen = Set<String>()
         topics = page.items.filter { $0.projectID == projectID && !$0.archived && seen.insert($0.id).inserted }
-        running = topics.filter { $0.status == .boarding }
+        running = topics.filter {
+            TopicWaiting.status(for: $0, hasPending: pending?.items(forTopic: $0.id).isEmpty == false) == .boarding
+        }
         let byID = Dictionary(uniqueKeysWithValues: topics.map { ($0.id, $0) })
         // PendingBoard가 직접 대기, 헤드가 넘긴 일의 대기, 카드 대기를 순서대로 합치고 같은 주제는 한 번만 남긴다.
         let targets = pending.map { AttentionNavigator.targets(from: $0) }?.filter { $0.projectID == projectID } ?? []

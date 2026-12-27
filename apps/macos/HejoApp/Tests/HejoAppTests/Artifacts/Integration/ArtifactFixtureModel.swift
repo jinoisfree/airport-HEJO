@@ -88,7 +88,7 @@ final class ArtifactFixtureModel: ArtifactScreenModel {
     var contents: [Int: ArtifactContent] = [:]
     var files: [Int: (file: ArtifactFile, data: Data)] = [:]
     var saveResult = ArtifactSaveResult.saved
-    /// 이름 바꾸기·묶음·만들기·쓰기의 결과.
+    /// 처리·이름 바꾸기·묶음·만들기·쓰기의 결과. 처리와 묶음에 넣기는 되면 고르기를 끝낸다.
     var succeeds = true
 
     /// 하나를 열어 둔 모델.
@@ -155,12 +155,14 @@ final class ArtifactFixtureModel: ArtifactScreenModel {
     func revert(to version: Int) async { calls.append("revert \(version)") }
     func perform(_ action: ArtifactBatchAction, ids: [String], collectionID: String?) async {
         calls.append("\(action.rawValue) \(ids.sorted().joined(separator: ","))" + (collectionID.map { " \($0)" } ?? ""))
+        if succeeds { selection = nil }
     }
     func acknowledgeAll() async { calls.append("acknowledgeAll") }
     func rename(_ id: String, to title: String) async -> Bool { calls.append("rename \(id) \(title)"); return succeeds }
     func setDaily(_ id: String, on: Bool) async { calls.append("daily \(id) \(on)") }
     func makeCollection(_ name: String, adding ids: [String]) async -> Bool {
         calls.append("makeCollection \(name) \(ids.sorted().joined(separator: ","))")
+        if succeeds, !ids.isEmpty { selection = nil }
         return succeeds
     }
     func renameCollection(_ id: String, to name: String) async -> Bool { calls.append("renameCollection \(id) \(name)"); return succeeds }

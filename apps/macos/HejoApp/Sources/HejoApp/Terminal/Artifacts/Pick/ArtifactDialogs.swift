@@ -20,12 +20,7 @@ struct ArtifactDialogs: View {
                 case .newCollection(let ids):
                     ArtifactNameDialog(
                         title: "새 묶음", label: "묶음 이름", placeholder: "예: 부모님 생신", limit: ArtifactLimits.collectionName, confirm: "만들기",
-                        model: model, close: close
-                    ) {
-                        guard await model.makeCollection($0, adding: ids) else { return false }
-                        model.endSelection(of: ids)
-                        return true
-                    }
+                        model: model, close: close) { await model.makeCollection($0, adding: ids) }
                 case .renameCollection(let collection):
                     ArtifactNameDialog(
                         title: "묶음 이름 바꾸기", label: "묶음 이름", initial: collection.name, limit: ArtifactLimits.collectionName,

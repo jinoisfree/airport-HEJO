@@ -52,6 +52,36 @@ struct ArtifactLibraryActionTests {
         #expect(bench.library.notice?.text == "묶음에 넣지 못했어요")
     }
 
+    @Test func 둘째_묶음만_실패하면_된_것만_빠지고_나머지는_고른_채_남는다() async {
+        let bench = LibraryBench(LibraryBench.many(105))
+        await bench.appear()
+        let library = bench.library
+        let ids = (1...105).map { "a\($0)" }
+        let left = ["a101", "a102", "a103", "a104", "a105"]
+        library.selection = Set(ids)
+        bench.server.failures = ["batch trash 5개": LibraryServerDouble.broken]
+        await library.perform(.trash, ids: ids)
+        #expect(bench.server.calls.filter { $0.hasPrefix("batch") } == ["batch trash 100개", "batch trash 5개"])
+        #expect(library.selection == Set(left))
+        #expect(library.items.map(\.id) == left)
+        #expect(library.notice?.text == "지우지 못했어요")
+        bench.server.failures = [:]
+        await library.perform(.trash, ids: left)
+        #expect(library.selection == nil)
+        #expect(library.items.isEmpty)
+    }
+
+    @Test func 새_묶음에_일부만_들어가면_나머지가_고른_채_남는다() async {
+        let bench = LibraryBench(LibraryBench.many(105))
+        await bench.appear()
+        let ids = (1...105).map { "a\($0)" }
+        bench.library.selection = Set(ids)
+        bench.server.failures = ["batch collect 5개": LibraryServerDouble.broken]
+        #expect(await bench.library.makeCollection("제주", adding: ids))
+        #expect(bench.library.selection == ["a101", "a102", "a103", "a104", "a105"])
+        #expect(bench.library.notice?.text == "묶음은 만들었지만 넣지 못했어요. 다시 넣어 주세요")
+    }
+
     @Test func 열린_것을_지우면_닫고_쓰던_글이_있으면_먼저_묻는다() async {
         let bench = LibraryBench(LibraryBench.many(2))
         await bench.appear()

@@ -260,7 +260,6 @@ extension SkillMarketModel {
             do {
                 let reply = try await service.explain(identifier: hub.identifier, name: hub.name, generate: true)
                 if let text = reply.explanation {
-                    self.raw.notes[hub.identifier] = text
                     result = .ready(text, byAI: true)
                 } else {
                     switch reply.reason {
@@ -277,10 +276,10 @@ extension SkillMarketModel {
             }
             if askSaved, let saved = try? await service.explain(identifier: hub.identifier, name: hub.name, generate: false),
                let text = saved.explanation {
-                self.raw.notes[hub.identifier] = text
                 result = .ready(text, byAI: true)
             }
             guard epoch == self.detailEpoch else { return }
+            if case .ready(let text, _) = result { self.raw.notes[hub.identifier] = text }
             self.detailContext?.note = result
             self.render()
         }
