@@ -229,6 +229,8 @@ public struct Topic: Sendable, Equatable, Codable, Identifiable {
     public var settingWaiting: Bool
     /// 맥 앱이 `GET /app-settings`를 읽을 일이 있다. 거짓이면 키가 없다.
     public var appRequest: Bool
+    /// 시크릿 대화(새로 기억하지 않고, 지우면 Hermes 기록까지 지운다). 만든 뒤 바뀌지 않는다. 거짓이면 키가 없다.
+    public var secret: Bool
 
     public init(
         id: String, projectID: String, title: String, flightNo: Int, flightCode: String,
@@ -236,7 +238,7 @@ public struct Topic: Sendable, Equatable, Codable, Identifiable {
         defaultRecipient: DefaultRecipient? = nil, pendingCount: Int = 0,
         createdAt: String, updatedAt: String, lastMessageAt: String? = nil,
         origin: TopicOrigin? = nil, devLink: DevLink? = nil, waitingOn: [WaitingOn] = [],
-        settingWaiting: Bool = false, appRequest: Bool = false
+        settingWaiting: Bool = false, appRequest: Bool = false, secret: Bool = false
     ) {
         self.id = id
         self.projectID = projectID
@@ -256,6 +258,7 @@ public struct Topic: Sendable, Equatable, Codable, Identifiable {
         self.waitingOn = waitingOn
         self.settingWaiting = settingWaiting
         self.appRequest = appRequest
+        self.secret = secret
     }
 
     /// 글자판 5칸 표시 문자열. `flightNo`가 1보다 작은 비정상 값이면 `FlightNumber.invalidBoardText`.
@@ -264,7 +267,7 @@ public struct Topic: Sendable, Equatable, Codable, Identifiable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, title, status, archived, agents
+        case id, title, status, archived, agents, secret
         case projectID = "project_id"
         case flightNo = "flight_no"
         case flightCode = "flight_code"
@@ -302,6 +305,7 @@ public struct Topic: Sendable, Equatable, Codable, Identifiable {
         waitingOn = (try? c.decodeIfPresent([Lenient<WaitingOn>].self, forKey: .waitingOn))?.compactMap(\.value) ?? []
         settingWaiting = try c.decodeIfPresent(Bool.self, forKey: .settingWaiting) ?? false
         appRequest = try c.decodeIfPresent(Bool.self, forKey: .appRequest) ?? false
+        secret = try c.decodeIfPresent(Bool.self, forKey: .secret) ?? false
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -324,6 +328,7 @@ public struct Topic: Sendable, Equatable, Codable, Identifiable {
         if !waitingOn.isEmpty { try c.encode(waitingOn, forKey: .waitingOn) }
         if settingWaiting { try c.encode(true, forKey: .settingWaiting) }
         if appRequest { try c.encode(true, forKey: .appRequest) }
+        if secret { try c.encode(true, forKey: .secret) }
     }
 }
 

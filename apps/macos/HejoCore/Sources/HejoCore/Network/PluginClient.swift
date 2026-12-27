@@ -173,9 +173,11 @@ public struct PluginClient: Sendable {
     /// 실패는 **`TopicStartFailure`로만** 던진다: 4xx + 계약 오류 본문은 `.rejected`, 그 밖(응답 없음·본문 없는 4xx·모든 5xx·
     /// 2xx 해석 실패·취소)은 `.unknown`.
     /// `financeContext`(V7.4)는 내장 금융 공간에서 시작할 때만 싣는다. `nil`이면 키가 없다.
+    /// `secret`은 참일 때만 키를 싣는다. 모르는 서버는 `400`(`details.field: "secret"`)으로 거절하고 아무것도 만들지 않는다.
     public func startTopic(
         projectID: String, text: String, to: [String]? = nil, attachments: [TopicStartAttachment] = [],
-        clientMessageID: String? = nil, financeContext: FinanceContext? = nil, artifactContext: ArtifactContext? = nil
+        clientMessageID: String? = nil, financeContext: FinanceContext? = nil, artifactContext: ArtifactContext? = nil,
+        secret: Bool = false
     ) async throws -> TopicStartResult {
         struct File: Encodable {
             let name: String
@@ -193,8 +195,9 @@ public struct PluginClient: Sendable {
             let clientMessageID: String?
             let financeContext: FinanceContext?
             let artifactContext: ArtifactContext?
+            let secret: Bool?
             enum CodingKeys: String, CodingKey {
-                case text, to, attachments
+                case text, to, attachments, secret
                 case clientMessageID = "client_message_id"
                 case financeContext = "finance_context"
                 case artifactContext = "artifact_context"
@@ -205,7 +208,8 @@ public struct PluginClient: Sendable {
         do {
             body = try HTTPCore.encodeBody(Body(
                 text: text, to: (to?.isEmpty ?? true) ? nil : to, attachments: files.isEmpty ? nil : files,
-                clientMessageID: clientMessageID, financeContext: financeContext, artifactContext: artifactContext))
+                clientMessageID: clientMessageID, financeContext: financeContext, artifactContext: artifactContext,
+                secret: secret ? true : nil))
         } catch {
             // 요청을 보내기 전의 실패다(서버는 아무것도 받지 않았다).
             throw TopicStartFailure.rejected((error as? HejoError) ?? .unexpected("요청 본문을 만들지 못했다"))

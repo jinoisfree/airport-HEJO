@@ -9,6 +9,7 @@
   - 옮긴 뒤에는 8절의 병합 전 점검을 **옮긴 커밋에서 처음부터 다시** 돌린다. `engine.py`·`adapter.py`·`runtime.py`에서 충돌을 손으로 풀었으면 그 부분을 구현하지 않은 에이전트가 다시 검토한다.
   - 1판에는 "합쳐진 뒤 시작한다"고 적었다. 계획 담당이 정한 것이었고, 2판에서 기다리지 않도록 바꿨다. main 병합이 그 브랜치 뒤라는 점은 같다.
 - 끝: 점검을 마친 커밋을 main에 병합한다(사용자 지시 2026-12-27). 원격 반영은 푸시 승인 화면에서 사용자가 한다. `VERSION`과 릴리스는 범위 밖이다.
+- 실제 시작: 2026-12-27에 그 브랜치의 끝 `69742dd8`(아직 main에 없음)에서 만들었다.
 - 승인 상태: 방향은 사용자 결정. 호스트의 다른 모델 검증을 3회차에 통과했다. 호스트의 시작 지시를 받으면 구현한다.
 
 ## 1. 공식 문서
@@ -64,7 +65,7 @@
 
 - 거절 조건(그 직원의 Hermes 설정, `load_config`로 읽음). 글을 보낼 때마다, 그리고 사용자가 누르는 압축 직전에 확인한다.
   - `memory.provider`가 외부다(턴마다 대화를 밖으로 보낸다). `context.engine`이 외부다.
-  - `model.openai_runtime`이 `codex_app_server`이거나 모델 주소가 `acp://`다(도구 제한을 따르지 않는 별도 실행기).
+  - `model.openai_runtime`이 `codex_app_server`이거나, 기본 모델이나 대신 쓰는 모델(`fallback_providers`·`fallback_model`)의 주소가 `acp://`·`acp+tcp://`이거나 제공자가 외부 실행기다(도구 제한을 따르지 않는 별도 실행기). 설정에 주소 없이 제공자 이름만 적힌 것은 모델 목록의 `auth_type == "external_process"`로 안다.
   - `compression.in_place`가 꺼져 있다. 값이 없으면 켜진 것으로 보고, 있으면 Hermes와 같은 참·거짓 규칙으로 읽는다. 꺼져 있으면 압축할 때 세션 번호가 바뀌는데, `tool` 표지의 세션은 바뀐 번호를 이어진 대화로 치지 않는다(`_store/compression.py:38`). 소스대로면 압축이 되돌려져 긴 대화가 막히고(`_store/local_lineage.py:34-43`), 만약 바뀐 번호로 이어지면 지울 때 놓칠 수 있다. 어느 쪽이든 받지 않는다. 세션을 연 뒤에 설정을 바꿔도 다음 턴부터 적용되고(`gateway/run.py:3826-3832`), 사용자가 누르는 압축은 그 순간의 설정을 읽는다(`gateway/session_mutation_compress.py:139`). 그래서 여는 때 한 번이 아니라 위의 두 곳에서 매번 확인한다.
   - 설정을 읽지 못했거나 읽는 함수가 연결되지 않았다.
 - 주제별 모델 고르기: 모델 목록의 `auth_type == "external_process"`를 `ModelOption.external`로 옮겨 두고, 시크릿 주제면 `put_settings`가 `400`으로 거절한다. `/models` 응답에는 내보내지 않는다.
@@ -110,7 +111,7 @@ secret_sessions(profile TEXT NOT NULL, hermes_session_id TEXT NOT NULL, deleted_
 # secret.py (순수 규칙)
 TITLE = "시크릿 대화"; TOOLSETS = {"web": "search", "x_search": "x_search", "clarify": "clarify", "hejo_head": "hejo_head"}
 def is_secret(store, topic_id) -> bool
-def refusal(config) -> str | None                 # 사용자에게 보일 한 문장
+def refusal(config, external=()) -> str | None    # 사용자에게 보일 한 문장. external = 외부 실행기로 도는 제공자 이름들
 def toolsets(enabled: Iterable[Toolset]) -> list[str]
 def guide(*, head: bool) -> str
 def remember(store, profile, hermes_session_id)   # 장부에 한 줄. 부르는 쪽 트랜잭션 안
@@ -122,7 +123,7 @@ ModelOption.external: bool = False
 HermesAdmin.secret_toolsets(profile) -> list[str]                      # Protocol 선언만. 거절이면 HermesError(이유)
 # tests/fake_hermes.py: 위 다섯의 대역과 부른 기록
 # --- 갈래가 만든다 ---
-HermesAdmin.secret_toolsets의 구현                                     # HERMES. secret.refusal(load_config()) → secret.toolsets(list_toolsets(profile))
+HermesAdmin.secret_toolsets의 구현                                     # HERMES. secret.refusal(load_config(), 외부 실행기 제공자) → secret.toolsets(list_toolsets(profile))
 Engine.secret_toolsets: Callable[[str], list[str]] | None = None       # ENGINE. None이면 시크릿 글을 거절. Engine._call로 부른다
 runtime: engine.secret_toolsets = admin.secret_toolsets, 60초 작업 추가 # ERASE
 SecretSessions(store, runner).tick()  (async)                          # ERASE, 새 파일 secret_sessions.py
@@ -179,7 +180,7 @@ HejoApp:  TopicDeletionTarget.secret = false(기본값)
 
 **통합 담당(이 대화)만 고치는 파일**
 - 계약 커밋: `docs/api-contract.md`, `docs/api-examples`
-- 기반 커밋: `plugin/hejo_app/store.py`, `secret.py`, `runner.py`, `plugin/tests/fake_hermes.py`, `test_usage_tokens.py`, `test_contract_examples.py`, `apps/macos/HejoCore`, `TopicWorkspaceContracts.swift`
+- 기반 커밋: `plugin/hejo_app/store.py`, `secret.py`, `runner.py`, `plugin/tests/fake_hermes.py`, `test_secret_rules.py`(새. 거절 조건 한 줄마다 하나와 이행), `test_contract_examples.py`, `apps/macos/HejoCore`, `TopicWorkspaceContracts.swift`
 - 통합: `docs/ARCHITECTURE.md`, `CHANGELOG.md`, `docs/changes/secret-topic`
 
 **갈래** (`P` = `plugin/hejo_app/`, `T` = `plugin/tests/`, `S` = `scripts/hermes/`, `A` = `apps/macos/HejoApp/Sources/HejoApp/Terminal/`, `W` = `plugin/dashboard/webapp/`)

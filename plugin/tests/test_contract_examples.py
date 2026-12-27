@@ -48,7 +48,7 @@ EXCLUDED_HTTP = {"events-subscribe.json", "app-release-archive-ok.json"}
 # 헤드가 맡기고 기다리는 주제 1개(topics-get-waiting)를 더했다.
 # 예약 16개를 더했다.
 # 헤드가 바꾸는 설정과 맥 앱 설정 13개를 더했다.
-EXPECTED_HTTP_EXAMPLES = 462  # 기존 탭 연결 대기와 표시 전용 예시 포함
+EXPECTED_HTTP_EXAMPLES = 464  # 기존 탭 연결 대기와 표시 전용 예시 포함
 VOICE_ARTIFACT_EXAMPLE = "messages-send-voice-artifact-invalid.json"
 # 스킬 장터 예시의 공개 원문 대역이 준 글과, 예시마다 기대하는 (공개 원문 받기, AI) 호출 수(계약 6절: 저장된 설명·공개가 아닌 식별자·
 # 형식 오류는 둘 다 0번, 준비물 읽기는 언제나 0번).

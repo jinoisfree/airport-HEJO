@@ -394,7 +394,7 @@ def test_subscription_route_ignores_is_current_and_exposes_only_a_bool():
     ]
     assert all(type(m.subscription_route) is bool for m in models)
     assert {f for m in models for f in vars(m)} == {
-        "provider", "id", "label", "context_window", "provider_name", "current", "subscription_route",
+        "provider", "id", "label", "context_window", "provider_name", "current", "subscription_route", "external",
     }
 
 

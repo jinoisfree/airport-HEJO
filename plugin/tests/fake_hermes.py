@@ -19,8 +19,9 @@ import json
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, AsyncIterator, Callable
+from typing import Any, AsyncIterator, Callable, Sequence
 
+from hejo_app import secret
 from hejo_app.gateway_frames import FrameTranslator
 from hejo_app.runner import (
     AgentConfigSnapshot,
@@ -192,6 +193,8 @@ class FakeHermes:
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.unavailable = False  # True면 모든 호출이 HermesUnavailable
         self.open_error: BaseException | None = None
+        self.delete_error: BaseException | None = None  # 시크릿 세션을 지우거나 자취를 정리할 때 올릴 예외
+        self.undeletable: set[str] = set()  # 아직 지울 수 없는 세션 id(답 도중 죽은 접수가 남은 것 등)
         self.active_turns = 0  # 지금 스트리밍 중인 턴 수(동시성 시험용)
         self.max_active_turns = 0
         self.active_by_session: dict[str, int] = {}
@@ -303,7 +306,8 @@ class FakeHermes:
         self._check_up()
         return list(self.profiles.values())
 
-    def open_session(self, profile: str, *, idempotency_key: str, title: str | None = None, cwd: str | None = None) -> OpenedSession:
+    def open_session(self, profile: str, *, idempotency_key: str, title: str | None = None, cwd: str | None = None,
+                     toolsets: Sequence[str] | None = None) -> OpenedSession:
         self._check_up()
         if self.open_error is not None:
             raise self.open_error
@@ -312,8 +316,26 @@ class FakeHermes:
         stored = f"{self._session_create['session_id']}_{next(self._session_counter)}"
         with self._lock:
             self.sessions[stored] = profile
-        self._record("open_session", profile=profile, idempotency_key=idempotency_key, title=title, stored=stored, cwd=cwd)
+        self._record("open_session", profile=profile, idempotency_key=idempotency_key, title=title, stored=stored, cwd=cwd,
+                     **({} if toolsets is None else {"toolsets": list(toolsets)}))
         return OpenedSession(hermes_session_id=stored)
+
+    def delete_sessions(self, profile: str, session_ids: Sequence[str]) -> list[str]:
+        self._check_up()
+        if self.delete_error is not None:
+            raise self.delete_error
+        self._record("delete_sessions", profile=profile, session_ids=list(session_ids))
+        left = [sid for sid in session_ids if sid in self.undeletable]
+        with self._lock:
+            for sid in set(session_ids) - set(left):
+                self.sessions.pop(sid, None)
+        return left
+
+    def clear_deleted(self, profile: str) -> None:
+        self._check_up()
+        if self.delete_error is not None:
+            raise self.delete_error
+        self._record("clear_deleted", profile=profile)
 
     async def run_turn(self, request: TurnRequest) -> AsyncIterator[TurnEvent]:
         sid = request.session.hermes_session_id
@@ -678,6 +700,15 @@ class FakeHermes:
             raise HermesUnsupported("profiles.describe: 이 Hermes에서 지원하지 않습니다.")
         enabled = self.profile_toolsets.get(profile, set())
         return [Toolset(n, c, n in enabled) for n, c in self.toolset_configured.items()]
+
+    def secret_toolsets(self, profile: str) -> list[str]:
+        """실제 어댑터처럼 그 직원의 설정(`profile_config`)과 켜진 도구에서 정한다."""
+        self._check_up()
+        self._record("secret_toolsets", profile=profile)
+        reason = secret.refusal(self.profile_config.get(profile, {}), {m.provider for m in self.list_models(profile) if m.external})
+        if reason is not None:
+            raise HermesError(reason)
+        return secret.toolsets(self.list_toolsets(profile))
 
     def set_toolset(self, profile: str, name: str, enabled: bool) -> None:
         self._check_up()
