@@ -971,8 +971,9 @@ async def test_head_sees_waiting_and_report_counts_denied_and_timed_out(tmp_path
         project, topic = await stage(env)
         env.fake.script("atlas", Question(cancel_reason="timeout"), Approval(), Complete(text="발송하지 못했습니다"))
         _, linked = await delegate(env, topic, project, title="메일 발송", instruction="메일을 보내 줘")
-        await wait_for(lambda: store_of(env).scalar("SELECT COUNT(*) FROM pending WHERE state = 'pending'") == 1)
-        pending = rows(env, "SELECT * FROM pending WHERE state = 'pending'")[0]
+        asked = "FROM pending WHERE state = 'pending' AND kind = 'approval'"  # 앞의 질문은 곧 닫힌다
+        await wait_for(lambda: store_of(env).scalar(f"SELECT COUNT(*) {asked}") == 1)
+        pending = rows(env, f"SELECT * {asked}")[0]
         waiting = {"profile": "atlas", "kind": "approval", "since": pending["created_at"]}
         target = linked["topic_id"]
 

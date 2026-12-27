@@ -1023,11 +1023,11 @@ async def test_t11_5_6_resummarize_after_many_rewrites_and_retention(tmp_path, m
         assert done_job is not None and len(mem.history(target)) > 2
         env.clock.advance(31 * DAY)
         before = len(prompts(env))
-        env.fake.script(SCRIBE, reply(summary("원문 전체로 다시 쓴 요약")))
         env.fake.script(SCRIBE, Complete(text='{"ops": []}'))
+        env.fake.script(SCRIBE, reply(summary("원문 전체로 다시 쓴 요약")))
         report = await env.ok(await env.post("/head/memory/consolidations", {}))
         assert "resummarize" in [c["action"] for c in report["changes"]]
-        asked = prompts(env)[before]
+        asked = prompts(env)[before + 1]
         assert "[대화 전체]" in asked and "정산은 25일로 하자" in asked
         again = mem.get(target)
         assert (again.line, again.rewrites) == ("원문 전체로 다시 쓴 요약", 0)
