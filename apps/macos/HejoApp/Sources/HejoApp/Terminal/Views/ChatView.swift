@@ -653,10 +653,12 @@ struct MessageList: View {
     /// 긴 답 끝에서 문서 높이가 크게 튀고 문서 끝까지 내린 자리를 잃는다. 고정과 새 답 수는 '맨 아래로 가기' 버튼만 관찰한다.
     @Local private var scrollReading = ChatScrollReading()
     private var viewport: ChatViewport { scrollReading.viewport }
-    /// 실제 스크롤 위치로 정한 맨 아래 고정(`MessageScrollPolicy.pinnedToBottom`). 따라가기·읽던 위치 지우기·'맨 아래로 가기' 버튼의 조건이다.
+    /// 맨 아래 고정. 따라가기·읽던 위치 지우기·'맨 아래로 가기' 버튼의 조건이다. 정착한 뒤에는 실제 스크롤 뷰가 정하고(`ListFollow.isAway`)
+    /// `evaluatePinned`가 여기에 옮긴다. 앱이 고정을 바꾸면 그쪽도 함께 바꾼다.
     private var pinnedToBottom: Bool {
         get { scrollReading.pinnedToBottom }
         nonmutating set {
+            scrollReading.follow.isAway = !newValue
             guard scrollReading.pinnedToBottom != newValue else { return }
             scrollReading.pinnedToBottom = newValue
             if newValue { scrollReading.clearReplies() }
@@ -751,6 +753,7 @@ struct MessageList: View {
                     if let devRoom { DevRoomRow(slot: devRoom, model: model) }
                     Color.clear.frame(height: 1)
                         .background { measure(id: nil, seq: nil, destination: destination) }
+                        .background { ListFollowAnchor(follow: scrollReading.follow) }
                         .id("bottom")
                 }
                 // 패딩 전 스택의 높이 = 기준선(맨 아래 표식의 아래 끝). 거리 = 기준선 − 보이는 영역 아래 끝(하단 여백 제외).
@@ -762,7 +765,7 @@ struct MessageList: View {
                 }
                 .padding(.horizontal, BubbleMetrics.listHorizontalPadding)   // 행 내용 폭 = 목록 폭 − 좌우 20씩(BubbleMetrics)
                 // 위 여백 = 탑승권과 목록 사이 간격(머리는 아래 여백 0). 목록 영역이 머리 바로 아래부터 시작한다.
-                .padding(.top, BoardingPassMetrics.listSpacing).padding(.bottom, 12)
+                .padding(.top, BoardingPassMetrics.listSpacing).padding(.bottom, ListFollow.bottomPadding)
             }
             // 기본 고정점(`.defaultScrollAnchor(.bottom)`)은 쓰지 않는다: 빈 목록에 첫 페이지가 들어올 때 게으른 목록이 내용 높이를 짧게 잡아
             // 마지막 행들(실패 답과 '다시 시도')이 끝내 만들어지지 않는 일이 실제 앱에서 있었다(S16, `MessageScrollPolicy` 원인 2).
@@ -783,7 +786,10 @@ struct MessageList: View {
                 proxy.scrollTo(rowID(of: target), anchor: .bottom)
             }
             .onChange(of: state.failure) { _, failure in
-                if failure != nil { stopFollowing() }
+                guard failure != nil else { return }
+                stopFollowing()
+                // 최신 글을 받지 못해 맨 아래로 가지 못했다.
+                if state.hasMoreBelow { pinnedToBottom = false }
             }
             // 나타내는 중인 답은 글을 받은 때가 아니라 화면에서 줄이 늘 때 따라간다. 그 아래에 새 글이 붙은 뒤에도 같다.
             // 다 나타나면 목록을 한 번 다시 그려 뒤이어 나오는 사진까지 따라가고, 그 뒤 사용자가 펼친 줄은 따라가지 않는다.
@@ -815,6 +821,7 @@ struct MessageList: View {
                         reading: scrollReading, hasMoreBelow: state.hasMoreBelow, phase: state.phase, following: latestRequested) {
                         if !reduceMotion, !hasRowsBelow, !state.hasMoreBelow { scrollReading.glide.arm(now: .now) }
                         ownTarget = nil
+                        pinnedToBottom = true
                         latestRequested = true
                     }
                     .padding(.trailing, BubbleMetrics.listHorizontalPadding).padding(.bottom, 12)
@@ -859,6 +866,7 @@ struct MessageList: View {
                 guard after.allSatisfy({ $0.message.state == .streaming || $0.message.authorKind == .user }) else { return }
                 if after.isEmpty || state.hasMoreBelow {
                     ownTarget = nil
+                    pinnedToBottom = true
                     followGrowth()
                 } else {
                     // 맨 아래를 따라가던 중이면 그만둔다. 남겨 두면 위로 가는 이 이동을 사용자가 올린 것으로 보고 도중에 멈춘다.
@@ -868,9 +876,10 @@ struct MessageList: View {
             }
             // 새 대기 카드(허락·질문)는 사용자 결정이 필요하므로 위로 올려 읽는 중이어도 맨 아래로 간다.
             .onChange(of: pending.count) { old, new in
-                guard new > old, !focus, !latestRequested, !state.hasMoreBelow,
+                guard new > old, !focus, !state.hasMoreBelow,
                       MessageScrollPolicy.isSettled(topicID: topic.id, settledTopicID: settledTopicID) else { return }
                 ownTarget = nil
+                pinnedToBottom = true
                 followGrowth()
             }
         }
@@ -1069,9 +1078,9 @@ struct MessageList: View {
         repeat {
             try? await Task.sleep(for: MessageScrollPolicy.settleCorrectionDelay)
             guard !Task.isCancelled, model.selectedTopicID == topic.id else { return }
-            // 아직 판정하지 않은 사용자 스크롤이 있으면 끌어내리기 전에 먼저 본다.
-            if scrollReading.evaluationPending { evaluatePinned() }
-            // 사용자가 위로 올려 그만둔 직후에는 task 취소가 아직 닿지 않았을 수 있다. 요청이 꺼졌으면 여기서 끝낸다.
+            // 그 사이 사용자가 떠났으면 여기서 그만둔다.
+            evaluatePinned()
+            // 그만둔 직후에는 task 취소가 아직 닿지 않았을 수 있다. 요청이 꺼졌으면 여기서 끝낸다.
             guard !requested || latestRequested else { return }
             if case .row(let row) = destination {
                 attempt += 1
@@ -1096,14 +1105,14 @@ struct MessageList: View {
             if !showsRows, let last = model.pendingForSelectedTopic.last?.id
                 ?? model.chatRows.last(where: { !SilentReply.isSilent($0.message) })?.id {
                 // 맨 아래인데 빈 자리다. 표식 대신 마지막 글을 가리켜야 목록이 그 글을 만든다. 남은 몇 pt는 다음 번에 내린다.
+                scrollReading.follow.ignoreNextMove()
                 proxy.scrollTo(last, anchor: .bottom)
-                // 이 이동으로 위쪽 좌표가 줄어도 사용자가 올린 것으로 보지 않게 견줄 자리를 지운다.
-                scrollReading.evaluatedTop = nil
                 followPass += 1
             } else if continues {
                 followPass += 1
             }
         } while continues || MessageScrollPolicy.shouldRetrySettle(attempt: attempt, bottomVisible: viewport.bottom)
+        if settledTopicID != topic.id { scrollReading.follow.start() }
         settledTopicID = topic.id
         latestRequested = false
         if ownTarget != nil {
@@ -1137,16 +1146,15 @@ struct MessageList: View {
         return top < target
     }
 
-    /// 애니메이션 없이 맨 아래로 내리는 유일한 자리(정착 보정, 따라가기). 이미 맨 아래에서 부른 `scrollTo`는 처리되지 않은 목표로 남아
+    /// 애니메이션 없이 맨 아래로 내리는 유일한 자리(정착 보정, 따라가기). 정착한 뒤에는 실제 스크롤 뷰를 바로 내린다. 사용자가 떠났으면
+    /// 그쪽이 내리지 않는다. 처음 여는 정착은 `scrollTo`로 한다. 이미 맨 아래에서 부른 `scrollTo`는 처리되지 않은 목표로 남아
     /// 다음 갱신(사용자 스크롤 포함) 때 목록을 맨 아래로 되돌리므로, 다음 런루프에서 실제 거리를 읽어 이미 맨 아래면 부르지 않는다.
     /// 바로 읽지 않는 이유: 높이가 바뀐 직후에는 배치 전 옛 거리가 읽혀 따라가기를 놓친다.
     /// 하단 표식이 아직 그려지지 않았으면(게으른 목록이 내용 높이를 짧게 잡은 경우) 거리와 상관없이 내린다.
-    /// 증가를 따라가는 중이면 이 호출을 예약한 뒤(또는 아직 판정 전에) 사용자가 위로 올렸을 때도 내리지 않는다.
     private func scrollToBottomUnlessThere(_ proxy: ScrollViewProxy) {
         let reading = scrollReading
-        let followedTop = reading.followPending ? [reading.top, reading.evaluatedTop].compactMap { $0 }.max() : nil
         DispatchQueue.main.async {
-            guard !MessageScrollPolicy.userScrolledUp(previousTop: followedTop, top: reading.top, distance: reading.distance) else { return }
+            guard settledTopicID != topic.id else { return reading.follow.scrollToBottom() }
             guard MessageScrollPolicy.needsScrollToBottom(
                 bottomVisible: viewport.bottom, followPending: reading.followPending, distance: reading.distance) else { return }
             proxy.scrollTo("bottom", anchor: .bottom)
@@ -1184,41 +1192,39 @@ struct MessageList: View {
         DispatchQueue.main.async { evaluatePinned() }
     }
 
-    /// 한 런루프 동안 들어온 읽기를 모아 마지막 값으로 고정을 정한다. 게으른 목록은 `scrollTo`로 움직인 직후 위쪽 좌표만 먼저 바뀌고
-    /// 어림한 높이가 같은 갱신 안에서 실제 높이로 고쳐지므로, 중간 읽기(위쪽은 움직였는데 거리는 옛 어림)로 고정을 풀지 않는다.
-    /// 앱이 바쁘면 그 고침이 다음 갱신으로 밀려 어림 거리로 고정이 풀릴 수 있다. 따라갈 증가가 남은 동안은 `settle`이 끝나며 바로잡는다.
+    /// 한 런루프 동안 들어온 읽기를 모아 마지막 값으로 고정을 정한다. 떠났으면 따라가기를 그만둔다.
     /// 고정이 바뀌면 읽던 위치도 다시 정한다(맨 아래로 돌아오면 지우고, 올리면 기억한다).
     private func evaluatePinned() {
         let reading = scrollReading
         reading.evaluationPending = false
-        guard let top = reading.top, let distance = reading.distance else { return }
+        guard let distance = reading.distance else { return }
+        // 정착 전에는 직전 값을 믿지 않는다: 빈 목록에서 참이 된 고정이, 글이 들어와도 위쪽 좌표가 그대로라 남는다(지난 글을 못 불러와 맨 위에 멈춘 때).
+        let settled = MessageScrollPolicy.isSettled(topicID: topic.id, settledTopicID: settledTopicID)
+        let pinned = settled ? !reading.follow.isAway
+            : MessageScrollPolicy.pinnedToBottom(previous: pinnedToBottom, viewportMoved: true, distance: distance)
         // 맨 아래를 보던 중 입력칸이나 전달 줄이 목록의 보이는 높이를 바꿨다: 고정을 풀지 않고 다시 맨 아래로 맞춘다.
         if reading.heightChanged {
             reading.heightChanged = false
-            if settledTopicID == topic.id, model.presentation.pendingFocusTopicID != topic.id, ownTarget == nil, !model.messages.hasMoreBelow,
+            if settled, pinned, model.presentation.pendingFocusTopicID != topic.id, ownTarget == nil, !model.messages.hasMoreBelow,
                distance > MessageScrollPolicy.alreadyAtBottomEpsilon {
-                reading.evaluatedTop = top
                 followGrowth()
                 return
             }
         }
-        let previousTop = reading.evaluatedTop
-        let moved = previousTop != top
-        reading.evaluatedTop = top
         // 끼어든 내 글로 올라가는 이동은 사용자가 올린 것이 아니다.
-        if reading.followPending, ownTarget == nil {
-            switch MessageScrollPolicy.followStep(
-                latestRequested: latestRequested, pinnedToBottom: pinnedToBottom, previousTop: previousTop, top: top, distance: distance) {
-            case .wait: break
-            case .stop: stopFollowing()
-            case .resume: latestRequested = true
+        if settled, ownTarget == nil, reading.followPending || latestRequested {
+            if !pinned {
+                stopFollowing()
+            } else if !latestRequested {
+                // 맞추기가 끝난 뒤다. 맨 아래에 닿았으면 잊고, 늦은 배치로 높이가 더 늘었으면 다시 맞춘다.
+                reading.followPending = MessageScrollPolicy.staysPending(followPending: reading.followPending, distance: distance)
+                if reading.followPending { latestRequested = true }
             }
         }
-        // 정착 전에는 직전 값을 믿지 않는다: 빈 목록에서 참이 된 고정이, 글이 들어와도 위쪽 좌표가 그대로라 남는다(지난 글을 못 불러와 맨 위에 멈춘 때).
-        let settled = MessageScrollPolicy.isSettled(topicID: topic.id, settledTopicID: settledTopicID)
-        let pinned = MessageScrollPolicy.pinnedToBottom(previous: pinnedToBottom, viewportMoved: moved || !settled, distance: distance)
+        // 빈 자리만 남았거나, 맨 아래로 돌아오는 사이에 더 자랐다.
+        let grewOnReturn = pinned && !pinnedToBottom && distance > MessageScrollPolicy.bottomTolerance
         if settled, model.presentation.pendingFocusTopicID != topic.id, !latestRequested, !model.messages.hasMoreBelow,
-           MessageScrollPolicy.lostBottom(pinnedToBottom: pinned, showsRows: showsRows) {
+           grewOnReturn || MessageScrollPolicy.lostBottom(pinnedToBottom: pinned, showsRows: showsRows) {
             followGrowth()
         }
         guard pinned != pinnedToBottom else { return }
@@ -1275,6 +1281,8 @@ private struct LatestMessageSlot: View {
     }
 
     @Published var pinnedToBottom = false
+    /// 사용자가 맨 아래를 떠났는지 알고, 정착한 뒤 맨 아래로 내린다.
+    let follow = ListFollow()
     /// 보이는 첫 행(읽던 위치)과 하단 표식.
     var viewport = ChatViewport()
     var top: CGFloat?
@@ -1282,8 +1290,6 @@ private struct LatestMessageSlot: View {
     var height: CGFloat?
     /// 맨 아래에 고정된 동안 보이는 높이가 바뀌었다.
     var heightChanged = false
-    /// 고정을 마지막으로 정할 때의 위쪽 좌표.
-    var evaluatedTop: CGFloat?
     var evaluationPending = false
     /// 따라가야 할 증가가 남았다. 실제로 맨 아래에 닿거나 사용자가 위로 올리면 지운다.
     var followPending = false

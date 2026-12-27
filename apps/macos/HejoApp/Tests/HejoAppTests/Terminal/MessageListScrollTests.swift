@@ -372,31 +372,6 @@ import Testing
         #expect(!MessageScrollPolicy.staysPending(followPending: false, distance: 400))
     }
 
-    // AC-7·8: 맞추기 뒤 늦은 배치로 높이만 늘면 다시 맞추고, 사용자가 위로 올리거나 맨 아래에 닿으면 그만둔다.
-    @Test func followStepResumesOnLateLayoutAndStopsWhenUserScrollsUp() {
-        func step(requested: Bool = false, pinned: Bool = true, from: CGFloat? = 100, to top: CGFloat = 100, distance: CGFloat) -> MessageScrollPolicy.FollowStep {
-            MessageScrollPolicy.followStep(latestRequested: requested, pinnedToBottom: pinned, previousTop: from, top: top, distance: distance)
-        }
-        #expect(step(distance: 400) == .resume)
-        #expect(step(pinned: false, distance: 400) == .wait)
-        #expect(step(requested: true, distance: 400) == .wait)
-        #expect(step(from: nil, distance: 400) == .wait)
-        // 맨 아래에 닿았다: 맞추는 도중이면 그쪽이 끝낸다.
-        #expect(step(distance: 8) == .stop)
-        #expect(step(requested: true, distance: 8) == .wait)
-        // 위로 올림: 맞추는 도중이어도 그만둔다. 코드가 아래로 내린 직후의 어림 거리와, 내용이 줄어 당겨진 경우는 올린 것이 아니다.
-        #expect(step(requested: true, to: 80, distance: 400) == .stop)
-        #expect(step(to: 80, distance: 400) == .stop)
-        #expect(step(requested: true, to: 700, distance: 400) == .wait)
-        #expect(step(requested: true, to: 80, distance: -12) == .wait)
-        // 예약해 둔 이동을 건너뛸지도 같은 기준으로 정한다. 따라가는 중이 아니거나(기준 없음) 배치 전이면 건너뛰지 않는다.
-        #expect(MessageScrollPolicy.userScrolledUp(previousTop: 100, top: 80, distance: 8.01))
-        #expect(!MessageScrollPolicy.userScrolledUp(previousTop: 100, top: 80, distance: 8))
-        #expect(!MessageScrollPolicy.userScrolledUp(previousTop: 100, top: 100, distance: 400))
-        #expect(!MessageScrollPolicy.userScrolledUp(previousTop: nil, top: 80, distance: 400))
-        #expect(!MessageScrollPolicy.userScrolledUp(previousTop: 100, top: nil, distance: nil))
-    }
-
     // REQ-05.AC-03: 애니메이션 없이 맨 아래로 내리는 호출의 생략 판정. 거리 1pt 이하(1.0·음수 포함)면 부르지 않고, 1pt 초과면 부른다.
     @Test func scrollToBottomIsSkippedWhenAlreadyAtBottom() {
         #expect(MessageScrollPolicy.alreadyAtBottomEpsilon == 1)

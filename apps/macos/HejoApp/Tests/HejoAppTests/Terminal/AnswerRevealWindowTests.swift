@@ -114,8 +114,8 @@ private final class Arrivals: @unchecked Sendable {
 
 // MARK: 장면
 
-/// 지난 대화 40개가 있는 주제 A를 실제 창에 띄운 터미널.
-@MainActor private final class RevealScene {
+/// 지난 대화 40개가 있는 주제 A를 실제 창에 띄운 터미널. 올려 읽기 시험(`ListFollowTests`)도 쓴다.
+@MainActor final class RevealScene {
     nonisolated static let topic = "topic_a"
     static let tolerance: CGFloat = 8
 
@@ -209,7 +209,7 @@ private final class Arrivals: @unchecked Sendable {
         return seq
     }
 
-    private func emit(_ name: String, _ data: String) {
+    func emit(_ name: String, _ data: String) {
         events += 1
         h.server.emit(name, id: "e-reveal-\(events)", data: data)
     }
@@ -268,7 +268,7 @@ private final class Arrivals: @unchecked Sendable {
 
     // MARK: 장면 기록
 
-    func records(_ id: String) -> [Record] { probe.records.filter { $0.id == id } }
+    fileprivate func records(_ id: String) -> [Record] { probe.records.filter { $0.id == id } }
 
     private func lastRecord(_ id: String) -> Record? { probe.records.last { $0.id == id } }
 
@@ -295,7 +295,7 @@ private final class Arrivals: @unchecked Sendable {
 
     // MARK: 스크롤
 
-    private var scrollView: NSScrollView? {
+    var scrollView: NSScrollView? {
         func search(_ view: NSView?) -> NSScrollView? {
             guard let view else { return nil }
             if let scroll = view as? NSScrollView, (scroll.documentView?.frame.height ?? 0) > 1000 { return scroll }
