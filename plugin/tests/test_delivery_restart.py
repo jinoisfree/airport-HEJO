@@ -11,7 +11,7 @@ from contextlib import asynccontextmanager
 
 import pytest
 
-from fake_gateway import Approve, Complete, Delta, Hold
+from fake_gateway import Approve, Complete, Delta, Hold, Refusal
 from fake_hermes import FakeHermes
 from harness import TestClock, async_test, make_env, new_topic, send, wait_for
 from hejo_app.adapter import GatewayRunner
@@ -124,6 +124,26 @@ async def test_stop_works_at_once_while_hermes_cannot_be_reached(server):
         await env.idle()
         assert (await answers(env, tid))[-1] == ("다음 답", "completed") and left(env) == []
         assert len(server.asked()) == 2
+
+
+@async_test
+async def test_stopped_message_does_not_block_the_next_one_while_its_record_cannot_be_read(server):
+    """연결은 살아 있어 중단에는 성공했는데 멈춘 글의 대화 기록이 계속 읽히지 않는다. 다음 글은 기다리지 않고 간다."""
+    server.gateway.script("mira", Delta("앞"), Hold(threading.Event()))
+    server.gateway.script("mira", Complete(text="다음 답"))
+    async with server.run() as env:
+        _, tid = await new_topic(env, ("mira",))
+        await send(env, tid, "하나", ["mira"])
+        await server.started()
+        server.gateway.troubles["session.resume"] = [(Refusal(4001, "storage_unavailable"), False)] * 1000
+        server.gateway.crash(connected=True)
+        await wait_for(lambda: len(server.gateway.troubles["session.resume"]) < 1000)
+        await env.ok(await env.post(f"/topics/{tid}/interrupt", {"profiles": ["mira"]}))
+        await env.idle()
+        await send(env, tid, "둘", ["mira"])
+        await env.idle()
+        assert server.gateway.troubles["session.resume"] and left(env) == []
+        assert (await answers(env, tid))[-1] == ("다음 답", "completed") and len(server.asked()) == 2
 
 
 @async_test

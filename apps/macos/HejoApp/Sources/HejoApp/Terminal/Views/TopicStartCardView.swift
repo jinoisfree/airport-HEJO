@@ -45,7 +45,7 @@ struct TopicStartCardView: View {
                     }
                 }
                 .zIndex(1)
-            if let notice = card.notice {
+            if let notice = model.topicStartWarning ?? card.notice {
                 Text(notice).font(.system(size: 12)).foregroundStyle(TerminalPalette.error)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("topicstart.notice")

@@ -303,10 +303,11 @@ import Testing
         uploading.attachments = [AttachmentChip(id: "b", name: "b.png", mime: "image/png", size: 1, kind: .image, state: .uploading)]
         func unsent(
             isSending: Bool = false, inCall: Bool = false, drafts: [TopicDraft] = [], newTopic: TopicStartCard? = nil,
-            artifact: ArtifactEditDraft? = nil, inStudio: Bool = false
+            artifact: ArtifactEditDraft? = nil, newArtifact: String = "", inStudio: Bool = false
         ) -> Bool {
             AppUpdater.hasUnsentWork(
-                isSending: isSending, inCall: inCall, drafts: drafts, newTopic: newTopic, artifact: artifact, inStudio: inStudio)
+                isSending: isSending, inCall: inCall, drafts: drafts, newTopic: newTopic, artifact: artifact, newArtifact: newArtifact,
+                inStudio: inStudio)
         }
         #expect(!unsent())
         #expect(!unsent(drafts: [TopicDraft(), TopicDraft()]))
@@ -325,6 +326,8 @@ import Testing
         #expect(!unsent(artifact: artifact))
         artifact.text = "고친 글"
         #expect(unsent(artifact: artifact))
+        #expect(!unsent(newArtifact: " \n"))
+        #expect(unsent(newArtifact: "표로 만들어 줘"))
 
         #expect(AppUpdater.isQuietMoment(terminalVisible: false, settingsVisible: false, unsentWork: false))
         #expect(!AppUpdater.isQuietMoment(terminalVisible: true, settingsVisible: false, unsentWork: false))

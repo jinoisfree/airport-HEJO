@@ -189,9 +189,11 @@ struct TerminalModeIntegrationTests {
         #expect(model.selectedTopicID == topic && model.draft.text == (same ? "이전 연결의 초안" : ""))
         model.overlay = .newTopic
         model.setTopicStartText("새 주제의 첫 글")
+        model.artifactScreen.create.text = "쓰던 만들기 부탁"
         if !same { h.server.plugin("GET", "/health", .ok(Fixture.health(epoch: "c3"))) }
         await model.connectAndLoad()
         #expect(model.overlay == (same ? .newTopic : nil) && model.topicStart?.text == (same ? "새 주제의 첫 글" : nil))
+        #expect(model.artifactScreen.create.text == (same ? "쓰던 만들기 부탁" : "") && model.topicStartWarning == nil)
         #expect(h.server.sent("POST", "/topics/\(topic)/messages").isEmpty)
     }
 
@@ -390,6 +392,26 @@ struct TerminalModeIntegrationTests {
         #expect(model.selectedProjectID == "proj_a" && model.selectedTopicID == "topic_b")
     }
 
+    @Test("가계부에서 쓰던 새 주제는 다시 이어진 뒤 일반 프로젝트로 보내지 않고, 가계부로 돌아가면 이어서 보낸다")
+    func financeNewTopicIsNotSentToTheGeneralProject() async throws {
+        let h = await TerminalHarness.make { FinanceScene.install($0) }
+        defer { h.model.shutdown(); h.cleanup() }
+        let model = prepare(h)
+        #expect(await model.enterFinance(projectID: FinanceScene.projectID))
+        try #require(await waitUntil { model.isFinanceSelected && model.selectedTopicID == FinanceScene.topicID })
+        model.overlay = .newTopic
+        model.setTopicStartText("이번 달 내역을 정리해 줘")
+        #expect(model.canSendTopicStart)
+        await model.connectAndLoad()
+        await h.waitReady()
+        #expect(model.selectedProjectID == "proj_a" && model.topicStart?.text == "이번 달 내역을 정리해 줘")
+        #expect(!model.canSendTopicStart)
+        #expect(await model.sendTopicStart() == TopicStartText.otherProject)
+        #expect(!h.server.writes.contains { $0.path.hasSuffix("/topics/start") })
+        #expect(await model.enterFinance(projectID: FinanceScene.projectID))
+        #expect(model.topicStartWarning == nil && model.canSendTopicStart)
+    }
+
     @Test func oldRetryCannotPopulateANewConnectionsDraft() async throws {
         let path = "/deliveries/dlv_previous/retry"
         let h = await TerminalHarness.make { server in
@@ -480,7 +502,7 @@ struct TerminalModeIntegrationTests {
         ])))
         model.presentation.onWillShow?()
         try #require(await waitUntil { model.lightReady && model.composerRecipient.primaryProfile == "next" })
-        #expect(model.draftHeadWarning != nil && model.newTopicHeadWarning != nil)
+        #expect(model.draftHeadWarning != nil && model.topicStartWarning != nil)
         #expect(!model.canSendDraft && !model.canSendTopicStart)
         #expect(await model.sendDraft() == false)
         #expect(await model.sendTopicStart() != nil)

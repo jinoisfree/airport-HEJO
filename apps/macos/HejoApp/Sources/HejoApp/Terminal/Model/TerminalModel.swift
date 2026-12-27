@@ -347,12 +347,11 @@ final class TerminalModel {
             // 질문창(hejo-v1-2)은 열 때마다 새 카드(새 `client_message_id`)이고, 닫으면 글·첨부를 버린다(메모리에만 있었다).
             if overlay == .newTopic {
                 if oldValue != .newTopic {
-                    topicStart = TopicStartCard(clientMessageID: makeClientMessageID())
-                    topicStartHead = isHeadSelected ? head?.profile : nil
+                    topicStart = TopicStartCard(
+                        clientMessageID: makeClientMessageID(), projectID: selectedProjectID, head: isHeadSelected ? head?.profile : nil)
                 }
             } else if topicStart != nil {
                 topicStart = nil
-                topicStartHead = nil
             }
         }
     }
@@ -409,7 +408,6 @@ final class TerminalModel {
     private(set) var readReceipts = ReadReceiptLedger()
     // 동일한 관제실 주제를 유지한 채 헤드만 바뀔 수 있다. 이전 초안을 새 헤드에게 묵시적으로 보내지 않는다.
     private var draftHeads: [String: String] = [:]
-    private var topicStartHead: String?
     private(set) var recallChat: RecallChatSession?
     @ObservationIgnored var recallIntentInference: @MainActor (String) async -> String? = RecallChatImport.localPrediction
     /// 응답을 기다리는 내 글이 있다(주제와 상관없이).
@@ -944,6 +942,7 @@ final class TerminalModel {
         overlay = nil
         readingPositions.removeAll()
         devRooms.reset()
+        artifactScreen.create = ArtifactCreateDraft()
         generalReturn = GeneralSelection()
         workEpoch = nil
     }
@@ -2121,7 +2120,7 @@ final class TerminalModel {
     /// `보내기`를 누를 수 있는가: 고칠 수 있는 상태이고, 글이 공백뿐이 아니고 20,000자 이하이며, 받는 직원이 정해졌다(채팅 입력창과 같은 규칙).
     var canSendTopicStart: Bool {
         guard presentation.mode == .full || lightReady, let card = topicStart, card.isEditable, card.hasSendableText,
-              !isHeadSpaceReadOnly, newTopicHeadWarning == nil else { return false }
+              !isHeadSpaceReadOnly, topicStartWarning == nil else { return false }
         return topicStartRecipient.canSend
     }
 
@@ -2183,7 +2182,7 @@ final class TerminalModel {
             if card.isEditable { topicStart?.notice = TopicStartText.noProject }
             return TopicStartText.noProject
         }
-        guard canSendTopicStart else { return card.notice ?? "보낼 수 없어요" }
+        guard canSendTopicStart else { return topicStartWarning ?? card.notice ?? "보낼 수 없어요" }
         if let session = recallChat {
             await routeRecallChat(session)
             return nil
@@ -2197,7 +2196,7 @@ final class TerminalModel {
     /// 보내지 않고 기한 안내로 바꾼 뒤 주제 목록 첫 쪽을 한 번 다시 읽는다(카드에는 `닫기`만 남는다).
     func retryTopicStart() async -> String? {
         guard presentation.mode == .full || lightReady, let card = topicStart, card.phase == .unknownResult else { return nil }
-        if let warning = newTopicHeadWarning { topicStart?.notice = warning; return warning }
+        if let topicStartWarning { return topicStartWarning }
         guard let request = topicStart?.beginRetry(now: now()) else {
             if topicStart?.phase == .expired { await topicsLoader?.reload() }
             return topicStart?.notice
@@ -2401,10 +2400,12 @@ final class TerminalModel {
         return changedHeadWarning(previous: owner, recipient: composerRecipient)
     }
 
-    var newTopicHeadWarning: String? {
-        guard let owner = topicStartHead, topicStart?.hasContent == true else { return nil }
-        guard let warning = changedHeadWarning(previous: owner, recipient: topicStartRecipient) else { return nil }
-        return topicStart?.phase == .unknownResult ? "헤드가 바뀌어 재전송할 수 없어요. 이전 요청 결과를 확인하세요." : warning
+    /// 질문창에 쓰던 글을 지금 보낼 수 없는 까닭. 한 번 보낸 요청은 프로젝트가 정해져 있어 헤드만 본다.
+    var topicStartWarning: String? {
+        guard let card = topicStart, card.hasContent else { return nil }
+        if card.isEditable, let opened = card.projectID, let selectedProjectID, opened != selectedProjectID { return TopicStartText.otherProject }
+        guard let owner = card.head, let warning = changedHeadWarning(previous: owner, recipient: topicStartRecipient) else { return nil }
+        return card.phase == .unknownResult ? "헤드가 바뀌어 재전송할 수 없어요. 이전 요청 결과를 확인하세요." : warning
     }
 
     private func changedHeadWarning(previous: String, recipient: RecipientDisplay) -> String? {

@@ -113,6 +113,8 @@ private final class FakeHermes: @unchecked Sendable {
     var forbidMe = false
     /// `/api/auth/me` 응답이 새로 주는 쿠키. 준 뒤에는 이 쿠키만 통한다.
     var renewal: String?
+    /// `/api/auth/me`가 거부하기 직전에 하는 일(그 사이 새로 로그인함).
+    var beforeRejecting: @Sendable () -> Void = {}
 
     init(gated: Bool) {
         self.gated = gated
@@ -130,6 +132,7 @@ private final class FakeHermes: @unchecked Sendable {
                 validCookie = renewal
                 return .response(status: 200, headers: ["Set-Cookie": "\(renewal); Path=/; HttpOnly"], body: Data(meJSON.utf8))
             }
+            if !authorized { beforeRejecting() }
             return authorized ? .json(200, meJSON) : .json(401, "{\"error\":\"unauthenticated\",\"detail\":\"Unauthorized\"}")
         case ("GET", "/api/auth/providers"): return .json(200, providersJSON)
         case ("POST", "/auth/password-login"):
@@ -193,6 +196,11 @@ struct HejoConnectorTests {
         guard case .authRequired(let requirement) = rejected.state else { Issue.record("\(rejected.state)"); return }
         #expect(requirement.reason == .credentialRejected)
         #expect(try stale.load() == nil)
+
+        fake.beforeRejecting = { try? stale.save(.sessionCookie("hermes_session_at=tok_example_1")) }
+        try stale.save(.sessionCookie("hermes_session_at=expired"))
+        _ = await connector(fake, stale).connect()
+        #expect(try stale.load() == .sessionCookie("hermes_session_at=tok_example_1"), "거부된 뒤 새로 로그인한 값은 지우지 않는다")
 
         let valid = InMemoryCredentialStore(.sessionCookie("hermes_session_at=tok_example_1"))
         let connected = await connector(FakeHermes(gated: true), valid).connect()

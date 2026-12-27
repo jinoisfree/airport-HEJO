@@ -20,7 +20,7 @@ from itertools import chain, repeat
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable
 
-from .auto_turns import AutoTurns, Feed, Submission, finished_turns, pending_rows
+from .auto_turns import AutoTurns, Feed, Submission, finished_turns, lost, pending_rows
 from .gateway_frames import REASONING_TO_HERMES, usage_from_payload, usage_total_from_frame, usage_total_from_info
 from .hermes_gateway import (
     ATTACH_TIMEOUT_SECONDS,
@@ -299,11 +299,9 @@ class GatewayRunner:
 
     async def _clear_unknown(self, profile: str, stored: str, state: SessionState, rows: dict[str, dict[str, Any]]) -> bool:
         """결과 모름(게이트웨이가 갑자기 꺼져 끝을 모름)으로 줄을 막은 HEJO의 접수를 푼다. 다시 실행되지 않는다. 다른 화면의 것이 남으면
-        거짓이다. 자동 접수는 Hermes가 정리하므로 세지 않는다."""
+        거짓이다."""
         clear = True
-        for row in rows.values():
-            if row.get("status") != "unknown" or row.get("automation") is True:
-                continue
+        for row in filter(lost, rows.values()):
             if hejo_delivery(row.get("input_id")) is None:
                 clear = False
                 continue
@@ -425,8 +423,10 @@ class GatewayRunner:
                         return
                     continue
                 if params.get("type") == "session.info":
-                    status = self._turns.session(profile, stored).rows.get(own.admission, {}).get("status")
-                    if status == "unknown" or status == "queued" and (params.get("payload") or {}).get("queue_held"):
+                    rows = self._turns.session(profile, stored).rows
+                    status = rows.get(own.admission, {}).get("status")
+                    stuck = (params.get("payload") or {}).get("queue_held") or any(lost(row) for row in rows.values())
+                    if status == "unknown" or status == "queued" and stuck:
                         rejoin = admitted = True  # 끝을 Hermes도 모르거나 줄이 멈췄다. 완료 이벤트가 오지 않으므로 기록을 보고 푼다
                         continue
                 if own.admission and params.get("admission_id") and params["admission_id"] != own.admission:
@@ -550,6 +550,10 @@ class GatewayRunner:
             except (HermesUnavailable, HermesError) as exc:
                 if not patient:
                     return ended("error", error=error)
+                if own.stop:  # 화면에서는 이미 끝났다. 기록을 읽을 때까지 기다리면 다음 글이 막힌다. 줄에 남은 것이 보이면 취소한다
+                    left = (row["admission_id"] for row in self._turns.session(profile, stored).rows.values() if row.get("input_id") == own.delivery)
+                    await self.pool.wait(self._admit(profile, stored, state, own, own.admission or next(left, None)))
+                    return ended("interrupted")
                 if exc.reason == "not_found":
                     return ended("error", error="이 주제의 Hermes 대화가 없어졌습니다. 새 주제를 열어 주세요.")
                 if isinstance(exc, HermesUnavailable) and await self._dismissed(profile):

@@ -39,6 +39,11 @@ def pending_rows(source: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return _by_id(source.get("pending"), "admission_id")
 
 
+def lost(row: dict[str, Any]) -> bool:
+    """결과 모름으로 줄을 막은 접수인가. 자동 접수는 Hermes가 정리하므로 세지 않는다."""
+    return row.get("status") == "unknown" and row.get("automation") is not True
+
+
 class Finished(NamedTuple):
     """대화 기록에서 읽은 끝난 차례. `delivery`도 `auto`도 없으면 다른 화면에서 친 글이다."""
 
@@ -151,7 +156,7 @@ class Submission:
 
     delivery: str
     admission: str | None = None  # 영수증이나 대기 목록의 행을 보기 전에는 모른다
-    stop: bool = False            # 영수증을 받으면 바로 취소한다
+    stop: bool = False            # 사용자가 중단했다. 접수번호를 알면 바로 취소하고, 다시 접수하거나 기다리지 않는다
     heard: bool = True            # `run_turn`이 아직 듣고 있다
 
 
@@ -325,12 +330,12 @@ class AutoTurns:
         if state.generation is None:
             raise HermesError("session.interrupt: 실행 세대를 모릅니다.")
         s = self.session(profile, stored)
-        queued = [own for own in s.issued.values() if own.heard and own.admission not in s.past]
-        marked = [own for own in queued if own.admission is None and not own.stop]
+        heard = [own for own in s.issued.values() if own.heard]
+        marked = [own for own in heard if not own.stop]
         for own in marked:
             own.stop = True
         calls = [self.once(profile, stored, "prompt.cancel", session_id=state.effective_id, admission_id=own.admission)
-                 for own in queued if own.admission is not None]
+                 for own in heard if own.admission is not None and own.admission not in s.past]
         calls.append(self.once(profile, stored, "session.interrupt", session_id=state.effective_id, execution_generation=state.generation))
         for result in await asyncio.gather(*calls, return_exceptions=True):  # 하나가 실패해도 나머지는 멈춘다
             if isinstance(result, BaseException):

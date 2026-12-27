@@ -204,7 +204,7 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
 
     var hasUnsentWork: Bool {
         texts.values.contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-            || photoDrafts.values.contains { !$0.isEmpty }
+            || photoDrafts.values.contains { !$0.isEmpty } || !cardDrafts.isEmpty
     }
 
     // MARK: 목록

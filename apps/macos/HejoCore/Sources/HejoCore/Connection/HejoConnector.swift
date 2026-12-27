@@ -118,7 +118,7 @@ public struct HejoConnector: Sendable {
         do {
             try await hermes.verifyAuthentication()
         } catch HejoError.unauthorized {
-            try store.delete()
+            if try store.load() == credential { try store.delete() }  // 확인하는 사이 새로 로그인했으면 그 값은 지우지 않는다
             return try await loginRequired(.credentialRejected)
         }
 

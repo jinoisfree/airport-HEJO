@@ -74,6 +74,8 @@ final class MockGate: @unchecked Sendable {
 
 final class MockHejoServer: HTTPTransport, @unchecked Sendable {
     static let mount = "/api/plugins/hejo_app"
+    /// 이 서버의 DB. 앱은 이 값이 같은 개발실을 함께 비우므로, 나란히 도는 시험끼리 겹치지 않게 서버마다 다르다.
+    let epoch = UUID().uuidString
     typealias Responder = @Sendable (MockRequest) -> MockReply
 
     private let lock = NSLock()

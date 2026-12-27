@@ -988,19 +988,20 @@ async def test_question_is_not_sent_behind_another_screens_lost_turn(fake_gatewa
     assert fake_gateway.calls_of("prompt.submit") == fake_gateway.calls_of("prompt.resolve_unknown") == []  # 남의 것은 풀지 않는다
 
 
+@pytest.mark.parametrize("connected", [False, True])
 @pytest.mark.parametrize("refused", [False, True])
 @async_test
-async def test_question_blocked_by_another_screens_lost_turn_never_runs_after_it_is_closed(fake_gateway, gateway_pool, refused):
+async def test_question_blocked_by_another_screens_lost_turn_never_runs_after_it_is_closed(fake_gateway, gateway_pool, refused, connected):
     s = await Scene.open(fake_gateway, gateway_pool)
     other = await s.typed(Hold(s.gate()))
     await s.running()
     fake_gateway.script("mira", Complete("내 답"))
     turn = asyncio.create_task(collect(s.runner, s.ref, "dlv_1"))
-    await until(lambda: s.session.queue)
+    await until(lambda: s.admission() and s.session.queue)
     if refused:
         fake_gateway.troubles["prompt.cancel"] = [(Refusal(4001, "storage_unavailable"), False)] * 1000
     async with asyncio.timeout(10):
-        await asyncio.to_thread(fake_gateway.crash)
+        await asyncio.to_thread(fake_gateway.crash, connected=connected)
         if refused:  # 취소를 확인하지 못했으면 닫지 않는다. 줄이 풀리면 그 답을 받는다
             await until(lambda: len(fake_gateway.calls_of("prompt.cancel")) > 3)
             assert not turn.done()
@@ -1013,18 +1014,19 @@ async def test_question_blocked_by_another_screens_lost_turn_never_runs_after_it
     assert runs(s.session) == refused and fake_gateway.calls_of("prompt.resolve_unknown") == []
 
 
+@pytest.mark.parametrize("connected", [False, True])
 @async_test
-async def test_question_waits_behind_an_auto_turn_lost_in_a_crash(fake_gateway, gateway_pool):
+async def test_question_waits_behind_an_auto_turn_lost_in_a_crash(fake_gateway, gateway_pool, connected):
     """자동 차례의 결과 모름은 Hermes가 스스로 정리한다. 내 질문은 줄에 그대로 두고 기다린다."""
     s = await Scene.open(fake_gateway, gateway_pool)
     auto = await s.auto(Hold(s.gate()))
     await s.running()
     fake_gateway.script("mira", Complete("내 답"))
     turn = asyncio.create_task(collect(s.runner, s.ref, "dlv_1"))
-    await until(lambda: s.session.queue)
+    await until(lambda: s.admission() and s.session.queue)
     async with asyncio.timeout(10):
-        await asyncio.to_thread(fake_gateway.crash)
-        await until(lambda: "_recovered" in s.kinds)
+        await asyncio.to_thread(fake_gateway.crash, connected=connected)
+        await until(lambda: s.kinds[-1:] == ["session.info"] if connected else "_recovered" in s.kinds)
         await s.settled(auto)
         assert ends(await turn) == [("complete", "내 답", None)]
     assert fake_gateway.calls_of("prompt.cancel") == fake_gateway.calls_of("prompt.resolve_unknown") == []
@@ -1044,19 +1046,11 @@ async def test_question_whose_end_hermes_lost_while_connected(fake_gateway, gate
             fake_gateway._record(s.session, "assistant", content="남아 있던 답", finish_reason="stop")  # noqa: SLF001
         return result
 
-    async def lose():
-        s.session.pump.cancel()
-        await asyncio.gather(s.session.pump, return_exceptions=True)
-        s.session.running = False
-        for item in s.session.rows.values():
-            item["status"] = "unknown"
-        await fake_gateway._publish_pending(s.session)  # noqa: SLF001
-
     monkeypatch.setattr(fake_gateway, "_call", call)
     turn = asyncio.create_task(collect(s.runner, s.ref, "dlv_1", seen))
     async with asyncio.timeout(10):
         await seen.wait()
-        await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(lose(), fake_gateway._loop))  # noqa: SLF001
+        await asyncio.to_thread(fake_gateway.crash, connected=True)
         events = await turn
     assert ends(events) == [("complete", "남아 있던 답", None) if answered else ("error", "", CRASHED)]
     assert runs(s.session) == len(fake_gateway.calls_of("prompt.resolve_unknown")) == 1
@@ -1154,6 +1148,40 @@ async def test_interrupted_question_that_never_arrived_is_not_sent_again(fake_ga
         fake_gateway.script("mira", Complete("다음 답"))
         assert ends(await collect(s.runner, s.ref, "dlv_2")) == [("complete", "다음 답", None)]
     assert len(fake_gateway.calls_of("prompt.submit")) == sent + 1 and runs(s.session) == 0
+
+
+@pytest.mark.parametrize("sent", ["never", "queued", "lost"])
+@async_test
+async def test_interrupted_question_ends_even_if_its_record_cannot_be_read(fake_gateway, gateway_pool, sent):
+    """접수됐는지 모르거나 끝을 모르는 글을 중단했는데 대화 기록이 계속 읽히지 않는다. 기다리지 않고 끝나고, 줄에 남은 것은 취소한다."""
+    s = await Scene.open(fake_gateway, gateway_pool)
+    unread = [(Refusal(4001, "storage_unavailable"), False)] * 1000
+    if sent == "lost":
+        fake_gateway.script("mira", Delta("앞"), Hold(s.gate()))
+    else:
+        if sent == "queued":
+            await s.auto(Hold(s.gate()))
+            await s.running()
+        fake_gateway.trouble("prompt.submit", "storage_unavailable", after=sent == "queued")
+    seen = asyncio.Event()
+    turn = asyncio.create_task(collect(s.runner, s.ref, "dlv_1", seen))
+    async with asyncio.timeout(10):
+        await (seen.wait() if sent == "lost" else until(lambda: fake_gateway.calls_of("prompt.submit")))
+        fake_gateway.troubles["session.resume"] = unread
+        if sent == "lost":
+            await asyncio.to_thread(fake_gateway.crash, connected=True)
+        tries = len(fake_gateway.calls_of("session.resume"))
+        await until(lambda: len(fake_gateway.calls_of("session.resume")) > tries + 2)
+        assert not turn.done()
+        while True:  # 놓친 이벤트를 잇는 순간이면 닿지 않는 것으로 답한다
+            try:
+                await asyncio.to_thread(s.runner.interrupt, s.ref)
+                break
+            except HermesUnavailable:
+                continue
+        assert ends(await turn) == [("interrupted", "", None)]
+    assert runs(s.session) == (sent == "lost") and s.session.queue == []
+    assert len(fake_gateway.calls_of("prompt.cancel")) == (sent != "never")
 
 
 @async_test

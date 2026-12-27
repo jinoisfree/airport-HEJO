@@ -97,7 +97,7 @@ enum Fixture {
     static func pendingList(_ items: [String]) -> String { #"{"items":[\#(items.joined(separator: ","))],"count":\#(items.count),"truncated":false}"# }
 
     /// `epoch`가 다르면 앱은 다른 서버로 본다.
-    static func health(epoch: String = "a1b2") -> String {
+    static func health(epoch: String) -> String {
         #"{"plugin":"hejo_app","version":"1.0.0","contract_version":"1","schema_version":2,"db_epoch":"\#(epoch)"}"#
     }
 
@@ -105,7 +105,7 @@ enum Fixture {
     static func installStandard(_ server: MockHejoServer) {
         server.route("GET", "/api/status", .ok(#"{"version":"1.0.2","auth_required":true,"profiles":["default"]}"#))
         server.route("GET", "/api/auth/me", .ok(#"{"user_id":"user_example_1","email":"user@example.com","display_name":"Example User","org_id":null,"provider":"example-password","expires_at":null}"#))
-        server.plugin("GET", "/health", .ok(health()))
+        server.plugin("GET", "/health", .ok(health(epoch: server.epoch)))
         server.plugin("GET", "/head", .ok(ControlRoomScene.head(assigned: false)))
         server.plugin("GET", "/projects") { request in
             if request.query["after"] == "cur_p2" { return .ok(page([project("proj_c", "블로그 연재", lead: nil, members: [member("mira", "Mira", role: "writer")])])) }

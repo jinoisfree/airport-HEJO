@@ -319,20 +319,25 @@ class FakeGateway:
         (접수는 됐고 응답만 잃음). 여러 번 부르면 차례로 쓴다."""
         self.troubles.setdefault(method, []).append((Refusal(4001, reason, data) if reason else None, after))
 
-    def crash(self) -> None:
-        """게이트웨이가 갑자기 꺼졌다 켜진 뒤의 모습: 돌던 접수는 결과 모름(`unknown`)이 되고 그 답은 기록에 없으며, 모든 연결이 끊긴다."""
+    def crash(self, *, connected: bool = False) -> None:
+        """게이트웨이가 갑자기 꺼졌다 켜진 뒤의 모습: 돌던 접수는 결과 모름(`unknown`)이 되고 그 답은 기록에 없으며, 모든 연결이 끊긴다.
+        `connected`면 끝을 적지 못했을 뿐이다: 연결은 그대로이고 바뀐 대기 목록이 온다."""
         async def lose() -> None:
             for session in self.sessions.values():
                 if session.pump is not None:
                     session.pump.cancel()
                     await asyncio.gather(session.pump, return_exceptions=True)
-                session.running, session.epoch, session.ring = False, uuid.uuid4().hex[:8], []
+                session.running = False
                 session.prompts.clear()
                 session.prompt_meta.clear()
                 for row in session.rows.values():
                     if row["status"] == "started":
                         row["status"] = "unknown"
-            for ws in list(self._conns):
+                if connected:
+                    await self._publish_pending(session)
+                else:
+                    session.epoch, session.ring = uuid.uuid4().hex[:8], []
+            for ws in [] if connected else list(self._conns):
                 await ws.close()
 
         asyncio.run_coroutine_threadsafe(lose(), self._loop).result(10)

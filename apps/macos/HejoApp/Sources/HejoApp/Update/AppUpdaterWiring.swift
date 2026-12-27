@@ -24,7 +24,7 @@ extension AppUpdater {
         hasUnsentWork = {
             Self.hasUnsentWork(
                 isSending: model.isSending, inCall: model.voiceCall.phase.isInCall, drafts: Array(model.drafts.values),
-                newTopic: model.topicStart, artifact: model.artifacts.editing,
+                newTopic: model.topicStart, artifact: model.artifacts.editing, newArtifact: model.artifactScreen.create.text,
                 inStudio: TopicDeletionNotice.studios.contains { $0.hasUnsentWork })
         }
         canInstallQuietly = { [weak terminal, weak self] in
@@ -61,10 +61,11 @@ extension AppUpdater {
     /// 앱을 끝내면 사라질 것이 있다: 보내는 중이거나 통화 중이거나, 어느 주제·새 주제 카드·아티팩트·개발실이든
     /// 쓰던 글·첨부(올리는 중 포함)가 있다.
     nonisolated static func hasUnsentWork(
-        isSending: Bool, inCall: Bool, drafts: [TopicDraft], newTopic: TopicStartCard?, artifact: ArtifactEditDraft?, inStudio: Bool
+        isSending: Bool, inCall: Bool, drafts: [TopicDraft], newTopic: TopicStartCard?, artifact: ArtifactEditDraft?, newArtifact: String,
+        inStudio: Bool
     ) -> Bool {
         isSending || inCall || inStudio || newTopic?.hasContent == true || artifact?.isDirty == true
-            || drafts.contains { !$0.text.isEmpty || !$0.attachments.isEmpty }
+            || !ArtifactPickText.trimmed(newArtifact).isEmpty || drafts.contains { !$0.text.isEmpty || !$0.attachments.isEmpty }
     }
 
     /// 자동 설치해도 되는 조용한 때: 터미널과 내부 설정이 닫혀 있고 사라질 것이 없다.

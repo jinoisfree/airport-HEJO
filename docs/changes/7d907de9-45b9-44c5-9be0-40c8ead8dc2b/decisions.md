@@ -105,7 +105,7 @@
 
 **D3·D5 끊김 (adapter.py, hermes_gateway.py).**
 - `_submit`을 `_prompt_params`(첨부를 올려 내용을 만듦)와 보내기로 나누고, 만든 내용을 들고 있는다.
-- 보내는 중에 연결이 끊기거나 저장소 바쁨·내부 오류가 오면 실패로 닫지 않고 `_rejoin`으로 보낸다. 끊김 이벤트, 이어 듣기의 시작, 내 행이 결과 모름(`unknown`)이거나 줄 선 채 줄이 멈춘(`queue_held`) `session.info`도 같은 함수를 부른다.
+- 보내는 중에 연결이 끊기거나 저장소 바쁨·내부 오류가 오면 실패로 닫지 않고 `_rejoin`으로 보낸다. 끊김 이벤트, 이어 듣기의 시작, 내 행이 결과 모름(`unknown`)이거나, 줄 서 있는데 줄이 멈췄거나(`queue_held`) 자동 접수가 아닌 다른 접수의 결과 모름이 막고 있는 `session.info`도 같은 함수를 부른다.
 - `_rejoin`이 대기 목록에서 내 행을 찾으면 그 행의 `admission_id`를 `own.admission`과 `run_turn`이 이벤트를 거르는 번호로 함께 쓴다. 영수증 없이 이어 들을 때 이것이 없으면 앞서 도는 다른 차례의 완료를 내 답으로 받고, 줄 선 동안 중단해도 Hermes의 접수가 취소되지 않는다.
 - `_rejoin`의 순서: 대기 목록의 내 행 → 끝난 기록이면 그 답으로 완료 → 중단한 글이면 중단으로 끝냄(다시 접수하지 않는다) → 번호도 모르고 내용을 들고 있으면 같은 내용으로 다시 접수 → 내용이 없으면 `NotSubmitted`. 대화 기록까지 든 `session.resume`을 받는다(없으면 허락 카드가 다시 뜨지 않는다).
 - **이미 접수된 번호.** 접수(처음이든 다시든)의 결과가 이미 접수됐다는 뜻이면, 곧 영수증이 `terminal`이거나 `admission_conflict`이고 `data.field`가 `request_id`면, 다시 접수하지 않고 `_rejoin`을 한 번 더 부른다. 대기 목록에 있으면 이어 듣고, 기록에 답이 있으면 완료하고, 둘 다 없으면 실패로 닫는다. 이때는 `NotSubmitted`를 내지 않는다(끝없이 되풀이된다). 내용이 달라지는 때는 앞서 보낸 접수가 새 프로세스가 붙은 뒤에야 도착했고 그 사이 맥락이나 첨부 이름이 달라진 경우다.
@@ -115,6 +115,7 @@
 - **화면에서만 멈춘 차례.** Hermes에서 계속 돌다가 허락을 기다리면 다음 글이 그 뒤에서 막힌다. 새 글을 접수하기 직전에 대기 목록에 남은 다른 HEJO 전달을 `prompt.cancel`로 취소한다. HEJO는 세션마다 하나씩만 내므로 남은 것은 버린 차례뿐이다. 이를 위해 끝난 접수의 행은 완료 이벤트에서 바로 목록에서 뺀다.
 - **끊긴 순간의 자동 허락(engine.py).** 이미 허용한 요청에 자동으로 답하다 끊기면 전달을 닫지 않고 카드를 되돌려 사용자가 답하게 한다. 깨우기의 거절도 전하지 못하면 기록만 남기고 이어 듣는다.
 - 대신 사용자가 멈출 수 있어야 한다. 다시 붙는 중이거나 살아 있는 연결에서 놓친 이벤트를 잇는 중이면(후속 답도 같다) `runner.interrupt`는 Hermes를 부르거나 잠금(`state.gate`)을 기다리지 않고 바로 `HermesUnavailable`을 낸다(기다리면 붙기 30초와 요청 120초에 걸려 앱의 15초를 넘는다). 엔진은 중단에서 난 `HermesUnavailable`이면 전달을 중단으로 닫고 그 전달의 작업도 취소한다(그대로 두면 세션 잠금을 계속 잡는다). 이때는 중단이 이루어진 것이므로 보고 전달의 사용자 중단 표시(`head.stopping`)를 되돌리지 않는다(되돌리면 다음 시작 때 그 보고를 새 번호로 다시 보낸다). 되돌리는 것은 전달을 닫지 않는 다른 오류뿐이다. 문구는 'Hermes에 연결되지 않아 화면에서만 멈췄습니다.'
+- 중단에 성공했으면 듣고 있던 전달 모두에 중단 표시(`own.stop`)가 남는다. 그 뒤 `_rejoin`이 기록을 읽지 못하면 되풀이하지 않고 끝내 세션 잠금을 놓는다. 대기 목록에 내 행이 보이면 먼저 취소한다. 되풀이 사이 쉬는 시간(최대 30초)은 기다린다.
 - 지우는 코드: `GATEWAY_RECONNECT_ATTEMPTS`, `RECONNECT_BACKOFF_SECONDS`, 횟수 검사.
 - 예외: 금고 도구를 쓴 답은 끊기면 지금처럼 '업무 결과를 확인할 수 없습니다'로 닫힌다.
 
@@ -205,10 +206,11 @@
 ### C. 맥 앱 연결
 **C1.** `TerminalModel`의 `retry` 작업 하나. 처음 연결에 실패하면 이미 있는 `EventResubscribePolicy`가 정하는 간격(1~30초)으로 다시 연결한다. 다시 시도할지도 그 판단을 그대로 쓴다. 새 결과를 반영할 때, 직접 연결할 때, 끌 때 취소한다. 재시도 동안 화면 상태는 바꾸지 않는다.
 
-**C2.** HejoCore의 `SessionTransport` 하나가 모든 요청에 지금 쿠키를 싣고, 응답의 새 쿠키를 받아 저장한다. 이미 가진 이름이고 비지 않았고 만료되지 않은 것만, 보낸 쿠키가 지금 쿠키와 저장된 쿠키와 같을 때만 바꾼다. 만드는 곳은 `HejoConnector` 한 곳이다. `sendVault`를 `HTTPTransport`의 요구 사항으로 올리고 확장에 `send`를 부르는 기본 구현을 둔다(시험용 전송은 고치지 않는다). `SessionTransport`는 감싼 전송의 `sendVault`로 직접 넘긴다. 전송 종류를 가르던 갈래 셋을 지운다. 같은 커밋에서 기기 열쇠의 쿠키 부분을 지워 주소만 남기고, `DeviceCoordinator`는 연결 번호가 바뀔 때만 채널을 새로 만든다. 옛 기기 허용은 옮기지 않는다(업데이트 뒤 한 번 다시 켠다. `CHANGELOG`에 적는다).
+**C2.** HejoCore의 `SessionTransport` 하나가 모든 요청에 지금 쿠키를 싣고, 응답의 새 쿠키를 받아 저장한다. 이미 가진 이름이고 비지 않았고 만료되지 않은 것만, 보낸 쿠키가 지금 쿠키와 저장된 쿠키와 같을 때만 바꾼다. 만드는 곳은 `HejoConnector` 한 곳이다. 연결할 때 401을 받으면 확인한 값이 아직 저장돼 있을 때만 지운다. **받아들인 틈**: 저장된 값을 확인하고 쓰는 두 줄 사이에 로그아웃이나 새 로그인이 끼면 앞의 로그인이 되살아날 수 있다. 키체인에 조건부 저장이 없어 막으려면 잠금 하나를 로그인 경로 전체에 둘러야 한다. `sendVault`를 `HTTPTransport`의 요구 사항으로 올리고 확장에 `send`를 부르는 기본 구현을 둔다(시험용 전송은 고치지 않는다). `SessionTransport`는 감싼 전송의 `sendVault`로 직접 넘긴다. 전송 종류를 가르던 갈래 셋을 지운다. 같은 커밋에서 기기 열쇠의 쿠키 부분을 지워 주소만 남기고, `DeviceCoordinator`는 연결 번호가 바뀔 때만 채널을 새로 만든다. 옛 기기 허용은 옮기지 않는다(업데이트 뒤 한 번 다시 켠다. `CHANGELOG`에 적는다).
 
 **C3.** 쓰던 것을 비우는 줄들을 `dropWork()`로 옮긴다. 부르는 곳은 연결한 서버의 `health.dbEpoch`가 전과 다를 때와 연결 해제·종료(`stopSession()` 다음)뿐이다.
-- 옮기는 것: `presentation.resetSession()`, `drafts`, `draftHeads`, `dropSends()`, `overlay = nil`, `readingPositions`, `devRooms.reset()`, `generalReturn` 비우기. `stopSession()`에는 `presentation.invalidateLoad()`만 남기고 연결마다의 상태(`browserNoteTracker`, `readReporter` 등)는 그대로 둔다. `TerminalModel.swift` 1356줄의 `lastHeadTopic = nil`을 지운다.
+- 옮기는 것: `presentation.resetSession()`, `drafts`, `draftHeads`, `dropSends()`, `overlay = nil`, `readingPositions`, `devRooms.reset()`, 아티팩트 만들기 창의 글, `generalReturn` 비우기. `stopSession()`에는 `presentation.invalidateLoad()`만 남기고 연결마다의 상태(`browserNoteTracker`, `readReporter` 등)는 그대로 둔다. `TerminalModel.swift` 1356줄의 `lastHeadTopic = nil`을 지운다.
+- 새 주제 카드(`TopicStartCard`)는 연 프로젝트와 그때의 헤드를 갖는다. 다시 이어진 뒤 다른 프로젝트가 골라져 있으면(가계부에서 쓰던 글, 사라진 프로젝트) 보내기를 막고 카드에 까닭을 보인다. 이미 보낸 요청은 프로젝트가 정해져 있어 그대로 다시 보낼 수 있다. 헤드가 바뀌었다는 안내도 같은 자리(`topicStartWarning`)에 보인다.
 - 끊길 때 보던 자리를 이미 있는 `generalReturn`에 적는다. 고른 프로젝트가 있고 가계부가 아닐 때만 적는다. 다시 이어지면 `selectProject(id, topic:)`로 그것을 연다. 관제실은 목록에 없어도 이 길로 열린다. 서버가 없다고 하면 첫 프로젝트로 간다.
 - 보내기와 첨부에서 연결 번호를 견주던 곳을 지운다. `post`도 서버가 받았다고 답했으면 연결 번호와 상관없이 보낸 것으로 본다.
 - Hermes는 로그인한 사람을 모두 한 소유자로 다루므로 계정은 견주지 않는다.
@@ -239,7 +241,7 @@
 
 **U1.** `VaultConsentCard`에서 `operation`과 사라질 때의 취소를 지운다. 두 번 누름은 이미 있는 검사가 막는다.
 
-**U2.** `hasUnsentWork` 하나에 통화 중, 새 주제 카드의 글, 고치던 아티팩트, 개발실의 글을 더한다. 개발실은 `TopicDeletionNotice`의 약한 참조 목록에서 `hasUnsentWork`를 본다(이름과 뜻은 OMAC이 바꾸지 않는다). 묻는 글은 하나다.
+**U2.** `hasUnsentWork` 하나에 통화 중, 새 주제 카드의 글, 고치던 아티팩트, 아티팩트 만들기 창의 글, 개발실의 글과 카드에 고르거나 적던 답을 더한다. 개발실은 `TopicDeletionNotice`의 약한 참조 목록에서 `hasUnsentWork`를 본다(이름과 뜻은 OMAC이 바꾸지 않는다). 묻는 글은 하나다.
 
 **plugin-11.** `basesync.pushed(checkout, branch, commit)`이 원격을 새로 읽어 그 커밋이 들어 있는지만 본다. 읽지 못하면 '모름'이다. 지문은 남기지 않는다.
 

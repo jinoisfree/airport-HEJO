@@ -579,7 +579,7 @@ import Testing
 
 /// 실제 터미널 창에 이은 자동 설치. 조용한지는 앱이 스스로 판단한다(`canInstallQuietly`를 바꾸지 않는다).
 @Suite(.serialized, .oneWindow) @MainActor struct UnsentWorkUpdateTests {
-    enum Work: CaseIterable { case call, newTopic, artifact, studio }
+    enum Work: CaseIterable { case call, newTopic, artifact, newArtifact, studio, studioCard }
 
     /// 앱을 끝내면 사라질 것 하나를 만들고, 그것을 없애는 동작을 돌려준다.
     private func begin(_ work: Work, in model: TerminalModel) async -> @MainActor () -> Void {
@@ -603,6 +603,15 @@ import Testing
             model.artifacts.editing = ArtifactEditDraft(
                 artifactID: "art_1", kind: .document, baseVersion: 1, original: "처음 글", text: "고친 글")
             return { model.artifacts.editing = nil }
+        case .newArtifact:
+            model.artifactScreen.create.text = "표로 만들어 줘"
+            return { model.artifactScreen.create = ArtifactCreateDraft() }
+        case .studioCard:
+            let studio = StudioWorkspaceModel(client: FakeStudioSessionClient(), inbox: StudioDevRoomInbox())
+            await studio.configure(developer: "dev", server: "server-1")
+            let key = StudioCardDraftKey(job: "j1", kind: .question, card: "q-1")
+            studio.cardDrafts.keep("쓰던 답", for: key)
+            return { studio.cardDrafts.clear(key) }
         case .studio:
             let studio = StudioWorkspaceModel(client: FakeStudioSessionClient(), inbox: StudioDevRoomInbox())
             await studio.configure(developer: "dev", server: "server-1")
