@@ -778,6 +778,34 @@ async def test_a_phone_apple_no_longer_knows_is_removed(hermes_home, status):
         assert w.rows() == [] and w.listeners == 0
 
 
+@pytest.mark.parametrize("statuses, stays", [
+    ([403, 400], False), ([403, 201, 403], True), ([403, 503, 403], True), ([403, 503, 403, 403], False), ([503, 503, 503], True),
+])
+@async_test
+async def test_a_phone_refused_twice_in_a_row_is_removed(hermes_home, statuses, stays):
+    async with world(hermes_home) as w:
+        refused, _ = await w.hidden("refused")
+        for number, status in enumerate(statuses):
+            w.apple.replies = [(status, None)] * (3 if status == 503 else 1)  # 닿지 못하면 두 번 더 보낸다
+            w.finish(f"msg_{number}")
+            await w.time.advance(120)
+        assert len(w.rows()) == w.listeners == int(stays)
+        assert (await w.presence(refused, True) == NONE) is not stays  # 앱은 이 답을 보고 꺼졌다고 알린다
+
+
+@async_test
+async def test_a_refused_phone_is_counted_alone_and_across_a_restart(hermes_home):
+    async with world(hermes_home) as w:
+        _, device = await w.hidden("a")
+        other, _ = await w.hidden("b")
+        for _ in range(2):
+            w.apple.replies = [(403, None)]
+            assert await w.test(device["id"]) == {"sent": False, "reason": "rejected"}
+            await w.restart()
+        assert [row["endpoint"] for row in w.rows()] == [other.endpoint]
+        assert await w.test(device["id"]) == {"sent": False, "reason": "unknown"}
+
+
 @async_test
 async def test_a_late_gone_answer_keeps_the_registration_enabled_meanwhile(hermes_home):
     async with world(hermes_home) as w:

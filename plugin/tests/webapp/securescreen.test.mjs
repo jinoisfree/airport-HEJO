@@ -273,12 +273,22 @@ test('글자 값은 상태에 남지 않고 형식이 틀리면 보내지 않는
   await env.last().fail(LOST);
   assert.ok(env.states.length > 3);
   assert.ok(env.states.every((state) => !state.includes('493817')));
-  for (const bad of ['', '가\n나', '\u2028', 'a'.repeat(65), '\ud800']) {
+  for (const bad of ['', '가\r나', '\0', '\u2028', '\u2029', 'a'.repeat(2001), '\ud800']) {
     assert.equal(env.screen.text(bad), false);
-    assert.match(env.view().error, /형식/);
+    assert.match(env.view().error, /형식.*2,000자까지/);
   }
   await env.last().ok(frame('f2'));
-  assert.equal(env.screen.text('😀'.repeat(64)), true, '글자 수는 유니코드 문자로 센다');
+  assert.equal(env.screen.text('😀'.repeat(2000)), true, '글자 수는 유니코드 문자로 센다');
+});
+
+test('65자가 넘는 글과 줄바꿈·탭이 그대로 한 번에 간다', async () => {
+  const env = setup();
+  await env.live();
+  const text = `${'가'.repeat(65)}\n\t둘째 줄\n`;
+  assert.equal(env.screen.text(text), true);
+  await settle();
+  assert.deepEqual(env.last().body, { frame_id: 'f1', text });
+  assert.equal(env.view().error, null);
 });
 
 test('누름은 사용자가 본 것과 같은 그림에만 보낸다', async () => {

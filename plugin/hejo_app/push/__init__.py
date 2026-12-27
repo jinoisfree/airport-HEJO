@@ -301,11 +301,12 @@ class Push:
         outcome = _outcome(status)
         if outcome == "sent":
             self.book.sent(device.id)
-        elif outcome == "gone":
-            self.book.drop(device.id)
-            self._sync()
         else:
-            self.book.failed(device.id, outcome)
+            if outcome == "gone":
+                self.book.drop(device.id)
+            else:
+                self.book.failed(device.id, outcome)  # 두 번 이어진 거절이면 등록이 사라진다
+            self._sync()
         return outcome, _seconds(retry_after)
 
     async def _post(self, url: str, headers: dict[str, str], body: bytes) -> tuple[int, str | None]:

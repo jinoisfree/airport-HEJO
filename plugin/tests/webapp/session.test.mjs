@@ -4,7 +4,7 @@ import { ApiError } from '../../dashboard/webapp/js/api.js';
 import { LIMITS } from '../../dashboard/webapp/js/contract.js';
 import { createEventStream } from '../../dashboard/webapp/js/events.js';
 import { createOutbox } from '../../dashboard/webapp/js/outbox.js';
-import { createSession } from '../../dashboard/webapp/js/session.js';
+import { createSession, watchVersion } from '../../dashboard/webapp/js/session.js';
 import { answerTopic, createStore } from '../../dashboard/webapp/js/store.js';
 
 const settle = async () => { for (let i = 0; i < 3; i += 1) await new Promise((resolve) => { setImmediate(resolve); }); };
@@ -59,9 +59,17 @@ function setup(overrides = {}) {
     return on[name](...args);
   }]));
   const streams = [];
+  const asked = [];
+  const copied = [];
   const store = createStore();
+  const ui = {
+    /** 확인 창. `agree()`나 `refuse()`로 답한다. */
+    confirm: (question) => new Promise((resolve) => { asked.push({ ...question, agree: () => resolve(true), refuse: () => resolve(false) }); }),
+    toast: () => {},
+  };
   const session = createSession({
-    api, store,
+    api, store, ui,
+    window: { navigator: { clipboard: { writeText: async (text) => { copied.push(text); } } } },
     createEventStream(handlers) {
       const stream = { handlers, log: [], start() { this.log.push('start'); }, stop() { this.log.push('stop'); }, wake() { this.log.push('wake'); }, lastId: () => null };
       streams.push(stream);
@@ -69,7 +77,7 @@ function setup(overrides = {}) {
     },
   });
   const env = {
-    api, on, calls, store, session, streams,
+    api, on, calls, store, ui, session, streams, asked, copied,
     get state() { return store.get(); },
     get stream() { return streams.at(-1); },
     count: (name) => calls.filter((call) => call[0] === name).length,
@@ -904,6 +912,85 @@ test('삭제하면 어디서나 빠지고, 늦은 목록과 이벤트가 되살�
   assert.deepEqual([env.state.topicId, env.state.topics.items.map((item) => item.id)], ['t1', ['t1']]);
   assert.deepEqual([env.state.pending, env.state.cardTopicIds, env.state.cardProjects, env.state.drafts, env.state.unread], [[], [], {}, {}, {}]);
   assert.deepEqual(gone, ['t2'], '상태 밖에 가진 것(첨부)을 지울 수 있게 한 번 알린다');
+  assert.deepEqual(env.asked, [], '스스로 지운 주제의 글은 다시 묻지 않는다');
+});
+
+test('다른 기기에서 지워진 주제에 쓰던 글과 못 보낸 글은 한 번 보이고, 누르면 복사한다', async () => {
+  const gone = () => { throw fail('not_found', 'topic_not_found'); };
+  const env = await setup().ready();
+  env.session.setDraft('t2', { text: '쓰던 글', to: [] });
+  env.store.update((state) => ({ ...state, sends: [{ id: 's1', topicId: 't2', text: '못 보낸 글' }, { id: 's2', topicId: 't9', text: '남의 글' }] }));
+  env.on.messages = (id) => (id === 't2' ? gone() : page([message(id, 1)]));
+  await env.live(true);
+  await env.live(true);
+  assert.equal(env.asked.length, 1);
+  const [{ title, body, action, agree }] = env.asked;
+  assert.deepEqual([title, action], ['주제가 지워졌어요', '쓰던 글 복사']);
+  assert.ok(body.endsWith('\n\n못 보낸 글\n\n쓰던 글'), body);
+  assert.deepEqual([env.state.topicId, env.state.drafts, env.copied], ['t1', {}, []]);
+  agree();
+  await settle();
+  assert.deepEqual([env.copied, env.asked.length], [['못 보낸 글\n\n쓰던 글'], 1]);
+});
+
+test('지워진 주제에 쓰던 글이 없으면 묻지 않고, 닫으면 복사하지 않는다', async () => {
+  const gone = () => { throw fail('not_found', 'topic_not_found'); };
+  const env = await setup().ready();
+  env.session.setDraft('t2', { text: ' \n', to: [] });
+  env.on.messages = gone;
+  await env.live(true);
+  assert.deepEqual([env.state.topicId, env.asked], [null, []]);
+
+  const other = await setup().ready();
+  other.session.setDraft('t2', { text: '쓰던 글', to: [] });
+  other.on.interrupt = gone;
+  await other.session.interrupt('t2');
+  other.asked[0].refuse();
+  await settle();
+  assert.deepEqual([other.asked.length, other.copied], [1, []]);
+});
+
+test('서버의 판이 바뀌면 다시 이어질 때 판마다 한 번 묻고, 같거나 읽지 못하면 묻지 않는다', async () => {
+  const env = setup();
+  let version = '"1"';
+  let reopened = 0;
+  watchVersion({ session: env.session, ui: env.ui, readVersion: async () => version, reopen: () => { reopened += 1; } });
+  await env.ready();
+  await env.live(true);
+  version = null;
+  await env.live(true);
+  version = '"1"';
+  await env.live(true);
+  assert.deepEqual(env.asked, []);
+
+  version = '"2"';
+  await env.live(true);
+  await env.live(true);
+  assert.equal(env.asked.length, 1);
+  assert.deepEqual([env.asked[0].title, env.asked[0].action], ['새 판이 있어요', '다시 열기']);
+  env.asked[0].refuse();
+  await env.live(true);
+  assert.deepEqual([env.asked.length, reopened], [1, 0], '닫으면 다음 판까지 묻지 않는다');
+
+  version = '"3"';
+  await env.live(true);
+  assert.equal(env.asked.length, 2);
+  env.asked[1].agree();
+  await settle();
+  assert.equal(reopened, 1);
+});
+
+test('처음에 판을 읽지 못했으면 그 뒤 처음 읽은 판을 기준으로 삼는다', async () => {
+  const env = setup();
+  let version = null;
+  watchVersion({ session: env.session, ui: env.ui, readVersion: async () => version, reopen: () => {} });
+  await env.ready();
+  version = '"1"';
+  await env.live(true);
+  assert.deepEqual(env.asked, []);
+  version = '"2"';
+  await env.live(true);
+  assert.equal(env.asked.length, 1);
 });
 
 test('삭제의 응답을 잃으면 다시 보내지 않고 남아 있는지 읽어 본다 (AC9)', async () => {
