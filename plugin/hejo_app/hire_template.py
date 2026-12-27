@@ -52,14 +52,14 @@ def ensure_internal(
 
 def resolve_source(
     store: Store, admin: HermesAdmin, known: Collection[str], conflicts: Collection[str],
-) -> tuple[str, str | None]:
+) -> str:
     """명시한 원본이 사라졌으면 409, 전용 원본을 준비하지 못하면 502다. 기본 직원을 대신 복제하지 않는다."""
     profile = get(store)
     if profile:
         if profile not in known:
             raise errors.hire_template_missing(profile)
-        return profile, None
+        return profile
     available, _ = ensure_internal(admin, HIRE_PROFILE, known, conflicts)
     if not available:
         raise errors.hermes_error("새 직원의 원본을 준비하지 못해 고용하지 않았어요. 잠시 뒤 다시 하거나 설정에서 고용 템플릿을 고르세요.")
-    return HIRE_PROFILE, None
+    return HIRE_PROFILE

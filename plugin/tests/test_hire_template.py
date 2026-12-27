@@ -40,17 +40,17 @@ def test_unset_clones_default_with_own_soul_and_blanks_before_every_hire(store, 
     known = fake_gateway.profiles
     fake_gateway.toolsets["default"]["hejo_head"] = True
     blanked = [("hejo-hire", "reset", "--yes"), ("hejo-hire", "off")]
-    assert hire_template.resolve_source(store, admin, known, set()) == ("hejo-hire", None)
+    assert hire_template.resolve_source(store, admin, known, set()) == "hejo-hire"
     created, = fake_gateway.calls_of("profiles.create")
     assert created.pop("soul").strip()  # 주지 않으면 기본 직원의 성격이 그대로 복제된다
     assert created == {"name": "hejo-hire", "clone_from": "default"}
     assert commands == blanked
     assert fake_gateway.toolsets["hejo-hire"] == {"terminal": True, "web": False, "hejo_head": False}
     assert fake_gateway.toolsets["default"]["hejo_head"] is True
-    assert hire_template.resolve_source(store, admin, known, set()) == ("hejo-hire", None)
+    assert hire_template.resolve_source(store, admin, known, set()) == "hejo-hire"
     assert len(fake_gateway.calls_of("profiles.create")) == 1 and commands == blanked * 2
     del known["hejo-hire"]
-    assert hire_template.resolve_source(store, admin, known, set()) == ("hejo-hire", None)
+    assert hire_template.resolve_source(store, admin, known, set()) == "hejo-hire"
     assert len(fake_gateway.calls_of("profiles.create")) == 2 and commands == blanked * 3
     assert hire_template.get(store) == ""
     assert fake_gateway.violations == []
@@ -109,13 +109,13 @@ def test_unprepared_source_stops_the_hire_instead_of_cloning_default(store, brok
         502, "hermes_error", "새 직원의 원본을 준비하지 못해 고용하지 않았어요. 잠시 뒤 다시 하거나 설정에서 고용 템플릿을 고르세요.")
     assert hire_template.get(store) == ""
     admin.unavailable, admin.blank_error = False, None
-    assert hire_template.resolve_source(store, admin, admin.profiles, set()) == ("hejo-hire", None)
+    assert hire_template.resolve_source(store, admin, admin.profiles, set()) == "hejo-hire"
 
 
 def test_clone_source_set_and_known(store):
     admin = FakeHermes()
     hire_template.put(store, "hire-base")
-    assert hire_template.resolve_source(store, admin, ["default", "hire-base"], set()) == ("hire-base", None)
+    assert hire_template.resolve_source(store, admin, ["default", "hire-base"], set()) == "hire-base"
     assert not admin.calls_of("create_profile")
 
 

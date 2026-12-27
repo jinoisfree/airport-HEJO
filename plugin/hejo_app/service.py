@@ -2040,7 +2040,7 @@ class Service:
             raise errors.ApiError(409, "profile_exists", "같은 이름의 Hermes 프로필이 이미 있습니다.", {"name": name})
         if name in _INTERNAL_ROLES:
             raise errors.invalid_request("내부 프로필 이름으로 직원을 고용할 수 없습니다.", "name")
-        clone_from, fallback = await asyncio.to_thread(
+        clone_from = await asyncio.to_thread(
             hire_template.resolve_source, self.store, self.admin, known, self.internal_conflicts()
         )
 
@@ -2085,7 +2085,6 @@ class Service:
             "needs_connection": needs_connection,
             "skills_enabled": skills_enabled,
             "skills_unavailable": skills_unavailable,
-            **({"fallback_reason": fallback} if fallback else {}),
         }
 
     async def _hermes_exists_aware(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
