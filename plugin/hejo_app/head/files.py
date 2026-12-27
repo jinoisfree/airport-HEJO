@@ -263,6 +263,18 @@ class HeadFiles:
         assert p is not None
         return p
 
+    def read(self, file_id: str) -> tuple[str, bytes]:
+        """(이름, 내용). 답에 붙일 수 있는 크기까지만 읽는다(계약 6절 **파일 사본**)."""
+        row = self.get(file_id)
+        try:
+            with open(os.open(self._root / file_id, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)), "rb") as f:
+                data = f.read(constants.ARTIFACT_FILE_MAX_BYTES + 1)
+        except OSError:
+            raise Refused(R_READ) from None
+        if len(data) > constants.ARTIFACT_FILE_MAX_BYTES:
+            raise Refused(R_TOO_LARGE)
+        return row.name, data
+
     def delete(self, file_id: str) -> bool:
         p = self._disk(file_id)
         if p is None:

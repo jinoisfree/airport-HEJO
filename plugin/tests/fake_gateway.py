@@ -13,6 +13,10 @@
   담은 `session.info`가 온다(`queued` → `message.start` → `started` → `message.complete` → 빠짐). 기록의 사용자 행은 그 차례가 시작될 때
   생기고 HEJO 질문이면 `display_metadata.submission_id`, 자동 차례면 `display_kind`를 갖는다. 그 행의 `message_id`는 자동 차례면 목록의
   `input_id`, 나머지는 접수번호다. 도는 차례에 끼워 넣은 글에는 `message_id`가 없다.
+- 접수 장부: 같은 `submission_id`를 다시 내면 새로 실행하지 않는다. 내용이 같으면 그 접수의 지금 영수증(끝났으면 `terminal`)을, 다르면
+  `admission_conflict`(`field: request_id`)를 준다. `crash()`는 게이트웨이가 갑자기 꺼졌다 켜진 모습이다(돌던 접수가 `unknown`, 줄이 멈춤).
+  실제 Hermes(v1.0.6·v1.0.8)에서 본 동작이다(`check-compat.sh`의 '다시 접수'). 실행 횟수는 `session.messages`의 사용자 행으로 센다.
+- `trouble(메서드, …)`은 그 메서드의 다음 요청 하나를 거절하거나 응답 없이 연결을 끊는다. `after`면 요청을 처리한 뒤에 그런다.
 """
 
 from __future__ import annotations
@@ -54,6 +58,7 @@ PARAMS: dict[str, tuple[set[str], set[str]]] = {
                        {"session_id", "request_id", "expected_revision", "operation", "payload"}),
     "session.interrupt": ({"execution_generation", "hold_queue", "profile", "session_id"}, {"session_id", "execution_generation"}),
     "prompt.cancel": ({"admission_id", "session_id"}, {"admission_id", "session_id"}),
+    "prompt.resolve_unknown": ({"admission_id", "execution_generation", "session_id"}, {"admission_id", "execution_generation", "session_id"}),
     "session.steer": ({"execution_generation", "profile", "session_id", "text"}, {"session_id", "execution_generation", "text"}),
     "session.info": ({"session_id"}, {"session_id"}),
     "image.attach_bytes": ({"content_base64", "data", "ext", "filename", "profile", "session_id"}, {"session_id"}),
@@ -151,10 +156,16 @@ class Session:
     together: list[str] = field(default_factory=list)  # 그 차례에 묶인 접수번호 모두(맨 앞이 `admission`)
     card: dict[str, Any] = field(default_factory=dict)  # 그 차례의 `message.start`에 싣는 자동 차례 카드
     queue: list[tuple[str, list[Any], dict[str, Any]]] = field(default_factory=list)  # 기다리는 (접수번호, 각본, `message.start` 카드)
-    pumping: bool = False
+    pump: asyncio.Task | None = None  # 줄을 돌리는 작업
     rows: dict[str, dict[str, Any]] = field(default_factory=dict)  # 끝나지 않은 접수번호 → 대기 목록의 행(접수 순서)
     users: dict[str, dict[str, Any]] = field(default_factory=dict)  # 접수번호 → 차례가 시작될 때 기록에 남는 사용자 행
     held: bool = False         # 참이면 줄 선 접수를 시작하지 않는다(`queue_held`). `hold_queue()`로 바꾼다
+    ledger: dict[str, dict[str, Any]] = field(default_factory=dict)  # `input_id` → 접수 행. 끝난 것도 남는다
+    contents: dict[str, dict[str, Any]] = field(default_factory=dict)  # HEJO 전달 번호 → 처음 접수한 내용
+
+    @property
+    def pumping(self) -> bool:
+        return self.pump is not None
 
 
 class FakeGateway:
@@ -166,7 +177,7 @@ class FakeGateway:
         self.unknown: set[str] = set()             # 이 Hermes에 없는 메서드(-32601)
         self.capabilities = list(CAPABILITIES)
         self.sources = ["acp", "cli", "gui", "oneshot", "tool", "tui"]
-        self.attach_fail = False
+        self.attach_fail: bool | set[str] = False  # 이름 집합이면 그 프로필만 붙지 못한다(지워진 직원)
         self.attach_count = 0
         self.expensive: set[str] = set()
         self.compress_noop = False
@@ -180,6 +191,7 @@ class FakeGateway:
         self.aliases: dict[str, str] = {}          # 저장 id → 붙는 id
         self._cursors: dict[tuple[int, str], int] = {}  # (소켓, 세션) → `session.events.since`가 정한 재생 커서
         self.scripts: dict[str, list[list[Any]]] = {}
+        self.troubles: dict[str, list[tuple[Refusal | None, bool]]] = {}  # 메서드 → (거절, 처리한 뒤인가). `trouble()`로 넣는다
         self._tickets: dict[str, str] = {}
         self._conns: set[Any] = set()
         self._responses: dict[str, asyncio.Future] = {}
@@ -234,7 +246,7 @@ class FakeGateway:
     # -- attach ------------------------------------------------------------------------------------------------
     def attach(self, profile: str) -> AttachInfo:
         self.attach_count += 1
-        if self.attach_fail:
+        if self.attach_fail is True or (self.attach_fail and profile in self.attach_fail):
             exc = HermesUnavailable("가짜 게이트웨이: attach 실패")
             exc.reason = "gateway_absent"
             raise exc
@@ -302,9 +314,40 @@ class FakeGateway:
         asyncio.run_coroutine_threadsafe(cancel(), self._loop).result(10)
         return admission
 
+    def trouble(self, method: str, reason: str | None = None, *, after: bool = False, **data: Any) -> None:
+        """그 메서드의 다음 요청 하나를 `reason`으로 거절한다. `reason`이 없으면 응답 없이 모든 연결을 끊는다. `after`면 요청을 처리한 뒤다
+        (접수는 됐고 응답만 잃음). 여러 번 부르면 차례로 쓴다."""
+        self.troubles.setdefault(method, []).append((Refusal(4001, reason, data) if reason else None, after))
+
+    def crash(self) -> None:
+        """게이트웨이가 갑자기 꺼졌다 켜진 뒤의 모습: 돌던 접수는 결과 모름(`unknown`)이 되고 그 답은 기록에 없으며, 모든 연결이 끊긴다."""
+        async def lose() -> None:
+            for session in self.sessions.values():
+                if session.pump is not None:
+                    session.pump.cancel()
+                    await asyncio.gather(session.pump, return_exceptions=True)
+                session.running, session.epoch, session.ring = False, uuid.uuid4().hex[:8], []
+                session.prompts.clear()
+                session.prompt_meta.clear()
+                for row in session.rows.values():
+                    if row["status"] == "started":
+                        row["status"] = "unknown"
+            for ws in list(self._conns):
+                await ws.close()
+
+        asyncio.run_coroutine_threadsafe(lose(), self._loop).result(10)
+
+    @staticmethod
+    def _settle(session: Session, admission: str, outcome: str) -> bool:
+        """접수를 목록에서 빼고 장부에 끝난 결과를 적는다. 목록에 없던 것이면 거짓."""
+        row = session.rows.pop(admission, None)
+        if row is not None:
+            row.update(status="terminal", outcome=outcome)
+        return row is not None
+
     async def _cancel(self, session: Session, admission: str, outcome: str = "cancelled") -> None:
         session.queue = [item for item in session.queue if item[0] != admission]
-        if session.rows.pop(admission, None) is not None:
+        if self._settle(session, admission, outcome):
             await self._publish_pending(session)
         await self._emit(session, "message.complete", {"text": "", "content": "", "admission_id": admission, "outcome": outcome},
                          stamp={"authority_epoch": 1, "admission_id": admission})
@@ -346,8 +389,17 @@ class FakeGateway:
     async def _dispatch(self, ws: Any, profile: str, frame: dict[str, Any]) -> None:
         method, params, rid = frame.get("method"), frame.get("params") or {}, frame.get("id")
         self.calls.append((profile, method, params))
+        refusal, after = self.troubles[method].pop(0) if self.troubles.get(method) else (None, None)
         try:
-            result = await self._call(ws, profile, method, params)
+            if after is False and refusal is not None:
+                raise refusal
+            result = await self._call(ws, profile, method, params) if after is not False else None
+            if after is not None:
+                if refusal is not None:
+                    raise refusal
+                for conn in list(self._conns):
+                    await conn.close()
+                return
             reply = {"jsonrpc": "2.0", "id": rid, "result": result}
         except Refusal as exc:
             reply = {"jsonrpc": "2.0", "id": rid, "error": exc.wire()}
@@ -443,13 +495,7 @@ class FakeGateway:
             return {"events": events, "latest_seq": session.seq, "last_sequence": session.seq, "epoch": session.epoch, "replay_epoch": session.epoch,
                     "truncated": False, "snapshot_required": False, "count": len(events)}
         if method == "prompt.submit":
-            session = self._session(ws, profile, params.get("session_id"))
-            steps = self.scripts.get(profile, []).pop(0) if self.scripts.get(profile) else [Complete()]
-            delivery = str(params.get("submission_id") or params.get("input_id"))
-            user = {"content": params.get("text"), "display_metadata": {"submission_id": delivery}}
-            admission = await self._enqueue(session, steps, {}, user, input_id=delivery, automation=False)
-            return {"admission_id": admission, "ref": {"profile_id": f"/fake/{profile}", "session_id": session.id}, "sequence": 1,
-                    "status": "queued", "outcome": None, "authority_epoch": 1, "execution_generation": None}
+            return await self._submit(self._session(ws, profile, params.get("session_id")), params)
         if method in ("approval.respond", "clarify.respond"):
             session = self._session(ws, profile, params.get("session_id"))
             fut = session.prompts.get(str(params.get("prompt_id")))
@@ -478,14 +524,23 @@ class FakeGateway:
             session = self._session(ws, profile, params.get("session_id"))
             admission = str(params.get("admission_id"))
             row = session.rows.get(admission)
+            if row is not None and row["status"] == "unknown":
+                raise Refusal(4001, "unknown_execution")
             if row is not None and row["status"] == "started":
                 session.interrupted = True  # 막 시작한 접수도 같은 호출에서 멈춘다
             elif row is not None:
                 await self._cancel(session, admission)
-            return {"admission_id": admission, "ref": {"profile_id": f"/fake/{profile}", "session_id": session.id}, "sequence": 1,
-                    "status": row["status"] if row is not None and row["status"] == "started" else "terminal",
-                    "outcome": None if row is not None and row["status"] == "started" else "cancelled", "authority_epoch": 1,
-                    "execution_generation": row["execution_generation"] if row is not None else None}
+            return self._receipt(session, self._row(session, admission))
+        if method == "prompt.resolve_unknown":
+            session = self._session(ws, profile, params.get("session_id"))
+            row = self._row(session, str(params.get("admission_id")))
+            settled = row["status"] == "terminal" and row["outcome"] == "interrupted"  # 이미 푼 접수를 또 풀어도 같은 영수증이다
+            if params["execution_generation"] != row["execution_generation"] or not (settled or row["status"] == "unknown"):
+                raise Refusal(4001, "stale_generation")
+            if self._settle(session, row["admission_id"], "interrupted"):
+                await self._publish_pending(session)
+                self._schedule(session)
+            return self._receipt(session, row)
         if method == "session.steer":
             session = self._session(ws, profile, params.get("session_id"))
             if not session.running or params.get("execution_generation") != session.generation:
@@ -518,7 +573,7 @@ class FakeGateway:
             if name in self.profiles:
                 raise Refusal(4062, "profile exists", {"type": "FileExistsError", "message_parts": ["exists"]})
             self.profiles[name] = {"description": params.get("description") or ""}
-            self.toolsets[name] = {"terminal": True, "web": False}
+            self.toolsets[name] = dict(self.toolsets.get(str(params.get("clone_from")), {"terminal": True, "web": False}))
             return {"ok": True, "name": name, "path": f"/fake/{name}", "model_set": False, "mirrored": {}, "warnings": []}
         if method == "model.options":
             return {"providers": [{"slug": "example-provider", "name": "Example", "is_current": True, "models": ["model-example-1", "model-example-2"],
@@ -548,6 +603,36 @@ class FakeGateway:
             self.projects.setdefault(profile, []).append(project)
             return {"project": project}
         raise Refusal(-32601, "unknown_method")  # pragma: no cover - PARAMS 밖은 위에서 걸렀다
+
+    async def _submit(self, session: Session, params: dict[str, Any]) -> dict[str, Any]:
+        delivery = str(params.get("submission_id") or params.get("input_id"))
+        content = {key: value for key, value in params.items() if key not in ("session_id", "submission_id", "input_id")}
+        known = session.ledger.get(delivery)
+        if known is not None:
+            if session.contents.get(delivery) != content:
+                raise Refusal(4001, "admission_conflict", {"field": "request_id"})
+            return self._receipt(session, known)
+        steps = self.scripts[session.profile].pop(0) if self.scripts.get(session.profile) else [Complete()]
+        user = {"content": params.get("text"), "display_metadata": {"submission_id": delivery}}
+        session.contents[delivery] = content
+        await self._enqueue(session, steps, {}, user, input_id=delivery, automation=False)
+        return self._receipt(session, session.ledger[delivery])
+
+    def submit_late(self, session_id: str, params: dict[str, Any]) -> dict[str, Any]:
+        """앞서 끊긴 연결로 보낸 `prompt.submit`이 이제야 도착한다. `params`는 `calls_of("prompt.submit")`의 것이고, 영수증을 돌려준다."""
+        return asyncio.run_coroutine_threadsafe(self._submit(self.sessions[session_id], params), self._loop).result(10)
+
+    @staticmethod
+    def _row(session: Session, admission: str) -> dict[str, Any]:
+        row = next((row for row in session.ledger.values() if row["admission_id"] == admission), None)
+        if row is None:
+            raise Refusal(4001, "not_found")
+        return row
+
+    @staticmethod
+    def _receipt(session: Session, row: dict[str, Any]) -> dict[str, Any]:
+        return {"ref": {"profile_id": f"/fake/{session.profile}", "session_id": session.id},
+                **{key: row[key] for key in ("admission_id", "sequence", "status", "outcome", "authority_epoch", "execution_generation")}}
 
     def _mutate(self, ws: Any, profile: str, params: dict[str, Any]) -> dict[str, Any]:
         session = self._session(ws, profile, params.get("session_id"))
@@ -592,20 +677,25 @@ class FakeGateway:
                                    "outcome": None, "authority_epoch": 1, "execution_generation": None, "input_id": input_id,
                                    "text": user["content"], "steering": False, "client": None, "automation": automation,
                                    "display_kind": user.get("display_kind")}
+        session.ledger[input_id] = session.rows[admission]
         await self._publish_pending(session)
         self._schedule(session)
         return admission
 
     def _schedule(self, session: Session) -> None:
-        if not session.pumping:
-            session.pumping = True
-            asyncio.ensure_future(self._pump(session))
+        if session.pump is None:
+            session.pump = asyncio.ensure_future(self._pump(session))
+
+    @staticmethod
+    def _ready_to_run(session: Session) -> bool:
+        """줄 선 접수를 시작해도 되는가. 결과 모름이 하나라도 있으면 풀 때까지 멈춘다."""
+        return bool(session.queue) and not session.held and all(row["status"] != "unknown" for row in session.rows.values())
 
     async def _pump(self, session: Session) -> None:
         try:
-            while session.queue and not session.held:
+            while self._ready_to_run(session):
                 await asyncio.sleep(0.01)
-                if session.queue and not session.held:  # 기다리는 사이 취소됐거나 멈췄을 수 있다
+                if self._ready_to_run(session):  # 기다리는 사이 취소됐거나 멈췄을 수 있다
                     taken = [session.queue.pop(0) for _ in range(len(session.queue) if self.joins else 1)]
                     session.admission, steps, session.card = taken[0]
                     session.together = [admission for admission, _, _ in taken]
@@ -620,7 +710,7 @@ class FakeGateway:
                         session.rows[admission].update(status="started", execution_generation=session.generation + 1)
                     await self._turn(session, steps)
         finally:
-            session.pumping = False
+            session.pump = None
 
     def _record(self, session: Session, role: str, **row: Any) -> None:
         """대화 기록 한 행. 시험이 `session.messages`의 `timestamp`를 바꿔 오래된 차례를 만들 수 있다."""
@@ -631,7 +721,7 @@ class FakeGateway:
         session.running = False
         self._record(session, "assistant", content=payload["text"], finish_reason=finish_reason)
         for admission in session.together:
-            session.rows.pop(admission, None)
+            self._settle(session, admission, "interrupted" if payload["outcome"] == "cancelled" else payload["outcome"])
         await self._emit(session, "message.complete", {**payload, "content": payload["text"]})
         await self._publish_pending(session)
 

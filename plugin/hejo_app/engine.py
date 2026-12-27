@@ -26,7 +26,7 @@ from .announce import Announcer
 from .clock import format_ts
 from .constants import ACTIVITIES_MAX, ACTIVITY_CONTEXT_MAX_CHARS, FOLLOW_UP_WATCH_HOURS, is_browser_tool
 from .events import EventBus
-from .ids import new_id
+from .ids import PREFIXES, new_id
 from .runner import AutoTurn, HermesError, HermesRunner, HermesUnavailable, RunnerAttachment, RunnerSettings, SessionRef, TurnRequest
 from .store import Store
 from .views import Views, topic_grant_offered
@@ -41,6 +41,8 @@ CLOSED_AT_EXIT = "플러그인이 종료되어 중단되었습니다."
 CLOSED_AT_START = "플러그인이 다시 시작되어 중단되었습니다."
 # 끝을 보지 못한 채 재시작이 닫은 전달을 가리는 SQL 조건. 사용자가 중단한 전달도 코드가 `interrupted`라 문구로 가른다(6절 **재시작**)
 _CLOSED_BY_RESTART = f"(error_code = 'interrupted' AND error_message IN ('{CLOSED_AT_EXIT}', '{CLOSED_AT_START}'))"
+# 정해진 글(`Engine.say`)의 전달을 뺀다. Hermes 차례가 아니므로 후속 답의 기준이 될 수 없다
+_HERMES_TURN = f"COALESCE(head_wake, '') NOT GLOB '{PREFIXES['note']}*'"
 
 
 def _turn_tokens(value: Any) -> int | None:
@@ -257,6 +259,11 @@ class Engine:
         self.announcer.agent(d["project_id"], d["recipient_profile"], d["topic_id"])
         self.announcer.topic(d["topic_id"])
         return reply
+
+    def say(self, delivery_id: str, text: str) -> None:
+        """정해진 글(계약 6절 **먼저 말 걸기**)을 그 직원의 답으로 남기고 전달을 닫는다. Hermes와 세션 잠금을 쓰지 않는다. 루프 안에서 부른다."""
+        self._open_reply(self.store.one("SELECT * FROM deliveries WHERE id = ?", (delivery_id,)))
+        self._finish(delivery_id, message_state="completed", delivery_state="done", error_code=None, error_message=None, text=text)
 
     def _mark_running(self, d: Any, at: str | None = None) -> Any:
         """전달을 `running`으로 바꾸고 직원 답 메시지(`streaming`, 본문 비어 있음)를 만든다(계약 10절).
@@ -564,7 +571,8 @@ class Engine:
                 and not finance_space.is_finance(self.store, d["project_id"]))
 
     async def _artifact_files(self, d: Any, text: str) -> dict[str, FileBlob | FileRejected]:
-        """답이 가리킨 파일을 작업 스레드에서 읽는다(**파일 사본**). `d`가 시작한 뒤에 고친 파일만 받는다. 가리킨 파일이 없으면 읽지 않는다."""
+        """답이 가리킨 파일을 작업 스레드에서 읽는다(**파일 사본**). `d`가 시작한 뒤에 고친 파일만 받는다. 가리킨 파일이 없으면 읽지 않는다.
+        헤드의 답은 헤드 저장소의 파일도 번호로 가리킬 수 있다."""
         try:
             fences = intake.file_fences(text)
             if not fences:
@@ -572,7 +580,9 @@ class Engine:
             cwd = self.store.scalar("SELECT cwd FROM topic_sessions WHERE id = ?", (d["topic_session"],))
             workspace = self.store.scalar("SELECT workspace_path FROM projects WHERE id = ?", (d["project_id"],))
             started_at = self.store.scalar("SELECT started_at FROM deliveries WHERE id = ?", (d["id"],))
-            return await asyncio.to_thread(artifact_files.collect, cwd, workspace, fences, started_at)
+            is_head = self.head is not None and self.head.scope.head() == d["recipient_profile"]
+            return await asyncio.to_thread(artifact_files.collect, cwd, workspace, fences, started_at,
+                                           self.head.files.read if is_head else None)
         except Exception as exc:  # noqa: BLE001  파일을 못 읽어도 답은 완료한다
             log.warning("아티팩트 파일을 읽지 못했습니다: %s", type(exc).__name__)
             return {}
@@ -654,7 +664,7 @@ class Engine:
         if (self.head is not None and self.head.mem.protected("session." + sessions[0]["id"])
                 and self.head.scope.head() != turn.session.profile):
             return None  # 새 질문도 거절하는 이전 헤드의 세션이다(`_execute`)
-        ordinary = "SELECT * FROM deliveries WHERE topic_session = ? AND steer_of IS NULL AND follow_up_of IS NULL"
+        ordinary = f"SELECT * FROM deliveries WHERE topic_session = ? AND steer_of IS NULL AND follow_up_of IS NULL AND {_HERMES_TURN}"
         if turn.resumed:  # 다시 시작되기 전에 낸 질문. 보고·깨우기는 헤드가 스스로 다시 만들므로 여기서 잇지 않는다
             ordinary += f" AND {_CLOSED_BY_RESTART} AND head_relay IS NULL AND head_wake IS NULL"
         base = self.store.one(ordinary + " AND id = ?", (sessions[0]["id"], turn.after)) if turn.after else None
@@ -682,8 +692,8 @@ class Engine:
 
         기준은 이 프로세스가 시작하기 전에 그 세션에서 마지막으로 완료된 전달이다. 실패하거나 재시작이 닫은 전달은 그때까지의 답을
         보았다는 증거가 아니므로 세지 않는다. 시작한 뒤의 중복은 연결 계층이 막는다."""
-        shown = self.store.scalar("SELECT MAX(finished_at) FROM deliveries WHERE topic_session = ? AND state = 'done' AND finished_ord <= ?",
-                                  (topic_session, self._start_ord)) or ""
+        shown = self.store.scalar("SELECT MAX(finished_at) FROM deliveries WHERE topic_session = ? AND state = 'done' AND finished_ord <= ? "
+                                  f"AND {_HERMES_TURN}", (topic_session, self._start_ord)) or ""
         oldest = format_ts(self.store.clock.now() - timedelta(hours=FOLLOW_UP_WATCH_HOURS))
         return ended >= oldest and ended > shown
 

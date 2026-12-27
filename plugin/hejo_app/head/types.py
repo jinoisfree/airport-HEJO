@@ -904,6 +904,9 @@ class FileStoreP(Protocol):
     def get(self, file_id: str) -> HeadFile:
         """행과 디스크 파일이 모두 있는 파일. 없으면 `Refused`."""
         ...
+    def read(self, file_id: str) -> tuple[str, bytes]:
+        """(이름, 내용). 없거나 답에 붙일 수 있는 크기를 넘으면 `Refused`."""
+        ...
     def note(self, message_id: str, missed: tuple[str, ...] = ()) -> str:
         """헤드 전달 맥락에 붙일 저장소 줄(`HEAD_FILES_MARKER`로 시작). 그 글에서 들어온 파일도 못 들어간 것도 없으면 ""."""
         ...

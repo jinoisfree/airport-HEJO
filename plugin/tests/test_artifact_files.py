@@ -542,3 +542,36 @@ def test_broken_packages_have_no_preview():
     for data in (b"", b"PK\x03\x04", good[:len(good) // 2], pack({"hello.txt": "hi"})):
         assert preview("a.xlsx", XLSX, data) is None
         assert preview("a.docx", DOCX, data) is None
+
+
+# -- 헤드 저장소의 파일 --
+
+
+def test_stored_file_needs_no_folder_and_no_time(tmp_path):
+    fences = [fence("hfile_1", "report"), fence("a.csv", "local")]
+    assert collect(None, None, fences, None, lambda _: ("보고서.pdf", b"%PDF-1.7\n")) == {
+        "report": FileBlob("보고서.pdf", "application/pdf", b"%PDF-1.7\n"), "local": FileRejected("no_start")}
+
+
+def test_stored_and_folder_files_are_read_together(work):
+    put(work, "a.csv")
+    got = collect(str(work), str(work), [fence("hfile_1", "report"), fence("a.csv", "local")], STARTED, lambda i: (i + ".txt", b"hi"))
+    assert got == {"report": FileBlob("hfile_1.txt", "text/plain", b"hi"), "local": FileBlob("a.csv", "text/csv", b"a,b\n1,2\n")}
+
+
+@pytest.mark.parametrize("name, data, expected", [("a.hwp", b"x", "extension"), ("a.pdf", b"x", "content")])
+def test_stored_file_types_are_checked_the_same_way(name, data, expected):
+    assert collect(None, None, [fence("hfile_1")], None, lambda _: (name, data)) == {"report": FileRejected(expected)}
+
+
+def test_missing_stored_file_is_rejected():
+    def gone(_):
+        raise ValueError("없음")
+
+    assert collect(None, None, [fence("hfile_1")], None, gone) == {"report": FileRejected("unreadable")}
+
+
+def test_without_a_store_the_same_path_is_a_folder_path(work):
+    put(work, "hfile_1.csv")
+    assert one(work, "hfile_1.csv") == FileBlob("hfile_1.csv", "text/csv", b"a,b\n1,2\n")
+    assert reason(work, "hfile_2.csv") == "missing"

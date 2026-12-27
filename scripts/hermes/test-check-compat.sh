@@ -49,6 +49,7 @@ caps = ", ".join(f"'{c}'" for c in surface["gateway"]["required_capabilities"])
 (out / "tui_gateway/__init__.py").touch()
 (out / "hermes_cli/subcommands").mkdir(parents=True, exist_ok=True)
 (out / "hermes_cli/subcommands/gateway.py").write_text('SUB = ("attach", "--json")\n')
+(out / "hermes_cli/subcommands/memory.py").write_text('SUB = ("reset", "off")\n')
 chat = out / "hermes_cli/chat_launch.py"
 chat.write_text(chat.read_text().replace("hermes_command = None", "def hermes_command(args=()):\n    return []"))
 PY

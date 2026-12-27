@@ -264,6 +264,23 @@ def test_delete_removes_row_and_disk(env, tmp_path):
 
 
 # -- note --------------------------------------------------------------------------------------------------------------
+def test_read_returns_name_and_content_within_the_limit(env, tmp_path, monkeypatch):
+    _, hf, root, _ = env
+    row = hf.save(str(_write(tmp_path / "made" / "a.pdf", b"%PDF-1")), "보고서.pdf")
+    assert hf.read(row.id) == ("보고서.pdf", b"%PDF-1")
+    monkeypatch.setattr(constants, "ARTIFACT_FILE_MAX_BYTES", 5)
+    with pytest.raises(Refused):
+        hf.read(row.id)
+    monkeypatch.undo()
+    for missing in ("hf_none", "../a.pdf", ""):
+        with pytest.raises(Refused):
+            hf.read(missing)
+    (root / row.id).unlink()
+    (root / row.id).symlink_to(tmp_path / "made" / "a.pdf")
+    with pytest.raises(Refused):
+        hf.read(row.id)
+
+
 def test_note_text(env, tmp_path):
     mem, hf, root, _ = env
     a = _write(tmp_path / "up" / "a.txt", b"hello")

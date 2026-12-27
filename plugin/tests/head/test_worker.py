@@ -446,8 +446,7 @@ async def test_auto_maintenance_migrates_then_recreates_with_new_session(mem, cl
             del fake.profiles["hejo-memory"]
         fake.script("hejo-memory", *OK)
         assert await w.call_model(text) == "OK"
-    assert [(c["name"], c["clone_from"]) for c in fake.calls_of("create_profile")] == [
-        ("hejo-memory", None), ("hejo-memory", None)]
+    assert [c["name"] for c in fake.calls_of("create_profile")] == ["hejo-memory", "hejo-memory"]
     assert [c["profile"] for c in fake.calls_of("open_session")] == ["hejo-memory", "hejo-memory"]
     first, second, third = [c["session"] for c in fake.calls_of("run_turn")]
     assert first == second != third and first != "old"

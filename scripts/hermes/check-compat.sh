@@ -354,29 +354,47 @@ except Exception: print("")')" || LEGACY_ID=""
 fi
 
 # 2) 공유 게이트웨이(직접 띄움: launchctl을 거치지 않는다). env·nohup은 자기를 그 명령으로 바꾸므로 $!가 게이트웨이 자신이다.
-cd "$H/work" || finish 1
-"${ENVV[@]}" nohup "$HERMES_BIN" gateway run --listen "127.0.0.1:$GP" >"$T/gateway.log" 2>&1 &
-GW_PID=$!
-PIDS+=("$GW_PID")
-cd "$ROOT" || finish 1
-for _ in $(seq 1 240); do
-  curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$GP/api/status" 2>/dev/null | grep -q 200 && break; sleep 1
-done
+start_gateway() {
+  cd "$H/work" || finish 1
+  "${ENVV[@]}" nohup "$HERMES_BIN" gateway run --listen "127.0.0.1:$GP" >>"$T/gateway.log" 2>&1 &
+  GW_PID=$!
+  PIDS+=("$GW_PID")
+  cd "$ROOT" || finish 1
+  for _ in $(seq 1 240); do
+    curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$GP/api/status" 2>/dev/null | grep -q 200 && break; sleep 1
+  done
+}
+
+# 이 실행이 띄운 게이트웨이만 끝낸다. `-9`를 주면 갑자기 꺼진 상황이 된다. 연결 기록은 게이트웨이와 함께 멈춘다.
+stop_gateway() {
+  kill "$NET_PID" 2>/dev/null
+  kill "$@" "$GW_PID" 2>/dev/null
+  for _ in $(seq 1 180); do kill -0 "$GW_PID" 2>/dev/null || break; sleep 0.5; done
+  kill -9 "$GW_PID" 2>/dev/null
+  pkill -9 -f "gateway run --listen 127.0.0.1:$GP" 2>/dev/null
+}
+
+# 게이트웨이 프로세스의 연결을 2초마다 적는다(8단계가 루프백 밖 연결을 센다).
+record_calls() {
+  local pids
+  pids="$(pgrep -f "gateway run --listen 127.0.0.1:$GP" | paste -sd, -)" && [ -n "$pids" ] || return 1
+  ( while :; do
+      if ! lsof -nP -a -p "$pids" -i 2>/dev/null | awk 'NR>1{print $9}' >> "$T/net.log"; then
+        touch "$T/net.failed"
+        break
+      fi
+      sleep 2
+    done ) &
+  NET_PID=$!
+  PIDS+=("$NET_PID")
+}
+
+start_gateway
 if ! curl -s "http://127.0.0.1:$GP/api/status" | python3 -c 'import json,sys;d=json.load(sys.stdin);sys.exit(0 if d.get("auth_required") else 1)' 2>/dev/null; then
   note "FAIL 게이트웨이 기동(비밀번호 로그인): /api/status가 준비되지 않았거나 auth_required가 거짓"; finish 1
 fi
 note "PASS 게이트웨이 기동(비밀번호 로그인, auth_required: true)"
-GW_PIDS="$(pgrep -f "gateway run --listen 127.0.0.1:$GP" | paste -sd, -)" &&
-  [ -n "$GW_PIDS" ] || { note "FAIL 외부 호출: 게이트웨이 프로세스 조회 실패"; finish 1; }
-( while :; do
-    if ! lsof -nP -a -p "$GW_PIDS" -i 2>/dev/null | awk 'NR>1{print $9}' >> "$T/net.log"; then
-      touch "$T/net.failed"
-      break
-    fi
-    sleep 2
-  done ) &
-NET_PID=$!
-PIDS+=("$NET_PID")
+record_calls || { note "FAIL 외부 호출: 게이트웨이 프로세스 조회 실패"; finish 1; }
 
 # 2-1) 플러그인이 쓰는 attach argv(공개 hermes_command)가 그 게이트웨이에 붙는지 먼저 본다. 성공 출력(티켓)은 남기지 않는다.
 if "${ENVV[@]}" "$VPY" "$ROOT/scripts/hermes/check_compat.py" attach >/dev/null 2>&1; then
@@ -421,31 +439,13 @@ elif [ "$SKILLS" = 1 ]; then
   note "INFO skills 앱이 하는 판단(설치 사전 확인·완료 판정, 키 3~5단계)은 같은 규칙을 시험 도우미로 옮겨 적어 요청 0번을 보인 것이다. 앱 코드의 시험(T3)을 대신하지 않는다"
   note "INFO skills 공식 스킬(복제본 안의 자료)만 설치했다. 외부 출처 설치는 네트워크를 막아 확인하지 않았다(T9)"
   # 플러그인 교체(install.sh와 같은 방식: 폴더를 지우고 새로 복사)와 게이트웨이 재시작 뒤에도 스킬과 설명이 남는지 본다.
-  kill "$NET_PID" "$GW_PID" 2>/dev/null
-  for _ in $(seq 1 60); do kill -0 "$GW_PID" 2>/dev/null || break; sleep 0.5; done
-  kill -9 "$GW_PID" 2>/dev/null
-  pkill -f "gateway run --listen 127.0.0.1:$GP" 2>/dev/null
+  stop_gateway
   if ! skills_plugin; then
     CHECK_RC=1
   else
-    cd "$H/work" || finish 1
-    "${ENVV[@]}" nohup "$HERMES_BIN" gateway run --listen "127.0.0.1:$GP" >>"$T/gateway.log" 2>&1 &
-    GW_PID=$!
-    PIDS+=("$GW_PID")
-    cd "$ROOT" || finish 1
-    for _ in $(seq 1 240); do
-      curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$GP/api/status" 2>/dev/null | grep -q 200 && break; sleep 1
-    done
-    if GW_PIDS="$(pgrep -f "gateway run --listen 127.0.0.1:$GP" | paste -sd, -)" && [ -n "$GW_PIDS" ]; then
+    start_gateway
+    if record_calls; then
       note "PASS skills 플러그인 교체 뒤 게이트웨이 재기동"
-      ( while :; do
-          if ! lsof -nP -a -p "$GW_PIDS" -i 2>/dev/null | awk 'NR>1{print $9}' >> "$T/net.log"; then
-            touch "$T/net.failed"
-            break
-          fi
-          sleep 2
-        done ) &
-      PIDS+=($!)
       skills_run replaced
     else
       note "FAIL skills 플러그인 교체 뒤 게이트웨이 재기동: 프로세스 조회 실패"; CHECK_RC=1
@@ -474,6 +474,22 @@ else
       note "FAIL 세션 연속성: session.resume 완료 또는 두 턴의 동일 세션 저장 미확인"
     fi
   fi
+
+  # 3-1) 같은 전달 번호는 한 번만 실행되고 새 연결이 이어 듣는다(계약 2절). 정상 종료와 갑자기 꺼짐을 사이에 넣는다.
+  admission() {
+    run_check "다시 접수" "${ENVV[@]}" "$VPY" "$ROOT/scripts/hermes/check_compat.py" admission --plugin "$PLUGIN" --state "$T/admission.json" --stage "$1" || CHECK_RC=1
+    grep -E '^OBSERVED 다시 접수' "$T/items" | tee -a "$OUT" || true
+  }
+  restart_gateway() {
+    stop_gateway "$@"
+    start_gateway
+    record_calls || { note "FAIL 외부 호출: 게이트웨이 프로세스 조회 실패"; finish 1; }
+  }
+  admission running
+  restart_gateway
+  admission restarted
+  restart_gateway -9
+  admission crashed
 
   # 4) 운영과 같은 배치: HEJO 본체가 있는 웹앱을 게이트웨이와 다른 프로세스로 띄워 헤드 전달을 본다.
   #    본체는 한 번에 하나만 살아 있어야 하므로, 게이트웨이의 HEJO를 처음 부르는 5)보다 먼저 하고 끝나면 웹앱을 내린다.
@@ -511,7 +527,7 @@ checks = {c.get("name"): c for c in data.get("checks", [])}
 private = [w for w in data.get("warnings", []) if "import" in str(w).lower() and "private" in str(w).lower()]
 core = next((c for n, c in checks.items() if "core override" in str(n).lower()), None)
 failed = [n for n, c in checks.items() if not c.get("ok")]
-print(("PASS" if rc == 0 and data.get("ok") else "FAIL") + f" plugins validate 종료 {rc}" + (f": 실패 {len(failed)}건" if failed else ""))
+print(("PASS" if rc == 0 and data.get("ok") else "FAIL") + f" plugins validate 종료 {rc}" + (": 실패 " + ", ".join(map(str, failed)) if failed else ""))
 print(("PASS" if not private else "FAIL") + f" plugins validate 비공개 import 경고 {len(private)}건")
 print(("PASS" if core is None or core.get("ok") else "FAIL") + " plugins validate core override " + ("검사 없음" if core is None else ("0건" if core.get("ok") else "지적 있음")))
 PY

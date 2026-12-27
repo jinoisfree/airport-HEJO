@@ -7,8 +7,9 @@ from fake_hermes import Complete, Delta, Gate, Raise, Wait
 from harness import async_test, make_env, messages, new_topic, send, settle, wait_for
 from hejo_app.artifacts import files, intake
 from hejo_app.constants import ARTIFACT_GUIDE_MARKER, FORMAT_GUIDE_MARKER, HEAD_RELAY_MARKER
-from head.test_acceptance_delegation import delegate, stage
+from head.test_acceptance_delegation import ask_head, delegate, stage, tool
 from test_stage10_resume import _customer_topic
+from test_voice_turn import room
 
 DOC = '정리했어요.\n\n````hejo-artifact id="plan" type="document" title="일정"\n# 첫날\n````\n'
 
@@ -245,6 +246,49 @@ async def test_only_files_made_during_this_reply_are_copied(hermes_home):
         assert item["file"] == {"name": "new.csv", "mime": "text/csv", "size": 8}
         assert (await messages(env, topic))[-1]["state"] == "completed"
         assert (folder / "new.csv").read_text() == "a,b\n3,4\n" and len(list(folder.iterdir())) == 2
+
+
+def pdf_line(path: str) -> str:
+    return f'만들었어요.\n\n````hejo-artifact id="report" type="file" title="보고서" path="{path}"\n````\n'
+
+
+@async_test
+async def test_head_attaches_a_stored_file_where_there_is_no_work_folder(hermes_home):
+    async with make_env(hermes_home) as env:
+        topic = await room(env, "보고서")
+        made = hermes_home / "made.pdf"
+        made.write_bytes(b"%PDF-1.7\n")
+        _, session, gate = await ask_head(env, topic, "보고서 만들어 줘")
+        file_id = tool(session, action="file_save", path=str(made), name="보고서.pdf")["rows"][0]["file_id"]
+        gate.open()
+        await env.idle()
+        os.utime(hermes_home / "hejo_app" / "head_files" / file_id, (1_600_000_000, 1_600_000_000))  # 저장한 때는 보지 않는다
+        for path in (file_id, "hfile_000000000000"):
+            env.fake.script("default", Complete(pdf_line(path)))
+            await send(env, topic, "붙여 줘", ["default"])
+            await env.idle()
+        item, = (await env.ok(await env.get("/artifacts")))["items"]
+        assert item["file"] == {"name": "보고서.pdf", "mime": "application/pdf", "size": 9}
+        listed = await messages(env, topic)
+        assert [m["state"] for m in listed if m["author_kind"] == "agent"] == ["completed"] * 3
+        assert "artifacts" in listed[-3] and "artifacts" not in listed[-1]
+
+
+@async_test
+async def test_other_staff_cannot_attach_a_file_of_the_head(hermes_home):
+    async with make_env(hermes_home) as env:
+        _, topic = await stage(env)
+        made = hermes_home / "made.pdf"
+        made.write_bytes(b"%PDF-1.7\n")
+        _, session, gate = await ask_head(env, topic, "보고서 만들어 줘")
+        file_id = tool(session, action="file_save", path=str(made), name="보고서.pdf")["rows"][0]["file_id"]
+        gate.open()
+        await env.idle()
+        env.fake.script("mira", Complete(pdf_line(file_id)))
+        await send(env, topic, "붙여 줘", ["mira"])
+        await env.idle()
+        assert (await env.ok(await env.get("/artifacts")))["items"] == []
+        assert (await messages(env, topic))[-1]["state"] == "completed"
 
 
 @async_test
