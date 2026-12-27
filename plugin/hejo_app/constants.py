@@ -105,7 +105,7 @@ APP_RELEASE_CHUNK_BYTES = 1024 * 1024              # 내려받기 본문 조각 
 # 헤드 에이전트와 헤드 기억(계약 1.9.1절·3절·6절·9.7절·10절)
 HEAD_TOOLSET = "hejo_head"                       # 도구·툴셋 이름(헤드로 지정된 프로필에만 켠다)
 HEAD_META_KEY = "head"                           # `meta`의 헤드 지정·정리 상태(JSON)
-HIRE_TEMPLATE_META_KEY = "hire_template"         # `meta`의 고용 템플릿 프로필 이름("" 또는 없음 = 기본 프로필 복제)
+HIRE_TEMPLATE_META_KEY = "hire_template"         # `meta`의 고용 템플릿 프로필 이름("" 또는 없음 = 전용 원본 `hejo-hire`)
 HEAD_GUIDE_MARKER = "[HEJO 헤드 안내]"           # 헤드 안내의 첫 줄(9.7절)
 HIRE_PROFILE = "hejo-hire"
 MEMORY_PROFILE = "hejo-memory"

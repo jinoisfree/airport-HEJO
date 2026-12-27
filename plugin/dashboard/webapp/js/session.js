@@ -952,6 +952,7 @@ export function createSession({ api, store, ui, window, createEventStream }) {
       ui.toast('쓰던 글을 복사했어요.');
     } catch {
       ui.toast('쓰던 글을 복사하지 못했어요.', { tone: 'error' });
+      return offerText(text);
     }
   }
 

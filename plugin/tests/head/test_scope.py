@@ -53,6 +53,7 @@ def test_maintenance_respects_explicit_names_and_existing_roles(mem):
     assert sc.resolve_maintenance(admin, {"hera"}, set()) == ("", None)
     sc.assign("hera", "")
     known = {"hera", "hejo-memory"}
+    admin.add_profile("hejo-memory", "hejo-memory")
     assert sc.resolve_maintenance(admin, known, {"hejo-memory"}) == ("hera", "internal_profile_unavailable")
     assert sc.resolve_maintenance(admin, known, set()) == ("hejo-memory", None)
     assert not admin.calls_of("create_profile")

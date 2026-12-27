@@ -61,6 +61,7 @@ function setup(overrides = {}) {
   const streams = [];
   const asked = [];
   const copied = [];
+  const clipboard = { writeText: async (text) => { copied.push(text); } };
   const store = createStore();
   const ui = {
     /** 확인 창. `agree()`나 `refuse()`로 답한다. */
@@ -69,7 +70,7 @@ function setup(overrides = {}) {
   };
   const session = createSession({
     api, store, ui,
-    window: { navigator: { clipboard: { writeText: async (text) => { copied.push(text); } } } },
+    window: { navigator: { clipboard } },
     createEventStream(handlers) {
       const stream = { handlers, log: [], start() { this.log.push('start'); }, stop() { this.log.push('stop'); }, wake() { this.log.push('wake'); }, lastId: () => null };
       streams.push(stream);
@@ -77,7 +78,7 @@ function setup(overrides = {}) {
     },
   });
   const env = {
-    api, on, calls, store, ui, session, streams, asked, copied,
+    api, on, calls, store, ui, session, streams, asked, copied, clipboard,
     get state() { return store.get(); },
     get stream() { return streams.at(-1); },
     count: (name) => calls.filter((call) => call[0] === name).length,
@@ -931,6 +932,22 @@ test('다른 기기에서 지워진 주제에 쓰던 글과 못 보낸 글은 �
   agree();
   await settle();
   assert.deepEqual([env.copied, env.asked.length], [['못 보낸 글\n\n쓰던 글'], 1]);
+});
+
+test('쓰던 글을 복사하지 못하면 그 글을 다시 보인다', async () => {
+  const env = await setup().ready();
+  env.session.setDraft('t2', { text: '쓰던 글', to: [] });
+  env.on.interrupt = () => { throw fail('not_found', 'topic_not_found'); };
+  await env.session.interrupt('t2');
+  const { writeText } = env.clipboard;
+  env.clipboard.writeText = async () => { throw new Error('막힘'); };
+  env.asked[0].agree();
+  await settle();
+  assert.deepEqual([env.asked.length, env.asked[1].body, env.copied], [2, env.asked[0].body, []]);
+  env.clipboard.writeText = writeText;
+  env.asked[1].agree();
+  await settle();
+  assert.deepEqual([env.asked.length, env.copied], [2, ['쓰던 글']]);
 });
 
 test('지워진 주제에 쓰던 글이 없으면 묻지 않고, 닫으면 복사하지 않는다', async () => {

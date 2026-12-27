@@ -1218,8 +1218,9 @@ async def test_startup_wiring_interrupt_revert_and_catch_up_skip(tmp_path, monke
         assert delegations(env)[0]["state"] == "sent"
         await crash(env)
         rt = reopen(env)
-        rt.auto_poll = True  # 실제 어댑터 경로처럼 첫 요청에서 배경 작업을 켠다
+        rt.auto_poll = True  # 실제 어댑터 경로처럼 배경 작업을 켠다
         rt.ensure_background()
+        await next(t for t in rt.tasks if t.get_coro().__name__ == "_after_gateway")  # 직원 목록이 읽힌 뒤의 시작 작업
         await settle(rt)
         assert delegations(env)[0]["state"] == "reported" and len(reports(env, "done")) == 1
         rt.ensure_background()
