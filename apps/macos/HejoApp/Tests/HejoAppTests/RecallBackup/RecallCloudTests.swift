@@ -443,6 +443,23 @@ struct RecallCloudTests {
         #expect(!FileManager.default.fileExists(atPath: place.mark.path))
     }
 
+    /// 서버의 되살리기 시험이 푸는 파일과 같은 파일이다. 두 쪽의 암호 형식이 어긋나면 어느 한쪽이 실패한다.
+    @Test func sampleForTheRestoreCommandOpensHereButIsNotStaged() throws {
+        let root = (0..<7).reduce(URL(fileURLWithPath: #filePath)) { url, _ in url.deletingLastPathComponent() }
+        let sample = try Data(contentsOf: root.appendingPathComponent("plugin/tests/fixtures/hejo-data-sample.hejo"))
+        let opened = try RecallArchive.recover(sample, password: "sample passphrase")
+        #expect(opened.prefix(32) == Data(SHA256.hash(data: opened.dropFirst(32))))
+        #expect(throws: Error.self) { try RecallArchive.recover(sample, password: password) }
+
+        let url = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let directory = open(url.path, O_DIRECTORY | O_RDONLY)
+        defer { close(directory) }
+        #expect(throws: RecallCloudError.invalid) {
+            try RecallBackupFiles.stage(sample, password: "sample passphrase", in: directory, now: Date())
+        }
+    }
+
     @Test func manifestCannotNameTheOtherKind() throws {
         let place = try place()
         defer { place.remove() }

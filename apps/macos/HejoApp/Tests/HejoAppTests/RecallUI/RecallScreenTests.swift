@@ -38,7 +38,7 @@ struct RecallScreenTests {
     }
 
     @Test func dataBackupIsShownAsTheServerSentIt() async throws {
-        let trouble = "전용 SSD가 연결되어 있지 않아요"
+        let trouble = "전용 SSD를 쓸 수 없어요. 연결과 준비 상태를 확인해 주세요"
         #expect(try await backupLines(
             #","data_backup":{"day":"2026-12-26","cloud":null,"trouble":"\#(trouble)"}"#, trouble: trouble)
             == ["HEJO 자료 · 마지막 SSD 백업 2026-12-26 · iCloud 없음", trouble])
