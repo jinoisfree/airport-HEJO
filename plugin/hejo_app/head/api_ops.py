@@ -33,9 +33,11 @@ from .types import (
     REMINDABLE_KINDS,
     STATUS_REMOVED,
     ConsolidatorP,
+    FormatError,
     Job,
     MemoryItem,
     MemoryStoreP,
+    ModelError,
     ScopeP,
     SearchP,
     WorkerP,
@@ -355,7 +357,14 @@ class HeadApi:
         if not isinstance(dry_run, bool):
             raise errors.invalid_request("dry_run은 true 또는 false여야 합니다.", "dry_run")
         self.require_head()
-        return await self.consolidator.run(dry_run=dry_run)
+        try:
+            return await self.consolidator.run(dry_run=dry_run)
+        except ModelError as exc:
+            if exc.code == "hermes_unavailable":
+                raise errors.hermes_unavailable() from None
+            raise errors.hermes_error() from None
+        except FormatError:
+            raise errors.hermes_error() from None
 
     def revert(self, run_id: str) -> dict:
         try:
