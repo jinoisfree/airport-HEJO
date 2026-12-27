@@ -291,7 +291,8 @@ import Testing
         #expect(FileManager.default.fileExists(atPath: apps.appendingPathComponent(".HEJO.app.new-7").path))
     }
 
-    // 규칙: 앱을 끝내면 사라질 것: 보내는 중, 또는 어느 주제든 글이나 첨부(올리는 중 포함)가 있다. 전달 상태만 남은 주제는 아니다.
+    // 규칙: 앱을 끝내면 사라질 것: 보내는 중, 통화 중, 또는 어느 주제·새 주제 카드·아티팩트·개발실이든 글이나 첨부(올리는 중 포함)가 있다.
+    // 전달 상태만 남은 주제, 열기만 한 새 주제 카드, 고치지 않은 아티팩트는 아니다.
     // 자동 설치는 터미널·설정 창이 닫혀 있고 사라질 것이 없을 때만 한다.
     @Test func quietMomentNeedsEmptyDraftsAndClosedWindows() {
         var typed = TopicDraft()
@@ -300,12 +301,30 @@ import Testing
         attached.attachments = [AttachmentChip(id: "a", name: "a.png", mime: "image/png", size: 1, kind: .image, state: .failed("x"))]
         var uploading = TopicDraft()
         uploading.attachments = [AttachmentChip(id: "b", name: "b.png", mime: "image/png", size: 1, kind: .image, state: .uploading)]
-        #expect(!AppUpdater.hasUnsentWork(isSending: false, drafts: []))
-        #expect(!AppUpdater.hasUnsentWork(isSending: false, drafts: [TopicDraft(), TopicDraft()]))
-        #expect(AppUpdater.hasUnsentWork(isSending: true, drafts: []))
-        #expect(AppUpdater.hasUnsentWork(isSending: false, drafts: [TopicDraft(), typed]))
-        #expect(AppUpdater.hasUnsentWork(isSending: false, drafts: [attached]))
-        #expect(AppUpdater.hasUnsentWork(isSending: false, drafts: [uploading]))
+        func unsent(
+            isSending: Bool = false, inCall: Bool = false, drafts: [TopicDraft] = [], newTopic: TopicStartCard? = nil,
+            artifact: ArtifactEditDraft? = nil, inStudio: Bool = false
+        ) -> Bool {
+            AppUpdater.hasUnsentWork(
+                isSending: isSending, inCall: inCall, drafts: drafts, newTopic: newTopic, artifact: artifact, inStudio: inStudio)
+        }
+        #expect(!unsent())
+        #expect(!unsent(drafts: [TopicDraft(), TopicDraft()]))
+        #expect(unsent(isSending: true))
+        #expect(unsent(drafts: [TopicDraft(), typed]))
+        #expect(unsent(drafts: [attached]))
+        #expect(unsent(drafts: [uploading]))
+        #expect(unsent(inCall: true))
+        #expect(unsent(inStudio: true))
+
+        var card = TopicStartCard(clientMessageID: "cmid_1")
+        #expect(!unsent(newTopic: card))
+        card.edit("쓰던 새 주제")
+        #expect(unsent(newTopic: card))
+        var artifact = ArtifactEditDraft(artifactID: "art_1", kind: .document, baseVersion: 1, original: "처음 글", text: "처음 글")
+        #expect(!unsent(artifact: artifact))
+        artifact.text = "고친 글"
+        #expect(unsent(artifact: artifact))
 
         #expect(AppUpdater.isQuietMoment(terminalVisible: false, settingsVisible: false, unsentWork: false))
         #expect(!AppUpdater.isQuietMoment(terminalVisible: true, settingsVisible: false, unsentWork: false))

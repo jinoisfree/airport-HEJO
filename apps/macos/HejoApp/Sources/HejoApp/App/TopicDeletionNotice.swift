@@ -35,6 +35,11 @@ struct TopicDeletionNotice: Hashable, Sendable {
         observers.add(observer)
     }
 
+    /// 지금 살아 있는 개발실 모델(AI 개발실 화면과 헤드 채팅의 개발실).
+    @MainActor static var studios: [StudioWorkspaceModel] {
+        observers.allObjects.compactMap { $0 as? StudioWorkspaceModel }
+    }
+
     @MainActor func post(from sender: any TopicDeletionObserver) {
         for case let observer as any TopicDeletionObserver in Self.observers.allObjects where observer !== sender {
             observer.topicWasDeleted(self)
