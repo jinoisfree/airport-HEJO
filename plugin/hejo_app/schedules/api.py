@@ -98,6 +98,8 @@ def check_topic(service: Any, topic_id: str, profile: str) -> None:
     kind = kind_of(service.store, topic["project_id"])
     if kind == FINANCE_PROJECT_KIND or _customer_topic(service.store, topic_id):
         raise errors.conflict("고객 채널과 금융 공간의 대화로는 예약 결과를 받을 수 없습니다.")
+    if topic["secret"]:
+        raise errors.conflict("시크릿 대화로는 예약 결과를 받을 수 없습니다.")
     if kind != HEAD_PROJECT_KIND and profile not in routing.project_members(service.store, topic["project_id"]):
         raise errors.invalid_value("이 직원이 구성원인 프로젝트의 대화를 골라 주세요.", "topic_id")
     if topic["archived"]:

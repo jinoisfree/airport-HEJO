@@ -47,11 +47,13 @@ def set_rating(store: Store, message_id: str, rating: str | None) -> dict:
         raise errors.invalid_value("평가는 good, neutral, bad 또는 null이어야 합니다.", "rating")
     with store.txn():
         row = store.one(
-            "SELECT m.author_kind, r.rating FROM messages m LEFT JOIN answer_ratings r ON r.message_id=m.id "
-            "WHERE m.id=?", (message_id,),
+            "SELECT m.author_kind, r.rating, t.secret FROM messages m JOIN topics t ON t.id=m.topic_id "
+            "LEFT JOIN answer_ratings r ON r.message_id=m.id WHERE m.id=?", (message_id,),
         )
         if row is None or row["author_kind"] != "agent":
             raise errors.invalid_value("직원 답만 평가할 수 있습니다.", "message_id")
+        if row["secret"]:
+            raise errors.invalid_value("시크릿 대화의 답은 평가할 수 없습니다.", "message_id")
         if row["rating"] != rating:
             # 과거 답의 작성 당시 헤드 여부와 기억은 추측하지 않는다.
             store.run("INSERT INTO answer_ratings(message_id) VALUES (?) ON CONFLICT DO NOTHING", (message_id,))
