@@ -425,9 +425,9 @@ class GatewayRunner:
                 if params.get("type") == "session.info":
                     rows = self._turns.session(profile, stored).rows
                     status = rows.get(own.admission, {}).get("status")
-                    stuck = (params.get("payload") or {}).get("queue_held") or any(lost(row) for row in rows.values())
+                    stuck = own.stopped or (params.get("payload") or {}).get("queue_held") or any(lost(row) for row in rows.values())
                     if status == "unknown" or status == "queued" and stuck:
-                        rejoin = admitted = True  # 끝을 Hermes도 모르거나 줄이 멈췄다. 완료 이벤트가 오지 않으므로 기록을 보고 푼다
+                        rejoin = admitted = True  # 끝을 Hermes도 모르거나, 줄이 멈췄거나, 중단한 글이 줄에 남았다. 기록을 보고 푼다
                         continue
                 if own.admission and params.get("admission_id") and params["admission_id"] != own.admission:
                     continue  # 같은 세션의 다른 접수(자동 차례, 취소된 알림 등)다. 어느 한쪽에 번호가 없으면 가르지 않는다
@@ -540,11 +540,11 @@ class GatewayRunner:
                     if row.get("status") == "unknown":
                         error = crashed
                         snapshot = await records()  # 풀면서 답이 기록되기도 한다
-                    elif clear and not snapshot.get("queue_held"):
+                    elif clear and not snapshot.get("queue_held") and not own.stopped:
                         return []
-                    # 줄이 멈췄다. 두면 끝없이 기다리고, 취소하지 못한 채 닫으면 나중에 실행된다.
+                    # 줄이 멈췄거나 중단한 글이다. 두면 끝없이 기다리고, 취소하지 못한 채 닫으면 나중에 실행된다.
                     elif await self.pool.wait(self._withdraw(profile, stored, state.effective_id, row["admission_id"])):
-                        return ended("error", error=BLOCKED)
+                        return ended("interrupted") if own.stopped else ended("error", error=BLOCKED)
                     else:
                         continue
             except (HermesUnavailable, HermesError) as exc:
@@ -565,8 +565,10 @@ class GatewayRunner:
                 return ended(turn.status, turn.text, usage=(snapshot.get("info") or {}).get("usage"))
             if turn is not None or admitted or own.admission:
                 return ended("error", error=error)
-            if own.stop:
+            if own.stopped:
                 return ended("interrupted")  # 중단한 글은 다시 접수하지 않는다
+            if own.stop:
+                continue  # 중단의 결과를 기다린다. 거절되면 다시 접수한다
             if content is None:
                 raise NotSubmitted("Hermes가 받은 적이 없는 전달입니다.")
             receipt, admitted = await self.pool.wait(self._submit(profile, stored, state, own, content))
