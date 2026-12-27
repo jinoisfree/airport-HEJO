@@ -3001,6 +3001,25 @@ async def test_ac10_a_value_from_elsewhere_does_not_move_the_knob_under_the_fing
         assert await knobs(s.page) == ["Max"]
 
 
+@async_test
+async def test_ac10_a_mouse_can_leave_the_bar_while_sliding(browser, hermes_home):
+    """손가락과 달리 마우스는 막대가 붙잡아야 밖에서 떼어도 막대로 온다."""
+    async with stage(browser, hermes_home, before=ready("low")) as s:
+        await reopen(s, "Low (기본)", effort="low")
+        at = await places(s.page)
+
+        async def mouse(kind: str, x: float, y: float) -> None:
+            await s.page.call("Input.dispatchMouseEvent", {
+                "type": kind, "x": x, "y": y, "button": "left", "buttons": 0 if kind == "mouseReleased" else 1, "clickCount": 1})
+        await mouse("mousePressed", *at[1])
+        for kind, point in (("mouseMoved", at[2]), ("mouseMoved", (at[2][0], at[2][1] + 60)), ("mouseReleased", (at[2][0], at[2][1] + 60))):
+            await mouse(kind, *point)
+        await s.only("PUT", settings_path(s), {"reasoning": "High"})
+        for kind in ("mousePressed", "mouseReleased"):
+            await mouse(kind, *at[3])
+        await s.only("PUT", settings_path(s), None, {"reasoning": "Max"})
+
+
 @pytest.mark.parametrize("begin", [".agent-bar", css("permission-option", value="Plan")], ids=["level", "permission"])
 @async_test
 async def test_ac10_scrolling_the_window_saves_nothing(browser, hermes_home, begin):
@@ -3008,6 +3027,8 @@ async def test_ac10_scrolling_the_window_saves_nothing(browser, hermes_home, beg
         await view(s.page, WIDTH, 480)
         await reopen(s, "Low (기본)", effort="low")
         x, y = (await places(s.page))[2] if begin == ".agent-bar" else await s.page._point(begin)
+        top = f"document.querySelector('{SHEET_BODY}').scrollTop"
+        start = await s.page.evaluate(top)  # 누를 자리를 재며 이미 조금 내려가 있을 수 있다
         await finger(s.page, "Start", x, y)
         for step in range(1, 13):
             await finger(s.page, "Move", x, y - 10 * step)
@@ -3015,11 +3036,11 @@ async def test_ac10_scrolling_the_window_saves_nothing(browser, hermes_home, beg
         await finger(s.page, "End")
 
         async def scrolled() -> bool:
-            return await s.page.evaluate(f"document.querySelector('{SHEET_BODY}').scrollTop") > 40
+            return await s.page.evaluate(top) > start + 40
         await s.page.until(scrolled, "창이 스크롤됨")
         await s.only("PUT", settings_path(s))
         assert await s.page.texts(LEVEL) == ["Low (기본)"]
-        await s.page.evaluate(f"document.querySelector('{SHEET_BODY}').scrollTop = 0")
+        await s.page.evaluate(f"{top} = 0")
         assert await knobs(s.page) == ["Low"]
         assert await checked(s.page) == ["Ask"]
 
@@ -3068,6 +3089,30 @@ async def test_ac10_three_quick_keys_end_at_the_last_level(browser, hermes_home)
         await asyncio.sleep(SETTLE)
         assert s.sent("PUT", settings_path(s))[-1] == {"reasoning": "Max"}
         assert (await saved_settings(s))["reasoning"]["value"] == "Max"
+
+
+@async_test
+async def test_ac10_the_same_level_twice_at_once_is_sent_once(browser, hermes_home):
+    """그려 둔 값과 견주면 다음 프레임 전의 두 번째 키가 한 번 더 보낸다."""
+    async with stage(browser, hermes_home, before=ready("high")) as s:
+        await reopen(s, "Low", effort="high", level="Low")
+        await s.page.evaluate(f"document.querySelector('{css('agent-reasoning')}').focus()")
+        await asyncio.gather(*(press_key(s.page, "End") for _ in range(2)))
+        await s.only("PUT", settings_path(s), {"reasoning": "Max"})
+
+
+@async_test
+async def test_ac10_a_screen_reader_can_change_the_level_without_keys(browser, hermes_home):
+    """화면 읽기는 키나 누름 없이 range의 값을 바꾼다."""
+    async with stage(browser, hermes_home, before=ready("low")) as s:
+        await reopen(s, "Low (기본)", effort="low")
+        await s.page.evaluate(f"""(() => {{
+            const range = document.querySelector('{css("agent-reasoning")}');
+            range.value = '2';
+            for (const type of ['input', 'change']) range.dispatchEvent(new Event(type, {{bubbles: true}}));
+        }})()""")
+        await s.only("PUT", settings_path(s), {"reasoning": "High"})
+        await s.page.shows(LEVEL, "High")
 
 
 @pytest.mark.parametrize("scheme", ["dark", "light"])
@@ -3132,17 +3177,18 @@ async def test_ac10_permissions_are_saved_with_the_window_open(browser, hermes_h
             assert [text.splitlines()[0] for text in marked] == ([] if value == "Ask" else [f"{value} (미적용)"])
 
 
-@pytest.mark.parametrize("agreed", [True, False])
+@pytest.mark.parametrize("current, agreed", [("Ask", True), ("Ask", False), ("Plan", False)])
 @async_test
-async def test_ac10_bypass_is_saved_only_after_the_question(browser, hermes_home, agreed):
-    async with on_scene(browser, hermes_home, "agent") as s:
+async def test_ac10_bypass_is_saved_only_after_the_question(browser, hermes_home, current, agreed):
+    async with stage(browser, hermes_home, before=ready(permission=current)) as s:
+        await _agent(s)
         await s.page.tap(css("permission-option", value="Bypass"))
         await s.page.shows(css("confirm"), "Bypass로 바꿀까요?")
         await s.only("PUT", settings_path(s))
         await s.page.tap(css("confirm-ok" if agreed else "confirm-cancel"))
         await s.page.gone(css("confirm"))
         await s.only("PUT", settings_path(s), *([{"permission": "Bypass"}] if agreed else []))
-        assert await s.page.count(AGENT) == 1 and await checked(s.page) == ["Bypass" if agreed else "Ask"]
+        assert await s.page.count(AGENT) == 1 and await checked(s.page) == ["Bypass" if agreed else current]
 
 
 @async_test
@@ -3177,7 +3223,8 @@ async def test_ac10_the_window_marks_what_was_saved_but_not_used(browser, hermes
     async with stage(browser, hermes_home, before=ready("low", refused=refused, **change)) as s:
         await _agent(s)
         await s.page.shows(place, shown)
-        assert sum("(미적용)" in text for text in await s.page.texts(f"{AGENT} .agent-page")) == 1
+        [page] = await s.page.texts(f"{AGENT} .agent-page")
+        assert page.count("(미적용)") == 1
 
 
 # 오류와 안내 ----
@@ -3187,11 +3234,15 @@ async def test_ac10_a_failed_save_is_told_in_both_places_and_the_values_return(b
     async with stage(browser, hermes_home, before=ready("low", reasoning="Medium"), width=width) as s:
         await _agent(s)
         at, rows = await places(s.page), await rows_at(s.page)
+        room = await s.page.box(".agent-page > .setting-lines")
+        assert room["height"] > 30, room  # 글이 없어도 두 줄 자리가 있다
         s.server.fail("PUT", API + settings_path(s), 503, BUSY, times=2)
         await finger(s.page, "Start", *at[3])
         await finger(s.page, "End")
         for place in (AGENT, ".composer-card"):
             await s.page.shows(f"{place} {css('setting-error')}", "설정을 저장하지 못했어요")
+        reason, room = await s.page.box(f"{AGENT} {css('setting-error')}"), await s.page.box(".agent-page > .setting-lines")
+        assert reason["top"] + reason["height"] <= room["top"] + room["height"], (reason, room)
         await s.page.shows(LEVEL, "Medium")
         assert await knobs(s.page) == ["Medium"] and await rows_at(s.page) == rows
         await s.page.tap(css("permission-option", value="Plan"))

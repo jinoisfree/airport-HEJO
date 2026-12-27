@@ -182,6 +182,7 @@ test('추론의 단계와 되돌리기 글, 허용의 줄과 읽기 전의 잠�
 
 test('모델, 추론, 허용은 직원 이름이 붙은 창 하나에 있다', () => {
   assert.deepEqual(Object.entries(sheets).map(([name, { kind }]) => [name, kind]), [['agent', 'sheet'], ['context', 'popover']]);
+  assert.equal(sheets.context.title, '컨텍스트');
   const state = { ...initialState(), projects: [{ id: 'p1', members: [{ profile: 'atlas', display_name: '아틀라스' }, { profile: 'nova', display_name: null }] }] };
   state.topics = { ...state.topics, items: [{ id: 't1', project_id: 'p1' }] };
   const titleOf = (profile) => sheets.agent.title({ topicId: 't1', profile }, { store: { get: () => state } });

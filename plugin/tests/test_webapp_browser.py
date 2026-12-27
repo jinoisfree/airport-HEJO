@@ -624,8 +624,12 @@ def fence(slug: str, kind: str, title: str, content: str = "", extra: str = "") 
 
 async def answer(server: WebappServer, page: Page, text: str, ask: str = "정리해 줘") -> None:
     """직원이 `text`로 답을 끝낸다. 결과물은 실제 플러그인이 저장한다."""
+    def received() -> list[int | None]:
+        return [r.status for r in server.requests if r.method == "POST" and r.path.endswith("/messages")]
     server.fake.script("mira", Complete(text=text))
+    before = len(received())
     await write(page, ask)
+    await wait_for(lambda: all(received()[before:]) and len(received()) > before, 10)  # 글을 받기 전에는 할 일이 없어 idle이 바로 끝난다
     await server.env.idle()
 
 
