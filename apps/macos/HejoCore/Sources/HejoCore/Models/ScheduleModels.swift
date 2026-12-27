@@ -309,10 +309,12 @@ public struct ScheduleLink: Sendable, Equatable, Codable {
     public var pauseNote: String?
     public var pausedAt: String?
     public var seenExecutionID: String?
+    /// 결과를 30분 넘게 읽지 못했으면 처음 못 읽은 시각. 아니면 응답에 키가 없다.
+    public var unreadSince: String?
 
     public init(
         profile: String, jobID: String, name: String, destination: Destination = .none, topicID: String? = nil,
-        pauseNote: String? = nil, pausedAt: String? = nil, seenExecutionID: String? = nil
+        pauseNote: String? = nil, pausedAt: String? = nil, seenExecutionID: String? = nil, unreadSince: String? = nil
     ) {
         self.profile = profile
         self.jobID = jobID
@@ -322,6 +324,7 @@ public struct ScheduleLink: Sendable, Equatable, Codable {
         self.pauseNote = pauseNote
         self.pausedAt = pausedAt
         self.seenExecutionID = seenExecutionID
+        self.unreadSince = unreadSince
     }
 
     enum CodingKeys: String, CodingKey {
@@ -331,6 +334,7 @@ public struct ScheduleLink: Sendable, Equatable, Codable {
         case pauseNote = "pause_note"
         case pausedAt = "paused_at"
         case seenExecutionID = "seen_execution_id"
+        case unreadSince = "unread_since"
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -343,6 +347,7 @@ public struct ScheduleLink: Sendable, Equatable, Codable {
         try c.encode(pauseNote, forKey: .pauseNote)
         try c.encode(pausedAt, forKey: .pausedAt)
         try c.encode(seenExecutionID, forKey: .seenExecutionID)
+        try c.encodeIfPresent(unreadSince, forKey: .unreadSince)
     }
 }
 

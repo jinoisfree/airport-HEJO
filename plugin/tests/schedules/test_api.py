@@ -72,6 +72,11 @@ async def test_every_contract_example_replays_with_the_same_values(tmp_path, mon
             _example_world(env, name)
             if name == "schedules-notepad-put-ok.json":
                 env.clock.advance(24 * 3600 + 300)  # 예시의 적은 시각 2026-01-02T00:05:00Z
+            if name == "schedules-list-ok.json":
+                env.clock.advance(24 * 3600)  # 예시의 처음 못 읽은 시각 2026-01-02T00:00:00Z
+                env.cron.fail("runs", HermesUnavailable("시험"))
+                await env.runtime.service.schedules.results.tick()
+                env.clock.advance(31 * 60)
             if name == "schedules-list-db-unavailable.json":
                 monkeypatch.setattr(env.runtime.service.schedules.book, "links", _broken)
             response = await env.request(example["method"], example["path"], body=example["request"].get("body"))
@@ -122,6 +127,25 @@ async def test_put_changes_only_what_was_sent_without_asking_hermes(tmp_path):
         assert cleared == {**first, "destination": "none", "topic_id": None}
         assert (await env.ok(await env.get("/schedules")))["schedules"] == [cleared]
         assert env.cron.calls == []
+
+
+@async_test
+async def test_list_and_put_say_since_when_results_are_unread(tmp_path):
+    async with make_env(tmp_path / "h") as env:
+        _, topic = await new_topic(env)
+        add_job(env)
+        link = await env.ok(await env.put(PATH, {"name": "아침", "topic_id": topic}))
+        env.cron.fail("runs", HermesUnavailable("x"))
+        await env.runtime.service.schedules.tick()
+        env.clock.advance(30 * 60)
+        assert (await env.ok(await env.get("/schedules")))["schedules"] == [link]  # 30분까지는 키가 없다
+        env.clock.advance(1)
+        unread = {**link, "unread_since": "2026-01-01T00:00:00Z"}
+        assert (await env.ok(await env.get("/schedules")))["schedules"] == [unread]
+        assert await env.ok(await env.put(PATH, {"name": "아침"})) == unread
+        await env.runtime.service.schedules.tick()  # 다시 읽혔다
+        assert (await env.ok(await env.get("/schedules")))["schedules"] == [link]
+        assert await env.ok(await env.put(PATH, {"name": "아침"})) == link
 
 
 @async_test

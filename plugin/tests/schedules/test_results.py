@@ -415,6 +415,60 @@ async def test_a_very_long_answer_is_kept_whole(hermes_home):
         assert [m["text"] for m in page["items"]] == ["짧은 결과"]
 
 
+# -- 오래 읽지 못함 --------------------------------------------------------------------------------------------------
+@async_test
+async def test_results_unread_for_over_thirty_minutes_are_told_once(hermes_home):
+    """E-01: 처음 못 읽은 시각부터 센다. 사유가 바뀌어도 이어서 세고, 다시 읽히면 값이 사라지고 새로 센다."""
+    async with make_env(hermes_home) as env:
+        desk = Desk(env)
+        _, topic = await new_topic(env)
+        job, results = desk.job(topic), desk.schedules.results
+        desk.finish(job, "밀린 결과")
+        desk.cron.fail("runs", HermesUnavailable("x"))
+        await desk.tick()  # 한국 09:02
+        desk.clock.advance(30 * 60)
+        desk.cron.fail("runs", HermesError("x"), times=3)
+        await desk.tick()
+        assert results.unread_since("mira", job) is None and await desk.texts(topic) == []  # 꼭 30분은 아직이다
+        for seconds in (1, 86400):
+            desk.clock.advance(seconds)
+            await desk.tick()
+            assert results.unread_since("mira", job) == "2026-01-01T00:02:00Z"
+            [message] = await messages(env, topic)
+        notice = "2026-01-01 09:02 (한국)부터 이 예약의 결과를 대화로 가져오지 못하고 있어요."
+        assert (message["text"], message["author_profile"]) == (notice, "mira") and "schedule" not in message
+        created = [e.data["message"] for e in env.runtime.bus.replay_after(0) if e.type == "message.created"]
+        assert created == [message] and desk.rows() == []
+
+        await desk.tick()
+        assert results.unread_since("mira", job) is None and await desk.texts(topic) == [notice, "밀린 결과"]
+        desk.cron.fail("runs", HermesError("x"))
+        await desk.tick()
+        assert results.unread_since("mira", job) is None and len(await desk.texts(topic)) == 2
+
+
+@async_test
+async def test_an_unread_notice_goes_to_open_topics_and_one_failure_does_not_stop_others(hermes_home, caplog):
+    async with make_env(hermes_home) as env:
+        desk = Desk(env)
+        project, closed = await new_topic(env)
+        first, second = [(await env.ok(await env.post(f"/projects/{project}/topics", {"title": title}), 201))["id"] for title in ("둘째", "셋째")]
+        for topic in (closed, first, second):
+            desk.job(topic)
+        await env.ok(await env.post(f"/topics/{closed}/archive"))
+        desk.cron.fail("runs", HermesUnavailable("x"), times=9)
+        await desk.tick()
+        desk.clock.advance(31 * 60)
+        desk.store.run(f"CREATE TRIGGER broken BEFORE INSERT ON messages WHEN NEW.topic_id = '{first}' BEGIN SELECT RAISE(ABORT, 'x'); END")
+        await desk.tick()
+        notice = "2026-01-01 09:03 (한국)부터 이 예약의 결과를 대화로 가져오지 못하고 있어요."
+        assert [await desk.texts(topic) for topic in (closed, first, second)] == [[], [], [notice]]
+        assert "IntegrityError" in caplog.text
+        desk.store.run("DROP TRIGGER broken")
+        await desk.tick()
+        assert [await desk.texts(topic) for topic in (closed, first, second)] == [[], [notice], [notice]]
+
+
 # -- 알림과 이어 말하기 ------------------------------------------------------------------------------------------------
 @pytest.mark.parametrize("text, title", [("비밀 결과", "mira · 예약 결과가 왔어요"), ("[CRON_FAILURE]\n비밀 사유", "mira · 예약을 마치지 못했어요")])
 @async_test
