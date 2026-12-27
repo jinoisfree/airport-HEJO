@@ -99,4 +99,20 @@ struct SSEParserTests {
             try HejoEvent.decode(name: "message.delta", data: Data("{\"topic_id\": 1}".utf8))
         }
     }
+
+    @Test("모양이 틀린 이벤트는 .unknown으로 번호와 함께 넘기고, 스트림은 뒤의 이벤트까지 이어진다")
+    func malformedEventDoesNotEndTheStream() async throws {
+        let server = MockServer()
+        let body = "id: e-1\nevent: message.delta\ndata: {\"topic_id\": 1}\n\n"
+            + "id: e-2\nevent: message.delta\ndata: {\"topic_id\":\"t\",\"message_id\":\"m\",\"delivery_id\":\"d\","
+            + "\"author_profile\":\"atlas\",\"index\":0,\"text\":\"안녕\"}\n\n"
+        server.stub(.response(status: 200, headers: ["Content-Type": "text/event-stream"], body: Data(body.utf8)))
+        var received: [StreamedEvent] = []
+        for try await event in try await PluginClient(transport: server.transport).events() { received.append(event) }
+        #expect(received == [
+            StreamedEvent(id: "e-1", event: .unknown(name: "message.delta")),
+            StreamedEvent(id: "e-2", event: .messageDelta(MessageDeltaData(
+                topicID: "t", messageID: "m", deliveryID: "d", authorProfile: "atlas", index: 0, text: "안녕"))),
+        ])
+    }
 }

@@ -180,11 +180,7 @@ extension PluginClient {
         request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
         let response: HTTPResponse
         do {
-            if let transport = core.transport as? URLSessionTransport {
-                response = try await transport.sendVault(request)
-            } else {
-                response = try await core.transport.send(request)
-            }
+            response = try await core.transport.sendVault(request)
         } catch {
             try Task.checkCancellation()
             if (error as? URLError)?.code == .timedOut { throw VaultClientError.timedOut }

@@ -14,6 +14,7 @@ struct HTTPCore: Sendable {
     let baseURL: URL
     /// 경로 앞에 붙는 마운트 접두(플러그인은 `/api/plugins/hejo_app`, Hermes 표준 API는 빈 문자열).
     let mountPath: String
+    /// 연결할 때의 인증. 연결된 뒤 바뀐 쿠키는 `SessionTransport`가 요청에 다시 싣는다.
     let credential: HermesCredential?
     let transport: any HTTPTransport
 
@@ -83,11 +84,13 @@ struct HTTPCore: Sendable {
     }
 
     func sendJSON<T: Decodable, B: Encodable>(
-        _ type: T.Type, method: String, path: String, query: Query = [], body: B?
+        _ type: T.Type, method: String, path: String, query: Query = [], body: B?,
+        timeout: TimeInterval = HTTPCore.requestTimeout
     ) async throws -> T {
         var data: Data?
         if let body { data = try Self.encodeBody(body) }
-        return try decode(type, from: try await execute(method: method, path: path, query: query, body: data))
+        return try decode(
+            type, from: try await execute(method: method, path: path, query: query, body: data, timeout: timeout))
     }
 
     /// 본문 없는 변경 요청(DELETE, 본문 없는 POST).

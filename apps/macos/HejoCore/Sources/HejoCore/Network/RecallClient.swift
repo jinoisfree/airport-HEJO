@@ -20,12 +20,7 @@ extension PluginClient {
         try Task.checkCancellation()
         let response: HTTPResponse
         do {
-            if let transport = core.transport as? URLSessionTransport {
-                // 리디렉션을 따라 다른 서버로 본문을 재전송하지 않는다.
-                response = try await transport.sendVault(post)
-            } else {
-                response = try await core.transport.send(post)
-            }
+            response = try await core.transport.sendVault(post)
         } catch {
             try Task.checkCancellation()
             throw HejoError.fromTransport(error)

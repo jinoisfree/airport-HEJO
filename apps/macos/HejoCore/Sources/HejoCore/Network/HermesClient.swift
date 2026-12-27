@@ -48,8 +48,7 @@ public struct HermesClient: Sendable {
         let response = try await core.execute(method: "POST", path: "/auth/password-login", body: body)
         let reply = try core.decode(Reply.self, from: response)
         guard reply.ok else { throw HejoError.unauthorized(ServerMessage(message: "로그인이 거부됐다")) }
-        let setCookie = response.header("Set-Cookie") ?? ""
-        let cookies = HTTPCookie.cookies(withResponseHeaderFields: ["Set-Cookie": setCookie], for: core.baseURL)
+        let cookies = HermesCredential.cookies(in: response.headers, from: core.baseURL)
         guard !cookies.isEmpty else {
             throw HejoError.decoding("로그인 응답에 세션 쿠키가 없다")
         }

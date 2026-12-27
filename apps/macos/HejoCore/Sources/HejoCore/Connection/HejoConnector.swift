@@ -111,27 +111,18 @@ public struct HejoConnector: Sendable {
         // 비밀번호 로그인만 지원한다(계약 1.2절): 게이트가 꺼진 Hermes에는 어떤 인증 경로도 시도하지 않는다.
         guard status.authRequired else { return Self.disconnected(.passwordLoginRequired) }
         let mode = AuthMode.gatedLogin
-        let stored = try store.load()
-        var credential = stored
-        var reason: AuthRequirement.Reason = .noCredential
-
-        if let current = credential {
-            switch try await verify(current) {
-            case .ok: break
-            case .rejected:
-                credential = nil
-                reason = .credentialRejected
-            }
+        guard let credential = try store.load() else { return try await loginRequired(.noCredential) }
+        let session = SessionTransport(base: transport, server: baseURL, credential: credential, store: store)
+        let hermes = HermesClient(baseURL: baseURL, credential: credential, transport: session)
+        // 401만 로그인 화면으로 보낸다. 그 밖의 오류(403·연결 실패)는 그대로 던진다.
+        do {
+            try await hermes.verifyAuthentication()
+        } catch HejoError.unauthorized {
+            try store.delete()
+            return try await loginRequired(.credentialRejected)
         }
 
-        if credential == nil {
-            if reason == .credentialRejected { try store.delete() }
-            let providers = try await HermesClient(baseURL: baseURL, credential: nil, transport: transport).authProviders()
-            return Self.authRequired(mode: mode, providers: providers, reason: reason)
-        }
-
-        let hermes = HermesClient(baseURL: baseURL, credential: credential, transport: transport)
-        let plugin = PluginClient(baseURL: baseURL, credential: credential, transport: transport)
+        let plugin = PluginClient(baseURL: baseURL, credential: credential, transport: session)
         do {
             let health = try await plugin.health()
             let info = ConnectionInfo(hermesVersion: status.version, authMode: mode, pluginVersion: health.version)
@@ -142,17 +133,9 @@ public struct HejoConnector: Sendable {
         }
     }
 
-    private enum Verdict { case ok, rejected }
-
-    /// 401은 `.rejected`, 그 밖의 오류(403·연결 실패)는 그대로 던진다.
-    private func verify(_ credential: HermesCredential) async throws -> Verdict {
-        let hermes = HermesClient(baseURL: baseURL, credential: credential, transport: transport)
-        do {
-            try await hermes.verifyAuthentication()
-            return .ok
-        } catch HejoError.unauthorized {
-            return .rejected
-        }
+    private func loginRequired(_ reason: AuthRequirement.Reason) async throws -> ConnectionResult {
+        let providers = try await HermesClient(baseURL: baseURL, credential: nil, transport: transport).authProviders()
+        return Self.authRequired(mode: .gatedLogin, providers: providers, reason: reason)
     }
 
     private static func disconnected(_ error: HejoError) -> ConnectionResult {

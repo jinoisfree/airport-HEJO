@@ -31,9 +31,11 @@ public struct HTTPStream: Sendable {
 }
 
 /// 네트워크 전송 추상. 실제 구현은 `URLSessionTransport`, 시험은 `URLProtocol` 대역이나 이 프로토콜의 가짜를 주입한다.
-/// 구현은 HTTP 응답이 없는 실패를 `HejoError.connectionFailed`(또는 `URLError`)로 던진다.
+/// 구현은 HTTP 응답이 없는 실패를 `HejoError.connectionFailed`(또는 `URLError`)로 던지고, 리디렉션을 따르지 않는다.
 public protocol HTTPTransport: Sendable {
     func send(_ request: URLRequest) async throws -> HTTPResponse
+    /// 비밀 값이나 개인 자료를 본문에 싣는 요청. `send`와 같지만 실패를 바꾸지 않고 그대로 던진다(금고는 시간 초과를 따로 알린다).
+    func sendVault(_ request: URLRequest) async throws -> HTTPResponse
     func openStream(_ request: URLRequest) async throws -> HTTPStream
     /// 본문을 메모리에 모으지 않고 `file`에 조각으로 쓴다(앱 압축 파일 내려받기). 2xx일 때만 파일을 만들고,
     /// 2xx가 아니면 파일을 만들지 않고 오류 본문을 `HTTPResponse.body`로 돌려준다.
@@ -51,6 +53,8 @@ public struct DownloadLimitExceeded: Error, Sendable, Equatable {
 }
 
 extension HTTPTransport {
+    public func sendVault(_ request: URLRequest) async throws -> HTTPResponse { try await send(request) }
+
     /// 기본 구현: `openStream`의 조각을 파일에 쓴다(시험용 전송이 따로 구현하지 않아도 된다).
     public func download(
         _ request: URLRequest, to file: URL, maxBytes: Int64, progress: @escaping @Sendable (Int64) -> Void
@@ -82,7 +86,8 @@ extension HTTPTransport {
 public struct URLSessionTransport: HTTPTransport {
     private let session: URLSession
 
-    private class VaultDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    /// 모든 요청이 쓴다. `URLSession`은 리디렉션을 따를 때 우리가 실은 `Cookie`와 본문을 다른 주소에도 보낸다.
+    private class NoRedirect: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
         func urlSession(_ session: URLSession, task: URLSessionTask,
                         willPerformHTTPRedirection response: HTTPURLResponse,
                         newRequest request: URLRequest) async -> URLRequest? { nil }
@@ -90,7 +95,7 @@ public struct URLSessionTransport: HTTPTransport {
 
     /// 화면은 큰 그림 레코드가 계속 오므로 바이트 단위로 순회하지 않는다.
     /// 세션 하나에 작업 하나만 두며 chunks는 기본 직렬 대리자 큐에서만 읽고 쓴다.
-    private final class ScreenDelegate: VaultDelegate, URLSessionDataDelegate, @unchecked Sendable {
+    private final class ScreenDelegate: NoRedirect, URLSessionDataDelegate, @unchecked Sendable {
         let response: AsyncThrowingStream<HTTPStream, Error>.Continuation
         private var chunks: AsyncThrowingStream<Data, Error>.Continuation?
 
@@ -158,8 +163,8 @@ public struct URLSessionTransport: HTTPTransport {
         }
     }
 
-    func sendVault(_ request: URLRequest) async throws -> HTTPResponse {
-        let (data, response) = try await session.data(for: request, delegate: VaultDelegate())
+    public func sendVault(_ request: URLRequest) async throws -> HTTPResponse {
+        let (data, response) = try await session.data(for: request, delegate: NoRedirect())
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         return HTTPResponse(status: http.statusCode, headers: Self.headers(of: http), body: data)
     }
@@ -180,15 +185,7 @@ public struct URLSessionTransport: HTTPTransport {
 
     public func send(_ request: URLRequest) async throws -> HTTPResponse {
         do {
-            if request.httpMethod == "POST", let path = request.url?.lastPathComponent,
-               path == "device" || path == "messages" || path == "keypad" {
-                return try await sendVault(request)
-            }
-            let (data, response) = try await session.data(for: request)
-            guard let http = response as? HTTPURLResponse else {
-                throw HejoError.decoding("HTTP 응답이 아니다")
-            }
-            return HTTPResponse(status: http.statusCode, headers: Self.headers(of: http), body: data)
+            return try await sendVault(request)
         } catch {
             throw HejoError.fromTransport(error)
         }
@@ -199,7 +196,7 @@ public struct URLSessionTransport: HTTPTransport {
             if request.value(forHTTPHeaderField: "Accept") == ScreenRecordParser.mediaType {
                 return try await openScreenStream(request)
             }
-            let (bytes, response) = try await session.bytes(for: request)
+            let (bytes, response) = try await session.bytes(for: request, delegate: NoRedirect())
             guard let http = response as? HTTPURLResponse else {
                 throw HejoError.decoding("HTTP 응답이 아니다")
             }
@@ -259,4 +256,11 @@ public struct URLSessionTransport: HTTPTransport {
         }
         return result
     }
+}
+
+extension FileDownloadDelegate {
+    /// 내려받기도 리디렉션을 따르지 않는다.
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest) async -> URLRequest? { nil }
 }

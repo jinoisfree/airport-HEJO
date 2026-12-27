@@ -142,6 +142,7 @@ final class ConnectionSettingsModel: ObservableObject {
             do { try await switching.switchServer(to: defaultAddress) } catch {
                 message = "다른 서버로 옮기지 못해 지우지 못했어요."; return
             }
+            reload()
         }
         do { try credentialStoreFor(target).delete() } catch {
             message = "저장된 로그인 정보를 지우지 못했어요."; return

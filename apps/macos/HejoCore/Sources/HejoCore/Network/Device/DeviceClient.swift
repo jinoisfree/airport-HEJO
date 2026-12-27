@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 import os
 
@@ -72,17 +71,10 @@ private struct DeviceAck: Decodable {
 }
 
 extension PluginClient {
-    /// 같은 주소라도 인증이 바뀌면 이전 채널을 사용할 수 없다.
+    /// 직원별 허용과 채널의 열쇠는 서버 주소다(계약 6절 **기기 작업 교환**). 다시 로그인해도 허용이 남는다.
     public var deviceServerKey: String? {
-        guard core.baseURL.scheme != nil,
-              let target = try? ConnectionTarget(parsing: core.baseURL.absoluteString) else { return nil }
-        var digest = SHA256()
-        digest.update(data: Data(target.baseURL.absoluteString.utf8))
-        if case .sessionCookie(let cookie) = core.credential {
-            digest.update(data: Data([0]))
-            digest.update(data: Data(cookie.utf8))
-        }
-        return Data(digest.finalize()).base64EncodedString()
+        guard core.baseURL.scheme != nil else { return nil }
+        return try? ConnectionTarget(parsing: core.baseURL.absoluteString).baseURL.absoluteString
     }
 
     private func exchangeDevice<T: Decodable>(_ type: T.Type, body: some Encodable) async throws -> T {

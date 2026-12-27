@@ -13,6 +13,10 @@ public struct PluginClient: Sendable {
     /// 같은 연결을 공유하는 창은 복사된 클라이언트의 식별자를 유지한다. 재연결하면 새로 발급한다.
     public let connectionID = UUID()
     let core: HTTPCore
+    /// 압축을 기다리는 시간(초). 서버가 먼저 답하도록 서버의 상한(705초)보다 길게 둔다.
+    static let compressTimeout: TimeInterval = 720
+    /// 고용을 기다리는 시간(초). 서버가 프로필을 복제하고 비우는 명령을 차례로 부른다.
+    static let hireTimeout: TimeInterval = 60
 
     public init(
         baseURL: URL = HermesDiscovery.defaultBaseURL,
@@ -418,7 +422,8 @@ public struct PluginClient: Sendable {
     public func compress(topicID: String, profile: String) async throws -> CompressResult {
         struct Body: Encodable {}
         return try await core.sendJSON(
-            CompressResult.self, method: "POST", path: settingsPath(topicID, profile, "compress"), body: Body())
+            CompressResult.self, method: "POST", path: settingsPath(topicID, profile, "compress"), body: Body(),
+            timeout: Self.compressTimeout)
     }
 
     // MARK: agents · 설정 창(7단계)
@@ -550,7 +555,8 @@ public struct PluginClient: Sendable {
         }
         return try await core.sendJSON(
             HireResult.self, method: "POST", path: "/hire",
-            body: Body(template: template, name: name, displayName: displayName, projectID: projectID))
+            body: Body(template: template, name: name, displayName: displayName, projectID: projectID),
+            timeout: Self.hireTimeout)
     }
 
     /// 프로젝트의 토큰 사용량 합계(계약 6절 `GET /projects/{project_id}/usage`): `since` 이후(같은 시각 포함)에 끝난 전달의 토큰 합과 수.
@@ -611,7 +617,9 @@ public struct PluginClient: Sendable {
                 do {
                     for try await chunk in chunks {
                         for message in parser.feed(chunk) {
-                            let event = try HejoEvent.decode(name: message.event ?? "message", data: Data(message.data.utf8))
+                            let name = message.event ?? "message"
+                            // 읽을 수 없는 모양은 건너뛰되 `id`는 넘긴다. 던지면 다시 연결할 때마다 같은 이벤트에서 끊긴다.
+                            let event = (try? HejoEvent.decode(name: name, data: Data(message.data.utf8))) ?? .unknown(name: name)
                             continuation.yield(StreamedEvent(id: message.id, event: event))
                         }
                     }
