@@ -249,7 +249,8 @@ def test_wait_discards_reply_after_profile_change(channel, staff):
         future = pool.submit(wait, args, session_id="session")
         with listener.accept()[0] as peer:
             peer.settimeout(2)
-            assert peer.recv(32)
+            with peer.makefile("rb") as reader:
+                assert len(reader.read()) == 32
             ctx.profile_name = "atlas"
             peer.sendall(b'{"ok":true,"decision":"approved","state":"succeeded"}')
         assert future.result(timeout=2) == '{"ok":false}'

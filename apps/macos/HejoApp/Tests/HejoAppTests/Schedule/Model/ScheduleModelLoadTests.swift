@@ -183,6 +183,20 @@ struct ScheduleModelLoadTests {
         #expect(rig.state.detail?.primary == .answer)
     }
 
+    /// 실행은 됐는데 결과를 읽지 못한 것을 실행을 놓친 것으로 보이지 않는다.
+    @Test(arguments: [(nil, ScheduleMark.undelivered), ("gateway_unavailable", .missed)] as [(String?, ScheduleMark)])
+    func alertTellsUnreadResultsFromMissedRuns(fireError: String?, mark: ScheduleMark) async {
+        let job = ScheduleFixture.job("words", profile: "mira", name: "영어 단어") {
+            $0.latest = .at(9, "completed")
+            $0.lastFireError = fireError
+        }
+        let rig = await ScheduleRig([job], links: [.init(
+            profile: "mira", jobID: "words", name: "영어 단어", destination: .topic, topicID: "t-study", unreadSince: "2026-12-24T00:00:00Z")]).open()
+        await rig.send(.select(.job(profile: "mira", jobID: "words")))
+        #expect(rig.state.detail?.alert?.mark == mark)
+        #expect(rig.state.detail?.alert?.canSkip == false)
+    }
+
     /// `이번은 넘어가기`는 그 실행 하나만 뺀다.
     @Test func skipHidesOnlyThatRun() async {
         let rig = await ScheduleRig([Self.failed]).open()
