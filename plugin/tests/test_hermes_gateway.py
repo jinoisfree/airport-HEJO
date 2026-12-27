@@ -13,9 +13,9 @@ import pytest
 
 from fake_gateway import Approve, Clarify, Complete, Delta, Drop, Sleep, Tool
 from fake_hermes import model_provider
-from harness import async_test
+from harness import async_test, wait_for
 from hejo_app.adapter import GatewayRunner
-from hejo_app.hermes_gateway import GATEWAY_RECONNECT_ATTEMPTS, GatewayPool, HermesCompat
+from hejo_app.hermes_gateway import RPC_TIMEOUT_SECONDS, Connection, GatewayPool, HermesCompat
 from hejo_app.runner import (
     HermesError,
     HermesUnavailable,
@@ -264,6 +264,30 @@ def test_compress_returns_usage_or_none_for_noop(fake_gateway, gateway_pool):
     assert [m["operation"] for m in fake_gateway.calls_of("session.mutate")] == ["compress", "compress"]
 
 
+def test_only_compress_waits_for_eleven_minutes(fake_gateway, gateway_pool, monkeypatch, tmp_path):
+    """압축의 요청은 660초, 바깥 실행은 붙기 30초와 연결 15초를 더한 705초다. 다른 변경은 120초와 165초 그대로다."""
+    runner = GatewayRunner(gateway_pool)
+    ref = _open(runner)
+    inner, outer, request, submit = [], [], Connection.request, gateway_pool.submit
+
+    async def timed(self, method, params, timeout=RPC_TIMEOUT_SECONDS):
+        if method == "session.mutate":
+            inner.append((params["operation"], timeout))
+        return await request(self, method, params, timeout)
+
+    def submitted(coro):
+        future = submit(coro)
+        return Mock(result=lambda timeout: outer.append(timeout) or future.result(5))
+
+    monkeypatch.setattr(Connection, "request", timed)
+    monkeypatch.setattr(gateway_pool, "submit", submitted)
+    runner.compress(ref)
+    runner.set_cwd(ref, str(tmp_path))
+    runner.apply_settings(ref, RunnerSettings(reasoning="high"))
+    assert inner == [("compress", 660), ("workspace", 120), ("reasoning", 120)]
+    assert outer == [705, 165, 165]
+
+
 def test_list_models_reads_model_options_and_context_window(fake_gateway, gateway_pool):
     models = GatewayRunner(gateway_pool).list_models("mira")
     assert [(m.id, m.context_window, m.current) for m in models] == [("model-example-1", None, True), ("model-example-2", 900000, False)]
@@ -460,29 +484,27 @@ async def test_replay_after_another_session_replaces_the_profile_connection(fake
     assert fake_gateway.violations == []
 
 
+@pytest.mark.parametrize("down", [True, {"mira"}])  # 게이트웨이 전체가 꺼짐, 그 직원에게만 붙지 못함
 @async_test
-async def test_reconnect_limit_ends_the_turn_as_one_failure(fake_gateway, gateway_pool, monkeypatch):
-    import hejo_app.adapter as adapter_mod
-
-    monkeypatch.setattr(adapter_mod, "RECONNECT_BACKOFF_SECONDS", (0.01,))
+async def test_turn_keeps_reattaching_for_as_long_as_it_takes(fake_gateway, gateway_pool, monkeypatch, down):
+    """몇 번을 실패해도 실패로 닫지 않는다. 닫으면 다시 시도가 새 번호로 가서 같은 글이 두 번 실행된다."""
+    monkeypatch.setattr("hejo_app.adapter.WATCH_BACKOFF_SECONDS", (0.001,))
     runner = GatewayRunner(gateway_pool)
     ref = await asyncio.to_thread(_open, runner)
-    fake_gateway.script("mira", Delta("하나"), Sleep(0.1), Drop(), Sleep(3), Complete())
-    original = fake_gateway.attach
-
-    def failing(profile):
-        fake_gateway.attach_fail = True
-        return original(profile)
+    fake_gateway.script("mira", Delta("하나"), Drop(), Delta("둘"), Complete("하나둘"))
 
     async def on_event(event):
-        if event["type"] == "delta":
-            fake_gateway.attach = failing  # 끊긴 뒤 다시 붙지 못한다
+        if event["type"] == "delta" and event["text"] == "하나":
+            fake_gateway.attach_fail = down
 
-    gateway_pool._attach = lambda p: fake_gateway.attach(p)  # noqa: SLF001 - 시험에서 attach를 바꾼다
-    events = await _collect(runner, TurnRequest(ref, "dlv_1", "일"), on_event)
-    completed = [e for e in events if e["type"] == "completed"]
-    assert len(completed) == 1 and completed[0]["status"] == "error" and completed[0]["tokens"] is None
-    assert fake_gateway.attach_count >= GATEWAY_RECONNECT_ATTEMPTS
+    turn = asyncio.create_task(_collect(runner, TurnRequest(ref, "dlv_1", "일"), on_event))
+    async with asyncio.timeout(10):
+        await wait_for(lambda: fake_gateway.attach_count > 30)
+        assert not turn.done()
+        fake_gateway.attach_fail = False
+        events = await turn
+    assert [e["text"] for e in events if e["type"] in ("delta", "completed")] == ["하나", "둘", "하나둘"]
+    assert len(fake_gateway.calls_of("prompt.submit")) == 1
 
 
 def test_server_requests_are_refused_and_unknown_sessions_fail(fake_gateway, gateway_pool):

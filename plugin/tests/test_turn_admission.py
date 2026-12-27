@@ -15,14 +15,19 @@ from hejo_app.hermes_gateway import SessionState
 from hejo_app.runner import SessionRef, TurnRequest
 
 
+@pytest.fixture(autouse=True)
+def quick(monkeypatch):
+    monkeypatch.setattr("hejo_app.adapter.WATCH_BACKOFF_SECONDS", (0.05,))
+
+
 async def open_ref(runner: GatewayRunner) -> SessionRef:
     opened = await asyncio.to_thread(lambda: runner.open_session("mira", idempotency_key="tsess_1"))
     return SessionRef("mira", opened.hermes_session_id)
 
 
-async def collect(runner: GatewayRunner, ref: SessionRef, delivery: str, seen: asyncio.Event | None = None) -> list[dict]:
+async def collect(runner: GatewayRunner, ref: SessionRef, delivery: str, seen: asyncio.Event | None = None, **request) -> list[dict]:
     events = []
-    async for event in runner.run_turn(TurnRequest(ref, delivery, "일")):
+    async for event in runner.run_turn(TurnRequest(ref, delivery, "일", **request)):
         events.append(event)
         if seen is not None and event["type"] == "delta":
             seen.set()

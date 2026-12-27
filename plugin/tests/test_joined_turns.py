@@ -15,7 +15,7 @@ from hejo_app.auto_turns import finished_turns
 from hejo_app.hermes_gateway import Connection
 from hejo_app.joined_turns import JoinedTurns, join
 from hejo_app.runner import SessionRef, TurnRequest
-from test_auto_turns import Direct, Listener, read, row
+from test_auto_turns import Direct, Listener, row
 from test_secure_input_overlap import OWN, TOOL, connected, frame, probed
 from test_turn_admission import collect, open_ref
 
@@ -240,7 +240,8 @@ class Scene:
 
 
 @pytest.fixture
-def scene(fake_gateway, gateway_pool):
+def scene(fake_gateway, gateway_pool, monkeypatch):
+    monkeypatch.setattr("hejo_app.adapter.WATCH_BACKOFF_SECONDS", (0.05,))
     gateway_pool.watch_backoff = (0.01,)
     return Scene(fake_gateway, gateway_pool)
 
@@ -400,8 +401,9 @@ async def test_joined_turn_that_began_in_an_unreplayable_gap_is_read_from_the_sn
 
 @pytest.mark.parametrize("overtaking", ["", "틈 "])
 @async_test
-async def test_question_from_before_a_restart_is_followed_through_its_joined_turn(fake_gateway, gateway_pool, overtaking):
-    """HEJO가 다시 시작됐을 때 앞서 낸 질문이 알림과 묶여 돌고 있으면 그 답을 이어서 넘긴다."""
+async def test_question_from_before_a_restart_is_followed_through_its_joined_turn(fake_gateway, gateway_pool, monkeypatch, overtaking):
+    """HEJO가 다시 시작됐을 때 앞서 낸 질문이 알림과 묶여 돌고 있으면 같은 번호로 그 답을 이어 듣는다. 후속 답으로 넘기지 않는다."""
+    monkeypatch.setattr("hejo_app.adapter.WATCH_BACKOFF_SECONDS", (0.01,))
     gateway_pool.watch_backoff = (0.01,)
     fake_gateway.joins, fake_gateway.overtaking = True, overtaking
     fake_gateway.add_session("mira", "local-old")
@@ -413,15 +415,20 @@ async def test_question_from_before_a_restart_is_followed_through_its_joined_tur
                             input_id="dlv_1", automation=False)
     gate.set()
     await until(lambda: session.running and not session.queue)
-    runner = GatewayRunner(gateway_pool)
+    runner, ref = GatewayRunner(gateway_pool), SessionRef("mira", "local-old")
     listener = Listener(runner)
-    runner.watch_sessions([SessionRef("mira", "local-old")])
+    runner.watch_sessions([ref])
     async with asyncio.timeout(5):
-        await until(lambda: len(listener.turns) == 2)
+        await until(lambda: listener.turns)
+        turn = asyncio.create_task(collect(runner, ref, "dlv_1", resumed=True))
+        await until(lambda: getattr(runner._turns.session("mira", "local-old").issued.get("dlv_1"), "admission", None))  # noqa: SLF001
         rest.set()
-        await listener.finished(2)
-    assert [(turn.after, turn.resumed, events[-1]["text"], events[-1]["status"]) for turn, events in zip(listener.turns, listener.events)] == [
-        (None, False, "꺼진 사이 끝난 알림", "complete"), ("dlv_1", True, "이어진 답", "complete")]
+        events = await turn
+        await listener.finished(1)
+    assert (events[-1]["status"], events[-1]["text"]) == ("complete", "이어진 답")
+    assert [(turn.after, events[-1]["text"], events[-1]["status"]) for turn, events in zip(listener.turns, listener.events)] == [
+        (None, "꺼진 사이 끝난 알림", "complete")]
+    assert fake_gateway.calls_of("prompt.submit") == []
 
 
 def test_state_moved_to_another_connection_still_knows_the_joined_turn():
@@ -431,16 +438,18 @@ def test_state_moved_to_another_connection_still_knows_the_joined_turn():
     assert event["admission_id"] == "q1"
 
 
-@async_test
-async def test_question_from_before_a_restart_ends_with_the_joined_answer():
-    """HEJO가 다시 시작되기 전에 낸 질문이 묶음으로 돌다가, 재생할 수 없는 끊김 사이에 끝났다."""
+def test_question_from_before_a_restart_that_ended_in_a_joined_turn_is_not_handed():
+    """HEJO가 다시 시작되기 전에 낸 질문이 묶음으로 돌다가, 재생할 수 없는 끊김 사이에 끝났다. 그 답은 기록에서 그 번호로 읽힌다."""
     d = Direct()
+    messages = [{"role": "user", "message_id": "n1", "content": "글", "timestamp": time.time(), "display_metadata": {"submission_ids": ["dlv_1"]}},
+                {"role": "assistant", "content": "답", "finish_reason": "stop", "timestamp": time.time()}]
     d.start("q1", "dlv_1")
     d.cut()
-    d.rejoin({"role": "user", "message_id": "n1", "content": "글", "timestamp": time.time(), "display_metadata": {"submission_ids": ["dlv_1"]}},
-             {"role": "assistant", "content": "답", "finish_reason": "stop", "timestamp": time.time()})
-    (turn,) = d.turns
-    assert (await read(turn))[-1]["text"] == "답"
+    d.rejoin(*messages)
+    assert d.turns == []
+    assert [(t.delivery, t.status, t.text) for t in finished_turns({"messages": messages})] == [("dlv_1", "complete", "답")]
+    d.start("a1")
+    assert [t.after for t in d.turns] == ["dlv_1"]  # 그 뒤의 자동 차례는 그 질문의 것이다
 
 
 def test_older_snapshot_does_not_undo_a_newer_list():

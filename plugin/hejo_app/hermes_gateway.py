@@ -46,9 +46,8 @@ GATEWAY_PROTOCOL = "hermes-gateway-v1"
 ATTACH_TIMEOUT_SECONDS = 30.0      # `hermes gateway attach --json` 한 번(발견·티켓 발급 각 5초 + 프로세스 기동)
 CONNECT_TIMEOUT_SECONDS = 15.0     # WebSocket 연결과 `gateway.ready`
 RPC_TIMEOUT_SECONDS = 120.0        # 요청 하나의 응답 대기
-GATEWAY_RECONNECT_ATTEMPTS = 3     # 턴 도중 끊긴 연결을 다시 붙는 최대 횟수(계약 2절). 넘으면 그 턴을 실패로 끝낸다
-RECONNECT_BACKOFF_SECONDS = (0.5, 1.0, 2.0)
-WATCH_BACKOFF_SECONDS = (1.0, 2.0, 5.0, 15.0, 30.0)  # 쉬는 세션 감시가 다시 붙기 전 대기. 마지막 값이 상한이다
+COMPRESS_TIMEOUT_SECONDS = 660.0   # 대화 압축 요청의 응답 대기(Hermes 데스크톱과 같은 값)
+WATCH_BACKOFF_SECONDS = (1.0, 2.0, 5.0, 15.0, 30.0)  # 쉬는 세션 감시와 끊긴 턴이 다시 붙기 전 대기. 마지막 값이 상한이다
 UNKNOWN_METHOD = -32601
 # Hermes가 "이 연결의 주인이 재시작 중이니 새로 붙어라"로 답하는 거절 사유(`hermes_cli.gateway_owner_restart.OWNER_RESTART_REASONS`와 같다).
 OWNER_RESTART_REASONS = frozenset({"runtime_draining", "runtime_retired"})
@@ -93,6 +92,12 @@ class RpcError(HermesError):
     def owner_restarting(self) -> bool:
         """이 연결의 게이트웨이 주인이 재시작 중이거나 물러났다(다시 붙으면 후임이 받는다, 접수된 것 없음)."""
         return self.reason in OWNER_RESTART_REASONS or self.message in OWNER_RESTART_REASONS
+
+    @property
+    def in_doubt(self) -> bool:
+        """처리됐는지 알 수 없거나 잠시 뒤면 되는 거절: 재시작, 저장소 바쁨, 내부 오류(-32603), 새 연결이 아직 이 세션을 듣지 않음."""
+        return (self.owner_restarting or self.reason == "storage_unavailable" or self.code == -32603
+                or (self.reason == "permission_denied" and self.data.get("field") == "subscription"))
 
 
 def unavailable(message: str, reason: str) -> HermesUnavailable:
@@ -795,6 +800,16 @@ class GatewayPool:
             raise
         return state, snapshot
 
+    def listen(self, profile: str, stored_id: str, sink: Callable[[dict[str, Any]], None]) -> SessionState:
+        """붙지 않고 들을 곳만 건다. 이어 듣는 턴이 이것으로 시작해 `recover()`로 붙는다. 연결 계층 루프에서 부른다."""
+        self._used.setdefault(profile, {})[stored_id] = self.clock()
+        state = self._states.setdefault((profile, stored_id), SessionState(stored_id, stored_id=stored_id))
+        if not state.sinks:
+            state.missed = None  # 이 턴이 듣기 전의 빈틈이다
+        state.sinks.append(sink)
+        state.resumed_unseen = True  # 이어 듣는 턴은 토큰 시작값과 도구 진행 모드를 정하지 않는다
+        return state
+
     async def unsubscribe(self, profile: str, stored_id: str, sink: Callable[[dict[str, Any]], None]) -> None:
         state = self._states.get((profile, stored_id))
         if state is not None and sink in state.sinks:
@@ -838,10 +853,11 @@ class GatewayPool:
         used = self._used.setdefault(profile, {})
         added = stored_id not in used
         used[stored_id] = self.clock()
-        if not self._heard(profile, stored_id):
+        if not self.heard(profile, stored_id):
             self.kick(profile, now=added)
 
-    def _heard(self, profile: str, stored_id: str) -> bool:
+    def heard(self, profile: str, stored_id: str) -> bool:
+        """지금 살아 있는 연결이 그 세션을 듣고 있는가. 연결 계층 루프에서 부른다."""
         conn = self._conns.get(profile)
         state = conn.state(stored_id) if conn is not None and conn.alive else None
         return state is not None and state.subscribed
@@ -851,7 +867,7 @@ class GatewayPool:
         out: list[str] = []
         for stored_id, used in list(self._used.get(profile, {}).items()):
             state = self._states.get((profile, stored_id))
-            if (state is not None and state.sinks) or self._heard(profile, stored_id):
+            if (state is not None and state.sinks) or self.heard(profile, stored_id):
                 continue
             resuming = state is not None and state.gate.locked()  # 다른 호출이 지금 잇는 중이면 지우지 않는다
             if self.clock() - used > self.watch_seconds and not resuming:
@@ -899,7 +915,7 @@ class GatewayPool:
         ok = True
         for stored_id in self._unheard(profile):
             state = self._states.get((profile, stored_id))
-            if (state is not None and state.sinks) or self._heard(profile, stored_id):
+            if (state is not None and state.sinks) or self.heard(profile, stored_id):
                 continue  # 앞 세션을 잇는 동안 턴이 시작했거나 다른 호출이 이었다
             try:
                 await self.ensure_session(profile, stored_id)
@@ -917,7 +933,8 @@ class GatewayPool:
                     break
         return ok
 
-    async def mutate(self, profile: str, stored_id: str, request_id: str, operation: str, payload: dict[str, Any]) -> dict[str, Any]:
+    async def mutate(self, profile: str, stored_id: str, request_id: str, operation: str, payload: dict[str, Any],
+                     timeout: float = RPC_TIMEOUT_SECONDS) -> dict[str, Any]:
         """`session.mutate`. `revision_conflict`·`stale_generation`이면 거절 `data`의 새 값으로 한 번만 다시 보낸다."""
         conn, state, _ = await self.ensure_session(profile, stored_id)
         for attempt in range(2):
@@ -926,7 +943,7 @@ class GatewayPool:
             if state.generation is not None:
                 params["expected_generation"] = state.generation
             try:
-                result = await self.rpc(profile, "session.mutate", params)
+                result = await self.rpc(profile, "session.mutate", params, timeout)
             except RpcError as exc:
                 if attempt == 0 and exc.reason in ("revision_conflict", "stale_generation"):
                     conn.note_fence(stored_id, exc.data)

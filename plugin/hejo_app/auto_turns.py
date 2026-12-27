@@ -147,7 +147,7 @@ class Buffer:
 
 @dataclass(eq=False)
 class Submission:
-    """`run_turn` 하나가 낸 접수."""
+    """`run_turn` 하나가 듣는 접수."""
 
     delivery: str
     admission: str | None = None  # 영수증이나 대기 목록의 행을 보기 전에는 모른다
@@ -168,7 +168,7 @@ class _Open:
 @dataclass(eq=False)
 class Session:
     ref: SessionRef
-    issued: dict[str, Submission] = field(default_factory=dict)    # 이 프로세스가 낸 전달 id → 접수
+    issued: dict[str, Submission] = field(default_factory=dict)    # 이 프로세스가 내거나 이어 들은 전달 id → 접수
     rows: dict[str, dict[str, Any]] = field(default_factory=dict)  # 마지막 대기 목록
     early: dict[str, list[tuple]] = field(default_factory=dict)    # 지금 돌지만 임자를 모르는 차례의 (이벤트, 토큰)
     held: list[tuple] | None = None  # 듣지 못한 구간을 맞출 때까지 미룬 (이벤트, 토큰). 그런 구간이 없으면 `None`
@@ -238,22 +238,22 @@ class AutoTurns:
         if not row and own is None:
             return
         s.past.add(admission)
-        resumed = hejo_delivery(row.get("input_id"))
-        s.last = own.delivery if own is not None else resumed or s.last
-        if own is not None:  # `run_turn`이 듣는다. 이미 끝난 `run_turn`의 것도 넘기지 않는다
+        asked = own.delivery if own is not None else hejo_delivery(row.get("input_id"))
+        s.last = asked or s.last
+        if own is not None:
             own.admission = admission
-        elif resumed or row.get("automation") is True:
+        elif asked is None and row.get("automation") is True:  # HEJO 질문의 답은 `run_turn`만 듣는다. 듣는 쪽이 없어도 넘기지 않는다
             s.open = _Open(admission, row.get("input_id"), Feed(self._runner, s.ref.profile, s.ref.hermes_session_id),
-                           self._hand(s, s.last, None, resumed is not None))
+                           self._hand(s, s.last, None))
         for item in s.early.pop(admission, []):
             self._route(s, *item)
 
-    def _hand(self, s: Session, after: str | None, at: float | None, resumed: bool) -> Buffer:
+    def _hand(self, s: Session, after: str | None, at: float | None) -> Buffer:
         """차례를 넘기고 그 이벤트를 넣을 곳을 돌려준다. 받는 쪽이 없으면 읽히지 않을 뿐이다."""
         buffer, listener = Buffer(), self._runner.auto_turn_listener
         try:
             if listener is not None:
-                listener(AutoTurn(s.ref, after, buffer.events(), at, resumed))
+                listener(AutoTurn(s.ref, after, buffer.events(), at))
         except Exception as exc:  # noqa: BLE001 - 받는 쪽의 결함이 연결과 다른 턴을 막지 않게 한다
             log.warning("자동 차례를 넘기지 못했습니다(%s).", type(exc).__name__)
         return buffer
@@ -299,13 +299,13 @@ class AutoTurns:
             self._lost(s)  # 놓친 이벤트를 모두 받았는데 끝이 없다
 
     def _fill(self, s: Session, snapshot: dict[str, Any], running: list[str]) -> None:
-        """대화 기록에서 못 본 사이 끝난 차례를 찾는다. 열려 있던 차례는 자기 답으로 닫고 나머지는 끝난 순서대로 넘긴다."""
+        """대화 기록에서 못 본 사이 끝난 차례를 찾는다. 열려 있던 차례는 자기 답으로 닫고 나머지 자동 차례는 끝난 순서대로 넘긴다."""
         turns, turn = finished_turns(snapshot), s.open
         s.last = (turns[-1].delivery or turns[-1].after) if turns else None
         oldest = max(s.mark, time.time() - FOLLOW_UP_WATCH_HOURS * 3600)
         fresh = sorted((t for t in turns if t.at is not None and t.at > oldest), key=lambda t: t.at)
         if turn is not None and turn.admission not in running:
-            mine = next((t for t in fresh if t.key in (turn.admission, turn.input_id) or (t.delivery and t.delivery == turn.input_id)), None)
+            mine = next((t for t in fresh if t.key in (turn.admission, turn.input_id)), None)
             if mine is not None:
                 fresh.remove(mine)
                 if mine.status != "error":
@@ -313,8 +313,8 @@ class AutoTurns:
             self._lost(s)  # 이미 답으로 닫은 스트림에는 아무것도 더하지 않는다
         s.mark = max([s.mark, *(t.at for t in turns if t.at is not None)])
         for t in fresh:  # 중단된 차례는 되살리지 않는다
-            if t.status == "complete" and (t.auto or t.delivery) and t.delivery not in s.issued:
-                self._hand(s, t.delivery or t.after, t.at, t.delivery is not None).end(t.status, t.text)
+            if t.status == "complete" and t.auto:
+                self._hand(s, t.after, t.at).end(t.status, t.text)
 
     # -- 중단 ------------------------------------------------------------------------------------------------------
     async def interrupt(self, profile: str, stored: str, state: SessionState) -> None:
