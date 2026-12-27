@@ -123,6 +123,7 @@ import Testing
         #expect(ControlRoomSettingsText.tool("odd") == "헤드 도구: odd")
         #expect(ControlRoomSettingsText.pauseReason("rate_limit").contains("요율 제한"))
         #expect(ControlRoomSettingsText.pauseReason("memory_profile_missing").contains("정리 담당"))
+        #expect(ControlRoomSettingsText.pauseReason("hermes_unavailable").contains("Hermes에 연결되지 않아"))
         #expect(ControlRoomSettingsText.pauseReason("new_code") == "new_code")
         #expect(ControlRoomSettingsText.time(nil) == "아직 없어요")
         #expect(ControlRoomSettingsText.time("어제") == "어제")

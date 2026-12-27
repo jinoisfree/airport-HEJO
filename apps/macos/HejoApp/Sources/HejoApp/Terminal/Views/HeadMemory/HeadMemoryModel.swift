@@ -715,6 +715,7 @@ enum HeadMemoryText {
         switch value {
         case "rate_limit"?: "요율 제한"
         case "memory_profile_missing"?: "정리 담당 프로필이 없음"
+        case "hermes_unavailable"?: "Hermes에 연결되지 않음"
         case nil: "사유 모름"
         case let value?: value
         }

@@ -28,7 +28,7 @@ enum ControlRoomSettingsText {
     static let headNotAssigned = "헤드를 먼저 지정해 주세요."
     static let requestConflict = "같은 요청이 다른 내용으로 이미 있어요. 잠시 뒤 다시 눌러 주세요."
     static let hireTemplateNone = "자동 (hejo-hire)"
-    static let hireTemplateNote = "새 직원을 만들 때 선택한 프로필을 복제해요. 자동으로 두면 고용 전용 프로필을 필요할 때 만들고, 사용할 수 없으면 기본 프로필을 복제해요."
+    static let hireTemplateNote = "새 직원을 만들 때 선택한 프로필을 복제해요. 자동으로 두면 고용 전용 프로필을 필요할 때 만들어 복제해요."
     static let hireTemplateMissing = "지정된 고용 템플릿 프로필이 Hermes에 없어요. 다른 프로필을 고르거나 자동을 선택해 주세요."
     static let profileMissing = "Hermes에 없는 프로필이에요. 목록을 다시 불러왔어요."
     static let hireTemplateLink = "고용 템플릿은 직원 탭에서 정해요"
@@ -70,6 +70,7 @@ enum ControlRoomSettingsText {
         switch code {
         case "rate_limit": "요율 제한으로 잠시 멈췄어요. 시간이 지나면 다시 이어서 정리해요."
         case "memory_profile_missing": "정리 담당 프로필이 Hermes에서 사라져 멈췄어요. 정리 담당을 다시 골라 주세요."
+        case "hermes_unavailable": "Hermes에 연결되지 않아 잠시 멈췄어요. 시간이 지나면 다시 이어서 정리해요."
         case let other?: other
         case nil: "일시 정지 중이에요."
         }
