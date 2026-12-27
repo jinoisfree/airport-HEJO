@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable
 from .. import attachments as attachments_mod, errors, head_space, hire_template, routing
 from ..constants import (HEAD_FILES_DIR, HEAD_GUIDE_GEN, HEAD_SMS_WAKE_PREFIX, HEAD_TOOLSET, HEAD_WAKE_TOPIC_INTRO,
                          HEAD_WAKE_TOPIC_TITLE)
-from ..ids import new_id
+from ..ids import PREFIXES, new_id
 from . import natural as head_natural, screen, secure_input_tool
 from .api_ops import HeadApi, parse_head_put, parse_hire_template, parse_scope_put
 from .claude_memory import ClaudeMemoryReader
@@ -230,6 +230,8 @@ class Head:
 
     def wake_text(self, wake_id: str) -> str | None:
         """깨우기 전달의 턴 글. 만들 수 없으면 `None`(엔진은 그 전달을 실패로 닫는다)."""
+        if wake_id.startswith(PREFIXES["note"]):
+            return None  # 남기다 끊긴 정해진 글은 AI 턴으로 돌리지 않는다. 다음 확인 때 다시 남긴다
         try:
             return self._waker(wake_id).text(wake_id)
         except Exception as exc:  # noqa: BLE001 - 본문을 로그에 남기지 않는다
@@ -409,10 +411,11 @@ class HeadDesk:
         # 툴셋: 새 헤드에 켜고 이전 헤드에서 끈 뒤 지정을 바꾼다(금융 총괄 지정과 같은 순서). 툴셋 표면이 없으면 건너뛴다.
         turned_on = turned_off = False
         if profile != previous:
+            # 두 목록을 모두 읽은 뒤에 켠다. 어느 쪽이든 읽지 못하면 아무것도 바꾸지 않고 거절된다
+            turned_off = bool(previous) and previous in known and await self._listed(previous)
             turned_on = bool(profile) and await self._listed(profile)
             if turned_on:
                 await svc._hermes(svc.admin.set_toolset, profile, HEAD_TOOLSET, True)
-            turned_off = bool(previous) and previous in known and await self._listed(previous)
             if turned_off:
                 try:
                     await svc._hermes(svc.admin.set_toolset, previous, HEAD_TOOLSET, False)
@@ -640,21 +643,43 @@ class HeadDesk:
         (없거나 지워졌거나 보관됐으면 새로 만들고 헤드가 쓴 안내 글 한 건을 넣는다) (2) 헤드의 (주제, 직원) 세션 행을 맞추고
         (3) 헤드에게 가는 `queued` 전달(`message_id` = 그 주제의 가장 최근 글, `head_wake` = 깨우기 id)을 넣고 (4) 고른 알림 상태를
         보내는 중으로 바꾼다(`counted`면 오늘 수 +1). 헤드 미지정·관제실 없음·고른 항목이 더는 대기가 아님이면 아무것도 만들지 않고
-        `None`. 새 사용자 메시지와 사용자 `message.created`는 만들지 않는다. 그 턴의 글은 엔진이 `Head.wake_text`로 만든다."""
+        `None`. 새 사용자 메시지와 사용자 `message.created`는 만들지 않는다. 그 턴의 글은 엔진이 `Head.wake_text`로 만든다.
+        `text`가 있으면 헤드 차례를 예약하지 않고 그 글을 바로 남긴다."""
         mem = self.head.mem
 
         def claim() -> bool:
             mem.wake_claim(request.wake_id, list(request.memory_ids), request.counted, request.day)
             return bool(mem.wake_items(request.wake_id))  # 그 사이 항목이 대기가 아니게 됐으면 전달·주제를 남기지 않는다
 
-        return self._wake_delivery(request.wake_id, claim) if request.memory_ids else None
+        delivery = self._wake_delivery(request.wake_id, claim) if request.memory_ids else None
+        if delivery is None:
+            return None
+        if request.text is None:
+            self.service.engine.schedule_retry(delivery)  # 사용자 글 이벤트 없이 상태만 알리고 `queue` 규칙대로 시작한다
+        else:
+            self.service.engine.say(delivery, request.text)
+        return delivery
 
     def wake_sms(self, wake_id: str) -> str | None:
         """문자 알림의 깨우기 전달(계약 6절 **헤드 문자**). 묶음은 `sms/watch.py`가 이미 적어 두었다."""
-        return self._wake_delivery(wake_id, lambda: True)
+        delivery = self._wake_delivery(wake_id, lambda: True)
+        if delivery is not None:
+            self.service.engine.schedule_retry(delivery)
+        return delivery
+
+    def leave_note(self, text: str) -> None:
+        """`챙길 일`에 **정해진 글**(계약 6절 **먼저 말 걸기**)을 헤드의 글로 남긴다. 헤드가 없거나, 조용한 시간이거나, 그 주제에
+        똑같은 글이 이미 있으면 아무것도 하지 않는다. 그래서 부르는 쪽은 조건이 참인 동안 매 주기 불러도 된다."""
+        if self.head.reminders.quiet() or self.service.store.scalar(
+                "SELECT 1 FROM messages WHERE topic_id = ? AND text = ? LIMIT 1", (self.head.mem.wake_topic_id(), text)):
+            return
+        delivery = self._wake_delivery(new_id("note"), lambda: True)
+        if delivery is not None:
+            self.service.engine.say(delivery, text)
 
     def _wake_delivery(self, wake_id: str, claim: Callable[[], bool]) -> str | None:
-        """`챙길 일` 주제·세션·전달을 한 트랜잭션으로 맞춘다. `claim`이 거짓이면 모두 되돌리고 `None`."""
+        """`챙길 일` 주제·세션·`queued` 전달을 한 트랜잭션으로 맞춘다. 헤드가 없거나 `claim`이 거짓이면 아무것도 남기지 않고 `None`.
+        전달을 시작하거나 닫는 것은 부르는 쪽이 한다."""
         svc = self.service
         store = svc.store
         mem = self.head.mem
@@ -702,7 +727,6 @@ class HeadDesk:
             return None
         if created:
             svc.announcer.topic(topic_id)
-        svc.engine.schedule_retry(new_delivery)  # 사용자 글 이벤트 없이 상태만 알리고 `queue` 규칙대로 시작한다
         return new_delivery
 
     # -- 채팅 자연어 제어(확인 흐름은 `natural_control`) ----------------------------------------------------------------------

@@ -31,6 +31,7 @@ from hejo_app.constants import (
     HEAD_WAKE_TOPIC_TITLE,
 )
 from hejo_app.head.types import REMIND_FAILED, REMIND_PENDING, REMIND_SENDING, REMIND_SENT, MemorySource
+from hejo_app.push import rules
 from hejo_app.runner import AppliedItem
 from hejo_app.runtime import build_runtime
 
@@ -199,6 +200,119 @@ async def test_failed_wake_returns_item_and_closes_after_max_attempts(tmp_path):
             env.clock.advance(HEAD_WAKE_RETRY_MINUTES * 60)
         assert rt.head.reminders.tick() is None
         assert len(wakes(rt)) == HEAD_WAKE_MAX_ATTEMPTS
+
+
+# -- 정해진 글(H-04) ----------------------------------------------------------------------------------------------------
+@async_test
+async def test_requested_item_is_left_as_a_note_after_three_failures(tmp_path):
+    async with make_env(tmp_path) as env:
+        project, topic = await stage(env)
+        rt = env.runtime
+        rt_mod.mark_guard(HEAD)
+        item = remember(rt, project, topic, "여권 갱신하기", requested=True, body="사진 두 장")
+        for n in range(HEAD_WAKE_MAX_ATTEMPTS):
+            env.clock.advance(HEAD_WAKE_RETRY_MINUTES * 60)
+            env.fake.script(HEAD, Complete(status="error", error="모델 오류"))
+            assert rt.head.reminders.tick()
+            await env.idle()
+            assert state(rt, item) == (REMIND_PENDING, n + 1)
+        assert rt.head.reminders.hold_reason() == HEAD_HOLD_RETRY
+        delivery_id = rt.head.reminders.tick()                 # 30분을 기다리지 않는다
+        await env.idle()
+        assert len(env.fake.calls_of("run_turn")) == HEAD_WAKE_MAX_ATTEMPTS
+        found = wakes(rt)[-1]
+        assert (found["id"], found["state"], found["head_wake"][:5]) == (delivery_id, "done", "note_")
+        last = (await messages(env, rt.head.mem.wake_topic_id()))[-1]
+        assert (last["author_profile"], last["state"], last["text"]) == (
+            HEAD, "completed", "부탁하신 알림이에요.\n- 여권 갱신하기 (2025-12-31 09:00)\n  사진 두 장")
+        assert state(rt, item) == (REMIND_SENT, HEAD_WAKE_MAX_ATTEMPTS)
+        assert rt.head.reminders.tick() is None and len(wakes(rt)) == HEAD_WAKE_MAX_ATTEMPTS + 1
+
+
+@async_test
+async def test_note_cut_by_a_restart_is_left_again_without_a_turn(tmp_path):
+    """전달만 저장되고 글을 남기기 전에 꺼졌다: 다시 시작해도 AI 턴으로 돌지 않고, 다음 확인 때 글이 한 번 남는다."""
+    async with make_env(tmp_path) as env:
+        project, topic = await stage(env)
+        rt = env.runtime
+        rt_mod.mark_guard(HEAD)                                 # AI 턴의 조건은 갖춰져 있다
+        item = remember(rt, project, topic, "여권 갱신하기", requested=True)
+        rt.store.run("UPDATE head_reminders SET attempts = ? WHERE memory_id = ?", (HEAD_WAKE_MAX_ATTEMPTS, item.id))
+        rt.engine.say = lambda delivery_id, text: None
+        assert rt.head.reminders.tick()
+        await crash(rt)
+        assert [d["state"] for d in wakes(rt)] == ["queued"]
+        assert rt.head.wake_text(wakes(rt)[0]["head_wake"]) is None  # 이 전달이 실행되어도 AI에게 줄 글이 없다
+        after = reopen(env)
+        await idle(after)
+        assert [d["state"] for d in wakes(after)] == ["failed"] and state(after, item)[0] == REMIND_PENDING
+        assert after.head.reminders.tick()
+        await idle(after)
+        assert env.fake.calls_of("run_turn") == []
+        assert [d["state"] for d in wakes(after)] == ["failed", "done"] and state(after, item)[0] == REMIND_SENT
+        left = [m["text"] for m in await messages(env, after.head.mem.wake_topic_id()) if "여권 갱신하기" in m["text"]]
+        assert len(left) == 1
+        await after.shutdown()
+
+
+@async_test
+async def test_leave_note_same_text_stays_one_and_rings_once(tmp_path):
+    async with make_env(tmp_path) as env:
+        rt = env.runtime
+        desk = rt.service.head_desk
+        desk.leave_note("백업이 멈췄어요.")                      # 헤드가 없으면 남길 곳이 없다
+        assert wakes(rt) == []
+        await stage(env)
+        events = capture(rt)
+        for _ in range(3):                                      # 관문이 준비되지 않았어도 남긴다. 헤드 차례는 예약하지 않는다
+            desk.leave_note("백업이 멈췄어요.")
+            await env.idle()
+        assert env.fake.calls_of("run_turn") == []
+        assert [(d["state"], d["recipient_profile"]) for d in wakes(rt)] == [("done", HEAD)]
+        listed = await messages(env, rt.head.mem.wake_topic_id())
+        assert [(m["author_profile"], m["text"]) for m in listed] == [(HEAD, HEAD_WAKE_TOPIC_INTRO), (HEAD, "백업이 멈췄어요.")]
+        notices = [n for n in (rules.notice(name, data) for name, data in events) if n is not None]
+        assert [(n.kind, n.topic_id) for n in notices] == [("completed", rt.head.mem.wake_topic_id())]
+        desk.leave_note("문자를 읽지 못하고 있어요.")            # 다른 글은 따로 남는다
+        assert len(wakes(rt)) == 2
+
+
+@async_test
+async def test_leave_note_waits_for_quiet_hours_to_end(tmp_path):
+    async with make_env(tmp_path) as env:
+        await stage(env)
+        rt = env.runtime
+        env.clock.advance(13 * 3600)                            # 한국 시간 22:00
+        rt.service.head_desk.leave_note("백업이 멈췄어요.")
+        assert wakes(rt) == []
+        env.clock.advance(10 * 3600)                            # 다음 날 08:00
+        rt.service.head_desk.leave_note("백업이 멈췄어요.")
+        assert [d["state"] for d in wakes(rt)] == ["done"]
+
+
+@async_test
+async def test_head_sees_a_note_once_in_its_next_turn(tmp_path):
+    """9.3절: 사용자가 답할 때도, 정해진 글을 기준 글로 삼은 깨우기 턴에서도 헤드는 그 글을 한 번 본다."""
+    async with make_env(tmp_path) as env:
+        project, topic = await stage(env)
+        rt = env.runtime
+        rt_mod.mark_guard(HEAD)
+        rt.service.head_desk.leave_note("백업이 멈췄어요.")
+        watch = rt.head.mem.wake_topic_id()
+        for text in ("왜 멈췄어?", "알겠어"):
+            await send(env, watch, text, [HEAD])
+            await env.idle()
+        rt.service.head_desk.leave_note("문자를 읽지 못하고 있어요.")
+        remember(rt, project, topic, "약 먹기")
+        assert rt.head.reminders.tick()
+        await env.idle()
+        assert wakes(rt)[-1]["message_id"] == rt.store.scalar(
+            "SELECT id FROM messages WHERE text = '문자를 읽지 못하고 있어요.'")
+        await send(env, watch, "고마워", [HEAD])
+        await env.idle()
+        blocks = [c["context_block"] or "" for c in env.fake.calls_of("run_turn")]
+        assert [b.count(f"{HEAD}: 백업이 멈췄어요.") for b in blocks] == [1, 0, 0, 0]
+        assert [b.count(f"{HEAD}: 문자를 읽지 못하고 있어요.") for b in blocks] == [0, 0, 1, 0]
 
 
 # -- REQ-04 AC-09 ------------------------------------------------------------------------------------------------------

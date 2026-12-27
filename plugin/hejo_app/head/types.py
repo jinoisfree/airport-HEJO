@@ -58,6 +58,7 @@ RELATIONS = ("related", "supersedes", "conflicts", "merged_into", "derived_from"
 
 # 일시 정지 사유 코드(`GET /head`의 `memory.pause_reason`)
 PAUSE_RATE_LIMIT = "rate_limit"                      # 요율 제한으로 보이는 실패
+PAUSE_HERMES_UNAVAILABLE = "hermes_unavailable"      # Hermes에 연결되지 않거나 Hermes 쪽에서 끊김
 PAUSE_MEMORY_PROFILE_MISSING = "memory_profile_missing"  # 지정된 정리 담당 프로필이 Hermes에서 사라짐
 
 
@@ -72,7 +73,7 @@ class HeadState:
     maint_profile: str = ""         # 지금 정리 전용 세션이 속한 프로필(정리 담당이 바뀌면 세션을 새로 연다)
     maint_session_id: str = ""      # 정리 전용 Hermes 세션 id
     last_summary_at: str | None = None        # 마지막 정리 성공 시각
-    last_consolidated_at: str | None = None   # 마지막 정리 시간 실행 시각
+    last_consolidated_at: str | None = None   # 모델 단계까지 성공한 마지막 정리 시간의 시각
     paused_until: str | None = None  # 이 시각까지 작업 전체 일시 정지(None이면 정지 아님). 사유가 사라질 때까지면 "9999-…"가 아니라 pause_reason으로 판단
     pause_reason: str | None = None  # PAUSE_* 코드
     hour_window: str = ""           # 정리 턴 수를 세는 시간 창(UTC "YYYY-MM-DDTHH")
@@ -492,7 +493,7 @@ class MemoryStoreP(Protocol):
     def wakes_sending(self) -> list[str]: ...
     def wake_settle(self, wake_id: str, now: str, max_attempts: int, retry_at: str) -> str:
         """그 깨우기의 전달(`deliveries.head_wake`) 상태로 정산한다(한 트랜잭션, 멱등). done → 행을 sent(`sent_at = now`)로 하고 다시 시도 시각을 지운다(SETTLE_SENT).
-        queued·running → 그대로(SETTLE_LIVE). 그 밖(failed, 전달 없음) → pending으로 되돌리고 시도 +1(시도가 `max_attempts`에 닿으면 failed), 다시 시도 시각을 `retry_at`으로 적는다(SETTLE_RETRY).
+        queued·running → 그대로(SETTLE_LIVE). 그 밖(failed, 전달 없음) → pending으로 되돌리고 시도 +1(부탁하지 않은 것은 시도가 `max_attempts`에 닿으면 failed), 다시 시도 시각을 `retry_at`으로 적는다(SETTLE_RETRY).
         `state = sending AND wake_id = ?`인 행만 바꾼다. 바꿀 행이 없으면 아무것도(다시 시도 시각도) 건드리지 않는다(SETTLE_NONE)."""
         ...
     def wake_active(self) -> bool:
@@ -609,6 +610,9 @@ class MemoryStoreP(Protocol):
         ...
     def requeue_running(self) -> int:
         """실행 중으로 남은 작업을 모두 대기로(플러그인 다시 시작). 돌린 수."""
+        ...
+    def requeue_failed(self) -> int:
+        """실패로 남은 `summarize`·`consolidate` 기록을 지우고, 지운 `summarize`의 주제만 다시 대기로 넣는다(주제마다 하나). 넣은 주제 수."""
         ...
     def job_counts(self) -> dict[str, int]:
         """{"queued": n, "running": n, "failed": n}."""
@@ -798,7 +802,7 @@ class ConsolidatorP(Protocol):
         ...
     async def run(self, *, dry_run: bool = False) -> dict[str, Any]:
         """보고 `{"run_id": str, "dry_run": bool, "changes": [{"action": str, "memory_id": str|None, "kind": str, "line": str}]}`.
-        `dry_run`이면 아무것도 바꾸지 않는다(모델 단계의 물음은 보낼 수 있다)."""
+        `dry_run`이면 아무것도 바꾸지 않는다(모델 단계의 물음은 보낼 수 있다). 모델 단계가 실패하면 `ModelError`·`FormatError`를 그대로 올린다."""
         ...
     def revert(self, run_id: str) -> dict[str, Any]:
         """그 실행 전으로 되돌린다. `{"run_id": str, "reverted": n}`. 되돌릴 수 없는 id면 `KeyError`."""

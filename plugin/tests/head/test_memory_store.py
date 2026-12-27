@@ -303,6 +303,27 @@ def test_requeue_running_and_trim_jobs(ms, clock):
     assert ms.job(a.id) is None and ms.job(b.id) is None and ms.job(c.id) is not None
 
 
+def test_requeue_failed_keeps_one_summary_per_failed_topic(ms):
+    def failed(kind, target=""):
+        job = ms.enqueue(kind, target)
+        ms.fail(job.id, "hermes_error")
+        return job
+
+    gone = [failed("summarize", "topic_a"), failed("summarize", "topic_a"), failed("summarize", "topic_b"), failed("consolidate")]
+    kept = [failed("rebuild", "all"), failed("purge", "atlas"), failed("backfill")]
+    waiting = ms.enqueue("summarize", "topic_b", not_before="2026-01-01T00:00:20Z")
+    done = ms.enqueue("summarize", "topic_c")
+    ms.finish(done.id)
+    assert ms.requeue_failed() == 2
+    assert all(ms.job(j.id) is None for j in gone)
+    assert all(ms.job(j.id).state == "failed" for j in kept) and ms.job(done.id).state == "done"
+    queued = ms.store.all("SELECT id, target, attempts, error_code FROM head_jobs WHERE state = 'queued' ORDER BY target")
+    assert [(r["target"], r["attempts"], r["error_code"]) for r in queued] == [("topic_a", 0, None), ("topic_b", 0, None)]
+    assert queued[1]["id"] == waiting.id  # 이미 기다리는 작업에 합친다
+    assert ms.requeue_failed() == 0
+    assert ms.job_counts() == {"queued": 2, "running": 0, "failed": 3}
+
+
 # -- 대화 읽기 ----------------------------------------------------------------------------------------------------
 def test_messages_filters(ms, seed, store):
     pid = seed.project("금융", kind="finance", lead="mira")

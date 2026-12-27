@@ -35,10 +35,12 @@ from .types import (
     DELEGATION_REPORTING,
     DELEGATION_SENT,
     DELEGATION_SKIPPED,
+    JOB_CONSOLIDATE,
     JOB_DONE,
     JOB_FAILED,
     JOB_QUEUED,
     JOB_RUNNING,
+    JOB_SUMMARIZE,
     KINDS,
     RELATIONS,
     REMIND_FAILED,
@@ -592,6 +594,17 @@ class MemoryStore:
             return int(self.store.run("UPDATE head_jobs SET state = ?, updated_at = ? WHERE state = ?",
                                       (JOB_QUEUED, self.now(), JOB_RUNNING)).rowcount)
 
+    def requeue_failed(self) -> int:
+        with self.store.txn():
+            topics = [r["target"] for r in self.store.all(
+                "SELECT target FROM head_jobs WHERE kind = ? AND state = ? GROUP BY target ORDER BY MIN(seq)",
+                (JOB_SUMMARIZE, JOB_FAILED))]
+            self.store.run("DELETE FROM head_jobs WHERE kind IN (?, ?) AND state = ?",
+                           (JOB_SUMMARIZE, JOB_CONSOLIDATE, JOB_FAILED))
+            for topic_id in topics:
+                self.enqueue(JOB_SUMMARIZE, topic_id)
+        return len(topics)
+
     def job_counts(self) -> dict[str, int]:
         counts = {JOB_QUEUED: 0, JOB_RUNNING: 0, JOB_FAILED: 0}
         for r in self.store.all("SELECT state, COUNT(*) AS n FROM head_jobs WHERE state IN (?, ?, ?) GROUP BY state",
@@ -1084,11 +1097,11 @@ class MemoryStore:
                                (REMIND_SENT, now, now, REMIND_SENDING, wake_id))
                 self._set_meta(constants.HEAD_WAKE_RETRY_META_KEY, None)
                 return SETTLE_SENT
-            # 실패했거나 전달이 없다. 오른쪽 식의 attempts는 바꾸기 전 값이다
+            # 실패했거나 전달이 없다. 부탁한 알림은 닫지 않는다(한도에 닿으면 정해진 글로 알린다). 오른쪽 식의 attempts는 바꾸기 전 값이다
             self.store.run(
                 "UPDATE head_reminders SET attempts = attempts + 1, "
-                "state = CASE WHEN attempts + 1 >= ? THEN ? ELSE ? END, "
-                "wake_id = CASE WHEN attempts + 1 >= ? THEN wake_id ELSE NULL END, updated_at = ? "
+                "state = CASE WHEN requested = 0 AND attempts + 1 >= ? THEN ? ELSE ? END, "
+                "wake_id = CASE WHEN requested = 0 AND attempts + 1 >= ? THEN wake_id ELSE NULL END, updated_at = ? "
                 "WHERE state = ? AND wake_id = ?",
                 (int(max_attempts), REMIND_FAILED, REMIND_PENDING, int(max_attempts), now, REMIND_SENDING, wake_id))
             self._set_meta(constants.HEAD_WAKE_RETRY_META_KEY, retry_at)

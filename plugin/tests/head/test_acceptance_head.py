@@ -26,6 +26,8 @@ from hejo_app.constants import (
     HEAD_RECALL_MARKER,
     HEAD_SUMMARY_DEBOUNCE_SECONDS,
 )
+from hejo_app.runner import HermesError
+from hejo_app.runtime import build_runtime
 
 HEAD = "default"
 SCRIBE = "scribe"   # 정리 담당 프로필(시험의 정리 턴 대본이 헤드의 대화 턴 대본과 섞이지 않게 따로 둔다)
@@ -189,6 +191,48 @@ async def test_t01_2_unknown_profile_and_stale_revision_change_nothing(tmp_path)
         now = await env.ok(await env.get("/head"))
         assert (now["profile"], now["revision"]) == ("default", 1)
         assert "hejo_head" not in env.fake.profile_toolsets.get("atlas", set())
+
+
+@async_test
+async def test_t01_2_unreadable_previous_head_changes_nothing(tmp_path, monkeypatch):
+    """head-11: 이전 헤드의 도구 목록만 읽지 못하면 새 헤드의 도구를 켜기 전에 거절한다."""
+    async with make_env(tmp_path) as env:
+        await assign(env, memory_profile="")
+        before = len(env.fake.calls_of("set_toolset"))
+        original = env.fake.list_toolsets
+
+        def unreadable(profile: str):
+            if profile == HEAD:
+                raise HermesError("목록을 읽지 못함")
+            return original(profile)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(env.fake, "list_toolsets", unreadable)
+            failed = await env.put("/head", {"profile": "atlas", "revision": 1})
+        assert (failed.status_code, failed.json()["error"]["code"]) == (502, "hermes_error")
+        assert len(env.fake.calls_of("set_toolset")) == before
+        now = await env.ok(await env.get("/head"))
+        assert (now["profile"], now["revision"]) == (HEAD, 1)
+
+
+@async_test
+async def test_new_guide_reaches_a_running_conversation_once(tmp_path):
+    """server-6: 옛 안내를 받은 대화에도 새 줄이 한 번 다시 붙는다."""
+    line = "몇 분 넘게 걸릴 명령은 뒤에서 돌리고, 시작했다고 먼저 알립니다"
+    async with make_env(tmp_path) as env:
+        await assign(env)
+        _, topic = await new_topic(env, members=(HEAD, "atlas"), lead="atlas")
+        await talk(env, topic, "첫 글", [HEAD])
+        env.runtime.store.run("UPDATE meta SET value = '10' WHERE key = 'head_guide_gen'")
+        upgraded = build_runtime(env.home, env.fake, env.fake, clock=env.clock)
+        rt_mod.install(upgraded)
+        for text in ("둘째 글", "셋째 글"):
+            await send(env, topic, text, [HEAD])
+            await asyncio.wait_for(upgraded.engine.idle(), timeout=10)
+        asked = turns(env, HEAD)
+        assert [(c["context_block"] or "").count(line) for c in asked] == [1, 1, 0]
+        assert len({c["session"] for c in asked}) == 1
+        await upgraded.shutdown()
 
 
 @async_test
