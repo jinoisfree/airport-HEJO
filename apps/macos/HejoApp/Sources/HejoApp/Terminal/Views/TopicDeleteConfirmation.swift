@@ -7,12 +7,15 @@ final class TopicDeleteConfirmation {
     private var action: (() -> Void)?
 
     init(_ target: TopicDeletionTarget, note: String? = nil) {
+        let originals = target.secret
+            ? "Hermes에 있는 대화 기록까지 지웁니다. Hermes가 꺼져 있으면 다시 연결될 때 지웁니다. AI 모델 회사에 남는 기록은 지울 수 없습니다."
+            : "Hermes·Paseo 원본과 작업 폴더는 그대로 남습니다."
         message = """
         \(target.detail) · \(target.title)
 
         이 주제의 HEJO 대화와 첨부 파일, 연결된 AI 개발실 작업 기록을 영구 삭제합니다. 삭제 후에는 복구할 수 없습니다.
 
-        Hermes·Paseo 원본과 작업 폴더는 그대로 남습니다.
+        \(originals)
         """ + (note.map { "\n\n" + $0 } ?? "")
         action = target.confirm
     }

@@ -120,7 +120,7 @@ extension TerminalModel {
 
     // MARK: 선택지
 
-    /// 관제실과 일반 게이트의 최근 대화. 고객·개발·보관한 대화는 결과를 받을 수 없다.
+    /// 관제실과 일반 게이트의 최근 대화. 고객·개발·시크릿·보관한 대화는 결과를 받을 수 없다.
     private func scheduleTopics() async -> [ScheduleTopicChoice] {
         guard let plugin = pluginClient else { return [] }
         let gates = ([headProject].compactMap { $0 } + projects.items.filter { !$0.kind.isBuiltIn }).prefix(20)
@@ -132,7 +132,7 @@ extension TerminalModel {
             for await page in group { pages.append(page) }
             return pages.sorted { $0.0 < $1.0 }
         }
-        return pages.flatMap(\.1).filter { !$0.archived && $0.origin == nil }.compactMap(scheduleChoice)
+        return pages.flatMap(\.1).filter { !$0.archived && !$0.secret && $0.origin == nil }.compactMap(scheduleChoice)
     }
 
     private func scheduleChoice(_ topic: Topic) -> ScheduleTopicChoice? {

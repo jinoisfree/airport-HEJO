@@ -2,15 +2,22 @@
 import Foundation
 import HejoCore
 
-/// 고객 주제의 출처 표시(주제 행·채팅 머리).
+/// 고객 주제의 출처와 시크릿 대화 표시(주제 행·채팅 머리).
 enum CustomerOriginText {
-    /// 뱃지 글자(`인스타`·`톡톡`). 고객 주제가 아니면 `nil`. 모르는 출처는 원문 값 그대로.
+    /// 뱃지 글자(`시크릿`·`인스타`·`톡톡`). 일반 주제면 `nil`. 모르는 출처는 원문 값 그대로.
     static func badge(for topic: Topic) -> String? {
+        if topic.secret { return "시크릿" }
         guard topic.isCustomer, let origin = topic.origin else { return nil }
         return origin.sourceDisplayName
     }
 
-    /// 기존 접근성 라벨 **뒤에** 출처를 덧붙인다(`…, 인스타`). 앞부분 형식은 그대로라 기존 라벨 검색이 깨지지 않는다.
+    /// 뱃지 자리가 없는 관제실 작은 창에서 편명 줄 뒤에 같은 글자를 덧붙인다(`… · 시크릿`).
+    static func line(_ base: String, topic: Topic) -> String {
+        guard let badge = badge(for: topic) else { return base }
+        return base + " · " + badge
+    }
+
+    /// 기존 접근성 라벨 **뒤에** 뱃지 글자를 덧붙인다(`…, 인스타`). 앞부분 형식은 그대로라 기존 라벨 검색이 깨지지 않는다.
     static func accessibilityLabel(_ base: String, topic: Topic) -> String {
         guard let badge = badge(for: topic) else { return base }
         return base + ", " + badge

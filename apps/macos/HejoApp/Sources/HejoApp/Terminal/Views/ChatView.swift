@@ -341,7 +341,7 @@ struct ChatBoardingPass: View {
             // 상단 선택기에 있는 주제 제목을 반복하지 않고, 같은 탑승권의 편명·상태·조작을 한 줄에 둔다.
             let pass = header
             HStack(spacing: 10) {
-                Text(topic.flightCode)
+                Text(CustomerOriginText.line(topic.flightCode, topic: topic))
                     .font(.mono(12, .semibold)).foregroundStyle(palette.ticketNumber).lineLimit(1)
                 FlapTiles(cells: Array(shownStatus.rawValue), ink: TerminalPalette.tileInk(StatusTone(shownStatus)),
                           size: BoardingPassMetrics.flapCellSize, fontSize: BoardingPassMetrics.flapFontSize)
@@ -901,8 +901,8 @@ struct MessageList: View {
         StableRow(key: key) {
             MessageRow(
                 message: key.message, members: key.members, gate: key.gate, model: model, cardButtons: key.cardButtons,
-                isInstagram: topic.isCustomer && topic.origin?.source == CustomerSource.instagram, entrance: entrance, reveal: reveal,
-                rowID: key.id, isLocal: key.row.isLocal)
+                isInstagram: topic.isCustomer && topic.origin?.source == CustomerSource.instagram, isSecret: topic.secret,
+                entrance: entrance, reveal: reveal, rowID: key.id, isLocal: key.row.isLocal)
                 .modifier(ReplyVisibility(model: model, message: key.message))
                 // 읽던 자리는 글 id로 기억한다(`rowID(of:)`가 줄로 바꾼다).
                 .background { measure(id: key.message.id, seq: key.message.seq, destination: destination) }
@@ -1327,6 +1327,8 @@ struct MessageRow: View {
     /// 이 메시지가 마지막 카드일 때 카드 아래 보일 `next` 버튼 글자(아니면 빈 배열).
     var cardButtons: [String] = []
     var isInstagram = false
+    /// 시크릿 대화의 답은 평가를 받지 않는다.
+    var isSecret = false
     /// 목록이 가진 등장 움직임 상자. 목록 밖에서 그리면 `nil`이고 움직이지 않는다.
     var entrance: BubbleEntranceTracker?
     /// 목록이 가진 나타내기 상자. `nil`이면 글을 바로 모두 보인다.
@@ -1400,8 +1402,10 @@ struct MessageRow: View {
                     ScheduleMessageMark(schedule: schedule) { model.openSchedule(of: schedule) }
                 }
                 if AnswerRatingModel.canRate(message) {
-                    AnswerRatingView(message: message, model: model, rating: rating)
-                        .fixedSize()
+                    if !isSecret {
+                        AnswerRatingView(message: message, model: model, rating: rating)
+                            .fixedSize()
+                    }
                 }
                 if AgentRowRules.showsCopyButton(for: message) {
                     if !SilentReply.isMarkerOnly(message) {
