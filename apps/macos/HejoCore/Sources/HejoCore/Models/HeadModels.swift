@@ -559,7 +559,7 @@ public struct HeadProactive: Sendable, Equatable, Codable {
 
 /// 고용 템플릿(새 직원의 복제 원본 프로필, `GET`·`PUT /hire-template`). 역할 템플릿 `HireTemplate`과 다르다.
 public struct HireTemplateProfile: Sendable, Equatable, Codable {
-    /// 빈 값은 미지정(기본 프로필 `default`를 복제한다).
+    /// 빈 값은 자동(전용 프로필 `hejo-hire`를 복제한다).
     public var profile: String
 
     public init(profile: String) {

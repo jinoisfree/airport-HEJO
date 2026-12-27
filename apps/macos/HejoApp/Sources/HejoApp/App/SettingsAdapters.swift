@@ -9,6 +9,8 @@ struct PluginSettingsAPI: SettingsServerAPI {
     let plugin: @Sendable () async -> PluginClient?
     /// 연결 탭 상태: 연결된 서버의 Hermes 상태. 연결이 없으면 `nil`.
     let hermesStatus: @Sendable () async -> HermesStatus?
+    /// 앱이 이미 아는 가계부 공간의 id. 서버에 물으면 공간이 만들어지므로 모르면 `nil`로 둔다.
+    var financeProjectID: @Sendable () async -> String? = { nil }
 
     private func client() async throws -> PluginClient {
         guard let client = await plugin() else { throw SettingsAPIError.failed(message: "서버에 연결되어 있지 않아요.") }
@@ -90,7 +92,7 @@ struct PluginSettingsAPI: SettingsServerAPI {
             let result = try await client.hire(template: template, name: name, displayName: displayName, projectID: nil)
             return SettingsHireResult(
                 profile: result.profile.name, displayName: result.profile.displayName,
-                needsConnection: result.needsConnection.map(\.toolset), fallbackReason: result.fallbackReason)
+                needsConnection: result.needsConnection.map(\.toolset))
         }
     }
 
@@ -111,25 +113,33 @@ struct PluginSettingsAPI: SettingsServerAPI {
         try await call { try await $0.updateWorkspaceSettings(root: path).workspaceRoot }
     }
 
+    /// 모든 프로젝트의 보관한 주제. 커서 없이 읽으면 표시 순서의 첫 쪽이므로 두 목록 모두 `after`로 끝까지 읽는다(계약 7절).
+    /// 관제실과 가계부는 프로젝트 목록에 없어 id로 읽는다.
     func archivedTopics() async throws -> [ArchivedTopic] {
-        try await call { client in
-            var result: [ArchivedTopic] = []
+        let finance = await financeProjectID()
+        return try await call { client in
+            var projects: [Project] = []
             var projectCursor: String?
             repeat {
-                let projects = try await client.projects(limit: 50, before: projectCursor)
-                for project in projects.items {
-                    var topicCursor: String?
-                    repeat {
-                        let page = try await client.topics(
-                            projectID: project.id, limit: 50, before: topicCursor, includeArchived: true)
-                        result += page.items.filter(\.archived).map {
-                            ArchivedTopic(id: $0.id, title: $0.title, projectName: project.name, flightCode: $0.flightCode)
-                        }
-                        topicCursor = page.page.before
-                    } while topicCursor != nil
-                }
-                projectCursor = projects.page.before
+                let page = try await client.projects(limit: 50, after: projectCursor)
+                projects += page.items
+                projectCursor = page.page.after
             } while projectCursor != nil
+            for id in [try await client.head().projectID, finance].compactMap({ $0 }) {
+                projects.append(try await client.project(id: id))
+            }
+            var result: [ArchivedTopic] = []
+            for project in projects {
+                var topicCursor: String?
+                repeat {
+                    let page = try await client.topics(
+                        projectID: project.id, limit: 50, after: topicCursor, includeArchived: true)
+                    result += page.items.filter(\.archived).map {
+                        ArchivedTopic(id: $0.id, title: $0.title, projectName: project.name, flightCode: $0.flightCode)
+                    }
+                    topicCursor = page.page.after
+                } while topicCursor != nil
+            }
             return result
         }
     }

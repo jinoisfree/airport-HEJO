@@ -7,6 +7,7 @@ import functools
 import importlib.util
 import json
 import sys
+from collections import Counter
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -21,7 +22,7 @@ from fake_cron import FakeCron
 from fake_hermes import FakeHermes
 from hejo_app import runtime as rt_mod
 from hejo_app.artifacts import guide as artifact_guide
-from hejo_app.format_guide import GUIDE_TEXT
+from hejo_app.format_guide import GUIDE_TEXT, SKILL_LINE
 from hejo_app.runtime import Runtime, build_runtime
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
@@ -56,8 +57,9 @@ class TestClock:
 def attached(context_block: str | None) -> str | None:
     """`context_block`에서 첫 전달에 붙는 서식 안내(10단계 추가 7)와 그 뒤의 아티팩트 안내(9.8절)를 떼고 맥락 붙이기 부분만 돌려준다(없으면 None)."""
     context_block = without_artifact_guide(context_block)
-    if context_block and context_block.startswith(GUIDE_TEXT):
-        context_block = context_block[len(GUIDE_TEXT):].lstrip("\n")
+    for guide in (f"{GUIDE_TEXT}\n{SKILL_LINE}", GUIDE_TEXT):  # 스킬 줄은 플러그인 전체 사본이 있는 직원에게만 붙는다
+        if context_block and context_block.startswith(guide):
+            context_block = context_block[len(guide):].lstrip("\n")
     return context_block or None
 
 
@@ -392,6 +394,13 @@ async def send(env: Env, topic_id: str, text: str, to: list[str] | None = None) 
 
 async def messages(env: Env, topic_id: str, limit: int = 100) -> list[dict[str, Any]]:
     return (await env.ok(await env.get(f"/topics/{topic_id}/messages", limit=limit)))["items"]
+
+
+def run_counts(env: Env) -> list[int]:
+    """글과 직원마다 Hermes가 새로 실행한 횟수(처음 실행한 순서). 번호로 세면 새 번호로 두 번 실행한 것을 놓치므로 글로 묶는다."""
+    asked = [env.runtime.store.one("SELECT message_id, recipient_profile FROM deliveries WHERE id = ?", (call["delivery_id"],))
+             for call in env.fake.calls_of("run_turn")]
+    return list(Counter(tuple(row) for row in asked).values())
 
 
 async def settle(env: Env, ticks: int = 20) -> None:

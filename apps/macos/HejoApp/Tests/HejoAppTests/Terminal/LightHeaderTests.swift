@@ -1,5 +1,6 @@
 import AppKit
 import HejoCore
+import SwiftUI
 import Testing
 
 @testable import HejoApp
@@ -97,6 +98,49 @@ import Testing
         #expect(m.presentation.pendingFocusTopicID == topic && m.pendingForSelectedTopic.map(\.id) == ["delegated"])
         #expect(m.selectLightTopic(topic, from: .topics))
         #expect(m.presentation.pendingFocusTopicID == nil)
+    }
+
+    // 맡긴 일이 있는 주제는 전체 터미널의 주제 줄과 같은 상태로 보이고, '진행 중'도 그 상태로 센다(계약 8절).
+    @Test(.oneWindow) func delegatedTopicsShowTheSameStatusAsTheFullTerminal() async throws {
+        keepTestLoopRunning()
+        let project = ControlRoomScene.projectID
+        func topic(_ id: String, no: Int, status: String, waiting: String? = nil) -> String {
+            let base = Fixture.topic(id, project: project, title: "주제 \(no)", no: no, status: status, recipient: "default")
+            guard let waiting else { return base }
+            return base.dropLast() + #","waiting_on":[{"delegation_id":"dlg_\#(no)","profile":"nova","topic_id":"topic_z","state":"\#(waiting)"}]}"#
+        }
+        let h = await TerminalHarness.make { server in
+            ControlRoomScene.install(server)
+            server.plugin("GET", "/projects/\(project)/topics", .ok(Fixture.page([
+                topic("handed", no: 4, status: "DEPARTED", waiting: "working"),
+                topic("failed", no: 3, status: "BOARDING", waiting: "failed"),
+                topic("asked", no: 2, status: "DEPARTED", waiting: "working"),
+                topic("done", no: 1, status: "DEPARTED"),
+            ], counts: #"{"all":4,"active":3,"done":1}"#)))
+            server.plugin("GET", "/pending", .ok(Fixture.pendingList([Fixture.approval("approval", project: project, topic: "asked")])))
+            for id in ["handed", "failed", "asked", "done"] { server.plugin("GET", "/topics/\(id)/messages", .ok(Fixture.page([]))) }
+        }
+        defer { h.cleanup() }
+        open(h)
+        let m = h.model
+        try #require(await waitUntil { m.lightTopicSummary.runningCount != nil && m.lightTopicSummary.waitingCount != nil })
+        let summary = m.lightTopicSummary
+        #expect(summary.running.map(\.id) == ["handed"] && summary.runningCount == 1)
+        #expect(summary.waiting.map(\.id) == ["asked"])
+
+        let list = LightTopicList(model: m, kind: .topics, query: .constant("")) {}
+        let window = RowInteraction.show(list.environment(\.palette, TerminalPalette.make(isDark: true)), size: CGSize(width: 306, height: 400))
+        defer { RowInteraction.close(window) }
+        var labels: [String] = []
+        for (id, word) in [("handed", "BOARDING"), ("failed", "DELAYED"), ("asked", "PAGING"), ("done", "DEPARTED")] {
+            let topic = try #require(summary.topics.first { $0.id == id })
+            #expect(m.waitingEntry(topic).status.rawValue == word)
+            let shown = await waitUntil {
+                labels = StudioViewLabels.collect(window)
+                return labels.contains("\(topic.title), \(topic.flightCode), \(word)")
+            }
+            #expect(shown, "\(id): \(labels)")
+        }
     }
 
     @Test func newTopicCancelThenRetryUsesOneRequestIdentity() async throws {

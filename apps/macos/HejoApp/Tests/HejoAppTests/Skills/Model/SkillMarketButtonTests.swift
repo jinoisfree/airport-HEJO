@@ -333,6 +333,25 @@ struct SkillMarketButtonTests {
         #expect(rig.detail?.explanation == .ready(Self.aiNote, byAI: true))
     }
 
+    @Test func REQ05_AC02_설명을_기다리는_사이_서버를_바꾸면_늦은_설명을_새_서버의_것으로_두지_않는다() async {
+        let rig = await make {
+            Self.freshSkill(&$0)
+            $0.explainGenerated = SkillExplainReply(explanation: Self.aiNote)
+        }
+        rig.hub.hold("explain")
+        rig.model.send(.select(itemID: M1.hubID(M1.fresh)))
+        #expect(await rig.parked("explain"))
+        let next = M1FakeHub(Self.freshSkill)
+        rig.model.connect(next, connectionID: "c2")
+        rig.hub.release("explain")
+        await rig.model.settled()
+        // 새 서버에서 열면 그 서버에 새로 묻는다.
+        await rig.open(M1.fresh)
+        #expect(rig.browseItem(M1.fresh)?.title == "paper-finder")
+        #expect(rig.detail?.explanation == .unavailable("쉬운 설명을 만들지 못했어요", retryable: true))
+        #expect(next.calls("explain") == ["explain official/research/paper-finder paper-finder"])
+    }
+
     @Test func REQ02_AC01_설명_다시_시도_저장된_설명도_없으면_안내하고_다시_시도할_수_있다() async {
         let rig = await make {
             Self.freshSkill(&$0)

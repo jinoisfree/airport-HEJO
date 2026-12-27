@@ -9,7 +9,7 @@ import Foundation
 extension PluginClient {
     // MARK: 고용 템플릿
 
-    /// 고용 템플릿 조회(`GET /hire-template`). 빈 `profile`은 미지정(기본 프로필 복제).
+    /// 고용 템플릿 조회(`GET /hire-template`). 빈 `profile`은 자동(전용 프로필 `hejo-hire`를 복제).
     public func hireTemplateProfile() async throws -> HireTemplateProfile {
         try await core.getJSON(HireTemplateProfile.self, path: "/hire-template")
     }

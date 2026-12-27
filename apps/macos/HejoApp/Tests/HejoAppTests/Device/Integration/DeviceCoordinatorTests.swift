@@ -40,12 +40,19 @@ private actor DeviceTransport: HTTPTransport {
 }
 
 @MainActor private final class PolicyMemory: DevicePolicyStore {
-    private var saved: Data?
-    func read(account: String) throws -> Data? { saved }
-    func write(_ data: Data, account: String) throws { saved = data }
+    private var saved: [String: Data] = [:]
+    func read(account: String) throws -> Data? { saved[account] }
+    func write(_ data: Data, account: String) throws { saved[account] = data }
 }
 
 @MainActor struct DeviceCoordinatorTests {
+    /// 시험마다 다른 주소. 채널은 앱 전체에 주소마다 하나라, 함께 도는 시험이 서로의 채널을 바꾸지 않게 한다.
+    private let server = URL(string: "https://\(UUID().uuidString.lowercased()).example.com")!
+
+    private func client(_ transport: DeviceTransport, cookie: String = "hermes_session_at=first") -> PluginClient {
+        PluginClient(baseURL: server, credential: .sessionCookie(cookie), transport: transport)
+    }
+
     private func request(_ id: String, location: String) -> DeviceRequest {
         DeviceRequest(id: id, profile: "staff", topicID: "topic", deliveryID: "delivery",
                       op: "observe", payload: ["app": "sample"],
@@ -65,7 +72,7 @@ private actor DeviceTransport: HTTPTransport {
         let ui = DeviceActivityModel()
         let transport = DeviceTransport()
         await transport.configure(request("legacy", location: "isolated"))
-        let client = PluginClient(credential: .sessionCookie(UUID().uuidString), transport: transport)
+        let client = client(transport)
         let coordinator = DeviceCoordinator(ui: ui) { DeviceAccessPolicy(server: $0, store: PolicyMemory()) }
         coordinator.start { client }
         defer { coordinator.shutdown() }
@@ -82,7 +89,7 @@ private actor DeviceTransport: HTTPTransport {
         let ui = DeviceActivityModel()
         let transport = DeviceTransport()
         await transport.configure(request("auto", location: "desktop"))
-        let client = PluginClient(credential: .sessionCookie(UUID().uuidString), transport: transport)
+        let client = client(transport)
         let key = try #require(client.deviceServerKey)
         let coordinator = DeviceCoordinator(ui: ui) { DeviceAccessPolicy(server: $0, store: PolicyMemory()) }
         coordinator.start { client }
@@ -105,10 +112,33 @@ private actor DeviceTransport: HTTPTransport {
         #expect(await transport.unexpectedActions.isEmpty)
     }
 
+    @Test func loginAgainKeepsAccessAndOpensNewChannel() async throws {
+        let ui = DeviceActivityModel()
+        let transport = DeviceTransport()
+        let memory = PolicyMemory()
+        var current = client(transport)
+        let key = try #require(current.deviceServerKey)
+        let coordinator = DeviceCoordinator(ui: ui) { DeviceAccessPolicy(server: $0, store: memory) }
+        coordinator.start { current }
+        defer { coordinator.shutdown() }
+        try await wait { ui.connected }
+        ui.setEnabled(true, profile: "staff")
+        try await wait { await transport.polls >= 1 }
+        let first = try #require(DeviceChannel.current(for: key))
+        // 연결이 그대로면 같은 채널로 계속 묻는다.
+        let polls = await transport.polls
+        try await wait { await transport.polls > polls }
+        #expect(DeviceChannel.current(for: key) == first)
+
+        current = client(transport, cookie: "hermes_session_at=second")
+        try await wait { DeviceChannel.current(for: key).map { $0 != first } ?? false }
+        #expect(ui.profiles == ["staff"])
+    }
+
     @Test func disabledThenDenyAndIgnoreReplay() async throws {
         let ui = DeviceActivityModel()
         let transport = DeviceTransport()
-        let client = PluginClient(credential: .sessionCookie(UUID().uuidString), transport: transport)
+        let client = client(transport)
         let key = try #require(client.deviceServerKey)
         let coordinator = DeviceCoordinator(ui: ui) { DeviceAccessPolicy(server: $0, store: PolicyMemory()) }
         coordinator.start { client }

@@ -82,9 +82,11 @@ class Summarizer:
         self.clean = clean
 
     # -- 물음 --------------------------------------------------------------------------------------------------------
-    def prompt(self, topic: TopicInfo, messages: list[ConvMessage], *, full: bool = False) -> str:
+    def prompt(self, topic: TopicInfo, messages: list[ConvMessage], *, full: bool = False,
+               draft: MemoryOp | None = None) -> str:
+        """`draft`는 아직 저장하지 않은 요약이다. 주면 저장된 요약 대신 그것을 현재 요약으로 보인다."""
         mem = self.mem
-        summaries = mem.items(topic_id=topic.id, kinds=(KIND_TOPIC_SUMMARY,))
+        summaries = [draft] if draft else mem.items(topic_id=topic.id, kinds=(KIND_TOPIC_SUMMARY,))
         decisions = mem.items(topic_id=topic.id, kinds=(KIND_DECISION,))
         opens = mem.items(topic_id=topic.id, kinds=(KIND_OPEN_ITEM,))
         records = mem.items(topic_id=topic.id, kinds=(KIND_RECORD,))

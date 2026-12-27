@@ -35,6 +35,10 @@ class HermesProfileExists(HermesError):
     """같은 이름의 프로필이 이미 있음(고용). HTTP 409 `profile_exists`."""
 
 
+class NotSubmitted(HermesError):
+    """이어 들으려던 전달(`TurnRequest.resumed`)을 Hermes가 받은 적이 없음. 엔진은 이때만 같은 번호로 처음부터 보낸다."""
+
+
 @dataclass(frozen=True)
 class HermesProfile:
     name: str
@@ -72,6 +76,7 @@ class TurnRequest:
     context_block: str | None = None
     attachments: tuple[RunnerAttachment, ...] = ()
     voice_turn: bool = False  # 빠른 음성 답(계약 1.5절 **음성 턴**). 참일 때만 `prompt.submit`에 싣는다
+    resumed: bool = False  # 다시 시작하기 전에 낸 전달. 보내지 않고 그 번호를 찾아 이어 듣는다. 없으면 `NotSubmitted`
 
 
 @dataclass(frozen=True)
@@ -172,13 +177,12 @@ class AutoTurn:
 
     `after`는 이 차례 바로 앞에 Hermes가 실행한 HEJO 전달 id(모르면 `None`). `events`는 `run_turn`과 같은 사전이고 어떻게 끝나든
     `completed`(tokens 포함) 하나로 끝난다. 한 번만 읽는다. `at`은 대화 기록에서 찾은 이미 끝난 차례의 끝난 시각(epoch 초)이고 지금 도는
-    차례는 `None`이다. `resumed`면 HEJO가 다시 시작되기 전에 낸 질문의 차례이고 `after`가 그 질문 자신의 전달 id다."""
+    차례는 `None`이다."""
 
     session: SessionRef
     after: str | None
     events: AsyncIterator[TurnEvent]
     at: float | None = None
-    resumed: bool = False
 
 
 class HermesRunner(Protocol):
@@ -205,7 +209,10 @@ class HermesRunner(Protocol):
 
     def interrupt(self, session: SessionRef) -> None: ...
 
-    def steer(self, session: SessionRef, text: str, attachments: tuple[RunnerAttachment, ...] = ()) -> None: ...
+    def steer(self, session: SessionRef, text: str, attachments: tuple[RunnerAttachment, ...] = (),
+              sending: Callable[[], None] = lambda: None) -> None:
+        """진행 중인 차례에 글을 끼워 넣는다. `sending`은 첨부까지 준비하고 보내기 직전에 한 번 부른다."""
+        ...
 
     def set_cwd(self, session: SessionRef, path: str) -> None:
         """쉬고 있는 세션의 작업 폴더를 옮긴다(Hermes `session.mutate operation=workspace`). 진행 중이면 Hermes가 거절한다."""
@@ -240,8 +247,14 @@ def voice_config_values(config: Any) -> dict[str, Any]:
 
 
 class HermesAdmin(Protocol):
-    def create_profile(self, name: str, *, description: str | None, clone_from: str | None = "default") -> None:
-        """새 프로필을 만든다. `clone_from`은 복제 원본 프로필(고용 템플릿, 기본은 default)."""
+    blanked: set[str]  # 이 서버가 켜진 뒤 `blank_profile`에 성공한 이름(메모리에만 둔다)
+
+    def create_profile(self, name: str, *, description: str | None, clone_from: str = "default", soul: str | None = None) -> None:
+        """새 프로필을 만든다. `clone_from`은 복제 원본 프로필(고용 템플릿, 기본은 default). `soul`을 주면 성격 글을 그것으로 만든다."""
+        ...
+
+    def blank_profile(self, name: str) -> None:
+        """전용 프로필 둘만: 기억을 비우고, 바깥 기억 서비스와 담당 전용 도구를 끈다. 여러 번 불러도 같다. 다른 이름은 거절한다(계약 6절 **고용 템플릿**)."""
         ...
 
     def list_toolsets(self, profile: str) -> list[Toolset]: ...

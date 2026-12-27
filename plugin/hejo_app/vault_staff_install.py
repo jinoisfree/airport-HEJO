@@ -111,9 +111,12 @@ def _full_install(target):
     version = commit.read_bytes()
     if version != _STUDIO_COMMIT:
         if version not in _PREVIOUS_TOOLS:
-            _safe(_SOURCE / ".installed-commit")
-            if (not re.fullmatch(rb"[0-9a-f]{40}\n", version)
-                    or version != (_SOURCE / ".installed-commit").read_bytes()):
+            # 본체의 기록은 게이트웨이를 다시 켠 뒤에 생긴다(install.sh). 그때까지는 아래의 파일 대조로 판정한다.
+            source = _SOURCE / ".installed-commit"
+            installed = os.path.lexists(source)
+            if installed:
+                _safe(source)
+            if not re.fullmatch(rb"[0-9a-f]{40}\n", version) or installed and version != source.read_bytes():
                 raise StaffInstallError("확인되지 않은 플러그인 버전입니다.")
         for folder in (_SOURCE, target):
             _safe(folder / "hejo_app", directory=True)

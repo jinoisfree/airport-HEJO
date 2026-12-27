@@ -17,15 +17,15 @@
 #      (install.sh가 적는 설치 기록, 심볼릭 링크가 아닌 일반 파일)의 첫 줄인 40자리 16진수다. 다른 커밋(plugin/ 내용이 같아도), 빈
 #      커밋, 저장소에 없거나 모호한 짧은 해시, 저장소를 읽지 못함, 설치 기록 없음·링크·형식 오류는 모두 거부한다(종료 6, 사유
 #      commit-mismatch·app-commit-empty·app-commit-unknown·repo-unreadable·record-missing·record-link·record-invalid).
-#      설치 기록이 맞으면 이어서 실행 기록 <HERMES_HOME>/hejo_app/running.json(플러그인이 마운트될 때 적는 "지금 도는 커밋")을 본다.
+#      install.sh는 게이트웨이까지 다시 켠 뒤에만 설치 기록을 적으므로, 끝나지 않은 설치는 record-missing으로 거부된다.
+#      설치 기록이 맞으면 이어서 실행 기록 <HERMES_HOME>/hejo_app/running.json(HEJO 본체가 켜질 때 적는 "지금 도는 커밋")을 본다.
 #      정확히 {"commit": 40자리 소문자 16진수 | null, "pid": 정수, "started_at": 문자열}이고 commit이 앱의 전체 해시와 글자 그대로
 #      같아야 통과한다(pid 생존 여부는 보지 않는다). 없으면 running-missing, 다른 커밋·null이면 running-mismatch, 링크·일반 파일
 #      아님·JSON 아님·키 모양 오류·지나치게 큼이면 running-invalid로 거부한다(종료 6, 조치는 Hermes 웹 서비스 재시작
 #      bash scripts/hermes/service.sh restart 뒤 다시 게시). 둘 다 읽기만 하고 링크를 따라가지 않으며 이 단계에서 hejo_app 폴더를
 #      만들지 않는다. 통과하면 "설치 기록과 지금 도는 플러그인이 모두 같은 커밋" 한 줄을 알린다. 건너뛰는 옵션·환경 변수는 없다.
 #      출력에는 앱의 짧은 해시와 사유 종류만 쓴다(기록의 값·경로·pid·시각은 쓰지 않는다).
-#      남는 한계: 옛 프로세스가 도는 채 다른 프로세스가 새 코드를 올려 실행 기록을 덮어쓰면 통과할 수 있고, 게시를 거치지 않은
-#      직접 빌드 앱은 이 확인을 지나지 않는다.
+#      남는 한계: 게시를 거치지 않은 직접 빌드 앱은 이 확인을 지나지 않는다.
 #      이어서 소스 HEAD와 GitHub 태그, 정식 릴리스의 압축 파일을 대조한다. 확인하지 못하면 게시하지 않는다.
 #   5. <HERMES_HOME>/hejo_app/app-releases/(폴더 700, 파일 600)의 잠금 파일 .publish.lock에 배타 잠금(flock)을 걸고(기본 60초,
 #      HEJO_PUBLISH_LOCK_WAIT초까지 기다림) 게시가 끝날 때까지 쥔다. 홈·hejo_app·app-releases가 심볼릭 링크이거나 지금 사용자
@@ -33,8 +33,8 @@
 #   6. 압축 파일을 지금 기록이 가리키지 않는 이름(HEJO-<버전>-<빌드>.zip, 같은 이름이 쓰이고 있으면 -<sha256 앞 8자>를 붙임)으로
 #      두고 latest.json {version, build, commit, size, sha256, file}을 원자적 이름 바꾸기로 갈아 끼운 뒤, 폴더 바로 안의 일반 파일 중
 #      그 이름 규칙에 맞는 이전 압축 파일만 지운다. 관계없는 항목은 두고 그 개수를 알린다.
-#   이미 게시된 빌드가 더 크면 거부한다(--force로 덮어씀). 같은 빌드를 같은 바이트로 다시 게시하면 바꾸지 않고, 다른 바이트면
-#   거부한다(--force로 덮어씀).
+#   이미 게시된 빌드가 더 크면 거부한다(--force로 덮어씀). 같은 빌드를 같은 바이트로 다시 게시하면 바꾸지 않고(서버에 둔 파일이
+#   없거나 내용이 깨졌으면 새로 둔다), 다른 바이트면 거부한다(--force로 덮어씀).
 # --home 기본값은 $HERMES_HOME, 없으면 $HOME/.hermes. Hermes 홈 아래 경로는 출력하지 않는다(폴더 이름 app-releases만).
 # 종료 코드: 0 게시함(또는 같은 것이 이미 게시됨), 1 오류·거부(고정 서명 없음, 빌드 번호 규칙, 미래 빌드, 링크·소유자), 2 사용법,
 #   3 더 새 빌드가 이미 게시됨, 4 같은 빌드가 다른 내용으로 이미 게시됨, 5 다른 게시가 잠금을 쥐고 있음,
@@ -182,7 +182,7 @@ COMMIT_REASONS = {
     "record-link": "서버 플러그인 설치 기록이 심볼릭 링크다",
     "record-invalid": "서버 플러그인 설치 기록이 40자리 16진수 커밋이 아니다",
 }
-# 실행 기록: 플러그인이 마운트될 때 <HERMES_HOME>/hejo_app/running.json에 적는다(그 프로세스가 올린 코드의 커밋).
+# 실행 기록: HEJO 본체가 켜질 때 <HERMES_HOME>/hejo_app/running.json에 적는다(본체가 올린 코드의 커밋).
 RUNNING_DIR = "hejo_app"
 RUNNING_NAME = "running.json"
 RUNNING_MAX_BYTES = 4096
@@ -269,7 +269,7 @@ def reject_running(reason, commit):
 
 
 def read_running_commit(home_fd, commit):
-    """<홈>/hejo_app/running.json(플러그인이 마운트될 때 적는 실행 기록)의 commit. 읽기만 하고 링크를 따라가지 않으며
+    """<홈>/hejo_app/running.json(HEJO 본체가 켜질 때 적는 실행 기록)의 commit. 읽기만 하고 링크를 따라가지 않으며
     hejo_app 폴더를 만들지 않는다. 모양은 정확히 {"commit": 40자리 소문자 16진수 | null, "pid": 정수, "started_at": 문자열}."""
     fds = []
     data = b""
@@ -313,7 +313,7 @@ def read_running_commit(home_fd, commit):
         reject_running("running-invalid", commit)
     if not isinstance(record["pid"], int) or isinstance(record["pid"], bool) or not isinstance(record["started_at"], str):
         reject_running("running-invalid", commit)
-    return running  # pid 생존 여부는 보지 않는다(보조 프로필 호스트 프로세스가 기록을 덮어쓸 수 있다)
+    return running  # pid 생존 여부는 보지 않는다
 
 
 def require_same_commit(home_fd, commit):
@@ -369,7 +369,7 @@ def take_lock(folder_fd):
 
 
 def previous(folder_fd):
-    """지금 게시 기록 {build, sha256, file, size}. 없거나 읽지 못하면 None."""
+    """지금 게시 기록 {build, sha256, file}. 없거나 읽지 못하면 None."""
     try:
         fd = os.open(MANIFEST_NAME, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=folder_fd)
         with os.fdopen(fd, "rb") as fh:
@@ -383,19 +383,22 @@ def previous(folder_fd):
     if not isinstance(build, str) or not re.fullmatch(r"[0-9]{1,12}", build):
         print("주의: 이전 게시 기록의 빌드 번호가 올바르지 않아 비교하지 않았다")
         return None
-    return {k: data.get(k) for k in ("build", "sha256", "file", "size")}
+    return {k: data.get(k) for k in ("build", "sha256", "file")}
 
 
 def serves(folder_fd, prev):
-    """이전 기록이 가리키는 파일이 폴더 바로 안의 일반 파일이고 크기가 맞는가."""
+    """이전 기록이 가리키는 파일이 폴더 바로 안에 있고(링크는 따라가지 않는다) 내용의 SHA-256이 기록과 같은가."""
     name = prev.get("file")
     if not isinstance(name, str) or not rules.is_archive_name(name):
         return False
+    digest = hashlib.sha256()
     try:
-        st = os.stat(name, dir_fd=folder_fd, follow_symlinks=False)
+        with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder_fd), "rb") as fh:
+            for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                digest.update(chunk)
     except OSError:
         return False
-    return stat.S_ISREG(st.st_mode) and st.st_size == prev.get("size")
+    return digest.hexdigest() == prev["sha256"]
 
 
 def write_new(folder_fd, prefix, writer):
@@ -571,7 +574,7 @@ self_test() {
   ca_full=$(g rev-parse HEAD); ca=$(g rev-parse --short HEAD)
   # record <홈> <내용> : install.sh가 남기는 설치 기록(<홈>/plugins/hejo_app/.installed-commit)을 둔다
   record() { mkdir -p "$1/plugins/hejo_app"; rm -rf "$1/plugins/hejo_app/.installed-commit"; printf '%s\n' "$2" > "$1/plugins/hejo_app/.installed-commit"; }
-  # running_raw <홈> <내용> : 플러그인이 마운트될 때 남기는 실행 기록(<홈>/hejo_app/running.json)을 그 내용 그대로 둔다
+  # running_raw <홈> <내용> : HEJO 본체가 켜질 때 남기는 실행 기록(<홈>/hejo_app/running.json)을 그 내용 그대로 둔다
   # running <홈> <commit JSON 값> : 정상 모양의 실행 기록(pid·시각은 출력에 나오면 안 되는 표지 값)
   local run_pid=987654321 run_at="2026-01-02T03:04:05.678901+00:00"
   running_raw() { mkdir -p "$1/hejo_app"; rm -rf "$1/hejo_app/running.json"; printf '%s\n' "$2" > "$1/hejo_app/running.json"; }

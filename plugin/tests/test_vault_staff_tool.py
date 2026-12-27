@@ -221,7 +221,10 @@ def test_wait_keeps_proof_for_original_registration_only(channel, staff, monkeyp
         future = pool.submit(wait, args, session_id="session")
         with listener.accept()[0] as peer:
             assert wait(args, session_id="session") == '{"ok":false}'
-            peer.recv(32)
+            peer.settimeout(2)
+            # 직원이 보내기를 끝내기 전에 답하고 닫으면 직원 쪽의 끝맺음이 연결 끊김 오류가 된다.
+            with peer.makefile("rb") as reader:
+                assert len(reader.read()) == 32
             peer.sendall(b'{"ok":true,"decision":"approved","state":"succeeded"}')
         assert json.loads(future.result(timeout=2))["ok"] is True
 
@@ -246,7 +249,8 @@ def test_wait_discards_reply_after_profile_change(channel, staff):
         future = pool.submit(wait, args, session_id="session")
         with listener.accept()[0] as peer:
             peer.settimeout(2)
-            assert peer.recv(32)
+            with peer.makefile("rb") as reader:
+                assert len(reader.read()) == 32
             ctx.profile_name = "atlas"
             peer.sendall(b'{"ok":true,"decision":"approved","state":"succeeded"}')
         assert future.result(timeout=2) == '{"ok":false}'

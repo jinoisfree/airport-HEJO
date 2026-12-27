@@ -11,3 +11,12 @@ provides_tools:
   - hejo_device
   - hejo_vault_request
   - hejo_vault_wait
+provides_hooks:
+  - pre_tool_call
+  - post_tool_call
+  - pre_api_request
+  - pre_llm_call
+  - on_session_end
+  - agent_loop_stopped
+  - post_compaction
+  - on_skill_lifecycle

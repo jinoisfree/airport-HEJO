@@ -2471,6 +2471,50 @@ async def test_ac9_topicmenu_delete_asks_first_and_deletes_once(browser, hermes_
 
 
 @async_test
+async def test_text_left_in_a_topic_deleted_elsewhere_can_be_copied(browser, hermes_home):
+    async with stage(browser, hermes_home) as s:
+        await s.page.type(INPUT, "쓰던 글")
+        await s.env.ok(await s.env.request("DELETE", f"/topics/{s.topic}"))
+        s.server.cut_streams()
+        await s.page.shows(css("confirm"), "쓰던 글")
+        await s.page.tap(css("confirm-ok"), "쓰던 글 복사")
+        assert await _clipboard(s.page) == "쓰던 글"
+        await s.page.shows(TOAST, "쓰던 글을 복사했어요")
+
+
+@async_test
+async def test_a_new_version_on_the_server_is_offered_once_and_opened(browser, hermes_home):
+    """실제 서버처럼 정적 파일에 `etag`를 싣는다. 새로 설치하면 값이 바뀐다."""
+    version = ['"1"']
+
+    async def tagged(s: Stage) -> None:
+        asset = s.server._asset
+
+        async def answer_with_tag(path: str, send_: Any) -> None:
+            async def add(message: dict[str, Any]) -> None:
+                if message["type"] == "http.response.start":
+                    message = {**message, "headers": [*message["headers"], (b"etag", version[0].encode())]}
+                await send_(message)
+
+            await asset(path, add)
+
+        s.server._asset = answer_with_tag
+
+    async def reopened() -> bool:
+        return await s.page.evaluate("window.__old !== true")
+
+    async with stage(browser, hermes_home, before=tagged) as s:
+        await s.page.evaluate("window.__old = true")
+        version[0] = '"2"'
+        s.server.cut_streams()
+        await s.page.shows(css("confirm"), "새 판이 있어요")
+        await s.page.tap(css("confirm-ok"), "다시 열기")
+        await s.page.until(reopened, "다시 연 화면")
+        await live(s.page)
+        assert await s.page.count(css("confirm")) == 0
+
+
+@async_test
 async def test_ac9_topicmenu_delete_cancelled_deletes_nothing(browser, hermes_home):
     async with on_scene(browser, hermes_home, "confirm") as s:
         await s.page.tap(css("confirm-cancel"))
@@ -3059,6 +3103,43 @@ async def test_ac13_screen_input_is_sent_once(browser, hermes_home, action):
         else:
             assert body == ({"key": "Tab"} if action == "key" else {"text": "글자"})
         assert await s.page.value(css("screen-text")) == ("" if action == "send" else "글자")
+
+
+@async_test
+async def test_ac13_screen_text_keeps_every_line_and_a_refused_one_stays(browser, hermes_home):
+    """W-01: 보낼 수 없는 글은 이유를 보이고 입력칸에 남는다."""
+    field, posts = css("screen-text"), "/secure-inputs/[^/]+/screen"
+    async with stage(browser, hermes_home) as s:
+        await _secure_screen(s)
+        await s.page.tap(css("secure-open"))
+        await s.page.shows(css("screen-view", state="live"))
+        await s.page.type(field, "가" * 2001)
+        await s.page.tap(css("screen-send"))
+        await s.page.shows(css("screen-error"), "2,000자까지")
+        await stays(s.page, field, "가" * 2001)
+        assert s.sent("POST", posts) == []
+
+        await s.page.evaluate(f"document.querySelector({json.dumps(field)}).select()")
+        text = "가" * 65 + "\n\t둘째 줄"
+        await s.page.call("Input.insertText", {"text": text})
+        height = (await size(s.page, field))["height"]
+        await s.page.tap(css("screen-send"))
+        await s.only("POST", posts, {"text": text})
+        await stays(s.page, field, "")
+        await s.page.gone(css("screen-error"))
+        assert (await size(s.page, field))["height"] == 44 < height <= 88  # 세 줄까지 커지고, 보내면 한 줄로 돌아온다
+
+
+@async_test
+async def test_ac13_screen_send_while_composing_loses_and_repeats_nothing(browser, hermes_home):
+    async with stage(browser, hermes_home) as s:
+        await _secure_screen(s)
+        await s.page.tap(css("secure-open"))
+        await s.page.shows(css("screen-view", state="live"))
+        await compose_open(s.page, css("screen-text"), "안녕 ", "하세요")
+        await s.page.tap(css("screen-send"))
+        await s.only("POST", "/secure-inputs/[^/]+/screen", {"text": "안녕 하세요"})
+        await stays(s.page, css("screen-text"), "")
 
 
 @async_test

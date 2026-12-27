@@ -9,7 +9,10 @@ from __future__ import annotations
 
 import contextvars
 import copy
+import json
 import re
+import signal
+import subprocess
 import sys
 import threading
 import types
@@ -19,6 +22,7 @@ import pytest
 
 from harness import async_test, make_env
 from fake_hermes import FakeHermes
+from hejo_app import hermes_admin
 from hejo_app.hermes_admin import HermesAdminAdapter, _in_profile_home
 from hejo_app.runner import (
     HermesConfirmationRequired,
@@ -314,11 +318,148 @@ def test_create_profile_clones_default_and_maps_exists(fake_gateway, gateway_poo
     assert fake_gateway.violations == []
 
 
-def test_create_profile_sends_given_clone_source(fake_gateway, gateway_pool, public):
+def test_create_profile_sends_given_clone_source_and_soul(fake_gateway, gateway_pool, public):
     admin = HermesAdminAdapter(gateway_pool)
     admin.create_profile("kai", description=None, clone_from="hire-base")
-    assert fake_gateway.calls_of("profiles.create")[0] == {"name": "kai", "clone_from": "hire-base"}
+    admin.create_profile("lee", description=None, soul="차분한 직원입니다.")
+    assert fake_gateway.calls_of("profiles.create") == [
+        {"name": "kai", "clone_from": "hire-base"}, {"name": "lee", "clone_from": "default", "soul": "차분한 직원입니다."}]
     assert fake_gateway.violations == []
+
+
+# -- 전용 프로필 비우기(공식 명령 + 툴셋) ------------------------------------------------------------------------------
+# 받은 인자·홈·입력을 적고, Hermes처럼 `reset`은 `HERMES_HOME`의 기억 파일을 지운다. `--yes`가 없으면 묻다가 지우지 않고 0으로 끝난다.
+FAKE_MEMORY_CLI = """
+import json, os, sys
+from pathlib import Path
+
+here, home, argv = Path(__file__).parent, Path(os.environ["HERMES_HOME"]), sys.argv[1:]
+with (here / "calls.jsonl").open("a", encoding="utf-8") as log:
+    log.write(json.dumps({"argv": argv, "home": str(home), "stdin": sys.stdin.read()}) + "\\n")
+if (here / ("fail-" + argv[3])).exists():
+    sys.exit(1)
+if argv[3:] == ["reset", "--yes"]:
+    for name in ("MEMORY.md", "USER.md"):
+        (home / "memories" / name).unlink(missing_ok=True)
+"""
+PRIVATE_FILES = ("memories/MEMORY.md", "memories/USER.md", "SOUL.md")
+
+
+class MemoryCli:
+    """`hermes … memory …`의 대역과, 기억·성격 파일이 든 프로필 홈들."""
+
+    def __init__(self, folder: Path, root: Path) -> None:
+        self.folder = folder
+        self.homes = {"default": root, **{name: root / "profiles" / name for name in ("mira", "hejo-hire", "hejo-memory")}}
+        for profile, home in self.homes.items():
+            (home / "memories").mkdir(parents=True)
+            for name in PRIVATE_FILES:
+                (home / name).write_text(f"{profile} {name}\n", encoding="utf-8")
+
+    @property
+    def calls(self) -> list[dict]:
+        path = self.folder / "calls.jsonl"
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
+
+    def files(self) -> dict[tuple[str, str], str]:
+        return {(profile, name): (home / name).read_text(encoding="utf-8")
+                for profile, home in self.homes.items() for name in PRIVATE_FILES if (home / name).exists()}
+
+
+@pytest.fixture
+def memory_cli(tmp_path, monkeypatch, public):
+    folder = tmp_path / "cli"
+    folder.mkdir()
+    script = folder / "hermes.py"
+    script.write_text(FAKE_MEMORY_CLI, encoding="utf-8")
+    launch = types.ModuleType("hermes_cli.chat_launch")
+    launch.hermes_command = lambda args=(): [sys.executable, str(script), *args]
+    monkeypatch.setitem(sys.modules, "hermes_cli.chat_launch", launch)
+    monkeypatch.setenv("HERMES_HOME", str(public.root))  # 운영 서버처럼 이 프로세스의 홈은 기본 직원의 것이다
+    return MemoryCli(folder, public.root)
+
+
+@pytest.mark.parametrize("name, tools, after, writes", [
+    ("hejo-hire", {"hejo_head": True, "hejo_finance": True, "hejo_devroom": True, "hejo_secure_input": True, "hejo_studio": True, "web": False},
+     {"hejo_head": False, "hejo_finance": False, "hejo_devroom": False, "hejo_secure_input": False, "hejo_studio": True, "web": False}, 4),
+    ("hejo-memory", {"hejo_head": True, "hejo_devroom": False, "web": True},  # 목록에 있고 켜진 것만 끈다
+     {"hejo_head": False, "hejo_devroom": False, "web": True}, 1),
+])
+def test_blank_profile_clears_only_that_profile(memory_cli, fake_gateway, gateway_pool, name, tools, after, writes):
+    admin = HermesAdminAdapter(gateway_pool)
+    fake_gateway.toolsets[name] = dict(tools)
+    fake_gateway.toolsets["default"]["hejo_head"] = True
+    before = memory_cli.files()
+    assert admin.blanked == set()
+    for _ in range(2):  # 여러 번 불러도 결과가 같다
+        admin.blank_profile(name)
+        assert memory_cli.files() == {key: text for key, text in before.items()
+                                      if key not in {(name, "memories/MEMORY.md"), (name, "memories/USER.md")}}
+        assert fake_gateway.toolsets[name] == after
+        assert [call["name"] for call in fake_gateway.calls_of("profiles.configure")] == [name] * writes
+        assert admin.blanked == {name}
+    home = str(memory_cli.homes[name])
+    assert memory_cli.calls == [{"argv": ["-p", name, "memory", "reset", "--yes"], "home": home, "stdin": ""},
+                                {"argv": ["-p", name, "memory", "off"], "home": home, "stdin": ""}] * 2
+    assert fake_gateway.toolsets["default"]["hejo_head"] is True
+    assert fake_gateway.violations == []
+
+
+@pytest.mark.parametrize("name", ["default", "mira", "hejo-hire2", "Hejo-Hire", "../hejo-hire", ""])
+def test_blank_profile_refuses_every_other_name_before_any_command(memory_cli, fake_gateway, gateway_pool, name):
+    admin = HermesAdminAdapter(gateway_pool)
+    before = memory_cli.files()
+    with pytest.raises(HermesError):
+        admin.blank_profile(name)
+    assert memory_cli.calls == [] and memory_cli.files() == before
+    assert not fake_gateway.calls_of("profiles.describe") and not fake_gateway.calls_of("profiles.configure")
+    assert admin.blanked == set()
+
+
+@pytest.mark.parametrize("command, ran", [("reset", ["reset"]), ("off", ["reset", "off"])])
+def test_blank_profile_fails_when_a_command_exits_nonzero(memory_cli, fake_gateway, gateway_pool, command, ran):
+    admin = HermesAdminAdapter(gateway_pool)
+    fake_gateway.toolsets["hejo-hire"] = {"hejo_head": True}
+    (memory_cli.folder / f"fail-{command}").touch()
+    with pytest.raises(HermesError):
+        admin.blank_profile("hejo-hire")
+    assert [call["argv"][3] for call in memory_cli.calls] == ran
+    assert not fake_gateway.calls_of("profiles.configure") and admin.blanked == set()
+
+
+def test_blank_profile_fails_when_toolsets_cannot_be_checked(memory_cli, fake_gateway, gateway_pool):
+    admin = HermesAdminAdapter(gateway_pool)
+    fake_gateway.unknown.add("profiles.describe")
+    with pytest.raises(HermesUnsupported):
+        admin.blank_profile("hejo-hire")
+    assert admin.blanked == set()
+
+
+def test_hung_memory_command_is_killed_and_counts_as_failure(memory_cli, gateway_pool, monkeypatch):
+    admin = HermesAdminAdapter(gateway_pool)
+    started, real = [], subprocess.Popen
+
+    def popen(*args, **kwargs):
+        started.append(real(*args, **kwargs))
+        return started[-1]
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    monkeypatch.setattr(sys.modules["hermes_cli.chat_launch"], "hermes_command", lambda _args: ["/bin/sleep", "60"])
+    monkeypatch.setattr(hermes_admin, "MEMORY_COMMAND_SECONDS", 0.2)
+    with pytest.raises(HermesUnavailable) as caught:
+        admin.blank_profile("hejo-hire")
+    process, = started  # 다음 명령으로 넘어가지 않는다
+    assert (caught.value.reason, process.returncode) == ("command_timeout", -signal.SIGKILL)
+    assert admin.blanked == set()
+
+
+def test_memory_command_that_cannot_start_is_unavailable(memory_cli, gateway_pool, monkeypatch):
+    admin = HermesAdminAdapter(gateway_pool)
+    missing = str(memory_cli.folder / "missing")
+    monkeypatch.setattr(sys.modules["hermes_cli.chat_launch"], "hermes_command", lambda args: [missing, *args])
+    with pytest.raises(HermesUnavailable) as caught:
+        admin.blank_profile("hejo-hire")
+    assert missing not in str(caught.value) and admin.blanked == set()
 
 
 def test_toolsets_read_describe_and_write_configure(fake_gateway, gateway_pool, public):

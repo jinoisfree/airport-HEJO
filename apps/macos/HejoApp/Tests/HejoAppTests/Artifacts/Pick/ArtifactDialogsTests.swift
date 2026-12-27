@@ -59,6 +59,25 @@ struct ArtifactDialogsTests {
         #expect(model.calls.count == 2)
     }
 
+    /// 묶음은 생겼으므로 창은 닫힌다. 고른 것이 남아 있어야 다시 넣을 수 있다.
+    @Test func 묶음은_만들고_넣지_못하면_닫히고_고른_것이_남는다() async throws {
+        let bench = LibraryBench(LibraryBench.many(2))
+        await bench.appear()
+        bench.library.selection = ["a1"]
+        bench.server.failures = ["batch collect": LibraryServerDouble.broken]
+        let state = ArtifactScreenState()
+        state.dialog = .newCollection(adding: ["a1"])
+        let rig = ArtifactPickRig(ArtifactDialogs(model: bench.library, state: state))
+        defer { rig.close() }
+        #expect(await rig.until { rig.focused == "artifact.dialog.name" })
+        rig.write("제주", in: "artifact.dialog.name")
+        rig.enter()
+        #expect(await rig.until { state.dialog == nil })
+        #expect(bench.server.count("batch collect a1 acol_new") == 1)
+        #expect(bench.library.selection == ["a1"])
+        #expect(bench.library.notice?.text == "묶음은 만들었지만 넣지 못했어요. 다시 넣어 주세요")
+    }
+
     @Test func 한도를_넘은_이름은_자르지_않고_넘은_수를_보이며_막는다() async throws {
         let (rig, model, _) = await show(.renameCollection(Self.collection))
         defer { rig.close() }

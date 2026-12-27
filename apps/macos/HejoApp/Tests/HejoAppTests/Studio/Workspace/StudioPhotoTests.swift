@@ -115,6 +115,26 @@ struct StudioPhotoTests {
         #expect(model.photos.count == 1)
     }
 
+    /// 결과를 모르는 요청은 사진까지 그대로 다시 보내고, 사진이 바뀌면 새 요청이다. 붙이지 못한 사진은 바뀐 것이 아니다.
+    @Test func changedPhotosAreSentAsNewRequest() async {
+        let (model, fake) = await make([F.paseo("j1")])
+        model.text = "이 화면 봐 줘"
+        await fake.script("message", .failure(F.lost))
+        await model.send()
+        model.addPhotos([file("image/heic", name: "a.heic")])
+        await fake.script("message", .failure(F.lost))
+        await model.send()
+        model.addPhotos([file()])
+        await fake.script("message", .failure(F.lost))
+        await model.send()
+        await fake.script("message", .success(F.paseo("j1", revision: 1)))
+        await model.send()
+        let ids = await fake.calls.filter { $0.command == "message" }.map(\.requestID)
+        #expect(ids.count == 4 && ids[0] == ids[1] && ids[1] != ids[2] && ids[2] == ids[3])
+        #expect(await fake.photoCalls.map(\.mimes) == [[], [], ["image/png"], ["image/png"]])
+        #expect(!model.hasUnsentWork)
+    }
+
     @Test func photoRulesRefuseOtherFormatsAndLimits() async {
         let (model, _) = await make([F.paseo("j1")])
         model.addPhotos([file("image/heic", name: "a.heic")])

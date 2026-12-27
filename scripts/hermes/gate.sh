@@ -92,15 +92,18 @@ print("HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH=scrypt$16384$8$1$%s$%s" % (base
   p1=; p2=
 }
 
-# 자격 파일 검증 후 gate.env 내용(작은따옴표로 감싼 KEY='값' 줄)을 표준 출력으로 낸다. 값은 화면에 나오지 않게 호출자가 파일로 받는다.
+# 자격 파일 검증 후 gate.env 내용을 표준 출력으로 낸다. 값은 화면에 나오지 않게 호출자가 파일로 받는다.
+# 이 스크립트가 맡은 네 값(OWNED)은 작은따옴표로 감싼 KEY='값' 줄로 새로 쓰고, 기존 gate.env의 다른 줄(백업 볼륨·가계부 포트 등)은 글자 그대로 옮긴다.
 # 인자: 자격 파일, 공개 주소, 기존 gate.env(없으면 빈 문자열)
 render_gate_env() {
   python3 -I -c '
 import re, secrets, sys
 cred, url, old = sys.argv[1], sys.argv[2], sys.argv[3]
-def parse(path):
+OWNED = ("HERMES_DASHBOARD_PUBLIC_URL", "HERMES_DASHBOARD_BASIC_AUTH_USERNAME",
+         "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH", "HERMES_DASHBOARD_BASIC_AUTH_SECRET")
+def parse(lines):
     out = {}
-    for raw in open(path, encoding="utf-8"):
+    for raw in lines:
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
@@ -112,11 +115,10 @@ def parse(path):
             v = v[1:-1]
         out[k.strip()] = v
     return out
-c = parse(cred)
+c = parse(open(cred, encoding="utf-8"))
 if "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD" in c:
     sys.exit("비밀번호 평문 변수(HERMES_DASHBOARD_BASIC_AUTH_PASSWORD)는 허용하지 않는다. gate.sh hash 로 해시를 만든다")
-extra = set(c) - {"HERMES_DASHBOARD_BASIC_AUTH_USERNAME", "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH", "HERMES_DASHBOARD_BASIC_AUTH_SECRET"}
-if extra:
+if set(c) - set(OWNED[1:]):
     sys.exit("자격 파일에 허용하지 않는 변수가 있다(허용: USERNAME, PASSWORD_HASH, SECRET)")
 user = c.get("HERMES_DASHBOARD_BASIC_AUTH_USERNAME", "")
 h = c.get("HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH", "")
@@ -124,20 +126,20 @@ if not user:
     sys.exit("자격 파일에 HERMES_DASHBOARD_BASIC_AUTH_USERNAME 이 없다")
 if not h.startswith("scrypt$") or len(h.split("$")) != 6:
     sys.exit("자격 파일의 HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH 가 scrypt$... 형식이 아니다")
-secret = c.get("HERMES_DASHBOARD_BASIC_AUTH_SECRET", "")
-if not secret and old:
-    try:
-        secret = parse(old).get("HERMES_DASHBOARD_BASIC_AUTH_SECRET", "")
-    except Exception:
-        secret = ""
-if not secret:
-    secret = secrets.token_hex(32)
-for v in (user, h, secret, url):
+own, rest = [], []
+if old:
+    for raw in open(old, encoding="utf-8", errors="surrogateescape", newline=""):
+        name = re.match(r"\s*(?:export\s+)?(\w+)=", raw)
+        (own if name and name[1] in OWNED else rest).append(raw)
+secret = c.get(OWNED[3]) or parse(own).get(OWNED[3]) or secrets.token_hex(32)
+values = (url, user, h, secret)
+for v in values:
     if any(ch in v for ch in "\x27\n\r\x00"):
         sys.exit("값에 작은따옴표나 줄바꿈이 들어 있다")
-for k, v in (("HERMES_DASHBOARD_PUBLIC_URL", url), ("HERMES_DASHBOARD_BASIC_AUTH_USERNAME", user),
-             ("HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH", h), ("HERMES_DASHBOARD_BASIC_AUTH_SECRET", secret)):
+sys.stdout.reconfigure(encoding="utf-8", errors="surrogateescape")
+for k, v in zip(OWNED, values):
     print("%s=\x27%s\x27" % (k, v))
+sys.stdout.writelines(rest)
 ' "$@"
 }
 

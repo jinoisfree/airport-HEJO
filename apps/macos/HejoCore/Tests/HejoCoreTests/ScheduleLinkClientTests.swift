@@ -46,13 +46,16 @@ struct ScheduleLinkExampleTests {
 
     @Test("연결 정보를 읽고 받을 대화를 정한다")
     func links() async throws {
+        // 정상일 때와 옛 서버의 응답에는 `unread_since`가 없다.
         let news = ScheduleLink(
             profile: "atlas", jobID: jobID, name: "아침 뉴스 정리", destination: .topic, topicID: "topic_example_1")
+        var unread = news
+        unread.unreadSince = "2026-01-02T00:00:00Z"
         let check = ScheduleLink(
             profile: "atlas", jobID: "b1b2c3d4e5f6", name: "서버 점검", pauseNote: "점검 기간이라 쉬는 중",
             pausedAt: "2026-01-02T03:00:00Z", seenExecutionID: "exec_example_4")
         #expect(try await replay("schedules-list-ok.json") { try await $0.links() }
-            == ScheduleLinks(schedules: [news, check], moving: 0))
+            == ScheduleLinks(schedules: [unread, check], moving: 0))
         #expect(try await replay("schedules-put-ok.json") {
             try await $0.setLink(
                 profile: "atlas", jobID: jobID, changes: ScheduleLinkChanges(name: "아침 뉴스 정리", topicID: "topic_example_1"))

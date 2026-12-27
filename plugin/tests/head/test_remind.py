@@ -207,6 +207,57 @@ def test_max_attempts_closes_failed(b, clock):
     assert b.r.tick() is None and len(b.posts) == HEAD_WAKE_MAX_ATTEMPTS
 
 
+def _spend(b, item) -> None:
+    """부탁한 알림을 시도 한도까지 실패시킨다. 마지막 실패의 다시 시도 간격 안에서 끝난다."""
+    for _ in range(HEAD_WAKE_MAX_ATTEMPTS):
+        b.clock.advance(HEAD_WAKE_RETRY_MINUTES * 60)
+        assert b.r.tick() is not None and b.posts[-1].text is None
+        b.end(b.posts[-1], "failed")
+        b.r.completed(b.deliveries[b.posts[-1].wake_id])
+    assert b.state(item) == (REMIND_PENDING, HEAD_WAKE_MAX_ATTEMPTS)
+
+
+def test_requested_item_goes_once_as_plain_text_after_max_attempts(b):
+    """H-04: 세 번 실패한 부탁은 닫히지 않고, 도구 관문과 다시 시도 간격에 관계없이 적어 둔 내용 그대로 한 번 간다."""
+    it = b.item("여권 갱신하기", requested=True, body="사진 두 장 챙기기\n카드 4111-1111-1111-1111")
+    _spend(b, it)
+    b.ready = False
+    assert b.r.hold_reason() == HEAD_HOLD_GUARD
+    assert b.r.tick() is not None
+    post = b.posts[-1]
+    assert post.wake_id.startswith("note_") and (post.memory_ids, post.counted) == ((it.id,), False)
+    assert post.text == f"부탁하신 알림이에요.\n- 여권 갱신하기 (2025-12-31 09:00)\n  사진 두 장 챙기기\n  카드 {screen.MASK}"
+    sent = len(b.posts)
+    assert b.r.tick() is None and len(b.posts) == sent
+    b.end(post, "done")
+    assert b.r.tick() is None and len(b.posts) == sent
+    assert b.state(it) == (REMIND_SENT, HEAD_WAKE_MAX_ATTEMPTS)
+
+
+def test_plain_reminder_waits_for_quiet_hours_to_end(b):
+    it = b.item("약 먹기", requested=True)
+    _spend(b, it)
+    sent = len(b.posts)
+    b.at("2026-01-01T23:00:00+09:00")
+    assert b.r.tick() is None and len(b.posts) == sent
+    b.at("2026-01-02T08:00:00+09:00")
+    assert b.r.tick() is not None
+    assert len(b.posts) == sent + 1 and "약 먹기" in b.posts[-1].text
+
+
+def test_plain_reminder_is_found_behind_other_items_and_goes_alone(b):
+    """아직 시도할 수 있는 앞선 항목이 한 쪽을 넘게 있어도 가려지지 않고, 그 항목들은 정해진 글에 섞이지 않는다."""
+    spent = b.item("여권 갱신하기", requested=True)
+    _spend(b, spent)
+    others = [b.item(f"앞선 일 {n}", due="2025-12-01T00:00:00Z", requested=True) for n in range(HEAD_WAKE_PAGE + 1)]
+    assert b.r.tick() is not None
+    assert b.posts[-1].memory_ids == (spent.id,)
+    assert "앞선 일" not in b.posts[-1].text and b.state(others[0]) == (REMIND_PENDING, 0)
+    b.end(b.posts[-1], "done")
+    assert b.r.tick() is not None
+    assert b.posts[-1].text is None and len(b.posts[-1].memory_ids) == HEAD_WAKE_MAX_ITEMS
+
+
 def test_settle_is_idempotent_across_calls(b):
     """AC-15의 판정 단위: 정산을 여러 번(완료 알림·복구·틱) 불러도 시도·다시 시도 시각이 그대로다."""
     it = b.item("항공권 확인")
@@ -307,33 +358,6 @@ def test_no_topic_line_when_item_has_no_topic(b, mem):
 def test_nothing_due_makes_nothing(b):
     b.item("미래 일", due="2026-02-01T00:00:00Z")
     assert b.r.tick() is None and b.posts == []
-
-
-def test_worker_loop_ticks_every_interval_and_survives_errors(mem, clock):
-    """작업 루프는 HEAD_WAKE_TICK_SECONDS마다 한 번 틱을 부르고, 틱의 예외는 기록만 한다."""
-    from hejo_app.constants import HEAD_WAKE_TICK_SECONDS
-    from hejo_app.head.worker import Worker
-
-    worker = Worker(mem, Scope(mem), runner=None, summarizer=None, clock=clock)
-    calls: list[int] = []
-
-    def tick():
-        calls.append(1)
-        if len(calls) == 2:
-            raise RuntimeError("틱 실패")
-
-    worker.tick = tick
-    worker.maybe_tick()
-    worker.maybe_tick()
-    assert len(calls) == 1
-    clock.advance(HEAD_WAKE_TICK_SECONDS - 1)
-    worker.maybe_tick()
-    assert len(calls) == 1
-    clock.advance(1)
-    worker.maybe_tick()                                      # 예외가 밖으로 나오지 않는다
-    clock.advance(HEAD_WAKE_TICK_SECONDS)
-    worker.maybe_tick()
-    assert len(calls) == 3
 
 
 def test_tick_does_not_log_bodies(b, caplog):

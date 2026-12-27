@@ -230,8 +230,10 @@ async def test_failed_and_cancelled_replies_do_not_make_a_last_responder(hermes_
         await send(env, tid, "미라", ["mira"])
         await env.idle()
         assert (await env.ok(await env.get(f"/topics/{tid}")))["default_recipient"] == {"profile": "atlas", "reason": "lead"}
-        fake.script("mira", Delta("부분"), Complete(status="interrupted"))
+        fake.script("mira", Delta("부분"), Wait(Gate()), Complete())
         await send(env, tid, "미라 다시", ["mira"])
+        await wait_for(lambda: len(fake.calls_of("run_turn")) == 2)
+        await env.ok(await env.post(f"/topics/{tid}/interrupt", {}))
         await env.idle()
         assert (await send(env, tid, "이어서"))["message"]["recipients"] == ["atlas"]
         await env.idle()
@@ -395,7 +397,8 @@ async def test_hermes_failures_end_the_delivery_with_a_failed_reply_and_delayed_
 
 
 @async_test
-async def test_interrupted_turn_is_cancelled_not_delayed(hermes_home):
+async def test_turn_hermes_stopped_by_itself_is_failed_and_can_be_tried_again(hermes_home):
+    """사용자가 누르지 않았는데 Hermes가 멈춘 답은 실패다(사용자가 중단한 답은 `test_stage6_send`)."""
     fake = FakeHermes.with_team()
     async with make_env(hermes_home, fake=fake) as env:
         _, tid = await new_topic(env, ("mira",))
@@ -403,7 +406,11 @@ async def test_interrupted_turn_is_cancelled_not_delayed(hermes_home):
         sent = await send(env, tid, "해줘", ["mira"])
         await env.idle()
         reply = next(m for m in await messages(env, tid) if m["author_kind"] == "agent")
-        assert reply["state"] == "cancelled" and reply["text"] == "하다가"
+        assert reply["state"] == "failed" and reply["text"] == "하다가"
+        assert (reply["error"]["code"], reply["error"]["message"]) == ("hermes_error", "Hermes가 작업을 멈췄습니다")
         delivery = env.runtime.store.one("SELECT * FROM deliveries WHERE id = ?", (sent["deliveries"][0]["id"],))
-        assert (delivery["state"], delivery["error_code"]) == ("failed", "interrupted")
-        assert (await env.ok(await env.get(f"/topics/{tid}")))["status"] == "DEPARTED"  # 사용자가 중단한 것은 DELAYED가 아니다
+        assert (delivery["state"], delivery["error_code"]) == ("failed", "hermes_error")
+        assert (await env.ok(await env.get(f"/topics/{tid}")))["status"] == "DELAYED"
+        await env.ok(await env.post(f"/deliveries/{delivery['id']}/retry"), 201)
+        await env.idle()
+        assert (await env.ok(await env.get(f"/topics/{tid}")))["status"] == "DEPARTED"

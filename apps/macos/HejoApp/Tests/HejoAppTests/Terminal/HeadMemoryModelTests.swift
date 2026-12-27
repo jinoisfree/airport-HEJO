@@ -619,6 +619,8 @@ private func makeModel(_ server: FakeHeadMemoryServer, log: HeadConsolidationLog
         #expect(HeadMemoryText.reason("user_edit") == "내가 고침")
         #expect(HeadMemoryText.reason("migrate") == "migrate")
         #expect(HeadMemoryText.pauseReason("rate_limit") == "요율 제한")
+        #expect(HeadMemoryText.pauseReason("memory_profile_missing") == "정리 담당 프로필이 없음")
+        #expect(HeadMemoryText.pauseReason("hermes_unavailable") == "Hermes에 연결되지 않음")
         #expect(HeadMemoryText.pauseReason("disk_full") == "disk_full")
         #expect(HeadMemoryText.jobState("queued") == "대기")
         #expect(HeadMemoryText.jobState("paused") == "paused")

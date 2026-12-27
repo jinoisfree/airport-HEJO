@@ -121,6 +121,29 @@ struct ArtifactLibraryListTests {
         #expect(bench.library.items.count == 60)
     }
 
+    @Test func 첫_쪽이_모두_벨트에_있으면_보일_것이_나올_때까지만_이어_읽는다() async {
+        let unread = (1...40).map { LibraryBench.artifact("n\($0)", unread: true) }
+        let bench = LibraryBench(unread + LibraryBench.many(50))
+        await bench.library.refresh()
+        #expect(bench.library.belt.unread.count == 40)
+        #expect(ids(bench.library.items) == (1...40).map { "a\($0)" })
+        #expect(bench.library.hasMore)
+        #expect(bench.server.count("list after") == 1)
+
+        // 다음 쪽이 없으면 멈춘다.
+        let only = LibraryBench(unread)
+        await only.library.refresh()
+        #expect(only.library.items.isEmpty && !only.library.hasMore && only.library.phase == .ready)
+        #expect(only.server.count("list after") == 0)
+
+        // 다음 쪽을 읽지 못해도 되풀이하지 않는다.
+        let failing = LibraryBench(unread + LibraryBench.many(50))
+        failing.server.failures = ["list after": LibraryServerDouble.broken]
+        await failing.library.refresh()
+        #expect(failing.library.items.isEmpty && failing.library.hasMore && failing.library.phase == .ready)
+        #expect(failing.server.count("list after") == 1)
+    }
+
     // MARK: 벨트
 
     @Test func 벨트에_있는_것은_목록에서_빠지고_거르거나_고르면_다시_보인다() async {

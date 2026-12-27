@@ -380,3 +380,54 @@ def test_git_environment_is_not_inherited(repo, monkeypatch):
     monkeypatch.delenv("GIT_DIR")
     monkeypatch.delenv("GIT_WORK_TREE")
     assert git(repo.work, "rev-parse", "HEAD") == head
+
+
+# ---- 푸시 재확인 ----
+
+def pushed(repo, commit, checkout=None):
+    """사본의 파일·색인·로컬 참조와 원격의 참조는 어느 경우에도 그대로다."""
+    before, remote = repo.state(), git(repo.remote, "for-each-ref")
+    found = basesync.pushed(str(checkout or repo.work), "main", commit)
+    assert repo.state() == before and git(repo.remote, "for-each-ref") == remote
+    return found
+
+
+def test_pushed_when_the_remote_has_the_commit(repo):
+    mine = commit(repo.work, {"mine.txt": "m\n"})
+    # 푸시는 닿았지만 응답을 잃어 사본의 원격 추적 참조가 옛 값인 경우다.
+    git(repo.work, "push", "-q", str(repo.remote), "main")
+    assert git(repo.work, "rev-parse", "refs/remotes/origin/main") == repo.base
+    assert pushed(repo, mine) is True
+    git(repo.other, "pull", "-q", "--ff-only", "origin", "main")
+    repo.advance()                                                    # 그 위에 다른 커밋이 더 올라갔다
+    assert pushed(repo, mine) is True
+
+
+def test_not_pushed_when_the_remote_lacks_the_commit(repo):
+    mine = commit(repo.work, {"mine.txt": "m\n"})
+    assert pushed(repo, mine) is False
+    repo.advance()
+    assert pushed(repo, mine) is False
+
+
+@pytest.mark.parametrize("cause", ["remote", "branch", "checkout", "commit", "timeout"])
+def test_push_is_unknown_when_it_cannot_be_read(repo, monkeypatch, cause):
+    mine, checkout = commit(repo.work, {"mine.txt": "m\n"}), None
+    if cause == "remote":
+        git(repo.work, "remote", "set-url", "origin", str(repo.tmp / "gone.git"))
+    elif cause == "branch":
+        git(repo.remote, "update-ref", "-d", "refs/heads/main")
+    elif cause == "checkout":
+        checkout = repo.tmp / "gone"
+    elif cause == "commit":
+        mine = "f" * 40                                               # 이 사본에 없는 커밋(다른 저장소의 것)
+    else:
+        real = basesync._git
+
+        def slow(checkout, *args, **kw):
+            if "fetch" in args:
+                raise subprocess.TimeoutExpired(["git", "-C", checkout, *args], 1)
+            return real(checkout, *args, **kw)
+
+        monkeypatch.setattr(basesync, "_git", slow)
+    assert pushed(repo, mine, checkout) is None

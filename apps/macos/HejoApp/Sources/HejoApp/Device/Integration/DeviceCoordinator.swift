@@ -81,7 +81,7 @@ final class DeviceCoordinator {
             }
             return
         }
-        if key != client?.deviceServerKey {
+        if next.connectionID != client?.connectionID {
             disconnect()
             client = next
             policy = policyFactory(key)
@@ -105,7 +105,7 @@ final class DeviceCoordinator {
         do {
             let response = try await next.pollDevice(channel: channel, profiles: ui.profiles, workspace: ui.workspace)
             guard channel == self.channel else { return }
-            guard provider?()?.deviceServerKey == key else { disconnect(); return }
+            guard provider?()?.connectionID == next.connectionID else { disconnect(); return }
             lease?.cancel()
             lease = Task { [weak self] in
                 try? await Task.sleep(for: .seconds(4))
@@ -181,8 +181,8 @@ final class DeviceCoordinator {
 
     private func decide(_ item: DeviceRequest, _ decision: DeviceDecision) {
         guard ui.request == item, ui.state == .pending else { return }
-        guard let policy, let binding,
-              provider?()?.deviceServerKey == binding.server,
+        guard let policy, let binding, let connection = client?.connectionID,
+              provider?()?.connectionID == connection,
               policy.authorize(item, decision: decision), decision != .deny else {
             stop(error: "denied")
             return
@@ -196,7 +196,7 @@ final class DeviceCoordinator {
                     try await Task.sleep(for: .seconds(1))
                 }
                 try Task.checkCancellation()
-                guard binding == self.binding, self.provider?()?.deviceServerKey == binding.server,
+                guard binding == self.binding, self.provider?()?.connectionID == connection,
                       policy.enabled(item.profile), item.expiresAt > Date().timeIntervalSince1970 else {
                     throw CancellationError()
                 }

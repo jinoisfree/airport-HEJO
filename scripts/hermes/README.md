@@ -83,9 +83,11 @@ bash scripts/hermes/check-compat.sh --hermes-ref v1.0.6 --schedule --report <저
 - **개발팀장 도구 프로필 대조 검사**는 `--devroom-profile`을 지정한 경우에만 실행한다(`bash scripts/hermes/check-compat.sh --hermes-ref v1.0.7 --devroom-profile --report <저장소 밖 파일>`).
   공식 복제본과 의존성을 내려받으므로 네트워크와 `python3.14`·`uv`가 필요하다.
   공유 게이트웨이(`gateway.multiplex_profiles: true`)에서 지정된 개발팀장 프로필의 턴이 `hejo_devroom`을 부를 때 프로필 대조에서 거절되는지 관측한다.
-  - 고용 원본: 원본을 지정하지 않은 고용은 플러그인이 없는 `hejo-hire`를 복제하므로 새 팀장에게 `hejo_devroom` 툴셋이 없다.
-    그래서 `PUT /hire-template`으로 플러그인이 설치된 기본 프로필을 원본에 지정한 뒤 고용한다. 프로필 설정이나 파일은 직접 쓰지 않는다. 운영 서버가 같은 방법으로 팀장을 준비했는지는 확인하지 않는다.
-    `OBSERVED Devroom hired lead toolset=`은 이 고용의 결과, `hire without source`는 원본을 지정하지 않은 고용의 결과다.
+  - 고용 원본: 원본을 지정하지 않은 고용은 전용 프로필 `hejo-hire`를 복제한다. HEJO가 이 프로필을 기본 직원에서 복제해 만들므로 따로 설치한 플러그인과 모델 연결이 따라온다.
+    성격은 만들 때 짧은 중립 글로 바꾸고, 기억과 담당 전용 도구 넷(`hejo_head`·`hejo_finance`·`hejo_devroom`·`hejo_secure_input`)은 고용할 때마다 복제하기 직전에 비운다.
+    전용 프로필을 만들거나 비우지 못하면 고용은 502로 끝나고 새 직원을 만들지 않는다. 기본 직원을 대신 복제하지 않는다.
+  - 고용 확인: 기본 직원에 기억·성격·헤드 도구를 넣어 두고 원본을 지정하지 않은 채 고용한다. 새 직원에 셋 다 없고, 플러그인이 있고, 답하고, '직원 기본 모델'을 저장할 수 있어야 한다.
+    기본 직원의 `MEMORY.md`·`USER.md`·`SOUL.md`는 글자까지 그대로여야 한다. 운영 서버의 직원이 어떤 원본에서 만들어졌는지는 확인하지 않는다.
   - 순서: `compat_devroom.py`가 `dev_lead` 직원을 고용해 툴셋과 팀장 지정을 확인한다. 그 프로필의 `gateway attach`가 이 시험의 게이트웨이를 가리키는지도 본다.
     이어 임시 DB에 팀장 작업 행 하나를 넣고(Paseo 대신 쓰는 대역) 팀장에게 글을 보낸다. 가짜 모델(`[[devroom-profile]]`)은 도구를 두 번 부른다. 도구가 직접 보이면 직접, 아니면 `tool_call` 대행으로 부른다.
   - 판정: 첫 호출은 `status`에 없는 필드 `limit`을 넣는다. 도구 처리기는 프로필 대조, 인자 검사, HEJO 본체로 가는 통로(`plugin/hejo_app/tool_relay.py`) 순서로 보므로 인자 거절이 돌아오면 대조를 통과한 것이라 `PASS`다.
@@ -106,7 +108,7 @@ bash scripts/hermes/check-compat.sh --hermes-ref v1.0.6 --schedule --report <저
   F6 출력 무늬 알림은 `watch_patterns`가 시작한 자동 차례의 답이 후속 답으로 한 번 뜨는지 본다(시작 이벤트에 종류가 없어 원본 대기 목록의 `automation`으로 가린다).
   F8~F10은 HEJO를 갑자기 죽은 것처럼 내린다. DB와 Hermes 연결을 먼저 끊어 끝내지 못한 전달이 `running`으로 남는다(F5는 정상 종료다).
   F8 꺼진 사이 완료는 HEJO가 꺼진 동안 자동 차례 둘이 차례로 끝난 뒤 다시 켰을 때 두 답이 순서대로 한 번씩 뜨고, 한 번 더 껐다 켜도 늘지 않는지 본다.
-  F9 질문 중 재시작은 두 주제의 질문이 도는 중에 HEJO를 내린다. 하나는 꺼진 사이, 하나는 다시 켠 뒤 끝난다. 둘 다 원래 답은 중단으로 표시되고 진짜 답이 그 질문의 후속 답으로 한 번 떠야 한다.
+  F9 질문 중 재시작은 두 주제의 질문이 도는 중에 HEJO를 내린다. 하나는 꺼진 사이, 하나는 다시 켠 뒤 끝난다. 둘 다 다시 보내지 않고 원래 답 하나로 끝나야 하며 후속 답이 따로 뜨면 실패다.
   F10 듣지 못한 허락은 HEJO가 꺼진 동안 자동 차례가 허락을 요청하고 멈춘다. 다시 켜면 허락이 REST·SSE에 한 번 뜨고 REST로 거절하면 차례가 끝나 답이 떠야 한다.
   Hermes v1.0.6은 알림이 시작한 차례의 위험한 명령을 묻지 않고 막으므로, 원본 연결로 그 차례에 글을 끼워 넣어 사람이 있는 차례로 만든 뒤 요청하게 한다.
   `후속 답 표시`는 모든 장면의 메시지를 모아 `follow_up: true`가 후속 답에만 있는지 따로 판정한다.
@@ -132,6 +134,7 @@ bash scripts/hermes/check-compat.sh --hermes-ref v1.0.6 --schedule --report <저
   3. 세션 연속성: 새 경로(`GatewayRunner`)가 옛 세션을 `session.resume`해 턴을 더 돌리고 두 턴이 같은 세션에 있는지 공개 저장 인터페이스로 본다.
   4. 헤드 전달(`check_compat.py scenario --head`): 운영처럼 HEJO 본체를 게이트웨이와 **다른 프로세스**의 `hermes dashboard`(임의 루프백 포트)에 띄우고, 헤드가
      `hejo_head`로 직원에게 넘긴 일이 전달되고 결과가 헤드에게 돌아오는지 본다. 끝나면 이 웹앱을 내린다.
+     본체 켜기도 여기서 본다. 요청이 오기 전에는 실행 기록 `running.json`이 없어야 하고, HEJO 웹 서비스의 이름(`XPC_SERVICE_NAME=app.hejo.hermes-web`)으로 다시 띄우면 플러그인 요청이 없어도 생겨야 한다.
   5. HEJO 시나리오(`check_compat.py scenario`, HEJO REST·비밀번호 로그인): 고용·직원 목록·프로젝트·주제 시작·스트리밍·도구 활동·허락·질문·끼워 넣기·중단·설정·
      모델 목록·작업 폴더 이동·압축·첨부·컨텍스트·직원 설정 읽기/쓰기·툴셋·스킬·직원 기본 모델(비싼 모델 확인)·
      직원 사진(무작위 접근값·봉인값으로 저장·조회·교체·삭제, 없는 직원 `404 profile_not_found`, 잘못된 입력 `400 invalid_value`)·고객 세션(공개 저장 API로 만든 압축 계보 2구간 씨앗,
@@ -151,20 +154,145 @@ bash scripts/hermes/check-compat.sh --hermes-ref v1.0.6 --schedule --report <저
 1. **검사:** 후보 정식 태그로 `check-compat.sh --hermes-ref <태그>`를 돌려 `RESULT PASS`를 확인한다. 실패하면 올리지 않는다.
 2. **백업:** `bash scripts/hermes/backup.sh`로 설정을 백업한다. 플러그인 DB는 여기에 들어가지 않으므로 `sqlite3 "$HERMES_HOME/hejo_app/hejo.db" ".backup '<저장소 밖 사본 경로>'"`로 따로 복사한다.
 3. **업데이트:** Hermes 공식 절차로 그 태그로 올린다.
-4. **설치:** `plugin/` 폴더를 `$HERMES_HOME/plugins/hejo_app/`로 교체하고 `plugins.enabled`에 `hejo_app`이 있는지 본다(`install.sh`).
-   설치 뒤에는 서비스를 다시 시작한다(`service.sh restart`). 플러그인은 올라올 때 자기 커밋을 실행 기록(`$HERMES_HOME/hejo_app/running.json`)에 적고,
-   앱 게시(`scripts/package/publish-app.sh`)는 설치 기록과 실행 기록이 앱과 같은 커밋일 때만 된다(다르면 종료 6).
+4. **설치:** 설치 → 서비스 재시작 → 앱 게시 차례로 한다. 답하는 중인 대화가 없을 때 터미널에서 직접 실행한다.
+
+   ```bash
+   bash scripts/hermes/install.sh <커밋>
+   bash scripts/hermes/service.sh restart
+   ```
+
+   - `install.sh`는 플러그인을 바꾼 뒤 게이트웨이도 다시 켠다(`hermes gateway restart --detach`). 그것이 된 뒤에만 본체의 설치 기록(`$HERMES_HOME/plugins/hejo_app/.installed-commit`)을 적는다.
+   - 답하는 중인 대화가 있으면 Hermes가 목록을 보이고 계속할지 묻는다(기본은 아니오). 서비스로 등록한 게이트웨이는 `y`를 골라도 답을 끊지 않고, 그 답이 끝나면 새 플러그인으로 바뀐다(설치 명령은 그때까지 최대 30분 남짓 기다린다). 터미널에서 `hermes gateway run`으로 직접 띄운 게이트웨이는 `y`를 고르면 답이 바로 끊긴다.
+     터미널이 아닌 곳에서 실행하면 묻지 않고 거절한다.
+   - 거절하거나 다시 켜지 못하면 설치가 실패로 끝나고 설치 기록이 없어 게시도 거절된다. 답이 끝난 뒤 같은 명령을 다시 실행한다.
+   - HEJO 본체(웹 서비스)는 켜질 때 자기 커밋을 실행 기록(`$HERMES_HOME/hejo_app/running.json`)에 적는다. 앱 게시(`scripts/package/publish-app.sh`)는 설치 기록과 실행 기록이 앱과 같은 커밋일 때만 된다(다르면 종료 6).
 5. **상태 확인:** `bash scripts/hermes/health.sh --username <이름> --password-file <권한 600 파일>`(비밀번호 로그인)과 앱 설정 창의 연결 탭('Hermes 호환')에서
    `hermes.status`가 `ok`이고 `missing`이 비었는지 본다(`health.sh`는 `incompatible`이면 종료 9).
-6. **되돌리기:** 문제가 있으면 Hermes를 이전 버전으로 되돌리고, 이전 릴리스 커밋으로 `bash scripts/hermes/install.sh <커밋>`과 `service.sh restart`를 실행해 본체와 직원 사본을 함께 되돌린다(플러그인 DB는 그대로 쓴다). `rollback.sh`는 이전 판을 다시 놓지 않고 `hejo_app`과 서비스를 내린다.
-   0.8.12나 그보다 낮은 판으로 내릴 때는 먼저 아티팩트의 '매일 새로 만들기'를 모두 끈다. 옛 판은 그 예약을 일반 글로 보낸다.
+6. **되돌리기:** 문제가 Hermes 쪽이면 Hermes를 이전 버전으로 되돌린다. HEJO는 아래 [이전 판으로 되돌리는 순서](#이전-판으로-되돌리는-순서)를 따른다.
+
+### 이전 판으로 되돌리는 순서
+
+서버의 HEJO를 0.8.18(`97b0c4f8`)로 되돌리는 순서다. DB 구조가 같으므로 **DB는 되돌리지 않는다.** 업데이트 직전 사본은 DB가 깨졌을 때만 쓴다. 서버와 맥 앱 가운데 문제가 난 쪽만 되돌리고, 각각 사용자 승인을 받는다.
+
+1. 조용한 시간(밤 10시~아침 8시)을 피한다. 답하는 중이거나 줄 선 글이 0건이 될 때까지 기다리거나 중단한다. 옛 판은 켜질 때 남은 글을 모두 '중단'으로 닫고 다시 실행하지 않는다.
+2. DB 사본을 만들고 SSD에도 한 벌 둔다. 그날의 자동 사본(`data-<날짜>.bin`)은 하루 한 벌뿐이라 이것을 대신하지 않는다.
+
+   ```bash
+   sqlite3 "$HERMES_HOME/hejo_app/hejo.db" ".backup '<저장소 밖 사본 경로>'"
+   ```
+
+3. 고용 원본 `hejo-hire`가 있으면 한 번 더 비운다. 옛 판은 이름만 보고 원본으로 쓰고 비우지 않는다. 마지막 명령의 목록에서 `hejo_head`·`hejo_finance`·`hejo_devroom`·`hejo_secure_input`이 꺼져 있어야 한다.
+   실패하면 승인받아 그 프로필만 지운다. 되돌린 동안에는 고용하지 않는다.
+
+   ```bash
+   hermes -p hejo-hire memory reset --yes
+   hermes -p hejo-hire memory off
+   hermes -p hejo-hire tools list
+   ```
+
+4. **새 판** 저장소에서 옛 커밋을 설치한다. 본체와 직원 사본이 모두 그 커밋이 된다. 되돌린 동안에도 `scripts/hermes`의 명령은 새 판 저장소의 것만 쓴다. `rollback.sh`는 HEJO를 걷어 내는 도구이므로 쓰지 않는다.
+
+   ```bash
+   bash scripts/hermes/install.sh 97b0c4f8
+   bash scripts/hermes/service.sh restart
+   ```
+
+5. 맥 앱은 저절로 내려가지 않는다. 맥마다 자동 업데이트를 끄고 GitHub Release v0.8.18의 ZIP으로 손으로 바꾼다.
+   서버까지 되돌렸으면 v0.8.18을 체크아웃한 폴더에서 `bash scripts/package/publish-app.sh --zip <그 ZIP> --force`로 게시도 되돌린 뒤 자동 업데이트를 다시 켠다.
+
+되돌린 뒤에 볼 것(남는 상태 전체는 [인계 문서](../../docs/changes/7d907de9-45b9-44c5-9be0-40c8ead8dc2b/handoff.md) 6절의 표):
+
+- 다시 보낼 글: 1번에서 남아 중단된 글은 후속 답이 오는지 본 뒤, 오지 않은 것만 다시 보낸다.
+- 헤드 알림: 새 판이 정해진 글로 남긴 알림은 그대로 보이지만 옛 헤드는 그 내용을 모른다. 답할 때 무슨 일인지 함께 적는다.
+- SSD 백업: HEJO 자료의 새 백업과 7일 정리가 알림 없이 멈춘다. 새 판으로 다시 올릴 생각이면 SSD의 사본을 그대로 둔다.
+- iCloud 백업: 옛 앱이 설정을 읽지 못해 외부 대화의 백업도 멈춘다. 옛 앱에서 '자동 백업 끄기'를 누르고 같은 암호로 다시 켠다. 그때까지 올린 파일은 손으로 정리한다.
+- 기기 허용: 대부분 꺼진 것으로 보이고 예전 허용이 되살아날 수 있다. 기기 허용 화면을 한 번 본다.
+- 0.8.12나 그보다 낮은 판으로 내릴 때는 먼저 아티팩트의 '매일 새로 만들기'를 모두 끈다. 옛 판은 그 예약을 일반 글로 보낸다.
 
 ### v1.0.2 설치 및 서비스 준비
 
-- `install.sh`는 기본 프로필에 `hejo_app`을 설치하고, 전체 사본(`.installed-commit`이 있는 `plugins/hejo_app`)을 가진 직원 프로필도 같은 커밋으로 교체한다. 금고 도구만 든 작은 설치는 앱이 맞추므로 건드리지 않는다. 기본 및 각 프로필에서 활성화된 옛 `hejo`만 비활성화한다. 플러그인 목록 조회나 비활성화가 실패하면 원인을 해결한 뒤 다시 실행한다. 옛 플러그인 파일은 지우지 않는다(이 호스트의 옛 `hejo`는 2026-12-15 사용자가 직접 지웠다).
+- `install.sh`는 기본 프로필에 `hejo_app`을 설치하고, 전체 사본을 가진 직원 프로필도 같은 커밋으로 교체한다. 사본은 옆의 준비 폴더 `plugins/.install-hejo_app`에 다 만든 뒤 바꿔 끼운다. 직원 사본에 `.installed-commit`이나 `dashboard/`가 있거나 준비 폴더가 남아 있으면 전체 사본으로 보므로, 도중에 끊긴 설치는 같은 명령을 다시 실행하면 고쳐진다. 금고 도구만 든 작은 설치는 앱이 맞추므로 건드리지 않는다. 기본 및 각 프로필에서 활성화된 옛 `hejo`만 비활성화한다. 플러그인 목록 조회나 비활성화가 실패하면 원인을 해결한 뒤 다시 실행한다. 옛 플러그인 파일은 지우지 않는다(이 호스트의 옛 `hejo`는 2026-12-15 사용자가 직접 지웠다).
 - 직원 세션에는 실행 중인 공식 공유 게이트웨이가 필요하다. `hermes gateway status`로 먼저 확인한다. HEJO의 `service.sh`가 관리하는 범위는 비밀번호 로그인을 적용한 별도 웹 UI다.
 - 웹 서비스에는 빌드된 UI가 필요하다. 배포본에 포함되어 있으면 다시 빌드할 필요가 없다. 없으면 해당 버전의 Hermes 소스에서 `pnpm install --frozen-lockfile --filter web...`과 `pnpm --dir web run build`를 실행한다. `HERMES_WEB_DIST`에 `index.html`이 있는 절대 경로를 지정한다. 기본값은 `$HERMES_HOME/hermes-agent/hermes_cli/web_dist`다.
 - API만 쓰는 격리 게이트 시험에는 브라우저 UI 번들이 필요 없다. `bash scripts/hermes/test-install.sh`와 `bash scripts/hermes/test-service-race.sh`는 명령 대역으로 설치 및 기동 조건을 확인한다.
+
+## HEJO 자료 백업과 되살리기
+
+전용 SSD를 정해 두면(`gate.env`의 `HEJO_RECALL_VOLUME_UUID`와 `HEJO_RECALL_MOUNT`) 서버가 하루에 한 벌씩 `<SSD>/hejo_app/recall/backups/data-<날짜>.bin`을 만들고 7일 동안 둔다. 서버 맥의 앱에서 iCloud 백업을 켜면 암호로 잠근 사본 `hejo-data-<번호>.hejo`를 주간 2개, 월간 12개월까지 둔다. **iCloud 사본의 복구 암호는 이 맥이 아닌 곳에 적어 둔다.** 암호를 잃으면 iCloud 사본을 열 수 없다.
+
+SSD는 처음 쓸 때 한 번 준비한다. 아래 셋 가운데 하나라도 빠지면 백업을 만들지 않고, 설정에 '전용 SSD를 쓸 수 없어요'로 보인다.
+
+1. 암호화한 외장 SSD를 쓴다(디스크 유틸리티의 'APFS(암호화)').
+2. `sudo diskutil enableOwnership "/Volumes/<SSD 이름>"`을 실행한다. 이 설정은 맥에 저장되므로, 쓰던 SSD를 다른 맥에 꽂았을 때도 다시 한다.
+3. `<SSD>/hejo_app` 폴더가 없으면 `mkdir -m 700 "/Volumes/<SSD 이름>/hejo_app"`으로 만든다.
+
+| 담는 것 | 담지 않는 것 |
+| --- | --- |
+| 대화·주제·프로젝트·헤드 기억·아티팩트·예약·개발실 기록(`hejo.db`) | 로그인 설정(`gate.env`), Hermes의 `.env`, 알림 서명 열쇠 |
+| 가계부 원장 | 가계부 기기 인증, 금고를 쓰는 기기 목록 |
+| 헤드가 보관한 파일(새것부터 512 MiB까지) | 채팅 첨부(7일 뒤 지우는 파일), 프로젝트 작업 폴더 |
+| | 직원의 Hermes 세션과 설정, 외부 대화(따로 백업한다) |
+| | 앱 업데이트 파일, 스킬 목록, 아이폰 알림 등록, 화면 갱신용 이벤트 기록 |
+
+### 새 맥에서 되살리는 순서
+
+**새 맥에서는 HEJO와 Hermes를 같은 시점으로 되살린다. Hermes가 더 옛 시점이면 줄 서 있던 글이 다시 실행될 수 있다.** HEJO 백업에는 직원의 Hermes 대화가 없으므로 Hermes 백업이 따로 있어야 한다.
+
+준비물은 네 가지다.
+
+- HEJO 백업 파일 하나. SSD의 `data-<날짜>.bin` 중 가장 새것이나, iCloud 폴더의 `hejo-data-<번호>.hejo` 중 만든 날짜가 가장 새것을 고른다. iCloud 파일은 이 맥에 먼저 내려받고 복구 암호도 준비한다.
+- 그 파일과 날짜가 가장 가까운 Hermes 백업(`hermes backup`이 만든 ZIP).
+- 이 저장소를 받은 폴더.
+- `uv`(없으면 `brew install uv`).
+
+옛 맥이 아직 켜져 있으면 먼저 옛 맥에서 HEJO와 Hermes를 끈다. 두 맥이 함께 돌면 같은 예약이 두 번 실행될 수 있다. 아래 명령의 `<…>`는 자기 것으로 바꿔 적는다.
+
+1. 새 맥에 Hermes를 설치하고 Hermes 백업을 되살린다(`hermes import <ZIP>`). `hermes gateway status`로 게이트웨이가 켜졌는지 본다. HEJO 서비스는 7번까지 켜지 않는다.
+2. 터미널을 열고 저장소 폴더로 간다. 이 창을 끝까지 그대로 쓴다.
+
+   ```bash
+   cd "<저장소 폴더>"
+   export HERMES_HOME="${HERMES_HOME:-$HOME/.hermes}"
+   ```
+
+3. 백업 파일을 새 폴더에 푼다. iCloud 파일이면 복구 암호를 묻는다. 입력해도 화면에는 보이지 않는다.
+
+   ```bash
+   uv run --no-project --python 3.14 --with cryptography python scripts/hermes/hejo-data.py restore "<백업 파일>" "$HERMES_HOME/hejo_app.new"
+   ```
+
+   `되살렸어요`가 나오면 성공이다. 이어서 나오는 '옮길 것' 목록은 5번에서 쓴다. 실패하면 이유가 나오고 새 폴더는 남지 않는다. 파일이 손상됐다고 하면 하루 전 파일로 다시 한다.
+4. 푼 폴더를 HEJO가 쓰는 자리에 둔다. 첫 명령은 `$HERMES_HOME/hejo_app` 폴더가 이미 있을 때만 실행한다(Hermes 백업에 함께 들어 있었을 수 있다). 지우지 않고 이름만 바꾼다.
+
+   ```bash
+   mv "$HERMES_HOME/hejo_app" "$HERMES_HOME/hejo_app.old"
+   ```
+
+   ```bash
+   mv "$HERMES_HOME/hejo_app.new" "$HERMES_HOME/hejo_app"
+   ```
+
+5. 옛 `hejo_app` 폴더가 있으면(4번의 `hejo_app.old`나 옛 맥의 폴더) 3번이 보여 준 것을 새 폴더의 같은 자리로 복사한다. 없으면 넘어간다. 휴대폰 가계부와 아이폰 알림을 나중에 다시 등록하면 된다.
+6. 플러그인을 설치한다.
+
+   ```bash
+   bash scripts/hermes/backup.sh
+   bash scripts/hermes/install.sh
+   ```
+
+7. 로그인을 정하고 서비스를 켠다. 아래 [게이트 모드 켜기](#게이트-모드-켜기다른-mac에서-tailscale-https로-접속)의 1~4번을 그대로 따라 한다. 맥 주소가 바뀌므로 `gate.env`를 옮겼어도 한 번 해야 한다.
+8. 백업 SSD를 새 맥에 연결하고 위의 SSD 준비 1~3번을 확인한다(2번은 새 맥에서 꼭 다시 한다). `gate.env`에 아래 두 줄이 없으면 텍스트 편집기로 더한다. UUID는 `diskutil info "/Volumes/<SSD 이름>"`의 `Volume UUID`다. 휴대폰 가계부를 쓰면 `HEJO_FINANCE_PORT=<포트 번호>`도 있어야 한다. 고친 뒤 `bash scripts/hermes/service.sh restart`를 실행한다.
+
+   ```
+   HEJO_RECALL_VOLUME_UUID=<Volume UUID>
+   HEJO_RECALL_MOUNT='/Volumes/<SSD 이름>'
+   ```
+
+9. 맥과 아이폰에서 새 주소로 다시 로그인하고 마지막 대화가 보이는지 확인한다. 아이폰 알림은 아이폰에서 다시 켠다. 다 확인한 뒤에 `hejo_app.old`를 정리한다.
+
+백업할 때 끝나지 않았던 글은 서버가 켜질 때 Hermes 기록에서 답을 찾아 이어 듣는다. Hermes에 그 대화가 없으면 '이 주제의 Hermes 대화가 없어졌습니다. 새 주제를 열어 주세요.'로 끝난다. 그 주제에서는 다시 보내도 같으므로 새 주제에서 보낸다.
+
+쓰던 맥에서 자료만 되살릴 때는 `bash scripts/hermes/service.sh uninstall`로 서비스를 먼저 내리고 2~5번을 한 뒤 `bash scripts/hermes/service.sh install`로 다시 켠다.
 
 ## 게이트 모드 켜기(다른 Mac에서 Tailscale HTTPS로 접속)
 
@@ -186,7 +314,7 @@ bash scripts/hermes/check-compat.sh --hermes-ref v1.0.6 --schedule --report <저
 
    `chmod 600 <파일>`
 
-3. 켠다. 서명 비밀은 없으면 자동 생성되어 `$HERMES_HOME/hejo_app/gate.env`(권한 600)에만 저장된다. 서비스가 게이트 모드로 다시 등록되고, `/api/status`의 `auth_required: true`를 30초 안에 확인한다. 실패하면 자동으로 되돌린다.
+3. 켠다. 서명 비밀은 없으면 자동 생성되어 `$HERMES_HOME/hejo_app/gate.env`(권한 600)에만 저장된다. 서비스가 게이트 모드로 다시 등록되고, `/api/status`의 `auth_required: true`를 30초 안에 확인한다. 실패하면 자동으로 되돌린다. 비밀번호를 바꿀 때도 같은 명령을 쓴다. `gate.env`에서 공개 주소·아이디·해시·서명 비밀 네 줄만 새로 쓰고, 백업 볼륨과 가계부 포트 같은 다른 줄은 글자 그대로 남긴다.
 
    ```
    bash scripts/hermes/gate.sh enable --credentials-file <파일>
@@ -199,18 +327,18 @@ bash scripts/hermes/check-compat.sh --hermes-ref v1.0.6 --schedule --report <저
    bash scripts/hermes/gate.sh status     # 값 없이 존재·권한·모드만 출력
    ```
 
-5. 되돌리기
+5. 끄거나 걷어 내기
 
    ```
    bash scripts/hermes/service.sh uninstall                     # 웹앱 노출 중단(서비스 해제)
-   bash scripts/hermes/rollback.sh --yes [--restore-config]     # 전체 되돌리기
+   bash scripts/hermes/rollback.sh --yes [--restore-config]     # HEJO를 서버에서 걷어 내기
    ```
 
    **`gate.sh disable`은 거부한다(종료 2, 아무것도 바꾸지 않는다).** HEJO는 비밀번호 로그인(게이트 모드)만 지원하고(계약 1.2절) 앱은 게이트가 꺼진 Hermes에 접속하지 않으므로,
    게이트만 끄면 인증 없는 웹앱이 남을 뿐 쓸모가 없다. 하위 명령을 지우지 않고 거부로 둔 이유는 손에 익은 명령이 조용히 사라지는 대신 무엇을 대신 쓸지 안내하기 위해서다.
    `service.sh install`도 `gate.env`가 없으면 서비스를 만들지 않는다. `gate.sh enable`이 실패하면 이전 `gate.env`로 되돌려 다시 등록하고, 이전 설정이 없었으면 서비스를 내린다.
 
-   `rollback.sh` 순서: `gate.env` 삭제 → `hejo_app` 끄기 → `hejo` 켜기 → 플러그인 폴더 제거 → 서비스 해제. `config.yaml` 전체 복원은 `--restore-config`를 줄 때만 한다. 플러그인 DB와 `hejo-test-` 프로필은 지우지 않는다.
+   `rollback.sh` 순서: `gate.env` 삭제 → `hejo_app` 끄기 → 플러그인 폴더 제거 → 서비스 해제. 이전 판으로 되돌리는 도구가 아니다(위 [이전 판으로 되돌리는 순서](#이전-판으로-되돌리는-순서)). `config.yaml` 전체 복원은 `--restore-config`를 줄 때만 한다. 플러그인 DB와 `hejo-test-` 프로필은 지우지 않는다.
 
 ## 기타 도구
 
@@ -221,7 +349,7 @@ bash scripts/hermes/check-compat.sh --hermes-ref v1.0.6 --schedule --report <저
   `gate-read.sh`로 로그인해 플러그인 `/health`를 읽고 `hermes.status`·`version`·`missing`을 출력한다(비밀번호·쿠키 값은 출력하지 않는다). `--self-test`는 가짜 게이트 서버로
   정상·호환 실패(종료 9)·게이트 꺼짐·서버 없음을 시험한다.
 - `service.sh install|restart|uninstall|status`: 사용자 LaunchAgent(`app.hejo.hermes-web`) 등록·해제. 게이트 모드만 등록한다(`gate.env`가 없으면 `install` 거부). `install`·`restart`는 `bootout` 뒤 서비스가 `launchctl print`에서 사라지고 포트가 풀릴 때까지(최대 30초, `HEJO_BOOTOUT_WAIT_SECONDS`) 기다린 뒤 `bootstrap`하고, `bootstrap`이 실패하면 2초씩(`HEJO_BOOTSTRAP_RETRY_DELAY`) 쉬며 최대 3회(`HEJO_BOOTSTRAP_RETRIES`, 처음 시도 뒤 재시도 3번이라 총 4번까지) 다시 시도한다. `restart`도 같은 경로(`kickstart`를 쓰지 않는다)이고 등록돼 있지 않으면 거부한다.
-- `test-service-race.sh`: 위 경합과 게이트 전용 규칙(`gate.env` 없으면 `install` 거부, `gate.sh disable` 거부)을 가짜 `launchctl`·`lsof`(임시 `PATH` 맨 앞, 임시 `HOME`)로 시험한다. 실제 `launchctl`은 부르지 않는다. 종료 코드 0 통과.
+- `test-service-race.sh`: 위 경합과 게이트 전용 규칙(`gate.env` 없으면 `install` 거부, `gate.sh disable` 거부), 비밀번호를 바꿔도 `gate.env`의 다른 줄이 남는지, `rollback.sh`가 `hejo_app`만 걷어 내는지를 가짜 `launchctl`·`lsof`·`tailscale`·`curl`·`hermes`(임시 `PATH` 맨 앞, 임시 `HOME`)로 시험한다. 실제 `launchctl`은 부르지 않는다. 종료 코드 0 통과.
 
 ## Hermes 프로젝트 DB 등록 확인 (F4) — `check-projects-db.sh`
 

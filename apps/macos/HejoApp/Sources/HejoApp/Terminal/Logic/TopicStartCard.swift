@@ -13,6 +13,7 @@ enum TopicStartText {
     static let unknownResult = "결과를 확인하지 못했어요"
     static let expired = "시간이 지나 다시 보낼 수 없어요. 안내판에서 주제가 만들어졌는지 확인해 주세요"
     static let noProject = "프로젝트를 먼저 골라 주세요"
+    static let otherProject = "다른 프로젝트에서 쓰던 글이라 여기서는 보내지 않아요. 글을 복사해 그 프로젝트에서 새 주제를 열어 주세요."
     static let inputLabel = "할 일 입력"
     static let inputIdentifier = "topicstart.input"
 
@@ -72,6 +73,9 @@ struct TopicStartCard: Equatable, Sendable {
         var clientMessageID: String
     }
 
+    /// 카드를 연 프로젝트와, 관제실이면 그때의 헤드. 다시 이어진 뒤 다른 곳이 골라져 있으면 쓰던 글을 보내지 않는다.
+    let projectID: String?
+    let head: String?
     var text = ""
     private(set) var attachments: [TopicStartFile] = []
     /// 카드에 보이는 안내 한 줄(확정된 거절의 이유, 첨부를 받지 않은 이유, 결과 모름·기한 지남 안내).
@@ -83,8 +87,10 @@ struct TopicStartCard: Equatable, Sendable {
     private(set) var firstSentAt: Date?
     private(set) var sentRequest: Request?
 
-    init(clientMessageID: String) {
+    init(clientMessageID: String, projectID: String? = nil, head: String? = nil) {
         self.clientMessageID = clientMessageID
+        self.projectID = projectID
+        self.head = head
     }
 
     // MARK: 읽기

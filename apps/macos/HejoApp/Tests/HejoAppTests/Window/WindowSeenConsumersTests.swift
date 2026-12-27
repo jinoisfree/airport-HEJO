@@ -117,6 +117,8 @@ import Testing
         defer { terminal.hide() }
         rig.updater.attach(terminal: terminal, pet: nil, settingsVisible: { false })
         defer { for token in rig.updater.observers { NotificationCenter.default.removeObserver(token) } }
+        // 개발실 모델은 앱 전체에서 찾으므로, 함께 도는 다른 개발실 시험이 글을 비울 때까지 기다린다.
+        await settle({ rig.updater.canInstallQuietly() }, rounds: 5000)
         #expect(rig.updater.canInstallQuietly(), "닫혀 있으면 설치해도 된다")
 
         terminal.show()
@@ -132,6 +134,7 @@ import Testing
         terminal.panel.orderFrontRegardless()
         #expect(!rig.updater.canInstallQuietly(), "되살린 창")
         terminal.hide()
+        await settle({ rig.updater.canInstallQuietly() }, rounds: 5000)
         #expect(rig.updater.canInstallQuietly())
     }
 

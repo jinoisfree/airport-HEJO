@@ -296,10 +296,11 @@ async def tick(store, runner):
             await make_report(store, runner, period, now, scheduled=True)
 
 
-async def scheduler(store, runner):
+async def scheduler(store, runner, open_receiver):
     while True:
         try:
             await tick(store, runner)
         except Exception:
             logging.getLogger(__name__).warning("가계부 결산을 완료하지 못했습니다.")
         await asyncio.sleep(300)
+        open_receiver()  # 켤 때 포트를 못 잡은 수신기

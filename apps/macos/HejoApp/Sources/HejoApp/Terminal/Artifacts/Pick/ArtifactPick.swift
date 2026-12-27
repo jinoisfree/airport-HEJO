@@ -11,7 +11,7 @@ extension ArtifactScreenModel {
         return (belt.unread + items + [opened?.artifact].compactMap { $0 }).filter { wanted.contains($0.id) && seen.insert($0.id).inserted }
     }
 
-    /// 고른 것을 처리했으면 고르기를 끝낸다(다른 것을 처리했으면 그대로).
+    /// 고른 것을 내보냈으면 고르기를 끝낸다(그 사이 다른 것을 골랐으면 그대로). 처리한 것은 모델이 스스로 끝낸다.
     func endSelection(of ids: [String]) {
         if let selection, !selection.isEmpty, selection == Set(ids) { self.selection = nil }
     }
@@ -22,6 +22,7 @@ struct ArtifactSelectionBar: View {
     @Environment(\.palette) private var palette
     let model: any ArtifactScreenModel
     let state: ArtifactScreenState
+    var exporter = ArtifactExporter()
     @Local private var busy = false
 
     var body: some View {
@@ -32,14 +33,14 @@ struct ArtifactSelectionBar: View {
                     .accessibilityIdentifier("artifact.bulk.count")
                 Group {
                     if model.query.scope == .trash {
-                        button("되살리기", "restore") { run { await model.perform(.restore, ids: ids); model.endSelection(of: ids) } }
+                        button("되살리기", "restore") { run { await model.perform(.restore, ids: ids) } }
                     } else {
                         Menu { ArtifactCollectionMenu(ids: ids, model: model, state: state) } label: { label("묶음에 넣기") }
                             .menuStyle(.button).buttonStyle(.hejo).menuIndicator(.hidden)
                             .accessibilityIdentifier("artifact.bulk.collect")
-                        button("고정", "pin") { run { await model.perform(.pin, ids: ids); model.endSelection(of: ids) } }
+                        button("고정", "pin") { run { await model.perform(.pin, ids: ids) } }
                         button("내보내기", "export") { run { await export(ids) } }
-                        button("지우기", "trash") { run { await model.perform(.trash, ids: ids); model.endSelection(of: ids) } }
+                        button("지우기", "trash") { run { await model.perform(.trash, ids: ids) } }
                     }
                 }
                 .disabled(ids.isEmpty || busy).opacity(ids.isEmpty || busy ? 0.35 : 1)
@@ -79,7 +80,7 @@ struct ArtifactSelectionBar: View {
         do {
             // 고른 뒤 목록을 새로 읽으면 화면에서 빠진 것도 있다.
             let picked = await model.artifacts(ids)
-            let result = try await ArtifactExporter().archive(picked, model: model, missing: ids.count - picked.count)
+            let result = try await exporter.archive(picked, model: model, missing: ids.count - picked.count)
             model.notice = ArtifactNotice(result.message)
             model.endSelection(of: ids)
         } catch is CancellationError {
@@ -154,9 +155,6 @@ struct ArtifactCollectionMenu: View {
 
     private func toggle(_ collection: String) {
         let action: ArtifactBatchAction = holdsAll(collection) ? .uncollect : .collect
-        Task {
-            await model.perform(action, ids: ids, collectionID: collection)
-            model.endSelection(of: ids)
-        }
+        Task { await model.perform(action, ids: ids, collectionID: collection) }
     }
 }

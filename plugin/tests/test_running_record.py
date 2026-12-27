@@ -1,4 +1,4 @@
-"""실행 기록(handoff 7.2): 플러그인 API가 마운트될 때 `$HERMES_HOME/hejo_app/running.json`에 이 프로세스가 올린 커밋을 적는다.
+"""실행 기록(handoff 7.2): 직원 도구 통로를 연 본체가 `$HERMES_HOME/hejo_app/running.json`에 자기가 올린 커밋을 적는다.
 
 모양은 정확히 `commit`(40자리 소문자 16진수 또는 null)·`pid`·`started_at`(UTC ISO 8601) 세 키, 권한 600, 원자적 교체.
 어떤 실패도 예외로 새지 않고 경로·값 없는 경고 한 줄만 남긴다. 임시 HERMES_HOME만 쓴다.
@@ -9,21 +9,20 @@ from __future__ import annotations
 import json
 import logging
 import os
-import shutil
 import stat
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
 
 from harness import PLUGIN_ROOT, load_dashboard_plugin
-from hejo_app import running_record
+from hejo_app import running_record, runtime
 from hejo_app.running_record import write_running_record
 
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
-IGNORE = shutil.ignore_patterns(".venv", "__pycache__", ".pytest_cache", "tests", "uv.lock")
 
 
 def _plugin_root(tmp_path: Path, content: str | bytes | None) -> Path:
@@ -124,43 +123,6 @@ def test_symlinked_record_is_replaced_without_touching_link_target(tmp_path, her
     assert _read(hermes_home)["commit"] == COMMIT
 
 
-def test_unknown_home_does_not_raise_and_warns_without_values(tmp_path, hermes_home, monkeypatch, caplog):
-    monkeypatch.delenv("HERMES_HOME", raising=False)
-    from hejo_app import adapter
-
-    def _unknown():
-        raise adapter.HermesUnavailable("HERMES_HOME을 알 수 없습니다.")
-
-    monkeypatch.setattr(adapter, "process_hermes_home", _unknown)
-    with caplog.at_level(logging.WARNING, logger="hejo_app"):
-        assert write_running_record(plugin_root=_plugin_root(tmp_path, COMMIT)) is None
-    assert not (hermes_home / "hejo_app").exists()
-    warnings = [r for r in caplog.records if r.name == "hejo_app" and r.levelno == logging.WARNING]
-    assert len(warnings) == 1
-    message = warnings[0].getMessage()
-    assert "HermesUnavailable" in message and str(tmp_path) not in message and COMMIT not in message
-
-
-def test_missing_environment_variable_without_hermes_does_not_raise(tmp_path, hermes_home, monkeypatch, caplog):
-    """Hermes 밖(시험 환경)에서 `HERMES_HOME`이 없으면 기본 홈 찾기가 실패한다. 예외가 새지 않고 아무것도 쓰지 않는다."""
-    import importlib.util
-
-    if importlib.util.find_spec("hermes_constants") is not None:
-        pytest.skip("시험 환경에 Hermes가 있다(환경 변수 없음 경로를 흉내 낼 수 없다)")
-    monkeypatch.delenv("HERMES_HOME", raising=False)
-    with caplog.at_level(logging.WARNING, logger="hejo_app"):
-        assert write_running_record(plugin_root=_plugin_root(tmp_path, COMMIT)) is None
-    messages = [r.getMessage() for r in caplog.records if r.name == "hejo_app" and r.levelno == logging.WARNING]
-    assert messages == ["실행 기록을 쓰지 못했습니다: HermesUnavailable"]
-    assert not (hermes_home / "hejo_app").exists()
-
-
-def test_default_home_comes_from_process_hermes_home(tmp_path, hermes_home):
-    path = write_running_record(plugin_root=_plugin_root(tmp_path, COMMIT))
-    assert path == hermes_home / "hejo_app" / "running.json"
-    assert _read(hermes_home)["commit"] == COMMIT
-
-
 def test_unwritable_folder_does_not_raise(tmp_path, hermes_home, caplog):
     folder = hermes_home / "hejo_app"
     folder.mkdir()
@@ -172,7 +134,7 @@ def test_unwritable_folder_does_not_raise(tmp_path, hermes_home, caplog):
             assert write_running_record(hermes_home, _plugin_root(tmp_path, COMMIT)) is None
         assert list(folder.iterdir()) == []
         messages = [r.getMessage() for r in caplog.records if r.name == "hejo_app"]
-        assert messages and all(str(tmp_path) not in m for m in messages)
+        assert messages == ["실행 기록을 쓰지 못했습니다: PermissionError"]
     finally:
         folder.chmod(0o700)
 
@@ -192,27 +154,24 @@ def test_write_failure_after_temp_file_cleans_up(tmp_path, hermes_home, monkeypa
     assert list((hermes_home / "hejo_app").iterdir()) == []
 
 
-def test_loading_dashboard_plugin_api_writes_record_into_temp_home(tmp_path, hermes_home, monkeypatch):
-    """로더 흉내(기존 `load_dashboard_plugin`)로 설치 사본의 `dashboard/plugin_api.py`를 읽으면 임시 홈에 그 사본의 커밋이 적힌다."""
-    installed = hermes_home / "plugins" / "hejo_app"
-    shutil.copytree(PLUGIN_ROOT, installed, ignore=IGNORE)
-    (installed / ".installed-commit").write_text(COMMIT + "\n", encoding="utf-8")
-    monkeypatch.setattr(sys, "path", list(sys.path))  # 사본 루트가 sys.path에 남지 않게 시험 뒤 되돌린다
+def test_loading_dashboard_plugin_api_alone_writes_nothing(hermes_home, monkeypatch):
+    """`dashboard/plugin_api.py`는 게이트웨이와 `hermes doctor`에서도 읽힌다. 읽히기만 해서는 본체의 기록을 바꾸지 않는다.
+    본체가 켜지며 쓰는 것은 `test_plugin_layout.py`가 별도 프로세스에서 본다."""
+    monkeypatch.setattr(sys, "path", list(sys.path))  # 플러그인 루트가 sys.path에 남지 않게 시험 뒤 되돌린다
     monkeypatch.delitem(sys.modules, "hermes_dashboard_plugin_hejo_app", raising=False)
-    app = FastAPI()
-    assert load_dashboard_plugin(installed, app) == "hejo_app"
+    assert load_dashboard_plugin(PLUGIN_ROOT, FastAPI()) == "hejo_app"
     sys.modules.pop("hermes_dashboard_plugin_hejo_app", None)
-    record = _read(hermes_home)
-    assert record["commit"] == COMMIT and record["pid"] == os.getpid()
+    assert not (hermes_home / "hejo_app").exists()
+
+
+def test_only_the_body_that_opened_the_tool_channel_writes_the_record(hermes_home):
+    first, second = SimpleNamespace(tool_listener=None), SimpleNamespace(tool_listener=None)
+    runtime._attach_tools(first, hermes_home)
     path = hermes_home / "hejo_app" / "running.json"
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
-
-
-def test_loading_repo_plugin_api_without_install_record_writes_null(hermes_home, monkeypatch):
-    monkeypatch.setattr(sys, "path", list(sys.path))
-    monkeypatch.delitem(sys.modules, "hermes_dashboard_plugin_hejo_app", raising=False)
-    if (PLUGIN_ROOT / ".installed-commit").exists():
-        pytest.skip("저장소 플러그인 폴더에 설치 기록이 있다")
-    load_dashboard_plugin(PLUGIN_ROOT, FastAPI())
-    sys.modules.pop("hermes_dashboard_plugin_hejo_app", None)
-    assert _read(hermes_home)["commit"] is None
+    try:
+        assert _read(hermes_home)["pid"] == os.getpid()
+        path.write_text("first", encoding="utf-8")
+        runtime._attach_tools(second, hermes_home)  # 통로를 가진 본체가 살아 있다
+        assert second.tool_listener is None and path.read_text(encoding="utf-8") == "first"
+    finally:
+        first.tool_listener.close()

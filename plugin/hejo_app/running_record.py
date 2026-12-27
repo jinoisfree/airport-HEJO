@@ -1,6 +1,6 @@
 """실행 기록(`$HERMES_HOME/hejo_app/running.json`): 이 프로세스가 올린 플러그인 코드의 커밋을 적는다.
 
-Hermes가 플러그인 API를 마운트할 때(`dashboard/plugin_api.py`가 읽힐 때) 한 번 쓴다. 게시 스크립트가 읽기만 해서
+본체가 켜지며 직원 도구 통로를 연 바로 다음(`runtime._attach_tools`) 한 번 쓴다. 게시 스크립트가 읽기만 해서
 "설치는 했지만 서비스를 다시 시작하지 않은" 경우를 잡는다. 모양은 정확히 세 키
 `{"commit": "<40자리 소문자 16진수>" | null, "pid": <정수>, "started_at": "<UTC ISO 8601>"}`이다.
 
@@ -71,19 +71,11 @@ def _write_atomic(path: Path, record: dict) -> None:
         raise
 
 
-def write_running_record(home: Path | str | None = None, plugin_root: Path | str | None = None) -> Path | None:
-    """실행 기록을 쓰고 그 경로를 돌려준다. 실패하면 경고 한 줄만 남기고 `None`(예외는 새지 않는다).
-
-    `home`이 없으면 프로세스 시작 프로필의 홈(`adapter.process_hermes_home()`), `plugin_root`가 없으면 이 패키지의 부모 폴더.
-    """
+def write_running_record(home: Path | str, plugin_root: Path | str = DEFAULT_PLUGIN_ROOT) -> Path | None:
+    """실행 기록을 쓰고 그 경로를 돌려준다. 실패하면 경고 한 줄만 남기고 `None`(예외는 새지 않는다)."""
     try:
-        if home is None:
-            from .adapter import process_hermes_home
-
-            home = process_hermes_home()
-        root = DEFAULT_PLUGIN_ROOT if plugin_root is None else Path(plugin_root)
         path = Path(home) / RECORD_RELATIVE_PATH
-        _write_atomic(path, build_record(root))
+        _write_atomic(path, build_record(plugin_root))
         return path
     except Exception as exc:  # noqa: BLE001 - 시작을 막지 않는다
         log.warning("실행 기록을 쓰지 못했습니다: %s", type(exc).__name__)

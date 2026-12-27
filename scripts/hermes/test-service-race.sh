@@ -149,6 +149,49 @@ printf '%s' "$OUT" | grep -q '안에 서비스가 내려가지 않았다' && pas
 run "restart 미등록" restart
 [ "$RC" -ne 0 ] && [ "$BOOTSTRAPS" -eq 0 ] && [ "$BOOTOUTS" -eq 0 ] && pass "restart 미등록: 거부" || fail "restart 미등록 rc=$RC"
 
+# 6b. gate.sh enable 로 비밀번호를 바꿔도 gate.env 의 다른 줄은 글자까지 남고 세션 서명 값도 그대로다. 값은 화면에 나오지 않는다.
+cat > "$BIN/tailscale" <<'FAKE'
+#!/bin/bash
+case "$*" in
+  "status --json") echo '{"Self":{"DNSName":"mac.example.com."}}' ;;
+  "serve status --json") echo '{"TCP":{"59999":{"HTTPS":true}},"Web":{"mac.example.com:59999":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:59999"}}}}}' ;;
+  *) exit 1 ;;
+esac
+FAKE
+cat > "$BIN/curl" <<'FAKE'
+#!/bin/bash
+echo '{"auth_required":true}'
+FAKE
+chmod +x "$BIN/tailscale" "$BIN/curl"
+cat > "$TMP/kept" <<'LINES'
+# 백업 볼륨
+HEJO_RECALL_VOLUME_UUID=00000000-0000-0000-0000-000000000000
+HEJO_RECALL_MOUNT='/Volumes/Example Disk'
+
+  export HEJO_FINANCE_PORT="59998"
+umask 077
+LINES
+{ echo "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH='scrypt\$old'"; cat "$TMP/kept"
+  echo "export HERMES_DASHBOARD_BASIC_AUTH_SECRET='old-secret'"; } >> "$GATE_ENV"
+cat > "$TMP/credentials" <<'LINES'
+HERMES_DASHBOARD_BASIC_AUTH_USERNAME=tester
+HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH=scrypt$16384$8$1$AAAA$BBBB
+LINES
+chmod 600 "$TMP/credentials"
+cat > "$TMP/want" <<'LINES'
+HERMES_DASHBOARD_PUBLIC_URL='https://mac.example.com:59999'
+HERMES_DASHBOARD_BASIC_AUTH_USERNAME='tester'
+HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH='scrypt$16384$8$1$AAAA$BBBB'
+HERMES_DASHBOARD_BASIC_AUTH_SECRET='old-secret'
+LINES
+cat "$TMP/kept" >> "$TMP/want"
+rm -rf "$STATE"; mkdir -p "$STATE"; touch "$STATE/registered"
+OUT=$(PATH="$BIN:/usr/bin:/bin:/usr/sbin:/sbin" FAKE_STATE="$STATE" HOME="$TMP/home" HERMES_HOME="$TMP/home/.hermes" HERMES_BIN="$BIN/hermes" HEJO_PORT=59999 \
+  HEJO_POLL_INTERVAL=0.05 bash "$HERE/gate.sh" enable --credentials-file "$TMP/credentials" 2>&1); RC=$?
+[ "$RC" -eq 0 ] && cmp -s "$TMP/want" "$GATE_ENV" && [ "$(stat -f %Lp "$GATE_ENV")" = 600 ] \
+  && pass "gate.sh enable: 맡은 네 값만 바꾸고 다른 줄은 그대로" || fail "gate.sh enable rc=$RC"
+printf '%s' "$OUT" | grep -qE 'old-secret|scrypt|Example Disk|59998|mac\.example' && fail "gate.sh enable 이 값을 화면에 찍었다" || pass "gate.sh enable: 값을 화면에 찍지 않음"
+
 # 7. 다른 프로세스가 포트를 쓰는데 우리 서비스가 아니면 install 은 멈춘다(기존 동작 유지).
 rm -rf "$STATE"; mkdir -p "$STATE"; : > "$STATE/calls.log"; : > "$STATE/bootstrap.log"
 cat > "$BIN/lsof" <<'FAKE'
@@ -165,6 +208,17 @@ OUT=$(PATH="$BIN:/usr/bin:/bin:/usr/sbin:/sbin" FAKE_STATE="$STATE" HOME="$TMP/h
 [ "$RC" -eq 2 ] && [ "$(cksum < "$GATE_ENV")" = "$before" ] && [ ! -s "$STATE/calls.log" ] && printf '%s' "$OUT" | grep -q '거부: HEJO는 비밀번호 로그인' \
   && pass "gate.sh disable: 거부(종료 2, gate.env 그대로, launchctl 호출 없음)" || fail "gate.sh disable rc=$RC"
 grep -n '루프백' "$SERVICE" "$HERE/gate.sh" "$HERE/lib.sh" "$HERE/health.sh" | grep -v '없음\|없다\|않는다\|금지' >/dev/null && fail "운영 도구에 루프백 모드 경로가 남았다" || pass "service.sh·gate.sh·lib.sh·health.sh 에 루프백 모드 경로 없음"
+
+# 7c. rollback.sh 는 hejo_app 만 끄고 걷어 낸다. 옛 hejo 는 켜지 않고 플러그인 DB 는 남긴다.
+cat > "$BIN/hermes" <<'FAKE'
+#!/bin/bash
+echo "$*" >> "$FAKE_STATE/hermes.log"
+FAKE
+rm -rf "$STATE"; mkdir -p "$STATE" "$TMP/home/.hermes/plugins/hejo_app"; touch "$TMP/home/.hermes/hejo_app/hejo.db"
+OUT=$(PATH="$BIN:/usr/bin:/bin:/usr/sbin:/sbin" FAKE_STATE="$STATE" HOME="$TMP/home" HERMES_HOME="$TMP/home/.hermes" HERMES_BIN="$BIN/hermes" HEJO_PORT=59999 bash "$HERE/rollback.sh" --yes 2>&1); RC=$?
+[ "$RC" -eq 0 ] && [ "$(cat "$STATE/hermes.log")" = "plugins disable hejo_app" ] && [ ! -e "$TMP/home/.hermes/plugins/hejo_app" ] \
+  && [ ! -e "$GATE_ENV" ] && [ -e "$TMP/home/.hermes/hejo_app/hejo.db" ] \
+  && pass "rollback.sh: hejo_app 만 걷어 내고 옛 hejo 는 켜지 않음" || fail "rollback.sh rc=$RC"
 
 # 8. 실제 launchctl 을 부르지 않았다는 확인: service.sh 가 launchctl·lsof 를 절대 경로로 부르지 않는다.
 if grep -nE '(/bin|/usr/bin|/sbin)/(launchctl|lsof)' "$SERVICE" >/dev/null; then fail "service.sh 가 launchctl/lsof 를 절대 경로로 부른다"; else pass "service.sh 는 PATH 로만 launchctl·lsof 를 부른다(가짜가 먼저 잡힘)"; fi

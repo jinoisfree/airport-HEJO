@@ -157,13 +157,18 @@ async def test_cancelled_answer_still_settles_before_the_report(tmp_path, monkey
 @pytest.mark.parametrize("kind", ["auto", "deny"])
 @async_test
 async def test_exit_while_answering_leaves_the_report_to_the_next_start(tmp_path, monkeypatch, kind, stopped):
-    """보내는 중에 플러그인이 꺼지면 결과를 알 수 없다. 헤드에 알리지 않고 두면 다음 시작의 복구가 보고를 한 번 만든다."""
+    """보내는 중에 플러그인이 꺼지면 결과를 알 수 없다. 멈춘 일은 다음 시작의 복구가, 돌던 일은 이어 들은 답이 보고를 한 번 만든다."""
     async with held_answer(tmp_path, monkeypatch, kind, stopped=stopped) as work:
         await work.env.runtime.engine.shutdown()
         await asyncio.wait({work.worker}, timeout=5)
         assert reports(work.env) == [] and [d["state"] for d in delegations(work.env)] == ["sent"]
+        monkeypatch.delattr(work.env.fake, "respond_approval")  # 다시 시작한 뒤의 응답은 붙잡지 않는다
         restarted = reopen(work.env)
-        assert restarted.head_catch_up() == 1
+        assert restarted.head_catch_up() == int(stopped)
+        if kind == "deny" and not stopped:  # 응답이 닿지 않은 요청은 Hermes가 다시 묻는다
+            await wait_for(lambda: len(rows(work.env, "SELECT id FROM pending WHERE state = 'pending'")) == 1)
+            item, = rows(work.env, "SELECT id FROM pending WHERE state = 'pending'")
+            await work.env.ok(await work.env.post(f"/pending/{item['id']}/respond", ANSWERS[kind]))
         await settle(restarted)
         assert [r["state"] for r in reports(work.env)] == ["done"] and len(report_texts(work.env)) == 1
         await restarted.shutdown()

@@ -31,7 +31,7 @@ export const TIMING = Object.freeze({
   requestMs: 20000,
   fileMs: 120000,                    // 파일 사본은 16 MiB까지다
   uploadMs: 120000,                  // 첨부 올리기, 새 주제
-  compressMs: 120000,
+  compressMs: 720000,                // 압축. 서버가 705초까지 기다린다
   settingMs: 120000,                 // 설정 카드. 서버가 한 줄씩 적용한다
   smsMs: 60000,                      // 문자 카드. 서버가 문자 도우미를 30초까지 기다린다
   voiceMs: 45000,                    // 통화 연결

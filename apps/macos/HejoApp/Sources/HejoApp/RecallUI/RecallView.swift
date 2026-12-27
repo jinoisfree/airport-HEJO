@@ -30,6 +30,11 @@ struct RecallView: View {
                     .accessibilityIdentifier("recall.notice")
             }
             if let state = screen.snapshot {
+                if openSettings == nil, let backup = state.dataBackup {
+                    Text(verbatim: "HEJO 자료 · 마지막 SSD 백업 \(backup.day ?? "없음") · iCloud \(backup.cloud ?? "없음")")
+                    if let trouble = backup.trouble { Text(verbatim: trouble).foregroundStyle(.orange) }
+                    Divider()
+                }
                 if state.storage == "ready" {
                     if state.sources.isEmpty {
                         Text("연결한 외부 자료가 없어요").foregroundStyle(.secondary)

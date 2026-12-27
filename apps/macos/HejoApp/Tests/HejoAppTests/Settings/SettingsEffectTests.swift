@@ -766,9 +766,10 @@ private func activity(_ kind: ActivityKind, name: String, context: String? = nil
         let model = AgentSettingsModel(api: api, confirmation: rig.confirmation)
         await model.loadAgents()
 
-        for bad in ["abc", "", "1.5", "5", "86401", "-30"] {
+        for bad in ["abc", "", "1.5", "0", "3601", "-30"] {
             let ok = await model.setApprovalTimeout(bad)
             #expect(!ok, "\(bad) 거절")
+            #expect(model.message == "승인 시간 제한은 1–3600초 사이의 정수여야 해요.")
         }
         #expect(api.requests(containing: "approvals.timeout").isEmpty)
         #expect(model.config?.approvals.timeout == 300)
@@ -778,7 +779,11 @@ private func activity(_ kind: ActivityKind, name: String, context: String? = nil
         #expect(api.requests(containing: "approvals.timeout=120").count == 1)
         #expect(model.config?.approvals.timeout == 120)
         #expect(try await api.agentConfig(profile: "writer").approvals.timeout == 120)
-        #expect(ApprovalTimeoutRule.parse("10") == 10 && ApprovalTimeoutRule.parse("86400") == 86_400)
+        for (text, seconds) in [("1", 1), ("3600", 3_600)] {
+            #expect(await model.setApprovalTimeout(text))
+            #expect(api.requests(containing: "approvals.timeout=\(text) confirm").count == 1)
+            #expect(model.config?.approvals.timeout == seconds)
+        }
     }
 
     // MARK: 프로젝트

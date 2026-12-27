@@ -58,7 +58,7 @@ struct TerminalRootView: View {
         GeometryReader { proxy in
             let windowWidth = proxy.size.width
             let hidden = shown != .chat
-            let blocked = model.phase.isConnected && model.overlay != nil
+            let blocked = model.isOverlayShown
             ZStack(alignment: .top) {
                 GridBackground()
                 VStack(spacing: 0) {
@@ -349,7 +349,7 @@ struct TopBarView: View {
         .help(title)
         .accessibilityLabel(title)
         .accessibilityIdentifier("terminal.mode")
-        .disabled(model.overlay != nil || model.presentation.switching)
+        .disabled(model.isOverlayShown || model.presentation.switching)
     }
 
     /// 경로 `프로젝트 › 주제`. 아직 고른 것이 없으면 안내.

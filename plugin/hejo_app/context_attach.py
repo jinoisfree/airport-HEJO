@@ -11,6 +11,7 @@ import sqlite3
 from dataclasses import dataclass, field
 
 from .constants import CONTEXT_ATTACH_MAX_CHARS
+from .ids import PREFIXES
 from .schedules.book import result_messages
 from .store import Store
 
@@ -28,6 +29,20 @@ def _sent_to(row: sqlite3.Row, profile: str) -> bool:
     return bool(row["recipients"]) and profile in json.loads(row["recipients"])
 
 
+def _outside_turns(store: Store, topic_id: str) -> set[str]:
+    """이 세션의 차례가 쓰지 않은 본인 글의 id: 다른 세션에서 끝난 예약 결과와, Hermes를 부르지 않고 남긴 정해진 글."""
+    return result_messages(store, topic_id) | {r["reply_message_id"] for r in store.all(
+        f"SELECT reply_message_id FROM deliveries WHERE topic_id = ? AND head_wake GLOB '{PREFIXES['note']}*'", (topic_id,))}
+
+
+def _unseen(row: sqlite3.Row, profile: str, own_message_id: str, outside: set[str]) -> bool:
+    """이 세션 안에 없는 발화인가. 깨우기 전달은 앞서 남긴 글을 기준 글로 삼으므로 `outside`를 기준 글보다 먼저 본다."""
+    if row["id"] in outside:
+        return True
+    return (row["id"] != own_message_id and row["author_profile"] != profile
+            and not (row["author_kind"] == "user" and _sent_to(row, profile)))
+
+
 def _line(row: sqlite3.Row) -> str:
     author = USER_LABEL if row["author_kind"] == "user" else row["author_profile"]
     return f"{author}: {_WHITESPACE_LINE.sub(' ', row['text']).strip()}"
@@ -37,19 +52,15 @@ def plan_context(store: Store, topic_id: str, profile: str, last_seen_seq: int, 
     """(주제, 직원) 세션의 `last_seen_seq`보다 `seq`가 큰, 작성자가 수신자 본인이 아닌 완료 메시지를 모은다.
 
     포함: 다른 직원의 답, 이 직원에게 보내지 않은 사용자 메시지. 제외: 이번 전달의 사용자 메시지, 이 직원이 쓴 답,
-    이 직원이 받았던 사용자 메시지(이미 그 세션 안에 있다), 완료되지 않은 답. 예약 결과는 다른 세션에서 끝나므로 본인 글이어도 넣는다.
+    이 직원이 받았던 사용자 메시지(이미 그 세션 안에 있다), 완료되지 않은 답. 예약 결과와 정해진 글은 이 세션의 차례가 쓴 글이 아니므로
+    본인 글이어도 넣는다.
     """
     rows = store.all(
-        "SELECT * FROM messages WHERE topic_id = ? AND seq > ? AND id <> ? AND state = 'completed' ORDER BY seq",
-        (topic_id, last_seen_seq, own_message_id),
+        "SELECT * FROM messages WHERE topic_id = ? AND seq > ? AND state = 'completed' ORDER BY seq",
+        (topic_id, last_seen_seq),
     )
-    results = result_messages(store, topic_id)
-    candidates = [
-        r for r in rows
-        if (r["author_profile"] != profile or r["id"] in results)
-        and not (r["author_kind"] == "user" and _sent_to(r, profile))
-        and r["text"].strip()
-    ]
+    outside = _outside_turns(store, topic_id)
+    candidates = [r for r in rows if _unseen(r, profile, own_message_id, outside) and r["text"].strip()]
     seen = {r["id"] for r in candidates}
     if not candidates:
         return ContextPlan(block=None, seen_ids=seen)
@@ -72,16 +83,14 @@ def next_last_seen_seq(
     그것을 못 봤으므로, 그 가운데 가장 앞선 것의 바로 앞까지만 올려 다음 전달에서 맥락으로 붙게 한다.
     """
     rows = store.all(
-        "SELECT * FROM messages WHERE topic_id = ? AND seq > ? AND seq < ? AND id <> ? AND state IN ('completed','streaming') ORDER BY seq",
-        (topic_id, old_last_seen, reply_seq, own_message_id),
+        "SELECT * FROM messages WHERE topic_id = ? AND seq > ? AND seq < ? AND state IN ('completed','streaming') ORDER BY seq",
+        (topic_id, old_last_seen, reply_seq),
     )
-    results = result_messages(store, topic_id)
+    outside = _outside_turns(store, topic_id)
     for r in rows:
-        if (r["author_profile"] == profile and r["id"] not in results) or r["id"] in plan.seen_ids:
+        if r["id"] in plan.seen_ids or not _unseen(r, profile, own_message_id, outside):
             continue
         if r["state"] == "completed" and not r["text"].strip():
             continue  # 본문 없는 완료 메시지는 맥락으로 붙지 않으므로 막지 않는다
-        if r["author_kind"] == "user" and _sent_to(r, profile):
-            continue
         return max(old_last_seen, r["seq"] - 1)
     return max(old_last_seen, reply_seq)

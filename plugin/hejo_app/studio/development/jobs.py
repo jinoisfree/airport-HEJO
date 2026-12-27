@@ -335,6 +335,7 @@ class JobService:
                  guest_tool: Callable[[dict], dict], clock: Callable[[], float] = time.time,
                  readiness: Callable[[], dict] | None = None, chat=None, admin=None,
                  library: Callable[[], dict] | None = None, base_sync: Callable[..., str] | None = None,
+                 pushed: Callable[[str, str, str], bool | None] | None = None,
                  notify: Callable[[str], None] | None = None):
         self.db_path = Path(db_path)
         self.connector = connector
@@ -354,6 +355,8 @@ class JobService:
         # base_sync(target, busy)는 대상 public 발주 전에 작업 사본을 원격과 맞춘다(basesync.sync). notify(head_topic_id)는
         # 짝인 작업의 표시 값이 바뀐 커밋 뒤에 잠금 밖에서 부른다. 둘 다 없으면 그 일만 빠진다.
         self._base_sync = base_sync
+        # pushed(checkout, branch, commit)는 결과를 모르는 푸시의 재확인이다(basesync.pushed, 모르면 None). 없으면 재확인은 503이다.
+        self._pushed = pushed
         self._notify = notify
         self._thread = threading.local()              # 이 스레드가 쥔 잠금 수(depth)와 알릴 헤드 주제(heads)
         # 작업 사본 읽기(시험에서 바꿀 수 있다). 쓰기·네트워크는 하지 않는다.
@@ -2897,19 +2900,9 @@ class JobService:
             if last.get("managed") and job["push_state"] == "unknown":
                 state = self._recheck_flow(last)
             elif target is not None and last.get("commit"):
-                checkout, _, paths = self._target(targets, job["target"])
-                try:
-                    codes = self.inspect(checkout, last["branch"], last["commit"], list(paths), remote=last["remote"])
-                except Exception:
-                    codes = None
-                if isinstance(codes, list):
-                    if "not_a_repository" in codes or "remote_unknown" in codes or "wrong_branch" in codes:
-                        state = "unknown"
-                    elif "remote_moved" in codes:
-                        state = "not_pushed"
-                    elif last.get("base"):
-                        state = "pushed"
-                    # 기준이 없는 최초 커밋은 원격 반영과 실패를 구분할 수 없어 불명으로 둔다.
+                checkout, _, _ = self._target(targets, job["target"])
+                found = _call(self._pushed, checkout, last["branch"], last["commit"])
+                state = {True: "pushed", False: "not_pushed", None: "unknown"}[found]
             with self._txn() as db:
                 current = self._row(db, caller.server_id, job_id=job["job_id"])
                 require(current["push_state"] == "unknown", 409)
@@ -2993,7 +2986,7 @@ class JobService:
                 require(current["revision"] == job["revision"] and current["approval"] == approval
                         and body["approval_id"] not in current["consumed"] and current["push_state"] is None, 409)
                 require(_call(self.consent, current["developer"], "push", change) is True, 403)
-                last = {k: approval[k] for k in ("approval_id", "remote", "branch", "commit", "base")}
+                last = {k: approval[k] for k in ("approval_id", "branch", "commit")}
                 if binding:
                     last["managed"] = binding
                 self._update(db, current, approval=None, consumed=current["consumed"] + [approval["approval_id"]],
@@ -3550,7 +3543,8 @@ class JobService:
                     with self._txn() as db:
                         # 팀장 대화 주제가 없는 짝은 첫 전달 도중 끊긴 것이다(_settle_start가 푼다).
                         rows = db.execute("""SELECT server_id, job_id FROM studio_jobs WHERE mode='lead'
-                            AND state<>'cancelled' AND (topic_id IS NOT NULL OR head_topic_id IS NOT NULL)
+                            AND state<>'cancelled' AND archived=0
+                            AND (topic_id IS NOT NULL OR head_topic_id IS NOT NULL)
                             ORDER BY updated_at""").fetchall()
                     for row in rows:
                         try:

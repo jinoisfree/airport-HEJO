@@ -22,10 +22,12 @@ cd plugin && uv run python tests/webapp_server.py --demo
 
 ## 브라우저 시험
 
+기본 플러그인 시험(`scripts/test-plugin.sh`)은 `HEJO_TEST_BROWSER`가 없으면 이 시험을 건너뛴다. 웹앱이 바뀐 릴리스는 게시하기 전에 한 번 돌린다.
+
 ```bash
 cd plugin
 HEJO_TEST_BROWSER=<시험용 Chromium 실행 파일> HEJO_WEBAPP_SHOTS=<캡처를 남길 폴더> \
-  uv run --with pytest python -m pytest -q -rs tests/test_webapp_browser.py tests/test_webapp_light.py
+  uv run --with pytest python -m pytest -q -rs tests/test_webapp_browser.py tests/test_webapp_drawer.py tests/test_webapp_light.py
 ```
 
 `HEJO_WEBAPP_SHOTS`는 선택이다. 없으면 캡처를 남기지 않는다.

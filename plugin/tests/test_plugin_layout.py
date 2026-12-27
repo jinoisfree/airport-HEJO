@@ -13,12 +13,15 @@ import sys
 import textwrap
 from pathlib import Path
 
+import pytest
 import yaml
 
 from harness import MOUNT_PREFIX, PLUGIN_ROOT, async_test, load_dashboard_plugin, make_env
 from fastapi import FastAPI
 
 IGNORE = shutil.ignore_patterns(".venv", "__pycache__", ".pytest_cache", "tests", "uv.lock")
+WEB_SERVICE = "app.hejo.hermes-web"  # `scripts/hermes/lib.sh`의 HEJO_SERVICE_LABEL
+COMMIT = "0123456789abcdef0123456789abcdef01234567"
 
 
 def install_copy(tmp_path: Path) -> Path:
@@ -42,7 +45,7 @@ def test_manifest_declares_api_file_inside_dashboard_folder():
 def test_plugin_yaml_is_valid_and_named_hejo_app():
     data = yaml.safe_load((PLUGIN_ROOT / "plugin.yaml").read_text(encoding="utf-8"))
     assert data["name"] == "hejo_app" and data["version"]
-    # 계약에 정의된 도구만 등록하며 별도 훅은 제공하지 않는다.
+    # 계약에 정의된 도구와 훅만 적는다. 실제로 등록하는 것과 같은지는 아래 설치 복사본 시험이 본다.
     from hejo_app.device_tool import TOOL_SCHEMA as DEVICE_SCHEMA
     from hejo_app.finance_tool import TOOL_SCHEMA as FINANCE_SCHEMA
     from hejo_app.head.secure_input_tool import TOOL_SCHEMA as SECURE_SCHEMA
@@ -59,7 +62,9 @@ def test_plugin_yaml_is_valid_and_named_hejo_app():
     ] == ["hejo_studio", "hejo_devroom", "hejo_finance", "hejo_head", "hejo_secure_input", "hejo_browser", "hejo_device",
           "hejo_vault_request", "hejo_vault_wait"]
     assert plugin_toolsets() == set(data["provides_tools"]) - {"hejo_vault_wait", "hejo_browser"}
-    assert "provides_hooks" not in data
+    assert data["provides_hooks"] == [
+        "pre_tool_call", "post_tool_call", "pre_api_request", "pre_llm_call", "on_session_end", "agent_loop_stopped",
+        "post_compaction", "on_skill_lifecycle"]
 
 
 def test_loader_emulation_mounts_router_under_plugin_prefix(tmp_path):
@@ -80,31 +85,48 @@ async def test_mounted_router_serves_requests_through_asgi_client(hermes_home):
         assert body["contract_version"] == "1" and body["schema_version"] == 4
 
 
+# 깨끗한 인터프리터에서 설치 복사본을 로더 방식으로 읽어 `app`에 붙인다. 뒤에 붙는 시험 줄은 결과를 `out`에 담는다.
+LOAD_INSTALLED = """
+import importlib.util, json, os, sys
+from pathlib import Path
+from unittest.mock import Mock, patch
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+plugin_dir = Path(sys.argv[1])
+dashboard = plugin_dir / "dashboard"
+manifest = json.loads((dashboard / "manifest.json").read_text(encoding="utf-8-sig"))
+api_path = dashboard / manifest["api"]
+api_path.resolve().relative_to(dashboard.resolve())
+name = f"hermes_dashboard_plugin_{manifest['name']}"
+spec = importlib.util.spec_from_file_location(name, api_path)
+mod = importlib.util.module_from_spec(spec)
+sys.modules[name] = mod
+spec.loader.exec_module(mod)
+app = FastAPI()
+app.include_router(mod.router, prefix="/api/plugins/" + manifest["name"])
+"""
+
+
+def run_installed(installed: Path, hermes_home: Path, script: str, **env: str) -> tuple[dict, str]:
+    """설치 복사본을 별도 프로세스에서 읽고 `script`를 돌린다. (`out`, stderr)."""
+    # -I: PYTHON* 환경 변수와 현재 폴더를 쓰지 않는다(소스 폴더가 sys.path에 새지 않는다). HERMES_HOME은 임시 폴더.
+    proc = subprocess.run(
+        [sys.executable, "-I", "-c", LOAD_INSTALLED + textwrap.dedent(script) + "print(json.dumps(out))", str(installed)],
+        capture_output=True, text=True, cwd=hermes_home.parent, timeout=60,
+        env={"HERMES_HOME": str(hermes_home), "HOME": str(hermes_home.parent), **env},
+    )
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    return json.loads(proc.stdout.strip().splitlines()[-1]), proc.stderr
+
+
 def test_installed_copy_loads_in_a_clean_interpreter_without_hermes(tmp_path, hermes_home):
     """복사본(시험 폴더·`sys.path` 없음)에서 로더 방식으로 읽어도 동작한다: 단독 모듈로 로드되는 `plugin_api.py`가
     플러그인 루트를 `sys.path`에 넣어 `hejo_app` 패키지를 찾고, Hermes가 없으면 Hermes 의존 경로만 503으로 알린다."""
     installed = install_copy(tmp_path)
-    script = textwrap.dedent(
+    out, _ = run_installed(
+        installed, hermes_home,
         """
-        import importlib.util, json, sys
-        from pathlib import Path
-        from unittest.mock import Mock, patch
-        from fastapi import FastAPI
-        from fastapi.testclient import TestClient
-
-        plugin_dir = Path(sys.argv[1])
-        dashboard = plugin_dir / "dashboard"
-        manifest = json.loads((dashboard / "manifest.json").read_text(encoding="utf-8-sig"))
-        api_path = dashboard / manifest["api"]
-        api_path.resolve().relative_to(dashboard.resolve())
-        name = f"hermes_dashboard_plugin_{manifest['name']}"
-        spec = importlib.util.spec_from_file_location(name, api_path)
-        mod = importlib.util.module_from_spec(spec)
-        sys.modules[name] = mod
-        spec.loader.exec_module(mod)
-        app = FastAPI()
-        app.include_router(mod.router, prefix="/api/plugins/" + manifest["name"])
-
         import hejo_app
         out = {"package_from": str(Path(hejo_app.__file__).resolve().parent.parent)}
         root = importlib.util.spec_from_file_location("installed_plugin", plugin_dir / "__init__.py")
@@ -116,6 +138,7 @@ def test_installed_copy_loads_in_a_clean_interpreter_without_hermes(tmp_path, he
         with patch.object(adapter, "tool_home_profile", return_value="default"):
             plugin.register(ctx)
         out["tools"] = [call.kwargs["name"] for call in ctx.register_tool.call_args_list]
+        out["hooks"] = [call.args[0] for call in ctx.register_hook.call_args_list]
         with TestClient(app) as client:
             r = client.get("/api/plugins/hejo_app/health")
             out["health"] = [r.status_code, r.json().get("plugin")]
@@ -124,25 +147,78 @@ def test_installed_copy_loads_in_a_clean_interpreter_without_hermes(tmp_path, he
             r = client.get("/api/plugins/hejo_app/hire/templates")
             out["templates"] = [r.status_code, r.json()["error"]["code"]]
         out["hermes_loaded"] = sorted(m for m in sys.modules if m.split(".")[0] in ("hermes_cli", "tui_gateway", "hermes_constants"))
-        print(json.dumps(out))
-        """
+        """,
     )
-    # -I: PYTHON* 환경 변수와 현재 폴더를 쓰지 않는다(소스 폴더가 sys.path에 새지 않는다). HERMES_HOME은 임시 폴더.
-    proc = subprocess.run(
-        [sys.executable, "-I", "-c", script, str(installed)],
-        capture_output=True, text=True, cwd=tmp_path, env={"HERMES_HOME": str(hermes_home), "HOME": str(tmp_path)}, timeout=60,
-    )
-    assert proc.returncode == 0, proc.stderr[-2000:]
-    out = json.loads(proc.stdout.strip().splitlines()[-1])
     assert Path(out["package_from"]).resolve() == installed.resolve()  # 복사본의 패키지를 읽었다
+    declared = yaml.safe_load((installed / "plugin.yaml").read_text(encoding="utf-8"))
     # 기본 홈에서는 독립 직원에게만 필요한 대기 도구를 등록하지 않는다.
-    declared = yaml.safe_load((installed / "plugin.yaml").read_text(encoding="utf-8"))["provides_tools"]
-    assert sorted([*out["tools"], "hejo_vault_wait"]) == sorted(declared)
+    assert sorted([*out["tools"], "hejo_vault_wait"]) == sorted(declared["provides_tools"])
+    assert sorted(out["hooks"]) == sorted(declared["provides_hooks"])
     assert out["health"] == [200, "hejo_app"]
     assert out["create"] == 201
     assert out["templates"] == [503, "hermes_unavailable"]
     assert out["hermes_loaded"] == []
     assert (hermes_home / "hejo_app" / "hejo.db").exists()  # DB는 시작 프로필 홈 아래
+
+
+# 본체가 켜졌는가: 배경 작업, 직원 도구 통로, 실행 기록
+BODY = """
+from hejo_app import runtime
+
+folder = Path(os.environ["HERMES_HOME"]) / "hejo_app"
+health = "/api/plugins/hejo_app/health"
+
+def body():
+    started = runtime._current is not None and bool(runtime._current.tasks)
+    return [started, (folder / "tool.sock").exists(), (folder / "running.json").exists()]
+"""
+
+
+@pytest.mark.parametrize("service", [WEB_SERVICE, "ai.hermes.gateway", "0", None])
+def test_only_the_web_service_starts_the_body_without_a_request(tmp_path, hermes_home, service):
+    """R-01: HEJO 웹 서비스는 켜지기만 해도 본체가 돈다. 게이트웨이 같은 다른 프로세스에서는 첫 플러그인 요청이 켠다."""
+    installed = install_copy(tmp_path)
+    (installed / ".installed-commit").write_text(COMMIT + "\n", encoding="utf-8")
+    out, _ = run_installed(
+        installed, hermes_home,
+        BODY + textwrap.dedent(
+            """
+            with TestClient(app) as client:
+                out = {"before": body(), "health": client.get(health).status_code, "after": body()}
+            out["pid"], out["record"] = os.getpid(), json.loads((folder / "running.json").read_text())
+            """
+        ),
+        **({"XPC_SERVICE_NAME": service} if service else {}),
+    )
+    assert out["before"] == [service == WEB_SERVICE] * 3
+    assert out["health"] == 200 and out["after"] == [True] * 3
+    assert (out["record"]["commit"], out["record"]["pid"]) == (COMMIT, out["pid"])
+
+
+def test_a_failed_start_keeps_the_web_service_up_and_the_next_request_starts_the_body(tmp_path, hermes_home):
+    """R-01: 켜다 난 예외가 새면 웹 서비스 전체가 뜨지 못한다. 종류만 적고, 다음 플러그인 요청이 다시 켠다."""
+    out, log = run_installed(
+        install_copy(tmp_path), hermes_home,
+        BODY + textwrap.dedent(
+            """
+            build = runtime.build_runtime
+
+            def fail_once(*args, **options):
+                runtime.build_runtime = build
+                raise RuntimeError("secret /private/place")
+
+            runtime.build_runtime = fail_once
+            app.get("/api/status")(lambda: {})
+            with TestClient(app) as client:
+                out = {"status": client.get("/api/status").status_code, "before": body(),
+                       "health": client.get(health).status_code, "after": body()}
+            """
+        ),
+        XPC_SERVICE_NAME=WEB_SERVICE,
+    )
+    assert (out["status"], out["before"]) == (200, [False] * 3)
+    assert (out["health"], out["after"]) == (200, [True] * 3)
+    assert "RuntimeError" in log and "secret" not in log and "/private/place" not in log
 
 
 def test_dependencies_are_declared_for_hermes_compatible_versions():

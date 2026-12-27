@@ -5,23 +5,28 @@ from __future__ import annotations
 import asyncio
 from dataclasses import replace
 
-from fake_hermes import Approval, Complete, Delta, FakeHermes, Question, ToolStart, Usage
+import pytest
+
+from fake_hermes import Approval, Complete, Delta, FakeHermes, Gate, Question, Raise, ToolStart, Usage, Wait
 from harness import async_test
 from hejo_app.head.scope import Scope
 from hejo_app.head.types import (
+    JOB_CONSOLIDATE,
     JOB_SUMMARIZE,
     KIND_DECISION,
     KIND_TOPIC_SUMMARY,
+    PAUSE_HERMES_UNAVAILABLE,
     PAUSE_MEMORY_PROFILE_MISSING,
     PAUSE_RATE_LIMIT,
     STATUS_REMOVED,
     FormatError,
     MemoryOp,
     MemorySource,
+    ModelError,
     PurgePlan,
 )
 from hejo_app.head.worker import Worker
-from hejo_app.runner import HermesError
+from hejo_app.runner import HermesError, HermesUnavailable
 
 
 # -- 대역 ------------------------------------------------------------------------------------------------------------
@@ -284,6 +289,7 @@ async def test_scope_revoked_during_summary_discards_result(mem, seed, clock, mo
     assert not summ.applied and mem.cursor(tid) == 0
     assert mem.job(job.id).state == "queued"
     assert not mem.state().maint_session_id
+    assert (mem.state().paused_until, mem.state().pause_reason) == (None, None)  # 범위 변경은 쉬지 않는다
     await w.run_once()
     assert not summ.applied and mem.cursor(tid) == 2
     assert len(summ.batches) == 1
@@ -321,6 +327,7 @@ async def test_format_retry_respects_hourly_limit(mem, seed, clock):
     await w.run_once()
     assert mem.state().hour_turns == 60
     assert mem.cursor(tid) == 0 and mem.job(job.id).state == "queued"
+    assert (mem.state().paused_until, mem.state().pause_reason) == (None, None)  # 시간당 상한은 쉬기로 세지 않는다
     clock.advance(3600)
     await w.run_once()
     assert mem.cursor(tid) == 2 and len(summ.applied) == 1
@@ -381,21 +388,29 @@ async def test_hermes_down_releases_job_without_using_attempt(mem, seed, clock):
     j = mem.job(job.id)
     assert (j.state, j.attempts, j.error_code) == ("queued", 0, None)
     assert mem.cursor(tid) == 0
-    assert mem.state().pause_reason is None
+    s = mem.state()
+    assert (s.paused_until, s.pause_reason) == ("2026-01-01T00:05:00Z", PAUSE_HERMES_UNAVAILABLE)
     fake.unavailable = False
     fake.script("default", *OK)
+    clock.advance(299)
+    assert await w.run_once() is False
+    clock.advance(1)
     assert await w.run_once() is True
     assert mem.cursor(tid) == 2
+    s = mem.state()
+    assert (s.paused_until, s.pause_reason) == (None, None)
 
 
 @async_test
-async def test_interrupted_turn_releases_job(mem, seed, clock):
+async def test_turn_cut_by_hermes_releases_job_and_pauses(mem, seed, clock):
     w, fake, _ = make(mem, clock)
     tid = conversation(seed)
     fake.script("default", Complete(status="interrupted"))
     job = mem.enqueue(JOB_SUMMARIZE, tid)
     assert await w.run_once() is True
     assert (mem.job(job.id).state, mem.job(job.id).attempts) == ("queued", 0)
+    s = mem.state()
+    assert (s.paused_until, s.pause_reason) == ("2026-01-01T00:05:00Z", PAUSE_HERMES_UNAVAILABLE)
 
 
 # -- 정리 담당 프로필·정리 세션 -----------------------------------------------------------------------------------------
@@ -446,8 +461,7 @@ async def test_auto_maintenance_migrates_then_recreates_with_new_session(mem, cl
             del fake.profiles["hejo-memory"]
         fake.script("hejo-memory", *OK)
         assert await w.call_model(text) == "OK"
-    assert [(c["name"], c["clone_from"]) for c in fake.calls_of("create_profile")] == [
-        ("hejo-memory", None), ("hejo-memory", None)]
+    assert [c["name"] for c in fake.calls_of("create_profile")] == ["hejo-memory", "hejo-memory"]
     assert [c["profile"] for c in fake.calls_of("open_session")] == ["hejo-memory", "hejo-memory"]
     first, second, third = [c["session"] for c in fake.calls_of("run_turn")]
     assert first == second != third and first != "old"
@@ -494,6 +508,151 @@ async def test_retry_after_automatic_profile_recovery_includes_original_question
     assert (first["profile"], second["profile"]) == ("default", "hejo-memory")
     assert second["text"] == "RETRY\n\n" + first["text"]
     assert mem.cursor(tid) == 2
+
+
+@pytest.mark.parametrize("failure", [
+    Complete(status="error", error="Unknown provider: example"),
+    Complete(status="interrupted"),
+    Raise(HermesError("없는 모델")),
+    Raise(HermesUnavailable("끊김")),
+])
+@async_test
+async def test_head_is_asked_once_more_when_only_the_dedicated_profile_fails(mem, seed, clock, failure):
+    """H-01: 전용 프로필이 답하지 못한 물음은 헤드가 이어받고, 다음 물음부터는 바로 헤드에게 묻는다."""
+    scope = Scope(mem)
+    scope.assign("default", "")
+    w, fake, _ = make(mem, clock, scope)
+    t1, t2 = conversation(seed), conversation(seed)
+    j1, j2 = mem.enqueue(JOB_SUMMARIZE, t1), mem.enqueue(JOB_SUMMARIZE, t2)
+    fake.script("hejo-memory", failure)
+    fake.script("default", *OK)
+    fake.script("default", *OK)
+    assert await w.run_once() is True
+    first, second = fake.calls_of("run_turn")
+    assert (first["profile"], second["profile"]) == ("hejo-memory", "default")
+    assert first["text"] == second["text"] and first["session"] != second["session"]
+    assert (mem.job(j1.id).state, mem.job(j1.id).attempts, mem.cursor(t1)) == ("done", 1, 2)
+    assert w.fallback_reason == "internal_profile_unavailable"
+    assert (mem.state().paused_until, mem.state().pause_reason) == (None, None)
+
+    assert await w.run_once() is True
+    assert (mem.job(j2.id).state, mem.cursor(t2)) == ("done", 2)
+    assert [c["profile"] for c in fake.calls_of("run_turn")] == ["hejo-memory", "default", "default"]
+
+
+@async_test
+async def test_format_retry_that_moves_to_the_head_carries_the_original_question(mem, seed, clock):
+    scope = Scope(mem)
+    scope.assign("default", "")
+    w, fake, _ = make(mem, clock, scope)
+    tid = conversation(seed)
+    mem.enqueue(JOB_SUMMARIZE, tid)
+    fake.script("hejo-memory", *BAD)
+    fake.script("hejo-memory", Raise(HermesError("없는 모델")))
+    fake.script("default", *OK)
+    assert await w.run_once() is True
+    asked = fake.calls_of("run_turn")
+    assert [c["profile"] for c in asked] == ["hejo-memory", "hejo-memory", "default"]
+    assert asked[2]["text"] == "RETRY\n\n" + asked[0]["text"]
+    assert mem.cursor(tid) == 2
+
+
+@pytest.mark.parametrize("chosen", ["keeper", "hejo-memory"])
+@async_test
+async def test_profile_chosen_by_the_user_is_never_replaced(mem, seed, clock, chosen):
+    scope = Scope(mem)
+    scope.assign("default", chosen)
+    w, fake, _ = make(mem, clock, scope)
+    fake.add_profile(chosen, "정리 담당")
+    job = mem.enqueue(JOB_SUMMARIZE, conversation(seed))
+    fake.script(chosen, Complete(status="error", error="Unknown provider: example"))
+    assert await w.run_once() is True
+    assert [c["profile"] for c in fake.calls_of("run_turn")] == [chosen]
+    assert (mem.job(job.id).state, mem.job(job.id).error_code, mem.job(job.id).attempts) == ("queued", "hermes_error", 1)
+    assert w.fallback_reason is None
+
+
+@async_test
+async def test_rate_limited_dedicated_profile_is_not_replaced(mem, seed, clock):
+    scope = Scope(mem)
+    scope.assign("default", "")
+    w, fake, _ = make(mem, clock, scope)
+    mem.enqueue(JOB_SUMMARIZE, conversation(seed))
+    fake.script("hejo-memory", Complete(status="error", error="HTTP 429 Too Many Requests"))
+    assert await w.run_once() is True
+    assert [c["profile"] for c in fake.calls_of("run_turn")] == ["hejo-memory"]
+    assert mem.state().pause_reason == PAUSE_RATE_LIMIT
+
+
+@async_test
+async def test_dedicated_profile_is_kept_when_all_of_hermes_is_down(mem, seed, clock, monkeypatch):
+    """직원 목록도 읽히지 않으면 전용 프로필의 문제가 아니다: 쉬었다가 전용 프로필에 다시 묻는다."""
+    scope = Scope(mem)
+    scope.assign("default", "")
+    w, fake, _ = make(mem, clock, scope)
+    tid = conversation(seed)
+    mem.enqueue(JOB_SUMMARIZE, tid)
+    original = fake.run_turn
+
+    async def goes_down(request):
+        fake.unavailable = True
+        async for event in original(request):
+            yield event
+
+    with monkeypatch.context() as patch:
+        patch.setattr(fake, "run_turn", goes_down)
+        assert await w.run_once() is True
+    assert mem.state().pause_reason == PAUSE_HERMES_UNAVAILABLE
+    fake.unavailable = False
+    clock.advance(300)
+    fake.script("hejo-memory", *OK)
+    assert await w.run_once() is True
+    assert [c["profile"] for c in fake.calls_of("run_turn")] == ["hejo-memory"]
+    assert mem.cursor(tid) == 2 and w.fallback_reason is None
+
+
+@async_test
+async def test_head_is_not_asked_after_the_scope_changed(mem, seed, clock, monkeypatch):
+    """전용 프로필에 묻는 동안 헤드 관리를 끈 직원의 글이 두 번째 물음으로 나가지 않는다."""
+    scope = Scope(mem)
+    scope.assign("default", "")
+    w, fake, summ = make(mem, clock, scope)
+    tid = conversation(seed)
+    job = mem.enqueue(JOB_SUMMARIZE, tid)
+    original = fake.run_turn
+
+    async def revoke(request):
+        scope.set_managed("mira", False)
+        async for event in original(request):
+            yield event
+
+    monkeypatch.setattr(fake, "run_turn", revoke)
+    fake.script("hejo-memory", Raise(HermesError("없는 모델")))
+    assert await w.run_once() is True
+    assert [c["profile"] for c in fake.calls_of("run_turn")] == ["hejo-memory"]
+    assert (mem.job(job.id).state, mem.job(job.id).attempts) == ("queued", 0)
+    assert not summ.applied and mem.state().paused_until is None
+
+
+@async_test
+async def test_daily_consolidation_tries_the_dedicated_profile_again(mem, seed, clock):
+    class Asking(StubConsolidator):
+        async def run(self, *, dry_run: bool = False):
+            await w.call_model("하루 정리")
+            return await super().run(dry_run=dry_run)
+
+    scope = Scope(mem)
+    scope.assign("default", "")
+    w, fake, _ = make(mem, clock, scope, consolidator=Asking())
+    mem.enqueue(JOB_SUMMARIZE, conversation(seed))
+    mem.enqueue(JOB_CONSOLIDATE, "")
+    mem.enqueue(JOB_SUMMARIZE, conversation(seed))
+    fake.script("hejo-memory", Raise(HermesError("없는 모델")))
+    for profile in ("default", "hejo-memory", "hejo-memory"):
+        fake.script(profile, *OK)
+    assert await w.drain() == 3
+    assert [c["profile"] for c in fake.calls_of("run_turn")] == ["hejo-memory", "default", "hejo-memory", "hejo-memory"]
+    assert w.fallback_reason is None
 
 
 @async_test
@@ -704,10 +863,114 @@ async def test_start_requeues_running_jobs_processes_and_stops(mem, seed, clock)
 
 
 @async_test
-async def test_consolidate_job_without_consolidator_just_finishes(mem, clock):
-    from hejo_app.head.types import JOB_CONSOLIDATE
+async def test_start_resumes_only_topics_whose_summary_failed(mem, seed, clock):
+    """H-02: 실패로 남은 정리만 주제마다 하나로 이어지고, 실패 기록이 없는 옛 대화와 헤드 관리를 끈 직원의 글은 모델에 가지 않는다."""
+    scope = Scope(mem)
+    scope.assign("default", "keeper")
+    w, fake, summ = make(mem, clock, scope, poll_seconds=0.01)
+    fake.add_profile("keeper", "정리 담당")
+    t1, t2, old = conversation(seed), conversation(seed), conversation(seed)
+    seed.user(t1, "아틀라스에게만 한 말", ["atlas"])
+    seed.agent(t1, "atlas", "아틀라스의 답")
+    for tid in (t1, t1, t2):
+        mem.fail(mem.enqueue(JOB_SUMMARIZE, tid).id, "hermes_error")
+    mem.enqueue(JOB_SUMMARIZE, t2)
+    mem.fail(mem.enqueue(JOB_CONSOLIDATE, "").id, "hermes_error")
+    assert mem.job_counts() == {"queued": 1, "running": 0, "failed": 4}
+    scope.set_managed("atlas", False)
+    summ.prompt = lambda topic, messages, *, full=False: "\n".join(m.text for m in messages)
+    for _ in range(2):
+        fake.script("keeper", *OK)
+    w.start()
+    for _ in range(200):
+        if (mem.cursor(t1), mem.cursor(t2)) == (4, 2):
+            break
+        await asyncio.sleep(0.01)
+    await w.stop()
+    assert (mem.cursor(t1), mem.cursor(t2), mem.cursor(old)) == (4, 2, 0)
+    assert [c["text"] for c in fake.calls_of("run_turn")] == ["질문 0\n답 0"] * 2
+    assert mem.job_counts() == {"queued": 0, "running": 0, "failed": 0}
 
+
+@async_test
+async def test_ticks_stay_on_time_during_a_long_run_and_survive_errors(mem, seed, clock, monkeypatch):
+    """H-04: 정리 30건이 밀려 첫 물음에서 기다리는 동안에도 틱은 간격대로 돌고, 틱의 예외는 다음 틱을 막지 않는다."""
+    monkeypatch.setattr("hejo_app.head.worker.HEAD_WAKE_TICK_SECONDS", 0.01)
+    w, fake, summ = make(mem, clock, poll_seconds=0.01)
+    gate = Gate()
+    for i in range(30):
+        mem.enqueue(JOB_SUMMARIZE, conversation(seed))
+        fake.script("default", *((Wait(gate),) if i == 0 else ()), *OK)
+    ticks: list[int] = []
+
+    def tick():
+        ticks.append(len(summ.applied))
+        if len(ticks) == 2:
+            raise RuntimeError("틱 실패")
+
+    w.tick = tick
+    w.start()
+    for _ in range(200):
+        if len(ticks) >= 5:
+            break
+        await asyncio.sleep(0.01)
+    assert ticks[:5] == [0] * 5
+    gate.open()
+    for _ in range(500):
+        if len(summ.applied) == 30:
+            break
+        await asyncio.sleep(0.01)
+    await w.stop()
+    assert len(summ.applied) == 30
+    stopped = len(ticks)
+    await asyncio.sleep(0.05)
+    assert len(ticks) == stopped
+
+
+@async_test
+async def test_consolidate_job_without_consolidator_just_finishes(mem, clock):
     w, _, _ = make(mem, clock)
     job = mem.enqueue(JOB_CONSOLIDATE, "")
     assert await w.run_once() is True
     assert mem.job(job.id).state == "done"
+
+
+@async_test
+async def test_successful_consolidation_resumes_failed_topics(mem, seed, clock):
+    w, fake, _ = make(mem, clock, consolidator=StubConsolidator())
+    tid = conversation(seed)
+    mem.fail(mem.enqueue(JOB_SUMMARIZE, tid).id, "hermes_error")
+    mem.enqueue(JOB_CONSOLIDATE, "")
+    assert await w.run_once() is True
+    assert mem.job_counts() == {"queued": 1, "running": 0, "failed": 0}
+    fake.script("default", *OK)
+    assert await w.run_once() is True
+    assert mem.cursor(tid) == 2
+
+
+@pytest.mark.parametrize("error, code", [(ModelError("hermes_error"), "hermes_error"), (FormatError("형식 아님"), "format")])
+@async_test
+async def test_failed_consolidation_is_a_failed_job_and_waits_a_day(mem, seed, clock, error, code):
+    """H-02: 모델 단계가 실패한 하루 정리는 작업의 실패로 남고, 24시간 안에는 새 작업을 만들지 않는다."""
+    class Failing(StubConsolidator):
+        async def run(self, *, dry_run: bool = False):
+            self.runs += 1
+            raise error
+
+    cons = Failing()
+    w, _, _ = make(mem, clock, consolidator=cons)
+    mem.fail(mem.enqueue(JOB_SUMMARIZE, conversation(seed)).id, "hermes_error")
+    w._maybe_consolidate()
+    for wait in (0, 60, 300):
+        clock.advance(wait)
+        assert await w.run_once() is True
+        w._maybe_consolidate()  # 다시 시도를 기다리는 동안 하나 더 만들지 않는다
+    row = mem.store.one("SELECT state, error_code FROM head_jobs WHERE kind = 'consolidate'")
+    assert (row["state"], row["error_code"], cons.runs) == ("failed", code, 3)
+    assert mem.job_counts() == {"queued": 0, "running": 0, "failed": 2}  # 실패한 정리는 밀린 주제를 다시 넣지 않는다
+    clock.advance(24 * 3600 - 1)
+    w._maybe_consolidate()
+    assert mem.job_counts()["queued"] == 0
+    clock.advance(1)
+    w._maybe_consolidate()
+    assert mem.job_counts()["queued"] == 1

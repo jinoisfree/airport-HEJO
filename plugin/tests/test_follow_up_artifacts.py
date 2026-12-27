@@ -21,7 +21,7 @@ from hejo_app.adapter import GatewayRunner
 from hejo_app.artifacts import files
 from stage6_util import agent_replies, ok_message, stored_events
 from test_follow_up import answered, follow_rows
-from test_follow_up_recovery import crash, texts, world  # noqa: F401 - 고정 장치
+from test_follow_up_recovery import texts, world  # noqa: F401 - 고정 장치
 from test_voice_turn import room
 
 DOC = '정리했어요.\n\n````hejo-artifact id="plan" type="document" title="일정"\n# 첫날\n````\n'
@@ -235,10 +235,9 @@ async def test_stopping_while_files_are_read_saves_nothing(hermes_home, slow, sh
         assert env.runtime.store.scalar("SELECT COUNT(*) FROM deliveries WHERE state = 'running'") == 0
 
 
-@pytest.mark.parametrize("crashed", [False, True], ids=["shutdown", "crash"])
 @pytest.mark.parametrize("filled", [False, True], ids=["live", "filled"])
 @async_test
-async def test_answer_cut_while_files_are_read_is_filled_once(world, slow, crashed, filled):  # noqa: F811
+async def test_answer_cut_while_files_are_read_is_filled_once(world, slow, filled):  # noqa: F811
     answer = DOC + file_fence("f")
     async with world.run() as env:
         tid, base, sid = await answered(env)
@@ -248,11 +247,10 @@ async def test_answer_cut_while_files_are_read_is_filled_once(world, slow, crash
         world.clock.advance(60)
         env.fake.auto_turn(sid, Complete(text=answer), after=base, at=ended if filled else None)
         await slow.reading()
-        if crashed:
-            crash(env)
         await env.runtime.engine.shutdown()
         slow.release.set()
-        assert len(follow_rows(env)) == int(crashed) and await texts(env, tid) == ["첫 답"] and saved(env) == []
+        # 답 없는 후속 전달의 행은 남아 있다가 다음 시작 때 지워진다
+        assert len(follow_rows(env)) == 1 and await texts(env, tid) == ["첫 답"] and saved(env) == []
     for _ in range(2):
         world.clock.advance(60)
         async with world.run() as env:

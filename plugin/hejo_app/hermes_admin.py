@@ -1,6 +1,7 @@
 """실제 Hermes 관리 어댑터: `HermesAdmin`(runner.py)을 공개 모듈과 공유 게이트웨이 RPC로 구현한다(계약 1.4절·2절).
 
 - 고용: 게이트웨이 `profiles.create`(장부 `keep-host-wide`).
+- 전용 프로필 비우기: 공식 명령 `hermes -p <이름> memory reset --yes`·`memory off`와 아래 툴셋 끄기.
 - 직원 설정 읽기·쓰기·스킬: 공개 `hermes_cli.config`·`tools.skills_tool`. 그 프로필의 홈을 `hermes_constants.set_hermes_home_override`로,
   비밀 범위를 `agent.secret_scope`로 지정한 **별도 스레드**에서 부른다(요청 스레드의 범위를 건드리지 않는다).
 - 툴셋·직원 기본 모델·Hermes 프로젝트 등록: 선택 표면(`profiles.describe`·`profiles.configure`·`projects.for_cwd`·`projects.create`,
@@ -16,14 +17,16 @@ import hashlib
 import os
 import re
 import stat
+import subprocess
 import threading
 from pathlib import Path
 from typing import Any, Callable
 
 from .adapter import process_hermes_home
-from .constants import AVATAR_MAX_BYTES, PROFILE_NAME_PATTERN
+from .constants import AVATAR_MAX_BYTES, FINANCE_TOOLSET, HEAD_TOOLSET, HIRE_PROFILE, MEMORY_PROFILE, PROFILE_NAME_PATTERN
 from .hermes_gateway import GatewayPool, RpcError, profile_home, unavailable
 from .hire import valid_profile_name
+from .machines import _kill_group
 from .runner import (
     AgentConfigSnapshot,
     HermesConfirmationRequired,
@@ -40,6 +43,28 @@ from .runner import (
 APPROVAL_MODES = ("manual", "smart", "off")
 DEFAULT_APPROVAL_MODE = "smart"      # Hermes 기본값(config_defaults `approvals.mode`)
 DEFAULT_APPROVAL_TIMEOUT = 300       # Hermes 기본값(config_defaults `approvals.timeout`, 초)
+MEMORY_COMMAND_SECONDS = 20.0        # 기억 명령 하나의 제한. 둘 다 늦어도 맥 앱이 고용을 기다리는 60초 안에 실패를 답한다
+
+
+def _memory_command(profile: str, *args: str) -> None:
+    """`hermes -p <이름> memory <args>`를 그 프로필의 홈에서 셸 없이 돌린다. 종료 코드가 0이 아니면 실패다. 출력은 읽지 않는다."""
+    try:
+        from hermes_cli.chat_launch import hermes_command  # type: ignore[import-not-found]
+    except ImportError as exc:
+        raise unavailable("Hermes를 import할 수 없습니다.", "hermes_import_failed") from exc
+    env = {**os.environ, "HERMES_HOME": str(profile_home(profile))}
+    try:
+        process = subprocess.Popen(hermes_command(["-p", profile, "memory", *args]), stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env, start_new_session=True)
+    except OSError as exc:
+        raise unavailable("Hermes 기억 명령을 실행하지 못했습니다.", f"command_{type(exc).__name__}") from exc
+    try:
+        code = process.wait(MEMORY_COMMAND_SECONDS)
+    except subprocess.TimeoutExpired:
+        _kill_group(process)
+        raise unavailable("Hermes 기억 명령의 응답 시간이 지났습니다.", "command_timeout") from None
+    if code != 0:
+        raise HermesError("Hermes가 기억 명령을 끝내지 못했습니다.")
 
 
 def _in_profile_home(profile: str, work: Callable[[Path], Any]) -> Any:
@@ -166,8 +191,9 @@ class HermesAdminAdapter:
 
     def __init__(self, pool: GatewayPool) -> None:
         self.pool = pool
-        # 툴셋과 설정은 전체 목록·문서를 다시 쓰므로 같은 어댑터의 변경을 직렬화한다.
-        self._writes = threading.Lock()
+        self.blanked: set[str] = set()
+        # 툴셋과 설정은 전체 목록·문서를 다시 쓰므로 같은 어댑터의 변경을 직렬화한다. 비우기는 잠근 채 툴셋을 끈다.
+        self._writes = threading.RLock()
 
     def _avatar(self, profile: str, *, whole: bool) -> tuple[os.stat_result, bytes] | None:
         """직원 사진(계약 6절): Hermes 모듈 없이 파일만 읽는다. 홈을 모르거나 판정에 걸리면 `None`."""
@@ -189,14 +215,14 @@ class HermesAdminAdapter:
         return found[1] if found is not None else None
 
     # -- 고용 --------------------------------------------------------------------------------------------------
-    def create_profile(self, name: str, *, description: str | None, clone_from: str | None = "default") -> None:
+    def create_profile(self, name: str, *, description: str | None, clone_from: str = "default", soul: str | None = None) -> None:
         if not valid_profile_name(name) or name == "default":
             raise HermesError("새 프로필 이름이 Hermes 규칙에 맞지 않습니다.")
-        params: dict[str, Any] = {"name": name}
-        if clone_from is not None:
-            params["clone_from"] = clone_from
+        params: dict[str, Any] = {"name": name, "clone_from": clone_from}
         if description:
             params["description"] = description
+        if soul:
+            params["soul"] = soul
         try:
             result = self.pool.call("default", "profiles.create", params)
         except RpcError as exc:
@@ -209,6 +235,18 @@ class HermesAdminAdapter:
         rows = listing.get("profiles") if isinstance(listing, dict) else None
         if not isinstance(rows, list) or not any(isinstance(row, dict) and row.get("name") == name for row in rows):
             raise HermesError("생성한 프로필을 Hermes 목록에서 확인하지 못했습니다.")
+
+    def blank_profile(self, name: str) -> None:
+        if name not in (HIRE_PROFILE, MEMORY_PROFILE):  # 다른 직원의 기억을 지우는 길을 만들지 않는다
+            raise HermesError("비울 수 없는 프로필입니다.")
+        with self._writes:
+            _memory_command(name, "reset", "--yes")
+            _memory_command(name, "off")
+            states = self._toolset_states(name)
+            for toolset in (HEAD_TOOLSET, FINANCE_TOOLSET, "hejo_devroom", "hejo_secure_input"):  # 지정된 담당만 쓰는 도구
+                if states.get(toolset):
+                    self.set_toolset(name, toolset, False)
+        self.blanked.add(name)
 
     # -- 툴셋(선택 표면) -----------------------------------------------------------------------------------------
     def _toolset_states(self, profile: str) -> dict[str, bool]:

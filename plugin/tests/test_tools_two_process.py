@@ -88,7 +88,7 @@ async def two_processes(hermes_home):
     gateway = Gateway(hermes_home)
     try:
         async with make_env(hermes_home) as env:
-            env.runtime.service.head_desk.loop = asyncio.get_running_loop()  # 운영에서는 첫 요청이 건다
+            env.runtime.service.head_desk.loop = asyncio.get_running_loop()  # 운영에서는 본체가 켜질 때 건다
             rt_mod._attach_tools(env.runtime, hermes_home)
             yield env, gateway
     finally:

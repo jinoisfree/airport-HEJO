@@ -1,7 +1,9 @@
 """계약 17절. 대시보드와 별도 HTTP 수신기가 같은 임시 장부를 사용하는지 확인한다."""
 
+import asyncio
 import hashlib
 import json
+import socket
 import sqlite3
 import stat
 from contextlib import closing
@@ -9,6 +11,7 @@ from contextlib import closing
 import httpx
 
 from harness import Env, async_test, make_env
+from hejo_app import finance_ingress
 from hejo_app.runtime import db_path_for
 from hejo_app.finance import tick
 
@@ -265,3 +268,60 @@ async def test_scheduler_time_and_repeated_ticks(hermes_home):
         rows = select(await command(env, "snapshot"), "report")
         assert [r["period"] for r in rows] == ["monthly", "daily", "weekly", "daily", "daily"]
         assert not env.fake.calls_of("run_turn")
+
+
+@async_test
+async def test_receiver_opens_on_the_next_cycle_once_the_port_is_free(hermes_home, monkeypatch):
+    """R-02: 켤 때 포트를 못 잡아도 5분마다 도는 가계부 작업이 다시 연다. 열려 있으면 그대로 둔다."""
+    sleep, waiting, cycle = asyncio.sleep, asyncio.Event(), asyncio.Event()
+
+    async def next_cycle(seconds, *result):
+        if seconds != 300:
+            return await sleep(seconds, *result)
+        waiting.set()
+        await cycle.wait()
+        cycle.clear()
+
+    async def pass_cycle():
+        waiting.clear()
+        cycle.set()
+        await asyncio.wait_for(waiting.wait(), 5)
+
+    monkeypatch.setattr(asyncio, "sleep", next_cycle)
+    with socket.create_server(("127.0.0.1", 0)) as busy:
+        port = busy.getsockname()[1]
+        monkeypatch.setenv("HEJO_FINANCE_PORT", str(port))
+        async with make_env(hermes_home) as env:
+            env.runtime.auto_poll = True
+            device, = await command(env, "device_add", name="시험 기기")
+            await asyncio.wait_for(waiting.wait(), 5)
+            await pass_cycle()
+            assert env.runtime.receiver is None  # 아직 다른 프로그램이 쓰고 있다
+            busy.close()
+            await pass_cycle()
+            opened = env.runtime.receiver
+            assert opened.server_address == ("127.0.0.1", port)
+            assert (await ingest(env, device["token"], APPROVAL))["status"] == "posted"
+
+
+@async_test
+async def test_open_receiver_is_kept_and_closed_only_after_the_finance_work_has_stopped(hermes_home, monkeypatch):
+    """R-02: 열려 있으면 다시 열지 않는다. 가계부 작업이 도는 채로 닫으면 그 작업이 다시 열 수 있으므로 멈춘 뒤에 닫는다."""
+    monkeypatch.setenv("HEJO_FINANCE_PORT", "0")
+    async with make_env(hermes_home) as env:
+        rt, stop, closed = env.runtime, finance_ingress.stop, []
+        rt.auto_poll = True
+        await command(env, "snapshot")
+        tasks, receiver = list(rt.tasks), rt.receiver
+        assert receiver is not None and any(t.get_coro().__name__ == "scheduler" and not t.done() for t in tasks)
+        rt.open_receiver()
+        assert rt.receiver is receiver
+
+        def watched(handle):
+            closed.append((handle, all(t.done() for t in tasks)))
+            stop(handle)
+
+        monkeypatch.setattr(finance_ingress, "stop", watched)
+        await rt.shutdown()
+        assert closed == [(receiver, True)]
+        assert rt.receiver is None and rt.tasks == []

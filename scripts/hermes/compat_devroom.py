@@ -1,5 +1,6 @@
 """check-compat.sh --devroom-profile 전용. 공유 게이트웨이에서 개발팀장의 `hejo_devroom` 호출이 프로필 대조로 거절되는지 관측한다.
 
+먼저 기본 직원에 기억·성격·헤드 도구를 넣고 고용해, 새 직원에게는 없고 플러그인과 모델은 그대로 쓰는지 본다(계약 6절 **고용 템플릿**).
 임시 직원을 dev_lead로 고용해 팀장으로 지정하고, 그 프로필을 이 시험의 게이트웨이 프로세스가 서빙하는지 확인한 뒤
 가짜 모델(`[[devroom-profile]]`)이 팀장 턴에서 도구를 두 번 부르게 한다.
 
@@ -32,7 +33,9 @@ from check_compat import Api, Report, completed_reply, login, wait_until
 from fake_model_server import DEVROOM_MARKER, DEVROOM_REPLY, DEVROOM_TOOL
 
 EMPLOYEE = "hejo-lead"
-UNSET_EMPLOYEE = "hejo-lead-unset"
+PRIVATE = "compat-default-only"  # 기본 직원에게만 있어야 하는 표식
+PRIVATE_FILES = ("memories/MEMORY.md", "memories/USER.md", "SOUL.md")
+LEAD_TOOLS = ("hejo_head", "hejo_finance", "hejo_secure_input")  # 개발팀장에게도 꺼져 있어야 하는 담당 전용 도구
 
 FIRST = {
     "profile_refused": "프로필 대조에서 거절됨(등록·호출·홈 프로필 불일치)",
@@ -115,12 +118,42 @@ def hired_toolset(status: int, data) -> str:
     return f"toolset={place}"
 
 
-def observe_default_hire(api: Api, home: Path) -> None:
-    """고용 원본을 지정하지 않은 새 dev_lead 직원의 상태. 판정에는 쓰지 않는다(팀장 지정은 이미 있어 바뀌지 않는다)."""
-    api.call("PUT", "/hire-template", {"profile": ""})
-    status, data = api.call("POST", "/hire", {"template": "dev_lead", "name": UNSET_EMPLOYEE, "display_name": "시험 직원"})
-    copied = (home / "profiles" / UNSET_EMPLOYEE / "plugins/hejo_app").exists()
-    observe(f"hire without source {hired_toolset(status, data)} plugin copy={'yes' if copied else 'no'}")
+def seed_default(home: Path) -> dict[str, bytes]:
+    """기본 직원의 기억과 성격에 표식을 적는다(대역). 적은 파일의 내용을 돌려준다."""
+    (home / "memories").mkdir(exist_ok=True)
+    for name in PRIVATE_FILES:
+        (home / name).write_text(f"{PRIVATE} {name}\n", encoding="utf-8")
+    return {name: (home / name).read_bytes() for name in PRIVATE_FILES}
+
+
+def check_separation(api: Api, report: Report, home: Path, seeded: dict[str, bytes]) -> None:
+    """새 직원에게 기본 직원의 기억·성격·담당 전용 도구가 없고 플러그인은 있는지, 기본 직원의 파일은 그대로인지 본다."""
+    employee = home / "profiles" / EMPLOYEE
+    leaked = [name for name in PRIVATE_FILES if (employee / name).exists() and PRIVATE.encode() in (employee / name).read_bytes()]
+    report.add(not leaked, "Devroom 고용: 새 직원에게 기본 직원의 기억·성격이 없음", ", ".join(leaked))
+    changed = [name for name, data in seeded.items() if not (home / name).exists() or (home / name).read_bytes() != data]
+    report.add(not changed, "Devroom 고용: 기본 직원의 기억·성격 파일이 그대로", ", ".join(changed))
+    status, config = api.call("GET", f"/agents/{EMPLOYEE}/config")
+    tools = {t["name"]: t["enabled"] for t in (config or {}).get("toolsets") or []}
+    left = [f"{name}={'켜짐' if tools.get(name) else '목록에 없음'}" for name in LEAD_TOOLS if tools.get(name) is not False]
+    report.add(status == 200 and not left, "Devroom 고용: 새 직원에게 담당 전용 도구가 꺼져 있음", f"HTTP {status} {', '.join(left)}")
+    report.add((employee / "plugins/hejo_app").exists(), "Devroom 고용: 새 직원에게 플러그인이 있음", "플러그인 사본 없음")
+
+
+def check_default_model(api: Api, report: Report) -> None:
+    """이름 있는 제공자의 모델을 새 직원의 기본 모델로 저장한다(이름 없는 `custom` 끝점은 Hermes가 프로필에 고정하지 않는다)."""
+    status, models = api.call("GET", "/models", query={"agent": EMPLOYEE})
+    listed = (models or {}).get("models") or []
+    current = (models or {}).get("current") or {}
+    target = next((m for m in listed if m.get("provider") != "custom"
+                   and (m.get("provider"), m.get("id")) != (current.get("provider"), current.get("id"))), None)
+    if not report.add(target is not None, "Devroom 고용: 새 직원의 모델 목록", f"HTTP {status} {len(listed)}개"):
+        return
+    body = {"model": {"provider": target["provider"], "id": target["id"]}}
+    status, _ = api.call("PUT", f"/agents/{EMPLOYEE}/config", body)
+    if status == 409:
+        status, _ = api.call("PUT", f"/agents/{EMPLOYEE}/config", {**body, "confirm": True})
+    report.add(status == 200, "Devroom 고용: 새 직원의 기본 모델 저장", f"HTTP {status}")
 
 
 def run(args, report: Report) -> None:
@@ -133,16 +166,16 @@ def run(args, report: Report) -> None:
         raise ValueError("isolated runtime required")
     api = Api(args.base, login(args.base, "hejo", args.password_file.read_text(encoding="utf-8").strip()))
 
-    # 고용 원본을 지정하지 않으면 제품은 복제 원본 없이 만든 hejo-hire를 복제하고, 거기에는 hejo_app 플러그인이 없다.
-    # 플러그인이 설치된 기본 프로필을 제품 API로 고용 원본에 지정한다. 프로필 설정이나 파일은 직접 쓰지 않는다.
-    status, data = api.call("PUT", "/hire-template", {"profile": "default"})
-    if not report.add(status == 200, "Devroom 준비: 고용 원본 지정", f"HTTP {status}"):
+    # 고용 원본을 지정하지 않는다. 제품이 기본 직원을 복제해 비운 hejo-hire로 고용하므로, 비워야 할 것을 기본 직원에 먼저 넣는다.
+    seeded = seed_default(home)
+    status, data = api.call("PUT", f"/agents/default/toolsets/{LEAD_TOOLS[0]}", {"enabled": True})
+    if not report.add(status == 200 and (data or {}).get("enabled") is True, "Devroom 준비: 기본 직원의 헤드 도구", f"HTTP {status}"):
         return
-    observe("hire source=default(PUT /hire-template, 플러그인이 설치된 프로필을 복제)")
     status, data = api.call("POST", "/hire", {"template": "dev_lead", "name": EMPLOYEE, "display_name": "시험 팀장"})
     observe("hired lead " + hired_toolset(status, data))
     if not report.add(status == 201, "Devroom 준비: 개발팀장 고용", f"HTTP {status}"):
         return
+    check_separation(api, report, home, seeded)
     status, data = api.call("PUT", f"/agents/{EMPLOYEE}/toolsets/{DEVROOM_TOOL}", {"enabled": True})
     if not report.add(status == 200 and (data or {}).get("enabled") is True, "Devroom 준비: 팀장 툴셋", f"HTTP {status}"):
         return
@@ -155,7 +188,6 @@ def run(args, report: Report) -> None:
     if not report.add(served_by(binary, profile_home, int(base[1])), "Devroom 준비: 공유 게이트웨이가 팀장 프로필을 서빙",
                       "attach 실패 또는 다른 게이트웨이"):
         return
-    observe(f"plugin copy in lead profile={'yes' if (profile_home / 'plugins/hejo_app').exists() else 'no'}")
 
     workspace = args.work / "devroom"
     workspace.mkdir()
@@ -188,7 +220,7 @@ def run(args, report: Report) -> None:
     observe(f"lead session bound={'yes' if session_bound(db_path, EMPLOYEE, topic['id']) else 'no'}")
     ok, reason = judge(first, second)
     report.add(ok, "Devroom 프로필 대조(팀장의 hejo_devroom이 거절되지 않음)", reason)
-    observe_default_hire(api, home)
+    check_default_model(api, report)
 
 
 def main() -> int:

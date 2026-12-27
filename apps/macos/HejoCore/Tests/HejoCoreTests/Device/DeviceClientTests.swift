@@ -9,7 +9,8 @@ struct DeviceClientTests {
     @Test("발신에는 현재 채널에서 협상한 버전과 모드만 들어간다")
     func negotiation() async throws {
         let server = MockServer()
-        let client = PluginClient(credential: .sessionCookie(server.id), transport: server.transport)
+        // 채널은 앱 전체에 주소마다 하나라, 함께 도는 다른 시험의 발신에 실리지 않게 이 시험만 쓰는 주소를 둔다.
+        let client = PluginClient(baseURL: try #require(URL(string: "https://negotiation.example.com")), transport: server.transport)
         let key = try #require(client.deviceServerKey)
         let channel = DeviceChannel.token()
         DeviceChannel.set(channel, for: key)
@@ -49,14 +50,19 @@ struct DeviceClientTests {
         #expect(server.requests.isEmpty)
     }
 
-    @Test("인증과 서버별로 채널이 분리되고 해제 즉시 조회되지 않는다")
+    @Test("기기 열쇠는 서버 주소다. 로그인이 바뀌어도 같고, 채널은 주소별로 나뉘며 해제 즉시 조회되지 않는다")
     func channels() throws {
         let server = MockServer()
-        let url = try #require(URL(string: "https://example.com"))
-        let credential = HermesCredential.sessionCookie(UUID().uuidString)
-        let key = try #require(PluginClient(baseURL: url, credential: credential, transport: server.transport).deviceServerKey)
-        let other = try #require(PluginClient(baseURL: url, credential: .sessionCookie("other"), transport: server.transport).deviceServerKey)
-        let local = try #require(PluginClient(credential: credential, transport: server.transport).deviceServerKey)
+        func serverKey(_ url: String, _ cookie: String) throws -> String {
+            let client = PluginClient(
+                baseURL: try #require(URL(string: url)), credential: .sessionCookie(cookie), transport: server.transport)
+            return try #require(client.deviceServerKey)
+        }
+        let key = try serverKey("https://channels.example.com", "hermes_session_at=first")
+        #expect(key == "https://channels.example.com")
+        #expect(try serverKey("https://CHANNELS.example.com/", "hermes_session_at=second") == key)
+        let other = try serverKey("https://channels.example.com:8443", "hermes_session_at=first")
+        #expect(other != key)
         let token = DeviceChannel.token()
         #expect(token.count == 64)
         #expect(token.allSatisfy { "0123456789abcdef".contains($0) })
@@ -64,7 +70,6 @@ struct DeviceClientTests {
         DeviceChannel.set(token, for: key)
         #expect(DeviceChannel.current(for: key) == token)
         #expect(DeviceChannel.current(for: other) == nil)
-        #expect(DeviceChannel.current(for: local) == nil)
         DeviceChannel.set(nil, for: key)
         #expect(DeviceChannel.current(for: key) == nil)
     }

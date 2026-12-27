@@ -6,6 +6,8 @@
 - `scenario --base <http://127.0.0.1:포트> --cookie-file <파일>`: 띄운 후보 게이트웨이의 HEJO REST(`/api/plugins/hejo_app/…`)로 설계 5절 시나리오를
   돈다. 고객 세션 씨앗은 `--seed-cmd`(후보 Hermes 파이썬으로 도는 `compat_seed.py`)로 만든다. 직원 사진(저장·조회·교체·삭제)은
   메모리에서 만든 무작위 접근값·봉인값으로 확인하고 끝에 지운다.
+- `admission --plugin <플러그인 폴더> --state <임시 파일> --stage running|restarted|crashed`: 같은 전달 번호로 다시 접수해도 한 번만
+  실행되는지, 새 연결이 돌던 답을 이어 듣는지 본다.
 
 출력은 항목마다 `PASS|FAIL <항목>: <이유>` 한 줄이다. 비밀·토큰·실제 경로·응답 본문은 출력하지 않는다. 하나라도 실패하면 종료 1.
 """
@@ -246,12 +248,16 @@ def run_static(src: Path, surface_path: Path, report: Report) -> None:
     gateway_cli = (src / "hermes_cli" / "subcommands" / "gateway.py")
     cli_text = gateway_cli.read_text(encoding="utf-8") if gateway_cli.is_file() else ""
     report.add('"attach"' in cli_text and "--json" in cli_text, "cli gateway attach --json", "후보 CLI에 없음")
+    memory_cli = src / "hermes_cli" / "subcommands" / "memory.py"
+    memory_text = memory_cli.read_text(encoding="utf-8") if memory_cli.is_file() else ""
     machines = _machines_json_commands(src)
     for item in surface.get("cli", []):
         if item["argv"][0] == "machines":
             ok = item["argv"][1] in machines
             optional = "" if item["required"] else "(선택)"
             report.add(ok or not item["required"], f"cli {item['name']}", ("있음" if ok else "없음") + optional, always=True)
+        elif item["argv"][0] == "memory":
+            report.add(f'"{item["argv"][1]}"' in memory_text, f"cli {item['name']}", "후보 CLI에 없음")
     chat_launch = _module_file(src, "hermes_cli.chat_launch")
     report.add(chat_launch is not None and _defines(chat_launch, "hermes_command"), "cli hermes_command(argv)", "공개 hermes_command가 없음")
 
@@ -771,6 +777,161 @@ def run_agent_tools(api: Api, report: Report, workspace: Path, employee: str, bi
                 hook("verify")
 
 
+# -- 글 하나는 한 번만 실행 ------------------------------------------------------------------------------------------
+ADMISSION_PROFILE = "default"
+ADMISSION_WAIT_SECONDS = 180.0  # 느린 답(약 15초) 둘과 게이트웨이 재기동 뒤 첫 연결까지 넉넉한 상한
+
+
+def run_admission(plugin: Path, state_file: Path, stage: str, report: Report) -> None:
+    """HEJO가 끊긴 글을 같은 전달 번호로 다시 찾아 이어 듣는 근거(계약 2절)를 후보 Hermes에서 본다. 후보 가상 환경에서 돈다.
+
+    제품의 연결 계층(`GatewayPool`)만 쓰고 요청은 여기서 직접 만든다. `check-compat.sh`가 게이트웨이를 다시 켜는 사이에 단계를 나눠 부른다.
+    - `running`: 도는 중과 끝난 뒤의 다시 접수, 새 연결에서 이어 듣기. 끝에서 느린 글과 그 뒤에 선 글을 남긴다.
+    - `restarted`: 정상 종료 뒤 다시 켠 게이트웨이. 끝에서 같은 두 글을 새로 남긴다.
+    - `crashed`: 갑자기 꺼진 뒤 다시 켠 게이트웨이. 결과 모름을 풀면 뒤의 글만 실행된다.
+    """
+    import asyncio
+
+    sys.path.insert(0, str(plugin))
+    from hejo_app.auto_turns import finished_turns, pending_rows
+    from hejo_app.hermes_gateway import GatewayPool, RpcError
+
+    asyncio.run(_admission(GatewayPool, RpcError, pending_rows, finished_turns, state_file, stage, report))
+
+
+async def _admission(open_pool: Any, refusal: Any, pending_rows: Any, finished_turns: Any,
+                     state_file: Path, stage: str, report: Report) -> None:
+    import asyncio
+
+    saved = json.loads(state_file.read_text(encoding="utf-8")) if state_file.is_file() else {}
+    pool = open_pool()
+    heard: list[dict[str, Any]] = []
+
+    def text(number: str) -> str:
+        return ("[[slow]] " if number.startswith("dlv_compat_slow") else "") + "호환 검사 " + number
+
+    async def submit(number: str, body: str | None = None) -> dict[str, Any]:
+        params = {"session_id": stored, "text": body or text(number), "submission_id": number}
+        try:
+            return await pool.wait(pool.rpc(ADMISSION_PROFILE, "prompt.submit", params)) or {}
+        except refusal as exc:
+            return {"refused": exc.reason, "field": (exc.data or {}).get("field")}
+
+    async def look() -> dict[str, Any]:
+        return await pool.wait(pool.rpc(ADMISSION_PROFILE, "session.resume", {"session_id": stored, "omit_messages": False}))
+
+    async def until(check: Callable[[], Any]) -> Any:
+        """`check`가 참인 값을 줄 때까지 기다린다. 상한을 넘기면 None."""
+        end = time.monotonic() + ADMISSION_WAIT_SECONDS
+        while time.monotonic() < end:
+            value = check()
+            value = await value if asyncio.iscoroutine(value) else value
+            if value:
+                return value
+            await asyncio.sleep(0.3)
+        return None
+
+    def event(kind: str, admission: Any) -> bool:
+        return any(e.get("type") == kind and e.get("admission_id") == admission for e in list(heard))
+
+    def pending(snapshot: dict[str, Any], number: str) -> dict[str, Any]:
+        return next((row for row in pending_rows(snapshot).values() if row.get("input_id") == number), {})
+
+    def answered(snapshot: dict[str, Any], number: str) -> bool:
+        return any(turn.delivery == number and turn.status == "complete" and turn.text.strip() for turn in finished_turns(snapshot))
+
+    def asked(snapshot: dict[str, Any], number: str) -> int:
+        """대화 기록에서 이 글의 사용자 행 수. 두 번 실행하면 2가 된다."""
+        rows = [row for row in snapshot.get("messages") or [] if isinstance(row, dict) and row.get("role") == "user"
+                and not (row.get("display_metadata") or {}).get("model_only")]
+        return sum(text(number) in str(row.get("content")) for row in rows)
+
+    def refused(receipt: dict[str, Any]) -> bool:
+        return receipt.get("refused") == "admission_conflict" and receipt.get("field") == "request_id"
+
+    def shown(receipt: dict[str, Any]) -> str:
+        return "/".join(str(receipt.get(k)) for k in ("status", "outcome", "refused", "field"))
+
+    async def once_finished(number: str, when: str) -> None:
+        """끝난 글: 같은 내용이면 끝난 영수증, 다른 내용이면 거절이고 어느 쪽도 실행하지 않는다."""
+        same, other = await submit(number), await submit(number, "다른 내용")
+        report.add(same.get("status") == "terminal", f"다시 접수: {when} 끝난 글은 terminal 영수증", shown(same))
+        report.add(refused(other), f"다시 접수: {when} 내용이 다르면 admission_conflict(request_id)", shown(other))
+        await asyncio.sleep(2)  # 새로 실행했다면 대기 목록이나 기록에 나타날 시간
+        snapshot = await look()
+        report.add(asked(snapshot, number) == 1 and not pending(snapshot, number) and answered(snapshot, number),
+                   f"다시 접수: {when} 실행 1번, 답은 기록에 있음", f"사용자 행 {asked(snapshot, number)}개")
+
+    async def leave(slow: str, queued: str) -> None:
+        """느린 글을 돌리고 그 뒤에 글 하나를 세워 둔 채 끝낸다."""
+        admission = (await submit(slow)).get("admission_id")
+        started = await until(lambda: event("message.delta", admission))
+        waiting = await submit(queued)
+        report.add(bool(started) and waiting.get("status") == "queued", "다시 접수: 도는 글과 줄 선 글을 남김", shown(waiting))
+
+    try:
+        if stage == "running":
+            stored, _ = await pool.wait(pool.create_session(ADMISSION_PROFILE, "hejo-compat-admission", None))
+            state_file.write_text(json.dumps({"session": stored}), encoding="utf-8")
+        else:
+            stored = saved["session"]
+        await pool.wait(pool.subscribe(ADMISSION_PROFILE, stored, heard.append))
+        if stage == "running":
+            number = "dlv_compat_slow_a"
+            first = await submit(number)
+            admission = first.get("admission_id")
+            await until(lambda: event("message.delta", admission))
+            again, other = await submit(number), await submit(number, "다른 내용")
+            report.add(bool(admission) and again.get("admission_id") == admission, "다시 접수: 도는 중 같은 내용이면 같은 접수", shown(again))
+            report.add(refused(other), "다시 접수: 도는 중 내용이 다르면 admission_conflict(request_id)", shown(other))
+            pool.close()
+            pool, heard = open_pool(), []
+            _, snapshot = await pool.wait(pool.subscribe(ADMISSION_PROFILE, stored, heard.append))
+            row = pending(snapshot or {}, number)
+            report.add(row.get("status") == "started" and row.get("admission_id") == admission, "이어 듣기: 새 연결의 대기 목록에 도는 글", str(row.get("status")))
+            report.add(bool(await until(lambda: event("message.complete", admission))), "이어 듣기: 새 연결이 끝까지 받음", "완료 이벤트 없음")
+            await once_finished(number, "같은 게이트웨이에서")
+            await leave("dlv_compat_slow_b", "dlv_compat_c")
+        elif stage == "restarted":
+            await once_finished("dlv_compat_slow_a", "다시 켠 뒤")
+            receipts = [await submit(number) for number in ("dlv_compat_slow_b", "dlv_compat_c")]
+            print("OBSERVED 다시 접수: 정상 종료 때 돌던 글 " + shown(receipts[0]) + ", 줄 선 글 " + shown(receipts[1]), flush=True)
+
+            async def settled() -> dict[str, Any] | None:
+                snapshot = await look()
+                return snapshot if all(not pending(snapshot, n) and asked(snapshot, n) for n in ("dlv_compat_slow_b", "dlv_compat_c")) else None
+
+            snapshot = await until(settled) or await look()
+            for number, name in (("dlv_compat_slow_b", "돌던 글"), ("dlv_compat_c", "줄 선 글")):
+                report.add(asked(snapshot, number) == 1, f"다시 켠 뒤: {name}의 실행 1번",
+                           f"사용자 행 {asked(snapshot, number)}개, 대기 {pending(snapshot, number).get('status')}")
+            report.add(answered(snapshot, "dlv_compat_c"), "다시 켠 뒤: 줄 선 글의 답을 기록에서 찾음", "답 없음")
+            await leave("dlv_compat_slow_d", "dlv_compat_e")
+        else:
+            snapshot = await look()
+            lost = pending(snapshot, "dlv_compat_slow_d")
+            report.add(lost.get("status") == "unknown", "갑자기 꺼진 뒤: 돌던 글은 결과 모름(unknown)", str(lost.get("status")))
+            again = await submit("dlv_compat_slow_d")
+            report.add(again.get("admission_id") == lost.get("admission_id") and again.get("status") == "unknown",
+                       "갑자기 꺼진 뒤: 같은 번호로 다시 접수해도 새로 실행하지 않음", shown(again))
+            freed = await pool.wait(pool.rpc(ADMISSION_PROFILE, "prompt.resolve_unknown", {
+                "session_id": stored, "admission_id": lost.get("admission_id"),
+                "execution_generation": lost.get("execution_generation")})) or {}
+            report.add(freed.get("status") == "terminal", "갑자기 꺼진 뒤: 결과 모름 풀기(prompt.resolve_unknown)", shown(freed))
+
+            async def behind() -> dict[str, Any] | None:
+                snapshot = await look()
+                return snapshot if answered(snapshot, "dlv_compat_e") else None
+
+            snapshot = await until(behind) or await look()
+            report.add(answered(snapshot, "dlv_compat_e") and asked(snapshot, "dlv_compat_e") == 1, "갑자기 꺼진 뒤: 풀면 뒤의 글이 한 번 실행됨",
+                       f"사용자 행 {asked(snapshot, 'dlv_compat_e')}개")
+            report.add(asked(snapshot, "dlv_compat_slow_d") == 1 and not pending(snapshot, "dlv_compat_slow_d"),
+                       "갑자기 꺼진 뒤: 풀린 글은 다시 실행되지 않음", f"사용자 행 {asked(snapshot, 'dlv_compat_slow_d')}개")
+    finally:
+        pool.close()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -787,6 +948,10 @@ def main() -> int:
     scenario.add_argument("--head", action="store_true", help="헤드 전달만 확인")
     scenario.add_argument("--seed-cmd", default="", help="JSON 배열: 고객 세션 씨앗 명령(작업 폴더 경로가 마지막 인자로 붙는다)")
     sub.add_parser("attach", help="후보 가상 환경에서 gateway attach 종료 코드만 확인")
+    admission = sub.add_parser("admission", help="후보 가상 환경에서 같은 전달 번호의 다시 접수와 이어 듣기를 확인")
+    admission.add_argument("--plugin", required=True, type=Path)
+    admission.add_argument("--state", required=True, type=Path)
+    admission.add_argument("--stage", required=True, choices=("running", "restarted", "crashed"))
     validate_cmd = sub.add_parser("validate-params", help="자체 시험: 선언 파일의 표본 파라미터만 후보 OpenRPC로 검사")
     validate_cmd.add_argument("--hermes-src", required=True, type=Path)
     validate_cmd.add_argument("--surface", required=True, type=Path)
@@ -801,6 +966,9 @@ def main() -> int:
             return subprocess.run(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60).returncode
         if args.command in ("static", "validate-params"):
             run_static(args.hermes_src, args.surface, report)
+        elif args.command == "admission":
+            stage = "다시 접수 " + args.stage
+            run_admission(args.plugin, args.state, args.stage, report)
         else:
             stage = "HEJO 로그인"
             if not args.base.startswith(("http://127.0.0.1:", "http://localhost:")):

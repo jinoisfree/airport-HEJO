@@ -27,7 +27,7 @@ async def test_discover_reject_and_concurrent_revision(tmp_path, hermes_home, mo
             assert await env.ok(await env.post(API + "/discover", {"root": str(path)})) == {"candidates": [candidate]}
         for bad in (["relative"], ["/" + "a" * 1024], [str(file)], [str(link)], [str(hermes_home)],
                     [str(hermes_home / "hejo_app")], [str(folder), str(folder) + "/."], [str(folder)] * 9,
-                    [str(tmp_path / "missing")], ["\x00"], [None]):
+                    [str(tmp_path / "missing")], ["\x00"], [None], [[str(folder)]]):
             response = await env.put(API, {"revision": 0, "folders": [{"path": p, "enabled": True} for p in bad]})
             assert response.status_code == 400 and response.json()["error"]["code"] == "invalid"
         assert await env.ok(await env.get(API)) == initial
@@ -38,6 +38,50 @@ async def test_discover_reject_and_concurrent_revision(tmp_path, hermes_home, mo
         assert err["code"] == "revision_conflict" and err["details"] == {"revision": 1}
         saved = await env.ok(await env.get(API))
         assert saved["revision"] == 1 and saved["candidates"] == [] and saved["folders"][0]["state"] == "ok"
+
+
+@async_test
+async def test_saved_folders_stay_editable_after_they_disappear(tmp_path, hermes_home, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "config"))
+    one, two, kept = (tmp_path / name for name in ("one", "two", "kept"))
+    for root in (one, two, kept):
+        root.mkdir()
+
+    def row(path, enabled=True):
+        return {"path": str(path), "enabled": enabled}
+
+    async with make_env(hermes_home) as env:
+        await env.ok(await env.put(API, {"revision": 0, "folders": [row(one), row(two), row(kept)]}))
+        one.rmdir()
+        two.rmdir()
+        off = await env.ok(await env.put(API, {"revision": 1, "folders": [row(one), row(two), row(kept, False)]}))
+        assert [(f["path"], f["enabled"], f["state"]) for f in off["folders"]] == [
+            (str(one), True, "missing"), (str(two), True, "missing"), (str(kept), False, "ok")]
+        saved = await env.ok(await env.put(API, {"revision": 2, "folders": [row(two), row(kept, False)]}))
+        assert [f["path"] for f in saved["folders"]] == [str(two), str(kept)]
+        # 새로 넣는 없는 폴더(방금 뺀 것도 새것이다), 글자가 다른 저장된 폴더, 같은 폴더 두 번
+        for bad in ([row(two), row(tmp_path / "new")], [row(two), row(one)], [row(f"{two}/.")],
+                    [row(two), row(two)], [row(kept), row(f"{kept}/.")]):
+            response = await env.put(API, {"revision": 3, "folders": bad})
+            assert response.status_code == 400 and response.json()["error"]["code"] == "invalid"
+        assert await env.ok(await env.get(API)) == saved
+
+
+@async_test
+async def test_saved_folder_replaced_by_a_link_is_never_read(tmp_path, hermes_home, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "config"))
+    root, private = tmp_path / "memory", hermes_home / "private"
+    root.mkdir()
+    private.mkdir()
+    (private / "a.md").write_text("가상")
+    async with make_env(hermes_home) as env:
+        body = {"folders": [{"path": str(root), "enabled": True}]}
+        await env.ok(await env.put(API, {"revision": 0, **body}))
+        root.rmdir()
+        root.symlink_to(private)
+        saved = await env.ok(await env.put(API, {"revision": 1, **body}))
+        assert [(f["path"], f["state"], f["count"]) for f in saved["folders"]] == [(str(root), "unreadable", 0)]
+        assert (await env.ok(await env.get(API + "/items")))["items"] == []
 
 
 @async_test

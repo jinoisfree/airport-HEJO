@@ -127,7 +127,7 @@ async def test_result_photo_is_taken_after_the_delegated_turn_is_done(hermes_hom
 @async_test
 async def test_recovered_worker_turn_reports_once(hermes_home, monkeypatch, completion):
     """직원 연결 종료부터 재생 판정과 위임 보고까지 연결한다. 게이트웨이 응답만 대체한다."""
-    monkeypatch.setattr("hejo_app.adapter.RECONNECT_BACKOFF_SECONDS", (0,))
+    monkeypatch.setattr("hejo_app.adapter.WATCH_BACKOFF_SECONDS", (0,))
     original, replacement = Connection("atlas", None), Connection("atlas", None)
     methods = []
     tool = dict(name="hejo_vault_wait", tool_id="w")

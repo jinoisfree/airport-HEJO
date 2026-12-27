@@ -267,7 +267,12 @@ final class VoiceBench {
         if connected { model.update(context: context()) }
     }
 
-    var engine: FakeVoiceEngine { engines.last! }
+    /// 엔진이 아직 없으면 이 시험만 실패로 적고 빈 엔진을 준다. `try? #require`는 실패를 적지 않는다.
+    var engine: FakeVoiceEngine {
+        if let engine = engines.last { return engine }
+        Issue.record("통화 엔진이 만들어지지 않았다")
+        return FakeVoiceEngine()
+    }
 
     func context(
         connection: UUID? = nil, key: String = "MARK-server", head: String? = VoiceBench.head,

@@ -51,7 +51,22 @@ function notify(listeners, value) {
   }
 }
 
-export function createSession({ api, store, createEventStream }) {
+/** 다시 이어질 때마다 서버의 판을 보고, 바뀌었으면 판마다 한 번 묻는다. `readVersion`은 지금 판이고, 읽지 못했으면 null이다. */
+export function watchVersion({ store, session, ui, readVersion, reopen }) {
+  let known = null;
+  async function check() {
+    const version = await readVersion();
+    if (version === null || version === known) return;
+    const isNew = known !== null;
+    if (isNew && store.get().confirm) return; // 떠 있는 확인 창을 닫지 않는다. 다음에 이어질 때 묻는다
+    known = version;
+    if (isNew && await ui.confirm({ title: '새 판이 있어요', body: '다시 열면 보내지 않은 글은 사라져요.', action: '다시 열기' })) reopen();
+  }
+  session.onLive(check);
+  check();
+}
+
+export function createSession({ api, store, ui, window, createEventStream }) {
   const liveListeners = new Set();
   const eventListeners = new Set();
   const forgetListeners = new Set();
@@ -92,6 +107,7 @@ export function createSession({ api, store, createEventStream }) {
   let listTimer = null;
   let foundRun = 0;
   let unsure = new Map();    // 응답을 잃은 승인: 대기 id → {topicId, error}
+  let offered = '';          // 지워진 주제의 글 가운데 확인 창에 떠 있는 것
 
   const patch = (values) => store.update((state) => ({ ...state, ...values }));
   const patchChat = (values) => store.update((state) => ({ ...state, chat: { ...state.chat, ...values } }));
@@ -123,6 +139,7 @@ export function createSession({ api, store, createEventStream }) {
     stopListTimer();
     foundRun += 1;
     unsure = new Map();
+    offered = '';
     store.update(clearPrivate);
     notify(forgetListeners);
   }
@@ -501,9 +518,14 @@ export function createSession({ api, store, createEventStream }) {
       return false;
     }
     const page = { ...value, items: value.items.filter((item) => !deleted.has(item.id)) };
+    const { drafts, sends } = store.get();
+    const written = [...new Set([...Object.keys(drafts), ...sends.map((item) => item.topicId)])]
+      .filter((id) => [projectId, undefined].includes(topicOf(id)?.project_id));
     store.update((state) => mergeTopicPage(state, projectId, page, mode, events, openTopic));
     const { topics, topicId } = store.get();
     openTopic = topics.items.find((item) => item.id === topicId) || openTopic;
+    // 다른 기기에서 지운 주제는 목록에서만 빠진다. 거기에 쓰던 글이 있으면 지워졌는지 읽어 본다.
+    if (topics.complete) for (const id of written) if (!topics.items.some((item) => item.id === id)) act(id, () => api.topic(id));
     return true;
   }
 
@@ -902,15 +924,19 @@ export function createSession({ api, store, createEventStream }) {
       isDeleted = isGone(check.error);
     }
     if (!isDeleted) return outcome(result);
-    dropTopic(id);
+    dropTopic(id, { isMine: true });
     return { ok: true, error: null };
   });
 
-  /** 지워진 주제를 어디서나 뺀다. 삭제에는 이벤트가 없어 지운 기기와 404를 받은 기기가 각자 한다. 열려 있었다면 첫 주제로 간다. */
-  function dropTopic(id) {
+  /**
+   * 지워진 주제를 어디서나 뺀다. 삭제에는 이벤트가 없어 지운 기기와 404를 받은 기기가 각자 한다. 열려 있었다면 첫 주제로 간다.
+   * 이 화면에서 지운 것(`isMine`)이 아니면 거기에 쓰던 글을 보인다.
+   */
+  function dropTopic(id, { isMine = false } = {}) {
     if (deleted.has(id)) return;
     deleted.add(id);
-    const { topicId, chat } = store.get();
+    const { topicId, chat, drafts, sends } = store.get();
+    const texts = [...sends.filter((item) => item.topicId === id), drafts[id]].map((item) => item?.text.trim()).filter(Boolean);
     const isOpen = topicId === id;
     const kept = recent.get(id);
     const topic = topicOf(id);
@@ -918,11 +944,29 @@ export function createSession({ api, store, createEventStream }) {
     replies.delete(id);
     store.update((state) => forgetMessages(removeTopic(state, id), (isOpen ? chat : kept?.chat)?.items || []));
     notify(goneListeners, id);
+    if (!isMine && texts.length) offerText(texts.join('\n\n'));
     if (topic) refreshProject(topic.project_id);
     if (!isOpen) return;
     leaveTopic();
     if (store.get().projectId === null) openStart();
     else openFirst();
+  }
+
+  /** 지워진 주제에 쓰던 글과 못 보낸 글. 확인 창에만 있고, 닫으면 버린다. 답하기 전에 또 오면 이어 붙여 한 창에 보인다. */
+  async function offerText(text) {
+    const shown = offered ? `${offered}\n\n${text}` : text;
+    offered = shown;
+    const agreed = await ui.confirm({ title: '주제가 지워졌어요', body: `닫으면 쓰던 글이 사라져요.\n\n${shown}`, action: '쓰던 글 복사' });
+    if (offered !== shown) return; // 이어 붙인 창이 대신한다
+    offered = '';
+    if (!agreed) return;
+    try {
+      await window.navigator.clipboard.writeText(shown);
+      ui.toast('쓰던 글을 복사했어요.');
+    } catch {
+      ui.toast('쓰던 글을 복사하지 못했어요.', { tone: 'error' });
+      return offerText(shown);
+    }
   }
 
   const interrupt = (topicId) => once(`stop ${topicId}`, async () => outcome(await act(topicId, () => api.interrupt(topicId))));

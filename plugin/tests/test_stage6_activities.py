@@ -259,7 +259,7 @@ async def test_complete_without_start_creates_one_finished_activity(hermes_home)
 @pytest.mark.parametrize("complete, message_state, activity_state", [
     (Complete(), "completed", "done"),
     (Complete(status="error", error="모델 오류"), "failed", "failed"),
-    (Complete(status="interrupted"), "cancelled", "failed"),
+    (Complete(status="interrupted"), "failed", "failed"),
 ])
 @async_test
 async def test_running_activities_are_closed_before_message_completed(hermes_home, complete, message_state, activity_state):
@@ -282,7 +282,7 @@ async def test_running_activities_are_closed_before_message_completed(hermes_hom
 
 
 @async_test
-async def test_hermes_errors_and_plugin_restart_also_close_running_activities(hermes_home):
+async def test_running_activities_close_on_a_hermes_error_and_when_the_answer_ends_after_a_restart(hermes_home):
     from hejo_app.runner import HermesUnavailable
     from fake_hermes import Raise
 
@@ -295,16 +295,15 @@ async def test_hermes_errors_and_plugin_restart_also_close_running_activities(he
         (reply,) = await agent_replies(env, tid)
         assert reply["state"] == "failed" and [(a["name"], a["state"]) for a in reply["activities"]] == [("terminal", "failed")]
 
-        # 플러그인이 다시 시작될 때 끝나지 못한 답의 열린 활동도 닫힌다(복구)
         gate = Gate()
         fake.script("mira", ToolStart("t2", "web_search", "q"), Wait(gate), Complete())
-        sent = await ok_message(env, tid, text="b", to=["mira"])
+        await ok_message(env, tid, text="b", to=["mira"])
         await wait_for(lambda: env.runtime.store.scalar("SELECT COUNT(*) FROM message_activities WHERE state = 'running'") == 1)
-        reply_id = env.runtime.store.scalar("SELECT reply_message_id FROM deliveries WHERE id = ?", (sent["deliveries"][0]["id"],))
-        await env.runtime.engine.shutdown()  # 취소로 닫히는 경로
-        row = env.runtime.store.one("SELECT state FROM message_activities WHERE message_id = ?", (reply_id,))
-        assert row["state"] == "failed"
-        assert env.runtime.store.scalar("SELECT state FROM messages WHERE id = ?", (reply_id,)) == "cancelled"
+    async with make_env(hermes_home, fake=fake) as env:
+        gate.open()
+        await env.idle()
+        reply = (await agent_replies(env, tid))[-1]
+        assert reply["state"] == "completed" and {(a["name"], a["state"]) for a in reply["activities"]} == {("web_search", "done")}
 
 
 @async_test

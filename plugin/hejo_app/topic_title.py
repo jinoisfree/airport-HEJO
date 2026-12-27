@@ -4,7 +4,7 @@
 
 - 임시 제목(`derive_title`): 시작 경로가 입력 글 첫 줄의 앞 `TOPIC_DERIVED_TITLE_MAX_CHARS`자로 정한다.
 - '제목 대기' 표시(`meta` 키 `topic_title_pending:<topic_id>`, 값 `"1"`)의 쓰기·확인·지우기.
-- 첫 전달 제목 안내 문구(`GUIDE_TEXT`)와 붙이는 조건(`guide_needed`).
+- 제목 안내 문구(`GUIDE_TEXT`)와 붙이는 조건(`guide_needed`).
 - 표식 줄 판정(`scan_mark`, 순수 함수)과 조각 보류(`MarkStream`): 스트리밍 중 표식 줄이 `message.delta`·저장 본문에 나타나지 않게
   표식인지 아닌지 정해질 때까지 답의 앞부분만 붙잡아 둔다.
 - 제목 적용(`apply_title`): 표시 확인 → 제목 쓰기 → 표시 지우기를 `await` 없이 한 트랜잭션으로 한다(표시가 있을 때 한 번만).
@@ -30,7 +30,7 @@ MARK_OPEN = "[[주제:"
 MARK_CLOSE = "]]"
 
 GUIDE_TEXT = "\n".join([
-    f"{GUIDE_MARKER} 이 대화의 첫 답에만 해당합니다.",
+    f"{GUIDE_MARKER} 이번 답에만 해당합니다.",
     f"답의 맨 첫 줄에 {MARK_OPEN} 제목{MARK_CLOSE} 한 줄을 쓰세요. 제목은 이 대화의 주제를 20자 안팎으로 줄인 말입니다.",
     "그 줄은 화면에 보이지 않습니다. 다음 줄부터 평소대로 답하세요.",
 ])
@@ -71,15 +71,15 @@ def clear_project(store: Store, project_id: str) -> None:
 
 # -- 안내 ----------------------------------------------------------------------------------------------------
 def guide_needed(store: Store, topic_id: str, user_message: Any) -> bool:
-    """전달을 시작할 때(재시도 포함): 표시가 있고, 그 전달의 사용자 메시지가 주제의 첫 메시지이며, 주제가 보관되지 않았다.
-    서식 안내 설정과 무관하고 제목 글자를 비교하지 않는다."""
+    """전달을 시작할 때(재시도 포함): 표시가 있고, 그 전달의 사용자 메시지가 주제의 첫째나 둘째 사용자 글이며, 주제가 보관되지 않았다.
+    첫 답에 제목이 없었으면 둘째에서 한 번 더 부탁한다. 서식 안내 설정과 무관하고 제목 글자를 비교하지 않는다."""
     if not is_pending(store, topic_id):
         return False
     topic = store.one("SELECT archived FROM topics WHERE id = ?", (topic_id,))
     if topic is None or topic["archived"]:
         return False
-    first = store.scalar("SELECT MIN(seq) FROM messages WHERE topic_id = ?", (topic_id,))
-    return first is not None and user_message["seq"] == first
+    return store.scalar("SELECT COUNT(*) FROM messages WHERE topic_id = ? AND author_kind = 'user' AND seq < ?",
+                        (topic_id, user_message["seq"])) < 2
 
 
 def with_guide(context_block: str | None) -> str:

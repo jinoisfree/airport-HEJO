@@ -1,6 +1,7 @@
 // 브라우저 조작 창(맥 BrowserHelpPreview). 그림은 canvas에만 그린다. 보내는 차례와 실패의 판단은 securescreen.js가 한다.
 import { h, icon } from '../dom.js';
 import { placeOf, pointIn } from '../securescreen.js';
+import { createTyping } from './composer.js';
 
 const DRAG_PX = 10;
 const SCROLL_MAX = 800;
@@ -31,8 +32,6 @@ function mount(body, arg, deps) {
   let isFinishing = false;
   let isArmed = false;
   let armTimer = null;
-  let isComposing = false;
-  let hasLeftover = false;  // 조합 중에 보냈다. 늦게 확정된 글자가 다음 글에 들어오면 버린다
 
   const statusText = h('span');
   const origin = h('span', { class: 'securescreen-origin', testid: 'screen-origin' });
@@ -45,10 +44,11 @@ function mount(body, arg, deps) {
   const error = h('p', { class: 'securescreen-error', testid: 'screen-error', role: 'alert', hidden: true });
   const stage = h('div', { class: 'securescreen-stage' }, canvas, loading, confirm, ended, h('div', { class: 'securescreen-busy' }), error);
 
-  const field = h('input', {
-    class: 'securescreen-text', testid: 'screen-text', type: 'text', maxlength: 64, placeholder: '입력칸을 누른 뒤 글자 보내기', 'aria-label': '화면에 보낼 글자',
-    autocomplete: 'one-time-code', autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false', enterkeyhint: 'send',
+  const field = h('textarea', {
+    class: 'securescreen-text', testid: 'screen-text', rows: 1, placeholder: '입력칸을 누른 뒤 글자 보내기', 'aria-label': '화면에 보낼 글자',
+    autocomplete: 'one-time-code', autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false', enterkeyhint: 'enter',
   });
+  const typing = createTyping(field);
   const sendButton = h('button', { class: 'btn btn-primary press', type: 'submit', testid: 'screen-send' }, '보내기');
   const form = h('form', { class: 'securescreen-form' }, field, sendButton);
   const keys = KEYS.map(([key, label, name]) => h('button', {
@@ -155,29 +155,18 @@ function mount(body, arg, deps) {
 
   // ---- 글자 ----
 
-  /** 입력칸의 글자를 꺼내고 바로 비운다. 조합 중이면 먼저 확정한다. */
-  function take() {
-    if (isComposing) {
-      field.blur();
-      field.focus({ preventScroll: true });
-      isComposing = false;
-      hasLeftover = true;
-    }
-    const { value } = field;
-    field.value = '';
-    return value;
-  }
-
   form.addEventListener('submit', (event) => {
     event.preventDefault();
-    if (isLive() && field.value) screen.text(take());
+    if (isLive()) {
+      typing.commit();
+      if (screen.text(field.value)) typing.write('');
+    }
     renderSend();
   });
-  field.addEventListener('compositionstart', () => { isComposing = true; hasLeftover = false; });
-  field.addEventListener('compositionend', () => { isComposing = false; });
+  field.addEventListener('compositionstart', typing.start);
+  field.addEventListener('compositionend', typing.end);
   field.addEventListener('input', (event) => {
-    if (hasLeftover && /composition/i.test(event.inputType || '')) field.value = '';
-    hasLeftover = false;
+    typing.input(event.inputType);
     renderSend();
   });
   // 버튼을 눌러도 초점이 입력칸에 남아 키보드가 닫히지 않는다.
@@ -242,7 +231,7 @@ function mount(body, arg, deps) {
     clearTimeout(armTimer);
     for (const off of offs) off();
     draw(null);
-    field.value = '';
+    typing.write('');
     const view = store.get().secureScreen;
     const isLeft = view?.id === id && view.state !== 'ended';
     screen.close();

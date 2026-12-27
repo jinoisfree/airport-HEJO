@@ -29,6 +29,7 @@ from ..constants import (
     HEAD_WAKE_RETRY_MINUTES,
     HEAD_WAKE_TEXT_MAX_CHARS,
 )
+from ..ids import new_id
 from ..routing import flight_code
 from .recall import KIND_NAMES
 from .types import STATUS_REMOVED, MemoryStoreP, Reminder, ScopeP
@@ -57,6 +58,7 @@ class WakeRequest:
     memory_ids: tuple[str, ...]
     counted: bool       # 부탁하지 않은 항목이 하나라도 있다(오늘 한도에 센다)
     day: str            # `HEAD_TIMEZONE` 날짜(YYYY-MM-DD)
+    text: str | None = None  # 있으면 AI 없이 이 글을 그대로 남긴다(**정해진 글**)
 
 
 WakePoster = Callable[[WakeRequest], "str | None"]
@@ -144,28 +146,31 @@ class Reminders:
         return None
 
     # -- 틱 ------------------------------------------------------------------------------------------------------------
+    def quiet(self, now: datetime | None = None) -> bool:
+        """지금이 조용한 시간인가."""
+        settings = self.mem.proactive_settings()
+        return in_quiet(in_zone(now or self.clock.now(), HEAD_TIMEZONE), settings.quiet_start, settings.quiet_end)
+
     def tick(self, now: datetime | None = None) -> str | None:
-        """한 번의 틱. 정산을 먼저 하고, 시작 조건을 모두 만족하면 고른 항목으로 깨우기 전달 한 건을 만든다(그 전달 id)."""
+        """한 번의 틱. 정산을 먼저 하고, 시작 조건을 모두 만족하면 고른 항목으로 깨우기 전달 한 건을 만든다(그 전달 id).
+        시도 한도에 닿은 부탁한 알림이 있으면 그것부터 AI 없이 보낸다. 도구 관문과 다시 시도 간격은 AI 턴의 조건이라 보지 않는다."""
         now = now or self.clock.now()
         self._settle_all(now)
         head = self.scope.head()
         if not head:
             return None
         settings = self.mem.proactive_settings()
-        if not settings.enabled:
+        if not settings.enabled or self.quiet(now) or self.mem.wake_active():
             return None
-        local = in_zone(now, HEAD_TIMEZONE)
-        if in_quiet(local, settings.quiet_start, settings.quiet_end):
+        due = format_ts(now)
+        day = in_zone(now, HEAD_TIMEZONE).strftime("%Y-%m-%d")
+        spent = self._pick(due, True, HEAD_WAKE_MAX_ATTEMPTS)
+        if spent:
+            return self.post(WakeRequest(new_id("note"), tuple(r.memory_id for r in spent), False, day, self._plain(spent)))
+        if not self.guard_ready(head) or self._retry_waiting(now):
             return None
-        if not self.guard_ready(head):
-            return None
-        if self._retry_waiting(now):
-            return None
-        if self.mem.wake_active():
-            return None
-        day = local.strftime("%Y-%m-%d")
         requested_only = self.mem.wake_day(day) >= settings.daily_limit
-        picked = self._pick(format_ts(now), requested_only)
+        picked = self._pick(due, requested_only)
         _, picked = self._compose(picked)
         if not picked:
             return None
@@ -181,14 +186,14 @@ class Reminders:
         sources = self.mem.sources_of([r.memory_id for r in items])
         return [r for r in items if self.scope.visible(r.item, sources.get(r.memory_id, ()))]
 
-    def _pick(self, now: str, requested_only: bool) -> list[Reminder]:
+    def _pick(self, now: str, requested_only: bool, min_attempts: int = 0) -> list[Reminder]:
         out: list[Reminder] = []
         after: tuple | None = None
         while len(out) < HEAD_WAKE_MAX_ITEMS:
             page = self.mem.reminders_due(now, requested_only, after, HEAD_WAKE_PAGE)
             if not page:
                 break
-            for r in self._visible(page):
+            for r in self._visible([r for r in page if r.attempts >= min_attempts]):
                 out.append(r)
                 if len(out) >= HEAD_WAKE_MAX_ITEMS:
                     break
@@ -207,6 +212,15 @@ class Reminders:
         except ValueError:
             return ""
         return local.strftime("%Y-%m-%d %H:%M" if time else "%Y-%m-%d")
+
+    def _plain(self, reminders: list[Reminder]) -> str:
+        """부탁한 알림의 정해진 글: 알리기로 한 때와 적어 둔 내용 그대로."""
+        lines = ["부탁하신 알림이에요."]
+        for r in reminders:
+            assert r.item is not None
+            lines.append(f"- {self.mask(r.item.line)} ({self._date(r.due_at, time=True)})")
+            lines += ["  " + row for row in self.mask(r.item.body or "").strip().splitlines()]
+        return "\n".join(lines)
 
     def _block(self, n: int, r: Reminder) -> str:
         item = r.item

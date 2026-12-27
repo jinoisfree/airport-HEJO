@@ -53,11 +53,9 @@ def late(first, result, **times):
 
 
 def cut(mark, done, **times):
-    """재시작으로 끊긴 질문. 원래 답은 빈 중단 표시이고 진짜 답은 후속 전달에 있다."""
-    rec = record([start(1, "a"), complete(done, "a", mark)], 1, [("d1",), ("d2", mark)],
-                 {"d1": row(0, 7, state="failed", error="interrupted"), "d2": row(7.1, 11, "d1")}, ["d1"], **times)
-    rec["messages"][1]["state"] = "cancelled"
-    return {**rec, "left": ["running"]}
+    """재시작으로 끊긴 질문. 다시 켠 HEJO가 이어 들어 원래 전달의 답 하나로 끝난다."""
+    return {**record([start(1, "a"), complete(done, "a", mark)], 1, [("d1", mark)], {"d1": row(0, 11)}, ["d1"], **times),
+            "left": ["running"]}
 
 
 def automation(at, *keys):
@@ -229,12 +227,23 @@ class JudgeTests(unittest.TestCase):
         self.fails("F8", lambda rec: rec["times"].update(again=float("inf")), follow.UNMET)  # 다시 켰지만 듣지 않았다
 
     def test_question_cut_by_restart(self):
-        self.fails("F9", self.lose("d2"), "다시 켠 뒤 끝난 질문: Hermes의 차례는 끝났으나 답이 뜨지 않음")
-        self.fails("F9", self.lose("d2"), "꺼진 사이 끝난 질문: Hermes의 차례는 끝났으나 답이 뜨지 않음")
-        self.fails("F9", lambda rec: rec["deliveries"]["d1"].update(state="done", error=None), "중단으로 닫히지 않음(done)")
-        self.fails("F9", lambda rec: rec["messages"][1].update(marks=["HEJO_F9_RESULT"]), "빈 중단 표시 하나가 아님")
-        self.fails("F9", lambda rec: rec["also"]["messages"].append(dict(rec["also"]["messages"][-1], id="again")), "2번 뜸")
-        self.fails("F9", lambda rec: rec.update(left=["failed"]), follow.UNMET)  # 정상 종료로 닫힘
+        def closed_by_restart(rec):  # 재시작이 원래 전달을 닫고 답은 후속 전달로 떴다
+            rec["deliveries"].update(d1=row(0, 7, state="failed", error="interrupted"), d2=row(7.1, 11, "d1"))
+            rec["messages"].append(dict(rec["messages"][-1], id="again", delivery="d2"))
+            rec["messages"][1].update(state="cancelled", marks=[])
+
+        self.fails("F9", closed_by_restart, "다시 켠 뒤 끝난 질문: 전달이 failed(interrupted)")
+        self.fails("F9", lambda rec: closed_by_restart(rec["also"]), "꺼진 사이 끝난 질문: 전달이 failed(interrupted)")
+        self.fails("F9", lambda rec: rec["deliveries"]["d1"].update(state="running"), "전달이 running")
+        self.fails("F9", lambda rec: rec["messages"][1].update(marks=[]), "빈 답으로 닫힘")
+        self.fails("F9", lambda rec: rec["also"]["messages"].append(dict(rec["also"]["messages"][-1], id="again")), "답이 하나가 아님")
+
+        def answered_twice(rec):  # 이어 들은 답이 후속 답으로 한 번 더 떴다
+            rec["deliveries"]["d2"] = row(8, 11, "d1")
+            rec["messages"].append(dict(rec["messages"][-1], id="again", delivery="d2"))
+
+        self.fails("F9", answered_twice, "메시지 수가 다름(내 글 1/1, 답 2/1)")
+        self.fails("F9", lambda rec: rec.update(left=["failed"]), follow.UNMET)  # 내려가면서 닫힘
         self.fails("F9", lambda rec: rec["times"].update(back=11), follow.UNMET)
         self.fails("F9", lambda rec: rec["also"]["raw"][1].update(at=7.5), follow.UNMET)
         self.fails("F9", lambda rec: (rec["times"].clear(), rec.update(left=[])), follow.UNMET)  # 내리지 못함

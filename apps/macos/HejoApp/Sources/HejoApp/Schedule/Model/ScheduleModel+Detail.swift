@@ -40,9 +40,11 @@ extension ScheduleModel {
     private func alert(_ entry: ScheduleEntry) -> ScheduleDetailState.Alert? {
         let status = entry.status
         guard let problem = status.problem else { return nil }
-        // 실행 번호가 없는 문제는 마지막 실행의 결과가 아니라 일정이나 실행기의 문제다.
-        guard status.executionID != nil || status.last?.isProblem == true, status.condition != .broken, let mark = status.last
-        else { return .init(mark: status.condition == .broken ? .failed : .missed, at: nil, detail: problem, canSkip: false) }
+        // 실행 번호가 없는 문제는 마지막 실행의 결과가 아니라 일정이나 실행기, 결과 가져오기의 문제다.
+        guard status.executionID != nil || status.last?.isProblem == true, status.condition != .broken, let mark = status.last else {
+            let mark: ScheduleMark = status.condition == .broken ? .failed : entry.job?.lastFireError != nil ? .missed : .undelivered
+            return .init(mark: mark, at: nil, detail: problem, canSkip: false)
+        }
         return .init(mark: mark, at: status.lastAt, detail: problem, canSkip: status.executionID != nil && mark != .needsAnswer)
     }
 

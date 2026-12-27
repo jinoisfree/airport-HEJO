@@ -93,6 +93,14 @@ def test_prompt_full_says_rewrite_from_scratch(mem, topic):
     assert "#1 사용자→mira:\n처음 글" in text
 
 
+def test_prompt_draft_takes_the_place_of_stored_summary(mem, topic):
+    stored = mem.add(kind="topic_summary", line="저장된 요약", body="저장된 본문", project_id=topic.project_id, topic_id=topic.id)
+    text = Summarizer(mem, keep).prompt(topic, [msg(topic, 3, "다음 글")], draft=up("들고 있는 요약", "들고 있는 본문"))
+    assert "[현재 요약]\n들고 있는 요약\n들고 있는 본문\n" in text
+    assert "저장된 요약" not in text and "저장된 본문" not in text
+    assert mem.get(stored.id) == stored                    # 저장된 요약은 바뀌지 않는다
+
+
 def test_retry_prompt():
     assert Summarizer.RETRY_PROMPT.startswith("앞의 답은 형식이 맞지 않습니다. JSON 하나만")
 

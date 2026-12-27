@@ -26,6 +26,7 @@ struct MockRequest: Sendable {
     let path: String
     let query: [String: String]
     let host: String?
+    let cookie: String?
     let body: Data
 
     /// 플러그인 마운트(`/api/plugins/hejo_app`)를 뺀 경로. 마운트 밖이면 경로 그대로.
@@ -73,6 +74,8 @@ final class MockGate: @unchecked Sendable {
 
 final class MockHejoServer: HTTPTransport, @unchecked Sendable {
     static let mount = "/api/plugins/hejo_app"
+    /// 이 서버의 DB. 앱은 이 값이 같은 개발실을 함께 비우므로, 나란히 도는 시험끼리 겹치지 않게 서버마다 다르다.
+    let epoch = UUID().uuidString
     typealias Responder = @Sendable (MockRequest) -> MockReply
 
     private let lock = NSLock()
@@ -165,6 +168,6 @@ final class MockHejoServer: HTTPTransport, @unchecked Sendable {
         for item in items { query[item.name] = item.value ?? "" }
         return MockRequest(
             method: method ?? request.httpMethod ?? "GET", path: url?.path ?? "", query: query, host: url?.host,
-            body: request.httpBody ?? Data())
+            cookie: request.value(forHTTPHeaderField: "Cookie"), body: request.httpBody ?? Data())
     }
 }

@@ -32,7 +32,8 @@ GUIDE_TEXT = "\n".join([
 ])
 FILE_LINE = (
     '- 이번 답에서 작업 폴더에 만들거나 고친 파일은 여는 줄을 ````hejo-artifact id="report" type="file" title="보고서" path="out/report.pdf"로 쓰고 '
-    f"안을 비운 채 닫습니다. path는 작업 폴더 기준 상대 경로, 형식은 pdf·xlsx·docx·csv·txt·md·png·jpg·jpeg, 한 답에 {ARTIFACT_FILES_PER_REPLY_MAX}개까지입니다."
+    f"안을 비운 채 닫습니다. path는 작업 폴더 기준 상대 경로, 형식은 pdf·xlsx·docx·csv·txt·md·png·jpg·jpeg, 한 답에 {ARTIFACT_FILES_PER_REPLY_MAX}개까지입니다. "
+    "작업 폴더 밖에 만든 파일은 `cp`로 작업 폴더에 복사한 뒤 냅니다(`mv`·`cp -p`는 쓰지 않습니다). hwp는 PDF로 바꿔 냅니다."
 )
 assert len(f"{GUIDE_TEXT}\n{FILE_LINE}".splitlines()) <= ARTIFACT_GUIDE_MAX_LINES
 

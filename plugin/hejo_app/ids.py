@@ -23,6 +23,7 @@ PREFIXES = {
     "app_open": "opn_",
     "sms_card": "smc_",
     "sms_wake": "swk_",
+    "note": "note_",
 }
 
 

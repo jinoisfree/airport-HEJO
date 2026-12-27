@@ -1263,6 +1263,55 @@ extension VaultApprovalTests {
         #expect(entryHeight(model) == 0)
     }
 
+    /// 카드는 누르는 순간 목록에서 빠져 사라진다. 그래도 결정은 한 번 전송되고, 쉬지 않고 두 번 눌러도 한 번이다.
+    @Test(arguments: [("허용", "approve", false, 1), ("거절", "deny", false, 1), ("허용", "approve", false, 2),
+                      ("거절", "deny", false, 2), ("허용", "approve", true, 1), ("거절", "deny", true, 1)])
+    func consentCardSendsItsDecisionOnce(title: String, decision: String, inSheet: Bool, presses: Int) async throws {
+        let (model, server, signer, cleanup) = try await singleRequestScene()
+        defer { model.shutdown(); cleanup() }
+        let state = model.vaultApproval
+        let pending = try Self.consentPending(Self.consentFields(expires: Int(Date().timeIntervalSince1970) + 600))
+            .replacingOccurrences(of: "atlas", with: "default")
+        let result = Self.consentResult(decision == "approve" ? "approved" : "denied", decision == "approve" ? "succeeded" : "not_started")
+        server.plugin("POST", "/vault") { request in
+            switch request.json["action"] {
+            case .string("approval.pending"): .ok(#"{"registered":true,"items":[]}"#)
+            case .string("approval.pending.v2"): .ok(pending)
+            case .string("approval.decide.v2"): .ok(result)
+            default: .error(400, code: "invalid_request")
+            }
+        }
+        await state.refresh(client: try #require(model.pluginClient), head: "default")
+        try #require(state.items.map(\.id) == ["consent"])
+        let window = RowInteraction.show(VaultApprovalEntry(model: model, style: inSheet ? .full : .requestsOnly).frame(width: 600),
+                                         size: CGSize(width: 640, height: 600))
+        defer { RowInteraction.close(window) }
+        let target = inSheet ? try await openSheet(window, "chat.vault.limits") : window
+        try #require(await waitUntil(timeout: .seconds(10)) { self.button(window, title) != nil }, "\(title) 버튼")
+        try await Task.sleep(for: .milliseconds(400))
+
+        // 응답을 붙잡아, 카드가 사라진 뒤에도 보내기가 남아 있는지 본다.
+        let gate = server.gate("POST", "/vault")
+        let frame = try #require(button(window, title)).frame
+        let point = target.convertPoint(fromScreen: CGPoint(x: frame.midX, y: frame.midY))
+        for _ in 0..<presses {
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                target.sendEvent(try #require(NSEvent.mouseEvent(
+                    with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: target.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0)))
+            }
+        }
+        #expect(await waitUntil(timeout: .seconds(10)) { state.busy && self.button(window, title) == nil })
+        gate.open()
+        #expect(await waitUntil(timeout: .seconds(10)) { state.consentOutcome != nil && !state.busy })
+        #expect(state.consentOutcome?.text == (decision == "approve" ? "카드 입력 허용됨" : "거절됨"))
+        #expect(await signer.calls.filter { $0.hasPrefix("consent-") } == ["consent-\(decision)"])
+        let sent = server.sent("POST", "/vault").filter { $0.json["action"] == .string("approval.decide.v2") }
+        #expect(sent.count == 1)
+        guard case .object(let params)? = sent.first?.json["params"] else { Issue.record("결정 요청 형식 오류"); return }
+        #expect(params["decision"] == .string(decision))
+    }
+
     @Test func approvalAccessNeedsAllFourConditions() async throws {
         for bits in 0..<16 {
             func on(_ bit: Int) -> Bool { bits & (1 << bit) != 0 }

@@ -15,13 +15,13 @@ struct ScheduleStatusTests {
     }
 
     private static func status(
-        seen: String? = nil, topic: String? = nil, needsAnswer: Bool = false, _ edit: (inout ScheduleJob) -> Void
+        seen: String? = nil, topic: String? = nil, unread: String? = nil, needsAnswer: Bool = false, _ edit: (inout ScheduleJob) -> Void
     ) -> ScheduleStatus {
         let link = ScheduleLink(profile: "atlas", jobID: "a1b2c3d4e5f6", name: "아침 브리핑", destination: topic == nil ? .none : .topic,
-                                topicID: topic, seenExecutionID: seen)
+                                topicID: topic, seenExecutionID: seen, unreadSince: unread)
         var job = ScheduleFixture.job()
         edit(&job)
-        return ScheduleStatus.of(job, link: link, needsAnswer: needsAnswer, now: now)
+        return ScheduleStatus.of(job, link: link, needsAnswer: needsAnswer, now: now, text: ScheduleFixture.text)
     }
 
     /// `실행 중 → 끝남 → 멈춤 → 일정 오류 → 실행기 멈춤 → 예정`. 앞의 것이 이긴다.
@@ -200,6 +200,20 @@ struct ScheduleStatusTests {
         #expect(result.section == .attention)
         #expect(result.problem == "정한 시각에 실행을 시작하지 못했어요")
         #expect(result.executionID == nil)
+    }
+
+    /// 대화로 받는 예약의 결과를 오래 읽지 못하면 알린다. 실행이 실패했으면 그 까닭이 먼저다.
+    @Test func reportsResultsThatCannotBeRead() {
+        let since = "2026-12-24T00:00:00Z"
+        let result = Self.status(topic: "t1", unread: since) { $0.latest = Self.run("completed") }
+        #expect(result.last == .ok)
+        #expect(result.section == .attention)
+        #expect(result.problem == "12월 24일(목) 오전 9:00부터 결과를 대화로 가져오지 못하고 있어요")
+        #expect(result.executionID == nil)
+        #expect(Self.status(topic: "t1") { $0.latest = Self.run("completed") }.problem == nil)
+        #expect(Self.status(unread: since) { $0.latest = Self.run("completed") }.problem == nil)
+        #expect(Self.status(topic: "t1", unread: since) { $0.latest = Self.run("failed") }.problem == "일을 끝내지 못했어요")
+        #expect(Self.status(topic: "t1", unread: since) { $0.enabled = false }.section == .paused)
     }
 
     /// 대화로 받는 예약은 Hermes가 받을 곳을 몰라도 결과가 온다.

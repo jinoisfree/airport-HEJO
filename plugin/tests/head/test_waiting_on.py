@@ -406,23 +406,23 @@ async def test_unreadable_waiting_is_treated_as_no_waiting(tmp_path):
 
 # -- 다시 켤 때 (AC-1.5) ---------------------------------------------------------------------------------------------------
 @async_test
-async def test_restart_while_the_target_runs_turns_working_into_reporting(tmp_path):
+async def test_restart_while_the_target_runs_keeps_the_wait_until_its_report_ends(tmp_path):
     async with make_env(tmp_path) as env:
         project, origin = await stage(env)
-        await held(env, origin, project)
+        work, _ = await held(env, origin, project)
         await crash(env)
         at = mark(env)
         rt = reopen(env)
         report = hold_report(env)
-        assert await waiting(env, origin) is None  # 돌던 대상은 닫혔고 보고는 아직 없다
-        assert rt.head_catch_up() == 1
-        assert_item(env, await topic_of(env, origin), "reporting", stopped=True)
+        assert rt.head_catch_up() == 0 and updates(env, at, origin) == []  # 맡은 일은 계속 돌고 있다
+        assert_item(env, await topic_of(env, origin), "working")
+        work.open()
         await reporting_now(env)
-        (stopped,) = updates(env, at, origin)
-        assert_item(env, stopped["topic"], "reporting", stopped=True)
+        (told,) = updates(env, at, origin)
+        assert_item(env, told["topic"], "reporting")
         report.open()
         await settle(rt)
-        assert await waiting(env, origin) is None
+        assert await waiting(env, origin) is None and [r["state"] for r in reports(env)] == ["done"]
 
         # 끝난 위임은 다음 시작에서 알림을 내지 않는다
         at = mark(env)
@@ -433,57 +433,53 @@ async def test_restart_while_the_target_runs_turns_working_into_reporting(tmp_pa
 
 
 @async_test
-async def test_restart_while_the_report_runs_brings_the_wait_back(tmp_path):
+async def test_restart_while_the_report_runs_keeps_the_wait_until_it_ends(tmp_path):
     async with make_env(tmp_path) as env:
         project, origin = await stage(env)
         work, _ = await held(env, origin, project)
-        hold_report(env)
+        report = hold_report(env)
         work.open()
         await reporting_now(env)
         await crash(env)
         at = mark(env)
         rt = reopen(env)
-        report = hold_report(env)
-        assert rt.head_catch_up() == 1
-        await reporting_now(env)
-        assert [states(u["topic"]) for u in updates(env, at, origin)] == [None, ["reporting"]]
+        assert rt.head_catch_up() == 0 and updates(env, at, origin) == []
+        assert_item(env, await topic_of(env, origin), "reporting")
         report.open()
         await settle(rt)
+        assert [states(u["topic"]) for u in updates(env, at, origin)] == [None]
         assert await waiting(env, origin) is None and delegations(env)[0]["state"] == "reported"
         await rt.shutdown()
 
 
 @async_test
-async def test_stopped_stays_when_a_restart_remakes_the_report(tmp_path):
+async def test_stopped_stays_while_the_report_is_heard_again_after_a_restart(tmp_path):
     async with make_env(tmp_path) as env:
         project, origin = await stage(env)
         _, linked = await held(env, origin, project)
-        hold_report(env)
+        report = hold_report(env)
         await env.ok(await env.post(f"/topics/{linked['topic_id']}/interrupt", {"profiles": ["atlas"]}))
         await reporting_now(env)
         await crash(env)
         at = mark(env)
         rt = reopen(env)
-        report = hold_report(env)
-        assert rt.head_catch_up() == 1
-        await reporting_now(env)
-        ended, again = updates(env, at, origin)
-        assert states(ended["topic"]) is None
-        assert_item(env, again["topic"], "reporting", stopped=True)
+        assert rt.head_catch_up() == 0 and updates(env, at, origin) == []
+        assert_item(env, await topic_of(env, origin), "reporting", stopped=True)
         report.open()
         await settle(rt)
+        assert [states(u["topic"]) for u in updates(env, at, origin)] == [None]
         await rt.shutdown()
 
 
-@pytest.mark.parametrize("cut, expected", [("target", [["reporting"]]), ("report", [None, ["reporting"]])])
+@pytest.mark.parametrize("cut, state", [("target", "working"), ("report", "reporting")])
 @async_test
-async def test_snapshot_saved_before_the_new_keys_adds_no_event_on_restart(tmp_path, cut, expected):
-    """이전 판이 저장한 비교값에는 `delivery_id`가 없다. 판을 올린 첫 시작의 이벤트 수는 같은 판의 재시작(위 시험들)과 같다."""
+async def test_snapshot_saved_before_the_new_keys_is_told_once_on_restart(tmp_path, cut, state):
+    """이전 판이 저장한 비교값에는 `delivery_id`가 없다. 판을 올린 첫 시작에서 그 값이 실린 알림이 한 번만 나가고 상태는 그대로다."""
     async with make_env(tmp_path) as env:
         project, origin = await stage(env)
         work, _ = await held(env, origin, project)
+        report = hold_report(env)
         if cut == "report":
-            hold_report(env)
             work.open()
             await reporting_now(env)
         await crash(env)
@@ -494,12 +490,14 @@ async def test_snapshot_saved_before_the_new_keys_adds_no_event_on_restart(tmp_p
         store.run("UPDATE topics SET announced = ? WHERE id = ?", (json.dumps(saved), origin))
         at = mark(env)
         rt = reopen(env)
-        report = hold_report(env)
-        assert rt.head_catch_up() == 1
-        await reporting_now(env)
-        assert [states(u["topic"]) for u in updates(env, at, origin)] == expected
+        assert rt.head_catch_up() == 0 and rt.announcer.topic(origin) is False
+        (told,) = updates(env, at, origin)
+        assert_item(env, told["topic"], state)
+        assert_waiting_only(told, told["topic"]["status"])
+        work.open()
         report.open()
         await settle(rt)
+        assert await waiting(env, origin) is None
         await rt.shutdown()
 
 
@@ -507,8 +505,11 @@ async def test_snapshot_saved_before_the_new_keys_adds_no_event_on_restart(tmp_p
 async def test_restart_that_skips_the_delegation_still_announces_the_origin(tmp_path):
     async with make_env(tmp_path) as env:
         project, origin = await stage(env)
-        await held(env, origin, project)
+        work, _ = await held(env, origin, project)
         await env.ok(await env.put("/head/scope/atlas", {"managed": False}))
+        env.runtime.engine._tell_head = lambda delivery_id: None  # 맡은 답이 끝난 직후, 헤드에 알리기 전에 꺼진다
+        work.open()
+        await env.idle()
         await crash(env)
         rt = reopen(env)
         at = mark(env)

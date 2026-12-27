@@ -5,10 +5,12 @@ from threading import RLock
 from .. import errors
 from ..clock import format_ts
 from .memory_store import RecallStore
+from .recall_backup import RecallBackup
 from .recall_export_flow import export_state
 from .recall_notice import notice
 from .recall_import import export_items, parse_import
 from .recall_models import validate
+from .recall_sync import RecallSync
 from .recall_volume import resolve_volume
 from .search import tokenize
 
@@ -16,20 +18,19 @@ from .search import tokenize
 class RecallService:
     def __init__(self, parent, mem, clock, guard=None):
         self.mem, self.clock = mem, clock
-        identity = os.environ.get("HEJO_RECALL_VOLUME_UUID")
+        from ..data_backup import DataBackup  # 그 모듈이 이 패키지를 부르므로 여기서 불러온다
+
+        identity, mount = os.environ.get("HEJO_RECALL_VOLUME_UUID"), os.environ.get("HEJO_RECALL_MOUNT")
         self.enabled = guard is not None or bool(identity)
         self.lock = RLock()
         if guard is None:
-            parent, guard = resolve_volume(parent, identity, os.environ.get("HEJO_RECALL_MOUNT"))
+            parent, guard = resolve_volume(parent, identity, mount)
         self.guard = guard
         self.store = RecallStore(parent / "recall", self.guard)
-        self.backups = None
-        self.sync = None
-        if self.enabled:
-            from .recall_backup import RecallBackup
-            from .recall_sync import RecallSync
-            self.backups = RecallBackup(self.store.root, self.store, self.guard)
-            self.sync = RecallSync(self)
+        self.backups = RecallBackup(self.store.root, self.store, self.guard)
+        # 전용 볼륨을 정했을 때만 켠다. 외부 대화의 옛 경로(볼륨 값 하나)는 이 서버의 폴더일 수 있어 백업에 쓰지 않는다.
+        self.data = DataBackup(mem, self.store.root, self.guard if identity and mount else None)
+        self.sync = RecallSync(self)
 
     def _owner(self, flags=None):
         state = self.mem.state()
@@ -38,14 +39,17 @@ class RecallService:
         return f"{state.revision}:{state.profile}"
 
     def status(self):
-        if not self.enabled:
-            return dict(storage="unconfigured", revision=0, items=[], sources=[], backups=[])
-        result = self.store.status()
+        if self.enabled:
+            result = self.store.status()
+        else:
+            result = dict(storage="unconfigured", revision=0, items=[], sources=[], backups=[])
         if result["storage"] == "ready" and result["revision"]:
             result["backups"] = self.backups.names()
             allowed = self.store.authorized(self._owner())
             for row in result["sources"]:
                 row["model"] = row["id"] in allowed
+        if data := self.data.status():
+            result["data_backup"] = data
         return result
 
     def handle(self, body):

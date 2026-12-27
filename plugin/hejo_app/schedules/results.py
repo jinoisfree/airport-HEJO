@@ -9,9 +9,10 @@ import logging
 import re
 import unicodedata
 from dataclasses import replace
+from datetime import timedelta
 
 from ..announce import Announcer
-from ..clock import Clock
+from ..clock import Clock, parse_ts
 from ..constants import HEAD_PROJECT_KIND
 from ..events import EventBus
 from ..follow_up import MARKER_MAX_CHARS, SILENCE_MARKERS, canonical, is_silence, strip_edges, visible
@@ -20,10 +21,11 @@ from ..ids import new_id
 from ..store import Store
 from ..views import Views
 from .book import Book, Row
-from .maker import Notice
+from .maker import Notice, _when
 
 log = logging.getLogger("hejo_app")
 
+_UNREAD_LIMIT = timedelta(minutes=30)  # 이보다 오래 결과를 읽지 못하면 대화와 예약 화면에 알린다
 FIRST_RUNS = 20                       # 예약 하나에서 처음 읽는 실행 수. 모두 처음 보는 것이면 더 읽는다
 FAILURE_MARKER = "[CRON_FAILURE]"     # Hermes `cron/scheduler_turn_verdict.py`
 FAILED_TEXT = "예약한 일을 마치지 못했어요."
@@ -34,10 +36,16 @@ class Results:
     def __init__(self, store: Store, book: Book, cron: HermesCron, clock: Clock, bus: EventBus, views: Views, announcer: Announcer) -> None:
         self.store, self.book, self.cron, self.clock = store, book, cron, clock
         self.bus, self.views, self.announcer = bus, views, announcer
-        self._unread: dict[tuple[str, str | None], str] = {}  # 읽기 실패 사유가 그대로면 점검마다 같은 경고를 되풀이하지 않는다
+        # (직원, 예약) → (읽기 실패 사유, 처음 못 읽은 시각). 사유가 그대로면 점검마다 같은 경고를 되풀이하지 않는다
+        self._unread: dict[tuple[str, str | None], tuple[str, str]] = {}
+
+    def unread_since(self, profile: str, job_id: str | None) -> str | None:
+        """결과를 30분 넘게 읽지 못했으면 처음 못 읽은 시각. 아니면 `None`."""
+        _, since = self._unread.get((profile, job_id), (None, None))
+        return since if since and self.clock.now() - parse_ts(since) > _UNREAD_LIMIT else None
 
     async def tick(self) -> None:
-        """연결된 예약의 끝난 실행을 읽어 넣는다. 한 예약의 실패가 다른 예약을 막지 않는다."""
+        """연결된 예약의 끝난 실행을 읽어 넣고, 오래 읽지 못한 예약은 대화에 알린다. 한 예약의 실패가 다른 예약을 막지 않는다."""
         staff: dict[str, list[Row]] = {}
         for row in self.book.linked():
             staff.setdefault(row.profile, []).append(row)
@@ -47,6 +55,11 @@ class Results:
                     self._take(profile, job_id, run)
                 except Exception as exc:  # noqa: BLE001 - 다음 점검 때 다시 한다
                     log.warning("예약 결과를 넣지 못함(예약 %s, 실행 %s): %s", job_id, run.key, type(exc).__name__)
+            for row in rows:
+                try:
+                    self._tell_unread(profile, row.job_id)
+                except Exception as exc:  # noqa: BLE001 - 다음 점검 때 다시 한다
+                    log.warning("예약 결과를 못 읽는다는 안내를 넣지 못함(예약 %s): %s", row.job_id, type(exc).__name__)
 
     def say(self, notice: Notice) -> None:
         """예약 결과가 아닌 안내 글(그 직원의 글)을 대화에 한 번만 넣는다. 보관했거나 없는 대화에는 넣지 않고 지나간다."""
@@ -72,8 +85,9 @@ class Results:
                 self._unread.pop(key, None)
             except Exception as exc:  # noqa: BLE001
                 reason = type(exc).__name__
-                if self._unread.get(key) != reason:
-                    self._unread[key] = reason
+                before, since = self._unread.get(key, (None, self.store.now_ts()))
+                self._unread[key] = (reason, since)
+                if reason != before:
                     log.warning("예약 실행을 읽지 못함(예약 %s): %s", row.job_id, reason)
         return sorted(found, key=lambda item: item[1].ended_at)
 
@@ -117,6 +131,21 @@ class Results:
             self._announce(message_id, row.topic_id, project_id, profile)
         else:
             log.info("예약 결과를 대화에 넣지 않음(예약 %s, 실행 %s): %s", job_id, run.key, reason)
+
+    def _tell_unread(self, profile: str, job_id: str | None) -> None:
+        """결과를 오래 읽지 못한 예약의 대화에 안내를 남긴다. 그 대화에 같은 글이 있으면 이미 남긴 것이다."""
+        since = self.unread_since(profile, job_id)
+        row = self.book.get(profile, job_id) if since else None  # 읽는 사이에 연결이 바뀌었을 수 있다
+        if row is None or row.topic_id is None:
+            return
+        text = f"{_when(since)}부터 이 예약의 결과를 대화로 가져오지 못하고 있어요."
+        with self.store.txn():
+            project_id = self._open_project(row.topic_id, profile)
+            if project_id is None or self.store.one("SELECT 1 FROM messages WHERE topic_id = ? AND text = ?", (row.topic_id, text)):
+                return
+            message_id = new_id("message")
+            self._write(message_id, row.topic_id, profile, text, self.store.now_ts())
+        self._announce(message_id, row.topic_id, project_id, profile)
 
     def _open_project(self, topic_id: str, profile: str) -> str | None:
         """그 직원의 글을 받을 수 있는 대화면 프로젝트 id. 보관한 대화, 고객 주제, 그 직원이 빠진 프로젝트에는 넣지 않는다.

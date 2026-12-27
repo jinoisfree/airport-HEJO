@@ -4,6 +4,8 @@
 - 턴의 허락·질문·취소·완료·조각은 같은 폴더의 `ws-push-*` 프레임을 고쳐 만들고 **실제 어댑터가 쓰는 변환**
   (`hejo_app.gateway_frames.FrameTranslator`)을 거쳐 `TurnEvent`가 된다. 그래서 예시 프레임과 변환이 함께 시험된다.
 - 두 전달의 스트림은 `Gate`로 엇갈린 순서로 흘릴 수 있다. 허락·질문 단계는 `respond_*`가 불릴 때까지 멈춘다.
+- 전달 번호마다 접수를 기억한다. 엔진이 꺼져도(듣던 작업이 취소돼도) 차례는 남아 있고, 같은 번호로 다시 부르면 새로 실행하지 않고 이어
+  듣거나 끝난 답을 준다. 새 실행만 `calls_of("run_turn")`에, 이어 듣기는 `calls_of("resume_turn")`에 적는다.
 - 동기 메서드는 `asyncio.to_thread`에서 불리므로 스레드 안전하게 쓴다.
 """
 
@@ -17,7 +19,7 @@ import json
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, AsyncIterator
+from typing import Any, AsyncIterator, Callable
 
 from hejo_app.gateway_frames import FrameTranslator
 from hejo_app.runner import (
@@ -33,6 +35,7 @@ from hejo_app.runner import (
     HermesUnsupported,
     ModelOption,
     ModelRef,
+    NotSubmitted,
     OpenedSession,
     RunnerAttachment,
     RunnerSettings,
@@ -160,6 +163,16 @@ class Think:
     kind: str = "thinking.delta"
 
 
+@dataclass
+class Turn:
+    """접수한 차례 하나. `ahead`는 듣는 쪽이 사라져도 이어지는 다음 이벤트, `asked`는 아직 답하지 않은 허락·질문, `last`는 끝난 답이다."""
+
+    events: AsyncIterator[TurnEvent]
+    ahead: asyncio.Future | None = None
+    asked: dict[str, TurnEvent] = field(default_factory=dict)
+    last: TurnEvent | None = None
+
+
 def deep_merge(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
     """Hermes `PUT /api/config`가 디스크 설정에 하는 것과 같은 깊은 합치기(양쪽에 있는 객체는 재귀, 그 밖은 덮어쓰기)."""
     out = copy.deepcopy(base)
@@ -207,6 +220,9 @@ class FakeHermes:
         self.auto_turn_listener: Any = None  # 실행 환경이 `Engine.accept_auto_turn`을 연결한다
         self.watched: list[list[SessionRef]] = []  # `watch_sessions` 호출 기록
         self._scripts: dict[str, list[list[Any]]] = {}
+        self._turns: dict[str, Turn] = {}  # 전달 번호 → 접수한 차례
+        self.blanked: set[str] = set()
+        self.blank_error: BaseException | None = None
         self._waiters: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Future]] = {}
         self._early: dict[str, Any] = {}
         self._session_counter = itertools.count(1)
@@ -309,12 +325,45 @@ class FakeHermes:
         with self._lock:
             self._turn_end[sid] = ended
         try:
-            async for event in self._run_turn(request):
+            async for event in self._listen(request):
                 yield event
         finally:
             self.active_turns -= 1
             self.active_by_session[sid] -= 1
             ended.set()  # 엔진이 완료 이벤트를 처리하고 스트림을 닫았다
+
+    async def _listen(self, request: TurnRequest) -> AsyncIterator[TurnEvent]:
+        """그 번호의 차례를 끝까지 듣는다. 듣다 그만두면(엔진 종료) 차례는 남고, 다음에 같은 번호로 부르면 거기서 이어진다."""
+        while request.resumed and self.unavailable:  # 이어 듣기는 Hermes가 돌아올 때까지 기다린다
+            await asyncio.sleep(0.01)
+        turn = self._turns.get(request.delivery_id)
+        if turn is None:
+            if request.resumed:
+                raise NotSubmitted("Hermes가 받은 적이 없는 전달입니다.")
+            turn = self._turns[request.delivery_id] = Turn(self._run_turn(request))
+        else:
+            self._record("resume_turn", profile=request.session.profile, session=request.session.hermes_session_id,
+                         delivery_id=request.delivery_id)
+            for event in list(turn.asked.values()):
+                yield event
+        while turn.last is None:
+            if turn.ahead is None:
+                turn.ahead = asyncio.ensure_future(anext(turn.events))
+            try:
+                event = await asyncio.shield(turn.ahead)
+            except StopAsyncIteration:
+                return
+            turn.ahead = None
+            if event["type"] in ("approval", "question"):
+                turn.asked[event["request_id"]] = event
+            elif event["type"] == "request_cancelled":
+                turn.asked.pop(event["request_id"], None)
+            elif event["type"] == "completed":
+                turn.last = event
+                await turn.events.aclose()
+                break
+            yield event
+        yield turn.last
 
     async def _run_turn(self, request: TurnRequest) -> AsyncIterator[TurnEvent]:
         self._check_up()
@@ -351,11 +400,10 @@ class FakeHermes:
     def watch_sessions(self, refs: list[SessionRef]) -> None:
         self.watched.append(list(refs))
 
-    def auto_turn(self, session: str, *steps: Any, after: str | None = None, at: float | None = None,
-                  resumed: bool = False) -> AutoTurn:
+    def auto_turn(self, session: str, *steps: Any, after: str | None = None, at: float | None = None) -> AutoTurn:
         """그 세션에서 Hermes가 스스로 시작한 차례를 실제 어댑터처럼 **다른 스레드에서** 알린다. `steps`는 `script`와 같다.
         `Complete` 없이 끝내면 완료 이벤트 없이 닫힌 스트림이 된다."""
-        turn = AutoTurn(SessionRef(self.sessions[session], session), after, self._auto_events(session, list(steps)), at, resumed)
+        turn = AutoTurn(SessionRef(self.sessions[session], session), after, self._auto_events(session, list(steps)), at)
         listener = self.auto_turn_listener
         assert listener is not None, "자동 차례를 받을 곳이 연결되지 않았다"
         thread = threading.Thread(target=listener, args=(turn,))
@@ -510,6 +558,8 @@ class FakeHermes:
 
     def _release(self, request_id: str, value: Any) -> None:
         with self._lock:
+            for turn in self._turns.values():
+                turn.asked.pop(request_id, None)
             waiter = self._waiters.pop(request_id, None)
             if waiter is None:
                 self._early[request_id] = value
@@ -579,8 +629,10 @@ class FakeHermes:
         self._record("compress", profile=session.profile, session=session.hermes_session_id)
         return self.compress_result
 
-    def steer(self, session: SessionRef, text: str, attachments: tuple[RunnerAttachment, ...] = ()) -> None:
+    def steer(self, session: SessionRef, text: str, attachments: tuple[RunnerAttachment, ...] = (),
+              sending: Callable[[], None] = lambda: None) -> None:
         self._check_up()
+        sending()
         if self.steer_error is not None:
             raise self.steer_error
         self._record(
@@ -601,14 +653,24 @@ class FakeHermes:
         ]
 
     # -- HermesAdmin --------------------------------------------------------------------------------------------
-    def create_profile(self, name: str, *, description: str | None, clone_from: str = "default") -> None:
+    def create_profile(self, name: str, *, description: str | None, clone_from: str = "default", soul: str | None = None) -> None:
         self._check_up()
         if name in self.profiles:
             raise HermesProfileExists(name)
-        self._record("create_profile", name=name, description=description, clone_from=clone_from)
+        self._record("create_profile", name=name, description=description, clone_from=clone_from, **({"soul": soul} if soul else {}))
         self.profiles[name] = HermesProfile(name, name, None, "model-example-1")
         self.profile_toolsets[name] = set()
         self.profile_skills[name] = set()
+
+    def blank_profile(self, name: str) -> None:
+        self._check_up()
+        if self.blank_error is not None:
+            raise self.blank_error
+        if name not in ("hejo-memory", "hejo-hire") or name not in self.profiles:
+            raise HermesError("비울 수 없는 프로필입니다.")
+        self._record("blank_profile", name=name)
+        self.profile_toolsets.get(name, set()).difference_update(("hejo_head", "hejo_finance", "hejo_devroom", "hejo_secure_input"))
+        self.blanked.add(name)
 
     def list_toolsets(self, profile: str) -> list[Toolset]:
         self._check_up()

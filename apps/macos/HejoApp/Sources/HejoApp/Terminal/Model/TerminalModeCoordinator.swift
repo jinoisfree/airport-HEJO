@@ -46,7 +46,7 @@ extension TerminalModel {
     }
 
     private func changeMode(to target: TerminalMode, remember: Bool) -> Bool {
-        guard overlay == nil, !presentation.switching else { return false }
+        guard !isOverlayShown, !presentation.switching else { return false }
         navigation.clearFocus()
         guard presentation.apply(target, remember: remember) else { return false }
         didChangeMode()

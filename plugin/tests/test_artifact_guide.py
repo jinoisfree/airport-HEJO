@@ -112,6 +112,8 @@ def test_file_line_only_with_a_workspace_and_its_opening_is_valid():
     assert values.keys() == {"id", "type", "title", "path"} and values["type"] == "file"
     assert re.fullmatch(r"[a-z0-9-]{1,64}", values["id"]) and values["title"].strip()
     assert not values["path"].startswith("/") and not any(part.startswith(".") for part in values["path"].split("/"))
+    for rule in ("작업 폴더 밖에 만든 파일은 `cp`로", "`mv`·`cp -p`는 쓰지 않습니다", "hwp는 PDF로"):
+        assert rule in extra[0]
 
 
 def test_guide_goes_before_the_block_with_one_blank_line():
