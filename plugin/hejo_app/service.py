@@ -1334,11 +1334,11 @@ class Service:
             # 진행 중인 답이 있으면 그 답에 끼워 넣는다(수신자마다 따로 판단). 실행 중인 차례에 답이 아직 없으면 대기열로 간다
             running = self.store.executing_turn(session["id"]) if mode == "steer" else None
             if running is not None and running.reply_message_id is not None:
-                self.store.run(
+                self.store.run(  # `started_at`은 보내기 직전에 엔진이 적는다
                     "INSERT INTO deliveries(id, message_id, topic_id, project_id, recipient_profile, topic_session, state, "
-                    "reply_message_id, steer_of, created_at, started_at) VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?)",
+                    "reply_message_id, steer_of, created_at) VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?, ?)",
                     (delivery_id, message_id, topic_id, project_id, profile, session["id"],
-                     running.reply_message_id, running.id, now, now),
+                     running.reply_message_id, running.id, now),
                 )
             else:
                 self.store.run(
@@ -1385,7 +1385,8 @@ class Service:
         }
 
     def retry_delivery(self, delivery_id: str, body: Any) -> dict[str, Any]:
-        """실패한 전달을 같은 사용자 메시지·같은 직원으로 다시 시작한다(새 전달 한 줄, `queued`). 사용자 메시지는 새로 만들지 않는다."""
+        """실패한 전달을 같은 사용자 메시지·같은 직원으로 다시 시작한다(새 전달 한 줄, `queued`). 사용자 메시지는 새로 만들지 않는다.
+        이미 다시 시도한 전달이 있으면(두 번 누름) 새로 만들지 않고 그것을 돌려준다."""
         if body is not None:
             _only_fields(_require_object(body), set())
         old = self.store.one("SELECT * FROM deliveries WHERE id = ?", (delivery_id,))
@@ -1404,19 +1405,26 @@ class Service:
         self._require_member(topic["project_id"], old["recipient_profile"])
         if old["head_relay"]:
             return self._retry_report(old)
-        new_id_ = new_id("delivery")
         with self.store.txn():
-            self.store.run(
-                "INSERT INTO deliveries(id, message_id, topic_id, project_id, recipient_profile, topic_session, state, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, 'queued', ?)",
-                (new_id_, old["message_id"], old["topic_id"], old["project_id"], old["recipient_profile"], old["topic_session"], self.store.now_ts()),
-            )
+            retried = self.store.scalar(
+                "SELECT id FROM deliveries WHERE message_id = ? AND recipient_profile = ? AND seq > ? AND state IN ('queued','running','done') "
+                "AND follow_up_of IS NULL AND head_relay IS NULL AND head_wake IS NULL ORDER BY seq DESC LIMIT 1",
+                (old["message_id"], old["recipient_profile"], old["seq"]))
+            new_id_ = retried or new_id("delivery")
+            if retried is None:
+                self.store.run(
+                    "INSERT INTO deliveries(id, message_id, topic_id, project_id, recipient_profile, topic_session, state, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, 'queued', ?)",
+                    (new_id_, old["message_id"], old["topic_id"], old["project_id"], old["recipient_profile"], old["topic_session"],
+                     self.store.now_ts()),
+                )
         response = {
             "message": self.views.message_by_id(old["message_id"]),
             "deliveries": [self.views.delivery_by_id(new_id_)],
             "recipient_rule": "retry",
         }
-        self.engine.schedule_retry(new_id_)
+        if retried is None:
+            self.engine.schedule_retry(new_id_)
         return response
 
     # -- 첨부·중단 --------------------------------------------------------------------------------------------------

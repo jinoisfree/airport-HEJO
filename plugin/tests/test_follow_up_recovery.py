@@ -1,7 +1,7 @@
 """놓친 후속 답(계약 6절 **놓친 답 채우기**·**재시작**·**제한**, 5절 `follow_up`): AC14·AC15·AC20·AC22.
 
-다시 시작은 같은 DB·가짜 Hermes·시계로 실행 환경을 새로 만드는 것이다. `crash`를 부르고 나가면 전달이 `running`인 채 남아 다음 시작의
-`recover()`가 닫고, 그냥 나가면 종료 처리가 닫는다. 연결 계층은 다시 붙을 때마다 기록에 있는 차례를 모두 다시 넘길 수 있다고 본다.
+다시 시작은 같은 DB·가짜 Hermes·시계로 실행 환경을 새로 만드는 것이다. 돌던 내 질문은 이어 듣고(`test_recovery.py`) 돌던 후속 답은 다음
+시작의 `recover()`가 닫는다. 연결 계층은 다시 붙을 때마다 기록에 있는 자동 차례를 모두 다시 넘길 수 있다고 본다.
 """
 
 from __future__ import annotations
@@ -10,8 +10,8 @@ import asyncio
 
 import pytest
 
-from fake_hermes import Approval, Complete, Delta, FakeHermes, Gate, Question, Raise, Think, Wait
-from harness import TestClock, async_test, make_env, messages, new_topic, send, wait_for
+from fake_hermes import Approval, Complete, Delta, FakeHermes, Gate, Question, Raise, Wait
+from harness import TestClock, async_test, make_env, messages, new_topic, run_counts, send, wait_for
 from hejo_app import runtime as rt_mod
 from hejo_app.clock import format_ts
 from hejo_app.constants import FOLLOW_UP_WATCH_HOURS
@@ -44,24 +44,20 @@ def world(hermes_home):
     return World(hermes_home)
 
 
-def crash(env) -> None:
-    """이 뒤로 전달을 닫지 못하고 꺼진다."""
-    env.runtime.engine._finish = lambda *a, **k: None
-
-
 async def texts(env, tid) -> list[str]:
     return [m["text"] for m in await agent_replies(env, tid)]
 
 
-async def ask(env, tid, *steps, text="둘째") -> str:
-    """Hermes에서 도는 중인 내 질문."""
-    env.fake.script("mira", *steps, Wait(Gate()))
-    mine = (await ok_message(env, tid, text=text, to=["mira"]))["deliveries"][0]["id"]
+async def ask(env, tid, *steps) -> tuple[str, Gate]:
+    """Hermes에서 도는 중인 내 질문. 문을 열면 이어진 답으로 끝난다."""
+    gate = Gate()
+    env.fake.script("mira", *steps, Wait(gate), Complete(text="이어진 답"))
+    mine = (await ok_message(env, tid, text="둘째", to=["mira"]))["deliveries"][0]["id"]
     await wait_running(env, mine)
     if steps:
         await wait_for(lambda: env.runtime.store.scalar(
             "SELECT text FROM messages WHERE delivery_id = ?", (mine,)))
-    return mine
+    return mine, gate
 
 
 async def fill(env, sid, *turns) -> None:
@@ -235,54 +231,29 @@ def test_turns_kept_until_the_loop_is_known_start_in_the_order_they_ended(world)
 
 
 # -- AC15: 도는 중 다시 시작 ------------------------------------------------------------------------------------------------
-@pytest.mark.parametrize("crashed", [True, False], ids=["crash", "shutdown"])
 @async_test
-async def test_question_that_ended_while_off_gets_its_answer_once(world, crashed):
+async def test_question_that_ended_while_off_gets_its_answer_and_the_next_auto_turn_once(world):
     async with world.run() as env:
         tid, first, sid = await answered(env)
         world.clock.advance(10)
-        mine = await ask(env, tid, Delta("쓰다가"))
-        if crashed:
-            crash(env)
+        mine, gate = await ask(env, tid, Delta("쓰다가"))
+    gate.open()
     ended = world.at(30)
     world.clock.advance(100)
     for _ in range(3):
         async with world.run() as env:
             assert [r.hermes_session_id for r in world.fake.watched[-1]] == [sid]
-            env.fake.auto_turn(sid, Complete(text="첫 답"), after=first, at=world.at(-1000), resumed=True)
-            env.fake.auto_turn(sid, Complete(text="이어진 답"), after=mine, at=ended, resumed=True)
-            env.fake.auto_turn(sid, Complete(text="그 뒤 자동 답"), after=mine, at=ended + 5)
+            await env.idle()
+            env.fake.auto_turn(sid, Complete(text="첫 답"), after=first, at=world.at(-1000))
+            env.fake.auto_turn(sid, Complete(text="그 뒤 자동 답"), after=mine, at=ended)
             await env.idle()
             replies = await agent_replies(env, tid)
             assert [(m["text"], m["state"]) for m in replies] == [
-                ("첫 답", "completed"), ("쓰다가", "cancelled"), ("이어진 답", "completed"), ("그 뒤 자동 답", "completed")]
-            assert [r["follow_up_of"] for r in follow_rows(env)] == [mine, mine]
+                ("첫 답", "completed"), ("이어진 답", "completed"), ("그 뒤 자동 답", "completed")]
+            assert [r["follow_up_of"] for r in follow_rows(env)] == [mine]
             assert "follow_up" not in replies[1] and replies[2]["follow_up"] is True
+            assert run_counts(env) == [1, 1]
         world.clock.advance(100)
-
-
-@async_test
-async def test_question_still_running_streams_and_survives_another_restart(world):
-    async with world.run() as env:
-        tid, _, sid = await answered(env)
-        world.clock.advance(10)
-        mine = await ask(env, tid)
-        crash(env)
-    world.clock.advance(10)
-    async with world.run() as env:  # 아직 돈다: 평소 차례처럼 흐르고 허락도 받는다
-        env.fake.auto_turn(sid, Delta("이어서 "), Approval(request_id="r1"), Wait(Gate()), after=mine, resumed=True)
-        await wait_for(lambda: env.runtime.store.scalar("SELECT COUNT(*) FROM pending WHERE state = 'pending'") == 1)
-        assert follow_rows(env)[0]["state"] == "running"
-        crash(env)
-    world.clock.advance(10)
-    ended = world.at(-5)
-    for _ in range(2):
-        async with world.run() as env:  # 두 번째 재시작 사이 끝났다
-            env.fake.auto_turn(sid, Complete(text="이어서 끝"), after=mine, at=ended, resumed=True)
-            await env.idle()
-            assert [(m["text"], m["state"]) for m in (await agent_replies(env, tid))[1:]] == [
-                ("", "cancelled"), ("이어서 ", "cancelled"), ("이어서 끝", "completed")]
-        world.clock.advance(10)
 
 
 @async_test
@@ -292,7 +263,6 @@ async def test_follow_up_cut_by_a_restart_is_filled_as_a_new_reply(world):
         world.clock.advance(10)
         env.fake.auto_turn(sid, Delta("하다가"), Wait(Gate()), after=base)
         await wait_for(lambda: follow_rows(env) and follow_rows(env)[0]["reply_message_id"] is not None)
-        crash(env)
     ended = world.at(5)
     world.clock.advance(100)
     for _ in range(2):
@@ -304,107 +274,41 @@ async def test_follow_up_cut_by_a_restart_is_filled_as_a_new_reply(world):
         world.clock.advance(10)
 
 
-@pytest.mark.parametrize("live", [False, True], ids=["ended", "running"])
 @async_test
-async def test_question_the_user_stopped_is_not_revived(world, live):
+async def test_question_the_user_stopped_is_not_heard_again(world):
     async with world.run() as env:
-        tid, _, sid = await answered(env)
+        tid, _, _ = await answered(env)
         world.clock.advance(10)
-        mine = await ask(env, tid, Delta("하다가"))
+        await ask(env, tid, Delta("하다가"))
         await env.ok(await env.post(f"/topics/{tid}/interrupt", {}))
         await env.idle()
     world.clock.advance(100)
     async with world.run() as env:
-        turn = env.fake.auto_turn(sid, Approval(request_id="r1", offers=("once", "deny")), Question(request_id="q1"),
-                                  Complete(text="되살아남"), after=mine, at=None if live else world.at(-1), resumed=True)
         await env.idle()
-        assert turn.events.ag_frame is None  # 끝까지 읽었다
         assert await texts(env, tid) == ["첫 답", "하다가"] and not follow_rows(env)
-        assert [c["choice"] for c in env.fake.calls_of("respond_approval")] == ["deny"]
-        assert len(env.fake.calls_of("answer_question")) == 1
-        assert not env.runtime.store.one("SELECT 1 FROM pending")
-
-
-@pytest.mark.parametrize("visible", [False, True])
-@async_test
-async def test_question_stopped_after_a_restart_is_not_revived_by_the_next_one(world, visible):
-    """이어 돌던 질문을 멈추면, 보일 내용이 없어 후속 전달이 지워졌어도 다음 시작이 그 답을 되살리지 않는다."""
-    async with world.run() as env:
-        tid, _, sid = await answered(env)
-        world.clock.advance(10)
-        mine = await ask(env, tid)
-        crash(env)
-    world.clock.advance(10)
-    async with world.run() as env:
-        env.fake.auto_turn(sid, Delta("이어서") if visible else Think(), Wait(Gate()), after=mine, resumed=True)
-        await row_made(env)
-        await wait_for(lambda: sid in env.fake._auto_intr)
-        if visible:
-            await wait_for(lambda: follow_rows(env)[0]["reply_message_id"] is not None)
-        await env.ok(await env.post(f"/topics/{tid}/interrupt", {}))
-        await env.idle()
-        before = await texts(env, tid)
-    world.clock.advance(10)
-    async with world.run() as env:
-        env.fake.auto_turn(sid, Complete(text="중단된 글"), after=mine, at=world.at(-10), resumed=True)
-        env.fake.auto_turn(sid, Complete(text="중단된 글"), after=mine, at=world.at(-9), resumed=True)
-        await env.idle()
-        assert await texts(env, tid) == before
+        assert not env.fake.calls_of("resume_turn") and run_counts(env) == [1, 1]
 
 
 @async_test
-async def test_question_that_never_reached_hermes_does_not_hide_missed_answers(world):
-    """앞 답을 기다리다(`queued`) 꺼진 질문은 돈 적이 없다: 보낸 시각도 닫힌 시각도 놓친 답을 가리지 않는다."""
+async def test_question_heard_again_does_not_hide_a_missed_answer(world):
+    """꺼진 사이 끝난 내 질문과 줄 서 있다 새로 보낸 질문이 먼저 끝나도, 그 전에 끝난 자동 차례의 답은 채워진다."""
     async with world.run() as env:
-        tid, _, sid = await answered(env)
+        tid, first, sid = await answered(env)
         world.clock.advance(10)
-        mine = await ask(env, tid)
-        ended = world.at(5)
+        _, gate = await ask(env, tid)
+        missed = world.at(5)
         world.clock.advance(20)
         queued = (await send(env, tid, "셋째", ["mira"]))["deliveries"][0]["id"]
         assert delivery_state(env, queued) == "queued"
-        crash(env)
+    gate.open()
     world.clock.advance(100)
     for _ in range(2):
         async with world.run() as env:
-            assert delivery_state(env, queued) == "failed"
-            env.fake.auto_turn(sid, Complete(text="내 답"), after=mine, at=ended, resumed=True)
             await env.idle()
-            assert await texts(env, tid) == ["첫 답", "", "", "내 답"]
-            assert follow_rows(env)[0]["follow_up_of"] == mine
-
-
-@async_test
-async def test_answer_is_kept_when_an_earlier_auto_turn_was_attached_to_the_same_question(world):
-    """앞 차례를 몰라 그 질문에 붙은 자동 답이 있어도, 뒤이어 끝난 질문의 답은 뜬다."""
-    async with world.run() as env:
-        tid, _, sid = await answered(env)
-        world.clock.advance(10)
-        mine = await ask(env, tid)
-        crash(env)
-    world.clock.advance(100)
-    async with world.run() as env:
-        await fill(env, sid, ("자동 답", world.at(-50)))
-        env.fake.auto_turn(sid, Complete(text="내 답"), after=mine, resumed=True)
-        await env.idle()
-        assert await texts(env, tid) == ["첫 답", "", "자동 답", "내 답"]
-        assert [r["follow_up_of"] for r in follow_rows(env)] == [mine, mine]
-
-
-@pytest.mark.parametrize("column", ["head_relay", "head_wake"])
-@async_test
-async def test_reports_and_wakes_are_left_to_their_own_retry(world, column):
-    async with world.run() as env:
-        tid, _, sid = await answered(env)
-        mine = await ask(env, tid)
-        crash(env)
-    world.clock.advance(100)
-    async with world.run() as env:
-        env.runtime.store.run(f"UPDATE deliveries SET {column} = 'x1' WHERE id = ?", (mine,))
-        for after in (mine, None, "dlv_none"):
-            env.fake.auto_turn(sid, Complete(text="겹친 보고"), after=after, at=world.at(-1), resumed=True)
-        await env.idle()
-        assert not follow_rows(env) and len(await texts(env, tid)) == 2
+            env.fake.auto_turn(sid, Complete(text="놓친 자동 답"), after=first, at=missed)
+            await env.idle()
+            assert await texts(env, tid) == ["첫 답", "이어진 답", "mira의 답: 셋째", "놓친 자동 답"]
+            assert [r["follow_up_of"] for r in follow_rows(env)] == [first] and run_counts(env) == [1, 1, 1]
 
 
 # -- AC20: 후속 답 표시 --------------------------------------------------------------------------------------------------

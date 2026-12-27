@@ -139,7 +139,7 @@ async def test_invalid_upload_never_submits_text(hermes_home, team, fake_gateway
 
 
 @async_test
-async def test_partial_upload_does_not_steer_or_fail_primary_turn(hermes_home, team, fake_gateway):
+async def test_partial_upload_does_not_steer_and_is_sent_after_the_primary_turn(hermes_home, team, fake_gateway):
     async with make_env(hermes_home, fake=team) as env:
         _, tid = await new_topic(env)
         first, pending = await hold_turn(env, tid, fake_gateway)
@@ -147,10 +147,14 @@ async def test_partial_upload_does_not_steer_or_fail_primary_turn(hermes_home, t
         note = await upload(env, tid, "note.txt", "text/plain", b"memo")
         fake_gateway.upload_results["file.attach"] = {"ref_text": " "}
         sent = await ok_message(env, tid, to=["mira"], text="비교해줘", mode="steer", attachments=[image["id"], note["id"]])
-        await wait_for(lambda: delivery_state(env, sent["deliveries"][0]["id"]) == "failed")
+        steered = sent["deliveries"][0]["id"]
+        await wait_for(lambda: delivery_state(env, steered) == "queued")
         assert len(fake_gateway.calls_of("image.attach_bytes")) == len(fake_gateway.calls_of("file.attach")) == 1
         assert fake_gateway.calls_of("session.steer") == []
+        del fake_gateway.upload_results["file.attach"]
         await env.ok(await env.post(f"/pending/{pending}/respond", {"choice": "deny"}))
         await env.idle()
-        assert delivery_state(env, first) == "done"
-        assert len(fake_gateway.calls_of("prompt.submit")) == 1
+        assert delivery_state(env, first) == delivery_state(env, steered) == "done"
+        assert len(fake_gateway.calls_of("image.attach_bytes")) == len(fake_gateway.calls_of("file.attach")) == 2  # 보낼 때 다시 올린다
+        assert fake_gateway.calls_of("session.steer") == []
+        assert [c["submission_id"] for c in fake_gateway.calls_of("prompt.submit")] == [first, steered]

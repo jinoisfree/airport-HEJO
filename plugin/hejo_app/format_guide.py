@@ -14,6 +14,9 @@ from typing import Any
 
 from . import errors
 from .constants import FORMAT_GUIDE_MARKER, FORMAT_GUIDE_MAX_LINES, FORMAT_GUIDE_META_KEY, FORMAT_SKILL_NAME
+from .hermes_gateway import profile_home
+from .runner import HermesError, HermesUnavailable
+from .running_record import INSTALLED_COMMIT_NAME
 from .store import Store
 
 GUIDE_TEXT = "\n".join([
@@ -21,10 +24,10 @@ GUIDE_TEXT = "\n".join([
     "- 보고 첫 줄은 `# 제목` 한 줄 결론, 묶음은 `##`. 굵게는 핵심 낱말에만. 아이디·파일·명령은 `인라인 코드`.",
     "- 목록은 `-`·`1.`, 인용 `>`은 고객·원문 글에만, 표는 3열 이상 비교에만, 코드 블록은 명령·로그를 보여 줄 때만.",
     "- 글자 색은 기한 주황·위험 빨강(한 답에 3곳 이하). 안내 상자 `> [!주의]`·`> [!완료]`는 주의·완료에만.",
-    f"- 자세한 규칙은 skill_view('{FORMAT_SKILL_NAME}'). 그 스킬이 안 보이면 이 요약만 따릅니다.",
     "- 고객에게 보내는 글·외부 전송(톡톡·인스타·메일·슬랙) 인자·파일에 쓰는 내용에는 이 서식을 쓰지 않습니다.",
 ])
-assert len(GUIDE_TEXT.splitlines()) <= FORMAT_GUIDE_MAX_LINES
+SKILL_LINE = f"- 자세한 규칙은 skill_view('{FORMAT_SKILL_NAME}'). 그 스킬이 안 보이면 이 요약만 따릅니다."
+assert len(GUIDE_TEXT.splitlines()) + 1 <= FORMAT_GUIDE_MAX_LINES
 
 
 def get(store: Store) -> bool:
@@ -106,8 +109,17 @@ def needed(store: Store, session: Any) -> bool:
     return not _customer_topic(store, session["topic_id"])
 
 
-def with_guide(context_block: str | None) -> str:
-    return GUIDE_TEXT if not context_block else f"{GUIDE_TEXT}\n\n{context_block}"
+def _has_format_skill(profile: str) -> bool:
+    """서식 스킬은 플러그인 전체 사본(`.installed-commit`이 있는 설치)이 등록하므로 그 사본이 있는 직원만 읽을 수 있다."""
+    try:
+        return (profile_home(profile) / "plugins" / "hejo_app" / INSTALLED_COMMIT_NAME).is_file()
+    except (HermesError, HermesUnavailable):
+        return False
+
+
+def with_guide(context_block: str | None, profile: str) -> str:
+    guide = f"{GUIDE_TEXT}\n{SKILL_LINE}" if _has_format_skill(profile) else GUIDE_TEXT
+    return guide if not context_block else f"{guide}\n\n{context_block}"
 
 
 def mark_sent(store: Store, session_id: str) -> None:

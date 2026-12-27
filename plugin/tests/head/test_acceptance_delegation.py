@@ -1,8 +1,7 @@
 """수락 시험: 헤드 저장소와 위임 보고(작업 head-delegation, `docs/changes/head-delegation/handoff.md` 8절).
 
 HTTP 수준(공개 라우터 + `FakeHermes`)으로 본다. 기대값의 출처는 그 문서 2절의 수락 기준과 계약 V7.7이다. 시험 설명의 `T-DG-NN`이
-8절의 시험 ID다. "꺼짐"은 엔진의 끝내기를 막은 채 작업을 버려 DB에 `queued`·`running` 전달이 남게 하는 것으로 흉내 낸다(정상
-종료는 전달을 닫으므로 꺼짐이 아니다).
+8절의 시험 ID다. "꺼짐"은 엔진의 작업을 버리는 것이다. DB에 `queued`·`running` 전달이 그대로 남고 다음 시작이 이어 듣는다.
 """
 
 from __future__ import annotations
@@ -130,14 +129,12 @@ class FakePhotos:
 
 
 async def crash(env: Env, runtime: Any = None) -> None:
-    """꺼짐 흉내: 끝내기를 막고 엔진 작업을 버린다. DB에는 그때의 `queued`·`running` 전달이 그대로 남는다."""
-    runtime = runtime or env.runtime
-    runtime.engine._finish = lambda *a, **k: None
-    await runtime.engine.shutdown()
+    """꺼짐 흉내: 엔진 작업을 버린다. DB에는 그때의 `queued`·`running` 전달이 그대로 남는다."""
+    await (runtime or env.runtime).engine.shutdown()
 
 
 def reopen(env: Env) -> Any:
-    """같은 홈으로 플러그인을 다시 시작한다(시작 복구 `engine.recover`까지 돈다). 보고 복구는 `head_catch_up`이 따로 한다."""
+    """같은 홈으로 플러그인을 다시 시작한다(끝나지 않은 전달을 이어 듣기 시작한다). 보고 복구는 `head_catch_up`이 따로 한다."""
     runtime = build_runtime(env.home, env.fake, env.fake, clock=env.clock)
     rt_mod.install(runtime)
     return runtime
@@ -739,7 +736,7 @@ async def test_report_retry_only_for_the_current_failed_report(tmp_path):
         # (가) 자동 복구로 바뀐 뒤 옛 실패 전달을 다시 시도 → 409
         stale = await failing_report("자동 복구")
         store = store_of(env)
-        store.run("UPDATE deliveries SET error_code = 'interrupted' WHERE id = ?", (stale["id"],))  # 재시작으로 끊긴 것과 같은 저장 상태
+        store.run("UPDATE deliveries SET error_code = 'interrupted' WHERE id = ?", (stale["id"],))  # 이전 판의 재시작이 닫은 것과 같은 저장 상태
         env.fake.script(HEAD, Wait(hold := Gate()), Complete(text="복구 보고"))
         assert env.runtime.head.catch_up() == 1
         count = len(reports(env))
@@ -804,19 +801,18 @@ async def test_report_recovery_at_each_interruption_point(tmp_path):
     await _reported_once(env, rt, original, attempts=0)
     await finish(cm, rt)
 
-    # ①′ 대상 전달이 도는 중에 꺼짐 → 헤드가 "중단됨"을 보고받는다
+    # ①′ 대상 전달이 도는 중에 꺼짐 → 이어 들은 답이 끝나면 그 답을 보고한다
     cm, env, project, topic = await begin(tmp_path, "p1b")
-    env.fake.script("atlas", Wait(Gate()), Complete(text="못 끝냄"))
+    env.fake.script("atlas", Wait(work := Gate()), Complete(text="이어서 끝냄"))
     await delegate(env, topic, project, text=original, instruction="해 줘")
     await wait_for(lambda: bool(turns(env, "atlas")))
-    await asyncio.wait_for(asyncio.sleep(0.05), 1)
     await crash(env)
     rt = reopen(env)
-    assert delegations(env)[0]["state"] == "sent" and reports(env) == []  # 시작 복구는 보고를 만들지 않는다
-    assert rt.head_catch_up() == 1
-    await settle(rt)
-    assert "실패" in turns(env, HEAD)[-1]["text"] and "interrupted" in turns(env, HEAD)[-1]["text"]
+    assert rt.head_catch_up() == 0
+    assert delegations(env)[0]["state"] == "sent" and reports(env) == []  # 아직 도는 중이라 보고하지 않는다
+    work.open()
     await _reported_once(env, rt, original, attempts=0)
+    assert "이어서 끝냄" in turns(env, HEAD)[-1]["text"] and len(turns(env, "atlas")) == 1
     await finish(cm, rt)
 
     async def queued_report(name: str):
@@ -829,26 +825,32 @@ async def test_report_recovery_at_each_interruption_point(tmp_path):
         await crash(env)
         return cm, env
 
-    # ② 보고 전달을 만든 뒤 실행 전에 꺼짐
+    def closed_by_the_old_version(env: Env) -> None:
+        """이전 판은 시작할 때 끝나지 않은 보고를 닫았다. 그 직후의 저장 상태(판을 올린 첫 시작이 본다)."""
+        store_of(env).run("UPDATE deliveries SET state = 'failed', error_code = 'interrupted' WHERE head_relay IS NOT NULL")
+
+    # ② 보고 전달을 만든 뒤 실행 전에 꺼짐 → 같은 전달을 보낸다
     cm, env = await queued_report("p2")
     rt = reopen(env)
-    assert [(r["state"], r["error_code"]) for r in reports(env)] == [("failed", "interrupted")]
-    assert rt.head_catch_up() == 1
-    await _reported_once(env, rt, original, attempts=1)
-    assert [r["state"] for r in reports(env)] == ["failed", "done"]
+    assert rt.head_catch_up() == 0
+    await _reported_once(env, rt, original, attempts=0)
+    assert [r["state"] for r in reports(env)] == ["done"] and len(turns(env, HEAD)) == 2
     await finish(cm, rt)
 
-    # ③ 보고 전달이 도는 중에 꺼짐
+    # ③ 보고 전달이 도는 중에 꺼짐 → 같은 전달을 이어 듣는다
     cm, env, project, topic = await begin(tmp_path, "p3")
     await delegate(env, topic, project, text=original, instruction="해 줘")
-    env.fake.script(HEAD, Wait(Gate()), Complete(text="못 끝낸 보고"))
+    env.fake.script(HEAD, Wait(telling := Gate()), Complete(text="이어서 끝낸 보고"))
     await wait_for(lambda: len(reports(env, "running")) == 1 and turns(env, HEAD)[-1]["text"].startswith(HEAD_RELAY_MARKER))
     await crash(env)
     rt = reopen(env)
-    assert rt.head_catch_up() == 1
-    await _reported_once(env, rt, original, attempts=1)
-    cancelled = rows(env, "SELECT state FROM messages WHERE id = ?", (reports(env)[0]["reply_message_id"],))
-    assert cancelled[0]["state"] == "cancelled"
+    assert rt.head_catch_up() == 0
+    telling.open()
+    await _reported_once(env, rt, original, attempts=0)
+    (report,) = reports(env)
+    assert len(turns(env, HEAD)) == 2
+    assert rows(env, "SELECT state, text FROM messages WHERE id = ?", (report["reply_message_id"],)) == [
+        {"state": "completed", "text": "이어서 끝낸 보고"}]
     await finish(cm, rt)
 
     # ④ 보고가 done으로 끝난 뒤 reported를 적기 전에 꺼짐
@@ -864,18 +866,20 @@ async def test_report_recovery_at_each_interruption_point(tmp_path):
     await _reported_once(env, rt, original, attempts=0)
     await finish(cm, rt)
 
-    # ⑤ recover가 보고 전달을 닫은 직후, catch_up 전에 또 꺼짐
+    # ⑤ 다시 시작한 직후, 보고를 보내기 전에 또 꺼짐
     cm, env = await queued_report("p5")
-    rt_dead = reopen(env)  # recover만 돌고 catch_up 없이 버린다
-    assert [(r["state"], r["error_code"]) for r in reports(env)] == [("failed", "interrupted")]
+    rt_dead = reopen(env)
     await crash(env, rt_dead)
+    assert [r["state"] for r in reports(env)] == ["queued"]
     rt = reopen(env)
-    assert rt.head_catch_up() == 1
-    await _reported_once(env, rt, original, attempts=1)
+    assert rt.head_catch_up() == 0
+    await _reported_once(env, rt, original, attempts=0)
+    assert len(turns(env, HEAD)) == 2
     await finish(cm, rt_dead, rt)
 
-    # ⑥ 바꿔 만드는 트랜잭션 도중 꺼짐(통째로 없던 일)
+    # ⑥ 이전 판이 닫은 보고를 바꿔 만드는 트랜잭션 도중 꺼짐(통째로 없던 일)
     cm, env = await queued_report("p6")
+    closed_by_the_old_version(env)
     rt_dead = reopen(env)
     real_swap = rt_dead.head.mem.delegation_swap
 
@@ -914,6 +918,7 @@ async def test_report_recovery_at_each_interruption_point(tmp_path):
 
     # ⑧ 시도 횟수 초과 / Hermes 오류로 실패 → 자동으로 만들지 않는다
     cm, env = await queued_report("p8")
+    closed_by_the_old_version(env)
     rt = reopen(env)
     store_of(env).run("UPDATE head_delegations SET report_attempts = ?", (HEAD_RELAY_MAX_ATTEMPTS,))
     assert rt.head_catch_up() == 0 and len(reports(env)) == 1
@@ -922,6 +927,36 @@ async def test_report_recovery_at_each_interruption_point(tmp_path):
     rt.head_caught_up = False
     assert rt.head_catch_up() == 0 and len(reports(env)) == 1 and delegations(env)[0]["state"] == "reporting"
     await finish(cm, rt)
+
+
+@async_test
+async def test_report_stopped_while_reconnecting_is_not_sent_again_at_the_next_start(tmp_path):
+    """다시 붙는 중에 멈춘 보고는 화면에서만 닫히지만 사용자가 중단한 보고다. 다음 시작이 새 번호로 다시 보내지 않는다."""
+    async with make_env(tmp_path) as env:
+        project, topic = await stage(env)
+        await delegate(env, topic, project, instruction="해 줘")
+        env.fake.script(HEAD, Wait(Gate()), Complete(text="듣지 못한 보고"))
+        await wait_for(lambda: len(reports(env, "running")) == 1 and turns(env, HEAD)[-1]["text"].startswith(HEAD_RELAY_MARKER))
+        await crash(env)
+        env.fake.unavailable = True
+        rt = reopen(env)
+        (report,) = reports(env, "running")
+        stopped = await env.ok(await env.post(f"/topics/{topic}/interrupt", {"profiles": [HEAD]}))
+        assert stopped["interrupted"] == [report["id"]]
+        await settle(rt)
+        record = delegations(env)[0]
+        assert (record["state"], record["stopped_by_user"]) == ("reporting", 1)
+        await crash(env, rt)
+        env.fake.unavailable = False
+        last = reopen(env)
+        try:
+            assert last.head_catch_up() == 0
+            await settle(last)
+            assert [(r["state"], r["error_code"]) for r in reports(env)] == [("failed", "interrupted")]
+            assert len(turns(env, HEAD)) == 2
+        finally:
+            await rt.shutdown()
+            await last.shutdown()
 
 
 # -- REQ-HDG-04 응답 모양 -----------------------------------------------------------------------------------------------
@@ -971,9 +1006,8 @@ async def test_head_sees_waiting_and_report_counts_denied_and_timed_out(tmp_path
         project, topic = await stage(env)
         env.fake.script("atlas", Question(cancel_reason="timeout"), Approval(), Complete(text="발송하지 못했습니다"))
         _, linked = await delegate(env, topic, project, title="메일 발송", instruction="메일을 보내 줘")
-        asked = "FROM pending WHERE state = 'pending' AND kind = 'approval'"  # 앞의 질문은 곧 닫힌다
-        await wait_for(lambda: store_of(env).scalar(f"SELECT COUNT(*) {asked}") == 1)
-        pending = rows(env, f"SELECT * {asked}")[0]
+        await wait_for(lambda: store_of(env).scalar("SELECT COUNT(*) FROM pending WHERE state = 'pending' AND kind = 'approval'") == 1)
+        pending = rows(env, "SELECT * FROM pending WHERE state = 'pending'")[0]
         waiting = {"profile": "atlas", "kind": "approval", "since": pending["created_at"]}
         target = linked["topic_id"]
 
@@ -1220,9 +1254,8 @@ async def test_startup_wiring_interrupt_revert_and_catch_up_skip(tmp_path, monke
         rt = reopen(env)
         rt.auto_poll = True  # 실제 어댑터 경로처럼 배경 작업을 켠다
         rt.ensure_background()
-        await next(t for t in rt.tasks if t.get_coro().__name__ == "_after_gateway")  # 직원 목록이 읽힌 뒤의 시작 작업
-        await settle(rt)
-        assert delegations(env)[0]["state"] == "reported" and len(reports(env, "done")) == 1
+        await wait_for(lambda: delegations(env)[0]["state"] == "reported")
+        assert len(reports(env, "done")) == 1
         rt.ensure_background()
         await settle(rt)
         assert len(reports(env)) == 1  # 한 번만

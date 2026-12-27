@@ -261,18 +261,8 @@ def judge_f8(rec):
                     _count(rec, 1, 3))
 
 
-def _cut(rec, delivery):
-    """재시작으로 끊긴 질문의 원래 답이 중단으로 표시됐는가. 어긋난 이유 또는 None."""
-    row = rec["deliveries"].get(delivery) or {}
-    if (row.get("state"), row.get("error")) != ("failed", "interrupted"):
-        return f"원래 전달이 중단으로 닫히지 않음({row.get('state') or '행 없음'})"
-    replies = [m for m in _agent(rec) if m["delivery"] == delivery]
-    if len(replies) != 1 or replies[0]["state"] != "cancelled" or replies[0]["marks"]:
-        return "원래 답이 빈 중단 표시 하나가 아님"
-    return None
-
-
 def judge_f9(rec):
+    """다시 켠 HEJO가 끊긴 질문을 같은 전달로 이어 들어, 원래 답 하나로 끝나고 후속 답은 없는가."""
     late, early, times = _own(rec, "HEJO_F9_RESULT"), _own(rec["also"], "HEJO_F9_DOWN"), rec["times"]
     if rec["left"] != ["running"] or rec["also"]["left"] != ["running"]:
         return False, UNMET + "HEJO가 내려간 뒤 두 질문의 전달이 running으로 남지 않음"
@@ -282,7 +272,7 @@ def judge_f9(rec):
         return False, UNMET + "다른 질문의 차례가 HEJO가 꺼진 사이에 끝나지 않음"
     return _verdict(*(why and f"{name}: {why}" for name, part, mark in (
         ("다시 켠 뒤 끝난 질문", rec, "HEJO_F9_RESULT"), ("꺼진 사이 끝난 질문", rec["also"], "HEJO_F9_DOWN"))
-        for why in (_cut(part, part["sent"][0]), _followed(part, mark, part["sent"][0]), _count(part, 1, 2))))
+        for why in (_answered(part, part["sent"][0], mark), _count(part, 1, 1))))
 
 
 def judge_f10(rec):
