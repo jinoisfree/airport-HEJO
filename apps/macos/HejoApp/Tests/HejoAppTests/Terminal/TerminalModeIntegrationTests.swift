@@ -156,7 +156,8 @@ struct TerminalModeIntegrationTests {
         #expect(model.selectedTopicID == topic)
     }
 
-    @Test func connectionReplacementDiscardsOldDraftOverlayAndPendingLoad() async throws {
+    @Test("다시 이어진 서버의 DB 번호가 같으면 쓰던 것과 보던 자리가 남고, 다르면 비워진다", arguments: [true, false])
+    func reconnectKeepsWorkOnlyOnTheSameServer(same: Bool) async throws {
         let h = await TerminalHarness.make { ControlRoomScene.install($0) }
         defer { h.model.shutdown(); h.cleanup() }
         let model = prepare(h)
@@ -173,22 +174,173 @@ struct TerminalModeIntegrationTests {
         try #require(await waitUntil { h.server.sent("GET", path).count > previous })
         let delayed = model.presentation.headLoad
         ControlRoomScene.install(h.server, assigned: false)
+        if !same { h.server.plugin("GET", "/health", .ok(Fixture.health(epoch: "b2"))) }
         await model.connectAndLoad()
         try #require(await waitUntil { model.lightHeadUnassigned })
         gate.open()
         await delayed?.value
         #expect(model.pluginClient?.connectionID != connection)
-        #expect(model.drafts.isEmpty && model.readingPositions[topic] == nil)
+        #expect(model.drafts[topic]?.text == (same ? "이전 연결의 초안" : nil))
+        #expect((model.readingPositions[topic] != nil) == same)
         #expect(!model.lightReady && model.selectedTopicID == nil)
-        #expect(model.presentation.returnSelection == nil && !model.navigation.showingSettings)
+        #expect(model.presentation.returnSelection?.topicID == (same ? topic : nil) && !model.navigation.showingSettings)
         try #require(model.switchTerminalMode())
         await h.waitReady()
-        #expect(model.selectedTopicID == topic && model.draft.text.isEmpty)
+        #expect(model.selectedTopicID == topic && model.draft.text == (same ? "이전 연결의 초안" : ""))
         model.overlay = .newTopic
-        model.setTopicStartText("연결을 바꾸면 전송할 수 없는 첫 글")
+        model.setTopicStartText("새 주제의 첫 글")
+        if !same { h.server.plugin("GET", "/health", .ok(Fixture.health(epoch: "c3"))) }
         await model.connectAndLoad()
-        #expect(model.overlay == nil && model.topicStart == nil)
+        #expect(model.overlay == (same ? .newTopic : nil) && model.topicStart?.text == (same ? "새 주제의 첫 글" : nil))
         #expect(h.server.sent("POST", "/topics/\(topic)/messages").isEmpty)
+    }
+
+    /// 쓰던 것을 비워야 하는 두 경우.
+    enum Leaving: CaseIterable { case otherServer, signOut }
+
+    @Test("서버가 바뀌거나 연결을 해제하면 쓰던 글·첨부·기다리던 보내기가 새 연결로 가지 않는다", arguments: Leaving.allCases)
+    func workNeverLeaksIntoTheNextConnection(leaving: Leaving) async throws {
+        let messages = "/topics/topic_a/messages", attachments = "/topics/topic_a/attachments"
+        let h = await TerminalHarness.make { server in
+            server.plugin("POST", messages, .created(Fixture.sendResult(
+                message: Fixture.message("msg_late", seq: 3, user: true, text: "보내던 글"),
+                deliveries: [Fixture.delivery("dlv_late", message: "msg_late", state: "queued")])))
+            server.plugin("POST", attachments, .created(#"{"id":"att_1","name":"a.png","mime":"image/png","size":1,"kind":"image"}"#))
+        }
+        defer { h.model.shutdown(); h.cleanup() }
+        let model = prepare(h)
+        let sending = h.server.gate("POST", messages), uploading = h.server.gate("POST", attachments)
+        defer { sending.open(); uploading.open() }
+        model.setDraftText("보내던 글")
+        let first = Task { await model.sendDraft() }
+        try #require(await waitUntil { h.server.sent("POST", messages).count == 1 })
+        model.setDraftText("기다리던 글")
+        let second = Task { await model.sendDraft() }
+        try #require(await waitUntil { model.chatRows.filter(\.isLocal).count == 2 })
+        model.setDraftText("쓰던 글")
+        let upload = Task {
+            await model.attach(["a.png", "b.png"].map { PendingFile(name: $0, mime: "image/png", data: Data([1])) })
+        }
+        try #require(await waitUntil { h.server.sent("POST", attachments).count == 1 })
+
+        switch leaving {
+        case .otherServer: h.server.plugin("GET", "/health", .ok(Fixture.health(epoch: "b2")))
+        case .signOut: model.shutdown()
+        }
+        await model.connectAndLoad()
+        await h.waitReady()
+        sending.open()
+        uploading.open()
+        #expect(await first.value == false)
+        #expect(await second.value == false)
+        await upload.value
+        #expect(model.selectedTopicID == "topic_a" && model.drafts.isEmpty && model.notice == nil)
+        #expect(!model.chatRows.contains { $0.isLocal })
+        // 같은 서버에 다시 로그인했다면 이미 저장된 글은 그 대화의 글이라 보여도 된다.
+        if leaving == .otherServer { #expect(!model.chatRows.contains { $0.message.id == "msg_late" }) }
+        #expect(h.server.sent("POST", messages).count == 1 && h.server.sent("POST", attachments).count == 1)
+    }
+
+    @Test("보내는 중에 같은 서버로 다시 이어져도 글은 한 번씩만 남고 첨부도 끝까지 붙는다")
+    func reconnectWhileSendingKeepsEachMessageOnce() async throws {
+        let messages = "/topics/topic_a/messages", attachments = "/topics/topic_a/attachments"
+        let stored = [Fixture.message("msg_1", seq: 3, user: true, text: "글 1"), Fixture.message("msg_2", seq: 4, user: true, text: "글 2")]
+        let h = await TerminalHarness.make { server in
+            server.plugin("POST", messages) { request in
+                let index = request.json["text"] == .string("글 1") ? 0 : 1
+                return .created(Fixture.sendResult(
+                    message: stored[index], deliveries: [Fixture.delivery("dlv_\(index)", message: "msg_\(index + 1)", state: "queued")]))
+            }
+            server.plugin("POST", attachments) { request in
+                guard case .string(let name)? = request.json["name"] else { return .error(400, code: "invalid_request") }
+                return .created(#"{"id":"att_\#(name)","name":"\#(name)","mime":"image/png","size":1,"kind":"image"}"#)
+            }
+        }
+        defer { h.model.shutdown(); h.cleanup() }
+        let model = prepare(h)
+        let sending = h.server.gate("POST", messages), uploading = h.server.gate("POST", attachments)
+        defer { sending.open(); uploading.open() }
+        model.setDraftText("글 1")
+        let first = Task { await model.sendDraft() }
+        try #require(await waitUntil { h.server.sent("POST", messages).count == 1 })
+        model.setDraftText("글 2")
+        let second = Task { await model.sendDraft() }
+        try #require(await waitUntil { model.chatRows.filter(\.isLocal).count == 2 })
+        model.setDraftText("쓰던 글")
+        let upload = Task {
+            await model.attach(["a.png", "b.png"].map { PendingFile(name: $0, mime: "image/png", data: Data([1])) })
+        }
+        try #require(await waitUntil { h.server.sent("POST", attachments).count == 1 })
+
+        // 첫 글은 서버에 저장됐지만 답을 받기 전에 다시 이어진다.
+        h.server.plugin("GET", messages, .ok(Fixture.page([stored[0]])))
+        await model.connectAndLoad()
+        await h.waitReady()
+        #expect(model.draft.text == "쓰던 글" && model.draft.hasUploading)
+        sending.open()
+        uploading.open()
+        #expect(await first.value)
+        #expect(await second.value)
+        await upload.value
+        #expect(h.server.sent("POST", messages).map { $0.json["text"] } == [.string("글 1"), .string("글 2")])
+        #expect(await waitUntil { model.chatRows.map(\.message.id) == ["msg_1", "msg_2"] })
+        #expect(model.draft.text == "쓰던 글" && model.draft.uploadedAttachmentIDs == ["att_a.png", "att_b.png"])
+    }
+
+    @Test("새 주제 카드를 열어 둔 채 다시 이어지면 쓰던 글이 보던 프로젝트로 간다", arguments: ["proj_b", ControlRoomScene.projectID])
+    func newTopicGoesWhereItWasWritten(project: String) async throws {
+        let path = "/projects/\(project)/topics/start"
+        let h = await TerminalHarness.make { server in
+            ControlRoomScene.install(server)
+            server.plugin("POST", path, .created(
+                #"{"topic":\#(Fixture.topic("topic_new", project: project, title: "새 주제", no: 9)),"message":\#(Fixture.message("msg_new", topic: "topic_new", seq: 1, user: true, text: "첫 글")),"deliveries":[],"recipient_rule":"lead"}"#))
+            server.plugin("GET", "/topics/topic_new/messages", .ok(Fixture.page([])))
+        }
+        defer { h.model.shutdown(); h.cleanup() }
+        let model = prepare(h)
+        if project == ControlRoomScene.projectID { #expect(await model.enterHead()) } else { model.selectProject(project) }
+        try #require(await waitUntil { model.selectedTopicID != nil && model.topics.hasLoadedInitialPage })
+        model.overlay = .newTopic
+        model.setTopicStartText(project == "proj_b" ? "@nova 첫 글" : "첫 글")
+        h.server.route("GET", "/api/status", .failure(.cannotConnectToHost))
+        model.waitBeforePendingRetry = { _ in await Task.yield() }
+        await model.connectAndLoad()
+        #expect(!model.phase.isConnected && model.selectedProjectID == nil && model.topicStart?.hasContent == true)
+        #expect(await model.sendTopicStart() != nil, "이어지기 전에는 보내지 않는다")
+        Fixture.installStandard(h.server)
+        ControlRoomScene.install(h.server)
+        try #require(await waitUntil { model.phase.isConnected && model.selectedProjectID == project && model.canSendTopicStart })
+        #expect(await model.sendTopicStart() == nil)
+        #expect(h.server.writes.map(\.pluginPath) == [path])
+        #expect(model.selectedTopicID == "topic_new")
+    }
+
+    @Test("보던 프로젝트가 서버에서 사라졌으면 다시 이어진 뒤 첫 프로젝트로 간다")
+    func missingProjectFallsBackToTheFirst() async throws {
+        let h = await TerminalHarness.make()
+        defer { h.model.shutdown(); h.cleanup() }
+        let model = prepare(h)
+        model.selectProject("proj_b")
+        try #require(await waitUntil { model.selectedTopicID == "topic_z" })
+        h.server.plugin("GET", "/projects", .ok(Fixture.page([Fixture.project("proj_a", "랜딩 페이지")])))
+        h.server.plugin("GET", "/projects/proj_b", .error(404, code: "project_not_found"))
+        h.server.plugin("GET", "/projects/proj_b/topics", .error(404, code: "project_not_found"))
+        await model.connectAndLoad()
+        #expect(await waitUntil { model.selectedProjectID == "proj_a" && model.selectedTopicID == "topic_a" })
+        #expect(h.server.sent("GET", "/projects/proj_b").count == 1)
+    }
+
+    @Test("가계부를 보다 끊기면 다시 이어진 뒤 가계부에 들어가기 전 자리로 간다")
+    func reconnectFromFinanceReturnsToTheGeneralPlace() async throws {
+        let h = await TerminalHarness.make { FinanceScene.install($0) }
+        defer { h.model.shutdown(); h.cleanup() }
+        let model = prepare(h)
+        model.selectTopic("topic_b")
+        #expect(await model.enterFinance(projectID: FinanceScene.projectID))
+        try #require(await waitUntil { model.isFinanceSelected && model.selectedTopicID == FinanceScene.topicID })
+        await model.connectAndLoad()
+        await h.waitReady()
+        #expect(model.selectedProjectID == "proj_a" && model.selectedTopicID == "topic_b")
     }
 
     @Test func oldRetryCannotPopulateANewConnectionsDraft() async throws {

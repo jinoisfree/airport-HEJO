@@ -134,13 +134,28 @@ struct HeadDevRoomsTests {
         #expect(kept(m.devRooms, "topic_a", "L") === session)
     }
 
-    @Test(arguments: [true, false])
-    func newConnectionAndShutdownDropRooms(shutdown: Bool) async {
+    @Test func reconnectingToTheSameServerKeepsRooms() async {
         let h = await TerminalHarness.make()
         defer { h.model.shutdown(); h.cleanup() }
         let session = devSession()
         _ = h.model.devRooms.session(topicID: "topic_a", jobID: "L") { session }
-        if shutdown { h.model.shutdown() } else { await h.model.connectAndLoad() }
+        await h.model.connectAndLoad()
+        #expect(session.workspace.visible)
+        #expect(kept(h.model.devRooms, "topic_a", "L") === session)
+    }
+
+    @Test(arguments: [true, false])
+    func anotherServerAndShutdownDropRooms(shutdown: Bool) async {
+        let h = await TerminalHarness.make()
+        defer { h.model.shutdown(); h.cleanup() }
+        let session = devSession()
+        _ = h.model.devRooms.session(topicID: "topic_a", jobID: "L") { session }
+        if shutdown {
+            h.model.shutdown()
+        } else {
+            h.server.plugin("GET", "/health", .ok(Fixture.health(epoch: "b2")))
+            await h.model.connectAndLoad()
+        }
         #expect(!session.workspace.visible)
         #expect(kept(h.model.devRooms, "topic_a", "L") == nil)
     }

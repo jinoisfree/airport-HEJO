@@ -96,11 +96,17 @@ enum Fixture {
 
     static func pendingList(_ items: [String]) -> String { #"{"items":[\#(items.joined(separator: ","))],"count":\#(items.count),"truncated":false}"# }
 
-    /// 기본 장면: 프로젝트 2쪽(A·B / C), 프로젝트 A의 주제 둘(첫 주제 topic_a가 선택된다), 주제 A의 대화(사용자 질문 + 도구·스킬을 쓴 직원 답).
+    /// `epoch`가 다르면 앱은 다른 서버로 본다.
+    static func health(epoch: String = "a1b2") -> String {
+        #"{"plugin":"hejo_app","version":"1.0.0","contract_version":"1","schema_version":2,"db_epoch":"\#(epoch)"}"#
+    }
+
+    /// 기본 장면: 헤드 지정 없음, 프로젝트 2쪽(A·B / C), 프로젝트 A의 주제 둘(첫 주제 topic_a가 선택된다), 주제 A의 대화(사용자 질문 + 도구·스킬을 쓴 직원 답).
     static func installStandard(_ server: MockHejoServer) {
         server.route("GET", "/api/status", .ok(#"{"version":"1.0.2","auth_required":true,"profiles":["default"]}"#))
         server.route("GET", "/api/auth/me", .ok(#"{"user_id":"user_example_1","email":"user@example.com","display_name":"Example User","org_id":null,"provider":"example-password","expires_at":null}"#))
-        server.plugin("GET", "/health", .ok(#"{"plugin":"hejo_app","version":"1.0.0","contract_version":"1","schema_version":2,"db_epoch":"a1b2"}"#))
+        server.plugin("GET", "/health", .ok(health()))
+        server.plugin("GET", "/head", .ok(ControlRoomScene.head(assigned: false)))
         server.plugin("GET", "/projects") { request in
             if request.query["after"] == "cur_p2" { return .ok(page([project("proj_c", "블로그 연재", lead: nil, members: [member("mira", "Mira", role: "writer")])])) }
             return .ok(page([project("proj_a", "랜딩 페이지"), project("proj_b", "가계부 자동화", lead: nil, members: [member("nova", "Nova", role: "researcher")])], after: "cur_p2"))
@@ -117,6 +123,8 @@ enum Fixture {
         ])))
         server.plugin("GET", "/topics/topic_b/messages", .ok(page([])))
         server.plugin("GET", "/topics/topic_z/messages", .ok(page([])))
+        server.plugin("GET", "/topics/topic_a", .ok(topic("topic_a", title: "헤드라인 후보", no: 1, status: "BOARDING")))
+        server.plugin("GET", "/topics/topic_b", .ok(topic("topic_b", title: "견적 정리", no: 2)))
         server.plugin("GET", "/topics/topic_z", .ok(topic("topic_z", project: "proj_b", title: "월 지출", no: 3, recipient: "nova")))
         server.plugin("GET", "/pending", .ok(pendingList([])))
         server.plugin("GET", "/summary", .ok(#"{"date":"2026-01-01","utc_offset_minutes":0,"departed_today":3}"#))

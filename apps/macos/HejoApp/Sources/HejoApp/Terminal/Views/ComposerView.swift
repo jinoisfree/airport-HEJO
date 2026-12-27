@@ -63,14 +63,14 @@ struct ComposerView: View {
             placeholder: topic.archived ? "보관된 주제예요" : model.isHeadSpaceReadOnly ? Self.readOnlyPlaceholder : recipient.placeholder,
             running: running, canSend: model.canSendDraft,
             model: pickers.modelChip.title, reasoning: pickers.reasoningChip.title,
-            permission: isLight && model.composer.settings == nil ? "미확인" : pickers.permissionChip.title,
+            permission: pickers.permissionChip.title,
             disabledReason: "",
             send: { if isCurrent { model.submit(.sendDraft(ComposerSendHints.buttonMode(preferences, running: running))) } },
             stop: { if isCurrent { model.submit(.stopAll) } },
             usage: summary.percent.map { Double($0) / 100 },
             chooseModel: enabled ? { pickers.toggle(.model) } : nil,
             chooseReasoning: enabled ? { pickers.toggle(.reasoning) } : nil,
-            choosePermission: enabled && (!isLight || model.composer.settings != nil) ? { pickers.toggle(.permission) } : nil)
+            choosePermission: enabled && model.composer.settings != nil ? { pickers.toggle(.permission) } : nil)
         SharedComposer(
             bindings: bindings, editor: inputField(bindings), allowsQueuedSend: true, pickers: pickers,
             notice: Self.nextTurnNotice(model), contextHelp: summary.helpText,
@@ -81,11 +81,11 @@ struct ComposerView: View {
                 Text(warning).font(.system(size: 11)).foregroundStyle(TerminalPalette.error)
                     .fixedSize(horizontal: false, vertical: true)
             } else { recipientNotice(recipient) }
-            if isLight, let failure = model.composer.failure {
+            if let failure = model.composer.failure {
                 HStack(spacing: 6) {
                     Text(failure).lineLimit(1).help(failure).foregroundStyle(TerminalPalette.error)
                     Button("다시 읽기") {
-                        if isCurrent { model.retryLightComposerSettings() }
+                        if isCurrent { model.retryComposerSettings() }
                     }
                     .buttonStyle(.hejo).fixedSize().foregroundStyle(palette.accent)
                 }
@@ -288,8 +288,7 @@ extension ComposerView {
         case .historyNewer: model.submit(.historyNewer)
         case .cycleModel: model.submit(.cycleModel)
         case .cycleReasoning: model.submit(.cycleReasoning)
-        case .cyclePermission:
-            if !isLight || model.composer.settings != nil { model.submit(.cyclePermission) }
+        case .cyclePermission: model.submit(.cyclePermission)
         case .insertNewline, .passThrough, .cancel: break
         }
     }

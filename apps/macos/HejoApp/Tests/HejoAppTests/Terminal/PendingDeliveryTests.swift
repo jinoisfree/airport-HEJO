@@ -90,17 +90,20 @@ private struct DeliveryHarness {
     let model: TerminalModel
     let cleanup: () -> Void
 
-    init(_ install: (MockHejoServer) -> Void) {
+    init(signer: (any VaultSigner)? = nil, _ install: (MockHejoServer) -> Void) {
         Fixture.installStandard(server.inner)
         install(server.inner)
         let connector = HejoConnector(
             baseURL: URL(string: "http://127.0.0.1:9119")!, transport: server,
             credentialStore: InMemoryCredentialStore(.sessionCookie("hermes_session_at=tok_example_1")))
         let (settings, _, cleanup) = TestDefaults.make("delivery")
-        model = TerminalModel(dependencies: TerminalDependencies(
+        var dependencies = TerminalDependencies(
             connect: { await connector.connect() },
             login: { provider, username, password in try await connector.login(provider: provider, username: username, password: password) },
-            currentAddress: { "http://127.0.0.1:9119" }), settingsDefaults: settings, settingsCenter: NotificationCenter())
+            currentAddress: { "http://127.0.0.1:9119" })
+        dependencies.approvalSigner = signer
+        model = TerminalModel(
+            dependencies: dependencies, settingsDefaults: settings, settingsCenter: NotificationCenter(), makeVoiceEngine: { FakeVoiceEngine() })
         self.cleanup = cleanup
     }
 
@@ -454,6 +457,233 @@ struct PendingRetryTests {
         wait.release()
         #expect(await m.openTopic(id: "topic_z"))
         #expect(h.server.pendingReads == 2 && wait.delays == [1])
+    }
+}
+
+// MARK: 다시 연결
+
+@MainActor
+@Suite("처음 연결하지 못하면 스스로 다시 연결한다(C-01)")
+struct ConnectionRetryTests {
+    private static let status = "/api/status"
+
+    private func offline() -> (h: DeliveryHarness, wait: ManualWait) {
+        let h = DeliveryHarness { $0.route("GET", Self.status, .failure(.cannotConnectToHost)) }
+        let wait = ManualWait()
+        h.model.waitBeforePendingRetry = { await wait.wait($0) }
+        return (h, wait)
+    }
+
+    @Test("두 번 실패한 뒤 서버가 살아나면 손대지 않아도 연결되고, 다시 끊겼다 이어져도 쓰던 글이 남는다")
+    func connectsAfterTwoFailures() async throws {
+        let (h, wait) = offline()
+        defer { wait.release(); h.end() }
+        let m = h.model, server = h.server.inner
+        m.start()
+        try #require(await waitUntil { wait.delays == [1] })
+        let shown = m.phase
+        #expect(!shown.isConnected && shown != .connecting)
+        wait.release()
+        try #require(await waitUntil { wait.delays == [1, 2] })
+        #expect(m.phase == shown, "다시 연결하는 동안 화면 상태는 그대로다")
+        Fixture.installStandard(server)
+        wait.release()
+        try #require(await waitUntil { m.phase.isConnected && m.selectedTopicID == "topic_a" })
+        #expect(server.sent("GET", Self.status).count == 3 && wait.delays == [1, 2])
+
+        m.setDraftText("쓰던 글")
+        server.route("GET", Self.status, .failure(.cannotConnectToHost))
+        await m.connectAndLoad()
+        try #require(await waitUntil { wait.delays == [1, 2, 1] })
+        Fixture.installStandard(server)
+        wait.release()
+        try #require(await waitUntil { m.phase.isConnected && m.selectedTopicID == "topic_a" })
+        #expect(m.draft.text == "쓰던 글")
+    }
+
+    @Test("직접 연결하거나 끄면 예약해 둔 다시 연결은 하지 않는다", arguments: [true, false])
+    func manualConnectAndShutdownCancelTheRetry(shutdown: Bool) async throws {
+        let (h, wait) = offline()
+        defer { wait.release(); h.end() }
+        let m = h.model, server = h.server.inner
+        m.start()
+        try #require(await waitUntil { wait.delays == [1] })
+        Fixture.installStandard(server)
+        if shutdown { m.shutdown() } else { await m.connectAndLoad() }
+        let connected = m.pluginClient?.connectionID
+        #expect((connected == nil) == shutdown)
+        let requests = server.sent("GET", Self.status).count
+        wait.release()
+        // 취소하지 않은 다시 연결이라면 이 사이에 요청을 보낸다.
+        for _ in 0..<20 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(server.sent("GET", Self.status).count == requests)
+        #expect(m.pluginClient?.connectionID == connected && wait.delays == [1])
+    }
+
+    @Test("로그인이나 권한 문제면 되풀이하지 않는다", arguments: [401, 403])
+    func accessProblemsAreNotRetried(status: Int) async throws {
+        let h = DeliveryHarness { $0.plugin("GET", "/health", .error(status, code: status == 401 ? "unauthorized" : "forbidden")) }
+        let wait = ManualWait()
+        h.model.waitBeforePendingRetry = { await wait.wait($0) }
+        defer { wait.release(); h.end() }
+        await h.model.connectAndLoad()
+        for _ in 0..<20 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(!h.model.phase.isConnected && wait.delays.isEmpty)
+        #expect(h.server.inner.sent("GET", "/health").count == 1)
+    }
+}
+
+// MARK: 헤드 읽기
+
+/// 실제 키체인 없이 금고 요청 읽기를 돌리는 서명자.
+private struct DeliverySigner: VaultSigner {
+    func currentKey() async throws -> VaultDeviceKey? {
+        VaultDeviceKey(fingerprint: String(repeating: "a", count: 64), publicKey: "sample")
+    }
+    func createKey() async throws -> VaultDeviceKey { throw VaultSigningError.invalidChallenge }
+    func sign(_ challenge: VaultChallenge, decision: String) async throws -> String { throw VaultSigningError.invalidChallenge }
+}
+
+@MainActor
+@Suite("헤드를 읽지 못하면 스스로 다시 읽는다(C-04)")
+struct HeadRetryTests {
+    private func harness(head: MockReply) -> (h: DeliveryHarness, wait: ManualWait) {
+        let h = DeliveryHarness(signer: DeliverySigner()) {
+            ControlRoomScene.install($0)
+            $0.plugin("GET", "/head", head)
+            $0.plugin("POST", "/vault", .ok(#"{"registered":true,"items":[]}"#))
+        }
+        let wait = ManualWait()
+        h.model.waitBeforePendingRetry = { await wait.wait($0) }
+        return (h, wait)
+    }
+
+    private func reads(_ h: DeliveryHarness) -> Int { h.server.inner.sent("GET", "/head").count }
+
+    /// 금고 요청 읽기가 돌고 통화를 시작할 수 있다.
+    private func expectHeadWorks(_ h: DeliveryHarness, vaultReads: Int) async {
+        #expect(await waitUntil { h.server.inner.sent("POST", "/vault").count > vaultReads })
+        h.model.voiceCall.start()
+        #expect(h.model.voiceCall.phase == .connecting)
+        h.model.voiceCall.hangUp()
+    }
+
+    @Test("첫 연결에서 시간 초과해도 다시 읽어 금고 요청과 통화가 열린다")
+    func recoversOnTheFirstConnection() async throws {
+        let (h, wait) = harness(head: .failure(.timedOut))
+        defer { wait.release(); h.end() }
+        let m = h.model
+        m.start()
+        try #require(await waitUntil { wait.delays == [1] && m.eventStream == .live })
+        #expect(m.head == nil && h.server.inner.sent("POST", "/vault").isEmpty)
+        m.voiceCall.start()
+        #expect(m.voiceCall.phase == .failed(.startFailed))
+        m.voiceCall.dismiss()
+        h.server.inner.plugin("GET", "/head", .ok(ControlRoomScene.head()))
+        wait.release()
+        try #require(await waitUntil { m.headProject != nil })
+        #expect(reads(h) == 2 && wait.delays == [1])
+        await expectHeadWorks(h, vaultReads: 0)
+    }
+
+    @Test("다시 이어진 뒤에도 헤드 읽기는 이벤트를 막지 않고, 시간 초과하면 다시 읽는다")
+    func recoversAfterReconnecting() async throws {
+        let (h, wait) = harness(head: .ok(ControlRoomScene.head()))
+        defer { wait.release(); h.end() }
+        let m = h.model, server = h.server.inner
+        m.start()
+        try #require(await waitUntil { m.headProject != nil && m.eventStream == .live && !server.sent("POST", "/vault").isEmpty })
+        let before = reads(h), vaultReads = server.sent("POST", "/vault").count
+        server.plugin("GET", "/head", .failure(.timedOut))
+        let gate = server.gate("GET", "/head")
+        defer { gate.open() }
+        h.server.expireCursor()
+        try #require(await waitUntil { h.server.opens == 2 && self.reads(h) == before + 1 })
+        server.emit("approval.requested", id: "e-1", data: DeliveryScene.requested(DeliveryScene.delegated()))
+        #expect(await waitUntil { m.attentionCount == 1 }, "헤드를 읽는 동안에도 이벤트를 받는다")
+        gate.open()
+        try #require(await waitUntil { wait.delays == [1] })
+        server.plugin("GET", "/head", .ok(ControlRoomScene.head()))
+        wait.release()
+        await expectHeadWorks(h, vaultReads: vaultReads)
+        #expect(reads(h) == before + 2 && wait.delays == [1])
+    }
+
+    @Test("로그인이나 권한 문제면 되풀이하지 않는다", arguments: [401, 403])
+    func accessProblemsAreNotRetried(status: Int) async throws {
+        let (h, wait) = harness(head: .error(status, code: status == 401 ? "unauthorized" : "forbidden"))
+        defer { wait.release(); h.end() }
+        let m = h.model
+        m.start()
+        try #require(await waitUntil { m.eventStream == .live && self.reads(h) == 1 })
+        await m.refreshHead()
+        // 다시 읽기를 예약했다면 다른 요청이 한 번 오가는 사이에 기다리기 시작한다.
+        #expect(await m.openTopic(id: "topic_z"))
+        #expect(reads(h) == 2 && wait.delays.isEmpty)
+    }
+
+    @Test("기다리는 사이 연결이 바뀌면 이전 되풀이는 멈춘다")
+    func stopsWhenConnectionChanges() async throws {
+        let (h, wait) = harness(head: .failure(.timedOut))
+        defer { wait.release(); h.end() }
+        let m = h.model
+        m.start()
+        try #require(await waitUntil { wait.delays == [1] })
+        h.server.inner.plugin("GET", "/head", .ok(ControlRoomScene.head()))
+        await m.connectAndLoad()
+        try #require(await waitUntil { m.headProject != nil })
+        #expect(reads(h) == 2)
+        wait.release()
+        #expect(await m.openTopic(id: "topic_z"))
+        #expect(reads(h) == 2 && wait.delays == [1])
+    }
+}
+
+// MARK: 주제 하나 읽기
+
+@MainActor
+@Suite("주제 하나를 읽지 못하면 한 번 더 읽고, 그래도 안 되면 알린다")
+struct TopicLookupTests {
+    private func responder(failures: Int) -> SequenceResponder {
+        SequenceResponder(Array(repeating: .failure(.timedOut), count: failures)
+            + [.ok(Fixture.topic("topic_z", project: "proj_b", title: "월 지출", no: 3, recipient: "nova"))])
+    }
+
+    @Test("openTopic은 한 번 실패하면 열리고, 읽은 주제를 그대로 써서 또 읽지 않는다")
+    func openTopicRecoversFromOneFailure() async {
+        let responder = responder(failures: 1)
+        let h = await TerminalHarness.make { server in
+            server.plugin("GET", "/topics/topic_z", responder.next)
+            server.plugin("GET", "/projects/proj_b/topics", .ok(Fixture.page([])))
+        }
+        defer { h.model.shutdown(); h.cleanup() }
+        #expect(await h.model.openTopic(id: "topic_z"))
+        #expect(h.model.selectedProjectID == "proj_b" && h.model.selectedTopic?.title == "월 지출")
+        #expect(h.server.sent("GET", "/topics/topic_z").count == 2 && h.model.notice == nil)
+    }
+
+    @Test("두 번 실패하면 알리고 보던 주제에 머문다")
+    func openTopicReportsTwoFailures() async {
+        let responder = responder(failures: 2)
+        let h = await TerminalHarness.make { $0.plugin("GET", "/topics/topic_z", responder.next) }
+        defer { h.model.shutdown(); h.cleanup() }
+        #expect(await h.model.openTopic(id: "topic_z") == false)
+        #expect(h.model.selectedProjectID == "proj_a" && h.model.selectedTopicID == "topic_a")
+        #expect(h.server.sent("GET", "/topics/topic_z").count == 2)
+        #expect(h.model.notice?.hasPrefix("그 대화를 열지 못했어요") == true)
+    }
+
+    @Test("목록에 없는 주제를 바로 골랐을 때도 두 번까지 읽는다", arguments: [1, 2])
+    func selectedTopicOutsideTheListIsReadTwice(failures: Int) async {
+        let responder = responder(failures: failures)
+        let h = await TerminalHarness.make { $0.plugin("GET", "/topics/topic_z", responder.next) }
+        // 목록이 오면 목록에 없는 주제를 따로 확인하는 읽기가 섞인다.
+        let list = h.server.gate("GET", "/projects/proj_b/topics")
+        defer { list.open(); h.model.shutdown(); h.cleanup() }
+        h.model.selectProject("proj_b", topic: "topic_z")
+        #expect(await waitUntil { failures == 1 ? h.model.selectedTopic != nil : h.model.notice != nil })
+        #expect(h.server.sent("GET", "/topics/topic_z").count == 2)
+        #expect((h.model.notice == nil) == (failures == 1))
     }
 }
 

@@ -125,7 +125,7 @@ enum ComposerPickerRows {
     }
 
     /// 허용 정도 선택 창.
-    static func permission(current: PermissionMode) -> [ComposerPickerRow] {
+    static func permission(current: PermissionMode?) -> [ComposerPickerRow] {
         [ComposerPickerRow(id: "section:permission", kind: .section("허용 정도 · ⇧Tab"))]
             + PermissionMode.allCases.map { mode in
                 ComposerPickerRow(id: "permission:" + mode.rawValue, kind: .option(.init(
@@ -177,10 +177,11 @@ struct ComposerChip: Equatable {
             help: "추론 능력 (⌘⇧/ 로 순환)")
     }
 
+    /// 설정을 읽지 못했으면 값을 짐작하지 않는다.
     static func permission(settings: AgentSettings?) -> ComposerChip {
-        let mode = settings?.permission.value ?? .ask
-        return ComposerChip(
-            glyph: .permission(mode), title: mode.rawValue + unappliedMark(settings?.permission.applied), help: "허용 정도 (⇧Tab 으로 순환)")
+        let help = "허용 정도 (⇧Tab 으로 순환)"
+        guard let mode = settings?.permission.value else { return ComposerChip(glyph: .permission(.ask), title: "미확인", help: help) }
+        return ComposerChip(glyph: .permission(mode), title: mode.rawValue + unappliedMark(settings?.permission.applied), help: help)
     }
 }
 
@@ -227,7 +228,7 @@ final class ComposerPickerSession {
         switch kind {
         case .model: return ComposerPickerRows.model(catalog: catalog, query: query, expanded: expanded)
         case .reasoning: return ComposerPickerRows.reasoning(current: model.composer.settings?.reasoning.value)
-        case .permission: return ComposerPickerRows.permission(current: model.composer.settings?.permission.value ?? .ask)
+        case .permission: return ComposerPickerRows.permission(current: model.composer.settings?.permission.value)
         }
     }
 

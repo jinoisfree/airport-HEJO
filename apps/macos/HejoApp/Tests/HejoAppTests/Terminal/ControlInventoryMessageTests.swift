@@ -410,7 +410,7 @@ func runningScene(_ server: MockHejoServer, secondsAgo: Int = 12) {
         #expect(post.count == 1)
         #expect(post[0].json["text"] == .string(UndoRequest.text))
         #expect(post[0].json["to"] == .array([.string("atlas")]))
-        if case .string(let id)? = post[0].json["client_message_id"] { #expect(UUID(uuidString: id) != nil) } else { Issue.record("client_message_id 없음") }
+        #expect(post[0].json["client_message_id"] == .string("undo-msg_c"))
         #expect(m.undoRequested.contains("msg_c"))
         _ = await m.perform(.requestUndo(messageID: "msg_c"))
         #expect(h.server.sent("POST", "/topics/topic_a/messages").count == 1)

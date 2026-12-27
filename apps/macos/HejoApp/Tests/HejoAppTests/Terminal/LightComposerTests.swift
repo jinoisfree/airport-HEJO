@@ -137,33 +137,52 @@ struct LightComposerTests {
         withExtendedLifetime(host) {}
     }
 
-    @Test func retryRestoresKnownPermissionAndCompressionOnlyForHead() async throws {
+    @Test("설정을 읽지 못하면 두 창 모두 '미확인'과 [다시 읽기]를 보이고, 다시 읽힌 뒤에만 ⇧Tab이 값을 보낸다", arguments: [true, false])
+    func retryRestoresKnownPermissionAndCompressionOnlyForHead(light: Bool) async throws {
         let id = ControlRoomScene.topicID
         let path = "/topics/\(id)/agents/default"
         let h = await TerminalHarness.make { server in
             ControlRoomScene.install(server)
             server.plugin("GET", path + "/settings", .failure(.timedOut))
             server.plugin("GET", path + "/context", .ok(Fixture.context(topic: id, profile: "default")))
+            server.plugin("PUT", path + "/settings", .ok(Fixture.settings(topic: id, profile: "default", permission: "Accept edits")))
             server.plugin("POST", path + "/compress", .ok(
                 #"{"topic_id":"\#(id)","profile":"default","compressed":true,"used":5000,"limit":200000,"percent":3,"estimated":false,"source":"hermes_usage","updated_at":"2026-01-01T00:20:00Z"}"#))
         }
         let model = h.model
         defer { model.shutdown(); h.cleanup() }
         try #require(await waitUntil { model.headProject != nil })
-        model.presentation.onSwitch = { _ in true }
-        try #require(model.switchTerminalMode())
-        try #require(await waitUntil { model.lightReady && model.selectedTopic?.id == id })
+        if light {
+            model.presentation.onSwitch = { _ in true }
+            try #require(model.switchTerminalMode())
+        } else {
+            #expect(await model.enterHead())
+        }
+        try #require(await waitUntil { (!light || model.lightReady) && model.selectedTopic?.id == id })
         model.composerTargetChanged(profile: model.composerRecipient.primaryProfile)
         try #require(await waitUntil { model.composer.failure != nil })
         let topic = try #require(model.selectedTopic)
-        let view = ComposerView(model: model, topic: topic).environment(\.isLightTerminal, true)
-        let nodes = try await composerNodes(view, width: 720)
-        let permission = try #require(nodes.first { $0.identifier == "composer.permission" })
+        let view = ComposerView(model: model, topic: topic).environment(\.isLightTerminal, light)
+        var nodes = try await composerNodes(view, width: 720)
+        var permission = try #require(nodes.first { $0.identifier == "composer.permission" })
         #expect(!permission.enabled && permission.label == "미확인")
+        #expect(nodes.contains { $0.label == "다시 읽기" && $0.enabled })
+        await model.perform(.cyclePermission)
+        #expect(h.server.sent("PUT", path + "/settings").isEmpty)
+
         h.server.plugin("GET", path + "/settings", .ok(Fixture.settings(topic: id, profile: "default")))
-        model.retryLightComposerSettings()
+        model.retryComposerSettings()
         try #require(await waitUntil { model.composer.settings?.permission.value == .ask })
         #expect(h.server.sent("PUT", path + "/settings").isEmpty)
+        nodes = try await composerNodes(view, width: 720)
+        permission = try #require(nodes.first { $0.identifier == "composer.permission" })
+        #expect(permission.enabled && permission.label == "Ask")
+        #expect(!nodes.contains { $0.label == "다시 읽기" })
+        let host = ViewProbe.host(view, width: 720)
+        try #require(findEditor(host)).onKeyAction?(.cyclePermission)
+        try #require(await waitUntil { model.composer.settings?.permission.value == .acceptEdits })
+        #expect(h.server.sent("PUT", path + "/settings").map(\.json) == [["permission": .string("Accept edits")]])
+
         #expect(await model.compressContext())
         #expect(model.composer.context?.percent == 3)
         #expect(h.server.sent("POST", path + "/compress").count == 1)
