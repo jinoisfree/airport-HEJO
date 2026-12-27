@@ -40,9 +40,19 @@ struct RecallFolder: Codable, Sendable {
         return try action(fd)
     }
 
-    func source() throws -> Data {
-        try access { try RecallBackupFiles.current(in: $0) }
+    func source(_ kind: RecallBackupKind) throws -> Data {
+        try access { try RecallBackupFiles.current(kind, in: $0) }
     }
+}
+
+/// 같은 SSD 폴더와 iCloud 폴더를 쓰는 두 자료. 이름이 겹치지 않아 서로의 파일을 읽거나 지우지 않는다.
+enum RecallBackupKind: CaseIterable {
+    case data, conversations
+
+    var title: String { self == .data ? "HEJO 자료" : "외부 대화" }
+    var manifest: String { self == .data ? "data.json" : "current.json" }
+    var prefix: String { self == .data ? "data-" : "auto-" }
+    var cloudPrefix: String { self == .data ? "hejo-data-" : "" }
 }
 
 enum RecallBackupFiles {
@@ -51,28 +61,43 @@ enum RecallBackupFiles {
         let sha256: String
     }
 
-    private static func approved(in folder: Int32) throws -> (Approval, Data) {
-        let grant = try read("current.json", in: folder)
+    private static func approved(_ kind: RecallBackupKind, in folder: Int32) throws -> (Approval, Data) {
+        // 목록이 없으면 올릴 사본이 아직 없는 것이다. 읽지 못한 오류와 나눈다.
+        if try RecallICloudDrive.alreadyRemoved(kind.manifest, in: folder) { throw RecallCloudError.unapproved }
+        let grant = try read(kind.manifest, in: folder)
         let approval = try JSONDecoder().decode(Approval.self, from: grant)
-        guard approval.name.wholeMatch(of: /auto-[0-9]{4}-[0-9]{2}-[0-9]{2}\.bin/) != nil
-        else { throw RecallCloudError.unapproved }
+        guard approval.name.hasPrefix(kind.prefix),
+              approval.name.dropFirst(kind.prefix.count).wholeMatch(of: /[0-9]{4}-[0-9]{2}-[0-9]{2}\.bin/) != nil
+        else { throw RecallCloudError.invalid }
         return (approval, grant)
     }
 
-    static func estimate(in folder: Int32) throws -> Int64 {
-        let (approval, _) = try approved(in: folder)
+    static func estimate(_ kind: RecallBackupKind, in folder: Int32) throws -> Int64 {
+        let (approval, _) = try approved(kind, in: folder)
         var info = stat()
         guard fstatat(folder, approval.name, &info, AT_SYMLINK_NOFOLLOW) == 0,
               info.st_mode & S_IFMT == S_IFREG else { throw RecallCloudError.storage }
         return info.st_size + Int64(RecallArchive.overhead)
     }
 
-    static func current(in folder: Int32) throws -> Data {
-        let (approval, grant) = try approved(in: folder)
+    static func current(_ kind: RecallBackupKind, in folder: Int32) throws -> Data {
+        let (approval, grant) = try approved(kind, in: folder)
         let data = try read(approval.name, in: folder)
         guard SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == approval.sha256,
-              try read("current.json", in: folder) == grant else { throw RecallCloudError.unapproved }
+              try read(kind.manifest, in: folder) == grant else { throw RecallCloudError.invalid }
         return data
+    }
+
+    /// 서버는 이 빈 파일을 고친 시각만 보고 HEJO 자료의 iCloud 확인이 이어지는지 안다.
+    static func markCloud(in folder: Int32) throws {
+        let fd = openat(folder, "icloud", O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw RecallCloudError.storage }
+        defer { close(fd) }
+        guard futimens(fd, nil) == 0 else { throw RecallCloudError.storage }
+    }
+
+    static func unmarkCloud(in folder: Int32) throws {
+        guard unlinkat(folder, "icloud", 0) == 0 || errno == ENOENT else { throw RecallCloudError.storage }
     }
 
     static func read(_ name: String, in folder: Int32, privateFile: Bool = true) throws -> Data {
@@ -104,6 +129,9 @@ enum RecallBackupFiles {
 
     static func stage(_ encrypted: Data, password: String, in folder: Int32, now: Date) throws -> String {
         let data = try RecallArchive.recover(encrypted, password: password)
+        // 외부 대화만 이 폴더로 되살린다. 앞 32바이트의 서명 및 현재 권한 판정은 서버가 맡는다.
+        guard let rows = try? JSONSerialization.jsonObject(with: data.dropFirst(32)) as? [[String]],
+              !rows.isEmpty, rows.allSatisfy({ !$0.isEmpty }) else { throw RecallCloudError.invalid }
         let day = now.formatted(Date.ISO8601FormatStyle(timeZone: .current).year().month().day())
         let id = UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "")
         let name = "manual-\(day)-\(id).bin"
@@ -114,12 +142,15 @@ enum RecallBackupFiles {
 
 struct RecallICloudDrive: RecallDrive {
     let folder: RecallFolder
+    let kind: RecallBackupKind
+
+    private func name(_ entry: RecallCloudCycle.Entry) -> String { kind.cloudPrefix + entry.name }
 
     func upload(_ entry: RecallCloudCycle.Entry, _ data: Data) throws {
         try folder.access { fd in
             if let space = try folder.url.resourceValues(forKeys: [.volumeAvailableCapacityKey])
                 .volumeAvailableCapacity, space < data.count { throw RecallCloudError.capacity }
-            try RecallBackupFiles.publish(entry.name, data: data, in: fd)
+            try RecallBackupFiles.publish(name(entry), data: data, in: fd)
         }
     }
 
@@ -129,26 +160,27 @@ struct RecallICloudDrive: RecallDrive {
             .ubiquitousItemUploadingErrorKey, .ubiquitousItemDownloadingErrorKey,
             .ubiquitousItemHasUnresolvedConflictsKey, .ubiquitousItemDownloadingStatusKey
         ])
+        guard values.ubiquitousItemUploadingError == nil else { throw RecallCloudError.capacity }
         guard values.isUbiquitousItem == true, values.ubiquitousItemIsUploaded == true,
-              values.ubiquitousItemIsUploading == false, values.ubiquitousItemUploadingError == nil,
+              values.ubiquitousItemIsUploading == false,
               values.ubiquitousItemDownloadingError == nil, values.ubiquitousItemHasUnresolvedConflicts == false
         else { throw RecallCloudError.pending }
         return values.ubiquitousItemDownloadingStatus
     }
 
     func downloadUploaded(_ entry: RecallCloudCycle.Entry) async throws -> Data {
-        let url = folder.url.appendingPathComponent(entry.name)
+        let url = folder.url.appendingPathComponent(name(entry))
         try folder.access { _ in
             if try status(url) == .current { try FileManager.default.evictUbiquitousItem(at: url) }
             guard try status(url) == .notDownloaded else { throw RecallCloudError.pending }
             try FileManager.default.startDownloadingUbiquitousItem(at: url)
         }
         // 로컬 캐시가 비워진 뒤 새로 받은 파일만 원격 대조에 쓴다.
-        for _ in 0..<60 {
+        for _ in 0..<600 {
             try await Task.sleep(for: .seconds(1))
             if try status(url) == .current {
                 return try folder.access {
-                    let data = try RecallBackupFiles.read(entry.name, in: $0, privateFile: false)
+                    let data = try RecallBackupFiles.read(name(entry), in: $0, privateFile: false)
                     guard try status(url) == .current else { throw RecallCloudError.pending }
                     return data
                 }
@@ -169,17 +201,18 @@ struct RecallICloudDrive: RecallDrive {
     }
 
     func remove(_ entry: RecallCloudCycle.Entry) throws {
+        let name = self.name(entry)
         try folder.access { fd in
-            if try Self.alreadyRemoved(entry.name, in: fd) { return }
-            let url = folder.url.appendingPathComponent(entry.name)
+            if try Self.alreadyRemoved(name, in: fd) { return }
+            let url = folder.url.appendingPathComponent(name)
             if try status(url) == .notDownloaded {
                 try FileManager.default.startDownloadingUbiquitousItem(at: url)
                 throw RecallCloudError.pending
             }
             guard try status(url) == .current,
-                  Data(SHA256.hash(data: try RecallBackupFiles.read(entry.name, in: fd, privateFile: false))) == entry.digest,
+                  Data(SHA256.hash(data: try RecallBackupFiles.read(name, in: fd, privateFile: false))) == entry.digest,
                   try status(url) == .current,
-                  unlinkat(fd, entry.name, 0) == 0 else { throw RecallCloudError.storage }
+                  unlinkat(fd, name, 0) == 0 else { throw RecallCloudError.storage }
         }
     }
 }

@@ -52,15 +52,18 @@ public struct RecallResponse: Sendable, Codable, Equatable {
     public let items: [RecallItem]
     public let backups: [String]
     public let importSummary: RecallImportSummary?
+    public let dataBackup: RecallDataBackup?
 
     enum CodingKeys: String, CodingKey {
         case revision, storage, sources, items, backups
         case importSummary = "import_summary"
+        case dataBackup = "data_backup"
     }
 
     public init(
         revision: Int, storage: String, sources: [RecallSource] = [],
-        items: [RecallItem] = [], backups: [String] = [], importSummary: RecallImportSummary? = nil
+        items: [RecallItem] = [], backups: [String] = [], importSummary: RecallImportSummary? = nil,
+        dataBackup: RecallDataBackup? = nil
     ) {
         self.revision = revision
         self.storage = storage
@@ -68,6 +71,7 @@ public struct RecallResponse: Sendable, Codable, Equatable {
         self.items = items
         self.backups = backups
         self.importSummary = importSummary
+        self.dataBackup = dataBackup
     }
 
     public init(from decoder: Decoder) throws {
@@ -80,6 +84,23 @@ public struct RecallResponse: Sendable, Codable, Equatable {
         // 이전 서버는 통계 키를 생략한다. 키가 있으면 null도 허용하지 않는다.
         importSummary = fields.contains(.importSummary)
             ? try fields.decode(RecallImportSummary.self, forKey: .importSummary) : nil
+        dataBackup = try fields.decodeIfPresent(RecallDataBackup.self, forKey: .dataBackup)
+    }
+}
+
+/// HEJO 자료 백업의 상태. 백업을 설정한 적이 없는 서버와 이전 서버는 키를 생략한다.
+public struct RecallDataBackup: Sendable, Codable, Equatable {
+    /// SSD의 가장 새 사본 날짜.
+    public let day: String?
+    /// iCloud에서 다시 받아 확인한 마지막 날짜.
+    public let cloud: String?
+    /// 지금 백업하지 못하는 까닭. 서버의 문장을 그대로 보인다.
+    public let trouble: String?
+
+    public init(day: String?, cloud: String?, trouble: String?) {
+        self.day = day
+        self.cloud = cloud
+        self.trouble = trouble
     }
 }
 

@@ -1,5 +1,6 @@
-import Foundation
+import AppKit
 import HejoCore
+import SwiftUI
 import Testing
 @testable import HejoApp
 
@@ -9,6 +10,43 @@ struct RecallScreenTests {
                                       count: 1, model: false, backup: false)
     private let item = RecallItem(id: "a", source: "sample", conversation: "group", branch: "main",
                                   role: "user", at: "", text: "합성 대화")
+
+    /// 설정 화면에 실제로 그려진 글 가운데 HEJO 자료 백업의 두 줄.
+    private func backupLines(_ field: String, trouble: String) async throws -> [String] {
+        let body = #"{"revision":0,"storage":"unavailable","sources":[],"items":[],"backups":[]"# + field + "}"
+        let state = try JSONDecoder().decode(RecallResponse.self, from: Data(body.utf8))
+        if !NSApplication.shared.isRunning { NSApplication.shared.finishLaunching() }
+        let host = NSHostingView(rootView: RecallView { _ in state })
+        let window = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: 640, height: 400),
+                              styleMask: .titled, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.title = UUID().uuidString
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.close() }
+        // 저장소 안내는 응답을 받은 뒤에만 나온다.
+        for _ in 0..<200 {
+            host.layoutSubtreeIfNeeded()
+            let labels = StudioViewLabels.collect(window)
+            if labels.contains("전용 SSD를 확인할 수 없어 대화 기억을 중단했어요.") {
+                return labels.filter { $0.hasPrefix("HEJO 자료") || $0 == trouble }
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        Issue.record("대화 기억 화면이 그려지지 않음")
+        return []
+    }
+
+    @Test func dataBackupIsShownAsTheServerSentIt() async throws {
+        let trouble = "전용 SSD가 연결되어 있지 않아요"
+        #expect(try await backupLines(
+            #","data_backup":{"day":"2026-12-26","cloud":null,"trouble":"\#(trouble)"}"#, trouble: trouble)
+            == ["HEJO 자료 · 마지막 SSD 백업 2026-12-26 · iCloud 없음", trouble])
+        #expect(try await backupLines(
+            #","data_backup":{"day":"2026-12-27","cloud":"2026-12-25","trouble":null}"#, trouble: trouble)
+            == ["HEJO 자료 · 마지막 SSD 백업 2026-12-27 · iCloud 2026-12-25"])
+        #expect(try await backupLines("", trouble: trouble).isEmpty)
+    }
 
     @Test func searchUsesServerCharacterLimit() {
         let model = RecallScreenModel()
