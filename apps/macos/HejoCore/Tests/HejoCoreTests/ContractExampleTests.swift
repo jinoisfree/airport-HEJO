@@ -2309,13 +2309,13 @@ struct ContractExampleTests {
         #expect(covered.subtracting(onDisk).isEmpty, "표에만 있고 파일이 없는 예시: \(covered.subtracting(onDisk).sorted())")
     }
 
-    @Test("확인한 예시 수 + 이름으로 제외한 수 = hermes 폴더 파일 수(81 = 30 + 제외 36 + 예약 15)")
+    @Test("확인한 예시 수 + 이름으로 제외한 수 = hermes 폴더 파일 수(82 = 30 + 제외 37 + 예약 15)")
     func hermesFolderIsFullyAccountedFor() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "hermes"))
         let tested = Set(hermesCases.keys).union(["plugin-not-enabled-404.json", "gated-session-expired-401.json"])
-        #expect(onDisk.count == 81)
+        #expect(onDisk.count == 82)
         #expect(tested.count == 30)
-        #expect(excludedHermesExamples.count == 36)
+        #expect(excludedHermesExamples.count == 37)
         #expect(tested.isDisjoint(with: excludedHermesExamples))
         #expect(tested.union(excludedHermesExamples).union(scheduleHermesExamples) == onDisk,
                 "분류되지 않은 예시: \(onDisk.subtracting(tested).subtracting(excludedHermesExamples).sorted())")

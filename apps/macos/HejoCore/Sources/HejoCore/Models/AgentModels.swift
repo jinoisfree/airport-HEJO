@@ -391,7 +391,6 @@ public struct NeedsConnection: Sendable, Equatable, Codable {
 }
 
 public struct HireResult: Sendable, Equatable, Codable {
-    public var fallbackReason: String?
     public var profile: HiredProfile
     public var projectID: String?
     public var toolsetsEnabled: [String]
@@ -403,7 +402,7 @@ public struct HireResult: Sendable, Equatable, Codable {
     public init(
         profile: HiredProfile, projectID: String? = nil, toolsetsEnabled: [String] = [],
         toolsetsUnavailable: [String] = [], needsConnection: [NeedsConnection] = [],
-        skillsEnabled: [String] = [], skillsUnavailable: [String] = [], fallbackReason: String? = nil
+        skillsEnabled: [String] = [], skillsUnavailable: [String] = []
     ) {
         self.profile = profile
         self.projectID = projectID
@@ -412,7 +411,6 @@ public struct HireResult: Sendable, Equatable, Codable {
         self.needsConnection = needsConnection
         self.skillsEnabled = skillsEnabled
         self.skillsUnavailable = skillsUnavailable
-        self.fallbackReason = fallbackReason
     }
 
     enum CodingKeys: String, CodingKey {
@@ -423,7 +421,6 @@ public struct HireResult: Sendable, Equatable, Codable {
         case needsConnection = "needs_connection"
         case skillsEnabled = "skills_enabled"
         case skillsUnavailable = "skills_unavailable"
-        case fallbackReason = "fallback_reason"
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -435,7 +432,6 @@ public struct HireResult: Sendable, Equatable, Codable {
         try c.encode(needsConnection, forKey: .needsConnection)
         try c.encode(skillsEnabled, forKey: .skillsEnabled)
         try c.encode(skillsUnavailable, forKey: .skillsUnavailable)
-        try c.encodeIfPresent(fallbackReason, forKey: .fallbackReason)
     }
 }
 
