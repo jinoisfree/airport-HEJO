@@ -135,6 +135,36 @@ async def test_same_build_republished_with_force_gets_a_new_name_and_the_plugin_
         assert r.status_code == 200 and r.content == second.read_bytes()
 
 
+@async_test
+async def test_republishing_the_same_archive_repairs_a_damaged_file_on_the_server(tmp_path):
+    build = "202601010000"
+    async with make_env(tmp_path / "h") as env:
+        repo, commit = _same_commit(tmp_path, env.home)
+        archive = _fake_zip(tmp_path / "a.zip", build, commit)
+        good = archive.read_bytes()
+        command = ["bash", str(SCRIPT), "--home", str(env.home), "--allow-adhoc", "--source", str(repo), "--zip", str(archive)]
+        publish_env = _publish_env(env.home, repo, archive)
+        subprocess.run(command, check=True, capture_output=True, timeout=60, env=publish_env)
+        (served,) = releases_dir(env.home).glob("*.zip")
+        served.write_bytes(good[:-1] + bytes([good[-1] ^ 1]))  # 크기는 같고 내용만 다르다
+        result = subprocess.run(command, capture_output=True, text=True, timeout=60, env=publish_env)
+        assert result.returncode == 0, result.stderr
+        r = await env.get("/app/release/archive", build=build)
+        assert r.status_code == 200 and r.content == good
+
+
+def test_publish_is_refused_when_the_install_did_not_finish(tmp_path):
+    """게이트웨이를 다시 켜지 못한 설치는 설치 기록을 남기지 않는다(install.sh). 실행 기록이 맞아도 게시하지 않는다."""
+    home = tmp_path / "h"
+    repo, commit = _same_commit(tmp_path, home)
+    (home / "plugins" / "hejo_app" / ".installed-commit").unlink()
+    archive = _fake_zip(tmp_path / "a.zip", "202601010000", commit)
+    result = subprocess.run(["bash", str(SCRIPT), "--home", str(home), "--allow-adhoc", "--source", str(repo), "--zip", str(archive)],
+                            capture_output=True, text=True, timeout=60, env=_publish_env(home, repo, archive))
+    assert result.returncode == 6 and "record-missing" in result.stderr
+    assert not releases_dir(home).exists()
+
+
 # -- 빌드 번호 규칙(release_rules.py, build-app.sh와 publish-app.sh가 함께 쓴다) ----------------------------------------
 def _rules():
     spec = importlib.util.spec_from_file_location("release_rules", RULES)
