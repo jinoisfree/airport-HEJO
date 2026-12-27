@@ -13,6 +13,7 @@ import pytest
 from hejo_app.errors import ApiError
 from hejo_app.studio.consent import OneTimeConsent, fingerprint
 from hejo_app.studio.development import Caller, JobService
+from hejo_app.studio.service import build_jobs
 
 EXAMPLES = Path(__file__).resolve().parents[3] / "docs/api-examples/plugin"
 CREATE = json.loads((EXAMPLES / "studio-jobs-post-ok.json").read_text())["request"]["body"]
@@ -106,7 +107,7 @@ def env(tmp_path):
     repo.mkdir(parents=True)
     git(repo, "init", "-q", "-b", "main")
     base = commit(repo, "README.md", "base\n")
-    state = SimpleNamespace(repo=repo, base=base, conflicts=[], recheck=[], pushes=[], push_result="pushed",
+    state = SimpleNamespace(repo=repo, base=base, conflicts=[], pushed=None, pushes=[], push_result="pushed",
                             store=OneTimeConsent(), clock=[1000.0], targets=None, guest=[])
     state.targets = {"tool": SimpleNamespace(key="tool", repository=REPOSITORY, visibility="private", branch="main",
                                              paths=("src",), checkout=str(repo))}
@@ -114,8 +115,7 @@ def env(tmp_path):
 
     def inspect(checkout, branch, base, paths, *, remote="origin", others=()):
         assert checkout == str(repo) and remote == "origin"
-        # 재확인은 대상 커밋을 기준으로 부른다.
-        return list(state.recheck) if base == state.__dict__.get("pushed_commit") else list(state.conflicts)
+        return list(state.conflicts)
 
     def pusher(request):
         state.pushes.append(request)
@@ -133,7 +133,8 @@ def env(tmp_path):
     def make():
         service = JobService(tmp_path / "hermes_home" / "hejo.db", connector=state.connector,
                              targets=lambda: dict(state.targets), inspect=inspect, consent=consent, pusher=pusher,
-                             guest_tool=guest_tool, clock=lambda: state.clock[0])
+                             guest_tool=guest_tool, clock=lambda: state.clock[0],
+                             pushed=lambda *args: state.pushed(*args))
         # 이 파일은 이전 격리 실행(runtime isolated) 작업의 판정을 시험한다. Paseo 세션 작업은 test_development_flow.py.
         service.new_runtime = "isolated"
         return service
@@ -162,10 +163,8 @@ def control(env, job, command, request_id, caller=DEV, **extra):
 
 def prepared(env, job, request_id="prep_1"):
     commit(env.repo, "src/tool.py", "print('ok')\n" + request_id)
-    result = env.service.command(DEV, dict(command="prepare_push", request_id=request_id, job_id=job["job_id"],
-                                           revision=job["revision"]))
-    env.pushed_commit = result["push"]["commit"]
-    return result
+    return env.service.command(DEV, dict(command="prepare_push", request_id=request_id, job_id=job["job_id"],
+                                         revision=job["revision"]))
 
 
 def push_body(result, request_id="push_1"):
@@ -412,10 +411,12 @@ def test_lost_response_no_reexecution(env, outcome):
     denied(409, env.service.push, DEV, body)
     denied(409, env.service.command, DEV, dict(command="prepare_push", request_id="p2", job_id=job["job_id"],
                                                revision=lost["job"]["revision"]))
-    env.recheck = {"pushed": [], "not_pushed": ["remote_moved"], "unknown": ["remote_unknown"]}[outcome]
+    asked = []
+    env.pushed = lambda *args: asked.append(args) or {"pushed": True, "not_pushed": False, "unknown": None}[outcome]
     service = env.make()                                               # 플러그인 재시작
     checked = service.command(DEV, dict(command="recheck", job_id=job["job_id"]))
     assert checked["push"] == {"state": outcome, "commit": result["push"]["commit"]}
+    assert asked == [(str(env.repo), "main", result["push"]["commit"])]
     denied(409, service.push, DEV, body)
     denied(409, service.push, DEV, dict(body, revision=checked["job"]["revision"]))
     assert len(env.pushes) == 1
@@ -440,6 +441,38 @@ def test_lost_response_no_reexecution(env, outcome):
         assert service.push(DEV, fresh)["push"]["state"] == "pushed"
         assert len(env.pushes) == 2 and env.pushes[1]["approval_id"] == fresh["approval_id"]
     assert sum(1 for p in env.pushes if p["approval_id"] == body["approval_id"]) == 1
+
+
+def test_recheck_reads_the_checkout_of_the_job(env, tmp_path):
+    """실제 원격 읽기로 본다: 작업의 사본에서 원격을 새로 읽고, 그 자리의 설정이 다른 저장소로 바뀌었으면 단정하지 않는다."""
+    def with_remote(repo):
+        git(tmp_path, "init", "-q", "--bare", "-b", "main", f"{repo}.git")
+        git(repo, "remote", "add", "origin", f"{repo}.git")
+        git(repo, "push", "-q", "origin", "main")
+
+    def recheck():
+        return env.service.command(DEV, dict(command="recheck", job_id=job["job_id"]))["push"]["state"]
+
+    other = tmp_path / "work" / "skill"
+    other.mkdir()
+    git(other, "init", "-q", "-b", "main")
+    commit(other, "README.md", "other\n")
+    with_remote(env.repo)
+    with_remote(other)
+    # 서비스 조립이 실제로 넣는 재확인 함수를 쓴다.
+    env.pushed = build_jobs(tmp_path / "jobs.db", None, {}, discovery=SimpleNamespace(readiness=None))._pushed
+    tool = env.targets["tool"]
+    env.targets["skill"] = SimpleNamespace(**{**vars(tool), "key": "skill", "checkout": str(other)})
+    job = create(env)
+    body = push_body(prepared(env, job))
+    approve(env, body)
+    env.push_result = "raise"
+    assert env.service.push(DEV, body)["push"]["state"] == "unknown"
+    git(env.repo, "push", "-q", f"{env.repo}.git", "main")             # 푸시는 원격에 닿았고 응답만 잃었다
+    env.targets["tool"] = SimpleNamespace(**{**vars(tool), "checkout": str(other)})
+    assert recheck() == "unknown"
+    env.targets["tool"] = tool
+    assert recheck() == "pushed"
 
 
 def test_expired_approval_and_missing_consent(env):

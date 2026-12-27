@@ -1,7 +1,8 @@
 """발주 전에 대상 작업 사본을 원격 대상 브랜치와 견준다. 깨끗하게 뒤처졌을 때만 fast-forward한다.
+결과를 모르는 푸시가 원격에 닿았는지도 같은 원격 읽기로 본다.
 
-사본에 쓰는 것은 fast-forward 하나다. 거절할 때 바뀌는 것은 원격 추적 참조뿐이다. 원격 읽기와 fast-forward는
-푸시(`studio/service.py`의 `git_push`)처럼 사용자의 git 설정(자격 증명 도우미 등)으로 돌린다.
+사본에 쓰는 것은 fast-forward 하나다. 거절하거나 보기만 할 때 바뀌는 것은 원격 추적 참조뿐이다. 원격 읽기와
+fast-forward는 푸시(`studio/service.py`의 `git_push`)처럼 사용자의 git 설정(자격 증명 도우미 등)으로 돌린다.
 """
 
 from __future__ import annotations
@@ -53,6 +54,14 @@ def sync(target, busy: bool) -> str:
     if outcome in REASONS:
         raise ApiError(409, "conflict", REASONS[outcome], {"hold": outcome})
     return outcome
+
+
+def pushed(checkout: str, branch: str, commit: str) -> bool | None:
+    """원격 대상 브랜치를 새로 읽어 그 커밋이 들어 있는지 본다. 읽지 못했거나 이 사본에 없는 커밋이면 None(모름)이다."""
+    try:
+        return _ancestor(checkout, commit, _read_remote(checkout, branch))
+    except Exception:
+        return None
 
 
 def _read_remote(checkout: str, branch: str) -> str:

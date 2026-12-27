@@ -447,4 +447,4 @@ def build_jobs(db_path, consent, environ=None, *, chat=None, user_home=None, dis
 
     return JobService(Path(db_path), connector=_Lazy(), targets=evidence.load_targets, inspect=conflicts.inspect,
                       consent=consent, pusher=git_push, guest_tool=guest_tool, readiness=discovery.readiness, chat=chat,
-                      admin=admin, library=library, base_sync=basesync.sync, notify=notify)
+                      admin=admin, library=library, base_sync=basesync.sync, pushed=basesync.pushed, notify=notify)

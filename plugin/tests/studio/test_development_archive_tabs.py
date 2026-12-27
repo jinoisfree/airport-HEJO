@@ -900,6 +900,22 @@ def test_p12_archived_lead_topic_gets_no_relays_or_tool(env):
     assert json.loads(ops.handle(LEAD, "hermes_1", {"op": "status"}))["ok"] is True
 
 
+def test_tick_reads_paseo_only_for_unarchived_jobs(env):
+    jobs = [create(env), *(lead_job(env, request_id=f"req_lead_{n}") for n in range(3))]
+    for job in jobs[1:]:
+        order(env, job)
+    run(env, status(env, jobs[1])["job"], "complete", "c1")            # 끝나고 보관된 작업도 섞는다
+    for job in jobs:
+        run(env, status(env, job)["job"], "archive", "a1")
+    env.connector.calls.clear()
+    assert env.service.tick() == 0 and not env.connector.calls         # 보관된 작업만 있으면 접속하지 않는다
+    alive = run(env, status(env, jobs[-1])["job"], "unarchive", "u1")["job"]
+    env.connector.calls.clear()
+    env.service.tick()
+    assert env.connector.calls["archived_of"] == [[("workspace", ws_of(env, alive))]]
+    assert set(env.connector.calls["flow_state"]) == {alive["session"]}
+
+
 # ---- T-P13·T-P14 capabilities ----
 
 def test_p13_push_checking_has_no_archive_or_tab_create(env):

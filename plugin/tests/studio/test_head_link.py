@@ -478,7 +478,8 @@ def test_every_unpairing_path_frees_the_head_topic(dev, path):
     real = dev.service._tick_job
     dev.service._tick_job = lambda *key: ticks.append(real(*key)) or 0        # 예외면 기록이 남지 않는다
     dev.service.tick()
-    assert len(ticks) == len([r for r in rows(dev) if r["state"] != "cancelled"])    # 취소된 작업은 보지 않는다
+    # 취소된 작업과 보관된 작업은 보지 않는다.
+    assert len(ticks) == len([r for r in rows(dev) if r["state"] != "cancelled" and not r["archived"]])
     if path in ("topic", "project"):
         assert [i["linked"] for i in listed(dev)] == [False]                  # 작업은 남아 다시 후보다
         assert tell(dev, OTHER, "msg_5", topic="topic_1")["topic_id"] == "topic_1"
