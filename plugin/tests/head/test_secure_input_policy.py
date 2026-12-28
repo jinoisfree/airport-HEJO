@@ -40,8 +40,8 @@ def test_only_matching_full_text_selects_legacy_card(mem, seed, store, text, req
 @pytest.mark.parametrize("change", [
     "UPDATE deliveries SET head_relay='report' WHERE message_id=?",
     "UPDATE deliveries SET head_wake='wake' WHERE message_id=?",
-    "UPDATE messages SET head_route='{}' WHERE id=?",
-    "UPDATE messages SET author_kind='agent' WHERE id=?",
+    "UPDATE messages SET written_by='head' WHERE id=?",
+    "UPDATE messages SET written_by=NULL WHERE id=?",
     "UPDATE messages SET cleared=1 WHERE id=?",
 ])
 def test_indirect_or_cleared_message_cannot_select_card(mem, seed, store, change):

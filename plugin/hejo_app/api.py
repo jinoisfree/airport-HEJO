@@ -221,7 +221,7 @@ async def create_topic(request: Request) -> Response:
 
 @router.post("/projects/{project_id}/topics/start", include_in_schema=False)
 async def start_topic(request: Request) -> Response:
-    return _ok(_svc().start_topic(_p(request, "project_id"), await _body(request)), 201)
+    return _ok(_svc().start_topic(_p(request, "project_id"), await _body(request), written_by="user"), 201)
 
 
 @router.get("/topics/{topic_id}", include_in_schema=False)
@@ -303,7 +303,7 @@ async def send_message(request: Request) -> Response:
         if not valid_channel(channel):
             raise errors.invalid_request("기기 요청을 확인하세요.", "device_channel")
     return _ok(_svc().send_message(_p(request, "topic_id"), body, device_channel=channel,
-                                   device_workspace=workspace), 201)
+                                   device_workspace=workspace, written_by="user"), 201)
 
 
 @router.post("/device", include_in_schema=False)
@@ -1410,7 +1410,7 @@ async def delete_studio_connections(request: Request) -> Response:
 async def _studio_caller(svc):
     from .studio.development import Caller
 
-    return Caller(server_id="local", profiles=frozenset(await svc._profiles()))
+    return Caller(server_id="local", profiles=frozenset(await svc._profiles()), written_by="user")
 
 
 def _studio_jobs(svc):

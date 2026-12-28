@@ -12,11 +12,9 @@ import os
 import binascii
 import json
 import re
-import secrets
 import unicodedata
 from zoneinfo import ZoneInfo
 from .natural_control import NaturalControl
-from .natural_schedule import Daily, parse_daily
 from .hire import capability_guide
 from datetime import datetime, timedelta, timezone
 from typing import Any, AsyncIterator, Callable
@@ -24,7 +22,7 @@ from typing import Any, AsyncIterator, Callable
 import logging
 
 from . import attachments as attachments_mod, errors, format_guide, pages, routing, settings as settings_mod, status, topic_title, workspace as workspace_mod
-from . import agent_grants, agent_photo, builtin_space, dev_announce, finance_guide, finance_lead, finance_space, hire_template, reads, toolset_guide, voice_guide
+from . import agent_grants, agent_photo, builtin_space, dev_announce, finance_guide, finance_lead, hire_template, reads, toolset_guide, voice_guide
 from .finance_store import state_for
 from .artifacts import guide as artifact_guide
 from .artifacts.repo import ArtifactContext, ArtifactRepo
@@ -32,7 +30,7 @@ from .announce import Announcer
 from .customer_channel import mark_deleted_messages
 from .app_release import AppRelease, AppReleases, ReleaseInvalid, valid_build
 from .approval_text import McpRequest
-from .clock import Clock, format_ts, in_zone, local_date, parse_ts
+from .clock import Clock, format_ts, local_date, parse_ts
 from .constants import (
     ACTIVE_TOPIC_STATUSES,
     APP_RELEASE_CHUNK_BYTES,
@@ -74,9 +72,7 @@ from .runner import (
     HermesAdmin, HermesConfirmationRequired, HermesError, HermesProfile, HermesProfileExists, HermesRunner, HermesUnavailable, HermesUnsupported,
     SessionRef,
 )
-from .hermes_cron import CronConflict, CronJob, CronNotFound
-from .schedules import MakeUnconfirmed, Row, Schedules
-from .schedules.maker import daily_draft, project_folder
+from .schedules import Schedules
 from .store import Store
 from .studio.development import JobService
 from .views import Views, approval_choices, topic_flight_code
@@ -85,9 +81,6 @@ from .views import Views, approval_choices, topic_flight_code
 log = logging.getLogger("hejo_app")
 RECENT_QUERY_MAX_CHARS = 80  # 최근 대화 검색어(`q`)의 글자 수. 자모를 모은 뒤에 센다
 _INTERNAL_ROLES = {HIRE_PROFILE: "hire_template", MEMORY_PROFILE: "memory_profile"}
-_FRESH_EACH_DAY = "매번 새로 시작하므로 이 대화의 앞 내용은 몰라요."
-_HEAD_EACH_DAY = "헤드 기억을 찾거나 다른 직원에게 맡기는 일도 예약에서는 할 수 없어요."
-_UNCONFIRMED = "예약이 됐는지 확인하고 있어요. 다시 요청하지 말고 잠시 뒤 ‘예약 목록’으로 확인해 주세요."
 
 
 def _search_form(text: str) -> str:
@@ -98,25 +91,6 @@ def _search_form(text: str) -> str:
 def _from_customer(topic: Any) -> bool:
     """고객 주제(`origin.kind`가 `customer`)인지."""
     return bool(topic["origin"]) and json.loads(topic["origin"]).get("kind") == "customer"
-
-
-def _seoul(ts: str) -> str:
-    return f"{in_zone(parse_ts(ts), 'Asia/Seoul'):%Y-%m-%d %H:%M}"
-
-
-def _schedule_line(row: Row, job: CronJob, now: datetime) -> str:
-    """채팅 `예약 목록`의 한 줄. 첫 실행일을 기다리느라 멈춘 예약은 그날을 보인다."""
-    at = job.next_run_at
-    if not job.enabled:
-        first = (row.draft or {}).get("first")
-        at = first if first and row.key in (job.paused_reason or "") and parse_ts(first) > now else None
-    if at:
-        when = f"다음 실행 {_seoul(at)} (한국)"
-    elif job.state == "completed":
-        when = "끝남"
-    else:
-        when = "다음 실행 시각 모름" if job.enabled else "멈춤"
-    return f"{job.id} · {when} · {job.name}"
 
 
 def _parse_since(value: Any) -> datetime:
@@ -283,7 +257,6 @@ class Service:
         self.head_settings = None  # `head_settings.desk.SettingsDesk`(runtime이 넣는다)
         self.head_sms = None  # `sms.desk.SmsDesk`(runtime이 넣는다)
         self.schedules: Schedules | None = None  # runtime이 만든 뒤 넣는다
-        self.daily_offers = {}
         engine.natural = self.natural
         engine.tick_daily = self.tick_daily
         self.plugin_version, self.contract_version = plugin_version, contract_version
@@ -365,18 +338,14 @@ class Service:
         return self.head is not None and bool(profile) and self.head.scope.head() == profile
 
     async def natural(self, topic, profile, message):
-        """원문만 관리 입력으로 쓴다. 예약 실행은 일반 직원 턴으로 보낸다.
-        헤드가 대신 쓴 지시(`route.authored: "head"`, 계약 5절)는 로그인 사용자의 원문이 아니므로 관리 입력이 아니다: 언제나 일반
-        직원 턴으로만 보낸다(헤드가 설정 변경·확인 번호를 스스로 넣어 사용자 없이 설정을 바꾸는 길을 막는다)."""
-        if (topic["origin"] or topic["archived"] or message["author_kind"] != "user"
+        """(직원 턴 대신 할 답, 턴에 붙일 안내). 사용자가 직접 쓴 글만 관리 입력으로 해석한다(계약 1.12절). 헤드의 글, 개발 알림, 글쓴이를
+        모르는 글은 어떤 문구가 들어 있어도 원문 그대로 직원에게 보낸다(사용자 없이 설정을 바꾸는 길을 막는다)."""
+        text = message["text"].strip()
+        daily = message["written_by"] == "system" and text.startswith("[HEJO 매일 실행 ")
+        if (not (daily or message["written_by"] == "user") or topic["origin"] or topic["archived"]
                 or message["attachment_ids"] or json.loads(message["recipients"]) != [profile]):
             return None, ""
-        if message["head_route"] and json.loads(message["head_route"]).get("authored") == "head":
-            return None, ""
-        text = message["text"].strip()
-        key = topic["id"], profile
-        self._require_member(topic["project_id"], profile)
-        if text.startswith("[HEJO 매일 실행 "):
+        if daily:
             # 아티팩트 예약의 글에는 직원이 지은 제목이 들어 있다. 제목의 낱말은 검색 부탁이 아니다.
             if self.artifacts.request(message["id"]) is None and re.search("검색|뉴스|기사", text):
                 web = await self._web(profile)
@@ -385,132 +354,14 @@ class Service:
             return None, ("원래 주제에만 답하세요. 외부 전송이나 새 예약은 하지 마세요. "
                           "기사나 뉴스는 웹 검색 도구로 확인하고 날짜와 출처 링크를 함께 요약하세요. "
                           "검색에 실패하면 실패를 알리고 추측하지 마세요.")
-        now = self.clock.now().astimezone(ZoneInfo("Asia/Seoul"))
-        self.daily_offers = {k: v for k, v in self.daily_offers.items() if v[1] > now}
-        if re.fullmatch(r"(?:내\s*)?예약(?:된\s*작업)?\s*(?:목록|조회)?\s*(?:보여|알려)?\s*(?:줘|주세요)?[.!?]?", text):
-            # 번호가 없는 것부터 읽는다. 그사이 옮기거나 만들기를 마친 예약이 목록에서 빠지지 않는다
-            lines = [f"{j['id']} · 매일 {_seoul(j['due'])}부터 (한국) · {j['prompt']}"
-                     for j in self.store.all("SELECT * FROM daily_jobs WHERE topic_id=? AND profile=? ORDER BY due", key)]
-            book = self.schedules.book
-            lines += [f"확인 중 · {row.name} · 예약이 됐는지 확인하고 있어요." for row in book.unfinished()
-                      if (row.topic_id, row.profile) == key and row.job_id is None and not row.key.startswith("daily:")]
-            lines += await self._schedule_lines(profile, book.in_topic(*key))
-            return "\n".join(lines) or "이 직원에게 등록한 예약이 없습니다.", ""
-        if re.fullmatch(r"예약\s*취소(?:해)?\s*(?:줘|주세요)?", text):
-            if self.daily_offers.pop(key, None):
-                return "확인 대기 중인 예약을 취소했습니다.", ""
-            return "예약 목록에서 번호를 확인한 뒤 ‘예약 취소 번호’로 요청해 주세요.", ""
-        cancel = re.fullmatch(r"예약\s*취소\s*([0-9a-f]{10}|[0-9a-f]{12})", text)
-        if cancel:
-            return await self._cancel_schedule(*key, cancel[1]), ""
-        confirm = re.fullmatch(r"예약\s*확인\s*([0-9]*)", text)
-        if confirm:
-            made = self.schedules.book.by_key(f"msg:{message['id']}")
-            if made is not None:  # 만드는 중에 끊긴 전달을 다시 시도했다. 이미 만든 것을 답한다
-                lines = await self._schedule_lines(profile, [made]) if made.job_id else [_UNCONFIRMED]
-                return "\n".join(lines) or "해당 예약이 없습니다.", ""
-            offer = self.daily_offers.get(key)
-            if not offer or confirm[1] != offer[0]:
-                return "예약 확인 번호가 다르거나 만료됐습니다.", ""
-            _, _, daily, enable_web = self.daily_offers.pop(key)
-            if now >= daily.first:
-                return "첫 실행 시각이 지났습니다. 시각을 다시 지정해 주세요.", ""
-            if re.search("검색|뉴스|기사", daily.prompt):
-                web = await self._web(profile)
-                if not web or not web.configured or (not web.enabled and not enable_web):
-                    return "web 도구 상태가 달라졌습니다. 연결을 확인하고 다시 요청해 주세요.", ""
-                if not web.enabled:
-                    state = await self.put_agent_toolset(profile, "web", {"enabled": True})
-                    if not state["enabled"] or not state["configured"]:
-                        return "web 도구를 켰는지 확인할 수 없어 예약하지 않았습니다.", ""
-            if self.clock.now() >= daily.first:
-                return "첫 실행 시각이 지났습니다. 시각을 다시 지정해 주세요.", ""
-            self._require_member(topic["project_id"], profile)
-            if finance_space.is_finance(self.store, topic["project_id"]):
-                return self._keep_daily(*key, daily), ""
-            return await self._make_schedule(*key, message["id"], daily), ""
-        try:
-            daily = parse_daily(text, now)
-        except ValueError as exc:
-            return str(exc), ""
-        if daily:
-            self.daily_offers.pop(key, None)
-            enable_web = False
-            if re.search("검색|뉴스|기사", daily.prompt):
-                web = await self._web(profile)
-                if not web or not web.configured:
-                    return "web 검색 도구 연결이 필요해 예약하지 않았습니다.", ""
-                enable_web = not web.enabled
-            notice = "확인하면 이 직원의 web 도구도 모든 주제에서 켭니다.\n" if enable_web else ""
-            code = f"{secrets.randbelow(1000000):06d}"
-            self.daily_offers[key] = (code, now + timedelta(minutes=5), daily, enable_web)
-            return (f"{profile} · 이 주제에 {daily.first:%Y-%m-%d %H:%M} (한국)부터 매일 답합니다.\n"
-                    f"{daily.prompt}\n{self._each_day(topic['project_id'], profile)}{notice}5분 안에 ‘예약 확인 {code}’라고 입력해 주세요."), ""
-        result = await self.control.handle(self, *key, text)
+        self._require_member(topic["project_id"], profile)
+        result = await self.control.handle(self, topic["id"], profile, text)
         if result is None and re.search(r"검색|뉴스|기사|예약|도구", text):
             try:
                 return None, capability_guide(await self._toolsets(profile), head=self._is_head(profile))
             except errors.ApiError:
                 return None, capability_guide(None, head=self._is_head(profile))
         return result, ""
-
-    # -- 채팅의 매일 예약(계약 1.12절). 막히는 호출은 다른 스레드에서 한다 ----------------------------------------------------
-    def _each_day(self, project_id: str, profile: str) -> str:
-        """확인할 때 알리는, 예약에서 달라지는 점. 금융 공간의 예약은 그 대화에서 이어 돌므로 없다."""
-        if finance_space.is_finance(self.store, project_id):
-            return ""
-        head = self.head is not None and self.head.mem.state().profile == profile
-        return f"{_FRESH_EACH_DAY}\n" + (f"{_HEAD_EACH_DAY}\n" if head else "")
-
-    def _keep_daily(self, topic_id: str, profile: str, daily: Daily) -> str:
-        """금융 공간의 매일 예약은 옛 실행기에 둔다. 가계부 도구는 그 대화의 세션에서만 된다(계약 1.9.1절, 1.12절)."""
-        args = (topic_id, profile, daily.prompt, format_ts(daily.first))
-        self.store.run("INSERT OR IGNORE INTO daily_jobs(id, topic_id, profile, prompt, due) VALUES (?, ?, ?, ?, ?)",
-                       (secrets.token_hex(5), *args))
-        job = self.store.scalar("SELECT id FROM daily_jobs WHERE topic_id=? AND profile=? AND prompt=? AND due=?", args)
-        return f"매일 예약 {job} · 첫 실행 {_seoul(args[-1])} (한국). 취소하려면 ‘예약 취소 {job}’"
-
-    async def _make_schedule(self, topic_id: str, profile: str, message_id: str, daily: Daily) -> str:
-        first = format_ts(daily.first)
-        draft = daily_draft(daily.prompt, daily.first, project_folder(self.store, topic_id))
-        try:
-            made = await asyncio.to_thread(self.schedules.make, f"msg:{message_id}", profile=profile, draft=draft,
-                                           topic_id=topic_id, owner="chat", first=first)
-        except MakeUnconfirmed:
-            return _UNCONFIRMED
-        except HermesUnavailable:
-            return "Hermes에 연결하지 못해 예약을 만들지 못했어요. 잠시 뒤 다시 요청해 주세요."
-        except (HermesError, CronNotFound, CronConflict) as exc:
-            log.warning("채팅 예약을 만들지 못함(글 %s): %s", message_id, type(exc).__name__)
-            reason = str(exc) if isinstance(exc, HermesError) else ""
-            return f"예약을 만들지 못했어요. {reason or 'Hermes가 받지 않았습니다.'}"
-        return (f"매일 예약 {made.job_id} · 첫 실행 {_seoul(made.next_run_at or first)} (한국). "
-                f"취소하려면 ‘예약 취소 {made.job_id}’\n{_FRESH_EACH_DAY}")
-
-    async def _schedule_lines(self, profile: str, rows: list[Row]) -> list[str]:
-        """`예약 목록`의 Hermes 예약. Hermes에서 이미 지운 것은 뺀다."""
-        if not rows:
-            return []
-        try:
-            jobs = {job.id: job for job in await asyncio.to_thread(self.schedules.cron.jobs, profile)}
-        except (HermesError, HermesUnavailable) as exc:
-            log.warning("채팅의 예약 목록 읽기 실패: %s", type(exc).__name__)
-            return [f"{row.job_id} · {row.name} · 지금 상태를 확인하지 못했어요." for row in rows]
-        return [_schedule_line(row, jobs[row.job_id], self.clock.now()) for row in rows if row.job_id in jobs]
-
-    async def _cancel_schedule(self, topic_id: str, profile: str, number: str) -> str:
-        """`number`는 Hermes 예약 번호나 옮기기 전에 알려 준 번호다. 옛 행을 먼저 지우면 옮기던 쪽이 새 예약을 거둔다."""
-        if self.store.run("DELETE FROM daily_jobs WHERE topic_id=? AND profile=? AND id=?", (topic_id, profile, number)).rowcount:
-            return "다음 실행부터 취소했습니다."
-        row = self.schedules.book.get(profile, number) or self.schedules.book.by_key(f"daily:{number}")
-        if row is None or (row.topic_id, row.profile) != (topic_id, profile):
-            return "해당 예약이 없습니다."
-        try:
-            await asyncio.to_thread(self.schedules.cancel, row)
-        except (HermesError, HermesUnavailable, CronConflict) as exc:
-            log.warning("채팅 예약을 취소하지 못함(예약 %s): %s", row.job_id, type(exc).__name__)
-            return "예약을 취소했는지 확인하지 못했어요. ‘예약 목록’에 남아 있으면 다시 취소해 주세요."
-        return "예약을 취소했습니다. 실행 중이었다면 그 일도 멈춥니다."
 
     async def tick_daily(self):
         """옛 실행기: 아티팩트 예약, 금융 공간의 매일 예약, 아직 Hermes로 옮기지 못한 매일 예약, 금고 기록 정리."""
@@ -537,7 +388,7 @@ class Service:
                     context = ArtifactContext("revise", artifact["id"], artifact["version"])
                 prompt = f"[HEJO 매일 실행 {job['id']}] {job['prompt']}"
                 message, deliveries = self._insert_user_message(
-                    topic_id, topic["project_id"], prompt, [profile], [], "queue", format_ts(now))
+                    topic_id, topic["project_id"], prompt, [profile], [], "queue", format_ts(now), written_by="system")
                 if context is not None:
                     self.artifacts.add_request(message, topic_id, context)
             self.engine.schedule_after_send(message, deliveries)
@@ -1052,7 +903,7 @@ class Service:
                 for key in expired:
                     self.store.run("DELETE FROM meta WHERE key = ?", (key,))
 
-    def start_topic(self, project_id: str, body: Any) -> dict[str, Any]:
+    def start_topic(self, project_id: str, body: Any, *, written_by: str | None = None) -> dict[str, Any]:
         """`POST /projects/{project_id}/topics/start`(계약 6절 **주제와 첫 글 한 번에 만들기**).
 
         본문 검사 → 프로젝트 확인 → 멱등 조회 → 받는 직원·첨부 검사 → (검사를 모두 통과한 뒤에만) 오래된 첨부 정리 → 파일 쓰기 →
@@ -1110,7 +961,8 @@ class Service:
                 for attachment_id, (name, mime, _encoded), data, kind in zip(written, fields, decoded, kinds):
                     attachments_mod.insert_row(self.store, attachment_id, topic_id, name, mime, len(data), kind)
                 message_id, delivery_ids = self._insert_user_message(
-                    topic_id, project["id"], text, recipients, written, "queue", now, finance_context=finance_context)
+                    topic_id, project["id"], text, recipients, written, "queue", now, finance_context=finance_context,
+                    written_by=written_by)
                 if artifact_context is not None:
                     self.artifacts.add_request(message_id, topic_id, artifact_context)
                 topic_title.mark_pending(self.store, topic_id)
@@ -1185,8 +1037,7 @@ class Service:
         return files
 
     def clear_topic_offers(self, topic_id: str) -> None:
-        """삭제 커밋 후에만 예약과 설정 변경 확인 대기를 비운다."""
-        self.daily_offers = {k: v for k, v in self.daily_offers.items() if k[0] != topic_id}
+        """삭제 커밋 후에만 설정 변경 확인 대기를 비운다."""
         self.control.discard_topic(topic_id)
 
     def archive_topic(self, topic_id: str) -> dict[str, Any]:
@@ -1236,7 +1087,7 @@ class Service:
         return rows
 
     def send_message(self, topic_id: str, body: Any, *, device_channel: str | None = None,
-                     device_workspace: str | None = None) -> dict[str, Any]:
+                     device_workspace: str | None = None, written_by: str | None = None) -> dict[str, Any]:
         topic = self._topic_row(topic_id)
         project = self._project_row(topic["project_id"])
         body = _require_object(body)
@@ -1288,7 +1139,8 @@ class Service:
             raise voice_guide.wrong_target()
         with self.store.txn():  # 사용자 메시지 한 줄 + 수신자마다 전달 한 줄 + (주제, 직원) 세션 행: 한 트랜잭션
             message_id, delivery_ids = self._insert_user_message(
-                topic_id, project["id"], text, recipients, attachment_ids, mode, now, finance_context=finance_context, voice=voice)
+                topic_id, project["id"], text, recipients, attachment_ids, mode, now, finance_context=finance_context, voice=voice,
+                written_by=written_by)
             if artifact_context is not None:
                 self.artifacts.add_request(message_id, topic_id, artifact_context)
             response = self._message_response(message_id, delivery_ids, rule)
@@ -1307,21 +1159,23 @@ class Service:
     def _insert_user_message(
         self, topic_id: str, project_id: str, text: str, recipients: list[str], attachment_ids: list[str], mode: str, now: str,
         *, finance_context: str | None = None, head_route: str | None = None, head_brief: str | None = None,
-        voice: str | None = None,
+        voice: str | None = None, written_by: str | None = None,
     ) -> tuple[str, list[str]]:
         """사용자 메시지 한 줄 + 수신자마다 (주제, 직원) 세션 행과 전달 한 줄을 만든다(부르는 쪽의 트랜잭션 안, 메시지 전송·주제 시작 공통).
         `finance_context`는 검사를 마친 금융 화면 맥락(JSON 문자열)이며 전달의 맥락으로만 쓰인다(리소스에는 나타나지 않는다).
         `head_route`(JSON)·`head_brief`는 헤드가 연결한 글에만 있다: 앞은 리소스의 `route`, 뒤는 전달에만 붙는 브리핑이다.
         `voice`는 검사를 마친 음성 표시(JSON)다: 리소스에는 `route`만 나타나고 `context`는 전달의 맥락으로만 쓰인다.
+        `written_by`는 글을 실제로 쓴 이(`user`·`head`·`system`, 모르면 None, 계약 10절)다. 여기서만 적고 리소스에는 내지 않는다.
         (메시지 id, 전달 id들)을 돌려준다."""
         message_id = new_id("message")
         delivery_ids: list[str] = []
         seq = int(self.store.scalar("SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE topic_id = ?", (topic_id,)))
         self.store.run(
             "INSERT INTO messages(id, topic_id, seq, author_kind, text, state, recipients, created_at, completed_at, attachment_ids, "
-            "finance_context, head_route, head_brief, voice) VALUES (?, ?, ?, 'user', ?, 'completed', ?, ?, ?, ?, ?, ?, ?, ?)",
+            "finance_context, head_route, head_brief, voice, written_by) "
+            "VALUES (?, ?, ?, 'user', ?, 'completed', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (message_id, topic_id, seq, text, json.dumps(recipients), now, now, json.dumps(attachment_ids) if attachment_ids else None,
-             finance_context, head_route, head_brief, voice),
+             finance_context, head_route, head_brief, voice, written_by),
         )
         for profile in recipients:
             self.store.run(

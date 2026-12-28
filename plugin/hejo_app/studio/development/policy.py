@@ -126,6 +126,7 @@ _READ_ONLY = {"status", "flow_options", "image"}
 class Caller:
     server_id: str            # 서버가 확인한 앱 신원 범위
     profiles: frozenset[str]  # 이 호출자가 개발 담당으로 배정받은 프로필
+    written_by: str = "system"  # 이 호출로 보내는 글을 쓴 이(계약 10절). 사용자의 HTTP 요청만 user, 헤드의 dev_start·dev_tell만 head다
 
 
 def capabilities(job: dict) -> list[str]:

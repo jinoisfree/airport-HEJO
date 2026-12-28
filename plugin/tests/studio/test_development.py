@@ -22,7 +22,7 @@ JOB_KEYS = set(json.loads((EXAMPLES / "studio-jobs-post-ok.json").read_text())["
 PUSH = json.loads((EXAMPLES / "studio-jobs-post-prepare-push.json").read_text())["response"]["push"]
 SECRET = "fake-secret-marker-0001"
 REPOSITORY = "example-tools-repository"
-DEV = Caller("server-a", frozenset({"dev"}))
+DEV = Caller("server-a", frozenset({"dev"}), written_by="user")
 OTHER = Caller("server-a", frozenset({"helper"}))
 
 
@@ -526,7 +526,7 @@ class FakeChat:
     def __init__(self):
         self.topics = {}
         self.opened = []
-        self.sent = []
+        self.sent, self.writers = [], []               # 보낸 글과, 같은 순서의 글쓴이
         self.interrupts = []
         self.is_busy = False
         self.fail_open = 0
@@ -540,11 +540,12 @@ class FakeChat:
             raise TimeoutError("lost")
         return self.topics.setdefault(key, f"topic_{len(self.topics) + 1}")
 
-    def send(self, topic_id, developer, text, client_message_id):
+    def send(self, topic_id, developer, text, client_message_id, *, written_by="system"):
         if self.fail_send:
             self.fail_send -= 1
             raise TimeoutError("lost")
         self.sent.append((topic_id, developer, text, client_message_id))
+        self.writers.append(written_by)
 
     def interrupt(self, topic_id, developer):
         self.interrupts.append((topic_id, developer))
@@ -681,7 +682,8 @@ def test_chat_commands(chat_env):
     assert control(env, job, "message", "m1", text="Paseo 설치 순서를 알려 줘")["revision"] == 1
     assert len(env.chat.sent) == 2 and env.chat.sent[-1][2] == "Paseo 설치 순서를 알려 줘"
     assert env.chat.sent[-1][3] not in {s[3] for s in env.chat.sent[:-1]}
-    denied(409, control, env, message, "pause", "p0")                  # 답하는 중이 아니면 멈출 것이 없다
+    assert env.chat.writers == ["user", "user"]                        # 첫 요청과 이어 쓴 글 모두 사용자가 썼다
+    denied(409, control, env, message, "pause", "p0")                 # 답하는 중이 아니면 멈출 것이 없다
     env.chat.is_busy = True
     paused = control(env, message, "pause", "p1")
     assert env.chat.interrupts == [("topic_1", "dev")] and paused["revision"] == 2

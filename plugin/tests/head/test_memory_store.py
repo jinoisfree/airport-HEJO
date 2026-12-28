@@ -403,6 +403,20 @@ def test_answering_turn(ms, seed, store):
     assert ms.message(m4) is None
 
 
+@pytest.mark.parametrize("writer", ["user", "head", "system", None])
+def test_the_running_turn_tells_who_wrote_the_text(ms, seed, store, writer):
+    """보안 입력은 사용자가 직접 쓴 글의 원문만 근거로 쓴다. 다른 이의 글이면 주제만 알려 준다."""
+    tid = seed.topic(seed.project("앱"))
+    sid = seed.session(tid, "mira", "h-1")
+    message = seed.user(tid, "기존 문자 카드 사용", ["mira"])
+    store.run("UPDATE messages SET written_by = ? WHERE id = ?", (writer, message))
+    delivery, reply = seed.delivery(message, sid), seed.agent(tid, "mira", "", state="streaming")
+    store.run("UPDATE messages SET delivery_id = ? WHERE id = ?", (delivery, reply))
+    store.run("UPDATE deliveries SET reply_message_id = ? WHERE id = ?", (reply, delivery))
+    assert ms.answering_turn(sid).written_by == writer
+    assert ms.secure_input_origin("mira", "h-1", delivery) == (tid, "기존 문자 카드 사용" if writer == "user" else None)
+
+
 # -- 헤드 저장소 ----------------------------------------------------------------------------------------------------
 def test_files_add_get_list_totals_delete(ms, topic, clock):
     _, tid = topic

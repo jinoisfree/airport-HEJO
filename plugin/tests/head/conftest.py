@@ -61,9 +61,10 @@ class Seed:
         mid, now = self._id("m"), format_ts(self.clock.now())
         seq = int(self.store.scalar("SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE topic_id = ?", (topic_id,)))
         self.store.run(
-            "INSERT INTO messages(id, topic_id, seq, author_kind, author_profile, text, state, recipients, created_at, completed_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (mid, topic_id, seq, kind, profile, text, state, json.dumps(recipients) if recipients is not None else None, now, now))
+            "INSERT INTO messages(id, topic_id, seq, author_kind, author_profile, text, state, recipients, created_at, completed_at, "
+            "written_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (mid, topic_id, seq, kind, profile, text, state, json.dumps(recipients) if recipients is not None else None, now, now,
+             "user" if kind == "user" else None))
         self.store.run("UPDATE topics SET last_message_at = ? WHERE id = ?", (now, topic_id))
         return mid
 

@@ -5,8 +5,6 @@
 
 from __future__ import annotations
 
-import json
-
 import pytest
 
 from hejo_app.errors import ApiError
@@ -253,9 +251,9 @@ def test_writes_need_the_users_own_message(s, command):
     s.ops.external = Private()
     assert refused(s.call(command)) == PRIVATE_SESSION
     s.ops.external = None
-    s.store.run("UPDATE messages SET head_route = ? WHERE id = ?", (json.dumps({"authored": "head"}), s.origin))
+    s.store.run("UPDATE messages SET written_by = 'head' WHERE id = ?", (s.origin,))
     assert refused(s.call(command)) == SMS_NO_ORIGIN   # 헤드가 대신 쓴 글
-    s.store.run("UPDATE messages SET head_route = NULL WHERE id = ?", (s.origin,))
+    s.store.run("UPDATE messages SET written_by = 'user' WHERE id = ?", (s.origin,))
     running(s, s.origin, follow_up_of=s.delivery)
     assert refused(s.call(command)) == SMS_NO_ORIGIN   # 후속 답 턴
     turn(s, state="done")

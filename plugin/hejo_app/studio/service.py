@@ -297,9 +297,10 @@ class ServiceChat:
         with self._lock:  # 같은 key의 동시 요청이 주제를 두 번 만들지 않게 한다.
             return self._run(self._open, developer, title, key)
 
-    def send(self, topic_id: str, developer: str, text: str, client_message_id: str) -> None:
-        self._run(self.service.send_message, topic_id,
-                  dict(text=text, to=[developer], client_message_id=client_message_id))
+    def send(self, topic_id: str, developer: str, text: str, client_message_id: str, *, written_by: str = "system") -> None:
+        """`written_by`는 글을 실제로 쓴 이다(계약 10절). 말하지 않으면 개발실이 만든 알림이다."""
+        body = dict(text=text, to=[developer], client_message_id=client_message_id)
+        self._run(lambda: self.service.send_message(topic_id, body, written_by=written_by))
 
     def _delivered(self, topic_id, client_message_id):
         # 보낸 쪽 id는 글과 같은 트랜잭션에서 적힌다(`Service.send_message`). 있으면 그 글은 저장된 것이다.
@@ -325,7 +326,8 @@ class ServiceChat:
 
     def _send_ended(self, topic_id, developer, text, client_message_id, head_topic_id, head_message_id):
         # 이미 보낸 글이면 처음 응답이 그대로 온다. 두 일 사이에 await가 없어 팀장의 답이 먼저 시작하거나 끝나지 않는다.
-        sent = self.service.send_message(topic_id, dict(text=text, to=[developer], client_message_id=client_message_id))
+        sent = self.service.send_message(topic_id, dict(text=text, to=[developer], client_message_id=client_message_id),
+                                         written_by="system")
         desk = self.service.head_desk
         if head_topic_id is None or head_message_id is None or desk is None:
             return

@@ -39,6 +39,16 @@ def in_zone(value: datetime, name: str) -> datetime:
         return value.astimezone(timezone(timedelta(hours=9)))
 
 
+def next_daily(now: datetime, at: str, zone: str) -> datetime:
+    """`zone`(IANA 이름)에서 `now` 뒤에 처음 오는 `at`(HH:MM). 오늘 그 시각이 지났거나 바로 지금이면 내일이다."""
+    if now.utcoffset() is None:
+        raise ValueError("현재 시각에 시간대가 필요합니다.")
+    local = in_zone(now, zone)
+    hour, minute = map(int, at.split(":"))
+    today = local.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    return today if today > local else today + timedelta(days=1)
+
+
 def normalize_ts(text: object, zone: str) -> str | None:
     """사람이나 모델이 준 ISO-8601 시각을 API 시각(초 단위 UTC `...Z`)으로 맞춘다. 오프셋이 없으면 `zone`의 현지 시각으로 읽는다.
     날짜만 준 값(`YYYY-MM-DD`)은 그 날 0시다. 시각으로 읽을 수 없으면 `None`."""
@@ -56,4 +66,4 @@ def normalize_ts(text: object, zone: str) -> str | None:
         return None
 
 
-__all__ = ["Clock", "SystemClock", "format_ts", "parse_ts", "local_date", "in_zone", "normalize_ts", "time"]
+__all__ = ["Clock", "SystemClock", "format_ts", "parse_ts", "local_date", "in_zone", "next_daily", "normalize_ts", "time"]

@@ -23,7 +23,17 @@ def seed_pair(env):
     return seed
 
 
-@pytest.mark.parametrize("busy", ["queued", "running", "question", "approval"])
+async def offer(service, topic_id):
+    """확인을 기다리는 설정 변경 하나를 만든다."""
+    assert "설정 확인 " in await service.control.handle(service, topic_id, "mira", "주제 제목을 새이름으로 바꿔줘")
+
+
+async def waiting(service, topic_id):
+    """확인을 기다리던 설정 변경이 남아 있었는가(물어보면서 취소한다)."""
+    return await service.control.handle(service, topic_id, "mira", "설정 취소") == "설정 변경을 취소했습니다."
+
+
+@pytest.mark.parametrize("busy",["queued", "running", "question", "approval"])
 @async_test
 async def test_reject_active_and_pending_without_changes(hermes_home, busy):
     async with make_env(hermes_home) as env:
@@ -78,7 +88,7 @@ async def test_archived_topic_exact_cascade_and_independent_copies(hermes_home):
             topic_title.mark_pending(store, tid)
             memories[tid] = head.mem.add(kind="topic_summary", project_id="p", topic_id=tid, line="기억")
             head.mem.set_cursor(tid, 1)
-            service.daily_offers[tid, "mira"] = object()
+            await offer(service, tid)
         with state_for(store) as ledger:
             ledger["transactions"].append({"id": "entry", "amount": 1200})
         attachment = dict(store.one("SELECT * FROM attachments WHERE id='atopic_1'"))
@@ -95,7 +105,7 @@ async def test_archived_topic_exact_cascade_and_independent_copies(hermes_home):
                       "agent_settings", "topic_grants", "topic_departures"):
             assert [r["topic_id"] for r in store.all(f"SELECT topic_id FROM {table}")] == ["topic_10"]
         assert not topic_title.is_pending(store, "topic_1") and topic_title.is_pending(store, "topic_10")
-        assert set(service.daily_offers) == {("topic_10", "mira")}
+        assert not await waiting(service, "topic_1") and await waiting(service, "topic_10")
         assert not attachments.attachment_path(store, "atopic_1").exists()
         assert attachments.attachment_path(store, "atopic_10").read_bytes() == b"topic_10"
         assert head.mem.cursor("topic_1") == 0 and head.mem.get(memories["topic_1"].id) is None
@@ -137,13 +147,13 @@ async def test_failed_db_delete_rolls_back_and_failed_file_delete_retries_at_swe
         target = attachments.attachment_path(store, "atopic_1")
         topic_title.mark_pending(store, "topic_1")
         env.runtime.bus.emit("message.activity", {"topic_id": "topic_1"})
-        env.runtime.service.daily_offers["topic_1", "mira"] = object()
+        await offer(env.runtime.service, "topic_1")
         store.run("CREATE TRIGGER fail_delete AFTER DELETE ON topics BEGIN SELECT RAISE(ABORT,'test'); END")
         result = await env.delete("/topics/topic_1")
         assert result.status_code == 503 and result.json()["error"]["code"] == "db_unavailable"
         assert target.exists() and store.scalar("SELECT COUNT(*) FROM attachments") == 2
         assert topic_title.is_pending(store, "topic_1") and env.runtime.bus.replay_after(0)
-        assert ("topic_1", "mira") in env.runtime.service.daily_offers
+        assert await waiting(env.runtime.service, "topic_1")
         store.run("DROP TRIGGER fail_delete")
 
         def fail_remove(db, ids):

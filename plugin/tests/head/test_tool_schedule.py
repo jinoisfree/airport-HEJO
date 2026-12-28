@@ -123,7 +123,8 @@ def test_description_and_guide_explain_schedules():
             assert phrase in text, phrase
     for phrase in ("schedule_list {profile?}", "schedule_add {name, prompt, when, profile?, topic_id?}",
                    "schedule_change {job_id, profile?, name?, prompt?, when?}", "schedule_run {job_id, profile?}",
-                   "schedule_stop {job_id, profile?, reason?}", "사용자 글에 답하는 턴에서만"):
+                   "schedule_stop {job_id, profile?, reason?}", "사용자 글에 답하는 턴에서만",
+                   "금융 공간의 예약은 아직 만들 수 없습니다"):
         assert phrase in description, phrase
     assert not any(action.startswith("schedule") for action in WAKE_ACTIONS)
 
@@ -161,9 +162,9 @@ async def test_same_user_message_makes_one(hermes_home):
         assert len(w.cron.stored) == 4
 
         # 사용자의 다음 글이면 같은 내용이어도 새 예약이다.
-        w.store.run("INSERT INTO messages(id, topic_id, seq, author_kind, text, state, recipients, created_at) "
-                    "SELECT 'msg_next', topic_id, 900, 'user', '하나 더', 'completed', recipients, created_at FROM messages WHERE id = ?",
-                    (w.origin,))
+        w.store.run("INSERT INTO messages(id, topic_id, seq, author_kind, text, state, recipients, created_at, written_by) "
+                    "SELECT 'msg_next', topic_id, 900, 'user', '하나 더', 'completed', recipients, created_at, 'user' "
+                    "FROM messages WHERE id = ?", (w.origin,))
         w.delivery(message_id="msg_next")
         assert (await w.row(ADD))["job_id"] != first["job_id"]
 
@@ -341,7 +342,7 @@ WRITES = [ADD, *({"action": f"schedule_{name}", "job_id": "0" * 12} for name in 
 
 @async_test
 async def test_only_turns_answering_the_user_may_write(hermes_home):
-    """AC-02: 보고, 깨우기, 헤드가 대신 쓴 글, 사용자 글이 없는 턴, 개인 세션에서는 아무것도 바꾸지 않는다."""
+    """AC-02: 보고, 깨우기, 사용자가 직접 쓰지 않은 글, 답하는 중이 아닌 때, 개인 세션에서는 아무것도 바꾸지 않는다."""
     async with office(hermes_home) as w:
         async def all_refused(reason: str) -> None:
             for command in WRITES:
@@ -356,11 +357,10 @@ async def test_only_turns_answering_the_user_may_write(hermes_home):
         assert await w.no(listing) == WAKE_TURN
         w.delivery(head_wake=None)
 
-        w.store.run("UPDATE messages SET head_route = ? WHERE id = ?", (json.dumps({"authored": "head"}), w.origin))
-        await all_refused(SCHEDULE_NO_ORIGIN)
-        w.store.run("UPDATE messages SET head_route = NULL, author_kind = 'agent' WHERE id = ?", (w.origin,))
-        await all_refused(SCHEDULE_NO_ORIGIN)
-        w.store.run("UPDATE messages SET author_kind = 'user' WHERE id = ?", (w.origin,))
+        for writer in ("head", "system", None):
+            w.store.run("UPDATE messages SET written_by = ? WHERE id = ?", (writer, w.origin))
+            await all_refused(SCHEDULE_NO_ORIGIN)
+        w.store.run("UPDATE messages SET written_by = 'user' WHERE id = ?", (w.origin,))
         w.delivery(state="queued")
         await all_refused(SCHEDULE_NO_ORIGIN)
         w.delivery(state="running")

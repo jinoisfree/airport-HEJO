@@ -12,10 +12,9 @@ from bisect import bisect_right
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from .. import errors, pages, routing
-from ..clock import format_ts
+from ..clock import format_ts, next_daily
 from ..constants import (
     ARTIFACT_BATCH_MAX,
     ARTIFACT_COLLECTION_NAME_MAX_CHARS,
@@ -30,7 +29,6 @@ from ..constants import (
     ARTIFACTS_LIMIT_MAX,
 )
 from ..ids import new_id
-from ..natural_schedule import parse_daily
 from ..store import Store
 from .files import FileBlob
 
@@ -43,7 +41,6 @@ _REQUESTS_MAX = 50            # 목록에 싣는 요청 수
 _REQUEST_TITLE_CHARS = 60     # 만들기 요청의 제목으로 쓰는 사용자 글 앞부분
 _SLUG_MAX_CHARS = 64
 _MATCH_BEFORE, _MATCH_AFTER = 40, 80  # 검색 앞뒤 글
-_SEOUL = ZoneInfo("Asia/Seoul")
 
 _DAILY_IDS = "(SELECT artifact_id FROM daily_jobs WHERE artifact_id IS NOT NULL)"
 
@@ -402,14 +399,13 @@ class ArtifactRepo:
     def _start_daily(self, row: sqlite3.Row, title: str) -> None:
         if self.store.one("SELECT 1 FROM daily_jobs WHERE artifact_id = ?", (row["id"],)) is not None:
             return
-        # 다음 시각 계산은 채팅의 매일 예약과 같은 것을 쓴다(오늘 그 시각이 지났으면 내일).
-        first = parse_daily(f"매일 {ARTIFACT_DAILY_TIME} 새로 만들기", self.store.clock.now().astimezone(_SEOUL)).first
+        first = next_daily(self.store.clock.now(), ARTIFACT_DAILY_TIME, "Asia/Seoul")
         self.store.run(
             "INSERT INTO daily_jobs(id, topic_id, profile, prompt, due, artifact_id) VALUES (?, ?, ?, ?, ?, ?)",
             (secrets.token_hex(5), row["topic_id"], row["profile"], self._daily_prompt(row["id"], title), format_ts(first), row["id"]))
 
     def _retitle_daily(self, artifact_id: str, title: str) -> None:
-        """'예약 목록'에 보이는 글이 지금 제목과 맞게 한다."""
+        """매일 실행할 때 대화에 남는 글이 지금 제목과 맞게 한다."""
         self.store.run("UPDATE daily_jobs SET prompt = ? WHERE artifact_id = ?", (self._daily_prompt(artifact_id, title), artifact_id))
 
     def add_version(self, artifact_id: str, body: Any) -> tuple[dict[str, Any], bool]:

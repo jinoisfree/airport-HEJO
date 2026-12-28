@@ -60,8 +60,8 @@ class Seeder:
 
     def user_message(self, message_id: str, topic_id: str, seq: int, text: str, recipients: list[str], *, created_at: str = T0) -> None:
         self.store.run(
-            "INSERT INTO messages(id, topic_id, seq, author_kind, text, state, recipients, created_at, completed_at) "
-            "VALUES (?, ?, ?, 'user', ?, 'completed', ?, ?, ?)",
+            "INSERT INTO messages(id, topic_id, seq, author_kind, text, state, recipients, created_at, completed_at, written_by) "
+            "VALUES (?, ?, ?, 'user', ?, 'completed', ?, ?, ?, 'user')",
             (message_id, topic_id, seq, text, json.dumps(recipients), created_at, created_at),
         )
 

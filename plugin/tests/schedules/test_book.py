@@ -114,7 +114,6 @@ def test_the_same_job_id_of_two_agents_are_two_links(book):
 def test_a_deleted_topic_makes_the_link_lost(book):
     book.put("mira", JOB, {"topic_id": "t1"})
     assert [r.job_id for r in book.linked()] == [JOB]
-    assert [r.job_id for r in book.in_topic("t1", "mira")] == [JOB] and book.in_topic("t1", "nova") == []
     delete_topic(book, "t1")
     row = book.get("mira", JOB)
     assert row.link()["destination"] == "lost" and row.link()["topic_id"] is None

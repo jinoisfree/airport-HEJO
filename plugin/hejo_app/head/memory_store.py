@@ -692,12 +692,12 @@ class MemoryStore:
         turn = self.store.executing_turn_of(profile, session)
         if turn is None or turn.id != delivery_id or turn.follow_up_of is not None:
             return None
-        # 위임한 글도 user로 저장되고 보고·깨우기는 과거 글을 기준으로 삼을 수 있다.
+        # 보고·깨우기는 사용자의 과거 글을 기준으로 삼을 수 있다.
         # 원문 자격이 없는 행도 모호성 검사에는 남겨 둔다.
         rows = self.store.all(
             "SELECT s.topic_id, d.id, m.id AS reply, u.id AS source, "
-            "CASE WHEN u.author_kind='user' AND u.state='completed' AND u.cleared=0 "
-            "AND u.head_route IS NULL AND d.head_relay IS NULL AND d.head_wake IS NULL "
+            "CASE WHEN u.written_by='user' AND u.state='completed' AND u.cleared=0 "
+            "AND d.head_relay IS NULL AND d.head_wake IS NULL "
             "THEN u.text END AS user_text FROM topic_sessions s "
             "LEFT JOIN deliveries d ON d.topic_session=s.id AND d.state='running' AND d.steer_of IS NULL "
             "LEFT JOIN messages u ON u.id=d.message_id AND u.topic_id=s.topic_id "
@@ -748,11 +748,11 @@ class MemoryStore:
         turn = self.store.executing_turn(topic_session_id)
         if turn is None:
             return None
-        msg = self.store.one(f"SELECT {_MSG_COLS} FROM messages WHERE id = ?", (turn.message_id,))
+        msg = self.store.one(f"SELECT {_MSG_COLS}, written_by FROM messages WHERE id = ?", (turn.message_id,))
         if msg is None:
             return None
         return AnsweringTurn(delivery_id=turn.id, session_id=turn.topic_session, message=self._conv(msg),
-                             relay_id=turn.relay_id, wake_id=turn.wake_id)
+                             relay_id=turn.relay_id, wake_id=turn.wake_id, written_by=msg["written_by"])
 
     # -- 헤드 저장소(`head_files`) ---------------------------------------------------------------------
     @staticmethod

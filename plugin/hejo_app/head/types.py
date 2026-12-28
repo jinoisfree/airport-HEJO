@@ -312,6 +312,7 @@ class AnsweringTurn:
     message: "ConvMessage"           # 그 전달이 답하는 사용자 글
     relay_id: str | None             # 보고 전달이면 그 위임 id(`deliveries.head_relay`)
     wake_id: str | None = None       # 깨우기 전달이면 그 깨우기 id(`deliveries.head_wake`, V7.8). 이 턴에서는 읽기 action만 받는다
+    written_by: str | None = None    # `message`를 실제로 쓴 이(`user`·`head`·`system`, 모르면 None. 계약 10절)
 
 
 @dataclass(frozen=True)
@@ -834,9 +835,6 @@ class ScheduleP(Protocol):
 
     def staff(self) -> list[str]:
         """Hermes에 있는 직원(내부 프로필 제외)."""
-        ...
-    def authored(self, message_id: str) -> bool:
-        """그 글이 헤드가 대신 쓴 글(`route.authored`)인가."""
         ...
     def jobs(self, profiles: list[str]) -> list[dict[str, Any]]: ...
     def add(self, *, origin_key: str, profile: str, topic_id: str, name: str, prompt: str, when: str) -> dict[str, Any]:

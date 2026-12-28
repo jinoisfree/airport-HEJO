@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from harness import async_test, make_env
+from harness import async_test, make_env, messages, new_topic
 from hejo_app import natural_control
 from hejo_app.natural_control import NaturalControl
 from seed import Seeder
@@ -191,6 +191,43 @@ async def test_queries_and_unrelated_messages(hermes_home):
         assert "정확한" in await chat("도구 unknown 켜줘")
         assert not env.fake.calls_of("set_toolset")
         assert not env.fake.calls_of("update_config")
+
+
+@async_test
+async def test_help_sends_reservations_to_the_head(hermes_home):
+    async with make_env(hermes_home) as env:
+        shown = await _chat(env)("채팅 관리 도움말")
+        assert "예약은 헤드에게 말해 주세요" in shown and "금융 공간의 예약은 아직 만들 수 없어요" in shown
+        assert "예약 확인" not in shown and "매일" not in shown
+
+
+@pytest.mark.parametrize("writer", ["head", "system", None])
+@async_test
+async def test_only_text_the_user_wrote_is_a_management_request(hermes_home, writer):
+    """계약 1.12절: 같은 문구라도 사용자가 직접 쓰지 않았으면 설정을 바꾸지 않고 원문 그대로 직원에게 간다."""
+    async with make_env(hermes_home) as env:
+        _, topic = await new_topic(env, title="원래 제목")
+        service = env.runtime.service
+
+        def said():
+            return [turn["text"] for turn in env.fake.calls_of("run_turn")]
+
+        async def write(text, written_by, to=(OTHER,)):
+            service.send_message(topic, {"text": text, "to": list(to)}, written_by=written_by)
+            await env.idle()
+            return max(await messages(env, topic), key=lambda row: row["seq"])["text"]
+
+        request = "주제 제목을 새이름으로 바꿔줘"
+        number = _confirm(await write(request, "user"))
+        assert said() == []
+        others = [request, number, "설정 취소", "모델 목록", "도구 browser 켜줘"]
+        for text in others:
+            assert await write(text, writer) == f"{OTHER}의 답: {text}"
+        await write(number, "user", (OTHER, HEAD))  # 여럿에게 보낸 글도 관리 입력이 아니다
+        assert said() == [*others, number, number]
+        assert service.get_topic(topic)["title"] == "원래 제목" and not _wrote(env)
+        assert "저장 완료" in await write(number, "user")  # 기다리던 번호는 그대로 남아 있었다
+        assert service.get_topic(topic)["title"] == "새이름" and len(said()) == len(others) + 2
 
 
 @async_test

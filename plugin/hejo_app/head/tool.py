@@ -153,6 +153,7 @@ TOOL_SCHEMA = {
         f"schedule_stop {{job_id, profile?, reason?}}: 실행 중인 것을 멈춥니다(reason {SCHEDULE_REASON_MAX_CHARS}자 이하). cancelled가 "
         "false면 실행 중이 아니었습니다. "
         "schedule_*의 profile이 없으면 헤드 자신의 예약입니다. schedule_list 말고는 사용자 글에 답하는 턴에서만 됩니다. "
+        "금융 공간의 예약은 아직 만들 수 없습니다. "
         f"{SCHEDULE_GUIDE} "
         "settings_list {area?, profile?, project_id?}: 바꿀 수 있는 설정과 지금 값, 고를 수 있는 값(choices), 확인 카드 여부(card). "
         "items가 있는 줄은 key 뒤에 /와 item을 붙여 바꿉니다(예: agent.toolset/web). "
@@ -811,7 +812,7 @@ class HeadOps:
         return dev
 
     def _user_turn(self, flags: SessionFlags, no_origin: str, relay_turn: str) -> AnsweringTurn:
-        """개발·예약·설정 쓰기의 턴 조건을 보고, 헤드가 사용자 글에 답하고 있는 전달을 돌려준다(깨우기 턴은 `handle`이 막는다)."""
+        """개발·예약·설정 쓰기의 턴 조건을 보고, 헤드가 사용자가 직접 쓴 글에 답하고 있는 전달을 돌려준다(깨우기 턴은 `handle`이 막는다)."""
         if self.external is not None and self.external.is_private(flags):
             raise Refused(PRIVATE_SESSION)
         turn = self.mem.answering_turn(flags.topic_session_id)
@@ -819,7 +820,7 @@ class HeadOps:
             raise Refused(no_origin)
         if turn.relay_id is not None:
             raise Refused(relay_turn)
-        if turn.message.author_kind != "user":
+        if turn.written_by != "user":
             raise Refused(no_origin)
         return turn
 
@@ -950,8 +951,6 @@ class HeadOps:
         if any(text is not None and _UNSAFE.search(text) for text in texts):
             raise _BadArgs
         desk = self._schedule_desk()
-        if desk.authored(origin):
-            raise Refused(SCHEDULE_NO_ORIGIN)
         return desk, self._schedule_staff(desk, flags, profile), origin
 
     def _schedule_list(self, flags: SessionFlags, profile: str | None = None) -> list[dict[str, Any]]:
@@ -1005,8 +1004,8 @@ class HeadOps:
 
     def _settings_turn(self, flags: SessionFlags, session: str, no_origin: str = SETTINGS_NO_ORIGIN,
                        relay_turn: str = SETTINGS_RELAY_TURN) -> AnsweringTurn:
-        """설정을 바꾸거나 화면을 열어도 되는 전달(문자 카드와 다시 알림도 같은 판정). 개발·예약의 조건에 더해, 사용자가 직접 쓴 글에
-        답하는 차례여야 한다: 후속 답 차례와 헤드가 넘긴 글(`route`)에 답하는 차례는 보안 입력과 같은 판정으로 거절한다."""
+        """설정을 바꾸거나 화면을 열어도 되는 전달(문자 카드와 다시 알림도 같은 판정). 개발·예약의 조건에 더해, 후속 답 차례와 어느 글에
+        답하는지 분명하지 않은 차례를 보안 입력과 같은 판정으로 거절한다."""
         turn = self._user_turn(flags, no_origin, relay_turn)
         found = self.mem.secure_input_origin(flags.profile, session, turn.delivery_id)
         if found is None or found[1] is None:

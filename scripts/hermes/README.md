@@ -115,8 +115,8 @@ bash scripts/hermes/check-compat.sh --hermes-ref v1.0.6 --schedule --report <저
   후속 답 기능이 없는 플러그인에서는 F1·F3이, 놓친 답을 채우지 않는 플러그인에서는 F6·F8·F9·F10이 `조건 미발생`이 아닌 이유로 실패해야 한다. 판정 함수 자체 시험은 `python3 -I scripts/hermes/test_follow_up_compat.py`.
 - **예약 검사**는 `--schedule`을 지정한 경우에만 실행한다. 실제 예정 시각을 기다리는 항목이 있어 15분 넘게 걸린다.
   `compat_schedule.py`가 복사한 플러그인을 별도 웹 프로세스로 띄워 `service.schedules`와 예약 REST를 부르고, 앱이 쓰는 표준 경로 `/api/cron/…`은 운영과 같은 웹앱(`hermes dashboard`)에 부른다.
-  - 플러그인: 만들기·목록·고치기·켜기·지금 실행·중지·지우기, 결과가 대화에 한 번 들어오고 답장 요청에 들어 있는지, 메모장, 문제 기록, 되살리기, 채팅 예약, 띄운 프로세스가 갑자기 죽은 뒤의 실행.
-  - 옮기기: 옛 `daily_jobs` 행이 Hermes 예약 하나가 되고 예정 시각에 한 번만 도는지, 도중에 끊긴 것을 이어 가는지, 예정 시각이 가까운 것은 옛 실행기가 그날 한 번 돌린 뒤 옮겨지는지.
+  - 플러그인: 만들기·목록·고치기·켜기·지금 실행·중지·지우기, 결과가 대화에 한 번 들어오고 답장 요청에 들어 있는지, 메모장, 문제 기록, 되살리기, 띄운 프로세스가 갑자기 죽은 뒤의 실행.
+  - 옮기기: 옛 `daily_jobs` 행이 Hermes 예약 하나가 되고 예정 시각에 한 번만 도는지, 도중에 끊긴 것을 이어 가는지, 예정 시각이 가까운 것은 옛 실행기가 그날 한 번 돌린 뒤 옮겨지는지, 대화를 지우면 옮긴 예약도 지워지는지.
   - 앱 REST: 이유를 적어 멈춘 채 만들기, 나중에 붙이는 일곱 칸(`failure_deliver`·`reasoning_effort`·`pinned`·`monitor_script`·`monitor_url`·`interpreter`·`attach_to_session`), 켜기, 지금 실행, 중지, 삭제, 받을 곳, 견본.
   - 나머지 실행은 `hermes cron run`으로 앞당긴다. 장면이 중단되면 그 장면이 `FAIL`이고 뒤 항목은 확인하지 못한 것이다. `OBSERVED 예약` 줄에는 응답 시점·상태·사유 코드만 남긴다.
   - 증명하지 못하는 것: launchd가 웹앱을 끝낼 때의 실행, 메신저로 보내기, 실제 모델의 답. 판정 함수 자체 시험은 `python3 -I scripts/hermes/test_schedule_compat.py`.

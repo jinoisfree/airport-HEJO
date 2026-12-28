@@ -48,12 +48,12 @@ class HeadChat(Chat):
             raise TimeoutError("open")
         return super().open(developer, title, key)
 
-    def send(self, topic_id, developer, text, client_message_id):
+    def send(self, topic_id, developer, text, client_message_id, *, written_by="system"):
         if self.fail == "rejected":
             raise ApiError(409, "conflict", "거절", {})
         if self.fail == "lost":
             raise TimeoutError("lost")
-        super().send(topic_id, developer, text, client_message_id)
+        super().send(topic_id, developer, text, client_message_id, written_by=written_by)
         if self.fail == "stored":
             raise TimeoutError("late answer")
 
@@ -311,6 +311,31 @@ def test_tell_delivers_once_to_the_paired_lead(dev):
     denied(409, start, dev, origin="msg_2")                                   # 같은 글의 두 번째 개발 쓰기
     denied(409, tell, dev, origin="msg_1")                                    # dev_start를 쓴 글
     assert len(dev.chat.sent) == 2 and rows(dev)[0]["head_origin"] == "msg_2"
+
+
+def test_the_head_is_the_writer_of_its_start_and_tell(dev):
+    """헤드의 시작과 지시는 다시 보내도, 완료된 작업을 다시 열어도 head다. 같은 작업에 사용자가 개발실에서 쓴 글은 user다."""
+    dev.chat.fail = "rejected"
+    denied(409, start, dev)
+    dev.chat.fail = None
+    start(dev)
+    dev.chat.fail = "lost"
+    denied(503, tell, dev)
+    dev.chat.fail = None
+    tell(dev)
+    assert dev.chat.writers == ["head", "head"]
+    run(dev, job_of(dev), "message", "req_user", text="제가 직접 씁니다")
+    run(dev, job_of(dev), "complete", "req_done")
+    assert tell(dev, origin="msg_3")["reopened"] is True
+    assert dev.chat.writers == ["head", "head", "user", "head"] and len(dev.chat.sent) == 4
+
+
+def test_the_ending_notice_is_written_by_the_server(paseo):
+    topic = ended(paseo)
+    paseo.service.tick()
+    assert [w for w, s in zip(paseo.chat.writers, paseo.chat.sent) if s[2].startswith(leads.RELAY_PREFIX)] \
+        == ["system"] * len(paseo.chat.ended) and len(paseo.chat.ended) == 1
+    assert paseo.chat.sent[-1][0] == topic
 
 
 def test_tell_reopens_a_completed_job_once(dev):

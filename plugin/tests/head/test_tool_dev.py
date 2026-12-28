@@ -373,6 +373,17 @@ def test_turn_without_a_user_message_is_refused(d, command):
     assert d.dev.calls == []
 
 
+@pytest.mark.parametrize("writer", ["head", "system", None])
+@pytest.mark.parametrize("command", [START, TELL], ids=lambda c: c["action"])
+def test_turn_answering_text_the_user_did_not_write_is_refused(d, command, writer):
+    """계약 10절: 사용자가 직접 쓴 글에만 허용하는 판단은 `messages.written_by`를 본다."""
+    d.dev.add("t_lead", "하던 개발", head=d.t_head if command is TELL else None)
+    d.store.run("UPDATE messages SET written_by = ? WHERE id = ?", (writer, d.origin))
+    assert refused(d.call(command)) == DEV_NO_ORIGIN and d.dev.calls == []
+    d.store.run("UPDATE messages SET written_by = 'user' WHERE id = ?", (d.origin,))
+    assert d.call(command)["ok"] is True
+
+
 # -- 인자 ----------------------------------------------------------------------------------------------------------------
 @pytest.mark.parametrize("command", [
     {"action": "dev_list", "topic_id": "t"},

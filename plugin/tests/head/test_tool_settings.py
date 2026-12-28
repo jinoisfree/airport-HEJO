@@ -5,8 +5,6 @@
 
 from __future__ import annotations
 
-import json
-
 import pytest
 
 from harness import async_test
@@ -248,8 +246,10 @@ def test_follow_up_turn_is_refused(s, command):
 
 @pytest.mark.parametrize("command", WRITES, ids=by_action)
 def test_turn_without_the_users_own_message_is_refused(s, command):
-    s.store.run("UPDATE messages SET head_route = ? WHERE id = ?", (json.dumps({"authored": "head"}), s.origin))
-    assert refused(s.call(command)) == SETTINGS_NO_ORIGIN  # 헤드가 대신 쓴 글
+    for writer in ("head", "system", None):                # 헤드가 대신 쓴 글, 알림, 글쓴이를 모르는 글
+        s.store.run("UPDATE messages SET written_by = ? WHERE id = ?", (writer, s.origin))
+        assert refused(s.call(command)) == SETTINGS_NO_ORIGIN, writer
+    s.store.run("UPDATE messages SET written_by = 'user' WHERE id = ?", (s.origin,))
     turn(s, state="done")
     assert refused(s.call(command)) == SETTINGS_NO_ORIGIN  # 답하는 중이 아니다
     running(s, s.seed.agent(s.t_head, "hera", "헤드가 쓴 글"))

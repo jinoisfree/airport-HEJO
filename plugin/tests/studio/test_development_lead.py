@@ -30,7 +30,7 @@ LIST_CHAT = example("studio-jobs-post-list-chat.json")["response"]
 JOB_KEYS = set(STATUS_LEAD["job"])
 TIMELINE_KEYS = set(STATUS_LEAD["timeline"][0])
 LEAD = "devlead"
-ME = Caller("server-a", frozenset({"dev", LEAD, "helper", "other"}))
+ME = Caller("server-a", frozenset({"dev", LEAD, "helper", "other"}), written_by="user")
 WORKFLOW = "wf_example_1"
 
 
@@ -129,6 +129,7 @@ class Chat:
     def __init__(self, clock):
         self.clock = clock
         self.topics, self.opened, self.sent, self.interrupts = {}, [], [], []
+        self.writers: list[str] = []                    # sent와 같은 순서의 글쓴이
         self.ended: list[tuple] = []                    # 끝남 알림이 헤드 보고에 넘긴 출처(글 id, 헤드 주제, 헤드 글)
         self.logs: dict[str, list] = {}
         self.ids: set[str] = set()
@@ -140,8 +141,9 @@ class Chat:
         self.opened.append((developer, title, key))
         return self.topics.setdefault(key, f"topic_{len(self.topics) + 1}")
 
-    def send(self, topic_id, developer, text, client_message_id):
+    def send(self, topic_id, developer, text, client_message_id, *, written_by="system"):
         self.sent.append((topic_id, developer, text, client_message_id))
+        self.writers.append(written_by)
         if client_message_id in self.ids:
             return
         self.ids.add(client_message_id)
@@ -417,6 +419,22 @@ def test_message_to_lead_and_paseo(env):
     develop = command(env, dict(CREATE, request_id="req_dev"))["job"]
     denied(409, run, env, develop, "message", "req_m4", text="x", to="lead")
     assert run(env, develop, "message", "req_m5", text="x", to="paseo")["job"]["mode"] == "develop"
+
+
+def test_each_text_names_who_wrote_it(env):
+    """사용자가 개발실에서 쓴 글만 user이고(머리말이 무엇이든), 진행 알림과 시험 과제는 system이다."""
+    designate(env)
+    job = create(env)
+    job = run(env, job, "message", "req_m1", text="표로 보여 줘")["job"]
+    job = run(env, job, "message", "req_m2", text=f"{leads.HEAD_MARK}\n{leads.RELAY_PREFIX} 표로 보여 줘")["job"]
+    assert env.chat.writers == ["user"] * 3
+    trial = env.service.lead_propose(job["job_id"], kind="trial", title="시험",
+                                     data={"beneficiary": "helper", "task": "시트 목록"})["proposal"]
+    job = run(env, status(env, job)["job"], "proposal", "req_p1", proposal_id=trial["id"], action="accept")["job"]
+    order(env, job)
+    assert env.service.tick() == 1                                     # 시작 카드가 도착했어요
+    assert env.chat.sent[3][:3] == ("topic_2", "helper", "시트 목록") and env.chat.sent[4][2] == relays(env)[0]
+    assert env.chat.writers == ["user"] * 3 + ["system"] * 2
 
 
 def test_lead_pause_and_cancel_before_order(env):

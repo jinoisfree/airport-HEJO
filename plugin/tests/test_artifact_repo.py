@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import sqlite3
+from datetime import datetime
 
 import pytest
 
@@ -13,6 +14,7 @@ from hejo_app import errors
 from hejo_app.artifacts import files
 from hejo_app.artifacts.files import FileBlob
 from hejo_app.artifacts.repo import ArtifactContext, ArtifactRepo, NewVersion
+from hejo_app.clock import next_daily
 from hejo_app.constants import CURSOR_TTL_SECONDS, PAGE_MAX_BYTES
 from hejo_app.store import Store
 from seed import EXAMPLES
@@ -555,10 +557,30 @@ def test_daily_is_one_schedule_row(world):
     world.clock.advance(22 * 3600 + 30 * 60)  # 서울 07:30이면 그날 08:00
     world.repo.patch(aid, {"daily": True})
     assert jobs()[0][3] == "2026-01-01T23:00:00Z"
-    world.store.run("DELETE FROM daily_jobs")  # 채팅의 '예약 취소'
+    world.store.run("DELETE FROM daily_jobs")  # 켬·끔은 이 행이 있는지로 정한다
     assert world.repo.detail(aid)["artifact"]["daily"] is False
     for body, field in (({}, None), ({"title": " "}, "title"), ({"title": "가" * 121}, "title"), ({"daily": 1}, "daily"), ({"pinned": True}, "pinned")):
         fails(400, "invalid_request", world.repo.patch, aid, body, field=field)
+
+
+@pytest.mark.parametrize("now, at, zone, want", [
+    ("2026-01-01T10:00:00+09:00", "08:00", "Asia/Seoul", "2026-01-02T08:00:00+09:00"),        # 지났다
+    ("2026-01-01T08:00:00+09:00", "08:00", "Asia/Seoul", "2026-01-02T08:00:00+09:00"),        # 바로 지금
+    ("2026-01-01T08:00:00.000001+09:00", "08:00", "Asia/Seoul", "2026-01-02T08:00:00+09:00"),
+    ("2026-01-01T07:59:59.999999+09:00", "08:00", "Asia/Seoul", "2026-01-01T08:00:00+09:00"),  # 아직
+    ("2025-12-31T23:30:00+09:00", "00:10", "Asia/Seoul", "2026-01-01T00:10:00+09:00"),        # 자정과 해를 넘긴다
+    ("2026-01-01T15:30:00+00:00", "00:40", "Asia/Seoul", "2026-01-02T00:40:00+09:00"),        # UTC로는 아직 전날이다
+    ("2026-01-01T09:00:00+09:00", "08:00", "America/New_York", "2026-01-01T08:00:00-05:00"),   # 그곳은 전날 19:00이다
+    ("2026-03-07T09:00:00-05:00", "08:00", "America/New_York", "2026-03-08T08:00:00-04:00"),   # 서머타임이 시작하는 날
+])
+def test_next_daily_is_the_first_such_time_after_now(now, at, zone, want):
+    found = next_daily(datetime.fromisoformat(now), at, zone)
+    assert found == datetime.fromisoformat(want) and found.isoformat() == want
+
+
+def test_next_daily_needs_a_zone_on_the_current_time():
+    with pytest.raises(ValueError):
+        next_daily(datetime(2026, 1, 1, 9), "08:00", "Asia/Seoul")
 
 
 # -- 서버 경로 --------------------------------------------------------------------------------------------------------

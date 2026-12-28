@@ -81,9 +81,6 @@ class Book:
         """결과를 받을 대화가 있는 행."""
         return self._all("job_id IS NOT NULL AND topic_id IS NOT NULL")
 
-    def in_topic(self, topic_id: str, profile: str) -> list[Row]:
-        return self._all("topic_id = ? AND profile = ? AND job_id IS NOT NULL", (topic_id, profile))
-
     def unfinished(self) -> list[Row]:
         """만들기가 끝나지 않은 행(`making`, `created`)."""
         return self._all("state <> 'ready'")

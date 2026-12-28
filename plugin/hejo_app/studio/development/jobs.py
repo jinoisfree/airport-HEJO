@@ -1342,12 +1342,12 @@ class JobService:
             if job["mode"] != "chat":
                 redirect = True                       # 동시에 들어온 같은 요청이 다른 방식으로 먼저 만들었다
             elif job["state"] == "active" and not job["started"]:
-                job = self._start_chat(job, body)
+                job = self._start_chat(caller, job, body)
         if redirect:
             return self._create_as(job["mode"], caller, body, job)
         return {"job": self._job(job)}
 
-    def _start_chat(self, job, body):
+    def _start_chat(self, caller, job, body):
         if job["topic_id"] is None:
             topic = self._chat("open", job["developer"], job["title"],
                                key=f"{job['server_id']}:{job['job_id']}")
@@ -1360,7 +1360,8 @@ class JobService:
                 self._update(db, current, topic_id=topic)
                 job = self._row(db, job["server_id"], job_id=job["job_id"])
         self._chat("send", job["topic_id"], job["developer"], f"{job['notice']}\n\n{body['prompt']}",
-                   client_message_id=self._message_id(job["server_id"], "create", job["request_id"]))
+                   client_message_id=self._message_id(job["server_id"], "create", job["request_id"]),
+                   written_by=caller.written_by)
         with self._txn() as db:
             self._update(db, job, started=1)
             return self._row(db, job["server_id"], job_id=job["job_id"])
@@ -1456,12 +1457,12 @@ class JobService:
             if job["mode"] != "lead":
                 redirect = True
             elif job["state"] == "active" and not job["started"]:
-                job = self._start_lead(job, body) if head is None else self._start_head(job, body, *head)
+                job = self._start_lead(caller, job, body) if head is None else self._start_head(caller, job, body, *head)
         if redirect:
             return self._create_as(job["mode"], caller, body, job)
         return {"job": self._job(job)}
 
-    def _start_lead(self, job, body):
+    def _start_lead(self, caller, job, body):
         if job["topic_id"] is None:
             topic = self._chat("open", job["lead"], job["title"], key=f"{job['server_id']}:{job['job_id']}")
             if not isinstance(topic, str) or not topic:
@@ -1473,7 +1474,7 @@ class JobService:
                 self._update(db, current, topic_id=topic)
                 job = self._row(db, job["server_id"], job_id=job["job_id"])
         self._chat("send", job["topic_id"], job["lead"], leads.first_delivery(body["prompt"]),
-                   client_message_id=self._create_message(job))
+                   client_message_id=self._create_message(job), written_by=caller.written_by)
         with self._txn() as db:
             self._update(db, job, started=1)
             return self._row(db, job["server_id"], job_id=job["job_id"])
@@ -1514,7 +1515,7 @@ class JobService:
                      finished=None if job["finished"] is None else 0)
         return self._row(db, job["server_id"], job_id=job["job_id"])
 
-    def _start_head(self, job, body, head_topic_id, origin_key):
+    def _start_head(self, caller, job, body, head_topic_id, origin_key):
         """헤드가 맡긴 작업의 첫 전달. 확실히 실패했으면 짝을 풀고, 결과를 모르면 짝을 남겨 다음 요청이 바로잡게 한다."""
         with self._lock("job", job["server_id"], job["job_id"]):
             with self._txn() as db:
@@ -1522,7 +1523,7 @@ class JobService:
                 require(current is not None and current["state"] == "active" and not current["archived"], 409)
                 job = self._pair(db, current, head_topic_id, origin_key, self._create_message(current))
         try:
-            return self._start_lead(job, body)
+            return self._start_lead(caller, job, body)
         except Exception as exc:
             with self._txn() as db:
                 job = self._row(db, job["server_id"], job_id=job["job_id"])
@@ -1657,8 +1658,8 @@ class JobService:
         check_shape("create", body)
         require(existing is None or existing["digest"] == self._digest(body), 409)
         if existing is None or not existing["started"]:
-            self._create_lead(Caller(server_id, frozenset({developer})), body, existing, (head_topic_id, origin_key),
-                              replaces)
+            self._create_lead(Caller(server_id, frozenset({developer}), written_by="head"), body, existing,
+                              (head_topic_id, origin_key), replaces)
             existing = self._by_request(server_id, key)
             require(existing is not None and existing["started"], 409)
         return {"topic_id": existing["topic_id"], "title": title.strip(), "created": True}
@@ -1685,7 +1686,7 @@ class JobService:
             sent = job["commands"][key]["status"] == "done"
         if not sent:
             job, before = self._head_target(server_id, head_topic_id, origin_key, topic_id)
-            caller = Caller(server_id, frozenset({job["developer"]}))
+            caller = Caller(server_id, frozenset({job["developer"]}), written_by="head")
             try:
                 if job["state"] == "completed":
                     self.command(caller, dict(command="reopen", request_id=reopen, job_id=job["job_id"],
@@ -2176,14 +2177,14 @@ class JobService:
                 require(job["topic_id"] is not None, 503)
                 self._chat("send", job["topic_id"], job["lead"], body["text"],
                            client_message_id=self._message_id(job["server_id"], "message", job["job_id"],
-                                                              body["request_id"]))
+                                                              body["request_id"]), written_by=caller.written_by)
                 return
             if job["mode"] == "chat":
                 # 모델·추론 지정은 판정에서 이미 422로 막았다. 직원의 기본 설정으로 일반 채팅 경로에 보낸다.
                 require(job["topic_id"] is not None, 503)
                 self._chat("send", job["topic_id"], job["developer"], body["text"],
                            client_message_id=self._message_id(job["server_id"], "message", job["job_id"],
-                                                              body["request_id"]))
+                                                              body["request_id"]), written_by=caller.written_by)
                 return
             models = self._catalog()
             require(models, 503)

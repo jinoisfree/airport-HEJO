@@ -214,7 +214,7 @@ class Chat:
         self.topics.pop(f"{guard['server_id']}:{guard['job_id']}", None)
         return dict(id=guard["job_id"], deleted=True)
 
-    def send(self, topic_id, developer, text, client_message_id):
+    def send(self, topic_id, developer, text, client_message_id, *, written_by="system"):
         self.sent.append((topic_id, developer, text, client_message_id))
 
     def interrupt(self, topic_id, developer):

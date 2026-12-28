@@ -107,10 +107,6 @@ class HeadSchedule:
         hidden = self.service._internal_profiles(known)
         return [name for name in known if name not in hidden]
 
-    def authored(self, message_id: str) -> bool:
-        route = self.service.store.scalar("SELECT head_route FROM messages WHERE id = ?", (message_id,))
-        return bool(route) and json.loads(route).get("authored") == "head"
-
     def jobs(self, profiles: list[str]) -> list[dict[str, Any]]:
         return [self._row(profile, job) for profile in profiles for job in self._listed(profile)]
 

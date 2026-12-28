@@ -169,7 +169,7 @@ class World:
         self.jobs.clock = lambda: self.env.clock.now().timestamp()
         self.jobs._base_sync = lambda *_: "current"
         self.service.studio_chat.loop = asyncio.get_running_loop()
-        self.caller = Caller(SERVER, frozenset({LEAD, HEAD, "mira"}))
+        self.caller = Caller(SERVER, frozenset({LEAD, HEAD, "mira"}), written_by="user")
 
     async def do(self, fn, *args, **kwargs):
         """작업 스레드에서 부른다(개발 작업 서비스와 헤드 도구는 이벤트 루프 밖에서 돈다)."""

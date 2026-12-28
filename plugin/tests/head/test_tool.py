@@ -136,13 +136,14 @@ class World:
         self.ops = HeadOps(mem, self.scope, self.search, self.connector, clean)
 
     def send(self, req: ConnectRequest) -> ConnectResult:
-        """통합 코드(`HeadDesk._send`)처럼 대상 주제에 사용자 글·전달을 만들고 route와 위임 기록 한 건을 단다."""
+        """통합 코드(`HeadDesk._send`)처럼 대상 주제에 헤드가 쓴 글·전달을 만들고 route와 위임 기록 한 건을 단다."""
         self.sent.append(req)
         topic = req.topic_id or self.seed.topic(req.project_id, req.title)
         mid = self.seed.user(topic, req.text, [req.target_profile])
         route = {"head_profile": req.head_profile, "origin_topic_id": req.origin_topic_id,
                  "origin_message_id": req.origin_message_id, "new_topic": req.topic_id is None}
-        self.store.run("UPDATE messages SET head_route = ?, head_brief = ? WHERE id = ?", (json.dumps(route), req.brief, mid))
+        self.store.run("UPDATE messages SET head_route = ?, head_brief = ?, written_by = 'head' WHERE id = ?",
+                       (json.dumps(route), req.brief, mid))
         ts = self.store.scalar("SELECT id FROM topic_sessions WHERE topic_id = ? AND profile = ?", (topic, req.target_profile))
         did = self.seed.delivery(mid, ts or self.seed.session(topic, req.target_profile), state="queued")
         dg = self.mem.delegation_add(

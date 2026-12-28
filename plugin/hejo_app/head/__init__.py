@@ -544,7 +544,7 @@ class HeadDesk:
                     attachments_mod.insert_row(store, attachment_id, topic_id, item.name, item.mime, size, item.kind)
                 message_id, delivery_ids = svc._insert_user_message(
                     topic_id, project["id"], request.text, recipients, [c[0] for c in copies], "queue", now,
-                    head_route=json.dumps(route, ensure_ascii=False), head_brief=request.brief or None)
+                    head_route=json.dumps(route, ensure_ascii=False), head_brief=request.brief or None, written_by="head")
                 delegation = self.head.mem.delegation_add(
                     head_profile=request.head_profile, origin_topic_id=request.origin_topic_id,
                     origin_message_id=request.origin_message_id, origin_delivery_id=request.origin_delivery_id,

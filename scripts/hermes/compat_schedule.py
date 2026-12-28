@@ -513,28 +513,13 @@ class Probe:
         self.same("끊긴 옮기기: 켜지고 다음 실행이 옛 예정 시각", mismatch({"enabled": True, "next_run_at": due}, flat(self.raw(made))))
         self.cron.run(EMPLOYEE, made)
         self.same("옮긴 예약: 실행 결과가 원래 대화에 한 번", judge_results(self.shown(topic, 1), made, ["HEJO_CRON_DONE_broken"]))
-        said = self.answer(topic, f"예약 취소 {old}")
-        self.check("옮긴 예약: 옛 번호로 취소됨", said == "예약을 취소했습니다. 실행 중이었다면 그 일도 멈춥니다." and self.job(made) is None
-                   and self.schedules.book.by_key(f"daily:{old}") is None, "답이 다르거나 예약이 남음")
-
-    def chat(self):
-        topic = self.topic("채팅 예약")
-        code = re.search(r"예약 확인 (\d{6})", self.answer(topic, "매일 오전 9시에 [[cron:chat]] 라고 답해 줘"))
-        made = re.search(r"매일 예약 ([0-9a-f]{12}) ", self.answer(topic, f"예약 확인 {code[1]}")) if code else None
-        if not self.check("채팅 예약: 확인 번호로 만들어짐", made is not None, "확인 번호나 예약 번호를 답하지 않음"):
-            return
-        job_id = made[1]
-        got = flat(self.raw(job_id))
-        self.same("채팅 예약: 서울 9시에 켜져 있음", mismatch(
-            {"prompt": "[[cron:chat]] 라고 답해 줘", "expr": "0 9 * * *", "timezone": ZONE, "enabled": True, "workdir": self.work}, got))
-        self.check("채팅 예약: 목록에 나옴", job_id in self.answer(topic, "예약 목록"), "목록에 없음")
         self.call(self.hejo.api, "DELETE", f"/topics/{topic}")
 
         def gone():
             self.tick()
-            return self.job(job_id) is None
+            return self.job(made) is None
 
-        self.check("채팅 예약: 대화를 지우면 Hermes 예약도 지워짐", bool(wait_until(gone, SHOW_SECONDS, 1)), "예약이 남음")
+        self.check("옮긴 예약: 대화를 지우면 Hermes 예약도 지워짐", bool(wait_until(gone, SHOW_SECONDS, 1)), "예약이 남음")
 
     # -- 앱이 쓰는 REST --
     def app(self):
@@ -681,8 +666,8 @@ class Probe:
 
 
 SCENES = (("한 바퀴", "round_trip"), ("메모장", "notepad"), ("문제 기록", "incidents"), ("떼어 실행", "detached"),
-          ("끊긴 옮기기", "broken_move"), ("채팅 예약", "chat"), ("앱 REST", "app"), ("한 번짜리", "one_shot"),
-          ("옮긴 예약의 하루", "moved_day"), ("곧 도는 예약의 하루", "near_day"))
+          ("끊긴 옮기기", "broken_move"), ("앱 REST", "app"), ("한 번짜리", "one_shot"), ("옮긴 예약의 하루", "moved_day"),
+          ("곧 도는 예약의 하루", "near_day"))
 
 
 def run(args):
