@@ -213,8 +213,9 @@ def judge_number_tables(columns, kinds):
 
 
 def number_tables(db):
+    """`judge_number_tables`에 줄 칸과 종류. 세션 번호가 빈 줄은 Hermes가 표를 어디까지 채웠는지 적는 자리라 뺀다."""
     columns = {table: columns_of(db, table) for table in NUMBER_TABLES}
-    kinds = [row[0] for row in db.execute(f"SELECT DISTINCT kind FROM {RARE}")] if "kind" in columns[RARE] else []
+    kinds = [row[0] for row in db.execute(f"SELECT DISTINCT kind FROM {RARE} WHERE session_id <> ''")] if "kind" in columns[RARE] else []
     return columns, kinds
 
 

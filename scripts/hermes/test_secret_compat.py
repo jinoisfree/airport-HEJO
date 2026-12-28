@@ -231,6 +231,14 @@ class LookTest(unittest.TestCase):
         self.assertEqual(left(", title TEXT"), (False, False))
         self.assertEqual(left(", label TEXT GENERATED ALWAYS AS (session_id) VIRTUAL"), (False, False))
 
+    def test_kinds_come_from_rows_of_a_session(self):
+        db = sqlite3.connect(self.db)
+        db.executescript(f"CREATE TABLE {secret.RARE}(session_id TEXT, kind TEXT, id INTEGER);"
+                         f"INSERT INTO {secret.RARE} VALUES ('', '', 0), ('s1', 'user', 1), ('s1', 'todo', 2)")
+        db.close()
+        columns, kinds = secret.ask(self.db, secret.number_tables)
+        self.assertEqual((columns[secret.RARE], sorted(kinds)), (["session_id", "kind", "id"], ["todo", "user"]))
+
     def test_title_left_behind_is_found(self):
         self.assertEqual(secret.judge_erased(secret.look(self.db, [model.MARK_TITLE]), cleaned=False), (True, ""))
         db = sqlite3.connect(self.db)
