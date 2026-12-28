@@ -6,9 +6,7 @@
 import asyncio
 import logging
 import os
-import signal
 import struct
-import subprocess
 import threading
 import zlib
 from contextlib import asynccontextmanager, contextmanager
@@ -19,6 +17,7 @@ from tempfile import TemporaryDirectory
 import pytest
 from websockets.asyncio.client import connect
 
+import chromium_process
 from hejo_app.head import auth_watch
 
 
@@ -131,18 +130,8 @@ def _browser(executable, profile):
         "--password-store=basic", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1",
         "about:blank",
     ]
-    with subprocess.Popen(args, env=env, start_new_session=True, stdout=subprocess.DEVNULL,
-                          stderr=subprocess.DEVNULL) as proc:
-        try:
-            yield proc
-        finally:
-            if proc.poll() is None:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                    proc.wait()
+    with chromium_process.running(args, env) as proc:
+        yield proc
 
 
 class _Tab:

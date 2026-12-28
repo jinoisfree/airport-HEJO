@@ -42,9 +42,7 @@ import os
 import re
 import resource
 import secrets
-import signal
 import struct
-import subprocess
 import time
 import urllib.request
 from contextlib import asynccontextmanager, contextmanager
@@ -57,6 +55,7 @@ from time import monotonic
 import pytest
 from websockets.asyncio.client import connect
 
+import chromium_process
 from harness import MOUNT_PREFIX, async_test, messages
 from hejo_app.head import browser_cdp
 from test_browser_direct_handoff import _tab, release_preview, take_preview
@@ -226,18 +225,8 @@ def _browser(executable, profile):
         "--password-store=basic", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1",
         *FLAGS, "about:blank",
     ]
-    with subprocess.Popen(args, env=env, start_new_session=True, stdout=subprocess.DEVNULL,
-                          stderr=subprocess.DEVNULL) as proc:
-        try:
-            yield proc
-        finally:
-            if proc.poll() is None:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                    proc.wait()
+    with chromium_process.running(args, env) as proc:
+        yield proc
 
 
 @asynccontextmanager

@@ -17,8 +17,6 @@ import contextlib
 import itertools
 import json
 import os
-import signal
-import subprocess
 import tempfile
 import time
 from contextlib import asynccontextmanager, contextmanager
@@ -27,6 +25,8 @@ from pathlib import Path
 from typing import Any, AsyncIterator, Awaitable, Callable, Iterable, Iterator
 
 from websockets.asyncio.client import connect
+
+import chromium_process
 
 WIDTH, HEIGHT = 393, 852
 SAFE_AREA = {"top": 59, "bottom": 34, "left": 0, "right": 0}
@@ -53,26 +53,17 @@ def launch(executable: Path, folder: Path) -> Iterator[str]:
         "--no-proxy-server", "--use-mock-keychain", "--password-store=basic", "--lang=ko-KR",
         "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1", "about:blank",
     ]
-    with subprocess.Popen(args, env=env, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as proc:
-        try:
-            port_file = profile / "DevToolsActivePort"
-            deadline = time.monotonic() + 20
-            while True:
-                lines = port_file.read_text().split("\n") if port_file.is_file() else []
-                if len(lines) >= 2 and lines[1]:
-                    break
-                assert proc.poll() is None, "시험용 브라우저가 바로 끝났다"
-                assert time.monotonic() < deadline, "시험용 브라우저의 DevTools가 열리지 않았다"
-                time.sleep(POLL_SECONDS)
-            yield f"ws://127.0.0.1:{lines[0]}{lines[1]}"
-        finally:
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(proc.pid, signal.SIGTERM)
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                os.killpg(proc.pid, signal.SIGKILL)
-                proc.wait()
+    with chromium_process.running(args, env) as proc:
+        port_file = profile / "DevToolsActivePort"
+        deadline = time.monotonic() + 20
+        while True:
+            lines = port_file.read_text().split("\n") if port_file.is_file() else []
+            if len(lines) >= 2 and lines[1]:
+                break
+            assert proc.poll() is None, "시험용 브라우저가 바로 끝났다"
+            assert time.monotonic() < deadline, "시험용 브라우저의 DevTools가 열리지 않았다"
+            time.sleep(POLL_SECONDS)
+        yield f"ws://127.0.0.1:{lines[0]}{lines[1]}"
 
 
 class Cdp:
