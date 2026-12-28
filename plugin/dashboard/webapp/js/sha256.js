@@ -1,5 +1,5 @@
-// SHA-256(FIPS 180-4). 표시 없는 결과물의 id를 서버와 같게 만드는 데만 쓴다(artifacts.js).
-// 브라우저의 crypto.subtle은 답을 나중에 주므로 화면을 그리는 도중에 쓸 수 없다.
+// SHA-256(FIPS 180-4). 표시 없는 결과물의 id(artifacts.js)와 푸시 서명의 지문(passkey.js)을 서버와 같게 만드는 데 쓴다.
+// 브라우저의 crypto.subtle은 답을 나중에 주므로 화면을 그리는 도중이나 Face ID를 부르는 누름 안에서 쓸 수 없다.
 
 const ROUND = Uint32Array.of(
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,

@@ -61,7 +61,7 @@ enum StudioConsentError: Error, Equatable {
     case changed
 }
 
-/// 이 맥의 승인 열쇠로 서명한다. `proof`는 부여·연결·푸시의 최종 버튼에서만 부른다.
+/// 이 맥의 승인 열쇠로 서명한다. `proof`는 부여·연결·푸시의 최종 버튼과 말로 지시한 푸시(`ApprovalSigning`)에서만 부른다.
 actor StudioConsentSigner {
     private let keys: any StudioConsentKeyStore
 

@@ -407,7 +407,8 @@ export function mountDrawer(root, { store, session, ui, timers, now, window }, {
   const account = h('button', { class: 'drawer-tool press', type: 'button', testid: 'drawer-account', 'aria-label': '계정', on: { click: () => openAccount(person.hidden) } }, icon('user'));
   const user = h('span', { class: 'drawer-user', testid: 'drawer-user' });
   const logout = h('button', { class: 'btn press', type: 'button', testid: 'logout', on: { click: onLogout } }, '로그아웃');
-  const person = h('div', { class: 'drawer-person' }, user, logout);
+  const passkey = h('button', { class: 'btn press drawer-passkey', type: 'button', testid: 'drawer-passkey', 'aria-haspopup': 'dialog', on: { click: () => ui.open('passkey') } }, '이 아이폰에서 푸시 허용');
+  const person = h('div', { class: 'drawer-person' }, user, logout, passkey);
 
   function openAccount(isExpanded) {
     person.hidden = !isExpanded;

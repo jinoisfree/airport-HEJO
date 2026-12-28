@@ -1,5 +1,6 @@
 // 아이폰 알림의 등록과 해제, 보임 알리기, 앱 안 배너(계약 6절 아이폰 알림).
 // 등록은 사용자가 켜기를 누를 때만 만든다. 앱을 열거나 다시 연결하거나 종류를 바꾸는 일은 등록을 만들거나 되살리지 않는다.
+import { fromBase64url } from './base64.js';
 import { answerTopic, isAnswerableIn, isSilent } from './store.js';
 
 /** 종류와 문구는 맥 NotificationPolicy.swift와 같다. */
@@ -61,11 +62,6 @@ export function noticeOf({ type, data }) {
 
 const withKind = (kinds, { kind, on }) => KINDS.filter((item) => (item === kind ? on : kinds.includes(item)));
 const isSame = (a, b) => a.length === b.length && a.every((item) => b.includes(item));
-
-function bytesOf(base64url) {
-  const raw = atob(base64url.replace(/-/g, '+').replace(/_/g, '/'));
-  return Uint8Array.from(raw, (char) => char.charCodeAt(0));
-}
 
 export function createPush({ api, store, session, ui, window, now, timers }) {
   const { navigator, document } = window;
@@ -283,7 +279,7 @@ export function createPush({ api, store, session, ui, window, now, timers }) {
       if (!(await unsubscribe(old.endpoint))) throw new Error('옛 등록이 남아 있다');
       dead = old.endpoint; // 켜기 전에 읽기 시작한 확인이 옛 주소를 되살리지 못한다.
     }
-    return registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: bytesOf(publicKey) });
+    return registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: fromBase64url(publicKey) });
   }
 
   /** 누름 처리 안에서 불러야 한다. 네트워크나 줄을 기다린 뒤에 물으면 iOS가 사용자의 누름으로 보지 않는다. */

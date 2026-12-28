@@ -40,13 +40,23 @@ enum ConsentFixtures {
 
     static func others(_ count: Int) -> [String] { (0..<count).map { String(format: "%064x", $0 + 1) } }
 
-    static func ticketJSON(devices: [String], uid: Int = 501, gid: Int = 20) -> String {
-        let items = devices.map { #"{"id":"\#($0)","kind":"mac"}"# }.joined(separator: ",")
-        return #"{"nonce":"\#(nonce)","expires":\#(expires),"devices":[\#(items)],"uid":\#(uid),"gid":\#(gid)}"#
+    /// 아이폰의 등록 값. 열쇠는 P-256의 기준점(SEC 2)이다.
+    static func phoneValue(key: String = "BGsX0fLhLEJH+Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT+NC4v4af5uO5+tKfA+eFivOM1drMV7Oy7ZAaDe/UfU=",
+                           id: String = "Y3JlZF9leGFtcGxlXzE", origin: String = "https://hejo.example.com") -> String {
+        "HEJO-passkey-v1 \(key) \(id) \(origin)"
     }
 
-    static func ticket(devices: [String] = [], uid: Int = 501, gid: Int = 20) throws -> StudioConsentTicket {
-        try JSONDecoder().decode(StudioConsentTicket.self, from: Data(ticketJSON(devices: devices, uid: uid, gid: gid).utf8))
+    /// `devices`는 맥, `phones`는 아이폰의 지문이다.
+    static func ticketJSON(devices: [String], phones: [String] = [], uid: Int = 501, gid: Int = 20) -> String {
+        let items = devices.map { #"{"id":"\#($0)","kind":"mac"}"# } + phones.map {
+            #"{"id":"\#($0)","kind":"passkey","credential_id":"Y3JlZF9leGFtcGxlXzE","origin":"https://hejo.example.com"}"#
+        }
+        return #"{"nonce":"\#(nonce)","expires":\#(expires),"devices":[\#(items.joined(separator: ","))],"uid":\#(uid),"gid":\#(gid)}"#
+    }
+
+    static func ticket(devices: [String] = [], phones: [String] = [], uid: Int = 501, gid: Int = 20) throws -> StudioConsentTicket {
+        let text = ticketJSON(devices: devices, phones: phones, uid: uid, gid: gid)
+        return try JSONDecoder().decode(StudioConsentTicket.self, from: Data(text.utf8))
     }
 
     static var repository: URL {
@@ -80,8 +90,8 @@ enum ConsentFixtures {
 
 extension PetScriptedServer {
     /// `/studio/consent`에 이 기기들을 등록된 것으로 답한다. 나중에 부른 것이 이긴다.
-    func registerDevices(_ devices: [String], uid: Int = 501, gid: Int = 20) {
-        let body = ConsentFixtures.ticketJSON(devices: devices, uid: uid, gid: gid)
+    func registerDevices(_ devices: [String], phones: [String] = [], uid: Int = 501, gid: Int = 20) {
+        let body = ConsentFixtures.ticketJSON(devices: devices, phones: phones, uid: uid, gid: gid)
         override { $0.method == "POST" && $0.path.hasSuffix("/studio/consent") ? (200, body) : nil }
     }
 

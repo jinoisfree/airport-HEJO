@@ -179,7 +179,7 @@ enum StudioJobControl: String, Sendable { case pause, resume, cancel, complete, 
 
 /// 푸시 검토 경계. prepare와 status는 아무것도 푸시하지 않는다.
 /// confirm은 사용자가 검토 화면의 최종 버튼을 누른 직후에만 부른다. 화면에 보인 승인 기록에 서명해 한 번 보내고,
-/// 결과를 모르면 다시 보내지 않고 status로 확인한다.
+/// 결과를 모르면 다시 보내지 않고 status로 확인한다. 말로 지시한 푸시는 이 화면을 거치지 않고 `ApprovalSigning`이 맡는다.
 protocol PushReviewClient: Sendable {
     func prepare(requestID: String, job: StudioDevJob) async throws -> StudioPushReview
     func confirm(_ review: StudioPushReview) async throws -> StudioDevPushResult

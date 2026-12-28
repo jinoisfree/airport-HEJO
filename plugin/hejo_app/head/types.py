@@ -316,6 +316,16 @@ class AnsweringTurn:
 
 
 @dataclass(frozen=True)
+class ShipTurn:
+    """푸시 요청(`dev_ship`)을 묶을 사용자 글과 그 대화(계약 1.9.1절 **푸시 요청**). 사용자가 직접 쓴 글일 때만 만든다."""
+
+    head_profile: str
+    topic_id: str                    # 헤드 주제
+    message_id: str                  # 묶인 글(`bound_message`)
+    seq: int                         # 묶인 글의 순번(`messages.seq`)
+
+
+@dataclass(frozen=True)
 class Reminder:
     """다시 볼 날짜와 알림 상태 한 행(`head_reminders`)과 그 기억 항목."""
 
@@ -637,6 +647,10 @@ class MemoryStoreP(Protocol):
         """그 세션에서 지금 실행 중인 전달(끼워 넣은 것 제외, 가장 먼저 시작한 것)과 그 전달이 답하는 사용자 글(없으면 None).
         사용자 글은 `messages` 행 그대로 읽는다(끝난 글 조건을 적용하지 않는다)."""
         ...
+    def bound_message(self, delivery_id: str) -> tuple[str, int, str | None] | None:
+        """그 턴에 들어온 마지막 글의 (id, 순번, `written_by`). 끼워 넣은 글이 있으면 그 마지막 것, 없으면 답하고 있는 글이다.
+        끼워 넣지 못한 글은 세지 않는다. 없는 전달이면 None."""
+        ...
 
     def attachments_of(self, topic_id: str, attachment_ids: list[str]) -> list[dict[str, Any]]:
         """그 주제의 첨부 가운데 id가 맞는 것(`{id, name, mime, size, kind, path}`, 준 순서). 정리된 첨부는 빠진다."""
@@ -822,7 +836,9 @@ class DevP(Protocol):
     def is_lead(self, profile: str) -> bool:
         """`connect` 대신 `dev_*`로만 맡길 개발팀장인가. 개발실이 없거나 팀장이 지정되지 않았으면 거짓."""
         ...
-    def jobs(self, head_topic_id: str) -> list[dict[str, Any]]: ...
+    def jobs(self, head_topic_id: str) -> list[dict[str, Any]]:
+        """그 헤드 주제의 짝 또는 후보. 짝의 푸시를 보여 준 승인 기록이 지금 유효하면 그 행에 `offer`로 붙는다."""
+        ...
     def start(self, *, head_profile: str, head_topic_id: str, origin_key: str, title: str, instruction: str,
               start: bool | dict[str, Any] = True) -> dict[str, Any]:
         """`start`: `True`는 개발 기본값, 객체는 이 개발에서만 바꿀 항목, `False`는 시작 카드. 내용은 개발 작업 서비스가 검사하고,
@@ -830,6 +846,10 @@ class DevP(Protocol):
         ...
     def tell(self, *, head_profile: str, head_topic_id: str, origin_key: str, instruction: str,
              topic_id: str | None = None) -> dict[str, Any]: ...
+    def ship(self, turn: ShipTurn, do: str, approval_id: str) -> dict[str, Any]:
+        """푸시 요청 하나. 실행이 아니라 사용자 기기의 서명을 기다리는 요청이다. 거절의 문장은 헤드에게 그대로 간다.
+        `approval_id`가 빈 글이면 유효하지 않은 기록과 같다(다시 검사해 보여 주고 거절한다)."""
+        ...
 
 
 class ScheduleP(Protocol):
@@ -976,8 +996,10 @@ class RelayP(Protocol):
 #   files       → rows: [{"file_id","name","mime","size","source":"upload"|"head","created_at"}] (경로 없음)
 #   file_save   → {path, name?}  rows: [파일 행 하나]
 #   file_delete → {file_id}      rows: [{"file_id","status":"deleted"}]
-#   dev_list  → {}  rows: [{"topic_id","flight","title","state","attention","stage","status","hold":문장|null,"updated_at","linked":bool}]
+#   dev_list  → {}  rows: [{"topic_id","flight","title","state","attention","stage","status","hold":문장|null,"updated_at","linked":bool,
+#                         "ended":bool,"offer"?:{"approval_id","commit","branch","shown_at"}}]
 #   dev_start → {title, instruction, start?}  rows: [{"topic_id","flight","title","created":bool,"start":시작할 값|null}]
 #   dev_tell  → {instruction, topic_id?}  rows: [{"topic_id","flight","title","reopened":bool}] (topic_id는 팀장 대화 주제)
+#   dev_ship  → {do, approval_id}  rows: [{"state":"waiting","approval_id","flight","title","commit","branch"}]와 최상위 note(아직 푸시 전)
 #   note    → rows: [{"memory_id","kind","line"}]
 #   forget  → rows: [{"memory_id","status":"removed"}]

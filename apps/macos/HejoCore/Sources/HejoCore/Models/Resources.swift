@@ -229,6 +229,11 @@ public struct Topic: Sendable, Equatable, Codable, Identifiable {
     public var settingWaiting: Bool
     /// 맥 앱이 `GET /app-settings`를 읽을 일이 있다. 거짓이면 키가 없다.
     public var appRequest: Bool
+    /// 이 헤드 대화에 보여 준, 지금 유효한 푸시 승인 기록. 없으면 빈 목록이고, 다시 내보낼 때 키를 생략한다.
+    /// 모르는 키가 든 기록은 서버와 같은 지문을 낼 수 없어 싣지 않는다(서명할 수 없다).
+    public var offers: [StudioApproval]
+    /// 이 주제의 글로 지시한 푸시가 서명을 기다린다. 없거나 읽지 못하면 `nil`.
+    public var signRequest: StudioSignRequest?
 
     public init(
         id: String, projectID: String, title: String, flightNo: Int, flightCode: String,
@@ -236,7 +241,8 @@ public struct Topic: Sendable, Equatable, Codable, Identifiable {
         defaultRecipient: DefaultRecipient? = nil, pendingCount: Int = 0,
         createdAt: String, updatedAt: String, lastMessageAt: String? = nil,
         origin: TopicOrigin? = nil, devLink: DevLink? = nil, waitingOn: [WaitingOn] = [],
-        settingWaiting: Bool = false, appRequest: Bool = false
+        settingWaiting: Bool = false, appRequest: Bool = false,
+        offers: [StudioApproval] = [], signRequest: StudioSignRequest? = nil
     ) {
         self.id = id
         self.projectID = projectID
@@ -256,6 +262,8 @@ public struct Topic: Sendable, Equatable, Codable, Identifiable {
         self.waitingOn = waitingOn
         self.settingWaiting = settingWaiting
         self.appRequest = appRequest
+        self.offers = offers
+        self.signRequest = signRequest
     }
 
     /// 글자판 5칸 표시 문자열. `flightNo`가 1보다 작은 비정상 값이면 `FlightNumber.invalidBoardText`.
@@ -278,6 +286,8 @@ public struct Topic: Sendable, Equatable, Codable, Identifiable {
         case waitingOn = "waiting_on"
         case settingWaiting = "setting_waiting"
         case appRequest = "app_request"
+        case offers
+        case signRequest = "sign_request"
     }
 
     /// `origin`·`dev_link` 키가 없는 응답(이전 서버)은 `nil`, `waiting_on`이 없으면 빈 목록으로 읽는다.
@@ -302,6 +312,8 @@ public struct Topic: Sendable, Equatable, Codable, Identifiable {
         waitingOn = (try? c.decodeIfPresent([Lenient<WaitingOn>].self, forKey: .waitingOn))?.compactMap(\.value) ?? []
         settingWaiting = try c.decodeIfPresent(Bool.self, forKey: .settingWaiting) ?? false
         appRequest = try c.decodeIfPresent(Bool.self, forKey: .appRequest) ?? false
+        offers = (try? c.decodeIfPresent([Lenient<StudioApproval>].self, forKey: .offers))?.compactMap(\.value) ?? []
+        signRequest = (try? c.decodeIfPresent(StudioSignRequest.self, forKey: .signRequest)).flatMap { $0 }
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -324,6 +336,8 @@ public struct Topic: Sendable, Equatable, Codable, Identifiable {
         if !waitingOn.isEmpty { try c.encode(waitingOn, forKey: .waitingOn) }
         if settingWaiting { try c.encode(true, forKey: .settingWaiting) }
         if appRequest { try c.encode(true, forKey: .appRequest) }
+        if !offers.isEmpty { try c.encode(offers, forKey: .offers) }
+        try c.encodeIfPresent(signRequest, forKey: .signRequest)
     }
 }
 

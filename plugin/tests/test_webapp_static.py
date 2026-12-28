@@ -25,6 +25,8 @@ FORBIDDEN = {
     "쿠키·로그": r"\bdocument\s*\.\s*cookie\b|cookieStore|\bconsole\s*\.",
     "style 속성": r"\.style\s*\.\s*(?!setProperty\b|removeProperty\b|getPropertyValue\b)\w+|setAttribute\(\s*['\"]style|cssText",
     "그 밖의 전송 길": r"sendBeacon|\bWebSocket\b|\bEventSource\b|\bimportScripts\b|@import",
+    # 이 파일을 바꿀 수 있는 프로그램이 관리자 권한으로 돌 명령까지 바꾸지 못하게, 등록 명령은 맥 앱만 만든다(계약 1.13절 11번).
+    "관리자 명령": r"\bsudo\b|/private/var|/var/db|hejo-studio/|\bch(?:own|mod|grp)\b|\binstall\s+-",
 }
 EXTERNAL = re.compile(r"\b(?:https?|wss?|ftp):/{2}|(?:['\"`(=]\s*)/{2}[\w\[]", re.IGNORECASE)
 PRIVATE = re.compile(
@@ -206,7 +208,7 @@ def test_every_test_id_is_in_the_shared_list():
 
 @pytest.mark.parametrize("line", [
     "node.innerHTML = text", "eval(text)", "localStorage.setItem('a', 'b')", "document.cookie", "console.log(1)",
-    "node.style.color = 'red'", "new EventSource(url)",
+    "node.style.color = 'red'", "new EventSource(url)", "`sudo tee ${path}`", "'/private/var/db/hejo-studio/' + uid",
 ])
 def test_the_forbidden_patterns_catch_real_uses(line):
     assert any(re.search(pattern, line) for pattern in FORBIDDEN.values())

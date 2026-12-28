@@ -15,12 +15,13 @@ import pytest
 
 from fake_hermes import Complete, Gate, Raise, Wait
 from harness import async_test, make_env, messages, new_topic, send, settle, wait_for
-from head.test_acceptance_delegation import crash, delegations, reopen, reports, turns
-from head.test_tool_dev import DEFAULTS
+from head.test_acceptance_delegation import crash, delegations, reopen, reports, tool, turns
+from head.test_tool_dev import DEFAULTS, WAITING
 from hejo_app import runtime
 from hejo_app.adapter import HermesError
 from hejo_app.constants import HEAD_RELAY_MARKER
 from hejo_app.errors import ApiError
+from hejo_app.head_dev import HeadDev
 from hejo_app.studio.development import JobService
 from hejo_app.studio.development.lead import HEAD_MARK
 from hejo_app.studio.development import Caller
@@ -373,6 +374,44 @@ async def test_head_notice_during_an_answer_leaves_the_answer_alone(hermes_home)
         await send(env, head, "고마워")
         await env.idle()
         assert len(turns(env, HEAD_PROFILE)) == 3
+
+
+@async_test
+async def test_a_push_request_is_bound_to_the_text_steered_into_the_running_answer(hermes_home):
+    """AC-P9: 실제 끼워 넣기 경로에서, 헤드가 받은 마지막 사용자 글에 요청이 묶인다. 헤드가 받지 못한 글과 뒤에 줄 선 글은 아니다."""
+    async with make_env(hermes_home) as env:
+        head, _origin = await asked(env)
+        requests = []
+        ship = SimpleNamespace(ask=lambda turn, do, approval_id: requests.append((turn.message_id, turn.seq)) or WAITING)
+        env.runtime.service.head_dev = HeadDev(SimpleNamespace(studio_jobs=SimpleNamespace(ship=ship)))
+        gate = Gate()
+        env.fake.script(HEAD_PROFILE, Wait(gate), Complete(text="네"))
+        env.fake.script(HEAD_PROFILE, Complete(text="다음 답"))
+
+        async def write(text, **mode):
+            body = {"text": text, "to": [HEAD_PROFILE], **mode}
+            return (await env.ok(await env.post(f"/topics/{head}/messages", body), 201))["message"]
+
+        async def ship_from_the_answer():
+            session = turns(env, HEAD_PROFILE)[-1]["session"]
+            command = dict(action="dev_ship", do="push", approval_id="apr_example_1")
+            assert (await asyncio.to_thread(tool, session, HEAD_PROFILE, **command))["ok"] is True
+            return requests[-1]
+
+        first = await write("지금 뭐가 남았어?")
+        await wait_for(lambda: len(turns(env, HEAD_PROFILE)) == 2)
+        env.fake.steer_error = HermesError("거부됨")
+        await write("받지 못한 글", mode="steer")
+        await wait_for(lambda: env.runtime.store.scalar("SELECT COUNT(*) FROM deliveries WHERE state = 'failed'") == 1)
+        await write("줄 선 글")
+        assert await ship_from_the_answer() == (first["id"], first["seq"])
+
+        env.fake.steer_error = None
+        steered = await write("그거 푸시해 줘", mode="steer")
+        await wait_for(lambda: env.fake.calls_of("steer") != [])
+        assert await ship_from_the_answer() == (steered["id"], steered["seq"])
+        gate.open()
+        await env.idle()
 
 
 @pytest.mark.parametrize("case", ["no_topic", "topic_deleted", "topic_archived", "head_cleared", "head_changed"])

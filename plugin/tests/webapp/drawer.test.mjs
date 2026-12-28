@@ -796,6 +796,10 @@ test('계정을 누르면 이름과 로그아웃이 나오고, 로그아웃하�
   lab.one('drawer-account').click();
   assert.equal(lab.one('drawer-user').textContent, '사용자');
   assert.equal(lab.one('drawer-account').getAttribute('aria-expanded'), 'true');
+  assert.equal(lab.one('drawer-passkey').textContent, '이 아이폰에서 푸시 허용');
+  lab.one('drawer-passkey').click();
+  assert.equal(lab.store.get().sheet.name, 'passkey');
+  lab.ui.close();
   lab.one('logout').click();
   lab.one('logout').click();
   assert.equal(lab.named('logout').length, 1);

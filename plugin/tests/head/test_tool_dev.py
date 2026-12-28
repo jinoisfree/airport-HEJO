@@ -1,4 +1,4 @@
-"""헤드 도구의 개발 동작 dev_list·dev_start·dev_tell 시험(REQ-HD-01·02·04·07·08의 헤드 쪽, AC-01·02·03·07·08·16·24).
+"""헤드 도구의 개발 동작 dev_list·dev_start·dev_tell·dev_ship 시험(REQ-HD-01·02·04·07·08의 헤드 쪽, AC-01·02·03·07·08·16·24, AC-P2·P7·P9).
 
 개발 작업 서비스는 가짜 어댑터로 대신한다. 가짜는 짝 규칙(1:1)과 사용자 글 하나에 쓰기 한 번만 흉내 내고, 오류의 문장·상세에는
 일부러 경로와 작업 id를 넣는다(도구가 옮기면 시험이 잡는다).
@@ -7,6 +7,8 @@
 from __future__ import annotations
 
 import json
+import re
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -25,12 +27,16 @@ from hejo_app.head.tool import (
     DEV_LONG_INSTRUCTION,
     DEV_NO_ORIGIN,
     DEV_NO_PAIR,
+    DEV_NO_RELEASE,
     DEV_NOT_FOUND,
     DEV_NOT_LINKABLE,
     DEV_NOT_READY,
     DEV_REJECTED,
     DEV_RELAY_TURN,
     DEV_SECOND_WRITE,
+    DEV_SHIP_NO_ORIGIN,
+    DEV_SHIP_NOTE,
+    DEV_SHIP_RELAY_TURN,
     DEV_UNAVAILABLE,
     DEV_UNCONFIRMED,
     INVALID_ARGS,
@@ -41,6 +47,7 @@ from hejo_app.head.tool import (
     WAKE_TURN,
     HeadOps,
 )
+from hejo_app.head.types import ShipTurn
 from hejo_app.head_dev import HeadDev
 
 from .test_tool import World, _db_snapshot, clean, running, turn
@@ -51,6 +58,17 @@ LIST_KEYS = {"topic_id", "flight", "title", "state", "attention", "stage", "stat
              "ended"}
 START = {"action": "dev_start", "title": "채팅 검색 고치기", "instruction": "검색 결과의 순서를 고쳐 주세요"}
 TELL = {"action": "dev_tell", "instruction": "시험도 더해 주세요"}
+SHIP = {"action": "dev_ship", "do": "push", "approval_id": "apr_example_1"}
+LIST = {"action": "dev_list"}
+NO_ORIGIN = {"dev_start": DEV_NO_ORIGIN, "dev_tell": DEV_NO_ORIGIN, "dev_ship": DEV_SHIP_NO_ORIGIN}
+RELAY_TURN = {"dev_start": DEV_RELAY_TURN, "dev_tell": DEV_RELAY_TURN, "dev_ship": DEV_SHIP_RELAY_TURN}
+# 계약 6절 **푸시 검토**의 승인 기록 열네 키
+RECORD = {"approval_id": "apr_example_1", "kind": "push", "job_id": JOB_ID, "developer": "devlead", "flight": "HJ101",
+          "topic_id": "topic_example_30", "title": "알림 고치기", "target": "public", "remote": "origin", "branch": "main",
+          "commit": "b" * 40, "base": "c" * 40, "checks_sha256": "a" * 64, "shown_at": 1767225600}
+OFFER = {"approval_id": "apr_example_1", "commit": "b" * 40, "branch": "main", "shown_at": 1767225600}
+WAITING = {"state": "waiting", "approval_id": "apr_example_1", "flight": "HJ101", "title": "알림 고치기", "commit": "b" * 40,
+           "branch": "main"}
 DEFAULTS = {"method": "parallel", "build": None, "plan": {"model": "claude-opus-5-6", "thinking": "high"},
             "implement": {"provider": "claude", "model": "claude-opus-5-6", "thinking": "medium"},
             "review": {"provider": "codex", "model": "gpt-6.3-astra", "thinking": "high"}}  # 계약 6절 **개발 기본값**의 `values`
@@ -136,6 +154,12 @@ class FakeDev:
 
         return self._once(head_topic_id, origin_key, ("tell", instruction, topic_id), act)
 
+    def ship(self, turn, do, approval_id):
+        self.calls.append(("ship", turn, do, approval_id))
+        if self.error:
+            raise self.error
+        return {**RECORD, **WAITING}
+
     def writes_called(self) -> list[tuple]:
         return [c for c in self.calls if c[0] != "jobs"]
 
@@ -167,28 +191,29 @@ def refused(out: dict) -> str:
 
 # -- 스키마와 안내 -------------------------------------------------------------------------------------------------------
 def test_schema_has_no_target_or_decision_fields():
-    """AC-08·16: 저장소 선택, 질문 답·검토·푸시·부여·동의를 하는 필드나 action이 없다. 시작할 값은 `start` 하나로만 받는다."""
+    """AC-08·16: 저장소 선택, 질문 답·검토·부여·동의를 하는 필드나 action이 없다. 시작할 값은 `start` 하나로만 받고, 푸시는 요청만 있다."""
     props = TOOL_SCHEMA["parameters"]["properties"]["command"]["properties"]
     assert set(props) == {
         "action", "project_id", "query", "refresh", "kind", "include_old", "limit", "memory_id", "topic_id", "seq_from", "seq_to",
         "profile", "title", "memory_ids", "note", "instruction", "file_ids", "path", "name", "file_id", "line", "body", "replaces",
         "remind_at", "requested", "photo", "tab", "prompt", "when", "job_id", "reason", "area", "key", "value", "screen",
-        "unread", "chat_id", "message_id", "before", "to", "text", "start"}
+        "unread", "chat_id", "message_id", "before", "to", "text", "start", "do", "approval_id"}
     assert set(props["start"]["type"]) == {"object", "boolean"}
-    assert [a for a in props["action"]["enum"] if a.startswith("dev")] == ["dev_list", "dev_start", "dev_tell"]
+    assert props["do"]["enum"] == ["push", "release"]
+    assert [a for a in props["action"]["enum"] if a.startswith("dev")] == ["dev_list", "dev_start", "dev_tell", "dev_ship"]
 
 
-@pytest.mark.parametrize("field", ["target", "repository", "checkout", "branch", "method", "build", "model", "answers", "review",
-                                   "approve", "push", "grant", "consent", "access", "profile", "project_id"])
+@pytest.mark.parametrize("field", ["target", "repository", "checkout", "branch", "commit", "method", "build", "model", "answers",
+                                   "review", "approve", "push", "grant", "consent", "access", "profile", "project_id"])
 def test_target_and_decision_fields_are_invalid(d, field):
-    for command in (START, TELL, {"action": "dev_list"}):
+    for command in (START, TELL, SHIP, LIST):
         assert d.call({**command, field: "public"}) == {"ok": False, "error": INVALID_ARGS}
     assert d.dev.calls == []
 
 
 def test_description_and_guide_explain_the_pair_rule():
     """T-4.1a: 보내는 기준 (가)~(마), 짝 규칙, 결과가 보고로 오는 것을 안내문과 도구 설명이 같이 말한다."""
-    assert HEAD_GUIDE_GEN == 11  # 안내문의 뜻이 바뀌었다: 대화 중인 헤드 세션도 새 안내를 받는다
+    assert HEAD_GUIDE_GEN == 12  # 안내문의 뜻이 바뀌었다: 대화 중인 헤드 세션도 새 안내를 받는다
     for text in (TOOL_SCHEMA["description"], GUIDE_TEXT):
         for phrase in ("connect 대신 dev_list·dev_start·dev_tell", "저장소는 airport-HEJO 하나이며 고를 수 없습니다",
                        "개발실·개발팀·개발팀장을 직접 말하면 되묻지 않고 보냅니다", "맡길 일을 한 줄로 보이고 먼저 묻습니다",
@@ -196,12 +221,25 @@ def test_description_and_guide_explain_the_pair_rule():
                        "헤드 주제 하나는 개발 하나와 짝입니다", "먼저 dev_list를 봅니다", "같은 개발의 지시는 dev_tell로 잇고",
                        "진행 중이면 묻지 않고 잇습니다", "ended가 true)는 이 대화에서 dev_start로 새로 맡기고",
                        "아직 진행 중이면 새 헤드 주제에서 시작하라고", "없으면 dev_start", "고르기 어려우면 사용자에게 묻습니다",
-                       "질문 답·검토·푸시는 사용자가 카드로", "끝난 결과와 푸시 완료는 [HEJO 위임 결과] 보고로",
+                       "질문 답·검토는 사용자가 카드로", "끝난 결과와 푸시 완료는 [HEJO 위임 결과] 보고로",
                        "그 밖의 개발 소식은 오지 않으니"):
             assert phrase in text, phrase
         assert "자동으로 오지 않고" not in text
-    for phrase in ("dev_list {}", "dev_start {title, instruction, start?}", "dev_tell {instruction, topic_id?}"):
+    for phrase in ("dev_list {}", "dev_start {title, instruction, start?}", "dev_tell {instruction, topic_id?}",
+                   "dev_ship {do, approval_id}", "푸시했다는 뜻이 아닙니다"):
         assert phrase in TOOL_SCHEMA["description"]
+
+
+def test_description_and_guide_explain_how_a_push_is_asked():
+    """AC-P2의 뜻풀이 쪽, 계약 9.7절 1번: 알아듣기는 헤드가 하므로 규칙이 안내문과 도구 설명에 모두 있다."""
+    for text in (TOOL_SCHEMA["description"], GUIDE_TEXT):
+        for phrase in ("dev_list의 offer로 대상을 확인하고 dev_ship을 부릅니다", "'올려'도 맥락이 분명하면",
+                       "질문·부정·가정·인용은 지시가 아닙니다", "지시를 푸시로 바꿔 요청하지 않습니다",
+                       "푸시인지 릴리스인지, 어느 개발인지 분명하지 않으면 부르지 말고 번호·제목·커밋을 보이며 되묻습니다",
+                       "글 하나로 하나만 됩니다", "offer가 없으면 approval_id를 빈 글로", "사용자가 그것을 확인하고 다시 말해야 합니다",
+                       "요청은 실행이 아니며", "서명이 와야 시작됩니다", "완료가 확인되기 전에는 푸시했다고 말하지 않습니다"):
+            assert text.count(phrase) == 1, phrase
+        assert "검토·푸시" not in text
 
 
 def test_description_and_guide_explain_how_a_development_starts():
@@ -315,6 +353,15 @@ def test_list_shows_status_and_hold_and_only_known_fields(d):
     assert d.dev.calls == [("jobs", d.t_head)] * 2
 
 
+def test_list_shows_the_valid_offer_of_a_job(d):
+    """계약 1.9.1절 `dev_list`: 보여 준 푸시가 유효할 때만 `offer`가 있고 네 값만 준다."""
+    d.dev.add("t_lead", "알림 고치기", head=d.t_head, attention="push", offer=RECORD)
+    row, = d.call(LIST)["rows"]
+    assert row["offer"] == OFFER and set(row) == LIST_KEYS | {"offer"}
+    del d.dev.rows["t_lead"]["offer"]
+    assert set(d.call(LIST)["rows"][0]) == LIST_KEYS
+
+
 def test_list_is_empty_without_candidates(d):
     assert d.call({"action": "dev_list"}) == {"ok": True, "rows": []}
 
@@ -382,7 +429,7 @@ def test_connect_is_refused_when_the_lead_cannot_be_read(d, caplog, error):
 
 
 # -- 신원과 턴 조건(AC-03) ------------------------------------------------------------------------------------------------
-@pytest.mark.parametrize("command", [START, TELL, {"action": "dev_list"}], ids=lambda c: c["action"])
+@pytest.mark.parametrize("command", [START, TELL, SHIP, LIST], ids=lambda c: c["action"])
 def test_only_the_head_in_its_topic_session(d, command):
     d.seed.session(d.t_work, "mira", "hs-m")
     denied = {"ok": False, "error": NOT_ALLOWED}
@@ -392,7 +439,7 @@ def test_only_the_head_in_its_topic_session(d, command):
     assert d.dev.calls == []
 
 
-@pytest.mark.parametrize("command", [START, TELL, {"action": "dev_list"}], ids=lambda c: c["action"])
+@pytest.mark.parametrize("command", [START, TELL, SHIP, LIST], ids=lambda c: c["action"])
 def test_wake_turn_is_refused(d, command):
     d.store.run("UPDATE deliveries SET head_wake = 'wake_0001' WHERE id = ?", (d.delivery,))
     assert refused(d.call(command)) == WAKE_TURN
@@ -404,56 +451,179 @@ class Private:
         return True
 
 
-@pytest.mark.parametrize("command", [START, TELL], ids=lambda c: c["action"])
+@pytest.mark.parametrize("command", [START, TELL, SHIP], ids=lambda c: c["action"])
 def test_private_conversation_turn_is_refused(d, command):
     d.ops.external = Private()
     assert refused(d.call(command)) == PRIVATE_SESSION
     assert d.dev.calls == []
 
 
-@pytest.mark.parametrize("command", [START, TELL], ids=lambda c: c["action"])
+@pytest.mark.parametrize("command", [START, TELL, SHIP], ids=lambda c: c["action"])
 def test_turn_answering_a_staff_report_is_refused(d, command):
     d.store.run("UPDATE deliveries SET head_relay = 'dg_0001' WHERE id = ?", (d.delivery,))
-    assert refused(d.call(command)) == DEV_RELAY_TURN
+    assert refused(d.call(command)) == RELAY_TURN[command["action"]]
     assert d.dev.calls == []
 
 
-@pytest.mark.parametrize("command", [START, TELL], ids=lambda c: c["action"])
+@pytest.mark.parametrize("command", [START, TELL, SHIP], ids=lambda c: c["action"])
 def test_turn_without_a_user_message_is_refused(d, command):
     turn(d, state="done")
-    assert refused(d.call(command)) == DEV_NO_ORIGIN
+    assert refused(d.call(command)) == NO_ORIGIN[command["action"]]
     running(d, d.seed.agent(d.t_head, "hera", "헤드가 쓴 글"))  # 사용자 글이 아닌 글에 답하는 전달
-    assert refused(d.call(command)) == DEV_NO_ORIGIN
+    assert refused(d.call(command)) == NO_ORIGIN[command["action"]]
     assert d.dev.calls == []
 
 
-@pytest.mark.parametrize("command", [START, TELL], ids=lambda c: c["action"])
+@pytest.mark.parametrize("command", [START, TELL, SHIP], ids=lambda c: c["action"])
 def test_follow_up_turn_is_refused(d, command):
     """계약 1.9.1절 **턴 조건**: 후속 답 차례의 전달은 원래 사용자 글을 가리키지만 사용자가 지금 부탁한 것이 아니다."""
     d.dev.add("t_lead", "하던 개발", head=d.t_head if command is TELL else None)
     running(d, d.origin, follow_up_of=d.delivery)
     assert d.mem.answering_turn(d.ts).message.id == d.origin
-    assert refused(d.call(command)) == DEV_NO_ORIGIN and d.dev.calls == []
+    assert refused(d.call(command)) == NO_ORIGIN[command["action"]] and d.dev.calls == []
     next_message(d, "맡겨 줘")
     assert d.call(command)["ok"] is True
 
 
-@pytest.mark.parametrize("command", [START, TELL], ids=lambda c: c["action"])
+@pytest.mark.parametrize("command", [START, TELL, SHIP], ids=lambda c: c["action"])
 def test_turn_that_is_not_writing_an_answer_is_refused(d, command):
     """`settings_set`과 같은 조건: 쓰는 중인 답이 없어 어느 글에 답하는지 분명하지 않은 전달에서는 받지 않는다."""
     turn(d, reply_message_id=None)
-    assert refused(d.call(command)) == DEV_NO_ORIGIN and d.dev.calls == []
+    assert refused(d.call(command)) == NO_ORIGIN[command["action"]] and d.dev.calls == []
 
 
 @pytest.mark.parametrize("writer", ["head", "system", None])
-@pytest.mark.parametrize("command", [START, TELL], ids=lambda c: c["action"])
+@pytest.mark.parametrize("command", [START, TELL, SHIP], ids=lambda c: c["action"])
 def test_turn_answering_text_the_user_did_not_write_is_refused(d, command, writer):
     """계약 10절: 사용자가 직접 쓴 글에만 허용하는 판단은 `messages.written_by`를 본다."""
     d.dev.add("t_lead", "하던 개발", head=d.t_head if command is TELL else None)
     d.store.run("UPDATE messages SET written_by = ? WHERE id = ?", (writer, d.origin))
-    assert refused(d.call(command)) == DEV_NO_ORIGIN and d.dev.calls == []
+    assert refused(d.call(command)) == NO_ORIGIN[command["action"]] and d.dev.calls == []
     d.store.run("UPDATE messages SET written_by = 'user' WHERE id = ?", (d.origin,))
     assert d.call(command)["ok"] is True
+
+
+# -- 푸시 요청(계약 1.9.1절 **푸시 요청**) --------------------------------------------------------------------------------------
+def steer(d, text: str, *, writer: str | None = "user", state: str = "running") -> str:
+    """답하는 중에 끼워 넣은 글. 실제 엔진처럼 본 전달에 묶인다."""
+    message = d.seed.user(d.t_head, text, ["hera"])
+    delivery = d.seed.delivery(message, d.ts, state=state)
+    d.store.run("UPDATE deliveries SET steer_of = ? WHERE id = ?", (d.delivery, delivery))
+    d.store.run("UPDATE messages SET written_by = ? WHERE id = ?", (writer, message))
+    return message
+
+
+def ship_turn(d, message_id: str) -> ShipTurn:
+    seq = d.store.scalar("SELECT seq FROM messages WHERE id = ?", (message_id,))
+    return ShipTurn(head_profile="hera", topic_id=d.t_head, message_id=message_id, seq=seq)
+
+
+def test_ship_asks_for_a_signature_and_says_nothing_was_pushed(d):
+    """결과는 서명을 기다리는 요청이고, 푸시했다는 뜻이 아님을 `note`가 말한다. 승인 기록의 다른 값은 나오지 않는다."""
+    before = _db_snapshot(d)
+    assert d.call(SHIP) == {"ok": True, "note": DEV_SHIP_NOTE, "rows": [WAITING]}
+    assert d.dev.calls == [("ship", ship_turn(d, d.origin), "push", "apr_example_1")]
+    assert "아직 푸시하지 않았습니다" in DEV_SHIP_NOTE and "서명을 기다리는" in DEV_SHIP_NOTE
+    assert d.sent == [] and _db_snapshot(d) == before
+
+
+def test_ship_is_bound_to_the_last_steered_text(d):
+    """AC-P9: 일하는 중에 끼워 넣은 글의 지시는 그 글에 묶인다. 끼워 넣지 못했거나 따로 줄 선 글에는 묶이지 않는다."""
+    steer(d, "끼워 넣지 못한 글", state="failed")
+    d.seed.delivery(d.seed.user(d.t_head, "줄 선 글", ["hera"]), d.ts, state="queued")
+    assert d.call(SHIP)["ok"] is True
+    steer(d, "그건 됐고")
+    last = steer(d, "아까 그거 푸시해 줘")
+    assert d.call(SHIP)["ok"] is True
+    assert [c[1] for c in d.dev.calls] == [ship_turn(d, d.origin), ship_turn(d, last)]
+
+
+@pytest.mark.parametrize("writer", ["head", "system", None])
+def test_ship_is_refused_when_the_steered_text_is_not_the_users(d, writer):
+    """본 글은 사용자가 썼어도 묶이는 글을 사용자가 쓰지 않았으면 요청하지 않는다."""
+    steer(d, "푸시해 줘", writer=writer)
+    assert refused(d.call(SHIP)) == DEV_SHIP_NO_ORIGIN
+    assert d.dev.calls == []
+
+
+def test_a_users_steered_text_does_not_open_a_report_turn(d):
+    d.store.run("UPDATE deliveries SET head_relay = 'dg_0001' WHERE id = ?", (d.delivery,))
+    steer(d, "푸시해 줘")
+    assert refused(d.call(SHIP)) == DEV_SHIP_RELAY_TURN
+    assert d.dev.calls == []
+
+
+@pytest.mark.parametrize("approval_id", ["apr_example_1", ""])
+def test_release_is_refused_with_the_reason(d, approval_id):
+    """AC-P3: 릴리스로 알아들은 글은 푸시로 바뀌지 않는다. 문장은 계획서 8절 P2의 것이다."""
+    reason = refused(d.call({**SHIP, "do": "release", "approval_id": approval_id}))
+    assert reason == DEV_NO_RELEASE == "릴리스는 아직 말로 할 수 없습니다. 지금처럼 터미널의 `release.sh`로 합니다."
+    assert d.dev.calls == []
+
+
+@pytest.mark.parametrize("status,approval_id,message", [
+    (409, "", "푸시할 내용을 새로 보여 드렸습니다. 확인하고 다시 말씀해 주세요."),
+    (409, "apr_example_1", "이 글로 이미 다른 푸시를 요청했습니다."),
+    (403, "apr_example_1", "푸시를 허용할 기기가 등록되지 않았습니다."),
+    (503, "apr_example_1", "지금 원격 저장소를 읽지 못했습니다."),
+])
+def test_ship_refusals_reach_the_head_as_written(d, status, approval_id, message):
+    """AC-P2: 이유가 헤드에게 그대로 간다(다른 dev_*처럼 상태 번호로 바꾸지 않는다). 빈 `approval_id`도 서비스까지 간다."""
+    d.dev.error = ApiError(status, "conflict", message, {"job_id": JOB_ID})
+    assert refused(d.call({**SHIP, "approval_id": approval_id})) == message
+    assert d.dev.calls == [("ship", ship_turn(d, d.origin), "push", approval_id)]
+
+
+def head_dev(d, rows: list[dict], records: list[dict], asked: list) -> HeadDev:
+    """실제 창구에 개발 작업 서비스만 대역으로 붙인다."""
+    ship = SimpleNamespace(offers=lambda topic: records if topic == d.t_head else [],
+                           ask=lambda *args: asked.append(args) or WAITING)
+    return HeadDev(SimpleNamespace(store=d.store, studio_jobs=SimpleNamespace(head_jobs=lambda _server, _topic: rows, ship=ship)))
+
+
+def test_the_adapter_joins_the_offer_to_the_pair_by_flight(d):
+    """승인 기록에는 작업의 대화 id가 없어 편명으로 맞춘다. 편명은 프로젝트마다 매기므로 짝이 아닌 후보에는 붙이지 않는다."""
+    row = {k: None for k in LIST_KEYS - {"flight"}} | {"topic_id": d.t_work, "linked": True}
+    flight = HeadDev(SimpleNamespace(store=d.store))._flight(d.t_work)
+    mine, other = {**RECORD, "flight": flight}, {**RECORD, "flight": "HJ999", "approval_id": "apr_example_2"}
+    asked: list = []
+
+    d.dev = head_dev(d, [row], [other, mine], asked)
+    assert d.call(LIST)["rows"][0]["offer"] == OFFER
+    for rows, records in (([row], [other]), ([row], []), ([{**row, "linked": False}], [mine])):
+        d.dev = head_dev(d, rows, records, asked)
+        assert "offer" not in d.call(LIST)["rows"][0]
+
+    assert d.call(SHIP)["rows"] == [WAITING]
+    assert asked == [(ship_turn(d, d.origin), "push", "apr_example_1")]
+
+
+# -- 말을 알아듣는지 보는 예문 묶음 --------------------------------------------------------------------------------------------
+SAYINGS = json.loads((Path(__file__).parent / "fixtures" / "ship_sayings.json").read_text(encoding="utf-8"))
+
+
+def test_sayings_cover_every_answer_and_every_kind_of_saying():
+    assert 35 <= len(SAYINGS) <= 50
+    assert len({s["id"] for s in SAYINGS}) == len({(s["text"], json.dumps([s["offers"], s["history"]])) for s in SAYINGS}) == len(SAYINGS)
+    assert {s["expect"] for s in SAYINGS} == {"push", "ask", "no_release", "none"}
+    kinds = {s["id"].rsplit("_", 1)[0] for s in SAYINGS}
+    assert kinds == {"push", "release", "question", "negation", "condition", "quote", "unclear", "raise", "two", "both", "unshown"}
+
+
+@pytest.mark.parametrize("saying", SAYINGS, ids=lambda s: s["id"])
+def test_saying_shape(saying):
+    """계획서 10절의 약속: 푸시로 알아들을 글에만 고를 승인 번호가 있고, 그 번호는 보여 준 기록 가운데 하나다."""
+    assert set(saying) == {"id", "offers", "history", "text", "expect", "pick"}
+    assert saying["text"].strip()
+    for offer in saying["offers"]:
+        assert set(offer) == set(RECORD) and offer["kind"] == "push" and type(offer["shown_at"]) is int
+        for key, digits in (("commit", 40), ("base", 40), ("checks_sha256", 64)):
+            assert re.fullmatch(r"([0-9a-f])\1*", offer[key]) and len(offer[key]) == digits, key  # 지어낸 값
+    assert len({o["approval_id"] for o in saying["offers"]}) == len(saying["offers"])
+    for said in saying["history"]:
+        assert set(said) == {"written_by", "text"} and said["written_by"] in ("user", "head", "system") and said["text"].strip()
+    shown = [o["approval_id"] for o in saying["offers"]]
+    assert saying["pick"] in shown if saying["expect"] == "push" else saying["pick"] is None
 
 
 # -- 인자 ----------------------------------------------------------------------------------------------------------------
@@ -472,6 +642,18 @@ def test_turn_answering_text_the_user_did_not_write_is_refused(d, command, write
     {**TELL, "topic_id": 3},
     {**TELL, "topic_id": " "},
     {**TELL, "title": "제목"},
+    {"action": "dev_ship", "do": "push"},
+    {"action": "dev_ship", "approval_id": "apr_example_1"},
+    {**SHIP, "approval_id": None},     # offer가 없으면 null이 아니라 빈 글이다
+    {**SHIP, "approval_id": 1},
+    {**SHIP, "approval_id": "apr\x00"},
+    {**SHIP, "approval_id": "\ud800"},
+    {**SHIP, "do": "deploy"},
+    {**SHIP, "do": ""},
+    {**SHIP, "do": True},
+    {**SHIP, "topic_id": "t"},
+    {**SHIP, "message_id": 1},
+    {**SHIP, "turn": "d_1"},
 ])
 def test_bad_arguments(d, command):
     assert d.call(command) == {"ok": False, "error": INVALID_ARGS}
@@ -491,7 +673,7 @@ def test_length_limits(d):
 
 
 # -- 거절 사유 ------------------------------------------------------------------------------------------------------------
-@pytest.mark.parametrize("command", [START, TELL, {"action": "dev_list"}], ids=lambda c: c["action"])
+@pytest.mark.parametrize("command", [START, TELL, SHIP, LIST], ids=lambda c: c["action"])
 def test_without_the_dev_service(d, command):
     assert DEV_UNAVAILABLE == "AI 개발실이 준비되지 않았습니다."
     d.dev = None                                                  # 부를 때 None
@@ -581,7 +763,7 @@ def test_list_failure_and_unexpected_errors_hide_details(d, caplog):
     d.dev.jobs_error = api_error(503)
     assert refused(d.call({"action": "dev_list"})) == DEV_LIST_FAILED
     d.dev.jobs_error = d.dev.error = RuntimeError(f"{SECRET_PATH} {JOB_ID}")
-    for command in (START, TELL, {"action": "dev_list"}):
+    for command in (START, TELL, SHIP, LIST):
         assert refused(d.call(command)) == UNAVAILABLE
     assert SECRET_PATH not in caplog.text and JOB_ID not in caplog.text
 
@@ -598,6 +780,7 @@ def test_dev_actions_never_send_post_or_wake(d, store, clock):
     assert d.call({"action": "dev_list"})["ok"] is True
     assert d.call(START)["ok"] is True
     refused(d.call(TELL))
+    assert d.call(SHIP)["ok"] is True
     assert d.call({"action": "dev_list"})["rows"][0]["linked"] is True
     assert used == [] and d.sent == []
     assert _db_snapshot(d) == before

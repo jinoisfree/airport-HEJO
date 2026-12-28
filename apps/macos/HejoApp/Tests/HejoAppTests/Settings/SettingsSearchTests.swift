@@ -97,7 +97,7 @@ import Testing
     /// 서버가 안내하는 "설정의 AI 개발실"과 등록에 관한 말로 등록 화면을 찾는다. 기존 검색어의 첫 결과는 그대로다.
     @Test func deviceEnrollmentIsFound() {
         #expect(SettingsAnchor.studioDevices.tab == .agents)
-        for term in ["이 Mac 승인 등록", "기기 등록", "승인 기기", "푸시 승인"] {
+        for term in ["이 Mac 승인 등록", "기기 등록", "승인 기기", "푸시 승인", "아이폰 등록"] {
             #expect(SettingsSearch.results(for: term).first == .studioDevices, "\(term)")
         }
         #expect(SettingsSearch.results(for: "AI 개발실").prefix(3) == [.studioDevelopment, .studioDevices, .studioDefaults])

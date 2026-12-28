@@ -296,7 +296,7 @@ const mine = (id, text) => ({ id, author_kind: 'user', text });
 
 function composer({ topic = TOPIC, members = [ATLAS], items = [mine('m1', '첫 글'), mine('m2', '둘째 글')], head = LIVE } = {}) {
   const store = createStore();
-  const log = { reads: [], opened: [], picks: 0, sent: [] };
+  const log = { reads: [], opened: [], picks: 0, sent: [], offers: [] };
   store.update((state) => ({
     ...state, phase: 'ready', topicId: topic.id, projects: [{ id: 'p1', members }], head,
     topics: { ...state.topics, items: [topic] }, chat: { ...state.chat, topicId: topic.id, items },
@@ -316,7 +316,7 @@ function composer({ topic = TOPIC, members = [ATLAS], items = [mine('m1', '첫 �
       currentTopic: () => null,
       setDraft: (id, draft) => store.update((state) => ({ ...state, drafts: { ...state.drafts, [id]: draft } })),
     },
-    outbox: { send: (id, { text }) => log.sent.push(text) },
+    outbox: { send: (id, { text, offers }) => { log.sent.push(text); log.offers.push(offers); } },
     attach: { ready: () => true, take: () => [], onRefuse: () => () => {} },
     commands: { run() {} },
     ui: { open: (name, arg) => log.opened.push([name, arg]) },
@@ -431,6 +431,19 @@ test('보관된 주제와 받을 직원이 없는 주제에서는 할 수 없는
   assert.deepEqual(blocked({ items: [] }), ['composer-recall']);
   assert.deepEqual(blocked({ topic: { ...TOPIC, default_recipient: null }, members: [ATLAS, NOVA] }), ['setting-reasoning', 'setting-permission']);
   assert.deepEqual(blocked({ head: { state: 'missing', projectId: 'p1', profile: null } }), ['composer-attach']);
+});
+
+test('보내는 글에는 누른 순간 그 주제에 보이던 푸시 승인 기록이 함께 간다', () => {
+  const offers = [{ approval_id: 'apr_1', kind: 'push' }];
+  const { store, log, get, press, write } = composer();
+  const show = (topic) => store.update((state) => ({ ...state, topics: { ...state.topics, items: [topic] } }));
+  write('안녕');
+  press(get('composer-send'));
+  show({ ...TOPIC, offers });
+  write('그거 푸시해');
+  press(get('composer-send'));
+  show(TOPIC);
+  assert.deepEqual([log.sent, log.offers], [['안녕', '그거 푸시해'], [undefined, offers]]);
 });
 
 test('받는 직원 고르기, 끼워 넣기, 명령 목록은 더하기 목록과 함께 열리지 않는다', () => {

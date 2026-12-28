@@ -13,7 +13,7 @@ protocol StudioConsentKeyStore: Sendable {
 }
 
 /// 이 맥의 보안 칩에 만든 승인 열쇠. 키체인에는 이 칩만 풀 수 있는 표현을 둔다.
-/// 앱의 최종 버튼이 곧 확인이므로 금고 열쇠와 달리 서명할 때 사용자 인증을 다시 묻지 않는다.
+/// 앱의 최종 버튼이나 입력칸에서 보낸 지시가 곧 확인이므로 금고 열쇠와 달리 서명할 때 사용자 인증을 다시 묻지 않는다.
 struct StudioEnclaveKeyStore: StudioConsentKeyStore {
     private typealias Key = SecureEnclave.P256.Signing.PrivateKey
     private enum Failure: Error { case unavailable }

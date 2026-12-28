@@ -781,6 +781,13 @@ private let baseCases: [String: ExampleCase] = [
         #expect(topic.settingWaiting && topic.appRequest, "topics-get-setting: 두 표시")
         return .model(topic)
     },
+    "topics-get-push-offer.json": .plugin {
+        let topic = try await $0.topic(id: "topic_example_30")
+        #expect(topic.offers.map(\.kind) == ["push"] && topic.offers.first?.topicID == topic.id, "topics-get-push-offer: 보여 준 기록")
+        #expect(topic.signRequest == StudioSignRequest(messageID: "msg_example_40", approvalID: "apr_example_1"),
+                "topics-get-push-offer: 서명을 기다리는 글")
+        return .model(topic)
+    },
     "topics-get-not-found.json": .plugin(.notFound(.topic)) { .model(try await $0.topic(id: "topic_missing")) },
     "topics-delete-ok.json": .plugin { .model(try await $0.deleteTopic(id: "topic_example_2")) },
     "topics-delete-busy.json": .plugin(.conflict(.topicBusy)) { .model(try await $0.deleteTopic(id: "topic_example_1")) },
@@ -1196,12 +1203,29 @@ private let baseCases: [String: ExampleCase] = [
     "studio-consent-post-ok.json": .plugin {
         .model(try await $0.studioConsent())
     },
+    "studio-consent-post-passkey.json": .plugin {
+        let ticket = try await $0.studioConsent()
+        #expect(ticket.devices.map(\.kind) == ["mac", "passkey"], "consent-passkey: 두 기기")
+        #expect(ticket.devices.map(\.credentialID) == [nil, "Y3JlZF9leGFtcGxlXzE"], "consent-passkey: 열쇠 번호")
+        #expect(ticket.devices.map(\.origin) == [nil, "https://hejo.example.com"], "consent-passkey: 주소")
+        return .model(ticket)
+    },
     "studio-consent-post-error.json": .plugin(.studioUnavailable) {
         .model(try await $0.studioConsent())
     },
     "studio-approvals-post-ok.json": .plugin {
         let result = try await $0.approveStudioPush(approvalID: "apr_example_1", consent: sampleConsent)
         #expect(result.push.isPushed && result.job.completed, "approvals-ok: 완료")
+        return .model(result)
+    },
+    // passkey의 서명(여섯 키)은 웹앱만 보내므로 타입 있는 인자로 만들 수 없다. 응답은 맥의 승인과 같은 형식이다.
+    "studio-approvals-post-said.json": .plugin {
+        let result = try await $0.core.sendJSON(StudioDevPushResult.self, method: "POST", path: "/studio/approvals", body: JSONValue.object([
+            "approval_id": .string("apr_example_1"), "message_id": .string("msg_example_40"), "consent": .object([
+                "device": .string(String(repeating: "c", count: 64)), "nonce": .string(String(repeating: "e", count: 64)),
+                "expires": .number(1_767_225_660), "signature": .string("MEUCIQDexampleSignature=="),
+                "authenticator_data": .string("YXV0aF9leGFtcGxl"), "client_data": .string("Y2xpZW50X2V4YW1wbGU=")])]))
+        #expect(result.push.isPushed && result.job.completed, "approvals-said: 완료")
         return .model(result)
     },
     "studio-approvals-post-unknown.json": .plugin {
@@ -2341,7 +2365,7 @@ struct ContractExampleTests {
         }
     }
 
-    @Test("plugin/ HTTP 예시 451개로 PluginClient·SkillHubClient 요청·응답 재인코드와 오류 타입 확인")
+    @Test("plugin/ HTTP 예시 454개로 PluginClient·SkillHubClient 요청·응답 재인코드와 오류 타입 확인")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -2351,7 +2375,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 451)
+        #expect(checked == 454)
     }
 
     @Test("hermes/ 예시 30개를 HermesClient·PluginClient·SkillHubClient로 재생")
@@ -2370,14 +2394,14 @@ struct ContractExampleTests {
         #expect(checked == 30)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 474 + 이벤트 19 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 477 + 이벤트 19 + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(vaultCases).union(events).union(["events.sse"]).union(schedulePluginExamples)
-        #expect(onDisk.count == 495)
+        #expect(onDisk.count == 498)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 19)
-        #expect(pluginCases.count == 451)
+        #expect(pluginCases.count == 454)
         #expect(vaultCases.count == 8)
         #expect(pluginCases.count + vaultCases.count + events.count + 1 + schedulePluginExamples.count == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")

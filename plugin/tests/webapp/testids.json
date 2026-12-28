@@ -891,5 +891,23 @@
  "sms-deny": {
   "branch": "SMS",
   "data": []
+ },
+ "drawer-passkey": {
+  "branch": "WEB",
+  "data": []
+ },
+ "passkey-state": {
+  "branch": "WEB",
+  "data": [
+   "state"
+  ]
+ },
+ "passkey-result": {
+  "branch": "WEB",
+  "data": []
+ },
+ "passkey-action": {
+  "branch": "WEB",
+  "data": []
  }
 }

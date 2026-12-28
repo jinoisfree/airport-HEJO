@@ -134,4 +134,144 @@ struct StudioApprovalTests {
         #expect(again == changed as NSDictionary)
         #expect(approval.expiresAt == Date(timeIntervalSince1970: 1_767_225_600 + 86_400))
     }
+
+    // MARK: 주제에 실린 기록(5절 `Topic.offers`·`Topic.sign_request`)
+
+    /// 예시 주제에서 두 키만 바꿔 읽는다. nil이면 키가 없다.
+    private func topic(offers: Any?, signRequest: Any? = nil) throws -> Topic {
+        let data = try JSONEncoder().encode(ExampleFiles.load("plugin", "topics-get-push-offer.json").response)
+        var fields = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        fields["offers"] = offers; fields["sign_request"] = signRequest
+        return try JSONDecoder().decode(Topic.self, from: JSONSerialization.data(withJSONObject: fields))
+    }
+
+    @Test("주제에 실린 기록과 지시한 글로 낸 지문이 서버와 같다")
+    func offerDigest() throws {
+        let sample = try #require(try samples().first { $0.name == "message" })
+        let sent = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(sample.record)) as? [String: Any])
+        let topic = try topic(offers: [sent], signRequest: ["message_id": "msg_example_1", "approval_id": "apr_example_1"])
+        let request = try #require(topic.signRequest)
+        let offer = try #require(topic.offers.first { $0.approvalID == request.approvalID })
+        let digest = StudioConsent.digest(profile: offer.developer, operation: .push, body: .push(offer, messageID: request.messageID))
+        #expect(digest == sample.digest)
+    }
+
+    @Test("모르는 키가 든 기록만 빠지고, 모르는 kind는 그대로 남으며, 주제는 늘 읽힌다")
+    func offersAreLenient() throws {
+        let push = try record()
+        let release = push.merging(["approval_id": "apr_example_2", "kind": "release"]) { $1 }
+        let extra = push.merging(["approval_id": "apr_example_3", "note": "더 있음"]) { $1 }
+        let mixed = try topic(offers: [extra, push, "기록 아님", release])
+        #expect(mixed.offers.map(\.approvalID) == ["apr_example_1", "apr_example_2"] && mixed.offers.map(\.kind) == ["push", "release"])
+        for broken in [NSNull(), "기록 아님", ["approval_id": "apr_example_1"]] as [Any] {
+            #expect(try topic(offers: broken).offers.isEmpty)
+        }
+        for broken in [NSNull(), "요청 아님", ["message_id": "msg_example_1"], ["message_id": 1, "approval_id": "apr_example_1"]] as [Any] {
+            #expect(try topic(offers: [push], signRequest: broken).signRequest == nil)
+        }
+    }
+
+    @Test("두 키가 없으면 빈 목록과 nil이고, 다시 내보낼 때도 키가 없다")
+    func absentOffers() throws {
+        let topic = try topic(offers: nil)
+        #expect(topic.offers.isEmpty && topic.signRequest == nil)
+        let again = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(topic)) as? [String: Any])
+        #expect(again["offers"] == nil && again["sign_request"] == nil)
+    }
+
+    // MARK: 기기
+
+    @Test("모르는 kind의 기기도 읽고, passkey가 아닌 기기를 다시 적을 때는 두 칸이 없다")
+    func unknownDevice() throws {
+        let json = #"{"nonce":"n","expires":1,"uid":501,"gid":20,"devices":[{"id":"a","kind":"mac"},{"id":"b","kind":"later","model":"x"}]}"#
+        let ticket = try JSONDecoder().decode(StudioConsentTicket.self, from: Data(json.utf8))
+        #expect(ticket.devices.map(\.kind) == ["mac", "later"] && ticket.devices.allSatisfy { $0.credentialID == nil && $0.origin == nil })
+        let again = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(ticket.devices))
+        #expect(again == .array([.object(["id": .string("a"), "kind": .string("mac")]), .object(["id": .string("b"), "kind": .string("later")])]))
+    }
+}
+
+@Suite("아이폰의 등록 값(계약 6절 기기 등록부)")
+struct StudioPasskeyTests {
+    /// P-256의 기준점(SEC 2)이다. 지문은 이 65바이트를 `shasum -a 256`에 넣어 낸 값이다.
+    private let key = "BGsX0fLhLEJH+Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT+NC4v4af5uO5+tKfA+eFivOM1drMV7Oy7ZAaDe/UfU="
+    private let fingerprint = "698bea63dc44a344663ff1429aea10842df27b6b991ef25866b2c6c02cdcc5be"
+    private let id = "Y3JlZF9leGFtcGxlXzE"
+    private let origin = "https://hejo.example.com"
+
+    private func value(key: String? = nil, id: String? = nil, origin: String? = nil) -> String {
+        "HEJO-passkey-v1 \(key ?? self.key) \(id ?? self.id) \(origin ?? self.origin)"
+    }
+    private func base64URL(_ data: Data) -> String {
+        data.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
+
+    @Test("맞는 값: 앞뒤 공백과 줄바꿈만 떼고 네 값을 준다")
+    func reads() throws {
+        for pasted in [value(), "\n  \(value()) \r\n", "\t\(value())\n\n"] {
+            let passkey = try StudioPasskey(pasted)
+            #expect(passkey.line == value() && passkey.fingerprint == fingerprint)
+            #expect(passkey.publicKey == Data(base64Encoded: key) && passkey.publicKey.count == 65)
+            #expect(passkey.credentialID == id && passkey.origin == origin)
+        }
+    }
+
+    @Test("계약의 모든 주소와 열쇠 번호를 받는다")
+    func acceptsContractValues() throws {
+        for origin in ["https://localhost", "https://1a-b.hejo.example.com:8443", "https://xn--9d0bm53a.example.com:65535",
+                       "https://\(String(repeating: "a", count: 63)).example.com", "https://hejo.example.com:1"] {
+            #expect(try StudioPasskey(value(origin: origin)).origin == origin)
+        }
+        for id in ["_w", "-_-_", base64URL(Data(repeating: 0xFB, count: 1024))] {
+            #expect(try StudioPasskey(value(id: id)).credentialID == id)
+        }
+    }
+
+    @Test("네 칸짜리 한 줄이 아니면 거절한다")
+    func rejectsLine() {
+        for line in ["", "HEJO-passkey-v1", "HEJO-passkey-v1 \(key) \(id)", value() + " mac", "\(key) \(id) \(origin)",
+                     value().replacingOccurrences(of: "v1", with: "v2"), value().replacingOccurrences(of: "HEJO", with: "hejo"),
+                     value().replacingOccurrences(of: "v1 ", with: "v1  "), value().replacingOccurrences(of: " ", with: "\t"),
+                     value().replacingOccurrences(of: " https", with: "\nhttps"), value() + "\n" + value(), "등록 값: " + value(),
+                     value().replacingOccurrences(of: " ", with: "\u{00A0}"), value(origin: "https://헤조.example.com")] {
+            #expect(throws: StudioPasskey.Problem.line, "\(line)") { try StudioPasskey(line) }
+        }
+    }
+
+    @Test("P-256 공개키 65바이트의 표준 base64가 아니면 거절한다")
+    func rejectsPublicKey() throws {
+        let good = try #require(Data(base64Encoded: key))
+        var offCurve = good, otherForm = good
+        offCurve[64] ^= 1; otherForm[0] = 0x07
+        let wrong = [offCurve, otherForm, good.dropLast(), good + [0], Data([0x03]) + good[1..<33], Data(repeating: 0, count: 65)]
+        for text in wrong.map({ $0.base64EncodedString() }) + ["key", id, key + "=", String(key.dropLast()),
+            // 같은 바이트로 읽히지만 버려지는 비트가 다른 글.
+            String(key.dropLast(2)) + "V=", key.replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")] {
+            #expect(throws: StudioPasskey.Problem.publicKey, "\(text)") { try StudioPasskey(value(key: text)) }
+        }
+    }
+
+    @Test("열쇠 번호가 1~1024바이트의 base64url이 아니면 거절한다")
+    func rejectsCredentialID() {
+        // QR은 읽히지만 버려지는 비트가 남아 다시 적으면 QQ다.
+        for text in ["", "A", "QR", "Y3JlZA==", "+/+/", "Y3Jl.ZA", "Y3Jl=ZA", "$(id)", base64URL(Data(count: 1025))] {
+            #expect(throws: StudioPasskey.Problem.credentialID, "\(text)") { try StudioPasskey(value(id: text)) }
+        }
+    }
+
+    @Test("주소가 https 이름과 선택 포트뿐인 소문자 origin이 아니면 거절한다")
+    func rejectsOrigin() {
+        for text in ["https://", "hejo.example.com", "http://hejo.example.com", "HTTPS://hejo.example.com", "https://Hejo.example.com",
+                     "https://hejo.example.com/", "https://hejo.example.com/app", "https://hejo.example.com?a", "https://hejo.example.com#a",
+                     "https://user@example.com", "https://hejo.example.com:", "https://hejo.example.com:0", "https://hejo.example.com:443",
+                     "https://hejo.example.com:08443", "https://hejo.example.com:65536", "https://hejo.example.com:abc",
+                     "https://127.0.0.1", "https://127.0.0.1:8443", "https://127.1", "https://2130706433", "https://0x7f.0x1", "https://[::1]",
+                     "https://hejo.example.com.", "https://hejo..example.com", "https://.example.com", "https://-hejo.example.com",
+                     "https://hejo-.example.com", "https://he_jo.example.com", "https://*.example.com",
+                     "https://\(String(repeating: "a", count: 64)).example.com", "https://hejo.example.com,https://example.com",
+                     "https://hejo.example.com;id", "https://hejo.example.com'", "https://$(id).example.com"] {
+            #expect(throws: StudioPasskey.Problem.origin, "\(text)") { try StudioPasskey(value(origin: text)) }
+        }
+    }
 }

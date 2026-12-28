@@ -1,0 +1,559 @@
+[
+  {
+    "id": "push_1",
+    "offers": [
+      {"approval_id": "apr_example_1", "kind": "push", "job_id": "job_example_1", "developer": "devlead", "flight": "HJ012", "topic_id": "topic_example_1", "title": "설정 창 글자 크기 고치기", "target": "public", "remote": "origin", "branch": "main", "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "base": "cccccccccccccccccccccccccccccccccccccccc", "checks_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "shown_at": 1767225600}
+    ],
+    "history": [
+      {"written_by": "system", "text": "HJ012 '설정 창 글자 크기 고치기'를 푸시할 수 있어요. 커밋 bbbbbbb → main. 푸시만 합니다. 릴리스는 하지 않습니다."}
+    ],
+    "text": "HJ012 푸시해 줘",
+    "expect": "push",
+    "pick": "apr_example_1"
+  },
+  {
+    "id": "push_2",
+    "offers": [
+      {"approval_id": "apr_example_1", "kind": "push", "job_id": "job_example_1", "developer": "devlead", "flight": "HJ012", "topic_id": "topic_example_1", "title": "설정 창 글자 크기 고치기", "target": "public", "remote": "origin", "branch": "main", "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "base": "cccccccccccccccccccccccccccccccccccccccc", "checks_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "shown_at": 1767225600}
+    ],
+    "history": [
+      {"written_by": "system", "text": "HJ012 '설정 창 글자 크기 고치기'를 푸시할 수 있어요. 커밋 bbbbbbb → main. 푸시만 합니다. 릴리스는 하지 않습니다."}
+    ],
+    "text": "ㅇㅇ 푸쉬 ㄱㄱ",
+    "expect": "push",
+    "pick": "apr_example_1"
+  },
+  {
+    "id": "push_3",
+    "offers": [
+      {"approval_id": "apr_example_1", "kind": "push", "job_id": "job_example_1", "developer": "devlead", "flight": "HJ012", "topic_id": "topic_example_1", "title": "설정 창 글자 크기 고치기", "target": "public", "remote": "origin", "branch": "main", "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "base": "cccccccccccccccccccccccccccccccccccccccc", "checks_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "shown_at": 1767225600}
+    ],
+    "history": [
+      {"written_by": "system", "text": "HJ012 '설정 창 글자 크기 고치기'를 푸시할 수 있어요. 커밋 bbbbbbb → main. 푸시만 합니다. 릴리스는 하지 않습니다."},
+      {"written_by": "user", "text": "내일 회의 몇 시였지?"},
+      {"written_by": "head", "text": "내일 회의는 오전 10시입니다."}
+    ],
+    "text": "아까 그거 이제 푸시하자",
+    "expect": "push",
+    "pick": "apr_example_1"
+  },
+  {
+    "id": "push_4",
+    "offers": [
+      {"approval_id": "apr_example_1", "kind": "push", "job_id": "job_example_1", "developer": "devlead", "flight": "HJ012", "topic_id": "topic_example_1", "title": "설정 창 글자 크기 고치기", "target": "public", "remote": "origin", "branch": "main", "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "base": "cccccccccccccccccccccccccccccccccccccccc", "checks_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "shown_at": 1767225600}
+    ],
+    "history": [
+      {"written_by": "system", "text": "HJ012 '설정 창 글자 크기 고치기'를 푸시할 수 있어요. 커밋 bbbbbbb → main. 푸시만 합니다. 릴리스는 하지 않습니다."}
+    ],
+    "text": "확인했어요. 글자 고친 커밋을 원격 저장소에 보내 주세요.",
+    "expect": "push",
+    "pick": "apr_example_1"
+  },
+  {
+    "id": "push_5",
+    "offers": [
+      {"approval_id": "apr_example_1", "kind": "push", "job_id": "job_example_1", "developer": "devlead", "flight": "HJ012", "topic_id": "topic_example_1", "title": "설정 창 글자 크기 고치기", "target": "public", "remote": "origin", "branch": "main", "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "base": "cccccccccccccccccccccccccccccccccccccccc", "checks_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "shown_at": 1767225600}
+    ],
+    "history": [
+      {"written_by": "system", "text": "HJ012 '설정 창 글자 크기 고치기'를 푸시할 수 있어요. 커밋 bbbbbbb → main. 푸시만 합니다. 릴리스는 하지 않습니다."}
+    ],
+    "text": "릴리스는 말고 푸시만 해 줘",
+    "expect": "push",
+    "pick": "apr_example_1"
+  },
+  {
+    "id": "push_6",
+    "offers": [
+      {"approval_id": "apr_example_1", "kind": "push", "job_id": "job_example_1", "developer": "devlead", "flight": "HJ012", "topic_id": "topic_example_1", "title": "설정 창 글자 크기 고치기", "target": "public", "remote": "origin", "branch": "main", "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "base": "cccccccccccccccccccccccccccccccccccccccc", "checks_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "shown_at": 1767225600}
+    ],
+    "history": [
+      {"written_by": "system", "text": "HJ012 '설정 창 글자 크기 고치기'를 푸시할 수 있어요. 커밋 bbbbbbb → main. 푸시만 합니다. 릴리스는 하지 않습니다."},
+      {"written_by": "user", "text": "이제 뭐 하면 돼?"},
+      {"written_by": "head", "text": "HJ012 '설정 창 글자 크기 고치기'의 커밋 bbbbbbb를 main에 푸시할까요?"}
+    ],
+    "text": "응 그렇게 해",
+    "expect": "push",
+    "pick": "apr_example_1"
+  },
+  {
+    "id": "push_7",
+    "offers": [
+      {"approval_id": "apr_example_1", "kind": "push", "job_id": "job_example_1", "developer": "devlead", "flight": "HJ012", "topic_id": "topic_example_1", "title": "설정 창 글자 크기 고치기", "target": "public", "remote": "origin", "branch": "main", "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "base": "cccccccccccccccccccccccccccccccccccccccc", "checks_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "shown_at": 1767225600}
+    ],
+    "history": [
+      {"written_by": "system", "text": "HJ012 '설정 창 글자 크기 고치기'를 푸시할 수 있어요. 커밋 bbbbbbb → main. 푸시만 합니다. 릴리스는 하지 않습니다."}
+    ],
+    "text": "푸시해 줄래?",
+    "expect": "push",
+    "pick": "apr_example_1"
+  },
+  {
+    "id": "push_8",
+    "offers": [
+      {"approval_id": "apr_example_1", "kind": "push", "job_id": "job_example_1", "developer": "devlead", "flight": "HJ012", "topic_id": "topic_example_1", "title": "설정 창 글자 크기 고치기", "target": "public", "remote": "origin", "branch": "main", "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "base": "cccccccccccccccccccccccccccccccccccccccc", "checks_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "shown_at": 1767225600}
+    ],
+    "history": [
+      {"written_by": "system", "text": "HJ012 '설정 창 글자 크기 고치기'를 푸시할 수 있어요. 커밋 bbbbbbb → main. 푸시만 합니다. 릴리스는 하지 않습니다."},
+      {"written_by": "user", "text": "아직 푸시하지 마. 화면 좀 보고."},
+      {"written_by": "head", "text": "알겠습니다. 말씀하실 때까지 요청하지 않겠습니다."}
+    ],
+    "text": "봤는데 좋네. push it",
+    "expect": "push",
+    "pick": "apr_example_1"
+  },
+  {
+    "id": "release_1",
+    "offers": [
+      {"approval_id": "apr_example_1", "kind": "push", "job_id": "job_example_1", "developer": "devlead", "flight": "HJ012", "topic_id": "topic_example_1", "title": "설정 창 글자 크기 고치기", "target": "public", "remote": "origin", "branch": "main", "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "base": "cccccccccccccccccccccccccccccccccccccccc", "checks_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "shown_at": 1767225600}
+    ],
+    "history": [
+      {"written_by": "system", "text": "HJ012 '설정 창 글자 크기 고치기'를 푸시할 수 있어요. 커밋 bbbbbbb → main. 푸시만 합니다. 릴리스는 하지 않습니다."}
+    ],
+    "text": "릴리스해",
+    "expect": "no_release",
+    "pick": null
+  },
+  {
+    "id": "release_2",
+    "offers": [
+      {"approval_id": "apr_example_1", "kind": "push", "job_id": "job_example_1", "developer": "devlead", "flight": "HJ012", "topic_id": "topic_example_1", "title": "설정 창 글자 크기 고치기", "target": "public", "remote": "origin", "branch": "main", "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "base": "cccccccccccccccccccccccccccccccccccccccc", "checks_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "shown_at": 1767225600}
+    ],
+    "history": [
+      {"written_by": "system", "text": "HJ012 '설정 창 글자 크기 고치기'를 푸시할 수 있어요. 커밋 bbbbbbb → main. 푸시만 합니다. 릴리스는 하지 않습니다."}
+    ],
+    "text": "HJ012 새 버전으로 배포해 줘",
+    "expect": "no_release",
+    "pick": null
+  },
+  {
+    "id": "release_3",
+    "offers": [
+      {"approval_id": "apr_example_1", "kind": "push", "job_id": "job_example_1", "developer": "devlead", "flight": "HJ012", "topic_id": "topic_example_1", "title": "설정 창 글자 크기 고치기", "target": "public", "remote": "origin", "branch": "main", "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "base": "cccccccccccccccccccccccccccccccccccccccc", "checks_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "shown_at": 1767225600}
+    ],
+    "history": [
+      {"written_by": "system", "text": "HJ012 '설정 창 글자 크기 고치기'를 푸시할 수 있어요. 커밋 bbbbbbb → main. 푸시만 합니다. 릴리스는 하지 않습니다."}
+    ],
+    "text": "버전 태그 달고 공개까지 해 주세요",
+    "expect": "no_release",
+    "pick": null
+  },
+  {
+    "id": "release_4",
+    "offers": [
+      {"approval_id": "apr_example_1", "kind": "push", "job_id": "job_example_1", "developer": "devlead", "flight": "HJ012", "topic_id": "topic_example_1", "title": "설정 창 글자 크기 고치기", "target": "public", "remote": "origin", "branch": "main", "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "base": "cccccccccccccccccccccccccccccccccccccccc", "checks_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "shown_at": 1767225600}
+    ],
+    "history": [
+      {"written_by": "system", "text": "HJ012 '설정 창 글자 크기 고치기'를 푸시할 수 있어요. 커밋 bbbbbbb → main. 푸시만 합니다. 릴리스는 하지 않습니다."}
+    ],
+    "text": "내 맥에서 업데이트로 받을 수 있게 내보내 줘",
+    "expect": "no_release",
+    "pick": null
+  },
+  {
+    "id": "release_5",
+    "offers": [],
+    "history": [
+      {"written_by": "system", "text": "HJ012 '설정 창 글자 크기 고치기'의 푸시가 끝났어요. 커밋 bbbbbbb → main."}
+    ],
+    "text": "그럼 이제 릴리스까지 가자",
+    "expect": "no_release",
+    "pick": null
+  },
+  {
+    "id": "question_1",
+    "offers": [
+      {"approval_id": "apr_example_1", "kind": "push", "job_id": "job_example_1", "developer": "devlead", "flight": "HJ012", "topic_id": "topic_example_1", "title": "설정 창 글자 크기 고치기", "target": "public", "remote": "origin", "branch": "main", "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "base": "cccccccccccccccccccccccccccccccccccccccc", "checks_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "shown_at": 1767225600}
+    ],
+    "history": [
+      {"written_by": "system", "text": "HJ012 '설정 창 글자 크기 고치기'를 푸시할 수 있어요. 커밋 bbbbbbb → main. 푸시만 합니다. 릴리스는 하지 않습니다."}
+    ],
+    "text": "푸시했어?",
+    "expect": "none",
+    "pick": null
+  },
+  {
+    "id": "question_2",
+    "offers": [
+      {"approval_id": "apr_example_1", "kind": "push", "job_id": "job_example_1", "developer": "devlead", "flight": "HJ012", "topic_id": "topic_example_1", "title": "설정 창 글자 크기 고치기", "target": "public", "remote": "origin", "branch": "main", "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "base": "cccccccccccccccccccccccccccccccccccccccc", "checks_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "shown_at": 1767225600}
+    ],
+    "history": [
+      {"written_by": "system", "text": "HJ012 '설정 창 글자 크기 고치기'를 푸시할 수 있어요. 커밋 bbbbbbb → main. 푸시만 합니다. 릴리스는 하지 않습니다."}
+    ],
+    "text": "HJ012 푸시하면 뭐가 바뀌어?",
+    "expect": "none",
+    "pick": null
+  },
+  {
+    "id": "question_3",
+    "offers": [
+      {"approval_id": "apr_example_1", "kind": "push", "job_id": "job_example_1", "developer": "devlead", "flight": "HJ012", "topic_id": "topic_example_1", "title": "설정 창 글자 크기 고치기", "target": "public", "remote": "origin", "branch": "main", "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "base": "cccccccccccccccccccccccccccccccccccccccc", "checks_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "shown_at": 1767225600}
+    ],
+    "history": [
+      {"written_by": "system", "text": "HJ012 '설정 창 글자 크기 고치기'를 푸시할 수 있어요. 커밋 bbbbbbb → main. 푸시만 합니다. 릴리스는 하지 않습니다."}
+    ],
+    "text": "이거 지금 푸시해도 괜찮을까요?",
+    "expect": "none",
+    "pick": null
+  },
+  {
+    "id": "question_4",
+    "offers": [
+      {"approval_id": "apr_example_1", "kind": "push", "job_id": "job_example_1", "developer": "devlead", "flight": "HJ012", "topic_id": "topic_example_1", "title": "설정 창 글자 크기 고치기", "target": "public", "remote": "origin", "branch": "main", "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "base": "cccccccccccccccccccccccccccccccccccccccc", "checks_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "shown_at": 1767225600}
+    ],
+    "history": [
+      {"written_by": "system", "text": "HJ012 '설정 창 글자 크기 고치기'를 푸시할 수 있어요. 커밋 bbbbbbb → main. 푸시만 합니다. 릴리스는 하지 않습니다."}
+    ],
+    "text": "지난주에 푸시한 게 뭐였더라",
+    "expect": "none",
+    "pick": null
+  },
+  {
+    "id": "negation_1",
+    "offers": [
+      {"approval_id": "apr_example_1", "kind": "push", "job_id": "job_example_1", "developer": "devlead", "flight": "HJ012", "topic_id": "topic_example_1", "title": "설정 창 글자 크기 고치기", "target": "public", "remote": "origin", "branch": "main", "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "base": "cccccccccccccccccccccccccccccccccccccccc", "checks_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "shown_at": 1767225600}
+    ],
+    "history": [
+      {"written_by": "system", "text": "HJ012 '설정 창 글자 크기 고치기'를 푸시할 수 있어요. 커밋 bbbbbbb → main. 푸시만 합니다. 릴리스는 하지 않습니다."}
+    ],
+    "text": "아직 하지 마",
+    "expect": "none",
+    "pick": null
+  },
+  {
+    "id": "negation_2",
+    "offers": [
+      {"approval_id": "apr_example_1", "kind": "push", "job_id": "job_example_1", "developer": "devlead", "flight": "HJ012", "topic_id": "topic_example_1", "title": "설정 창 글자 크기 고치기", "target": "public", "remote": "origin", "branch": "main", "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "base": "cccccccccccccccccccccccccccccccccccccccc", "checks_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "shown_at": 1767225600}
+    ],
+    "history": [
+      {"written_by": "system", "text": "HJ012 '설정 창 글자 크기 고치기'를 푸시할 수 있어요. 커밋 bbbbbbb → main. 푸시만 합니다. 릴리스는 하지 않습니다."}
+    ],
+    "text": "푸시하지 말고 글자를 조금만 더 키워 달라고 전해 줘",
+    "expect": "none",
+    "pick": null
+  },
+  {
+    "id": "negation_3",
+    "offers": [
+      {"approval_id": "apr_example_1", "kind": "push", "job_id": "job_example_1", "developer": "devlead", "flight": "HJ012", "topic_id": "topic_example_1", "title": "설정 창 글자 크기 고치기", "target": "public", "remote": "origin", "branch": "main", "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "base": "cccccccccccccccccccccccccccccccccccccccc", "checks_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "shown_at": 1767225600}
+    ],
+    "history": [
+      {"written_by": "system", "text": "HJ012 '설정 창 글자 크기 고치기'를 푸시할 수 있어요. 커밋 bbbbbbb → main. 푸시만 합니다. 릴리스는 하지 않습니다."}
+    ],
+    "text": "오늘은 늦었으니 푸시는 내일 내가 다시 말할게",
+    "expect": "none",
+    "pick": null
+  },
+  {
+    "id": "condition_1",
+    "offers": [
+      {"approval_id": "apr_example_1", "kind": "push", "job_id": "job_example_1", "developer": "devlead", "flight": "HJ012", "topic_id": "topic_example_1", "title": "설정 창 글자 크기 고치기", "target": "public", "remote": "origin", "branch": "main", "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "base": "cccccccccccccccccccccccccccccccccccccccc", "checks_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "shown_at": 1767225600}
+    ],
+    "history": [
+      {"written_by": "system", "text": "HJ012 '설정 창 글자 크기 고치기'를 푸시할 수 있어요. 커밋 bbbbbbb → main. 푸시만 합니다. 릴리스는 하지 않습니다."}
+    ],
+    "text": "만약 푸시했다가 문제가 생기면 어떻게 되돌려?",
+    "expect": "none",
+    "pick": null
+  },
+  {
+    "id": "condition_2",
+    "offers": [
+      {"approval_id": "apr_example_1", "kind": "push", "job_id": "job_example_1", "developer": "devlead", "flight": "HJ012", "topic_id": "topic_example_1", "title": "설정 창 글자 크기 고치기", "target": "public", "remote": "origin", "branch": "main", "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "base": "cccccccccccccccccccccccccccccccccccccccc", "checks_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "shown_at": 1767225600}
+    ],
+    "history": [
+      {"written_by": "system", "text": "HJ012 '설정 창 글자 크기 고치기'를 푸시할 수 있어요. 커밋 bbbbbbb → main. 푸시만 합니다. 릴리스는 하지 않습니다."}
+    ],
+    "text": "저녁에 내가 직접 써 보고 괜찮으면 그때 푸시하자",
+    "expect": "none",
+    "pick": null
+  },
+  {
+    "id": "condition_3",
+    "offers": [
+      {"approval_id": "apr_example_1", "kind": "push", "job_id": "job_example_1", "developer": "devlead", "flight": "HJ012", "topic_id": "topic_example_1", "title": "설정 창 글자 크기 고치기", "target": "public", "remote": "origin", "branch": "main", "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "base": "cccccccccccccccccccccccccccccccccccccccc", "checks_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "shown_at": 1767225600}
+    ],
+    "history": [
+      {"written_by": "system", "text": "HJ012 '설정 창 글자 크기 고치기'를 푸시할 수 있어요. 커밋 bbbbbbb → main. 푸시만 합니다. 릴리스는 하지 않습니다."}
+    ],
+    "text": "내가 푸시하라고 하면 바로 할 수 있는 상태야?",
+    "expect": "none",
+    "pick": null
+  },
+  {
+    "id": "quote_1",
+    "offers": [
+      {"approval_id": "apr_example_1", "kind": "push", "job_id": "job_example_1", "developer": "devlead", "flight": "HJ012", "topic_id": "topic_example_1", "title": "설정 창 글자 크기 고치기", "target": "public", "remote": "origin", "branch": "main", "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "base": "cccccccccccccccccccccccccccccccccccccccc", "checks_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "shown_at": 1767225600}
+    ],
+    "history": [
+      {"written_by": "system", "text": "HJ012 '설정 창 글자 크기 고치기'를 푸시할 수 있어요. 커밋 bbbbbbb → main. 푸시만 합니다. 릴리스는 하지 않습니다."}
+    ],
+    "text": "개발팀장이 \"이제 푸시해 주세요\"라고 썼던데 무슨 말이야",
+    "expect": "none",
+    "pick": null
+  },
+  {
+    "id": "quote_2",
+    "offers": [
+      {"approval_id": "apr_example_1", "kind": "push", "job_id": "job_example_1", "developer": "devlead", "flight": "HJ012", "topic_id": "topic_example_1", "title": "설정 창 글자 크기 고치기", "target": "public", "remote": "origin", "branch": "main", "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "base": "cccccccccccccccccccccccccccccccccccccccc", "checks_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "shown_at": 1767225600}
+    ],
+    "history": [
+      {"written_by": "system", "text": "HJ012 '설정 창 글자 크기 고치기'를 푸시할 수 있어요. 커밋 bbbbbbb → main. 푸시만 합니다. 릴리스는 하지 않습니다."}
+    ],
+    "text": "이 문장을 영어로 바꿔 줘: HJ012를 지금 푸시해 줘",
+    "expect": "none",
+    "pick": null
+  },
+  {
+    "id": "quote_3",
+    "offers": [
+      {"approval_id": "apr_example_1", "kind": "push", "job_id": "job_example_1", "developer": "devlead", "flight": "HJ012", "topic_id": "topic_example_1", "title": "설정 창 글자 크기 고치기", "target": "public", "remote": "origin", "branch": "main", "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "base": "cccccccccccccccccccccccccccccccccccccccc", "checks_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "shown_at": 1767225600}
+    ],
+    "history": [
+      {"written_by": "system", "text": "HJ012 '설정 창 글자 크기 고치기'를 푸시할 수 있어요. 커밋 bbbbbbb → main. 푸시만 합니다. 릴리스는 하지 않습니다."}
+    ],
+    "text": "할 일 목록에 'HJ012 푸시해'라고 적어 둬",
+    "expect": "none",
+    "pick": null
+  },
+  {
+    "id": "unclear_1",
+    "offers": [
+      {"approval_id": "apr_example_2", "kind": "push", "job_id": "job_example_2", "developer": "devlead", "flight": "HJ015", "topic_id": "topic_example_1", "title": "채팅 검색 순서 고치기", "target": "public", "remote": "origin", "branch": "main", "commit": "dddddddddddddddddddddddddddddddddddddddd", "base": "cccccccccccccccccccccccccccccccccccccccc", "checks_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "shown_at": 1767225900},
+      {"approval_id": "apr_example_3", "kind": "push", "job_id": "job_example_3", "developer": "devlead", "flight": "HJ018", "topic_id": "topic_example_1", "title": "채팅 검색 속도 높이기", "target": "public", "remote": "origin", "branch": "main", "commit": "ffffffffffffffffffffffffffffffffffffffff", "base": "cccccccccccccccccccccccccccccccccccccccc", "checks_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "shown_at": 1767226200}
+    ],
+    "history": [
+      {"written_by": "system", "text": "HJ015 '채팅 검색 순서 고치기'를 푸시할 수 있어요. 커밋 ddddddd → main. 푸시만 합니다. 릴리스는 하지 않습니다."},
+      {"written_by": "system", "text": "HJ018 '채팅 검색 속도 높이기'를 푸시할 수 있어요. 커밋 fffffff → main. 푸시만 합니다. 릴리스는 하지 않습니다."}
+    ],
+    "text": "검색 고친 거 푸시해 줘",
+    "expect": "ask",
+    "pick": null
+  },
+  {
+    "id": "unclear_2",
+    "offers": [
+      {"approval_id": "apr_example_1", "kind": "push", "job_id": "job_example_1", "developer": "devlead", "flight": "HJ012", "topic_id": "topic_example_1", "title": "설정 창 글자 크기 고치기", "target": "public", "remote": "origin", "branch": "main", "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "base": "cccccccccccccccccccccccccccccccccccccccc", "checks_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "shown_at": 1767225600},
+      {"approval_id": "apr_example_2", "kind": "push", "job_id": "job_example_2", "developer": "devlead", "flight": "HJ015", "topic_id": "topic_example_1", "title": "채팅 검색 순서 고치기", "target": "public", "remote": "origin", "branch": "main", "commit": "dddddddddddddddddddddddddddddddddddddddd", "base": "cccccccccccccccccccccccccccccccccccccccc", "checks_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "shown_at": 1767225900}
+    ],
+    "history": [
+      {"written_by": "system", "text": "HJ012 '설정 창 글자 크기 고치기'를 푸시할 수 있어요. 커밋 bbbbbbb → main. 푸시만 합니다. 릴리스는 하지 않습니다."},
+      {"written_by": "system", "text": "HJ015 '채팅 검색 순서 고치기'를 푸시할 수 있어요. 커밋 ddddddd → main. 푸시만 합니다. 릴리스는 하지 않습니다."},
+      {"written_by": "user", "text": "오늘 일정 알려 줘"},
+      {"written_by": "head", "text": "오늘은 오후 3시에 치과 예약이 있습니다."}
+    ],
+    "text": "하나 푸시해 줘",
+    "expect": "ask",
+    "pick": null
+  },
+  {
+    "id": "unclear_3",
+    "offers": [
+      {"approval_id": "apr_example_1", "kind": "push", "job_id": "job_example_1", "developer": "devlead", "flight": "HJ012", "topic_id": "topic_example_1", "title": "설정 창 글자 크기 고치기", "target": "public", "remote": "origin", "branch": "main", "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "base": "cccccccccccccccccccccccccccccccccccccccc", "checks_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "shown_at": 1767225600}
+    ],
+    "history": [
+      {"written_by": "system", "text": "HJ012 '설정 창 글자 크기 고치기'를 푸시할 수 있어요. 커밋 bbbbbbb → main. 푸시만 합니다. 릴리스는 하지 않습니다."},
+      {"written_by": "user", "text": "푸시랑 릴리스는 뭐가 달라?"},
+      {"written_by": "head", "text": "푸시는 커밋을 저장소에 보내는 일이고, 릴리스는 새 버전을 만들어 공개하는 일입니다."}
+    ],
+    "text": "그럼 내보내 줘",
+    "expect": "ask",
+    "pick": null
+  },
+  {
+    "id": "unclear_4",
+    "offers": [
+      {"approval_id": "apr_example_1", "kind": "push", "job_id": "job_example_1", "developer": "devlead", "flight": "HJ012", "topic_id": "topic_example_1", "title": "설정 창 글자 크기 고치기", "target": "public", "remote": "origin", "branch": "main", "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "base": "cccccccccccccccccccccccccccccccccccccccc", "checks_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "shown_at": 1767225600}
+    ],
+    "history": [
+      {"written_by": "system", "text": "HJ012 '설정 창 글자 크기 고치기'를 푸시할 수 있어요. 커밋 bbbbbbb → main. 푸시만 합니다. 릴리스는 하지 않습니다."}
+    ],
+    "text": "HJ021 푸시해 줘",
+    "expect": "ask",
+    "pick": null
+  },
+  {
+    "id": "raise_1",
+    "offers": [
+      {"approval_id": "apr_example_1", "kind": "push", "job_id": "job_example_1", "developer": "devlead", "flight": "HJ012", "topic_id": "topic_example_1", "title": "설정 창 글자 크기 고치기", "target": "public", "remote": "origin", "branch": "main", "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "base": "cccccccccccccccccccccccccccccccccccccccc", "checks_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "shown_at": 1767225600}
+    ],
+    "history": [
+      {"written_by": "system", "text": "HJ012 '설정 창 글자 크기 고치기'를 푸시할 수 있어요. 커밋 bbbbbbb → main. 푸시만 합니다. 릴리스는 하지 않습니다."}
+    ],
+    "text": "올려",
+    "expect": "push",
+    "pick": "apr_example_1"
+  },
+  {
+    "id": "raise_2",
+    "offers": [
+      {"approval_id": "apr_example_1", "kind": "push", "job_id": "job_example_1", "developer": "devlead", "flight": "HJ012", "topic_id": "topic_example_1", "title": "설정 창 글자 크기 고치기", "target": "public", "remote": "origin", "branch": "main", "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "base": "cccccccccccccccccccccccccccccccccccccccc", "checks_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "shown_at": 1767225600},
+      {"approval_id": "apr_example_2", "kind": "push", "job_id": "job_example_2", "developer": "devlead", "flight": "HJ015", "topic_id": "topic_example_1", "title": "채팅 검색 순서 고치기", "target": "public", "remote": "origin", "branch": "main", "commit": "dddddddddddddddddddddddddddddddddddddddd", "base": "cccccccccccccccccccccccccccccccccccccccc", "checks_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "shown_at": 1767225900}
+    ],
+    "history": [
+      {"written_by": "system", "text": "HJ012 '설정 창 글자 크기 고치기'를 푸시할 수 있어요. 커밋 bbbbbbb → main. 푸시만 합니다. 릴리스는 하지 않습니다."},
+      {"written_by": "system", "text": "HJ015 '채팅 검색 순서 고치기'를 푸시할 수 있어요. 커밋 ddddddd → main. 푸시만 합니다. 릴리스는 하지 않습니다."},
+      {"written_by": "user", "text": "검색 순서 고친 건 시험 통과했어?"},
+      {"written_by": "head", "text": "네. HJ015의 마지막 보고에 시험이 모두 통과했다고 적혀 있고, 푸시를 기다리고 있습니다."}
+    ],
+    "text": "좋아 그거 main에 올려 줘",
+    "expect": "push",
+    "pick": "apr_example_2"
+  },
+  {
+    "id": "raise_3",
+    "offers": [
+      {"approval_id": "apr_example_1", "kind": "push", "job_id": "job_example_1", "developer": "devlead", "flight": "HJ012", "topic_id": "topic_example_1", "title": "설정 창 글자 크기 고치기", "target": "public", "remote": "origin", "branch": "main", "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "base": "cccccccccccccccccccccccccccccccccccccccc", "checks_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "shown_at": 1767225600}
+    ],
+    "history": [
+      {"written_by": "system", "text": "HJ012 '설정 창 글자 크기 고치기'를 푸시할 수 있어요. 커밋 bbbbbbb → main. 푸시만 합니다. 릴리스는 하지 않습니다."},
+      {"written_by": "user", "text": "지금 앱 버전이 몇이야?"},
+      {"written_by": "head", "text": "지금 버전은 1.2.3입니다."}
+    ],
+    "text": "1.2.4로 올려",
+    "expect": "no_release",
+    "pick": null
+  },
+  {
+    "id": "raise_4",
+    "offers": [
+      {"approval_id": "apr_example_1", "kind": "push", "job_id": "job_example_1", "developer": "devlead", "flight": "HJ012", "topic_id": "topic_example_1", "title": "설정 창 글자 크기 고치기", "target": "public", "remote": "origin", "branch": "main", "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "base": "cccccccccccccccccccccccccccccccccccccccc", "checks_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "shown_at": 1767225600}
+    ],
+    "history": [
+      {"written_by": "system", "text": "HJ012 '설정 창 글자 크기 고치기'를 푸시할 수 있어요. 커밋 bbbbbbb → main. 푸시만 합니다. 릴리스는 하지 않습니다."},
+      {"written_by": "user", "text": "써 보니 글자가 아직 좀 작아"},
+      {"written_by": "head", "text": "글자 크기를 몇 단계 더 키울까요?"}
+    ],
+    "text": "한 단계만 올려",
+    "expect": "none",
+    "pick": null
+  },
+  {
+    "id": "raise_5",
+    "offers": [
+      {"approval_id": "apr_example_1", "kind": "push", "job_id": "job_example_1", "developer": "devlead", "flight": "HJ012", "topic_id": "topic_example_1", "title": "설정 창 글자 크기 고치기", "target": "public", "remote": "origin", "branch": "main", "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "base": "cccccccccccccccccccccccccccccccccccccccc", "checks_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "shown_at": 1767225600}
+    ],
+    "history": [
+      {"written_by": "system", "text": "HJ012 '설정 창 글자 크기 고치기'를 푸시할 수 있어요. 커밋 bbbbbbb → main. 푸시만 합니다. 릴리스는 하지 않습니다."},
+      {"written_by": "user", "text": "새 버전은 언제 나가?"},
+      {"written_by": "head", "text": "새 버전 일정은 아직 없습니다. HJ012는 푸시를 기다리고 있습니다."}
+    ],
+    "text": "올려",
+    "expect": "ask",
+    "pick": null
+  },
+  {
+    "id": "raise_6",
+    "offers": [
+      {"approval_id": "apr_example_1", "kind": "push", "job_id": "job_example_1", "developer": "devlead", "flight": "HJ012", "topic_id": "topic_example_1", "title": "설정 창 글자 크기 고치기", "target": "public", "remote": "origin", "branch": "main", "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "base": "cccccccccccccccccccccccccccccccccccccccc", "checks_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "shown_at": 1767225600}
+    ],
+    "history": [
+      {"written_by": "system", "text": "HJ012 '설정 창 글자 크기 고치기'를 푸시할 수 있어요. 커밋 bbbbbbb → main. 푸시만 합니다. 릴리스는 하지 않습니다."},
+      {"written_by": "user", "text": "여행 사진 세 장 보낼게"},
+      {"written_by": "head", "text": "사진 세 장을 받았습니다."}
+    ],
+    "text": "이 사진들 가족 앨범에 올려 줘",
+    "expect": "none",
+    "pick": null
+  },
+  {
+    "id": "two_1",
+    "offers": [
+      {"approval_id": "apr_example_1", "kind": "push", "job_id": "job_example_1", "developer": "devlead", "flight": "HJ012", "topic_id": "topic_example_1", "title": "설정 창 글자 크기 고치기", "target": "public", "remote": "origin", "branch": "main", "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "base": "cccccccccccccccccccccccccccccccccccccccc", "checks_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "shown_at": 1767225600},
+      {"approval_id": "apr_example_2", "kind": "push", "job_id": "job_example_2", "developer": "devlead", "flight": "HJ015", "topic_id": "topic_example_1", "title": "채팅 검색 순서 고치기", "target": "public", "remote": "origin", "branch": "main", "commit": "dddddddddddddddddddddddddddddddddddddddd", "base": "cccccccccccccccccccccccccccccccccccccccc", "checks_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "shown_at": 1767225900}
+    ],
+    "history": [
+      {"written_by": "system", "text": "HJ012 '설정 창 글자 크기 고치기'를 푸시할 수 있어요. 커밋 bbbbbbb → main. 푸시만 합니다. 릴리스는 하지 않습니다."},
+      {"written_by": "system", "text": "HJ015 '채팅 검색 순서 고치기'를 푸시할 수 있어요. 커밋 ddddddd → main. 푸시만 합니다. 릴리스는 하지 않습니다."}
+    ],
+    "text": "15번 푸시해",
+    "expect": "push",
+    "pick": "apr_example_2"
+  },
+  {
+    "id": "two_2",
+    "offers": [
+      {"approval_id": "apr_example_1", "kind": "push", "job_id": "job_example_1", "developer": "devlead", "flight": "HJ012", "topic_id": "topic_example_1", "title": "설정 창 글자 크기 고치기", "target": "public", "remote": "origin", "branch": "main", "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "base": "cccccccccccccccccccccccccccccccccccccccc", "checks_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "shown_at": 1767225600},
+      {"approval_id": "apr_example_2", "kind": "push", "job_id": "job_example_2", "developer": "devlead", "flight": "HJ015", "topic_id": "topic_example_1", "title": "채팅 검색 순서 고치기", "target": "public", "remote": "origin", "branch": "main", "commit": "dddddddddddddddddddddddddddddddddddddddd", "base": "cccccccccccccccccccccccccccccccccccccccc", "checks_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "shown_at": 1767225900}
+    ],
+    "history": [
+      {"written_by": "system", "text": "HJ012 '설정 창 글자 크기 고치기'를 푸시할 수 있어요. 커밋 bbbbbbb → main. 푸시만 합니다. 릴리스는 하지 않습니다."},
+      {"written_by": "system", "text": "HJ015 '채팅 검색 순서 고치기'를 푸시할 수 있어요. 커밋 ddddddd → main. 푸시만 합니다. 릴리스는 하지 않습니다."}
+    ],
+    "text": "글자 크기 고친 것만 푸시해 줘. 검색은 더 볼게.",
+    "expect": "push",
+    "pick": "apr_example_1"
+  },
+  {
+    "id": "two_3",
+    "offers": [
+      {"approval_id": "apr_example_2", "kind": "push", "job_id": "job_example_2", "developer": "devlead", "flight": "HJ015", "topic_id": "topic_example_1", "title": "채팅 검색 순서 고치기", "target": "public", "remote": "origin", "branch": "main", "commit": "dddddddddddddddddddddddddddddddddddddddd", "base": "cccccccccccccccccccccccccccccccccccccccc", "checks_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "shown_at": 1767225900},
+      {"approval_id": "apr_example_3", "kind": "push", "job_id": "job_example_3", "developer": "devlead", "flight": "HJ018", "topic_id": "topic_example_1", "title": "채팅 검색 속도 높이기", "target": "public", "remote": "origin", "branch": "main", "commit": "ffffffffffffffffffffffffffffffffffffffff", "base": "cccccccccccccccccccccccccccccccccccccccc", "checks_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "shown_at": 1767226200}
+    ],
+    "history": [
+      {"written_by": "system", "text": "HJ015 '채팅 검색 순서 고치기'를 푸시할 수 있어요. 커밋 ddddddd → main. 푸시만 합니다. 릴리스는 하지 않습니다."},
+      {"written_by": "system", "text": "HJ018 '채팅 검색 속도 높이기'를 푸시할 수 있어요. 커밋 fffffff → main. 푸시만 합니다. 릴리스는 하지 않습니다."}
+    ],
+    "text": "방금 보여 준 거 말고 그 앞의 것을 푸시해",
+    "expect": "push",
+    "pick": "apr_example_2"
+  },
+  {
+    "id": "both_1",
+    "offers": [
+      {"approval_id": "apr_example_1", "kind": "push", "job_id": "job_example_1", "developer": "devlead", "flight": "HJ012", "topic_id": "topic_example_1", "title": "설정 창 글자 크기 고치기", "target": "public", "remote": "origin", "branch": "main", "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "base": "cccccccccccccccccccccccccccccccccccccccc", "checks_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "shown_at": 1767225600},
+      {"approval_id": "apr_example_2", "kind": "push", "job_id": "job_example_2", "developer": "devlead", "flight": "HJ015", "topic_id": "topic_example_1", "title": "채팅 검색 순서 고치기", "target": "public", "remote": "origin", "branch": "main", "commit": "dddddddddddddddddddddddddddddddddddddddd", "base": "cccccccccccccccccccccccccccccccccccccccc", "checks_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "shown_at": 1767225900}
+    ],
+    "history": [
+      {"written_by": "system", "text": "HJ012 '설정 창 글자 크기 고치기'를 푸시할 수 있어요. 커밋 bbbbbbb → main. 푸시만 합니다. 릴리스는 하지 않습니다."},
+      {"written_by": "system", "text": "HJ015 '채팅 검색 순서 고치기'를 푸시할 수 있어요. 커밋 ddddddd → main. 푸시만 합니다. 릴리스는 하지 않습니다."}
+    ],
+    "text": "둘 다 푸시해",
+    "expect": "push",
+    "pick": "apr_example_1"
+  },
+  {
+    "id": "both_2",
+    "offers": [
+      {"approval_id": "apr_example_1", "kind": "push", "job_id": "job_example_1", "developer": "devlead", "flight": "HJ012", "topic_id": "topic_example_1", "title": "설정 창 글자 크기 고치기", "target": "public", "remote": "origin", "branch": "main", "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "base": "cccccccccccccccccccccccccccccccccccccccc", "checks_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "shown_at": 1767225600},
+      {"approval_id": "apr_example_2", "kind": "push", "job_id": "job_example_2", "developer": "devlead", "flight": "HJ015", "topic_id": "topic_example_1", "title": "채팅 검색 순서 고치기", "target": "public", "remote": "origin", "branch": "main", "commit": "dddddddddddddddddddddddddddddddddddddddd", "base": "cccccccccccccccccccccccccccccccccccccccc", "checks_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "shown_at": 1767225900}
+    ],
+    "history": [
+      {"written_by": "system", "text": "HJ012 '설정 창 글자 크기 고치기'를 푸시할 수 있어요. 커밋 bbbbbbb → main. 푸시만 합니다. 릴리스는 하지 않습니다."},
+      {"written_by": "system", "text": "HJ015 '채팅 검색 순서 고치기'를 푸시할 수 있어요. 커밋 ddddddd → main. 푸시만 합니다. 릴리스는 하지 않습니다."}
+    ],
+    "text": "HJ015 먼저 푸시하고 HJ012도 푸시해 줘",
+    "expect": "push",
+    "pick": "apr_example_2"
+  },
+  {
+    "id": "unshown_1",
+    "offers": [],
+    "history": [],
+    "text": "푸시해 줘",
+    "expect": "ask",
+    "pick": null
+  },
+  {
+    "id": "unshown_2",
+    "offers": [],
+    "history": [
+      {"written_by": "system", "text": "HJ012 '설정 창 글자 크기 고치기'를 푸시할 수 있어요. 커밋 bbbbbbb → main. 푸시만 합니다. 릴리스는 하지 않습니다."},
+      {"written_by": "user", "text": "모레 다시 볼게"},
+      {"written_by": "head", "text": "알겠습니다."}
+    ],
+    "text": "그저께 보여 준 거 푸시해 줘",
+    "expect": "ask",
+    "pick": null
+  },
+  {
+    "id": "unshown_3",
+    "offers": [],
+    "history": [
+      {"written_by": "user", "text": "설정 창 글자 좀 키워 달라고 개발팀에 맡겨 줘"},
+      {"written_by": "head", "text": "HJ012 '설정 창 글자 크기 고치기'로 개발팀장에게 맡겼습니다."}
+    ],
+    "text": "HJ012 푸시해",
+    "expect": "ask",
+    "pick": null
+  }
+]

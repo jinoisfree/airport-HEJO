@@ -197,7 +197,7 @@ class Admin:
 
 PUSH_ID = "00000000-0000-4000-8000-000000000001"
 # 서명이 시험의 대상이 아닐 때 쓰는 기기 확인. 진짜 서명은 test_development_flow.py의 Mac이다.
-SIGNED = SimpleNamespace(verify=lambda *_: True, problem=lambda: None)
+SIGNED = SimpleNamespace(verify=lambda *_, **__: True, problem=lambda **_: None)
 
 
 def origin(repo):

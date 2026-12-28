@@ -333,7 +333,7 @@ test('보낸 글의 응답과 이벤트는 어느 쪽이 먼저 와도 대화와
     }).ready();
     await env.session.selectTopic('t1');
     let count = 0;
-    const outbox = createOutbox({ api: env.api, store: env.store, session: env.session, now: () => 0, newId: () => `c${(count += 1)}`, onUnauthorized() {} });
+    const outbox = createOutbox({ api: env.api, store: env.store, session: env.session, now: () => 0, newId: () => `c${(count += 1)}`, onUnauthorized() {}, onSent() {} });
     outbox.send('t1', { text: '같은 글', to: [] });
     outbox.send('t1', { text: '같은 글', to: [] });
     const sent = message('t1', 3, { author_kind: 'user', text: '같은 글' });

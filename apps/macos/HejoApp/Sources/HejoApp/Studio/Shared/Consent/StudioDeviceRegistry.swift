@@ -2,9 +2,9 @@ import Foundation
 import HejoCore
 
 /// 서버의 기기 등록부(계약 6절 **기기 등록부**)를 바꾸는 터미널 명령. 앱은 만들기만 하고 실행하지 않는다.
-/// 관리자 권한으로 실행할 글이므로 검사한 정수·16진·base64만 넣고, 시스템 도구를 절대 경로로만 부른다.
+/// 관리자 권한으로 실행할 글이므로 검사한 정수·16진·base64·아이폰 등록 값만 넣고, 시스템 도구를 절대 경로로만 부른다.
 struct StudioDeviceRegistry: Sendable {
-    enum Change: Equatable { case register(StudioDevice), remove(id: String) }
+    enum Change: Equatable { case register(StudioDevice), registerPhone(StudioPasskey), remove(id: String) }
 
     enum Refusal: Error, Equatable {
         case server, device, full
@@ -31,23 +31,28 @@ struct StudioDeviceRegistry: Sendable {
         guard accounts.contains(ticket.uid), accounts.contains(ticket.gid) else { throw .server }
         let user = "\(root)/\(ticket.uid)", folder = "\(user)/Devices"
         let sudo = asAdministrator ? "/usr/bin/sudo " : ""
+        let name: String, content: String
         switch change {
         case .register(let device):
             guard device.isValid else { throw .device }
-            guard Set(ticket.devices.map(\.id)).union([device.id]).count <= Self.limit else { throw .full }
-            let file = "\(folder)/\(device.id)", owner = asAdministrator ? "-o root -g \(ticket.gid) " : ""
-            // mkdir은 이미 있는 폴더의 권한을 바꾸지 않는다. 내용은 서버가 보지 않는 이름에 다 쓴 뒤
-            // install이 권한까지 갖춘 파일로 한 번에 바꿔 넣으므로, 중간에 멈춰도 반쯤 쓴 기기가 보이지 않는다.
-            let script = [
-                "/bin/mkdir -p -m 755 \(root) \(user) \(folder)",
-                "/usr/bin/printf %s \(device.publicKey) > \(file).new",
-                "/usr/bin/install -S \(owner)-m 0440 \(file).new \(file)",
-                "/bin/rm -f \(file).new"
-            ].joined(separator: " && ")
-            return "\(sudo)/bin/sh -c '\(script)'"
+            (name, content) = (device.id, device.publicKey)
+        case .registerPhone(let phone):
+            (name, content) = (phone.fingerprint, phone.line)
         case .remove(let id):
             guard StudioDevice.isFingerprint(id) else { throw .device }
             return "\(sudo)/bin/rm -f \(folder)/\(id)"
         }
+        guard Set(ticket.devices.map(\.id)).union([name]).count <= Self.limit else { throw .full }
+        let file = "\(folder)/\(name)", owner = asAdministrator ? "-o root -g \(ticket.gid) " : ""
+        // mkdir은 이미 있는 폴더의 권한을 바꾸지 않는다. 내용은 서버가 보지 않는 이름에 다 쓴 뒤
+        // install이 권한까지 갖춘 파일로 한 번에 바꿔 넣으므로, 중간에 멈춰도 반쯤 쓴 기기가 보이지 않는다.
+        // 검사를 통과한 내용에는 큰따옴표 안에서 뜻을 갖는 글자($ ` \ ")와 작은따옴표가 없다.
+        let script = [
+            "/bin/mkdir -p -m 755 \(root) \(user) \(folder)",
+            "/usr/bin/printf %s \"\(content)\" > \(file).new",
+            "/usr/bin/install -S \(owner)-m 0440 \(file).new \(file)",
+            "/bin/rm -f \(file).new"
+        ].joined(separator: " && ")
+        return "\(sudo)/bin/sh -c '\(script)'"
     }
 }

@@ -1,4 +1,4 @@
-/* 알림 창, 앱 안 배너, 짧은 안내 */
+/* 알림 창과 푸시 허용 창, 앱 안 배너, 짧은 안내 */
 .notify-sheet { display: flex; flex-direction: column; gap: 14px; padding: 2px 4px 4px; }
 .notify-sheet .btn { width: 100%; border-color: var(--field-border); background: var(--field); color: var(--card-ink); font-size: 15px; }
 .notify-sheet .btn-primary { border-color: transparent; background: var(--accent); color: var(--accent-ink); }

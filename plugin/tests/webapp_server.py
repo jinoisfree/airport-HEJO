@@ -29,7 +29,9 @@ import random
 import re
 import secrets
 import signal
+import ssl
 import struct
+import subprocess
 import tempfile
 import time
 import zlib
@@ -1008,6 +1010,52 @@ async def webapp_server(home: Path, *, fake: WebappHermes | None = None, retenti
             await server.close()
 
 
+@asynccontextmanager
+async def over_https(server: WebappServer) -> AsyncIterator[str]:
+    """`server`를 `https://localhost:<임의 포트>`로도 열고 그 출처를 준다. passkey는 https로 연 이름에서만 된다.
+
+    TLS만 풀어 그대로 넘기므로 장애 주입과 요청 기록은 `server`의 것을 쓴다. 인증서는 부를 때마다 임시 폴더에 만들고 읽은 뒤 지운다.
+    브라우저에서는 `Page.face_id`를 불러야 이 인증서를 받아들인다.
+    """
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    with tempfile.TemporaryDirectory(prefix="hejo-webapp-tls-") as folder:
+        cert, key = f"{folder}/cert.pem", f"{folder}/key.pem"
+        # ec_param_enc가 없으면 macOS의 openssl은 곡선을 이름 대신 값으로 적고, Chromium은 그런 인증서를 거절한다
+        subprocess.run(["/usr/bin/openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+                        "-pkeyopt", "ec_param_enc:named_curve", "-nodes", "-days", "1", "-subj", "/CN=localhost",
+                        "-keyout", key, "-out", cert], capture_output=True, check=True, timeout=10)
+        context.load_cert_chain(cert, key)
+    tasks: set[asyncio.Task] = set()
+
+    async def copy(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            with contextlib.suppress(OSError):  # 어느 쪽이든 먼저 끊을 수 있다. 그러면 다른 쪽도 닫는다
+                while data := await reader.read(64 * 1024):
+                    writer.write(data)
+                    await writer.drain()
+        finally:
+            writer.close()
+
+    async def relay(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        task = asyncio.current_task()
+        tasks.add(task)
+        try:
+            inner_reader, inner_writer = await asyncio.open_connection("127.0.0.1", server.port)
+            await asyncio.gather(copy(reader, inner_writer), copy(inner_reader, writer))
+        finally:
+            tasks.discard(task)
+            writer.close()
+
+    listener = await asyncio.start_server(relay, "127.0.0.1", 0, ssl=context)
+    try:
+        yield f"https://localhost:{listener.sockets[0].getsockname()[1]}"
+    finally:
+        listener.close()
+        for task in list(tasks):
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
 # -- 앞 상태 ------------------------------------------------------------------------------------------------------
 @dataclass(frozen=True)
 class World:
@@ -1257,12 +1305,30 @@ async def _check_data(server: WebappServer, client: httpx.AsyncClient, world: Wo
     assert text.startswith("1번째") and "30번째" in text and 0.9 < seconds < 3, seconds
 
 
+async def _check_https(server: WebappServer, client: httpx.AsyncClient) -> None:
+    async with over_https(server) as origin, httpx.AsyncClient(base_url=origin + MOUNT_PREFIX, verify=False) as secure:
+        login = {"provider": PROVIDER, "username": OWNER.username, "password": OWNER.password}
+        assert (await secure.post(origin + "/auth/password-login", json=login)).status_code == 200
+        assert (await secure.get("/projects")).json() == (await client.get("/projects")).json()
+        server.go_offline()
+        with contextlib.suppress(httpx.TransportError):
+            await secure.get("/projects")
+            raise AssertionError("끊긴 서버에서 답이 왔다")
+        server.go_online()
+        async with secure.stream("GET", "/events") as events:  # 서버가 끊은 스트림은 이쪽에서도 끝난다
+            assert events.status_code == 200 and server.stream_count == 1
+            server.cut_streams()
+            with contextlib.suppress(httpx.TransportError):
+                await asyncio.wait_for(events.aread(), 5)
+        assert (await secure.get("/projects")).status_code == 200
+
+
 async def _self_test(home: Path) -> None:
     async with webapp_server(home) as server, httpx.AsyncClient(base_url=server.origin + MOUNT_PREFIX) as client:
         world = await build_world(server.env)
         login = {"provider": PROVIDER, "username": OWNER.username, "password": OWNER.password}
         assert (await client.post(server.origin + "/auth/password-login", json=login)).status_code == 200
-        for name, check, *more in (("알림 복호화와 서명", _check_push), ("붙잡기와 장애", _check_faults, world),
+        for name, check, *more in (("알림 복호화와 서명", _check_push), ("https", _check_https), ("붙잡기와 장애", _check_faults, world),
                                    ("보안 입력", _check_secure, world.topic_id), ("음성 경로", _check_voice),
                                    ("사진·긴 목록·답 쓰기", _check_data, world)):
             start = time.monotonic()

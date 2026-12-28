@@ -504,10 +504,10 @@ def _attach_local_studio(runtime: Runtime) -> None:
                                             admin=StudioAdmin(service, chat), library=studio_library(service, chat),
                                             notify=DevNotifier(service.bus, views, lambda: chat.loop))
     service.dev_defaults = jobs.defaults = DevDefaults(store, jobs.flow_models)  # 모델 목록은 개발실에서 읽는다
-    # 헤드 주제와 개발 작업의 짝(계약 5절 `Topic.dev_link`, 6절 `card_topics`): 주제 응답은 저장된 작업 행만 읽는다.
-    views.dev_links = lambda head_topic_id: JobService.head_view(store.conn, head_topic_id)
+    # 헤드 주제와 개발 작업의 짝(계약 5절 `Topic.dev_link`·`offers`·`sign_request`, 6절 `card_topics`): 주제 응답은 저장된 작업 행만 읽는다.
+    views.dev_links = lambda head_topic_id: jobs.ship.link(store.conn, head_topic_id)
     views.dev_waits = lambda: JobService.head_waits(store.conn)
-    service.head_dev = HeadDev(service)  # 헤드 도구의 dev_list·dev_start·dev_tell이 쓰는 창구
+    service.head_dev = HeadDev(service)  # 헤드 도구의 dev_list·dev_start·dev_tell·dev_ship이 쓰는 창구
     # dev_lead 고용 뒤 지정된 팀장이 없으면 새 팀장으로 삼는다(계약 '개발팀장과 외주').
     runtime.service.on_hired = lambda template, profile: jobs.adopt_hired_lead("local", profile)
 

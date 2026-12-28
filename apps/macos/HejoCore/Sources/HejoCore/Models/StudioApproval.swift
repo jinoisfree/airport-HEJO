@@ -56,13 +56,72 @@ public struct StudioApproval: Codable, Sendable, Hashable {
     }
 }
 
+/// 이 글로 지시한 푸시가 서명을 기다린다(계약 6절 **말로 한 푸시**). 그 글을 보낸 기기만 다룬다.
+/// 서명할 기록은 서버가 다시 보낸 것이 아니라 글을 보낼 때 둔 `Topic.offers`의 사본에서 찾는다.
+public struct StudioSignRequest: Codable, Sendable, Hashable {
+    public let messageID, approvalID: String
+    enum CodingKeys: String, CodingKey { case messageID = "message_id", approvalID = "approval_id" }
+    public init(messageID: String, approvalID: String) { self.messageID = messageID; self.approvalID = approvalID }
+}
+
 // MARK: - 기기 서명(계약 6절 **기기 서명**)
+
+private func sha256Hex(_ data: Data) -> String {
+    SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+}
+
+/// 아이폰의 웹앱이 만든 **등록 값** 한 줄(계약 6절 **기기 등록부**).
+/// 관리자 명령에 들어갈 글이라 형식이 하나라도 다르면 만들지 않는다. 주소의 규칙은 서버가 등록부를 읽을 때와 같다.
+public struct StudioPasskey: Sendable, Hashable {
+    /// 등록 값에서 틀린 자리. line은 네 칸짜리 한 줄이 아니라는 뜻이다.
+    public enum Problem: Error, Sendable { case line, publicKey, credentialID, origin }
+
+    /// 등록부 파일의 내용.
+    public let line: String
+    /// P-256 공개키(x963, 65바이트).
+    public let publicKey: Data
+    public let credentialID, origin: String
+    /// 등록부 파일의 이름.
+    public var fingerprint: String { sha256Hex(publicKey) }
+
+    /// 붙여 넣은 글의 앞뒤 공백과 줄바꿈만 떼고 본다. 틀리면 `Problem`을 던진다.
+    public init(_ pasted: String) throws {
+        line = pasted.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = line.split(separator: " ", omittingEmptySubsequences: false).map(String.init)
+        guard line.utf8.allSatisfy({ (0x20...0x7E).contains($0) }), parts.count == 4, parts[0] == "HEJO-passkey-v1"
+        else { throw Problem.line }
+
+        guard let key = Data(base64Encoded: parts[1]), key.base64EncodedString() == parts[1],
+              key.count == 65, key.first == 0x04, (try? P256.Signing.PublicKey(x963Representation: key)) != nil
+        else { throw Problem.publicKey }
+        publicKey = key
+
+        let standard = parts[2].replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        let padding = String(repeating: "=", count: (4 - standard.count % 4) % 4)
+        // 다시 적어 같아야 한다: 끝의 `=`, 표준 base64 글자, 버려지는 비트가 여기서 걸린다.
+        guard let credential = Data(base64Encoded: standard + padding), (1...1024).contains(credential.count),
+              credential.base64EncodedString().replacingOccurrences(of: "+", with: "-")
+                .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "") == parts[2]
+        else { throw Problem.credentialID }
+        credentialID = parts[2]
+
+        // 마지막 칸이 글자로 시작해야 이름이다. 브라우저는 마지막 칸이 숫자인 주소를 IP로 읽는다.
+        let name = #/https://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?(?::([1-9][0-9]{0,4}))?/#
+        guard let match = parts[3].wholeMatch(of: name) else { throw Problem.origin }
+        // 브라우저는 기본 포트를 주소에 쓰지 않는다.
+        if let port = match.1 { guard let number = UInt16(port), number != 443 else { throw Problem.origin } }
+        origin = parts[3]
+    }
+}
 
 /// `POST /studio/consent`의 응답: 60초 동안 한 번 쓰는 번호와 서버에 등록된 기기.
 public struct StudioConsentTicket: Codable, Sendable, Hashable {
-    /// id는 공개키의 지문, kind는 `mac`이다.
+    /// id는 공개키의 지문, kind는 `mac` 또는 `passkey`(아이폰)다. 모르는 kind의 기기도 목록에 남는다.
     public struct Device: Codable, Sendable, Hashable, Identifiable {
         public let id, kind: String
+        /// passkey에만 있다.
+        public let credentialID, origin: String?
+        enum CodingKeys: String, CodingKey { case id, kind, credentialID = "credential_id", origin }
     }
     public let nonce: String
     /// 번호의 만료(유닉스 초).
@@ -104,8 +163,7 @@ public enum StudioConsent {
 
     /// 정규 JSON의 UTF-8 바이트를 SHA-256으로 낸 소문자 64자.
     public static func digest(profile: String, operation: Operation, body: Body) -> String {
-        SHA256.hash(data: Data(canonicalJSON(profile: profile, operation: operation, body: body).utf8))
-            .map { String(format: "%02x", $0) }.joined()
+        sha256Hex(Data(canonicalJSON(profile: profile, operation: operation, body: body).utf8))
     }
 
     /// 서명할 글. 이 글의 UTF-8 바이트에 서명한다. 끝에 줄바꿈이 없다.

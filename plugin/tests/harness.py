@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable
+from urllib.parse import urlsplit
 
 import httpx
 from fastapi import FastAPI
@@ -436,3 +437,35 @@ class DeviceKey:
         device = device or self.id
         text = f"HEJO-Studio-consent-v1\n{device}\n{digest}\n{ticket['nonce']}\n{ticket['expires']}"
         return {"device": device, "nonce": ticket["nonce"], "expires": ticket["expires"], "signature": self.sign(text.encode())}
+
+
+def sha(data):
+    return hashlib.sha256(data.encode() if isinstance(data, str) else data).digest()
+
+
+def encoded(raw):
+    return base64.b64encode(raw).decode()
+
+
+def base64url(raw):
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+class PasskeyDevice(DeviceKey):
+    """시험용 아이폰의 passkey. 브라우저가 돌려주는 WebAuthn 응답을 서버 코드 없이 표준의 모양대로 만든다."""
+
+    def __init__(self, folder: Path, origin: str = "https://hejo.example.com", credential: bytes = b"cred_example_1"):
+        super().__init__(folder)
+        self.origin, self.credential_id = origin, base64url(credential)
+        self.content = f"HEJO-passkey-v1 {self.content} {self.credential_id} {origin}"
+
+    def proof(self, ticket, digest, *, named="passkey", rp=None, flags=0x1D, rest=bytes(4), edit=lambda client: client, **said):
+        """flags의 0x1D는 동기화되는 passkey가 Face ID를 받은 값이다. said로 응답의 칸을 바꾸고 `...`이면 뺀다."""
+        text = f"HEJO-Studio-consent-v1\n{named}\n{digest}\n{ticket['nonce']}\n{ticket['expires']}"
+        fields = dict(type="webauthn.get", challenge=base64url(sha(text)), origin=self.origin, crossOrigin=False) | said
+        fields = {name: value for name, value in fields.items() if value is not ...}
+        client = edit(json.dumps(fields, separators=(",", ":")).encode())
+        authenticator = sha(rp or urlsplit(self.origin).hostname) + bytes([flags]) + rest
+        return dict(device=self.id, nonce=ticket["nonce"], expires=ticket["expires"],
+                    signature=self.sign(authenticator + sha(client)), authenticator_data=encoded(authenticator),
+                    client_data=encoded(client))

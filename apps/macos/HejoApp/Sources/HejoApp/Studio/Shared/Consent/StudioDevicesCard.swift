@@ -1,9 +1,10 @@
 import SwiftUI
 
-/// 설정 > 에이전트 관리 > AI 개발실의 승인 기기 등록과 해제.
+/// 설정 > 에이전트 관리 > AI 개발실의 승인 기기(이 Mac과 아이폰) 등록과 해제.
 struct StudioDevicesCard: View {
     @ObservedObject private var agents: AgentSettingsModel
     @StateObject private var model: StudioDevicesModel
+    @SettingsLocal private var phoneValue = ""
 
     init(agents: AgentSettingsModel) {
         self.agents = agents
@@ -18,8 +19,8 @@ struct StudioDevicesCard: View {
                 if model.loading { ProgressView().controlSize(.small) }
             }
             .settingsAnchor(.studioDevices)
-            Text("푸시, 도구·스킬 부여, 계정 연결은 등록한 Mac에서 누른 확인만 서버가 받아요. 처음 한 번만 등록하면 돼요.")
-                .font(.caption).foregroundStyle(.secondary)
+            Text("푸시, 도구·스킬 부여, 계정 연결은 등록한 기기에서 승인한 것만 서버가 받아요. 처음 한 번만 등록하면 돼요. 등록한 Mac에서 헤드에게 푸시하라고 말하면 다시 묻지 않고 승인해요.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if canRegister { steps }
             if let message = model.message { Text(message).font(.callout).foregroundStyle(.orange) }
             HStack {
@@ -31,10 +32,12 @@ struct StudioDevicesCard: View {
             }
             if let devices = model.ticket?.devices {
                 Divider()
+                phone
+                Divider()
                 Text("등록된 기기").font(.headline)
                 if devices.isEmpty { Text("아직 없어요.").foregroundStyle(.secondary) }
                 ForEach(devices) { device in
-                    let name = StudioDevicesModel.shortID(device.id) + (device.id == model.device?.id ? " · 이 Mac" : "")
+                    let name = model.name(of: device)
                     HStack {
                         Text(verbatim: name).monospacedDigit()
                         Spacer()
@@ -73,6 +76,20 @@ struct StudioDevicesCard: View {
             EmptyView()
         }
         step(4, "등록됐는지 확인해요.") { checkButton }
+    }
+
+    @ViewBuilder private var phone: some View {
+        Text("아이폰 등록").font(.headline)
+        Text("아이폰은 헤드에게 말로 지시한 푸시에만 쓸 수 있어요. 아이폰에서 연 HEJO의 계정에서 ‘이 아이폰에서 푸시 허용’을 누르고, 복사한 등록 값을 여기에 붙여 넣으세요.")
+            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        HStack {
+            TextField("아이폰 등록 값", text: $phoneValue)
+                .textFieldStyle(.roundedBorder).autocorrectionDisabled()
+                .studioControl("settings.studio.devices.phone", "아이폰 등록 값")
+            Button("명령 복사") { model.copyPhoneRegistration(phoneValue) }
+                .disabled(phoneValue.isEmpty || model.loading)
+                .studioControl("settings.studio.devices.phone.copy", "아이폰 등록 명령 복사")
+        }
     }
 
     private var checkButton: some View {

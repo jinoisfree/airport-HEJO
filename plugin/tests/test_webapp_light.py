@@ -21,18 +21,23 @@ import zlib
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, AsyncIterator, Awaitable, Callable
 
 import pytest
 
 from fake_customers import card_board
 from fake_hermes import Approval, Complete, Delta, Gate, Question, ToolEnd, ToolStart, Wait, example
-from harness import async_test, send, wait_for
+from harness import PasskeyDevice, async_test, send, sha, wait_for
 from hejo_app import runtime as rt_mod
+from hejo_app.head.types import ShipTurn
 from hejo_app.runner import ModelOption
+from studio.test_development_lead import Native, built, git, landed, origin, push_plugin
+from studio.test_device_consent import admin, install  # noqa: F401 (admin은 fixture)
+from test_head_dev_integration import attached
 from test_secure_input_browser import _executable
 from webapp_cdp import HEIGHT, SAFE_AREA, WIDTH, Page, css, launch, open_page
-from webapp_server import HEAD, OTHER, OWNER, User, WebappServer, World, assign_head, build_world, webapp_server
+from webapp_server import APP_PATH, HEAD, OTHER, OWNER, User, WebappServer, World, assign_head, build_world, over_https, webapp_server
 
 API = "/api/plugins/hejo_app"
 PUSH = API + "/push/subscription"
@@ -103,9 +108,9 @@ def _name() -> str:
 
 @asynccontextmanager
 async def phone(browser: str, server: WebappServer, *, user: User | None = OWNER, push: str | None = None,
-                permission: str = "default", voice: bool = False, width: int = WIDTH) -> AsyncIterator[Page]:
-    """새 아이폰 하나. `push`는 'ready'(홈 화면 앱, 알림은 꺼짐)나 'on'(켬)."""
-    async with open_page(browser, server.origin) as page:
+                permission: str = "default", voice: bool = False, width: int = WIDTH, https: bool = False) -> AsyncIterator[Page]:
+    """새 아이폰 하나. `push`는 'ready'(홈 화면 앱, 알림은 꺼짐)나 'on'(켬). `https`는 passkey를 쓸 수 있는 주소로 연다."""
+    async with over_https(server) if https else contextlib.nullcontext(server.origin) as origin, open_page(browser, origin) as page:
         try:
             if width != WIDTH:
                 await page.call("Emulation.setDeviceMetricsOverride",
@@ -115,7 +120,9 @@ async def phone(browser: str, server: WebappServer, *, user: User | None = OWNER
             if voice:
                 await page.fake_voice()
                 await page.call("Page.addScriptToEvaluateOnNewDocument", {"source": VOICE_SPY})
-            await page.goto(server.url)
+            if https:
+                await page.face_id()
+            await page.goto(origin + APP_PATH)
             if user:
                 await sign_in(page, user)
                 await live(page)
@@ -853,11 +860,29 @@ async def _drawer_offline(s: Stage) -> None:
     s.server.go_offline()
 
 
-@scene("account", "logout", within=".drawer-person")
+@scene("account", "logout", "drawer-passkey", within=".drawer-person")
 async def _account(s: Stage) -> None:
     await open_drawer(s.page)
     await s.page.tap(css("drawer-account"))
     await s.page.shows(css("drawer-user"))
+
+
+@scene("passkey", "passkey-action", "sheet-close", within=SHEET, https=True)
+async def _passkey(s: Stage) -> None:
+    """아직 허용하지 않은 아이폰. 예시의 열쇠는 다른 주소의 것이다."""
+    s.server.fail("POST", f"{API}/studio/consent", 200, example("plugin/studio-consent-post-passkey.json")["response"])
+    await _account(s)
+    await open_sheet(s.page, "drawer-passkey", "passkey")
+    await s.page.shows(css("passkey-state", state="off"))
+
+
+@scene("passkey-made", "passkey-action", "sheet-close", within=SHEET, https=True)
+async def _passkey_made(s: Stage) -> None:
+    """Face ID로 열쇠를 만들었고 등록 값을 복사할 차례다."""
+    await _passkey(s)
+    await s.page.tap(css("passkey-action"))
+    await s.page.shows(css("passkey-state", state="made"))
+    await s.page.shows(css("passkey-action") + ":not(:active)")  # 같은 버튼을 다시 쓴다. 눌린 동안에는 조금 작다
 
 
 @scene("waiting-one", "header-waiting", within=css("header-waiting"), before=approval_elsewhere)
@@ -1251,7 +1276,7 @@ NOT_BUTTONS = {
     "context-usage", "setting-notice", "setting-error", "menu", "skill-empty", "approval-card", "payment-guide", "question-card",
     "question-answer", "pending-notice", "secure-card", "secure-input", "secure-picture", "secure-notice", "screen-view", "screen-canvas",
     "screen-origin", "screen-text", "screen-error", "card-reply-text", "voice-bar", "voice-caption", "voice-ended", "voice-error", "notify-state",
-    "notify-result", "banner", "toast", "change-line", "change-state", "change-card", "sms-card", "sms-state",
+    "notify-result", "passkey-state", "passkey-result", "banner", "toast", "change-line", "change-state", "change-card", "sms-card", "sms-state",
 }
 
 
@@ -3705,3 +3730,160 @@ async def test_ac18_logout_unsubscribes_even_if_the_server_is_slow(browser, herm
         await s.page.until(dropped, "아이폰의 등록이 해제됨", 3)
         await s.page.shows(LOGIN)
         held.release()
+
+
+# -- 말로 지시한 푸시(계약 6절 **말로 한 푸시**) ---------------------------------------------------------------------------
+SAY = "그거 푸시해 줘"
+
+COUNT_FACE_ID = """(() => {
+  window.__faces = 0;
+  navigator.credentials.get = function (options) { window.__faces += 1; return CredentialsContainer.prototype.get.call(this, options); };
+})()"""
+
+
+@dataclass
+class Development:
+    """관제실에 푸시 승인을 보여 준 개발. 개발 세션(Paseo)만 대역이고, 그 대역의 푸시는 임시 bare 원격에 실제로 올린다."""
+
+    jobs: Any
+    bare: Path
+    base: str               # 올리기 전의 원격
+    record: dict[str, Any]  # 보여 준 승인 기록
+
+    @property
+    def pushes(self) -> int:
+        return self.jobs.connector.invokes.count("workflow.push-execute")
+
+
+@asynccontextmanager
+async def push_shown(browser: str, home: Path) -> AsyncIterator[tuple[Stage, Development]]:
+    """헤드가 맡긴 개발이 커밋을 남겨 관제실에 승인이 보이고, 그 대화를 https로 연 아이폰."""
+    shown: list[Development] = []
+
+    async def develop(s: Stage) -> None:
+        repo = home.with_name("work") / "tool"
+        repo.mkdir(parents=True)
+        git(repo, "init", "-q", "-b", "main")
+        git(repo, "commit", "-q", "--allow-empty", "-m", "base")
+        bare = origin(repo)
+        service, jobs = await attached(s.env, repo)
+        jobs.connector = session = Native(repo)
+        session.replies = push_plugin(lambda _: session.raw)
+        await asyncio.to_thread(lambda: service.head_dev.start(
+            head_profile=HEAD, head_topic_id=s.topic, origin_key="msg_example_1", title="설정 창 글자 키우기",
+            instruction="설정 창 글자를 키워 주세요", start=False))
+        await s.env.idle()
+        [job] = s.rows("SELECT job_id FROM studio_jobs")
+        await asyncio.to_thread(lambda: jobs.lead_order(
+            job["job_id"], title="설정 창 글자 키우기", target="public", brief="설정 창 글자를 키운다", model="model-example", reasoning="medium"))
+        built(SimpleNamespace(repo=repo, connector=session))
+        await asyncio.to_thread(jobs.tick)
+        await s.env.idle()
+        [record] = jobs.ship.offers(s.topic)
+        shown.append(Development(jobs, bare, landed(bare), record))
+
+    async with stage(browser, home, before=develop, https=True) as s:
+        await s.page.evaluate(COUNT_FACE_ID)
+        yield s, shown[0]
+        await s.env.idle()
+
+
+async def registration(s: Stage) -> str:
+    """이 아이폰에서 열쇠를 만들고 복사한 등록 값."""
+    await _account(s)
+    await open_sheet(s.page, "drawer-passkey", "passkey")
+    await s.page.shows(css("passkey-state", state="off"))
+    await s.page.tap(css("passkey-action"))
+    await s.page.shows(css("passkey-state", state="made"))
+    await s.page.tap(css("passkey-action"))
+    value = await s.page.until(s.page.clipboard, "복사한 등록 값")
+    await close_sheet(s.page)
+    return value
+
+
+def register(admin: Any, value: str) -> None:
+    """관리자처럼 임시 등록부에 넣는다. 파일 이름은 열쇠의 지문이다."""
+    install(admin.folder / sha(base64.b64decode(value.split(" ")[1])).hex(), value.encode())
+
+
+async def ask_push(s: Stage, development: Development, text: str) -> str:
+    """헤드가 관제실의 그 글로 푸시를 요청했다. 글의 id를 돌려준다."""
+    said = "SELECT id, seq FROM messages WHERE topic_id = ? AND author_kind = 'user' AND text = ?"
+    await wait_for(lambda: s.rows(said, s.topic, text) != [])
+    [message] = s.rows(said, s.topic, text)
+    turn = ShipTurn(HEAD, s.topic, message["id"], message["seq"])
+    await asyncio.to_thread(development.jobs.ship.ask, turn, "push", development.record["approval_id"])
+    return message["id"]
+
+
+def answered(s: Stage) -> list[int | None]:
+    """푸시 승인 요청마다 서버가 준 상태."""
+    return [r.status for r in s.server.requests if (r.method, r.path) == ("POST", API + "/studio/approvals")]
+
+
+@async_test
+async def test_a_said_push_is_signed_with_face_id_and_sent_once(browser, hermes_home, admin):
+    """AC-P5: 열쇠 만들기부터 서버의 서명 확인까지. 이 아이폰에서 지시한 푸시가 임시 원격에 한 번만 올라간다."""
+    async with push_shown(browser, hermes_home) as (s, development):
+        register(admin, await registration(s))
+        await open_sheet(s.page, "drawer-passkey", "passkey")
+        await s.page.shows(css("passkey-state", state="on"))
+        await close_sheet(s.page)
+        await close_drawer(s.page)
+
+        await write(s.page, SAY)
+        message = await ask_push(s, development, SAY)
+        await s.page.shows(css("confirm"), development.record["commit"][:7])
+        assert landed(development.bare) == development.base and answered(s) == []
+        await s.page.tap(css("confirm-ok"))
+        await s.page.shows(TOAST, "푸시를 요청했어요")
+        await s.page.shows(TEXT, "푸시합니다.")
+        await s.only("POST", "/studio/approvals", {"approval_id": development.record["approval_id"], "message_id": message})
+        assert answered(s) == [200] and await s.page.evaluate("window.__faces") == 1
+        assert landed(development.bare) == development.record["commit"] and development.pushes == 1
+
+
+@async_test
+async def test_a_push_signed_with_another_key_is_refused_and_told_once(browser, hermes_home, tmp_path, admin):
+    """등록부에 같은 이름의 다른 열쇠가 있다. 서버가 서명을 거절하고, 원격은 그대로이며, 관제실에 이유가 한 번 나온다."""
+    async with push_shown(browser, hermes_home) as (s, development):
+        _, _, credential, address = (await registration(s)).split(" ")
+        register(admin, PasskeyDevice(tmp_path, address, base64.urlsafe_b64decode(credential + "==")).content)
+        await close_drawer(s.page)
+
+        await write(s.page, SAY)
+        await ask_push(s, development, SAY)
+        await s.page.tap(css("confirm-ok"))
+        await s.page.shows(TOAST, "받아들이지 않아 푸시하지 않았어요")
+        await s.page.shows(TEXT, "서명을 확인하지 못했습니다")
+        await s.only("POST", "/studio/approvals", None)
+        assert answered(s) == [403] and landed(development.bare) == development.base and development.pushes == 0
+        await asyncio.to_thread(development.jobs.tick)
+        assert len(s.rows("SELECT id FROM messages WHERE topic_id = ? AND text LIKE '%푸시하지 않았습니다%'", s.topic)) == 1
+
+
+@async_test
+async def test_a_push_said_on_another_device_never_asks_for_face_id(browser, hermes_home, admin):
+    """다른 기기가 보낸 글의 요청은 그냥 지나간다. 대조로 이 아이폰에서 보낸 글에는 묻고, 취소하면 아무것도 보내지 않는다."""
+    async with push_shown(browser, hermes_home) as (s, development):
+        register(admin, await registration(s))
+        await close_drawer(s.page)
+        numbers = len(s.sent("POST", "/studio/consent"))
+        await write(s.page, "뭐가 남았어?")  # 같은 승인이 보이는 동안 이 아이폰에서 보낸, 푸시를 지시하지 않은 글
+        await s.page.shows(TEXT, "의 답: 뭐가 남았어?")
+
+        await send(s.env, s.topic, SAY)
+        message = await ask_push(s, development, SAY)
+        assert development.jobs.ship.sign_request(s.topic)["message_id"] == message
+        await answer(s, "요청 뒤의 답", "요청 뒤의 글")
+        await s.page.shows(TEXT, "요청 뒤의 답")  # 이벤트는 순서대로 오므로 요청은 이미 지나갔다
+        await asyncio.sleep(SETTLE)
+        assert await s.page.count(css("confirm")) == 0 and len(s.sent("POST", "/studio/consent")) == numbers
+
+        await write(s.page, "이제 푸시해 줘")
+        await ask_push(s, development, "이제 푸시해 줘")
+        await s.page.tap(css("confirm-cancel"))
+        await s.page.gone(css("confirm"))
+        await asyncio.sleep(SETTLE)
+        assert answered(s) == [] and await s.page.evaluate("window.__faces") == 0
+        assert landed(development.bare) == development.base and development.pushes == 0

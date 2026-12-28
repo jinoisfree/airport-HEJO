@@ -62,19 +62,25 @@ struct ServerPushReviewClient: PushReviewClient {
     }
 
     func confirm(_ review: StudioPushReview) async throws -> StudioDevPushResult {
-        guard let approval = review.push.approval, approval.kind == StudioConsent.Operation.push.rawValue,
-              review.serverID == server.studioServerID else { throw PushConfirmError.notSent }
+        guard let approval = review.push.approval, review.serverID == server.studioServerID else { throw PushConfirmError.notSent }
+        return try await approve(approval, messageID: nil)
+    }
+
+    /// 화면에 보인 승인 기록에 서명해 한 번 보낸다. messageID는 말로 지시한 푸시의 그 글이고, 최종 버튼이면 nil이다.
+    func approve(_ approval: StudioApproval, messageID: String?) async throws -> StudioDevPushResult {
+        guard approval.kind == StudioConsent.Operation.push.rawValue else { throw PushConfirmError.notSent }
         guard Date() < approval.expiresAt else { throw PushConfirmError.invalidated([]) }
         let proof: StudioConsentProof
         do {
-            proof = try await signer.proof(.push, profile: approval.developer, body: .push(approval, messageID: nil), server: server)
+            proof = try await signer.proof(.push, profile: approval.developer, body: .push(approval, messageID: messageID), server: server)
+            try Task.checkCancellation()
         } catch StudioConsentError.notEnrolled(let enrollment) {
             throw PushConfirmError.notEnrolled(enrollment)
         } catch {
             throw PushConfirmError.notSent
         }
         do {
-            let result = try await server.approveStudioPush(approvalID: approval.approvalID, consent: proof)
+            let result = try await server.approveStudioPush(approvalID: approval.approvalID, consent: proof, messageID: messageID)
             guard result.job.jobID == approval.jobID else { throw PushConfirmError.unknown }
             return result
         } catch {

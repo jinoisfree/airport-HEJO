@@ -3,7 +3,7 @@
 기다림은 모두 조건을 되묻는 방식이고, 누르기는 실제 터치 입력을 보낸다(가려졌거나 잠긴 버튼은 눌리지 않는다).
 아이폰에만 있는 것(홈 화면 앱, 알림, 아이콘 숫자, 클립보드)과 통화의 마이크·연결·소리는 가짜다. 기기의 상태는 페이지가 아니라
 이 파일의 `_Phone`이 갖고 페이지와 서비스 워커가 물어보므로, 페이지를 닫거나 옮겨도 남는다.
-`home_screen`과 `fake_voice`는 `goto` 전에 부른다.
+`home_screen`, `face_id`, `fake_voice`는 `goto` 전에 부른다.
 
 이 도구 자체의 시험(시험 전용 브라우저가 있어야 한다):
 `cd plugin/tests && HEJO_TEST_BROWSER=<브라우저> uv run python -m webapp_cdp`
@@ -884,6 +884,18 @@ class Page:
         self._phone.answer("close", notice["number"])
         for url in opened:
             await self.goto(url)
+
+    # -- Face ID -------------------------------------------------------------------------------------------------
+    async def face_id(self) -> str:
+        """Face ID가 언제나 통과하는 기기로 만든다. passkey는 이 페이지의 가상 장치에만 생긴다. `over_https`의 임시 인증서도 받아들인다.
+
+        장치 번호를 돌려준다. `WebAuthn.setUserVerified`에 이 번호를 주면 Face ID가 통과하지 못하는 기기가 된다.
+        """
+        await self.call("Security.setIgnoreCertificateErrors", {"ignore": True})
+        await self.call("WebAuthn.enable")
+        made = await self.call("WebAuthn.addVirtualAuthenticator", {"options": {
+            "protocol": "ctap2", "transport": "internal", "hasResidentKey": True, "hasUserVerification": True, "isUserVerified": True}})
+        return made["authenticatorId"]
 
     # -- 통화 ----------------------------------------------------------------------------------------------------
     async def fake_voice(self) -> None:

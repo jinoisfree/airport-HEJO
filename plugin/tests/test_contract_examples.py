@@ -11,6 +11,7 @@ import hashlib
 import json
 import re
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -48,8 +49,11 @@ EXCLUDED_HTTP = {"events-subscribe.json", "app-release-archive-ok.json"}
 # 헤드가 맡기고 기다리는 주제 1개(topics-get-waiting)를 더했다.
 # 예약 16개를 더했다.
 # 헤드가 바꾸는 설정과 맥 앱 설정 13개를 더했다.
-# 기기 서명과 푸시 승인의 순증 7개(번호 2·승인 5·막힌 검토 2, 옛 푸시 2개 뺌), 개발 기본값 6개를 더했다.
-EXPECTED_HTTP_EXAMPLES = 475  # 기존 탭 연결 대기와 표시 전용 예시 포함
+# 기기 서명과 푸시 승인의 순증 7개(번호 2·승인 5·막힌 검토 2, 옛 푸시 2개 뺌), 개발 기본값 6개, 말로 한 푸시 3개를 더했다.
+EXPECTED_HTTP_EXAMPLES = 478  # 기존 탭 연결 대기와 표시 전용 예시 포함
+# 개발 작업과 짝인 헤드 주제 예시와, 그 작업이 채우는 키(뒤의 둘은 있을 때만 있다).
+DEV_TOPIC_EXAMPLES = ("topics-get-dev.json", "topics-get-push-offer.json")
+DEV_TOPIC_KEYS = ("dev_link", "offers", "sign_request")
 VOICE_ARTIFACT_EXAMPLE = "messages-send-voice-artifact-invalid.json"
 # 스킬 장터 예시의 공개 원문 대역이 준 글과, 예시마다 기대하는 (공개 원문 받기, AI) 호출 수(계약 6절: 저장된 설명·공개가 아닌 식별자·
 # 형식 오류는 둘 다 0번, 준비물 읽기는 언제나 0번).
@@ -424,8 +428,8 @@ async def _prepare(env: Env, name: str) -> None:
         if name == VOICE_ARTIFACT_EXAMPLE:
             _prepare_voice_artifact(env, seed)
         seed.baseline()
-    elif name == "topics-get-dev.json":
-        _prepare_dev_topic(env, json.loads((PLUGIN_EXAMPLES / name).read_text(encoding="utf-8"))["response"])
+    elif name in DEV_TOPIC_EXAMPLES:
+        (_prepare_dev_topic if name == "topics-get-dev.json" else _prepare_push_offer)(env, json.loads((PLUGIN_EXAMPLES / name).read_text(encoding="utf-8"))["response"])
     elif name == "topics-get-waiting.json":
         _prepare_waiting_topic(env, json.loads((PLUGIN_EXAMPLES / name).read_text(encoding="utf-8"))["response"])
     elif name == "agents-list-hermes-unavailable.json":
@@ -474,6 +478,28 @@ def _prepare_dev_topic(env: Env, topic: dict[str, Any]) -> None:
     seed.baseline()
     stored = {key: value for key, value in link.items() if key != "flight"}
     env.runtime.views.dev_links = lambda head_topic_id: stored if head_topic_id == topic["id"] else None
+
+
+def _prepare_push_offer(env: Env, topic: dict[str, Any]) -> None:
+    """말로 한 푸시가 서명을 기다리는 헤드 주제 예시의 앞 상태: 짝인 작업 행, 승인을 보여 준 글, 그 뒤에 쓴 사용자의 글, 그 글의 요청."""
+    from hejo_app.head.types import ShipTurn
+    from hejo_app.studio.development import JobService
+
+    _prepare_dev_topic(env, topic)
+    [record], link, store, seed = topic["offers"], topic["dev_link"], env.runtime.store, Seeder(env.runtime)
+    asked = topic["sign_request"]["message_id"]
+    seed.agent_message("msg_example_shown", topic["id"], 3, "default", None, "푸시 준비가 됐습니다.")
+    seed.user_message(asked, topic["id"], 4, "푸시해 줘", ["default"])
+    jobs = JobService(store.path, connector=None, targets=dict, inspect=None, pusher=None, guest_tool=None,
+                      consent=SimpleNamespace(problem=lambda **_: None), clock=lambda: record["shown_at"] + 600)
+    row = dict(server_id="local", job_id=record["job_id"], request_id="req_example_3", digest="d", revision=0,
+               developer=record["developer"], beneficiary="default", target=record["target"], title=record["title"], preview="",
+               state="active", paths="[]", updated_at=topic["updated_at"], mode="lead", lead=link["lead"], topic_id=link["topic_id"],
+               head_topic_id=topic["id"], head_view=json.dumps({"attention": "push", "stage": "push", "failed": False}),
+               approval=json.dumps({"record": record, "revision": 0, "message": "msg_example_shown"}))
+    store.run(f"INSERT INTO studio_jobs({','.join(row)}) VALUES ({','.join('?' * len(row))})", tuple(row.values()))
+    jobs.ship.ask(ShipTurn("default", topic["id"], asked, 4), "push", record["approval_id"])
+    env.runtime.views.dev_links = lambda head_topic_id: jobs.ship.link(store.conn, head_topic_id)
 
 
 def _prepare_waiting_topic(env: Env, topic: dict[str, Any]) -> None:
@@ -627,8 +653,6 @@ def _prepare_schedules(env: Env, name: str) -> None:
 
 def _prepare_skills(env: Env, name: str) -> None:
     """스킬 장터 예시의 앞 상태. Hermes 대역: 이름 검사는 통과, 직원 설정에는 참조가 없다. AI 대역은 예시의 설명을 답한다."""
-    from types import SimpleNamespace
-
     notes = env.runtime.service.skill_notes
     note = json.loads((PLUGIN_EXAMPLES / "skills-explain-ok.json").read_text(encoding="utf-8"))["response"]["explanation"]
     _skill_calls.update(fetch=0, ai=0, build=0)
@@ -653,8 +677,6 @@ def _prepare_skills(env: Env, name: str) -> None:
 
 def _prepare_skill_catalog(env: Env, name: str) -> None:
     """전체 목록과 검색어 풀이 예시의 앞 상태. 목록은 예시의 줄 넷으로 만들고, 만들기 시작과 AI는 대역이다(네트워크·자식 프로세스 없음)."""
-    from types import SimpleNamespace
-
     from hejo_app import skill_catalog_build
 
     catalog, words = env.runtime.service.skill_catalog, env.runtime.service.skill_words
@@ -769,8 +791,6 @@ def _prepare_artifacts(env: Env, name: str) -> None:
 
 def _prepare_auth_cards(env: Env, name: str) -> None:
     """통합 인증 예시의 카드를 예시 id로 만든다. 그림 숫자판 키는 `secure-input-picture.json`의 키 그대로다."""
-    from types import SimpleNamespace
-
     from hejo_app.head.browser_cdp import Focus
 
     env.runtime.service.head.scope.assign("atlas", "")
@@ -1165,8 +1185,8 @@ async def replay(name: str, ex: dict[str, Any], tmp_home: Path) -> list[str]:
                 assert env.runtime.service.secure_inputs.get("sin_example_3") is not None, name
             else:
                 assert response.json() == ex["response"], name
-        if name == "topics-get-dev.json" and response.json()["dev_link"] != ex["response"]["dev_link"]:
-            problems.append("dev_link 값이 예시와 다르다")
+        if name in DEV_TOPIC_EXAMPLES and any(response.json().get(key) != ex["response"].get(key) for key in DEV_TOPIC_KEYS):
+            problems.append("개발 작업에서 온 값이 예시와 다르다")
         if name == "topics-get-waiting.json":  # 고친 시각을 빼고 값까지 같다
             want, got = ({k: v for k, v in body.items() if k != "updated_at"} for body in (ex["response"], response.json()))
             if want != got:

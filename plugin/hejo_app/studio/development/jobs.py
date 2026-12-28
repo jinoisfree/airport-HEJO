@@ -19,7 +19,7 @@ import time
 import uuid
 from contextlib import closing, contextmanager, nullcontext
 from datetime import datetime, timezone
-from functools import wraps
+from functools import partial, wraps
 from pathlib import Path
 from typing import Callable
 
@@ -40,6 +40,7 @@ from . import scope as scopes
 from .chat import notice as chat_notice
 from .policy import (COMMANDS, FLOW_ACTIONS, TAB_LIMIT, TAB_STATES, TARGETS, TEXT_LIMIT, TITLE_LIMIT, Caller,
                      authorize, capabilities, check_shape, images_of)
+from .ship import Ship, offered
 
 PREVIEW = 120
 SUMMARY = 200
@@ -123,7 +124,7 @@ HEAD_START_KEPT = 23 * 3600    # 보낸 쪽 id 기록은 24시간 뒤 지워진�
 HEAD_START_LOST = "개발 시작이 전달되지 않았습니다. 다시 시작하세요"
 HEAD_IS_LEAD = "이 주제는 개발팀장과의 대화라 헤드의 개발 짝이 될 수 없습니다."
 _UNPAIRED = dict(head_topic_id=None, head_view=None, head_hold=None)
-# 바뀌면 그 헤드 주제로 notify를 부르는 열(주제 응답의 dev_link를 만드는 값).
+# 바뀌면 그 헤드 주제로 notify를 부르는 열(주제 응답의 dev_link를 만드는 값). 보여 준 승인이 바뀌어도 부른다(_head_sees).
 _HEAD_WATCHED = ("head_topic_id", "state", "push_state", "archived", "head_hold", "head_view", "topic_id", "title",
                  "finished")
 # archived는 보관 여부(1이면 보관)다. 원본은 소유 작업 공간이 있으면 그 작업 공간, 이전 작업은 세션, 세션이 없으면 이
@@ -392,6 +393,7 @@ class JobService:
         # 앞이다. _resting은 원격을 읽지 못한 작업 사본 → 다시 읽을 시각이다.
         self._watched: dict[tuple[str, str], dict] = {}
         self._resting: dict[str, float] = {}
+        self.ship = Ship(self)                        # 말로 한 푸시(계약 6절): 헤드 대화에 보여 주기, 요청, 서명
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         with self._txn() as db:
             db.execute(_SCHEMA)
@@ -595,22 +597,25 @@ class JobService:
                     "seqmap", "decisions", "tabmaps", "head_view", "endings"):
             if key in values and values[key] is not None:
                 values[key] = json.dumps(values[key], sort_keys=True)
-        watched = [k for k in _HEAD_WATCHED if k in values]
-        before = db.execute(f"SELECT {','.join(_HEAD_WATCHED)} FROM studio_jobs WHERE server_id=? AND job_id=?",
-                            (job["server_id"], job["job_id"])).fetchone() if watched else None
+        watched = not values.keys().isdisjoint((*_HEAD_WATCHED, "approval", "revision"))
+        before = self._head_sees(db, job) if watched else None
         sets = ",".join(f"{k}=?" for k in values)
         db.execute(f"UPDATE studio_jobs SET {sets} WHERE server_id=? AND job_id=?",
                    (*values.values(), job["server_id"], job["job_id"]))
-
-        def moved(key):
-            if key == "finished":
-                return (before[key] == 1) != (values[key] == 1)        # NULL과 0은 화면이 같다
-            return before[key] != values[key]
-
-        if before is not None and any(map(moved, watched)):
+        if before is not None and (after := self._head_sees(db, job)) != before:
             # 짝이 풀리면 풀리기 전의 헤드 주제로 알린다.
-            heads = (before["head_topic_id"], values.get("head_topic_id"))
+            heads = (before["head_topic_id"], after["head_topic_id"])
             db.heads.update(dict.fromkeys(h for h in heads if h is not None))
+
+    def _head_sees(self, db, job) -> dict | None:
+        """헤드 주제의 응답을 만드는 값(_HEAD_WATCHED와 보여 준 승인의 번호 offer). 행이 없으면 None이다."""
+        row = db.execute(f"SELECT {','.join(_HEAD_WATCHED)},approval,revision FROM studio_jobs WHERE server_id=? AND job_id=?",
+                         (job["server_id"], job["job_id"])).fetchone()
+        if row is None:
+            return None
+        record = offered(dict(row, approval=json.loads(row["approval"]) if row["approval"] else None), self.clock())
+        return dict({k: row[k] for k in _HEAD_WATCHED}, finished=row["finished"] == 1,      # NULL과 0은 화면이 같다
+                    offer=record and record["approval_id"])
 
     def _by_request(self, server_id, request_id):
         with self._txn() as db:
@@ -662,12 +667,12 @@ class JobService:
         return "head_topic_id" in JobService._columns(db)
 
     @staticmethod
-    def _head_views(db, where: str, params=()) -> list[dict]:
+    def _head_views(db, where: str, params=(), more=()) -> list[dict]:
         present = JobService._columns(db)
         if "head_topic_id" not in present:
             return []
         columns = ("job_id", "topic_id", "title", "lead", "state", "push_state", "archived", "head_view", "head_hold",
-                   "head_topic_id", "finished")
+                   "head_topic_id", "finished", *more)
         # 업데이트 직후 개발 작업 서비스가 붙기 전에는 finished 열이 아직 없다.
         picked = ",".join(c if c in present else "NULL" for c in columns)
         # 조건은 짝 색인(_HEAD_INDEX)과 같아야 색인으로 찾는다.
@@ -676,11 +681,11 @@ class JobService:
         return [dict(row, **shown) for row in rows if (shown := headlink.view(row)) is not None]
 
     @staticmethod
-    def head_view(db, head_topic_id: str) -> dict | None:
-        """이 헤드 주제와 짝인 작업의 화면 값. 짝이 없거나 화면에 보이지 않는 작업(headlink.view)이면 None."""
-        found = JobService._head_views(db, "head_topic_id=?", (head_topic_id,))
+    def head_view(db, head_topic_id: str, *more: str) -> dict | None:
+        """이 헤드 주제와 짝인 작업의 화면 값. 짝이 없거나 화면에 보이지 않는 작업(headlink.view)이면 None. more는 함께 읽을 열이다."""
+        found = JobService._head_views(db, "head_topic_id=?", (head_topic_id,), more)
         return {k: found[0][k] for k in ("job_id", "topic_id", "title", "lead", "attention", "stage", "status",
-                                         "hold")} if found else None
+                                         "hold", *more)} if found else None
 
     @staticmethod
     def _has_topics(db) -> bool:
@@ -1035,6 +1040,12 @@ class JobService:
             return leads.last_answer(flows.timeline_keyed(self._items(view), SUMMARY, preserve_time=True))
         except Exception:
             return None
+
+    def _last_report(self, view: dict) -> dict | None:
+        """주 세션의 마지막 보고(flow.report의 카드 값). 보고가 없으면 None이고, 기록을 읽지 못하면 503이다."""
+        cards = [item["card"]["data"] for item in flows.timeline(self._items(view), SUMMARY)
+                 if item["kind"] == "card" and item["card"]["kind"] == "report"]
+        return cards[-1] if cards else None
 
     def _all_tabs(self, view: dict) -> list | None:
         """작업 공간의 탭 전체(표시 한도 밖과 보관한 탭 포함). 한 조회에서 한 번만 읽는다. 읽지 못하거나 불완전하면 None이다."""
@@ -2758,7 +2769,8 @@ class JobService:
         return self._mutate(caller, body, "question", act, check=check, extra=extra)
 
     # ---- 푸시(계약 6절 **푸시 검토**·**푸시 승인**·**푸시 완료**) ----
-    # 길은 하나씩이다: 검사 _review, 승인 기록 approval.show, 보내기 _send, 완료 판정 _arrived, 감시 _watch_pushes.
+    # 길은 하나씩이다: 검사 _review, 승인 기록 _offer, 승인 _approve, 보내기 _send, 완료 판정 _arrived, 감시 _watch_pushes. 헤드 대화에
+    # 보여 주기와 말로 한 지시는 ship.py가 맡고 이 길들을 그대로 쓴다.
 
     def _sharing(self, job, checkout, targets, live: bool) -> list[dict]:
         """같은 작업 사본을 쓰는 다른 작업의 행들."""
@@ -2843,21 +2855,44 @@ class JobService:
                       checks=checks, conflicts=sorted(codes))
         return dict(review, checks_sha256=_sha({k: review[k] for k in review if k != "summary"}))
 
-    def _reasons(self, review) -> list[dict]:
-        """지금 푸시하지 못하는 이유의 문장들. 서명할 기기가 없는 것도 이유지만 검사(conflicts)는 아니다."""
-        problem = _call(self.consent.problem)
+    def _reasons(self, review, **device) -> list[dict]:
+        """지금 푸시하지 못하는 이유의 문장들. 서명할 기기가 없는 것도 이유지만 검사(conflicts)는 아니다. device는 어느 기기를 셀지다
+        (DeviceConsent.problem)."""
+        problem = _call(self.consent.problem, **device)
         return push_reasons.reasons([*review["conflicts"], *([problem] if problem else [])], review["branch"])
 
-    def _shown(self, db, job, review) -> dict | None:
-        """보여 줄 승인(approval.show). 검사가 깨끗할 때만 있다."""
-        if review["conflicts"]:
-            return None
+    @staticmethod
+    def _home(job) -> str | None:
+        """승인을 보여 주는 대화: 짝인 헤드 주제, 짝이 없으면 팀장 대화."""
+        return job["head_topic_id"] or job["topic_id"]
+
+    def _flight(self, db, job) -> str | None:
+        """개발의 번호(팀장 대화의 편명)."""
         topic = db.execute("SELECT flight_no FROM topics WHERE id=?",
                            (job["topic_id"],)).fetchone() if self._has_topics(db) else None
-        fields = dict({k: review[k] for k in approvals.CHECKED}, job_id=job["job_id"], developer=job["developer"],
-                      flight=flight_code(topic["flight_no"]) if topic is not None else None,
-                      topic_id=job["topic_id"], title=job["title"], shown_at=int(self.clock()))
-        return approvals.show(job["approval"], job["revision"], fields)
+        return flight_code(topic["flight_no"]) if topic is not None else None
+
+    def _offer(self, job, review, *, again: bool) -> dict:
+        """검사한 결과로 승인 기록을 정해 적고 지금 행을 돌려준다. 검사가 깨끗할 때만 쓸 수 있는 기록이 있다. 검사하는 사이 작업이
+        바뀌었으면 409다.
+
+        보여 준 지 24시간이 지난 같은 내용은 again(검토 창을 열었거나 사용자가 다시 지시함)일 때만 새 기록이 된다."""
+        with self._txn() as db:
+            current = self._row(db, job["server_id"], job_id=job["job_id"])
+            require(current is not None and current["push_state"] is None and all(
+                current[k] == job[k] for k in ("revision", "session", "archived", "head_topic_id")), 409)
+            stored = current["approval"]
+            if review["conflicts"]:
+                value = approvals.hidden(stored) if review["conflicts"] == ["remote_unknown"] else None
+            else:
+                fields = dict({k: review[k] for k in approvals.CHECKED}, job_id=current["job_id"],
+                              developer=current["developer"], flight=self._flight(db, current),
+                              topic_id=self._home(current), title=current["title"], shown_at=int(self.clock()))
+                kept = not again and approvals.lapsed(stored, fields) and stored.get("message")
+                value = stored if kept else approvals.show(stored, current["revision"], fields)
+            if value != stored:
+                self._update(db, current, approval=value, updated_at=current["updated_at"])
+            return self._row(db, job["server_id"], job_id=job["job_id"])
 
     def _cmd_prepare_push(self, caller, body):
         with self._alone(caller.server_id, body.get("job_id")):
@@ -2866,23 +2901,29 @@ class JobService:
             # 연결부와 git은 쓰기 트랜잭션 밖에서 읽고, 안에서는 같은 revision인지 다시 보고 쓴다.
             review = self._review(job, self._push_flow(job), targets)
             reasons = self._reasons(review)
-            with self._txn() as db:
-                current = self._row(db, caller.server_id, job_id=job["job_id"])
-                require(current["revision"] == job["revision"] and current["push_state"] is None, 409)
-                shown = self._shown(db, current, review)
-                self._update(db, current, approval=shown, updated_at=current["updated_at"])
-                job = self._row(db, caller.server_id, job_id=job["job_id"])
-        record = shown["record"] if shown is not None else None
+            job = self._offer(job, review, again=True)
+            record = approvals.usable(job["approval"], job["revision"], self.clock())
+            if record is not None and job["head_topic_id"] is not None:
+                try:
+                    self.ship.show(job, review)
+                except ApiError:
+                    pass                               # 검토 창에는 그대로 보인다. 헤드 대화에는 감시가 다시 넣는다
         return {"job": self._job(job), "push": dict(
             review, reasons=reasons, approval=record,
             expires_at=_iso(approvals.expires(record)) if record is not None else None)}
 
     def approve(self, caller: Caller, body: dict) -> dict:
-        """보여 준 푸시 승인 하나를 등록된 기기의 서명으로 한 번 실행한다(계약 6절 **푸시 승인**)."""
-        return self._with_reason(lambda: self._approve(caller, body))
-
-    def _approve(self, caller, body):
+        """보여 준 푸시 승인 하나를 등록된 기기의 서명으로 한 번 실행한다(계약 6절 **푸시 승인**). 말로 지시한 푸시(message_id)면 그
+        글로 서명을 기다리는 요청이 있어야 한다."""
         check_shape("approve", body)
+        if "message_id" not in body:
+            return self._with_reason(lambda: self._approve(caller, body))
+        return self._with_reason(lambda: self.ship.sign(body["approval_id"], body.get("consent"), body["message_id"],
+                                                        caller=caller))
+
+    def _approve(self, caller, body, sending: Callable[[], None] = lambda: None):
+        """승인의 순서 하나. 버튼도 말도 이것을 돈다. sending은 모든 확인을 마치고 보내기 바로 앞에 부른다."""
+        message_id = body.get("message_id")
         with self._txn() as db:
             job_id = approvals.owner(db, caller.server_id, body["approval_id"])
         require(job_id is not None, 409)
@@ -2891,21 +2932,26 @@ class JobService:
             job, targets = self._load(caller, job_id), self._targets()
             authorize(caller, self._live(job), "approve", body, targets)
             record = approvals.usable(job["approval"], job["revision"], self.clock())
-            require(record is not None and record["approval_id"] == body["approval_id"], 409)
-            require(trusted(self.consent.verify, job["developer"], "push", approvals.signed(record),
+            require(record is not None and record["approval_id"] == body["approval_id"]
+                    and record["topic_id"] == self._home(job), 409)
+            # 버튼은 맥의 서명만 받는다.
+            verify = self.consent.verify if message_id is None else partial(self.consent.verify, passkey=True)
+            require(trusted(verify, job["developer"], "push", approvals.signed(record, message_id),
                             body.get("consent")) is True, 403)
             with self._guard:
                 self._pushing.add(key)
             try:
                 with self._txn() as db:
-                    approvals.spend(db, caller.server_id, job["approval"])
-                job = self._send(job, record, targets)
+                    approvals.spend(db, caller.server_id, job["approval"], message_id)
+                    if job["head_topic_id"] is not None:
+                        db.heads[job["head_topic_id"]] = None      # 보여 준 승인이 없어졌다
+                job = self._send(job, record, targets, sending)
             finally:
                 with self._guard:
                     self._pushing.discard(key)
         return {"job": self._job(job), "push": {"state": job["push_state"], "commit": record["commit"]}}
 
-    def _send(self, job, record: dict, targets) -> dict:
+    def _send(self, job, record: dict, targets, sending) -> dict:
         """승인을 쓴 뒤의 순서: 다시 검사 → 플러그인의 푸시 준비 → 결과 불명 기록 → 한 번 보내기 → 완료 판정. 지금 행을 돌려준다.
 
         기록하기 전의 실패는 보내지 않은 것이라 오류이고, 그 뒤의 실패는 모두 결과 불명이다(감시가 이어서 확인한다).
@@ -2926,6 +2972,7 @@ class JobService:
                 raise _stale()
             self._update(db, current, push_state="unknown", last_push=last, revision=current["revision"] + 1)
             job = self._row(db, job["server_id"], job_id=job["job_id"])
+        sending()
         try:
             if raw is not None:
                 self.connector.flow_invoke("workflow.push-execute", {
@@ -3048,7 +3095,13 @@ class JobService:
             if there is False and self._unsent(job):
                 self._settle(job, self._released)
         elif job["mode"] == "lead" and at["asks"] == "push":
-            seen["note"] = self._push_note(at["raw"], self._review(job, at["raw"], targets, readable=there is not None))
+            review = self._review(job, at["raw"], targets, readable=there is not None)
+            if job["head_topic_id"] is None:
+                seen["note"] = self._push_note(at["raw"], review)
+                return
+            with self._try_lock("job", *key) as got:   # 짝인 작업은 팀장 대신 그 헤드 대화에 보여 준다
+                if got:
+                    self.ship.show(self._offer(job, review, again=False), review)
 
     def _settle(self, job: dict, write) -> None:
         """감시가 본 결과를 적는다. 명령이 작업을 쥐고 있거나 본 뒤로 행이 바뀌었으면 버린다(다음 차례에 다시 본다)."""
@@ -3061,7 +3114,7 @@ class JobService:
                     write(db, current)
 
     def _push_note(self, raw: dict, review: dict) -> dict:
-        """푸시를 기다리는 팀장 작업에서 알릴 것: {targets: 그때 보고된 대상, event: (사건 키, 글)}. 같은 대상과 같은 이유는 같은 키다."""
+        """푸시를 기다리는 짝 없는 팀장 작업에서 알릴 것: {targets: 그때 보고된 대상, event: (사건 키, 글)}. 같은 대상과 같은 이유는 같은 키다."""
         targets, reasons = leads.push_targets(raw), self._reasons(review)
         if reasons:
             mark = [raw["id"], targets, [r["code"] for r in reasons]]
@@ -3446,11 +3499,9 @@ class JobService:
         report = None
         if job["session"] and job["state"] not in _TERMINAL:
             try:
-                items = flows.timeline(self._items(view), SUMMARY)
+                report = self._last_report(view)
             except Exception:
-                items = []
-            cards = [i["card"]["data"] for i in items if i["kind"] == "card" and i["card"]["kind"] == "report"]
-            report = cards[-1] if cards else None
+                pass
         try:
             _, changes = self._redacted(job, [])
         except Exception:
@@ -3683,7 +3734,8 @@ class JobService:
     def tick(self) -> int:
         """한 주기. 보낸 알림 수를 돌려준다. 예외를 밖으로 내지 않고, 이전 주기가 돌고 있으면 바로 끝낸다.
 
-        진행 알림(대화 연결이 있을 때)을 모두 보낸 뒤 맨 끝에서 푸시를 감시한다(_watch_pushes). 거기서 정한 알림은 다음 주기에 간다.
+        진행 알림(대화 연결이 있을 때)을 모두 보낸 뒤 시간이 지난 푸시 요청과 승인을 정리하고(Ship.tick), 맨 끝에서 푸시를 감시한다
+        (_watch_pushes). 거기서 정한 진행 알림은 다음 주기에 간다.
         """
         guard = self._ticking
         if not guard.acquire(blocking=False):
@@ -3704,10 +3756,11 @@ class JobService:
                             continue
                 except Exception:
                     pass
-            try:
-                self._watch_pushes()
-            except Exception:
-                pass
+            for work in (self.ship.tick, self._watch_pushes):
+                try:
+                    work()
+                except Exception:
+                    pass
         finally:
             guard.release()
         return sent
@@ -3866,7 +3919,8 @@ class JobService:
                            leads.relay_text("검토 선택을 기다려요", "사용자가 검토 카드에서 골라야 진행돼요. 무엇을 고르는지 "
                                             "쉽게 설명해 주세요.")))
         note = (self._watched.get((job["server_id"], job["job_id"])) or {}).get("note")
-        if shown["attention"] == "push" and note is not None and note["targets"] == leads.push_targets(view["flow_raw"]):
+        if (shown["attention"] == "push" and note is not None and job["head_topic_id"] is None
+                and note["targets"] == leads.push_targets(view["flow_raw"])):
             events.append(note["event"])                  # 감시가 검사한 대상 그대로일 때만 알린다
         reports = [(k, i) for k, i in keyed if i["kind"] == "card" and i["card"]["kind"] == "report"]
         if reports:

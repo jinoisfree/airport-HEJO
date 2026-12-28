@@ -49,6 +49,21 @@ struct StudioDevelopmentClientTests {
         }
     }
 
+    @Test("말로 지시한 푸시의 승인에만 그 글의 id를 싣는다")
+    func approvalCarriesTheMessage() async throws {
+        let server = MockServer()
+        server.stub(.json(502, ""))
+        let client = PluginClient(transport: server.transport)
+        await #expect(throws: HejoError.self) {
+            try await client.approveStudioPush(approvalID: "apr_example_1",
+                consent: StudioConsentProof(device: "d", nonce: "n", expires: 1, signature: "s"), messageID: "msg_example_40")
+        }
+        #expect(server.requests.count == 1)
+        #expect(server.requests.first?.bodyJSON == .object(["approval_id": .string("apr_example_1"),
+            "message_id": .string("msg_example_40"), "consent": .object([
+                "device": .string("d"), "nonce": .string("n"), "expires": .number(1), "signature": .string("s")])]))
+    }
+
     @Test("푸시 검토와 승인은 서버가 원격을 두 번 읽는 40초보다 오래 기다린다")
     func pushWaitsForRemoteReads() async throws {
         let late = ScheduleFakeTransport { _ in throw URLError(.timedOut) }

@@ -2,6 +2,9 @@
 
 import json
 import sqlite3
+import threading
+import time
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -9,7 +12,7 @@ import pytest
 from hejo_app.errors import ApiError
 from hejo_app.studio.development import approval
 from hejo_app.studio.development.jobs import _SCHEMA
-from test_development_lead import built, env, pushing, review  # noqa: F401 (env는 fixture)
+from test_development_lead import ME, built, env, pushing, review  # noqa: F401 (env는 fixture)
 
 EXAMPLES = Path(__file__).resolve().parents[3] / "docs/api-examples/plugin"
 RECORD = json.loads((EXAMPLES / "studio-jobs-post-prepare-push.json").read_text())["response"]["push"]["approval"]
@@ -31,6 +34,7 @@ def test_make_gives_the_contract_record_with_a_new_number_each_time():
     first, second = approval.make(FIELDS), approval.make(FIELDS)
     assert first == dict(RECORD, approval_id=first["approval_id"]) and first["approval_id"] != second["approval_id"]
     assert approval.signed(first) == {"approval": first, "message_id": None}
+    assert approval.signed(first, "msg_1") == {"approval": first, "message_id": "msg_1"}
     empty = approval.make(dict(FIELDS, flight=None, topic_id=None, base=None))
     assert set(empty) == set(RECORD) and (empty["flight"], empty["topic_id"], empty["base"]) == (None, None, None)
 
@@ -102,6 +106,32 @@ def test_a_new_revision_makes_a_new_record():
     assert fresh["revision"] == 4 and fresh["record"]["approval_id"] != RECORD["approval_id"]
 
 
+def test_the_text_shown_in_a_conversation_belongs_to_its_content():
+    """작업의 revision만 바뀌면 보여 준 글이 그대로 새 번호의 글이고, 내용이 바뀌거나 24시간이 지나면 다시 보여 주어야 한다."""
+    stored = {"record": RECORD, "revision": 3, "message": "msg_1"}
+    assert approval.show(stored, 3, FIELDS) == stored
+    fresh = approval.show(stored, 4, dict(FIELDS, shown_at=SHOWN + 60))
+    assert fresh["message"] == "msg_1" and fresh["record"]["approval_id"] != RECORD["approval_id"]
+    assert fresh["record"]["shown_at"] == SHOWN + 60
+    for changed in (dict(FIELDS, commit="d" * 40), dict(FIELDS, topic_id="top_other"), dict(FIELDS, shown_at=SHOWN + DAY)):
+        assert "message" not in approval.show(stored, 3, changed) and "message" not in approval.show(stored, 4, changed)
+
+
+def test_only_the_same_content_lapses():
+    stored = {"record": RECORD, "revision": 3}
+    assert approval.lapsed(stored, dict(FIELDS, shown_at=SHOWN + DAY)) and not approval.lapsed(stored, dict(FIELDS, shown_at=SHOWN + DAY - 1))
+    assert not approval.lapsed(stored, dict(FIELDS, shown_at=SHOWN + DAY, commit="d" * 40)) and not approval.lapsed(None, FIELDS)
+
+
+def test_a_hidden_record_is_unusable_but_its_text_is_not_repeated():
+    stored = {"record": RECORD, "revision": 3, "message": "msg_1"}
+    away = approval.hidden(stored)
+    assert approval.usable(away, 3, SHOWN) is None
+    back = approval.show(away, 3, FIELDS)
+    assert back["message"] == "msg_1" and approval.usable(back, 3, SHOWN)["approval_id"] != RECORD["approval_id"]
+    assert approval.hidden({"record": RECORD, "revision": 3}) is None and approval.hidden(None) is None      # 보여 준 글이 없다
+
+
 # ---- 쓰기 ----
 
 @pytest.fixture
@@ -146,6 +176,55 @@ def test_a_record_changed_meanwhile_is_not_spent(db, change):
     assert db.execute("SELECT count(*) FROM studio_jobs WHERE consumed != '[]'").fetchone()[0] == 0
 
 
+def test_the_text_that_asked_is_spent_with_the_record(db):
+    """말로 지시한 글은 어느 작업의 승인으로도 다시 쓰지 못한다. 보여 준 글의 id가 뒤늦게 적힌 것은 바뀐 것이 아니다."""
+    db.execute("UPDATE studio_jobs SET approval=json_set(approval, '$.message', 'msg_shown') WHERE server_id=? AND job_id=?",
+               (SERVER, RECORD["job_id"]))
+    approval.spend(db, SERVER, {"record": RECORD, "revision": 3}, "msg_1")
+    assert kept(db) == (None, [RECORD["approval_id"], "msg:msg_1"])
+    assert approval.used(db, approval.said("msg_1")) and not approval.used(db, approval.said("msg_2"))
+    other = {"record": dict(RECORD, job_id="job_old", approval_id="apr_" + "2" * 32), "revision": 3}
+    db.execute("UPDATE studio_jobs SET approval=? WHERE job_id='job_old'", (json.dumps(other),))
+    refused(409, approval.spend, db, SERVER, other, "msg_1")
+    approval.spend(db, SERVER, other, "msg_2")
+
+
+def test_two_jobs_cannot_spend_one_text_at_the_same_time(tmp_path):
+    """두 작업은 행도 잠금도 다르다. 확인하고 쓰는 트랜잭션이 하나씩 돌아 하나만 된다."""
+    path, found = tmp_path / "hejo.db", []
+    stored = [{"record": dict(RECORD, job_id=job, approval_id="apr_" + number * 32), "revision": 3}
+              for job, number in (("job_1", "1"), ("job_2", "2"))]
+    with closing(sqlite3.connect(path)) as made, made:
+        made.execute(_SCHEMA)
+        for shown in stored:
+            job = shown["record"]["job_id"]
+            made.execute("""INSERT INTO studio_jobs (server_id, job_id, request_id, digest, revision, developer, beneficiary, target,
+                title, preview, state, paths, updated_at, approval) VALUES (?, ?, ?, 'd', 3, 'dev', 'helper', 'tool', '제목', '',
+                'active', '[]', 't', ?)""", (SERVER, job, f"req_{job}", json.dumps(shown)))
+    ready = threading.Barrier(2)
+
+    def use(shown):
+        with closing(sqlite3.connect(path, timeout=30, isolation_level=None)) as mine:
+            mine.row_factory = sqlite3.Row
+            ready.wait()
+            mine.execute("BEGIN IMMEDIATE")                                      # JobService._txn과 같은 트랜잭션
+            try:
+                approval.spend(mine, SERVER, shown, "msg_1")
+                time.sleep(0.05)
+                mine.execute("COMMIT")
+                found.append(200)
+            except ApiError as exc:
+                mine.execute("ROLLBACK")
+                found.append(exc.status)
+
+    threads = [threading.Thread(target=use, args=(shown,)) for shown in stored]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(30)
+    assert sorted(found) == [200, 409]
+
+
 def test_owner_finds_the_shown_and_the_spent_number(db):
     number = RECORD["approval_id"]
     assert approval.owner(db, SERVER, number) == RECORD["job_id"]
@@ -153,6 +232,17 @@ def test_owner_finds_the_shown_and_the_spent_number(db):
     assert approval.owner(db, SERVER, "apr_old") is None and approval.owner(db, SERVER, "apr_none") is None
     approval.spend(db, SERVER, {"record": RECORD, "revision": 3})
     assert approval.owner(db, SERVER, number) == RECORD["job_id"]
+
+
+# ---- 승인 요청의 모양 ----
+
+@pytest.mark.parametrize("body", [
+    {}, {"consent": {}}, {"approval_id": "apr_1", "message_id": None}, {"approval_id": "apr_1", "message_id": ""},
+    {"approval_id": "apr_1", "message_id": 3}, {"approval_id": "apr_1", "commit": "b" * 40}, {"approval_id": "apr_1", "approved": True},
+    {"approval_id": "apr_1", "do": "push"},
+], ids=lambda b: ",".join(b))
+def test_an_approval_takes_only_the_number_the_signature_and_the_text(env, body):  # noqa: F811
+    refused(422, env.service.approve, ME, body)
 
 
 # ---- 보여 준 대화 ----

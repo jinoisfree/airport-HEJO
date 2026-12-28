@@ -8,6 +8,7 @@ import subprocess
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 ROOT = Path("/private/var/db/hejo-studio")
 _FILE_LIMIT = 1024 * 1024
@@ -16,12 +17,24 @@ _MAX_DEVICES = 16
 _SPKI = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d030107034200")
 _KEY_SIZE = 65
 _SIGNATURE_LIMIT = 72  # P-256 DER 서명의 최대 길이
+_CREDENTIAL_LIMIT = 1024
+_LABEL = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+# 마지막 칸이 글자로 시작해야 이름이다. 브라우저는 마지막 칸이 숫자인 주소를 IP로 읽는다.
+_ORIGIN = rf"https://(?:{_LABEL}\.)*(?=[a-z]){_LABEL}(?::[1-9][0-9]{{0,4}})?"
+
+
+@dataclass(frozen=True)
+class Passkey:
+    """아이폰의 passkey. origin은 열쇠를 만든 웹앱의 주소이고 그 주소에서 한 서명만 받는다."""
+    key: bytes
+    credential_id: str
+    origin: str
 
 
 @dataclass(frozen=True)
 class Registry:
-    """등록된 기기의 지문별 공개키. too_many면 어느 것이 넘친 기기인지 알 수 없어 모든 서명을 거절한다."""
-    devices: dict[str, bytes]
+    """지문별 등록 기기. 맥은 공개키 그대로다. too_many면 어느 것이 넘친 기기인지 알 수 없어 모든 서명을 거절한다."""
+    devices: dict[str, bytes | Passkey]
     too_many: bool = False
 
 
@@ -66,16 +79,33 @@ def admin_file(directory: Path, filename: str) -> bytes:
         return _read(parent, filename)
 
 
-def _device_key(parent: int, name: str) -> bytes | None:
-    """이름이 내용의 지문과 같은 P-256 공개키(x963). 하나라도 다르면 없는 기기다."""
+def _public_key(name: str, text: str) -> bytes:
+    """파일 이름이 지문인 P-256 공개키(x963)의 base64."""
+    key = base64.b64decode(text, validate=True)
+    _need(base64.b64encode(key).decode() == text and len(key) == _KEY_SIZE and key[0] == 4
+          and hashlib.sha256(key).hexdigest() == name)
+    return key
+
+
+def _passkey(name: str, key: str, credential_id: str, origin: str) -> Passkey:
+    raw = base64.urlsafe_b64decode(credential_id + "=" * (-len(credential_id) % 4))
+    _need(0 < len(raw) <= _CREDENTIAL_LIMIT
+          and base64.urlsafe_b64encode(raw).decode().rstrip("=") == credential_id)
+    # 브라우저는 기본 포트를 주소에 쓰지 않는다. 65535를 넘는 포트는 읽을 때 ValueError다.
+    _need(re.fullmatch(_ORIGIN, origin) and urlsplit(origin).port != 443)
+    return Passkey(_public_key(name, key), credential_id, origin)
+
+
+def _device(parent: int, name: str) -> bytes | Passkey | None:
+    """맥은 공개키만, 아이폰은 등록 값 한 줄이다. 하나라도 다르면 없는 기기다."""
     try:
-        data = _read(parent, name)
-        key = base64.b64decode(data, validate=True)
+        first, *rest = _read(parent, name).decode("ascii").split(" ")
+        if not rest:
+            return _public_key(name, first)
+        _need(first == "HEJO-passkey-v1" and len(rest) == 3)
+        return _passkey(name, *rest)
     except (OSError, ValueError):
         return None
-    valid = (base64.b64encode(key) == data and len(key) == _KEY_SIZE and key[0] == 4
-             and hashlib.sha256(key).hexdigest() == name)
-    return key if valid else None
 
 
 def read_registry() -> Registry:
@@ -83,10 +113,11 @@ def read_registry() -> Registry:
     try:
         with _admin_directory(ROOT / str(os.geteuid()) / "Devices") as parent:
             names = [name for name in os.listdir(parent) if re.fullmatch("[a-f0-9]{64}", name)]
-            keys = {name: _device_key(parent, name) for name in sorted(names)}
+            devices = {name: _device(parent, name) for name in sorted(names)}
     except OSError:
         return Registry({})
-    return Registry({name: key for name, key in keys.items() if key is not None}, len(names) > _MAX_DEVICES)
+    return Registry({name: device for name, device in devices.items() if device is not None},
+                    len(names) > _MAX_DEVICES)
 
 
 def _pipe(stack: ExitStack, data: bytes) -> int:

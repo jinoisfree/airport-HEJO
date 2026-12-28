@@ -72,9 +72,10 @@
 /* 연결·알림·계정 */
 .drawer-foot { flex: none; margin: 0 var(--side) 0 var(--left); border-top: 1px solid var(--line2); color: var(--dim); font-size: 13px; }
 .drawer-problem { padding: 8px 6px 0; line-height: 1.4; word-break: keep-all; overflow-wrap: anywhere; }
-.drawer-person { display: flex; align-items: center; gap: 10px; padding: 8px 0 4px 6px; }
+.drawer-person { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 8px 0 4px 6px; }
 .drawer-user { flex: 1 1 0; min-width: 0; overflow: hidden; color: var(--ink); font-size: 15px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .drawer-person > .btn { flex: none; font-size: 14px; }
+.drawer-person > .drawer-passkey { flex: 1 0 100%; }
 .drawer-line { display: flex; align-items: center; min-height: 44px; margin-right: -6px; padding-left: 6px; }
 /* 좁으면 다시 연결이 상태 글 아래로 내려간다 */
 .drawer-link { display: flex; flex: 1 1 0; flex-wrap: wrap; align-items: center; gap: 2px 10px; min-width: 0; padding: 4px 0; }

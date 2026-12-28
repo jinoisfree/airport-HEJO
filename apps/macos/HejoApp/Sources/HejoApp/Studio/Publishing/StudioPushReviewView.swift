@@ -282,16 +282,20 @@ struct StudioPushReviewView: View {
     }
 
     private var actions: some View {
-        HStack {
+        let canApprove = model.phase != .unknown && model.phase != .pushed
+        return HStack {
             if model.canPrepare, model.phase != .idle {
                 Button("다시 준비") { Task { await model.prepare() } }
                     .studioControl("studio.push.prepare", "다시 준비")
             }
             Spacer()
+            if canApprove {
+                Text("푸시만 해요. 릴리스는 하지 않아요").font(.caption).foregroundStyle(.secondary)
+            }
             Button("닫기", action: close)
                 .keyboardShortcut(.cancelAction)
                 .studioControl("studio.push.close", "닫기")
-            if model.phase != .unknown, model.phase != .pushed {
+            if canApprove {
                 Button("푸시 승인") { Task { await model.confirm() } }
                     .disabled(!model.canConfirm)
                     .studioControl("studio.push.approve", "푸시 승인")

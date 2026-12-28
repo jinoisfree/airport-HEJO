@@ -41,7 +41,7 @@ class Views:
         self.head_links: Callable[[str], list[DelegationLink]] | None = None
         # 주제별로 헤드가 맡기고 기다리는 직원(계약 5절 `Topic.waiting_on`). 통합 코드가 헤드 기억 저장소의 읽기를 넣는다
         self.head_waiting: Callable[[list[str]], dict[str, list[dict[str, Any]]]] | None = None
-        # 헤드 주제와 짝인 개발 작업(계약 5절 `Topic.dev_link`)과 개발 결정 대기가 있는 헤드 주제들(계약 6절 `card_topics`).
+        # 헤드 주제와 짝인 개발 작업(계약 5절 `Topic.dev_link`·`offers`·`sign_request`)과 개발 결정 대기가 있는 헤드 주제들(계약 6절 `card_topics`).
         # 조립 코드가 개발 작업 서비스의 읽기를 넣는다. 둘 다 저장된 작업 행만 읽고 외부를 부르지 않는다
         self.dev_links: Callable[[str], dict[str, Any] | None] | None = None
         self.dev_waits: Callable[[], list[str]] | None = None
@@ -332,7 +332,7 @@ class Views:
             "updated_at": row["updated_at"],
             "last_message_at": row["last_message_at"],
             "origin": json.loads(row["origin"]) if row["origin"] else None,
-            "dev_link": self._dev_link(row["id"]),
+            **self._dev_link(row["id"]),
         }
         if waiting:  # 기다리는 직원이 있을 때만 키가 있다(계약 5절)
             view["waiting_on"] = waiting
@@ -352,23 +352,25 @@ class Views:
         except Exception:  # 기다림은 덧붙임이다. 실패해도 주제 자체는 그대로 낸다
             return {}
 
-    def _dev_link(self, head_topic_id: str) -> dict[str, Any] | None:
-        """이 헤드 주제와 짝인 개발 작업(계약 5절 `Topic.dev_link`). 짝이 없거나 팀장 대화 주제가 지워졌으면 None. 읽기 실패도 짝 없음으로 본다."""
+    def _dev_link(self, head_topic_id: str) -> dict[str, Any]:
+        """이 헤드 주제와 짝인 개발 작업이 채우는 키(계약 5절): 늘 있는 `dev_link`와, 있을 때만 있는 `offers`·`sign_request`. 짝이 없거나
+        팀장 대화 주제가 지워졌으면 `dev_link`는 null이고 나머지는 없다. 읽기 실패도 짝 없음으로 본다."""
         if self.dev_links is None:
-            return None
+            return {"dev_link": None}
         try:
             link = self.dev_links(head_topic_id)
             if link is None:
-                return None
+                return {"dev_link": None}
             lead_topic = self.store.one("SELECT flight_no FROM topics WHERE id = ?", (link["topic_id"],))
             if lead_topic is None:
-                return None
-            return {
+                return {"dev_link": None}
+            shown = {
                 "job_id": link["job_id"], "topic_id": link["topic_id"], "flight": topic_flight_code(lead_topic), "title": link["title"],
                 "lead": link["lead"], "attention": link["attention"], "stage": link["stage"], "status": link["status"], "hold": link["hold"],
             }
+            return {"dev_link": shown, **{key: link[key] for key in ("offers", "sign_request") if key in link}}
         except Exception:  # 짝은 덧붙임이다. 실패해도 주제 자체는 그대로 낸다
-            return None
+            return {"dev_link": None}
 
     def topic_by_id(self, topic_id: str) -> dict[str, Any]:
         return self.topic(self.store.one("SELECT * FROM topics WHERE id = ?", (topic_id,)))

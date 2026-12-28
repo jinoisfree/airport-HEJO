@@ -36,9 +36,11 @@ function setup() {
   };
   let count = 0;
   env.noted = [];
+  env.accepted = []; // 서버가 받은 글마다 [대기 글의 id, 서버의 글 id, 보낼 때의 승인 기록]
   env.outbox = createOutbox({
     api: env.api, store: env.store, session: { noteDeliveries: (deliveries) => env.noted.push(deliveries) }, now: () => env.clock,
     newId: () => `c${(count += 1)}`, onUnauthorized: () => { env.unauthorized += 1; },
+    onSent: (item, messageId) => env.accepted.push([item.id, messageId, item.offers]),
   });
   return env;
 }
@@ -47,7 +49,7 @@ test('보내면 바로 대기 글이 생기고 성공하면 사라진다', async
   const env = setup();
   assert.equal(env.outbox.send('t1', { text: '안녕', to: ['mira'] }), undefined);
   assert.deepEqual(env.sends(), [{
-    id: 'c1', topicId: 't1', text: '안녕', to: ['mira'], attachments: [], mode: 'queue', isOnce: false,
+    id: 'c1', topicId: 't1', text: '안녕', to: ['mira'], attachments: [], mode: 'queue', offers: [], isOnce: false,
     state: 'sending', maybeDelivered: false, error: null, createdAt: 1000,
   }]);
   const { topicId, text, to, clientMessageId } = env.calls[0];
@@ -73,6 +75,23 @@ test('첨부와 끼워 넣기는 다시 보낼 때도 처음과 같고, 응답�
   env.clear();
   await env.calls[2].ok([{ id: 'd2', message_id: 'msg_2' }]);
   assert.equal(env.noted.length, 1);
+});
+
+test('보낼 때의 승인 기록은 다시 보내도 그대로이고, 서버가 받은 뒤에 한 번 그 글의 id와 함께 알린다', async () => {
+  const env = setup();
+  const offers = [{ approval_id: 'apr_1', kind: 'push' }];
+  env.outbox.send('t1', { text: '푸시해', to: [], offers });
+  await env.calls[0].fail('network');
+  assert.deepEqual(env.accepted, []);
+  env.outbox.retry('c1');
+  await env.calls[1].ok();
+  assert.deepEqual(env.accepted, [['c1', 'msg_1', offers]]);
+  assert.equal('offers' in env.calls[1], false, '서버에는 보내지 않는다');
+
+  env.outbox.send('t1', { text: '이전 사용자', to: [], offers });
+  env.clear();
+  await env.calls[2].ok();
+  assert.equal(env.accepted.length, 1);
 });
 
 test('다시 보내도 client_message_id가 같고, 진행 중의 이중 누름은 무시한다', async () => {

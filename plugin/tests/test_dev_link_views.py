@@ -1,7 +1,8 @@
-"""헤드 주제와 개발 작업의 짝이 앱으로 가는 길: 주제 응답의 `dev_link`, `GET /pending`의 `card_topics`, 갱신 이벤트, 프로젝트 삭제 때 짝 풀기.
+"""헤드 주제와 개발 작업의 짝이 앱으로 가는 길: 주제 응답의 `dev_link`·`offers`·`sign_request`, `GET /pending`의 `card_topics`, 갱신 이벤트,
+프로젝트 삭제 때 짝 풀기.
 
-보호하는 계약: 5절 `Topic.dev_link`(항상 있는 키, 짝이 없으면 null), 6절 `card_topics`, 11.3절 `topic.updated`.
-개발 작업 서비스는 대역이다(저장·판정은 `tests/studio/test_head_link.py`가 다룬다)."""
+보호하는 계약: 5절 `Topic.dev_link`(항상 있는 키, 짝이 없으면 null)와 `offers`·`sign_request`(없으면 키 생략), 6절 `card_topics`, 11.3절
+`topic.updated`. 개발 작업 서비스는 대역이다(저장·판정은 `tests/studio/test_head_link.py`와 `tests/studio/test_ship.py`가 다룬다)."""
 
 from __future__ import annotations
 
@@ -102,6 +103,32 @@ async def test_failing_or_malformed_dev_links_do_not_break_topics(tmp_path):
             assert (await topic_of(env, head))["dev_link"] is None
             listed = await env.ok(await env.get(f"/projects/{pid}/topics"))
             assert len(listed["items"]) == 3 and all(t["dev_link"] is None for t in listed["items"])
+
+
+# -- 말로 한 푸시의 키 -------------------------------------------------------------------------------------------------
+OFFER = {"approval_id": "apr_example_1", "kind": "push"}
+WAITING = {"message_id": "msg_1", "approval_id": "apr_example_1"}
+
+
+@pytest.mark.parametrize("extra", [{}, {"offers": [OFFER]}, {"offers": [OFFER], "sign_request": WAITING}],
+                         ids=["none", "offers", "both"])
+@async_test
+async def test_offers_and_sign_request_are_carried_only_when_present(tmp_path, extra):
+    async with make_env(tmp_path / "h") as env:
+        pid, head, lead = await linked(env)
+        plain = await topic_of(env, head)
+        assert set(plain) == BASE_KEYS | {"dev_link"}
+        env.runtime.views.dev_links = lambda topic_id: head_view(lead, **extra) if topic_id == head else None
+        got = await topic_of(env, head)
+        assert got == {**plain, **extra} and set(got["dev_link"]) == LINK_KEYS
+        listed = {t["id"]: t for t in (await env.ok(await env.get(f"/projects/{pid}/topics")))["items"]}
+        assert listed[head] == got and not {"offers", "sign_request"} & set(listed[lead])
+        seq = env.runtime.bus.last_seq
+        emit_dev(env.runtime.bus, env.runtime.views, head)
+        [event] = [e for e in events_after(env, seq) if e.type == "topic.updated"]
+        assert event.data["topic"] == got
+        env.runtime.store.run("DELETE FROM topics WHERE id = ?", (lead,))  # 짝의 팀장 대화가 없으면 함께 없다
+        assert set(await topic_of(env, head)) == BASE_KEYS | {"dev_link"}
 
 
 @async_test

@@ -30,7 +30,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             KeychainCredentialStore(account: ConnectorProvider.keychainAccount(for: $0))
         }
         let connections = ConnectorProvider(addressStore: UserDefaultsAddressStore(), credentialStoreFor: credentialStoreFor)
-        let terminal = TerminalWindowController(dependencies: TerminalDependencies(connections: connections))
+        // 이 맥의 승인 열쇠. 말로 지시한 푸시의 자동 서명과 설정·AI 개발실의 최종 버튼이 함께 쓴다.
+        let studioSigner = StudioConsentSigner(keys: StudioEnclaveKeyStore())
+        var dependencies = TerminalDependencies(connections: connections)
+        dependencies.pushSigning = ApprovalSigning(signer: studioSigner)
+        let terminal = TerminalWindowController(dependencies: dependencies)
         self.terminal = terminal
 
         // 펫 그림을 읽지 못해도(번들 문제) 터미널과 메뉴 막대는 그대로 동작한다.
@@ -96,7 +100,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             onMotionChange: nil,
             onMenuBarChange: nil,
             updater: updater,
-            studioSigner: StudioConsentSigner(keys: StudioEnclaveKeyStore()),
+            studioSigner: studioSigner,
             voicePreferences: model.voicePreferences)
         // 대상 저장소의 실제 이름은 관리자 소유 정책 파일에서만 읽는다. 없으면 게시 동작이 사유와 함께 막힌다.
         StudioTargets.configure(StudioPolicyTargetDirectory(file: URL(fileURLWithPath:

@@ -25,6 +25,7 @@ export const LIMITS = Object.freeze({
   recentTopics: 10,                  // 대화를 메모리에 남겨 두는 주제 수
   recents: 30,                       // 서랍의 최근 대화
   found: 100,                        // 서랍의 프로젝트 안 목록과 검색 결과. 서버의 TOPICS_LIMIT_MAX와 같다
+  signable: 20,                      // 푸시 승인 기록과 함께 기억하는 보낸 글. 넘으면 오래된 것부터 잊는다
 });
 
 export const TIMING = Object.freeze({
@@ -34,6 +35,7 @@ export const TIMING = Object.freeze({
   compressMs: 120000,
   settingMs: 120000,                 // 설정 카드. 서버가 한 줄씩 적용한다
   smsMs: 60000,                      // 문자 카드. 서버가 문자 도우미를 30초까지 기다린다
+  approvalMs: 120000,                // 푸시. 서버가 검사를 다시 하고 보낸 뒤에 답한다
   voiceMs: 45000,                    // 통화 연결
   streamSilenceMs: 35000,            // 서버 keepalive는 15초
   streamStaleMs: 20000,              // 화면 복귀 때 이보다 오래 조용했으면 다시 연결한다
@@ -107,7 +109,12 @@ export function errorText(error) {
  * @typedef {{id: string, name: string, kind: string, lead_profile: string|null, status: string, members: Member[]}} Project
  * @typedef {{id: string, project_id: string, title: string, flight_code: string, status: string, archived: boolean,
  *   default_recipient: {profile: string, reason: string}|null, pending_count: number, created_at: string, updated_at: string,
- *   last_message_at: string|null, origin: {kind: string}|null}} Topic
+ *   last_message_at: string|null, origin: {kind: string}|null, offers?: PushRecord[],
+ *   sign_request?: {message_id: string, approval_id: string}}} Topic
+ *   offers는 이 대화에 보여 준 유효한 푸시 승인 기록, sign_request는 그 글로 지시한 푸시가 서명을 기다린다는 뜻이다.
+ * @typedef {{approval_id: string, kind: 'push', job_id: string, developer: string, flight: string|null, topic_id: string|null, title: string,
+ *   target: string, remote: string, branch: string, commit: string, base: string|null, checks_sha256: string, shown_at: number}} PushRecord
+ *   열네 키 그대로 서명하므로 키를 더하거나 빼지 않는다.
  * @typedef {{id: string, name: string, mime: string, size: number, kind: 'image'|'file'}} Attachment
  * @typedef {{id: string, kind: string, name: string, label: string, context: string|null, state: 'running'|'done'|'failed'}} Activity
  * @typedef {{id: string, topic_id: string, seq: number, author_kind: 'user'|'agent', author_profile: string|null, text: string,
@@ -126,7 +133,7 @@ export function errorText(error) {
  * @typedef {{items: any[], page: {limit: number, before: string|null, after: string|null}}} Page
  *
  * @typedef {{id: string, topicId: string, text: string, to: string[], state: 'sending'|'failed', maybeDelivered: boolean,
- *   error: ErrorInfo|null, createdAt: number, attachments: Attachment[], mode: 'queue'|'steer', isOnce: boolean, messageId?: string|null}} Send  id가 client_message_id다. isOnce(카드 버튼)는 다시 보내지 않는다. messageId는 짝지은 서버 글의 id다.
+ *   error: ErrorInfo|null, createdAt: number, attachments: Attachment[], mode: 'queue'|'steer', offers: PushRecord[], isOnce: boolean, messageId?: string|null}} Send  id가 client_message_id다. isOnce(카드 버튼)는 다시 보내지 않는다. messageId는 짝지은 서버 글의 id다. offers는 입력칸에서 보낼 때의 Topic.offers다.
  *
  * @typedef {{artifact_id: string, version: number, slug: string, kind: string, title: string}} MessageArtifact
  * @typedef {{state: 'saved'|'making'|'missing', kind: string, title: string, id?: string, version?: number}} ArtifactChip
@@ -187,6 +194,8 @@ export function errorText(error) {
  * @property {{id: string, state: 'connecting'|'waiting'|'preview'|'confirm'|'live'|'ended', origin: string|null, sending: boolean, error: string|null}|null} secureScreen   securescreen.js
  * @property {Voice} voice                                       voice/call.js
  * @property {Push} push                                         push.js
+ * @property {{keys: {id: string, credential_id: string}[]|null, making: boolean, value: string|null, error: string|null}} signing   signing.js
+ *   keys는 이 주소로 등록된 열쇠(아직 모르면 null), value는 이 화면에서 만든 열쇠의 등록 값이다. 보낸 글의 사본은 넣지 않는다
  *
  * @typedef {{id: string, name: string, mime: string, size: number, kind: 'image'|'file',
  *   state: 'reading'|'uploading'|'ready'|'failed', attachmentId: string|null, error: ErrorInfo|null}} Upload
@@ -222,5 +231,6 @@ export function initialState() {
       error: null, lost: false, test: null, banner: null, notice: null, busy: null,
       checking: false, unsure: false, allFailed: false, testing: false,
     },
+    signing: { keys: null, making: false, value: null, error: null },
   };
 }

@@ -7,11 +7,20 @@ import Testing
 /// 등록·해제 명령. 임시 폴더에서만 실행하고 관리자 권한을 쓰지 않는다.
 struct StudioDeviceRegistryTests {
     let device = StudioDevice(P256.Signing.PrivateKey().publicKey)
+    let phone: StudioPasskey
+
+    /// 등록 값이 가질 수 있는 가장 긴 열쇠 번호와, `-`·`_`·`:`가 모두 든 값이다.
+    init() throws {
+        let id = Data(repeating: 0xFB, count: 1022) + Data([0xFF, 0xFF])
+        let text = id.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        phone = try StudioPasskey(ConsentFixtures.phoneValue(id: text, origin: "https://hejo-1.example.com:8443"))
+    }
 
     @Test func aWrongAccountMakesNoCommand() throws {
         for (uid, gid) in [(-1, 20), (501, -1), (4_294_967_295, 20), (501, 4_294_967_295)] {
             let ticket = try ConsentFixtures.ticket(uid: uid, gid: gid)
-            for change in [StudioDeviceRegistry.Change.register(device), .remove(id: device.id)] {
+            for change in [StudioDeviceRegistry.Change.register(device), .registerPhone(phone), .remove(id: device.id)] {
                 #expect(throws: StudioDeviceRegistry.Refusal.server) { try StudioDeviceRegistry.server.command(change, ticket: ticket) }
             }
         }
@@ -62,26 +71,47 @@ struct StudioDeviceRegistryTests {
         _ = try StudioDeviceRegistry.server.command(.remove(id: over.devices[0].id), ticket: over)
         let mine = try ConsentFixtures.ticket(devices: ConsentFixtures.others(15) + [device.id])
         _ = try StudioDeviceRegistry.server.command(.register(device), ticket: mine)
+
+        // 한도는 맥과 아이폰을 합친 수다.
+        #expect(throws: StudioDeviceRegistry.Refusal.full) {
+            try StudioDeviceRegistry.server.command(.registerPhone(phone), ticket: full)
+        }
+        let mixed = try ConsentFixtures.ticket(devices: ConsentFixtures.others(15), phones: [phone.fingerprint])
+        #expect(throws: StudioDeviceRegistry.Refusal.full) {
+            try StudioDeviceRegistry.server.command(.register(device), ticket: mixed)
+        }
+        _ = try StudioDeviceRegistry.server.command(.registerPhone(phone), ticket: mixed)
     }
 
     @Test func commandsUseOnlySystemToolsAndDifferOnlyInRootAndPrivilege() throws {
         let ticket = try ConsentFixtures.ticket(devices: ConsentFixtures.others(2))
         let trial = StudioDeviceRegistry(root: "/tmp/hejo-fixture", asAdministrator: false)
-        for change in [StudioDeviceRegistry.Change.register(device), .remove(id: device.id)] {
+        let changes: [(StudioDeviceRegistry.Change, id: String, content: String?)] = [
+            (.register(device), device.id, device.publicKey), (.registerPhone(phone), phone.fingerprint, phone.line),
+            (.remove(id: device.id), device.id, nil)
+        ]
+        for (change, id, content) in changes {
             let command = try StudioDeviceRegistry.server.command(change, ticket: ticket)
             #expect(command.hasPrefix("/usr/bin/sudo /bin/"))
-            #expect(command.contains("/private/var/db/hejo-studio/501/Devices/\(device.id)"))
+            #expect(command.contains("/private/var/db/hejo-studio/501/Devices/\(id)"))
             for banned in ["$", "`", "\n", "\\", ";", "|", "~", "*", "hejo-repos", "scripts/", ".sh"] {
                 #expect(!command.contains(banned), "\(banned)")
             }
-            // 낱말은 절대 경로, 시스템 도구의 선택 사항, 검사한 값뿐이다.
-            let words = command.replacingOccurrences(of: "'", with: "").split(separator: " ").map(String.init)
+            // 내용은 큰따옴표로 감싼 한 덩어리이고, 따옴표는 그 한 쌍과 sh에 주는 글을 감싼 한 쌍뿐이다.
+            var outline = command
+            if let content {
+                #expect(command.filter { $0 == "\"" }.count == 2 && command.filter { $0 == "'" }.count == 2)
+                #expect(command.components(separatedBy: " \"\(content)\" > ").count == 2)
+                outline = command.replacingOccurrences(of: "\"\(content)\"", with: "content")
+            }
+            // 나머지 낱말은 절대 경로와 시스템 도구의 선택 사항뿐이다.
+            let words = outline.replacingOccurrences(of: "'", with: "").split(separator: " ").map(String.init)
             var expectsTool = true
             for word in words {
                 if expectsTool {
                     #expect(FileManager.default.isExecutableFile(atPath: word), "\(word)")
                     #expect(["/bin/", "/usr/bin/"].contains { word.hasPrefix($0) && !word.dropFirst($0.count).contains("/") })
-                } else if word.contains("/"), word != device.publicKey {
+                } else if word.contains("/") {
                     #expect(word.hasPrefix("/private/var/db/hejo-studio"), "\(word)")
                 }
                 expectsTool = word == "&&" || word == "/usr/bin/sudo" || word == "-c"
@@ -110,20 +140,22 @@ struct StudioDeviceRegistryTests {
         try #require(try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int)
     }
 
-    @Test(arguments: ["/bin/zsh", "/bin/bash"])
-    func commandsRegisterTwiceAndRemove(_ shell: String) throws {
+    @Test(arguments: ["/bin/zsh", "/bin/bash"], [false, true])
+    func commandsRegisterTwiceAndRemove(_ shell: String, isPhone: Bool) throws {
+        let change = isPhone ? StudioDeviceRegistry.Change.registerPhone(phone) : .register(device)
+        let id = isPhone ? phone.fingerprint : device.id, content = isPhone ? phone.line : device.publicKey
         let manager = FileManager.default
         let base = manager.temporaryDirectory.appendingPathComponent("hejo-devices-\(UUID().uuidString)")
         try manager.createDirectory(at: base, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? manager.removeItem(at: base) }
         let registry = StudioDeviceRegistry(root: base.path + "/registry", asAdministrator: false)
         let ticket = try ConsentFixtures.ticket(uid: Int(getuid()), gid: Int(getgid()))
-        let folder = base.appendingPathComponent("registry/\(getuid())/Devices"), file = folder.appendingPathComponent(device.id)
-        let register = try registry.command(.register(device), ticket: ticket)
+        let folder = base.appendingPathComponent("registry/\(getuid())/Devices"), file = folder.appendingPathComponent(id)
+        let register = try registry.command(change, ticket: ticket)
         for _ in 0..<2 {
             #expect(try run(register, shell: shell) == 0)
-            #expect(try manager.contentsOfDirectory(atPath: folder.path) == [device.id])
-            #expect(try Data(contentsOf: file) == Data(device.publicKey.utf8))
+            #expect(try manager.contentsOfDirectory(atPath: folder.path) == [id])
+            #expect(try Data(contentsOf: file) == Data(content.utf8))
             var info = stat()
             #expect(lstat(file.path, &info) == 0)
             #expect(info.st_mode == S_IFREG | 0o440 && info.st_nlink == 1)
@@ -136,7 +168,7 @@ struct StudioDeviceRegistryTests {
         #expect(try run(register, shell: shell) == 0)
         #expect(try mode(base.appendingPathComponent("registry")) == 0o700)
 
-        let remove = try registry.command(.remove(id: device.id), ticket: ticket)
+        let remove = try registry.command(.remove(id: id), ticket: ticket)
         for _ in 0..<2 {
             #expect(try run(remove, shell: shell) == 0)
             #expect(try manager.contentsOfDirectory(atPath: folder.path).isEmpty)
@@ -195,10 +227,59 @@ struct StudioDeviceRegistryTests {
         #expect(try keys.publicKey() == nil)
         #expect(model.device == nil && model.enrollment == .notRegistered)
         // 열쇠를 지운 뒤에도 서버 목록에 남은 지문으로 해제 명령을 다시 복사한다.
-        #expect(model.message?.contains(StudioDevicesModel.shortID(device.id)) == true)
+        #expect(model.message?.contains("Mac \(device.id.prefix(8))의 ‘해제 명령 복사’") == true)
         model.copyRemoval(of: try #require(model.ticket?.devices.first?.id))
         #expect(clipboard.copied.last == (try StudioDeviceRegistry.server.command(.remove(id: device.id), ticket: ConsentFixtures.ticket())))
         #expect(keys.signatures == 0 && server.changes.isEmpty)
+    }
+
+    /// 아이폰은 같은 화면에서 등록하고 같은 명령으로 해제한다. 아이폰만 등록돼 있으면 이 Mac은 아직 승인할 수 없다.
+    @Test func registersAPhoneWithItsValue() async throws {
+        let phone = try StudioPasskey(ConsentFixtures.phoneValue()), model = screen()
+        server.registerDevices([])
+        await model.load()
+        model.copyPhoneRegistration("\n " + ConsentFixtures.phoneValue() + " \n")
+        #expect(clipboard.copied == [try StudioDeviceRegistry.server.command(.registerPhone(phone), ticket: ConsentFixtures.ticket())])
+        #expect(keys.creations == 0 && model.device == nil)
+
+        await model.register()
+        let mac = try #require(model.device)
+        server.registerDevices([], phones: [phone.fingerprint])
+        await model.check()
+        #expect(model.enrollment == .notRegistered && model.message?.hasPrefix("이 Mac은 아직 등록되지 않았어요") == true)
+        server.registerDevices([mac.id] + ConsentFixtures.others(1), phones: [phone.fingerprint])
+        await model.check()
+        #expect(model.enrollment == .ready)
+        #expect(model.ticket?.devices.map(model.name) == [
+            "Mac \(mac.id.prefix(8)) · 이 Mac", "Mac 00000000", "아이폰 \(phone.fingerprint.prefix(8))"
+        ])
+        model.copyRemoval(of: phone.fingerprint)
+        #expect(clipboard.copied.last == (try StudioDeviceRegistry.server.command(.remove(id: phone.fingerprint), ticket: ConsentFixtures.ticket())))
+        #expect(keys.signatures == 0 && server.changes.isEmpty)
+    }
+
+    @Test func aWrongPhoneValueShowsTheReasonInsteadOfACommand() async throws {
+        let model = screen(), value = ConsentFixtures.phoneValue()
+        server.registerDevices([])
+        await model.load()
+        var offCurve = try #require(Data(base64Encoded: String(value.split(separator: " ")[1])))
+        offCurve[64] ^= 1
+        let wrong: [(reason: String, values: [String])] = [
+            ("모양이", ["", "HEJO-passkey-v1", value + " mac", value + "\n" + value, String(value.dropFirst(16)), "등록 값: " + value,
+                    value.replacingOccurrences(of: "v1", with: "v2"), value.replacingOccurrences(of: " ", with: "  ")]),
+            ("공개키가", [offCurve.base64EncodedString(), "'", "$(id)", "Y3JlZA=="].map { ConsentFixtures.phoneValue(key: $0) }),
+            ("열쇠 번호가", ["", "Y3JlZA==", "+/+/", "$(id)", "`id`", "a\"b", "a';id;'"].map { ConsentFixtures.phoneValue(id: $0) }),
+            ("HEJO 주소가", ["http://hejo.example.com", "https://hejo.example.com/", "https://Hejo.example.com", "https://127.0.0.1",
+                         "https://hejo.example.com'", "https://hejo.example.com\"", "https://hejo.example.com;id",
+                         "https://$(id).example.com", "https://hejo.example.com\\"].map { ConsentFixtures.phoneValue(origin: $0) })
+        ]
+        for (reason, values) in wrong {
+            for value in values {
+                model.copyPhoneRegistration(value)
+                #expect(clipboard.copied.isEmpty, "\(value)")
+                #expect(model.message?.hasPrefix("등록 값의 \(reason) 올바르지 않아 명령을 만들지 않았어요.") == true, "\(value): \(model.message ?? "")")
+            }
+        }
     }
 
     @Test func aFullRegistryShowsTheReasonInsteadOfACommand() async throws {

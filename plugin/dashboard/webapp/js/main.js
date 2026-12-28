@@ -11,6 +11,7 @@ import { createSecure } from './secure.js';
 import { createScreen } from './securescreen.js';
 import { createSession } from './session.js';
 import { createSettings } from './settings.js';
+import { createSigning } from './signing.js';
 import { createStore } from './store.js';
 import { createUi } from './ui.js';
 import { bindKeys, bindViewport } from './viewport.js';
@@ -28,6 +29,7 @@ import { sheets as menuSheets } from './views/menu.js';
 import { sheets as newtopicSheets } from './views/newtopic.js';
 import { mountBanner, sheets as notifySheets } from './views/notify.js';
 import { mountOffice } from './views/office.js';
+import { sheets as passkeySheets } from './views/passkey.js';
 import { mountSecure } from './views/secure.js';
 import { sheets as screenSheets } from './views/securescreen.js';
 import { sheets as settingSheets } from './views/settings.js';
@@ -39,7 +41,7 @@ import { xhrFetch } from './xhr.js';
 
 const SHEETS = {
   ...notifySheets, ...topicSheets, ...newtopicSheets, ...chatheadSheets, ...settingSheets,
-  ...menuSheets, ...attachmentSheets, ...cardSheets, ...screenSheets, ...voiceSheets,
+  ...menuSheets, ...attachmentSheets, ...cardSheets, ...screenSheets, ...voiceSheets, ...passkeySheets,
 };
 
 const BLOCKED_TEXT = {
@@ -100,12 +102,13 @@ function createDeps() {
     random: (bytes) => crypto.getRandomValues(new Uint8Array(bytes)),
     timers: { set: (fn, ms) => setTimeout(fn, ms), clear: (id) => clearTimeout(id) },
   };
-  const outbox = createOutbox({ ...tools, onUnauthorized: () => session.onUnauthorized() });
+  const signing = createSigning(tools);
+  const outbox = createOutbox({ ...tools, onUnauthorized: () => session.onUnauthorized(), onSent: signing.remember });
   session.onLive(() => outbox.onLive());
   const attach = createAttach(tools);
   session.onTopicGone((topicId) => attach.clear(topicId));
   const deps = {
-    ...tools, outbox, attach,
+    ...tools, outbox, attach, signing,
     starts: createStarts({ ...tools, attach }),
     settings: createSettings(tools),
     secure: createSecure(tools),

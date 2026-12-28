@@ -216,6 +216,8 @@ struct StudioPushReviewTests {
                             size: CGSize(width: 600, height: 760))
     }
 
+    static let pushOnly = "푸시만 해요. 릴리스는 하지 않아요"
+
     private func node(_ window: NSWindow, _ identifier: String) -> StudioViewLabels.Node? {
         StudioViewLabels.nodes(window).first { $0.identifier == identifier }
     }
@@ -256,6 +258,20 @@ struct StudioPushReviewTests {
         #expect(node(window, "studio.enrollment.open") == nil && node(window, "studio.push.copy") == nil)
     }
 
+    @Test func pushOnlyNoteSharesTheRowWithoutSqueezingTheButtons() async throws {
+        let window = show(PushFixtures.job(), StaticPushClient(review: PushFixtures.review(PushFixtures.push())))
+        defer { RowInteraction.close(window) }
+        try #require(await waitUntil(timeout: .seconds(10)) { node(window, "studio.push.approve")?.enabled == true })
+        let nodes = RowInteraction.nodes(window)
+        let note = try #require(nodes.first { $0.text == Self.pushOnly }).frame
+        func button(_ name: String) throws -> CGRect { try #require(nodes.first { $0.identifier == "studio.push." + name }).frame }
+        let prepare = try button("prepare"), close = try button("close"), approve = try button("approve")
+        // 왼쪽에 빈자리가 남으면 글도 단추도 줄어들지 않은 것이다.
+        #expect(note.minX - prepare.maxX > 20 && note.maxX <= close.minX && close.maxX <= approve.minX,
+                "\(prepare) \(note) \(close) \(approve)")
+        #expect(note.minY < approve.maxY && approve.minY < note.maxY && window.frame.contains(approve), "\(note) \(approve)")
+    }
+
     @Test func checkingReviewOffersNoWayToSendOrRecheck() async throws {
         let server = FakePushServer()
         await server.configure { $0.outcome = .checking }
@@ -267,7 +283,7 @@ struct StudioPushReviewTests {
         let nodes = StudioViewLabels.nodes(window)
         #expect(nodes.contains { $0.identifier == "studio.push.close" })
         #expect(!nodes.contains { ["studio.push.approve", "studio.push.prepare"].contains($0.identifier) })
-        #expect(!nodes.contains { $0.label.contains("다시 확인") })
+        #expect(!nodes.contains { $0.label.contains("다시 확인") || $0.label == Self.pushOnly })
         #expect(await server.prepares == 0)
     }
 }

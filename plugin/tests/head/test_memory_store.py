@@ -403,6 +403,39 @@ def test_answering_turn(ms, seed, store):
     assert ms.message(m4) is None
 
 
+def test_bound_message_is_the_last_text_that_entered_the_turn(ms, seed, store):
+    """계약 1.9.1절 **푸시 요청** 조건 1: 끼워 넣은 글이 있으면 그 마지막 것, 없으면 답하고 있는 글."""
+    tid = seed.topic(seed.project("앱"))
+    sid = seed.session(tid, "mira")
+    first = seed.user(tid, "첫 질문", ["mira"])
+    main = seed.delivery(first, sid)
+    seq = {row["id"]: row["seq"] for row in store.all("SELECT id, seq FROM messages")}
+    assert ms.bound_message(main) == (first, seq[first], "user")
+
+    def follow(text, *, steer_of=None, state="running", writer="user"):
+        message = seed.user(tid, text, ["mira"])
+        delivery = seed.delivery(message, sid, state=state)
+        store.run("UPDATE deliveries SET steer_of = ? WHERE id = ?", (steer_of, delivery))
+        store.run("UPDATE messages SET written_by = ? WHERE id = ?", (writer, message))
+        seq[message] = store.scalar("SELECT seq FROM messages WHERE id = ?", (message,))
+        return message, delivery
+
+    waiting, own = follow("끼워 넣지 못해 줄 선 글", state="queued")
+    follow("끼워 넣기에 실패한 글", steer_of=main, state="failed")
+    follow("다른 차례에 끼워 넣은 글", steer_of="d_other")
+    assert ms.bound_message(main) == (first, seq[first], "user")
+
+    steered, _ = follow("끼어든 말", steer_of=main)
+    assert ms.bound_message(main) == (steered, seq[steered], "user")
+    last, _ = follow("헤드가 쓴 글", steer_of=main, writer="head")
+    assert ms.bound_message(main) == (last, seq[last], "head")
+    unknown, _ = follow("누가 썼는지 모르는 글", steer_of=main, writer=None)
+    assert ms.bound_message(main) == (unknown, seq[unknown], None)
+
+    assert ms.bound_message(own) == (waiting, seq[waiting], "user")
+    assert ms.bound_message("d_none") is None
+
+
 @pytest.mark.parametrize("writer", ["user", "head", "system", None])
 def test_the_running_turn_tells_who_wrote_the_text(ms, seed, store, writer):
     """보안 입력은 사용자가 직접 쓴 글의 원문만 근거로 쓴다. 다른 이의 글이면 주제만 알려 준다."""

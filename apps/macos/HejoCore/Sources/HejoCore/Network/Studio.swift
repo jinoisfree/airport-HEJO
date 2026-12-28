@@ -936,14 +936,17 @@ extension PluginClient {
                             timeout: Self.studioPushTimeout)
     }
     /// 보여 준 푸시 승인을 한 번 실행한다. 푸시 내용은 보내지 않는다. 서버가 저장된 기록으로 서명을 확인한다.
+    /// messageID는 말로 지시한 푸시의 그 글이다(버튼은 nil). 서명한 `StudioConsent.Body.push`의 messageID와 같아야 한다.
     /// 다시 보내지 않는다. 응답을 받지 못했거나 결과가 unknown이면 부르는 쪽이 status로 확인한다.
-    public func approveStudioPush(approvalID: String, consent: StudioConsentProof) async throws -> StudioDevPushResult {
+    public func approveStudioPush(approvalID: String, consent: StudioConsentProof,
+                                  messageID: String? = nil) async throws -> StudioDevPushResult {
         struct Body: Encodable {
             let approvalID: String
             let consent: StudioConsentProof
-            enum CodingKeys: String, CodingKey { case approvalID = "approval_id", consent }
+            let messageID: String?
+            enum CodingKeys: String, CodingKey { case approvalID = "approval_id", consent, messageID = "message_id" }
         }
         return try await core.sendJSON(StudioDevPushResult.self, method: "POST", path: "/studio/approvals",
-            body: Body(approvalID: approvalID, consent: consent), timeout: Self.studioPushTimeout)
+            body: Body(approvalID: approvalID, consent: consent, messageID: messageID), timeout: Self.studioPushTimeout)
     }
 }

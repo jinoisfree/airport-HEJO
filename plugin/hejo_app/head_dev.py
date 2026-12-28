@@ -9,13 +9,14 @@ from __future__ import annotations
 from typing import Any
 
 from .errors import ApiError
+from .head.types import ShipTurn
 from .views import topic_flight_code
 
 LOCAL_SERVER = "local"  # 로컬 개발 작업의 서버 id(`api.py`의 `Caller(server_id="local")`와 같은 값)
 
 
 class HeadDev:
-    """`is_lead`·`jobs`·`start`·`tell`. 거절은 개발 작업 서비스의 `ApiError`를 그대로 올린다(문장은 헤드 도구가 고른다)."""
+    """`is_lead`·`jobs`·`start`·`tell`·`ship`. 거절은 개발 작업 서비스의 `ApiError`를 그대로 올린다(문장은 헤드 도구가 고른다)."""
 
     def __init__(self, service, server_id: str = LOCAL_SERVER):
         self.service = service
@@ -42,7 +43,12 @@ class HeadDev:
         return jobs is not None and jobs.routes_lead(self.server_id, profile)
 
     def jobs(self, head_topic_id: str) -> list[dict]:
-        return [self._with_flight(row) for row in self._jobs().head_jobs(self.server_id, head_topic_id)]
+        """짝이 있으면 그 작업 하나, 없으면 후보. 짝의 유효한 승인 기록을 `offer`로 붙인다. 편명은 프로젝트마다 매기므로 후보에는 맞추지
+        않는다."""
+        jobs = self._jobs()
+        rows = [self._with_flight(row) for row in jobs.head_jobs(self.server_id, head_topic_id)]
+        offers = {offer["flight"]: offer for offer in jobs.ship.offers(head_topic_id)}
+        return [dict(row, offer=offers[row["flight"]]) if row["linked"] and row["flight"] in offers else row for row in rows]
 
     def start(self, *, head_profile: str, head_topic_id: str, origin_key: str, title: str, instruction: str,
               start: bool | dict = True) -> dict:
@@ -56,3 +62,7 @@ class HeadDev:
         return self._with_flight(self._jobs().head_tell(
             self.server_id, head_profile=head_profile, head_topic_id=head_topic_id, origin_key=origin_key,
             instruction=instruction, topic_id=topic_id))
+
+    def ship(self, turn: ShipTurn, do: str, approval_id: str) -> dict:
+        """푸시 요청. 편명은 승인 기록에 이미 있다."""
+        return self._jobs().ship.ask(turn, do, approval_id)

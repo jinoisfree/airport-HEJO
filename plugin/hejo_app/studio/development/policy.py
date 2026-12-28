@@ -86,7 +86,8 @@ _FIELDS = {
     "image": ({"command", "job_id", "image_id"}, {"tab"}),
     "tab_stop": (_CONTROL | {"tab"}, set()),
     # 푸시 승인(`/studio/approvals`). 명령 이름이 아니다. consent의 모양과 서명은 `DeviceConsent.verify`가 본다.
-    "approve": ({"approval_id"}, {"consent"}),
+    # message_id는 말로 지시한 푸시의 글이다.
+    "approve": ({"approval_id"}, {"consent", "message_id"}),
 }
 # 파일 범위와 격리 실행 명령. capabilities에는 넣지 않고(앱 실행 조정자·승인 카드가 보낸다) 여기서 따로 판정한다.
 SCOPE_COMMANDS = ("access", "approve_scope", "seed", "caller", "apply")
@@ -225,7 +226,7 @@ def check_shape(command: str, body: dict) -> None:
     required, optional = _FIELDS[command]
     keys = set(body)
     require(required <= keys and keys <= required | optional)
-    for key in ("request_id", "job_id", "approval_id"):
+    for key in ("request_id", "job_id", "approval_id", "message_id"):
         if key in body:
             require(matches(body[key], IDENTIFIER))
     for key in ("developer", "beneficiary", "profile"):

@@ -365,7 +365,12 @@ final class TerminalModel {
     /// 앱의 시계(질문창 `다시 보내기` 기한 판정. 시험에서 바꾼다).
     @ObservationIgnored var now: @Sendable () -> Date = { Date() }
     /// 목록에 없는 주제로 바로 이동했을 때(내 답 필요) 읽어 온 주제.
-    private(set) var fallbackTopic: Topic? { didSet { syncTickets() } }
+    private(set) var fallbackTopic: Topic? {
+        didSet {
+            syncTickets()
+            if let fallbackTopic { answerSignRequest(fallbackTopic) }
+        }
+    }
     /// 내장 금융 공간(`kind: finance`, V7.4). `GET /projects` 목록에 없어 따로 든다. 이 세션에서 금융 공간을 알기 전에는 `nil`.
     private(set) var financeProject: Project?
     /// 헤드 지정과 헤드 기억 상태(`GET /head`, V7.5). 연결한 뒤 읽고 관제실을 열 때·설정을 닫을 때 다시 읽는다. 모르면 `nil`.
@@ -910,6 +915,7 @@ final class TerminalModel {
         draftHeads.removeAll()
         readReceipts.reset()
         dropSends()
+        dependencies.pushSigning?.reset()
         tickets.reset()
         topicDuringReload = nil
         overlay = nil
@@ -1124,7 +1130,10 @@ final class TerminalModel {
         topics = state
         // 목록의 주제마다 프로젝트 사본을 갱신한다. 값이 같으면 다시 쓰지 않아 화면을 불필요하게 다시 그리지 않는다.
         var reads = replyReads
-        for topic in state.items { reads.noteProject(topicID: topic.id, projectID: topic.projectID) }
+        for topic in state.items {
+            reads.noteProject(topicID: topic.id, projectID: topic.projectID)
+            answerSignRequest(topic)
+        }
         if reads != replyReads { replyReads = reads }
         for topic in state.items where arrivalTopics[topic.id] != nil || awaitingTopic[topic.id] != nil {
             reconcileArrival(topic)
@@ -1753,6 +1762,7 @@ final class TerminalModel {
             guard pluginClient?.connectionID == clients.plugin.connectionID, !deletedTopics.contains(topicID) else { return nil }
             readReceipts.record(messageID: result.message.id, topicID: topicID, deliveries: result.deliveries)
             outgoing.accept(id: clientMessageID, as: result.message)
+            dependencies.pushSigning?.accepted(clientID: clientMessageID, messageID: result.message.id)
             if selectedTopicID == topicID { await messagesLoader?.place(result.message, moved: result.moved ?? []) }
             guard pluginClient?.connectionID == clients.plugin.connectionID, !deletedTopics.contains(topicID) else { return nil }
             return result
@@ -2434,6 +2444,7 @@ final class TerminalModel {
         let local = OutgoingMessage(
             id: clientID, topicID: topicID, snapshot: snapshot, message: message, before: steers ? streamingReplies(of: targets) : [])
         outgoing.add(local)
+        dependencies.pushSigning?.sending(clientID: clientID, offers: selectedTopic?.offers ?? [])
         mutateDraft(topicID) { $0.didSend(snapshot) }
         financeContextSent(finance)
         let quote = artifact == nil ? nil : artifacts.takeQuote()
@@ -2560,6 +2571,7 @@ final class TerminalModel {
         guard let id = data.clientMessageID else { return }
         if sendQueues[data.topicID]?.first?.id == id { earlyDeliveries[id] = data.deliveries }
         outgoing.accept(id: id, as: data.message)
+        dependencies.pushSigning?.accepted(clientID: id, messageID: data.message.id)
         // 시간 초과로 되돌린 글이 사실은 저장됐다. 고치지 않고 남아 있으면 입력칸에서 뺀다. 함께 되돌린 뒤의 글은 둔다.
         guard let returned = returnedSends[data.topicID], returned.id == id else { return }
         returnedSends[data.topicID] = nil
@@ -2578,6 +2590,11 @@ final class TerminalModel {
         if let quote = returned.quote, artifacts.quote == quote { artifacts.quote = nil }
         if let focus = returned.focus, financeFocus == focus { financeFocus = nil }
         if returned.isArtifact { artifacts.sent() }
+    }
+
+    /// 말로 지시한 푸시의 서명 요청. 이벤트와 주제 읽기가 같은 요청을 여러 번 실어 온다.
+    private func answerSignRequest(_ topic: Topic) {
+        dependencies.pushSigning?.handle(topic.signRequest, server: pluginClient)
     }
 
     /// 목록에 들어온 내 글의 로컬 사본을 치운다. 바뀐 것이 없으면 대입하지 않아 화면을 다시 그리지 않는다.
@@ -3539,6 +3556,7 @@ final class TerminalModel {
         artifacts.handle(event)
         switch event {
         case .topicUpdated(let data):
+            answerSignRequest(data.topic)
             replyReads.noteProject(topicID: data.topic.id, projectID: data.topic.projectID)
             waitingFlights.refresh(waitingEntry(data.topic))
             reconcileArrival(data.topic)

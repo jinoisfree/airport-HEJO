@@ -308,7 +308,7 @@ export function mountComposer(root, deps) {
       setInput('');
       return runCommand(command.name, command.arg);
     }
-    outbox.send(topicId, { text: text.trim(), to: [...recipients.to], attachments: attach.take(topicId), mode });
+    outbox.send(topicId, { text: text.trim(), to: [...recipients.to], attachments: attach.take(topicId), mode, offers: topic?.offers });
     recalled = 0;
     typing.write('');
     saveDraft({ text: '', to: [] });
