@@ -52,4 +52,31 @@ import Testing
         #expect(start(ids, hasMoreBelow: true) == 40)
         #expect(start(ids + ["n1", "n2"]) == 42, "이어 받은 페이지는 새 글이 아니다")
     }
+
+    // 지난 글 자리가 비면 받아 둔 글을 모두 목록 밖으로 옮기고, 옮긴 자리도 그대로 둔다.
+    @Test func blankScreenTakesEveryOlderRow() {
+        #expect(!tail.takeOlder(), "아직 받은 글이 없다")
+        #expect(start(ids) == 40)
+        #expect(tail.takeOlder())
+        #expect(start(ids) == 0)
+        #expect(start(ids) == 0, "같은 목록에 다시 물었다")
+        #expect(start(ids + ["n1"], lastGrows: true) == 0, "새 글이 붙었다")
+        #expect(!tail.takeOlder(), "더 옮길 글이 없다")
+        #expect(start(["p1", "p2"] + ids + ["n1"]) == 2, "위로 이어 받은 글은 게으른 목록에 둔다")
+    }
+
+    // 이미 끝쪽에 있는 답과 함께 둔다.
+    @Test func blankScreenAboveTheOpenedReplyTakesRowsBeforeIt() {
+        #expect(start(ids, lastGrows: true) == 39)
+        #expect(tail.takeOlder())
+        #expect(start(ids, lastGrows: true) == 0)
+    }
+
+    // 아래에 더 받을 글이 있으면 끝쪽이 없으므로 옮기지 않는다.
+    @Test func nothingIsTakenWhileMoreRowsAreBelow() {
+        #expect(start(ids) == 40)
+        #expect(start(ids, hasMoreBelow: true) == 40)
+        #expect(!tail.takeOlder())
+        #expect(start(ids, hasMoreBelow: true) == 40)
+    }
 }

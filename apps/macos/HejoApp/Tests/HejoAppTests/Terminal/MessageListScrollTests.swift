@@ -338,11 +338,42 @@ import Testing
         #expect(!MessageScrollPolicy.pinnedToBottom(previous: false, viewportMoved: false, distance: 0))
     }
 
-    @Test func lostBottomNeedsAnEmptyViewport() {
-        #expect(MessageScrollPolicy.lostBottom(pinnedToBottom: true, showsRows: false))
+    @Test func lostBottomNeedsABlankViewport() {
+        #expect(MessageScrollPolicy.lostBottom(pinnedToBottom: true, isBlank: true))
         // 활동 단계를 펼치면 글이 보인 채 높이만 는다. 올려 읽는 중에도 두어야 한다.
-        #expect(!MessageScrollPolicy.lostBottom(pinnedToBottom: true, showsRows: true))
-        #expect(!MessageScrollPolicy.lostBottom(pinnedToBottom: false, showsRows: false))
+        #expect(!MessageScrollPolicy.lostBottom(pinnedToBottom: true, isBlank: false))
+        #expect(!MessageScrollPolicy.lostBottom(pinnedToBottom: false, isBlank: true))
+        #expect(!MessageScrollPolicy.lostBottom(pinnedToBottom: false, isBlank: false))
+    }
+
+    // 지난 글 자리가 보이는데 글이 없으면 빈 화면이다. 흐르는 답·대기 카드·맨 아래 표식이 보여도 같다.
+    @Test func viewportIsBlankWhenOlderRoomShowsNoRow() {
+        func merged(_ parts: ChatViewport...) -> ChatViewport {
+            parts.reduce(into: ChatViewport.defaultValue) { value, next in ChatViewport.reduce(value: &value) { next } }
+        }
+        let room = ChatViewport(olderRoom: 240)
+        let olderRow = ChatViewport(first: .init(id: "m1", seq: 1, fraction: 0.5), showsOlderRow: true)
+        let reply = ChatViewport(first: .init(id: "m9", seq: 9, fraction: 0))
+        let card = ChatViewport(first: .init(id: "p1", seq: nil, fraction: 0))
+        let bottom = ChatViewport(bottom: true)
+
+        #expect(merged(room, bottom).isBlank, "맨 아래 표식만 보인다")
+        #expect(merged(room, reply, bottom).isBlank, "흐르는 답만 보인다")
+        #expect(merged(room, card, bottom).isBlank, "대기 카드만 보인다")
+        #expect(!merged(olderRow, room, reply, bottom).isBlank)
+        #expect(!merged(room, olderRow).isBlank, "순서와 상관없다")
+        // 지난 글 자리가 화면 밖이면 답이나 개발실 창이 화면을 채운 정상 화면이다.
+        #expect(!merged(reply, bottom).isBlank)
+        #expect(!merged(bottom).isBlank)
+        #expect(!ChatViewport.defaultValue.isBlank)
+        // 14pt쯤의 좁은 틈도 빈 화면이고, 1pt까지는 반올림 오차다.
+        #expect(ChatViewport(olderRoom: 14).isBlank)
+        #expect(ChatViewport(olderRoom: 1.01).isBlank)
+        #expect(!ChatViewport(olderRoom: 1).isBlank)
+
+        // 합치기: 높이는 최댓값, 보이는가는 논리합, 첫 글은 먼저 온 값.
+        let all = merged(ChatViewport(olderRoom: 30), olderRow, room, reply, bottom, ChatViewport(olderRoom: 10))
+        #expect(all == ChatViewport(first: olderRow.first, bottom: true, olderRoom: 240, showsOlderRow: true))
     }
 
     // AC-7: 고정된 동안이나 맞추는 도중 온 증가는 기억하고, 올려 읽는 중이거나 정착 전이면 기억하지 않는다.
