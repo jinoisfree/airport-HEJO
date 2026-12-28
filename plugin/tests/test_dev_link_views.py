@@ -156,9 +156,10 @@ async def card_topics(env, **query: Any) -> list[dict[str, Any]]:
 
 
 def seed_card(env, topic_id: str) -> None:
-    """주제의 마지막 메시지를 고객 승인 카드로 만든다(고객 카드 대기)."""
+    """고객 주제로 만들고 마지막 메시지를 가져온 승인 카드로 만든다(고객 카드 대기)."""
     card = card_board("승인 대기", next_buttons=CUSTOMER_CARD_ASK_LABELS)
-    Seeder(env.runtime).agent_message(f"msg_card_{topic_id}", topic_id, 1, "mira", None, "카드", card=card)
+    env.runtime.store.run("UPDATE topics SET origin_session_id = ? WHERE id = ?", (f"instagram_{topic_id}", topic_id))
+    Seeder(env.runtime).agent_message(f"msg_card_{topic_id}", topic_id, 1, "mira", None, "카드", card=card, hermes_message_uid=f"u_{topic_id}")
 
 
 @async_test
