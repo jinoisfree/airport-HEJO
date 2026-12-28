@@ -103,12 +103,6 @@
         "display_name": "개발팀장"
       },
       "attention": "start",
-      "recommendation": {
-        "method": "solo",
-        "build": null,
-        "model": null,
-        "reason": "파일 한두 개를 고치는 작은 작업이라 단독개발이 빠릅니다."
-      },
       "proposals": [
         {
           "id": "prop_example_1",

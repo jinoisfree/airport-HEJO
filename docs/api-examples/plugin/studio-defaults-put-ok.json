@@ -1,0 +1,43 @@
+{
+  "method": "PUT",
+  "path": "/api/plugins/hejo_app/studio/defaults",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "revision": 0,
+      "values": {
+        "implement": {
+          "provider": "claude",
+          "model": "model-example",
+          "thinking": "high"
+        }
+      }
+    }
+  },
+  "status": 200,
+  "response": {
+    "values": {
+      "method": "parallel",
+      "build": null,
+      "plan": {
+        "model": "model-example",
+        "thinking": "high"
+      },
+      "implement": {
+        "provider": "claude",
+        "model": "model-example",
+        "thinking": "high"
+      },
+      "review": {
+        "provider": "codex",
+        "model": "model-example-2",
+        "thinking": "high"
+      }
+    },
+    "revision": 1
+  }
+}

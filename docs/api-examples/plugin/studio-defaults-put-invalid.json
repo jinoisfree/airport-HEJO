@@ -1,0 +1,28 @@
+{
+  "method": "PUT",
+  "path": "/api/plugins/hejo_app/studio/defaults",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "revision": 0,
+      "values": {
+        "plan": {
+          "model": "model-missing",
+          "thinking": "high"
+        }
+      }
+    }
+  },
+  "status": 400,
+  "response": {
+    "error": {
+      "code": "invalid_request",
+      "message": "model-missing 모델은 지금 쓸 수 있는 목록에 없습니다.",
+      "details": {}
+    }
+  }
+}

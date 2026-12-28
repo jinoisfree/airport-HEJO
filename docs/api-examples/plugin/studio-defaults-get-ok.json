@@ -1,0 +1,32 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/studio/defaults",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1"
+    }
+  },
+  "status": 200,
+  "response": {
+    "values": {
+      "method": "parallel",
+      "build": null,
+      "plan": {
+        "model": "model-example",
+        "thinking": "high"
+      },
+      "implement": {
+        "provider": "claude",
+        "model": "model-example",
+        "thinking": "medium"
+      },
+      "review": {
+        "provider": "codex",
+        "model": "model-example-2",
+        "thinking": "high"
+      }
+    },
+    "revision": 0
+  }
+}

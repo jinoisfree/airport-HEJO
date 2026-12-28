@@ -1,0 +1,65 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/studio/defaults",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1"
+    },
+    "query": {
+      "choices": "true"
+    }
+  },
+  "status": 200,
+  "response": {
+    "values": {
+      "method": "parallel",
+      "build": null,
+      "plan": {
+        "model": "model-example",
+        "thinking": "high"
+      },
+      "implement": {
+        "provider": "claude",
+        "model": "model-example",
+        "thinking": "medium"
+      },
+      "review": {
+        "provider": "codex",
+        "model": "model-example-2",
+        "thinking": "high"
+      }
+    },
+    "revision": 0,
+    "choices": [
+      {
+        "provider": "claude",
+        "models": [
+          {
+            "id": "model-example",
+            "label": "Model Example",
+            "is_default": true,
+            "thinking": [
+              {
+                "id": "medium",
+                "label": "medium",
+                "is_default": true
+              },
+              {
+                "id": "high",
+                "label": "high",
+                "is_default": false
+              }
+            ]
+          }
+        ],
+        "error": null
+      },
+      {
+        "provider": "codex",
+        "models": [],
+        "error": "지금 쓸 수 있는 모델 목록을 읽지 못했으니 잠시 뒤 다시 시도하세요."
+      }
+    ]
+  }
+}
