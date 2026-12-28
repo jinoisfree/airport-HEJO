@@ -5,7 +5,7 @@ import { h, icon } from '../dom.js';
 import { answerTopic } from '../store.js';
 
 /** 이 가지의 참조가 바뀔 때만 다시 그린다. */
-const WATCHED = ['topics', 'pending', 'pendingInfo', 'cardTopicIds', 'cardProjects', 'unread', 'topicId', 'projectId', 'projects', 'head', 'stream'];
+const WATCHED = ['topics', 'pending', 'pendingInfo', 'cardTopicIds', 'cardProjects', 'unread', 'topicId', 'projectId', 'projects', 'head', 'stream', 'recents'];
 
 export const sheets = {
   waiting: { title: '확인 필요', kind: 'sheet', mount: mountWaiting },
@@ -40,11 +40,13 @@ function mountWaiting(body, _arg, { store, session, ui }) {
       update(entry, state) {
         const isUnread = Boolean(state.unread[topicId]);
         const isOpen = state.topicId === topicId;
-        const next = [entry.title, ...entry.details, isUnread && '새 글'].filter(Boolean).join(', ');
+        // 뒤의 글이 길어 잘려도 남도록 '시크릿'을 맨 앞에 둔다.
+        const details = session.topicOf(topicId)?.secret ? ['시크릿', ...entry.details] : entry.details;
+        const next = [entry.title, ...details, isUnread && '새 글'].filter(Boolean).join(', ');
         if (next !== label) {
           label = next;
           title.textContent = entry.title;
-          detail.textContent = entry.details.join(' · ');
+          detail.textContent = details.join(' · ');
           dot.classList.toggle('topics-dot-unread', isUnread);
           node.setAttribute('aria-label', label);
         }

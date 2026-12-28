@@ -246,7 +246,7 @@ function mountAgent(node, body, deps, profile, card) {
   const tools = h('span', { class: 'chatrow-tools' }, rating, copy);
   // 지난 답에서만 시각을 감싼다. 말풍선을 누를 수 없는 화면 낭독기와 키보드가 도구를 꺼내는 길이다.
   const toggle = h('button', { class: 'chatrow-when press tap', type: 'button', on: { click: () => fold(!isOpen) } });
-  const toggleHint = h('span', { class: 'sr-only' }, ' 답 평가와 복사');
+  const toggleHint = h('span', { class: 'sr-only' });
   const tail = h('div', { class: 'chatrow-tail' }, time, deep, tools);
   const state = h('div', { class: 'chatrow-slot' });
   const stamp = h('div', { class: 'chatrow-slot' });
@@ -360,7 +360,8 @@ function mountAgent(node, body, deps, profile, card) {
     setText(time, shortTime(message.created_at, new Date(message.created_at)));
     time.setAttribute('datetime', message.created_at);
     deep.hidden = message.voice?.route !== 'deep';
-    rating.hidden = message.state === 'streaming';
+    rating.hidden = message.state === 'streaming' || context.isSecret;
+    setText(toggleHint, context.isSecret ? ' 답 복사' : ' 답 평가와 복사');
     const value = ratingOf(message, context);
     for (const [choice, button] of Object.entries(rates)) {
       button.disabled = Boolean(context.rating?.saving);

@@ -3,6 +3,7 @@
 import { LIMITS, errorText } from './contract.js';
 
 const LIMIT_TEXT = `${LIMITS.attachBytes / (1024 * 1024)}MB`;
+const SECRET_TEXT = '시크릿 대화에는 파일과 사진을 붙일 수 없어요.';
 const NAME_CHARS = 255;
 const EXTENSION_CHARS = 16;
 const PREVIEW_SIDE = 168;          // 56px 칸을 3배 화면에 그리는 크기
@@ -80,6 +81,8 @@ export function createAttach({ api, store, session, newId, window, timers }) {
   let loading = new Map();
 
   const list = (key) => store.get().uploads[key] ?? [];
+  /** 이 초안에 붙일 수 없는 이유. 새 주제 카드의 시크릿 모드는 views/newtopic.js가 막는다. */
+  const refusalFor = (key, file, uploads) => (session.topicOf(key)?.secret ? SECRET_TEXT : refusal(file, uploads, isNewTopic(key)));
   const tell = (key, text) => { for (const fn of [...listeners]) fn(key, text); };
 
   function setList(key, change) {
@@ -179,7 +182,7 @@ export function createAttach({ api, store, session, newId, window, timers }) {
     }
     if (!isHeld()) return null;
     const jpeg = { name: fileName(`${item.name.replace(HEIC_NAME, '')}.jpg`), mime: JPEG, size: file.size };
-    const reason = refusal(jpeg, list(key).filter(({ id }) => id !== item.id), isNewTopic(key));
+    const reason = refusalFor(key, jpeg, list(key).filter(({ id }) => id !== item.id));
     if (reason) {
       drop(key, [item]);
       tell(key, reason);
@@ -295,7 +298,7 @@ export function createAttach({ api, store, session, newId, window, timers }) {
       let reason = '';
       for (const file of files) {
         const info = { name: fileName(file.name), mime: file.type || 'application/octet-stream', size: file.size };
-        const refused = refusal(info, [...list(key), ...added], isNewTopic(key));
+        const refused = refusalFor(key, info, [...list(key), ...added]);
         if (refused) {
           reason = refused;
           continue;
@@ -320,7 +323,7 @@ export function createAttach({ api, store, session, newId, window, timers }) {
     retry(key, id) {
       const item = list(key).find((entry) => entry.id === id);
       if (item?.state !== 'failed' || isLocked(store.get(), key)) return;
-      const reason = refusal(item, list(key), isNewTopic(key));
+      const reason = refusalFor(key, item, list(key));
       tell(key, reason);
       if (reason) return;
       patch(key, id, { state: 'reading', error: null });

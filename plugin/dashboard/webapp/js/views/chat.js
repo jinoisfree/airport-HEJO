@@ -103,8 +103,9 @@ export function mountChat(root, deps) {
     const items = chat ? chat.items : NONE;
     buttons = buttonsOf(state, topic, items.at(-1), buttons);
     const isInstagram = topic?.origin?.kind === 'customer' && topic.origin.source === 'instagram';
-    if (rowsChanged(topicId, items, state.projects, state.projectId, state.photos, state.ratings, state.settingAnswers, state.smsAnswers, state.deliveries, buttons, isInstagram)
-      || hasMoreAbove || high !== Infinity) renderRows(items, state, chat, isInstagram);
+    const isSecret = Boolean(topic?.secret);
+    if (rowsChanged(topicId, items, state.projects, state.projectId, state.photos, state.ratings, state.settingAnswers, state.smsAnswers, state.deliveries, buttons, isInstagram, isSecret)
+      || hasMoreAbove || high !== Infinity) renderRows(items, state, chat, { isInstagram, isSecret });
     renderOlder(chat);
     renderFailure(chat ? chat.error : null);
     renderScreen(screenOf(state, chat));
@@ -129,7 +130,7 @@ export function mountChat(root, deps) {
 
   // ── 줄 ──
 
-  function renderRows(items, state, chat, isInstagram) {
+  function renderRows(items, state, chat, { isInstagram, isSecret }) {
     const visible = items.filter((message) => !isSilent(message));
     const range = extend(visible);
     const kept = new Set(range.map((message) => message.id));
@@ -153,7 +154,7 @@ export function mountChat(root, deps) {
       const hadText = row.pieces.length > 0;
       entry.message = message;
       row.update(message, contextOf(message, state, {
-        isInstagram, buttons: message.id === lastId ? buttons : null,
+        isInstagram, isSecret, buttons: message.id === lastId ? buttons : null,
         isSolo: solo !== null && message.author_profile === solo, isLatest: message.id === latestId,
       }));
       if (row.node === cursor) cursor = cursor.nextSibling;

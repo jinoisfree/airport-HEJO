@@ -163,6 +163,7 @@ export function mountDrawer(root, { store, session, ui, timers, now, window }, {
   function createTopicRow(topicId) {
     const dot = h('span', { class: 'drawer-dot', 'aria-hidden': 'true' });
     const title = h('span', { class: 'drawer-name' });
+    const secret = h('span', { class: 'drawer-secret', hidden: true });
     const front = h('span', { class: 'drawer-front' });
     const back = h('span', { class: 'drawer-back-text' });
     const badge = h('span', { class: 'drawer-badge' });
@@ -186,7 +187,7 @@ export function mountDrawer(root, { store, session, ui, timers, now, window }, {
           if (!isEating) openMenu(topicId, node);
         },
       },
-    }, dot, h('span', { class: 'drawer-text' }, title, h('span', { class: 'drawer-detail' }, front, back)), badge);
+    }, dot, h('span', { class: 'drawer-text' }, h('span', { class: 'drawer-title' }, title, secret), h('span', { class: 'drawer-detail' }, front, back)), badge);
 
     return {
       node,
@@ -199,13 +200,15 @@ export function mountDrawer(root, { store, session, ui, timers, now, window }, {
         const isUnread = Boolean(state.unread[topicId]);
         isAsked = mark?.tone === 'waiting';
         setText(title, name);
+        setText(secret, topic.secret ? '시크릿' : '');
+        secret.hidden = !topic.secret;
         setText(front, details[0] ?? '');
         setText(back, details.length > 1 ? ` · ${details[1]}` : '');
         setText(badge, mark?.text ?? '');
         badge.hidden = !mark;
         if (mark) badge.dataset.tone = mark.tone;
         dot.classList.toggle('drawer-dot-on', isUnread || isAsked);
-        node.setAttribute('aria-label', [name, ...details, mark?.text, isUnread && '새 글'].filter(Boolean).join(', '));
+        node.setAttribute('aria-label', [name, topic.secret && '시크릿', ...details, mark?.text, isUnread && '새 글'].filter(Boolean).join(', '));
         if (state.topicId === topicId) node.setAttribute('aria-current', 'true');
         else node.removeAttribute('aria-current');
       },
