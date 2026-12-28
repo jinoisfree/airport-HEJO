@@ -28,8 +28,11 @@ _EXTERNAL_ADDRESSES = ("acp://", "acp+tcp://")
 _APP_SERVER = "codex_app_server"  # 턴 전체를 자기 도구를 가진 자식 프로세스에 넘기는 방식
 # 모델 경로가 적히는 자리: 기본 모델, 실패할 때 넘어가는 모델, 제목 짓기·압축 같은 보조 작업의 모델
 _ROUTE_KEYS = ("model", "fallback_providers", "fallback_model", "auxiliary")
-_AUTO = frozenset({"", "auto"})  # Hermes가 로그인된 제공자를 스스로 고른다. 외부 실행기도 고를 수 있다
-_NOT_A_NAME = _AUTO | {"main", "custom"}  # 모델 목록에서 찾을 이름이 아닌 값: 기본 모델을 따름, 주소로 적음
+# 제공자를 적지 않으면 Hermes가 로그인된 제공자를 스스로 고른다. 외부 실행기도 고를 수 있다. 이 셋이 아닌 주소가 적혀 있으면 고르지 않고 그 주소로 보낸다.
+_AUTO = frozenset({"", "auto"})
+_CLOUD_HOSTS = ("openrouter.ai", "anthropic.com", "openai.com")
+# 모델 목록에서 찾을 이름이 아닌 값: 기본 모델을 따르거나, Hermes가 주소로 부르는 모델(`custom`)로 푸는 이름
+_NOT_A_NAME = _AUTO | {"main", "custom", "openai", "ollama", "local", "vllm", "llamacpp", "llama.cpp", "llama-cpp"}
 
 _GUIDE = (
     "[HEJO 시크릿 대화] 아래는 HEJO가 붙인 안내이며 사용자가 쓴 글이 아닙니다. 사용자는 이 대화를 기록하지 않기로 했습니다.\n"
@@ -54,6 +57,11 @@ def _name(value: Any) -> str:
     return str(value or "").strip().lower()
 
 
+def _provider(route: dict[str, Any]) -> str:
+    value = route.get("provider")
+    return "" if isinstance(value, (dict, list)) else _name(value)  # OpenRouter에 넘기는 `extra_body.provider`는 이름이 아니라 사전이다
+
+
 def _routes(value: Any) -> Iterator[dict[str, Any]]:
     """모델 경로가 적히는 자리 안의 모든 사전. 자리마다 모양이 달라(목록, 작업별, 프리셋별) 끝까지 훑는다."""
     if isinstance(value, dict):
@@ -75,12 +83,13 @@ def refusal(config: Any, providers: Mapping[str, bool] | None = None, given: Col
     known = {_name(name): external for name, external in (providers or {}).items()}
     outside = {name for name, external in known.items() if external}
     model = _section(config, "model")
-    automatic = _name(model.get("provider")) in _AUTO
+    address = _name(model.get("base_url"))
+    automatic = _provider(model) in _AUTO and (not address or any(host in address for host in _CLOUD_HOSTS))
     used, bundles = ([*_routes(value)] for value in ([config.get(key) for key in _ROUTE_KEYS], config.get("moa")))
     # 주제에서 고르는 모델이 여러 모델을 묶은 프리셋이거나 사용자가 등록한 제공자일 수 있다.
     chosen = (*used, *bundles, *_routes([config.get("providers"), config.get("custom_providers")]))
     if (automatic and outside) or _name(model.get("openai_runtime")) == _APP_SERVER or any(
-        _name(route.get("provider")) in outside or _name(route.get("base_url")).startswith(_EXTERNAL_ADDRESSES)
+        _provider(route) in outside or _name(route.get("base_url")).startswith(_EXTERNAL_ADDRESSES)
         or _APP_SERVER in (_name(route.get("api_mode")), _name(route.get("transport")))
         for route in chosen
     ):
@@ -88,7 +97,7 @@ def refusal(config: Any, providers: Mapping[str, bool] | None = None, given: Col
     hidden = _section(config, "model_catalog").get("excluded_providers")
     if isinstance(hidden, list) and any(_name(name) for name in hidden):
         # Hermes의 기본 프리셋은 켜지 않아도 설정에 들어 있다. 켠 때만 모델 목록에 `moa`가 나온다.
-        names = {_name(route.get("provider")) for route in (*used, *(bundles if "moa" in known else ()))}
+        names = {_provider(route) for route in (*used, *(bundles if "moa" in known else ()))}
         if automatic or names - _NOT_A_NAME - known.keys():
             return "모델 목록에서 숨긴 제공자가 있어 이 직원의 모델이 외부 실행기인지 확인하지 못했습니다. 그래서 시크릿 대화를 할 수 없습니다."
     if set(_section(config, "mcp_servers")) & set(given):  # Hermes는 이름이 같은 MCP 서버의 도구를 그 묶음에 합친다

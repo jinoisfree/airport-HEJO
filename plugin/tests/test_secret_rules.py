@@ -32,6 +32,10 @@ MINE = {"provider": "example"}
     {"auxiliary": {"vision": {"provider": "main"}, "compression": {"provider": "auto"}}, "model_catalog": {"excluded_providers": ["other"]},
      "moa": {"presets": {"default": {"aggregator": {"provider": "other"}}}}},  # 쓰지 않아도 들어 있는 기본 프리셋
     {"fallback_providers": [{"provider": "other"}], "model_catalog": {"excluded_providers": ["", None]}},  # 숨긴 것이 없다
+    {"model": {"base_url": "http://localhost:8000/v1"}, "model_catalog": {"excluded_providers": ["other"]}},  # 주소만 적은 직원
+    {"model": {"provider": "ollama", "base_url": "http://localhost:8000/v1"}, "model_catalog": {"excluded_providers": ["other"]}},
+    {"auxiliary": {"compression": {"provider": "example", "extra_body": {"provider": {"order": ["a"]}}}},
+     "model_catalog": {"excluded_providers": ["other"]}},
     {"providers": {"mine": {"base_url": "https://example.com/v1", "transport": "openai_chat"}}},
     {"mcp_servers": {"notes": {"url": "https://example.com"}, "x_search": {"url": "https://example.com"}}},  # x_search는 넘기지 않는다
 ])
@@ -40,7 +44,8 @@ def test_an_ordinary_agent_is_accepted(config):
 
 
 def test_an_agent_without_a_chosen_provider_is_accepted_only_when_hermes_cannot_pick_an_outside_one():
-    for config in ({}, {"model": "gpt-example"}, {"model": {"provider": "auto"}}):  # 로그인된 제공자를 Hermes가 고른다
+    # 로그인된 제공자를 Hermes가 고른다
+    for config in ({}, {"model": "gpt-example"}, {"model": {"provider": "auto"}}, {"model": {"base_url": "https://openrouter.ai/api/v1"}}):
         assert secret.refusal(config, {"example": False}) is None
         assert "외부 실행기" in secret.refusal(config, SEEN)
         assert "숨긴 제공자" in secret.refusal({**config, "model_catalog": {"excluded_providers": ["other"]}}, {"example": False})
