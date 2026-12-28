@@ -4,20 +4,26 @@ import json
 import os
 import sqlite3
 import subprocess
+import threading
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 import test_development_lead as lead_flow
+from harness import DeviceKey
 from hejo_app.errors import ApiError
-from hejo_app.studio.consent import OneTimeConsent, fingerprint
-from hejo_app.studio.development import Caller, JobService
+from hejo_app.studio import conflicts, device_check
+from hejo_app.studio.consent import fingerprint
+from hejo_app.studio.development import Caller, JobService, remote
 from hejo_app.studio.development import flow as flows
 from hejo_app.studio.development import lead as leads
 from hejo_app.studio.development.jobs import FLOW_REJECTED
+from hejo_app.studio.device_consent import DeviceConsent
 from hejo_app.studio.paseo import PaseoUnavailable
+from test_development_lead import CHOICE, PUSH_ID, landed, managed, origin, push_plugin, reported, send_commit
 
 EXAMPLES = Path(__file__).resolve().parents[3] / "docs/api-examples/plugin"
 
@@ -36,7 +42,6 @@ TIMELINE_KEYS = set(STATUS_FLOW["timeline"][0])
 DEV = Caller("server-a", frozenset({"dev"}))
 OTHER = Caller("server-a", frozenset({"helper"}))
 WORKFLOW = "wf_example_1"
-PUSH_ID = "3f0c9a52-7a51-4d7e-9f0e-1c2b3a4d5e6f"
 
 
 def git(repo, *args):
@@ -173,28 +178,43 @@ class Forbidden:
         raise AssertionError(f"{self.name} must not be called")
 
 
+class Mac:
+    """등록된 시험용 맥 한 대와 진짜 서명 확인."""
+
+    def __init__(self, folder, clock):
+        self.key = DeviceKey(folder)
+        self.devices = {self.key.id: self.key.key}
+        self.consent = DeviceConsent(clock=lambda: clock[0],
+                                     registry=lambda: device_check.Registry(dict(self.devices), False))
+
+    def sign(self, record):
+        """앱처럼 화면의 승인 기록으로 지문을 내고 서명한 요청 본문."""
+        digest = fingerprint(record["developer"], "push", {"approval": record, "message_id": None})
+        return {"approval_id": record["approval_id"], "consent": self.key.proof(self.consent.issue(), digest)}
+
+
 @pytest.fixture
 def env(tmp_path):
     repo = tmp_path / "work" / "tool"
     repo.mkdir(parents=True)
     git(repo, "init", "-q", "-b", "main")
     base = commit(repo, "README.md", "base\n")
-    state = SimpleNamespace(repo=repo, base=base, store=OneTimeConsent(), clock=[1000.0], pushes=[], conflicts=[])
+    state = SimpleNamespace(repo=repo, base=base, bare=origin(repo), clock=[1000.0], pushes=[])
+    state.mac = Mac(tmp_path, state.clock)
     state.targets = {"tool": SimpleNamespace(key="tool", repository="example-tools-repository", visibility="private",
                                              branch="main", paths=("src",), checkout=str(repo))}
     state.connector = Native(repo)
+    state.connector.replies = push_plugin(lambda _: state.connector.raw)
 
     def pusher(request):
         state.pushes.append(request)
+        send_commit(dict(request, repository=request["checkout"]))
         return {"state": "pushed", "commit": request["commit"]}
 
-    def consent(profile, operation, body):
-        return state.store.consume(fingerprint(profile, operation, body))
-
     def make(path=None, **changes):
-        options = dict(connector=state.connector, targets=lambda: dict(state.targets),
-                       inspect=lambda *a, **k: list(state.conflicts), consent=consent, pusher=pusher,
-                       guest_tool=Forbidden("guest_tool"), clock=lambda: state.clock[0])
+        options = dict(connector=state.connector, targets=lambda: dict(state.targets), inspect=conflicts.inspect,
+                       consent=state.mac.consent, pusher=pusher, guest_tool=Forbidden("guest_tool"),
+                       clock=lambda: state.clock[0])
         options.update(changes)
         return JobService(path or tmp_path / "hermes_home" / "hejo.db", **options)
 
@@ -663,159 +683,364 @@ def test_readiness_does_not_need_isolation_helper(env):
 
 # ---- 푸시 ----
 
-def managed(env, commit, *, state="prepared", epoch=1, targets=None):
-    return {"id": PUSH_ID, "workflowId": WORKFLOW, "epoch": epoch, "state": state, "createdAt": "t",
-            "updatedAt": "t", "approvedAt": None, "error": "",
-            "targets": targets if targets is not None else [
-                {"repository": str(env.repo), "remote": "origin", "branch": "main", "commit": commit,
-                 "remoteUrl": "https://example.com/tools.git", "exitCode": None, "verified": None,
-                 "alreadyIncluded": False}]}
+LANDED = ["status", "reopen", "archive", "delete"]
+STALE = example("studio-approvals-post-stale.json")["response"]["error"]
 
 
-def prepare(env, job, request_id="prep_1", **options):
-    head = commit(env.repo, "src/tool.py", "print('ok')\n" + request_id)
-    prepared = managed(env, head, **options)
-
-    def reply(payload):
-        env.connector.raw["managedPush"] = prepared
-        return prepared
-
-    env.connector.replies["workflow.push-prepare"] = reply
-    return env.service.command(DEV, dict(command="prepare_push", request_id=request_id, job_id=job["job_id"],
-                                         revision=job["revision"]))
+def built(env, text="print('ok')\n"):
+    """개발 세션이 커밋을 남기고 그 커밋을 푸시 대상으로 보고했다."""
+    head = commit(env.repo, "src/tool.py", text)
+    env.connector.raw.update(startChoice=CHOICE, phase="execute", progress="active", managedPush=None,
+                             pushTargets=reported(env.repo, head))
+    return head
 
 
-def push_body(result, request_id="push_1"):
-    job, push = result["job"], result["push"]
-    return dict(request_id=request_id, job_id=job["job_id"], revision=job["revision"],
-                **{k: push[k] for k in ("approval_id", "target", "remote", "branch", "commit", "base",
-                                        "checks_sha256")})
+def review(env, job, request_id="prep_1"):
+    return run(env, job, "prepare_push", request_id)
 
 
-def approve(env, body):
-    return env.store.approve("dev", "push", body)
+def approve(env, record):
+    return env.service.approve(DEV, env.mac.sign(record))
 
 
-def executed(env, state="pushed"):
-    def reply(payload):
-        current = dict(env.connector.raw["managedPush"], state=state)
-        env.connector.raw["managedPush"] = current
-        return current
-    return reply
-
-
-def test_flow_push_executes_plugin_once(env):
+def shown_push(env):
+    """푸시 검토까지 연 작업: (작업, 올릴 커밋, 승인 기록)."""
     job = create(env)
-    result = prepare(env, job)
-    push = result["push"]
+    head = built(env)
+    return job, head, review(env, job)["push"]["approval"]
+
+
+def executions(env):
+    return len(env.connector.calls("workflow.push-execute"))
+
+
+def watch(env, count=1):
+    """푸시 감시가 원격을 한 번씩 읽게 한다(작업마다 60초에 한 번)."""
+    for _ in range(count):
+        env.clock[0] += 60
+        env.service.tick()
+
+
+def disconnect(env):
+    """원격을 읽을 수 없게 한다. 되돌리는 함수를 준다."""
+    git(env.repo, "remote", "set-url", "origin", str(env.bare) + ".missing")
+    return lambda: git(env.repo, "remote", "set-url", "origin", str(env.bare))
+
+
+def test_prepare_push_only_shows_what_would_be_sent(env):
+    example_push = example("studio-jobs-post-prepare-push.json")["response"]["push"]
+    job = create(env)
+    head = built(env)
+    result = review(env, job)
+    push, record = result["push"], result["push"]["approval"]
+    assert set(push) == set(example_push) and set(record) == set(example_push["approval"])
+    assert record == dict(approval_id=record["approval_id"], kind="push", job_id=job["job_id"], developer="dev", flight=None,
+                          topic_id=None, title=CREATE["title"], target="tool", remote="origin", branch="main", commit=head,
+                          base=env.base, checks_sha256=push["checks_sha256"], shown_at=1000)
+    assert {k: push[k] for k in ("target", "remote", "branch", "commit", "base")} == \
+        {k: record[k] for k in ("target", "remote", "branch", "commit", "base")}
+    assert push["files"] == ["src/tool.py"] and push["summary"] == example_push["summary"]
+    assert push["checks"] == example_push["checks"] and push["conflicts"] == push["reasons"] == []
+    assert push["expires_at"] == "1970-01-02T00:16:40Z"               # 보여 준 때(1000초)부터 24시간
+    assert result["job"]["revision"] == job["revision"] and result["job"]["state"] == "waiting"
+    assert env.connector.invokes == [] and landed(env.bare) == env.base   # Paseo의 푸시 준비도 만들지 않는다
+    assert str(env.repo) not in json.dumps(result)
+
+
+def test_same_content_keeps_the_approval_and_any_change_replaces_it(env):
+    job, head, first = shown_push(env)
+    env.clock[0] += 24 * 3600 - 1
+    env.service = env.make()                                          # 다시 시작해도 같은 기록이다
+    assert review(env, job, "prep_2")["push"]["approval"] == first
+    env.clock[0] += 1
+    expired = env.mac.sign(first)
+    denied(409, env.service.approve, DEV, expired)                    # 24시간이 지났다
+    second = review(env, job, "prep_3")["push"]["approval"]
+    assert second["shown_at"] == first["shown_at"] + 24 * 3600 and second["commit"] == head
+    told = run(env, job, "message", "m1", text="하나 더")["job"]       # 그사이 지시가 있었다(revision이 바뀜)
+    denied(409, approve, env, second)
+    third = review(env, told, "prep_4")["push"]["approval"]
+    changed = built(env, "print('changed')\n")
+    fourth = review(env, told, "prep_5")["push"]["approval"]
+    assert fourth["commit"] == changed and third["commit"] == head
+    denied(409, approve, env, third)
+    assert len({r["approval_id"] for r in (first, second, third, fourth)}) == 4 and executions(env) == 0
+    assert approve(env, fourth)["push"] == {"state": "pushed", "commit": changed}
+
+
+@pytest.mark.parametrize("problem, code", [("none", "no_device"), ("many", "too_many_devices")])
+def test_missing_device_is_a_reason_but_not_a_failed_check(env, problem, code):
+    """서명할 기기가 없으면 이유로만 알린다. 검사와 승인 기록은 그대로다."""
+    registry = device_check.Registry({}, problem == "many")
+    env.service = env.make(consent=DeviceConsent(clock=lambda: env.clock[0], registry=lambda: registry))
+    job = create(env)
+    built(env)
+    push = review(env, job)["push"]
+    assert [r["code"] for r in push["reasons"]] == [code] and push["conflicts"] == [] and push["approval"] is not None
+
+
+def test_approved_push_runs_the_plugin_once(env):
+    job, head, record = shown_push(env)
+    done = approve(env, record)
+    assert done["push"] == {"state": "pushed", "commit": head} and landed(env.bare) == head
+    assert done["job"]["state"] == "completed" and done["job"]["capabilities"] == LANDED
+    assert done["job"]["revision"] == job["revision"] + 2             # 보내기 전 기록과 완료
+    assert [name for name, _ in env.connector.invokes] == ["workflow.push-prepare", "workflow.push-execute"]
     assert env.connector.calls("workflow.push-prepare") == [{"id": WORKFLOW}]
-    assert push["commit"] == git(env.repo, "rev-parse", "HEAD") and push["base"] == env.base
-    assert push["files"] == ["src/tool.py"] and push["conflicts"] == [] and push["remote"] == "origin"
-    assert all(c["passed"] for c in push["checks"]) and str(env.repo) not in json.dumps(result)
-    body = push_body(result)
-    denied(403, env.service.push, DEV, body)                         # 동의 없음: 실행 0
-    assert env.connector.calls("workflow.push-execute") == []
-    approve(env, body)
-    env.connector.replies["workflow.push-execute"] = executed(env)
-    done = env.service.push(DEV, body)
-    assert done["push"] == {"state": "pushed", "commit": push["commit"]}
-    assert done["job"]["state"] == "completed" and done["job"]["capabilities"] == ["status", "reopen", "archive", "delete"]
-    [call] = env.connector.calls("workflow.push-execute")
     # 플러그인은 requestId로 승인에 묶인 푸시 기록 id만 받는다(0.21.1 실측).
-    assert call == {"id": WORKFLOW, "approved": True, "requestId": PUSH_ID}
-    assert env.pushes == []
-    approve(env, body)
-    denied(409, env.service.push, DEV, body)                         # 소비된 승인은 다시 실행하지 않는다
-    assert len(env.connector.calls("workflow.push-execute")) == 1
+    assert env.connector.calls("workflow.push-execute") == [{"id": WORKFLOW, "approved": True, "requestId": PUSH_ID}]
+    assert env.pushes == [] and str(env.repo) not in json.dumps(done)
+    denied(409, approve, env, record)                                 # 쓴 승인은 새 서명으로도 다시 실행하지 않는다
+    assert executions(env) == 1
+
+
+def test_approval_needs_the_signature_of_this_record(env, tmp_path):
+    job, head, record = shown_push(env)
+    signed = env.mac.sign(record)
+    denied(422, env.service.approve, DEV, dict(signed, approved=True))
+    denied(422, env.service.approve, DEV, dict(signed, commit=head))
+    denied(422, env.service.approve, DEV, {"consent": signed["consent"]})
+    denied(403, env.service.approve, OTHER, signed)                   # 다른 직원의 작업
+    denied(409, env.service.approve, DEV, dict(signed, approval_id="apr_" + "0" * 32))
+    denied(403, env.service.approve, DEV, {"approval_id": record["approval_id"]})
+    error = denied(403, env.service.approve, DEV, Mac(tmp_path, env.clock).sign(record))   # 등록되지 않은 맥
+    assert error.message == example("studio-approvals-post-unsigned.json")["response"]["error"]["message"]
+    denied(403, approve, env, dict(record, commit=env.base))          # 화면에 보인 내용이 저장된 승인과 다르다
+    assert stored(env, job)["approval"] is not None and env.connector.invokes == []
+    assert approve(env, record)["push"] == {"state": "pushed", "commit": head}   # 거절된 서명은 승인을 쓰지 않았다
 
 
 @pytest.mark.parametrize("targets, code", [
     ("two", "multiple_targets"), ("other_repo", "outside_target"), ("other_branch", "outside_target"),
     ("other_remote", "outside_target"), ("none", "multiple_targets")])
 def test_flow_push_target_must_be_this_checkout(env, tmp_path, targets, code):
-    job = create(env)
-    head = git(env.repo, "rev-parse", "HEAD")
-    one = {"repository": str(env.repo), "remote": "origin", "branch": "main", "commit": head, "remoteUrl": "u"}
+    job, head, record = shown_push(env)
+    [one] = reported(env.repo, head)
     other = tmp_path / "other"
     other.mkdir()
     shapes = {"two": [one, dict(one, repository=str(other))], "other_repo": [dict(one, repository=str(other))],
               "other_branch": [dict(one, branch="dev")], "other_remote": [dict(one, remote="mirror")], "none": []}
-    result = prepare(env, job, targets=shapes[targets])
-    assert code in result["push"]["conflicts"] and result["job"]["conflict"] is not None
-    assert str(other) not in json.dumps(result)
-    body = push_body(result)
-    approve(env, body)
-    denied(409, env.service.push, DEV, body)
-    assert env.connector.calls("workflow.push-execute") == [] and env.pushes == []
+    env.connector.raw["pushTargets"] = shapes[targets]
+    error = denied(409, approve, env, record)
+    assert [r["code"] for r in error.details["reasons"]] == [code]
+    result = review(env, job, "prep_2")
+    push = result["push"]
+    assert push["conflicts"] == [r["code"] for r in push["reasons"]] == [code]
+    assert push["commit"] is None and push["approval"] is None and push["expires_at"] is None
+    assert str(other) not in json.dumps(result) and env.connector.invokes == []
+    send_commit(one)                                                  # 대상이 정해지지 않았으면 올라가 있어도 완료가 아니다
+    watch(env, 2)
+    assert stored(env, job)["state"] == "active"
 
 
-def test_flow_push_requires_same_prepared_push(env):
-    job = create(env)
-    result = prepare(env, job)
-    body = push_body(result)
-    approve(env, body)
-    env.connector.raw["managedPush"] = dict(env.connector.raw["managedPush"], epoch=2)
-    denied(409, env.service.push, DEV, body)
-    env.connector.raw["managedPush"] = dict(env.connector.raw["managedPush"], epoch=1, state="running")
-    denied(409, env.service.push, DEV, body)
-    env.connector.fail_state = True
-    denied(503, env.service.push, DEV, body)
-    env.connector.fail_state = False
-    env.connector.raw["managedPush"] = dict(env.connector.raw["managedPush"], state="prepared")
-    env.connector.replies["workflow.push-execute"] = executed(env)
-    assert env.service.push(DEV, body)["push"]["state"] == "pushed"  # 거절된 시도는 동의를 쓰지 않았다
-    assert len(env.connector.calls("workflow.push-execute")) == 1
+def leave_changes(env):
+    (env.repo / "src/left.py").write_text("left\n")
 
 
-def test_flow_prepare_rejected_by_plugin(env):
-    job = create(env)
-    env.connector.replies["workflow.push-prepare"] = PaseoUnavailable("no targets", code="rejected")
-    denied(409, env.service.command, DEV, dict(command="prepare_push", request_id="p1", job_id=job["job_id"],
-                                               revision=job["revision"]))
-    env.connector.replies["workflow.push-prepare"] = {"id": "x"}
-    denied(503, env.service.command, DEV, dict(command="prepare_push", request_id="p2", job_id=job["job_id"],
-                                               revision=job["revision"]))
+def answers(method, reply):
+    return lambda env: env.connector.replies.update({method: reply})
 
 
-@pytest.mark.parametrize("reply, outcome", [("pushed", "pushed"), ("failed", "not_pushed"),
-                                            ("prepared", "not_pushed"), ("checking", "unknown"),
-                                            ("other_push", "unknown"), ("raise", "unknown")])
-def test_flow_push_unknown_then_recheck(env, reply, outcome):
-    job = create(env)
-    result = prepare(env, job)
-    body = push_body(result)
-    approve(env, body)
+def prepared_as(commit_=None, state="prepared"):
+    """플러그인의 준비가 승인과 다른 커밋이거나 다른 상태다."""
+    def change(env):
+        raw = dict(env.connector.raw, pushTargets=reported(env.repo, commit_(env) if commit_ else env.connector.raw[
+            "pushTargets"][0]["commit"]))
+        env.connector.replies["workflow.push-prepare"] = lambda payload: managed(raw, state)
+    return change
+
+
+@pytest.mark.parametrize("change, status_, codes", [
+    (leave_changes, 409, ["uncommitted_changes"]),
+    (disconnect, 409, ["remote_unknown"]),
+    (lambda env: built(env, "print('newer')\n"), 409, None),
+    (lambda env: setattr(env.connector, "fail_state", True), 503, None),
+    (answers("workflow.push-prepare", PaseoUnavailable("no targets", code="rejected")), 409, None),
+    (answers("workflow.push-prepare", PaseoUnavailable("down", code="timeout")), 503, None),
+    (answers("workflow.push-prepare", {"id": "x"}), 503, None),
+    (prepared_as(lambda env: env.base), 409, None),
+    (prepared_as(state="running"), 409, None),
+], ids=["changed_files", "remote_unread", "newer_commit", "flow_down", "refused", "down", "unreadable", "other_commit",
+        "not_prepared"])
+def test_refusal_before_sending_spends_the_approval_and_leaves_nothing(env, change, status_, codes):
+    """승인을 쓴 뒤 보내기 전에 막히면 아무것도 보내지 않고 결과 불명도 아니다. 쓴 승인은 되살리지 않는다."""
+    job, head, record = shown_push(env)
+    change(env)
+    error = denied(status_, approve, env, record)
+    if status_ == 409:
+        assert error.message == STALE["message"]
+    assert [r["code"] for r in error.details.get("reasons", [])] == (codes or [])
+    after = stored(env, job)
+    assert (after["approval"], after["push_state"], after["last_push"], after["revision"]) == (None, None, None, job["revision"])
+    denied(409, approve, env, record)
+    assert executions(env) == 0 and landed(env.bare) == env.base
+
+
+class Killed(BaseException):
+    """그 자리에서 서버 프로세스가 끝났다."""
+
+
+def kill(*_, **__):
+    raise Killed
+
+
+def stop_at(env, monkeypatch, step):
+    real_update, execute = env.service._update, env.connector.replies["workflow.push-execute"]
+
+    def update(db, job, **values):
+        if values.get("push_state") == "unknown":
+            kill()
+        return real_update(db, job, **values)
+
+    if step == "recheck":
+        env.service.inspect = kill
+    elif step == "prepare":
+        env.connector.replies["workflow.push-prepare"] = kill
+    elif step == "record":
+        env.service._update = update
+    elif step == "execute":
+        env.connector.replies["workflow.push-execute"] = kill
+    elif step == "sent":
+        env.connector.replies["workflow.push-execute"] = lambda payload: (execute(payload), kill())
+    else:
+        monkeypatch.setattr(remote, "contains", kill)
+
+
+@pytest.mark.parametrize("step, recorded, arrived", [
+    ("recheck", False, False), ("prepare", False, False), ("record", False, False), ("execute", True, False),
+    ("sent", True, True), ("judge", True, True)])
+def test_a_spent_approval_never_sends_again_wherever_the_server_stops(env, monkeypatch, step, recorded, arrived):
+    """승인을 쓴 뒤 어느 단계에서 끊겨도 같은 승인으로 두 번 보내지 않는다. 보냈는지 모르는 것은 감시가 원격으로 끝낸다."""
+    job, head, record = shown_push(env)
+    stop_at(env, monkeypatch, step)
+    with pytest.raises(Killed):
+        approve(env, record)
+    monkeypatch.undo()
+    env.connector.replies = push_plugin(lambda _: env.connector.raw)
+    env.service = env.make()                                          # 다시 시작
+    assert stored(env, job)["push_state"] == ("unknown" if recorded else None) and stored(env, job)["approval"] is None
+    denied(409, approve, env, record)
+    sent = executions(env)
+    assert sent == (1 if recorded else 0)
+    watch(env, 3)
+    assert executions(env) == sent                                    # 감시는 확인만 하고 다시 보내지 않는다
+    assert landed(env.bare) == (head if arrived else env.base)
+    shown = status(env, job)["job"]
+    assert (shown["state"] == "completed") is arrived
+    if not arrived:
+        again = review(env, shown, "prep_2")["push"]["approval"]       # 새로 승인받으면 보낸다
+        assert again["approval_id"] != record["approval_id"]
+        denied(409, approve, env, record)
+        assert approve(env, again)["push"] == {"state": "pushed", "commit": head} and executions(env) == sent + 1
+
+
+@pytest.mark.parametrize("services", [1, 2])
+def test_two_approvals_at_once_send_once(env, services):
+    """같은 승인의 요청 둘이 동시에 왔다(한 서비스, 또는 같은 DB를 쓰는 두 서비스)."""
+    job, head, record = shown_push(env)
+    pool_, gate = [env.service, env.make()][:services] * (2 // services), threading.Barrier(2, timeout=10)
+    bodies = [env.mac.sign(record) for _ in range(2)]
+
+    def send(service, body):
+        gate.wait()
+        try:
+            return service.approve(DEV, body)["push"]["state"]
+        except ApiError as error:
+            return str(error.status)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = sorted(pool.map(send, pool_, bodies))
+    assert results == ["409", "pushed"] and executions(env) == 1 and landed(env.bare) == head
+
+
+def test_nothing_interrupts_an_approved_push_while_it_is_rechecked(env):
+    """승인을 쓴 때부터 보관·삭제·지시는 기다리지 않고 거절된다. 상태 조회는 푸시가 끝난 뒤의 값을 준다(서로 기다리지 않는다)."""
+    job, head, record = shown_push(env)
+    inspected, held, go = env.service.inspect, threading.Event(), threading.Event()
+
+    def inspect(*args, **options):
+        held.set()
+        assert go.wait(20)
+        return inspected(*args, **options)
+
+    env.service.inspect = inspect
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        try:
+            pushed = pool.submit(approve, env, record)
+            assert held.wait(20)
+            [item] = env.service.command(DEV, dict(command="list", developer="dev"))["items"]
+            assert item["capabilities"] == ["status"]
+            for command, extra in (("archive", {}), ("delete", {}), ("message", dict(text="멈춰 줘")), ("prepare_push", {})):
+                denied(409, run, env, job, command, f"req_{command}", **extra)
+            asked = pool.submit(status, env, job)
+        finally:
+            go.set()
+        assert pushed.result(30)["push"] == {"state": "pushed", "commit": head}
+        assert asked.result(30)["job"]["job_id"] == job["job_id"]
+    assert env.connector.sent == [] and stored(env, job)["state"] == "completed"
+
+
+def test_lost_answer_is_settled_by_the_remote(env):
+    """플러그인의 답을 잃어도 원격에 있으면 완료이고, 답이 성공이어도 원격에서 확인하지 못하면 결과 불명이다."""
+    job, head, record = shown_push(env)
+    execute = env.connector.replies["workflow.push-execute"]
+
+    def lost(payload):
+        execute(payload)
+        raise PaseoUnavailable("lost", code="timeout")
+
+    env.connector.replies["workflow.push-execute"] = lost
+    assert approve(env, record)["push"] == {"state": "pushed", "commit": head}
+
+
+def test_success_that_the_remote_cannot_confirm_stays_unknown_until_it_is_read(env):
+    job, head, record = shown_push(env)
+    execute, back = env.connector.replies["workflow.push-execute"], []
+
+    def cut(payload):
+        answer = execute(payload)
+        back.append(disconnect(env))
+        return answer
+
+    env.connector.replies["workflow.push-execute"] = cut
+    done = approve(env, record)
+    assert done["push"] == {"state": "unknown", "commit": head} and done["job"]["capabilities"] == ["status"]
+    assert done["job"]["revision"] == job["revision"] + 1 and done["job"]["state"] == "waiting"
+    watch(env)
+    assert stored(env, job)["push_state"] == "unknown" and env.connector.calls("workflow.push-recheck") == []
+    back[0]()
+    env.clock[0] += 300                                               # 읽지 못한 저장소는 5분 쉰다
+    env.service.tick()
+    shown = status(env, job)["job"]
+    assert shown["state"] == "completed" and shown["revision"] == job["revision"] + 2 and executions(env) == 1
+
+
+@pytest.mark.parametrize("reply, released", [("failed", True), ("prepared", True), ("running", False), ("checking", False),
+                                             ("unknown", False), ("other_push", False), ("down", False)])
+def test_unknown_push_is_released_only_when_it_surely_ended_unsent(env, reply, released):
+    job, head, record = shown_push(env)
     env.connector.replies["workflow.push-execute"] = PaseoUnavailable("lost", code="timeout")
-    lost = env.service.push(DEV, body)
-    assert lost["push"]["state"] == "unknown" and lost["job"]["capabilities"] == ["status", "recheck"]
-    assert "flow" not in lost["job"]["capabilities"]
-    denied(409, flow, env, lost["job"], "f1", "control", {"action": "pause"})
+    done = approve(env, record)
+    assert done["push"] == {"state": "unknown", "commit": head} and done["job"]["capabilities"] == ["status"]
+    denied(409, flow, env, done["job"], "f1", "control", {"action": "pause"})
+    denied(409, review, env, done["job"], "prep_2")
     current = env.connector.raw["managedPush"]
-    if reply == "raise":
-        env.connector.replies["workflow.push-recheck"] = TimeoutError("down")
-    elif reply == "other_push":
-        env.connector.replies["workflow.push-recheck"] = dict(current, id=str(uuid.uuid4()), state="pushed")
-    else:
-        env.connector.replies["workflow.push-recheck"] = dict(current, state=reply)
-    checked = env.make().command(DEV, dict(command="recheck", job_id=job["job_id"]))
-    assert checked["push"] == {"state": outcome, "commit": result["push"]["commit"]}
-    first = env.connector.calls("workflow.push-recheck")
-    assert len(first) == 1 and first[0] == {"id": WORKFLOW, "requestId": PUSH_ID}
-    if outcome == "pushed":
-        assert checked["job"]["state"] == "completed"
-    elif outcome == "not_pushed":
-        assert "prepare_push" in checked["job"]["capabilities"]
-    else:
-        assert checked["job"]["capabilities"] == ["status", "recheck"]
-        env.service.command(DEV, dict(command="recheck", job_id=job["job_id"]))
-        second = env.connector.calls("workflow.push-recheck")
-        assert len(second) == 2 and all(c == {"id": WORKFLOW, "requestId": PUSH_ID} for c in second)
-    approve(env, body)
-    denied(409, env.service.push, DEV, body)
-    assert len(env.connector.calls("workflow.push-execute")) == 1 and env.pushes == []
-
-
-EXTERNAL_PUSH = "8d0f6b1e-0000-4000-8000-00000000e001"
+    env.connector.replies["workflow.push-recheck"] = {
+        "other_push": dict(current, id=str(uuid.uuid4()), state="failed"),
+        "down": TimeoutError("down")}.get(reply, dict(current, state=reply))
+    env.service = env.make()
+    watch(env, 2)
+    checks = env.connector.calls("workflow.push-recheck")
+    assert checks == [{"id": WORKFLOW, "requestId": PUSH_ID}] * (1 if released else 2)
+    shown = status(env, job)["job"]
+    assert ("prepare_push" in shown["capabilities"]) is released
+    assert shown["revision"] == done["job"]["revision"] + (1 if released else 0)
+    denied(409, approve, env, record)
+    assert executions(env) == 1
+    # 끝까지 모르거나 풀린 뒤에도 사용자가 서버에서 그 커밋을 직접 올리면 끝난다.
+    send_commit(*env.connector.raw["pushTargets"])
+    watch(env)
+    assert status(env, job)["job"]["state"] == "completed" and executions(env) == 1
 
 
 def stored(env, job):
@@ -828,135 +1053,184 @@ def stored(env, job):
     return dict(zip(("state", "completed", "approval", "push_state", "last_push", "revision"), row))
 
 
-def test_external_push_completes_job_once_without_running_push(env):
-    """U13: Paseo 앱에서 푸시(HEJO가 실행하지 않은 managedPush가 pushed)하면 status에서 한 번 completed로 반영한다."""
-    job = create(env)
-    result = prepare(env, job)                                        # 열려 있던 HEJO 푸시 준비(승인)
-    body = push_body(result)
-    approve(env, body)
-    head = result["push"]["commit"]
-    env.connector.raw["managedPush"] = dict(managed(env, head, state="pushed"), id=EXTERNAL_PUSH)
-    before = stored(env, job)
-    assert before["approval"] is not None and before["state"] == "active"
-    shown = status(env, job)["job"]
-    assert shown["state"] == "completed" and shown["completed"] is True
-    assert shown["capabilities"] == ["status", "reopen", "archive", "delete"]
-    assert shown["revision"] == before["revision"] + 1
+def by_hejo(env, record):
+    assert approve(env, record)["push"]["state"] == "pushed"
+
+
+def by_paseo_app(env, record):
+    """Paseo 앱의 푸시 화면에서 준비하고 실행했다."""
+    plugin = push_plugin(lambda _: env.connector.raw)
+    push = plugin["workflow.push-prepare"]({"id": WORKFLOW})
+    plugin["workflow.push-execute"]({"id": WORKFLOW, "approved": True, "requestId": push["id"]})
+
+
+def by_terminal(env, record):
+    send_commit(*env.connector.raw["pushTargets"])
+
+
+@pytest.mark.parametrize("push, raised", [(by_hejo, 2), (by_paseo_app, 1), (by_terminal, 1)])
+def test_a_landed_commit_completes_the_job_whoever_sent_it(env, push, raised):
+    job, head, record = shown_push(env)
+    push(env, record)
+    if push is not by_hejo:
+        listed = env.service.command(DEV, dict(command="list", developer="dev"))["items"]
+        assert [i["state"] for i in listed] == ["waiting"] == [status(env, job)["job"]["state"]]   # 조회는 원격을 읽지 않는다
+        watch(env)
+    done = status(env, job)["job"]
+    assert (done["state"], done["completed"], done["capabilities"]) == ("completed", True, LANDED)
+    assert done["revision"] == job["revision"] + raised
     after = stored(env, job)
-    assert after["approval"] is None and after["push_state"] == "pushed" and after["completed"] == 1
-    last = json.loads(after["last_push"])
-    assert last == {"managed": {"workflow_id": WORKFLOW, "id": EXTERNAL_PUSH, "epoch": 1}, "commit": head,
-                    "external": True}
-    assert str(env.repo) not in after["last_push"]                    # 경로 값은 남기지 않는다
-    # 한 번만: 다시 조회해도 revision이 그대로다. 푸시 실행·재확인·동의 소비는 없다.
-    assert status(env, job)["job"]["revision"] == shown["revision"]
-    listed = env.service.command(DEV, dict(command="list", developer="dev"))["items"]
-    assert [i["revision"] for i in listed] == [shown["revision"]]
-    assert env.connector.calls("workflow.push-execute") == [] and env.connector.calls("workflow.push-recheck") == []
-    assert env.pushes == []
-    assert env.store.consume(fingerprint("dev", "push", body)) is True   # 사용자 동의는 그대로 남아 있다
-    denied(409, env.service.push, DEV, body)                          # 폐기된 준비로는 실행하지 않는다
-    # 다시 열어도 같은 바깥 푸시를 두 번 반영하지 않는다.
-    reopened = run(env, shown, "reopen", "r1")["job"]
-    assert reopened["state"] != "completed"
-    assert status(env, job)["job"]["revision"] == reopened["revision"]
+    assert (after["approval"], after["push_state"], after["completed"]) == (None, "pushed", 1)
+    assert json.loads(after["last_push"])["commit"] == head and str(env.repo) not in after["last_push"]
+    denied(409, approve, env, record)                                 # 보여 줬던 승인도 함께 사라졌다
+    watch(env, 2)
+    assert status(env, job)["job"]["revision"] == done["revision"]
+    # 다시 열어도 같은 커밋으로 또 끝내지 않는다. 새 커밋이 올라가면 다시 끝난다.
+    reopened = run(env, done, "reopen", "r1")["job"]
+    watch(env, 2)
+    assert status(env, job)["job"]["revision"] == reopened["revision"] and stored(env, job)["state"] == "active"
+    built(env, "print('more')\n")
+    send_commit(*env.connector.raw["pushTargets"])
+    watch(env)
+    assert stored(env, job)["state"] == "completed"
+    assert executions(env) == (1 if push is by_hejo else 0) and env.pushes == []
 
 
-def test_external_push_reflected_from_list(env):
+def waits(**raw):
+    """그 흐름 값을 넣고, 되돌리는 함수를 준다."""
+    def change(env):
+        before = {k: env.connector.raw[k] for k in raw}
+        env.connector.raw.update(raw)
+        return lambda: env.connector.raw.update(before)
+    return change
+
+
+def sets(name, value):
+    def change(env):
+        before = getattr(env.connector, name)
+        setattr(env.connector, name, value)
+        return lambda: setattr(env.connector, name, before)
+    return change
+
+
+@pytest.mark.parametrize("change", [
+    disconnect, sets("status", "running"), sets("status", "initializing"),
+    sets("pending", [dict(id="q1", kind="question", title="질문", questions=[dict(question="어느 시트?")], actions=[])]),
+    waits(startChoice=None, phase="plan"),
+    waits(followUp=dict(lead_flow.FOLLOW, stage="scope", hash="h1")),
+    sets("fail_state", True), sets("fail_pending", True), sets("plugin", "missing"),
+], ids=["remote_unread", "running", "starting", "question", "start", "review", "flow_down", "questions_down", "no_plugin"])
+def test_a_landed_commit_waits_until_the_work_is_at_rest(env, change):
+    """원격에 있어도 읽지 못했거나 세션이 일하는 중이거나 사용자의 결정을 기다리면 완료가 아니다. 풀리면 끝난다."""
     job = create(env)
-    head = git(env.repo, "rev-parse", "HEAD")
-    env.connector.raw["managedPush"] = dict(managed(env, head, state="pushed"), id=EXTERNAL_PUSH)
-    [item] = env.service.command(DEV, dict(command="list", developer="dev"))["items"]
-    assert item["state"] == "completed" and item["revision"] == job["revision"] + 1
-    assert env.connector.invokes == []
+    built(env)
+    send_commit(*env.connector.raw["pushTargets"])
+    back = change(env)
+    watch(env, 2)
+    assert (stored(env, job)["state"], stored(env, job)["revision"]) == ("active", job["revision"])
+    back()
+    env.clock[0] += 300
+    env.service.tick()
+    assert stored(env, job)["state"] == "completed"
 
 
-@pytest.mark.parametrize("shape", ["prepared", "running", "failed", "unknown", "no_id", "missing_plugin", "down"])
-def test_external_push_needs_pushed_state(env, shape):
+def said_pushed(env):
+    """플러그인은 올렸다고 하지만 원격에는 없다."""
+    built(env)
+    env.connector.raw.update(managedPush=managed(env.connector.raw, "pushed"), progress="pushed")
+
+
+def other_commit_landed(env):
+    head = built(env)
+    other = git(env.repo, "commit-tree", "-m", "other", "-p", env.base, f"{head}^{{tree}}")
+    send_commit(*reported(env.repo, other))
+
+
+def nothing_new(env):
+    env.connector.raw.update(startChoice=CHOICE, phase="execute", pushTargets=reported(env.repo, env.base))
+
+
+def two_targets(env):
+    built(env)
+    send_commit(*env.connector.raw["pushTargets"])
+    env.connector.raw["pushTargets"] *= 2
+
+
+@pytest.mark.parametrize("change", [said_pushed, other_commit_landed, nothing_new, two_targets])
+def test_job_is_not_complete_without_its_new_commit_on_the_remote(env, change):
     job = create(env)
-    head = git(env.repo, "rev-parse", "HEAD")
-    if shape == "no_id":
-        env.connector.raw["managedPush"] = {k: v for k, v in managed(env, head, state="pushed").items() if k != "id"}
-    elif shape == "missing_plugin":
-        env.connector.raw["managedPush"] = managed(env, head, state="pushed")
-        env.connector.plugin = "missing"
-    elif shape == "down":
-        env.connector.raw["managedPush"] = managed(env, head, state="pushed")
-        env.connector.fail_state = True
-    else:
-        env.connector.raw["managedPush"] = managed(env, head, state=shape)
-    shown = status(env, job)["job"]
-    assert shown["state"] != "completed" and shown["revision"] == job["revision"]
+    change(env)
+    watch(env, 3)
+    assert (stored(env, job)["state"], stored(env, job)["push_state"], stored(env, job)["revision"]) == (
+        "active", None, job["revision"])
 
 
-class Counting(Native):
-    """flow_state를 세션마다 센다. broken 세션은 읽기에 실패한다."""
+def counted(monkeypatch):
+    """감시가 원격을 읽은 기록: (커밋, 한도)."""
+    reads, contains = [], remote.contains
 
-    def __init__(self, repo):
-        super().__init__(repo)
-        self.reads = []
-        self.broken = set()
+    def counting(checkout, branch, commit_, **options):
+        reads.append((commit_, options))
+        return contains(checkout, branch, commit_, **options)
 
-    def flow_state(self, session):
-        self.reads.append(session)
-        if session in self.broken:
-            raise TimeoutError("down")
-        return super().flow_state(session)
+    monkeypatch.setattr(remote, "contains", counting)
+    return reads
 
 
-def test_tick_reflects_external_push_of_develop_jobs_once_with_cap(env):
-    """U13: 런타임 주기도 lead 아닌 paseo 작업의 바깥 푸시를 반영한다. 주기마다 오래 안 본 것부터 최대 3개, 한 번만."""
-    env.connector = Counting(env.repo)
-    service = env.service = env.make()                                # 대화 연결이 없어도 반영은 돈다
+def test_watch_reads_one_remote_a_cycle_and_each_job_once_a_minute(env, monkeypatch):
     jobs = []
-    for i in range(5):
-        env.clock[0] += 1                                              # updated_at 순서를 정한다
-        jobs.append(create(env, request_id=f"req_tick_{i}"))
-    sessions = [stored_session(env, job) for job in jobs]
-    assert len(set(sessions)) == 5
-    env.connector.reads = []                                           # 생성 응답의 표시 읽기는 세지 않는다
-    assert service.tick() == 0
-    assert env.connector.reads == sessions[:3]                         # 한 번도 안 본 것은 updated_at 순
-    env.connector.reads = []
-    service.tick()
-    assert env.connector.reads == sessions[3:] + sessions[:1]          # 그다음은 가장 오래 안 본 것부터
-    env.connector.reads = []
-    status(env, jobs[2])                                               # 조회도 '본 것'이다
-    env.connector.reads = []
-    service.tick()
-    assert env.connector.reads == [sessions[1], sessions[3], sessions[4]]
-    # 바깥 푸시: 한 주기에 셋, 다음 주기에 나머지. 반영된 작업은 더 읽지 않는다.
-    head = git(env.repo, "rev-parse", "HEAD")
-    env.connector.raw["managedPush"] = dict(managed(env, head, state="pushed"), id=EXTERNAL_PUSH)
-    service.tick()
-    assert sum(stored(env, job)["state"] == "completed" for job in jobs) == 3
-    service.tick()
-    assert all(stored(env, job)["state"] == "completed" and stored(env, job)["revision"] == job["revision"] + 1
-               for job in jobs)
-    env.connector.reads = []
-    service.tick()
-    assert env.connector.reads == []
-    assert all(stored(env, job)["revision"] == job["revision"] + 1 for job in jobs)   # 한 번만 반영
+    for n in range(3):
+        env.clock[0] += 1                                              # 처음 보는 순서는 updated_at이 정한다
+        jobs.append(create(env, request_id=f"req_{n}"))
+    head = built(env)
+    reads = counted(monkeypatch)
+    for count in (1, 2, 3, 3, 3):                                      # 한 주기에 하나, 1분 안에는 다시 읽지 않는다
+        env.service.tick()
+        assert reads == [(head, {"timeout": 10.0})] * count
+    env.clock[0] += 59
+    env.service.tick()
+    assert len(reads) == 3
+    send_commit(*env.connector.raw["pushTargets"])
+    env.clock[0] += 1
+    for done in (1, 2, 3):                                             # 오래 안 본 것부터 하나씩 끝난다
+        env.service.tick()
+        assert [stored(env, job)["state"] for job in jobs] == ["completed"] * done + ["active"] * (3 - done)
+    env.clock[0] += 60
+    env.service.tick()
+    assert len(reads) == 6                                             # 끝난 작업은 더 보지 않는다
     assert env.connector.invokes == [] and env.pushes == []
 
 
-def test_tick_absorb_skips_locked_job_and_swallows_errors(env):
-    env.connector = Counting(env.repo)
-    service = env.service = env.make()
-    first, second = create(env, request_id="req_lock_1"), create(env, request_id="req_lock_2")
-    env.connector.broken.add(stored_session(env, first))               # 한 작업의 읽기 실패는 다른 작업을 막지 않는다
-    head = git(env.repo, "rev-parse", "HEAD")
-    env.connector.raw["managedPush"] = dict(managed(env, head, state="pushed"), id=EXTERNAL_PUSH)
-    with service._lock("job", DEV.server_id, second["job_id"]):         # 명령이 작업을 쥐고 있다
-        assert service.tick() == 0                                     # 잠금을 기다리지 않고 끝난다
-        assert stored(env, second)["state"] != "completed" and stored(env, first)["state"] != "completed"
-    assert service._locks == {}                                        # 쓰는 쪽이 없으면 잠금 표에 남지 않는다
-    service.tick()
-    assert stored(env, second)["state"] == "completed" and stored(env, second)["revision"] == second["revision"] + 1
-    assert stored(env, first)["state"] != "completed"
-    env.connector.broken.clear()
-    service.tick()
-    assert stored(env, first)["state"] == "completed"
+def test_unreadable_remote_rests_for_the_watch_but_not_for_the_user(env, monkeypatch):
+    first, second = (create(env, request_id=f"req_{n}") for n in "ab")
+    head = built(env)
+    back, reads = disconnect(env), counted(monkeypatch)
+    env.service.tick()
+    assert len(reads) == 1
+    env.clock[0] += 299
+    env.service.tick()
+    env.service.tick()
+    assert len(reads) == 1                                             # 같은 저장소의 다른 작업도 5분 쉰다
+    assert review(env, first)["push"]["conflicts"] == ["remote_unknown", "shared_checkout"]
+    back()
+    run(env, second, "complete", "c1")
+    assert review(env, first, "prep_2")["push"]["approval"]["commit"] == head
+    env.clock[0] += 1
+    env.service.tick()
+    assert len(reads) == 2
+
+
+def test_watch_does_not_wait_for_a_held_job_and_keeps_others_going(env):
+    held, free = create(env, request_id="req_held"), create(env, request_id="req_free")
+    built(env)
+    send_commit(*env.connector.raw["pushTargets"])
+    with env.service._lock("job", DEV.server_id, held["job_id"]):       # 명령이 작업을 쥐고 있다
+        env.service.tick()
+        env.service.tick()
+        assert stored(env, held)["state"] == "active" and stored(env, free)["state"] == "completed"
+    assert env.service._locks == {}                                    # 쓰는 쪽이 없으면 잠금 표에 남지 않는다
+    watch(env)
+    assert stored(env, held)["state"] == "completed" and stored(env, held)["revision"] == held["revision"] + 1
 
 
 @pytest.fixture
@@ -1090,85 +1364,91 @@ def _locked_write(env):
         db.close()
 
 
-def test_external_reads_happen_outside_write_transaction(env):
-    """생성의 모델 목록, 푸시 준비·실행의 세션·흐름·git 검사 동안 다른 저장소가 같은 DB에 쓸 수 있다."""
+def test_external_reads_happen_outside_write_transaction(env, monkeypatch):
+    """생성의 모델 목록, 푸시 검토·실행·감시의 세션·흐름·git·원격 읽기 동안 다른 저장소가 같은 DB에 쓸 수 있다."""
     seen = []
     real_catalog, real_snapshot, real_state = env.connector.catalog, env.connector.snapshot, env.connector.flow_state
     env.connector.catalog = lambda: (seen.append(("catalog", _locked_write(env))), real_catalog())[1]
     job = create(env)
-    result = prepare(env, job)
+    built(env)
     env.connector.snapshot = lambda s: (seen.append(("snapshot", _locked_write(env))), real_snapshot(s))[1]
     env.connector.flow_state = lambda s: (seen.append(("flow", _locked_write(env))), real_state(s))[1]
-    inspected = env.service.inspect
+    inspected, contains = env.service.inspect, remote.contains
     env.service.inspect = lambda *a, **k: (seen.append(("inspect", _locked_write(env))), inspected(*a, **k))[1]
-    body = push_body(result)
-    approve(env, body)
-    env.connector.replies["workflow.push-execute"] = executed(env)
-    assert env.service.push(DEV, body)["push"]["state"] == "pushed"
-    assert {name for name, _ in seen} >= {"catalog", "snapshot", "flow", "inspect"}
+    monkeypatch.setattr(remote, "contains", lambda *a, **k: (seen.append(("remote", _locked_write(env))), contains(*a, **k))[1])
+    watch(env)
+    assert {name for name, _ in seen} >= {"catalog", "snapshot", "flow", "remote"}
+    assert approve(env, review(env, job)["push"]["approval"])["push"]["state"] == "pushed"
+    assert "inspect" in {name for name, _ in seen}
     assert all(ok for _, ok in seen), seen
 
 
 @pytest.mark.parametrize("value", [["job"], {"x": 1}, 7])
 def test_non_string_job_id_is_422_before_lock(env, value):
     job = create(env)
-    for command in ("message", "prepare_push", "recheck", "cancel"):
+    for command in ("message", "prepare_push", "cancel"):
         body = dict(command=command, request_id="req_bad", job_id=value, revision=job["revision"], text="x")
-        if command in ("prepare_push", "recheck"):
+        if command == "prepare_push":
             body.pop("text")
         denied(422, env.service.command, DEV, body)
+    denied(422, env.service.command, DEV, dict(command="recheck", job_id=job["job_id"]))   # 없앤 명령
     denied(404, env.service.command, DEV, dict(command="cancel", request_id="r", job_id="job_missing", revision=0))
     assert env.service._locks == {}                                    # 없는 작업의 잠금도 남지 않는다
 
 
-def test_external_push_to_other_target_is_not_reflected(env, tmp_path):
-    job = create(env)
-    head = git(env.repo, "rev-parse", "HEAD")
-    other = tmp_path / "other"
-    other.mkdir()
-    shapes = [[dict(repository=str(other), remote="origin", branch="main", commit=head)],
-              [dict(repository=str(env.repo), remote="origin", branch="dev", commit=head)],
-              [dict(repository=str(env.repo), remote="origin", branch="main", commit=head)] * 2]
-    for targets in shapes:
-        env.connector.raw["managedPush"] = dict(managed(env, head, state="pushed", targets=targets), id=EXTERNAL_PUSH)
-        assert status(env, job)["job"]["state"] != "completed"
-        env.service.tick()
-        assert stored(env, job)["state"] != "completed"
-
-
-def stored_session(env, job):
-    db = sqlite3.connect(env.service.db_path)
-    try:
-        return db.execute("SELECT session FROM studio_jobs WHERE job_id=?", (job["job_id"],)).fetchone()[0]
-    finally:
-        db.close()
-
-
-def test_own_unknown_push_stays_on_recheck_path(env):
-    """HEJO가 실행해 결과가 불명인 같은 푸시(id)는 바깥 푸시로 반영하지 않고 recheck로만 확인한다."""
-    job = create(env)
-    result = prepare(env, job)
-    body = push_body(result)
-    approve(env, body)
-    env.connector.replies["workflow.push-execute"] = PaseoUnavailable("lost", code="timeout")
-    lost = env.service.push(DEV, body)
-    env.connector.raw["managedPush"] = dict(env.connector.raw["managedPush"], state="pushed")
-    shown = status(env, job)["job"]
-    assert shown["capabilities"] == ["status", "recheck"] and shown["revision"] == lost["job"]["revision"]
-    assert env.connector.calls("workflow.push-recheck") == []
-
-
-def test_paseo_job_without_flow_uses_local_git_push(env):
+def test_paseo_job_without_flow_sends_the_checked_out_commit(env):
+    """흐름이 없으면 작업 사본의 HEAD를 서버가 직접 올린다. 로컬 main이 다른 곳을 가리켜도 그렇다."""
     job = create(env)
     env.connector.plugin = "missing"
-    commit(env.repo, "src/tool.py", "print('local')\n")
-    result = env.service.command(DEV, dict(command="prepare_push", request_id="p1", job_id=job["job_id"],
-                                           revision=job["revision"]))
-    assert result["push"]["conflicts"] == [] and env.connector.invokes == []
-    body = push_body(result)
-    approve(env, body)
-    assert env.service.push(DEV, body)["push"]["state"] == "pushed"
-    assert len(env.pushes) == 1 and env.connector.invokes == []
+    git(env.repo, "checkout", "-q", "-b", "work/feature")
+    head = commit(env.repo, "src/tool.py", "print('local')\n")
+    record = review(env, job)["push"]["approval"]
+    assert record["commit"] == head and git(env.repo, "rev-parse", "main") == env.base
+    assert approve(env, record)["push"] == {"state": "pushed", "commit": head}
+    assert landed(env.bare) == head and len(env.pushes) == 1 and env.connector.invokes == []
+
+
+def test_unknown_push_without_a_flow_is_settled_by_the_remote_alone(env):
+    job = create(env)
+    env.connector.plugin = "missing"
+    head = commit(env.repo, "src/tool.py", "print('local')\n")
+
+    def lost(request):
+        env.pushes.append(request)
+        raise TimeoutError("lost")
+
+    env.service = env.make(pusher=lost)
+    record = review(env, job)["push"]["approval"]
+    assert approve(env, record)["push"] == {"state": "unknown", "commit": head}
+    watch(env)
+    shown = status(env, job)["job"]
+    assert "prepare_push" in shown["capabilities"] and len(env.pushes) == 1   # 올라가지 않았다: 새로 승인받게 푼다
+    denied(409, approve, env, record)
+    env.service = env.make()
+    assert approve(env, review(env, shown, "prep_2")["push"]["approval"])["push"]["state"] == "pushed"
+    assert landed(env.bare) == head and len(env.pushes) == 2
+
+
+def test_rows_written_by_the_previous_version_are_read_and_their_approval_is_void(env):
+    """이전 판이 남긴 conflict·approval·last_push 모양은 오류 없이 읽고, 그 승인은 쓸 수 없다."""
+    job = create(env)
+    head = built(env)
+    old = dict(approval_id="push_" + "a" * 16, target="tool", remote="origin", branch="main", commit=head, base=env.base,
+               checks_sha256="0" * 64, expires=env.clock[0] + 30, seal="b" * 64, managed=dict(id=PUSH_ID, epoch=1))
+    last = dict(approval_id="push_" + "c" * 16, remote="origin", branch="main", commit=env.base, base=None, external=True)
+    db = sqlite3.connect(env.service.db_path)
+    db.execute("UPDATE studio_jobs SET conflict='remote_moved', approval=?, last_push=?, consumed=?",
+               (json.dumps(old), json.dumps(last), json.dumps([last["approval_id"]])))
+    db.commit()
+    db.close()
+    env.service = env.make()
+    assert "conflict" not in status(env, job)["job"]
+    for number in (old["approval_id"], last["approval_id"]):
+        denied(409, env.service.approve, DEV, {"approval_id": number, "consent": {}})
+    assert executions(env) == 0
+    record = review(env, job)["push"]["approval"]
+    assert record["approval_id"] != old["approval_id"]
+    assert approve(env, record)["push"] == {"state": "pushed", "commit": head}
 
 
 # ---- 순수 함수 ----

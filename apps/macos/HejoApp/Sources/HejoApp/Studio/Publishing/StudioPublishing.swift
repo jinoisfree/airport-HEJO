@@ -19,7 +19,7 @@ struct StudioPublication: Equatable, Sendable {
 }
 
 /// 로컬 git·gh는 조회·검사·후보 커밋 작성에만 쓴다. 이 형식에는 원격으로 보내는(push) 경로가 없다.
-/// 실제 푸시는 서버의 /studio/jobs/push와 사용자 최종 버튼의 일회 동의로만 일어난다.
+/// 실제 푸시는 사용자가 최종 버튼을 눌러 이 맥이 서명한 /studio/approvals로만 일어난다.
 struct StudioPublisher: Sendable {
     enum Block: Error { case unavailable, privacy, scope, changed, destination, policy }
     typealias Command = @Sendable (URL, [String]) throws -> Data

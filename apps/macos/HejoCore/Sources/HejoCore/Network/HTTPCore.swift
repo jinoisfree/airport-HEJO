@@ -83,11 +83,12 @@ struct HTTPCore: Sendable {
     }
 
     func sendJSON<T: Decodable, B: Encodable>(
-        _ type: T.Type, method: String, path: String, query: Query = [], body: B?
+        _ type: T.Type, method: String, path: String, query: Query = [], body: B?,
+        timeout: TimeInterval = HTTPCore.requestTimeout
     ) async throws -> T {
         var data: Data?
         if let body { data = try Self.encodeBody(body) }
-        return try decode(type, from: try await execute(method: method, path: path, query: query, body: data))
+        return try decode(type, from: try await execute(method: method, path: path, query: query, body: data, timeout: timeout))
     }
 
     /// 본문 없는 변경 요청(DELETE, 본문 없는 POST).

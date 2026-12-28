@@ -96,7 +96,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             onMotionChange: nil,
             onMenuBarChange: nil,
             updater: updater,
-            studioConsentProvider: { StudioRuntimeTrust.session() },
+            studioSigner: StudioConsentSigner(keys: StudioEnclaveKeyStore()),
             voicePreferences: model.voicePreferences)
         // 대상 저장소의 실제 이름은 관리자 소유 정책 파일에서만 읽는다. 없으면 게시 동작이 사유와 함께 막힌다.
         StudioTargets.configure(StudioPolicyTargetDirectory(file: URL(fileURLWithPath:
@@ -108,6 +108,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         terminal.bindSettings(context, open: { [weak pet] in pet?.openTerminal() })
         context.voice.onTurnedOff = { [weak model] in model?.voiceCall.voiceTurnedOff() }
         context.navigation.quit = { NSApp.terminate(nil) }
+        context.agents.openStudioDevices = { [weak model] in model?.navigation.openSettings(.agents, target: .studioDevices) }
         pet?.onOpenSettings = { [weak model] tab in model?.navigation.openSettings(tab) }
         model.onOpenSettings = { [weak model] tab in
             model?.navigation.openSettings(SettingsTab(rawValue: tab) ?? .agents)

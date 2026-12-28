@@ -115,7 +115,7 @@ struct StudioLibraryState {
 
         /// 게시 검증·등록을 마친 작업 결과를 그 작업의 수혜자에게 부여하는 변경.
         /// 이 목록이 수혜자의 것이고 패키지가 등록돼 있으며 부여·업데이트일 때만 만든다.
-        /// 실제 변경은 기존 confirmStudioGrant(사용자 확인 일회 동의)로만 일어난다.
+        /// 실제 변경은 기존 confirmStudioGrant(사용자 확인 뒤 이 Mac의 서명)로만 일어난다.
         func grantTarget(beneficiary: String, package: StudioPackage) -> Change? {
             guard profile == beneficiary, let change = change(for: package),
                   [.grant, .update].contains(change.action) else { return nil }
@@ -150,6 +150,8 @@ struct StudioLibraryState {
     private(set) var request: UUID?
     var pending: Change?
     var message: String?
+    /// 이 Mac의 서명을 서버가 받지 않아 마지막 변경을 보내지 않은 까닭.
+    private(set) var blocked: StudioEnrollment?
 
     mutating func begin(selection: UUID, profile: String, change: Change?) -> UUID? {
         if self.selection != selection {
@@ -162,6 +164,7 @@ struct StudioLibraryState {
         }
         pending = nil
         message = nil
+        blocked = nil
         request = UUID()
         return request
     }
@@ -170,18 +173,22 @@ struct StudioLibraryState {
         request == id && self.selection == selection
     }
 
-    mutating func finish(_ id: UUID, catalog: Catalog?, message: String? = nil) {
+    mutating func finish(_ id: UUID, catalog: Catalog?, message: String? = nil, blocked: StudioEnrollment? = nil) {
         guard request == id else { return }
         request = nil
         self.catalog = catalog
         self.message = message
+        self.blocked = blocked
     }
 }
 
 struct StudioLibraryView: View {
     @ObservedObject var model: AgentSettingsModel
+    /// 시트 안에 놓였을 때 그 시트를 닫는 동작. 시트가 떠 있는 동안에는 등록 화면이 열리지 않는다.
+    var closeSheet: (() -> Void)?
     @SettingsLocal private var query = ""
     @SettingsLocal private var library = StudioLibraryState()
+    @SettingsLocal private var openingDevices = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -194,6 +201,7 @@ struct StudioLibraryView: View {
                 Button("새로고침") { Task { await load() } }
             }
             if let message = library.message { Text(message).foregroundStyle(.secondary) }
+            if let blocked = library.blocked { StudioEnrollmentNotice(enrollment: blocked, open: openDevices) }
             if let catalog = library.catalog, catalog.profile == model.profile, library.selection == model.selection {
                 TextField("공유 패키지 이름·기능·서비스 검색", text: $query)
                     .textFieldStyle(.roundedBorder)
@@ -244,13 +252,22 @@ struct StudioLibraryView: View {
             if model.profile == nil { library = StudioLibraryState() }
             else { await load() }
         }
-        .onDisappear { library = StudioLibraryState() }
+        .onDisappear {
+            library = StudioLibraryState()
+            if openingDevices { model.openStudioDevices() }
+        }
         .alert(item: $library.pending) { change in
             Alert(title: Text("\(change.action.title)할까요?"),
                   message: Text(verbatim: change.details),
                   primaryButton: .default(Text(change.action.title)) { Task { await load(change) } },
                   secondaryButton: .cancel(Text("취소")))
         }
+    }
+
+    private func openDevices() {
+        guard let closeSheet else { return model.openStudioDevices() }
+        openingDevices = true
+        closeSheet()
     }
 
     private func load(_ change: StudioLibraryState.Change? = nil, includeRemote: Bool = false) async {
@@ -293,9 +310,9 @@ struct StudioLibraryView: View {
                 guard isCurrent() else { return }
                 library.finish(id, catalog: snapshot, message: message)
             }
-        } catch StudioConsentError.unavailable {
+        } catch StudioConsentError.notEnrolled(let enrollment) {
             guard isCurrent() else { return }
-            library.finish(id, catalog: library.catalog, message: "승인 중계를 사용할 수 없어 변경하지 못했어요.")
+            library.finish(id, catalog: library.catalog, blocked: enrollment)
         } catch {
             guard isCurrent() else { return }
             library.finish(id, catalog: nil, message: change == nil

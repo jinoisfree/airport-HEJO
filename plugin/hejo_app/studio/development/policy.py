@@ -8,13 +8,13 @@ import json
 from dataclasses import dataclass
 
 from ...constants import ATTACHMENT_MAX_BYTES, ATTACHMENT_MAX_IMAGES, PROFILE_NAME_PATTERN
-from ..consent import BRANCH, IDENTIFIER, OBJECT, PUSH_FIELDS, PUSH_TARGETS
+from ..consent import IDENTIFIER, PUSH_TARGETS
 from ..guard import require
 from ..service import NAME, matches
 
 TARGETS = PUSH_TARGETS
 COMMANDS = ("create", "list", "status", "message", "pause", "resume", "cancel", "compact",
-            "complete", "reopen", "prepare_push", "recheck", "access", "approve_scope", "seed", "caller", "apply",
+            "complete", "reopen", "prepare_push", "access", "approve_scope", "seed", "caller", "apply",
             "flow", "flow_options", "question", "lead", "lead_set", "proposal",
             "archive", "unarchive", "delete", "tab_create", "tab_stop", "image")
 # 보관(archive)된 작업이 받는 명령. 그 밖의 명령은 모두 409다.
@@ -65,7 +65,6 @@ _FIELDS = {
                {"model", "reasoning", "access", "images"}),
     "list": ({"command", "developer"}, set()),
     "status": ({"command", "job_id"}, {"tab"}),
-    "recheck": ({"command", "job_id"}, set()),
     "message": (_CONTROL | {"text"}, {"model", "reasoning", "access", "to", "tab", "images"}),
     **{name: (_CONTROL, set()) for name in
        ("pause", "resume", "cancel", "compact", "complete", "reopen", "prepare_push")},
@@ -86,7 +85,8 @@ _FIELDS = {
     "tab_create": (_CONTROL | {"prompt"}, {"title", "model", "reasoning", "images"}),
     "image": ({"command", "job_id", "image_id"}, {"tab"}),
     "tab_stop": (_CONTROL | {"tab"}, set()),
-    "push": (set(PUSH_FIELDS), set()),
+    # 푸시 승인(`/studio/approvals`). 명령 이름이 아니다. consent의 모양과 서명은 `DeviceConsent.verify`가 본다.
+    "approve": ({"approval_id"}, {"consent"}),
 }
 # 파일 범위와 격리 실행 명령. capabilities에는 넣지 않고(앱 실행 조정자·승인 카드가 보낸다) 여기서 따로 판정한다.
 SCOPE_COMMANDS = ("access", "approve_scope", "seed", "caller", "apply")
@@ -110,7 +110,7 @@ _BY_STATE = {
     "failed": ("status", "message", "cancel"),
     "unknown": ("status", "cancel"),
 }
-# 대화 모드(chat) 작업의 상태별 명령. 개발 세션·푸시 명령(compact, resume, prepare_push, recheck)은 없다.
+# 대화 모드(chat) 작업의 상태별 명령. 개발 세션·푸시 명령(compact, resume, prepare_push)은 없다.
 _CHAT_BY_STATE = {
     "running": ("status", "message", "pause", "cancel"),
     "waiting": ("status", "message", "complete", "cancel"),
@@ -119,7 +119,7 @@ _CHAT_BY_STATE = {
     "unknown": ("status", "cancel"),
 }
 # 정책 파일에서 대상이 빠져도 볼 수 있는 읽기 명령.
-_READ_ONLY = {"status", "recheck", "flow_options", "image"}
+_READ_ONLY = {"status", "flow_options", "image"}
 
 
 @dataclass(frozen=True)
@@ -137,19 +137,21 @@ def capabilities(job: dict) -> list[str]:
     개발팀장 작업(mode lead)은 발주 전(세션 없음)에는 팀장 대화 상태로 대화 모드 표를 쓰고, 발주 뒤에는 paseo 작업
     표에 팀장에게 말 걸기(message)를 늘 남긴다. 열린 팀장 제안이 있으면 proposal을 맨 뒤에 더한다.
 
-    보관된 작업은 status·unarchive와 가능한 경우 delete를 받는다. 보관되지 않은 작업은 기존 목록 뒤에 archive(푸시 실행·결과 확인
+    보관된 작업은 status·unarchive와 가능한 경우 delete를 받는다. 보관되지 않은 작업은 기존 목록 뒤에 archive(푸시 결과 확인
     중이 아닐 때), tab_create(소유 작업 공간 workspace가 있고 종료·푸시 확인 중이 아닐 때), tab_stop(화면 사전의 tabs가
-    둘 이상일 때)을 이 순서로 붙인다. 삭제 가능할 때만 delete를 마지막에 붙인다.
+    둘 이상일 때)을 이 순서로 붙인다. 삭제 가능할 때만 delete를 마지막에 붙인다. 푸시를 보내는 중에는 status만 받는다.
     """
     if job.get("archived"):
         return [c for c in ARCHIVED_COMMANDS if c != "delete" or job.get("deletable")]
+    if job.get("pushing"):
+        return ["status"]
     if job.get("mode") == "chat":
         result = list(_CHAT_BY_STATE.get(job["state"], ("status",)))
     elif job.get("mode") == "lead":
         result = _lead_capabilities(job)
     else:
         result = _develop_capabilities(job)
-    checking = job.get("push_state") == "unknown" or bool(job.get("pushing"))
+    checking = job.get("push_state") == "unknown"
     if not checking:
         result.append("archive")
     if (job.get("mode") != "chat" and job.get("workspace") and not checking
@@ -164,7 +166,7 @@ def capabilities(job: dict) -> list[str]:
 
 def _develop_capabilities(job: dict) -> list[str]:
     if job.get("push_state") == "unknown":
-        return [] if job.get("pushing") else ["status", "recheck"]
+        return ["status"]
     if job.get("session") is None and job["state"] not in ("completed", "cancelled"):
         return ["status", "cancel"]
     result = list(_BY_STATE.get(job["state"], ("status",)))
@@ -239,10 +241,6 @@ def check_shape(command: str, body: dict) -> None:
                     and "\x00" not in body[key])
     require(_optional(body.get("model"), r"[A-Za-z0-9][A-Za-z0-9._:/@-]{0,199}"))
     require(_optional(body.get("reasoning"), NAME))
-    if command == "push":
-        require(matches(body["remote"], NAME) and matches(body["branch"], BRANCH))
-        require(matches(body["commit"], OBJECT) and (body["base"] == "" or matches(body["base"], OBJECT)))
-        require(matches(body["checks_sha256"], r"[a-f0-9]{64}"))
     if "target" in body:
         require(isinstance(body["target"], str))
     if "access" in body:
@@ -329,7 +327,7 @@ def authorize(caller: Caller, job: dict | None, command: str, body: dict, target
     mode는 create에서만 쓴다(만들 작업의 방식). 기존 작업은 저장 행의 mode를 따른다.
     """
     require(isinstance(caller, Caller) and isinstance(caller.server_id, str) and caller.server_id, 403)
-    require(command in COMMANDS or command == "push")
+    require(command in COMMANDS or command == "approve")
     check_shape(command, body)
     if command == "list":
         require(body["developer"] in caller.profiles, 403)
@@ -382,9 +380,6 @@ def authorize(caller: Caller, job: dict | None, command: str, body: dict, target
     if command in FLOW_COMMANDS:
         # 개발 흐름은 runtime paseo 작업에만 있다(대화 모드·이전 격리 실행 작업은 409).
         require(not chat and job.get("runtime") == "paseo", 409)
-    if command == "push":
-        require(not chat, 409)
-        require(body["target"] == job["target"], 403)
     if command not in _READ_ONLY and not chat:
         require(job["target"] in TARGETS and job["target"] in targets, 403)
     if chat and command == "message":
@@ -405,9 +400,10 @@ def authorize(caller: Caller, job: dict | None, command: str, body: dict, target
         require(check_delete is not None, 409)
         check_delete(job)
         return
-    if command == "push":
-        # 최종 실행은 준비된 승인이 있고 세션이 유휴이며 결과 불명이 아닐 때만 판정한다.
+    if command == "approve":
+        # 최종 실행은 세션이 유휴이고 보내는 중이거나 결과를 모르는 푸시가 없을 때만 받는다. 세션을 읽지 못했으면 503이다.
         require(job.get("push_state") is None and not job.get("pushing"), 409)
+        require(job["state"] != "unknown", 503)
         require(job["state"] == "waiting", 409)
         return
     if command in SCOPE_COMMANDS:

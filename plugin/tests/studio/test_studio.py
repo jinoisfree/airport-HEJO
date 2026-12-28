@@ -1,24 +1,29 @@
 """AC4·AC8. 계약 예제와 임시 DB, 검증 기록·격리 실행 대역."""
 
 import base64
+import hashlib
 import json
 import os
 import socket
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from harness import DeviceKey
 
 from hejo_app.clock import SystemClock
 from hejo_app.errors import ApiError
 from hejo_app.store import Store
 from hejo_app.studio import StudioService, make_handler
 from hejo_app.studio.ipc import receive, send
-from hejo_app.studio import evidence, trust
+from hejo_app.studio import evidence
 from hejo_app.studio.bridge import _canonical, _digest
+from hejo_app.studio.device_check import Registry
+from hejo_app.studio.device_consent import DeviceConsent
 from hejo_app.studio.packages import LocalPackages
 
 
@@ -65,7 +70,7 @@ def published(studio, hermes_home, monkeypatch):
     folder = hermes_home / "session" / "Artifacts"
     folder.mkdir(mode=0o700, parents=True)
     records = {}
-    monkeypatch.setattr(trust, "_snapshot", lambda: (hermes_home, "fixture"))
+    monkeypatch.setattr(evidence, "_management", lambda: hermes_home)
     monkeypatch.setattr(evidence, "_read", lambda filename: _canonical(records[filename]))
     targets = {k: evidence.Target(k, f"example-{k}s", "private", "main", (), "/tmp/example") for k in ("tool", "skill")}
     monkeypatch.setattr(evidence, "load_targets", lambda root=None: targets)
@@ -130,6 +135,13 @@ def test_register_rechecks_withdrawn_approval_without_granting(studio, published
     denied(403, studio.register, manifest)
     assert studio.packages() == {"items": [manifest]}
     assert studio.store.scalar("SELECT COUNT(*) FROM studio_history") == 0
+
+
+def test_approval_changed_while_reading_the_install_is_refused(studio, published, monkeypatch):
+    manifest, _, _ = published("tool", "1.0.0")
+    monkeypatch.setattr(evidence, "load_manifest", Mock(side_effect=[manifest, dict(manifest, commit="a" * 40)]))
+    denied(403, studio.register, manifest)
+    assert studio.packages() == {"items": []}
 
 
 def test_verified_install_versions_and_withdrawal(studio, published):
@@ -233,6 +245,66 @@ def test_denied_writes_and_concurrency(studio):
     studio.consent = lambda *_: False
     denied(403, studio.change_grant, "atlas", dict(GRANT, action="revoke", revision=1))
     assert studio.grants("atlas") == example("grants-put")["response"]
+
+
+@pytest.fixture
+def device(studio, tmp_path):
+    """부여와 연결을 진짜 기기 서명으로만 바꿀 수 있게 한다. 등록부만 대역이다."""
+    key = DeviceKey(tmp_path)
+    registered = {key.id: key.key}
+    consent = DeviceConsent(registry=lambda: Registry(registered))
+    studio.consent = consent.verify
+
+    def sign(profile, operation, body):
+        change = json.dumps(dict(profile=profile, operation=operation, body=body), sort_keys=True, separators=(",", ":"))
+        return dict(body, consent=key.proof(consent.issue(), hashlib.sha256(change.encode()).hexdigest()))
+    return SimpleNamespace(sign=sign, registered=registered)
+
+
+def unsigned(body):
+    return {k: v for k, v in body.items() if k != "consent"}
+
+
+@pytest.mark.parametrize("operation", ["grants", "connections", "disconnect"])
+def test_change_needs_the_signature_of_that_exact_change(studio, device, operation):
+    studio.register(PACKAGE)
+    body, change, name = {
+        "grants": (unsigned(GRANT), studio.change_grant, "grants-put"),
+        "connections": (unsigned(CONNECT), studio.change_connection, "connections-put"),
+        "disconnect": (unsigned(DELETE), partial(studio.change_connection, revoke=True), "connections-delete"),
+    }[operation]
+    if operation == "disconnect":
+        studio.change_connection("atlas", device.sign("atlas", "connections", unsigned(CONNECT)))
+    before = studio.grants("atlas"), studio.connections("atlas")
+
+    def consent(*signed):
+        return dict(body, consent=device.sign(*signed)["consent"])
+
+    others = {"grants": unsigned(GRANT), "connections": unsigned(CONNECT), "disconnect": unsigned(DELETE)}
+    for refused in (body, dict(body, consent=None), example(name)["request"]["body"], consent("mira", operation, body),
+                    consent("atlas", operation, dict(body, revision=body["revision"] + 1)),
+                    *(consent("atlas", other, others[other]) for other in others.keys() - {operation})):
+        denied(403, change, "atlas", refused)
+    proof = device.sign("atlas", operation, body)["consent"]
+    for malformed in ("signature", {}, dict(proof, approved=True), dict(proof, signature=None)):
+        denied(422, change, "atlas", dict(body, consent=malformed))
+    key_id, public_key = device.registered.popitem()
+    denied(403, change, "atlas", dict(body, consent=proof))
+    device.registered[key_id] = public_key
+    denied(403, change, "atlas", dict(body, consent=proof))
+    assert (studio.grants("atlas"), studio.connections("atlas")) == before
+    assert change("atlas", device.sign("atlas", operation, body)) == example(name)["response"]
+
+
+def test_same_signed_request_changes_once(studio, device):
+    signed = device.sign("atlas", "connections", unsigned(CONNECT))
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(studio.change_connection, "atlas", signed) for _ in range(2)]
+    statuses = sorted(f.exception().status if f.exception() else 200 for f in futures)
+    assert statuses in ([200, 403], [200, 409])
+    assert studio.connections("atlas")["revision"] == 1
+    denied(409, studio.change_connection, "atlas", signed)
+    denied(403, studio.change_connection, "atlas", dict(signed, revision=1))
 
 
 def test_revoked_during_call(studio):

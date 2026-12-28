@@ -51,18 +51,29 @@ extension PluginClient {
     public func studioGrants(profile: String) async throws -> StudioList<StudioGrant> {
         try await core.getJSON(StudioList<StudioGrant>.self, path: studioPath(profile, "grants"))
     }
-    public func changeStudioGrant(profile: String, package: StudioPackage, action: String, revision: Int) async throws -> StudioList<StudioGrant> {
-        struct Body: Encodable { let kind, name, version, action: String; let revision: Int }
+    /// 서명에 쓸 일회 번호와 등록된 기기를 받는다. 등록됐는지도 이 응답으로 확인한다.
+    public func studioConsent() async throws -> StudioConsentTicket {
+        struct Body: Encodable {}
+        return try await core.sendJSON(StudioConsentTicket.self, method: "POST", path: "/studio/consent", body: Body())
+    }
+    /// consent는 같은 인자로 만든 `StudioConsent.Body.grant`의 서명이다. 없거나 맞지 않으면 서버가 403으로 거절한다.
+    public func changeStudioGrant(profile: String, package: StudioPackage, action: String, revision: Int,
+                                  consent: StudioConsentProof?) async throws -> StudioList<StudioGrant> {
+        struct Body: Encodable { let kind, name, version, action: String; let revision: Int; let consent: StudioConsentProof? }
         return try await core.sendJSON(StudioList<StudioGrant>.self, method: "PUT", path: studioPath(profile, "grants"),
-            body: Body(kind: package.kind, name: package.name, version: package.version, action: action, revision: revision))
+            body: Body(kind: package.kind, name: package.name, version: package.version, action: action, revision: revision,
+                       consent: consent))
     }
     public func studioConnections(profile: String) async throws -> StudioList<StudioConnection> {
         try await core.getJSON(StudioList<StudioConnection>.self, path: studioPath(profile, "connections"))
     }
-    public func changeStudioConnection(profile: String, service: String, scopes: [String]?, revision: Int) async throws -> StudioList<StudioConnection> {
-        struct Body: Encodable { let service: String; let scopes: [String]?; let revision: Int }
+    /// scopes가 nil이면 해제다. consent는 같은 인자로 만든 `StudioConsent.Body.connection`(해제는 `disconnection`)의 서명이다.
+    public func changeStudioConnection(profile: String, service: String, scopes: [String]?, revision: Int,
+                                       consent: StudioConsentProof?) async throws -> StudioList<StudioConnection> {
+        struct Body: Encodable { let service: String; let scopes: [String]?; let revision: Int; let consent: StudioConsentProof? }
         return try await core.sendJSON(StudioList<StudioConnection>.self, method: scopes == nil ? "DELETE" : "PUT",
-            path: studioPath(profile, "connections"), body: Body(service: service, scopes: scopes, revision: revision))
+            path: studioPath(profile, "connections"),
+            body: Body(service: service, scopes: scopes, revision: revision, consent: consent))
     }
 }
 
@@ -111,7 +122,7 @@ public struct StudioDevJob: Codable, Sendable, Hashable, Identifiable {
     public let model, reasoning: String?
     public let models: [StudioDevModel]
     public let usage: StudioDevUsage?
-    public let session, workflow, conflict: String?
+    public let session, workflow: String?
     /// develop(개발 세션) 또는 chat(개발 준비가 안 된 동안의 일반 대화). 이전 서버 응답에 없으면 develop이다.
     public let mode: String
     /// chat이면 연결된 일반 주제 id, develop이면 nil.
@@ -149,7 +160,7 @@ public struct StudioDevJob: Codable, Sendable, Hashable, Identifiable {
     public func can(_ command: String) -> Bool { capabilities.contains(command) }
     enum CodingKeys: String, CodingKey {
         case jobID = "job_id", requestID = "request_id", revision, developer, beneficiary, target, title, preview, state
-        case busy, completed, finished, capabilities, model, reasoning, models, usage, session, workflow, conflict, mode
+        case busy, completed, finished, capabilities, model, reasoning, models, usage, session, workflow, mode
         case topicID = "topic_id", access, scope, runtime, flow, flowNote = "flow_note", questions, lead, attention, recommendation, proposals
         case archived, tabs
         case updatedAt = "updated_at"
@@ -168,7 +179,6 @@ public struct StudioDevJob: Codable, Sendable, Hashable, Identifiable {
         models = try v.decode([StudioDevModel].self, forKey: .models)
         usage = try v.decodeIfPresent(StudioDevUsage.self, forKey: .usage)
         session = try v.decodeIfPresent(String.self, forKey: .session); workflow = try v.decodeIfPresent(String.self, forKey: .workflow)
-        conflict = try v.decodeIfPresent(String.self, forKey: .conflict)
         mode = try v.decodeIfPresent(String.self, forKey: .mode) ?? "develop"
         topicID = try v.decodeIfPresent(String.self, forKey: .topicID)
         access = try v.decodeIfPresent(String.self, forKey: .access) ?? "approve"
@@ -195,7 +205,7 @@ public struct StudioDevJob: Codable, Sendable, Hashable, Identifiable {
         try v.encode(busy, forKey: .busy); try v.encode(completed, forKey: .completed); try v.encode(capabilities, forKey: .capabilities)
         try v.encode(model, forKey: .model); try v.encode(reasoning, forKey: .reasoning); try v.encode(models, forKey: .models)
         try v.encode(usage, forKey: .usage); try v.encode(session, forKey: .session); try v.encode(workflow, forKey: .workflow)
-        try v.encode(conflict, forKey: .conflict); try v.encode(mode, forKey: .mode); try v.encode(topicID, forKey: .topicID)
+        try v.encode(mode, forKey: .mode); try v.encode(topicID, forKey: .topicID)
         try v.encode(access, forKey: .access); try v.encode(scope, forKey: .scope)
         try v.encode(runtime, forKey: .runtime); try v.encode(flow, forKey: .flow); try v.encode(flowNote, forKey: .flowNote)
         try v.encode(questions, forKey: .questions); try v.encode(lead, forKey: .lead)
@@ -571,23 +581,51 @@ public struct StudioDevCheck: Codable, Sendable, Hashable {
     public let name: String
     public let passed: Bool
 }
-/// prepare_push 응답의 검토 대상. 이 값 자체는 승인이 아니다.
+/// 푸시가 막힌 이유 하나. 409의 `details.reasons` 항목도 같은 모양이다. 문장은 서버가 만들고 code는 화면에 보이지 않는다.
+public struct StudioDevPushReason: Codable, Sendable, Hashable {
+    /// title은 무엇이 막혔는지, action은 사용자가 할 일이다.
+    public let code, title, action: String
+    /// 그 Paseo 대화에 붙여 넣을 문장.
+    public let say: String?
+    public func encode(to encoder: Encoder) throws {
+        var v = encoder.container(keyedBy: CodingKeys.self)
+        try v.encode(code, forKey: .code); try v.encode(title, forKey: .title)
+        try v.encode(action, forKey: .action); try v.encode(say, forKey: .say)
+    }
+}
+/// prepare_push 응답의 검토 대상(계약 6절 **푸시 검토**). 이 값 자체는 승인이 아니다.
 public struct StudioDevPush: Codable, Sendable, Hashable {
-    public let approvalID, target, remote, branch, commit, base: String
+    public let target, remote, branch: String
+    /// commit은 못 읽으면, base는 기준이 없으면 nil이다.
+    public let commit, base: String?
     public let files: [String]
     public let summary: String
     public let checks: [StudioDevCheck]
     public let checksSHA256: String
     public let conflicts: [String]
-    public let expiresAt: String
+    public let reasons: [StudioDevPushReason]
+    /// 서명할 기록. conflicts가 비고 checks가 모두 통과할 때만 있다. 기기 등록에 관한 reasons는 기록이 있어도 올 수 있다.
+    public let approval: StudioApproval?
+    public let expiresAt: String?
     enum CodingKeys: String, CodingKey {
-        case approvalID = "approval_id", target, remote, branch, commit, base, files, summary, checks
-        case checksSHA256 = "checks_sha256", conflicts, expiresAt = "expires_at"
+        case target, remote, branch, commit, base, files, summary, checks
+        case checksSHA256 = "checks_sha256", conflicts, reasons, approval, expiresAt = "expires_at"
+    }
+    public func encode(to encoder: Encoder) throws {
+        var v = encoder.container(keyedBy: CodingKeys.self)
+        try v.encode(target, forKey: .target); try v.encode(remote, forKey: .remote); try v.encode(branch, forKey: .branch)
+        try v.encode(commit, forKey: .commit); try v.encode(base, forKey: .base); try v.encode(files, forKey: .files)
+        try v.encode(summary, forKey: .summary); try v.encode(checks, forKey: .checks)
+        try v.encode(checksSHA256, forKey: .checksSHA256); try v.encode(conflicts, forKey: .conflicts)
+        try v.encode(reasons, forKey: .reasons); try v.encode(approval, forKey: .approval)
+        try v.encode(expiresAt, forKey: .expiresAt)
     }
 }
 public struct StudioDevPushState: Codable, Sendable, Hashable {
-    public let state: String          // pushed, not_pushed, unknown
+    /// pushed 또는 unknown. 모르는 값은 unknown과 같이 다룬다.
+    public let state: String
     public let commit: String?
+    public var isPushed: Bool { state == "pushed" }
 }
 public struct StudioDevPrepared: Codable, Sendable { public let job: StudioDevJob; public let push: StudioDevPush }
 public struct StudioDevJobBox: Codable, Sendable { public let job: StudioDevJob }
@@ -736,8 +774,9 @@ extension PluginClient {
         body.tab = tab
         return try await studioJob(JobBox.self, body).job
     }
-    private func studioJob<T: Decodable>(_ type: T.Type, _ body: JobCommand) async throws -> T {
-        try await core.sendJSON(type, method: "POST", path: "/studio/jobs", body: body)
+    private func studioJob<T: Decodable>(_ type: T.Type, _ body: JobCommand,
+                                         timeout: TimeInterval = HTTPCore.requestTimeout) async throws -> T {
+        try await core.sendJSON(type, method: "POST", path: "/studio/jobs", body: body, timeout: timeout)
     }
     public func createStudioJob(requestID: String, developer: String, beneficiary: String, target: String, title: String,
                                 prompt: String, model: String?, reasoning: String?, access: String? = nil,
@@ -824,24 +863,21 @@ extension PluginClient {
         let body = JobCommand(command: "delete", requestID: requestID, jobID: jobID, revision: revision)
         return try await studioJob(DeletedResource.self, body).confirmedDeletion(of: jobID)
     }
+    /// 푸시 검토와 승인은 서버가 원격을 새로 읽는다(한 번에 최대 20초). 그 답을 기다린다.
+    static let studioPushTimeout: TimeInterval = 60
     public func prepareStudioJobPush(requestID: String, jobID: String, revision: Int) async throws -> StudioDevPrepared {
-        try await studioJob(StudioDevPrepared.self, JobCommand(command: "prepare_push", requestID: requestID, jobID: jobID, revision: revision))
+        try await studioJob(StudioDevPrepared.self, JobCommand(command: "prepare_push", requestID: requestID, jobID: jobID, revision: revision),
+                            timeout: Self.studioPushTimeout)
     }
-    public func recheckStudioJobPush(jobID: String) async throws -> StudioDevPushResult {
-        try await studioJob(StudioDevPushResult.self, JobCommand(command: "recheck", jobID: jobID))
-    }
-    /// 승인 여부를 보내지 않는다. 서버가 같은 값의 지문을 사용자 확인 일회 동의에서 소비해야만 실행된다.
-    public func confirmStudioJobPush(requestID: String, jobID: String, revision: Int, push: StudioDevPush) async throws -> StudioDevPushResult {
+    /// 보여 준 푸시 승인을 한 번 실행한다. 푸시 내용은 보내지 않는다. 서버가 저장된 기록으로 서명을 확인한다.
+    /// 다시 보내지 않는다. 응답을 받지 못했거나 결과가 unknown이면 부르는 쪽이 status로 확인한다.
+    public func approveStudioPush(approvalID: String, consent: StudioConsentProof) async throws -> StudioDevPushResult {
         struct Body: Encodable {
-            let requestID, jobID: String; let revision: Int
-            let approvalID, target, remote, branch, commit, base, checksSHA256: String
-            enum CodingKeys: String, CodingKey {
-                case requestID = "request_id", jobID = "job_id", revision, approvalID = "approval_id", target, remote, branch, commit, base
-                case checksSHA256 = "checks_sha256"
-            }
+            let approvalID: String
+            let consent: StudioConsentProof
+            enum CodingKeys: String, CodingKey { case approvalID = "approval_id", consent }
         }
-        return try await core.sendJSON(StudioDevPushResult.self, method: "POST", path: "/studio/jobs/push",
-            body: Body(requestID: requestID, jobID: jobID, revision: revision, approvalID: push.approvalID, target: push.target,
-                       remote: push.remote, branch: push.branch, commit: push.commit, base: push.base, checksSHA256: push.checksSHA256))
+        return try await core.sendJSON(StudioDevPushResult.self, method: "POST", path: "/studio/approvals",
+            body: Body(approvalID: approvalID, consent: consent), timeout: Self.studioPushTimeout)
     }
 }

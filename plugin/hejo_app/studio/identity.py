@@ -8,17 +8,13 @@ from .guard import require
 from .ipc import AuditTokenPolicy
 
 
-def _matches(token, cdhash, *, leaf_hash=None):
+def _matches(token, cdhash):
     """Security.framework의 동적 코드 확인. PID로 다시 조회하지 않는다."""
     if sys.platform != "darwin" or type(token) is not bytes or len(token) != 32:
         return False
     if not isinstance(cdhash, str) or not re.fullmatch("[a-f0-9]{40}", cdhash):
         return False
     expression = f'cdhash H"{cdhash}"'
-    if leaf_hash is not None:
-        if not isinstance(leaf_hash, str) or not re.fullmatch("[a-f0-9]{40}", leaf_hash):
-            return False
-        expression += f' and identifier "app.hejo.HEJO" and certificate leaf = H"{leaf_hash}"'
     cf = c.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
     sec = c.CDLL("/System/Library/Frameworks/Security.framework/Security")
     ptr, flags = c.c_void_p, c.c_uint32

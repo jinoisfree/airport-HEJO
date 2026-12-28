@@ -29,7 +29,8 @@ import Testing
         private let host: NSView
 
         init(hosted: Bool, job: StudioDevJob = HostedStudioChatTests.leadJob(), width: CGFloat = HostedStudioChatTests.narrow,
-             leadName: String? = nil, prepare: (FakeStudioSessionClient) async -> Void = { _ in }) async {
+             leadName: String? = nil, push: any PushReviewClient = FakePushReviewClient(),
+             prepare: (FakeStudioSessionClient) async -> Void = { _ in }) async {
             if !NSApplication.shared.isRunning { NSApplication.shared.finishLaunching() }
             let api = FakeSettingsAPI(configs: ["dev": FakeSettingsAPI.sampleConfig(), "helper": FakeSettingsAPI.sampleConfig()])
             if let leadName {
@@ -45,7 +46,7 @@ import Testing
             await prepare(fake)
             workspace = StudioWorkspaceModel(client: fake)
             await workspace.configure(developer: "dev", server: "server-1")
-            let view = StudioWorkspaceChat(model: settings, workspace: workspace, push: FakePushReviewClient(), hire: nil,
+            let view = StudioWorkspaceChat(model: settings, workspace: workspace, push: push, hire: nil,
                                            leadProfile: "dev", hosted: hosted)
                 .environment(\.palette, TerminalPalette.make(isDark: true))
                 .environment(\.hejoReduceMotion, true)
@@ -116,6 +117,51 @@ import Testing
         #expect(!nodes.contains { $0.identifier == "studio.developer.pinned" })     // 담당(helper)이 팀장이 아니다
         let plain = StudioWorkspaceChat(model: chat.settings, workspace: chat.workspace, push: FakePushReviewClient())
         #expect(!plain.hosted)
+    }
+
+    /// 시트가 떠 있는 동안에는 설정 화면이 열리지 않는다. 검토 창을 닫은 뒤에 연다.
+    @Test func registrationOpensAfterTheReviewSheetCloses() async throws {
+        let job = Self.leadJob()
+        let review = StudioPushReview(job: job, push: PushFixtures.push(), enrollment: .notRegistered, serverID: "server-1")
+        let chat = await Host(hosted: true, job: job, push: StaticPushClient(review: review))
+        defer { chat.close() }
+        var sheetWhenOpened: [Bool] = []
+        chat.settings.openStudioDevices = { [weak window = chat.window] in sheetWhenOpened.append(window?.attachedSheet != nil) }
+        chat.workspace.openPushReview()
+        try #require(await waitUntil(timeout: .seconds(10)) { chat.has("studio.enrollment.open") })
+        // 시험이 시트 창을 붙잡고 있으면 닫혀도 내용이 사라지지 않는다. 누르는 동안에만 갖는다.
+        func press() async throws {
+            let sheet = try #require(chat.window.attachedSheet)
+            await RowInteraction.click(sheet, try #require(RowInteraction.find(chat.window, identifier: "studio.enrollment.open").first))
+        }
+        for _ in 0..<3 where chat.workspace.reviewing != nil {
+            // 시트가 다 내려온 뒤 누른다.
+            try await Task.sleep(for: .milliseconds(400))
+            try await press()
+            _ = await waitUntil(timeout: .seconds(3)) { chat.workspace.reviewing == nil }
+        }
+        #expect(await waitUntil(timeout: .seconds(10)) { !sheetWhenOpened.isEmpty })
+        #expect(sheetWhenOpened == [false])
+    }
+
+    @Test func manyReasonsDoNotPushTheButtonsOutOfTheReviewSheet() async throws {
+        let job = Self.leadJob(), reason = PushFixtures.object(try PushFixtures.reason("remote_moved"))
+        let push = PushFixtures.push(approval: nil, conflicts: ["remote_moved"], reasons: Array(repeating: reason, count: 8))
+        let review = StudioPushReview(job: job, push: push, enrollment: .ready, serverID: "server-1")
+        let chat = await Host(hosted: true, job: job, push: StaticPushClient(review: review, delay: .milliseconds(800)))
+        defer { chat.close() }
+        chat.workspace.openPushReview()
+        // 작은 창이 먼저 뜬 뒤 내용이 온다.
+        try #require(await waitUntil(timeout: .seconds(10)) { chat.window.attachedSheet != nil })
+        #expect(!chat.has("studio.push.copy"))
+        try #require(await waitUntil(timeout: .seconds(10)) { chat.has("studio.push.copy") })
+        try await Task.sleep(for: .milliseconds(400))
+        let sheet = try #require(chat.window.attachedSheet)
+        #expect((400...700).contains(sheet.frame.height), "\(sheet.frame)")
+        for id in ["studio.push.close", "studio.push.approve"] {
+            let button = try #require(RowInteraction.find(chat.window, identifier: id).first)
+            #expect(sheet.frame.contains(button.frame), "\(id) \(button.frame) \(sheet.frame)")
+        }
     }
 
     @Test(arguments: [true, false])

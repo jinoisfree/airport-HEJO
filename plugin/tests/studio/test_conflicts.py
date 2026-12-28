@@ -6,6 +6,8 @@ import subprocess
 import pytest
 
 from hejo_app.studio.conflicts import inspect
+from hejo_app.studio.development import git as reads
+from hejo_app.studio.development import remote as remotes
 
 IDENTITY = ("-c", "user.name=Test", "-c", "user.email=user@example.com",
             "-c", "init.defaultBranch=main", "-c", "commit.gpgsign=false")
@@ -16,6 +18,7 @@ def git_env(tmp_path, monkeypatch):
     for key in list(os.environ):
         if key.startswith("GIT_"):
             monkeypatch.delenv(key)
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")
@@ -229,3 +232,113 @@ def test_deterministic_multiple(setup):
     assert first == ["outside_paths", "remote_unknown", "shared_checkout",
                      "uncommitted_changes", "wrong_branch"]
     assert run(setup, branch="other", others=[str(work)]) == first
+
+
+# ---- 승인할 커밋(commit)을 준 검사 ----
+
+@pytest.fixture(params=["branch", "detached"])
+def moved(setup, request):
+    """작업 사본은 main이 아닌 곳에서 승인할 커밋에 있고, 로컬 main은 허용 경로 밖을 바꾼 다른 커밋을 가리킨다."""
+    work = setup["work"]
+    git(work, "checkout", "-q", "-b", "elsewhere", setup["base"])
+    commit(work, {"docs/readme.txt": "elsewhere\n"}, "elsewhere")
+    git(work, "checkout", "-q", *(["-b", "job"] if request.param == "branch" else ["--detach"]), setup["head"])
+    git(work, "branch", "-q", "-f", "main", "elsewhere")
+    return setup
+
+
+def approve(s, **kw):
+    return run(s, **{"commit": s["head"], **kw})
+
+
+def test_commit_is_judged_whatever_the_branches_are(moved):
+    assert run(moved) == ["wrong_branch"]
+    assert approve(moved) == []
+    git(moved["work"], "branch", "-q", "-D", "main")
+    assert approve(moved) == []
+
+
+def test_head_is_read_from_the_checkout_unless_a_branch_is_given(moved):
+    work = str(moved["work"])
+    assert reads.head(work) == moved["head"]
+    assert reads.head(work, "main") == git(work, "rev-parse", "elsewhere")
+    assert reads.head(work, "nowhere") is None
+
+
+def test_commit_head_moved(moved):
+    """승인 뒤에 더한 커밋은 검사 대상이 아니다. 그 내용이 아니라 달라졌다는 것만 알린다."""
+    commit(moved["work"], {"docs/readme.txt": "later\n"}, "later")
+    assert approve(moved) == ["head_moved"]
+
+
+@pytest.mark.parametrize("bad", ["f" * 40, "HEAD", "main", "--all", ""])
+def test_commit_must_be_the_full_hash_of_head(moved, bad):
+    assert "head_moved" in approve(moved, commit=bad)
+
+
+def test_commit_uncommitted_changes(moved):
+    (moved["work"] / "src" / "app.py").write_text("dirty\n")
+    assert approve(moved) == ["uncommitted_changes"]
+
+
+def test_commit_outside_paths(moved):
+    outside = commit(moved["work"], {"docs/readme.txt": "changed\n"}, "outside")
+    assert approve(moved, commit=outside) == ["outside_paths"]
+    assert approve(moved, commit=outside, paths=("src", "docs")) == []
+
+
+def test_commit_shared_checkout(moved):
+    assert approve(moved, others=[str(moved["work"])]) == ["shared_checkout"]
+
+
+def test_commit_not_a_repository(moved):
+    assert approve(moved, checkout=str(moved["work"] / "src")) == ["not_a_repository"]
+
+
+def test_commit_without_new_commits(moved):
+    git(moved["work"], "checkout", "-q", "--detach", moved["base"])
+    assert approve(moved, commit=moved["base"]) == ["no_changes"]
+    assert "no_changes" not in run(moved)
+
+
+def test_commit_not_built_on_the_base(moved):
+    """기준이 원격에 있는데 승인할 커밋이 그 기준 위에 있지 않다."""
+    work = moved["work"]
+    git(work, "push", "-q", "origin", "elsewhere:main")
+    assert approve(moved, base=git(work, "rev-parse", "elsewhere")) == ["base_moved"]
+
+
+def test_commit_remote_moved(moved):
+    second = moved["tmp"] / "second"
+    git(moved["tmp"], "clone", "-q", str(moved["remote"]), str(second))
+    ahead = commit(second, {"src/other.py": "x\n"}, "ahead")
+    git(second, "push", "-q", "origin", "main")
+    assert remotes.read(str(moved["work"]), "main") == ahead
+    assert approve(moved) == ["remote_moved"]
+
+
+def test_commit_remote_unknown(moved):
+    """한 번도 읽지 못한 원격이다. 읽은 적이 있으면 `remote.read`의 None으로만 알 수 있다."""
+    work = moved["work"]
+    git(work, "remote", "set-url", "origin", str(moved["tmp"] / "gone.git"))
+    git(work, "update-ref", "-d", "refs/remotes/origin/main")
+    assert remotes.read(str(work), "main") is None
+    assert approve(moved) == ["remote_unknown"]
+    assert approve(moved, branch="-bad") == ["remote_unknown"]
+
+
+def test_commit_remote_branch_deleted(moved):
+    """원격에서 지워진 브랜치를 낡은 추적 참조로 통과시키지 않는다."""
+    git(moved["remote"], "update-ref", "-d", "refs/heads/main")
+    assert remotes.read(str(moved["work"]), "main") == ""
+    assert approve(moved) == ["remote_unknown"]
+
+
+def test_commit_first_commit_of_an_empty_remote(tmp_path):
+    remote, work = tmp_path / "empty.git", tmp_path / "fresh"
+    git(tmp_path, "init", "-q", "--bare", str(remote))
+    git(tmp_path, "clone", "-q", str(remote), str(work))
+    first = commit(work, {"src/app.py": "first\n"}, "first")
+    git(work, "checkout", "-q", "--detach")
+    assert remotes.read(str(work), "main") == ""
+    assert inspect(str(work), "main", None, ("src",), commit=first) == []

@@ -1,16 +1,45 @@
-"""임시 설치 사본과 실제 로컬 소켓을 쓰고 신원과 승인 서비스만 대역으로 둔다."""
+"""임시 설치 사본과 실제 로컬 소켓을 쓰고 신원과 기기 등록부만 대역으로 둔다."""
 import base64
 import hashlib
 import json
 import os
+import re
+import socket
+import subprocess
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import pytest
-from harness import async_test, make_env
+from harness import DeviceKey, async_test, make_env
 from hejo_app.errors import ApiError
 from hejo_app.studio.bridge import StudioBridge
-from hejo_app.studio.ipc import StudioListener, UnixRelay, receive, send
+from hejo_app.studio.device_check import Registry
+from hejo_app.studio.device_consent import DeviceConsent
+from hejo_app.studio.identity import pinned_peer
+from hejo_app.studio.ipc import StudioListener, UnixRelay, peer, receive, send
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Security.framework 필요")
+def test_code_and_instance_must_both_match():
+    """실제 서명과 소켓으로 도구 헬퍼의 신원 확인을 본다. 신뢰 기준은 시험 프로세스에 한정한다."""
+    result = subprocess.run(["/usr/bin/codesign", "-dv", "--verbose=4", os.path.realpath(sys.executable)],
+                            capture_output=True, text=True, check=True)
+    digest = re.search(r"(?m)^CDHash=([a-f0-9]{40})$", result.stderr)[1]
+    with TemporaryDirectory(dir="/tmp") as tmp, socket.socket(socket.AF_UNIX) as server:
+        path = tmp + "/fixture.sock"
+        server.bind(path)
+        server.listen()
+        with socket.socket(socket.AF_UNIX) as client:
+            client.connect(path)
+            with server.accept()[0] as sock:
+                token = sock.getsockopt(0, 6, 32)
+                assert peer(sock, pinned_peer(token, digest, profile="atlas")) == "atlas"
+                changed = token[:-1] + bytes([token[-1] ^ 1])
+                for policy in (pinned_peer(changed, digest), pinned_peer(token, "0" * 40)):
+                    with pytest.raises(ApiError) as exc:
+                        peer(sock, policy)
+                    assert exc.value.status == 403
 
 
 class Helper:
@@ -27,7 +56,6 @@ class Helper:
         self.path.write_bytes(data)
         self.path.chmod(0o400)
         self.manifest = dict(metadata, sha256=sha, commit="c" * 40)
-        self.permits = set()
         self.approved = True
         self.repo = f"example-{kind}s"
 
@@ -37,10 +65,6 @@ class Helper:
             result = dict(approved=self.approved, repository=self.repo, manifest=self.manifest, private=True,
                           commit=self.manifest["commit"], sha256=self.manifest["sha256"],
                           checks=dict(privacy=True, history=True, tests=True, review=True))
-        elif request["action"] == "consume-consent":
-            digest = request["payload"]["sha256"]
-            result = dict(consumed=digest if digest in self.permits else None)
-            self.permits.discard(digest)
         else:
             job = request["payload"]
             result = dict(id=job["id"], commit=job["commit"], sha256=job["sha256"], output="done",
@@ -49,7 +73,7 @@ class Helper:
 
 
 @async_test
-async def test_bound_skill_and_explicit_consent(hermes_home, monkeypatch):
+async def test_bound_skill_and_signed_grant(hermes_home, tmp_path, monkeypatch):
     from hejo_app.studio import evidence
     targets = {k: evidence.Target(k, f"example-{k}s", "private", "main", (), "/tmp/example") for k in ("tool", "skill")}
     monkeypatch.setattr(evidence, "load_targets", lambda root=None: targets)
@@ -64,6 +88,9 @@ async def test_bound_skill_and_explicit_consent(hermes_home, monkeypatch):
                 env.fake.add_profile("atlas", "Atlas")
                 env.runtime.attach_studio(bridge)
                 studio = env.runtime.service.studio
+                key = DeviceKey(tmp_path)
+                consent = DeviceConsent(registry=lambda: Registry({key.id: key.key}))
+                studio.consent = consent.verify
                 with pytest.raises(RuntimeError):
                     env.runtime.attach_studio(bridge)
                 helper.approved = False
@@ -76,11 +103,10 @@ async def test_bound_skill_and_explicit_consent(hermes_home, monkeypatch):
                 body = dict(action="grant", kind="skill", name="demo", version="1.0.0", revision=0)
                 url = "/agents/atlas/studio/grants"
                 assert (await env.put(url, body)).status_code == 403
-                data = dict(body=body, operation="grants", profile="atlas")
-                helper.permits.add(hashlib.sha256(json.dumps(data, sort_keys=True, separators=(",", ":")).encode()).hexdigest())
-                assert (await env.put(url, body)).status_code == 200
-                assert not helper.permits
-                assert (await env.put(url, body)).status_code == 409
+                data = json.dumps(dict(body=body, operation="grants", profile="atlas"), sort_keys=True, separators=(",", ":"))
+                signed_body = dict(body, consent=key.proof(consent.issue(), hashlib.sha256(data.encode()).hexdigest()))
+                assert (await env.put(url, signed_body)).status_code == 200
+                assert (await env.put(url, signed_body)).status_code == 409
                 store = env.runtime.store
                 store.run("INSERT INTO projects(id,name,created_at,updated_at) VALUES ('p','p','t','t')")
                 store.run("INSERT INTO topics(id,project_id,flight_no,title,created_at,updated_at) VALUES ('t','p',1,'x','t','t')")

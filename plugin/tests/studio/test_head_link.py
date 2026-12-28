@@ -19,7 +19,8 @@ from hejo_app.studio.development import lead as leads
 from hejo_app.studio.development.basesync import REASONS
 from hejo_app.studio.paseo import PaseoUnavailable
 from test_development_lead import (  # noqa: F401 (env는 fixture)
-    CHOICE, FOLLOW, LEAD, ME, WORKFLOW, Chat, Native, create, command, denied, designate, env, git, order, raw_view, run, status,
+    CHOICE, FOLLOW, LEAD, ME, Chat, Native, create, denied, designate, env, git, managed, order, origin, push_plugin, raw_view,
+    reported, run, send_commit, status,
 )
 
 SERVER = ME.server_id
@@ -77,7 +78,7 @@ def dev(env):  # noqa: F811
     env.targets["public"] = SimpleNamespace(key="public", repository="example-public-repository", visibility="public",
                                             branch="main", paths=("src",), checkout=str(env.repo))
     env.chat = HeadChat(env.clock)
-    env.told, env.bases, env.base_error = [], [], None
+    env.told, env.seen, env.bases, env.base_error = [], [], [], None
 
     def notify(head_topic_id):
         # 잠금 밖·커밋 뒤에 불린다: 다른 연결이 바로 쓸 수 있고 이미 바뀐 값이 보인다.
@@ -86,6 +87,7 @@ def dev(env):  # noqa: F811
             db.execute("BEGIN IMMEDIATE")
             db.execute("ROLLBACK")
         env.told.append(head_topic_id)
+        env.seen.append(values(env, head_topic_id))                           # 그때 화면에 보이는 값
 
     def base_sync(target, busy):
         env.bases.append((target.key, busy))
@@ -93,7 +95,7 @@ def dev(env):  # noqa: F811
             raise env.base_error
         return "current"
 
-    env.options = dict(chat=env.chat, notify=notify, base_sync=base_sync, consent=lambda *a: True)
+    env.options = dict(chat=env.chat, notify=notify, base_sync=base_sync)
     env.service = env.make(**env.options)
     designate(env)
     return env
@@ -741,66 +743,72 @@ def test_devroom_create_errors_carry_no_head_mark(dev, spoil, code):
 
 # ---- AC-23 푸시 완료 ----
 
-PUSH_ID = "00000000-0000-4000-8000-000000000001"
-
-
-def managed(env, state):
-    return {"id": PUSH_ID, "workflowId": WORKFLOW, "epoch": 1, "state": state, "createdAt": "t", "updatedAt": "t",
-            "approvedAt": None, "error": "", "targets": [
-                {"repository": str(env.repo), "remote": "origin", "branch": "main",
-                 "commit": git(env.repo, "rev-parse", "HEAD"), "remoteUrl": "https://example.com/tools.git",
-                 "exitCode": None, "verified": None, "alreadyIncluded": False}]}
-
-
-def pushed(env, path):
-    """짝인 작업의 푸시를 세 경로(앱의 푸시, 바깥 푸시 반영, 결과 불명 뒤 확인) 중 하나로 끝낸다."""
-    building(env)
+def built(env):
+    """임시 원격이 있는 작업 사본에 개발이 커밋 하나를 남겼다. 흐름이 보고할 푸시 대상을 돌려준다."""
+    origin(env.repo)
     (env.repo / "src").mkdir()
     (env.repo / "src/tool.py").write_text("print('ok')\n")
     git(env.repo, "add", "src/tool.py")
     git(env.repo, "commit", "-q", "-m", "tool")
-    if path == "outside":
-        env.connector.raw["managedPush"] = managed(env, "pushed")
-        env.service.tick()
-        return
+    return reported(env.repo, git(env.repo, "rev-parse", "HEAD"))
 
-    def invoke(method, payload):
-        if method == "workflow.push-execute" and path == "recheck":
-            raise PaseoUnavailable("lost", code="timeout")
-        env.connector.raw["managedPush"] = managed(env, "prepared" if method == "workflow.push-prepare" else "pushed")
-        return env.connector.raw["managedPush"]
 
-    env.connector.flow_invoke = invoke
-    ready = run(env, job_of(env), "prepare_push", "req_prep")
+def push_outside(raw):
+    """사용자가 Paseo 앱에서 올렸다."""
+    send_commit(*raw["pushTargets"])
+    raw.update(managedPush=managed(raw, "pushed"), progress="pushed")
+
+
+def pushed(env, path):
+    """짝인 작업의 푸시를 세 경로(앱의 승인, 바깥 푸시, 답을 잃고 나중에 확인된 승인) 중 하나로 끝낸다."""
+    building(env, pushTargets=built(env))
+    raw = env.connector.raw
+
+    def lost(payload):
+        raw["managedPush"]["state"] = "running"
+        raise PaseoUnavailable("lost", code="timeout")
+
+    env.connector.replies = push_plugin(lambda _: raw)
+    if path == "late":
+        env.connector.replies["workflow.push-execute"] = lost
     env.service.tick()
     assert values(env)["stage"] == "push"
-    env.told.clear()
-    push, job = ready["push"], ready["job"]
-    result = env.service.push(ME, dict(
-        request_id="push_1", job_id=job["job_id"], revision=job["revision"],
-        **{k: push[k] for k in ("approval_id", "target", "remote", "branch", "commit", "base", "checks_sha256")}))
-    if path == "recheck":
-        assert result["push"]["state"] == "unknown" and values(env)["status"] != "departed"
-        env.told.clear()
-        command(env, dict(command="recheck", job_id=job["job_id"]))
+    if path != "outside":
+        approval = run(env, job_of(env), "prepare_push", "req_prep")["push"]["approval"]
+        env.told.clear(), env.seen.clear()
+        result = env.service.approve(ME, {"approval_id": approval["approval_id"], "consent": {}})
+        assert result["push"]["state"] == ("pushed" if path == "app" else "unknown")
+    if path == "late":
+        env.clock[0] += 60
+        env.service.tick()
+        assert values(env)["status"] != "departed"                            # 원격에 없으면 아직이다
+    if path != "app":
+        push_outside(raw)                                                     # late는 답을 잃은 푸시가 실제로는 올라갔다
+        env.told.clear(), env.seen.clear()
+        env.clock[0] += 60
+        env.service.tick()
 
 
-@pytest.mark.parametrize("path", ["app", "outside", "recheck"])
+@pytest.mark.parametrize("path", ["app", "outside", "late"])
 def test_push_success_lands_at_once_and_reopening_takes_off_again(dev, path):
     start(dev)
     place(dev, job_of(dev))
     dev.service.tick()
     dev.told.clear()
     pushed(dev, path)
+    unread = {"attention": None, "stage": "build", "status": "boarding", "hold": None}
     landed = {"attention": None, "stage": "landed", "status": "departed", "hold": None}
-    assert values(dev) == landed and dev.told == [HEAD] and waits(dev) == []
+    # 값이 바뀔 때마다 한 번이다. 감시가 확인하는 푸시는 한 주기에 값이 둘이다: 흐름의 푸시 단계가 끝나고, 원격에서 확인되면 반영이다.
+    seen = [landed] if path == "app" else [unread, landed]
+    assert values(dev) == landed and dev.seen == seen and waits(dev) == []
     dev.service.tick()
-    assert values(dev) == landed and dev.told == [HEAD]
+    assert values(dev) == landed and dev.seen == seen and dev.told == [HEAD] * len(seen)
     assert listed(dev)[0]["status"] == "departed"
     assert tell(dev, origin="msg_more")["reopened"] is True
     assert dev.connector.raw["managedPush"]["state"] == "pushed"              # 흐름에는 옛 pushed가 남아 있다
     for _ in range(2):
         assert values(dev) == {"attention": None, "stage": "build", "status": "boarding", "hold": None}
+        dev.clock[0] += 60
         dev.service.tick()
 
 
@@ -1347,7 +1355,9 @@ def ended(env, **changes):
 
 def land(env, topic):
     """Paseo 앱에서 푸시까지 끝냈다."""
-    work(env, topic).raw.update(startChoice=CHOICE, phase="execute", managedPush=managed(env, "pushed"))
+    raw = work(env, topic).raw
+    raw.update(startChoice=CHOICE, phase="execute", pushTargets=built(env))
+    push_outside(raw)
     env.service.tick()
 
 

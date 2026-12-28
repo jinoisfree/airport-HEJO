@@ -11,13 +11,15 @@ from types import SimpleNamespace
 import pytest
 
 from hejo_app.errors import ApiError
-from hejo_app.studio.consent import OneTimeConsent, fingerprint
+from hejo_app.studio import conflicts
 from hejo_app.studio.development import Caller, JobService
+from test_development_flow import Mac, disconnect
+from test_development_lead import landed, origin, send_commit
 
 EXAMPLES = Path(__file__).resolve().parents[3] / "docs/api-examples/plugin"
 CREATE = json.loads((EXAMPLES / "studio-jobs-post-ok.json").read_text())["request"]["body"]
 JOB_KEYS = set(json.loads((EXAMPLES / "studio-jobs-post-ok.json").read_text())["response"]["job"])
-PUSH_KEYS = set(json.loads((EXAMPLES / "studio-jobs-push-post-ok.json").read_text())["request"]["body"])
+PUSH = json.loads((EXAMPLES / "studio-jobs-post-prepare-push.json").read_text())["response"]["push"]
 SECRET = "fake-secret-marker-0001"
 REPOSITORY = "example-tools-repository"
 DEV = Caller("server-a", frozenset({"dev"}))
@@ -106,25 +108,21 @@ def env(tmp_path):
     repo.mkdir(parents=True)
     git(repo, "init", "-q", "-b", "main")
     base = commit(repo, "README.md", "base\n")
-    state = SimpleNamespace(repo=repo, base=base, conflicts=[], recheck=[], pushes=[], push_result="pushed",
-                            store=OneTimeConsent(), clock=[1000.0], targets=None, guest=[])
+    state = SimpleNamespace(repo=repo, base=base, bare=origin(repo), pushes=[], push="sent", clock=[1000.0],
+                            targets=None, guest=[])
+    state.mac = Mac(tmp_path, state.clock)
     state.targets = {"tool": SimpleNamespace(key="tool", repository=REPOSITORY, visibility="private", branch="main",
                                              paths=("src",), checkout=str(repo))}
     state.connector = FakeConnector()
 
-    def inspect(checkout, branch, base, paths, *, remote="origin", others=()):
-        assert checkout == str(repo) and remote == "origin"
-        # 재확인은 대상 커밋을 기준으로 부른다.
-        return list(state.recheck) if base == state.__dict__.get("pushed_commit") else list(state.conflicts)
-
     def pusher(request):
+        """state.push: sent(올라감), answer_lost(올라갔는데 답을 잃음), lost(올라가지 않음)."""
         state.pushes.append(request)
-        if state.push_result == "raise":
+        if state.push != "lost":
+            send_commit(dict(request, repository=request["checkout"]))
+        if state.push != "sent":
             raise TimeoutError("lost response")
-        return {"state": state.push_result, "commit": request["commit"]}
-
-    def consent(profile, operation, body):
-        return state.store.consume(fingerprint(profile, operation, body))
+        return {"state": "pushed", "commit": request["commit"]}
 
     def guest_tool(job):
         state.guest.append(job)
@@ -132,13 +130,13 @@ def env(tmp_path):
 
     def make():
         service = JobService(tmp_path / "hermes_home" / "hejo.db", connector=state.connector,
-                             targets=lambda: dict(state.targets), inspect=inspect, consent=consent, pusher=pusher,
-                             guest_tool=guest_tool, clock=lambda: state.clock[0])
+                             targets=lambda: dict(state.targets), inspect=conflicts.inspect,
+                             consent=state.mac.consent, pusher=pusher, guest_tool=guest_tool,
+                             clock=lambda: state.clock[0])
         # 이 파일은 이전 격리 실행(runtime isolated) 작업의 판정을 시험한다. Paseo 세션 작업은 test_development_flow.py.
         service.new_runtime = "isolated"
         return service
 
-    state.inspect = inspect
     state.make = make
     state.service = make()
     return state
@@ -160,23 +158,19 @@ def control(env, job, command, request_id, caller=DEV, **extra):
                                             revision=job["revision"], **extra))["job"]
 
 
+def review(env, job, request_id):
+    return env.service.command(DEV, dict(command="prepare_push", request_id=request_id, job_id=job["job_id"],
+                                         revision=job["revision"]))
+
+
 def prepared(env, job, request_id="prep_1"):
+    """개발이 커밋을 남긴 뒤 푸시 검토를 열었다."""
     commit(env.repo, "src/tool.py", "print('ok')\n" + request_id)
-    result = env.service.command(DEV, dict(command="prepare_push", request_id=request_id, job_id=job["job_id"],
-                                           revision=job["revision"]))
-    env.pushed_commit = result["push"]["commit"]
-    return result
+    return review(env, job, request_id)
 
 
-def push_body(result, request_id="push_1"):
-    job, push = result["job"], result["push"]
-    return dict(request_id=request_id, job_id=job["job_id"], revision=job["revision"],
-                **{k: push[k] for k in ("approval_id", "target", "remote", "branch", "commit", "base",
-                                        "checks_sha256")})
-
-
-def approve(env, body):
-    return env.store.approve("dev", "push", body)
+def approve(env, record, service=None):
+    return (service or env.service).approve(DEV, env.mac.sign(record))
 
 
 # ---- 생성·목록·상태 ----
@@ -328,60 +322,56 @@ def test_compact_only_idle_once(env):
 
 def test_unknown_command_and_extra_fields(env):
     job = create(env)
-    for body in (dict(command="push", job_id=job["job_id"]), dict(command="execute", job_id=job["job_id"]),
-                 dict(command="approve", job_id=job["job_id"])):
-        denied(422, env.service.command, DEV, body)
+    for command in ("push", "execute", "approve", "recheck"):
+        denied(422, env.service.command, DEV, dict(command=command, job_id=job["job_id"]))
+    denied(422, env.service.command, DEV, dict(command="approve", approval_id="apr_x"))   # 승인은 이 길로 오지 않는다
     denied(422, create, env, request_id="r9", cwd="/tmp")
     denied(422, create, env, request_id="r9", session="session_1")
     denied(422, control, env, job, "message", "m1", text="x", session="session_2")
     denied(422, control, env, job, "pause", "p1", token="abc")
     denied(422, env.service.command, DEV, dict(command="status", job_id=job["job_id"], path="/etc"))
-    result = prepared(env, job)
-    body = push_body(result)
-    approve(env, body)
-    denied(422, env.service.push, DEV, dict(body, approved=True))
-    denied(422, env.service.push, DEV, {k: v for k, v in body.items() if k != "base"})
-    assert env.pushes == []
-    assert env.service.push(DEV, body)["push"]["state"] == "pushed"
 
 
-# ---- 푸시 ----
+# ---- 푸시(서버가 직접 보내는 길) ----
 
 def test_push_success_once(env):
     job = create(env)
     result = prepared(env, job)
-    push = result["push"]
-    assert set(push) == {"approval_id", "target", "remote", "branch", "commit", "base", "files", "summary",
-                         "checks", "checks_sha256", "conflicts", "expires_at"}
+    push, record = result["push"], result["push"]["approval"]
+    assert set(push) == set(PUSH) and set(record) == set(PUSH["approval"])
     assert push["base"] == env.base and push["files"] == ["src/tool.py"] and push["conflicts"] == []
     assert all(c["passed"] for c in push["checks"]) and result["job"]["revision"] == job["revision"]
-    assert env.pushes == []                                            # 준비는 아무것도 보내지 않는다
-    body = push_body(result)
-    assert set(body) == PUSH_KEYS
-    approve(env, body)
-    done = env.service.push(DEV, body)
-    assert done["push"] == {"state": "pushed", "commit": push["commit"]}
+    assert env.pushes == []                                            # 검토는 아무것도 보내지 않는다
+    done = approve(env, record)
+    assert done["push"] == {"state": "pushed", "commit": push["commit"]} and landed(env.bare) == push["commit"]
     assert done["job"]["state"] == "completed" and done["job"]["completed"] is True
     assert done["job"]["capabilities"] == ["status", "reopen", "archive", "delete"]
-    assert done["job"]["revision"] == job["revision"] + 1
+    assert done["job"]["revision"] == job["revision"] + 2              # 보내기 전 기록과 완료
     assert len(env.pushes) == 1 and env.pushes[0]["commit"] == push["commit"]
-    approve(env, body)
-    denied(409, env.service.push, DEV, body)
+    denied(409, approve, env, record)
     assert len(env.pushes) == 1
+
+
+def test_isolated_push_sends_the_branch_and_checks_its_name(env):
+    """이전 격리 실행 작업은 대상 브랜치의 커밋을 올리고, 작업 사본이 다른 브랜치면 막힌다."""
+    job = create(env)
+    head = prepared(env, job)["push"]["commit"]
+    git(env.repo, "checkout", "-q", "-b", "other")
+    push = review(env, job, "p2")["push"]
+    assert push["commit"] == head and push["conflicts"] == ["wrong_branch"] and push["approval"] is None
 
 
 def test_approval_consumed_once(env):
     job = create(env)
-    body = push_body(prepared(env, job))
-    approve(env, body)
-    approve(env, body)
+    record = prepared(env, job)["push"]["approval"]
     clients = [env.make(), env.make()]                                 # 서로 다른 클라이언트(별도 서비스·연결)
     ready = threading.Barrier(2, timeout=5)
 
     def run(service):
+        body = env.mac.sign(record)
         ready.wait()
         try:
-            return service.push(DEV, dict(body))["push"]["state"]
+            return service.approve(DEV, body)["push"]["state"]
         except ApiError as exc:
             return exc.status
 
@@ -389,116 +379,107 @@ def test_approval_consumed_once(env):
         results = sorted(map(str, pool.map(run, clients)))
     assert results == ["409", "pushed"]
     assert len(env.pushes) == 1
-    restarted = env.make()
-    approve(env, body)
-    denied(409, restarted.push, DEV, body)
-    denied(409, restarted.command, DEV, dict(command="prepare_push", request_id="again", job_id=job["job_id"],
-                                             revision=job["revision"] + 1))
+    env.service = env.make()
+    denied(409, approve, env, record)
+    denied(409, review, env, dict(job, revision=job["revision"] + 1), "again")
     assert len(env.pushes) == 1
 
 
 @pytest.mark.parametrize("outcome", ["pushed", "not_pushed", "unknown"])
 def test_lost_response_no_reexecution(env, outcome):
     job = create(env)
-    result = prepared(env, job)
-    body = push_body(result)
-    approve(env, body)
-    env.push_result = "raise"
-    lost = env.service.push(DEV, body)
-    assert lost["push"]["state"] == "unknown" and lost["job"]["capabilities"] == ["status", "recheck"]
-    assert len(env.pushes) == 1
-    # 결과 불명 뒤에는 재확인만 받는다. 같은 승인·같은 지문으로는 어느 경우에도 다시 실행하지 않는다.
-    approve(env, body)
-    denied(409, env.service.push, DEV, body)
-    denied(409, env.service.command, DEV, dict(command="prepare_push", request_id="p2", job_id=job["job_id"],
-                                               revision=lost["job"]["revision"]))
-    env.recheck = {"pushed": [], "not_pushed": ["remote_moved"], "unknown": ["remote_unknown"]}[outcome]
-    service = env.make()                                               # 플러그인 재시작
-    checked = service.command(DEV, dict(command="recheck", job_id=job["job_id"]))
-    assert checked["push"] == {"state": outcome, "commit": result["push"]["commit"]}
-    denied(409, service.push, DEV, body)
-    denied(409, service.push, DEV, dict(body, revision=checked["job"]["revision"]))
-    assert len(env.pushes) == 1
-    env.push_result = "pushed"
-    if outcome == "pushed":
-        assert checked["job"]["state"] == "completed"
-        assert checked["job"]["capabilities"] == ["status", "reopen", "archive", "delete"]
-        denied(409, service.command, DEV, dict(command="recheck", job_id=job["job_id"]))
-    elif outcome == "unknown":
-        assert checked["job"]["capabilities"] == ["status", "recheck"]
-        denied(409, service.command, DEV, dict(command="prepare_push", request_id="p3", job_id=job["job_id"],
-                                               revision=checked["job"]["revision"]))
+    push = prepared(env, job)["push"]
+    record = push["approval"]
+    env.push = "answer_lost" if outcome == "pushed" else "lost"
+    lost = approve(env, record)
+    if outcome == "pushed":                                            # 답을 잃었어도 원격에 있으면 완료다
+        assert lost["push"] == {"state": "pushed", "commit": push["commit"]} and lost["job"]["state"] == "completed"
     else:
-        assert "prepare_push" in checked["job"]["capabilities"]
-        again = service.command(DEV, dict(command="prepare_push", request_id="p4", job_id=job["job_id"],
-                                          revision=checked["job"]["revision"]))
-        assert again["push"]["approval_id"] != body["approval_id"]
-        fresh = push_body(again, "push_2")
-        denied(403, service.push, DEV, fresh)                          # 새 사용자 확인 없이는 실행 0
+        assert lost["push"] == {"state": "unknown", "commit": push["commit"]} and lost["job"]["capabilities"] == ["status"]
+        denied(409, review, env, lost["job"], "p2")
+    assert len(env.pushes) == 1
+    denied(409, approve, env, record)
+    if outcome == "unknown":
+        disconnect(env)
+    env.push, env.service = "sent", env.make()                         # 플러그인 재시작
+    env.service.tick()
+    checked = env.service.command(DEV, dict(command="status", job_id=job["job_id"]))["job"]
+    denied(409, approve, env, record)
+    assert len(env.pushes) == 1                                        # 확인은 다시 보내지 않는다
+    if outcome == "pushed":
+        assert checked["capabilities"] == ["status", "reopen", "archive", "delete"]
+    elif outcome == "unknown":
+        assert checked["capabilities"] == ["status"]
+        denied(409, review, env, checked, "p3")
+    else:
+        assert "prepare_push" in checked["capabilities"]
+        fresh = review(env, checked, "p4")["push"]["approval"]
+        assert fresh["approval_id"] != record["approval_id"]
+        denied(403, env.service.approve, DEV, {"approval_id": fresh["approval_id"]})   # 새 서명 없이는 실행 0
         assert len(env.pushes) == 1
-        approve(env, fresh)
-        assert service.push(DEV, fresh)["push"]["state"] == "pushed"
+        assert approve(env, fresh)["push"]["state"] == "pushed" and landed(env.bare) == push["commit"]
         assert len(env.pushes) == 2 and env.pushes[1]["approval_id"] == fresh["approval_id"]
-    assert sum(1 for p in env.pushes if p["approval_id"] == body["approval_id"]) == 1
+    assert sum(1 for p in env.pushes if p["approval_id"] == record["approval_id"]) == 1
 
 
-def test_expired_approval_and_missing_consent(env):
+def test_expired_signature_and_approval(env):
     job = create(env)
-    body = push_body(prepared(env, job))
-    denied(403, env.service.push, DEV, body)                           # 동의 없음
-    approve(env, body)
-    env.clock[0] += 31
-    denied(403, env.service.push, DEV, body)                           # 30초 만료
+    record = prepared(env, job)["push"]["approval"]
+    denied(403, env.service.approve, DEV, {"approval_id": record["approval_id"]})   # 서명 없음
+    late = env.mac.sign(record)
+    env.clock[0] += 60
+    denied(403, env.service.approve, DEV, late)                        # 서명은 60초
+    env.clock[0] += 24 * 3600 - 60
+    denied(409, approve, env, record)                                  # 승인 기록은 24시간
     assert env.pushes == []
-    again = env.service.command(DEV, dict(command="prepare_push", request_id="p2", job_id=job["job_id"],
-                                          revision=job["revision"]))
-    fresh = push_body(again, "push_2")
-    approve(env, fresh)
-    assert env.service.push(DEV, fresh)["push"]["state"] == "pushed" and len(env.pushes) == 1
+    fresh = review(env, job, "p2")["push"]["approval"]
+    assert approve(env, fresh)["push"]["state"] == "pushed" and len(env.pushes) == 1
 
 
 def test_target_changes_after_prepare_block_push(env):
     job = create(env)
-    result = prepared(env, job)
-    body = push_body(result)
-    approve(env, body)
+    record = prepared(env, job)["push"]["approval"]
     for field, value in (("branch", "other"), ("commit", "e" * 40), ("target", "skill"), ("remote", "mirror")):
-        changed = dict(body, **{field: value})
-        approve(env, changed)
-        denied(403, env.service.push, DEV, changed)
-    commit(env.repo, "src/late.py", "late\n")                         # 준비 뒤 커밋 변경
-    denied(409, env.service.push, DEV, body)
+        denied(403, approve, env, dict(record, **{field: value}))
+    commit(env.repo, "src/late.py", "late\n")                         # 검토 뒤 커밋 변경
+    denied(409, approve, env, record)
     assert env.pushes == []
 
 
 def test_conflict_blocks_push(env):
     job = create(env)
-    env.conflicts = ["uncommitted_changes"]
+    left = env.repo / "src/left.py"
+    left.parent.mkdir()
+    left.write_text("left\n")
     result = prepared(env, job)
-    assert result["push"]["conflicts"] == ["uncommitted_changes"] and result["job"]["conflict"] == "uncommitted_changes"
-    body = push_body(result)
-    approve(env, body)
-    denied(409, env.service.push, DEV, body)
-    env.conflicts = []
-    again = env.service.command(DEV, dict(command="prepare_push", request_id="p2", job_id=job["job_id"],
-                                          revision=job["revision"]))
-    fresh = push_body(again, "push_2")
-    approve(env, fresh)
-    env.conflicts = ["remote_moved"]                                   # 준비 뒤 생긴 충돌
-    denied(409, env.service.push, DEV, fresh)
-    assert env.pushes == []
-    env.conflicts = []
-    assert env.service.push(DEV, fresh)["push"]["state"] == "pushed"   # 동의는 소비되지 않았다
+    push = result["push"]
+    assert push["conflicts"] == ["uncommitted_changes"] == [r["code"] for r in push["reasons"]]
+    assert push["approval"] is None and push["expires_at"] is None and "conflict" not in result["job"]
+    assert {c["name"]: c["passed"] for c in push["checks"]} == dict(policy=True, conflicts=False, paths=True, changes=True)
+    left.unlink()
+    record = review(env, job, "p2")["push"]["approval"]
+    left.write_text("left\n")                                          # 검토 뒤 생긴 충돌
+    error = denied(409, approve, env, record)
+    assert [r["code"] for r in error.details["reasons"]] == ["uncommitted_changes"] and env.pushes == []
+    left.unlink()
+    denied(409, approve, env, record)                                  # 쓴 승인은 되살아나지 않는다
+    fresh = review(env, job, "p3")["push"]["approval"]
+    assert fresh["approval_id"] != record["approval_id"] and approve(env, fresh)["push"]["state"] == "pushed"
+
+
+def test_no_new_commit_is_one_reason(env):
+    job = create(env)
+    push = review(env, job, "p1")["push"]
+    assert push["commit"] == env.base and push["conflicts"] == ["no_changes"] == [r["code"] for r in push["reasons"]]
+    assert {c["name"]: c["passed"] for c in push["checks"]}["changes"] is False and push["approval"] is None
 
 
 def test_push_scope_rejections(env):
     job = create(env)
-    body = push_body(prepared(env, job))
-    approve(env, body)
-    denied(403, env.service.push, OTHER, body)
-    denied(409, env.service.push, DEV, dict(body, revision=body["revision"] + 1))
+    record = prepared(env, job)["push"]["approval"]
+    denied(403, env.service.approve, OTHER, env.mac.sign(record))
     env.targets.clear()
-    denied(403, env.service.push, DEV, body)
+    denied(403, approve, env, record)
     assert env.pushes == []
 
 
@@ -507,9 +488,7 @@ def test_no_secrets_or_real_names_in_responses(env, tmp_path):
     job = create(env, prompt=long_prompt)
     status = env.service.command(DEV, dict(command="status", job_id=job["job_id"]))
     result = prepared(env, job)
-    body = push_body(result)
-    approve(env, body)
-    done = env.service.push(DEV, body)
+    done = approve(env, result["push"]["approval"])
     text = json.dumps([job, status, result, done], ensure_ascii=False)
     for forbidden in (SECRET, REPOSITORY, str(tmp_path), str(env.repo)):
         assert forbidden not in text
@@ -605,7 +584,7 @@ def chat_env(env, tmp_path):
                              connector=real.get("connector", Forbidden("connector", env.calls)),
                              targets=lambda: dict(env.targets),
                              inspect=real.get("inspect", Forbidden("inspect", env.calls)),
-                             consent=Forbidden("consent", env.calls),
+                             consent=real.get("consent", Forbidden("consent", env.calls)),
                              pusher=real.get("pusher", Forbidden("pusher", env.calls)),
                              guest_tool=real.get("guest_tool", Forbidden("guest_tool", env.calls)),
                              clock=lambda: env.clock[0], readiness=lambda: env.ready[0], chat=chat)
@@ -632,7 +611,7 @@ def test_chat_create_one_topic_one_send_with_notice(chat_env):
     assert job["state"] == "waiting" and job["busy"] is False
     assert job["capabilities"] == ["status", "message", "complete", "cancel", "archive", "delete"]
     assert job["archived"] is False and job["tabs"] == []
-    for key in ("model", "reasoning", "usage", "session", "workflow", "conflict"):
+    for key in ("model", "reasoning", "usage", "session", "workflow"):
         assert job[key] is None
     assert job["models"] == []
     assert env.chat.opened == [("dev", CHAT_CREATE["title"], f"server-a:{job['job_id']}")]
@@ -730,12 +709,7 @@ def test_chat_rejects_develop_only_commands_and_push(chat_env):
     job = chat_create(env)
     for command in ("compact", "resume", "prepare_push"):
         denied(409, control, env, job, command, f"{command}_1")
-    denied(409, env.service.command, DEV, dict(command="recheck", job_id=job["job_id"]))
-    body = dict(request_id="push_1", job_id=job["job_id"], revision=job["revision"], approval_id="apr_x",
-                target="tool", remote="origin", branch="main", commit="b" * 40, base="", checks_sha256="a" * 64)
-    assert set(body) == PUSH_KEYS
-    denied(409, env.service.push, DEV, body)
-    denied(403, env.service.push, OTHER, body)
+    denied(409, env.service.approve, DEV, {"approval_id": "apr_x", "consent": {}})
     assert env.service.command(DEV, dict(command="status", job_id=job["job_id"]))["job"]["revision"] == 0
     assert env.calls == []
 
@@ -788,9 +762,9 @@ def test_chat_job_stays_chat_and_new_job_is_develop_when_ready(chat_env):
 
     def inspect(*args, **kwargs):
         others.append(kwargs.get("others"))
-        return env.inspect(*args, **kwargs)
+        return conflicts.inspect(*args, **kwargs)
 
-    service = env.make_chat(connector=env.connector, inspect=inspect, guest_tool=lambda job: {
+    service = env.make_chat(connector=env.connector, inspect=inspect, consent=env.mac.consent, guest_tool=lambda job: {
         "command": "guest-helper", "args": ["tool-bridge", job["job_id"]], "env": {}})
     env.service = service
     assert chat_create(env)["mode"] == "chat"                         # 같은 요청 재전송은 저장된 방식을 따른다
@@ -812,7 +786,7 @@ def test_develop_failure_reports_readiness_reason(env):
     job = create(env)
     ready = [dict(READY)]
     service = JobService(env.service.db_path, connector=env.connector, targets=lambda: dict(env.targets),
-                         inspect=env.inspect, consent=lambda *a: False, pusher=lambda r: {}, guest_tool=lambda j: {},
+                         inspect=conflicts.inspect, consent=env.mac.consent, pusher=lambda r: {}, guest_tool=lambda j: {},
                          clock=lambda: env.clock[0], readiness=lambda: ready[0])
     env.connector.fail_send = 1
     error = denied(503, control, SimpleNamespace(service=service), job, "message", "m1", text="계속")
@@ -845,7 +819,7 @@ def test_schema_migration_from_old_table(tmp_path, env):
             '2026-01-01T00:00:00Z')""")
     for _ in range(2):                                                 # 두 번 열어도 열을 한 번만 더한다
         service = JobService(path, connector=env.connector, targets=lambda: dict(env.targets),
-                             inspect=env.inspect, consent=lambda *a: False, pusher=lambda r: {},
+                             inspect=conflicts.inspect, consent=env.mac.consent, pusher=lambda r: {},
                              guest_tool=lambda j: {}, clock=lambda: env.clock[0])
     with sqlite3.connect(path) as db:
         columns = {row[1] for row in db.execute("PRAGMA table_info(studio_jobs)")}

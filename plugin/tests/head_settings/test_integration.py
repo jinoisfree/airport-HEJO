@@ -286,7 +286,7 @@ ANCHOR_ROWS = {
     "hireTemplate": "head.hire_template", "agentHeadManaged": "agent.managed", "controlRoomBox": "app.control_room_box",
     "headProactive": "head.proactive_enabled", "ratingFeedback": "head.rating_feedback", "headVoice": "head.voice",
 }
-OPEN_ONLY = {"permission", "preview", "headMemory", "vault", "studioAccounts"}
+OPEN_ONLY = {"permission", "preview", "headMemory", "vault", "studioAccounts", "studioDevices"}
 INFO_ONLY = {"status", "version", "logs", "diagnostics"}
 
 

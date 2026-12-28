@@ -2,7 +2,7 @@ import Darwin
 import Foundation
 
 package enum StudioSocket {
-    package enum Role: String { case consent, tool }
+    package enum Role: String { case tool }
     enum Failure: Error { case unavailable }
 
     package static func bind(_ role: Role, in directory: URL) throws -> (Int32, @Sendable () -> Void) {

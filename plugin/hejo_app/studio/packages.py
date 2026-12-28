@@ -7,8 +7,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Callable
 
-from ..errors import ApiError
-from . import evidence, trust
+from . import evidence
 from .bridge import _canonical, _digest
 from .bundle import read_bundle
 from .guard import require
@@ -73,16 +72,11 @@ class LocalPackages:
 
     @staticmethod
     def _load(key):
-        try:
-            before = trust._snapshot()
-            manifest = evidence.load_manifest(*key)
-            files = read_bundle(before[0] / "session" / "Artifacts", manifest)
-            require(evidence.load_manifest(*key) == manifest and trust._snapshot() == before, 403)
-            return manifest, files
-        except ApiError:
-            raise
-        except trust._ERRORS:
-            require(False, 503)
+        manifest = evidence.load_manifest(*key)
+        files = read_bundle(evidence._management() / "session" / "Artifacts", manifest)
+        # 설치본을 읽는 동안 승인이 철회되거나 바뀌지 않았어야 한다.
+        require(evidence.load_manifest(*key) == manifest, 403)
+        return manifest, files
 
     def verified(self, kind, name, version):
         return self._load((kind, name, version))[0]

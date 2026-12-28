@@ -156,6 +156,7 @@ private enum AgentSection: String, CaseIterable {
     case basic = "기본 설정"
     case library = "공유 라이브러리"
     case accounts = "계정 연결"
+    case development = "AI 개발실"
 }
 
 /// 직원 설정과 금융 창이 고용 모델을 공유하므로 요청한 창에서만 시트를 연다.
@@ -243,6 +244,7 @@ struct AgentsTabView: View {
             switch navigation.target {
             case .tools, .skills: section = .library
             case .studioAccounts: section = .accounts
+            case .studioDevices: section = .development
             case .studioDevelopment: break
             default: section = .basic
             }
@@ -371,6 +373,8 @@ struct AgentsTabView: View {
                 Text("선택한 에이전트에 허용할 서비스와 권한을 확인하세요.")
                     .font(.callout).settingsAnchor(.studioAccounts)
                 StudioAccountsView(model: model).id(model.profile)
+            case .development:
+                StudioDevicesCard(agents: model)
             }
         }
         .disabled(activity.busy || model.busy || hire.busy)

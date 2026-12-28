@@ -99,6 +99,7 @@ enum SettingsSearch {
         case .headProactive: ["먼저 말 걸기", "조용한 시간", "조용히 할 시간", "방해 금지", "알림 한도", "하루 한도", "하루 최대 횟수", "챙길 일", "능동"]
         case .ratingFeedback: ["답 평가 전달", "피드백"]
         case .headVoice: ["음성 통화", "목소리", "말투", "가벼운 모델", "먼저 인사하기", "통화 이어가기", "자동 끊기", "보이스", "GPT-Live"]
+        case .studioDevices: ["AI 개발실 등록", "승인 기기", "기기 등록", "기기 해제", "푸시 승인"]
         }
     }
 }

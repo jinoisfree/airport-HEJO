@@ -336,7 +336,7 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
     private func delete(_ job: StudioDevJob, connection: UUID) async {
         let id = job.jobID
         guard !inFlight.contains(id), compaction[id]?.pending != true, reviewing?.jobID != id,
-              !job.busy, !["queued", "running", "unknown"].contains(job.state), !job.can("recheck"),
+              !job.busy, !["queued", "running", "unknown"].contains(job.state), !job.isCheckingPush,
               job.questions.isEmpty, job.tabs?.contains(where: { $0.isRunning || $0.pending > 0 || $0.state == "unknown" }) != true,
               selectedID != id || visibleTabQuestions.isEmpty else {
             error = "진행 중이거나 응답을 기다리는 작업은 삭제할 수 없어요."
@@ -623,7 +623,7 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
         guard let job = selectedJob else { return "작업을 고르면 푸시를 검토할 수 있어요." }
         if job.isArchived { return Self.archivedNote }
         if job.isChat { return Self.chatPushBlocker }
-        if job.conflict != nil { return "충돌이 있어 푸시를 준비할 수 없어요." }
+        if job.isCheckingPush { return StudioPushReviewModel.checkingNote }
         return job.can("prepare_push") ? nil : "지금 상태에서는 푸시를 준비할 수 없어요."
     }
 
@@ -641,7 +641,6 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
     static let archivedNote = "보관된 작업이에요. 보관 해제하면 이어서 할 수 있어요."
     static let archiveOldServerNote = "서버 플러그인을 업데이트하면 보관할 수 있어요"
     static let archivePushNote = "푸시 결과를 확인한 뒤 보관할 수 있어요"
-    static let archiveRefusedNote = "지금 상태에서는 보관할 수 없어요"
 
     /// 보관 버튼을 누를 수 없는 이유(AC-3.8, 위에서부터 먼저 맞는 것 하나). nil이면 누를 수 있다.
     var archiveBlocker: String? {
@@ -649,9 +648,7 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
         if inFlight.contains(job.jobID) { return "요청을 처리하는 중이에요." }
         if job.archived == true { return job.can("unarchive") ? nil : "지금은 보관 해제할 수 없어요." }
         if job.archived == nil { return Self.archiveOldServerNote }
-        if job.capabilities.isEmpty || job.can("recheck") { return Self.archivePushNote }
-        if job.can("archive") { return nil }
-        return Self.archiveRefusedNote
+        return job.isCheckingPush ? Self.archivePushNote : nil
     }
 
     /// 진행 중이거나 실행 중인 탭이 있으면 보관 전에 확인을 받는다.
@@ -683,8 +680,8 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
 
     var notice: String? {
         guard let job = selectedJob else { return nil }
+        if job.isCheckingPush { return StudioPushReviewModel.checkingNote }
         if let text = compaction[job.jobID]?.notice { return text }
-        if job.conflict != nil { return "충돌이 있어 확인이 필요해요." }
         return switch job.state {
         case "failed": "작업이 실패했어요."
         case "unknown": "작업 상태를 확인할 수 없어요. 새 요청은 막아 두었어요."

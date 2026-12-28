@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import functools
+import hashlib
 import importlib.util
 import json
+import subprocess
 import sys
+import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -408,3 +412,27 @@ async def wait_for(predicate: Callable[[], bool], timeout: float = 5.0) -> None:
         if loop.time() > deadline:
             raise AssertionError("기다린 조건이 충족되지 않았다")
         await asyncio.sleep(0.005)
+
+
+class DeviceKey:
+    """시험용 승인 기기 한 대(P-256, `/usr/bin/openssl`). 실제 보안 칩·키체인·관리자 폴더를 쓰지 않는다."""
+
+    def __init__(self, folder: Path):
+        self._pem = Path(folder) / f"device-{uuid.uuid4().hex}.pem"
+        self._openssl("ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(self._pem))
+        self.key = self._openssl("ec", "-in", str(self._pem), "-pubout", "-outform", "DER")[-65:]   # x963(0x04 + x + y)
+        self.id = hashlib.sha256(self.key).hexdigest()
+        self.content = base64.b64encode(self.key).decode()                                          # 등록부 파일의 내용
+
+    @staticmethod
+    def _openssl(*args: str, data: bytes = b"") -> bytes:
+        return subprocess.run(["/usr/bin/openssl", *args], input=data, capture_output=True, check=True, timeout=10).stdout
+
+    def sign(self, data: bytes) -> str:
+        return base64.b64encode(self._openssl("dgst", "-sha256", "-sign", str(self._pem), data=data)).decode()
+
+    def proof(self, ticket: dict, digest: str, *, device: str | None = None) -> dict:
+        """계약 6절 **기기 서명**의 `consent`. 서명 글은 시험이 따로 적는다(서버 코드로 만들지 않는다)."""
+        device = device or self.id
+        text = f"HEJO-Studio-consent-v1\n{device}\n{digest}\n{ticket['nonce']}\n{ticket['expires']}"
+        return {"device": device, "nonce": ticket["nonce"], "expires": ticket["expires"], "signature": self.sign(text.encode())}

@@ -9,7 +9,8 @@ from types import SimpleNamespace
 import pytest
 
 from hejo_app.errors import ApiError
-from hejo_app.studio.development import Caller, JobService, lead_guide
+from hejo_app.studio import conflicts
+from hejo_app.studio.development import Caller, JobService, lead_guide, push_reasons
 from hejo_app.studio.development import lead as leads
 from hejo_app.studio.paseo import PaseoUnavailable
 
@@ -68,6 +69,7 @@ class Native:
         self.down = False
         self.fail_pending = False
         self.invokes = []
+        self.replies = {}                               # {메서드: payload를 받아 답하는 함수}
 
     def catalog(self):
         return [dict(m) for m in self.models]
@@ -109,7 +111,8 @@ class Native:
 
     def flow_invoke(self, method, payload):
         self.invokes.append(method)
-        return {"ok": True, "detail": "완료했습니다."}
+        reply = self.replies.get(method)
+        return reply(payload) if reply is not None else {"ok": True, "detail": "완료했습니다."}
 
     def pending_questions(self, session):
         if self.down or self.fail_pending:
@@ -188,6 +191,63 @@ class Admin:
         self.toolsets.append((profile, name, enabled))
 
 
+# ---- 푸시 대역(다른 시험 파일도 함께 쓴다). 원격은 늘 임시 폴더의 진짜 bare 저장소다 ----
+
+PUSH_ID = "00000000-0000-4000-8000-000000000001"
+# 서명이 시험의 대상이 아닐 때 쓰는 기기 확인. 진짜 서명은 test_development_flow.py의 Mac이다.
+SIGNED = SimpleNamespace(verify=lambda *_: True, problem=lambda: None)
+
+
+def origin(repo):
+    """임시 원격 origin을 붙이고 지금의 main을 올린다. 그 원격의 경로를 돌려준다."""
+    bare = repo.with_name(repo.name + ".git")
+    git(repo, "init", "-q", "--bare", "-b", "main", str(bare))
+    git(repo, "remote", "add", "origin", str(bare))
+    git(repo, "push", "-q", "origin", "main")
+    return bare
+
+
+def landed(bare):
+    return git(bare, "rev-parse", "refs/heads/main")
+
+
+def reported(repo, commit):
+    """흐름이 보고하는 푸시 대상(pushTargets)."""
+    return [dict(repository=str(repo), remote="origin", branch="main", commit=commit)]
+
+
+def managed(raw, state):
+    """플러그인의 푸시 기록(managedPush). 대상은 그 흐름이 보고한 푸시 대상이다."""
+    return dict(id=PUSH_ID, workflowId=raw["id"], epoch=1, state=state, createdAt="t", updatedAt="t", approvedAt=None, error="",
+                targets=[dict(t, remoteUrl="https://example.com/tools.git", exitCode=None, verified=None, alreadyIncluded=False)
+                         for t in raw["pushTargets"]])
+
+
+def send_commit(target):
+    """그 커밋 하나를 임시 원격에 강제 없이 올린다(푸시 실행의 대역이자, 사용자가 터미널에서 하는 푸시)."""
+    git(target["repository"], "push", "-q", target["remote"], f"{target['commit']}:refs/heads/{target['branch']}")
+
+
+def push_plugin(find):
+    """플러그인의 푸시 명령 대역. find(흐름 id)가 그 흐름의 원본이다. 준비는 보고된 대상을 적고 실행은 그 커밋을 실제로 올린다."""
+    def prepare(payload):
+        raw = find(payload["id"])
+        raw["managedPush"] = managed(raw, "prepared")
+        return raw["managedPush"]
+
+    def execute(payload):
+        raw = find(payload["id"])
+        push = raw["managedPush"]
+        # 플러그인은 승인에 묶인 푸시 기록의 id만 받는다.
+        assert payload == {"id": raw["id"], "approved": True, "requestId": push["id"]}
+        send_commit(*push["targets"])
+        raw.update(managedPush=dict(push, state="pushed"), progress="pushed")
+        return raw["managedPush"]
+
+    return {"workflow.push-prepare": prepare, "workflow.push-execute": execute,
+            "workflow.push-recheck": lambda payload: find(payload["id"])["managedPush"]}
+
+
 @pytest.fixture
 def env(tmp_path):
     repo = tmp_path / "work" / "tool"
@@ -212,7 +272,7 @@ def env(tmp_path):
 
     def make(**changes):
         options = dict(connector=state.connector, targets=lambda: dict(state.targets),
-                       inspect=lambda *a, **k: [], consent=lambda *a: False, pusher=lambda r: {},
+                       inspect=lambda *a, **k: [], consent=SIGNED, pusher=lambda r: {},
                        guest_tool=lambda job: {}, clock=lambda: state.clock[0], readiness=readiness,
                        chat=state.chat, admin=state.admin, library=library)
         options.update(changes)
@@ -1184,22 +1244,152 @@ def test_relay_judgement_units():
     assert leads.review_snapshot(None) is None
 
 
-def test_external_push_on_lead_job_relays_once_without_running_push(env):
-    job = ordered(env)
-    service = env.service
+# ---- 푸시 알림(진짜 git 검사와 임시 원격) ----
+
+READY, BLOCKED = "푸시 준비가 됐어요", "푸시가 막혀 있어요"
+PUSHED, OUTSIDE, UNPUSHED = "푸시가 끝났어요", "HEJO 밖에서 푸시된 것을 확인했어요", "지난 푸시는 반영되지 않았어요"
+
+
+def pushing(env):
+    """임시 원격이 있는 대상에 발주한 팀장 작업."""
+    env.bare = origin(env.repo)
+    env.connector.replies = push_plugin(lambda _: env.connector.raw)
+    env.remake = lambda **changes: env.make(**{"inspect": conflicts.inspect, **changes})
+    env.service = env.remake()
+    return ordered(env)
+
+
+def built(env, text="print('ok')\n"):
+    """개발 세션이 커밋을 남기고 그 커밋을 푸시 대상으로 보고했다."""
+    (env.repo / "src").mkdir(exist_ok=True)
+    (env.repo / "src/tool.py").write_text(text)
+    git(env.repo, "add", "src/tool.py")
+    git(env.repo, "commit", "-q", "-m", "tool")
     head = git(env.repo, "rev-parse", "HEAD")
-    env.connector.raw = raw_view("ses_example_1", env.repo, startChoice=CHOICE, phase="execute", managedPush=dict(
-        id="push_external_1", workflowId=WORKFLOW, epoch=1, state="pushed",
-        targets=[dict(repository=str(env.repo), remote="origin", branch="main", commit=head)]))
-    service.tick()
+    env.connector.raw = raw_view("ses_example_1", env.repo, startChoice=CHOICE, phase="execute",
+                                 pushTargets=reported(env.repo, head))
+    return head
+
+
+def watched(env, count=1):
+    """감시가 한 번 보고 그 결과를 알릴 때까지(작업마다 원격은 60초에 한 번, 알림은 다음 주기)."""
+    for _ in range(count):
+        env.clock[0] += 60
+        env.service.tick()
+        env.service.tick()
+
+
+def review(env, job, request_id):
+    return run(env, status(env, job)["job"], "prepare_push", request_id)["push"]
+
+
+def approve(env, record):
+    return env.service.approve(ME, {"approval_id": record["approval_id"], "consent": {}})
+
+
+def test_push_outside_hejo_on_lead_job_relays_once_without_running_push(env):
+    job = pushing(env)
+    head = built(env)
+    send_commit(*env.connector.raw["pushTargets"])                     # 사용자가 서버의 터미널에서 올렸다
+    watched(env)
     shown = status(env, job)["job"]
     assert shown["state"] == "completed" and shown["revision"] == 1 and shown["attention"] is None
-    [pushed] = titled(env, "Paseo 앱에서 푸시했어요")
-    assert "propose" in pushed
-    assert titled(env, "푸시가 끝났어요") == [] and titled(env, "작업이 완료로 표시됐어요") == []
-    assert service.tick() == 0 and env.make().tick() == 0
-    assert status(env, job)["job"]["revision"] == 1
+    [pushed] = titled(env, OUTSIDE)
+    assert "propose" in pushed and landed(env.bare) == head
+    env.service = env.remake()
+    watched(env, 2)
+    assert len(titled(env, OUTSIDE)) == 1 and status(env, job)["job"]["revision"] == 1
+    assert titled(env, PUSHED) == titled(env, READY) == titled(env, "작업이 완료로 표시됐어요") == []
     assert not any(m.startswith("workflow.push-") for m in env.connector.invokes)
+
+
+def test_commit_changed_while_waiting_is_told_again_and_ends_the_old_approval(env):
+    """푸시를 기다리는 동안 사용자가 Paseo 탭에 글을 써 커밋이 바뀌었다: 앞의 승인은 거절되고 새 커밋을 다시 알린다."""
+    job = pushing(env)
+    built(env)
+    watched(env, 3)
+    assert len(titled(env, READY)) == 1                                # 같은 커밋은 되풀이하지 않는다
+    env.service = env.remake()
+    watched(env, 2)
+    assert len(titled(env, READY)) == 1                                # 다시 시작해도 그렇다
+    old = review(env, job, "req_p1")["approval"]
+    newer = built(env, "print('changed')\n")
+    env.connector.items = [said(1, "문구를 바꿔 줘", 20)]
+    denied(409, approve, env, old)
+    assert env.connector.invokes == [] and landed(env.bare) == old["base"]
+    watched(env, 2)
+    assert len(titled(env, READY)) == 2 and len(titled(env, "Paseo 앱에서 직접 지시했어요")) == 1
+    fresh = review(env, job, "req_p2")["approval"]
+    assert fresh["commit"] == newer and fresh["approval_id"] != old["approval_id"]
+    assert approve(env, fresh)["push"] == {"state": "pushed", "commit": newer}
+    watched(env, 2)
+    assert landed(env.bare) == newer and len(titled(env, PUSHED)) == 1 and titled(env, OUTSIDE) == []
+    assert env.connector.invokes.count("workflow.push-execute") == 1
+
+
+def test_blocked_push_is_told_once_for_each_reason(env):
+    pushing(env)
+    built(env)
+    left = env.repo / "src/left.py"
+    left.write_text("left\n")
+    watched(env, 3)
+    [blocked] = titled(env, BLOCKED)
+    [reason] = push_reasons.reasons(["uncommitted_changes"], "main")
+    assert all(reason[k] in blocked for k in ("title", "action", "say")) and "uncommitted_changes" not in blocked
+    left.unlink()
+    env.service = env.remake(consent=SimpleNamespace(verify=SIGNED.verify, problem=lambda: "no_device"))
+    watched(env, 3)
+    [reason] = push_reasons.reasons(["no_device"], "main")
+    assert len(titled(env, BLOCKED)) == 2 and reason["action"] in titled(env, BLOCKED)[1] and titled(env, READY) == []
+    env.service = env.remake()
+    watched(env, 3)
+    assert len(titled(env, BLOCKED)) == 2 and len(titled(env, READY)) == 1
+
+
+def test_push_that_never_arrived_is_told_once_and_needs_a_new_approval(env):
+    job = pushing(env)
+    head = built(env)
+    execute = env.connector.replies["workflow.push-execute"]
+
+    def refused(payload):                                              # 원격이 받지 않아 플러그인의 푸시가 실패로 끝났다
+        env.connector.raw["managedPush"]["state"] = "failed"
+        return env.connector.raw["managedPush"]
+
+    env.connector.replies["workflow.push-execute"] = refused
+    first = review(env, job, "req_p1")["approval"]
+    assert approve(env, first)["push"] == {"state": "unknown", "commit": head}
+    denied(409, run, env, status(env, job)["job"], "prepare_push", "req_p2")
+    watched(env, 3)
+    assert len(titled(env, UNPUSHED)) == 1 and titled(env, PUSHED) == [] and landed(env.bare) == first["base"]
+    assert env.connector.invokes.count("workflow.push-execute") == 1   # 스스로 다시 보내지 않는다
+    second = review(env, job, "req_p3")["approval"]
+    assert second["approval_id"] != first["approval_id"]
+    denied(409, approve, env, first)
+    env.connector.replies["workflow.push-execute"] = execute
+    assert approve(env, second)["push"] == {"state": "pushed", "commit": head} and landed(env.bare) == head
+    watched(env, 2)
+    assert len(titled(env, PUSHED)) == 1 and titled(env, OUTSIDE) == []
+
+
+def test_push_completed_before_the_update_is_not_told_again(env):
+    """이전 판이 알리고 끝낸 작업(그때의 last_push·알림 키 모양)은 새 판이 다시 알리지 않고, 다시 열어도 같은 커밋으로 끝내지 않는다."""
+    job = pushing(env)
+    head = built(env)
+    send_commit(*env.connector.raw["pushTargets"])
+    old = dict(managed=dict(workflow_id=WORKFLOW, id=PUSH_ID, epoch=1), commit=head, external=True)
+    db = __import__("sqlite3").connect(env.service.db_path)
+    db.execute("""UPDATE studio_jobs SET state='completed', completed=1, push_state='pushed', last_push=?, relays=?,
+        conflict='remote_moved', approval=?""", (json.dumps(old), json.dumps({f"pushed:external:{PUSH_ID}": 1.0}),
+                                                json.dumps(dict(approval_id="push_old", expires=2e9, seal="x"))))
+    db.commit()
+    db.close()
+    before = len(relays(env))
+    watched(env, 2)
+    assert len(relays(env)) == before and status(env, job)["job"]["state"] == "completed"
+    run(env, status(env, job)["job"], "reopen", "req_reopen")
+    watched(env, 2)
+    assert status(env, job)["job"]["state"] == "waiting"
+    assert titled(env, PUSHED) == titled(env, OUTSIDE) == []
 
 
 def test_legacy_lead_job_primes_without_flooding(env):

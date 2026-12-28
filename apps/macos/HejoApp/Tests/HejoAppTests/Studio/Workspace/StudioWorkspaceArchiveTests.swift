@@ -123,7 +123,7 @@ struct StudioWorkspaceArchiveTests {
 
     // MARK: T-A6 안내 우선순위
 
-    @Test func archiveBlockerFollowsSixStepPriority() async throws {
+    @Test func archiveBlockerFollowsFiveStepPriority() async throws {
         // ① 요청 처리 중
         let fake = FakeStudioSessionClient()
         let busyModel = await make(fake, jobs: [F.workspaceJob("w")])
@@ -150,15 +150,10 @@ struct StudioWorkspaceArchiveTests {
         let old = F.paseo("old", capabilities: F.paseoCapabilities + ["archive"])
         #expect(old.archived == nil)
         #expect(await blocker(old) == "서버 플러그인을 업데이트하면 보관할 수 있어요")
-        // ④ capabilities가 비었거나 recheck가 있음
-        #expect(await blocker(F.workspaceJob("e", capabilities: [])) == "푸시 결과를 확인한 뒤 보관할 수 있어요")
-        #expect(await blocker(F.workspaceJob("k", capabilities: ["status", "recheck", "archive"])) == "푸시 결과를 확인한 뒤 보관할 수 있어요")
+        // ④ archive가 없음: 푸시를 보내는 중이거나 결과를 확인하는 중
+        #expect(await blocker(F.workspaceJob("k", capabilities: ["status"])) == "푸시 결과를 확인한 뒤 보관할 수 있어요")
         // ⑤ archive 있음: 켜짐
         #expect(await blocker(F.workspaceJob("ok")) == nil)
-        // ⑥ 그 밖
-        #expect(await blocker(F.workspaceJob("no", capabilities: F.paseoCapabilities)) == "지금 상태에서는 보관할 수 없어요")
-        // 업데이트 안내는 archived 칸이 없는 응답에만 나온다.
-        #expect(await blocker(F.workspaceJob("no2", capabilities: ["status"])) != M.archiveOldServerNote)
     }
 
     @Test func blockedArchiveSendsNothing() async {

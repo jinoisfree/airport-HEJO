@@ -62,6 +62,7 @@ private struct StudioAccountSelection: View {
     @SettingsLocal private var connections: StudioList<StudioConnection>? = nil
     @SettingsLocal private var packages: [StudioPackage] = []
     @SettingsLocal private var message: String? = nil
+    @SettingsLocal private var blocked: StudioEnrollment? = nil
     @SettingsLocal private var flow = StudioAccountFlow()
     @SettingsLocal private var key = ""
     private var busy: Bool { flow.operation != nil }
@@ -112,6 +113,7 @@ private struct StudioAccountSelection: View {
                     }
                 }
                 if let message { Text(message).foregroundStyle(.secondary) }
+                if let blocked { StudioEnrollmentNotice(enrollment: blocked, open: model.openStudioDevices) }
                 if busy { ProgressView().controlSize(.small) }
                 Button("새로고침") { Task { await load(profile) } }
             }
@@ -164,6 +166,7 @@ private struct StudioAccountSelection: View {
         defer { if flow.operation == id { flow.operation = nil } }
         func current() -> Bool { !Task.isCancelled && model.selection == selection && flow.operation == id }
         message = nil
+        blocked = nil
         connections = nil
         packages = []
         do {
@@ -203,12 +206,15 @@ private struct StudioAccountSelection: View {
             guard current() else { return }
             connections = result
             message = nil
+            blocked = nil
             if case .disconnect = request.action {
                 do { try auth.revoke(account) }
                 catch { message = "서비스 연결은 해제했지만 키체인에서 키를 삭제할 수 없어요." }
             }
-        } catch StudioConsentError.unavailable {
-            if current() { message = "승인 중계를 사용할 수 없어 연결을 변경할 수 없어요." }
+        } catch StudioConsentError.notEnrolled(let enrollment) {
+            guard current() else { return }
+            message = nil
+            blocked = enrollment
         } catch {
             guard current() else { return }
             message = "연결 변경을 확인할 수 없어요. 새로고침 후 다시 시도해 주세요."

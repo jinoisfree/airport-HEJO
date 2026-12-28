@@ -1,0 +1,177 @@
+"""임시 git 저장소와 로컬 디스크의 bare 원격에서 원격 읽기를 본다. 밖으로 나가는 네트워크는 쓰지 않는다."""
+import os
+import shutil
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+import pytest
+
+from hejo_app.studio.development import remote
+from test_basesync import commit, git, repo  # noqa: F401
+
+TRACKING = "refs/remotes/origin/main"
+
+
+def script(path, body):
+    path.write_text("#!/bin/sh\n" + body)
+    path.chmod(0o755)
+    return path
+
+
+def untouched(repo, call, *args, **kw):  # noqa: F811
+    """부른 뒤에도 작업 파일, 색인, HEAD, 로컬 브랜치가 그대로다."""
+    before = repo.state()
+    result = call(str(repo.work), *args, **kw)
+    assert repo.state() == before
+    return result
+
+
+@pytest.fixture(params=["main", "topic", "detached"])
+def anywhere(repo, request):  # noqa: F811
+    """작업 사본이 대상 브랜치, 다른 브랜치, 분리된 HEAD에 있고 커밋하지 않은 변경도 있다."""
+    if request.param != "main":
+        git(repo.work, "checkout", "-q", *(["--detach"] if request.param == "detached" else ["-b", "topic"]))
+    (repo.work / "keep.txt").write_text("edited\n")
+    (repo.work / "note.txt").write_text("mine\n")
+    return repo
+
+
+def test_read_gives_the_current_remote_commit(anywhere):
+    assert untouched(anywhere, remote.read, "main") == anywhere.base
+    head = anywhere.advance()
+    assert git(anywhere.work, "rev-parse", TRACKING) == anywhere.base
+    assert untouched(anywhere, remote.read, "main") == head
+    assert git(anywhere.work, "rev-parse", TRACKING) == head
+
+
+def test_read_of_a_missing_branch_is_empty_and_drops_the_stale_reference(anywhere):
+    assert untouched(anywhere, remote.read, "nowhere") == ""
+    git(anywhere.remote, "update-ref", "-d", "refs/heads/main")
+    assert untouched(anywhere, remote.read, "main") == ""
+    assert git(anywhere.work, "for-each-ref", TRACKING) == ""
+
+
+def test_unreadable_remote_is_none_and_keeps_the_reference(repo):  # noqa: F811
+    git(repo.work, "remote", "set-url", "origin", str(repo.tmp / "gone.git"))
+    assert untouched(repo, remote.read, "main") is None
+    assert untouched(repo, remote.contains, "main", repo.base) is None
+    assert git(repo.work, "rev-parse", TRACKING) == repo.base
+
+
+def test_folder_that_is_not_the_checkout_is_none(repo):  # noqa: F811
+    inner = repo.work / "inner"
+    inner.mkdir()
+    for checkout in (str(inner), str(repo.tmp / "gone"), "relative"):
+        assert remote.read(checkout, "main") is None
+        assert remote.contains(checkout, "main", repo.base) is None
+
+
+def test_contains_a_commit_pushed_from_another_clone(anywhere):
+    head = anywhere.advance()
+    assert untouched(anywhere, remote.contains, "main", head) is True
+
+
+def test_contains_after_the_remote_went_further(anywhere):
+    head = anywhere.advance()
+    anywhere.advance({"later.txt": "l\n"})
+    assert untouched(anywhere, remote.contains, "main", head) is True
+
+
+def test_does_not_contain_an_unpushed_commit(repo):  # noqa: F811
+    head = commit(repo.work, {"app.py": "mine\n"})
+    assert untouched(repo, remote.contains, "main", head) is False
+    # 원격이 다른 커밋으로 나아가도 마찬가지다.
+    repo.advance()
+    assert untouched(repo, remote.contains, "main", head) is False
+
+
+def test_does_not_contain_a_commit_nobody_knows(repo):  # noqa: F811
+    assert untouched(repo, remote.contains, "main", "f" * 40) is False
+
+
+def test_stale_reference_does_not_answer_for_the_remote(repo):  # noqa: F811
+    """전에 읽은 원격에는 있었지만 원격 기록이 다시 쓰여 지금은 없다."""
+    head = repo.advance()
+    assert remote.contains(str(repo.work), "main", head) is True
+    git(repo.other, "push", "-q", "--force", "origin", f"{repo.base}:main")
+    assert untouched(repo, remote.contains, "main", head) is False
+
+
+def test_remote_without_the_branch_does_not_contain_it(repo):  # noqa: F811
+    git(repo.remote, "update-ref", "-d", "refs/heads/main")
+    assert untouched(repo, remote.contains, "main", repo.base) is False
+
+
+def test_shallow_checkout_cannot_deny_the_hidden_past(repo):  # noqa: F811
+    head = repo.advance()
+    shallow = repo.tmp / "shallow"
+    git(repo.tmp, "clone", "-q", "--depth", "1", f"file://{repo.remote}", str(shallow))
+    assert remote.contains(str(shallow), "main", head) is True
+    assert remote.contains(str(shallow), "main", repo.base) is None
+
+
+def test_stalled_remote_ends_within_the_limit(repo):  # noqa: F811
+    pid = repo.tmp / "pid"
+    stall = script(repo.tmp / "stall.sh", f"echo $$ > '{pid}'\nexec sleep 60\n")
+    git(repo.work, "config", "remote.origin.uploadpack", str(stall))
+    for call, args in ((remote.read, ()), (remote.contains, (repo.base,))):
+        started = time.monotonic()
+        assert untouched(repo, call, "main", *args, timeout=2.0) is None
+        assert time.monotonic() - started < 10
+        with pytest.raises(ProcessLookupError):
+            for _ in range(50):
+                os.kill(int(pid.read_text()), 0)
+                time.sleep(0.1)
+
+
+def test_limit_covers_every_command_of_contains(repo, monkeypatch):  # noqa: F811
+    """명령 하나하나는 한도 안이어도 모두 합쳐 한도를 넘으면 끝낸다."""
+    head = repo.advance()
+    tools = repo.tmp / "tools"
+    tools.mkdir()
+    script(tools / "git", f"sleep 0.4\nexec '{shutil.which('git')}' \"$@\"\n")
+    monkeypatch.setenv("PATH", f"{tools}:{os.environ['PATH']}")
+    assert remote.contains(str(repo.work), "main", head, timeout=1.0) is None
+    assert remote.contains(str(repo.work), "main", head) is True
+
+
+@pytest.mark.parametrize("value", ["--help", "--upload-pack=touch hooked", "-x", "a..b", "main:refs/heads/main", ""])
+def test_arguments_are_never_options(repo, value):  # noqa: F811
+    assert untouched(repo, remote.read, value) is None
+    assert untouched(repo, remote.contains, value, repo.base) is None
+    assert untouched(repo, remote.contains, "main", value) is None
+
+
+@pytest.mark.parametrize("value", ["HEAD", "main", "abc1234"])
+def test_commit_must_be_a_full_hash(repo, value):  # noqa: F811
+    assert remote.contains(str(repo.work), "main", value) is None
+
+
+def test_remote_that_wants_a_login_is_not_asked_for_one(repo, monkeypatch):  # noqa: F811
+    class Login(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", 'Basic realm="example"')
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    asked = repo.tmp / "asked"
+    ask = script(repo.tmp / "ask.sh", f"touch '{asked}'\necho example\n")
+    for name in ("GIT_ASKPASS", "SSH_ASKPASS"):
+        monkeypatch.setenv(name, str(ask))
+    git(repo.work, "config", "core.askPass", str(ask))
+    server = HTTPServer(("127.0.0.1", 0), Login)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        git(repo.work, "remote", "set-url", "origin", f"http://127.0.0.1:{server.server_port}/x.git")
+        started = time.monotonic()
+        assert untouched(repo, remote.read, "main") is None
+        assert time.monotonic() - started < 10
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert not asked.exists()

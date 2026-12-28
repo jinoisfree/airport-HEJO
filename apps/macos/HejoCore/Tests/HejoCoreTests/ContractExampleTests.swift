@@ -236,6 +236,8 @@ private struct PackageItems: Encodable { let items: [StudioPackage] }
 private let samplePackage = StudioPackage(kind: "tool", name: "daily-report", version: "1.0.0",
     description: "일일 보고", features: ["보고"], dependencies: [], service: "reports", scopes: ["read"],
     sha256: String(repeating: "a", count: 64), commit: String(repeating: "b", count: 40))
+private let sampleConsent = StudioConsentProof(device: String(repeating: "d", count: 64), nonce: String(repeating: "e", count: 64),
+    expires: 1_767_225_660, signature: "MEUCIQDexampleSignature==")
 
 private let photoAccess = Data(repeating: 0x41, count: 32)
 
@@ -1175,11 +1177,41 @@ private let baseCases: [String: ExampleCase] = [
         .model(StudioDevJobBox(job: try await $0.answerStudioJobProposal(requestID: "req_example_7", jobID: "job_example_1", revision: 2,
             proposalID: "prop_example_1", action: "accept")))
     },
-    "studio-jobs-push-post-ok.json": .plugin {
-        .model(try await $0.confirmStudioJobPush(requestID: "req_example_2", jobID: "job_example_1", revision: 3, push: sampleStudioPush))
+    "studio-jobs-post-prepare-push.json": .plugin {
+        let prepared = try await $0.prepareStudioJobPush(requestID: "req_example_3", jobID: "job_example_1", revision: 3)
+        #expect(prepared.push.approval?.kind == "push" && prepared.push.reasons.isEmpty, "prepare-push: 서명할 기록이 있음")
+        return .model(prepared)
     },
-    "studio-jobs-push-post-error.json": .plugin(.studioUnavailable) {
-        .model(try await $0.confirmStudioJobPush(requestID: "req_example_2", jobID: "job_example_1", revision: 3, push: sampleStudioPush))
+    "studio-jobs-post-prepare-push-blocked.json": .plugin {
+        let prepared = try await $0.prepareStudioJobPush(requestID: "req_example_3", jobID: "job_example_1", revision: 3)
+        #expect(prepared.push.approval == nil && prepared.push.reasons.map(\.code) == ["remote_moved", "no_device"],
+                "prepare-push-blocked: 기록 없이 이유만 있음")
+        return .model(prepared)
+    },
+    "studio-consent-post-ok.json": .plugin {
+        .model(try await $0.studioConsent())
+    },
+    "studio-consent-post-error.json": .plugin(.studioUnavailable) {
+        .model(try await $0.studioConsent())
+    },
+    "studio-approvals-post-ok.json": .plugin {
+        let result = try await $0.approveStudioPush(approvalID: "apr_example_1", consent: sampleConsent)
+        #expect(result.push.isPushed && result.job.completed, "approvals-ok: 완료")
+        return .model(result)
+    },
+    "studio-approvals-post-unknown.json": .plugin {
+        let result = try await $0.approveStudioPush(approvalID: "apr_example_1", consent: sampleConsent)
+        #expect(!result.push.isPushed && !result.job.completed, "approvals-unknown: 결과를 모름")
+        return .model(result)
+    },
+    "studio-approvals-post-unsigned.json": .plugin(.forbidden) {
+        .model(try await $0.approveStudioPush(approvalID: "apr_example_1", consent: sampleConsent))
+    },
+    "studio-approvals-post-stale.json": .plugin(.conflict(.other)) {
+        .model(try await $0.approveStudioPush(approvalID: "apr_example_1", consent: sampleConsent))
+    },
+    "studio-approvals-post-error.json": .plugin(.studioUnavailable) {
+        .model(try await $0.approveStudioPush(approvalID: "apr_example_1", consent: sampleConsent))
     },
     "studio-packages-get-ok.json": .plugin {
         .model(PackageItems(items: try await $0.studioPackages()))
@@ -1200,10 +1232,12 @@ private let baseCases: [String: ExampleCase] = [
         .model(try await $0.studioGrants(profile: "atlas"))
     },
     "studio-grants-put-ok.json": .plugin {
-        .model(try await $0.changeStudioGrant(profile: "atlas", package: samplePackage, action: "grant", revision: 0))
+        .model(try await $0.changeStudioGrant(profile: "atlas", package: samplePackage, action: "grant", revision: 0,
+                                              consent: sampleConsent))
     },
     "studio-grants-put-error.json": .plugin(.studioUnavailable) {
-        .model(try await $0.changeStudioGrant(profile: "atlas", package: samplePackage, action: "grant", revision: 0))
+        .model(try await $0.changeStudioGrant(profile: "atlas", package: samplePackage, action: "grant", revision: 0,
+                                              consent: sampleConsent))
     },
     "studio-connections-get-ok.json": .plugin {
         .model(try await $0.studioConnections(profile: "atlas"))
@@ -1212,16 +1246,20 @@ private let baseCases: [String: ExampleCase] = [
         .model(try await $0.studioConnections(profile: "atlas"))
     },
     "studio-connections-put-ok.json": .plugin {
-        .model(try await $0.changeStudioConnection(profile: "atlas", service: "reports", scopes: ["read"], revision: 0))
+        .model(try await $0.changeStudioConnection(profile: "atlas", service: "reports", scopes: ["read"], revision: 0,
+                                                   consent: sampleConsent))
     },
     "studio-connections-put-error.json": .plugin(.studioUnavailable) {
-        .model(try await $0.changeStudioConnection(profile: "atlas", service: "reports", scopes: ["read"], revision: 0))
+        .model(try await $0.changeStudioConnection(profile: "atlas", service: "reports", scopes: ["read"], revision: 0,
+                                                   consent: sampleConsent))
     },
     "studio-connections-delete-ok.json": .plugin {
-        .model(try await $0.changeStudioConnection(profile: "atlas", service: "reports", scopes: nil, revision: 1))
+        .model(try await $0.changeStudioConnection(profile: "atlas", service: "reports", scopes: nil, revision: 1,
+                                                   consent: sampleConsent))
     },
     "studio-connections-delete-error.json": .plugin(.studioUnavailable) {
-        .model(try await $0.changeStudioConnection(profile: "atlas", service: "reports", scopes: nil, revision: 1))
+        .model(try await $0.changeStudioConnection(profile: "atlas", service: "reports", scopes: nil, revision: 1,
+                                                   consent: sampleConsent))
     },
     "agent-toolset-put-ok.json": .plugin {
         .model(try await $0.setToolset(profile: "atlas", name: "browser", enabled: false))
@@ -2170,8 +2208,8 @@ private func replay(_ example: Example, _ testCase: ExampleCase) async -> [Strin
         guard let thrown else { return problems + ["\(label): 오류 예시인데 성공했다"] }
         guard let hejo = thrown as? HejoError else { return problems + ["\(label): HejoError가 아닌 오류 \(thrown)"] }
         if !expected.matches(hejo) { problems.append("\(label): 오류 타입 \(hejo) != \(expected)") }
-        // 사진·헤드·고용 템플릿(V7.5) 오류는 코드·문구·details가 예시 그대로 남는지도 본다(새 코드는 분류 표에 없어 코드로만 구별된다).
-        let keepsErrorBody = ["agent-photo-", "head-", "hire-template-"].contains { example.name.hasPrefix($0) }
+        // 사진·헤드·고용 템플릿(V7.5)·푸시 승인 오류는 코드·문구·details가 예시 그대로 남는지도 본다(새 코드는 분류 표에 없어 코드로만 구별된다).
+        let keepsErrorBody = ["agent-photo-", "head-", "hire-template-", "studio-approvals-"].contains { example.name.hasPrefix($0) }
         if keepsErrorBody, let message = hejo.serverMessage {
             let error = example.response["error"]
             let details: JSONValue? = message.details.isEmpty && error?["details"] == nil ? nil : .object(message.details)
@@ -2265,7 +2303,7 @@ struct ContractExampleTests {
         }
     }
 
-    @Test("plugin/ HTTP 예시 438개로 PluginClient·SkillHubClient 요청·응답 재인코드와 오류 타입 확인")
+    @Test("plugin/ HTTP 예시 445개로 PluginClient·SkillHubClient 요청·응답 재인코드와 오류 타입 확인")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -2275,7 +2313,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 438)
+        #expect(checked == 445)
     }
 
     @Test("hermes/ 예시 30개를 HermesClient·PluginClient·SkillHubClient로 재생")
@@ -2294,14 +2332,14 @@ struct ContractExampleTests {
         #expect(checked == 30)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 462 + 이벤트 19 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 469 + 이벤트 19 + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(vaultCases).union(events).union(["events.sse"]).union(schedulePluginExamples)
-        #expect(onDisk.count == 482)
+        #expect(onDisk.count == 489)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 19)
-        #expect(pluginCases.count == 438)
+        #expect(pluginCases.count == 445)
         #expect(vaultCases.count == 8)
         #expect(pluginCases.count + vaultCases.count + events.count + 1 + schedulePluginExamples.count == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")
@@ -2334,7 +2372,7 @@ struct ContractExampleTests {
             guard cells.count >= 2, cells[0].hasPrefix("`/") else { continue }
             rows.append((cells[1], String(cells[0].dropFirst().dropLast())))
         }
-        #expect(rows.count == 130,"경로 표 행 수")
+        #expect(rows.count == 131, "경로 표 행 수")
 
         var examples: [(method: String, path: String)] = []
         for name in Array(pluginCases.keys) + vaultCases + schedulePluginExamples {
@@ -2521,15 +2559,6 @@ func encodedPayload(_ event: HejoEvent) throws -> JSONValue {
     case .unknown(let name): throw HejoError.decoding("알 수 없는 이벤트 \(name)")
     }
 }
-
-private let sampleStudioPush: StudioDevPush = {
-    let json = """
-    {"approval_id":"apr_example_1","target":"tool","remote":"origin","branch":"main","commit":"\(String(repeating: "b", count: 40))",
-     "base":"\(String(repeating: "c", count: 40))","files":[],"summary":"","checks":[],"checks_sha256":"\(String(repeating: "a", count: 64))",
-     "conflicts":[],"expires_at":"2026-01-01T00:00:30Z"}
-    """
-    return try! JSONDecoder().decode(StudioDevPush.self, from: Data(json.utf8))
-}()
 
 /// list 응답 전체(items·models·readiness)를 계약 모양으로 다시 인코드한다.
 private struct StudioOverviewBody: Encodable {

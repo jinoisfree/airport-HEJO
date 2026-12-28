@@ -156,7 +156,13 @@ def _shared(git: _Git, checkout: str, others: Sequence[str]) -> bool:
 
 
 def inspect(checkout: str, branch: str, base: str | None, paths: Sequence[str], *,
-            remote: str = "origin", others: Sequence[str] = ()) -> list[str]:
+            remote: str = "origin", others: Sequence[str] = (), commit: str | None = None) -> list[str]:
+    """푸시를 막는 이유 코드. commit이 없으면 대상 브랜치에 있는지 보고 작업 사본의 HEAD를 검사한다.
+
+    commit이 있으면 브랜치 이름 대신 HEAD가 그 커밋인지 보고(다르면 head_moved) 그 커밋을 검사한다.
+    원격은 추적 참조로만 본다. 부르는 쪽이 `development/remote.py`로 먼저 새로 읽고, 못 읽었으면
+    remote_unknown으로 막는다.
+    """
     allowed = _paths(paths)
     if not isinstance(checkout, str) or not checkout or not os.path.isabs(checkout):
         return ["not_a_repository"]
@@ -170,11 +176,19 @@ def inspect(checkout: str, branch: str, base: str | None, paths: Sequence[str], 
 
     reasons = set()
     branch_ok = _valid_ref_part(git, branch)
-    current = git.text("symbolic-ref", "-q", "HEAD")
-    if not branch_ok or current != "refs/heads/" + branch:
-        reasons.add("wrong_branch")
-
     head = git.commit("HEAD")
+    if commit is None:
+        current = git.text("symbolic-ref", "-q", "HEAD")
+        if not branch_ok or current != "refs/heads/" + branch:
+            reasons.add("wrong_branch")
+    else:
+        if head != commit:
+            reasons.add("head_moved")
+            # 아래의 head는 검사할 커밋이다.
+            head = git.commit(commit) if isinstance(commit, str) and _OBJECT.match(commit) else None
+        if base is not None and base == head:
+            reasons.add("no_changes")
+
     if base is not None and not (isinstance(base, str) and _OBJECT.match(base)):
         base_ok = False
     elif base is not None:

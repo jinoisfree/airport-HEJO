@@ -34,9 +34,10 @@ def _run(checkout: str, *args: str) -> str | None:
     return out.decode("utf-8", "replace") if out is not None else None
 
 
-def head(checkout: str, branch: str) -> str | None:
-    """브랜치가 가리키는 커밋. 없거나 읽을 수 없으면 None."""
-    out = _run(checkout, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}^{{commit}}")
+def head(checkout: str, branch: str | None = None) -> str | None:
+    """브랜치가 가리키는 커밋. 브랜치를 주지 않으면 작업 사본의 HEAD다. 없거나 읽을 수 없으면 None."""
+    ref = "HEAD" if branch is None else f"refs/heads/{branch}"
+    out = _run(checkout, "rev-parse", "--verify", "--quiet", ref + "^{commit}")
     value = out.strip() if out else ""
     return value if _OBJECT.match(value) else None
 

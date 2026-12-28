@@ -161,7 +161,7 @@ struct StudioWorkspaceDeletionTests {
             F.workspaceJob("a", capabilities: allowed, tabs: [F.tab("t", state: "running")]),
             F.workspaceJob("a", capabilities: allowed, tabs: [F.tab("t", pending: 1)]),
             F.paseo("a", capabilities: allowed, questions: [F.question()]),
-            F.job("a", capabilities: allowed + ["recheck"])
+            F.workspaceJob("a", capabilities: ["status"])        // 푸시 결과 확인 중
         ] {
             let client = FakeStudioSessionClient()
             let model = await make(client, [job])

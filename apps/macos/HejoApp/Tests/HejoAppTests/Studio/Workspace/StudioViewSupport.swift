@@ -61,13 +61,13 @@ enum StudioViewLabels {
 }
 
 struct FakePushReviewClient: PushReviewClient {
-    func prepare(requestID: String, job: StudioDevJob) async throws -> StudioDevPrepared {
+    func prepare(requestID: String, job: StudioDevJob) async throws -> StudioPushReview {
         throw HejoError.forbidden(ServerMessage())
     }
-    func confirm(requestID: String, job: StudioDevJob, push: StudioDevPush) async throws -> StudioDevPushResult {
+    func confirm(_ review: StudioPushReview) async throws -> StudioDevPushResult {
         throw HejoError.forbidden(ServerMessage())
     }
-    func recheck(job: StudioDevJob) async throws -> StudioDevPushResult {
+    func status(jobID: String) async throws -> StudioDevJob {
         throw HejoError.forbidden(ServerMessage())
     }
 }

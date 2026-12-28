@@ -1,17 +1,83 @@
 """Swift 도구 중계 시험용 프로세스. 합성 파일은 전송만 한다."""
 
 import base64
+import ctypes as c
+from contextlib import contextmanager
 import json
+import os
 from pathlib import Path
+import platform
+import re
 import signal
+import socket
+import subprocess
 import sys
 import time
+from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from swift_consent_peer import PeerReply, self_identity
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from hejo_app.errors import ApiError
 from hejo_app.studio.bridge import _canonical, _digest
 from hejo_app.studio.tool_relay import tool_packages
+
+
+def self_identity():
+    system = c.CDLL(None)
+    task = c.c_uint32.in_dll(system, "mach_task_self_")
+    token = (c.c_uint32 * 8)()
+    count = c.c_uint32(len(token))
+    # mach/task_info.h의 TASK_AUDIT_TOKEN. 토큰 내부 필드는 해석하지 않는다.
+    if system.task_info(task, 15, token, c.byref(count)) or count.value != len(token) or not any(token):
+        raise RuntimeError("audit token")
+
+    # 가상 환경의 실행 링크와 실제 서명된 프로세스 이미지가 다를 수 있다.
+    executable = c.create_string_buffer(4096)
+    if system.proc_pidpath(os.getpid(), executable, len(executable)) <= 0:
+        raise RuntimeError("process image")
+    signature = subprocess.run(
+        ["/usr/bin/codesign", "-dvvv", "--arch", platform.machine(), os.fsdecode(executable.value)],
+        check=True, capture_output=True, timeout=5,
+    )
+    match = re.search(rb"^CDHash=([0-9a-f]{40})$", signature.stderr, re.MULTILINE)
+    if not match:
+        raise RuntimeError("code signature")
+    return {"token": bytes(token).hex(), "cdhash": match[1].decode("ascii")}
+
+
+class PeerReply:
+    received = False
+    eof = False
+
+    @contextmanager
+    def observe(self, mode):
+        if mode != "reject":
+            yield
+            return
+        # 전용 시험 프로세스에서 실제 입출력을 그대로 통과시킨다. 도구 중계는
+        # 준비 응답 뒤 요청을 보내므로 각 송신 뒤의 수신 여부를 따로 본다.
+        reply = self
+
+        class ObservedSocket(socket.socket):
+            def sendall(self, *args, **kwargs):
+                result = super().sendall(*args, **kwargs)
+                reply.received = reply.eof = False
+                return result
+
+            def recv(self, size, *args, **kwargs):
+                chunk = super().recv(size, *args, **kwargs)
+                if chunk:
+                    reply.received = True
+                elif size > 0:
+                    reply.eof = True
+                return chunk
+
+        with patch.object(socket, "socket", ObservedSocket):
+            yield
+
+    def rejected(self, error):
+        closed = self.eof or isinstance(
+            error.__context__, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError))
+        return error.status == 403 or (error.status == 503 and not self.received and closed)
 
 
 def main():

@@ -348,7 +348,7 @@ enum StudioFixture {
         let model, reasoning: String?
         let models: [StudioDevModel]
         let usage: StudioDevUsage?
-        let session, workflow, conflict: String?
+        let session, workflow: String?
         /// nil이면 싣지 않는다(이전 서버 응답, develop으로 읽힌다).
         let mode, topic_id: String?
         /// nil이면 싣지 않는다(이전 서버 응답, approve·none으로 읽힌다).
@@ -361,13 +361,13 @@ enum StudioFixture {
                     state: String = "waiting", busy: Bool = false, completed: Bool = false,
                     capabilities: [String] = waiting, model: String? = "model-a", reasoning: String? = nil,
                     models: [StudioDevModel] = [modelA, modelB], usage: StudioDevUsage? = nil,
-                    conflict: String? = nil, developer: String = "dev", mode: String? = nil,
+                    developer: String = "dev", mode: String? = nil,
                     topicID: String? = nil, access: String? = nil, scope: StudioDevScope? = nil) -> StudioDevJob {
         let seed = Seed(job_id: id, request_id: requestID ?? "req-" + id, revision: revision, developer: developer,
                         beneficiary: "helper", target: "tool", title: title ?? "작업 " + id, preview: "미리보기 " + id,
                         state: state, busy: busy, completed: completed, capabilities: capabilities, model: model,
                         reasoning: reasoning, models: models, usage: usage, session: nil, workflow: nil,
-                        conflict: conflict, mode: mode, topic_id: topicID, access: access, scope: scope,
+                        mode: mode, topic_id: topicID, access: access, scope: scope,
                         updated_at: "2026-01-01T00:00:00Z")
         // swiftlint:disable:next force_try
         return try! JSONDecoder().decode(StudioDevJob.self, from: JSONEncoder().encode(seed))

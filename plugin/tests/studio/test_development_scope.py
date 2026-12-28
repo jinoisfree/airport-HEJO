@@ -13,6 +13,7 @@ import pytest
 
 from hejo_app.errors import ApiError
 from hejo_app.studio.development import Caller, JobService
+from test_development_lead import SIGNED
 
 EXAMPLES = Path(__file__).resolve().parents[3] / "docs/api-examples/plugin"
 CREATE = json.loads((EXAMPLES / "studio-jobs-post-ok.json").read_text())["request"]["body"]
@@ -119,7 +120,7 @@ def env(tmp_path, monkeypatch):
     def make(path=None):
         service = JobService(path or tmp_path / "hermes_home" / "hejo.db", connector=state.connector,
                              targets=lambda: dict(state.targets), inspect=lambda *a, **k: [],
-                             consent=lambda *a: False, pusher=pusher,
+                             consent=SIGNED, pusher=pusher,
                              guest_tool=lambda job: {"command": "guest-helper", "args": [], "env": {}},
                              clock=lambda: state.clock[0])
         # 이 파일은 이전 격리 실행(runtime isolated) 작업의 판정을 시험한다. Paseo 세션 작업은 test_development_flow.py.
@@ -589,7 +590,7 @@ def test_apply_on_paused_job_allowed_completed_rejected(env):
 
 def test_chat_jobs_reject_scope_commands(env):
     service = JobService(env.service.db_path, connector=env.connector, targets=lambda: dict(env.targets),
-                         inspect=lambda *a, **k: [], consent=lambda *a: False, pusher=lambda r: {},
+                         inspect=lambda *a, **k: [], consent=SIGNED, pusher=lambda r: {},
                          guest_tool=lambda j: {}, clock=lambda: env.clock[0],
                          readiness=lambda: {"state": "paseo_missing", "message": "안내", "guide_url": None},
                          chat=SimpleNamespace(open=lambda *a, **k: "topic_1", send=lambda *a, **k: None,

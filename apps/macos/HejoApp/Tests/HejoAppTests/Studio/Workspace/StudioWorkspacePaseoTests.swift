@@ -264,4 +264,18 @@ struct StudioWorkspacePaseoTests {
         #expect(model.reviewing?.jobID == "q")
         #expect(await fake.calls.allSatisfy { $0.command == "list" || $0.command == "status" })   // 검토만 열고 보내지 않는다
     }
+
+    /// 보관되지 않은 작업의 capabilities에 archive가 없으면 푸시를 보내는 중이거나 결과를 확인하는 중이다.
+    @Test func jobWithoutArchiveShowsPushResultIsBeingChecked() async {
+        let note = "푸시 결과를 확인하고 있어요. 1분마다 확인해 알려 드려요"
+        let (model, _) = await make(FakeStudioSessionClient(), jobs: [F.workspaceJob("sent", capabilities: ["status"]), F.workspaceJob("ready")])
+        #expect(model.selectedID == "sent")
+        #expect(model.notice == note && model.pushBlocker == note)
+        model.openPushReview()
+        #expect(model.reviewing == nil)
+        await model.select("ready")
+        #expect(model.notice == nil && model.pushBlocker == nil)
+        model.openPushReview()
+        #expect(model.reviewing?.jobID == "ready")
+    }
 }

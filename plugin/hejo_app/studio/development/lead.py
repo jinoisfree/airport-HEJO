@@ -215,15 +215,18 @@ def ending(facts: dict) -> str:
 
 
 def ended_relay(kind: str, detail: str | None = None) -> str:
-    """끝남·푸시 완료를 팀장에게 알리는 글. detail은 마지막 답의 앞부분이다."""
+    """끝남·푸시 결과를 팀장에게 알리는 글. detail은 마지막 답의 앞부분이다."""
     if kind == "pushed_external":
-        return relay_text("Paseo 앱에서 푸시했어요",
-                          "사용자가 Paseo 앱에서 직접 푸시해 결과가 대상 저장소에 올라갔고, 이 작업을 완료로 "
-                          "표시했어요. 사용자에게 결과를 알려 주고, 필요하면 propose로 라이브러리 등록·부여나 "
-                          "시험 과제를 제안하세요.")
+        return relay_text("HEJO 밖에서 푸시된 것을 확인했어요",
+                          "이 개발의 커밋이 대상 저장소에 올라가 있어 작업을 완료로 표시했어요. 사용자에게 결과를 알려 "
+                          "주고, 필요하면 propose로 라이브러리 등록·부여나 시험 과제를 제안하세요.")
     if kind == "pushed":
         return relay_text("푸시가 끝났어요", "결과가 대상 저장소에 올라갔어요. 사용자에게 알려 주고, "
                                        "필요하면 propose로 라이브러리 등록·부여나 시험 과제를 제안하세요.")
+    if kind == "unpushed":
+        return relay_text("지난 푸시는 반영되지 않았어요. 다시 승인해 주세요",
+                          "승인한 커밋이 대상 저장소에 올라가지 않은 것을 확인했어요. 자동으로 다시 보내지 않으니 사용자가 푸시 "
+                          "카드에서 다시 확인하고 승인해야 해요.")
     return relay_text("맡긴 일이 끝났어요", "푸시할 것 없이 끝났어요. read로 확인한 사실만 짧게 정리해 결과를 알려 주세요."
                       + (f"\n마지막 답:\n{detail}" if detail else ""))
 

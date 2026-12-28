@@ -20,7 +20,7 @@ struct StudioFlowCardView: View {
         case "executor-picker": StudioExecutorPickerCard(job: job, actions: actions, card: card.id)
         case "placement-picker": StudioPlacementPickerCard(card: StudioPlacementCard(data: card.data), actions: actions)
         case "follow-up-wait": StudioFollowUpWaitCard(pin: StudioFollowUpPin(data: card.data), flow: job.flow, actions: actions)
-        case "push-approval": StudioPushApprovalCard(flow: job.flow, actions: actions)
+        case "push-approval": StudioPushApprovalCard(job: job, actions: actions)
         case "general-agent": StudioGeneralAgentView(card: StudioGeneralAgentCard(data: card.data))
         case "executor-coordination": StudioCoordinationNotice()
         case "report": StudioReportCard(report: StudioFlowReport(data: card.data))
@@ -462,14 +462,16 @@ struct StudioFollowUpWaitCard: View {
 
 /// 푸시 승인 대기(wait-cards.tsx PushApprovalCard). 카드는 검토 화면만 열고 직접 푸시하지 않는다.
 struct StudioPushApprovalCard: View {
-    let flow: StudioDevFlow?
+    let job: StudioDevJob
     let actions: StudioFlowActions
     @Local private var opened = false
 
     var body: some View {
         StudioFlowBox(identifier: "studio.flow.push") {
             Text("푸시 승인 대기").font(.caption.bold())
-            if flow?.progress == "pushed" || flow?.pushState == "pushed" {
+            if job.isCheckingPush {
+                StudioFlowNote(text: StudioPushReviewModel.checkingNote)
+            } else if job.flow?.progress == "pushed" || job.flow?.pushState == "pushed" {
                 Text("이 대상의 푸시를 마쳤습니다.").accessibilityIdentifier("studio.flow.push.result")
             } else {
                 StudioFlowNote(text: "확인을 누르면 대상을 준비하고 승인 화면을 엽니다. 푸시는 승인 화면에서 승인해야 실행됩니다.")

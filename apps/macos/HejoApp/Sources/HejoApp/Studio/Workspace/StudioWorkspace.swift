@@ -194,17 +194,9 @@ struct StudioWorkspaceChat: View {
         .foregroundStyle(palette.cardInk)
         .modifier(StudioChatCard(hosted: hosted))
         .sheet(item: Binding(get: { workspace.reviewing }, set: { workspace.reviewing = $0 })) { job in
-            VStack(alignment: .trailing, spacing: 0) {
-                StudioPushReviewView(job: job, client: push, onDone: { _ in
-                    workspace.reviewing = nil
-                    Task { await workspace.refreshStatus() }
-                })
-                Button("닫기") {
-                    workspace.reviewing = nil
-                    Task { await workspace.refreshStatus() }
-                }
-                .keyboardShortcut(.cancelAction)
-                .padding([.horizontal, .bottom])
+            StudioPushReviewView(job: job, client: push, openDevices: { model.openStudioDevices() }) {
+                workspace.reviewing = nil
+                Task { await workspace.refreshStatus() }
             }
         }
         .background {
@@ -420,7 +412,7 @@ struct StudioWorkspaceChat: View {
             }
             .id(workspace.textKey)
         }
-        // grant 제안 수락 뒤: 기존 공유 라이브러리 부여(일회 동의) 화면을 개발실 안 시트로 연다.
+        // grant 제안 수락 뒤: 기존 공유 라이브러리 부여 화면을 개발실 안 시트로 연다.
         .sheet(item: Binding(get: { workspace.granting }, set: { workspace.granting = $0 })) { proposal in
             StudioGrantSheet(model: model, proposal: proposal) {
                 workspace.granting = nil

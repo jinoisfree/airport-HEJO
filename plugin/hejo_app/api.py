@@ -1430,11 +1430,21 @@ async def post_studio_jobs(request: Request) -> Response:
     return JSONResponse(await asyncio.to_thread(jobs.command, caller, await _body(request)), headers={"Cache-Control": "no-store"})
 
 
-@router.post("/studio/jobs/push", include_in_schema=False)
-async def post_studio_jobs_push(request: Request) -> Response:
+@router.post("/studio/consent", include_in_schema=False)
+async def post_studio_consent(request: Request) -> Response:
+    from .studio.guard import require
+
+    consent = getattr(_svc(), "studio_consent", None)
+    require(consent is not None, 503)
+    require(await _body(request) == {})
+    return JSONResponse(await asyncio.to_thread(consent.issue), headers={"Cache-Control": "no-store"})
+
+
+@router.post("/studio/approvals", include_in_schema=False)
+async def post_studio_approvals(request: Request) -> Response:
     svc = _svc()
     jobs, caller = _studio_jobs(svc), await _studio_caller(svc)
-    return JSONResponse(await asyncio.to_thread(jobs.push, caller, await _body(request)), headers={"Cache-Control": "no-store"})
+    return JSONResponse(await asyncio.to_thread(jobs.approve, caller, await _body(request)), headers={"Cache-Control": "no-store"})
 
 
 # -- 아티팩트(계약 6절 **아티팩트**). 처리는 `artifacts/api.py`가 한다 --------------------------------------------------

@@ -2,16 +2,13 @@
 import json
 import os
 import re
-import stat
-from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from ..errors import ApiError
-from . import trust
+from . import device_check
 from .bridge import _canonical, _digest
 from .guard import require
-from .ipc import LIMIT
 from .service import identity, validate_manifest
 
 # 논리 대상과 그 공개성. 실제 저장소 식별자는 소유자 관리 정책에서만 읽는다.
@@ -34,34 +31,11 @@ class Target:
 
 
 def _management() -> Path:
-    return trust._ROOT / str(os.geteuid())
-
-
-def _admin_file(directory: Path, filename: str) -> bytes:
-    """모든 상위 폴더가 루트 소유·그룹/기타 쓰기 불가이고 파일이 관리자 배포 형식일 때만 읽는다."""
-    require(directory.is_absolute(), 403)
-    with ExitStack() as stack:
-        parent = None
-        for part in directory.parts:
-            parent = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
-            stack.callback(os.close, parent)
-            info = os.fstat(parent)
-            require(info.st_uid == 0 and not info.st_mode & 0o022, 403)
-        fd = os.open(filename, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
-        stack.callback(os.close, fd)
-        info = os.fstat(fd)
-        require(stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o440
-                and info.st_uid == 0 and info.st_gid == os.getegid()
-                and info.st_nlink == 1 and 0 < info.st_size <= LIMIT, 403)
-        data = os.read(fd, info.st_size + 1)
-        after = os.fstat(fd)
-        require(len(data) == info.st_size and info.st_ctime_ns == after.st_ctime_ns
-                and info.st_mtime_ns == after.st_mtime_ns, 403)
-        return data
+    return device_check.ROOT / str(os.geteuid())
 
 
 def _read(filename: str) -> bytes:
-    return _admin_file(_management() / "Packages", filename)
+    return device_check.admin_file(_management() / "Packages", filename)
 
 
 def _unique(pairs):
@@ -103,7 +77,7 @@ def _target(key: str, entry) -> Target:
 def load_targets(root: Path | None = None) -> dict[str, Target]:
     """`<관리 루트>/Targets/targets.json`을 읽는다. 없거나 틀리거나 권한이 느슨하면 빈 dict(호출 쪽이 차단)."""
     try:
-        data = _admin_file((_management() if root is None else Path(root)) / "Targets", "targets.json")
+        data = device_check.admin_file((_management() if root is None else Path(root)) / "Targets", "targets.json")
         policy = json.loads(data.decode("utf-8"), object_pairs_hook=_unique)
         require(isinstance(policy, dict) and policy and policy.keys() <= _VISIBILITY.keys(), 403)
         targets = {key: _target(key, entry) for key, entry in policy.items()}

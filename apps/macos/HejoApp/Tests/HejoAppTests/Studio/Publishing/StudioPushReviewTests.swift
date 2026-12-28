@@ -1,214 +1,273 @@
-import CryptoKit
+import AppKit
 import Foundation
 import HejoCore
+import SwiftUI
 import Testing
 @testable import HejoApp
 
 @MainActor
 struct StudioPushReviewTests {
+    private func open(_ server: FakePushServer, now: @escaping @MainActor () -> Date = { Date() }) async -> StudioPushReviewModel {
+        let model = StudioPushReviewModel(job: PushFixtures.job(), client: FakePushClient(server: server), now: now)
+        await model.prepare()
+        return model
+    }
+
+    // MARK: 막힌 이유
+
+    @Test func aBlockedReviewOpensAndCanBeApprovedAfterReopening() async throws {
+        let server = FakePushServer()
+        let moved = try PushFixtures.reason("remote_moved")
+        await server.configure { $0.blocking = [moved] }
+        let blocked = await open(server)
+        #expect(blocked.phase == .ready && !blocked.canConfirm)
+        #expect(blocked.review?.push.reasons == [moved])
+        await blocked.confirm()
+        #expect(await server.confirms.isEmpty)
+        // 창을 닫고 원인을 푼 뒤 다시 연다.
+        await server.configure { $0.blocking = [] }
+        let reopened = await open(server)
+        #expect(reopened.canConfirm && reopened.blockers.isEmpty)
+        await reopened.confirm()
+        #expect(reopened.phase == .pushed)
+        #expect(await server.executions == 1)
+    }
+
     @Test func failedCheckBlocksFinalButton() async {
         let server = FakePushServer()
-        await server.configure(failingCheck: true)
-        let model = StudioPushReviewModel(job: PushFixtures.job(), client: FakePushClient(server: server))
-        await model.prepare()
-        #expect(model.phase == .ready)
-        #expect(!model.canConfirm())
-        #expect(model.blockers().contains { $0.contains("실패한 검사") && $0.contains("unit") })
+        await server.configure { $0.failed = "paths" }
+        let model = await open(server)
+        #expect(model.phase == .ready && !model.canConfirm)
+        #expect(model.blockers == ["통과하지 못한 검사: 바뀐 파일의 범위"])
         await model.confirm()
         #expect(await server.confirms.isEmpty)
     }
 
-    @Test func conflictBlocksFinalButton() async {
-        let server = FakePushServer()
-        await server.configure(conflicts: ["같은 폴더를 다른 작업이 수정 중"])
-        let model = StudioPushReviewModel(job: PushFixtures.job(), client: FakePushClient(server: server))
-        await model.prepare()
-        #expect(!model.canConfirm())
-        #expect(model.blockers().contains { $0.contains("같은 폴더") })
-        await model.confirm()
-        #expect(await server.confirms.isEmpty)
-    }
-
-    @Test func expiryBlocksAndRequiresPrepare() async {
-        // 서버 대역과 모델이 같은 주입 시계를 쓴다. 실제 경과 시간(전체 병렬 실행의 부하)은 결과에 끼어들지 않는다.
-        // 승인 만료 표기(ISO8601)는 소수 초를 버리므로 정수 초에서 시작한다.
-        var clock = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
-        let server = FakePushServer()
-        await server.configure(expiresIn: 3600, now: clock)
-        let model = StudioPushReviewModel(job: PushFixtures.job(), client: FakePushClient(server: server), now: { clock })
-        await model.prepare()
-        #expect(model.canConfirm())
-        #expect((29...30).contains(model.remaining()))
-        clock += 31
-        #expect(model.isExpired() && !model.canConfirm())
-        #expect(model.blockers().contains { $0.contains("시간이 지났") })
-        await model.confirm()
-        #expect(await server.confirms.isEmpty)
-        await model.prepare()
-        #expect(model.push?.approvalID == "ap_2" && model.canConfirm())
-        // 서버 만료가 30초보다 이르면 서버 값을 따른다(모델 자체 한도는 30초 뒤).
-        await server.configure(expiresIn: 5, now: clock)
-        await model.prepare()
-        #expect(model.canConfirm() && model.remaining() == 5)
-        #expect(model.canConfirm(at: clock + 4))
-        clock += 6
-        #expect(!model.canConfirm())
-    }
-
-    @Test func changedTargetInvalidatesApprovalAndReprepares() async {
-        let server = FakePushServer()
-        let model = StudioPushReviewModel(job: PushFixtures.job(), client: FakePushClient(server: server))
-        await model.prepare()
-        await server.configure(changedTarget: true)
-        await model.confirm()
-        #expect(model.invalidated)
-        #expect(model.notice?.contains("무효") == true)
-        #expect(await server.executions == 0)
-        #expect(await server.prepares == 2)
-        #expect(model.phase == .ready && model.push?.approvalID == "ap_2")
-        // 새 승인도 사용자가 버튼을 다시 눌러야만 보낸다.
-        #expect(await server.confirms.count == 1)
-        await server.configure(changedTarget: false)
-        await model.confirm()
-        #expect(model.phase == .pushed && !model.invalidated)
-        #expect(await server.confirms.map(\.approval) == ["ap_1", "ap_2"])
+    @Test func checkNamesAreShownInPlainWords() {
+        let names = ["policy", "conflicts", "paths", "changes", "brand_new_check"]
+        let labels = names.map(StudioPushReviewModel.checkLabel)
+        #expect(Set(labels).count == names.count)
+        #expect(labels.allSatisfy { $0.range(of: "[A-Za-z_]", options: .regularExpression) == nil })
     }
 
     @Test func labelsNeverContainRepositoryNames() async {
         let invented = "demo-tools-repo"
-        for (target, label) in [("tool", "도구 저장소"), ("skill", "스킬 저장소"), ("public", "공개 저장소")] {
-            let client = StaticPushClient(push: PushFixtures.push(target: target))
-            let model = StudioPushReviewModel(job: PushFixtures.job(), client: client)
+        func opened(_ push: StudioDevPush) async -> StudioPushReviewModel {
+            let model = StudioPushReviewModel(job: PushFixtures.job(), client: StaticPushClient(review: PushFixtures.review(push)))
             await model.prepare()
-            #expect(model.targetLabel == label)
-            #expect(model.targetLabel?.contains(invented) == false)
-            #expect(model.canConfirm())
+            return model
         }
-        let unknown = StudioPushReviewModel(job: PushFixtures.job(),
-                                            client: StaticPushClient(push: PushFixtures.push(target: invented)))
-        await unknown.prepare()
-        #expect(unknown.targetLabel == nil && !unknown.canConfirm())
-        let short = StudioPushReviewModel(job: PushFixtures.job(),
-                                          client: StaticPushClient(push: PushFixtures.push(commit: "abc1234")))
-        await short.prepare()
-        #expect(!short.canConfirm())
-    }
-
-    // MARK: ServerPushReviewClient
-
-    private func serverClient(_ transport: PushTransport, session: StudioConsentSession?) -> ServerPushReviewClient {
-        ServerPushReviewClient(server: PluginClient(baseURL: URL(string: "https://example.com")!, transport: transport),
-                               consent: { session })
-    }
-
-    @Test func serverClientRegistersFingerprintOnceAndSendsOnce() async throws {
-        let transport = PushTransport()
-        let server = PluginClient(baseURL: URL(string: "https://example.com")!, transport: transport)
-        let session = StudioConsentSession(serverID: server.studioServerID)
-        transport.session = session
-        let client = serverClient(transport, session: session)
-        let result = try await client.confirm(requestID: "req-1", job: PushFixtures.job(), push: PushFixtures.push())
-        #expect(result.push.state == "pushed")
-        #expect(transport.requests == 1)
-        #expect(transport.consumed == [200, 403])
-        #expect(transport.keys == ["approval_id", "base", "branch", "checks_sha256", "commit", "job_id", "remote",
-                                   "request_id", "revision", "target"])
-    }
-
-    @Test func serverClientMapsOutcomesWithoutRetry() async throws {
-        for (mode, expected) in [("lost", PushConfirmError.unknown), ("409", .invalidated), ("403", .rejected(status: 403)),
-                                 ("500", .unknown), ("garbage", .unknown)] {
-            let transport = PushTransport()
-            transport.mode = mode
-            let server = PluginClient(baseURL: URL(string: "https://example.com")!, transport: transport)
-            let session = StudioConsentSession(serverID: server.studioServerID)
-            transport.session = session
-            do {
-                _ = try await serverClient(transport, session: session)
-                    .confirm(requestID: "req-1", job: PushFixtures.job(), push: PushFixtures.push())
-                Issue.record("오류가 나야 함: \(mode)")
-            } catch let error as PushConfirmError {
-                #expect(error == expected)
-            }
-            #expect(transport.requests == 1)
+        for (target, label) in [("tool", "도구 저장소"), ("skill", "스킬 저장소"), ("public", "공개 저장소")] {
+            let model = await opened(PushFixtures.push(target: target))
+            #expect(model.targetLabel == label && model.canConfirm)
         }
+        let unknown = await opened(PushFixtures.push(target: invented))
+        #expect(unknown.targetLabel == nil && !unknown.canConfirm)
+        #expect(!(await opened(PushFixtures.push(commit: "abc1234"))).canConfirm)
+        #expect(!(await opened(PushFixtures.push(approval: nil))).canConfirm)
     }
 
-    @Test func serverClientWithoutTrustedSessionSendsNothing() async throws {
-        let transport = PushTransport()
-        let other = StudioConsentSession(serverID: "different")
-        let invalidPush = PushFixtures.push(commit: "abc")
-        let matching = StudioConsentSession(serverID: PluginClient(baseURL: URL(string: "https://example.com")!,
-                                                                   transport: transport).studioServerID)
-        let cases: [(StudioConsentSession?, StudioDevPush)] = [(nil, PushFixtures.push()), (other, PushFixtures.push()),
-                                                               (matching, invalidPush)]
-        for (session, push) in cases {
-            do {
-                _ = try await serverClient(transport, session: session)
-                    .confirm(requestID: "req-1", job: PushFixtures.job(), push: push)
-                Issue.record("보내지 않아야 함")
-            } catch let error as PushConfirmError {
-                #expect(error == .notSent)
-            }
+    // MARK: 기기 등록
+
+    @Test func finalButtonTurnsOnOnlyAfterThisMacIsRegistered() async throws {
+        let server = FakePushServer()
+        for enrollment in [StudioEnrollment.notRegistered, .tooManyDevices] {
+            await server.configure { $0.enrollment = enrollment }
+            let model = await open(server)
+            #expect(model.review?.push.approval != nil && model.review?.enrollment == enrollment)
+            #expect(!model.canConfirm)
+            await model.confirm()
         }
-        #expect(transport.requests == 0)
+        #expect(await server.confirms.isEmpty)
+        await server.configure { $0.enrollment = .ready }
+        let registered = await open(server)
+        #expect(registered.canConfirm)
+        // 서버가 등록부의 문제를 알리면 승인 기록이 있어도 끈다.
+        let device = try PushFixtures.reason("no_device")
+        await server.configure { $0.device = [device] }
+        let refused = await open(server)
+        #expect(refused.review?.push.approval != nil && refused.review?.enrollment == .ready && !refused.canConfirm)
+    }
+
+    // MARK: 만료
+
+    @Test func approvalLastsTwentyFourHours() async {
+        // 서버 대역과 모델이 같은 주입 시계를 쓴다. 보여 준 때는 정수 초다.
+        let start = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
+        var clock = start
+        let server = FakePushServer()
+        await server.configure { $0.now = start }
+        let model = await open(server) { clock }
+        for seconds in [31, 60 * 60, 24 * 60 * 60 - 1] {
+            clock = start + TimeInterval(seconds)
+            #expect(model.canConfirm, "\(seconds)초")
+        }
+        clock = start + 24 * 60 * 60
+        #expect(!model.canConfirm && model.blockers.contains { $0.contains("시간이 지났어요") })
+        await model.confirm()
+        #expect(await server.confirms.isEmpty)
+        let later = clock
+        await server.configure { $0.now = later }
+        await model.prepare()
+        #expect(model.review?.push.approval?.approvalID == "ap_2" && model.canConfirm)
+    }
+
+    // MARK: 보내지 않은 승인
+
+    @Test func aChangeAfterApprovalShowsTheReasonAndPreparesAgain() async throws {
+        let server = FakePushServer()
+        let model = await open(server)
+        let moved = try PushFixtures.reason("remote_moved")
+        await server.configure { $0.answer = .stale([moved]); $0.blocking = [moved] }
+        await model.confirm()
+        #expect(model.notice?.contains("푸시하지 않았어요") == true && model.notice?.contains(moved.title) == true)
+        #expect(model.phase == .ready && !model.canConfirm && model.review?.push.reasons == [moved])
+        #expect(await server.prepares == 2)
+        #expect(await server.confirms == ["ap_1"])
+        // 원인이 풀려도 사용자가 다시 준비하고 버튼을 다시 눌러야만 보낸다.
+        await server.configure { $0.answer = .pushed; $0.blocking = [] }
+        await model.prepare()
+        #expect(model.canConfirm && model.notice == nil)
+        #expect(await server.confirms.count == 1)
+        await model.confirm()
+        #expect(model.phase == .pushed)
+        #expect(await server.confirms == ["ap_1", "ap_2"])
+        #expect(await server.executions == 1)
+    }
+
+    @Test func aRefusedSignatureCanBeApprovedAgainByTheUser() async {
+        let server = FakePushServer()
+        let model = await open(server)
+        await server.configure { $0.answer = .refused(PushConfirmError.rejected(status: 403)); $0.enrollment = .notRegistered }
+        await model.confirm()
+        #expect(model.notice?.contains("승인을 확인하지 못해") == true)
+        #expect(model.phase == .ready && !model.canConfirm)            // 다시 읽은 등록 상태로 끈다
+        #expect(await server.confirms.count == 1)
+        // 서버가 승인을 쓰지 않았으므로 같은 승인을 다시 준다.
+        await server.configure { $0.answer = .pushed; $0.enrollment = .ready }
+        await model.prepare()
+        #expect(model.review?.push.approval?.approvalID == "ap_1" && model.canConfirm)
+        #expect(await server.confirms.count == 1)
+        await model.confirm()
+        #expect(model.phase == .pushed)
+        #expect(await server.executions == 1)
+    }
+
+    @Test func anApprovalThatNeverLeftKeepsItsPlace() async {
+        let server = FakePushServer()
+        let model = await open(server)
+        // 누르는 사이 이 Mac의 등록이 사라졌다: 등록 안내만 바뀐다.
+        await server.configure { $0.answer = .refused(PushConfirmError.notEnrolled(.notRegistered)) }
+        await model.confirm()
+        #expect(model.phase == .ready && model.review?.enrollment == .notRegistered && !model.canConfirm)
+        await model.prepare()
+        #expect(model.canConfirm)
+        for error in [PushConfirmError.notSent, .rejected(status: 401)] {
+            await server.configure { $0.answer = .refused(error) }
+            await model.confirm()
+            guard case .failed(let text) = model.phase else { Issue.record("\(error)"); return }
+            #expect(text.contains("푸시하지 않았어요") && !text.contains("401"))
+            #expect(!model.canConfirm)
+            await model.prepare()
+            #expect(model.review?.push.approval?.approvalID == "ap_1" && model.canConfirm)
+        }
+        await server.configure { $0.answer = .pushed }
+        await model.confirm()
+        #expect(model.phase == .pushed)
+        #expect(await server.executions == 1)
+    }
+
+    @Test func aFailedReviewSaysWhyAndCanBeRetried() async {
+        let server = FakePushServer()
+        await server.configure { $0.prepareError = HejoError.http(status: 503, ServerMessage(code: "studio_unavailable")) }
+        let model = await open(server)
+        #expect(model.phase == .failed("개발 세션에 연결할 수 없어요. 잠시 뒤 다시 준비해 주세요."))
+        await server.configure { $0.prepareError = nil }
+        await model.prepare()
+        #expect(model.canConfirm)
+        // 다른 작업의 검토는 받지 않는다.
+        let foreign = StudioPushReviewModel(job: StudioFixture.job("other"),
+                                            client: StaticPushClient(review: PushFixtures.review(PushFixtures.push())))
+        await foreign.prepare()
+        #expect(foreign.review == nil && !foreign.canConfirm)
+    }
+
+    @Test func onlyJobsWithoutArchiveAreCheckingAPush() throws {
+        for (example, checking) in [("studio-approvals-post-unknown", true), ("studio-approvals-post-ok", false),
+                                    ("studio-jobs-post-prepare-push", false), ("studio-jobs-post-archive", false)] {
+            let job = try #require(try ConsentFixtures.example(example).response["job"])
+            let decoded = try JSONDecoder().decode(StudioDevJob.self, from: JSONSerialization.data(withJSONObject: job))
+            #expect(decoded.isCheckingPush == checking, "\(example)")
+        }
+        #expect(!StudioFixture.job("old").isCheckingPush)              // 보관 칸이 없는 이전 서버
     }
 }
 
-/// 항상 같은 준비 결과를 주는 클라이언트(표시 시험용).
-private struct StaticPushClient: PushReviewClient {
-    let push: StudioDevPush
-    func prepare(requestID: String, job: StudioDevJob) async throws -> StudioDevPrepared { PushFixtures.prepared(push, job: job) }
-    func confirm(requestID: String, job: StudioDevJob, push: StudioDevPush) async throws -> StudioDevPushResult {
-        PushFixtures.result("pushed", job: job)
-    }
-    func recheck(job: StudioDevJob) async throws -> StudioDevPushResult { PushFixtures.result("unknown", job: job) }
-}
-
-/// /studio/jobs/push만 받는 서버 대역. 본문으로 지문을 다시 계산해 신뢰 중계로 소비한다(서버와 같은 순서).
+/// 실제 창에 띄운 검토 화면.
 @MainActor
-private final class PushTransport: HTTPTransport {
-    var session: StudioConsentSession?
-    var mode = "ok"
-    var requests = 0
-    var consumed = [Int]()
-    var keys = [String]()
+@Suite(.serialized, .oneWindow) struct StudioPushReviewViewTests {
+    /// 계약 6절의 이유 코드와 서버의 검사 이름. 화면 어디에도 보이면 안 된다.
+    static let codes = ["head_moved", "wrong_branch", "uncommitted_changes", "outside_paths", "no_changes", "shared_checkout",
+                        "base_moved", "remote_moved", "remote_unknown", "not_a_repository", "multiple_targets", "outside_target",
+                        "no_device", "too_many_devices", "policy", "conflicts", "paths", "changes"]
 
-    nonisolated func send(_ request: URLRequest) async throws -> HTTPResponse { try await handle(request) }
-    nonisolated func openStream(_ request: URLRequest) async throws -> HTTPStream { throw StudioConsentError.changed }
+    private func show(_ job: StudioDevJob, _ client: any PushReviewClient, clipboard: MockClipboard = MockClipboard()) -> NSWindow {
+        RowInteraction.show(StudioPushReviewView(job: job, client: client, clipboard: clipboard, openDevices: {}, close: {}),
+                            size: CGSize(width: 600, height: 760))
+    }
 
-    private func handle(_ request: URLRequest) async throws -> HTTPResponse {
-        guard request.httpMethod == "POST", request.url?.path.hasSuffix("/studio/jobs/push") == true,
-              let data = request.httpBody,
-              let body = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return HTTPResponse(status: 404)
+    private func node(_ window: NSWindow, _ identifier: String) -> StudioViewLabels.Node? {
+        StudioViewLabels.nodes(window).first { $0.identifier == identifier }
+    }
+
+    @Test func blockedReviewShowsTheServerSentencesAndNoCodes() async throws {
+        let prepared = try PushFixtures.blockedExample(), clipboard = MockClipboard()
+        let review = StudioPushReview(job: prepared.job, push: prepared.push, enrollment: .notRegistered, serverID: "fixture")
+        let window = show(prepared.job, StaticPushClient(review: review), clipboard: clipboard)
+        defer { RowInteraction.close(window) }
+        try #require(await waitUntil(timeout: .seconds(10)) { node(window, "studio.push.copy") != nil })
+        let labels = StudioViewLabels.collect(window)
+        #expect(prepared.push.reasons.count == 2)
+        for reason in prepared.push.reasons {
+            #expect(labels.contains(reason.title) && labels.contains(reason.action), "\(labels)")
         }
-        requests += 1
-        keys = body.keys.sorted()
-        if mode == "409" { return HTTPResponse(status: 409, body: Data(#"{"detail":"changed"}"#.utf8)) }
-        if mode == "403" { return HTTPResponse(status: 403, body: Data(#"{"detail":"no consent"}"#.utf8)) }
-        let canonical = try JSONSerialization.data(withJSONObject: ["profile": "atlas", "operation": "push", "body": body],
-                                                   options: [.sortedKeys, .withoutEscapingSlashes])
-        let digest = SHA256.hash(data: canonical).map { String(format: "%02x", $0) }.joined()
-        if let session {
-            for _ in 0..<2 {
-                let id = UUID().uuidString.lowercased()
-                let frame = try JSONSerialization.data(withJSONObject: [
-                    "version": 1, "id": id, "action": "consume-consent", "payload": ["sha256": digest]])
-                let reply = try session.reply(to: frame, boundServerID: session.serverID)
-                let decoded = try JSONSerialization.jsonObject(with: reply) as? [String: Any]
-                consumed.append(decoded?["status"] as? Int ?? 0)
-            }
+        let say = try #require(prepared.push.reasons.first?.say)
+        #expect(labels.contains(say), "\(labels)")
+        #expect(labels.contains(prepared.job.title), "\(labels)")
+        for code in Self.codes { #expect(!labels.contains { $0.contains(code) }, "\(code): \(labels)") }
+        #expect(node(window, "studio.push.approve")?.enabled == false)
+        #expect(node(window, "studio.enrollment.open")?.enabled == true)
+        // 부하로 누름이 유실되면 다시 누른다.
+        for _ in 0..<5 where clipboard.copied.isEmpty {
+            await RowInteraction.click(window, try #require(RowInteraction.find(window, identifier: "studio.push.copy").first))
+            _ = await waitUntil(timeout: .seconds(1)) { !clipboard.copied.isEmpty }
         }
-        guard consumed.first == 200 else { return HTTPResponse(status: 403) }
-        switch mode {
-        case "lost": throw URLError(.networkConnectionLost)
-        case "500": return HTTPResponse(status: 500)
-        case "garbage": return HTTPResponse(status: 200, headers: ["Content-Type": "application/json"], body: Data("{".utf8))
-        default:
-            let result = PushFixtures.result("pushed", job: PushFixtures.job())
-            return HTTPResponse(status: 200, headers: ["Content-Type": "application/json"],
-                                body: try JSONEncoder().encode(result))
-        }
+        #expect(clipboard.copied == [say])
+    }
+
+    @Test func cleanReviewShowsTheSignedTitleAndOneFinalButton() async throws {
+        let review = PushFixtures.review(PushFixtures.push(title: "서명할 제목"))
+        let window = show(PushFixtures.job(), StaticPushClient(review: review))
+        defer { RowInteraction.close(window) }
+        try #require(await waitUntil(timeout: .seconds(10)) { node(window, "studio.push.approve")?.enabled == true })
+        let labels = StudioViewLabels.collect(window)
+        #expect(labels.contains("서명할 제목") && labels.contains(PushFixtures.commit), "\(labels)")
+        #expect(!labels.contains { $0.contains("남은 시간") }, "\(labels)")
+        #expect(node(window, "studio.enrollment.open") == nil && node(window, "studio.push.copy") == nil)
+    }
+
+    @Test func checkingReviewOffersNoWayToSendOrRecheck() async throws {
+        let server = FakePushServer()
+        await server.configure { $0.outcome = .checking }
+        let window = show(PushFixtures.job(), FakePushClient(server: server))
+        defer { RowInteraction.close(window) }
+        try #require(await waitUntil(timeout: .seconds(10)) {
+            StudioViewLabels.collect(window).contains("푸시 결과를 확인하고 있어요. 1분마다 확인해 알려 드려요")
+        })
+        let nodes = StudioViewLabels.nodes(window)
+        #expect(nodes.contains { $0.identifier == "studio.push.close" })
+        #expect(!nodes.contains { ["studio.push.approve", "studio.push.prepare"].contains($0.identifier) })
+        #expect(!nodes.contains { $0.label.contains("다시 확인") })
+        #expect(await server.prepares == 0)
     }
 }

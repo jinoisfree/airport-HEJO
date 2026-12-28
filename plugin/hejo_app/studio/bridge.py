@@ -1,4 +1,4 @@
-"""서버의 검증·동의·실행 중계. 요청 본문에서 경로나 프로세스 권한을 받지 않는다."""
+"""서버의 검증·실행 중계. 요청 본문에서 경로나 프로세스 권한을 받지 않는다."""
 from __future__ import annotations
 
 import base64
@@ -12,9 +12,7 @@ import uuid
 from pathlib import Path
 from typing import Callable
 
-from .consent import fingerprint
 from .guard import require
-from .identity import pinned_peer
 from .ipc import LIMIT, AuditTokenPolicy, StudioListener, peer, receive, send
 
 
@@ -56,13 +54,11 @@ class StudioBridge:
     """서버가 시작할 때 고정한 경로·신원 정책만 사용한다. 앱 변경 요청으로 교체할 수 없다."""
 
     def __init__(self, directory: Path, helper_peer: Callable[[int], bool] | AuditTokenPolicy,
-                 gateway_peer: Callable[[int], str | None] | AuditTokenPolicy, *,
-                 consent_pin: tuple[bytes, str] | None = None):
+                 gateway_peer: Callable[[int], str | None] | AuditTokenPolicy):
         require(directory.is_absolute() and callable(helper_peer) and callable(gateway_peer), 403)
         self.directory = directory
         self.helper_peer = helper_peer
         self.gateway_peer = gateway_peer
-        self._consent_peer = None if consent_pin is None else pinned_peer(*consent_pin)
 
     def listen(self, studio):
         return StudioListener(self.directory / "IPC" / "gateway.sock", studio, self.gateway_peer).start()
@@ -72,14 +68,10 @@ class StudioBridge:
         try:
             if before_send is not None:
                 before_send()
-            # Swift 확인 창 전용 소켓을 선택하면 실패해도 다른 공급자로 재시도하지 않는다.
-            separate = action == "consume-consent" and self._consent_peer is not None
-            endpoint = "consent.sock" if separate else "helper.sock"
-            policy = self._consent_peer if separate else self.helper_peer
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
                 sock.settimeout(3)
-                sock.connect(os.fspath(self.directory / "IPC" / endpoint))
-                require(peer(sock, policy) is True, 403)
+                sock.connect(os.fspath(self.directory / "IPC" / "helper.sock"))
+                require(peer(sock, self.helper_peer) is True, 403)
                 send(sock, dict(version=1, id=request_id, action=action, payload=payload))
                 reply = receive(sock, timeout=60 if action == "invoke" else 3)
                 require(reply.keys() == {"id", "status", "result"} and reply["id"] == request_id, 403)
@@ -97,12 +89,6 @@ class StudioBridge:
         manifest = validate_record(_canonical(evidence), (kind, name, version))
         read_bundle(self.directory / "Artifacts", manifest)
         return manifest
-
-    def consent(self, profile, operation, body):
-        # 승인 원문은 앱이 보유한다. 서버는 특정 변경과 리비전에 대한 일회성 승인만 소비한다.
-        digest = fingerprint(profile, operation, body)
-        result = self._request("consume-consent", {"sha256": digest})
-        return result == {"consumed": digest}
 
     def execute(self, manifest, args, check_access):
         from .bundle import read_bundle

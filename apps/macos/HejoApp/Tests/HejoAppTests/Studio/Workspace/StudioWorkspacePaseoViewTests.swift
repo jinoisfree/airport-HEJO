@@ -75,5 +75,8 @@ import Testing
         #expect(rows.contains("StudioQuestionCardView(request: request, actions: workspace)"))
         #expect(rows.contains("StudioFlowStatusLine(flow: flow)"))
         #expect(rows.contains("FormattedMessageText("))
+        // 시트가 떠 있으면 승인 기기 설정이 열리지 않으므로 부여 시트도 닫는 길을 넘긴다.
+        let lead = try StudioSources.read("Studio/Workspace/StudioLeadWorkspace.swift")
+        #expect(lead.contains("StudioLibraryView(model: model, closeSheet: close)"))
     }
 }

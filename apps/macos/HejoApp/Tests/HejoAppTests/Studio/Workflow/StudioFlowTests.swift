@@ -67,7 +67,7 @@ enum FlowFixture {
         {"job_id":"job_example_1","request_id":"req_example_1","revision":1,"developer":"dev","beneficiary":"helper",
          "target":"tool","title":"엑셀 분석 도구","preview":"미리보기","state":"waiting","busy":false,"completed":false,
          "capabilities":["status","flow","flow_options","question"],"model":"claude-model-example","reasoning":null,"models":[],
-         "usage":null,"session":"ses_example_1","workflow":"wf_example_1","conflict":null,"mode":"develop","topic_id":null,
+         "usage":null,"session":"ses_example_1","workflow":"wf_example_1","mode":"develop","topic_id":null,
          "access":"approve","runtime":"paseo","flow":\(flowJSON),"flow_note":null,"questions":[],
          "recommendation":\(recommendation),"proposals":\(proposals),"attention":\(attention),"updated_at":"2026-01-01T00:00:00Z"}
         """)
@@ -545,6 +545,23 @@ enum FlowFixture {
         host.layoutSubtreeIfNeeded()
         #expect(host.fittingSize.height > 0)
         #expect(StudioRelayLine(item: item).item.summary == "시작 카드가 도착했어요")
+    }
+}
+
+/// 푸시 승인 카드가 실제 창에서 보이는 것.
+@MainActor
+@Suite(.serialized, .oneWindow) struct StudioPushCardTests {
+    @Test func cardHidesTheButtonWhileThePushIsChecked() async throws {
+        for (capabilities, checking) in [(["status"], true), (StudioFixture.workspaceCapabilities, false)] {
+            let job = StudioFixture.workspaceJob("w", capabilities: capabilities)
+            let window = RowInteraction.show(StudioPushApprovalCard(job: job, actions: FakeFlowActions()).frame(width: 420),
+                                             size: CGSize(width: 440, height: 240))
+            defer { RowInteraction.close(window) }
+            try #require(await waitUntil(timeout: .seconds(10)) { !RowInteraction.find(window, identifier: "studio.flow.push").isEmpty })
+            #expect(RowInteraction.find(window, identifier: "studio.flow.push.review").isEmpty == checking)
+            let texts = RowInteraction.nodes(window).compactMap(\.text)
+            #expect(texts.contains("푸시 결과를 확인하고 있어요. 1분마다 확인해 알려 드려요") == checking, "\(texts)")
+        }
     }
 }
 

@@ -57,7 +57,7 @@ def trusted(callback, *args):
 class StudioService(Dispatcher):
     """verified(kind,name,version)는 설치 해시까지 확인된 매니페스트를 반환한다.
 
-    consent(profile,operation,body)는 그 변경에 대한 별도 동의를 검사한다.
+    consent(profile,operation,body,proof)는 그 변경에 대한 기기 서명이 맞을 때만 True다(`DeviceConsent.verify`).
     두 콜백을 기다리는 중에는 운영 DB를 잠그지 않는다. 저장 직전 리비전을 다시 검사한다.
     """
 
@@ -130,27 +130,35 @@ class StudioService(Dispatcher):
     def connections(self, profile):
         return self._read(profile, "connections")
 
-    def _change(self, profile, collection, body, revoke=False):
+    @staticmethod
+    def _signed(body):
+        """요청에서 기기 서명을 떼어 낸다. 서명한 내용은 남은 본문 전체다."""
+        require(isinstance(body, dict))
+        body = copy.deepcopy(body)
+        return body, body.pop("consent", None)
+
+    def _current(self, profile, collection, body):
         require(type(body["revision"]) is int and body["revision"] >= 0)
         current = self._read(profile, collection)
         require(current["revision"] == body["revision"], 409)
-        operation = "disconnect" if revoke else collection
-        require(trusted(self.consent, profile, operation, copy.deepcopy(body)) is True, 403)
         return current
 
-    def _save(self, profile, collection, result):
-        require(self._read(profile, collection)["revision"] == result["revision"], 409)
-        result["revision"] += 1
-        self.store.run("INSERT INTO studio_history VALUES (?,?,?,?)",
-                       (profile, collection, result["revision"], json.dumps(result["items"])))
-        return result
+    def _save(self, profile, operation, body, proof, result):
+        require(trusted(self.consent, profile, operation, body, proof) is True, 403)
+        collection = "connections" if operation == "disconnect" else operation
+        with self.store.txn():
+            require(self._read(profile, collection)["revision"] == result["revision"], 409)
+            result["revision"] += 1
+            self.store.run("INSERT INTO studio_history VALUES (?,?,?,?)",
+                           (profile, collection, result["revision"], json.dumps(result["items"])))
+            return result
 
     def change_grant(self, profile, body):
-        body = copy.deepcopy(body)
+        body, proof = self._signed(body)
         kind, name, version = identity(body, {"action", "revision"})
         action = body["action"]
         require(action in ("grant", "update", "rollback", "revoke"))
-        result = self._change(profile, "grants", body)
+        result = self._current(profile, "grants", body)
         items = result["items"]
         old = next((i for i in items if (i["kind"], i["name"]) == (kind, name)), None)
         if action == "grant":
@@ -169,16 +177,15 @@ class StudioService(Dispatcher):
             self._checked((kind, name, version))
             items.append(dict(kind=kind, name=name, version=version,
                               previous=old["version"] if old else None))
-        with self.store.txn():
-            return self._save(profile, "grants", result)
+        return self._save(profile, "grants", body, proof, result)
 
     def change_connection(self, profile, body, revoke=False):
-        body = copy.deepcopy(body)
+        body, proof = self._signed(body)
         fields = {"service", "revision"} if revoke else {"service", "revision", "scopes"}
-        require(isinstance(body, dict) and body.keys() == fields and matches(body["service"], NAME))
+        require(body.keys() == fields and matches(body["service"], NAME))
         if not revoke:
             strings(body["scopes"], NAME)
-        result = self._change(profile, "connections", body, revoke)
+        result = self._current(profile, "connections", body)
         items = result["items"]
         old = next((i for i in items if i["service"] == body["service"]), None)
         require(old or not revoke, 404)
@@ -186,12 +193,11 @@ class StudioService(Dispatcher):
             items.remove(old)
         if not revoke:
             items.append(dict(service=body["service"], scopes=body["scopes"]))
-        with self.store.txn():
-            return self._save(profile, "connections", result)
+        return self._save(profile, "disconnect" if revoke else "connections", body, proof, result)
 
 
 def git_push(request: dict) -> dict:
-    """사용자 확인 일회 동의가 소비된 뒤에만 불린다. 강제 옵션 없이 정확한 커밋 하나를 한 번 보낸다.
+    """기기 서명을 확인하고 승인을 쓴 뒤에만 불린다. 강제 옵션 없이 정확한 커밋 하나를 한 번 보낸다.
 
     성공을 확인하지 못하면 예외를 낸다. 호출자는 그 경우 결과 불명으로 두고 다시 부르지 않는다.
     """

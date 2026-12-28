@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from hejo_app.errors import ApiError
-from hejo_app.studio import trust
+from hejo_app.studio import device_check
 from hejo_app.studio.evidence import Target, load_manifest, load_targets, validate_record
 
 # 가상 명칭만 쓴다. 실제 저장소 식별자는 소유자 관리 정책 파일에만 있다.
@@ -31,7 +31,7 @@ def admin(hermes_home, monkeypatch):
     packages.mkdir(parents=True)
     targets = root / str(os.geteuid()) / "Targets"
     targets.mkdir()
-    monkeypatch.setattr(trust, "_ROOT", root)
+    monkeypatch.setattr(device_check, "ROOT", root)
     ancestors = {(d.stat().st_dev, d.stat().st_ino) for d in root.parents}
     original = os.fstat
     state = SimpleNamespace(packages=packages, targets=targets, policy=targets / "targets.json",

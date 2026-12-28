@@ -20,13 +20,13 @@ from hejo_app.studio.development import Caller, JobService
 from hejo_app.studio.development import jobs as jobs_module
 from hejo_app.studio.devroom import DevroomOps
 from hejo_app.studio.paseo import PaseoUnavailable
+from test_development_lead import CHOICE, SIGNED, landed, managed, origin, reported, send_commit
 
 EXAMPLES = Path(__file__).resolve().parents[3] / "docs/api-examples/plugin"
 CREATE = json.loads((EXAMPLES / "studio-jobs-post-ok.json").read_text())["request"]["body"]
 LEAD = "devlead"
 ME = Caller("server-a", frozenset({"dev", LEAD, "helper"}))
 WORKFLOW = "wf_example_1"
-PUSH_ID = "3f0c9a52-7a51-4d7e-9f0e-1c2b3a4d5e6f"
 _SNAP = {"waiting": "idle", "running": "running", "queued": "initializing", "failed": "error"}
 
 
@@ -257,7 +257,7 @@ def env(tmp_path):
 
     def make():
         return JobService(state.db, connector=state.connector, targets=lambda: dict(state.targets),
-                          inspect=lambda *a, **k: [], consent=lambda *a: False, pusher=lambda r: {},
+                          inspect=lambda *a, **k: [], consent=SIGNED, pusher=lambda r: {},
                           guest_tool=lambda job: {}, clock=lambda: 1000.0,
                           readiness=lambda: {"state": state.ready[0], "message": "", "guide_url": None},
                           chat=state.chat, admin=Admin())
@@ -441,13 +441,26 @@ def test_delete_archived_rechecks_hidden_sessions(env, reason):
     assert row(env, job)["archived"] and not env.connector.sent_unarchive
 
 
-def test_push_consent_blocks_deletion_until_expiration(env):
+@pytest.mark.parametrize("command", ["archive", "delete"])
+def test_shown_approval_goes_away_with_the_job(env, command):
+    """보여 주기만 한 승인은 보관과 삭제를 막지 않고 함께 사라진다."""
+    bare = origin(env.repo)
     job = create(env)
-    sql(env, "UPDATE studio_jobs SET approval=? WHERE job_id=?", json.dumps({"expires": 1001}), job["job_id"])
-    assert "delete" not in status(env, job)["job"]["capabilities"]
-    denied(409, run, env, job, "delete", "remove")
-    env.service.clock = lambda: 1001
-    assert run(env, job, "delete", "remove") == {"id": job["job_id"], "deleted": True}
+    (env.repo / "tool.py").write_text("tool\n")
+    git(env.repo, "add", "tool.py")
+    git(env.repo, "commit", "-q", "-m", "tool")
+    record = run(env, job, "prepare_push", "p1")["push"]["approval"]
+    assert record is not None and {"archive", "delete"} <= set(status(env, job)["job"]["capabilities"])
+    done = run(env, job, command, "remove")
+    body = {"approval_id": record["approval_id"], "consent": {}}
+    if command == "delete":
+        assert done == {"id": job["job_id"], "deleted": True}
+    else:
+        assert done["job"]["archived"] is True
+        denied(409, env.service.approve, ME, body)
+        assert run(env, done["job"], "unarchive", "back")["job"]["archived"] is False
+    denied(409, env.service.approve, ME, body)
+    assert landed(bare) == record["base"]
 
 
 def test_delete_lead_checks_chat_and_rolls_back_together(env):
@@ -857,17 +870,19 @@ def test_p10_old_database_gains_columns_without_changing_rows(env, tmp_path):
 # ---- T-P11·T-P12 보관이 주기 처리보다 먼저 ----
 
 def _external_pushed(env, job):
-    head = git(env.repo, "rev-parse", "HEAD")
-    managed = {"id": PUSH_ID, "workflowId": WORKFLOW, "epoch": 1, "state": "pushed", "createdAt": "t",
-               "updatedAt": "t", "approvedAt": None, "error": "",
-               "targets": [{"repository": str(env.repo), "remote": "origin", "branch": "main", "commit": head,
-                            "remoteUrl": "https://example.com/tools.git", "exitCode": None, "verified": None,
-                            "alreadyIncluded": False}]}
-    env.connector.raw = raw_view(job["session"], env.repo, managedPush=managed)
+    """개발이 남긴 커밋을 사용자가 Paseo 앱에서 올렸다."""
+    (env.repo / "tool.py").write_text("tool\n")
+    git(env.repo, "add", "tool.py")
+    git(env.repo, "commit", "-q", "-m", "tool")
+    targets = reported(env.repo, git(env.repo, "rev-parse", "HEAD"))
+    raw = raw_view(job["session"], env.repo, startChoice=CHOICE, phase="execute", progress="pushed", pushTargets=targets)
+    env.connector.raw = dict(raw, managedPush=managed(raw, "pushed"))
+    send_commit(*targets)
 
 
 @pytest.mark.parametrize("first", ["tick", "list"])
 def test_p11_archived_first_blocks_external_push_reflection(env, first):
+    origin(env.repo)
     job = create(env)
     _external_pushed(env, job)
     env.connector.workspaces[ws_of(env, job)]["archived"] = True
@@ -879,6 +894,11 @@ def test_p11_archived_first_blocks_external_push_reflection(env, first):
     assert item["archived"] is True and item["state"] != "completed"
     assert row(env, job)["state"] == "active" and row(env, job)["revision"] == job["revision"]
     assert env.connector.calls["flow_state"] == []
+    # 보관이 풀리면 감시가 원격에서 확인하고 끝낸다(대조군).
+    env.connector.workspaces[ws_of(env, job)]["archived"] = False
+    listed(env)
+    env.service.tick()
+    assert row(env, job)["state"] == "completed" and row(env, job)["revision"] == job["revision"] + 1
 
 
 def test_p12_archived_lead_topic_gets_no_relays_or_tool(env):
@@ -906,13 +926,13 @@ def test_p13_push_checking_has_no_archive_or_tab_create(env):
     job = create(env)
     sql(env, "UPDATE studio_jobs SET push_state='unknown' WHERE job_id=?", job["job_id"])
     shown = status(env, job)["job"]
-    assert shown["capabilities"] == ["status", "recheck"]
+    assert shown["capabilities"] == ["status"]
     denied(409, run, env, shown, "archive", "a1")
     denied(409, run, env, shown, "tab_create", "t1", prompt="새 탭")
     sql(env, "UPDATE studio_jobs SET push_state=NULL WHERE job_id=?", job["job_id"])
     env.service._pushing.add((ME.server_id, job["job_id"]))
     shown = status(env, job)["job"]
-    assert "archive" not in shown["capabilities"] and "tab_create" not in shown["capabilities"]
+    assert shown["capabilities"] == ["status"]
     denied(409, run, env, shown, "archive", "a2")
     denied(409, run, env, shown, "tab_create", "t2", prompt="새 탭")
     assert env.connector.calls["archive"] == [] and env.connector.calls["ensure_tab"] == []

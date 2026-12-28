@@ -233,7 +233,7 @@ struct StudioLeadSetupNotice: View {
     }
 }
 
-/// grant 제안을 수락한 뒤의 등록·부여 시트. 실제 부여는 기존 공유 라이브러리 화면의 일회 동의로만 한다.
+/// grant 제안을 수락한 뒤의 등록·부여 시트. 실제 부여는 기존 공유 라이브러리 화면에서 사용자가 확인하고 이 Mac이 서명해야만 된다.
 struct StudioGrantSheet: View {
     @ObservedObject var model: AgentSettingsModel
     let proposal: StudioDevProposal
@@ -260,7 +260,7 @@ struct StudioGrantSheet: View {
             Text(Self.registerNote).font(.caption).foregroundStyle(.secondary)
             Divider()
             if let beneficiary, model.profile == beneficiary {
-                ScrollView { StudioLibraryView(model: model) }
+                ScrollView { StudioLibraryView(model: model, closeSheet: close) }
                     .frame(minHeight: 260)
             } else if let beneficiary, model.agents.contains(where: { $0.profile == beneficiary }) {
                 Button("\(name ?? beneficiary)의 공유 라이브러리 열기") { Task { await model.select(beneficiary) } }

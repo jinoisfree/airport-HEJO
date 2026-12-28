@@ -50,7 +50,8 @@ struct SettingsEnvironment {
     var systemReduceMotion: @MainActor () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
     /// 앱 자체 업데이트. 제공하지 않는 빌드에서는 사용 불가 안내를 표시한다.
     var updater: AppUpdater?
-    var studioConsentProvider: (@MainActor () -> StudioConsentSession?)? = nil
+    /// 이 Mac의 승인 열쇠. 시험은 실제 보안 칩과 키체인을 쓰지 않게 비워 두거나 소프트웨어 열쇠를 넣는다.
+    var studioSigner: StudioConsentSigner?
     /// 이 Mac의 통화 설정. `App/`는 통화 모델과 같은 것을 넣는다.
     var voicePreferences = VoicePreferences()
 }
@@ -103,7 +104,7 @@ final class SettingsContext {
             settings: environment.petSettings, onAction: environment.onPetAction, onChange: environment.onPetChange,
             threeTapStatus: environment.threeTapStatus)
         let agents = AgentSettingsModel(api: environment.api, confirmation: environment.services.confirmation,
-                                        studioConsentProvider: environment.studioConsentProvider)
+                                        studioSigner: environment.studioSigner)
         self.agents = agents
         agents.studioPreferences = store.chat
         connection.$activeAddress.removeDuplicates().dropFirst()

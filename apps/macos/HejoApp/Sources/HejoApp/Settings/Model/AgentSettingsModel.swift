@@ -32,7 +32,7 @@ final class AgentSettingsModel: ObservableObject {
     }
 
     private let api: any SettingsServerAPI
-    private let confirmation: any ConfirmationPrompting
+    let confirmation: any ConfirmationPrompting
     private let center: NotificationCenter
 
     @Published private(set) var agents: [SettingsAgentSummary] = []
@@ -47,16 +47,17 @@ final class AgentSettingsModel: ObservableObject {
     @Published private(set) var grantsMessage: String?
     private var grantsRequest = UUID()
 
-    private let studioConsentProvider: @MainActor () -> StudioConsentSession?
-    var studioConsent: StudioConsentSession? { studioConsentProvider() }
+    /// 이 Mac의 승인 열쇠. 없으면 승인이 필요한 변경을 보내지 않는다.
+    let studioSigner: StudioConsentSigner?
+    /// 이 Mac을 승인 기기로 등록하는 화면을 연다. `App/`가 잇는다. 시트가 떠 있으면 열리지 않으므로 닫은 뒤에 부른다.
+    var openStudioDevices: @MainActor () -> Void = {}
 
     init(api: any SettingsServerAPI, confirmation: any ConfirmationPrompting,
-         center: NotificationCenter = .default,
-         studioConsentProvider: (@MainActor () -> StudioConsentSession?)? = nil) {
+         center: NotificationCenter = .default, studioSigner: StudioConsentSigner? = nil) {
         self.api = api
         self.confirmation = confirmation
         self.center = center
-        self.studioConsentProvider = studioConsentProvider ?? { nil }
+        self.studioSigner = studioSigner
     }
 
     var studioPreferences = ChatPreferences()
@@ -75,7 +76,8 @@ final class AgentSettingsModel: ObservableObject {
     func studioAgent(_ name: String, server: String) -> AgentSettingsModel? {
         guard !server.isEmpty, studioAssignment.profile == name,
               agents.contains(where: { $0.profile == name }) else { return nil }
-        let agent = AgentSettingsModel(api: api, confirmation: confirmation, studioConsentProvider: studioConsentProvider)
+        let agent = AgentSettingsModel(api: api, confirmation: confirmation, studioSigner: studioSigner)
+        agent.openStudioDevices = openStudioDevices
         agent.pinnedServer = server
         agent.profile = name
         let generation = studioAssignment.generation

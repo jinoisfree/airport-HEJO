@@ -66,7 +66,7 @@ def env(tmp_path):
     state.chat = base.Chat()
     state.service = base.JobService(
         state.db, connector=state.connector, targets=lambda: dict(state.targets),
-        inspect=lambda *a, **k: [], consent=lambda *a: False, pusher=lambda r: {},
+        inspect=lambda *a, **k: [], consent=base.SIGNED, pusher=lambda r: {},
         guest_tool=lambda job: {}, clock=lambda: 1000.0,
         readiness=lambda: {"state": state.ready[0], "message": "", "guide_url": None},
         chat=state.chat, admin=base.Admin())

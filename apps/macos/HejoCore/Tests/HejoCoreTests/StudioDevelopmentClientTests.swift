@@ -26,17 +26,68 @@ struct StudioDevelopmentClientTests {
         let response = try #require(try example("studio-jobs-post-ok.json")["response"] as? [String: Any])
         let data = try JSONSerialization.data(withJSONObject: response)
         let box = try JSONDecoder().decode(StudioDevJobBox.self, from: data)
-        #expect(box.job.usage == nil && box.job.session == nil && box.job.conflict == nil)
+        #expect(box.job.usage == nil && box.job.session == nil)
         #expect(box.job.can("message") && !box.job.can("prepare_push"))
         #expect(box.job.models.first?.reasoning.map(\.id) == ["medium"])
         let again = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(box)) as? NSDictionary)
         #expect(again == response as NSDictionary)
     }
 
-    @Test("푸시 요청 본문에는 승인 여부 칸이 없다")
-    func pushBodyHasNoApprovalFlag() throws {
-        let body = try #require((try example("studio-jobs-push-post-ok.json")["request"] as? [String: Any])?["body"] as? [String: Any])
-        #expect(Set(body.keys) == ["request_id", "job_id", "revision", "approval_id", "target", "remote", "branch", "commit", "base", "checks_sha256"])
+    @Test("푸시 승인은 번호와 서명만 보내고, 응답이 없거나 5xx여도 다시 보내지 않는다")
+    func approvalIsSentOnce() async throws {
+        for outcome in [MockOutcome.failure(.timedOut), .failure(.networkConnectionLost), .json(502, "")] {
+            let server = MockServer()
+            server.stub(outcome)
+            let client = PluginClient(transport: server.transport)
+            await #expect(throws: HejoError.self) {
+                try await client.approveStudioPush(approvalID: "apr_example_1",
+                    consent: StudioConsentProof(device: "d", nonce: "n", expires: 1, signature: "s"))
+            }
+            #expect(server.requests.count == 1)
+            #expect(server.requests.first?.bodyJSON == .object(["approval_id": .string("apr_example_1"), "consent": .object([
+                "device": .string("d"), "nonce": .string("n"), "expires": .number(1), "signature": .string("s")])]))
+        }
+    }
+
+    @Test("푸시 검토와 승인은 서버가 원격을 두 번 읽는 40초보다 오래 기다린다")
+    func pushWaitsForRemoteReads() async throws {
+        let late = ScheduleFakeTransport { _ in throw URLError(.timedOut) }
+        let client = PluginClient(baseURL: URL(string: "https://example.com")!,
+                                  credential: .sessionCookie("hermes_session_at=sample"), transport: late)
+        let consent = StudioConsentProof(device: "d", nonce: "n", expires: 1, signature: "s")
+        _ = try? await client.prepareStudioJobPush(requestID: "r", jobID: "j", revision: 0)
+        _ = try? await client.approveStudioPush(approvalID: "apr_example_1", consent: consent)
+        #expect(late.requests.count == 2 && late.requests.allSatisfy { $0.timeoutInterval > 40 })
+    }
+
+    @Test("푸시 결과의 모르는 state는 반영된 것으로 보지 않는다")
+    func pushStateIsClosed() {
+        for (state, pushed) in [("pushed", true), ("unknown", false), ("not_pushed", false), ("later", false)] {
+            #expect(StudioDevPushState(state: state, commit: nil).isPushed == pushed)
+        }
+    }
+
+    @Test("푸시 검토: 못 읽은 커밋과 모르는 이유 코드도 읽고 다시 싣을 때 null을 유지한다")
+    func blockedPushRoundTrip() throws {
+        let response = try #require(try example("studio-jobs-post-prepare-push-blocked.json")["response"] as? [String: Any])
+        var push = try #require(response["push"] as? [String: Any])
+        push["commit"] = NSNull(); push["base"] = NSNull()
+        push["reasons"] = [["code": "someday", "title": "막혔어요.", "action": "기다리세요.", "say": NSNull()]]
+        let decoded = try JSONDecoder().decode(StudioDevPush.self, from: JSONSerialization.data(withJSONObject: push))
+        #expect(decoded.commit == nil && decoded.base == nil && decoded.approval == nil && decoded.expiresAt == nil)
+        #expect(decoded.reasons.map(\.title) == ["막혔어요."] && decoded.reasons[0].say == nil)
+        let again = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(decoded)) as? NSDictionary)
+        #expect(again == push as NSDictionary)
+    }
+
+    @Test("승인 거절(409)의 details.reasons를 푸시 검토의 이유와 같은 형식으로 읽는다")
+    func staleReasons() throws {
+        let response = try #require(try example("studio-approvals-post-stale.json")["response"])
+        let error = HejoError.classify(status: 409, body: try JSONSerialization.data(withJSONObject: response))
+        guard case .conflict(.other, let message) = error else { Issue.record("\(error)"); return }
+        let reasons = try JSONDecoder().decode([StudioDevPushReason].self, from: JSONEncoder().encode(message.details["reasons"]))
+        #expect(reasons.map(\.code) == ["remote_moved"] && reasons[0].title == "원격 main이 이 작업보다 앞서 있어요.")
+        #expect(reasons[0].say?.isEmpty == false)
     }
 
     @Test("목록 응답의 모델 목록은 없어도 복원된다")

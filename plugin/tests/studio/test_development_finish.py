@@ -743,10 +743,10 @@ def test_a_failed_send_is_retried_and_holds_nothing_else(paseo):
     assert record(paseo, topic)["endings"] is None
 
 
-@pytest.mark.parametrize("path, title", [("app", "푸시가 끝났어요"), ("recheck", "푸시가 끝났어요"),
-                                         ("outside", "Paseo 앱에서 푸시했어요")])
+@pytest.mark.parametrize("path, title", [("app", "푸시가 끝났어요"), ("late", "푸시가 끝났어요"),
+                                         ("outside", "HEJO 밖에서 푸시된 것을 확인했어요")])
 def test_t3_1e_each_way_of_pushing_is_told_once(dev, path, title):  # noqa: F811
-    """T-3.1e 푸시 실행, 재확인, 바깥 푸시 반영."""
+    """T-3.1e 승인한 푸시, 답을 잃고 나중에 확인된 푸시, 바깥 푸시."""
     topic = start(dev)["topic_id"]
     place(dev, job_of(dev))
     dev.service.tick()

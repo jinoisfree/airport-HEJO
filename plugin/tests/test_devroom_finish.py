@@ -74,12 +74,17 @@ class Paseo:
                                        at=self.now().strftime("%Y-%m-%dT%H:%M:%S.000Z")))
 
     def pushed(self, sid, text):
-        """새 답을 쓰고 Paseo 앱에서 푸시까지 끝났다."""
+        """새 답을 쓰고 Paseo 앱에서 푸시까지 끝났다. 커밋은 임시 원격에 실제로 올라간다."""
         self.finish(sid, text)
         one = self.sessions[sid]
-        one.raw.update(progress="pushed", managedPush=dict(
-            id=f"push_{sid}", workflowId=one.raw["id"], epoch=1, state="pushed",
-            targets=[dict(repository=str(self.repo), remote="origin", branch="main", commit=git(self.repo, "rev-parse", "HEAD"))]))
+        (self.repo / "src").mkdir(exist_ok=True)
+        (self.repo / "src" / "size.txt").write_text(f"{text}\n")
+        git(self.repo, "add", "src")
+        git(self.repo, "commit", "-q", "-m", "size")
+        git(self.repo, "push", "-q", "origin", "main")
+        targets = [dict(repository=str(self.repo), remote="origin", branch="main", commit=git(self.repo, "rev-parse", "HEAD"))]
+        one.raw.update(progress="pushed", pushTargets=targets, managedPush=dict(
+            id=f"push_{sid}", workflowId=one.raw["id"], epoch=1, state="pushed", targets=targets))
 
     def catalog(self):
         return [dict(id="model-example", label="Model Example", reasoning=[dict(id="medium", label="Medium")],
@@ -141,6 +146,9 @@ class World:
         (self.repo / "README.md").write_text("base\n")
         git(self.repo, "add", "README.md")
         git(self.repo, "commit", "-q", "-m", "base")
+        git(tmp_path, "init", "-q", "--bare", "-b", "main", "origin.git")
+        git(self.repo, "remote", "add", "origin", str(tmp_path / "origin.git"))
+        git(self.repo, "push", "-q", "origin", "main")
         self.paseo = Paseo(self.repo, lambda: env.clock.now())
         self.requests = itertools.count(1)
 
@@ -282,6 +290,7 @@ async def test_check_only_work_ends_is_reported_once_and_the_same_topic_starts_a
 async def test_push_done_is_reported_to_the_head_once(w):
     """T-3.2a(푸시 완료): 푸시가 끝나면 팀장 알림 한 번, 헤드 보고 한 번이다."""
     origin, job_id, session = await w.begin(title="글자 크기")
+    await w.tick()                                                          # 시작 알림은 푸시 전에 갔다
     w.env.fake.script(LEAD, Complete(text="팀장: 푸시까지 끝났어요"))
     w.paseo.pushed(session, "글자를 키웠습니다")
     for _ in range(4):

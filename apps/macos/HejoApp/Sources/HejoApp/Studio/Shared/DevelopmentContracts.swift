@@ -174,25 +174,23 @@ extension StudioSessionClient {
 /// archive·unarchive는 주제 보관과 보관 해제(계약 archive, unarchive)다.
 enum StudioJobControl: String, Sendable { case pause, resume, cancel, complete, reopen, archive, unarchive }
 
-/// 푸시 검토 경계. prepare와 recheck는 아무것도 보내지 않는다.
-/// confirm은 사용자가 검토 화면의 최종 버튼을 누른 직후에만 호출하며, 같은 값의 지문을
-/// StudioConsentSession에 한 번 등록한 뒤 전용 경로를 한 번 호출한다. 자동 재시도하지 않는다.
+/// 푸시 검토 경계. prepare와 status는 아무것도 푸시하지 않는다.
+/// confirm은 사용자가 검토 화면의 최종 버튼을 누른 직후에만 부른다. 화면에 보인 승인 기록에 서명해 한 번 보내고,
+/// 결과를 모르면 다시 보내지 않고 status로 확인한다.
 protocol PushReviewClient: Sendable {
-    func prepare(requestID: String, job: StudioDevJob) async throws -> StudioDevPrepared
-    func confirm(requestID: String, job: StudioDevJob, push: StudioDevPush) async throws -> StudioDevPushResult
-    func recheck(job: StudioDevJob) async throws -> StudioDevPushResult
+    func prepare(requestID: String, job: StudioDevJob) async throws -> StudioPushReview
+    func confirm(_ review: StudioPushReview) async throws -> StudioDevPushResult
+    func status(jobID: String) async throws -> StudioDevJob
 }
 
-/// 푸시 동의 지문의 입력. 서버(plugin studio/consent.py의 operation "push")와 같은 필드·같은 순서로 만든다.
-struct StudioPushConsent: Equatable, Sendable {
-    let developer, jobID, requestID, approvalID, target, remote, branch, commit, base, checksSHA256: String
-    let revision: Int
-
-    init(job: StudioDevJob, requestID: String, push: StudioDevPush) {
-        developer = job.developer; jobID = job.jobID; self.requestID = requestID; approvalID = push.approvalID
-        target = push.target; remote = push.remote; branch = push.branch; commit = push.commit; base = push.base
-        checksSHA256 = push.checksSHA256; revision = job.revision
-    }
+/// 검토 화면이 보일 내용. 여기 보인 승인 기록(push.approval)을 그대로 서명한다.
+struct StudioPushReview: Sendable {
+    let job: StudioDevJob
+    let push: StudioDevPush
+    /// 검토할 때 이 Mac이 승인할 수 있었는지. 승인할 때 다시 확인한다.
+    let enrollment: StudioEnrollment
+    /// 검토를 받은 서버. 그 뒤 연결이 바뀌면 승인을 보내지 않는다.
+    let serverID: String
 }
 
 /// PluginClient를 그대로 감싼 기본 구현. 판정과 재시도는 서버가 한다.
@@ -326,22 +324,27 @@ struct ServerStudioExecutionClient: StudioExecutionClient {
 /// 설정 화면의 현재 서버 연결로 푸시 검토를 수행한다. 연결이 없으면 아무것도 보내지 않는다.
 struct SettingsPushReviewClient: PushReviewClient {
     let resolve: @Sendable () async -> PluginClient?
+    let signer: StudioConsentSigner?
 
     @MainActor init(model: AgentSettingsModel) {
         resolve = { [weak model] in await model?.studioClient() }
+        signer = model.studioSigner
     }
 
     private func server() async throws -> ServerPushReviewClient {
         guard let client = await resolve() else { throw HejoError.unexpected("개발 서버 연결 없음") }
-        return ServerPushReviewClient(server: client, consent: { StudioRuntimeTrust.session() })
+        guard let signer else { throw StudioConsentError.unavailable }
+        return ServerPushReviewClient(server: client, signer: signer)
     }
-    func prepare(requestID: String, job: StudioDevJob) async throws -> StudioDevPrepared {
+    func prepare(requestID: String, job: StudioDevJob) async throws -> StudioPushReview {
         try await server().prepare(requestID: requestID, job: job)
     }
-    func confirm(requestID: String, job: StudioDevJob, push: StudioDevPush) async throws -> StudioDevPushResult {
-        try await server().confirm(requestID: requestID, job: job, push: push)
+    func confirm(_ review: StudioPushReview) async throws -> StudioDevPushResult {
+        // 연결이 없으면 보낸 것이 없다. 결과 불명으로 다루지 않는다.
+        guard let server = try? await server() else { throw PushConfirmError.notSent }
+        return try await server.confirm(review)
     }
-    func recheck(job: StudioDevJob) async throws -> StudioDevPushResult { try await server().recheck(job: job) }
+    func status(jobID: String) async throws -> StudioDevJob { try await server().status(jobID: jobID) }
 }
 
 /// 앱 전체에서 하나인 작업 VM 실행 조정자. 설정 창이 다시 그려지거나 닫혀도 실행 중인 VM을 그대로 둔다.
@@ -400,7 +403,7 @@ protocol StudioFlowActions: AnyObject {
     func openPushReview()
     /// 팀장 제안 카드의 수락·닫기(계약 proposal). 성공하면 true.
     func proposal(_ proposalID: String, action: String) async -> Bool
-    /// grant 제안 수락 뒤: 기존 라이브러리 등록·부여(일회 동의) 화면을 개발실 안 시트로 연다. 카드가 직접 부여하지 않는다.
+    /// grant 제안 수락 뒤: 기존 라이브러리 등록·부여 화면을 개발실 안 시트로 연다. 카드가 직접 부여하지 않는다.
     func openGrant(_ proposal: StudioDevProposal)
 }
 

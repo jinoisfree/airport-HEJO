@@ -7,7 +7,7 @@ import traceback
 import pytest
 
 from hejo_app.errors import ApiError
-from hejo_app.studio.development import basesync
+from hejo_app.studio.development import basesync, remote
 from hejo_app.studio.evidence import Target
 
 IDENTITY = ("-c", "user.name=Test", "-c", "user.email=user@example.com",
@@ -236,14 +236,14 @@ def test_folder_inside_another_repository_is_not_touched(repo):
 def test_unreadable_remote_ref_is_unreachable(repo, monkeypatch):
     """fetch가 끝났어도 원격 커밋을 얻지 못했으면 원격을 읽지 못한 것이다."""
     repo.advance()
-    real = basesync._git
+    real = remote.run
 
     def unreadable(checkout, *args, **kw):
         if "refs/remotes/origin/main^{commit}" in args:
             return 1, b"", b""
         return real(checkout, *args, **kw)
 
-    monkeypatch.setattr(basesync, "_git", unreadable)
+    monkeypatch.setattr(remote, "run", unreadable)
     repo.refused("base_unreachable")
 
 
@@ -269,12 +269,12 @@ def test_unreachable_remote_wins_over_leftover_lock(repo):
 def test_forward_that_did_not_reach_the_remote_commit_is_a_local_failure(repo, monkeypatch):
     """git이 성공이라고 해도 브랜치가 원격 커밋에 없으면 맞춘 것으로 보지 않는다."""
     repo.advance()
-    real = basesync._git
+    real = remote.run
 
     def idle(checkout, *args, **kw):
         return (0, b"", b"") if "merge" in args else real(checkout, *args, **kw)
 
-    monkeypatch.setattr(basesync, "_git", idle)
+    monkeypatch.setattr(remote, "run", idle)
     repo.refused("base_failed")
 
 
@@ -283,15 +283,15 @@ def test_forward_that_did_not_reach_the_remote_commit_is_a_local_failure(repo, m
     ("symbolic-ref", "base_failed"), ("status", "base_failed"), ("merge", "base_failed")])
 def test_timeout_is_classified_by_whether_the_remote_was_read(repo, monkeypatch, command, code):
     repo.advance()
-    real, seen = basesync._git, {}
+    real, seen = remote.run, {}
 
     def slow(checkout, *args, **kw):
         if command in args:
-            seen["timeout"] = kw.get("timeout", basesync._TIMEOUT)
+            seen["timeout"] = kw.get("timeout", remote.LOCAL_TIMEOUT)
             raise subprocess.TimeoutExpired(["git", "-C", checkout, *args], 1)
         return real(checkout, *args, **kw)
 
-    monkeypatch.setattr(basesync, "_git", slow)
+    monkeypatch.setattr(remote, "run", slow)
     repo.refused(code)
     assert seen["timeout"] == (20.0 if command == "fetch" else 15.0)
 
@@ -323,12 +323,12 @@ def test_slow_forward_is_left_to_finish(repo, monkeypatch):
     """fast-forward가 한도를 넘으면 거절하되, 쓰는 도중에 죽이지 않아 사본이 온전히 맞춰진다."""
     head = repo.advance({"app.py": "b\n", ".gitattributes": "*.big filter=slow\n", "z.big": "z\n"})
     git(repo.work, "config", "filter.slow.smudge", "sleep 2; cat")
-    real = basesync._git
+    real = remote.run
 
     def short(checkout, *args, **kw):
         return real(checkout, *args, **({**kw, "timeout": 0.5} if "merge" in args else kw))
 
-    monkeypatch.setattr(basesync, "_git", short)
+    monkeypatch.setattr(remote, "run", short)
     assert repo.error().details == {"hold": "base_failed"}
     for _ in range(100):
         if git(repo.work, "rev-parse", "HEAD") == head and not (repo.work / ".git/index.lock").exists():
@@ -343,7 +343,7 @@ def test_unexpected_failure_is_unreachable_without_path(repo, monkeypatch):
     def broken(checkout, *args, **kw):
         raise RuntimeError(checkout)
 
-    monkeypatch.setattr(basesync, "_git", broken)
+    monkeypatch.setattr(remote, "run", broken)
     assert repo.error().details == {"hold": "base_unreachable"}
 
 

@@ -1,6 +1,5 @@
 import Foundation
 import HejoCore
-import Testing
 @testable import HejoApp
 
 /// 푸시 검토 시험의 가짜 서버 값. 저장소 이름은 쓰지 않는다(논리 대상만).
@@ -8,112 +7,163 @@ enum PushFixtures {
     static let commit = String(repeating: "a", count: 40)
     static let checks = String(repeating: "b", count: 64)
 
-    static func job(revision: Int = 3, developer: String = "atlas", jobID: String = "job_1") -> StudioDevJob {
-        let json = """
-        {"job_id":"\(jobID)","request_id":"req-0","revision":\(revision),"developer":"\(developer)","beneficiary":"helper",
-         "target":"tool","title":"도구","preview":"","state":"ready","busy":false,"completed":false,
-         "capabilities":["prepare_push"],"model":null,"reasoning":null,"models":[],"usage":null,
-         "session":null,"workflow":null,"conflict":null,"updated_at":"2026-12-15T00:00:00Z"}
-        """
-        return try! JSONDecoder().decode(StudioDevJob.self, from: Data(json.utf8))
+    static func job(completed: Bool = false, capabilities: [String] = ["status", "prepare_push", "archive"]) -> StudioDevJob {
+        decode(StudioDevJob.self, [
+            "job_id": "job_1", "request_id": "req-0", "revision": 3, "developer": "atlas", "beneficiary": "helper",
+            "target": "tool", "title": "도구", "preview": "", "state": completed ? "completed" : "waiting", "busy": false,
+            "completed": completed, "capabilities": capabilities, "model": NSNull(), "reasoning": NSNull(), "models": [String](),
+            "usage": NSNull(), "session": NSNull(), "workflow": NSNull(), "archived": false, "updated_at": "2026-12-15T00:00:00Z"
+        ])
     }
 
-    static func push(approval: String = "ap_1", target: String = "tool", commit: String = commit,
-                     base: String = "", remote: String = "origin", branch: String = "hejo/job-1",
-                     checks: [(String, Bool)] = [("unit", true)], conflicts: [String] = [],
-                     expiresAt: Date = Date().addingTimeInterval(30)) -> StudioDevPush {
-        let formatter = ISO8601DateFormatter()
-        let object: [String: Any] = [
-            "approval_id": approval, "target": target, "remote": remote, "branch": branch,
-            "commit": commit, "base": base, "files": ["src/demo.py", "tests/fake/test_demo.py"],
-            "summary": "도구 한 개 추가", "checks": checks.map { ["name": $0.0, "passed": $0.1] },
-            "checks_sha256": Self.checks, "conflicts": conflicts, "expires_at": formatter.string(from: expiresAt)
-        ]
-        let data = try! JSONSerialization.data(withJSONObject: object)
-        return try! JSONDecoder().decode(StudioDevPush.self, from: data)
+    /// approval이 nil이면 승인 기록이 없는 막힌 검토다.
+    static func push(approval: String? = "ap_1", title: String = "도구", target: String = "tool", commit: String = commit,
+                     failed: String? = nil, conflicts: [String] = [], reasons: [[String: Any]] = [],
+                     shownAt: Date = Date()) -> StudioDevPush {
+        let record: [String: Any]? = approval.map { [
+            "approval_id": $0, "kind": "push", "job_id": "job_1", "developer": "atlas", "flight": NSNull(),
+            "topic_id": NSNull(), "title": title, "target": target, "remote": "origin", "branch": "main", "commit": commit,
+            "base": NSNull(), "checks_sha256": checks, "shown_at": Int(shownAt.timeIntervalSince1970)
+        ] }
+        return decode(StudioDevPush.self, [
+            "target": target, "remote": "origin", "branch": "main", "commit": commit, "base": NSNull(),
+            "files": ["src/demo.py", "tests/fake/test_demo.py"], "summary": "커밋 1개, 파일 2개",
+            "checks": ["policy", "conflicts", "paths", "changes"].map { ["name": $0, "passed": $0 != failed] as [String: Any] },
+            "checks_sha256": checks, "conflicts": conflicts, "reasons": reasons, "approval": record ?? NSNull(),
+            "expires_at": record == nil ? NSNull() : ISO8601DateFormatter().string(from: shownAt + 24 * 60 * 60)
+        ])
     }
 
-    static func prepared(_ push: StudioDevPush, job: StudioDevJob = job()) -> StudioDevPrepared {
-        decode(StudioDevPrepared.self, job: job, push: try! JSONEncoder().encode(push))
+    static func review(_ push: StudioDevPush, enrollment: StudioEnrollment = .ready) -> StudioPushReview {
+        StudioPushReview(job: job(), push: push, enrollment: enrollment, serverID: "fixture")
     }
 
-    static func result(_ state: String, job: StudioDevJob = job(), commit: String? = commit) -> StudioDevPushResult {
-        let push = try! JSONSerialization.data(withJSONObject: ["state": state, "commit": commit as Any? ?? NSNull()])
-        return decode(StudioDevPushResult.self, job: job, push: push)
+    /// 계약 예시의 막힌 검토(원격이 앞섬, 등록된 기기 없음).
+    static func blockedExample() throws -> StudioDevPrepared {
+        let response = try ConsentFixtures.example("studio-jobs-post-prepare-push-blocked").response
+        return decode(StudioDevPrepared.self, response)
     }
 
-    private static func decode<T: Decodable>(_ type: T.Type, job: StudioDevJob, push: Data) -> T {
-        let jobData = try! JSONEncoder().encode(job)
-        let text = #"{"job":"# + String(decoding: jobData, as: UTF8.self) + #","push":"# + String(decoding: push, as: UTF8.self) + "}"
-        return try! JSONDecoder().decode(type, from: Data(text.utf8))
+    /// 계약 예시의 막힌 이유 가운데 하나.
+    static func reason(_ code: String) throws -> StudioDevPushReason {
+        try blockedExample().push.reasons.first { $0.code == code }!
+    }
+
+    static func object(_ reason: StudioDevPushReason) -> [String: Any] {
+        ["code": reason.code, "title": reason.title, "action": reason.action, "say": reason.say ?? NSNull()]
+    }
+
+    static func result(_ state: String, job: StudioDevJob, commit: String?) -> StudioDevPushResult {
+        // swiftlint:disable:next force_try
+        let encoded = try! JSONSerialization.jsonObject(with: JSONEncoder().encode(job))
+        return decode(StudioDevPushResult.self, ["job": encoded, "push": ["state": state, "commit": commit ?? NSNull()] as [String: Any]])
+    }
+
+    private static func decode<T: Decodable>(_ type: T.Type, _ object: [String: Any]) -> T {
+        // swiftlint:disable:next force_try
+        try! JSONDecoder().decode(type, from: JSONSerialization.data(withJSONObject: object))
     }
 }
 
-/// 서버 대역. 한 승인 ID는 처음 한 번만 실행하고 그 뒤는 409로 거절한다.
+/// 서버 대역(계약 6절 **푸시 검토**·**푸시 승인**). 내용이 같고 24시간 안이면 같은 승인을 다시 주고, 승인 하나는 한 번만 실행한다.
 actor FakePushServer {
     enum Lost: Error { case response }
-    struct Call: Sendable { let approval: String; let requestID: String }
+    /// 승인 요청의 결말. refused는 승인을 쓰지 않은 거절, stale은 승인을 쓴 뒤의 거절이다. 셋 다 실행 0회다.
+    enum Answer: Sendable { case pushed, unknown, lost, refused(any Error), stale([StudioDevPushReason]), dropped }
+    /// 결과를 모르는 푸시의 상태: 원격에서 확인됨, 확인하는 중, 반영되지 않은 것이 확인됨.
+    enum Outcome: Sendable { case pushed, checking, open }
 
-    private(set) var prepares = 0
-    private(set) var confirms = [Call]()
-    private(set) var executions = 0
-    private(set) var rechecks = 0
+    private(set) var prepares = 0, statuses = 0, executions = 0
+    /// 승인 요청으로 받은 번호.
+    private(set) var confirms = [String]()
     private var consumed = Set<String>()
-    private var pushes = [StudioDevPush]()
-    var loseResponse = false
-    var recheckState = "pushed"
-    var changedTarget = false
-    var failingCheck = false
-    var conflicts = [String]()
-    var expiresIn: TimeInterval = 30
-    /// 만료 시각의 기준 시계. nil이면 실제 시각. 만료 시험은 모델과 같은 시계를 넣어 실제 경과 시간과 무관하게 한다.
-    var now: Date?
-    /// 두 창이 같은 대기 승인을 받는 경우를 흉내 낸다.
-    var sameApproval = false
+    private var made = 0
+    private var shown: (id: String, at: Date)?
 
-    func configure(loseResponse: Bool? = nil, recheckState: String? = nil, changedTarget: Bool? = nil,
-                   failingCheck: Bool? = nil, conflicts: [String]? = nil, expiresIn: TimeInterval? = nil,
-                   now: Date? = nil, sameApproval: Bool? = nil) {
-        if let now { self.now = now }
-        if let sameApproval { self.sameApproval = sameApproval }
-        if let loseResponse { self.loseResponse = loseResponse }
-        if let recheckState { self.recheckState = recheckState }
-        if let changedTarget { self.changedTarget = changedTarget }
-        if let failingCheck { self.failingCheck = failingCheck }
-        if let conflicts { self.conflicts = conflicts }
-        if let expiresIn { self.expiresIn = expiresIn }
-    }
+    var answer = Answer.pushed
+    var outcome = Outcome.open
+    var enrollment = StudioEnrollment.ready
+    /// 원격·작업 사본이 막은 이유. 있으면 승인 기록이 없다.
+    var blocking = [StudioDevPushReason]()
+    /// 기기 등록의 이유. 승인 기록을 막지 않는다.
+    var device = [StudioDevPushReason]()
+    var failed: String?
+    var prepareError: (any Error)?
+    var statusError: (any Error)?
+    /// 서버의 시계. 만료 시험은 모델과 같은 시계를 넣는다.
+    var now = Date()
 
-    func prepare(job: StudioDevJob) -> StudioDevPrepared {
+    func configure(_ change: @Sendable (isolated FakePushServer) -> Void) { change(self) }
+
+    func prepare() throws -> StudioPushReview {
         prepares += 1
-        if sameApproval, let first = pushes.first { return PushFixtures.prepared(first, job: job) }
-        let push = PushFixtures.push(approval: "ap_\(prepares)", checks: [("unit", !failingCheck)], conflicts: conflicts,
-                                     expiresAt: (now ?? Date()).addingTimeInterval(expiresIn))
-        pushes.append(push)
-        return PushFixtures.prepared(push, job: job)
-    }
-
-    func confirm(requestID: String, job: StudioDevJob, push: StudioDevPush) throws -> StudioDevPushResult {
-        confirms.append(Call(approval: push.approvalID, requestID: requestID))
-        guard !changedTarget, pushes.contains(push), consumed.insert(push.approvalID).inserted else {
-            throw HejoError.conflict(.other, ServerMessage())
+        if let prepareError { throw prepareError }
+        let reasons = (blocking + device).map(PushFixtures.object)
+        guard blocking.isEmpty else {
+            shown = nil
+            return PushFixtures.review(PushFixtures.push(approval: nil, failed: "conflicts", conflicts: blocking.map(\.code),
+                                                         reasons: reasons), enrollment: enrollment)
         }
-        executions += 1
-        if loseResponse { throw HejoError.connectionFailed(.timeout) }
-        return PushFixtures.result("pushed", job: job, commit: push.commit)
+        if shown.map({ now >= $0.at + 24 * 60 * 60 }) ?? true {
+            made += 1
+            shown = ("ap_\(made)", now)
+        }
+        return PushFixtures.review(PushFixtures.push(approval: shown?.id, failed: failed, reasons: reasons, shownAt: shown?.at ?? now),
+                                   enrollment: enrollment)
     }
 
-    func recheck(job: StudioDevJob) -> StudioDevPushResult {
-        rechecks += 1
-        return PushFixtures.result(recheckState, job: job)
+    func confirm(_ review: StudioPushReview) throws -> StudioDevPushResult {
+        let id = review.push.approval?.approvalID ?? ""
+        confirms.append(id)
+        switch answer {
+        case .refused(let error): throw error
+        case .dropped: throw HejoError.connectionFailed(.timeout)
+        default: break
+        }
+        guard shown?.id == id, consumed.insert(id).inserted else { throw HejoError.conflict(.other, ServerMessage()) }
+        shown = nil
+        if case .stale(let reasons) = answer { throw PushConfirmError.invalidated(reasons) }
+        executions += 1
+        switch answer {
+        case .lost: throw HejoError.connectionFailed(.timeout)
+        case .unknown: return PushFixtures.result("unknown", job: PushFixtures.job(capabilities: ["status"]), commit: review.push.commit)
+        default:
+            outcome = .pushed
+            return PushFixtures.result("pushed", job: job, commit: review.push.commit)
+        }
+    }
+
+    func status() throws -> StudioDevJob {
+        statuses += 1
+        if let statusError { throw statusError }
+        return job
+    }
+
+    private var job: StudioDevJob {
+        switch outcome {
+        case .pushed: PushFixtures.job(completed: true, capabilities: ["status", "reopen", "archive"])
+        case .checking: PushFixtures.job(capabilities: ["status"])
+        case .open: PushFixtures.job()
+        }
     }
 }
 
 struct FakePushClient: PushReviewClient {
     let server: FakePushServer
-    func prepare(requestID: String, job: StudioDevJob) async throws -> StudioDevPrepared { await server.prepare(job: job) }
-    func confirm(requestID: String, job: StudioDevJob, push: StudioDevPush) async throws -> StudioDevPushResult {
-        try await server.confirm(requestID: requestID, job: job, push: push)
+    func prepare(requestID: String, job: StudioDevJob) async throws -> StudioPushReview { try await server.prepare() }
+    func confirm(_ review: StudioPushReview) async throws -> StudioDevPushResult { try await server.confirm(review) }
+    func status(jobID: String) async throws -> StudioDevJob { try await server.status() }
+}
+
+/// 항상 같은 검토를 주는 클라이언트(표시 시험용).
+struct StaticPushClient: PushReviewClient {
+    let review: StudioPushReview
+    /// 검사에 걸리는 시간. 창은 이 답보다 먼저 뜬다.
+    var delay = Duration.zero
+    func prepare(requestID: String, job: StudioDevJob) async throws -> StudioPushReview {
+        try await Task.sleep(for: delay)
+        return review
     }
-    func recheck(job: StudioDevJob) async throws -> StudioDevPushResult { await server.recheck(job: job) }
+    func confirm(_ review: StudioPushReview) async throws -> StudioDevPushResult { throw PushConfirmError.notSent }
+    func status(jobID: String) async throws -> StudioDevJob { review.job }
 }

@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import base64
 import hashlib
-import itertools
 import json
 import os
 import re
@@ -25,22 +24,23 @@ from pathlib import Path
 from typing import Callable
 
 from ...errors import ApiError
-from ..consent import OBJECT, PUSH_FIELDS
+from ...routing import flight_code
+from ..consent import OBJECT
 from ..guard import require
 from ..paseo import PaseoUnavailable
 from ..paseo.connector import HEJO_MESSAGE_PREFIX, LEAD_MESSAGE_PREFIX
 from ..paseo.discovery import STATES as READINESS_STATES
 from ..paseo.discovery import status as readiness_status
+from ..service import matches, trusted
+from . import approval as approvals
 from . import flow as flows
-from . import git, gitwrite, headlink
+from . import git, gitwrite, headlink, push_reasons, remote
 from . import lead as leads
 from . import scope as scopes
 from .chat import notice as chat_notice
 from .policy import (COMMANDS, FLOW_ACTIONS, TAB_LIMIT, TAB_STATES, TARGETS, TEXT_LIMIT, TITLE_LIMIT, Caller,
                      authorize, capabilities, check_shape, images_of)
 
-REMOTE = "origin"
-APPROVAL_SECONDS = 30
 PREVIEW = 120
 SUMMARY = 200
 FILE_BYTES = 512 * 1024
@@ -54,8 +54,8 @@ START_CONTRACT = 12
 # 거절은 플러그인의 확정 답이므로 503이 아니라 result.ok false로 기록하고 같은 request_id는 같은 결과를 받는다.
 FLOW_REJECTED = "개발 흐름이 이 요청을 받지 않았어요. 화면을 새로 고친 뒤 다시 골라 주세요."
 FLOW_DONE = "개발 흐름에 전달했어요."
-# 플러그인 푸시 상태 → 재확인 결과. prepared는 실행 요청이 플러그인에 닿지 않은 경우다.
-_RECHECK = {"pushed": "pushed", "failed": "not_pushed", "prepared": "not_pushed"}
+# 끝났는데 올라가지 않은 플러그인 푸시의 상태. 실행을 부른 뒤에도 prepared면 플러그인이 받지 못했거나 거절해 시작하지 않은 것이다.
+_UNSENT = ("failed", "prepared")
 _REJECTED = object()
 
 _SCHEMA = """CREATE TABLE IF NOT EXISTS studio_jobs (
@@ -94,6 +94,7 @@ _SCHEMA = """CREATE TABLE IF NOT EXISTS studio_jobs (
     PRIMARY KEY (server_id, job_id),
     UNIQUE (server_id, request_id))"""
 # 이전 표에 없던 열. 기존 DB는 열을 더하기만 하고 행은 그대로 둔다(기존 작업은 develop, 사용자 승인, 범위 없음).
+# conflict는 이전 판의 열이다. 읽지도 쓰지도 않는다. approval과 consumed의 모양은 approval.py가 정한다.
 # notice는 대화 모드 첫 요청 앞 안내 한 줄이다. 재전송 때 같은 본문을 보내려고 생성 때 정한 값을 남긴다.
 # scope는 파일 범위 저장 모양(scope.py), applies는 반영 요청 ID → 지문·커밋 기록이다.
 # runtime은 develop 작업의 실행 방식(paseo, isolated)이고 chat은 NULL이다. 값이 없는 이전 develop 행은 isolated다.
@@ -151,9 +152,13 @@ ENDING_KEPT = 24 * 3600        # 이보다 오래된 끝남은 알리지 않는�
 SYNCING = "작업 사본을 최신으로 맞추는 중입니다. 잠시 뒤 다시 하세요."
 _RELAY_KEEP = 500
 _DIRECT_RECENT = 3        # Paseo 앱 직접 지시 알림은 아직 보내지 않은 최근 몇 개만(한꺼번에 몰아 보내지 않는다)
-_ABSORB_PER_TICK = 3      # tick 한 번에 바깥 푸시 반영을 확인하는 lead 아닌 runtime paseo 작업 수
 _NOTE_KEEP = 100          # decisions의 질문 호출 짝·검토 대기 사본 보관 수(오래된 것부터 버린다)
-_UNREAD = object()        # _render가 흐름 상태를 직접 읽어야 한다는 표시
+# 푸시 감시(_watch_pushes): 한 주기에 흐름을 보는 작업 수, 작업마다 원격을 다시 읽기까지의 시간, 원격 읽기 한도, 읽지 못한 저장소가
+# 쉬는 시간(초).
+_WATCH_JOBS = 3
+_WATCH_EVERY = 60
+_WATCH_TIMEOUT = 10.0
+_WATCH_REST = 300
 
 
 # 세션 생성이 일어나지 않았음이 확실한 연결부 실패 코드(paseo/connector.py PaseoUnavailable.code).
@@ -219,6 +224,11 @@ def _unavailable() -> ApiError:
 def _held(code: str, **details) -> ApiError:
     """발주가 멈춤 사유로 끝난 503. 사유 코드(headlink.HOLD_TEXT)를 상세 hold에 싣는다."""
     return ApiError(503, "studio_unavailable", "개발실 연결을 확인하세요.", dict(details, hold=code))
+
+
+def _stale(reasons=()) -> ApiError:
+    """승인을 쓴 뒤 보내지 않고 끝난 409. 검사에서 막혔으면 이유(push_reasons.reasons)를 싣는다."""
+    return ApiError(409, "conflict", "승인한 뒤 상태가 바뀌어 푸시하지 않았습니다.", {"reasons": reasons} if reasons else {})
 
 
 def _head_forbidden(mark: str) -> ApiError:
@@ -331,7 +341,7 @@ def _reading(fn):
 
 class JobService:
     def __init__(self, db_path: Path, *, connector, targets: Callable[[], dict], inspect: Callable[..., list[str]],
-                 consent: Callable[[str, str, dict], bool], pusher: Callable[[dict], dict],
+                 consent, pusher: Callable[[dict], dict],
                  guest_tool: Callable[[dict], dict], clock: Callable[[], float] = time.time,
                  readiness: Callable[[], dict] | None = None, chat=None, admin=None,
                  library: Callable[[], dict] | None = None, base_sync: Callable[..., str] | None = None,
@@ -340,7 +350,7 @@ class JobService:
         self.connector = connector
         self.targets = targets
         self.inspect = inspect
-        self.consent = consent
+        self.consent = consent                        # 기기 서명(DeviceConsent): verify, problem
         self.pusher = pusher
         self.guest_tool = guest_tool
         self.clock = clock
@@ -367,15 +377,16 @@ class JobService:
         self.new_runtime = "paseo"
         self._guard = threading.Lock()
         self._locks: dict[tuple, list] = {}              # 잠금 키 → [Lock, 쓰는 쪽 수](_lock)
-        self._pushing: set[tuple[str, str]] = set()
+        self._pushing: set[tuple[str, str]] = set()      # 승인을 쓴 때부터 판정까지, 푸시를 보내는 중인 작업
         # 발주가 확인하고 맞추는 중인 (서버, 작업 사본). 그동안 같은 사본의 작업은 다시 움직이지 못한다(_moving). 이 잠금은 작업·사본
         # 잠금 뒤에 잡고, 쥔 채로 연결부·대화·다른 잠금을 부르지 않는다.
         self._sync_guard = threading.Lock()
         self._syncing: set[tuple[str, str]] = set()
         self._ticking = threading.Lock()              # 진행 알림 감시(tick)는 한 번에 하나만 돈다
-        # 바깥 푸시 반영(_absorb)을 마지막으로 본 순번(작업 키 → 증가 순번). tick이 오래 안 본 작업부터 고른다.
-        self._absorb_seen: dict[tuple[str, str], int] = {}
-        self._absorb_order = itertools.count()
+        # 푸시 감시의 기억(메모리에만 둔다). 작업 키 → {read_at: 원격을 읽은 시각, note: 알릴 것(_push_note)}이고 오래 안 본 작업이
+        # 앞이다. _resting은 원격을 읽지 못한 작업 사본 → 다시 읽을 시각이다.
+        self._watched: dict[tuple[str, str], dict] = {}
+        self._resting: dict[str, float] = {}
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         with self._txn() as db:
             db.execute(_SCHEMA)
@@ -572,8 +583,8 @@ class JobService:
 
     def _update(self, db, job, **values):
         if "archived" in values or values.get("state") == "cancelled":
-            # 보관·취소하면 헤드 주제와의 짝이 풀리고(보관을 풀어도 돌아오지 않는다) 보내지 못한 알림을 버린다.
-            values = dict(values, endings=None, **_UNPAIRED)
+            # 보관·취소하면 헤드 주제와의 짝이 풀리고(보관을 풀어도 돌아오지 않는다) 보내지 못한 알림과 보여 준 푸시 승인을 버린다.
+            values = dict(values, endings=None, approval=None, **_UNPAIRED)
         values.setdefault("updated_at", _iso(self.clock()))
         for key in ("paths", "approval", "consumed", "last_push", "commands", "scope", "applies", "recommendation",
                     "proposals", "relays", "seqmap", "decisions", "tabmaps", "head_view", "endings"):
@@ -721,10 +732,6 @@ class JobService:
         """삭제 명령은 표시용 대체값이나 보관 여부에 기대지 않고 원본 상태를 다시 읽는다."""
         require(job["started"] and job["push_state"] in (None, "pushed")
                 and (job["server_id"], job["job_id"]) not in self._pushing, 409)
-        approval = job["approval"]
-        if approval is not None:
-            expires = approval.get("expires") if isinstance(approval, dict) else None
-            require(type(expires) in (float, int) and expires <= self.clock(), 409)
         require(job["state"] in ("waiting", "paused", "completed", "cancelled", "failed") if display
                 else job["state"] in ("active", "paused", "completed", "cancelled"), 409)
         require(all(item["status"] == "done" for item in job["commands"].values()), 409)
@@ -771,7 +778,7 @@ class JobService:
                 require(raw.get("phase") == "plan", 409)
                 review = raw.get("planReview")
                 require(review is None or isinstance(review, dict) and review.get("stage") != "reviewing", 409)
-            require(raw.get("managedPush") is None or flows.push_state(raw) in _RECHECK, 409)
+            require(raw.get("managedPush") is None or flows.push_state(raw) in (*_UNSENT, "pushed"), 409)
 
     def _offer_delete(self, view, questions=()):
         if questions:
@@ -796,7 +803,7 @@ class JobService:
                         revision=current["revision"] if revision is None else revision)
             authorize(caller, current, "delete", body, self._targets(), check_delete=self._check_delete)
             yield current
-            self._absorb_seen.pop((caller.server_id, job_id), None)
+            self._watched.pop((caller.server_id, job_id), None)
 
     def delete_in_transaction(self, db, guard):
         """일반 주제와 같은 쓰기 트랜잭션. 외부 호출 없이 잠금 아래 확인했던 실제 행과 다시 대조한다."""
@@ -874,12 +881,9 @@ class JobService:
         view["state"] = "unknown" if not isinstance(busy, bool) else ("running" if busy else "waiting")
         return view
 
-    def _render(self, view: dict, models: list[dict], state=_UNREAD) -> dict:
-        """view → 계약 job. state는 이미 읽은 flow_state 결과(_absorb), _UNREAD면 여기서 읽는다.
-
-        읽은 사정과 끝남 판정은 view에 남는다(_observe). finished는 작업이 끝났을 때만 싣는다.
-        """
-        shown, note, raw, questions = self._observe(view, state)
+    def _render(self, view: dict, models: list[dict]) -> dict:
+        """view → 계약 job. 읽은 사정과 끝남 판정은 view에 남는다(_observe). finished는 작업이 끝났을 때만 싣는다."""
+        shown, note, raw, questions = self._observe(view)
         archived = bool(view.get("archived"))
         if view["mode"] == "chat":
             # 대화 모드는 개발 세션 정보가 없다. 모델·추론은 직원의 기본 설정을 쓴다.
@@ -890,7 +894,7 @@ class JobService:
                 busy=view["state"] == "running" and not archived, completed=view["state"] == "completed",
                 capabilities=capabilities(dict(view, deletable=self._offer_delete(view))),
                 model=None, reasoning=None, models=[], usage=None,
-                session=None, workflow=None, conflict=None, mode="chat", topic_id=view["topic_id"],
+                session=None, workflow=None, mode="chat", topic_id=view["topic_id"],
                 access="approve", scope=scopes.view(None), runtime=None, flow=None, flow_note=None, questions=[],
                 lead=None, attention=None, recommendation=None, proposals=[], archived=archived, tabs=[],
                 updated_at=view["updated_at"])
@@ -929,7 +933,7 @@ class JobService:
             title=view["title"], preview=view["preview"], state=view["state"],
             busy=busy, completed=view["state"] == "completed", capabilities=offered,
             model=model, reasoning=reasoning, models=models, usage=_usage(snap.get("usage")),
-            session=view["session"], workflow=workflow, conflict=view["conflict"],
+            session=view["session"], workflow=workflow,
             mode="lead" if lead else "develop", topic_id=view["topic_id"] if lead else None,
             access=view["access"] if view["access"] in ("approve", "auto") else "approve",
             scope=scopes.view(view["scope"]), runtime=runtime, flow=shown, flow_note=note, questions=questions,
@@ -951,9 +955,9 @@ class JobService:
         """개발 세션이 있고 흐름·대기 요청을 읽을 작업인지. 보관됐거나 완료·취소된 작업은 읽지 않는다."""
         return bool(view["session"]) and view["state"] not in _TERMINAL and not view.get("archived")
 
-    def _observe(self, view: dict, state=_UNREAD) -> tuple[dict | None, str | None, dict | None, list]:
+    def _observe(self, view: dict) -> tuple[dict | None, str | None, dict | None, list]:
         """이 세션의 흐름과 대기 요청을 읽는다: (계약 flow, 안내, 원본 흐름, 대기 질문). 읽지 못하면 null·빈 목록이다(다음 조회 때
-        다시 읽는다). state는 이미 읽은 flow_state 결과, _UNREAD면 여기서 읽는다.
+        다시 읽는다).
 
         view["read_ok"]에 흐름·대기 요청을 실제로 읽었는지({"flow": bool, "questions": bool})를, view["flow_raw"]에 이 세션의
         원본 흐름(경로 값 포함, 바깥에 내보내지 않는다)을 남긴다(진행 알림 판정용). lead 작업이면 끝남도 판정한다."""
@@ -963,8 +967,7 @@ class JobService:
         if view["mode"] == "chat" or view["runtime"] != "paseo" or not self._watchable(view):
             return shown, note, raw, questions
         try:
-            if state is _UNREAD:
-                state = self.connector.flow_state(view["session"])
+            state = self.connector.flow_state(view["session"])
             shown, note, raw = self._flow_of(state)
             view["read_ok"]["flow"] = isinstance(state, dict)
             view["flow_raw"] = raw
@@ -1127,23 +1130,24 @@ class JobService:
             return dict(relays=dict(job["relays"], **{finish["key"]: self.clock()}))
         return dict(endings=job["endings"] + [self._ending(job, "finished", finish["key"], finish["detail"])])
 
-    @staticmethod
-    def _push_event(job: dict) -> tuple[str, str]:
-        """푸시 완료의 (사건 키, 종류)."""
-        last = job["last_push"] or {}
-        if last.get("external") is True:
-            return f"pushed:external:{(last.get('managed') or {}).get('id') or job['revision']}", "pushed_external"
-        return f"pushed:{last.get('approval_id') or job['revision']}", "pushed"
-
-    def _landed(self, db, job: dict, **values) -> dict:
-        """푸시 완료를 적고 같은 트랜잭션에서 알릴 것도 적는다(바깥 푸시 반영, 재확인, 푸시 실행). 새 행을 돌려준다."""
-        self._update(db, job, push_state="pushed", state="completed", completed=1, **values)
-        job = self._row(db, job["server_id"], job_id=job["job_id"])
-        key, kind = self._push_event(job)
+    def _landed(self, db, job: dict, commit: str) -> dict:
+        """푸시 완료를 적고 같은 트랜잭션에서 알릴 것도 적는다. 완료의 판정은 _arrived 하나다. 새 행을 돌려준다."""
+        own = (job["last_push"] or {}).get("commit") == commit
+        key, values = f"pushed:{commit}", {}
         if job["mode"] == "lead" and not self._known(job, key):
-            self._update(db, job, endings=job["endings"] + [self._ending(job, kind, key)], updated_at=job["updated_at"])
-            job = self._row(db, job["server_id"], job_id=job["job_id"])
-        return job
+            values["endings"] = job["endings"] + [self._ending(job, "pushed" if own else "pushed_external", key)]
+        self._update(db, job, push_state="pushed", state="completed", completed=1, approval=None,
+                     last_push=job["last_push"] if own else {"commit": commit}, revision=job["revision"] + 1, **values)
+        return self._row(db, job["server_id"], job_id=job["job_id"])
+
+    def _released(self, db, job: dict) -> None:
+        """결과를 모르던 푸시가 올라가지 않은 채 끝났다. 새로 승인받을 수 있게 풀고 팀장에게만 한 번 알린다.
+        last_push를 비워, 그 커밋이 나중에 다른 길로 올라가면 완료로 볼 수 있게 한다(_arrived)."""
+        key, values = f"unpushed:{job['last_push'].get('approval_id')}", {}
+        if job["mode"] == "lead" and not self._known(job, key):
+            values["endings"] = job["endings"] + [dict(self._ending(job, "unpushed", key), head_topic_id=None,
+                                                       head_message_id=None)]
+        self._update(db, job, push_state=None, approval=None, last_push=None, revision=job["revision"] + 1, **values)
 
     def _send_endings(self, server_id, job_id) -> tuple[int, dict | None]:
         """적어 둔 끝남을 오래된 것부터 보낸다: (보낸 수, 지금 행). 작업의 지금 상태와 짝은 보지 않는다. 팀장이 답하는 중이면 다음
@@ -1828,10 +1832,7 @@ class JobService:
         readiness = self.readiness()
         # 준비가 안 됐으면 새 작업은 chat이고 모델을 고를 수 없으므로 목록도 비운다.
         models = self._catalog() if readiness["state"] == "ready" else []
-        items = []
-        for job in jobs:
-            job, state = self._absorb(job)            # 바깥 푸시 완료 반영(흐름을 한 번만 읽는다, 보관이면 건너뛴다)
-            items.append(self._render(self._live(job), [] if job["mode"] == "chat" else models, state))
+        items = [self._render(self._live(job), [] if job["mode"] == "chat" else models) for job in jobs]
         return {"items": items, "models": models, "readiness": readiness,
                 "lead": self._lead_info(caller.server_id, refresh=True)}
 
@@ -1852,22 +1853,19 @@ class JobService:
         if job["mode"] == "chat":
             require(tab is None, 404)                 # 대화 모드에는 탭이 없다
             return self._status_chat(view)
-        absorbed, state = self._absorb(job)
-        if absorbed is not job:
-            job, view = absorbed, self._live(absorbed)
         if tab is not None:
-            return self._status_tab(job, view, state, tab)
+            return self._status_tab(job, view, tab)
         if job["mode"] == "lead":
-            return self._status_lead(job, view, state)
-        return self._status_develop(job, view, state)
+            return self._status_lead(job, view)
+        return self._status_develop(job, view)
 
-    def _status_tab(self, job, view, state, tab):
+    def _status_tab(self, job, view, tab):
         """status + tab. 주 세션이면 기존 응답에 tab·tab_questions만 더한다. 다른 탭이면 그 세션의 기록(순번표
         tabmaps[탭])과 대기 요청이고 changes는 비며 card 항목은 만들지 않는다. job은 평소와 같다."""
-        shown = self._render(view, self._catalog(), state)
+        shown = self._render(view, self._catalog())
         require(tab in [t["id"] for t in shown["tabs"]], 404)
         if tab == job["session"] and job["mode"] != "lead":
-            result = self._status_develop(job, view, state, shown=shown)
+            result = self._status_develop(job, view, shown=shown)
             return dict(result, tab=tab, tab_questions=result["job"]["questions"])
         # 팀장 작업은 주 세션 탭도 그 세션의 기록만이다(합친 팀장 기록은 tab 없는 조회).
         items = self._items(view) if tab == job["session"] else _call(self.connector.timeline, tab)
@@ -1879,7 +1877,7 @@ class JobService:
         return {"job": shown, "timeline": timeline, "changes": {"files": [], "commits": []}, "tab": tab,
                 "tab_questions": asked}
 
-    def _status_develop(self, job, view, state, *, shown=None):
+    def _status_develop(self, job, view, *, shown=None):
         """develop 작업의 status(주 세션). shown은 이미 만든 계약 job(탭 조회), 없으면 여기서 만든다."""
         if not job.get("archived"):
             with self._lock("job", job["server_id"], job["job_id"]):
@@ -1901,8 +1899,11 @@ class JobService:
             else:
                 timeline = [i for _, i in keyed]
         timeline, changes = self._redacted(job, timeline)
-        return {"job": shown or self._render(view, self._catalog(), state), "timeline": timeline,
-                "changes": changes}
+        return {"job": shown or self._render(view, self._catalog()), "timeline": timeline, "changes": changes}
+
+    def _work_commit(self, job, checkout, branch) -> str | None:
+        """작업이 만든 커밋: paseo 작업은 작업 사본의 HEAD(브랜치 이름을 보지 않는다), 이전 격리 실행 작업은 대상 브랜치."""
+        return self.read_head(checkout) if job["runtime"] == "paseo" else self.read_head(checkout, branch)
 
     def _redacted(self, job, timeline, *, changes=True):
         """작업 사본 경로를 논리 대상으로 바꾼 timeline과 기준 커밋 이후 변경(files, commits). changes가 거짓이면
@@ -1914,7 +1915,7 @@ class JobService:
             checkout, branch, _ = self._target(self._targets(), job["target"])
             # 대상의 실제 저장소 위치는 응답에 쓰지 않는다(계약). 세션 메시지에 나온 작업 사본 경로는 논리 대상으로 바꾼다.
             timeline = _redact(timeline, checkout, "[" + job["target"] + "]")
-            commit = self.read_head(checkout, branch) if found_changes else None
+            commit = self._work_commit(job, checkout, branch) if found_changes else None
             if commit and commit != job["base"]:
                 found = self.read_changes(checkout, job["base"], commit)
                 changes = {"files": found["files"], "commits": found["commits"]}
@@ -1949,7 +1950,7 @@ class JobService:
             raise _ChatUnavailable()
         return items
 
-    def _status_lead(self, job, view, state=_UNREAD, *, shown=None):
+    def _status_lead(self, job, view):
         """팀장 작업 timeline: 팀장 대화(lead_message·relay) + Paseo 항목(v8 그대로) + 제안 카드를 합친다(lead.merge)."""
         entries = []
         if job["topic_id"] is not None:
@@ -1959,8 +1960,7 @@ class JobService:
         entries += leads.proposal_items(job["proposals"])
         timeline = self._sequenced(job, entries)
         timeline, changes = self._redacted(job, timeline)
-        return {"job": shown or self._render(view, self._catalog(), state), "timeline": timeline,
-                "changes": changes}
+        return {"job": self._render(view, self._catalog()), "timeline": timeline, "changes": changes}
 
     def _sequenced(self, job, entries, *, seed: bool = False, tab: str | None = None, tabs=()) -> list[dict]:
         """(원본 키, 항목) → 작업별 순번표(seqmap, lead.merge)로 seq를 정한 항목들. 순번표만 바꾼다(updated_at·revision은
@@ -2007,55 +2007,6 @@ class JobService:
                                (json.dumps(maps, sort_keys=True), job["server_id"], job["job_id"]))
         return timeline
 
-    # ---- 바깥 푸시 완료 반영(사용자 지시 U13) ----
-
-    @staticmethod
-    def _own_push(job, managed) -> bool:
-        """그 플러그인 푸시가 이 작업이 이미 아는 푸시(HEJO /studio/jobs/push로 실행했거나 이미 반영한 것)인지."""
-        bound = (job["last_push"] or {}).get("managed")
-        return isinstance(bound, dict) and bound.get("id") == managed["id"]
-
-    def _absorb(self, job):
-        """runtime paseo 작업의 흐름 푸시(managedPush)가 pushed인데 HEJO가 실행한 푸시가 아니면 한 번 completed로 바꾼다.
-
-        (작업, 읽은 flow_state 결과 또는 _UNREAD)를 돌려준다. 반영하면 새 행이다. 플러그인 상태를 읽기만 하고
-        푸시 실행·재확인 호출과 동의 소비를 하지 않는다. 열려 있던 HEJO 푸시 준비(approval)는 폐기한다.
-        명령이 작업을 쥐고 있으면(잠금) 이번에는 건너뛰고 다음 조회·주기에 다시 본다.
-        """
-        if (job is None or job["mode"] == "chat" or job.get("runtime") != "paseo" or not job["session"]
-                or job["state"] in _TERMINAL or job.get("archived")):
-            return job, _UNREAD                       # 보관된 작업은 보관 확인(_sync_archive) 뒤 건너뛴다
-        self._absorb_seen[(job["server_id"], job["job_id"])] = next(self._absorb_order)
-        try:
-            state = self.connector.flow_state(job["session"])
-        except Exception:
-            return job, _UNREAD                       # 읽지 못하면 표시 쪽이 다시 읽고 실패를 null로 둔다
-        _, _, raw = self._flow_of(state)
-        managed = flows.managed(raw.get("managedPush")) if isinstance(raw, dict) else None
-        if managed is None or managed["state"] != "pushed" or self._own_push(job, managed):
-            return job, state
-        # 그 푸시가 이 작업의 대상(작업 사본·원격·브랜치)으로 간 것일 때만 반영한다. 경로는 비교에만 쓴다.
-        try:
-            checkout, branch, _ = self._target(self._targets(), job["target"])
-        except ApiError:
-            return job, state
-        commit, outside = self._flow_target(managed, checkout, branch)
-        if commit is None or outside:
-            return job, state
-        with self._try_lock("job", job["server_id"], job["job_id"]) as got:
-            if not got:
-                return job, state                     # 명령이 작업을 쥐고 있다: 다음 조회·주기에 다시 본다
-            with self._txn() as db:
-                current = self._row(db, job["server_id"], job_id=job["job_id"])
-                if (current is None or current["state"] in _TERMINAL or current["session"] != job["session"]
-                        or self._own_push(current, managed)):
-                    return job, state
-                # 경로 값(대상 저장소)은 남기지 않는다. 같은 id는 _own_push로 다시 반영하지 않는다.
-                last = {"managed": {"workflow_id": raw["id"], "id": managed["id"], "epoch": managed["epoch"]},
-                        "commit": commit, "external": True}
-                return self._landed(db, current, approval=None, conflict=None, last_push=last,
-                                    revision=current["revision"] + 1), _UNREAD
-
     # ---- 보관 확인(Paseo ↔ archived 열, 계약 6절 "개발 작업" 양방향) ----
 
     @staticmethod
@@ -2097,7 +2048,7 @@ class JobService:
         with self._try_lock("job", job["server_id"], job["job_id"]) as got:
             if not got:
                 # 명령이 작업을 쥐고 있다: 저장은 다음 조회가 맞춘다. 이번 처리에서는 Paseo에서 읽은 값으로 다뤄
-                # 보관된 작업에 바깥 푸시 반영·진행 알림이 먼저 가지 않게 한다.
+                # 보관된 작업에 푸시 완료·진행 알림이 먼저 가지 않게 한다.
                 return dict(job, archived=int(value))
             with self._txn() as db:
                 current = self._row(db, job["server_id"], job_id=job["job_id"])
@@ -2138,6 +2089,14 @@ class JobService:
         authorize(caller, self._judged(view, command), command, body, self._targets())
         return job, digest, None
 
+    @contextmanager
+    def _alone(self, server_id, job_id):
+        """작업을 쥐고 명령 하나를 돌린다. 푸시를 보내는 중이면 기다리지 않고 409다."""
+        require(isinstance(job_id, str))
+        require((server_id, job_id) not in self._pushing, 409)
+        with self._lock("job", server_id, job_id):
+            yield
+
     def _judged(self, view, command):
         """판정용 화면 사전. tab_stop은 지금 탭 목록이 있어야 capabilities를 판정한다."""
         if view is not None and command == "tab_stop" and not view.get("archived"):
@@ -2161,7 +2120,7 @@ class JobService:
         act의 두 번째 인자로 넘긴다. keep이면 act의 반환값을 명령 기록에 남겨 응답 result로 돌려준다.
         팀장 작업을 다시 움직이는 명령(_STILL과 resumes=False가 아닌 것)은 연결부를 부르기 전에 끝남을 지운다(_moving).
         """
-        with self._lock("job", caller.server_id, body.get("job_id")):
+        with self._alone(caller.server_id, body.get("job_id")):
             job, digest, seen = self._replay(caller, body, command, extra)
             if seen is not None and seen["status"] == "done":
                 return dict({"job": self._job(job)}, **({"result": seen.get("result")} if keep else {}))
@@ -2299,7 +2258,7 @@ class JobService:
                 except Exception:
                     pass
 
-        return self._mutate(caller, body, "cancel", act, values=dict(state="cancelled", approval=None))
+        return self._mutate(caller, body, "cancel", act, values=dict(state="cancelled"))
 
     def _cmd_compact(self, caller, body):
         def act(job):
@@ -2765,7 +2724,8 @@ class JobService:
             extra["tab"] = tab
         return self._mutate(caller, body, "question", act, check=check, extra=extra)
 
-    # ---- 푸시 준비·재확인·실행 ----
+    # ---- 푸시(계약 6절 **푸시 검토**·**푸시 승인**·**푸시 완료**) ----
+    # 길은 하나씩이다: 검사 _review, 승인 기록 approval.show, 보내기 _send, 완료 판정 _arrived, 감시 _watch_pushes.
 
     def _sharing(self, job, checkout, targets, live: bool) -> list[dict]:
         """같은 작업 사본을 쓰는 다른 작업의 행들."""
@@ -2792,238 +2752,291 @@ class JobService:
         return [checkout] * len(rows)
 
     @staticmethod
-    def _flow_target(managed: dict, checkout: str, branch: str) -> tuple[str | None, list[str]]:
-        """플러그인 푸시 준비의 대상을 이 작업의 대상과 맞춘다. (대상 커밋 또는 None, 충돌 코드).
+    def _flow_target(found: list, checkout: str, branch: str) -> tuple[str | None, list[str]]:
+        """플러그인이 보고한 푸시 대상을 이 작업의 대상과 맞춘다. (대상 커밋 또는 None, 막힌 코드).
 
         대상은 정확히 하나(아니면 multiple_targets)이고 그 저장소의 실제 경로가 이 작업 target의 작업 사본이며
         원격·브랜치가 대상 정책과 같아야 한다(아니면 outside_target). 저장소 경로는 비교에만 쓰고 싣지 않는다.
         """
-        found = managed["targets"]
         if len(found) != 1:
             return None, ["multiple_targets"]
-        target = found[0]
-        repository = target["repository"]
+        target = found[0] if isinstance(found[0], dict) else {}
+        repository, commit = target.get("repository"), target.get("commit")
         inside = (isinstance(repository, str) and os.path.isabs(repository)
                   and os.path.realpath(repository) == os.path.realpath(checkout)
-                  and target["remote"] == REMOTE and target["branch"] == branch
-                  and isinstance(target["commit"], str) and re.fullmatch(OBJECT, target["commit"]) is not None)
-        return (target["commit"], []) if inside else (None, ["outside_target"])
+                  and target.get("remote") == remote.REMOTE and target.get("branch") == branch and matches(commit, OBJECT))
+        return (commit, []) if inside else (None, ["outside_target"])
 
-    def _review(self, job, targets, managed=None):
-        """정책·충돌·검증을 다시 계산한다. 아무것도 보내지 않는다. 쓰기 트랜잭션 밖에서 부른다(git 읽기·검사).
+    def _push_flow(self, job) -> dict | None:
+        """푸시할 작업의 원본 흐름. 흐름이 없는 작업이면 None이고, 있는데 읽지 못했을 수 있으면 503이다."""
+        if job["runtime"] != "paseo":
+            return None
+        state = self._port("flow_state", job["session"])
+        require(isinstance(state, dict) and state.get("plugin") in ("running", "missing"), 503)
+        raw = self._flow_of(state)[2]
+        require(raw is not None or state.get("workflow") is None, 503)
+        return raw
 
-        managed(플러그인 푸시 준비)가 있으면 그 대상 커밋을 검사하고 대상 불일치 코드를 충돌에 더한다.
+    def _review(self, job, raw, targets, *, readable: bool | None = None) -> dict:
+        """지금 다시 읽은 푸시 검사(계약 6절 **푸시 검토**의 push 객체에서 승인과 문장을 뺀 것). 저장하지도 보내지도 않는다.
+
+        raw는 원본 흐름이다(없으면 작업이 만든 커밋을 본다). readable은 방금 원격을 새로 읽은 쪽이 주는 결과이고, 없으면 여기서
+        새로 읽는다. git과 연결부를 읽으므로 쓰기 트랜잭션 밖에서 부른다.
         """
         checkout, branch, paths = self._target(targets, job["target"])
-        others = self._others(job, checkout, targets)
-        extra: list[str] = []
-        commit = None
-        if managed is not None:
-            commit, extra = self._flow_target(managed, checkout, branch)
-        if commit is None:
-            commit = self.read_head(checkout, branch)
-        require(commit is not None, 409)
-        base = job["base"] or ""
-        conflicts = _call(self.inspect, checkout, branch, job["base"], list(paths), remote=REMOTE, others=others)
-        require(isinstance(conflicts, list) and all(isinstance(c, str) for c in conflicts), 503)
-        conflicts = conflicts + extra
-        found = self.read_changes(checkout, job["base"], commit)
-        inside = all(not paths or any(f == p or f.startswith(p.rstrip("/") + "/") for p in paths)
-                     for f in found["files"])
-        checks = [dict(name="policy", passed=True), dict(name="conflicts", passed=not conflicts),
-                  dict(name="paths", passed=found["ok"] and inside),
-                  dict(name="changes", passed=found["ok"] and bool(found["commits"]))]
-        review = dict(target=job["target"], remote=REMOTE, branch=branch, commit=commit, base=base,
-                      files=found["files"], summary=f"커밋 {len(found['commits'])}개, 파일 {len(found['files'])}개",
-                      checks=checks, conflicts=sorted(set(conflicts)))
-        review["checks_sha256"] = _sha({k: review[k] for k in ("target", "remote", "branch", "commit", "base",
-                                                               "files", "checks", "conflicts")})
-        return review
+        if raw is not None:
+            commit, codes = self._flow_target(leads.push_targets(raw), checkout, branch)
+        else:
+            commit, codes = self._work_commit(job, checkout, branch), []
+        codes = set(codes)
+        if not codes:                                  # 대상이 하나로 정해져야 검사할 커밋이 있다
+            if readable is None:
+                readable = remote.read(checkout, branch) is not None
+            # 이전 격리 실행 작업은 브랜치를, paseo 작업은 그 커밋을 본다. inspect는 원격을 읽지 않으므로 못 읽었으면 여기서 막는다.
+            only = {"commit": commit or ""} if job["runtime"] == "paseo" else {}
+            found = _call(self.inspect, checkout, branch, job["base"], list(paths), remote=remote.REMOTE,
+                          others=self._others(job, checkout, targets), **only)
+            require(isinstance(found, list) and all(isinstance(c, str) for c in found), 503)
+            codes = set(found) | (set() if readable else {"remote_unknown"})
+        changes = self.read_changes(checkout, job["base"], commit) if commit else dict(files=[], commits=[], ok=False)
+        if changes["ok"] and not changes["commits"]:
+            codes.add("no_changes")
+        require(changes["ok"] or codes, 503)
+        checks = [dict(name="policy", passed=True), dict(name="conflicts", passed=not codes),
+                  dict(name="paths", passed=changes["ok"] and "outside_paths" not in codes),
+                  dict(name="changes", passed=bool(changes["commits"]))]
+        review = dict(target=job["target"], remote=remote.REMOTE, branch=branch, commit=commit, base=job["base"],
+                      files=changes["files"], summary=f"커밋 {len(changes['commits'])}개, 파일 {len(changes['files'])}개",
+                      checks=checks, conflicts=sorted(codes))
+        return dict(review, checks_sha256=_sha({k: review[k] for k in review if k != "summary"}))
 
-    @staticmethod
-    def _seal(values: dict) -> str:
-        return _sha({k: values[k] for k in ("target", "remote", "branch", "commit", "base", "checks_sha256",
-                                            "revision")})
+    def _reasons(self, review) -> list[dict]:
+        """지금 푸시하지 못하는 이유의 문장들. 서명할 기기가 없는 것도 이유지만 검사(conflicts)는 아니다."""
+        problem = _call(self.consent.problem)
+        return push_reasons.reasons([*review["conflicts"], *([problem] if problem else [])], review["branch"])
 
-    def _managed_now(self, job, binding: dict) -> dict:
-        """준비 때 묶은 플러그인 푸시가 지금도 그대로(같은 흐름·id·epoch, prepared)인지 본다. 아니면 409."""
-        shown, raw = self._flow_now(job["session"])
-        require(shown is not None and shown["workflow_id"] == binding["workflow_id"], 409)
-        managed = flows.managed(raw.get("managedPush"))
-        require(managed is not None and managed["id"] == binding["id"] and managed["epoch"] == binding["epoch"]
-                and managed["state"] == "prepared", 409)
-        return managed
+    def _shown(self, db, job, review) -> dict | None:
+        """보여 줄 승인(approval.show). 검사가 깨끗할 때만 있다."""
+        if review["conflicts"]:
+            return None
+        topic = db.execute("SELECT flight_no FROM topics WHERE id=?",
+                           (job["topic_id"],)).fetchone() if self._has_topics(db) else None
+        fields = dict({k: review[k] for k in approvals.CHECKED}, job_id=job["job_id"], developer=job["developer"],
+                      flight=flight_code(topic["flight_no"]) if topic is not None else None,
+                      topic_id=job["topic_id"], title=job["title"], shown_at=int(self.clock()))
+        return approvals.show(job["approval"], job["revision"], fields)
 
     def _cmd_prepare_push(self, caller, body):
-        with self._lock("job", caller.server_id, body.get("job_id")):
-            job = self._load(caller, body["job_id"]) if isinstance(body.get("job_id"), str) else None
-            targets = self._targets()
-            authorize(caller, self._live(job) if job else None, "prepare_push", body, targets)
-            managed, binding = None, None
-            if job["runtime"] == "paseo":
-                # 흐름이 있으면 플러그인의 푸시 준비를 만든다(실행하지 않는다). 없으면 작업 사본의 git 상태로 준비한다.
-                shown, _ = self._flow_now(job["session"])
-                if shown is not None:
-                    output = self._invoke("workflow.push-prepare", {"id": shown["workflow_id"]})
-                    require(output is not _REJECTED, 409)     # 푸시 대상이 아직 없는 등 플러그인이 준비를 거절했다
-                    managed = flows.managed(output)
-                    require(managed is not None, 503)
-                    binding = dict(workflow_id=shown["workflow_id"], id=managed["id"], epoch=managed["epoch"])
-            # 정책·충돌·검증(git 읽기)은 쓰기 트랜잭션 밖에서 하고, 안에서는 같은 revision인지 다시 보고 쓴다.
-            review = self._review(job, targets, managed=managed)
+        with self._alone(caller.server_id, body.get("job_id")):
+            job, targets = self._load(caller, body["job_id"]), self._targets()
+            authorize(caller, self._live(job), "prepare_push", body, targets)
+            # 연결부와 git은 쓰기 트랜잭션 밖에서 읽고, 안에서는 같은 revision인지 다시 보고 쓴다.
+            review = self._review(job, self._push_flow(job), targets)
+            reasons = self._reasons(review)
             with self._txn() as db:
                 current = self._row(db, caller.server_id, job_id=job["job_id"])
                 require(current["revision"] == job["revision"] and current["push_state"] is None, 409)
-                now = self.clock()
-                approval = dict(review, approval_id="apr_" + secrets.token_hex(16), revision=current["revision"],
-                                expires=now + APPROVAL_SECONDS, request_id=body["request_id"], managed=binding)
-                approval["seal"] = self._seal(approval)
-                self._update(db, current, approval=approval,
-                             conflict=review["conflicts"][0] if review["conflicts"] else None)
+                shown = self._shown(db, current, review)
+                self._update(db, current, approval=shown, updated_at=current["updated_at"])
                 job = self._row(db, caller.server_id, job_id=job["job_id"])
-        push = {k: review[k] for k in ("target", "remote", "branch", "commit", "base", "files", "summary", "checks",
-                                       "checks_sha256", "conflicts")}
-        push.update(approval_id=approval["approval_id"], expires_at=_iso(approval["expires"]))
-        return {"job": self._job(job), "push": push}
+        record = shown["record"] if shown is not None else None
+        return {"job": self._job(job), "push": dict(
+            review, reasons=reasons, approval=record,
+            expires_at=_iso(approvals.expires(record)) if record is not None else None)}
 
-    def _cmd_recheck(self, caller, body):
-        with self._lock("job", caller.server_id, body.get("job_id")):
-            job = self._load(caller, body["job_id"]) if isinstance(body.get("job_id"), str) else None
-            targets = self._targets()
-            authorize(caller, self._live(job) if job else None, "recheck", body, targets)
-            last = job["last_push"] or {}
-            state = "unknown"
-            target = targets.get(job["target"])
-            if last.get("managed") and job["push_state"] == "unknown":
-                state = self._recheck_flow(last)
-            elif target is not None and last.get("commit"):
-                checkout, _, paths = self._target(targets, job["target"])
-                try:
-                    codes = self.inspect(checkout, last["branch"], last["commit"], list(paths), remote=last["remote"])
-                except Exception:
-                    codes = None
-                if isinstance(codes, list):
-                    if "not_a_repository" in codes or "remote_unknown" in codes or "wrong_branch" in codes:
-                        state = "unknown"
-                    elif "remote_moved" in codes:
-                        state = "not_pushed"
-                    elif last.get("base"):
-                        state = "pushed"
-                    # 기준이 없는 최초 커밋은 원격 반영과 실패를 구분할 수 없어 불명으로 둔다.
-            with self._txn() as db:
-                current = self._row(db, caller.server_id, job_id=job["job_id"])
-                require(current["push_state"] == "unknown", 409)
-                if state == "pushed":
-                    self._landed(db, current, approval=None, revision=current["revision"] + 1)
-                elif state == "not_pushed":
-                    # 기존 승인은 폐기한다. 다시 하려면 새 준비와 새 사용자 확인이 필요하다.
-                    self._update(db, current, push_state=None, approval=None, revision=current["revision"] + 1)
-                job = self._row(db, caller.server_id, job_id=job["job_id"])
-        return {"job": self._job(job), "push": {"state": state, "commit": last.get("commit")}}
+    def approve(self, caller: Caller, body: dict) -> dict:
+        """보여 준 푸시 승인 하나를 등록된 기기의 서명으로 한 번 실행한다(계약 6절 **푸시 승인**)."""
+        return self._with_reason(lambda: self._approve(caller, body))
 
-    def _recheck_flow(self, last: dict) -> str:
-        """플러그인 푸시 재확인. 같은 푸시(id)의 상태만 믿는다. 플러그인은 requestId로 푸시 기록 id를 받는다
-        (managedPush.id와 다르면 거절, 2026-12-15 0.21.1 실측). 읽지 못하면 unknown이다."""
-        binding = last["managed"]
-        output = None
-        try:
-            output = self.connector.flow_invoke("workflow.push-recheck", {"id": binding["workflow_id"],
-                                                                          "requestId": binding["id"]})
-        except Exception:
-            output = None
-        managed = flows.managed(output)
-        if managed is None or managed["id"] != binding["id"]:
-            return "unknown"
-        state = _RECHECK.get(managed["state"], "unknown")
-        if state == "pushed" and [t["commit"] for t in managed["targets"]] != [last["commit"]]:
-            return "unknown"
-        return state
-
-    def _execute_flow(self, caller, binding: dict, approval: dict) -> bool:
-        """동의를 소비한 뒤 플러그인 푸시를 정확히 한 번 실행한다. requestId는 승인에 묶인 플러그인 푸시 기록 id다
-        (플러그인은 managedPush.id와 같은 requestId만 받는다). 확인된 pushed(같은 푸시·같은 커밋)만 성공이다.
-        실패·거절·응답 유실은 모두 결과 불명(unknown)으로 두고 재확인(workflow.push-recheck)만 받는다."""
-        try:
-            output = self.connector.flow_invoke("workflow.push-execute", {
-                "id": binding["workflow_id"], "requestId": binding["id"],
-                "approved": True})
-        except Exception:
-            return False
-        managed = flows.managed(output)
-        return (managed is not None and managed["id"] == binding["id"] and managed["state"] == "pushed"
-                and [t["commit"] for t in managed["targets"]] == [approval["commit"]])
-
-    def push(self, caller: Caller, body: dict) -> dict:
-        """사용자 확인 일회 동의를 소비한 경우에만 pusher(흐름 준비로 만든 승인이면 workflow.push-execute)를
-        정확히 한 번 부른다. chat 작업은 판정에서 409다."""
-        return self._with_reason(lambda: self._push(caller, body))
-
-    def _push(self, caller: Caller, body: dict) -> dict:
-        # 정확히 계약 필드만 받는다. 승인 여부 같은 필드가 하나라도 있으면 422다.
-        require(isinstance(body, dict) and set(body) == PUSH_FIELDS and isinstance(body["job_id"], str))
-        key = (caller.server_id, body["job_id"])
-        with self._lock("job", *key):
-            job = self._load(caller, body["job_id"])
-            targets = self._targets()
-            # 판정에 필요한 외부 읽기(세션 스냅숏·플러그인 푸시 준비·git 검사)는 쓰기 트랜잭션 밖에서 한다.
-            # 그 사이 행이 바뀌지 않았는지는 아래 트랜잭션에서 revision·승인으로 다시 본다(작업 잠금도 쥐고 있다).
-            view = self._live(job)
-            if body["approval_id"] in job["consumed"]:
-                # 소비된 승인은 어떤 경우에도 다시 실행하지 않는다. 미배정이면 403이 먼저다.
-                authorize(caller, view, "status", dict(command="status", job_id=job["job_id"]), targets)
-                require(False, 409)
-            authorize(caller, view, "push", body, targets)
-            approval = job["approval"]
-            require(approval is not None and approval["approval_id"] == body["approval_id"], 403)
-            require(self.clock() < approval["expires"], 403)
-            require(self._seal(body) == approval["seal"], 403)
-            binding = approval.get("managed")
-            # 플러그인 푸시 준비로 만든 승인은 그 준비(id·epoch)가 지금도 prepared이고 대상이 같아야 한다.
-            managed = self._managed_now(job, binding) if binding else None
-            review = self._review(job, targets, managed=managed)
-            require(review["commit"] == approval["commit"] and review["base"] == approval["base"], 409)
-            require(not review["conflicts"] and all(c["passed"] for c in review["checks"]), 409)
-            require(review["checks_sha256"] == approval["checks_sha256"], 409)
-            change = {k: body[k] for k in ("job_id", "request_id", "approval_id", "target", "remote", "branch",
-                                           "commit", "base", "checks_sha256", "revision")}
-            # 동의 소비와 결과 불명(unknown) 기록은 한 트랜잭션이다: 동의가 없으면 아무것도 쓰지 않고, 소비했으면
-            # 실행 전에 반드시 기록이 커밋된다. 동의 확인(IPC)만 트랜잭션 안에 남는다.
-            with self._txn() as db:
-                current = self._row(db, caller.server_id, job_id=job["job_id"])
-                require(current["revision"] == job["revision"] and current["approval"] == approval
-                        and body["approval_id"] not in current["consumed"] and current["push_state"] is None, 409)
-                require(_call(self.consent, current["developer"], "push", change) is True, 403)
-                last = {k: approval[k] for k in ("approval_id", "remote", "branch", "commit", "base")}
-                if binding:
-                    last["managed"] = binding
-                self._update(db, current, approval=None, consumed=current["consumed"] + [approval["approval_id"]],
-                             push_state="unknown", last_push=last, conflict=None, revision=current["revision"] + 1)
-                checkout, branch, _ = self._target(targets, job["target"])
+    def _approve(self, caller, body):
+        check_shape("approve", body)
+        with self._txn() as db:
+            job_id = approvals.owner(db, caller.server_id, body["approval_id"])
+        require(job_id is not None, 409)
+        key = (caller.server_id, job_id)
+        with self._alone(*key):
+            job, targets = self._load(caller, job_id), self._targets()
+            authorize(caller, self._live(job), "approve", body, targets)
+            record = approvals.usable(job["approval"], job["revision"], self.clock())
+            require(record is not None and record["approval_id"] == body["approval_id"], 409)
+            require(trusted(self.consent.verify, job["developer"], "push", approvals.signed(record),
+                            body.get("consent")) is True, 403)
             with self._guard:
                 self._pushing.add(key)
             try:
-                if binding:
-                    pushed = self._execute_flow(caller, binding, approval)
-                else:
-                    try:
-                        result = self.pusher(dict(job_id=job["job_id"], approval_id=approval["approval_id"],
-                                                  target=job["target"], remote=approval["remote"], branch=branch,
-                                                  commit=approval["commit"], base=approval["base"],
-                                                  checkout=checkout))
-                    except Exception:
-                        result = None
-                    pushed = (isinstance(result, dict) and result.get("state") == "pushed"
-                              and result.get("commit") == approval["commit"])
                 with self._txn() as db:
-                    current = self._row(db, caller.server_id, job_id=job["job_id"])
-                    if pushed:
-                        self._landed(db, current)
-                    job = self._row(db, caller.server_id, job_id=job["job_id"])
+                    approvals.spend(db, caller.server_id, job["approval"])
+                job = self._send(job, record, targets)
             finally:
                 with self._guard:
                     self._pushing.discard(key)
-        return {"job": self._job(job), "push": {"state": "pushed" if pushed else "unknown",
-                                                "commit": approval["commit"]}}
+        return {"job": self._job(job), "push": {"state": job["push_state"], "commit": record["commit"]}}
+
+    def _send(self, job, record: dict, targets) -> dict:
+        """승인을 쓴 뒤의 순서: 다시 검사 → 플러그인의 푸시 준비 → 결과 불명 기록 → 한 번 보내기 → 완료 판정. 지금 행을 돌려준다.
+
+        기록하기 전의 실패는 보내지 않은 것이라 오류이고, 그 뒤의 실패는 모두 결과 불명이다(감시가 이어서 확인한다).
+        """
+        raw = self._push_flow(job)
+        review = self._review(job, raw, targets)
+        if review["conflicts"]:
+            raise _stale(push_reasons.reasons(review["conflicts"], review["branch"]))
+        if any(review[k] != record[k] for k in approvals.CHECKED):
+            raise _stale()
+        checkout, _, _ = self._target(targets, job["target"])
+        last = {k: record[k] for k in ("approval_id", "remote", "branch", "commit", "base")}
+        if raw is not None:
+            last["managed"] = self._managed(raw["id"], record, checkout)
+        with self._txn() as db:
+            current = self._row(db, job["server_id"], job_id=job["job_id"])
+            if current is None or current["revision"] != job["revision"] or current["push_state"] is not None:
+                raise _stale()
+            self._update(db, current, push_state="unknown", last_push=last, revision=current["revision"] + 1)
+            job = self._row(db, job["server_id"], job_id=job["job_id"])
+        try:
+            if raw is not None:
+                self.connector.flow_invoke("workflow.push-execute", {
+                    "id": last["managed"]["workflow_id"], "requestId": last["managed"]["id"], "approved": True})
+            else:
+                self.pusher(dict(job_id=job["job_id"], approval_id=record["approval_id"], target=record["target"],
+                                 remote=record["remote"], branch=record["branch"], commit=record["commit"],
+                                 base=record["base"], checkout=checkout))
+        except Exception:
+            pass                                       # 보냈는지는 답이 아니라 원격으로 정한다
+        try:
+            at = self._outlook(job, targets)
+            if self._arrived(job, at, remote.contains(checkout, at["branch"], at["commit"])):
+                with self._txn() as db:
+                    job = self._landed(db, self._row(db, job["server_id"], job_id=job["job_id"]), at["commit"])
+        except Exception:
+            pass
+        return job
+
+    def _managed(self, workflow_id: str, record: dict, checkout: str) -> dict:
+        """플러그인의 푸시 준비를 만들고 그 대상이 승인과 같은지 본다. 실행에 쓸 기록 id를 돌려준다(플러그인은 이 id만 받는다)."""
+        output = self._invoke("workflow.push-prepare", {"id": workflow_id})
+        if output is _REJECTED:
+            raise _stale()
+        managed = flows.managed(output)
+        require(managed is not None, 503)
+        commit, _ = self._flow_target(managed["targets"], checkout, record["branch"])
+        if managed["state"] != "prepared" or commit != record["commit"]:
+            raise _stale()
+        return dict(workflow_id=workflow_id, id=managed["id"], epoch=managed["epoch"])
+
+    @_reading
+    def _outlook(self, job: dict, targets) -> dict:
+        """푸시를 판정할 지금의 작업: 최종 커밋(정해지지 않았으면 None)과 그 브랜치, 원본 흐름(raw), 사용자 결정 대기(asks), 세션이
+        쉬고 있는지(calm. 읽지 못했으면 거짓)."""
+        view = self._live(job)
+        flow, _, raw, questions = self._observe(view)
+        asking = questions or [t for t in self._tabs(view, len(questions)) if t["pending"] > 0]
+        asks = leads.attention(flow, raw, asking, view["state"], ("prepare_push",) if view["state"] == "waiting" else ())
+        checkout, branch, _ = self._target(targets, job["target"])
+        if job["push_state"] == "unknown":
+            commit, branch = job["last_push"]["commit"], job["last_push"]["branch"]
+        else:
+            commit, _ = self._flow_target(leads.push_targets(raw), checkout, branch)
+        read = job["runtime"] != "paseo" or all(view["read_ok"].values())
+        return dict(commit=commit, branch=branch, checkout=checkout, raw=raw, asks=asks,
+                    calm=read and view["state"] in ("waiting", "failed", "paused") and asks in (None, "push"))
+
+    def _arrived(self, job: dict, at: dict, there: bool | None) -> bool:
+        """푸시 완료의 판정(계약 6절 **푸시 완료**). 누가 올렸든, 보낸 뒤든 감시든 이것 하나다. at은 _outlook, there는 그 커밋이 원격
+        대상 브랜치에 있는지(remote.contains. 못 읽었으면 None)다."""
+        if there is not True or not at["calm"]:
+            return False
+        sent = job["push_state"] == "unknown"
+        if not sent and (job["last_push"] or {}).get("commit") == at["commit"]:
+            return False                               # 이미 이 커밋으로 끝낸 작업을 다시 열었다
+        if job["base"] is None:
+            return sent                                # 새 커밋인지 알 수 없으니 HEJO가 승인받아 보낸 것만 믿는다
+        return bool(self.read_changes(at["checkout"], job["base"], at["commit"])["commits"])
+
+    def _unsent(self, job: dict) -> bool:
+        """결과를 모르는 푸시가 올라가지 않은 채 끝났는지. 원격에 없는 것을 확인한 뒤에 부른다. 플러그인이 아직 실행·확인 중이거나
+        답하지 않으면 거짓이다. 서버가 직접 보낸 것은 보내는 중(_pushing)이 아니면 이미 끝났다."""
+        managed = job["last_push"].get("managed")
+        if managed is None:
+            return True
+        found = flows.managed(self._invoke("workflow.push-recheck", {"id": managed["workflow_id"],
+                                                                     "requestId": managed["id"]}))
+        return found is not None and found["id"] == managed["id"] and found["state"] in _UNSENT
+
+    # ---- 푸시 감시 ----
+
+    def _watch_pushes(self) -> None:
+        """푸시를 기다리거나 결과를 모르는 작업을 오래 안 본 것부터 보고, 원격은 한 주기에 하나만 읽는다. 조회는 원격을 읽지 않는다."""
+        with self._txn() as db:
+            rows = db.execute("""SELECT server_id, job_id, target FROM studio_jobs WHERE session IS NOT NULL
+                AND (runtime='paseo' OR push_state='unknown') AND state NOT IN ('completed', 'cancelled') AND archived=0
+                ORDER BY updated_at, job_id""").fetchall()
+        targets, now = self._targets(), self.clock()
+        waiting = {(r["server_id"], r["job_id"]): _attr(targets.get(r["target"]), "checkout") for r in rows}
+        for key in [k for k in list(self._watched) if k not in waiting]:
+            self._watched.pop(key, None)               # 이제 볼 일이 없는 작업의 기억
+        fresh = [k for k in waiting if k not in self._watched]
+        looked = 0
+        for key in fresh + list(self._watched):
+            seen = self._watched.get(key) or {"read_at": None, "note": None}
+            if (seen["read_at"] is not None and now - seen["read_at"] < _WATCH_EVERY
+                    or now < self._resting.get(waiting[key], 0)):
+                continue
+            self._watched.pop(key, None)
+            self._watched[key] = seen                  # 방금 본 작업이 맨 뒤다
+            looked += 1
+            try:
+                self._watch_push(key, seen, targets, now)
+            except Exception:
+                pass                                   # 다음 차례에 다시 본다
+            if seen["read_at"] == now or looked == _WATCH_JOBS:
+                break
+
+    def _watch_push(self, key, seen: dict, targets, now: float) -> None:
+        """작업 하나를 본다: 올라갔으면 완료, 올라가지 않은 채 끝났으면 결과 불명을 풀고, 푸시를 기다리면 알릴 것을 정한다. 읽는 동안
+        트랜잭션과 잠금을 쥐지 않는다."""
+        with self._txn() as db:
+            job = self._row(db, key[0], job_id=key[1])
+        job = self._sync_archive([job])[0]             # 손대기 전에 보관 확인
+        if job is None or job["archived"] or key in self._pushing:
+            return
+        at, sent, there = self._outlook(job, targets), job["push_state"] == "unknown", None
+        if not (sent or at["calm"]):
+            return
+        if at["commit"] is not None:
+            seen["read_at"] = now
+            there = remote.contains(at["checkout"], at["branch"], at["commit"], timeout=_WATCH_TIMEOUT)
+            if there is None:
+                self._resting[at["checkout"]] = now + _WATCH_REST
+            if self._arrived(job, at, there):
+                self._settle(job, lambda db, row: self._landed(db, row, at["commit"]))
+                return
+        if sent:
+            if there is False and self._unsent(job):
+                self._settle(job, self._released)
+        elif job["mode"] == "lead" and at["asks"] == "push":
+            seen["note"] = self._push_note(at["raw"], self._review(job, at["raw"], targets, readable=there is not None))
+
+    def _settle(self, job: dict, write) -> None:
+        """감시가 본 결과를 적는다. 명령이 작업을 쥐고 있거나 본 뒤로 행이 바뀌었으면 버린다(다음 차례에 다시 본다)."""
+        with self._try_lock("job", job["server_id"], job["job_id"]) as got:
+            if not got:
+                return
+            with self._txn() as db:
+                current = self._row(db, job["server_id"], job_id=job["job_id"])
+                if current is not None and all(current[k] == job[k] for k in ("revision", "session", "push_state", "archived")):
+                    write(db, current)
+
+    def _push_note(self, raw: dict, review: dict) -> dict:
+        """푸시를 기다리는 팀장 작업에서 알릴 것: {targets: 그때 보고된 대상, event: (사건 키, 글)}. 같은 대상과 같은 이유는 같은 키다."""
+        targets, reasons = leads.push_targets(raw), self._reasons(review)
+        if reasons:
+            mark = [raw["id"], targets, [r["code"] for r in reasons]]
+            text = leads.relay_text("푸시가 막혀 있어요", push_reasons.relay(reasons))
+        else:
+            mark = [raw["id"], review["commit"]]
+            text = leads.relay_text("푸시 준비가 됐어요", "사용자가 푸시 카드에서 확인해야 보내져요. 바뀐 내용을 짧게 정리해 주세요.")
+        return {"targets": targets, "event": (f"push:{leads.key_hash(mark)}", text)}
 
     # ---- 개발팀장 지정(사용자 결정 U11·U12) ----
     # 서버마다 한 명이다. 지정은 lead_set(사용자)과 dev_lead 고용(adopt_hired_lead, 지정이 없을 때만)으로만 바뀐다.
@@ -3369,9 +3382,9 @@ class JobService:
     @_reading
     def lead_status(self, job_id: str) -> dict:
         """상태·흐름 요약·주의 필요·대기 질문·마지막 보고·변경 파일·푸시 준비·추천·제안. 경로 값은 싣지 않는다."""
-        job, state = self._absorb(self._lead_job(job_id))
+        job = self._lead_job(job_id)
         view = self._live(job)
-        shown = self._render(view, [], state)
+        shown = self._render(view, [])
         flow = {k: v for k, v in shown["flow"].items() if k != "workflow_id"} if shown["flow"] else None
         report = None
         if job["session"] and job["state"] not in _TERMINAL:
@@ -3538,7 +3551,7 @@ class JobService:
     def tick(self) -> int:
         """한 주기. 보낸 알림 수를 돌려준다. 예외를 밖으로 내지 않고, 이전 주기가 돌고 있으면 바로 끝낸다.
 
-        진행 알림(대화 연결이 있을 때) 뒤에 lead가 아닌 runtime paseo 작업 몇 개의 바깥 푸시 완료도 반영한다(_tick_absorb).
+        진행 알림(대화 연결이 있을 때)을 모두 보낸 뒤 맨 끝에서 푸시를 감시한다(_watch_pushes). 거기서 정한 알림은 다음 주기에 간다.
         """
         guard = self._ticking
         if not guard.acquire(blocking=False):
@@ -3560,35 +3573,12 @@ class JobService:
                 except Exception:
                     pass
             try:
-                self._tick_absorb()
+                self._watch_pushes()
             except Exception:
                 pass
         finally:
             guard.release()
         return sent
-
-    def _tick_absorb(self) -> None:
-        """lead가 아닌 runtime paseo 작업 중 터미널이 아닌 것을 오래 안 본 순서로 최대 _ABSORB_PER_TICK개만 _absorb한다.
-        반영 동작·한 번만 반영 성질은 status·list 조회와 같다(_absorb). 작업 잠금은 기다리지 않고, 작업마다 예외를 삼킨다."""
-        with self._txn() as db:
-            rows = db.execute("""SELECT server_id, job_id FROM studio_jobs WHERE mode='develop' AND runtime='paseo'
-                AND session IS NOT NULL AND state NOT IN ('completed', 'cancelled') AND archived=0
-                ORDER BY updated_at, job_id""").fetchall()
-        keys = [(r["server_id"], r["job_id"]) for r in rows]
-        seen = self._absorb_seen
-        # 이제 대상이 아닌 작업의 기록은 버린다(표가 끝없이 자라지 않게).
-        for key in [k for k in list(seen) if k not in set(keys)]:
-            seen.pop(key, None)
-        keys.sort(key=lambda k: seen.get(k, -1))        # 안정 정렬: 한 번도 안 본 것은 updated_at 순
-        for server_id, job_id in keys[:_ABSORB_PER_TICK]:
-            try:
-                with self._txn() as db:
-                    job = self._row(db, server_id, job_id=job_id)
-                job = self._sync_archive([job])[0]    # 손대기 전에 보관 확인(보관이면 _absorb가 건너뛴다)
-                self._absorb(job)
-            except Exception:
-                seen[(server_id, job_id)] = next(self._absorb_order)
-                continue
 
     def _tick_job(self, server_id, job_id) -> int:
         with self._txn() as db:
@@ -3600,10 +3590,8 @@ class JobService:
         job = self._sync_archive([job])[0]            # 손대기 전에 보관 확인. 보관된 작업은 진행 알림을 보내지 않는다
         if job["archived"]:
             return 0
-        if job["session"]:
-            job, _ = self._absorb(job)                # 바깥 푸시 완료 반영(그러면 아래 사건은 Paseo 앱 푸시 알림)
-            if "ordered_at" not in job["decisions"]:
-                job = self._prime(job)
+        if job["session"] and "ordered_at" not in job["decisions"]:
+            job = self._prime(job)
         notes = {"calls": {}, "reviews": {}, "failed": None, "silent": [], "ended": None}
         if job["state"] == "active" and job["session"] or job["head_topic_id"] is not None and job["state"] != "completed":
             self._watch(job, notes)
@@ -3682,9 +3670,7 @@ class JobService:
         notes가 있으면 판별용 관측(대기 질문 → 도구 호출 id, 검토 대기 사본)을 담는다(_remember가 저장한다)."""
         if job["state"] == "completed":
             if job["push_state"] == "pushed":
-                # 푸시 완료는 적는 때 endings에 남는다(_landed). 여기서 알리는 것은 그 전 판에서 끝난 푸시뿐이다.
-                key, kind = self._push_event(job)
-                return [(key, leads.ended_relay(kind))]
+                return []                              # 푸시 완료는 적는 때 endings에 남는다(_landed)
             reopened = job["decisions"].get("reopened")
             reopened = reopened if type(reopened) is int else 0
             if reopened == 0 and any(re.fullmatch(r"completed:\d+", k) for k in job["relays"]):
@@ -3744,16 +3730,9 @@ class JobService:
             events.append((f"review:{mark}",
                            leads.relay_text("검토 선택을 기다려요", "사용자가 검토 카드에서 골라야 진행돼요. 무엇을 고르는지 "
                                             "쉽게 설명해 주세요.")))
-        if shown["attention"] == "push" and flow is not None:
-            head = None
-            try:
-                checkout, branch, _ = self._target(self._targets(), job["target"])
-                head = self.read_head(checkout, branch)
-            except Exception:
-                head = None
-            events.append((f"push:{leads.key_hash([flow['workflow_id'], head])}",
-                           leads.relay_text("푸시 준비가 됐어요", "사용자가 푸시 카드에서 확인해야 보내져요. 바뀐 내용을 "
-                                            "짧게 정리해 주세요.")))
+        note = (self._watched.get((job["server_id"], job["job_id"])) or {}).get("note")
+        if shown["attention"] == "push" and note is not None and note["targets"] == leads.push_targets(view["flow_raw"]):
+            events.append(note["event"])                  # 감시가 검사한 대상 그대로일 때만 알린다
         reports = [(k, i) for k, i in keyed if i["kind"] == "card" and i["card"]["kind"] == "report"]
         if reports:
             # 마지막 보고만 알린다(다시 켜졌을 때 지난 보고를 한꺼번에 보내지 않는다). 키는 원본 키라 조회 창과 무관하다.
@@ -3899,7 +3878,7 @@ class JobService:
         except Exception:
             pass
 
-    _PRIMED = ("direct:", "paseo-", "pushed:external:")
+    _PRIMED = ("direct:", "paseo-")
 
     def _prime(self, job):
         """이 기능 이전에 발주한 lead 작업: 지금 이미 있는 Paseo 앱 사건(직접 지시·결정)은 알리지 않은 채 보낸 것으로

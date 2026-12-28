@@ -78,10 +78,10 @@ class Runtime:
         if self.studio_listener is not None:
             raise RuntimeError("개발실 중계가 이미 연결되어 있습니다.")
         studio = self.service.studio
-        verified, consent, execute = bridge.verified, bridge.consent, bridge.execute
+        verified, execute = bridge.verified, bridge.execute
         listener = bridge.listen(studio)
         self.studio_listener = listener
-        studio.verified, studio.consent, studio.execute = verified, consent, execute
+        studio.verified, studio.execute = verified, execute
 
     def ensure_background(self) -> None:
         """고객 채널 발견·가져오기 주기 작업을 (아직 없으면) 이벤트 루프 안에서 시작한다. 루프 밖에서 부르면 아무것도 하지 않는다."""
@@ -478,22 +478,15 @@ def tool_guard(profile: str, session_id: str, tool_name: str) -> dict | None:
         return None
 
 
-def _local_studio_consent(profile, operation, body):
-    # 앱은 웹앱보다 늦게 시작할 수 있다. 매 변경마다 외부에서 미리 고정한 기준만 읽는다.
-    from .studio.guard import require
-    from .studio.trust import load_consent
-
-    consume = load_consent()
-    require(consume is not None, 503)
-    return consume(profile, operation, body)
-
-
 def _attach_local_studio(runtime: Runtime) -> None:
+    from .studio.device_consent import DeviceConsent
     from .studio.packages import LocalPackages
 
     packages = LocalPackages()
     studio = runtime.service.studio
-    studio.consent = _local_studio_consent
+    # 부여·연결과 푸시가 같은 일회 번호와 등록부를 쓴다(계약 6절 **기기 서명**).
+    consent = runtime.service.studio_consent = DeviceConsent()
+    studio.consent = consent.verify
     studio.verified = packages.verified
     studio.execute = packages.execute
     from .studio.service import ServiceChat, StudioAdmin, build_jobs, studio_library
@@ -506,7 +499,7 @@ def _attach_local_studio(runtime: Runtime) -> None:
     store, views = service.store, service.views
     chat = service.studio_chat = ServiceChat(service)
     # 짝인 작업의 표시 값이 바뀌면 그 헤드 주제의 `topic.updated`를 서버의 이벤트 루프에서 낸다(계약 11.3절).
-    jobs = service.studio_jobs = build_jobs(store.path, _local_studio_consent, chat=chat,
+    jobs = service.studio_jobs = build_jobs(store.path, consent, chat=chat,
                                             admin=StudioAdmin(service, chat), library=studio_library(service, chat),
                                             notify=DevNotifier(service.bus, views, lambda: chat.loop))
     # 헤드 주제와 개발 작업의 짝(계약 5절 `Topic.dev_link`, 6절 `card_topics`): 주제 응답은 저장된 작업 행만 읽는다.
