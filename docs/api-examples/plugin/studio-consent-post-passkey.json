@@ -1,0 +1,31 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/studio/consent",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {}
+  },
+  "status": 200,
+  "response": {
+    "nonce": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "expires": 1767225660,
+    "devices": [
+      {
+        "id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "kind": "mac"
+      },
+      {
+        "id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "kind": "passkey",
+        "credential_id": "Y3JlZF9leGFtcGxlXzE",
+        "origin": "https://hejo.example.com"
+      }
+    ],
+    "uid": 501,
+    "gid": 20
+  }
+}

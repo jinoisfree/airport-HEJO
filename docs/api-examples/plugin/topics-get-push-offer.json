@@ -1,0 +1,65 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/topics/topic_example_30",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1"
+    }
+  },
+  "status": 200,
+  "response": {
+    "id": "topic_example_30",
+    "project_id": "proj_example_head",
+    "title": "설정 창 글자 크기 고치기",
+    "flight_no": 7,
+    "flight_code": "HJ007",
+    "status": "DEPARTED",
+    "archived": false,
+    "agents": [
+      "default"
+    ],
+    "default_recipient": {
+      "profile": "default",
+      "reason": "last_responder"
+    },
+    "pending_count": 0,
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-01-01T00:10:00Z",
+    "last_message_at": "2026-01-01T00:10:00Z",
+    "origin": null,
+    "dev_link": {
+      "job_id": "job_example_3",
+      "topic_id": "topic_example_31",
+      "flight": "HJ012",
+      "title": "설정 창 글자 크기 고치기",
+      "lead": "devlead",
+      "attention": "push",
+      "stage": "push",
+      "status": "paging",
+      "hold": null
+    },
+    "offers": [
+      {
+        "approval_id": "apr_example_1",
+        "kind": "push",
+        "job_id": "job_example_3",
+        "developer": "devlead",
+        "flight": "HJ012",
+        "topic_id": "topic_example_30",
+        "title": "설정 창 글자 크기 고치기",
+        "target": "public",
+        "remote": "origin",
+        "branch": "main",
+        "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "base": "cccccccccccccccccccccccccccccccccccccccc",
+        "checks_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "shown_at": 1767225600
+      }
+    ],
+    "sign_request": {
+      "message_id": "msg_example_40",
+      "approval_id": "apr_example_1"
+    }
+  }
+}

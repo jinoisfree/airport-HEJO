@@ -1,0 +1,99 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/studio/approvals",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "approval_id": "apr_example_1",
+      "consent": {
+        "device": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "nonce": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "expires": 1767225660,
+        "signature": "MEUCIQDexampleSignature==",
+        "authenticator_data": "YXV0aF9leGFtcGxl",
+        "client_data": "Y2xpZW50X2V4YW1wbGU="
+      },
+      "message_id": "msg_example_40"
+    }
+  },
+  "status": 200,
+  "response": {
+    "job": {
+      "job_id": "job_example_1",
+      "request_id": "req_example_1",
+      "revision": 5,
+      "developer": "dev",
+      "beneficiary": "helper",
+      "target": "tool",
+      "title": "엑셀 분석 도구",
+      "preview": "엑셀 파일을 분석하는 도구를 만들어 줘",
+      "state": "completed",
+      "busy": false,
+      "completed": true,
+      "capabilities": [
+        "status",
+        "reopen",
+        "archive",
+        "delete"
+      ],
+      "model": "model-example",
+      "reasoning": "medium",
+      "models": [
+        {
+          "id": "model-example",
+          "label": "Model Example",
+          "reasoning": [
+            {
+              "id": "medium",
+              "label": "Medium"
+            }
+          ],
+          "default_reasoning": "medium"
+        }
+      ],
+      "usage": {
+        "used": 25,
+        "max": 100
+      },
+      "session": "session_example_1",
+      "workflow": null,
+      "mode": "develop",
+      "topic_id": null,
+      "access": "approve",
+      "scope": {
+        "state": "none",
+        "files": [],
+        "reason": null,
+        "generation": null,
+        "proposal_sha256": null,
+        "problem": null
+      },
+      "runtime": "paseo",
+      "flow": null,
+      "flow_note": null,
+      "questions": [],
+      "lead": null,
+      "attention": null,
+      "proposals": [],
+      "archived": false,
+      "tabs": [
+        {
+          "id": "session_example_1",
+          "title": "엑셀 분석 도구",
+          "main": true,
+          "state": "waiting",
+          "pending": 0
+        }
+      ],
+      "updated_at": "2026-01-01T00:00:00Z"
+    },
+    "push": {
+      "state": "pushed",
+      "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+  }
+}
