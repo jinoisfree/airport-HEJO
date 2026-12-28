@@ -168,7 +168,7 @@ def test_changed_tools_after_a_lost_reply_are_explained_and_open_nothing_more(fa
     """세션은 열렸는데 응답을 잃고, 다시 열기 전에 직원의 도구가 바뀐 때. 같은 번호의 다른 요청은 Hermes가 받지 않는다."""
     runner = GatewayRunner(gateway_pool)
     _secret(runner)
-    with pytest.raises(HermesError, match="도구 설정이 달라져"):
+    with pytest.raises(HermesError, match="도구 설정이나 작업 폴더가 달라져"):
         _secret(runner, toolsets=("clarify",))
     assert len(fake_gateway.sessions) == 1
 

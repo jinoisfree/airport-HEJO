@@ -7,7 +7,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator, Mapping
 from typing import Any
 
 from .runner import Toolset
@@ -25,8 +25,11 @@ _CORE_MEMORY = frozenset({"", "default", "builtin", "built-in", "none"})
 _CORE_ENGINE = frozenset({"", "default", "compressor"})
 _TRUE_WORDS = frozenset({"1", "true", "yes", "on"})
 _EXTERNAL_ADDRESSES = ("acp://", "acp+tcp://")
+_APP_SERVER = "codex_app_server"  # 턴 전체를 자기 도구를 가진 자식 프로세스에 넘기는 방식
 # 모델 경로가 적히는 자리: 기본 모델, 실패할 때 넘어가는 모델, 제목 짓기·압축 같은 보조 작업의 모델
 _ROUTE_KEYS = ("model", "fallback_providers", "fallback_model", "auxiliary")
+_AUTO = frozenset({"", "auto"})  # Hermes가 로그인된 제공자를 스스로 고른다. 외부 실행기도 고를 수 있다
+_NOT_A_NAME = _AUTO | {"main", "custom"}  # 모델 목록에서 찾을 이름이 아닌 값: 기본 모델을 따름, 주소로 적음
 
 _GUIDE = (
     "[HEJO 시크릿 대화] 아래는 HEJO가 붙인 안내이며 사용자가 쓴 글이 아닙니다. 사용자는 이 대화를 기록하지 않기로 했습니다.\n"
@@ -59,25 +62,36 @@ def _routes(value: Any) -> Iterator[dict[str, Any]]:
         yield from _routes(inner)
 
 
-def refusal(config: Any, external: Collection[str] = ()) -> str | None:
-    """이 직원과 시크릿 대화를 할 수 없는 이유 한 문장. 할 수 있으면 `None`. `external`은 외부 실행기로 도는 제공자의 이름이다."""
+def refusal(config: Any, providers: Mapping[str, bool] | None = None, given: Collection[str] = ()) -> str | None:
+    """이 직원과 시크릿 대화를 할 수 없는 이유 한 문장. 할 수 있으면 `None`.
+
+    `providers`는 모델 목록에 보이는 제공자의 이름(별명 포함)과 외부 실행기인지, `given`은 넘길 도구 묶음(`toolsets`)이다."""
     if not isinstance(config, dict):
         return "이 직원의 Hermes 설정을 읽지 못해 시크릿 대화를 시작하지 않았습니다."
     if _name(_section(config, "memory").get("provider")) not in _CORE_MEMORY:
         return "이 직원은 대화를 외부 기억 서비스로 보내고 있어 시크릿 대화를 할 수 없습니다."
     if _name(_section(config, "context").get("engine")) not in _CORE_ENGINE:
         return "이 직원은 대화를 따로 다루는 외부 맥락 엔진을 쓰고 있어 시크릿 대화를 할 수 없습니다."
-    routes = list(_routes([config.get(key) for key in _ROUTE_KEYS]))
-    outside = {_name(name) for name in external}
-    if _name(_section(config, "model").get("openai_runtime")) == "codex_app_server" or any(
+    known = {_name(name): external for name, external in (providers or {}).items()}
+    outside = {name for name, external in known.items() if external}
+    model = _section(config, "model")
+    automatic = _name(model.get("provider")) in _AUTO
+    used, bundles = ([*_routes(value)] for value in ([config.get(key) for key in _ROUTE_KEYS], config.get("moa")))
+    # 주제에서 고르는 모델이 여러 모델을 묶은 프리셋이거나 사용자가 등록한 제공자일 수 있다.
+    chosen = (*used, *bundles, *_routes([config.get("providers"), config.get("custom_providers")]))
+    if (automatic and outside) or _name(model.get("openai_runtime")) == _APP_SERVER or any(
         _name(route.get("provider")) in outside or _name(route.get("base_url")).startswith(_EXTERNAL_ADDRESSES)
-        for route in (*routes, *_routes(config.get("moa")))  # 주제에서 고르는 모델이 여러 모델을 묶은 프리셋일 수 있다
+        or _APP_SERVER in (_name(route.get("api_mode")), _name(route.get("transport")))
+        for route in chosen
     ):
-        return "이 직원의 모델은 도구 제한을 따르지 않는 외부 실행기로 돌아 시크릿 대화를 할 수 없습니다."
+        return "이 직원의 모델은 도구 제한을 따르지 않는 외부 실행기로 돌 수 있어 시크릿 대화를 할 수 없습니다."
     hidden = _section(config, "model_catalog").get("excluded_providers")
-    if {_name(route.get("provider")) for route in routes} & {_name(name) for name in (hidden if isinstance(hidden, list) else [])}:
-        return "이 직원의 모델 제공자가 모델 목록에서 숨겨져 있어 외부 실행기인지 확인하지 못했습니다. 그래서 시크릿 대화를 할 수 없습니다."
-    if set(_section(config, "mcp_servers")) & set(TOOLSETS.values()):  # Hermes는 이름이 같은 MCP 서버의 도구를 그 묶음에 합친다
+    if isinstance(hidden, list) and any(_name(name) for name in hidden):
+        # Hermes의 기본 프리셋은 켜지 않아도 설정에 들어 있다. 켠 때만 모델 목록에 `moa`가 나온다.
+        names = {_name(route.get("provider")) for route in (*used, *(bundles if "moa" in known else ()))}
+        if automatic or names - _NOT_A_NAME - known.keys():
+            return "모델 목록에서 숨긴 제공자가 있어 이 직원의 모델이 외부 실행기인지 확인하지 못했습니다. 그래서 시크릿 대화를 할 수 없습니다."
+    if set(_section(config, "mcp_servers")) & set(given):  # Hermes는 이름이 같은 MCP 서버의 도구를 그 묶음에 합친다
         return "이 직원의 MCP 서버 이름이 시크릿 대화의 도구 이름과 같아 시크릿 대화를 할 수 없습니다."
     in_place = _section(config, "compression").get("in_place")
     if in_place is not None and not (in_place.strip().lower() in _TRUE_WORDS if isinstance(in_place, str) else bool(in_place)):

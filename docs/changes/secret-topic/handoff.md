@@ -66,8 +66,8 @@
 
 - 거절 조건(그 직원의 Hermes 설정, `load_config`로 읽음). 글을 보낼 때마다, 그리고 사용자가 누르는 압축 직전에 확인한다.
   - `memory.provider`가 외부다(턴마다 대화를 밖으로 보낸다). `context.engine`이 외부다.
-  - `model.openai_runtime`이 `codex_app_server`이거나, 모델 경로의 주소가 `acp://`·`acp+tcp://`이거나 제공자가 외부 실행기다(도구 제한을 따르지 않는 별도 실행기). 모델 경로는 기본 모델, 대신 쓰는 모델(`fallback_providers`·`fallback_model`), 제목 짓기·압축 같은 보조 작업(`auxiliary`), 묶음 모델의 프리셋(`moa`)이다. 설정에 주소 없이 제공자 이름만 적힌 것은 모델 목록의 `auth_type == "external_process"`로 안다. 쓰는 제공자가 `model_catalog.excluded_providers`로 숨겨져 있으면 알 수 없으므로 거절한다.
-  - MCP 서버의 이름이 넘기는 도구 묶음(`search`·`x_search`·`clarify`·`hejo_head`)과 같다. Hermes가 그 서버의 도구를 묶음에 합친다(`tools/toolsets.py`의 `get_toolset`).
+  - `model.openai_runtime`이 `codex_app_server`이거나, 모델 경로의 주소가 `acp://`·`acp+tcp://`이거나 제공자가 외부 실행기다(도구 제한을 따르지 않는 별도 실행기). 모델 경로는 기본 모델, 대신 쓰는 모델(`fallback_providers`·`fallback_model`), 제목 짓기·압축 같은 보조 작업(`auxiliary`), 묶음 모델의 프리셋(`moa`)이다. 등록한 제공자(`providers`·`custom_providers`)까지 포함해 `api_mode`나 `transport`가 `codex_app_server`인 것도 같다. 설정에 주소 없이 제공자 이름만 적힌 것은 모델 목록의 `auth_type == "external_process"`로 안다. 기본 제공자가 비었거나 `auto`이면 Hermes가 로그인된 제공자를 스스로 고르므로, 모델 목록에 외부 실행기가 있으면 거절한다. `model_catalog.excluded_providers`로 숨긴 제공자가 있는데 쓰는 제공자가 모델 목록에 보이지 않으면 알 수 없으므로 거절한다. 묶음 모델은 사용자가 켜서 목록에 나올 때만 이 확인을 한다.
+  - MCP 서버의 이름이 이 직원에게 실제로 넘기는 도구 묶음(`search`·`x_search`·`clarify`·`hejo_head` 가운데)과 같다. Hermes가 그 서버의 도구를 묶음에 합친다(`tools/toolsets.py`의 `get_toolset`).
   - `compression.in_place`가 꺼져 있다. 값이 없으면 켜진 것으로 보고, 있으면 Hermes와 같은 참·거짓 규칙으로 읽는다. 꺼져 있으면 압축할 때 세션 번호가 바뀌는데, `tool` 표지의 세션은 바뀐 번호를 이어진 대화로 치지 않는다(`_store/compression.py:38`). 소스대로면 압축이 되돌려져 긴 대화가 막히고(`_store/local_lineage.py:34-43`), 만약 바뀐 번호로 이어지면 지울 때 놓칠 수 있다. 어느 쪽이든 받지 않는다. 세션을 연 뒤에 설정을 바꿔도 다음 턴부터 적용되고(`gateway/run.py:3826-3832`), 사용자가 누르는 압축은 그 순간의 설정을 읽는다(`gateway/session_mutation_compress.py:139`). 그래서 여는 때 한 번이 아니라 위의 두 곳에서 매번 확인한다.
   - 설정을 읽지 못했거나 읽는 함수가 연결되지 않았다.
 - 주제별 모델 고르기: 모델 목록의 `auth_type == "external_process"`를 `ModelOption.external`로 옮겨 두고, 시크릿 주제면 `put_settings`가 `400`으로 거절한다. `/models` 응답에는 내보내지 않는다.
@@ -113,7 +113,7 @@ secret_sessions(profile TEXT NOT NULL, hermes_session_id TEXT NOT NULL, deleted_
 # secret.py (순수 규칙)
 TITLE = "시크릿 대화"; TOOLSETS = {"web": "search", "x_search": "x_search", "clarify": "clarify", "hejo_head": "hejo_head"}
 def is_secret(store, topic_id) -> bool
-def refusal(config, external=()) -> str | None    # 사용자에게 보일 한 문장. external = 외부 실행기로 도는 제공자 이름들
+def refusal(config, providers=None, given=()) -> str | None  # 사용자에게 보일 한 문장. providers = 모델 목록의 제공자 이름 → 외부 실행기인지, given = 넘길 도구 묶음
 def toolsets(enabled: Iterable[Toolset]) -> list[str]
 def guide(*, head: bool) -> str
 def remember(store, profile, hermes_session_id)   # 장부에 한 줄. 부르는 쪽 트랜잭션 안
@@ -125,7 +125,7 @@ ModelOption.external: bool = False
 HermesAdmin.secret_toolsets(profile) -> list[str]                      # Protocol 선언만. 거절이면 HermesError(이유)
 # tests/fake_hermes.py: 위 다섯의 대역과 부른 기록
 # --- 갈래가 만든다 ---
-HermesAdmin.secret_toolsets의 구현                                     # HERMES. secret.refusal(load_config(), 외부 실행기 제공자) → secret.toolsets(list_toolsets(profile))
+HermesAdmin.secret_toolsets의 구현                                     # HERMES. secret.toolsets(list_toolsets(profile)) → secret.refusal(load_config(), 모델 목록의 제공자, 넘길 도구 묶음)
 Engine.secret_toolsets: Callable[[str], list[str]] | None = None       # ENGINE. None이면 시크릿 글을 거절. Engine._call로 부른다
 runtime: engine.secret_toolsets = admin.secret_toolsets, 60초 작업 추가 # ERASE
 SecretSessions(store, runner).tick()  (async)                          # ERASE, 새 파일 secret_sessions.py

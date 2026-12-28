@@ -705,10 +705,11 @@ class FakeHermes:
         """실제 어댑터처럼 그 직원의 설정(`profile_config`)과 켜진 도구에서 정한다."""
         self._check_up()
         self._record("secret_toolsets", profile=profile)
-        reason = secret.refusal(self.profile_config.get(profile, {}), {m.provider for m in self.list_models(profile) if m.external})
+        given = secret.toolsets(self.list_toolsets(profile))
+        reason = secret.refusal(self.profile_config.get(profile, {}), {m.provider: m.external for m in self.list_models(profile)}, given)
         if reason is not None:
             raise HermesError(reason)
-        return secret.toolsets(self.list_toolsets(profile))
+        return given
 
     def set_toolset(self, profile: str, name: str, enabled: bool) -> None:
         self._check_up()

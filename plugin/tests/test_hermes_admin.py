@@ -533,6 +533,25 @@ def test_secret_refusal_knows_external_process_providers_from_the_model_list(fak
         admin.secret_toolsets("mira")
 
 
+def test_secret_refusal_sees_the_hidden_providers_and_the_tools_that_are_really_given(fake_gateway, gateway_pool, public):
+    admin = HermesAdminAdapter(gateway_pool)
+    path = _cfg_path(public, "mira")
+    fake_gateway.providers = [{"slug": "mine", "aliases": ["custom:mine"], "auth_type": "api_key", "models": []}]
+    hidden = {"model_catalog": {"excluded_providers": ["agent-cli"]}}
+    public.configs[path] = {"model": {"provider": "custom:mine"}, **hidden}
+    admin.secret_toolsets("mira")  # 별명으로 적었어도 목록에 보이는 제공자다
+    public.configs[path] = {"model": {"provider": "agent-alias"}, **hidden}
+    with pytest.raises(HermesError, match="숨긴 제공자"):
+        admin.secret_toolsets("mira")
+
+    public.configs[path] = {"mcp_servers": {"search": {"url": "https://example.com"}}}
+    fake_gateway.toolsets["mira"] = {"web": False}
+    assert "search" not in admin.secret_toolsets("mira")  # 넘기지 않는 이름이면 섞이지 않는다
+    fake_gateway.toolsets["mira"] = {"web": True}
+    with pytest.raises(HermesError, match="MCP 서버 이름"):
+        admin.secret_toolsets("mira")
+
+
 @pytest.mark.parametrize("broken", ["read_user_config_raw", "load_config"])
 def test_secret_is_refused_when_the_config_cannot_be_read(fake_gateway, gateway_pool, public, monkeypatch, broken):
     def fail(*_args):

@@ -313,13 +313,14 @@ class HermesAdminAdapter:
         providers = options.get("providers") if isinstance(options, dict) else None
         if not isinstance(providers, list):
             raise HermesError("이 직원의 모델 목록을 읽지 못해 시크릿 대화를 시작하지 않았습니다.")
+        rows = sorted((row for row in providers if isinstance(row, dict) and row.get("slug")), key=external_process)  # 이름이 겹치면 외부 실행기로 본다
         # 설정에는 제공자의 별명이 적혀 있을 수 있다.
-        external = {name for row in providers if isinstance(row, dict) and row.get("slug") and external_process(row)
-                    for name in (row["slug"], *(row.get("aliases") or []))}
-        reason = secret.refusal(config, external)
+        known = {name: external_process(row) for row in rows for name in (row["slug"], *(row.get("aliases") or []))}
+        given = secret.toolsets(self.list_toolsets(profile))
+        reason = secret.refusal(config, known, given)
         if reason is not None:
             raise HermesError(reason)
-        return secret.toolsets(self.list_toolsets(profile))
+        return given
 
     def set_toolset(self, profile: str, name: str, enabled: bool) -> None:
         with self._writes:

@@ -14,10 +14,12 @@ from hejo_app.runner import Toolset
 from hejo_app.store import Store
 
 
+SEEN = {"example": False, "vendor-x": True}  # 모델 목록에 보이는 제공자와 외부 실행기인지
+MINE = {"provider": "example"}
+
+
 @pytest.mark.parametrize("config", [
-    {},
-    {"model": "gpt-example"},  # 모델을 이름 하나로만 적은 설정
-    {"model": {"provider": "example", "base_url": "https://example.com/v1"}},
+    {"model": {"provider": "example", "base_url": "https://example.com/v1", "api_mode": "chat_completions"}},
     {"memory": {"provider": ""}},
     {"memory": {"provider": "Builtin"}},
     {"context": {"engine": "compressor"}},
@@ -27,12 +29,21 @@ from hejo_app.store import Store
     {"fallback_providers": [{"provider": "example"}], "fallback_model": {"provider": "example"}},
     {"auxiliary": {"transient_retries": 2, "compression": {"provider": "auto", "base_url": ""}},
      "moa": {"presets": {"default": {"reference_models": [{"provider": "example"}], "aggregator": {"provider": "example"}}}}},
-    {"model": {"provider": "example"}, "model_catalog": {"excluded_providers": ["vendor-x", "other"]},
+    {"auxiliary": {"vision": {"provider": "main"}, "compression": {"provider": "auto"}}, "model_catalog": {"excluded_providers": ["other"]},
      "moa": {"presets": {"default": {"aggregator": {"provider": "other"}}}}},  # 쓰지 않아도 들어 있는 기본 프리셋
-    {"mcp_servers": {"notes": {"url": "https://example.com"}}},
+    {"fallback_providers": [{"provider": "other"}], "model_catalog": {"excluded_providers": ["", None]}},  # 숨긴 것이 없다
+    {"providers": {"mine": {"base_url": "https://example.com/v1", "transport": "openai_chat"}}},
+    {"mcp_servers": {"notes": {"url": "https://example.com"}, "x_search": {"url": "https://example.com"}}},  # x_search는 넘기지 않는다
 ])
 def test_an_ordinary_agent_is_accepted(config):
-    assert secret.refusal(config, {"vendor-x"}) is None
+    assert secret.refusal({"model": MINE, **config}, SEEN, ["search", "clarify"]) is None
+
+
+def test_an_agent_without_a_chosen_provider_is_accepted_only_when_hermes_cannot_pick_an_outside_one():
+    for config in ({}, {"model": "gpt-example"}, {"model": {"provider": "auto"}}):  # 로그인된 제공자를 Hermes가 고른다
+        assert secret.refusal(config, {"example": False}) is None
+        assert "외부 실행기" in secret.refusal(config, SEEN)
+        assert "숨긴 제공자" in secret.refusal({**config, "model_catalog": {"excluded_providers": ["other"]}}, {"example": False})
 
 
 @pytest.mark.parametrize("config, reason", [
@@ -40,6 +51,9 @@ def test_an_ordinary_agent_is_accepted(config):
     ({"memory": {"provider": "mem-example"}}, "외부 기억"),
     ({"context": {"engine": "other"}}, "외부 맥락"),
     ({"model": {"openai_runtime": "codex_app_server"}}, "외부 실행기"),
+    ({"model": {"provider": "custom", "base_url": "https://example.com/v1", "api_mode": "Codex_App_Server"}}, "외부 실행기"),
+    ({"providers": {"mine": {"base_url": "https://example.com/v1", "transport": "codex_app_server"}}}, "외부 실행기"),
+    ({"custom_providers": [{"name": "mine", "api_mode": "codex_app_server"}]}, "외부 실행기"),
     ({"model": {"base_url": "acp://example"}}, "외부 실행기"),
     ({"model": {"provider": "Vendor-X"}}, "외부 실행기"),
     ({"fallback_providers": [{"provider": "example"}, {"provider": "vendor-x"}]}, "외부 실행기"),
@@ -48,14 +62,21 @@ def test_an_ordinary_agent_is_accepted(config):
     ({"auxiliary": {"compression": {"provider": "example", "fallback_chain": [{"provider": "vendor-x"}]}}}, "외부 실행기"),
     ({"moa": {"presets": {"mine": {"aggregator": {"provider": "vendor-x"}}}}}, "외부 실행기"),
     ({"moa": {"presets": {"mine": {"reference_models": [{"provider": "example"}, {"provider": "vendor-x"}]}}}}, "외부 실행기"),
-    ({"fallback_providers": [{"provider": "Other"}], "model_catalog": {"excluded_providers": ["other"]}}, "숨겨져"),
+    ({"fallback_providers": [{"provider": "Other"}], "model_catalog": {"excluded_providers": ["other"]}}, "숨긴 제공자"),
+    ({"model": {"provider": "other-alias"}, "model_catalog": {"excluded_providers": ["other"]}}, "숨긴 제공자"),  # 별명으로 적은 숨긴 제공자
     ({"mcp_servers": {"search": {"url": "https://example.com"}}}, "MCP 서버 이름"),
     ({"compression": {"in_place": False}}, "압축"),
     ({"compression": {"in_place": "no"}}, "압축"),
 ])
 def test_an_agent_that_cannot_keep_the_promise_is_refused_with_a_reason(config, reason):
-    said = secret.refusal(config, {"vendor-x"})
+    said = secret.refusal({"model": MINE, **config} if config else config, SEEN, ["search", "clarify"])
     assert said is not None and reason in said and said.endswith("니다.")
+
+
+def test_a_hidden_provider_inside_a_bundle_matters_only_when_the_bundle_can_be_picked():
+    config = {"model": MINE, "model_catalog": {"excluded_providers": ["other"]}, "moa": {"presets": {"mine": {"aggregator": {"provider": "other"}}}}}
+    assert secret.refusal(config, SEEN) is None
+    assert "숨긴 제공자" in secret.refusal(config, {**SEEN, "moa": False})  # 사용자가 켠 묶음은 모델 목록에 나온다
 
 
 def test_only_reading_tools_that_are_on_are_handed_over_and_asking_back_always_is():
