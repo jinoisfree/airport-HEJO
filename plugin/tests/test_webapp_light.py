@@ -2299,6 +2299,20 @@ async def test_secret_newtopic_refused_by_an_old_server_is_told_and_can_be_sent_
         assert "secret" not in second and topic_count(s) == 2
 
 
+@async_test
+async def test_secret_newtopic_opens_as_a_marked_conversation(browser, hermes_home):
+    """실제 서버까지 이어 본다: 켜고 보내면 시크릿 주제가 만들어지고, 머리에 표시되고, 답에는 복사만 있다."""
+    async with stage(browser, hermes_home) as s:
+        await _newtopic_secret(s)
+        await s.page.tap(css("newtopic-send"))
+        await s.page.gone(SHEET)
+        await s.page.shows(css("stream-state"), "시크릿 · ")
+        await s.page.shows(css("header-open"), "시크릿 대화")
+        await s.page.shows(css("message-copy"))
+        assert not await s.page.evaluate(f"document.querySelector({json.dumps(css('rate-good'))}).checkVisibility()")
+        await s.only("POST", started(s), {"text": "새로 시작할 일", "secret": True})
+
+
 @pytest.mark.parametrize("height", [HEIGHT, 480, 367], ids=["full", "keyboard", "small-phone-keyboard"])
 @async_test
 async def test_secret_newtopic_card_keeps_its_rows_apart_on_a_narrow_phone(browser, hermes_home, height):

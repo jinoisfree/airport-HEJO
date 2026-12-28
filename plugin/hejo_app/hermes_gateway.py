@@ -51,6 +51,11 @@ WATCH_BACKOFF_SECONDS = (1.0, 2.0, 5.0, 15.0, 30.0)  # 쉬는 세션 감시와 �
 UNKNOWN_METHOD = -32601
 SECRET_SOURCE = "tool"             # 시크릿 세션의 출처. Hermes의 과거 대화 검색에서 빠진다
 NO_SECRET = "이 Hermes에서는 도구를 제한하거나 기록을 지울 수 없어 시크릿 대화를 시작하지 않았습니다."
+# 세션 생성의 거절이 가리키는 칸 → 사용자에게 보일 이유
+SECRET_REFUSED = {
+    "toolsets": "이 직원의 Hermes 설정(agent.disabled_toolsets)이 되묻기나 검색을 막아 두어 시크릿 대화를 시작하지 않았습니다.",
+    "request_id": "처음 열 때와 직원의 도구 설정이 달라져 이 시크릿 대화를 시작하지 않았습니다. 새 시크릿 대화를 시작해 주세요.",
+}
 # Hermes가 "이 연결의 주인이 재시작 중이니 새로 붙어라"로 답하는 거절 사유(`hermes_cli.gateway_owner_restart.OWNER_RESTART_REASONS`와 같다).
 OWNER_RESTART_REASONS = frozenset({"runtime_draining", "runtime_retired"})
 SURFACE_PATH = Path(__file__).with_name("hermes_surface.json")
@@ -767,8 +772,9 @@ class GatewayPool:
         try:
             snapshot = await self.rpc(profile, "session.create", params)
         except RpcError as exc:
-            if exc.data.get("field") == "toolsets":  # 이 Hermes가 모르거나 쓸 수 없게 해 둔 도구다
-                raise HermesUnsupported(NO_SECRET) from exc
+            reason = SECRET_REFUSED.get(str(exc.data.get("field"))) if toolsets is not None else None
+            if reason is not None:
+                raise HermesUnsupported(reason) from exc
             raise
         snapshot = snapshot if isinstance(snapshot, dict) else {}
         stored = str(snapshot.get("session_id") or "")

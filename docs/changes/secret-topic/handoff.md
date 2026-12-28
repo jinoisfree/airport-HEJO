@@ -66,7 +66,8 @@
 
 - 거절 조건(그 직원의 Hermes 설정, `load_config`로 읽음). 글을 보낼 때마다, 그리고 사용자가 누르는 압축 직전에 확인한다.
   - `memory.provider`가 외부다(턴마다 대화를 밖으로 보낸다). `context.engine`이 외부다.
-  - `model.openai_runtime`이 `codex_app_server`이거나, 기본 모델이나 대신 쓰는 모델(`fallback_providers`·`fallback_model`)의 주소가 `acp://`·`acp+tcp://`이거나 제공자가 외부 실행기다(도구 제한을 따르지 않는 별도 실행기). 설정에 주소 없이 제공자 이름만 적힌 것은 모델 목록의 `auth_type == "external_process"`로 안다.
+  - `model.openai_runtime`이 `codex_app_server`이거나, 모델 경로의 주소가 `acp://`·`acp+tcp://`이거나 제공자가 외부 실행기다(도구 제한을 따르지 않는 별도 실행기). 모델 경로는 기본 모델, 대신 쓰는 모델(`fallback_providers`·`fallback_model`), 제목 짓기·압축 같은 보조 작업(`auxiliary`), 묶음 모델의 프리셋(`moa`)이다. 설정에 주소 없이 제공자 이름만 적힌 것은 모델 목록의 `auth_type == "external_process"`로 안다. 쓰는 제공자가 `model_catalog.excluded_providers`로 숨겨져 있으면 알 수 없으므로 거절한다.
+  - MCP 서버의 이름이 넘기는 도구 묶음(`search`·`x_search`·`clarify`·`hejo_head`)과 같다. Hermes가 그 서버의 도구를 묶음에 합친다(`tools/toolsets.py`의 `get_toolset`).
   - `compression.in_place`가 꺼져 있다. 값이 없으면 켜진 것으로 보고, 있으면 Hermes와 같은 참·거짓 규칙으로 읽는다. 꺼져 있으면 압축할 때 세션 번호가 바뀌는데, `tool` 표지의 세션은 바뀐 번호를 이어진 대화로 치지 않는다(`_store/compression.py:38`). 소스대로면 압축이 되돌려져 긴 대화가 막히고(`_store/local_lineage.py:34-43`), 만약 바뀐 번호로 이어지면 지울 때 놓칠 수 있다. 어느 쪽이든 받지 않는다. 세션을 연 뒤에 설정을 바꿔도 다음 턴부터 적용되고(`gateway/run.py:3826-3832`), 사용자가 누르는 압축은 그 순간의 설정을 읽는다(`gateway/session_mutation_compress.py:139`). 그래서 여는 때 한 번이 아니라 위의 두 곳에서 매번 확인한다.
   - 설정을 읽지 못했거나 읽는 함수가 연결되지 않았다.
 - 주제별 모델 고르기: 모델 목록의 `auth_type == "external_process"`를 `ModelOption.external`로 옮겨 두고, 시크릿 주제면 `put_settings`가 `400`으로 거절한다. `/models` 응답에는 내보내지 않는다.
@@ -99,7 +100,7 @@
 1. `topic_sessions`에 주인이 없는 줄의 id를 모아(한 번에 500개까지) `delete_sessions`를 부른다. 돌려받은 '아직 못 지운 id'는 다음 주기에 다시 하고, 나머지는 `deleted_at`을 적는다.
 2. `delete_sessions`는 `session.prune {ids}`를 부른다. 결과의 `skipped_ids`마다 세션을 이어 HEJO가 넣은 대기 접수를 거두고(`_withdraw`) 결과를 모르는 접수를 정리한다(`_clear_unknown`). 게이트웨이가 답 도중 죽으면 그 접수가 남아 영원히 건너뛰기 때문이다.
 3. `deleted_at`이 8일 지났으면 `clear_deleted`(= `session.prune {filters: {source: "hejo-none", older_than_days: 36500}}`)를 한 번 부르고 줄을 지운다. 맞는 세션은 없고 7일 지난 삭제 자취(턴별 마지막 답)만 정리된다(`persistence/sqlite/housekeeping/maintenance.py:421`, `_retirement.py:16`).
-4. `list_profiles()`가 비어 있지 않은 목록을 주고 그 직원이 거기 없을 때만 줄을 버린다.
+4. `list_profiles()`에 없는 직원의 줄은 버리지 않고 두었다가 다시 보이면 지운다. 직원이 지워진 것인지, 이름이 바뀐 것인지, 목록이 잠깐 덜 온 것인지 가릴 수 없다.
 
 주인이 없어진 사실만 보므로 주제·일괄·프로젝트 삭제에 똑같이 적용된다. 실패는 종류만 로그에 남긴다.
 
@@ -214,6 +215,8 @@ HejoApp:  TopicDeletionTarget.secret = false(기본값)
 - 지운 뒤에도 턴별 마지막 답은 약 8일, 글 조각은 새 기록이 덮어쓸 때까지 Hermes와 HEJO의 DB 파일 안에 남을 수 있다. 조각은 화면과 검색에 나오지 않는다.
 - 지운 대화의 Hermes 번호는 기한 없이 남는다. v1.1.0부터는 사용자 글이 있던 줄의 번호도 함께 남아 글이 몇 개였는지 셀 수 있다. 글과 제목은 없다.
 - Hermes가 자기 목록에 쓸 제목을 지으려고 첫 글을 같은 직원의 모델(또는 그 직원에게 정해 둔 보조 모델)에 한 번 더 보낸다. 그 제목은 대화를 지울 때 함께 지워진다.
+- 시크릿 대화를 한 직원의 이름을 Hermes에서 바꾸면 그 기록은 새 이름 아래로 옮겨져 HEJO가 찾지 못한다. 이름을 되돌리면 지운다. 이름을 바꾸기 전에 시크릿 대화를 지우면 이런 일이 없다.
+- 글을 접수하는 순간 Hermes가 꺼지면 다시 켜졌을 때 같은 글을 다시 보낸다. 그 사이에 직원의 설정을 바꿨어도 그 글 하나는 새 설정을 확인하지 않고 나간다.
 - 모델 호출이 실패하거나 Hermes 저장소에 문제가 생기면, 그때까지의 대화가 담긴 파일(`sessions/request_dump_*`, 드물게 `sessions/<번호>.jsonl`과 `pending_messages/`)이 기한 없이 남을 수 있다. 번호로 지우는 공개된 방법은 이 파일을 치우지 않고(`gateway/session_prune.py:93-99`), 그 폴더는 Hermes 소유라 HEJO가 직접 지우지 않는다.
 - 시크릿 대화를 지우기 전에 뜬 Hermes 백업, 맥 전체 백업, 운영자가 손으로 만든 `hejo.db` 사본에는 남는다. HEJO 백업에는 없으므로 HEJO를 백업으로 되살리면 시크릿 대화는 돌아오지 않는다.
 - 다른 Hermes 플러그인이나 직접 켠 기록·전송 설정이 대화를 따로 기록하면 막을 수 없다.
@@ -222,7 +225,7 @@ HejoApp:  TopicDeletionTarget.secret = false(기본값)
 가정: Hermes 동작은 소스를 읽고 정한 뒤 T-0으로 실제 게이트웨이에서 확인했다. 확인한 판과 결과는 [plan-review.md](plan-review.md)에 적었다.
 
 ## 11. 사용자 확인
-- 질문 도구로 셋을 받았고(2절), 구현 중에 되묻기를 늘 켜기로 정했다. 끝나면 main에 병합하라는 지시를 받았다(0절).
+- 질문 도구로 셋을 받았고(2절), 구현 중에 되묻기를 늘 켜기로 정했다. 검토에서 고친 것에 맞춰 계약에 세 줄(거절 까닭, 이름을 바꾼 직원의 한계, 모델 목록의 `aliases`)을 보태는 것도 승인받았다. 끝나면 main에 병합하라는 지시를 받았다(0절).
 - 계획 담당의 판단이라 보고에서 알리는 것
   - 웹은 검색 결과까지만 보고 페이지는 열지 않는다. 파일과 사진은 붙일 수 없다. 둘 다 사본이 Hermes 폴더에 기한 없이 남고 지울 공개된 방법이 없어서다. 나중에 넓히려면 `secret.py`의 표와 첨부 확인만 고치면 된다.
   - 함께 넣은 도구: X 검색, 되묻기, 헤드의 기억 읽기(목차·찾기·읽기·보관 파일 목록). 모두 읽기이고 새로 적지 않는다.

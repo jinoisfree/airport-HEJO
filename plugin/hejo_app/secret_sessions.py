@@ -27,6 +27,7 @@ _NO_OWNER = ("NOT EXISTS (SELECT 1 FROM topic_sessions s WHERE s.profile = secre
 class SecretSessions:
     def __init__(self, store: Store, runner: HermesRunner):
         self.store, self.runner = store, runner
+        self._missing: set[str] = set()  # 목록에 없다고 이미 알린 직원
 
     async def tick(self) -> None:
         """점검 한 번(1분마다). 예외를 내지 않는다. 남은 일은 다음 점검 때 다시 한다."""
@@ -43,15 +44,13 @@ class SecretSessions:
         old = {row["profile"] for row in self.store.all("SELECT DISTINCT profile FROM secret_sessions WHERE deleted_at <= ?", (cutoff,))}
         if not waiting and not old:
             return
-        try:
-            known = {p.name for p in await asyncio.to_thread(self.runner.list_profiles)}
-        except Exception as exc:  # noqa: BLE001 - 목록을 모르면 아무 줄도 버리지 않는다
-            log.warning("시크릿 세션 점검에서 직원 목록을 읽지 못함: %s", type(exc).__name__)
-            known = set()
-        for profile in sorted(waiting.keys() | old):
-            if known and profile not in known:  # 직원이 사라지면 그 직원의 Hermes 기록도 없다
-                self.store.run(f"DELETE FROM secret_sessions WHERE profile = ? AND {_NO_OWNER}", (profile,))
-                continue
+        known = {p.name for p in await asyncio.to_thread(self.runner.list_profiles)}
+        # 목록에 없는 직원은 지워졌거나, 이름이 바뀌었거나, 목록이 덜 온 것이다. 가릴 수 없으므로 줄을 두었다가 다시 보이면 지운다
+        missing = (waiting.keys() | old) - known
+        if missing - self._missing:
+            log.warning("직원이 목록에 없어 미룬 시크릿 세션: 직원 %d명", len(missing))
+        self._missing = missing
+        for profile in sorted((waiting.keys() | old) & known):
             if profile in waiting:
                 await self._attempt("지우기", self._delete, profile, waiting[profile])
             if profile in old:

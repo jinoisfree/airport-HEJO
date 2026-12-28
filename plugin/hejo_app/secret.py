@@ -25,6 +25,8 @@ _CORE_MEMORY = frozenset({"", "default", "builtin", "built-in", "none"})
 _CORE_ENGINE = frozenset({"", "default", "compressor"})
 _TRUE_WORDS = frozenset({"1", "true", "yes", "on"})
 _EXTERNAL_ADDRESSES = ("acp://", "acp+tcp://")
+# 모델 경로가 적히는 자리: 기본 모델, 실패할 때 넘어가는 모델, 제목 짓기·압축 같은 보조 작업의 모델
+_ROUTE_KEYS = ("model", "fallback_providers", "fallback_model", "auxiliary")
 
 _GUIDE = (
     "[HEJO 시크릿 대화] 아래는 HEJO가 붙인 안내이며 사용자가 쓴 글이 아닙니다. 사용자는 이 대화를 기록하지 않기로 했습니다.\n"
@@ -49,14 +51,12 @@ def _name(value: Any) -> str:
     return str(value or "").strip().lower()
 
 
-def _routes(config: Any) -> Iterator[dict[str, Any]]:
-    """이 직원의 답이 갈 수 있는 모델 경로: 기본 모델과, 그것이 실패할 때 Hermes가 넘어가는 경로."""
-    yield _section(config, "model")
-    for key in ("fallback_providers", "fallback_model"):
-        entries = config.get(key) if isinstance(config, dict) else None
-        for entry in entries if isinstance(entries, list) else [entries]:
-            if isinstance(entry, dict):
-                yield entry
+def _routes(value: Any) -> Iterator[dict[str, Any]]:
+    """모델 경로가 적히는 자리 안의 모든 사전. 자리마다 모양이 달라(목록, 작업별, 프리셋별) 끝까지 훑는다."""
+    if isinstance(value, dict):
+        yield value
+    for inner in value.values() if isinstance(value, dict) else value if isinstance(value, list) else ():
+        yield from _routes(inner)
 
 
 def refusal(config: Any, external: Collection[str] = ()) -> str | None:
@@ -67,12 +67,18 @@ def refusal(config: Any, external: Collection[str] = ()) -> str | None:
         return "이 직원은 대화를 외부 기억 서비스로 보내고 있어 시크릿 대화를 할 수 없습니다."
     if _name(_section(config, "context").get("engine")) not in _CORE_ENGINE:
         return "이 직원은 대화를 따로 다루는 외부 맥락 엔진을 쓰고 있어 시크릿 대화를 할 수 없습니다."
+    routes = list(_routes([config.get(key) for key in _ROUTE_KEYS]))
     outside = {_name(name) for name in external}
     if _name(_section(config, "model").get("openai_runtime")) == "codex_app_server" or any(
         _name(route.get("provider")) in outside or _name(route.get("base_url")).startswith(_EXTERNAL_ADDRESSES)
-        for route in _routes(config)
+        for route in (*routes, *_routes(config.get("moa")))  # 주제에서 고르는 모델이 여러 모델을 묶은 프리셋일 수 있다
     ):
         return "이 직원의 모델은 도구 제한을 따르지 않는 외부 실행기로 돌아 시크릿 대화를 할 수 없습니다."
+    hidden = _section(config, "model_catalog").get("excluded_providers")
+    if {_name(route.get("provider")) for route in routes} & {_name(name) for name in (hidden if isinstance(hidden, list) else [])}:
+        return "이 직원의 모델 제공자가 모델 목록에서 숨겨져 있어 외부 실행기인지 확인하지 못했습니다. 그래서 시크릿 대화를 할 수 없습니다."
+    if set(_section(config, "mcp_servers")) & set(TOOLSETS.values()):  # Hermes는 이름이 같은 MCP 서버의 도구를 그 묶음에 합친다
+        return "이 직원의 MCP 서버 이름이 시크릿 대화의 도구 이름과 같아 시크릿 대화를 할 수 없습니다."
     in_place = _section(config, "compression").get("in_place")
     if in_place is not None and not (in_place.strip().lower() in _TRUE_WORDS if isinstance(in_place, str) else bool(in_place)):
         return "이 직원은 긴 대화를 압축할 때 새 세션으로 옮기도록 설정돼 있어 시크릿 대화를 할 수 없습니다."

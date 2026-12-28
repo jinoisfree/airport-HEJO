@@ -149,6 +149,7 @@ def test_secret_session_is_not_opened_when_this_hermes_cannot_keep_the_promise(f
     with pytest.raises(HermesUnsupported) as caught:
         _secret(runner)
     assert "시크릿 대화를 시작하지 않았습니다" in str(caught.value)
+    assert ("agent.disabled_toolsets" in str(caught.value)) is (lacks == "toolset")
     assert fake_gateway.sessions == {}  # 일반 세션으로 대신 열지 않는다
     assert gateway_pool.compat.report()["status"] == "ok"
     _open(runner)  # 일반 대화는 그대로다
@@ -158,9 +159,18 @@ def test_secret_session_is_not_opened_when_this_hermes_cannot_keep_the_promise(f
 def test_a_session_opened_without_the_limit_is_never_returned_as_a_secret_one(fake_gateway, gateway_pool):
     runner = GatewayRunner(gateway_pool)
     _open(runner, key="tsess_same")
-    with pytest.raises(HermesError):
+    with pytest.raises(HermesError, match="새 시크릿 대화를 시작해 주세요"):
         _secret(runner, key="tsess_same")
     assert [s.request["source"] for s in fake_gateway.sessions.values()] == ["gui"]
+
+
+def test_changed_tools_after_a_lost_reply_are_explained_and_open_nothing_more(fake_gateway, gateway_pool):
+    """세션은 열렸는데 응답을 잃고, 다시 열기 전에 직원의 도구가 바뀐 때. 같은 번호의 다른 요청은 Hermes가 받지 않는다."""
+    runner = GatewayRunner(gateway_pool)
+    _secret(runner)
+    with pytest.raises(HermesError, match="도구 설정이 달라져"):
+        _secret(runner, toolsets=("clarify",))
+    assert len(fake_gateway.sessions) == 1
 
 
 def test_delete_sessions_removes_only_the_named_ones_and_counts_missing_as_deleted(fake_gateway, gateway_pool):

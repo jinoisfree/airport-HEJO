@@ -1054,7 +1054,8 @@ class Probe:
             text = self.answer(topic, sent["deliveries"][0]["id"])
             self.check(f"HEJO 고른 답으로 이어짐{who}", verdict(None if "HEJO_SECRET_PICKED_0" in text else f"고른 답이 전달되지 않음(HTTP {status})"))
         rows = [row for row in self.rows(start=start) if row["scenario"] in ("secret_turn", "secret_clarify")]
-        self.check(f"HEJO 도구는 표의 것뿐{who}", judge_tools(rows, TOOLSETS))
+        # HEJO 플러그인의 도구는 게이트웨이를 띄운 직원에게 켜져 있다. 표에 있는 hejo_head만 넘어와야 한다
+        self.check(f"HEJO 도구는 표의 것뿐{who}", judge_tools(rows, (*TOOLSETS, "hejo_head") if name == OWNER else TOOLSETS))
         self.check(f"HEJO 안내가 글 앞에 80자 넘게 붙음{who}", judge_guide(rows))
         self.check(f"HEJO 시크릿 대화의 검토 없음{who}", verdict(
             "시크릿 대화의 글을 든 검토 호출이 있음" if any(row["hush"] == "yes" for row in self.rows("review", start)) else None))

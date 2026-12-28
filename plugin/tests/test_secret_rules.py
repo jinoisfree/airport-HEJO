@@ -25,6 +25,11 @@ from hejo_app.store import Store
     {"compression": {"in_place": True}},
     {"compression": {"in_place": "YES"}},
     {"fallback_providers": [{"provider": "example"}], "fallback_model": {"provider": "example"}},
+    {"auxiliary": {"transient_retries": 2, "compression": {"provider": "auto", "base_url": ""}},
+     "moa": {"presets": {"default": {"reference_models": [{"provider": "example"}], "aggregator": {"provider": "example"}}}}},
+    {"model": {"provider": "example"}, "model_catalog": {"excluded_providers": ["vendor-x", "other"]},
+     "moa": {"presets": {"default": {"aggregator": {"provider": "other"}}}}},  # 쓰지 않아도 들어 있는 기본 프리셋
+    {"mcp_servers": {"notes": {"url": "https://example.com"}}},
 ])
 def test_an_ordinary_agent_is_accepted(config):
     assert secret.refusal(config, {"vendor-x"}) is None
@@ -39,6 +44,12 @@ def test_an_ordinary_agent_is_accepted(config):
     ({"model": {"provider": "Vendor-X"}}, "외부 실행기"),
     ({"fallback_providers": [{"provider": "example"}, {"provider": "vendor-x"}]}, "외부 실행기"),
     ({"fallback_model": {"base_url": "acp+tcp://example.com"}}, "외부 실행기"),
+    ({"auxiliary": {"title_generation": {"provider": "vendor-x"}}}, "외부 실행기"),
+    ({"auxiliary": {"compression": {"provider": "example", "fallback_chain": [{"provider": "vendor-x"}]}}}, "외부 실행기"),
+    ({"moa": {"presets": {"mine": {"aggregator": {"provider": "vendor-x"}}}}}, "외부 실행기"),
+    ({"moa": {"presets": {"mine": {"reference_models": [{"provider": "example"}, {"provider": "vendor-x"}]}}}}, "외부 실행기"),
+    ({"fallback_providers": [{"provider": "Other"}], "model_catalog": {"excluded_providers": ["other"]}}, "숨겨져"),
+    ({"mcp_servers": {"search": {"url": "https://example.com"}}}, "MCP 서버 이름"),
     ({"compression": {"in_place": False}}, "압축"),
     ({"compression": {"in_place": "no"}}, "압축"),
 ])

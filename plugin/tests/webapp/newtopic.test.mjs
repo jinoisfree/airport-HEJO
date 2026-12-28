@@ -622,6 +622,14 @@ test('옛 서버가 secret을 모르면 업데이트를 알리고, 글을 두어
   await env.press('send');
   assert.deepEqual(env.bodies[1], { text: '일', client_message_id: 'c2' });
 
+  const tried = await openCard({ answer: () => { throw contractError(400, 'invalid_request', { field: 'secret' }); } });
+  await tried.write('일');
+  await tried.press('secret');
+  await tried.press('attach');
+  assert.equal(tried.notice(), '시크릿 대화에는 파일과 사진을 붙일 수 없어요.');
+  await tried.press('send');
+  assert.equal(tried.notice(), OLD_SERVER, '앞서 막힌 첨부 안내가 거절 이유를 가리지 않는다');
+
   const other = await openCard({ answer: () => { throw contractError(400, 'invalid_request', { field: 'text' }); } });
   await other.write('일');
   await other.press('secret');

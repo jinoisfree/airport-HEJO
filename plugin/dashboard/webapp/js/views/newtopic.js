@@ -33,7 +33,7 @@ function mount(body, { projectId }, deps) {
   let composing = false;
   let caret = 0;
   let shown = [];
-  let refused = false; // 시크릿 모드에서 파일을 붙이려 했다. 글을 고치거나 시크릿을 바꾸면 지운다
+  let refused = false; // 시크릿 모드에서 파일을 붙이려 했다. 글을 고치거나 시크릿을 바꾸거나 보내면 지운다
   // 시크릿만 켜고 닫은 카드를 새로 열면 꺼져 있다.
   if (!hasContent(store.get(), projectId)) session.setDraft(key, null);
 
@@ -124,6 +124,7 @@ function mount(body, { projectId }, deps) {
     render();
     if (button.disabled) return;
     menu.close();
+    refused = false;
     send(projectId);
     render();
   }

@@ -200,7 +200,7 @@ class HermesRunner(Protocol):
         self, profile: str, *, idempotency_key: str, title: str | None = None, cwd: str | None = None,
         toolsets: Sequence[str] | None = None,
     ) -> OpenedSession:
-        """`toolsets`가 `None`이 아니면 그 도구만 갖는 시크릿 세션이다(빈 목록은 도구 없음). 다른 대화의 검색에 나오지 않는다. 이 Hermes가
+        """`toolsets`가 `None`이 아니면 그 도구만 갖는 시크릿 세션이다(고르는 규칙은 `secret.toolsets`). 다른 대화의 검색에 나오지 않는다. 이 Hermes가
         도구 제한이나 세션 지우기를 지키지 못하면 열지 않고 `HermesUnsupported`를 올린다."""
         ...
 

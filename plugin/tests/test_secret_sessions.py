@@ -240,30 +240,30 @@ async def test_traces_are_cleared_once_eight_days_after_the_deletion(hermes_home
         assert env.fake.calls_of("clear_deleted") == [{"profile": "mira"}] and set(ledger(store)) == {"later"}
 
 
-# -- 사라진 직원 -----------------------------------------------------------------------------------------------------------
+# -- 목록에 없는 직원 -----------------------------------------------------------------------------------------------------------
 @async_test
-async def test_rows_of_a_missing_agent_are_dropped_only_when_the_list_was_read(hermes_home, monkeypatch):
+async def test_an_agent_missing_from_the_list_is_kept_until_it_is_seen_again(hermes_home, monkeypatch, caplog):
+    """이름이 바뀐 직원의 기록은 새 이름 아래 남아 있고, 목록은 잠깐 덜 올 수 있다. 줄을 버리면 영영 지우지 못한다."""
     async with make_env(hermes_home) as env:
         store = env.runtime.store
         project, _ = await new_topic(env, lead="mira")
         _, living = await secret_topic(env, project)
         secret.remember(store, "mira", "orphan")
-        everyone = env.fake.list_profiles()
+        listed, sessions = env.fake.list_profiles, SecretSessions(store, env.fake)
 
         def unreadable() -> list:
             raise HermesUnavailable()
 
-        env.fake.delete_error = HermesError("없는 프로필")
-        for listing in (unreadable, list):
+        for listing in (unreadable, list, *[lambda: [p for p in listed() if p.name != "mira"]] * 2):
             monkeypatch.setattr(env.fake, "list_profiles", listing)
-            await tick(env)
-            assert ledger(store) == {living: None, "orphan": None}
+            await sessions.tick()
+            assert ledger(store) == {living: None, "orphan": None} and erased(env.fake) == []
+        assert caplog.text.count("직원이 목록에 없어 미룬 시크릿 세션") == 1  # 1분마다 되풀이해 적지 않는다
 
-        env.fake.delete_error = None
-        monkeypatch.setattr(env.fake, "list_profiles", lambda: [p for p in everyone if p.name != "mira"])
-        await tick(env)
-        assert ledger(store) == {living: None}  # 주인 주제가 있는 줄은 주제를 지울 때까지 남는다
-        assert erased(env.fake) == []
+        monkeypatch.setattr(env.fake, "list_profiles", listed)
+        await sessions.tick()
+        left = ledger(store)
+        assert left[living] is None and left["orphan"] is not None  # 주인 주제가 있는 줄은 주제를 지울 때까지 남는다
 
 
 # -- 도는 방식 -------------------------------------------------------------------------------------------------------------
