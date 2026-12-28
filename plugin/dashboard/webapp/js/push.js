@@ -37,17 +37,58 @@ const OFF = Object.freeze({ enabled: false, kinds: [], unsure: false });
 /** 지금 보일 배너. 꺼짐 안내는 닫을 때까지 남고, 그 사이 온 알림이 잠시 앞선다. */
 export const bannerOf = ({ banner, lost }) => banner ?? (lost ? LOST : null);
 
-/** 이벤트 → 알림. 알림거리가 아니면 null. 대화 내용과 주제 제목은 담지 않는다. */
-export function noticeOf({ type, data }) {
+// 고객 채널의 카드(계약 6절). 서버의 push/rules.py와 같은 규칙이고 같은 사례 표로 시험한다.
+const CARD_ASKS = Object.freeze([['승인', 'approval'], ['의견', 'question']]);
+const CARD_BADGES = new Map([['소식', 'completed'], ['장애', 'failed']]);
+const CARD_MAX_CHARS = 140;
+const BLANKS = /[\t-\r \x85\xa0\u1680\u2000-\u200b\u2028\u2029\u202f\u205f\u3000]+/g;
+
+/** 서버와 같은 자리에서 자르려고 UTF-16이 아니라 코드포인트로 센다. */
+const brief = (text) => [...text.replace(BLANKS, ' ').replace(/^ | $/g, '')].slice(0, CARD_MAX_CHARS).join('');
+const childrenOf = (parent, key) => (Array.isArray(parent?.[key]) ? parent[key] : []);
+
+/** 첫 표지와 앞부분. 없으면 빈 글이다. 카드는 고객 채널이 쓴 그대로 오므로 모르는 모양은 건너뛴다. */
+function readCard(card) {
+  let [badge, caption, customer] = ['', '', ''];
+  let isCustomer = false;
+  const items = childrenOf(card, 'cards').flatMap((block) => childrenOf(block, 'sections')).flatMap((section) => childrenOf(section, 'items'));
+  for (const item of items) {
+    const { kind, role, text } = item ?? {};
+    if (typeof text !== 'string') continue;
+    if (kind === 'badge') {
+      badge ||= text;
+    } else if (role === 'caption') {
+      isCustomer ||= text === '고객' || text.startsWith('고객 (');
+      if (badge) caption ||= brief(text);
+    } else if (role === 'body' && isCustomer) {
+      customer ||= brief(text);
+    }
+  }
+  return { badge, front: customer || caption };
+}
+
+function cardNoticeOf({ message, topic_id: topicId }, topicTitle) {
+  const { card } = message;
+  if (!card || message.author_kind !== 'agent' || message.delivery_id !== null) return null;
+  const { badge, front } = readCard(card);
+  const kind = CARD_ASKS.find(([label]) => childrenOf(card, 'next').includes(label))?.[1] ?? CARD_BADGES.get(badge);
+  if (!kind) return null;
+  return { id: `card:${message.id}`, kind, title: `${message.author_profile} · ${brief(badge) || '고객 카드'}`,
+    body: [topicTitle, front].filter(Boolean).join(': ') || '대화를 열어 확인하세요', topicId, at: message.completed_at };
+}
+
+/** 이벤트 → 알림. 알림거리가 아니면 null. 대화 내용과 주제 제목은 고객 채널의 카드에만 담는다. */
+export function noticeOf({ type, data }, topicTitle = null) {
   if (type === 'approval.requested' || type === 'question.requested') {
     const { pending } = data;
     if (pending.state !== 'pending') return null;
     const kind = type.slice(0, type.indexOf('.'));
     return { id: `${kind}:${pending.id}`, kind, title: `${pending.profile} · ${TITLE[kind]}`, body: pending.flight_code, topicId: answerTopic(pending).topicId, at: pending.created_at };
   }
-  if (type === 'message.created' && data.message.schedule) {
-    // 예약 결과는 전달 없이 들어오므로 message.completed가 오지 않는다.
+  if (type === 'message.created') {
+    // 예약 결과와 고객 카드는 전달 없이 들어오므로 message.completed가 오지 않는다.
     const { message } = data;
+    if (!message.schedule) return cardNoticeOf(data, topicTitle);
     const kind = message.schedule.ok ? 'completed' : 'failed';
     return { id: `schedule:${message.id}`, kind, title: `${message.schedule.profile} · ${SCHEDULE_TITLE[kind]}`, body: '대화를 열어 확인하세요', topicId: data.topic_id, at: message.completed_at };
   }
@@ -458,14 +499,19 @@ export function createPush({ api, store, session, ui, window, now, timers }) {
   /** 그 주제로 통화 중인가. 끝난 답은 소리로 들었다. 소리로 읽지 않는 후속 답은 알린다(맥 VoiceQuietRules.swift). */
   const isInCall = ({ voice }, topicId) => (voice.phase === 'connecting' || voice.startedAt !== null) && voice.topicId === topicId;
 
+  /** 배너가 알린 일에 답했는가. 고객 카드에는 답했다는 이벤트가 없어, 서버처럼 뒤에 글이 오거나 주제를 보관하면 답한 것으로 본다. */
+  function isAnswered({ id, kind, topicId }, { type, data }) {
+    if (type === 'approval.resolved' || type === 'question.resolved') return id.slice(id.indexOf(':') + 1) === data.pending_id;
+    if (!id.startsWith('card:') || (kind !== 'approval' && kind !== 'question')) return false;
+    if (type === 'message.created') return data.topic_id === topicId && id !== `card:${data.message.id}`;
+    return type === 'topic.updated' && data.topic.id === topicId && data.topic.archived;
+  }
+
   function hear(event) {
     const state = store.get();
     const { banner, enabled, kinds } = state.push;
-    if (event.type === 'approval.resolved' || event.type === 'question.resolved') {
-      if (banner && banner.id.slice(banner.id.indexOf(':') + 1) === event.data.pending_id) closeBanner();
-      return;
-    }
-    const notice = noticeOf(event);
+    if (banner && isAnswered(banner, event)) closeBanner();
+    const notice = noticeOf(event, session.topicOf(event.data.topic_id)?.title);
     if (!notice || handled.has(notice.id)) return;
     handled.add(notice.id);
     if (handled.size > HANDLED) handled.delete(handled.values().next().value);

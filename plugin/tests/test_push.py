@@ -2,7 +2,7 @@
 
 - Apple 알림 서버로는 아무것도 보내지 않는다. `Apple.post`가 대신 받고, 본문은 여기서 따로 구현한 복호화로 푼다(`push/crypto.py`를 쓰지 않는다).
 - 40초 보류와 5초·30초 재시도는 `Time`이 시계와 `sleep`을 함께 돌려 확인한다. 0건을 확인할 때는 같은 시간 뒤 1건이 가는 대조를 둔다.
-- 문구와 규칙은 맥 앱의 Swift 원본을 읽어 대조한다.
+- 문구와 규칙은 맥 앱의 Swift 원본을 읽어 대조한다. 맥 앱에 없는 고객 카드의 규칙은 웹앱 시험의 사례 표를 읽어 함께 쓴다.
 """
 
 from __future__ import annotations
@@ -30,6 +30,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from fake_customers import card_board
 from fake_hermes import Approval, Complete, Delta, FakeHermes, Gate, Question, Wait
 from harness import MOUNT_PREFIX, REPO_ROOT, Env,TestClock, async_test, make_env, new_topic, send, wait_for
 from hejo_app import push as push_mod
@@ -334,6 +335,32 @@ def test_a_request_opens_the_topic_to_answer_in(kind):
         assert rules.notice(f"{kind}.requested", {"pending": {**pending, "origin": empty}}) == plain
 
 
+# 고객 카드의 사례 표. 원본은 웹앱 시험의 배열이고, 웹앱도 같은 표로 시험한다
+CARD_CASES = json.loads(re.search(r"^const CARD_CASES = (\[\n.*?^\]);", (REPO_ROOT / "plugin/tests/webapp/push.test.mjs").read_text(encoding="utf-8"),
+                                  re.S | re.M).group(1))
+
+
+def card_item(kind: str, text: str | None) -> dict[str, Any]:
+    return {"kind": kind, "text": text} if kind == "badge" else {"kind": kind} if kind == "divider" else {"kind": "text", "role": kind, "text": text}
+
+
+@pytest.mark.parametrize("case", CARD_CASES, ids=[case["name"] for case in CARD_CASES])
+def test_customer_cards_are_notified_as_in_the_shared_table(case):
+    card = case["card"] if "card" in case else {
+        "cards": [{"type": "composed", "sections": [{"items": [card_item(*item) for item in items]} for items in case["sections"]]}],
+        "next": case["next"], "markdown": ""}
+    message = {"id": "m1", "author_kind": "agent", "author_profile": "atlas", "delivery_id": None, "state": "completed", "card": card,
+               **case.get("message", {})}
+    notice = rules.notice("message.created", {"topic_id": "t2", "message": message, "deliveries": []}, case.get("topic", "고객 A"))
+    if case["want"] is None:
+        assert notice is None
+        return
+    assert [notice.kind, notice.title, notice.body] == case["want"]
+    asks = notice.kind in ("approval", "question")
+    assert (notice.id, notice.topic_id, notice.pending_id, notice.card_id) == ("card:m1", "t2", None, "m1" if asks else None)
+    assert (notice.ttl, notice.urgency) == (24 * 3600, "high" if asks else "normal")
+
+
 def test_silent_marks_equal_the_mac_source():
     source = (MAC / "Terminal" / "Logic" / "SilentReply.swift").read_text(encoding="utf-8")
     markers = re.search(r"static let markers: Set<String> = \[(.*)\]\n", source).group(1)
@@ -354,7 +381,6 @@ def test_silent_and_stopped_answers_are_not_notified(changes, quiet):
 
 
 def test_other_events_and_settled_requests_are_not_notified():
-    """고객 채널에서 가져온 글은 `message.created`로만 온다."""
     data = {**completed(), "pending": {"id": "p", "state": "resolved", "profile": "mira", "flight_code": "HJ 1", "topic_id": "t"}}
     others = set(EVENT_TYPES) - {"message.completed", "approval.requested", "question.requested"}
     assert len(others) == 7
@@ -716,6 +742,101 @@ async def test_badge_counts_open_requests_of_every_project(hermes_home):
         await w.time.settle()
         await w.test(device["id"])
         assert [sent.payload["badge"] for sent in w.apple.sent] == [1, 2, 2, 2, 2]
+
+
+# -- 고객 채널의 카드 ------------------------------------------------------------------------------------------------
+CUSTOMER = f"instagram_{1:032d}"
+
+
+async def connect_customer(w: World, board: dict[str, Any], **more: Any) -> str:
+    """고객 채널을 잇고 `board`를 가져와 만든 주제의 id."""
+    project = await w.env.ok(await w.env.post("/projects", {"name": "고객 문의", "members": ["mira"], "lead": "mira"}), 201)
+    await w.env.ok(await w.env.put(f"/projects/{project['id']}/customer-channel", {"profile": "mira", "sources": ["instagram"]}))
+    w.env.customers.add_session("mira", CUSTOMER, cwd=project["workspace_path"], title="고객 A")
+    await card_arrives(w, board, **more)
+    return w.store.scalar("SELECT id FROM topics WHERE origin_session_id = ?", (CUSTOMER,))
+
+
+async def card_arrives(w: World, *boards: dict[str, Any]) -> None:
+    for board in boards:
+        w.env.customers.add_card("mira", CUSTOMER, board)
+    await w.env.runtime.customers.run_once()
+    await w.time.settle()
+
+
+def sent_titles(w: World) -> list[str]:
+    return [sent.payload["title"].removeprefix("mira · ") for sent in w.apple.sent]
+
+
+@async_test
+async def test_an_imported_card_reaches_the_phone_with_the_customer(hermes_home, caplog):
+    caplog.set_level(logging.DEBUG)
+    example = json.loads((REPO_ROOT / "docs/api-examples/plugin/event-message-created-card.json").read_text(encoding="utf-8"))
+    async with world(hermes_home) as w:
+        await w.hidden("a")
+        await w.hidden("off", ["question", "completed", "failed"])
+        topic = await connect_customer(w, example["data"]["message"]["card"])
+        card = w.store.scalar("SELECT id FROM messages WHERE topic_id = ?", (topic,))
+        [sent] = w.apple.sent  # 허락을 끈 기기에는 가지 않는다
+        assert sent.payload == {"v": 1, "id": f"card:{card}", "kind": "approval", "title": "mira · 승인 대기", "body": "고객 A: 배송은 언제 시작되나요?",
+                                "topic_id": topic, "badge": 0}
+        assert (sent.headers["TTL"], sent.headers["Urgency"]) == ("86400", "high")
+
+        async def leaking(url, headers, body):
+            raise RuntimeError("고객 A: 배송은 언제 시작되나요?")
+
+        w.push.post = leaking
+        await card_arrives(w, example["data"]["message"]["card"])
+    assert "아이폰 알림을 보내지 못했습니다: RuntimeError" in caplog.text
+    assert "고객 A" not in caplog.text and "배송은" not in caplog.text
+
+
+@async_test
+async def test_only_the_last_waiting_card_is_sent_but_news_and_trouble_always_are(hermes_home):
+    async with world(hermes_home) as w:
+        await w.hidden()
+        await connect_customer(w, card_board("승인 대기"))
+        assert sent_titles(w) == ["승인 대기"]
+        await card_arrives(w, card_board("장애", next_buttons=()), card_board("승인 대기"), card_board("소식", next_buttons=()),
+                           card_board("확인 필요", next_buttons=("의견", "종결")))
+        assert sorted(sent_titles(w)[1:]) == ["소식", "장애", "확인 필요"]
+        await card_arrives(w, card_board("승인 대기"), card_board("보냄", next_buttons=()))
+        assert len(w.apple.sent) == 4
+
+
+@pytest.mark.parametrize("label, buttons", [("승인 대기", ("승인", "의견")), ("확인 필요", ("의견", "종결")), ("소식", ()), ("장애", ())])
+@pytest.mark.parametrize("meanwhile, drops", [("그대로", False), ("답함", True), ("보관", True), ("글을 지움", True), ("주제를 지움", True)])
+@async_test
+async def test_a_held_card_is_dropped_once_it_no_longer_waits(hermes_home, caplog, label, buttons, meanwhile, drops):
+    async with world(hermes_home) as w:
+        phone = w.apple.phone()
+        await w.enable(phone)
+        topic = await connect_customer(w, card_board(label, next_buttons=buttons))
+        assert w.apple.sent == []
+        if meanwhile == "답함":
+            w.store.run("INSERT INTO messages(id, topic_id, seq, author_kind, text, state, created_at) VALUES ('msg_u', ?, 2, 'user', '승인', 'completed', 't')", (topic,))
+        elif meanwhile == "보관":
+            w.store.run("UPDATE topics SET archived = 1 WHERE id = ?", (topic,))
+        elif meanwhile == "글을 지움":
+            w.store.run("DELETE FROM messages WHERE topic_id = ?", (topic,))
+        elif meanwhile == "주제를 지움":
+            w.store.run("DELETE FROM topics WHERE id = ?", (topic,))
+        await w.presence(phone, False)
+        assert sent_titles(w) == ([] if drops and buttons else [label])
+    assert "아이폰 알림" not in caplog.text
+
+
+@async_test
+async def test_a_card_of_a_topic_deleted_before_it_is_read_does_not_fail(hermes_home, caplog):
+    async with world(hermes_home) as w:
+        await w.hidden()
+        for label, buttons in (("승인 대기", ["승인"]), ("소식", [])):
+            message = {"id": f"msg_{label}", "author_kind": "agent", "author_profile": "mira", "delivery_id": None,
+                       "card": card_board(label, next_buttons=tuple(buttons))}
+            w.env.runtime.bus.emit("message.created", {"topic_id": "topic_gone", "message": message, "deliveries": []})
+        await w.time.settle()
+        assert [sent.payload["body"] for sent in w.apple.sent] == ["인스타그램 DM · 고객 A"]  # 답을 묻지 않는 소식만 제목 없이 간다
+    assert "아이폰 알림" not in caplog.text
 
 
 # -- 재시도와 정리 --------------------------------------------------------------------------------------------------
