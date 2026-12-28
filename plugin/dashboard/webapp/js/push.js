@@ -72,10 +72,11 @@ function cardNoticeOf({ message, topic_id: topicId }, topicTitle) {
   const { card } = message;
   if (!card || message.author_kind !== 'agent' || message.delivery_id !== null) return null;
   const { badge, front } = readCard(card);
-  const kind = CARD_ASKS.find(([label]) => childrenOf(card, 'next').includes(label))?.[1] ?? CARD_BADGES.get(badge);
+  const ask = CARD_ASKS.find(([label]) => childrenOf(card, 'next').includes(label))?.[1];
+  const kind = ask ?? CARD_BADGES.get(badge);
   if (!kind) return null;
   return { id: `card:${message.id}`, kind, title: `${message.author_profile} · ${brief(badge) || '고객 카드'}`,
-    body: [topicTitle, front].filter(Boolean).join(': ') || '대화를 열어 확인하세요', topicId, at: message.completed_at };
+    body: [topicTitle, front].filter(Boolean).join(': ') || '대화를 열어 확인하세요', topicId, at: message.completed_at, isAsking: Boolean(ask) };
 }
 
 /** 이벤트 → 알림. 알림거리가 아니면 null. 대화 내용과 주제 제목은 고객 채널의 카드에만 담는다. */
@@ -500,10 +501,10 @@ export function createPush({ api, store, session, ui, window, now, timers }) {
   /** 그 주제로 통화 중인가. 끝난 답은 소리로 들었다. 소리로 읽지 않는 후속 답은 알린다(맥 VoiceQuietRules.swift). */
   const isInCall = ({ voice }, topicId) => (voice.phase === 'connecting' || voice.startedAt !== null) && voice.topicId === topicId;
 
-  /** 배너가 알린 일에 답했는가. 고객 카드에는 답했다는 이벤트가 없어, 서버처럼 뒤에 글이 오거나 주제를 보관하면 답한 것으로 본다. */
-  function isAnswered({ id, kind, topicId }, { type, data }) {
+  /** 배너가 알린 일에 답했는가. 승인·의견을 고르는 고객 카드에는 답했다는 이벤트가 없어, 서버처럼 뒤에 글이 오거나 주제를 보관하면 답한 것으로 본다. */
+  function isAnswered({ id, topicId, isAsking }, { type, data }) {
     if (type === 'approval.resolved' || type === 'question.resolved') return id.slice(id.indexOf(':') + 1) === data.pending_id;
-    if (!id.startsWith('card:') || (kind !== 'approval' && kind !== 'question')) return false;
+    if (!isAsking) return false;
     if (type === 'message.created') return data.topic_id === topicId && id !== `card:${data.message.id}`;
     return type === 'topic.updated' && data.topic.id === topicId && data.topic.archived;
   }

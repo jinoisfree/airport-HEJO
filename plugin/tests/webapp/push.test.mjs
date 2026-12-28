@@ -363,7 +363,8 @@ test('고객 카드는 사례 표대로 알린다', () => {
   for (const { name, message, next, sections, card, topic = '고객 A', want } of CARD_CASES) {
     const board = card === undefined ? { cards: [{ type: 'composed', sections: sections.map((items) => ({ items: items.map(itemOf) })) }], next, markdown: '' } : card;
     const [type, data] = imported('m1', board, 't2', message);
-    const expected = want && { id: 'card:m1', kind: want[0], title: want[1], body: want[2], topicId: 't2', at: '2026-01-01T00:00:00Z' };
+    const isAsking = Array.isArray(board?.next) && board.next.some((label) => label === '승인' || label === '의견');
+    const expected = want && { id: 'card:m1', kind: want[0], title: want[1], body: want[2], topicId: 't2', at: '2026-01-01T00:00:00Z', isAsking };
     assert.deepEqual(noticeOf({ type, data }, topic), expected, name);
   }
 });
@@ -1112,7 +1113,7 @@ test('고객 카드의 배너는 아는 주제의 제목을 붙이고, 끈 종�
   const { recents } = env.store.get();
   await env.patch({ recents: { ...recents, items: [{ id: 't2', title: '고객 A' }] } });
   env.emit(...imported('m1', cardOf('승인 대기', ['승인', '의견'])));
-  assert.deepEqual(env.state.banner, { id: 'card:m1', kind: 'approval', title: 'atlas · 승인 대기', body: '고객 A: 톡톡', topicId: 't2' });
+  assert.deepEqual(env.state.banner, { id: 'card:m1', kind: 'approval', title: 'atlas · 승인 대기', body: '고객 A: 톡톡', topicId: 't2', isAsking: true });
   env.emit(...imported('m2', cardOf('장애', []), 't3'));
   assert.deepEqual([env.state.banner.id, env.state.banner.body], ['card:m2', '톡톡']);
   env.push.dismissBanner();
@@ -1162,9 +1163,11 @@ test('답을 기다리는 고객 카드의 배너는 뒤에 글이 오거나 주
   env.emit(...imported('m2', cardOf('확인 필요', ['의견']))); // 새 카드의 배너가 앞 카드를 대신한다.
   assert.equal(env.state.banner.id, 'card:m2');
 
-  env.emit(...imported('m3', cardOf('장애', []))); // 답을 묻지 않는 알림은 그대로 둔다.
-  for (const event of [user('u3', 't2'), updated('t2', true)]) env.emit(...event);
-  assert.equal(env.state.banner.id, 'card:m3');
+  for (const [id, label, next] of [['m3', '장애', []], ['m4', '확인 필요', ['오늘 상황 준비중']]]) { // 승인·의견을 고르지 않는 카드는 그대로 둔다.
+    env.emit(...imported(id, cardOf(label, next)));
+    for (const event of [user(`u-${id}`, 't2'), imported(`n-${id}`, cardOf('알림', [])), updated('t2', true)]) env.emit(...event);
+    assert.equal(env.state.banner.id, `card:${id}`);
+  }
 });
 
 test('꺼짐 안내는 닫을 때까지 남고 그 사이 온 알림이 잠시 앞선다', async () => {

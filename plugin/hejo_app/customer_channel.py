@@ -216,6 +216,7 @@ class CustomerChannelSync:
         if self._cycle_lock is None:
             self._cycle_lock = asyncio.Lock()
         async with self._cycle_lock:
+            self._announce_waits(returning=False)  # 새 카드가 들어온 뒤에 보면 풀렸다가 다시 기다리는 것이 그대로로 보인다
             for row in self.store.all("SELECT id FROM projects WHERE customer_channel IS NOT NULL ORDER BY seq"):
                 try:
                     await self._sync_project(row["id"], stats)
@@ -229,14 +230,15 @@ class CustomerChannelSync:
             self._announce_waits()
         return stats
 
-    def _announce_waits(self) -> None:
+    def _announce_waits(self, *, returning: bool = True) -> None:
         """마지막으로 알린 상태와 견줘 고객 카드 대기가 되거나 풀린 주제를 알린다(계약 11.4절 10항 (f)). 시간만 지나도 바뀌므로 읽기에 실패한
-        주기에도, 연결이 풀린 프로젝트의 주제도 본다. 알린 상태는 DB에 있으므로 플러그인이 꺼진 사이의 변화도 알린다."""
+        주기에도, 연결이 풀린 프로젝트의 주제도 본다. 알린 상태는 DB에 있으므로 플러그인이 꺼진 사이의 변화도 알린다.
+        `returning`이 거짓이면 풀린 것만 알린다."""
         waits = {w.topic_id: w for w in status.card_waits(self.store)}
         for row in self.store.all("SELECT id, project_id, announced FROM topics WHERE origin_session_id IS NOT NULL"):
             topic_id, project_id, wait = row["id"], row["project_id"], waits.get(row["id"])
             told = json.loads(row["announced"])["status"] if row["announced"] else None
-            if (told == "HOLDING") == (wait is not None):
+            if (told == "HOLDING") == (wait is not None) or (wait is not None and not returning):
                 continue
             if wait is not None:
                 self.announcer.agent(project_id, wait.author_profile, topic_id)

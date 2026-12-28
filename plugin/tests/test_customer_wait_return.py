@@ -317,6 +317,19 @@ async def test_restart_announces_a_wait_released_while_stopped(tmp_path):
 
 
 @async_test
+async def test_restart_announces_the_release_before_a_new_card(tmp_path):
+    """꺼진 사이 풀렸고, 다시 켠 뒤 첫 주기에 새 카드가 들어온다. 풀린 화면을 이미 읽어 간 앱에도 새 대기가 알려진다."""
+    home, clock, fake = tmp_path / "h", TestClock(), FakeHermes.with_team()
+    async with make_env(home, clock=clock, fake=fake) as env:
+        customers = env.customers
+        await returned_topic(env)
+    clock.advance(LIFE)
+    customers.add_card("mira", sid(1), card_board("새 초안", next_buttons=APPROVE), uid="u-new", ts=clock.now().timestamp())
+    async with make_env(home, clock=clock, fake=fake, customers=customers) as env:
+        assert states(await cycle(env)) == RELEASED + RETURNED
+
+
+@async_test
 async def test_cycle_does_not_announce_boarding_ahead_of_the_owner_message(tmp_path):
     """글을 저장한 뒤 엔진이 `message.created`를 내기 전에 주기가 돌아도 상태 이벤트가 앞서 나가지 않는다(11.4절 2항·6항 (d))."""
     async with make_env(tmp_path / "h") as env:
