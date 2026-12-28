@@ -200,7 +200,7 @@ struct SecretTopicMarkTests {
 
     // MARK: 예약과 답 평가
 
-    @Test("예약 결과를 받을 대화 목록에는 게이트와 관제실의 시크릿 주제가 없다")
+    @Test("예약 결과를 받을 대화와 결과물을 붙일 대화의 목록에는 시크릿 주제가 없다")
     func scheduleTopics() async throws {
         let project = ControlRoomScene.projectID
         let h = await TerminalHarness.make { server in
@@ -217,9 +217,10 @@ struct SecretTopicMarkTests {
         let model = h.model
         defer { model.shutdown(); h.cleanup() }
         try #require(await waitUntil { model.headProject != nil })
-        let ids = await model.schedules.host.topics().map(\.id)
-        #expect(ids.contains("head_plain") && ids.contains("topic_a"))
-        #expect(!ids.contains("head_secret") && !ids.contains("topic_b"))
+        for ids in [await model.schedules.host.topics().map(\.id), await model.artifactTopicChoices().map(\.id)] {
+            #expect(ids.contains("head_plain") && ids.contains("topic_a"))
+            #expect(!ids.contains("head_secret") && !ids.contains("topic_b"))
+        }
     }
 
     @Test("시크릿 주제의 답에는 복사만 있고 평가 버튼이 없다. 일반 주제의 답에는 둘 다 있다", arguments: [true, false])

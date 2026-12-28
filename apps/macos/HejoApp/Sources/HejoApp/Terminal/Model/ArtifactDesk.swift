@@ -158,7 +158,7 @@ extension TerminalModel: ArtifactHost {
             for await page in group { all += page }
             return all
         }
-        return topics.filter { !$0.archived && $0.origin == nil }
+        return topics.filter { !$0.archived && !$0.secret && $0.origin == nil }  // 시크릿 대화에는 붙일 수 없다
             .sorted { ($0.lastMessageAt ?? $0.createdAt) > ($1.lastMessageAt ?? $1.createdAt) }
             .prefix(20)
             .map { topic in
