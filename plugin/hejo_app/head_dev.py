@@ -44,10 +44,12 @@ class HeadDev:
     def jobs(self, head_topic_id: str) -> list[dict]:
         return [self._with_flight(row) for row in self._jobs().head_jobs(self.server_id, head_topic_id)]
 
-    def start(self, *, head_profile: str, head_topic_id: str, origin_key: str, title: str, instruction: str) -> dict:
+    def start(self, *, head_profile: str, head_topic_id: str, origin_key: str, title: str, instruction: str,
+              start: bool | dict = True) -> dict:
+        """`start`가 `True`면 개발 기본값으로, 객체면 그 항목만 이 개발에서 바꿔 시작하고, `False`면 사용자가 시작 카드로 시작한다."""
         return self._with_flight(self._jobs().head_start(
             self.server_id, head_profile=head_profile, head_topic_id=head_topic_id, origin_key=origin_key,
-            title=title, instruction=instruction))
+            title=title, instruction=instruction, start=start))
 
     def tell(self, *, head_profile: str, head_topic_id: str, origin_key: str, instruction: str,
              topic_id: str | None = None) -> dict:

@@ -279,7 +279,7 @@ struct StudioExecutorPicker: View {
                                        maxRounds: flow.planReview?.maxRounds ?? 20, number: numbers.review, disabled: busy)
                     if d.review.enabled == true {
                         StudioReviewModelPicker(review: Binding(get: { value.review }, set: { r in edit { $0.review = r } }),
-                                                providers: reviews, number: numbers.reviewModel, disabled: busy)
+                                                providers: reviews, loading: reviews == nil, number: numbers.reviewModel, disabled: busy)
                     }
                 }
             }

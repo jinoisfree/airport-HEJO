@@ -63,15 +63,18 @@ ORDER = {"op": "order", "title": "날씨 도구", "target": "tool", "beneficiary
 def test_schema_op_set_is_exactly_the_allowed_ops():
     assert TOOL_SCHEMA["name"] == "hejo_devroom"
     ops = TOOL_SCHEMA["parameters"]["properties"]["op"]["enum"]
-    assert ops == list(OPS) == ["order", "status", "read", "tell", "recommend", "library", "history", "propose"]
-    # 사용자가 카드로만 하는 일은 op로 없다
-    for banned in ("start", "begin", "answer", "question", "review", "push", "grant", "consent", "approve", "flow"):
+    assert ops == list(OPS) == ["order", "status", "read", "tell", "library", "history", "propose"]
+    # 사용자가 카드로만 하는 일과 개발 기본값은 op로 없다
+    for banned in ("start", "begin", "answer", "question", "review", "push", "grant", "consent", "approve", "flow",
+                   "recommend", "defaults", "settings"):
         assert banned not in ops
     assert TOOL_SCHEMA["parameters"]["additionalProperties"] is False
     assert "카드" in TOOL_SCHEMA["description"]
     # 인자로 작업·프로필·세션을 받지 않는다
     props = TOOL_SCHEMA["parameters"]["properties"]
     assert not {"job_id", "profile", "session", "session_id"} & set(props)
+    # 시작 방법을 정하는 인자도 없다
+    assert not {"method", "build", "reason", "start", "review"} & set(props)
     json.dumps(TOOL_SCHEMA, ensure_ascii=False)
 
 
@@ -92,10 +95,8 @@ def test_schema_op_set_is_exactly_the_allowed_ops():
     {**ORDER, "reasoning": "very high"},
     {"op": "read", "limit": 0}, {"op": "read", "limit": 51}, {"op": "read", "limit": True}, {"op": "read", "limit": "5"},
     {"op": "tell"}, {"op": "tell", "text": "  "}, {"op": "tell", "text": "x" * 4001},
-    {"op": "recommend", "method": "solo"},
-    {"op": "recommend", "method": "pair", "reason": "r"},
-    {"op": "recommend", "method": "solo", "reason": "r", "build": "triple"},
-    {"op": "recommend", "method": "solo", "reason": "x" * 1001},
+    {"op": "recommend", "method": "solo", "reason": "r"},  # 없앤 op
+    {**ORDER, "method": "solo"},
     {"op": "history", "query": 3}, {"op": "history", "query": "x" * 201},
     {"op": "propose", "kind": "push", "title": "t", "data": {}},
     {"op": "propose", "kind": "grant", "title": "t", "data": {"beneficiary": "nova", "task": "x"}},
@@ -117,9 +118,8 @@ def test_valid_optional_fields_and_defaults():
     assert validate({"op": "history"}) == ("history", {"query": None})
     op, a = validate({**ORDER, "beneficiary": None, "model": None, "reasoning": None})
     assert a["beneficiary"] is None and a["model"] is None and a["reasoning"] is None
-    _, a = validate({"op": "recommend", "method": "cross", "reason": "r", "build": None,
-                     "model": {"provider": "codex", "model": "gpt-example"}})
-    assert a["model"] == {"provider": "codex", "model": "gpt-example", "thinking": None} and a["build"] is None
+    _, a = validate({**ORDER, "model": {"provider": "codex", "model": "gpt-example"}})
+    assert a["model"] == {"provider": "codex", "model": "gpt-example", "thinking": None}
 
 
 # -- 신원 ------------------------------------------------------------------------------------------------------
@@ -215,8 +215,6 @@ def test_each_op_forwards_normalized_arguments():
         ({"op": "read"}, ("lead_read", (JOB,), {"limit": 20})),
         ({"op": "tell", "text": "테스트도 돌려 주세요"},
          ("lead_tell", (JOB, "테스트도 돌려 주세요", tell_key(SESSION, "테스트도 돌려 주세요")), {})),
-        ({"op": "recommend", "method": "parallel", "build": "single", "model": model, "reason": "작은 변경"},
-         ("lead_recommend", (JOB,), {"method": "parallel", "build": "single", "model": model, "reason": "작은 변경"})),
         ({"op": "library"}, ("lead_library", ("local",), {})),
         ({"op": "history", "query": "날씨"}, ("lead_history", ("local",), {"query": "날씨"})),
         ({"op": "history"}, ("lead_history", ("local",), {"query": None})),

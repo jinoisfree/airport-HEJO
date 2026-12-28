@@ -100,6 +100,7 @@ enum SettingsSearch {
         case .ratingFeedback: ["답 평가 전달", "피드백"]
         case .headVoice: ["음성 통화", "목소리", "말투", "가벼운 모델", "먼저 인사하기", "통화 이어가기", "자동 끊기", "보이스", "GPT-Live"]
         case .studioDevices: ["AI 개발실 등록", "승인 기기", "기기 등록", "기기 해제", "푸시 승인"]
+        case .studioDefaults: ["AI 개발실 기본값", "진행 방식", "단독개발", "병렬개발", "교차개발", "계획 모델", "구현 모델", "검증 모델"]
         }
     }
 }

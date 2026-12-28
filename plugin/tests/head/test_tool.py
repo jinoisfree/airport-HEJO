@@ -170,6 +170,21 @@ class World:
         return int(self.store.scalar("SELECT COUNT(*) FROM messages"))
 
 
+def running(w: World, message_id: str, **values) -> str:
+    """헤드가 그 글에 답하기 시작한다. 실제 엔진처럼 전달에 쓰는 중인 답 메시지를 단다."""
+    w.store.run("UPDATE deliveries SET state = 'done' WHERE state = 'running'")
+    w.delivery = w.seed.delivery(message_id, w.ts)
+    reply = w.seed.agent(w.t_head, "hera", "", state="streaming")
+    w.store.run("UPDATE messages SET delivery_id = ? WHERE id = ?", (w.delivery, reply))
+    turn(w, reply_message_id=reply, **values)
+    return w.delivery
+
+
+def turn(w: World, **values) -> None:
+    """지금 답하고 있는 전달의 값을 바꾼다."""
+    w.store.run(f"UPDATE deliveries SET {', '.join(f'{k} = ?' for k in values)} WHERE id = ?", (*values.values(), w.delivery))
+
+
 @pytest.fixture
 def w(mem, seed, store) -> World:
     return World(mem, seed, store)

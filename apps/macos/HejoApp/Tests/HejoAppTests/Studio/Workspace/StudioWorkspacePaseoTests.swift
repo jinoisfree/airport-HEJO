@@ -229,6 +229,27 @@ struct StudioWorkspacePaseoTests {
         #expect(model.error == StudioWorkspaceModel.message(F.refused))
     }
 
+    /// 기본값을 읽지 못해도 카드로 시작할 수 있으므로 화면 오류로 올리지 않는다.
+    @Test func startDefaultsFailureIsNotAScreenError() async {
+        let fake = FakeStudioSessionClient()
+        let (model, _) = await make(fake, jobs: [F.paseo("p")])
+        #expect(await model.startDefaults() == nil && model.error == nil)
+        await fake.setDefaults(FlowFixture.defaults("parallel"))
+        #expect(await model.startDefaults() == FlowFixture.defaults("parallel"))
+    }
+
+    /// 시작 카드는 값만 읽는다. 모델 목록(choices)은 서버가 몇 초 걸려 읽는 것이라 청하지 않는다.
+    @Test func startDefaultsAskTheServerForValuesOnly() async throws {
+        let h = await TerminalHarness.make()
+        defer { h.cleanup() }
+        let plugin = try #require(h.model.pluginClient)
+        let example = try ConsentFixtures.example("studio-defaults-get-ok")
+        h.server.plugin("GET", "/studio/defaults", .ok(try ConsentFixtures.text(example.response)))
+        let model = StudioWorkspaceModel(client: SettingsStudioSessionClient(resolve: { plugin }))
+        #expect(await model.startDefaults() == FlowFixture.defaults("parallel"))
+        #expect(h.server.sent("GET", "/studio/defaults").map(\.query) == [[:]])
+    }
+
     @Test func answerSendsOneKindAndUpdatesJob() async throws {
         let fake = FakeStudioSessionClient()
         let (model, _) = await make(fake, jobs: [F.paseo("p", revision: 2, questions: [F.question()])])

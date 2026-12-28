@@ -75,6 +75,22 @@ extension PluginClient {
             path: studioPath(profile, "connections"),
             body: Body(service: service, scopes: scopes, revision: revision, consent: consent))
     }
+    /// 서버가 모델 목록을 Paseo에서 새로 읽는다(최대 60초). 그 답을 기다린다.
+    static let studioDefaultsTimeout: TimeInterval = 60
+    /// choices면 고를 수 있는 모델 목록까지 읽는다. 몇 초 걸릴 수 있어 고르는 화면만 쓴다.
+    public func studioDefaults(choices: Bool = false) async throws -> StudioDevDefaults {
+        try await core.getJSON(StudioDevDefaults.self, path: "/studio/defaults", query: choices ? [("choices", "true")] : [],
+                               timeout: choices ? Self.studioDefaultsTimeout : HTTPCore.requestTimeout)
+    }
+    /// 읽어 둔 기본값(`current`)에서 `values`로 바꾼다. 달라진 항목만 보내고 새 전체 값을 받는다.
+    /// 그사이 바뀌었으면 409, 쓸 수 없는 값이면 400, 모델 목록을 읽지 못하면 503이고 어느 쪽도 저장되지 않는다.
+    public func changeStudioDefaults(from current: StudioDevDefaults,
+                                     to values: StudioDevDefaults.Values) async throws -> StudioDevDefaults {
+        struct Body: Encodable { let revision: Int; let values: StudioDevDefaultsChange }
+        return try await core.sendJSON(StudioDevDefaults.self, method: "PUT", path: "/studio/defaults",
+            body: Body(revision: current.revision, values: StudioDevDefaultsChange(before: current.values, after: values)),
+            timeout: Self.studioDefaultsTimeout)
+    }
 }
 
 // MARK: - 개발 작업 (/studio/jobs)
@@ -143,8 +159,6 @@ public struct StudioDevJob: Codable, Sendable, Hashable, Identifiable {
     public let lead: StudioDevLead?
     /// 사용자 결정이 필요한 것: start, question, review, push 또는 nil.
     public let attention: String?
-    /// 팀장 추천(시작 카드가 미리 고를 뿐 사용자가 눌러야 시작한다).
-    public let recommendation: StudioDevRecommendation?
     /// 팀장 제안(grant 등록·부여, trial 시험 과제).
     public let proposals: [StudioDevProposal]
     /// 보관 여부. 응답에 필드가 없으면(이전 서버) nil이다.
@@ -161,7 +175,7 @@ public struct StudioDevJob: Codable, Sendable, Hashable, Identifiable {
     enum CodingKeys: String, CodingKey {
         case jobID = "job_id", requestID = "request_id", revision, developer, beneficiary, target, title, preview, state
         case busy, completed, finished, capabilities, model, reasoning, models, usage, session, workflow, mode
-        case topicID = "topic_id", access, scope, runtime, flow, flowNote = "flow_note", questions, lead, attention, recommendation, proposals
+        case topicID = "topic_id", access, scope, runtime, flow, flowNote = "flow_note", questions, lead, attention, proposals
         case archived, tabs
         case updatedAt = "updated_at"
     }
@@ -190,7 +204,6 @@ public struct StudioDevJob: Codable, Sendable, Hashable, Identifiable {
         questions = try v.decodeIfPresent([StudioDevQuestionRequest].self, forKey: .questions) ?? []
         lead = try v.decodeIfPresent(StudioDevLead.self, forKey: .lead)
         attention = try v.decodeIfPresent(String.self, forKey: .attention)
-        recommendation = try v.decodeIfPresent(StudioDevRecommendation.self, forKey: .recommendation)
         proposals = try v.decodeIfPresent([StudioDevProposal].self, forKey: .proposals) ?? []
         archived = try v.decodeIfPresent(Bool.self, forKey: .archived)
         tabs = try v.decodeIfPresent([StudioDevTab].self, forKey: .tabs)
@@ -209,8 +222,7 @@ public struct StudioDevJob: Codable, Sendable, Hashable, Identifiable {
         try v.encode(access, forKey: .access); try v.encode(scope, forKey: .scope)
         try v.encode(runtime, forKey: .runtime); try v.encode(flow, forKey: .flow); try v.encode(flowNote, forKey: .flowNote)
         try v.encode(questions, forKey: .questions); try v.encode(lead, forKey: .lead)
-        try v.encode(attention, forKey: .attention); try v.encode(recommendation, forKey: .recommendation)
-        try v.encode(proposals, forKey: .proposals)
+        try v.encode(attention, forKey: .attention); try v.encode(proposals, forKey: .proposals)
         // 이전 서버 응답에는 없는 칸이라 값이 있을 때만 싣는다.
         try v.encodeIfPresent(archived, forKey: .archived); try v.encodeIfPresent(tabs, forKey: .tabs)
         if finished { try v.encode(true, forKey: .finished) }
@@ -225,22 +237,76 @@ public struct StudioDevLead: Codable, Sendable, Hashable {
     enum CodingKeys: String, CodingKey { case profile, displayName = "display_name" }
     public init(profile: String, displayName: String) { self.profile = profile; self.displayName = displayName }
 }
-public struct StudioDevRecommendation: Codable, Sendable, Hashable {
-    public let method: String
-    public let build: String?
-    public let model: StudioDevWorker?
-    public let reason: String
-    public func encode(to encoder: Encoder) throws {
-        var v = encoder.container(keyedBy: CodingKeys.self)
-        try v.encode(method, forKey: .method); try v.encode(build, forKey: .build); try v.encode(model, forKey: .model)
-        try v.encode(reason, forKey: .reason)
-    }
-}
 /// kind는 grant 또는 trial, state는 open, accepted, dismissed.
 public struct StudioDevProposal: Codable, Sendable, Hashable, Identifiable {
     public let id, kind, state, title: String
     public let data: [String: JSONValue]
     public var isOpen: Bool { state == "open" }
+}
+
+// MARK: - 개발 기본값(계약 "개발 기본값" 문단)
+
+/// 서버마다 하나인 개발 기본값. 설정 칸과 시작 카드의 처음 값이 쓴다.
+public struct StudioDevDefaults: Codable, Sendable, Hashable {
+    /// 계획 모델. 제공자는 Claude로 고정이라 싣지 않는다.
+    public struct Plan: Codable, Sendable, Hashable {
+        public let model: String
+        public let thinking: String?
+        public init(model: String, thinking: String?) { self.model = model; self.thinking = thinking }
+        public func encode(to encoder: Encoder) throws {
+            var v = encoder.container(keyedBy: CodingKeys.self)
+            try v.encode(model, forKey: .model); try v.encode(thinking, forKey: .thinking)
+        }
+    }
+    public struct Values: Codable, Sendable, Hashable {
+        /// solo, parallel, cross.
+        public var method: String
+        /// cross일 때 single 또는 parallel, 아니면 nil.
+        public var build: String?
+        public var plan: Plan
+        /// solo는 쓰지 않지만 값은 남아 있다.
+        public var implement: StudioDevWorker
+        /// nil은 검증 끔이다.
+        public var review: StudioDevWorker?
+        enum CodingKeys: String, CodingKey { case method, build, plan, implement, review }
+        public init(method: String, build: String?, plan: Plan, implement: StudioDevWorker, review: StudioDevWorker?) {
+            self.method = method; self.build = build; self.plan = plan; self.implement = implement; self.review = review
+        }
+        public func encode(to encoder: Encoder) throws {
+            var v = encoder.container(keyedBy: CodingKeys.self)
+            try v.encode(method, forKey: .method); try v.encode(build, forKey: .build); try v.encode(plan, forKey: .plan)
+            try v.encode(implement, forKey: .implement); try v.encode(review, forKey: .review)
+        }
+    }
+    /// 한 제공자의 실제 모델 목록. 읽지 못했으면 목록이 비고 error에 까닭이 있다.
+    public struct Choice: Codable, Sendable, Hashable {
+        public let provider: String
+        public let models: [StudioDevFlowModel]
+        public let error: String?
+        public func encode(to encoder: Encoder) throws {
+            var v = encoder.container(keyedBy: CodingKeys.self)
+            try v.encode(provider, forKey: .provider); try v.encode(models, forKey: .models); try v.encode(error, forKey: .error)
+        }
+    }
+    public let values: Values
+    public let revision: Int
+    /// `studioDefaults(choices: true)`로 읽었을 때만 있다.
+    public let choices: [Choice]?
+    public init(values: Values, revision: Int, choices: [Choice]? = nil) {
+        self.values = values; self.revision = revision; self.choices = choices
+    }
+}
+/// 바꾸는 요청의 `values`. 달라진 항목만 싣는다: 없앤 build·review는 null이고, 그대로인 항목은 키가 없다.
+private struct StudioDevDefaultsChange: Encodable {
+    let before, after: StudioDevDefaults.Values
+    func encode(to encoder: Encoder) throws {
+        var v = encoder.container(keyedBy: StudioDevDefaults.Values.CodingKeys.self)
+        if after.method != before.method { try v.encode(after.method, forKey: .method) }
+        if after.build != before.build { try v.encode(after.build, forKey: .build) }
+        if after.plan != before.plan { try v.encode(after.plan, forKey: .plan) }
+        if after.implement != before.implement { try v.encode(after.implement, forKey: .implement) }
+        if after.review != before.review { try v.encode(after.review, forKey: .review) }
+    }
 }
 
 // MARK: - Paseo 개발 흐름(계약 "Paseo 개발 흐름" 문단). 값은 플러그인 상태를 옮긴 것이고 앱은 모르는 값을 무시한다.

@@ -26,6 +26,9 @@ class ChatPort(Protocol):
                    head_topic_id: str | None, head_message_id: str | None) -> None:
         """끝남 알림을 보내고, 헤드가 맡긴 일이면 그 답을 헤드에게 보고하게 잇는다. 실패하면 예외이고 같은 id로 다시 불러도 하나다."""
 
+    def notice(self, topic_id: str, key: str, text: str) -> str | None:
+        """헤드 대화에 안내 글을 넣고 글 id를 준다. key마다 한 번만 들어가고 헤드의 차례를 만들지 않는다. 넣을 곳이 없으면 None이다."""
+
     def interrupt(self, topic_id: str, developer: str) -> None:
         """진행 중인 답만 멈춘다."""
 

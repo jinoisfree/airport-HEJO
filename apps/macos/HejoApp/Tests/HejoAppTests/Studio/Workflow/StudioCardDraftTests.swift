@@ -307,6 +307,31 @@ import Testing
         #expect(await chat.settle { chat.has("studio.flow.start.cancel") })
     }
 
+    /// 바꾼 카드는 다시 올라와도 개발 기본값으로 돌아가지 않는다.
+    @Test func changedStartCardKeepsItsDraftOverDefaults() async throws {
+        let job = HostedStudioChatTests.leadJob()
+        let chat = await HostedStudioChatTests.Host(hosted: true, job: job) { fake in
+            await fake.setDefaults(FlowFixture.defaults("cross", build: "single"))
+            await fake.scriptStatus("L", .success(F.richStatus(job, [
+                Item(seq: 1, kind: "card", actor: "system", summary: "시작 선택", card: F.card("mode-picker"))
+            ])))
+        }
+        defer { chat.close() }
+        try #require(await chat.settle { chat.has("studio.flow.start.build") })
+        #expect(chat.workspace.cardDrafts.isEmpty)                              // 기본값을 채운 것은 초안이 아니다
+        for _ in 0..<5 where chat.has("studio.flow.start.build") {
+            let solo = try #require(chat.nodes.first { $0.identifier == "studio.flow.start.method.solo" })
+            await RowInteraction.click(chat.window, AXNode(element: solo.element))
+            await chat.settle { !chat.has("studio.flow.start.build") }
+        }
+        await chat.workspace.selectTab("s2")
+        #expect(await chat.settle { !chat.has("studio.flow.start.begin") })
+        await chat.workspace.selectTab(StudioWorkspaceModel.leadTabID)
+        #expect(await chat.settle { chat.has("studio.flow.start.cancel") })
+        #expect(!chat.has("studio.flow.start.build"))
+        #expect(await chat.fake.count("defaults") == 1)
+    }
+
     @Test func questionCardShowsDraftAfterTabRoundTrip() async throws {
         let job = F.workspaceJob("w", tabs: StudioWorkspaceTabTests.threeTabs, questions: [F.question()])
         let chat = await HostedStudioChatTests.Host(hosted: true, job: job)

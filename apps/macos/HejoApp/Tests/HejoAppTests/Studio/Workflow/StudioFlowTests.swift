@@ -15,7 +15,18 @@ final class FakeFlowActions: StudioFlowActions {
     var result: StudioDevFlowResult? = FlowFixture.decode(StudioDevFlowResult.self, #"{"ok":true,"detail":"처리했습니다."}"#)
     var models: [String: StudioDevFlowOptions] = [:]
     var reviewOptions: StudioDevFlowOptions?
+    /// 개발 기본값. nil이면 읽지 못한 것이다.
+    var defaults: StudioDevDefaults.Values?
+    /// 있으면 열릴 때까지 기본값을 붙잡는다.
+    var defaultsGate: StudioGate?
+    /// 기본값을 돌려준 횟수.
+    var defaultsRead = 0
 
+    func startDefaults() async -> StudioDevDefaults.Values? {
+        await defaultsGate?.wait()
+        defaultsRead += 1
+        return defaults
+    }
     func flow(_ action: String, input: [String: JSONValue]) async -> StudioDevFlowResult? {
         flows.append((action, input)); return result
     }
@@ -60,8 +71,7 @@ enum FlowFixture {
         """)
     }
 
-    static func job(_ flow: StudioDevFlow?, recommendation: String = "null", proposals: String = "[]",
-                    attention: String = "null") -> StudioDevJob {
+    static func job(_ flow: StudioDevFlow?, proposals: String = "[]", attention: String = "null") -> StudioDevJob {
         let flowJSON = flow.map { String(decoding: try! JSONEncoder().encode($0), as: UTF8.self) } ?? "null"
         return decode(StudioDevJob.self, """
         {"job_id":"job_example_1","request_id":"req_example_1","revision":1,"developer":"dev","beneficiary":"helper",
@@ -69,15 +79,25 @@ enum FlowFixture {
          "capabilities":["status","flow","flow_options","question"],"model":"claude-model-example","reasoning":null,"models":[],
          "usage":null,"session":"ses_example_1","workflow":"wf_example_1","mode":"develop","topic_id":null,
          "access":"approve","runtime":"paseo","flow":\(flowJSON),"flow_note":null,"questions":[],
-         "recommendation":\(recommendation),"proposals":\(proposals),"attention":\(attention),"updated_at":"2026-01-01T00:00:00Z"}
+         "proposals":\(proposals),"attention":\(attention),"updated_at":"2026-01-01T00:00:00Z"}
         """)
     }
 
-    static func recommendation(method: String, build: String? = nil, model: String = "null", reason: String = "작은 작업입니다.") -> StudioDevRecommendation {
-        decode(StudioDevRecommendation.self, """
-        {"method":"\(method)","build":\(build.map { "\"\($0)\"" } ?? "null"),"model":\(model),"reason":"\(reason)"}
-        """)
+    /// 개발 기본값. 구현과 검증의 처음 값은 계약 예시(studio-defaults-get-ok.json)와 같다.
+    static func defaults(_ method: String, build: String? = nil,
+                         implement: StudioDevWorker = .init(provider: "claude", model: "model-example", thinking: "medium"),
+                         review: StudioDevWorker? = .init(provider: "codex", model: "model-example-2", thinking: "high")) -> StudioDevDefaults.Values {
+        .init(method: method, build: build, plan: .init(model: "model-example", thinking: "high"), implement: implement, review: review)
     }
+    static let defaultModels = decode(StudioDevFlowOptions.self, """
+    {"models":[{"id":"model-example","label":"Model Example","is_default":true,
+      "thinking":[{"id":"low","label":"Low","is_default":false},{"id":"medium","label":"Medium","is_default":true}]}],"error":null}
+    """)
+    /// 계약 예시의 검증 모델이 있는 검증 후보.
+    static let defaultReviews = decode(StudioDevFlowOptions.self, """
+    {"providers":[{"provider":"codex","mode":"read-only","reason":null,"models":[
+      {"id":"model-example-2","label":"Model Example 2","is_default":true,"thinking":[{"id":"high","label":"High","is_default":true}]}]}]}
+    """)
 
     static let grantJSON = #"{"id":"prop_grant","kind":"grant","state":"open","title":"helper에게 도구 등록·부여","data":{"beneficiary":"helper","target":"tool","summary":"엑셀 분석 도구"}}"#
     static let trialJSON = #"{"id":"prop_trial","kind":"trial","state":"open","title":"helper에게 시험 과제 보내기","data":{"beneficiary":"helper","task":"시트 목록을 알려 줘"}}"#
@@ -408,8 +428,7 @@ enum FlowFixture {
     @Test func leadViewsRenderWithoutSending() {
         let fake = FakeFlowActions()
         let accepted = F.grantJSON.replacingOccurrences(of: #""state":"open""#, with: #""state":"accepted""#)
-        let job = F.job(F.flow(), recommendation: #"{"method":"cross","build":"single","model":{"provider":"codex","model":"model-example","thinking":"medium"},"reason":"검증이 필요합니다."}"#,
-                        proposals: "[\(accepted),\(F.trialJSON)]", attention: #""start""#)
+        let job = F.job(F.flow(), proposals: "[\(accepted),\(F.trialJSON)]", attention: #""start""#)
         let cards: [StudioDevCard] = [
             .init(kind: "mode-picker", id: "c1", data: [:]),
             .init(kind: "proposal", id: "p1", data: ["proposal_id": .string("prop_grant")]),
@@ -429,48 +448,47 @@ enum FlowFixture {
 @Suite struct StudioWorkflowLeadTests {
     typealias F = FlowFixture
 
-    @Test func noRecommendationStartsEmpty() {
-        let draft = StudioStartDraft.initial(scope: "범위", recommendation: nil)
-        #expect(draft == StudioStartDraft(scope: "범위"))
+    // MARK: 시작 카드의 처음 값(개발 기본값)
+
+    @Test func withoutDefaultsTheUserPicksFromTheMethod() {
+        #expect(StudioStartDraft.initial(scope: "범위", defaults: nil) == StudioStartDraft(scope: "범위"))
     }
 
-    @Test func soloRecommendationPicksMethodOnly() {
-        let draft = StudioStartDraft.initial(scope: "범위", recommendation: F.recommendation(method: "solo",
-            model: #"{"provider":"codex","model":"model-example","thinking":"medium"}"#))
-        #expect(draft.method == "solo" && draft.provider == nil && draft.model == nil && draft.build == nil)
-        #expect(draft.input(nil, nil)?["method"] == .string("solo"))     // 사용자가 누르면 바로 시작할 수 있다
+    @Test func contractExampleFillsEveryBoxOfParallelDevelopment() throws {
+        let example = try ConsentFixtures.example("studio-defaults-get-ok")
+        let defaults = F.decode(StudioDevDefaults.self, try ConsentFixtures.text(example.response)).values
+        let draft = StudioStartDraft.initial(scope: "범위", defaults: defaults)
+        #expect(draft.input(F.catalog("claude"), F.defaultReviews.providers) == [
+            "method": .string("parallel"), "build": .null, "placement": .string("wait"), "scope": .string("범위"),
+            "model": .object(["provider": .string("claude"), "model": .string("model-example"), "thinking": .string("medium")]),
+            "review": .object(["provider": .string("codex"), "model": .string("model-example-2"), "thinking": .string("high")]),
+        ])
     }
 
-    @Test func crossRecommendationPicksBuildProviderModelButNotReviewOrPlacement() {
-        let draft = StudioStartDraft.initial(scope: "범위", recommendation: F.recommendation(method: "cross", build: "parallel",
-            model: #"{"provider":"codex","model":"model-example","thinking":"medium"}"#))
-        #expect(draft.method == "cross" && draft.build == "parallel" && draft.provider == "codex")
-        #expect(draft.model == StudioModelDraft(provider: "codex", model: "model-example", thinking: "medium"))
-        #expect(draft.modelValid(F.catalog("codex")))
-        #expect(draft.review.enabled == nil && draft.placement == nil)
-        #expect(draft.missing(F.catalog("codex"), F.reviews) == ["검증", "다른 작업과 겹칠 때"])
+    @Test func soloDefaultsIgnoreTheKeptWorkers() {
+        let draft = StudioStartDraft.initial(scope: "범위", defaults: F.defaults("solo"))
+        #expect(draft.input(nil, nil) == ["method": .string("solo"), "build": .null, "model": .null, "review": .null,
+                                          "placement": .string("wait"), "scope": .string("범위")])
     }
 
-    @Test func unknownValuesAreDropped() {
-        #expect(StudioStartDraft.initial(scope: "s", recommendation: F.recommendation(method: "magic")).method == nil)
-        let odd = StudioStartDraft.initial(scope: "s", recommendation: F.recommendation(method: "cross", build: "weird",
-            model: #"{"provider":"other","model":"m","thinking":null}"#))
-        #expect(odd.method == "cross" && odd.build == nil && odd.provider == nil && odd.model == nil)
-        // 모델 없는 병렬개발 추천은 칩을 누른 것처럼 세션 모델로 제품을 짐작한다.
-        let parallel = StudioStartDraft.initial(scope: "s", recommendation: F.recommendation(method: "parallel"), sessionModel: "claude-model-example")
-        #expect(parallel.provider == "claude" && parallel.model == nil)
-        // 추론이 없으면 사용자가 고르게 남긴다.
-        let noThinking = StudioStartDraft.initial(scope: "s", recommendation: F.recommendation(method: "parallel",
-            model: #"{"provider":"claude","model":"model-example","thinking":null}"#))
-        #expect(noThinking.model?.thinking == nil && !noThinking.modelValid(F.catalog("claude")))
+    /// 기본값에는 다른 작업과 겹칠 때의 방법이 없다. 그것만 사용자가 고른다.
+    @Test func crossDefaultsLeaveOnlyThePlacementToPick() {
+        let codex = StudioDevWorker(provider: "codex", model: "plain", thinking: "")
+        let draft = StudioStartDraft.initial(scope: "범위", defaults: F.defaults("cross", build: "single", implement: codex, review: nil))
+        #expect(draft.build == "single" && draft.review.enabled == false)
+        #expect(draft.missing(F.catalog("codex"), nil) == ["다른 작업과 겹칠 때"])
     }
 
-    @Test func recommendationLine() {
-        #expect(StudioLeadNames.recommendation(F.recommendation(method: "solo", reason: "작은 작업입니다."))
-                == "개발팀장 추천: 단독개발 — 작은 작업입니다.")
-        #expect(StudioLeadNames.recommendation(F.recommendation(method: "cross", build: "single",
-            model: #"{"provider":"claude","model":"m","thinking":"high"}"#, reason: " "))
-                == "개발팀장 추천: 교차개발 · 단일모델구현 · Claude Code · m · high")
+    /// 목록에 없는 모델이나 추론은 다른 것으로 바꾸지 않고 다시 고르게 한다.
+    @Test(arguments: [("gone", "medium"), ("model-example", "gone")])
+    func defaultsMissingFromTheListsAreLeftToPick(model: String, thinking: String) {
+        let defaults = F.defaults("parallel", implement: .init(provider: "claude", model: model, thinking: thinking))
+        let draft = StudioStartDraft.initial(scope: "범위", defaults: defaults)
+        #expect(draft.missing(F.catalog("claude"), F.defaultReviews.providers) == ["구현 모델"])
+        #expect(draft.input(F.catalog("claude"), F.defaultReviews.providers) == nil)
+        // 검증 후보(F.reviews)에 기본값의 검증 모델이 없다.
+        let review = StudioStartDraft.initial(scope: "범위", defaults: F.defaults("parallel"))
+        #expect(review.missing(F.catalog("claude"), F.reviews) == ["검증 모델"])
     }
 
     @Test func attentionLabels() {
@@ -574,22 +592,25 @@ enum FlowFixture {
     static let chosen = #"{"method":"solo","build":null,"model":null,"review":null,"placement":"wait"}"#
 
     /// 크기를 정해 둔 자리. 카드 높이가 바뀔 때 창이 따라 움직이면 누를 곳이 어긋난다.
-    private struct Slot: View {
+    fileprivate struct Slot: View {
+        static let size = CGSize(width: 600, height: 820)
         let job: StudioDevJob
         let actions: FakeFlowActions
         var body: some View {
-            StudioFlowStartCard(job: job, actions: actions, card: "c1").frame(width: 480, height: 640, alignment: .top)
+            StudioFlowStartCard(job: job, actions: actions, card: "c1").frame(width: Self.size.width, height: Self.size.height, alignment: .top)
         }
     }
 
+    /// 실제 창에 띄운 시작 카드 하나. 따로 정하지 않으면 개발 기본값은 단독개발이다.
     @MainActor
-    private final class Card {
+    fileprivate final class Card {
         let fake = FakeFlowActions()
         let window: NSWindow
         private let host: NSHostingView<Slot>
 
-        init(_ job: StudioDevJob) throws {
-            window = RowInteraction.show(Slot(job: job, actions: fake), size: CGSize(width: 480, height: 640))
+        init(_ job: StudioDevJob, prepare: (FakeFlowActions) -> Void = { $0.defaults = FlowFixture.defaults("solo") }) throws {
+            prepare(fake)
+            window = RowInteraction.show(Slot(job: job, actions: fake), size: Slot.size)
             host = try #require(window.contentView as? NSHostingView<Slot>)
         }
         func close() { RowInteraction.close(window) }
@@ -601,9 +622,15 @@ enum FlowFixture {
         var parts: Set<String> {
             Set(RowInteraction.nodes(window).compactMap(\.identifier).filter { $0.hasPrefix("studio.flow") })
         }
-        func shows(_ identifier: String) async -> Bool {
-            await waitFor { host.layoutSubtreeIfNeeded(); return parts.contains(identifier) }
+        /// 고른 칩의 식별자.
+        var picked: Set<String> { Set(RowInteraction.nodes(window).filter(\.isSelected).compactMap(\.identifier)) }
+        func enabled(_ identifier: String) -> Bool {
+            StudioViewLabels.nodes(window).first { $0.identifier == identifier }?.enabled == true
         }
+        func settles(_ condition: () -> Bool) async -> Bool {
+            await waitFor { host.layoutSubtreeIfNeeded(); return condition() }
+        }
+        func shows(_ identifier: String) async -> Bool { await settles { parts.contains(identifier) } }
         /// 부하로 누름이 유실되면 다시 누른다.
         func press(_ identifier: String, until done: () -> Bool) async throws {
             for _ in 0..<5 where !done() {
@@ -615,15 +642,16 @@ enum FlowFixture {
             }
             try #require(done())
         }
+        /// 시작 화면을 펴고 기본값이 채워지기를 기다린다.
         func expand() async throws {
             try #require(await shows(StudioFinishedStartTests.resume))
             try await press(StudioFinishedStartTests.resume) { parts.contains(StudioFinishedStartTests.begin) }
+            try #require(await shows("studio.flow.start.scope"))
         }
     }
 
     private static func job(_ progress: String, choice: String = "null", id: String = "job_example_1") -> StudioDevJob {
-        let job = F.job(F.flow(progress: progress, choice: choice),
-                        recommendation: #"{"method":"solo","build":null,"model":null,"reason":"작은 작업입니다."}"#)
+        let job = F.job(F.flow(progress: progress, choice: choice))
         // swiftlint:disable:next force_try
         let json = String(decoding: try! JSONEncoder().encode(job), as: UTF8.self)
         return F.decode(StudioDevJob.self, json.replacingOccurrences(of: "job_example_1", with: id))
@@ -699,6 +727,113 @@ enum FlowFixture {
     }
 }
 
+/// 시작 카드의 처음 값은 개발 기본값이다. 실제 창에 띄워 보이는 것과 누른 결과를 본다.
+@MainActor
+@Suite(.serialized, .oneWindow) struct StudioStartDefaultsTests {
+    typealias F = FlowFixture
+    private typealias Card = StudioFinishedStartTests.Card
+    static let start = "studio.flow.start.", begin = start + "begin", note = start + "defaults"
+    static let scope = JSONValue.string("엑셀 파일을 분석하는 도구를 만들어 줘")
+
+    private static func fill(_ fake: FakeFlowActions) {
+        fake.defaults = F.defaults("parallel")
+        fake.models["claude"] = F.defaultModels
+        fake.reviewOptions = F.defaultReviews
+    }
+
+    @Test func defaultsAreShownAndOneClickStartsWithThem() async throws {
+        let card = try Card(F.job(F.flow()), prepare: Self.fill)
+        defer { card.close() }
+        try #require(await card.settles { card.enabled(Self.begin) }, "\(card.texts)")
+        #expect(card.picked == [Self.start + "method.parallel", Self.start + "provider.claude", Self.start + "model.model-example",
+                                Self.start + "thinking.medium", "studio.flow.review.on", "studio.flow.review.provider.codex",
+                                "studio.flow.review.model.model-example-2", "studio.flow.review.thinking.high"])
+        #expect(!card.parts.contains(Self.note))
+        #expect(card.fake.flows.isEmpty && card.fake.defaultsRead == 1)          // 채우기만으로는 시작하지 않는다
+
+        try await card.press(Self.begin) { !card.fake.flows.isEmpty }
+        #expect(await card.shows(Self.start + "saved"))
+        #expect(card.fake.flows.map(\.action) == ["begin_development"])
+        #expect(card.fake.flows.first?.input == [
+            "method": .string("parallel"), "build": .null, "placement": .string("wait"), "scope": Self.scope,
+            "model": .object(["provider": .string("claude"), "model": .string("model-example"), "thinking": .string("medium")]),
+            "review": .object(["provider": .string("codex"), "model": .string("model-example-2"), "thinking": .string("high")]),
+        ])
+    }
+
+    @Test func lateDefaultsDoNotReplaceWhatTheUserPicked() async throws {
+        let gate = StudioGate()
+        let card = try Card(F.job(F.flow())) { Self.fill($0); $0.defaultsGate = gate }
+        defer { card.close() }
+        try #require(await card.shows(Self.note))
+        #expect(card.texts.contains("개발 기본값을 불러오는 중…") && card.picked.isEmpty)
+        try await card.press(Self.start + "method.solo") { card.picked == [Self.start + "method.solo"] }
+        #expect(!card.parts.contains(Self.note))
+
+        await gate.open()
+        try #require(await card.settles { card.fake.defaultsRead == 1 })
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(await card.settles { card.picked == [Self.start + "method.solo"] })
+        try await card.press(Self.begin) { !card.fake.flows.isEmpty }
+        #expect(card.fake.flows.first?.input["method"] == .string("solo"))
+    }
+
+    @Test func cardStartsWithoutDefaults() async throws {
+        let card = try Card(F.job(F.flow())) { _ in }
+        defer { card.close() }
+        #expect(await card.settles { card.texts.contains("개발 기본값을 불러오지 못했어요. 직접 골라 시작할 수 있어요.") })
+        #expect(card.picked.isEmpty && !card.enabled(Self.begin))
+        try await card.press(Self.start + "method.solo") { card.enabled(Self.begin) }
+        try await card.press(Self.begin) { !card.fake.flows.isEmpty }
+        #expect(card.fake.flows.first?.input["method"] == .string("solo"))
+    }
+
+    @Test func modelMissingFromTheListIsLeftToPickAndTheRestStays() async throws {
+        let card = try Card(F.job(F.flow())) {
+            Self.fill($0)
+            $0.defaults = F.defaults("parallel", implement: .init(provider: "claude", model: "gone", thinking: "medium"))
+        }
+        defer { card.close() }
+        try #require(await card.settles { card.texts.contains("먼저 고를 것: 구현 모델") }, "\(card.texts)")
+        #expect(!card.enabled(Self.begin) && !card.picked.contains { $0.hasPrefix(Self.start + "model.") })
+        try await card.press(Self.start + "model.model-example") { card.parts.contains(Self.start + "thinking.low") }
+        try await card.press(Self.start + "thinking.low") { card.enabled(Self.begin) }
+        try await card.press(Self.begin) { !card.fake.flows.isEmpty }
+        let input = try #require(card.fake.flows.first?.input)
+        #expect(input["model"] == .object(["provider": .string("claude"), "model": .string("model-example"), "thinking": .string("low")]))
+        #expect(input["review"] == .object(["provider": .string("codex"), "model": .string("model-example-2"), "thinking": .string("high")]))
+    }
+
+    /// 기본값이 검증을 켜므로, 검증 후보를 한 번 읽지 못한 것으로 막히면 안 된다.
+    @Test func failedReviewListCanBeReadAgain() async throws {
+        let card = try Card(F.job(F.flow())) { Self.fill($0); $0.reviewOptions = nil }
+        defer { card.close() }
+        try #require(await card.shows("studio.flow.review.retry"))
+        #expect(!card.enabled(Self.begin) && !card.texts.contains("검증 후보를 불러오는 중…"), "\(card.texts)")
+        card.fake.reviewOptions = F.defaultReviews
+        try await card.press("studio.flow.review.retry") { card.enabled(Self.begin) }
+        #expect(!card.parts.contains("studio.flow.review.retry"))
+    }
+
+    /// 헤드가 맡긴 개발은 서버가 시작한다. 열려 있던 시작 화면은 시작한 값으로 바뀐다.
+    @Test func startByTheServerReplacesTheOpenForm() async throws {
+        let card = try Card(F.job(F.flow()), prepare: Self.fill)
+        defer { card.close() }
+        try #require(await card.settles { card.enabled(Self.begin) })
+        card.update(F.job(F.flow(mode: "federated", method: "parallel", choice: """
+        {"method":"parallel","build":null,"model":{"provider":"claude","model":"model-example","thinking":"medium"},
+         "review":{"provider":"codex","model":"model-example-2","thinking":"high"},"placement":"wait"}
+        """)))
+        #expect(await card.shows(Self.start + "saved"))
+        #expect(!card.parts.contains(Self.begin))
+        let texts = card.texts
+        for text in ["병렬개발 · 시작 설정", "하위 에이전트 · Claude Code · model-example · medium", "계획 검증 · Codex · model-example-2 · high"] {
+            #expect(texts.contains(text), "\(text) 없음: \(texts)")
+        }
+        #expect(card.fake.flows.isEmpty)
+    }
+}
+
 /// T-A11(REQ-5): 계약 12 시작 화면의 '개발 시작'은 flow.start.wait(이전 카드용 판정)를 보지 않는다.
 @MainActor
 @Suite struct StudioFlowStartButtonTests {
@@ -708,7 +843,7 @@ enum FlowFixture {
     @Test func startButtonIgnoresWaitSendsOnceAndRetriesAfterRejection() async throws {
         let fake = FakeFlowActions()
         let flow = F.flow(wait: [Self.alreadyStarted])
-        let draft = StudioStartDraft.initial(scope: flow.start.scope, recommendation: F.recommendation(method: "solo"))
+        let draft = StudioStartDraft.initial(scope: flow.start.scope, defaults: F.defaults("solo"))
         #expect(StudioStartBegin.enabled(draft, nil, nil, busy: false))      // 앞 상자를 다 골랐으면 wait와 무관하게 켜진다
         #expect(!StudioStartBegin.enabled(draft, nil, nil, busy: true))
         #expect(!StudioStartBegin.enabled(StudioStartDraft(scope: flow.start.scope), nil, nil, busy: false))

@@ -87,8 +87,9 @@ class Paseo:
             id=f"push_{sid}", workflowId=one.raw["id"], epoch=1, state="pushed", targets=targets))
 
     def catalog(self):
-        return [dict(id="model-example", label="Model Example", reasoning=[dict(id="medium", label="Medium")],
-                     default_reasoning="medium")]
+        """개발 기본값의 계획 모델과 시험이 고르는 모델."""
+        return [dict(id=model, label=model, reasoning=[dict(id=level, label=level) for level in ("medium", "high")],
+                     default_reasoning="medium") for model in ("claude-opus-5-6", "model-example")]
 
     def ensure_workspace_session(self, request_id, *, cwd, title, model, reasoning, prompt, message_id, images=None):
         new = request_id not in self.created
@@ -107,6 +108,10 @@ class Paseo:
         self.run(session)
 
     def flow_invoke(self, method, payload):
+        if method == "workflow.models":
+            model = {"claude": "claude-opus-5-6", "codex": "gpt-6.3-astra"}[payload["provider"]]
+            return {"models": [{"id": model, "label": model, "thinkingOptions": [
+                {"id": level, "label": level} for level in ("medium", "high")]}]}
         for one in self.sessions.values():
             if one.raw["id"] == payload.get("id"):
                 self.run(one.id)

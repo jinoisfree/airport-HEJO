@@ -1254,6 +1254,9 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
         }
     }
 
+    /// 시작 카드의 처음 값. 읽지 못해도 카드로 시작할 수 있어 화면 오류로 올리지 않고 카드가 알린다.
+    func startDefaults() async -> StudioDevDefaults.Values? { try? await client.defaults().values }
+
     /// 세션의 질문·권한 요청에 답한다. answers와 actionID 중 하나만 보낸다.
     func answer(questionID: String, answers: [String: String]?, actionID: String?) async -> Bool {
         guard let job = selectedJob else { return false }

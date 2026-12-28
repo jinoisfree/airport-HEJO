@@ -241,26 +241,19 @@ struct StudioStartDraft: Equatable, Sendable {
         ]
     }
 
-    /// 시작 화면의 처음 값. 개발팀장 추천(job.recommendation)이 있으면 그 방식·구현 방식·제품·모델을 미리 고른다.
-    /// 화면은 사용자가 아무것도 바꾸지 않은 동안에만 이 값을 쓴다. 검증·겹칠 때 방법은 고르지 않고, 시작은 사용자가 누른다.
-    /// 모르는 값은 버린다(모르는 방식이면 추천 없이 시작한다).
-    static func initial(scope: String, recommendation: StudioDevRecommendation?, sessionModel: String? = nil) -> StudioStartDraft {
+    /// 시작 화면의 처음 값. 개발 기본값에서만 오고, 기본값이 없으면 사용자가 방식부터 고른다.
+    /// 기본값에 없는 '다른 작업과 겹칠 때'는 비워 둔다. 지금 목록에 없는 모델·추론은 고른 것으로 치지 않는다(modelValid, complete).
+    static func initial(scope: String, defaults: StudioDevDefaults.Values?) -> StudioStartDraft {
         var draft = StudioStartDraft(scope: scope)
-        guard let recommendation, StudioFlowNames.methods[recommendation.method] != nil else { return draft }
-        draft.choose(recommendation.method)
-        if recommendation.method == "cross", let build = recommendation.build, StudioFlowNames.builds[build] != nil {
-            draft.build = build
-        }
+        guard let defaults else { return draft }
+        draft.method = defaults.method
         guard draft.delegated else { return draft }
-        if let worker = recommendation.model, StudioFlowNames.providers[worker.provider] != nil {
-            draft.provider = worker.provider
-            if !worker.model.isEmpty {
-                draft.model = StudioModelDraft(provider: worker.provider, model: worker.model, thinking: worker.thinking)
-            }
-        } else if recommendation.method == "parallel" {
-            // 사용자가 병렬개발 칩을 누른 것과 같다.
-            draft.provider = guessProvider(model: sessionModel)
-        }
+        let implement = defaults.implement, review = defaults.review
+        draft.build = defaults.build
+        draft.provider = implement.provider
+        draft.model = StudioModelDraft(provider: implement.provider, model: implement.model, thinking: implement.thinking)
+        draft.review = StudioReviewDraft(enabled: review != nil, provider: review?.provider, model: review?.model ?? "",
+                                         thinking: review?.thinking)
         return draft
     }
 
@@ -580,15 +573,6 @@ enum StudioQuestionNames {
 // MARK: - 개발팀장(계약 "개발팀장과 외주")
 
 enum StudioLeadNames {
-    /// "개발팀장 추천: 단독개발 · Claude Code · 모델 · 추론 — 이유". 모델이 없으면 모델 부분을 뺀다.
-    static func recommendation(_ value: StudioDevRecommendation) -> String {
-        var head = StudioFlowNames.methods[value.method] ?? value.method
-        if value.method == "cross", let build = value.build, let name = StudioFlowNames.builds[build] { head += " · " + name }
-        if let model = value.model { head += " · " + StudioFlowNames.workerLabel(model) }
-        let reason = value.reason.trimmingCharacters(in: .whitespacesAndNewlines)
-        return "개발팀장 추천: " + head + (reason.isEmpty ? "" : " — " + reason)
-    }
-
     /// job.attention 값의 이름. 모르는 값은 nil(그리지 않는다).
     static let attentions: [String: String] = [
         "start": "시작 선택 필요", "question": "질문 답변 필요", "review": "검토 선택 필요", "push": "푸시 승인 대기",

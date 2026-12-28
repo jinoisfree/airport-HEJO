@@ -823,8 +823,11 @@ class DevP(Protocol):
         """`connect` 대신 `dev_*`로만 맡길 개발팀장인가. 개발실이 없거나 팀장이 지정되지 않았으면 거짓."""
         ...
     def jobs(self, head_topic_id: str) -> list[dict[str, Any]]: ...
-    def start(self, *, head_profile: str, head_topic_id: str, origin_key: str, title: str,
-              instruction: str) -> dict[str, Any]: ...
+    def start(self, *, head_profile: str, head_topic_id: str, origin_key: str, title: str, instruction: str,
+              start: bool | dict[str, Any] = True) -> dict[str, Any]:
+        """`start`: `True`는 개발 기본값, 객체는 이 개발에서만 바꿀 항목, `False`는 시작 카드. 내용은 개발 작업 서비스가 검사하고,
+        그 까닭으로 거절하면 상세의 `head`가 `start`다."""
+        ...
     def tell(self, *, head_profile: str, head_topic_id: str, origin_key: str, instruction: str,
              topic_id: str | None = None) -> dict[str, Any]: ...
 
@@ -974,7 +977,7 @@ class RelayP(Protocol):
 #   file_save   → {path, name?}  rows: [파일 행 하나]
 #   file_delete → {file_id}      rows: [{"file_id","status":"deleted"}]
 #   dev_list  → {}  rows: [{"topic_id","flight","title","state","attention","stage","status","hold":문장|null,"updated_at","linked":bool}]
-#   dev_start → {title, instruction}      rows: [{"topic_id","flight","title","created":bool}]
+#   dev_start → {title, instruction, start?}  rows: [{"topic_id","flight","title","created":bool,"start":시작할 값|null}]
 #   dev_tell  → {instruction, topic_id?}  rows: [{"topic_id","flight","title","reopened":bool}] (topic_id는 팀장 대화 주제)
 #   note    → rows: [{"memory_id","kind","line"}]
 #   forget  → rows: [{"memory_id","status":"removed"}]

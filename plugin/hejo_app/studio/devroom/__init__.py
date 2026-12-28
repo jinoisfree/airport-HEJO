@@ -3,7 +3,7 @@
 팀장(Hermes 직원)이 HEJO 개발실 대화에서 사용자와 이야기하며 개발을 Paseo 세션에 맡길 때 쓰는 도구 하나다.
 - 신원: 등록 프로필 = 호출 프로필 = 홈 프로필이고 핸들러의 session_id가 있어야 한다. 그 뒤 작업 서비스가
   (프로필, Hermes 세션)이 살아 있는 lead 작업의 팀장 대화인지 확인한다(`lead_job_for`). 인자로 작업·프로필·세션을 받지 않는다.
-- op는 발주·조회·전달·추천·제안뿐이다. 시작 선택·질문 답·검토 선택·푸시·부여·동의는 사용자가 카드로만 한다(op 없음).
+- op는 발주·조회·전달·제안뿐이다. 시작 선택·개발 기본값·질문 답·검토 선택·푸시·부여·동의는 사용자만 한다(op 없음).
 - 결과는 경로·저장소 주소·인증 정보·내부 id 없는 짧은 JSON 문자열이다. 실패는 `{"ok": false, "error": "..."}`.
 """
 
@@ -22,17 +22,14 @@ from ..development.jobs import SYNCING
 # 로컬 개발실 호출자의 서버 id(api.py의 Caller(server_id="local")와 같다).
 LOCAL_SERVER_ID = "local"
 
-OPS = ("order", "status", "read", "tell", "recommend", "library", "history", "propose")
+OPS = ("order", "status", "read", "tell", "library", "history", "propose")
 TARGETS = ("tool", "skill", "public")
-METHODS = ("solo", "parallel", "cross")
-BUILDS = ("single", "parallel")
 PROVIDERS = ("claude", "codex")
 PROPOSAL_KINDS = ("grant", "trial")
 
 TITLE_MAX = 120
 BRIEF_MAX = 8000
 TEXT_MAX = 4000
-REASON_MAX = 1000
 QUERY_MAX = 200
 SUMMARY_MAX = 1000
 TASK_MAX = 2000
@@ -45,7 +42,7 @@ _LEVEL = re.compile(r"^[A-Za-z0-9_-]{1,32}$")  # 추론 수준(예: low, high)
 
 _MODEL_SCHEMA = {
     "type": ["object", "null"], "additionalProperties": False, "required": ["provider", "model"],
-    "description": "Paseo 에이전트 모델. 모르면 생략하거나 null.",
+    "description": "order: 개발 세션의 모델. 사용자가 따로 말했을 때만 적습니다. 생략하면 개발 기본값입니다.",
     "properties": {
         "provider": {"type": "string", "enum": list(PROVIDERS)},
         "model": {"type": "string", "maxLength": 100},
@@ -58,13 +55,14 @@ TOOL_SCHEMA = {
     "description": (
         "HEJO 개발실의 개발팀장 도구입니다. 지금 사용자와 나누는 개발실 대화(작업 하나)에만 작용합니다. "
         "op별 용도: order=요청서를 정리해 이 작업의 Paseo 개발 세션을 한 번 만들어 발주(title, target tool|skill|public, "
-        "beneficiary=혜택 받을 직원 프로필, brief=요청서 전문, 선택 model·reasoning); status=진행 상태·흐름·대기 질문·최근 보고·"
+        "beneficiary=혜택 받을 직원 프로필, brief=요청서 전문, 선택 model·reasoning. 생략하면 개발 기본값을 쓰고, 헤드가 맡긴 개발은 "
+        "늘 사용자가 허락한 값을 씁니다); status=진행 상태·흐름·대기 질문·최근 보고·"
         "변경 파일·푸시 준비 여부 요약; read=최근 Paseo 기록(limit 1~50); tell=Paseo 세션에 메시지 보내기(text); "
-        "recommend=진행 방식(method solo|parallel|cross)·빌드(build single|parallel)·모델 추천과 이유(reason)를 시작 카드에 표시; "
         "library=라이브러리·부여 현황과 진행 중 작업(중복 확인용); history=지난 작업 이력(선택 query); "
         "propose=사용자에게 제안 카드 띄우기(kind grant=등록·부여 제안 data{beneficiary,target,summary}, "
         "kind trial=수혜 직원 시험 과제 제안 data{beneficiary,task}). "
-        "규칙: 개발 시작 선택, 질문 답, 계획·후속 검토 선택, 푸시, 부여·동의는 모두 사용자가 카드로 직접 합니다. "
+        "규칙: 헤드가 맡긴 개발은 발주하면 사용자의 개발 기본값으로 저절로 시작됩니다. 그 밖의 개발 시작 선택, 질문 답, 계획·후속 검토 선택, "
+        "푸시, 부여·동의는 모두 사용자가 카드로 직접 하고 개발 기본값도 사용자만 바꿉니다. "
         "이 도구로 대신하거나 tell로 Paseo에 대신 답하지 말고, 사용자에게 카드를 눌러 달라고 안내하세요. "
         "사용자 결정(시작 선택·질문·검토·푸시)을 기다리는 동안과 일시정지 중에는 tell이 거절됩니다. "
         "결과의 ok가 true일 때만 완료를 알리세요."
@@ -81,9 +79,6 @@ TOOL_SCHEMA = {
             "reasoning": {"type": ["string", "null"], "maxLength": 32, "description": "order: 추론 수준"},
             "limit": {"type": "integer", "minimum": READ_MIN, "maximum": READ_MAX, "description": "read: 가져올 기록 수(기본 20)"},
             "text": {"type": "string", "maxLength": TEXT_MAX, "description": "tell: Paseo 세션에 보낼 메시지"},
-            "method": {"type": "string", "enum": list(METHODS), "description": "recommend: 진행 방식"},
-            "build": {"type": ["string", "null"], "enum": [*BUILDS, None], "description": "recommend: 빌드 방식"},
-            "reason": {"type": "string", "maxLength": REASON_MAX, "description": "recommend: 추천 이유"},
             "query": {"type": ["string", "null"], "maxLength": QUERY_MAX, "description": "history: 찾을 말"},
             "kind": {"type": "string", "enum": list(PROPOSAL_KINDS), "description": "propose: 제안 종류"},
             "data": {"type": "object", "description": "propose: grant면 {beneficiary, target, summary}, trial이면 {beneficiary, task}"},
@@ -97,7 +92,6 @@ _FIELDS: dict[str, tuple[set[str], set[str]]] = {
     "status": (set(), set()),
     "read": (set(), {"limit"}),
     "tell": ({"text"}, set()),
-    "recommend": ({"method", "reason"}, {"build", "model"}),
     "library": (set(), set()),
     "history": (set(), {"query"}),
     "propose": ({"kind", "title", "data"}, set()),
@@ -196,14 +190,6 @@ def validate(args: Any) -> tuple[str, dict[str, Any]]:
         return op, {"limit": limit}
     if op == "tell":
         return op, {"text": _text(a["text"], "text", TEXT_MAX)}
-    if op == "recommend":
-        build = a.get("build")
-        if build is not None:
-            build = _enum(build, "build", BUILDS)
-        return op, {
-            "method": _enum(a["method"], "method", METHODS), "build": build,
-            "model": _model(a.get("model")), "reason": _text(a["reason"], "reason", REASON_MAX),
-        }
     if op == "history":
         return op, {"query": _opt_text(a.get("query"), "query", QUERY_MAX)}
     if op == "propose":
@@ -345,8 +331,6 @@ class DevroomOps:
             return jobs.lead_read(job, limit=a["limit"])
         if op == "tell":
             return jobs.lead_tell(job, a["text"], tell_key(session, a["text"]))
-        if op == "recommend":
-            return jobs.lead_recommend(job, method=a["method"], build=a["build"], model=a["model"], reason=a["reason"])
         if op == "library":
             return jobs.lead_library(self.server_id)
         if op == "history":

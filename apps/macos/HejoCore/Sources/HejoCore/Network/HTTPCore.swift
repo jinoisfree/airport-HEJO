@@ -78,8 +78,10 @@ struct HTTPCore: Sendable {
         }
     }
 
-    func getJSON<T: Decodable>(_ type: T.Type, path: String, query: Query = []) async throws -> T {
-        try decode(type, from: try await execute(method: "GET", path: path, query: query))
+    func getJSON<T: Decodable>(
+        _ type: T.Type, path: String, query: Query = [], timeout: TimeInterval = HTTPCore.requestTimeout
+    ) async throws -> T {
+        try decode(type, from: try await execute(method: "GET", path: path, query: query, timeout: timeout))
     }
 
     func sendJSON<T: Decodable, B: Encodable>(

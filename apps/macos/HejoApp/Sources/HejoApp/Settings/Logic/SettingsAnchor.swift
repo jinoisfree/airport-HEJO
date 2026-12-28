@@ -15,7 +15,7 @@ enum SettingsAnchor: String, CaseIterable, Sendable {
     case headProactive
     case ratingFeedback
     case headVoice
-    case studioDevices
+    case studioDevices, studioDefaults
 
     var tab: SettingsTab { entry.0 }
     var title: String { entry.1 }
@@ -76,6 +76,7 @@ enum SettingsAnchor: String, CaseIterable, Sendable {
         case .ratingFeedback: (.controlRoom, "답 평가 전달")
         case .headVoice: (.controlRoom, "음성대화")
         case .studioDevices: (.agents, "이 Mac 승인 등록")
+        case .studioDefaults: (.agents, "개발 기본값")
         }
     }
 }

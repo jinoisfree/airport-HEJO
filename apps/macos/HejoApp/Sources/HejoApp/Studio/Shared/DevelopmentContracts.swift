@@ -31,6 +31,8 @@ protocol StudioSessionClient: Sendable {
     func flow(requestID: String, job: StudioDevJob, action: String, input: [String: JSONValue]) async throws -> (job: StudioDevJob, result: StudioDevFlowResult)
     /// 카드 선택지(계약 flow_options). what은 models 또는 review_options. 읽기 전용이다.
     func flowOptions(job: StudioDevJob, what: String, provider: String?) async throws -> StudioDevFlowOptions
+    /// 개발 기본값(계약 **개발 기본값**). 읽기 전용이다.
+    func defaults() async throws -> StudioDevDefaults
     /// 세션의 질문·권한 요청에 답한다(계약 question). answers와 actionID 중 하나만 보낸다.
     func answer(requestID: String, job: StudioDevJob, questionID: String, answers: [String: String]?, actionID: String?) async throws -> StudioDevJob
     /// 지정된 개발팀장(계약 lead). 없으면 nil.
@@ -109,6 +111,7 @@ extension StudioSessionClient {
     func flowOptions(job: StudioDevJob, what: String, provider: String?) async throws -> StudioDevFlowOptions {
         throw HejoError.unexpected("개발 흐름 선택지를 읽을 수 없음")
     }
+    func defaults() async throws -> StudioDevDefaults { throw HejoError.unexpected("개발 기본값을 읽을 수 없음") }
     func answer(requestID: String, job: StudioDevJob, questionID: String, answers: [String: String]?, actionID: String?) async throws -> StudioDevJob {
         throw HejoError.unexpected("질문에 답할 수 없음")
     }
@@ -244,6 +247,7 @@ struct ServerStudioSessionClient: StudioSessionClient {
     func flowOptions(job: StudioDevJob, what: String, provider: String?) async throws -> StudioDevFlowOptions {
         try await server.studioJobFlowOptions(jobID: job.jobID, what: what, provider: provider)
     }
+    func defaults() async throws -> StudioDevDefaults { try await server.studioDefaults() }
     func answer(requestID: String, job: StudioDevJob, questionID: String, answers: [String: String]?, actionID: String?) async throws -> StudioDevJob {
         try await server.answerStudioJobQuestion(requestID: requestID, jobID: job.jobID, revision: job.revision, questionID: questionID,
                                                  answers: answers, actionID: actionID)
@@ -397,6 +401,8 @@ protocol StudioFlowActions: AnyObject {
     func flow(_ action: String, input: [String: JSONValue]) async -> StudioDevFlowResult?
     /// 계약 flow_options(읽기 전용).
     func flowOptions(what: String, provider: String?) async -> StudioDevFlowOptions?
+    /// 시작 카드의 처음 값(개발 기본값). 카드가 열릴 때 읽고, 읽지 못하면 nil이다.
+    func startDefaults() async -> StudioDevDefaults.Values?
     /// 계약 question. answers와 actionID 중 하나만 보낸다.
     func answer(questionID: String, answers: [String: String]?, actionID: String?) async -> Bool
     /// 푸시 승인 카드의 버튼: 채팅창 상단 푸시 버튼과 같은 검토 화면을 연다(카드는 직접 푸시하지 않는다).

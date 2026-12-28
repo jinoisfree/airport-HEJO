@@ -16,6 +16,7 @@ import pytest
 from fake_hermes import Complete, Gate, Raise, Wait
 from harness import async_test, make_env, messages, new_topic, send, settle, wait_for
 from head.test_acceptance_delegation import crash, delegations, reopen, reports, turns
+from head.test_tool_dev import DEFAULTS
 from hejo_app import runtime
 from hejo_app.adapter import HermesError
 from hejo_app.constants import HEAD_RELAY_MARKER
@@ -31,6 +32,13 @@ HEAD_PROFILE = "mira"
 READY = {"state": "ready", "message": "", "guide_url": None}
 
 
+def model(model_id, *thinking):
+    return dict(id=model_id, label=model_id, is_default=True, thinking=[dict(id=t, label=t, is_default=False) for t in thinking])
+
+
+MODELS = {"claude": [model("claude-opus-5-6", "medium", "high")], "codex": [model("gpt-6.3-astra", "medium", "high")]}
+
+
 class Sessions:
     """개발 세션 연결부 대역. 이 시험은 발주하지 않으므로 모델 목록만 답한다."""
 
@@ -42,22 +50,23 @@ class Sessions:
 
 
 async def attached(env, tmp_path):
-    """실제 조립으로 개발 작업 서비스를 붙이고, 개발 세션·대상 정책·준비 상태만 대역으로 바꾼 뒤 팀장을 지정한다."""
+    """실제 조립으로 개발 작업 서비스를 붙이고, 개발 세션·모델 목록·대상 정책·준비 상태만 대역으로 바꾼 뒤 팀장을 지정한다."""
     runtime._attach_local_studio(env.runtime)
     service = env.runtime.service
     jobs = service.studio_jobs
     target = SimpleNamespace(key="public", repository="example-public-repository", visibility="public", branch="main",
                              paths=("src",), checkout=str(tmp_path))
     jobs.connector, jobs.targets, jobs._readiness = Sessions(), lambda: {"public": target}, lambda: READY
+    service.dev_defaults.models = MODELS.__getitem__
     service.studio_chat.loop = asyncio.get_running_loop()
     caller = Caller(SERVER, frozenset({LEAD}))
     await asyncio.to_thread(jobs.command, caller, dict(command="lead_set", request_id="req_lead_1", profile=LEAD))
     return service, jobs
 
 
-async def start(service, head, origin="msg_1", title="글자 크기 고치기", instruction="설정 창 글자를 키워 주세요"):
+async def start(service, head, origin="msg_1", title="글자 크기 고치기", instruction="설정 창 글자를 키워 주세요", **values):
     return await asyncio.to_thread(lambda: service.head_dev.start(
-        head_profile=HEAD_PROFILE, head_topic_id=head, origin_key=origin, title=title, instruction=instruction))
+        head_profile=HEAD_PROFILE, head_topic_id=head, origin_key=origin, title=title, instruction=instruction, **values))
 
 
 async def topic_of(env, topic_id):
@@ -90,7 +99,7 @@ async def test_head_start_reaches_the_lead_and_the_head_topic_shows_the_pair(her
 
         lead_topic = await topic_of(env, row["topic_id"])
         assert row == {"topic_id": lead_topic["id"], "title": "글자 크기 고치기", "created": True,
-                       "flight": lead_topic["flight_code"]}
+                       "flight": lead_topic["flight_code"], "start": DEFAULTS}
         users = env.runtime.store.all("SELECT text FROM messages WHERE topic_id = ? AND author_kind = 'user'", (lead_topic["id"],))
         assert len(users) == 1 and HEAD_MARK in users[0]["text"] and users[0]["text"].endswith("설정 창 글자를 키워 주세요")
         link = (await topic_of(env, head))["dev_link"]
@@ -114,6 +123,38 @@ async def test_head_start_reaches_the_lead_and_the_head_topic_shows_the_pair(her
         except ApiError as exc:
             assert exc.status == 409
         assert env.runtime.store.scalar("SELECT COUNT(*) FROM studio_jobs") == 1
+
+
+@async_test
+async def test_start_values_are_settled_before_anything_is_made(hermes_home, tmp_path):
+    """계약 1.9.1절 **시작**: 쓸 수 없는 모델과 읽지 못한 목록은 이유와 표시를 붙여 거절하고 작업·주제·글을 만들지 않는다.
+    객체는 그 개발에서만 바뀌고 기본값은 그대로다. `false`면 시작할 값이 없다."""
+    async with make_env(hermes_home) as env:
+        service, _jobs = await attached(env, tmp_path)
+        store = env.runtime.store
+        _pid, head = await new_topic(env, title="관제실")
+
+        def made():
+            return [store.scalar(f"SELECT COUNT(*) FROM {table}") for table in ("studio_jobs", "topics", "messages")]
+
+        async def refusal(**values):
+            before = made()
+            with pytest.raises(ApiError) as caught:
+                await start(service, head, **values)
+            assert made() == before and caught.value.details["head"] == "start"
+            return caught.value.status, caught.value.message
+
+        status, message = await refusal(start={"plan": {"model": "example-model", "thinking": "high"}})
+        assert status == 400 and "example-model" in message
+        service.dev_defaults.models = lambda provider: []
+        assert (await refusal())[0] == 503
+        service.dev_defaults.models = MODELS.__getitem__
+
+        review = {"provider": "claude", "model": "claude-opus-5-6", "thinking": "high"}
+        assert (await start(service, head, start={"review": review}))["start"] == {**DEFAULTS, "review": review}
+        assert service.dev_defaults.get() == {"values": DEFAULTS, "revision": 0}
+        _pid2, other = await new_topic(env, title="관제실 2", name="프로젝트 2")
+        assert (await start(service, other, origin="msg_2", start=False))["start"] is None
 
 
 @async_test
@@ -270,6 +311,91 @@ async def test_refused_instruction_to_a_candidate_leaves_no_pair(hermes_home, tm
         assert job_row(env, head) is None and (await topic_of(env, head))["dev_link"] is None
 
 
+# -- 헤드 주제의 안내 글(계약 6절 **헤드가 맡긴 개발의 시작**의 알림) ----------------------------------------------------------------
+STARTED = "맡긴 개발을 시작했습니다"
+
+
+async def asked(env):
+    """헤드가 사용자 글 하나에 답을 끝낸 헤드 주제. (헤드 주제, 사용자 글)."""
+    env.fake.toolset_configured["hejo_head"] = True
+    await appoint(env, HEAD_PROFILE)
+    _pid, head = await new_topic(env, members=(HEAD_PROFILE, LEAD, "nova"), title="관제실")
+    origin = (await send(env, head, "개발실에서 빌드번호 확인해 줘", to=[HEAD_PROFILE]))["message"]["id"]
+    await env.idle()
+    return head, origin
+
+
+def deliveries(env):
+    return env.runtime.store.scalar("SELECT COUNT(*) FROM deliveries")
+
+
+@async_test
+async def test_head_notice_is_written_once_and_makes_no_turn(hermes_home):
+    """같은 사건의 글은 한 번만 들어가고, 헤드가 쓴 전달 없는 글로 보이며, 헤드의 전달과 차례는 생기지 않는다."""
+    async with make_env(hermes_home) as env:
+        head, _origin = await asked(env)
+        desk, bus = env.runtime.service.head_desk, env.runtime.bus
+        before, turned, seq = await messages(env, head), len(turns(env, HEAD_PROFILE)), bus.last_seq
+
+        made = desk.notice(head, "job_1:started", STARTED)
+        assert [desk.notice(head, "job_1:started", text) for text in (STARTED, "다른 글")] == [made, made]
+        await env.idle()
+
+        *old, added = await messages(env, head)
+        assert old == before
+        assert (added["id"], added["author_kind"], added["author_profile"], added["delivery_id"], added["state"], added["text"]) == (
+            made, "agent", HEAD_PROFILE, None, "completed", STARTED)
+        assert [e.data for e in bus.replay_after(seq) if e.type == "message.created"] == [
+            {"topic_id": head, "message": added, "deliveries": []}]
+        assert (deliveries(env), len(turns(env, HEAD_PROFILE))) == (1, turned)
+        assert (await topic_of(env, head))["status"] == "DEPARTED"
+
+        other = desk.notice(head, "job_1:stopped", "맡긴 개발을 시작하지 못했습니다")
+        assert other != made and [m["id"] for m in await messages(env, head)][-2:] == [made, other]
+        await env.ok(await env.post(f"/topics/{head}/archive"))
+        assert desk.notice(head, "job_1:started", STARTED) == made          # 이미 넣은 글은 주제가 닫힌 뒤에도 같은 id다
+
+
+@async_test
+async def test_head_notice_during_an_answer_leaves_the_answer_alone(hermes_home):
+    """맡긴 턴의 답을 쓰는 중에 시작을 알려도 그 답은 하던 대로 끝나고 다음 글도 헤드에게 간다."""
+    async with make_env(hermes_home) as env:
+        head, _origin = await asked(env)
+        gate = Gate()
+        env.fake.script(HEAD_PROFILE, Wait(gate), Complete(text="맡겼습니다"))
+        await send(env, head, "개발실에 맡겨 줘", to=[HEAD_PROFILE])
+        await wait_for(lambda: len(turns(env, HEAD_PROFILE)) == 2)
+        made = env.runtime.service.head_desk.notice(head, "job_1:started", STARTED)
+        gate.open()
+        await env.idle()
+        assert {(m["text"], m["state"]) for m in (await messages(env, head))[-2:]} == {
+            ("맡겼습니다", "completed"), (STARTED, "completed")} and made
+        await send(env, head, "고마워")
+        await env.idle()
+        assert len(turns(env, HEAD_PROFILE)) == 3
+
+
+@pytest.mark.parametrize("case", ["no_topic", "topic_deleted", "topic_archived", "head_cleared", "head_changed"])
+@async_test
+async def test_head_notice_without_a_place_writes_nothing(hermes_home, case):
+    """넣을 곳이 없으면 예외 없이 `None`이다: 부르는 개발 작업의 감시가 멈추지 않는다."""
+    async with make_env(hermes_home) as env:
+        head, _origin = await asked(env)
+        topic = head
+        if case == "no_topic":
+            topic = "topic_none"
+        elif case == "topic_deleted":
+            await env.ok(await env.delete(f"/topics/{head}"))
+        elif case == "topic_archived":
+            await env.ok(await env.post(f"/topics/{head}/archive"))
+        else:
+            await appoint(env, "" if case == "head_cleared" else "nova")
+        store, bus = env.runtime.store, env.runtime.bus
+        before, seq = store.scalar("SELECT COUNT(*) FROM messages"), bus.last_seq
+        assert env.runtime.service.head_desk.notice(topic, "job_1:started", STARTED) is None
+        assert store.scalar("SELECT COUNT(*) FROM messages") == before and bus.last_seq == seq
+
+
 # -- 개발 결과의 보고(계약 6절 **끝남 알림**, **위임과 자동 보고**의 개발 결과) ------------------------------------------------------
 NOTICE = "[개발 알림] 맡긴 확인이 끝났습니다"
 ANSWER = "빌드번호는 42입니다"
@@ -282,11 +408,7 @@ class Stopped(Exception):
 async def entrusted(env, tmp_path):
     """헤드가 사용자 글에 답하며 개발을 맡겼고 팀장의 첫 답까지 끝난 상태. (헤드 주제, 사용자 글, 팀장 대화 주제)."""
     service, _jobs = await attached(env, tmp_path)
-    env.fake.toolset_configured["hejo_head"] = True
-    await appoint(env, HEAD_PROFILE)
-    _pid, head = await new_topic(env, members=(HEAD_PROFILE, LEAD, "nova"), title="관제실")
-    origin = (await send(env, head, "개발실에서 빌드번호 확인해 줘", to=[HEAD_PROFILE]))["message"]["id"]
-    await env.idle()
+    head, origin = await asked(env)
     lead = (await start(service, head, origin=origin))["topic_id"]
     await env.idle()
     return head, origin, lead

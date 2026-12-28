@@ -64,6 +64,7 @@ struct SettingsStudioSessionClient: StudioSessionClient {
     func flowOptions(job: StudioDevJob, what: String, provider: String?) async throws -> StudioDevFlowOptions {
         try await server().flowOptions(job: job, what: what, provider: provider)
     }
+    func defaults() async throws -> StudioDevDefaults { try await server().defaults() }
     func answer(requestID: String, job: StudioDevJob, questionID: String, answers: [String: String]?, actionID: String?) async throws -> StudioDevJob {
         try await server().answer(requestID: requestID, job: job, questionID: questionID, answers: answers, actionID: actionID)
     }

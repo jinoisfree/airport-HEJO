@@ -1447,6 +1447,29 @@ async def post_studio_approvals(request: Request) -> Response:
     return JSONResponse(await asyncio.to_thread(jobs.approve, caller, await _body(request)), headers={"Cache-Control": "no-store"})
 
 
+def _dev_defaults(svc):
+    _studio_jobs(svc)  # 모델 목록을 개발실에서 읽는다. 개발실이 없으면 503이다.
+    return svc.dev_defaults
+
+
+@router.get("/studio/defaults", include_in_schema=False)
+async def get_studio_defaults(request: Request) -> Response:
+    defaults = _dev_defaults(_svc())
+    found = defaults.get()
+    if request.query_params.get("choices") == "true":
+        found["choices"] = await asyncio.to_thread(defaults.choices)
+    return JSONResponse(found, headers={"Cache-Control": "no-store"})
+
+
+@router.put("/studio/defaults", include_in_schema=False)
+async def put_studio_defaults(request: Request) -> Response:
+    defaults, body = _dev_defaults(_svc()), await _body(request)
+    if not isinstance(body, dict) or body.keys() != {"revision", "values"} or type(body["revision"]) is not int:
+        raise errors.invalid_request("revision(정수)과 values(바꿀 항목)를 함께 보내야 합니다.")
+    saved = await asyncio.to_thread(defaults.put, body["values"], body["revision"])
+    return JSONResponse({"values": saved["after"], "revision": saved["revision"]}, headers={"Cache-Control": "no-store"})
+
+
 # -- 아티팩트(계약 6절 **아티팩트**). 처리는 `artifacts/api.py`가 한다 --------------------------------------------------
 @router.get("/artifacts", include_in_schema=False)
 async def list_artifacts(request: Request) -> Response:

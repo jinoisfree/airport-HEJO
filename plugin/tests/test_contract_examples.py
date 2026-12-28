@@ -48,8 +48,8 @@ EXCLUDED_HTTP = {"events-subscribe.json", "app-release-archive-ok.json"}
 # 헤드가 맡기고 기다리는 주제 1개(topics-get-waiting)를 더했다.
 # 예약 16개를 더했다.
 # 헤드가 바꾸는 설정과 맥 앱 설정 13개를 더했다.
-# 기기 서명과 푸시 승인의 순증 7개(번호 2·승인 5·막힌 검토 2, 옛 푸시 2개 뺌)를 더했다.
-EXPECTED_HTTP_EXAMPLES = 469  # 기존 탭 연결 대기와 표시 전용 예시 포함
+# 기기 서명과 푸시 승인의 순증 7개(번호 2·승인 5·막힌 검토 2, 옛 푸시 2개 뺌), 개발 기본값 6개를 더했다.
+EXPECTED_HTTP_EXAMPLES = 475  # 기존 탭 연결 대기와 표시 전용 예시 포함
 VOICE_ARTIFACT_EXAMPLE = "messages-send-voice-artifact-invalid.json"
 # 스킬 장터 예시의 공개 원문 대역이 준 글과, 예시마다 기대하는 (공개 원문 받기, AI) 호출 수(계약 6절: 저장된 설명·공개가 아닌 식별자·
 # 형식 오류는 둘 다 0번, 준비물 읽기는 언제나 0번).
@@ -135,7 +135,7 @@ def test_registered_routes_equal_contract_route_table():
     """라우터가 실제로 등록한 (메서드, 경로)와 계약 4절 경로 표 및 6절 확장 경로가 양방향으로 같다(1단계 C7이 못 잡는 행 삭제 보완)."""
     table = contract_route_table()
     registered = registered_routes()
-    assert len(table) == 131  # 헤드 문자 1행, 헤드가 바꾸는 설정·맥 앱 설정 4행, 예약 8행, 직원 단위 허용 2행, 전용 인증 화면 GET·POST, 스킬 장터 보조 POST 넷, 컴퓨터 1행, 헤드 음성대화 3행, 아티팩트 10행 포함
+    assert len(table) == 133  # 개발 기본값 2행, 헤드 문자 1행, 헤드가 바꾸는 설정·맥 앱 설정 4행, 예약 8행, 직원 단위 허용 2행, 전용 인증 화면 GET·POST, 스킬 장터 보조 POST 넷, 컴퓨터 1행, 헤드 음성대화 3행, 아티팩트 10행 포함
     section = CONTRACT.read_text(encoding="utf-8").split("## 6. 경로별 규칙", 1)[1].split("## 7.", 1)[0]
     extra = {(method, path) for methods, path in re.findall(
         r"^- (GET·PUT|GET|PUT|POST|DELETE) (/(?:head/usage|head/skills|messages/\{id\}/rating|ratings/summary|ratings/feedback"
@@ -157,6 +157,30 @@ def _expired_cursor(env: Env, example_path: str, reason: str) -> str:
     if reason == "epoch":
         return encode_cursor(scope, 1, now, "0000dead")
     return encode_cursor(scope, 1, now - CURSOR_TTL_SECONDS - 1, env.runtime.store.epoch)
+
+
+def _seed_dev_defaults(env: Env, name: str) -> None:
+    """개발 기본값 예시: 저장은 진짜(`DevDefaults`)이고 Paseo의 모델 목록만 대역이다. 저장돼 있던 값은 `get-ok`의 응답이다."""
+    from hejo_app.dev_defaults import DevDefaults
+    from hejo_app.errors import ApiError
+
+    if name.endswith("-error.json"):
+        return  # 개발실이 준비되지 않은 서버
+    listed = json.loads((PLUGIN_EXAMPLES / "studio-defaults-get-choices.json").read_text())["response"]["choices"]
+    by_provider = {row["provider"]: row for row in listed}
+
+    def models(provider: str) -> list[dict[str, Any]]:
+        if name.endswith("-choices.json") and by_provider[provider]["error"]:
+            raise ApiError(503, "studio_unavailable", "개발실 연결을 확인하세요.", {})
+        return by_provider[provider]["models"] or [
+            {"id": "model-example-2", "label": "Model Example 2", "is_default": True,
+             "thinking": [{"id": "high", "label": "high", "is_default": True}]}]
+    values = json.loads((PLUGIN_EXAMPLES / "studio-defaults-get-ok.json").read_text())["response"]["values"]
+    store = env.runtime.store
+    store.run("INSERT INTO meta(key, value) VALUES ('dev_defaults', ?)",
+              (json.dumps({"values": values, "revision": int(name.endswith("-conflict.json"))}),))
+    env.runtime.service.studio_jobs = object()  # 개발실이 있는 서버
+    env.runtime.service.dev_defaults = DevDefaults(store, models)
 
 
 async def _prepare(env: Env, name: str) -> None:
@@ -260,6 +284,9 @@ async def _prepare(env: Env, name: str) -> None:
                 approve = command
                 issue = _reply
             env.runtime.service.studio_jobs = env.runtime.service.studio_consent = Replay()
+            return
+        if name.startswith("studio-defaults-"):
+            _seed_dev_defaults(env, name)
             return
         if name.endswith("-error.json"):
             class Offline:

@@ -302,6 +302,11 @@ class ServiceChat:
         body = dict(text=text, to=[developer], client_message_id=client_message_id)
         self._run(lambda: self.service.send_message(topic_id, body, written_by=written_by))
 
+    def notice(self, topic_id: str, key: str, text: str) -> str | None:
+        """헤드 대화에 서버의 안내 글을 넣고 글 id를 준다. 같은 key는 한 번만 들어가고 헤드의 턴을 만들지 않는다. 넣을 곳이 없으면 None이다."""
+        desk = self.service.head_desk
+        return None if desk is None else self._run(desk.notice, topic_id, key, text)
+
     def _delivered(self, topic_id, client_message_id):
         # 보낸 쪽 id는 글과 같은 트랜잭션에서 적힌다(`Service.send_message`). 있으면 그 글은 저장된 것이다.
         return self.service.store.one("SELECT 1 FROM client_messages WHERE topic_id = ? AND client_message_id = ?",

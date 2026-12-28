@@ -1,26 +1,8 @@
 import SwiftUI
 import HejoCore
 
-// 개발팀장 대화(계약 "개발팀장과 외주") 화면 부품. 팀장은 추천·제안만 하고 결정은 모두 사용자가 카드 버튼으로 한다.
+// 개발팀장 대화(계약 "개발팀장과 외주") 화면 부품. 팀장은 제안만 하고 결정은 모두 사용자가 카드 버튼으로 한다.
 // StudioRelayLine과 StudioAttentionBadge는 갈래 V(Studio/Workspace)가 쓰는 경계다.
-
-/// 시작 화면 위의 한 줄 팀장 추천. 미리 고를 뿐 시작하지 않는다.
-struct StudioRecommendationLine: View {
-    let recommendation: StudioDevRecommendation
-    @Environment(\.palette) private var palette
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 5) {
-            Image(systemName: "lightbulb").foregroundStyle(palette.accent)
-            Text(verbatim: StudioLeadNames.recommendation(recommendation))
-                .foregroundStyle(palette.cardSubtle)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .font(.caption)
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("studio.flow.start.recommendation")
-    }
-}
 
 /// 팀장 제안 카드(card.kind proposal). 수락·닫기만 보내고, grant 수락 뒤에는 기존 등록·부여 화면을 연다.
 struct StudioProposalCard: View {

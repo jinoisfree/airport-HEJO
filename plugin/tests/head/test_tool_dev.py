@@ -43,7 +43,7 @@ from hejo_app.head.tool import (
 )
 from hejo_app.head_dev import HeadDev
 
-from .test_tool import World, _db_snapshot, clean
+from .test_tool import World, _db_snapshot, clean, running, turn
 
 SECRET_PATH = "/" + "work/secret/checkout"
 JOB_ID = "job_0123456789abcdef"
@@ -51,6 +51,9 @@ LIST_KEYS = {"topic_id", "flight", "title", "state", "attention", "stage", "stat
              "ended"}
 START = {"action": "dev_start", "title": "채팅 검색 고치기", "instruction": "검색 결과의 순서를 고쳐 주세요"}
 TELL = {"action": "dev_tell", "instruction": "시험도 더해 주세요"}
+DEFAULTS = {"method": "parallel", "build": None, "plan": {"model": "claude-opus-5-6", "thinking": "high"},
+            "implement": {"provider": "claude", "model": "claude-opus-5-6", "thinking": "medium"},
+            "review": {"provider": "codex", "model": "gpt-6.3-astra", "thinking": "high"}}  # 계약 6절 **개발 기본값**의 `values`
 
 
 def api_error(status: int, details: dict | None = None) -> ApiError:
@@ -100,17 +103,18 @@ class FakeDev:
         row = self.rows[topic_id]
         return {"topic_id": topic_id, "flight": row["flight"], "title": row["title"], "job_id": JOB_ID, **values}
 
-    def start(self, *, head_profile, head_topic_id, origin_key, title, instruction):
-        self.calls.append(("start", head_profile, head_topic_id, origin_key, title, instruction))
+    def start(self, *, head_profile, head_topic_id, origin_key, title, instruction, start):
+        self.calls.append(("start", head_profile, head_topic_id, origin_key, title, instruction, start))
 
         def act():
             if head_topic_id in self.pairs:
                 raise api_error(409)
             topic = f"t_lead_{len(self.rows) + 1}"
             self.add(topic, title, head=head_topic_id)
-            return self._row(topic, created=True)
+            values = {True: DEFAULTS, False: None}[start] if isinstance(start, bool) else {**DEFAULTS, **start}
+            return self._row(topic, created=True, start=values)
 
-        return self._once(head_topic_id, origin_key, ("start", title, instruction), act)
+        return self._once(head_topic_id, origin_key, ("start", title, instruction, start), act)
 
     def tell(self, *, head_profile, head_topic_id, origin_key, instruction, topic_id=None):
         self.calls.append(("tell", head_profile, head_topic_id, origin_key, instruction, topic_id))
@@ -142,14 +146,14 @@ def d(mem, seed, store) -> World:
     w = World(mem, seed, store)
     w.dev = FakeDev()
     w.ops = HeadOps(mem, w.scope, w.search, w.connector, clean, dev=lambda: w.dev)
+    running(w, w.origin)
     return w
 
 
 def next_message(w: World, text: str) -> str:
     """사용자가 같은 헤드 주제에 새 글을 보내 헤드가 그 글에 답하기 시작한다."""
-    w.store.run("UPDATE deliveries SET state = 'done' WHERE id = ?", (w.delivery,))
     w.origin = w.seed.user(w.t_head, text, ["hera"])
-    w.delivery = w.seed.delivery(w.origin, w.ts)
+    running(w, w.origin)
     return w.origin
 
 
@@ -163,13 +167,14 @@ def refused(out: dict) -> str:
 
 # -- 스키마와 안내 -------------------------------------------------------------------------------------------------------
 def test_schema_has_no_target_or_decision_fields():
-    """AC-08·16: 저장소 선택, 시작 선택·질문 답·검토·푸시·부여·동의를 하는 필드나 action이 없다."""
+    """AC-08·16: 저장소 선택, 질문 답·검토·푸시·부여·동의를 하는 필드나 action이 없다. 시작할 값은 `start` 하나로만 받는다."""
     props = TOOL_SCHEMA["parameters"]["properties"]["command"]["properties"]
     assert set(props) == {
         "action", "project_id", "query", "refresh", "kind", "include_old", "limit", "memory_id", "topic_id", "seq_from", "seq_to",
         "profile", "title", "memory_ids", "note", "instruction", "file_ids", "path", "name", "file_id", "line", "body", "replaces",
         "remind_at", "requested", "photo", "tab", "prompt", "when", "job_id", "reason", "area", "key", "value", "screen",
-        "unread", "chat_id", "message_id", "before", "to", "text"}
+        "unread", "chat_id", "message_id", "before", "to", "text", "start"}
+    assert set(props["start"]["type"]) == {"object", "boolean"}
     assert [a for a in props["action"]["enum"] if a.startswith("dev")] == ["dev_list", "dev_start", "dev_tell"]
 
 
@@ -183,7 +188,7 @@ def test_target_and_decision_fields_are_invalid(d, field):
 
 def test_description_and_guide_explain_the_pair_rule():
     """T-4.1a: 보내는 기준 (가)~(마), 짝 규칙, 결과가 보고로 오는 것을 안내문과 도구 설명이 같이 말한다."""
-    assert HEAD_GUIDE_GEN == 10  # 안내문의 뜻이 바뀌었다: 대화 중인 헤드 세션도 새 안내를 받는다
+    assert HEAD_GUIDE_GEN == 11  # 안내문의 뜻이 바뀌었다: 대화 중인 헤드 세션도 새 안내를 받는다
     for text in (TOOL_SCHEMA["description"], GUIDE_TEXT):
         for phrase in ("connect 대신 dev_list·dev_start·dev_tell", "저장소는 airport-HEJO 하나이며 고를 수 없습니다",
                        "개발실·개발팀·개발팀장을 직접 말하면 되묻지 않고 보냅니다", "맡길 일을 한 줄로 보이고 먼저 묻습니다",
@@ -191,29 +196,78 @@ def test_description_and_guide_explain_the_pair_rule():
                        "헤드 주제 하나는 개발 하나와 짝입니다", "먼저 dev_list를 봅니다", "같은 개발의 지시는 dev_tell로 잇고",
                        "진행 중이면 묻지 않고 잇습니다", "ended가 true)는 이 대화에서 dev_start로 새로 맡기고",
                        "아직 진행 중이면 새 헤드 주제에서 시작하라고", "없으면 dev_start", "고르기 어려우면 사용자에게 묻습니다",
-                       "시작 선택·질문 답·검토·푸시는 사용자가 카드로", "끝난 결과와 푸시 완료는 [HEJO 위임 결과] 보고로",
+                       "질문 답·검토·푸시는 사용자가 카드로", "끝난 결과와 푸시 완료는 [HEJO 위임 결과] 보고로",
                        "그 밖의 개발 소식은 오지 않으니"):
             assert phrase in text, phrase
         assert "자동으로 오지 않고" not in text
-    for phrase in ("dev_list {}", "dev_start {title, instruction}", "dev_tell {instruction, topic_id?}"):
+    for phrase in ("dev_list {}", "dev_start {title, instruction, start?}", "dev_tell {instruction, topic_id?}"):
         assert phrase in TOOL_SCHEMA["description"]
+
+
+def test_description_and_guide_explain_how_a_development_starts():
+    """AC-B1·B5, 계약 9.7절 1번: 기본값으로 바로 시작, 이번만 다르게, 카드로 고르기, 기본값 바꾸기. 시작 카드를 기다리라는 옛 문구는 없다."""
+    for text in (TOOL_SCHEMA["description"], GUIDE_TEXT):
+        for phrase in ("dev_start는 사용자의 개발 기본값으로 바로 시작합니다", "이번만 다른 방식이나 모델을 말하면 start에 그 항목만 적고",
+                       "카드로 고르겠다고 하면 start: false로", "기본값을 바꿔 달라는 말은 settings_set의 studio.dev_defaults"):
+            assert text.count(phrase) == 1, phrase
+        assert "시작 선택" not in text
 
 
 # -- 정상 동작과 인자 전달 --------------------------------------------------------------------------------------------------
 def test_start_passes_identity_and_origin_then_pairs(d):
     """AC-01: 헤드·헤드 주제·사용자 글 id가 서비스로 가고, 같은 글의 같은 요청은 처음 결과다."""
     out = d.call({**START, "title": "  채팅 검색\n고치기 ", "instruction": "\n검색 결과의 순서를 고쳐 주세요 "})
-    assert out == {"ok": True, "rows": [{"topic_id": "t_lead_1", "flight": "HJ101", "title": "채팅 검색 고치기", "created": True}]}
-    assert d.dev.calls == [("start", "hera", d.t_head, d.origin, "채팅 검색 고치기", "검색 결과의 순서를 고쳐 주세요")]
+    assert out == {"ok": True, "rows": [{"topic_id": "t_lead_1", "flight": "HJ101", "title": "채팅 검색 고치기", "created": True,
+                                         "start": DEFAULTS}]}
+    assert d.dev.calls == [("start", "hera", d.t_head, d.origin, "채팅 검색 고치기", "검색 결과의 순서를 고쳐 주세요", True)]
     assert d.call(START) == out
     assert len(d.dev.rows) == 1
+
+
+ONLY_REVIEW = {"review": {"provider": "claude", "model": "claude-opus-5-6", "thinking": "high"}}
+
+
+@pytest.mark.parametrize("given,passed,shown", [
+    ({}, True, DEFAULTS),
+    ({"start": None}, True, DEFAULTS),                 # null은 빠진 필드다
+    ({"start": ONLY_REVIEW}, ONLY_REVIEW, {**DEFAULTS, **ONLY_REVIEW}),
+    ({"start": {"review": None}}, {"review": None}, {**DEFAULTS, "review": None}),
+    ({"start": {}}, {}, DEFAULTS),
+    ({"start": False}, False, None),
+], ids=["omitted", "null", "object", "null-item", "empty", "card"])
+def test_start_values_go_to_the_service_as_given(d, given, passed, shown):
+    """계약 1.9.1절 **시작**: 생략은 기본값, 객체는 적은 항목만, `false`는 카드. 내용은 서비스가 검사하고 응답의 `start`를 그대로 준다."""
+    row, = d.call({**START, **given})["rows"]
+    got = d.dev.calls[0][-1]
+    assert got == passed and type(got) is type(passed)
+    assert row["start"] == shown
+
+
+@pytest.mark.parametrize("start", [True, 0, 1, "", "false", "cross", [], ["cross"], {"plan": {"model": "a\x00"}}, {"메\ud800": 1}])
+def test_start_of_another_shape_is_an_argument_error(d, start):
+    assert d.call({**START, "start": start}) == {"ok": False, "error": INVALID_ARGS}
+    assert d.dev.calls == []
+
+
+@pytest.mark.parametrize("status,code,message", [
+    (400, "invalid_request", "example-model 모델은 지금 쓸 수 있는 목록에 없습니다."),
+    (503, "studio_unavailable", "지금 쓸 수 있는 모델 목록을 읽지 못했으니 잠시 뒤 다시 시도하세요."),
+])
+def test_refused_start_values_tell_the_reason_as_written(d, status, code, message):
+    """AC-B5: 쓸 수 없는 값과 읽지 못한 목록은 이유가 문장 그대로 간다. 같은 상태 번호라도 표시가 없는 오류의 문장은 옮기지 않는다."""
+    d.dev.error = ApiError(status, code, message, {"head": "start"})
+    assert refused(d.call({**START, "start": {"plan": {"model": "example-model", "thinking": "high"}}})) == message
+    d.dev.error = ApiError(status, code, f"{SECRET_PATH} {message}", {})
+    assert message not in refused(d.call(START))
+    d.dev.error = None                                 # 아무것도 만들지 않았으므로 같은 글에서 고쳐 다시 맡길 수 있다
+    assert d.call(START)["ok"] is True
 
 
 def test_start_retried_delivery_keeps_the_same_origin_key(d):
     """전달이 다시 만들어져 전달 id가 바뀌어도 origin_key는 사용자 글의 메시지 id라 같다."""
     first = d.call(START)
-    d.store.run("UPDATE deliveries SET state = 'failed' WHERE id = ?", (d.delivery,))
-    d.delivery = d.seed.delivery(d.origin, d.ts)
+    turn(d, state="failed")
+    running(d, d.origin)
     assert d.call(START) == first
     assert [c[3] for c in d.dev.writes_called()] == [d.origin, d.origin]
     assert len(d.dev.rows) == 1
@@ -366,11 +420,29 @@ def test_turn_answering_a_staff_report_is_refused(d, command):
 
 @pytest.mark.parametrize("command", [START, TELL], ids=lambda c: c["action"])
 def test_turn_without_a_user_message_is_refused(d, command):
-    d.store.run("UPDATE deliveries SET state = 'done' WHERE id = ?", (d.delivery,))
+    turn(d, state="done")
     assert refused(d.call(command)) == DEV_NO_ORIGIN
-    d.delivery = d.seed.delivery(d.seed.agent(d.t_head, "hera", "헤드가 쓴 글"), d.ts)  # 사용자 글이 아닌 글에 답하는 전달
+    running(d, d.seed.agent(d.t_head, "hera", "헤드가 쓴 글"))  # 사용자 글이 아닌 글에 답하는 전달
     assert refused(d.call(command)) == DEV_NO_ORIGIN
     assert d.dev.calls == []
+
+
+@pytest.mark.parametrize("command", [START, TELL], ids=lambda c: c["action"])
+def test_follow_up_turn_is_refused(d, command):
+    """계약 1.9.1절 **턴 조건**: 후속 답 차례의 전달은 원래 사용자 글을 가리키지만 사용자가 지금 부탁한 것이 아니다."""
+    d.dev.add("t_lead", "하던 개발", head=d.t_head if command is TELL else None)
+    running(d, d.origin, follow_up_of=d.delivery)
+    assert d.mem.answering_turn(d.ts).message.id == d.origin
+    assert refused(d.call(command)) == DEV_NO_ORIGIN and d.dev.calls == []
+    next_message(d, "맡겨 줘")
+    assert d.call(command)["ok"] is True
+
+
+@pytest.mark.parametrize("command", [START, TELL], ids=lambda c: c["action"])
+def test_turn_that_is_not_writing_an_answer_is_refused(d, command):
+    """`settings_set`과 같은 조건: 쓰는 중인 답이 없어 어느 글에 답하는지 분명하지 않은 전달에서는 받지 않는다."""
+    turn(d, reply_message_id=None)
+    assert refused(d.call(command)) == DEV_NO_ORIGIN and d.dev.calls == []
 
 
 @pytest.mark.parametrize("writer", ["head", "system", None])
@@ -392,6 +464,8 @@ def test_turn_answering_text_the_user_did_not_write_is_refused(d, command, write
     {"action": "dev_start", "title": 1, "instruction": "지시"},
     {**START, "topic_id": "t"},
     {**START, "title": "제\x00목"},
+    {**START, "turn": "d_1"},          # 안에서 쓰는 이름은 인자로 받지 않는다
+    {**TELL, "start": False},          # 시작할 값은 새로 맡길 때만 있다
     {"action": "dev_tell"},
     {"action": "dev_tell", "instruction": ["지시"]},
     {**TELL, "instruction": "지\x00시"},

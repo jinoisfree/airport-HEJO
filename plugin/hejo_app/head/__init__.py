@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable
 from .. import attachments as attachments_mod, errors, head_space, hire_template, routing
 from ..constants import (HEAD_FILES_DIR, HEAD_GUIDE_GEN, HEAD_SMS_WAKE_PREFIX, HEAD_TOOLSET, HEAD_WAKE_TOPIC_INTRO,
                          HEAD_WAKE_TOPIC_TITLE)
-from ..ids import new_id
+from ..ids import PREFIXES, new_id
 from . import natural as head_natural, screen, secure_input_tool
 from .api_ops import HeadApi, parse_head_put, parse_hire_template, parse_scope_put
 from .claude_memory import ClaudeMemoryReader
@@ -634,6 +634,38 @@ class HeadDesk:
         svc.engine.schedule_retry(new_delivery)  # 사용자 글 이벤트 없이 상태만 알리고 `queue` 규칙대로 시작한다
         return new_delivery
 
+    # -- 안내 글(`studio/service.py`의 `ServiceChat.notice`가 부른다. 이벤트 루프 안에서만) --------------------------------------
+    def notice(self, topic_id: str, key: str, text: str) -> str | None:
+        """헤드가 쓴 안내 글 한 건을 그 헤드 주제에 넣고 글 id를 준다. 전달을 만들지 않으므로 헤드의 차례도 생기지 않는다.
+        글 id는 `key`에서 만들어 같은 `key`면 한 번만 들어가고 같은 id를 준다. 주제가 없거나 보관됐거나, 헤드가 없거나 바뀌어
+        지금 헤드가 그 주제에서 일한 적이 없으면 아무것도 넣지 않고 `None`이다."""
+        svc = self.service
+        store = svc.store
+        message_id = PREFIXES["message"] + hashlib.sha256(key.encode("utf-8")).hexdigest()[:12]
+        with store.txn():
+            if store.one("SELECT 1 FROM messages WHERE id = ?", (message_id,)) is not None:
+                return message_id
+            head = self.head.scope.head()
+            if not head or store.one(
+                    "SELECT 1 FROM topics t JOIN topic_sessions s ON s.topic_id = t.id WHERE t.id = ? AND t.archived = 0 AND s.profile = ?",
+                    (topic_id, head)) is None:
+                return None
+            self._insert_notice(message_id, topic_id, head, text)
+        svc.bus.emit("message.created", {"topic_id": topic_id, "message": svc.views.message_by_id(message_id), "deliveries": []})
+        svc.announcer.topic(topic_id, takeoff_allowed=False)
+        return message_id
+
+    def _insert_notice(self, message_id: str, topic_id: str, head: str, text: str) -> None:
+        """전달 없이 끝난 헤드의 글 한 줄(부르는 쪽의 트랜잭션 안)."""
+        store = self.service.store
+        now = store.now_ts()
+        seq = int(store.scalar("SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE topic_id = ?", (topic_id,)))
+        store.run(
+            "INSERT INTO messages(id, topic_id, seq, author_kind, author_profile, delivery_id, text, state, created_at, "
+            "completed_at, completed_ord) VALUES (?, ?, ?, 'agent', ?, NULL, ?, 'completed', ?, ?, ?)",
+            (message_id, topic_id, seq, head, text, now, now, store.next_ord()))
+        store.run("UPDATE topics SET last_message_at = ? WHERE id = ?", (now, topic_id))
+
     # -- 깨우기 전달(`remind.Reminders.tick`이 부른다. 이벤트 루프 안에서만) -------------------------------------------------
     def wake(self, request: WakeRequest) -> str | None:
         """깨우기 전달 한 건을 만든다(계약 6절 **먼저 말 걸기**의 전달). **한 트랜잭션**으로 (1) 관제실의 `챙길 일` 주제를 맞추고
@@ -683,12 +715,7 @@ class HeadDesk:
                 anchor = store.scalar("SELECT id FROM messages WHERE topic_id = ? ORDER BY seq DESC LIMIT 1", (topic_id,))
                 if anchor is None:  # 새 주제(또는 글이 하나도 없는 주제): 헤드가 쓴 안내 글이 첫 기준 글이다
                     anchor = new_id("message")
-                    seq = int(store.scalar("SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE topic_id = ?", (topic_id,)))
-                    store.run(
-                        "INSERT INTO messages(id, topic_id, seq, author_kind, author_profile, delivery_id, text, state, created_at, "
-                        "completed_at, completed_ord) VALUES (?, ?, ?, 'agent', ?, NULL, ?, 'completed', ?, ?, ?)",
-                        (anchor, topic_id, seq, head, HEAD_WAKE_TOPIC_INTRO, now, now, store.next_ord()))
-                    store.run("UPDATE topics SET last_message_at = ? WHERE id = ?", (now, topic_id))
+                    self._insert_notice(anchor, topic_id, head, HEAD_WAKE_TOPIC_INTRO)
                 store.run("INSERT OR IGNORE INTO topic_sessions(id, topic_id, profile, created_at) VALUES (?, ?, ?, ?)",
                           (new_id("topic_session"), topic_id, head, now))
                 session = store.scalar("SELECT id FROM topic_sessions WHERE topic_id = ? AND profile = ?", (topic_id, head))

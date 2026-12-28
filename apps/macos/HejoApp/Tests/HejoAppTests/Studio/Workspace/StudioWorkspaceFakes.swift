@@ -196,6 +196,16 @@ actor FakeStudioSessionClient: StudioSessionClient {
         return try options.removeFirst().get()
     }
 
+    /// 개발 기본값. nil이면 읽지 못한다.
+    private var startDefaults: StudioDevDefaults?
+    func setDefaults(_ values: StudioDevDefaults.Values) { startDefaults = StudioDevDefaults(values: values, revision: 0) }
+
+    func defaults() async throws -> StudioDevDefaults {
+        calls.append(Call(command: "defaults"))
+        guard let startDefaults else { throw HejoError.http(status: 500, ServerMessage()) }
+        return startDefaults
+    }
+
     func answer(requestID: String, job: StudioDevJob, questionID: String, answers: [String: String]?, actionID: String?) async throws -> StudioDevJob {
         calls.append(Call(command: "question", requestID: requestID, jobID: job.jobID, revision: job.revision,
                           questionID: questionID, answers: answers, actionID: actionID))
@@ -474,7 +484,6 @@ enum StudioFixture {
         object["session"] = session ?? NSNull()
         object["lead"] = ["profile": leadPerson.profile, "display_name": leadPerson.displayName]
         object["attention"] = attention ?? NSNull()
-        object["recommendation"] = NSNull()
         object["proposals"] = proposals
         if let models { object["models"] = try! JSONSerialization.jsonObject(with: JSONEncoder().encode(models)) }
         return try! JSONDecoder().decode(StudioDevJob.self, from: JSONSerialization.data(withJSONObject: object))

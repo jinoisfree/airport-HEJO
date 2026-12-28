@@ -1,5 +1,5 @@
-"""개발팀장 작업(mode lead, 사용자 결정 U11·U12)의 순수 함수: 역할 안내, 진행 알림 문구, 주의 필요 판정,
-제안·추천 검사, 팀장 대화·Paseo 기록·제안 카드를 한 타임라인으로 합치기.
+"""개발팀장 작업(mode lead, 사용자 결정 U11·U12)의 순수 함수: 역할 안내, 진행 알림 문구, 헤드 주제의 시작 안내 글, 주의 필요 판정,
+제안 검사, 팀장 대화·Paseo 기록·제안 카드를 한 타임라인으로 합치기.
 
 저장·연결부 호출은 jobs.JobService가 한다. 여기서는 값만 바꾸고 경로·인증 정보를 만들지 않는다.
 """
@@ -21,12 +21,8 @@ GUIDE_HEAD = "[개발팀장 안내]"
 REQUEST_HEAD = "[사용자 요청]"
 # 헤드가 사용자 대신 쓴 지시의 첫 줄. 팀장에게 누가 썼는지 알리는 표시일 뿐이고, 서버는 글쓴이를 이 줄로 정하지 않는다(Caller.written_by).
 HEAD_MARK = "[헤드가 대신 쓴 지시]"
-METHODS = ("solo", "parallel", "cross")
-BUILDS = ("single", "parallel")
-PROVIDERS = ("claude", "codex")
 PROPOSAL_KINDS = ("grant", "trial")
 PROPOSAL_LIMIT = 30
-REASON_CHARS = 2000
 SUMMARY_CHARS = 2000
 NAME_CHARS = 200
 TASK_CHARS = 8000
@@ -46,13 +42,17 @@ def lead_guide() -> str:
         "3. hejo_devroom의 order로 이 작업의 Paseo 세션에 한 번 발주합니다(제목, 대상 tool·skill·public, 결과를 쓸 직원, 요청서).",
         "   HEJO 자체(앱·서버 플러그인)를 바꾸는 일은 대상 public으로 발주합니다.",
         "   확인만 하면 되는 일은 요청서에 '확인만 하고 고치거나 푸시하지 않습니다'라고 적습니다.",
+        "   모델은 사용자가 따로 말했을 때만 적습니다. 적지 않으면 사용자가 정해 둔 개발 기본값을 씁니다.",
         "4. 진행은 status·read로 확인하고 사용자에게 쉬운 한국어로 짧게 설명합니다. 원문 대신 요약을 전합니다.",
-        "5. 진행 방식(단독·병렬·교차)과 모델은 recommend로 이유와 함께 추천합니다. 추천은 카드에 미리 표시될 뿐입니다.",
+        "5. 헤드가 맡긴 개발은 발주하면 사용자의 개발 기본값으로 저절로 시작됩니다. 사용자가 연 개발은 사용자가 시작 카드에서 "
+        "진행 방식(단독·병렬·교차)과 모델을 고릅니다.",
+        "   시작 카드가 도착했다는 알림이 오면 카드에서 골라 달라고 안내하고, 물으면 방식의 차이를 쉽게 설명합니다.",
         "6. 끝나면 라이브러리 등록·부여(grant)나 결과를 쓸 직원의 시험 과제(trial)를 propose로 제안합니다.",
         f"7. 대화에 '{RELAY_PREFIX}'로 시작하는 글은 서버가 보낸 진행 알림입니다. 사용자에게 무엇을 해야 하는지 쉽게 알려 주세요.",
         "   일이 끝났다는 알림에는 read로 확인한 사실만 답합니다. 그 답이 일을 맡긴 쪽에 결과로 전해집니다.",
         "하지 않을 일: 시작 방법 선택, Paseo 질문에 대한 답, 계획·후속 검토 선택, 푸시, 등록·부여·동의는 모두 사용자가 "
-        "카드에서 직접 합니다. 도구나 tell로 대신 고르거나 답하지 말고, 사용자에게 카드를 눌러 달라고 안내하세요.",
+        "카드에서 직접 합니다. 도구나 tell로 대신 고르거나 답하지 말고, 사용자에게 카드를 눌러 달라고 안내하세요. "
+        "개발 기본값도 사용자만 바꿉니다.",
     ))
 
 
@@ -243,6 +243,43 @@ def method_name(method) -> str:
     return flows.line(method, 40) or "알 수 없는 방식"
 
 
+# ---- 헤드가 맡긴 개발의 시작(계약 6절). 안내 글은 헤드 주제에 넣고, 모델은 사용자가 고른 이름 그대로 보인다 ----
+
+def start_chosen(flow: dict) -> bool:
+    """시작 화면에서 이미 고른 흐름인지. 브레인스토밍도 사용자가 고른 것이다."""
+    return flow["start"]["choice"] is not None or flow["mode"] != "undecided" or flow["brainstorm"]
+
+
+def start_input(values: dict, flow: dict) -> dict:
+    """허락한 값과 흐름의 요청 범위로 만든 begin_development 입력. 시작 카드에서 같은 값을 고르고 누른 것과 같다."""
+    alone = values["method"] == "solo"                         # 단독개발은 구현과 검증을 쓰지 않는다
+    return {"method": values["method"], "build": values["build"], "model": None if alone else values["implement"],
+            "review": None if alone else values["review"], "placement": "wait", "scope": flow["start"]["scope"].strip()}
+
+
+def _model_name(worker: dict) -> str:
+    return worker["model"] + (f" ({worker['thinking']})" if worker["thinking"] else "")
+
+
+def started_notice(title: str, values: dict) -> str:
+    from ...dev_defaults import BUILD_NAMES, WORKER_NAMES      # 그 모듈이 이 모듈을 쓰므로 부를 때 읽는다
+
+    build = f"({BUILD_NAMES[values['build']]})" if values["build"] else ""
+    used = ("plan",) if values["method"] == "solo" else WORKER_NAMES
+    workers = [f"- {WORKER_NAMES[item]}: {_model_name(values[item]) if values[item] else '안 함'}" for item in used]
+    return "\n".join([f"‘{title}’ 개발을 시작했습니다.", f"- 진행 방식: {METHOD_NAMES[values['method']]}{build}", *workers])
+
+
+def stopped_notice(title: str, reason: str) -> str:
+    return f"‘{title}’ 개발을 시작하지 못했습니다.\n이유: {reason}\n시작 카드에서 직접 골라 시작해 주세요."
+
+
+def unopened_notice(title: str, plan: dict) -> str:
+    """허락한 계획 모델을 쓸 수 없어 개발 세션을 열지 않았다. 아직 시작 카드도 없다."""
+    return (f"‘{title}’ 개발을 시작하지 못했습니다.\n이유: 계획에 쓸 {_model_name(plan)} 모델을 지금 쓸 수 없습니다.\n"
+            "다른 모델로 하려면 이 개발을 취소하고 다시 맡겨 주세요.")
+
+
 def direct_relay(text: str) -> str:
     """사용자가 Paseo 앱에서 같은 세션에 직접 보낸 지시를 팀장에게 알리는 글. 본문은 앞부분만 싣는다."""
     body = text.strip()
@@ -385,7 +422,7 @@ def review_by_user(before, flow: dict | None, raw) -> bool:
     return isinstance(plan, dict) and _plan_by_user(plan, flow.get("plan_review"), raw)
 
 
-# ---- 추천·제안 검사(틀리면 None: 서비스가 422로 닫는다) ----
+# ---- 제안 검사(틀리면 None: 서비스가 422로 닫는다) ----
 
 def _text(value, limit: int) -> str | None:
     if not isinstance(value, str) or not value.strip() or len(value) > limit or "\x00" in value:
@@ -395,29 +432,6 @@ def _text(value, limit: int) -> str | None:
 
 def profile_name(value) -> str | None:
     return value if isinstance(value, str) and _PROFILE.fullmatch(value) else None
-
-
-def worker(value) -> tuple[bool, dict | None]:
-    """추천 모델: null 또는 {provider, model, thinking}. (올바른지, 정규화 값)."""
-    if value is None:
-        return True, None
-    if not isinstance(value, dict) or not {"provider", "model"} <= set(value) <= {"provider", "model", "thinking"}:
-        return False, None
-    thinking = value.get("thinking")
-    if value["provider"] not in PROVIDERS or _text(value["model"], 120) is None:
-        return False, None
-    if thinking is not None and _text(thinking, 40) is None:
-        return False, None
-    return True, {"provider": value["provider"], "model": value["model"].strip(),
-                  "thinking": thinking.strip() if isinstance(thinking, str) else None}
-
-
-def recommendation(method, build, model, reason) -> dict | None:
-    ok, chosen = worker(model)
-    reason = _text(reason, REASON_CHARS)
-    if method not in METHODS or build not in (None, *BUILDS) or not ok or reason is None:
-        return None
-    return {"method": method, "build": build, "model": chosen, "reason": reason}
 
 
 def proposal_data(kind, data) -> dict | None:

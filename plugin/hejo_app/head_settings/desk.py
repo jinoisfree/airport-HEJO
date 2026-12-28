@@ -42,9 +42,9 @@ _DEVICE = re.compile(r"[A-Za-z0-9-]{1,64}")
 
 
 def all_rows() -> tuple[Row, ...]:
-    from . import rows_agents, rows_app, rows_head, rows_projects
+    from . import rows_agents, rows_app, rows_head, rows_projects, rows_studio
 
-    rows = (*rows_agents.ROWS, *rows_head.ROWS, *rows_projects.ROWS, *rows_app.ROWS)
+    rows = (*rows_agents.ROWS, *rows_studio.ROWS, *rows_head.ROWS, *rows_projects.ROWS, *rows_app.ROWS)
     if len({row.key for row in rows}) != len(rows):
         raise ValueError("설정 줄의 key가 겹칩니다.")
     return rows

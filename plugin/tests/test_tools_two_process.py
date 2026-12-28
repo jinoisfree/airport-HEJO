@@ -271,7 +271,8 @@ DEV_LIST = {"action": "dev_list"}
 DEV_START = {"action": "dev_start", "title": "글자 크기 고치기", "instruction": "설정 창 글자를 키워 주세요"}
 DEV_TELL = {"action": "dev_tell", "instruction": "색도 넣어 주세요"}
 ORDER = {"op": "order", "title": "글자 크기 고치기", "target": "public", "brief": "설정 창 글자를 키운다"}
-RECOMMEND = {"op": "recommend", "method": "solo", "reason": "작은 변경"}
+PROPOSE = {"op": "propose", "kind": "trial", "title": "시험 과제",
+           "data": {"beneficiary": "mira", "task": "글자 크기를 확인해 줘"}}
 
 
 def lead_texts(env, topic):
@@ -344,14 +345,14 @@ async def test_lead_works_on_its_own_job_from_another_process(hermes_home, tmp_p
         try:
             # 팀장이 아닌 직원, 팀장의 다른 대화
             refused = {"ok": False, "error": NO_LEAD_JOB}
-            assert await gateway.call(session, tool="hejo_devroom", args=RECOMMEND) == refused
-            assert await lead.call("sess_unknown", tool="hejo_devroom", args=RECOMMEND) == refused
+            assert await gateway.call(session, tool="hejo_devroom", args=PROPOSE) == refused
+            assert await lead.call("sess_unknown", tool="hejo_devroom", args=PROPOSE) == refused
             status = await lead.call(session, tool="hejo_devroom", args={"op": "status"})
             assert status["ok"], status
-            assert (status["result"]["title"], status["result"]["recommendation"]) == ("글자 크기 고치기", None)
-            assert (await lead.call(session, tool="hejo_devroom", args=RECOMMEND))["ok"] is True
+            assert (status["result"]["title"], status["result"]["proposals"]) == ("글자 크기 고치기", [])
+            assert (await lead.call(session, tool="hejo_devroom", args=PROPOSE))["ok"] is True
             status = await lead.call(session, tool="hejo_devroom", args={"op": "status"})
-            assert status["result"]["recommendation"]["reason"] == RECOMMEND["reason"]
+            assert [p["title"] for p in status["result"]["proposals"]] == [PROPOSE["title"]]
 
             # 발주가 들어갔을 수 있으면 그렇게 알리고 다시 보내지 않는다. 본체가 꺼져 있으면 실행하지 않았다고 알린다
             orders = []

@@ -60,6 +60,22 @@ struct StudioDevelopmentClientTests {
         #expect(late.requests.count == 2 && late.requests.allSatisfy { $0.timeoutInterval > 40 })
     }
 
+    @Test("기본값은 모델 목록을 새로 읽는 요청만 오래 기다린다")
+    func defaultsWaitForModelList() async throws {
+        let late = ScheduleFakeTransport { _ in throw URLError(.timedOut) }
+        let client = PluginClient(baseURL: URL(string: "https://example.com")!,
+                                  credential: .sessionCookie("hermes_session_at=sample"), transport: late)
+        let worker = StudioDevWorker(provider: "claude", model: "model-example", thinking: "high")
+        let current = StudioDevDefaults(values: .init(method: "solo", build: nil, plan: .init(model: "model-example", thinking: "high"),
+                                                      implement: worker, review: worker), revision: 0)
+        var values = current.values
+        values.review = nil
+        _ = try? await client.studioDefaults()
+        _ = try? await client.studioDefaults(choices: true)
+        _ = try? await client.changeStudioDefaults(from: current, to: values)
+        #expect(late.requests.map(\.timeoutInterval) == [HTTPCore.requestTimeout, 60, 60])
+    }
+
     @Test("푸시 결과의 모르는 state는 반영된 것으로 보지 않는다")
     func pushStateIsClosed() {
         for (state, pushed) in [("pushed", true), ("unknown", false), ("not_pushed", false), ("later", false)] {
@@ -138,6 +154,52 @@ struct StudioDevelopmentClientTests {
         job.removeValue(forKey: "access"); job.removeValue(forKey: "scope")
         let decoded = try JSONDecoder().decode(StudioDevJob.self, from: JSONSerialization.data(withJSONObject: job))
         #expect(decoded.access == "approve" && decoded.scope == .none)
+    }
+
+    @Test("이전 서버가 보내는 recommendation은 어떤 모양이어도 읽기를 막지 않고 다시 싣지 않는다")
+    func legacyRecommendation() throws {
+        let job = try #require((try example("studio-jobs-post-ok.json")["response"] as? [String: Any])?["job"] as? [String: Any])
+        let old: [String: Any] = ["method": "cross", "build": "single", "reason": "검증이 필요합니다.",
+                                  "model": ["provider": "codex", "model": "model-example", "thinking": "medium"]]
+        for value in [old, NSNull(), "cross"] as [Any] {
+            let sent = job.merging(["recommendation": value]) { $1 }
+            let decoded = try JSONDecoder().decode(StudioDevJob.self, from: JSONSerialization.data(withJSONObject: sent))
+            let again = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(decoded)) as? NSDictionary)
+            #expect(again == job as NSDictionary)
+        }
+    }
+
+    @Test("개발 기본값 바꾸기: 달라진 항목만 싣고, 끈 검증은 null, 그대로인 검증은 키가 없다")
+    func defaultsChangeBody() async throws {
+        let response = try #require(try example("studio-defaults-get-ok.json")["response"])
+        let stored = try JSONDecoder().decode(StudioDevDefaults.self, from: JSONSerialization.data(withJSONObject: response))
+        let reviewer = StudioDevWorker(provider: "claude", model: "model-example", thinking: nil)
+        var off = stored.values
+        off.review = nil
+        let withoutReview = StudioDevDefaults(values: off, revision: 4)
+        var cross = off
+        cross.method = "cross"; cross.build = "single"
+        var plan = off
+        plan.plan = .init(model: "model-example-2", thinking: "high")
+        var on = off
+        on.review = reviewer
+
+        let cases: [(from: StudioDevDefaults, to: StudioDevDefaults.Values, body: String)] = [
+            (stored, off, #"{"revision":0,"values":{"review":null}}"#),
+            (withoutReview, plan, #"{"revision":4,"values":{"plan":{"model":"model-example-2","thinking":"high"}}}"#),
+            (withoutReview, on, #"{"revision":4,"values":{"review":{"provider":"claude","model":"model-example","thinking":null}}}"#),
+            (withoutReview, cross, #"{"revision":4,"values":{"method":"cross","build":"single"}}"#),
+            (StudioDevDefaults(values: cross, revision: 5), off, #"{"revision":5,"values":{"method":"parallel","build":null}}"#),
+        ]
+        for (from, to, body) in cases {
+            let server = MockServer()
+            server.stub(.json(200, String(decoding: try JSONEncoder().encode(StudioDevDefaults(values: to, revision: from.revision + 1)),
+                                          as: UTF8.self)))
+            let client = PluginClient(transport: server.transport)
+            let changed = try await client.changeStudioDefaults(from: from, to: to)
+            #expect(changed.values == to && changed.revision == from.revision + 1)
+            #expect(server.requests.first?.bodyJSON == (try JSONDecoder().decode(JSONValue.self, from: Data(body.utf8))))
+        }
     }
 
     @Test("Paseo 흐름 상태: flow·카드 타임라인이 복원되고 다시 싣을 때 같은 모양이다")

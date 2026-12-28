@@ -100,6 +100,8 @@ struct StudioStartForm: View {
     @Environment(\.palette) private var palette
     /// 화면에 보이는 값. 올라올 때 초안함의 값으로 시작하고, 바꿀 때마다 초안함에도 적는다.
     @Local private var draft: StudioStartDraft?
+    @Local private var defaults: StudioDevDefaults.Values? = nil
+    @Local private var defaultsNote = "개발 기본값을 불러오는 중…"
     @Local private var catalog: StudioFlowCatalog? = nil
     @Local private var attempt = 0
     @Local private var reviews: [StudioDevReviewProvider]? = nil
@@ -115,9 +117,9 @@ struct StudioStartForm: View {
         _draft = Local(wrappedValue: actions.cardDraftStore?.value(key, as: StudioStartDraft.self))
     }
 
-    /// 사용자가 아직 아무것도 바꾸지 않았으면(draft nil) 개발팀장 추천을 미리 고른 값이다. 시작은 사용자가 누른다.
+    /// 사용자가 아직 아무것도 바꾸지 않았으면(draft nil) 개발 기본값이다. 바꾼 뒤에 온 기본값은 쓰지 않는다. 시작은 사용자가 누른다.
     var value: StudioStartDraft {
-        draft ?? StudioStartDraft.initial(scope: flow.start.scope, recommendation: job.recommendation, sessionModel: job.model)
+        draft ?? StudioStartDraft.initial(scope: flow.start.scope, defaults: defaults)
     }
     func edit(_ change: (inout StudioStartDraft) -> Void) {
         let before = value
@@ -147,9 +149,6 @@ struct StudioStartForm: View {
         let ready = StudioStartBegin.enabled(d, catalog, reviews, busy: false)
         let missing = d.missing(catalog, reviews)
         return StudioFlowBox(identifier: "studio.flow.start") {
-            if let recommendation = job.recommendation {
-                StudioRecommendationLine(recommendation: recommendation)
-            }
             StudioFlowZone(number: numbers.method, title: "진행 방식", done: d.method != nil && d.scopeOk,
                            status: d.method != nil && d.scopeOk ? "선택됨" : "선택 필요", identifier: "studio.flow.start.method") {
                 StudioFlowWrap {
@@ -167,6 +166,9 @@ struct StudioStartForm: View {
                             StudioFlowNote(text: StudioFlowNames.methodNotes[method] ?? "").frame(maxWidth: 200, alignment: .leading)
                         }
                     }
+                }
+                if draft == nil && !defaultsNote.isEmpty {
+                    StudioFlowNote(text: defaultsNote, identifier: "studio.flow.start.defaults")
                 }
                 if d.method != nil {
                     Text("요청 범위").foregroundStyle(palette.cardInk)
@@ -203,8 +205,9 @@ struct StudioStartForm: View {
             }
             startZone(d, number: numbers.start, before: before, ready: ready, missing: missing)
         }
+        .task { if draft == nil { await loadDefaults() } }
         .task(id: d.activeProvider.map { "\($0)#\(attempt)" }) { await loadModels() }
-        .task(id: d.delegated) { if d.delegated && reviews == nil { await loadReviews() } }
+        .task(id: d.delegated ? attempt : nil) { if d.delegated && reviews == nil { await loadReviews() } }
     }
 
     // MARK: 상자
@@ -258,12 +261,12 @@ struct StudioStartForm: View {
     private func reviewToggleZone(_ d: StudioStartDraft, number: Int) -> some View {
         StudioReviewToggle(review: Binding(get: { value.review }, set: { review in edit { $0.review = review } }),
                            providers: reviews, error: reviewError, maxRounds: flow.planReview?.maxRounds ?? 20,
-                           number: number, disabled: busy)
+                           number: number, disabled: busy) { attempt += 1 }
     }
 
     private func reviewModelZone(_ d: StudioStartDraft, number: Int) -> some View {
         StudioReviewModelPicker(review: Binding(get: { value.review }, set: { review in edit { $0.review = review } }),
-                                providers: reviews, number: number, disabled: busy)
+                                providers: reviews, loading: reviews == nil && reviewError.isEmpty, number: number, disabled: busy)
     }
 
     private func startZone(_ d: StudioStartDraft, number: Int, before: Bool, ready: Bool, missing: [String]) -> some View {
@@ -310,6 +313,12 @@ struct StudioStartForm: View {
         return out
     }
 
+    /// 카드가 열릴 때 한 번 읽는다. 읽지 못해도 사용자가 골라 시작할 수 있다.
+    private func loadDefaults() async {
+        defaults = await actions.startDefaults()
+        defaultsNote = defaults == nil ? "개발 기본값을 불러오지 못했어요. 직접 골라 시작할 수 있어요." : ""
+    }
+
     private func loadModels() async {
         guard let provider = value.activeProvider else { return }
         catalog = nil
@@ -318,8 +327,9 @@ struct StudioStartForm: View {
     }
 
     private func loadReviews() async {
+        reviewError = ""
         if let providers = await StudioFlowCommands.reviewOptions(actions) {
-            reviews = providers; reviewError = ""
+            reviews = providers
         } else {
             reviewError = "검증 후보를 불러오지 못했습니다."
         }
@@ -384,6 +394,8 @@ struct StudioReviewToggle: View {
     let maxRounds: Int
     let number: Int
     let disabled: Bool
+    /// 후보를 읽지 못했을 때(error) 다시 읽는다.
+    var retry: () -> Void = {}
 
     var body: some View {
         let available = StudioReviewDraft.available(providers)
@@ -401,7 +413,10 @@ struct StudioReviewToggle: View {
             if providers != nil && !available {
                 StudioFlowNote(text: "검증할 수 있는 AI가 없습니다. 계획 담당과 다른 모델을 켜고 읽기 전용 모드를 확인하세요.")
             }
-            if !error.isEmpty { StudioFlowNote(text: error) }
+            if !error.isEmpty {
+                StudioFlowNote(text: error)
+                StudioFlowChip(label: "목록 다시 읽기", disabled: disabled, identifier: "studio.flow.review.retry", action: retry)
+            }
         }
     }
 }
@@ -410,6 +425,7 @@ struct StudioReviewToggle: View {
 struct StudioReviewModelPicker: View {
     @Binding var review: StudioReviewDraft
     let providers: [StudioDevReviewProvider]?
+    let loading: Bool
     let number: Int
     let disabled: Bool
 
@@ -418,11 +434,11 @@ struct StudioReviewModelPicker: View {
         let models = providers?.first { $0.provider == review.provider }?.models ?? []
         let selected = models.first { $0.id == review.model }
         StudioFlowZone(number: number, title: "검증 모델", done: done, status: done ? "선택됨" : "선택 필요", identifier: "studio.flow.start.review-model") {
-            if providers == nil { StudioFlowNote(text: "검증 후보를 불러오는 중…") }
+            if loading { StudioFlowNote(text: "검증 후보를 불러오는 중…") }
             StudioFlowLine(label: "제품") {
                 ForEach(providers ?? [], id: \.provider) { row in
                     StudioFlowChip(label: StudioFlowNames.provider(row.provider) + (row.reason.map { " · " + $0 } ?? ""),
-                                   on: review.provider == row.provider, disabled: disabled || row.reason != nil,
+                                   on: review.provider == row.provider && row.reason == nil, disabled: disabled || row.reason != nil,
                                    identifier: "studio.flow.review.provider." + row.provider) {
                         review.provider = row.provider; review.model = ""; review.thinking = nil
                     }

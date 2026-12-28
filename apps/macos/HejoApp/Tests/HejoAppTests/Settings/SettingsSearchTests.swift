@@ -100,9 +100,17 @@ import Testing
         for term in ["이 Mac 승인 등록", "기기 등록", "승인 기기", "푸시 승인"] {
             #expect(SettingsSearch.results(for: term).first == .studioDevices, "\(term)")
         }
-        #expect(SettingsSearch.results(for: "AI 개발실").prefix(2) == [.studioDevelopment, .studioDevices])
+        #expect(SettingsSearch.results(for: "AI 개발실").prefix(3) == [.studioDevelopment, .studioDevices, .studioDefaults])
         #expect(SettingsSearch.results(for: "승인").first == .approval)
         #expect(SettingsSearch.results(for: "기기").first == .approval)
+    }
+
+    @Test func developmentDefaultsAreFound() {
+        #expect(SettingsAnchor.studioDefaults.tab == .agents)
+        for term in ["개발 기본값", "진행 방식", "병렬개발", "구현 모델", "검증 모델"] {
+            #expect(SettingsSearch.results(for: term).first == .studioDefaults, "\(term)")
+        }
+        #expect(SettingsSearch.results(for: "모델").first == .model)
     }
 
     @Test func synonymsAndSpacing() {

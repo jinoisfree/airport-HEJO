@@ -244,7 +244,7 @@ struct AgentsTabView: View {
             switch navigation.target {
             case .tools, .skills: section = .library
             case .studioAccounts: section = .accounts
-            case .studioDevices: section = .development
+            case .studioDevices, .studioDefaults: section = .development
             case .studioDevelopment: break
             default: section = .basic
             }
@@ -375,6 +375,7 @@ struct AgentsTabView: View {
                 StudioAccountsView(model: model).id(model.profile)
             case .development:
                 StudioDevicesCard(agents: model)
+                StudioDefaultsSettingsView(agents: model)
             }
         }
         .disabled(activity.busy || model.busy || hire.busy)

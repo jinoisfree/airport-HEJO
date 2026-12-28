@@ -238,6 +238,11 @@ private let samplePackage = StudioPackage(kind: "tool", name: "daily-report", ve
     sha256: String(repeating: "a", count: 64), commit: String(repeating: "b", count: 40))
 private let sampleConsent = StudioConsentProof(device: String(repeating: "d", count: 64), nonce: String(repeating: "e", count: 64),
     expires: 1_767_225_660, signature: "MEUCIQDexampleSignature==")
+/// studio-defaults-get-ok.json의 값.
+private let sampleDefaults = StudioDevDefaults(values: .init(method: "parallel", build: nil,
+    plan: .init(model: "model-example", thinking: "high"),
+    implement: StudioDevWorker(provider: "claude", model: "model-example", thinking: "medium"),
+    review: StudioDevWorker(provider: "codex", model: "model-example-2", thinking: "high")), revision: 0)
 
 private let photoAccess = Data(repeating: 0x41, count: 32)
 
@@ -1212,6 +1217,38 @@ private let baseCases: [String: ExampleCase] = [
     },
     "studio-approvals-post-error.json": .plugin(.studioUnavailable) {
         .model(try await $0.approveStudioPush(approvalID: "apr_example_1", consent: sampleConsent))
+    },
+    "studio-defaults-get-ok.json": .plugin {
+        let defaults = try await $0.studioDefaults()
+        #expect(defaults == sampleDefaults, "defaults-get: 다섯 항목과 revision")
+        return .model(defaults)
+    },
+    "studio-defaults-get-choices.json": .plugin {
+        let defaults = try await $0.studioDefaults(choices: true)
+        #expect(defaults.values == sampleDefaults.values && defaults.choices?.map(\.provider) == ["claude", "codex"])
+        #expect(defaults.choices?.first?.models.first?.thinking.map(\.id) == ["medium", "high"] && defaults.choices?.first?.error == nil)
+        #expect(defaults.choices?.last?.models == [] && defaults.choices?.last?.error?.isEmpty == false)
+        return .model(defaults)
+    },
+    "studio-defaults-get-error.json": .plugin(.studioUnavailable) {
+        .model(try await $0.studioDefaults())
+    },
+    "studio-defaults-put-ok.json": .plugin {
+        var values = sampleDefaults.values
+        values.implement = StudioDevWorker(provider: "claude", model: "model-example", thinking: "high")
+        let changed = try await $0.changeStudioDefaults(from: sampleDefaults, to: values)
+        #expect(changed == StudioDevDefaults(values: values, revision: 1), "defaults-put: 새 전체 값")
+        return .model(changed)
+    },
+    "studio-defaults-put-invalid.json": .plugin(.invalidRequest) {
+        var values = sampleDefaults.values
+        values.plan = StudioDevDefaults.Plan(model: "model-missing", thinking: "high")
+        return .model(try await $0.changeStudioDefaults(from: sampleDefaults, to: values))
+    },
+    "studio-defaults-put-conflict.json": .plugin(.code(409, "conflict")) {
+        var values = sampleDefaults.values
+        values.method = "solo"
+        return .model(try await $0.changeStudioDefaults(from: sampleDefaults, to: values))
     },
     "studio-packages-get-ok.json": .plugin {
         .model(PackageItems(items: try await $0.studioPackages()))
@@ -2208,8 +2245,9 @@ private func replay(_ example: Example, _ testCase: ExampleCase) async -> [Strin
         guard let thrown else { return problems + ["\(label): 오류 예시인데 성공했다"] }
         guard let hejo = thrown as? HejoError else { return problems + ["\(label): HejoError가 아닌 오류 \(thrown)"] }
         if !expected.matches(hejo) { problems.append("\(label): 오류 타입 \(hejo) != \(expected)") }
-        // 사진·헤드·고용 템플릿(V7.5)·푸시 승인 오류는 코드·문구·details가 예시 그대로 남는지도 본다(새 코드는 분류 표에 없어 코드로만 구별된다).
-        let keepsErrorBody = ["agent-photo-", "head-", "hire-template-", "studio-approvals-"].contains { example.name.hasPrefix($0) }
+        // 사진·헤드·고용 템플릿(V7.5)·푸시 승인·개발 기본값 오류는 코드·문구·details가 예시 그대로 남는지도 본다(새 코드는 분류 표에 없어 코드로만 구별된다).
+        let keepsErrorBody = ["agent-photo-", "head-", "hire-template-", "studio-approvals-", "studio-defaults-"]
+            .contains { example.name.hasPrefix($0) }
         if keepsErrorBody, let message = hejo.serverMessage {
             let error = example.response["error"]
             let details: JSONValue? = message.details.isEmpty && error?["details"] == nil ? nil : .object(message.details)
@@ -2303,7 +2341,7 @@ struct ContractExampleTests {
         }
     }
 
-    @Test("plugin/ HTTP 예시 445개로 PluginClient·SkillHubClient 요청·응답 재인코드와 오류 타입 확인")
+    @Test("plugin/ HTTP 예시 451개로 PluginClient·SkillHubClient 요청·응답 재인코드와 오류 타입 확인")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -2313,7 +2351,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 445)
+        #expect(checked == 451)
     }
 
     @Test("hermes/ 예시 30개를 HermesClient·PluginClient·SkillHubClient로 재생")
@@ -2332,14 +2370,14 @@ struct ContractExampleTests {
         #expect(checked == 30)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 469 + 이벤트 19 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 474 + 이벤트 19 + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(vaultCases).union(events).union(["events.sse"]).union(schedulePluginExamples)
-        #expect(onDisk.count == 489)
+        #expect(onDisk.count == 495)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 19)
-        #expect(pluginCases.count == 445)
+        #expect(pluginCases.count == 451)
         #expect(vaultCases.count == 8)
         #expect(pluginCases.count + vaultCases.count + events.count + 1 + schedulePluginExamples.count == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")
@@ -2372,7 +2410,7 @@ struct ContractExampleTests {
             guard cells.count >= 2, cells[0].hasPrefix("`/") else { continue }
             rows.append((cells[1], String(cells[0].dropFirst().dropLast())))
         }
-        #expect(rows.count == 131, "경로 표 행 수")
+        #expect(rows.count == 133, "경로 표 행 수")
 
         var examples: [(method: String, path: String)] = []
         for name in Array(pluginCases.keys) + vaultCases + schedulePluginExamples {

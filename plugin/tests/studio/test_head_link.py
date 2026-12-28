@@ -101,9 +101,10 @@ def dev(env):  # noqa: F811
     return env
 
 
-def start(env, head=HEAD, origin="msg_1", title="표 만들기", instruction="표를 만들어 주세요"):
+def start(env, head=HEAD, origin="msg_1", title="표 만들기", instruction="표를 만들어 주세요", begin=False):
+    """begin은 head_start의 start다. 이 파일은 사용자가 시작 카드로 고르는 개발을 보고, 저절로 시작은 test_autostart.py가 본다."""
     return env.service.head_start(SERVER, head_profile=HOME, head_topic_id=head, origin_key=origin, title=title,
-                                  instruction=instruction)
+                                  instruction=instruction, start=begin)
 
 
 def tell(env, head=HEAD, origin="msg_2", instruction="색도 넣어 주세요", topic=None):
@@ -187,7 +188,7 @@ def together(*calls):
 
 def test_start_makes_one_lead_job_with_one_delivery_and_pairs_it(dev):
     result = start(dev)
-    assert result == {"topic_id": "topic_1", "title": "표 만들기", "created": True}
+    assert result == {"topic_id": "topic_1", "title": "표 만들기", "created": True, "start": None}
     [row] = rows(dev)
     assert (row["mode"], row["lead"], row["developer"], row["beneficiary"], row["target"]) == \
         ("lead", LEAD, LEAD, HOME, "public")
@@ -440,7 +441,7 @@ def test_one_job_never_gets_two_head_topics_concurrently(dev, attempt):
 
 def test_same_request_sent_twice_at_once_makes_one_job(dev):
     found = together(lambda: start(dev), lambda: start(dev))
-    assert found[0] == found[1] == {"topic_id": "topic_1", "title": "표 만들기", "created": True}
+    assert found[0] == found[1] == {"topic_id": "topic_1", "title": "표 만들기", "created": True, "start": None}
     assert len(rows(dev)) == 1 and len(dev.chat.sent) == 1
 
 
@@ -595,7 +596,7 @@ def test_head_methods_cannot_decide_for_the_user(dev):
         {"head_jobs", "head_live", "head_start", "head_tell", "head_view", "head_waits", "unlink_head",
          "unlink_head_project"}
     assert set(inspect.signature(JobService.head_start).parameters) == \
-        {"self", "server_id", "head_profile", "head_topic_id", "origin_key", "title", "instruction"}
+        {"self", "server_id", "head_profile", "head_topic_id", "origin_key", "title", "instruction", "start"}
     assert set(inspect.signature(JobService.head_tell).parameters) == \
         {"self", "server_id", "head_profile", "head_topic_id", "origin_key", "instruction", "topic_id"}
     start(dev)

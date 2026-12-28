@@ -375,14 +375,15 @@ def test_lead_create_opens_topic_and_sends_guide_once(env):
     assert job["mode"] == "lead" and job["runtime"] == "paseo" and job["session"] is None and job["flow"] is None
     assert job["lead"] == LEAD_EXAMPLE["response"]["lead"] and job["topic_id"] == "topic_1"
     assert job["state"] == "waiting" and job["capabilities"] == ["status", "message", "complete", "cancel", "archive", "delete"]
-    assert job["attention"] is None and job["recommendation"] is None and job["proposals"] == []
+    assert job["attention"] is None and job["proposals"] == []
     assert job["archived"] is False and job["tabs"] == []                # 발주 전 팀장 대화는 탭이 아니다
     assert env.chat.opened == [(LEAD, CREATE["title"], f"server-a:{job['job_id']}")]
     [(topic, profile, text, message_id)] = env.chat.sent
     assert topic == "topic_1" and profile == LEAD and message_id.startswith("hejo-")
     assert text.startswith(lead_guide()) and text.endswith(CREATE["prompt"])
-    for word in ("요청서", "order", "recommend", "propose", "카드", "푸시"):
+    for word in ("요청서", "order", "propose", "카드", "푸시", "개발 기본값", "저절로 시작"):
         assert word in lead_guide()
+    assert "추천" not in lead_guide() and "recommend" not in lead_guide()
     assert env.connector.native == []                                 # Paseo 세션은 발주 때 만든다
     assert create(env)["job_id"] == job["job_id"] and len(env.chat.sent) == 1
     denied(409, create, env, prompt="다른 요청")
@@ -657,22 +658,10 @@ def test_lead_status_read_tell(env):
     denied(422, service.lead_tell, job["job_id"], "", "key-2")
 
 
-def test_lead_recommend_library_history(env):
+def test_lead_library_history(env):
     designate(env)
-    job = create(env)
+    create(env)
     service = env.service
-    denied(422, service.lead_recommend, job["job_id"], method="fast", reason="x")
-    denied(422, service.lead_recommend, job["job_id"], method="solo", build="many", reason="x")
-    denied(422, service.lead_recommend, job["job_id"], method="solo", reason=" ")
-    denied(422, service.lead_recommend, job["job_id"], method="solo", reason="x", model={"provider": "x", "model": "m"})
-    reason = STATUS_LEAD["job"]["recommendation"]["reason"]
-    result = service.lead_recommend(job["job_id"], method="solo", reason=reason)
-    assert result == {"recommendation": STATUS_LEAD["job"]["recommendation"]}
-    assert status(env, job)["job"]["recommendation"] == STATUS_LEAD["job"]["recommendation"]
-    service.lead_recommend(job["job_id"], method="cross", build="single", reason="큰 작업",
-                           model={"provider": "codex", "model": "model-x", "thinking": "high"})
-    assert status(env, job)["job"]["recommendation"]["model"] == {"provider": "codex", "model": "model-x",
-                                                                 "thinking": "high"}
     command(env, dict(CREATE, request_id="req_dev", title="차트 도구"))
     library = service.lead_library("server-a")
     assert library["library"] == {"packages": [{"name": "엑셀 도구", "granted": ["helper"]}]}
@@ -682,8 +671,6 @@ def test_lead_recommend_library_history(env):
     assert service.lead_history("server-a")["total"] == 2
     denied(422, service.lead_history, "server-a", query="x" * 201)
     assert env.make(library=None).lead_library("server-a")["library"] is None
-    run(env, status(env, job)["job"], "cancel", "req_c")
-    denied(409, service.lead_recommend, job["job_id"], method="solo", reason="x")
 
 
 def test_lead_propose_and_proposal_command(env):
@@ -874,8 +861,8 @@ def test_tick_relays_each_event_once_and_waits_while_busy(env):
     env.chat.busy_topics.clear()
     assert service.tick() == 1
     assert relays(env) == [leads.relay_text("시작 카드가 도착했어요",
-                                            "사용자가 카드에서 진행 방식(단독·병렬·교차)을 골라야 시작돼요. "
-                                            "recommend로 추천과 이유를 남기고 사용자에게 쉽게 설명하세요.")]
+                                            "사용자가 카드에서 진행 방식(단독·병렬·교차)을 골라야 시작돼요. 무엇을 고르는지 "
+                                            "쉽게 설명해 주세요.")]
     env.chat.busy_topics.clear()
     assert service.tick() == 0 and env.make().tick() == 0             # 보낸 사건은 저장돼 다시 보내지 않는다
     env.connector.pending = [dict(id="q1", kind="question", title="형식", questions=[

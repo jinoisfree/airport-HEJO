@@ -98,14 +98,13 @@ _SCHEMA = """CREATE TABLE IF NOT EXISTS studio_jobs (
 # notice는 대화 모드 첫 요청 앞 안내 한 줄이다. 재전송 때 같은 본문을 보내려고 생성 때 정한 값을 남긴다.
 # scope는 파일 범위 저장 모양(scope.py), applies는 반영 요청 ID → 지문·커밋 기록이다.
 # runtime은 develop 작업의 실행 방식(paseo, isolated)이고 chat은 NULL이다. 값이 없는 이전 develop 행은 isolated다.
-# 개발팀장 작업(mode lead): lead는 그 작업의 팀장 프로필, recommendation은 팀장 추천, proposals는 팀장 제안 목록(내부
-# 값 포함), relays는 팀장 대화로 보낸 진행 알림 사건 키, order_digest는 발주 지문(한 번만), seqmap은 합친 타임라인의
-# 원본 키 → 순번표다. 다른 작업은 비어 있다.
+# 개발팀장 작업(mode lead): lead는 그 작업의 팀장 프로필, proposals는 팀장 제안 목록(내부 값 포함), relays는 팀장 대화로 보낸
+# 진행 알림 사건 키, order_digest는 발주 지문(한 번만), seqmap은 합친 타임라인의 원본 키 → 순번표다. 다른 작업은 비어 있다.
+# recommendation은 이전 판의 열이다. 읽지도 쓰지도 않는다.
 _COLUMNS = (("mode", "TEXT NOT NULL DEFAULT 'develop'"), ("topic_id", "TEXT"), ("notice", "TEXT"),
             ("access", "TEXT NOT NULL DEFAULT 'approve'"), ("scope", "TEXT"),
             ("applies", "TEXT NOT NULL DEFAULT '{}'"), ("runtime", "TEXT"), ("lead", "TEXT"),
-            ("recommendation", "TEXT"), ("proposals", "TEXT NOT NULL DEFAULT '[]'"),
-            ("relays", "TEXT NOT NULL DEFAULT '{}'"), ("order_digest", "TEXT"),
+            ("proposals", "TEXT NOT NULL DEFAULT '[]'"), ("relays", "TEXT NOT NULL DEFAULT '{}'"), ("order_digest", "TEXT"),
             ("seqmap", "TEXT NOT NULL DEFAULT '{}'"), ("decisions", "TEXT NOT NULL DEFAULT '{}'"),
             ("archived", "INTEGER NOT NULL DEFAULT 0"), ("workspace", "TEXT"),
             ("tabmaps", "TEXT NOT NULL DEFAULT '{}'"), ("head_topic_id", "TEXT"), ("head_origin", "TEXT"),
@@ -138,14 +137,17 @@ _HEAD_WATCHED = ("head_topic_id", "state", "push_state", "archived", "head_hold"
 # "reviews": {review:{mark}: {"snap": lead.review_snapshot, "at": 시각}}. "reopened"는 다시 연 횟수(모든 작업, 완료 알림 키). 근거가 확인되면 "Paseo 앱에서 …", 아니면 중립 알림이다.
 # 끝남 판정과 보고가 쓰는 셋도 여기 있다. "resumed": 다시 움직이는 명령을 받은 시각. "told": 헤드의 마지막 지시 {"origin": 사용자
 # 글 id, "id": 팀장에게 보낸 글의 보낸 쪽 id, "at": 시각}. "work": 지금 일을 Paseo에 보낸 때의 짝 {"topic", "origin"} 또는 null.
+# "autostart": 헤드가 맡긴 개발을 저절로 시작할 허락(_autostart). head_start로 만든 작업에만 있다. {"change": 헤드가 받은 start,
+# "values": 허락한 값}에서 시작해, 보내기 전에 "request": {"request_id", "input"}을, 끝나면 "end": started(시작함)·user(사용자가 먼저
+# 고름)·stopped(시작하지 못함)를 더한다. "notice"는 헤드 주제에 아직 넣지 않은 안내 글이고 넣으면 지운다.
 # 서버마다 개발팀장 한 명(지정)과 지정 요청 기록(같은 request_id 다른 본문은 409).
 _LEAD_SCHEMA = ("""CREATE TABLE IF NOT EXISTS studio_leads (
     server_id TEXT PRIMARY KEY, profile TEXT NOT NULL, display_name TEXT, updated_at TEXT NOT NULL)""",
                 """CREATE TABLE IF NOT EXISTS studio_lead_requests (
     server_id TEXT NOT NULL, request_id TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY (server_id, request_id))""")
 _JSON = (("paths", []), ("approval", None), ("consumed", []), ("last_push", None), ("commands", {}), ("applies", {}),
-         ("recommendation", None), ("proposals", []), ("relays", {}), ("seqmap", {}), ("decisions", {}),
-         ("tabmaps", {}), ("head_view", None), ("endings", []))
+         ("proposals", []), ("relays", {}), ("seqmap", {}), ("decisions", {}), ("tabmaps", {}), ("head_view", None),
+         ("endings", []))
 # 작업을 다시 움직이지 않는 변경 명령. 나머지는(팀장에게 보내는 message 빼고) 모두 끝남을 지운다.
 _STILL = ("complete", "cancel", "archive")
 ENDING_KEPT = 24 * 3600        # 이보다 오래된 끝남은 알리지 않는다(초)
@@ -365,6 +367,9 @@ class JobService:
         # 짝인 작업의 표시 값이 바뀐 커밋 뒤에 잠금 밖에서 부른다. 둘 다 없으면 그 일만 빠진다.
         self._base_sync = base_sync
         self._notify = notify
+        # 개발 기본값(dev_defaults.DevDefaults). 모델 목록을 이 서비스의 flow_models로 읽으므로 조립부가 만든 뒤에 붙인다. 같은 DB를
+        # 다른 연결로 읽으니 _txn 안에서 부르지 않는다. 없으면 팀장이 적은 모델만 쓰고 헤드의 저절로 시작은 503이다.
+        self.defaults = None
         self._thread = threading.local()              # 이 스레드가 쥔 잠금 수(depth)와 알릴 헤드 주제(heads)
         # 작업 사본 읽기(시험에서 바꿀 수 있다). 쓰기·네트워크는 하지 않는다.
         self.read_head = git.head
@@ -586,8 +591,8 @@ class JobService:
             # 보관·취소하면 헤드 주제와의 짝이 풀리고(보관을 풀어도 돌아오지 않는다) 보내지 못한 알림과 보여 준 푸시 승인을 버린다.
             values = dict(values, endings=None, approval=None, **_UNPAIRED)
         values.setdefault("updated_at", _iso(self.clock()))
-        for key in ("paths", "approval", "consumed", "last_push", "commands", "scope", "applies", "recommendation",
-                    "proposals", "relays", "seqmap", "decisions", "tabmaps", "head_view", "endings"):
+        for key in ("paths", "approval", "consumed", "last_push", "commands", "scope", "applies", "proposals", "relays",
+                    "seqmap", "decisions", "tabmaps", "head_view", "endings"):
             if key in values and values[key] is not None:
                 values[key] = json.dumps(values[key], sort_keys=True)
         watched = [k for k in _HEAD_WATCHED if k in values]
@@ -896,7 +901,7 @@ class JobService:
                 model=None, reasoning=None, models=[], usage=None,
                 session=None, workflow=None, mode="chat", topic_id=view["topic_id"],
                 access="approve", scope=scopes.view(None), runtime=None, flow=None, flow_note=None, questions=[],
-                lead=None, attention=None, recommendation=None, proposals=[], archived=archived, tabs=[],
+                lead=None, attention=None, proposals=[], archived=archived, tabs=[],
                 updated_at=view["updated_at"])
         snap = view.get("snapshot") or {}
         runtime = view.get("runtime") or "isolated"
@@ -938,8 +943,7 @@ class JobService:
             access=view["access"] if view["access"] in ("approve", "auto") else "approve",
             scope=scopes.view(view["scope"]), runtime=runtime, flow=shown, flow_note=note, questions=questions,
             lead=self._job_lead(view) if lead else None,
-            attention=attention, recommendation=view.get("recommendation"),
-            proposals=[leads.proposal_view(p) for p in view.get("proposals") or []],
+            attention=attention, proposals=[leads.proposal_view(p) for p in view.get("proposals") or []],
             archived=archived, tabs=[{k: t[k] for k in ("id", "title", "main", "state", "pending")} for t in tabs],
             updated_at=view["updated_at"])
         if view["over"] == "yes":
@@ -1410,12 +1414,12 @@ class JobService:
             return self._create_as(job["mode"], caller, body, job)
         return {"job": self._job(job)}
 
-    def _create_lead(self, caller, body, existing, head=None, replaces=None):
+    def _create_lead(self, caller, body, existing, head=None, replaces=None, autostart=None):
         """개발팀장 작업: 행 → 팀장과의 주제 하나(open) → 역할 안내를 붙인 첫 요청 한 번(send).
 
         Paseo 세션은 팀장이 hejo_devroom order로 발주할 때 만든다. 끊긴 단계부터만 다시 한다.
         head(헤드 주제 id, 사용자 글 id)가 있으면 행을 만드는 트랜잭션에서 그 주제와 짝짓는다(head_start). replaces는 그때 풀 끝난
-        짝이다(_pair).
+        짝이고(_pair) autostart는 저절로 시작할 허락이다(_allowance).
         """
         targets = self._targets()
         if head is not None and body["target"] not in targets:
@@ -1444,12 +1448,13 @@ class JobService:
                         job_id = "job_" + secrets.token_hex(16)
                         db.execute("""INSERT INTO studio_jobs (server_id, job_id, request_id, digest, revision,
                             developer, beneficiary, target, title, preview, model, reasoning, state, paths, base,
-                            updated_at, access, runtime, mode, lead) VALUES (?,?,?,?,0,?,?,?,?,?,?,?,'active',?,?,?,
-                            'approve','paseo','lead',?)""",
+                            updated_at, access, runtime, mode, lead, decisions) VALUES (?,?,?,?,0,?,?,?,?,?,?,?,'active',
+                            ?,?,?,'approve','paseo','lead',?,?)""",
                                    (caller.server_id, job_id, body["request_id"], digest, body["developer"],
                                     body["beneficiary"], body["target"], body["title"].strip(),
                                     body["prompt"].strip()[:PREVIEW], body.get("model"), body.get("reasoning"),
-                                    json.dumps(list(paths)), base, _iso(self.clock()), body["developer"]))
+                                    json.dumps(list(paths)), base, _iso(self.clock()), body["developer"],
+                                    json.dumps({} if autostart is None else {"autostart": autostart})))
                         job = self._row(db, caller.server_id, job_id=job_id)
                         if head is not None:
                             job = self._pair(db, job, *head, self._create_message(job), replaces)
@@ -1621,10 +1626,25 @@ class JobService:
         require(view["over"] == "yes", 409)
         return job, self._finish(job, view)
 
+    def _allowance(self, change: bool | dict) -> dict | None:
+        """헤드가 맡긴 개발을 저절로 시작할 허락(decisions.autostart의 처음 모양). change는 개발 기본값에서 이 개발만 바꿀 항목이고,
+        False면 사용자가 카드로 시작하므로 None이다. 쓸 수 없는 값이면 까닭과 함께 거절한다."""
+        if change is False:
+            return None
+        try:
+            require(self.defaults is not None, 503)
+            return {"change": change, "values": self.defaults.resolve(change)}
+        except ApiError as exc:
+            raise _head_marked(exc, "start")
+
     def head_start(self, server_id: str, *, head_profile: str, head_topic_id: str, origin_key: str, title: str,
-                   instruction: str) -> dict:
+                   instruction: str, start: bool | dict = True) -> dict:
         """짝이 없거나 짝인 작업이 끝난 헤드 주제에서 지정된 팀장의 작업 하나를 만들어 짝짓는다. 끝난 옛 짝은 풀려 후보가 된다.
-        같은 글의 같은 요청은 처음 결과를 돌려준다."""
+        같은 글의 같은 요청은 처음 결과를 돌려준다.
+
+        start는 그 개발의 시작 방법이다: True면 개발 기본값으로, 객체면 그 항목만 바꿔 저절로 시작하고, False면 사용자가 카드로
+        시작한다. 시작할 값은 작업을 만들기 전에 정해 결과의 start로 돌려준다(카드면 null)."""
+        change = {} if start is True else start
         key = self._head_key(server_id, head_topic_id, origin_key)
         prompt = leads.from_head(instruction)
         require(prompt is not None)
@@ -1656,13 +1676,17 @@ class JobService:
         body = dict(command="create", request_id=key, developer=developer, beneficiary=head_profile, target=HEAD_TARGET,
                     title=title, prompt=prompt)
         check_shape("create", body)
-        require(existing is None or existing["digest"] == self._digest(body), 409)
+        if existing is not None:
+            asked = existing["decisions"].get("autostart") or {"change": False}
+            require(existing["digest"] == self._digest(body) and asked["change"] == change, 409)
         if existing is None or not existing["started"]:
             self._create_lead(Caller(server_id, frozenset({developer}), written_by="head"), body, existing,
-                              (head_topic_id, origin_key), replaces)
+                              (head_topic_id, origin_key), replaces, self._allowance(change) if existing is None else None)
             existing = self._by_request(server_id, key)
             require(existing is not None and existing["started"], 409)
-        return {"topic_id": existing["topic_id"], "title": title.strip(), "created": True}
+        allowed = existing["decisions"].get("autostart")
+        return {"topic_id": existing["topic_id"], "title": title.strip(), "created": True,
+                "start": None if allowed is None else allowed["values"]}
 
     def head_tell(self, server_id: str, *, head_profile: str, head_topic_id: str, origin_key: str, instruction: str,
                   topic_id: str | None = None) -> dict:
@@ -2682,12 +2706,20 @@ class JobService:
         shown, _ = self._flow_now(job["session"])
         require(shown is not None, 409)
         if body["what"] == "models":
-            output = self._invoke("workflow.models", {"provider": body["provider"]} if "provider" in body else {})
-            require(output is not _REJECTED, 503)
-            return {"options": flows.models(output)}
+            return {"options": self._model_options({"provider": body["provider"]} if "provider" in body else {})}
         output = self._invoke("workflow.review-options", {"id": shown["workflow_id"]})
         require(output is not _REJECTED, 503)
         return {"options": flows.review_options(output)}
+
+    def _model_options(self, payload: dict) -> dict:
+        """플러그인의 실제 모델 목록 {models, error}. 읽지 못하면 503이다."""
+        output = self._invoke("workflow.models", payload)
+        require(output is not _REJECTED, 503)
+        return flows.models(output)
+
+    def flow_models(self, provider: str) -> list[dict]:
+        """그 제공자의 실제 모델 목록 [{id, label, is_default, thinking}]. 작업이나 흐름이 없어도 읽는다. 막히는 호출이다."""
+        return self._model_options({"provider": provider})["models"]
 
     def _cmd_question(self, caller, body):
         tab = body.get("tab")
@@ -3235,8 +3267,8 @@ class JobService:
     def lead_order(self, job_id: str, *, title, target, beneficiary=None, brief, model=None, reasoning=None) -> dict:
         """이 작업의 새 Paseo 작업 공간과 주 세션을 한 번 만들며 요청서(brief)를 첫 요청으로 보낸다. 두 번째 발주는 409다.
 
-        model은 Paseo 모델 id 문자열 또는 {provider, model, thinking}이다(thinking은 reasoning이 없을 때 쓴다).
-        같은 값으로 다시 부르면(연결이 끊겨 세션이 아직 없을 때) 같은 키로만 다시 보낸다.
+        model은 Paseo 모델 id 문자열 또는 {provider, model, thinking}이다(thinking은 reasoning이 없을 때 쓴다). 실제로 쓰는 값은
+        _planner가 정한다. 같은 값으로 다시 부르면(연결이 끊겨 세션이 아직 없을 때) 같은 키로만 다시 보낸다.
         헤드 주제와 짝인 작업의 대상은 public뿐이다(403). 요청이 아니라 사정 때문에 멈추면 오류 상세의 hold에 사유 코드를
         싣고 짝인 작업에는 적어 둔다.
         """
@@ -3288,7 +3320,18 @@ class JobService:
         models = self._catalog()
         if not models:
             raise _held("not_ready")
-        self._check_model(models, values["model"], values["reasoning"])
+        model, reasoning, settled = self._planner(job, values["model"], values["reasoning"])
+        try:
+            self._check_model(models, model, reasoning)
+        except ApiError:
+            if not settled:
+                raise
+            # 사용자가 정한 모델을 쓸 수 없다. 다른 모델로 바꾸지 않고 멈춘다.
+            if self._starting(job) is not None:
+                notice = leads.unopened_notice(job["title"], job["decisions"]["autostart"]["values"]["plan"])
+                self._mark_start(job, end="stopped", notice=notice)
+            raise _held("order_failed") from None
+        values.update(model=model, reasoning=reasoning)
         if target != HEAD_TARGET:
             return self._open_order(job, digest, checkout, branch, paths, target=target, **values)
         # 확인부터 작업 공간을 여는 데까지 대상 사본마다 하나만 돈다. 잠금 순서는 작업 → 대상 사본이고 여기서만 잡는다.
@@ -3304,6 +3347,19 @@ class JobService:
                     with self._sync_guard:
                         self._syncing.discard(place)
             return self._open_order(job, digest, checkout, branch, paths, target=target, **values)
+
+    def _planner(self, job, model, reasoning) -> tuple[str | None, str | None, bool]:
+        """개발 세션의 (모델, 추론, 사용자가 정해 둔 값인지). 헤드가 맡긴 개발은 허락한 값이고, 그 밖은 팀장이 적은 값, 없으면 개발
+        기본값이다. 결과를 모르는 발주를 다시 하면 처음 보낸 값 그대로다."""
+        if job["order_digest"] is not None:
+            return job["model"], job["reasoning"], False
+        allowed = job["decisions"].get("autostart")
+        if allowed is None and (model is not None or self.defaults is None):
+            return model, reasoning, False
+        plan = (allowed or self.defaults.get())["values"]["plan"]
+        if allowed is None and reasoning is not None:
+            return plan["model"], reasoning, False
+        return plan["model"], plan["thinking"] or None, True   # 추론을 고를 수 없는 모델의 추론은 빈 글이다
 
     def _open_order(self, job, digest, checkout, branch, paths, *, title, target, beneficiary, brief, model,
                     reasoning) -> dict:
@@ -3382,7 +3438,7 @@ class JobService:
 
     @_reading
     def lead_status(self, job_id: str) -> dict:
-        """상태·흐름 요약·주의 필요·대기 질문·마지막 보고·변경 파일·푸시 준비·추천·제안. 경로 값은 싣지 않는다."""
+        """상태·흐름 요약·주의 필요·대기 질문·마지막 보고·변경 파일·푸시 준비·제안. 경로 값은 싣지 않는다."""
         job = self._lead_job(job_id)
         view = self._live(job)
         shown = self._render(view, [])
@@ -3410,8 +3466,7 @@ class JobService:
             changes={"files": list(changes["files"])[:100], "commits": len(changes["commits"])},
             push={"ready": shown["attention"] == "push", "can_prepare": "prepare_push" in shown["capabilities"],
                   "state": job["push_state"] or (flow or {}).get("push_state")},
-            recommendation=shown["recommendation"], proposals=shown["proposals"],
-            hold=headlink.HOLD_TEXT.get(job["head_hold"]))
+            proposals=shown["proposals"], hold=headlink.HOLD_TEXT.get(job["head_hold"]))
         return self._clean(job, result)
 
     def lead_read(self, job_id: str, limit: int = 20) -> dict:
@@ -3473,17 +3528,6 @@ class JobService:
                 raise _unavailable() from None
         return {"sent": True}
 
-    def lead_recommend(self, job_id: str, *, method, build=None, model=None, reason) -> dict:
-        """진행 방식 추천을 job.recommendation에 둔다(시작 카드가 미리 고를 뿐, 시작은 사용자가 누른다)."""
-        job = self._lead_job(job_id, live=True)
-        chosen = leads.recommendation(method, build, model, reason)
-        require(chosen is not None)
-        with self._txn() as db:
-            current = self._row(db, job["server_id"], job_id=job["job_id"])
-            require(current is not None, 404)
-            self._update(db, current, recommendation=chosen)
-        return {"recommendation": chosen}
-
     def _job_summary(self, row) -> dict:
         if row["push_state"] == "pushed":
             outcome = "pushed"
@@ -3544,6 +3588,93 @@ class JobService:
                 self._update(db, current, proposals=current["proposals"] + [proposal])
         return {"proposal": leads.proposal_view(proposal)}
 
+    # ---- 헤드가 맡긴 개발의 시작(계약 6절) ----
+    # 허락(decisions.autostart)이 있는 작업이 시작 선택을 기다리면 주기 감시가 시작 카드와 같은 flow 명령을 한 번 보낸다. 보낼 요청을
+    # 먼저 적으므로 결과를 모르거나 서버가 다시 시작돼도 같은 요청만 다시 간다(플러그인은 requestId로 한 번만 받는다).
+
+    @staticmethod
+    def _starting(job) -> dict | None:
+        """서버가 아직 시작하지 않은 허락. 짝이 풀렸으면 사용자가 카드로 시작한다. 이미 적은 요청은 끝까지 확인한다."""
+        found = job["decisions"].get("autostart")
+        if found is None or "end" in found or job["head_topic_id"] is None and "request" not in found:
+            return None
+        return found
+
+    def _mark_start(self, job, **values) -> dict:
+        """허락에 값을 더하고 새 행을 돌려준다. updated_at·revision은 그대로다."""
+        with self._txn() as db:
+            current = self._row(db, job["server_id"], job_id=job["job_id"])
+            require(current is not None, 404)
+            found = {k: v for k, v in dict(current["decisions"]["autostart"], **values).items() if v is not None}
+            self._update(db, current, updated_at=current["updated_at"], decisions=dict(current["decisions"], autostart=found))
+            return self._row(db, job["server_id"], job_id=job["job_id"])
+
+    def _autostart(self, job) -> dict:
+        """허락받은 개발을 시작하고 그 결과를 헤드 주제에 한 번 알린다. 지금 행을 돌려준다."""
+        if job["state"] == "active" and job["session"] is not None:
+            allowed = self._starting(job)
+            if allowed is not None and "request" not in allowed:
+                job = self._prepare_start(job, allowed["values"])
+                allowed = self._starting(job)
+            if allowed is not None and "request" in allowed:
+                job = self._send_start(job, allowed)
+        notice = (job["decisions"].get("autostart") or {}).get("notice")
+        if notice is None:
+            return job
+        if job["head_topic_id"] is not None:
+            try:
+                self._chat("notice", job["head_topic_id"], f"autostart:{job['server_id']}:{job['job_id']}", notice)
+            except ApiError:
+                return job                             # 넣었는지 모른다: 다음 주기에 같은 키로 다시 넣는다
+        return self._mark_start(job, notice=None)
+
+    def _prepare_start(self, job, values: dict) -> dict:
+        """시작 선택을 기다리는지 새로 읽고 보낼 요청을 적는다. 사용자가 먼저 골랐거나 허락한 모델을 쓸 수 없으면 끝낸다."""
+        shown = self._render(self._live(job), [])
+        flow = shown["flow"]
+        if flow is not None and leads.start_chosen(flow):
+            return self._mark_start(job, end="user")
+        if shown["attention"] != "start":
+            return job
+        used = ("method", "build", "plan") if values["method"] == "solo" else tuple(values)
+        try:
+            require(self.defaults is not None, 503)
+            self.defaults.resolve({k: values[k] for k in used})
+        except ApiError as exc:
+            if exc.status == 503:
+                return job                             # 목록을 읽지 못했다: 다음 주기에 다시 본다
+            return self._mark_start(job, end="stopped", notice=leads.stopped_notice(job["title"], exc.message))
+        return self._mark_start(job, request={"request_id": "autostart_" + _sha([job["server_id"], job["job_id"]])[:40],
+                                              "input": leads.start_input(values, flow)})
+
+    def _send_start(self, job, allowed: dict) -> dict:
+        """적어 둔 요청을 시작 카드와 같은 명령으로 보낸다. 결과를 모르면 그대로 두어 다음 주기에 다시 보내고, 거절이면 흐름을 다시
+        읽어 우리 요청으로 시작했는지, 사용자가 시작했는지, 시작하지 못했는지 가린다."""
+        request = allowed["request"]
+        caller = Caller(job["server_id"], frozenset({job["developer"]}))
+        # 끝나지 않은 같은 요청은 그때의 revision으로만 다시 받는다(_replay).
+        revision = job["commands"].get(request["request_id"], job)["revision"]
+        reason = None
+        try:
+            result = self.command(caller, dict(command="flow", action="begin_development", job_id=job["job_id"],
+                                               revision=revision, **request))["result"]
+            if not result["ok"]:
+                flow, raw = self._flow_now(job["session"])
+                require(flow is not None, 503)
+                if flow["start"]["choice"] is not None and raw["startChoice"].get("requestId") == request["request_id"]:
+                    self._note(job, [f"start:{flow['workflow_id']}"])
+                elif leads.start_chosen(flow):
+                    return self._mark_start(job, end="user")
+                else:
+                    reason = result["detail"]
+        except ApiError as exc:
+            if exc.status in (409, 503):
+                return self._load(caller, job["job_id"])
+            reason = exc.message
+        notice = leads.started_notice(job["title"], allowed["values"]) if reason is None \
+            else leads.stopped_notice(job["title"], reason)
+        return self._mark_start(job, end="started" if reason is None else "stopped", notice=notice)
+
     # ---- 진행 알림(relay) 감시 ----
     # 런타임이 약 5초마다 tick()을 부른다. 살아 있는 lead 작업의 사건을 사건마다 한 번 팀장 대화에 보낸다.
     # 팀장이 답하는 중(busy)이면 보내지 않고 다음 주기에 다시 본다. 보낸 사건 키는 작업 행(relays)에 남긴다.
@@ -3593,6 +3724,7 @@ class JobService:
             return 0
         if job["session"] and "ordered_at" not in job["decisions"]:
             job = self._prime(job)
+        job = self._autostart(job)                    # 사건을 보기 전에 시작해 시작 카드를 사용자의 결정으로 알리지 않는다
         notes = {"calls": {}, "reviews": {}, "failed": None, "silent": [], "ended": None}
         if job["state"] == "active" and job["session"] or job["head_topic_id"] is not None and job["state"] != "completed":
             self._watch(job, notes)
@@ -3628,6 +3760,8 @@ class JobService:
         """지금 읽은 화면(_live → _render)의 표시 값 {attention, stage, failed}. 연결부를 읽지 못했으면 None이다."""
         if view["gone"]:
             return headlink.gone(job)
+        if shown["attention"] == "start" and JobService._starting(job) is not None:
+            return None                                # 서버가 곧 시작한다. 사용자를 부르지 않는다
         # 끝난 작업의 화면은 연결부를 읽지 않고 만든다.
         if job["session"] and job["state"] not in _TERMINAL \
                 and (view["state"] == "unknown" or not all(view["read_ok"].values())):
@@ -3721,11 +3855,11 @@ class JobService:
                 lines.append(f"- {x['question']}" + (f" (선택지: {options})" if options else ""))
             lines.append("답은 사용자가 질문 카드에서 직접 해요. 선택지를 쉽게 설명해 주세요.")
             events.append((f"question:{q['id']}", leads.relay_text("Paseo가 질문했어요", "\n".join(lines))))
-        if shown["attention"] == "start" and flow is not None:
+        if shown["attention"] == "start" and flow is not None and self._starting(job) is None:
             events.append((f"start:{flow['workflow_id']}",
                            leads.relay_text("시작 카드가 도착했어요",
-                                            "사용자가 카드에서 진행 방식(단독·병렬·교차)을 골라야 시작돼요. "
-                                            "recommend로 추천과 이유를 남기고 사용자에게 쉽게 설명하세요.")))
+                                            "사용자가 카드에서 진행 방식(단독·병렬·교차)을 골라야 시작돼요. 무엇을 고르는지 "
+                                            "쉽게 설명해 주세요.")))
         if shown["attention"] == "review" and flow is not None:
             mark = leads.review_mark(flow)
             events.append((f"review:{mark}",
@@ -3810,7 +3944,9 @@ class JobService:
             return events                              # 실패·불명·멈춤에서는 결정이 풀렸는지 판단하지 않는다
         if read_ok.get("flow") and flow is not None:
             choice = flow["start"]["choice"]
-            if choice is not None and f"start:{flow['workflow_id']}" not in decided:
+            # 보낸 시작의 결과를 아직 모르면 누가 골랐는지도 모른다.
+            sending = "request" in (self._starting(job) or {})
+            if choice is not None and not sending and f"start:{flow['workflow_id']}" not in decided:
                 events.append((f"paseo-start:{flow['workflow_id']}",
                                leads.relay_text("Paseo 앱에서 진행 방식을 골랐어요",
                                                 f"고른 방식: {leads.method_name(choice['method'])}. 사용자가 Paseo 앱의 "
