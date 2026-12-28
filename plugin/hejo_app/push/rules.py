@@ -48,7 +48,7 @@ class Notice:
 
     @property
     def urgency(self) -> str:
-        return "high" if self.pending_id or self.card_id else "normal"
+        return "high" if self.kind in ("approval", "question") else "normal"  # 사용자의 답을 기다린다
 
 
 def silent(message: dict[str, Any]) -> bool:
