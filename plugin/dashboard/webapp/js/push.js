@@ -12,6 +12,7 @@ const RETRY_MS = 5000;
 const READY_MS = 10000;
 const BANNER_MS = 12000;           // 맥 펫 말풍선과 같다
 const HANDLED = 200;
+const CARD_LAG_MS = 15000;          // 고객 카드는 쓴 시각을 달고, 서버의 가져오기 주기(5초)를 지나서 온다
 
 const TEXT = Object.freeze({
   enabled: '모든 종류의 알림을 켰어요. 필요 없는 종류는 아래에서 끄세요',
@@ -520,7 +521,8 @@ export function createPush({ api, store, session, ui, window, now, timers }) {
     const seenIn = pending && isAnswerableIn(pending, state.topicId) ? state.topicId : notice.topicId;
     if (!isVisible() || (enabled && !kinds.includes(notice.kind)) || isOnScreen(state, seenIn)) return;
     if (notice.kind === 'completed' && !event.data.message.follow_up && isInCall(state, notice.topicId)) return;
-    if (enabled && Date.parse(notice.at) < missedUntil) return;
+    const lag = notice.id.startsWith('card:') ? CARD_LAG_MS : 0; // 숨기 전에 쓴 카드가 돌아온 뒤에 왔으면 아이폰 알림으로도 가지 않았다.
+    if (enabled && Date.parse(notice.at) + lag < missedUntil) return;
     const { at, ...shown } = notice;
     showBanner(shown);
     bannerTimer = timers.set(closeBanner, BANNER_MS);

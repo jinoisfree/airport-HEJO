@@ -23,7 +23,6 @@ class CardWait(NamedTuple):
     author_profile: str | None
     archived: bool
     created_at: str  # 주제의 created_at
-    last_seq: int  # 주제의 마지막 메시지. 카드가 그대로여도 답한 뒤 돌아온 대기를 앞의 대기와 가른다
 
 
 def _asks_owner(card_json: str | None) -> bool:
@@ -56,7 +55,7 @@ def card_waits(store: Store, project_id: str | None = None, topic_id: str | None
     rows = store.all(
         """
         SELECT t.id AS topic_id, t.project_id AS project_id, t.archived AS archived, t.created_at AS created_at,
-               m.author_profile AS author_profile, m.card AS card, last.seq AS last_seq
+               m.author_profile AS author_profile, m.card AS card
         FROM topics t
         CROSS JOIN messages m ON m.topic_id = t.id
              AND m.seq = (SELECT MAX(seq) FROM messages WHERE topic_id = t.id AND hermes_message_uid IS NOT NULL)
@@ -71,7 +70,7 @@ def card_waits(store: Store, project_id: str | None = None, topic_id: str | None
         tuple(params),
     )
     return [
-        CardWait(r["topic_id"], r["project_id"], r["author_profile"], bool(r["archived"]), r["created_at"], r["last_seq"])
+        CardWait(r["topic_id"], r["project_id"], r["author_profile"], bool(r["archived"]), r["created_at"])
         for r in rows if _asks_owner(r["card"])
     ]
 

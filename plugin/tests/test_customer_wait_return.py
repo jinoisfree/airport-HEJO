@@ -302,6 +302,21 @@ async def test_restart_still_announces_a_return_and_repeats_nothing(tmp_path):
 
 
 @async_test
+async def test_restart_announces_a_wait_released_while_stopped(tmp_path):
+    """플러그인이 꺼진 사이 카드가 돌아오는 기간이 지났다. 풀렸다고 알려야 다음 카드의 대기도 새로 알려진다."""
+    home, clock, fake = tmp_path / "h", TestClock(), FakeHermes.with_team()
+    async with make_env(home, clock=clock, fake=fake) as env:
+        customers = env.customers
+        pid, tid = await returned_topic(env)
+    clock.advance(LIFE)
+    async with make_env(home, clock=clock, fake=fake, customers=customers) as env:
+        assert states(await cycle(env)) == RELEASED
+        customers.add_card("mira", sid(1), card_board("새 초안", next_buttons=APPROVE), uid="u-new", ts=clock.now().timestamp())
+        assert states(await cycle(env)) == RETURNED
+        assert (await members_of(env, pid))["mira"] == "HOLDING" and (await topic_of(env, tid))["status"] == "HOLDING"
+
+
+@async_test
 async def test_cycle_does_not_announce_boarding_ahead_of_the_owner_message(tmp_path):
     """글을 저장한 뒤 엔진이 `message.created`를 내기 전에 주기가 돌아도 상태 이벤트가 앞서 나가지 않는다(11.4절 2항·6항 (d))."""
     async with make_env(tmp_path / "h") as env:

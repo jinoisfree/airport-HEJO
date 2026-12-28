@@ -1125,6 +1125,19 @@ test('고객 카드의 배너는 아는 주제의 제목을 붙이고, 끈 종�
   assert.equal(env.state.banner, null);
 });
 
+test('돌아오기 직전에 쓰여 돌아온 뒤에 도착한 고객 카드는 배너로 보인다', async () => {
+  const server = createServer();
+  const env = await openApp(server, createDevice().subscribed(server)).login();
+  const at = (seconds) => ({ completed_at: `2026-01-01T00:00:${seconds}Z` });
+  await env.look('hidden');
+  await env.advance(59000);
+  await env.look('visible');
+  env.emit(...imported('m1', cardOf('승인 대기', ['승인']), 't9', at('30'))); // 숨은 동안 아이폰 알림으로 갔다.
+  assert.equal(env.state.banner, null);
+  env.emit(...imported('m2', cardOf('승인 대기', ['승인']), 't9', at('58')));
+  assert.equal(env.state.banner.id, 'card:m2');
+});
+
 test('답을 기다리는 고객 카드의 배너는 뒤에 글이 오거나 주제를 보관하면 사라진다', async () => {
   const env = await openApp(createServer(), createDevice()).login();
   const user = (id, topicId) => imported(id, null, topicId, { author_kind: 'user', author_profile: null });
