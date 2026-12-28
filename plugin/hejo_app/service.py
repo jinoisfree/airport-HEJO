@@ -637,6 +637,8 @@ class Service:
         return deliveries, pending
 
     def delete_project(self, project_id: str) -> dict[str, Any]:
+        from .head.memory_store import MemoryStore
+
         builtin_space.reject_change(self._project_row(project_id))
         active, pending = self._busy_counts(project_id)
         if active or pending:
@@ -658,6 +660,8 @@ class Service:
             self.engine.forget_rotated(project_id=project_id)  # 세션을 바꾼 횟수(세션 행이 지워지기 전에)
             prefix = _start_key(project_id, "")
             self.store.run("DELETE FROM meta WHERE substr(key, 1, ?) = ?", (len(prefix), prefix))  # 시작 멱등 기록
+            mem = self.head.mem if self.head is not None else MemoryStore(self.store)
+            mem.out_zone(topic_ids=topics)  # 다른 프로젝트의 주제에도 걸친 기억은 개발 기억 구역에서 뺀다(출처 행이 지워지기 전에)
             self.store.run("DELETE FROM projects WHERE id = ?", (project_id,))  # 외래 키 연쇄 삭제(Hermes 세션은 지우지 않는다)
         for head_topic_id in unlinked or ():
             dev_announce.emit_dev(self.bus, self.views, head_topic_id)  # 남는 헤드 주제의 `dev_link`가 사라졌다
@@ -1033,6 +1037,7 @@ class Service:
         self._forget_topic_start(row["project_id"], topic_id)
         self.bus.forget_topic(topic_id)
         self.store.run("DELETE FROM topic_departures WHERE topic_id = ?", (topic_id,))
+        mem.out_zone(topic_ids=[topic_id])  # 다른 주제에도 걸친 기억은 개발 기억 구역에서 뺀다(출처 행이 지워지기 전에)
         self.store.run("DELETE FROM topics WHERE id = ?", (topic_id,))
         # 마지막 실패·성공이 사라지면 다음 상태 이벤트의 비교 기준도 달라진다.
         for recipient in recipients:

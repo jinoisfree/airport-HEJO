@@ -11,6 +11,7 @@ import inspect
 import json
 import logging
 import re
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -462,6 +463,74 @@ async def test_k5_a_lost_source_message_closes_only_its_item(w):
     assert await w.know("source", source=here["M14"]["sources"][0]["source"]) == GONE
     assert await w.know("read", ref=here["M3"]["ref"]) == three
     assert set(w.named(await w.pages("index"))) == {"M2", "M3"}
+
+
+# -- 주제를 영구 삭제한 뒤 -----------------------------------------------------------------------------------------------
+@room
+async def test_a_mixed_item_is_taken_out_when_one_of_its_topics_is_deleted(w):
+    """M13의 한쪽 주제(T5)를 지우면 출처는 팀장 대화만 남지만 본문에는 지운 주제의 내용이 있다. 자동으로는 들어가지 않는다."""
+    mid = w.m["M13"]
+    before, others = w.mem.get(mid), w.whys()
+
+    def judged(**by):
+        return w.scope.dev_zone(w.mem.get(mid), w.mem.sources(mid), w.scope.links(), **by)
+
+    await w.env.ok(await w.env.post(f"/topics/{w.t5}/archive"))             # 보관은 삭제가 아니다
+    assert w.mem.get(mid) == before and w.whys() == others
+    await w.env.ok(await w.env.delete(f"/topics/{w.t5}"))
+    assert [s.topic_id for s in w.mem.sources(mid)] == [w.t1]
+    assert (w.mem.get(mid).zone, judged(by="auto", marked=True)) == ("out", "taken_out")
+    assert w.mem.get(mid) == replace(before, zone="out")                    # 버전과 고친 시각은 그대로다
+    del others["M8"]                                                       # T5의 기억은 주제와 함께 지워졌다
+    assert w.whys() == {**others, "M13": "taken_out"}
+
+    # 정리 시간의 모델이 모든 항목이 개발 이야기라고 해도 들어가지 않는다
+    w.env.fake.tidy = lambda prompt: [{"op": "dev", "ids": [i.id for i in w.mem.items(statuses=STATUSES)]}]
+    await w.env.runtime.head.consolidator.run()
+    assert w.whys() == {**others, "M13": "taken_out"}
+    assert set(w.named(await w.pages("index"))) == {"M2", "M3", "M14"}
+    assert set(w.named(await w.pages("search", query="검수", old=True))) == {"M1", "M2", "M3", "M14"}
+    assert (await w.know("search", query=w.marks[mid], old=True))["total"] == 0
+
+    # 헤드는 다시 넣을 수 있다
+    out = await w.zone(mid, True)
+    assert out["ok"] and out["rows"] == [{"memory_id": mid, "zone": "in"}] and judged() is None, out
+    w.outside.discard(w.marks[mid])
+    assert set(w.named(await w.pages("index"))) == {"M2", "M3", "M13", "M14"}
+
+
+@room
+async def test_a_shared_decision_leaves_the_zone_when_one_development_is_deleted(w):
+    """두 개발의 팀장 대화에 걸쳐 구역 안이던 결정도, 한 개발의 대화를 지우면 빠진다(개발실 작업과 함께 지우는 길)."""
+    _, other = await w.another()
+    mid = w.add("N1", "두 개발의 결정", w.src(w.t1, 3, 4), w.src(other, 1, 2), route="auto")
+    assert w.whys()["N1"] is None and set(w.named(await w.pages("index"))) == {"M2", "M3", "M14", "N1"}
+    await w.env.ok(await w.env.delete(f"/topics/{other}"))
+    assert rows(w.env, "SELECT * FROM studio_jobs WHERE topic_id = ?", (other,)) == []
+    w.outside.add(w.marks[mid])
+    assert (w.mem.get(mid).zone, w.whys()["N1"]) == ("out", "taken_out")
+    assert set(w.named(await w.pages("index"))) == {"M2", "M3", "M14"}
+
+
+@room
+async def test_deleting_a_project_takes_out_only_items_with_a_source_left(w):
+    """프로젝트 밖 주제의 출처가 남는 기억만 뺀다. 그 프로젝트의 주제끼리 걸친 기억은 출처가 하나도 남지 않는다."""
+    project = w.mem.topic(w.t5).project_id
+    second = (await w.env.ok(await w.env.post(f"/projects/{project}/topics", {"title": "다른 앱의 글꼴"}), 201))["id"]
+    await w.say(second, "글꼴을 정하자", "mira", "정했습니다")
+    w.add("N1", "다른 앱의 색과 글꼴", w.src(w.t5, 1, 2), w.src(second, 1, 2))
+    w.add("N2", "세 대화의 것", w.src(w.t1, 3, 4), w.src(w.t5, 1, 2), w.src(second, 1, 2))
+    before = {w.names[i.id]: i for i in w.mem.items(statuses=STATUSES) if i.id in w.names}
+    whys = w.whys()
+    assert (whys["M13"], whys["N1"], whys["N2"]) == ("mixed", "not_linked", "mixed")
+
+    await w.env.ok(await w.env.delete(f"/projects/{project}"))
+    del before["M8"], whys["M8"]
+    now = {w.names[i.id]: i for i in w.mem.items(statuses=STATUSES) if i.id in w.names}
+    assert {name for name, item in now.items() if item.zone == "out"} == {"M13", "N2"}
+    assert now == {**before, **{name: replace(before[name], zone="out") for name in ("M13", "N2")}}
+    assert w.whys() == {**whys, "M13": "taken_out", "N2": "taken_out", "N1": "no_source"}
+    assert set(w.named(await w.pages("search", query="검수", old=True))) == {"M1", "M2", "M3", "M14"}
 
 
 # -- K-8 ---------------------------------------------------------------------------------------------------------------

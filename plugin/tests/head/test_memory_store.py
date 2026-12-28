@@ -217,7 +217,7 @@ def test_zone_writes_touch_nothing_else(ms, topic, clock):
             ms.set_zone(a.id, bad)
     with pytest.raises(KeyError):
         ms.set_zone("mem_missing", "out")
-    with pytest.raises(ValueError):  # `zone`을 쓰는 길은 둘뿐이다
+    with pytest.raises(ValueError):  # `zone`은 전용 쓰기 셋으로만 바꾼다
         ms.update(a.id, zone="out")
     with pytest.raises(ValueError):
         ms.clear_zone()
@@ -248,6 +248,49 @@ def test_clear_zone_by_profile(ms, topic):
     assert ms.clear_zone(profile="atlas", memory_id=other.id) == 0
     assert ms.clear_zone(profile="atlas") == 3 and ms.clear_zone(profile="atlas") == 0 and ms.clear_zone(profile="") == 0
     assert [ms.get(i.id).zone for i in (only, shared, second, other, taken, blank)] == ["", "", "", kept, "out", ""]
+
+
+def test_out_zone_before_topics_are_deleted(ms, seed, store, clock):
+    """지울 주제와 남는 주제에 걸친 기억만 뺀다. 소속 말고는 아무것도 바뀌지 않는다."""
+    pid = seed.project("앱")
+    gone, also, kept = (seed.topic(pid, n) for n in ("지울 것", "함께 지울 것", "남는 것"))
+
+    def add(line, *topics, zone=""):
+        src = tuple(MemorySource(t, n, n, ("mira",)) for n, t in enumerate(topics, 1))
+        item = ms.add(kind="decision", line=line, sources=src)
+        ms.set_zone(item.id, zone_new("auto", item, src) if zone == "dev" else zone)
+        return item.id
+
+    ids = {
+        "걸침": add("걸침", gone, kept), "구역 안": add("구역 안", kept, gone, zone="dev"), "지난 것": add("지난 것", gone, kept, zone="dev"),
+        "이미 뺌": add("이미 뺌", gone, kept, zone="out"), "그 주제만": add("그 주제만", gone, gone, zone="dev"),
+        "다른 주제만": add("다른 주제만", kept, zone="dev"), "지울 둘": add("지울 둘", gone, also, zone="dev"), "출처 없음": add("출처 없음"),
+    }
+    ms.update(ids["지난 것"], status="superseded")
+    before = {name: ms.get(i) for name, i in ids.items()}
+    versions = {name: len(ms.history(i)) for name, i in ids.items()}
+    clock.advance(60)
+
+    def changed():
+        now = {name: ms.get(i) for name, i in ids.items()}
+        assert now == {name: replace(before[name], zone=item.zone) for name, item in now.items()}  # 버전과 고친 시각도 그대로다
+        assert {name: len(ms.history(i)) for name, i in ids.items()} == versions
+        found = {name for name, item in now.items() if item.zone != before[name].zone}
+        assert all(now[name].zone == "out" for name in found)
+        return found
+
+    assert ms.out_zone(topic_ids=()) == ms.out_zone(topic_ids=["t_missing"]) == 0 and changed() == set()
+    with pytest.raises(RuntimeError):  # 부르는 쪽 트랜잭션에 합쳐진다
+        with ms.txn():
+            assert ms.out_zone(topic_ids=[gone]) == 4
+            assert changed() == {"걸침", "구역 안", "지난 것", "지울 둘"}
+            raise RuntimeError
+    assert changed() == set()
+    # 함께 지울 주제끼리만 걸친 기억은 출처가 남지 않으므로 그대로다
+    assert ms.out_zone(topic_ids={gone, also}) == 3 and ms.out_zone(topic_ids={gone, also}) == 0
+    assert changed() == {"걸침", "구역 안", "지난 것"}
+    store.run("DELETE FROM topics WHERE id IN (?, ?)", (gone, also))
+    assert changed() == {"걸침", "구역 안", "지난 것"} and [s.topic_id for s in ms.sources(ids["걸침"])] == [kept]
 
 
 def test_removed_item_loses_the_zone_for_good(ms, topic):

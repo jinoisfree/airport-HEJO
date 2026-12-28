@@ -64,7 +64,8 @@ RELATIONS = ("related", "supersedes", "conflicts", "merged_into", "derived_from"
 PAUSE_RATE_LIMIT = "rate_limit"                      # 요율 제한으로 보이는 실패
 PAUSE_MEMORY_PROFILE_MISSING = "memory_profile_missing"  # 지정된 정리 담당 프로필이 Hermes에서 사라짐
 
-# 「HEJO 개발」 구역의 소속(`head_memory.zone`). 빈 글은 미분류, `dev:<길>:<표>:<지문>`은 구역 안, `out`은 헤드가 뺀 것이다.
+# 「HEJO 개발」 구역의 소속(`head_memory.zone`). 빈 글은 미분류, `dev:<길>:<표>:<지문>`은 구역 안, `out`은 뺀 것이다(헤드가 뺐거나
+# 출처에 있던 주제 하나가 영구 삭제됐다).
 # 모양을 모르는 값은 미분류로 본다. 팀장 쪽 판정(`ScopeP.dev_zone`)만 읽고 앱의 응답에는 싣지 않는다.
 ZONE_OUT = "out"
 ZONE_DEV_PREFIX = "dev:"
@@ -75,7 +76,7 @@ ZONE_ROUTES = (ZONE_NOTE, ZONE_AUTO, ZONE_PUT)
 
 # 구역 밖인 이유(`ScopeP.dev_zone`의 답)
 WHY_REMOVED = "removed"           # 지움
-WHY_TAKEN_OUT = "taken_out"       # 헤드가 뺌(`out`)
+WHY_TAKEN_OUT = "taken_out"       # 뺌(`out`): 헤드가 뺐거나 출처 주제 하나가 지워짐
 WHY_FINANCE = "finance"           # 금융 표시
 WHY_USER_FACT = "user_fact"       # 사용자에 대한 사실
 WHY_NO_SOURCE = "no_source"       # 출처 없음
@@ -657,11 +658,15 @@ class MemoryStoreP(Protocol):
         ...
     def set_zone(self, memory_id: str, value: str) -> None:
         """구역 소속을 적는다(빈 글, `out`, `zone_new`·`zone_renew`의 값). 이력·version·updated_at·사용 기록은 바꾸지 않는다.
-        모르는 모양이면 `ValueError`, 없는 id면 `KeyError`. `zone`을 쓰는 곳은 이것과 `clear_zone`뿐이다."""
+        모르는 모양이면 `ValueError`, 없는 id면 `KeyError`. `zone`을 쓰는 곳은 이것과 `clear_zone`·`out_zone`뿐이다."""
         ...
     def clear_zone(self, *, profile: str | None = None, memory_id: str | None = None) -> int:
         """구역 소속(`dev:`)을 미분류로 되돌리고 지운 건수를 돌려준다(`out`은 둔다). `profile`은 그 직원이 출처의 관련 직원에 든 모든
         항목, `memory_id`는 그 항목. 둘 다 없으면 `ValueError`. 부르는 쪽 트랜잭션 안에서도 쓸 수 있다."""
+        ...
+    def out_zone(self, *, topic_ids: Iterable[str]) -> int:
+        """곧 영구 삭제할 주제들과 남는 주제에 함께 걸친 기억을 `out`으로 적고 바꾼 건수를 돌려준다(이미 `out`인 것은 세지 않는다).
+        주제 행을 지우기 전에, 그 삭제와 같은 트랜잭션에서 부른다. version·updated_at·사용 기록은 바꾸지 않는다."""
         ...
     def near_out(self, item: MemoryItem, sources: tuple[MemorySource, ...]) -> bool:
         """같은 종류의 다른 `out` 항목 가운데 출처 범위가 겹치는 것이 있는가(상태는 거르지 않는다)."""

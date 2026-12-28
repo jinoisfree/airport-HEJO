@@ -80,7 +80,7 @@ RUN_ID_PREFIX = "c_"  # 정리 시간 실행 id의 접두
 
 _ITEM_FIELDS = tuple(f.name for f in dc_fields(MemoryItem))
 _FIXED_FIELDS = ("id", "version", "created_at", "updated_at")
-_UPDATABLE = tuple(n for n in _ITEM_FIELDS if n not in (*_FIXED_FIELDS, "zone"))  # `zone`은 `set_zone`·`clear_zone`만 쓴다
+_UPDATABLE = tuple(n for n in _ITEM_FIELDS if n not in (*_FIXED_FIELDS, "zone"))  # `zone`은 `set_zone`·`clear_zone`·`out_zone`만 쓴다
 # 되돌리기가 사진에서 가져오지 않는 필드(사용 기록과 구역 소속은 내용이 아니다)
 _RESTORE_SKIP = _FIXED_FIELDS + ("use_count", "last_used_at", "zone")
 _STATE_FIELDS = tuple(f.name for f in dc_fields(HeadState))
@@ -390,6 +390,18 @@ class MemoryStore:
             for i in ids:
                 self.store.run("UPDATE head_memory SET zone = '' WHERE id = ?", (i,))
             return len(ids)
+
+    def out_zone(self, *, topic_ids: Iterable[str]) -> int:
+        """곧 영구 삭제할 주제들과 남는 주제에 함께 걸친 기억을 빼고(`out`) 바꾼 건수를 돌려준다. 주제 행을 지우기 **전에** 부른다.
+        출처 행은 주제와 함께 사라지지만 본문에는 지운 주제의 내용이 남아, 남은 출처만으로 다시 판정하면 안 된다.
+        지운 뒤 출처가 하나도 남지 않는 기억은 그대로 둔다."""
+        gone = json.dumps(list(topic_ids))
+        with self.store.txn():
+            return self.store.run(
+                "UPDATE head_memory SET zone = ? WHERE zone != ? AND id IN ("
+                "SELECT memory_id FROM head_memory_sources WHERE topic_id IN (SELECT value FROM json_each(?)) INTERSECT "
+                "SELECT memory_id FROM head_memory_sources WHERE topic_id NOT IN (SELECT value FROM json_each(?)))",
+                (ZONE_OUT, ZONE_OUT, gone, gone)).rowcount
 
     def near_out(self, item: MemoryItem, sources: tuple[MemorySource, ...]) -> bool:
         return any(self.store.one(

@@ -173,3 +173,22 @@ async def test_deleting_a_topic_or_project_forgets_its_session_rotations(hermes_
         assert keys() == {f"session_rotated.{sessions[kept]}"}
         await env.ok(await env.delete(f"/projects/{kept_project}"))
         assert keys() == set()
+
+
+@async_test
+async def test_deleting_a_topic_or_project_takes_shared_memories_out_without_the_head(hermes_home):
+    """지운 주제와 남는 주제에 걸친 헤드 기억은 헤드 기능이 없을 때 지워도 개발 기억 구역에서 빠진다(`out`)."""
+    from hejo_app.head.memory_store import MemoryStore
+    from hejo_app.head.types import MemorySource
+
+    async with make_env(hermes_home) as env:
+        env.runtime.service.head = None
+        mem = MemoryStore(env.runtime.store)
+        (_, topic), (project, inside), (_, kept) = [await new_topic(env, name=name) for name in ("하나", "둘", "남는 곳")]
+        shared = [mem.add(kind="decision", line="걸친 결정", sources=(MemorySource(t, 1, 1), MemorySource(kept, 1, 1))).id
+                  for t in (topic, inside)]
+        assert [mem.get(i).zone for i in shared] == ["", ""]
+        await env.ok(await env.delete(f"/topics/{topic}"))
+        assert [mem.get(i).zone for i in shared] == ["out", ""]
+        await env.ok(await env.delete(f"/projects/{project}"))
+        assert [mem.get(i).zone for i in shared] == ["out", "out"]
