@@ -12,7 +12,13 @@
       "name": "daily-report",
       "action": "grant",
       "version": "1.0.0",
-      "revision": 0
+      "revision": 0,
+      "consent": {
+        "device": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "nonce": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "expires": 1767225660,
+        "signature": "MEUCIQDexampleSignature=="
+      }
     }
   },
   "status": 200,

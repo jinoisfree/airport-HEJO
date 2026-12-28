@@ -41,7 +41,6 @@
         "usage": null,
         "session": null,
         "workflow": null,
-        "conflict": null,
         "mode": "chat",
         "topic_id": "topic_example_1",
         "access": "approve",

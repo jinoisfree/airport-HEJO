@@ -1,0 +1,28 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/studio/approvals",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "approval_id": "apr_example_1",
+      "consent": {
+        "device": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "nonce": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "expires": 1767225660,
+        "signature": "MEUCIQDexampleSignature=="
+      }
+    }
+  },
+  "status": 403,
+  "response": {
+    "error": {
+      "code": "forbidden",
+      "message": "이 기기의 서명을 확인하지 못했습니다.",
+      "details": {}
+    }
+  }
+}

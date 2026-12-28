@@ -1,0 +1,37 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/studio/approvals",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "approval_id": "apr_example_1",
+      "consent": {
+        "device": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "nonce": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "expires": 1767225660,
+        "signature": "MEUCIQDexampleSignature=="
+      }
+    }
+  },
+  "status": 409,
+  "response": {
+    "error": {
+      "code": "conflict",
+      "message": "승인한 뒤 상태가 바뀌어 푸시하지 않았습니다.",
+      "details": {
+        "reasons": [
+          {
+            "code": "remote_moved",
+            "title": "원격 main이 이 작업보다 앞서 있어요.",
+            "action": "아래 문장을 이 개발의 Paseo 대화에 보내 최신 main에 맞추게 하세요.",
+            "say": "원격 main이 앞서 있으니 최신 main에 맞추고 시험한 뒤 푸시 대상을 다시 보고해 줘."
+          }
+        ]
+      }
+    }
+  }
+}

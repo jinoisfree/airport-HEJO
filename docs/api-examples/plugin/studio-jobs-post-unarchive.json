@@ -63,7 +63,6 @@
       },
       "session": "ses_example_1",
       "workflow": "wf_example_1",
-      "conflict": null,
       "mode": "develop",
       "topic_id": null,
       "access": "approve",

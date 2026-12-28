@@ -9,7 +9,13 @@
     },
     "body": {
       "service": "reports",
-      "revision": 1
+      "revision": 1,
+      "consent": {
+        "device": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "nonce": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "expires": 1767225660,
+        "signature": "MEUCIQDexampleSignature=="
+      }
     }
   },
   "status": 503,

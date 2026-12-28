@@ -1,0 +1,143 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/studio/jobs",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "command": "prepare_push",
+      "request_id": "req_example_3",
+      "job_id": "job_example_1",
+      "revision": 3
+    }
+  },
+  "status": 200,
+  "response": {
+    "job": {
+      "job_id": "job_example_1",
+      "request_id": "req_example_1",
+      "revision": 3,
+      "developer": "dev",
+      "beneficiary": "helper",
+      "target": "tool",
+      "title": "엑셀 분석 도구",
+      "preview": "엑셀 파일을 분석하는 도구를 만들어 줘",
+      "state": "waiting",
+      "busy": false,
+      "completed": false,
+      "capabilities": [
+        "status",
+        "message",
+        "cancel",
+        "compact",
+        "complete",
+        "prepare_push",
+        "archive",
+        "delete"
+      ],
+      "model": "model-example",
+      "reasoning": "medium",
+      "models": [
+        {
+          "id": "model-example",
+          "label": "Model Example",
+          "reasoning": [
+            {
+              "id": "medium",
+              "label": "Medium"
+            }
+          ],
+          "default_reasoning": "medium"
+        }
+      ],
+      "usage": {
+        "used": 25,
+        "max": 100
+      },
+      "session": "session_example_1",
+      "workflow": null,
+      "mode": "develop",
+      "topic_id": null,
+      "access": "approve",
+      "scope": {
+        "state": "none",
+        "files": [],
+        "reason": null,
+        "generation": null,
+        "proposal_sha256": null,
+        "problem": null
+      },
+      "runtime": "paseo",
+      "flow": null,
+      "flow_note": null,
+      "questions": [],
+      "lead": null,
+      "attention": null,
+      "recommendation": null,
+      "proposals": [],
+      "archived": false,
+      "tabs": [
+        {
+          "id": "session_example_1",
+          "title": "엑셀 분석 도구",
+          "main": true,
+          "state": "waiting",
+          "pending": 0
+        }
+      ],
+      "updated_at": "2026-01-01T00:00:00Z"
+    },
+    "push": {
+      "target": "tool",
+      "remote": "origin",
+      "branch": "main",
+      "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "base": "cccccccccccccccccccccccccccccccccccccccc",
+      "files": [
+        "src/report.py"
+      ],
+      "summary": "커밋 1개, 파일 1개",
+      "checks": [
+        {
+          "name": "policy",
+          "passed": true
+        },
+        {
+          "name": "conflicts",
+          "passed": false
+        },
+        {
+          "name": "paths",
+          "passed": true
+        },
+        {
+          "name": "changes",
+          "passed": true
+        }
+      ],
+      "checks_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "conflicts": [
+        "remote_moved"
+      ],
+      "reasons": [
+        {
+          "code": "remote_moved",
+          "title": "원격 main이 이 작업보다 앞서 있어요.",
+          "action": "아래 문장을 이 개발의 Paseo 대화에 보내 최신 main에 맞추게 하세요.",
+          "say": "원격 main이 앞서 있으니 최신 main에 맞추고 시험한 뒤 푸시 대상을 다시 보고해 줘."
+        },
+        {
+          "code": "no_device",
+          "title": "푸시를 승인할 기기가 등록되지 않았어요.",
+          "action": "맥 앱의 설정에서 AI 개발실을 열어 이 맥을 등록하세요.",
+          "say": null
+        }
+      ],
+      "approval": null,
+      "expires_at": null
+    }
+  }
+}
